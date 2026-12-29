@@ -88,7 +88,7 @@ pub fn dead(f: &mut Func) {
 }
 
 /// Remove writes that a later one in the same block covers, before anything can
-/// read them. A panic in between does not matter, as nothing is read after it.
+/// read them. A panic in between reads what others can see, if it cleans up.
 pub fn overwritten(f: &mut Func, lent: &[Lent]) {
     if !f.blocks.iter().any(|b| b.nodes.iter().filter(|&&v| matches!(f.node(v).op, Op::Store { .. } | Op::Copy { .. })).nth(1).is_some()) { return }
     let slots = Slots::all(f, lent);

@@ -584,7 +584,7 @@ impl<'a> Build<'a, '_> {
                 vals[i] = self.node(op, ty);
                 self.blocks[cur as usize].nodes.push(vals[i]);
                 // Nothing runs after these.
-                if !pon_ir::cleanup() && (matches!(op, Op::PanicBytes { .. } | Op::CallC { f: CFn::Exit, .. }) || matches!(op, Op::Call { callee, .. } if self.inl.no_return(callee))) {
+                if (matches!(op, Op::PanicBytes { .. } | Op::CallC { f: CFn::Exit, .. }) || matches!(op, Op::Call { callee, .. } if self.inl.no_return(callee))) && !pon_ir::cleanup() {
                     fr.end[b as usize] = cur;
                     self.changed_cfg = true;
                     self.blocks[cur as usize].term = Term::Unreachable;

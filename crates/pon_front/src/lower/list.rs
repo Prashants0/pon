@@ -61,7 +61,7 @@ impl Lower<'_, '_, '_> {
         self.set_words(p, at, count, e);
         let p = self.stable(p, CF);
         // If an element leaves the function or loop, those before it are freed.
-        let jumps = pon_ir::cleanup() || (n.a..n.a + n.b).any(|i| self.flags(self.p.extra[i as usize]) & JUMP != 0);
+        let jumps = self.cleanup || (n.a..n.a + n.b).any(|i| self.flags(self.p.extra[i as usize]) & JUMP != 0);
         let mut flags = 0;
         for i in n.a..n.a + n.b { flags |= self.flags(self.p.extra[i as usize]) }
         // Until the vector is complete, each element is a separate part. A
@@ -115,7 +115,7 @@ impl Lower<'_, '_, '_> {
         let v = self.steady(v, CF);
         // The value may be among what is owned, but is not when it is used up.
         let base = self.drops.len();
-        if pon_ir::cleanup() { self.own_what(What::Buffer(p)) }
+        if self.cleanup { self.own_what(What::Buffer(p)) }
         let owned = self.drops.len() > base;
         self.put_copies(value, v.at, Held::Num(0), self.held(v.len), (e, elem), Copies::Fresh);
         if owned { self.drops.pop(); }
@@ -144,13 +144,13 @@ impl Lower<'_, '_, '_> {
                 l.copy(new, to, elem);
             } else if let Copies::Added(p) = where_ {
                 l.making(What::Value(at, elem), |l| l.clone_value(at, to, elem));
-                if pon_ir::cleanup() { l.add_length(p, Held::Num(1)) }
+                if l.cleanup { l.add_length(p, Held::Num(1)) }
             } else { l.making(What::Made(list, i, elem), |l| l.making(What::Value(at, elem), |l| l.clone_value(at, to, elem))) }
             l.jump(done);
             l.place_label(last);
             if full { l.making(What::CopyBack(at, to, elem), |l| l.drop_value(to, elem)) }
             l.copy(at, to, elem);
-            if pon_ir::cleanup() && let Copies::Added(p) = where_ { l.add_length(p, Held::Num(1)) }
+            if l.cleanup && let Copies::Added(p) = where_ { l.add_length(p, Held::Num(1)) }
             l.jump(done);
             l.place_label(done);
         });
@@ -521,7 +521,7 @@ impl Lower<'_, '_, '_> {
                     let from = self.keep_as(from, Ty::Usize);
                     let list = self.contents(p, CF);
                     self.put_copies(value, list, from, n, (e, elem), Copies::Added(p));
-                    if pon_ir::cleanup() && !self.copies(elem) { return self.finish(NO_VALUE, unit(to)) }
+                    if self.cleanup && !self.copies(elem) { return self.finish(NO_VALUE, unit(to)) }
                 }
                 self.add_length(p, more);
             }
@@ -585,9 +585,9 @@ impl Lower<'_, '_, '_> {
                 self.each(zero, more, |l, i| {
                     let (from, to) = (l.at_index(v.at, i, e), l.at_index(end, i, e));
                     l.clone_value(from, to, elem);
-                    if pon_ir::cleanup() { l.add_length(p, Held::Num(1)) }
+                    if l.cleanup { l.add_length(p, Held::Num(1)) }
                 });
-                if !pon_ir::cleanup() { self.add_length(p, more) }
+                if !self.cleanup { self.add_length(p, more) }
             }
         }
         self.finish(NO_VALUE, unit(to))
@@ -631,7 +631,7 @@ impl Lower<'_, '_, '_> {
     /// Free the elements from an index on. As in Rust, they no longer belong to the vector when
     /// the first of them goes away.
     fn drop_all(&mut self, p: Place, from: Held, elem: Tv) {
-        let first = pon_ir::cleanup();
+        let first = self.cleanup;
         let shorten = |l: &mut Self| { let n = l.take(from); l.set_word(p, 2, n) };
         if self.tt.owns(&self.c.vars, elem) {
             let (list, len) = (self.contents(p, CF), self.kept_length(p));

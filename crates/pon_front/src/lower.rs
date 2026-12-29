@@ -201,6 +201,11 @@ struct Lower<'l, 'a, 's> {
     rest: Vec<(Label, u32, Rest, Vec<What>)>,
     resume: Option<Label>,
     raw_access: bool,
+    /// Does a panic free what is alive? The same for the whole function.
+    cleanup: bool,
+    /// An expression at whose end its temporary values go away, which is the next to be looked at, and whether the
+    /// one that is looked at is like that.
+    ends: u32, top: bool,
     cleaning: bool,
     sites: Vec<(u32, Label)>,
     /// What must be freed when the scope is left that it belongs to, oldest first.
@@ -347,7 +352,7 @@ fn closure(p: &mut Parser, c: &mut Checked, tt: &mut Types, k: usize, at: (u32, 
     // Unlike variables, parts of a value go away in their order.
     l.drops.reverse();
     for (t, d) in params.drain(1..) { l.settle_in(d, t, true) }
-    l.expr(body, To::Return);
+    l.whole(body, To::Return);
     l.end(Term::Unreachable);
     let mut low = l.finished(sym, count, promises)?;
     for i in &low.ir.insts { if let Inst::Call { callee, .. } | Inst::FnAddr(callee) = i && !low.callees.contains(callee) { low.callees.push(*callee) } }
@@ -389,7 +394,7 @@ fn help(mut l: Lower, sym: SymId, t: Tv, which: Helper) -> Option<Lowered> {
                 let at = Lower::part(a, off, scalar);
                 l.if_set(at, |l| {
                     let base = l.drops.len();
-                    if pon_ir::cleanup() { l.own_what(What::Fields(a, t)) }
+                    if l.cleanup { l.own_what(What::Fields(a, t)) }
                     l.ask_trait(Known::Drop, "drop", t, &[a], None);
                     l.drops.truncate(base);
                     l.drop_fields(a, t)
@@ -522,7 +527,7 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
             labels: List::with_room(n / 6 + 4),
             slots: Vec::new(),
             dead: false, start: 0, depth: 0, block_depth: 0,
-            loops: List::with_room(4), rest: Vec::new(), resume: None, raw_access: false, cleaning: false, sites: vec![], drops: Vec::new(), floor: 0, held: Vec::new(), fail: None, spine: List::with_room(8), lent: Vec::new(), texts: Vec::new(), tables: Vec::new(), params: 0,
+            loops: List::with_room(4), rest: Vec::new(), resume: None, raw_access: false, cleanup: pon_ir::cleanup(), cleaning: false, ends: NONE, top: false, sites: vec![], drops: Vec::new(), floor: 0, held: Vec::new(), fail: None, spine: List::with_room(8), lent: Vec::new(), texts: Vec::new(), tables: Vec::new(), params: 0,
             fn_line, col, ret_to: Place::Zero, outcome: None, returned: UNIT, shapes: RefCell::default(), ret_label: None, ret: Ty::Unit, too_many: false, skipped: false,
             ret_ref: None, refs: c.keeps, lasting: NONE, vary: vec![],
             sigs: tt.sigs, p, c, tt,
@@ -534,7 +539,7 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
         let mut i = 0;
         while i < self.rest.len() {
             let (label, depth, rest, live) = std::mem::replace(&mut self.rest[i], (BlockId(0), 0, Rest::Panic(0, Pos::default()), vec![]));
-            if pon_ir::cleanup() {
+            if self.cleanup {
                 self.drops.clear();
                 self.cleaning = matches!(rest, Rest::Cleanup(..) | Rest::Resume);
                 for what in live { self.own_what(what) }
@@ -670,7 +675,7 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
 
     fn emit(&mut self, i: Inst) -> Value {
         if self.dead { return NO_VALUE }
-        if pon_ir::cleanup() && !self.cleaning && !self.drops.is_empty() && i.can_panic() && let Some(pad) = self.pad() {
+        if !self.drops.is_empty() && self.cleanup && !self.cleaning && i.can_panic() && let Some(pad) = self.pad() {
             self.sites.push((self.insts.len() as u32, pad));
         }
         self.insts.push(i);
@@ -695,7 +700,7 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
     /// End the current block.
     fn end(&mut self, term: Term) {
         if self.dead { return }
-        if pon_ir::cleanup() && !self.cleaning && !self.drops.is_empty() && let Term::Panic { msg, pos } = term {
+        if !self.drops.is_empty() && self.cleanup && !self.cleaning && let Term::Panic { msg, pos } = term {
             let addr = self.emit(Inst::StrAddr(msg));
             let len = self.constant(Ty::Usize, self.p.strs[msg as usize].len() as u64);
             self.emit(Inst::PanicBytes { addr, len, pos });
@@ -827,7 +832,20 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
 
     // -------------------------------------------- Expressions
 
+    /// Evaluate an expression at whose end its temporary values go away.
+    fn whole(&mut self, id: u32, to: To) -> Value {
+        self.ends = id;
+        self.expr(id, to)
+    }
     fn expr(&mut self, id: u32, to: To) -> Value {
+        if !self.cleanup { return self.expr_in(id, to) }
+        let ends = std::mem::replace(&mut self.ends, NONE) == id;
+        let outer = std::mem::replace(&mut self.top, ends);
+        let v = self.expr_in(id, to);
+        self.top = outer;
+        v
+    }
+    fn expr_in(&mut self, id: u32, to: To) -> Value {
         let n = self.p.nodes[id as usize];
         if (self.refs || matches!(to, To::Ref(..))) && self.is_reference(self.c.ty(id)) && let Some(v) = self.reference(id, n, to) { return v }
         // A value that nobody wants goes away after all that is in the block.
@@ -1519,7 +1537,7 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
     /// A value that is about to be given away, evaluated before expressions with the
     /// flags `later`. `mem`: it needs an address, and the taker may change it.
     fn given(&mut self, id: u32, t: Tv, later: u8, mem: bool) -> Gift {
-        let later = if pon_ir::cleanup() { later | JUMP } else { later };
+        let later = if self.cleanup { later | JUMP } else { later };
         let (owns, mut from) = (self.tt.owns(&self.c.vars, t), None);
         // Where a `&mut` leads is not where it is itself. What a later expression may leave behind is taken out now.
         if self.is_place(id) && later & ASG == 0 && !(owns && later & JUMP != 0) && !self.tt.is_ref(t) && (t != REF_STR || self.c.ty(id) == t) && (!mem || !self.tt.is_copy(&self.c.vars, t)) {
@@ -1544,7 +1562,7 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
         if to == To::Nowhere && self.tt.owns(&self.c.vars, t) { self.place(id, false); return }
         // If a later part leaves the function or loop, the earlier ones are freed. A value
         // that it takes along may go where this one should.
-        let (jumps, mut parts) = (pon_ir::cleanup() || self.flags(id) & JUMP != 0, vec![]);
+        let (jumps, mut parts) = (self.cleanup || self.flags(id) & JUMP != 0, vec![]);
         let aside = jumps && self.tt.owns(&self.c.vars, t);
         let p = if to == To::Nowhere { Place::Zero } else if aside { self.new_place(t, false) } else { self.target(to, t) };
         let p = self.stable(p, n.flags | self.assume | if jumps { CF } else { 0 });
@@ -1718,20 +1736,20 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
             // What was there is freed once the new value is complete.
             let temp = self.new_place(t, false);
             self.expr_into(n.b, temp, t);
-            let flight = pon_ir::cleanup() || self.flags(n.a) & JUMP != 0;
+            let flight = self.cleanup || self.flags(n.a) & JUMP != 0;
             if flight { self.own_part(temp, t) }
             let to = self.place(n.a, false);
             let to = self.stable(to, CF);
             // If dropping the old value panics, Rust installs the replacement
             // before outer cleanup observes the destination.
-            if pon_ir::cleanup() {
+            if self.cleanup {
                 self.disown(temp);
                 self.own_what(What::CopyBack(temp, to, t));
             }
             self.drop_value(to, t);
-            if pon_ir::cleanup() { self.drops.pop(); }
+            if self.cleanup { self.drops.pop(); }
             self.copy(temp, to, t);
-            if flight && !pon_ir::cleanup() { self.disown(temp) }
+            if flight && !self.cleanup { self.disown(temp) }
             return self.alive(to);
         }
         // The right side runs first, and may read what is assigned to.
@@ -1952,7 +1970,7 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
             list.push(if table { self.emit(Inst::Load { ty: Ty::Usize, addr: at, off: 8 }) } else { at });
         }
         let caller = if !self.sigs.check_only && callee.is_some_and(|s| self.tracks_call(s)) { self.pos(at) } else { Pos::default() };
-        if pon_ir::cleanup() {
+        if self.cleanup {
             for &a in args {
                 if let Arg::Scalars(g) | Arg::Whole(g) = a { self.taken(g) }
             }
@@ -1960,7 +1978,7 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
         // On a panic, a temporary used as a mutable reference contains
         // the current owner. Write it back before destroying the original.
         let base = self.drops.len();
-        if pon_ir::cleanup() && !self.cleaning {
+        if self.cleanup && !self.cleaning {
             for &a in args {
                 if let Arg::Lent(slot, home, t) = a { self.own_what(What::CopyBack(slot, home, t)) }
             }
@@ -1976,7 +1994,7 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
         if boxed && let Some(at) = data { self.emit(Inst::CallC { f: CFn::Free, args: vec![at] }); }
         for &a in args {
             match a {
-                Arg::Scalars(g) | Arg::Whole(g) if !pon_ir::cleanup() => self.taken(g),
+                Arg::Scalars(g) | Arg::Whole(g) if !self.cleanup => self.taken(g),
                 Arg::Lent(slot, home, t) => self.copy(slot, home, t),
                 _ => {}
             }
@@ -2094,12 +2112,13 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
             let t = self.c.vars.settle(self.c.decls[n.c as usize].ty);
             let home = self.variable(n.c);
             if n.b != NONE { self.expr_into(n.b, self.own_place(home, t), t) } else if t >= STRUCT { self.forget(home, t) }
-            self.unwind(temps);
-            for o in &mut self.drops[temps..] { o.lasts = false }
+            let from = self.drops.len();
             if t >= STRUCT { self.own(home, t) }
+            let own = self.drops.split_off(from);
+            self.declared(temps, own);
         }
         self.scope();
-        let v = if b.c != NONE { self.expr(b.c, to) } else { self.finish(NO_VALUE, unit(to)) };
+        let v = if b.c != NONE { self.whole(b.c, to) } else { self.finish(NO_VALUE, unit(to)) };
         self.floor = floor;
         self.close(base, v, b.c, to)
     }
@@ -2186,7 +2205,7 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
             K::Match => self.choose_between(n, Goal::Fork(yes, no, base)),
             _ => {
                 let (temps, floor) = self.scope();
-                let cond = self.expr(id, To::Value);
+                let cond = self.whole(id, To::Value);
                 let cond = self.close(temps, cond, id, To::Value);
                 self.floor = floor;
                 // What never runs calls nothing either.
@@ -2194,6 +2213,17 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
                 let no = self.way_out(base, no);
                 self.end(Term::Branch { cond, then: yes, els: no });
             }
+        }
+    }
+    /// The answer to a question of the library that is known while code is made.
+    fn settled(&self, id: u32) -> Option<bool> {
+        let n = self.p.nodes[id as usize];
+        match n.kind {
+            K::Raw if (special::LOUD..=special::IN_PLACE).contains(&n.op) => Some(self.known_now(n)),
+            K::And => if self.settled(n.a)? { self.settled(n.b) } else { Some(false) },
+            K::Or => if self.settled(n.a)? { Some(true) } else { self.settled(n.b) },
+            K::Not => self.settled(n.a).map(|x| !x),
+            _ => None,
         }
     }
     /// Is a condition the same in every run? The library asks about types like that.
@@ -2219,6 +2249,16 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
         let mut n = self.p.nodes[id as usize];
         let (base, floor) = self.scope();
         loop {
+            // Only the side that runs becomes code, and only what that calls is needed.
+            if self.tt.frame.std && let Some(first) = self.settled(n.a) {
+                self.skipped = true;
+                if first { self.expr(n.b, if n.c == NONE { unit(used) } else { used }); break }
+                if n.c == NONE { self.finish(NO_VALUE, unit(used)); break }
+                let e = self.p.nodes[n.c as usize];
+                if e.kind != K::If { self.expr(n.c, used); break }
+                n = e;
+                continue
+            }
             let (yes, no) = (self.label(), self.label());
             self.condition(n.a, yes, no, base);
             self.place_label(yes);

@@ -42,7 +42,6 @@ found/md07 names in modules, being repaired
 found/md08 names in modules, being repaired
 found/hv05 names in modules, being repaired
 found/zb01 elements without a size in a boxed list, being repaired
-found/zb02 order of drops, being repaired
 found/zb03 order of drops, being repaired
 found/zb04 patterns that may not match, being repaired
 found/zb05 names of the library, being repaired

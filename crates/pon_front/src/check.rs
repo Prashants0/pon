@@ -214,6 +214,8 @@ pub struct Checker<'p, 'a, 's> {
     pointers: bool,
     /// A `&` that only the call or operator needs that it stands beside.
     brief: u32,
+    /// A `*p` whose address is only taken.
+    no_read: u32,
     lits: List<u32>,
     /// Negations whose operand's type was not yet known.
     negs: Vec<u32>,
@@ -281,7 +283,7 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
             scope: List::with_room(16),
             loops: List::with_room(4),
             diverges: false,
-            heavy: false, owning: false, brief: NONE, exact: (0, 0), pointers: false,
+            heavy: false, owning: false, brief: NONE, no_read: NONE, exact: (0, 0), pointers: false,
             lits: List::with_room(16),
             negs: Vec::new(), casts: Vec::new(), casting: false, cast_wants: Vec::new(), said: Vec::new(), waits: Vec::new(), joins: Vec::new(), last: false, late: Vec::new(), open: Vec::new(), arrays: Vec::new(),
             made: Vec::new(), covers: Vec::new(), ranges: Vec::new(), same: Vec::new(), by_ref: false, by_mut: false, behind_and: false, guarded: false, spine: List::with_room(8), is_template: false, plan: None, keys: Vec::new(), ready: Vec::new(), seen: 0,
@@ -1948,11 +1950,38 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
         Node { kind: K::Raw, op, b, c: 1, ..n }
     }
 
+    /// `&raw const a` or `&raw mut a`
+    fn raw_borrow(&mut self, id: u32, n: Node) -> Tv {
+        let of = self.node(n.a).a;
+        let at = self.node(of);
+        // This leads from one pointer to the next and reads nothing.
+        if at.kind == K::Deref { self.no_read = of }
+        let t = self.expr(n.a, Exp::None);
+        let t = self.res(t);
+        if t == ERR { return ERR }
+        let mut base = of;
+        while let n = self.node(base) && matches!(n.kind, K::Field | K::Index | K::Part) && (n.kind != K::Field || n.b != BOXED) && !self.is_reference(self.res(self.c.tys[n.a as usize])) { base = n.a }
+        if !matches!(self.node(base).kind, K::Path | K::Field | K::Index | K::Part | K::Deref) {
+            self.report("temporary-address", self.span(id), "cannot take the address of a temporary value".into(), None);
+            return ERR
+        }
+        let elem = if t == REF_STR { STR } else { self.behind(t) };
+        let name = if n.b != 0 { "RawMut" } else { "RawConst" };
+        if self.tt.is_unsized(elem) {
+            self.report("unsupported", self.span(id), format!("a raw pointer to `{}` is not supported", self.show(elem)), None);
+            return ERR
+        }
+        self.p.nodes[id as usize] = self.pointer_op(n, special::PTR_CAST);
+        let Some((sym, _)) = instance::std_item(name) else { return ERR };
+        self.tt.with(sym, vec![elem]).unwrap_or(ERR)
+    }
+
     fn cast(&mut self, id: u32, n: Node) -> Tv {
         if n.op == ERR_TY {
             self.expr(n.a, Exp::None);
             return ERR;
         }
+        if n.op == RAW_TY { return self.raw_borrow(id, n) }
         if n.op == BIG_TY {
             let to = self.written(BIG_TY, n.b).unwrap_or(ERR);
             if let Some((elem, _)) = self.tt.raw_pointer(to) {
@@ -2140,7 +2169,7 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
         let t = self.any(n.a, Exp::None);
         let t = self.res(t);
         if let Some((elem, mutable)) = self.tt.raw_pointer(t) {
-            if !self.p.unsafe_blocks.iter().any(|&(a, b)| a <= n.start && n.end <= b) {
+            if self.no_read != id && !self.p.unsafe_blocks.iter().any(|&(a, b)| a <= n.start && n.end <= b) {
                 self.report("unsafe-operation", self.span(id), "dereferencing a raw pointer requires an unsafe block".into(), None);
             }
             let raw = self.pointer_op(n, special::PTR_REF);

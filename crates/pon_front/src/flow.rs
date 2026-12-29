@@ -113,6 +113,10 @@ enum Event {
     Gone(u32),
     /// A variable goes away, and its value, if it still has one, may use this region.
     End(u32, u32),
+    /// What stands here may panic: then all of this chain in `Flow::ways` goes away.
+    Panic(u32),
+    /// The same, when it is known what still has a value: a number in `Flow::left`.
+    Leave(u32),
 }
 
 struct Block { start: u32, end: u32, to: [u32; 2], used: bool }
@@ -122,6 +126,8 @@ struct Turn {
     head: u32, exit: u32,
     /// The variables in scope from this one on are those of one turn.
     scope: usize,
+    /// How many `let`s are not finished around it.
+    lets: usize,
     /// Its value.
     value: Val, ty: Tv,
 }
@@ -188,8 +194,21 @@ struct Flow<'p, 'a, 's> {
     late: Vec<(u32, Val, (u32, u32))>,
     /// Variables and temporary values in scope.
     scope: Vec<u32>,
-    /// Temporary values that last as long as the variable being declared.
-    lasting: Vec<u32>,
+    /// For each temporary value, after the declarations: its type.
+    owned: Vec<Tv>,
+    /// Finished operands that a `drop` has to look at if what is made after them does not end: where they are
+    /// in `borrows`, and their number in `scope`.
+    pending: Vec<(u32, u32)>,
+    /// What goes away when something panics, the last first: a variable or temporary value, and what follows.
+    ways: Vec<(u32, u32)>,
+    /// `scope` as it was when a way was last needed, and the way from each on.
+    way: Vec<(u32, u32)>,
+    left: Vec<loans::Left>,
+    /// The regions that the `drop` of a variable or temporary value may use.
+    ending: HashMap<u32, Val>,
+    /// For each `let` that is not finished: how much was in scope before it, and its temporary values that last as
+    /// long as the variable.
+    lets: Vec<(usize, Vec<u32>)>,
     /// What the pattern before the current guard binds.
     guarded: Vec<u32>,
     /// The line of the file that the function's text starts on.
@@ -225,7 +244,7 @@ fn start<'p, 'a, 's>(p: &'p Parser<'a>, c: &'p Checked, tt: &'p mut Types<'s>, (
         checked_bounds: HashMap::new(),
         calls: c.calls.iter().enumerate().map(|(i, c)| (c.node, i)).collect(),
         says: { let mut all = c.says.clone(); all.sort_unstable(); all },
-        sure, temp: c.decls.len() as u32, late: vec![], scope: vec![], lasting: vec![], guarded: vec![], first_line,
+        sure, temp: c.decls.len() as u32, late: vec![], scope: vec![], owned: vec![], pending: vec![], ways: vec![], way: vec![], left: vec![], ending: HashMap::new(), lets: vec![], guarded: vec![], first_line,
     }
 }
 fn is_constant(tt: &Types, sym: SymId) -> bool { sym == crate::instance::NOBODY || crate::sigs_fixed(tt.sigs, sym) == Some(true) }
@@ -401,28 +420,102 @@ impl Flow<'_, '_, '_> {
         crate::consts::lasts(self.p, types, id, sure)
     }
     /// A temporary value that can be borrowed.
-    fn temporary(&mut self) -> u32 {
+    fn temporary(&mut self, t: Tv) -> u32 {
         self.temp += 1;
+        self.owned.push(t);
         self.scope.push(self.temp - 1);
         self.temp - 1
+    }
+    /// The type of a variable or temporary value.
+    fn type_of(&self, v: u32) -> Tv { self.c.decls.get(v as usize).map_or_else(|| self.owned[v as usize - self.c.decls.len()], |d| d.ty) }
+    fn must_free(&self, t: Tv) -> bool { self.tt.owns(&self.tt.vars, t) && !self.tt.is_copy(&self.tt.vars, t) }
+    /// A finished operand of type `ty`, which goes away if what follows it does not end.
+    fn operand(&mut self, val: Val, ty: Tv, at: (u32, u32)) {
+        if self.full && !self.dead && val != NO && self.ends_late(ty) {
+            let v = self.temporary(ty);
+            self.late.push((v, val, at));
+            self.pending.push((self.borrows.len() as u32, v));
+        }
+        self.borrows.push(Borrow::value(val, ty, at));
+    }
+    /// What is on the stack from `base` on is used up.
+    fn let_go(&mut self, base: usize) {
+        self.borrows.truncate(base);
+        while let Some(&(_, v)) = self.pending.last().filter(|p| p.0 as usize >= base) {
+            self.pending.pop();
+            if let Some(i) = self.scope.iter().rposition(|x| *x == v) { self.scope.remove(i); }
+        }
+    }
+    /// As in rustc, everything that is called, checked or repeated can panic. Then what is in scope goes away:
+    /// what has a `drop` may use what it has, and what is freed must not be borrowed by that. Other
+    /// variables stay until the function is left, when only the caller can still have a loan of them.
+    fn panics(&mut self) {
+        if !self.full || self.dead || self.within.as_ref().is_some_and(|w| w.record) { return }
+        let lasting = self.lets.iter().any(|l| !l.1.is_empty());
+        let scope = if lasting { self.in_scope(0, 0) } else { std::mem::take(&mut self.scope) };
+        let same = scope.iter().zip(&self.way).take_while(|(a, b)| **a == b.0).count();
+        self.way.truncate(same);
+        for i in same..scope.len() {
+            let (v, next) = (scope[i], self.way.last().map_or(NONE, |w| w.1));
+            let goes = self.must_free(self.type_of(v)) && self.keeper(v).is_none();
+            let way = if goes { self.ending(v); self.ways.push((v, next)); self.ways.len() as u32 - 1 } else { next };
+            self.way.push((v, way));
+        }
+        if !lasting { self.scope = scope }
+        let way = self.way.last().map_or(NONE, |w| w.1);
+        if !matches!(self.events.last(), Some(Event::Panic(w)) if *w == way) || self.order.last().is_some_and(|b| self.blocks[*b as usize].start as usize == self.events.len()) { self.event(Event::Panic(way)) }
+    }
+    /// It panics, or ends the program.
+    fn stop(&mut self) { self.panics(); self.end([NONE; 2]) }
+    /// The regions that the `drop` of this variable or temporary value may use.
+    fn ending(&mut self, v: u32) -> Val {
+        if let Some(e) = self.ending.get(&v) { return *e }
+        let val = self.held_by(v).0;
+        let t = self.type_of(v);
+        let e = if val == NO || !self.ends_late(t) { NO } else {
+            let mut all = vec![];
+            self.looked_at(t, val, &mut vec![], &mut all);
+            self.pooled(&all)
+        };
+        self.ending.insert(v, e);
+        e
     }
     /// Everything in scope from `base` on goes away.
     fn kill(&mut self, base: usize) {
         if !self.full || self.dead { return }
-        for i in (base..self.scope.len()).rev() {
-            let v = self.scope[i];
+        // A `drop` can panic too.
+        if base > 0 && self.scope[base..].iter().any(|v| self.must_free(self.type_of(*v))) { self.panics() }
+        let gone = self.scope[base..].to_vec();
+        self.goes(&gone);
+    }
+    /// The same when it is left early, where the last `let`s are not finished, from that number on.
+    fn kill_early(&mut self, base: usize, lets: usize) {
+        if !self.full || self.dead { return }
+        if base > 0 { self.panics() }
+        let gone = self.in_scope(base, lets);
+        self.goes(&gone);
+    }
+    /// What is in scope, from `base` and that unfinished `let` on.
+    fn in_scope(&self, base: usize, lets: usize) -> Vec<u32> {
+        let mut all = vec![];
+        let mut lets = self.lets[lets..].iter().peekable();
+        for i in base..=self.scope.len() {
+            while let Some(l) = lets.next_if(|l| l.0 <= i) { all.extend(&l.1) }
+            all.extend(self.scope.get(i));
+        }
+        all
+    }
+    fn goes(&mut self, gone: &[u32]) {
+        for &v in gone.iter().rev() {
             // Its drop comes first, and uses what is in it: who borrows it must not be in there.
             let a = self.l.access(v, &[], How::Dead, (0, 0));
             self.event(Event::Check(a));
-            if let Some(d) = self.c.decls.get(v as usize) {
-                let held = self.held[v as usize];
-                if held != NO && self.ends_late(d.ty) { self.ends(v, held) }
-            }
-            else if let Some(value) = self.late.iter().find(|t| t.0 == v).map(|t| t.1) { self.ends(v, value) }
+            if self.ending(v) != NO { self.ends(v) }
         }
     }
-    /// This variable or temporary value, with these regions, goes away.
-    fn ends(&mut self, v: u32, held: Val) {
+    /// This variable or temporary value goes away.
+    fn ends(&mut self, v: u32) {
+        let held = self.ending(v);
         for i in 0..held.n { self.event(Event::End(self.l.pool[(held.at + i) as usize], v)) }
         self.empty(v);
     }
@@ -445,7 +538,7 @@ impl Flow<'_, '_, '_> {
             self.relate(value, ret, t, false, at);
         }
         self.uses(value, at);
-        self.kill(0);
+        self.kill_early(0, 0);
         self.end([NONE; 2]);
     }
     /// Put together a value of type `t` from these expressions: the part with that number, or an
@@ -461,7 +554,13 @@ impl Flow<'_, '_, '_> {
             return r;
         }
         let r = self.collect(t, &[(n.a, NONE)], at);
-        if n.op == VEC { self.value(n.b); }
+        if n.op == VEC {
+            let base = self.borrows.len();
+            self.operand(r, self.tt.get(t).map_or(ERR, |d| d.elem), at);
+            self.value(n.b);
+            self.let_go(base);
+            self.panics();
+        }
         r
     }
     fn collect(&mut self, t: Tv, parts: &[(u32, u32)], at: (u32, u32)) -> Val { self.collect_with(t, parts, NOTHING, at) }
@@ -473,7 +572,7 @@ impl Flow<'_, '_, '_> {
             // The quick walk does not see what is borrowed for longer than its own expression.
             self.clash |= !self.full && self.node(e).kind != K::Str && self.tt.holds(&self.tt.vars, want);
             let val = self.value(e);
-            self.borrows.push(Borrow::value(val, want, self.span(e)));
+            self.operand(val, want, self.span(e));
         }
         let more = if n.op & REST != 0 { self.other_fields(n, t) } else { vec![] };
         let r = if self.dead { NO } else { self.fresh(t, NONE) };
@@ -490,7 +589,7 @@ impl Flow<'_, '_, '_> {
                 self.lasting(sym, &named, &types, |f| f.tt.as_struct(t).map_or(vec![], |s| s.args.clone()), at);
             }
         }
-        self.borrows.truncate(base);
+        self.let_go(base);
         r
     }
 
@@ -505,7 +604,7 @@ impl Flow<'_, '_, '_> {
             let want = p.ty;
             self.clash |= !self.full && self.tt.holds(&self.tt.vars, want);
             let val = if self.dead { NO } else { self.take_at(&p, want, self.span(e), false) };
-            self.borrows.push(Borrow::value(val, want, self.span(e)));
+            self.operand(val, want, self.span(e));
             (e, i)
         }).collect()
     }
@@ -546,7 +645,11 @@ impl Flow<'_, '_, '_> {
                 Place { whole: val, val, ty, ..Place::new(n.c, vec![]) }
             }
             K::Field => { let mut p = self.behind(n.a, change); self.into_part(&mut p, n.b); p }
-            K::Deref => self.behind(n.a, change),
+            K::Deref => {
+                let p = self.behind(n.a, change);
+                if self.tt.as_struct(self.c.ty(n.a)).is_some_and(|s| !crate::instance::is_box(s.sym)) { self.panics() }
+                p
+            }
             K::Index | K::Part => {
                 let mut p = self.behind(n.a, change);
                 if p.called.is_none() && (n.kind == K::Part || self.tt.kind(p.ty) == Some(crate::types::Kind::Vec)) { p.called = Some(p.steps.len() as u32) }
@@ -557,6 +660,7 @@ impl Flow<'_, '_, '_> {
                 self.hold(&p, n, change);
                 for i in if n.kind == K::Part { [n.b, n.c] } else { [n.b, NONE] } { if i != NONE { self.value(i); } }
                 self.release(base, NO, (n.start, n.end));
+                self.panics();
                 // Even `let _ = a[0];` looks at `a`.
                 if !early { self.need(&p, self.span(n.a)); self.touch(&p, self.span(n.a)) }
                 self.into_element(&mut p);
@@ -579,7 +683,7 @@ impl Flow<'_, '_, '_> {
             K::Method if !self.full && self.refers(id) => { let mut p = self.behind(n.a, false); p.steps.push(INDEX); (p.frozen, p.ty) = (true, self.behind_type(self.c.ty(id))); p }
             _ => {
                 let value = self.value(id);
-                let root = if !self.full || self.dead || (!change || self.is_empty(id)) && self.lasts_anyway(id, self.sure) { NONE } else { self.temporary() };
+                let root = if !self.full || self.dead || (!change || self.is_empty(id)) && self.lasts_anyway(id, self.sure) { NONE } else { self.temporary(self.c.ty(id)) };
                 if root != NONE && value != NO && self.ends_late(self.c.ty(id)) { self.late.push((root, value, self.span(id))) }
                 Place { whole: value, val: value, ty: self.c.ty(id), ..Place::new(root, vec![]) }
             }
@@ -750,7 +854,10 @@ impl Flow<'_, '_, '_> {
         if self.full {
             if p.steps.is_empty() {
                 // The old value goes away.
-                if p.whole != NO && (p.root as usize) < self.c.decls.len() && self.ends_late(t) { for i in 0..p.whole.n { self.event(Event::End(self.l.pool[(p.whole.at + i) as usize], p.root)) } }
+                if p.whole != NO && (p.root as usize) < self.c.decls.len() {
+                    let held = self.ending(p.root);
+                    for i in 0..held.n { self.event(Event::End(self.l.pool[(held.at + i) as usize], p.root)) }
+                }
                 self.hand_over(value, p.whole, t, at)
             } else {
                 self.uses(value, at);
@@ -876,22 +983,28 @@ impl Flow<'_, '_, '_> {
                 let base = self.borrows.len();
                 let place = self.find(id, false);
                 self.borrow(place, Kind::Shared, at);
-                self.borrows.truncate(base);
+                self.let_go(base);
             }
             K::Ref => { self.value(n.a); }
-            K::Not | K::Neg | K::Cast => { let r = self.value(n.a); self.uses(r, at) }
+            K::Not | K::Neg | K::Cast => {
+                let r = self.value(n.a);
+                self.uses(r, at);
+                if n.kind == K::Neg && self.node(n.a).kind != K::Lit && !is_float_ty(self.c.ty(id)) { self.panics() }
+            }
             K::Repeat => return self.repeat(id, n, at),
-            K::Make if n.op == make::TEXT => self.look_at(&[n.a], at),
+            K::Make if n.op == make::TEXT => { self.look_at(&[n.a], at); self.panics() }
             K::Make => {
                 let v = if n.a != NONE { self.value(n.a) } else { NO };
                 let (t, from) = (self.c.ty(id), if n.a != NONE && self.is_ref(n.a) { v.inner() } else { v });
                 let r = if self.dead { NO } else { self.fresh(t, NONE) };
                 if n.op == make::ARRAY { self.uses(v, at); self.hand_over(from, r, t, at) } else { self.defines(r) }
+                self.panics();
                 return r;
             }
-            K::Exit => { if n.a != NONE { self.value(n.a); } self.end([NONE; 2]) }
+            K::Exit => { if n.a != NONE { self.value(n.a); } self.stop() }
             K::Raw if n.op == special::PTR_EQ => {
                 for i in n.b..n.b + n.c { self.look_at(&[self.p.extra[i as usize]], at) }
+                self.panics();
             }
             K::Raw if matches!(n.op, special::PTR_CAST | special::PTR_REF) => {
                 let a = self.p.extra[n.b as usize];
@@ -913,11 +1026,11 @@ impl Flow<'_, '_, '_> {
                 return r
             }
             K::Raw if matches!(n.op, crate::parse::special::ADDRESS | crate::parse::special::EXTENT) => self.look_at(&[self.p.extra[n.b as usize]], at),
-            K::Raw => for i in n.b..n.b + n.c { self.value(self.p.extra[i as usize]); },
+            K::Raw => { for i in n.b..n.b + n.c { self.value(self.p.extra[i as usize]); } self.panics() }
             K::Bin => {
                 // Comparing references borrows them.
                 let borrows = |f: &Self, n: Node| n.op >= CMP && f.is_ref(n.a);
-                if borrows(self, n) { self.look_at(&[n.a, n.b], at); return NO }
+                if borrows(self, n) { self.look_at(&[n.a, n.b], at); self.panics(); return NO }
                 let mut spine = vec![];
                 let mut left = id;
                 while self.node(left).kind == K::Bin && !borrows(self, self.node(left)) { spine.push(left); left = self.node(left).a }
@@ -929,6 +1042,7 @@ impl Flow<'_, '_, '_> {
                     let r = self.value(self.node(m).b);
                     self.uses(std::mem::replace(&mut l, NO), at);
                     self.uses(r, at);
+                    if self.checks(m) { self.panics() }
                 }
             }
             K::Concat => {
@@ -936,7 +1050,7 @@ impl Flow<'_, '_, '_> {
                 let mut left = id;
                 while self.node(left).kind == K::Concat { spine.push(left); left = self.node(left).a }
                 self.value(left);
-                for m in spine.into_iter().rev() { self.look_at(&[self.node(m).b], at) }
+                for m in spine.into_iter().rev() { self.look_at(&[self.node(m).b], at); self.panics() }
             }
             K::Same => {
                 let base = self.borrows.len();
@@ -944,6 +1058,7 @@ impl Flow<'_, '_, '_> {
                 self.asks(&[n.a, n.b], &[Known::PartialEq, Known::PartialOrd]);
                 self.compared([n.a, n.b], n.op >= CMP + 2);
                 self.release(base, NO, at);
+                self.panics();
             }
             K::AssertCmp => {
                 let base = self.borrows.len();
@@ -953,15 +1068,16 @@ impl Flow<'_, '_, '_> {
                     if self.full && !self.dead && let Some((sym, env)) = self.callee(call.0, call.1) { self.called(call.0, sym, &env, base, at); }
                 } else { self.look_on(&[n.a, n.b]); self.asks(&[n.a, n.b], &[Known::PartialEq, Known::Debug]); self.compared([n.a, n.b], false) }
                 self.use_from(base, at);
+                self.panics();
                 self.unless(n.c, base, at);
-                self.borrows.truncate(base);
+                self.let_go(base);
             }
             K::Print => {
                 let args = n.a as usize..(n.a + n.b) as usize;
                 let p = self.p;
                 if n.op == print::ARGS { return self.arguments_of(&p.extra[args], self.c.ty(id), at) }
                 self.look_at(&p.extra[args], at);
-                if n.op == print::PANIC { self.end([NONE; 2]) }
+                if n.op == print::PANIC { self.stop() } else { self.panics() }
             }
             K::And | K::Or => {
                 let join = self.label();
@@ -984,8 +1100,13 @@ impl Flow<'_, '_, '_> {
             K::Assign => {
                 let t = self.c.ty(n.a);
                 let r = self.value(n.b);
+                let base = self.borrows.len();
+                if self.full { self.operand(r, t, at) }
                 let p = self.find(n.a, true);
+                self.let_go(base);
                 if self.c.tys[n.a as usize] != ERR { self.assign(&p, at, r, t) }
+                // The old value goes away.
+                if self.full && self.must_free(t) { self.panics() }
             }
             K::AssignOp if self.c.ty(n.a) == STRING => {
                 let base = self.borrows.len();
@@ -993,6 +1114,7 @@ impl Flow<'_, '_, '_> {
                 self.borrow(place, Kind::Waiting, self.span(n.a));
                 self.look_on(&[n.b]);
                 self.release(base, NO, at);
+                self.panics();
             }
             K::AssignOp if n.c != 0 => {
                 let base = self.borrows.len();
@@ -1000,12 +1122,14 @@ impl Flow<'_, '_, '_> {
                 self.borrow(place, Kind::Waiting, self.span(n.a));
                 if self.tt.is_ref(self.c.ty(n.b)) { self.look_on(&[n.b]) } else { let r = self.value(n.b); self.uses(r, at) }
                 self.release(base, NO, at);
+                self.panics();
             }
             K::AssignOp => {
                 let r = self.value(n.b);
                 let p = self.find(n.a, true);
                 self.need(&p, self.span(n.a));
                 self.uses(r, at);
+                if self.checks(id) { self.panics() }
                 if self.c.tys[n.a as usize] != ERR { self.assign(&p, at, NO, UNIT) }
             }
             K::Block => {
@@ -1025,9 +1149,10 @@ impl Flow<'_, '_, '_> {
                 let (head, body, exit) = (self.label(), self.label(), self.label());
                 self.jump(head);
                 self.place(head);
+                self.panics();
                 let base = self.scope.len();
                 let no = self.label();
-                let turn = Turn { head, exit, scope: base, value: NO, ty: UNIT };
+                let turn = Turn { head, exit, scope: base, lets: self.lets.len(), value: NO, ty: UNIT };
                 self.loops.push(turn);
                 self.condition(n.a, body, no);
                 self.loops.pop();
@@ -1042,7 +1167,8 @@ impl Flow<'_, '_, '_> {
                 let value = self.fresh(self.c.ty(id), NONE);
                 self.jump(head);
                 self.place(head);
-                self.turn(n.a, Turn { head, exit, scope: self.scope.len(), value, ty: self.c.ty(id) });
+                if n.op != BLOCK { self.panics() }
+                self.turn(n.a, Turn { head, exit, scope: self.scope.len(), lets: self.lets.len(), value, ty: self.c.ty(id) });
                 if !self.dead { return value }
             }
             K::For => self.for_loop(n),
@@ -1051,11 +1177,13 @@ impl Flow<'_, '_, '_> {
                 let (ok, bad) = (self.label(), self.label());
                 self.condition(n.a, ok, bad);
                 self.place(bad);
-                if n.b != NONE { let base = self.scope.len(); self.value(n.b); self.scope.truncate(base) }
-                self.end([NONE; 2]);
+                let base = self.scope.len();
+                if n.b != NONE { self.value(n.b); }
+                self.stop();
+                self.scope.truncate(base);
                 self.place(ok);
             }
-            K::Panic => self.end([NONE; 2]),
+            K::Panic => self.stop(),
         }
         NO
     }
@@ -1067,7 +1195,7 @@ impl Flow<'_, '_, '_> {
         let p = self.find(n.a, kind == Kind::Mut);
         if n.op & (LASTS | FOREVER) != 0 && p.root != NONE && let Some(i) = self.scope.iter().position(|r| *r == p.root) && p.root as usize >= self.c.decls.len() {
             let temp = self.scope.remove(i);
-            if n.op & LASTS != 0 { self.lasting.push(temp) }
+            if n.op & LASTS != 0 && let Some(l) = self.lets.last_mut() { l.1.push(temp) }
         }
         if self.dead { return NO }
         if n.op & FOREVER != 0 && p.root != NONE && p.root as usize >= self.c.decls.len() && self.tt.holds_cell(&self.tt.vars, self.c.ty(whole_of(self.p, n.a))) {
@@ -1115,11 +1243,11 @@ impl Flow<'_, '_, '_> {
             let r = if n.a != NONE { self.value(n.a) } else { NO };
             return self.leave(r, at);
         }
-        let Some(&Turn { head, exit, scope, value, ty }) = self.loops.iter().rev().nth(n.b as usize) else { return self.end([NONE; 2]) };
+        let Some(&Turn { head, exit, scope, lets, value, ty }) = self.loops.iter().rev().nth(n.b as usize) else { return self.end([NONE; 2]) };
         if n.kind == K::Break && n.a != NONE {
             self.one_of(n.a, value, ty);
         }
-        self.kill(scope);
+        self.kill_early(scope, lets);
         self.jump(if n.kind == K::Break { exit } else { head });
     }
 
@@ -1134,9 +1262,9 @@ impl Flow<'_, '_, '_> {
         // The panic, which ends the block, prints what was looked at as well.
         let (n, p) = (self.node(message), self.p);
         self.look_at(&p.extra[n.a as usize..(n.a + n.b) as usize], self.span(message));
-        self.scope.truncate(scope);
         self.use_from(base, at);
-        self.end([NONE; 2]);
+        self.stop();
+        self.scope.truncate(scope);
         self.place(ok);
     }
 
@@ -1154,6 +1282,7 @@ impl Flow<'_, '_, '_> {
         let (head, body, exit) = (self.label(), self.label(), self.label());
         self.jump(head);
         self.place(head);
+        self.panics();
         // Every turn gives the variables a new value.
         let named = [n.flags & WILD == 0, self.p.extra[at + 4] != NONE && self.p.extra[at + 7] & FIRST_WILD == 0];
         let decls = [(2, named[0]), (6, named[1])].map(|(i, named)| if named { self.p.extra[at + i] } else { NONE });
@@ -1177,8 +1306,10 @@ impl Flow<'_, '_, '_> {
             if self.path_of[d as usize] != NONE { self.event(Event::Set(self.path_of[d as usize])) }
             if self.full { self.scope.push(d) }
         }
-        self.turn(n.c, Turn { head, exit, scope, value: NO, ty: UNIT });
-        self.borrows.truncate(base);
+        self.turn(n.c, Turn { head, exit, scope, lets: self.lets.len(), value: NO, ty: UNIT });
+        // What is left of it goes away.
+        if let Some(i) = self.pending.iter().find(|p| p.0 as usize >= base).and_then(|p| self.scope.iter().rposition(|x| *x == p.1)) { self.unwind(i) }
+        self.let_go(base);
     }
     /// What a loop goes over is evaluated, and stays borrowed for the whole loop. The first
     /// on the stack is what the items come from.
@@ -1187,7 +1318,7 @@ impl Flow<'_, '_, '_> {
         let base = self.borrows.len();
         match h.over {
             Over::Range => { let r = self.node(h.of); self.value(r.a); self.value(r.b); }
-            Over::Elements(By::Value) => { let v = self.value(h.of); self.borrows.push(Borrow::value(v, self.c.ty(h.of), at)) }
+            Over::Elements(By::Value) => { let v = self.value(h.of); self.operand(v, self.c.ty(h.of), at) }
             Over::Elements(by) if self.full => {
                 let place = self.behind(h.of, by == By::RefMut);
                 // The reference itself is used up, but not what it refers to.
@@ -1325,7 +1456,7 @@ impl Flow<'_, '_, '_> {
             for from in self.regions_of(val).to_vec() { self.l.flow(from, to, at) }
         }
         self.use_from(base, at);
-        self.borrows.truncate(base);
+        self.let_go(base);
         r
     }
     /// The same, but the borrows stay.
@@ -1416,7 +1547,7 @@ impl Flow<'_, '_, '_> {
                 }
                 self.borrows.push(Borrow::value(val, ty, at));
             }
-            Takes::Value => { let v = self.value(n.a); self.borrows.push(Borrow::value(v, self.c.ty(n.a), at)) }
+            Takes::Value => { let v = self.value(n.a); self.operand(v, self.c.ty(n.a), at) }
         }
         self.arguments(id, n, base)
     }
@@ -1459,7 +1590,7 @@ impl Flow<'_, '_, '_> {
                 self.borrow(place, kind, at);
             } else if self.full {
                 let val = self.value(a);
-                self.borrows.push(Borrow::value(val, self.c.ty(a), at));
+                self.operand(val, self.c.ty(a), at);
             } else if self.refers(a) && self.leads_somewhere(a) {
                 let place = self.find(a, false);
                 self.borrow(place, Kind::Shared, at);
@@ -1491,7 +1622,14 @@ impl Flow<'_, '_, '_> {
             self.relate(from, result, t, false, at);
         }
         self.release(base, result, self.span(id));
+        self.panics();
         result
+    }
+    /// Is there a check in this operator, with whole numbers, that can fail in rustc without `-O`?
+    fn checks(&self, id: u32) -> bool {
+        let n = self.node(id);
+        // Not `&`, `|` and `^`.
+        n.op < CMP && !matches!(n.op, 5..=7) && !is_float_ty(self.c.ty(n.a))
     }
 
     /// The arguments from `base` on become the parameters of a function. Gives its result.
@@ -1565,14 +1703,14 @@ impl Flow<'_, '_, '_> {
                 self.clash |= self.borrows[i + 1..].iter().any(|o| overlap(&b.place, &o.place));
             }
         }
-        self.borrows.truncate(base);
+        self.let_go(base);
     }
     fn use_from(&mut self, base: usize, at: (u32, u32)) { for i in base..self.borrows.len() { self.uses(self.borrows[i].val, at) } }
 
     fn let_stmt(&mut self, id: u32) {
         let n = self.node(id);
         let base = self.scope.len();
-        let outer = std::mem::take(&mut self.lasting);
+        self.lets.push((base, vec![]));
         if n.flags & WILD != 0 {
             // `_` takes nothing, so a place is only named: it may have been moved, but what
             // its variable has borrowed must still be there.
@@ -1580,7 +1718,7 @@ impl Flow<'_, '_, '_> {
                 let v = self.value(n.b);
                 if n.op == BIG_TY { self.typed(self.p.extra[n.a as usize + 3], self.c.ty(n.b), v, self.span(n.b)); }
             }
-            self.keep_lasting(base, outer);
+            self.keep_lasting(base);
             return;
         }
         let (d, t) = (n.c as usize, self.c.decls.get(n.c as usize).map_or(ERR, |d| self.tt.vars.settle(d.ty)));
@@ -1593,7 +1731,7 @@ impl Flow<'_, '_, '_> {
         }
         let path = self.path_of[d];
         if path != NONE { self.event(if n.b != NONE { Event::Set(path) } else { Event::Declare(path) }) }
-        self.keep_lasting(base, outer);
+        self.keep_lasting(base);
         if self.full { self.scope.push(n.c) }
     }
     /// The regions of the written type number `i`, which is `t`, for the value `v`.
@@ -1617,10 +1755,9 @@ impl Flow<'_, '_, '_> {
         self.in_body = outer;
     }
     /// End a `let`: its temporary values go away, but for those that last.
-    fn keep_lasting(&mut self, base: usize, outer: Vec<u32>) {
+    fn keep_lasting(&mut self, base: usize) {
         self.unwind(base);
-        self.scope.append(&mut self.lasting);
-        self.lasting = outer;
+        self.scope.extend(self.lets.pop().map_or(vec![], |l| l.1));
     }
 
     fn if_expr(&mut self, id: u32, mut n: Node) -> Val {

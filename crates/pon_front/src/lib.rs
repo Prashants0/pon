@@ -1153,7 +1153,8 @@ pub fn panic_policy(src: &str, items: &[Item], release: bool) -> pon_ir::Cleanup
     let mut observable = items.iter().any(|item| matches!(&item.sig, Sig::Impl(s)
         if s.methods.iter().any(|name| &**name == "drop")));
     let names = ["BufWriter", "LineWriter", "File", "OpenOptions", "ReadDir", "read_dir", "Child", "Command", "spawn", "scope", "catch_unwind"];
-    if names.iter().any(|name| src.contains(name)) {
+    // None of them can be reached without naming `std`.
+    if src.contains("std") && names.iter().any(|name| src.contains(name)) {
         let mut thread = false;
         let mut start = false;
         let mut process = false;

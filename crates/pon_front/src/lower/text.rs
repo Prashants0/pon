@@ -524,7 +524,7 @@ impl Lower<'_, '_, '_> {
         for i in 0..3 { self.set_word(p, i, zero) }
     }
     pub(super) fn panic_with(&mut self, out: Place, pos: Pos) {
-        if pon_ir::cleanup() { self.own(out, STRING) }
+        if self.cleanup { self.own(out, STRING) }
         let out = self.once(out);
         let (addr, len) = (self.word(out, 0), self.word(out, 2));
         self.emit(Inst::PanicBytes { addr, len, pos });

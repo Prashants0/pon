@@ -564,7 +564,7 @@ impl Lower<'_, '_, '_> {
         let t = self.c.vars.settle(self.c.ty(n.a));
         match n.op {
             special::LOUD => self.tt.observable_drop(&self.c.vars, t),
-            special::UNWINDS => pon_ir::cleanup(),
+            special::UNWINDS => self.cleanup,
             special::CAREFUL => [Known::Clone, Known::PartialEq, Known::PartialOrd, Known::Ord].iter().any(|k| self.tt.custom(&self.c.vars, t, *k))
                 || self.tt.any(&self.c.vars, t, &|t| self.tt.as_struct(t).is_some_and(|s| crate::is_std(s.sym) && self.tt.sigs.name(s.sym) == "RefCell")),
             _ => {

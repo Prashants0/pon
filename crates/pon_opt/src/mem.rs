@@ -311,6 +311,8 @@ pub enum Write {
     Object(u32),
     /// Everything that addresses of unknown origin lead to.
     Shared,
+    /// What is still there when a panic has left the function.
+    Outside,
     All,
 }
 impl Write {
@@ -322,6 +324,12 @@ impl Write {
             Write::At(w) => overlap(&w, p, s),
             Write::Object(id) => s.base(id) == p.base,
             Write::Shared => p.base != Base::Text && !s.alone(p),
+            Write::Outside => match p.base {
+                Base::Slot(_) | Base::Text => false,
+                // Nobody asks for the result of a call that panicked.
+                Base::Own(id) => { let t = s.thing(id); !(p.inside && (t.out || t.fresh && s.private[id as usize])) }
+                Base::At(_) => true,
+            },
             Write::All => p.base != Base::Text,
         }
     }
@@ -331,6 +339,8 @@ impl Write {
 /// that, and whether it writes it.
 pub fn touches(f: &Func, s: &Slots, lent: &[Lent], op: &Op, ty: Ty, range: impl Fn(Value) -> Option<(i64, i64)>, mut out: impl FnMut(Write, bool, bool)) {
     let count = |v: Value| known(f, v);
+    // What cleans up after a panic, here or in a caller, finds memory as it is now.
+    if op.can_panic(ty) && pon_ir::cleanup() { out(Write::Outside, true, false) }
     match *op {
         Op::Store { addr, off, a } => out(Write::At(place(f, s, addr, off as i64, f.ty(a).size() as u64, range).of_type(f.ty(a))), false, true),
         Op::Load { addr, off } => out(Write::At(place(f, s, addr, off as i64, ty.size() as u64, range).of_type(ty)), true, false),

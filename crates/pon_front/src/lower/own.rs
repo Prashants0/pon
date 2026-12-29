@@ -27,6 +27,8 @@ pub(super) struct Owned {
     pub lasts: bool,
     /// It is an argument or part of what is being put together, and goes with that.
     flight: bool,
+    /// That is a whole expression with temporary values of its own, so they and its parts go away in turn.
+    top: bool,
 }
 
 impl Lower<'_, '_, '_> {
@@ -48,13 +50,13 @@ impl Lower<'_, '_, '_> {
                     self.tt.observable_drop(&self.c.vars, t),
             },
         };
-        self.drops.push(Owned { what, on_panic, exits: vec![], gone: NONE, lasts: false, flight: false });
+        self.drops.push(Owned { what, on_panic, exits: vec![], gone: NONE, lasts: false, flight: false, top: false });
     }
     /// The same for a part of something that is not complete yet, until `disown`.
     pub(super) fn own_part(&mut self, p: Place, t: Tv) {
         let before = self.drops.len();
         self.own(p, t);
-        if let Some(o) = self.drops.get_mut(before) { o.flight = true }
+        if let Some(o) = self.drops.get_mut(before) { (o.flight, o.top) = (true, self.top) }
     }
     /// The same for a temporary value, which stays until the end of the statement, or with `lasts` as long as
     /// the variable. If that is left before, all that is not complete there goes away first.
@@ -64,7 +66,7 @@ impl Lower<'_, '_, '_> {
         if self.drops.len() == before { return }
         self.drops[before].lasts = lasts;
         let floor = self.floor.min(before);
-        let at = floor + self.drops[floor..before].iter().rposition(|o| !o.flight && (o.lasts || !lasts)).map_or(0, |i| i + 1);
+        let at = floor + self.drops[floor..before].iter().rposition(|o| o.top || !o.flight && (o.lasts || !lasts)).map_or(0, |i| i + 1);
         if at == before { return }
         for o in &mut self.drops[at..] { o.exits.clear() }
         self.drops[at..].rotate_right(1);
@@ -94,9 +96,26 @@ impl Lower<'_, '_, '_> {
         }
         self.drops.extend(kept.into_iter().rev());
     }
+    /// End the statement that makes these variables: its temporary values, from `temps` on, go away, but for those
+    /// that last. If one of them panics, the variables are there already.
+    pub(super) fn declared(&mut self, temps: usize, mut names: Vec<Owned>) {
+        let count = names.len();
+        let early = self.cleanup && count > 0 && self.drops.len() > temps;
+        if early {
+            for o in &mut self.drops[temps..] { o.exits.clear() }
+            self.drops.splice(temps..temps, names.drain(..));
+        }
+        self.unwind(temps + if early { count } else { 0 });
+        for o in &mut self.drops[temps..] { o.lasts = false }
+        if early && self.drops.len() > temps + count {
+            for o in &mut self.drops[temps..] { o.exits.clear() }
+            self.drops[temps..].rotate_left(count);
+        }
+        self.drops.append(&mut names);
+    }
     /// Free the same, and give what that was, which other ways may still have to free.
     pub(super) fn free_from(&mut self, base: usize) -> Vec<Owned> {
-        if pon_ir::cleanup() {
+        if self.cleanup {
             let leaving = self.drops.split_off(base);
             for o in &leaving { self.own_what(o.what) }
             for o in leaving.iter().rev() { self.drops.pop(); self.free(o.what) }
@@ -106,7 +125,7 @@ impl Lower<'_, '_, '_> {
         self.drops.split_off(base)
     }
     pub(super) fn delay(&mut self, label: Label, rest: Rest, count: usize) {
-        let live = if pon_ir::cleanup() && !self.cleaning { self.drops[..count].iter().map(|o| o.what).collect() } else { vec![] };
+        let live = if self.cleanup && !self.cleaning { self.drops[..count].iter().map(|o| o.what).collect() } else { vec![] };
         self.rest.push((label, self.depth, rest, live))
     }
     pub(super) fn pad(&mut self) -> Option<Label> {
@@ -161,7 +180,7 @@ impl Lower<'_, '_, '_> {
             What::Tail(at, next, end, elem) => self.drop_elements(at, Held::Local(next), end, elem),
             What::Rest(vec, next, elem) => {
                 let base = self.drops.len();
-                if pon_ir::cleanup() && !self.cleaning { self.own_what(What::Buffer(Place::Locals(vec))) }
+                if self.cleanup && !self.cleaning { self.own_what(What::Buffer(Place::Locals(vec))) }
                 self.drop_elements(Place::Ptr(Local(vec), 0), Held::Local(next), Held::Local(Local(vec + 2)), elem);
                 self.drops.truncate(base);
                 self.free_buffer(Place::Locals(vec));
@@ -172,8 +191,15 @@ impl Lower<'_, '_, '_> {
     pub(super) fn drop_value(&mut self, p: Place, t: Tv) {
         let t = self.c.vars.settle(t);
         if self.dead || !self.tt.owns(&self.c.vars, t) { return }
+        // If one part panics, the others go away before the program aborts. That takes a function.
+        if self.cleaning && self.tt.as_struct(t).is_none() && self.tt.observable_drop(&self.c.vars, t) {
+            let p = self.in_memory(p, t);
+            let (callee, at) = (self.helper_of(t, Helper::Drop), self.address(p));
+            self.run(callee, vec![at], Ty::Unit);
+            return;
+        }
         match self.tt.get(t) {
-            Some(d) if d.kind == Kind::Array && pon_ir::cleanup() && !self.cleaning => {
+            Some(d) if d.kind == Kind::Array && self.cleanup && !self.cleaning => {
                 if !matches!(p, Place::Locals(_)) { return self.drop_elements(p, Held::Num(0), Held::Num(d.len), d.elem) }
                 let base = self.drops.len();
                 let e = self.layout(d.elem);
@@ -191,7 +217,7 @@ impl Lower<'_, '_, '_> {
                 let v = self.steady(v, CF);
                 let len = self.held(v.len);
                 let base = self.drops.len();
-                if pon_ir::cleanup() && !self.cleaning { self.own_what(What::Buffer(p)) }
+                if self.cleanup && !self.cleaning { self.own_what(What::Buffer(p)) }
                 self.drop_elements(v.at, Held::Num(0), len, d.elem);
                 self.drops.truncate(base);
                 self.free_words(p);
@@ -199,7 +225,7 @@ impl Lower<'_, '_, '_> {
                 self.place_label(none);
             }
             None if self.has_own(t, Known::Drop) && self.shape(t).mark.is_none() => self.if_set(p, |l| { l.ask_trait(Known::Drop, "drop", t, &[p], None); }),
-            None if matches!(p, Place::Locals(_)) && self.shape(t).mark.is_none() => self.drop_fields(p, t),
+            None if matches!(p, Place::Locals(_)) && self.shape(t).mark.is_none() && !(self.cleaning && self.tt.observable_drop(&self.c.vars, t)) => self.drop_fields(p, t),
             None => {
                 let p = self.in_memory(p, t);
                 let (callee, at) = (self.helper_of(t, Helper::Drop), self.address(p));
@@ -226,7 +252,7 @@ impl Lower<'_, '_, '_> {
     }
     pub(super) fn drop_fields(&mut self, p: Place, t: Tv) {
         self.for_ways(p, t, |l, ty| l.tt.owns(&l.c.vars, ty), |l, (first, count)| {
-            if pon_ir::cleanup() && !l.cleaning {
+            if l.cleanup && !l.cleaning {
                 let base = l.drops.len();
                 for i in (first..first + count).rev() {
                     let (p, t) = l.field(p, t, i);
@@ -326,7 +352,7 @@ impl Lower<'_, '_, '_> {
         self.each(from, to, |l, i| {
             let p = l.at_index(at, i, e);
             let base = l.drops.len();
-            if pon_ir::cleanup() && !l.cleaning {
+            if l.cleanup && !l.cleaning {
                 let next = l.new_local(Ty::Usize);
                 let v = l.emit(Inst::Get(i));
                 l.emit(Inst::Set(next, v));
@@ -474,7 +500,7 @@ impl Lower<'_, '_, '_> {
                     for i in 0..d.len {
                         self.clone_value(Self::element(from, e, i), Self::element(to, e, i), d.elem);
                         // If a later one panics, these go away from the first on.
-                        if pon_ir::cleanup() && i + 1 < d.len && !self.cleaning {
+                        if self.cleanup && i + 1 < d.len && !self.cleaning {
                             self.own_part(Self::element(to, e, i), d.elem);
                             for o in &mut self.drops[base..] { o.exits.clear() }
                             if self.drops.len() > base { self.drops[base..].rotate_right(1) }
@@ -530,7 +556,7 @@ impl Lower<'_, '_, '_> {
             for i in first..first + count {
                 let ((from, f), (to, _)) = (l.field(from, t, i), l.field(to, t, i));
                 if !whole || !l.copies(f) { l.clone_value(from, to, f) }
-                if pon_ir::cleanup() && !l.cleaning && i + 1 < first + count { let f = l.c.vars.settle(f); l.own_part(to, f) }
+                if l.cleanup && !l.cleaning && i + 1 < first + count { let f = l.c.vars.settle(f); l.own_part(to, f) }
             }
             l.drops.truncate(base);
         });
@@ -560,7 +586,7 @@ impl Lower<'_, '_, '_> {
         let at = self.word(to, 0);
         if let Place::Ptr(l, _) = new { self.emit(Inst::Set(l, at)); }
         let base = self.drops.len();
-        if pon_ir::cleanup() && !self.cleaning { self.own_what(What::Buffer(to)) }
+        if self.cleanup && !self.cleaning { self.own_what(What::Buffer(to)) }
         let prev_clone = self.clone_pos.take();
         self.each(Held::Num(0), self.held(v.len), |l, i| {
             let (from, to) = (l.at_index(v.at, i, e), l.at_index(new, i, e));
@@ -572,7 +598,7 @@ impl Lower<'_, '_, '_> {
     /// Do something, and if it panics, free this.
     pub(super) fn making(&mut self, what: What, make: impl FnOnce(&mut Self)) {
         let base = self.drops.len();
-        if pon_ir::cleanup() && !self.cleaning { self.own_what(what) }
+        if self.cleanup && !self.cleaning { self.own_what(what) }
         make(self);
         self.drops.truncate(base);
     }

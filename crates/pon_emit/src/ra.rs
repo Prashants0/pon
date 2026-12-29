@@ -382,7 +382,7 @@ impl Ra {
             for i in (s.start..s.end).rev() {
                 let m = &is.code[i as usize];
                 let is_call = matches!(m.k, K::Call | K::Print)
-                    || pon_ir::cleanup() && matches!(m.k, K::Trap | K::Bounds)
+                    || matches!(m.k, K::Trap | K::Bounds) && pon_ir::cleanup()
                         && matches!(&is.code[s.end as usize - 1], crate::isel::Mi { k: K::Branch, enc: 0, .. });
                 if is_call { self.calls.push(i); }
                 if m.d != NONE && !self.stacked(m.d) {

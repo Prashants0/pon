@@ -37,7 +37,7 @@ impl Lower<'_, '_, '_> {
                 let p = self.stable(p, later);
                 let (home, value) = self.field(p, t, 0);
                 let new = if arg == NONE { Place::Zero } else { self.aside(arg, value) };
-                let out = if n.op == method::INSERT_VALUE && pon_ir::cleanup() {
+                let out = if n.op == method::INSERT_VALUE && self.cleanup {
                     // The new value is there before the old one goes away.
                     let out = self.new_place(t, false);
                     self.copy(p, out, t);
@@ -46,7 +46,7 @@ impl Lower<'_, '_, '_> {
                 let way = self.constant(tag, (arg != NONE) as u64);
                 self.store(p, tag, way);
                 if arg != NONE { self.copy(new, home, value) }
-                if n.op == method::INSERT_VALUE && pon_ir::cleanup() { self.drop_value(out, t) }
+                if n.op == method::INSERT_VALUE && self.cleanup { self.drop_value(out, t) }
                 if n.op == method::INSERT_VALUE { return self.refer(home, result, to) }
                 self.landed(out, t, to);
                 NO_VALUE
@@ -156,7 +156,7 @@ impl Lower<'_, '_, '_> {
                     self.end(Term::Branch { cond, then: both, els: one });
                     self.place_label(both);
                     let kept = self.drops.len();
-                    if pon_ir::cleanup() { self.own_part(with, given) }
+                    if self.cleanup { self.own_part(with, given) }
                     self.lose(p, t, 0, moved);
                     self.drops.truncate(kept);
                     self.drop_value(with, given);
@@ -188,7 +188,7 @@ impl Lower<'_, '_, '_> {
     /// Free a part of the value of type `t` at `p`.
     fn lose(&mut self, p: Place, t: Tv, part: u32, moved: bool) {
         let (from, ty) = self.field(p, t, part);
-        if moved && pon_ir::cleanup() && self.tt.owns(&self.c.vars, ty) {
+        if moved && self.cleanup && self.tt.owns(&self.c.vars, ty) {
             // If that panics, nobody else may free it once more.
             let aside = self.new_place(ty, false);
             self.copy(from, aside, ty);

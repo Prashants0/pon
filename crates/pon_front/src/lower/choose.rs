@@ -669,7 +669,7 @@ impl Lower<'_, '_, '_> {
         self.choose(&m, |l, arm, _| {
             let body = word(l, arm, 2);
             match goal {
-                Goal::To(to) => { l.expr(body, to); l.unwind(base); l.jump(join) }
+                Goal::To(to) => { l.whole(body, to); l.unwind(base); l.jump(join) }
                 Goal::Fork(yes, no, all) => {
                     if l.drops.len() == before { l.condition(body, yes, no, all) } else {
                         // Its value alone goes on.
@@ -720,9 +720,7 @@ impl Lower<'_, '_, '_> {
         for o in &mut rest { o.lasts = n.flags & HELD != 0 }
         self.drops.append(&mut rest);
         if n.flags & HELD != 0 && m.loud { self.drops[base - 1].lasts = true }
-        self.unwind(temps);
-        for o in &mut self.drops[temps..] { o.lasts = false }
-        self.drops.append(&mut names);
+        self.declared(temps, names);
     }
 
     /// `x?`

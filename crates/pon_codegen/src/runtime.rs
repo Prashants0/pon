@@ -233,7 +233,13 @@ fn find_caller() -> CompiledFn {
 // that frame's saved registers and branches back here with the next LR.
 fn unwind() -> CompiledFn {
     let mut a = Asm::default();
-    a.put(&[mov(17, LR), mov(12, LR)]);
+    a.address(9, Target::Panicking);
+    a.put(&[ldr_x(10, 9, 1), shifted(SUBS, true, ZR, 10, FP, LSL, 0)]);
+    let other = a.skip(b_cond(NE));
+    print(&mut a, 2, "panic in a destructor during cleanup\nthread caused non-unwinding panic. aborting.\n");
+    a.import(Import::C(CFn::Abort));
+    a.land(other);
+    a.put(&[str_x(FP, 9, 0), mov(17, LR), mov(12, LR)]);
     a.call(Target::Runtime(Runtime::FindSite));
     a.put(&[mov(LR, 17), movn(false, 11, 0x8000, 1), shifted(SUBS, false, ZR, 13, 11, LSL, 0)]);
     let found = a.skip(b_cond(NE));
@@ -254,14 +260,12 @@ fn propagate(a: &mut Asm) {
     a.branch(Target::Runtime(Runtime::Unwind));
 }
 
+// The first word says which frame is cleaned up, if any, and the second
+// which one was when the last panic began: a `drop` that it has called may
+// clean up after itself, but if the panic gets there, the program aborts.
 fn start_unwind(a: &mut Asm) {
     a.address(9, Target::Panicking);
-    a.put(&[ldr_x(10, 9, 0)]);
-    let first = a.skip(cbz(true, 10));
-    print(a, 2, "panic in a destructor during cleanup\nthread caused non-unwinding panic. aborting.\n");
-    a.import(Import::C(CFn::Abort));
-    a.land(first);
-    a.put(&[movz(true, 10, 1, 0), str_x(10, 9, 0)]);
+    a.put(&[ldr_x(10, 9, 0), str_x(10, 9, 1), movz(true, 10, 1, 0), str_x(10, 9, 0)]);
 }
 
 fn panic(report: Option<u32>) -> CompiledFn {

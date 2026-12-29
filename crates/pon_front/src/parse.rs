@@ -308,6 +308,8 @@ pub const NO_TY: u8 = 0xFF;
 pub const ERR_TY: u8 = 0xFE;
 /// The written type is in `Parser::types`.
 pub const BIG_TY: u8 = 0xFD;
+/// `&raw const a` or `&raw mut a`: a Cast of the Ref at `a`.
+pub const RAW_TY: u8 = 0xFC;
 /// For a Call.
 pub const TYPED: u8 = 0xFC;
 pub const CMP: u8 = 10;
@@ -967,6 +969,13 @@ impl<'a> Parser<'a> {
         true
     }
 
+    /// After `&raw`: is it no variable, but `const` or `mut` follows?
+    fn raw_borrow(&mut self) -> bool {
+        let rest = self.lx.src[self.lx.end as usize..].trim_ascii_start();
+        let word = rest.iter().position(|c| !c.is_ascii_alphanumeric() && *c != b'_').unwrap_or(rest.len());
+        matches!(&rest[..word], b"const" | b"mut")
+    }
+
     /// Unary operators, `return` and `break`, then a postfix expression.
     fn prefix(&mut self) -> u32 {
         let start = self.lx.start;
@@ -977,16 +986,23 @@ impl<'a> Parser<'a> {
                 self.nest += 1;
                 if self.nest > MAX_NEST { return self.too_deep(start) }
                 self.lx.next();
+                let raw = matches!(t, T::And | T::AndAnd) && self.lx.tok == T::Ident && self.src(self.lx.start, self.lx.end) == b"raw" && self.raw_borrow();
+                if raw { self.lx.next() }
                 let mutable = matches!(t, T::And | T::AndAnd) && self.lx.tok == T::Mut;
-                if mutable { self.lx.next() }
+                if mutable || raw { self.lx.next() }
                 let e = self.prefix();
                 self.nest -= 1;
                 let end = self.nodes[e as usize].end;
                 if t == T::Minus && self.nodes[e as usize].kind == K::Lit { self.nodes[e as usize].flags |= NEGLIT }
                 let up = self.up(if mutable { ASG } else { 0 }, &[e]);
                 let kind = match t { T::Minus => K::Neg, T::Not => K::Not, T::Star => K::Deref, _ => K::Ref };
-                if t != T::AndAnd { return self.mk(kind, mutable as u8, start, end, [e, 0, 0], up) }
-                let e = self.mk(kind, mutable as u8, start + 1, end, [e, 0, 0], up);
+                let first = start + (t == T::AndAnd) as u32;
+                let mut e = self.mk(kind, mutable as u8, first, end, [e, 0, 0], up);
+                if raw {
+                    let up = self.up(0, &[e]);
+                    e = self.mk(K::Cast, RAW_TY, first, end, [e, mutable as u32, 0], up);
+                }
+                if t != T::AndAnd { return e }
                 let up = self.up(0, &[e]);
                 self.mk(kind, 0, start, end, [e, 0, 0], up)
             }

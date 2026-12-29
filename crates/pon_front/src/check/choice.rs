@@ -817,7 +817,12 @@ impl<'s> Checker<'_, '_, 's> {
         let base = self.scope.len();
         let by_ref = std::mem::replace(&mut self.by_ref, false);
         self.takes(p, n.b, t);
-        if self.by_ref && !matches!(self.node(n.b).kind, K::Path | K::Field | K::Index | K::Deref) { self.p.nodes[id as usize].flags |= HELD }
+        if self.by_ref && !matches!(self.node(n.b).kind, K::Path | K::Field | K::Index | K::Deref) { self.p.nodes[id as usize].flags |= HELD } else if self.by_ref {
+            // `let ref r = *c.borrow();` is `let r = &*c.borrow();`.
+            let mut of = n.b;
+            while let node @ Node { kind: K::Field | K::Index | K::Deref, .. } = self.node(of) { of = if node.kind == K::Deref && node.op == LENT { node.b } else { node.a } }
+            if of != n.b && self.node(of).kind == K::Ref { self.extend(of, LASTS) }
+        }
         self.by_ref = by_ref;
         self.covers.push((id, t));
         if n.c == NONE { return }

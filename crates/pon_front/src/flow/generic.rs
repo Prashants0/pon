@@ -218,6 +218,34 @@ impl<'s> Flow<'_, '_, 's> {
         let Some(d) = self.tt.get(t).filter(|_| !self.tt.is_ref(t)) else { return false };
         if d.kind.is_compound() { self.tt.parts_of(d).iter().any(|p| self.uses_late(*p, seen)) } else { self.uses_late(d.elem, seen) }
     }
+    /// The regions in a value of this type that something in it may use when it goes away: those of a type with a
+    /// `drop`, but not those of what is only beside it.
+    pub(super) fn looked_at(&mut self, t: Tv, v: Val, seen: &mut Vec<(Tv, Vec<u32>)>, out: &mut Vec<u32>) {
+        let t = self.tt.vars.settle(t);
+        let run = self.regions_of(v).to_vec();
+        if run.is_empty() || !self.ends_late(t) { return }
+        // The same type again with the same lifetimes adds nothing.
+        if seen.iter().any(|s| s.0 == t && s.1 == run) { return }
+        let all = |out: &mut Vec<u32>| for r in &run { if !out.contains(r) { out.push(*r) } };
+        if is_param(t) || self.tt.is_object(t) || seen.len() > 50 { return all(out) }
+        let parts: Vec<Tv> = if let Some(s) = self.tt.as_struct(t) {
+            if s.marked() || is_std(s.sym) && LATE.contains(&self.tt.sigs.name(s.sym)) { return all(out) }
+            if s.closure.is_none() && is_std(s.sym) {
+                let args = s.args.clone();
+                let (_, types) = self.arguments_in(t, v);
+                for (a, run) in args.iter().zip(&types) { let v = self.pooled(run); self.looked_at(*a, v, seen, out) }
+                return;
+            }
+            self.tt.fields_of(s).iter().map(|f| f.ty).collect()
+        } else if let Some(d) = self.tt.get(t).filter(|_| !self.tt.is_ref(t)) {
+            if !d.kind.is_compound() { return self.looked_at(d.elem, v, seen, out) }
+            self.tt.parts_of(d).to_vec()
+        } else { return };
+        seen.push((t, run));
+        for (i, p) in parts.iter().enumerate() {
+            if self.ends_late(*p) { let v = self.part_val(t, i as u32, v); self.looked_at(*p, v, seen, out) }
+        }
+    }
     /// What a type demands of the lifetimes in it, which are `run`.
     fn well_formed(&mut self, t: Tv, run: &[u32], at: (u32, u32)) {
         let t = self.tt.vars.settle(t);

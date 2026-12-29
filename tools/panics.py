@@ -2,7 +2,7 @@
 """panics.py PON [GROUP..]: library operations with a panic at each drop, clone, comparison and call, against rustc.
 V=1 shows the outputs. rustc's answers are kept in W.
 Rust leaves open: the state of a slice after a panic in a sort (vec 31-33), the order of a HashMap (hash 8). Of a value that is
-already in the return place Rust drops nothing (make 18, iter 8, 17, 36). Trees made of many entries have another shape (btree)."""
+already in the return place Rust drops nothing (iter 8, 17, 36). Trees made of many entries have another shape (btree)."""
 import sys,os,subprocess,hashlib,json
 from concurrent.futures import ThreadPoolExecutor
 import tempfile

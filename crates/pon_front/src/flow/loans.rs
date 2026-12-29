@@ -181,6 +181,11 @@ impl Loans {
     }
 }
 
+/// What a panic finds: a way in `Flow::ways`, those on it that have a value and a `drop` that may use what
+/// is in that, and the regions of these.
+#[derive(PartialEq)]
+pub(super) struct Left { way: u32, who: Vec<u32>, regions: Vec<u32> }
+
 /// What holds at one place in the graph.
 struct Table { words: usize, rows: Vec<u64> }
 impl Table {
@@ -203,8 +208,11 @@ impl Flow<'_, '_, '_> {
         self.l.close(&mut sets);
         if self.within.is_some() { self.check_closure() } else { self.check_outer() }
         if self.l.loans.is_empty() { return }
+        // A panic matters only if a `drop` may then use a loan, or if something is lent to the caller.
+        let outer: Vec<u32> = self.l.outer.iter().map(|o| o.region).chain(self.l.hidden.iter().copied()).collect();
+        let panics = self.ways.iter().any(|w| self.ending[&w.0] != NO) || outer.iter().any(|r| sets.row(*r as usize).iter().any(|w| *w != 0));
         // For each block, the regions of variables that have no value at its end.
-        let empty = if self.events.iter().any(|e| matches!(e, Event::End(..))) { self.settle_ends() } else { Table::new(self.blocks.len(), 0) };
+        let empty = if panics || self.events.iter().any(|e| matches!(e, Event::End(..))) { self.settle_ends() } else { Table::new(self.blocks.len(), 0) };
         let live = self.liveness(&empty);
         // After each event, the loans that something has which is still used.
         let count = self.l.loans.len();
@@ -219,18 +227,20 @@ impl Flow<'_, '_, '_> {
             alive.fill(0);
             for t in self.blocks[b].to { if t != NONE { for (a, l) in alive.iter_mut().zip(live.row(t as usize)) { *a |= l } } }
             for (a, e) in alive.iter_mut().zip(empty.row(b)) { *a &= !e }
-            for r in self.l.outer.iter().map(|o| o.region).chain(self.l.hidden.iter().copied()) { put(&mut alive, r, true) }
+            for r in &outer { put(&mut alive, *r, true) }
             for r in bits(&alive) { for l in bits(sets.row(r as usize)) { holders[l as usize] += 1 } }
             for (l, h) in holders.iter().enumerate() { put(&mut active, l as u32, *h > 0) }
             for e in (self.blocks[b].start..self.blocks[b].end).rev() {
                 kept.row_mut(e as usize).copy_from_slice(&active);
-                let (r, on) = match self.events[e as usize] { Event::Def(r) => (r, false), Event::Use(r, _) => (r, true), _ => continue };
-                if has(&alive, r) == on || !on && self.l.is_outer(r) { continue }
-                put(&mut alive, r, on);
-                for l in bits(sets.row(r as usize)) {
-                    let h = &mut holders[l as usize];
-                    if on { *h += 1 } else { *h -= 1 }
-                    put(&mut active, l, *h > 0);
+                let (regions, on) = self.touched(e);
+                for &r in regions {
+                    if has(&alive, r) == on || !on && self.l.is_outer(r) { continue }
+                    put(&mut alive, r, on);
+                    for l in bits(sets.row(r as usize)) {
+                        let h = &mut holders[l as usize];
+                        if on { *h += 1 } else { *h -= 1 }
+                        put(&mut active, l, *h > 0);
+                    }
                 }
             }
             starts.row_mut(b).copy_from_slice(&active);
@@ -272,11 +282,38 @@ impl Flow<'_, '_, '_> {
                             }
                         }
                     }
+                    Event::Leave(i) if s[..words].iter().any(|w| *w != 0) => {
+                        if let Some((l, at)) = self.left_lent(i, &s[..words], &sets, &outer) { self.clash(l, How::Dead, at, (b, e.wrapping_sub(1)), &sets, &mut told) }
+                    }
                     _ => {}
                 }
                 self.advance(e, &kept, &mut s);
             }
         }
+    }
+    /// The regions that get a value or are used by this event, and whether they are used.
+    fn touched(&self, e: u32) -> (&[u32], bool) {
+        match &self.events[e as usize] {
+            Event::Def(r) => (std::slice::from_ref(r), false),
+            Event::Use(r, _) => (std::slice::from_ref(r), true),
+            Event::Leave(i) => (&self.left[*i as usize].regions, true),
+            _ => (&[], true),
+        }
+    }
+    /// Of the active loans, one of something that goes away after a panic while what has the loan may still be
+    /// looked at: by its own `drop`, by one that comes later, or by the caller.
+    fn left_lent(&self, i: u32, active: &[u64], sets: &Table, outer: &[u32]) -> Option<(u32, (u32, u32))> {
+        let left = &self.left[i as usize];
+        let next = |w: u32| Some(w).filter(|n| *n != NONE);
+        let chain: Vec<u32> = std::iter::successors(next(left.way), |w| next(self.ways[*w as usize].1)).map(|w| self.ways[w as usize].0).collect();
+        bits(active).find_map(|l| {
+            let loan = &self.l.loans[l as usize];
+            let from = chain.iter().position(|v| *v == loan.root).unwrap_or(chain.len());
+            let dead = Access { root: loan.root, steps: (0, 0), how: How::Dead, at: (0, 0) };
+            let holds = |r: &u32| has(sets.row(*r as usize), l);
+            let used = || outer.iter().any(holds) || chain[from..].iter().any(|v| left.who.contains(v) && self.regions_of(self.ending[v]).iter().any(holds));
+            (self.l.forbids(loan, &dead, true) && used()).then(|| (l, self.held_by(loan.root).1))
+        })
     }
 
     fn enter(&self, b: usize, entry: &Table, starts: &Table, s: &mut [u64]) {
@@ -301,18 +338,26 @@ impl Flow<'_, '_, '_> {
         for (i, k) in kept.row(e as usize).iter().enumerate() { active[i] &= k; begun[i] &= k }
     }
 
-    /// Make a use of each `End` at which the variable may still have its value. As in rustc, its regions matter
-    /// only where it may have one: gives those that do not at the end of each block.
+    /// Make a use of each `End` at which the variable may still have its value, and find out for each `Panic` which
+    /// may. As in rustc, its regions matter only where it may have one: gives those that do not at the end of each block.
     fn settle_ends(&mut self) -> Table {
-        let roots: Vec<u32> = self.events.iter().filter_map(|e| if let Event::End(_, v) = e { Some(*v) } else { None }).fold(vec![], |mut all, v| { if !all.contains(&v) { all.push(v) } all });
-        let first: Vec<u32> = roots.iter().map(|v| self.regions_of(self.held_by(*v).0)[0]).collect();
-        let step = |e: Event, s: &mut [u64]| {
-            let (i, on) = match e { Event::Def(r) => (first.iter().position(|f| *f == r), true), Event::Gone(v) => (roots.iter().position(|o| *o == v), false), _ => return };
-            if let Some(i) = i { put(s, i as u32, on) }
+        let mut roots: Vec<u32> = self.events.iter().filter_map(|e| if let Event::End(_, v) = e { Some(*v) } else { None }).chain(self.ways.iter().map(|w| w.0).filter(|v| self.ending[v] != NO)).collect();
+        roots.sort_unstable();
+        roots.dedup();
+        // By the first region of each.
+        let mut first: Vec<(u32, u32)> = roots.iter().enumerate().map(|(i, v)| (self.regions_of(self.held_by(*v).0)[0], i as u32)).collect();
+        first.sort_unstable();
+        let index = |v: u32| roots.binary_search(&v).ok().map(|i| i as u32);
+        let step = |e: Event, s: &mut [u64]| match e {
+            Event::Def(r) => for f in &first[first.partition_point(|f| f.0 < r)..] { if f.0 == r { put(s, f.1, true) } else { break } },
+            Event::Gone(v) => if let Some(i) = index(v) { put(s, i, false) },
+            _ => {}
         };
         let mut has_value = Table::new(self.blocks.len(), roots.len());
         // Parameters have one from the start.
-        for (i, f) in first.iter().enumerate() { if self.l.is_outer(*f) || !self.events.iter().any(|e| matches!(e, Event::Def(r) if r == f)) { put(has_value.row_mut(0), i as u32, true) } }
+        let mut defined = vec![false; self.l.marks.len()];
+        for e in &self.events { if let Event::Def(r) = e { defined[*r as usize] = true } }
+        for (r, i) in &first { if self.l.is_outer(*r) || !defined[*r as usize] { put(has_value.row_mut(0), *i, true) } }
         let (mut change, mut s) = (true, vec![0u64; has_value.words]);
         while change {
             change = false;
@@ -324,20 +369,39 @@ impl Flow<'_, '_, '_> {
             }
         }
         let mut empty = Table::new(self.blocks.len(), self.l.marks.len());
+        let mut left: Vec<Left> = vec![];
+        let mut last: HashMap<u32, u32> = HashMap::new();
         for i in 0..self.order.len() {
             let b = self.order[i] as usize;
             s.copy_from_slice(has_value.row(b));
             for e in self.blocks[b].start..self.blocks[b].end {
                 let e = e as usize;
-                if let Event::End(r, v) = self.events[e] {
-                    let still = roots.iter().position(|o| *o == v).is_some_and(|i| has(&s, i as u32));
-                    self.events[e] = if still { Event::Use(r, self.held_by(v).1) } else { Event::Gone(v) };
-                } else { step(self.events[e], &mut s) }
+                match self.events[e] {
+                    Event::End(r, v) => self.events[e] = if index(v).is_some_and(|i| has(&s, i)) { Event::Use(r, self.held_by(v).1) } else { Event::Gone(v) },
+                    Event::Panic(way) => {
+                        let (mut who, mut at) = (vec![], way);
+                        while at != NONE {
+                            let (v, next) = self.ways[at as usize];
+                            if index(v).is_some_and(|i| has(&s, i)) { who.push(v) }
+                            at = next;
+                        }
+                        // Mostly the same as at the last one on this way.
+                        let k = match last.get(&way) { Some(k) if left[*k as usize].who == who => *k, _ => {
+                            let regions = who.iter().flat_map(|v| self.regions_of(self.ending[v]).to_vec()).collect();
+                            left.push(Left { way, who, regions });
+                            left.len() as u32 - 1
+                        } };
+                        last.insert(way, k);
+                        self.events[e] = Event::Leave(k);
+                    }
+                    other => step(other, &mut s),
+                }
             }
             for (i, v) in roots.iter().enumerate() {
                 if !has(&s, i as u32) { for r in self.regions_of(self.held_by(*v).0) { put(empty.row_mut(b), *r, true) } }
             }
         }
+        self.left = left;
         empty
     }
     /// For each block, the regions that may be used from its start on.
@@ -346,8 +410,8 @@ impl Flow<'_, '_, '_> {
         let (mut live, mut defs) = (Table::new(self.blocks.len(), regions), Table::new(self.blocks.len(), regions));
         for &b in &self.order {
             for e in self.blocks[b as usize].start..self.blocks[b as usize].end {
-                let (r, on) = match self.events[e as usize] { Event::Def(r) => (r, false), Event::Use(r, _) => (r, true), _ => continue };
-                if !on { put(defs.row_mut(b as usize), r, true) } else if !has(defs.row(b as usize), r) { put(live.row_mut(b as usize), r, true) }
+                let (regions, on) = self.touched(e);
+                for &r in regions { if !on { put(defs.row_mut(b as usize), r, true) } else if !has(defs.row(b as usize), r) { put(live.row_mut(b as usize), r, true) } }
             }
         }
         let mut change = true;
@@ -461,17 +525,23 @@ impl Flow<'_, '_, '_> {
 
     /// The next use of something that has the loan, after an event of a block.
     fn next_use(&self, loan: u32, (b, e): (u32, u32), sets: &Table) -> Option<(u32, (u32, u32))> {
+        // A panic last: that it matters is the least expected.
+        let mut panic = None;
         let mut seen = vec![false; self.blocks.len()];
-        let mut work = std::collections::VecDeque::from([(b, e + 1)]);
+        let mut work = std::collections::VecDeque::from([(b, e.wrapping_add(1))]);
         while let Some((b, from)) = work.pop_front() {
             for e in from..self.blocks[b as usize].end {
                 if let Event::Use(r, at) = self.events[e as usize] && has(sets.row(r as usize), loan) { return Some((r, at)) }
+                if panic.is_none() && let Event::Leave(i) = self.events[e as usize] {
+                    let who = self.left[i as usize].who.iter();
+                    panic = who.filter_map(|v| self.regions_of(self.ending[v]).iter().find(|r| has(sets.row(**r as usize), loan)).map(|r| (*r, self.held_by(*v).1))).next();
+                }
             }
             for t in self.blocks[b as usize].to {
                 if t != NONE && !std::mem::replace(&mut seen[t as usize], true) { work.push_back((t, self.blocks[t as usize].start)) }
             }
         }
-        None
+        panic
     }
 
     fn clash(&mut self, loan: u32, how: How, at: (u32, u32), event: (u32, u32), sets: &Table, told: &mut Vec<(u32, u32)>) {
