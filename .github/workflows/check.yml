@@ -81,12 +81,13 @@ jobs:
                   getline as usize, getenv as usize, ferror as usize, fflush as usize,
                   fwrite as usize, __errno_location as usize, signal as usize,
               ];
-              println!("{} {} {}", v[0] ^ (strerror as usize) ^ (mmap as usize), 1.7f64.exp().to_bits(), 1.7f32.exp().to_bits());
+              let acc = std::hint::black_box(v).iter().fold(0usize, |a, &b| a ^ b);
+              println!("{} {} {}", acc ^ (strerror as usize) ^ (mmap as usize), 1.7f64.exp().to_bits(), 1.7f32.exp().to_bits());
           }
           EOF
-          rustc --edition=2024 -O /tmp/probe_vers.rs -o /tmp/probe_vers
+          rustc --edition=2024 -O -Clink-arg=-lm /tmp/probe_vers.rs -o /tmp/probe_vers
           echo "=== rustc readelf --dyn-syms ==="
-          readelf -W --dyn-syms /tmp/probe_vers | grep UND
+          readelf -W --dyn-syms /tmp/probe_vers | grep UND | sort -k8
           echo "=== rustc readelf -V ==="
           readelf -V /tmp/probe_vers
       - name: Probe pon ELF bindings (versioned vs unversioned)
@@ -103,8 +104,8 @@ jobs:
           EOF
           target/release/pon build --no-daemon /tmp/math_check.pon -o /tmp/math_pon
           rustc --edition=2024 -O /tmp/math_check.pon -o /tmp/math_rs
-          echo "=== pon ELF readelf --dyn-syms -V ==="
-          readelf -W --dyn-syms -V /tmp/math_pon
+          echo "=== pon ELF readelf -D --dyn-syms ==="
+          readelf -D -W --dyn-syms /tmp/math_pon
           echo "=== LD_DEBUG=bindings pon ELF ==="
           LD_DEBUG=bindings /tmp/math_pon 2>&1 | grep -E "binding file /tmp/math_pon.*(exp|log|pow)" || true
           echo "=== compare outputs: rustc vs pon build vs pon run ==="

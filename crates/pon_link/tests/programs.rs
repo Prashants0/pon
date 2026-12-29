@@ -121,9 +121,9 @@ fn verify(path: &Path, used: &[Import]) {
     }
     #[cfg(target_os = "linux")]
     {
-        let text = tool(&["readelf", "-h", "-l", "-d", "-r", "--dyn-syms", "-V"], path);
+        let text = tool(&["readelf", "-h", "-l", "-d", "-r"], path);
         assert!(text.contains("AArch64") && text.contains("DYN") && text.contains("libc.so.6"), "{text}");
-        let syms = tool(&["readelf", "-W", "--dyn-syms"], path);
+        let syms = tool(&["readelf", "-D", "-W", "--dyn-syms"], path);
         for i in Import::ALL {
             let sym = i.symbol_for(Platform::LinuxArm64);
             if sym.is_empty() { continue; }
@@ -404,7 +404,7 @@ fn mistakes_are_errors() {
     let p = Owned::new(start(), vec![nop]);
     let mut program = p.program();
     program.funcs.push(ProgramFn { sym: SymId(0), line: 1, code: &p.funcs[0] });
-    has(macho(&program).unwrap_err(), "function 0 is defined twice");
+    has(link(&program, None, Platform::host()).unwrap_err(), "function 0 is defined twice");
 }
 
 fn unused_runtime_and_tables_are_omitted() {
@@ -413,13 +413,13 @@ fn unused_runtime_and_tables_are_omitted() {
     rt_with_table.tables.push(std::sync::Arc::new(Table { writable: vec![], bytes: marker.clone(), links: vec![], funcs: vec![] }));
     let mut p_unused = Owned::new(start(), vec![Asm::new().op(RET).done()]);
     p_unused.runtime.push((Runtime::FormatF64, rt_with_table.clone()));
-    let bin_unused = macho(&p_unused.program()).unwrap();
-    assert!(!bin_unused.windows(marker.len()).any(|w| w == marker.as_slice()), "unused runtime table leaked into Mach-O");
+    let bin_unused = link(&p_unused.program(), None, Platform::host()).unwrap();
+    assert!(!bin_unused.windows(marker.len()).any(|w| w == marker.as_slice()), "unused runtime table leaked into binary");
 
     let mut p_used = Owned::new(start(), vec![Asm::new().op(FRAME).bl(Target::Runtime(Runtime::FormatF64)).op(UNFRAME).op(RET).done()]);
     p_used.runtime.push((Runtime::FormatF64, rt_with_table));
-    let bin_used = macho(&p_used.program()).unwrap();
-    assert!(bin_used.windows(marker.len()).any(|w| w == marker.as_slice()), "used runtime table missing from Mach-O");
+    let bin_used = link(&p_used.program(), None, Platform::host()).unwrap();
+    assert!(bin_used.windows(marker.len()).any(|w| w == marker.as_slice()), "used runtime table missing from binary");
 }
 
 /// The front end counts what it makes by itself from 2^31.
@@ -432,12 +432,12 @@ fn functions_with_high_numbers() {
     let mut program = p.program();
     (program.funcs[1].sym, program.funcs[1].line, program.funcs[2].sym) = (SymId(MADE | 5), 40, SymId(MADE));
     let want = outcome(Exit::Code(42), "", "");
-    assert_eq!(run_file(&write_executable("high", &macho(&program).unwrap())), want);
+    assert_eq!(run_file(&write_executable("high", &link(&program, None, Platform::host()).unwrap())), want);
     assert_eq!(run_image(&Image::load(&program).unwrap(), Path::new("/"), ""), want);
     program.funcs[2].sym = SymId(MADE | 1);
-    assert!(macho(&program).unwrap_err().contains("function 2147483648 is not defined"));
+    assert!(link(&program, None, Platform::host()).unwrap_err().contains("function 2147483648 is not defined"));
     program.funcs[2].sym = SymId(MADE | 5);
-    assert!(macho(&program).unwrap_err().contains("function 2147483653 is defined twice"));
+    assert!(link(&program, None, Platform::host()).unwrap_err().contains("function 2147483653 is defined twice"));
 }
 
 fn branches_out_of_range_are_errors() {
@@ -650,13 +650,14 @@ fn glibc_symbol_versioning() {
     #[cfg(target_os = "linux")]
     {
         // Program that calls exp(0.5) so we can compare versioned vs unversioned ELF bindings.
-        let mut a = Asm::new();
-        a.prologue(0);
-        // fmov d0, #0.5  (0x1e661000)
-        a.w(0x1e66_1000);
-        a.bl(Target::Import(Import::C(CFn::Exp)));
-        a.epilogue(0);
-        let p = Owned::new(start(), vec![a.done()]);
+        let main = Asm::new()
+            .op(FRAME)
+            .op(0x1e66_1000) // fmov d0, #0.5
+            .bl(Target::Import(Import::C(CFn::Exp)))
+            .op(UNFRAME)
+            .op(RET)
+            .done();
+        let p = Owned::new(start(), vec![main]);
         let prog = p.program();
         let ver_path = write_executable("glibc_ver", &pon_link::elf_arm64(&prog).unwrap());
         let unver_path = write_executable("glibc_unver", &pon_link::elf_arm64_unversioned(&prog).unwrap());
