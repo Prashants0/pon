@@ -1,0 +1,139 @@
+// Variables with the name of a struct or variant, and `Self` as a value.
+reserved-name | fn main() { #[derive(Debug)] struct X(i32); let X = |v: i32| v + 10; println!("{:?}", X(2)); }
+reserved-name | struct S(i32); fn main() { let S = 3; }
+type-mismatch | struct S; fn main() { let S = 3; }
+ok | struct S; fn main() { let S = S; }
+type-mismatch | enum E { A } fn main() { use E::A; let A = 3; }
+ok | enum E { A } fn main() { use E::A; let A = E::A; }
+ok | enum E { A } use E::A; fn main() { let A = E::A; println!("x"); }
+reserved-name | enum E { A(i32) } use E::A; fn main() { let A = 3; }
+reserved-name | enum E { A(i32) } use E::*; fn main() { let A = 3; }
+ok | enum E { A { x: i32 } } use E::*; fn main() { let A = 3; }
+ok | struct S { a: i32 } fn main() { let S = 3; println!("{S}"); }
+reserved-name | struct S(i32); fn f(S: i32) {} fn main() { }
+type-mismatch | struct S; fn f(S: i32) {} fn main() { }
+ok | struct S; fn f(S: S) {} fn main() { }
+reserved-name | struct S(i32); fn main() { let f = |S| 3; f(3); }
+type-mismatch | struct S; fn main() { let f = |S: i32| 3; f(3); }
+reserved-name | struct S(i32); fn main() { for S in 0..3 {} }
+type-mismatch | struct S; fn main() { for S in 0..3 {} }
+reserved-name | struct S(i32); fn main() { match 3 { S => {} } }
+type-mismatch | struct S; fn main() { match 3 { S => {} } }
+reserved-name | struct S(i32); fn main() { if let S = 3 { } }
+reserved-name | struct S(i32); fn main() { let (a, S) = (1, 2); }
+reserved-name | struct S(i32); fn main() { let Some(S) = Some(2) else { return }; }
+reserved-name | struct S(i32); fn main() { match Some(3) { Some(S) => {}, None => {} } }
+reserved-name | struct S(i32); fn main() { match Some(3) { Some(S @ 1..5) => {}, _ => {} } }
+reserved-name | struct S(i32); fn main() { let mut S = 3; S = 4; }
+reserved-name | struct S; fn main() { let mut S = 3; S = 4; }
+reserved-name | struct S; fn main() { let ref S = 3; }
+reserved-name | struct S(i32); struct P { S: i32 } fn main() { let P { S } = P { S: 3 }; }
+ok | struct S(i32); struct P { S: i32 } fn main() { let P { S: x } = P { S: 3 }; println!("{x}"); }
+type-mismatch | struct S; struct P { S: i32 } fn main() { let P { S } = P { S: 3 }; }
+reserved-name | const K: i32 = 3; fn main() { let K = 3; }
+reserved-name | const K: i32 = 3; fn f(K: i32) {} fn main() { }
+refutable-pattern | const K: i32 = 3; struct P { K: i32 } fn main() { let P { K } = P { K: 3 }; }
+ok | const K: i32 = 3; struct P { K: i32 } fn main() { if let P { K } = (P { K: 3 }) { println!("y"); } }
+reserved-name | static K: i32 = 3; fn main() { let K = 3; }
+reserved-name | static K: i32 = 3; fn f(K: i32) {} fn main() { }
+reserved-name | static K: i32 = 3; fn main() { match 3 { K => {} } }
+reserved-name | struct s(i32); fn main() { let s = 3; }
+type-mismatch | struct s; fn main() { let s = 3; }
+reserved-name | mod m { pub struct S(pub i32); pub const K: i32 = 3; pub struct U; } use m::*; fn main() { let S = 3; }
+type-mismatch | mod m { pub struct S(pub i32); pub const K: i32 = 3; pub struct U; } use m::*; fn main() { let U = 3; }
+reserved-name | mod m { pub struct S(pub i32); pub const K: i32 = 3; pub struct U; } use m::S as R; fn main() { let R = 3; }
+ok | mod m { pub struct S(pub i32); pub const K: i32 = 3; pub struct U; } fn main() { let S = 3; let U = 4; let K = 5; println!("{S}{U}{K}"); }
+reserved-name | mod m { pub struct S(pub i32); pub fn f() { let S = 3; } } fn main() { m::f(); }
+ok | fn K() {} fn main() { let K = 3; println!("{K}"); }
+ok | fn main() { { struct S(i32); } let S = 3; println!("{S}"); }
+rust unsupported | fn main() { let S = 3; println!("{S}"); { struct S(i32); println!("{}", S(4).0); } }
+reserved-name | struct S(i32); fn main() { let c = |a: (i32, i32)| { let (S, b) = a; b }; c((1, 2)); }
+ok | trait T { fn f(S: i32); } struct S(i32); fn main() { }
+reserved-name | trait T { fn f(&self, S: i32) {} } struct S(i32); fn main() { }
+reserved-name | use std::cmp::Reverse; fn main() { let Reverse = 3; }
+ok | fn main() { let None = Some(3) else { return }; }
+reserved-name | fn main() { let Some = 3; }
+reserved-name | fn main() { let Ok = 3; }
+type-mismatch | fn main() { let None = 3; }
+ok | fn main() { let Reverse = 3; println!("{Reverse}"); }
+type-mismatch | use std::cmp::Ordering::*; fn main() { let Less = 3; }
+ok | type T = i32; fn main() { let T = 3; println!("{T}"); }
+ok | struct S(i32); type T = S; fn main() { let T = 3; println!("{T}"); }
+type-mismatch | fn main() { match 3 { None => {} _ => {} } }
+reserved-name | struct S(i32); fn main() { while let S = 3 { break; } }
+reserved-name | struct S(i32); fn main() { let [S, b] = [1, 2]; }
+reserved-name | struct S(i32); fn main() { let &S = &2; }
+reserved-name | struct S(i32); fn main() { let S @ 3 = 3 else { return }; }
+ok | struct S; fn main() { match S { S => println!("s") } }
+ok | struct S; fn main() { let x = Some(S); if let Some(S) = x { println!("s") } }
+ok | struct S(i32); fn f<const S: usize>() {} fn main() { }
+reserved-name | struct S(i32); fn main() { let ref S = 3; }
+reserved-name | struct S; fn main() { match S { S @ S => {} } }
+ok | mod m { pub struct S(i32); } use m::S; fn main() { let S = 3; println!("{S}"); }
+reserved-name | mod m { pub struct S(pub i32); } use m::S as s; fn main() { let s = 3; println!("{s}"); }
+reserved-name | struct W<T>(T); fn main() { let W = 3; }
+type-mismatch | use std::marker::PhantomData; fn main() { let PhantomData = 3; }
+ok | struct S(i32); impl S { fn f(&self, x: i32) -> i32 { let y = x; y + self.0 } } fn main() { println!("{}", S(1).f(2)); }
+ok | struct S(i32); struct Q { a: i32 } fn main() { let (a, b) = (S(1), Q { a: 2 }); let Q { a: c } = b; let f = |x: i32, (y, z): (i32, i32)| x + y + z; println!("{} {c} {}", a.0, f(1, (2, 3))); }
+ok | enum E { A(i32), B } fn main() { let A = 3; let B = 4; println!("{A}{B}"); }
+ok | enum E { A(i32), B } fn f() { use E::*; } fn main() { let A = 3; let B = 4; println!("{A}{B}"); }
+ok | enum E { A(i32), B } fn main() { let A = 3; println!("{A}"); { use E::*; let x = A(3); if let A(y) = x { println!("{y}"); } } }
+rust unsupported | struct S; fn main() { let S; S = S; }
+ok | struct S; fn main() { let S: S = S; let a = S; let b = S; println!("x"); }
+reserved-name | struct S(i32); fn main() { let v: Vec<i32> = vec![1].into_iter().map(|S| S + 1).collect(); }
+ok | struct S; impl S { fn g(&self) -> i32 { 4 } } fn f(S: S, a: i32) -> i32 { S.g() + a } fn main() { println!("{}", f(S, 3)); for S in [S, S] { println!("{}", S.g()); } let h = |S, a: i32| { let q = S; q.g() + a }; println!("{}", h(S, 1)); }
+ok | struct S; fn f(S: S) {} fn main() { f(S); }
+reserved-name | const K: i32 = 3; fn main() { let mut K = 3; }
+reserved-name | const K: i32 = 3; fn main() { let ref K = 3; }
+reserved-name | const K: i32 = 3; fn main() { let K @ 1 = 3 else { return }; }
+ok | mod m { pub struct S(pub i32); } use m::S as s; fn main() { let x = s; println!("{}", x(3).0); }
+not-printable | mod m { pub struct S(pub i32); } use m::S as s; fn main() { println!("{s}"); }
+ok | mod m { pub struct S(pub i32); } use m::S as s; fn main() { println!("{}", s(3).0); }
+ok | mod m { pub struct S; } use m::S as s; fn main() { let x = s; match x { s => println!("x") } }
+ok | mod m { pub struct S; impl S { pub fn g(&self) -> i32 { 3 } } } use m::S as s; fn main() { println!("{}", s.g()); }
+unsupported | struct s(i32); fn main() { println!("{s}"); }
+rust unsupported | struct s(i32); fn main() { println!("{}", s(3).0); }
+ok | fn g() { struct S(i32); } fn main() { let S = 3; println!("{S}"); }
+ok | fn main() { { struct S; } let S = 3; println!("{S}"); }
+rust unsupported | fn main() { { struct S; let S = S; } let S = 3; println!("{S}"); }
+type-mismatch | fn main() { { struct S; let S = 3; } }
+reserved-name | fn main() { { let S = 3; struct S(i32); } }
+reserved-name | fn main() { let c = |x: i32| { struct S(i32); let S = x; }; c(3); }
+reserved-name | struct S(i32); fn main() { let S = 3; println!("{S}"); let T = S + 1; }
+ok | struct S(i32); fn main() { let x = S; println!("{}", x(3).0); }
+ok | struct S(i32); fn main() { let v: Vec<S> = vec![1, 2].into_iter().map(S).collect(); println!("{}", v[1].0); }
+ok | enum E { A(i32) } use E::*; fn main() { let v: Vec<E> = vec![1, 2].into_iter().map(A).collect(); println!("{}", v.len()); let y = A; if let A(z) = y(4) { println!("{z}"); } }
+ok | enum E { A(i32) } fn main() { use E::A as B; let y = B; if let E::A(z) = y(4) { println!("{z}"); } }
+ok | struct S(i32, i32); impl S { fn f() -> i32 { let g = Self; g(1, 2).1 } } fn main() { println!("{}", S::f()); }
+ok | mod m { pub struct S(pub i32); } use m::S as s; fn main() { let v: Vec<s> = vec![1, 2].into_iter().map(s).collect(); println!("{}", v[1].0); }
+ok | mod m { pub struct S(pub i32); } fn main() { let v: Vec<m::S> = vec![1, 2].into_iter().map(m::S).collect(); println!("{}", v[1].0); }
+rust unsupported | struct s(i32); fn main() { let v: Vec<s> = vec![1, 2].into_iter().map(s).collect(); println!("{}", v[1].0); }
+rust unsupported | struct s; fn main() { let x = s; }
+rust unsupported | struct s(i32); fn main() { let s(x) = s(3); println!("{x}"); }
+ok | use std::cmp::Reverse; fn main() { let mut v = vec![1, 3, 2]; v.sort_by_key(|x| Reverse(*x)); let w: Vec<Reverse<i32>> = v.iter().copied().map(Reverse).collect(); println!("{:?}", w); }
+ok | #[derive(Clone, Copy)] struct S; fn main() { let v = vec![0; 2]; for (i, S) in v.iter().map(|_| S).enumerate() { println!("{i}"); } }
+ok | struct S; impl S { fn new() -> Self { Self } fn g(&self) -> i32 { 5 } } fn main() { println!("{}", S::new().g()); }
+ok | struct S(i32); impl S { fn f(v: Vec<i32>) -> Vec<Self> { v.into_iter().map(Self).collect() } } fn main() { println!("{}", S::f(vec![1, 2])[1].0); }
+unknown-variable | struct S { a: i32 } impl S { fn f() -> Self { Self } } fn main() { }
+unknown-variable | enum S { A } impl S { fn f() -> Self { Self } } fn main() { }
+ok | #[derive(PartialEq)] struct S; impl S { fn f(self) -> bool { self == Self } } fn main() { println!("{}", S.f()); }
+ok | trait T { fn f() -> Self; } struct S; impl T for S { fn f() -> Self { Self } } fn main() { S::f(); println!("k"); }
+unknown-variable | trait T: Sized { fn f() -> Self { Self } } fn main() { }
+ok | struct W<T>(T); impl<T> W<T> { fn f(t: T) -> Self { let g = Self; g(t) } } fn main() { println!("{}", W::f(4).0); }
+ok | struct S; impl S { fn f(self) -> i32 { match self { Self => 3 } } } fn main() { println!("{}", S.f()); }
+ok | mod m { pub struct S; impl S { pub fn f() -> Self { Self } pub fn g(&self) -> i32 { 2 } } } fn main() { println!("{}", m::S::f().g()); }
+type-mismatch | impl i32x { fn f() { Self } } struct i32x; fn main() {}
+unknown-variable | fn f() { let x = Self; } fn main() {}
+unknown-variable | trait T { fn f(&self) { Self; } } fn main() {}
+ok | struct S; impl S { const K: Self = Self; } fn main() { let _k = S::K; }
+ok | struct S; impl S { fn f() -> [Self; 2] { [Self, Self] } } fn main() { println!("{}", S::f().len()); }
+ok | #[derive(Clone, Copy)] struct S; impl S { fn f() -> S { let a = Self; let b = &Self; *b } fn g() { let s = |x: Self| 3; println!("{}", s(Self)); } } fn main() { S::f(); S::g(); }
+ok | struct S(i32); impl S { fn f() { if let Some(Self(x)) = Some(4).map(Self) { println!("{x}"); } } } fn main() { S::f(); }
+// Imported unit variant of multi-variant enum is refutable in irrefutable bindings (zb04).
+refutable-pattern | enum E { V, W } use E::V; fn main() { let V = E::W; }
+refutable-pattern | enum E { V, W } use E::V; fn take(V: E) {} fn main() { take(E::W); }
+refutable-pattern | enum E { V, W } use E::V; fn main() { for V in [E::V, E::W] {} }
+refutable-pattern | enum E { V, W } use E::V; fn main() { let f = |V: E| {}; f(E::W); }
+refutable-pattern | enum E { V, W } use E::*; fn main() { let V = E::W; }
+refutable-pattern | enum E { V, W } fn main() { use E::V; let V = E::W; }
+refutable-pattern | use std::cmp::Ordering::*; fn main() { let Less = Equal; }

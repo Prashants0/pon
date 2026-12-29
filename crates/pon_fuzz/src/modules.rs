@@ -1,0 +1,46 @@
+//! `modules`: random programs of many modules, and what an edit makes of them. What Pon accepts rustc must
+//! accept too, and both programs must print the same. What only Pon refuses it must call unsupported.
+use crate::fuzz::{Options, case_seed};
+use crate::trees::Tree;
+use crate::util::*;
+use std::sync::Mutex;
+
+pub fn main(t: &Tools, o: &Options) -> i32 {
+    let failures: Mutex<Vec<String>> = Mutex::default();
+    // How many both accept, both refuse, and only Pon refuses but says so.
+    let counts = Mutex::new([0usize; 3]);
+    parallel(o.cases, o.jobs, |i| {
+        let seed = case_seed(o.seed, i);
+        let mut r = Rng::new(seed);
+        let file = t.fresh("rs");
+        let tree = Tree::new(&mut |n| r.below(n), o.functions, &mut |text| { write(&file, text); t.pon(&["check", "--no-daemon"], &file, 20).ok() });
+        for step in 0..5 {
+            let (mut now, mut label) = (tree.clone(), String::from("as it is"));
+            if step > 0 { label = (0..1 + r.below(2)).map(|_| now.edit(&mut |n| r.below(n))).collect() }
+            write(&file, now.text());
+            let ours = t.pon(&["run", "--no-daemon"], &file, 20);
+            let said = ours.err_text();
+            let problem = match (said.contains("error["), t.judge_run(&file)) {
+                (false, Ok(w)) => { counts.lock().unwrap()[0] += 1; (w.stdout != ours.stdout || w.code != ours.code).then(|| format!("rustc: {}\n{}\nPon: {}\n{}{said}", w.status(), w.out_text(), ours.status(), ours.out_text())) }
+                (false, Err(e)) => Some(format!("Pon accepts what rustc refuses\n{}", clip(&e, 1500))),
+                (true, Err(_)) => { counts.lock().unwrap()[1] += 1; None }
+                (true, Ok(_)) if said.contains("error[unsupported]") || said.contains("Pon wants a `use`") => { counts.lock().unwrap()[2] += 1; None }
+                (true, Ok(_)) => Some(format!("Pon refuses what rustc accepts\n{}", clip(&said, 1500))),
+            };
+            let Some(problem) = problem else { continue };
+            let path = t.failures.join(format!("modules_{seed}_{step}.rs"));
+            write(&path, now.text());
+            eprintln!("--- seed {seed}, {label}\n{}\n{problem}\n", path.display());
+            let mut f = failures.lock().unwrap();
+            f.push(format!("{}: {}", problem.lines().next().unwrap_or(""), path.display()));
+            if f.len() >= o.stop_after { return false }
+        }
+        let _ = std::fs::remove_file(&file);
+        true
+    });
+    let (failures, c) = (failures.into_inner().unwrap(), counts.into_inner().unwrap());
+    println!("both accept {}, both refuse {}, only Pon refuses and calls it unsupported {} (seed {})", c[0], c[1], c[2], o.seed);
+    println!("PROBLEMS: {}", failures.len());
+    for f in &failures { println!("  {f}") }
+    !failures.is_empty() as i32
+}

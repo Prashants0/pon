@@ -49,7 +49,7 @@ ok | enum E { A(String, Box<E>), B } fn f(e: Box<E>) -> String { match *e { E::A
 type-mismatch | fn main() { let x = Box::new(1); let y: i32 = x; }
 type-mismatch | fn main() { let x: Box<i32> = 1; }
 ok | fn main() { let v: Vec<Box<dyn Fn(i32) -> i32>> = vec![]; }
-rust unsupported | fn main() { let x: Box<str> = "a".into(); }
+ok | fn main() { let x: Box<str> = "a".into(); }
 ok | fn main() { let x = Box::new(()); println!("{x:?}"); let y = Box::new([0u8; 0]); println!("{y:?}"); }
 ok | fn main() { let a = Box::new(10); let r: &i32 = &a; let s = &*a; println!("{} {}", r, s); let t: &Box<i32> = &a; println!("{} {}", t, **t); }
 ok | struct P { x: i32 } impl P { fn take(self) -> i32 { self.x } fn m(&mut self) { self.x += 1 } } fn main() { let mut b = Box::new(P { x: 1 }); b.m(); b.x += 1; println!("{}", b.take()); }
