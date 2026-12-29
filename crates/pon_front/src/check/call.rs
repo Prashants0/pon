@@ -121,6 +121,7 @@ impl<'p, 's> Checker<'_, 'p, 's> {
     /// All types that can be known are: numbers get the usual ones, and what is still wanted is told.
     pub(super) fn settle_wants(&mut self) {
         self.select();
+        if !self.cast_wants.is_empty() { self.tt.wants.append(&mut self.cast_wants) }
         if self.tt.wants.is_empty() && self.open.is_empty() { return }
         for i in 0..self.tt.vars.0.len() {
             let t = match self.tt.vars.0[i].get() { INT => I32, FLOAT => F64, _ => continue };

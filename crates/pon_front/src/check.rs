@@ -218,6 +218,9 @@ pub struct Checker<'p, 'a, 's> {
     /// Negations whose operand's type was not yet known.
     negs: Vec<u32>,
     casts: Vec<u32>,
+    /// Trait selection for an explicit object cast follows numeric fallback.
+    casting: bool,
+    cast_wants: Vec<Want>,
     /// `x as &mut T`
     said: Vec<u32>,
     /// What types must have that were not yet known, and where to report it.
@@ -280,7 +283,7 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
             diverges: false,
             heavy: false, owning: false, brief: NONE, exact: (0, 0), pointers: false,
             lits: List::with_room(16),
-            negs: Vec::new(), casts: Vec::new(), said: Vec::new(), waits: Vec::new(), joins: Vec::new(), last: false, late: Vec::new(), open: Vec::new(), arrays: Vec::new(),
+            negs: Vec::new(), casts: Vec::new(), casting: false, cast_wants: Vec::new(), said: Vec::new(), waits: Vec::new(), joins: Vec::new(), last: false, late: Vec::new(), open: Vec::new(), arrays: Vec::new(),
             made: Vec::new(), covers: Vec::new(), ranges: Vec::new(), same: Vec::new(), by_ref: false, by_mut: false, behind_and: false, guarded: false, spine: List::with_room(8), is_template: false, plan: None, keys: Vec::new(), ready: Vec::new(), seen: 0,
         }
     }
@@ -1849,7 +1852,9 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
             let t = self.expr(n.a, if plain { Exp::None } else { Exp::Has(to) });
             let open = std::cell::RefCell::new(vec![]);
             if plain { self.tt.any(&self.tt.vars, t, &|t| { if is_var(t) && matches!(self.tt.vars.state(t), INT | FLOAT) { open.borrow_mut().push(t) } false }); }
+            self.casting = true;
             self.coerce(n.a, t, to);
+            self.casting = false;
             if open.into_inner().into_iter().any(|t| !matches!(self.res(t), I32 | F64)) {
                 self.report("unsupported", (n.start, n.end), "`as` does not say here which numbers these are; write the type of one, as in `1u8`".into(), None);
             }
@@ -3235,7 +3240,12 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
         if let Node { kind: K::Ref, a, .. } = self.node(id) { if self.is_reference(x) { self.keep_place(a) } else { self.fix_address(a) } }
         let assoc = self.tt.object_names(&is).into_iter().filter_map(|n| self.tt.object_assoc(&is, &n).map(|t| (n, t))).collect();
         self.tt.wants.push(Want { is: Trait { of: instance::sized_sym(), args: vec![x] }, assoc: vec![], at, by: None });
-        self.tt.wants.push(Want { is: Trait { of: is.of, args: std::iter::once(x).chain(is.args[1..].iter().copied()).collect() }, assoc, at, by: None });
+        let w = Want { is: Trait { of: is.of, args: std::iter::once(x).chain(is.args[1..].iter().copied()).collect() }, assoc, at, by: None };
+        // `&1 as &dyn T` cannot infer u8 from the only impl of T. A later
+        // use of the same variable can still determine its numeric type.
+        if self.casting && self.tt.any(&self.tt.vars, x, &|t| is_var(t) && matches!(self.tt.vars.state(t), INT | FLOAT)) {
+            self.cast_wants.push(w)
+        } else { self.tt.wants.push(w) }
         self.tt.changes.set(self.tt.changes.get() + 1);
         self.wrap(id, K::Object, want);
         (self.c.needs_flow, self.c.keeps, self.heavy) = (true, true, true);
