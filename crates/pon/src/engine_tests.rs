@@ -1,6 +1,8 @@
 //! Engine tests with a toy language: one function per line, written
 //! `fn NAME PARAM_COUNT = CALLEE CALLEE ..`. A `!` in the body is an error, a
 //! line starting with `?` breaks the scan, and `#[test]` goes on its own line.
+#[path = "trees.rs"]
+mod trees;
 use super::*;
 use pon_front::{FnSig, Type};
 use pon_ir::Ty;
@@ -64,7 +66,7 @@ impl Stages for &Fake {
             at = end + 1;
         }
         if !diags.is_empty() { return Err(diags); }
-        let insts: Vec<_> = callees.iter().map(|&callee| pon_ir::Inst::Call { callee, args: vec![], ret: Ty::Unit }).collect();
+        let insts: Vec<_> = callees.iter().map(|&callee| pon_ir::Inst::Call { caller: Default::default(), callee, args: vec![].into(), ret: Ty::Unit }).collect();
         let blocks = vec![pon_ir::Block { start: 0, end: insts.len() as u32, term: pon_ir::Term::Return(None), loop_depth: 0 }];
         let ir = IrFn { sym: SymId(0), locals: vec![], param_count: 0, ret: Ty::Unit, insts, blocks, slots: vec![], promises: vec![], strs, tables: vec![] };
         Ok(Lowered { ir, callees, uses: vec![] })
@@ -1249,6 +1251,145 @@ fn random_edits_of_uses_and_hidden_types() { random_places(0, 11, 120) }
 fn random_edits_of_names_in_headers() { random_places(1, 13, 100) }
 #[test]
 fn random_edits_of_names_in_modules() { random_places(2, 13, 60) }
+#[test]
+fn random_edits_of_names_of_values_and_for_tests() { random_places(3, 13, 300) }
+#[test]
+fn random_edits_of_names_that_hide_others() { random_places(4, 13, 150) }
+
+/// A new name in a file with modules: only what uses it is looked at again, also when it hides one of the library.
+#[test]
+fn a_new_name_reaches_only_what_uses_it() {
+    let base = "
+mod m { pub type A = i32; pub fn f() -> i32 { 5 } }
+struct S { v: Vec<i32> }
+trait T { fn t(&self) -> i32; }
+impl T for i32 { fn t(&self) -> i32 { *self } }
+fn boxed() -> i32 { let b = Box::new(7); *b }
+fn made() -> S { S { v: vec![1, 2] } }
+fn plain() -> i32 { made().v.len() as i32 }
+fn main() { println!(\"{} {} {}\", boxed(), plain().t(), m::f()); }
+";
+    there_and_back(base, &[("struct S", "type Zz = i32;\nstruct S"), ("struct S", "type Box<T> = std::rc::Rc<T>;\nstruct S"), ("struct S", "use std::rc::Rc as Box;\nstruct S"), ("pub type A", "type Own = i32; pub type A")]);
+    // Declarations with a name that the compiler knows look the same when the program has another one of that name.
+    let known = "
+struct S;
+trait Of { fn of(&self) -> i32; }
+impl Of for Vec<i32> { fn of(&self) -> i32 { 1 } }
+fn list(v: Vec<i32>) -> i32 { let _ = v; 1 }
+fn may() -> Result<(), String> { Ok(()) }
+fn show(f: &mut std::fmt::Formatter) -> Result<(), std::fmt::Error> { write!(f, \"x\") }
+fn calls() { let _ = (list(vec![1]), may().is_ok(), vec![1].of(), show); }
+fn main() { calls() }
+";
+    there_and_back(known, &[("struct S;", "struct S;\nstruct Vec<T>(T);"), ("struct S;", "struct S;\ntype Vec<T> = Option<T>;"), ("struct S;", "struct S;\nuse std::collections::VecDeque as Vec;"), ("struct S;", "struct S;\nuse std::fmt::Result;"),
+        ("struct S;", "struct S;\ntype Result<T, E> = std::result::Result<E, T>;"), ("struct S;", "struct S;\nstruct String;"), ("struct S;", "struct S;\nmod m { pub struct Vec<T>(T); }\nuse m::Vec;"), ("struct S;", "struct S;\nmod m { pub struct Vec<T>(T); }")]);
+    let f = Front::default();
+    let mut e = Engine::new(&f);
+    let mut step = |text: &str| real_step(&mut e, &f, text);
+    step(base);
+    assert_eq!(step(&format!("{base}type Zz = i32;\n")), "Zz");
+    step(base);
+    // An `impl` that stands at another place among the items is always looked at again.
+    assert_eq!(step(&base.replace("struct S", "type Zz = i32;\nstruct S")), "<i32 as T> Zz");
+    step(base);
+    assert_eq!(step(&format!("{base}type Box<T> = std::rc::Rc<T>;\n")), "Box boxed");
+}
+
+/// Random trees of modules, and random edits of them. (seed, how many items at first, edits)
+fn random_modules(mut seed: u64, size: usize, steps: usize) {
+    let mut rnd = |n: usize| { seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407); (seed >> 33) as usize % n };
+    let mut tree = trees::Tree::new(&mut rnd, size, &mut |text| { let mut e = Engine::new(Real::HOST); e.update(text); e.diags().is_empty() });
+    let (mut e, mut last, mut good) = (Engine::new(Real::HOST), tree.clone(), 0);
+    for step in 0..=steps {
+        if std::env::var_os("SHOW").is_some() { println!("//### {step}\n{}", tree.text()) }
+        closure_step(&mut e, &tree.text());
+        if e.diags().is_empty() { (last, good) = (tree.clone(), good + 1) } else if rnd(8) > 0 { tree = last.clone() }
+        if step < steps { for _ in 0..[1, 1, 2, 4][rnd(4)] { tree.edit(&mut rnd); } }
+    }
+    assert!(good > steps / 8, "only {good} of these were programs without errors");
+}
+/// What an edit in one module says to others that do not write what was edited. Each line has the text and what comes instead.
+#[test]
+fn what_a_name_means_in_a_module() {
+    let base = "
+struct S(i32);
+#[derive(Clone, Copy)]
+enum E { X = m::K as isize, Y }
+pub trait P { fn p(&self) -> i32; }
+pub trait Q { fn p(&self) -> i32; }
+impl P for S { fn p(&self) -> i32 { 1 } }
+impl Q for S { fn p(&self) -> i32 { 2 } }
+mod m {
+    use super::P;
+    use super::a::*;
+    pub const K: i32 = L + 1;
+    pub fn method() -> i32 { super::S(1).p() }
+    pub fn generic<X>(_: X) -> i32 { super::S(1).p() + f() }
+    pub const fn fixed() -> i32 { L * 2 }
+}
+mod a { pub const L: i32 = 1; pub fn f() -> i32 { 10 } }
+mod b { pub const L: i32 = 2; pub fn f() -> i32 { 20 } }
+mod n { pub type T = super::a::T; pub use super::inner::N; pub fn local() -> i32 { use super::star::*; super::S(1).p() } }
+mod star { pub use super::P; }
+mod inner { pub const N: usize = 1; }
+mod c { impl super::S { pub fn own(&self) -> i32 { near() } } fn near() -> i32 { 100 } }
+mod d { fn near() -> i32 { 200 } pub fn d() -> i32 { near() } }
+trait Of { fn of(&self) -> i32 { 5 } }
+impl Of for [i32; n::N] {}
+fn main() { println!(\"{} {} {} {} {} {} {} {}\", E::X as i32, m::method(), m::generic('a'), m::fixed(), n::local(), S(1).own(), d::d(), [1; n::N].of()); }
+".replace("mod n { pub type T = super::a::T; ", "mod n { ");
+    let own = "impl super::S { pub fn own(&self) -> i32 { near() } }";
+    let moved = base.replace(&format!("mod c {{ {own}"), "mod c {").replace("mod d {", &format!("mod d {{ {own}"));
+    assert!(moved != base);
+    there_and_back(&base, &[
+        ("    use super::P;", "    use super::Q;"), ("    use super::P;", "    use super::Q as _;"), ("    use super::P;", ""), ("    use super::P;", "    use super::{P, Q};"),
+        ("use super::a::*;", "use super::b::*;"), ("use super::a::*;", "use super::a::*;\n    use super::b::*;"), ("use super::a::*;", "use super::a::*;\n    use super::b::{L, f};"), ("pub const L: i32 = 1;", "const L: i32 = 1;"),
+        ("mod star { pub use super::P; }", "mod star { pub use super::Q; }"), ("mod star { pub use super::P; }", "mod star { use super::P; }"), ("mod star { pub use super::P; }", "mod star {}"),
+        ("pub use super::inner::N;", "pub const N: usize = 2;"), ("mod inner { pub const N: usize = 1; }", "mod inner { pub const N: usize = 2; }"), ("pub fn own", "fn own"), ("mod b {", "mod b2 {"),
+    ]);
+    let mut e = Engine::new(Real::HOST);
+    for text in [&base, &moved, &base] { closure_step(&mut e, text); assert_eq!(e.diags(), []) }
+}
+/// A trait of which several `*` bring one of the same name, and all that may be behind it.
+#[test]
+fn a_trait_that_several_stars_bring() {
+    let base = "
+struct S;
+mod x { pub trait Q { fn x(&self) -> i32 { 1 } } impl Q for super::S {} }
+mod y { pub trait Q { fn y(&self) -> i32 { 2 } } impl Q for super::S {} }
+mod z { pub trait Q { fn z(&self) -> i32 { 3 } } impl Q for super::S {} }
+mod u {
+    use super::x::*;
+    pub fn f() -> i32 { super::S.x() }
+}
+mod v { pub use super::u::*; pub mod w { pub use crate::x::*; } pub fn g() -> i32 { use w::*; crate::S.x() } }
+fn main() { println!(\"{} {}\", u::f(), v::g()); }
+";
+    let two = base.replace("    use super::x::*;", "    use super::x::*;\n    use super::y::*;");
+    let inner = base.replace("pub use crate::x::*;", "pub use crate::x::*; pub use crate::y::*;");
+    there_and_back(base, &[("    use super::x::*;", "    use super::x::*;\n    use super::y::*;"), ("pub use crate::x::*;", "pub use crate::x::*; pub use crate::y::*;"), ("use w::*;", "use w::*; use crate::y::*;"), ("use w::*;", "use w::*; use crate::y::Q;")]);
+    // These begin with an error.
+    let from = |base: &str, edits: &[(&str, &str)]| {
+        let mut e = Engine::new(Real::HOST);
+        for text in edits.iter().flat_map(|(a, b)| { assert!(base.contains(a), "{a}"); [base.to_string(), base.replace(a, b)] }) { closure_step(&mut e, &text); }
+    };
+    from(&two, &[("use super::y::*;", "use super::z::*;"), ("use super::y::*;", "use super::y::*;\n    use super::z::*;"), ("use super::x::*;", "use super::z::*;"), ("    use super::x::*;", "    use super::x::*;\n    use super::x::Q;"), ("S.x() }\n}", "S.y() }\n}")]);
+    from(&inner, &[("pub use crate::y::*;", "pub use crate::z::*;"), ("pub use crate::x::*; pub use crate::y::*;", "pub use crate::z::*; pub use crate::y::*;"), ("pub use crate::y::*;", "use crate::y::*;")]);
+}
+/// SEEDS=100..200 runs others. With SHOW=1 it prints the programs too.
+#[test]
+#[ignore]
+fn random_edits_of_modules_more() {
+    let seeds = std::env::var("SEEDS").unwrap_or("100..110".into());
+    let (from, to) = seeds.split_once("..").unwrap();
+    for seed in from.parse().unwrap()..to.parse().unwrap() { println!("seed {seed}"); random_modules(seed, 20 + seed as usize % 5 * 10, 60) }
+}
+#[test]
+fn random_edits_of_modules_1() { for seed in 0..6 { random_modules(seed, 40, 60) } }
+#[test]
+fn random_edits_of_modules_2() { for seed in 6..12 { random_modules(seed, 25, 60) } }
+#[test]
+fn random_edits_of_modules_3() { for seed in 12..18 { random_modules(seed, 60, 60) } }
 
 /// What the header of an `impl` reaches through names, in any mixture, and all of it in one edit (j01 to j03).
 #[test]
