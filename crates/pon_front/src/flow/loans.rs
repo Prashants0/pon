@@ -233,6 +233,9 @@ impl Flow<'_, '_, '_> {
             }
             starts.row_mut(b).copy_from_slice(&active);
         }
+        // The loans of each variable.
+        let mut of: Vec<(u32, u32)> = self.l.loans.iter().enumerate().map(|(l, loan)| (loan.root, l as u32)).collect();
+        of.sort_unstable();
         // Which loans are active, and which of the two-phase ones have begun.
         let mut entry = Table::new(2 * self.blocks.len(), count);
         let (mut change, words) = (true, entry.words);
@@ -242,7 +245,7 @@ impl Flow<'_, '_, '_> {
             for i in 0..self.order.len() {
                 let b = self.order[i] as usize;
                 self.enter(b, &entry, &starts, &mut s);
-                for e in self.blocks[b].start..self.blocks[b].end { self.advance(e, &kept, &mut s) }
+                for e in self.blocks[b].start..self.blocks[b].end { self.advance(e, (&kept, &of), &mut s) }
                 for t in self.blocks[b].to {
                     if t != NONE { for k in 0..2 { change |= entry.join(2 * t as usize + k, &s[k * words..][..words]) } }
                 }
@@ -272,7 +275,7 @@ impl Flow<'_, '_, '_> {
                     }
                     _ => {}
                 }
-                self.advance(e, &kept, &mut s);
+                self.advance(e, (&kept, &of), &mut s);
             }
         }
     }
@@ -282,7 +285,7 @@ impl Flow<'_, '_, '_> {
             for (i, w) in half.iter_mut().enumerate() { *w = entry.row(2 * b + k)[i] & starts.row(b)[i] }
         }
     }
-    fn advance(&self, e: u32, kept: &Table, s: &mut [u64]) {
+    fn advance(&self, e: u32, (kept, of): (&Table, &[(u32, u32)]), s: &mut [u64]) {
         let (active, begun) = s.split_at_mut(kept.words);
         match self.events[e as usize] {
             Event::Issue(l) => { put(active, l, true); put(begun, l, false) }
@@ -291,7 +294,7 @@ impl Flow<'_, '_, '_> {
                 let a = &self.l.accesses[a as usize];
                 // Whatever was borrowed from what was there is not there any more.
                 if a.how == How::Dead || a.how == How::Write && a.steps.0 == a.steps.1 {
-                    for (l, loan) in self.l.loans.iter().enumerate() { if loan.root == a.root { put(active, l as u32, false) } }
+                    for (_, l) in of[of.partition_point(|o| o.0 < a.root)..].iter().take_while(|o| o.0 == a.root) { put(active, *l, false) }
                 }
             }
             _ => {}

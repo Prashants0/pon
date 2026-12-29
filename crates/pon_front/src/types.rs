@@ -16,6 +16,7 @@ use crate::{AliasSig, ConstSig, ConstValue, FieldSig, FnSig, Form, Known, Len, P
 use crate::item::{ConstAt, FieldAt, prim_name};
 use pon_ir::{Diag, Fix, SymId, Ty};
 use std::borrow::Cow;
+use std::collections::HashMap;
 use std::cell::{Cell, OnceCell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -128,10 +129,35 @@ pub const SPAN: u32 = 3 << 28;
 pub const MOST_ELEMENTS: u32 = 1 << 14;
 /// The two numbers in one of these steps.
 pub fn ends(step: u32) -> (u32, u32) { (step >> 14 & (MOST_ELEMENTS - 1), step & (MOST_ELEMENTS - 1)) }
+/// How many of a list are in a table that finds them by a number made of what they are, and the table. The list may
+/// get shorter and others may follow, so what is found must be looked at.
+#[derive(Default)]
+pub struct Index(usize, HashMap<u64, Vec<u32>, std::hash::BuildHasherDefault<Same>>);
+impl Index {
+    /// The list has this length now, and `number` gives that of each.
+    pub fn grow(&mut self, len: usize, number: impl Fn(usize) -> u64) { for i in self.0..len { self.add(i, number(i)) } self.0 = len }
+    pub fn add(&mut self, i: usize, number: u64) { let all = self.1.entry(number).or_default(); if !all.contains(&(i as u32)) { all.push(i as u32) } }
+    pub fn cut(&mut self, len: usize) { self.0 = self.0.min(len) }
+    pub fn of(&self, number: u64) -> impl Iterator<Item = usize> + '_ { self.1.get(&number).into_iter().flatten().map(|i| *i as usize) }
+}
+/// Numbers from `number_of` need no other hash.
+#[derive(Default)]
+struct Same(u64);
+impl std::hash::Hasher for Same {
+    fn finish(&self) -> u64 { self.0 ^ self.0 >> 32 }
+    fn write(&mut self, _: &[u8]) {}
+    fn write_u64(&mut self, n: u64) { self.0 = n }
+}
+/// For `Types::index`.
+pub fn number_of(sym: SymId, args: &[Tv]) -> u64 { args.iter().fold(sym.0 as u64, |all, a| (all.rotate_left(5) ^ *a as u64).wrapping_mul(0x517C_C1B7_2722_0A95)) }
+fn number_for(s: &Struct) -> u64 { number_of(s.sym, &s.args) }
 /// How deeply declarations may be built from others.
 const MAX_CHAIN: u32 = 64;
+/// How often a type may be met only in a vector or the like of one that was itself met so. A type that has another
+/// one of itself in it each time, as in `struct S<T> { v: Vec<S<Vec<T>>> }`, would never end.
+const MAX_HOPS: u32 = 256;
 /// How many declared types, with arguments, one function may have to do with.
-const MAX_TYPES: usize = 2000;
+const MAX_TYPES: usize = 50_000;
 
 /// The type variables of a function, as a union-find forest, and the implementations found for types
 /// with variables in them. The flag: a type that is not known was looked at, which lowering must never do.
@@ -292,6 +318,8 @@ pub struct Struct {
     /// arguments.
     owns: bool,
     varies: bool,
+    /// See `MAX_HOPS`.
+    hops: u32,
 }
 pub struct Field<'s> {
     pub name: &'s str,
@@ -385,6 +413,8 @@ pub struct Types<'s> {
     pub clash: Option<(Box<str>, Tv, Tv)>,
     /// The implementations found for types without variables.
     pub found: Vec<(Trait, Reason)>,
+    /// As `index`, for `found`.
+    pub found_index: RefCell<Index>,
     /// What is still to be shown, and what needs it.
     pub wants: Vec<Want>,
     pub at: (u32, u32),
@@ -422,6 +452,10 @@ pub struct Types<'s> {
     /// Of tuples and the like.
     parts: Vec<Tv>,
     pub structs: Vec<Struct>,
+    /// Once there are many: how many of `structs` are in the table, and those with the same number made of name and arguments.
+    index: RefCell<Index>,
+    /// Which of `structs` got fields, in this order.
+    filled: Vec<u32>,
     has_cells: bool,
     pub fields: Vec<Field<'s>>,
     variants: Vec<Variant<'s>>,
@@ -448,6 +482,8 @@ pub struct Types<'s> {
     pub cycle: Option<SymId>,
     /// How deep the current declaration is inside others.
     chain: u32,
+    /// For the types that are met now: see `MAX_HOPS`.
+    hops: u32,
     too_deep: bool,
     /// The copy of a generic type for some arguments was too big, which nothing says at its declaration.
     huge: bool,
@@ -456,9 +492,9 @@ pub struct Types<'s> {
 impl<'s> Types<'s> {
     pub fn new(sigs: &'s Sigs) -> Self {
         Types {
-            sigs, params: Vec::new(), frame: Frame::default(), givens: Vec::new(), equal: Vec::new(), clash: None, found: Vec::new(), wants: Vec::new(), at: (0, 0), closures: Vec::new(), copied: Vec::new(), in_copy: false, no_lives: false, pointed: Vec::new(), hiding: Vec::new(), hides: false, customs: false, home: 0, copying: None, checked: None, declaring: None, vars: Vars::default(), changes: Cell::new(0), unsized_vars: Cell::new(false), defs: Vec::new(), numbers: RefCell::default(), parts: Vec::new(), structs: Vec::new(), has_cells: false, fields: Vec::new(), variants: Vec::new(), consts: Vec::new(), texts: Vec::new(), trees: Vec::new(), uses: Vec::new(), tests: true, indirect_uses: RefCell::default(),
+            sigs, params: Vec::new(), frame: Frame::default(), givens: Vec::new(), equal: Vec::new(), clash: None, found: Vec::new(), found_index: RefCell::default(), wants: Vec::new(), at: (0, 0), closures: Vec::new(), copied: Vec::new(), in_copy: false, no_lives: false, pointed: Vec::new(), hiding: Vec::new(), hides: false, customs: false, home: 0, copying: None, checked: None, declaring: None, vars: Vars::default(), changes: Cell::new(0), unsized_vars: Cell::new(false), defs: Vec::new(), numbers: RefCell::default(), parts: Vec::new(), structs: Vec::new(), index: RefCell::default(), filled: Vec::new(), has_cells: false, fields: Vec::new(), variants: Vec::new(), consts: Vec::new(), texts: Vec::new(), trees: Vec::new(), uses: Vec::new(), tests: true, indirect_uses: RefCell::default(),
             later: Vec::new(), open: Vec::new(), in_vec: 0,
-            blocked: false, cycle: None, chain: 0, too_deep: false, huge: false,
+            blocked: false, cycle: None, chain: 0, hops: 0, too_deep: false, huge: false,
         }
     }
 
@@ -471,19 +507,34 @@ impl<'s> Types<'s> {
         self.defs.push(Def { kind, elem, len });
         DEF + self.defs.len() as u32 - 1
     }
+    /// The first type of this name with these arguments, and with `markers` with those.
+    pub fn declared_as(&self, sym: SymId, args: &[Tv], markers: Option<u8>) -> Option<usize> {
+        let is = |s: &Struct| s.sym == sym && s.args == args && markers.is_none_or(|m| m == s.markers);
+        if self.structs.len() < 64 { return self.structs.iter().position(is) }
+        let mut index = self.index.borrow_mut();
+        index.grow(self.structs.len(), |i| number_for(&self.structs[i]));
+        index.of(number_of(sym, args)).filter(|i| self.structs.get(*i).is_some_and(is)).min()
+    }
+    /// The name or the arguments of one are others now.
+    pub fn renamed(&mut self, i: usize) {
+        let index = self.index.get_mut();
+        if i < index.0 { index.add(i, number_for(&self.structs[i])) }
+    }
     /// How many types there are, to forget those that are made from here on. None while something is
     /// declared.
-    pub fn made(&self) -> Option<[usize; 7]> {
-        (self.chain == 0).then_some([self.defs.len(), self.parts.len(), self.structs.len(), self.fields.len(), self.variants.len(), self.consts.len(), self.closures.len()])
+    pub fn made(&self) -> Option<[usize; 8]> {
+        (self.chain == 0).then_some([self.defs.len(), self.parts.len(), self.structs.len(), self.fields.len(), self.variants.len(), self.consts.len(), self.closures.len(), self.filled.len()])
     }
     /// Was `t` there already when that was all?
-    pub fn is_older(&self, t: Tv, made: Option<[usize; 7]>, params: usize) -> bool {
+    pub fn is_older(&self, t: Tv, made: Option<[usize; 8]>, params: usize) -> bool {
         match t { DEF..STR => made.is_none_or(|m| ((t - DEF) as usize) < m[0]), PARAM..DEF => ((t - PARAM) as usize) < params, STRUCT..PARAM => made.is_none_or(|m| ((t - STRUCT) as usize) < m[2]), _ => true }
     }
-    pub fn unmake(&mut self, made: Option<[usize; 7]>) {
-        let Some([defs, parts, structs, fields, variants, consts, closures]) = made else { return };
+    pub fn unmake(&mut self, made: Option<[usize; 8]>) {
+        let Some([defs, parts, structs, fields, variants, consts, closures, filled]) = made else { return };
         // Constants and closures that were met for the first time need theirs.
-        if self.consts.len() != consts || self.closures.len() != closures || self.structs[..structs].iter().any(|s| (s.first + s.count) as usize > fields) { return }
+        if self.consts.len() != consts || self.closures.len() != closures || self.filled[filled..].iter().any(|i| (*i as usize) < structs) { return }
+        self.filled.truncate(filled);
+        self.index.get_mut().cut(structs);
         self.defs.truncate(defs);
         self.parts.truncate(parts);
         self.structs.truncate(structs);
@@ -1308,7 +1359,7 @@ impl<'s> Types<'s> {
             Trouble::Cycle(sym) => (self.blocked, self.cycle) = (true, Some(sym)),
             Trouble::Blocked if self.huge && diags.is_empty() => { self.blocked = true; diags.push(diag("unsupported", at.0, at.1, TOO_BIG.into())) }
             Trouble::Blocked => {
-                if self.too_deep && diags.is_empty() { diags.push(diag("too-deep", at.0, at.1, TOO_DEEP.into())) }
+                if self.too_deep && diags.is_empty() { diags.push(diag("too-deep", at.0, at.1, self.why_deep().into())) }
                 self.blocked = true;
             }
         }
@@ -1454,11 +1505,12 @@ impl<'s> Types<'s> {
     fn pointer(&mut self, mut args: Vec<Tv>) -> Tv {
         if self.in_copy { args[2] = self.number(0) }
         let sym = instance::pointer_sym();
-        if let Some(i) = self.structs.iter().position(|s| s.sym == sym && s.args == args) { return STRUCT + i as u32 }
+        if let Some(i) = self.declared_as(sym, &args, None) { return STRUCT + i as u32 }
         self.used(sym);
         self.lambda(&args, Calls::Shared);
         let t = self.closure(sym, &[USIZE]);
         self.structs[(t - STRUCT) as usize].args = args;
+        self.renamed((t - STRUCT) as usize);
         t
     }
     pub fn is_pointer(&self, t: Tv) -> bool { self.as_struct(t).is_some_and(|s| s.closure.is_some() && !s.args.is_empty() && !s.object) }
@@ -1473,13 +1525,13 @@ impl<'s> Types<'s> {
     pub fn new_object(&mut self, sym: SymId, mut args: Vec<Tv>, calls: Option<Calls>, known: u16, special: u16, markers: u8) -> Tv {
         if calls.is_some() && self.in_copy {
             args[2] = self.number(0);
-            if let Some(i) = self.structs.iter().position(|s| s.sym == sym && s.markers == markers && s.args == args) { return STRUCT + i as u32 }
+            if let Some(i) = self.declared_as(sym, &args, Some(markers)) { return STRUCT + i as u32 }
         }
         if let Some(kind) = calls { self.lambda(&args, kind) }
         self.customs |= known != 0;
         self.structs.push(Struct {
             sym, args, closure: calls.map(|_| self.closures.len() as u32 - 1), object: true, markers, proven: Cell::new(0), lives: 1, state: State::Done, first: 0, count: 0, variants: None,
-            shape: OnceCell::new(), known, needs: [0; Known::NAMES.len()], custom: known, special, owns: false, varies: false,
+            shape: OnceCell::new(), known, needs: [0; Known::NAMES.len()], custom: known, special, owns: false, varies: false, hops: 0,
         });
         STRUCT + self.structs.len() as u32 - 1
     }
@@ -1487,7 +1539,7 @@ impl<'s> Types<'s> {
     fn closure_type(&mut self, number: u32) -> Tv {
         let sym = SymId(number);
         if number > u32::MAX - FEW { return self.own_closure(u32::MAX - number) }
-        if let Some(i) = self.structs.iter().position(|s| s.sym == sym) { return STRUCT + i as u32 }
+        if let Some(i) = self.declared_as(sym, &[], None) { return STRUCT + i as u32 }
         let Some(made) = self.sigs.made_from(sym) else { return ERR };
         let Made::Closure(c) = &*made else { return ERR };
         let params: Vec<Tv> = c.params.iter().map(|t| self.known(t)).collect();
@@ -1627,17 +1679,19 @@ impl<'s> Types<'s> {
         self.fields.extend(keeps.iter().map(|ty| Field { name: "", ty: *ty, private: false }));
         self.structs.push(Struct {
             sym, args: vec![], closure: Some(self.closures.len() as u32 - 1), object: false, markers: 0, proven: Cell::new(0), lives: 0, state: State::Done, first, count: keeps.len() as u32, variants: None,
-            shape: OnceCell::new(), known: 0, needs: [0; Known::NAMES.len()], custom: 0, special: 0, owns: false, varies: false,
+            shape: OnceCell::new(), known: 0, needs: [0; Known::NAMES.len()], custom: 0, special: 0, owns: false, varies: false, hops: 0,
         });
         STRUCT + self.structs.len() as u32 - 1
     }
 
     /// The closure `t` keeps values of these types.
     pub fn keeps(&mut self, t: Tv, fields: &[Tv]) {
+        if fields.is_empty() && self.structs[(t - STRUCT) as usize].count == 0 { return }
         let first = self.fields.len() as u32;
         self.fields.extend(fields.iter().map(|ty| Field { name: "", ty: *ty, private: false }));
         let s = &mut self.structs[(t - STRUCT) as usize];
         (s.first, s.count) = (first, fields.len() as u32);
+        self.filled.push(t - STRUCT);
         // Whatever has it in it looks different now.
         for s in &mut self.structs { if s.closure.is_some() || !s.args.is_empty() { s.shape = OnceCell::new() } }
     }
@@ -1658,7 +1712,7 @@ impl<'s> Types<'s> {
     }
 
     fn structure(&mut self, sym: SymId, args: Vec<Tv>) -> Result<Tv, Trouble> {
-        if let Some(i) = self.structs.iter().position(|s| s.sym == sym && s.args == args) {
+        if let Some(i) = self.declared_as(sym, &args, None) {
             match self.structs[i].state {
                 State::Broken => return Err(Trouble::Blocked),
                 State::Done => return Ok(STRUCT + i as u32),
@@ -1702,7 +1756,7 @@ impl<'s> Types<'s> {
             self.customs |= custom != 0;
         }
         self.has_cells |= instance::is_cell(sym, self.sigs);
-        self.structs.push(Struct { sym, args, closure: None, object: false, markers: 0, proven: Cell::new(0), lives, state: State::Later, first: 0, count: 0, variants: None, shape: OnceCell::new(), known, needs, custom, special, owns: false, varies: false });
+        self.structs.push(Struct { sym, args, closure: None, object: false, markers: 0, proven: Cell::new(0), lives, state: State::Later, first: 0, count: 0, variants: None, shape: OnceCell::new(), known, needs, custom, special, owns: false, varies: false, hops: self.hops });
         self.structs.len() - 1
     }
 
@@ -1725,11 +1779,11 @@ impl<'s> Types<'s> {
 
     /// Look at a struct's declaration, for the first time.
     pub fn declare(&mut self, sym: SymId, args: Vec<Tv>) -> Result<Tv, Fault> {
-        let i = self.structs.iter().position(|s| s.sym == sym && s.args == args).unwrap_or_else(|| self.entry(sym, args));
+        let i = self.declared_as(sym, &args, None).unwrap_or_else(|| self.entry(sym, args));
         self.structs[i].state = State::Busy;
         self.chain += 1;
         let in_vec = std::mem::replace(&mut self.in_vec, 0);
-        let mut r = if self.deep(self.chain) || i > MAX_TYPES + self.closures.len() { self.too_deep = true; Err(Fault::Field(0, Trouble::Blocked)) } else {
+        let mut r = if self.deep(self.chain) || self.hops > MAX_HOPS || i > MAX_TYPES { self.too_deep = true; Err(Fault::Field(0, Trouble::Blocked)) } else {
             let args = self.structs[i].args.clone();
             self.inside(sym, args, |tt| tt.fill(i, sym))
         };
@@ -1756,8 +1810,11 @@ impl<'s> Types<'s> {
             if self.structs[j].state != State::Later { continue }
             // What that one adds to `later` is also left to this loop.
             self.chain = 1;
+            self.hops = self.structs[j].hops + 1;
             fine &= self.declare(self.structs[j].sym, self.structs[j].args.clone()).is_ok();
-            self.chain = 0;
+            (self.chain, self.hops) = (0, 0);
+            // The others would only lead there again.
+            if !fine && self.too_deep { self.later.clear() }
         }
         fine
     }
@@ -1768,6 +1825,7 @@ impl<'s> Types<'s> {
         chain > MAX_CHAIN
     }
 
+    pub fn why_deep(&self) -> &'static str { if self.structs.len() > MAX_TYPES { TOO_MANY } else { TOO_DEEP } }
     /// Did a chain get too long that starts here?
     pub fn starts_too_deep(&self) -> bool { self.too_deep && self.chain == 0 }
 
@@ -1797,7 +1855,7 @@ impl<'s> Types<'s> {
             Trouble::Cycle(_) => {
                 diags.push(diag("recursive-type", ty.0, ty.1, "a type cannot contain itself, because it would have no finite size; put it in a `Vec`, which may be empty".into()));
             }
-            Trouble::Blocked if self.too_deep => diags.push(diag("too-deep", ty.0, ty.1, TOO_DEEP.into())),
+            Trouble::Blocked if self.too_deep => diags.push(diag("too-deep", ty.0, ty.1, self.why_deep().into())),
             _ => self.report(t, ty, src, &mut diags),
         }
         diags.pop()
@@ -1929,6 +1987,7 @@ impl<'s> Types<'s> {
         self.fields.extend(fields);
         self.variants.extend(variants);
         let to = self.variants.len() as u32;
+        self.filled.push(i as u32);
         let st = &mut self.structs[i];
         (st.first, st.count, st.shape, st.owns, st.varies) = (first, count, shape, owns, varies);
         st.variants = s.variants.is_some().then_some((from, to));
@@ -2076,7 +2135,7 @@ impl<'s> Types<'s> {
             let whole = |code, m: &str| diag(code, at.expr.0, at.expr.1, m.into());
             match why {
                 Trouble::Cycle(_) => diags.push(whole("recursive-constant", "the value of this constant depends on itself")),
-                Trouble::Blocked if diags.is_empty() && self.too_deep => diags.push(whole("too-deep", TOO_DEEP)),
+                Trouble::Blocked if diags.is_empty() && self.too_deep => diags.push(whole("too-deep", self.why_deep())),
                 Trouble::Blocked if diags.is_empty() && self.huge => diags.push(whole("unsupported", TOO_BIG)),
                 _ => {}
             }
@@ -2095,7 +2154,8 @@ fn constant_type(t: &Type) -> Option<Tv> {
     }
 }
 
-pub const TOO_DEEP: &str = "this is built from too many levels of other declarations";
+const TOO_MANY: &str = "this function has to do with too many different types; make several functions of it";
+const TOO_DEEP: &str = "this is built from too many levels of other declarations";
 pub const TOO_BIG: &str = "values of more than 1 GB are not supported";
 
 pub const SEND: u8 = 1;

@@ -491,6 +491,8 @@ impl WrittenTraits {
 #[derive(Default)]
 pub struct Impls {
     pub(crate) of: HashMap<SymId, Vec<SymId>>,
+    /// Those of the program with the heads of the type and of the first argument of the trait.
+    heads: HashMap<SymId, Vec<(SymId, Heads)>>,
     pub(crate) methods: HashMap<Box<str>, Vec<SymId>>,
     written: HashMap<SymId, WrittenTraits>,
     pub(crate) std_written: Vec<WrittenTraits>,
@@ -653,6 +655,30 @@ fn record_written(sigs: &Sigs, std: bool, k: usize, trait_sym: SymId, imp: SymId
     }
 }
 
+/// What a type is at its outside, as a number: two that differ stand for different types, whatever is inside. `ANY_HEAD`
+/// if that is not known. With many `impl`s of one trait, most are left out by this.
+pub(crate) type Heads = [u64; 2];
+pub(crate) const ANY_HEAD: u64 = 0;
+pub(crate) const fn head(what: HeadOf, number: u32) -> u64 { (what as u64) << 32 | number as u64 }
+#[derive(Clone, Copy)]
+pub(crate) enum HeadOf { Prim = 1, Struct, Kind, Object, Closure }
+fn head_written(sigs: &Sigs, t: &Type) -> u64 {
+    use crate::types::Kind;
+    let kind = |k: Kind| head(HeadOf::Kind, k as u32);
+    match expand_alias(sigs, false, t).as_ref() {
+        Type::Prim(p) => head(HeadOf::Prim, *p as u32),
+        t @ (Type::Named(_) | Type::Of(_)) => {
+            let name = match t { Type::Of(o) => &o.name, Type::Named(n) => n, _ => return ANY_HEAD };
+            match sigs.look(name, false) { Some((s, Sig::Struct(_))) => head(HeadOf::Struct, s.0), _ => ANY_HEAD }
+        }
+        Type::Dyn(_) => head(HeadOf::Object, 0),
+        Type::Ref(_, t) if **t == Type::Str => kind(Kind::RefStr),
+        Type::RefMut(..) => kind(Kind::RefMut), Type::Vec(_) => kind(Kind::Vec), Type::Array(_) => kind(Kind::Array), Type::String => kind(Kind::String),
+        Type::Tuple(_) => kind(Kind::Tuple), Type::Option(_) => kind(Kind::Option), Type::Result(_) => kind(Kind::Result),
+        _ => ANY_HEAD,
+    }
+}
+
 /// `tests`: also what is there only for them.
 fn list_impls(sigs: &Sigs, std: bool, known: Option<&[SymId]>, tests: bool) -> Impls {
     let mut all = Impls::default();
@@ -670,7 +696,13 @@ fn list_impls(sigs: &Sigs, std: bool, known: Option<&[SymId]>, tests: bool) -> I
     }
     if !std {
         for v in all.methods.values_mut() { v.sort_by_key(|&s| sigs.order(s)); }
-        for v in all.of.values_mut() { v.sort_by_key(|&s| sigs.order(s)); }
+        for (of, v) in &mut all.of {
+            v.sort_by_key(|&s| sigs.order(s));
+            all.heads.insert(*of, v.iter().map(|&i| (i, match sigs.signature(i) {
+                Some(Sig::Impl(s)) => [head_written(sigs, &s.around.this), s.of.args.first().map_or(ANY_HEAD, |a| head_written(sigs, a))],
+                _ => [ANY_HEAD; 2],
+            })).collect());
+        }
     }
     if std {
         let known = known.expect("known traits required for std");
@@ -712,18 +744,19 @@ impl Sigs {
     /// Has a trait of the file a function of this name?
     pub(crate) fn own_traits_with(&self, name: &str, tests: bool) -> bool { self.own_impls(tests).methods.contains_key(name) }
     /// Those of the file first.
-    pub(crate) fn impls_of(&self, of: SymId, tests: bool) -> impl Iterator<Item = SymId> + 'static {
-        self.impls_for(of, tests, None)
-    }
-    pub(crate) fn impls_for(&self, of: SymId, tests: bool, owner: Option<SymId>) -> impl Iterator<Item = SymId> + 'static {
-        let own = if self.has_impls() { self.own_impls(tests).of.get(&of).cloned() } else { None };
+    pub(crate) fn impls_of(&self, of: SymId, tests: bool) -> impl Iterator<Item = SymId> + '_ { self.impls_for(of, tests, None, [ANY_HEAD; 2]) }
+    /// Those that can be for a type like that.
+    pub(crate) fn impls_for(&self, of: SymId, tests: bool, owner: Option<SymId>, heads: Heads) -> impl Iterator<Item = SymId> + '_ {
+        let own = if self.has_impls() { self.own_impls(tests).heads.get(&of) } else { None };
         let (pre_it, live_it) = if is_std(of) {
             match crate::pre::get() {
                 Some(p) => (Some(p.impls_of(of, owner)), None),
                 None => (None, Some(std_impls().of.get(&of).map_or(&[][..], |v| &v[..]).iter().copied())),
             }
         } else { (None, None) };
-        own.into_iter().flatten().chain(pre_it.into_iter().flatten()).chain(live_it.into_iter().flatten())
+        let same = |a: u64, b: u64| a == b || a == ANY_HEAD || b == ANY_HEAD;
+        let own = own.into_iter().flatten().filter(move |i| same(i.1[0], heads[0]) && same(i.1[1], heads[1])).map(|i| i.0);
+        own.chain(pre_it.into_iter().flatten()).chain(live_it.into_iter().flatten())
     }
     /// Does the file implement known trait `k` directly for any reference type?
     pub(crate) fn has_ref_impl(&self, k: Known, tests: bool) -> bool {

@@ -165,9 +165,9 @@ struct Flow<'p, 'a, 's> {
     /// While the parameters of a function that hides something are looked at: the lifetimes that they leave out.
     left_out: Option<Vec<u32>>,
     /// Which call of a function with type parameters a node is.
-    calls: HashMap<u32, usize>,
+    calls: Rc<HashMap<u32, usize>>,
     /// `Checked::says`, in order.
-    says: Vec<(u32, u32, u32)>,
+    says: Rc<Vec<(u32, u32, u32)>>,
     /// Shallowest visit to each impl with these exact types and regions.
     checked_bounds: HashMap<generic::Bounds, u32>,
     /// What is known of the lifetimes of declared types.
@@ -205,8 +205,9 @@ pub fn check(p: &mut Parser, c: &mut Checked, tt: &mut Types, head: Head, body: 
         capture::closures(p, c, tt, head, plan, first_line);
     }
     if plan.is_some() { return }
-    let mut f = walk(p, c, tt, head, body, first_line, c.keeps, None);
-    if f.clash { f = walk(p, c, tt, head, body, first_line, true, None) }
+    let known = listed(c);
+    let mut f = walk(p, c, tt, head, body, first_line, c.keeps, None, known.clone());
+    if f.clash { f = walk(p, c, tt, head, body, first_line, true, None, known) }
     let mut diags = f.diags;
     // After other errors, only what does not depend on them is worth telling.
     if !p.diags.is_empty() { diags.retain(|d| matches!(d.code, "missing-mut" | "immutable-reference")) }
@@ -214,17 +215,23 @@ pub fn check(p: &mut Parser, c: &mut Checked, tt: &mut Types, head: Head, body: 
 }
 
 #[allow(clippy::too_many_arguments)]
-fn start<'p, 'a, 's>(p: &'p Parser<'a>, c: &'p Checked, tt: &'p mut Types<'s>, (sym, ret): (SymId, Tv), body: u32, first_line: u32, full: bool, within: Option<Within>) -> Flow<'p, 'a, 's> {
+fn start<'p, 'a, 's>(p: &'p Parser<'a>, c: &'p Checked, tt: &'p mut Types<'s>, (sym, ret): (SymId, Tv), body: u32, first_line: u32, full: bool, within: Option<Within>, listed: Listed) -> Flow<'p, 'a, 's> {
     let sure = if is_constant(tt, sym) { p.nodes.iter().filter_map(|n| divides(p, n)).min().unwrap_or(u32::MAX) } else { 0 };
     Flow {
         p, c, body, tt, diags: vec![], paths: vec![], path_of: vec![], events: vec![], blocks: vec![], order: vec![],
         dead: true, borrows: vec![], loops: vec![], told: vec![], moves: vec![],
         full, clash: false, l: Loans::default(), held: vec![], sym, lives: vec![], rigid: vec![], ret: (NO, ret), hides: vec![], in_body: false, left_out: None, known: vec![], each: 0, declared_here: None, within,
         checked_bounds: HashMap::new(),
-        calls: c.calls.iter().enumerate().map(|(i, c)| (c.node, i)).collect(),
-        says: { let mut all = c.says.clone(); all.sort_unstable(); all },
+        calls: listed.0, says: listed.1,
         sure, temp: c.decls.len() as u32, late: vec![], scope: vec![], lasting: vec![], guarded: vec![], first_line,
     }
+}
+/// What every walk of a function looks things up in: `Flow::calls` and `Flow::says`.
+type Listed = (Rc<HashMap<u32, usize>>, Rc<Vec<(u32, u32, u32)>>);
+fn listed(c: &Checked) -> Listed {
+    let mut says = c.says.clone();
+    says.sort_unstable();
+    (Rc::new(c.calls.iter().enumerate().map(|(i, c)| (c.node, i)).collect()), Rc::new(says))
 }
 fn is_constant(tt: &Types, sym: SymId) -> bool { sym == crate::instance::NOBODY || crate::sigs_fixed(tt.sigs, sym) == Some(true) }
 /// Where the code begins that only runs in some cases because of this node.
@@ -241,7 +248,7 @@ fn divides(p: &Parser, n: &Node) -> Option<u32> {
 /// Or else what is not supported about it, if that is the reason.
 pub fn fits(tt: &mut Types, sym: SymId, s: &ImplSig, at: (u32, u32)) -> Result<(), Option<String>> {
     let (p, c) = (Parser::new("", None), Checked::default());
-    let mut f = start(&p, &c, tt, (sym, ERR), NONE, 0, true, None);
+    let mut f = start(&p, &c, tt, (sym, ERR), NONE, 0, true, None, Listed::default());
     f.dead = false;
     if f.fits_trait(&s.around, &s.of, &s.assoc, at) { return Ok(()) }
     Err(f.diags.into_iter().find(|d| d.code == "unsupported").map(|d| d.message))
@@ -250,19 +257,23 @@ pub fn fits(tt: &mut Types, sym: SymId, s: &ImplSig, at: (u32, u32)) -> Result<(
 /// The same for the fields of a type: does it say itself what they ask to last for ever?
 pub fn lasts(tt: &mut Types, sym: SymId, s: &StructSig, g: &Generics, at: (u32, u32)) -> Result<(), Option<String>> {
     let (p, c) = (Parser::new("", None), Checked::default());
-    let mut f = start(&p, &c, tt, (sym, ERR), NONE, 0, true, None);
+    let mut f = start(&p, &c, tt, (sym, ERR), NONE, 0, true, None, Listed::default());
     f.dead = false;
     if f.fields_last(s, g, at) { return Ok(()) }
     Err(f.diags.into_iter().find(|d| d.code == "unsupported").map(|d| d.message))
 }
 
-fn walk<'p, 'a, 's>(p: &'p Parser<'a>, c: &'p Checked, tt: &'p mut Types<'s>, head: Head, body: u32, first_line: u32, full: bool, within: Option<Within>) -> Flow<'p, 'a, 's> {
-    let mut f = start(p, c, tt, (head.0, head.2), body, first_line, full, within);
-    for (i, d) in c.decls.iter().enumerate() {
+fn walk<'p, 'a, 's>(p: &'p Parser<'a>, c: &'p Checked, tt: &'p mut Types<'s>, head: Head, body: u32, first_line: u32, full: bool, within: Option<Within>, listed: Listed) -> Flow<'p, 'a, 's> {
+    let mut f = start(p, c, tt, (head.0, head.2), body, first_line, full, within, listed);
+    // The body of a closure has to do with few of the variables, and there may be many closures.
+    let decls = f.within.as_ref().map(|w| w.decls.clone()).unwrap_or_else(|| (0..c.decls.len() as u32).collect());
+    f.path_of = f.within.as_mut().map(|w| std::mem::take(&mut w.room.0)).unwrap_or_default();
+    f.path_of.resize(c.decls.len(), NONE);
+    for i in decls {
+        let d = &c.decls[i as usize];
         let t = f.tt.vars.settle(d.ty);
         let tracked = !d.init || !f.tt.is_copy(&f.tt.vars, t) && (full || !f.tt.is_ref(t));
-        f.path_of.push(if tracked { f.paths.len() as u32 } else { NONE });
-        if tracked { f.paths.push(Path { decl: i as u32, field: NONE, first: NONE, next: NONE }) }
+        if tracked { f.path_of[i as usize] = f.paths.len() as u32; f.paths.push(Path { decl: i, field: NONE, first: NONE, next: NONE }) }
     }
     let entry = f.label();
     f.blocks[entry as usize].used = true;

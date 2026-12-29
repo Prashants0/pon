@@ -115,7 +115,7 @@ pub fn length(tt: &mut Types, text: &str, ty: Tv, owner: &str) -> Result<u64, Tr
     value_in(tt, text, ty, (owner, NOBODY), true).map_err(|(diags, t)| match diags.into_iter().next() {
         Some(d) => Trouble::Report(d.code, format!("in the length: {}", d.message), None),
         // Each declaration may be shallow enough, and only this use of the last one too deep.
-        None if tt.starts_too_deep() => Trouble::Report("too-deep", TOO_DEEP.into(), None),
+        None if tt.starts_too_deep() => Trouble::Report("too-deep", tt.why_deep().into(), None),
         None => t,
     })
 }

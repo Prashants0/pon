@@ -68,6 +68,9 @@ pub(super) struct Choice {
 
 /// The rows that are left, each with the tests that are left.
 type Left = Vec<(u32, Rc<[u32]>)>;
+/// Those of each step, and a number for each that differs for most, to find equal ones quickly.
+#[derive(Default)]
+struct Lefts { all: Vec<Left>, marks: Vec<u32> }
 enum Step {
     /// Every value has gone elsewhere.
     Never,
@@ -213,11 +216,11 @@ impl Lower<'_, '_, '_> {
 
     fn plan(&self, m: &Choice) -> (Vec<Step>, Vec<Left>) {
         let first = m.rows.iter().enumerate().map(|(i, r)| (i as u32, (0..r.tests.len() as u32).collect())).collect();
-        let mut lefts: Vec<Left> = vec![];
+        let mut lefts = Lefts::default();
         let mut steps = vec![];
         next(m, first, &mut lefts);
-        while steps.len() < lefts.len() {
-            let left = lefts[steps.len()].clone();
+        while steps.len() < lefts.all.len() {
+            let left = lefts.all[steps.len()].clone();
             let step = match left.first() {
                 None => Step::Never,
                 Some((row, tests)) if tests.is_empty() => {
@@ -228,10 +231,10 @@ impl Lower<'_, '_, '_> {
             };
             steps.push(step);
         }
-        (steps, lefts)
+        (steps, lefts.all)
     }
     /// Look at a spot: what is left in each case.
-    fn look(&self, m: &Choice, left: &Left, (spot, test): (u32, &Test), lefts: &mut Vec<Left>) -> Step {
+    fn look(&self, m: &Choice, left: &Left, (spot, test): (u32, &Test), lefts: &mut Lefts) -> Step {
         // What is left of each row if its test on the spot is known to hold or not.
         let after = |holds: &dyn Fn(&Test) -> Option<bool>| -> Left {
             left.iter().filter_map(|(row, tests)| {
@@ -258,10 +261,27 @@ impl Lower<'_, '_, '_> {
         }
         cuts.sort_unstable();
         cuts.dedup();
+        // The rows that are left for the numbers from each cut on. Only the first test of a row on this spot is done now.
+        let mut each: Vec<Left> = vec![vec![]; cuts.len()];
+        for (row, tests) in left {
+            let all = &m.rows[*row as usize].tests;
+            let first = tests.iter().position(|t| all[*t as usize].0 == spot && matches!(all[*t as usize].1, Test::In(_)));
+            let Some((i, list)) = first.and_then(|i| match &all[tests[i] as usize].1 { Test::In(list) => Some((i, list)), _ => None }) else {
+                for e in &mut each { e.push((*row, tests.clone())) }
+                continue;
+            };
+            let rest: Rc<[u32]> = tests.iter().enumerate().filter(|t| t.0 != i).map(|t| *t.1).collect();
+            for (a, b) in list {
+                let from = cuts.partition_point(|c| c < a);
+                for (e, _) in each[from..].iter_mut().zip(&cuts[from..]).take_while(|e| e.1 <= b) {
+                    if e.last().is_none_or(|l| l.0 != *row) { e.push((*row, rest.clone())) }
+                }
+            }
+        }
         let mut cases: Vec<(i128, i128, u32)> = vec![];
-        for (i, &from) in cuts.iter().enumerate() {
+        for (i, (&from, left)) in cuts.iter().zip(each).enumerate() {
             let to = cuts.get(i + 1).map_or(most, |n| n - 1);
-            let step = next(m, after(&|t| match t { Test::In(list) => Some(list.iter().any(|r| r.0 <= from && to <= r.1)), _ => None }), lefts);
+            let step = next(m, left, lefts);
             match cases.last_mut() { Some(c) if c.2 == step => c.1 = to, _ => cases.push((from, to, step)) }
         }
         Step::Numbers(spot, cases)
@@ -587,7 +607,9 @@ impl Lower<'_, '_, '_> {
             return self.end(Term::Branch { cond, then, els });
         }
         // A few numbers among others that all lead to the same place are asked for one by one.
-        let most = cases.iter().map(|c| c.2).max_by_key(|l| cases.iter().filter(|c| c.2 == *l).count()).unwrap_or(first.2);
+        let mut all: Vec<u32> = cases.iter().map(|c| c.2.0).collect();
+        all.sort_unstable();
+        let most = cases.iter().map(|c| c.2).max_by_key(|l| all.partition_point(|a| *a <= l.0) - all.partition_point(|a| *a < l.0)).unwrap_or(first.2);
         let some: Vec<_> = cases.iter().filter(|c| c.2 != most).collect();
         if some.len() <= 3 && some.iter().all(|c| c.0 == c.1) {
             for (i, c) in some.iter().enumerate() {
@@ -789,12 +811,14 @@ impl Lower<'_, '_, '_> {
 }
 
 /// The step with these rows left, which may be there already.
-fn next(m: &Choice, mut left: Left, lefts: &mut Vec<Left>) -> u32 {
+fn next(m: &Choice, mut left: Left, lefts: &mut Lefts) -> u32 {
     // After a row that surely fits, no other matters.
     if let Some(i) = left.iter().position(|(row, tests)| tests.is_empty() && m.guards[m.rows[*row as usize].arm as usize] == NONE) { left.truncate(i + 1) }
-    if let Some(i) = lefts.iter().rposition(|l| *l == left) { return i as u32 }
-    lefts.push(left);
-    lefts.len() as u32 - 1
+    let mark = left.iter().fold(0u32, |all, (row, tests)| (all.rotate_left(5) ^ row).wrapping_mul(0x9E37_79B1).wrapping_add(tests.len() as u32));
+    if let Some(i) = (0..lefts.all.len()).rev().find(|i| lefts.marks[*i] == mark && lefts.all[*i] == left) { return i as u32 }
+    lefts.all.push(left);
+    lefts.marks.push(mark);
+    lefts.all.len() as u32 - 1
 }
 /// A test of the first row to do now: one on a spot that is surely there, and that says something
 /// about as many rows as possible.

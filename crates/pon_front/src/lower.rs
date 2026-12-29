@@ -168,7 +168,7 @@ struct Lower<'l, 'a, 's> {
     sigs: &'s Sigs,
     /// Where each declaration is. For a reference, what it refers to; the length of a
     /// slice is in the local after its address.
-    homes: List<Place>,
+    homes: &'l mut List<Place>,
     /// Shapes of tuples and the like, as far as they were needed.
     shapes: RefCell<Vec<(Tv, Rc<Shape>)>>,
     /// Where a result of several scalars goes.
@@ -228,8 +228,6 @@ struct Lower<'l, 'a, 's> {
     /// could not see.
     assume: u8,
     /// A function that is called cannot be, which its declaration reports.
-    /// Something never runs, and what it calls need not be there.
-    skipped: bool,
     too_many: bool,
 }
 
@@ -283,11 +281,12 @@ pub fn fits_in(tt: &Types, vars: &Vars, params: &[Tv], ret: Tv, room: u64) -> Op
 /// None if a function that is called cannot be, which its declaration reports. The code of the
 /// closures in it goes into the table.
 pub fn lower(p: &mut Parser, c: &mut Checked, tt: &mut Types, params: &[Tv], ret: Tv, body: u32, sym: SymId, at: (u32, u32)) -> Option<Lowered> {
-    for k in 0..c.inner.len() { closure(p, c, tt, k, at)? }
+    let mut ground = Ground { homes: List::filled(Place::Zero, c.decls.len()), ascii: p.lx.src.is_ascii() && !p.lx.src.contains(&b'\t') };
+    for k in 0..c.inner.len() { closure(p, c, tt, k, at, &mut ground)? }
     // That of a hidden type is known only now.
     let ret = c.vars.settle(ret);
     let whole = by_address(tt, &c.vars, params, ret)?;
-    let mut l = Lower::new(p, c, tt, at);
+    let mut l = Lower::new(p, c, tt, at, &mut ground);
     if ret >= STRUCT && l.sigs.starts(sym) { l.outcome = Some(ret) }
     let mut list = List::with_room(8);
     list.extend(params.iter().copied().zip(0..));
@@ -297,8 +296,11 @@ pub fn lower(p: &mut Parser, c: &mut Checked, tt: &mut Types, params: &[Tv], ret
     l.end(Term::Unreachable);
     l.finished(sym, count, promises)
 }
+/// What a function has in common with its closures. No two of them use the same variables of `homes`.
+#[derive(Default)]
+struct Ground { homes: List<Place>, ascii: bool }
 /// One of the closures of a function.
-fn closure(p: &mut Parser, c: &mut Checked, tt: &mut Types, k: usize, at: (u32, u32)) -> Option<()> {
+fn closure(p: &mut Parser, c: &mut Checked, tt: &mut Types, k: usize, at: (u32, u32), ground: &mut Ground) -> Option<()> {
     let i = &mut c.inner[k];
     let (t, body, first, keeps) = (i.ty, i.body, i.decls.0, std::mem::take(&mut i.keeps));
     let (sym, l) = tt.as_struct(t).and_then(|s| Some((s.sym, &tt.closures[s.closure? as usize])))?;
@@ -314,9 +316,9 @@ fn closure(p: &mut Parser, c: &mut Checked, tt: &mut Types, k: usize, at: (u32, 
         return None;
     };
     // Each function has texts of its own, and says itself what it calls.
-    let (strs, callees) = (p.strs.clone(), std::mem::take(&mut c.callees));
+    let (count_strs, callees) = (p.strs.len(), std::mem::take(&mut c.callees));
     let sigs = tt.sigs;
-    let mut l = Lower::new(p, c, tt, at);
+    let mut l = Lower::new(p, c, tt, at, ground);
     let (count, promises, from) = l.enter(&params, ret, whole);
     for (i, d) in keeps.iter().map(|k| k.decl).enumerate() {
         let (from, t) = l.field(from, t, i as u32);
@@ -339,9 +341,21 @@ fn closure(p: &mut Parser, c: &mut Checked, tt: &mut Types, k: usize, at: (u32, 
     l.end(Term::Unreachable);
     let mut low = l.finished(sym, count, promises)?;
     for i in &low.ir.insts { if let Inst::Call { callee, .. } | Inst::FnAddr(callee) = i && !low.callees.contains(callee) { low.callees.push(*callee) } }
+    let mut strs = std::mem::take(&mut low.ir.strs);
+    low.ir.strs = own_texts(&mut low.ir, &strs);
+    strs.truncate(count_strs);
     (p.strs, c.callees, c.inner[k].keeps) = (strs, callees, keeps);
     sigs.keep_code(sym, low);
     Some(())
+}
+
+/// The texts that a function uses out of `all`, which get new numbers in it.
+fn own_texts(f: &mut IrFn, all: &[String]) -> Vec<String> {
+    let mut used: Vec<u32> = vec![];
+    let mut number = |n: &mut u32| *n = used.iter().position(|u| u == n).unwrap_or_else(|| { used.push(*n); used.len() - 1 }) as u32;
+    for i in &mut f.insts { if let Inst::StrAddr(n) | Inst::PrintStr(n) = i { number(n) } }
+    for b in &mut f.blocks { if let Term::Panic { msg, .. } = &mut b.term { number(msg) } }
+    used.iter().map(|n| all[*n as usize].clone()).collect()
 }
 
 /// A function that a struct brings along: `drop(it)`, `clone(out, it)`, `eq(a, b)` or
@@ -472,12 +486,12 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
         }
     }
 
-    fn new(p: &'l mut Parser<'a>, c: &'l mut Checked, tt: &'l mut Types<'s>, (fn_line, col): (u32, u32)) -> Self {
+    fn new(p: &'l mut Parser<'a>, c: &'l mut Checked, tt: &'l mut Types<'s>, (fn_line, col): (u32, u32), ground: &'l mut Ground) -> Self {
         let n = p.nodes.len();
         c.vars.2.set(false);
         Lower {
-            ascii: p.lx.src.is_ascii() && !p.lx.src.contains(&b'\t'), assume: if c.passes_mut { ASG } else { 0 },
-            homes: List::filled(Place::Zero, c.decls.len()),
+            ascii: ground.ascii, assume: if c.passes_mut { ASG } else { 0 },
+            homes: &mut ground.homes,
             insts: List::with_room(n + n / 4 + 4),
             blocks: List::with_room(n / 6 + 4),
             locals: Vec::with_capacity(8),
@@ -485,7 +499,7 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
             slots: Vec::new(),
             dead: false, start: 0, depth: 0, block_depth: 0,
             loops: List::with_room(4), rest: Vec::new(), drops: Vec::new(), floor: 0, held: Vec::new(), fail: None, spine: List::with_room(8), lent: Vec::new(), texts: Vec::new(), tables: Vec::new(), params: 0,
-            fn_line, col, ret_to: Place::Zero, outcome: None, returned: UNIT, shapes: RefCell::default(), ret_label: None, ret: Ty::Unit, too_many: false, skipped: false,
+            fn_line, col, ret_to: Place::Zero, outcome: None, returned: UNIT, shapes: RefCell::default(), ret_label: None, ret: Ty::Unit, too_many: false,
             ret_ref: None, refs: c.keeps, lasting: NONE, vary: vec![],
             sigs: tt.sigs, p, c, tt,
         }
@@ -523,12 +537,7 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
             sym, locals: self.locals, param_count, ret: self.ret, insts: self.insts.exact(), blocks: self.blocks.exact(), slots: self.slots, promises,
             strs: std::mem::take(&mut self.p.strs), tables: self.tables.into_iter().map(|t| t.2).collect(),
         };
-        let mut callees = std::mem::take(&mut self.c.callees).all;
-        if self.skipped {
-            let mut called: Vec<SymId> = ir.insts.iter().filter_map(|i| match i { Inst::Call { callee, .. } | Inst::FnAddr(callee) => Some(*callee), _ => None }).collect();
-            called.extend(ir.tables.iter().flat_map(|t| t.funcs.iter().map(|f| f.1)));
-            callees.retain(|c| called.contains(c));
-        }
+        let callees = std::mem::take(&mut self.c.callees).all;
         Some(Lowered { ir, callees, uses: self.tt.all_uses() })
     }
     /// Report the outcome of a main function or test after dropping its locals.
@@ -2082,22 +2091,9 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
                 let cond = self.expr(id, To::Value);
                 let cond = self.close(temps, cond, id, To::Value);
                 self.floor = floor;
-                // What never runs calls nothing either.
-                if self.tt.frame.std && let Some(c) = self.decided(cond) { self.skipped = true; return if c { self.jump(yes) } else { self.leave(base, no) } }
                 let no = self.way_out(base, no);
                 self.end(Term::Branch { cond, then: yes, els: no });
             }
-        }
-    }
-    /// Is a condition the same in every run? The library asks about types like that.
-    fn decided(&self, cond: Value) -> Option<bool> {
-        let inst = |v: Value| self.insts.get(v.0 as usize);
-        let bits = |v: Value| match inst(v)? { Inst::Const { ty, bits } if !ty.is_float() => Some(*bits), _ => None };
-        let masked = |v: Value| match inst(v)? { Inst::Bin { op: BinOp::And, a, b, .. } => Some(bits(*a)? & bits(*b)?), _ => bits(v) };
-        match inst(cond)? {
-            Inst::Cmp { op: CmpOp::Eq, a, b, .. } => Some(masked(*a)? == bits(*b)?),
-            Inst::Cmp { op: CmpOp::Ne, a, b, .. } => Some(masked(*a)? != bits(*b)?),
-            _ => bits(cond).map(|b| b != 0),
         }
     }
     /// Free on the way from `label`, which begins here, to `to`.

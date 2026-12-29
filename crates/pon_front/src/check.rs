@@ -15,7 +15,7 @@ use crate::scan::insert;
 use crate::traits::{Trait, Want};
 use crate::types::*;
 use crate::{FnSig, Known, Prim, Sig, Sigs, consts, diag_fix, library, suggest};
-use pon_ir::{Fix, SymId, Ty};
+use pon_ir::{BinOp, Fix, SymId, Ty};
 
 /// What of a node has a type that is written, if not the type argument of that number.
 pub mod says {
@@ -3470,6 +3470,16 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
             let base = self.scope.len();
             self.diverges = false;
             self.condition(n.a);
+            // In a copy of the library's, what this type never does need not be looked at.
+            if self.plan.is_some() && self.tt.frame.std && let Some(k) = self.decided(n.a) {
+                let part = if k != 0 { n.b } else { n.c };
+                self.p.nodes[cur as usize] = Node { kind: if part == NONE { K::Unit } else { K::Block }, op: 0, flags: 0, a: 0, b: 0, c: part, ..n };
+                let t = if part == NONE { UNIT } else { self.expr(part, branch_exp) };
+                all &= self.diverges && n.c != NONE;
+                ty = if n.c == NONE { UNIT } else { self.branch(part, t, ty, want) };
+                self.c.tys[cur as usize] = ty;
+                break;
+            }
             diverges |= all && self.diverges;
             self.diverges = false;
             let t = self.expr(n.b, branch_exp);
@@ -3500,6 +3510,28 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
         }
         self.diverges = diverges || all;
         if ty == NEVER { self.assumed(exp) } else { ty }
+    }
+
+    /// The value of an expression that asks for nothing but `kind_of`.
+    fn decided(&self, id: u32) -> Option<u64> {
+        let n = self.node(id);
+        Some(match n.kind {
+            K::Lit => n.a as u64 | (n.b as u64) << 32,
+            K::Raw if n.op == special::KIND_OF => {
+                let t = self.c.tys[n.a as usize];
+                if self.tt.any(&self.tt.vars, t, &|t| t == ERR || is_var(t) || is_param(t)) { return None }
+                self.tt.kind_of(&self.tt.vars, t)
+            }
+            K::And => if self.decided(n.a)? == 0 { 0 } else { self.decided(n.b)? },
+            K::Or => if self.decided(n.a)? != 0 { 1 } else { self.decided(n.b)? },
+            K::Bin => {
+                let a = self.decided(n.a)?;
+                let b = self.decided(n.b)?;
+                const AND: u8 = BinOp::And as u8;
+                match n.op { AND => a & b, CMP => (a == b) as u64, op if op == CMP + 1 => (a != b) as u64, _ => return None }
+            }
+            _ => return None,
+        })
     }
 
     /// The condition of `if` or `while`.

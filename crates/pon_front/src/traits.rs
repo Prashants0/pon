@@ -96,6 +96,27 @@ impl<'s> Types<'s> {
         let (Some((p, m)), Some((q, n))) = (&self.param(a).of, &self.param(b).of) else { return false };
         m == n && self.all_same(p, q)
     }
+    /// What `ask` found for the same.
+    fn found_before(&self, is: &Trait) -> Option<Reason> {
+        let mut index = self.found_index.borrow_mut();
+        let known = if self.found.len() < 32 { self.found.iter().find(|(f, _)| self.all_same(f, is)) } else {
+            index.grow(self.found.len(), |i| self.mark_all(&self.found[i].0));
+            index.of(self.mark_all(is)).filter_map(|i| self.found.get(i)).find(|(f, _)| self.all_same(f, is))
+        };
+        known.or_else(|| self.vars.1.iter().find(|(f, _)| self.all_same(f, is))).map(|f| f.1.clone())
+    }
+    /// A number that is equal for all that `all_same` takes for the same.
+    fn mark_all(&self, is: &Trait) -> u64 { number_of(is.of, &is.args.iter().map(|t| self.mark(*t, 4)).collect::<Vec<_>>()) }
+    fn mark(&self, t: Tv, depth: u32) -> u32 {
+        let t = self.find(t);
+        if t < PRIMS { return t }
+        if depth == 0 || is_var(t) || is_param(t) { return u32::MAX }
+        let all = |of: SymId, parts: &[Tv]| { let n = parts.iter().fold(number_of(of, &[]), |all, p| number_of(SymId((all ^ all >> 32) as u32), &[self.mark(*p, depth - 1)])); (n ^ n >> 32) as u32 };
+        if let Some(s) = self.as_struct(t) { return if s.args.is_empty() { t } else { all(s.sym, &s.args) } }
+        let Some(d) = self.get(t) else { return u32::MAX };
+        let kind = SymId(d.kind as u32);
+        if d.kind.is_compound() { all(kind, self.parts_of(d)) } else { all(kind, &[d.elem]) }
+    }
     /// Is part of it not known at all?
     pub fn is_open(&self, t: Tv) -> bool { self.any(&self.vars, t, &|t| is_var(t) && self.vars.state(t) == ANY) }
 
@@ -407,6 +428,7 @@ impl<'s> Types<'s> {
         self.givens.truncate(givens);
         self.equal.truncate(equal);
         self.found.truncate(found.0);
+        self.found_index.get_mut().cut(found.0);
         self.vars.1.truncate(found.1);
         self.vars.0.truncate(old.len());
         for (c, v) in self.vars.0.iter().zip(old) { c.set(v) }
@@ -415,7 +437,7 @@ impl<'s> Types<'s> {
         self.unmake(made);
         self.later.truncate(later);
         // What is left of them must not be taken for the types of the variables that get these numbers next.
-        for i in structs..self.structs.len() { if self.structs[i].args.iter().any(|a| self.mentions_var(*a)) { self.structs[i].args.fill(ERR) } }
+        for i in structs..self.structs.len() { if self.structs[i].args.iter().any(|a| self.mentions_var(*a)) { self.structs[i].args.fill(ERR); self.renamed(i) } }
         None
     }
 
@@ -464,7 +486,7 @@ impl<'s> Types<'s> {
         // Most types are only compared with themselves.
         if let Some(k) = known && is.args.len() == 2 && self.is_unknown(self.find(is.args[1])) && !(k == Known::PartialEq && this >= DEF) {
             let derived = self.as_struct(this).is_none_or(|s| self.derives(s, k)) && self.has(&self.vars, this, k);
-            if derived && !self.sigs.impls_for(is.of, self.tests, self.impl_owner(this)).any(|i| self.may_fit(i, is)) { self.unify(this, is.args[1]); }
+            if derived && !self.sigs.impls_for(is.of, self.tests, self.impl_owner(this), self.heads(&is.args)).any(|i| self.may_fit(i, is)) { self.unify(this, is.args[1]); }
         }
         if let Some(Known::PartialEq | Known::PartialOrd) = known {
             // References are compared by what they lead to, and numbers with their own type.
@@ -488,8 +510,8 @@ impl<'s> Types<'s> {
         }
         // An `impl` that was found once stays the one when more is known of the types. Without
         // this, a chain of iterators would be looked through again and again for each part of it.
-        if let Some((_, why)) = self.found.iter().chain(&self.vars.1).find(|(f, _)| self.all_same(f, is)) { return Answer::Yes(why.clone()) }
-        let mut fits: Vec<SymId> = self.sigs.impls_for(is.of, self.tests, self.impl_owner(this)).filter(|s| self.may_fit(*s, is)).collect();
+        if let Some(why) = self.found_before(is) { return Answer::Yes(why) }
+        let mut fits: Vec<SymId> = self.sigs.impls_for(is.of, self.tests, self.impl_owner(this), self.heads(&is.args)).filter(|s| self.may_fit(*s, is)).collect();
         if fits.len() > 1 { fits.retain(|s| self.attempt(|tt| tt.fit(*s, is, depth, false).is_some())) }
         if let [one] = fits[..] {
             if let Some(env) = self.trial(|tt| tt.fit(one, is, depth, true)) {
@@ -538,6 +560,18 @@ impl<'s> Types<'s> {
         // small numbers too, but cannot name a concrete library receiver.
         if t < STRUCT { return Some(SymId(t + 1)); }
         Some(self.as_struct(t).filter(|s| is_std(s.sym)).map_or(SymId(0), |s| s.sym))
+    }
+    /// The same where a parameter stands for any type.
+    pub(crate) fn only_owner(&self, is: &Trait) -> Option<SymId> { if self.heads(&is.args)[0] == instance::ANY_HEAD { None } else { self.impl_owner(is.args[0]) } }
+    /// What `impls_for` goes by.
+    pub(crate) fn heads(&self, args: &[Tv]) -> instance::Heads { [0, 1].map(|i| args.get(i).map_or(instance::ANY_HEAD, |t| self.head(self.find(*t)))) }
+    fn head(&self, t: Tv) -> u64 {
+        use instance::{ANY_HEAD, HeadOf, head};
+        if t < PRIMS { return head(HeadOf::Prim, t) }
+        if is_var(t) || is_param(t) || t == ERR { return ANY_HEAD }
+        if let Some(s) = self.as_struct(t) { return if s.object { head(HeadOf::Object, 0) } else if s.closure.is_some() { head(HeadOf::Closure, 0) } else { head(HeadOf::Struct, s.sym.0) } }
+        // `&T` may still become a `&str`.
+        self.kind(t).filter(|k| *k != Kind::Ref).map_or(ANY_HEAD, |k| head(HeadOf::Kind, k as u32))
     }
     /// Could it be this one, going by the first name in its type?
     fn may_fit(&self, sym: SymId, is: &Trait) -> bool {
@@ -717,7 +751,7 @@ impl<'s> Types<'s> {
     }
     fn has_impl(&self, vars: &Vars, of: SymId, t: Tv, depth: u32) -> bool {
         let t = vars.find(t);
-        depth < MAX_DEPTH && self.sigs.impls_for(of, self.tests, self.impl_owner(t)).any(|i| {
+        depth < MAX_DEPTH && self.sigs.impls_for(of, self.tests, self.impl_owner(t), [self.head(t), instance::ANY_HEAD]).any(|i| {
             let Some(sig) = self.impl_sig(i) else { return false };
             let g = &sig.around.gen_;
             let mut env = vec![None; g.types.len()];

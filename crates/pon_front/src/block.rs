@@ -302,7 +302,7 @@ impl<'s> Block<'_, 's> {
                 return self.say("conflicting-impls", clash);
             }
         }
-        let others: Vec<SymId> = self.tt.sigs.impls_of(is.of, true)
+        let others: Vec<SymId> = self.tt.sigs.impls_for(is.of, true, self.tt.only_owner(is), self.tt.heads(&is.args))
             .filter(|o| *o != sym && (is_std(*o) || self.tt.sigs.order(*o) < self.tt.sigs.order(sym)))
             .collect();
         for o in others {
@@ -642,7 +642,7 @@ fn bounds_can_hold<'s>(tt: &mut Types<'s>, bounds: &[Trait], depth: u32) -> bool
         }
     }
     // With those only for tests: `pon test` has them all at once.
-    let impls: Vec<SymId> = tt.sigs.impls_of(b.of, true).collect();
+    let impls: Vec<SymId> = tt.sigs.impls_for(b.of, true, tt.only_owner(b), tt.heads(&b.args)).collect();
     for imp in impls {
         let Some(sig) = tt.impl_sig(imp) else { continue };
         let ok = tt.attempt(|tt| {
