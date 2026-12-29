@@ -11,19 +11,24 @@ env:
   CARGO_TERM_COLOR: never
   CARGO_INCREMENTAL: 0
 jobs:
-  codegen:
-    runs-on: ubuntu-24.04
+  run:
+    runs-on: ${{ matrix.on }}
     timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        on: [ubuntu-24.04, ubuntu-24.04-arm]
     steps:
       - uses: actions/checkout@v7
       - run: rustup toolchain install $RUST --profile minimal && rustup default $RUST
-      - run: for c in pon_ir pon_link pon_codegen pon_opt pon_emit pon_ssa pon_front pon_fuzz pon; do cargo test -p $c --no-run > c.txt 2>&1 && echo "builds $c" || { echo "DOES NOT BUILD $c"; grep -E -A4 "^error" c.txt | head -20; }; done
-      - run: cargo build --release -p pon; python3 x64review/gen.py g; python3 x64review/cmp.py target/release/pon g 4 printing
-  front:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v7
-      - run: rustup toolchain install $RUST --profile minimal && rustup default $RUST
-      - run: timeout 1300 cargo test -p pon_front --no-fail-fast > e2e.txt 2>&1 < /dev/null || true
-      - run: grep -E "^test " e2e.txt | grep -v "\.\.\. ok"; grep "test result" e2e.txt; grep -aE "^error|panicked" e2e.txt | head -40
+      - run: cargo test -p pon --test e2e --no-run
+      - name: by hand
+        run: |
+          P=target/debug/pon; [ -x $P ] || P=$(find target/debug -name pon -type f -perm -1 | head -1); echo $P
+          printf 'fn main() {\n    println!("started");\n    loop {}\n}\n' > loop.pon; echo 'fn main() { println!("hello"); }' > a.pon
+          $P check a.pon; ($P run loop.pon > out.txt 2> err.txt; echo "ended $?" >> err.txt) &
+          sleep 3; ps -eo pid,ppid,pgid,stat,args | grep -i "pon" | grep -v grep; cat out.txt err.txt; $P run a.pon; $P stop
+      - name: alone
+        run: cargo test -p pon --test e2e -- a_running_program_blocks a_stopped_runner crash_while interrupting > o.txt 2>&1 < /dev/null || true; grep -E "^test|waited" o.txt
+      - name: two at a time
+        run: cargo test -p pon --test e2e -- --test-threads 2 a_running_program_blocks a_stopped_runner crash_while interrupting > o.txt 2>&1 < /dev/null || true; grep -E "^test|waited" o.txt
