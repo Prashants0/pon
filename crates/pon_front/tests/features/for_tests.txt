@@ -48,7 +48,7 @@ only-for-tests | mod a { #[cfg(test)] pub fn f() -> i32 { 1 } } fn main() { prin
 only-for-tests | mod a { #[cfg(test)] pub fn f() -> i32 { 1 } } use a::f; fn main() { println!("m"); }
 ok | #[cfg(test)] mod a { pub fn f() -> i32 { 1 } } #[cfg(test)] use a::f; #[test] fn t() { assert_eq!(f(), 1); } fn main() { println!("m"); }
 rust unsupported | #[cfg(not(test))] fn f() -> i32 { 1 } fn main() { println!("{}", f()); }
-rust unsupported | #[cfg(any(test))] fn f() -> i32 { 1 } fn main() { println!("m"); }
+ok | #[cfg(any(test))] fn f() -> i32 { 1 } fn main() { println!("m"); }
 rust duplicate-name | fn f() -> i32 { 1 } #[cfg(test)] fn f() -> i32 { 2 } fn main() { println!("{}", f()); }
 ok | fn main() { #[cfg(test)] fn f() -> i32 { 1 } println!("m"); }
 rust unsupported | fn main() { #[cfg(test)] println!("t"); println!("m"); }
@@ -60,7 +60,7 @@ ok | trait T { fn n(&self) -> i32; } impl<A: std::fmt::Debug> T for Vec<A> { fn 
 bad-loop | struct S; #[cfg(test)] impl Iterator for S { type Item = i32; fn next(&mut self) -> Option<i32> { None } } fn main() { for i in S {} println!("m"); }
 ok | #[derive(Debug, PartialEq)] struct S; #[cfg(test)] impl S { fn new() -> S { S } } #[test] fn t() { assert_eq!(S::new(), S); } fn main() { println!("{:?}", S); }
 rust unsupported | struct D; #[cfg(test)] impl Drop for D { fn drop(&mut self) { print!("d"); } } fn main() { let _d = D; println!("x"); } #[test] fn t() {}
-ok | struct D; #[cfg(test)] mod tests { use super::*; impl Drop for D { fn drop(&mut self) { print!("d"); } } #[test] fn t() {} } fn main() { let _d = D; println!("x"); }
+rust unsupported | struct D; #[cfg(test)] mod tests { use super::*; impl Drop for D { fn drop(&mut self) { print!("d"); } } #[test] fn t() {} } fn main() { let _d = D; println!("x"); }
 ok | #[cfg(test)] mod tests { struct D; impl Drop for D { fn drop(&mut self) { print!("d"); } } #[test] fn t() { let _d = D; } } fn main() { println!("x"); }
 ok | #[cfg(test)] pub mod util { pub fn h() -> i32 { 3 } } #[cfg(test)] mod tests { use crate::util::h; #[test] fn t() { assert_eq!(h(), 3); assert_eq!(super::util::h(), 3); } } fn main() { println!("x"); }
 missing-trait | trait M {} fn need<T: M>(_: T) {} #[cfg(test)] impl M for i32 {} fn main() { need(1); }

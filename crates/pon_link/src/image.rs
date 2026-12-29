@@ -24,7 +24,7 @@ struct Control4 { hdr: CmsgHdr, fds: [c_int; 4] }
 
 #[repr(C)]
 #[derive(Clone, Copy)]
-struct LaunchMsg { start: usize, got: usize, lines: usize, total: usize, links: usize, process: usize }
+struct LaunchMsg { writable: usize, start: usize, got: usize, lines: usize, total: usize, links: usize, process: usize }
 
 #[repr(C)]
 struct RLimit { cur: u64, max: u64 }
@@ -71,6 +71,8 @@ unsafe extern "C" {
     fn posix_spawnattr_setsigmask(attr: *mut *mut c_void, sigmask: *const u32) -> c_int;
     fn _NSGetArgv() -> *mut *mut *mut c_char;
     fn _NSGetEnviron() -> *mut *mut *mut c_char;
+    fn umask(mask: u16) -> u16;
+    fn setrlimit(what: c_int, r: *const RLimit) -> c_int;
     fn getrlimit(what: c_int, r: *mut RLimit) -> c_int;
 }
 
@@ -84,8 +86,10 @@ const SOCK_STREAM: c_int = 1;
 const SOL_SOCKET: c_int = 0xffff;
 const SCM_RIGHTS: c_int = 1;
 const RTLD_DEFAULT: *mut c_void = -2isize as *mut c_void;
+const F_GETFD: c_int = 1;
 const F_SETFD: c_int = 2;
 const FD_CLOEXEC: c_int = 1;
+const FORCE_CLIENT: u16 = 1 << 15;
 const F_DUPFD_CLOEXEC: c_int = 67;
 const O_RDWR_CREAT_EXCL_CLOEXEC: c_int = 2 | 512 | 2048 | 16777216;
 const O_SEARCH_CLOEXEC: c_int = 0x4000_0000 | 0x0010_0000 | 0x0100_0000;
@@ -118,6 +122,11 @@ pub struct Stdio {
     pub stdout: RawFd,
     pub stderr: RawFd,
 }
+/// The descriptor of the child at which `Image::spawn_reporting` puts one more file.
+pub const REPORT_FD: RawFd = 3;
+/// Copies of what the child needs have at least this number, so that no `dup2` to one of the
+/// above overwrites a descriptor that is still needed.
+const FREE_FD: c_int = 4;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Exit {
@@ -129,18 +138,31 @@ fn os_error(what: &str) -> String {
     format!("{what}: {}", Error::last_os_error())
 }
 
+fn dir_at(path: &std::path::Path) -> Result<Fd, String> {
+    let name = CString::new(path.as_os_str().as_bytes()).map_err(|_| "directory name contains a NUL byte")?;
+    // SAFETY: a plain system call; `Fd` owns the new descriptor.
+    Fd::new(unsafe { open(name.as_ptr(), O_SEARCH_CLOEXEC) }).ok_or_else(|| os_error(&format!("cannot enter directory {}", path.display())))
+}
+fn dir_of(fd: RawFd) -> Result<Fd, String> {
+    // SAFETY: F_DUPFD_CLOEXEC returns a fresh descriptor on success, transferred to Fd.
+    Fd::new(unsafe { fcntl(fd, F_DUPFD_CLOEXEC, FREE_FD) }).ok_or_else(|| os_error(&format!("cannot use descriptor {fd} as cwd")))
+}
+
 /// Addresses of all imports, in the order of `Import::ALL`.
 fn imports() -> Result<[u64; Import::ALL.len()], String> {
     static CACHE: OnceLock<Result<[u64; Import::ALL.len()], String>> = OnceLock::new();
     let find = || {
         let mut out = [0; Import::ALL.len()];
         for (slot, i) in out.iter_mut().zip(Import::ALL) {
+            let sym = i.symbol_for(pon_ir::Platform::host());
+            if sym.is_empty() { continue; }
             // dlsym wants the C name, without Mach-O's leading underscore.
-            let name = CString::new(&i.symbol()[1..]).unwrap();
+            let raw = if pon_ir::Platform::host().os() == pon_ir::Os::MacOs { &sym[1..] } else { sym };
+            let name = CString::new(raw).unwrap();
             // SAFETY: `name` is a C string.
             *slot = unsafe { dlsym(RTLD_DEFAULT, name.as_ptr()) } as u64;
             if *slot == 0 {
-                return Err(format!("libSystem has no {}", i.symbol()));
+                return Err(format!("libSystem has no {sym}"));
             }
         }
         Ok(out)
@@ -155,32 +177,75 @@ impl Image {
     pub fn load(p: &Program) -> Result<Image, String> {
         let l = Layout::new(p, 0)?;
         let imports = imports()?;
-        let len = l.total + l.heap;
+        Self::map(l.start, l.got, l.writable, l.total, l.heap, l.links(), |buf| {
+            l.emit(buf)?;
+            for (slot, i) in buf[l.got..l.tables()].chunks_exact_mut(8).zip(&l.imports) {
+                slot.copy_from_slice(&imports[i.index()].to_le_bytes());
+            }
+            Ok(())
+        })
+    }
+
+    /// As for standby, send offsets, then fix them up after mapping. The client
+    /// resolves its own imports, so no daemon addresses cross the socket.
+    pub fn pack(p: &Program) -> Result<Vec<u8>, String> {
+        let l = Layout::new(p, 0)?;
+        let mut buf = vec![0; l.total];
+        l.emit(&mut buf)?;
+        for (slot, i) in buf[l.got..l.tables()].chunks_exact_mut(8).zip(&l.imports) {
+            slot.copy_from_slice(&i.index().to_le_bytes());
+        }
+        for at in l.links() { buf.extend(at.to_le_bytes()); }
+        for n in [l.start, l.got, l.tables(), l.writable, l.total, l.heap] { buf.extend(n.to_le_bytes()); }
+        Ok(buf)
+    }
+
+    pub fn unpack(data: &[u8]) -> Result<Image, String> {
+        let bad = "invalid program image";
+        let (bytes, trailer) = data.split_last_chunk::<48>().ok_or(bad)?;
+        let [start, got, tables, writable, total, heap] = std::array::from_fn(|i| {
+            usize::from_le_bytes(trailer[i*8..][..8].try_into().unwrap())
+        });
+        if start >= got || got > tables || tables > writable || writable > total || writable % PAGE != 0 || total > bytes.len()
+            || got % PAGE != 0 || total % PAGE != 0 || tables % 8 != 0 || bytes.len() % 4 != 0
+            || (heap != 0 && heap != HEAP_SIZE) { return Err(bad.into()); }
+        let imports = imports()?;
+        let links = bytes[total..].chunks_exact(4).map(|b| u32::from_le_bytes(b.try_into().unwrap()));
+        Self::map(start, got, writable, total, heap, links, |buf| {
+            buf[..total].copy_from_slice(&bytes[..total]);
+            for slot in buf[got..tables].chunks_exact_mut(8) {
+                let index = usize::from_le_bytes((&*slot).try_into().unwrap());
+                slot.copy_from_slice(&imports.get(index).ok_or(bad)?.to_le_bytes());
+            }
+            Ok(())
+        })
+    }
+
+    fn map(start: usize, got: usize, writable: usize, total: usize, heap: usize, links: impl IntoIterator<Item=u32>,
+           emit: impl FnOnce(&mut [u8]) -> Result<(), String>) -> Result<Image, String> {
+        let len = total.checked_add(heap).ok_or("program too large")?;
         // SAFETY: a fresh mapping; the result is checked.
         let base = unsafe { mmap(std::ptr::null_mut(), len, PROT_READ | PROT_WRITE, MAP_PRIVATE_ANON, -1, 0) };
         if base as isize == -1 {
             return Err(os_error("mmap"));
         }
-        let image = Image { base, len, start: l.start, process: vec![] }; // from here on, Drop unmaps
+        let image = Image { base, len, start, process: vec![] }; // from here on, Drop unmaps
         // SAFETY: the mapping is writable, zeroed, `len` bytes long, and ours alone.
         let buf = unsafe { std::slice::from_raw_parts_mut(base as *mut u8, len) };
-        l.emit(buf)?;
-        for (slot, i) in buf[l.got..l.tables()].chunks_exact_mut(8).zip(&l.imports) {
-            slot.copy_from_slice(&imports[i.index()].to_le_bytes());
-        }
-        for at in l.links() {
-            let word = &mut buf[at as usize..][..8];
+        emit(buf)?;
+        for at in links {
+            let word = buf.get_mut(at as usize..at as usize + 8).ok_or("invalid image relocation")?;
             let offset = u64::from_le_bytes((&*word).try_into().unwrap());
-            word.copy_from_slice(&(base as u64 + offset).to_le_bytes());
+            word.copy_from_slice(&((base as u64).wrapping_add(offset)).to_le_bytes());
         }
         // SAFETY: both ranges are whole pages of the mapping; `buf` is not used again.
         unsafe {
-            if mprotect(base, l.got, PROT_READ | PROT_EXEC) != 0
-                || mprotect(base.byte_add(l.got), l.total - l.got, PROT_READ) != 0
+            if mprotect(base, got, PROT_READ | PROT_EXEC) != 0
+                || mprotect(base.byte_add(got), writable - got, PROT_READ) != 0
             {
                 return Err(os_error("cannot make memory executable"));
             }
-            sys_icache_invalidate(base, l.lines);
+            sys_icache_invalidate(base, got);
         }
         Ok(image)
     }
@@ -194,32 +259,30 @@ impl Image {
     /// Every successful call must be followed by one `wait`, or the child stays
     /// a zombie. The child keeps no other open files, handles every signal in
     /// the default way, and runs on the calling thread's stack.
-    pub fn spawn(&self, io: Stdio, cwd: &std::path::Path) -> Result<i32, String> {
-        let path = CString::new(cwd.as_os_str().as_bytes()).map_err(|_| "directory name contains a NUL byte")?;
-        // Everything that can fail is done here, where it can be reported.
-        // Copies numbered 3 and up also mean that no dup2 below can overwrite
-        // a descriptor that is still needed.
-        // SAFETY: plain system calls; `Fd` owns each new descriptor.
-        let dir = Fd::new(unsafe { open(path.as_ptr(), O_SEARCH_CLOEXEC) })
-            .ok_or_else(|| os_error(&format!("cannot enter directory {}", cwd.display())))?;
-        self.spawn_with_dir(io, &dir)
-    }
+    pub fn spawn(&self, io: Stdio, cwd: &std::path::Path) -> Result<i32, String> { self.spawn_with_dir(io, None, &dir_at(cwd)?, false) }
+
+    /// Like `spawn`, but preserves caller-inherited descriptors (those without `FD_CLOEXEC`),
+    /// matching `execve`. Used for direct and client-side `pon run`.
+    pub fn spawn_local(&self, io: Stdio, cwd: &std::path::Path) -> Result<i32, String> { self.spawn_with_dir(io, None, &dir_at(cwd)?, true) }
 
     /// Like `spawn`, using an already-open directory descriptor.
-    pub fn spawn_at(&self, io: Stdio, cwd_fd: RawFd) -> Result<i32, String> {
-        // SAFETY: F_DUPFD_CLOEXEC returns a fresh descriptor on success, transferred to Fd.
-        let dir = Fd::new(unsafe { fcntl(cwd_fd, F_DUPFD_CLOEXEC, 3 as c_int) })
-            .ok_or_else(|| os_error(&format!("cannot use descriptor {cwd_fd} as cwd")))?;
-        self.spawn_with_dir(io, &dir)
+    pub fn spawn_at(&self, io: Stdio, cwd_fd: RawFd) -> Result<i32, String> { self.spawn_with_dir(io, None, &dir_of(cwd_fd)?, false) }
+
+    /// Like both, in the current directory without `cwd_fd`. The child also has `report`, as `REPORT_FD`.
+    pub fn spawn_reporting(&self, io: Stdio, report: RawFd, cwd_fd: Option<RawFd>) -> Result<i32, String> {
+        let dir = cwd_fd.map_or_else(|| dir_at(".".as_ref()), dir_of)?;
+        self.spawn_with_dir(io, Some(report), &dir, false)
     }
 
-    fn spawn_with_dir(&self, io: Stdio, dir: &Fd) -> Result<i32, String> {
+    fn spawn_with_dir(&self, io: Stdio, report: Option<RawFd>, dir: &Fd, keep_inherited: bool) -> Result<i32, String> {
+        // Everything that can fail is done before the fork, where it can be reported.
         let copy = |fd: RawFd, name: &str| {
             // SAFETY: each successful duplication has its own owner, even for shared stdio.
-            Fd::new(unsafe { fcntl(fd, F_DUPFD_CLOEXEC, 3 as c_int) })
+            Fd::new(unsafe { fcntl(fd, F_DUPFD_CLOEXEC, FREE_FD) })
                 .ok_or_else(|| os_error(&format!("cannot use descriptor {fd} as {name}")))
         };
-        let fds = [copy(io.stdin, "stdin")?, copy(io.stdout, "stdout")?, copy(io.stderr, "stderr")?];
+        let mut fds = vec![copy(io.stdin, "stdin")?, copy(io.stdout, "stdout")?, copy(io.stderr, "stderr")?];
+        if let Some(fd) = report { fds.push(copy(fd, "report")?) }
 
         // SAFETY: with no other thread running, the child is a full copy of
         // this process and may use all of libc. `start` is inside the
@@ -232,7 +295,7 @@ impl Image {
             sigprocmask(SIG_SETMASK, &u32::MAX, &mut old_mask);
             let pid = fork();
             if pid == 0 {
-                self.run_child(dir, &fds);
+                self.run_child(dir, &fds, keep_inherited);
             }
             let result = if pid < 0 { Err(os_error("fork")) } else { Ok(pid) };
             sigprocmask(SIG_SETMASK, &old_mask, std::ptr::null_mut());
@@ -240,7 +303,7 @@ impl Image {
         }
     }
 
-    unsafe fn run_child(&self, dir: &Fd, fds: &[Fd; 3]) -> ! {
+    unsafe fn run_child(&self, dir: &Fd, fds: &[Fd], keep_inherited: bool) -> ! {
         // SAFETY: see `spawn`.
         unsafe {
             for sig in 1..32 {
@@ -253,7 +316,11 @@ impl Image {
             if !ok {
                 _exit(126);
             }
-            close_from_3();
+            if keep_inherited {
+                close_cloexec_from(fds.len() as c_int);
+            } else {
+                close_from(fds.len() as c_int);
+            }
             sigprocmask(SIG_SETMASK, &0, std::ptr::null_mut());
             let start: extern "C" fn() -> c_int = std::mem::transmute(self.base.byte_add(self.start));
             install_process(&self.process);
@@ -433,7 +500,7 @@ impl Standby {
         for (to, at) in buf[l.total..].chunks_exact_mut(4).zip(&links) { to.copy_from_slice(&at.to_le_bytes()) }
         buf[payload..].copy_from_slice(process);
         let link_time = t.elapsed();
-        let mut launch = LaunchMsg { start: l.start, got: l.got, lines: l.lines, total: l.total, links: links.len(), process: process.len() };
+        let mut launch = LaunchMsg { writable: l.writable, start: l.start, got: l.got, lines: l.lines, total: l.total, links: links.len(), process: process.len() };
         let c_len = (size_of::<CmsgHdr>() + 4 * 4) as u32;
         let mut ctrl = Control4 {
             hdr: CmsgHdr { len: c_len, level: SOL_SOCKET, kind: SCM_RIGHTS },
@@ -463,11 +530,77 @@ impl Standby {
     }
 }
 
+// Darwin RLIM_NLIMITS. Each entry is a soft and hard limit. The final bit
+// mask is zero on direct runs, which already inherit the caller's limits.
+const LIMITS: usize = 9;
+const LIMIT_BYTES: usize = LIMITS * 16;
+
+fn limits() -> Option<[u8; LIMIT_BYTES]> {
+    let mut bytes = [0; LIMIT_BYTES];
+    for (n, pair) in bytes.chunks_exact_mut(16).enumerate() {
+        let mut r = RLimit { cur: 0, max: 0 };
+        // SAFETY: a writable Darwin rlimit for each resource number.
+        if unsafe { getrlimit(n as i32, &mut r) } != 0 { return None; }
+        pair[..8].copy_from_slice(&r.cur.to_le_bytes());
+        pair[8..].copy_from_slice(&r.max.to_le_bytes());
+    }
+    Some(bytes)
+}
+
+pub fn append_limits(process: &mut Vec<u8>) {
+    // If querying fails, require a client launch to preserve the actual limits.
+    process.extend(limits().unwrap_or([255; LIMIT_BYTES]));
+    let flags = if has_inherited_fds() { FORCE_CLIENT } else { 0u16 };
+    process.extend(flags.to_le_bytes());
+}
+
+fn limit(pair: &[u8]) -> RLimit {
+    RLimit { cur: u64::from_le_bytes(pair[..8].try_into().unwrap()),
+             max: u64::from_le_bytes(pair[8..].try_into().unwrap()) }
+}
+
+/// Called only by the daemon, after it has raised its descriptor limit.
+/// Mark differences for the runner. Avoid trying to raise a hard limit or
+/// resize the stack of an already running process.
+pub fn prepare_limits(process: &mut [u8]) -> bool {
+    static OWN: OnceLock<Option<[u8; LIMIT_BYTES]>> = OnceLock::new();
+    let Some(own) = OWN.get_or_init(limits) else { return false };
+    let Some((payload, mask)) = process.split_last_chunk_mut::<2>() else { return false };
+    if u16::from_le_bytes(*mask) & FORCE_CLIENT != 0 {
+        *mask = 0u16.to_le_bytes();
+        return false;
+    }
+    let Some((_, wanted)) = payload.split_last_chunk::<LIMIT_BYTES>() else { return false };
+    let mut changes = 0u16;
+    if wanted != own {
+        for (n, (a, b)) in own.chunks_exact(16).zip(wanted.chunks_exact(16)).enumerate() {
+            if a == b { continue; }
+            let (old, new) = (limit(a), limit(b));
+            if n == 3 || new.max > old.max || new.cur > old.cur { return false; }
+            changes |= 1 << n;
+        }
+    }
+    *mask = changes.to_le_bytes();
+    true
+}
+
 /// Only in the single-threaded child. Both pointer tables and the bytes they
 /// reference must remain live through libc exit. Never change the daemon's environment.
 unsafe fn install_process(data: &[u8]) {
     if data.is_empty() { return }
+    let Some((data, changes)) = data.split_last_chunk::<2>() else { unsafe { _exit(126) } };
+    let Some((data, limits)) = data.split_last_chunk::<LIMIT_BYTES>() else { unsafe { _exit(126) } };
+    let mut changes = u16::from_le_bytes(*changes) & !FORCE_CLIENT;
+    while changes != 0 {
+        let n = changes.trailing_zeros() as usize;
+        changes &= changes - 1;
+        if n >= LIMITS { unsafe { _exit(126) } }
+        let r = limit(&limits[n * 16..][..16]);
+        // SAFETY: only change this runner's limits, before transferring control.
+        if unsafe { setrlimit(n as i32, &r) } != 0 { unsafe { _exit(126) } }
+    }
     let Some((bytes, end)) = data.split_last_chunk::<4>() else { unsafe { _exit(126) } };
+    let Some((bytes, mask)) = bytes.split_last_chunk::<2>() else { unsafe { _exit(126) } };
     let split = u32::from_le_bytes(*end) as usize;
     if split < 2 || split > bytes.len() || bytes[split-1] != 0 || bytes[split-2] != 0 || bytes.last() != Some(&0) {
         unsafe { _exit(126) }
@@ -482,6 +615,7 @@ unsafe fn install_process(data: &[u8]) {
         pointers.leak().as_mut_ptr()
     };
     unsafe {
+        umask(u16::from_le_bytes(*mask));
         *_NSGetArgv() = table(&bytes[..split-1]);
         *_NSGetEnviron() = table(&bytes[split..]);
     }
@@ -537,7 +671,7 @@ pub fn standby_main() -> ! {
         install_process(&process);
         munmap(src, STANDBY_CAP);
         if mprotect(code, launch.got, PROT_READ | PROT_EXEC) != 0
-            || mprotect((code as *mut u8).add(launch.got).cast(), total - launch.got, PROT_READ) != 0
+            || mprotect((code as *mut u8).add(launch.got).cast(), launch.writable - launch.got, PROT_READ) != 0
         {
             _exit(126);
         }
@@ -572,9 +706,66 @@ impl Drop for Standby {
     }
 }
 
-/// Close every descriptor above 2, asking the kernel which are open:
+/// Whether the current process has any open descriptor >= 3 without `FD_CLOEXEC`.
+fn has_inherited_fds() -> bool {
+    const PROC_PIDLISTFDS: c_int = 1;
+    let mut list = [[0i32; 2]; 512];
+    let size = std::mem::size_of_val(&list) as c_int;
+    // SAFETY: proc_pidinfo writes at most `size` bytes; fcntl(F_GETFD) is read-only.
+    unsafe {
+        let got = proc_pidinfo(getpid(), PROC_PIDLISTFDS, 0, list.as_mut_ptr().cast(), size);
+        if got <= 0 || got >= size { return true; }
+        for &[fd, _] in &list[..got as usize / 8] {
+            if fd >= 3 {
+                let flags = fcntl(fd, F_GETFD, 0);
+                if flags >= 0 && flags & FD_CLOEXEC == 0 { return true; }
+            }
+        }
+        false
+    }
+}
+
+/// Close every descriptor from `first` on that has `FD_CLOEXEC` set,
+/// matching `execve` while keeping caller-inherited descriptors open.
+unsafe fn close_cloexec_from(first: c_int) {
+    const PROC_PIDLISTFDS: c_int = 1;
+    let mut list = [[0i32; 2]; 1024];
+    let size = std::mem::size_of_val(&list) as c_int;
+    // SAFETY: called in the single-threaded child right after fork.
+    unsafe {
+        loop {
+            let got = proc_pidinfo(getpid(), PROC_PIDLISTFDS, 0, list.as_mut_ptr().cast(), size);
+            if got <= 0 {
+                for fd in first..getdtablesize().min(65536) {
+                    let flags = fcntl(fd, F_GETFD, 0);
+                    if flags >= 0 && flags & FD_CLOEXEC != 0 { close(fd); }
+                }
+                return;
+            }
+            let mut closed = 0;
+            for &[fd, _] in &list[..got as usize / 8] {
+                if fd >= first {
+                    let flags = fcntl(fd, F_GETFD, 0);
+                    if flags >= 0 && flags & FD_CLOEXEC != 0 && close(fd) == 0 {
+                        closed += 1;
+                    }
+                }
+            }
+            if got < size { return; }
+            if closed == 0 {
+                for fd in first..getdtablesize().min(65536) {
+                    let flags = fcntl(fd, F_GETFD, 0);
+                    if flags >= 0 && flags & FD_CLOEXEC != 0 { close(fd); }
+                }
+                return;
+            }
+        }
+    }
+}
+
+/// Close every descriptor from `first` on, asking the kernel which are open:
 /// the highest possible number can be in the millions.
-unsafe fn close_from_3() {
+unsafe fn close_from(first: c_int) {
     const PROC_PIDLISTFDS: c_int = 1;
     let mut list = [[0i32; 2]; 512]; // struct proc_fdinfo: number, type
     let size = std::mem::size_of_val(&list) as c_int;
@@ -583,14 +774,14 @@ unsafe fn close_from_3() {
         loop {
             let got = proc_pidinfo(getpid(), PROC_PIDLISTFDS, 0, list.as_mut_ptr().cast(), size);
             if got <= 0 {
-                (3..getdtablesize().min(65536)).for_each(|fd| {
+                (first..getdtablesize().min(65536)).for_each(|fd| {
                     close(fd);
                 });
                 return;
             }
             let mut closed = 0;
             for [fd, _] in &list[..got as usize / 8] {
-                closed += (*fd > 2 && close(*fd) == 0) as i32;
+                closed += (*fd >= first && close(*fd) == 0) as i32;
             }
             if got < size || closed == 0 {
                 return;
