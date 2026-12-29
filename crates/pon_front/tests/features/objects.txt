@@ -15,7 +15,7 @@ ok | trait T { fn a(&self) -> i32; } struct S { x: &'static dyn T } fn main() {}
 unsized-value | trait T { fn a(&self) -> i32; } fn f(x: dyn T) {} fn main() {}
 unknown-type | trait T { fn a(&self) -> i32; } fn f(x: &T) {} fn main() {}
 syntax | trait T { fn a(&self) -> i32; } fn f(x: &dyn T + Send) {} fn main() {}
-rust unsupported | trait T { fn a(&self) -> i32; } fn f(x: Box<dyn T + Send>) {} fn main() {}
+ok | trait T { fn a(&self) -> i32; } fn f(x: Box<dyn T + Send>) {} fn main() {}
 unsupported | trait T { fn a(&self) -> i32; fn n() -> i32; } fn f(x: &dyn T) {} fn main() {}
 ok | trait T { fn a(&self) -> i32; fn n() -> i32 where Self: Sized; } fn f(x: &dyn T) {} fn main() {}
 unsupported | trait T { fn a<X>(&self, x: X) -> i32; } fn f(x: &dyn T) {} fn main() {}

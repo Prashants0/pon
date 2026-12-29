@@ -5,7 +5,7 @@ ok | struct S<'a>{x:&'a str} impl<'a> S<'a>{ fn new(x:&'a str)->Self{S{x}} fn n(
 wrong-lifetime | struct S<'a>{x:&'a str} impl<'a> S<'a>{ fn n(&self)->usize{self.x.len()} fn f(&self,y:&str)->usize{ Self{x:y}.n()+self.n() } } fn main(){ let s=String::from("ab"); println!("{}",S{x:"q"}.f(&s)); }
 ok | struct S<'a>{x:&'a str} impl<'a> S<'a>{ fn n(&self)->usize{self.x.len()} fn f(&self,y:&str)->usize{ S{x:y}.n()+self.n() } } fn main(){ let s=String::from("ab"); println!("{}",S{x:"q"}.f(&s)); }
 wrong-lifetime | struct S<'a>(&'a str); impl<'a> S<'a>{ fn n(&self)->usize{self.0.len()} fn f(&self,y:&str)->usize{ Self(y).n()+self.n() } } fn main(){ let s=String::from("ab"); println!("{}",S("q").f(&s)); }
-syntax | struct S<'a>(&'a str); impl<'a> S<'a>{ fn n(&self)->usize{self.0.len()} fn f(&self,y:&str)->usize{ let g=Self; g(y).n()+self.n() } } fn main(){ let s=String::from("ab"); println!("{}",S("q").f(&s)); }
+wrong-lifetime | struct S<'a>(&'a str); impl<'a> S<'a>{ fn n(&self)->usize{self.0.len()} fn f(&self,y:&str)->usize{ let g=Self; g(y).n()+self.n() } } fn main(){ let s=String::from("ab"); println!("{}",S("q").f(&s)); }
 wrong-lifetime | enum S<'a>{A(&'a str),B} impl<'a> S<'a>{ fn n(&self)->usize{match self{S::A(x)=>x.len(),S::B=>0}} fn f(&self,y:&str)->usize{ Self::A(y).n()+self.n() } } fn main(){ let s=String::from("ab"); println!("{}{}",S::A("q").f(&s),S::B.n()); }
 wrong-lifetime | enum S<'a>{A{x:&'a str},B} impl<'a> S<'a>{ fn n(&self)->usize{match self{S::A{x}=>x.len(),S::B=>0}} fn f(&self,y:&str)->usize{ Self::A{x:y}.n()+self.n() } } fn main(){ let s=String::from("ab"); println!("{}{}",S::A{x:"q"}.f(&s),S::B.n()); }
 wrong-lifetime | enum S<'a>{A(&'a str),B} impl<'a> S<'a>{ fn n(o:&S)->usize{match o{Self::A(x)=>x.len(),Self::B=>0}} } fn main(){ let s=String::from("ab"); println!("{}{}",S::n(&S::A(&s)),S::n(&S::B)); }
@@ -189,7 +189,7 @@ ok | fn main(){ let s=String::from("ab"); let v; { let a=[s.as_str(),"b"]; v=Vec
 borrowed-too-short | fn main(){ let v; { let s=String::from("ab"); v=vec![s.as_str()]; } println!("{v:?}"); }
 borrowed-too-short | fn main(){ let v; { let s=String::from("ab"); v=Box::new(s.as_str()); } println!("{v:?}"); }
 borrowed-too-short | use std::rc::Rc; fn main(){ let v; { let s=String::from("ab"); v=Rc::new(s.as_str()); } println!("{v:?}"); }
-rust unsupported | use std::rc::Rc; fn main(){ let v; { let s=String::from("ab"); v=Rc::from(s.as_str()); } let w:Rc<str>=v; println!("{w:?}"); }
+ok | use std::rc::Rc; fn main(){ let v; { let s=String::from("ab"); v=Rc::from(s.as_str()); } let w:Rc<str>=v; println!("{w:?}"); }
 borrowed-too-short | fn main(){ let v:Vec<&str>; { let s=String::from("ab"); v=[s.as_str()].into(); } println!("{v:?}"); }
 borrowed-too-short | use std::collections::HashMap; fn main(){ let v; { let s=String::from("ab"); v=HashMap::from([(s.as_str(),1)]); } println!("{v:?}"); }
 borrowed-too-short | use std::collections::VecDeque; fn main(){ let v; { let s=String::from("ab"); v=VecDeque::from([s.as_str()]); } println!("{v:?}"); }

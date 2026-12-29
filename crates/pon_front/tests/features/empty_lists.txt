@@ -1,0 +1,46 @@
+// Lists without elements, or with elements without a size, in boxes and shared.
+ok | fn main() { let mut v = vec![1, 2]; v.clear(); let x = v.into_boxed_slice(); println!("{}", x.len()); }
+ok | fn main() { let mut v = vec![1, 2]; v.clear(); let x = v.into_boxed_slice().into_vec(); println!("{}", x.len()); }
+ok | fn main() { let mut v = vec![1, 2]; v.clear(); let mut x = v.into_boxed_slice().into_vec(); x.push(3); println!("{x:?}"); }
+ok | struct D(i32); impl Drop for D { fn drop(&mut self) { print!("-{} ", self.0) } } fn main() { let mut v = vec![D(1), D(2)]; v.clear(); let x = v.into_boxed_slice().into_vec(); println!("{}", x.len()); }
+ok | struct D(i32); impl Drop for D { fn drop(&mut self) { print!("-{} ", self.0) } } fn main() { let mut v = vec![D(1), D(2)]; v.pop(); let x = v.into_boxed_slice().into_vec(); println!("{}", x.len()); }
+ok | struct D(i32); impl Drop for D { fn drop(&mut self) { print!("-{} ", self.0) } } fn main() { let v: Vec<D> = Vec::with_capacity(4); let x: Box<[D]> = v.into(); println!("{}", x.len()); for d in x { println!("{}", d.0) } }
+ok | struct D(i32); impl Drop for D { fn drop(&mut self) { print!("-{} ", self.0) } } fn main() { let x: Box<[D]> = (0..3).map(D).filter(|d| d.0 > 5).collect(); println!("{}", x.len()); }
+ok | struct D(i32); impl Drop for D { fn drop(&mut self) { print!("-{} ", self.0) } } fn main() { let x: Box<[D]> = (0..3).map(D).filter(|d| d.0 > 1).collect(); println!("{}", x.len()); }
+ok | fn main() { let x: Box<[i32]> = (0..3).filter(|d| *d > 5).collect(); let y = x.clone(); println!("{} {}", x.len(), y.len()); }
+ok | fn main() { let mut s = String::from("abc"); s.clear(); let b = s.into_boxed_str(); println!("{b}"); }
+ok | fn main() { let mut s = String::from("abc"); s.clear(); let b = s.into_boxed_str().into_string(); println!("{b}"); }
+ok | fn main() { let mut s = String::from("abc"); s.clear(); let b: Box<str> = s.into(); let mut t = String::from(b); t.push('x'); println!("{t}"); }
+ok | use std::rc::Rc; fn main() { let mut s = String::from("abc"); s.clear(); let b: Rc<str> = s.into(); println!("{b}"); }
+ok | use std::rc::Rc; fn main() { let mut s = String::with_capacity(9); s.push('a'); let b: Box<str> = s.into(); let r: Rc<str> = b.into(); println!("{r}"); }
+ok | use std::rc::Rc; fn main() { let s = String::with_capacity(9); let b: Box<str> = s.into(); let r: Rc<str> = b.into(); println!("{r}"); }
+ok | use std::rc::Rc; fn main() { let mut v = vec![1, 2]; v.clear(); let x: Rc<[i32]> = v.into(); println!("{}", x.len()); }
+ok | use std::rc::Rc; struct D(i32); impl Drop for D { fn drop(&mut self) { print!("-{} ", self.0) } } fn main() { let mut v = vec![D(1), D(2)]; v.clear(); let x: Rc<[D]> = v.into(); println!("{}", x.len()); }
+ok | use std::rc::Rc; struct D(i32); impl Drop for D { fn drop(&mut self) { print!("-{} ", self.0) } } fn main() { let mut v = vec![D(1), D(2)]; v.clear(); let b: Box<[D]> = v.into(); let x: Rc<[D]> = b.into(); println!("{}", x.len()); }
+ok | use std::rc::Rc; struct D(i32); impl Drop for D { fn drop(&mut self) { print!("-{} ", self.0) } } fn main() { let x: Rc<[D]> = (0..3).map(D).filter(|d| d.0 > 5).collect(); println!("{}", x.len()); }
+ok | struct D(i32); impl Drop for D { fn drop(&mut self) { print!("-{} ", self.0) } } fn main() { let mut v = vec![D(1), D(2), D(3)]; v.shrink_to_fit(); v.pop(); v.shrink_to_fit(); println!("{}", v.len()); v.clear(); v.shrink_to_fit(); v.push(D(4)); println!("{}", v.len()); }
+ok | struct D(i32); impl Drop for D { fn drop(&mut self) { print!("-{} ", self.0) } } fn main() { let mut v = vec![D(1), D(2), D(3)]; v.truncate(1); v.shrink_to(0); v.push(D(5)); println!("{}", v.len()); v.clear(); v.shrink_to(1); }
+ok | fn main() { let mut s = String::from("abc"); s.shrink_to_fit(); s.clear(); s.shrink_to_fit(); s.push('b'); s.shrink_to(0); println!("{s}"); }
+ok | fn main() { let mut v = vec![(), ()]; v.pop(); let b = v.into_boxed_slice(); println!("{}", b.len()); let mut v = b.into_vec(); v.clear(); let b = v.into_boxed_slice(); println!("{}", b.len()); }
+ok | use std::rc::Rc; fn main() { #[derive(Debug)] struct U; let v = vec![U, U]; let b = v.into_boxed_slice(); println!("{b:?}"); let r: Rc<[U]> = b.into(); println!("{r:?}"); }
+ok | struct D(i32); impl Drop for D { fn drop(&mut self) { print!("-{} ", self.0) } } fn main() { let v: Vec<D> = Vec::new(); let b = v.into_boxed_slice(); let v = b.into_vec(); let b: Box<[D]> = v.into(); println!("{}", b.iter().count()); }
+ok | struct D(i32); impl Drop for D { fn drop(&mut self) { print!("-{} ", self.0) } } fn main() { let mut b: Box<[D]> = Vec::with_capacity(3).into(); b = vec![D(1)].into(); println!("{}", b.len()); b = Default::default(); println!("{}", b.len()); }
+ok | fn main() { let mut v = vec![String::from("a"), String::from("b")]; v.drain(..); let b = v.into_boxed_slice(); println!("{b:?}"); }
+ok | fn main() { let mut v = vec![Box::new(1), Box::new(2)]; v.retain(|x| **x > 5); let b = v.into_boxed_slice(); println!("{b:?} {:?}", b.first()); }
+ok | struct D(i32); impl Drop for D { fn drop(&mut self) { print!("-{} ", self.0) } } fn main() { let mut v = vec![D(1), D(2)]; let w = v.split_off(0); let b = v.into_boxed_slice(); let c = w.into_boxed_slice(); println!("{} {}", b.len(), c.len()); }
+ok | struct D(i32); impl Drop for D { fn drop(&mut self) { print!("-{} ", self.0) } } fn main() { let mut b = vec![D(1), D(2)].into_boxed_slice(); let c = std::mem::take(&mut b); println!("{} {}", b.len(), c.len()); let mut v = c.into_vec(); v.clear(); b = v.into(); println!("{}", b.len()); }
+ok | fn main() { let v = vec![(), ()]; let b = v.into_boxed_slice(); println!("{}", b.len()); }
+ok | fn main() { let mut v = vec![(), ()]; v.pop(); println!("{}", v.len()); }
+ok | fn main() { let mut v = vec![(), ()]; v.push(()); println!("{}", v.len()); let w = v.clone(); println!("{}", w.len()); }
+ok | fn main() { let mut v = Vec::new(); v.push(()); println!("{}", v.len()); for _ in v { println!("a"); } }
+ok | #[derive(Debug, Clone)] struct U; fn main() { let v = vec![U; 3]; println!("{v:?}"); let b: Box<[U]> = v.into(); println!("{b:?}"); }
+ok | #[derive(Debug, Clone)] struct U; impl Drop for U { fn drop(&mut self) { print!("-") } } fn main() { let v = vec![U; 3]; println!("{v:?}"); let b: Box<[U]> = v.into(); println!("{b:?}"); let v = b.into_vec(); println!("{}", v.len()); }
+ok | #[derive(Debug, Clone)] struct U; impl Drop for U { fn drop(&mut self) { print!("-") } } fn main() { let v = Box::new(U); println!("{v:?}"); let r = std::rc::Rc::new(U); println!("{r:?}"); }
+ok | fn main() { let x: Box<[i32]> = Vec::new().into(); let y: Option<Box<[i32]>> = Some(x); println!("{:?} {:?}", y.is_some(), y); }
+ok | fn main() { let x: Box<str> = String::new().into(); let y: Option<&str> = Some(&x); println!("{:?} {:?}", y.is_some(), y); }
+ok | fn main() { let x: Box<str> = "".into(); let y: Box<str> = String::from("").into(); println!("{:?} {:?} {}", x, y, x == y); let z: Box<str> = Box::from(&"abc"[1..1]); println!("{z:?}"); }
+ok | #[derive(Debug, Clone, PartialEq)] struct U; fn main() { let v = vec![U; 3]; let r: std::rc::Rc<[U]> = v.into(); println!("{r:?}"); let v = r.to_vec(); println!("{v:?} {}", v == vec![U, U, U]); }
+ok | #[derive(Debug, Clone, PartialEq)] struct U; fn main() { let mut v = vec![U; 3]; v.extend(vec![U; 2]); v.insert(1, U); v.remove(0); v.swap(0, 1); v.reverse(); let mut w = v.clone(); v.append(&mut w); println!("{} {}", v.len(), w.len()); let x: Vec<U> = v.iter().cloned().collect(); println!("{} {:?}", x.len(), x.split_at(1).0); let y = v.split_off(3); println!("{} {}", v.len(), y.len()); v.truncate(1); v.extend_from_slice(&y); println!("{}", v.len()); }
+ok | #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)] struct U; fn main() { let mut v = vec![U; 3]; v.sort(); v.dedup(); println!("{v:?}"); let mut d = std::collections::VecDeque::new(); d.push_back(U); d.push_front(U); println!("{d:?} {:?}", d.pop_front()); let v: Vec<U> = d.into(); println!("{v:?}"); let s: std::collections::HashSet<U> = v.into_iter().collect(); println!("{s:?}"); }
+ok | fn main() { let v = vec![(); 3]; let b: Box<[()]> = v.clone().into(); let c = b.clone(); println!("{} {:?}", c.len(), c); let n = b.into_iter().count(); println!("{n}"); let c = vec![vec![(); 2]; 2].concat(); println!("{}", c.len()); let v: Vec<()> = (0..4).map(|_| ()).collect(); println!("{}", v.chunks(3).count()); }
+ok | #[derive(Debug)] struct Z([i32; 0]); fn main() { let v = vec![Z([]), Z([])]; let b = v.into_boxed_slice(); println!("{b:?}"); let v = b.into_vec(); let r: std::rc::Rc<[Z]> = v.into(); println!("{r:?}"); let b: Box<[Z]> = Box::new([Z([]), Z([])]); println!("{b:?}"); let r: std::rc::Rc<[Z]> = std::rc::Rc::new([Z([])]); println!("{r:?}"); }
