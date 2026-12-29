@@ -8,7 +8,7 @@
 //! total  (next page) the heap's state, zeros that are in no file: `HEAP_SIZE` bytes if the program has a heap
 //! ```
 //! Runtime routines and imports are only there if the program reaches them.
-use pon_ir::{CFn, Code, CompiledFn, HEAP_SIZE, Import, Program, Reloc, RelocKind, Runtime, SymId, Target};
+use pon_ir::{Arch, CFn, Code, CompiledFn, HEAP_SIZE, Import, Os, Platform, Program, Reloc, RelocKind, Runtime, SymId, Target};
 use std::sync::OnceLock;
 
 pub const PAGE: usize = 16384;
@@ -27,6 +27,7 @@ const NO_PAD: u32 = 0x7fff_ffff;
 
 pub struct Layout<'a> {
     p: &'a Program<'a>,
+    pub platform: Platform,
     /// Start of the code; also the first runtime routine.
     pub base: usize,
     /// Offset of each function, or 0 when undefined. An offset of 0 is possible
@@ -47,6 +48,13 @@ pub struct Layout<'a> {
     /// End of the constants.
     pub end: usize,
     pub got: usize,
+    /// Extra 8-byte GOT slot reserved for ELF `__libc_start_main` (0 on macOS / in-memory).
+    extra_got: usize,
+    /// Offset of the 8-byte `argv` slot on Linux (0 on macOS).
+    pub argv: usize,
+    /// Start of RW 8-byte slots populated by `dlsym(RTLD_DEFAULT, name)` in Linux ELF startup.
+    dlsym_slots: usize,
+    dlsym_count: usize,
     /// The imports that something calls, in the order of `Import::ALL`. Each one in a file costs
     /// every start of the program 50,000 instructions.
     pub imports: Vec<Import>,
@@ -105,9 +113,15 @@ impl std::fmt::Display for Owner {
 }
 
 impl<'a> Layout<'a> {
-    /// Place everything after `base`, a multiple of 4.
+    /// Place everything after `base`, a multiple of 4 (for macOS ARM64).
     pub fn new(p: &'a Program<'a>, base: usize) -> Result<Layout<'a>, String> {
+        Layout::new_for(p, base, Platform::MacArm64)
+    }
+
+    /// Place everything after `base`, a multiple of 4, for `platform`.
+    pub fn new_for(p: &'a Program<'a>, base: usize, platform: Platform) -> Result<Layout<'a>, String> {
         assert_eq!(base % 4, 0);
+        let page = platform.page_size();
         let too_big = || format!("program is too large: more than {MAX_SIZE} bytes");
 
         let mut routines = [None; Runtime::COUNT];
@@ -143,7 +157,7 @@ impl<'a> Layout<'a> {
         for f in &p.funcs { reach(f.code, &mut todo, &mut used) }
         // In-memory launches already inherit sanitized descriptors from Rust.
         let sanitize = routines[Runtime::StartIo as usize].is_some()
-            && (used[Import::C(CFn::Stdin).index()] || base != 0 && [CFn::Open, CFn::Openat, CFn::Opendir, CFn::Spawn, CFn::Pipe]
+            && (used[Import::C(CFn::Stdin).index()] || base != 0 && [CFn::Open, CFn::Openat, CFn::Opendir, CFn::Spawn, CFn::PosixSpawn, CFn::Pipe, CFn::Pipe2]
                 .iter().any(|&f| used[Import::C(f).index()]));
         if sanitize { todo.push(Runtime::StartIo); }
         let system = [CFn::Realloc, CFn::Free].iter().any(|&f| used[Import::C(f).index()]);
@@ -217,7 +231,12 @@ impl<'a> Layout<'a> {
         }
 
         let stubs = at;
-        let lines = stubs + STUB_SIZE * imports.len();
+        let dlsym_count = if platform.os() == Os::Linux && base != 0 {
+            imports.iter().filter(|i| i.uses_linux_dlsym()).count()
+        } else {
+            0
+        };
+        let lines = (stubs + STUB_SIZE * imports.len()).next_multiple_of(4);
         let mut strings = lines + p.funcs.len() * PLACE_SIZE;
         let files: Vec<usize> = p.files.iter().map(|f| { let at = strings; strings += f.len() + 1; at }).collect();
         if let Some(f) = p.funcs.iter().find(|f| f.file as usize >= files.len()) { return Err(format!("function {} is in file {} of {}", f.sym.0, f.file, files.len())) }
@@ -227,7 +246,7 @@ impl<'a> Layout<'a> {
         if cleanup {
             let entry = routines[Runtime::Start as usize].ok_or("missing start")?;
             let main = entry.relocs.iter().find(|r| r.target == Target::Main).ok_or("missing main boundary")?;
-            let pc = runtime[Runtime::Start as usize].unwrap() + (main.at + 1) * 4;
+            let pc = runtime[Runtime::Start as usize].unwrap() + if platform.arch() == Arch::X64 { main.at + 4 } else { (main.at + 1) * 4 };
             sites.push(Site { pc, pad: 0, caller: None });
             // A failing write can also unwind through runtime print helpers.
             for (r, code) in p.runtime {
@@ -269,14 +288,29 @@ impl<'a> Layout<'a> {
         let end = if sites.is_empty() && runtime[Runtime::FindSite as usize].is_none() { unwind } else {
             unwind.next_multiple_of(4) + 8 + sites.len() * (if cleanup { 8 } else { 4 }) + positions * 12
         };
-        let got = end.next_multiple_of(PAGE);
-        let writable = (got + imports.len() * 8 + table_bytes).next_multiple_of(PAGE);
-        let total = writable + len.next_multiple_of(PAGE);
+        let got = end.next_multiple_of(page);
+        // Reserve GOT slots for `__libc_start_main` (+ `dlsym` when needed) and 19 Elf64_Dyn entries
+        // for `.dynamic` inside [got..writable], so `.dynamic` is RW for glibc < 2.35 ld.so and
+        // read-only after PT_GNU_RELRO.
+        let extra_got = if platform.os() == Os::Linux && base != 0 {
+            (if dlsym_count > 0 { 16 } else { 8 }) + 19 * 16
+        } else {
+            0
+        };
+        let writable = (got + imports.len() * 8 + extra_got + table_bytes).next_multiple_of(page);
+        let (argv, dlsym_slots, writable_len) = if platform.os() == Os::Linux {
+            let slot = len.next_multiple_of(8);
+            let dyn_start = writable + slot + 8;
+            (writable + slot, dyn_start, slot + 8 + dlsym_count * 8)
+        } else {
+            (0, 0, len)
+        };
+        let total = writable + writable_len.next_multiple_of(page);
         if total > MAX_SIZE {
             return Err(too_big());
         }
         let heap = if heap { HEAP_SIZE } else { 0 };
-        let l = Layout { p, base, funcs, runtime, start, stubs, lines, line_index: OnceLock::new(), files, strings, unwind, sites, end, got, imports, import_at, total, heap, writable, statics, writable_tables };
+        let l = Layout { p, platform, base, funcs, runtime, start, stubs, lines, line_index: OnceLock::new(), files, strings, unwind, sites, end, got, extra_got, argv, dlsym_slots, dlsym_count, imports, import_at, total, writable, statics, writable_tables, heap };
         l.func(p.main).ok_or_else(|| format!("main, function {}, is not defined", p.main.0))?;
         Ok(l)
     }
@@ -296,8 +330,21 @@ impl<'a> Layout<'a> {
         index.get(sym).map(|i| self.lines + (i - 1) * PLACE_SIZE)
     }
 
+    /// Number of Linux ELF imports resolved at startup via `dlsym(RTLD_DEFAULT, name)`.
+    pub fn dlsym_count(&self) -> usize {
+        self.dlsym_count
+    }
+
+    /// Virtual address of the `k`-th writable `dlsym`-populated pointer slot.
+    pub fn dlsym_slot(&self, k: usize) -> usize {
+        debug_assert!(k < self.dlsym_count);
+        self.dlsym_slots + k * 8
+    }
+
     /// Where the tables of constants begin.
-    pub fn tables(&self) -> usize { self.got + self.imports.len() * 8 }
+    pub fn tables(&self) -> usize {
+        self.got + self.imports.len() * 8 + self.extra_got
+    }
 
     pub fn runtime(&self, r: Runtime) -> Option<usize> {
         self.runtime[r as usize].map(|o| o as usize)
@@ -348,10 +395,53 @@ impl<'a> Layout<'a> {
         }
         for (at, name) in self.files.iter().zip(&self.p.files) { buf[*at..*at + name.len()].copy_from_slice(name.as_bytes()) }
 
+        let mut dyn_idx = 0usize;
         for (i, import) in self.imports.iter().enumerate() {
-            let (at, slot) = (self.stubs + i * STUB_SIZE, self.got + i * 8);
+            let at = self.stubs + i * STUB_SIZE;
+            let slot = if self.dlsym_count > 0 && import.uses_linux_dlsym() {
+                let s = self.dlsym_slots + dyn_idx * 8;
+                dyn_idx += 1;
+                s
+            } else {
+                self.got + i * 8
+            };
+            if self.platform.arch() == Arch::X64 {
+                let mut stub = [0xCCu8; STUB_SIZE];
+                if *import == Import::C(CFn::Argv) && self.platform.os() == Os::Linux {
+                    // lea rax, [rip + disp32]; ret
+                    let d = patch_x64(RelocKind::RipRel32, at + 3, self.argv)?;
+                    stub[0..3].copy_from_slice(&[0x48, 0x8D, 0x05]);
+                    stub[3..7].copy_from_slice(&d.to_le_bytes());
+                    stub[7] = 0xC3;
+                } else if matches!(*import, Import::C(CFn::Stdin | CFn::Stdout))
+                    || (matches!(*import, Import::C(CFn::Environ | CFn::ActionsCwdPtr)) && self.platform.os() == Os::Linux)
+                {
+                    // mov rax, qword ptr [rip + disp32]; ret
+                    let d = patch_x64(RelocKind::RipRel32, at + 3, slot)?;
+                    stub[0..3].copy_from_slice(&[0x48, 0x8B, 0x05]);
+                    stub[3..7].copy_from_slice(&d.to_le_bytes());
+                    stub[7] = 0xC3;
+                } else {
+                    // jmp qword ptr [rip + disp32]; ud2
+                    let d = patch_x64(RelocKind::RipRel32, at + 2, slot)?;
+                    stub[0..2].copy_from_slice(&[0xFF, 0x25]);
+                    stub[2..6].copy_from_slice(&d.to_le_bytes());
+                    stub[6..8].copy_from_slice(&[0x0F, 0x0B]);
+                }
+                buf[at..at + STUB_SIZE].copy_from_slice(&stub);
+                continue;
+            }
             let offset = ((slot % 4096 / 8) as u32) << 10;
-            let stub = if matches!(*import, Import::C(CFn::Stdin | CFn::Stdout)) {
+            let stub = if *import == Import::C(CFn::Argv) && self.platform.os() == Os::Linux {
+                // Linux has no _NSGetArgv; return the address of our 8-byte `argv` slot.
+                [
+                    patch(0x9000_0000, RelocKind::Page21, at, self.argv)?,    // adrp x0, argv
+                    patch(0x9100_0000, RelocKind::PageOff12, at + 4, self.argv)?, // add x0, x0, :lo12:argv
+                    0xd65f_03c0,                                              // ret
+                ]
+            } else if matches!(*import, Import::C(CFn::Stdin | CFn::Stdout))
+                || (matches!(*import, Import::C(CFn::Environ | CFn::ActionsCwdPtr)) && self.platform.os() == Os::Linux)
+            {
                 [
                     patch(0x9000_0000, RelocKind::Page21, at, slot)?, // adrp x0, slot
                     0xf940_0000 | offset,                             // ldr x0, [x0, slot]
@@ -366,6 +456,7 @@ impl<'a> Layout<'a> {
             };
             write_words(&mut buf[at..], &stub);
         }
+        debug_assert_eq!(dyn_idx, self.dlsym_count);
         Ok(())
     }
 
@@ -455,7 +546,7 @@ impl<'a> Layout<'a> {
     fn resolve(&self, r: &Reloc, line: Option<usize>, strings: &[usize], tables: (usize, &CompiledFn)) -> Result<usize, String> {
         let is_code = match r.target {
             Target::Func(_) | Target::Main | Target::Import(_) | Target::Runtime(_) => true,
-            Target::UnwindTable | Target::Panicking | Target::Str(_) | Target::Table(_) | Target::FnLine | Target::FnLineOf(_) | Target::Heap => false,
+            Target::UnwindTable | Target::Panicking | Target::Str(_) | Target::Table(_) | Target::FnLine | Target::FnLineOf(_) | Target::Heap | Target::Argv => false,
         };
         if matches!(r.kind, RelocKind::Branch26 | RelocKind::Disp32) && !is_code {
             return Err("branch to data".into());
@@ -478,6 +569,8 @@ impl<'a> Layout<'a> {
             Target::FnLineOf(s) => self.line_of(s).ok_or_else(|| format!("function {} is not defined", s.0)),
             Target::Heap if self.heap == 0 => Err("the program has no heap".into()),
             Target::Heap => Ok(self.total),
+            Target::Argv if self.platform.os() != Os::Linux => Err("Target::Argv is only placed in Linux layout".into()),
+            Target::Argv => Ok(self.argv),
             Target::UnwindTable => Ok(self.unwind.next_multiple_of(4)),
             Target::Panicking => Ok(self.writable),
         }
@@ -502,7 +595,7 @@ fn write_words(out: &mut [u8], words: &[u32]) {
 }
 
 /// Fill the empty immediate of the instruction `word` at `at` so it refers to `target`.
-fn patch(word: u32, kind: RelocKind, at: usize, target: usize) -> Result<u32, String> {
+pub(crate) fn patch(word: u32, kind: RelocKind, at: usize, target: usize) -> Result<u32, String> {
     // Checking the opcode turns a wrong index from the code generator into an
     // error instead of a corrupted program.
     let (mask, want, what) = match kind {

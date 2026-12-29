@@ -26,6 +26,20 @@ endless-types | fn a<T: Copy>(t: T, n: i32) -> T { if n > 0 { a(&t, n - 1); } t 
 ok | fn a<T: Copy>(t: T, n: i32) -> impl Copy { if n > 0 { a(t, n - 1); } t } fn main() { a("x", 2); a(4, 1); }
 ok | fn a<T: Copy>(t: T, n: i32) -> impl Copy { if n > 0 { a(3u8, n - 1); } t } fn main() { a("x", 2); a(4, 1); }
 unknown-type | fn a<T: Copy>(t: T, n: i32) -> impl Copy { if n > 0 { b(&t, n - 1); } t } fn b<T: Copy>(t: T, n: i32) -> impl Copy { if n > 0 { a(&t, n - 1); } t } fn main() { a("x", 2); a(4, 1); }
+endless-types | fn f<T: Copy>(n: i32, x: T) { if n > 0 { f(n - 1, move || x) } } fn main() { f(3, 1); }
+endless-types | fn f<T>(n: i32, x: T) { if n > 0 { f(n - 1, move || { let y = &x; }) } } fn main() { f(3, String::new()); }
+endless-types | fn f<T: Copy>(n: i32, x: T) { if n > 0 { g(n - 1, move || x) } } fn g<T: Copy>(n: i32, x: T) { f(n, (x, move |y: i32| x)) } fn main() { f(3, "a"); }
+endless-types | fn f<F: Fn() -> i32>(n: i32, x: F) -> i32 { if n > 0 { f(n - 1, move || x() + 1) } else { x() } } fn main() { println!("{}", f(3, || 1)); }
+ok | trait Tr { fn go(&self) -> i32; } impl Tr for &str { fn go(&self) -> i32 { 99 } } fn call<'a, T: ?Sized>(x: &'a T) -> i32 where &'a T: Tr { x.go() } fn main() { println!("{}", call("hi")); }
+ok | trait Tr { fn go(&self) -> i32; } impl Tr for &str { fn go(&self) -> i32 { 99 } } impl Tr for &i32 { fn go(&self) -> i32 { **self } } fn call<'a, T: ?Sized>(x: &'a T) -> i32 where &'a T: Tr { x.go() } fn main() { println!("{} {}", call("hi"), call(&5)); }
+ok | fn a(x: i32) -> i32 { x + 1 } fn b(x: i32) -> i32 { x + 2 } fn main() { let f = match 1 { 0 => a, 5 => |x| x * 3, _ => b }; println!("{}", f(10)); }
+ok | fn a(x: &str) -> &str { x } fn b(x: &str) -> &str { &x[1..] } fn main() { let s = String::from("abc"); let f = if s.len() > 2 { b } else { a }; println!("{}", f(&s)); }
+ok | fn a(x: i32) -> i32 { x + 1 } fn main() { let f = [a, |x| x * 2, a]; println!("{}", f.iter().map(|f| f(4)).sum::<i32>()); }
+type-mismatch | fn a(x: i32) -> i32 { x + 1 } fn b(x: i64) -> i64 { x + 2 } fn main() { let f = if true { a } else { b }; }
+recursive-type | type A = Option<A>; fn main() { }
+recursive-type | type C = Vec<A>; type A = Option<B>; type B = Vec<A>; fn main() { let x: C = vec![]; }
+recursive-type | type A<T> = Option<A<Vec<T>>>; fn main() {}
+wrong-closure | fn a(x: i32) -> i32 { x + 1 } fn main() { let k = 3; let f = if k > 1 { a } else { |x| x + k }; println!("{}", f(1)); }
 unknown-field | fn main() { let m = std::iter::Map { it: 1, f: 2 }; }
 unknown-field | fn main() { let m = std::iter::Rev { it: 1 }; }
 unknown-field | use std::collections::BTreeMap; fn main() { let m: BTreeMap<i32, i32> = BTreeMap { len: 0 }; }

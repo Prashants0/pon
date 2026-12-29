@@ -34,7 +34,7 @@ pub(super) enum How {
 type Steps = (u32, u32);
 struct Access { root: u32, steps: Steps, how: How, at: (u32, u32) }
 struct Loan {
-    root: u32, steps: Steps, mutable: bool, waits: bool, at: (u32, u32),
+    root: u32, steps: Steps, mutable: bool, waits: bool, shallow: bool, at: (u32, u32),
     /// After so many steps, there is a value with a `drop` that may use all that it leads to.
     within: Option<u32>,
 }
@@ -166,7 +166,7 @@ impl Loans {
     }
     pub fn loan(&mut self, r: u32, p: &Place, kind: Kind, at: (u32, u32)) -> u32 {
         let steps = self.add_steps(&p.steps[..p.called.map_or(p.steps.len(), |c| c as usize)]);
-        self.loans.push(Loan { root: p.root, steps, mutable: kind != Kind::Shared, waits: kind == Kind::Waiting, at, within: p.within.map(|w| w.1) });
+        self.loans.push(Loan { root: p.root, steps, mutable: !matches!(kind, Kind::Shared | Kind::Shallow), waits: kind == Kind::Waiting, shallow: kind == Kind::Shallow, at, within: p.within.map(|w| w.1) });
         let loan = self.loans.len() as u32 - 1;
         self.own.push((r, loan));
         loan
@@ -189,9 +189,11 @@ impl Loans {
         match a.how {
             How::Read => l.mutable && (begun || !l.waits),
             How::Reserve => l.mutable,
-            How::Take | How::Move => true,
+            How::Take => true,
+            How::Move => !l.shallow,
             // What is behind a reference stays when the reference goes.
             How::Write | How::Dead => {
+                if a.how == How::Dead && l.shallow { return false }
                 let n = a.steps.1 - a.steps.0;
                 l.within.is_some_and(|w| w >= n) || !self.steps(l.steps).get(n as usize..).is_some_and(|rest| rest.contains(&DEREF))
             }
@@ -251,6 +253,9 @@ impl Flow<'_, '_, '_> {
             }
             starts.row_mut(b).copy_from_slice(&active);
         }
+        // The loans of each variable.
+        let mut of: Vec<(u32, u32)> = self.l.loans.iter().enumerate().map(|(l, loan)| (loan.root, l as u32)).collect();
+        of.sort_unstable();
         // Which loans are active, and which of the two-phase ones have begun.
         let mut entry = Table::new(2 * self.blocks.len(), count);
         let (mut change, words) = (true, entry.words);
@@ -260,7 +265,7 @@ impl Flow<'_, '_, '_> {
             for i in 0..self.order.len() {
                 let b = self.order[i] as usize;
                 self.enter(b, &entry, &starts, &mut s);
-                for e in self.blocks[b].start..self.blocks[b].end { self.advance(e, &kept, &mut s) }
+                for e in self.blocks[b].start..self.blocks[b].end { self.advance(e, (&kept, &of), &mut s) }
                 for t in self.blocks[b].to {
                     if t != NONE { for k in 0..2 { change |= entry.join(2 * t as usize + k, &s[k * words..][..words]) } }
                 }
@@ -290,7 +295,7 @@ impl Flow<'_, '_, '_> {
                     }
                     _ => {}
                 }
-                self.advance(e, &kept, &mut s);
+                self.advance(e, (&kept, &of), &mut s);
             }
         }
     }
@@ -300,7 +305,7 @@ impl Flow<'_, '_, '_> {
             for (i, w) in half.iter_mut().enumerate() { *w = entry.row(2 * b + k)[i] & starts.row(b)[i] }
         }
     }
-    fn advance(&self, e: u32, kept: &Table, s: &mut [u64]) {
+    fn advance(&self, e: u32, (kept, of): (&Table, &[(u32, u32)]), s: &mut [u64]) {
         let (active, begun) = s.split_at_mut(kept.words);
         match self.events[e as usize] {
             Event::Issue(l) => { put(active, l, true); put(begun, l, false) }
@@ -309,7 +314,7 @@ impl Flow<'_, '_, '_> {
                 let a = &self.l.accesses[a as usize];
                 // Whatever was borrowed from what was there is not there any more.
                 if a.how == How::Dead || a.how == How::Write && a.steps.0 == a.steps.1 {
-                    for (l, loan) in self.l.loans.iter().enumerate() { if loan.root == a.root { put(active, l as u32, false) } }
+                    for (_, l) in of[of.partition_point(|o| o.0 < a.root)..].iter().take_while(|o| o.0 == a.root) { put(active, *l, false) }
                 }
             }
             _ => {}
