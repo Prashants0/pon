@@ -1074,7 +1074,7 @@ impl Ra {
         if std::env::var_os("PON_RA").is_some_and(|v| v == "2") { return; } // LOCAL ONLY
         let tmp = std::mem::take(&mut self.tmp);
         for group in tmp.chunk_by(|a, b| a.0 == b.0) {
-            let busy = group.iter().any(|&(_, r)| self.accesses(r).any(|k| !self.acc[k].free));
+            let busy = std::env::var_os("PON_RA").is_none_or(|v| v != "4") && group.iter().any(|&(_, r)| self.accesses(r).any(|k| !self.acc[k].free));
             for &(_, r) in group {
                 for k in self.accesses(r) {
                     let Access { edge, saved, .. } = self.acc[k];
@@ -1085,6 +1085,7 @@ impl Ra {
                     if !busy && tag(self.block_of[(at / 2) as usize]) == group[0].0 { continue; }
                     (self.acc[k].cost, self.acc[k].edge) = (saved, NONE);
                     self.acc[def].cost += w * STORE;
+                    if std::env::var_os("PON_RA").is_some_and(|v| v == "3") { (self.acc[k].free, self.acc[def].free) = (false, false); }
                 }
             }
         }

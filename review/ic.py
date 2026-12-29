@@ -2,7 +2,7 @@
 import subprocess, sys, os, glob, re, math, tempfile
 from concurrent.futures import ThreadPoolExecutor
 OLD, NEW = map(os.path.abspath, sys.argv[1:3]); ONLY = sys.argv[3:]
-VAR = [('old', OLD, {})] + [(n, NEW, e) for n, e in ([('new', {}), ('d83', {'PON_RA': '2', 'PON_HO': '1'}), ('d83+exit', {'PON_RA': '2'}), ('nodisc', {'PON_RA': '1', 'PON_HO': '1'})] if os.environ.get('VARS') else [('new', {})])]
+VAR = [('old', OLD, {})] + [(n, NEW, e) for n, e in ([('new', {}), ('d83', {'PON_RA': '2', 'PON_HO': '1'}), ('count', {'PON_RA': '3'}), ('border', {'PON_RA': '4'}), ('nodisc', {'PON_RA': '1', 'PON_HO': '1'})] if os.environ.get('VARS') else [('new', {})])]
 fs = sorted(glob.glob('crates/pon_fuzz/bench/*.pon')) + sorted(glob.glob('programs/large/*.rs')) + sorted(glob.glob('review/k/*.rs'))
 d = tempfile.mkdtemp()
 def one(f):
