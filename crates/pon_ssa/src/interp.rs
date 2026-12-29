@@ -447,7 +447,7 @@ impl<'a> Interp<'a> {
                     Op::Rotate { left, a, b } => rotate(left, node.ty, g(a), g(b)),
                     Op::Select { cond, a, b } => if g(cond) != 0 { g(a) } else { g(b) },
                     Op::MulHi { a, b } => mul_hi(node.ty, g(a), g(b)),
-                    Op::Call { callee, args } => {
+                    Op::Call { callee, args, .. } => {
                         let a: Vec<u64> = f.args(args).iter().map(|&x| g(x)).collect();
                         self.call(callee, &a)?
                     }

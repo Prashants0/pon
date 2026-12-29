@@ -2,7 +2,33 @@
 // The compiler itself knows how built-in types and derived traits do the first of these.
 /// What has a size that is known. The compiler knows which types those are.
 pub trait Sized {}
-pub trait Clone: Sized { fn clone(&self) -> Self; }
+pub trait Clone: Sized {
+    fn clone(&self) -> Self;
+    fn clone_from(&mut self, source: &Self) { *self = Self::clone(source) }
+}
+fn vec_clone_from<T: Clone>(dst: &mut Vec<T>, src: &Vec<T>) {
+    dst.truncate(src.len());
+    let n = dst.len();
+    for i in 0..n { dst[i].clone_from(&src[i]) }
+    if src.len() > n { dst.extend_from_slice(&src[n..]) }
+}
+fn string_clone_from(dst: &mut String, src: &String) { dst.clear(); dst.push_str(src) }
+fn option_clone_from<T: Clone>(dst: &mut Option<T>, src: &Option<T>) {
+    match (dst.as_mut(), src.as_ref()) {
+        (Some(to), Some(from)) => to.clone_from(from),
+        _ => *dst = src.clone(),
+    }
+}
+fn result_clone_from<T: Clone, E: Clone>(dst: &mut Result<T, E>, src: &Result<T, E>) {
+    match (dst.as_mut(), src.as_ref()) {
+        (Ok(to), Ok(from)) => to.clone_from(from),
+        (Err(to), Err(from)) => to.clone_from(from),
+        _ => *dst = src.clone(),
+    }
+}
+fn array_clone_from<T: Clone, const N: usize>(dst: &mut [T; N], src: &[T; N]) {
+    for i in 0..N { dst[i].clone_from(&src[i]) }
+}
 pub trait Copy: Clone {}
 pub trait Debug { fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult; }
 pub trait Display { fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult; }
@@ -41,8 +67,12 @@ pub trait Ord: Eq + PartialOrd {
     }
 }
 /// The other way round.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Default, Debug)]
+#[derive(Copy, PartialEq, Eq, Hash, Default, Debug)]
 pub struct Reverse<T>(pub T);
+impl<T: Clone> Clone for Reverse<T> {
+    fn clone(&self) -> Reverse<T> { Reverse(self.0.clone()) }
+    fn clone_from(&mut self, source: &Reverse<T>) { self.0.clone_from(&source.0) }
+}
 impl<T: PartialOrd> PartialOrd for Reverse<T> {
     fn partial_cmp(&self, other: &Reverse<T>) -> Option<Ordering> { other.0.partial_cmp(&self.0) }
     fn lt(&self, other: &Reverse<T>) -> bool { other.0 < self.0 }
@@ -273,6 +303,20 @@ impl Cow<'_> {
     pub fn into_owned(self) -> String { match self.own { Some(s) => s, None => self.text.to_string() } }
     fn whole(&self) -> &str { match &self.own { Some(s) => s, None => self.text } }
 }
+impl PartialEq for Cow<'_> { fn eq(&self, other: &Self) -> bool { self.whole() == other.whole() } }
+impl Eq for Cow<'_> {}
+impl PartialOrd for Cow<'_> { fn partial_cmp(&self, other: &Self) -> Option<Ordering> { Some(self.cmp(other)) } }
+impl Ord for Cow<'_> { fn cmp(&self, other: &Self) -> Ordering { self.whole().cmp(other.whole()) } }
+impl Hash for Cow<'_> { fn hash<H: Hasher>(&self, state: &mut H) { self.whole().hash(state) } }
+impl<'a> From<&'a str> for Cow<'a> { fn from(text: &'a str) -> Self { Cow { own: None, text } } }
+impl<'a> From<String> for Cow<'a> { fn from(s: String) -> Self { Cow { own: Some(s), text: "" } } }
+impl<'a> From<&'a String> for Cow<'a> { fn from(s: &'a String) -> Self { Cow { own: None, text: s.as_str() } } }
+impl PartialEq<&str> for Cow<'_> { fn eq(&self, other: &&str) -> bool { self.whole() == *other } }
+impl PartialEq<Cow<'_>> for &str { fn eq(&self, other: &Cow<'_>) -> bool { *self == other.whole() } }
+impl PartialEq<str> for Cow<'_> { fn eq(&self, other: &str) -> bool { self.whole() == other } }
+impl PartialEq<Cow<'_>> for str { fn eq(&self, other: &Cow<'_>) -> bool { self == other.whole() } }
+impl PartialEq<String> for Cow<'_> { fn eq(&self, other: &String) -> bool { self.whole() == other.as_str() } }
+impl PartialEq<Cow<'_>> for String { fn eq(&self, other: &Cow<'_>) -> bool { self.as_str() == other.whole() } }
 impl AsRef<str> for Cow<'_> { fn as_ref(&self) -> &str { self.whole() } }
 impl Deref for Cow<'_> { type Target = str; fn deref(&self) -> &str { self.whole() } }
 impl Display for Cow<'_> { fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { Display::fmt(self.whole(), f) } }
@@ -594,6 +638,10 @@ pub trait Not { type Output; fn not(self) -> Self::Output; }
     pub fn ilog(self, base: INT) -> u32 { assert!(base >= 2, "base of integer logarithm must be at least 2"); self.checked_ilog(base).unwrap_or_else(|| panic!("argument of integer logarithm must be positive")) }
     pub fn min_value() -> INT { INT::MIN }
     pub fn max_value() -> INT { INT::MAX }
+    fn clamp(self, min: INT, max: INT) -> INT {
+        assert!(min <= max, "min > max. min = {min}, max = {max}");
+        if self < min { min } else if self > max { max } else { self }
+    }
 }
 @signed impl INT {
     pub fn signum(self) -> INT { if self > 0 { 1 } else if self < 0 { -1 } else { 0 } }
@@ -1363,7 +1411,7 @@ fn flatten_hint(outer: (usize, Option<usize>), front: (usize, Option<usize>), ba
     (low, high)
 }
 pub struct FlatMap<I, U: IntoIterator, F> { of: Option<I>, f: F, front: Option<U::IntoIter>, back: Option<U::IntoIter> }
-impl<I: Clone, U: IntoIterator, F: Clone> Clone for FlatMap<I, U, F> where U::IntoIter: Clone { fn clone(&self) -> Self { FlatMap { of: self.of.clone(), f: self.f.clone(), front: self.front.clone(), back: self.back.clone() } } }
+impl<I: Clone, U: Clone + IntoIterator, F: Clone> Clone for FlatMap<I, U, F> where U::IntoIter: Clone { fn clone(&self) -> Self { FlatMap { of: self.of.clone(), f: self.f.clone(), front: self.front.clone(), back: self.back.clone() } } }
 impl<I: Iterator, U: IntoIterator, F: FnMut(I::Item) -> U> Iterator for FlatMap<I, U, F> {
     type Item = U::Item;
     fn next(&mut self) -> Option<U::Item> {
@@ -1959,6 +2007,7 @@ impl<'a, T> DoubleEndedIterator for RChunks<'a, T> {
 }
 impl<T> ExactSizeIterator for RChunks<'_, T> {}
 pub struct ChunkBy<'a, T, P> { of: &'a [T], same: P }
+impl<T, P: Clone> Clone for ChunkBy<'_, T, P> { fn clone(&self) -> Self { ChunkBy { of: self.of, same: self.same.clone() } } }
 impl<'a, T, P: FnMut(&T, &T) -> bool> Iterator for ChunkBy<'a, T, P> {
     type Item = &'a [T];
     fn next(&mut self) -> Option<&'a [T]> {
@@ -2093,7 +2142,7 @@ impl<T> [T] {
         if self.len() < 2 { return }
         let mut keys: Vec<(K, usize)> = self.iter().map(|x| f(x)).zip(0..self.len()).collect();
         merge_sort(&mut keys[..], |a, b| a.0 < b.0);
-        if step::<[T; 2]>() == 1 { return } // No bytes to move.
+        if kind_of::<T>() & 8 != 0 { return } // No bytes to move.
         let more = lib::fresh(self.len() * size);
         for (i, k) in keys.iter().enumerate() { memcpy(more + i * size, base + k.1 * size, size) }
         memcpy(base, more, self.len() * size);
@@ -2122,18 +2171,20 @@ impl<T> [T] {
 /// Sort without changing the order of equal ones. `less` may give anything, but then so does this.
 fn merge_sort<T, F: FnMut(&T, &T) -> bool>(v: &mut [T], mut less: F) {
     let (n, size, base) = (v.len(), step::<T>(), address(v));
-    if n < 2 || step::<[T; 2]>() == 1 { return } // Elements without bytes are all alike.
+    if n < 2 || kind_of::<T>() & 8 != 0 { return } // Elements without bytes are all alike.
+    if n <= 20 { return small_sort::<T, F>(base, n, &mut less) }
     // How far it is in order already, or in the opposite one.
-    let mut i = 1;
-    while i < n && !less(refer(base + i * size), refer(base + (i - 1) * size)) { i += 1 }
-    if i == n { return }
-    if i == 1 {
+    let mut i = 2;
+    if !less(refer(base + size), refer(base)) {
+        while i < n && !less(refer(base + i * size), refer(base + (i - 1) * size)) { i += 1 }
+        if i == n { return }
+    } else {
         while i < n && less(refer(base + i * size), refer(base + (i - 1) * size)) { i += 1 }
         if i == n { return v.reverse() }
     }
-    if n <= 16 { return small_sort::<T, F>(base, n, &mut less) }
     let more = lib::fresh(n * size);
-    split_sort::<T, F>(base, more, n, 2 * n.ilog2(), &mut less);
+    // To split, elements are compared with a copy of one of them: what `less` changes in it would be lost.
+    split_sort::<T, F>(base, more, n, if kind_of::<T>() & 32 != 0 { 0 } else { 2 * n.ilog2() }, &mut less);
     free(more);
 }
 /// Insertion sort. By itself, so that `x`, which may be large, is not in every frame of `split_sort`.
@@ -2569,7 +2620,13 @@ impl Box<str> {
     pub fn into_string(self) -> String { let mut all = [0usize; 3]; write(address(&mut all), self.into_boxed_bytes().into_vec()); read(address(&all)) }
     pub fn into_boxed_bytes(self) -> Box<[u8]> { let mut two = [0usize; 2]; write(address(&mut two), self); read(address(&two)) }
 }
-impl<T: Clone> Clone for Box<[T]> { fn clone(&self) -> Box<[T]> { (**self).to_vec().into_boxed_slice() } }
+impl<T: Clone> Clone for Box<[T]> {
+    fn clone(&self) -> Box<[T]> { (**self).to_vec().into_boxed_slice() }
+    fn clone_from(&mut self, source: &Box<[T]>) {
+        if self.len() == source.len() { for i in 0..self.len() { self[i].clone_from(&source[i]) } }
+        else { *self = source.clone() }
+    }
+}
 impl Clone for Box<str> { fn clone(&self) -> Box<str> { (**self).to_string().into_boxed_str() } }
 impl<T> Default for Box<[T]> { fn default() -> Box<[T]> { Vec::new().into_boxed_slice() } }
 impl Default for Box<str> { fn default() -> Box<str> { String::new().into_boxed_str() } }
@@ -2588,7 +2645,10 @@ impl<T: ?Sized> Box<T> {
     pub fn as_ref(&self) -> &T { &**self }
     pub fn as_mut(&mut self) -> &mut T { &mut **self }
 }
-impl<T: Clone> Clone for Box<T> { fn clone(&self) -> Box<T> { Box::new((**self).clone()) } }
+impl<T: Clone> Clone for Box<T> {
+    fn clone(&self) -> Box<T> { Box::new((**self).clone()) }
+    fn clone_from(&mut self, source: &Box<T>) { (**self).clone_from(&**source) }
+}
 impl<T: Default> Default for Box<T> { fn default() -> Box<T> { Box::new(T::default()) } }
 impl<T: Debug + ?Sized> Debug for Box<T> { fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { (**self).fmt(f) } }
 impl<T: Display + ?Sized> Display for Box<T> { fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { (**self).fmt(f) } }
@@ -2622,6 +2682,10 @@ impl bool {
 }
 
 impl char {
+    fn clamp(self, min: char, max: char) -> char {
+        assert!(min <= max, "min > max. min = {min:?}, max = {max:?}");
+        if self < min { min } else if self > max { max } else { self }
+    }
     pub fn is_uppercase(self) -> bool { lib::is_uppercase(self as u32) }
     pub fn is_lowercase(self) -> bool { lib::is_lowercase(self as u32) }
     pub fn to_uppercase(self) -> ToUppercase { let mut all = ['\0'; 3]; let end = lib::upper_case(self as u32, address(&mut all)); ToUppercase { all, at: 0, end } }
@@ -3028,9 +3092,16 @@ impl String {
         c
     }
     pub fn retain<F: FnMut(char) -> bool>(&mut self, mut f: F) { let mut kept = String::with_capacity(self.len()); for c in self.chars() { if f(c) { kept.push(c) } } *self = kept; }
-    pub fn split_off(&mut self, at: usize) -> String { let rest = self[at..].to_string(); self.truncate(at); rest }
+    pub fn split_off(&mut self, at: usize) -> String {
+        assert!(self.is_char_boundary(at), "assertion failed: self.is_char_boundary(at)");
+        let rest = self[at..].to_string();
+        self.truncate(at);
+        rest
+    }
     pub fn drain<R: RangeBounds<usize>>(&mut self, range: R) -> DrainText<'_> {
         let (from, end) = bounds_ends(range, self.len());
+        assert!(self.is_char_boundary(from), "assertion failed: self.is_char_boundary(start)");
+        assert!(self.is_char_boundary(end), "assertion failed: self.is_char_boundary(end)");
         let text = self[from..end].to_string();
         let rest = self[end..].to_string();
         self.truncate(from);

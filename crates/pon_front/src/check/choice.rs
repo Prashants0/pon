@@ -124,7 +124,10 @@ impl<'s> Checker<'_, '_, 's> {
             return Some(Way { ty, way, form, first: (name == b"Err") as u32, count: (form == Form::Tuple) as u32 });
         }
         if path.starts_with(b"std::") && let Some(of) = self.library_type(path, name) { return self.struct_way([qs, qe, s, e, 0], of.as_bytes(), exp) }
-        let of = if qe == IN_TYPES { type_name(&self.p.types[qs as usize].0)?.into() } else if path == b"Self" { self.p.scope.this.as_ref().and_then(type_name).or(self.p.scope.owner)?.into() } else { crate::written::path(path) };
+        let of = if qe == IN_TYPES && matches!(&self.p.types[qs as usize].0, crate::Type::Assoc(a) if !a.2.is_empty()) {
+            let t = self.qualified([qs, qe, s, e, 0])?;
+            self.sigs.name(self.tt.as_struct(t).filter(|s| s.closure.is_none())?.sym).into()
+        } else if qe == IN_TYPES { type_name(&self.p.types[qs as usize].0)?.into() } else if path == b"Self" { self.p.scope.this.as_ref().and_then(type_name).or(self.p.scope.owner)?.into() } else { crate::written::path(path) };
         let (mut sym, mut found) = self.tt.look(&of)?;
         while let Sig::Alias(a) = found { (sym, found) = self.tt.look(type_name(&a.ty)?)? }
         let Sig::Struct(sig) = found else { return None };
@@ -133,7 +136,7 @@ impl<'s> Checker<'_, '_, 's> {
         // They cannot be named in a program, so a match still needs a catch-all.
         if !self.tt.frame.std && crate::is_std(sym) && self.sigs.name(sym) == "ErrorKind"
             && matches!(name, b"InputOutputError" | b"TooManyOpenFiles" | b"InProgress" | b"FilesystemLoop" | b"Uncategorized") {
-            self.report("unsupported", (s, e), "this ErrorKind variant is unstable in Rust".into(), None);
+            self.report("unsupported", (s, e), "this ErrorKind variant is unstable in Rust; match it with `_` instead".into(), None);
             return Some(Way { ty: ERR, way: 0, form: Form::Plain, first: 0, count: 0 });
         }
         let form = sig.variants.as_ref()?[way].form;
@@ -287,6 +290,10 @@ impl<'s> Checker<'_, '_, 's> {
         if (name[1] != 0 && !item || !path.0.is_empty()) && library.is_none() {
             if let Some(w) = self.way(name, exp) { return (w.ty, w.way, w.first, w.count) }
             let at = (self.before(name).0, name[3]);
+            // `Self::T { .. }`, where the trait calls a struct `T`.
+            if self.p.src(at.0, at.0 + 4) == b"Self" && (name[1] != IN_TYPES || Some(&self.p.types[name[0] as usize].0) == self.p.scope.this.as_ref()) && let (Some(this), Some(of)) = (self.p.scope.this.clone(), self.p.scope.of.clone())
+                && let Ok(t) = self.tt.resolve(&crate::Type::Assoc(Box::new((this, Some(of), self.text((name[2], name[3])).into()))), "", At::Fn)
+                && let Some(s) = self.tt.as_struct(t).filter(|s| s.closure.is_none() && s.variants.is_none()) { return (t, NONE, 0, s.count) }
             if let Some(t) = self.qualified(name) { self.no_variant(t, (name[2], name[3]), at) }
             return (ERR, NONE, 0, 0);
         }
@@ -346,7 +353,7 @@ impl<'s> Checker<'_, '_, 's> {
             // Only a constant with a name, or a text, is compared as what it is.
             let refs = if named || have == REF_STR { 0 } else { self.look_through(&mut t, &mut mode) };
             if have != ERR && t != ERR && !matches!(self.node(value).kind, K::Const | K::Str | K::Lit | K::Float | K::Char | K::Bool | K::Neg) {
-                self.report("unsupported", at, "only a constant can stand here".into(), None);
+                self.report("unsupported", at, "only a constant can stand here; bind a variable and compare in a guard, as in `x if x == VALUE`".into(), None);
             } else if !self.unify(have, t) { self.pattern_mismatch(at, have, t) }
             if self.node(value).kind == K::Const && (have == F64 && f64::from_bits(self.bits(value)).is_nan() || have == F32 && f32::from_bits(self.bits(value) as u32).is_nan()) {
                 self.report("bad-pattern", at, "NaN is not equal to anything, so this never fits; use `.is_nan()`".into(), None);
@@ -373,7 +380,7 @@ impl<'s> Checker<'_, '_, 's> {
                         return self.no_pattern(id);
                     }
                     if !matches!(self.node(e).kind, K::Const | K::Lit | K::Float | K::Char | K::Neg) {
-                        self.report("unsupported", self.span(e), "only a constant can stand here".into(), None);
+                        self.report("unsupported", self.span(e), "only a constant can stand here; bind a variable and compare in a guard, as in `x if x == VALUE`".into(), None);
                         return self.no_pattern(id);
                     }
                     if !self.unify(have, t) { self.pattern_mismatch(self.span(e), have, t); return self.no_pattern(id) }
@@ -865,7 +872,7 @@ impl<'s> Checker<'_, '_, 's> {
         (self.heavy, self.c.needs_flow, self.p.nodes[id as usize].b) = (true, true, NONE);
         if t == ERR { return ERR }
         if t == NEVER || self.is_unknown(t) { self.unknown_type(n.a); return ERR }
-        if self.is_const { self.report("unsupported", (n.start, n.end), "`?` is not supported in constants".into(), None); return ERR }
+        if self.is_const { self.report("unsupported", (n.start, n.end), "`?` is not supported in constants; use `match` instead".into(), None); return ERR }
         let (some, ok) = (self.tt.parts(t, Kind::Option).first().copied(), self.tt.parts(t, Kind::Result).to_vec());
         let Some(value) = some.or(ok.first().copied()) else {
             self.report("bad-operator", (n.start, n.end), format!("`?` needs an `Option` or a `Result`, but this is a `{}`", self.show(t)), None);

@@ -446,6 +446,12 @@ impl Isel {
                 let m = self.rev[at as usize];
                 if m.fl & COMPARES != 0 {
                     if last == Some((m.enc, m.a, m.b)) { continue; }
+                    // A final equality branch only needs Z. A plain register
+                    // comparison in the opposite order already set it.
+                    if at == s.start + 1 && m.enc & !sf(true) == SUBS | 31 && last == Some((m.enc, m.b, m.a)) {
+                        let next = self.rev[s.start as usize];
+                        if next.k == K::Branch && (next.enc == b_cond(EQ) || next.enc == b_cond(NE)) { continue }
+                    }
                     last = Some((m.enc, m.a, m.b));
                 } else if m.fl & SETS_FLAGS != 0 || matches!(m.k, K::Call | K::Print) {
                     last = None;
@@ -960,7 +966,12 @@ impl Isel {
         let x = ty.bits() == 64;
         match node.op {
             Op::Param | Op::Const(_) | Op::SlotAddr(_) | Op::StrAddr(_) | Op::TableAddr(_) | Op::FnAddr(_) => {}
-            Op::Call { callee, args } => self.call(f, v, Target::Func(callee), f.args(args)),
+            Op::Call { callee, args, caller } => {
+                self.call(f, v, Target::Func(callee), f.args(args));
+                if caller.pos != pon_ir::Pos::default() && caller.pos != pon_ir::Pos::LIBRARY {
+                    self.calls.last_mut().unwrap().more = v.0 + 1;
+                }
+            }
             Op::Atomic { op, args, .. } => {
                 // Reserve the call registers but emit inline. For an indirect
                 // call more is zero, otherwise it identifies the atomic node.
@@ -973,6 +984,7 @@ impl Isel {
                     CFn::Malloc => Target::Runtime(Runtime::Malloc),
                     CFn::Realloc => Target::Runtime(Runtime::Realloc),
                     CFn::Free => Target::Runtime(Runtime::Free),
+                    CFn::Abort => Target::Runtime(Runtime::Abort),
                     c => Target::Import(Import::C(c)),
                 };
                 self.call(f, v, target, f.args(args))

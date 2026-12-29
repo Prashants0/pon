@@ -95,7 +95,8 @@ impl Loans {
     pub fn any_life(&mut self, at: (u32, u32)) -> Option<u32> {
         if self.outer.len() > MAX_LIVES { return None }
         let r = self.outer(NONE);
-        if let Some(o) = self.outer.last_mut() { o.allowed = self.marks[r as usize] }
+        let ever = self.outer.first().filter(|o| o.region == ALWAYS).map_or(0, |o| o.allowed);
+        if let Some(o) = self.outer.last_mut() { o.allowed = self.marks[r as usize] | ever }
         self.any.push((r, at));
         Some(r)
     }
@@ -104,7 +105,8 @@ impl Loans {
         self.outer.insert(0, Outer { region: ALWAYS, param: NONE, allowed: 0 });
         let marks = self.marks.clone();
         self.close(&mut Table::new(self.marks.len(), 0));
-        for o in &mut self.outer { o.allowed = self.marks[o.region as usize] }
+        // What lasts for ever lasts as long as anything.
+        for o in &mut self.outer { o.allowed = self.marks[o.region as usize] | self.marks[ALWAYS as usize] }
         self.marks = marks;
     }
     /// Does nothing lead where it must not?
@@ -130,6 +132,20 @@ impl Loans {
     }
     pub fn owned_by(&mut self, r: u32, owner: u32) { self.owner[r as usize] = owner }
     pub fn flow(&mut self, from: u32, to: u32, at: (u32, u32)) { if from != to && from != NOBODY && to != NOBODY { self.edges.push((from, to, at)) } }
+    /// How much has been asked for so far.
+    pub fn asked(&self) -> usize { self.edges.len() }
+    /// Of what was asked for since then, keep only which of these must last for ever.
+    pub fn only_ever(&mut self, from: usize, lives: &[u32]) {
+        let new = self.edges.split_off(from);
+        for l in lives {
+            let (mut all, mut i) = (vec![*l], 0);
+            while let Some(&r) = all.get(i) {
+                i += 1;
+                for e in &new { if e.0 == r && !all.contains(&e.1) { all.push(e.1) } }
+            }
+            if all.contains(&ALWAYS) { self.edges.push((*l, ALWAYS, new[0].2)) }
+        }
+    }
     /// Find out what is in each region, going round until nothing changes.
     fn close(&mut self, sets: &mut Table) {
         let mut change = true;
@@ -393,6 +409,16 @@ impl Flow<'_, '_, '_> {
         all
     }
 
+    /// The regions whose loans get into this one.
+    pub(super) fn sources(&self, to: u32) -> Vec<u32> {
+        let (mut all, mut i) = (vec![to], 0);
+        while let Some(&r) = all.get(i) {
+            i += 1;
+            for e in &self.l.edges { if e.1 == r && !all.contains(&e.0) { all.push(e.0) } }
+        }
+        all
+    }
+
     /// Check what gets a lifetime of the header, for which a loan of this function's own is not
     /// good enough, nor another lifetime that may be shorter.
     fn check_outer(&mut self) {
@@ -500,13 +526,15 @@ impl Flow<'_, '_, '_> {
             let (code, at, m) = match (place, goal) {
                 // Rust gives some of those a place that lasts.
                 (None, _) if constant => ("unsupported", borrow, "in a constant, `&` of a temporary value is only supported where the reference is itself a part of the value".into()),
+                (None, _) if self.p.nodes.iter().any(|n| n.kind == K::Ref && (n.start, n.end) == borrow && (n.op & PASS_MUT == 0 || self.is_empty(n.a)) && self.lasts_anyway(whole_of(self.p, n.a), 1)) =>
+                    ("unsupported", borrow, "Rust keeps this value for ever, but Pon only does so where no statement or branch is in it; write the `&` right before the value, as in `{ f(); &2 }` instead of `&{ f(); 2 }`".into()),
                 (Some(p), Some(g)) if returned => ("returns-local-reference", g, format!("this returns a reference to `{p}`, which is gone when the function ends; return the value itself")),
                 (None, Some(g)) if returned => ("returns-local-reference", g, "this returns a reference to a temporary value, which is gone when the function ends; return the value itself".into()),
                 (Some(p), _) if next.is_none() && reached.contains(&ALWAYS) => ("borrowed-too-short", borrow, format!("`{p}` does not live long enough: it goes away at the end of the block it is declared in, but a `'static` reference to it is needed here, which lasts for ever, as a literal does")),
                 (Some(p), _) => ("borrowed-too-short", borrow, format!("`{p}` does not live long enough: it goes away at the end of the block it is declared in, but is borrowed here {later}; {}", if next.is_some() || returned { "declare it further out" } else { "use a new variable instead of the parameter" })),
                 // In Rust it lasts.
                 (None, _) if self.p.nodes.iter().any(|n| n.kind == K::Ref && (n.start, n.end) == borrow && n.op & SOMETIMES != 0) =>
-                    ("unsupported", borrow, "a temporary value that is only made in some cases cannot be kept by a reference; put it into a variable first, with `let`".into()),
+                    ("unsupported", borrow, super::ONLY_SOMETIMES.into()),
                 (None, _) => ("borrowed-too-short", borrow, format!("this value is temporary and goes away at the end of the statement, but is borrowed {later}; put it into a variable first, with `let`")),
             };
             self.diags.push(diag(code, at.0, at.1, m));

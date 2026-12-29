@@ -535,11 +535,13 @@ pub fn ty(lx: &mut Lexer, diags: &mut Vec<Diag>, generic: bool, scope: &mut Scop
             scope.bound.truncate(mark);
             return Some(Type::Pointer(Box::new(of)));
         }
-        T::Impl => "`impl Trait` is only supported as the type of a parameter or result",
-        T::Star => "raw pointers are not supported",
-        T::Not => "the type `!` is not supported",
+        T::Impl => "`impl Trait` is only supported as the type of a parameter or result; use a concrete type, a type parameter `<T: Trait>`, or `Box<dyn Trait>` instead",
+        T::Star => "raw pointers are not supported; use `&T`, `&mut T`, `Box<T>`, or an index into a `Vec` instead",
+        T::Not => "the type `!` is not supported; return `()` or the expected type, or use `std::convert::Infallible` in `Result`",
         T::Underscore => "the type `_` is not supported; leave the type out",
         T::OtherKw if text(lx) == b"dyn" => return object(lx, diags, scope, nest, link),
+        T::OtherKw | T::ItemKw if text(lx) == b"extern" => "`extern` is not supported; Pon has no FFI or C ABI, so there is no replacement",
+        T::OtherKw | T::ItemKw if text(lx) == b"unsafe" => "`unsafe` is not supported; Pon has no unsafe code and no replacement for it",
         T::OtherKw | T::ItemKw => "this kind of type is not supported",
         _ => { diags.push(unexpected(lx, "a type")); return None }
     };
@@ -568,7 +570,7 @@ fn object(lx: &mut Lexer, diags: &mut Vec<Diag>, scope: &mut Scope, nest: u32, l
             scope.bound.truncate(mark);
             if group { if lx.tok != T::RParen { diags.push(unexpected(lx, "`)`")); return None } lx.next() }
             if last(&of.name) == "Unpin" {
-                diags.push(diag("unsupported", at.0, at.1, "`Unpin` is not supported".into()));
+                diags.push(diag("unsupported", at.0, at.1, "`Unpin` is not supported; Pon has no `Pin`, so leave `Unpin` out".into()));
                 return None;
             }
             // Resolve names later. An import may rename an auto trait, and
@@ -609,7 +611,13 @@ fn associated(lx: &mut Lexer, diags: &mut Vec<Diag>, t: Type, of: Option<TraitRe
     let name = shown(text(lx)).into();
     lx.next();
     let t = Type::Assoc(Box::new((t, of, name)));
-    if lx.tok == T::PathSep { return associated(lx, diags, t, None) }
+    if lx.tok == T::PathSep {
+        // Rust looks for a name only in the trait around, or in what the bounds of a parameter say.
+        lx.next();
+        let name = if lx.tok == T::Ident { shown(text(lx)) } else { "Name".into() };
+        diags.push(diag("ambiguous-type", lx.start, lx.end, format!("Rust wants to know here which trait has the type `{name}`; write it, as in `<Type as Trait>::{name}`")));
+        return None;
+    }
     Some(t)
 }
 
@@ -756,6 +764,10 @@ pub fn number(lx: &mut Lexer, scope: &Scope) -> Option<Option<Type>> {
     let s = s.strip_prefix(b"{").and_then(|s| s.strip_suffix(b"}")).unwrap_or(s).trim_ascii();
     Some(Some(Type::Number(Box::new(scope.number(s)))))
 }
+impl TraitRef {
+    /// Does it say nothing of certain lifetimes? Those of `Fn(&str)` are new for each call.
+    pub fn is_quiet(&self) -> bool { self.lives.is_empty() && !self.parts().any(|t| if self.is_call() { t.has_static() } else { !t.lifetimes().is_empty() }) }
+}
 impl Generics {
     /// Which parameter of this name is a number?
     pub fn number(&self, name: &[u8]) -> Option<u8> { self.numbers.iter().map(|n| n.0).find(|i| self.types[*i as usize].as_bytes() == name) }
@@ -764,7 +776,7 @@ impl Generics {
     /// Is nothing said of certain lifetimes, or of how long something lasts?
     pub fn is_quiet(&self) -> bool {
         self.outlives.is_empty() && self.lasting.is_empty()
-            && !self.bounds.iter().any(|b| !b.of.lives.is_empty() || !b.ty.lifetimes().is_empty() || !b.of.is_call() && b.of.parts().any(|t| !t.lifetimes().is_empty()))
+            && self.bounds.iter().all(|b| b.ty.lifetimes().is_empty() && b.of.is_quiet()) && self.opaque.iter().flatten().all(TraitRef::is_quiet)
     }
     pub fn is_loose(&self, i: usize) -> bool { self.loose.contains(&Type::Param(i as u8)) }
     pub fn is_number(&self, i: usize) -> bool { self.numbers.iter().any(|n| n.0 as usize == i) }
@@ -888,7 +900,7 @@ pub fn bounds(lx: &mut Lexer, diags: &mut Vec<Diag>, scope: &mut Scope, nest: u3
                 if let Some(t) = of { scope.gen_.lasting.push((t.clone(), l)) }
             }
             _ if text(lx) == b"use" => {
-                diags.push(diag("unsupported", lx.start, lx.end, "saying what a type keeps with `use<..>` is not supported".into()));
+                diags.push(diag("unsupported", lx.start, lx.end, "saying what a type keeps with `use<..>` is not supported; leave `+ use<..>` out".into()));
                 return None;
             }
             T::Question => {
@@ -968,7 +980,7 @@ pub fn generics(lx: &mut Lexer, diags: &mut Vec<Diag>, scope: &mut Scope) -> boo
                     scope.gen_.bounds.extend(list.into_iter().map(|of| Bound { ty: t.clone(), of }));
                 }
                 if lx.tok == T::Eq {
-                    diags.push(diag("unsupported", lx.start, lx.end, "defaults for type parameters are not supported".into()));
+                    diags.push(diag("unsupported", lx.start, lx.end, "defaults for type parameters are not supported; remove `= ..` and write the type arguments where the type is used".into()));
                     return false;
                 }
             }
@@ -981,11 +993,11 @@ pub fn generics(lx: &mut Lexer, diags: &mut Vec<Diag>, scope: &mut Scope) -> boo
                 let (start, end) = (lx.start, lx.end);
                 match ty(lx, diags, true, scope, 0) {
                     Some(Type::Prim(p)) if !matches!(p, Prim::Unit | Prim::F32 | Prim::F64 | Prim::I128 | Prim::U128) => for n in &mut scope.gen_.numbers { if n.0 == i { n.1 = p } },
-                    Some(_) => { diags.push(diag("unsupported", start, end, "the type of a constant parameter must be an integer, `bool` or `char`".into())); return false }
+                    Some(_) => { diags.push(diag("unsupported", start, end, "the type of a constant parameter must be an integer up to 64 bits, `bool` or `char`; use `usize` or `u64` instead".into())); return false }
                     None => return false,
                 }
                 if lx.tok == T::Eq {
-                    diags.push(diag("unsupported", lx.start, lx.end, "defaults for parameters are not supported".into()));
+                    diags.push(diag("unsupported", lx.start, lx.end, "defaults for const parameters are not supported; remove `= ..` and write the constant where the type is used".into()));
                     return false;
                 }
             }

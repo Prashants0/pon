@@ -62,7 +62,7 @@ impl Checker<'_, '_, '_> {
             (false, true, false) => "range_to", (false, true, true) => "range_to_inclusive", (false, false, _) => "range_full",
         };
         if self.is_const {
-            self.report("unsupported", (n.start, n.end), "ranges in constants are not supported".into(), None);
+            self.report("unsupported", (n.start, n.end), "ranges in constants are not supported; use a `while` loop with an index instead".into(), None);
             return ERR;
         }
         let Some((sym, _)) = instance::std_item(name) else { return ERR };

@@ -9,6 +9,7 @@ use super::*;
 use crate::check::{Hold, Keep, Plan};
 use crate::instance::Calls;
 use crate::types::Kind as T;
+use crate::written::{FIRST, LINK};
 
 /// The walk of a closure's body.
 pub(super) struct Within {
@@ -25,9 +26,11 @@ pub(super) struct Within {
     implied: Vec<(u32, u32)>,
     /// What flows between the regions from outside: see `Inner::flows`.
     flows: Vec<(u32, u32, (u32, u32))>,
+    /// Something that cannot be moved, which only the first look at it shows.
+    pub(super) stuck: Option<Diag>,
 }
 impl Within {
-    pub fn new(number: usize, record: bool) -> Within { Within { number, record, env: NONE, own: (NONE, 0), slots: vec![], bound: vec![], implied: vec![], flows: vec![] } }
+    pub fn new(number: usize, record: bool) -> Within { Within { number, record, env: NONE, own: (NONE, 0), slots: vec![], bound: vec![], implied: vec![], flows: vec![], stuck: None } }
 }
 
 /// Find out what each closure of a function keeps, or take that from the plan. Then check their bodies.
@@ -45,6 +48,8 @@ pub fn closures(p: &mut Parser, c: &mut Checked, tt: &mut Types, head: Head, pla
                 let (keeps, kind, vague) = f.found(k);
                 let binds = f.binds(k);
                 f.tt.closures[i].binds = binds;
+                let stuck = f.within.take().and_then(|w| w.stuck);
+                p.diags.extend(stuck);
                 if let Some((s, e)) = vague {
                     let m = "this closure takes only a part of a variable here, and the rest of that has a `drop` that must run elsewhere; take the part out before the closure, or name it as in `value.field`";
                     p.diags.push(diag("unsupported", s, e, m.into()));
@@ -225,7 +230,7 @@ impl Flow<'_, '_, '_> {
         let bound = |i: usize| g.is_some_and(|g| {
             let l = crate::written::FIRST + i as Lt;
             let mut met = g.outlives.iter().any(|o| o.0 == l || o.1 == l) || g.lasting.iter().any(|t| t.1 == l);
-            for b in &g.bounds { for t in [&b.ty].into_iter().chain(b.of.parts()) { met |= t.lifetimes().contains(&l) } }
+            for b in &g.bounds { met |= b.of.lives.contains(&l); for t in [&b.ty].into_iter().chain(b.of.parts()) { met |= t.lifetimes().contains(&l) } }
             met
         });
         let named: Vec<u32> = (0..g.map_or(0, |g| g.lives.len())).map(|i| if i < around || bound(i) { ALWAYS } else { EACH }).collect();
@@ -275,7 +280,7 @@ impl Flow<'_, '_, '_> {
             for q in 0..count as usize {
                 let (op, w) = (self.p.extra[at + q * CLOSED_PARAM + 3], self.p.extra[at + q * CLOSED_PARAM + 4]);
                 let from = all.len();
-                if op == BIG_TY as u32 { let p = self.p; self.written_in(&p.types[w as usize].0, types[q], Anon::Each, false, (0, 0), &mut all) }
+                if op == BIG_TY as u32 { let p = self.p; self.written_in(&p.types[w as usize].0, types[q], Anon::Each, false, false, (0, 0), &mut all) }
                 all.resize(from + self.slots(types[q]), ALWAYS);
             }
         }
@@ -337,7 +342,7 @@ impl Flow<'_, '_, '_> {
         for d in (i.decls.0..i.decls.0 + i.count).chain(i.keeps.iter().map(|k| k.decl)) { self.scope.push(d) }
         self.ret.0 = self.pooled(&slots[kept + taken..].to_vec());
         if record { return }
-        // What is written of the types.
+        // What is written of the types. rustc asks nothing of those that it takes: whoever calls it must have such a value.
         let mut from = kept;
         for q in 0..=i.count as usize {
             let at = i.params as usize + q * CLOSED_PARAM;
@@ -346,7 +351,7 @@ impl Flow<'_, '_, '_> {
             if op == BIG_TY as u32 && n > 0 {
                 let at = self.span(i.node);
                 let (p, mut v) = (self.p, vec![]);
-                self.written_in(&p.types[w as usize].0, t, Anon::New, q == i.count as usize, (at.0, at.0 + 1), &mut v);
+                self.written_in(&p.types[w as usize].0, t, Anon::New, q == i.count as usize, q == i.count as usize, (at.0, at.0 + 1), &mut v);
                 let v = self.pooled(&v);
                 let is = self.pooled(&slots[from..from + n].to_vec());
                 self.relate(is, v, t, true, (at.0, at.0 + 1));
@@ -360,10 +365,21 @@ impl Flow<'_, '_, '_> {
     pub(super) fn itself(&mut self, id: u32, all: Vec<u32>, at: (u32, u32)) {
         let Some(w) = self.within.as_ref().filter(|w| !w.record && !self.dead) else { return };
         let i = &self.c.inner[w.number];
-        if !i.named || i.body != id || self.tt.as_struct(i.ty).and_then(|s| s.closure).is_some_and(|l| self.tt.closures[l as usize].points.is_some_and(|t| self.tt.is_pointer(self.tt.vars.settle(t)))) { return }
+        if !i.named || i.body != id || self.becomes_pointer(i.ty) { return }
         if w.slots.len() != all.len() { return self.involved(at) }
         for (to, from) in w.slots.clone().into_iter().zip(all) { self.l.flow(from, to, at); self.l.flow(to, from, at) }
     }
+    /// The same for a constructor or a built-in method: what of a parameter gets into the result has the same lifetimes there.
+    pub(super) fn made_itself(&mut self, value: Val) {
+        let Some(w) = self.within.as_ref().filter(|w| !w.record && !self.dead && value != NO) else { return };
+        let i = &self.c.inner[w.number];
+        if !i.named || self.node(i.body).kind == K::Call || self.becomes_pointer(i.ty) { return }
+        let (at, params) = (self.span(i.body), w.slots[..w.slots.len() - self.ret.0.n as usize].to_vec());
+        for (r, to) in self.regions_of(value).to_vec().into_iter().zip(self.regions_of(self.ret.0).to_vec()) {
+            for p in self.sources(r) { if params.contains(&p) { self.l.flow(p, to, at); self.l.flow(to, p, at) } }
+        }
+    }
+    fn becomes_pointer(&self, t: Tv) -> bool { self.tt.as_struct(t).and_then(|s| s.closure).is_some_and(|l| self.tt.closures[l as usize].points.is_some_and(|t| self.tt.is_pointer(self.tt.vars.settle(t)))) }
     /// The parameter that has slot `n` of them all.
     fn param_at(&self, types: &[Tv], mut n: usize) -> Option<u32> {
         for (i, t) in types.iter().enumerate() { let c = self.slots(*t); if n < c { return Some(i as u32) } n -= c }
@@ -414,13 +430,18 @@ impl Flow<'_, '_, '_> {
     pub(super) fn made_closure(&mut self, id: u32, n: Node) -> Val {
         let i = &self.c.inner[n.c as usize];
         let parts: Vec<(u32, u32)> = i.keeps.iter().enumerate().map(|(k, keep)| (keep.node, k as u32)).collect();
-        let (params, count, ty) = (i.params as usize, i.count as usize, i.ty);
         let v = self.collect(self.c.ty(id), &parts, (n.start, n.end));
-        // The types that are written for its parameters must be well formed here.
-        let types = self.tt.called_as(ty).map_or(vec![], |c| self.tt.parts(self.tt.vars.settle(c.0), T::Tuple).to_vec());
-        for (q, t) in types.iter().enumerate().take(count) {
+        // Whoever calls it must have such values, but a lifetime from here cannot be `'static` only because of that.
+        let (params, count, ty, named) = (i.params as usize, i.count as usize, i.ty, |t: &Type| t.lifetimes().iter().any(|l| (FIRST..LINK).contains(l)));
+        for q in 0..count {
             let [s, e, _, op, w] = [0, 1, 2, 3, 4].map(|k| self.p.extra[params + q * CLOSED_PARAM + k]);
-            if op == BIG_TY as u32 && self.slots(*t) > 1 { self.typed(w, *t, NO, (s, e)); }
+            if op != BIG_TY as u32 || !named(&self.p.types[w as usize].0) { continue }
+            let t = self.tt.called_as(ty).and_then(|c| self.tt.parts(self.tt.vars.settle(c.0), T::Tuple).get(q).copied());
+            let from = self.l.asked();
+            self.only_ever = true;
+            if let Some(t) = t { self.typed(w, t, NO, (s, e)); }
+            self.only_ever = false;
+            self.l.only_ever(from, &self.lives);
         }
         let mut all = vec![ALWAYS];
         all.extend(self.regions_of(v));

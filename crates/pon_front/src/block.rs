@@ -8,7 +8,7 @@ use crate::parse::Parser;
 use crate::traits::{Answer, Trait, Want};
 use crate::types::*;
 use crate::written::{ANON, BOUND, FIRST, Generics, LINK, Lt, STATIC};
-use crate::{AliasSig, FnSig, ImplSig, Known, Prim, Sig, Sigs, StructSig, TraitSig, Type, diag, lex};
+use crate::{flow, AliasSig, FnSig, ImplSig, Known, Prim, Sig, Sigs, StructSig, TraitSig, Type, diag, lex};
 use pon_ir::SymId;
 
 /// Check the item `sym`, whose header the lexer has reached.
@@ -44,6 +44,16 @@ fn look<'s>(tt: &mut Types<'s>, sym: SymId, sig: &'s Sig, at: (u32, u32)) -> (Ve
 
 struct Block<'t, 's> { tt: &'t mut Types<'s>, at: (u32, u32), wrong: Vec<(&'static str, String)> }
 
+/// Which of a function's own lifetimes only the result or a bound names: these are parameters of the function itself, and the others
+/// new for each call.
+fn early(f: &FnSig, g: &Generics, around: &Generics) -> Vec<usize> {
+    (around.lives.len()..g.lives.len()).filter(|i| {
+        let l = FIRST + *i as Lt;
+        let has = |t: &Type| t.lifetimes().contains(&l);
+        has(&f.ret) && !f.params.iter().any(has) || g.outlives.iter().any(|o| o.0 == l || o.1 == l) || g.lasting.iter().any(|o| o.1 == l || has(&o.0))
+            || g.bounds.iter().any(|b| has(&b.ty) || b.of.lives.contains(&l) || b.of.parts().any(has))
+    }).map(|i| i - around.lives.len()).collect()
+}
 /// A lifetime in the function of a trait or `impl`: `STATIC`, one of the `impl` from `FIRST` on, one that the
 /// function declares from `OWN` on, or one that is not written.
 type Life = u32;
@@ -103,6 +113,7 @@ impl<'s> Block<'_, 's> {
             self.tt.declares_all(&is, &assoc)?;
             self.formed(|tt| tt.ill_formed_trait(&Trait { of: is.of, args: [&[UNIT], &is.args[1..]].concat() }, &assoc));
         } }
+        if !is_std(sym) && self.wrong.is_empty() && !self.tt.blocked && self.tt.trait_demands(t) && let Err((code, m)) = flow::formed(self.tt, sym, flow::Header::Trait(t), self.at) { self.say(code, m) }
         for m in &t.methods {
             if m.sig.generics.as_ref().is_some_and(|g| !g.opaque.is_empty()) { self.say("unsupported", format!("`impl Trait` as the result of `{}` is not supported in a trait; use an associated type", m.name)) }
         }
@@ -130,7 +141,7 @@ impl<'s> Block<'_, 's> {
         self.may_implement(&is)?;
         // What copies, compares or prints a value looks only at its type.
         let lives = instance::lifetimes_named(self.tt.sigs, is_std(sym), &s.around.this);
-        let special = lives.iter().enumerate().any(|(i, l)| *l == STATIC || *l != ANON && lives[..i].contains(l)) || !s.around.gen_.outlives.is_empty() || !s.around.gen_.lasting.is_empty();
+        let special = instance::is_for_some(&lives) || !s.around.gen_.outlives.is_empty() || !s.around.gen_.lasting.is_empty();
         if special && instance::known(is.of).is_some_and(|k| k != Known::Default) {
             return Err(Trouble::Report("unsupported", format!("`{trait_}` can only be implemented for all lifetimes that the type can have, as in `impl<'a> {trait_} for Name<'a>`"), None));
         }
@@ -167,14 +178,9 @@ impl<'s> Block<'_, 's> {
             for (w, assoc) in wants? { self.must(w, assoc, &format!("which `{trait_}` asks for of `{name}`")) }
         }
         if instance::known(is.of) == Some(Known::Copy) { self.fields_copy(this) }
-        let asks = !t.supers.is_empty() || t.around.gen_.bounds.len() > 1 || !t.around.gen_.outlives.is_empty() || !t.around.gen_.lasting.is_empty() || !s.assoc.is_empty();
+        let asks = !t.supers.is_empty() || t.around.gen_.bounds.len() > 1 || !t.around.gen_.outlives.is_empty() || !t.around.gen_.lasting.is_empty() || !s.assoc.is_empty() || self.tt.block_demands(&s.around) || s.of.args.iter().any(|t| self.tt.is_bounded(t));
         let has = !s.around.gen_.lives.is_empty() || !s.around.gen_.types.is_empty() || s.of.parts().chain([&s.around.this]).chain(s.assoc.iter().map(|a| &a.1)).any(|t| !t.lifetimes().is_empty());
-        if asks && has && !is_std(sym) && self.wrong.is_empty() && !self.tt.blocked && let Err(why) = crate::flow::fits(self.tt, sym, s, self.at) {
-            match why {
-                Some(m) => self.say("unsupported", m),
-                None => self.say("wrong-lifetime", format!("something here does not last as long as `{trait_}` asks for, or as a reference to it")),
-            }
-        }
+        if asks && has && !is_std(sym) && self.wrong.is_empty() && !self.tt.blocked && let Err((code, m)) = flow::formed(self.tt, sym, flow::Header::Impl(s), self.at) { self.say(code, m) }
         if instance::known(is.of) == Some(Known::Drop) && !is_std(sym) { self.for_all_values(sym, this, s)? }
         let std = if is_std(sym) { "::" } else { "" };
         for m in &s.methods {
@@ -317,7 +323,7 @@ impl<'s> Block<'_, 's> {
     }
 
     /// Can the function `own` of an `impl` be called as the one of the trait?
-    fn agree(&mut self, name: &str, s: &'s ImplSig, own: (SymId, &'s FnSig), there: (SymId, &FnSig), is: &Trait, t: &TraitSig) {
+    fn agree(&mut self, name: &str, s: &'s ImplSig, own: (SymId, &'s FnSig), there: (SymId, &'s FnSig), is: &Trait, t: &TraitSig) {
         let ((sym, f), (of, w)) = (own, there);
         let mut say = |m: String| self.wrong.push(("wrong-signature", m));
         if f.has_self != w.has_self {
@@ -337,16 +343,16 @@ impl<'s> Block<'_, 's> {
         if (0..mine.len()).any(|i| h.is_loose(b + i) && !g.is_loose(a + i)) { return say(format!("the trait lets a type parameter of `{name}` have no size; write `?Sized` here too")) }
         if numbers(g, a) != numbers(h, b) { return say(format!("the type parameters of `{name}` are not the same as in the trait")) }
         let own: Vec<Tv> = mine.iter().enumerate().map(|(i, n)| { self.tt.params.push(Param { name: if n.is_empty() { "impl Trait".into() } else { n.to_string() }, number: NO_NUMBER, known: 0, of: None, hidden: None, lives: 0, number_type: g.type_of(a + i), loose: h.is_loose(b + i) }); PARAM + self.tt.params.len() as u32 - 1 }).collect();
-        let (here, there) = ([&around[..], &own].concat(), [&is.args[..], &own].concat());
+        let (mine_in, there_in) = ([&around[..], &own].concat(), [&is.args[..], &own].concat());
         // What the trait says of its parameters is what can be relied on.
         let types = |tt: &mut Types<'s>, f: &FnSig| -> Result<Vec<Tv>, Trouble> { f.params.iter().chain([&f.ret]).map(|t| tt.resolve(t, "", At::Fn)).collect() };
         let bounds = h.bounds.get(t.around.gen_.bounds.len()..).unwrap_or(&[]);
-        let wanted = self.tt.inside(of, there, |tt| {
+        let wanted = self.tt.inside(of, there_in.clone(), |tt| {
             for b in bounds { let this = tt.resolve_unsized(&b.ty)?; let (is, assoc) = tt.trait_ref(this, &b.of)?; tt.promise(is, assoc)? }
             types(tt, w)
         });
         let asked = g.bounds.get(s.around.gen_.bounds.len()..).unwrap_or(&[]);
-        let found = self.tt.inside(sym, here, |tt| {
+        let found = self.tt.inside(sym, mine_in.clone(), |tt| {
             let asks: Result<Vec<_>, Trouble> = asked.iter().map(|b| { let this = tt.resolve_unsized(&b.ty)?; tt.trait_ref(this, &b.of) }).collect();
             Ok::<_, Trouble>((asks?, types(tt, f)?))
         });
@@ -368,30 +374,26 @@ impl<'s> Block<'_, 's> {
             let m = format!("`{name}` {what} `{}` here, but `{}` in the trait", self.tt.show(&self.tt.vars, *a), self.tt.show(&self.tt.vars, *b));
             return self.say("wrong-signature", m);
         }
-        self.lives_agree(name, s, (f, g), (w, h), is.of, t);
+        let (x, y) = (early(f, g, &s.around.gen_), early(w, h, &t.around.gen_));
+        let lives: Vec<(usize, usize)> = x.iter().copied().zip(y.iter().copied()).collect();
+        if x.len() != lives.len() || y.len() != lives.len() { return self.say("wrong-signature", format!("the lifetimes of `{name}` are not those that it has in the trait; write them as they are there")) }
+        match crate::flow::asks_more(self.tt, sym, &crate::flow::Method { s, f, of, w, is, here: &mine_in, there: &there_in, lives: lives.clone() }) {
+            Ok(None) => {}
+            Ok(Some(what)) => return self.say("wrong-signature", format!("`{name}` asks for `{what}` here, which does not follow from what the trait says")),
+            Err(m) => return self.say("unsupported", m),
+        }
+        self.lives_agree(name, s, f, (w, h), is.of, t, &lives);
     }
 
     /// Do the lifetimes allow all that the trait does?
-    fn lives_agree(&mut self, name: &str, s: &ImplSig, (f, g): (&FnSig, &Generics), (w, h): (&FnSig, &Generics), of: SymId, t: &TraitSig) {
+    fn lives_agree(&mut self, name: &str, s: &ImplSig, f: &FnSig, (w, h): (&FnSig, &Generics), of: SymId, t: &TraitSig, own: &[(usize, usize)]) {
         let (a, b) = (&s.around.gen_, &t.around.gen_);
         let mut here = View { sig: s, in_trait: false, lives: a.lives.len(), types: a.types.len(), std: self.tt.frame.std, last: HERE, behind: vec![], exact: false, alias: None };
         let mut there = View { sig: s, in_trait: true, lives: b.lives.len(), types: b.types.len(), std: is_std(of), last: HERE, behind: vec![], exact: false, alias: None };
-        let more = |g: &Generics, around: &Generics| g.outlives.len() > around.outlives.len() || g.lasting.len() > around.lasting.len();
-        if more(g, a) != more(h, b) { return self.say("wrong-signature", format!("`{name}` must say here what lasts longer than something else just as it does in the trait")) }
-        if let Some(what) = self.asks_more(s, (f, g), h, t) { return self.say("wrong-signature", format!("`{name}` asks for `{what}` here, which does not follow from what the trait says")) }
-        // One that only the result or a bound names is a parameter of the function itself; the others are new for each call.
-        let early = |f: &FnSig, g: &Generics, around: &Generics| (around.lives.len()..g.lives.len()).filter(|i| {
-            let l = FIRST + *i as Lt;
-            let has = |t: &Type| t.lifetimes().contains(&l);
-            has(&f.ret) && !f.params.iter().any(has) || g.outlives.iter().any(|o| o.0 == l || o.1 == l) || g.lasting.iter().any(|o| o.1 == l || has(&o.0))
-                || g.bounds.iter().any(|b| has(&b.ty) || b.of.lives.contains(&l) || b.of.parts().any(has))
-        }).map(|i| i - around.lives.len()).collect::<Vec<_>>();
-        let own = early(f, g, a);
-        if own != early(w, h, b) { return self.say("wrong-signature", format!("the lifetimes of `{name}` are not those that it has in the trait; write them as they are there")) }
         // For each lifetime of the function here, those that it is given for one of the trait.
         let mut given: Vec<(Life, Life, bool)> = vec![];
         let mut known: Vec<(Life, Life)> = a.outlives.iter().map(|o| (o.0 as Life, o.1 as Life)).chain(h.outlives.iter().map(|o| (there.life(o.0), there.life(o.1)))).collect();
-        given.extend(own.iter().map(|i| (here.life(FIRST + (a.lives.len() + i) as Lt), there.life(FIRST + (b.lives.len() + i) as Lt), true)));
+        given.extend(own.iter().map(|(i, k)| (here.life(FIRST + (a.lives.len() + i) as Lt), there.life(FIRST + (b.lives.len() + k) as Lt), true)));
         let mut pairs = vec![];
         let mut first: [Option<Life>; 2] = [None; 2];
         let source = [self.tt.elided(f).ok(), self.tt.elided(w).ok()];
@@ -421,44 +423,6 @@ impl<'s> Block<'_, 's> {
             }
         }
         if !fine { self.say("wrong-signature", format!("the lifetimes of `{name}` are not those that it has in the trait; write them as they are there")) } else if !same { self.unclear(name) }
-    }
-    /// What a function of an `impl` says of lifetimes, but its trait does not.
-    fn asks_more(&self, s: &ImplSig, (f, g): (&FnSig, &Generics), h: &Generics, t: &TraitSig) -> Option<String> {
-        let (a, b) = (&s.around.gen_, &t.around.gen_);
-        let (outlives, lasting) = (&g.outlives[a.outlives.len()..], &g.lasting[a.lasting.len()..]);
-        if outlives.is_empty() && lasting.is_empty() { return None }
-        // What the names in the trait stand for here.
-        let lives: Vec<Lt> = (0..b.lives.len()).map(|i| s.of.lives.get(i).copied().unwrap_or(ANON)).chain((0..h.lives.len() - b.lives.len()).map(|i| FIRST + (a.lives.len() + i) as Lt)).collect();
-        let types: Vec<Type> = (0..b.types.len()).map(|i| i.checked_sub(1).and_then(|i| s.of.args.get(i)).unwrap_or(&s.around.this).clone()).chain((0..h.types.len() - b.types.len()).map(|i| Type::Param((a.types.len() + i) as u8))).collect();
-        let there = |l: Lt| if l < FIRST { l } else { lives[(l - FIRST) as usize] };
-        let std = self.tt.frame.std;
-        let parts = |t: &Type| { let (mut lives, mut types) = (vec![], vec![]); instance::components(self.tt.sigs, std, t, &mut lives, &mut types); (lives, types) };
-        let mut known: Vec<(Lt, Lt)> = a.outlives.iter().copied().chain(h.outlives.iter().map(|o| (there(o.0), there(o.1)))).collect();
-        let mut last: Vec<(Type, Lt)> = vec![];
-        let mut learn = |t: &Type, l: Lt| { let (lives, types) = parts(t); known.extend(lives.into_iter().map(|x| (x, l))); last.extend(types.into_iter().map(|t| (t, l))) };
-        for (t, l) in &a.lasting { learn(t, *l) }
-        for (t, l) in &h.lasting { learn(&instance::subst_type(t, &lives, &types), there(*l)) }
-        for t in f.params.iter().chain([&f.ret, &s.around.this]).chain(&s.of.args) { t.walk(&mut |t| if let Type::Ref(l, t) | Type::RefMut(l, t) = t { learn(t, *l) }) }
-        let longer = |a: Lt, b: Lt| {
-            let mut met = vec![a, STATIC];
-            if a == ANON || b == ANON { return false }
-            if a != STATIC { met.pop(); }
-            let mut i = 0;
-            while i < met.len() { if met[i] == b || met[i] == STATIC { return true } for k in &known { if k.0 == met[i] && k.1 != ANON && !met.contains(&k.1) { met.push(k.1) } } i += 1 }
-            false
-        };
-        let shown = |l: Lt| if l == STATIC { "'static".to_string() } else { g.lives.get((l.max(FIRST) - FIRST) as usize).map_or("'_".into(), |n| n.to_string()) };
-        if let Some((a, b)) = outlives.iter().find(|o| !longer(o.0, o.1)) { return Some(format!("{}: {}", shown(*a), shown(*b))) }
-        let (t, l) = lasting.iter().find(|(t, l)| {
-            let (lives, types) = parts(t);
-            let is_known = |t: &Type| last.iter().any(|k| k.0 == *t && longer(k.1, *l));
-            // An associated type lasts as long as all that it follows from.
-            let follows = |t: &Type| if let Type::Assoc(a) = t { [&a.0].into_iter().chain(a.1.iter().flat_map(|of| &of.args)).all(|t| { let (lives, types) = parts(t); lives.iter().all(|x| longer(*x, *l)) && types.iter().all(is_known) }) } else { false };
-            !matches!(t, Type::Opaque(_)) && (lives.iter().any(|x| !longer(*x, *l)) || types.iter().any(|t| !is_known(t) && !follows(t)))
-        })?;
-        let mut out = String::new();
-        t.write_named(&mut out, &g.types);
-        Some(format!("{out}: {}", shown(*l)))
     }
     fn unclear(&mut self, name: &str) { self.say("unsupported", format!("the lifetimes in the types of `{name}` are too involved; write the types as they are in the trait")) }
 

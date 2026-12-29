@@ -115,7 +115,7 @@ pub fn verify(f: &Func) -> Result<(), String> {
                         Packet::Sum => lane.is_int() && b.is_none() &&
                             (lane == out || lane == Ty::U32 && matches!(out, Ty::U64 | Ty::Usize)),
                         Packet::Min | Packet::Max => lane.is_int() && lane.bits() == 32 && out == lane && b.is_none(),
-                        Packet::Count(_) => lane.is_int() && lane.bits() <= 32 && out.is_int() && out.bits() >= 32 && b == Some(lane),
+                        Packet::Count(_) => lane.is_int() && lane.bits() <= 64 && out.is_int() && out.bits() >= 32 && b == Some(lane),
                         Packet::Fill => out == Ty::Unit && b == Some(lane),
                         Packet::Copy => out == Ty::Unit && b == ptr,
                     }
