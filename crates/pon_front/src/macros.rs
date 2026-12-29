@@ -85,7 +85,7 @@ fn trees(l: &mut Lexer, open: u32, until: &str, depth: u32, all: bool) -> Result
             let shown = if s.starts_with("//") { &s[3..] } else { &s[3..s.len() - 2] };
             let doc = format!("#{}[doc = {shown:?}]", if kind == T::InnerDoc { "!" } else { "" });
             let mut ts = trees(&mut written(&doc), 0, "", 0, true)?;
-            for t in &mut ts { (t.at, t.end, t.from) = (start, l.end, From::Doc) }
+            stand_at(&mut ts, start, l.end);
             out.extend(ts);
             continue;
         }
@@ -176,6 +176,11 @@ impl Attribute<'_> {
     /// Does it say nothing about what the program does?
     fn is_idle(&self) -> bool { matches!(self.name, "allow" | "warn" | "deny" | "expect" | "forbid" | "doc" | "rustfmt" | "clippy" | "deprecated" | "must_use") }
 }
+/// These were made from a doc comment that stands there.
+fn stand_at(ts: &mut [Tree], start: u32, end: u32) {
+    for t in ts { (t.at, t.end, t.from) = (start, end, From::Doc); if let Some(kids) = std::rc::Rc::get_mut(&mut t.kids) { stand_at(kids, start, end) } }
+}
+
 /// The attributes and doc comments from `i` on, and what comes after them.
 fn attributes(ts: &[Tree], mut i: usize) -> (Vec<Attribute<'_>>, usize) {
     let mut out = vec![];
