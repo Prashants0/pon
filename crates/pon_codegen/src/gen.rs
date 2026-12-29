@@ -75,8 +75,9 @@ thread_local! {
     static GEN: Cell<Option<Box<Gen>>> = const { Cell::new(None) };
 }
 
-pub fn compile(f: &IrFn) -> CompiledFn {
+pub fn compile(f: &IrFn, platform: pon_ir::Platform) -> CompiledFn {
     let mut g = GEN.take().unwrap_or_default();
+    g.lse = platform.has_lse();
     g.far = false;
     let out = g.run(f).unwrap_or_else(|| {
         // Some conditional branch could not reach its target. Use the long
@@ -202,6 +203,7 @@ struct Loop { start: u32, end: u32 }
 
 #[derive(Default)]
 struct Gen {
+    lse: bool,
     far: bool,
     blocks: Vec<BlockInfo>,
     locals: Vec<LocalInfo>,
@@ -1465,7 +1467,7 @@ impl Gen {
                     };
                     self.save_flags();
                     self.arguments(0, args);
-                    crate::atomic::emit(&mut self.code, op, ty, order(op.inputs()), order(op.inputs() + 1));
+                    crate::atomic::emit(&mut self.code, self.lse, op, ty, order(op.inputs()), order(op.inputs() + 1));
                     self.returned(i, op.ret(ty));
                 }
                 Inst::CallC { f: c, ref args } => self.call(i, Target::Import(Import::C(c)), args, c.sig().1),
@@ -3084,7 +3086,7 @@ impl Gen {
         let shift = head.len() as u32;
         self.head = head;
         Some(CompiledFn {
-            code,
+            code: Code::Arm64(code),
             relocs: self.relocs.iter().map(|r| Reloc { at: r.at + shift, ..*r }).collect(),
             strs: std::mem::take(&mut self.strs),
             tables: vec![],

@@ -8,7 +8,7 @@
 //! total  (next page) the heap's state, zeros that are in no file: `HEAP_SIZE` bytes if the program has a heap
 //! ```
 //! Runtime routines and imports are only there if the program reaches them.
-use pon_ir::{CFn, CompiledFn, HEAP_SIZE, Import, Program, Reloc, RelocKind, Runtime, SymId, Target};
+use pon_ir::{CFn, Code, CompiledFn, HEAP_SIZE, Import, Program, Reloc, RelocKind, Runtime, SymId, Target};
 use std::sync::OnceLock;
 
 pub const PAGE: usize = 16384;
@@ -47,6 +47,7 @@ pub struct Layout<'a> {
     /// assigned in encounter order, independently of symbol numbering.
     pub writable: usize,
     statics: std::collections::BTreeMap<SymId, usize>,
+    writable_tables: std::collections::BTreeMap<usize, usize>,
     /// Bytes for the heap's state after that, or 0.
     pub heap: usize,
 }
@@ -141,21 +142,32 @@ impl<'a> Layout<'a> {
         let mut runtime = [None; Runtime::COUNT];
         let (mut string_bytes, mut table_bytes) = (0, 0);
         let mut statics = std::collections::BTreeMap::new();
-        let mut len = 0;
+        let mut writable_tables = std::collections::BTreeMap::new();
+        let mut len = 0usize;
         let mut tables_len = |code: &CompiledFn| {
             let mut bytes = 0;
             for t in &code.tables {
                 let size = t.bytes.len().next_multiple_of(8);
-                if let Some(id) = t.writable {
-                    statics.entry(id).or_insert_with(|| { let at = len; len += size; at });
-                } else { bytes += size }
+                if t.writable.is_empty() { bytes += size; continue }
+                // Use identity only for lookup. The first occurrence of each
+                // symbol supplies its backing bytes, independent of addresses.
+                writable_tables.entry(std::sync::Arc::as_ptr(t) as usize).or_insert_with(|| {
+                    let align = t.writable.iter().map(|p| p.2 as usize).max().unwrap().max(8);
+                    let at = len.next_multiple_of(align);
+                    len = at + size;
+                    for &(link, sym, _) in &t.writable {
+                        let offset = u64::from_le_bytes(t.bytes[link as usize..][..8].try_into().unwrap());
+                        statics.entry(sym).or_insert(at + offset as usize);
+                    }
+                    at
+                });
             }
             bytes
         };
         for first in [true, false] {
             for (r, code) in p.runtime.iter().filter(|(r, _)| (*r == Runtime::Start) == first && needed[*r as usize]) {
                 runtime[*r as usize] = Some(at as u32);
-                at += code.code.len() * 4;
+                at += code.code.byte_len();
                 if at > MAX_SIZE {
                     return Err(too_big());
                 }
@@ -178,7 +190,7 @@ impl<'a> Layout<'a> {
                 return Err(format!("function {} has no code", f.sym.0));
             }
             *slot = at as u32;
-            at += f.code.code.len() * 4;
+            at += f.code.code.byte_len();
             if at > MAX_SIZE {
                 return Err(too_big());
             }
@@ -198,7 +210,7 @@ impl<'a> Layout<'a> {
             return Err(too_big());
         }
         let heap = if heap { HEAP_SIZE } else { 0 };
-        let l = Layout { p, base, funcs, runtime, start, stubs, lines, line_index: OnceLock::new(), file_name, strings, end, got, imports, import_at, total, heap, writable, statics };
+        let l = Layout { p, base, funcs, runtime, start, stubs, lines, line_index: OnceLock::new(), file_name, strings, end, got, imports, import_at, total, heap, writable, statics, writable_tables };
         l.func(p.main).ok_or_else(|| format!("main, function {}, is not defined", p.main.0))?;
         Ok(l)
     }
@@ -246,7 +258,7 @@ impl<'a> Layout<'a> {
             let line = self.lines + i * 4;
             buf[line..line + 4].copy_from_slice(&f.line.to_le_bytes());
             self.emit_fn(buf, Owner::Func(f.sym), at, f.code, Some(line), &mut string, &mut table, &mut offsets)?;
-            at += f.code.code.len() * 4;
+            at += f.code.code.byte_len();
         }
         debug_assert_eq!((at, string), (self.stubs, self.end));
         let name = self.p.file_name.as_bytes();
@@ -278,18 +290,18 @@ impl<'a> Layout<'a> {
         let (mut links, mut table) = (vec![], self.tables());
         let runtime = self.routines().map(|(_, _, code)| code);
         for t in runtime.chain(self.p.funcs.iter().map(|f| f.code)).flat_map(|code| &code.tables) {
-            let at = t.writable.map_or(table, |id| self.writable + self.statics[&id]);
+            let at = self.table_at(t, table);
             let from = links.len();
             links.extend(t.links.iter().chain(t.funcs.iter().map(|f| &f.0)).map(|l| at as u32 + l));
             if !t.funcs.is_empty() { links[from..].sort_unstable() }
-            if t.writable.is_none() { table += t.bytes.len().next_multiple_of(8); }
+            if t.writable.is_empty() { table += t.bytes.len().next_multiple_of(8); }
         }
         if !self.statics.is_empty() { links.sort_unstable(); links.dedup() }
         links
     }
 
     fn funcs_start(&self) -> usize {
-        self.base + self.routines().map(|(_, _, code)| code.code.len() * 4).sum::<usize>()
+        self.base + self.routines().map(|(_, _, code)| code.code.byte_len()).sum::<usize>()
     }
 
     /// `offsets` is scratch space, reused to avoid an allocation per function.
@@ -300,18 +312,22 @@ impl<'a> Layout<'a> {
     ) -> Result<(), String> {
         let tables = *table;
         for t in &f.tables {
-            let dest = t.writable.map_or(*table, |id| self.writable + self.statics[&id]);
+            let dest = self.table_at(t, *table);
             buf[dest..dest + t.bytes.len()].copy_from_slice(&t.bytes);
             for &l in &t.links {
                 let word = &mut buf[dest + l as usize..][..8];
                 let offset = u64::from_le_bytes((&*word).try_into().unwrap());
                 word.copy_from_slice(&(dest as u64 + offset).to_le_bytes());
             }
+            for &(l, sym, _) in &t.writable {
+                let offset = self.writable + self.statics[&sym];
+                buf[dest + l as usize..][..8].copy_from_slice(&(offset as u64).to_le_bytes());
+            }
             for &(l, f) in &t.funcs {
                 let to = self.func(f).ok_or_else(|| format!("{owner}: function {} in a table is not defined", f.0))?;
                 buf[dest + l as usize..][..8].copy_from_slice(&(to as u64).to_le_bytes());
             }
-            if t.writable.is_none() { *table += t.bytes.len().next_multiple_of(8); }
+            if t.writable.is_empty() { *table += t.bytes.len().next_multiple_of(8); }
         }
         offsets.clear();
         for s in &f.strs {
@@ -319,18 +335,37 @@ impl<'a> Layout<'a> {
             buf[*string..*string + s.len()].copy_from_slice(s);
             *string += s.len() + 1; // the terminator is already there
         }
-        let code = &mut buf[at..at + f.code.len() * 4];
-        write_words(code, &f.code);
-        for r in &f.relocs {
-            let fail = |why: String| format!("{owner}, relocation {r:?}: {why}");
-            let i = r.at as usize * 4;
-            let word = code.get_mut(i..i + 4).ok_or_else(|| fail("past the end of the code".into()))?;
-            let target = self.resolve(r, line, offsets, (tables, f)).map_err(fail)?;
-            let old = u32::from_le_bytes([word[0], word[1], word[2], word[3]]);
-            let new = patch(old, r.kind, at + i, target).map_err(fail)?;
-            word.copy_from_slice(&new.to_le_bytes());
+        let code = &mut buf[at..at + f.code.byte_len()];
+        match &f.code {
+            Code::Arm64(words) => {
+                write_words(code, words);
+                for r in &f.relocs {
+                    let fail = |why: String| format!("{owner}, relocation {r:?}: {why}");
+                    let i = r.at as usize * 4;
+                    let word = code.get_mut(i..i + 4).ok_or_else(|| fail("past the end of the code".into()))?;
+                    let target = self.resolve(r, line, offsets, (tables, f)).map_err(fail)?;
+                    let old = u32::from_le_bytes([word[0], word[1], word[2], word[3]]);
+                    let new = patch(old, r.kind, at + i, target).map_err(fail)?;
+                    word.copy_from_slice(&new.to_le_bytes());
+                }
+            }
+            Code::X64(bytes) => {
+                code.copy_from_slice(bytes);
+                for r in &f.relocs {
+                    let fail = |why: String| format!("{owner}, relocation {r:?}: {why}");
+                    let i = r.at as usize;
+                    let slot = code.get_mut(i..i + 4).ok_or_else(|| fail("past the end of the code".into()))?;
+                    let target = self.resolve(r, line, offsets, (tables, f)).map_err(fail)?;
+                    let disp = patch_x64(r.kind, at + i, target).map_err(fail)?;
+                    slot.copy_from_slice(&disp.to_le_bytes());
+                }
+            }
         }
         Ok(())
+    }
+
+    fn table_at(&self, t: &std::sync::Arc<pon_ir::Table>, otherwise: usize) -> usize {
+        if t.writable.is_empty() { otherwise } else { self.writable + self.writable_tables[&(std::sync::Arc::as_ptr(t) as usize)] }
     }
 
     fn resolve(&self, r: &Reloc, line: Option<usize>, strings: &[usize], tables: (usize, &CompiledFn)) -> Result<usize, String> {
@@ -338,7 +373,7 @@ impl<'a> Layout<'a> {
             Target::Func(_) | Target::Main | Target::Import(_) | Target::Runtime(_) => true,
             Target::Str(_) | Target::Table(_) | Target::FnLine | Target::FnLineOf(_) | Target::FileName | Target::Heap => false,
         };
-        if r.kind == RelocKind::Branch26 && !is_code {
+        if matches!(r.kind, RelocKind::Branch26 | RelocKind::Disp32) && !is_code {
             return Err("branch to data".into());
         }
         match r.target {
@@ -350,10 +385,11 @@ impl<'a> Layout<'a> {
                 strings.get(n as usize).copied().ok_or_else(|| format!("only {} strings", strings.len()))
             }
             Target::Table(n) if n as usize >= tables.1.tables.len() => Err(format!("only {} tables", tables.1.tables.len())),
-            Target::Table(n) => match tables.1.tables[n as usize].writable {
-                Some(id) => Ok(self.writable + self.statics[&id]),
-                None => Ok(tables.0 + tables.1.tables[..n as usize].iter().filter(|t| t.writable.is_none()).map(|t| t.bytes.len().next_multiple_of(8)).sum::<usize>()),
-            },
+            Target::Table(n) => {
+                let ts = &tables.1.tables;
+                let offset = ts[..n as usize].iter().filter(|t| t.writable.is_empty()).map(|t| t.bytes.len().next_multiple_of(8)).sum::<usize>();
+                Ok(self.table_at(&ts[n as usize], tables.0 + offset))
+            }
             Target::FnLine => line.ok_or_else(|| "a runtime routine has no source line".into()),
             Target::FnLineOf(s) => self.line_of(s).ok_or_else(|| format!("function {} is not defined", s.0)),
             Target::FileName => Ok(self.file_name),
@@ -388,6 +424,7 @@ fn patch(word: u32, kind: RelocKind, at: usize, target: usize) -> Result<u32, St
         RelocKind::Branch26 => (0x7fff_ffff, 0x1400_0000, "b or bl"),
         RelocKind::Page21 => (0xffff_ffe0, 0x9000_0000, "adrp"),
         RelocKind::PageOff12 => (0xffff_fc00, 0x9100_0000, "64-bit add"),
+        RelocKind::Disp32 | RelocKind::RipRel32 => return Err(format!("{kind:?} relocation in ARM64 code")),
     };
     if word & mask != want {
         return Err(format!("instruction {word:#010x} is not {what} with an empty immediate"));
@@ -409,6 +446,18 @@ fn patch(word: u32, kind: RelocKind, at: usize, target: usize) -> Result<u32, St
             Ok(word | (imm & 3) << 29 | (imm >> 2) << 5)
         }
         RelocKind::PageOff12 => Ok(word | ((target & 0xfff) as u32) << 10),
+        RelocKind::Disp32 | RelocKind::RipRel32 => unreachable!(),
+    }
+}
+
+/// Compute the 32-bit PC-relative displacement for an x86-64 relocation at `at` (relative to `at + 4`).
+fn patch_x64(kind: RelocKind, at: usize, target: usize) -> Result<i32, String> {
+    match kind {
+        RelocKind::Disp32 | RelocKind::RipRel32 => {
+            let delta = target as i64 - (at as i64 + 4);
+            i32::try_from(delta).map_err(|_| format!("{kind:?} from {at:#x} to {target:#x} is out of range (2 GB)"))
+        }
+        _ => Err(format!("{kind:?} relocation in x86-64 code")),
     }
 }
 
@@ -432,7 +481,7 @@ mod tests {
 
     #[test]
     fn numbers_far_apart_take_little_memory() {
-        let code = CompiledFn { code: vec![0], ..Default::default() };
+        let code = CompiledFn { code: Code::Arm64(vec![0]), ..Default::default() };
         let funcs = [3, 1 << 31 | 7].map(|s| pon_ir::ProgramFn { sym: SymId(s), line: 1, code: &code }).into();
         let mut n = BySym::new(&Program { file_name: "", funcs, runtime: &[], main: SymId(3) });
         assert_eq!([n.0[0].len(), n.0[1].len()], [4, 8]);

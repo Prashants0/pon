@@ -819,7 +819,7 @@ fn constant_table_loads() {
     }
     for (links, funcs) in [(vec![0], vec![]), (vec![], vec![(0, SymId(0))])] {
         let mut b = Fun::new(0, &[], Ty::Usize);
-        b.f.tables.push(Table { writable: None, bytes: vec![0; 8], links, funcs }.into());
+        b.f.tables.push(Table { writable: vec![], bytes: vec![0; 8], links, funcs }.into());
         let addr = b.i(Inst::TableAddr(0));
         let x = b.load(Ty::Usize, addr, 0);
         assert_eq!(count(&best(&[b.ret(Some(x))], false), false, load), 1);

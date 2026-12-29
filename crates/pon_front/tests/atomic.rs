@@ -50,3 +50,15 @@ fn shared_static_in_a_record() {
     let p = compile(src).unwrap_or_else(|d| panic!("{d:?}"));
     assert_eq!(run(&p, "main", 100_000).0, "hi -1 -2 hi\n");
 }
+
+#[test]
+fn no_promoted_interior_mutability() {
+    for storage in ["const", "static"] {
+        for value in ["&C", "&AtomicU32::new(1)"] {
+            let src = format!("use std::sync::atomic::AtomicU32;
+                const C: AtomicU32 = AtomicU32::new(1);
+                {storage} V: &AtomicU32 = {value}; fn main() {{}}");
+            assert!(compile(&src).is_err(), "{src}");
+        }
+    }
+}

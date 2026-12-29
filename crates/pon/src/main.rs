@@ -10,6 +10,7 @@ mod sys;
 
 use client::Options;
 use exec::{Cmd, Request};
+use pon_ir::Platform;
 use std::time::{Duration, Instant};
 
 const HELP: &str = r#"pon - a small Rust-like language that compiles in milliseconds
@@ -26,6 +27,7 @@ OPTIONS
   --json             results on stdout, one JSON object per line
   --release          build and run only: optimize for speed; arithmetic wraps on overflow instead of
                      panicking, as with `rustc -O`
+  --target TRIPLE    build only: target triple (default: host)
   --time             print how long each phase took to stderr
   --timeout SECONDS  test only: time limit for each test (default 10)
   --no-daemon        do everything in this process; same results, slower
@@ -119,6 +121,7 @@ fn parse(args: &[String]) -> Result<Options, String> {
         other => return Err(format!("unknown command `{other}`")),
     };
     let (mut json, mut time, mut release, mut no_daemon, mut out, mut file) = (false, false, false, false, None, None);
+    let mut target = Platform::host();
     let mut limit = Duration::from_secs(10);
     let mut rest = args[1..].iter();
     let mut process = vec![];
@@ -132,6 +135,11 @@ fn parse(args: &[String]) -> Result<Options, String> {
             "--release" => release = true,
             "-o" if cmd != Cmd::Build => return Err("-o works only with `pon build`".into()),
             "-o" => out = Some(rest.next().filter(|p| !p.is_empty()).ok_or("-o needs a file name")?.into()),
+            "--target" if cmd != Cmd::Build => return Err("--target works only with `pon build`".into()),
+            "--target" => {
+                let v = rest.next().filter(|p| !p.is_empty()).ok_or("--target needs a target triple")?;
+                target = Platform::parse(v)?;
+            }
             "--timeout" if cmd != Cmd::Test => return Err("--timeout works only with `pon test`".into()),
             "--timeout" => {
                 let v = rest.next().ok_or("--timeout needs a number of seconds")?;
@@ -164,7 +172,7 @@ fn parse(args: &[String]) -> Result<Options, String> {
         }
         process.extend(split.to_le_bytes());
     }
-    Ok(Options { req: Request { process, cmd, json, time, release, limit, file }, out, no_daemon })
+    Ok(Options { req: Request { process, cmd, json, time, release, target, limit, file }, out, no_daemon })
 }
 
 #[cfg(test)]
@@ -179,8 +187,10 @@ mod tests {
         assert_eq!(o.out, Some("x".into()));
         assert!(!o.req.release && p("run a.pon --release").ok().unwrap().req.release);
         assert_eq!(p("test a.pon --timeout 0.5").ok().unwrap().req.limit, Duration::from_millis(500));
+        assert_eq!(p("build a.pon --target x86_64-apple-darwin").ok().unwrap().req.target, Platform::MacX64);
         for bad in ["run", "run a b", "run -x a", "build a -o", "run a -o x", "fly a", "test a --timeout", "test a --timeout 0",
-            "test a --timeout NaN", "test a --timeout inf", "run a --timeout 1", "test a --release", "check a --release", "stop now"] {
+            "test a --timeout NaN", "test a --timeout inf", "run a --timeout 1", "test a --release", "check a --release", "stop now",
+            "build a --target", "build a --target bogus", "run a --target aarch64-apple-darwin"] {
             assert!(p(bad).is_err(), "{bad}");
         }
     }

@@ -1,0 +1,37 @@
+# Looks for faults with random programs that no run had before. Started by hand and each night.
+name: hunt
+on:
+  workflow_dispatch:
+    inputs:
+      rounds:
+        description: Rounds of each test
+        default: "12"
+  schedule:
+    - cron: "30 19 * * *"
+permissions:
+  contents: read
+env:
+  RUST: 1.100.1
+  CARGO_TERM_COLOR: never
+  CARGO_INCREMENTAL: 0
+  ROUNDS: ${{ inputs.rounds || '12' }}
+jobs:
+  front:
+    name: ${{ matrix.test }} ${{ matrix.part }}
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      max-parallel: 12
+      matrix:
+        test: [changed, kept, owned, drops, fuzz, robustness, mixed]
+        part: [1, 2]
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install $RUST --profile minimal && rustup default $RUST
+      # Each run and part has a range of seeds of its own.
+      - run: |
+          export PON_FUZZ_SEED=$(( (${{ github.run_number }} * 10 + ${{ matrix.part }}) * 1000 )) PON_FUZZ_ROUNDS=$ROUNDS
+          echo "seed $PON_FUZZ_SEED, $ROUNDS rounds"
+          cargo test -p pon_front --test ${{ matrix.test }} -- --nocapture 2>&1 | tail -c 200000
+        shell: bash -eo pipefail {0}

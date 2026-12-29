@@ -114,7 +114,9 @@ impl<'p, 's> Checker<'_, 'p, 's> {
             }
             m
         };
-        self.report("missing-trait", w.at, m, None);
+        // What only Pon's library has a trait for, or has no `impl` for yet.
+        let ours = is_std(w.is.of) && self.sigs.name(w.is.of) == "List" && self.tt.as_struct(self.res(w.is.args[0])).is_some_and(|s| is_std(s.sym)) || self.tt.owner(self.res(w.is.args[0])).is_some_and(|o| self.sigs.name(o.0) == "Rc") && self.sigs.name(w.is.of) == "From";
+        self.report(if ours { "unsupported" } else { "missing-trait" }, w.at, m, None);
     }
     /// All types that can be known are: numbers get the usual ones, and what is still wanted is told.
     pub(super) fn settle_wants(&mut self) {
@@ -138,7 +140,12 @@ impl<'p, 's> Checker<'_, 'p, 's> {
             self.look_again(true);
             self.select();
         }
-        if let Some(w) = std::mem::take(&mut self.tt.wants).first() {
+        // A diverging expression whose type was never otherwise fixed falls
+        // back to never, which satisfies both auto traits.
+        if let Some(w) = std::mem::take(&mut self.tt.wants).into_iter().find(|w| {
+            let t = self.res(w.is.args[0]);
+            !is_var(t) || self.tt.vars.state(t) != ANY_NEVER || self.tt.auto_trait(w.is.of) == 0
+        }) {
             let m = format!("cannot tell the types here: `{}` must have the trait `{}`; write them", self.show(w.is.args[0]), self.tt.show_trait(&w.is));
             self.report("unknown-type", w.at, m, None);
         }
@@ -257,10 +264,16 @@ impl<'p, 's> Checker<'_, 'p, 's> {
     pub(super) fn signature(&mut self, c: &Callee<'s>, at: (u32, u32)) -> (Vec<Tv>, Tv) {
         if c.f.body.is_none() { return (c.f.params.iter().map(|p| self.declared(p)).collect(), self.declared(&c.f.ret)) }
         self.tt.at = at;
+        // Within the defining function, a recursive call promises the
+        // declared bounds. Its inferred return type is still being checked.
+        let recursive = !self.tt.hiding.is_empty() && self.tt.copying.is_none()
+            && self.tt.checked.as_ref().is_some_and(|(of, _)| *of == c.sym);
+        let owner = if recursive { self.tt.checked.take() } else { None };
         let r = self.tt.inside(c.sym, c.env.clone(), |tt| {
             let params: Result<Vec<Tv>, Trouble> = c.f.params.iter().map(|p| tt.resolve(p, "", At::Fn)).collect();
             Ok((params?, tt.resolve(&c.f.ret, "", At::Fn)?))
         });
+        if recursive { self.tt.checked = owner }
         r.unwrap_or_else(|e| { self.trouble(at, e); (vec![ERR; c.f.params.len()], ERR) })
     }
 
@@ -623,6 +636,7 @@ impl<'p, 's> Checker<'_, 'p, 's> {
     fn check_order(&mut self, sym: SymId, n: Node) {
         if !is_std(sym) || n.c == 0 { return }
         let name = self.sigs.name(sym);
+        if !matches!(name.as_bytes().first(), Some(b'A' | b'f' | b'c')) { return }
         let method = match name.split_once("::") {
             Some((owner, method)) if instance::is_atomic(owner) => method,
             None if matches!(name, "fence" | "compiler_fence") => name,
@@ -691,9 +705,14 @@ impl<'p, 's> Checker<'_, 'p, 's> {
                 } else {
                     let hint = hints.get(i).copied().flatten().map(|h| self.res(h));
                     let object = hint.filter(|h| self.tt.is_object(*h));
-                    let t = self.expr(a, object.map_or(Exp::Has(hint.unwrap_or(want)), |o| self.about(a, o)));
+                    let t = self.expr(a, match hint.map(|h| (h, self.tt.get(h))) {
+                        Some((_, Some(d))) if d.kind == Kind::Slice => Exp::Elem(d.elem),
+                        _ => object.map_or(Exp::Has(hint.unwrap_or(want)), |o| self.about(a, o)),
+                    });
                     // Where a `dyn` is wanted, it becomes one before anything else is known of it.
-                    let goal = hint.filter(|h| self.tt.boxed(*h).or(self.pointee(*h).map(|p| p.1)).is_some_and(|o| self.tt.is_object(o)));
+                    let of = |c: &Self, t: Tv| c.tt.owner(t).map(|o| o.1).or(c.pointee(t).map(|p| p.1));
+                    let list = self.tt.owner(self.res(t)).is_some_and(|x| self.tt.kind(x.1) == Some(Kind::Array));
+                    let goal = hint.filter(|h| of(self, *h).is_some_and(|o| self.tt.is_object(o) || list && self.tt.kind(o) == Some(Kind::Slice)));
                     self.coerce(a, t, goal.unwrap_or(want));
                     if let Some(g) = goal { self.unify(want, g); }
                     let m = self.node(a);

@@ -324,7 +324,8 @@ pub fn rustc_rejects(srcs: &[String], dir: &std::path::Path) -> Vec<Option<Strin
     // A file each, so that bad syntax in one does not hide the others.
     for (i, s) in srcs.iter().enumerate() { std::fs::write(dir.join(format!("m{i}.rs")), s.replace("crate::", &format!("crate::m{i}::"))).unwrap() }
     // Later phases only run once earlier ones pass, so drop what failed and repeat.
-    for _ in 0..30 {
+    loop {
+        if errors.iter().all(Option::is_some) { return errors }
         let mut text = String::from("#![allow(warnings, arithmetic_overflow, unconditional_panic)]\nfn main() {}\n");
         for i in (0..srcs.len()).filter(|&i| errors[i].is_none()) { text += &format!("mod m{i};\n") }
         let file = dir.join("check.rs");
@@ -332,15 +333,24 @@ pub fn rustc_rejects(srcs: &[String], dir: &std::path::Path) -> Vec<Option<Strin
         let out = rustc(Command::new("rustc").args(["--edition", "2024", "--emit=metadata", "--error-format=short", "-o"])
             .arg(dir.join("check.rmeta")).arg(&file), dir);
         if out.status.success() { return errors }
-        let mut news = false;
+        let mut news = 0;
         for l in String::from_utf8_lossy(&out.stderr).lines() {
             let Some((at, e)) = l.split_once(": error") else { continue };
-            let Some(i) = at.rsplit("/m").next().and_then(|m| m.split_once(".rs:")?.0.parse::<usize>().ok()) else { panic!("{l}") };
-            if errors[i].is_none() { errors[i] = Some(e.to_string()); news = true }
+            let Some(i) = at.rsplit("/m").next().and_then(|m| m.split_once(".rs:")?.0.parse::<usize>().ok()) else { continue };
+            if errors[i].is_none() { errors[i] = Some(e.to_string()); news += 1 }
         }
-        assert!(news, "{}", String::from_utf8_lossy(&out.stderr));
+        assert!(news > 0, "{}", String::from_utf8_lossy(&out.stderr));
+        // Some parse errors stop rustc after one file. Bound the work of
+        // reading the remaining modules again by halving a slow batch.
+        if news == 1 && srcs.len() > 16 {
+            let left: Vec<_> = (0..srcs.len()).filter(|&i| errors[i].is_none()).collect();
+            for chunk in left.chunks(srcs.len() / 2) {
+                let group = chunk.iter().map(|&i| srcs[i].clone()).collect::<Vec<_>>();
+                for (&i, e) in chunk.iter().zip(rustc_rejects(&group, dir)) { errors[i] = e }
+            }
+            return errors;
+        }
     }
-    panic!("rustc never accepted the rest");
 }
 
 /// Run many programs, each with its own `main`, in one rustc debug build.
@@ -348,6 +358,7 @@ pub fn rustc_rejects(srcs: &[String], dir: &std::path::Path) -> Vec<Option<Strin
 /// Rust's library.
 pub fn rustc_run_all(srcs: &[String], dir: &PathBuf) -> Vec<(String, End)> {
     use std::fmt::Write;
+    if srcs.is_empty() { return vec![] }
     let mut text = String::from("#![allow(warnings, arithmetic_overflow, unconditional_panic)]\n");
     let mut firsts = Vec::new();
     for (i, s) in srcs.iter().enumerate() {
@@ -369,7 +380,9 @@ pub fn rustc_run_all(srcs: &[String], dir: &PathBuf) -> Vec<(String, End)> {
     std::fs::write(&file, text).unwrap();
     let out = rustc(Command::new("rustc").args(["--edition", "2024", "-Cdebuginfo=0", "-o"]).arg(&exe).arg(&file), dir);
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
-    let out = Command::new(&exe).output().unwrap();
+    let out = if cfg!(target_os = "linux") && std::env::var_os("PON_FUZZ_SEED").is_some() {
+        Command::new("timeout").arg("10").arg(&exe).output().unwrap()
+    } else { Command::new(&exe).output().unwrap() };
     let text = String::from_utf8(out.stdout).unwrap();
     let runs: Vec<&str> = text.split_terminator('\u{3}').collect();
     assert_eq!(runs.len(), srcs.len(), "rustc build stopped early: {}", String::from_utf8_lossy(&out.stderr));
@@ -384,3 +397,7 @@ pub fn rustc_run_all(srcs: &[String], dir: &PathBuf) -> Vec<(String, End)> {
         }
     }).collect()
 }
+
+mod hunt;
+#[allow(unused_imports)]
+pub use hunt::*;

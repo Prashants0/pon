@@ -363,7 +363,7 @@ impl Lower<'_, '_, '_> {
             // If that can be seen, what is left of it goes away when Rust says, all at once.
             let owns = self.tt.owns(&self.c.vars, t);
             m.loud = owns && self.tt.is_loud(&self.c.vars, t);
-            if m.loud { self.own(p, t) }
+            if m.loud { self.own_temporary(p, t, false) }
             (m.whole, m.temp) = (Some(p), owns && !m.loud);
         }
         m
@@ -400,7 +400,7 @@ impl Lower<'_, '_, '_> {
     /// value, then its names. It ends the block, and leaves `drops` as it was before.
     fn choose(&mut self, m: &Choice, mut body: impl FnMut(&mut Self, u32, usize)) {
         let (steps, lefts) = self.plan(m);
-        let base = self.drops.len();
+        let (base, floor) = self.scope();
         // What is left of the value where each arm begins, if it is the same everywhere.
         let mut arms: Vec<(u32, Vec<(u32, u32)>)> = m.guards.iter().map(|_| (0, vec![])).collect();
         let known = if m.temp { self.known_ways(m, &steps, &lefts) } else { vec![] };
@@ -483,6 +483,7 @@ impl Lower<'_, '_, '_> {
             self.drops.append(&mut list);
             body(self, arm, left);
         }
+        self.floor = floor;
     }
     fn has_let(&self, mut e: u32) -> bool {
         while e != NONE {
@@ -639,7 +640,8 @@ impl Lower<'_, '_, '_> {
     pub(super) fn choose_between(&mut self, n: Node, goal: Goal) {
         let word = |l: &Self, arm: u32, k: u32| l.p.extra[(n.b + 3 * arm + k) as usize];
         let arms: Vec<(u32, u32)> = (0..n.c).map(|i| (word(self, i, 0), word(self, i, 1))).collect();
-        let before = self.drops.len();
+        // As a condition, it ends all that is in it.
+        let (before, floor) = if let Goal::To(_) = goal { (self.drops.len(), self.floor) } else { self.scope() };
         let m = self.prepare(n.a, &arms);
         // References to what is left of the value may be in the result.
         let base = self.drops.len();
@@ -661,6 +663,7 @@ impl Lower<'_, '_, '_> {
             }
         });
         match goal { Goal::To(_) => self.place_label(join), Goal::Fork(..) => self.drops.truncate(before) }
+        self.floor = floor;
     }
     /// `let p = x` as a condition.
     pub(super) fn fits(&mut self, n: Node, yes: Label, no: Label, all: usize) {

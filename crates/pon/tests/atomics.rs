@@ -109,3 +109,25 @@ fn main() {
 }
 "#, 9);
 }
+
+#[test]
+fn constants_and_static_aliases() {
+    compare("alias", r#"
+use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
+const C: AtomicU32 = AtomicU32::new(5);
+static A: AtomicU32 = AtomicU32::new(5);
+static B: &AtomicU32 = &A;
+static P: (&AtomicU32, &AtomicU32) = (&A, &A);
+fn inc() { B.fetch_add(2, Relaxed); }
+fn main() {
+    println!("{} {}", C.fetch_add(1, Relaxed), C.load(Relaxed));
+    let r = &C;
+    r.store(9, Relaxed);
+    println!("{} {}", r.load(Relaxed), C.load(Relaxed));
+    inc();
+    println!("{} {}", A.load(Relaxed), B.load(Relaxed));
+    P.0.fetch_add(1, Relaxed);
+    println!("{} {} {}", A.load(Relaxed), P.0.load(Relaxed), P.1.load(Relaxed));
+}
+"#, 0);
+}

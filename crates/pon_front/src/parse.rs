@@ -781,10 +781,33 @@ impl<'a> Parser<'a> {
         self.nest += 1;
         // A generated grouping delimiter and its operand each take a frame.
         if self.nest > MAX_NEST && (self.origins.is_none() || self.nest > MAX_NEST + 6) { return self.too_deep(self.lx.start) }
-        let lhs = self.prefix();
-        let e = self.climb(lhs, min);
+        let e = if self.lx.tok == T::Underscore && min <= 1 {
+            self.discard()
+        } else {
+            let lhs = self.prefix();
+            self.climb(lhs, min)
+        };
         self.nest -= 1;
         e
+    }
+
+    /// Wildcard assignment evaluates to unit. Its right hand side has its
+    /// own temporary scope and, unlike a let binding, extends no lifetimes.
+    #[cold]
+    fn discard(&mut self) -> u32 {
+        let start = self.lx.start;
+        let mut next = self.lx.clone();
+        next.next();
+        if next.tok != T::Eq { return self.primary() }
+        self.lx.next();
+        self.lx.next();
+        let init = self.expr(1);
+        let end = self.nodes[init as usize].end;
+        let a = self.extra.len() as u32;
+        self.extra.extend([start, start + 1, 0, 0]);
+        let stmt = self.mk(K::Let, NO_TY, start, end, [a, init, NONE], self.up(WILD | SEMI, &[init]));
+        self.extra.push(stmt);
+        self.mk(K::Block, 0, start, end, [a + 4, 1, NONE], self.up(0, &[stmt]))
     }
 
     /// Extend `lhs` with binary operators, casts and assignments.
@@ -797,7 +820,7 @@ impl<'a> Parser<'a> {
                     // `as` binds tighter than every other operator here.
                     self.lx.next();
                     // After these, `<` is no comparison.
-                    let leads = self.lx.tok == T::And || self.lx.tok == T::Ident && self.src(self.lx.start, self.lx.end) == b"Box";
+                    let leads = self.lx.tok == T::And || self.lx.tok == T::Ident && matches!(self.src(self.lx.start, self.lx.end), b"Box" | b"Rc" | b"Weak");
                     let mut ty = if self.lx.tok == T::Underscore { self.lx.next(); NO_TY } else { self.ty(leads) };
                     let end = self.lx.prev_end;
                     if ty == BIG_TY && !self.types.last().is_some_and(|t| t.0.is_cast()) {
@@ -1630,7 +1653,6 @@ impl<'a> Parser<'a> {
                 self.extra.extend(typed);
                 self.mk(K::Long, if typed[1] > 0 { TYPED } else { 0 }, start, end, [a, 0, 0], Up { flags: 0, depth: 0 })
             }
-            _ if first == T::SelfType => self.unexpected("`::` or `{`"),
             _ if first == T::Up => self.unexpected("`::`"),
             _ => self.mk(K::Path, 0, start, end, [start, end, hash], Up { flags: 0, depth: 0 }),
         }
@@ -1657,8 +1679,11 @@ impl<'a> Parser<'a> {
                 self.lx.next();
                 rest = self.expr(0);
                 self.join(&mut up, rest);
-                if self.lx.tok == T::Comma { return self.unexpected("`}`, since nothing may follow what gives the other fields") }
-                if self.lx.tok != T::RBrace { return self.unexpected("`}`") }
+                if self.lx.tok != T::RBrace {
+                    // The enclosing list must never see field offsets as node ids.
+                    self.tmp.truncate(base);
+                    return self.unexpected(if self.lx.tok == T::Comma { "`}`, since nothing may follow what gives the other fields" } else { "`}`" });
+                }
                 break;
             }
             if self.lx.tok != T::Ident {

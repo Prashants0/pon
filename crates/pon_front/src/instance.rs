@@ -222,6 +222,7 @@ pub(crate) const STD_FILES: &[(&str, &str)] = &[
     ("crates/pon_front/src/std.pon", include_str!("std.pon")),
     ("crates/pon_front/src/collections.pon", include_str!("collections.pon")),
     ("crates/pon_front/src/process.pon", include_str!("process.pon")),
+    ("crates/pon_front/src/sys_darwin.pon", include_str!("sys_darwin.pon")),
     ("crates/pon_front/src/io.pon", include_str!("io.pon")),
     ("crates/pon_front/src/extras.pon", include_str!("extras.pon")),
     ("crates/pon_front/src/shared.pon", include_str!("shared.pon")),
@@ -231,6 +232,7 @@ pub(crate) const STD_TEXT: &str = concat!(
     include_str!("std.pon"),
     include_str!("collections.pon"),
     include_str!("process.pon"),
+    include_str!("sys_darwin.pon"),
     include_str!("io.pon"),
     include_str!("extras.pon"),
     include_str!("shared.pon"),
@@ -428,8 +430,8 @@ pub fn built(name: &str) -> &'static str {
 /// The trait of the library that this is, if the compiler knows it.
 pub fn known(sym: SymId) -> Option<Known> {
     if !is_std(sym) { return None }
-    let list = if let Some(p) = crate::pre::get() { &p.known[..] } else { &std().known[..] };
-    list.iter().position(|k| *k == sym).map(|i| Known::ALL[i])
+    if let Some(p) = crate::pre::get() { return p.by_sym.get((sym.0 - STD) as usize).copied().flatten() }
+    std().known.iter().position(|k| *k == sym).map(|i| Known::ALL[i])
 }
 pub fn known_sym(k: usize) -> SymId {
     if let Some(p) = crate::pre::get() { return p.known[k] }
@@ -666,10 +668,13 @@ impl Sigs {
     pub(crate) fn own_traits_with(&self, name: &str, tests: bool) -> bool { self.own_impls(tests).methods.contains_key(name) }
     /// Those of the file first.
     pub(crate) fn impls_of(&self, of: SymId, tests: bool) -> impl Iterator<Item = SymId> + 'static {
+        self.impls_for(of, tests, None)
+    }
+    pub(crate) fn impls_for(&self, of: SymId, tests: bool, owner: Option<SymId>) -> impl Iterator<Item = SymId> + 'static {
         let own = if self.has_impls() { self.own_impls(tests).of.get(&of).cloned() } else { None };
         let (pre_it, live_it) = if is_std(of) {
             match crate::pre::get() {
-                Some(p) => (Some(p.impls_of(of)), None),
+                Some(p) => (Some(p.impls_of(of, owner)), None),
                 None => (None, Some(std_impls().of.get(&of).map_or(&[][..], |v| &v[..]).iter().copied())),
             }
         } else { (None, None) };
@@ -763,7 +768,7 @@ mod tests {
     #[cfg(target_os = "macos")]
     fn io_error_kinds_match_rust() {
         let sigs = Sigs::default();
-        let of = std_item("error_kind").expect("error_kind in io.pon").0;
+        let of = std_item("error_kind").expect("error_kind in sys_darwin.pon").0;
         let sym = sigs.make(Made::Copy { of, args: vec![] });
         let lowered = crate::provide(sym, &sigs).expect("lower error_kind");
         let funcs = [lowered.ir];

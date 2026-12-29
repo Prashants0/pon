@@ -217,7 +217,7 @@ pub fn place(f: &Func, s: &Slots, addr: Value, off: i64, size: u64, range: impl 
     p.base = match f.node(at).op {
         Op::SlotAddr(s) => Base::Slot(s.0),
         Op::StrAddr(_) => Base::Text,
-        Op::TableAddr(n) if f.tables[n as usize].writable.is_none() => Base::Text,
+        Op::TableAddr(n) if f.tables[n as usize].writable.is_empty() => Base::Text,
         _ if id == NONE => Base::At(at),
         op => {
             if !matches!(op, Op::Param | Op::CallC { .. }) { p.index = Index::Other; span = None }

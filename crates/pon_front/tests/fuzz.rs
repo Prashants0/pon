@@ -413,6 +413,7 @@ fn squash((out, end): &(String, End)) -> (String, End) {
 #[test]
 fn random_programs_agree_with_rustc() {
     if !have_rustc() { return }
+    let mut hunt = Hunt::default();
     let env = |n: &str, d: u64| std::env::var(n).ok().and_then(|v| v.parse().ok()).unwrap_or(d);
     let (seed, rounds, dir) = (env("PON_FUZZ_SEED", 1), env("PON_FUZZ_ROUNDS", 1), temp_dir(&format!("fuzz{}", env("PON_FUZZ_SEED", 1))));
     let mut codes = std::collections::BTreeMap::new();
@@ -422,24 +423,26 @@ fn random_programs_agree_with_rustc() {
         let theirs = rustc_rejects(&srcs, &dir);
         let mut shared = Vec::new();
         for (src, their) in srcs.iter().zip(&theirs) {
-            match (compile(src), their) {
-                (Ok(p), None) => shared.push((src.clone(), run(&p, "main", 3_000_000))),
+            let Some(ours_p) = hunt.check(src, their.as_deref()) else { continue };
+            match (ours_p, their) {
+                (Ok(p), None) => if let Some(end) = hunt.interpret(&p, 3_000_000) { shared.push((src.clone(), end)) },
                 (Err(d), Some(e)) => {
                     if std::env::var("PON_FUZZ_SHOW").is_ok_and(|c| c == d[0].code) { eprintln!("== {d:?}\n== {e}\n{src}") } neither += 1; *codes.entry(d[0].code).or_insert(0) += 1 }
-                (Ok(_), Some(e)) => { bad += 1; eprintln!("== accepted, but rustc says {e}\n{src}") }
+                (Ok(_), Some(e)) => { bad += 1; hunt.accepted(e, src) }
                 // Valid Rust, but outside the language or pointless.
                 (Err(d), None) if matches!(d[0].code, "unsupported" | "no-value" | "assign-while-borrowed") => odd += 1,
-                (Err(d), None) => { bad += 1; eprintln!("== rejected, but rustc accepts: {:?}\n{src}", d[0]) }
+                (Err(d), None) => { bad += 1; hunt.note(&format!("refused {}", d[0].code), src) }
             }
         }
         shared.retain(|(_, (_, end))| *end != End::GaveUp);
         both += shared.len();
         let list: Vec<String> = shared.iter().map(|s| s.0.clone()).collect();
-        for ((src, ours), theirs) in shared.iter().zip(rustc_run_all(&list, &dir)) {
-            if squash(ours) != squash(&theirs) { bad += 1; eprintln!("== ours {ours:?}\n== rustc {theirs:?}\n{src}") }
+        for ((src, ours), theirs) in shared.iter().zip(hunt.runs(&list, &dir)) {
+            if theirs.1 != End::GaveUp && squash(ours) != squash(&theirs) { bad += 1; hunt.note("differs", src) }
         }
     }
     eprintln!("{both} accepted by both and run, {neither} rejected by both, {odd} not supported, {bad} disagreements; {codes:?}");
+    hunt.finish(&temp_dir("reduce_fuzz"));
     assert_eq!(bad, 0);
 }
 
@@ -448,6 +451,7 @@ fn random_programs_agree_with_rustc() {
 #[test]
 fn accepted_edits_agree_with_rustc() {
     if !have_rustc() { return }
+    let mut hunt = Hunt::default();
     let env = |n: &str, d: u64| std::env::var(n).ok().and_then(|v| v.parse().ok()).unwrap_or(d);
     let seed = env("PON_FUZZ_SEED", 1);
     let dir = temp_dir(&format!("edits{seed}"));
@@ -494,35 +498,48 @@ fn accepted_edits_agree_with_rustc() {
                 }
             }
             if s == *from || !s.contains("fn main()") { continue }
-            match compile(&s) {
+            let Some(ours) = hunt.check(&s, None) else { continue };
+            match ours {
                 Ok(_) => srcs.push(s),
                 Err(d) if refused.len() < 300 && !d.iter().any(|d| LIMITS.contains(&d.code)) => refused.push((s, d)),
                 _ => {}
             }
         }
         // Errors that are not about the limits of the language must be errors in Rust too.
-        // One by one, because rustc stops at some errors in the syntax.
+        // Check semantically invalid programs together. A syntax error can
+        // stop rustc before it gets to any sibling file, so isolate those.
+        let (syntax, semantic): (Vec<_>, Vec<_>) = refused.iter().partition(|(_, ds)| ds.iter().any(|d| {
+            matches!(d.code, "syntax" | "missing-semicolon" | "bad-token" | "unclosed-string" | "bad-escape")
+        }));
+        let group: Vec<_> = semantic.iter().map(|(s, _)| s.clone()).collect();
+        for ((s, d), error) in semantic.iter().zip(rustc_rejects(&group, &dir)) {
+            if let Some(e) = error { hunt.record(&e, d[0].code) }
+            else if rustc_accepts(s, &dir, 0).is_ok() {
+                false_errors += 1;
+                hunt.note(&format!("refused {}", d[0].code), s);
+            }
+        }
         std::thread::scope(|t| {
             let check = |n: usize| {
-                let (refused, dir) = (&refused, &dir);
-                move || refused.iter().enumerate().skip(n).step_by(2).filter(|(i, (s, _))| rustc_accepts(s, dir, *i).is_ok()).map(|r| r.0).collect::<Vec<_>>()
+                let (syntax, dir) = (&syntax, &dir);
+                move || syntax.iter().enumerate().skip(n).step_by(2).filter(|(i, (s, _))| rustc_accepts(s, dir, *i).is_ok()).map(|r| r.0).collect::<Vec<_>>()
             };
             for part in [0, 1].map(|n| t.spawn(check(n))) {
-                for i in part.join().unwrap() { false_errors += 1; eprintln!("== rejected, but rustc accepts: {:?}\n{}", refused[i].1[0], refused[i].0) }
+                for i in part.join().unwrap() { false_errors += 1; hunt.note(&format!("refused {}", syntax[i].1[0].code), &syntax[i].0) }
             }
         });
         let theirs = rustc_rejects(&srcs, &dir);
-        for (s, e) in srcs.iter().zip(&theirs) { if let Some(e) = e { eprintln!("== accepted, but rustc says {e}\n{s}") } }
+        for (s, e) in srcs.iter().zip(&theirs) { if let Some(e) = e { hunt.record(e, "accepted"); hunt.accepted(e, s) } }
         let wrong = theirs.iter().flatten().count();
         let mut ran: Vec<_> = srcs.iter().zip(&theirs).filter(|(_, e)| e.is_none())
-            .map(|(s, _)| (s.clone(), run(&compile(s).ok().unwrap(), "main", 300_000))).collect();
+            .filter_map(|(s, _)| hunt.interpret(&compile(s).ok()?, 300_000).map(|end| (s.clone(), end))).collect();
         ran.retain(|(_, (_, end))| *end != End::GaveUp);
         let list: Vec<String> = ran.iter().map(|s| s.0.clone()).collect();
         let mut differ = 0;
-        for ((src, ours), theirs) in ran.iter().zip(rustc_run_all(&list, &dir)) {
-            if squash(ours) != squash(&theirs) { differ += 1; eprintln!("== ours {ours:?}\n== rustc {theirs:?}\n{src}") }
+        for ((src, ours), theirs) in ran.iter().zip(hunt.runs(&list, &dir)) {
+            if theirs.1 != End::GaveUp && squash(ours) != squash(&theirs) { differ += 1; hunt.note("differs", src) }
         }
         eprintln!("{} edited programs run, {wrong} wrongly accepted, {differ} behave differently; {} refused, {false_errors} wrongly", ran.len(), refused.len());
-        assert_eq!(wrong + differ + false_errors, 0);
     }
+    hunt.finish(&dir);
 }

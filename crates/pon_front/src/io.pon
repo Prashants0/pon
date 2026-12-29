@@ -8,50 +8,6 @@ impl Display for IoError {
         else { write!(f, "{} (os error {})", c_text(c_strerror(self.code)).unwrap(), self.code) }
     }
 }
-fn error_kind(code: i32) -> &'static str {
-    match code {
-        1 | 13 => "PermissionDenied",
-        2 => "NotFound",
-        4 => "Interrupted",
-        5 => "InputOutputError",
-        7 => "ArgumentListTooLong",
-        11 => "Deadlock",
-        12 => "OutOfMemory",
-        16 => "ResourceBusy",
-        17 => "AlreadyExists",
-        18 => "CrossesDevices",
-        20 => "NotADirectory",
-        21 => "IsADirectory",
-        22 => "InvalidInput",
-        23 | 24 => "TooManyOpenFiles",
-        26 => "ExecutableFileBusy",
-        27 => "FileTooLarge",
-        28 => "StorageFull",
-        29 => "NotSeekable",
-        30 => "ReadOnlyFilesystem",
-        31 => "TooManyLinks",
-        32 => "BrokenPipe",
-        35 => "WouldBlock",
-        36 => "InProgress",
-        45 | 78 | 102 => "Unsupported",
-        48 => "AddrInUse",
-        49 => "AddrNotAvailable",
-        50 => "NetworkDown",
-        51 => "NetworkUnreachable",
-        53 => "ConnectionAborted",
-        54 => "ConnectionReset",
-        57 => "NotConnected",
-        60 => "TimedOut",
-        61 => "ConnectionRefused",
-        62 => "FilesystemLoop",
-        63 => "InvalidFilename",
-        65 => "HostUnreachable",
-        66 => "DirectoryNotEmpty",
-        69 => "QuotaExceeded",
-        70 => "StaleNetworkFileHandle",
-        _ => "Uncategorized",
-    }
-}
 impl Debug for IoError {
     fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult {
         if self.code == 0 { f.write_str("Error { kind: InvalidData, message: \"stream did not contain valid UTF-8\" }") }
@@ -70,31 +26,6 @@ impl Stdin {
     pub fn lock(&self) -> StdinLock<'static> { StdinLock { marker: [] } }
     pub fn read_line(&self, buf: &mut String) -> Result<usize, IoError> { input(buf, true) }
     pub fn lines(self) -> IoLines<StdinLock<'static>> { self.lock().lines() }
-}
-// fgetln shares the stream buffer between every handle. The returned slice is
-// valid only until the next read. Validate and append before asking for more.
-fn input(buf: &mut String, one: bool) -> Result<usize, IoError> {
-    let file = load_usize(c_stdin());
-    let start = buf.len();
-    let mut invalid = false;
-    loop {
-        let mut len = 0usize;
-        let p = c_getline(file, address(&mut len));
-        if p == 0 {
-            if c_ferror(file) != 0 {
-                let code = load_i32(c_errno());
-                if code != 9 { return Err(IoError { code }); }
-            }
-            break;
-        }
-        let bytes: &[u8] = refer(p, len);
-        match from_utf8(bytes) {
-            Ok(s) => if !invalid { buf.push_str(s); },
-            Err(_) => { invalid = true; buf.truncate(start); }
-        }
-        if one { break; }
-    }
-    if invalid { Err(IoError { code: 0 }) } else { Ok(buf.len() - start) }
 }
 pub trait Read { fn read_to_string(&mut self, buf: &mut String) -> Result<usize, IoError>; }
 impl Read for Stdin { fn read_to_string(&mut self, buf: &mut String) -> Result<usize, IoError> { input(buf, false) } }
@@ -142,17 +73,6 @@ pub trait IoWrite {
         Ok(())
     }
     fn write_fmt(&mut self, args: Arguments<'_>) -> Result<(), IoError> { self.write_all(args.text.as_bytes()) }
-}
-fn output_flush() -> Result<(), IoError> {
-    if c_flush(load_usize(c_stdout())) == 0 { return Ok(()); }
-    let code = load_i32(c_errno());
-    if code == 9 { Ok(()) } else { Err(IoError { code }) }
-}
-fn output(buf: &[u8]) -> Result<usize, IoError> {
-    let n = c_fwrite(address(buf), 1, buf.len(), load_usize(c_stdout()));
-    if n == buf.len() || n != 0 { return Ok(n); }
-    let code = load_i32(c_errno());
-    if code == 9 { Ok(buf.len()) } else { Err(IoError { code }) }
 }
 impl IoWrite for Vec<u8> {
     fn flush(&mut self) -> Result<(), IoError> { Ok(()) }

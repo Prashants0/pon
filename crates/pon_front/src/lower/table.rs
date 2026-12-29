@@ -7,8 +7,7 @@ impl Lower<'_, '_, '_> {
     #[inline(never)]
     pub(super) fn table(&mut self, id: u32) -> Place {
         let tree = self.p.trees[self.p.nodes[id as usize].a as usize].clone();
-        let n = self.p.nodes[id as usize];
-        self.table_of(self.c.ty(id), tree, (n.op == 1).then_some(SymId(n.b)))
+        self.table_of(self.c.ty(id), tree)
     }
     /// The same for an expression whose value lasts for ever if a reference to it is needed, as `flow`
     /// finds it. A number is only read if it need not have an address.
@@ -20,7 +19,7 @@ impl Lower<'_, '_, '_> {
         // Something may be moved out of one that could own memory, and that writes there.
         if self.tt.owns(&self.c.vars, t) && !self.is_referred(id) { return None }
         if self.lasting == id { self.lasting = NONE }
-        Some(self.table_of(t, tree, None))
+        Some(self.table_of(t, tree))
     }
     /// Does a `&` stand before this, or before a part of it?
     fn is_referred(&self, id: u32) -> bool {
@@ -30,9 +29,9 @@ impl Lower<'_, '_, '_> {
             of == id
         })
     }
-    fn table_of(&mut self, t: Tv, tree: Arc<Tree>, writable: Option<SymId>) -> Place {
-        let i = self.tables.iter().position(|o| o.0 == t && o.2.writable == writable && matches!(&o.1, Holds::Constant(c) if *c == tree)).unwrap_or_else(|| {
-            let mut table = Table { writable, ..Table::default() };
+    fn table_of(&mut self, t: Tv, tree: Arc<Tree>) -> Place {
+        let i = self.tables.iter().position(|o| o.0 == t && matches!(&o.1, Holds::Constant(c) if *c == tree)).unwrap_or_else(|| {
+            let mut table = Table::default();
             table.bytes.resize(self.layout(t).size as usize, 0);
             self.fill_table(&mut table, 0, t, &tree);
             table.links.sort_unstable();
@@ -50,7 +49,11 @@ impl Lower<'_, '_, '_> {
         let elem = self.tt.get(t).filter(|d| !d.kind.is_compound()).map(|d| self.c.vars.settle(d.elem));
         if t == REF_STR || self.tt.is_ref(t) {
             // The checker looks through references that are not needed.
-            let mut to = if let Tree::Link(to) = &**tree { to } else { tree };
+            let mut to = match &**tree {
+                Tree::Link(to) => to,
+                Tree::Static(_, to) => to,
+                _ => tree,
+            };
             let elem = elem.filter(|_| t != REF_STR).unwrap_or(STR);
             while !self.is_reference(elem) && let Tree::Link(i) = &**to { to = i }
             let (one, len) = match (self.tt.get(elem), &**to) {
@@ -60,6 +63,7 @@ impl Lower<'_, '_, '_> {
                 (Some(d), Tree::Bytes(b)) if d.kind == Kind::Slice => (self.layout(d.elem), Some(b.len() as u64)),
                 _ => (self.layout(elem), None),
             };
+            if let Tree::Static(sym, _) = &**tree { table.writable.push((at as u32, *sym, one.align)) }
             let place = table.bytes.len().next_multiple_of(one.align as usize);
             table.bytes.resize(place + one.size as usize * len.unwrap_or(1) as usize, 0);
             put(table, at, place as u64, 8);

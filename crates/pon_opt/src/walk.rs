@@ -1130,7 +1130,7 @@ impl Walk<'_> {
             Err((addr, off)) => {
                 // The linker replaces aligned address words in constant tables.
                 // Only bytes outside those words have their final values here.
-                if let Op::TableAddr(n) = self.op(addr) && off >= 0 && self.f.tables[n as usize].writable.is_none() {
+                if let Op::TableAddr(n) = self.op(addr) && off >= 0 && self.f.tables[n as usize].writable.is_empty() {
                     let table = &self.f.tables[n as usize];
                     let start = off as usize;
                     let end = start + ty.size() as usize;

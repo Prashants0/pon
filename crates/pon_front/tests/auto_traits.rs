@@ -5,6 +5,35 @@ use common::*;
 #[test]
 fn transfers_and_sharing() {
     let cases = [
+        (false, "fn a(n: i32) -> impl Sized { if n == 0 { return 1; } send(a(n - 1)); 1 }"),
+        (true, "fn a(n: i32) -> impl Send { if n == 0 { return 1; } send(a(n - 1)); 1 }"),
+        (true, "fn a(n: i32) -> impl Sized { if n == 0 { return 1; } a(n - 1) }"),
+        (true, "fn a(n: i32) -> impl Sized { if n == 0 { 1 } else { a(n - 1) } }"),
+        (true, "fn a(n: i32) -> impl Sized { if n != 0 { return a(n - 1); } 1 }"),
+        (true, "trait A {} trait N {} impl<T: Send + ?Sized> N for T {} impl N for dyn A {}"),
+        (false, "trait A: Send {} trait N {} impl<T: Send + ?Sized> N for T {} impl N for dyn A {}"),
+        (true, "trait A {} type D = dyn A + Send; fn f(x: Box<D>) { send(x) }"),
+        (false, "trait A {} type D = dyn A + Send; fn f(x: D) {}"),
+        (true, "trait H { type O; } fn f<T: H<O: Send + Sync>>(x: T::O) { send(x) }"),
+        (false, "trait H { type O; } struct Q; impl H for Q { type O = Rc<i32>; } fn f<T: H<O: Send>>() {} fn g() { f::<Q>(); }"),
+        (true, "trait A {} fn f(x: Box<dyn A + Send>, y: Box<dyn A>, c: bool) { let _z = if c { x } else { y }; }"),
+        (false, "trait A {} fn f(x: Box<dyn A + Send>, y: Box<dyn A>, c: bool) { let z = if c { x } else { y }; send(z); }"),
+        (true, "fn f() { send(panic!()) }"),
+        (false, "fn f() { send(std::env::args()); }"),
+        (false, "fn f() { sync(std::env::args().skip(1)); }"),
+        (false, "fn f(x: std::fmt::Arguments<'_>) { send(x); }"),
+        (false, "fn f(x: &mut std::fmt::Formatter<'_>) { sync(x); }"),
+        (false, "fn f(x: &mut std::fmt::Formatter<'_>) { send(x.debug_list()); }"),
+        (false, "fn f(x: &mut std::fmt::Formatter<'_>) { sync(x.debug_map()); }"),
+        (false, "fn f(x: &mut std::fmt::Formatter<'_>) { send(x.debug_tuple(\"X\")); }"),
+        (false, "fn f(x: &mut std::fmt::Formatter<'_>) { sync(x.debug_struct(\"X\")); }"),
+        (false, "fn f(x: &mut std::fmt::Formatter<'_>) { send(x.debug_set()); }"),
+        (true, "fn f() { send(std::iter::empty::<Rc<i32>>()); }"),
+        (true, "fn f() { sync(std::io::stdin().lock()); }"),
+        (false, "fn f() { send(std::io::stdin().lock()); }"),
+        (false, "fn f() { sync(std::io::stdout().lock()); }"),
+        (true, "fn f() { send(std::sync::atomic::AtomicI32::new(1)); }"),
+        (true, "fn f() { sync(std::collections::HashMap::<u32, String>::new()); }"),
         (true, "fn f(x: Box<dyn Send + Sync>) { let a: Box<dyn Sync> = x; }"),
         (false, "fn f(x: Box<dyn Sync>) { let a: Box<dyn Send> = x; }"),
         (false, "struct S(Rc<u8>); trait A: Send {} impl A for S {}"),
@@ -83,4 +112,43 @@ fn through_a_generic_and_an_object() {
     "#;
     let p = compile(src).unwrap_or_else(|d| panic!("{d:?}"));
     assert_eq!(run(&p, "main", 100_000).0, "42\n");
+}
+
+#[test]
+fn thread_safe_boxed_errors() {
+    let src = r#"
+        use std::error::Error;
+        type Fault = Box<dyn Error + Send + Sync>;
+        fn small(s: &str) -> Result<u8, Fault> {
+            if s.is_empty() { return Err("empty".into()); }
+            let n: i32 = s.parse()?;
+            if n > 255 { Err(format!("too big: {n}"))?; }
+            Ok(n as u8)
+        }
+        fn main() {
+            for s in ["x", "", "300"] { println!("{}", small(s).unwrap_err()); }
+        }
+    "#;
+    let p = compile(src).unwrap_or_else(|d| panic!("{d:?}"));
+    assert_eq!(run(&p, "main", 100_000).0, "invalid digit found in string\nempty\ntoo big: 300\n");
+    for bound in ["Send", "Sync"] { assert!(compile(&src.replace("Send + Sync", bound)).is_err()) }
+}
+
+#[test]
+fn auto_traits_of_opaque_results() {
+    let src = r#"
+        fn send<T: Send>(x: T) -> T { x }
+        fn one() -> impl Fn() -> i32 { || 1 }
+        fn two(n: i32) -> impl Fn() -> i32 { move || n }
+        fn three() -> impl Iterator<Item = i32> { (0..3).map(|x| x + 1) }
+        fn main() {
+            println!("{}", send(one())());
+            println!("{}", send(two(2))());
+            let i = three();
+            println!("{}", send(move || i.last().unwrap())());
+        }
+    "#;
+    let p = compile(src).unwrap_or_else(|d| panic!("{d:?}"));
+    assert_eq!(run(&p, "main", 100_000).0, "1\n2\n3\n");
+    assert!(compile(&src.replace("|| 1", "let x = std::rc::Rc::new(1); move || *x")).is_err());
 }

@@ -72,6 +72,7 @@ impl<'s> Types<'s> {
     pub(crate) fn asked_for(&self, sym: SymId) -> Vec<SymId> {
         let (mut all, mut i) = (vec![sym], 0);
         while i < all.len() {
+            self.used_indirectly(all[i]);
             for s in self.trait_sig(all[i]).iter().flat_map(|s| &s.supers) {
                 if let Some(s) = self.look_trait(&s.name, is_std(all[i])) && !all.contains(&s) { all.push(s) }
             }

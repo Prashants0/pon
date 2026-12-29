@@ -16,7 +16,7 @@ pub enum Stop {
 }
 
 /// What running code can change, for this interpreter and the one in `ir`.
-pub struct State { pub stdout: String, pub stderr: String, pub steps: u64, pub mem: Memory, depth: u32, strs: HashMap<(SymId, u32), u64>, tables: HashMap<Arc<Table>, u64> }
+pub struct State { pub stdout: String, pub stderr: String, pub steps: u64, pub mem: Memory, depth: u32, strs: HashMap<(SymId, u32), u64>, statics: HashMap<SymId, u64>, tables: HashMap<Arc<Table>, u64> }
 
 pub struct Interp<'a> { pub funcs: &'a HashMap<SymId, Func>, pub state: State }
 
@@ -190,7 +190,7 @@ pub fn bin(op: BinOp, ty: Ty, a: u64, b: u64, trap: bool) -> Result<u64, &'stati
 }
 
 impl State {
-    pub fn new(steps: u64) -> State { State { stdout: String::new(), stderr: String::new(), steps, mem: Memory::default(), depth: 0, strs: HashMap::new(), tables: HashMap::new() } }
+    pub fn new(steps: u64) -> State { State { stdout: String::new(), stderr: String::new(), steps, mem: Memory::default(), depth: 0, strs: HashMap::new(), statics: HashMap::new(), tables: HashMap::new() } }
 
     /// Begin a call: addresses of its slots.
     pub fn enter(&mut self, slots: &[Slot]) -> Result<Vec<u64>, Stop> {
@@ -222,15 +222,20 @@ impl State {
     /// `Inst::TableAddr`.
     pub fn table_addr(&mut self, t: &Arc<Table>) -> Result<u64, Stop> {
         if let Some(&at) = self.tables.get(t) { return Ok(at) }
-        let at = if t.writable.is_some() { self.mem.alloc(t.bytes.len()) } else { self.mem.constant(&t.bytes) }.ok_or(Stop::Limit)?;
+        let at = if !t.writable.is_empty() { self.mem.alloc(t.bytes.len()) } else { self.mem.constant(&t.bytes) }.ok_or(Stop::Limit)?;
         let mut bytes = t.bytes.clone();
         for &l in &t.links {
             let word = &mut bytes[l as usize..][..8];
             let offset = u64::from_le_bytes((&*word).try_into().unwrap());
             word.copy_from_slice(&(at + offset).to_le_bytes());
         }
+        for &(l, sym, _) in &t.writable {
+            let word = &mut bytes[l as usize..][..8];
+            let canonical = self.statics.entry(sym).or_insert(u64::from_le_bytes((&*word).try_into().unwrap()));
+            word.copy_from_slice(&canonical.to_le_bytes());
+        }
         for &(l, f) in &t.funcs { bytes[l as usize..][..8].copy_from_slice(&fn_addr(f).to_le_bytes()) }
-        if t.writable.is_some() { self.mem.write(at, &bytes).map_err(Stop::Broken)? } else { self.mem.fill_constant(at, &bytes) }
+        if !t.writable.is_empty() { self.mem.write(at, &bytes).map_err(Stop::Broken)? } else { self.mem.fill_constant(at, &bytes) }
         self.tables.insert(t.clone(), at);
         Ok(at)
     }

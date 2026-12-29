@@ -37,6 +37,7 @@ struct Tail { at: u32, func: SymId, bounds: bool }
 
 #[derive(Default)]
 pub struct Out {
+    pub(super) lse: bool,
     code: Vec<u32>,
     relocs: Vec<Reloc>,
     strs: Vec<Vec<u8>>,
@@ -85,7 +86,7 @@ impl Out {
             assert!(self.far < 2, "function exceeds 128 MB of code");
             self.far += 1;
         }
-        CompiledFn { code: self.code.clone(), relocs: self.relocs.clone(), strs: std::mem::take(&mut self.strs), tables: f.tables.clone() }
+        CompiledFn { code: Code::Arm64(self.code.clone()), relocs: self.relocs.clone(), strs: std::mem::take(&mut self.strs), tables: f.tables.clone() }
     }
 
     fn emit(&mut self, f: &Func, cfg: &Cfg, is: &Isel, ra: &Ra, frame: Option<u32>) -> bool {
@@ -859,7 +860,7 @@ impl Out {
                 let order = |i| match f.args(args).get(i).map(|&v| f.node(v).op) {
                     Some(pon_ssa::Op::Const(bits)) => bits, _ => 4,
                 };
-                pon_codegen::atomic::emit(&mut self.code, op, ty, order(op.inputs()), order(op.inputs() + 1));
+                pon_codegen::atomic::emit(&mut self.code, self.lse, op, ty, order(op.inputs()), order(op.inputs() + 1));
             }
             None => { let mut at = 0; c.args(&is.pool, |_, r| if r < FLOAT { at = r }); self.push(BLR | at << 5) }
         }

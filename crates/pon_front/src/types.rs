@@ -378,6 +378,8 @@ pub struct Types<'s> {
     pub givens: Vec<Trait>,
     /// And of the associated types in them.
     pub equal: Vec<(Trait, Box<str>, Tv)>,
+    /// An associated type that cannot be both of these, which `promise` reports.
+    pub clash: Option<(Box<str>, Tv, Tv)>,
     /// The implementations found for types without variables.
     pub found: Vec<(Trait, Reason)>,
     /// What is still to be shown, and what needs it.
@@ -417,6 +419,7 @@ pub struct Types<'s> {
     /// Of tuples and the like.
     parts: Vec<Tv>,
     pub structs: Vec<Struct>,
+    has_cells: bool,
     pub fields: Vec<Field<'s>>,
     variants: Vec<Variant<'s>>,
     /// Constants evaluated so far: type and bits. For text, those are an index into `texts`.
@@ -433,8 +436,8 @@ pub struct Types<'s> {
     pub uses: Vec<SymId>,
     /// Is what is there only for tests known here?
     pub tests: bool,
-    /// The items among these that `use` made.
-    aliases: RefCell<Vec<SymId>>,
+    /// Lookups made through shared references, including aliases and supertraits.
+    indirect_uses: RefCell<Vec<SymId>>,
     /// Something needed is declared wrongly, and is reported there.
     pub blocked: bool,
     /// Set by the checker when a constant expression mentions the constant that
@@ -448,7 +451,7 @@ pub struct Types<'s> {
 impl<'s> Types<'s> {
     pub fn new(sigs: &'s Sigs) -> Self {
         Types {
-            sigs, params: Vec::new(), frame: Frame::default(), givens: Vec::new(), equal: Vec::new(), found: Vec::new(), wants: Vec::new(), at: (0, 0), closures: Vec::new(), copied: Vec::new(), in_copy: false, no_lives: false, pointed: Vec::new(), hiding: Vec::new(), hides: false, customs: false, home: 0, copying: None, checked: None, declaring: None, vars: Vars::default(), changes: Cell::new(0), unsized_vars: Cell::new(false), defs: Vec::new(), numbers: RefCell::default(), parts: Vec::new(), structs: Vec::new(), fields: Vec::new(), variants: Vec::new(), consts: Vec::new(), texts: Vec::new(), trees: Vec::new(), uses: Vec::new(), tests: true, aliases: RefCell::default(),
+            sigs, params: Vec::new(), frame: Frame::default(), givens: Vec::new(), equal: Vec::new(), clash: None, found: Vec::new(), wants: Vec::new(), at: (0, 0), closures: Vec::new(), copied: Vec::new(), in_copy: false, no_lives: false, pointed: Vec::new(), hiding: Vec::new(), hides: false, customs: false, home: 0, copying: None, checked: None, declaring: None, vars: Vars::default(), changes: Cell::new(0), unsized_vars: Cell::new(false), defs: Vec::new(), numbers: RefCell::default(), parts: Vec::new(), structs: Vec::new(), has_cells: false, fields: Vec::new(), variants: Vec::new(), consts: Vec::new(), texts: Vec::new(), trees: Vec::new(), uses: Vec::new(), tests: true, indirect_uses: RefCell::default(),
             later: Vec::new(), open: Vec::new(), in_vec: 0,
             blocked: false, cycle: None, chain: 0, too_deep: false,
         }
@@ -598,6 +601,13 @@ impl<'s> Types<'s> {
     /// What a `Box` holds. That is the field `BOXED` of it, which is not in the `Box` itself, but at the
     /// address there. Everything else treats it as any other field.
     pub fn boxed(&self, t: Tv) -> Option<Tv> { self.as_struct(t).filter(|s| is_box(s.sym)).map(|s| self.vars.find(s.args[0])) }
+    /// What such a `Box`, `Rc` or `Weak` leads to, and which of them it is.
+    pub fn owner(&self, t: Tv) -> Option<(SymId, Tv)> {
+        let s = self.as_struct(t).filter(|s| is_std(s.sym) && (is_box(s.sym) || matches!(self.sigs.name(s.sym), "Rc" | "Weak")))?;
+        Some((s.sym, self.vars.find(s.args[0])))
+    }
+    /// Is it text with an owner, or a reference to text? All of them consist of an address and the length at the end.
+    pub fn holds_text(&self, t: Tv) -> bool { matches!(t, STRING | REF_STR) || self.owner(t).is_some_and(|o| o.1 == STR && self.sigs.name(o.0) != "Weak") }
     /// The number of the field with this name.
     pub fn field_named(&self, s: &Struct, name: &[u8]) -> Option<usize> {
         self.fields_of(s).iter().position(|f| f.name.as_bytes() == name && (!f.private || self.frame.std))
@@ -710,7 +720,7 @@ impl<'s> Types<'s> {
 
     /// Can a part of it change behind a `&`, because a `Cell` or `RefCell` is in it, not only what an address in it leads to?
     /// The type has been laid out, so all structs in it are known.
-    pub fn holds_cell(&self, vars: &Vars, t: Tv) -> bool { self.structs.iter().any(|s| instance::is_cell(s.sym, self.sigs)) && self.cell_in(vars, t, &mut vec![]) }
+    pub fn holds_cell(&self, vars: &Vars, t: Tv) -> bool { self.has_cells && self.cell_in(vars, t, &mut vec![]) }
     fn cell_in(&self, vars: &Vars, t: Tv, seen: &mut Vec<Tv>) -> bool {
         let t = vars.settle(t);
         if let Some(s) = self.as_struct(t) {
@@ -788,8 +798,8 @@ impl<'s> Types<'s> {
         let times = |n: u64| n.saturating_mul(len).min(u64::MAX / 4);
         Layout { size: times(e.size), align: e.align, scalars: times(e.scalars) }
     }
-    /// What a `Box` of this type is made of: an address, and for a `dyn` that of its table.
-    fn box_words(&self, vars: &Vars, of: Tv) -> Vec<Tv> { vec![USIZE; 1 + self.is_object(vars.find(of)) as usize] }
+    /// What a `Box` of this type is made of: an address, and for a `dyn` that of its table, for a slice or text its length.
+    fn box_words(&self, vars: &Vars, of: Tv) -> Vec<Tv> { vec![USIZE; 1 + self.is_unsized(vars.find(of)) as usize] }
     pub fn too_big(l: Layout) -> bool { l.size > MAX_SIZE }
 
     /// The shape of a struct or enum.
@@ -939,15 +949,19 @@ impl<'s> Types<'s> {
 
     pub fn used(&mut self, sym: SymId) { if !instance::is_std(sym) && !self.uses.contains(&sym) { self.uses.push(sym) } }
 
+    pub(crate) fn used_indirectly(&self, sym: SymId) {
+        if !is_std(sym) { self.indirect_uses.borrow_mut().push(sym) }
+    }
+
     pub fn all_uses(&self) -> Vec<SymId> {
         let mut all = self.uses.clone();
-        for a in self.aliases.borrow().iter() { if !all.contains(a) { all.push(*a) } }
+        for a in self.indirect_uses.borrow().iter() { if !all.contains(a) { all.push(*a) } }
         all
     }
     /// A path as it would be without `use`.
     pub fn real<'n>(&self, name: &'n str) -> std::borrow::Cow<'n, str> {
         if self.frame.std { return name.into() }
-        self.sigs.real(name, |sym| self.aliases.borrow_mut().push(sym))
+        self.sigs.real(name, |sym| self.used_indirectly(sym))
     }
 
     /// The modules, and the one that the text stands in.
@@ -970,7 +984,7 @@ impl<'s> Types<'s> {
     pub fn uses_of(&self, is: impl Fn(&str) -> bool) -> bool {
         if let Some((m, home)) = self.modules() { return m.brings(home, is) }
         let found = self.sigs.uses().find(|u| is(u.1));
-        found.inspect(|u| self.aliases.borrow_mut().push(u.0)).is_some()
+        found.inspect(|u| self.used_indirectly(u.0)).is_some()
     }
 
     // -------------------------------------------- Written types
@@ -980,8 +994,11 @@ impl<'s> Types<'s> {
         let unsupported = |m: &str| Err(Report("unsupported", m.into(), None));
         match t {
             Type::Prim(p) => Ok(*p as Tv),
-            Type::Named(name) => self.declared(name, None, at),
-            Type::Of(of) => self.declared(&of.name, Some(of), at),
+            Type::Named(_) | Type::Of(_) => {
+                let t = self.any_size(t, owner, at)?;
+                if self.is_object(t) { return Err(self.no_size(t)) }
+                Ok(t)
+            }
             Type::Param(_) | Type::Assoc(_) => {
                 let t = self.any_size(t, owner, at)?;
                 let is = self.vars.find(t);
@@ -1097,12 +1114,9 @@ impl<'s> Types<'s> {
         for (i, a) in of.iter().flat_map(|o| &o.args).enumerate() { match self.loose_argument(a, numbers.iter().find(|n| n.0 as usize == i).map(|n| n.1), "", at) { Ok(t) => args.push(t), Err(e) => { self.in_vec -= 1; return Err(e) } } }
         self.in_vec -= 1;
         if let Some(t) = self.generics_of(sym).and_then(|g| self.too_loose(g, &args)) {
-            if instance::is_std(sym) && self.sigs.name(sym) == "Rc" { return Err(Report("unsupported", "Rc with an unsized target is not supported".into(), None)) }
+            let name = self.sigs.name(sym);
+            if instance::is_std(sym) && matches!(name, "Cell" | "RefCell" | "Ref" | "RefMut") { return Err(Report("unsupported", format!("`{name}` with something in it that has no fixed size is not supported; put that in a `Box`"), None)) }
             return Err(self.no_size(t));
-        }
-        let is_box = is_box(sym);
-        if let Some(t) = args.iter().map(|a| self.vars.find(*a)).find(|a| is_box && matches!(self.kind(*a), Some(Kind::Str | Kind::Slice))) {
-            return Err(Report("unsupported", format!("`Box<{}>` is not supported; use {}", self.show(&self.vars, t), if t == STR { "a `String`" } else { "a `Vec`" }), None));
         }
         self.with(sym, args)
     }
@@ -1114,7 +1128,7 @@ impl<'s> Types<'s> {
         self.used(sym);
         self.chain += 1;
         if self.deep(self.chain) { self.chain -= 1; return Err(Trouble::Cycle(sym)) }
-        let t = self.inside(sym, args, |tt| tt.resolve(&a.ty, "", At::Fn));
+        let t = self.inside(sym, args, |tt| if matches!(a.ty, Type::Dyn(_)) { tt.resolve_unsized(&a.ty) } else { tt.resolve(&a.ty, "", At::Fn) });
         self.chain -= 1;
         if self.complete() { t } else { t.and(Err(Trouble::Blocked)) }
     }
@@ -1505,6 +1519,8 @@ impl<'s> Types<'s> {
     pub fn resolve_unsized(&mut self, t: &Type) -> Result<Tv, Trouble> { self.any_size(t, "", At::Fn) }
     fn any_size(&mut self, t: &Type, owner: &str, at: At) -> Result<Tv, Trouble> {
         match t {
+            Type::Named(name) => self.declared(name, None, at),
+            Type::Of(of) => self.declared(&of.name, Some(of), at),
             Type::Str => Ok(STR),
             Type::Slice(e) => { let e = self.resolve(e, owner, at)?; Ok(self.def(Kind::Slice, e, 0)) }
             Type::Dyn(of) => {
@@ -1624,6 +1640,7 @@ impl<'s> Types<'s> {
             if self.sigs.has_impls() || is_std(sym) { (custom, special) = self.written_traits(sym, &mut known, &mut needs) }
             self.customs |= custom != 0;
         }
+        self.has_cells |= instance::is_cell(sym, self.sigs);
         self.structs.push(Struct { sym, args, closure: None, object: false, markers: 0, proven: Cell::new(0), lives, state: State::Later, first: 0, count: 0, variants: None, shape: OnceCell::new(), known, needs, custom, special, owns: false, varies: false });
         self.structs.len() - 1
     }
@@ -1762,7 +1779,15 @@ impl<'s> Types<'s> {
                     let why = if matches!(known, Known::Eq | Known::Ord | Known::Hash) && tt.any(&vars, ty, &is_float_ty) { "a float can be NaN, which is not equal to itself".into() } else {
                         format!("`{}` does not have it", tt.show(&vars, ty))
                     };
-                    return fault("bad-derive", format!("`{trait_}` cannot be derived here, because {why}"));
+                    // It may be that only Pon's library has no such `impl`.
+                    let not_yet = |s: &Struct| is_std(s.sym) && !s.object && s.known & known.bit() == 0 && !match crate::instance::std_name(s.sym) {
+                        "HashMap" | "HashSet" => matches!(known, Known::PartialOrd | Known::Ord | Known::Hash),
+                        "Cell" | "RefCell" => known == Known::Hash,
+                        "BinaryHeap" => matches!(known, Known::PartialEq | Known::Eq | Known::PartialOrd | Known::Ord | Known::Hash),
+                        _ => false,
+                    };
+                    let code = if tt.any(&vars, ty, &|t| tt.as_struct(t).is_some_and(not_yet)) { "unsupported" } else { "bad-derive" };
+                    return fault(code, format!("`{trait_}` cannot be derived here, because {why}"));
                 }
                 fields.push(Field { name: &f.name, ty, private: s.variants.is_none() && !f.public && !open });
                 if own && Self::too_big(tt.layout(&vars, ty)) { return fault("unsupported", TOO_BIG.into()) }
@@ -2049,6 +2074,21 @@ impl Types<'_> {
                 }
                 continue;
             }
+            // Auto traits alone can be inferred from an opaque result. Resolve a
+            // concrete instantiation in its own type context so its private fields
+            // do not become available for other obligations in the caller.
+            if is_param(t) && let Some((of, env, i)) = &self.param(t).hidden {
+                if self.checked.as_ref().is_some_and(|(this, _)| this == of) { return Wait }
+                if env.iter().any(|&a| self.any(&self.vars, a, &|v| is_var(v) || is_param(v)) || self.has_new_closure(a)) { return No }
+                self.used_indirectly(*of);
+                let args = env.iter().map(|&a| self.write(a)).collect();
+                let Some(h) = self.sigs.revealed(*of, args) else { return No };
+                let mut inner = Types::new(self.sigs);
+                let actual = inner.known(&h[*i as usize]);
+                if actual == ERR || inner.blocked || !matches!(inner.auto_answer(actual, need), Yes(_)) { return No }
+                for sym in inner.all_uses() { self.used_indirectly(sym) }
+                continue;
+            }
             let Some(s) = self.as_struct(t) else { return No };
             if s.proven.get() & need != 0 { continue }
             if s.object {
@@ -2061,10 +2101,33 @@ impl Types<'_> {
                 if self.closures[i as usize].kind.is_none() { stable = false }
             } else if is_std(s.sym) {
                 match self.sigs.name(s.sym) {
-                    "Rc" | "Weak" | "Ref" | "RefMut" | "StdinLock" | "StdoutLock" | "StderrLock" => return No,
-                    "Cell" | "RefCell" | "OnceCell" | "LazyCell" if need == SYNC => return No,
+                    "Empty" => continue,
+                    "StdinLock" if need == SYNC => continue,
+                    "Cell" | "RefCell" if need == SEND => {}
                     "PhantomData" | "Box" => { pending.push((s.args[0], need)); continue }
-                    _ => {}
+                    // Library storage often uses integers in place of Rust's
+                    // pointers. Only audited types may inherit from their fields.
+                    "Alignment" | "ArrayIter" | "AtomicBool" | "AtomicI16" | "AtomicI32" | "AtomicI64" | "AtomicI8" |
+                    "AtomicIsize" | "AtomicOrdering" | "AtomicU16" | "AtomicU32" | "AtomicU64" | "AtomicU8" |
+                    "AtomicUsize" | "BTreeDifference" | "BTreeEntry" | "BTreeIntersection" | "BTreeIntoIter" |
+                    "BTreeIter" | "BTreeIterMut" | "BTreeMap" | "BTreeOccupied" | "BTreeRange" | "BTreeRangeMut" |
+                    "BTreeSet" | "BTreeSetRange" | "BTreeSymmetricDifference" | "BTreeUnion" | "BTreeVacant" | "Beside"
+                    | "BinaryHeap" | "BorrowError" | "BorrowMutError" | "Bound" | "BufWriter" | "Bytes" | "Chain" |
+                    "CharIndices" | "CharTryFromError" | "Chars" | "ChunkBy" | "Chunks" | "ChunksMut" | "Cloned" |
+                    "Copied" | "Cow" | "Cycle" | "DefaultHasher" | "DequeDrain" | "DequeIntoIter" | "DequeIter" |
+                    "DequeIterMut" | "Drain" | "DrainText" | "Enumerate" | "Filter" | "FilterMap" | "FlatMap" |
+                    "Flatten" | "FmtError" | "FromFn" | "FromUtf8Error" | "Fuse" | "HashDifference" | "HashDrain" |
+                    "HashEntry" | "HashIndex" | "HashIntersection" | "HashMap" | "HashOccupied" | "HashSet" |
+                    "HashSetDrain" | "HashSymmetricDifference" | "HashUnion" | "HashVacant" | "Infallible" | "Inspect" |
+                    "IntoIter" | "IoError" | "IoLines" | "Iter" | "IterMut" | "Lines" | "Map" | "MapWhile" |
+                    "MatchIndices" | "Matches" | "Once" | "OnceWith" | "Ordering" | "OsString" | "Overflow" | "PeekMut"
+                    | "Peekable" | "RChunks" | "RSplit" | "RSplitN" | "Range" | "RangeFrom" | "RangeFull" |
+                    "RangeInclusive" | "RangeTo" | "RangeToInclusive" | "Repeat" | "RepeatN" | "RepeatWith" | "Rev" |
+                    "Reverse" | "Scan" | "Skip" | "SkipWhile" | "Split" | "SplitN" | "SplitWhitespace" | "Stdin" |
+                    "Stdout" | "StepBy" | "Successors" | "Take" | "TakeWhile" | "TextError" | "ToLowercase" |
+                    "ToUppercase" | "TryFromCharError" | "TryFromIntError" | "TryFromSliceError" | "Utf8Error" |
+                    "VarError" | "VecDeque" | "Walk" | "Windows" | "Zip" => {}
+                    _ => return No,
                 }
             }
             pending.extend(self.fields_of(s).iter().map(|f| (f.ty, need)));
