@@ -189,12 +189,12 @@ fn pattern_shapes() {
     let mut hunt = Hunt::default();
     let mut accepted = vec![];
     let items = "struct P { n: i32 } struct Q(i32); enum E { A, B(i32), C { n: i32 } }";
-    for ty in ["()", "bool", "i32", "char", "f64", "&str", "String", "P", "Q", "E", "(i32, i32)", "Option<i32>",
+    for ty in ["()", "bool", "i32", "char", "f64", "&str", "String", "P", "Q", "E", "(i32,)", "(i32, i32)", "Option<i32>",
                "Result<i32, bool>", "[i32; 1]", "Vec<i32>", "&[i32]", "Box<i32>", "&dyn std::fmt::Debug"] {
         for by in ["", "&", "&mut ", "&&", "&mut &"] {
-            for pat in ["_", "v", "ref v", "&v", "&mut v", "()", "true", "0", "'a'", "\"x\"", "0..=2", "1 | 2",
-                        "P { n: v }", "Q(v)", "E::A", "E::B(v)", "E::C { n: v }", "(v, _)", "Some(v)", "None",
-                        "Ok(v)", "Err(v)", "[v, ..]", "[v, _]", "v @ [..]", "Some(Ok(v))"] {
+            for pat in ["_", "v", "ref v", "v @ 1", "&v", "&mut v", "()", "true", "0", "'a'", "\"x\"", "0..=2", "1 | 2",
+                        "P { n: v }", "Q(v)", "E::A", "E::B(v)", "E::C { n: v }", "(v,)", "(v, _)", "Some(v)", "None",
+                        "Ok(v)", "Err(v)", "[v, ..]", "[.., v]", "[v, _]", "v @ [..]", "Some(Ok(v))", "Some(Err(v))"] {
                 let src = format!("{items} fn f(x: {by}{ty}) {{ if let {pat} = x {{ }} }} fn main() {{}}");
                 if let Some(Ok(_)) = hunt.check(&src, None) { accepted.push(src) }
             }
@@ -213,4 +213,13 @@ fn crate_paths_in_batches() {
     let srcs = [r#"const N: i32 = 3; fn main() { println!("crate::N {}", crate  ::N); }"#.to_owned()];
     assert_eq!(rustc_rejects(&srcs, &dir), [None]);
     assert_eq!(rustc_run_all(&srcs, &dir), [("crate::N 3\n".into(), End::Done)]);
+}
+
+#[test]
+fn control_characters_in_batches() {
+    if !have_rustc() { return }
+    let srcs = [r#"fn main() { for n in 1u8..=4 { print!("{}", n as char); } }"#.to_owned(), "fn main() { panic!() }".to_owned()];
+    let runs = rustc_run_all(&srcs, &temp_dir("control_chars"));
+    assert_eq!(runs[0], ("\x01\x02\x03\x04".into(), End::Done));
+    assert!(matches!(runs[1].1, End::Panic(..)));
 }

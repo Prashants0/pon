@@ -1858,6 +1858,12 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
             if open.into_inner().into_iter().any(|t| !matches!(self.res(t), I32 | F64)) {
                 self.report("unsupported", (n.start, n.end), "`as` does not say here which numbers these are; write the type of one, as in `1u8`".into(), None);
             }
+            // A diverging operand must retain its own type. In particular a
+            // return has no address for the reference lowering to follow.
+            if t == NEVER {
+                self.p.nodes[id as usize] = Node { kind: K::Block, op: 0, a: 0, b: 0, c: n.a, ..n };
+                return to;
+            }
             // It is that value itself.
             if self.tt.kind(to) == Some(Kind::RefMut) { self.said.push(id) }
             self.p.nodes[id as usize] = Node { start: n.start, end: n.end, ..self.node(n.a) };
@@ -3832,7 +3838,7 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
         } else if n.a != NONE {
             let t = self.expr(n.a, Exp::Has(ret));
             self.coerce(n.a, t, ret);
-        } else if ret != UNIT && ret != ERR {
+        } else if ret != ERR && !self.unify(ret, UNIT) {
             let msg = format!("`return` needs a value of type `{}` here", self.show(ret));
             self.report("missing-return-value", (n.start, n.end), msg, None);
         }

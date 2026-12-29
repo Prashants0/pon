@@ -471,7 +471,7 @@ fn accepted_edits_agree_with_rustc() {
     let bodies: Vec<String> = include_str!("bodies.txt").lines().filter(|l| !l.starts_with("//") && !l.is_empty()).map(|b| {
         format!("{HELPERS}fn unit() {{}}\nfn main() {{\n{}\n}}", b.replace("\\N", "\n"))
     }).collect();
-    for round in 0..env("PON_FUZZ_ROUNDS", 1) {
+    for _ in 0..env("PON_FUZZ_ROUNDS", 1) {
         let (mut srcs, mut refused, mut false_errors) = (Vec::new(), Vec::new(), 0);
         while srcs.len() < 600 {
             let program = r.chance(40);
@@ -498,7 +498,6 @@ fn accepted_edits_agree_with_rustc() {
                 }
             }
             if s == *from || !s.contains("fn main()") { continue }
-            if round == 7 { eprintln!("---- test case: {s}"); }
             let Some(ours) = hunt.check(&s, None) else { continue };
             match ours {
                 Ok(_) => srcs.push(s),
@@ -506,7 +505,6 @@ fn accepted_edits_agree_with_rustc() {
                 _ => {}
             }
         }
-        if round < 7 { continue }
         // Errors that are not about the limits of the language must be errors in Rust too.
         // Check semantically invalid programs together. A syntax error can
         // stop rustc before it gets to any sibling file, so isolate those.
@@ -524,10 +522,17 @@ fn accepted_edits_agree_with_rustc() {
         std::thread::scope(|t| {
             let check = |n: usize| {
                 let (syntax, dir) = (&syntax, &dir);
-                move || syntax.iter().enumerate().skip(n).step_by(2).filter(|(i, (s, _))| rustc_accepts(s, dir, *i).is_ok()).map(|r| r.0).collect::<Vec<_>>()
+                move || syntax.iter().enumerate().skip(n).step_by(2).map(|(i, (s, _))| {
+                    let error = rustc_accepts(s, dir, i).err().map(|text| text.strip_prefix("error").unwrap_or(&text).lines().next().unwrap_or("").to_owned());
+                    (i, error)
+                }).collect::<Vec<_>>()
             };
             for part in [0, 1].map(|n| t.spawn(check(n))) {
-                for i in part.join().unwrap() { false_errors += 1; hunt.note(&format!("refused {}", syntax[i].1[0].code), &syntax[i].0) }
+                for (i, error) in part.join().unwrap() {
+                    let (src, ds) = syntax[i];
+                    if let Some(e) = error { hunt.record(&e, ds[0].code) }
+                    else { false_errors += 1; hunt.note(&format!("refused {}", ds[0].code), src) }
+                }
             }
         });
         let theirs = rustc_rejects(&srcs, &dir);
