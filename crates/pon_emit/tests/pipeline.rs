@@ -2,7 +2,6 @@
 //! tier's representation, against the interpreter for that. The programs come
 //! from the generators of both the first tier and the optimizer.
 //! PON_SEEDS, PON_SURVEY and PON_SHOW as in random.rs.
-#![cfg(target_arch = "aarch64")]
 mod common;
 #[path = "../../pon_codegen/tests/common/mod.rs"]
 mod ir;

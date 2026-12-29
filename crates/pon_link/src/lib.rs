@@ -9,7 +9,7 @@ mod layout;
 mod macho;
 pub mod sha256;
 
-pub use elf::{elf_arm64, elf_arm64_unversioned, elf_x64};
+pub use elf::{elf_arm64, elf_arm64_unversioned};
 pub use image::{append_limits, prepare_limits, standby_main, wait, Exit, Image, Standby, StandbyPool, Stdio, REPORT_FD};
 pub use macho::{macho, macho_with_names};
 
@@ -21,7 +21,6 @@ pub fn link(p: &pon_ir::Program, names: Option<&[String]>, platform: pon_ir::Pla
             None => macho(p),
         },
         pon_ir::Platform::LinuxArm64 => elf_arm64(p),
-        pon_ir::Platform::LinuxX64 => elf_x64(p),
         other => Err(format!("linking for target `{}` is not implemented yet", other.triple())),
     }
 }

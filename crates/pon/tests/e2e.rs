@@ -2059,7 +2059,7 @@ fn build_target_flag() {
     if cross.contains("linux") { assert_eq!(&bytes[..4], b"\x7fELF"); } else { assert_eq!(&bytes[..4], &0xfeed_facfu32.to_le_bytes()); }
     let bad = e.pon("build hi.pon --target wasm32-wasip1 -o hi_wasm");
     assert!(bad.code == Some(2) && bad.err.contains("32-bit"), "{bad:?}");
-    let unimpl = e.pon("build hi.pon --target x86_64-pc-windows-msvc -o hi_win");
+    let unimpl = e.pon("build hi.pon --target x86_64-unknown-linux-gnu -o hi_x64");
     assert!(unimpl.code == Some(2) && unimpl.err.contains("not implemented yet"), "{unimpl:?}");
 }
 
@@ -2650,12 +2650,7 @@ fn linux_review_fixes_lx01_to_lx05_and_relro() {
     let r_bin = e.path("lx01_rust");
     assert!(Command::new("rustc").args(["--edition=2024", "-O", "-Awarnings"]).arg(e.path("lx01.rs")).arg("-o").arg(&r_bin).status().unwrap().success());
     let want = String::from_utf8(Command::new(&r_bin).output().unwrap().stdout).unwrap();
-    let modes: &[&str] = if cfg!(target_arch = "aarch64") {
-        &["run --no-daemon lx01.rs", "run --no-daemon --release lx01.rs"]
-    } else {
-        &["run --no-daemon lx01.rs"]
-    };
-    for &args in modes {
+    for args in ["run --no-daemon lx01.rs", "run --no-daemon --release lx01.rs"] {
         let r = e.pon(args);
         assert_eq!(r.code, Some(0), "{args}: {r:?}");
         assert_eq!(r.out, want, "lx01 mismatch ({args})");
@@ -2672,18 +2667,23 @@ fn linux_review_fixes_lx01_to_lx05_and_relro() {
     assert_eq!(r.code, Some(0), "lx02: {r:?}");
     assert_eq!(r.out, "signal: 29 (SIGIO)\nsignal: 30 (SIGPWR)\n");
 
-    // lx03: script without `#!` executed via /bin/sh fallback when PATH is changed.
-    e.write("lx03.rs", r#"use std::process::Command;
+    // lx03 + ly01 + ly04: ENOEXEC /bin/sh fallback ONLY when program has no `/` and PATH changed;
+    // empty PATH entry passes bare name (`scr`), not `./scr`.
+    e.write("lx03.rs", r##"use std::process::Command;
 fn main() {
     std::fs::write("lx03-script", "echo from script $1\n").unwrap();
     Command::new("chmod").arg("755").arg("lx03-script").status().unwrap();
-    println!("{:?}", Command::new("./lx03-script").arg("ok").env("PATH", "/usr/bin:/bin").output().map(|o| String::from_utf8(o.stdout).unwrap()).map_err(|e| e.kind()));
+    std::fs::write("lx03-shebang", "#!/bin/sh\necho $0\n").unwrap();
+    Command::new("chmod").arg("755").arg("lx03-shebang").status().unwrap();
+    println!("{:?}", Command::new("./lx03-script").arg("ok").status().map(|s| s.code()).map_err(|e| e.raw_os_error()));
+    println!("{:?}", Command::new("./lx03-script").arg("ok").env("OTHER", "1").status().map(|s| s.code()).map_err(|e| e.raw_os_error()));
     println!("{:?}", Command::new("lx03-script").arg("via_path").env("PATH", ".").output().map(|o| String::from_utf8(o.stdout).unwrap()).map_err(|e| e.kind()));
+    println!("{:?}", Command::new("lx03-shebang").env("PATH", "").output().map(|o| String::from_utf8(o.stdout).unwrap()).map_err(|e| e.kind()));
 }
-"#);
+"##);
     let r = e.pon("run --no-daemon lx03.rs");
-    assert_eq!(r.code, Some(0), "lx03: {r:?}");
-    assert_eq!(r.out, "Ok(\"from script ok\\n\")\nOk(\"from script via_path\\n\")\n");
+    assert_eq!(r.code, Some(0), "lx03/ly01/ly04: {r:?}");
+    assert_eq!(r.out, "Err(Some(8))\nErr(Some(8))\nOk(\"from script via_path\\n\")\nOk(\"lx03-shebang\\n\")\n");
 
     // lx04: empty TMPDIR returns empty PathBuf, matching rustc.
     e.write("lx04.rs", "fn main() { println!(\"{:?}\", std::env::temp_dir()); }\n");
@@ -2693,29 +2693,29 @@ fn main() {
     assert!(out.status.success());
     assert_eq!(String::from_utf8(out.stdout).unwrap(), "\"\"\n");
 
-    // lx05 + RELRO + 64KB alignment: fs::metadata + hypot + println! needs only GLIBC_2.17 & has GNU_RELRO + BIND_NOW.
+    // lx05 + ly02 + ly05 + ly06 + RELRO: metadata + hypot + pow + current_dir + ErrorKind texts,
+    // requiring ONLY GLIBC_2.17, with PT_GNU_RELRO + BIND_NOW and RW PT_DYNAMIC inside RELRO.
     e.write("lx05.rs", r#"fn main() {
     let m = std::fs::metadata("lx05.rs").unwrap();
-    println!("{} {} {}", m.is_file(), m.len() > 0, 3.0f64.hypot(4.0));
+    let st = std::process::Command::new("pwd").current_dir("/").output().unwrap();
+    println!("{} {} {} {} {} {} {}",
+        m.is_file(), m.len() > 0, 3.0f64.hypot(4.0), 2.0f64.powf(3.0),
+        String::from_utf8(st.stdout).unwrap().trim(),
+        std::io::Error::from_raw_os_error(5).kind(),
+        std::io::Error::from_raw_os_error(115).kind());
 }
 "#);
-    let build_cmd = if cfg!(target_arch = "aarch64") {
-        "build --no-daemon --release lx05.rs -o lx05_bin"
-    } else {
-        "build --no-daemon lx05.rs -o lx05_bin"
-    };
-    let b = e.pon(build_cmd);
+    let b = e.pon("build --no-daemon --release lx05.rs -o lx05_bin");
     assert_eq!(b.code, Some(0), "lx05 build: {b:?}");
     let out = Command::new(e.path("lx05_bin")).current_dir(e.path(".")).output().unwrap();
     assert!(out.status.success(), "lx05 run: {out:?}");
-    assert_eq!(String::from_utf8(out.stdout).unwrap(), "true true 5\n");
+    assert_eq!(String::from_utf8(out.stdout).unwrap(), "true true 5 8 / input/output error in progress\n");
     let elf_info = String::from_utf8(
         Command::new("readelf").args(["-l", "-d", "-V", "-W"]).arg(e.path("lx05_bin")).output().unwrap().stdout
     ).unwrap();
     assert!(elf_info.contains("GNU_RELRO"), "missing PT_GNU_RELRO:\n{elf_info}");
     assert!(elf_info.contains("BIND_NOW"), "missing BIND_NOW:\n{elf_info}");
-    assert!(!elf_info.contains("GLIBC_2.33"), "unexpected GLIBC_2.33:\n{elf_info}");
-    assert!(!elf_info.contains("GLIBC_2.34"), "unexpected GLIBC_2.34:\n{elf_info}");
-    assert!(!elf_info.contains("GLIBC_2.35"), "unexpected GLIBC_2.35:\n{elf_info}");
-    assert!(!elf_info.contains("GLIBC_2.38"), "unexpected GLIBC_2.38:\n{elf_info}");
+    for ver in ["GLIBC_2.27", "GLIBC_2.29", "GLIBC_2.33", "GLIBC_2.35"] {
+        assert!(!elf_info.contains(ver), "unexpected {ver}:\n{elf_info}");
+    }
 }

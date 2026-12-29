@@ -99,9 +99,6 @@ pub fn execute(
     if !req.target.is_supported() {
         return Step::Done(failed(req, "unsupported", &format!("target `{}` is not implemented yet", req.target.triple())));
     }
-    if req.release && req.target.arch() == pon_ir::Arch::X64 {
-        return Step::Done(failed(req, "unsupported", &format!("--release for target `{}` is not implemented yet", req.target.triple())));
-    }
     if source.len() > (u32::MAX / 2) as usize { return Step::Done(failed(req, "file-too-large", "the file is larger than 2 GB")); }
     let src = match String::from_utf8(source) {
         Ok(s) => s,

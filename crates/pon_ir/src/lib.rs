@@ -359,7 +359,7 @@ impl Platform {
         }
     }
     pub const fn is_supported(self) -> bool {
-        matches!(self, Platform::MacArm64 | Platform::LinuxArm64 | Platform::LinuxX64)
+        matches!(self, Platform::MacArm64 | Platform::LinuxArm64)
     }
 
     pub fn parse(s: &str) -> Result<Platform, String> {
@@ -384,17 +384,13 @@ impl Platform {
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Import {
     Printf, Dprintf, Exit, Setvbuf, Snprintf, Strtod, Fmod,
-    Floor, Ceil, Trunc, Round, FmaF,
     C(CFn),
 }
 impl Import {
-    pub const COUNT: usize = 12 + CFn::ALL.len();
+    pub const COUNT: usize = 7 + CFn::ALL.len();
     pub const ALL: [Import; Import::COUNT] = {
         let mut all = [Import::Printf; Import::COUNT];
-        let own = [
-            Import::Printf, Import::Dprintf, Import::Exit, Import::Setvbuf, Import::Snprintf, Import::Strtod, Import::Fmod,
-            Import::Floor, Import::Ceil, Import::Trunc, Import::Round, Import::FmaF,
-        ];
+        let own = [Import::Printf, Import::Dprintf, Import::Exit, Import::Setvbuf, Import::Snprintf, Import::Strtod, Import::Fmod];
         let mut i = 0;
         while i < Import::COUNT {
             all[i] = if i < own.len() { own[i] } else { Import::C(CFn::ALL[i - own.len()]) };
@@ -407,8 +403,7 @@ impl Import {
         match self {
             Import::Printf => 0, Import::Dprintf => 1, Import::Exit => 2, Import::Setvbuf => 3,
             Import::Snprintf => 4, Import::Strtod => 5, Import::Fmod => 6,
-            Import::Floor => 7, Import::Ceil => 8, Import::Trunc => 9, Import::Round => 10, Import::FmaF => 11,
-            Import::C(f) => 12 + f as usize,
+            Import::C(f) => 7 + f as usize,
         }
     }
     /// Mach-O symbol name for macOS ARM64.
@@ -423,7 +418,6 @@ impl Import {
                 Import::Printf => "_printf", Import::Dprintf => "_dprintf", Import::Exit => "_exit",
                 Import::Setvbuf => "_setvbuf",
                 Import::Snprintf => "_snprintf", Import::Strtod => "_strtod", Import::Fmod => "_fmod",
-                Import::Floor => "_floor", Import::Ceil => "_ceil", Import::Trunc => "_trunc", Import::Round => "_round", Import::FmaF => "_fmaf",
                 Import::C(f) => match f {
                     CFn::Stdin => "___stdinp", CFn::GetLine => "_fgetln", CFn::Ferror => "_ferror", CFn::Flush => "_fflush",
                     CFn::Errno => "___error", CFn::Stdout => "___stdoutp", CFn::Fwrite => "_fwrite", CFn::Signal => "_signal", CFn::Strerror => "_strerror",
@@ -486,7 +480,8 @@ impl Import {
                     CFn::AttrDefault => "_posix_spawnattr_setsigdefault",
                     CFn::AttrDrop => "_posix_spawnattr_destroy",
                     CFn::AttrInit => "_posix_spawnattr_init",
-                    CFn::PosixGetline | CFn::Fsync | CFn::Readlink | CFn::Syscall => "",
+                    CFn::PosixGetline | CFn::Fsync | CFn::Readlink | CFn::Syscall
+                    | CFn::PosixSpawn | CFn::Fork | CFn::Dup2 | CFn::Execve | CFn::RawExit => "",
                     CFn::Strtof => "_strtof",
                     CFn::PowF => "_powf", CFn::SinF => "_sinf", CFn::CosF => "_cosf", CFn::TanF => "_tanf", CFn::Atan2F => "_atan2f",
                     CFn::ExpF => "_expf", CFn::LnF => "_logf", CFn::Log2F => "_log2f", CFn::Log10F => "_log10f",
@@ -498,7 +493,6 @@ impl Import {
                 Import::Printf => "printf", Import::Dprintf => "dprintf", Import::Exit => "exit",
                 Import::Setvbuf => "setvbuf",
                 Import::Snprintf => "snprintf", Import::Strtod => "strtod", Import::Fmod => "fmod",
-                Import::Floor => "floor", Import::Ceil => "ceil", Import::Trunc => "trunc", Import::Round => "round", Import::FmaF => "fmaf",
                 Import::C(f) => match f {
                     CFn::Stdin => "stdin", CFn::GetLine => "", CFn::Ferror => "ferror", CFn::Flush => "fflush",
                     CFn::Errno => "__errno_location", CFn::Stdout => "stdout", CFn::Fwrite => "fwrite", CFn::Signal => "signal", CFn::Strerror => "strerror",
@@ -521,11 +515,13 @@ impl Import {
                     CFn::ClockGetTime => "clock_gettime", CFn::Nanosleep => "nanosleep",
                     CFn::Environ => "environ", CFn::Getcwd => "getcwd", CFn::Chdir => "chdir",
                     CFn::Spawn => "posix_spawnp",
+                    CFn::PosixSpawn => "posix_spawn",
+                    CFn::Fork => "fork", CFn::Dup2 => "dup2", CFn::Execve => "execve", CFn::RawExit => "_exit",
                     CFn::ActionsInit => "posix_spawn_file_actions_init",
                     CFn::ActionsDrop => "posix_spawn_file_actions_destroy",
                     CFn::ActionsDup => "posix_spawn_file_actions_adddup2",
                     CFn::ActionsClose => "posix_spawn_file_actions_addclose",
-                    CFn::ActionsCwd => "posix_spawn_file_actions_addchdir_np",
+                    CFn::ActionsCwd => "",
                     CFn::Wait => "waitpid", CFn::Pipe => "pipe", CFn::Poll => "poll", CFn::Kill => "kill", CFn::Getpid => "getpid",
                     CFn::Openat => "openat", CFn::Unlinkat => "unlinkat", CFn::Fdopendir => "fdopendir",
                     CFn::AttrInit => "posix_spawnattr_init", CFn::AttrDrop => "posix_spawnattr_destroy",
@@ -543,7 +539,6 @@ impl Import {
                 Import::Printf => "printf", Import::Dprintf => "", Import::Exit => "exit",
                 Import::Setvbuf => "setvbuf",
                 Import::Snprintf => "snprintf", Import::Strtod => "strtod", Import::Fmod => "fmod",
-                Import::Floor => "floor", Import::Ceil => "ceil", Import::Trunc => "trunc", Import::Round => "round", Import::FmaF => "fmaf",
                 Import::C(f) => match f {
                     CFn::Stdin => "__acrt_iob_func", CFn::GetLine => "", CFn::Ferror => "ferror", CFn::Flush => "fflush",
                     CFn::Errno => "_errno", CFn::Stdout => "__acrt_iob_func", CFn::Fwrite => "fwrite", CFn::Signal => "signal", CFn::Strerror => "strerror",
@@ -570,7 +565,7 @@ impl Import {
 
     /// True if this symbol lives in `libm.so.6` on Linux.
     pub fn is_math(self) -> bool {
-        matches!(self, Import::Fmod | Import::Floor | Import::Ceil | Import::Trunc | Import::Round | Import::FmaF | Import::C(
+        matches!(self, Import::Fmod | Import::C(
             CFn::Pow | CFn::Sin | CFn::Cos | CFn::Tan | CFn::Atan2 | CFn::Exp | CFn::Ln | CFn::Log2 | CFn::Log10
             | CFn::Asin | CFn::Acos | CFn::Atan | CFn::Sinh | CFn::Cosh | CFn::Tanh
             | CFn::Exp2 | CFn::ExpM1 | CFn::Ln1p | CFn::Cbrt | CFn::Hypot | CFn::Fma
@@ -657,9 +652,19 @@ pub enum CFn { Pow, Sin, Cos, Tan, Atan2, Exp, Ln, Log2, Log10, Malloc, Realloc,
     Readlink,
     /// Linux `syscall(long number, ...)` (avoids glibc >= 2.33 `stat`/`lstat`/`fstat` symbols).
     Syscall,
+    /// POSIX `posix_spawn(pid, path, actions, attr, argv, envp) -> int` (Linux, no PATH search).
+    PosixSpawn,
+    /// POSIX `fork() -> pid_t` (Linux `Command::current_dir` fallback without glibc 2.29 `addchdir_np`).
+    Fork,
+    /// POSIX `dup2(oldfd, newfd) -> int` (Linux).
+    Dup2,
+    /// POSIX `execve(path, argv, envp) -> int` (Linux).
+    Execve,
+    /// POSIX `_exit(status)` (Linux child failure exit without flushing C stdio).
+    RawExit,
 }
 impl CFn {
-    pub const ALL: [CFn; 119] = [
+    pub const ALL: [CFn; 124] = [
         CFn::Pow, CFn::Sin, CFn::Cos, CFn::Tan, CFn::Atan2, CFn::Exp, CFn::Ln, CFn::Log2, CFn::Log10,
         CFn::Malloc, CFn::Realloc, CFn::Free, CFn::Memcpy, CFn::Memmove, CFn::Memset, CFn::Memcmp,
         CFn::Calloc, CFn::Write, CFn::Exit, CFn::Strtod,
@@ -668,6 +673,7 @@ impl CFn {
         CFn::PowF, CFn::SinF, CFn::CosF, CFn::TanF, CFn::Atan2F, CFn::ExpF, CFn::LnF, CFn::Log2F, CFn::Log10F,
         CFn::AsinF, CFn::AcosF, CFn::AtanF, CFn::SinhF, CFn::CoshF, CFn::TanhF, CFn::Exp2F, CFn::ExpM1F, CFn::Ln1pF, CFn::CbrtF, CFn::HypotF,
         CFn::PosixGetline, CFn::Fsync, CFn::Readlink, CFn::Syscall,
+        CFn::PosixSpawn, CFn::Fork, CFn::Dup2, CFn::Execve, CFn::RawExit,
     ];
     /// Parameter types and result. The results of Memcpy, Memmove and Memset
     /// repeat the first argument and are dropped. Only the sign of Memcmp's counts.
@@ -753,6 +759,11 @@ impl CFn {
             CFn::Fsync => (&[I32], I32),
             CFn::Readlink => (&[Usize, Usize, Usize], I64),
             CFn::Syscall => (&[I64, Usize, Usize, Usize, Usize], I64),
+            CFn::PosixSpawn => (&[Usize, Usize, Usize, Usize, Usize, Usize], I32),
+            CFn::Fork => (&[], I32),
+            CFn::Dup2 => (&[I32, I32], I32),
+            CFn::Execve => (&[Usize, Usize, Usize], I32),
+            CFn::RawExit => (&[I32], Unit),
         }
     }
     /// The result depends on the arguments alone and nothing else happens.

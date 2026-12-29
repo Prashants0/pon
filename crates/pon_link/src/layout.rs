@@ -8,7 +8,7 @@
 //! total  (next page) the heap's state, zeros that are in no file: `HEAP_SIZE` bytes if the program has a heap
 //! ```
 //! Runtime routines and imports are only there if the program reaches them.
-use pon_ir::{Arch, CFn, Code, CompiledFn, HEAP_SIZE, Import, Os, Platform, Program, Reloc, RelocKind, Runtime, SymId, Target};
+use pon_ir::{CFn, Code, CompiledFn, HEAP_SIZE, Import, Os, Platform, Program, Reloc, RelocKind, Runtime, SymId, Target};
 use std::sync::OnceLock;
 
 pub const PAGE: usize = 16384;
@@ -225,7 +225,7 @@ impl<'a> Layout<'a> {
         }
 
         let stubs = at;
-        let lines = (stubs + STUB_SIZE * imports.len()).next_multiple_of(4);
+        let lines = stubs + STUB_SIZE * imports.len();
         let file_name = lines + p.funcs.len() * 4;
         let strings = file_name + p.file_name.len() + 1;
         let unwind = strings + string_bytes;
@@ -234,7 +234,7 @@ impl<'a> Layout<'a> {
         if cleanup {
             let entry = routines[Runtime::Start as usize].ok_or("missing start")?;
             let main = entry.relocs.iter().find(|r| r.target == Target::Main).ok_or("missing main boundary")?;
-            let pc = runtime[Runtime::Start as usize].unwrap() + if platform.arch() == Arch::X64 { main.at + 4 } else { (main.at + 1) * 4 };
+            let pc = runtime[Runtime::Start as usize].unwrap() + (main.at + 1) * 4;
             sites.push(Site { pc, pad: 0, caller: None });
             // A failing write can also unwind through runtime print helpers.
             for (r, code) in p.runtime {
@@ -277,7 +277,9 @@ impl<'a> Layout<'a> {
             unwind.next_multiple_of(4) + 8 + sites.len() * (if cleanup { 8 } else { 4 }) + positions * 8
         };
         let got = end.next_multiple_of(page);
-        let extra_got = if platform.os() == Os::Linux && base != 0 { 8 } else { 0 };
+        // Reserve 8 bytes for __libc_start_main's GOT slot + 288 bytes (18 Elf64_Dyn entries) for .dynamic
+        // inside [got..writable], so .dynamic is RW for glibc < 2.35 ld.so and read-only after PT_GNU_RELRO.
+        let extra_got = if platform.os() == Os::Linux && base != 0 { 8 + 18 * 16 } else { 0 };
         let writable = (got + imports.len() * 8 + extra_got + table_bytes).next_multiple_of(page);
         let (argv, writable_len) = if platform.os() == Os::Linux {
             let slot = len.next_multiple_of(8);
@@ -366,32 +368,6 @@ impl<'a> Layout<'a> {
 
         for (i, import) in self.imports.iter().enumerate() {
             let (at, slot) = (self.stubs + i * STUB_SIZE, self.got + i * 8);
-            if self.platform.arch() == Arch::X64 {
-                let mut stub = [0xCCu8; STUB_SIZE];
-                if *import == Import::C(CFn::Argv) && self.platform.os() == Os::Linux {
-                    // lea rax, [rip + disp32]; ret
-                    let d = patch_x64(RelocKind::RipRel32, at + 3, self.argv)?;
-                    stub[0..3].copy_from_slice(&[0x48, 0x8D, 0x05]);
-                    stub[3..7].copy_from_slice(&d.to_le_bytes());
-                    stub[7] = 0xC3;
-                } else if matches!(*import, Import::C(CFn::Stdin | CFn::Stdout))
-                    || (*import == Import::C(CFn::Environ) && self.platform.os() == Os::Linux)
-                {
-                    // mov rax, qword ptr [rip + disp32]; ret
-                    let d = patch_x64(RelocKind::RipRel32, at + 3, slot)?;
-                    stub[0..3].copy_from_slice(&[0x48, 0x8B, 0x05]);
-                    stub[3..7].copy_from_slice(&d.to_le_bytes());
-                    stub[7] = 0xC3;
-                } else {
-                    // jmp qword ptr [rip + disp32]; ud2
-                    let d = patch_x64(RelocKind::RipRel32, at + 2, slot)?;
-                    stub[0..2].copy_from_slice(&[0xFF, 0x25]);
-                    stub[2..6].copy_from_slice(&d.to_le_bytes());
-                    stub[6..8].copy_from_slice(&[0x0F, 0x0B]);
-                }
-                buf[at..at + STUB_SIZE].copy_from_slice(&stub);
-                continue;
-            }
             let offset = ((slot % 4096 / 8) as u32) << 10;
             let stub = if *import == Import::C(CFn::Argv) && self.platform.os() == Os::Linux {
                 // Linux has no _NSGetArgv; return the address of our 8-byte `argv` slot.

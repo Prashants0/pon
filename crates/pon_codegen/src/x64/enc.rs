@@ -1323,9 +1323,7 @@ mod tests {
     /// Assembles Intel-syntax x86-64 instructions into raw `.text` bytes, or returns `None`
     /// on hosts without an x86-64 assembler (e.g. Linux ARM64 without cross-binutils).
     fn assemble_x64(body: &str) -> Option<Vec<u8>> {
-        static SEQ: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-        let id = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let dir = std::env::temp_dir().join(format!("pon-x64-enc-{}-{id}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("pon-x64-enc-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let (src, obj, bin) = (dir.join("t.s"), dir.join("t.o"), dir.join("t.bin"));
         let full = format!(".intel_syntax noprefix\n.text\n{body}\n");

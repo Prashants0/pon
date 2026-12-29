@@ -1,5 +1,4 @@
 //! Hand-written programs, and every operation on edge values.
-#![cfg(target_arch = "aarch64")]
 mod common;
 use common::Builder;
 use common::load::{CLOBBER1, CLOBBER8, CLOBBER16, Image, clobbers};

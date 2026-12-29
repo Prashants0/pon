@@ -1,5 +1,4 @@
 //! `Runtime::PrintF64` and `Runtime::FormatF64` against Rust's own texts.
-#![cfg(target_arch = "aarch64")]
 mod common;
 use common::load::Image;
 use common::random::Rng;

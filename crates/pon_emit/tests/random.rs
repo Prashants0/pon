@@ -2,7 +2,6 @@
 //! runs and is compared with the interpreter.
 //! PON_SEEDS=first..last tries other seeds, PON_SURVEY=1 only lists failures,
 //! PON_SHOW=1 prints everything before it runs.
-#![cfg(target_arch = "aarch64")]
 mod common;
 use common::Seed;
 use common::load::{Image, Ran};
