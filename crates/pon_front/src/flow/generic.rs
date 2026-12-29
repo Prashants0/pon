@@ -464,7 +464,7 @@ impl<'s> Flow<'_, '_, 's> {
         let base = self.in_place(&a.0, n);
         let mut run = vec![];
         self.annotate(&a.0, base, n, &mut run);
-        let Ok((is, by)) = self.tt.inside(n.of, n.env.to_vec(), |tt| tt.meant(base, &a.0, a.1.as_ref(), &a.2)) else { self.unknown(n.at); return vec![] };
+        let Ok((is, by)) = self.tt.inside(n.of, n.env.to_vec(), |tt| tt.meant(base, &a.0, a.1.as_ref(), &a.2)) else { self.told_elsewhere(n.at); return vec![] };
         if instance::calls(is.of).is_some() { return self.signature_of(base, &run).map_or(vec![], |s| s.ret) }
         // If it is from a trait that this one asks for, the arguments are not those that are written.
         let same = by.as_ref().is_some_and(|b| b.args.len() < is.args.len() && self.tt.inside(n.of, vec![], |tt| tt.look(&b.name).map(|t| t.0)) == Some(is.of));

@@ -1411,6 +1411,14 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
             self.report("unsupported", (n.start, n.end), "there is no such constant".into(), None);
             return ERR;
         }
+        // Only what the trait has can be meant by `<T as Trait>::NAME`.
+        if qe == IN_TYPES && let Some((crate::Type::Assoc(a), _)) = self.p.types.get(qs as usize) && a.2.is_empty() && let Some(of) = a.1.clone() {
+            match self.tt.trait_named(&of.name) {
+                Err(e) => { self.trouble(self.before(path), e); }
+                Ok(_) => self.report("unknown-constant", (s, e), format!("the trait `{}` has no constant `{}`", crate::names::shown(&of.name), self.text((s, e))), None),
+            }
+            return ERR;
+        }
         let Some(t) = self.qualified(path) else { return ERR };
         match self.member(t, name) {
             Some((sym, Sig::Const(_))) => self.named_constant(id, sym),

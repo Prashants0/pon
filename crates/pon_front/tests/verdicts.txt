@@ -1024,3 +1024,21 @@ ok | trait As<'a> { type O; } struct S; impl<'a> As<'a> for S { type O = i32; } 
 ok | trait As<'a> { type O; } struct S; impl<'a> As<'a> for S { type O = i32; } struct R<'a>(&'a i32); trait Tr<'a> {} impl<'a> Tr<'a> for S {} trait Q {} impl Q for S {} trait Tq {} fn f<'a, J>(i: &'a J) where Vec<J>: 'a {} fn main() {}
 unknown-type | trait As<'a> { type O; } struct S; impl<'a> As<'a> for S { type O = i32; } struct R<'a>(&'a i32); trait Tr<'a> {} impl<'a> Tr<'a> for S {} trait Q {} impl Q for S {} trait Tq {} fn f<'a, J>(i: &'a J) where Vec<U>: 'a {} fn main() {}
 ok | trait As<'a> { type O; } struct S; impl<'a> As<'a> for S { type O = i32; } struct R<'a>(&'a i32); trait Tr<'a> {} impl<'a> Tr<'a> for S {} trait Q {} impl Q for S {} trait Tq {} fn f<J>(i: J) where J: {} fn main() {}
+// Only what a trait has can be meant by `<T as Trait>::NAME`.
+unknown-trait | trait T { const N: usize; } struct A; impl A { const N: usize = 1; }  fn main() { println!("{} {}", A::N, <A as i32>::N) }
+unknown-trait | struct A; impl A { const N: usize = 1; }  fn main() { println!("{}", <A as A>::N) }
+unknown-trait | struct A; struct B; impl A { const N: usize = 1; }  fn main() { let _b = B; println!("{}", <A as B>::N) }
+unknown-constant | struct A; impl A { const N: usize = 1; }  fn main() { println!("{}", <A as Clone>::N) }
+unknown-constant | trait T {} struct A; impl T for A {} impl A { const N: usize = 1; }  fn main() { println!("{}", <A as T>::N) }
+unknown-constant | trait T {} struct A; impl A { const N: usize = 1; }  fn main() { println!("{}", <A as T>::N) }
+unknown-trait | struct A; impl A { const N: usize = 1; }  fn main() { let x = [0; <A as i32>::N]; println!("{}", x.len()) }
+unknown-trait | struct A; impl A { const N: usize = 1; } const M: usize = <A as i32>::N; fn main() { println!("{}", M) }
+unknown-trait | fn main() { println!("{}", <i32 as u8>::MAX) }
+unknown-constant | fn main() { println!("{}", <i32 as Clone>::MAX) }
+ok | fn main() { println!("{}", <i32>::MAX) }
+unknown-trait | struct A; impl A { const N: usize = 1; } fn main() { println!("{}", <A as Nope>::N) }
+unknown-trait | struct A; type I = i32; impl A { const N: usize = 1; } fn main() { println!("{}", <A as I>::N) }
+unknown-type | fn f<J>(i: J) where J::I: 'static {} fn main() { f(1) }
+unknown-type | fn f<J>(i: J) where J::I: Copy {} fn main() { f(1) }
+unknown-type | struct Q<J>(J) where J::I: 'static; fn main() { let _q = Q(1); }
+unknown-type | struct Q<J>(J); impl<J> Q<J> where J::I: 'static { fn g(&self) {} } fn main() { Q(1).g(); }
