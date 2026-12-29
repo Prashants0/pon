@@ -16,6 +16,7 @@ const X15: u32 = 15;
 /// Scratch registers for F64, d30 and d31, and for copies.
 const V30: u32 = 30;
 const V31: u32 = 31;
+const D29: Loc = FLOAT + 29;
 const D30: Loc = FLOAT + V30;
 const D31: Loc = FLOAT + V31;
 const PAGE: u64 = 16384;
@@ -28,7 +29,7 @@ struct Fix { at: u32, to: u32 }
 /// The moves of edge `k` of `b`, away from the main line.
 struct Side { at: u32, b: u32, k: usize }
 /// `args`: what a bounds check compared, and where it is.
-struct Stub { at: u32, trap: u32, args: [(Loc, Con); 2] }
+struct Stub { site: u32, at: u32, trap: u32, args: [(Loc, Con); 2] }
 const NOTHING: (Loc, Con) = (REMAT, Con::Num(0));
 
 /// The end of a panic, at `at`.
@@ -37,6 +38,8 @@ struct Tail { at: u32, func: SymId, bounds: bool }
 
 #[derive(Default)]
 pub struct Out {
+    pub(super) lse: bool,
+    unwinds: bool,
     code: Vec<u32>,
     relocs: Vec<Reloc>,
     strs: Vec<Vec<u8>>,
@@ -46,6 +49,12 @@ pub struct Out {
     /// Edges back to a loop whose moves were put just above it.
     above: Vec<Side>,
     stubs: Vec<Stub>,
+    pads: Vec<(u32, u32)>,
+    trap_pads: Vec<(usize, u32)>,
+    resumes: Vec<u32>,
+    first_stub: usize,
+    last_call: u32,
+    reloads: Vec<u32>,
     labels: Vec<u32>,
     /// Where a jump to a block really goes.
     fwd: Vec<u32>,
@@ -77,6 +86,7 @@ pub struct Out {
 
 impl Out {
     pub fn run(&mut self, f: &Func, cfg: &Cfg, is: &Isel, ra: &Ra, frame: Option<u32>) -> CompiledFn {
+        self.unwinds = cleanup() && is.code.iter().any(|mi| matches!(mi.k, K::Call | K::Print | K::Trap | K::Bounds | K::Panic));
         let words = is.code.len() + ra.moves.len() + ra.edge_moves.len();
         // Four words per instruction and trap is more than any function needs on average.
         self.far = if (words + is.traps.len()) * 4 < 8000 { 0 } else { 1 };
@@ -85,7 +95,22 @@ impl Out {
             assert!(self.far < 2, "function exceeds 128 MB of code");
             self.far += 1;
         }
-        CompiledFn { code: Code::Arm64(self.code.clone()), relocs: self.relocs.clone(), strs: std::mem::take(&mut self.strs), tables: f.tables.clone() }
+        let mut unwind = vec![];
+        if self.unwinds {
+            let pop = self.here();
+            for &at in &self.resumes { assert!(patch(&mut self.code, at, pop)) }
+            self.epilogue_at = NONE;
+            self.epilogue();
+            self.code.pop();
+            self.relocs.push(Reloc { at: self.here(), kind: RelocKind::Branch26, target: Target::Runtime(Runtime::Unwind) });
+            self.push(B);
+            unwind = Platform::host().unwind_sites(&self.code, pop);
+            for &(pc, pad) in &self.pads {
+                let k = unwind.binary_search_by_key(&(pc * 4), |e| e.0).expect("cleanup at a non-call");
+                unwind[k].1 = pad * 4;
+            }
+        }
+        CompiledFn { callers: vec![], unwind, code: Code::Arm64(self.code.clone()), relocs: self.relocs.clone(), strs: std::mem::take(&mut self.strs), tables: f.tables.clone() }
     }
 
     fn emit(&mut self, f: &Func, cfg: &Cfg, is: &Isel, ra: &Ra, frame: Option<u32>) -> bool {
@@ -100,6 +125,11 @@ impl Out {
         self.sides.clear();
         self.above.clear();
         self.stubs.clear();
+        self.pads.clear();
+        self.trap_pads.clear();
+        self.resumes.clear();
+        self.reloads.clear();
+        if self.unwinds { self.reloads.resize(cfg.blocks.len(), NONE) }
         self.panics.clear();
         self.labels.clear();
         self.labels.resize(cfg.blocks.len(), NONE);
@@ -125,9 +155,9 @@ impl Out {
         // block's K::Frame, or at the start of a block.
         let calls = !ra.calls.is_empty();
         self.out_words = is.prints.iter().map(|p| p.tys.len() as u32).max().unwrap_or(0);
-        self.plan_frame(f, is, ra, calls);
+        self.plan_frame(f, is, ra, calls || self.unwinds);
         let home = if self.saved == 0 && self.body == 0 { None }
-            else if is.slot_used.contains(&true) { Some(0) }
+            else if self.unwinds || is.slot_used.contains(&true) { Some(0) }
             else if calls { Some(frame.filter(|&s| ra.frame_ok(cfg, is, s)).unwrap_or(0)) }
             else { Some(frame_block(cfg, |b| ra.touched[b as usize]).unwrap_or(0)) };
         let framed = |b: u32| home.is_some_and(|h| cfg.dominates(h, b));
@@ -163,6 +193,8 @@ impl Out {
             let next = cfg.order[n + 1..].iter().copied().find(|&c| self.fwd[c as usize] == c)
                 // Side blocks come between hot and cold ones.
                 .filter(|&c| flushed || !cfg.blocks[c as usize].cold).unwrap_or(NONE);
+            self.last_call = NONE;
+            self.first_stub = self.stubs.len();
             self.labels[b as usize] = self.label();
             if b != 0 && home == Some(b) && !calls { self.prologue(); }
             if let Some((p, k)) = sunk {
@@ -178,6 +210,7 @@ impl Out {
                     }
                 }
                 let mi = &is.code[i as usize];
+                if matches!(mi.k, K::Call | K::Print) { self.last_call = i }
                 match mi.k {
                     K::Op => self.op(is, ra, mi, i),
                     K::Slot => self.slot_op(is, ra, mi, i),
@@ -190,7 +223,7 @@ impl Out {
                     K::Trap => {
                         let word = mi.enc | if mi.a == NONE { 0 } else { self.read(is, ra, mi.a, i, X16) };
                         let at = self.cond_branch(word);
-                        self.stubs.push(Stub { at, trap: mi.n, args: [NOTHING; 2] });
+                        self.stubs.push(Stub { site: i, at, trap: mi.n, args: [NOTHING; 2] });
                     }
                     K::Bounds => {
                         let at = self.cond_branch(mi.enc);
@@ -200,11 +233,11 @@ impl Out {
                             if l != REMAT { self.note(Ev::Use(a.v, l)); }
                             (l, is.vregs[a.v as usize].con)
                         });
-                        self.stubs.push(Stub { at, trap: mi.n, args });
+                        self.stubs.push(Stub { site: i, at, trap: mi.n, args });
                     }
                     K::Call => self.call(f, is, ra, mi, i),
                     K::Print => self.print(is, ra, mi, i),
-                    K::Frame => if calls && home == Some(b) { self.prologue(); },
+                    K::Frame => if !self.unwinds && calls && home == Some(b) { self.prologue(); },
                     K::Jump => {
                         self.edge(ra, b, 0);
                         self.to_edge(x.succ[0], Some((b, 0)));
@@ -234,6 +267,13 @@ impl Out {
             }
         }
         self.side_blocks(cfg, ra);
+        // Emit exceptional edge moves out of line, after the hot code.
+        let mut pads = std::mem::take(&mut self.pads);
+        let mut traps = std::mem::take(&mut self.trap_pads);
+        for (_, b) in &mut pads { *b = self.landing(cfg, is, ra, *b, self.reloads[*b as usize]) }
+        for (k, b) in &mut traps { *b = self.landing(cfg, is, ra, *b, self.stubs[*k].site) }
+        self.pads = pads;
+        self.trap_pads = traps;
         self.trap_stubs(f, is);
         for k in 0..self.fixes.len() {
             let Fix { at, to } = self.fixes[k];
@@ -310,6 +350,17 @@ impl Out {
     #[allow(clippy::too_many_arguments)]
     fn branch(&mut self, cfg: &Cfg, is: &Isel, ra: &Ra, mi: &Mi, i: u32, b: u32, next: u32) {
         let x = &cfg.blocks[b as usize];
+        if mi.enc == 0 {
+            let start = self.labels[b as usize];
+            for (pc, _) in Platform::host().unwind_sites(&self.code[start as usize..], 0) {
+                self.pads.push((start + pc / 4, b));
+                self.reloads[b as usize] = self.last_call;
+            }
+            for k in self.first_stub..self.stubs.len() { self.trap_pads.push((k, b)) }
+            if cfg.preds(x.succ[1]).len() > 1 { self.edge(ra, b, 1) }
+            self.jump(x.succ[1], next);
+            return;
+        }
         let moves = |s: &Out, k: usize| s.edge_at[b as usize * 2 + k].0 != s.edge_at[b as usize * 2 + k].1 && cfg.preds(x.succ[k]).len() > 1;
         let mut has = [moves(self, 0), moves(self, 1)];
         let freq = |k: usize| cfg.blocks[x.succ[k] as usize].freq.min(x.freq);
@@ -754,7 +805,7 @@ impl Out {
                         None => {
                             let free = &mut free[float as usize];
                             let r = self.read(is, ra, v, i, *free);
-                            if r == *free % FLOAT { *free = if float { D30 } else { X17 }; }
+                            if r == *free % FLOAT { *free = if float { if *free == D31 { D30 } else { D29 } } else { X17 }; }
                             r
                         }
                     };
@@ -854,6 +905,13 @@ impl Out {
         }
         match c.target {
             Some(t) => self.branch_link(t),
+            None if c.more != 0 => {
+                let pon_ssa::Op::Atomic { op, ty, args } = f.node(pon_ssa::Value(c.more - 1)).op else { unreachable!() };
+                let order = |i| match f.args(args).get(i).map(|&v| f.node(v).op) {
+                    Some(pon_ssa::Op::Const(bits)) => bits, _ => 4,
+                };
+                pon_codegen::atomic::emit(&mut self.code, self.lse, op, ty, order(op.inputs()), order(op.inputs() + 1));
+            }
             None => { let mut at = 0; c.args(&is.pool, |_, r| if r < FLOAT { at = r }); self.push(BLR | at << 5) }
         }
         self.note(if c.is_light() { Ev::ClobberLight } else { Ev::Clobber });
@@ -910,6 +968,10 @@ impl Out {
     }
 
     fn branch_link(&mut self, target: Target) {
+        if target == Target::Import(Import::C(CFn::Resume)) {
+            self.resumes.push(self.here());
+            return self.push(B);
+        }
         self.relocs.push(Reloc { at: self.here(), kind: RelocKind::Branch26, target });
         self.push(BL);
     }
@@ -950,12 +1012,46 @@ impl Out {
         self.trace = trace;
     }
 
+    fn landing(&mut self, cfg: &Cfg, is: &Isel, ra: &Ra, b: u32, site: u32) -> u32 {
+        let entry = self.label();
+        let to = cfg.blocks[b as usize].succ[0];
+        // On panic we skipped the allocator's reloads and constants between
+        // the call (or trap) and the logical branch. No call result is live
+        // on the exceptional edge.
+        assert_ne!(site, NONE);
+        let mut j = ra.moves.partition_point(|m| m.key < (site + 1) * 2);
+        for i in site + 1..is.spans[b as usize].end {
+            for phase in [AT_START, BEFORE] {
+                while j < ra.moves.len() && ra.moves[j].key == i * 2 + phase { self.pend.push(ra.moves[j]); j += 1 }
+                self.moves();
+            }
+            let mi = &is.code[i as usize];
+            if mi.k == K::Const {
+                let loc = ra.at(mi.d, i * 2 + 1);
+                if loc < SLOT { self.make(loc, is.vregs[mi.d as usize].con) }
+            }
+        }
+        if cfg.preds(to).len() > 1 { self.edge(ra, b, 0) }
+        self.jump(to, NONE);
+        entry
+    }
+
     fn trap_stubs(&mut self, f: &Func, is: &Isel) {
         // Stubs with the same number and place are the same.
         let mut made: Vec<u32> = vec![NONE; is.traps.len()];
         let mut stubs = std::mem::take(&mut self.stubs);
-        for s in &stubs {
+        for (k, s) in stubs.iter().enumerate() {
             let Trap { kind, loc, .. } = is.traps[s.trap as usize];
+            if let Ok(i) = self.trap_pads.binary_search_by_key(&k, |p| p.0) {
+                let target = self.label();
+                self.bad |= !patch(&mut self.code, s.at, target);
+                if kind == T_BOUNDS { self.bounds_args(s.args) } else { mov_imm(&mut self.code, 0, kind as u64) }
+                self.position(loc.pos);
+                self.fn_line(f, loc.func);
+                self.branch_link(Target::Runtime(if kind == T_BOUNDS { Runtime::PanicBounds } else { Runtime::Panic }));
+                self.pads.push((self.here(), self.trap_pads[i].1));
+                continue;
+            }
             if made[s.trap as usize] == NONE {
                 made[s.trap as usize] = self.label();
                 if kind == T_BOUNDS { self.bounds_args(s.args) } else { mov_imm(&mut self.code, 0, kind as u64) }

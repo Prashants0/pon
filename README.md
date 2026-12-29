@@ -107,8 +107,8 @@ An error with the code `unsupported` means that Rust has it but Pon does not yet
 | all number types, formatting, `Result` and `?`, constants, modules in the file | `std::fs`, `std::time` |
 | arguments, standard input and output, tests | Linux, Windows, Intel, the web |
 
-Everything on the right is planned. A few things differ from Rust on purpose, for example that a panic runs no
-`drop`. [docs/GUIDE.md](docs/GUIDE.md) lists them, and what to write instead of what is missing.
+Everything on the right is planned. [docs/GUIDE.md](docs/GUIDE.md) lists the differences from Rust
+and what to write instead of what is missing.
 
 ## Speed
 
@@ -156,10 +156,5 @@ Pon is known to treat wrongly.
 
 The one rule that decides everything: Pon may refuse a program that Rust accepts, with a clear error, but it must never
 run one differently. If you find one, a small example in an issue helps most.
-
-## License
-
-[Apache License 2.0](LICENSE): you may use, change and share Pon, also in products that you sell, as long as the license and
-the notices stay with it.
 
 Made with [T3 Code](https://t3.codes).

@@ -1,0 +1,50 @@
+// Conditions of `#[cfg(..)]`, names that tests bring, `#[repr]` and blocks for an alias.
+ok | #[cfg(all(test))] fn f() {} fn main() {}
+ok | #[cfg(any(test))] mod t { #[test] fn a() {} } fn main() {}
+ok | #[cfg(all(test,))] mod t { } fn main() {}
+ok | #[cfg(all(any(test)))] mod t { } fn main() {}
+rust unsupported | #[cfg(not(test))] fn f() {} fn main() { f(); }
+ok | #[cfg(not(not(test)))] fn f() {} fn main() { }
+ok | #[repr(transparent)] struct S(i32, [u8; 0]); fn main() { println!("{}", S(3, []).0); }
+rust unsupported | struct U; #[repr(transparent)] struct S(i32, U); fn main() { println!("{}", S(3, U).0); }
+ok | use std::marker::PhantomData; #[repr(transparent)] struct S<T>(i32, PhantomData<T>); fn main() { println!("{}", S::<u8>(3, PhantomData).0); }
+unsupported | #[repr(transparent)] struct S(i32, i32); fn main() { }
+ok | #[repr(transparent)] struct S((), [i32; 0]); fn main() { }
+ok | #[repr(transparent)] struct S(); fn main() { }
+ok | #[repr(transparent)] struct S<T>(T, ()); fn main() { println!("{}", S(3, ()).0); }
+unsupported | #[repr(transparent)] struct S<T, U>(T, U); fn main() { }
+unsupported | #[repr(transparent)] struct S<T>([T; 0], i32); fn main() { println!("{}", S::<u64>([], 4).1); }
+unsupported | struct E0 { a: (), b: [i32; 0] } #[repr(transparent)] struct S { e: E0, x: i32 } fn main() { println!("{}", S { e: E0 { a: (), b: [] }, x: 4 }.x); }
+ok | #[repr(transparent)] enum E { A(i32) } fn main() { let E::A(x) = E::A(4); println!("{x}"); }
+unsupported | #[repr(transparent)] enum E { A(i32), B } fn main() { }
+rust unsupported | #[repr(i128)] enum E { A, B } fn main() { println!("{}", E::B as i32); }
+rust unsupported | #[repr(u128)] enum E { A = 5, B } fn main() { println!("{}", E::B as i128); }
+rust unsupported | struct S(i32); type A = S; impl A { fn f(&self) -> i32 { self.0 } } fn main() { println!("{}", S(3).f()); }
+rust unsupported | struct S(i32); type A = S; impl A { fn f() -> i32 { 4 } } fn main() { println!("{} {}", S::f(), A::f()); }
+rust unsupported | struct S<T>(T); type A = S<i32>; impl A { fn f(&self) -> i32 { self.0 } } fn main() { println!("{}", S(3).f()); }
+rust unsupported | struct S<T>(T); type A<T> = S<T>; impl<T: Copy> A<T> { fn f(&self) -> T { self.0 } } fn main() { println!("{}", S(3).f()); }
+unsupported | type A = i32; impl A { fn f(&self) -> i32 { 3 } } fn main() { }
+rust unsupported | enum E { X, Y } type A = E; impl A { const K: i32 = 3; fn f(self) -> i32 { match self { A::X => 1, Self::Y => 2 } } } fn main() { println!("{} {}", E::X.f() + E::Y.f(), E::K); }
+rust unsupported | mod m { pub struct S(pub i32); pub type A = S; } impl m::A { fn f(&self) -> i32 { self.0 } } fn main() { println!("{}", m::S(3).f()); }
+ok | mod m { pub struct S(pub i32); } use m::S as A; impl A { fn f(&self) -> i32 { self.0 } } fn main() { println!("{}", m::S(3).f()); }
+unsupported | struct S(i32); type A = S; type B = A; impl B { fn f(&self) -> i32 { self.0 } } impl S { fn f(&self) -> i32 { 9 } } fn main() { }
+rust unsupported | struct S(i32); type A = S; impl A { fn f(&self) -> i32 { self.0 } } impl S { fn g(&self) -> i32 { self.f() + 1 } } fn main() { println!("{}", S(3).g()); }
+ok | #[cfg(test)] mod a { pub fn h() -> i32 { 1 } } fn main() { let a = 5; println!("{a}"); }
+ok | #[cfg(test)] use std::collections::HashSet; fn main() { println!("HashSet"); }
+ok | #[cfg(test)] use std::collections::HashSet; fn main() { println!("HashSet: {}", 3); }
+unsupported | #[cfg(test)] use std::collections::HashSet; fn main() { let x: HashSet<i32> = HashSet::new(); }
+unsupported | #[cfg(test)] use std::mem::swap; fn main() { let (mut a, mut b) = (1, 2); swap(&mut a, &mut b); }
+ok | #[cfg(test)] use std::mem::swap; fn main() { let mut v = vec![1, 2]; v.swap(0, 1); println!("{v:?}"); }
+unsupported | #[cfg(test)] use m::K; mod m { pub const K: i32 = 3; } fn main() { println!("{K}"); }
+unsupported | #[cfg(test)] use m::K; mod m { pub const K: usize = 3; } fn main() { println!("{:>K$}", 3); }
+rust unsupported | #[cfg(test)] use m::K; mod m { pub const K: usize = 3; } fn main() { println!("K {}: K", 3); }
+private | #[cfg(test)] mod a { pub fn h() -> i32 { 1 } } fn main() { a::h(); }
+private | #[cfg(test)] mod a { pub fn h() -> i32 { 1 } } use a::h; fn main() { }
+private | #[cfg(test)] mod a { pub fn h() -> i32 { 1 } } use a as b; fn main() { }
+private | #[cfg(test)] mod a { pub fn h() -> i32 { 1 } } use self::{a}; fn main() { }
+private | #[cfg(test)] mod a { pub fn h() -> i32 { 1 } } use a::*; fn main() { }
+ok | #[cfg(test)] mod a { pub fn h() -> i32 { 1 } } struct S { a: i32 } fn main() { let s = S { a: 3 }; println!("{}", s.a); }
+private | mod k { #[cfg(test)] pub mod a { pub fn h() -> i32 { 1 } } } fn main() { k::a::h(); }
+ok | mod k { #[cfg(test)] pub mod a { pub fn h() -> i32 { 1 } } } fn main() { let a = 1; println!("{}", a); }
+ok | #[cfg(test)] fn g() {} fn main() { let g = 3; println!("{g}"); }
+unsupported | #[cfg(test)] mod a { pub struct S; } mod b { pub(in crate::a) fn f() {} } fn main() { }

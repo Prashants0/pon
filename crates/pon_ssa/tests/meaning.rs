@@ -6,7 +6,7 @@ use pon_ssa::ir::Interp;
 fn run(insts: Vec<Inst>, slots: Vec<Slot>) -> (Result<u64, Stop>, String) {
     let end = insts.len() as u32;
     let f = IrFn {
-        sym: SymId(0), locals: vec![], param_count: 0, ret: Ty::Unit, insts, slots, promises: vec![], strs: vec!["héy".into()], tables: vec![],
+        raw_access: false, sym: SymId(0), locals: vec![], param_count: 0, ret: Ty::Unit, insts, slots, promises: vec![], strs: vec!["héy".into()], tables: vec![],
         blocks: vec![Block { start: 0, end, term: Term::Return(None), loop_depth: 0 }],
     };
     let fns = [f];
@@ -51,7 +51,7 @@ fn casts_saturate() {
 fn fill_copies_unwritten_lanes() {
     use pon_ssa::{Block, Func, Node, Op, Packet, Term, Value};
     let f = Func {
-        sym: SymId(0), ret: Ty::Unit, slots: vec![Slot { size: 16, align: 4 }],
+        raw_access: false, sym: SymId(0), ret: Ty::Unit, slots: vec![Slot { size: 16, align: 4 }],
         promises: vec![], strs: vec![], tables: vec![], pool: vec![],
         nodes: vec![
             Node { ty: Ty::Usize, op: Op::SlotAddr(SlotId(0)) },

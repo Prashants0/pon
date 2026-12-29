@@ -26,26 +26,32 @@ const MODULES: &[(&str, &str)] = &[
     ("std::collections::hash_map", "HashMap DefaultHasher Entry=HashEntry VacantEntry=HashVacant OccupiedEntry=HashOccupied Iter=HashIter IterMut=HashIterMut IntoIter=HashIntoIter Keys=HashKeys Values=HashValues ValuesMut=HashValuesMut IntoKeys=HashIntoKeys IntoValues=HashIntoValues Drain=HashDrain"),
     ("std::collections::hash_set", "HashSet Iter=HashSetIter IntoIter=HashSetIntoIter Drain=HashSetDrain Union=HashUnion Intersection=HashIntersection Difference=HashDifference SymmetricDifference=HashSymmetricDifference"),
     ("std::convert", "AsRef From Into TryFrom TryInto Infallible identity"),
-    ("std::env", "args Args var VarError"),
+    ("std::env", "args Args args_os ArgsOs var VarError vars Vars vars_os VarsOs var_os current_dir set_current_dir current_exe temp_dir"),
     ("std::error", "Error"),
     ("std::fmt", "Debug Display Write=FmtWrite Formatter Arguments Result=FmtResult Error=FmtError Alignment DebugStruct DebugTuple DebugList DebugSet DebugMap"),
+    ("std::fs", "File OpenOptions Metadata FileType ReadDir DirEntry read=fs_read read_to_string=fs_string write=fs_write create_dir create_dir_all remove_file remove_dir remove_dir_all rename copy=fs_copy metadata symlink_metadata read_dir"),
+    ("std::path", "Path PathBuf Display=PathDisplay"),
+    ("std::ffi", "OsStr OsString"),
+    ("std::time", "Instant Duration SystemTime SystemTimeError TryFromFloatSecsError UNIX_EPOCH"),
+    ("std::thread", "sleep"),
     ("std::hash", "Hash Hasher DefaultHasher"),
-    ("std::io", "stdin stdout Stdin Stdout StdinLock StdoutLock Lines=IoLines Read BufRead Write=IoWrite BufWriter Error=IoError Result=IoResult read_to_string"),
+    ("std::io", "stdin stdout stderr Stderr StderrLock empty=io_empty Empty=IoEmpty repeat=io_repeat Repeat=IoRepeat copy=io_copy sink=io_sink Sink Bytes=IoBytes Split=IoSplit Take=IoTake Chain=IoChain Stdin Stdout StdinLock StdoutLock Lines=IoLines Read BufRead Write=IoWrite BufWriter BufReader Cursor IntoInnerError ErrorKind Error=IoError Result=IoResult read_to_string"),
     ("std::iter", "Iterator IntoIterator DoubleEndedIterator ExactSizeIterator Extend FromIterator Sum Product Map Filter FilterMap Inspect Enumerate Zip Chain Rev Take Skip StepBy TakeWhile SkipWhile MapWhile Scan FlatMap Flatten Peekable Fuse Cycle Copied Cloned Once Empty Repeat RepeatWith RepeatN OnceWith FromFn Successors repeat_n once_with once empty repeat repeat_with from_fn successors zip"),
-    ("std::marker", "Copy Sized PhantomData"),
+    ("std::marker", "Copy Sized Send Sync PhantomData"),
     ("std::mem", "drop swap=mem_swap replace=mem_replace take=mem_take"),
     ("std::num", "TryFromIntError ParseIntError ParseFloatError"),
     ("std::option", "Option!"),
     ("std::ops", "Add Sub Mul Div Rem BitAnd BitOr BitXor Shl Shr Neg Not AddAssign SubAssign MulAssign DivAssign RemAssign BitAndAssign BitOrAssign BitXorAssign ShlAssign ShrAssign Fn FnMut FnOnce Range RangeInclusive RangeFrom RangeTo RangeToInclusive RangeFull RangeBounds Bound Index IndexMut Deref DerefMut Drop"),
-    ("std::process", "exit!"),
-    ("std::ptr", "eq=ptr_eq"),
+    ("std::process", "exit! abort! ExitCode ExitStatus Command Stdio Output Child ChildStdin ChildStdout ChildStderr id=process_id"),
+    ("std::ptr", "eq=ptr_eq null null_mut"),
     ("std::rc", "Rc Weak"),
-    ("std::cell", "Cell RefCell Ref RefMut BorrowError BorrowMutError"),
+    ("std::cell", "Cell RefCell UnsafeCell Ref RefMut BorrowError BorrowMutError"),
     ("std::result", "Result!"),
     ("std::slice", "Iter IterMut Windows Chunks ChunksMut RChunks ChunkBy"),
     ("std::str", "FromStr from_utf8 Utf8Error ParseBoolError Chars CharIndices Bytes Lines Split SplitN SplitWhitespace MatchIndices Matches"),
     ("std::string", "String! FromUtf8Error ToString Drain=DrainText"),
     ("std::vec", "Vec! IntoIter Drain"),
+    ("std::sync::atomic", "Ordering=AtomicOrdering AtomicPtr AtomicBool AtomicU8 AtomicU16 AtomicU32 AtomicU64 AtomicUsize AtomicI8 AtomicI16 AtomicI32 AtomicI64 AtomicIsize fence compiler_fence"),
 ];
 /// The types whose names mean themselves everywhere, with their modules.
 const PLAIN: [&str; 4] = ["std::option::Option", "std::result::Result", "std::string::String", "std::vec::Vec"];
@@ -55,7 +61,13 @@ pub fn plain(path: &str) -> &str {
     PLAIN.iter().find(is).map_or(path, |p| &path[p.rfind("::").map_or(0, |i| i + 2)..])
 }
 /// What can be named without its module.
-const PRELUDE: &[&str] = &["Box", "Clone", "Copy", "Sized", "PartialEq", "Eq", "PartialOrd", "Ord", "Default", "Fn", "FnMut", "FnOnce", "ToString", "Iterator", "IntoIterator", "DoubleEndedIterator", "ExactSizeIterator", "Extend", "FromIterator", "From", "Into", "AsRef", "TryFrom", "TryInto", "Drop", "drop"];
+macro_rules! prelude {
+    ($($name:literal),*) => {
+        #[cfg(test)] const PRELUDE: &[&str] = &[$($name),*];
+        pub fn is_prelude(name: &str) -> bool { matches!(name, $($name)|*) }
+    };
+}
+prelude!("Box", "Clone", "Copy", "Sized", "Send", "Sync", "PartialEq", "Eq", "PartialOrd", "Ord", "Default", "Fn", "FnMut", "FnOnce", "ToString", "Iterator", "IntoIterator", "DoubleEndedIterator", "ExactSizeIterator", "Extend", "FromIterator", "From", "Into", "AsRef", "TryFrom", "TryInto", "Drop", "drop");
 
 fn all() -> impl Iterator<Item = (&'static str, &'static str, &'static str)> { MODULES.iter().flat_map(of_module) }
 fn of_module((module, names): &'static (&'static str, &'static str)) -> impl Iterator<Item = (&'static str, &'static str, &'static str)> {
@@ -81,12 +93,11 @@ pub fn whole(name: &str) -> Cow<'_, str> { all().find(|(_, _, flat)| *flat == na
 /// The names that everything in a path of the library means.
 pub fn inside(path: &str) -> Vec<&'static str> {
     if let Some(Sig::Struct(s)) = find(path).and_then(crate::instance::std_item).map(|f| f.1) { return s.variants.iter().flatten().map(|v| &*v.name).collect() }
-    all().filter(|(m, ..)| *m == path).map(|(_, n, _)| n).collect()
+    MODULES.iter().filter(|m| m.0 == path).flat_map(of_module).map(|(_, n, _)| n).collect()
 }
 /// Is there something in the library with this path?
 pub fn exists(path: &str) -> bool { is_module(path) || find(path).is_some() || path.rsplit_once("::").is_some_and(|(of, name)| inside(of).contains(&name)) }
 pub fn is_module(path: &str) -> bool { MODULES.iter().any(|(m, _)| m.strip_prefix(path).is_some_and(|r| r.is_empty() || r.starts_with("::"))) }
-pub fn is_prelude(name: &str) -> bool { PRELUDE.contains(&name) }
 /// The module of the library that has a path ending in this.
 pub fn module_of(name: &str) -> Option<&'static str> { MODULES.iter().map(|m| m.0).find(|m| m.strip_suffix(name).is_some_and(|r| r.ends_with("::"))) }
 /// The path of the first item of the library with this name.
@@ -181,7 +192,7 @@ impl Sigs {
     }
     /// The paths of all that the file uses.
     pub(crate) fn uses(&self) -> impl Iterator<Item = (pon_ir::SymId, &str)> {
-        self.syms.iter().enumerate().filter(|_| self.has_uses()).filter_map(|(i, s)| match &s.sig { Some(Sig::Use(path)) => Some((pon_ir::SymId(i as u32), &**path)), _ => None })
+        self.imports.iter().map(|&sym| match self.own(sym) { Some(Sig::Use(path)) => (sym, &**path), _ => unreachable!() })
     }
     /// A path with everything that `use` leaves out: it begins with `std` or something of the file. `used` is
     /// told what is looked at.
@@ -211,6 +222,19 @@ impl Sigs {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn imports_follow_edits_in_symbol_order() {
+        let mut sigs = super::Sigs::default();
+        let (a, b) = (sigs.intern("a"), sigs.intern("b"));
+        sigs.set(b, Some(super::Sig::Use("second".into())));
+        sigs.set(a, Some(super::Sig::Use("first".into())));
+        assert_eq!(sigs.uses().collect::<Vec<_>>(), [(a, "first"), (b, "second")]);
+        sigs.set(a, None);
+        sigs.set(b, Some(super::Sig::Use("changed".into())));
+        assert_eq!(sigs.uses().collect::<Vec<_>>(), [(b, "changed")]);
+        sigs.set(b, None);
+        assert!(!sigs.has_uses());
+    }
     #[test]
     fn everything_named_is_there() {
         for (m, n, flat) in super::all() { assert!(flat.is_empty() || crate::instance::std_item(flat).is_some(), "{m}::{n}") }

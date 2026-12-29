@@ -170,8 +170,11 @@ fn parse(args: &[String]) -> Result<Options, String> {
             process.extend(v.as_bytes());
             process.push(0);
         }
+        process.extend(sys::current_umask().to_le_bytes());
         process.extend(split.to_le_bytes());
+        pon_link::append_limits(&mut process);
     }
+    no_daemon |= matches!(std::env::var("PON_TEST_UNWIND").as_deref(), Ok("1" | "0"));
     Ok(Options { req: Request { process, cmd, json, time, release, target, limit, file }, out, no_daemon })
 }
 

@@ -45,7 +45,7 @@ pub enum Type {
     /// `fn(A) -> B`, as the bound `Fn(A) -> B`.
     Pointer(Box<TraitRef>),
     /// `dyn Trait + 'a`. It has no size, so it stands behind a reference or in a `Box`.
-    Dyn(Box<(TraitRef, Lt)>),
+    Dyn(Box<(TraitRef, Lt, Vec<Box<str>>)>),
     /// Not a type, but the number given for a parameter that is one.
     Number(Box<Len>),
 }
@@ -215,12 +215,13 @@ impl Type {
             Type::Open => *out += "_",
             Type::Closure(i) => { let _ = write!(out, "closure {i}"); }
             Type::Pointer(of) => { *out += "fn "; list(out, "", &of.args, " -> "); of.assoc.iter().for_each(|a| a.1.write_named(out, params)) }
-            Type::Dyn(of) => { *out += "dyn "; *out += &life(of.1); of.0.write_named(out, params); for (n, t) in &of.0.assoc { *out += ", "; *out += n; *out += " = "; t.write_named(out, params) } }
+            Type::Dyn(of) => { *out += "dyn "; *out += &life(of.1); of.0.write_named(out, params); for name in &of.2 { *out += " + "; *out += name; } for (n, t) in &of.0.assoc { *out += ", "; *out += n; *out += " = "; t.write_named(out, params) } }
         }
     }
-    /// Can `as` make this of something? It may turn into a pointer to a function, or into a `dyn Trait`.
+    /// Can `as` make this of something? It may turn into a pointer to a function, a `dyn Trait` or a slice.
     pub fn is_cast(&self) -> bool {
-        match self { Type::Pointer(_) | Type::Ref(..) | Type::RefMut(..) => true, Type::Of(of) => matches!(of.args[..], [Type::Dyn(_)]) && last(&of.name) == "Box", _ => false }
+        let loose = |t: &Type| matches!(t, Type::Dyn(_) | Type::Slice(_) | Type::Str);
+        match self { Type::Pointer(_) | Type::Ref(..) | Type::RefMut(..) => true, Type::Of(of) => matches!(&*of.name, "::RawMut" | "::RawConst") || matches!(&of.args[..], [t] if loose(t)) && matches!(last(&of.name), "Box" | "Rc" | "Weak"), _ => false }
     }
     /// Of how many types is it made?
     pub fn nodes(&self) -> usize { let mut n = 0; self.walk(&mut |_| n += 1); n }
@@ -535,7 +536,16 @@ pub fn ty(lx: &mut Lexer, diags: &mut Vec<Diag>, generic: bool, scope: &mut Scop
             return Some(Type::Pointer(Box::new(of)));
         }
         T::Impl => "`impl Trait` is only supported as the type of a parameter or result",
-        T::Star => "raw pointers are not supported",
+        T::Star => {
+            lx.next();
+            let name = match lx.tok {
+                T::Const => "::RawConst", T::Mut => "::RawMut",
+                _ => { diags.push(unexpected(lx, "`const` or `mut`")); return None }
+            };
+            lx.next();
+            let elem = ty(lx, diags, generic, scope, nest + 1)?;
+            return Some(Type::Of(Box::new(Of { name: name.into(), lives: vec![], args: vec![elem] })));
+        }
         T::Not => "the type `!` is not supported",
         T::Underscore => "the type `_` is not supported; leave the type out",
         T::OtherKw if text(lx) == b"dyn" => return object(lx, diags, scope, nest, link),
@@ -551,7 +561,7 @@ pub fn ty(lx: &mut Lexer, diags: &mut Vec<Diag>, generic: bool, scope: &mut Scop
 /// `dyn Trait + 'a`, with `dyn` as the current token.
 fn object(lx: &mut Lexer, diags: &mut Vec<Diag>, scope: &mut Scope, nest: u32, link: Link) -> Option<Type> {
     let start = lx.start;
-    let (mut found, mut life) = (None, None);
+    let (mut found, mut life, mut markers) = (None, None, vec![]);
     loop {
         lx.next();
         if lx.tok == T::Lifetime {
@@ -566,21 +576,30 @@ fn object(lx: &mut Lexer, diags: &mut Vec<Diag>, scope: &mut Scope, nest: u32, l
             let of = trait_ref(lx, diags, scope, nest + 1)?;
             scope.bound.truncate(mark);
             if group { if lx.tok != T::RParen { diags.push(unexpected(lx, "`)`")); return None } lx.next() }
-            if matches!(last(&of.name), "Send" | "Sync" | "Unpin") {
-                diags.push(diag("unsupported", at.0, at.1, format!("`{}` is not supported, because there are no threads; leave it out", last(&of.name))));
+            if last(&of.name) == "Unpin" {
+                diags.push(diag("unsupported", at.0, at.1, "`Unpin` is not supported".into()));
                 return None;
             }
-            if found.is_some() {
-                diags.push(diag("wrong-count", at.0, at.1, "a `dyn` can only be of one trait; declare one that asks for both, as in `trait Both: A + B {}`".into()));
-                return None;
-            }
-            found = Some(of);
+            // Resolve names later. An import may rename an auto trait, and
+            // the file may declare a trait of its own called Send.
+            if let Some(first) = &mut found {
+                let first: &mut TraitRef = first;
+                let mut extra = of;
+                if matches!(last(&first.name), "Send" | "Sync") || !extra.args.is_empty() || !extra.assoc.is_empty() {
+                    std::mem::swap(first, &mut extra);
+                }
+                if !extra.args.is_empty() || !extra.assoc.is_empty() || !extra.lives.is_empty() {
+                    diags.push(diag("wrong-count", at.0, at.1, "a `dyn` can only have one non-auto trait".into()));
+                    return None;
+                }
+                markers.push(extra.name);
+            } else { found = Some(of) }
         }
         if lx.tok != T::Plus || link == Link::Near { break }
     }
     let Some(of) = found else { diags.push(diag("syntax", start, lx.prev_end, "`dyn` needs the name of a trait".into())); return None };
     // In a body the compiler finds out how long what is in a `Box` lasts.
-    Some(Type::Dyn(Box::new((of, life.unwrap_or(if link == Link::No && lx.open && !scope.signature { ANON } else { LINK })))))
+    Some(Type::Dyn(Box::new((of, life.unwrap_or(if link == Link::No && lx.open && !scope.signature { ANON } else { LINK }), markers))))
 }
 
 impl Scope<'_> {
@@ -676,6 +695,11 @@ fn named(lx: &mut Lexer, diags: &mut Vec<Diag>, generic: bool, scope: &mut Scope
 /// What stands between `<` and `>`: lifetimes, types, and `Name = Type`.
 type Arguments = (Vec<Lt>, Vec<Type>, Vec<(Box<str>, Type)>);
 pub fn arguments(lx: &mut Lexer, diags: &mut Vec<Diag>, scope: &mut Scope, nest: u32) -> Option<Arguments> {
+    argument_list(lx, diags, scope, nest, None)
+}
+
+type Constraints = Vec<(Box<str>, Vec<TraitRef>)>;
+fn argument_list(lx: &mut Lexer, diags: &mut Vec<Diag>, scope: &mut Scope, nest: u32, mut constraints: Option<&mut Constraints>) -> Option<Arguments> {
     let mut all: Arguments = Default::default();
     lx.next();
     loop {
@@ -686,7 +710,18 @@ pub fn arguments(lx: &mut Lexer, diags: &mut Vec<Diag>, scope: &mut Scope, nest:
         } else {
             let start = lx.clone();
             if lx.tok == T::Ident { lx.next() }
-            if lx.tok == T::Eq && start.tok == T::Ident {
+            if lx.tok == T::Colon && start.tok == T::Ident && let Some(extra) = constraints.as_deref_mut() {
+                let name = shown(text(&start)).into();
+                lx.next();
+                let mut list = vec![];
+                if nest >= MAX_NEST { diags.push(unexpected(lx, "a less deeply nested bound")); return None }
+                loop {
+                    list.push(trait_ref(lx, diags, scope, nest + 1)?);
+                    if lx.tok != T::Plus { break }
+                    lx.next();
+                }
+                extra.push((name, list));
+            } else if lx.tok == T::Eq && start.tok == T::Ident {
                 let name = shown(text(&start)).into();
                 lx.next();
                 all.2.push((name, ty(lx, diags, true, scope, nest + 1)?));
@@ -743,6 +778,9 @@ impl Generics {
 
 /// The name of a trait with its arguments.
 pub fn trait_ref(lx: &mut Lexer, diags: &mut Vec<Diag>, scope: &mut Scope, nest: u32) -> Option<TraitRef> {
+    bound_trait(lx, diags, scope, nest, None)
+}
+fn bound_trait(lx: &mut Lexer, diags: &mut Vec<Diag>, scope: &mut Scope, nest: u32, subject: Option<&Type>) -> Option<TraitRef> {
     if !matches!(lx.tok, T::Ident | T::Up | T::SelfValue) { diags.push(unexpected(lx, "the name of a trait")); return None }
     let mut name: Box<str> = shown(text(lx)).into();
     lx.next();
@@ -754,8 +792,21 @@ pub fn trait_ref(lx: &mut Lexer, diags: &mut Vec<Diag>, scope: &mut Scope, nest:
     }
     name = scope.real(name);
     if lx.tok == T::LParen { return called(lx, diags, scope, nest, name, false) }
-    let (lives, args, assoc) = if lx.at_angle() { arguments(lx, diags, scope, nest)? } else { Default::default() };
-    Some(TraitRef { name, lives, args, assoc })
+    let mut extra = vec![];
+    let (lives, args, assoc) = if lx.at_angle() { argument_list(lx, diags, scope, nest, subject.map(|_| &mut extra))? } else { Default::default() };
+    let base = TraitRef { name, lives, args, assoc };
+    if let Some(t) = subject {
+        // T: H<O: Send> also requires <T as H>::O: Send.
+        for (i, (name, list)) in extra.iter().enumerate() {
+            if extra[..i].iter().any(|a| a.0 == *name) || base.assoc.iter().any(|a| a.0 == *name) {
+                diags.push(unexpected(lx, "a single bound per associated type"));
+                return None
+            }
+            let ty = Type::Assoc(Box::new((t.clone(), Some(base.clone()), name.clone())));
+            scope.gen_.bounds.extend(list.iter().map(|of| Bound { ty: ty.clone(), of: of.clone() }));
+        }
+    }
+    Some(base)
 }
 /// `(A, B) -> C` after `Fn`, or after `fn`, where the parameters may have names.
 fn called(lx: &mut Lexer, diags: &mut Vec<Diag>, scope: &mut Scope, nest: u32, name: Box<str>, names: bool) -> Option<TraitRef> {
@@ -857,7 +908,7 @@ pub fn bounds(lx: &mut Lexer, diags: &mut Vec<Diag>, scope: &mut Scope, nest: u3
                 let group = lx.tok == T::LParen;
                 if group { lx.next() }
                 if lx.tok == T::For { declared_lives(lx, diags, scope)?; }
-                list.push(trait_ref(lx, diags, scope, nest)?);
+                list.push(bound_trait(lx, diags, scope, nest, of.filter(|t| matches!(t, Type::Param(_))))?);
                 scope.bound.truncate(mark);
                 if group { if lx.tok != T::RParen { diags.push(unexpected(lx, "`)`")); return None } lx.next() }
             }

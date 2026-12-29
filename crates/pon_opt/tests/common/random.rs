@@ -1541,7 +1541,8 @@ impl Gen<'_> {
                     | Inst::Store { addr: a, a: b, .. } | Inst::Copy { to: a, from: b, .. }
                     | Inst::Bounds { index: a, len: b, .. } | Inst::PrintBytes { addr: a, len: b } | Inst::PanicBytes { addr: a, len: b, .. }
                     | Inst::Format { a, buf: b, .. } | Inst::FormatFixed { a, buf: b, .. } => { fix(a); fix(b) }
-                    Inst::Call { args, .. } | Inst::CallAt { args, .. } | Inst::CallC { args, .. } => args.iter_mut().for_each(fix),
+                    Inst::Fma { a, b, c, .. } => { fix(a); fix(b); fix(c) }
+                    Inst::Atomic { args, .. } | Inst::Call { args, .. } | Inst::CallAt { args, .. } | Inst::CallC { args, .. } => args.iter_mut().for_each(fix),
                     Inst::Const { .. } | Inst::Checked | Inst::Get(_) | Inst::SlotAddr(_) | Inst::StrAddr(_) | Inst::TableAddr(_) | Inst::FnAddr(_) | Inst::PrintStr(_) => {}
                 }
                 self.f.insts.push(inst);
@@ -1614,7 +1615,7 @@ pub fn program(seed: u64) -> Program {
         }
         let bare = bare && outs.is_empty();
         let mut g = Gen {
-            f: IrFn { sym: SymId(sym as u32), param_count: locals.len() as u32, locals, ret: s.ret, insts: vec![], blocks: vec![], slots: vec![], promises, strs: vec![], tables: vec![] },
+            f: IrFn { raw_access: false, sym: SymId(sym as u32), param_count: locals.len() as u32, locals, ret: s.ret, insts: vec![], blocks: vec![], slots: vec![], promises, strs: vec![], tables: vec![] },
             vectors, root, frozen_roots, given,
             sigs: if recursive { &sigs } else { &sigs[..sym] }, shapes: &shapes, objs, slices, spare: vec![], outs,
             dense, types, r: &mut r, blocks: vec![], layout: vec![], at: 0, values: 0, line: 0, depth: 0,

@@ -569,7 +569,7 @@ pub fn function(r: &mut Rng, sym: u32, sigs: &[Signature], layouts: &[Layout], r
     let pressure = r.one_in(3);
     let (many, width) = (r.one_in(5), r.pick(&[2, 5, 12]));
     let mut g = Gen {
-        f: Func { sym: SymId(sym), ret, nodes: vec![], pool: vec![], blocks: vec![], slots: vec![], promises: vec![], strs: STRS.map(String::from).to_vec(), tables: vec![] },
+        f: Func { raw_access: false, sym: SymId(sym), ret, nodes: vec![], pool: vec![], blocks: vec![], slots: vec![], promises: vec![], strs: STRS.map(String::from).to_vec(), tables: vec![] },
         sigs, layouts, memory: vec![], scope: vec![], cur: 0, trappy: r.one_in(3), calls: !r.one_in(3), pressure, floaty, line: 0, r,
     };
     for b in 0..succ.len() {

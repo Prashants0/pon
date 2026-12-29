@@ -96,6 +96,8 @@ pub enum Op {
     DivUnchecked { a: Value, b: Value },
     RemUnchecked { a: Value, b: Value },
     Float { op: FloatOp, a: Value },
+    /// Fused multiply-add: `a * b + c` with a single rounding (`F32` or `F64`).
+    Fma { a: Value, b: Value, c: Value },
     /// Unary integer bit operation. LeadingZeros/TrailingZeros/CountOnes have node
     /// type U32; SwapBytes/ReverseBits have the same type as `a`.
     Bit { op: BitOp, a: Value },
@@ -104,6 +106,7 @@ pub enum Op {
     Call { callee: SymId, args: Args },
     CallAt { args: Args },
     CallC { f: CFn, args: Args },
+    Atomic { op: pon_ir::AtomicOp, ty: Ty, args: Args },
     FnAddr(SymId),
     /// The memory operations mean what they do in `pon_ir::Inst`. The type of a
     /// Load node is what it reads; the type of `a` in Store is what it writes.
@@ -175,6 +178,8 @@ pub struct Block {
 
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
 pub struct Func {
+    /// Set also when a raw dereference was inlined into this function.
+    pub raw_access: bool,
     pub sym: SymId,
     pub ret: Ty,
     /// May contain dead entries that no block lists.
@@ -214,7 +219,8 @@ impl Op {
             Op::PrintBytes { addr, len } | Op::PanicBytes { addr, len, .. } => { f(addr); f(len) }
             Op::Format { a, buf, .. } | Op::FormatFixed { a, buf, .. } => { f(a); f(buf) }
             Op::Select { cond, a, b } => { f(cond); f(a); f(b) }
-            Op::Call { args, .. } | Op::CallAt { args } | Op::CallC { args, .. } => pool[args.start as usize..(args.start + args.len) as usize].iter().for_each(|v| f(*v)),
+            Op::Fma { a, b, c } => { f(a); f(b); f(c) }
+            Op::Call { args, .. } | Op::CallAt { args } | Op::Atomic { args, .. } | Op::CallC { args, .. } => pool[args.start as usize..(args.start + args.len) as usize].iter().for_each(|v| f(*v)),
         }
     }
     /// Can panic, print, write memory or call: must neither be removed, duplicated
@@ -228,10 +234,19 @@ impl Op {
             Op::CallC { f, .. } => !f.is_pure(),
             Op::Vector { store, .. } => *store,
             Op::Packet { kind, .. } => kind.stores(),
-            Op::Call { .. } | Op::CallAt { .. } | Op::Store { .. } | Op::Copy { .. } | Op::Bounds { .. }
+            Op::Call { .. } | Op::CallAt { .. } | Op::Atomic { .. } | Op::Store { .. } | Op::Copy { .. } | Op::Bounds { .. }
             | Op::PrintStr(_) | Op::PrintVal(_) | Op::PrintFixed { .. } | Op::PrintBytes { .. }
             | Op::Format { .. } | Op::FormatFixed { .. } | Op::PanicBytes { .. } => true,
             _ => false,
+        }
+    }
+    /// Can leave the function by a panic. Without overflow checks nothing else has `trap`.
+    pub fn can_panic(&self, ty: Ty) -> bool {
+        match self {
+            Op::Bin { op: BinOp::Div | BinOp::Rem, .. } => !ty.is_float(),
+            Op::Bin { trap, .. } | Op::Neg { trap, .. } => *trap,
+            _ => matches!(self, Op::Call { .. } | Op::CallAt { .. } | Op::Bounds { .. } | Op::PanicBytes { .. }
+                | Op::PrintStr(_) | Op::PrintVal(_) | Op::PrintFixed { .. } | Op::PrintBytes { .. }),
         }
     }
     /// Can write memory that a Load may read.
@@ -239,8 +254,8 @@ impl Op {
         match self {
             Op::Vector { store, .. } => *store,
             Op::Packet { kind, .. } => kind.stores(),
-            Op::Call { .. } | Op::CallAt { .. } | Op::Store { .. } | Op::Copy { .. } | Op::Format { .. } | Op::FormatFixed { .. } => true,
-            Op::CallC { f, .. } => !f.is_pure() && !matches!(f, CFn::Memcmp | CFn::Write | CFn::Strtod),
+            Op::Call { .. } | Op::CallAt { .. } | Op::Atomic { .. } | Op::Store { .. } | Op::Copy { .. } | Op::Format { .. } | Op::FormatFixed { .. } => true,
+            Op::CallC { f, .. } => !f.is_pure() && !matches!(f, CFn::Memcmp | CFn::Write | CFn::Strtod | CFn::Strtof),
             _ => false,
         }
     }

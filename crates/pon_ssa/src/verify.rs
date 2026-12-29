@@ -1,6 +1,18 @@
 //! Structural checks, run after every pass in tests.
 use crate::*;
 
+/// A Landing is for all in its block that can panic. That is one instruction, or none
+/// if the optimizer could do without it.
+pub fn landings(f: &Func) -> Result<(), String> {
+    let landing = |v: Value| matches!(f.node(v).op, Op::CallC { f: CFn::Landing, .. });
+    for (b, bl) in f.blocks.iter().enumerate() {
+        let ends = matches!(bl.term, Term::Branch { cond, .. } if landing(cond));
+        if bl.nodes.iter().filter(|&&v| landing(v)).count() != ends as usize { return Err(format!("b{b}: a Landing that does not end its block")) }
+        if ends && bl.nodes.iter().filter(|&&v| f.node(v).op.can_panic(f.ty(v))).count() > 1 { return Err(format!("b{b}: an instruction with the Landing of another")) }
+    }
+    Ok(())
+}
+
 pub fn verify(f: &Func) -> Result<(), String> {
     let n = f.blocks.len();
     if n == 0 { return Err("no blocks".into()); }
@@ -46,6 +58,7 @@ pub fn verify(f: &Func) -> Result<(), String> {
         if idom[b] == usize::MAX { return Err(format!("b{b}: unreachable")); }
         if idom[b] >= b { return Err(format!("b{b}: does not follow its dominator")); }
     }
+    landings(f)?;
     if let Some(s) = f.slots.iter().find(|s| !matches!(s.align, 1 | 2 | 4 | 8 | 16)) { return Err(format!("bad alignment in {s:?}")); }
     let usable = |v: Value, b: usize, i: usize| -> Result<Ty, String> {
         let Some(&Some((db, di))) = def.get(v.0 as usize) else { return Err(format!("b{b}: use of undefined {v:?}")) };
@@ -60,7 +73,7 @@ pub fn verify(f: &Func) -> Result<(), String> {
                 let floats = f.args(args).iter().filter(|&&a| f.nodes.get(a.0 as usize).is_some_and(|n| n.ty.is_float())).count();
                 if floats > 8 || args.len as usize - floats > 8 { return Err(format!("{v:?}: too many arguments")); }
             }
-            if let Op::CallC { args, .. } = node.op && (args.start + args.len) as usize > f.pool.len() { return Err(format!("{v:?}: bad argument range")); }
+            if let Op::CallC { args, .. } | Op::Atomic { args, .. } = node.op && args.start as usize + args.len as usize > f.pool.len() { return Err(format!("{v:?}: bad argument range")); }
             let mut bad = None;
             node.op.operands(&f.pool, |u| if let Err(e) = usable(u, b, i) { bad.get_or_insert(e); });
             if let Some(e) = bad { return Err(e); }
@@ -78,6 +91,7 @@ pub fn verify(f: &Func) -> Result<(), String> {
                 Op::Not(a) => !matches!(node.ty, Ty::Unit | Ty::F32 | Ty::F64) && t(a) == node.ty,
                 Op::Neg { a, trap, .. } => (node.ty.is_signed() || node.ty.is_float() && !trap) && t(a) == node.ty,
                 Op::Float { a, .. } => node.ty.is_float() && t(a) == node.ty,
+                Op::Fma { a, b, c } => node.ty.is_float() && t(a) == node.ty && t(b) == node.ty && t(c) == node.ty,
                 Op::Bit { op, a } => t(a).is_int() && !(t(a).is_signed() && t(a).bits() < 32) && match op {
                     BitOp::LeadingZeros | BitOp::TrailingZeros | BitOp::CountOnes => node.ty == Ty::U32,
                     BitOp::SwapBytes | BitOp::ReverseBits => node.ty == t(a),
@@ -92,6 +106,7 @@ pub fn verify(f: &Func) -> Result<(), String> {
                 Op::Call { .. } => true,
                 Op::CallAt { args } => f.args(args).last().is_some_and(|&a| t(a) == Ty::Usize),
                 Op::FnAddr(_) => node.ty == Ty::Usize,
+                Op::Atomic { op, ty, args } => op.ret(ty) == node.ty && op.valid(ty, &f.args(args).iter().map(|&v| t(v)).collect::<Vec<_>>()),
                 Op::CallC { f: c, args } => {
                     let (params, ret) = c.sig();
                     ret == node.ty && f.args(args).iter().map(|&a| t(a)).eq(params.iter().copied())

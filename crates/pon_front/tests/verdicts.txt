@@ -277,7 +277,7 @@ ok | fn f(x:bool)->i32{ let (y) = 1; y }
 ok | fn f(x:bool)->i32{ let y:(i32) = 1; y }
 ok | fn f(x:bool)->(i32){ 1 }
 ok | fn f(x:bool)->i32{ let y = 1 else {return 1}; y }
-rust unsupported | fn f(x:bool)->i32{ _ = 5; 1 }
+ok | fn f(x:bool)->i32{ _ = 5; 1 }
 ok | fn f(x:bool)->i32{ if (x) {1} else {2} }
 ok | fn f(x:bool)->i32{ if {x} {1} else {2} }
 ok | fn f(x:bool)->i32{ if x & {x} {1} else {2} }
@@ -532,7 +532,7 @@ ok | fn f(a: i32)->i32{ return a;; }
 ok | fn f(a: i32)->i32{ fn g(){} a }
 ok | fn f(a: i32)->i32{ const X: i32 = 1; a }
 ok | fn f(a: i32)->i32{ #[allow(unused)] let x = 1; a }
-rust unsupported | fn f(a: i32)->i32{ unsafe { a } }
+ok | fn f(a: i32)->i32{ unsafe { a } }
 syntax | fn f(a: i32)->i32{ a.await }
 bad-operator | fn f(a: i32)->i32{ a? }
 unknown-variable | fn f(a: i32)->i32{ self.a }

@@ -31,6 +31,7 @@ pub struct Lent {
 struct Thing { size: u64, frozen: bool, fresh: bool, out: bool }
 
 pub struct Slots {
+    raw_access: bool,
     /// For each value the object it points into, or NONE. Slots come first.
     pub of: Vec<u32>,
     pub private: Vec<bool>,
@@ -54,7 +55,7 @@ impl Slots {
     /// Only slots, which are private if nothing but this function's own loads,
     /// stores and copies uses their addresses.
     pub fn new(f: &Func) -> Slots {
-        let mut s = Slots { of: vec![NONE; f.nodes.len()], private: vec![true; f.slots.len()], things: vec![], slots: f.slots.len(), params: vec![] };
+        let mut s = Slots { raw_access: f.raw_access, of: vec![NONE; f.nodes.len()], private: vec![true; f.slots.len()], things: vec![], slots: f.slots.len(), params: vec![] };
         if f.slots.is_empty() { return s }
         s.follow(f, |s, op| match op {
             Op::Load { .. } | Op::Copy { .. } | Op::PrintBytes { .. } => {}
@@ -66,7 +67,7 @@ impl Slots {
     }
     /// All objects.
     pub fn all(f: &Func, lent: &[Lent]) -> Slots {
-        let mut s = Slots { of: vec![NONE; f.nodes.len()], private: vec![true; f.slots.len()], things: vec![], slots: f.slots.len(), params: f.blocks[0].params.clone() };
+        let mut s = Slots { raw_access: f.raw_access, of: vec![NONE; f.nodes.len()], private: vec![true; f.slots.len()], things: vec![], slots: f.slots.len(), params: f.blocks[0].params.clone() };
         let mut thing = |v: Value, t: Thing| { s.of[v.0 as usize] = s.private.len() as u32; s.private.push(true); s.things.push(t) };
         for p in &f.promises { if let Some(&v) = f.blocks[0].params.get(p.param as usize) { thing(v, Thing { size: p.size as u64, frozen: !p.unique, fresh: false, out: p.out }) } }
         for &v in f.blocks.iter().flat_map(|b| &b.nodes) {
@@ -134,7 +135,7 @@ pub struct Place {
     pub span: Option<(i64, i64)>,
     /// Certainly in the object that the base is, not next to it.
     pub inside: bool,
-    /// For a load or store: is it of a Usize? The contract says that a load
+    /// For a load or store: is it of a Usize? Apart from raw accesses a load
     /// finds what was written with the same type, so other stores do not matter
     /// to it. This is used only to keep apart addresses and lengths from all else.
     word: Option<bool>,
@@ -216,7 +217,8 @@ pub fn place(f: &Func, s: &Slots, addr: Value, off: i64, size: u64, range: impl 
     let id = of[at.0 as usize];
     p.base = match f.node(at).op {
         Op::SlotAddr(s) => Base::Slot(s.0),
-        Op::StrAddr(_) | Op::TableAddr(_) => Base::Text,
+        Op::StrAddr(_) => Base::Text,
+        Op::TableAddr(n) if f.tables[n as usize].writable.is_empty() => Base::Text,
         _ if id == NONE => Base::At(at),
         op => {
             if !matches!(op, Op::Param | Op::CallC { .. }) { p.index = Index::Other; span = None }
@@ -316,7 +318,7 @@ impl Write {
     pub fn hits(&self, p: &Place, s: &Slots) -> bool {
         if s.frozen(p) { return false }
         match *self {
-            Write::At(w) if w.word.is_some() && p.word.is_some() && w.word != p.word => false,
+            Write::At(w) if !s.raw_access && w.word.is_some() && p.word.is_some() && w.word != p.word => false,
             Write::At(w) => overlap(&w, p, s),
             Write::Object(id) => s.base(id) == p.base,
             Write::Shared => p.base != Base::Text && !s.alone(p),
@@ -369,17 +371,41 @@ pub fn touches(f: &Func, s: &Slots, lent: &[Lent], op: &Op, ty: Ty, range: impl 
             out(Write::Shared, true, true);
             for &a in f.args(args) { let id = s.of[a.0 as usize]; if id != NONE { out(Write::Object(id), true, true) } }
         }
+        Op::Atomic { .. } => out(Write::All, true, true),
         Op::CallC { f: c, args } => {
             let a = f.args(args);
             let mut at = |i: usize, n: Option<i64>, reads, writes| out(Write::At(some(f, s, a[i], n)), reads, writes);
             match c {
+                // Unwinding observes the complete state at this point.
+                // Carry must not postpone a store across this edge.
+                CFn::Landing => out(Write::All, true, false),
                 CFn::Memcpy | CFn::Memmove => { at(0, count(a[2]), false, true); at(1, count(a[2]), true, false) }
                 CFn::Memset => at(0, count(a[2]), false, true),
                 CFn::Memcmp => { at(0, count(a[2]), true, false); at(1, count(a[2]), true, false) }
+                CFn::Fcntl => at(2, None, true, true),
+                CFn::ExePath => { at(0, None, false, true); at(1, None, true, true) }
+                CFn::Confstr => at(1, count(a[2]), false, true),
+                CFn::ClockGetTime => at(1, None, false, true),
+                CFn::Nanosleep => { at(0, None, true, false); at(1, None, false, true) }
+                CFn::Getcwd | CFn::Pipe | CFn::ActionsInit | CFn::AttrInit => at(0, None, false, true),
+                CFn::Chdir => at(0, None, true, false),
+                CFn::AttrDrop | CFn::AttrFlags | CFn::ActionsDup | CFn::ActionsDrop | CFn::ActionsClose | CFn::Poll => at(0, None, true, true),
+                CFn::ActionsCwd | CFn::AttrDefault => { at(0, None, true, true); at(1, None, true, false) }
+                CFn::Wait => at(1, None, false, true),
+                CFn::CloneFile => at(2, None, true, false),
+                CFn::CopyFile | CFn::CopyGet | CFn::CopyFree | CFn::Spawn => out(Write::All, true, true),
+                CFn::Read => at(1, count(a[2]), false, true),
+                CFn::Stat | CFn::Lstat => { at(0, None, true, false); at(1, None, false, true) }
+                CFn::Fstat => at(1, None, false, true),
+                CFn::Rename => { at(0, None, true, false); at(1, None, true, false) }
+                CFn::Openat | CFn::Unlinkat => at(1, None, true, false),
+                CFn::Open | CFn::Mkdir | CFn::Unlink | CFn::Rmdir | CFn::Opendir => at(0, None, true, false),
                 CFn::Write => at(1, count(a[2]), true, false),
+                CFn::Fgetc => at(0, None, true, true),
+                CFn::Ungetc => at(1, None, true, true),
                 CFn::GetLine => { at(0, None, true, true); at(1, Some(8), false, true) }
                 CFn::Getenv => at(0, None, true, false),
-                CFn::Strtod => at(0, None, true, false),
+                CFn::Strtod | CFn::Strtof => at(0, None, true, false),
                 // Freed memory may be written by whoever gets it next.
                 CFn::Free | CFn::Realloc => at(0, None, true, true),
                 _ => {}
@@ -468,7 +494,7 @@ pub fn between(s: &Slots, preds: &Preds, dom: &Dom, own: &[Writes]) -> Vec<Write
 /// Does this take a call in machine code, which few registers survive?
 pub fn is_call(op: &Op, ty: Ty) -> bool {
     match op {
-        Op::Call { .. } | Op::CallAt { .. } | Op::CallC { .. } | Op::PrintStr(_) | Op::PrintVal(_) | Op::PrintFixed { .. } | Op::PrintBytes { .. }
+        Op::Call { .. } | Op::CallAt { .. } | Op::Atomic { .. } | Op::CallC { .. } | Op::PrintStr(_) | Op::PrintVal(_) | Op::PrintFixed { .. } | Op::PrintBytes { .. }
         | Op::Format { .. } | Op::FormatFixed { .. } | Op::PanicBytes { .. } => true,
         Op::Bin { op: BinOp::Rem, .. } => ty.is_float(),
         _ => false,

@@ -348,7 +348,8 @@ impl<'a> Parser<'a> {
                 self.join(&mut up, guard);
             }
             self.expect(T::FatArrow, "`=>`");
-            let blocky = matches!(self.lx.tok, T::LBrace | T::If | T::While | T::For | T::Loop | T::Match | T::Lifetime);
+            let blocky = matches!(self.lx.tok, T::LBrace | T::If | T::While | T::For | T::Loop | T::Match | T::Lifetime)
+                || self.lx.tok == T::OtherKw && text(&self.lx) == b"unsafe";
             // As at the start of a statement, `{ .. } - 1` does not go on after the `}`.
             let body = if blocky {
                 let e = self.primary();
@@ -583,7 +584,9 @@ impl<'a> Parser<'a> {
         let mut n = self.nodes[head as usize];
         while n.kind == K::Method {
             let name = self.src(self.extra[n.b as usize - 3], self.extra[n.b as usize - 2]);
-            pair |= matches!(name, b"enumerate" | b"char_indices");
+            pair = matches!(name, b"enumerate" | b"char_indices");
+            // Other methods may give other items.
+            if pair || !matches!(name, b"rev" | b"step_by" | b"skip" | b"take" | b"filter" | b"skip_while" | b"take_while" | b"inspect" | b"chain" | b"fuse") { break }
             n = self.nodes[n.a as usize];
         }
         let mut list = vec![];

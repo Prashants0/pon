@@ -1,0 +1,190 @@
+// Keep the public discriminants of std::sync::atomic::Ordering.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum AtomicOrdering { Relaxed, Release, Acquire, AcqRel, SeqCst }
+// The target-independent IR numbers Acquire before Release.
+fn ir_order(o: AtomicOrdering) -> u8 {
+    match o {
+        AtomicOrdering::Acquire => 1,
+        AtomicOrdering::Release => 2,
+        _ => o as u8,
+    }
+}
+fn load_order(o: AtomicOrdering) -> u8 {
+    match o {
+        AtomicOrdering::Release => panic!("there is no such thing as a release load"),
+        AtomicOrdering::AcqRel => panic!("there is no such thing as an acquire-release load"),
+        _ => ir_order(o),
+    }
+}
+fn store_order(o: AtomicOrdering) -> u8 {
+    match o {
+        AtomicOrdering::Acquire => panic!("there is no such thing as an acquire store"),
+        AtomicOrdering::AcqRel => panic!("there is no such thing as an acquire-release store"),
+        _ => ir_order(o),
+    }
+}
+fn failure_order(o: AtomicOrdering) -> u8 {
+    match o {
+        AtomicOrdering::Release => panic!("there is no such thing as a release failure ordering"),
+        AtomicOrdering::AcqRel => panic!("there is no such thing as an acquire-release failure ordering"),
+        _ => ir_order(o),
+    }
+}
+fn fence_order(o: AtomicOrdering) -> u8 {
+    if o == AtomicOrdering::Relaxed { panic!("there is no such thing as a relaxed fence") }
+    ir_order(o)
+}
+pub fn fence(o: AtomicOrdering) { atomic_fence(fence_order(o)) }
+pub fn compiler_fence(o: AtomicOrdering) { atomic_compiler_fence(fence_order(o)) }
+
+@int64 pub struct AtomicINT { value: INT }
+@int64 impl AtomicINT {
+    pub const fn new(value: INT) -> Self { Self { value } }
+    pub fn into_inner(self) -> INT { self.value }
+    pub fn get_mut(&mut self) -> &mut INT { &mut self.value }
+    pub fn as_ptr(&self) -> RawMut<INT> { pointer_at(address(self)) }
+    pub fn load(&self, o: AtomicOrdering) -> INT { atomic_load::<INT>(address(self), load_order(o)) }
+    pub fn store(&self, x: INT, o: AtomicOrdering) { atomic_store::<INT>(address(self), x, store_order(o)) }
+    pub fn swap(&self, x: INT, o: AtomicOrdering) -> INT { atomic_swap::<INT>(address(self), x, ir_order(o)) }
+    pub fn compare_exchange(&self, expected: INT, desired: INT, success: AtomicOrdering, failure: AtomicOrdering) -> Result<INT, INT> {
+        let old = atomic_cas::<INT>(address(self), expected, desired, ir_order(success), failure_order(failure));
+        if old == expected { Ok(old) } else { Err(old) }
+    }
+    pub fn compare_exchange_weak(&self, expected: INT, desired: INT, success: AtomicOrdering, failure: AtomicOrdering) -> Result<INT, INT> {
+        self.compare_exchange(expected, desired, success, failure)
+    }
+    pub fn fetch_add(&self, x: INT, o: AtomicOrdering) -> INT { atomic_add::<INT>(address(self), x, ir_order(o)) }
+    pub fn fetch_sub(&self, x: INT, o: AtomicOrdering) -> INT { atomic_sub::<INT>(address(self), x, ir_order(o)) }
+    pub fn fetch_and(&self, x: INT, o: AtomicOrdering) -> INT { atomic_and::<INT>(address(self), x, ir_order(o)) }
+    pub fn fetch_nand(&self, x: INT, o: AtomicOrdering) -> INT { atomic_nand::<INT>(address(self), x, ir_order(o)) }
+    pub fn fetch_or(&self, x: INT, o: AtomicOrdering) -> INT { atomic_or::<INT>(address(self), x, ir_order(o)) }
+    pub fn fetch_xor(&self, x: INT, o: AtomicOrdering) -> INT { atomic_xor::<INT>(address(self), x, ir_order(o)) }
+    pub fn fetch_min(&self, x: INT, o: AtomicOrdering) -> INT { atomic_min::<INT>(address(self), x, ir_order(o)) }
+    pub fn fetch_max(&self, x: INT, o: AtomicOrdering) -> INT { atomic_max::<INT>(address(self), x, ir_order(o)) }
+    pub fn try_update<F: FnMut(INT) -> Option<INT>>(&self, set: AtomicOrdering, fetch: AtomicOrdering, f: F) -> Result<INT, INT> {
+        self.fetch_update(set, fetch, f)
+    }
+    pub fn update<F: FnMut(INT) -> INT>(&self, set: AtomicOrdering, fetch: AtomicOrdering, mut f: F) -> INT {
+        let mut old = self.load(fetch);
+        loop {
+            match self.compare_exchange_weak(old, f(old), set, fetch) { Ok(n) => return n, Err(n) => old = n }
+        }
+    }
+    pub fn fetch_update<F: FnMut(INT) -> Option<INT>>(&self, set: AtomicOrdering, fetch: AtomicOrdering, mut f: F) -> Result<INT, INT> {
+        let mut old = self.load(fetch);
+        while let Some(v) = f(old) {
+            match self.compare_exchange_weak(old, v, set, fetch) { Ok(n) => return Ok(n), Err(n) => old = n }
+        }
+        Err(old)
+    }
+}
+@int64 impl Default for AtomicINT { fn default() -> Self { Self::new(0) } }
+@int64 impl From<INT> for AtomicINT { fn from(v: INT) -> Self { Self::new(v) } }
+@int64 impl Debug for AtomicINT { fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { Debug::fmt(&self.load(AtomicOrdering::Relaxed), f) } }
+
+pub struct AtomicBool { value: bool }
+impl AtomicBool {
+    pub const fn new(value: bool) -> Self { Self { value } }
+    pub fn into_inner(self) -> bool { self.value }
+    pub fn get_mut(&mut self) -> &mut bool { &mut self.value }
+    pub fn as_ptr(&self) -> RawMut<bool> { pointer_at(address(self)) }
+    pub fn load(&self, o: AtomicOrdering) -> bool { atomic_load::<u8>(address(self), load_order(o)) != 0 }
+    pub fn store(&self, x: bool, o: AtomicOrdering) { atomic_store::<u8>(address(self), x as u8, store_order(o)) }
+    pub fn swap(&self, x: bool, o: AtomicOrdering) -> bool { atomic_swap::<u8>(address(self), x as u8, ir_order(o)) != 0 }
+    pub fn compare_exchange(&self, expected: bool, desired: bool, success: AtomicOrdering, failure: AtomicOrdering) -> Result<bool, bool> {
+        let old = atomic_cas::<u8>(address(self), expected as u8, desired as u8, ir_order(success), failure_order(failure)) != 0;
+        if old == expected { Ok(old) } else { Err(old) }
+    }
+    pub fn compare_exchange_weak(&self, expected: bool, desired: bool, success: AtomicOrdering, failure: AtomicOrdering) -> Result<bool, bool> {
+        self.compare_exchange(expected, desired, success, failure)
+    }
+    pub fn fetch_and(&self, x: bool, o: AtomicOrdering) -> bool { atomic_and::<u8>(address(self), x as u8, ir_order(o)) != 0 }
+    pub fn fetch_or(&self, x: bool, o: AtomicOrdering) -> bool { atomic_or::<u8>(address(self), x as u8, ir_order(o)) != 0 }
+    pub fn fetch_xor(&self, x: bool, o: AtomicOrdering) -> bool { atomic_xor::<u8>(address(self), x as u8, ir_order(o)) != 0 }
+    pub fn fetch_not(&self, o: AtomicOrdering) -> bool { self.fetch_xor(true, o) }
+    pub fn fetch_nand(&self, x: bool, o: AtomicOrdering) -> bool { if x { self.fetch_not(o) } else { self.swap(true, o) } }
+    pub fn try_update<F: FnMut(bool) -> Option<bool>>(&self, set: AtomicOrdering, fetch: AtomicOrdering, f: F) -> Result<bool, bool> {
+        self.fetch_update(set, fetch, f)
+    }
+    pub fn update<F: FnMut(bool) -> bool>(&self, set: AtomicOrdering, fetch: AtomicOrdering, mut f: F) -> bool {
+        let mut old = self.load(fetch);
+        loop {
+            match self.compare_exchange_weak(old, f(old), set, fetch) { Ok(n) => return n, Err(n) => old = n }
+        }
+    }
+    pub fn fetch_update<F: FnMut(bool) -> Option<bool>>(&self, set: AtomicOrdering, fetch: AtomicOrdering, mut f: F) -> Result<bool, bool> {
+        let mut old = self.load(fetch);
+        while let Some(v) = f(old) {
+            match self.compare_exchange_weak(old, v, set, fetch) { Ok(n) => return Ok(n), Err(n) => old = n }
+        }
+        Err(old)
+    }
+}
+impl Default for AtomicBool { fn default() -> Self { Self::new(false) } }
+impl From<bool> for AtomicBool { fn from(v: bool) -> Self { Self::new(v) } }
+impl Debug for AtomicBool { fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { Debug::fmt(&self.load(AtomicOrdering::Relaxed), f) } }
+
+// The pointer is one machine word. Atomic access changes the address alone,
+// without reading the pointee or imposing any bounds on its type.
+pub struct AtomicPtr<T> { value: RawMut<T> }
+impl<T> AtomicPtr<T> {
+    pub const fn new(value: RawMut<T>) -> Self { Self { value } }
+    pub fn into_inner(self) -> RawMut<T> { self.value }
+    pub fn get_mut(&mut self) -> &mut RawMut<T> { &mut self.value }
+    pub fn as_ptr(&self) -> RawMut<RawMut<T>> { pointer_at(address(self)) }
+    pub fn load(&self, o: AtomicOrdering) -> RawMut<T> {
+        pointer_at(atomic_load::<usize>(address(self), load_order(o)))
+    }
+    pub fn store(&self, x: RawMut<T>, o: AtomicOrdering) {
+        atomic_store::<usize>(address(self), x.at, store_order(o))
+    }
+    pub fn swap(&self, x: RawMut<T>, o: AtomicOrdering) -> RawMut<T> {
+        pointer_at(atomic_swap::<usize>(address(self), x.at, ir_order(o)))
+    }
+    pub fn compare_exchange(&self, expected: RawMut<T>, desired: RawMut<T>, success: AtomicOrdering, failure: AtomicOrdering) -> Result<RawMut<T>, RawMut<T>> {
+        let old = atomic_cas::<usize>(address(self), expected.at, desired.at, ir_order(success), failure_order(failure));
+        if old == expected.at { Ok(expected) } else { Err(pointer_at(old)) }
+    }
+    pub fn compare_exchange_weak(&self, expected: RawMut<T>, desired: RawMut<T>, success: AtomicOrdering, failure: AtomicOrdering) -> Result<RawMut<T>, RawMut<T>> {
+        self.compare_exchange(expected, desired, success, failure)
+    }
+    pub fn fetch_ptr_add(&self, n: usize, o: AtomicOrdering) -> RawMut<T> {
+        self.fetch_byte_add(n.wrapping_mul(elem_size::<T>()), o)
+    }
+    pub fn fetch_ptr_sub(&self, n: usize, o: AtomicOrdering) -> RawMut<T> {
+        self.fetch_byte_sub(n.wrapping_mul(elem_size::<T>()), o)
+    }
+    pub fn fetch_byte_add(&self, n: usize, o: AtomicOrdering) -> RawMut<T> {
+        pointer_at(atomic_add::<usize>(address(self), n, ir_order(o)))
+    }
+    pub fn fetch_byte_sub(&self, n: usize, o: AtomicOrdering) -> RawMut<T> {
+        pointer_at(atomic_sub::<usize>(address(self), n, ir_order(o)))
+    }
+    pub fn fetch_and(&self, n: usize, o: AtomicOrdering) -> RawMut<T> {
+        pointer_at(atomic_and::<usize>(address(self), n, ir_order(o)))
+    }
+    pub fn fetch_or(&self, n: usize, o: AtomicOrdering) -> RawMut<T> {
+        pointer_at(atomic_or::<usize>(address(self), n, ir_order(o)))
+    }
+    pub fn fetch_xor(&self, n: usize, o: AtomicOrdering) -> RawMut<T> {
+        pointer_at(atomic_xor::<usize>(address(self), n, ir_order(o)))
+    }
+    pub fn try_update<F: FnMut(RawMut<T>) -> Option<RawMut<T>>>(&self, set: AtomicOrdering, fetch: AtomicOrdering, f: F) -> Result<RawMut<T>, RawMut<T>> {
+        self.fetch_update(set, fetch, f)
+    }
+    pub fn update<F: FnMut(RawMut<T>) -> RawMut<T>>(&self, set: AtomicOrdering, fetch: AtomicOrdering, mut f: F) -> RawMut<T> {
+        let mut old = self.load(fetch);
+        loop {
+            match self.compare_exchange_weak(old, f(old), set, fetch) { Ok(n) => return n, Err(n) => old = n }
+        }
+    }
+    pub fn fetch_update<F: FnMut(RawMut<T>) -> Option<RawMut<T>>>(&self, set: AtomicOrdering, fetch: AtomicOrdering, mut f: F) -> Result<RawMut<T>, RawMut<T>> {
+        let mut old = self.load(fetch);
+        while let Some(v) = f(old) {
+            match self.compare_exchange_weak(old, v, set, fetch) { Ok(n) => return Ok(n), Err(n) => old = n }
+        }
+        Err(old)
+    }
+}
+impl<T> Default for AtomicPtr<T> { fn default() -> Self { Self::new(null_mut()) } }
+impl<T> From<RawMut<T>> for AtomicPtr<T> { fn from(v: RawMut<T>) -> Self { Self::new(v) } }

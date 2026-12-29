@@ -75,8 +75,9 @@ thread_local! {
     static GEN: Cell<Option<Box<Gen>>> = const { Cell::new(None) };
 }
 
-pub fn compile(f: &IrFn) -> CompiledFn {
+pub fn compile(f: &IrFn, platform: pon_ir::Platform) -> CompiledFn {
     let mut g = GEN.take().unwrap_or_default();
+    g.lse = platform.has_lse();
     g.far = false;
     let out = g.run(f).unwrap_or_else(|| {
         // Some conditional branch could not reach its target. Use the long
@@ -202,6 +203,8 @@ struct Loop { start: u32, end: u32 }
 
 #[derive(Default)]
 struct Gen {
+    lse: bool,
+    unwinds: bool,
     far: bool,
     blocks: Vec<BlockInfo>,
     locals: Vec<LocalInfo>,
@@ -257,6 +260,12 @@ struct Gen {
     strs: Vec<Vec<u8>>,
     fixes: Vec<Fix>,
     stubs: Vec<Stub>,
+    pads: Vec<(u32, u32)>,
+    trap_pads: Vec<(usize, u32)>,
+    /// Where the code of the last IR block begins, and its first stub: a repeated
+    /// loop condition is not part of the block it is repeated in.
+    begin: (u32, usize),
+    resumes: Vec<u32>,
     /// Index and length of failed `Inst::Bounds`.
     bounds: Vec<(Operand, Operand)>,
     /// Arguments of a call that are not in registers yet; empty in between.
@@ -291,7 +300,7 @@ fn is_print(i: &Inst) -> bool {
 /// Whether the instruction is, or may be, implemented by a call.
 fn is_call(i: &Inst) -> bool {
     match i {
-        Inst::Call { .. } | Inst::CallAt { .. } | Inst::CallC { .. } | Inst::Format { .. } | Inst::FormatFixed { .. } => true,
+        Inst::Call { .. } | Inst::CallAt { .. } | Inst::Atomic { .. } | Inst::CallC { .. } | Inst::Format { .. } | Inst::FormatFixed { .. } => true,
         Inst::Bin { op: BinOp::Rem, ty, .. } if ty.is_float() => true,
         Inst::Copy { size, .. } => *size > MAX_INLINE_COPY,
         i => is_print(i),
@@ -313,6 +322,9 @@ impl Gen {
             // Most functions have none. Now their intervals begin at the start.
             self.scan_insts(f, regular);
         }
+        self.unwinds = cleanup() && (!self.calls.is_empty() || f.blocks.iter().any(|b| matches!(b.term, Term::Panic { .. }))
+            || f.insts.iter().any(|i| matches!(i, Inst::PanicBytes { .. } | Inst::Bounds { .. }
+                | Inst::Bin { trap: true, .. } | Inst::Bin { op: BinOp::Div | BinOp::Rem, .. } | Inst::Neg { trap: true, .. })));
         self.allocate(f);
         self.emit(f);
         self.finish()
@@ -508,6 +520,12 @@ impl Gen {
                         self.set_type(i, ty);
                         self.count_use(a, last_call, weight);
                     }
+                    Inst::Fma { ty, a, b, c } => {
+                        self.set_type(i, ty);
+                        self.count_use(a, last_call, weight);
+                        self.count_use(b, last_call, weight);
+                        self.count_use(c, last_call, weight);
+                    }
                     Inst::Bit { op, ty, a } => {
                         let ret = match op {
                             BitOp::LeadingZeros | BitOp::TrailingZeros | BitOp::CountOnes => Ty::U32,
@@ -523,6 +541,10 @@ impl Gen {
                     }
                     Inst::Call { ref args, ret, .. } | Inst::CallAt { ref args, ret } => {
                         self.set_type(i, ret);
+                        self.scan_args(f, args, last_call, weight);
+                    }
+                    Inst::Atomic { op, ty, ref args } => {
+                        self.set_type(i, op.ret(ty));
                         self.scan_args(f, args, last_call, weight);
                     }
                     Inst::CallC { f: c, ref args } => {
@@ -1154,11 +1176,14 @@ impl Gen {
         self.strs.clear();
         self.fixes.clear();
         self.stubs.clear();
+        self.pads.clear();
+        self.trap_pads.clear();
+        self.resumes.clear();
         self.bounds.clear();
         self.rets.clear();
         self.panics.clear();
         self.flags = NONE;
-        let past_entry = self.early_return(f);
+        let past_entry = if self.unwinds { self.early = 0; None } else { self.early_return(f) };
 
         for p in 0..f.param_count as usize {
             let l = self.locals[p];
@@ -1318,6 +1343,16 @@ impl Gen {
         }
         match *term {
             Term::Jump(_) => unreachable!(),
+            Term::Branch { cond, then, els } if matches!(f.insts[cond.0 as usize], Inst::CallC { f: CFn::Landing, .. }) => {
+                let pad = self.blocks[then.0 as usize].fwd;
+                let (start, first_stub) = self.begin;
+                for (pc, _) in Platform::host().unwind_sites(&self.code[start as usize..], 0) {
+                    self.pads.push((start + pc / 4, pad));
+                }
+                for k in first_stub..self.stubs.len() { self.trap_pads.push((k, pad)) }
+                let to = self.blocks[els.0 as usize].fwd;
+                if to != next { self.goto(to) }
+            }
             Term::Branch { cond, then, els } => self.branch(cond, then, els, next),
             Term::Return(v) => {
                 if let Some(v) = v {
@@ -1423,6 +1458,7 @@ impl Gen {
     /// Emits the instructions of a block, without its terminator.
     fn body(&mut self, f: &IrFn, b: usize) {
         let blk = &f.blocks[b];
+        self.begin = (self.here(), self.stubs.len());
         self.end = blk.end;
         self.returned = if let Term::Return(Some(v)) = blk.term { v.0 } else { NONE };
         self.branched_on = if let Term::Branch { cond, .. } = blk.term { cond.0 } else { NONE };
@@ -1455,8 +1491,20 @@ impl Gen {
                     self.returned(i, ret);
                 }
                 Inst::FnAddr(s) => self.define(i, Kind::Func, s.0 as u64),
+                Inst::Atomic { op, ty, ref args } => {
+                    let order = |i: usize| match args.get(i).map(|v| &f.insts[v.0 as usize]) {
+                        Some(Inst::Const { bits, .. }) => *bits, _ => 4,
+                    };
+                    self.save_flags();
+                    self.arguments(0, args);
+                    crate::atomic::emit(&mut self.code, self.lse, op, ty, order(op.inputs()), order(op.inputs() + 1));
+                    self.returned(i, op.ret(ty));
+                }
+                Inst::CallC { f: CFn::Landing, .. } => {}
+                Inst::CallC { f: CFn::Resume, .. } => { self.resumes.push(self.here()); self.push(B) }
                 Inst::CallC { f: c, ref args } => self.call(i, Target::Import(Import::C(c)), args, c.sig().1),
                 Inst::Float { op, ty, a } => self.float_op(f, i, op, ty, a),
+                Inst::Fma { ty, a, b, c } => self.fma_op(f, i, ty, a, b, c),
                 Inst::Bit { op, ty, a } => self.bit_op(f, i, op, ty, a),
                 Inst::Rotate { left, ty, a, b } => self.rotate_op(f, i, left, ty, a, b),
                 Inst::MulHi { ty, a, b } => self.mul_hi_op(f, i, ty, a, b),
@@ -2267,6 +2315,47 @@ impl Gen {
         self.push(fp_s(fp2(opcode, d - D0, n - D0), single));
     }
 
+    fn fma_op(&mut self, f: &IrFn, i: u32, ty: Ty, a: Value, b: Value, c: Value) {
+        let single = ty == Ty::F32;
+        let (a, b, c) = (self.root(a), self.root(b), self.root(c));
+        if let (Some(p), Some(q), Some(r)) = (self.constant(a), self.constant(b), self.constant(c)) {
+            self.release(a);
+            self.release(b);
+            self.release(c);
+            let bits = if single {
+                f32::from_bits(p as u32).mul_add(f32::from_bits(q as u32), f32::from_bits(r as u32)).to_bits() as u64
+            } else {
+                f64::from_bits(p).mul_add(f64::from_bits(q), f64::from_bits(r)).to_bits()
+            };
+            self.define(i, Kind::Const, bits);
+            return;
+        }
+        if self.vals[i as usize].uses == 0 {
+            self.release(a);
+            self.release(b);
+            self.release(c);
+            return;
+        }
+        let mut scratch = D31;
+        let mut load = |s: &mut Self, root: u32| -> u32 {
+            if s.vals[root as usize].kind == Kind::Const {
+                let data = s.vals[root as usize].data;
+                s.release(root);
+                let r = scratch;
+                s.load_const(r, data);
+                scratch = D30;
+                r
+            } else {
+                s.reg(root)
+            }
+        };
+        let n = load(self, a);
+        let m = load(self, b);
+        let acc = load(self, c);
+        let d = self.dst(f, i, false);
+        self.push(fp_s(fmadd(d - D0, n - D0, m - D0, acc - D0), single));
+    }
+
     fn bit_op(&mut self, f: &IrFn, i: u32, op: BitOp, ty: Ty, a: Value) {
         let a = self.root(a);
         let bits = ty.bits();
@@ -2930,13 +3019,23 @@ impl Gen {
         self.push(B);
     }
 
+    fn trap_site(&mut self, k: usize, pos: Pos, routine: Runtime) {
+        if let Ok(i) = self.trap_pads.binary_search_by_key(&k, |p| p.0) {
+            mov_imm(&mut self.code, 1, pos.line as u64);
+            mov_imm(&mut self.code, 2, pos.col as u64);
+            self.load_target(3, Target::FnLine);
+            self.branch_link(Target::Runtime(routine));
+            self.pads.push((self.here(), self.trap_pads[i].1));
+        } else { self.panic_at(pos) }
+    }
+
     fn trap_stubs(&mut self) {
         for k in 0..self.stubs.len() {
             let Stub { trap, pos, .. } = self.stubs[k];
             if trap < FIRST_BOUNDS {
                 self.stubs[k].target = self.here();
                 mov_imm(&mut self.code, 0, trap as u64);
-                self.panic_at(pos);
+                self.trap_site(k, pos, Runtime::Panic);
             }
         }
         self.panic_tail(Runtime::Panic);
@@ -2949,7 +3048,7 @@ impl Gen {
                 self.stubs[k].target = self.here();
                 let (index, len) = self.bounds[(trap - FIRST_BOUNDS) as usize];
                 self.move_pair(index, len);
-                self.panic_at(pos);
+                self.trap_site(k, pos, Runtime::PanicBounds);
             }
         }
         self.panic_tail(Runtime::PanicBounds);
@@ -2996,7 +3095,7 @@ impl Gen {
     /// Final once no more spills can happen.
     fn frame(&self) -> (u32, u32) {
         let (x, d) = self.callee_pairs();
-        ((x + d + !self.calls.is_empty() as u32) * 16, (self.slot_count * 8 + 15) & !15)
+        ((x + d + (self.unwinds || !self.calls.is_empty()) as u32) * 16, (self.slot_count * 8 + 15) & !15)
     }
 
     /// How many pairs of x and d registers to save.
@@ -3008,7 +3107,7 @@ impl Gen {
     /// Callee-saved registers to save, in pairs.
     fn save_pairs(&self) -> impl DoubleEndedIterator<Item = (u32, u32)> + use<> {
         let (x, d) = self.callee_pairs();
-        let frame_record = (!self.calls.is_empty()).then_some((FP, LR));
+        let frame_record = (self.unwinds || !self.calls.is_empty()).then_some((FP, LR));
         // An odd count also saves one register that is not used. That needs no
         // extra instruction, and the numbers of both kinds are even, so it
         // always exists.
@@ -3031,6 +3130,11 @@ impl Gen {
             self.code[at as usize] = B;
             patch(&mut self.code, at, start);
         }
+        self.restore(saved, body);
+        self.push(RET);
+    }
+
+    fn restore(&mut self, saved: u32, body: u32) {
         move_sp(&mut self.code, body, true);
         for (k, (a, b)) in self.save_pairs().enumerate().skip(1) {
             let at = 16 * k as i32;
@@ -3040,7 +3144,6 @@ impl Gen {
             let by = saved as i32;
             self.push(if a >= D0 { ldp_d_post(a - D0, b - D0, SP, by) } else { ldp_post(a, b, SP, by) });
         }
-        self.push(RET);
     }
 
     fn finish(&mut self) -> Option<CompiledFn> {
@@ -3062,6 +3165,22 @@ impl Gen {
             }
         }
 
+        let mut unwind = vec![];
+        if self.unwinds {
+            let pop = self.here();
+            for &at in &self.resumes { assert!(patch(&mut self.code, at, pop)) }
+            let (saved, body) = self.frame();
+            self.restore(saved, body);
+            self.relocs.push(Reloc { at: self.here(), kind: RelocKind::Branch26, target: Target::Runtime(Runtime::Unwind) });
+            self.push(B);
+            let shift = head.len() as u32;
+            unwind = Platform::host().unwind_sites(&self.code, pop);
+            for &(pc, pad) in &self.pads {
+                let k = unwind.binary_search_by_key(&(pc * 4), |e| e.0).expect("cleanup at a non-call");
+                unwind[k].1 = self.blocks[pad as usize].label * 4;
+            }
+            for (pc, dst) in &mut unwind { *pc += shift * 4; *dst += shift * 4; }
+        }
         let early = self.early as usize;
         let mut code = Vec::with_capacity(self.code.len() + head.len());
         code.extend_from_slice(&self.code[..early]);
@@ -3071,6 +3190,7 @@ impl Gen {
         let shift = head.len() as u32;
         self.head = head;
         Some(CompiledFn {
+            callers: vec![], unwind,
             code: Code::Arm64(code),
             relocs: self.relocs.iter().map(|r| Reloc { at: r.at + shift, ..*r }).collect(),
             strs: std::mem::take(&mut self.strs),
