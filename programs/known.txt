@@ -24,8 +24,5 @@ found/n06 lifetimes, being repaired
 found/n07 constants, being repaired
 found/n08 constants, being repaired
 found/n09 items, being repaired
-found/n10 coercions, being repaired
-found/n11 moves, being repaired
-found/n12 patterns, being repaired
 found/wa05 endless types, being repaired
 found/wa08 endless types, being repaired

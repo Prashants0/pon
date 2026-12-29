@@ -217,8 +217,10 @@ pub mod special {
     pub const DROPPED: u8 = 216;
     /// Free what is in a `Box`, but not its memory.
     pub const EMPTIED: u8 = 217;
-    /// Fixed array width for flattened iterators, or usize::MAX for a variable width.
+    /// Fixed array width for flattened iterators, usize::MAX - 1 for an `Option` or `Result`, or usize::MAX for a variable width.
     pub const ARRAY_LENGTH: u8 = 219;
+    /// `Types::iterator_kind`.
+    pub const KIND_OF: u8 = 220;
 }
 pub mod range { pub const OPEN: u8 = 0; pub const CLOSED: u8 = 1; pub const OTHER: u8 = 2; }
 /// What it means for a Print: where the text goes.

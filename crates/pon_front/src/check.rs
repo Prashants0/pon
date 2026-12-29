@@ -779,7 +779,15 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
                 self.let_pattern(s, n);
             } else if n.flags & SEMI != 0 {
                 // A reference may be a statement, though it is of no use.
-                if n.kind == K::Ref { self.any(s, Exp::None); } else { self.expr(s, Exp::None); }
+                if n.kind == K::Ref { self.any(s, Exp::None); } else {
+                    let t = self.expr(s, Exp::None);
+                    // A discarded place moves even a mutable reference. Track it as
+                    // for a binding, including the last expression of a block.
+                    if matches!(n.kind, K::Path | K::Field | K::Index | K::Deref | K::Block)
+                        && !self.c.keeps && self.tt.kind(self.res(t)) == Some(Kind::RefMut) {
+                        self.keep(s, self.res(t));
+                    }
+                }
             } else {
                 let t = self.expr(s, Exp::Has(UNIT));
                 self.coerce(s, t, UNIT);
@@ -2728,7 +2736,7 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
         }
         let op = match name {
             b"order" => special::ORDER, b"total" => special::TOTAL, b"default_of" => special::DEFAULT, b"cloned" => special::CLONED,
-            b"array_length" => special::ARRAY_LENGTH, b"step" => special::STEP, b"address" => special::ADDRESS, b"extent" => special::EXTENT, b"refer" => special::REFER, b"read" => special::READ, b"write" => special::WRITE, b"blank" => special::BLANK, b"zeroed" => special::ZEROED, b"copy" => special::COPY, b"ordering" => special::ORDERING, b"shown" => special::SHOWN, b"shown_debug" => special::SHOWN_DEBUG, b"hashed" => special::HASHED, b"dropped" => special::DROPPED, b"emptied" => special::EMPTIED,
+            b"array_length" => special::ARRAY_LENGTH, b"kind_of" => special::KIND_OF, b"step" => special::STEP, b"address" => special::ADDRESS, b"extent" => special::EXTENT, b"refer" => special::REFER, b"read" => special::READ, b"write" => special::WRITE, b"blank" => special::BLANK, b"zeroed" => special::ZEROED, b"copy" => special::COPY, b"ordering" => special::ORDERING, b"shown" => special::SHOWN, b"shown_debug" => special::SHOWN_DEBUG, b"hashed" => special::HASHED, b"dropped" => special::DROPPED, b"emptied" => special::EMPTIED,
             _ => return None,
         };
         let mut of = self.ret;
@@ -2740,14 +2748,14 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
             special::ORDER => I32,
             special::TOTAL | special::SHOWN | special::SHOWN_DEBUG => self.ret,
             special::ORDERING => self.tt.named("Ordering").unwrap_or(ERR),
-            special::ARRAY_LENGTH | special::STEP | special::BLANK | special::ZEROED | special::COPY | special::DROPPED => {
+            special::ARRAY_LENGTH | special::KIND_OF | special::STEP | special::BLANK | special::ZEROED | special::COPY | special::DROPPED => {
                 let at = (n.b + n.c) as usize;
                 let of = if n.op == TYPED { self.written(BIG_TY, self.p.extra[at]) } else { None };
                 // Lowering finds the type there.
                 self.p.nodes[id as usize].a = self.c.tys.len() as u32;
                 self.p.nodes.push(Node { kind: K::Err, ..n });
                 self.c.tys.push(of.unwrap_or(ERR));
-                match op { special::ARRAY_LENGTH | special::STEP => USIZE, special::COPY | special::DROPPED => UNIT, _ => of.unwrap_or(ERR) }
+                match op { special::ARRAY_LENGTH | special::KIND_OF | special::STEP => USIZE, special::COPY | special::DROPPED => UNIT, _ => of.unwrap_or(ERR) }
             }
             special::ADDRESS | special::EXTENT => USIZE,
             special::REFER | special::READ => { self.made.push(id); self.new_var(ANY) }
@@ -3020,6 +3028,7 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
     fn refer(&mut self, a: u32, mut t: Tv, want: Tv, call: bool) -> bool {
         let Some((target, to)) = self.pointee(want) else { return false };
         if self.is_exact(a) && !self.unify(t, want) { self.mismatch(a, t, want, false); return false }
+        let original = t;
         // For a `dyn`, rustc takes nothing away: it is a reference to it, or to something that has its trait.
         let object = self.tt.is_object(to);
         if !object && !self.is_unknown(to) && !self.is_reference(to) { t = self.shorter(a, t, target) }
@@ -3079,6 +3088,13 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
         if object && have != to {
             let want = self.tt.def(target, to, 0);
             return self.become_object(a, want, have, to);
+        }
+        // Array unsizing applies directly to a reference. Deref coercion
+        // may reach a slice (e.g. through Vec), but cannot also unsize.
+        if t != original && self.tt.kind(have) == Some(Kind::Array) && self.tt.kind(to) == Some(Kind::Slice)
+            && self.behind(original) != have {
+            self.mismatch(a, original, want, false);
+            return false;
         }
         if self.fits(have, to) {
             let slice = self.tt.kind(to) == Some(Kind::Slice) && self.tt.kind(have) != Some(Kind::Slice);

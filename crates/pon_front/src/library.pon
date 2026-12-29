@@ -40,11 +40,19 @@ fn reserve(count: usize, size: usize) -> usize {
 fn widen(list: usize, more: usize, size: usize) {
     let cap = load_usize(list + 8);
     let len = load_usize(list + 16);
-    if size == 0 || cap - len >= more { return; }
+    if size == 0 { if more > 18446744073709551615 - len { overflow() } return; }
+    if cap - len >= more { return; }
     if more > 9223372036854775807 / size - len { overflow() }
     let new = if size == 1 { grown_bytes(cap, len + more) } else { grown(cap, len + more) };
     store_usize(list, resize(load_usize(list), new, size));
     store_usize(list + 8, new);
+}
+// The same, but not more than needed.
+fn widen_exactly(list: usize, more: usize, size: usize) {
+    let len = load_usize(list + 16);
+    if size == 0 || load_usize(list + 8) - len >= more || more > 9223372036854775807 / size - len { return widen(list, more, size); }
+    store_usize(list, resize(load_usize(list), len + more, size));
+    store_usize(list + 8, len + more);
 }
 fn fresh(bytes: usize) -> usize {
     let to = malloc(bytes);

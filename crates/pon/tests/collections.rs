@@ -53,3 +53,5 @@ fn cells() { same_as_rust("cells") }
 fn cell_drops() { same_as_rust("cell_drops") }
 #[test]
 fn bytes() { same_as_rust("bytes") }
+#[test]
+fn calls() { same_as_rust("calls") }

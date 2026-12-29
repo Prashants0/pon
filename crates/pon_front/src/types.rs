@@ -600,6 +600,39 @@ impl<'s> Types<'s> {
     }
     pub fn fields_of(&self, s: &Struct) -> &[Field<'s>] { &self.fields[s.first as usize..(s.first + s.count) as usize] }
 
+    /// How many items `into_iter` gives: the length of an array, u64::MAX - 1 for one at most, u64::MAX if nobody knows.
+    pub fn width_of(&self, t: Tv) -> u64 {
+        match self.get(t) {
+            Some(d) if matches!(d.kind, Kind::Ref | Kind::RefMut) => self.width_of(d.elem),
+            Some(d) if matches!(d.kind, Kind::Option | Kind::Result) => u64::MAX - 1,
+            Some(d) if d.kind == Kind::Array => d.len,
+            _ => u64::MAX,
+        }
+    }
+    /// What Rust's library knows of its own iterators. That decides when `size_hint` is called and what `zip` runs,
+    /// which programs can see. 1: `size_hint` is right, so there is room for all from the start. 2: `zip` takes the
+    /// items by number, so it knows of the end of one before it takes from the other. 4: the program makes the items.
+    pub fn iterator_kind(&self, t: Tv) -> u64 {
+        let Some(s) = self.as_struct(t).filter(|s| crate::is_std(s.sym)) else {
+            return self.get(t).filter(|d| d.kind == Kind::RefMut).map_or(0, |d| self.iterator_kind(d.elem) & 1);
+        };
+        let of = |i: usize| self.iterator_kind(s.args[i]);
+        match self.sigs.name(s.sym) {
+            "Iter" | "IterMut" | "Windows" | "Chunks" | "ChunksMut" | "RChunks" | "Bytes" | "DequeIter" | "DequeIterMut" => 3,
+            "Range" => if s.args[0] == CHAR { 1 } else { 3 },
+            "Map" | "Cloned" => of(0) | 4,
+            "Copied" | "Enumerate" | "Skip" | "Fuse" => of(0),
+            "Zip" => of(0) & of(1) & 3 | (of(0) | of(1)) & 4,
+            "Chain" => of(0) & of(1) & 1,
+            "Rev" | "Take" | "StepBy" | "Peekable" => of(0) & 1,
+            "FlatMap" if self.width_of(s.args[1]) < u64::MAX - 1 => of(0) & 1,
+            "RangeInclusive" | "RangeFrom" | "Once" | "OnceWith" | "RepeatN" | "Repeat" | "RepeatWith" | "Empty" | "IntoIter" | "ArrayIter" | "Drain"
+            | "DequeIntoIter" | "BTreeIter" | "BTreeIterMut" | "BTreeIntoIter" | "BTreeKeys" | "BTreeValues" | "BTreeValuesMut" | "BTreeSetIter"
+            | "BTreeSetIntoIter" => 1,
+            _ => 0,
+        }
+    }
+
     /// Has it this trait? Lists take most of them over from their elements, and `&` from what it
     /// leads to. Open types count as numbers.
     pub fn has(&self, vars: &Vars, t: Tv, k: Known) -> bool {

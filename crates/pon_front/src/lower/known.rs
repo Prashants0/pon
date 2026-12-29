@@ -448,10 +448,11 @@ impl Lower<'_, '_, '_> {
                 self.finish(NO_VALUE, unit(to))
             }
             special::ARRAY_LENGTH => {
-                let t = self.c.ty(n.a);
-                let t = if self.tt.is_ref(t) { self.elem(t) } else { t };
-                let width = self.tt.get(t).filter(|d| d.kind == Kind::Array).map_or(u64::MAX, |d| d.len);
-                let v = self.constant(Ty::Usize, width);
+                let v = self.constant(Ty::Usize, self.tt.width_of(self.c.ty(n.a)));
+                self.finish(v, to)
+            }
+            special::KIND_OF => {
+                let v = self.constant(Ty::Usize, self.tt.iterator_kind(self.c.ty(n.a)));
                 self.finish(v, to)
             }
             special::STEP => {
