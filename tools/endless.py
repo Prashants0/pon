@@ -202,7 +202,7 @@ def look(job):
         # Rust has limits of its own, and its time for some of these has none.
         code, _, err = run(60, 'rustc', '--edition', '2024', '-Awarnings', src, '-o', d + '/r')
         if code < 0: return name, 'accepted, no end with rustc', ''
-        if code: return name, 'accepted' if re.search('recursion limit|overflow evaluating|overflow while adding drop-check|type-length|too big for', err) else 'WRONG ACCEPT', err[:200]
+        if code: return name, 'accepted' if re.search('recursion limit|overflow evaluating|type-length|too big for', err) else 'WRONG ACCEPT', err[:200]
         if mode == 'check' or 'println' not in text: return name, 'accepted', ''
         want, got = run(SECONDS, d + '/r'), run(SECONDS, d + '/p')
         return (name, 'same', '') if want[:2] == got[:2] else (name, 'DIFFERENT', f'{got[0]} {got[1][-60:]!r}, rustc {want[0]} {want[1][-60:]!r}')

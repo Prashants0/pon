@@ -1,0 +1,350 @@
+// Shared POSIX socket operations. The selected platform supplies the ABI,
+// option numbers and descriptor creation functions alongside this file.
+fn sys_pack_addr(addr: SocketAddr, buf: &mut [u8; 128]) -> u32 {
+    let at = address(&mut buf[..]);
+    match addr {
+        SocketAddr::V4(v4) => {
+            sys_net_header(at, false);
+            let p = v4.port();
+            buf[2] = (p >> 8) as u8;
+            buf[3] = p as u8;
+            let o = v4.ip().octets();
+            buf[4] = o[0];
+            buf[5] = o[1];
+            buf[6] = o[2];
+            buf[7] = o[3];
+            16
+        }
+        SocketAddr::V6(v6) => {
+            sys_net_header(at, true);
+            let p = v6.port();
+            buf[2] = (p >> 8) as u8;
+            buf[3] = p as u8;
+            store_u32(at + 4, v6.flowinfo());
+            let o = v6.ip().octets();
+            let mut i = 0usize;
+            while i < 16 {
+                buf[8 + i] = o[i];
+                i += 1;
+            }
+            store_u32(at + 24, v6.scope_id());
+            28
+        }
+    }
+}
+
+fn sys_unpack_addr(at: usize, len: u32) -> IoResult<SocketAddr> {
+    if len < 2 { return Err(io_message(ErrorKind::InvalidInput, "invalid socket address")); }
+    let fam = sys_net_family(at);
+    if fam == 2 && len >= 16 {
+        let port = ((load_u8(at + 2) as u16) << 8) | (load_u8(at + 3) as u16);
+        let ip = Ipv4Addr::new(load_u8(at + 4), load_u8(at + 5), load_u8(at + 6), load_u8(at + 7));
+        return Ok(SocketAddr::V4(SocketAddrV4::new(ip, port)));
+    }
+    if fam == sys_net_inet6() && len >= 28 {
+        let port = ((load_u8(at + 2) as u16) << 8) | (load_u8(at + 3) as u16);
+        let flowinfo = load_u32(at + 4);
+        let mut o = [0u8; 16];
+        let mut i = 0usize;
+        while i < 16 {
+            o[i] = load_u8(at + 8 + i);
+            i += 1;
+        }
+        let scope_id = load_u32(at + 24);
+        return Ok(SocketAddr::V6(SocketAddrV6::new(Ipv6Addr::from(o), port, flowinfo, scope_id)));
+    }
+    Err(io_message(ErrorKind::InvalidInput, "invalid socket address"))
+}
+
+fn sys_net_bind(fd: i32, addr: SocketAddr, reuse: bool) -> IoResult<()> {
+    if reuse {
+        let one = 1i32;
+        sys_status(c_setsockopt(fd, sys_net_sol_socket(), sys_net_reuseaddr(), address(&one), 4))?;
+    }
+    let mut raw = [0u8; 128];
+    let len = sys_pack_addr(addr, &mut raw);
+    sys_status(c_bind(fd, address(&raw[..]), len))
+}
+
+fn sys_net_listen(fd: i32, backlog: i32) -> IoResult<()> {
+    sys_status(c_listen(fd, backlog))
+}
+
+fn sys_net_accept(fd: i32) -> IoResult<(i32, SocketAddr)> {
+    let mut raw = [0u8; 128];
+    loop {
+        let mut len = 128u32;
+        let client = sys_net_accept_fd(fd, address(&mut raw[..]), address(&mut len));
+        if client >= 0 {
+            let client = sys_net_prep(client)?;
+            let addr = match sys_unpack_addr(address(&raw[..]), len) {
+                Ok(a) => a,
+                Err(e) => { c_close(client); return Err(e); }
+            };
+            return Ok((client, addr));
+        }
+        let err = IoError::last_os_error();
+        if err.kind() != ErrorKind::Interrupted { return Err(err); }
+    }
+}
+
+fn sys_net_connect(fd: i32, addr: SocketAddr) -> IoResult<()> {
+    let mut raw = [0u8; 128];
+    let len = sys_pack_addr(addr, &mut raw);
+    loop {
+        match sys_status(c_connect(fd, address(&raw[..]), len)) {
+            Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+            result => return result,
+        }
+    }
+}
+
+fn sys_net_connect_timeout(fd: i32, addr: SocketAddr, timeout: Duration) -> IoResult<()> {
+    sys_net_set_nonblocking(fd, true)?;
+    let mut raw = [0u8; 128];
+    let len = sys_pack_addr(addr, &mut raw);
+    let result = sys_status(c_connect(fd, address(&raw[..]), len));
+    sys_net_set_nonblocking(fd, false)?;
+    match result {
+        Ok(()) => return Ok(()),
+        Err(e) if e.kind() == ErrorKind::InProgress => {}
+        Err(e) => return Err(e),
+    }
+    if timeout.is_zero() {
+        return Err(io_message(ErrorKind::InvalidInput, "cannot set a 0 duration timeout"));
+    }
+    let start = Instant::now();
+    loop {
+        let elapsed = start.elapsed();
+        if elapsed >= timeout {
+            return Err(io_message(ErrorKind::TimedOut, "connection timed out"));
+        }
+        let rem = timeout - elapsed;
+        let ms = rem.as_millis();
+        let wait = if ms == 0 { 1i32 } else if ms > i32::MAX as u128 { i32::MAX } else { ms as i32 };
+        // struct pollfd { fd: i32, events: i16, revents: i16 } = 8 bytes. POLLOUT = 4.
+        let mut pfd = [0u8; 8];
+        let p = address(&mut pfd[..]);
+        store_i32(p, fd);
+        store_u16(p + 4, 4);
+        store_u16(p + 6, 0);
+        let pr = c_poll(p, 1, wait);
+        if pr < 0 {
+            let pe = IoError::last_os_error();
+            if pe.kind() == ErrorKind::Interrupted { continue; }
+            return Err(pe);
+        }
+        // A rounded-down poll interval can expire before the requested deadline.
+        if pr == 0 { continue; }
+        if load_u16(p + 6) & 24 != 0 {
+            return Err(sys_net_take_error(fd)?.unwrap_or_else(|| io_message(ErrorKind::Uncategorized, "no error set after POLLHUP")));
+        }
+        return Ok(());
+    }
+}
+
+fn sys_net_shutdown(fd: i32, how: Shutdown) -> IoResult<()> {
+    let code = match how {
+        Shutdown::Read => 0,
+        Shutdown::Write => 1,
+        Shutdown::Both => 2,
+    };
+    sys_status(c_shutdown(fd, code))
+}
+
+fn sys_net_clone(fd: i32) -> IoResult<i32> {
+    loop {
+        let dup = c___fcntl(fd, sys_net_dup_cloexec(), 0);
+        if dup >= 0 { return Ok(dup); }
+        let err = IoError::last_os_error();
+        if err.kind() != ErrorKind::Interrupted { return Err(err); }
+    }
+}
+
+fn sys_net_local_addr(fd: i32) -> IoResult<SocketAddr> {
+    let mut raw = [0u8; 128];
+    let mut len = 128u32;
+    sys_status(c_getsockname(fd, address(&mut raw[..]), address(&mut len)))?;
+    sys_unpack_addr(address(&raw[..]), len)
+}
+
+fn sys_net_peer_addr(fd: i32) -> IoResult<SocketAddr> {
+    let mut raw = [0u8; 128];
+    let mut len = 128u32;
+    sys_status(c_getpeername(fd, address(&mut raw[..]), address(&mut len)))?;
+    sys_unpack_addr(address(&raw[..]), len)
+}
+
+fn sys_net_recv(fd: i32, buf: &mut [u8], peek: bool) -> IoResult<usize> {
+    let flags = if peek { 2 } else { 0 }; // MSG_PEEK = 2
+    let n = c_recv(fd, address(buf), buf.len().min(i32::MAX as usize), flags);
+    if n < 0 { Err(IoError::last_os_error()) } else { Ok(n as usize) }
+}
+
+fn sys_net_send(fd: i32, buf: &[u8]) -> IoResult<usize> {
+    let n = c_send(fd, address(buf), buf.len().min(i32::MAX as usize), sys_net_send_flags());
+    if n < 0 { Err(IoError::last_os_error()) } else { Ok(n as usize) }
+}
+
+fn sys_net_recv_from(fd: i32, buf: &mut [u8], peek: bool) -> IoResult<(usize, SocketAddr)> {
+    let flags = if peek { 2 } else { 0 };
+    let mut raw = [0u8; 128];
+    let mut len = 128u32;
+    let n = c_recvfrom(fd, address(buf), buf.len().min(i32::MAX as usize), flags, address(&mut raw[..]), address(&mut len));
+    if n < 0 { return Err(IoError::last_os_error()); }
+    let addr = sys_unpack_addr(address(&raw[..]), len)?;
+    Ok((n as usize, addr))
+}
+
+fn sys_net_send_to(fd: i32, buf: &[u8], addr: SocketAddr) -> IoResult<usize> {
+    let mut raw = [0u8; 128];
+    let len = sys_pack_addr(addr, &mut raw);
+    let n = c_sendto(fd, address(buf), buf.len().min(i32::MAX as usize), sys_net_send_flags(), address(&raw[..]), len);
+    if n < 0 { Err(IoError::last_os_error()) } else { Ok(n as usize) }
+}
+
+fn sys_net_set_timeout(fd: i32, read: bool, dur: Option<Duration>) -> IoResult<()> {
+    let (sec, usec): (i64, i32) = match dur {
+        None => (0, 0),
+        Some(d) => {
+            if d.is_zero() {
+                return Err(io_message(ErrorKind::InvalidInput, "cannot set a 0 duration timeout"));
+            }
+            let s = if d.as_secs() > i64::MAX as u64 { i64::MAX } else { d.as_secs() as i64 };
+            let mut us = d.subsec_micros() as i32;
+            if s == 0 && us == 0 { us = 1; }
+            (s, us)
+        }
+    };
+    let mut tv = [0u8; 16];
+    let at = address(&mut tv[..]);
+    store_i64(at, sec);
+    sys_net_usec(at + 8, usec);
+    let opt = if read { sys_net_rcvtimeo() } else { sys_net_sndtimeo() };
+    sys_status(c_setsockopt(fd, sys_net_sol_socket(), opt, at, 16))
+}
+
+fn sys_net_get_timeout(fd: i32, read: bool) -> IoResult<Option<Duration>> {
+    let mut tv = [0u8; 16];
+    let mut len = 16u32;
+    let at = address(&mut tv[..]);
+    let opt = if read { sys_net_rcvtimeo() } else { sys_net_sndtimeo() };
+    sys_status(c_getsockopt(fd, sys_net_sol_socket(), opt, at, address(&mut len)))?;
+    let sec = load_i64(at);
+    let usec = sys_net_load_usec(at + 8);
+    if sec == 0 && usec == 0 { Ok(None) }
+    else { Ok(Some(Duration::new(sec as u64, usec * 1000))) }
+}
+
+fn sys_net_set_nodelay(fd: i32, nodelay: bool) -> IoResult<()> {
+    let val = if nodelay { 1i32 } else { 0i32 };
+    // IPPROTO_TCP = 6, TCP_NODELAY = 1.
+    sys_status(c_setsockopt(fd, 6, 1, address(&val), 4))
+}
+
+fn sys_net_get_nodelay(fd: i32) -> IoResult<bool> {
+    let mut val = 0i32;
+    let mut len = 4u32;
+    sys_status(c_getsockopt(fd, 6, 1, address(&mut val), address(&mut len)))?;
+    Ok(val != 0)
+}
+
+fn sys_net_set_ttl(fd: i32, ttl: u32) -> IoResult<()> {
+    let val = ttl as i32;
+    sys_status(c_setsockopt(fd, 0, sys_net_ip_ttl(), address(&val), 4))
+}
+
+fn sys_net_get_ttl(fd: i32) -> IoResult<u32> {
+    let mut val = 0i32;
+    let mut len = 4u32;
+    sys_status(c_getsockopt(fd, 0, sys_net_ip_ttl(), address(&mut val), address(&mut len)))?;
+    Ok(val as u32)
+}
+
+fn sys_net_set_broadcast(fd: i32, broadcast: bool) -> IoResult<()> {
+    let val = if broadcast { 1i32 } else { 0i32 };
+    sys_status(c_setsockopt(fd, sys_net_sol_socket(), sys_net_broadcast(), address(&val), 4))
+}
+
+fn sys_net_get_broadcast(fd: i32) -> IoResult<bool> {
+    let mut val = 0i32;
+    let mut len = 4u32;
+    sys_status(c_getsockopt(fd, sys_net_sol_socket(), sys_net_broadcast(), address(&mut val), address(&mut len)))?;
+    Ok(val != 0)
+}
+
+fn sys_net_take_error(fd: i32) -> IoResult<Option<IoError>> {
+    let mut val = 0i32;
+    let mut len = 4u32;
+    sys_status(c_getsockopt(fd, sys_net_sol_socket(), sys_net_error(), address(&mut val), address(&mut len)))?;
+    if val == 0 { Ok(None) } else { Ok(Some(IoError::from_raw_os_error(val))) }
+}
+
+fn sys_net_set_nonblocking(fd: i32, nonblocking: bool) -> IoResult<()> {
+    let flags = c___fcntl(fd, 3, 0);
+    if flags < 0 { return Err(IoError::last_os_error()); }
+    let next = if nonblocking { flags | sys_net_nonblock() } else { flags & !sys_net_nonblock() };
+    sys_status(c___fcntl(fd, 4, next as usize))
+}
+
+fn sys_net_resolve(host: &str, port: u16) -> IoResult<Vec<SocketAddr>> {
+    let hb = host.as_bytes();
+    if hb.contains(&0) {
+        return Err(io_message(ErrorKind::InvalidInput, "file name contained an unexpected NUL byte"));
+    }
+    let mut c_host = Vec::with_capacity(hb.len() + 1);
+    c_host.extend_from_slice(hb);
+    c_host.push(0);
+    let mut hints = [0u8; 48];
+    let hp = address(&mut hints[..]);
+    store_i32(hp + 8, 1);
+    let mut res = 0usize;
+    let rc = c_getaddrinfo(address(&c_host[..]), 0, hp, address(&mut res));
+    if rc != 0 {
+        if rc == sys_net_eai_system() { return Err(IoError::last_os_error()); } // EAI_SYSTEM
+        let p = c_gai_strerror(rc);
+        let mut n = 0;
+        while load_u8(p + n) != 0 { n += 1; }
+        let bytes: &[u8] = refer(p, n);
+        let msg = format!("failed to lookup address information: {}", String::from_utf8_lossy(bytes));
+        return Err(IoError::new(ErrorKind::Uncategorized, msg));
+    }
+    let mut out = Vec::new();
+    let mut cur = res;
+    while cur != 0 {
+        let addrlen = load_u32(cur + 16);
+        let sa = load_usize(cur + sys_net_ai_addr());
+        if sa != 0 {
+            if let Ok(mut parsed) = sys_unpack_addr(sa, addrlen) {
+                parsed.set_port(port);
+                out.push(parsed);
+            }
+        }
+        cur = load_usize(cur + 40);
+    }
+    if res != 0 { c_freeaddrinfo(res); }
+    Ok(out)
+}
+
+fn sys_net_set_ip_option(fd: i32, v6: bool, option: i32, value: u32) -> IoResult<()> {
+    let level = if v6 { 41 } else { 0 };
+    let len = if v6 { 4 } else { sys_net_v4_option_size() };
+    sys_status(c_setsockopt(fd, level, option, address(&value), len))
+}
+fn sys_net_ip_option(fd: i32, v6: bool, option: i32) -> IoResult<u32> {
+    let level = if v6 { 41 } else { 0 };
+    let mut len = if v6 { 4u32 } else { sys_net_v4_option_size() };
+    let mut value = 0u32;
+    sys_status(c_getsockopt(fd, level, option, address(&mut value), address(&mut len)))?;
+    Ok(value)
+}
+fn sys_net_membership_v4(fd: i32, join: bool, group: &Ipv4Addr, interface: &Ipv4Addr) -> IoResult<()> {
+    let request = [group.octets(), interface.octets()];
+    sys_status(c_setsockopt(fd, 0, if join { sys_net_join_v4() } else { sys_net_leave_v4() }, address(&request), 8))
+}
+fn sys_net_membership_v6(fd: i32, join: bool, group: &Ipv6Addr, interface: u32) -> IoResult<()> {
+    let mut request = [0u8; 20];
+    request[..16].copy_from_slice(&group.octets());
+    store_u32(address(&mut request[..]) + 16, interface);
+    sys_status(c_setsockopt(fd, 41, if join { sys_net_join_v6() } else { sys_net_leave_v6() }, address(&request), 20))
+}

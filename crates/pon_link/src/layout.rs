@@ -157,7 +157,7 @@ impl<'a> Layout<'a> {
         for f in &p.funcs { reach(f.code, &mut todo, &mut used) }
         // In-memory launches already inherit sanitized descriptors from Rust.
         let sanitize = routines[Runtime::StartIo as usize].is_some()
-            && (used[Import::C(CFn::Stdin).index()] || base != 0 && [CFn::Open, CFn::Openat, CFn::Opendir, CFn::Spawn, CFn::PosixSpawn, CFn::Pipe, CFn::Pipe2]
+            && (used[Import::C(CFn::Stdin).index()] || base != 0 && [CFn::Open, CFn::Openat, CFn::Opendir, CFn::Spawn, CFn::PosixSpawn, CFn::Pipe, CFn::Pipe2, CFn::Socket]
                 .iter().any(|&f| used[Import::C(f).index()]));
         if sanitize { todo.push(Runtime::StartIo); }
         let system = [CFn::Realloc, CFn::Free].iter().any(|&f| used[Import::C(f).index()]);

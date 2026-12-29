@@ -178,6 +178,9 @@ impl<'s> Block<'_, 's> {
         if !is_std(sym) && let Some(t) = self.tt.leaves(&s.around.this, true) { return Err(t) }
         let trait_ = self.tt.sigs.name(is.of);
         let Some(t) = self.tt.trait_sig(is.of) else { return Ok(()) };
+        if !is_std(sym) && is_std(is.of) && trait_ == "IsTerminal" {
+            return Err(Trouble::Report("unsupported", "IsTerminal cannot be implemented outside std".into(), None));
+        }
         if instance::calls(is.of).is_some() { return Err(Trouble::Report("unsupported", format!("`{trait_}` cannot be implemented; use a method, or a closure"), None)) }
         self.may_implement(&is)?;
         self.is_by_name(sym, &is, s)?;

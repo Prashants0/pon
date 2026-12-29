@@ -1474,7 +1474,7 @@ impl Lower<'_, '_, '_> {
                 }
             }
             K::Ref => self.sim_place_sub(n.a, outer, state, back, breaks, depth),
-            K::Call => {
+            K::Call | K::Raw => {
                 for i in 0..n.c {
                     let a = self.p.extra[(n.b + i) as usize];
                     if !self.sim_expr(a, outer, state, back, breaks, depth) { return false }
@@ -1519,7 +1519,7 @@ impl Lower<'_, '_, '_> {
             K::Repeat => self.sim_expr(n.a, outer, state, back, breaks, depth) && self.sim_expr(n.b, outer, state, back, breaks, depth),
             K::Index => self.sim_place_sub(n.a, outer, state, back, breaks, depth) && self.sim_expr(n.b, outer, state, back, breaks, depth),
             K::Bin | K::Same | K::Concat | K::And | K::Or | K::AssignOp => self.sim_expr(n.a, outer, state, back, breaks, depth) && self.sim_expr(n.b, outer, state, back, breaks, depth),
-            K::Cast | K::Try | K::Not | K::Neg | K::Assert | K::Make | K::Raw | K::Object | K::Invoke | K::Exit | K::Part => self.sim_expr(n.a, outer, state, back, breaks, depth),
+            K::Cast | K::Try | K::Not | K::Neg | K::Assert | K::Make | K::Object | K::Invoke | K::Exit | K::Part => self.sim_expr(n.a, outer, state, back, breaks, depth),
             _ => true,
         }
     }

@@ -1410,8 +1410,12 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
             self.set_constant128(id, bits);
             return t;
         }
-        if qualifier == b"std::time" && name == b"UNIX_EPOCH"
-            && let Some((sym, Sig::Const(_))) = instance::std_item("UNIX_EPOCH") {
+        if qualifier.starts_with(b"std::")
+            && let (Ok(q), Ok(nm)) = (std::str::from_utf8(qualifier), std::str::from_utf8(name))
+            && let Some(flat) = crate::names::find(&format!("{q}::{nm}"))
+            && !flat.is_empty()
+            && let Some((sym, Sig::Const(_))) = instance::std_item(flat)
+        {
             return self.named_constant(id, sym);
         }
         if qualifier == b"std::f64::consts" {
@@ -1772,6 +1776,22 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
     fn text_operand(&mut self, node: u32, mut t: Tv) {
         while let Some((_, to)) = self.pointee(t) && self.is_reference(to) { self.star(node); t = to }
         if self.is_text(t) && t != STRING && t != STR { return }
+        let mut inner = t;
+        let has_ref = self.pointee(inner).is_some();
+        while let Some((_, next)) = self.pointee(inner) { inner = next }
+        let mut stepped = false;
+        while let Some(next) = self.tt.boxed(inner).or_else(|| self.shared_target(inner)) { inner = next; stepped = true }
+        if has_ref && stepped && (matches!(inner, STR | STRING) || self.is_open_var(inner)) {
+            if self.refer(node, t, REF_STR, true) {
+                let tail_ty = self.res(self.c.tys[self.tail(node) as usize]);
+                let mut cur = node;
+                while self.node(cur).kind == K::Block && self.node(cur).c != NONE {
+                    self.c.tys[cur as usize] = tail_ty;
+                    cur = self.node(cur).c;
+                }
+            }
+            return;
+        }
         let n = self.node(node);
         let msg = format!("expected `&str`, found `{}`", self.show(t));
         let fix = match t {
@@ -3033,7 +3053,7 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
         }
         let op = match name {
             b"order" => special::ORDER, b"total" => special::TOTAL, b"default_of" => special::DEFAULT, b"cloned" => special::CLONED,
-            b"array_length" => special::ARRAY_LENGTH, b"kind_of" => special::KIND_OF, b"step" => special::STEP, b"address" => special::ADDRESS, b"extent" => special::EXTENT, b"refer" => special::REFER, b"read" => special::READ, b"write" => special::WRITE, b"blank" => special::BLANK, b"zeroed" => special::ZEROED, b"copy" => special::COPY, b"ordering" => special::ORDERING, b"shown" => special::SHOWN, b"shown_debug" => special::SHOWN_DEBUG, b"hashed" => special::HASHED, b"dropped" => special::DROPPED, b"emptied" => special::EMPTIED,
+            b"array_length" => special::ARRAY_LENGTH, b"kind_of" => special::KIND_OF, b"step" => special::STEP, b"address" => special::ADDRESS, b"extent" => special::EXTENT, b"refer" => special::REFER, b"read" => special::READ, b"write" => special::WRITE, b"blank" => special::BLANK, b"zeroed" => special::ZEROED, b"copy" => special::COPY, b"ordering" => special::ORDERING, b"shown" => special::SHOWN, b"shown_debug" => special::SHOWN_DEBUG, b"hashed" => special::HASHED, b"dropped" => special::DROPPED, b"emptied" => special::EMPTIED, b"forget_val" => special::FORGET, b"discrim_of" => special::DISCRIM,
             _ => return None,
         };
         let mut of = self.ret;
@@ -3043,11 +3063,12 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
         (self.heavy, self.c.keeps) = (true, true);
         Some(match op {
             special::ORDER => I32,
+            special::DISCRIM => Prim::I64 as Tv,
             special::TOTAL | special::SHOWN | special::SHOWN_DEBUG => self.ret,
             special::ORDERING => self.tt.named("Ordering").unwrap_or(ERR),
             special::ARRAY_LENGTH | special::KIND_OF | special::STEP | special::BLANK | special::ZEROED | special::COPY | special::DROPPED => {
                 let at = (n.b + n.c) as usize;
-                let of = if n.op == TYPED { self.written(BIG_TY, self.p.extra[at]) } else { None };
+                let of = if n.op == TYPED { self.written_as(BIG_TY, self.p.extra[at], None, op == special::KIND_OF) } else { None };
                 // Lowering finds the type there.
                 self.p.nodes[id as usize].a = self.c.tys.len() as u32;
                 self.p.nodes.push(Node { kind: K::Err, ..n });
@@ -3056,7 +3077,7 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
             }
             special::ADDRESS | special::EXTENT => USIZE,
             special::REFER | special::READ => { self.made.push(id); self.new_var(ANY) }
-            special::WRITE | special::HASHED | special::EMPTIED => UNIT,
+            special::WRITE | special::HASHED | special::EMPTIED | special::FORGET => UNIT,
             _ => of,
         })
     }
@@ -3091,7 +3112,9 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
                 self.coerce(a, t, want);
             }
             let node = &mut self.p.nodes[id as usize];
-            (node.kind, node.op) = (K::Raw, op as u8);
+            // Raw indices can exceed 199. Higher opcodes are reserved for
+            // special operations and atomics, so keep the index in a.
+            (node.kind, node.op, node.a) = (K::Raw, 0, op as u32);
             return Some(library::RAW[op].ret);
         }
         if name == b"from" && n.c == 1 && !self.is_const && matches!(q, b"Vec" | b"String") {
@@ -3407,9 +3430,9 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
             let want = self.tt.def(target, to, 0);
             return self.become_object(a, want, have, to);
         }
-        // Use the library Deref implementation to produce the byte slice and
+        // Use the library Deref / DerefMut implementation to produce the byte slice and
         // its length. The owner itself is a single-word reference.
-        if target == Kind::Ref && have != to && let (Some(h), Some(w)) = (self.tt.as_struct(have), self.tt.as_struct(to))
+        if (target == Kind::Ref || kind == Kind::RefMut) && have != to && let (Some(h), Some(w)) = (self.tt.as_struct(have), self.tt.as_struct(to))
             && instance::is_std(h.sym) && instance::is_std(w.sym)
             && matches!((self.sigs.name(h.sym), self.sigs.name(w.sym)), ("PathBuf", "Path") | ("OsString", "OsStr")) {
             if n.kind == K::Ref { self.fix_address(n.a); }
@@ -3417,6 +3440,7 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
             self.wrap(a, K::Deref, to);
             self.shared_deref(a, self.node(a).a, have, to);
             self.wrap(a, K::Ref, want);
+            if target == Kind::RefMut { self.p.nodes[a as usize].op = PASS_MUT; self.will_change(self.node(a).a); }
             return true;
         }
         // Array unsizing applies directly to a reference. Deref coercion
