@@ -40,3 +40,4 @@ wrong-count | #[derive(Clone)] struct N<const N: usize>([i32; N]); fn main() {}
 wrong-count | #[derive(Clone)] struct N<const N: usize>; fn main() {}
 wrong-count | #[derive(Clone, Copy)] struct N<T, const N: usize>(T); fn main() {}
 wrong-count | #[derive(Default)] struct N<const N: usize>(i32); fn main() {}
+unknown-type | trait A { type Out; fn out(&self) -> Self::Out; } trait S<X>: Ord<Out = X> {} struct H<'a>(&'a str); impl<'a> A for H<'a> { type Out = &'a str; fn out(&self) -> &'a str { self.0 } } impl<'a> S<&'a str> for H<'a> {} fn r<X, T: S<X>>(t: &T) -> X { t.out() } fn main() { let s = String::from("safe"); println!("{}", r(&H(&s))); }

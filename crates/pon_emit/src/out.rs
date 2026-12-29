@@ -85,7 +85,7 @@ impl Out {
             assert!(self.far < 2, "function exceeds 128 MB of code");
             self.far += 1;
         }
-        CompiledFn { code: self.code.clone(), relocs: self.relocs.clone(), strs: std::mem::take(&mut self.strs), tables: f.tables.clone() }
+        CompiledFn { code: Code::Arm64(self.code.clone()), relocs: self.relocs.clone(), strs: std::mem::take(&mut self.strs), tables: f.tables.clone() }
     }
 
     fn emit(&mut self, f: &Func, cfg: &Cfg, is: &Isel, ra: &Ra, frame: Option<u32>) -> bool {

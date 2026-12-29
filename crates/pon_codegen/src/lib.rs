@@ -212,10 +212,26 @@ pub fn compile_fn(f: &IrFn) -> CompiledFn {
     r#gen::compile(f)
 }
 
+/// Compile `f` for `platform`.
+pub fn compile_fn_for(f: &IrFn, platform: Platform) -> CompiledFn {
+    match platform {
+        Platform::MacArm64 => compile_fn(f),
+        other => unimplemented!("pon_codegen does not support target {} yet", other.triple()),
+    }
+}
+
 /// The linker leaves those of the heap out if nothing calls them: this crate calls the system's malloc,
 /// `pon_emit` ours.
 pub fn runtime() -> Vec<(Runtime, CompiledFn)> {
     let mut all = runtime::all();
     all.extend(heap::all());
     all
+}
+
+/// Runtime routines for `platform`.
+pub fn runtime_for(platform: Platform) -> Vec<(Runtime, CompiledFn)> {
+    match platform {
+        Platform::MacArm64 => runtime(),
+        other => unimplemented!("pon_codegen runtime does not support target {} yet", other.triple()),
+    }
 }

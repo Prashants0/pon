@@ -9,7 +9,7 @@
 //!   are Eq, Ne, Lt or Ge, or for F64 any of the six.
 //! - Loops are in one piece, and blocks that only lead to a panic come last.
 //! - Values are numbered in the order they appear.
-use pon_ir::{IrFn, SymId};
+use pon_ir::{IrFn, Platform, SymId};
 use pon_ssa::Func;
 
 mod build;
@@ -91,6 +91,14 @@ pub struct Options {
 }
 impl Default for Options { fn default() -> Self { Options { overflow_checks: true, passes: u32::MAX } } }
 
+fn hoist_budget(platform: Platform) -> ([u32; 2], [u32; 2]) {
+    match platform {
+        Platform::MacArm64 | Platform::LinuxArm64 => ([20, 20], [8, 8]),
+        Platform::MacX64 | Platform::LinuxX64 => ([10, 14], [4, 0]),
+        Platform::WinX64 => ([10, 14], [6, 8]),
+    }
+}
+
 pub struct Optimized {
     pub func: Func,
     /// Every function whose body was looked at, whether or not it was inlined.
@@ -120,7 +128,13 @@ pub const HOT: u8 = 2;
 /// `f`, or `once` for one of `consulted`. Without it, every function is taken for one that runs often
 /// and has more calls, and recursion is looked for.
 pub fn optimize_in_program<'a>(f: &'a IrFn, body: &dyn Fn(SymId) -> Option<&'a IrFn>, uses: &dyn Fn(SymId) -> Use, o: Options) -> Optimized {
-    run(f, body, Some(uses), o, &mut |_, _| {})
+    run(f, body, Some(uses), o, Platform::MacArm64, &mut |_, _| {})
+}
+/// Like `optimize_in_program`, tuned for `platform`'s register file.
+pub fn optimize_in_program_for<'a>(
+    f: &'a IrFn, body: &dyn Fn(SymId) -> Option<&'a IrFn>, uses: &dyn Fn(SymId) -> Use, o: Options, platform: Platform,
+) -> Optimized {
+    run(f, body, Some(uses), o, platform, &mut |_, _| {})
 }
 /// Functions with more instructions are never inlined.
 pub const MAX_INLINED: usize = inline::MAX_INSTS;
@@ -134,11 +148,11 @@ const LARGE: usize = 100_000;
 pub fn optimize_traced<'a>(
     f: &'a IrFn, body: &dyn Fn(SymId) -> Option<&'a IrFn>, o: Options, trace: &mut dyn FnMut(&'static str, &Func),
 ) -> Optimized {
-    run(f, body, None, o, trace)
+    run(f, body, None, o, Platform::MacArm64, trace)
 }
 
 fn run<'a>(
-    f: &'a IrFn, body: &dyn Fn(SymId) -> Option<&'a IrFn>, uses: Option<&dyn Fn(SymId) -> Use>, o: Options, trace: &mut dyn FnMut(&'static str, &Func),
+    f: &'a IrFn, body: &dyn Fn(SymId) -> Option<&'a IrFn>, uses: Option<&dyn Fn(SymId) -> Use>, o: Options, platform: Platform, trace: &mut dyn FnMut(&'static str, &Func),
 ) -> Optimized {
     let mut passes = o.passes;
     let (mut func, consulted, lent) = build::build(f, body, uses, o.overflow_checks, passes & pass::INLINE != 0, passes & pass::ROTATE != 0, passes & pass::TAIL != 0);
@@ -186,7 +200,8 @@ fn run<'a>(
     // Reuse the graph for final block ordering until a pass changes edges.
     let mut layout = None;
     let mut again = vec![];
-    if on(pass::HOIST) && hoist::hoist(&mut func, &lent, &ranges, &mut again, &mut layout) { trace("hoist", &func) }
+    let (hoist_room, hoist_calls) = hoist_budget(platform);
+    if on(pass::HOIST) && hoist::hoist(&mut func, &lent, &ranges, &mut again, &mut layout, hoist_room, hoist_calls) { trace("hoist", &func) }
     if on(pass::PEEL) && on(pass::SIMPLIFY) && on(pass::CLEAN) && on(pass::MEMORY) && peel::peel(&mut func, &again) {
         layout = None;
         trace("peel", &func);
@@ -197,7 +212,7 @@ fn run<'a>(
             if promote::promote(&mut func) { trace("promote", &func) }
             simplify(&mut func, &mut ranges, trace);
         }
-        if hoist::hoist(&mut func, &lent, &ranges, &mut again, &mut layout) { trace("hoist", &func) }
+        if hoist::hoist(&mut func, &lent, &ranges, &mut again, &mut layout, hoist_room, hoist_calls) { trace("hoist", &func) }
     }
     if (on(pass::DIVISION) || on(pass::STRENGTH)) && lower::lower(&mut func, &ranges, on(pass::DIVISION), on(pass::STRENGTH)) { trace("lower", &func) }
     if on(pass::THREAD) && thread::tails(&mut func) { layout = None; trace("tails", &func) }

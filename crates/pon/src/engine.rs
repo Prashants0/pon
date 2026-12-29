@@ -1,7 +1,7 @@
 //! Incremental compilation of one file. After an edit, only functions are
 //! compiled again whose text changed, or a declaration that they depend on.
 use pon_front::{Expects, Item, Lowered, Sig, Word};
-use pon_ir::{CompiledFn, Diag, IrFn, Program, ProgramFn, Runtime, SymId};
+use pon_ir::{Code, CompiledFn, Diag, IrFn, Platform, Program, ProgramFn, Runtime, SymId};
 use pon_opt::{HOT, Use};
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, LazyLock, Mutex, OnceLock};
@@ -54,7 +54,14 @@ pub struct Provided {
     uses: Vec<SymId>,
 }
 
-pub struct Real;
+pub struct Real { pub platform: Platform }
+impl Default for Real {
+    fn default() -> Self { Real { platform: Platform::host() } }
+}
+impl Real {
+    pub const HOST: Real = Real { platform: Platform::host() };
+    pub fn for_platform(platform: Platform) -> Self { Real { platform } }
+}
 impl Stages for Real {
     type Sigs = pon_front::Sigs;
     fn new_sigs(&self) -> Self::Sigs { crate::install_pre(); pon_front::Sigs::new() }
@@ -67,7 +74,7 @@ impl Stages for Real {
     fn lower(&self, text: &str, item: &Item, sigs: &Self::Sigs) -> Result<Lowered, Vec<Diag>> {
         pon_front::lower_fn(text, item, sigs)
     }
-    fn compile(&self, f: &IrFn) -> CompiledFn { pon_codegen::compile_fn(f) }
+    fn compile(&self, f: &IrFn) -> CompiledFn { pon_codegen::compile_fn_for(f, self.platform) }
     fn is_provided(&self, sym: SymId, sigs: &Self::Sigs) -> bool { pon_front::is_provided(sym, sigs) }
     fn provide(&self, sym: SymId, sigs: &Self::Sigs) -> Option<Provided> {
         // The library is the same for every program, so this and its code are made once per process.
@@ -76,6 +83,7 @@ impl Stages for Real {
         match LIBRARY.get(sym.0 as usize) { Some(slot) => slot.get_or_init(make).clone(), None => make() }
     }
     fn compile_provided(&self, f: &IrFn) -> Arc<CompiledFn> {
+        if self.platform != Platform::host() { return Arc::new(self.compile(f)); }
         static LIBRARY: [OnceLock<Arc<CompiledFn>>; pon_front::LIBRARY as usize] = [const { OnceLock::new() }; pon_front::LIBRARY as usize];
         let make = || Arc::new(self.compile(f));
         match LIBRARY.get(f.sym.0 as usize) { Some(slot) => slot.get_or_init(make).clone(), None => make() }
@@ -88,8 +96,8 @@ impl Stages for Real {
     }
     fn label(&self, sym: SymId, sigs: &Self::Sigs) -> String { pon_front::label(sym, sigs) }
     fn optimize<'a>(&self, f: &'a IrFn, body: &dyn Fn(SymId) -> Option<&'a IrFn>, uses: &dyn Fn(SymId) -> Use) -> (CompiledFn, Vec<SymId>) {
-        let o = pon_opt::optimize_in_program(f, body, uses, pon_opt::Options { overflow_checks: false, ..Default::default() });
-        (pon_emit::emit(&o.func), o.consulted)
+        let o = pon_opt::optimize_in_program_for(f, body, uses, pon_opt::Options { overflow_checks: false, ..Default::default() }, self.platform);
+        (pon_emit::emit_for(&o.func, self.platform), o.consulted)
     }
 }
 
@@ -825,8 +833,10 @@ impl<S: Stages> Engine<S> {
         &self, main: SymId, release: bool, file_name: &str, runtime: &[(Runtime, CompiledFn)],
         f: impl FnOnce(&Program, &[u32]) -> R,
     ) -> R {
-        static EMPTY: CompiledFn = CompiledFn { code: vec![], relocs: vec![], strs: vec![], tables: vec![] };
-        static NEVER: LazyLock<CompiledFn> = LazyLock::new(|| CompiledFn { code: vec![0xd4200000], ..CompiledFn::default() }); // brk
+        static EMPTY: CompiledFn = CompiledFn { code: Code::Arm64(vec![]), relocs: vec![], strs: vec![], tables: vec![] };
+        static NEVER_ARM64: LazyLock<CompiledFn> = LazyLock::new(|| CompiledFn { code: Code::Arm64(vec![0xd4200000]), ..CompiledFn::default() }); // brk
+        static NEVER_X64: LazyLock<CompiledFn> = LazyLock::new(|| CompiledFn { code: Code::X64(vec![0x0f, 0x0b]), ..CompiledFn::default() }); // ud2
+        let never: &CompiledFn = if runtime.first().is_some_and(|(_, c)| c.code.arch() == pon_ir::Arch::X64) { &NEVER_X64 } else { &NEVER_ARM64 };
         let mut seen = vec![false; self.fns.len()];
         let mut lines = vec![];
         let mut work = Vec::with_capacity(64);
@@ -849,7 +859,7 @@ impl<S: Stages> Engine<S> {
         for (i, (st, &keep)) in self.fns.iter().zip(&seen).enumerate() {
             if !keep { continue; }
             let code: &CompiledFn = match &st.optimized {
-                _ if inlined[i] => &NEVER,
+                _ if inlined[i] => never,
                 Some(o) if release => &o.code,
                 _ => st.code.as_deref().unwrap_or(&EMPTY),
             };

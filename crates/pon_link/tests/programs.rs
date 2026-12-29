@@ -375,7 +375,7 @@ fn functions_with_high_numbers() {
 fn branches_out_of_range_are_errors() {
     // 130 MB of code between main and the function it calls.
     let main = Asm::new().op(FRAME).bl(func(2)).op(UNFRAME).op(RET).done();
-    let far = CompiledFn { code: vec![NOP; 130 << 18], ..Default::default() };
+    let far = CompiledFn { code: Code::Arm64(vec![NOP; 130 << 18]), ..Default::default() };
     let p = Owned::new(start(), vec![main, far, Asm::new().op(RET).done()]);
     let e = Image::load(&p.program()).err().unwrap();
     assert!(e.contains("out of range"), "{e}");
