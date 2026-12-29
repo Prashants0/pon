@@ -868,7 +868,7 @@ impl<'a> Scanner<'a> {
         let (from, before) = self.items.last().filter(|i| i.start <= start).map_or((0, 0), |i| (i.start, i.col));
         let gap = &self.src.as_bytes()[from as usize..start as usize];
         let (gap, before) = match gap.iter().rposition(|&c| c == b'\n') { Some(i) => (&gap[i + 1..], 0), None => (gap, before) };
-        let col = before + gap.iter().filter(|&&c| c & 0xC0 != 0x80).count() as u32;
+        let col = before + crate::columns::count(gap);
         if let Sig::Fn(f) = &mut sig && f.generics.as_ref().is_some_and(|g| !g.types.is_empty() || !g.opaque.is_empty()) {
             f.body = Some(Arc::new(Body { text: self.src[start as usize..end as usize].into(), col }));
         }

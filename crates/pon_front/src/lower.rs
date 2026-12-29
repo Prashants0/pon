@@ -473,7 +473,7 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
         let n = p.nodes.len();
         c.vars.2.set(false);
         Lower {
-            ascii: p.lx.src.is_ascii(), assume: if c.passes_mut { ASG } else { 0 },
+            ascii: p.lx.src.is_ascii() && !p.lx.src.contains(&b'\t'), assume: if c.passes_mut { ASG } else { 0 },
             homes: List::filled(Place::Zero, c.decls.len()),
             insts: List::with_room(n + n / 4 + 4),
             blocks: List::with_room(n / 6 + 4),
@@ -654,7 +654,7 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
         let col = if self.ascii {
             at - start
         } else {
-            self.p.src(start, at).iter().filter(|&&c| c & 0xC0 != 0x80).count() as u32
+            crate::columns::count(self.p.src(start, at))
         };
         // The first line is the only one that starts outside the item.
         let before = if i == 0 { self.col } else { 0 };
