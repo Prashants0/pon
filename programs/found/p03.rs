@@ -6,6 +6,6 @@ fn g(a: &mut [u32], b: &[u32], x: u32) { let n = a.len().min(b.len()); let (a, b
 fn main() {
     let which = std::env::args().count();
     let mut a: Vec<u32> = (0..1000).collect(); let b = a.clone();
-    for i in 0..30_000u32 { if which == 1 { f(&mut a, &b, i) } else { g(&mut a, &b, i) } }
+    for i in 0..300_000u32 { if which == 1 { f(&mut a, &b, i) } else { g(&mut a, &b, i) } }
     println!("{}", a[7]);
 }
