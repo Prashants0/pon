@@ -1,0 +1,2 @@
+struct D(i32); impl Drop for D { fn drop(&mut self) { print!("{} ", self.0); } } fn d(n: i32) -> D { D(n) } fn eat<T>(_: T) {} fn a3(n: i32) -> [D; 3] { [D(n), D(n + 1), D(n + 2)] }
+fn o(k: i32) -> Option<D> { if k > 1 { Some(D(99)) } else { None } } fn f(k: i32) -> Option<D> { let a = a3(1); let b = (a3(4), D(7)); if k == 0 { let [_, x, _] = a; eat(x); o(k)?; } let ([_, y, _], _) = b; let z = o(k)?; print!("{} ", y.0); Some(z) } fn main() { for k in 0..3 { let r = f(k); print!("= "); drop(r); println!(); } }

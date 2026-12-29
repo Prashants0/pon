@@ -166,7 +166,7 @@ mod tests {
             let f = pon_opt::optimize(&f, &|_| None, Default::default()).func;
             let mut e = Emitter::default();
             e.out.trace = Some(Trace::default());
-            e.run(&f);
+            e.run(&f, pon_ir::Platform::host().os() == pon_ir::Os::Linux);
             let mut t = e.out.trace.take().unwrap();
             check(&t, &e.cfg, &e.isel).unwrap();
             // Each try checks the whole function again.

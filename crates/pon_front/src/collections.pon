@@ -157,7 +157,7 @@ pub trait Borrow<T: ?Sized> { fn borrow(&self) -> &T; }
 impl<T: ?Sized> Borrow<T> for T { fn borrow(&self) -> &T { self } }
 impl<T: ?Sized> Borrow<T> for &T { fn borrow(&self) -> &T { *self } }
 impl<T: ?Sized> Borrow<T> for &mut T { fn borrow(&self) -> &T { *self } }
-impl<T> Borrow<T> for Box<T> { fn borrow(&self) -> &T { &**self } }
+impl<T: ?Sized> Borrow<T> for Box<T> { fn borrow(&self) -> &T { &**self } }
 impl Borrow<str> for String { fn borrow(&self) -> &str { self.as_str() } }
 impl<T> Borrow<[T]> for Vec<T> { fn borrow(&self) -> &[T] { &self[..] } }
 impl<T, const N: usize> Borrow<[T]> for [T; N] { fn borrow(&self) -> &[T] { &self[..] } }
@@ -808,6 +808,8 @@ struct HashIndex { words: Vec<u32>, mask: usize, most: usize }
 /// How many entries this many slots are good for. While they are few, more free ones cost little and save searching.
 fn most_in(slots: usize) -> usize { if slots <= 1 << 12 { slots / 4 } else { slots / 2 } }
 fn elem_size<T>() -> usize { if step::<[T; 2]>() == 1 { 0 } else { step::<T>() } }
+/// The same, but 0 for all that has no bytes in Rust: there is always room for that.
+fn weight<T>() -> usize { if kind_of::<T>() & 8 != 0 { 0 } else { elem_size::<T>() } }
 fn hash_of<T: Hash + ?Sized>(x: &T) -> u32 { let mut h = FastHash { state: 0 }; x.hash(&mut h); (h.finish() >> 32) as u32 }
 impl HashIndex {
     /// Have room for `n` entries, where there are `now`.
@@ -964,7 +966,16 @@ impl<K: Debug, V> Debug for HashKeys<'_, K, V> { fn fmt(&self, f: &mut Formatter
 impl<K, V: Debug> Debug for HashValues<'_, K, V> { fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { f.debug_list().entries(self.clone()).finish() } }
 
 impl<K, V> Default for HashMap<K, V> { fn default() -> HashMap<K, V> { HashMap::new() } }
-impl<K: Clone, V: Clone> Clone for HashMap<K, V> { fn clone(&self) -> HashMap<K, V> { HashMap { index: self.index.clone(), list: self.list.clone() } } }
+impl<K: Clone, V: Clone> Clone for HashMap<K, V> {
+    fn clone(&self) -> HashMap<K, V> { HashMap { index: self.index.clone(), list: self.list.clone() } }
+    fn clone_from(&mut self, source: &HashMap<K, V>) {
+        self.list.clear();
+        self.index.words.clone_from(&source.index.words);
+        self.index.mask = source.index.mask;
+        self.index.most = source.index.most;
+        self.list.clone_from(&source.list);
+    }
+}
 impl<K: Debug, V: Debug> Debug for HashMap<K, V> { fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { f.debug_map().entries(self.iter()).finish() } }
 impl<K: Eq + Hash, V: PartialEq> PartialEq for HashMap<K, V> { fn eq(&self, other: &HashMap<K, V>) -> bool { self.len() == other.len() && self.iter().all(|(k, v)| match other.get(k) { Some(w) => *v == *w, None => false }) } }
 impl<K: Eq + Hash, V: Eq> Eq for HashMap<K, V> {}
@@ -1073,7 +1084,10 @@ impl<T: Eq + Hash + Clone> BitAnd<&HashSet<T>> for &HashSet<T> { type Output = H
 impl<T: Eq + Hash + Clone> Sub<&HashSet<T>> for &HashSet<T> { type Output = HashSet<T>; fn sub(self, other: &HashSet<T>) -> HashSet<T> { self.difference(other).cloned().collect() } }
 impl<T: Eq + Hash + Clone> BitXor<&HashSet<T>> for &HashSet<T> { type Output = HashSet<T>; fn bitxor(self, other: &HashSet<T>) -> HashSet<T> { self.symmetric_difference(other).cloned().collect() } }
 impl<T> Default for HashSet<T> { fn default() -> HashSet<T> { HashSet::new() } }
-impl<T: Clone> Clone for HashSet<T> { fn clone(&self) -> HashSet<T> { HashSet { map: self.map.clone() } } }
+impl<T: Clone> Clone for HashSet<T> {
+    fn clone(&self) -> HashSet<T> { HashSet { map: self.map.clone() } }
+    fn clone_from(&mut self, source: &HashSet<T>) { self.map.clone_from(&source.map) }
+}
 impl<T: Debug> Debug for HashSet<T> { fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { f.debug_set().entries(self.iter()).finish() } }
 impl<T: Eq + Hash> PartialEq for HashSet<T> { fn eq(&self, other: &HashSet<T>) -> bool { self.len() == other.len() && self.is_subset(other) } }
 impl<T: Eq + Hash> Eq for HashSet<T> {}
@@ -1197,7 +1211,7 @@ impl<T> BinaryHeap<T> {
     pub fn clear(&mut self) { self.data.clear() }
     pub fn reserve(&mut self, more: usize) {
         let Some(need) = self.data.len().checked_add(more) else { lib::overflow(); return };
-        let size = elem_size::<T>();
+        let size = weight::<T>();
         if size == 0 { return }
         let at = address(&self.data);
         let cap = load_usize(at + 8);
@@ -1225,7 +1239,10 @@ impl<T: Ord> PeekMut<'_, T> {
     pub fn pop(mut this: PeekMut<'_, T>) -> T { this.sift = false; this.heap.pop().unwrap() }
 }
 impl<T: Ord> Default for BinaryHeap<T> { fn default() -> BinaryHeap<T> { BinaryHeap::new() } }
-impl<T: Clone> Clone for BinaryHeap<T> { fn clone(&self) -> BinaryHeap<T> { BinaryHeap { data: self.data.clone() } } }
+impl<T: Clone> Clone for BinaryHeap<T> {
+    fn clone(&self) -> BinaryHeap<T> { BinaryHeap { data: self.data.clone() } }
+    fn clone_from(&mut self, source: &BinaryHeap<T>) { self.data.clone_from(&source.data) }
+}
 impl<T: Debug> Debug for BinaryHeap<T> { fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { f.debug_list().entries(self.data.iter()).finish() } }
 impl<T> IntoIterator for BinaryHeap<T> { type Item = T; type IntoIter = IntoIter<T>; fn into_iter(self) -> IntoIter<T> { self.data.into_iter() } }
 impl<'a, T> IntoIterator for &'a BinaryHeap<T> { type Item = &'a T; type IntoIter = Iter<'a, T>; fn into_iter(self) -> Iter<'a, T> { self.data.iter() } }
@@ -1238,74 +1255,187 @@ impl<'a, T: Ord + Copy + 'a> Extend<&'a T> for BinaryHeap<T> { fn extend<I: Into
 
 // ------------------------------------------------------------ Queues with two ends
 
-/// Memory for `cap` elements, a power of two. `len` of them are there, from `head` on, and after the last place comes the
-/// first.
+/// Memory for `cap` elements. `len` of them are there, from `head` on, and after the last place comes the first.
 pub struct VecDeque<T> { at: usize, cap: usize, head: usize, len: usize, of: [Vec<T>; 0] }
 impl<T> Drop for VecDeque<T> { fn drop(&mut self) { self.drop_all(); free(self.at) } }
 impl<T> VecDeque<T> {
     pub fn new() -> VecDeque<T> { VecDeque { at: 0, cap: 0, head: 0, len: 0, of: [] } }
-    pub fn with_capacity(n: usize) -> VecDeque<T> { let mut d = VecDeque::new(); if n > 0 && elem_size::<T>() > 0 { d.widen(n) } d }
+    pub fn with_capacity(n: usize) -> VecDeque<T> {
+        let mut d = VecDeque::new();
+        if n > 0 && kind_of::<T>() & 8 == 0 { d.alloc_exact(n) }
+        d
+    }
     pub fn len(&self) -> usize { self.len }
     pub fn is_empty(&self) -> bool { self.len == 0 }
     pub fn reserve(&mut self, more: usize) {
         let Some(need) = self.len.checked_add(more) else { lib::overflow(); return };
-        if elem_size::<T>() > 0 && need > self.cap { self.widen(need) }
+        if kind_of::<T>() & 8 == 0 && need > self.cap { self.widen(need) }
     }
     pub fn shrink_to_fit(&mut self) {}
-    fn drop_all(&mut self) { if elem_size::<T>() == 0 { return } let n = least(self.len, self.cap - self.head); dropped::<T>(self.at + self.head * step::<T>(), n); dropped::<T>(self.at, self.len - n) }
+    fn drop_all(&mut self) {
+        if elem_size::<T>() == 0 || self.len == 0 { return }
+        let n = least(self.len, self.cap - self.head);
+        dropped::<T>(self.at + self.head * step::<T>(), n);
+        dropped::<T>(self.at, self.len - n);
+    }
     pub fn clear(&mut self) { self.drop_all(); (self.head, self.len) = (0, 0) }
+    fn alloc_exact(&mut self, n: usize) {
+        let size = elem_size::<T>();
+        if n > (isize::MAX as usize) / size { lib::overflow(); }
+        self.at = lib::fresh(n * size);
+        self.cap = n;
+    }
     /// Move to memory for at least `n`.
     fn widen(&mut self, n: usize) {
-        (self.at, self.cap) = Self::grow_buffer(self.at, self.cap, self.head, self.len, n);
-        self.head = 0;
+        (self.at, self.cap, self.head) = Self::grow_buffer(self.at, self.cap, self.head, self.len, n);
     }
     // A call on the slow path need not keep the whole deque in memory.
-    fn grow_buffer(at: usize, old: usize, head: usize, len: usize, n: usize) -> (usize, usize) {
-        let (mut cap, size) = (if old == 0 { 4 } else { old }, elem_size::<T>());
+    fn grow_buffer(at: usize, old: usize, head: usize, len: usize, n: usize) -> (usize, usize, usize) {
+        let size = elem_size::<T>();
         if n > (isize::MAX as usize) / size { lib::overflow(); }
-        while cap < n {
-            if cap > (isize::MAX as usize) / 2 / size { lib::overflow(); }
-            cap *= 2;
-        }
+        let least_cap = if size == 1 { 8 } else if size <= 1024 { 4 } else { 1 };
+        let doubled = old.saturating_mul(2);
+        let mut cap = if doubled > least_cap { doubled } else { least_cap };
+        if n > cap { cap = n }
+        if cap > (isize::MAX as usize) / size { cap = n }
         let to = lib::fresh(cap * size);
-        let first = least(len, old - head);
-        memcpy(to, at + head * size, first * size);
-        memcpy(to + first * size, at, (len - first) * size);
+        let new_head = if len == 0 {
+            head
+        } else if head + len <= old {
+            memcpy(to + head * size, at + head * size, len * size);
+            head
+        } else {
+            let first = old - head;
+            let second = len - first;
+            if first <= second {
+                let nh = cap - first;
+                memcpy(to, at, second * size);
+                memcpy(to + nh * size, at + head * size, first * size);
+                nh
+            } else if cap - old >= second {
+                memcpy(to + head * size, at + head * size, first * size);
+                memcpy(to + old * size, at, second * size);
+                head
+            } else {
+                let delta = cap - old;
+                memcpy(to + head * size, at + head * size, first * size);
+                memcpy(to + old * size, at, delta * size);
+                memcpy(to, at + delta * size, (second - delta) * size);
+                head
+            }
+        };
         free(at);
-        (to, cap)
+        (to, cap, new_head)
+    }
+    /// Move elements to offset 0 without changing `cap`.
+    fn linearize(&mut self) {
+        if elem_size::<T>() == 0 || self.head == 0 { return }
+        if self.len == 0 { self.head = 0; return }
+        let size = elem_size::<T>();
+        if self.head + self.len <= self.cap {
+            memmove(self.at, self.at + self.head * size, self.len * size);
+        } else {
+            let first = self.cap - self.head;
+            let second = self.len - first;
+            if first <= second {
+                let tmp = lib::fresh(first * size);
+                memcpy(tmp, self.at + self.head * size, first * size);
+                memmove(self.at + first * size, self.at, second * size);
+                memcpy(self.at, tmp, first * size);
+                free(tmp);
+            } else {
+                let tmp = lib::fresh(second * size);
+                memcpy(tmp, self.at, second * size);
+                memmove(self.at, self.at + self.head * size, first * size);
+                memcpy(self.at + first * size, tmp, second * size);
+                free(tmp);
+            }
+        }
+        self.head = 0;
+    }
+    /// Take all of `more`. Rust asks how many come once at the start and when there is no room.
+    fn take_in<I: Iterator<Item = T>>(&mut self, mut more: I) {
+        let mut ask = true;
+        if kind_of::<I>() & 1 != 0 { self.reserve(more.size_hint().0) }
+        while let Some(x) = more.next() {
+            if kind_of::<I>() & 1 == 0 && (ask || kind_of::<T>() & 8 == 0 && self.len == self.cap) { ask = false; self.reserve(more.size_hint().0.saturating_add(1)) }
+            self.push_back(x)
+        }
     }
     /// Where the element `i` is, or would be.
-    fn spot(&self, i: usize) -> usize { if elem_size::<T>() == 0 { 8 } else { self.at + (self.head + i & self.cap - 1) * step::<T>() } }
+    fn spot(&self, i: usize) -> usize {
+        if elem_size::<T>() == 0 { 8 } else {
+            let j = self.head + i;
+            self.at + (if j >= self.cap { j - self.cap } else { j }) * step::<T>()
+        }
+    }
     pub fn push_back(&mut self, x: T) {
         if elem_size::<T>() == 0 { if self.len == usize::MAX { lib::overflow() } self.len += 1; return }
         if self.len == self.cap { self.widen(self.cap + 1) }
-        write(self.spot(self.len), x);
+        let j = self.head + self.len;
+        let j = if j >= self.cap { j - self.cap } else { j };
+        write(self.at + j * step::<T>(), x);
         self.len += 1;
     }
     pub fn push_front(&mut self, x: T) {
         if elem_size::<T>() == 0 { if self.len == usize::MAX { lib::overflow() } self.len += 1; return }
         if self.len == self.cap { self.widen(self.cap + 1) }
-        self.head = self.head + self.cap - 1 & self.cap - 1;
+        self.head = if self.head == 0 { self.cap - 1 } else { self.head - 1 };
         self.len += 1;
-        write(self.spot(0), x);
+        write(self.at + self.head * step::<T>(), x);
     }
     pub fn pop_front(&mut self) -> Option<T> {
         if self.len == 0 { return None }
-        let x: T = read(self.spot(0));
-        if elem_size::<T>() > 0 { self.head = self.head + 1 & self.cap - 1 }
+        if elem_size::<T>() == 0 { self.len -= 1; return Some(read(8)) }
+        let x: T = read(self.at + self.head * step::<T>());
+        let h = self.head + 1;
+        self.head = if h == self.cap { 0 } else { h };
         self.len -= 1;
         Some(x)
     }
-    pub fn pop_back(&mut self) -> Option<T> { if self.len == 0 { return None } self.len -= 1; Some(read(self.spot(self.len))) }
+    pub fn pop_back(&mut self) -> Option<T> {
+        if self.len == 0 { return None }
+        self.len -= 1;
+        if elem_size::<T>() == 0 { return Some(read(8)) }
+        let j = self.head + self.len;
+        let j = if j >= self.cap { j - self.cap } else { j };
+        Some(read(self.at + j * step::<T>()))
+    }
     pub fn get(&self, i: usize) -> Option<&T> { if i < self.len { Some(refer(self.spot(i))) } else { None } }
     pub fn get_mut(&mut self, i: usize) -> Option<&mut T> { if i < self.len { Some(refer(self.spot(i))) } else { None } }
-    pub fn front(&self) -> Option<&T> { self.get(0) }
-    pub fn front_mut(&mut self) -> Option<&mut T> { self.get_mut(0) }
-    pub fn back(&self) -> Option<&T> { if self.len == 0 { None } else { self.get(self.len - 1) } }
-    pub fn back_mut(&mut self) -> Option<&mut T> { if self.len == 0 { None } else { self.get_mut(self.len - 1) } }
-    pub fn iter(&self) -> DequeIter<'_, T> { DequeIter { at: if elem_size::<T>() == 0 { 8 } else { self.at }, last: self.cap.wrapping_sub(1), head: self.head, left: self.len, of: [] } }
-    pub fn iter_mut(&mut self) -> DequeIterMut<'_, T> { DequeIterMut { at: if elem_size::<T>() == 0 { 8 } else { self.at }, last: self.cap.wrapping_sub(1), head: self.head, left: self.len, of: [] } }
-    pub fn contains(&self, x: &T) -> bool where T: PartialEq { self.iter().any(|y| y == x) }
+    pub fn front(&self) -> Option<&T> { if self.len == 0 { None } else { Some(refer(if elem_size::<T>() == 0 { 8 } else { self.at + self.head * step::<T>() })) } }
+    pub fn front_mut(&mut self) -> Option<&mut T> { if self.len == 0 { None } else { Some(refer(if elem_size::<T>() == 0 { 8 } else { self.at + self.head * step::<T>() })) } }
+    pub fn back(&self) -> Option<&T> {
+        if self.len == 0 { return None }
+        if elem_size::<T>() == 0 { return Some(refer(8)) }
+        let j = self.head + self.len - 1;
+        let j = if j >= self.cap { j - self.cap } else { j };
+        Some(refer(self.at + j * step::<T>()))
+    }
+    pub fn back_mut(&mut self) -> Option<&mut T> {
+        if self.len == 0 { return None }
+        if elem_size::<T>() == 0 { return Some(refer(8)) }
+        let j = self.head + self.len - 1;
+        let j = if j >= self.cap { j - self.cap } else { j };
+        Some(refer(self.at + j * step::<T>()))
+    }
+    pub fn iter(&self) -> DequeIter<'_, T> {
+        if self.len == 0 { return DequeIter { at: 0, end: 0, next_at: 0, next_end: 0, of: [] } }
+        let size = elem_size::<T>();
+        if size == 0 { return DequeIter { at: 0, end: self.len, next_at: 0, next_end: 0, of: [] } }
+        let first = least(self.len, self.cap - self.head);
+        let at = self.at + self.head * size;
+        DequeIter { at, end: at + first * size, next_at: self.at, next_end: self.at + (self.len - first) * size, of: [] }
+    }
+    pub fn iter_mut(&mut self) -> DequeIterMut<'_, T> {
+        if self.len == 0 { return DequeIterMut { at: 0, end: 0, next_at: 0, next_end: 0, of: [] } }
+        let size = elem_size::<T>();
+        if size == 0 { return DequeIterMut { at: 0, end: self.len, next_at: 0, next_end: 0, of: [] } }
+        let first = least(self.len, self.cap - self.head);
+        let at = self.at + self.head * size;
+        DequeIterMut { at, end: at + first * size, next_at: self.at, next_end: self.at + (self.len - first) * size, of: [] }
+    }
+    pub fn contains(&self, x: &T) -> bool where T: PartialEq { let (a, b) = self.as_slices(); a.contains(x) || b.contains(x) }
     pub fn swap(&mut self, i: usize, j: usize) {
         assert!(i < self.len());
         assert!(j < self.len());
@@ -1316,7 +1446,7 @@ impl<T> VecDeque<T> {
         if elem_size::<T>() == 0 { if self.len == usize::MAX { lib::overflow() } self.len += 1; return }
         if self.len == self.cap { self.widen(self.cap + 1) }
         if i * 2 < self.len {
-            self.head = self.head + self.cap - 1 & self.cap - 1;
+            self.head = if self.head == 0 { self.cap - 1 } else { self.head - 1 };
             for k in 0..i { copy::<T>(self.spot(k), self.spot(k + 1)) }
         } else { for k in (i..self.len).rev() { copy::<T>(self.spot(k + 1), self.spot(k)) } }
         self.len += 1;
@@ -1329,7 +1459,8 @@ impl<T> VecDeque<T> {
         self.len -= 1;
         if i * 2 < self.len {
             for k in (0..i).rev() { copy::<T>(self.spot(k + 1), self.spot(k)) }
-            self.head = self.head + 1 & self.cap - 1;
+            let h = self.head + 1;
+            self.head = if h == self.cap { 0 } else { h };
         } else { for k in i..self.len { copy::<T>(self.spot(k), self.spot(k + 1)) } }
         Some(x)
     }
@@ -1338,9 +1469,23 @@ impl<T> VecDeque<T> {
     pub fn truncate(&mut self, n: usize) { for i in n..self.len { let x: T = read(self.spot(i)); drop(x) } self.len = least(self.len, n) }
     pub fn resize(&mut self, n: usize, x: T) where T: Clone { self.truncate(n); while self.len + 1 < n { self.push_back(x.clone()) } if self.len < n { self.push_back(x) } }
     pub fn resize_with<F: FnMut() -> T>(&mut self, n: usize, mut f: F) { self.truncate(n); while self.len < n { self.push_back(f()) } }
-    pub fn append(&mut self, other: &mut VecDeque<T>) { while let Some(x) = other.pop_front() { self.push_back(x) } }
+    pub fn append(&mut self, other: &mut VecDeque<T>) {
+        if elem_size::<T>() == 0 {
+            let Some(n) = self.len.checked_add(other.len) else { lib::overflow(); return };
+            (self.len, other.len) = (n, 0);
+            return;
+        }
+        self.reserve(other.len);
+        while let Some(x) = other.pop_front() { self.push_back(x) }
+        other.head = 0
+    }
     pub fn split_off(&mut self, at: usize) -> VecDeque<T> {
         assert!(at <= self.len, "`at` out of bounds");
+        if elem_size::<T>() == 0 {
+            let rest = VecDeque { at: 0, cap: 0, head: 0, len: self.len - at, of: [] };
+            self.len = at;
+            return rest;
+        }
         let mut rest = VecDeque::with_capacity(self.len - at);
         for i in at..self.len { rest.push_back(read(self.spot(i))) }
         self.len = at;
@@ -1359,8 +1504,30 @@ impl<T> VecDeque<T> {
         self.append(&mut rest);
         DequeDrain { of: of.into_iter(), from: [] }
     }
-    pub fn range<R: RangeBounds<usize>>(&self, range: R) -> DequeIter<'_, T> { let (from, end) = bounds_ends(range, self.len); DequeIter { at: if elem_size::<T>() == 0 { 8 } else { self.at }, last: self.cap.wrapping_sub(1), head: self.head + from, left: end - from, of: [] } }
-    pub fn range_mut<R: RangeBounds<usize>>(&mut self, range: R) -> DequeIterMut<'_, T> { let (from, end) = bounds_ends(range, self.len); DequeIterMut { at: if elem_size::<T>() == 0 { 8 } else { self.at }, last: self.cap.wrapping_sub(1), head: self.head + from, left: end - from, of: [] } }
+    pub fn range<R: RangeBounds<usize>>(&self, range: R) -> DequeIter<'_, T> {
+        let (from, end) = bounds_ends(range, self.len);
+        let len = end - from;
+        if len == 0 { return DequeIter { at: 0, end: 0, next_at: 0, next_end: 0, of: [] } }
+        let size = elem_size::<T>();
+        if size == 0 { return DequeIter { at: 0, end: len, next_at: 0, next_end: 0, of: [] } }
+        let j = self.head + from;
+        let head = if j >= self.cap { j - self.cap } else { j };
+        let first = least(len, self.cap - head);
+        let at = self.at + head * size;
+        DequeIter { at, end: at + first * size, next_at: self.at, next_end: self.at + (len - first) * size, of: [] }
+    }
+    pub fn range_mut<R: RangeBounds<usize>>(&mut self, range: R) -> DequeIterMut<'_, T> {
+        let (from, end) = bounds_ends(range, self.len);
+        let len = end - from;
+        if len == 0 { return DequeIterMut { at: 0, end: 0, next_at: 0, next_end: 0, of: [] } }
+        let size = elem_size::<T>();
+        if size == 0 { return DequeIterMut { at: 0, end: len, next_at: 0, next_end: 0, of: [] } }
+        let j = self.head + from;
+        let head = if j >= self.cap { j - self.cap } else { j };
+        let first = least(len, self.cap - head);
+        let at = self.at + head * size;
+        DequeIterMut { at, end: at + first * size, next_at: self.at, next_end: self.at + (len - first) * size, of: [] }
+    }
     pub fn as_slices(&self) -> (&[T], &[T]) {
         if self.len == 0 { return (&[], &[]) }
         if elem_size::<T>() == 0 { return (refer(8, self.len), &[]) }
@@ -1378,7 +1545,12 @@ impl<T> VecDeque<T> {
         if n * 2 <= self.len { for _ in 0..n { if let Some(x) = self.pop_front() { self.push_back(x) } } } else { for _ in n..self.len { if let Some(x) = self.pop_back() { self.push_front(x) } } }
     }
     pub fn rotate_right(&mut self, n: usize) { assert!(n <= self.len()); self.rotate_left(self.len - n) }
-    pub fn make_contiguous(&mut self) -> &mut [T] { if elem_size::<T>() == 0 { return refer(8, self.len) } if self.head + self.len > self.cap { self.widen(self.cap) } if self.cap == 0 { &mut [] } else { refer(self.spot(0), self.len) } }
+    pub fn make_contiguous(&mut self) -> &mut [T] {
+        if elem_size::<T>() == 0 { return refer(8, self.len) }
+        if self.len == 0 { self.head = 0; return &mut [] }
+        if self.head + self.len > self.cap { self.linearize() }
+        refer(self.spot(0), self.len)
+    }
     pub fn binary_search(&self, x: &T) -> Result<usize, usize> where T: Ord { self.binary_search_by(|y| y.cmp(x)) }
     pub fn binary_search_by<F: FnMut(&T) -> Ordering>(&self, f: F) -> Result<usize, usize> {
         // Which of equal elements is found depends on where the memory ends in Rust.
@@ -1388,23 +1560,362 @@ impl<T> VecDeque<T> {
     }
 }
 fn least(a: usize, b: usize) -> usize { if a < b { a } else { b } }
-pub struct DequeIter<'a, T> { at: usize, last: usize, head: usize, left: usize, of: [&'a T; 0] }
-pub struct DequeIterMut<'a, T> { at: usize, last: usize, head: usize, left: usize, of: [&'a mut T; 0] }
-impl<T> Clone for DequeIter<'_, T> { fn clone(&self) -> Self { DequeIter { at: self.at, last: self.last, head: self.head, left: self.left, of: [] } } }
+pub struct DequeIter<'a, T> { at: usize, end: usize, next_at: usize, next_end: usize, of: [&'a T; 0] }
+pub struct DequeIterMut<'a, T> { at: usize, end: usize, next_at: usize, next_end: usize, of: [&'a mut T; 0] }
+impl<T> Clone for DequeIter<'_, T> { fn clone(&self) -> Self { DequeIter { at: self.at, end: self.end, next_at: self.next_at, next_end: self.next_end, of: [] } } }
 impl<'a, T> Iterator for DequeIter<'a, T> {
     type Item = &'a T;
-    fn next(&mut self) -> Option<&'a T> { if self.left == 0 { return None } self.left -= 1; self.head += 1; Some(refer(self.at + (self.head - 1 & self.last) * elem_size::<T>())) }
-    fn size_hint(&self) -> (usize, Option<usize>) { (self.left, Some(self.left)) }
+    fn next(&mut self) -> Option<&'a T> {
+        let size = elem_size::<T>();
+        if size == 0 {
+            if self.at == self.end { return None }
+            self.at += 1;
+            return Some(refer(8));
+        }
+        if self.at == self.end {
+            if self.next_at == self.next_end { return None }
+            self.at = self.next_at;
+            self.end = self.next_end;
+            self.next_at = 0;
+            self.next_end = 0;
+        }
+        let p = self.at;
+        self.at = p + size;
+        Some(refer(p))
+    }
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        let size = elem_size::<T>();
+        let n = if size == 0 { self.end - self.at } else { ((self.end - self.at) + (self.next_end - self.next_at)) / size };
+        (n, Some(n))
+    }
+    fn nth(&mut self, mut n: usize) -> Option<&'a T> {
+        let size = elem_size::<T>();
+        if size == 0 {
+            if n >= self.end - self.at { self.at = self.end; return None }
+            self.at += n + 1;
+            return Some(refer(8));
+        }
+        let first = (self.end - self.at) / size;
+        if n < first { let p = self.at + n * size; self.at = p + size; return Some(refer(p)) }
+        n -= first;
+        self.at = self.next_at;
+        self.end = self.next_end;
+        self.next_at = 0;
+        self.next_end = 0;
+        let second = (self.end - self.at) / size;
+        if n < second { let p = self.at + n * size; self.at = p + size; return Some(refer(p)) }
+        self.at = self.end;
+        None
+    }
+    fn fold<B, F: FnMut(B, &'a T) -> B>(self, mut acc: B, mut f: F) -> B {
+        let size = elem_size::<T>();
+        if size == 0 {
+            for _ in self.at..self.end { acc = f(acc, refer(8)) }
+            return acc;
+        }
+        let mut at = self.at;
+        while at < self.end { acc = f(acc, refer(at)); at += size }
+        let mut at = self.next_at;
+        while at < self.next_end { acc = f(acc, refer(at)); at += size }
+        acc
+    }
+    fn try_fold<B, R: Try<Output = B>, F: FnMut(B, &'a T) -> R>(&mut self, mut acc: B, mut f: F) -> R {
+        let size = elem_size::<T>();
+        if size == 0 {
+            while self.at < self.end {
+                self.at += 1;
+                match f(acc, refer(8)).split() { Ok(v) => acc = v, Err(e) => return e }
+            }
+            return R::done(acc);
+        }
+        let mut at = self.at;
+        let end = self.end;
+        while at < end {
+            let p = at;
+            at += size;
+            self.at = at;
+            match f(acc, refer(p)).split() { Ok(v) => acc = v, Err(e) => return e }
+        }
+        self.at = self.next_at;
+        self.end = self.next_end;
+        self.next_at = 0;
+        self.next_end = 0;
+        let mut at = self.at;
+        let end = self.end;
+        while at < end {
+            let p = at;
+            at += size;
+            self.at = at;
+            match f(acc, refer(p)).split() { Ok(v) => acc = v, Err(e) => return e }
+        }
+        R::done(acc)
+    }
+    fn any<F: FnMut(&'a T) -> bool>(&mut self, mut f: F) -> bool {
+        let size = elem_size::<T>();
+        if size == 0 {
+            while self.at < self.end { self.at += 1; if f(refer(8)) { return true } }
+            return false;
+        }
+        let mut at = self.at;
+        let end = self.end;
+        while at < end { let p = at; at += size; self.at = at; if f(refer(p)) { return true } }
+        self.at = self.next_at;
+        self.end = self.next_end;
+        self.next_at = 0;
+        self.next_end = 0;
+        let mut at = self.at;
+        let end = self.end;
+        while at < end { let p = at; at += size; self.at = at; if f(refer(p)) { return true } }
+        false
+    }
+    fn all<F: FnMut(&'a T) -> bool>(&mut self, mut f: F) -> bool {
+        let size = elem_size::<T>();
+        if size == 0 {
+            while self.at < self.end { self.at += 1; if !f(refer(8)) { return false } }
+            return true;
+        }
+        let mut at = self.at;
+        let end = self.end;
+        while at < end { let p = at; at += size; self.at = at; if !f(refer(p)) { return false } }
+        self.at = self.next_at;
+        self.end = self.next_end;
+        self.next_at = 0;
+        self.next_end = 0;
+        let mut at = self.at;
+        let end = self.end;
+        while at < end { let p = at; at += size; self.at = at; if !f(refer(p)) { return false } }
+        true
+    }
+    fn find<P: FnMut(&&'a T) -> bool>(&mut self, mut f: P) -> Option<&'a T> {
+        let size = elem_size::<T>();
+        if size == 0 {
+            while self.at < self.end { self.at += 1; let x: &'a T = refer(8); if f(&x) { return Some(x) } }
+            return None;
+        }
+        let mut at = self.at;
+        let end = self.end;
+        while at < end { let p = at; at += size; self.at = at; let x: &'a T = refer(p); if f(&x) { return Some(x) } }
+        self.at = self.next_at;
+        self.end = self.next_end;
+        self.next_at = 0;
+        self.next_end = 0;
+        let mut at = self.at;
+        let end = self.end;
+        while at < end { let p = at; at += size; self.at = at; let x: &'a T = refer(p); if f(&x) { return Some(x) } }
+        None
+    }
+    fn position<P: FnMut(&'a T) -> bool>(&mut self, mut f: P) -> Option<usize> {
+        let size = elem_size::<T>();
+        let mut i = 0;
+        if size == 0 {
+            while self.at < self.end { self.at += 1; if f(refer(8)) { return Some(i) } i += 1 }
+            return None;
+        }
+        let mut at = self.at;
+        let end = self.end;
+        while at < end { let p = at; at += size; self.at = at; if f(refer(p)) { return Some(i) } i += 1 }
+        self.at = self.next_at;
+        self.end = self.next_end;
+        self.next_at = 0;
+        self.next_end = 0;
+        let mut at = self.at;
+        let end = self.end;
+        while at < end { let p = at; at += size; self.at = at; if f(refer(p)) { return Some(i) } i += 1 }
+        None
+    }
 }
-impl<'a, T> DoubleEndedIterator for DequeIter<'a, T> { fn next_back(&mut self) -> Option<&'a T> { if self.left == 0 { return None } self.left -= 1; Some(refer(self.at + (self.head + self.left & self.last) * elem_size::<T>())) } }
+impl<'a, T> DoubleEndedIterator for DequeIter<'a, T> {
+    fn next_back(&mut self) -> Option<&'a T> {
+        let size = elem_size::<T>();
+        if size == 0 {
+            if self.at == self.end { return None }
+            self.end -= 1;
+            return Some(refer(8));
+        }
+        if self.next_at < self.next_end { self.next_end -= size; return Some(refer(self.next_end)) }
+        if self.at == self.end { return None }
+        self.end -= size;
+        Some(refer(self.end))
+    }
+}
 impl<T> ExactSizeIterator for DequeIter<'_, T> {}
 impl<'a, T> Iterator for DequeIterMut<'a, T> {
     type Item = &'a mut T;
-    fn next(&mut self) -> Option<&'a mut T> { if self.left == 0 { return None } self.left -= 1; self.head += 1; Some(refer(self.at + (self.head - 1 & self.last) * elem_size::<T>())) }
-    fn size_hint(&self) -> (usize, Option<usize>) { (self.left, Some(self.left)) }
+    fn next(&mut self) -> Option<&'a mut T> {
+        let size = elem_size::<T>();
+        if size == 0 {
+            if self.at == self.end { return None }
+            self.at += 1;
+            return Some(refer(8));
+        }
+        if self.at == self.end {
+            if self.next_at == self.next_end { return None }
+            self.at = self.next_at;
+            self.end = self.next_end;
+            self.next_at = 0;
+            self.next_end = 0;
+        }
+        let p = self.at;
+        self.at = p + size;
+        Some(refer(p))
+    }
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        let size = elem_size::<T>();
+        let n = if size == 0 { self.end - self.at } else { ((self.end - self.at) + (self.next_end - self.next_at)) / size };
+        (n, Some(n))
+    }
+    fn nth(&mut self, mut n: usize) -> Option<&'a mut T> {
+        let size = elem_size::<T>();
+        if size == 0 {
+            if n >= self.end - self.at { self.at = self.end; return None }
+            self.at += n + 1;
+            return Some(refer(8));
+        }
+        let first = (self.end - self.at) / size;
+        if n < first { let p = self.at + n * size; self.at = p + size; return Some(refer(p)) }
+        n -= first;
+        self.at = self.next_at;
+        self.end = self.next_end;
+        self.next_at = 0;
+        self.next_end = 0;
+        let second = (self.end - self.at) / size;
+        if n < second { let p = self.at + n * size; self.at = p + size; return Some(refer(p)) }
+        self.at = self.end;
+        None
+    }
+    fn fold<B, F: FnMut(B, &'a mut T) -> B>(self, mut acc: B, mut f: F) -> B {
+        let size = elem_size::<T>();
+        if size == 0 {
+            for _ in self.at..self.end { acc = f(acc, refer(8)) }
+            return acc;
+        }
+        let mut at = self.at;
+        while at < self.end { acc = f(acc, refer(at)); at += size }
+        let mut at = self.next_at;
+        while at < self.next_end { acc = f(acc, refer(at)); at += size }
+        acc
+    }
+    fn try_fold<B, R: Try<Output = B>, F: FnMut(B, &'a mut T) -> R>(&mut self, mut acc: B, mut f: F) -> R {
+        let size = elem_size::<T>();
+        if size == 0 {
+            while self.at < self.end {
+                self.at += 1;
+                match f(acc, refer(8)).split() { Ok(v) => acc = v, Err(e) => return e }
+            }
+            return R::done(acc);
+        }
+        let mut at = self.at;
+        let end = self.end;
+        while at < end {
+            let p = at;
+            at += size;
+            self.at = at;
+            match f(acc, refer(p)).split() { Ok(v) => acc = v, Err(e) => return e }
+        }
+        self.at = self.next_at;
+        self.end = self.next_end;
+        self.next_at = 0;
+        self.next_end = 0;
+        let mut at = self.at;
+        let end = self.end;
+        while at < end {
+            let p = at;
+            at += size;
+            self.at = at;
+            match f(acc, refer(p)).split() { Ok(v) => acc = v, Err(e) => return e }
+        }
+        R::done(acc)
+    }
+    fn any<F: FnMut(&'a mut T) -> bool>(&mut self, mut f: F) -> bool {
+        let size = elem_size::<T>();
+        if size == 0 {
+            while self.at < self.end { self.at += 1; if f(refer(8)) { return true } }
+            return false;
+        }
+        let mut at = self.at;
+        let end = self.end;
+        while at < end { let p = at; at += size; self.at = at; if f(refer(p)) { return true } }
+        self.at = self.next_at;
+        self.end = self.next_end;
+        self.next_at = 0;
+        self.next_end = 0;
+        let mut at = self.at;
+        let end = self.end;
+        while at < end { let p = at; at += size; self.at = at; if f(refer(p)) { return true } }
+        false
+    }
+    fn all<F: FnMut(&'a mut T) -> bool>(&mut self, mut f: F) -> bool {
+        let size = elem_size::<T>();
+        if size == 0 {
+            while self.at < self.end { self.at += 1; if !f(refer(8)) { return false } }
+            return true;
+        }
+        let mut at = self.at;
+        let end = self.end;
+        while at < end { let p = at; at += size; self.at = at; if !f(refer(p)) { return false } }
+        self.at = self.next_at;
+        self.end = self.next_end;
+        self.next_at = 0;
+        self.next_end = 0;
+        let mut at = self.at;
+        let end = self.end;
+        while at < end { let p = at; at += size; self.at = at; if !f(refer(p)) { return false } }
+        true
+    }
+    fn find<P: FnMut(&&'a mut T) -> bool>(&mut self, mut f: P) -> Option<&'a mut T> {
+        let size = elem_size::<T>();
+        if size == 0 {
+            while self.at < self.end { self.at += 1; let x: &'a mut T = refer(8); if f(&x) { return Some(x) } }
+            return None;
+        }
+        let mut at = self.at;
+        let end = self.end;
+        while at < end { let p = at; at += size; self.at = at; let x: &'a mut T = refer(p); if f(&x) { return Some(x) } }
+        self.at = self.next_at;
+        self.end = self.next_end;
+        self.next_at = 0;
+        self.next_end = 0;
+        let mut at = self.at;
+        let end = self.end;
+        while at < end { let p = at; at += size; self.at = at; let x: &'a mut T = refer(p); if f(&x) { return Some(x) } }
+        None
+    }
+    fn position<P: FnMut(&'a mut T) -> bool>(&mut self, mut f: P) -> Option<usize> {
+        let size = elem_size::<T>();
+        let mut i = 0;
+        if size == 0 {
+            while self.at < self.end { self.at += 1; if f(refer(8)) { return Some(i) } i += 1 }
+            return None;
+        }
+        let mut at = self.at;
+        let end = self.end;
+        while at < end { let p = at; at += size; self.at = at; if f(refer(p)) { return Some(i) } i += 1 }
+        self.at = self.next_at;
+        self.end = self.next_end;
+        self.next_at = 0;
+        self.next_end = 0;
+        let mut at = self.at;
+        let end = self.end;
+        while at < end { let p = at; at += size; self.at = at; if f(refer(p)) { return Some(i) } i += 1 }
+        None
+    }
 }
-impl<'a, T> DoubleEndedIterator for DequeIterMut<'a, T> { fn next_back(&mut self) -> Option<&'a mut T> { if self.left == 0 { return None } self.left -= 1; Some(refer(self.at + (self.head + self.left & self.last) * elem_size::<T>())) } }
+impl<'a, T> DoubleEndedIterator for DequeIterMut<'a, T> {
+    fn next_back(&mut self) -> Option<&'a mut T> {
+        let size = elem_size::<T>();
+        if size == 0 {
+            if self.at == self.end { return None }
+            self.end -= 1;
+            return Some(refer(8));
+        }
+        if self.next_at < self.next_end { self.next_end -= size; return Some(refer(self.next_end)) }
+        if self.at == self.end { return None }
+        self.end -= size;
+        Some(refer(self.end))
+    }
+}
 impl<T> ExactSizeIterator for DequeIterMut<'_, T> {}
+#[derive(Clone)]
 pub struct DequeIntoIter<T> { of: VecDeque<T> }
 impl<T> Iterator for DequeIntoIter<T> { type Item = T; fn next(&mut self) -> Option<T> { self.of.pop_front() } fn size_hint(&self) -> (usize, Option<usize>) { (self.of.len, Some(self.of.len)) } }
 impl<T> DoubleEndedIterator for DequeIntoIter<T> { fn next_back(&mut self) -> Option<T> { self.of.pop_back() } }
@@ -1414,7 +1925,14 @@ impl<T> Iterator for DequeDrain<'_, T> { type Item = T; fn next(&mut self) -> Op
 impl<T> DoubleEndedIterator for DequeDrain<'_, T> { fn next_back(&mut self) -> Option<T> { self.of.next_back() } }
 impl<T> ExactSizeIterator for DequeDrain<'_, T> {}
 impl<T> Default for VecDeque<T> { fn default() -> VecDeque<T> { VecDeque::new() } }
-impl<T: Clone> Clone for VecDeque<T> { fn clone(&self) -> VecDeque<T> { self.iter().cloned().collect() } }
+impl<T: Clone> Clone for VecDeque<T> {
+    fn clone(&self) -> VecDeque<T> {
+        let mut out = VecDeque::with_capacity(self.len);
+        for x in self.iter() { out.push_back(x.clone()) }
+        out
+    }
+    fn clone_from(&mut self, source: &VecDeque<T>) { self.clear(); self.extend(source.iter().cloned()) }
+}
 impl<T: Debug> Debug for VecDeque<T> { fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { f.debug_list().entries(self.iter()).finish() } }
 impl<T: PartialEq> PartialEq for VecDeque<T> { fn eq(&self, other: &VecDeque<T>) -> bool { self.len == other.len && self.iter().zip(other.iter()).all(|(a, b)| *a == *b) } }
 impl<T: PartialEq<U>, U> PartialEq<Vec<U>> for VecDeque<T> { fn eq(&self, other: &Vec<U>) -> bool { self.len == other.len() && self.iter().zip(other.iter()).all(|(a, b)| *a == *b) } }
@@ -1425,23 +1943,61 @@ impl<T: Eq> Eq for VecDeque<T> {}
 impl<T: PartialOrd> PartialOrd for VecDeque<T> { fn partial_cmp(&self, other: &VecDeque<T>) -> Option<Ordering> { self.iter().partial_cmp(other.iter()) } }
 impl<T: Ord> Ord for VecDeque<T> { fn cmp(&self, other: &VecDeque<T>) -> Ordering { self.iter().cmp(other.iter()) } }
 impl<T: Hash> Hash for VecDeque<T> { fn hash<H: Hasher>(&self, state: &mut H) { state.write_usize(self.len); for x in self.iter() { x.hash(state) } } }
-impl<T> Index<usize> for VecDeque<T> { type Output = T; fn index(&self, i: usize) -> &T { self.get(i).expect("out of bounds access") } }
-impl<T> IndexMut<usize> for VecDeque<T> { fn index_mut(&mut self, i: usize) -> &mut T { self.get_mut(i).expect("out of bounds access") } }
+impl<T> Index<usize> for VecDeque<T> {
+    type Output = T;
+    fn index(&self, i: usize) -> &T {
+        if i >= self.len { panic!("out of bounds access") }
+        if elem_size::<T>() == 0 { return refer(8) }
+        let j = self.head + i;
+        refer(self.at + (if j >= self.cap { j - self.cap } else { j }) * step::<T>())
+    }
+}
+impl<T> IndexMut<usize> for VecDeque<T> {
+    type Output = T;
+    fn index_mut(&mut self, i: usize) -> &mut T {
+        if i >= self.len { panic!("out of bounds access") }
+        if elem_size::<T>() == 0 { return refer(8) }
+        let j = self.head + i;
+        refer(self.at + (if j >= self.cap { j - self.cap } else { j }) * step::<T>())
+    }
+}
 impl<T> IntoIterator for VecDeque<T> { type Item = T; type IntoIter = DequeIntoIter<T>; fn into_iter(self) -> DequeIntoIter<T> { DequeIntoIter { of: self } } }
 impl<'a, T> IntoIterator for &'a VecDeque<T> { type Item = &'a T; type IntoIter = DequeIter<'a, T>; fn into_iter(self) -> DequeIter<'a, T> { self.iter() } }
 impl<'a, T> IntoIterator for &'a mut VecDeque<T> { type Item = &'a mut T; type IntoIter = DequeIterMut<'a, T>; fn into_iter(self) -> DequeIterMut<'a, T> { self.iter_mut() } }
 impl<T> FromIterator<T> for VecDeque<T> {
     fn from_iter<I: IntoIterator<Item = T>>(from: I) -> VecDeque<T> {
-        let mut from = from.into_iter();
-        let Some(first) = from.next() else { return VecDeque::new() };
-        let mut d = VecDeque::with_capacity(from.size_hint().0.saturating_add(1));
-        d.push_back(first);
-        d.extend(from);
+        // As in Rust, a Vec takes what comes if nobody knows how many.
+        if kind_of::<I::IntoIter>() & 1 == 0 { return from.into_iter().collect::<Vec<T>>().into() }
+        let mut it = from.into_iter();
+        let mut d = VecDeque::with_capacity(it.size_hint().0);
+        while let Some(x) = it.next() { d.push_back(x) }
         d
     }
 }
-impl<T> From<Vec<T>> for VecDeque<T> { fn from(all: Vec<T>) -> VecDeque<T> { all.into_iter().collect() } }
+impl<T> From<Vec<T>> for VecDeque<T> {
+    fn from(all: Vec<T>) -> VecDeque<T> {
+        let p = parts_of(all);
+        if elem_size::<T>() == 0 {
+            if p[1] != 0 { free(p[0]) }
+            return VecDeque { at: 0, cap: 0, head: 0, len: p[2], of: [] };
+        }
+        VecDeque { at: p[0], cap: p[1], head: 0, len: p[2], of: [] }
+    }
+}
 impl<T, const N: usize> From<[T; N]> for VecDeque<T> { fn from(all: [T; N]) -> VecDeque<T> { all.into_iter().collect() } }
-impl<T> From<VecDeque<T>> for Vec<T> { fn from(all: VecDeque<T>) -> Vec<T> { all.into_iter().collect() } }
-impl<T> Extend<T> for VecDeque<T> { fn extend<I: IntoIterator<Item = T>>(&mut self, more: I) { for x in more { self.push_back(x) } } }
-impl<'a, T: Copy + 'a> Extend<&'a T> for VecDeque<T> { fn extend<I: IntoIterator<Item = &'a T>>(&mut self, more: I) { for x in more { self.push_back(*x) } } }
+impl<T> From<VecDeque<T>> for Vec<T> {
+    fn from(mut all: VecDeque<T>) -> Vec<T> {
+        if elem_size::<T>() == 0 {
+            let n = all.len;
+            all.len = 0;
+            let raw = [0usize, 0, n];
+            return read(address(&raw));
+        }
+        all.linearize();
+        let raw = [all.at, all.cap, all.len];
+        (all.at, all.cap, all.head, all.len) = (0, 0, 0, 0);
+        read(address(&raw))
+    }
+}
+impl<T> Extend<T> for VecDeque<T> { fn extend<I: IntoIterator<Item = T>>(&mut self, more: I) { self.take_in(more.into_iter()) } }
+impl<'a, T: Copy + 'a> Extend<&'a T> for VecDeque<T> { fn extend<I: IntoIterator<Item = &'a T>>(&mut self, more: I) { self.take_in(more.into_iter().copied()) } }

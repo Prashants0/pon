@@ -68,7 +68,7 @@ instantly after an edit.
   `{:?}`, `{name}` with width, fill, alignment, `0`, `+`, precision, `x X b o`, `#`; not width or precision from arguments.
   `{:?}` works for scalars, text, arrays, slices, vectors and structs that derive Debug, `{:#?}` need not.
   `assert_eq!` tells both values on stderr as rustc does (`left: ..`, `right: ..`).
-- `std::process::exit(code)`.
+- `std::process::exit(code)` and `std::process::abort()`.
 - `enum`, `match`, `Option`, `Result`, `?`, tuples: see "Choices".
 - Left out: modules in files of their own, `static mut`, `unsafe`, `f16`/`f128`, const generics of 128-bit
   integers, `LowerExp`/`UpperExp` as bounds or own impls, and the library beyond
@@ -277,7 +277,7 @@ hold traits, iterators, the methods of `Option`, `Result`, slices and text that 
 sets, the heap, the deque, `std::env`, `std::io`, `Rc` and `RefCell`, in ordinary generic Pon, plus
 the operations on memory that `library.pon` also uses. Its names are found after those of the file;
 those outside of Rust's prelude need their `use`, or their path. What a `Cell` or `RefCell` holds lies in it,
-as in Rust, and changes behind `&`; so a function promises the optimizer nothing about a `&T` with one in it (`Types::holds_cell`). `BTreeMap` is a B-tree. `HashMap`
+as in Rust, and changes behind `&`; so a function promises the optimizer nothing about a `&T` with one in it (`Types::holds_cell`). `BTreeMap` is a B-tree, which halves the keys of a node to find one; Rust goes through them, so a `cmp` that prints or counts shows a difference (Rust promises nothing about it). `HashMap`
 keeps its entries in the order of insertion and an index beside them; the order Rust gives is not
 specified, and this one is the same on every run.
 
@@ -418,6 +418,66 @@ from a constant, while the Rust and C files start from the number of arguments);
 **Using it.** Optimized code is cached by function across runs, which should help more
 than replacing code inside a running program, because most runs are short. Replacing it
 in a running program comes later, by swapping entries of a table that calls go through.
+
+## Atomic operations
+Both generators consume `Atomic { op: AtomicOp, ty: Ty, args }` (`Inst` has a vector, SSA `Op` a pool range).
+The operands are a naturally aligned Usize address, then zero (Load), one (Store, Swap, Add, Sub,
+And, Nand, Or, Xor, Max, Min) or two (CompareExchange: expected, desired) integers of type `ty`.
+The last operand is the order as U8 (Relaxed 0, Acquire 1, Release 2, AcqRel 3, SeqCst 4).
+CompareExchange has one more U8 for failure. It is strong, which also implements weak.
+Fence and CompilerFence take only the order and have Unit type. Stores and fences return Unit,
+everything else the old value. Arithmetic wraps. Min and Max use the signedness of `ty`.
+All are effects and memory barriers to the optimizer. A target can strengthen a dynamic order to SeqCst.
+CompilerFence alone needs no machine instruction. AtomicBool uses Ty::U8, one byte containing 0 or 1.
+Results use the ordinary register convention: u8, u16 and u32 are zero extended and i8 and i16 are
+sign extended to 32 bits. On ARM64, Platform::has_lse() permits the single-instruction read-modify-write
+forms. Baseline Linux ARM64 uses load-exclusive/store-exclusive retry loops. NAND needs a loop on both.
+
+## Threaded programs (design)
+
+The linker chooses one allocator for the whole image from the reachable routines, including indirect
+callees. If thread creation is reachable, every allocation, reallocation and free uses the system heap.
+Release heap entry points wrap the system calls to preserve the register contract of optimized callers.
+No thread may return a block to a different heap. Without threads, keep the existing release allocator
+and its entry points byte for byte. Debug already uses system allocation. A change of reachability must
+invalidate the linked image. A daemon with multiple threads may only fork to exec.
+Start a standby process while the daemon is single-threaded, or use posix_spawn for a fresh runner.
+Before enabling threads, use strerror_r with caller-owned storage. StdinLock and StdoutLock take the
+corresponding FILE lock for their lifetime, including direct buffer access. Serialize each complete
+panic report under the stderr lock.
+
+### Panic cleanup
+
+Both generators and the in-memory runner use one cleanup policy, chosen before lowering and included
+in the compilation cache key. During development compare forced cleanup with the current abort mode.
+Abort mode emits no exceptional edges, cleanup blocks or tables. Measure check and both builds, image
+size and execution time before choosing the default. The main thread must have consistent drop
+semantics even if a dependency adds a reference to spawn. Scoped threads require cleanup on main.
+
+Record an exceptional successor at each potentially unwinding instruction. Bounds, checked arithmetic,
+division, remainder and PanicBytes can each trap between changes to the live set in a single block.
+A cleanup edge reads memory. Loop carry must write back before that point. Dead-store elimination,
+hoisting and promotion must preserve the same observable values. Keep values needed for cleanup in
+saved registers or stack slots. Share cold pads only for identical cleanup states. Verify before
+linking that every emitted call or trap requiring cleanup has an entry, including runtime helpers.
+Calls proved unable to panic need none. Never unwind through a foreign callback boundary.
+
+Lowering tracks moves, partial initialization, temporary scopes and return places, and drops in
+Rust order. During normal destruction of a collection advance the cursor before invoking each
+destructor. If it panics, the pad destroys just the remaining elements and frees the buffer. A
+second panic during cleanup aborts. Apply the same rule to partly built arrays and vectors.
+
+Platform describes frame layouts and tables keyed by return PC. Encode addresses as image-relative
+offsets in both files and memory images. The normal path needs no status test. On ARM64 capture x30
+at panic entry for a frameless leaf. Each frame description gives the caller stack pointer, return
+address and locations of saved x19–x28 and d8–d15. Restore them even when skipping a frame without
+a pad. Mark thread boundaries explicitly. Abort with a diagnostic on an unknown PC.
+
+Run the hook once per panic with thread name and position. Keep unwinding state and the owned payload
+local to that thread. Guard drops poison locks. A scope joins all children before destroying any
+borrowed parent data, even on a main-thread panic. After cleanup main exits with status 101. At a
+worker boundary publish Err and signal completion. The joiner takes ownership of the payload. If
+the handle was detached, the last owner of the completion record frees it, whichever finished first.
 
 ## Heap of release programs
 `pon_codegen/heap.rs`, written in machine code and linked only into programs that allocate. Debug programs use the system's.

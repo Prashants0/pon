@@ -506,7 +506,7 @@ impl Gen<'_> {
         let start = self.f.pool.len() as u32;
         self.f.pool.extend(&args);
         if through { self.push(Op::CallAt { args: Args { start, len: args.len() as u32 } }, sig.ret); return }
-        self.push(Op::Call { callee: SymId(sig.sym), args: Args { start, len: args.len() as u32 } }, sig.ret);
+        self.push(Op::Call { caller: pon_ssa::Loc { func: pon_ir::SymId(0), pos: Default::default() }, callee: SymId(sig.sym), args: Args { start, len: args.len() as u32 } }, sig.ret);
     }
 }
 

@@ -57,7 +57,7 @@ impl<'s> Types<'s> {
         let (v, other) = if a_first { (a, b) } else { (b, a) };
         if !is_var(v) {
             let all = |a: &[Tv], b: &[Tv]| a.len() == b.len() && a.iter().zip(b).all(|(p, q)| self.unify(*p, *q));
-            if let (Some(a), Some(b)) = (self.as_struct(a), self.as_struct(b)) { return a.sym == b.sym && !a.args.is_empty() && all(&a.args, &b.args) }
+            if let (Some(a), Some(b)) = (self.as_struct(a), self.as_struct(b)) { return a.sym == b.sym && a.markers == b.markers && !a.args.is_empty() && all(&a.args, &b.args) }
             if let Some((a, b)) = self.hide_alike(a, b) { return all(a, b) }
             let (Some(a), Some(b)) = (self.get(a), self.get(b)) else { return self.same(a, b) };
             // A `&T` can turn out to be a `&str`.
@@ -80,7 +80,7 @@ impl<'s> Types<'s> {
         let (a, b) = (self.find(a), self.find(b));
         if a == b { return true }
         let all = |a: &[Tv], b: &[Tv]| a.len() == b.len() && a.iter().zip(b).all(|(p, q)| self.same(*p, *q));
-        if let (Some(a), Some(b)) = (self.as_struct(a), self.as_struct(b)) { return a.sym == b.sym && !a.args.is_empty() && all(&a.args, &b.args) }
+        if let (Some(a), Some(b)) = (self.as_struct(a), self.as_struct(b)) { return a.sym == b.sym && a.markers == b.markers && !a.args.is_empty() && all(&a.args, &b.args) }
         if let Some((a, b)) = self.hide_alike(a, b) { return all(a, b) }
         let (Some(a), Some(b)) = (self.get(a), self.get(b)) else { return is_param(a) && is_param(b) && self.follow_alike(a, b) };
         a.kind == b.kind && a.len == b.len && if a.kind.is_compound() { all(self.parts_of(a), self.parts_of(b)) } else { self.same(a.elem, b.elem) }
@@ -114,7 +114,8 @@ impl<'s> Types<'s> {
                 // The last one of `dyn Fn(A) -> B` is not a type.
                 if s.closure.is_some() { args.pop(); names = vec!["Output".into()] }
                 let assoc = names.into_iter().zip(args.split_off(args.len() - names_len(s, self))).collect();
-                return Type::Dyn(Box::new((TraitRef { name, lives: vec![], args, assoc }, 0)));
+                let markers = [(SEND, "::Send"), (SYNC, "::Sync")].into_iter().filter(|(bit, _)| s.markers & bit != 0).map(|(_, n)| n.into()).collect();
+                return Type::Dyn(Box::new((TraitRef { name, lives: vec![], args, assoc }, 0, markers)));
             }
             return if s.args.is_empty() { Type::Named(name) } else { Type::Of(Box::new(crate::Of { name, lives: vec![], args: list(&s.args) })) };
         }
@@ -145,9 +146,9 @@ impl<'s> Types<'s> {
         if is_var(t) { return None }
         if let Some(s) = self.as_struct(t) {
             if s.args.is_empty() { return Some(t) }
-            let (sym, old) = (s.sym, s.args.clone());
+            let (sym, old, markers) = (s.sym, s.args.clone(), s.markers);
             let args = old.iter().map(|a| self.frozen(*a)).collect::<Option<Vec<Tv>>>()?;
-            return if args == old { Some(t) } else { self.with(sym, args).ok() };
+            return if args == old { Some(t) } else if markers != 0 { Some(self.object_of(sym, args, markers)) } else { self.with(sym, args).ok() };
         }
         let Some(d) = self.get(t).filter(|_| t < STR) else { return Some(t) };
         if d.kind.is_compound() {
@@ -156,7 +157,7 @@ impl<'s> Types<'s> {
             return Some(if parts == old { t } else { self.compound(d.kind, &parts) });
         }
         let elem = self.frozen(d.elem)?;
-        if d.kind == Kind::Array && d.len >= OPEN_LEN && is_var(d.len as Tv) { return None }
+        if d.kind == Kind::Array && is_open(d.len) && is_var(d.len as Tv) { return None }
         Some(if elem == d.elem { t } else { self.def(d.kind, elem, d.len) })
     }
 
@@ -204,10 +205,18 @@ impl<'s> Types<'s> {
         self.give(is.clone(), 0);
         for (name, t) in assoc {
             let Some(is) = self.declares(&is, &name) else { return Err(no_assoc(self, is.of, &name)) };
+            // Two that are written may differ, for something that there cannot be. rustc refuses it if a trait says one.
+            if let Some(old) = self.told(&is, &name).filter(|o| !self.same(*o, t)) && self.givens.clone().iter().any(|g| self.asked_for_by(g).into_iter().any(|(s, assoc)| {
+                assoc.iter().any(|(n, u)| *n == name && self.same(*u, old)) && self.declares(&s, &name).is_some_and(|s| self.all_same(&s, &is))
+            })) { self.clash = Some((name.clone(), old, t)) }
             self.equal.push((is, name, t));
         }
-        Ok(())
+        match self.clash.take() {
+            Some((name, a, b)) => Err(Trouble::Report("type-mismatch", format!("`{name}` cannot be both `{}`, as a trait asks for here, and `{}`", self.show(&self.vars, a), self.show(&self.vars, b)), None)),
+            None => Ok(()),
+        }
     }
+    fn told(&self, is: &Trait, name: &str) -> Option<Tv> { self.equal.iter().find(|e| *e.1 == *name && self.all_same(&e.0, is)).map(|e| e.2) }
     /// Note that something has a trait, and with it those that the trait asks for.
     fn give(&mut self, is: Trait, depth: u32) {
         if self.givens.iter().any(|g| self.all_same(g, &is)) || depth > MAX_DEPTH { return }
@@ -217,7 +226,13 @@ impl<'s> Types<'s> {
         self.givens.push(is.clone());
         for (s, assoc) in self.asked_for_by(&is) {
             self.give(s.clone(), depth + 1);
-            for (name, t) in assoc { if let Some(s) = self.declares(&s, &name) && !self.equal.iter().any(|e| e.1 == name && self.all_same(&e.0, &s)) { self.equal.push((s, name, t)) } }
+            for (name, t) in assoc {
+                let Some(s) = self.declares(&s, &name) else { continue };
+                match self.told(&s, &name) {
+                    None => self.equal.push((s, name, t)),
+                    Some(old) => if !self.same(old, t) { self.clash = Some((name, old, t)) },
+                }
+            }
         }
     }
     fn all_same(&self, a: &Trait, b: &Trait) -> bool { a.of == b.of && a.args.iter().zip(&b.args).all(|(x, y)| self.same(*x, *y)) }
@@ -263,6 +278,10 @@ impl<'s> Types<'s> {
         if args.len() != wants {
             let m = format!("`{}` has {} type parameter{}, but this gives {}", t.name, wants - 1, if wants == 2 { "" } else { "s" }, args.len() - 1);
             return Err(Trouble::Report(if args.len() < wants { "missing-type" } else { "wrong-count" }, m, None));
+        }
+        let (given, lives) = (t.lives.len(), sig.around.gen_.lives.len());
+        if given > 0 && given != lives {
+            return Err(Trouble::Report("wrong-count", format!("`{}` has {lives} lifetime parameter{}, but this gives {given}", t.name, if lives == 1 { "" } else { "s" }), None));
         }
         Ok((Trait { of, args }, assoc?))
     }
@@ -341,6 +360,8 @@ impl<'s> Types<'s> {
                 if let Some(i) = old { return Ok(PARAM + i as u32) }
                 let shown = format!("<{} as {}>::{name}", self.show(&self.vars, is.args[0]), self.show_trait(is));
                 let assoc = self.trait_sig(is.of).and_then(|s| s.assoc.iter().find(|a| &*a.name == name));
+                // It is kept for longer than the variables that led to it.
+                let is = &Trait { of: is.of, args: is.args.iter().map(|a| self.frozen(*a).unwrap_or(*a)).collect() };
                 self.params.push(Param { name: shown, number: NO_NUMBER, known: 0, of: Some((is.clone(), name.into())), hidden: None, lives: 0, number_type: None, loose: assoc.is_some_and(|a| a.loose) });
                 let t = PARAM + self.params.len() as u32 - 1;
                 let bounds = assoc.map_or(&[][..], |a| &a.bounds);
@@ -404,6 +425,16 @@ impl<'s> Types<'s> {
         None
     }
 
+    /// Has a type this trait by an `impl` whose bounds say more than `T: Clone`? `has` does not know that.
+    pub fn finds(&mut self, t: Tv, k: Known) -> bool {
+        if self.has(&self.vars, t, k) { return true }
+        if let Some(d) = self.get(t) {
+            let parts = match d.kind { Kind::Vec | Kind::Array => vec![d.elem], d if d.is_compound() => self.parts(t, d).to_vec(), _ => return false };
+            return !matches!(k, Known::Copy | Known::Display) && parts.into_iter().all(|p| self.finds(p, k));
+        }
+        let args = vec![t; 1 + matches!(k, Known::PartialEq | Known::PartialOrd) as usize];
+        self.attempt(|tt| matches!(tt.ask(&Trait { of: instance::known_sym(k as usize), args }, 0), Answer::Yes(_)))
+    }
     /// Has a type this trait? If only one way fits, what that says of the open types is taken over.
     pub fn ask(&mut self, is: &Trait, depth: u32) -> Answer {
         if depth > MAX_DEPTH { return Answer::No }
@@ -415,7 +446,10 @@ impl<'s> Types<'s> {
         if self.is_object(this) && let Some(have) = self.object_traits(this).into_iter().find(|t| t.of == is.of) {
             return if have.args.iter().zip(&is.args).all(|(a, b)| self.unify(*a, *b)) { Answer::Yes(Reason::Built) } else { Answer::No };
         }
-        if instance::is_sized(is.of) { return if self.is_unsized(this) { Answer::No } else { Answer::Yes(Reason::Built) } }
+        let marker = self.auto_trait(is.of);
+        if marker != 0 { return self.auto_answer(this, marker) }
+        // The library asks `kind_of` before it does what only types with a size can.
+        if instance::is_sized(is.of) { return if self.is_unsized(this) && !(self.frame.std && is_param(this)) { Answer::No } else { Answer::Yes(Reason::Built) } }
         let fitting: Vec<Trait> = self.givens.iter().filter(|g| g.of == is.of && self.same(g.args[0], this)).cloned().collect();
         let fitting: Vec<Trait> = fitting.into_iter().filter(|g| self.attempt(|tt| g.args.iter().zip(&is.args).all(|(a, b)| tt.unify(*a, *b)))).collect();
         match &fitting[..] {
@@ -433,10 +467,20 @@ impl<'s> Types<'s> {
         let known = instance::known(is.of);
         // Of a number whose type is open, rustc cannot tell yet with what it is compared.
         if known.is_some() && is.args.len() == 2 && is_var(this) && self.is_unknown(self.find(is.args[1])) { return Answer::Wait }
+        // Rust has more than one order for paths and the like, also behind references. All others are only ordered with their own kind.
+        let several = this >= DEF && match known {
+            Some(Known::PartialEq) => true,
+            Some(Known::PartialOrd) => {
+                let mut t = this;
+                while self.is_ref(t) && let Some(d) = self.get(t) { t = self.find(d.elem) }
+                self.as_struct(t).is_some_and(|s| is_std(s.sym))
+            }
+            _ => false,
+        };
         // Most types are only compared with themselves.
-        if let Some(k) = known && is.args.len() == 2 && self.is_unknown(self.find(is.args[1])) && !(k == Known::PartialEq && this >= DEF) {
+        if let Some(k) = known && is.args.len() == 2 && self.is_unknown(self.find(is.args[1])) && !several {
             let derived = self.as_struct(this).is_none_or(|s| self.derives(s, k)) && self.has(&self.vars, this, k);
-            if derived && !self.sigs.impls_of(is.of, self.tests).any(|i| self.may_fit(i, is)) { self.unify(this, is.args[1]); }
+            if derived && !self.sigs.impls_for(is.of, self.tests, self.impl_owner(this)).any(|i| self.may_fit(i, is)) { self.unify(this, is.args[1]); }
         }
         if let Some(Known::PartialEq | Known::PartialOrd) = known {
             // References are compared by what they lead to, and numbers with their own type.
@@ -446,12 +490,15 @@ impl<'s> Types<'s> {
                 return match self.ask(&Trait { of: is.of, args: vec![a.elem, b.elem] }, depth + 1) { Answer::Yes(_) => Answer::Yes(Reason::Built), a => a };
             }
         }
-        if known == Some(Known::PartialEq) && this >= DEF && self.is_unknown(self.find(is.args[1])) { return Answer::Wait }
+        if several && self.is_unknown(self.find(is.args[1])) { return Answer::Wait }
         if let Some(k) = known && (is.args.len() == 1 || self.same(this, is.args[1])) {
             if self.is_open(this) { return Answer::Wait }
             if k == Known::Default && this < STRUCT { return Answer::Yes(Reason::Built) }
             let derived = self.as_struct(this).map_or(!self.is_ref(this) || !self.sigs.has_ref_impl(k, self.tests) || !self.written(&self.vars, this, k), |s| self.derives(s, k));
             if derived { return if if k == Known::Default { self.is_default(&self.vars, this) } else { self.has(&self.vars, this, k) } { Answer::Yes(Reason::Built) } else { Answer::No } }
+        }
+        if let Some(Known::PartialEq | Known::PartialOrd) = known && self.as_struct(this).is_none() && self.compares(this, is.args[1]) {
+            return Answer::Yes(Reason::Built);
         }
         if let Some(op) = instance::operator(is.of) {
             if this < STRUCT && op < 20 && self.is_unknown(self.find(is.args[1])) { return Answer::Wait }
@@ -461,7 +508,7 @@ impl<'s> Types<'s> {
         // An `impl` that was found once stays the one when more is known of the types. Without
         // this, a chain of iterators would be looked through again and again for each part of it.
         if let Some((_, why)) = self.found.iter().chain(&self.vars.1).find(|(f, _)| self.all_same(f, is)) { return Answer::Yes(why.clone()) }
-        let mut fits: Vec<SymId> = self.sigs.impls_of(is.of, self.tests).filter(|s| self.may_fit(*s, is)).collect();
+        let mut fits: Vec<SymId> = self.sigs.impls_for(is.of, self.tests, self.impl_owner(this)).filter(|s| self.may_fit(*s, is)).collect();
         if fits.len() > 1 { fits.retain(|s| self.attempt(|tt| tt.fit(*s, is, depth, false).is_some())) }
         if let [one] = fits[..] {
             if let Some(env) = self.trial(|tt| tt.fit(one, is, depth, true)) {
@@ -502,32 +549,55 @@ impl<'s> Types<'s> {
         let text = |t| matches!(self.kind(self.find(t)), Some(Kind::Str | Kind::RefStr | Kind::String));
         text(a) && text(b) && (self.find(a) == STRING || self.find(b) == STRING)
     }
+    fn impl_owner_flat(&self, t: Tv) -> u32 {
+        if t == REF_STR { return 256 + Kind::Ref as u32; }
+        if let Some(k) = self.kind(t) { return 256 + k as u32; }
+        if t < STRUCT { return t + 1; }
+        self.as_struct(t).filter(|s| is_std(s.sym)).map_or(0, |s| s.sym.0)
+    }
+    /// None admits every candidate. A known non-struct cannot match a named struct.
+    fn impl_owner(&self, t: Tv) -> Option<SymId> {
+        let t = self.find(t);
+        if is_var(t) { return None; }
+        // Keep in step with pre::impl_tag. User symbols cannot be
+        // receivers of concrete library implementations.
+        if t == REF_STR { return Some(SymId(crate::pre::REF_TAG | (256 + Kind::Str as u32))); }
+        if let Some(d) = self.get(t) && matches!(d.kind, Kind::Ref | Kind::RefMut) {
+            let elem = self.find(d.elem);
+            if is_var(elem) { return None; }
+            let bit = if d.kind == Kind::Ref { crate::pre::REF_TAG } else { crate::pre::REF_MUT_TAG };
+            return Some(SymId(bit | self.impl_owner_flat(elem)));
+        }
+        Some(SymId(self.impl_owner_flat(t)))
+    }
     /// Could it be this one, going by the first name in its type?
     fn may_fit(&self, sym: SymId, is: &Trait) -> bool {
         let Some(sig) = self.impl_sig(sym) else { return false };
+        self.head_fits(sym, &sig.around.this, is.args[0]) && sig.of.args.iter().zip(&is.args[1..]).all(|(t, v)| self.head_fits(sym, t, *v))
+    }
+    /// Could it be this type? Behind a `&`, that counts for what it leads to.
+    fn head_fits(&self, sym: SymId, t: &Type, v: Tv) -> bool {
         let named = |n: &str, v: Tv| match self.sigs.look(n, is_std(sym)) {
             Some((of, Sig::Struct(_))) => self.as_struct(v).is_some_and(|s| s.sym == of),
             found => found.is_some(),
         };
-        let head = |t: &Type, v: Tv| {
-            let v = self.find(v);
-            if is_var(v) { return !self.is_int(v) && !self.is_float(v) || matches!(t, Type::Param(_) | Type::Prim(_)) }
-            match t {
-                Type::Param(_) | Type::Assoc(_) => true,
-                Type::Prim(p) => *p as Tv == v,
-                Type::Named(n) => named(n, v),
-                Type::Of(o) => named(&o.name, v),
-                Type::Dyn(of) => self.as_struct(v).is_some_and(|s| s.object && self.look_trait(&of.0.name, is_std(sym)) == Some(s.sym)),
-                Type::Ref(_, t) if **t == Type::Str => v == REF_STR,
-                Type::Ref(_, t) if v == REF_STR => matches!(**t, Type::Param(_)),
-                t => self.kind(v) == Some(match t {
-                    Type::Vec(_) => Kind::Vec, Type::Array(_) => Kind::Array, Type::Slice(_) => Kind::Slice, Type::Ref(..) => Kind::Ref, Type::RefMut(..) => Kind::RefMut,
-                    Type::String => Kind::String, Type::Str => Kind::Str, Type::Option(_) => Kind::Option, Type::Result(_) => Kind::Result, Type::Fault(_) => Kind::Fault,
-                    _ => Kind::Tuple,
-                }),
-            }
-        };
-        head(&sig.around.this, is.args[0]) && sig.of.args.iter().zip(&is.args[1..]).all(|(t, v)| head(t, *v))
+        let v = self.find(v);
+        if is_var(v) { return !self.is_int(v) && !self.is_float(v) || matches!(t, Type::Param(_) | Type::Prim(_)) }
+        match t {
+            Type::Param(_) | Type::Assoc(_) => true,
+            Type::Prim(p) => *p as Tv == v,
+            Type::Named(n) => named(n, v),
+            Type::Of(o) => named(&o.name, v),
+            Type::Dyn(of) => self.as_struct(v).is_some_and(|s| s.object && Some(s.markers) == self.marker_bits(&of.2, is_std(sym)) && self.look_trait(&of.0.name, is_std(sym)) == Some(s.sym)),
+            Type::Ref(_, t) if **t == Type::Str => v == REF_STR,
+            Type::Ref(_, t) if v == REF_STR => matches!(**t, Type::Param(_)),
+            Type::Ref(_, t) if self.kind(v) == Some(Kind::Ref) => self.get(v).is_some_and(|d| self.head_fits(sym, t, d.elem)),
+            t => self.kind(v) == Some(match t {
+                Type::Vec(_) => Kind::Vec, Type::Array(_) => Kind::Array, Type::Slice(_) => Kind::Slice, Type::Ref(..) => Kind::Ref, Type::RefMut(..) => Kind::RefMut,
+                Type::String => Kind::String, Type::Str => Kind::Str, Type::Option(_) => Kind::Option, Type::Result(_) => Kind::Result, Type::Fault(_) => Kind::Fault,
+                _ => Kind::Tuple,
+            }),
+        }
     }
     /// Make an implementation and what is asked for equal, and see that the bounds hold. `keep`:
     /// those that nobody can tell yet are left to be asked again.
@@ -556,7 +626,8 @@ impl<'s> Types<'s> {
     pub fn satisfy(&mut self, want: &Want, depth: u32) -> Answer {
         let answer = self.ask(&want.is, depth);
         if let Answer::Yes(why) = &answer {
-            if let Some(k @ (Known::Clone | Known::Copy)) = instance::known(want.is.of) && !self.closures.is_empty() && self.has_new_closure(want.is.args[0]) { self.copied.push((want.is.args[0], k, want.at)) }
+            if !self.closures.is_empty() && (matches!(instance::known(want.is.of), Some(Known::Clone | Known::Copy)) || self.auto_trait(want.is.of) != 0)
+                && self.has_new_closure(want.is.args[0]) { self.copied.push((want.is.args[0], want.is.of, want.at)) }
             for (name, t) in &want.assoc {
                 let Some(is) = self.declares(&want.is, name) else { return Answer::No };
                 let found = if is.of == want.is.of { self.projected(&is, name, why) } else { self.project(is, name) };
@@ -589,9 +660,33 @@ impl<'s> Types<'s> {
             let own = env.split_off(is.args.len());
             let why = match self.ask(&is, 0) { Answer::Yes(why) => why, _ => return None };
             while let Some(w) = self.wants.pop() { if let Answer::No = self.satisfy(&w, 0) { return None } }
-            if let Reason::Impl(sym, around) = why && let Some((f, _)) = self.sigs.look(&format!("{}{}::{method}", if is_std(sym) { "::" } else { "" }, self.sigs.name(sym)), false) {
-                if !self.sigs.fits(sym) { self.blocked = true; return None }
-                (of, env) = (f, around);
+            match why {
+                Reason::Impl(sym, around) => {
+                    if let Some((f, _)) = self.sigs.look(&format!("{}{}::{method}", if is_std(sym) { "::" } else { "" }, self.sigs.name(sym)), false) {
+                        if !self.sigs.fits(sym) { self.blocked = true; return None }
+                        (of, env) = (f, around);
+                    }
+                }
+                Reason::Built if is_std(of) && self.sigs.name(of) == "Clone::clone_from" => {
+                    let this = self.find(is.args[0]);
+                    let helper = match self.get(this) {
+                        Some(d) if d.kind == Kind::Vec => Some(("vec_clone_from", vec![d.elem])),
+                        Some(d) if d.kind == Kind::String => Some(("string_clone_from", vec![])),
+                        Some(d) if d.kind == Kind::Option => Some(("option_clone_from", self.parts_of(d).to_vec())),
+                        Some(d) if d.kind == Kind::Result => Some(("result_clone_from", self.parts_of(d).to_vec())),
+                        Some(d) if d.kind == Kind::Array => Some(("array_clone_from", vec![d.elem, self.len_type(d.len)])),
+                        _ => None,
+                    };
+                    if let Some((name, args)) = helper && let Some((f, _)) = self.sigs.look(&format!("::{name}"), true) {
+                        (of, env) = (f, args);
+                    }
+                }
+                _ if method == "clamp" && is.of == instance::known_sym(Known::Ord as usize)
+                    && let t = self.find(is.args[0]) && (crate::types::is_int_ty(t) || t == CHAR)
+                    && let Some((f, _)) = instance::std_item(&format!("{}::clamp", crate::item::prim_name(t))) => {
+                    (of, env) = (f, vec![]);
+                }
+                _ => {}
             }
             env.extend(own);
         }
@@ -673,11 +768,13 @@ impl<'s> Types<'s> {
         let t = vars.find(t);
         if self.givens.iter().any(|g| g.of == of && g.args.iter().all(|a| self.same(*a, t))) { return true }
         if let Some(k) = instance::known(of) && self.as_struct(t).is_none_or(|s| self.derives(s, k)) { return self.has(vars, t, k) }
+        let marker = self.auto_trait(of);
+        if marker != 0 { return matches!(self.auto_answer(t, marker), Answer::Yes(_)) }
         self.has_impl(vars, of, t, depth)
     }
     fn has_impl(&self, vars: &Vars, of: SymId, t: Tv, depth: u32) -> bool {
         let t = vars.find(t);
-        depth < MAX_DEPTH && self.sigs.impls_of(of, self.tests).any(|i| {
+        depth < MAX_DEPTH && self.sigs.impls_for(of, self.tests, self.impl_owner(t)).any(|i| {
             let Some(sig) = self.impl_sig(i) else { return false };
             let g = &sig.around.gen_;
             let mut env = vec![None; g.types.len()];
@@ -709,11 +806,13 @@ impl<'s> Types<'s> {
             },
             Type::Prim(p) => return *p as Tv == t,
             Type::String => return t == STRING,
+            Type::Str => return t == STR,
             Type::Ref(_, t2) if **t2 == Type::Str => return t == REF_STR,
             Type::Named(n) => return self.as_struct(t).is_some_and(|s| self.sigs.look(n, std).map(|f| f.0) == Some(s.sym)),
             Type::Of(o) => (self.as_struct(t).is_some_and(|s| self.sigs.look(&o.name, std).map(|f| f.0) == Some(s.sym)), o.args.iter().collect()),
-            Type::Dyn(of) => (self.as_struct(t).is_some_and(|s| s.object && s.closure.is_none() && self.look_trait(&of.0.name, std) == Some(s.sym)), self.object_parts(&of.0)),
+            Type::Dyn(of) => (self.as_struct(t).is_some_and(|s| s.object && Some(s.markers) == self.marker_bits(&of.2, std) && s.closure.is_none() && self.look_trait(&of.0.name, std) == Some(s.sym)), self.object_parts(&of.0)),
             Type::Vec(t) => (kind == Some(Kind::Vec), vec![t]),
+            Type::Slice(t) => (kind == Some(Kind::Slice), vec![t]),
             Type::Option(t) => (kind == Some(Kind::Option), vec![t]),
             Type::Ref(_, t) => (kind == Some(Kind::Ref), vec![t]),
             Type::RefMut(_, t) => (kind == Some(Kind::RefMut), vec![t]),
