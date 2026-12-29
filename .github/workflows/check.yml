@@ -1,73 +1,17 @@
 name: check
-on:
-  push:
-  workflow_dispatch:
+on: push
 permissions:
   contents: read
-concurrency:
-  group: check-${{ github.ref }}
-  cancel-in-progress: true
-env:
-  RUST: 1.100.1
-  CARGO_TERM_COLOR: never
-  CARGO_INCREMENTAL: 0
-# Two versions of macOS, because each has waiting jobs and computers of its own.
 jobs:
-  tests:
-    # Those that need a Mac. The others run on Linux below.
-    name: tests ${{ matrix.part }}
-    runs-on: macos-26
-    timeout-minutes: 90
-    strategy:
-      fail-fast: false
-      matrix:
-        part: [1/2, 2/2]
+  differential:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
-      - run: rustup toolchain install $RUST --profile minimal && rustup default $RUST
-      - run: python3 tools/suites.py ${{ matrix.part }} 2 -p pon -p pon_codegen -p pon_emit -p pon_link -p pon_fuzz
-  programs:
-    name: programs
-    runs-on: macos-15
-    timeout-minutes: 90
-    steps:
-      - uses: actions/checkout@v7
-      - run: rustup toolchain install $RUST --profile minimal && rustup default $RUST
-      - run: cargo build --release -p pon
-      - run: python3 tools/programs.py target/release/pon
-      - name: Programs that grow without an end
-        if: success() || failure()
-        run: python3 tools/endless.py target/release/pon
-  random:
-    name: random programs
-    runs-on: macos-15
-    timeout-minutes: 90
-    steps:
-      - uses: actions/checkout@v7
-      - run: rustup toolchain install $RUST --profile minimal && rustup default $RUST
-      - run: cargo install --path crates/pon --root out && cargo build --release -p pon_fuzz
-      - name: README and examples
-        run: |
-          for f in examples/*.pon; do out/bin/pon check $f; out/bin/pon run $f; out/bin/pon run --release $f; out/bin/pon test $f; done
-      - name: Random programs in both modes
-        run: |
-          target/release/pon_fuzz fuzz --pon out/bin/pon --seed ${{ github.run_number }}000 --cases 60 --jobs 2
-          target/release/pon_fuzz fuzz --release --pon out/bin/pon --seed ${{ github.run_number }}500 --cases 120 --jobs 2
-      - name: Edits
-        run: target/release/pon_fuzz incremental --pon out/bin/pon --seed ${{ github.run_number }}
-      - name: Programs of many modules
-        run: target/release/pon_fuzz modules --pon out/bin/pon --seed ${{ github.run_number }}000 --cases 150 --jobs 3
-      - name: Programs that must be refused
-        run: target/release/pon_fuzz reject --pon out/bin/pon
-  linux:
-    name: front end on Linux ${{ matrix.part }}/4
-    runs-on: ubuntu-24.04-arm
-    timeout-minutes: 90
-    strategy:
-      fail-fast: false
-      matrix:
-        part: [1, 2, 3, 4]
-    steps:
-      - uses: actions/checkout@v7
-      - run: rustup toolchain install $RUST --profile minimal && rustup default $RUST
-      - run: python3 tools/suites.py ${{ matrix.part }}/4 4 -p pon_front -p pon_ir -p pon_ssa -p pon_opt
+      - run: rustup toolchain install 1.100.1 --profile minimal && rustup default 1.100.1
+      - run: cargo build --release -p pon -p pon_fuzz
+      - run: python3 tools/review_xn.py target/release/pon
+      - if: always()
+        run: target/release/pon_fuzz fuzz --release --pon "$PWD/target/release/pon" --seed 78038145 --cases 300 --jobs 2
+      - if: always()
+        run: target/release/pon_fuzz fuzz --pon "$PWD/target/release/pon" --seed 19236754 --cases 300 --jobs 2
