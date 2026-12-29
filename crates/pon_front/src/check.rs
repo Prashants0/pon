@@ -2747,8 +2747,8 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
         // Unsigned numbers have no `abs`.
         if op == Some(builtin::INT_ABS) && is_int_ty(t) && !limit(t).1 { op = None }
         match op {
-            // These are also there for references, and then want one.
-            Some(op) if matches!(op, builtin::MIN | builtin::MAX) && self.tt.is_ref(whole) => {
+            // These are also there for references, and then want one. Not to floats, which are not `Ord`.
+            Some(op) if matches!(op, builtin::MIN | builtin::MAX) && self.tt.is_ref(whole) && !is_float_ty(t) => {
                 let n = self.node(n.a);
                 let fix = Fix { description: "use the number itself".into(), start: n.start, end: n.end, replacement: format!("(*{})", self.text((n.start, n.end))) };
                 self.report("type-mismatch", at, format!("`{}` of a reference compares references; use the number that it refers to", self.text(at)), (n.kind == K::Path).then_some(fix));

@@ -201,3 +201,6 @@ borrowed-too-short | struct N(i32); fn main() { let b = &{ &Box::new(N(2)) }.0; 
 borrowed-too-short | fn main() { let c = &{ &vec![1, 2, 3] }[1..]; println!("{c:?}"); }
 borrowed-too-short | struct N(i32); impl Drop for N { fn drop(&mut self) {} } fn main() { let x = &((&N(1),).0).0; println!("{x}"); }
 ok | struct N(i32); impl Drop for N { fn drop(&mut self) {} } fn main() { let a = &{ N(1) }.0; let b = &{ &N(2) }; let c = &*&N(3); let d = &(&N(4)).0; println!("{a} {} {} {d}", b.0, c.0); }
+ok | fn main() { let (a, b) = (&1.5f64, &2.5); println!("{} {} {}", a.max(2.0), a.min(*b), b.max(a.sqrt())); let c = &&1.5f32; println!("{}", c.max(2.0).clamp(0.0, 1.0)); let v = vec![1.0, 3.0f64]; println!("{} {}", v.iter().fold(0.0, |a: f64, b| b.max(a)), v[0].max(v[1])); }
+type-mismatch | fn main() { let (a, b) = (&1.5f64, &2.5); println!("{}", a.max(b)); }
+ok | trait Most { fn max(self, by: i32) -> i32; } impl Most for &f64 { fn max(self, by: i32) -> i32 { by + 1 } } fn main() { let a = &1.5f64; println!("{}", a.max(3)); }

@@ -529,8 +529,11 @@ its own takes no other way than before: a search for `!` after certain words dec
   compare by their spelling, as in Rust. Contexts are numbered in each function as they come, so that an edit elsewhere does not change it.
 - **Items in blocks.** Each expansion has its own `fn`, `const` or `static` in a block (`macros/inner.rs`). The file has them side by
   side, so they get a number where the name is there more than once. If it is not sure what a name there means, it is refused.
-- **Places.** A table leads from each token back to the file; what a macro made has the place of the outermost call. An expression
-  from a token of the file to one of the macro has that too. `Map::positions` replaces the places in the IR and
+- **Places.** A table leads from each token back to the file; what a macro made has the place of the outermost call. The place of an
+  expression is joined from those of its parts while it is parsed, as in rustc (`parse/group.rs`): left side, operator, right side.
+  The first part that a macro made decides; if all are of the file, it is the first of them there. What was a `$x:ident`, a
+  `path` or a `block` counts as made by the macro, also a whole fragment on the left; an `expr`, `literal` or `tt` on the right
+  counts as what is in it. Without marks in the text nothing of this runs. `Map::positions` replaces the places in the IR and
   `Map::report` those of errors. The engine compares places as well as text before it uses old code again.
 
 Refused with a message: rules for attributes and `derive`, `${..}`, `$$`, `macro` 2.0, attributes before a call that change something,
