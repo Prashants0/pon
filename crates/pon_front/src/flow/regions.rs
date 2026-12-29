@@ -174,7 +174,11 @@ impl Flow<'_, '_, '_> {
             if args.is_empty() { way = Way::Both }
             let c = &self.tt.closures[c as usize];
             let all: Vec<Tv> = self.tt.fields_of(s).iter().map(|f| f.ty).chain([c.params, c.ret]).collect();
-            for (k, t) in all.iter().enumerate() { self.each_slot(*t, i, if k == all.len() - 2 { way.turned() } else { way }, f) }
+            let signature = self.only_kept && args.is_empty() && !self.of_types(t);
+            for (k, t) in all.iter().enumerate() {
+                if signature && k + 2 >= all.len() { *i += self.slots(*t); continue }
+                self.each_slot(*t, i, if k == all.len() - 2 { way.turned() } else { way }, f)
+            }
             return;
         }
         if lives == 0 && args.is_empty() { return }
@@ -184,6 +188,11 @@ impl Flow<'_, '_, '_> {
         for (k, a) in args.iter().enumerate() { self.each_slot(*a, i, of(facts.fixed_types, k), f) }
     }
 
+    /// Is this a function by its name whose own type arguments have lifetimes? They are a part of its type.
+    fn of_types(&self, t: Tv) -> bool {
+        let Some(i) = self.c.inner.iter().find(|i| i.named && self.tt.vars.settle(i.ty) == t) else { return false };
+        self.c.calls.iter().find(|c| c.node == i.body).is_some_and(|c| c.env.iter().any(|t| self.slots(*t) > 0))
+    }
     /// The regions in a type as it is written. `as_`: the type that it is, if a part of it may be
     /// left open.
     pub(super) fn annotate(&mut self, t: &Type, as_: Tv, n: Names, out: &mut Vec<u32>) {
@@ -289,10 +298,12 @@ impl Flow<'_, '_, '_> {
         if named.is_empty() && args.iter().all(Vec::is_empty) { return }
         let facts = self.facts(sym);
         for &(a, b) in &facts.longer { let [a, b] = [a, b].map(|l| self.life(l, named)); self.l.flow(a, b, at) }
-        let env = if facts.lasting.iter().any(|l| !matches!(l.0, Type::Param(_))) { are(self) } else { vec![] };
+        let env = if facts.lasting.iter().any(|l| if let Type::Param(t) = l.0 { args.get(t as usize).is_some_and(|a| !a.is_empty()) } else { true }) { are(self) } else { vec![] };
         for (t, l) in &facts.lasting {
             let (l, mut run) = (self.life(*l, named), vec![]);
-            if let Type::Param(t) = t { run.extend(args.get(*t as usize).into_iter().flatten()) } else {
+            if let Type::Param(t) = t {
+                if let Some(a) = args.get(*t as usize).filter(|a| !a.is_empty()) { run = env.get(*t as usize).map_or(a.clone(), |t| self.kept_in(*t, a)) }
+            } else {
                 self.annotate(t, ERR, Names { of: sym, env: &env, named, types: args, calls: false, own: false, anon: Anon::New, sound: false, at, hidden: None }, &mut run);
             }
             for r in run { self.l.flow(r, l, at) }

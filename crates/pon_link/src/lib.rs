@@ -7,7 +7,7 @@ mod layout;
 mod macho;
 pub mod sha256;
 
-pub use image::{standby_main, wait, Exit, Image, Standby, StandbyPool, Stdio, REPORT_FD};
+pub use image::{append_limits, prepare_limits, standby_main, wait, Exit, Image, Standby, StandbyPool, Stdio, REPORT_FD};
 pub use macho::{macho, macho_with_names};
 
 /// Link `p` into an executable for `platform`.

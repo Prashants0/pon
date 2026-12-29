@@ -162,6 +162,8 @@ struct Flow<'p, 'a, 's> {
     hides: Vec<Vec<u32>>,
     /// The type that is looked at is written in the body.
     in_body: bool,
+    /// Only what a closure keeps counts, see `kept_in`.
+    only_kept: bool,
     /// While the parameters of a function that hides something are looked at: the lifetimes that they leave out.
     left_out: Option<Vec<u32>>,
     /// Which call of a function with type parameters a node is.
@@ -219,7 +221,7 @@ fn start<'p, 'a, 's>(p: &'p Parser<'a>, c: &'p Checked, tt: &'p mut Types<'s>, (
     Flow {
         p, c, body, tt, diags: vec![], paths: vec![], path_of: vec![], events: vec![], blocks: vec![], order: vec![],
         dead: true, borrows: vec![], loops: vec![], told: vec![], moves: vec![],
-        full, clash: false, l: Loans::default(), held: vec![], sym, lives: vec![], rigid: vec![], ret: (NO, ret), hides: vec![], in_body: false, left_out: None, known: vec![], each: 0, declared_here: None, within,
+        full, clash: false, l: Loans::default(), held: vec![], sym, lives: vec![], rigid: vec![], ret: (NO, ret), hides: vec![], in_body: false, only_kept: false, left_out: None, known: vec![], each: 0, declared_here: None, within,
         checked_bounds: HashMap::new(),
         calls: c.calls.iter().enumerate().map(|(i, c)| (c.node, i)).collect(),
         says: { let mut all = c.says.clone(); all.sort_unstable(); all },
@@ -852,15 +854,16 @@ impl Flow<'_, '_, '_> {
                 if n.op == make::ARRAY { self.uses(v, at); self.hand_over(from, r, t, at) } else { self.defines(r) }
                 return r;
             }
-            K::Exit => { self.value(n.a); self.end([NONE; 2]) }
+            K::Exit => { if n.a != NONE { self.value(n.a); } self.end([NONE; 2]) }
             K::Raw if matches!(n.op, crate::parse::special::ADDRESS | crate::parse::special::EXTENT) => self.look_at(&[self.p.extra[n.b as usize]], at),
             K::Raw => for i in n.b..n.b + n.c { self.value(self.p.extra[i as usize]); },
             K::Bin => {
+                // Comparing references borrows them.
+                let borrows = |f: &Self, n: Node| n.op >= CMP && f.is_ref(n.a);
+                if borrows(self, n) { self.look_at(&[n.a, n.b], at); return NO }
                 let mut spine = vec![];
                 let mut left = id;
-                while self.node(left).kind == K::Bin { spine.push(left); left = self.node(left).a }
-                // Comparing references borrows them.
-                if n.op >= CMP && self.is_ref(n.a) { self.look_at(&[n.a, n.b], at); return NO }
+                while self.node(left).kind == K::Bin && !borrows(self, self.node(left)) { spine.push(left); left = self.node(left).a }
                 let mut l = self.value(left);
                 for m in spine.into_iter().rev() {
                     // The quick walk does not see that the left side stays borrowed.
@@ -1284,7 +1287,7 @@ impl Flow<'_, '_, '_> {
     fn is_quiet(&self, mut id: u32) -> bool {
         loop {
             let n = self.node(id);
-            match n.kind { K::Ref | K::Deref | K::Field | K::Not | K::Neg => id = n.a, k => return matches!(k, K::Path | K::Lit | K::Float) }
+            match n.kind { K::Ref if n.op & PASS_MUT != 0 => return false, K::Ref | K::Deref | K::Field | K::Not | K::Neg => id = n.a, k => return matches!(k, K::Path | K::Lit | K::Float) }
         }
     }
     fn borrow(&mut self, place: Place, kind: Kind, at: (u32, u32)) {

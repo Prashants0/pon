@@ -224,6 +224,8 @@ pub(crate) const STD_FILES: &[(&str, &str)] = &[
     ("crates/pon_front/src/collections.pon", include_str!("collections.pon")),
     ("crates/pon_front/src/process.pon", include_str!("process.pon")),
     ("crates/pon_front/src/sys_darwin.pon", include_str!("sys_darwin.pon")),
+    ("crates/pon_front/src/fs.pon", include_str!("fs.pon")),
+    ("crates/pon_front/src/time.pon", include_str!("time.pon")),
     ("crates/pon_front/src/io.pon", include_str!("io.pon")),
     ("crates/pon_front/src/extras.pon", include_str!("extras.pon")),
     ("crates/pon_front/src/shared.pon", include_str!("shared.pon")),
@@ -234,6 +236,8 @@ pub(crate) const STD_TEXT: &str = concat!(
     include_str!("collections.pon"),
     include_str!("process.pon"),
     include_str!("sys_darwin.pon"),
+    include_str!("fs.pon"),
+    include_str!("time.pon"),
     include_str!("io.pon"),
     include_str!("extras.pon"),
     include_str!("shared.pon"),
@@ -822,7 +826,8 @@ mod tests {
         let of = std_item("error_kind").expect("error_kind in sys_darwin.pon").0;
         let sym = sigs.make(Made::Copy { of, args: vec![] });
         let lowered = crate::provide(sym, &sigs).expect("lower error_kind");
-        let funcs = [lowered.ir];
+        let mut funcs = vec![lowered.ir];
+        assert_eq!(crate::complete(&mut funcs, &sigs), None);
         let mut interp = pon_ssa::ir::Interp::new(&funcs, true, 1_000_000);
         let out = interp.state.mem.malloc(16).unwrap();
         for code in 1..=106i32 {
