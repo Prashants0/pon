@@ -1220,6 +1220,7 @@ fn of_value(text: &str, ty: types::Tv, owner: &str, outer: &types::Types) -> Res
 }
 fn of_value_in<'s>(text: &str, ty: types::Tv, owner: &str, outer: &types::Types<'s>, tt: &mut types::Types<'s>) -> Result<Lowered, Vec<Diag>> {
     let mut p = parse::Parser::new(text, Some(owner).filter(|o| !o.is_empty()));
+    p.lx.marked = tt.sigs.marked;
     p.scope.mods = outer.modules();
     let e = p.only_expr();
     if p.fatal { return Err(finish(p.diags)) }
