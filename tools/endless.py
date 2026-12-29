@@ -87,6 +87,12 @@ add("super self","trait A:A{}"); add("super two","trait A:B{} trait B:A{} fn f<T
 add("super generic tup","trait A<T>:A<(T,T)>{} fn f<X:A<u8>>(x:X){}"); add("super dyn","trait A<T>:A<(T,T)>{} fn f(x:&dyn A<u8>){}"); add("super where","trait A where Vec<Self>:A,Self:Sized{} fn f<T:A>(x:T){}")
 for n in(20,30,60,100,1000): add(f"super chain {n}","".join(f"trait T{i}:T{i+1}{{}}\n" for i in range(n))+f"trait T{n}{{fn m(&self)->i32{{7}}}} "+"".join(f"impl T{i} for u8{{}}\n" for i in range(n+1))+"fn f<T:T0>(x:T)->i32{x.m()} fn d(x:&dyn T0)->i32{x.m()} fn main(){println!(\"{} {}\",f(1u8),d(&2u8))}")
 for n in(20,40): add(f"super doubling {n}","".join(f"trait T{i}:T{i+1}+T{i+1}a{{}} trait T{i+1}a:T{i+1}{{}}\n" for i in range(n))+f"trait T{n}{{}} fn f<T:T0>(x:T){{}}")
+def doubling(n,p,body=""): return "".join(f"trait T{i}{p}:T{i+1}{p}+T{i+1}a{p}{{}} trait T{i+1}a{p}:T{i+1}{p}{{}}\n" for i in range(n))+f"trait T{n}{p}{{{body}}}"
+for n in(20,40):
+    add(f"super doubling type {n}",doubling(n,"","type O; fn o(&self)->Self::O;")+" fn f<T:T0>(x:T)->T::O{x.o()}")
+    add(f"super doubling param {n}",doubling(n,"<A>")+" fn f<A,T:T0<A>>(x:T,y:A){}")
+    add(f"super doubling lifetime {n}",doubling(n,"<'a>","fn g(&self)->&'a u8;")+" fn f<'a,T:T0<'a>>(x:T)->&'a u8{x.g()}")
+    add(f"super doubling impls {n}",doubling(n,"")+f" impl<'a> T{n} for &'a u8{{}}"+"".join(f" impl<'a> T{i} for &'a u8{{}} impl<'a> T{i+1}a for &'a u8{{}}" for i in range(n))+" fn f<T:T0>(x:T){} fn main(){let a=1u8; f(&a);}")
 A="trait A{fn m(&self)->i32;} "
 add("impl grows",A+"impl<T> A for Vec<T> where Vec<Vec<T>>:A{fn m(&self)->i32{1}} fn f(x:Vec<u8>){x.m();}")
 add("impl grows tup",A+"impl<T> A for (T,) where ((T,),T):A{fn m(&self)->i32{1}} impl<T,U> A for (T,U) where ((T,U),(T,U)):A{fn m(&self)->i32{1}} fn f(x:(u8,)){x.m();}")
@@ -118,6 +124,8 @@ add("fn grows method","struct W<T>(T); impl<T> W<T>{fn f(self,n:u8){if n>0{W(sel
 add("fn grows trait","trait A{fn f(self,n:u8);} impl<T> A for T{fn f(self,n:u8){if n>0{Some(self).f(n-1)}}} fn main(){1.f(2)}")
 add("fn grows const","fn f<const N:usize>(n:u8)->usize{if n>0{f::<{N+1}>(n-1)}else{N}} fn main(){f::<1>(2);}")
 add("fn grows array","fn f<T:Copy>(x:T,n:u8){if n>0{f([x;10],n-1)}} fn main(){f(1u64,3)}")
+add("fn hidden in itself iter","fn f(n:u8)->impl Iterator<Item=u8>{let v:Box<dyn Iterator<Item=u8>>=if n>0{Box::new(f(n-1))}else{Box::new(0..3)}; v.map(|x|x+1)} fn main(){for x in f(3){println!(\"{}\",x)}}")
+add("fn hidden in itself value","fn f(n:u8)->impl Fn()->i32{let r=if n>0{let a:Box<dyn Fn()->i32>=Box::new(f(n-1));a()}else{1}; move||r} fn main(){println!(\"{}\",f(3)());}")
 add("fn grows hidden","fn f(n:u8)->impl Fn()->i32{let g:Box<dyn Fn()->i32>=if n>0{Box::new(f(n-1))}else{Box::new(||1)};move||g()} fn main(){println!(\"{}\",f(3)())}")
 add("fn hidden self","fn f(n:u8)->impl Fn()->i32{let g=f(n-1);move||g()} fn main(){f(3);}"); add("fn hidden two","fn f()->impl Sized{Some(g())} fn g()->impl Sized{Some(f())} fn main(){f();}")
 add("fn hidden grows","fn f<T>(x:T)->impl Sized{f(Some(x))} fn main(){f(3);}")

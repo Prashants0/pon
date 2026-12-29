@@ -1,22 +1,26 @@
 //! The values of constants and array lengths. Everything in an expression is
 //! evaluated, also what would never run, so an error anywhere refuses it.
 use crate::builtin as method;
-use crate::check::{Checker, scalar};
+use crate::check::{Checked, Checker, scalar};
 use crate::parse::*;
 use crate::types::*;
 use crate::diag;
-use crate::instance::{NOBODY, is_cell};
+use crate::instance::{NOBODY, Worth, is_cell};
 use crate::modules::NOWHERE;
 use crate::run::Stop;
 use pon_ir::{BinOp, Diag, SymId, Ty};
+use std::cell::Cell;
 use std::cmp::Ordering;
 use std::rc::Rc;
 use std::sync::Arc;
 
 /// The types of an expression.
+/// `wraps`: numbers that are too large lose their upper bits, and this says that it happened.
 #[derive(Clone, Copy)]
-pub struct Typed<'t, 's> { pub tys: &'t [Tv], pub vars: &'t Vars, pub tt: &'t Types<'s> }
+pub struct Typed<'t, 's> { pub tys: &'t [Tv], pub vars: &'t Vars, pub tt: &'t Types<'s>, pub wraps: Option<&'t Cell<bool>> }
 impl Typed<'_, '_> {
+    /// What is left of a number that is too large, or else what is wrong with it.
+    fn cut<T>(&self, left: T, bad: Bad) -> Result<T, Bad> { match self.wraps { Some(w) => { w.set(true); Ok(left) } None => Err(bad) } }
     pub fn ty(&self, node: u32) -> Tv { self.vars.settle(self.tys[node as usize]) }
     /// How many elements the array has.
     fn len(&self, node: u32) -> u64 { self.tt.get(self.ty(node)).map_or(0, |d| d.len) }
@@ -61,11 +65,16 @@ fn value_in(tt: &mut Types, text: &str, ty: Tv, (owner, of): (&str, SymId), leng
     // The names in the length of an array begin at the root of the file.
     let home = tt.sigs.modules().map_or(0, |m| if length { NOWHERE } else { m.home_of(if of == NOBODY { owner } else { tt.sigs.name(of) }) });
     let home = std::mem::replace(&mut tt.home, home);
-    let r = value_here(tt, text, ty, (owner, of));
+    let r = if of == NOBODY { value_here(tt, text, ty, (owner, of)) } else {
+        // It is kept for all others that need it, with everything that it depends on.
+        let (r, uses) = tt.apart(|tt| value_here(tt, text, ty, (owner, of)));
+        for u in &uses { tt.used(*u) }
+        r.map(|is| { tt.sigs.keep_worth(of, Worth { is: is.clone(), uses }); is })
+    };
     tt.home = home;
-    r
+    r.map(|v| tt.keep_tree(ty, &v))
 }
-fn value_here(tt: &mut Types, text: &str, ty: Tv, (owner, of): (&str, SymId)) -> Result<u64, (Vec<Diag>, Trouble)> {
+fn value_here(tt: &mut Types, text: &str, ty: Tv, (owner, of): (&str, SymId)) -> Result<Arc<Tree>, (Vec<Diag>, Trouble)> {
     let mut p = Parser::new(text, Some(owner).filter(|o| !o.is_empty()));
     p.scope.mods = tt.modules();
     let e = p.only_expr();
@@ -85,12 +94,17 @@ fn value_here(tt: &mut Types, text: &str, ty: Tv, (owner, of): (&str, SymId)) ->
     let checked = checked.map_err(|t| (vec![], t))?;
     if let Some(at) = tt.cycle.take() { return Err((p.diags, Trouble::Cycle(at))) }
     if blocked || !p.diags.is_empty() { return Err((p.diags, Trouble::Blocked)) }
-    let typed = Typed { tys: &checked.tys, vars: &checked.vars, tt };
+    found(tt, &p, &checked, (e, ty), text, (owner, of))
+}
+/// The value of what was checked. Apart, because checking one constant leads to others.
+#[inline(never)]
+fn found(tt: &mut Types, p: &Parser, checked: &Checked, (e, ty): (u32, Tv), text: &str, (owner, of): (&str, SymId)) -> Result<Arc<Tree>, (Vec<Diag>, Trouble)> {
+    let typed = Typed { tys: &checked.tys, vars: &checked.vars, tt, wraps: None };
     let bad = |(code, at, msg): Bad| (vec![diag(code, at.0, at.1, msg)], Trouble::Blocked);
-    if of != NOBODY && typed.tt.holds_cell(typed.vars, ty) { typed.tt.sigs.keep_cell(of, shows_cell(&p, typed, e)) }
-    let found = if is_single(ty) { eval(&p, typed, e).map(|b| Tree::Bits(b).into()) } else { tree(&p, typed, e) };
+    if of != NOBODY && typed.tt.holds_cell(typed.vars, ty) { typed.tt.sigs.keep_cell(of, shows_cell(p, typed, e)) }
+    let found = if is_single(ty) { eval(p, typed, e).map(|b| Tree::Bits(b).into()) } else { tree(p, typed, e) };
     match found {
-        Ok(v) => Ok(tt.keep_tree(ty, &v)),
+        Ok(v) => Ok(v),
         // It takes more than looking at it.
         Err((code, ..)) if code == "unsupported" && !p.nodes.iter().any(|n| n.kind == K::Number) => ran(tt, text, ty, (owner, of)),
         Err(e) => Err(bad(e)),
@@ -98,7 +112,7 @@ fn value_here(tt: &mut Types, text: &str, ty: Tv, (owner, of): (&str, SymId)) ->
 }
 /// The same by running it like a function.
 #[inline(never)]
-pub fn ran(tt: &mut Types, text: &str, ty: Tv, (owner, of): (&str, SymId)) -> Result<u64, (Vec<Diag>, Trouble)> {
+pub fn ran(tt: &mut Types, text: &str, ty: Tv, (owner, of): (&str, SymId)) -> Result<Arc<Tree>, (Vec<Diag>, Trouble)> {
     let mut diags = vec![];
     let v = tt.sigs.worth(of, |m| {
         let low = crate::of_value(text, ty, owner, tt).map_err(|d| { diags = d; Stop::Blocked })?;
@@ -110,7 +124,7 @@ pub fn ran(tt: &mut Types, text: &str, ty: Tv, (owner, of): (&str, SymId)) -> Re
         t => (diags, t),
     })?;
     for u in &v.uses { tt.used(*u) }
-    Ok(tt.keep_tree(ty, &v.is))
+    Ok(v.is.clone())
 }
 
 /// The length in an array type, or another number of type `ty` in a type. Its place is lost, so an error is
@@ -180,82 +194,115 @@ pub fn wide(ty: Ty, v: u64) -> i128 {
     if ty.is_signed() { ((v << up) as i64 >> up) as i128 } else { v as i128 }
 }
 
-/// Evaluate a checked expression of any type.
 /// Is this made here, only to take a part of it, and must the rest be freed? Whether that can be is not seen here.
 fn is_lost(p: &Parser, c: Typed, mut id: u32) -> bool {
     while p.nodes[id as usize].kind == K::Ref { id = p.nodes[id as usize].a }
     !matches!(p.nodes[id as usize].kind, K::Table | K::Nothing | K::Field | K::Index | K::Deref | K::Path) && { let t = c.ty(id); t >= STRUCT && c.tt.owns(c.vars, t) }
 }
+/// Evaluate a checked expression of any type.
 fn tree(p: &Parser, c: Typed, id: u32) -> Result<Arc<Tree>, Bad> {
     let n = p.nodes[id as usize];
-    let at = (n.start, n.end);
-    let no = || ("unsupported", at, "this is not supported in constants".to_string());
-    let list = |a: u32, count: u32| -> Result<Vec<Arc<Tree>>, Bad> {
-        let mut out = Vec::with_capacity(count as usize);
-        for i in a..a + count { out.push(tree(p, c, p.extra[i as usize])?); }
-        Ok(out)
-    };
     let part = match n.kind { K::Field | K::Index => n.a, K::Struct => p.rest_of(n, 0).map_or(NONE, |r| r.0), _ => NONE };
-    if part != NONE && is_lost(p, c, part) { return Err(no()) }
-    Ok(match n.kind {
-        K::Str => Tree::Text(p.strs[n.a as usize].clone()).into(),
-        K::Table if n.op == 1 => return Err(no()),
-        K::Table => p.trees[n.a as usize].clone(),
-        K::Ref if n.op & PASS_MUT != 0 => return Err(no()),
-        // Keep the identity of shared statics. More complex borrows are
-        // checked when reading the result of the constant interpreter.
-        K::Ref if c.tt.holds_cell(c.vars, c.ty(n.a)) => {
-            let place = p.nodes[n.a as usize];
-            if place.kind != K::Deref { return Err(no()) }
-            let target = p.nodes[place.a as usize];
-            if target.kind != K::Table || target.op != 1 { return Err(no()) }
-            p.trees[target.a as usize].clone()
-        }
-        K::Ref => Tree::Link(tree(p, c, n.a)?).into(),
-        K::Deref => match &*tree(p, c, n.a)? { Tree::Link(t) => t.clone(), _ => return Err(no()) },
-        K::Unit => Tree::Parts(NONE, vec![]).into(),
-        K::Nothing => Tree::Parts(0, vec![]).into(),
-        K::Tuple => Tree::Parts(NONE, list(n.a, n.b)?).into(),
-        K::Variant => Tree::Parts(n.c, list(n.a, n.b)?).into(),
-        K::Array if n.op != VEC => Tree::List(list(n.a, n.b)?).into(),
-        K::Repeat if n.op != VEC => Tree::Repeat(tree(p, c, n.a)?, c.len(id)).into(),
-        K::Struct => {
-            let mut parts = match p.rest_of(n, 0) { Some((rest, _)) => match &**tree(p, c, rest)?.behind() { Tree::Parts(_, v) => v.iter().cloned().enumerate().collect(), _ => return Err(no()) }, None => vec![] };
-            for i in 0..n.b as usize {
-                let at = n.a as usize + NAME + i * 4;
-                let (k, v) = (p.extra[at + 2] as usize, tree(p, c, p.extra[at + 3])?);
-                parts.retain(|p: &(usize, _)| p.0 != k);
-                parts.push((k, v));
-            }
-            parts.sort_by_key(|p| p.0);
-            Tree::Parts(n.c, parts.into_iter().map(|p| p.1).collect()).into()
-        }
-        K::Field => match &**tree(p, c, n.a)?.behind() { Tree::Parts(NONE, v) => v.get(n.b as usize).cloned().ok_or_else(no)?, _ => return Err(no()) },
-        K::Index => {
-            let (list, i) = (tree(p, c, n.a)?.behind().clone(), eval(p, c, n.b)?);
-            if let Some(len) = list.len() && i >= len { return Err(("constant-overflow", at, format!("this index is out of bounds: the len is {len} but the index is {i}"))) }
-            match &*list {
-                Tree::List(v) => v[i as usize].clone(),
-                Tree::Repeat(v, _) => v.clone(),
-                Tree::Bytes(b) => Tree::Bits(b[i as usize] as u64).into(),
-                _ => return Err(no()),
-            }
-        }
-        K::If if n.c != NONE => {
-            let cond = eval(p, c, n.a)? != 0;
-            let parts = (part_of(p, c, n.b, cond)?, part_of(p, c, n.c, !cond)?);
-            if cond { parts.0 } else { parts.1 }
-        }
-        K::Block if n.b == 0 && n.c != NONE => tree(p, c, n.c)?,
-        _ if is_128_ty(c.ty(id)) => Tree::Bits128(eval128(p, c, id)?).into(),
-        _ if c.ty(id) < PRIMS => Tree::Bits(eval(p, c, id)?).into(),
-        _ => return Err(no()),
+    if part != NONE && is_lost(p, c, part) { return Err(unfit(n)) }
+    // Values may be nested deep, so each kind has a frame of its own instead of a part in this one.
+    match n.kind {
+        K::Tuple => parts(p, c, n, NONE),
+        K::Variant => parts(p, c, n, n.c),
+        K::Array if n.op != VEC => Ok(Tree::List(trees(p, c, n)?).into()),
+        K::Struct => of_struct(p, c, n),
+        K::Field => field(p, c, n),
+        K::Index => element(p, c, n),
+        K::If if n.c != NONE => chosen(p, c, n),
+        K::Block if n.b == 0 && n.c != NONE => tree(p, c, n.c),
+        K::Ref if n.op & PASS_MUT == 0 && !c.tt.holds_cell(c.vars, c.ty(n.a)) => Ok(Tree::Link(tree(p, c, n.a)?).into()),
+        K::Repeat | K::Deref => inside(p, c, id),
+        _ => single(p, c, id),
+    }
+}
+#[cold]
+fn unfit(n: Node) -> Bad { ("unsupported", (n.start, n.end), "this is not supported in constants".to_string()) }
+#[inline(never)]
+fn trees(p: &Parser, c: Typed, n: Node) -> Result<Vec<Arc<Tree>>, Bad> {
+    let mut out = Vec::with_capacity(n.b as usize);
+    for i in n.a..n.a + n.b { out.push(tree(p, c, p.extra[i as usize])?); }
+    Ok(out)
+}
+#[inline(never)]
+fn parts(p: &Parser, c: Typed, n: Node, variant: u32) -> Result<Arc<Tree>, Bad> { Ok(Tree::Parts(variant, trees(p, c, n)?).into()) }
+#[inline(never)]
+fn of_struct(p: &Parser, c: Typed, n: Node) -> Result<Arc<Tree>, Bad> {
+    let mut parts = match p.rest_of(n, 0) { Some((rest, _)) => match &**tree(p, c, rest)?.behind() { Tree::Parts(_, v) => v.iter().cloned().enumerate().collect(), _ => return Err(unfit(n)) }, None => vec![] };
+    for i in 0..n.b as usize {
+        let at = n.a as usize + NAME + i * 4;
+        let (k, v) = (p.extra[at + 2] as usize, tree(p, c, p.extra[at + 3])?);
+        parts.retain(|p: &(usize, _)| p.0 != k);
+        parts.push((k, v));
+    }
+    parts.sort_by_key(|p| p.0);
+    Ok(Tree::Parts(n.c, parts.into_iter().map(|p| p.1).collect()).into())
+}
+#[inline(never)]
+fn field(p: &Parser, c: Typed, n: Node) -> Result<Arc<Tree>, Bad> {
+    match &**tree(p, c, n.a)?.behind() { Tree::Parts(NONE, v) => v.get(n.b as usize).cloned().ok_or_else(|| unfit(n)), _ => Err(unfit(n)) }
+}
+#[inline(never)]
+fn element(p: &Parser, c: Typed, n: Node) -> Result<Arc<Tree>, Bad> {
+    let list = tree(p, c, n.a)?;
+    pick(list.behind(), eval(p, c, n.b)?, n)
+}
+#[inline(never)]
+fn pick(list: &Tree, i: u64, n: Node) -> Result<Arc<Tree>, Bad> {
+    if let Some(len) = list.len() && i >= len { return Err(("constant-overflow", (n.start, n.end), format!("this index is out of bounds: the len is {len} but the index is {i}"))) }
+    Ok(match list {
+        Tree::List(v) => v[i as usize].clone(),
+        Tree::Repeat(v, _) => v.clone(),
+        Tree::Bytes(b) => Tree::Bits(b[i as usize] as u64).into(),
+        _ => return Err(unfit(n)),
     })
 }
-/// The value that rustc makes last for ever if a reference to this checked expression is needed.
 #[inline(never)]
-pub fn promoted(p: &Parser, c: Typed, id: u32) -> Option<Arc<Tree>> {
-    if may_last(p, c, id, 0) && !shows_cell(p, c, id) { tree(p, c, id).ok() } else { None }
+fn chosen(p: &Parser, c: Typed, n: Node) -> Result<Arc<Tree>, Bad> {
+    let cond = eval(p, c, n.a)? != 0;
+    let parts = (part_of(p, c, n.b, cond)?, part_of(p, c, n.c, !cond)?);
+    Ok(if cond { parts.0 } else { parts.1 })
+}
+#[inline(never)]
+fn inside(p: &Parser, c: Typed, id: u32) -> Result<Arc<Tree>, Bad> {
+    let n = p.nodes[id as usize];
+    if n.kind == K::Deref { return match &*tree(p, c, n.a)? { Tree::Link(t) => Ok(t.clone()), _ => Err(unfit(n)) } }
+    if n.op == VEC { return Err(unfit(n)) }
+    Ok(Tree::Repeat(tree(p, c, n.a)?, c.len(id)).into())
+}
+#[inline(never)]
+fn single(p: &Parser, c: Typed, id: u32) -> Result<Arc<Tree>, Bad> {
+    let n = p.nodes[id as usize];
+    Ok(match n.kind {
+        K::Str => Tree::Text(p.strs[n.a as usize].clone()).into(),
+        K::Table if n.op == 1 => return Err(unfit(n)),
+        K::Table => p.trees[n.a as usize].clone(),
+        // Keep the identity of shared statics. More complex borrows are
+        // checked when reading the result of the constant interpreter.
+        K::Ref if n.op & PASS_MUT == 0 => {
+            let place = p.nodes[n.a as usize];
+            if place.kind != K::Deref { return Err(unfit(n)) }
+            let target = p.nodes[place.a as usize];
+            if target.kind != K::Table || target.op != 1 { return Err(unfit(n)) }
+            p.trees[target.a as usize].clone()
+        }
+        K::Unit => Tree::Parts(NONE, vec![]).into(),
+        K::Nothing => Tree::Parts(0, vec![]).into(),
+        // The other ways to build a value have been looked at before.
+        K::Ref | K::Array => return Err(unfit(n)),
+        _ if is_128_ty(c.ty(id)) => Tree::Bits128(eval128(p, c, id)?).into(),
+        _ if c.ty(id) < PRIMS => Tree::Bits(eval(p, c, id)?).into(),
+        _ => return Err(unfit(n)),
+    })
+}
+/// The value that rustc makes last for ever if a reference to this checked expression is needed. An error if Pon cannot find
+/// it. A number that is too large fails where the expression stands, and what lasts is what is left of it.
+#[inline(never)]
+pub fn promoted(p: &Parser, c: Typed, id: u32) -> Option<Result<Arc<Tree>, Bad>> {
+    if may_last(p, c, id, 0) && !shows_cell(p, c, id) { Some(tree(p, c, id)) } else { None }
 }
 /// The same without that value, which a type parameter may leave open. In a constant, what stands before `sure` runs in
 /// any case.
@@ -275,11 +322,12 @@ fn may_last(p: &Parser, c: Typed, id: u32, sure: u32) -> bool {
         K::Table | K::Long | K::Lit | K::Float | K::Bool | K::Char | K::Str | K::Const | K::Number | K::Nothing | K::Unit => true,
         K::Tuple | K::Variant => all(n.a, n.b),
         K::Array => n.op != VEC && all(n.a, n.b),
-        K::Repeat => n.op != VEC && may(n.a),
+        K::Repeat => n.op != VEC && (sure > 0 && c.len(id) == 0 || may(n.a)),
         K::Struct => p.rest_of(n, 0).is_none_or(|r| may(r.0)) && (0..n.b).all(|i| may(p.extra[(n.a + NAME as u32 + i * 4 + 3) as usize])),
         K::Neg | K::Not | K::Cast => may(n.a),
         K::Field => !c.tt.is_ref(c.ty(n.a)) && may(n.a),
-        K::Index => c.tt.get(c.ty(n.a)).is_some_and(|d| d.kind == Kind::Array) && matches!(p.nodes[n.b as usize].kind, K::Lit | K::Const) && may(n.a),
+        // It must be sure that there is such an element, whatever a type parameter stands for.
+        K::Index => c.tt.get(c.ty(n.a)).is_some_and(|d| d.kind == Kind::Array && !is_open(d.len)) && matches!(p.nodes[n.b as usize].kind, K::Lit | K::Const) && eval(p, c, n.b).is_ok_and(|i| i < c.len(n.a)) && may(n.a),
         K::Ref => n.op & PASS_MUT == 0 && may(n.a) && !shows_cell(p, c, n.a),
         K::Bin => {
             let mut left = id;
@@ -292,6 +340,20 @@ fn may_last(p: &Parser, c: Typed, id: u32, sure: u32) -> bool {
             may(left)
         }
         K::Block => (sure > 0 || n.b == 0) && n.c != NONE && may(n.c),
+        // What gives a value only in one place is as good as that value.
+        K::If | K::Match | K::Loop if sure > 0 => {
+            let mut from = match n.kind {
+                K::If => vec![n.b, n.c],
+                K::Match => (0..n.c).map(|i| p.extra[(n.b + i * 3 + 2) as usize]).collect(),
+                _ => {
+                    let inside = |m: &Node, n: &Node| n.start <= m.start && m.end <= n.end;
+                    let loops: Vec<&Node> = p.nodes.iter().filter(|m| matches!(m.kind, K::Loop | K::While | K::For) && inside(m, &n) && !(m.kind == K::Loop && m.a == n.a)).collect();
+                    p.nodes.iter().filter(|m| m.kind == K::Break && inside(m, &n) && loops.iter().filter(|l| inside(m, l)).count() as u32 == m.b).map(|m| m.a).collect()
+                }
+            };
+            from.retain(|v| *v == NONE || !leaves(p, c, *v));
+            from.len() == 1 && from[0] != NONE && may(from[0])
+        }
         K::Call | K::Method if n.start < sure => {
             let t = c.ty(id);
             !c.tt.owns(c.vars, t) && !c.tt.holds_cell(c.vars, t) && (n.kind == K::Call || may(n.a)) && all(n.b, n.c)
@@ -299,10 +361,20 @@ fn may_last(p: &Parser, c: Typed, id: u32, sure: u32) -> bool {
         _ => false,
     }
 }
+/// Does this expression never give a value, because it goes elsewhere?
+fn leaves(p: &Parser, c: Typed, id: u32) -> bool {
+    let n = p.nodes[id as usize];
+    c.ty(id) == NEVER || match n.kind {
+        K::Return | K::Break | K::Continue | K::Panic => true,
+        K::Block => if n.c != NONE { leaves(p, c, n.c) } else { n.b > 0 && leaves(p, c, p.extra[(n.a + n.b - 1) as usize]) },
+        K::If => n.c != NONE && leaves(p, c, n.b) && leaves(p, c, n.c),
+        _ => false,
+    }
+}
 /// Is it sure that this division does not fail? For that, rustc wants to see the numbers themselves, and does not calculate.
 fn is_safe(p: &Parser, c: Typed, n: Node) -> bool {
     let t = c.ty(n.a);
-    // That of a reference is a function that is called.
+    // A reference to a number, or a type of the program or a parameter, is no number itself.
     if !is_int_ty(t) { return false }
     let number = |id: u32| {
         let n = p.nodes[id as usize];
@@ -315,32 +387,36 @@ fn is_safe(p: &Parser, c: Typed, n: Node) -> bool {
 }
 /// Could there be a cell in this value? rustc does not look at what a call gives, only at its type, and the same for the
 /// constants of traits.
-pub fn shows_cell(p: &Parser, c: Typed, id: u32) -> bool {
+pub fn shows_cell(p: &Parser, c: Typed, id: u32) -> bool { cell_in(p, c, id, &mut vec![]) }
+/// `seen`: the variables that were looked at, or are, as in `x = x`.
+fn cell_in(p: &Parser, c: Typed, id: u32, seen: &mut Vec<u32>) -> bool {
     if !c.tt.may_hold_cell(c.vars, c.ty(id)) { return false }
     let n = p.nodes[id as usize];
-    let in_any = |a: u32, count: u32| (a..a + count).any(|i| shows_cell(p, c, p.extra[i as usize]));
+    let mut shows = |id: u32| cell_in(p, c, id, seen);
     match n.kind {
         K::Nothing => false,
         K::Table if n.op == 0 => c.tt.sigs.shows_cell(SymId(n.c)),
         K::Long => c.tt.sigs.shows_cell(SymId(n.c)),
-        K::Tuple | K::Variant => in_any(n.a, n.b),
-        K::Array if n.op != VEC => in_any(n.a, n.b),
-        K::Repeat if n.op != VEC => c.len(id) > 0 && shows_cell(p, c, n.a),
-        K::Struct => p.rest_of(n, 0).is_some_and(|r| shows_cell(p, c, r.0)) || (0..n.b).any(|i| shows_cell(p, c, p.extra[(n.a + NAME as u32 + i * 4 + 3) as usize])),
-        K::Field => shows_cell(p, c, n.a),
-        K::Block if n.c != NONE => shows_cell(p, c, n.c),
-        K::If if n.c != NONE => shows_cell(p, c, n.b) || shows_cell(p, c, n.c),
-        K::Match => (0..n.c).any(|i| shows_cell(p, c, p.extra[(n.b + i * 3 + 2) as usize])),
+        K::Tuple | K::Variant => (n.a..n.a + n.b).any(|i| shows(p.extra[i as usize])),
+        K::Array if n.op != VEC => (n.a..n.a + n.b).any(|i| shows(p.extra[i as usize])),
+        K::Repeat if n.op != VEC => c.len(id) > 0 && shows(n.a),
+        K::Struct => p.rest_of(n, 0).is_some_and(|r| shows(r.0)) || (0..n.b).any(|i| shows(p.extra[(n.a + NAME as u32 + i * 4 + 3) as usize])),
+        K::Field => shows(n.a),
+        K::Block if n.c != NONE => shows(n.c),
+        K::If if n.c != NONE => shows(n.b) || shows(n.c),
+        K::Match => (0..n.c).any(|i| shows(p.extra[(n.b + i * 3 + 2) as usize])),
         // The values that a variable gets, if all are seen.
+        K::Path if seen.contains(&n.c) => false,
         K::Path => {
+            seen.push(n.c);
             let is = |id: u32| { let of = p.nodes[whole_of(p, id) as usize]; of.kind == K::Path && of.c == n.c };
-            let shows = |m: &Node| match m.kind {
-                K::Let if m.c == n.c && m.b != NONE => shows_cell(p, c, m.b),
-                K::Assign if is(m.a) => shows_cell(p, c, m.b),
+            let mut shows = |m: &Node| match m.kind {
+                K::Let if m.c == n.c && m.b != NONE => cell_in(p, c, m.b, seen),
+                K::Assign if is(m.a) => cell_in(p, c, m.b, seen),
                 K::Ref => m.op & PASS_MUT != 0 && is(m.a),
                 _ => false,
             };
-            !p.nodes.iter().any(|l| l.kind == K::Let && l.c == n.c) || p.nodes.iter().any(shows)
+            !p.nodes.iter().any(|l| l.kind == K::Let && l.c == n.c) || p.nodes.iter().any(&mut shows)
         }
         _ => true,
     }
@@ -376,7 +452,7 @@ pub fn eval128(p: &Parser, c: Typed, id: u32) -> Result<u128, Bad> {
     let ty = scalar(t);
     let fits = |r: i128, what: &str| {
         let v = mask(t, r as u64);
-        if wide(ty, v) == r { Ok(v as u128) } else { Err(("constant-overflow", at, format!("{what} overflows `{}`", crate::item::prim_name(t)))) }
+        if wide(ty, v) == r { Ok(v as u128) } else { c.cut(v as u128, ("constant-overflow", at, format!("{what} overflows `{}`", crate::item::prim_name(t)))) }
     };
     Ok(match n.kind {
         K::Lit => {
@@ -396,7 +472,7 @@ pub fn eval128(p: &Parser, c: Typed, id: u32) -> Result<u128, Bad> {
             if t == F32 { return Ok((v as u64 ^ 1 << 31) as u128) }
             if t == I128 {
                 if p.nodes[n.a as usize].kind == K::Lit { return Ok(v.wrapping_neg()) }
-                return (v as i128).checked_neg().map(|r| r as u128).ok_or_else(|| ("constant-overflow", at, "this negation overflows `i128`".into()));
+                return if v == 1 << 127 { c.cut(v, ("constant-overflow", at, "this negation overflows `i128`".into())) } else { Ok(v.wrapping_neg()) };
             }
             // For a literal, the sign belongs to the number.
             if p.nodes[n.a as usize].kind == K::Lit { mask(t, (v as u64).wrapping_neg()) as u128 } else { fits(-wide(ty, v as u64), "this negation")? }
@@ -476,9 +552,14 @@ fn binary(p: &Parser, c: Typed, id: u32, l: u128) -> Result<u128, Bad> {
         }
         let ov = || ("constant-overflow", (n.start, n.end), format!("this overflows `{}`", crate::item::prim_name(t)));
         return Ok(match n.op {
-            0 => if signed { (l as i128).checked_add(r as i128).ok_or_else(ov)? as u128 } else { l.checked_add(r).ok_or_else(ov)? },
-            1 => if signed { (l as i128).checked_sub(r as i128).ok_or_else(ov)? as u128 } else { l.checked_sub(r).ok_or_else(ov)? },
-            2 => if signed { (l as i128).checked_mul(r as i128).ok_or_else(ov)? as u128 } else { l.checked_mul(r).ok_or_else(ov)? },
+            0..=2 => {
+                let (v, over) = if signed {
+                    let (l, r) = (l as i128, r as i128);
+                    let (v, over) = match n.op { 0 => l.overflowing_add(r), 1 => l.overflowing_sub(r), _ => l.overflowing_mul(r) };
+                    (v as u128, over)
+                } else { match n.op { 0 => l.overflowing_add(r), 1 => l.overflowing_sub(r), _ => l.overflowing_mul(r) } };
+                if over { c.cut(v, ov())? } else { v }
+            }
             3 | 4 if r == 0 => return bad("this divides by zero".into()),
             3 => if signed { (l as i128).checked_div(r as i128).ok_or_else(ov)? as u128 } else { l / r },
             4 => if signed { (l as i128).checked_rem(r as i128).ok_or_else(ov)? as u128 } else { l % r },
@@ -487,18 +568,9 @@ fn binary(p: &Parser, c: Typed, id: u32, l: u128) -> Result<u128, Bad> {
             7 => l ^ r,
             _ => {
                 let bt = c.ty(n.b);
-                let bad_shift = |v: i128| bad(format!("this shifts by {v}, but a `{}` has 128 bits", crate::item::prim_name(t)));
-                let shift = if bt == I128 {
-                    let s = r as i128;
-                    if !(0..128).contains(&s) { return bad_shift(s) }
-                    s as u32
-                } else if bt == U128 {
-                    if r >= 128 { return bad_shift(r as i128) }
-                    r as u32
-                } else {
-                    let s = wide(scalar(bt), r as u64);
-                    if !(0..128).contains(&s) { return bad_shift(s) }
-                    s as u32
+                let by = if is_128_ty(bt) { r as i128 } else { wide(scalar(bt), r as u64) };
+                let shift = if (0..128).contains(&by) { by as u32 } else {
+                    c.cut(by as u32 & 127, ("constant-overflow", (n.start, n.end), format!("this shifts by {by}, but a `{}` has 128 bits", crate::item::prim_name(t))))?
                 };
                 if n.op == 8 { l << shift } else if signed { ((l as i128) >> shift) as u128 } else { l >> shift }
             }
@@ -511,6 +583,7 @@ fn binary(p: &Parser, c: Typed, id: u32, l: u128) -> Result<u128, Bad> {
         0 => a + b,
         1 => a - b,
         // Two u64 may exceed an i128, but then they do not fit either.
+        2 if c.wraps.is_some() && a.checked_mul(b).is_none() => return c.cut(mask(t, (l as u64).wrapping_mul(r as u64)) as u128, ("", (0, 0), String::new())),
         2 => a.saturating_mul(b),
         3 | 4 if b == 0 => return bad("this divides by zero".into()),
         3 => a / b,
@@ -522,14 +595,16 @@ fn binary(p: &Parser, c: Typed, id: u32, l: u128) -> Result<u128, Bad> {
         7 => return Ok((l as u64 ^ r as u64) as u128),
         _ => {
             let bt = c.ty(n.b);
-            let b = if bt == I128 { r as i128 } else if bt == U128 { r.min(u128::from(u32::MAX)) as i128 } else { wide(scalar(bt), r as u64) };
-            if b < 0 || b >= ty.bits() as i128 { return bad(format!("this shifts by {b}, but a `{}` has {} bits", crate::item::prim_name(t), ty.bits())) }
+            let by = if is_128_ty(bt) { r as i128 } else { wide(scalar(bt), r as u64) };
+            let b = if (0..ty.bits() as i128).contains(&by) { by } else {
+                c.cut(by & (ty.bits() as i128 - 1), ("constant-overflow", (n.start, n.end), format!("this shifts by {by}, but a `{}` has {} bits", crate::item::prim_name(t), ty.bits())))?
+            };
             if n.op == 8 { return Ok(mask(t, (l as u64) << b) as u128) }
             a >> b
         }
     };
     let bits = mask(t, v as u64);
-    if wide(ty, bits) == v { Ok(bits as u128) } else { bad(format!("this overflows `{}`", crate::item::prim_name(t))) }
+    if wide(ty, bits) == v { Ok(bits as u128) } else { c.cut(bits as u128, ("constant-overflow", (n.start, n.end), format!("this overflows `{}`", crate::item::prim_name(t)))) }
 }
 
 /// Does the comparison `op` hold? `o` is None if one side is NaN.

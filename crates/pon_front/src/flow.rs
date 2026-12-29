@@ -206,7 +206,7 @@ pub fn check(p: &mut Parser, c: &mut Checked, tt: &mut Types, head: Head, body: 
     if !c.inner.is_empty() {
         capture::closures(p, c, tt, head, plan, first_line);
     }
-    if plan.is_some() { return }
+    if plan.is_some() || tt.is_over() { return }
     let mut f = walk(p, c, tt, head, body, first_line, c.keeps, None);
     if f.clash { f = walk(p, c, tt, head, body, first_line, true, None) }
     let mut diags = f.diags;
@@ -254,7 +254,17 @@ pub fn lasts(tt: &mut Types, sym: SymId, s: &StructSig, g: &Generics, at: (u32, 
     let (p, c) = (Parser::new("", None), Checked::default());
     let mut f = start(&p, &c, tt, (sym, ERR), NONE, 0, true, None);
     f.dead = false;
-    if f.fields_last(s, g, at) { return Ok(()) }
+    let parts: Vec<&Type> = s.fields.iter().chain(s.variants.iter().flatten().flat_map(|v| &v.fields)).map(|f| &f.ty).collect();
+    if f.fields_last(&parts, None, true, g, at) { return Ok(()) }
+    Err(f.diags.into_iter().find(|d| d.code == "unsupported").map(|d| d.message))
+}
+/// Does everything behind a reference in the type of a constant last as long as that? A function may take that for granted
+/// from its callers, but a constant has none.
+pub fn constant_lasts(tt: &mut Types, sym: SymId, ty: &Type, g: &Generics, at: (u32, u32)) -> Result<(), Option<String>> {
+    let (p, c) = (Parser::new("", None), Checked::default());
+    let mut f = start(&p, &c, tt, (sym, ERR), NONE, 0, true, None);
+    f.dead = false;
+    if f.fields_last(&[ty], g.around.as_ref().filter(|a| a.this != Type::Param(0)).map(|a| &a.this), false, g, at) { return Ok(()) }
     Err(f.diags.into_iter().find(|d| d.code == "unsupported").map(|d| d.message))
 }
 
@@ -389,9 +399,11 @@ impl Flow<'_, '_, '_> {
         self.hand_over(v, to, t, at);
         if v != NO && to != NO { self.l.joins.push((to, v, at)) }
     }
+    /// Is it an array without elements? Of all values, only that lasts behind `&mut` too.
+    fn is_empty(&self, id: u32) -> bool { self.tt.get(self.c.ty(id)).is_some_and(|d| d.kind == crate::types::Kind::Array && d.len == 0) }
     /// Does rustc make this value last for ever if that is needed?
     fn lasts_anyway(&self, id: u32, sure: u32) -> bool {
-        let types = crate::consts::Typed { tys: &self.c.tys, vars: &self.tt.vars, tt: self.tt };
+        let types = crate::consts::Typed { tys: &self.c.tys, vars: &self.tt.vars, tt: self.tt, wraps: None };
         crate::consts::lasts(self.p, types, id, sure)
     }
     /// A temporary value that can be borrowed.
@@ -552,7 +564,7 @@ impl Flow<'_, '_, '_> {
             K::Method if !self.full && self.refers(id) => { let mut p = self.behind(n.a, false); p.steps.push(INDEX); (p.frozen, p.ty) = (true, self.behind_type(self.c.ty(id))); p }
             _ => {
                 let value = self.value(id);
-                let root = if !self.full || self.dead || !change && self.lasts_anyway(id, self.sure) { NONE } else { self.temporary() };
+                let root = if !self.full || self.dead || (!change || self.is_empty(id)) && self.lasts_anyway(id, self.sure) { NONE } else { self.temporary() };
                 if root != NONE && value != NO && self.ends_late(self.c.ty(id)) { self.late.push((root, value, self.span(id))) }
                 Place { whole: value, val: value, ty: self.c.ty(id), ..Place::new(root, vec![]) }
             }
@@ -1143,7 +1155,11 @@ impl Flow<'_, '_, '_> {
                 let place = self.behind(h.of, by == By::RefMut);
                 // The reference itself is used up, but not what it refers to.
                 let used = if h.taken && !self.dead && self.is_place(h.of) { Some(Place { steps: place.steps[..place.steps.len() - 1].to_vec(), ..place.clone() }) } else { None };
-                let used = used.filter(|u| self.may_go(u, self.c.ty(h.of), at, false));
+                let used = used.filter(|u| self.may_go(u, self.c.ty(h.of), at, false) || {
+                    // Afterwards, a closure keeps just what this refers to, and nothing shows that.
+                    if let Some(w) = self.within.as_mut().filter(|w| w.record) { w.stuck = self.diags.pop() }
+                    false
+                });
                 if let Some(used) = &used { self.access(Access::Move, used, at) }
                 self.borrow(place, if by == By::RefMut { Kind::Mut } else { Kind::Shared }, at);
                 if let Some(used) = used {

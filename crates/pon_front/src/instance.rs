@@ -54,13 +54,55 @@ pub struct Worth { pub is: Arc<Tree>, pub uses: Vec<SymId> }
 thread_local! { static BUSY: std::cell::RefCell<Vec<SymId>> = const { std::cell::RefCell::new(vec![]) }; static CYCLE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// Those of which `shows_cell` is asked.
     static CELLS: std::cell::RefCell<Vec<SymId>> = const { std::cell::RefCell::new(vec![]) };
-    /// A value was found to depend on itself. Those between the two only see that what they need is wrong.
-    static LOOPS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// The last copy that could not be made, and why.
-    static UNMADE: std::cell::RefCell<Option<(SymId, &'static str, String)>> = const { std::cell::RefCell::new(None) }; }
+    static UNMADE: std::cell::RefCell<Option<(SymId, &'static str, String)>> = const { std::cell::RefCell::new(None) };
+    /// Why there is no value for one that others need, where it does not say that itself: they only see that something is wrong.
+    static WHY: std::cell::RefCell<Option<Stop>> = const { std::cell::RefCell::new(None) }; }
 #[cold]
 pub(crate) fn not_made(sym: SymId, why: &pon_ir::Diag) { UNMADE.set(Some((sym, why.code, why.message.clone()))) }
 pub(crate) fn why_unmade(sym: SymId) -> Option<(&'static str, String)> { UNMADE.take().filter(|u| u.0 == sym).map(|u| (u.1, u.2)) }
+/// How many values may need each other in a row.
+const MOST_VALUES: usize = 64;
+/// Is there no room to look at one more, from inside of those that are busy? They may take three fifths of the stack that
+/// this thread has. One alone needs far less than the rest, however deep its text is nested.
+pub(crate) fn is_full() -> bool {
+    thread_local! { static LOWEST: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
+    let mark = 0u8;
+    let here = &raw const mark as usize;
+    if LOWEST.get() == 0 {
+        let (low, size) = stack().unwrap_or((here.saturating_sub(1 << 20), 1 << 20));
+        LOWEST.set(low + size / 5 * 2);
+    }
+    here < LOWEST.get()
+}
+/// Where the stack of this thread ends, and its size.
+#[cfg(target_os = "macos")]
+fn stack() -> Option<(usize, usize)> {
+    unsafe extern "C" {
+        fn pthread_self() -> usize;
+        fn pthread_get_stackaddr_np(thread: usize) -> usize;
+        fn pthread_get_stacksize_np(thread: usize) -> usize;
+    }
+    // SAFETY: these only read what is known of the running thread. The address is that of the upper end.
+    let (top, size) = unsafe { (pthread_get_stackaddr_np(pthread_self()), pthread_get_stacksize_np(pthread_self())) };
+    Some((top.checked_sub(size)?, size))
+}
+#[cfg(target_os = "linux")]
+fn stack() -> Option<(usize, usize)> {
+    unsafe extern "C" {
+        fn pthread_self() -> usize;
+        fn pthread_getattr_np(thread: usize, attr: *mut [u64; 16]) -> i32;
+        fn pthread_attr_getstack(attr: *const [u64; 16], low: *mut usize, size: *mut usize) -> i32;
+        fn pthread_attr_destroy(attr: *mut [u64; 16]) -> i32;
+    }
+    // `pthread_attr_t` has 56 or 64 bytes.
+    let (mut attr, mut low, mut size) = ([0; 16], 0, 0);
+    // SAFETY: all of these are places of this function, and `attr` is only read and given back after it was filled.
+    let fine = unsafe { pthread_getattr_np(pthread_self(), &mut attr) == 0 && { let fine = pthread_attr_getstack(&attr, &mut low, &mut size) == 0; pthread_attr_destroy(&mut attr); fine } };
+    fine.then_some((low, size))
+}
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+fn stack() -> Option<(usize, usize)> { None }
 /// Was the last answer of `revealed` None because a function hides something that depends on itself?
 pub(crate) fn was_cycle() -> bool { CYCLE.get() }
 
@@ -113,7 +155,7 @@ impl Sigs {
         if let Some(h) = self.table().hidden.get(&sym) { return Some(h.clone()) }
         if BUSY.with_borrow(|b| { if b.is_empty() { CYCLE.set(false) } b.contains(&sym) }) { CYCLE.set(true); return None }
         // One that needs ever larger types has no end either.
-        if BUSY.with_borrow(|b| b.len() > 24) { CYCLE.set(true); return None }
+        if is_full() || BUSY.with_borrow(|b| b.len() > 24) { CYCLE.set(true); return None }
         struct Checking;
         impl Drop for Checking {
             fn drop(&mut self) {
@@ -123,6 +165,8 @@ impl Sigs {
         }
         BUSY.with_borrow_mut(|b| b.push(sym));
         let _checking = Checking;
+        // Whoever asks why must not hear of another one.
+        why_unmade(sym);
         crate::copy(sym, of, &args, self)?;
         self.table().hidden.get(&sym).cloned()
     }
@@ -130,18 +174,25 @@ impl Sigs {
     /// `NOBODY` is a value without a name, such as the length of an array.
     pub(crate) fn worth(&self, of: SymId, find: impl FnOnce(&mut Machine) -> Result<Arc<Tree>, Stop>) -> Result<Arc<Worth>, Stop> {
         if let Some(w) = self.known_worth(of) { return Ok(w) }
-        if BUSY.with_borrow(Vec::is_empty) { LOOPS.set(false) }
-        if of != NOBODY && BUSY.with_borrow(|b| b.contains(&of)) { LOOPS.set(true); return Err(Stop::Cycle) }
-        if BUSY.with_borrow(|b| b.len() > 16) { return Err(Stop::Cannot("it is built from too many levels of other declarations".into())) }
+        if BUSY.with_borrow(Vec::is_empty) { WHY.take(); }
+        let stop = |why: Stop| { WHY.set(Some(why.clone())); Err(why) };
+        if of != NOBODY && BUSY.with_borrow(|b| b.contains(&of)) { return stop(Stop::Cycle) }
+        if is_full() || BUSY.with_borrow(|b| b.len() >= MOST_VALUES) { return stop(Stop::Cannot("it is built from too many levels of other declarations".into())) }
         BUSY.with_borrow_mut(|b| b.push(of));
         let mut m = Machine::new(self);
         let mut is = find(&mut m);
         BUSY.with_borrow_mut(|b| b.pop());
-        if is == Err(Stop::Blocked) && LOOPS.get() { is = Err(Stop::Cycle) }
+        match &is {
+            Err(Stop::Blocked) => if let Some(why) = WHY.with_borrow(Clone::clone) { is = Err(why) },
+            // Nobody else looks at it with these types.
+            Err(why) if is_made(of) => WHY.set(Some(why.clone())),
+            _ => {}
+        }
         let w = Arc::new(Worth { is: is?, uses: m.uses });
         if of != NOBODY { self.table().values.insert(of, w.clone()); }
         Ok(w)
     }
+    pub(crate) fn keep_worth(&self, of: SymId, worth: Worth) { self.table().values.insert(of, Arc::new(worth)); }
     pub(crate) fn known_worth(&self, of: SymId) -> Option<Arc<Worth>> { self.table().values.get(&of).cloned() }
     /// Could there be a cell in the constant `of`, whose type allows one? For one of a trait, rustc looks only at the type,
     /// and for others at the expression that gives the value, which `consts::shows_cell` has done.
@@ -151,7 +202,7 @@ impl Sigs {
         let known = |s: &Self| s.table().cells.get(&of).copied();
         if let Some(is) = known(self) { return is }
         // It may stand for itself by way of others.
-        if CELLS.with_borrow(|b| b.contains(&of) || b.len() > 16) { return true }
+        if is_full() || CELLS.with_borrow(|b| b.contains(&of) || b.len() > 16) { return true }
         CELLS.with_borrow_mut(|b| b.push(of));
         match self.function(of).and_then(|f| f.fixed.as_ref()) {
             Some(f) if self.function(of).is_some_and(|f| f.body.is_none()) => { crate::of_text(of, &f.text, self); }

@@ -224,9 +224,11 @@ pub trait Read {
         let start = buf.len();
         let mut block = [0u8; 8192];
         loop {
-            match self.read(&mut block) {
+            if buf.len() == load_usize(address(buf) + 8) { buf.reserve(32); }
+            let want = (load_usize(address(buf) + 8) - buf.len()).min(8192);
+            match self.read(&mut block[..want]) {
                 Ok(0) => return Ok(buf.len() - start),
-                Ok(n) => buf.extend_from_slice(&block[..n]),
+                Ok(n) => buf.extend_from_slice(&block[..io_count(n, want)]),
                 Err(e) => if e.kind() != ErrorKind::Interrupted { return Err(e); }
             }
         }
@@ -259,6 +261,18 @@ impl Read for &[u8] {
         let n = copy_input(*self, buf);
         *self = &self[n..];
         Ok(())
+    }
+    fn read_to_end(&mut self, buf: &mut Vec<u8>) -> IoResult<usize> {
+        let n = self.len();
+        buf.extend_from_slice(*self);
+        *self = &self[n..];
+        Ok(n)
+    }
+    // As in Rust, nothing counts as read if it is no text.
+    fn read_to_string(&mut self, buf: &mut String) -> IoResult<usize> {
+        let n = append_utf8(buf, *self, Ok(self.len()))?;
+        *self = &self[n..];
+        Ok(n)
     }
 }
 impl<R: Read + ?Sized> Read for &mut R {
@@ -375,6 +389,7 @@ pub trait IoWrite {
 impl IoWrite for Vec<u8> {
     fn flush(&mut self) -> Result<(), IoError> { Ok(()) }
     fn write(&mut self, buf: &[u8]) -> Result<usize, IoError> { self.extend_from_slice(buf); Ok(buf.len()) }
+    fn write_all(&mut self, buf: &[u8]) -> IoResult<()> { self.extend_from_slice(buf); Ok(()) }
 }
 impl IoWrite for Stdout {
     fn flush(&mut self) -> Result<(), IoError> { output_flush() }
@@ -466,6 +481,19 @@ impl<T: AsRef<[u8]>> Read for Cursor<T> {
         if available < buf.len() { self.pos = self.inner.as_ref().len() as u64; return Err(short_read()); }
         self.read(buf)?;
         Ok(())
+    }
+    fn read_to_end(&mut self, buf: &mut Vec<u8>) -> IoResult<usize> {
+        let src = self.fill_buf()?;
+        let n = src.len();
+        buf.extend_from_slice(src);
+        self.pos = self.pos.wrapping_add(n as u64);
+        Ok(n)
+    }
+    fn read_to_string(&mut self, buf: &mut String) -> IoResult<usize> {
+        let src = self.fill_buf()?;
+        let n = append_utf8(buf, src, Ok(src.len()))?;
+        self.pos = self.pos.wrapping_add(n as u64);
+        Ok(n)
     }
 }
 fn cursor_write(bytes: &mut Vec<u8>, pos: &mut u64, buf: &[u8]) -> IoResult<usize> {
@@ -741,6 +769,11 @@ pub trait Seek {
     fn seek_relative(&mut self, offset: i64) -> IoResult<()> { self.seek(SeekFrom::Current(offset))?; Ok(()) }
 }
 impl<S: Seek + ?Sized> Seek for &mut S {
+    fn seek(&mut self, pos: SeekFrom) -> IoResult<u64> { (**self).seek(pos) }
+    fn stream_position(&mut self) -> IoResult<u64> { (**self).stream_position() }
+    fn seek_relative(&mut self, offset: i64) -> IoResult<()> { (**self).seek_relative(offset) }
+}
+impl<S: Seek + ?Sized> Seek for Box<S> {
     fn seek(&mut self, pos: SeekFrom) -> IoResult<u64> { (**self).seek(pos) }
     fn stream_position(&mut self) -> IoResult<u64> { (**self).stream_position() }
     fn seek_relative(&mut self, offset: i64) -> IoResult<()> { (**self).seek_relative(offset) }

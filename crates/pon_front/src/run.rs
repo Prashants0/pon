@@ -15,6 +15,9 @@ use std::sync::Arc;
 pub enum Stop {
     /// It panics with this message.
     Panic(String),
+    /// The same in a function, but only where numbers that are too large are looked for: `rustc -O` goes on without the
+    /// upper bits. In the constant itself it looks for them too.
+    Overflow(String),
     /// Something that is not possible while compiling, or not here.
     Cannot(String),
     /// A function that is made for other types has this error only for these: its code, and what it says.
@@ -28,6 +31,7 @@ impl Stop {
     pub fn trouble(self) -> Trouble {
         match self {
             Stop::Panic(m) => Trouble::Report("constant-overflow", format!("there is no value for this constant, because finding it panics: {m}"), None),
+            Stop::Overflow(m) => Trouble::Report("unsupported", format!("finding this value panics in a function that it calls: {m}; if it should lose the upper bits there, as it does with `rustc -O`, say so in the function, as in `a.wrapping_add(b)`"), None),
             Stop::Cannot(m) => Trouble::Report("unsupported", format!("this value cannot be found while compiling: {m}"), None),
             Stop::Made(code, m) => Trouble::Report(code, m, None),
             Stop::Blocked => Trouble::Blocked,
@@ -95,6 +99,8 @@ impl<'s> Machine<'s> {
     fn function(&mut self, sym: SymId) -> Run<Rc<IrFn>> {
         if let Some(f) = self.code.get(&sym) { return Ok(f.clone()) }
         let low = if is_provided(sym, self.sigs) {
+            // Nothing of what was done here before, which may have been another program with the same numbers.
+            crate::instance::why_unmade(sym);
             let low = provide(sym, self.sigs);
             if low.is_none() && let Some((code, m)) = crate::instance::why_unmade(sym) { return Err(Stop::Made(code, m)) }
             low
@@ -255,7 +261,10 @@ impl<'s> Machine<'s> {
                         break;
                     }
                     Inst::Set(l, a) => { let v = v(*a); now.locals[l.0 as usize] = v }
-                    inst => { let r = self.step(&f, &now, inst)?; now.values[i] = r }
+                    inst => {
+                        let r = self.step(&f, &now, inst).map_err(|s| match s { Stop::Overflow(m) if outer.is_empty() => Stop::Panic(m), s => s })?;
+                        now.values[i] = r
+                    }
                 }
             }
             if let Some((callee, args, i)) = called {
@@ -317,7 +326,7 @@ impl<'s> Machine<'s> {
             Inst::Neg { ty: Ty::F32, a, .. } => ((v(a) as u32) ^ (1 << 31)) as u64,
             Inst::Neg { ty, a, trap, .. } => {
                 let r = cut(*ty, v(a).wrapping_neg());
-                if *trap && r != 0 && r == v(a) { return Err(Stop::Panic("attempt to negate with overflow".into())) }
+                if *trap && r != 0 && r == v(a) { return Err(Stop::Overflow("attempt to negate with overflow".into())) }
                 r
             }
             Inst::Cast { from, to, a } => convert(*from, *to, v(a)),
@@ -374,6 +383,7 @@ fn binary(op: BinOp, ty: Ty, a: u64, b: u64, trap: bool) -> Run<u64> {
         return Ok(match op { BinOp::Add => a + b, BinOp::Sub => a - b, BinOp::Mul => a * b, BinOp::Div => a / b, _ => a % b }.to_bits() as u64);
     }
     let panics = |what: &str| Err(Stop::Panic(format!("attempt to {what}")));
+    let overflows = |what: &str| Err(Stop::Overflow(format!("attempt to {what}")));
     let (x, y) = (wide(ty, a), wide(ty, b));
     // Two u64 may exceed an i128, but then they do not fit either.
     let (low, exact, what) = match op {
@@ -390,13 +400,13 @@ fn binary(op: BinOp, ty: Ty, a: u64, b: u64, trap: bool) -> Run<u64> {
         BinOp::Or => return Ok(a | b),
         BinOp::Xor => return Ok(a ^ b),
         BinOp::Shl | BinOp::Shr => {
-            if trap && b >= ty.bits() as u64 { return panics(if op == BinOp::Shl { "shift left with overflow" } else { "shift right with overflow" }) }
+            if trap && b >= ty.bits() as u64 { return overflows(if op == BinOp::Shl { "shift left with overflow" } else { "shift right with overflow" }) }
             let by = b & (ty.bits() as u64 - 1);
             return Ok(cut(ty, if op == BinOp::Shl { a << by } else { (x >> by) as u64 }));
         }
     };
     let low = cut(ty, low);
-    if trap && wide(ty, low) != exact { return panics(what) }
+    if trap && wide(ty, low) != exact { return overflows(what) }
     Ok(low)
 }
 

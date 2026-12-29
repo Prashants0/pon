@@ -65,3 +65,5 @@ fn flat() { same_as_rust("flat") }
 fn room() { same_as_rust("room") }
 #[test]
 fn names() { same_as_rust("names") }
+#[test]
+fn captures() { same_as_rust("captures") }

@@ -15,9 +15,20 @@ impl Lower<'_, '_, '_> {
     pub(super) fn constant_place(&mut self, id: u32, mem: bool) -> Option<Place> {
         let t = self.c.ty(id);
         if t < STRUCT && !mem || self.c.changed.contains(&id) { return None }
-        let tree = consts::promoted(&self.p, consts::Typed { tys: &self.c.tys, vars: &self.c.vars, tt: &self.tt }, id)?;
+        let wraps = Cell::new(false);
+        let found = consts::promoted(&self.p, consts::Typed { tys: &self.c.tys, vars: &self.c.vars, tt: &self.tt, wraps: Some(&wraps) }, id)?;
         // Something may be moved out of one that could own memory, and that writes there.
         if self.tt.owns(&self.c.vars, t) && !self.is_referred(id) { return None }
+        let tree = match found {
+            Ok(tree) => tree,
+            // With its type parameters, it was said to last.
+            Err(bad) => { if self.tt.in_copy { self.p.diags.push(crate::diag("unsupported", bad.1.0, bad.1.1, format!("a reference to this would last for ever, but its value cannot be found: {}", bad.2))) } return None }
+        };
+        // The checks come first, wherever there are any.
+        if wraps.get() {
+            let first = self.new_place(t, true);
+            self.expr_into(id, first, t);
+        }
         if self.lasting == id { self.lasting = NONE }
         Some(self.table_of(t, tree))
     }

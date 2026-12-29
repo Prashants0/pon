@@ -320,7 +320,7 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
 
     // -------------------------------------------- Types
 
-    fn typed(&self) -> consts::Typed<'_, 's> { consts::Typed { tys: &self.c.tys, vars: &self.tt.vars, tt: self.tt } }
+    fn typed(&self) -> consts::Typed<'_, 's> { consts::Typed { tys: &self.c.tys, vars: &self.tt.vars, tt: self.tt, wraps: None } }
     #[inline]
     fn res(&self, t: Tv) -> Tv { if self.tt.unsized_vars.get() { self.res_unsized(t) } else { self.tt.vars.find(t) } }
     /// What `&T` is may only show later.
@@ -928,7 +928,7 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
                     self.report("mutable-constant", (n.start, n.end), "a constant cannot hold a `&mut` to a value that is made here; write `&`".into(), None);
                 }
                 self.p.nodes[id as usize].op |= if how == SOMETIMES && !self.tt.owns(&self.tt.vars, self.c.tys[of as usize]) { LASTS } else { how };
-                self.extend(of, how);
+                if of == n.a || matches!(self.node(of).kind, K::Ref | K::Deref) { self.extend(of, how) }
             }
             // A `*` that is not written stands before one that is.
             K::Deref if matches!(self.node(n.a).kind, K::Ref | K::Deref) && self.node(n.a).start == n.start => self.extend(n.a, how),
@@ -2475,7 +2475,7 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
             Err((code, ..)) if code == "unsupported" && !self.is_template => {
                 let owner = self.p.scope.owner.unwrap_or("");
                 match consts::ran(self.tt, &self.text((n.start, n.end)), USIZE, (owner, crate::instance::NOBODY)) {
-                    Ok(v) => Some(closed_len(v)),
+                    Ok(v) => Some(closed_len(self.tt.keep_tree(USIZE, &v))),
                     Err((diags, t)) => {
                         for d in diags { self.report(d.code, (n.start + d.start, n.start + d.end), d.message, None) }
                         self.trouble((n.start, n.end), t);

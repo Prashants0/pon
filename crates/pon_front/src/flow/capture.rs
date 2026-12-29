@@ -25,9 +25,11 @@ pub(super) struct Within {
     implied: Vec<(u32, u32)>,
     /// What flows between the regions from outside: see `Inner::flows`.
     flows: Vec<(u32, u32, (u32, u32))>,
+    /// Something that cannot be moved, which only the first look at it shows.
+    pub(super) stuck: Option<Diag>,
 }
 impl Within {
-    pub fn new(number: usize, record: bool) -> Within { Within { number, record, env: NONE, own: (NONE, 0), slots: vec![], bound: vec![], implied: vec![], flows: vec![] } }
+    pub fn new(number: usize, record: bool) -> Within { Within { number, record, env: NONE, own: (NONE, 0), slots: vec![], bound: vec![], implied: vec![], flows: vec![], stuck: None } }
 }
 
 /// Find out what each closure of a function keeps, or take that from the plan. Then check their bodies.
@@ -36,6 +38,8 @@ pub fn closures(p: &mut Parser, c: &mut Checked, tt: &mut Types, head: Head, pla
     let mut order: Vec<usize> = (0..c.inner.len()).collect();
     order.sort_by_key(|k| (p.nodes[c.inner[*k].node as usize].end, usize::MAX - k));
     for k in order {
+        // Then only that is told.
+        if tt.is_over() { return }
         let i = tt.as_struct(c.inner[k].ty).and_then(|s| s.closure).unwrap_or(0) as usize;
         let known = plan.and_then(|p| p.closures.get(k));
         let (keeps, kind) = match known {
@@ -45,6 +49,8 @@ pub fn closures(p: &mut Parser, c: &mut Checked, tt: &mut Types, head: Head, pla
                 let (keeps, kind, vague) = f.found(k);
                 let binds = f.binds(k);
                 f.tt.closures[i].binds = binds;
+                let stuck = f.within.take().and_then(|w| w.stuck);
+                p.diags.extend(stuck);
                 if let Some((s, e)) = vague {
                     let m = "this closure takes only a part of a variable here, and the rest of that has a `drop` that must run elsewhere; take the part out before the closure, or name it as in `value.field`";
                     p.diags.push(diag("unsupported", s, e, m.into()));
