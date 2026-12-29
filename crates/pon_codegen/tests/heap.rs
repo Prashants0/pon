@@ -10,7 +10,26 @@ unsafe extern "C" {
     fn mmap(addr: *mut c_void, len: usize, prot: c_int, flags: c_int, fd: c_int, offset: i64) -> *mut c_void;
     fn munmap(addr: *mut c_void, len: usize) -> c_int;
     fn mprotect(addr: *mut c_void, len: usize, prot: c_int) -> c_int;
+    #[cfg(target_os = "macos")]
     fn sys_icache_invalidate(start: *mut c_void, len: usize);
+}
+
+unsafe fn icache_invalidate(start: *mut c_void, len: usize) {
+    #[cfg(target_os = "macos")]
+    unsafe { sys_icache_invalidate(start, len); }
+    #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+    unsafe {
+        let mut ctr: u64;
+        std::arch::asm!("mrs {}, ctr_el0", out(reg) ctr, options(nomem, nostack, preserves_flags));
+        let (dline, iline) = (4usize << ((ctr >> 16) & 0xf), 4usize << (ctr & 0xf));
+        let (s, e) = (start as usize, start as usize + len);
+        let mut a = s & !(dline - 1);
+        while a < e { std::arch::asm!("dc cvau, {}", in(reg) a, options(nostack, preserves_flags)); a += dline; }
+        std::arch::asm!("dsb ish", options(nostack, preserves_flags));
+        let mut a = s & !(iline - 1);
+        while a < e { std::arch::asm!("ic ivau, {}", in(reg) a, options(nostack, preserves_flags)); a += iline; }
+        std::arch::asm!("dsb ish", "isb", options(nostack, preserves_flags));
+    }
 }
 
 const PIECE: usize = 128 << 20;
@@ -91,7 +110,8 @@ impl Heap {
     fn new(pieces: usize, watched: bool) -> Heap {
         let one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
         SYSTEM_OF.clear_poison();
-        let window = unsafe { mmap(std::ptr::null_mut(), SYSTEM_AT + SYSTEM, 3, 0x1042, -1, 0) } as usize;
+        let noreserve = if cfg!(target_os = "linux") { 0x4022 } else { 0x1042 };
+        let window = unsafe { mmap(std::ptr::null_mut(), SYSTEM_AT + SYSTEM, 3, noreserve, -1, 0) } as usize;
         assert_ne!(window, usize::MAX);
         *system() = System { window, pieces, watched, ..System::default() };
 
@@ -120,8 +140,10 @@ impl Heap {
         words.extend(b"PON_SYSTEM_MALLOC\0\0\0".chunks(4).map(|c| u32::from_le_bytes(c.try_into().unwrap())));
 
         // The state first, then the code.
-        let len = HEAP_SIZE + 16384;
-        let map = unsafe { mmap(std::ptr::null_mut(), len, 3, 0x1002, -1, 0) } as usize;
+        let code_page = Platform::host().page_size();
+        let len = HEAP_SIZE + code_page;
+        let anon = if cfg!(target_os = "linux") { 0x22 } else { 0x1002 };
+        let map = unsafe { mmap(std::ptr::null_mut(), len, 3, anon, -1, 0) } as usize;
         assert_ne!(map, usize::MAX);
         for (k, r) in ROUTINES.iter().enumerate() {
             for r in &all.iter().find(|x| x.0 == *r).unwrap().1.relocs {
@@ -145,8 +167,8 @@ impl Heap {
         unsafe {
             let code = (map + HEAP_SIZE) as *mut u32;
             std::ptr::copy_nonoverlapping(words.as_ptr(), code, words.len());
-            assert_eq!(mprotect(code.cast(), 16384, 5), 0);
-            sys_icache_invalidate(code.cast(), 16384);
+            assert_eq!(mprotect(code.cast(), code_page, 5), 0);
+            icache_invalidate(code.cast(), code_page);
         }
         Heap { map, len, call: map + HEAP_SIZE + call, at: code_at.map(|a| map + HEAP_SIZE + a), _one: one }
     }

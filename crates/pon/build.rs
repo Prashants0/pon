@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 
 fn main() {
-    for file in ["std.pon", "collections.pon", "process.pon", "io.pon", "sys_darwin.pon", "extras.pon", "shared.pon", "library.pon", "sort.pon", "tables.txt"] {
+    for file in ["std.pon", "collections.pon", "process.pon", "io.pon", "time.pon", "fs.pon", "sys_darwin.pon", "sys_linux.pon", "extras.pon", "shared.pon", "atomic.pon", "library.pon", "sort.pon", "tables.txt"] {
         println!("cargo:rerun-if-changed=../pon_front/src/{file}");
     }
     let out = PathBuf::from(std::env::var_os("OUT_DIR").expect("OUT_DIR")).join("pre_lib.bin");

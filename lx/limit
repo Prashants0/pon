@@ -1,0 +1,13 @@
+#!/usr/bin/perl
+# limit SECONDS COMMAND..: runs it in a process group of its own and ends the whole group when time is up, or when it is over.
+use strict; use POSIX ();
+my $n = shift; my $pid = fork();
+if (!$pid) { POSIX::setpgid(0, 0); 
+  # A limit of processor time too (8 cores for the whole time): it holds even when this script itself is killed.
+  exec '/bin/sh', '-c', 'ulimit -t '.($n * 8 + 10).'; exec "$@"', 'sh', @ARGV or exit 127 }
+POSIX::setpgid($pid, $pid);
+my $late = 0; my $end = sub { kill 'KILL', -$pid };
+$SIG{ALRM} = sub { $late = 1; $end->() }; $SIG{$_} = sub { $end->(); exit 130 } for qw(INT TERM HUP);
+alarm $n; my $r; do { $r = waitpid($pid, 0) } while $r < 0 && $!{EINTR};
+my $s = $?; $end->();
+exit($late ? 142 : $s & 127 ? 128 + ($s & 127) : $s >> 8);

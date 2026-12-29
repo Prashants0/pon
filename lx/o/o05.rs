@@ -1,0 +1,2 @@
+struct D(i32); impl Drop for D { fn drop(&mut self) { print!("{} ", self.0); } } fn d(n: i32) -> D { D(n) } fn eat<T>(_: T) {} fn a3(n: i32) -> [D; 3] { [D(n), D(n + 1), D(n + 2)] }
+fn g(n: i32) -> bool { print!("g{n} "); n > 2 } fn f(k: i32) { let a = a3(1); match a { [x, _, _] if g(k) => print!("x{} ", x.0), [_, y, _] if g(k + 1) => print!("y{} ", y.0), [.., z] if g(k + 2) => print!("z{} ", z.0), _ => print!("none ") } print!("e "); } fn main() { for k in 0..4 { f(k); println!(); } }

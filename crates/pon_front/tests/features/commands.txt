@@ -1,0 +1,8 @@
+ok | use std::process::{Command,Stdio}; fn main(){let mut c=Command::new("hello"); c.arg("a b").arg("x").stdin(Stdio::null()).stderr(Stdio::inherit()).stdout(Stdio::piped());println!("{:?} {:?}", c,c.get_program());}
+ok | use std::process::Command; fn main(){let mut c=Command::new("echo");c.env("X","old").env("X","new").env("A","3").env_remove("K").current_dir(".");println!("{:?} {:?}",c,c.get_current_dir());c.env_clear().env("K","V");println!("{:?}",c);}
+ok | use std::process::{ExitCode,ExitStatus}; fn main(){let s=ExitStatus::default(); println!("{} {:?} {} {:?} {:?} {:?}", s,s,s.success(),s.code(),ExitCode::SUCCESS,ExitCode::from(2));}
+bad-main | fn main() -> Result<u8, String> { Ok(1) }
+unknown-method | fn main(){let _ = std::env::vars().len();}
+missing-trait | fn main(){let _ = std::env::vars_os().rev();}
+ok | fn main(){let e=std::env::VarError::NotPresent;println!("{:?} {}",std::process::ExitCode::default(),e.clone()==e);}
+ok | use std::process::abort;fn main(){let n = if false { abort() } else { 2 }; println!("{n}");}
