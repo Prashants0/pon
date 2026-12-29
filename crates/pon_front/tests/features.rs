@@ -130,6 +130,7 @@ const FILES: &[(&str, &str)] = &[
     ("used_up_by_loops", include_str!("features/used_up_by_loops.txt")),
     ("changed_programs", include_str!("features/changed_programs.txt")),
     ("sizes_in_headers", include_str!("features/sizes_in_headers.txt")),
+    ("kept_for_ever", include_str!("features/kept_for_ever.txt")),
 ];
 
 #[test]

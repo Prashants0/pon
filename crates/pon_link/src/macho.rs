@@ -179,7 +179,7 @@ fn write_linkedit(out: &mut Out, l: &Layout, p: &Program, fn_names: Option<&[Str
         (Runtime::Start, "_pon_start"), (Runtime::Unwind, "_pon_unwind"), (Runtime::FindSite, "_pon_find_site"), (Runtime::FindCaller, "_pon_find_caller"), (Runtime::Panic, "_pon_panic"),
         (Runtime::PanicBounds, "_pon_panic_bounds"), (Runtime::PrintF64, "_pon_print_f64"),
         (Runtime::PrintF32, "_pon_print_f32"),
-        (Runtime::PrintBytes, "_pon_print_bytes"), (Runtime::PrintError, "_pon_print_error"),
+        (Runtime::PrintBytes, "_pon_print_bytes"), (Runtime::PrintError, "_pon_print_error"), (Runtime::Abort, "_pon_abort"),
         (Runtime::PanicBytes, "_pon_panic_bytes"), (Runtime::FormatF64, "_pon_format_f64"),
         (Runtime::FormatInt, "_pon_format_int"),
         (Runtime::Malloc, "_pon_malloc"), (Runtime::Realloc, "_pon_realloc"), (Runtime::Free, "_pon_free"), (Runtime::Refill, "_pon_refill"),

@@ -1071,6 +1071,11 @@ fn clauses(lx: &mut Lexer, diags: &mut Vec<Diag>, scope: &mut Scope) -> bool {
             let Some(t) = ty(lx, diags, true, scope, 0) else { return false };
             if lx.tok != T::Colon { diags.push(unexpected(lx, "`:`")); return false }
             lx.next();
+            if matches!(lx.tok, T::Comma | T::LBrace | T::Semi) && !matches!(t, Type::Param(_)) {
+                // Nobody would look at the names in it.
+                diags.push(diag("unsupported", lx.prev_end - 1, lx.prev_end, "a type in `where` without anything after its `:` is not supported".into()));
+                return false;
+            }
             let mut list = vec![];
             if bounds(lx, diags, scope, 0, &mut list, Some(&t)).is_none() { return false }
             scope.gen_.bounds.extend(list.into_iter().map(|of| Bound { ty: t.clone(), of }));

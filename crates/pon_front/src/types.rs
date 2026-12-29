@@ -1790,6 +1790,16 @@ impl<'s> Types<'s> {
         fine
     }
 
+    /// The same for those that were met since there were so many, also while something else is being declared: who uses a
+    /// constant looks into its value.
+    fn complete_since(&mut self, since: usize) -> Result<(), Trouble> {
+        let mut fine = true;
+        while self.later.len() > since && let Some(j) = self.later.pop() {
+            if self.structs[j].state == State::Later { fine &= self.declare(self.structs[j].sym, self.structs[j].args.clone()).is_ok() }
+        }
+        if fine { Ok(()) } else { Err(Trouble::Blocked) }
+    }
+
     /// Is `chain` too much? Then the declaration at the start of the chain says so.
     fn deep(&mut self, chain: u32) -> bool {
         self.too_deep |= chain > MAX_CHAIN;
@@ -2020,10 +2030,24 @@ impl<'s> Types<'s> {
             Err(_) => Err(Trouble::Blocked),
         }
     }
+    /// What this gives, and everything that it uses, also what was used before.
+    pub fn apart<T>(&mut self, f: impl FnOnce(&mut Self) -> T) -> (T, Vec<SymId>) {
+        // A constant that is known already would not say again what it depends on.
+        let busy = self.consts.iter().filter(|c| c.1 != State::Done).copied().collect();
+        let consts = std::mem::replace(&mut self.consts, busy);
+        let outer = (std::mem::take(&mut self.uses), self.indirect_uses.take());
+        let r = f(self);
+        let uses = self.all_uses();
+        (self.uses, self.consts) = (outer.0, consts);
+        self.indirect_uses.replace(outer.1);
+        (r, uses)
+    }
     fn evaluate(&mut self, sym: SymId) -> Result<(Tv, u64), Trouble> {
         let sigs = self.sigs;
         let Some(Sig::Const(c)) = sigs.signature(sym) else { return Err(Trouble::Blocked) };
+        let since = self.later.len();
         let t = match constant_type(&c.ty) { Some(t) => t, None => self.resolve(&c.ty, "", At::Fn)? };
+        self.complete_since(since)?;
         match &c.value {
             ConstValue::Bits(b) => Ok((t, *b)),
             ConstValue::Text(s) => consts::value(self, s, t, (crate::owner(sigs.name(sym)), sym)).map(|v| (t, v)).map_err(|e| e.1),
@@ -2038,7 +2062,9 @@ impl<'s> Types<'s> {
         // Its `impl` lacks it.
         if !sig.fixed.as_ref().is_some_and(|f| f.text.contains('=')) { return Err(Trouble::Blocked) }
         self.used(f);
+        let since = self.later.len();
         let t = self.inside(f, env.clone(), |tt| tt.resolve(&sig.ret, "", At::Fn))?;
+        self.complete_since(since)?;
         let Some(sym) = self.made_for(f, &env) else { return Err(Trouble::Blocked) };
         let found = self.sigs.worth(sym, |m| m.value_of(sym, self, t)).map_err(Stop::trouble)?;
         for u in &found.uses { self.used(*u) }

@@ -157,4 +157,9 @@ Pon is known to treat wrongly.
 The one rule that decides everything: Pon may refuse a program that Rust accepts, with a clear error, but it must never
 run one differently. If you find one, a small example in an issue helps most.
 
+## License
+
+[Apache License 2.0](LICENSE): you may use, change and share Pon, also in products that you sell, as long as the license and
+the notices stay with it.
+
 Made with [T3 Code](https://t3.codes).

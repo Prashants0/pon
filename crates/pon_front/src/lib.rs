@@ -1007,8 +1007,9 @@ fn function(mut p: parse::Parser, mut tt: types::Types, item: Source, sym: SymId
         }
         if all.contains(&written::ANON) { p.diags.push(item::no_lifetime(n, h.ret_at)) }
     }
-    if h.constant && p.diags.is_empty() && !matches!(mode, Mode::Copy(_)) && let Some((code, m)) = sig.generics.as_deref().and_then(|g| tt.outlasts(&sig.ret, g)) {
-        p.diags.push(diag(code, h.ret_at.0, h.ret_at.1, m.into()));
+    if h.constant && p.diags.is_empty() && !matches!(mode, Mode::Copy(_)) && let Some(g) = sig.generics.as_deref() && let Err(why) = flow::constant_lasts(&mut tt, sym, &sig.ret, g, h.ret_at) {
+        let m = "a reference in a constant lasts for ever if nothing else is written, but what is behind this one does not; give it the same lifetime, or a bound such as `T: 'static`";
+        p.diags.push(diag(if why.is_some() { "unsupported" } else { "borrowed-too-short" }, h.ret_at.0, h.ret_at.1, why.unwrap_or_else(|| m.into())));
     }
     if p.diags.is_empty() && lower::by_address(&tt, &types::Vars::default(), &params, ret).is_none() {
         let m = "the parameters of this function need more than 8 registers; put some of them together in a struct".into();
@@ -1038,7 +1039,7 @@ fn function(mut p: parse::Parser, mut tt: types::Types, item: Source, sym: SymId
     tt.vars = checked.vars.clone();
     tt.wants.clear();
     if h.constant && !matches!(mode, Mode::Copy(_)) && tt.may_hold_cell(&tt.vars, ret) && p.diags.is_empty() && !tt.blocked {
-        tt.sigs.keep_cell(sym, consts::shows_cell(&p, consts::Typed { tys: &checked.tys, vars: &tt.vars, tt: &tt }, body));
+        tt.sigs.keep_cell(sym, consts::shows_cell(&p, consts::Typed { tys: &checked.tys, vars: &tt.vars, tt: &tt, wraps: None }, body));
     }
     if known.is_some() && !matches!(mode, Mode::Copy(_)) && p.diags.is_empty() && !tt.blocked { p.diags.extend(fixed::wrong(&p, &checked, &tt, h.constant)) }
     let plan = if let Mode::Copy(plan) = mode { Some(&**plan) } else { None };

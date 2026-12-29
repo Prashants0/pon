@@ -275,6 +275,12 @@ impl Cow<'_> {
 }
 impl PartialEq for Cow<'_> { fn eq(&self, other: &Self) -> bool { self.whole() == other.whole() } }
 impl Eq for Cow<'_> {}
+impl PartialOrd for Cow<'_> { fn partial_cmp(&self, other: &Self) -> Option<Ordering> { Some(self.cmp(other)) } }
+impl Ord for Cow<'_> { fn cmp(&self, other: &Self) -> Ordering { self.whole().cmp(other.whole()) } }
+impl Hash for Cow<'_> { fn hash<H: Hasher>(&self, state: &mut H) { self.whole().hash(state) } }
+impl<'a> From<&'a str> for Cow<'a> { fn from(text: &'a str) -> Self { Cow { own: None, text } } }
+impl<'a> From<String> for Cow<'a> { fn from(s: String) -> Self { Cow { own: Some(s), text: "" } } }
+impl<'a> From<&'a String> for Cow<'a> { fn from(s: &'a String) -> Self { Cow { own: None, text: s.as_str() } } }
 impl PartialEq<&str> for Cow<'_> { fn eq(&self, other: &&str) -> bool { self.whole() == *other } }
 impl PartialEq<Cow<'_>> for &str { fn eq(&self, other: &Cow<'_>) -> bool { *self == other.whole() } }
 impl PartialEq<str> for Cow<'_> { fn eq(&self, other: &str) -> bool { self.whole() == other } }
@@ -602,7 +608,7 @@ pub trait Not { type Output; fn not(self) -> Self::Output; }
     pub fn ilog(self, base: INT) -> u32 { assert!(base >= 2, "base of integer logarithm must be at least 2"); self.checked_ilog(base).unwrap_or_else(|| panic!("argument of integer logarithm must be positive")) }
     pub fn min_value() -> INT { INT::MIN }
     pub fn max_value() -> INT { INT::MAX }
-    pub fn clamp(self, min: INT, max: INT) -> INT {
+    fn clamp(self, min: INT, max: INT) -> INT {
         assert!(min <= max, "min > max. min = {min}, max = {max}");
         if self < min { min } else if self > max { max } else { self }
     }
@@ -2636,6 +2642,10 @@ impl bool {
 }
 
 impl char {
+    fn clamp(self, min: char, max: char) -> char {
+        assert!(min <= max, "min > max. min = {min:?}, max = {max:?}");
+        if self < min { min } else if self > max { max } else { self }
+    }
     pub fn is_uppercase(self) -> bool { lib::is_uppercase(self as u32) }
     pub fn is_lowercase(self) -> bool { lib::is_lowercase(self as u32) }
     pub fn to_uppercase(self) -> ToUppercase { let mut all = ['\0'; 3]; let end = lib::upper_case(self as u32, address(&mut all)); ToUppercase { all, at: 0, end } }

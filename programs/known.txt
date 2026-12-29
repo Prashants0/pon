@@ -10,7 +10,6 @@ found/sa08 on purpose: Rust promises no exact last digit of this function, and `
 found/sa09 on purpose, as sa08
 found/sb03 on purpose, as sa08
 found/sb04 on purpose, as sa08; x * x for `powf(x, 2.0)` is still to come, because it is faster
-found/hv01 lifetimes, being repaired
 found/kb02 names in modules, being repaired
 found/kb03 names in modules, being repaired
 found/kb04 names in modules, being repaired
@@ -42,9 +41,7 @@ found/md05 names in modules, being repaired
 found/md06 names in modules, being repaired
 found/md07 names in modules, being repaired
 found/md08 names in modules, being repaired
-found/hv03 an attribute before `_ = value`, being repaired
 found/hv05 names in modules, being repaired
-found/yc03 an unfinished line at `abort`, being repaired
 found/zb01 elements without a size in a boxed list, being repaired
 found/zb02 order of drops, being repaired
 found/zb03 order of drops, being repaired
@@ -57,10 +54,6 @@ found/kg06 lifetimes, being repaired
 found/kg07 lifetimes, being repaired
 found/kg08 lifetimes, being repaired
 found/kg09 lifetimes, being repaired
-found/ks01 constants, being repaired
-found/ks02 constants, being repaired
-found/ks03 constants, being repaired
-found/ks07 constants, being repaired
 found/ks04 on purpose: a lint of rustc about calculations that always fail
 found/ks05 on purpose: a lint of rustc about calculations that always fail
 found/ks06 on purpose: a lint of rustc about calculations that always fail
@@ -85,12 +78,17 @@ found/ue17 cleanup on panics, being repaired
 found/ue18 cleanup on panics, being repaired
 found/ue19 cleanup on panics, being repaired
 found/ue21 cleanup on panics, being repaired
-found/ye01 how long temporaries live, being repaired
-found/ye02 how long temporaries live, being repaired
-found/ye04 how much a reader reads ahead, being repaired
 found/lt01 limits of deep types, being repaired
 found/lt02 crash on deep types, being repaired
 found/lt03 crash on deep types, being repaired
-found/lt04 unknown type in a trait, being repaired
-found/lt05 types of closures, being repaired
 found/yi04 VecDeque iterators, being repaired
+found/kt01 `ref` patterns on values that last for ever, being repaired
+found/kt02 methods on values that last for ever, being repaired
+found/yg02 how much a reader reads ahead, being repaired
+found/yg04 destructors in constants, being repaired
+found/yg05 an own `Deref` for a reference, being repaired
+found/yg06 the order in which a derived `==` compares, being repaired
+found/yg07 lifetimes of traits left out, being repaired
+found/yg08 the place of a panic in an own `Index`, being repaired
+found/yd04 refused with an internal error, being repaired
+found/zb06 refused with an internal error, being repaired
