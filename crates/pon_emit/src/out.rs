@@ -16,6 +16,7 @@ const X15: u32 = 15;
 /// Scratch registers for F64, d30 and d31, and for copies.
 const V30: u32 = 30;
 const V31: u32 = 31;
+const D29: Loc = FLOAT + 29;
 const D30: Loc = FLOAT + V30;
 const D31: Loc = FLOAT + V31;
 const PAGE: u64 = 16384;
@@ -37,6 +38,8 @@ struct Tail { at: u32, func: SymId, bounds: bool }
 
 #[derive(Default)]
 pub struct Out {
+    pub linux: bool,
+    pub(super) lse: bool,
     code: Vec<u32>,
     relocs: Vec<Reloc>,
     strs: Vec<Vec<u8>>,
@@ -754,7 +757,7 @@ impl Out {
                         None => {
                             let free = &mut free[float as usize];
                             let r = self.read(is, ra, v, i, *free);
-                            if r == *free % FLOAT { *free = if float { D30 } else { X17 }; }
+                            if r == *free % FLOAT { *free = if float { if *free == D31 { D30 } else { D29 } } else { X17 }; }
                             r
                         }
                     };
@@ -854,6 +857,13 @@ impl Out {
         }
         match c.target {
             Some(t) => self.branch_link(t),
+            None if c.more != 0 => {
+                let pon_ssa::Op::Atomic { op, ty, args } = f.node(pon_ssa::Value(c.more - 1)).op else { unreachable!() };
+                let order = |i| match f.args(args).get(i).map(|&v| f.node(v).op) {
+                    Some(pon_ssa::Op::Const(bits)) => bits, _ => 4,
+                };
+                pon_codegen::atomic::emit(&mut self.code, self.lse, op, ty, order(op.inputs()), order(op.inputs() + 1));
+            }
             None => { let mut at = 0; c.args(&is.pool, |_, r| if r < FLOAT { at = r }); self.push(BLR | at << 5) }
         }
         self.note(if c.is_light() { Ev::ClobberLight } else { Ev::Clobber });
@@ -884,16 +894,42 @@ impl Out {
             }
             self.stack(false, r, k as u32);
         }
-        let text = self.string(&p.fmt);
-        if let Some(r) = float {
-            // Rust writes NaN in its own way.
-            self.address(X16, text);
-            let nan = self.string(&p.nan);
-            self.address(X17, nan);
-            self.push(FCMP | r << 16 | r << 5);
-            self.push(csel(true, 0, X17, X16, VS));
+        if self.linux {
+            // AAPCS64 variadic args: up to 7 ints in x1..x7, float in d0, 8th int on [sp].
+            let mut xi = 1u32;
+            for (k, &ty) in p.tys.iter().enumerate() {
+                if ty == Ty::F64 {
+                    self.stack(true, FLOAT, k as u32);
+                } else if xi <= 7 {
+                    self.stack(true, xi, k as u32);
+                    xi += 1;
+                } else {
+                    self.stack(true, X16, k as u32);
+                    self.stack(false, X16, 0);
+                }
+            }
+            let text = self.string(&p.fmt);
+            if float.is_some() {
+                self.address(X16, text);
+                let nan = self.string(&p.nan);
+                self.address(X17, nan);
+                self.push(FCMP); // fcmp d0, d0
+                self.push(csel(true, 0, X17, X16, VS));
+            } else {
+                self.address(0, text);
+            }
         } else {
-            self.address(0, text);
+            let text = self.string(&p.fmt);
+            if let Some(r) = float {
+                // Rust writes NaN in its own way.
+                self.address(X16, text);
+                let nan = self.string(&p.nan);
+                self.address(X17, nan);
+                self.push(FCMP | r << 16 | r << 5);
+                self.push(csel(true, 0, X17, X16, VS));
+            } else {
+                self.address(0, text);
+            }
         }
         self.branch_link(Target::Import(Import::Printf));
         self.push(0x36f8_0040); // tbz w0, #31, .+8
@@ -1039,20 +1075,22 @@ impl Out {
         // Touch every page of a big frame in order, so that running out of
         // stack always hits the guard page. The caller may have left some of
         // its own frame untouched, so begin with its last word.
-        if self.saved == 0 && self.body > UNTOUCHED { self.push(ldr_x(ZR, SP, 0)); }
-        let pages = self.body / PAGE;
-        let page = arith_imm(PAGE).unwrap();
+        let page = if self.linux { 4096 } else { PAGE };
+        let untouched = if self.linux { 1024 } else { UNTOUCHED };
+        if self.saved == 0 && self.body > untouched { self.push(ldr_x(ZR, SP, 0)); }
+        let pages = self.body / page;
+        let page_imm = arith_imm(page).unwrap();
         if pages > 4 {
             mov_imm(&mut self.code, X16, pages);
             self.code.extend([
-                sub_imm(true, SP, SP, page), str_x(ZR, SP, 0), subs_imm(true, X16, X16, 1),
+                sub_imm(true, SP, SP, page_imm), str_x(ZR, SP, 0), subs_imm(true, X16, X16, 1),
                 b_cond(NE) | (-3i32 as u32 & 0x7FFFF) << 5,
             ]);
         } else {
-            for _ in 0..pages { self.code.extend([sub_imm(true, SP, SP, page), str_x(ZR, SP, 0)]); }
+            for _ in 0..pages { self.code.extend([sub_imm(true, SP, SP, page_imm), str_x(ZR, SP, 0)]); }
         }
-        self.move_sp(self.body % PAGE, false);
-        if self.body % PAGE > UNTOUCHED { self.push(str_x(ZR, SP, 0)); }
+        self.move_sp(self.body % page, false);
+        if self.body % page > untouched { self.push(str_x(ZR, SP, 0)); }
         self.note(Ev::Kill(X16));
     }
 

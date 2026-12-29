@@ -241,8 +241,14 @@ pub fn disassemble(c: &CompiledFn) -> String {
     std::fs::create_dir_all(&dir).unwrap();
     let (src, obj) = (dir.join("t.s"), dir.join("t.o"));
     std::fs::write(&src, c.code.arm64().iter().map(|w| format!(".long {w:#x}\n")).collect::<String>()).unwrap();
-    let _ = Command::new("as").args(["-arch", "arm64", "-o"]).arg(&obj).arg(&src).output();
-    let dump = Command::new("otool").args(["-tv", "-X"]).arg(&obj).output().unwrap();
+    let mut cmd = Command::new("as");
+    if cfg!(target_os = "macos") { cmd.args(["-arch", "arm64"]); }
+    let _ = cmd.arg("-o").arg(&obj).arg(&src).output();
+    let dump = if cfg!(target_os = "macos") {
+        Command::new("otool").args(["-tv", "-X"]).arg(&obj).output().unwrap()
+    } else {
+        Command::new("objdump").args(["-d"]).arg(&obj).output().unwrap()
+    };
     let _ = std::fs::remove_dir_all(&dir);
     let mut text = String::new();
     for (n, line) in String::from_utf8_lossy(&dump.stdout).lines().enumerate() {

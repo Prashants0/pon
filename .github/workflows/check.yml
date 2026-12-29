@@ -13,23 +13,122 @@ env:
   CARGO_INCREMENTAL: 0
 # Two versions of macOS, because each has waiting jobs and computers of its own.
 jobs:
-  tests:
-    # All tests on main; elsewhere those that need a Mac, as the others run on Linux below.
-    name: tests ${{ matrix.part }}
-    runs-on: macos-26
-    timeout-minutes: 90
-    strategy:
-      fail-fast: false
-      matrix:
-        part: ${{ fromJSON(github.ref == 'refs/heads/main' && '["1/4","2/4","3/4","4/4"]' || '["1/2","2/2"]') }}
+  linux-smoke:
+    name: Linux ARM64 smoke, glibc versions, cross-build hashes
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
       - run: rustup toolchain install $RUST --profile minimal && rustup default $RUST
-      - run: python3 tools/suites.py ${{ matrix.part }} 2 ${{ github.ref != 'refs/heads/main' && '-p pon -p pon_codegen -p pon_emit -p pon_link -p pon_fuzz' || '' }}
-  programs:
-    name: programs ${{ matrix.part }}
-    runs-on: macos-15
-    timeout-minutes: 90
+      - run: cargo build --release -p pon
+      - name: Examples (check, run, run --release, test)
+        run: |
+          for f in examples/*.pon; do
+            echo "=== $f ==="
+            target/release/pon check --no-daemon "$f"
+            target/release/pon run --no-daemon "$f"
+            target/release/pon run --no-daemon --release "$f"
+            target/release/pon test --no-daemon "$f"
+          done
+      - name: Probe rustc glibc symbol versions for all imports
+        run: |
+          cat <<'EOF' > /tmp/probe_vers.rs
+          unsafe extern "C" {
+              fn printf(fmt: *const u8, ...) -> i32;
+              fn dprintf(fd: i32, fmt: *const u8, ...) -> i32;
+              fn snprintf(buf: *mut u8, n: usize, fmt: *const u8, ...) -> i32;
+              fn setvbuf(f: *mut u8, b: *mut u8, m: i32, s: usize) -> i32;
+              fn strtod(s: *const u8, e: *mut *mut u8) -> f64;
+              fn strtof(s: *const u8, e: *mut *mut u8) -> f32;
+              fn fmod(x: f64, y: f64) -> f64;
+              fn pow(x: f64, y: f64) -> f64;
+              fn sin(x: f64) -> f64; fn cos(x: f64) -> f64; fn tan(x: f64) -> f64;
+              fn atan2(y: f64, x: f64) -> f64;
+              fn exp(x: f64) -> f64; fn log(x: f64) -> f64; fn log2(x: f64) -> f64; fn log10(x: f64) -> f64;
+              fn asin(x: f64) -> f64; fn acos(x: f64) -> f64; fn atan(x: f64) -> f64;
+              fn sinh(x: f64) -> f64; fn cosh(x: f64) -> f64; fn tanh(x: f64) -> f64;
+              fn exp2(x: f64) -> f64; fn expm1(x: f64) -> f64; fn log1p(x: f64) -> f64;
+              fn cbrt(x: f64) -> f64; fn hypot(x: f64, y: f64) -> f64; fn fma(a: f64, b: f64, c: f64) -> f64;
+              fn powf(x: f32, y: f32) -> f32;
+              fn sinf(x: f32) -> f32; fn cosf(x: f32) -> f32; fn tanf(x: f32) -> f32;
+              fn atan2f(y: f32, x: f32) -> f32;
+              fn expf(x: f32) -> f32; fn logf(x: f32) -> f32; fn log2f(x: f32) -> f32; fn log10f(x: f32) -> f32;
+              fn asinf(x: f32) -> f32; fn acosf(x: f32) -> f32; fn atanf(x: f32) -> f32;
+              fn sinhf(x: f32) -> f32; fn coshf(x: f32) -> f32; fn tanhf(x: f32) -> f32;
+              fn exp2f(x: f32) -> f32; fn expm1f(x: f32) -> f32; fn log1pf(x: f32) -> f32;
+              fn cbrtf(x: f32) -> f32; fn hypotf(x: f32, y: f32) -> f32;
+              fn getline(l: *mut *mut u8, n: *mut usize, f: *mut u8) -> isize;
+              fn getenv(s: *const u8) -> *const u8;
+              fn ferror(f: *mut u8) -> i32; fn fflush(f: *mut u8) -> i32;
+              fn fwrite(p: *const u8, s: usize, n: usize, f: *mut u8) -> usize;
+              fn __errno_location() -> *mut i32;
+              fn signal(s: i32, h: usize) -> usize;
+              fn strerror(e: i32) -> *const u8;
+              fn mmap(a: *mut u8, l: usize, p: i32, f: i32, fd: i32, o: i64) -> *mut u8;
+          }
+          fn main() {
+              let v: [usize; 55] = [
+                  printf as usize, dprintf as usize, snprintf as usize, setvbuf as usize,
+                  strtod as usize, strtof as usize, fmod as usize, pow as usize,
+                  sin as usize, cos as usize, tan as usize, atan2 as usize,
+                  exp as usize, log as usize, log2 as usize, log10 as usize,
+                  asin as usize, acos as usize, atan as usize, sinh as usize, cosh as usize, tanh as usize,
+                  exp2 as usize, expm1 as usize, log1p as usize, cbrt as usize, hypot as usize, fma as usize,
+                  powf as usize, sinf as usize, cosf as usize, tanf as usize, atan2f as usize,
+                  expf as usize, logf as usize, log2f as usize, log10f as usize,
+                  asinf as usize, acosf as usize, atanf as usize, sinhf as usize, coshf as usize, tanhf as usize,
+                  exp2f as usize, expm1f as usize, log1pf as usize, cbrtf as usize, hypotf as usize,
+                  getline as usize, getenv as usize, ferror as usize, fflush as usize,
+                  fwrite as usize, __errno_location as usize, signal as usize,
+              ];
+              println!("{} {} {}", v[0] ^ (strerror as usize) ^ (mmap as usize), 1.7f64.exp().to_bits(), 1.7f32.exp().to_bits());
+          }
+          EOF
+          rustc --edition=2024 -O /tmp/probe_vers.rs -o /tmp/probe_vers
+          echo "=== rustc readelf --dyn-syms ==="
+          readelf -W --dyn-syms /tmp/probe_vers | grep UND
+          echo "=== rustc readelf -V ==="
+          readelf -V /tmp/probe_vers
+      - name: Probe pon ELF bindings (versioned vs unversioned)
+        run: |
+          cat <<'EOF' > /tmp/math_check.pon
+          fn main() {
+              let x: f64 = 1.7;
+              let y: f64 = 2.3;
+              let xf: f32 = 1.7;
+              let yf: f32 = 2.3;
+              println!("{} {} {} {} {}", x.exp().to_bits(), x.exp2().to_bits(), x.ln().to_bits(), x.log2().to_bits(), x.powf(y).to_bits());
+              println!("{} {} {} {} {}", xf.exp().to_bits(), xf.exp2().to_bits(), xf.ln().to_bits(), xf.log2().to_bits(), xf.powf(yf).to_bits());
+          }
+          EOF
+          target/release/pon build --no-daemon /tmp/math_check.pon -o /tmp/math_pon
+          rustc --edition=2024 -O /tmp/math_check.pon -o /tmp/math_rs
+          echo "=== pon ELF readelf --dyn-syms -V ==="
+          readelf -W --dyn-syms -V /tmp/math_pon
+          echo "=== LD_DEBUG=bindings pon ELF ==="
+          LD_DEBUG=bindings /tmp/math_pon 2>&1 | grep -E "binding file /tmp/math_pon.*(exp|log|pow)" || true
+          echo "=== compare outputs: rustc vs pon build vs pon run ==="
+          /tmp/math_rs > /tmp/out_rs
+          /tmp/math_pon > /tmp/out_pon
+          target/release/pon run --no-daemon /tmp/math_check.pon > /tmp/out_run
+          diff -u /tmp/out_rs /tmp/out_pon
+          diff -u /tmp/out_rs /tmp/out_run
+          cat /tmp/out_pon
+          echo "=== pon_link glibc_symbol_versioning test ==="
+          cargo test -p pon_link --test programs -- glibc_symbol_versioning --nocapture
+      - name: Cross-build byte-identity SHA-256 hashes
+        run: |
+          for f in examples/hello.pon examples/shapes.pon programs/usage/p01_grep_cli.rs programs/usage/p02_wc_tool.rs; do
+            b=$(basename "$f")
+            target/release/pon build --no-daemon "$f" -o "/tmp/d_$b"
+            target/release/pon build --no-daemon --release "$f" -o "/tmp/r_$b"
+            echo "DEBUG   $f $(sha256sum "/tmp/d_$b" | awk '{print $1}')"
+            echo "RELEASE $f $(sha256sum "/tmp/r_$b" | awk '{print $1}')"
+          done
+  linux-programs:
+    name: Linux ARM64 programs ${{ matrix.part }}
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
@@ -39,17 +138,26 @@ jobs:
       - run: rustup toolchain install $RUST --profile minimal && rustup default $RUST
       - run: cargo build --release -p pon
       - run: python3 tools/programs.py target/release/pon ${{ matrix.part }}
-  random:
-    name: random programs
-    runs-on: macos-15
-    timeout-minutes: 90
+  linux-tests:
+    name: Linux ARM64 tests ${{ matrix.part }}/4
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3, 4]
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install $RUST --profile minimal && rustup default $RUST
+      - run: python3 tools/suites.py ${{ matrix.part }}/4 4
+  linux-random:
+    name: Linux ARM64 fuzz, incremental, reject
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7
       - run: rustup toolchain install $RUST --profile minimal && rustup default $RUST
       - run: cargo install --path crates/pon --root out && cargo build --release -p pon_fuzz
-      - name: README and examples
-        run: |
-          for f in examples/*.pon; do out/bin/pon check $f; out/bin/pon run $f; out/bin/pon run --release $f; out/bin/pon test $f; done
       - name: Random programs in both modes
         run: |
           target/release/pon_fuzz fuzz --pon out/bin/pon --seed ${{ github.run_number }}000 --cases 60 --jobs 2
@@ -58,15 +166,3 @@ jobs:
         run: target/release/pon_fuzz incremental --pon out/bin/pon --seed ${{ github.run_number }}
       - name: Programs that must be refused
         run: target/release/pon_fuzz reject --pon out/bin/pon
-  linux:
-    name: front end on Linux ${{ matrix.part }}/4
-    runs-on: ubuntu-24.04-arm
-    timeout-minutes: 90
-    strategy:
-      fail-fast: false
-      matrix:
-        part: [1, 2, 3, 4]
-    steps:
-      - uses: actions/checkout@v7
-      - run: rustup toolchain install $RUST --profile minimal && rustup default $RUST
-      - run: python3 tools/suites.py ${{ matrix.part }}/4 4 -p pon_front -p pon_ir -p pon_ssa -p pon_opt

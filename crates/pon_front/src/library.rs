@@ -28,6 +28,8 @@ pub enum Do {
     Rotate(bool, Ty),
     /// Upper half of a double-width product.
     MulHi(Ty),
+    /// Fused multiply-add (`F32` or `F64`).
+    Fma(Ty),
 }
 pub struct Raw { pub name: &'static str, pub args: &'static [Tv], pub ret: Tv, pub what: Do }
 
@@ -47,6 +49,7 @@ macro_rules! memory {
             Raw { name: "c_fwrite", args: &[USIZE, USIZE, USIZE, USIZE], ret: USIZE, what: Do::C(CFn::Fwrite) },
             Raw { name: "c_stdin", args: &[], ret: USIZE, what: Do::C(CFn::Stdin) },
             Raw { name: "c_getline", args: &[USIZE, USIZE], ret: USIZE, what: Do::C(CFn::GetLine) },
+            Raw { name: "c_posix_getline", args: &[USIZE, USIZE, USIZE], ret: I64, what: Do::C(CFn::PosixGetline) },
             Raw { name: "c_ferror", args: &[USIZE], ret: I32, what: Do::C(CFn::Ferror) },
             Raw { name: "c_flush", args: &[USIZE], ret: I32, what: Do::C(CFn::Flush) },
             Raw { name: "c_argv", args: &[], ret: USIZE, what: Do::C(CFn::Argv) },
@@ -81,6 +84,7 @@ macro_rules! memory {
             Raw { name: "fixed_6", args: &[F64, USIZE], ret: USIZE, what: Do::Fixed(6) },
             Raw { name: "fixed_all", args: &[F64, USIZE], ret: USIZE, what: Do::Fixed(1074) },
             Raw { name: "strtod", args: &[USIZE, USIZE], ret: F64, what: Do::C(CFn::Strtod) },
+            Raw { name: "strtof", args: &[USIZE, USIZE], ret: F32, what: Do::C(CFn::Strtof) },
             Raw { name: "c_asin", args: &[F64], ret: F64, what: Do::C(CFn::Asin) },
             Raw { name: "c_acos", args: &[F64], ret: F64, what: Do::C(CFn::Acos) },
             Raw { name: "c_atan", args: &[F64], ret: F64, what: Do::C(CFn::Atan) },
@@ -93,6 +97,17 @@ macro_rules! memory {
             Raw { name: "c_cbrt", args: &[F64], ret: F64, what: Do::C(CFn::Cbrt) },
             Raw { name: "c_hypot", args: &[F64, F64], ret: F64, what: Do::C(CFn::Hypot) },
             Raw { name: "c_fma", args: &[F64, F64, F64], ret: F64, what: Do::C(CFn::Fma) },
+            Raw { name: "c_asinf", args: &[F32], ret: F32, what: Do::C(CFn::AsinF) },
+            Raw { name: "c_acosf", args: &[F32], ret: F32, what: Do::C(CFn::AcosF) },
+            Raw { name: "c_atanf", args: &[F32], ret: F32, what: Do::C(CFn::AtanF) },
+            Raw { name: "c_sinhf", args: &[F32], ret: F32, what: Do::C(CFn::SinhF) },
+            Raw { name: "c_coshf", args: &[F32], ret: F32, what: Do::C(CFn::CoshF) },
+            Raw { name: "c_tanhf", args: &[F32], ret: F32, what: Do::C(CFn::TanhF) },
+            Raw { name: "c_exp2f", args: &[F32], ret: F32, what: Do::C(CFn::Exp2F) },
+            Raw { name: "c_expm1f", args: &[F32], ret: F32, what: Do::C(CFn::ExpM1F) },
+            Raw { name: "c_log1pf", args: &[F32], ret: F32, what: Do::C(CFn::Ln1pF) },
+            Raw { name: "c_cbrtf", args: &[F32], ret: F32, what: Do::C(CFn::CbrtF) },
+            Raw { name: "c_hypotf", args: &[F32, F32], ret: F32, what: Do::C(CFn::HypotF) },
             Raw { name: "debug_f64", args: &[F64, USIZE], ret: USIZE, what: Do::Format(Ty::F64, true) },
             Raw { name: "debug_f32", args: &[F32, USIZE], ret: USIZE, what: Do::Format(Ty::F32, true) },
             Raw { name: "clz_8", args: &[U8], ret: U32, what: Do::Bit(BitOp::LeadingZeros, Ty::U8) },
@@ -125,6 +140,8 @@ macro_rules! memory {
             Raw { name: "rotr_64", args: &[U64, U32], ret: U64, what: Do::Rotate(false, Ty::U64) },
             Raw { name: "umulh", args: &[U64, U64], ret: U64, what: Do::MulHi(Ty::U64) },
             Raw { name: "smulh", args: &[I64, I64], ret: I64, what: Do::MulHi(Ty::I64) },
+            Raw { name: "fma_f64", args: &[F64, F64, F64], ret: F64, what: Do::Fma(Ty::F64) },
+            Raw { name: "fma_f32", args: &[F32, F32, F32], ret: F32, what: Do::Fma(Ty::F32) },
         ]
     };
 }
@@ -159,7 +176,7 @@ macro_rules! functions {
 }
 // In the order of the source.
 functions! {
-    grown grown_bytes doubled resize lengthen overflow no_memory reserve widen fresh copy_of free_all forget copy_all
+    grown grown_bytes doubled resize lengthen overflow no_memory reserve widen widen_exactly fresh copy_of free_all forget copy_all
     char_len encode encode_long decode before to_upper to_lower
     is_ascii is_digit is_upper is_lower is_letter is_letter_or_digit is_hex is_ascii_white is_punctuation is_graphic is_control
     is_white is_alphabetic is_numeric is_alphanumeric entry in_table
@@ -168,7 +185,7 @@ functions! {
     splits_char count_chars first_chars
     room put put_char put_many shorten gap join repeat replace upper_text lower_text
     put_bool put_i64 put_u64 put_f64 put_f64_debug put_f32 put_f32_debug put_radix put_plus pad zeros put_escaped put_debug put_debug_char
-    first_char last_char nth_char is_char digit digit_char rfind parse_int digits_end parse_f64 parse_f32 is_named parse_bool parse_char put_fault
+    first_char last_char nth_char is_char digit digit_char rfind parse_int digits_end float_copy parse_f64 parse_f32 is_named parse_bool parse_char put_fault
     product_fits signed_product_fits power power_fits smaller larger
     begin assert_open assert_ints assert_uints index_message lengths_message range_message cut_message
     text_len is_pretty fmt_done fmt_text fmt_bool fmt_char fmt_i64 fmt_u64 fmt_f64 fmt_f32 fmt_quoted fmt_fault fmt_put item item_done items_done should_round put_fixed finish_exp put_f64_exp put_f32_exp put_i64_exp put_u64_exp

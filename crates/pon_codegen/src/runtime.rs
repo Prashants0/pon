@@ -5,17 +5,19 @@ use crate::{FORMAT_DEBUG, FORMAT_F32, FORMAT_F64, FORMAT_FIXED, FORMAT_I32, FORM
 use pon_ir::*;
 use std::sync::Arc;
 
-pub fn all() -> Vec<(Runtime, CompiledFn)> {
+/// With `report`, a panic also writes its message, and a line feed, to that descriptor.
+pub fn all_for(platform: Platform, report: Option<u32>) -> Vec<(Runtime, CompiledFn)> {
+    let linux = platform.os() == Os::Linux;
     vec![
-        (Runtime::Start, start()),
-        (Runtime::Panic, panic()),
-        (Runtime::PanicBounds, panic_bounds()),
+        (Runtime::Start, start(linux)),
+        (Runtime::Panic, panic(linux, report)),
+        (Runtime::PanicBounds, panic_bounds(linux, report)),
         (Runtime::PrintBytes, print_bytes()),
-        (Runtime::PrintError, print_error()),
+        (Runtime::PrintError, print_error(linux)),
         (Runtime::PrintF64, print_float(FORMAT_F64)),
         (Runtime::PrintF32, print_float(FORMAT_F32)),
-        (Runtime::PanicBytes, panic_bytes()),
-        (Runtime::FormatF64, format()),
+        (Runtime::PanicBytes, panic_bytes(linux, report)),
+        (Runtime::FormatF64, format(linux)),
         (Runtime::FormatInt, format_int()),
     ]
 }
@@ -46,7 +48,7 @@ impl Asm {
         self.address(reg, Target::Str(self.0.strs.len() as u32 - 1));
     }
     fn table(&mut self, reg: u32, bytes: Vec<u8>) {
-        self.0.tables.push(Arc::new(Table { bytes, links: vec![], funcs: vec![] }));
+        self.0.tables.push(Arc::new(Table { writable: vec![], bytes, links: vec![], funcs: vec![] }));
         self.address(reg, Target::Table(self.0.tables.len() as u32 - 1));
     }
     /// A branch forward; `land` says where to.
@@ -64,9 +66,14 @@ impl Asm {
     }
 }
 
-fn start() -> CompiledFn {
+fn start(linux: bool) -> CompiledFn {
     let mut a = Asm::default();
     a.put(&[stp_pre(FP, LR, SP, -16), add_imm(true, FP, SP, 0)]);
+    if linux {
+        // Save argv (`x1` from `__libc_start_main` or `image::Image`) into `Target::Argv`.
+        a.address(16, Target::Argv);
+        a.put(&[str_x(1, 16, 0)]);
+    }
     // signal(SIGPIPE, SIG_IGN)
     a.put(&[movz(false, 0, 13, 0), movz(true, 1, 1, 0)]);
     a.import(Import::C(CFn::Signal));
@@ -87,10 +94,13 @@ fn panic_frame(a: &mut Asm) {
     a.put(&[str_x(3, SP, 0), str_x(1, SP, 1), str_x(2, SP, 2)]);
 }
 
-fn panic_exit(a: &mut Asm, format: &str) {
+fn print(a: &mut Asm, fd: u32, format: &str) {
     a.text(1, format);
-    a.put(&[movz(false, 0, 2, 0)]);
+    a.put(&[movz(false, 0, fd, 0)]);
     a.import(Import::Dprintf);
+}
+fn panic_exit(a: &mut Asm, format: &str) {
+    print(a, 2, format);
     exit(a);
 }
 
@@ -100,8 +110,33 @@ fn exit(a: &mut Asm) {
     a.put(&[brk(1)]);
 }
 
-fn panic() -> CompiledFn {
+/// Linux AAPCS64 panic location setup: from (w1=rel_line, w2=col, x3=&fn_line),
+/// fills x2=file_name, w3=line, w4=col (using x7 as scratch).
+fn panic_loc_linux(a: &mut Asm) {
+    a.put(&[ldr_w(7, 3, 0), add_reg(false, 3, 1, 7), mov_w(4, 2)]);
+    a.address(2, Target::FileName);
+}
+
+fn panic(linux: bool, report: Option<u32>) -> CompiledFn {
     let mut a = Asm::default();
+    if linux {
+        a.put(&[stp_pre(FP, LR, SP, -16), add_imm(true, FP, SP, 0)]);
+        // x0=msg/trap, w1=line, w2=col, x3=&fn_line -> dprintf(x0=2, x1=fmt, x2=file, x3=line, x4=col, x5=msg)
+        panic_loc_linux(&mut a);
+        a.put(&[mov(5, 0)]);
+        for (n, text) in TRAP_MESSAGES.iter().enumerate() {
+            a.text(6, text);
+            a.put(&[subs_imm(true, ZR, 0, n as u32), csel(true, 5, 6, 5, EQ)]);
+        }
+        a.put(&[mov(19, 5)]);
+        print(&mut a, 2, "panicked at %s:%u:%u:\n%s\n");
+        if let Some(fd) = report {
+            a.put(&[mov(2, 19)]);
+            print(&mut a, fd, "%s\n");
+        }
+        exit(&mut a);
+        return a.0;
+    }
     panic_frame(&mut a);
     // x4 = message: x0 itself, or the text for a trap number.
     a.put(&[mov(4, 0)]);
@@ -109,29 +144,62 @@ fn panic() -> CompiledFn {
         a.text(5, text);
         a.put(&[subs_imm(true, ZR, 0, n as u32), csel(true, 4, 5, 4, EQ)]);
     }
-    a.put(&[str_x(4, SP, 3)]);
-    panic_exit(&mut a, "panicked at %s:%u:%u:\n%s\n");
+    // Never returns, so x19 needs no saving, here and below.
+    a.put(&[str_x(4, SP, 3), mov(19, 4)]);
+    print(&mut a, 2, "panicked at %s:%u:%u:\n%s\n");
+    if let Some(fd) = report {
+        a.put(&[str_x(19, SP, 0)]);
+        print(&mut a, fd, "%s\n");
+    }
+    exit(&mut a);
     a.0
 }
 
-fn panic_bounds() -> CompiledFn {
+fn panic_bounds(linux: bool, report: Option<u32>) -> CompiledFn {
     let mut a = Asm::default();
+    if linux {
+        a.put(&[stp_pre(FP, LR, SP, -16), add_imm(true, FP, SP, 0)]);
+        // x0=index, w1=line, w2=col, x3=&fn_line, x4=len -> dprintf(2, fmt, file, line, col, len, index)
+        a.put(&[mov(6, 0), mov(5, 4), mov(19, 4), mov(20, 0)]);
+        panic_loc_linux(&mut a);
+        print(&mut a, 2, "panicked at %s:%u:%u:\nindex out of bounds: the len is %llu but the index is %llu\n");
+        if let Some(fd) = report {
+            a.put(&[mov(2, 19), mov(3, 20)]);
+            print(&mut a, fd, "index out of bounds: the len is %llu but the index is %llu\n");
+        }
+        exit(&mut a);
+        return a.0;
+    }
     panic_frame(&mut a);
-    a.put(&[str_x(4, SP, 3), str_x(0, SP, 4)]);
-    panic_exit(&mut a, "panicked at %s:%u:%u:\nindex out of bounds: the len is %llu but the index is %llu\n");
+    a.put(&[str_x(4, SP, 3), str_x(0, SP, 4), mov(19, 4), mov(20, 0)]);
+    print(&mut a, 2, "panicked at %s:%u:%u:\nindex out of bounds: the len is %llu but the index is %llu\n");
+    if let Some(fd) = report {
+        a.put(&[str_x(19, SP, 0), str_x(20, SP, 1)]);
+        print(&mut a, fd, "index out of bounds: the len is %llu but the index is %llu\n");
+    }
+    exit(&mut a);
     a.0
 }
 
-fn panic_bytes() -> CompiledFn {
-    // Never returns, so these need no saving.
-    const AT: u32 = 19;
-    const LEN: u32 = 20;
+fn panic_bytes(linux: bool, report: Option<u32>) -> CompiledFn {
     let mut a = Asm::default();
-    panic_frame(&mut a);
-    a.put(&[mov(AT, 4), mov(LEN, 5)]);
-    a.text(1, "panicked at %s:%u:%u:\n");
-    a.put(&[movz(false, 0, 2, 0)]);
-    a.import(Import::Dprintf);
+    if linux {
+        a.put(&[stp_pre(FP, LR, SP, -16), add_imm(true, FP, SP, 0), mov(19, 4), mov(20, 5)]);
+        panic_loc_linux(&mut a);
+    } else {
+        panic_frame(&mut a);
+        a.put(&[mov(19, 4), mov(20, 5)]);
+    }
+    print(&mut a, 2, "panicked at %s:%u:%u:\n");
+    for fd in [Some(2), report].into_iter().flatten() { write_line(&mut a, fd) }
+    exit(&mut a);
+    a.0
+}
+/// Write the x20 bytes at x19 and a line feed.
+fn write_line(a: &mut Asm, fd: u32) {
+    const AT: u32 = 21;
+    const LEN: u32 = 22;
+    a.put(&[mov(AT, 19), mov(LEN, 20)]);
     // The message may contain NUL, and be longer than one write takes.
     let again = a.here();
     let done = a.skip(cbz(true, LEN));
@@ -140,7 +208,7 @@ fn panic_bytes() -> CompiledFn {
         shifted(SUBS, true, ZR, LEN, 2, LSL, 0),
         csel(true, 2, LEN, 2, LO),
         mov(1, AT),
-        movz(false, 0, 2, 0),
+        movz(false, 0, fd, 0),
     ]);
     a.import(Import::C(CFn::Write));
     a.put(&[subs_imm(true, ZR, 0, 0)]);
@@ -150,10 +218,8 @@ fn panic_bytes() -> CompiledFn {
     a.land(done);
     a.land(failed);
     a.text(1, "\n");
-    a.put(&[movz(false, 0, 2, 0), movz(true, 2, 1, 0)]);
+    a.put(&[movz(false, 0, fd, 0), movz(true, 2, 1, 0)]);
     a.import(Import::C(CFn::Write));
-    exit(&mut a);
-    a.0
 }
 
 fn print_bytes() -> CompiledFn {
@@ -170,15 +236,21 @@ fn print_bytes() -> CompiledFn {
     a.0
 }
 
-fn print_error() -> CompiledFn {
+fn print_error(linux: bool) -> CompiledFn {
     let mut a = Asm::default();
     a.put(&[stp_pre(FP, LR, SP, -16), add_imm(true, FP, SP, 0)]);
     a.import(Import::C(CFn::Errno));
     a.put(&[ldr_w(0, 0, 0), cmp(0, 9)]);
     let closed = a.skip(b_cond(EQ));
-    a.put(&[sub_imm(true, SP, SP, 16), str_x(0, SP, 1)]);
-    a.import(Import::C(CFn::Strerror));
-    a.put(&[str_x(0, SP, 0)]);
+    if linux {
+        a.put(&[mov(19, 0)]);
+        a.import(Import::C(CFn::Strerror));
+        a.put(&[mov(2, 0), mov_w(3, 19)]);
+    } else {
+        a.put(&[sub_imm(true, SP, SP, 16), str_x(0, SP, 1)]);
+        a.import(Import::C(CFn::Strerror));
+        a.put(&[str_x(0, SP, 0)]);
+    }
     panic_exit(&mut a, "failed printing to stdout: %s (os error %d)\n");
     a.land(closed);
     a.put(&[ldp_post(FP, LR, SP, 16), RET]);
@@ -241,7 +313,7 @@ fn format_int() -> CompiledFn {
 
 /// `Runtime::FormatF64`: `Inst::Format` for `f64`/`f32` and `Inst::FormatFixed`.
 /// Whole decimals below 2^53 and shortest decimals need no frame.
-fn format() -> CompiledFn {
+fn format(linux: bool) -> CompiledFn {
     let mut a = Asm::default();
     a.put(&[subs_imm(false, ZR, 2, FORMAT_FIXED)]);
     let fixed = a.skip(b_cond(HS));
@@ -339,18 +411,30 @@ fn format() -> CompiledFn {
     a.land(fixed);
     a.put(&[fmov_xd(4, 0)]);
     let finite = unless_finite(&mut a);
-    a.put(&[
-        stp_pre(FP, LR, SP, -16),
-        add_imm(true, FP, SP, 0),
-        sub_imm(true, SP, SP, 16),
-        sub_imm(false, 2, 2, FORMAT_FIXED),
-        str_x(2, SP, 0),
-        mem_imm(Mem::float(3, false), 0, SP, 8).unwrap(),
-        add_imm(true, 1, 2, FORMAT_ROOM),
-    ]);
-    a.text(2, "%.*f");
-    a.import(Import::Snprintf);
-    a.put(&[mov_w(0, 0), add_imm(true, SP, SP, 16), ldp_post(FP, LR, SP, 16), RET]);
+    if linux {
+        a.put(&[
+            stp_pre(FP, LR, SP, -16),
+            add_imm(true, FP, SP, 0),
+            sub_imm(false, 3, 2, FORMAT_FIXED),
+            add_imm(true, 1, 3, FORMAT_ROOM),
+        ]);
+        a.text(2, "%.*f");
+        a.import(Import::Snprintf);
+        a.put(&[mov_w(0, 0), ldp_post(FP, LR, SP, 16), RET]);
+    } else {
+        a.put(&[
+            stp_pre(FP, LR, SP, -16),
+            add_imm(true, FP, SP, 0),
+            sub_imm(true, SP, SP, 16),
+            sub_imm(false, 2, 2, FORMAT_FIXED),
+            str_x(2, SP, 0),
+            mem_imm(Mem::float(3, false), 0, SP, 8).unwrap(),
+            add_imm(true, 1, 2, FORMAT_ROOM),
+        ]);
+        a.text(2, "%.*f");
+        a.import(Import::Snprintf);
+        a.put(&[mov_w(0, 0), add_imm(true, SP, SP, 16), ldp_post(FP, LR, SP, 16), RET]);
+    }
     a.land(finite);
     a.back(B, special);
     a.0

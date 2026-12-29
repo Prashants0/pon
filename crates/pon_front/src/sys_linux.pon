@@ -1,0 +1,147 @@
+// OS seam for Linux (aarch64-unknown-linux-gnu and x86_64-unknown-linux-gnu).
+//
+// Mirrors `sys_darwin.pon`: all Linux-specific errno tables, C struct layouts,
+// and raw c_* calls live here so `io.pon` and `process.pon` stay portable.
+
+// Linux generic errno (`asm-generic/errno-base.h` & `errno.h`) to `io::ErrorKind` name.
+fn error_kind(code: i32) -> &'static str {
+    match code {
+        1 | 13 => "PermissionDenied",
+        2 => "NotFound",
+        4 => "Interrupted",
+        5 => "InputOutputError",
+        7 => "ArgumentListTooLong",
+        11 => "WouldBlock",
+        12 => "OutOfMemory",
+        16 => "ResourceBusy",
+        17 => "AlreadyExists",
+        18 => "CrossesDevices",
+        20 => "NotADirectory",
+        21 => "IsADirectory",
+        22 => "InvalidInput",
+        23 | 24 => "TooManyOpenFiles",
+        26 => "ExecutableFileBusy",
+        27 => "FileTooLarge",
+        28 => "StorageFull",
+        29 => "NotSeekable",
+        30 => "ReadOnlyFilesystem",
+        31 => "TooManyLinks",
+        32 => "BrokenPipe",
+        35 => "Deadlock",
+        36 => "InvalidFilename",
+        38 | 95 => "Unsupported",
+        39 => "DirectoryNotEmpty",
+        40 => "FilesystemLoop",
+        98 => "AddrInUse",
+        99 => "AddrNotAvailable",
+        100 => "NetworkDown",
+        101 => "NetworkUnreachable",
+        103 => "ConnectionAborted",
+        104 => "ConnectionReset",
+        107 => "NotConnected",
+        110 => "TimedOut",
+        111 => "ConnectionRefused",
+        113 => "HostUnreachable",
+        115 => "InProgress",
+        116 => "StaleNetworkFileHandle",
+        122 => "QuotaExceeded",
+        _ => "Uncategorized",
+    }
+}
+
+// Linux standard stream operations using POSIX `getline`.
+fn input(buf: &mut String, one: bool) -> Result<usize, IoError> {
+    let file = load_usize(c_stdin());
+    let start = buf.len();
+    let mut invalid = false;
+    let mut ptr = 0usize;
+    let mut cap = 0usize;
+    loop {
+        let n = c_posix_getline(address(&mut ptr), address(&mut cap), file);
+        if n < 0 {
+            if c_ferror(file) != 0 {
+                let code = load_i32(c_errno());
+                if code != 9 {
+                    if ptr != 0 { free(ptr); }
+                    return Err(IoError { code });
+                }
+            }
+            break;
+        }
+        let bytes: &[u8] = refer(ptr, n as usize);
+        match from_utf8(bytes) {
+            Ok(s) => if !invalid { buf.push_str(s); },
+            Err(_) => { invalid = true; buf.truncate(start); }
+        }
+        if one { break; }
+    }
+    if ptr != 0 { free(ptr); }
+    if invalid { Err(IoError { code: 0 }) } else { Ok(buf.len() - start) }
+}
+
+fn output_flush() -> Result<(), IoError> {
+    if c_flush(load_usize(c_stdout())) == 0 { return Ok(()); }
+    let code = load_i32(c_errno());
+    if code == 9 { Ok(()) } else { Err(IoError { code }) }
+}
+
+fn output(buf: &[u8]) -> Result<usize, IoError> {
+    let n = c_fwrite(address(buf), 1, buf.len(), load_usize(c_stdout()));
+    if n == buf.len() || n != 0 { return Ok(n); }
+    let code = load_i32(c_errno());
+    if code == 9 { Ok(buf.len()) } else { Err(IoError { code }) }
+}
+
+// Linux argv is saved by `Runtime::Start` into the `Target::Argv` slot; no `/proc` needed.
+pub struct Args { front: usize, end: usize }
+pub fn args() -> Args {
+    let front = load_usize(c_argv());
+    let mut end = front;
+    if front != 0 {
+        while load_usize(end) != 0 { end += 8; }
+    }
+    Args { front, end }
+}
+fn c_text(p: usize) -> Result<String, Utf8Error> {
+    let mut n = 0;
+    while load_u8(p + n) != 0 { n += 1; }
+    let bytes: &[u8] = refer(p, n);
+    Ok(from_utf8(bytes)?.to_string())
+}
+impl Iterator for Args {
+    type Item = String;
+    fn next(&mut self) -> Option<String> {
+        if self.front == self.end { return None; }
+        let p = self.front;
+        self.front += 8;
+        Some(c_text(load_usize(p)).unwrap())
+    }
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        let n = (self.end - self.front) / 8;
+        (n, Some(n))
+    }
+}
+impl ExactSizeIterator for Args {}
+impl DoubleEndedIterator for Args {
+    fn next_back(&mut self) -> Option<String> {
+        if self.front == self.end { return None; }
+        self.end -= 8;
+        Some(c_text(load_usize(self.end)).unwrap())
+    }
+}
+
+pub fn var(key: &str) -> Result<String, VarError> {
+    if key.is_empty() || key.contains('=') || key.contains('\0') { return Err(VarError::NotPresent); }
+    let mut name = key.to_string();
+    name.push('\0');
+    let p = c_getenv(address(name.as_bytes()));
+    if p == 0 { return Err(VarError::NotPresent); }
+    match c_text(p) {
+        Ok(s) => Ok(s),
+        Err(_) => {
+            let mut bytes = Vec::new();
+            while load_u8(p + bytes.len()) != 0 { bytes.push(load_u8(p + bytes.len())); }
+            Err(VarError::NotUnicode(OsString { bytes }))
+        }
+    }
+}

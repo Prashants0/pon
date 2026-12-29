@@ -216,7 +216,8 @@ pub fn place(f: &Func, s: &Slots, addr: Value, off: i64, size: u64, range: impl 
     let id = of[at.0 as usize];
     p.base = match f.node(at).op {
         Op::SlotAddr(s) => Base::Slot(s.0),
-        Op::StrAddr(_) | Op::TableAddr(_) => Base::Text,
+        Op::StrAddr(_) => Base::Text,
+        Op::TableAddr(n) if f.tables[n as usize].writable.is_empty() => Base::Text,
         _ if id == NONE => Base::At(at),
         op => {
             if !matches!(op, Op::Param | Op::CallC { .. }) { p.index = Index::Other; span = None }
@@ -369,6 +370,7 @@ pub fn touches(f: &Func, s: &Slots, lent: &[Lent], op: &Op, ty: Ty, range: impl 
             out(Write::Shared, true, true);
             for &a in f.args(args) { let id = s.of[a.0 as usize]; if id != NONE { out(Write::Object(id), true, true) } }
         }
+        Op::Atomic { .. } => out(Write::All, true, true),
         Op::CallC { f: c, args } => {
             let a = f.args(args);
             let mut at = |i: usize, n: Option<i64>, reads, writes| out(Write::At(some(f, s, a[i], n)), reads, writes);
@@ -378,8 +380,9 @@ pub fn touches(f: &Func, s: &Slots, lent: &[Lent], op: &Op, ty: Ty, range: impl 
                 CFn::Memcmp => { at(0, count(a[2]), true, false); at(1, count(a[2]), true, false) }
                 CFn::Write => at(1, count(a[2]), true, false),
                 CFn::GetLine => { at(0, None, true, true); at(1, Some(8), false, true) }
+                CFn::PosixGetline => { at(0, Some(8), true, true); at(1, Some(8), true, true); at(2, None, true, true) }
                 CFn::Getenv => at(0, None, true, false),
-                CFn::Strtod => at(0, None, true, false),
+                CFn::Strtod | CFn::Strtof => at(0, None, true, false),
                 // Freed memory may be written by whoever gets it next.
                 CFn::Free | CFn::Realloc => at(0, None, true, true),
                 _ => {}
@@ -468,7 +471,7 @@ pub fn between(s: &Slots, preds: &Preds, dom: &Dom, own: &[Writes]) -> Vec<Write
 /// Does this take a call in machine code, which few registers survive?
 pub fn is_call(op: &Op, ty: Ty) -> bool {
     match op {
-        Op::Call { .. } | Op::CallAt { .. } | Op::CallC { .. } | Op::PrintStr(_) | Op::PrintVal(_) | Op::PrintFixed { .. } | Op::PrintBytes { .. }
+        Op::Call { .. } | Op::CallAt { .. } | Op::Atomic { .. } | Op::CallC { .. } | Op::PrintStr(_) | Op::PrintVal(_) | Op::PrintFixed { .. } | Op::PrintBytes { .. }
         | Op::Format { .. } | Op::FormatFixed { .. } | Op::PanicBytes { .. } => true,
         Op::Bin { op: BinOp::Rem, .. } => ty.is_float(),
         _ => false,

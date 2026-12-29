@@ -8,7 +8,7 @@
 //! total  (next page) the heap's state, zeros that are in no file: `HEAP_SIZE` bytes if the program has a heap
 //! ```
 //! Runtime routines and imports are only there if the program reaches them.
-use pon_ir::{CFn, Code, CompiledFn, HEAP_SIZE, Import, Program, Reloc, RelocKind, Runtime, SymId, Target};
+use pon_ir::{CFn, Code, CompiledFn, HEAP_SIZE, Import, Os, Platform, Program, Reloc, RelocKind, Runtime, SymId, Target};
 use std::sync::OnceLock;
 
 pub const PAGE: usize = 16384;
@@ -19,6 +19,7 @@ const MAX_SIZE: usize = 1 << 31;
 
 pub struct Layout<'a> {
     p: &'a Program<'a>,
+    pub platform: Platform,
     /// Start of the code; also the first runtime routine.
     pub base: usize,
     /// Offset of each function, or 0 when undefined. An offset of 0 is possible
@@ -36,6 +37,8 @@ pub struct Layout<'a> {
     /// End of the constants.
     pub end: usize,
     pub got: usize,
+    /// Offset of the 8-byte `argv` slot on Linux (0 on macOS).
+    pub argv: usize,
     /// The imports that something calls, in the order of `Import::ALL`. Each one in a file costs
     /// every start of the program 50,000 instructions.
     pub imports: Vec<Import>,
@@ -43,6 +46,11 @@ pub struct Layout<'a> {
     import_at: [u8; Import::COUNT],
     /// End of the tables, which is that of the last page of the program.
     pub total: usize,
+    /// Writable tables follow the read-only pages. Offsets from writable,
+    /// assigned in encounter order, independently of symbol numbering.
+    pub writable: usize,
+    statics: std::collections::BTreeMap<SymId, usize>,
+    writable_tables: std::collections::BTreeMap<usize, usize>,
     /// Bytes for the heap's state after that, or 0.
     pub heap: usize,
 }
@@ -72,8 +80,6 @@ impl BySym {
     }
 }
 
-fn tables_len(code: &CompiledFn) -> usize { code.tables.iter().map(|t| t.bytes.len().next_multiple_of(8)).sum() }
-
 /// Who holds a relocation; only for messages.
 #[derive(Clone, Copy)]
 enum Owner {
@@ -91,9 +97,15 @@ impl std::fmt::Display for Owner {
 }
 
 impl<'a> Layout<'a> {
-    /// Place everything after `base`, a multiple of 4.
+    /// Place everything after `base`, a multiple of 4 (for macOS ARM64).
     pub fn new(p: &'a Program<'a>, base: usize) -> Result<Layout<'a>, String> {
+        Layout::new_for(p, base, Platform::MacArm64)
+    }
+
+    /// Place everything after `base`, a multiple of 4, for `platform`.
+    pub fn new_for(p: &'a Program<'a>, base: usize, platform: Platform) -> Result<Layout<'a>, String> {
         assert_eq!(base % 4, 0);
+        let page = platform.page_size();
         let too_big = || format!("program is too large: more than {MAX_SIZE} bytes");
 
         let mut routines = [None; Runtime::COUNT];
@@ -138,6 +150,29 @@ impl<'a> Layout<'a> {
         let mut at = base;
         let mut runtime = [None; Runtime::COUNT];
         let (mut string_bytes, mut table_bytes) = (0, 0);
+        let mut statics = std::collections::BTreeMap::new();
+        let mut writable_tables = std::collections::BTreeMap::new();
+        let mut len = 0usize;
+        let mut tables_len = |code: &CompiledFn| {
+            let mut bytes = 0;
+            for t in &code.tables {
+                let size = t.bytes.len().next_multiple_of(8);
+                if t.writable.is_empty() { bytes += size; continue }
+                // Use identity only for lookup. The first occurrence of each
+                // symbol supplies its backing bytes, independent of addresses.
+                writable_tables.entry(std::sync::Arc::as_ptr(t) as usize).or_insert_with(|| {
+                    let align = t.writable.iter().map(|p| p.2 as usize).max().unwrap().max(8);
+                    let at = len.next_multiple_of(align);
+                    len = at + size;
+                    for &(link, sym, _) in &t.writable {
+                        let offset = u64::from_le_bytes(t.bytes[link as usize..][..8].try_into().unwrap());
+                        statics.entry(sym).or_insert(at + offset as usize);
+                    }
+                    at
+                });
+            }
+            bytes
+        };
         for first in [true, false] {
             for (r, code) in p.runtime.iter().filter(|(r, _)| (*r == Runtime::Start) == first && needed[*r as usize]) {
                 runtime[*r as usize] = Some(at as u32);
@@ -177,13 +212,20 @@ impl<'a> Layout<'a> {
         let file_name = lines + p.funcs.len() * 4;
         let strings = file_name + p.file_name.len() + 1;
         let end = strings + string_bytes;
-        let got = end.next_multiple_of(PAGE);
-        let total = (got + imports.len() * 8 + table_bytes).next_multiple_of(PAGE);
+        let got = end.next_multiple_of(page);
+        let writable = (got + imports.len() * 8 + table_bytes).next_multiple_of(page);
+        let (argv, writable_len) = if platform.os() == Os::Linux {
+            let slot = len.next_multiple_of(8);
+            (writable + slot, slot + 8)
+        } else {
+            (0, len)
+        };
+        let total = writable + writable_len.next_multiple_of(page);
         if total > MAX_SIZE {
             return Err(too_big());
         }
         let heap = if heap { HEAP_SIZE } else { 0 };
-        let l = Layout { p, base, funcs, runtime, start, stubs, lines, line_index: OnceLock::new(), file_name, strings, end, got, imports, import_at, total, heap };
+        let l = Layout { p, platform, base, funcs, runtime, start, stubs, lines, line_index: OnceLock::new(), file_name, strings, end, got, argv, imports, import_at, total, writable, statics, writable_tables, heap };
         l.func(p.main).ok_or_else(|| format!("main, function {}, is not defined", p.main.0))?;
         Ok(l)
     }
@@ -204,7 +246,9 @@ impl<'a> Layout<'a> {
     }
 
     /// Where the tables of constants begin.
-    pub fn tables(&self) -> usize { self.got + self.imports.len() * 8 }
+    pub fn tables(&self) -> usize {
+        self.got + self.imports.len() * 8
+    }
 
     pub fn runtime(&self, r: Runtime) -> Option<usize> {
         self.runtime[r as usize].map(|o| o as usize)
@@ -240,7 +284,14 @@ impl<'a> Layout<'a> {
         for (i, import) in self.imports.iter().enumerate() {
             let (at, slot) = (self.stubs + i * STUB_SIZE, self.got + i * 8);
             let offset = ((slot % 4096 / 8) as u32) << 10;
-            let stub = if matches!(*import, Import::C(CFn::Stdin | CFn::Stdout)) {
+            let stub = if *import == Import::C(CFn::Argv) && self.platform.os() == Os::Linux {
+                // Linux has no _NSGetArgv; return the address of our 8-byte `argv` slot.
+                [
+                    patch(0x9000_0000, RelocKind::Page21, at, self.argv)?,    // adrp x0, argv
+                    patch(0x9100_0000, RelocKind::PageOff12, at + 4, self.argv)?, // add x0, x0, :lo12:argv
+                    0xd65f_03c0,                                              // ret
+                ]
+            } else if matches!(*import, Import::C(CFn::Stdin | CFn::Stdout)) {
                 [
                     patch(0x9000_0000, RelocKind::Page21, at, slot)?, // adrp x0, slot
                     0xf940_0000 | offset,                             // ldr x0, [x0, slot]
@@ -263,11 +314,13 @@ impl<'a> Layout<'a> {
         let (mut links, mut table) = (vec![], self.tables());
         let runtime = self.routines().map(|(_, _, code)| code);
         for t in runtime.chain(self.p.funcs.iter().map(|f| f.code)).flat_map(|code| &code.tables) {
+            let at = self.table_at(t, table);
             let from = links.len();
-            links.extend(t.links.iter().chain(t.funcs.iter().map(|f| &f.0)).map(|l| table as u32 + l));
+            links.extend(t.links.iter().chain(t.funcs.iter().map(|f| &f.0)).map(|l| at as u32 + l));
             if !t.funcs.is_empty() { links[from..].sort_unstable() }
-            table += t.bytes.len().next_multiple_of(8);
+            if t.writable.is_empty() { table += t.bytes.len().next_multiple_of(8); }
         }
+        if !self.statics.is_empty() { links.sort_unstable(); links.dedup() }
         links
     }
 
@@ -283,17 +336,22 @@ impl<'a> Layout<'a> {
     ) -> Result<(), String> {
         let tables = *table;
         for t in &f.tables {
-            buf[*table..*table + t.bytes.len()].copy_from_slice(&t.bytes);
+            let dest = self.table_at(t, *table);
+            buf[dest..dest + t.bytes.len()].copy_from_slice(&t.bytes);
             for &l in &t.links {
-                let word = &mut buf[*table + l as usize..][..8];
+                let word = &mut buf[dest + l as usize..][..8];
                 let offset = u64::from_le_bytes((&*word).try_into().unwrap());
-                word.copy_from_slice(&(*table as u64 + offset).to_le_bytes());
+                word.copy_from_slice(&(dest as u64 + offset).to_le_bytes());
+            }
+            for &(l, sym, _) in &t.writable {
+                let offset = self.writable + self.statics[&sym];
+                buf[dest + l as usize..][..8].copy_from_slice(&(offset as u64).to_le_bytes());
             }
             for &(l, f) in &t.funcs {
                 let to = self.func(f).ok_or_else(|| format!("{owner}: function {} in a table is not defined", f.0))?;
-                buf[*table + l as usize..][..8].copy_from_slice(&(to as u64).to_le_bytes());
+                buf[dest + l as usize..][..8].copy_from_slice(&(to as u64).to_le_bytes());
             }
-            *table += t.bytes.len().next_multiple_of(8);
+            if t.writable.is_empty() { *table += t.bytes.len().next_multiple_of(8); }
         }
         offsets.clear();
         for s in &f.strs {
@@ -330,10 +388,14 @@ impl<'a> Layout<'a> {
         Ok(())
     }
 
+    fn table_at(&self, t: &std::sync::Arc<pon_ir::Table>, otherwise: usize) -> usize {
+        if t.writable.is_empty() { otherwise } else { self.writable + self.writable_tables[&(std::sync::Arc::as_ptr(t) as usize)] }
+    }
+
     fn resolve(&self, r: &Reloc, line: Option<usize>, strings: &[usize], tables: (usize, &CompiledFn)) -> Result<usize, String> {
         let is_code = match r.target {
             Target::Func(_) | Target::Main | Target::Import(_) | Target::Runtime(_) => true,
-            Target::Str(_) | Target::Table(_) | Target::FnLine | Target::FnLineOf(_) | Target::FileName | Target::Heap => false,
+            Target::Str(_) | Target::Table(_) | Target::FnLine | Target::FnLineOf(_) | Target::FileName | Target::Heap | Target::Argv => false,
         };
         if matches!(r.kind, RelocKind::Branch26 | RelocKind::Disp32) && !is_code {
             return Err("branch to data".into());
@@ -347,12 +409,18 @@ impl<'a> Layout<'a> {
                 strings.get(n as usize).copied().ok_or_else(|| format!("only {} strings", strings.len()))
             }
             Target::Table(n) if n as usize >= tables.1.tables.len() => Err(format!("only {} tables", tables.1.tables.len())),
-            Target::Table(n) => Ok(tables.0 + tables.1.tables[..n as usize].iter().map(|t| t.bytes.len().next_multiple_of(8)).sum::<usize>()),
+            Target::Table(n) => {
+                let ts = &tables.1.tables;
+                let offset = ts[..n as usize].iter().filter(|t| t.writable.is_empty()).map(|t| t.bytes.len().next_multiple_of(8)).sum::<usize>();
+                Ok(self.table_at(&ts[n as usize], tables.0 + offset))
+            }
             Target::FnLine => line.ok_or_else(|| "a runtime routine has no source line".into()),
             Target::FnLineOf(s) => self.line_of(s).ok_or_else(|| format!("function {} is not defined", s.0)),
             Target::FileName => Ok(self.file_name),
             Target::Heap if self.heap == 0 => Err("the program has no heap".into()),
             Target::Heap => Ok(self.total),
+            Target::Argv if self.platform.os() != Os::Linux => Err("Target::Argv is only placed in Linux layout".into()),
+            Target::Argv => Ok(self.argv),
         }
     }
 }
@@ -375,7 +443,7 @@ fn write_words(out: &mut [u8], words: &[u32]) {
 }
 
 /// Fill the empty immediate of the instruction `word` at `at` so it refers to `target`.
-fn patch(word: u32, kind: RelocKind, at: usize, target: usize) -> Result<u32, String> {
+pub(crate) fn patch(word: u32, kind: RelocKind, at: usize, target: usize) -> Result<u32, String> {
     // Checking the opcode turns a wrong index from the code generator into an
     // error instead of a corrupted program.
     let (mask, want, what) = match kind {
