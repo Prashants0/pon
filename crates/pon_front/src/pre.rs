@@ -325,7 +325,7 @@ codec_struct!(TraitRef { name, lives, args, assoc });
 codec_struct!(Bound { ty, of });
 codec_struct!(Generics { lives, types, numbers, bounds, loose, outlives, lasting, opaque, around });
 codec_struct!(Around { gen_, this, of });
-codec_struct!(FieldSig { name, ty, public });
+codec_struct!(FieldSig { name, ty, public, plain_prim });
 codec_struct!(VariantSig { name, form, fields, number, usual });
 codec_struct!(StructSig { fields, variants, form, derives, numbers, generics, clone_at });
 codec_struct!(ConstSig { ty, value, place });
@@ -877,7 +877,7 @@ mod tests {
         let fnsig = FnSig { params: vec![Type::Param(0)], ret: Type::Prim(Prim::Bool), has_self: true, generics: Some(gen_.clone()), body: Some(Arc::new(Body { text: "fn f() {}".into(), col: 2 })), fixed: Some(Arc::new(Fixed { text: "const fn f() {}".into(), constant: true })) };
         for sig in [
             Sig::Fn(fnsig.clone()),
-            Sig::Struct(StructSig { fields: vec![FieldSig { name: "x".into(), ty: Type::Prim(Prim::I32), public: true }], variants: Some(vec![VariantSig { name: "A".into(), form: Form::Plain, fields: vec![], number: Some(ConstValue::Bits(1)), usual: true }]), form: Form::Named, derives: 5, numbers: Prim::U8, generics: Some(gen_.clone()), clone_at: (1, 10) }),
+            Sig::Struct(StructSig { fields: vec![FieldSig { name: "x".into(), ty: Type::Prim(Prim::I32), public: true, plain_prim: true }], variants: Some(vec![VariantSig { name: "A".into(), form: Form::Plain, fields: vec![], number: Some(ConstValue::Bits(1)), usual: true }]), form: Form::Named, derives: 5, numbers: Prim::U8, generics: Some(gen_.clone()), clone_at: (1, 10) }),
             Sig::Const(ConstSig { ty: Type::Prim(Prim::Usize), value: ConstValue::Bits(7), place: true }),
             Sig::Trait(TraitSig { around: around.clone(), supers: vec![tr.clone()], assoc: vec![AssocSig { name: "Item".into(), bounds: vec![tr.clone()], loose: true, lives: vec![1] }], methods: vec![MethodSig { name: "next".into(), sig: fnsig, default: true }] }),
             Sig::Impl(ImplSig { around, of: tr, assoc: vec![("Item".into(), Type::Prim(Prim::I32))], methods: vec!["next".into()] }),

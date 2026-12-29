@@ -37,3 +37,5 @@ unsupported | fn main() { let mut x = 1; let a = &mut x as &mut u8; println!("{a
 unsupported | fn main() { let mut x = 1; let a = &mut x as &mut u8; *a += 1u8; println!("{a:?}"); }
 ok | fn main() { let x: u8 = 1; let a = &x as &u8 as &dyn std::fmt::Debug; println!("{a:?}"); }
 ok | fn main() { let a = &None as &Option<i32>; println!("{a:?}"); }
+// Path-qualified Box, Rc, and Weak casts (zb10).
+ok | fn main() { let b = Box::new([1i32, 2]) as std::boxed::Box<[i32]>; let r = std::rc::Rc::new([3i32, 4]) as std::rc::Rc<[i32]>; let w = std::rc::Rc::downgrade(&std::rc::Rc::new([5i32, 6])) as std::rc::Weak<[i32]>; println!("{b:?} {r:?} {}", w.upgrade().is_none()); }

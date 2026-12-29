@@ -660,13 +660,33 @@ impl<'s> Types<'s> {
             let own = env.split_off(is.args.len());
             let why = match self.ask(&is, 0) { Answer::Yes(why) => why, _ => return None };
             while let Some(w) = self.wants.pop() { if let Answer::No = self.satisfy(&w, 0) { return None } }
-            if let Reason::Impl(sym, around) = why && let Some((f, _)) = self.sigs.look(&format!("{}{}::{method}", if is_std(sym) { "::" } else { "" }, self.sigs.name(sym)), false) {
-                if !self.sigs.fits(sym) { self.blocked = true; return None }
-                (of, env) = (f, around);
-            } else if method == "clamp" && is.of == instance::known_sym(Known::Ord as usize)
-                && let t = self.find(is.args[0]) && (crate::types::is_int_ty(t) || t == CHAR)
-                && let Some((f, _)) = instance::std_item(&format!("{}::clamp", crate::item::prim_name(t))) {
-                (of, env) = (f, vec![]);
+            match why {
+                Reason::Impl(sym, around) => {
+                    if let Some((f, _)) = self.sigs.look(&format!("{}{}::{method}", if is_std(sym) { "::" } else { "" }, self.sigs.name(sym)), false) {
+                        if !self.sigs.fits(sym) { self.blocked = true; return None }
+                        (of, env) = (f, around);
+                    }
+                }
+                Reason::Built if is_std(of) && self.sigs.name(of) == "Clone::clone_from" => {
+                    let this = self.find(is.args[0]);
+                    let helper = match self.get(this) {
+                        Some(d) if d.kind == Kind::Vec => Some(("vec_clone_from", vec![d.elem])),
+                        Some(d) if d.kind == Kind::String => Some(("string_clone_from", vec![])),
+                        Some(d) if d.kind == Kind::Option => Some(("option_clone_from", self.parts_of(d).to_vec())),
+                        Some(d) if d.kind == Kind::Result => Some(("result_clone_from", self.parts_of(d).to_vec())),
+                        Some(d) if d.kind == Kind::Array => Some(("array_clone_from", vec![d.elem, self.len_type(d.len)])),
+                        _ => None,
+                    };
+                    if let Some((name, args)) = helper && let Some((f, _)) = self.sigs.look(&format!("::{name}"), true) {
+                        (of, env) = (f, args);
+                    }
+                }
+                _ if method == "clamp" && is.of == instance::known_sym(Known::Ord as usize)
+                    && let t = self.find(is.args[0]) && (crate::types::is_int_ty(t) || t == CHAR)
+                    && let Some((f, _)) = instance::std_item(&format!("{}::clamp", crate::item::prim_name(t))) => {
+                    (of, env) = (f, vec![]);
+                }
+                _ => {}
             }
             env.extend(own);
         }

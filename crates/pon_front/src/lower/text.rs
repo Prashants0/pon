@@ -283,7 +283,7 @@ impl Lower<'_, '_, '_> {
                 continue;
             }
             if !spec.is_plain() { return false }
-            if self.is_text(t) || t == BOOL || t == CHAR || is_int_ty(t) { continue }
+            if self.is_text(t) || t == BOOL || t == CHAR || is_int_ty(t) && !is_128_ty(t) { continue }
             return false;
         }
         true
@@ -406,10 +406,15 @@ impl Lower<'_, '_, '_> {
         let bw_fmt_of = crate::instance::std_item("bufwriter_fmt").unwrap().0;
         let bw_fmt = self.sigs.make(Made::Copy { of: bw_fmt_of, args: vec![self.tt.write(w_ty)] });
         let tag = self.shape(ret_ty).tag;
+        let io_err = self.c.vars.settle(self.tt.parts(ret_ty, Kind::Result)[1]);
+        let saved_err_ty = self.tt.compound(Kind::Option, &[io_err]);
+        let saved_err = self.new_slot(saved_err_ty);
+        self.set_way(saved_err, saved_err_ty, 0);
+        let fail = self.label();
         self.stream_pieces(
             what,
             base,
-            done,
+            fail,
             |l, ptr, len, fail| {
                 let res_addr = l.address(out_res);
                 let bw_addr = l.address(p);
@@ -427,7 +432,8 @@ impl Lower<'_, '_, '_> {
                 let val_addr = l.address(arg_p);
                 let fn_addr = l.emit(Inst::FnAddr(method));
                 let spec_addr = l.emit(Inst::Get(spec_f));
-                l.run(bw_fmt, vec![res_addr, bw_addr, val_addr, fn_addr, spec_addr], Ty::Unit);
+                let err_addr = l.address(saved_err);
+                l.run(bw_fmt, vec![res_addr, bw_addr, val_addr, fn_addr, spec_addr, err_addr], Ty::Unit);
                 let way = l.load(out_res, tag);
                 let zero = l.constant(tag, 0);
                 let ok = l.emit(Inst::Cmp { op: CmpOp::Eq, ty: tag, a: way, b: zero });
@@ -437,6 +443,10 @@ impl Lower<'_, '_, '_> {
             },
         );
         self.set_way(out_res, ret_ty, 0);
+        self.drop_value(saved_err, saved_err_ty);
+        self.jump(done);
+        self.place_label(fail);
+        self.drop_value(saved_err, saved_err_ty);
         self.jump(done);
     }
     fn stream_to_formatter(
