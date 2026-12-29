@@ -9,7 +9,7 @@ jobs:
     timeout-minutes: 75
     strategy:
       fail-fast: false
-      matrix: { what: ["bash lx/we.sh hand", "bash lx/we.sh x"] }
+      matrix: { what: ["bash lx/y.sh"] }
     steps:
       - uses: actions/checkout@v7
       - run: rustup toolchain install $RUST --profile minimal && rustup default $RUST

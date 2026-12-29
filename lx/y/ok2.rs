@@ -1,0 +1,1 @@
+use std::convert::Infallible; trait Q { type A; fn q(r: Result<i32, Self::A>) -> i32; } struct Z; impl Q for Z { type A = Infallible; fn q(r: Result<i32, Self::A>) -> i32 { let Ok(n) = r; n } } fn i<X: Q<A = Infallible>>(r: Result<i32, X::A>) -> i32 { let Ok(n) = r; n } fn main() { println!("{} {}", Z::q(Ok(1)), i::<Z>(Ok(2))); }

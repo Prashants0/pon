@@ -1,0 +1,1 @@
+use std::convert::Infallible; struct W<T, const N: usize>([T; N]); fn g<const N: usize>(r: Result<i32, W<Infallible, N>>) -> i32 { match r { Ok(n) => n } } fn main() { println!("{}", g::<0>(Ok(1))); }
