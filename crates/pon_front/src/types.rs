@@ -184,13 +184,16 @@ impl Kind {
 pub struct Def { pub kind: Kind, pub elem: Tv, pub len: u64 }
 
 pub const OPEN_LEN: u64 = 1 << 63;
+/// Every known length from here on. It is too much for any element, even for one without a size, as this does not say
+/// how many there are.
+pub const MOST_LEN: u64 = OPEN_LEN - 1;
 
 /// Where a type is written.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum At {
     /// In the header of a function, or in its body.
     Fn,
-    /// The type of a field or constant, which must name its lifetimes.
+    /// The type of a field or of a constant in an `impl`, which must name its lifetimes.
     Field,
 }
 
@@ -446,6 +449,8 @@ pub struct Types<'s> {
     /// How deep the current declaration is inside others.
     chain: u32,
     too_deep: bool,
+    /// The copy of a generic type for some arguments was too big, which nothing says at its declaration.
+    huge: bool,
 }
 
 impl<'s> Types<'s> {
@@ -453,7 +458,7 @@ impl<'s> Types<'s> {
         Types {
             sigs, params: Vec::new(), frame: Frame::default(), givens: Vec::new(), equal: Vec::new(), clash: None, found: Vec::new(), wants: Vec::new(), at: (0, 0), closures: Vec::new(), copied: Vec::new(), in_copy: false, no_lives: false, pointed: Vec::new(), hiding: Vec::new(), hides: false, customs: false, home: 0, copying: None, checked: None, declaring: None, vars: Vars::default(), changes: Cell::new(0), unsized_vars: Cell::new(false), defs: Vec::new(), numbers: RefCell::default(), parts: Vec::new(), structs: Vec::new(), has_cells: false, fields: Vec::new(), variants: Vec::new(), consts: Vec::new(), texts: Vec::new(), trees: Vec::new(), uses: Vec::new(), tests: true, indirect_uses: RefCell::default(),
             later: Vec::new(), open: Vec::new(), in_vec: 0,
-            blocked: false, cycle: None, chain: 0, too_deep: false,
+            blocked: false, cycle: None, chain: 0, too_deep: false, huge: false,
         }
     }
 
@@ -576,7 +581,7 @@ impl<'s> Types<'s> {
     /// As the length of an array: the number, or `OPEN_LEN` and what stands for it.
     pub fn length(&self, t: Tv) -> u64 {
         let t = self.vars.find(t);
-        if let Some(n) = self.number_of(t) { return n.min(OPEN_LEN - 1) }
+        if let Some(n) = self.number_of(t) { return n.min(MOST_LEN) }
         if is_param(t) || is_var(t) { OPEN_LEN | t as u64 } else { 0 }
     }
     /// What stands for the length of an array.
@@ -597,7 +602,7 @@ impl<'s> Types<'s> {
     /// A reference to anything but text.
     pub fn is_ref(&self, t: Tv) -> bool { matches!(self.kind(t), Some(Kind::Ref | Kind::RefMut)) }
     /// Without a size, so only something behind a reference.
-    pub fn is_unsized(&self, t: Tv) -> bool { if is_param(t) { self.param(t).loose } else { matches!(self.kind(t), Some(Kind::Slice | Kind::Str)) || self.is_object(t) } }
+    pub fn is_unsized(&self, t: Tv) -> bool { if is_param(t) { self.param(t).loose } else { matches!(self.kind(t), Some(Kind::Slice | Kind::Str)) || self.as_struct(t).is_some_and(|s| s.object || is_std(s.sym) && matches!(self.sigs.name(s.sym), "Path" | "OsStr")) } }
     /// What a `Box` holds. That is the field `BOXED` of it, which is not in the `Box` itself, but at the
     /// address there. Everything else treats it as any other field.
     pub fn boxed(&self, t: Tv) -> Option<Tv> { self.as_struct(t).filter(|s| is_box(s.sym)).map(|s| self.vars.find(s.args[0])) }
@@ -626,7 +631,25 @@ impl<'s> Types<'s> {
     /// What Rust's library knows of its own iterators. That decides when `size_hint` is called and what `zip` runs,
     /// which programs can see. 1: `size_hint` is right, so there is room for all from the start. 2: `zip` takes the
     /// items by number, so it knows of the end of one before it takes from the other. 4: the program makes the items.
-    pub fn iterator_kind(&self, t: Tv) -> u64 {
+    /// Of any type, 8: it has no bytes in Rust. 16: `next` lets go of one inner iterator before it makes the next one,
+    /// while `try_fold` and all that is made of it do so afterwards, and that can be seen.
+    pub fn kind_of(&self, vars: &Vars, t: Tv) -> u64 {
+        let t = vars.settle(t);
+        self.iterator_kind(t) | if self.is_weightless(vars, t) { 8 } else { 0 } | if self.flattens(vars, t) { 16 } else { 0 }
+    }
+    /// Only what says that a value with a `drop` is still there takes room in it.
+    fn is_weightless(&self, vars: &Vars, t: Tv) -> bool {
+        if self.layout(vars, t).size == 0 { return true }
+        if let Some(s) = self.as_struct(t) { return !s.object && s.variants.is_none_or(|(from, to)| to - from < 2) && self.fields_of(s).iter().all(|f| self.is_weightless(vars, vars.settle(f.ty))) }
+        self.get(t).is_some_and(|d| match d.kind { Kind::Array => self.is_weightless(vars, vars.settle(d.elem)), Kind::Tuple => self.parts_of(d).iter().all(|p| self.is_weightless(vars, vars.settle(*p))), _ => false })
+    }
+    /// Is there a `flat_map` or `flatten` in it, with something that can be seen going away?
+    fn flattens(&self, vars: &Vars, t: Tv) -> bool {
+        let t = vars.settle(t);
+        if let Some(d) = self.get(t).filter(|d| d.kind == Kind::RefMut) { return self.flattens(vars, d.elem) }
+        self.as_struct(t).is_some_and(|s| crate::is_std(s.sym) && (matches!(self.sigs.name(s.sym), "FlatMap" | "Flatten") && self.is_loud(vars, t) || s.args.iter().any(|a| self.flattens(vars, *a))))
+    }
+    fn iterator_kind(&self, t: Tv) -> u64 {
         let Some(s) = self.as_struct(t).filter(|s| crate::is_std(s.sym)) else {
             return self.get(t).filter(|d| d.kind == Kind::RefMut).map_or(0, |d| self.iterator_kind(d.elem) & 1);
         };
@@ -828,6 +851,7 @@ impl<'s> Types<'s> {
         let e = self.layout(vars, d.elem);
         // Of a length that is not known, nothing is laid out.
         let len = if d.len >= OPEN_LEN { 1 } else { d.len };
+        if len == MOST_LEN { return TOO_MUCH }
         let times = |n: u64| n.saturating_mul(len).min(u64::MAX / 4);
         Layout { size: times(e.size), align: e.align, scalars: times(e.scalars) }
     }
@@ -1027,12 +1051,7 @@ impl<'s> Types<'s> {
         let unsupported = |m: &str| Err(Report("unsupported", m.into(), None));
         match t {
             Type::Prim(p) => Ok(*p as Tv),
-            Type::Named(_) | Type::Of(_) => {
-                let t = self.any_size(t, owner, at)?;
-                if self.is_object(t) { return Err(self.no_size(t)) }
-                Ok(t)
-            }
-            Type::Param(_) | Type::Assoc(_) => {
+            Type::Named(_) | Type::Of(_) | Type::Param(_) | Type::Assoc(_) => {
                 let t = self.any_size(t, owner, at)?;
                 let is = self.vars.find(t);
                 if is >= STRUCT && self.is_unsized(is) { return Err(Report("unsized-value", format!("`{}` may have no fixed size, so it can only stand behind a reference here", self.show(&self.vars, is)), None)) }
@@ -1067,7 +1086,7 @@ impl<'s> Types<'s> {
             }
             Type::Array(a) => {
                 let elem = self.resolve(&a.0, owner, at)?;
-                let len = match &a.1 { Len::Value(n) => *n, other => { let t = self.numbered(other, USIZE, owner)?; self.length(t) } };
+                let len = match &a.1 { Len::Value(n) => (*n).min(MOST_LEN), other => { let t = self.numbered(other, USIZE, owner)?; self.length(t) } };
                 let known = a.0.open() == 0;
                 let t = self.def(Kind::Array, elem, len);
                 if known && Self::too_big(self.layout(&self.vars, t)) { return unsupported(TOO_BIG) }
@@ -1150,6 +1169,11 @@ impl<'s> Types<'s> {
             let name = self.sigs.name(sym);
             if instance::is_std(sym) && matches!(name, "Cell" | "RefCell" | "Ref" | "RefMut") { return Err(Report("unsupported", format!("`{name}` with something in it that has no fixed size is not supported; put that in a `Box`"), None)) }
             return Err(self.no_size(t));
+        }
+        let is_box = is_box(sym);
+        if (is_box || is_std(sym) && self.sigs.name(sym) == "Rc") && let Some(&arg) = args.first()
+            && let Some(s) = self.as_struct(self.vars.find(arg)) && is_std(s.sym) && matches!(self.sigs.name(s.sym), "Path" | "OsStr") {
+            return Err(Report("unsupported", format!("the unsized target in `{}<{}>` is not supported", self.sigs.name(sym), self.sigs.name(s.sym)), None));
         }
         self.with(sym, args)
     }
@@ -1282,7 +1306,11 @@ impl<'s> Types<'s> {
                 diags.push(diag_fix(code, at.0, at.1, msg, fix));
             }
             Trouble::Cycle(sym) => (self.blocked, self.cycle) = (true, Some(sym)),
-            Trouble::Blocked => self.blocked = true,
+            Trouble::Blocked if self.huge && diags.is_empty() => { self.blocked = true; diags.push(diag("unsupported", at.0, at.1, TOO_BIG.into())) }
+            Trouble::Blocked => {
+                if self.too_deep && diags.is_empty() { diags.push(diag("too-deep", at.0, at.1, TOO_DEEP.into())) }
+                self.blocked = true;
+            }
         }
     }
 
@@ -1701,15 +1729,24 @@ impl<'s> Types<'s> {
         self.structs[i].state = State::Busy;
         self.chain += 1;
         let in_vec = std::mem::replace(&mut self.in_vec, 0);
-        let mut r = if self.deep(self.chain) || i > MAX_TYPES { self.too_deep = true; Err(Fault::Field(0, Trouble::Blocked)) } else {
+        let mut r = if self.deep(self.chain) || i > MAX_TYPES + self.closures.len() { self.too_deep = true; Err(Fault::Field(0, Trouble::Blocked)) } else {
             let args = self.structs[i].args.clone();
             self.inside(sym, args, |tt| tt.fill(i, sym))
         };
+        self.huge |= !self.structs[i].args.is_empty() && matches!(&r, Err(Fault::Field(_, Report(_, m, _))) if *m == TOO_BIG);
         self.in_vec = in_vec;
         self.chain -= 1;
         self.structs[i].state = if r.is_ok() { State::Done } else { State::Broken };
         if !self.complete() && r.is_ok() { r = Err(Fault::Field(0, Trouble::Blocked)) }
         r.map(|()| STRUCT + i as u32)
+    }
+    /// The text of a constant has been checked while something else is being declared. The types that it met since
+    /// there were so many in `later` have variables that are gone now, if they have any.
+    pub fn forget_open(&mut self, since: usize) {
+        if self.chain == 0 || self.later.len() <= since { return }
+        let mut met = self.later.split_off(since);
+        met.retain(|j| !self.structs[*j].args.iter().any(|a| self.mentions_var(*a)));
+        self.later.append(&mut met);
     }
     /// Once nothing is being declared, look at the types that were only met in vectors and the like.
     /// False if one of them is wrong.
@@ -1805,10 +1842,10 @@ impl<'s> Types<'s> {
                     if known == Known::PartialEq && s.variants.is_none() && tt.boxed(ty).is_some_and(|t| tt.is_object(t)) {
                         return fault("bad-derive", format!("`PartialEq` cannot be derived for a field of type `{}`; write an `impl` that compares `*self.{1} == *other.{1}`", tt.show(&vars, ty), f.name));
                     }
-                    if tt.custom_object() && tt.any(&vars, ty, &|t| tt.as_struct(t).is_some_and(|s| tt.by_program(s, known.bit()) && (s.object || s.args.iter().any(|a| tt.is_object(*a))))) && f.ty.lifetimes().iter().any(|l| *l != crate::written::STATIC) {
+                    if tt.custom_object() && tt.any(&vars, ty, &|t| tt.as_struct(t).is_some_and(|s| tt.by_program(s, known.bit()) && (s.object || s.args.iter().any(|a| tt.is_object(*a))))) && f.ty.lifetimes().iter().any(|l| *l != crate::written::STATIC) && sigs.only_for_ever(known, tt.tests) {
                         return fault("bad-derive", format!("`{trait_}` cannot be derived for a `dyn` with this lifetime; write an `impl` for the type instead"));
                     }
-                    if known == Known::Default && tt.is_default(&vars, ty) || known != Known::Default && tt.has(&vars, ty, known) { continue }
+                    if known == Known::Default && tt.is_default(&vars, ty) || known != Known::Default && (tt.has(&vars, ty, known) || tt.finds(ty, known)) { continue }
                     let why = if matches!(known, Known::Eq | Known::Ord | Known::Hash) && tt.any(&vars, ty, &is_float_ty) { "a float can be NaN, which is not equal to itself".into() } else {
                         format!("`{}` does not have it", tt.show(&vars, ty))
                     };
@@ -2006,7 +2043,9 @@ impl<'s> Types<'s> {
         let t = match constant_type(&c.ty) {
             Some(t) => t,
             None => {
-                match self.resolve(&c.ty, "", At::Fn) {
+                // One of a type must name its lifetimes, and one that stands alone need not.
+                let of_type = matches!(self.look(crate::owner(self.sigs.name(sym))), Some((_, Sig::Struct(_))));
+                match self.resolve(&c.ty, "", if of_type { At::Field } else { At::Fn }) {
                     Ok(t) if self.constant_refused(t) => diags.push(diag("unsupported", at.ty.0, at.ty.1, "constants of this type are not supported; use `&str`, an array or a slice such as `&[i32]`".into())),
                     Ok(t) if c.place && !matches!(self.auto_answer(t, SYNC), crate::traits::Answer::Yes(_)) => {
                         let m = format!("a `static` may be used by several threads at once, which `{}` does not allow", self.show(&self.vars, t));
@@ -2038,6 +2077,7 @@ impl<'s> Types<'s> {
             match why {
                 Trouble::Cycle(_) => diags.push(whole("recursive-constant", "the value of this constant depends on itself")),
                 Trouble::Blocked if diags.is_empty() && self.too_deep => diags.push(whole("too-deep", TOO_DEEP)),
+                Trouble::Blocked if diags.is_empty() && self.huge => diags.push(whole("unsupported", TOO_BIG)),
                 _ => {}
             }
             self.blocked = true;
@@ -2136,6 +2176,15 @@ impl Types<'_> {
                 match self.sigs.name(s.sym) {
                     "Empty" => continue,
                     "StdinLock" if need == SYNC => continue,
+                    // These handles own their descriptors or wrap owned data.
+                    // Args and Vars deliberately remain non-Send and non-Sync.
+                    "OffsetError" | "ErrorKind" | "BufReader" | "Cursor" | "IntoInnerError" | "IoBytes" |
+                    "IoChain" | "IoEmpty" | "IoRepeat" | "IoSplit" | "IoTake" | "Sink" | "Stderr" |
+                    "DirEntry" | "File" | "FileType" | "Metadata" | "OpenOptions" | "OsStr" |
+                    "Path" | "PathBuf" | "PathDisplay" | "ReadDir" | "Duration" | "SystemTime" |
+                    "SystemTimeError" | "Instant" | "TryFromFloatSecsError" | "FloatSecsKind" |
+                    "Command" | "Child" | "ChildStdin" | "ChildStdout" | "ChildStderr" |
+                    "ExitCode" | "ExitStatus" | "Stdio" | "Output" => {}
                     "Cell" | "RefCell" if need == SEND => {}
                     "PhantomData" | "Box" => { pending.push((s.args[0], need)); continue }
                     // Library storage often uses integers in place of Rust's

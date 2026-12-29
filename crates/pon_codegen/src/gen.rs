@@ -510,6 +510,12 @@ impl Gen {
                         self.set_type(i, ty);
                         self.count_use(a, last_call, weight);
                     }
+                    Inst::Fma { ty, a, b, c } => {
+                        self.set_type(i, ty);
+                        self.count_use(a, last_call, weight);
+                        self.count_use(b, last_call, weight);
+                        self.count_use(c, last_call, weight);
+                    }
                     Inst::Bit { op, ty, a } => {
                         let ret = match op {
                             BitOp::LeadingZeros | BitOp::TrailingZeros | BitOp::CountOnes => Ty::U32,
@@ -1164,7 +1170,7 @@ impl Gen {
         self.rets.clear();
         self.panics.clear();
         self.flags = NONE;
-        let past_entry = self.early_return(f);
+        let past_entry = if cleanup() { self.early = 0; None } else { self.early_return(f) };
 
         for p in 0..f.param_count as usize {
             let l = self.locals[p];
@@ -1472,6 +1478,7 @@ impl Gen {
                 }
                 Inst::CallC { f: c, ref args } => self.call(i, Target::Import(Import::C(c)), args, c.sig().1),
                 Inst::Float { op, ty, a } => self.float_op(f, i, op, ty, a),
+                Inst::Fma { ty, a, b, c } => self.fma_op(f, i, ty, a, b, c),
                 Inst::Bit { op, ty, a } => self.bit_op(f, i, op, ty, a),
                 Inst::Rotate { left, ty, a, b } => self.rotate_op(f, i, left, ty, a, b),
                 Inst::MulHi { ty, a, b } => self.mul_hi_op(f, i, ty, a, b),
@@ -2282,6 +2289,47 @@ impl Gen {
         self.push(fp_s(fp2(opcode, d - D0, n - D0), single));
     }
 
+    fn fma_op(&mut self, f: &IrFn, i: u32, ty: Ty, a: Value, b: Value, c: Value) {
+        let single = ty == Ty::F32;
+        let (a, b, c) = (self.root(a), self.root(b), self.root(c));
+        if let (Some(p), Some(q), Some(r)) = (self.constant(a), self.constant(b), self.constant(c)) {
+            self.release(a);
+            self.release(b);
+            self.release(c);
+            let bits = if single {
+                f32::from_bits(p as u32).mul_add(f32::from_bits(q as u32), f32::from_bits(r as u32)).to_bits() as u64
+            } else {
+                f64::from_bits(p).mul_add(f64::from_bits(q), f64::from_bits(r)).to_bits()
+            };
+            self.define(i, Kind::Const, bits);
+            return;
+        }
+        if self.vals[i as usize].uses == 0 {
+            self.release(a);
+            self.release(b);
+            self.release(c);
+            return;
+        }
+        let mut scratch = D31;
+        let mut load = |s: &mut Self, root: u32| -> u32 {
+            if s.vals[root as usize].kind == Kind::Const {
+                let data = s.vals[root as usize].data;
+                s.release(root);
+                let r = scratch;
+                s.load_const(r, data);
+                scratch = D30;
+                r
+            } else {
+                s.reg(root)
+            }
+        };
+        let n = load(self, a);
+        let m = load(self, b);
+        let acc = load(self, c);
+        let d = self.dst(f, i, false);
+        self.push(fp_s(fmadd(d - D0, n - D0, m - D0, acc - D0), single));
+    }
+
     fn bit_op(&mut self, f: &IrFn, i: u32, op: BitOp, ty: Ty, a: Value) {
         let a = self.root(a);
         let bits = ty.bits();
@@ -3011,7 +3059,7 @@ impl Gen {
     /// Final once no more spills can happen.
     fn frame(&self) -> (u32, u32) {
         let (x, d) = self.callee_pairs();
-        ((x + d + !self.calls.is_empty() as u32) * 16, (self.slot_count * 8 + 15) & !15)
+        ((x + d + (cleanup() || !self.calls.is_empty()) as u32) * 16, (self.slot_count * 8 + 15) & !15)
     }
 
     /// How many pairs of x and d registers to save.
@@ -3023,7 +3071,7 @@ impl Gen {
     /// Callee-saved registers to save, in pairs.
     fn save_pairs(&self) -> impl DoubleEndedIterator<Item = (u32, u32)> + use<> {
         let (x, d) = self.callee_pairs();
-        let frame_record = (!self.calls.is_empty()).then_some((FP, LR));
+        let frame_record = (cleanup() || !self.calls.is_empty()).then_some((FP, LR));
         // An odd count also saves one register that is not used. That needs no
         // extra instruction, and the numbers of both kinds are even, so it
         // always exists.
@@ -3046,6 +3094,11 @@ impl Gen {
             self.code[at as usize] = B;
             patch(&mut self.code, at, start);
         }
+        self.restore(saved, body);
+        self.push(RET);
+    }
+
+    fn restore(&mut self, saved: u32, body: u32) {
         move_sp(&mut self.code, body, true);
         for (k, (a, b)) in self.save_pairs().enumerate().skip(1) {
             let at = 16 * k as i32;
@@ -3055,7 +3108,6 @@ impl Gen {
             let by = saved as i32;
             self.push(if a >= D0 { ldp_d_post(a - D0, b - D0, SP, by) } else { ldp_post(a, b, SP, by) });
         }
-        self.push(RET);
     }
 
     fn finish(&mut self) -> Option<CompiledFn> {
@@ -3077,6 +3129,17 @@ impl Gen {
             }
         }
 
+        let mut unwind = vec![];
+        if cleanup() {
+            let pop = self.here();
+            let (saved, body) = self.frame();
+            self.restore(saved, body);
+            self.relocs.push(Reloc { at: self.here(), kind: RelocKind::Branch26, target: Target::Runtime(Runtime::Unwind) });
+            self.push(B);
+            let shift = head.len() as u32;
+            unwind = Platform::host().unwind_sites(&self.code, pop);
+            for (pc, dst) in &mut unwind { *pc += shift * 4; *dst += shift * 4; }
+        }
         let early = self.early as usize;
         let mut code = Vec::with_capacity(self.code.len() + head.len());
         code.extend_from_slice(&self.code[..early]);
@@ -3086,6 +3149,7 @@ impl Gen {
         let shift = head.len() as u32;
         self.head = head;
         Some(CompiledFn {
+            unwind,
             code: Code::Arm64(code),
             relocs: self.relocs.iter().map(|r| Reloc { at: r.at + shift, ..*r }).collect(),
             strs: std::mem::take(&mut self.strs),

@@ -574,6 +574,7 @@ impl Lower<'_, '_, '_> {
         if self.tt.is_ref(s) || self.tt.is_ref(t) {
             let inner = |l: &Self, t: Tv| l.tt.get(t).map_or(UNIT, |d| l.c.vars.settle(d.elem));
             let (x, y) = (inner(self, s), inner(self, t));
+            if self.behind_words(s) != s { return self.ask_equal(a, b, x, no, ne) }
             if self.is_wide(s) || self.is_wide(t) || self.tt.is_ref(s) != self.tt.is_ref(t) {
                 // The other can lead to a `Vec` or an array.
                 let view = |l: &mut Self, at: Place, t: Tv, to: Tv| {
@@ -600,15 +601,7 @@ impl Lower<'_, '_, '_> {
                 let (v, w) = (self.view_at(a, s), self.view_at(b, t));
                 self.compare_lists(v, self.c.vars.settle(d.elem), w, self.c.vars.settle(e.elem), no);
             }
-            _ if self.has_own(s, Known::PartialEq) => {
-                // A tuple forwards != to its fields. Derived types and assert_ne! negate eq.
-                let ne = ne && self.forwards_operator(s, Known::PartialEq);
-                let method = if ne { "ne" } else { "eq" };
-                let (p, _) = self.ask_trait(Known::PartialEq, method, s, &[a, b], None);
-                let cond = self.load(p, Ty::Bool);
-                let cond = if ne { self.emit(Inst::Not { ty: Ty::Bool, a: cond }) } else { cond };
-                self.or_else(cond, no);
-            }
+            _ if self.has_own(s, Known::PartialEq) => self.ask_equal(a, b, s, no, ne),
             _ if matches!((a, b), (Place::Locals(_), _) | (_, Place::Locals(_))) || self.is_flat(s) => self.compare_fields(a, b, (s, t), no, false),
             _ => {
                 let callee = self.helper_of(s, Helper::Eq);
@@ -617,6 +610,15 @@ impl Lower<'_, '_, '_> {
                 self.or_else(cond, no);
             }
         }
+    }
+    /// The same for a type with an `eq` of its own. That of a `dyn` is at the two words that lead to it.
+    fn ask_equal(&mut self, a: Place, b: Place, t: Tv, no: Label, ne: bool) {
+        // A tuple forwards != to its fields. Derived types and assert_ne! negate eq.
+        let ne = ne && self.forwards_operator(t, Known::PartialEq);
+        let (p, _) = self.ask_trait(Known::PartialEq, if ne { "ne" } else { "eq" }, t, &[a, b], None);
+        let cond = self.load(p, Ty::Bool);
+        let cond = if ne { self.emit(Inst::Not { ty: Ty::Bool, a: cond }) } else { cond };
+        self.or_else(cond, no);
     }
     pub(super) fn compare_fields(&mut self, a: Place, b: Place, (s, t): (Tv, Tv), no: Label, ne: bool) {
         let tag = self.shape(s).tag;

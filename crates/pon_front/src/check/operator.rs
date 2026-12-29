@@ -49,8 +49,12 @@ impl Checker<'_, '_, '_> {
     /// What the shared owners and borrow guards of the library lead to.
     pub(super) fn shared_target(&self, t: Tv) -> Option<Tv> {
         let s = self.tt.as_struct(t)?;
-        if !instance::is_std(s.sym) || !matches!(self.sigs.name(s.sym), "Rc" | "Ref" | "RefMut") { return None }
-        s.args.first().map(|t| self.res(*t))
+        if !instance::is_std(s.sym) { return None }
+        match self.sigs.name(s.sym) {
+            "Cow" => Some(STR),
+            "Rc" | "Ref" | "RefMut" => s.args.first().map(|t| self.res(*t)),
+            _ => None,
+        }
     }
     pub(super) fn shared_deref(&mut self, id: u32, base: u32, t: Tv, target: Tv) {
         let sym = instance::std_item("Deref::deref").unwrap().0;

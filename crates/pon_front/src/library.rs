@@ -28,6 +28,8 @@ pub enum Do {
     Rotate(bool, Ty),
     /// Upper half of a double-width product.
     MulHi(Ty),
+    /// Fused multiply-add (`F32` or `F64`).
+    Fma(Ty),
 }
 pub struct Raw { pub name: &'static str, pub args: &'static [Tv], pub ret: Tv, pub what: Do }
 
@@ -39,6 +41,54 @@ macro_rules! memory {
         &[
             $(Raw { name: $load, args: &[USIZE], ret: $tv, what: Do::Load(Ty::$ty) },
               Raw { name: $store, args: &[USIZE, $tv], ret: UNIT, what: Do::Store(Ty::$ty) },)*
+            Raw { name: "c_fgetc", args: &[USIZE], ret: I32, what: Do::C(CFn::Fgetc) },
+            Raw { name: "c_ungetc", args: &[I32, USIZE], ret: I32, what: Do::C(CFn::Ungetc) },
+            Raw { name: "c___open", args: &[USIZE, I32, I32], ret: I32, what: Do::C(CFn::Open) },
+            Raw { name: "c_close", args: &[I32], ret: I32, what: Do::C(CFn::Close) },
+            Raw { name: "c_read", args: &[I32, USIZE, USIZE], ret: I64, what: Do::C(CFn::Read) },
+            Raw { name: "c_stat", args: &[USIZE, USIZE], ret: I32, what: Do::C(CFn::Stat) },
+            Raw { name: "c_fstat", args: &[I32, USIZE], ret: I32, what: Do::C(CFn::Fstat) },
+            Raw { name: "c_lstat", args: &[USIZE, USIZE], ret: I32, what: Do::C(CFn::Lstat) },
+            Raw { name: "c_mkdir", args: &[USIZE, I32], ret: I32, what: Do::C(CFn::Mkdir) },
+            Raw { name: "c_unlink", args: &[USIZE], ret: I32, what: Do::C(CFn::Unlink) },
+            Raw { name: "c_rmdir", args: &[USIZE], ret: I32, what: Do::C(CFn::Rmdir) },
+            Raw { name: "c_rename", args: &[USIZE, USIZE], ret: I32, what: Do::C(CFn::Rename) },
+            Raw { name: "c_opendir", args: &[USIZE], ret: USIZE, what: Do::C(CFn::Opendir) },
+            Raw { name: "c_readdir", args: &[USIZE], ret: USIZE, what: Do::C(CFn::Readdir) },
+            Raw { name: "c_closedir", args: &[USIZE], ret: I32, what: Do::C(CFn::Closedir) },
+            Raw { name: "c_fchmod", args: &[I32, I32], ret: I32, what: Do::C(CFn::Fchmod) },
+            Raw { name: "c_ftruncate", args: &[I32, I64], ret: I32, what: Do::C(CFn::Ftruncate) },
+            Raw { name: "c___fcntl", args: &[I32, I32, USIZE], ret: I32, what: Do::C(CFn::Fcntl) },
+            Raw { name: "c_clock_gettime", args: &[I32, USIZE], ret: I32, what: Do::C(CFn::ClockGetTime) },
+            Raw { name: "c_nanosleep", args: &[USIZE, USIZE], ret: I32, what: Do::C(CFn::Nanosleep) },
+            Raw { name: "c__NSGetEnviron", args: &[], ret: USIZE, what: Do::C(CFn::Environ) },
+            Raw { name: "c_getcwd", args: &[USIZE, USIZE], ret: USIZE, what: Do::C(CFn::Getcwd) },
+            Raw { name: "c_chdir", args: &[USIZE], ret: I32, what: Do::C(CFn::Chdir) },
+            Raw { name: "c_posix_spawnp", args: &[USIZE, USIZE, USIZE, USIZE, USIZE, USIZE], ret: I32, what: Do::C(CFn::Spawn) },
+            Raw { name: "c_posix_spawn_file_actions_init", args: &[USIZE], ret: I32, what: Do::C(CFn::ActionsInit) },
+            Raw { name: "c_posix_spawn_file_actions_destroy", args: &[USIZE], ret: I32, what: Do::C(CFn::ActionsDrop) },
+            Raw { name: "c_posix_spawn_file_actions_adddup2", args: &[USIZE, I32, I32], ret: I32, what: Do::C(CFn::ActionsDup) },
+            Raw { name: "c_posix_spawn_file_actions_addclose", args: &[USIZE, I32], ret: I32, what: Do::C(CFn::ActionsClose) },
+            Raw { name: "c_posix_spawn_file_actions_addchdir_np", args: &[USIZE, USIZE], ret: I32, what: Do::C(CFn::ActionsCwd) },
+            Raw { name: "c_waitpid", args: &[I32, USIZE, I32], ret: I32, what: Do::C(CFn::Wait) },
+            Raw { name: "c_pipe", args: &[USIZE], ret: I32, what: Do::C(CFn::Pipe) },
+            Raw { name: "c_poll", args: &[USIZE, U32, I32], ret: I32, what: Do::C(CFn::Poll) },
+            Raw { name: "c_kill", args: &[I32, I32], ret: I32, what: Do::C(CFn::Kill) },
+            Raw { name: "c_getpid", args: &[], ret: I32, what: Do::C(CFn::Getpid) },
+            Raw { name: "c_openat", args: &[I32, USIZE, I32], ret: I32, what: Do::C(CFn::Openat) },
+            Raw { name: "c_unlinkat", args: &[I32, USIZE, I32], ret: I32, what: Do::C(CFn::Unlinkat) },
+            Raw { name: "c_fdopendir", args: &[I32], ret: USIZE, what: Do::C(CFn::Fdopendir) },
+            Raw { name: "c_fclonefileat", args: &[I32, I32, USIZE, I32], ret: I32, what: Do::C(CFn::CloneFile) },
+            Raw { name: "c_fcopyfile", args: &[I32, I32, USIZE, I32], ret: I32, what: Do::C(CFn::CopyFile) },
+            Raw { name: "c_copyfile_state_alloc", args: &[], ret: USIZE, what: Do::C(CFn::CopyAlloc) },
+            Raw { name: "c_copyfile_state_free", args: &[USIZE], ret: I32, what: Do::C(CFn::CopyFree) },
+            Raw { name: "c_copyfile_state_get", args: &[USIZE, I32, USIZE], ret: I32, what: Do::C(CFn::CopyGet) },
+            Raw { name: "c_posix_spawnattr_init", args: &[USIZE], ret: I32, what: Do::C(CFn::AttrInit) },
+            Raw { name: "c_posix_spawnattr_destroy", args: &[USIZE], ret: I32, what: Do::C(CFn::AttrDrop) },
+            Raw { name: "c_posix_spawnattr_setsigdefault", args: &[USIZE, USIZE], ret: I32, what: Do::C(CFn::AttrDefault) },
+            Raw { name: "c_posix_spawnattr_setflags", args: &[USIZE, I32], ret: I32, what: Do::C(CFn::AttrFlags) },
+            Raw { name: "c__NSGetExecutablePath", args: &[USIZE, USIZE], ret: I32, what: Do::C(CFn::ExePath) },
+            Raw { name: "c_confstr", args: &[I32, USIZE, USIZE], ret: USIZE, what: Do::C(CFn::Confstr) },
             Raw { name: "c_errno", args: &[], ret: USIZE, what: Do::C(CFn::Errno) },
             Raw { name: "c_strerror", args: &[I32], ret: USIZE, what: Do::C(CFn::Strerror) },
             Raw { name: "c_write", args: &[I32, USIZE, USIZE], ret: I64, what: Do::C(CFn::Write) },
@@ -81,6 +131,7 @@ macro_rules! memory {
             Raw { name: "fixed_6", args: &[F64, USIZE], ret: USIZE, what: Do::Fixed(6) },
             Raw { name: "fixed_all", args: &[F64, USIZE], ret: USIZE, what: Do::Fixed(1074) },
             Raw { name: "strtod", args: &[USIZE, USIZE], ret: F64, what: Do::C(CFn::Strtod) },
+            Raw { name: "strtof", args: &[USIZE, USIZE], ret: F32, what: Do::C(CFn::Strtof) },
             Raw { name: "c_asin", args: &[F64], ret: F64, what: Do::C(CFn::Asin) },
             Raw { name: "c_acos", args: &[F64], ret: F64, what: Do::C(CFn::Acos) },
             Raw { name: "c_atan", args: &[F64], ret: F64, what: Do::C(CFn::Atan) },
@@ -93,6 +144,17 @@ macro_rules! memory {
             Raw { name: "c_cbrt", args: &[F64], ret: F64, what: Do::C(CFn::Cbrt) },
             Raw { name: "c_hypot", args: &[F64, F64], ret: F64, what: Do::C(CFn::Hypot) },
             Raw { name: "c_fma", args: &[F64, F64, F64], ret: F64, what: Do::C(CFn::Fma) },
+            Raw { name: "c_asinf", args: &[F32], ret: F32, what: Do::C(CFn::AsinF) },
+            Raw { name: "c_acosf", args: &[F32], ret: F32, what: Do::C(CFn::AcosF) },
+            Raw { name: "c_atanf", args: &[F32], ret: F32, what: Do::C(CFn::AtanF) },
+            Raw { name: "c_sinhf", args: &[F32], ret: F32, what: Do::C(CFn::SinhF) },
+            Raw { name: "c_coshf", args: &[F32], ret: F32, what: Do::C(CFn::CoshF) },
+            Raw { name: "c_tanhf", args: &[F32], ret: F32, what: Do::C(CFn::TanhF) },
+            Raw { name: "c_exp2f", args: &[F32], ret: F32, what: Do::C(CFn::Exp2F) },
+            Raw { name: "c_expm1f", args: &[F32], ret: F32, what: Do::C(CFn::ExpM1F) },
+            Raw { name: "c_log1pf", args: &[F32], ret: F32, what: Do::C(CFn::Ln1pF) },
+            Raw { name: "c_cbrtf", args: &[F32], ret: F32, what: Do::C(CFn::CbrtF) },
+            Raw { name: "c_hypotf", args: &[F32, F32], ret: F32, what: Do::C(CFn::HypotF) },
             Raw { name: "debug_f64", args: &[F64, USIZE], ret: USIZE, what: Do::Format(Ty::F64, true) },
             Raw { name: "debug_f32", args: &[F32, USIZE], ret: USIZE, what: Do::Format(Ty::F32, true) },
             Raw { name: "clz_8", args: &[U8], ret: U32, what: Do::Bit(BitOp::LeadingZeros, Ty::U8) },
@@ -125,6 +187,8 @@ macro_rules! memory {
             Raw { name: "rotr_64", args: &[U64, U32], ret: U64, what: Do::Rotate(false, Ty::U64) },
             Raw { name: "umulh", args: &[U64, U64], ret: U64, what: Do::MulHi(Ty::U64) },
             Raw { name: "smulh", args: &[I64, I64], ret: I64, what: Do::MulHi(Ty::I64) },
+            Raw { name: "fma_f64", args: &[F64, F64, F64], ret: F64, what: Do::Fma(Ty::F64) },
+            Raw { name: "fma_f32", args: &[F32, F32, F32], ret: F32, what: Do::Fma(Ty::F32) },
         ]
     };
 }
@@ -167,8 +231,8 @@ functions! {
     same_bytes copy_bytes find_byte rfind_byte count_byte same_text order_text starts_with ends_with bad_cut find after_match trim_start trim_end word_end line_size line_text
     splits_char count_chars first_chars
     room put put_char put_many shorten gap join repeat replace upper_text lower_text
-    put_bool put_i64 put_u64 put_f64 put_f64_debug put_f32 put_f32_debug put_radix put_plus pad zeros put_escaped put_debug put_debug_char
-    first_char last_char nth_char is_char digit digit_char rfind parse_int digits_end parse_f64 parse_f32 is_named parse_bool parse_char put_fault
+    put_bool digit_pair put_i64 put_long put_u64 put_f64 put_f64_debug put_f32 put_f32_debug put_radix put_plus pad zeros put_escaped put_debug put_debug_char
+    first_char last_char nth_char is_char digit digit_char rfind parse_int digits_end float_copy parse_f64 parse_f32 is_named parse_bool parse_char put_fault
     product_fits signed_product_fits power power_fits smaller larger
     begin assert_open assert_ints assert_uints index_message lengths_message range_message cut_message
     text_len is_pretty fmt_done fmt_text fmt_bool fmt_char fmt_i64 fmt_u64 fmt_f64 fmt_f32 fmt_quoted fmt_fault fmt_put item item_done items_done should_round put_fixed finish_exp put_f64_exp put_f32_exp put_i64_exp put_u64_exp

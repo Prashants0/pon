@@ -17,6 +17,8 @@ impl Lower<'_, '_, '_> {
         match n.op {
             make::NEW => { let p = self.target(to, t); self.empty(p); self.landed(p, t, to) }
             make::CAPACITY => {
+                // For what has no bytes there is always room.
+                let e = if self.tt.kind_of(&self.c.vars, self.tt.get(t).map_or(t, |d| d.elem)) & 8 != 0 { Layout { size: 0, ..e } } else { e };
                 let (count, size) = (self.expr(n.a, To::Value), self.constant(Ty::Usize, e.size));
                 let at = self.run(f::reserve, vec![count, size], Ty::Usize);
                 let p = self.target(to, t);
@@ -958,6 +960,10 @@ impl Lower<'_, '_, '_> {
             Do::MulHi(ty) => {
                 let (a, b) = (self.take(held[0]), self.take(held[1]));
                 self.emit(Inst::MulHi { ty, a, b })
+            }
+            Do::Fma(ty) => {
+                let (a, b, c) = (self.take(held[0]), self.take(held[1]), self.take(held[2]));
+                self.emit(Inst::Fma { ty, a, b, c })
             }
         };
         self.finish(v, if v == NO_VALUE { unit(to) } else { to })

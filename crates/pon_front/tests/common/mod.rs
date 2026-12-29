@@ -168,6 +168,7 @@ pub fn verify(f: &IrFn, others: &[IrFn], name: &str) {
                     Some(*to)
                 }
                 Inst::Float { ty, a, .. } => { use_(*a, *ty); Some(*ty) }
+                Inst::Fma { ty, a, b, c } => { assert!(ty.is_float()); use_(*a, *ty); use_(*b, *ty); use_(*c, *ty); Some(*ty) }
                 Inst::Bit { op, ty, a } => {
                     assert!(ty.is_int());
                     use_(*a, *ty);
@@ -302,9 +303,15 @@ pub fn rustc(c: &mut Command, dir: &std::path::Path) -> std::process::Output {
 
 /// Does rustc accept this program? Returns its errors if not.
 pub fn rustc_accepts(src: &str, dir: &PathBuf, id: usize) -> Result<(), String> {
+    rustc_check(src, dir, id, false)
+}
+
+fn rustc_check(src: &str, dir: &PathBuf, id: usize, tests: bool) -> Result<(), String> {
     let file = dir.join(format!("s{id}.rs"));
     std::fs::write(&file, src).unwrap();
-    let out = rustc(Command::new("rustc")
+    let mut command = Command::new("rustc");
+    if tests { command.arg("--test"); }
+    let out = rustc(command
         .args(["--edition", "2024", "--emit=metadata", "-Awarnings", "-Aarithmetic_overflow", "-Aunconditional_panic", "-o"])
         .arg(dir.join(format!("s{id}.rmeta")))
         .arg(&file), dir);
@@ -338,6 +345,10 @@ fn in_module(src: &str, module: &str) -> String {
 
 /// Which of the programs rustc rejects, with its first error for each.
 pub fn rustc_rejects(srcs: &[String], dir: &std::path::Path) -> Vec<Option<String>> {
+    batch_errors(srcs, dir, false)
+}
+
+fn batch_errors(srcs: &[String], dir: &std::path::Path, tests: bool) -> Vec<Option<String>> {
     let mut errors: Vec<Option<String>> = vec![None; srcs.len()];
     // A file each, so that bad syntax in one does not hide the others.
     for (i, s) in srcs.iter().enumerate() { std::fs::write(dir.join(format!("m{i}.rs")), in_module(s, &format!("m{i}"))).unwrap() }
@@ -348,7 +359,9 @@ pub fn rustc_rejects(srcs: &[String], dir: &std::path::Path) -> Vec<Option<Strin
         for i in (0..srcs.len()).filter(|&i| errors[i].is_none()) { text += &format!("mod m{i};\n") }
         let file = dir.join("check.rs");
         std::fs::write(&file, text).unwrap();
-        let out = rustc(Command::new("rustc").args(["--edition", "2024", "--emit=metadata", "--error-format=short", "-o"])
+        let mut command = Command::new("rustc");
+        if tests { command.arg("--test"); }
+        let out = rustc(command.args(["--edition", "2024", "--emit=metadata", "--error-format=short", "-o"])
             .arg(dir.join("check.rmeta")).arg(&file), dir);
         if out.status.success() { return errors }
         let mut news = 0;
@@ -364,7 +377,7 @@ pub fn rustc_rejects(srcs: &[String], dir: &std::path::Path) -> Vec<Option<Strin
             let left: Vec<_> = (0..srcs.len()).filter(|&i| errors[i].is_none()).collect();
             for chunk in left.chunks(srcs.len() / 2) {
                 let group = chunk.iter().map(|&i| srcs[i].clone()).collect::<Vec<_>>();
-                for (&i, e) in chunk.iter().zip(rustc_rejects(&group, dir)) { errors[i] = e }
+                for (&i, e) in chunk.iter().zip(batch_errors(&group, dir, tests)) { errors[i] = e }
             }
             return errors;
         }

@@ -1,0 +1,67 @@
+// Operators of traits, and on references, in every place that is evaluated while compiling.
+not-constant | const fn f(x: i32) -> i32 { let t = (&x, 2); let (a, b) = t; a + b }
+ok | const fn f(x: i32) -> i32 { let t = (&x, 2); let (a, b) = t; *a + b }
+not-constant | const fn f(x: i32) -> i32 { let t = (&x, 2); t.0 + t.1 }
+not-constant | const fn f(x: i32) -> i32 { let t = (&x, 2); -t.0 }
+ok | const fn f(x: i32) -> i32 { let t = &(x, 2); let (a, b) = t; *a + *b }
+not-constant | const fn f(x: i32) -> i32 { let t = &(x, 2); let (a, b) = t; a + b }
+not-constant | const fn f(x: i32) -> i32 { let t = &(x, 2); match t { (a, b) => a + 1 } }
+not-constant | const fn f(x: Option<&i32>) -> i32 { match x { Some(a) => a + 1, None => 0 } }
+not-constant | const fn f(x: Option<&i32>) -> i32 { if let Some(a) = x { a + 1 } else { 0 } }
+not-constant | const fn f(x: Option<&i32>) -> i32 { let Some(a) = x else { return 0 }; 1 - a }
+not-constant | const fn f(x: &Option<i32>) -> i32 { match x { Some(a) => a * 2, None => 0 } }
+ok | const fn f(x: &Option<i32>) -> i32 { match x { Some(a) => *a * 2, None => 0 } }
+ok | const fn f(x: &Option<i32>) -> i32 { match x { &Some(a) => a * 2, None => 0 } }
+ok | const fn f(x: &Option<i32>) -> bool { match x { Some(a) => *a > 2, None => false } }
+not-constant | const fn f(x: &Option<i32>) -> bool { match x { Some(a) => a > &2, None => false } }
+not-constant | const fn f(x: &Option<i32>) -> bool { match x { Some(a) if a == &2 => true, _ => false } }
+ok | const fn f(x: &Option<i32>) -> bool { matches!(x, Some(a) if *a == 2) }
+not-constant | struct S { a: i32 } const fn f(s: &S) -> i32 { let S { a } = s; a + 1 }
+ok | struct S { a: i32 } const fn f(s: &S) -> i32 { let S { a } = s; *a + 1 }
+ok | struct S { a: i32 } const fn f(s: &S) -> i32 { s.a + 1 }
+not-constant | struct S<'a> { a: &'a i32 } const fn f(s: &S) -> i32 { s.a + 1 }
+ok | struct S<'a> { a: &'a i32 } const fn f(s: &S) -> i32 { *s.a + 1 }
+not-constant | const fn f(s: &[i32]) -> i32 { match s { [a, ..] => a + 1, _ => 0 } }
+ok | const fn f(s: &[i32]) -> i32 { match s { [a, ..] => *a + 1, _ => 0 } }
+not-constant | const fn f(s: &[i32]) -> i32 { let ref a = s[0]; a + 1 }
+not-constant | const fn f(s: &mut i32) -> i32 { let a = &*s; a + 1 }
+not-constant | const fn f(x: i32) -> i32 { let a; a = &x; a + 1 }
+not-constant | const fn f(x: i32) -> i32 { let a = if x > 1 { &x } else { &2 }; a + 1 }
+not-constant | const fn f(x: &bool) -> bool { !x }
+not-constant | const fn f(x: &bool, y: bool) -> bool { x & y }
+ok | const fn f(x: &bool, y: bool) -> bool { *x && y }
+not-constant | const fn f(x: &mut i32, y: &i32) { *x += y }
+ok | const fn f(x: &mut i32, y: &i32) { *x += *y }
+ok | const fn f(x: &mut (i32, i32)) { let (a, b) = x; *a += *b }
+unsupported | const fn f(x: &mut (i32, i32)) { let (a, b) = x; *a += &*b }
+not-constant | const fn f(x: [&i32; 2]) -> i32 { x[0] + x[1] }
+ok | const fn f(x: &[i32; 2]) -> i32 { x[0] + x[1] }
+not-constant | const fn f<T: Copy + std::ops::Add<Output = T>>(x: T) -> T { x + x }
+not-constant | const fn f<T: PartialEq>(x: T) -> bool { x == x }
+ok | const fn f<T: Copy>(x: &T) -> T { *x }
+not-constant | const X: i32 = { let (a, b) = (&1, 2); a + b };
+not-constant | const X: i32 = { let t = (&1, 2); t.0 + t.1 };
+not-constant | static X: i32 = { let (a, b) = (&1, 2); a + b };
+not-constant | static X: i32 = match Some(&1) { Some(a) => a + 1, None => 0 };
+not-constant | struct S; impl S { const X: i32 = { let (a, b) = (&1, 2); a + b }; }
+not-constant | struct S<T>(T); impl<T> S<T> { const X: i32 = { let (a, b) = (&1, 2); a + b }; }
+not-constant | trait T { const X: i32 = { let (a, b) = (&1, 2); a + b }; }
+not-constant | trait T { const Y: i32; const X: i32 = match &Self::Y { a => a + 1 }; }
+not-constant | struct S<T>(T); impl<T> S<T> { const fn f(x: &(i32, i32)) -> i32 { let (a, b) = x; a + b } }
+not-constant | #[derive(PartialEq, Clone, Copy)] enum E { A, B } const X: bool = E::A == E::B;
+not-constant | #[derive(PartialEq, Clone, Copy)] struct E(i32); const fn f(a: E, b: E) -> bool { a == b }
+not-constant | const fn f(a: (i32, i32), b: (i32, i32)) -> bool { a == b }
+not-constant | const fn f(a: [i32; 2], b: [i32; 2]) -> bool { a == b }
+not-constant | const fn f(a: Option<i32>, b: Option<i32>) -> bool { a == b }
+not-constant | const fn f(a: &str, b: &str) -> bool { let t = (a, b); let (c, d) = t; c == d }
+not-constant | const fn f(a: &i32, b: &i32) -> bool { let t = (a, b); t.0 < t.1 }
+ok | const fn f(a: &i32, b: &i32) -> bool { let t = (a, b); *t.0 < *t.1 }
+not-constant | const fn f(a: u32) -> u32 { let s = (&a, 1); a << s.0 }
+not-constant | const fn f(a: u32) -> u32 { let s = (&a, 1); let mut b = 1; b <<= s.0; b }
+not-constant | const fn f(a: ()) -> bool { a == () }
+ok | const fn f(a: char, b: char) -> bool { a == b && a < 'z' }
+ok | const fn f(a: f64, b: f64) -> f64 { -a + b * 2.0 }
+not-constant | struct A(i32); impl std::ops::Add for A { type Output = A; fn add(self, o: A) -> A { A(self.0 + o.0) } } const fn f(a: A, b: A) -> A { a + b }
+not-constant | struct A(i32); impl std::ops::Neg for A { type Output = A; fn neg(self) -> A { A(-self.0) } } const X: A = -A(1);
+not-constant | struct A(i32); impl std::ops::Index<usize> for A { type Output = i32; fn index(&self, i: usize) -> &i32 { &self.0 } } const fn f(a: &A) -> i32 { a[0] }
+not-constant | struct A(i32); impl std::ops::AddAssign<i32> for A { fn add_assign(&mut self, o: i32) { self.0 += o } } const fn f(a: &mut A) { *a += 1 }

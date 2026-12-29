@@ -245,6 +245,8 @@ pub const FSUB: u32 = 0x1E60_3800;
 pub const FMUL: u32 = 0x1E60_0800;
 pub const FDIV: u32 = 0x1E60_1800;
 pub const fn fp3(op: u32, d: u32, n: u32, m: u32) -> u32 { op | m << 16 | n << 5 | d }
+/// Fused multiply-add: `d = n * m + a` (double; pass through `fp_s` for single).
+pub const fn fmadd(d: u32, n: u32, m: u32, a: u32) -> u32 { 0x1F40_0000 | m << 16 | a << 10 | n << 5 | d }
 // Opcodes for `fp2`: d = op n.
 pub const FMOV: u32 = 0x1E60_4000;
 pub const FABS: u32 = 0x1E60_C000;
