@@ -978,7 +978,6 @@ impl f64 {
     pub fn exp2(self) -> f64 { c_exp2(self) }
     pub fn exp_m1(self) -> f64 { c_expm1(self) }
     pub fn ln_1p(self) -> f64 { c_log1p(self) }
-    pub fn cbrt(self) -> f64 { c_cbrt(self) }
     pub fn hypot(self, other: f64) -> f64 { c_hypot(self, other) }
     pub fn mul_add(self, by: f64, add: f64) -> f64 { fma_f64(self, by, add) }
 }
@@ -1048,7 +1047,6 @@ impl f32 {
     pub fn exp2(self) -> f32 { c_exp2f(self) }
     pub fn exp_m1(self) -> f32 { c_expm1f(self) }
     pub fn ln_1p(self) -> f32 { c_log1pf(self) }
-    pub fn cbrt(self) -> f32 { c_cbrtf(self) }
     pub fn hypot(self, other: f32) -> f32 { c_hypotf(self, other) }
     pub fn mul_add(self, by: f32, add: f32) -> f32 { fma_f32(self, by, add) }
 }

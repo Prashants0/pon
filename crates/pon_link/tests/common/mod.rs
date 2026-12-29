@@ -99,24 +99,43 @@ pub fn start_with_result() -> CompiledFn {
 
 /// x0 = message, x1 = FnLine, x2 = line within the function, x3 = column.
 pub fn panic() -> CompiledFn {
-    Asm::new()
-        .op(load32(9, 1))
-        .op(add(9, 9, 2))
-        .op(sub_imm(SP, SP, 32))
-        .op(store(9, SP, 8))
-        .op(store(3, SP, 16))
-        .op(store(0, SP, 24))
-        .op(add_imm(8, 1, 4))
-        .op(load32(8, 8))
-        .op(add(8, 8, 1))
-        .op(store(8, SP, 0))
-        .op(movz(0, 2, 0))
-        .text(1, "panicked at %s:%u:%u:\n%s\n")
-        .bl(Target::Import(Import::Dprintf))
-        .op(movz(0, 101, 0))
-        .bl(Target::Import(Import::Exit))
-        .op(BRK)
-        .done()
+    if cfg!(target_os = "linux") {
+        Asm::new()
+            .op(load32(9, 1))
+            .op(add(9, 9, 2))
+            .op(mov(5, 0))
+            .op(mov(4, 3))
+            .op(mov(3, 9))
+            .op(add_imm(2, 1, 4))
+            .op(load32(2, 2))
+            .op(add(2, 2, 1))
+            .op(movz(0, 2, 0))
+            .text(1, "panicked at %s:%u:%u:\n%s\n")
+            .bl(Target::Import(Import::Dprintf))
+            .op(movz(0, 101, 0))
+            .bl(Target::Import(Import::Exit))
+            .op(BRK)
+            .done()
+    } else {
+        Asm::new()
+            .op(load32(9, 1))
+            .op(add(9, 9, 2))
+            .op(sub_imm(SP, SP, 32))
+            .op(store(9, SP, 8))
+            .op(store(3, SP, 16))
+            .op(store(0, SP, 24))
+            .op(add_imm(8, 1, 4))
+            .op(load32(8, 8))
+            .op(add(8, 8, 1))
+            .op(store(8, SP, 0))
+            .op(movz(0, 2, 0))
+            .text(1, "panicked at %s:%u:%u:\n%s\n")
+            .bl(Target::Import(Import::Dprintf))
+            .op(movz(0, 101, 0))
+            .bl(Target::Import(Import::Exit))
+            .op(BRK)
+            .done()
+    }
 }
 
 /// Owns what a `Program` borrows. Function n is SymId(n), on line 10 * n + 1, and the files take turns.
@@ -146,11 +165,18 @@ impl Owned {
 /// its own source line to x0, then calls the next; main prints the total.
 /// Branches and page references so cross the whole program.
 pub fn large(count: u32, words: usize) -> Owned {
-    let main = Asm::new()
-        .op(FRAME).op(movz(0, 0, 0)).bl(func(1))
-        .op(sub_imm(SP, SP, 16)).op(store(0, SP, 0))
-        .text(0, "total %llu\n").bl(Target::Import(Import::Printf))
-        .op(add_imm(SP, SP, 16)).op(UNFRAME).op(RET).done();
+    let main = if cfg!(target_os = "linux") {
+        Asm::new()
+            .op(FRAME).op(movz(0, 0, 0)).bl(func(1))
+            .op(mov(1, 0)).text(0, "total %llu\n").bl(Target::Import(Import::Printf))
+            .op(UNFRAME).op(RET).done()
+    } else {
+        Asm::new()
+            .op(FRAME).op(movz(0, 0, 0)).bl(func(1))
+            .op(sub_imm(SP, SP, 16)).op(store(0, SP, 0))
+            .text(0, "total %llu\n").bl(Target::Import(Import::Printf))
+            .op(add_imm(SP, SP, 16)).op(UNFRAME).op(RET).done()
+    };
     let mut funcs = vec![main];
     for n in 1..count {
         let mut a = Asm::new().op(FRAME).op(movz(1, n, 0)).op(add(0, 0, 1)).addr(2, Target::FnLine).op(load32(3, 2)).op(add(0, 0, 3));
