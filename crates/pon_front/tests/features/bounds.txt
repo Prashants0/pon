@@ -9,3 +9,10 @@ ok | fn f<T: PartialEq + PartialOrd + std::fmt::Debug>(a: T, b: T) { println!("{
 ok | fn main() { println!("{}", () == ()); println!("{}", println!("a") < println!("b")); assert_eq!((), ()); let v = vec![(), ()]; println!("{} {}", v == [(), ()], &() == &()); if v[0] == v[1] { println!("y") } }
 ok | fn main() { let mut v = vec![(), ()]; v.sort(); println!("{:?} {:?} {:?}", v.iter().max(), ().cmp(&()), ((), 1) < ((), 2)); println!("{:?}", v.contains(&())); }
 bad-operator | fn main() { println!("{}", () == 1); }
+ok | trait J { type I; } trait K: J where Self::I: { fn g(&self); } impl J for u8 { type I = i8; } impl K for u8 { fn g(&self) { println!("g"); } } fn main() { 1u8.g(); }
+ok | struct S<T: Iterator> where T::Item: { t: Option<T::Item> } fn main() { let s: S<std::ops::Range<u8>> = S { t: Some(1) }; println!("{:?}", s.t); }
+ok | struct S<T>(T); impl<T: Iterator> S<T> where T::Item: { fn n(self) -> usize { self.0.count() } } fn main() { println!("{}", S(0..3).n()); }
+ok | struct S<T>(T); impl<T: Iterator> S<T> { fn n(self) -> usize where T::Item:, Vec<T::Item>: { self.0.count() } } fn main() { println!("{}", S(0..3).n()); }
+ok | fn f<J: Iterator>(t: J) -> impl Iterator<Item = J::Item> where J::Item: { t } fn main() { println!("{}", f(0..4).count()); }
+ok | fn f<J: Iterator>(t: J) -> Option<J::Item> where J::Item: { let mut t = t; t.next() } fn main() { println!("{:?}", f(vec![String::from("a")].into_iter())); println!("{:?}", f(["b"].iter())); }
+ok | fn f<'a, J: Iterator<Item = &'a str>>(t: J) -> usize where J::Item: { t.map(|x| x.len()).sum() } fn main() { let s = String::from("a bc"); println!("{:?}", f(s.split(' '))); }

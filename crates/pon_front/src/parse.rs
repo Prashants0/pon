@@ -700,7 +700,43 @@ impl<'a> Parser<'a> {
         self.stop(d)
     }
 
+    /// The value of a statement or of an arm is read. In it, a block behind a `..` ends what stands there, and one behind
+    /// a sign is neither called nor indexed: rustc refuses `.. { x } * 2;` and `-{ a }[0];`, which are fine elsewhere.
+    #[inline]
+    fn whole_value(&mut self, e: u32) {
+        let n = &self.nodes[e as usize];
+        if n.kind == K::Range || matches!(self.lx.src.get(n.start as usize), Some(b'-' | b'!' | b'&' | b'*')) { self.no_block_operand(e, false) }
+    }
+    #[cold]
+    fn no_block_operand(&mut self, mut e: u32, behind_range: bool) {
+        loop {
+            let n = self.nodes[e as usize];
+            if n.flags & PAREN != 0 { return }
+            let ends = match n.kind {
+                K::Range => {
+                    if n.b != NONE { self.no_block_operand(n.b, true) }
+                    if n.a == NONE { return }
+                    false
+                }
+                K::Bin | K::And | K::Or | K::Cast => behind_range,
+                K::Index | K::Part | K::Invoke => true,
+                K::Neg | K::Not | K::Deref | K::Ref | K::Field | K::Method | K::Try | K::Assign | K::AssignOp => false,
+                _ => return,
+            };
+            e = n.a;
+            let b = self.nodes[e as usize];
+            if !ends || b.flags & PAREN != 0 || !matches!(b.kind, K::Block | K::If | K::While | K::For | K::Loop | K::Match) { continue }
+            let s = self.src(b.start, b.end);
+            // What a macro of the library is made of does not look like one.
+            let word = s.iter().take_while(|c| c.is_ascii_alphanumeric() || **c == b'_').count();
+            if !matches!(&s[..word], b"" | b"if" | b"while" | b"for" | b"loop" | b"match") { return }
+            let fix = Fix { description: "add parentheses".into(), start: b.start, end: b.end, replacement: format!("({})", String::from_utf8_lossy(s)) };
+            return self.soft("syntax", b.start, b.end, "in a statement, nothing but `.` or `?` can follow the `}` of this; put it in parentheses".into(), Some(fix));
+        }
+    }
+
     fn end_stmt(&mut self, e: u32) -> (u32, bool) {
+        self.whole_value(e);
         if self.lx.tok == T::RBrace { return (e, true) }
         self.nodes[e as usize].flags |= SEMI;
         self.semi();
@@ -891,7 +927,13 @@ impl<'a> Parser<'a> {
                 T::OrOr => 3,
                 T::Eq | T::PlusEq | T::MinusEq | T::StarEq | T::SlashEq | T::PercentEq | T::AndEq | T::OrEq
                 | T::CaretEq | T::ShlEq | T::ShrEq => 1,
-                T::DotDot if min <= 2 => { lhs = self.range(lhs); continue }
+                T::DotDot if min <= 2 => {
+                    // Nothing goes on after a range: `1..2..` is none.
+                    let l = &self.nodes[lhs as usize];
+                    if l.kind == K::Range && l.flags & PAREN == 0 { return lhs }
+                    lhs = self.range(lhs);
+                    continue;
+                }
                 T::LArrow if min <= 5 => {
                     let (s, e) = (self.lx.start, self.lx.end);
                     let fix = Fix { description: "add a space".into(), start: s, end: e, replacement: "< -".into() };

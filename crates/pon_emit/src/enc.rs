@@ -196,20 +196,40 @@ mod tests {
     use super::*;
     use std::process::Command;
 
+    #[cfg(target_arch = "aarch64")]
     fn assemble(text: &str) -> Vec<u32> {
         let dir = std::env::temp_dir().join(format!("pon-emit-enc-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let (src, obj) = (dir.join("t.s"), dir.join("t.o"));
         std::fs::write(&src, text).unwrap();
-        let out = Command::new("as").args(["-arch", "arm64", "-o"]).arg(&obj).arg(&src).output().unwrap();
+        let mut cmd = Command::new("as");
+        if cfg!(target_os = "macos") { cmd.args(["-arch", "arm64"]); }
+        let out = cmd.arg("-o").arg(&obj).arg(&src).output().unwrap();
         assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
-        let dump = Command::new("otool").args(["-t", "-X"]).arg(&obj).output().unwrap();
+        let mut words = vec![];
+        if cfg!(target_os = "macos") {
+            let dump = Command::new("otool").args(["-t", "-X"]).arg(&obj).output().unwrap();
+            for line in String::from_utf8(dump.stdout).unwrap().lines() {
+                words.extend(line.split_whitespace().skip(1).map(|w| u32::from_str_radix(w, 16).unwrap()));
+            }
+        } else {
+            let dump = Command::new("objdump").args(["-d"]).arg(&obj).output().unwrap();
+            for line in String::from_utf8(dump.stdout).unwrap().lines() {
+                let mut parts = line.split_whitespace();
+                if parts.next().is_some_and(|a| a.ends_with(':'))
+                    && let Some(hex) = parts.next()
+                    && hex.len() == 8
+                    && let Ok(w) = u32::from_str_radix(hex, 16)
+                {
+                    words.push(w);
+                }
+            }
+        }
         std::fs::remove_dir_all(&dir).unwrap();
-        String::from_utf8(dump.stdout).unwrap().lines()
-            .flat_map(|l| l.split_whitespace().skip(1).map(|w| u32::from_str_radix(w, 16).unwrap()).collect::<Vec<_>>())
-            .collect()
+        words
     }
 
+    #[cfg(target_arch = "aarch64")]
     #[test]
     fn matches_the_system_assembler() {
         let mut cases: Vec<(u32, String)> = vec![];

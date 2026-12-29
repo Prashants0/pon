@@ -72,7 +72,11 @@ impl Real {
 }
 impl Stages for Real {
     type Sigs = pon_front::Sigs;
-    fn new_sigs(&self) -> Self::Sigs { crate::install_pre(); pon_front::Sigs::new() }
+    fn new_sigs(&self) -> Self::Sigs {
+        crate::install_pre();
+        pon_front::set_target(self.platform);
+        pon_front::Sigs::new()
+    }
     fn intern(&self, sigs: &mut Self::Sigs, name: &str) -> SymId { sigs.intern(name) }
     fn set(&self, sigs: &mut Self::Sigs, sym: SymId, sig: Option<Sig>) { sigs.set(sym, sig) }
     fn origins(&self, sigs: &mut Self::Sigs, map: Option<&pon_front::macros::Map>, items: &[Item]) { sigs.set_origins(map, items) }
@@ -85,9 +89,10 @@ impl Stages for Real {
     fn compile(&self, f: &IrFn) -> CompiledFn { pon_codegen::compile_fn_for(f, self.platform) }
     fn is_provided(&self, sym: SymId, sigs: &Self::Sigs) -> bool { pon_front::is_provided(sym, sigs) }
     fn provide(&self, sym: SymId, sigs: &Self::Sigs) -> Option<Provided> {
+        let make = || pon_front::provide(sym, sigs).map(|low| Provided { ir: Arc::new(low.ir), callees: low.callees, uses: low.uses });
+        if self.platform != Platform::host() { return make(); }
         // The library is the same for every program, so this and its code are made once per process.
         static LIBRARY: [OnceLock<Option<Provided>>; pon_front::LIBRARY as usize] = [const { OnceLock::new() }; pon_front::LIBRARY as usize];
-        let make = || pon_front::provide(sym, sigs).map(|low| Provided { ir: Arc::new(low.ir), callees: low.callees, uses: low.uses });
         match LIBRARY.get(sym.0 as usize) { Some(slot) => slot.get_or_init(make).clone(), None => make() }
     }
     fn compile_provided(&self, f: &IrFn) -> Arc<CompiledFn> {
