@@ -1,0 +1,179 @@
+// A place that is only named (`let _ = x`, `_ = x`, `match x { _ => .. }`) is not read, but all that its variable borrowed must still be there.
+borrowed-too-short | #[allow(unused)] fn main() { let r; { let s = String::from("a"); r = &s; } let _ = r;  println!("k"); }
+borrowed-too-short | #[allow(unused)] fn main() { let r; { let s = String::from("a"); r = &s; } _ = r;  println!("k"); }
+borrowed-too-short | #[allow(unused)] fn main() { let r; { let s = String::from("a"); r = &s; } match r { _ => {} }  println!("k"); }
+borrowed-too-short | #[allow(unused)] fn main() { let r; { let s = String::from("a"); r = &s; } if let _ = r {}  println!("k"); }
+borrowed-too-short | #[allow(unused)] fn main() { let r; { let s = String::from("a"); r = &s; } match r { _ if true => {} _ => {} }  println!("k"); }
+borrowed-too-short | #[allow(unused)] fn main() { let r; { let s = String::from("a"); r = &s; } while let _ = r { break; }  println!("k"); }
+unsupported | #[allow(unused)] fn main() { let r; { let s = String::from("a"); r = &s; } (_, _) = (r, 1);  println!("k"); }
+borrowed-too-short | #[allow(unused)] fn main() { let r; { let s = String::from("a"); r = &s; } let (_, _y) = (&r, 1);  println!("k"); }
+borrowed-too-short | #[allow(unused)] fn main() { let r; { let s = String::from("a"); r = &s; } let _ = *r;  println!("k"); }
+borrowed-too-short | #[allow(unused)] fn main() { let r; { let s = String::from("a"); r = &s; } _ = *r;  println!("k"); }
+borrowed-too-short | #[allow(unused)] fn main() { let r; { let s = String::from("a"); r = &s; } match *r { _ => {} }  println!("k"); }
+borrowed-too-short | #[allow(unused)] fn main() { let r; { let s = String::from("a"); r = &s; } if let _ = *r {}  println!("k"); }
+borrowed-too-short | #[allow(unused)] fn main() { let r; { let s = String::from("a"); r = &s; } match *r { _ if true => {} _ => {} }  println!("k"); }
+borrowed-too-short | #[allow(unused)] fn main() { let r; { let s = String::from("a"); r = &s; } while let _ = *r { break; }  println!("k"); }
+unsupported | #[allow(unused)] fn main() { let r; { let s = String::from("a"); r = &s; } (_, _) = (*r, 1);  println!("k"); }
+borrowed-too-short | #[allow(unused)] fn main() { let r; { let s = String::from("a"); r = &s; } let (_, _y) = (&*r, 1);  println!("k"); }
+borrowed-too-short | #[allow(unused)] fn main() { let r; { let s = String::from("a"); r = &s; } let _ = (*r);  println!("k"); }
+borrowed-too-short | #[allow(unused)] fn main() { let r; { let s = String::from("a"); r = &s; } _ = (*r);  println!("k"); }
+borrowed-too-short | #[allow(unused)] fn main() { let r; { let s = String::from("a"); r = &s; } match (*r) { _ => {} }  println!("k"); }
+borrowed-too-short | #[allow(unused)] fn main() { let r; { let s = String::from("a"); r = &s; } if let _ = (*r) {}  println!("k"); }
+borrowed-too-short | #[allow(unused)] fn main() { let r; { let s = String::from("a"); r = &s; } let _ = *&r;  println!("k"); }
+borrowed-too-short | #[allow(unused)] fn main() { let r; { let s = String::from("a"); r = &s; } _ = *&r;  println!("k"); }
+borrowed-too-short | #[allow(unused)] fn main() { let r; { let s = String::from("a"); r = &s; } match *&r { _ => {} }  println!("k"); }
+borrowed-too-short | #[allow(unused)] fn main() { let r; { let s = String::from("a"); r = &s; } if let _ = *&r {}  println!("k"); }
+borrow-conflict | #[allow(unused)] fn main() { let mut v = vec![1]; let r = &v[0]; v.push(1); let _ = r;  println!("k"); }
+borrow-conflict | #[allow(unused)] fn main() { let mut v = vec![1]; let r = &v[0]; v.push(1); _ = r;  println!("k"); }
+borrow-conflict | #[allow(unused)] fn main() { let mut v = vec![1]; let r = &v[0]; v.push(1); match r { _ => {} }  println!("k"); }
+borrow-conflict | #[allow(unused)] fn main() { let mut v = vec![1]; let r = &v[0]; v.push(1); if let _ = r {}  println!("k"); }
+borrow-conflict | #[allow(unused)] fn main() { let mut v = vec![1]; let r = &v[0]; v.push(1); let _ = *r;  println!("k"); }
+borrow-conflict | #[allow(unused)] fn main() { let mut v = vec![1]; let r = &v[0]; v.push(1); _ = *r;  println!("k"); }
+borrow-conflict | #[allow(unused)] fn main() { let mut v = vec![1]; let r = &v[0]; v.push(1); match *r { _ => {} }  println!("k"); }
+borrow-conflict | #[allow(unused)] fn main() { let mut v = vec![1]; let r = &v[0]; v.push(1); if let _ = *r {}  println!("k"); }
+borrow-conflict | #[allow(unused)] fn main() { let mut v = vec![1]; let t = (&v[0], 2); v.push(1); let _ = t;  println!("k"); }
+borrow-conflict | #[allow(unused)] fn main() { let mut v = vec![1]; let t = (&v[0], 2); v.push(1); _ = t;  println!("k"); }
+borrow-conflict | #[allow(unused)] fn main() { let mut v = vec![1]; let t = (&v[0], 2); v.push(1); match t { _ => {} }  println!("k"); }
+borrow-conflict | #[allow(unused)] fn main() { let mut v = vec![1]; let t = (&v[0], 2); v.push(1); if let _ = t {}  println!("k"); }
+borrow-conflict | #[allow(unused)] fn main() { let mut v = vec![1]; let t = (&v[0], 2); v.push(1); let _ = t.0;  println!("k"); }
+borrow-conflict | #[allow(unused)] fn main() { let mut v = vec![1]; let t = (&v[0], 2); v.push(1); _ = t.0;  println!("k"); }
+borrow-conflict | #[allow(unused)] fn main() { let mut v = vec![1]; let t = (&v[0], 2); v.push(1); match t.0 { _ => {} }  println!("k"); }
+borrow-conflict | #[allow(unused)] fn main() { let mut v = vec![1]; let t = (&v[0], 2); v.push(1); if let _ = t.0 {}  println!("k"); }
+borrow-conflict | #[allow(unused)] fn main() { let mut v = vec![1]; let t = (&v[0], 2); v.push(1); let _ = t.1;  println!("k"); }
+borrow-conflict | #[allow(unused)] fn main() { let mut v = vec![1]; let t = (&v[0], 2); v.push(1); _ = t.1;  println!("k"); }
+borrow-conflict | #[allow(unused)] fn main() { let mut v = vec![1]; let t = (&v[0], 2); v.push(1); match t.1 { _ => {} }  println!("k"); }
+borrow-conflict | #[allow(unused)] fn main() { let mut v = vec![1]; let t = (&v[0], 2); v.push(1); if let _ = t.1 {}  println!("k"); }
+borrow-conflict | #[allow(unused)] fn main() { let mut v = vec![1]; let t = (&v[0], 2); v.push(1); let _ = *t.0;  println!("k"); }
+borrow-conflict | #[allow(unused)] fn main() { let mut v = vec![1]; let t = (&v[0], 2); v.push(1); _ = *t.0;  println!("k"); }
+borrow-conflict | #[allow(unused)] fn main() { let mut v = vec![1]; let t = (&v[0], 2); v.push(1); match *t.0 { _ => {} }  println!("k"); }
+borrow-conflict | #[allow(unused)] fn main() { let mut v = vec![1]; let t = (&v[0], 2); v.push(1); if let _ = *t.0 {}  println!("k"); }
+borrow-conflict | #[allow(unused)] fn main() { let mut v = vec![1]; let t = [&v[0], &2]; v.push(1); let _ = t;  println!("k"); }
+borrow-conflict | #[allow(unused)] fn main() { let mut v = vec![1]; let t = [&v[0], &2]; v.push(1); _ = t;  println!("k"); }
+borrow-conflict | #[allow(unused)] fn main() { let mut v = vec![1]; let t = [&v[0], &2]; v.push(1); match t { _ => {} }  println!("k"); }
+borrow-conflict | #[allow(unused)] fn main() { let mut v = vec![1]; let t = [&v[0], &2]; v.push(1); if let _ = t {}  println!("k"); }
+borrow-conflict | #[allow(unused)] fn main() { let mut v = vec![1]; let t = [&v[0], &2]; v.push(1); let _ = t[1];  println!("k"); }
+borrow-conflict | #[allow(unused)] fn main() { let mut v = vec![1]; let t = [&v[0], &2]; v.push(1); _ = t[1];  println!("k"); }
+borrow-conflict | #[allow(unused)] fn main() { let mut v = vec![1]; let t = [&v[0], &2]; v.push(1); match t[1] { _ => {} }  println!("k"); }
+borrow-conflict | #[allow(unused)] fn main() { let mut v = vec![1]; let t = [&v[0], &2]; v.push(1); if let _ = t[1] {}  println!("k"); }
+borrow-conflict | #[allow(unused)] fn main() { struct Q<'a> { a: &'a i32, b: i32 } let mut v = vec![1]; let q = Q { a: &v[0], b: 1 }; v.push(1); let _ = q;  println!("k"); }
+borrow-conflict | #[allow(unused)] fn main() { struct Q<'a> { a: &'a i32, b: i32 } let mut v = vec![1]; let q = Q { a: &v[0], b: 1 }; v.push(1); _ = q;  println!("k"); }
+borrow-conflict | #[allow(unused)] fn main() { struct Q<'a> { a: &'a i32, b: i32 } let mut v = vec![1]; let q = Q { a: &v[0], b: 1 }; v.push(1); match q { _ => {} }  println!("k"); }
+borrow-conflict | #[allow(unused)] fn main() { struct Q<'a> { a: &'a i32, b: i32 } let mut v = vec![1]; let q = Q { a: &v[0], b: 1 }; v.push(1); if let _ = q {}  println!("k"); }
+borrow-conflict | #[allow(unused)] fn main() { struct Q<'a> { a: &'a i32, b: i32 } let mut v = vec![1]; let q = Q { a: &v[0], b: 1 }; v.push(1); let _ = q.b;  println!("k"); }
+borrow-conflict | #[allow(unused)] fn main() { struct Q<'a> { a: &'a i32, b: i32 } let mut v = vec![1]; let q = Q { a: &v[0], b: 1 }; v.push(1); _ = q.b;  println!("k"); }
+borrow-conflict | #[allow(unused)] fn main() { struct Q<'a> { a: &'a i32, b: i32 } let mut v = vec![1]; let q = Q { a: &v[0], b: 1 }; v.push(1); match q.b { _ => {} }  println!("k"); }
+borrow-conflict | #[allow(unused)] fn main() { struct Q<'a> { a: &'a i32, b: i32 } let mut v = vec![1]; let q = Q { a: &v[0], b: 1 }; v.push(1); if let _ = q.b {}  println!("k"); }
+borrow-conflict | #[allow(unused)] fn main() { struct Q<'a> { a: &'a i32, b: i32 } let mut v = vec![1]; let q = Q { a: &v[0], b: 1 }; v.push(1); let _ = q.a;  println!("k"); }
+borrow-conflict | #[allow(unused)] fn main() { struct Q<'a> { a: &'a i32, b: i32 } let mut v = vec![1]; let q = Q { a: &v[0], b: 1 }; v.push(1); _ = q.a;  println!("k"); }
+borrow-conflict | #[allow(unused)] fn main() { struct Q<'a> { a: &'a i32, b: i32 } let mut v = vec![1]; let q = Q { a: &v[0], b: 1 }; v.push(1); match q.a { _ => {} }  println!("k"); }
+borrow-conflict | #[allow(unused)] fn main() { struct Q<'a> { a: &'a i32, b: i32 } let mut v = vec![1]; let q = Q { a: &v[0], b: 1 }; v.push(1); if let _ = q.a {}  println!("k"); }
+ok | #[allow(unused)] fn main() { struct Q { b: String } let q = Q { b: String::new() }; drop(q); let _ = q;  println!("k"); }
+ok | #[allow(unused)] fn main() { struct Q { b: String } let q = Q { b: String::new() }; drop(q); _ = q;  println!("k"); }
+ok | #[allow(unused)] fn main() { struct Q { b: String } let q = Q { b: String::new() }; drop(q); match q { _ => {} }  println!("k"); }
+ok | #[allow(unused)] fn main() { struct Q { b: String } let q = Q { b: String::new() }; drop(q); if let _ = q {}  println!("k"); }
+ok | #[allow(unused)] fn main() { struct Q { b: String } let q = Q { b: String::new() }; drop(q); let _ = q.b;  println!("k"); }
+ok | #[allow(unused)] fn main() { struct Q { b: String } let q = Q { b: String::new() }; drop(q); _ = q.b;  println!("k"); }
+ok | #[allow(unused)] fn main() { struct Q { b: String } let q = Q { b: String::new() }; drop(q); match q.b { _ => {} }  println!("k"); }
+ok | #[allow(unused)] fn main() { struct Q { b: String } let q = Q { b: String::new() }; drop(q); if let _ = q.b {}  println!("k"); }
+ok | #[allow(unused)] fn main() { let mut q = vec![1]; let r = &mut q; let p = &mut *r; let _ = r;  p.push(1); println!("k"); }
+ok | #[allow(unused)] fn main() { let mut q = vec![1]; let r = &mut q; let p = &mut *r; _ = r;  p.push(1); println!("k"); }
+ok | #[allow(unused)] fn main() { let mut q = vec![1]; let r = &mut q; let p = &mut *r; match r { _ => {} }  p.push(1); println!("k"); }
+ok | #[allow(unused)] fn main() { let mut q = vec![1]; let r = &mut q; let p = &mut *r; if let _ = r {}  p.push(1); println!("k"); }
+ok | #[allow(unused)] fn main() { let mut q = vec![1]; let r = &mut q; let p = &mut *r; let _ = *r;  p.push(1); println!("k"); }
+ok | #[allow(unused)] fn main() { let mut q = vec![1]; let r = &mut q; let p = &mut *r; _ = *r;  p.push(1); println!("k"); }
+ok | #[allow(unused)] fn main() { let mut q = vec![1]; let r = &mut q; let p = &mut *r; match *r { _ => {} }  p.push(1); println!("k"); }
+ok | #[allow(unused)] fn main() { let mut q = vec![1]; let r = &mut q; let p = &mut *r; if let _ = *r {}  p.push(1); println!("k"); }
+borrow-conflict | #[allow(unused)] fn main() { let mut q = vec![1]; let r = &mut q; let p = &mut *r; let _ = r.len();  p.push(1); println!("k"); }
+borrow-conflict | #[allow(unused)] fn main() { let mut q = vec![1]; let r = &mut q; let p = &mut *r; _ = r.len();  p.push(1); println!("k"); }
+borrow-conflict | #[allow(unused)] fn main() { let mut q = vec![1]; let r = &mut q; let p = &mut *r; match r.len() { _ => {} }  p.push(1); println!("k"); }
+borrow-conflict | #[allow(unused)] fn main() { let mut q = vec![1]; let r = &mut q; let p = &mut *r; if let _ = r.len() {}  p.push(1); println!("k"); }
+ok | #[allow(unused)] fn main() { struct Q { b: i32 } let mut q = Q { b: 1 }; let p = &mut q; let _ = q.b;  p.b = 1; println!("k"); }
+ok | #[allow(unused)] fn main() { struct Q { b: i32 } let mut q = Q { b: 1 }; let p = &mut q; _ = q.b;  p.b = 1; println!("k"); }
+ok | #[allow(unused)] fn main() { struct Q { b: i32 } let mut q = Q { b: 1 }; let p = &mut q; match q.b { _ => {} }  p.b = 1; println!("k"); }
+ok | #[allow(unused)] fn main() { struct Q { b: i32 } let mut q = Q { b: 1 }; let p = &mut q; if let _ = q.b {}  p.b = 1; println!("k"); }
+ok | #[allow(unused)] fn main() { struct Q { b: i32 } let mut q = Q { b: 1 }; let p = &mut q; let _ = q;  p.b = 1; println!("k"); }
+ok | #[allow(unused)] fn main() { struct Q { b: i32 } let mut q = Q { b: 1 }; let p = &mut q; _ = q;  p.b = 1; println!("k"); }
+ok | #[allow(unused)] fn main() { struct Q { b: i32 } let mut q = Q { b: 1 }; let p = &mut q; match q { _ => {} }  p.b = 1; println!("k"); }
+ok | #[allow(unused)] fn main() { struct Q { b: i32 } let mut q = Q { b: 1 }; let p = &mut q; if let _ = q {}  p.b = 1; println!("k"); }
+ok | #[allow(unused)] fn main() { let q: String; let _ = q;  println!("k"); }
+ok | #[allow(unused)] fn main() { let q: String; _ = q;  println!("k"); }
+ok | #[allow(unused)] fn main() { let mut s = String::new(); let mut r = &s; s.push('a'); r = &s; let _ = r;  println!("k"); }
+ok | #[allow(unused)] fn main() { let mut s = String::new(); let mut r = &s; s.push('a'); r = &s; _ = r;  println!("k"); }
+ok | #[allow(unused)] fn main() { let mut s = String::new(); let mut r = &s; s.push('a'); r = &s; match r { _ => {} }  println!("k"); }
+ok | #[allow(unused)] fn main() { let mut s = String::new(); let mut r = &s; s.push('a'); r = &s; if let _ = r {}  println!("k"); }
+borrow-conflict | #[allow(unused)] fn main() { let mut s = String::new(); let r = &s; let c = move || r.len(); s.push('a'); let _ = c;  println!("k"); }
+borrow-conflict | #[allow(unused)] fn main() { let mut s = String::new(); let r = &s; let c = move || r.len(); s.push('a'); _ = c;  println!("k"); }
+borrow-conflict | #[allow(unused)] fn main() { let mut s = String::new(); let r = &s; let c = move || r.len(); s.push('a'); match c { _ => {} }  println!("k"); }
+borrow-conflict | #[allow(unused)] fn main() { let mut s = String::new(); let r = &s; let c = move || r.len(); s.push('a'); if let _ = c {}  println!("k"); }
+borrow-conflict | #[allow(unused)] fn main() { let mut s = String::new(); let r = &s; let b = Box::new(r); s.push('a'); let _ = b;  println!("k"); }
+borrow-conflict | #[allow(unused)] fn main() { let mut s = String::new(); let r = &s; let b = Box::new(r); s.push('a'); _ = b;  println!("k"); }
+borrow-conflict | #[allow(unused)] fn main() { let mut s = String::new(); let r = &s; let b = Box::new(r); s.push('a'); match b { _ => {} }  println!("k"); }
+borrow-conflict | #[allow(unused)] fn main() { let mut s = String::new(); let r = &s; let b = Box::new(r); s.push('a'); if let _ = b {}  println!("k"); }
+borrow-conflict | #[allow(unused)] fn main() { let mut s = String::new(); let r = &s; let b = Box::new(r); s.push('a'); let _ = *b;  println!("k"); }
+borrow-conflict | #[allow(unused)] fn main() { let mut s = String::new(); let r = &s; let b = Box::new(r); s.push('a'); _ = *b;  println!("k"); }
+borrow-conflict | #[allow(unused)] fn main() { let mut s = String::new(); let r = &s; let b = Box::new(r); s.push('a'); match *b { _ => {} }  println!("k"); }
+borrow-conflict | #[allow(unused)] fn main() { let mut s = String::new(); let r = &s; let b = Box::new(r); s.push('a'); if let _ = *b {}  println!("k"); }
+borrow-conflict | #[allow(unused)] fn main() { let mut s = String::new(); let r = &s; let b = Box::new(r); s.push('a'); let _ = **b;  println!("k"); }
+borrow-conflict | #[allow(unused)] fn main() { let mut s = String::new(); let r = &s; let b = Box::new(r); s.push('a'); _ = **b;  println!("k"); }
+borrow-conflict | #[allow(unused)] fn main() { let mut s = String::new(); let r = &s; let b = Box::new(r); s.push('a'); match **b { _ => {} }  println!("k"); }
+borrow-conflict | #[allow(unused)] fn main() { let mut s = String::new(); let r = &s; let b = Box::new(r); s.push('a'); if let _ = **b {}  println!("k"); }
+borrow-conflict | #[allow(unused)] fn main() { let mut s = String::new(); let r = Box::new(&s); drop(r); s.push('a'); let _ = r;  println!("k"); }
+borrow-conflict | #[allow(unused)] fn main() { let mut s = String::new(); let r = Box::new(&s); drop(r); s.push('a'); _ = r;  println!("k"); }
+borrow-conflict | #[allow(unused)] fn main() { let mut s = String::new(); let r = Box::new(&s); drop(r); s.push('a'); match r { _ => {} }  println!("k"); }
+borrow-conflict | #[allow(unused)] fn main() { let mut s = String::new(); let r = Box::new(&s); drop(r); s.push('a'); if let _ = r {}  println!("k"); }
+borrow-conflict | #[allow(unused)] fn main() { let mut s = String::new(); let r = Some(&s); s.push('a'); let _ = r;  println!("k"); }
+borrow-conflict | #[allow(unused)] fn main() { let mut s = String::new(); let r = Some(&s); s.push('a'); _ = r;  println!("k"); }
+borrow-conflict | #[allow(unused)] fn main() { let mut s = String::new(); let r = Some(&s); s.push('a'); match r { _ => {} }  println!("k"); }
+borrow-conflict | #[allow(unused)] fn main() { let mut s = String::new(); let r = Some(&s); s.push('a'); if let _ = r {}  println!("k"); }
+borrow-conflict | #[allow(unused)] fn main() { let mut s = String::new(); let r = &mut s; let k = &mut *r; r.push('a'); let _ = k;  println!("k"); }
+borrow-conflict | #[allow(unused)] fn main() { let mut s = String::new(); let r = &mut s; let k = &mut *r; r.push('a'); _ = k;  println!("k"); }
+borrow-conflict | #[allow(unused)] fn main() { let mut s = String::new(); let r = &mut s; let k = &mut *r; r.push('a'); match k { _ => {} }  println!("k"); }
+borrow-conflict | #[allow(unused)] fn main() { let mut s = String::new(); let r = &mut s; let k = &mut *r; r.push('a'); if let _ = k {}  println!("k"); }
+borrow-conflict | #[allow(unused)] fn main() { let mut s = String::new(); let r = &mut s; let k = &mut *r; r.push('a'); let _ = *k;  println!("k"); }
+borrow-conflict | #[allow(unused)] fn main() { let mut s = String::new(); let r = &mut s; let k = &mut *r; r.push('a'); _ = *k;  println!("k"); }
+borrow-conflict | #[allow(unused)] fn main() { let mut s = String::new(); let r = &mut s; let k = &mut *r; r.push('a'); match *k { _ => {} }  println!("k"); }
+borrow-conflict | #[allow(unused)] fn main() { let mut s = String::new(); let r = &mut s; let k = &mut *r; r.push('a'); if let _ = *k {}  println!("k"); }
+assign-while-borrowed | #[allow(unused)] fn main() { let mut s = 1; let r = &s; s = 2; let _ = r;  println!("k"); }
+assign-while-borrowed | #[allow(unused)] fn main() { let mut s = 1; let r = &s; s = 2; _ = r;  println!("k"); }
+assign-while-borrowed | #[allow(unused)] fn main() { let mut s = 1; let r = &s; s = 2; match r { _ => {} }  println!("k"); }
+assign-while-borrowed | #[allow(unused)] fn main() { let mut s = 1; let r = &s; s = 2; if let _ = r {}  println!("k"); }
+assign-while-borrowed | #[allow(unused)] fn main() { let mut s = 1; let r = &s; s = 2; let _ = *r;  println!("k"); }
+assign-while-borrowed | #[allow(unused)] fn main() { let mut s = 1; let r = &s; s = 2; _ = *r;  println!("k"); }
+assign-while-borrowed | #[allow(unused)] fn main() { let mut s = 1; let r = &s; s = 2; match *r { _ => {} }  println!("k"); }
+assign-while-borrowed | #[allow(unused)] fn main() { let mut s = 1; let r = &s; s = 2; if let _ = *r {}  println!("k"); }
+ok | #[allow(unused)] fn main() { let mut s = 1; let r = &s; s = 2; let _ = s;  println!("k"); }
+ok | #[allow(unused)] fn main() { let mut s = 1; let r = &s; s = 2; _ = s;  println!("k"); }
+ok | #[allow(unused)] fn main() { let mut s = 1; let r = &s; s = 2; match s { _ => {} }  println!("k"); }
+ok | #[allow(unused)] fn main() { let mut s = 1; let r = &s; s = 2; if let _ = s {}  println!("k"); }
+borrow-conflict | #[allow(unused)] fn main() { let mut v = vec![1]; let t = (&v[0], 2); v.push(1); let (_, _) = t; println!("k"); }
+borrow-conflict | #[allow(unused)] fn main() { let mut v = vec![1]; let t = (&v[0], 2); v.push(1); let (a, _) = t; println!("k"); }
+borrow-conflict | #[allow(unused)] fn main() { let mut v = vec![1]; let t = (&v[0], 2); v.push(1); let (_, b) = t; println!("k"); }
+unsupported | #[allow(unused)] fn main() { let mut v = vec![1]; let t = (&v[0], 2); v.push(1); (_, _) = t; println!("k"); }
+borrow-conflict | #[allow(unused)] fn main() { let mut v = vec![1]; let t = (&v[0], 2); v.push(1); match t { (_, _) => {} } println!("k"); }
+ok | #[allow(unused)] fn main() { let mut v = vec![1]; let t = (&v[0], 2); v.push(1); if let (_, 2) = (1, 2) {} println!("k"); }
+borrow-conflict | #[allow(unused)] fn main() { let mut v = vec![1]; let t = (&v[0], 2); v.push(1); match &t { _ => {} } println!("k"); }
+borrow-conflict | #[allow(unused)] fn main() { let mut v = vec![1]; let t = (&v[0], 2); v.push(1); let _ = &t; println!("k"); }
+borrow-conflict | #[allow(unused)] fn main() { let mut v = vec![1]; let t = (&v[0], 2); v.push(1); let _: (_, _) = t; println!("k"); }
+borrow-conflict | #[allow(unused)] fn main() { let mut v = vec![1]; let t = (&v[0], 2); v.push(1); let _ = (t); println!("k"); }
+borrow-conflict | #[allow(unused)] fn main() { let mut v = vec![1]; let t = (&v[0], 2); v.push(1); let _ = { t }; println!("k"); }
+borrow-conflict | #[allow(unused)] fn main() { let mut v = vec![1]; let t = (&v[0], 2); v.push(1); let _ = t.0; println!("k"); }
+borrow-conflict | #[allow(unused)] fn main() { let mut v = vec![1]; let t = (2, &v[0]); v.push(1); let (_, _) = t; println!("k"); }
+borrow-conflict | #[allow(unused)] fn main() { let mut v = vec![1]; let t = (2, &v[0]); v.push(1); let (a, _) = t; println!("k"); }
+borrow-conflict | #[allow(unused)] fn main() { let mut v = vec![1]; let t = (2, &v[0]); v.push(1); let (_, b) = t; println!("k"); }
+unsupported | #[allow(unused)] fn main() { let mut v = vec![1]; let t = (2, &v[0]); v.push(1); (_, _) = t; println!("k"); }
+borrow-conflict | #[allow(unused)] fn main() { let mut v = vec![1]; let t = (2, &v[0]); v.push(1); match t { (_, _) => {} } println!("k"); }
+ok | #[allow(unused)] fn main() { let mut v = vec![1]; let t = (2, &v[0]); v.push(1); if let (_, 2) = (1, 2) {} println!("k"); }
+borrow-conflict | #[allow(unused)] fn main() { let mut v = vec![1]; let t = (2, &v[0]); v.push(1); match &t { _ => {} } println!("k"); }
+borrow-conflict | #[allow(unused)] fn main() { let mut v = vec![1]; let t = (2, &v[0]); v.push(1); let _ = &t; println!("k"); }
+borrow-conflict | #[allow(unused)] fn main() { let mut v = vec![1]; let t = (2, &v[0]); v.push(1); let _: (_, _) = t; println!("k"); }
+borrow-conflict | #[allow(unused)] fn main() { let mut v = vec![1]; let t = (2, &v[0]); v.push(1); let _ = (t); println!("k"); }
+borrow-conflict | #[allow(unused)] fn main() { let mut v = vec![1]; let t = (2, &v[0]); v.push(1); let _ = { t }; println!("k"); }
+borrow-conflict | #[allow(unused)] fn main() { let mut v = vec![1]; let t = (2, &v[0]); v.push(1); let _ = t.0; println!("k"); }
+ok | fn f(v: Vec<i32>) { let c = || { let _ = v; }; c(); println!("{:?}", v); } fn main() { f(vec![1]); }
+borrow-conflict | fn f<'a>(x: &'a mut Vec<i32>) { let r = &x[0]; x.push(1); let c = || { let _ = r; }; c(); } fn main() { f(&mut vec![1]); }
+ok | static K: i32 = 1; fn main() { let _ = K; _ = K; match K { _ => {} } println!("k"); }
+ok | fn g() -> &'static i32 { print!("g"); &1 } fn main() { let _ = *g(); _ = *g(); match *g() { _ => {} } }
+ok | fn main() { let mut v = vec![1]; for i in 0..2 { let r = &v; let _ = r; v.push(i); } println!("{:?}", v); }
+assign-while-borrowed | fn main() { let mut v = vec![1]; let mut r = &v; for i in 0..2 { let _ = r; v = vec![i]; } println!("{:?}", v); }
+ok | fn main() { let v = vec![1]; let i = 5; let _ = v[i]; println!("n"); }
+ok | fn main() { let v = [1]; let i = v.len(); let _ = v[i]; println!("n"); }

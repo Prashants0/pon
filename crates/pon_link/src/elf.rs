@@ -1,0 +1,307 @@
+//! Writes a dynamic PIE ELF64 executable for Linux ARM64 directly: no linker.
+//!
+//! ```text
+//! PT_LOAD 0 (RX, 64 KB aligned)  ELF header, program headers, .interp, _start, code, stubs, rodata
+//! PT_LOAD 1 (RW, 64 KB aligned)  [got..writable] RELRO (GOT + __libc_start_main slot + RO tables),
+//!                                [writable..total] RW statics + argv, then .bss heap (rounded to 64 KB)
+//! PT_LOAD 2 (RO, 64 KB aligned)  .dynsym, .hash, .gnu.version*, .rela.dyn, .dynstr, .dynamic
+//! ```
+//! All `PT_LOAD` segments align to 64 KB (`0x10000`) so the same binary runs on 4 KB, 16 KB, and 64 KB kernels.
+//! `PT_GNU_RELRO` + `DF_BIND_NOW` make the entire GOT and constant-table region read-only after loading.
+use crate::layout::{Layout, patch};
+use pon_ir::{CFn, Import, Platform, Program, RelocKind};
+
+const PAGE: usize = 65536;
+const EHDR_SIZE: usize = 64;
+const PHDR_SIZE: usize = 56;
+const PHDR_COUNT: usize = 8;
+const INTERP: &[u8] = b"/lib/ld-linux-aarch64.so.1\0";
+const INTERP_OFF: usize = EHDR_SIZE + PHDR_SIZE * PHDR_COUNT;
+const ENTRY_START: usize = (INTERP_OFF + INTERP.len()).next_multiple_of(16);
+const TEXT_START: usize = ENTRY_START + 64;
+
+const R_AARCH64_GLOB_DAT: u64 = 1025;
+const R_AARCH64_RELATIVE: u64 = 1027;
+
+struct Out(Vec<u8>);
+impl Out {
+    fn u16(&mut self, v: u16) { self.0.extend_from_slice(&v.to_le_bytes()); }
+    fn u32(&mut self, v: u32) { self.0.extend_from_slice(&v.to_le_bytes()); }
+    fn u64(&mut self, v: u64) { self.0.extend_from_slice(&v.to_le_bytes()); }
+    fn align(&mut self, to: usize) { self.0.resize(self.0.len().next_multiple_of(to), 0); }
+}
+
+fn elf_hash(s: &[u8]) -> u32 {
+    let mut h = 0u32;
+    for &b in s {
+        h = (h << 4).wrapping_add(b as u32);
+        let g = h & 0xf000_0000;
+        if g != 0 { h ^= g >> 24; }
+        h &= !g;
+    }
+    h
+}
+
+/// Which glibc symbol version a Linux AArch64 import should bind to so linked
+/// executables match `rustc` and `dlsym` bit-for-bit.
+fn linux_symbol_version(sym: &str) -> &'static str {
+    match sym {
+        "exp" | "exp2" | "log" | "log2" | "pow" | "posix_spawn_file_actions_addchdir_np" => "GLIBC_2.29",
+        "expf" | "exp2f" | "logf" | "log2f" | "powf" => "GLIBC_2.27",
+        _ => "GLIBC_2.17",
+    }
+}
+
+/// A complete dynamic PIE ELF64 executable for `aarch64-unknown-linux-gnu`.
+/// The same program always produces the same bytes.
+pub fn elf_arm64(p: &Program) -> Result<Vec<u8>, String> {
+    elf_arm64_inner(p, true)
+}
+
+/// Internal entry point allowing tests to compare versioned vs unversioned ELF bindings.
+#[doc(hidden)]
+pub fn elf_arm64_unversioned(p: &Program) -> Result<Vec<u8>, String> {
+    elf_arm64_inner(p, false)
+}
+
+fn elf_arm64_inner(p: &Program, versioned: bool) -> Result<Vec<u8>, String> {
+    let l = Layout::new_for(p, TEXT_START, Platform::LinuxArm64)?;
+    let links = l.links();
+    let heap_aligned = l.heap.next_multiple_of(PAGE);
+    let meta_file_off = l.total;
+    let meta_vaddr = l.total + heap_aligned;
+    // Place __libc_start_main's GOT slot inside [l.got..l.writable] so PT_GNU_RELRO protects it too.
+    let start_got_vaddr = l.got + l.imports.len() * 8;
+
+    // Collect external symbols: every reachable import with a non-empty Linux name, plus __libc_start_main.
+    let mut dynstr = vec![0u8];
+    let mut add_str = |s: &str| -> u32 {
+        let off = dynstr.len() as u32;
+        dynstr.extend_from_slice(s.as_bytes());
+        dynstr.push(0);
+        off
+    };
+    let libc_name = add_str("libc.so.6");
+    let has_math = l.imports.iter().any(|i| i.is_math());
+    let libm_name = if has_math { Some(add_str("libm.so.6")) } else { None };
+
+    // (dynstr_off, st_info, got_vaddr, is_math, version_str)
+    let mut syms: Vec<(u32, u8, u64, bool, &'static str)> = Vec::with_capacity(l.imports.len() + 1);
+    for (k, &imp) in l.imports.iter().enumerate() {
+        let name = imp.symbol_for(Platform::LinuxArm64);
+        if name.is_empty() { continue; }
+        let st_info = if matches!(imp, Import::C(CFn::Stdin | CFn::Stdout | CFn::Environ)) { 0x11 } else { 0x12 };
+        syms.push((add_str(name), st_info, (l.got + k * 8) as u64, imp.is_math(), linux_symbol_version(name)));
+    }
+    let start_sym_idx = syms.len() + 1;
+    syms.push((add_str("__libc_start_main"), 0x12, start_got_vaddr as u64, false, "GLIBC_2.17"));
+    let nsyms = syms.len() + 1; // +1 for STN_UNDEF
+
+    // Collect distinct version requirements per library (libc, then optional libm).
+    let mut libc_vers: Vec<(&'static str, u32, u16)> = vec![];
+    let mut libm_vers: Vec<(&'static str, u32, u16)> = vec![];
+    let mut next_ver = 2u16;
+    if versioned {
+        for &(_, _, _, is_math, ver) in &syms {
+            let list = if is_math { &mut libm_vers } else { &mut libc_vers };
+            if !list.iter().any(|v| v.0 == ver) {
+                list.push((ver, add_str(ver), next_ver));
+                next_ver += 1;
+            }
+        }
+    }
+
+    // Build read-only dynamic metadata block (PT_LOAD 2) starting at meta_vaddr.
+    let mut meta = Out(Vec::with_capacity(4096));
+
+    // .dynsym
+    meta.align(8);
+    let dynsym_off = meta.0.len();
+    for _ in 0..24 { meta.0.push(0); } // STN_UNDEF
+    for &(name_off, st_info, ..) in &syms {
+        meta.u32(name_off);
+        meta.0.push(st_info);
+        meta.0.push(0); // st_other
+        meta.u16(0);    // SHN_UNDEF
+        meta.u64(0);    // st_value
+        meta.u64(0);    // st_size
+    }
+
+    // .hash (SysV hash table; 0 defined symbols -> 1 empty bucket)
+    meta.align(4);
+    let hash_off = meta.0.len();
+    meta.u32(1);
+    meta.u32(nsyms as u32);
+    meta.u32(0);
+    for _ in 0..nsyms { meta.u32(0); }
+
+    // .gnu.version and .gnu.version_r
+    let (versym_off, verneed_off, verneed_num) = if versioned {
+        meta.align(2);
+        let vs_off = meta.0.len();
+        meta.u16(0); // STN_UNDEF
+        for &(_, _, _, is_math, ver) in &syms {
+            let list = if is_math { &libm_vers } else { &libc_vers };
+            let idx = list.iter().find(|v| v.0 == ver).unwrap().2;
+            meta.u16(idx);
+        }
+
+        meta.align(4);
+        let vn_off = meta.0.len();
+        let has_libm_vers = !libm_vers.is_empty();
+        let vnum = if has_libm_vers { 2u64 } else { 1u64 };
+        let write_need = |meta: &mut Out, file_off: u32, vers: &[(&'static str, u32, u16)], has_next: bool| {
+            let entry_bytes = 16 + vers.len() as u32 * 16;
+            meta.u16(1); // vn_version
+            meta.u16(vers.len() as u16); // vn_cnt
+            meta.u32(file_off); // vn_file
+            meta.u32(16); // vn_aux
+            meta.u32(if has_next { entry_bytes } else { 0 }); // vn_next
+            for (k, &(ver, str_off, idx)) in vers.iter().enumerate() {
+                meta.u32(elf_hash(ver.as_bytes())); // vna_hash
+                meta.u16(0); // vna_flags
+                meta.u16(idx); // vna_other
+                meta.u32(str_off); // vna_name
+                meta.u32(if k + 1 < vers.len() { 16 } else { 0 }); // vna_next
+            }
+        };
+        write_need(&mut meta, libc_name, &libc_vers, has_libm_vers);
+        if has_libm_vers {
+            write_need(&mut meta, libm_name.unwrap(), &libm_vers, false);
+        }
+        (Some(vs_off), Some(vn_off), vnum)
+    } else {
+        (None, None, 0)
+    };
+
+    // .rela.dyn (relative table pointers + GLOB_DAT for all imports and __libc_start_main)
+    meta.align(8);
+    let rela_off = meta.0.len();
+    let rela_count = links.len() + syms.len();
+    let rela_size = rela_count * 24;
+    // Reserve space; we fill relative addends after l.emit() writes table offsets.
+    meta.0.resize(rela_off + rela_size, 0);
+
+    // .dynstr
+    let dynstr_off = meta.0.len();
+    meta.0.extend_from_slice(&dynstr);
+
+    // .dynamic
+    meta.align(8);
+    let dyn_off = meta.0.len();
+    let mut push_dyn = |tag: u64, val: u64| { meta.u64(tag); meta.u64(val); };
+    push_dyn(1, libc_name as u64); // DT_NEEDED libc.so.6
+    if let Some(m) = libm_name { push_dyn(1, m as u64); } // DT_NEEDED libm.so.6
+    push_dyn(4, (meta_vaddr + hash_off) as u64); // DT_HASH
+    push_dyn(5, (meta_vaddr + dynstr_off) as u64); // DT_STRTAB
+    push_dyn(6, (meta_vaddr + dynsym_off) as u64); // DT_SYMTAB
+    push_dyn(7, (meta_vaddr + rela_off) as u64); // DT_RELA
+    push_dyn(8, rela_size as u64); // DT_RELASZ
+    push_dyn(9, 24); // DT_RELAENT
+    push_dyn(10, dynstr.len() as u64); // DT_STRSZ
+    push_dyn(11, 24); // DT_SYMENT
+    push_dyn(24, 0); // DT_BIND_NOW
+    push_dyn(30, 0x8); // DT_FLAGS = DF_BIND_NOW
+    push_dyn(0x6fff_fffb, 0x0800_0001); // DT_FLAGS_1 = DF_1_PIE | DF_1_NOW
+    if let (Some(vs), Some(vn)) = (versym_off, verneed_off) {
+        push_dyn(0x6fff_fff0, (meta_vaddr + vs) as u64); // DT_VERSYM
+        push_dyn(0x6fff_fffe, (meta_vaddr + vn) as u64); // DT_VERNEED
+        push_dyn(0x6fff_ffff, verneed_num); // DT_VERNEEDNUM
+    }
+    push_dyn(0, 0); // DT_NULL
+    let dyn_size = meta.0.len() - dyn_off;
+    meta.align(8);
+
+    let meta_len = meta.0.len();
+    let file_size = meta_file_off + meta_len;
+    let mut file = vec![0u8; file_size];
+
+    // Emit code, stubs, strings, and constant tables.
+    l.emit(&mut file[..l.total])?;
+
+    // Fill .rela.dyn now that `l.emit` has written table link offsets into `file`.
+    let mut rpos = rela_off;
+    let write_rela = |buf: &mut [u8], pos: &mut usize, offset: u64, info: u64, addend: i64| {
+        buf[*pos..*pos + 8].copy_from_slice(&offset.to_le_bytes());
+        buf[*pos + 8..*pos + 16].copy_from_slice(&info.to_le_bytes());
+        buf[*pos + 16..*pos + 24].copy_from_slice(&addend.to_le_bytes());
+        *pos += 24;
+    };
+    for &at in &links {
+        let target = u64::from_le_bytes(file[at as usize..at as usize + 8].try_into().unwrap());
+        write_rela(&mut meta.0, &mut rpos, at as u64, R_AARCH64_RELATIVE, target as i64);
+    }
+    for (i, &(_, _, got_vaddr, ..)) in syms.iter().enumerate() {
+        let sym_idx = (i + 1) as u64;
+        write_rela(&mut meta.0, &mut rpos, got_vaddr, (sym_idx << 32) | R_AARCH64_GLOB_DAT, 0);
+    }
+    debug_assert_eq!(rpos, rela_off + rela_size);
+    debug_assert_eq!(start_sym_idx, syms.len());
+    file[meta_file_off..].copy_from_slice(&meta.0);
+
+    // Write .interp.
+    file[INTERP_OFF..INTERP_OFF + INTERP.len()].copy_from_slice(INTERP);
+
+    // Write _start entry trampoline calling __libc_start_main(Start, argc, argv, 0, 0, rtld_fini, stack_end).
+    let entry_words: [u32; 14] = [
+        0xd280_001d, // mov x29, #0
+        0xd280_001e, // mov x30, #0
+        0xaa00_03e5, // mov x5, x0 (rtld_fini)
+        0xf940_03e1, // ldr x1, [sp] (argc)
+        0x9100_23e2, // add x2, sp, #8 (argv)
+        0xd280_0003, // mov x3, #0 (init)
+        0xd280_0004, // mov x4, #0 (fini)
+        0x9100_03e6, // mov x6, sp (stack_end)
+        patch(0x9000_0000, RelocKind::Page21, ENTRY_START + 32, l.start)?,
+        patch(0x9100_0000, RelocKind::PageOff12, ENTRY_START + 36, l.start)?,
+        patch(0x9000_0010, RelocKind::Page21, ENTRY_START + 40, start_got_vaddr)?,
+        0xf940_0210 | ((start_got_vaddr % 4096 / 8) as u32) << 10, // ldr x16, [x16, :lo12:start_got]
+        0xd63f_0200, // blr x16
+        0xd420_0020, // brk #1
+    ];
+    for (i, w) in entry_words.iter().enumerate() {
+        file[ENTRY_START + i * 4..ENTRY_START + i * 4 + 4].copy_from_slice(&w.to_le_bytes());
+    }
+
+    // Write ELF64 header and 7 program headers.
+    let mut hdr = Out(Vec::with_capacity(INTERP_OFF));
+    hdr.0.extend_from_slice(&[0x7f, b'E', b'L', b'F', 2, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+    hdr.u16(3);   // ET_DYN (PIE)
+    hdr.u16(183); // EM_AARCH64
+    hdr.u32(1);   // EV_CURRENT
+    hdr.u64(ENTRY_START as u64);
+    hdr.u64(EHDR_SIZE as u64); // e_phoff
+    hdr.u64(0);   // e_shoff
+    hdr.u32(0);   // e_flags
+    hdr.u16(EHDR_SIZE as u16);
+    hdr.u16(PHDR_SIZE as u16);
+    hdr.u16(PHDR_COUNT as u16);
+    hdr.u16(0);   // e_shentsize
+    hdr.u16(0);   // e_shnum
+    hdr.u16(0);   // e_shstrndx
+    assert_eq!(hdr.0.len(), EHDR_SIZE);
+
+    let phdr = |o: &mut Out, kind: u32, flags: u32, off: usize, vaddr: usize, filesz: usize, memsz: usize, align: usize| {
+        o.u32(kind);
+        o.u32(flags);
+        o.u64(off as u64);
+        o.u64(vaddr as u64);
+        o.u64(vaddr as u64);
+        o.u64(filesz as u64);
+        o.u64(memsz as u64);
+        o.u64(align as u64);
+    };
+    let phdrs_size = PHDR_SIZE * PHDR_COUNT;
+    phdr(&mut hdr, 6, 4, EHDR_SIZE, EHDR_SIZE, phdrs_size, phdrs_size, 8); // PT_PHDR
+    phdr(&mut hdr, 3, 4, INTERP_OFF, INTERP_OFF, INTERP.len(), INTERP.len(), 1); // PT_INTERP
+    phdr(&mut hdr, 1, 5, 0, 0, l.got, l.got, PAGE); // PT_LOAD RX
+    phdr(&mut hdr, 1, 6, l.got, l.got, l.total - l.got, (l.total - l.got) + heap_aligned, PAGE); // PT_LOAD RW + BSS heap
+    phdr(&mut hdr, 1, 4, meta_file_off, meta_vaddr, meta_len, meta_len, PAGE); // PT_LOAD RO dynamic metadata
+    phdr(&mut hdr, 2, 4, meta_file_off + dyn_off, meta_vaddr + dyn_off, dyn_size, dyn_size, 8); // PT_DYNAMIC
+    phdr(&mut hdr, 0x6474_e552, 4, l.got, l.got, l.writable - l.got, l.writable - l.got, 1); // PT_GNU_RELRO
+    phdr(&mut hdr, 0x6474_e551, 6, 0, 0, 0, 0, 16); // PT_GNU_STACK (RW, non-executable)
+    assert_eq!(hdr.0.len(), INTERP_OFF);
+    file[..INTERP_OFF].copy_from_slice(&hdr.0);
+
+    Ok(file)
+}

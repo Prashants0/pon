@@ -24,6 +24,8 @@ pub fn wrong(p: &Parser, c: &Checked, tt: &Types, constant: bool) -> Option<Diag
     })
 }
 
+const OF_REF: &str = "this calculates with a reference, by a function of a trait; write a `*` before it";
+
 /// Rust does not allow it either, or only Pon does not.
 enum Reason { Never(String), NotHere(String), /** This function is not a `const fn`. */ Call(String) }
 
@@ -44,6 +46,11 @@ impl Look<'_, '_, '_> {
         match n.kind {
             K::For => never("this is a `for`; write it as a `while`"),
             K::Try => never("this uses `?`; write it as a `match`"),
+            K::Bin if self.is_ref(n.a) || self.is_ref(n.b) => never(OF_REF),
+            K::AssignOp if self.is_ref(n.b) => never(OF_REF),
+            K::Not | K::Neg if self.is_ref(n.a) => never(OF_REF),
+            // The nodes of text in patterns are of no expression.
+            K::Match | K::Is | K::Bind if self.p.pats.iter().any(|q| q.kind == P::Value && self.p.nodes[q.a as usize].kind == K::Str && (n.start..n.end).contains(&q.start)) => never("this compares text in a pattern"),
             K::Same if self.behind(id) != STRUCT => never("this compares with a function of a trait"),
             K::Concat => never("this makes a String"),
             K::AssertCmp => never("this prints values if they differ; write `assert!(a == b)`"),
@@ -67,6 +74,7 @@ impl Look<'_, '_, '_> {
             _ => None,
         }
     }
+    fn is_ref(&self, id: u32) -> bool { self.tt.is_ref(self.ty(id)) }
     fn is_list(&self, id: u32) -> bool { matches!(self.tt.kind(self.behind(id)), Some(Kind::Vec | Kind::String)) }
     /// Is this method of the library `const`?
     fn is_fixed(&self, n: Node) -> bool {
@@ -84,7 +92,8 @@ impl Look<'_, '_, '_> {
     fn call(&self, sym: SymId) -> Option<Reason> {
         let name = self.tt.sigs.name(sym);
         let number = |t: &str| matches!(t, "u8" | "u16" | "u32" | "u64" | "u128" | "usize" | "i8" | "i16" | "i32" | "i64" | "i128" | "isize");
-        if is_std(sym) && (STD.contains(&name) || name.split_once("::").is_some_and(|(t, _)| number(t))) { return None }
+        // Of the functions of the integers, `clamp` belongs to a trait (`Ord`).
+        if is_std(sym) && (STD.contains(&name) || name.split_once("::").is_some_and(|(t, f)| number(t) && f != "clamp")) { return None }
         if self.tt.sigs.function(sym).is_some_and(|f| f.fixed.is_some()) { return None }
         if name == "range" { return Some(Reason::NotHere("a range".into())) }
         Some(Reason::Call(name.into()))

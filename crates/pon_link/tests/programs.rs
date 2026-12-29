@@ -3,8 +3,12 @@
 mod common;
 use common::*;
 use pon_ir::*;
-use pon_link::{macho, wait, Exit, Image, Stdio};
-use std::ffi::{c_char, c_int, c_void};
+use pon_link::{link, wait, Exit, Image, Stdio};
+#[cfg(target_os = "macos")]
+use pon_link::macho;
+use std::ffi::{c_char, c_int};
+#[cfg(target_os = "macos")]
+use std::ffi::c_void;
 use std::fs::{self, File};
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::PermissionsExt;
@@ -15,9 +19,14 @@ use std::process::{Command, Stdio as ProcStdio};
 unsafe extern "C" {
     fn printf(format: *const c_char, ...) -> c_int;
     fn signal(sig: c_int, handler: usize) -> usize;
+    #[cfg(target_os = "macos")]
     fn sigprocmask(how: c_int, set: *const u32, old: *mut u32) -> c_int;
+    #[cfg(target_os = "linux")]
+    fn sigprocmask(how: c_int, set: *const [u64; 16], old: *mut [u64; 16]) -> c_int;
     fn waitpid(pid: c_int, status: *mut c_int, options: c_int) -> c_int;
+    #[cfg(target_os = "macos")]
     fn getpid() -> c_int;
+    #[cfg(target_os = "macos")]
     fn proc_pidinfo(pid: c_int, flavor: c_int, arg: u64, buf: *mut c_void, size: c_int) -> c_int;
     fn dup(fd: c_int) -> c_int;
 }
@@ -76,7 +85,7 @@ fn both(name: &str, p: &Owned, want: Outcome) {
     }
     let relocs = code.iter().flat_map(|c| &c.relocs);
     let used: Vec<Import> = relocs.filter_map(|r| match r.target { Target::Import(i) => Some(i), _ => None }).chain([Import::Setvbuf]).collect();
-    let path = write_executable(name, &macho(&p).unwrap());
+    let path = write_executable(name, &link(&p, None, Platform::host()).unwrap());
     verify(&path, &used);
     assert_eq!(run_file(&path), want, "from a file");
 }
@@ -90,20 +99,38 @@ fn tool(args: &[&str], path: &Path) -> String {
 }
 
 fn verify(path: &Path, used: &[Import]) {
-    tool(&["codesign", "--verify", "--strict"], path);
-    for args in [&["otool", "-l"][..], &["xcrun", "llvm-objdump", "--macho", "--all-headers"], &["nm"]] {
-        // These symbols are not tool diagnostics.
-        let text = tool(args, path).replace("_ferror", "").replace("___error", "").replace("_strerror", "").replace("_pon_print_error", "");
-        for bad in ["malformed", "past end", "warning", "error", "invalid"] {
-            assert!(!text.to_lowercase().contains(bad), "{args:?}: {text}");
+    #[cfg(target_os = "macos")]
+    {
+        tool(&["codesign", "--verify", "--strict"], path);
+        for args in [&["otool", "-l"][..], &["xcrun", "llvm-objdump", "--macho", "--all-headers"], &["nm"]] {
+            // These symbols are not tool diagnostics.
+            let text = tool(args, path).replace("_ferror", "").replace("___error", "").replace("_strerror", "").replace("_pon_print_error", "");
+            for bad in ["malformed", "past end", "warning", "error", "invalid"] {
+                assert!(!text.to_lowercase().contains(bad), "{args:?}: {text}");
+            }
+        }
+        let fixups = tool(&["dyld_info", "-validate_only"], path);
+        assert!(!fixups.contains("rror"), "{fixups}");
+        let fixups = tool(&["dyld_info", "-fixups"], path);
+        for i in Import::ALL {
+            let sym = i.symbol();
+            if sym.is_empty() { continue; }
+            let there = fixups.lines().any(|l| l.ends_with(&format!("libSystem/{sym}")));
+            assert_eq!(there, used.iter().any(|u| u.symbol() == sym), "{i:?}: {fixups}");
         }
     }
-    let fixups = tool(&["dyld_info", "-validate_only"], path);
-    assert!(!fixups.contains("rror"), "{fixups}");
-    let fixups = tool(&["dyld_info", "-fixups"], path);
-    for i in Import::ALL {
-        let there = fixups.lines().any(|l| l.ends_with(&format!("libSystem/{}", i.symbol())));
-        assert_eq!(there, used.iter().any(|u| u.symbol() == i.symbol()), "{i:?}: {fixups}");
+    #[cfg(target_os = "linux")]
+    {
+        let text = tool(&["readelf", "-h", "-l", "-d", "-D", "-W", "-r"], path);
+        assert!(text.contains("AArch64") && text.contains("DYN") && text.contains("libc.so.6"), "{text}");
+        assert!(text.contains("GNU_RELRO") && text.contains("BIND_NOW"), "missing full RELRO: {text}");
+        let relocs: Vec<&str> = text.lines().filter(|l| l.contains("R_AARCH64_GLOB_DAT")).collect();
+        for i in Import::ALL {
+            let sym = i.symbol_for(Platform::LinuxArm64);
+            if sym.is_empty() { continue; }
+            let there = relocs.iter().any(|l| l.split_whitespace().any(|w| w == sym || w.starts_with(&format!("{sym}@"))));
+            assert_eq!(there, used.iter().any(|u| u.symbol_for(Platform::LinuxArm64) == sym), "{i:?}: {text}");
+        }
     }
 }
 
@@ -113,21 +140,39 @@ fn encodings_match_the_system_assembler() {
     let (words, text): (Vec<u32>, Vec<&str>) = samples().into_iter().unzip();
     let (s, o) = (tmp("enc.s"), tmp("enc.o"));
     fs::write(&s, text.join("\n") + "\n").unwrap();
-    tool(&["as", "-arch", "arm64", "-o", o.to_str().unwrap()], &s);
-    let dump = tool(&["otool", "-X", "-t"], &o);
-    let got: Vec<u32> = dump
-        .lines()
-        .flat_map(|l| l.split_whitespace().skip(1).map(|w| u32::from_str_radix(w, 16).unwrap()).collect::<Vec<_>>())
-        .collect();
-    assert_eq!(got, words, "{dump}");
+    let got: Vec<u32> = if cfg!(target_os = "macos") {
+        tool(&["as", "-arch", "arm64", "-o", o.to_str().unwrap()], &s);
+        let dump = tool(&["otool", "-X", "-t"], &o);
+        dump.lines()
+            .flat_map(|l| l.split_whitespace().skip(1).map(|w| u32::from_str_radix(w, 16).unwrap()).collect::<Vec<_>>())
+            .collect()
+    } else {
+        tool(&["as", "-o", o.to_str().unwrap()], &s);
+        let dump = tool(&["objdump", "-d"], &o);
+        dump.lines()
+            .filter_map(|l| {
+                let mut p = l.split_whitespace();
+                p.next().filter(|a| a.ends_with(':'))?;
+                let h = p.next().filter(|h| h.len() == 8)?;
+                u32::from_str_radix(h, 16).ok()
+            })
+            .collect()
+    };
+    assert_eq!(got, words);
 }
 
 fn hello_with_printf_arguments() {
-    let main = Asm::new()
-        .op(FRAME).op(sub_imm(SP, SP, 16))
-        .op(movz(8, 42, 0)).op(store(8, SP, 0)).text(9, "né").op(store(9, SP, 8))
-        .text(0, "hello %d %s\n").bl(Target::Import(Import::Printf))
-        .op(add_imm(SP, SP, 16)).op(UNFRAME).op(RET).done();
+    let main = if cfg!(target_os = "linux") {
+        Asm::new()
+            .op(FRAME).op(movz(1, 42, 0)).text(2, "né").text(0, "hello %d %s\n")
+            .bl(Target::Import(Import::Printf)).op(UNFRAME).op(RET).done()
+    } else {
+        Asm::new()
+            .op(FRAME).op(sub_imm(SP, SP, 16))
+            .op(movz(8, 42, 0)).op(store(8, SP, 0)).text(9, "né").op(store(9, SP, 8))
+            .text(0, "hello %d %s\n").bl(Target::Import(Import::Printf))
+            .op(add_imm(SP, SP, 16)).op(UNFRAME).op(RET).done()
+    };
     // Not a tty, so this also shows that exit flushes stdout.
     both("hello", &Owned::new(start(), vec![main]), outcome(Exit::Code(0), "hello 42 né\n", ""));
 }
@@ -139,7 +184,17 @@ fn chain(count: u32, gap: u32, text: &str) -> Table {
     for &l in &links { bytes[l as usize..][..8].copy_from_slice(&(l as u64 + gap as u64).to_le_bytes()) }
     bytes.extend_from_slice(text.as_bytes());
     bytes.push(0);
-    Table { bytes, links, funcs: vec![] }
+    Table { writable: vec![], bytes, links, funcs: vec![] }
+}
+
+fn aligned_statics() {
+    let mut first = chain(1, 8, "0123456789abcde");
+    first.writable.push((0, SymId(8), 8));
+    let mut second = chain(1, 16, "0123456789abcdef0123456789abcde");
+    second.writable.push((0, SymId(9), 16));
+    // Return the low four bits of the address of the second static.
+    let main = Asm::new().table(0, first).table(0, second).op(load(0, 0, 0)).op(0x92400c00).op(RET);
+    both("aligned", &Owned::new(start_with_result(), vec![main.done()]), outcome(Exit::Code(0), "", ""));
 }
 
 fn addresses_in_tables() {
@@ -167,7 +222,7 @@ fn functions_in_tables() {
     let mut bytes = vec![0; 40];
     bytes[16..24].copy_from_slice(&32u64.to_le_bytes());
     bytes[32..].copy_from_slice(b"three\n\0\0");
-    let table = Table { bytes, links: vec![16], funcs: vec![(0, SymId(1)), (8, SymId(2)), (24, SymId(1))] };
+    let table = Table { writable: vec![], bytes, links: vec![16], funcs: vec![(0, SymId(1)), (8, SymId(2)), (24, SymId(1))] };
     let mut main = Asm::new().op(FRAME);
     for at in [0, 1, 3] { main = main.table(9, table.clone()).op(load(9, 9, at * 8)).op(blr(9)) }
     main = main.table(9, table).op(load(0, 9, 16)).bl(Target::Import(Import::Printf)).op(UNFRAME).op(RET);
@@ -179,7 +234,11 @@ fn functions_in_tables() {
 fn every_import_reaches_its_function() {
     use CFn::*;
     let c = |f| Target::Import(Import::C(f));
-    let show = |a: Asm| a.op(store(0, SP, 0)).text(0, "%lld ").bl(Target::Import(Import::Printf));
+    let show = |a: Asm| if cfg!(target_os = "linux") {
+        a.op(mov(1, 0)).text(0, "%lld ").bl(Target::Import(Import::Printf))
+    } else {
+        a.op(store(0, SP, 0)).text(0, "%lld ").bl(Target::Import(Import::Printf))
+    };
     let mut a = Asm::new().op(FRAME).op(sub_imm(SP, SP, 96));
     // 1000 * f(3, 2) as an integer.
     for f in [Import::Fmod].into_iter().chain([Pow, Sin, Cos, Tan, Atan2, Exp, Ln, Log2, Log10].map(Import::C)) {
@@ -195,7 +254,11 @@ fn every_import_reaches_its_function() {
     a = a.op(add_imm(0, SP, 16)).op(load(1, SP, 88)).op(movz(2, 2, 0)).bl(c(Memcmp));
     a = show(a);
     a = a.op(load(0, SP, 88)).bl(c(Free));
-    a = a.op(add_imm(0, SP, 40)).op(movz(1, 40, 0)).text(2, "<%s>\n").op(add_imm(8, SP, 16)).op(store(8, SP, 0));
+    a = if cfg!(target_os = "linux") {
+        a.op(add_imm(0, SP, 40)).op(movz(1, 40, 0)).text(2, "<%s>\n").op(add_imm(3, SP, 16))
+    } else {
+        a.op(add_imm(0, SP, 40)).op(movz(1, 40, 0)).text(2, "<%s>\n").op(add_imm(8, SP, 16)).op(store(8, SP, 0))
+    };
     a = a.bl(Target::Import(Import::Snprintf));
     // The stub for stdout must leave x1 and x2 alone.
     a = a.op(add_imm(1, SP, 40)).op(movz(2, 11, 0)).bl(Target::Import(Import::C(CFn::Stdout))).op(load(3, 0, 0));
@@ -282,26 +345,32 @@ fn sizes_around_page_boundaries() {
 
 fn files_are_deterministic_and_named() {
     let p = large(50, 40);
-    let bytes = macho(&p.program()).unwrap();
-    assert!(bytes == macho(&large(50, 40).program()).unwrap());
-    let path = write_executable("same", &bytes);
-    let names = tool(&["nm"], &path);
-    assert!(names.contains("t _pon_start\n") && names.contains("t _pon_fn_49\n") && names.contains("U _printf\n"), "{names}");
-    let text = tool(&["otool", "-tV"], &path);
-    assert!(text.contains("_pon_fn_0:") && text.contains("symbol stub for: _printf"), "{text}");
-    assert!(tool(&["codesign", "-dv"], &path).contains("Identifier=test\n"));
+    let bytes = link(&p.program(), None, Platform::host()).unwrap();
+    assert!(bytes == link(&large(50, 40).program(), None, Platform::host()).unwrap());
+    #[cfg(target_os = "macos")]
+    {
+        let path = write_executable("same", &bytes);
+        let names = tool(&["nm"], &path);
+        assert!(names.contains("t _pon_start\n") && names.contains("t _pon_fn_49\n") && names.contains("U _printf\n"), "{names}");
+        let text = tool(&["otool", "-tV"], &path);
+        assert!(text.contains("_pon_fn_0:") && text.contains("symbol stub for: _printf"), "{text}");
+        assert!(tool(&["codesign", "-dv"], &path).contains("Identifier=test\n"));
 
-    let uuid = |b: &[u8]| tool(&["dwarfdump", "--uuid"], &write_executable("uuid", b));
-    let other = uuid(&macho(&large(51, 40).program()).unwrap());
-    assert_eq!(uuid(&bytes), uuid(&bytes));
-    assert_ne!(uuid(&bytes), other);
+        let uuid = |b: &[u8]| tool(&["dwarfdump", "--uuid"], &write_executable("uuid", b));
+        let other = uuid(&macho(&large(51, 40).program()).unwrap());
+        assert_eq!(uuid(&bytes), uuid(&bytes));
+        assert_ne!(uuid(&bytes), other);
+    }
 }
 
 fn a_changed_byte_breaks_the_signature() {
-    let mut bytes = macho(&large(50, 40).program()).unwrap();
-    bytes[5000] ^= 1;
-    let path = write_executable("tampered", &bytes);
-    assert!(!Command::new("codesign").arg("--verify").arg(&path).output().unwrap().status.success());
+    #[cfg(target_os = "macos")]
+    {
+        let mut bytes = macho(&large(50, 40).program()).unwrap();
+        bytes[5000] ^= 1;
+        let path = write_executable("tampered", &bytes);
+        assert!(!Command::new("codesign").arg("--verify").arg(&path).output().unwrap().status.success());
+    }
 }
 
 fn mistakes_are_errors() {
@@ -309,7 +378,7 @@ fn mistakes_are_errors() {
         let nop = Asm::new().op(RET).done();
         let mut p = Owned::new(start(), vec![nop.clone(), nop]);
         change(&mut p);
-        let a = macho(&p.program()).unwrap_err();
+        let a = link(&p.program(), None, Platform::host()).unwrap_err();
         assert_eq!(a, Image::load(&p.program()).err().unwrap());
         a
     }
@@ -336,22 +405,22 @@ fn mistakes_are_errors() {
     let p = Owned::new(start(), vec![nop]);
     let mut program = p.program();
     program.funcs.push(ProgramFn { sym: SymId(0), line: 1, code: &p.funcs[0] });
-    has(macho(&program).unwrap_err(), "function 0 is defined twice");
+    has(link(&program, None, Platform::host()).unwrap_err(), "function 0 is defined twice");
 }
 
 fn unused_runtime_and_tables_are_omitted() {
     let marker = b"PON_FLOAT_TABLE_MARKER_7331".to_vec();
     let mut rt_with_table = Asm::new().addr(0, Target::Table(0)).op(RET).done();
-    rt_with_table.tables.push(std::sync::Arc::new(Table { bytes: marker.clone(), links: vec![], funcs: vec![] }));
+    rt_with_table.tables.push(std::sync::Arc::new(Table { writable: vec![], bytes: marker.clone(), links: vec![], funcs: vec![] }));
     let mut p_unused = Owned::new(start(), vec![Asm::new().op(RET).done()]);
     p_unused.runtime.push((Runtime::FormatF64, rt_with_table.clone()));
-    let bin_unused = macho(&p_unused.program()).unwrap();
-    assert!(!bin_unused.windows(marker.len()).any(|w| w == marker.as_slice()), "unused runtime table leaked into Mach-O");
+    let bin_unused = link(&p_unused.program(), None, Platform::host()).unwrap();
+    assert!(!bin_unused.windows(marker.len()).any(|w| w == marker.as_slice()), "unused runtime table leaked into binary");
 
     let mut p_used = Owned::new(start(), vec![Asm::new().op(FRAME).bl(Target::Runtime(Runtime::FormatF64)).op(UNFRAME).op(RET).done()]);
     p_used.runtime.push((Runtime::FormatF64, rt_with_table));
-    let bin_used = macho(&p_used.program()).unwrap();
-    assert!(bin_used.windows(marker.len()).any(|w| w == marker.as_slice()), "used runtime table missing from Mach-O");
+    let bin_used = link(&p_used.program(), None, Platform::host()).unwrap();
+    assert!(bin_used.windows(marker.len()).any(|w| w == marker.as_slice()), "used runtime table missing from binary");
 }
 
 /// The front end counts what it makes by itself from 2^31.
@@ -364,12 +433,12 @@ fn functions_with_high_numbers() {
     let mut program = p.program();
     (program.funcs[1].sym, program.funcs[1].line, program.funcs[2].sym) = (SymId(MADE | 5), 40, SymId(MADE));
     let want = outcome(Exit::Code(42), "", "");
-    assert_eq!(run_file(&write_executable("high", &macho(&program).unwrap())), want);
+    assert_eq!(run_file(&write_executable("high", &link(&program, None, Platform::host()).unwrap())), want);
     assert_eq!(run_image(&Image::load(&program).unwrap(), Path::new("/"), ""), want);
     program.funcs[2].sym = SymId(MADE | 1);
-    assert!(macho(&program).unwrap_err().contains("function 2147483648 is not defined"));
+    assert!(link(&program, None, Platform::host()).unwrap_err().contains("function 2147483648 is not defined"));
     program.funcs[2].sym = SymId(MADE | 5);
-    assert!(macho(&program).unwrap_err().contains("function 2147483653 is defined twice"));
+    assert!(link(&program, None, Platform::host()).unwrap_err().contains("function 2147483653 is defined twice"));
 }
 
 fn branches_out_of_range_are_errors() {
@@ -385,19 +454,44 @@ fn branches_out_of_range_are_errors() {
 extern "C" fn report_state() {
     let mut input = String::new();
     std::io::Read::read_to_string(&mut std::io::stdin(), &mut input).unwrap();
-    let handlers = (1..32).filter(|&s| s != 9 && s != 17 && unsafe { signal(s, 0) } != 0).count();
-    let mut mask = 0u32;
-    unsafe { sigprocmask(1, std::ptr::null(), &mut mask) };
+    let skip_stop = if cfg!(target_os = "linux") { 19 } else { 17 };
+    let handlers = (1..32).filter(|&s| s != 9 && s != skip_stop && unsafe { signal(s, 0) } != 0).count();
+    let mask_nonzero: u64 = {
+        #[cfg(target_os = "macos")]
+        {
+            let mut m = 0u32;
+            unsafe { sigprocmask(1, std::ptr::null(), &mut m) };
+            m as u64
+        }
+        #[cfg(target_os = "linux")]
+        {
+            let mut m = [0u64; 16];
+            unsafe { sigprocmask(0, std::ptr::null(), &mut m) };
+            m[0]
+        }
+    };
     let cwd = std::env::current_dir().unwrap();
-    println!("{} {input} {:?} {} {}", cwd.display(), open_files(), handlers, mask);
+    println!("{} {input} {:?} {} {}", cwd.display(), open_files(), handlers, mask_nonzero);
 }
 
 fn open_files() -> Vec<i32> {
-    let mut list = [[0i32; 2]; 512];
-    let n = unsafe { proc_pidinfo(getpid(), 1, 0, list.as_mut_ptr().cast(), 4096) };
-    let mut fds: Vec<i32> = list[..n as usize / 8].iter().map(|f| f[0]).collect();
-    fds.sort();
-    fds
+    #[cfg(target_os = "macos")]
+    {
+        let mut list = [[0i32; 2]; 512];
+        let n = unsafe { proc_pidinfo(getpid(), 1, 0, list.as_mut_ptr().cast(), 4096) };
+        let mut fds: Vec<i32> = list[..n as usize / 8].iter().map(|f| f[0]).collect();
+        fds.sort();
+        fds
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let dir = fs::read_dir("/proc/self/fd").unwrap();
+        let mut fds: Vec<i32> = dir.flatten().filter_map(|e| e.file_name().to_str()?.parse().ok()).collect();
+        fds.sort();
+        // `read_dir` itself opens one directory descriptor temporarily (the highest fd), which drops on return.
+        fds.pop();
+        fds
+    }
 }
 
 extern "C" fn ignore(_: c_int) {}
@@ -407,11 +501,17 @@ fn child_state() {
     let p = Owned::new(start(), vec![main]);
     let image = Image::load(&p.program()).unwrap();
     // Give the parent a handler, an ignored signal, a mask and many open files.
-    let old_mask = 1 << 29; // SIGUSR1
+    #[cfg(target_os = "macos")]
+    let old_mask = 1u32 << 29; // SIGUSR1
+    #[cfg(target_os = "linux")]
+    let old_mask = { let mut m = [0u64; 16]; m[0] = 1u64 << 9; m }; // SIGUSR1 = 10
     unsafe {
         signal(15, ignore as *const () as usize);
         signal(1, 1);
+        #[cfg(target_os = "macos")]
         sigprocmask(3, &old_mask, std::ptr::null_mut());
+        #[cfg(target_os = "linux")]
+        sigprocmask(2, &old_mask, std::ptr::null_mut());
     }
     let extra: Vec<File> = (0..700).map_while(|_| File::open("/dev/null").ok()).collect();
     let kept: Vec<c_int> = extra.iter().take(3).map(|f| unsafe { dup(f.as_raw_fd()) }).collect(); // no CLOEXEC
@@ -420,13 +520,27 @@ fn child_state() {
     let got = run_image(&image, &dir, "typed");
     assert_eq!(got, outcome(Exit::Code(0), &format!("{} typed [0, 1, 2] 0 0\n", dir.display()), ""));
     // The parent keeps its own state.
-    let mut mask = 0;
-    unsafe {
-        sigprocmask(3, &0, &mut mask);
-        assert_ne!(signal(15, 0), 0);
-        assert_eq!(signal(1, 0), 1);
+    #[cfg(target_os = "macos")]
+    {
+        let mut mask = 0u32;
+        unsafe {
+            sigprocmask(3, &0, &mut mask);
+            assert_ne!(signal(15, 0), 0);
+            assert_eq!(signal(1, 0), 1);
+        }
+        assert_eq!(mask, old_mask);
     }
-    assert_eq!(mask, old_mask);
+    #[cfg(target_os = "linux")]
+    {
+        let mut mask = [0u64; 16];
+        let zero = [0u64; 16];
+        unsafe {
+            sigprocmask(2, &zero, &mut mask);
+            assert_ne!(signal(15, 0), 0);
+            assert_eq!(signal(1, 0), 1);
+        }
+        assert_eq!(mask[0], old_mask[0]);
+    }
     assert_eq!(before, open_files());
     drop((extra, kept));
 }
@@ -491,10 +605,19 @@ fn pending_output_process() {
 
 /// Virtual and resident bytes of this process.
 fn memory() -> (u64, u64) {
-    let mut info = [0u64; 12];
-    let n = unsafe { proc_pidinfo(getpid(), 4, 0, info.as_mut_ptr().cast(), 96) };
-    assert_eq!(n, 96);
-    (info[0], info[1])
+    #[cfg(target_os = "macos")]
+    {
+        let mut info = [0u64; 12];
+        let n = unsafe { proc_pidinfo(getpid(), 4, 0, info.as_mut_ptr().cast(), 96) };
+        assert_eq!(n, 96);
+        (info[0], info[1])
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let s = fs::read_to_string("/proc/self/statm").unwrap();
+        let mut it = s.split_whitespace().map(|w| w.parse::<u64>().unwrap() * 4096);
+        (it.next().unwrap(), it.next().unwrap())
+    }
 }
 
 fn thousands_of_images_do_not_leak() {
@@ -524,6 +647,35 @@ fn thousands_of_images_do_not_leak() {
     assert_eq!(unsafe { waitpid(-1, std::ptr::null_mut(), 1) }, -1, "children remain");
 }
 
+fn glibc_symbol_versioning() {
+    #[cfg(target_os = "linux")]
+    {
+        // Program that calls exp(0.5) so we can compare versioned vs unversioned ELF bindings.
+        let main = Asm::new()
+            .op(FRAME)
+            .op(0x1e66_1000) // fmov d0, #0.5
+            .bl(Target::Import(Import::C(CFn::Exp)))
+            .op(UNFRAME)
+            .op(RET)
+            .done();
+        let p = Owned::new(start(), vec![main]);
+        let prog = p.program();
+        let ver_path = write_executable("glibc_ver", &pon_link::elf_arm64(&prog).unwrap());
+        let unver_path = write_executable("glibc_unver", &pon_link::elf_arm64_unversioned(&prog).unwrap());
+        let bind = |path: &Path| {
+            let o = Command::new(path).env("LD_DEBUG", "bindings").output().unwrap();
+            assert!(o.status.success());
+            let err = String::from_utf8_lossy(&o.stderr);
+            err.lines().filter(|l| l.contains("`exp'")).collect::<Vec<_>>().join("\n")
+        };
+        let b_ver = bind(&ver_path);
+        let b_unver = bind(&unver_path);
+        println!("versioned   exp binding: {b_ver}");
+        println!("unversioned exp binding: {b_unver}");
+        assert!(b_ver.contains("GLIBC_2.29"), "expected versioned exp -> GLIBC_2.29, got: {b_ver}");
+    }
+}
+
 fn main() {
     if std::env::var_os("PENDING_OUTPUT").is_some() {
         return pending_output_process();
@@ -544,6 +696,7 @@ fn main() {
         encodings_match_the_system_assembler
         hello_with_printf_arguments
         addresses_in_tables
+        aligned_statics
         functions_in_tables
         every_import_reaches_its_function
         calls_and_exit_codes
@@ -563,6 +716,7 @@ fn main() {
         spawn_errors_are_reported
         pending_c_output_is_not_repeated
         thousands_of_images_do_not_leak
+        glibc_symbol_versioning
     );
     println!("{failed} failed");
     std::process::exit((failed > 0) as i32);
