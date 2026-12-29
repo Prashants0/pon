@@ -193,15 +193,14 @@ impl<'s> Machine<'s> {
             Kind::Ref => {
                 let (to, elem) = (self.load(at, Ty::Usize)?, vars.settle(d.elem));
                 if tt.is_object(elem) { return odd() }
-                if tt.holds_cell(vars, elem) {
-                    // Direct static references retain their symbol in consts::tree.
-                    // An evaluated address might designate a field or a temporary.
-                    return cannot("cannot keep a computed reference to interior mutable data in a constant")
-                }
-                Ok(Tree::Link(match tt.get(elem) {
+                let value: Arc<Tree> = match tt.get(elem) {
                     Some(l) if l.kind == Kind::Slice => list(vars.settle(l.elem), to, self.load(at + 8, Ty::Usize)?)?.into(),
                     _ => self.read(tt, vars, elem, to)?,
-                }).into())
+                };
+                // A copy must not take the place of what can change, for example a part of a static.
+                // References to a whole static do not come here, see consts::tree.
+                if crate::consts::has_cell(tt, vars, elem, &value) { return cannot("cannot keep a computed reference to interior mutable data in a constant") }
+                Ok(Tree::Link(value).into())
             }
             Kind::Array => list(vars.settle(d.elem), at, d.len).map(Arc::new),
             Kind::Tuple | Kind::Option | Kind::Result => match tt.arrange(vars, d) { Some(s) => self.parts(tt, vars, &s, at), None => odd() },
@@ -314,6 +313,8 @@ impl<'s> Machine<'s> {
                 let x = float(a);
                 match op { FloatOp::Sqrt => x.sqrt(), FloatOp::Abs => x.abs(), FloatOp::Floor => x.floor(), FloatOp::Ceil => x.ceil(), FloatOp::Trunc => x.trunc(), FloatOp::Round => x.round() }.to_bits()
             }
+            Inst::Fma { ty: Ty::F32, a, b, c } => f32::from_bits(v(a) as u32).mul_add(f32::from_bits(v(b) as u32), f32::from_bits(v(c) as u32)).to_bits() as u64,
+            Inst::Fma { a, b, c, .. } => float(a).mul_add(float(b), float(c)).to_bits(),
             Inst::Bit { op, ty, a } => bits_of(*op, *ty, v(a)),
             Inst::Rotate { left, ty, a, b } => {
                 let (x, n) = (v(a), ty.bits());

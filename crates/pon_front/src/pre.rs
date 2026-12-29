@@ -311,7 +311,7 @@ codec_struct!(Modules { list, homes, hidden });
 codec_enum!(Inst {
     Const { ty, bits }, Checked, Get(a), Set(a, b), Bin { op, ty, a, b, trap, pos },
     Cmp { op, ty, a, b }, Not { ty, a }, Neg { ty, a, trap, pos }, Cast { from, to, a },
-    Float { op, ty, a }, Bit { op, ty, a }, Rotate { left, ty, a, b }, MulHi { ty, a, b },
+    Float { op, ty, a }, Fma { ty, a, b, c }, Bit { op, ty, a }, Rotate { left, ty, a, b }, MulHi { ty, a, b },
     Call { callee, args, ret }, FnAddr(a), CallAt { args, ret },
     CallC { f, args }, Atomic { op, ty, args }, SlotAddr(a), StrAddr(a), TableAddr(a), Load { ty, addr, off },
     Store { ty, addr, off, a }, Copy { to, from, size, align }, Bounds { index, len, pos },

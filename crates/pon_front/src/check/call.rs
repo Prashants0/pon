@@ -629,6 +629,7 @@ impl<'p, 's> Checker<'_, 'p, 's> {
         // rustc lints method syntax and the two free fences, but not UFCS.
         if n.c == 1 { self.check_order(c.sym, n); }
         self.c.calls.push(Called { node: id, key: self.key_of(id), sym: c.sym, env: c.env.clone(), stars: 0, borrow: None });
+        if crate::lower::guarded_std_int(self.sigs, c.sym).is_some() { self.heavy = true; }
         self.say(id, c.says.clone());
         ret
     }
@@ -865,6 +866,7 @@ impl<'p, 's> Checker<'_, 'p, 's> {
         self.pass_types(id, rest, (&params[1..], ret), at, exp);
         self.check_order(callee.sym, rest);
         self.c.calls.push(Called { node: id, key: self.key_of(id), sym: callee.sym, env: callee.env, stars: pick.stars, borrow: pick.borrow });
+        if crate::lower::guarded_std_int(self.sigs, callee.sym).is_some() { self.heavy = true; }
         self.say(id, callee.says);
         ret
     }

@@ -220,6 +220,13 @@ fn f32_folding_and_casts() {
         &|i| { let a = add(i, Inst::Const { ty: Ty::F32, bits: 0x3f80_0001 }); let b = add(i, Inst::Const { ty: Ty::F32, bits: 0x3380_0000 }); (Ty::F32, add(i, Inst::Bin { op: BinOp::Add, ty: Ty::F32, a, b, trap: false, pos })) },
         &|i| { let n = add(i, Inst::Neg { ty: Ty::F32, a: Value(0), trap: false, pos }); (Ty::F32, add(i, Inst::Float { op: FloatOp::Abs, ty: Ty::F32, a: n })) },
         &|i| { let r = add(i, Inst::Float { op: FloatOp::Floor, ty: Ty::F32, a: Value(0) }); (Ty::F32, add(i, Inst::Float { op: FloatOp::Ceil, ty: Ty::F32, a: r })) },
+        &|i| { let c = add(i, Inst::Const { ty: Ty::F32, bits: (-1e-30f32).to_bits() as u64 }); (Ty::F32, add(i, Inst::Fma { ty: Ty::F32, a: Value(0), b: Value(1), c })) },
+        &|i| {
+            let a = add(i, Inst::Const { ty: Ty::F32, bits: 1.5f32.to_bits() as u64 });
+            let b = add(i, Inst::Const { ty: Ty::F32, bits: 1065353217 });
+            let c = add(i, Inst::Const { ty: Ty::F32, bits: (-1e-30f32).to_bits() as u64 });
+            (Ty::F32, add(i, Inst::Fma { ty: Ty::F32, a, b, c }))
+        },
     ]), &f32_vals);
     let double_round_args: Vec<Vec<u64>> = [
         0i64, 1, -1, 16777217, (1i64 << 24) + 1, (1i64 << 53) + 1,

@@ -94,9 +94,9 @@ returns-local-reference | const fn f() -> &'static i32 { &g() }\Nconst fn g() ->
 ok | struct S { n: &'static [i32] }\Nconst X: S = S { n: &g() };\Nconst fn g() -> [i32; 2] { [1, 2] }\Nfn main() { println!("{:?}", X.n); }
 ok | const X: &str = match g() { 1 => "one", _ => "many" };\Nconst fn g() -> i32 { 1 }\Nfn main() { println!("{:?}", X); }
 ok | trait T { const X: &'static [usize]; const N: usize; }\Nstruct A; impl T for A { const X: &'static [usize] = &[Self::N, dbl(Self::N)]; const N: usize = 3; }\Nconst fn dbl(x: usize) -> usize { x * 2 }\Nfn main() { println!("{:?}", A::X); }
-rust unsupported | const X: &i32 = { let a = &f(); a };\Nconst fn f() -> i32 { 1 }\Nfn main() { println!("{:?}", X); }
+ok | const X: &i32 = { let a = &f(); a };\Nconst fn f() -> i32 { 1 }\Nfn main() { println!("{:?}", X); }
 returns-local-reference | trait T { const X: &'static i32; }\Nstruct A; impl T for A { const X: &'static i32 = { let a = f(); &a }; }\Nconst fn f() -> i32 { 1 }\Nfn main() { println!("{:?}", A::X); }
-rust unsupported | trait T { const X: &'static i32; }\Nstruct A; impl T for A { const X: &'static i32 = id(&f()); }\Nconst fn f() -> i32 { 1 }\Nconst fn id(x: &i32) -> &i32 { x }\Nfn main() { println!("{:?}", A::X); }
+ok | trait T { const X: &'static i32; }\Nstruct A; impl T for A { const X: &'static i32 = id(&f()); }\Nconst fn f() -> i32 { 1 }\Nconst fn id(x: &i32) -> &i32 { x }\Nfn main() { println!("{:?}", A::X); }
 ok | const X: &i32 = if f() == 1 { &f() } else { &3 };\Nconst fn f() -> i32 { 1 }\Nfn main() { println!("{:?}", X); }
 ok | const X: &[&[i32]] = &[&[f(), 2], &[f() + 3], &[]];\Nconst fn f() -> i32 { 1 }\Nfn main() { println!("{:?} {:?}", X, X[0]); let y: &'static [i32] = X[1]; println!("{:?}", y); }
 ok | #[derive(Debug)] struct S { a: &'static S2, b: Option<&'static str> }\N#[derive(Debug)] struct S2 { v: &'static [u8] }\Nconst X: S = S { a: &S2 { v: &[f(), 2] }, b: Some("x") };\Nconst fn f() -> u8 { 1 }\Nfn main() { println!("{:?}", X); }
