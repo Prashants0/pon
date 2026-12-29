@@ -91,6 +91,7 @@ impl File {
     pub fn create<P: AsRef<Path>>(path: P) -> IoResult<File> { OpenOptions::new().write(true).create(true).truncate(true).open(path) }
     pub fn create_new<P: AsRef<Path>>(path: P) -> IoResult<File> { OpenOptions::new().read(true).write(true).create_new(true).open(path) }
     pub fn metadata(&self) -> IoResult<Metadata> { sys_stat(None, self.fd, true) }
+    pub fn try_clone(&self) -> IoResult<File> { sys_clone(self.fd) }
     pub fn sync_data(&self) -> IoResult<()> { sys_sync(self.fd) }
     pub fn sync_all(&self) -> IoResult<()> { sys_sync(self.fd) }
     pub fn set_len(&self, len: u64) -> IoResult<()> { sys_truncate(self.fd, len) }
@@ -467,6 +468,33 @@ impl PartialEq<OsString> for OsStr { fn eq(&self, other: &OsString) -> bool { Os
 impl PartialEq<&OsStr> for OsString { fn eq(&self, other: &&OsStr) -> bool { OsStr::new(self) == OsStr::new(*other) } }
 impl PartialEq<OsString> for &OsStr { fn eq(&self, other: &OsString) -> bool { OsStr::new(*self) == OsStr::new(other) } }
 
+impl PartialOrd<Path> for PathBuf { fn partial_cmp(&self, other: &Path) -> Option<Ordering> { Some(path_cmp(Path::new(self), other)) } }
+impl PartialOrd<PathBuf> for Path { fn partial_cmp(&self, other: &PathBuf) -> Option<Ordering> { Some(path_cmp(self, Path::new(other))) } }
+impl PartialOrd<&Path> for PathBuf { fn partial_cmp(&self, other: &&Path) -> Option<Ordering> { Some(path_cmp(Path::new(self), *other)) } }
+impl PartialOrd<PathBuf> for &Path { fn partial_cmp(&self, other: &PathBuf) -> Option<Ordering> { Some(path_cmp(*self, Path::new(other))) } }
+impl PartialOrd<OsStr> for Path { fn partial_cmp(&self, other: &OsStr) -> Option<Ordering> { Some(path_cmp(self, Path::new(other))) } }
+impl PartialOrd<Path> for OsStr { fn partial_cmp(&self, other: &Path) -> Option<Ordering> { Some(path_cmp(Path::new(self), other)) } }
+impl PartialOrd<&OsStr> for Path { fn partial_cmp(&self, other: &&OsStr) -> Option<Ordering> { Some(path_cmp(self, Path::new(*other))) } }
+impl PartialOrd<Path> for &OsStr { fn partial_cmp(&self, other: &Path) -> Option<Ordering> { Some(path_cmp(Path::new(*self), other)) } }
+impl PartialOrd<OsStr> for &Path { fn partial_cmp(&self, other: &OsStr) -> Option<Ordering> { Some(path_cmp(*self, Path::new(other))) } }
+impl PartialOrd<&Path> for OsStr { fn partial_cmp(&self, other: &&Path) -> Option<Ordering> { Some(path_cmp(Path::new(self), *other)) } }
+impl PartialOrd<OsString> for Path { fn partial_cmp(&self, other: &OsString) -> Option<Ordering> { Some(path_cmp(self, Path::new(other))) } }
+impl PartialOrd<Path> for OsString { fn partial_cmp(&self, other: &Path) -> Option<Ordering> { Some(path_cmp(Path::new(self), other)) } }
+impl PartialOrd<OsString> for &Path { fn partial_cmp(&self, other: &OsString) -> Option<Ordering> { Some(path_cmp(*self, Path::new(other))) } }
+impl PartialOrd<&Path> for OsString { fn partial_cmp(&self, other: &&Path) -> Option<Ordering> { Some(path_cmp(Path::new(self), *other)) } }
+impl PartialOrd<OsStr> for PathBuf { fn partial_cmp(&self, other: &OsStr) -> Option<Ordering> { Some(path_cmp(Path::new(self), Path::new(other))) } }
+impl PartialOrd<PathBuf> for OsStr { fn partial_cmp(&self, other: &PathBuf) -> Option<Ordering> { Some(path_cmp(Path::new(self), Path::new(other))) } }
+impl PartialOrd<&OsStr> for PathBuf { fn partial_cmp(&self, other: &&OsStr) -> Option<Ordering> { Some(path_cmp(Path::new(self), Path::new(*other))) } }
+impl PartialOrd<PathBuf> for &OsStr { fn partial_cmp(&self, other: &PathBuf) -> Option<Ordering> { Some(path_cmp(Path::new(*self), Path::new(other))) } }
+impl PartialOrd<OsString> for PathBuf { fn partial_cmp(&self, other: &OsString) -> Option<Ordering> { Some(path_cmp(Path::new(self), Path::new(other))) } }
+impl PartialOrd<PathBuf> for OsString { fn partial_cmp(&self, other: &PathBuf) -> Option<Ordering> { Some(path_cmp(Path::new(self), Path::new(other))) } }
+impl PartialOrd<str> for OsStr { fn partial_cmp(&self, other: &str) -> Option<Ordering> { Some(self.cmp(OsStr::new(other))) } }
+impl PartialOrd<str> for OsString { fn partial_cmp(&self, other: &str) -> Option<Ordering> { Some(OsStr::new(self).cmp(OsStr::new(other))) } }
+impl PartialOrd<OsStr> for OsString { fn partial_cmp(&self, other: &OsStr) -> Option<Ordering> { Some(OsStr::new(self).cmp(other)) } }
+impl PartialOrd<OsString> for OsStr { fn partial_cmp(&self, other: &OsString) -> Option<Ordering> { Some(self.cmp(OsStr::new(other))) } }
+impl PartialOrd<&OsStr> for OsString { fn partial_cmp(&self, other: &&OsStr) -> Option<Ordering> { Some(OsStr::new(self).cmp(*other)) } }
+impl PartialOrd<OsString> for &OsStr { fn partial_cmp(&self, other: &OsString) -> Option<Ordering> { Some((*self).cmp(OsStr::new(other))) } }
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct PrefixComponent<'a> { raw: &'a OsStr }
 impl<'a> PrefixComponent<'a> {
@@ -543,7 +571,18 @@ impl Display for StripPrefixError {
     fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { f.write_str("prefix not found") }
 }
 impl Error for StripPrefixError {}
+#[derive(Clone, Copy, Debug)]
+pub struct Ancestors<'a> { next: Option<&'a Path> }
+impl<'a> Iterator for Ancestors<'a> {
+    type Item = &'a Path;
+    fn next(&mut self) -> Option<Self::Item> {
+        let next = self.next;
+        self.next = next.and_then(|p| p.parent());
+        next
+    }
+}
 impl Path {
+    pub fn ancestors(&self) -> Ancestors<'_> { Ancestors { next: Some(self) } }
     pub fn components(&self) -> Components<'_> {
         let bytes = self.bytes();
         Components { rest: &bytes[..path_end(bytes)] }
@@ -566,6 +605,7 @@ impl Path {
     }
 }
 impl PathBuf {
+    pub fn ancestors(&self) -> Ancestors<'_> { self.as_path().ancestors() }
     pub fn components(&self) -> Components<'_> { self.as_path().components() }
     pub fn iter(&self) -> PathIter<'_> { self.as_path().iter() }
     pub fn strip_prefix<P: AsRef<Path>>(&self, base: P) -> Result<&Path, StripPrefixError> { self.as_path().strip_prefix(base) }

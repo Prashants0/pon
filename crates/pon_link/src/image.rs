@@ -86,8 +86,10 @@ const SOCK_STREAM: c_int = 1;
 const SOL_SOCKET: c_int = 0xffff;
 const SCM_RIGHTS: c_int = 1;
 const RTLD_DEFAULT: *mut c_void = -2isize as *mut c_void;
+const F_GETFD: c_int = 1;
 const F_SETFD: c_int = 2;
 const FD_CLOEXEC: c_int = 1;
+const FORCE_CLIENT: u16 = 1 << 15;
 const F_DUPFD_CLOEXEC: c_int = 67;
 const O_RDWR_CREAT_EXCL_CLOEXEC: c_int = 2 | 512 | 2048 | 16777216;
 const O_SEARCH_CLOEXEC: c_int = 0x4000_0000 | 0x0010_0000 | 0x0100_0000;
@@ -254,18 +256,22 @@ impl Image {
     /// Every successful call must be followed by one `wait`, or the child stays
     /// a zombie. The child keeps no other open files, handles every signal in
     /// the default way, and runs on the calling thread's stack.
-    pub fn spawn(&self, io: Stdio, cwd: &std::path::Path) -> Result<i32, String> { self.spawn_with_dir(io, None, &dir_at(cwd)?) }
+    pub fn spawn(&self, io: Stdio, cwd: &std::path::Path) -> Result<i32, String> { self.spawn_with_dir(io, None, &dir_at(cwd)?, false) }
+
+    /// Like `spawn`, but preserves caller-inherited descriptors (those without `FD_CLOEXEC`),
+    /// matching `execve`. Used for direct and client-side `pon run`.
+    pub fn spawn_local(&self, io: Stdio, cwd: &std::path::Path) -> Result<i32, String> { self.spawn_with_dir(io, None, &dir_at(cwd)?, true) }
 
     /// Like `spawn`, using an already-open directory descriptor.
-    pub fn spawn_at(&self, io: Stdio, cwd_fd: RawFd) -> Result<i32, String> { self.spawn_with_dir(io, None, &dir_of(cwd_fd)?) }
+    pub fn spawn_at(&self, io: Stdio, cwd_fd: RawFd) -> Result<i32, String> { self.spawn_with_dir(io, None, &dir_of(cwd_fd)?, false) }
 
     /// Like both, in the current directory without `cwd_fd`. The child also has `report`, as `REPORT_FD`.
     pub fn spawn_reporting(&self, io: Stdio, report: RawFd, cwd_fd: Option<RawFd>) -> Result<i32, String> {
         let dir = cwd_fd.map_or_else(|| dir_at(".".as_ref()), dir_of)?;
-        self.spawn_with_dir(io, Some(report), &dir)
+        self.spawn_with_dir(io, Some(report), &dir, false)
     }
 
-    fn spawn_with_dir(&self, io: Stdio, report: Option<RawFd>, dir: &Fd) -> Result<i32, String> {
+    fn spawn_with_dir(&self, io: Stdio, report: Option<RawFd>, dir: &Fd, keep_inherited: bool) -> Result<i32, String> {
         // Everything that can fail is done before the fork, where it can be reported.
         let copy = |fd: RawFd, name: &str| {
             // SAFETY: each successful duplication has its own owner, even for shared stdio.
@@ -286,7 +292,7 @@ impl Image {
             sigprocmask(SIG_SETMASK, &u32::MAX, &mut old_mask);
             let pid = fork();
             if pid == 0 {
-                self.run_child(dir, &fds);
+                self.run_child(dir, &fds, keep_inherited);
             }
             let result = if pid < 0 { Err(os_error("fork")) } else { Ok(pid) };
             sigprocmask(SIG_SETMASK, &old_mask, std::ptr::null_mut());
@@ -294,7 +300,7 @@ impl Image {
         }
     }
 
-    unsafe fn run_child(&self, dir: &Fd, fds: &[Fd]) -> ! {
+    unsafe fn run_child(&self, dir: &Fd, fds: &[Fd], keep_inherited: bool) -> ! {
         // SAFETY: see `spawn`.
         unsafe {
             for sig in 1..32 {
@@ -307,7 +313,11 @@ impl Image {
             if !ok {
                 _exit(126);
             }
-            close_from(fds.len() as c_int);
+            if keep_inherited {
+                close_cloexec_from(fds.len() as c_int);
+            } else {
+                close_from(fds.len() as c_int);
+            }
             sigprocmask(SIG_SETMASK, &0, std::ptr::null_mut());
             let start: extern "C" fn() -> c_int = std::mem::transmute(self.base.byte_add(self.start));
             install_process(&self.process);
@@ -537,7 +547,8 @@ fn limits() -> Option<[u8; LIMIT_BYTES]> {
 pub fn append_limits(process: &mut Vec<u8>) {
     // If querying fails, require a client launch to preserve the actual limits.
     process.extend(limits().unwrap_or([255; LIMIT_BYTES]));
-    process.extend(0u16.to_le_bytes());
+    let flags = if has_inherited_fds() { FORCE_CLIENT } else { 0u16 };
+    process.extend(flags.to_le_bytes());
 }
 
 fn limit(pair: &[u8]) -> RLimit {
@@ -552,6 +563,10 @@ pub fn prepare_limits(process: &mut [u8]) -> bool {
     static OWN: OnceLock<Option<[u8; LIMIT_BYTES]>> = OnceLock::new();
     let Some(own) = OWN.get_or_init(limits) else { return false };
     let Some((payload, mask)) = process.split_last_chunk_mut::<2>() else { return false };
+    if u16::from_le_bytes(*mask) & FORCE_CLIENT != 0 {
+        *mask = 0u16.to_le_bytes();
+        return false;
+    }
     let Some((_, wanted)) = payload.split_last_chunk::<LIMIT_BYTES>() else { return false };
     let mut changes = 0u16;
     if wanted != own {
@@ -572,7 +587,7 @@ unsafe fn install_process(data: &[u8]) {
     if data.is_empty() { return }
     let Some((data, changes)) = data.split_last_chunk::<2>() else { unsafe { _exit(126) } };
     let Some((data, limits)) = data.split_last_chunk::<LIMIT_BYTES>() else { unsafe { _exit(126) } };
-    let mut changes = u16::from_le_bytes(*changes);
+    let mut changes = u16::from_le_bytes(*changes) & !FORCE_CLIENT;
     while changes != 0 {
         let n = changes.trailing_zeros() as usize;
         changes &= changes - 1;
@@ -684,6 +699,63 @@ impl Drop for Standby {
         if self.pid > 0 {
             unsafe { kill(self.pid, SIGKILL); }
             let _ = wait(self.pid);
+        }
+    }
+}
+
+/// Whether the current process has any open descriptor >= 3 without `FD_CLOEXEC`.
+fn has_inherited_fds() -> bool {
+    const PROC_PIDLISTFDS: c_int = 1;
+    let mut list = [[0i32; 2]; 512];
+    let size = std::mem::size_of_val(&list) as c_int;
+    // SAFETY: proc_pidinfo writes at most `size` bytes; fcntl(F_GETFD) is read-only.
+    unsafe {
+        let got = proc_pidinfo(getpid(), PROC_PIDLISTFDS, 0, list.as_mut_ptr().cast(), size);
+        if got <= 0 || got >= size { return true; }
+        for &[fd, _] in &list[..got as usize / 8] {
+            if fd >= 3 {
+                let flags = fcntl(fd, F_GETFD, 0);
+                if flags >= 0 && flags & FD_CLOEXEC == 0 { return true; }
+            }
+        }
+        false
+    }
+}
+
+/// Close every descriptor from `first` on that has `FD_CLOEXEC` set,
+/// matching `execve` while keeping caller-inherited descriptors open.
+unsafe fn close_cloexec_from(first: c_int) {
+    const PROC_PIDLISTFDS: c_int = 1;
+    let mut list = [[0i32; 2]; 1024];
+    let size = std::mem::size_of_val(&list) as c_int;
+    // SAFETY: called in the single-threaded child right after fork.
+    unsafe {
+        loop {
+            let got = proc_pidinfo(getpid(), PROC_PIDLISTFDS, 0, list.as_mut_ptr().cast(), size);
+            if got <= 0 {
+                for fd in first..getdtablesize().min(65536) {
+                    let flags = fcntl(fd, F_GETFD, 0);
+                    if flags >= 0 && flags & FD_CLOEXEC != 0 { close(fd); }
+                }
+                return;
+            }
+            let mut closed = 0;
+            for &[fd, _] in &list[..got as usize / 8] {
+                if fd >= first {
+                    let flags = fcntl(fd, F_GETFD, 0);
+                    if flags >= 0 && flags & FD_CLOEXEC != 0 && close(fd) == 0 {
+                        closed += 1;
+                    }
+                }
+            }
+            if got < size { return; }
+            if closed == 0 {
+                for fd in first..getdtablesize().min(65536) {
+                    let flags = fcntl(fd, F_GETFD, 0);
+                    if flags >= 0 && flags & FD_CLOEXEC != 0 { close(fd); }
+                }
+                return;
+            }
         }
     }
 }

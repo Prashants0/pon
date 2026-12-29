@@ -2,7 +2,7 @@
 //! `struct A<T: Copy>`, nobody may say `A<String>`, not even where no value of it is made.
 use crate::traits::{Answer, Trait, Want};
 use crate::types::*;
-use crate::written::{ANON, BOUND, Bound, FIRST, Generics, Lt, STATIC, TraitRef};
+use crate::written::{ANON, BOUND, Bound, FIRST, Generics, STATIC, TraitRef};
 use crate::{Sig, Type};
 use pon_ir::SymId;
 
@@ -106,55 +106,5 @@ impl Types<'_> {
             let (is, assoc) = self.trait_ref(this, b).ok()?;
             is.args[1..].iter().chain(assoc.iter().map(|a| &a.1)).copied().collect::<Vec<_>>().into_iter().find_map(|t| self.ill_formed(t))
         })))
-    }
-    /// Does a trait that the type parameter `i` has say that it lasts for ever?
-    pub fn lasts_ever(&mut self, i: usize) -> bool {
-        let this = PARAM + i as Tv;
-        let mut all: Vec<Trait> = vec![];
-        for b in self.frame.bounds {
-            if self.resolve_unsized(&b.ty).is_ok_and(|t| self.same(t, this)) && let Ok((is, _)) = self.trait_ref(this, &b.of) { all.push(is) }
-        }
-        let mut ever = false;
-        if let Some((by, own)) = self.params[i].of.clone() && let Some(a) = self.trait_sig(by.of).and_then(|t| t.assoc.iter().find(|a| a.name == own)) {
-            ever = a.lives.contains(&STATIC);
-            all.extend(self.inside(by.of, by.args.clone(), |tt| a.bounds.iter().filter_map(|b| Some(tt.trait_ref(this, b).ok()?.0)).collect::<Vec<_>>()));
-        }
-        let mut next = 0;
-        while !ever && let Some(is) = all.get(next).cloned() {
-            ever = self.trait_sig(is.of).is_some_and(|t| t.around.gen_.lasting.contains(&(Type::Param(0), STATIC)));
-            for s in self.supers(&is) { if !all.contains(&s) { all.push(s) } }
-            next += 1;
-        }
-        ever
-    }
-    /// Does a reference in the type of a constant last longer than what is behind it? A function may take that for granted
-    /// from its callers, but a constant has none.
-    pub fn outlasts(&mut self, ty: &Type, g: &Generics) -> Option<(&'static str, &'static str)> {
-        let mut wrong = None;
-        ty.walk(&mut |t| {
-            let (Type::Ref(l, to) | Type::RefMut(l, to)) = t else { return };
-            // Nothing written is `'static` in a constant.
-            let l = if *l == ANON { STATIC } else { *l };
-            if l >= BOUND { return }
-            let lasts = |from: Lt| {
-                let mut seen = vec![from];
-                let mut i = 0;
-                while i < seen.len() { for o in &g.outlives { if o.0 == seen[i] && !seen.contains(&o.1) { seen.push(o.1) } } i += 1 }
-                matches!(from, ANON | STATIC) || seen.contains(&l)
-            };
-            let mut fine = to.lifetimes().into_iter().all(lasts);
-            to.walk_if(&mut |t| {
-                let known = g.lasting.iter().any(|b| b.0 == *t && (b.1 == STATIC || b.1 == l))
-                    || matches!(t, Type::Param(_) | Type::Assoc(_)) && self.resolve_unsized(t).is_ok_and(|t| if is_param(t) { self.lasts_ever((t - PARAM) as usize) } else { t < PRIMS });
-                fine &= known || !matches!(t, Type::Param(_));
-                !known
-            });
-            if !fine {
-                wrong = Some(if l == STATIC { ("borrowed-too-short", "a reference in a constant lasts for ever if nothing else is written, but what is behind this one does not; give it the same lifetime, or a bound such as `T: 'static`") }
-                    // The type that the `impl` is for may promise it.
-                    else { ("unsupported", "that what is behind this reference lasts as long as it must be written as a bound, such as `'b: 'a` or `T: 'a`") });
-            }
-        });
-        wrong
     }
 }

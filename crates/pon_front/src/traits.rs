@@ -467,8 +467,14 @@ impl<'s> Types<'s> {
         let known = instance::known(is.of);
         // Of a number whose type is open, rustc cannot tell yet with what it is compared.
         if known.is_some() && is.args.len() == 2 && is_var(this) && self.is_unknown(self.find(is.args[1])) { return Answer::Wait }
+        // Rust has more than one order for paths and the like, but these are only ordered with their own kind.
+        let several = this >= DEF && match known {
+            Some(Known::PartialEq) => true,
+            Some(Known::PartialOrd) => !matches!(self.kind(this), Some(Kind::Tuple | Kind::Array | Kind::Slice | Kind::Vec | Kind::Option | Kind::Result)),
+            _ => false,
+        };
         // Most types are only compared with themselves.
-        if let Some(k) = known && is.args.len() == 2 && self.is_unknown(self.find(is.args[1])) && !(k == Known::PartialEq && this >= DEF) {
+        if let Some(k) = known && is.args.len() == 2 && self.is_unknown(self.find(is.args[1])) && !several {
             let derived = self.as_struct(this).is_none_or(|s| self.derives(s, k)) && self.has(&self.vars, this, k);
             if derived && !self.sigs.impls_for(is.of, self.tests, self.impl_owner(this)).any(|i| self.may_fit(i, is)) { self.unify(this, is.args[1]); }
         }
@@ -480,12 +486,15 @@ impl<'s> Types<'s> {
                 return match self.ask(&Trait { of: is.of, args: vec![a.elem, b.elem] }, depth + 1) { Answer::Yes(_) => Answer::Yes(Reason::Built), a => a };
             }
         }
-        if known == Some(Known::PartialEq) && this >= DEF && self.is_unknown(self.find(is.args[1])) { return Answer::Wait }
+        if several && self.is_unknown(self.find(is.args[1])) { return Answer::Wait }
         if let Some(k) = known && (is.args.len() == 1 || self.same(this, is.args[1])) {
             if self.is_open(this) { return Answer::Wait }
             if k == Known::Default && this < STRUCT { return Answer::Yes(Reason::Built) }
             let derived = self.as_struct(this).map_or(!self.is_ref(this) || !self.sigs.has_ref_impl(k, self.tests) || !self.written(&self.vars, this, k), |s| self.derives(s, k));
             if derived { return if if k == Known::Default { self.is_default(&self.vars, this) } else { self.has(&self.vars, this, k) } { Answer::Yes(Reason::Built) } else { Answer::No } }
+        }
+        if let Some(Known::PartialEq | Known::PartialOrd) = known && self.as_struct(this).is_none() && self.compares(this, is.args[1]) {
+            return Answer::Yes(Reason::Built);
         }
         if let Some(op) = instance::operator(is.of) {
             if this < STRUCT && op < 20 && self.is_unknown(self.find(is.args[1])) { return Answer::Wait }
@@ -536,16 +545,26 @@ impl<'s> Types<'s> {
         let text = |t| matches!(self.kind(self.find(t)), Some(Kind::Str | Kind::RefStr | Kind::String));
         text(a) && text(b) && (self.find(a) == STRING || self.find(b) == STRING)
     }
+    fn impl_owner_flat(&self, t: Tv) -> u32 {
+        if t == REF_STR { return 256 + Kind::Ref as u32; }
+        if let Some(k) = self.kind(t) { return 256 + k as u32; }
+        if t < STRUCT { return t + 1; }
+        self.as_struct(t).filter(|s| is_std(s.sym)).map_or(0, |s| s.sym.0)
+    }
     /// None admits every candidate. A known non-struct cannot match a named struct.
     fn impl_owner(&self, t: Tv) -> Option<SymId> {
         let t = self.find(t);
         if is_var(t) { return None; }
         // Keep in step with pre::impl_tag. User symbols cannot be
         // receivers of concrete library implementations.
-        if t == REF_STR { return Some(SymId(256 + Kind::Ref as u32)); }
-        if let Some(k) = self.kind(t) { return Some(SymId(256 + k as u32)); }
-        if t < STRUCT { return Some(SymId(t + 1)); }
-        Some(self.as_struct(t).filter(|s| is_std(s.sym)).map_or(SymId(0), |s| s.sym))
+        if t == REF_STR { return Some(SymId(crate::pre::REF_TAG | (256 + Kind::Str as u32))); }
+        if let Some(d) = self.get(t) && matches!(d.kind, Kind::Ref | Kind::RefMut) {
+            let elem = self.find(d.elem);
+            if is_var(elem) { return None; }
+            let bit = if d.kind == Kind::Ref { crate::pre::REF_TAG } else { crate::pre::REF_MUT_TAG };
+            return Some(SymId(bit | self.impl_owner_flat(elem)));
+        }
+        Some(SymId(self.impl_owner_flat(t)))
     }
     /// Could it be this one, going by the first name in its type?
     fn may_fit(&self, sym: SymId, is: &Trait) -> bool {
@@ -639,7 +658,7 @@ impl<'s> Types<'s> {
                 if !self.sigs.fits(sym) { self.blocked = true; return None }
                 (of, env) = (f, around);
             } else if method == "clamp" && is.of == instance::known_sym(Known::Ord as usize)
-                && let t = self.find(is.args[0]) && crate::types::is_int_ty(t)
+                && let t = self.find(is.args[0]) && (crate::types::is_int_ty(t) || t == CHAR)
                 && let Some((f, _)) = instance::std_item(&format!("{}::clamp", crate::item::prim_name(t))) {
                 (of, env) = (f, vec![]);
             }

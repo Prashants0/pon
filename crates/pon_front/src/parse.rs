@@ -626,6 +626,7 @@ impl<'a> Parser<'a> {
         if self.lx.tok != T::OuterDoc { return self.plain_stmt() }
         let (s, e) = (self.lx.start, self.lx.end);
         while self.lx.tok == T::OuterDoc { self.lx.next() }
+        let discards = self.lx.tok == T::Underscore;
         let (id, tail) = match self.lx.tok {
             T::RBrace | T::Semi => (self.err(s, e), false),
             _ => self.plain_stmt(),
@@ -637,7 +638,7 @@ impl<'a> Parser<'a> {
             n.kind,
             K::Let | K::Bind | K::Path | K::Call | K::If | K::Match | K::While | K::For | K::Loop | K::Block | K::Print | K::Assert | K::AssertCmp | K::Panic
         );
-        if !unit || n.flags & PAREN != 0 {
+        if !unit || discards || n.flags & PAREN != 0 {
             let msg = "a doc comment is not allowed here; use a plain comment".into();
             let fix = self.src(s, e).starts_with(b"//").then(|| Fix {
                 description: "use a plain comment".into(), start: s, end: s + 3, replacement: "//".into(),

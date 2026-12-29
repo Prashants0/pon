@@ -151,13 +151,13 @@ impl<'s> Flow<'_, '_, 's> {
         }
         self.diags.is_empty() && self.l.all_allowed()
     }
-    /// See `lasts`.
-    pub(super) fn fields_last(&mut self, s: &crate::StructSig, g: &Generics, at: (u32, u32)) -> bool {
+    /// See `lasts` and `constant_lasts`: `this` is what the `impl` with the constant is for.
+    pub(super) fn fields_last(&mut self, parts: &[&Type], this: Option<&Type>, is_struct: bool, g: &Generics, at: (u32, u32)) -> bool {
         self.l.region(NONE);
         self.l.pool.push(ALWAYS);
-        let facts = self.facts(self.sym);
+        let facts = if is_struct { self.facts(self.sym) } else { Default::default() };
         let last = |l: &Lt| *l < FIRST;
-        if !facts.lasting.iter().any(|l| last(&l.1)) && !facts.longer.iter().any(|l| last(&l.1)) { return true }
+        if is_struct && !facts.lasting.iter().any(|l| last(&l.1)) && !facts.longer.iter().any(|l| last(&l.1)) { return true }
         if g.lives.len() + self.tt.params.len() > super::loans::MAX_LIVES {
             self.diags.push(diag("unsupported", at.0, at.1, "a type with so many lifetimes and types is not supported".into()));
             return false;
@@ -176,8 +176,11 @@ impl<'s> Flow<'_, '_, 's> {
             self.annotate(t, ERR, Names { sound: false, ..n }, &mut run);
             for r in run { self.l.flow(r, l, at) }
         }
+        if let Some(this) = this { self.annotate(this, ERR, n, &mut vec![]) }
         self.l.allow();
-        for f in s.fields.iter().chain(s.variants.iter().flatten().flat_map(|v| &v.fields)) { self.annotate(&f.ty, ERR, n, &mut vec![]) }
+        // What is not written in a constant lasts for ever.
+        let n = if is_struct { n } else { Names { anon: Anon::Is(ALWAYS), ..n } };
+        for t in parts { self.annotate(t, ERR, n, &mut vec![]) }
         self.diags.is_empty() && self.l.all_allowed()
     }
     /// What the bounds of a function say of the types that it is called with.

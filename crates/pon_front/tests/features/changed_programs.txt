@@ -24,8 +24,8 @@ missing-trait | struct W<I: Iterator> { i: I, p: Option<I::Item> } fn f(w: W<std
 missing-trait | struct W<I: Iterator> { i: I, p: Option<I::Item> } fn main() { let w: Option<W<std::ops::Range<f64>>> = None; }
 missing-trait | struct W<I: Iterator> { i: I, p: Option<I::Item> } enum Q { A(W<std::ops::Range<bool>>) } fn main() { }
 ok | struct W<I: Iterator> { i: I, p: Option<I::Item> } struct Q { w: W<std::ops::Range<u8>> } fn main() { let q = Q { w: W { i: 0..3, p: None } }; println!("{}", q.w.i.len()); }
-rust unsupported | struct P<'a, 'b> { s: &'a &'b str } impl<'a, 'b> P<'a, 'b> { const E: Option<&'a &'b str> = None; } fn main() {  }
-unsupported | struct P<'a, 'b> { s: &'a str, t: &'b str } impl<'a, 'b> P<'a, 'b> { const E: Option<&'a &'b str> = None; } fn main() {  }
+ok | struct P<'a, 'b> { s: &'a &'b str } impl<'a, 'b> P<'a, 'b> { const E: Option<&'a &'b str> = None; } fn main() {  }
+borrowed-too-short | struct P<'a, 'b> { s: &'a str, t: &'b str } impl<'a, 'b> P<'a, 'b> { const E: Option<&'a &'b str> = None; } fn main() {  }
 ok | struct P<'a, 'b> { s: &'a str, t: &'b str } impl<'a, 'b: 'a> P<'a, 'b> { const E: Option<&'a &'b str> = None; } fn main() {  }
 ok | struct P<'a, 'b, 'c> { s: &'a str, t: &'b str, u: &'c str } impl<'a, 'c: 'b, 'b: 'a> P<'a, 'b, 'c> { const E: Option<&'a &'c str> = None; } fn main() {  }
 borrowed-too-short | struct P<T> { s: T } impl<T: Iterator> P<T> { const E: Option<&'static T::Item> = None; } fn main() {  }
