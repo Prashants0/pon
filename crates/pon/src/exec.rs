@@ -45,6 +45,7 @@ pub enum Step {
 pub enum LaunchKind {
     Launched { pid: i32, started: Instant },
     Image(Image),
+    Client(Vec<u8>),
 }
 
 pub struct ProgramRun {
@@ -54,6 +55,7 @@ pub struct ProgramRun {
 
 /// Optional standby target passed by the daemon for `Cmd::Run`.
 pub struct RunTarget<'a> {
+    pub client: bool,
     pub pool: &'a mut Option<StandbyPool>,
     pub standby: &'a mut Option<Standby>,
     pub io: [RawFd; 3],
@@ -78,6 +80,10 @@ fn runtime(platform: Platform) -> &'static [(Runtime, CompiledFn)] {
         Box::leak(pon_codegen::runtime_for(platform).into_boxed_slice())
     }
 }
+fn test_runtime() -> &'static [(Runtime, CompiledFn)] {
+    static R: OnceLock<Vec<(Runtime, CompiledFn)>> = OnceLock::new();
+    R.get_or_init(|| pon_codegen::runtime_reporting(pon_link::REPORT_FD as u32))
+}
 
 fn failed(req: &Request, code: &str, message: &str) -> Done {
     let text = report::plain(req.json, code, message, Some(&req.file));
@@ -92,6 +98,12 @@ pub fn execute(
     times.add("read", read_time);
     if !req.target.is_supported() {
         return Step::Done(failed(req, "unsupported", &format!("target `{}` is not implemented yet", req.target.triple())));
+    }
+    if pon_ir::cleanup() && req.target.arch() == pon_ir::Arch::X64 {
+        return Step::Done(failed(req, "unsupported", &format!("panic cleanup for target `{}` is not implemented yet", req.target.triple())));
+    }
+    if req.release && req.target.arch() == pon_ir::Arch::X64 {
+        return Step::Done(failed(req, "unsupported", &format!("--release for target `{}` is not implemented yet", req.target.triple())));
     }
     if source.len() > (u32::MAX / 2) as usize { return Step::Done(failed(req, "file-too-large", "the file is larger than 2 GB")); }
     let src = match String::from_utf8(source) {
@@ -109,6 +121,10 @@ pub fn execute(
     times.add("scan", Duration::from_nanos(scan_ns));
     times.add("compile", Duration::from_nanos(compile_ns));
     let _ = write!(times.text, " ({redone} of {total} functions)");
+    // Re-check after `update_file` in case cleanup policy is activated dynamically (xk02).
+    if pon_ir::cleanup() && req.target.arch() == pon_ir::Arch::X64 {
+        return Step::Done(failed(req, "unsupported", &format!("panic cleanup for target `{}` is not implemented yet", req.target.triple())));
+    }
 
     let mut diags = engine.diags();
     if matches!(req.cmd, Cmd::Run | Cmd::Build) { diags.extend(engine.missing_main()); }
@@ -145,11 +161,25 @@ pub fn execute(
         Cmd::Run => {
             let main = engine.main().expect("`main` was checked above");
             let launched = engine.with_program(main, req.release, &req.file, runtime(req.target), |prog, _| -> Result<_, String> {
+                // A detached runner lacks the caller's controlling terminal, process
+                // group, inherited descriptors and limits. Return a linked program when
+                // it can start children or open files (such as `/dev/tty` or `/dev/fd/N`).
+                let needs_client = |t: pon_ir::Target| matches!(
+                    t,
+                    pon_ir::Target::Import(pon_ir::Import::C(
+                        pon_ir::CFn::Spawn | pon_ir::CFn::Open | pon_ir::CFn::Openat
+                    ))
+                );
+                if run_target.as_ref().is_some_and(|rt| rt.client ||
+                    prog.funcs.iter().any(|f| f.code.relocs.iter().any(|r| needs_client(r.target)))) {
+                    let t = Instant::now();
+                    let binary = Image::pack(prog)?;
+                    return Ok((LaunchKind::Client(binary), t.elapsed()));
+                }
                 if let Some(rt) = run_target
                     && let (Some(pool), Some(sb)) = (rt.pool.as_mut(), rt.standby.take())
                 {
-                    let stdio = Stdio { stdin: rt.io[0], stdout: rt.io[1], stderr: rt.io[2] };
-                    if let Ok((pid, link_time)) = sb.launch(pool, prog, stdio, rt.cwd, &req.process) {
+                    if let Ok((pid, link_time)) = sb.launch(pool, prog, stdio(rt.io), rt.cwd, &req.process) {
                         return Ok((LaunchKind::Launched { pid, started: Instant::now() }, link_time));
                     }
                 }
@@ -160,6 +190,10 @@ pub fn execute(
             });
             match launched {
                 Err(e) => Step::Done(failed(req, "link-failed", &e)),
+                Ok((LaunchKind::Client(binary), link_time)) => {
+                    times.add("link", link_time);
+                    Step::Done(Done { err: times.finish(), binary: Some(binary), ..Done::default() })
+                }
                 Ok((kind, link_time)) => {
                     times.add("link", link_time);
                     Step::Run(ProgramRun { kind, times })
@@ -177,19 +211,43 @@ fn errors(req: &Request, diags: &[Diag], src: &str, times: Times) -> Done {
 
 fn plural(n: usize) -> &'static str { if n == 1 { "" } else { "s" } }
 
+fn stdio(io: [RawFd; 3]) -> Stdio { Stdio { stdin: io[0], stdout: io[1], stderr: io[2] } }
 /// Start a program. `cwd` None means it starts where we are.
 fn spawn(image: &Image, io: [RawFd; 3], cwd: Option<RawFd>) -> Result<i32, String> {
-    let stdio = Stdio { stdin: io[0], stdout: io[1], stderr: io[2] };
+    let stdio = stdio(io);
     match cwd {
         Some(fd) => image.spawn_at(stdio, fd),
-        None => image.spawn(stdio, Path::new(".")),
+        None => image.spawn_local(stdio, Path::new(".")),
     }
 }
 
+pub fn run_packed(req: &Request, bytes: &[u8]) -> Done {
+    let mut image = match Image::unpack(bytes) {
+        Ok(image) => image,
+        Err(e) => return cannot_run(req, &e),
+    };
+    image.set_process(&req.process);
+    ProgramRun { kind: LaunchKind::Image(image), times: Times { on: req.time, text: String::new() } }.local(req)
+}
+
 impl ProgramRun {
+    fn local(self, req: &Request) -> Done {
+        sys::kill_kids_on_signal();
+        match self.start([0, 1, 2], None) {
+            Err(e) => cannot_run(req, &e),
+            Ok((pid, started)) => {
+                sys::add_kid(pid);
+                let exit = pon_link::wait(pid);
+                sys::remove_kid(pid);
+                self.finish(exit, started)
+            }
+        }
+    }
+
     pub fn start(&self, io: [RawFd; 3], cwd: Option<RawFd>) -> Result<(i32, Instant), String> {
         match &self.kind {
             LaunchKind::Launched { pid, started } => Ok((*pid, *started)),
+            LaunchKind::Client(_) => unreachable!("client launches its own binary"),
             LaunchKind::Image(image) => {
                 let started = Instant::now();
                 let pid = spawn(image, io, cwd)?;
@@ -236,6 +294,11 @@ impl Capture {
         self.tail.drain(..extra);
         self.dropped += extra;
     }
+    fn all(mut self) -> Vec<u8> {
+        if self.dropped > 0 { return self.tail }
+        self.head.append(&mut self.tail);
+        self.head
+    }
     fn text(mut self) -> String {
         if self.dropped == 0 && self.tail.len() <= TAIL {
             self.head.append(&mut self.tail);
@@ -246,30 +309,22 @@ impl Capture {
     }
 }
 
-/// The message of a panic: what stands after the last `panicked at FILE:LINE:COLUMN:` in what a program that ended
-/// so has printed. None if there is no such line, which means that it left by itself.
-fn message(c: &Capture) -> Option<String> {
-    let all = if c.dropped == 0 { [&c.head[..], &c.tail[..]].concat() } else { c.tail.clone() };
-    let all = String::from_utf8_lossy(&all);
-    let place = |l: &str| l.strip_prefix("panicked at ").and_then(|l| l.strip_suffix(':')).is_some_and(|l| l.rsplit(':').take(2).all(|n| !n.is_empty() && n.bytes().all(|c| c.is_ascii_digit())));
-    let mut end = all.len();
-    while end > 0 {
-        let start = all[..end].rfind('\n').map_or(0, |i| i + 1);
-        if place(&all[start..end]) { return Some(all.get(end + 1..).map_or("", |m| m.strip_suffix('\n').unwrap_or(m)).into()) }
-        end = start.saturating_sub(1);
-    }
-    None
-}
-/// The verdict on a test with `#[should_panic]` that ended with `exit`.
-fn after_panic(expected: &str, exit: &Result<Exit, String>, stderr: &Capture) -> Option<Verdict> {
-    match exit {
-        Ok(Exit::Code(0)) => Some(Verdict::Failed("it did not panic, as `#[should_panic]` wants".into())),
-        Ok(Exit::Code(101)) => Some(match message(stderr)? {
-            m if m.contains(expected) => Verdict::Passed,
-            _ => Verdict::Failed(format!("panicked, but without {expected:?} in the message")),
-        }),
-        _ => None,
-    }
+/// The verdict on a test that ended with `exit`, and with that in its report if it panicked. With
+/// `#[should_panic]`, `expected` must be in the message.
+fn verdict(expected: Option<&str>, exit: Result<Exit, String>, report: Capture) -> Verdict {
+    let message = report.all();
+    Verdict::Failed(match (message.strip_suffix(b"\n"), exit) {
+        (Some(m), _) => match expected {
+            Some(e) if String::from_utf8_lossy(m).contains(e) => return Verdict::Passed,
+            Some(e) => format!("panicked, but without {e:?} in the message"),
+            None => "panicked".into(),
+        },
+        (_, Ok(Exit::Code(0))) if expected.is_none() => return Verdict::Passed,
+        (_, Ok(Exit::Code(0))) => "it did not panic, as `#[should_panic]` wants".into(),
+        (_, Ok(Exit::Code(c))) => format!("exit code {c}"),
+        (_, Ok(Exit::Signal(s))) => signal_text(s),
+        (_, Err(e)) => format!("no result: {e}"),
+    })
 }
 
 #[derive(Clone, PartialEq, Debug)]
@@ -279,11 +334,11 @@ struct Outcome { verdict: Verdict, stdout: String, stderr: String, took: Duratio
 struct Running {
     test: usize,
     pid: i32,
-    pipes: [Option<OwnedFd>; 2],
-    text: [Capture; 2],
+    /// Its stdout and stderr, and where a panic writes its message once more.
+    pipes: [Option<OwnedFd>; 3],
+    text: [Capture; 3],
     started: Instant,
     killed: bool,
-    exit: Option<Result<Exit, String>>,
 }
 
 /// Runs tests side by side, driven by events from a `Queue`.
@@ -341,28 +396,29 @@ impl TestRun {
 
     fn start(&mut self, test: usize, queue: &Queue, cwd: Option<RawFd>) -> Result<(), String> {
         let text = |e: std::io::Error| e.to_string();
-        let image = Image::load(&self.snapshot.program(self.tests[test].sym, &self.file, runtime(Platform::host())))?;
+        let image = Image::load(&self.snapshot.program(self.tests[test].sym, &self.file, test_runtime()))?;
         if self.null.is_none() {
             self.null = Some(std::fs::File::open("/dev/null").map_err(text)?.into());
         }
         let (out_r, out_w) = sys::new_pipe().map_err(text)?;
         let (err_r, err_w) = sys::new_pipe().map_err(text)?;
-        for p in [&out_r, &err_r] {
+        let (report_r, report_w) = sys::new_pipe().map_err(text)?;
+        for p in [&out_r, &err_r, &report_r] {
             sys::set_nonblocking(p);
             queue.watch_read(p.as_raw_fd()).map_err(text)?;
         }
         // A second line of defence if we are killed while the test hangs.
         let backstop = self.limit.as_secs().saturating_add(3).min(u32::MAX as u64) as u32;
         sys::limit_children(backstop);
-        let pid = spawn(&image, [self.null.as_ref().unwrap().as_raw_fd(), out_w.as_raw_fd(), err_w.as_raw_fd()], cwd);
+        let io = stdio([self.null.as_ref().unwrap().as_raw_fd(), out_w.as_raw_fd(), err_w.as_raw_fd()]);
+        let pid = image.spawn_reporting(io, report_w.as_raw_fd(), cwd);
         sys::limit_children(0);
         let pid = pid?;
         sys::add_kid(pid);
-        let mut text: [Capture; 2] = Default::default();
         // All of the message is looked at.
-        if self.tests[test].expects.panic.is_some() { text[1].keep = 1 << 24 }
+        let text = [0, 0, 1 << 24].map(|keep| Capture { keep, ..Capture::default() });
         self.running.push(Running {
-            test, pid, pipes: [Some(out_r), Some(err_r)], text, started: Instant::now(), killed: false, exit: None,
+            test, pid, pipes: [Some(out_r), Some(err_r), Some(report_r)], text, started: Instant::now(), killed: false,
         });
         if !queue.watch_exit(pid) { self.on_exit(pid); }
         Ok(())
@@ -371,7 +427,7 @@ impl TestRun {
     /// Read whatever a test printed. False when `fd` is not ours.
     pub fn on_readable(&mut self, fd: RawFd) -> bool {
         for r in &mut self.running {
-            for i in 0..2 {
+            for i in 0..3 {
                 if r.pipes[i].as_ref().is_some_and(|p| p.as_raw_fd() == fd) {
                     r.drain(i);
                     return true;
@@ -385,24 +441,14 @@ impl TestRun {
     pub fn on_exit(&mut self, pid: i32) -> bool {
         let Some(i) = self.running.iter().position(|r| r.pid == pid) else { return false };
         let mut r = self.running.swap_remove(i);
-        r.exit = Some(pon_link::wait(pid));
+        let exit = pon_link::wait(pid);
         sys::remove_kid(pid);
         // Whatever it printed is in the pipes by now.
-        r.drain(0);
-        r.drain(1);
-        let exit = r.exit.take().unwrap();
-        let expected = self.tests[r.test].expects.panic.as_deref().filter(|_| !r.killed);
-        let verdict = match exit {
-            _ if let Some(v) = expected.and_then(|e| after_panic(e, &exit, &r.text[1])) => v,
-            Ok(Exit::Code(0)) => Verdict::Passed,
-            _ if r.killed => Verdict::TimedOut,
-            Ok(Exit::Code(101)) if expected.is_some() => Verdict::Failed("exit code 101 without a panic".into()),
-            Ok(Exit::Code(101)) => Verdict::Failed("panicked".into()),
-            Ok(Exit::Code(c)) => Verdict::Failed(format!("exit code {c}")),
-            Ok(Exit::Signal(s)) => Verdict::Failed(signal_text(s)),
-            Err(e) => Verdict::Failed(format!("no result: {e}")),
-        };
-        let [stdout, stderr] = r.text.map(Capture::text);
+        for i in 0..3 { r.drain(i) }
+        let [stdout, stderr, report] = r.text;
+        // One that ended just before it was to be killed has a verdict of its own.
+        let verdict = if r.killed && exit != Ok(Exit::Code(0)) { Verdict::TimedOut } else { verdict(self.tests[r.test].expects.panic.as_deref(), exit, report) };
+        let [stdout, stderr] = [stdout, stderr].map(Capture::text);
         self.outcomes[r.test] = Some(Outcome { verdict, stdout, stderr, took: r.started.elapsed() });
         true
     }
@@ -491,7 +537,8 @@ impl Running {
 
 /// Do everything in this process, without the background process.
 pub fn direct(req: &Request, source: Vec<u8>, read_time: Duration) -> Done {
-    let mut engine = Engine::new(Real::for_platform(req.target));
+    let stages = Real::for_platform(req.target);
+    let mut engine = if req.cmd == Cmd::Check { Engine::one_shot_check(stages) } else { Engine::new(stages) };
     match execute(&mut engine, req, source, read_time, None) {
         Step::Done(d) => {
             // The process is about to exit; skip freeing thousands of IR/code Vecs.
@@ -499,18 +546,9 @@ pub fn direct(req: &Request, source: Vec<u8>, read_time: Duration) -> Done {
             d
         }
         Step::Run(run) => {
-            sys::kill_kids_on_signal();
-            match run.start([0, 1, 2], None) {
-                Err(e) => failed(req, "cannot-run", &e),
-                Ok((pid, started)) => {
-                    sys::add_kid(pid);
-                    let exit = pon_link::wait(pid);
-                    sys::remove_kid(pid);
-                    let done = run.finish(exit, started);
-                    std::mem::forget(engine);
-                    done
-                }
-            }
+            let done = run.local(req);
+            std::mem::forget(engine);
+            done
         }
         Step::Test(mut run) => {
             sys::kill_kids_on_signal();

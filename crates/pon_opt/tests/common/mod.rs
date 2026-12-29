@@ -5,7 +5,7 @@ pub mod build;
 pub mod random;
 
 use pon_ir::*;
-use pon_opt::{Options, optimize_traced};
+use pon_opt::{Options, claims, optimize_traced};
 use pon_ssa::{Func, Loc, interp::{self, Interp, Stop}, ir};
 use std::collections::HashMap;
 
@@ -33,13 +33,16 @@ pub fn run_ir(funcs: &[IrFn], sym: SymId, args: &[u64], checks: bool, fuel: u64)
 }
 
 /// Also returns the number of steps taken.
-pub fn run_ssa(funcs: &HashMap<SymId, Func>, sym: SymId, args: &[u64], steps: u64) -> (String, End, u64) {
+pub fn run_ssa(funcs: &HashMap<SymId, Func>, sym: SymId, args: &[u64], steps: u64, claims: &HashMap<SymId, Claims>) -> (String, End, u64) {
     let mut i = Interp::new(funcs, steps);
+    i.claims = Some(claims);
     let r = i.call(sym, args);
     (i.state.stdout + "|" + &i.state.stderr, end(r, funcs.get(&sym).map_or(Ty::Unit, |f| f.ret)), steps - i.state.steps)
 }
 
-pub type Stages = Vec<(&'static str, Func)>;
+/// Smallest and largest number that each value may be.
+pub type Claims = Vec<(i128, i128)>;
+pub type Stages = Vec<(&'static str, Func, Option<Claims>)>;
 
 /// Every stage of optimizing one function, checked by the verifier.
 pub fn stages(f: &IrFn, all: &[IrFn], o: Options) -> Result<Stages, String> {
@@ -48,7 +51,9 @@ pub fn stages(f: &IrFn, all: &[IrFn], o: Options) -> Result<Stages, String> {
     let mut bad = None;
     let r = optimize_traced(f, &body, o, &mut |name, f| {
         if let Err(e) = pon_ssa::verify::verify(f) && bad.is_none() { bad = Some(format!("{name}: {e}\n{}", pon_opt::print(f))) }
-        out.push((name, f.clone()));
+        // What is claimed about values is checked where most is still to be found out.
+        if name == "simplify" && let Some(l) = out.last() { let (g, c) = claims(&l.1); out.push(("claims", g, Some(c))) }
+        out.push((name, f.clone(), None));
     });
     if let Some(e) = bad { return Err(e) }
     if out.last().map(|l| &l.1) != Some(&r.func) { return Err("the trace does not end with the result".into()) }
@@ -64,17 +69,18 @@ pub fn compare(funcs: &[IrFn], sym: SymId, inputs: &[Vec<u64>], o: Options, fuel
     let most = all.iter().map(|s| s.1.len()).max().unwrap_or(0);
     let mut done = 0;
     for i in 0..most {
-        let mut names = vec![];
+        let (mut names, mut claimed) = (vec![], HashMap::new());
         let map: HashMap<SymId, Func> = all.iter().map(|(s, st)| {
-            let (name, f) = &st[i.min(st.len() - 1)];
+            let (name, f, c) = &st[i.min(st.len() - 1)];
             names.push(*name);
+            if let Some(c) = c { claimed.insert(*s, c.clone()); }
             (*s, f.clone())
         }).collect();
         for (args, w) in inputs.iter().zip(&want) {
             if w.1 == End::GaveUp { continue }
             if let End::Broken(e) = &w.1 { return Err(format!("the program itself is wrong: {e}\n{}", all.iter().map(|(s, st)| format!("f{}\n{}", s.0, pon_opt::print(&st[0].1))).collect::<String>())) }
             // Shared fuel is generous: a pass may add nodes, but not many times over.
-            let got = run_ssa(&map, sym, args, fuel * 8 + 1000);
+            let got = run_ssa(&map, sym, args, fuel * 8 + 1000, &claimed);
             if (&got.0, &got.1) != (&w.0, &w.1) {
                 return Err(format!("after {names:?} with {args:?}:\nwant {:?}\n got {:?}\nbefore:\n{}\nafter:\n{}", w, (&got.0, &got.1),
                     all.iter().map(|(s, st)| format!("f{}\n{}", s.0, pon_opt::print(&st[i.saturating_sub(1).min(st.len() - 1)].1))).collect::<String>(),

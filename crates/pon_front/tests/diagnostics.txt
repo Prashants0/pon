@@ -228,7 +228,7 @@ type-mismatch | fn f(mut v: Vec<String>) { v[0] = «"a"»; } | fn f(mut v: Vec<S
 type-mismatch | fn f(mut v: Vec<String>) { v.push(«"a"»); } | fn f(mut v: Vec<String>) { v.push("a".to_string()); }
 type-mismatch | fn f(mut v: Vec<char>) { v.push(«"a"»); } | fn f(mut v: Vec<char>) { v.push('a'); }
 type-mismatch | fn f(mut v: Vec<i32>) { v.push(«'a'»); }
-type-mismatch | fn f(v: &str, w: &String) -> bool { «v < w» }
+type-mismatch | fn f(v: &String, w: &str) -> bool { «v < w» }
 format-string | fn f(v: i32) { panic!(«v»); } | fn f(v: i32) { panic!("{}", v); }
 format-string | fn f(v: String) { panic!(«v»); } | fn f(v: String) { panic!("{}", v); }
 format-string | fn f(v: bool) { assert!(v, «v»); } | fn f(v: bool) { assert!(v, "{}", v); }

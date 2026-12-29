@@ -1,4 +1,5 @@
 //! Hand-written programs, and every operation on edge values.
+#![cfg(target_arch = "aarch64")]
 mod common;
 use common::Builder;
 use common::load::{CLOBBER1, CLOBBER8, CLOBBER16, Image, clobbers};
@@ -1353,6 +1354,13 @@ fn bit_operations() {
         if ty.bits() >= 32 {
             all_pairs([ty, ty], ty, |b, x, y| b.push(Inst::MulHi { ty, a: x, b: y }));
         }
+    }
+    for ty in [Ty::F32, Ty::F64] {
+        all_pairs([ty, ty], ty, |b, x, y| {
+            let bits = if ty == Ty::F32 { (-1e-30f32).to_bits() as u64 } else { (-1e-300f64).to_bits() };
+            let c = b.push(Inst::Const { ty, bits });
+            b.push(Inst::Fma { ty, a: x, b: y, c })
+        });
     }
 }
 

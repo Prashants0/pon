@@ -2,8 +2,18 @@
 //! cargo run --release -p pon_codegen --example timing [-- --dump]
 //!
 //! Set PON_CLANG=1 to also build the kernels with clang -O0 and -O2.
+#[cfg(not(target_arch = "aarch64"))]
+fn main() {}
+
+#[cfg(target_arch = "aarch64")]
 #[path = "../tests/common/mod.rs"]
 mod common;
+#[cfg(target_arch = "aarch64")]
+fn main() { aarch64::main(); }
+
+#[cfg(target_arch = "aarch64")]
+mod aarch64 {
+use super::common;
 use common::Builder;
 use common::load::{Image, Ran};
 use pon_ir::*;
@@ -197,7 +207,7 @@ fn compile_time(name: &str, f: &IrFn, rounds: u32) {
     );
 }
 
-fn main() {
+pub fn main() {
     let dump = std::env::args().any(|a| a == "--dump");
     println!("Compile time, best of 7");
     compile_time("typical", &typical(0), 20_000);
@@ -290,4 +300,5 @@ fn clang(k: &Kernel, level: &str) -> f64 {
     let out = std::process::Command::new(&exe).output().unwrap();
     let _ = std::fs::remove_dir_all(&dir);
     String::from_utf8(out.stdout).unwrap().parse().unwrap()
+}
 }

@@ -50,10 +50,10 @@ unsupported | fn main() { const\N X: i32 = 3; static\tY: i32 = 4; type\N I = i32
 unknown-name | fn main() { fn g() {} self::g(); }
 unknown-name | fn main() { fn g() {} crate::g(); }
 unknown-name | fn main() { fn g() {} self :: g(); g(); }
-unknown-name | mod a { pub fn f() -> i32 { fn g() -> i32 { 1 } super::a::g() } } fn main() { println!("{}", a::f()); }
-unknown-name | mod a { pub fn f() -> i32 { fn g() -> i32 { 1 } self::g() } } fn main() { println!("{}", a::f()); }
+unknown-path | mod a { pub fn f() -> i32 { fn g() -> i32 { 1 } super::a::g() } } fn main() { println!("{}", a::f()); }
+unknown-path | mod a { pub fn f() -> i32 { fn g() -> i32 { 1 } self::g() } } fn main() { println!("{}", a::f()); }
 ok | mod a { pub fn f() -> i32 { fn g() -> i32 { 1 } g() } } fn main() { println!("{}", a::f()); }
-private | mod a { pub fn f() -> i32 { fn g() -> i32 { 1 } g() } } fn main() { println!("{}", a::g()); }
+unknown-path | mod a { pub fn f() -> i32 { fn g() -> i32 { 1 } g() } } fn main() { println!("{}", a::g()); }
 ok | fn main() { struct S; impl S { fn g() -> i32 { 1 } } println!("{}", S::g()); }
-unsupported | fn main() { fn g() -> i32 { 1 } use self::g as h; println!("{}", h()); }
+unknown-path | fn main() { fn g() -> i32 { 1 } use self::g as h; println!("{}", h()); }
 ok | fn main() { fn g() -> i32 { 1 } struct S; impl S { fn g() -> i32 { 2 } } println!("{} {}", S::g(), g()); }
