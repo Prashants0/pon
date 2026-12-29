@@ -919,7 +919,7 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
                     self.report("mutable-constant", (n.start, n.end), "a constant cannot hold a `&mut` to a value that is made here; write `&`".into(), None);
                 }
                 self.p.nodes[id as usize].op |= if how == SOMETIMES && !self.tt.owns(&self.tt.vars, self.c.tys[of as usize]) { LASTS } else { how };
-                self.extend(of, how);
+                if of == n.a || matches!(self.node(of).kind, K::Ref | K::Deref) { self.extend(of, how) }
             }
             // A `*` that is not written stands before one that is.
             K::Deref if matches!(self.node(n.a).kind, K::Ref | K::Deref) && self.node(n.a).start == n.start => self.extend(n.a, how),

@@ -2394,6 +2394,10 @@ fn generic_cases<T>(v: &[T], k: usize, zero: i32, max_i: i32) {
 }
 
 fn gclamp<T: Ord>(x: T, a: T, b: T) -> T { x.clamp(a, b) }
+#[derive(Clone)] struct OptCell { r: Option<RefCell<i32>> }
+#[derive(Clone)] struct VecCell { r: Vec<RefCell<i32>> }
+#[derive(Clone)] struct TupCell { r: (RefCell<i32>,) }
+#[derive(Clone)] struct ArrCell { r: [RefCell<i32>; 1] }
 
 fn main() {
     let k: usize = std::env::args().nth(1).unwrap().parse().unwrap();
@@ -2431,6 +2435,15 @@ fn main() {
         40 => { let mut s = String::from("hé"); let _ = s.split_off(2); }
         41 => { let mut s = String::from("hé"); let _ = s.drain(1..2); }
         42 => { let mut s = String::from("hé"); let _ = s.drain(2..3); }
+        43 => { let _ = 'x'.clamp('z', 'b'); }
+        44 => { let _ = std::cmp::Ord::clamp('x', 'z', 'b'); }
+        45 => { let _ = gclamp('x', 'z', 'b'); }
+        46 => { let f: fn(Option<i32>) -> i32 = Option::unwrap; let _ = f(None); }
+        47 => { let _ = vec![None::<i32>].into_iter().map(Option::unwrap).next(); }
+        48 => { let a = OptCell { r: Some(RefCell::new(1)) }; let _g = a.r.as_ref().unwrap().borrow_mut(); let _ = a.clone(); }
+        49 => { let a = VecCell { r: vec![RefCell::new(1)] }; let _g = a.r[0].borrow_mut(); let _ = a.clone(); }
+        50 => { let a = TupCell { r: (RefCell::new(1),) }; let _g = a.r.0.borrow_mut(); let _ = a.clone(); }
+        51 => { let a = ArrCell { r: [RefCell::new(1)] }; let _g = a.r[0].borrow_mut(); let _ = a.clone(); }
         _ => {}
     }
 }
@@ -2456,7 +2469,7 @@ fn main() {
         assert!(build.status.success(), "{build:?}");
         let pb = e.pon(pflags);
         assert_eq!(pb.code, Some(0), "{pb:?}");
-        for k in 0..43 {
+        for k in 0..52 {
             let ro = Command::new(e.path(rbin)).arg(k.to_string()).output().unwrap();
             let po = Command::new(e.path(pbin)).arg(k.to_string()).output().unwrap();
             assert_eq!(po.status.code(), ro.status.code(), "k={k} release={release}");
@@ -2466,5 +2479,88 @@ fn main() {
                 assert_eq!(pp, rp, "k={k} release={release}");
             }
         }
+    }
+}
+
+#[test]
+fn run_preserves_tty_extra_fds_and_abort_drops_unflushed_line() {
+    let e = Env::new();
+    // yc03: std::process::abort() must not flush an unfinished print! line.
+    e.write("yc03.rs", "fn main() {\n    println!(\"line\");\n    print!(\"lost?\");\n    std::process::abort();\n}\n");
+    for args in ["run yc03.rs --no-daemon", "run yc03.rs --release --no-daemon", "run yc03.rs", "run yc03.rs --release"] {
+        let r = e.pon(args);
+        assert_eq!(r.code, Some(134), "{args}: {r:?}");
+        assert_eq!(r.out, "line\n", "{args}: {r:?}");
+    }
+    for (args, bin) in [("build --no-daemon yc03.rs -o p_d", "p_d"), ("build --no-daemon --release yc03.rs -o p_r", "p_r")] {
+        let b = e.pon(args);
+        assert_eq!(b.code, Some(0), "{args}: {b:?}");
+        let out = Command::new(e.path(bin)).output().unwrap();
+        assert_eq!(out.stdout, b"line\n", "{args}: {out:?}");
+        assert_eq!(std::os::unix::process::ExitStatusExt::signal(&out.status), Some(6), "{args}: {out:?}");
+    }
+
+    // yc02: pon run keeps caller-inherited descriptors > 2 (such as shell <(..) and 5<file).
+    e.write("yc02.rs", "fn main() {\n    for a in std::env::args().skip(1) {\n        println!(\"{:?}\", std::fs::read_to_string(&a).map_err(|e| e.to_string()));\n    }\n}\n");
+    for flag in ["--no-daemon", ""] {
+        let cmd = format!("\"{}\" run {flag} yc02.rs -- <(echo sub)", e.exe.display());
+        let out = Command::new("bash").args(["-c", &cmd]).current_dir(e.path("."))
+            .env("PON_SOCKET_DIR", &e.sockets).env("PON_IDLE_MS", e.idle_ms.to_string()).output().unwrap();
+        assert!(out.status.success(), "{flag}: {out:?}");
+        assert_eq!(String::from_utf8_lossy(&out.stdout), "Ok(\"sub\\n\")\n", "{flag}: {out:?}");
+    }
+    // 5<file passed through to a child process under pon run.
+    e.write("five.txt", "from5\n");
+    e.write("fd5.rs", "use std::process::Command;\nfn main() {\n    let o = Command::new(\"sh\").args([\"-c\", \"cat <&5\"]).output().unwrap();\n    print!(\"{}\", String::from_utf8(o.stdout).unwrap());\n}\n");
+    for flag in ["--no-daemon", ""] {
+        let cmd = format!("\"{}\" run {flag} fd5.rs 5<five.txt", e.exe.display());
+        let out = Command::new("bash").args(["-c", &cmd]).current_dir(e.path("."))
+            .env("PON_SOCKET_DIR", &e.sockets).env("PON_IDLE_MS", e.idle_ms.to_string()).output().unwrap();
+        assert!(out.status.success(), "5<: {flag}: {out:?}");
+        assert_eq!(String::from_utf8_lossy(&out.stdout), "from5\n", "5<: {flag}: {out:?}");
+    }
+
+    // yc01: under the daemon, pon run opens /dev/tty when run in a terminal session.
+    e.write("yc01.rs", "fn main() {\n    println!(\"{:?}\", std::fs::File::open(\"/dev/tty\").map(|_| ()).map_err(|e| e.to_string()));\n}\n");
+    let py = r#"import fcntl, os, pty, subprocess, sys
+m, s = pty.openpty()
+def setup():
+    os.setsid()
+    fcntl.ioctl(s, 0x20007461, 0)
+env = dict(os.environ, PON_SOCKET_DIR=sys.argv[2], PON_IDLE_MS='60000')
+p = subprocess.Popen([sys.argv[1], 'run', 'yc01.rs'], stdin=s, stdout=subprocess.PIPE, stderr=subprocess.PIPE, preexec_fn=setup, env=env)
+os.close(s)
+out, err = p.communicate(timeout=15)
+os.close(m)
+sys.stdout.buffer.write(out)
+sys.stderr.buffer.write(err)
+sys.exit(p.returncode)
+"#;
+    let out = Command::new("python3").args(["-c", py, &e.exe.display().to_string(), &e.sockets.display().to_string()])
+        .current_dir(e.path(".")).output().unwrap();
+    assert!(out.status.success(), "yc01: {out:?}");
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "Ok(())\n", "yc01: {out:?}");
+}
+
+#[test]
+fn file_try_clone_shares_offset() {
+    let e = Env::new();
+    e.write("clone.rs", r#"use std::fs::{File, OpenOptions};
+use std::io::{Read, Seek, SeekFrom, Write};
+fn main() {
+    let mut f = OpenOptions::new().read(true).write(true).create(true).truncate(true).open("f.txt").unwrap();
+    f.write_all(b"abcdef").unwrap();
+    let mut g = f.try_clone().unwrap();
+    f.seek(SeekFrom::Start(2)).unwrap();
+    drop(f);
+    let mut s = String::new();
+    g.read_to_string(&mut s).unwrap();
+    println!("{s}");
+}
+"#);
+    for args in ["run --no-daemon clone.rs", "run --no-daemon --release clone.rs"] {
+        let r = e.pon(args);
+        assert_eq!(r.code, Some(0), "{args}: {r:?}");
+        assert_eq!(r.out, "cdef\n", "{args}: {r:?}");
     }
 }

@@ -56,7 +56,6 @@ found/md07 names in modules, being repaired
 found/md08 names in modules, being repaired
 found/hv03 an attribute before `_ = value`, being repaired
 found/hv05 names in modules, being repaired
-found/yc03 an unfinished line at `abort`, being repaired
 found/zb01 elements without a size in a boxed list, being repaired
 found/zb02 order of drops, being repaired
 found/zb03 order of drops, being repaired

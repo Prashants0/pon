@@ -39,7 +39,7 @@ mod tests {
     #[test]
     fn names_of_rust_are_known() {
         assert!(method("Vec", "reserve") && method("[]", "rchunks") && method("i64", "abs") && method("u8", "is_ascii") && !method("u16", "abs") && !method("Vec", "lenght"));
-        for n in ["std::sync::Arc", "std::thread::spawn", "std::io::Seek", "Mutex", "f16"] { assert!(lacking(n).is_some(), "{n}") }
+        for n in ["std::sync::Arc", "std::thread::spawn", "std::io::LineWriter", "Mutex", "f16"] { assert!(lacking(n).is_some(), "{n}") }
         for n in ["std::thread", "std::time::Instant::now", "std::nothing::Rc", "std::rc::Rc", "std::vec::Vec", "Own", "std::collections::Foo"] { assert!(lacking(n).is_none(), "{n}") }
     }
 }
