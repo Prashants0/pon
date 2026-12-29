@@ -606,7 +606,7 @@ impl<'a> Parser<'a> {
             if !i.path.contains("::") && i.path != i.name { self.diags.push(diag("unsupported", i.at.0, i.at.1, format!("`{}` cannot have another name inside a function; put this `use` at the beginning of the file", i.path))) }
             let src = self.lx.src;
             let star = |at: (u32, u32)| src[at.0 as usize] == b'*';
-            if self.uses.iter().any(|u| u.from == start && u.is.name == i.name && !star(u.is.at)) && !star(i.at) {
+            if self.uses.iter().any(|u| u.from == start && u.is.name == i.name && !star(u.is.at)) && !star(i.at) && !i.name.starts_with("_ ") {
                 self.diags.push(diag("duplicate-name", i.at.0, i.at.1, format!("`{}` is defined more than once", i.name)));
             }
             // A function is no name of a type.
@@ -870,12 +870,12 @@ impl<'a> Parser<'a> {
                     self.lx.next();
                     // After these, `<` is no comparison.
                     let leads = self.lx.tok == T::And
-                        || self.lx.tok == T::Ident && (matches!(self.src(self.lx.start, self.lx.end), b"Box" | b"Rc" | b"Weak")
+                        || self.lx.tok == T::Ident && (crate::item::prim(self.src(self.lx.start, self.lx.end)).is_none()
                             || self.lx.src.get(self.lx.end as usize..self.lx.end as usize + 2) == Some(b"::") && self.leads_qualified_cast())
                         || self.lx.tok == T::PathSep && self.leads_qualified_cast();
                     let mut ty = if self.lx.tok == T::Underscore { self.lx.next(); NO_TY } else { self.ty(leads) };
                     let end = self.lx.prev_end;
-                    if ty == BIG_TY && !self.types.last().is_some_and(|t| t.0.is_cast()) {
+                    if ty == BIG_TY && !self.types.last().is_some_and(|t| t.0.is_cast() || t.0.may_be_number()) {
                         ty = ERR_TY;
                         if let Some((_, at)) = self.types.pop() {
                             self.soft("bad-cast", at.0, at.1, "`as` only converts to numbers, bool and char".into(), None);

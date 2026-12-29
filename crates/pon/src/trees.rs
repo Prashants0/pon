@@ -133,12 +133,17 @@ impl Tree {
         let part = if r(3) == 0 {
             let of = self.any(r);
             Part { kind: All, vis, name: "", text: format!("use {}*;", self.around(r, m, of)), is_use: true }
+        } else if r(8) == 0 {
+            // It may come from a `*`, or from several.
+            let kind = pick(r, &[Fn, Type, Trait, Size, Module]);
+            let name = pick(r, names(kind));
+            Part { kind, vis, name, text: format!("use self::{name};"), is_use: true }
         } else {
             let kind = pick(r, &[Fn, Generic, Fixed, Number, Size, Type, Choice, Shape, Trait, Trait, Module]);
             let Some((path, name)) = self.find(r, m, kind) else { return };
             // Alone, its own name is no path in a `use`.
             let path = if path.contains("::") { path } else { format!("self::{path}") };
-            let (name, text) = match r(4) { 0 => { let n = pick(r, names(kind)); (n, format!("use {path} as {n};")) } 1 if kind == Trait => ("", format!("use {path} as _;")), _ => (name, format!("use {path};")) };
+            let (name, text) = match r(5) { 0 => { let n = pick(r, names(kind)); (n, format!("use {path} as {n};")) } 1 if kind == Trait => ("", format!("use {path} as _;")), 2 if kind == Trait => ("", format!("use {path}::{{}};")), _ => (name, format!("use {path};")) };
             Part { kind, vis, name, text, is_use: true }
         };
         self.mods[m].parts.push(part);
@@ -181,6 +186,15 @@ impl Tree {
         let Some(path) = self.path(r, m, kind) else { return (r(9) + 1).to_string() };
         match kind { Number => format!("{path} % 50 + {}", r(9)), Fixed => format!("{path}({})", deeper.map_or(r(4).to_string(), String::from)), Choice => format!("{path}::X as i32 + {}", r(4)), _ => format!("{path} as i32 + {}", r(4)) }
     }
+    /// The length of an array.
+    fn length(&self, r: Rnd, m: usize) -> Option<String> {
+        Some(match r(6) {
+            0 => format!("{}::L", self.path(r, m, Type)?),
+            1 => format!("if 1 < {} {{ 2 }} else {{ 1 }}", self.path(r, m, Size)?),
+            2 => format!("self::{}", pick(r, names(Size))),
+            _ => self.path(r, m, Size)?,
+        })
+    }
     /// The text of an item without what stands before it.
     fn item(&self, r: Rnd, m: usize, kind: Kind, name: &str) -> String {
         match kind {
@@ -190,6 +204,7 @@ impl Tree {
             Number => format!("const {name}: i32 = {};", self.fixed(r, m, None)),
             Size => { let of = self.path(r, m, Size); match of { Some(p) if r(2) == 0 => format!("const {name}: usize = {p} % 5 + {};", r(3) + 1), _ => format!("const {name}: usize = ({}) as usize % 7 + 1;", self.fixed(r, m, None)) } }
             Type => format!("struct {name}({}i32);", pick(r, &["pub ", "pub ", "", "pub(crate) "])),
+            Alias if r(5) == 0 && let Some(l) = self.length(r, m) => format!("type {name} = [i32; {l}];"),
             Alias => format!("type {name} = {};", self.path(r, m, Type).unwrap_or("i32".into())),
             Choice => format!("enum {name} {{ X = {}, Y }}", self.fixed(r, m, None)),
             // Variants of every form, some with names that other things have too.
@@ -197,7 +212,8 @@ impl Tree {
             Trait => format!("trait {name} {{ fn {}(&self, n: i32) -> i32 {{ if n <= 0 {{ return {}; }} {} }} }}", pick(r, &["p", "q"]), r(9), self.sum(r, m)),
             _ => {
                 let kind = pick(r, &[Type, Type, Type, Alias, Size]);
-                let this = match self.path(r, m, kind) { Some(p) if kind == Size => format!("[i32; {p}]"), Some(p) => p, None => "i32".into() };
+                if kind == Type && r(4) == 0 && let Some(p) = self.path(r, m, Type) { return format!("impl {p} {{ {}const L: usize = {}; }}", pick(r, &VIS), r(3) + 1) }
+                let this = if kind == Size { self.length(r, m).map(|l| format!("[i32; {l}]")) } else { self.path(r, m, kind) }.unwrap_or("i32".into());
                 let f = format!("fn {}(&self, n: i32) -> i32 {{ if n <= 0 {{ return {}; }} {} }}", pick(r, &["p", "q"]), r(9), self.sum(r, m));
                 match self.path(r, m, Trait) { Some(t) if r(3) > 0 => format!("impl {t} for {this} {{ {} }}", if r(2) == 0 { &f } else { "" }), _ => format!("impl {this} {{ {}{f} }}", pick(r, &VIS)) }
             }
@@ -211,7 +227,7 @@ impl Tree {
     fn term(&self, r: Rnd, m: usize) -> String { (0..6).find_map(|_| self.term_of(r, m)).unwrap_or_else(|| format!("n + {}", r(9))) }
     fn term_of(&self, r: Rnd, m: usize) -> Option<String> {
         let method = pick(r, &["p", "q"]);
-        Some(match r(26) {
+        Some(match r(28) {
             0 => format!("{}(n - 1)", self.path(r, m, Fn)?),
             1 => format!("{}('x', n - 1)", self.path(r, m, Generic)?),
             2 => self.fixed(r, m, None),
@@ -223,6 +239,13 @@ impl Tree {
             9 => format!("(|x: {}| x.{method}(n - 1))({}(1))", self.path(r, m, Alias)?, self.path(r, m, Type)?),
             10 => format!("[1i32; {}].{method}(n - 1)", self.path(r, m, Size)?),
             11 => format!("{}(5).0", self.path(r, m, Type)?),
+            25 => format!("{{ let x: [i32; {}] = [n; _]; x.{method}(n - 1) }}", self.length(r, m)?),
+            26 => {
+                let (one, two, name) = (self.any(r), self.any(r), pick(r, names(Fn)));
+                let own = pick(r, &["use ", "use self::", ""]);
+                let own = if own.is_empty() { String::new() } else { format!("{own}{name}; ") };
+                format!("{{ use {}*; {own}use {}*; {name}(n - 1) }}", self.around(r, m, one), self.around(r, m, two))
+            }
             // Items in a block hide what a `*` brings there, but only as what they are.
             16 => { let (of, name) = (self.any(r), pick(r, names(Fn))); format!("{{ use {}*; fn {name}(n: i32) -> i32 {{ n + {} }} {name}(n - 1) }}", self.around(r, m, of), r(9)) }
             17 => { let of = self.any(r); format!("{{ use {}*; const {}: i32 = {}; {}(4).{method}(n - 1) }}", self.around(r, m, of), pick(r, names(Trait)), r(9), self.path(r, m, Type)?) }

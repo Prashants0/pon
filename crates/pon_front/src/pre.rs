@@ -312,7 +312,7 @@ codec_enum!(Is { Item(a), Module(a) });
 codec_unit!(Space: Type, Value);
 codec_struct!(Name { name, space, is, seen, star, vague });
 codec_struct!(Module { path, up, at, names });
-codec_struct!(Modules { list, blocks, homes, inside, hidden, order, unclear, index });
+codec_struct!(Modules { list, blocks, homes, inside, hidden, order, unclear, index, whole });
 // Without it, names are found more slowly.
 impl<'a> Codec<'a> for crate::modules::Index {
     fn enc(&self, _: &mut Enc) {}

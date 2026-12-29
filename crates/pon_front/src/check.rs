@@ -1930,7 +1930,19 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
         BOOL
     }
 
-    fn cast(&mut self, id: u32, n: Node) -> Tv {
+    fn cast(&mut self, id: u32, mut n: Node) -> Tv {
+        if n.op == BIG_TY && let Some((ty, at)) = self.p.types.get(n.b as usize) && !ty.is_cast() {
+            // Another name of a number is as good as the number.
+            let at = *at;
+            let to = self.written(BIG_TY, n.b).map_or(ERR, |t| self.res(t));
+            n.op = if is_int_ty(to) || is_float_ty(to) || matches!(to, BOOL | CHAR) { to as u8 } else { ERR_TY };
+            self.p.nodes[id as usize].op = n.op;
+            if n.op == ERR_TY && to != ERR {
+                let known = self.pointee(to).is_some() || self.tt.is_pointer(to) || self.tt.owner(to).is_some();
+                if known { self.report("unsupported", at, format!("`as` with another name for `{}` is not supported; write that type itself", self.show(to)), None) }
+                else { self.report("bad-cast", at, "`as` only converts to numbers, bool and char".into(), None) }
+            }
+        }
         if n.op == ERR_TY {
             self.expr(n.a, Exp::None);
             return ERR;

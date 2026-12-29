@@ -208,9 +208,13 @@ pub fn everywhere(name: &str) -> Option<String> {
 }
 /// The path of the first item of the library with this name.
 pub fn item_of(name: &str) -> Option<String> { all().find(|(_, n, _)| *n == name).map(|(m, n, _)| format!("{m}::{n}")) }
+/// The name of what `path::{}` brings: as with `path as _`, the functions of a trait are known there, but whatever stands
+/// before that `use`, no `*` elsewhere brings them on.
+pub const NOTHING: &str = "{}";
 /// Something that `use` brings in: the name there, where that stands, and the path. If that is
 /// everything in the path, the name is empty. `itself`: it was written as `path::{self}`, which only means a module, an
-/// enum or a trait, or as `path::{}`, which means the same without a name.
+/// enum or a trait, or as `path::{}`, which asks for the
+/// same and brings `NOTHING`.
 #[derive(Clone, Debug)]
 pub struct Import { pub name: Box<str>, pub at: (u32, u32), pub path: Box<str>, pub itself: bool }
 
@@ -251,7 +255,7 @@ pub fn at_root(list: &mut [Import], diags: &mut Vec<Diag>) {
     for i in list {
         if let Some(rest) = i.path.strip_prefix("crate::").or_else(|| i.path.strip_prefix("self::")) { i.path = rest.into() }
         if i.path.starts_with("super") { diags.push(diag("unknown-path", i.at.0, i.at.1, "there is no module around this, so there is no `super`".into())) }
-        if &*i.name == "_" { i.name = nameless(&i.path).into() }
+        if matches!(&*i.name, "_" | NOTHING) { i.name = nameless(&i.path).into() }
     }
 }
 /// Any number of traits can be brought in without a name: one that no program can write, and that does
@@ -266,7 +270,7 @@ fn tree(lx: &mut Lexer, diags: &mut Vec<Diag>, before: &str, out: &mut Vec<Impor
             T::LBrace => {
                 lx.next();
                 // The path must lead to something even then.
-                if lx.tok == T::RBrace && !matches!(&*path, "" | "crate" | "self") { out.push(Import { name: "_".into(), at, path: path.as_str().into(), itself: true }) }
+                if lx.tok == T::RBrace && !matches!(&*path, "" | "crate" | "self") { out.push(Import { name: NOTHING.into(), at, path: path.as_str().into(), itself: true }) }
                 while lx.tok != T::RBrace {
                     tree(lx, diags, &path, out, nest + 1)?;
                     if lx.tok == T::Comma { lx.next() } else if lx.tok != T::RBrace { diags.push(unexpected(lx, "`,` or `}`")); return None }

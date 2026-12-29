@@ -223,6 +223,8 @@ impl Type {
         let loose = |t: &Type| matches!(t, Type::Dyn(_) | Type::Slice(_) | Type::Str);
         match self { Type::Pointer(_) | Type::Ref(..) | Type::RefMut(..) => true, Type::Of(of) => matches!(&of.args[..], [t] if loose(t)) && matches!(last(&of.name), "Box" | "Rc" | "Weak"), _ => false }
     }
+    /// Could it be another name of a number?
+    pub fn may_be_number(&self) -> bool { matches!(self, Type::Named(_) | Type::Of(_) | Type::Assoc(_)) }
     /// Of how many types is it made?
     pub fn nodes(&self) -> usize { let mut n = 0; self.walk(&mut |_| n += 1); n }
     /// Do more than `left` types stand in each other in it?
@@ -340,20 +342,25 @@ pub fn goes_up(lx: &Lexer, before: &str) -> bool { lx.tok == T::Up && text(lx) =
 fn last_of(name: &str) -> &str { last(name) }
 /// A constant expression that can be read in any module: its names begin with `crate`. Or a name that means nothing
 /// here, and why, as `modules::explain` knows it.
-fn absolute(s: &str, (mods, home): (&Modules, u16)) -> Result<String, (&'static str, String)> {
+fn absolute(s: &str, (mods, home): (&Modules, u16), at: (u32, u32)) -> Result<String, (&'static str, String)> {
     let (mut lx, mut out, mut done) = (Lexer::new(s, false), String::new(), 0);
     lx.next();
     // `last`: the item that the last path leads to, of which something may follow as in `<Name>::LEN` or `Name::<i32>::LEN`.
     let (mut before, mut last, mut open) = (T::Eof, None::<std::sync::Arc<str>>, vec![]);
+    // Is the last name that of a type?
+    let mut typed = false;
     // Where this is read, the names of the root are known, which a module does not have.
     let astray = |first: &str| !matches!(first, "crate" | "self" | "super") && mods.module(home) != 0 && [Space::Value, Space::Type].iter().any(|&s| !matches!(mods.find(NOWHERE, first, s), Err(Wrong::Unknown)));
-    let hides = |is: &str| if mods.hides(home, is) { Err(("?private", last_of(is).into())) } else { Ok(()) };
+    let hides = |is: &str| if mods.asks(home, is, at) { Ok(()) } else if mods.hides(home, is) { Err(("?private", last_of(is).into())) } else { Ok(()) };
     while !matches!(lx.tok, T::Eof | T::Bad) {
         let (start, tok, word) = (lx.start as usize, lx.tok, text(&lx));
-        let ahead = std::mem::replace(&mut before, if word == b"as" { T::Colon } else { tok });
+        // After a value, `<` compares it. `T::Colon`: a type comes next.
+        let compares = tok == T::Lt && open.is_empty() && !typed && matches!(before, T::Ident | T::Up | T::SelfValue | T::Int | T::Float | T::Char | T::Str | T::True | T::False | T::RParen | T::RBracket | T::RBrace);
+        let ahead = std::mem::replace(&mut before, if word == b"as" { T::Colon } else if compares { T::Le } else { tok });
+        if compares { last = None; lx.next(); continue }
         lx.next();
         match tok {
-            T::Lt => open.push(last.take()),
+            T::Lt => { typed = false; open.push(last.take()) }
             T::Gt | T::Shr => for _ in 0..1 + (tok == T::Shr) as u8 { last = open.pop().flatten().or(last) },
             T::PathSep => {}
             T::Ident if ahead == T::PathSep => { if let Some(of) = &last { hides(&format!("{of}::{}", shown(word)))? } last = None }
@@ -369,7 +376,8 @@ fn absolute(s: &str, (mods, home): (&Modules, u16)) -> Result<String, (&'static 
                 }
                 let name = path(&s.as_bytes()[start..end]);
                 // Nearly all of them are values, but there can be types in it too, as in `N as usize` or `size_of::<T>()`.
-                let spaces = if matches!(ahead, T::Colon | T::Lt) { [Space::Type, Space::Value] } else { [Space::Value, Space::Type] };
+                typed = matches!(ahead, T::Colon | T::Lt);
+                let spaces = if typed { [Space::Type, Space::Value] } else { [Space::Value, Space::Type] };
                 let is = mods.find(home, &name, spaces[0]).or_else(|e| mods.find(home, &name, spaces[1]).map_err(|_| e));
                 last = match is {
                     Err(Wrong::Private(n)) => return Err(("?private", n)),
@@ -378,6 +386,8 @@ fn absolute(s: &str, (mods, home): (&Modules, u16)) -> Result<String, (&'static 
                     Ok(Is::Module(_)) => None,
                     Err(Wrong::Unknown) => {
                         let first = crate::names::cut(&name).map_or(&*name, |p| p.0);
+                        // These say themselves that it is a module, in which there is nothing of this name.
+                        if mods.module(home) != 0 && matches!(first, "self" | "super") { return Err(("", name.into())) }
                         if !astray(first) || crate::modules::is_built_in(first) { None }
                         else if let Some(whole) = crate::names::everywhere(first) { Some(format!("{whole}{}", &name[first.len()..]).into()) }
                         else { return Err(("", first.into())) }
@@ -388,7 +398,7 @@ fn absolute(s: &str, (mods, home): (&Modules, u16)) -> Result<String, (&'static 
                 // The parts of a name stay in the table under what they are written as.
                 out += &match &last { Some(is) if !is.starts_with("std::") => mods.everywhere(is), Some(is) if name.split("::").next().is_some_and(astray) => is.to_string(), _ => s[start..end].to_string() };
             }
-            _ => last = None,
+            _ => (last, typed) = (None, false),
         }
     }
     Ok(out + &s[done..])
@@ -436,7 +446,7 @@ impl Scope<'_> {
         if let Some(i) = self.gen_.number(s) { return Len::Param(i) }
         let mut text = shown(s);
         if let Some(m) = self.mods {
-            match absolute(&text, m) {
+            match absolute(&text, m, at) {
                 Ok(o) => text = o.into(),
                 // It may be a variable in there.
                 Err(("", n)) if text.contains("let ") || text.contains('|') => diags.push(diag("unsupported", at.0, at.1, format!("`{n}` is also a name at the root of the file; give the variable in this length another one"))),

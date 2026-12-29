@@ -297,6 +297,7 @@ pub fn scan(src: &str, library: bool) -> Result<Vec<Item>, Vec<Diag>> {
     let mut diags = vec![];
     let mut mods = std::mem::take(&mut s.draft).build(&s.items, src, &mut diags);
     if !diags.is_empty() { return Err(explain(diags)) }
+    modules::ASKED.with_borrow_mut(Vec::clear);
     let mut s = read(src, library, Some(&mods), true).map_err(explain)?;
     let (mut items, mut homes, mut hidden) = (std::mem::take(&mut s.items), std::mem::take(&mut s.homes), std::mem::take(&mut s.hidden));
     homes.sort_unstable();
@@ -320,7 +321,13 @@ pub fn scan(src: &str, library: bool) -> Result<Vec<Item>, Vec<Diag>> {
     } }
     // The table says it better.
     for i in &mut items { i.within = None }
-    (mods.homes, mods.hidden) = (homes, hidden);
+    (mods.homes, mods.hidden, mods.whole) = (homes, hidden, true);
+    // Lengths in the declarations asked for something that may be private.
+    let mut asked = modules::ASKED.take();
+    asked.retain(|a| mods.hides(a.0, &a.1));
+    asked.sort_unstable_by_key(|a| a.2);
+    asked.dedup_by_key(|a| a.2);
+    if !asked.is_empty() { return Err(asked.iter().map(|a| modules::private(crate::written::last(&a.1), a.2)).collect()) }
     items.push(Item { name: modules::ITEM.into(), sig: Sig::Modules(Arc::new(mods)), start: 0, end: 0, line: 1, col: 0, is_test: false, expects: Default::default(), testing: false, within: None });
     Ok(items)
 }
@@ -384,7 +391,7 @@ impl<'a> Scanner<'a> {
     /// Does a `use` bring a name that something else has in the other space?
     fn splits(&self) -> bool {
         let mut seen: std::collections::HashMap<&str, &str> = std::collections::HashMap::with_capacity(self.imports.len());
-        self.imports.iter().map(|i| &i.0).filter(|i| !i.name.is_empty() && &*i.name != "_").any(|i| {
+        self.imports.iter().map(|i| &i.0).filter(|i| !matches!(&*i.name, "" | "_" | names::NOTHING)).any(|i| {
             let spaces = names::spaces;
             let library = i.path.starts_with("std::");
             // The table knows what is there without any `use`.
@@ -997,7 +1004,10 @@ impl<'a> Scanner<'a> {
             (self.within, self.testing) = (*within, *testing);
             let star = starred(i);
             if i.name.is_empty() || star && self.names.find(&self.items, i.name.as_bytes(), lex::hash(i.name.as_bytes())).is_ok_and(|k| k < own || matches!(&self.items[k].sig, Sig::Use(p) if *p == i.path)) { continue }
-            self.put(i.name.to_string(), i.at, 0, Sig::Use(i.path.clone()), *place, *line, false);
+            let mut name = i.name.to_string();
+            // The same can be brought in without a name more than once.
+            while name.starts_with("_ ") && self.names.find(&self.items, name.as_bytes(), lex::hash(name.as_bytes())).is_ok() { name += " again" }
+            self.put(name, i.at, 0, Sig::Use(i.path.clone()), *place, *line, false);
             if !star { own = self.items.len() }
         }
         for (i, place, line, within, testing) in list {

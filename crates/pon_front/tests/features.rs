@@ -79,6 +79,7 @@ const FILES: &[(&str, &str)] = &[
     ("labels", include_str!("features/labels.txt")),
     ("drops", include_str!("features/drops.txt")),
     ("drops_library", include_str!("features/drops_library.txt")),
+    ("casts_named", include_str!("features/casts_named.txt")),
     ("casts_open", include_str!("features/casts_open.txt")),
     ("constants_trait", include_str!("features/constants_trait.txt")),
     ("const_fn", include_str!("features/const_fn.txt")),
