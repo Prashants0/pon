@@ -846,27 +846,27 @@ impl X64Out {
                     }
                     (SCRATCH_G0, rb_r)
                 };
-                let cc = if ty.is_signed() { Cc::O } else { Cc::B };
-                match ty.bits() {
-                    8 => {
-                        alu8_rr(&mut self.code, alu, work, rhs);
-                        if let Some(t) = trap { self.emit_trap_jcc(cc, t); }
-                        if matches!(bin, BinOp::Add | BinOp::Sub) {
+                if matches!(bin, BinOp::And | BinOp::Or | BinOp::Xor) {
+                    alu_rr(&mut self.code, alu, ty.bits() == 64, work, rhs);
+                } else {
+                    let cc = if ty.is_signed() { Cc::O } else { Cc::B };
+                    match ty.bits() {
+                        8 => {
+                            alu8_rr(&mut self.code, alu, work, rhs);
+                            if let Some(t) = trap { self.emit_trap_jcc(cc, t); }
                             self.extend_abi(ty, work);
                         }
-                    }
-                    16 => {
-                        alu16_rr(&mut self.code, alu, work, rhs);
-                        if let Some(t) = trap { self.emit_trap_jcc(cc, t); }
-                        if matches!(bin, BinOp::Add | BinOp::Sub) {
+                        16 => {
+                            alu16_rr(&mut self.code, alu, work, rhs);
+                            if let Some(t) = trap { self.emit_trap_jcc(cc, t); }
                             self.extend_abi(ty, work);
                         }
+                        32 | 64 => {
+                            alu_rr(&mut self.code, alu, ty.bits() == 64, work, rhs);
+                            if let Some(t) = trap { self.emit_trap_jcc(cc, t); }
+                        }
+                        _ => unreachable!(),
                     }
-                    32 | 64 => {
-                        alu_rr(&mut self.code, alu, ty.bits() == 64, work, rhs);
-                        if let Some(t) = trap { self.emit_trap_jcc(cc, t); }
-                    }
-                    _ => unreachable!(),
                 }
                 if work != rd {
                     mov_rr(&mut self.code, true, rd, work);
