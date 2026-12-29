@@ -168,6 +168,7 @@ pub fn verify(f: &IrFn, others: &[IrFn], name: &str) {
                     Some(*to)
                 }
                 Inst::Float { ty, a, .. } => { use_(*a, *ty); Some(*ty) }
+                Inst::Fma { ty, a, b, c } => { assert!(ty.is_float()); use_(*a, *ty); use_(*b, *ty); use_(*c, *ty); Some(*ty) }
                 Inst::Bit { op, ty, a } => {
                     assert!(ty.is_int());
                     use_(*a, *ty);
@@ -195,6 +196,10 @@ pub fn verify(f: &IrFn, others: &[IrFn], name: &str) {
                     use_(*args.last().expect("the address"), Ty::Usize);
                     assert!(args.iter().filter(|a| !types[a.0 as usize].is_some_and(Ty::is_float)).count() <= 8, "{name}: too many arguments");
                     some(*ret)
+                }
+                Inst::Atomic { op, ty, args } => {
+                    assert!(op.valid(*ty, &args.iter().map(|a| types[a.0 as usize].unwrap()).collect::<Vec<_>>()));
+                    some(op.ret(*ty))
                 }
                 Inst::CallC { f, args } => {
                     let (want, ret) = f.sig();
@@ -298,9 +303,15 @@ pub fn rustc(c: &mut Command, dir: &std::path::Path) -> std::process::Output {
 
 /// Does rustc accept this program? Returns its errors if not.
 pub fn rustc_accepts(src: &str, dir: &PathBuf, id: usize) -> Result<(), String> {
+    rustc_check(src, dir, id, false)
+}
+
+fn rustc_check(src: &str, dir: &PathBuf, id: usize, tests: bool) -> Result<(), String> {
     let file = dir.join(format!("s{id}.rs"));
     std::fs::write(&file, src).unwrap();
-    let out = rustc(Command::new("rustc")
+    let mut command = Command::new("rustc");
+    if tests { command.arg("--test"); }
+    let out = rustc(command
         .args(["--edition", "2024", "--emit=metadata", "-Awarnings", "-Aarithmetic_overflow", "-Aunconditional_panic", "-o"])
         .arg(dir.join(format!("s{id}.rmeta")))
         .arg(&file), dir);
@@ -314,29 +325,63 @@ pub fn rustc_builds(src: &str, dir: &std::path::Path) -> bool {
     rustc(Command::new("rustc").args(["--edition", "2024", "-Cdebuginfo=0", "-Awarnings", "-o"]).arg(dir.join("built")).arg(&file), dir).status.success()
 }
 
+/// A batched program lives in its own module. Rewrite crate paths even
+/// when edits left whitespace before `::`, without changing string literals.
+fn in_module(src: &str, module: &str) -> String {
+    if !src.contains("crate") { return src.to_owned() }
+    let mut out = String::new();
+    let mut start = 0;
+    for pair in tokens(src).windows(2) {
+        let [(a, b), (c, _)] = [pair[0], pair[1]];
+        if &src[a..b] == "crate" && src[c..].starts_with("::") {
+            out.push_str(&src[start..c + 2]);
+            out.push_str(module);
+            start = c;
+        }
+    }
+    out.push_str(&src[start..]);
+    out
+}
+
 /// Which of the programs rustc rejects, with its first error for each.
 pub fn rustc_rejects(srcs: &[String], dir: &std::path::Path) -> Vec<Option<String>> {
+    batch_errors(srcs, dir, false)
+}
+
+fn batch_errors(srcs: &[String], dir: &std::path::Path, tests: bool) -> Vec<Option<String>> {
     let mut errors: Vec<Option<String>> = vec![None; srcs.len()];
     // A file each, so that bad syntax in one does not hide the others.
-    for (i, s) in srcs.iter().enumerate() { std::fs::write(dir.join(format!("m{i}.rs")), s.replace("crate::", &format!("crate::m{i}::"))).unwrap() }
+    for (i, s) in srcs.iter().enumerate() { std::fs::write(dir.join(format!("m{i}.rs")), in_module(s, &format!("m{i}"))).unwrap() }
     // Later phases only run once earlier ones pass, so drop what failed and repeat.
-    for _ in 0..30 {
+    loop {
+        if errors.iter().all(Option::is_some) { return errors }
         let mut text = String::from("#![allow(warnings, arithmetic_overflow, unconditional_panic)]\nfn main() {}\n");
         for i in (0..srcs.len()).filter(|&i| errors[i].is_none()) { text += &format!("mod m{i};\n") }
         let file = dir.join("check.rs");
         std::fs::write(&file, text).unwrap();
-        let out = rustc(Command::new("rustc").args(["--edition", "2024", "--emit=metadata", "--error-format=short", "-o"])
+        let mut command = Command::new("rustc");
+        if tests { command.arg("--test"); }
+        let out = rustc(command.args(["--edition", "2024", "--emit=metadata", "--error-format=short", "-o"])
             .arg(dir.join("check.rmeta")).arg(&file), dir);
         if out.status.success() { return errors }
-        let mut news = false;
+        let mut news = 0;
         for l in String::from_utf8_lossy(&out.stderr).lines() {
             let Some((at, e)) = l.split_once(": error") else { continue };
-            let Some(i) = at.rsplit("/m").next().and_then(|m| m.split_once(".rs:")?.0.parse::<usize>().ok()) else { panic!("{l}") };
-            if errors[i].is_none() { errors[i] = Some(e.to_string()); news = true }
+            let Some(i) = at.rsplit("/m").next().and_then(|m| m.split_once(".rs:")?.0.parse::<usize>().ok()) else { continue };
+            if errors[i].is_none() { errors[i] = Some(e.to_string()); news += 1 }
         }
-        assert!(news, "{}", String::from_utf8_lossy(&out.stderr));
+        assert!(news > 0, "{}", String::from_utf8_lossy(&out.stderr));
+        // Some parse errors stop rustc after one file. Bound the work of
+        // reading the remaining modules again by halving a slow batch.
+        if news == 1 && srcs.len() > 16 {
+            let left: Vec<_> = (0..srcs.len()).filter(|&i| errors[i].is_none()).collect();
+            for chunk in left.chunks(srcs.len() / 2) {
+                let group = chunk.iter().map(|&i| srcs[i].clone()).collect::<Vec<_>>();
+                for (&i, e) in chunk.iter().zip(batch_errors(&group, dir, tests)) { errors[i] = e }
+            }
+            return errors;
+        }
     }
-    panic!("rustc never accepted the rest");
 }
 
 /// Run many programs, each with its own `main`, in one rustc debug build.
@@ -344,34 +389,37 @@ pub fn rustc_rejects(srcs: &[String], dir: &std::path::Path) -> Vec<Option<Strin
 /// Rust's library.
 pub fn rustc_run_all(srcs: &[String], dir: &PathBuf) -> Vec<(String, End)> {
     use std::fmt::Write;
+    if srcs.is_empty() { return vec![] }
     let mut text = String::from("#![allow(warnings, arithmetic_overflow, unconditional_panic)]\n");
     let mut firsts = Vec::new();
     for (i, s) in srcs.iter().enumerate() {
         writeln!(text, "mod s{i} {{").unwrap();
         firsts.push(text.matches('\n').count() as u32);
         // As a module here, the program is no longer what `crate` means.
-        let s = s.replace("crate::", &format!("crate::s{i}::"));
-        writeln!(text, "{s}\npub fn start__() {{ if format!(\"{{:?}}\", std::process::Termination::report(main())) != format!(\"{{:?}}\", std::process::ExitCode::SUCCESS) {{ print!(\"\\u{{4}}\") }} }}\n}}").unwrap();
+        let s = in_module(s, &format!("s{i}"));
+        writeln!(text, "{s}\npub fn start__() {{ if format!(\"{{:?}}\", std::process::Termination::report(main())) != format!(\"{{:?}}\", std::process::ExitCode::SUCCESS) {{ print!(\"\\u{{4}}exit\\u{{4}}\") }} }}\n}}").unwrap();
     }
     text += "fn main() {\n std::panic::set_hook(Box::new(|i| {
         let l = i.location().unwrap();
         let m = i.payload().downcast_ref::<String>().cloned().or(i.payload().downcast_ref::<&str>().map(|s| s.to_string()));
         let line = if l.file().ends_with(\"all.rs\") { l.line() } else { 0 };
-        print!(\"\\u{1}{line}\\u{2}{}\\u{2}{}\", l.column(), m.unwrap());
+        print!(\"\\u{1}panic\\u{1}{line}\\u{2}{}\\u{2}{}\", l.column(), m.unwrap());
     }));\n";
-    for i in 0..srcs.len() { writeln!(text, " let _ = std::panic::catch_unwind(s{i}::start__); print!(\"\\u{{3}}\");").unwrap() }
+    for i in 0..srcs.len() { writeln!(text, " let _ = std::panic::catch_unwind(s{i}::start__); print!(\"\\u{{3}}end\\u{{3}}\");").unwrap() }
     text += "}\n";
     let (file, exe) = (dir.join("all.rs"), dir.join("all"));
     std::fs::write(&file, text).unwrap();
     let out = rustc(Command::new("rustc").args(["--edition", "2024", "-Cdebuginfo=0", "-o"]).arg(&exe).arg(&file), dir);
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
-    let out = Command::new(&exe).output().unwrap();
+    let out = if cfg!(target_os = "linux") && std::env::var_os("PON_FUZZ_SEED").is_some() {
+        Command::new("timeout").arg("10").arg(&exe).output().unwrap()
+    } else { Command::new(&exe).output().unwrap() };
     let text = String::from_utf8(out.stdout).unwrap();
-    let runs: Vec<&str> = text.split_terminator('\u{3}').collect();
+    let runs: Vec<&str> = text.split_terminator("\u{3}end\u{3}").collect();
     assert_eq!(runs.len(), srcs.len(), "rustc build stopped early: {}", String::from_utf8_lossy(&out.stderr));
-    runs.iter().zip(firsts).map(|(r, first)| match r.split_once('\u{1}').filter(|x| x.1.contains('\u{2}')) {
+    runs.iter().zip(firsts).map(|(r, first)| match r.split_once("\u{1}panic\u{1}").filter(|x| x.1.contains('\u{2}')) {
         // `main` gave an error.
-        None => match r.strip_suffix('\u{4}') { Some(out) => (out.to_string(), End::Exit(1)), None => (r.to_string(), End::Done) },
+        None => match r.strip_suffix("\u{4}exit\u{4}") { Some(out) => (out.to_string(), End::Exit(1)), None => (r.to_string(), End::Done) },
         Some((out, p)) => {
             let mut f = p.splitn(3, '\u{2}');
             let mut num = || f.next().unwrap().parse::<u32>().unwrap();
@@ -380,3 +428,7 @@ pub fn rustc_run_all(srcs: &[String], dir: &PathBuf) -> Vec<(String, End)> {
         }
     }).collect()
 }
+
+mod hunt;
+#[allow(unused_imports)]
+pub use hunt::*;

@@ -1541,7 +1541,8 @@ impl Gen<'_> {
                     | Inst::Store { addr: a, a: b, .. } | Inst::Copy { to: a, from: b, .. }
                     | Inst::Bounds { index: a, len: b, .. } | Inst::PrintBytes { addr: a, len: b } | Inst::PanicBytes { addr: a, len: b, .. }
                     | Inst::Format { a, buf: b, .. } | Inst::FormatFixed { a, buf: b, .. } => { fix(a); fix(b) }
-                    Inst::Call { args, .. } | Inst::CallAt { args, .. } | Inst::CallC { args, .. } => args.iter_mut().for_each(fix),
+                    Inst::Fma { a, b, c, .. } => { fix(a); fix(b); fix(c) }
+                    Inst::Atomic { args, .. } | Inst::Call { args, .. } | Inst::CallAt { args, .. } | Inst::CallC { args, .. } => args.iter_mut().for_each(fix),
                     Inst::Const { .. } | Inst::Checked | Inst::Get(_) | Inst::SlotAddr(_) | Inst::StrAddr(_) | Inst::TableAddr(_) | Inst::FnAddr(_) | Inst::PrintStr(_) => {}
                 }
                 self.f.insts.push(inst);

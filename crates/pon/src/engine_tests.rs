@@ -1249,6 +1249,8 @@ fn random_edits_of_uses_and_hidden_types() { random_places(0, 11, 120) }
 fn random_edits_of_names_in_headers() { random_places(1, 13, 100) }
 #[test]
 fn random_edits_of_names_in_modules() { random_places(2, 13, 60) }
+#[test]
+fn random_edits_of_names_of_values_and_for_tests() { random_places(3, 13, 300) }
 
 /// What the header of an `impl` reaches through names, in any mixture, and all of it in one edit (j01 to j03).
 #[test]

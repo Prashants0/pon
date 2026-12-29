@@ -494,7 +494,7 @@ impl Flow<'_, '_, '_> {
             // Not what has it by way of the header, whose lifetimes get all that is returned.
             let reached = self.reached(self.l.own.iter().filter(|o| o.1 == loan).map(|o| o.0).collect(), |r| self.l.is_outer(r));
             let goal = given.map(|(r, at)| self.origin(r, at, |r| reached.contains(&r)));
-            let constant = self.sym == crate::instance::NOBODY || crate::sigs_fixed(self.tt.sigs, self.sym) == Some(true);
+            let constant = is_constant(self.tt, self.sym);
             let (code, at, m) = match (place, goal) {
                 // Rust gives some of those a place that lasts.
                 (None, _) if constant => ("unsupported", borrow, "in a constant, `&` of a temporary value is only supported where the reference is itself a part of the value".into()),
