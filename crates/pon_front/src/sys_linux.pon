@@ -583,11 +583,10 @@ fn sys_fork_fail(err_w: i32, code: i32) {
     c__exit(127);
 }
 fn sys_cwd_path(path: &Path) -> IoResult<Vec<u8>> {
-    if path.bytes.contains(&0) {
+    let mut out = path.bytes().to_vec();
+    if out.contains(&0) {
         return Err(io_message(ErrorKind::InvalidInput, "nul byte found in provided data"));
     }
-    let mut out = Vec::with_capacity(path.bytes.len() + 1);
-    out.extend_from_slice(&path.bytes);
     out.push(0);
     Ok(out)
 }
