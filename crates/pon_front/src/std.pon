@@ -313,7 +313,12 @@ impl ToOwned for str {
 impl<T: Clone> ToOwned for [T] {
     type Owned = Vec<T>;
     fn to_owned(&self) -> Vec<T> { self.to_vec() }
-    fn clone_into(&self, target: &mut Vec<T>) { target.clear(); target.extend_from_slice(self); }
+    fn clone_into(&self, target: &mut Vec<T>) {
+        target.truncate(self.len());
+        let n = target.len();
+        for i in 0..n { target[i].clone_from(&self[i]) }
+        target.extend_from_slice(&self[n..]);
+    }
 }
 pub enum Cow<'a, B: ?Sized + ToOwned + 'a> {
     Borrowed(&'a B),
@@ -361,7 +366,6 @@ impl<B: ?Sized + ToOwned> Clone for Cow<'_, B> {
     fn clone_from(&mut self, source: &Self) {
         match (self, source) {
             (Cow::Owned(dest), Cow::Owned(src)) => src.borrow().clone_into(dest),
-            (Cow::Owned(dest), Cow::Borrowed(src)) => (*src).clone_into(dest),
             (dest, src) => *dest = src.clone(),
         }
     }
@@ -2443,6 +2447,7 @@ impl<'a, T, P: FnMut(&T) -> bool> Iterator for SliceRSplitMut<'a, T, P> {
 impl<'a, T, P: FnMut(&T) -> bool> DoubleEndedIterator for SliceRSplitMut<'a, T, P> {
     fn next_back(&mut self) -> Option<&'a mut [T]> { self.of.next() }
 }
+fn at_most(n: usize, of: (usize, Option<usize>)) -> (usize, Option<usize>) { (of.0.min(n), Some(match of.1 { Some(k) => k.min(n), None => n })) }
 pub struct SliceSplitN<'a, T, P> { of: SliceSplit<'a, T, P>, n: usize }
 impl<'a, T, P: FnMut(&T) -> bool> Iterator for SliceSplitN<'a, T, P> {
     type Item = &'a [T];
@@ -2451,6 +2456,7 @@ impl<'a, T, P: FnMut(&T) -> bool> Iterator for SliceSplitN<'a, T, P> {
         self.n -= 1;
         if self.n == 0 { self.of.done = true; Some(self.of.of) } else { self.of.next() }
     }
+    fn size_hint(&self) -> (usize, Option<usize>) { at_most(self.n, self.of.size_hint()) }
 }
 pub struct SliceSplitNMut<'a, T, P> { of: SliceSplitMut<'a, T, P>, n: usize }
 impl<'a, T, P: FnMut(&T) -> bool> Iterator for SliceSplitNMut<'a, T, P> {
@@ -2460,6 +2466,7 @@ impl<'a, T, P: FnMut(&T) -> bool> Iterator for SliceSplitNMut<'a, T, P> {
         self.n -= 1;
         if self.n == 0 { self.of.done = true; Some(refer(self.of.base, self.of.len)) } else { self.of.next() }
     }
+    fn size_hint(&self) -> (usize, Option<usize>) { at_most(self.n, self.of.size_hint()) }
 }
 pub struct SliceRSplitN<'a, T, P> { of: SliceSplit<'a, T, P>, n: usize }
 impl<'a, T, P: FnMut(&T) -> bool> Iterator for SliceRSplitN<'a, T, P> {
@@ -2469,6 +2476,7 @@ impl<'a, T, P: FnMut(&T) -> bool> Iterator for SliceRSplitN<'a, T, P> {
         self.n -= 1;
         if self.n == 0 { self.of.done = true; Some(self.of.of) } else { self.of.next_back() }
     }
+    fn size_hint(&self) -> (usize, Option<usize>) { at_most(self.n, self.of.size_hint()) }
 }
 pub struct SliceRSplitNMut<'a, T, P> { of: SliceSplitMut<'a, T, P>, n: usize }
 impl<'a, T, P: FnMut(&T) -> bool> Iterator for SliceRSplitNMut<'a, T, P> {
@@ -2478,6 +2486,7 @@ impl<'a, T, P: FnMut(&T) -> bool> Iterator for SliceRSplitNMut<'a, T, P> {
         self.n -= 1;
         if self.n == 0 { self.of.done = true; Some(refer(self.of.base, self.of.len)) } else { self.of.next_back() }
     }
+    fn size_hint(&self) -> (usize, Option<usize>) { at_most(self.n, self.of.size_hint()) }
 }
 pub struct EscapeAscii<'a> { bytes: &'a [u8], idx: usize, buf: [u8; 4], at: usize, end: usize }
 impl Clone for EscapeAscii<'_> { fn clone(&self) -> Self { EscapeAscii { bytes: self.bytes, idx: self.idx, buf: self.buf, at: self.at, end: self.end } } }
@@ -3146,6 +3155,8 @@ impl<T> Vec<T> {
     pub fn extract_if<R: RangeBounds<usize>, F: FnMut(&mut T) -> bool>(&mut self, range: R, filter: F) -> ExtractIf<'_, T, F> {
         let old_len = self.len();
         let (from, end) = bounds_ends(range, old_len);
+        // A leaked `ExtractIf` must not leave elements that were taken out: `drop` sets the length.
+        store_usize(address(self) + 16, 0);
         ExtractIf { vec: address(self), idx: from, end, del: 0, old_len, pred: filter, borrow: [] }
     }
 }
@@ -3203,8 +3214,8 @@ impl<T, F> Drop for ExtractIf<'_, T, F> {
                     copy::<T>(base + (i - self.del) * size, base + i * size);
                 }
             }
-            store_usize(self.vec + 16, self.old_len - self.del);
         }
+        store_usize(self.vec + 16, self.old_len - self.del);
         dropped::<F>(address(&self.pred), 1);
     }
 }

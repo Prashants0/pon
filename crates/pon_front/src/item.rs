@@ -741,7 +741,7 @@ fn fields(lx: &mut Lexer, diags: &mut Vec<Diag>, scope: &mut Scope, close: T, at
         let start = lx.start;
         let before = diags.len();
         let ty = ty(lx, diags, true, scope, 0).unwrap_or_default();
-        let plain_prim = is_eq_first_type(&ty, &lx.src[start as usize..lx.prev_end as usize]);
+        let plain_prim = is_eq_first_type(&ty, lx.src.get(start as usize..lx.prev_end as usize).unwrap_or_default());
         if close == T::RParen { field = (start, lx.prev_end) }
         at.push(FieldAt { name: field, ty: (start, lx.prev_end) });
         fields.push(FieldSig { name: s.into(), ty, public, plain_prim });

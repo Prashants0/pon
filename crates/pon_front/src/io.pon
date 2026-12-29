@@ -203,6 +203,60 @@ fn io_count(n: usize, available: usize) -> usize {
     if n > available { panic!("range start index {} out of range for slice of length {}", n, available); }
     n
 }
+/// `read_to_end` without a way of its own. `read_to_string` comes here directly, as in Rust: a reader's own
+/// `read_to_end` could make the text shorter.
+fn read_all<R: Read + ?Sized>(from: &mut R, buf: &mut Vec<u8>) -> IoResult<usize> {
+    let start = buf.len();
+    let start_cap = load_usize(address(buf) + 8);
+    let mut max_read_size: usize = 8192;
+    loop {
+        let len = buf.len();
+        let cap = load_usize(address(buf) + 8);
+        let spare = cap - len;
+        if spare < 32 && cap == start_cap {
+            let mut probe = [0u8; 32];
+            match from.read(&mut probe) {
+                Ok(0) => return Ok(len - start),
+                Ok(n) => {
+                    let n = io_count(n, 32);
+                    buf.extend_from_slice(&probe[..n]);
+                    continue;
+                }
+                Err(e) => if e.kind() != ErrorKind::Interrupted { return Err(e); } else { continue; }
+            }
+        }
+        if spare < 32 {
+            buf.reserve(32);
+        }
+        let ptr = load_usize(address(buf));
+        let cap = load_usize(address(buf) + 8);
+        let mut len = buf.len();
+        let spare = cap - len;
+        let capped = spare > max_read_size;
+        let buf_len = if capped { max_read_size } else { spare };
+        let end = len + buf_len;
+        memset(ptr + len, 0, buf_len);
+        loop {
+            let rem = end - len;
+            let dst: &mut [u8] = refer(ptr + len, rem);
+            match from.read(dst) {
+                Ok(0) => return Ok(len - start),
+                Ok(n) => {
+                    let n = io_count(n, rem);
+                    len += n;
+                    store_usize(address(buf) + 16, len);
+                    if n == max_read_size {
+                        max_read_size = max_read_size.saturating_mul(2);
+                        break;
+                    }
+                    let left = end - len;
+                    if left < 32 || (capped && left == 32) { break; }
+                }
+                Err(e) => if e.kind() != ErrorKind::Interrupted { return Err(e); }
+            }
+        }
+    }
+}
 pub trait Read {
     fn by_ref(&mut self) -> &mut Self where Self: Sized { self }
     fn bytes(self) -> IoBytes<Self> where Self: Sized { IoBytes { reader: self } }
@@ -220,62 +274,11 @@ pub trait Read {
         }
         Ok(())
     }
-    fn read_to_end(&mut self, buf: &mut Vec<u8>) -> IoResult<usize> {
-        let start = buf.len();
-        let start_cap = load_usize(address(buf) + 8);
-        let mut max_read_size: usize = 8192;
-        loop {
-            let len = buf.len();
-            let cap = load_usize(address(buf) + 8);
-            let spare = cap - len;
-            if spare < 32 && cap == start_cap {
-                let mut probe = [0u8; 32];
-                match self.read(&mut probe) {
-                    Ok(0) => return Ok(len - start),
-                    Ok(n) => {
-                        let n = io_count(n, 32);
-                        buf.extend_from_slice(&probe[..n]);
-                        continue;
-                    }
-                    Err(e) => if e.kind() != ErrorKind::Interrupted { return Err(e); } else { continue; }
-                }
-            }
-            if spare < 32 {
-                buf.reserve(32);
-            }
-            let ptr = load_usize(address(buf));
-            let cap = load_usize(address(buf) + 8);
-            let mut len = buf.len();
-            let spare = cap - len;
-            let capped = spare > max_read_size;
-            let buf_len = if capped { max_read_size } else { spare };
-            let end = len + buf_len;
-            memset(ptr + len, 0, buf_len);
-            loop {
-                let rem = end - len;
-                let dst: &mut [u8] = refer(ptr + len, rem);
-                match self.read(dst) {
-                    Ok(0) => return Ok(len - start),
-                    Ok(n) => {
-                        let n = io_count(n, rem);
-                        len += n;
-                        store_usize(address(buf) + 16, len);
-                        if n == max_read_size {
-                            max_read_size = max_read_size.saturating_mul(2);
-                            break;
-                        }
-                        let left = end - len;
-                        if left < 32 || (capped && left == 32) { break; }
-                    }
-                    Err(e) => if e.kind() != ErrorKind::Interrupted { return Err(e); }
-                }
-            }
-        }
-    }
+    fn read_to_end(&mut self, buf: &mut Vec<u8>) -> IoResult<usize> { read_all(self, buf) }
     fn read_to_string(&mut self, buf: &mut String) -> IoResult<usize> {
         let start = buf.len();
         let bytes: &mut Vec<u8> = refer(address(buf));
-        let result = self.read_to_end(bytes);
+        let result = read_all(self, bytes);
         let added_len = buf.len() - start;
         if added_len == 0 { return result; }
         let added: &[u8] = refer(load_usize(address(buf)) + start, added_len);
@@ -617,6 +620,8 @@ impl<R: Read> Read for BufReader<R> {
     fn read_to_string(&mut self, buf: &mut String) -> IoResult<usize> {
         let mut bytes = Vec::new();
         let r = self.read_to_end(&mut bytes);
+        // Text that was there already stays alone after an error, as in Rust.
+        if r.is_err() && !buf.is_empty() { return r; }
         append_utf8(buf, &bytes, r)
     }
     fn read(&mut self, buf: &mut [u8]) -> IoResult<usize> {
