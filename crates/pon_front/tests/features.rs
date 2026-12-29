@@ -4,7 +4,12 @@
 mod common;
 use common::*;
 
-const FILES: [(&str, &str); 104] = [
+const FILES: [(&str, &str); 124] = [
+    ("fail_closed", include_str!("features/fail_closed.txt")),
+    ("named_places", include_str!("features/named_places.txt")),
+    ("borrowed_operands", include_str!("features/borrowed_operands.txt")),
+    ("callbacks", include_str!("features/callbacks.txt")),
+    ("dyn_loops", include_str!("features/dyn_loops.txt")),
     ("variance", include_str!("features/variance.txt")),
     ("written_lives", include_str!("features/written_lives.txt")),
     ("hidden_lives", include_str!("features/hidden_lives.txt")),
@@ -101,6 +106,21 @@ const FILES: [(&str, &str); 104] = [
     ("drop_order", include_str!("features/drop_order.txt")),
     ("constants_lives", include_str!("features/constants_lives.txt")),
     ("promised", include_str!("features/promised.txt")),
+    ("const_references", include_str!("features/const_references.txt")),
+    ("const_temporaries", include_str!("features/const_temporaries.txt")),
+    ("const_bodies", include_str!("features/const_bodies.txt")),
+    ("twice", include_str!("features/twice.txt")),
+    ("written_types", include_str!("features/written_types.txt")),
+    ("open_receivers", include_str!("features/open_receivers.txt")),
+    ("through_references", include_str!("features/through_references.txt")),
+    ("empty_lists", include_str!("features/empty_lists.txt")),
+    ("const_operators", include_str!("features/const_operators.txt")),
+    ("cloned_iterators", include_str!("features/cloned_iterators.txt")),
+    ("too_big", include_str!("features/too_big.txt")),
+    ("supertraits", include_str!("features/supertraits.txt")),
+    ("breaks", include_str!("features/breaks.txt")),
+    ("cells_in_constants", include_str!("features/cells_in_constants.txt")),
+    ("compared_dyn", include_str!("features/compared_dyn.txt")),
 ];
 
 #[test]
@@ -172,6 +192,30 @@ fn macros() {
 fn macro_helpers() {
     assert!(have_rustc());
     assert_eq!(disagreements("macro_helpers", include_str!("features/macro_helpers.txt")), 0);
+}
+
+#[test]
+fn io_traits() {
+    assert!(have_rustc());
+    assert_eq!(disagreements("io_traits", include_str!("features/io_traits.txt")), 0);
+}
+
+#[test]
+fn paths() {
+    assert!(have_rustc());
+    assert_eq!(disagreements("paths", include_str!("features/paths.txt")), 0);
+}
+
+#[test]
+fn durations() {
+    assert!(have_rustc());
+    assert_eq!(disagreements("durations", include_str!("features/durations.txt")), 0);
+}
+
+#[test]
+fn commands() {
+    assert!(have_rustc());
+    assert_eq!(disagreements("commands", include_str!("features/commands.txt")), 0);
 }
 
 #[test]

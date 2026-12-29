@@ -419,6 +419,16 @@ impl<'s> Types<'s> {
         None
     }
 
+    /// Has a type this trait by an `impl` whose bounds say more than `T: Clone`? `has` does not know that.
+    pub fn finds(&mut self, t: Tv, k: Known) -> bool {
+        if self.has(&self.vars, t, k) { return true }
+        if let Some(d) = self.get(t) {
+            let parts = match d.kind { Kind::Vec | Kind::Array => vec![d.elem], d if d.is_compound() => self.parts(t, d).to_vec(), _ => return false };
+            return !matches!(k, Known::Copy | Known::Display) && parts.into_iter().all(|p| self.finds(p, k));
+        }
+        let args = vec![t; 1 + matches!(k, Known::PartialEq | Known::PartialOrd) as usize];
+        self.attempt(|tt| matches!(tt.ask(&Trait { of: instance::known_sym(k as usize), args }, 0), Answer::Yes(_)))
+    }
     /// Has a type this trait? If only one way fits, what that says of the open types is taken over.
     pub fn ask(&mut self, is: &Trait, depth: u32) -> Answer {
         if depth > MAX_DEPTH { return Answer::No }
@@ -521,7 +531,12 @@ impl<'s> Types<'s> {
     }
     /// None admits every candidate. A known non-struct cannot match a named struct.
     fn impl_owner(&self, t: Tv) -> Option<SymId> {
-        (!is_var(t)).then(|| self.as_struct(t).map_or(SymId(0), |s| s.sym))
+        let t = self.find(t);
+        if is_var(t) { return None; }
+        // Match the primitive tags in pre::impls_of. User symbols can have
+        // small numbers too, but cannot name a concrete library receiver.
+        if t < STRUCT { return Some(SymId(t + 1)); }
+        Some(self.as_struct(t).filter(|s| is_std(s.sym)).map_or(SymId(0), |s| s.sym))
     }
     /// Could it be this one, going by the first name in its type?
     fn may_fit(&self, sym: SymId, is: &Trait) -> bool {

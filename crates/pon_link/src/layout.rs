@@ -163,10 +163,16 @@ impl<'a> Layout<'a> {
             }
         };
         for f in &p.funcs { reach(f.code, &mut todo, &mut used) }
+        // In-memory launches already inherit sanitized descriptors from Rust.
+        let sanitize = routines[Runtime::StartIo as usize].is_some()
+            && (used[Import::C(CFn::Stdin).index()] || base != 0 && [CFn::Open, CFn::Openat, CFn::Opendir, CFn::Spawn, CFn::Pipe]
+                .iter().any(|&f| used[Import::C(f).index()]));
+        if sanitize { todo.push(Runtime::StartIo); }
         let system = [CFn::Realloc, CFn::Free].iter().any(|&f| used[Import::C(f).index()]);
         while let Some(r) = todo.pop() {
             if let Some(code) = routines[r as usize] { reach(code, &mut todo, &mut used) }
         }
+        if sanitize { needed[Runtime::StartIo as usize] = true; }
         // The system cannot take back the blocks of ours.
         if heap && system { return Err("code of both tiers uses the heap".into()) }
 
@@ -211,7 +217,8 @@ impl<'a> Layout<'a> {
         let imports: Vec<Import> = Import::ALL.into_iter().filter(|i| used[i.index()]).collect();
         let mut import_at = [0; Import::COUNT];
         for (k, i) in imports.iter().enumerate() { import_at[i.index()] = k as u8 }
-        let start = runtime[Runtime::Start as usize].ok_or("runtime routine Start is missing")? as usize;
+        let entry = if sanitize { Runtime::StartIo } else { Runtime::Start };
+        let start = runtime[entry as usize].ok_or("runtime routine Start is missing")? as usize;
 
         let mut funcs = BySym::new(p);
         for f in &p.funcs {
@@ -263,6 +270,15 @@ impl<'a> Layout<'a> {
             let first = sites.len();
             if cleanup {
                 required_sites(f.code, |pc, pad| sites.push(Site { pc: base + pc, pad: base + pad, caller: None }))?;
+                // No live cleanup at any call: one frame descriptor, no
+                // per-call table. The cold restore follows the last call.
+                // Keep exact entries where a caller location is needed.
+                if f.code.callers.is_empty() && let Some(frame) = sites.get(first)
+                    && sites[first..].iter().all(|s| s.pad == frame.pad && s.pc <= frame.pad)
+                {
+                    sites.truncate(first + 1);
+                    sites[first].pc = base | 1;
+                }
             }
             sites[first..].sort_unstable_by_key(|s| s.pc);
             let pads = sites.len();

@@ -16,6 +16,7 @@ const X15: u32 = 15;
 /// Scratch registers for F64, d30 and d31, and for copies.
 const V30: u32 = 30;
 const V31: u32 = 31;
+const D29: Loc = FLOAT + 29;
 const D30: Loc = FLOAT + V30;
 const D31: Loc = FLOAT + V31;
 const PAGE: u64 = 16384;
@@ -804,7 +805,7 @@ impl Out {
                         None => {
                             let free = &mut free[float as usize];
                             let r = self.read(is, ra, v, i, *free);
-                            if r == *free % FLOAT { *free = if float { D30 } else { X17 }; }
+                            if r == *free % FLOAT { *free = if float { if *free == D31 { D30 } else { D29 } } else { X17 }; }
                             r
                         }
                     };

@@ -71,8 +71,10 @@ fn panic_cleanup() {
         rust.args(["--edition=2024", "-Awarnings"]);
         let mut pon = Command::new(env!("CARGO_BIN_EXE_pon"));
         pon.env("PON_TEST_UNWIND", "1").args(["build", "--no-daemon"]);
-        if release { rust.arg("-O"); pon.arg("--release"); }
-        for (mut cmd, exe) in [(rust, "rust"), (pon, "pon")] {
+        let mut auto = Command::new(env!("CARGO_BIN_EXE_pon"));
+        auto.args(["build", "--no-daemon"]);
+        if release { rust.arg("-O"); pon.arg("--release"); auto.arg("--release"); }
+        for (mut cmd, exe) in [(rust, "rust"), (pon, "pon"), (auto, "auto")] {
             let build = cmd.current_dir(&dir).args(["main.rs", "-o", exe]).output().unwrap();
             assert!(build.status.success(), "{exe}: {}", String::from_utf8_lossy(&build.stderr));
         }
@@ -83,6 +85,12 @@ fn panic_cleanup() {
         for i in 0..=24 {
             let run = |exe: &str| Command::new(dir.join(exe)).arg(i.to_string()).output().unwrap();
             let (a, b) = (run("rust"), run("pon"));
+            let normal = run("auto");
+            assert_eq!(normal.status, a.status, "{release} {i}: {}", String::from_utf8_lossy(&normal.stderr));
+            assert_eq!(normal.stdout, a.stdout, "{release} {i}");
+            if i == 6 {
+                assert!(String::from_utf8_lossy(&normal.stderr).contains("panic in a destructor during cleanup\nthread caused non-unwinding panic. aborting."));
+            }
             if i == 19 {
                 assert_eq!(recursive.status, a.status, "{}", String::from_utf8_lossy(&recursive.stderr));
                 assert_eq!(recursive.stdout, a.stdout);
@@ -109,6 +117,7 @@ fn automatic_cleanup_uses_expanded_impls() {
     let dir = std::env::temp_dir().join(format!("pon-policy-{}", std::process::id()));
     fs::create_dir_all(&dir).unwrap();
     for (source, needed) in [
+        (r#"enum Command { Run } fn main() { let scope = "BufWriter"; println!("{}", scope); } // thread::spawn"#, false),
         ("enum Op { Drop } fn main() { let x = String::from(\"x\"); println!(\"{}\", x); }", false),
         ("struct G; impl Drop for G { fn drop(&mut self) { println!(\"dropped\"); } } fn main() { let _g = G; panic!(\"failure\"); }", true),
     ] {

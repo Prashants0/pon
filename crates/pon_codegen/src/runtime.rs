@@ -9,6 +9,7 @@ use std::sync::Arc;
 pub fn all(report: Option<u32>) -> Vec<(Runtime, CompiledFn)> {
     let mut all = vec![
         (Runtime::Start, start()),
+        (Runtime::StartIo, start_io()),
         (Runtime::Panic, panic(report)),
         (Runtime::PanicBounds, panic_bounds(report)),
         (Runtime::PrintBytes, print_bytes()),
@@ -67,6 +68,36 @@ impl Asm {
     }
 }
 
+// A closed standard descriptor must not be reused for a user's file or pipe.
+// __fcntl and __open are Darwin's fixed-argument entries. Before main no
+// other thread can take the lowest free descriptor between the two calls.
+fn start_io() -> CompiledFn {
+    let mut a = Asm::default();
+    a.put(&[stp_pre(FP, LR, SP, -16), add_imm(true, FP, SP, 0)]);
+    for fd in 0..3 {
+        a.put(&[movz(false, 0, fd, 0), movz(false, 1, 1, 0), movz(true, 2, 0, 0)]); // F_GETFD
+        a.import(Import::C(CFn::Fcntl));
+        a.put(&[subs_imm(false, ZR, 0, 0)]);
+        let present = a.skip(b_cond(GE));
+        a.text(0, "/dev/null");
+        a.put(&[movz(false, 1, 2, 0), movz(false, 2, 0, 0)]); // O_RDWR
+        a.import(Import::C(CFn::Open));
+        a.put(&[subs_imm(false, ZR, 0, fd)]);
+        let filled = a.skip(b_cond(EQ));
+        a.put(&[movz(false, 0, 126, 0)]);
+        a.import(Import::Exit);
+        a.land(filled);
+        a.land(present);
+    }
+    // Match the amount Rust reads ahead before handing stdin to a child.
+    a.import(Import::C(CFn::Stdin));
+    a.put(&[ldr_x(0, 0, 0), movz(true, 1, 0, 0), movz(false, 2, 0, 0), movz(true, 3, 8192, 0)]);
+    a.import(Import::Setvbuf);
+    a.put(&[ldp_post(FP, LR, SP, 16)]);
+    a.branch(Target::Runtime(Runtime::Start));
+    a.0
+}
+
 fn start() -> CompiledFn {
     let mut a = Asm::default();
     a.put(&[stp_pre(FP, LR, SP, -16), add_imm(true, FP, SP, 0)]);
@@ -119,7 +150,15 @@ fn find_site() -> CompiledFn {
     a.put(&[ldr_w(14, 9, 0), shifted(SUBS, true, ZR, 14, 12, LSL, 0)]);
     let found = a.skip(b_cond(EQ));
     let past = a.skip(b_cond(HI));
+    let mut frame = None;
     if cleanup() {
+        // Bit zero marks a frame descriptor. Its restore address also
+        // bounds the range of return addresses in this function.
+        a.put(&[shift_imm(LSL, false, 15, 14, 31)]);
+        let exact = a.skip(cbz(false, 15));
+        a.put(&[mov(15, ZR), ldr_w(14, 9, 1), shifted(SUBS, true, ZR, 14, 12, LSL, 0)]);
+        frame = Some(a.skip(b_cond(HS)));
+        a.land(exact);
         a.put(&[ldr_w(14, 9, 1), add_imm(true, 9, 9, 8), shift_imm(LSR, false, 14, 14, 31),
             shifted(ADD, true, 9, 9, 14, LSL, 3)]);
     } else { a.put(&[add_imm(true, 9, 9, 12)]) }
@@ -129,6 +168,7 @@ fn find_site() -> CompiledFn {
     a.land(past);
     a.put(&[mov(14, ZR), RET]);
     a.land(found);
+    if let Some(frame) = frame { a.land(frame) }
     if cleanup() {
         a.put(&[ldr_w(14, 9, 1), shifted(AND, false, 13, 14, 13, LSL, 0), shift_imm(LSR, false, 14, 14, 31)]);
         let none = a.skip(cbz(false, 14));

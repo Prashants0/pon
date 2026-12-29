@@ -107,8 +107,8 @@ An error with the code `unsupported` means that Rust has it but Pon does not yet
 | all number types, formatting, `Result` and `?`, constants, modules in the file | `std::fs`, `std::time` |
 | arguments, standard input and output, tests | Linux, Windows, Intel, the web |
 
-Everything on the right is planned. A few things differ from Rust on purpose, for example that a panic runs no
-`drop`. [docs/GUIDE.md](docs/GUIDE.md) lists them, and what to write instead of what is missing.
+Everything on the right is planned. [docs/GUIDE.md](docs/GUIDE.md) lists the differences from Rust
+and what to write instead of what is missing.
 
 ## Speed
 

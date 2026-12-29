@@ -19,6 +19,7 @@ fn operands(i: &mut Inst, mut visit: impl FnMut(&mut Value)) {
         | Store { addr: b, a, .. } | Copy { from: a, to: b, .. } | Bounds { index: a, len: b, .. }
         | PrintBytes { addr: a, len: b } | Format { buf: b, a, .. } | FormatFixed { buf: b, a, .. }
         | PanicBytes { addr: a, len: b, .. } => { visit(a); visit(b) }
+        Fma { a, b, c, .. } => { visit(a); visit(b); visit(c) }
         Call { args, .. } | CallAt { args, .. } | CallC { args, .. } | Atomic { args, .. } => args.iter_mut().for_each(visit),
     }
 }
@@ -29,7 +30,7 @@ fn result(i: &Inst, locals: &[Ty]) -> Ty {
         Checked | Cmp { .. } => Ty::Bool,
         Bit { op: BitOp::LeadingZeros | BitOp::TrailingZeros | BitOp::CountOnes, .. } => Ty::U32,
         Bit { ty, .. } | Const { ty, .. } | Bin { ty, .. } | Not { ty, .. } | Neg { ty, .. }
-        | Float { ty, .. } | Rotate { ty, .. } | MulHi { ty, .. } | Load { ty, .. }
+        | Fma { ty, .. } | Float { ty, .. } | Rotate { ty, .. } | MulHi { ty, .. } | Load { ty, .. }
         | Cast { to: ty, .. } | Call { ret: ty, .. } | CallAt { ret: ty, .. } => ty,
         CallC { f, .. } => f.sig().1,
         Atomic { op, ty, .. } => op.ret(ty),

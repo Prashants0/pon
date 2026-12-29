@@ -1,0 +1,85 @@
+// Constants of impls and traits are checked where they stand, and their types name lifetimes.
+not-constant | trait Tr { const X: i32 = 1; } impl<T: Tr> Tr for Option<T> { const X: i32 = &T::X + 1; }
+ok | trait Tr { const X: i32 = 1; } impl<T: Tr> Tr for Option<T> { const X: i32 = T::X + 1; } impl Tr for i32 {} fn main() { println!("{}", <Option<Option<i32>> as Tr>::X); }
+wrong-lifetime | #[derive(Clone, Copy, PartialEq)] struct C<'a> { n: &'a str, v: u8 } impl<'a> C<'a> { const BLUE: C<'_> = Self { n: "blue", v: 2 }; }
+ok | #[derive(Clone, Copy, PartialEq)] struct C<'a> { n: &'a str, v: u8 } impl<'a> C<'a> { const BLUE: C<'_> = C { n: "blue", v: 2 }; } fn main() { println!("{}", C::BLUE.n); }
+ok | #[derive(Clone, Copy, PartialEq)] struct C<'a> { n: &'a str, v: u8 } impl C<'_> { const BLUE: C<'_> = C { n: "blue", v: 2 }; } fn main() { println!("{}", C::BLUE.n); }
+wrong-lifetime | #[derive(Clone, Copy, PartialEq)] struct C<'a> { n: &'a str, v: u8 } impl C<'_> { const BLUE: C<'_> = Self { n: "blue", v: 2 }; }
+ok | #[derive(Clone, Copy, PartialEq)] struct C<'a> { n: &'a str, v: u8 } impl C<'_> { const BLUE: Self = Self { n: "blue", v: 2 }; } fn main() { println!("{}", C::BLUE.n); }
+wrong-lifetime | #[derive(Clone, Copy, PartialEq)] struct C<'a> { n: &'a str, v: u8 } impl<'a> C<'a> { const BLUE: C<'a> = C { n: "blue", v: 2 }; const RED: C<'_> = Self::BLUE; }
+ok | #[derive(Clone, Copy, PartialEq)] struct C<'a> { n: &'a str, v: u8 } impl<'a> C<'a> { const BLUE: C<'_> = C { n: "blue", v: 2 }; const RED: C<'a> = Self::BLUE; } fn main() { println!("{}", C::RED.n); }
+ok | struct S; impl S { const A: &str = "a"; const B: &'_ str = "b"; } fn main() { println!("{}{}", S::A, S::B); }
+ok | struct S<'a>(&'a str); impl<'a> S<'a> { const A: &str = "a"; const B: &'_ str = "b"; } fn main() { println!("{}{}", S::A, S::B); }
+ok | struct S<'a>(&'a str); impl S<'_> { const A: &str = "a"; const B: &'_ str = "b"; } fn main() { println!("{}{}", S::A, S::B); }
+ok | struct S<T>(T); impl<T> S<T> { const A: &str = "a"; const B: &'_ str = "b"; } fn main() { println!("{}{}", S::<i32>::A, S::<u8>::B); }
+ok | trait Q { const A: &'static str; } impl Q for i32 { const A: &str = "a"; } fn main() { println!("{}", i32::A); }
+ok | trait Q { const A: &'static str; } struct S<'a>(&'a i32); impl<'a> Q for S<'a> { const A: &str = "a"; } fn main() { println!("{}", S::A); }
+ok | trait Q { const A: &'static str; } struct S<'a>(&'a i32); impl Q for S<'_> { const A: &str = "a"; } fn main() { println!("{}", S::A); }
+ok | trait Q { const A: &str; }
+ok | trait Q { const A: &'_ str = "a"; }
+ok | trait Q { const A: &'static str = "a"; } struct C<'a>(&'a i32); trait R { const A: Option<C<'_>>; }
+ok | #[derive(Clone, Copy)] struct C<'a> { n: &'a str } trait R { const A: C<'static>; } impl R for i32 { const A: C<'_> = C { n: "a" }; } fn main() { println!("{}", i32::A.n); }
+missing-lifetime | #[derive(Clone, Copy)] struct C<'a> { n: &'a str } struct T; impl T { const A: C<'_> = C { n: "a" }; const B: C = C { n: "b" }; } fn main() { println!("{}{}", T::A.n, T::B.n); }
+missing-lifetime | #[derive(Clone, Copy)] struct C<'a> { n: &'a str } impl<'a> C<'a> { const B: C = C { n: "b" }; } fn main() { println!("{}", C::B.n); }
+missing-lifetime | #[derive(Clone, Copy)] struct C<'a> { n: &'a str } impl<'a> C<'a> { const B: C = Self { n: "b" }; } fn main() { println!("{}", C::B.n); }
+ok | #[derive(Clone, Copy)] struct C<'a> { n: &'a str } const B: C<'_> = C { n: "b" }; static D: C = C { n: "d" }; fn main() { println!("{}{}", B.n, D.n); }
+bad-operator | struct S<T>(T); impl<T> S<T> { const N: i32 = 1 + "a"; }
+type-mismatch | struct S<T>(T); impl<T> S<T> { const N: i32 = 'a'; }
+not-constant | struct S<T>(T); impl<T> S<T> { const N: i32 = f(); } fn f() -> i32 { 1 }
+unknown-function | struct S<T>(T); impl<T> S<T> { const N: i32 = g(); }
+not-constant | struct S<T>(T); impl<T> S<T> { const N: String = String::from("a"); }
+unsupported | struct S<T>(T); impl<T> S<T> { const N: i32 = -&1; }
+not-constant | struct S<T>(T); impl<T> S<T> { const N: bool = "a" == "b"; }
+unsupported | struct S<T>(T); impl<T> S<T> { const N: i32 = { let mut x = 1; x += &1; x }; }
+missing-mut | struct S<T>(T); impl<T> S<T> { const N: i32 = { let x = 1; x = 2; x }; }
+unsupported | struct S<T>(T); impl<T> S<T> { const N: i32 = { let v = [String::new()]; let w = v; v.len() as i32 }; }
+borrowed-too-short | struct S<T>(T); impl<T> S<T> { const N: i32 = { let r; { let x = 1; r = &x; } *r }; }
+ok | struct S<T>(T); impl<T> S<T> { const N: &'static i32 = &g(); } const fn g() -> i32 { 1 }
+ok | struct S<T>(T); impl<T> S<T> { const N: &'static i32 = id(&g()); } const fn g() -> i32 { 1 } const fn id(x: &i32) -> &i32 { x }
+wrong-argument-count | struct S<T>(T); impl<T: Clone> S<T> { const N: T = T::clone(); }
+not-constant | struct S<T>(T); impl<T: Default> S<T> { const N: T = T::default(); }
+constant-overflow | struct S<T>(T); impl<T> S<T> { const N: i32 = 1 / 0; } fn main() { println!("{}", S::<i32>::N); }
+literal-out-of-range | struct S<T>(T); impl<T> S<T> { const N: u8 = 300; }
+not-constant | trait Tr { const X: i32 = &1 + 1; }
+not-constant | trait Tr { const X: i32 = &1 + 1; } impl Tr for i32 {}
+not-constant | trait Tr { const X: i32; const Y: i32 = &Self::X + 1; }
+not-constant | trait Tr { const X: i32; const Y: i32 = f(); } fn f() -> i32 { 1 }
+not-constant | trait Tr { const X: i32; const Y: bool = "a" == "b"; }
+ok | trait Tr { const X: i32; const Y: &'static i32 = id(&g()); } const fn g() -> i32 { 1 } const fn id(x: &i32) -> &i32 { x }
+missing-mut | trait Tr { const X: i32; const Y: i32 = { let x = 1; x = 2; x }; }
+type-mismatch | trait Tr { const X: i32; const Y: i32 = 'a'; }
+unknown-constant | trait Tr { const X: i32; const Y: i32 = Self::Z; }
+not-constant | struct S<T>(T); impl<T> S<T> { const fn f() -> i32 { &1 + 1 } }
+not-constant | struct S<T>(T); impl<T> S<T> { const fn f() -> i32 { g() } } fn g() -> i32 { 1 }
+not-constant | struct S<T>(T); impl<T> S<T> { const fn f(a: &i32) -> i32 { *a + a } }
+not-constant | struct S<T>(T); impl<T> S<T> { const fn f(a: &str) -> bool { a == "a" } }
+not-constant | const fn f<T>(a: &i32) -> i32 { -a }
+not-constant | const fn f<T>(a: &i32, b: &i32) -> bool { a < b }
+not-constant | const fn f<const N: usize>(a: [i32; N]) -> i32 { &a[0] + 1 }
+not-constant | struct S<'a>(&'a i32); impl<'a> S<'a> { const N: i32 = &1 + 1; }
+ok | struct S<'a>(&'a i32); impl<'a> S<'a> { const N: &'a i32 = id(&g()); } const fn g() -> i32 { 1 } const fn id(x: &i32) -> &i32 { x }
+not-constant | struct S<const N: usize>; impl<const N: usize> S<N> { const M: usize = &N + 1; }
+ok | struct S<const N: usize>; impl<const N: usize> S<N> { const M: usize = N + 1; } fn main() { println!("{}", S::<3>::M); }
+ok | #[derive(Clone, Copy)] struct C<'a> { n: &'a str } struct T; impl T { const A: C<'_> = C { n: "a" }; } fn main() { println!("{}", T::A.n); }
+missing-lifetime | #[derive(Clone, Copy)] struct C<'a> { n: &'a str } struct T; impl T { const B: C = C { n: "b" }; } fn main() { println!("{}", T::B.n); }
+missing-lifetime | #[derive(Clone, Copy)] struct C<'a> { n: &'a str } struct T; impl T { const B: Option<C> = None; const D: &[C] = &[]; }
+missing-lifetime | #[derive(Clone, Copy)] struct C<'a> { n: &'a str } struct T; impl T { const D: &[C] = &[]; }
+ok | #[derive(Clone, Copy)] struct C<'a> { n: &'a str } struct T; impl T { const D: &[C<'_>] = &[]; }
+missing-lifetime | #[derive(Clone, Copy)] struct C<'a> { n: &'a str } trait T { const D: C; }
+wrong-signature | #[derive(Clone, Copy)] struct C<'a> { n: &'a str } trait T { const D: C<'static>; } impl T for i32 { const D: C = C { n: "" }; }
+missing-lifetime | #[derive(Clone, Copy)] struct C<'a> { n: &'a str } struct S<T>(T); impl<T> S<T> { const D: C = C { n: "" }; }
+ok | #[derive(Clone, Copy)] struct C<'a> { n: &'a str } struct S<T>(T); impl<T> S<T> { const D: C<'_> = C { n: "" }; } fn main() { println!("{}", S::<i32>::D.n); }
+ok | #[derive(Clone, Copy)] struct C<'a> { n: &'a str } const D: &[C] = &[C { n: "a" }]; const E: Option<C> = None; static F: [C; 1] = [C { n: "a" }]; fn main() { println!("{}", D.len()); }
+ok | struct S<'a>(&'a i32); impl<'a> S<'a> { const A: &i32 = &1; const B: &'_ i32 = Self::A; const D: &'static i32 = Self::A; }
+ok | struct S<'a>(&'a i32); impl<'a> S<'a> { const A: &i32 = &1; const B: &'a i32 = Self::A; }
+wrong-lifetime | struct S<'a>(&'a i32); impl<'a> S<'a> { const X: &'a i32 = &1; const B: &i32 = Self::X; }
+wrong-lifetime | struct S<'a>(&'a i32); impl<'a> S<'a> { const X: Option<&'a i32> = None; const B: Option<&i32> = Self::X; }
+wrong-lifetime | struct S<'a>(&'a i32); impl<'a> S<'a> { const X: Option<&'a i32> = None; const B: Option<&'_ i32> = Self::X; }
+ok | struct S<'a>(&'a i32); impl S<'_> { const X: S<'_> = S(&1); const B: Self = Self::X; }
+wrong-lifetime | struct S<'a>(&'a i32); impl S<'_> { const X: Self = S(&1); const B: S<'_> = Self::X; }
+ok | struct S<'a>(&'a i32); impl S<'_> { const X: S<'static> = S(&1); const B: S<'_> = Self::X; }
+ok | mod m { #[derive(Clone, Copy)] pub struct C<'a> { pub n: &'a str } pub const D: C = C { n: "x" }; pub const E: &[C] = &[D]; impl C<'static> { pub const F: &'static [&'static str] = &["a"]; } pub struct T; impl T { pub const G: C<'static> = D; pub const H: Option<C<'_>> = None; } } fn main() { println!("{}{}{}", m::D.n, m::E.len(), m::T::G.n); const Z: m::C = m::D; println!("{}", Z.n); }
+missing-lifetime | mod m { #[derive(Clone, Copy)] pub struct C<'a> { pub n: &'a str } pub struct T; impl T { pub const G: Option<C> = None; } }
+missing-lifetime | #[derive(Clone, Copy)] struct C<'a> { n: &'a str } fn f() { struct T; impl T { const G: C = C { n: "" }; } }
+ok | #[derive(Clone, Copy)] struct C<'a> { n: &'a str } type A = C<'static>; struct T; impl T { const G: A = C { n: "x" }; } fn main() { println!("{}", T::G.n); }
+missing-lifetime | #[derive(Clone, Copy)] struct C<'a> { n: &'a str } type A<'a> = C<'a>; struct T; impl T { const G: A = C { n: "x" }; }

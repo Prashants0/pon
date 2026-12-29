@@ -11,7 +11,7 @@ instantly after an edit.
    panicking on overflow, and nothing else changes.
    Pon may reject Rust it does not support, with a clear message, but must never
    run it differently.
-   As with Rust’s `panic = "abort"`, a panic skips drops, so a `BufWriter` may lose buffered output.
+   A panic runs observable destructors, including the flush of a `BufWriter`.
 2. **Targets on an Apple M4:** under 10 ms from a one-function edit to a result,
    and under 100 ms for a full build of 3,000 functions (27,000 lines).
 3. **No LLVM and no third-party crates.** `std` only; declare libc functions by hand.
@@ -68,7 +68,7 @@ instantly after an edit.
   `{:?}`, `{name}` with width, fill, alignment, `0`, `+`, precision, `x X b o`, `#`; not width or precision from arguments.
   `{:?}` works for scalars, text, arrays, slices, vectors and structs that derive Debug, `{:#?}` need not.
   `assert_eq!` tells both values on stderr as rustc does (`left: ..`, `right: ..`).
-- `std::process::exit(code)`.
+- `std::process::exit(code)` and `std::process::abort()`.
 - `enum`, `match`, `Option`, `Result`, `?`, tuples: see "Choices".
 - Left out: modules in files of their own, `static mut`, `unsafe fn`, `unsafe impl`, `f16`/`f128`, const generics of 128-bit
   integers, `LowerExp`/`UpperExp` as bounds or own impls, and the library beyond
@@ -448,9 +448,25 @@ panic report under the stderr lock.
 
 ### Panic cleanup
 
-`PON_TEST_UNWIND=1` selects the experimental main-thread implementation. It uses a private
-compiler process so a cached body cannot cross policies. A missing switch keeps the previous
-panic behavior. Neither mode starts a thread.
+Choose cleanup after macro expansion, before lowering. Without an observable destructor
+a panic exits directly. A user `Drop` implementation or a library value that acts outside
+memory requires unwinding. Examples include buffered output (`BufWriter` and `LineWriter`),
+`File`, `Child`, and guards that restore temporary state. The scan checks expanded impls
+and library identifiers, including imports under aliases. It ignores strings and comments.
+An unrelated item with the same name can conservatively enable cleanup.
+
+On the main thread, follow owning fields and type arguments through aggregates, closures,
+generics, `Box`, `Vec`, and `Rc`. Include dynamic destructors, shared counts and borrow
+guards that another destructor might inspect. Skip ordinary memory reclamation when the
+process will exit. A frame with no cleanup needs no per-call drop table. It still needs
+one frame descriptor to restore the caller's stack and saved registers. The low bit of
+its start address marks a range ending at the cold restore code. Caller locations, when
+needed, still use exact return addresses.
+
+With `thread::spawn`, `thread::scope` or `catch_unwind`, execution can continue after
+a panic. Preserve all cleanup in that case, including freeing plain memory. Repeated
+panicking workers must not leak allocations. A second panic in a destructor during
+cleanup prints the non-unwinding panic diagnostic and aborts.
 
 Lowering adds a branch after each protected operation. Its condition is the compiler intrinsic
 `Landing`. This is an exceptional edge for liveness and register allocation. Neither generator
@@ -460,11 +476,10 @@ performs that edge's moves before entering a drop chain. `Resume` goes to the fr
 epilogue. The allocator treats protected traps as clobbering calls. Separate stubs preserve
 the different live sets of traps at the same source position.
 
-`PON_TEST_UNWIND=auto` compares a second policy. It looks at the methods of the file's expanded
-impls for a destructor and conservatively checks the expanded source for BufWriter, spawn and
-catch_unwind. The latter names can also occur in comments or unrelated identifiers. The policy
-is experimental and does not claim to compute reachability. The ordinary `check` command skips
-cleanup in both modes.
+The daemon invalidates all lowered bodies and compiled code when the policy changes.
+Workers inherit the policy and suspended tests restore it before linking. Keep separate
+runtime images for the two frame layouts. `check` skips cleanup. Compiler tests can
+force full cleanup or direct exit with `PON_TEST_UNWIND=1` or `0` in a private process.
 
 A protected function can inline non-panicking callees. Inlining a protected body would need to
 redirect each resume to the caller's cleanup chain. For now such bodies stay out of line. Treat
@@ -474,12 +489,6 @@ a call away from its edge (threading, rotation, peeling and tail recursion) stay
 with cleanup edges. The linker checks all call PCs against the generated map before removing
 entries for imports and infallible runtime routines. The panic flag uses zero-fill memory after
 the file image.
-
-Both generators and the in-memory runner use one cleanup policy, chosen before lowering and included
-in the compilation cache key. During development compare forced cleanup with the current abort mode.
-Abort mode emits no exceptional edges, cleanup blocks or tables. Measure check and both builds, image
-size and execution time before choosing the default. The main thread must have consistent drop
-semantics even if a dependency adds a reference to spawn. Scoped threads require cleanup on main.
 
 Record an exceptional successor at each potentially unwinding instruction. Bounds, checked arithmetic,
 division, remainder and PanicBytes can each trap between changes to the live set in a single block.

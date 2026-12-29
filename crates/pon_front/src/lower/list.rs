@@ -977,6 +977,10 @@ impl Lower<'_, '_, '_> {
                 let (a, b) = (self.take(held[0]), self.take(held[1]));
                 self.emit(Inst::MulHi { ty, a, b })
             }
+            Do::Fma(ty) => {
+                let (a, b, c) = (self.take(held[0]), self.take(held[1]), self.take(held[2]));
+                self.emit(Inst::Fma { ty, a, b, c })
+            }
         };
         self.finish(v, if v == NO_VALUE { unit(to) } else { to })
     }

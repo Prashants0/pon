@@ -583,7 +583,9 @@ impl<'a> Parser<'a> {
         let mut n = self.nodes[head as usize];
         while n.kind == K::Method {
             let name = self.src(self.extra[n.b as usize - 3], self.extra[n.b as usize - 2]);
-            pair |= matches!(name, b"enumerate" | b"char_indices");
+            pair = matches!(name, b"enumerate" | b"char_indices");
+            // Other methods may give other items.
+            if pair || !matches!(name, b"rev" | b"step_by" | b"skip" | b"take" | b"filter" | b"skip_while" | b"take_while" | b"inspect" | b"chain" | b"fuse") { break }
             n = self.nodes[n.a as usize];
         }
         let mut list = vec![];

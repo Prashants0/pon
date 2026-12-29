@@ -129,8 +129,26 @@ pub fn mul_hi(ty: Ty, a: u64, b: u64) -> u64 {
         else { ((a as u128 * b as u128) >> ty.bits()) as u64 };
     mask(ty, hi)
 }
+pub fn fma(ty: Ty, a: u64, b: u64, c: u64) -> u64 {
+    if ty == Ty::F32 {
+        f32::from_bits(a as u32).mul_add(f32::from_bits(b as u32), f32::from_bits(c as u32)).to_bits() as u64
+    } else {
+        f64::from_bits(a).mul_add(f64::from_bits(b), f64::from_bits(c)).to_bits()
+    }
+}
 /// A pure C function, or None for the others.
 pub fn pure(f: CFn, a: &[u64]) -> Option<u64> {
+    if f.sig().1 == Ty::F32 {
+        let x = f32::from_bits(*a.first()? as u32);
+        let y = f32::from_bits(*a.get(1).unwrap_or(&0) as u32);
+        return Some(match f {
+            CFn::PowF => x.powf(y), CFn::Atan2F => x.atan2(y), CFn::SinF => x.sin(), CFn::CosF => x.cos(), CFn::TanF => x.tan(),
+            CFn::ExpF => x.exp(), CFn::LnF => x.ln(), CFn::Log2F => x.log2(), CFn::Log10F => x.log10(),
+            CFn::AsinF => x.asin(), CFn::AcosF => x.acos(), CFn::AtanF => x.atan(), CFn::SinhF => x.sinh(), CFn::CoshF => x.cosh(), CFn::TanhF => x.tanh(),
+            CFn::Exp2F => x.exp2(), CFn::ExpM1F => x.exp_m1(), CFn::Ln1pF => x.ln_1p(), CFn::CbrtF => x.cbrt(), CFn::HypotF => x.hypot(y),
+            _ => return None,
+        }.to_bits() as u64);
+    }
     let x = f64::from_bits(*a.first()?);
     let y = f64::from_bits(*a.get(1).unwrap_or(&0));
     Some(match f {
@@ -292,7 +310,13 @@ impl State {
             }
             CFn::Fwrite => { self.print_bytes(a[0], a[1] * a[2])?; return Ok(a[2]) }
             CFn::Signal | CFn::Strerror => return Ok(0),
-            CFn::Stdout | CFn::Errno | CFn::Stdin => return self.mem.constant(&[0; 8]).ok_or(Stop::Limit),
+            CFn::Stdout => {
+                // The interpreter prints immediately. Equal current and base
+                // pointers in the Darwin FILE indicate no pending bytes.
+                let file = self.mem.constant(&[0; 32]).ok_or(Stop::Limit)?;
+                return self.mem.constant(&file.to_le_bytes()).ok_or(Stop::Limit);
+            }
+            CFn::Errno | CFn::Stdin => return self.mem.constant(&[0; 8]).ok_or(Stop::Limit),
             CFn::Getenv | CFn::GetLine | CFn::Flush | CFn::Ferror => return Ok(0),
             CFn::Malloc => return self.mem.malloc(a[0]).ok_or(Stop::Limit),
             CFn::Calloc => {
@@ -301,11 +325,13 @@ impl State {
                 self.mem.write(at, &vec![0; n as usize]).map_err(broken)?;
                 return Ok(at);
             }
+            CFn::Write if a[0] == 1 => { self.print_bytes(a[1], a[2])?; return Ok(a[2]); }
             CFn::Write => {
                 let b = self.mem.read(a[1], a[2]).map_err(broken)?;
                 self.stderr.push_str(&String::from_utf8_lossy(b));
                 return Ok(a[2]);
             }
+            CFn::Abort => return Err(Stop::Exit(134)),
             CFn::Exit => return Err(Stop::Exit(a[0] as i32)),
             CFn::Realloc => return self.mem.realloc(a[0], a[1]).map_err(broken)?.ok_or(Stop::Limit),
             CFn::Free => self.mem.free(a[0]),
@@ -323,6 +349,13 @@ impl State {
                     match self.mem.read(a[0] + text.len() as u64, 1).map_err(broken)?[0] { 0 => break, b => text.push(b as char) }
                 }
                 return text.parse::<f64>().map(f64::to_bits).map_err(|e| broken(e.to_string()));
+            }
+            CFn::Strtof => {
+                let mut text = String::new();
+                loop {
+                    match self.mem.read(a[0] + text.len() as u64, 1).map_err(broken)?[0] { 0 => break, b => text.push(b as char) }
+                }
+                return text.parse::<f32>().map(|x| x.to_bits() as u64).map_err(|e| broken(e.to_string()));
             }
             _ => return pure(f, a).ok_or_else(|| Stop::Broken(format!("{f:?} without arguments"))),
         }.map_err(broken)?;
@@ -393,6 +426,7 @@ impl<'a> Interp<'a> {
                     }
                     Op::Cast(a) => cast(f.ty(a), node.ty, g(a)),
                     Op::Float { op, a } => float(op, node.ty, g(a)),
+                    Op::Fma { a, b, c } => fma(node.ty, g(a), g(b), g(c)),
                     Op::Bit { op, a } => bit(op, f.ty(a), g(a)),
                     Op::Rotate { left, a, b } => rotate(left, node.ty, g(a), g(b)),
                     Op::Select { cond, a, b } => if g(cond) != 0 { g(a) } else { g(b) },

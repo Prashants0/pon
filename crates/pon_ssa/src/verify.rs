@@ -78,6 +78,7 @@ pub fn verify(f: &Func) -> Result<(), String> {
                 Op::Not(a) => !matches!(node.ty, Ty::Unit | Ty::F32 | Ty::F64) && t(a) == node.ty,
                 Op::Neg { a, trap, .. } => (node.ty.is_signed() || node.ty.is_float() && !trap) && t(a) == node.ty,
                 Op::Float { a, .. } => node.ty.is_float() && t(a) == node.ty,
+                Op::Fma { a, b, c } => node.ty.is_float() && t(a) == node.ty && t(b) == node.ty && t(c) == node.ty,
                 Op::Bit { op, a } => t(a).is_int() && !(t(a).is_signed() && t(a).bits() < 32) && match op {
                     BitOp::LeadingZeros | BitOp::TrailingZeros | BitOp::CountOnes => node.ty == Ty::U32,
                     BitOp::SwapBytes | BitOp::ReverseBits => node.ty == t(a),

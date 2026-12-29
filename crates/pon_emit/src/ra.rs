@@ -34,21 +34,21 @@ pub const SLOT: Loc = 64;
 /// A constant that is recomputed at each use, or in `Move::src` the constant `c`.
 pub const REMAT: Loc = NONE - 1;
 
-/// Registers that calls overwrite, per class: x0-x15; d0-d7 and d16-d29.
-const CALLER: [u32; 2] = [0xFFFF, 0x3FFF_00FF];
+/// Registers that calls overwrite, per class: x0-x15; d0-d7 and d16-d28.
+const CALLER: [u32; 2] = [0xFFFF, 0x1FFF_00FF];
 /// The same for `Call::is_light`.
 const LIGHT: [u32; 2] = [0b11, CALLER[1]];
 /// Those they keep: x19-x28; d8-d15.
 pub const CALLEE: [u32; 2] = [0x1FF8_0000, 0xFF00];
-/// Preference among equally good registers. x8-x15 and d16-d29 are never arguments.
+/// Preference among equally good registers. x8-x15 and d16-d28 are never arguments.
 const ORDER: [&[u8]; 2] = [
     &[8, 9, 10, 11, 12, 13, 14, 15, 7, 6, 5, 4, 3, 2, 1, 0, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28],
-    &[16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 7, 6, 5, 4, 3, 2, 1, 0, 8, 9, 10, 11, 12, 13, 14, 15],
+    &[16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 7, 6, 5, 4, 3, 2, 1, 0, 8, 9, 10, 11, 12, 13, 14, 15],
 ];
 /// Index of each register in `ORDER[class]`.
 const RANK: [[u8; 32]; 2] = [
     [15, 14, 13, 12, 11, 10, 9, 8, 0, 1, 2, 3, 4, 5, 6, 7, 31, 31, 31, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 31, 31, 31],
-    [21, 20, 19, 18, 17, 16, 15, 14, 22, 23, 24, 25, 26, 27, 28, 29, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 31, 31],
+    [20, 19, 18, 17, 16, 15, 14, 13, 21, 22, 23, 24, 25, 26, 27, 28, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 31, 31, 31],
 ];
 
 #[inline]
@@ -60,7 +60,7 @@ fn first_in_order(class: usize, mask: u32) -> u8 {
         if m != 0 { return (31 - m.leading_zeros()) as u8; }
         mask.trailing_zeros() as u8
     } else {
-        let m = mask & 0x3FFF_0000;
+        let m = mask & 0x1FFF_0000;
         if m != 0 { return m.trailing_zeros() as u8; }
         let m = mask & 0x00FF;
         if m != 0 { return (31 - m.leading_zeros()) as u8; }

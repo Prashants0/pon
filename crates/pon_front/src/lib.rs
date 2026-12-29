@@ -11,6 +11,7 @@ use std::sync::Arc;
 mod block;
 mod builtin;
 mod check;
+mod columns;
 mod consts;
 mod flow;
 mod formed;
@@ -780,6 +781,10 @@ fn lowered(text: &str, item: &Item, sigs: &Sigs) -> Result<Lowered, Vec<Diag>> {
                         let mut say = |at: (u32, u32), m: Option<String>| if let Some(m) = m && p.diags.is_empty() { p.diags.push(diag("missing-trait", at.0, at.1, m)) };
                         say(name, tt.ill_formed_bounds(tt.bounds_of(sym)));
                         if tt.is_strict() { for (f, at) in tt.as_struct(t).map_or(vec![], |s| tt.fields_of(s).iter().map(|f| f.ty).collect()).into_iter().zip(&at) { say(at.ty, tt.ill_formed(f)) } }
+                        // Only for what a field asks to last for ever: the rest follows by itself.
+                        if p.diags.is_empty() && let Some(Sig::Struct(s)) = sigs.signature(sym) && let Some(g) = &s.generics && let Err(why) = flow::lasts(&mut tt, sym, s, g, name) {
+                            p.diags.push(diag(if why.is_some() { "unsupported" } else { "wrong-lifetime" }, name.0, name.1, why.unwrap_or_else(|| "a field needs something that lasts for ever; say that here too, as in `T: 'static`".into())));
+                        }
                     }
                 }
             }
@@ -955,13 +960,19 @@ fn function(mut p: parse::Parser, mut tt: types::Types, item: Source, sym: SymId
         let m = "the parameters of this function need more than 8 registers; put some of them together in a struct".into();
         p.diags.push(diag("unsupported", h.name.0, h.name.1, m));
     }
-    if ret != types::UNIT && tt.sigs.starts(sym) && p.diags.is_empty()
-        && !matches!(tt.parts(ret, types::Kind::Result), &[types::UNIT, _]) {
-        p.diags.push(diag(if item.is_test { "bad-test" } else { "bad-main" }, h.ret_at.0, h.ret_at.1, "expected () or a Result<(), E>".into()));
-    }
-    if let &[_, error] = tt.parts(ret, types::Kind::Result) && tt.sigs.starts(sym) && !tt.is_debug(&types::Vars::default(), error) {
-        let m = format!("an error that leaves `{}` is printed, but `{}` does not derive `Debug`", item.name, tt.show(&types::Vars::default(), error));
-        p.diags.push(diag("not-printable", h.ret_at.0, h.ret_at.1, m));
+    if ret != types::UNIT && tt.sigs.starts(sym) && p.diags.is_empty() {
+        let mut success = ret;
+        while let &[ok, error] = tt.parts(success, types::Kind::Result) {
+            if !tt.is_debug(&types::Vars::default(), error) {
+                let m = format!("an error that leaves `{}` is printed, but `{}` does not derive `Debug`", item.name, tt.show(&types::Vars::default(), error));
+                p.diags.push(diag("not-printable", h.ret_at.0, h.ret_at.1, m));
+                break;
+            }
+            success = ok;
+        }
+        if success != types::UNIT && !tt.as_struct(success).is_some_and(|s| is_std(s.sym) && tt.sigs.name(s.sym) == "ExitCode") {
+            p.diags.push(diag(if item.is_test { "bad-test" } else { "bad-main" }, h.ret_at.0, h.ret_at.1, "expected (), ExitCode or a Result with one of those success types".into()));
+        }
     }
     if bare { return declared(p, tt, sym).map(|l| (l, check::Plan::default())) }
     if let Mode::Copy(plan) = mode { tt.copying = Some(types::Copying { plan: plan.clone(), within: sym, made: vec![] }) }
@@ -974,7 +985,10 @@ fn function(mut p: parse::Parser, mut tt: types::Types, item: Source, sym: SymId
     tt.wants.clear();
     if known.is_some() && !matches!(mode, Mode::Copy(_)) && p.diags.is_empty() && !tt.blocked { p.diags.extend(fixed::wrong(&p, &checked, &tt, h.constant)) }
     let plan = if let Mode::Copy(plan) = mode { Some(&**plan) } else { None };
-    if checked.needs_flow && !tt.blocked && (plan.is_none() || !checked.inner.is_empty()) { flow::check(&mut p, &mut checked, &mut tt, (sym, &sig, ret), body, item.line - line, plan) }
+    if checked.needs_flow && !tt.blocked && (plan.is_none() || !checked.inner.is_empty()) {
+        // An unscanned item can start on line one even with leading attributes.
+        flow::check(&mut p, &mut checked, &mut tt, (sym, &sig, ret), body, item.line.saturating_sub(line), plan)
+    }
     if !p.diags.is_empty() || tt.blocked { return Err(finish(p.diags)) }
     if let Mode::Template = mode {
         let plan = checked.plan(&tt);
@@ -1077,3 +1091,36 @@ fn distance(a: &[u8], b: &[u8], limit: usize) -> usize {
 
 #[cfg(test)]
 mod tests;
+
+/// Inspect expanded declarations, including imports under aliases. Avoid a
+/// second lexical pass on programs without any candidate library names.
+pub fn panic_policy(src: &str, items: &[Item], release: bool) -> pon_ir::Cleanup {
+    use pon_ir::Cleanup;
+    let mut observable = items.iter().any(|item| matches!(&item.sig, Sig::Impl(s)
+        if s.methods.iter().any(|name| &**name == "drop")));
+    let names = ["BufWriter", "LineWriter", "File", "OpenOptions", "ReadDir", "read_dir", "Child", "Command", "spawn", "scope", "catch_unwind"];
+    if names.iter().any(|name| src.contains(name)) {
+        let mut thread = false;
+        let mut start = false;
+        let mut process = false;
+        let mut child = false;
+        let mut l = lex::Lexer::new(src, false);
+        loop {
+            l.next();
+            if l.tok == lex::T::Eof { break }
+            if l.tok != lex::T::Ident { continue }
+            match &src[l.start as usize..l.end as usize] {
+                "catch_unwind" => return Cleanup::All { release },
+                "thread" => thread = true,
+                "spawn" | "scope" => start = true,
+                "process" => process = true,
+                "Child" | "Command" => child = true,
+                "BufWriter" | "LineWriter" | "File" | "OpenOptions" | "ReadDir" | "read_dir" => observable = true,
+                _ => {}
+            }
+        }
+        if thread && start { return Cleanup::All { release } }
+        observable |= process && child;
+    }
+    if observable { Cleanup::Observable { release } } else { Cleanup::Off }
+}

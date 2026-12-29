@@ -16,6 +16,7 @@ pub(super) enum What {
 }
 pub(super) struct Owned {
     what: What,
+    on_panic: bool,
     /// Code that frees this and all before it on the way to a label, if there is some.
     exits: Vec<(Label, Label)>,
     /// The block in which it was moved away as a whole, or NONE.
@@ -35,7 +36,17 @@ impl Lower<'_, '_, '_> {
     }
     pub(super) fn own_what(&mut self, what: What) {
         debug_assert!(self.dead || !matches!(what, What::Value(Place::Val(..), _)), "this place is gone after the block");
-        self.drops.push(Owned { what, exits: vec![], gone: NONE, lasts: false, flight: false });
+        let on_panic = match pon_ir::Cleanup::current() {
+            pon_ir::Cleanup::Off => false,
+            pon_ir::Cleanup::All { .. } => true,
+            pon_ir::Cleanup::Observable { .. } => match what {
+                What::Allocation(_) | What::Buffer(_) => false,
+                What::CopyBack(..) => true, // A destructor can read the new vector header.
+                What::Value(_, t) | What::Fields(_, t) | What::Tail(_, _, _, t) | What::Rest(_, _, t) =>
+                    self.tt.observable_drop(&self.c.vars, t),
+            },
+        };
+        self.drops.push(Owned { what, on_panic, exits: vec![], gone: NONE, lasts: false, flight: false });
     }
     /// The same for a part of something that is not complete yet, until `disown`.
     pub(super) fn own_part(&mut self, p: Place, t: Tv) {
@@ -96,14 +107,15 @@ impl Lower<'_, '_, '_> {
         let live = if pon_ir::cleanup() && !self.cleaning { self.drops[..count].iter().map(|o| o.what).collect() } else { vec![] };
         self.rest.push((label, self.depth, rest, live))
     }
-    pub(super) fn pad(&mut self) -> Label {
+    pub(super) fn pad(&mut self) -> Option<Label> {
+        if !self.drops.iter().any(|o| o.on_panic) { return None }
         let resume = self.resume.unwrap_or_else(|| {
             let label = self.label();
             self.resume = Some(label);
             self.delay(label, Rest::Resume, 0);
             label
         });
-        self.way_out(0, resume)
+        Some(self.way_out(0, resume))
     }
     /// Go to `to`, freeing the same on the way.
     pub(super) fn leave(&mut self, base: usize, to: Label) {
@@ -117,6 +129,7 @@ impl Lower<'_, '_, '_> {
         let first = (base..self.drops.len()).rev().find(|&i| known(self, i).is_some());
         let mut next = first.and_then(|i| known(self, i)).unwrap_or(to);
         for i in first.map_or(base, |i| i + 1)..self.drops.len() {
+            if Some(to) == self.resume && !self.drops[i].on_panic { continue }
             let label = self.label();
             // Something will jump to both, though that code comes later.
             self.expect(next);
@@ -639,6 +652,7 @@ impl Lower<'_, '_, '_> {
         if self.tt.is_ref(s) || self.tt.is_ref(t) {
             let inner = |l: &Self, t: Tv| l.tt.get(t).map_or(UNIT, |d| l.c.vars.settle(d.elem));
             let (x, y) = (inner(self, s), inner(self, t));
+            if self.behind_words(s) != s { return self.ask_equal(a, b, x, no, ne) }
             if self.is_wide(s) || self.is_wide(t) || self.tt.is_ref(s) != self.tt.is_ref(t) {
                 // The other can lead to a `Vec` or an array.
                 let view = |l: &mut Self, at: Place, t: Tv, to: Tv| {
@@ -665,15 +679,7 @@ impl Lower<'_, '_, '_> {
                 let (v, w) = (self.view_at(a, s), self.view_at(b, t));
                 self.compare_lists(v, self.c.vars.settle(d.elem), w, self.c.vars.settle(e.elem), no);
             }
-            _ if self.has_own(s, Known::PartialEq) => {
-                // A tuple forwards != to its fields. Derived types and assert_ne! negate eq.
-                let ne = ne && self.forwards_operator(s, Known::PartialEq);
-                let method = if ne { "ne" } else { "eq" };
-                let (p, _) = self.ask_trait(Known::PartialEq, method, s, &[a, b], None);
-                let cond = self.load(p, Ty::Bool);
-                let cond = if ne { self.emit(Inst::Not { ty: Ty::Bool, a: cond }) } else { cond };
-                self.or_else(cond, no);
-            }
+            _ if self.has_own(s, Known::PartialEq) => self.ask_equal(a, b, s, no, ne),
             _ if matches!((a, b), (Place::Locals(_), _) | (_, Place::Locals(_))) || self.is_flat(s) => self.compare_fields(a, b, (s, t), no, false),
             _ => {
                 let callee = self.helper_of(s, Helper::Eq);
@@ -682,6 +688,15 @@ impl Lower<'_, '_, '_> {
                 self.or_else(cond, no);
             }
         }
+    }
+    /// The same for a type with an `eq` of its own. That of a `dyn` is at the two words that lead to it.
+    fn ask_equal(&mut self, a: Place, b: Place, t: Tv, no: Label, ne: bool) {
+        // A tuple forwards != to its fields. Derived types and assert_ne! negate eq.
+        let ne = ne && self.forwards_operator(t, Known::PartialEq);
+        let (p, _) = self.ask_trait(Known::PartialEq, if ne { "ne" } else { "eq" }, t, &[a, b], None);
+        let cond = self.load(p, Ty::Bool);
+        let cond = if ne { self.emit(Inst::Not { ty: Ty::Bool, a: cond }) } else { cond };
+        self.or_else(cond, no);
     }
     pub(super) fn compare_fields(&mut self, a: Place, b: Place, (s, t): (Tv, Tv), no: Label, ne: bool) {
         let tag = self.shape(s).tag;

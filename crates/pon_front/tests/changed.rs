@@ -125,18 +125,21 @@ fn changed_programs_agree_with_rustc() {
             }
         }
         let mut runs = vec![];
-        for (src, theirs) in srcs.iter().zip(rustc_rejects(&srcs, &dir)) {
+        for (src, theirs) in srcs.iter().zip(hunt_errors(&srcs, &dir)) {
             // An error can be given at a wrong place, in the file of another program.
-            let Some(ours) = hunt.check(src, theirs.as_deref()) else { continue };
+            let Some(ours) = hunt.check(src, None) else {
+                if let Some(e) = theirs { hunt.record(&e, "crash") }
+                continue
+            };
+            let theirs = if ours.is_ok() && theirs.is_some() { hunt_accepts(src, &dir, 0).err() } else { theirs };
             match (ours, theirs) {
                 (Ok(p), None) => {
                     counts[0] += 1;
                     let Some(end) = hunt.interpret(&p, 2_000_000) else { wrong += 1; continue };
                     if end.1 != End::GaveUp { runs.push((src.clone(), end)) }
                 }
-                (Err(_), Some(_)) => counts[1] += 1,
-                (Ok(_), Some(_)) if rustc_accepts(src, &dir, 0).is_ok() => counts[0] += 1,
-                (Ok(_), Some(e)) => { wrong += 1; hunt.accepted(&e, src) }
+                (Err(d), Some(e)) => { counts[1] += 1; hunt.record(&e, d[0].code) }
+                (Ok(_), Some(e)) => { wrong += 1; hunt.record(&e, "accepted"); hunt.accepted(&e, src) }
                 (Err(d), None) => {
                     counts[2] += 1;
                     if why { eprintln!("-- only here {}: {}\n{src}", d[0].code, d[0].message) }
@@ -189,12 +192,12 @@ fn pattern_shapes() {
     let mut hunt = Hunt::default();
     let mut accepted = vec![];
     let items = "struct P { n: i32 } struct Q(i32); enum E { A, B(i32), C { n: i32 } }";
-    for ty in ["()", "bool", "i32", "char", "f64", "&str", "String", "P", "Q", "E", "(i32, i32)", "Option<i32>",
+    for ty in ["()", "bool", "i32", "char", "f64", "&str", "String", "P", "Q", "E", "(i32,)", "(i32, i32)", "Option<i32>",
                "Result<i32, bool>", "[i32; 1]", "Vec<i32>", "&[i32]", "Box<i32>", "&dyn std::fmt::Debug"] {
         for by in ["", "&", "&mut ", "&&", "&mut &"] {
-            for pat in ["_", "v", "ref v", "&v", "&mut v", "()", "true", "0", "'a'", "\"x\"", "0..=2", "1 | 2",
-                        "P { n: v }", "Q(v)", "E::A", "E::B(v)", "E::C { n: v }", "(v, _)", "Some(v)", "None",
-                        "Ok(v)", "Err(v)", "[v, ..]", "[v, _]", "v @ [..]", "Some(Ok(v))"] {
+            for pat in ["_", "v", "ref v", "v @ 1", "&v", "&mut v", "()", "true", "0", "'a'", "\"x\"", "0..=2", "1 | 2",
+                        "P { n: v }", "Q(v)", "E::A", "E::B(v)", "E::C { n: v }", "(v,)", "(v, _)", "Some(v)", "None",
+                        "Ok(v)", "Err(v)", "[v, ..]", "[.., v]", "[v, _]", "v @ [..]", "Some(Ok(v))", "Some(Err(v))"] {
                 let src = format!("{items} fn f(x: {by}{ty}) {{ if let {pat} = x {{ }} }} fn main() {{}}");
                 if let Some(Ok(_)) = hunt.check(&src, None) { accepted.push(src) }
             }
@@ -204,4 +207,37 @@ fn pattern_shapes() {
         if let Some(e) = e { hunt.record(&e, "accepted"); hunt.accepted(&e, src) }
     }
     hunt.finish(&dir);
+}
+
+#[test]
+fn crate_paths_in_batches() {
+    if !have_rustc() { return }
+    let dir = temp_dir("crate_paths");
+    let srcs = [r#"const N: i32 = 3; fn main() { println!("crate::N {}", crate  ::N); }"#.to_owned()];
+    assert_eq!(hunt_errors(&srcs, &dir), [None]);
+    assert_eq!(rustc_run_all(&srcs, &dir), [("crate::N 3\n".into(), End::Done)]);
+}
+
+#[test]
+fn control_characters_in_batches() {
+    if !have_rustc() { return }
+    let srcs = [r#"fn main() { for n in 1u8..=4 { print!("{}", n as char); } }"#.to_owned(), "fn main() { panic!() }".to_owned()];
+    let runs = rustc_run_all(&srcs, &temp_dir("control_chars"));
+    assert_eq!(runs[0], ("\x01\x02\x03\x04".into(), End::Done));
+    assert!(matches!(runs[1].1, End::Panic(..)));
+}
+
+#[test]
+fn errors_in_test_items() {
+    if !have_rustc() { return }
+    let dir = temp_dir("test_items");
+    let srcs = [
+        "fn main() {}".to_owned(),
+        "#[cfg(test)] mod tests { #[test] fn t() { missing(); } } fn main() {}".to_owned(),
+        "#[test] fn t() { assert_eq!(1, 1); } fn main() {}".to_owned(),
+    ];
+    let errors = hunt_errors(&srcs, &dir);
+    assert!(errors[0].is_none() && errors[2].is_none());
+    assert!(errors[1].as_deref().unwrap().contains("E0425"));
+    assert!(hunt_accepts(&srcs[1], &dir, 0).is_err());
 }

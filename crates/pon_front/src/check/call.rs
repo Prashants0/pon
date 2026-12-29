@@ -121,6 +121,7 @@ impl<'p, 's> Checker<'_, 'p, 's> {
     /// All types that can be known are: numbers get the usual ones, and what is still wanted is told.
     pub(super) fn settle_wants(&mut self) {
         self.select();
+        if !self.cast_wants.is_empty() { self.tt.wants.append(&mut self.cast_wants) }
         if self.tt.wants.is_empty() && self.open.is_empty() { return }
         for i in 0..self.tt.vars.0.len() {
             let t = match self.tt.vars.0[i].get() { INT => I32, FLOAT => F64, _ => continue };
@@ -596,7 +597,7 @@ impl<'p, 's> Checker<'_, 'p, 's> {
     /// The type `t` that stands before the last `::` of a name, or is it all if it is `alone`, if that names lifetimes.
     pub(super) fn named_type(&mut self, name: [u32; NAME], alone: bool, t: Tv) -> Option<u32> {
         if t < STRUCT || self.plan.is_some() || !self.tt.holds(&self.tt.vars, t) { return None }
-        if name[1] == IN_TYPES && !alone { return self.says(name[0]).then_some(name[0]) }
+        if name[1] == IN_TYPES { return self.says(name[0]).then_some(name[0]) }
         let (q, short) = self.real(name);
         let of = match (alone, q.is_empty()) { (false, _) => q, (true, true) => short, _ => [&*q, b"::", &*short].concat().into() };
         let at = (if name[1] == 0 || name[1] == IN_TYPES { name[2] } else { name[0] }, name[3]);
@@ -628,6 +629,7 @@ impl<'p, 's> Checker<'_, 'p, 's> {
         // rustc lints method syntax and the two free fences, but not UFCS.
         if n.c == 1 { self.check_order(c.sym, n); }
         self.c.calls.push(Called { node: id, key: self.key_of(id), sym: c.sym, env: c.env.clone(), stars: 0, borrow: None });
+        if crate::lower::guarded_std_int(self.sigs, c.sym).is_some() { self.heavy = true; }
         self.say(id, c.says.clone());
         ret
     }
@@ -864,6 +866,7 @@ impl<'p, 's> Checker<'_, 'p, 's> {
         self.pass_types(id, rest, (&params[1..], ret), at, exp);
         self.check_order(callee.sym, rest);
         self.c.calls.push(Called { node: id, key: self.key_of(id), sym: callee.sym, env: callee.env, stars: pick.stars, borrow: pick.borrow });
+        if crate::lower::guarded_std_int(self.sigs, callee.sym).is_some() { self.heavy = true; }
         self.say(id, callee.says);
         ret
     }

@@ -45,6 +45,7 @@ pub enum Step {
 pub enum LaunchKind {
     Launched { pid: i32, started: Instant },
     Image(Image),
+    Client(Vec<u8>),
 }
 
 pub struct ProgramRun {
@@ -54,6 +55,7 @@ pub struct ProgramRun {
 
 /// Optional standby target passed by the daemon for `Cmd::Run`.
 pub struct RunTarget<'a> {
+    pub client: bool,
     pub pool: &'a mut Option<StandbyPool>,
     pub standby: &'a mut Option<Standby>,
     pub io: [RawFd; 3],
@@ -71,16 +73,16 @@ impl Times {
 
 fn runtime(platform: Platform) -> &'static [(Runtime, CompiledFn)] {
     if platform == Platform::host() {
-        static R: OnceLock<Vec<(Runtime, CompiledFn)>> = OnceLock::new();
-        R.get_or_init(|| pon_codegen::runtime_for(platform))
+        static R: [OnceLock<Vec<(Runtime, CompiledFn)>>; 2] = [const { OnceLock::new() }; 2];
+        R[pon_ir::cleanup() as usize].get_or_init(|| pon_codegen::runtime_for(platform))
     } else {
         // Cross-target builds run outside the daemon and exit immediately.
         Box::leak(pon_codegen::runtime_for(platform).into_boxed_slice())
     }
 }
 fn test_runtime() -> &'static [(Runtime, CompiledFn)] {
-    static R: OnceLock<Vec<(Runtime, CompiledFn)>> = OnceLock::new();
-    R.get_or_init(|| pon_codegen::runtime_reporting(pon_link::REPORT_FD as u32))
+    static R: [OnceLock<Vec<(Runtime, CompiledFn)>>; 2] = [const { OnceLock::new() }; 2];
+    R[pon_ir::cleanup() as usize].get_or_init(|| pon_codegen::runtime_reporting(pon_link::REPORT_FD as u32))
 }
 
 fn failed(req: &Request, code: &str, message: &str) -> Done {
@@ -109,6 +111,14 @@ pub fn execute(
         }
     };
     let compile_debug = !req.release && req.cmd != Cmd::Check;
+    engine.cleanup_request = if req.cmd == Cmd::Check { pon_ir::Cleanup::Off } else {
+        let release = req.release;
+        match std::env::var("PON_TEST_UNWIND").as_deref() {
+            Ok("1") => pon_ir::Cleanup::All { release },
+            Ok("0") => pon_ir::Cleanup::Off,
+            _ => pon_ir::Cleanup::Observable { release },
+        }
+    };
     let Stats { total, redone, scan_ns, compile_ns } = engine.update_file(src, compile_debug, &req.file);
     times.add("scan", Duration::from_nanos(scan_ns));
     times.add("compile", Duration::from_nanos(compile_ns));
@@ -149,6 +159,15 @@ pub fn execute(
         Cmd::Run => {
             let main = engine.main().expect("`main` was checked above");
             let launched = engine.with_program(main, req.release, &req.file, runtime(req.target), |prog, _| -> Result<_, String> {
+                // A detached runner lacks the caller's controlling terminal, process
+                // group and limits. Return a linked program when it can start children.
+                let spawn = pon_ir::Target::Import(pon_ir::Import::C(pon_ir::CFn::Spawn));
+                if run_target.as_ref().is_some_and(|rt| rt.client ||
+                    prog.funcs.iter().any(|f| f.code.relocs.iter().any(|r| r.target == spawn))) {
+                    let t = Instant::now();
+                    let binary = Image::pack(prog)?;
+                    return Ok((LaunchKind::Client(binary), t.elapsed()));
+                }
                 if let Some(rt) = run_target
                     && let (Some(pool), Some(sb)) = (rt.pool.as_mut(), rt.standby.take())
                 {
@@ -163,6 +182,10 @@ pub fn execute(
             });
             match launched {
                 Err(e) => Step::Done(failed(req, "link-failed", &e)),
+                Ok((LaunchKind::Client(binary), link_time)) => {
+                    times.add("link", link_time);
+                    Step::Done(Done { err: times.finish(), binary: Some(binary), ..Done::default() })
+                }
                 Ok((kind, link_time)) => {
                     times.add("link", link_time);
                     Step::Run(ProgramRun { kind, times })
@@ -190,10 +213,33 @@ fn spawn(image: &Image, io: [RawFd; 3], cwd: Option<RawFd>) -> Result<i32, Strin
     }
 }
 
+pub fn run_packed(req: &Request, bytes: &[u8]) -> Done {
+    let mut image = match Image::unpack(bytes) {
+        Ok(image) => image,
+        Err(e) => return cannot_run(req, &e),
+    };
+    image.set_process(&req.process);
+    ProgramRun { kind: LaunchKind::Image(image), times: Times { on: req.time, text: String::new() } }.local(req)
+}
+
 impl ProgramRun {
+    fn local(self, req: &Request) -> Done {
+        sys::kill_kids_on_signal();
+        match self.start([0, 1, 2], None) {
+            Err(e) => cannot_run(req, &e),
+            Ok((pid, started)) => {
+                sys::add_kid(pid);
+                let exit = pon_link::wait(pid);
+                sys::remove_kid(pid);
+                self.finish(exit, started)
+            }
+        }
+    }
+
     pub fn start(&self, io: [RawFd; 3], cwd: Option<RawFd>) -> Result<(i32, Instant), String> {
         match &self.kind {
             LaunchKind::Launched { pid, started } => Ok((*pid, *started)),
+            LaunchKind::Client(_) => unreachable!("client launches its own binary"),
             LaunchKind::Image(image) => {
                 let started = Instant::now();
                 let pid = spawn(image, io, cwd)?;
@@ -289,6 +335,7 @@ struct Running {
 
 /// Runs tests side by side, driven by events from a `Queue`.
 pub struct TestRun {
+    cleanup: pon_ir::Cleanup,
     snapshot: Snapshot,
     /// Identifies the code being tested, for `Engine::record_pass`.
     pub generation: u64,
@@ -312,6 +359,7 @@ impl TestRun {
         let all = tests.len();
         tests.retain(|t| !t.cached || t.expects.ignored);
         TestRun {
+            cleanup: pon_ir::Cleanup::current(),
             snapshot: engine.snapshot(false), generation: engine.generation(),
             file: req.file.clone(), json: req.json, limit: req.limit, times,
             outcomes: tests.iter().map(|_| None).collect(), skipped: all - tests.len(),
@@ -342,6 +390,7 @@ impl TestRun {
 
     fn start(&mut self, test: usize, queue: &Queue, cwd: Option<RawFd>) -> Result<(), String> {
         let text = |e: std::io::Error| e.to_string();
+        self.cleanup.select();
         let image = Image::load(&self.snapshot.program(self.tests[test].sym, &self.file, test_runtime()))?;
         if self.null.is_none() {
             self.null = Some(std::fs::File::open("/dev/null").map_err(text)?.into());
@@ -484,13 +533,6 @@ impl Running {
 /// Do everything in this process, without the background process.
 pub fn direct(req: &Request, source: Vec<u8>, read_time: Duration) -> Done {
     let mut engine = Engine::new(Real::for_platform(req.target));
-    if req.cmd != Cmd::Check {
-        match std::env::var("PON_TEST_UNWIND").as_deref() {
-            Ok("1") => pon_ir::enable_cleanup(req.release),
-            Ok("auto") => engine.cleanup_if_observable = Some(req.release),
-            _ => {}
-        }
-    }
     match execute(&mut engine, req, source, read_time, None) {
         Step::Done(d) => {
             // The process is about to exit; skip freeing thousands of IR/code Vecs.
@@ -498,18 +540,9 @@ pub fn direct(req: &Request, source: Vec<u8>, read_time: Duration) -> Done {
             d
         }
         Step::Run(run) => {
-            sys::kill_kids_on_signal();
-            match run.start([0, 1, 2], None) {
-                Err(e) => failed(req, "cannot-run", &e),
-                Ok((pid, started)) => {
-                    sys::add_kid(pid);
-                    let exit = pon_link::wait(pid);
-                    sys::remove_kid(pid);
-                    let done = run.finish(exit, started);
-                    std::mem::forget(engine);
-                    done
-                }
-            }
+            let done = run.local(req);
+            std::mem::forget(engine);
+            done
         }
         Step::Test(mut run) => {
             sys::kill_kids_on_signal();

@@ -4,6 +4,7 @@ use crate::check::Plan;
 use crate::consts::Tree;
 use crate::run::{Machine, Stop};
 use crate::{Body, FnSig, Helper, Known, Item, Lowered, Sig, Sigs, Type, scan};
+use crate::written::{ANON, FIRST, LINK, Lt};
 use pon_ir::SymId;
 use std::collections::HashMap;
 use std::sync::{Arc, MutexGuard, OnceLock, atomic::{AtomicUsize, Ordering::Relaxed}};
@@ -223,6 +224,8 @@ pub(crate) const STD_FILES: &[(&str, &str)] = &[
     ("crates/pon_front/src/collections.pon", include_str!("collections.pon")),
     ("crates/pon_front/src/process.pon", include_str!("process.pon")),
     ("crates/pon_front/src/sys_darwin.pon", include_str!("sys_darwin.pon")),
+    ("crates/pon_front/src/fs.pon", include_str!("fs.pon")),
+    ("crates/pon_front/src/time.pon", include_str!("time.pon")),
     ("crates/pon_front/src/io.pon", include_str!("io.pon")),
     ("crates/pon_front/src/extras.pon", include_str!("extras.pon")),
     ("crates/pon_front/src/shared.pon", include_str!("shared.pon")),
@@ -234,6 +237,8 @@ pub(crate) const STD_TEXT: &str = concat!(
     include_str!("collections.pon"),
     include_str!("process.pon"),
     include_str!("sys_darwin.pon"),
+    include_str!("fs.pon"),
+    include_str!("time.pon"),
     include_str!("io.pon"),
     include_str!("extras.pon"),
     include_str!("shared.pon"),
@@ -494,12 +499,22 @@ pub struct Impls {
     ref_written: u16,
 }
 
-fn subst_type(t: &Type, args: &[Type]) -> Type {
+/// `t` with these lifetimes and types for those that its declaration has as parameters.
+pub(crate) fn subst_type(t: &Type, lives: &[Lt], args: &[Type]) -> Type {
+    let subst_type = |t: &Type, args: &[Type]| subst_type(t, lives, args);
+    // One that is left out is left out in what it stands for.
+    let life = |l: Lt| if (FIRST..LINK).contains(&l) { lives.get((l - FIRST) as usize).copied().unwrap_or(ANON) } else { l };
+    let trait_ref = |of: &crate::TraitRef| crate::TraitRef {
+        name: of.name.clone(),
+        lives: of.lives.iter().map(|l| life(*l)).collect(),
+        args: of.args.iter().map(|a| subst_type(a, args)).collect(),
+        assoc: of.assoc.iter().map(|(n, u)| (n.clone(), subst_type(u, args))).collect(),
+    };
     match t {
         Type::Param(i) => args.get(*i as usize).cloned().unwrap_or_else(|| t.clone()),
         Type::Of(o) => Type::Of(Box::new(crate::Of {
             name: o.name.clone(),
-            lives: o.lives.clone(),
+            lives: o.lives.iter().map(|l| life(*l)).collect(),
             args: o.args.iter().map(|a| subst_type(a, args)).collect(),
         })),
         Type::Array(a) => {
@@ -513,18 +528,15 @@ fn subst_type(t: &Type, args: &[Type]) -> Type {
             Type::Array(Box::new((subst_type(&a.0, args), len)))
         }
         Type::Slice(u) => Type::Slice(Box::new(subst_type(u, args))),
-        Type::Ref(l, u) => Type::Ref(*l, Box::new(subst_type(u, args))),
-        Type::RefMut(l, u) => Type::RefMut(*l, Box::new(subst_type(u, args))),
+        Type::Ref(l, u) => Type::Ref(life(*l), Box::new(subst_type(u, args))),
+        Type::RefMut(l, u) => Type::RefMut(life(*l), Box::new(subst_type(u, args))),
         Type::Vec(u) => Type::Vec(Box::new(subst_type(u, args))),
         Type::Option(u) => Type::Option(Box::new(subst_type(u, args))),
         Type::Result(b) => Type::Result(Box::new((subst_type(&b.0, args), subst_type(&b.1, args)))),
         Type::Tuple(parts) => Type::Tuple(parts.iter().map(|p| subst_type(p, args)).collect()),
-        Type::Dyn(of) => Type::Dyn(Box::new((crate::TraitRef {
-            name: of.0.name.clone(),
-            lives: of.0.lives.clone(),
-            args: of.0.args.iter().map(|a| subst_type(a, args)).collect(),
-            assoc: of.0.assoc.iter().map(|(n, u)| (n.clone(), subst_type(u, args))).collect(),
-        }, of.1, of.2.clone()))),
+        Type::Dyn(of) => Type::Dyn(Box::new((trait_ref(&of.0), life(of.1), of.2.clone()))),
+        Type::Pointer(of) => Type::Pointer(Box::new(trait_ref(of))),
+        Type::Assoc(a) => Type::Assoc(Box::new((subst_type(&a.0, args), a.1.as_ref().map(trait_ref), a.2.clone()))),
         Type::Number(n) => match **n {
             crate::Len::Param(i) => args.get(i as usize).cloned().unwrap_or_else(|| t.clone()),
             _ => t.clone(),
@@ -544,9 +556,9 @@ pub(crate) fn expand_alias<'a>(sigs: &Sigs, std: bool, t: &'a Type) -> std::borr
     let mut cur = std::borrow::Cow::Borrowed(t);
     let mut seen: Vec<(SymId, usize)> = Vec::new();
     loop {
-        let (name, args) = match cur.as_ref() {
-            Type::Named(n) => (&**n, &[][..]),
-            Type::Of(o) => (&*o.name, &o.args[..]),
+        let (name, lives, args) = match cur.as_ref() {
+            Type::Named(n) => (&**n, &[][..], &[][..]),
+            Type::Of(o) => (&*o.name, &o.lives[..], &o.args[..]),
             _ => break,
         };
         let found = if std {
@@ -559,9 +571,42 @@ pub(crate) fn expand_alias<'a>(sigs: &Sigs, std: bool, t: &'a Type) -> std::borr
         let size = type_nodes(cur.as_ref());
         if seen.iter().any(|&(s, prev)| s == sym && size >= prev) { break }
         seen.push((sym, size));
-        cur = std::borrow::Cow::Owned(subst_type(&alias.ty, args));
+        cur = std::borrow::Cow::Owned(subst_type(&alias.ty, lives, args));
     }
     cur
+}
+
+/// The lifetimes that a type names, also those in aliases.
+pub(crate) fn lifetimes_named(sigs: &Sigs, std: bool, t: &Type) -> Vec<Lt> {
+    let t = expand_alias(sigs, std, t);
+    let mut all = vec![];
+    match t.as_ref() {
+        Type::Named(_) => {}
+        Type::Of(o) => { all.extend(&o.lives); for a in &o.args { all.extend(lifetimes_named(sigs, std, a)) } }
+        Type::Ref(l, u) | Type::RefMut(l, u) => { all.push(*l); all.extend(lifetimes_named(sigs, std, u)) }
+        Type::Slice(u) | Type::Vec(u) | Type::Option(u) => all.extend(lifetimes_named(sigs, std, u)),
+        Type::Array(a) => all.extend(lifetimes_named(sigs, std, &a.0)),
+        Type::Result(b) => for u in [&b.0, &b.1] { all.extend(lifetimes_named(sigs, std, u)) },
+        Type::Tuple(parts) => for u in parts { all.extend(lifetimes_named(sigs, std, u)) },
+        Type::Dyn(of) => { if of.1 != LINK { all.push(of.1) } all.extend(&of.0.lives); for u in of.0.parts() { all.extend(lifetimes_named(sigs, std, u)) } }
+        Type::Pointer(of) => for u in of.parts() { all.extend(lifetimes_named(sigs, std, u)) },
+        t => all = t.lifetimes(),
+    }
+    all
+}
+
+/// What must last as long as a type does: the lifetimes in it, and the parameters and associated types.
+pub(crate) fn components(sigs: &Sigs, std: bool, t: &Type, lives: &mut Vec<Lt>, types: &mut Vec<Type>) {
+    let t = expand_alias(sigs, std, t);
+    t.walk_if(&mut |u| match u {
+        Type::Param(_) | Type::Assoc(_) => { types.push(u.clone()); false }
+        Type::Ref(l, _) | Type::RefMut(l, _) => { lives.push(*l); true }
+        Type::Of(of) if !std::ptr::eq(u, t.as_ref()) && matches!(sigs.look(&of.name, std), Some((_, Sig::Alias(_)))) => { components(sigs, std, u, lives, types); false }
+        Type::Named(_) if !std::ptr::eq(u, t.as_ref()) => { components(sigs, std, u, lives, types); false }
+        Type::Of(of) => { lives.extend(&of.lives); true }
+        Type::Dyn(of) => { lives.extend(Some(of.1).filter(|l| *l != LINK)); lives.extend(of.0.lives.iter().filter(|l| **l < crate::written::BOUND)); true }
+        _ => true,
+    });
 }
 
 fn record_written(sigs: &Sigs, std: bool, k: usize, trait_sym: SymId, imp: SymId, all: &mut Impls) {
@@ -686,6 +731,16 @@ impl Sigs {
     pub(crate) fn has_ref_impl(&self, k: Known, tests: bool) -> bool {
         self.has_impls() && (self.own_impls(tests).ref_written >> k as usize & 1 != 0)
     }
+    /// Does the file implement this trait for a `dyn` that lasts for ever, as `dyn T` in an `impl` does?
+    #[cold]
+    pub(crate) fn only_for_ever(&self, k: Known, tests: bool) -> bool {
+        let Some((of, _)) = std_item(Known::NAMES[k as usize]) else { return false };
+        self.impls_of(of, tests).filter(|i| !is_std(*i)).any(|i| {
+            let mut fixed = false;
+            if let Some(Sig::Impl(s)) = self.signature(i) { s.around.this.walk(&mut |t| fixed |= matches!(t, Type::Dyn(d) if matches!(d.1, crate::written::LINK | crate::written::STATIC))) }
+            fixed
+        })
+    }
     /// Which of the known traits the file itself implements for `sym`.
     pub(crate) fn written_by_program(&self, sym: SymId, tests: bool) -> u16 { if self.has_impls() { self.own_impls(tests).written.get(&sym).map_or(0, |w| w.custom) } else { 0 } }
     /// Indexed known-trait implementations targeting `sym`, merging file impls then std impls.
@@ -773,7 +828,8 @@ mod tests {
         let of = std_item("error_kind").expect("error_kind in sys_darwin.pon").0;
         let sym = sigs.make(Made::Copy { of, args: vec![] });
         let lowered = crate::provide(sym, &sigs).expect("lower error_kind");
-        let funcs = [lowered.ir];
+        let mut funcs = vec![lowered.ir];
+        assert_eq!(crate::complete(&mut funcs, &sigs), None);
         let mut interp = pon_ssa::ir::Interp::new(&funcs, true, 1_000_000);
         let out = interp.state.mem.malloc(16).unwrap();
         for code in 1..=106i32 {

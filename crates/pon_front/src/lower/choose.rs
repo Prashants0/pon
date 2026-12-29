@@ -745,13 +745,13 @@ impl Lower<'_, '_, '_> {
         let v = self.load(p, tag);
         self.variant_number(v, t, to)
     }
-    /// The same as an `i64`, for casts of a unit enum to `i128`/`u128`.
-    pub(super) fn number_of_variant_i64(&mut self, n: Node) -> Value {
+    /// The same as `to` (`Ty::I64` or `Ty::U64`), for casts of a unit enum to `i128`/`u128`.
+    pub(super) fn number_of_variant_as(&mut self, n: Node, to: Ty) -> Value {
         let t = self.ty(n.a);
         let p = self.place(n.a, false);
         let tag = self.shape(t).tag;
         let v = self.load(p, tag);
-        self.variant_number(v, t, Ty::I64)
+        self.variant_number(v, t, to)
     }
     /// The number that the declaration gives a variant, of which this is the place in the list.
     pub(super) fn variant_number(&mut self, mut v: Value, t: Tv, to: Ty) -> Value {

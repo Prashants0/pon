@@ -71,6 +71,8 @@ unsafe extern "C" {
     fn posix_spawnattr_setsigmask(attr: *mut *mut c_void, sigmask: *const u32) -> c_int;
     fn _NSGetArgv() -> *mut *mut *mut c_char;
     fn _NSGetEnviron() -> *mut *mut *mut c_char;
+    fn umask(mask: u16) -> u16;
+    fn setrlimit(what: c_int, r: *const RLimit) -> c_int;
     fn getrlimit(what: c_int, r: *mut RLimit) -> c_int;
 }
 
@@ -170,32 +172,75 @@ impl Image {
     pub fn load(p: &Program) -> Result<Image, String> {
         let l = Layout::new(p, 0)?;
         let imports = imports()?;
-        let len = l.total + l.heap;
+        Self::map(l.start, l.got, l.writable, l.total, l.heap, l.links(), |buf| {
+            l.emit(buf)?;
+            for (slot, i) in buf[l.got..l.tables()].chunks_exact_mut(8).zip(&l.imports) {
+                slot.copy_from_slice(&imports[i.index()].to_le_bytes());
+            }
+            Ok(())
+        })
+    }
+
+    /// As for standby, send offsets, then fix them up after mapping. The client
+    /// resolves its own imports, so no daemon addresses cross the socket.
+    pub fn pack(p: &Program) -> Result<Vec<u8>, String> {
+        let l = Layout::new(p, 0)?;
+        let mut buf = vec![0; l.total];
+        l.emit(&mut buf)?;
+        for (slot, i) in buf[l.got..l.tables()].chunks_exact_mut(8).zip(&l.imports) {
+            slot.copy_from_slice(&i.index().to_le_bytes());
+        }
+        for at in l.links() { buf.extend(at.to_le_bytes()); }
+        for n in [l.start, l.got, l.tables(), l.writable, l.total, l.heap] { buf.extend(n.to_le_bytes()); }
+        Ok(buf)
+    }
+
+    pub fn unpack(data: &[u8]) -> Result<Image, String> {
+        let bad = "invalid program image";
+        let (bytes, trailer) = data.split_last_chunk::<48>().ok_or(bad)?;
+        let [start, got, tables, writable, total, heap] = std::array::from_fn(|i| {
+            usize::from_le_bytes(trailer[i*8..][..8].try_into().unwrap())
+        });
+        if start >= got || got > tables || tables > writable || writable > total || writable % PAGE != 0 || total > bytes.len()
+            || got % PAGE != 0 || total % PAGE != 0 || tables % 8 != 0 || bytes.len() % 4 != 0
+            || (heap != 0 && heap != HEAP_SIZE) { return Err(bad.into()); }
+        let imports = imports()?;
+        let links = bytes[total..].chunks_exact(4).map(|b| u32::from_le_bytes(b.try_into().unwrap()));
+        Self::map(start, got, writable, total, heap, links, |buf| {
+            buf[..total].copy_from_slice(&bytes[..total]);
+            for slot in buf[got..tables].chunks_exact_mut(8) {
+                let index = usize::from_le_bytes((&*slot).try_into().unwrap());
+                slot.copy_from_slice(&imports.get(index).ok_or(bad)?.to_le_bytes());
+            }
+            Ok(())
+        })
+    }
+
+    fn map(start: usize, got: usize, writable: usize, total: usize, heap: usize, links: impl IntoIterator<Item=u32>,
+           emit: impl FnOnce(&mut [u8]) -> Result<(), String>) -> Result<Image, String> {
+        let len = total.checked_add(heap).ok_or("program too large")?;
         // SAFETY: a fresh mapping; the result is checked.
         let base = unsafe { mmap(std::ptr::null_mut(), len, PROT_READ | PROT_WRITE, MAP_PRIVATE_ANON, -1, 0) };
         if base as isize == -1 {
             return Err(os_error("mmap"));
         }
-        let image = Image { base, len, start: l.start, process: vec![] }; // from here on, Drop unmaps
+        let image = Image { base, len, start, process: vec![] }; // from here on, Drop unmaps
         // SAFETY: the mapping is writable, zeroed, `len` bytes long, and ours alone.
         let buf = unsafe { std::slice::from_raw_parts_mut(base as *mut u8, len) };
-        l.emit(buf)?;
-        for (slot, i) in buf[l.got..l.tables()].chunks_exact_mut(8).zip(&l.imports) {
-            slot.copy_from_slice(&imports[i.index()].to_le_bytes());
-        }
-        for at in l.links() {
-            let word = &mut buf[at as usize..][..8];
+        emit(buf)?;
+        for at in links {
+            let word = buf.get_mut(at as usize..at as usize + 8).ok_or("invalid image relocation")?;
             let offset = u64::from_le_bytes((&*word).try_into().unwrap());
-            word.copy_from_slice(&(base as u64 + offset).to_le_bytes());
+            word.copy_from_slice(&((base as u64).wrapping_add(offset)).to_le_bytes());
         }
         // SAFETY: both ranges are whole pages of the mapping; `buf` is not used again.
         unsafe {
-            if mprotect(base, l.got, PROT_READ | PROT_EXEC) != 0
-                || mprotect(base.byte_add(l.got), l.writable - l.got, PROT_READ) != 0
+            if mprotect(base, got, PROT_READ | PROT_EXEC) != 0
+                || mprotect(base.byte_add(got), writable - got, PROT_READ) != 0
             {
                 return Err(os_error("cannot make memory executable"));
             }
-            sys_icache_invalidate(base, l.lines);
+            sys_icache_invalidate(base, got);
         }
         Ok(image)
     }
@@ -472,11 +517,72 @@ impl Standby {
     }
 }
 
+// Darwin RLIM_NLIMITS. Each entry is a soft and hard limit. The final bit
+// mask is zero on direct runs, which already inherit the caller's limits.
+const LIMITS: usize = 9;
+const LIMIT_BYTES: usize = LIMITS * 16;
+
+fn limits() -> Option<[u8; LIMIT_BYTES]> {
+    let mut bytes = [0; LIMIT_BYTES];
+    for (n, pair) in bytes.chunks_exact_mut(16).enumerate() {
+        let mut r = RLimit { cur: 0, max: 0 };
+        // SAFETY: a writable Darwin rlimit for each resource number.
+        if unsafe { getrlimit(n as i32, &mut r) } != 0 { return None; }
+        pair[..8].copy_from_slice(&r.cur.to_le_bytes());
+        pair[8..].copy_from_slice(&r.max.to_le_bytes());
+    }
+    Some(bytes)
+}
+
+pub fn append_limits(process: &mut Vec<u8>) {
+    // If querying fails, require a client launch to preserve the actual limits.
+    process.extend(limits().unwrap_or([255; LIMIT_BYTES]));
+    process.extend(0u16.to_le_bytes());
+}
+
+fn limit(pair: &[u8]) -> RLimit {
+    RLimit { cur: u64::from_le_bytes(pair[..8].try_into().unwrap()),
+             max: u64::from_le_bytes(pair[8..].try_into().unwrap()) }
+}
+
+/// Called only by the daemon, after it has raised its descriptor limit.
+/// Mark differences for the runner. Avoid trying to raise a hard limit or
+/// resize the stack of an already running process.
+pub fn prepare_limits(process: &mut [u8]) -> bool {
+    static OWN: OnceLock<Option<[u8; LIMIT_BYTES]>> = OnceLock::new();
+    let Some(own) = OWN.get_or_init(limits) else { return false };
+    let Some((payload, mask)) = process.split_last_chunk_mut::<2>() else { return false };
+    let Some((_, wanted)) = payload.split_last_chunk::<LIMIT_BYTES>() else { return false };
+    let mut changes = 0u16;
+    if wanted != own {
+        for (n, (a, b)) in own.chunks_exact(16).zip(wanted.chunks_exact(16)).enumerate() {
+            if a == b { continue; }
+            let (old, new) = (limit(a), limit(b));
+            if n == 3 || new.max > old.max || new.cur > old.cur { return false; }
+            changes |= 1 << n;
+        }
+    }
+    *mask = changes.to_le_bytes();
+    true
+}
+
 /// Only in the single-threaded child. Both pointer tables and the bytes they
 /// reference must remain live through libc exit. Never change the daemon's environment.
 unsafe fn install_process(data: &[u8]) {
     if data.is_empty() { return }
+    let Some((data, changes)) = data.split_last_chunk::<2>() else { unsafe { _exit(126) } };
+    let Some((data, limits)) = data.split_last_chunk::<LIMIT_BYTES>() else { unsafe { _exit(126) } };
+    let mut changes = u16::from_le_bytes(*changes);
+    while changes != 0 {
+        let n = changes.trailing_zeros() as usize;
+        changes &= changes - 1;
+        if n >= LIMITS { unsafe { _exit(126) } }
+        let r = limit(&limits[n * 16..][..16]);
+        // SAFETY: only change this runner's limits, before transferring control.
+        if unsafe { setrlimit(n as i32, &r) } != 0 { unsafe { _exit(126) } }
+    }
     let Some((bytes, end)) = data.split_last_chunk::<4>() else { unsafe { _exit(126) } };
+    let Some((bytes, mask)) = bytes.split_last_chunk::<2>() else { unsafe { _exit(126) } };
     let split = u32::from_le_bytes(*end) as usize;
     if split < 2 || split > bytes.len() || bytes[split-1] != 0 || bytes[split-2] != 0 || bytes.last() != Some(&0) {
         unsafe { _exit(126) }
@@ -491,6 +597,7 @@ unsafe fn install_process(data: &[u8]) {
         pointers.leak().as_mut_ptr()
     };
     unsafe {
+        umask(u16::from_le_bytes(*mask));
         *_NSGetArgv() = table(&bytes[..split-1]);
         *_NSGetEnviron() = table(&bytes[split..]);
     }

@@ -33,6 +33,7 @@ mod unwind;
 mod table;
 mod text;
 mod wide;
+pub(crate) use wide::guarded_std_int;
 use choose::Goal;
 use object::Holds;
 pub use object::through_table;
@@ -485,7 +486,7 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
         let n = p.nodes.len();
         c.vars.2.set(false);
         Lower {
-            ascii: p.lx.src.is_ascii(), assume: if c.passes_mut { ASG } else { 0 },
+            ascii: p.lx.src.is_ascii() && !p.lx.src.contains(&b'\t'), assume: if c.passes_mut { ASG } else { 0 },
             homes: List::filled(Place::Zero, c.decls.len()),
             insts: List::with_room(n + n / 4 + 4),
             blocks: List::with_room(n / 6 + 4),
@@ -541,27 +542,41 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
         let callees = std::mem::take(&mut self.c.callees).all;
         Some(Lowered { ir, callees, uses: self.tt.all_uses() })
     }
-    /// Where a `main` or test ends that returns a `Result`.
+    /// Report the outcome of a main function or test after dropping its locals.
     fn tell_outcome(&mut self, t: Tv) {
-        let (Some((label, _)), Some(&error)) = (self.ret_label.take(), self.tt.parts(t, Kind::Result).get(1)) else { return };
+        let Some((label, _)) = self.ret_label.take() else { return };
         self.place_label(label);
+        self.report_outcome(self.ret_to, t);
+    }
+    fn report_outcome(&mut self, at: Place, t: Tv) {
+        if t == UNIT { return self.end(Term::Return(None)) }
+        let Some(&error) = self.tt.parts(t, Kind::Result).get(1) else {
+            // ExitCode carries one byte. This block runs after local drops.
+            let byte = self.load(at, Ty::U8);
+            let code = self.emit(Inst::Cast { from: Ty::U8, to: Ty::I32, a: byte });
+            self.emit(Inst::CallC { f: CFn::Exit, args: vec![code] });
+            self.end(Term::Unreachable);
+            return;
+        };
         let (fine, wrong) = (self.label(), self.label());
-        let cond = self.second(self.ret_to);
+        let cond = self.second(at);
         self.end(Term::Branch { cond, then: wrong, els: fine });
         self.place_label(wrong);
         let out = self.new_text();
         self.say_text(out, "Error: ");
-        let p = self.field(self.ret_to, t, 1).0;
+        let p = self.field(at, t, 1).0;
         self.show_at(out, p, self.c.vars.settle(error), text::DEBUG);
         self.say_text(out, "\n");
         let (addr, len) = (self.word(out, 0), self.word(out, 2));
         let two = self.constant(Ty::I32, 2);
         self.emit(Inst::CallC { f: CFn::Write, args: vec![two, addr, len] });
+        self.drop_value(p, error);
         let code = self.constant(Ty::I32, 1);
         self.emit(Inst::CallC { f: CFn::Exit, args: vec![code] });
         self.end(Term::Unreachable);
         self.place_label(fine);
-        self.end(Term::Return(None));
+        let (value, ok) = self.field(at, t, 0);
+        self.report_outcome(value, ok);
     }
     /// The code of a block that was put off.
     fn remaining(&mut self, rest: Rest) {
@@ -621,8 +636,7 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
 
     fn emit(&mut self, i: Inst) -> Value {
         if self.dead { return NO_VALUE }
-        if pon_ir::cleanup() && !self.cleaning && !self.drops.is_empty() && unwind::can_panic(&i) {
-            let pad = self.pad();
+        if pon_ir::cleanup() && !self.cleaning && !self.drops.is_empty() && unwind::can_panic(&i) && let Some(pad) = self.pad() {
             self.sites.push((self.insts.len() as u32, pad));
         }
         self.insts.push(i);
@@ -686,7 +700,7 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
         let col = if self.ascii {
             at - start
         } else {
-            self.p.src(start, at).iter().filter(|&&c| c & 0xC0 != 0x80).count() as u32
+            crate::columns::count(self.p.src(start, at))
         };
         // The first line is the only one that starts outside the item.
         let before = if i == 0 { self.col } else { 0 };
@@ -874,8 +888,12 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
 
     #[inline(never)]
     fn exit_expr(&mut self, n: Node) -> Value {
-        let a = self.expr(n.a, To::Value);
-        self.emit(Inst::CallC { f: CFn::Exit, args: vec![a] });
+        if n.a == NONE {
+            self.emit(Inst::CallC { f: CFn::Abort, args: vec![] });
+        } else {
+            let a = self.expr(n.a, To::Value);
+            self.emit(Inst::CallC { f: CFn::Exit, args: vec![a] });
+        }
         self.end(Term::Unreachable);
         NO_VALUE
     }
@@ -1417,8 +1435,9 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
     /// Evaluate an expression of type `t` into a place that it does not mention.
     fn expr_into(&mut self, id: u32, to: Place, t: Tv) {
         match to {
-            _ if self.is_reference(t) => { let to = self.stable(to, self.flags(id)); self.expr(id, To::Ref(to, self.is_wide(t))); }
+            // Nobody wants it: a part of a value that is only made.
             Place::Zero => { self.expr(id, To::Nowhere); }
+            _ if self.is_reference(t) => { let to = self.stable(to, self.flags(id)); self.expr(id, To::Ref(to, self.is_wide(t))); }
             Place::Locals(l) if is_single(t) => { self.expr(id, To::Local(Local(l))); }
             _ => {
                 let to = self.stable(to, self.flags(id));
@@ -1501,7 +1520,7 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
                     self.expr_into(e, part, t);
                     if jumps && t >= STRUCT { self.own_part(part, t); parts.push(part) }
                 }
-                if n.kind == K::Struct && n.op == REST { self.other_fields(n, p, t, shape.parts.len() as u32) }
+                if n.kind == K::Struct && n.op & REST != 0 { self.other_fields(n, p, t, shape.parts.len() as u32) }
             }
             // A pointer coerced to a less general signature keeps its address.
             K::Point if self.tt.is_pointer(self.c.ty(n.a)) => self.expr_into(n.a, p, t),
@@ -1791,13 +1810,14 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
 
     #[cold]
     fn call_c_float(&mut self, f: CFn, ty: Ty, args: Vec<Value>) -> Value {
-        if ty == Ty::F32 {
-            let args = args.into_iter().map(|a| self.emit(Inst::Cast { from: Ty::F32, to: Ty::F64, a })).collect();
-            let r = self.emit(Inst::CallC { f, args });
-            self.emit(Inst::Cast { from: Ty::F64, to: Ty::F32, a: r })
-        } else {
-            self.emit(Inst::CallC { f, args })
-        }
+        let f = if ty == Ty::F32 {
+            match f {
+                CFn::Pow => CFn::PowF, CFn::Sin => CFn::SinF, CFn::Cos => CFn::CosF, CFn::Tan => CFn::TanF,
+                CFn::Atan2 => CFn::Atan2F, CFn::Exp => CFn::ExpF, CFn::Ln => CFn::LnF, CFn::Log2 => CFn::Log2F,
+                CFn::Log10 => CFn::Log10F, _ => unreachable!(),
+            }
+        } else { f };
+        self.emit(Inst::CallC { f, args })
     }
 
     /// The function that a declared type brings along.
@@ -1853,10 +1873,13 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
                 t => self.argument(id, t, later[i], whole >> i & 1 != 0, kept >> i & 1 != 0),
             };
         }
-        self.finish_call(callee, ret, boxed, table, &args[..count], to)
+        let at = if n.kind == K::Method || n.kind == K::Call && n.b as usize >= NAME && self.p.extra[n.b as usize - NAME + 1] == 0 {
+            self.p.extra[n.b as usize - NAME + 2]
+        } else { n.start };
+        self.finish_call(callee, types[0], ret, boxed, table, &args[..count], at, to)
     }
     #[inline(never)]
-    fn finish_call(&mut self, callee: Option<SymId>, ret: Tv, boxed: bool, table: bool, args: &[Arg], to: To) -> Value {
+    fn finish_call(&mut self, callee: Option<SymId>, first_ty: Tv, ret: Tv, boxed: bool, table: bool, args: &[Arg], at: u32, to: To) -> Value {
         let several = !is_single(ret) && self.layout(ret).scalars > 1;
         let mut list = Vec::with_capacity(args.len() + 1);
         let mut result = Place::Zero;
@@ -1876,6 +1899,7 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
                 Arg::Slice(v) => list.extend(self.both(v)),
             }
         }
+        if let Some(callee) = callee { self.guard_std_int_call(callee, first_ty, several, &mut list, at); }
         let ty = if is_single(ret) { machine(ret) } else if several || self.layout(ret).scalars == 0 { Ty::Unit } else { self.one_scalar(ret) };
         let data = list.get(several as usize).copied();
         if callee.is_none() {

@@ -101,7 +101,7 @@ pub fn closures(p: &mut Parser, c: &mut Checked, tt: &mut Types, head: Head, pla
     }
     for (t, k, at) in std::mem::take(&mut tt.copied) {
         if let Some(known) = crate::instance::known(k) {
-            if tt.has(&tt.vars, t, known) { continue }
+            if tt.finds(t, known) { continue }
         } else if matches!(tt.auto_answer(t, tt.auto_trait(k)), crate::traits::Answer::Yes(_)) { continue }
         let m = format!("this closure keeps something that is not `{0}`, so it is not `{0}` itself", tt.sigs.name(k));
         p.diags.push(diag("missing-trait", at.0, at.1, m));
@@ -209,11 +209,17 @@ impl Flow<'_, '_, '_> {
         let types = self.tt.called_as(params).map_or(vec![], |c| self.tt.parts(self.tt.vars.settle(c.0), T::Tuple).to_vec());
         let n = self.node(body);
         let all = |f: &Self, any: bool| types.iter().flat_map(|t| vec![any; f.slots(*t)]).collect();
-        // Those of a variant or a tuple struct are of its type, and `String::from` is about one type.
-        if n.kind != K::Call { return all(self, !matches!(n.kind, K::Variant | K::Struct | K::Make)) }
+        // A built-in method is about one type, but what it borrows can be any reference to that.
+        if n.kind == K::Method && n.op < method::BY_VALUE {
+            let m = &METHODS[n.op as usize];
+            let by_ref = std::iter::once(m.takes != Takes::Value).chain(m.args.iter().map(|a| { use crate::builtin::Arg as A; matches!(a, A::ElemRef | A::Text | A::Slice | A::Vec) }));
+            return types.iter().zip(by_ref).flat_map(|(t, any)| (0..self.slots(*t)).map(move |i| any && i == 0)).collect();
+        }
+        // Those of a variant or a tuple struct are of its type.
+        if n.kind != K::Call { return all(self, false) }
         let made = self.c.calls.iter().find(|c| c.node == body).map(|c| (c.sym, c.env.clone()));
         let (sym, env) = self.of_trait(made.unwrap_or((SymId(n.a), vec![])));
-        let Some(f) = self.tt.sigs.function(sym) else { return all(self, true) };
+        let Some(f) = self.tt.sigs.function(sym) else { return all(self, false) };
         let g = f.generics.as_deref();
         let around = g.and_then(|g| g.around.as_ref()).map_or(0, |a| a.gen_.lives.len());
         let bound = |i: usize| g.is_some_and(|g| {
@@ -227,7 +233,7 @@ impl Flow<'_, '_, '_> {
         let mut out = vec![];
         for (p, t) in f.params.iter().zip(&types) {
             let mut run = vec![];
-            self.annotate(p, *t, Names { of: sym, env: &env, named: &named, types: &runs, calls: false, anon: Anon::Each, sound: false, at: (0, 0), hidden: None }, &mut run);
+            self.annotate(p, *t, Names { of: sym, env: &env, named: &named, types: &runs, calls: false, own: false, anon: Anon::Each, sound: false, at: (0, 0), hidden: None }, &mut run);
             run.resize(self.slots(*t), ALWAYS);
             out.extend(run.iter().map(|r| *r >= EACH));
         }
@@ -259,7 +265,7 @@ impl Flow<'_, '_, '_> {
             let Some(of) = self.tt.bound_at(&by) else { return vec![] };
             let of = &*self.tt.filled(of).unwrap_or(std::borrow::Cow::Borrowed(of));
             let types: Vec<Vec<u32>> = by.2.iter().map(|t| vec![ALWAYS; self.slots(*t)]).collect();
-            let n = Names { of: by.0, env: &by.2, named: &[ALWAYS; 64], types: &types, calls: true, anon: Anon::New, sound: false, at: (0, 0), hidden: None };
+            let n = Names { of: by.0, env: &by.2, named: &[ALWAYS; 64], types: &types, calls: true, own: false, anon: Anon::New, sound: false, at: (0, 0), hidden: None };
             self.annotate(&of.args[0], params, n, &mut all);
             let given = of.assoc.first().map(|a| a.1.clone()).unwrap_or_default();
             if all.len() == self.slots(params) { self.annotate(&given, ret, n, &mut all) }
@@ -286,7 +292,7 @@ impl Flow<'_, '_, '_> {
         self.l.region(NONE);
         self.l.pool.push(ALWAYS);
         let i = self.c.inner[w].clone();
-        let Some(s) = self.tt.as_struct(i.ty) else { return };
+        let Some(s) = self.tt.as_struct(i.ty) else { self.unknown((0, 0)); return self.dead = true };
         let fields: Vec<Tv> = self.tt.fields_of(s).iter().map(|f| f.ty).collect();
         let l = &self.tt.closures[s.closure.unwrap_or(0) as usize];
         let (params, ret, binds, kind) = (l.params, self.tt.vars.settle(l.ret), l.binds.clone(), l.kind);
@@ -349,6 +355,15 @@ impl Flow<'_, '_, '_> {
             from += n;
         }
     }
+    /// The call `id` has parameters and a result with these regions. If that is all of a closure which stands for a
+    /// function by its name, its types are exactly those, and not only ones that fit. A pointer asks for less.
+    pub(super) fn itself(&mut self, id: u32, all: Vec<u32>, at: (u32, u32)) {
+        let Some(w) = self.within.as_ref().filter(|w| !w.record && !self.dead) else { return };
+        let i = &self.c.inner[w.number];
+        if !i.named || i.body != id || self.tt.as_struct(i.ty).and_then(|s| s.closure).is_some_and(|l| self.tt.closures[l as usize].points.is_some_and(|t| self.tt.is_pointer(self.tt.vars.settle(t)))) { return }
+        if w.slots.len() != all.len() { return self.involved(at) }
+        for (to, from) in w.slots.clone().into_iter().zip(all) { self.l.flow(from, to, at); self.l.flow(to, from, at) }
+    }
     /// The parameter that has slot `n` of them all.
     fn param_at(&self, types: &[Tv], mut n: usize) -> Option<u32> {
         for (i, t) in types.iter().enumerate() { let c = self.slots(*t); if n < c { return Some(i as u32) } n -= c }
@@ -387,8 +402,8 @@ impl Flow<'_, '_, '_> {
                 else {
                     // For a lifetime that can be any, only `'static` is enough.
                     let to = if w.bound.contains(&to) || to == w.env { ALWAYS } else { to };
-                    if let (Some(a), Some(b)) = (number(from), number(to)) { w.flows.push((a, b, at)) }
-                    continue;
+                    if let (Some(a), Some(b)) = (number(from), number(to)) { w.flows.push((a, b, at)); continue }
+                    ("unsupported", "the lifetimes in this closure are too involved".into())
                 };
             if !self.diags.iter().any(|d| (d.start, d.end) == at) { self.diags.push(diag(code, at.0, at.1, m)) }
         }
@@ -410,7 +425,7 @@ impl Flow<'_, '_, '_> {
         let mut all = vec![ALWAYS];
         all.extend(self.regions_of(v));
         if v.n > 0 || !i.flows.is_empty() { all.extend(&self.lives); all.extend(&self.rigid) }
-        if !self.dead { for &(a, b, at) in &i.flows { if let (Some(&a), Some(&b)) = (all.get(a as usize), all.get(b as usize)) { self.l.flow(a, b, at) } } }
+        if !self.dead { for &(a, b, at) in &i.flows { if let (Some(&a), Some(&b)) = (all.get(a as usize), all.get(b as usize)) { self.l.flow(a, b, at) } else { self.unknown(at) } } }
         v
     }
 
@@ -441,7 +456,7 @@ impl Flow<'_, '_, '_> {
                 let from = self.invoked(s, base + 1, at);
                 if from != NO { result = self.fresh(t, NONE) }
                 self.relate(from, result, t, false, at);
-            }
+            } else { self.involved(at) }
         }
         self.release(base, result, self.span(id));
         result
