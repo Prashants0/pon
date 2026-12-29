@@ -2057,9 +2057,12 @@ fn build_target_flag() {
     assert_eq!(cr.code, Some(0), "{cr:?}");
     let bytes = fs::read(e.path("hi_cross")).unwrap();
     if cross.contains("linux") { assert_eq!(&bytes[..4], b"\x7fELF"); } else { assert_eq!(&bytes[..4], &0xfeed_facfu32.to_le_bytes()); }
+    let win = e.pon("build hi.pon --target x86_64-pc-windows-msvc -o hi_win");
+    assert_eq!(win.code, Some(0), "{win:?}");
+    assert_eq!(&fs::read(e.path("hi_win")).unwrap()[..2], b"MZ");
     let bad = e.pon("build hi.pon --target wasm32-wasip1 -o hi_wasm");
     assert!(bad.code == Some(2) && bad.err.contains("32-bit"), "{bad:?}");
-    let unimpl = e.pon("build hi.pon --target x86_64-pc-windows-msvc -o hi_win");
+    let unimpl = e.pon("build hi.pon --target x86_64-apple-darwin -o hi_intel_mac");
     assert!(unimpl.code == Some(2) && unimpl.err.contains("not implemented yet"), "{unimpl:?}");
 }
 
