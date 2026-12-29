@@ -205,14 +205,6 @@ impl Gen<'_> {
         Value(self.values - 1)
     }
     fn local(&mut self, ty: Ty) -> Local { self.f.locals.push(ty); Local(self.f.locals.len() as u32 - 1) }
-    /// The address of a string, or of a table with the same in it.
-    fn text_at(&mut self, s: u32) -> Value {
-        if self.r.one_in(2) { return self.push(Inst::StrAddr(s)) }
-        let bytes = self.f.strs[s as usize].clone().into_bytes();
-        let n = self.f.tables.iter().position(|t| t.bytes == bytes).unwrap_or(self.f.tables.len());
-        if n == self.f.tables.len() { self.f.tables.push(Table { bytes, ..Table::default() }.into()) }
-        self.push(Inst::TableAddr(n as u32))
-    }
     fn str(&mut self, s: &str) -> u32 { self.f.strs.push(s.into()); self.f.strs.len() as u32 - 1 }
     fn pos(&mut self) -> Pos { self.line += 1; Pos { line: self.line, col: self.line * 7 % 90 + 1 } }
     fn konst(&mut self, ty: Ty, v: u64) -> Value {
@@ -250,24 +242,6 @@ impl Gen<'_> {
         v
     }
 
-    /// Call a function, now and then through its address, which the optimizer sees or not.
-    fn call(&mut self, callee: u32, mut args: Vec<Value>, ret: Ty) -> Value {
-        if args.len() > 7 || !self.r.one_in(6) { return self.push(Inst::Call { callee: SymId(callee), args, ret }) }
-        let mut at = self.push(Inst::FnAddr(SymId(callee)));
-        // From a variable, not from memory: what the call is to fill counts as full already.
-        let fits: Vec<Local> = self.scope.iter().copied().filter(|&l| self.ty(l) == Ty::Usize).collect();
-        if !fits.is_empty() && !self.r.one_in(3) {
-            // This adds 0: a square is 0 or 1 modulo 4.
-            let l = self.r.pick(&fits);
-            let x = self.get(l);
-            let (x, two) = (self.bin(BinOp::Mul, Ty::Usize, x, x, false), self.konst(Ty::Usize, 2));
-            let off = self.bin(BinOp::And, Ty::Usize, x, two, false);
-            at = self.bin(BinOp::Add, Ty::Usize, at, off, false);
-        }
-        args.push(at);
-        self.push(Inst::CallAt { args, ret })
-    }
-
     fn operation(&mut self, ty: Ty, d: usize) -> Value {
         match self.r.below(14) {
             0 => {
@@ -275,7 +249,7 @@ impl Gen<'_> {
                 if fits.is_empty() || self.loops.len() > 1 { return self.leaf(ty) }
                 let k = self.r.pick(&fits);
                 let Some(args) = self.arguments(k, d.min(1)) else { return self.leaf(ty) };
-                self.call(k as u32, args, ty)
+                self.push(Inst::Call { callee: SymId(k as u32), args, ret: ty })
             }
             1 | 2 => {
                 let from = match ty { Ty::Bool => ty, Ty::F64 if self.r.one_in(4) => ty, Ty::F64 => self.r.pick(&INTS), _ => self.any() };
@@ -346,7 +320,7 @@ impl Gen<'_> {
         let a = self.expr(ty, d);
         match self.r.below(10) {
             0 => { let pos = self.pos(); self.push(Inst::Neg { ty, a, trap: false, pos }) }
-            1 | 2 => { let op = self.r.pick(&ROUND); self.push(Inst::Float { op, ty, a }) }
+            1 | 2 => { let op = self.r.pick(&ROUND); self.push(Inst::Float { op, a }) }
             3 => {
                 let f = self.r.pick(&[CFn::Sin, CFn::Exp, CFn::Log2, CFn::Pow, CFn::Atan2]);
                 let args = if f.sig().0.len() == 2 { vec![a, self.expr(ty, d)] } else { vec![a] };
@@ -623,7 +597,7 @@ impl Gen<'_> {
             6 => {
                 let s = self.str(["bytes", "", "né"][self.f.strs.len() % 3]);
                 let n = self.f.strs[s as usize].len() as u64;
-                let (addr, len) = (self.text_at(s), self.konst(Ty::Usize, n));
+                let (addr, len) = (self.push(Inst::StrAddr(s)), self.konst(Ty::Usize, n));
                 self.push(Inst::PrintBytes { addr, len });
                 if n == 0 { return }
                 let i = self.leaf(Ty::Usize);
@@ -973,7 +947,7 @@ impl Gen<'_> {
         for _ in 0..4 {
             let Some(args) = self.arguments(k, 1) else { continue };
             let ret = self.sigs[k].ret;
-            let v = self.call(k as u32, args, ret);
+            let v = self.push(Inst::Call { callee: SymId(k as u32), args, ret });
             if ret != Ty::Unit { let l = self.local(ret); self.set(l, v); self.scope.push(l) }
             return;
         }
@@ -1172,7 +1146,7 @@ impl Gen<'_> {
         if self.r.one_in(8) {
             // Text cannot be written, so the last test must fail.
             let s = self.str("text");
-            place = Some((self.text_at(s), self.r.below(4) as i32, Ty::U8));
+            place = Some((self.push(Inst::StrAddr(s)), self.r.below(4) as i32, Ty::U8));
             never = Some(self.local(Ty::U8));
         } else if !self.r.one_in(3) {
             // Mostly in objects, of which it is known that they can be written.
@@ -1536,13 +1510,12 @@ impl Gen<'_> {
                 let fix = |v: &mut Value| v.0 = num[v.0 as usize];
                 match &mut inst {
                     Inst::Set(_, a) | Inst::Not { a, .. } | Inst::Neg { a, .. } | Inst::Cast { a, .. } | Inst::PrintVal { a, .. }
-                    | Inst::PrintFixed { a, .. } | Inst::Float { a, .. } | Inst::Bit { a, .. } | Inst::Load { addr: a, .. } => fix(a),
-                    Inst::Bin { a, b, .. } | Inst::Cmp { a, b, .. } | Inst::Rotate { a, b, .. } | Inst::MulHi { a, b, .. }
-                    | Inst::Store { addr: a, a: b, .. } | Inst::Copy { to: a, from: b, .. }
+                    | Inst::PrintFixed { a, .. } | Inst::Float { a, .. } | Inst::Load { addr: a, .. } => fix(a),
+                    Inst::Bin { a, b, .. } | Inst::Cmp { a, b, .. } | Inst::Store { addr: a, a: b, .. } | Inst::Copy { to: a, from: b, .. }
                     | Inst::Bounds { index: a, len: b, .. } | Inst::PrintBytes { addr: a, len: b } | Inst::PanicBytes { addr: a, len: b, .. }
                     | Inst::Format { a, buf: b, .. } | Inst::FormatFixed { a, buf: b, .. } => { fix(a); fix(b) }
-                    Inst::Call { args, .. } | Inst::CallAt { args, .. } | Inst::CallC { args, .. } => args.iter_mut().for_each(fix),
-                    Inst::Const { .. } | Inst::Checked | Inst::Get(_) | Inst::SlotAddr(_) | Inst::StrAddr(_) | Inst::TableAddr(_) | Inst::FnAddr(_) | Inst::PrintStr(_) => {}
+                    Inst::Call { args, .. } | Inst::CallC { args, .. } => args.iter_mut().for_each(fix),
+                    Inst::Const { .. } | Inst::Checked | Inst::Get(_) | Inst::SlotAddr(_) | Inst::StrAddr(_) | Inst::PrintStr(_) => {}
                 }
                 self.f.insts.push(inst);
             }
@@ -1614,7 +1587,7 @@ pub fn program(seed: u64) -> Program {
         }
         let bare = bare && outs.is_empty();
         let mut g = Gen {
-            f: IrFn { sym: SymId(sym as u32), param_count: locals.len() as u32, locals, ret: s.ret, insts: vec![], blocks: vec![], slots: vec![], promises, strs: vec![], tables: vec![] },
+            f: IrFn { sym: SymId(sym as u32), param_count: locals.len() as u32, locals, ret: s.ret, insts: vec![], blocks: vec![], slots: vec![], promises, strs: vec![] },
             vectors, root, frozen_roots, given,
             sigs: if recursive { &sigs } else { &sigs[..sym] }, shapes: &shapes, objs, slices, spare: vec![], outs,
             dense, types, r: &mut r, blocks: vec![], layout: vec![], at: 0, values: 0, line: 0, depth: 0,

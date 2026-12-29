@@ -44,9 +44,10 @@ impl Checker<'_, '_, '_> {
             Gives::SomeElem => self.option(value),
             Gives::SomeError => self.option(error),
             // These lead to where the value is.
-            Gives::ElemMut => { self.fix_address(n.a); self.tt.def(Kind::RefMut, value, 0) }
+            Gives::ElemMut => { self.fix_address(n.a); self.changed(at, value); self.tt.def(Kind::RefMut, value, 0) }
             Gives::Refs => {
                 self.fix_address(n.a);
+                if op == AS_MUT { for p in &parts { self.changed(at, self.res(*p)) } }
                 let parts: Vec<Tv> = parts.iter().map(|p| self.tt.def(kind, *p, 0)).collect();
                 self.tt.compound(if parts.len() == 1 { Kind::Option } else { Kind::Result }, &parts)
             }
@@ -88,7 +89,7 @@ impl Checker<'_, '_, '_> {
     /// The result of a method may be or hold a reference, for which `flow` must look at all.
     pub(super) fn gives(&mut self, id: u32, t: Tv) {
         if t < VAR || self.c.keeps { return }
-        if self.tt.holds(&self.tt.vars, self.res(t)) { (self.c.keeps, self.c.needs_flow) = (true, true) } else if self.is_open(t) { self.late.push(id) }
+        if self.tt.holds(&self.c.vars, self.res(t)) { (self.c.keeps, self.c.needs_flow) = (true, true) } else if self.is_open(t) { self.late.push(id) }
     }
 
     /// The `Option` or `Result` that a method gives which is none of theirs.
@@ -113,8 +114,9 @@ impl Checker<'_, '_, '_> {
             Gives::Found => self.tt.compound(Kind::Result, &[USIZE, USIZE]),
             Gives::Flagged => self.tt.compound(Kind::Tuple, &[t, BOOL]),
             _ => {
-                let [ty, count, ..] = self.name_before(n.b);
-                let of = if count == 1 { self.written(BIG_TY, ty) } else { None };
+                let [op, ty, ..] = self.name_before(n.b);
+                // `op` is one more than that of the type in `::<..>`, if there is one.
+                let of = if op == 0 { None } else { self.written(op as u8 - 1, ty) };
                 let of = of.unwrap_or_else(|| self.new_var(ANY));
                 let error = self.new_var(ANY);
                 self.joins.push((id, of, error));
@@ -160,6 +162,7 @@ impl Checker<'_, '_, '_> {
     pub(super) fn char_function(&mut self, id: u32, n: Node, name: &[u8], at: (u32, u32)) -> Option<Tv> {
         let op = match name { b"from_digit" => FROM_DIGIT, b"from_u32" => FROM_U32, _ => return None };
         let count = if op == FROM_DIGIT { 2 } else { 1 };
+        if self.is_const { self.report("unsupported", (n.start, n.end), "calling functions in constants is not supported".into(), None); return Some(ERR) }
         if n.c != count { self.wrong_count(at, count as usize, n.c) }
         for i in 0..n.c {
             let a = self.p.extra[(n.b + i) as usize];
@@ -173,21 +176,6 @@ impl Checker<'_, '_, '_> {
         Some(self.option(CHAR))
     }
 
-    /// `s.parse()` for a type that the compiler cannot read itself: it becomes a call of `T::from_str`.
-    fn parse_from(&mut self, id: u32, t: Tv, error: Tv) {
-        let (Some((of, _)), Some((sym, Sig::Fn(f)))) = (crate::instance::std_item("FromStr"), crate::instance::std_item("parse_from")) else { return };
-        if t == ERR { self.unify(error, ERR); return }
-        let (n, at) = (self.node(id), self.span(id));
-        self.want_bounds(sym, f.generics.as_ref().map_or(&[], |g| &g.bounds[..]), &[t], at);
-        let is = self.tt.project(crate::traits::Trait { of, args: vec![t] }, "Err").unwrap_or(ERR);
-        if !self.unify(error, is) { self.mismatch(id, is, error, false) }
-        if !self.is_reference(self.res(self.c.tys[n.a as usize])) { self.borrow(n.a, Kind::Ref) }
-        self.refer(n.a, self.res(self.c.tys[n.a as usize]), REF_STR, true);
-        self.becomes_call(id, sym, vec![t], &[n.a]);
-        // In a copy, `t` may be a number.
-        if let Some(c) = self.c.calls.last_mut() { c.key |= iterate::HEAD }
-        self.select();
-    }
     /// The calls of `parse` and `concat` whose result depends on a type that was not known.
     /// Until then rustc does not know it either.
     #[cold]
@@ -200,7 +188,11 @@ impl Checker<'_, '_, '_> {
             self.joins.swap_remove(i);
             let concat = self.node(id).op == CONCAT;
             let is = if concat { Some(STRING) } else if self.is_int_var(t) { Some(FAULT) } else if self.is_float(t) { Some(FAULT + 1) } else { fault_of(t) };
-            let Some(is) = is else { self.parse_from(id, t, result); continue };
+            let Some(is) = is else {
+                if t != ERR { self.report("unsupported", self.span(id), format!("`parse` can only make numbers, `bool` and `char`, not a `{}`", self.show(t)), None) }
+                self.unify(result, ERR);
+                continue;
+            };
             if !self.unify(result, is) { self.mismatch(id, is, result, false) }
         }
     }

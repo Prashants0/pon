@@ -12,9 +12,9 @@ impl Rng {
         z = (z ^ z >> 27).wrapping_mul(0x94D0_49BB_1331_11EB);
         z ^ z >> 31
     }
-    pub fn below(&mut self, n: usize) -> usize { (self.next() % n as u64) as usize }
-    pub fn chance(&mut self, percent: usize) -> bool { self.below(100) < percent }
-    pub fn pick<T: Copy>(&mut self, s: &[T]) -> T { s[self.below(s.len())] }
+    fn below(&mut self, n: usize) -> usize { (self.next() % n as u64) as usize }
+    fn chance(&mut self, percent: usize) -> bool { self.below(100) < percent }
+    fn pick<T: Copy>(&mut self, s: &[T]) -> T { s[self.below(s.len())] }
 }
 
 /// What the functions call.
@@ -41,28 +41,6 @@ fn grow(&mut self, s: &str) { self.a.push_str(s); self.v.push(self.n); self.n +=
 impl Q { fn x_mut(&mut self) -> &mut i32 { &mut self.x } fn all(&self) -> &[i32] { &self.a } fn arr(&mut self) -> &mut [i32; 3] { &mut self.a } }
 fn mkq() -> Q { Q { x: 5, a: [3, 8, 1] } }
 fn either<'a>(a: &'a mut Q, b: &'a mut Q) -> &'a mut Q { if a.x > b.x { a } else { b.x += 1; b } }
-#[derive(Clone, Copy, Debug, PartialEq)] struct H<'a> { s: &'a str, r: &'a i32 }
-impl<'a> H<'a> {
-fn new(s: &'a str, r: &'a i32) -> H<'a> { H { s, r } }
-fn text(&self) -> &'a str { self.s }
-fn near(&self) -> &str { self.s.trim() }
-fn num(&self) -> &'a i32 { self.r }
-fn set(&mut self, s: &'a str) { self.s = s; }
-fn or(self, o: H<'a>) -> H<'a> { if *self.r > *o.r { self } else { H { s: self.s, r: o.r } } }
-}
-#[derive(Debug)] struct M<'a> { v: &'a mut Vec<i32>, n: i32 }
-impl<'a> M<'a> {
-fn list(&mut self) -> &mut Vec<i32> { self.n += 1; self.v }
-fn look(&self) -> &Vec<i32> { self.v }
-fn end(self) -> &'a mut Vec<i32> { self.v }
-fn add(&mut self, i: i32) { self.v.push(i + self.n); }
-}
-fn mkk() -> Vec<&'static str> { vec![\"kk\", \" l\"] }
-fn add_k<'a>(k: &mut Vec<&'a str>, s: &'a str) { k.push(s); }
-fn mix<'a>(k: &mut Vec<&'a str>, o: &Vec<&'a str>) { let s = o[0]; k.push(s); }
-fn first<'a>(k: &[&'a str]) -> &'a str { k[0] }
-fn first_in<'a>(k: &'a [&str]) -> &'a str { k[0] }
-fn some<'a>(s: &'a str, r: &'a i32) -> Option<&'a i32> { if s.len() > 2 { Some(r) } else { None } }
 fn mk() -> String { String::from(\" ab c\") }
 fn mkv() -> Vec<i32> { vec![4, 2, 7] }
 fn mkw() -> Vec<String> { vec![mk(), \"dé, f\".to_string()] }
@@ -100,11 +78,9 @@ fn deep_t(s: &str, n: i32) -> &str { if n > 0 { let q = deep_t(s, n - 1); if q.l
 
 /// Types of values, and what references can refer to beyond these.
 const I: u8 = 0; const S: u8 = 1; const V: u8 = 2; const W: u8 = 3; const P: u8 = 4; const STR: u8 = 5; const SL: u8 = 6; const A: u8 = 7; const Q: u8 = 8;
-/// These have references in them.
-const H: u8 = 9; const K: u8 = 10; const O: u8 = 11; const M: u8 = 12;
-const NAMES: [&str; 13] = ["i32", "String", "Vec<i32>", "Vec<String>", "P", "str", "[i32]", "[i32; 3]", "Q", "H<'_>", "Vec<&str>", "Option<&i32>", "M<'_>"];
-const MAKE: [&str; 13] = ["2", "mk()", "mkv()", "mkw()", "mkp()", "mk()", "mkv()", "[6, 1, 4]", "mkq()", "H { s: \"h j\", r: &4 }", "mkk()", "Some(&8)", "M { v: &mut mkv(), n: 1 }"];
-const OWN: [u8; 14] = [I, S, V, W, P, A, Q, I, S, V, H, K, O, M];
+const NAMES: [&str; 9] = ["i32", "String", "Vec<i32>", "Vec<String>", "P", "str", "[i32]", "[i32; 3]", "Q"];
+const MAKE: [&str; 9] = ["2", "mk()", "mkv()", "mkw()", "mkp()", "mk()", "mkv()", "[6, 1, 4]", "mkq()"];
+const OWN: [u8; 7] = [I, S, V, W, P, A, Q];
 #[derive(Clone, Copy, PartialEq)]
 enum By { Value, Ref, Mut }
 type Ty = (By, u8);
@@ -147,8 +123,6 @@ impl Gen<'_> {
                 (W, S) => for i in 0..2 { out.push((format!("{name}[{}]", at(i)), writable, false)) },
                 (Q, I) => { out.push((format!("{name}.x"), writable, false)); out.push((format!("{name}.a[{}]", at(i % 3)), writable, false)) }
                 (Q, A) => out.push((format!("{name}.a"), writable, false)),
-                (M, V) => out.push((format!("*{name}.v"), writable, false)),
-                (M, I) => out.push((format!("{name}.v[{}]", at(i % 2)), writable, false)),
                 (V | SL | A, I) => out.push((format!("{name}[{}]", at(i % 2)), writable, false)),
                 _ => {}
             }
@@ -165,26 +139,10 @@ impl Gen<'_> {
         if all.is_empty() { None } else { Some(all[self.r.below(all.len())].name.clone()) }
     }
 
-    /// Something in a value with references that is of type `t`.
-    fn held(&mut self, t: Ty) -> Option<String> {
-        let mut all: Vec<(String, u8)> = vec![];
-        for of in [H, K, O, M] { all.extend(self.places(of).into_iter().map(|p| (p.0.trim_start_matches('*').to_string(), of))) }
-        let ways: Vec<String> = all.into_iter().flat_map(|(n, of)| match (of, t) {
-            (H, (By::Ref, STR)) => vec![format!("{n}.s"), format!("{n}.text()"), format!("{n}.near()"), format!("{n}.s.trim()")],
-            (H, (By::Ref, I)) => vec![format!("{n}.r"), format!("{n}.num()")],
-            (K, (By::Ref, STR)) => vec![format!("{n}[0]"), format!("{n}[1].trim()"), format!("first(&{n})"), format!("first_in(&{n})")],
-            (O, (By::Ref, I)) => vec![format!("{n}.unwrap_or(&7)"), format!("if let Some(q) = {n} {{ q }} else {{ &3 }}"), format!("match &{n} {{ Some(q) => q, None => &3 }}")],
-            (M, (By::Mut, V)) => vec![format!("{n}.v"), format!("{n}.list()"), format!("{n}.end()"), format!("&mut *{n}.v")],
-            (M, (By::Ref, V)) => vec![format!("&*{n}.v"), format!("{n}.look()"), format!("{n}.v")],
-            _ => vec![],
-        }).collect();
-        if ways.is_empty() { None } else { Some(ways[self.r.below(ways.len())].clone()) }
-    }
-
     /// A value that is not a reference.
     fn own(&mut self, t: u8) -> String {
         if self.r.chance(35) && let Some(p) = self.place(t, false) {
-            return if t == I || t == M || t >= A { p.0 } else if self.r.chance(40) && p.2 { p.0 } else { format!("{}.clone()", p.0.trim_start_matches('*')) };
+            return if t == I || t >= A { p.0 } else if self.r.chance(40) && p.2 { p.0 } else { format!("{}.clone()", p.0.trim_start_matches('*')) };
         }
         match (t, self.r.below(4)) {
             (I, 0) => { let s = self.want((By::Ref, STR), 0); format!("{}.len() as i32", paren(s)) }
@@ -195,20 +153,6 @@ impl Gen<'_> {
             (S, _) => "mk()".into(),
             (V, 0) => format!("vec![{}, 5]", self.r.below(9)),
             (V, _) => "mkv()".into(),
-            (H, k) => {
-                let (s, r) = (self.want((By::Ref, STR), 1), self.want((By::Ref, I), 0));
-                match k {
-                    0 => format!("H::new({s}, {r})"),
-                    1 => { let h = self.own(H); format!("H::new({s}, {r}).or({h})") }
-                    2 => format!("H {{ s: {s}, ..{} }}", self.place(H, false).map_or(MAKE[H as usize].into(), |p| p.0)),
-                    _ => format!("H {{ s: {s}, r: {r} }}"),
-                }
-            }
-            (K, 0 | 1) => { let (a, b) = (self.want((By::Ref, STR), 1), self.want((By::Ref, STR), 0)); format!("vec![{a}, {b}]") }
-            (K, 2) => match self.place(K, false) { Some(p) => format!("{}.clone()", p.0.trim_start_matches('*')), None => "mkk()".into() },
-            (O, 0..=2) => { let r = self.want((By::Ref, I), 1); format!("Some({r})") }
-            (O, _) => { let (s, r) = (self.want((By::Ref, STR), 0), self.want((By::Ref, I), 0)); format!("some({s}, {r})") }
-            (M, _) => { let v = self.want((By::Mut, V), 0); format!("M {{ v: {v}, n: 3 }}") }
             (A, 0) => { let i = self.own(I); format!("[{i}, 2, 9]") }
             _ => MAKE[t as usize].into(),
         }
@@ -231,7 +175,6 @@ impl Gen<'_> {
         let (by, of) = t;
         let sign = if by == By::Mut { "&mut " } else { "&" };
         let short = d == 0 || self.budget <= 0;
-        if self.r.chance(35) && let Some(e) = self.held(t) { return e }
         if self.r.chance(30) && let Some(v) = self.var(t) { return v }
         if !short && self.r.chance(22) {
             let d = d - 1;
@@ -352,28 +295,7 @@ impl Gen<'_> {
     }
     fn ref_type(&mut self) -> Ty {
         let by = if self.r.chance(60) { By::Ref } else { By::Mut };
-        (by, if by == By::Ref { self.r.pick(&[I, S, V, W, P, STR, STR, STR, SL, I, A, Q, H, K, O]) } else { self.r.pick(&[I, I, S, V, W, P, SL, A, Q, H, K, K, M]) })
-    }
-    /// Change a value that has references.
-    fn change(&mut self) -> Option<String> {
-        let t = self.r.pick(&[H, K, K, O, M]);
-        let p = self.place(t, true)?.0.trim_start_matches('*').to_string();
-        let s = self.want((By::Ref, STR), 1);
-        Some(match (t, self.r.below(4)) {
-            (H, 0) => format!("{p}.s = {s};"),
-            (H, 1) => { let r = self.want((By::Ref, I), 1); format!("{p}.r = {r};") }
-            (H, 2) => { let o = self.own(H); format!("{p} = {p}.or({o});") }
-            (H, _) => format!("{p}.set({s});"),
-            (K, 0) => format!("{p}.push({s});"),
-            (K, 1) => format!("{p}[0] = {s};"),
-            (K, 2) => { let o = self.place(K, false)?.0; format!("mix(&mut {p}, &{o});") }
-            (K, _) => format!("add_k(&mut {p}, {s});"),
-            (O, 0) => { let r = self.want((By::Ref, I), 1); format!("{p}.insert({r});") }
-            (O, _) => { let r = self.want((By::Ref, I), 1); format!("if let Some(q) = &mut {p} {{ *q = {r}; }}") }
-            (_, 0) => { let v = self.want((By::Mut, V), 0); format!("{p}.v = {v};") }
-            (_, 1) => format!("{p}.v.push(4);"),
-            (_, _) => format!("{p}.add(5);"),
-        })
+        (by, if by == By::Ref { self.r.pick(&[I, S, V, W, P, STR, STR, STR, SL, I, A, Q]) } else { self.r.pick(&[I, I, S, V, W, P, SL, A, Q]) })
     }
     fn block(&mut self, d: usize) -> String {
         let n = self.vars.len();
@@ -447,8 +369,7 @@ impl Gen<'_> {
                     _ => { let s = self.want((By::Ref, STR), 0); format!("{p}.grow({s});") }
                 }
             }
-            53..55 => match self.change() { Some(s) => s, None => self.look() },
-            55..56 => {
+            53..56 => {
                 let t = self.r.pick(&[S, V, W, P]);
                 match self.place(t, false) { Some(p) if p.2 => format!("println!(\"{{}}\", eat_{}({}));", ["", "s", "v", "w", "p"][t as usize], p.0), _ => self.look() }
             }
@@ -527,34 +448,26 @@ impl Gen<'_> {
         self.budget = 3 + self.r.below(10) as i32;
         let mut params = vec![];
         for i in 0..self.r.below(4) {
-            let t = if self.r.chance(70) { self.ref_type() } else { (By::Value, self.r.pick(&OWN)) };
+            let t = if self.r.chance(75) { self.ref_type() } else { (By::Value, self.r.pick(&OWN)) };
             let mutable = self.r.chance(40);
             params.push(Var { name: format!("a{i}"), ty: t, mutable });
         }
         // Which parameters a result is from.
-        let lives = |t: Ty| (t.0 != By::Value) as usize + (t.1 >= H) as usize;
-        let refs: Vec<usize> = (0..params.len()).filter(|&i| lives(params[i].ty) > 0).collect();
+        let refs: Vec<usize> = (0..params.len()).filter(|&i| params[i].ty.0 != By::Value).collect();
         let mut marks = vec![""; params.len()];
         let mut result = "";
         if !refs.is_empty() && self.r.chance(60) {
             // Mostly something that a parameter can give.
             let i = self.r.pick(&refs);
-            self.ret = Some(if self.r.chance(60) { params[i].ty } else if self.r.chance(30) { (By::Value, self.r.pick(&[H, K, O, M])) } else { self.ref_type() });
-            if params.iter().map(|p| lives(p.ty)).sum::<usize>() > 1 || self.r.chance(30) {
+            self.ret = Some(if self.r.chance(60) { params[i].ty } else { self.ref_type() });
+            if refs.len() > 1 || self.r.chance(30) {
                 result = "'a ";
                 marks[i] = "'a ";
                 for &j in &refs { if self.r.chance(40) { marks[j] = "'a " } else if self.r.chance(20) && j != i { marks[j] = "'b " } }
             }
         } else if refs.len() > 1 && self.r.chance(15) { for &j in &refs { marks[j] = "'a " } }
-        // Of two lifetimes in a type, either or both can have the name.
-        let typed = |t: Ty, mark: &str, which: usize| {
-            let shown = show(t);
-            let (outer, inner) = shown.split_at(match t.0 { By::Value => 0, By::Ref => 1, By::Mut => 5 });
-            let (a, b) = if lives(t) < 2 { (mark, mark) } else { ([mark, "", mark][which], ["", mark, mark][which]) };
-            let b = if t.1 < H || b.is_empty() { inner.to_string() } else { inner.replace("'_", b.trim()).replace('&', &format!("&{b}")) };
-            outer.replace('&', &format!("&{a}")) + &b
-        };
-        let list: Vec<String> = params.iter().zip(&marks).map(|(v, m)| { let k = self.r.below(3); format!("{}{}: {}", if v.mutable { "mut " } else { "" }, v.name, typed(v.ty, m, k)) }).collect();
+        let typed = |v: &Var, mark: &str| show(v.ty).replacen('&', &format!("&{mark}"), 1);
+        let list: Vec<String> = params.iter().zip(&marks).map(|(v, m)| format!("{}{}: {}", if v.mutable { "mut " } else { "" }, v.name, typed(v, m))).collect();
         self.vars = params.clone();
         let mut body = String::new();
         if self.r.chance(80) {
@@ -567,11 +480,11 @@ impl Gen<'_> {
         }
         while self.budget > 0 { body += &self.statement(2); body.push(' ') }
         let ret = self.ret;
-        let head = ret.map_or(String::new(), |t| format!(" -> {}", typed(t, result, 2)));
+        let head = ret.map_or(String::new(), |t| format!(" -> {}", show(t).replacen('&', &format!("&{result}"), 1)));
         if let Some(t) = ret {
             // Mostly from a parameter or a reference, as nothing else can be right.
-            if self.r.chance(80) { self.vars.retain(|v| lives(v.ty) > 0) }
-            body += &if t.0 == By::Value { self.own(t.1) } else { self.want(t, 1) };
+            if self.r.chance(80) { self.vars.retain(|v| v.ty.0 != By::Value) }
+            body += &self.want(t, 1);
             body.push(' ');
         } else if self.r.chance(60) { body += &self.look(); body.push(' ') }
         let names: Vec<&str> = [("'a ", "'a"), ("'b ", "'b")].iter().filter(|m| marks.contains(&m.0)).map(|m| m.1).collect();

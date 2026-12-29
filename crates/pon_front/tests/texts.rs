@@ -63,10 +63,6 @@ fn case(r: &mut Rng, src: &mut String, want: &mut String, n: usize) {
     both(&format!("a.starts_with({c:?})"), format!("{:?}", a.starts_with(c)));
     both(&format!("a.ends_with({c:?})"), format!("{:?}", a.ends_with(c)));
     both(&format!("for p in a.split({c:?})"), all(a.split(c)));
-    both(&format!("a.rfind({c:?})"), format!("{:?}", a.rfind(c)));
-    both(&format!("a.rfind(|x: char| x == {c:?})"), format!("{:?}", a.rfind(c)));
-    both(&format!("for p in a.rsplit({c:?})"), all(a.rsplit(c)));
-    both(&format!("(a.chars().count(), a.matches({c:?}).count(), a.matches($).count())"), format!("{:?}", (a.chars().count(), a.matches(c).count(), a.matches(s).count())));
     both("for p in a.lines()", all(a.lines()));
     let other = part(r, &a);
     writeln!(src, "    println!(\"{{}}\", match a.as_str() {{ {} _ => 9 }});", if other == b { format!("{b:?} => 1,") } else { format!("{b:?} => 1, {other:?} => 2,") }).unwrap();
@@ -92,36 +88,4 @@ fn as_std_says() {
         for (i, (o, w)) in out.lines().zip(want.lines()).enumerate() { assert_eq!(o, w, "round {round}, line {i} of the output of\n{src}") }
         assert_eq!(out.len(), want.len());
     }
-}
-
-#[test]
-fn text_lengths_and_appends() {
-    let src = r#"
-fn add(out: &mut String, n: u64) { out.push_str(&n.to_string()); }
-fn kind(s: &str, first: bool) -> i32 {
-    match s {
-        "a" | "b" if first => 1,
-        "é" => 2,
-        "" => 3,
-        "b" => 4,
-        "一" | "long name with spaces" => 5,
-        _ => 6,
-    }
-}
-fn main() {
-    let mut s = "x".to_string();
-    add(&mut s, u64::MAX);
-    s += &i64::MIN.to_string();
-    let t = s + &'一'.to_string() + &false.to_string();
-    println!("{t}");
-    for w in ["a", "b", "é", "一", "long name with spaces", "abc", ""] {
-        println!("{} {}", kind(w, true), kind(w, false));
-    }
-    for w in " \t\u{b}\u{c}é\u{2000}一\u{85}foo\u{a0} ".split_whitespace() { println!("{w}"); }
-    println!("{:?}", "abaaaaababaaababaaaaaaab".find("aaaaaaab"));
-}
-"#;
-    let p = compile(src).unwrap_or_else(|d| panic!("{d:#?}"));
-    let (out, _) = run(&p, "main", 200_000);
-    assert_eq!(out, format!("x{}{}一false\n1 6\n1 4\n2 2\n5 5\n5 5\n6 6\n3 3\né\n一\nfoo\nSome(16)\n", u64::MAX, i64::MIN));
 }

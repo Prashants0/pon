@@ -79,9 +79,9 @@ ok | let n = N::new(1); if cond() && n.x > 0 { eatn(n); } else { eatn(n); }
 use-after-move | let n = N::new(1); for i in 0..3 { eatn(n); }
 use-after-move | let n = N::new(1); let a = [n, n];
 use-after-move | let n = N::new(1); let a = [n]; let b = a; let c = a;
-ok | let n = N::new(1); let a = [n; 1];
+rust not-copy | let n = N::new(1); let a = [n; 1];
 not-copy | let n = N::new(1); let a = [n; 2];
-ok | let n = N::new(1); let a = [n; 0];
+rust not-copy | let n = N::new(1); let a = [n; 0];
 ok | let c = C{x:1,y:1}; let a = [c; 2]; c.x;
 ok | let mut a = [1,2,3]; let mut b = 1; a[us(mi(&mut b) as usize)] += b;
 ok | let mut a = [1,2,3]; a[{a = [4,5,6]; 0}];
@@ -119,7 +119,7 @@ ok | let x = [1, 2]; let y = [3, 4]; let b = y == x; let z: u8 = x[0]; let w: u8
 type-mismatch | let x = [1, 2]; let y = [3, 4]; let b = y == x; let z: u8 = x[0]; let w: i8 = y[0];
 type-mismatch | let x = [1, 2]; let y = [3, 4, 5]; let b = y == x;
 type-mismatch | let x = [1.0, 2.0]; let y = [3, 4]; let b = y == x;
-ok | let x = [1, 2]; let b = x < [1, 3];
+rust unsupported | let x = [1, 2]; let b = x < [1, 3];
 type-mismatch | let x: f64 = 1;
 type-mismatch | let x: f64 = 1.0 + 1;
 ok | let x = 1.0 as i32;
@@ -222,10 +222,10 @@ ok | fn t(r: &N, s: N) -> bool { *r == s }
 type-mismatch | fn t(r: &N, s: N) -> bool { r == s }
 ok | fn t(r: &mut N) { r.add(1); r.x = 5; *r = N::new(1); }
 ok | fn t(r: &mut N) { mutn(r, 1); mutn(r, 2); refn(r, 1); r.x; }
-missing-mut | fn t(r: &mut N) { mutn(&mut r, 1); }
-ok | fn t(mut r: &mut N) { mutn(&mut r, 1); }
-ok | fn t(r: &mut N) { mutn(&mut *r, 1); refn(&*r, 1); refn(&r, 1); }
-type-mismatch | fn t(r: &N) { refn(&r, 1); mutn(r, 1); }
+unsupported | fn t(r: &mut N) { mutn(&mut r, 1); }
+rust unsupported | fn t(mut r: &mut N) { mutn(&mut r, 1); }
+rust unsupported | fn t(r: &mut N) { mutn(&mut *r, 1); refn(&*r, 1); refn(&r, 1); }
+unsupported | fn t(r: &N) { refn(&r, 1); mutn(r, 1); }
 immutable-reference | fn t(r: &N) { r.add(1); }
 move-out-of-reference | fn t(r: &N) { r.eat(); }
 ok | fn t(r: &C) { r.eat(); let q = *r; }
@@ -272,12 +272,12 @@ constant-overflow | const K: i32 = 1 / 0; fn t() { }
 constant-overflow | const K: u8 = 1 << 8; fn t() { }
 constant-overflow | const K: i32 = -i32::MIN; fn t() { }
 ok | const K: f64 = 1.0 / 3.0 * 2.0 - 5.5 % 2.0; const L: i32 = K as i32; const M: bool = K < 1.0 && L == 3; fn t() { }
-not-constant | const K: f64 = 1.0; const L: f64 = K.sqrt(); fn t() { }
-ok | const K: f64 = 1.0; const L: f64 = K.floor(); fn t() { }
+unsupported | const K: f64 = 1.0; const L: f64 = K.sqrt(); fn t() { }
+rust unsupported | const K: f64 = 1.0; const L: f64 = K.floor(); fn t() { }
 ok | const K: i32 = 7i32.wrapping_add(i32::MAX); fn t() { }
 ok | const K: i32 = if 1 < 2 { 5 } else { 6 }; fn t() { }
-ok | const K: i32 = if 1 < 2 { 5 } else { 6 / 0 }; fn t() { }
-ok | const K: bool = false && 1 / 0 == 1; fn t() { }
+rust unsupported | const K: i32 = if 1 < 2 { 5 } else { 6 / 0 }; fn t() { }
+rust unsupported | const K: bool = false && 1 / 0 == 1; fn t() { }
 ok | const K: i32 = { 5 }; fn t() { }
 syntax | const K: i32 = 5 fn t() { }
 missing-type | const K = 5; fn t() { }
@@ -287,7 +287,7 @@ ok | struct A { x: i32 } impl A { const Z: i32 = 5; fn f(&self) -> i32 { Self::Z
 duplicate-name | struct A { x: i32 } impl A { fn f(&self) {} } impl A { fn f(&self) {} } fn t() { }
 ok | struct A { f: i32 } impl A { fn f(&self) -> i32 { self.f } } fn t() { A { f: 1 }.f(); }
 expected-item | struct A { f: i32 }; fn t() { }
-missing-lifetime | struct A { f: &i32 } fn t() { }
+unsupported | struct A { f: &i32 } fn t() { }
 ok | struct A { pub f: i32, /// doc\N g: i32 } fn t() { }
 doc-comment | struct A { f: i32, /// doc\N } fn t() { }
 rust unsupported | struct A { f: i32 } impl A { fn f(self: Self) {} } fn t() { }
@@ -334,14 +334,14 @@ use-after-move | fn t() { let n = N::new(1); let mut i = 0; while i < 5 { if i =
 ok | fn t() { let n = N::new(1); loop { loop { eatn(n); break; } break; } }
 use-after-move | fn t() { let n = N::new(1); loop { loop { eatn(n); break; } } }
 ok | fn t() { let mut n = N::new(1); loop { loop { eatn(n); break; } n = N::new(1); } }
-ok | const A: u8 = 255; const M: bool = A == 255 || A + 1 == 0;
-ok | const M: i32 = if true { 1 } else { 1 / 0 };
+rust unsupported | const A: u8 = 255; const M: bool = A == 255 || A + 1 == 0;
+rust unsupported | const M: i32 = if true { 1 } else { 1 / 0 };
 ok | const M: bool = false && 1 / 1 == 0;
 constant-overflow | const M: bool = true && 1 / 0 == 0;
 constant-overflow | const M: i32 = if false { 1 } else { 1 / 0 };
-ok | <i32>::wrapping_add(1, 2);
+rust unsupported | <i32>::wrapping_add(1, 2);
 ok | id(-4).abs();
-ok | 2.0f64.powi(2);
-ok | 2i32.wrapping_shl(2);
+rust unsupported | 2.0f64.powi(2);
+rust unsupported | 2i32.wrapping_shl(2);
 unknown-method | 2.0f64.sqrtt();
 unknown-method | 2.0f64.wrapping_add(2.0);

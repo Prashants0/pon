@@ -25,8 +25,6 @@ pub(super) enum Goal {
 struct Spot { up: u32, part: u32, ty: Tv }
 /// Stands for the number of a part: what the reference leads to.
 const BEHIND: u32 = u32::MAX;
-/// And of the length of a slice.
-const LENGTH: u32 = u32::MAX - 1;
 
 #[derive(Clone, PartialEq)]
 enum Test {
@@ -36,8 +34,6 @@ enum Test {
     Text(u32),
     /// All of these hold for the decimal.
     Decimal(Vec<(CmpOp, u64)>),
-    /// All of these hold for the 128-bit integer.
-    Wide(Vec<(CmpOp, u128)>),
 }
 
 /// What must hold for an arm, and what its names then stand for.
@@ -62,8 +58,6 @@ pub(super) struct Choice {
     behind: Option<Place>,
     /// It is in no variable, so what the arms do not take of it is freed.
     temp: bool,
-    /// It goes away as a whole, what is left of it: it is the last in `drops` before the names.
-    loud: bool,
 }
 
 /// The rows that are left, each with the tests that are left.
@@ -78,23 +72,18 @@ enum Step {
     Other(u32, Test, u32, u32),
 }
 
-impl Lower<'_, '_, '_> {
+impl Lower<'_, '_> {
     // -------------------------------------------- Rows
 
-    fn spot(&mut self, m: &mut Choice, up: u32, part: u32) -> u32 {
+    fn spot(&self, m: &mut Choice, up: u32, part: u32) -> u32 {
         if let Some(i) = m.spots.iter().position(|s| s.up == up && s.part == part) { return i as u32 }
         let t = m.spots[up as usize].ty;
-        let ty = match self.tt.get(t) {
-            Some(d) if part == BEHIND => d.elem,
-            _ if part == LENGTH => USIZE,
-            Some(d) if matches!(d.kind, Kind::Array | Kind::Slice) => if part < MIDDLE { d.elem } else if part < SPAN { t } else { let (from, to) = ends(part); self.tt.def(Kind::Array, d.elem, (to - from) as u64) },
-            _ => self.field(Place::Zero, t, part).1,
-        };
+        let ty = if part == BEHIND { self.tt.get(t).map_or(UNIT, |d| d.elem) } else { self.field(Place::Zero, t, part).1 };
         m.spots.push(Spot { up, part, ty: self.c.vars.settle(ty) });
         m.spots.len() as u32 - 1
     }
     /// Add what the pattern says of a spot to each of the rows, which are several after a `|`.
-    fn rows_of(&mut self, m: &mut Choice, id: u32, mut spot: u32, mut rows: Vec<Row>) -> Vec<Row> {
+    fn rows_of(&self, m: &mut Choice, id: u32, mut spot: u32, mut rows: Vec<Row>) -> Vec<Row> {
         let p = self.p.pats[id as usize];
         if p.kind == P::Bind {
             for r in &mut rows { r.names.push((p.b, spot, p.flags & (BY_REFERENCE | IMPLICIT) != 0)) }
@@ -116,19 +105,12 @@ impl Lower<'_, '_, '_> {
             return rows;
         }
         match p.kind {
-            P::Value if is_float_ty(t) => test(spot, Test::Decimal(vec![(CmpOp::Eq, self.bits(p.a))])),
-            P::Value if is_128_ty(t) => test(spot, Test::Wide(vec![(CmpOp::Eq, self.bits128(p.a))])),
+            P::Value if t == F64 => test(spot, Test::Decimal(vec![(CmpOp::Eq, self.bits(p.a))])),
             P::Value => {
                 // The same text in several patterns is one test.
                 let s = self.p.nodes[p.a as usize].a;
                 let first = self.p.strs.iter().position(|o| *o == self.p.strs[s as usize]);
                 test(spot, Test::Text(first.map_or(s, |i| i as u32)));
-            }
-            P::Range if is_128_ty(t) => {
-                let mut list = vec![];
-                if p.a != NONE { list.push((CmpOp::Ge, self.bits128(p.a))) }
-                if p.b != NONE { list.push((if p.flags & CLOSED != 0 { CmpOp::Le } else { CmpOp::Lt }, self.bits128(p.b))) }
-                test(spot, Test::Wide(list));
             }
             P::Range => {
                 let mut list = vec![];
@@ -144,20 +126,6 @@ impl Lower<'_, '_, '_> {
                     rows = self.rows_of(m, q, inner, rows);
                 }
             }
-            P::List => {
-                if self.tt.kind(t) == Some(Kind::Slice) {
-                    let given = (0..p.b).filter(|i| !self.p.is_rest(self.p.extra[(p.a + i) as usize])).count() as i128;
-                    let most = if given < p.b as i128 { self.numbers_of(USIZE).1 } else { given };
-                    let length = self.spot(m, spot, LENGTH);
-                    if given > 0 || most == 0 { for r in &mut rows { r.tests.push((length, Test::In(vec![(given, most)]))) } }
-                }
-                for (part, q) in children(&self.p, &self.tt, &p, t) {
-                    // From the end, the same element is the same whatever else a pattern asks for.
-                    let part = if part >> 28 == BACK >> 28 { BACK | ends(part).1 } else { part };
-                    let inner = self.spot(m, spot, part);
-                    rows = self.rows_of(m, q, inner, rows);
-                }
-            }
             _ => {}
         }
         rows
@@ -165,10 +133,9 @@ impl Lower<'_, '_, '_> {
     /// If the pattern only asks for certain numbers or variants, which these are.
     fn numbers_in(&self, id: u32) -> Option<Vec<(i128, i128)>> {
         let p = self.p.pats[id as usize];
-        // `..` has no type.
-        let t = if matches!(p.kind, P::Value | P::Range | P::Variant) { self.c.vars.settle(self.c.pats[id as usize].ty) } else { UNIT };
+        let t = self.c.vars.settle(self.c.pats[id as usize].ty);
         match p.kind {
-            P::Value | P::Range if !is_single(t) || is_float_ty(t) || t == UNIT => None,
+            P::Value | P::Range if t >= PRIMS || t == F64 || t == UNIT => None,
             P::Value => { let v = self.number_in(p.a); Some(vec![(v, v)]) }
             P::Range => {
                 let (least, most) = self.numbers_of(t);
@@ -205,8 +172,7 @@ impl Lower<'_, '_, '_> {
             _ => (0, self.shape(t).ways.len() as i128 - 1),
         }
     }
-    fn bits(&self, e: u32) -> u64 { consts::eval(&self.p, consts::Typed { tys: &self.c.tys, vars: &self.c.vars, tt: &self.tt }, e).unwrap_or(0) }
-    fn bits128(&self, e: u32) -> u128 { consts::eval128(&self.p, consts::Typed { tys: &self.c.tys, vars: &self.c.vars, tt: &self.tt }, e).unwrap_or(0) }
+    fn bits(&self, e: u32) -> u64 { consts::eval(&self.p, &self.c, e).unwrap_or(0) }
     fn number_in(&self, e: u32) -> i128 { consts::wide(machine(self.c.ty(e)), self.bits(e)) }
 
     // -------------------------------------------- The plan
@@ -300,12 +266,6 @@ impl Lower<'_, '_, '_> {
         if !self.tt.owns(&self.c.vars, t) || names.iter().any(|n| n.1 == spot && !n.2) { return }
         let inside = |s: u32| { let mut s = s; while s != 0 && s != spot { s = m.spots[s as usize].up } s == spot };
         let taken = names.iter().any(|n| !n.2 && n.1 != spot && inside(n.1) && self.tt.owns(&self.c.vars, m.spots[n.1 as usize].ty));
-        if self.tt.kind(t) == Some(Kind::Array) {
-            // What is taken out of it is forgotten there, unless that is everything.
-            let gone = |i: u32| names.iter().any(|n| !n.2 && m.spots[n.1 as usize].up == spot && crate::flow::meet(m.spots[n.1 as usize].part, i));
-            if !(0..self.tt.get(t).map_or(0, |d| d.len as u32)).all(gone) { out.push((spot, NONE)) }
-            return;
-        }
         let shape = if t < DEF || self.tt.is_compound(t) { Some(self.shape(t)) } else { None };
         let way = known.iter().find(|k| k.0 == spot).map(|k| k.1);
         let more = known.iter().any(|k| k.0 != spot && inside(k.0));
@@ -337,19 +297,8 @@ impl Lower<'_, '_, '_> {
             let rows = if p == NONE { row } else { self.rows_of(&mut m, p, 0, row) };
             m.rows.extend(rows);
         }
-        // Let the number planner dispatch a set of string literals by byte
-        // length before comparing their contents.
-        if t == REF_STR && m.rows.len() >= 4 {
-            let length = self.spot(&mut m, 0, LENGTH);
-            for row in &mut m.rows {
-                if let [(0, Test::Text(s))] = row.tests.as_slice() {
-                    let n = self.p.strs[*s as usize].len() as i128;
-                    row.tests.insert(0, (length, Test::In(vec![(n, n)])));
-                }
-            }
-        }
         let names = || m.rows.iter().flat_map(|r| &r.names);
-        let (mem, all) = (names().any(|n| n.2), names().any(|n| n.1 == 0));
+        let (mem, all) = (names().any(|n| n.2), names().any(|n| n.1 == 0 && !n.2));
         if self.is_place(of) {
             let p = self.raw_place(of, mem);
             m.whole = Some(self.stable(p, CF));
@@ -360,11 +309,7 @@ impl Lower<'_, '_, '_> {
         } else {
             let p = self.new_place(t, mem);
             self.expr_into(of, p, t);
-            // If that can be seen, what is left of it goes away when Rust says, all at once.
-            let owns = self.tt.owns(&self.c.vars, t);
-            m.loud = owns && self.tt.is_loud(&self.c.vars, t);
-            if m.loud { self.own_temporary(p, t, false) }
-            (m.whole, m.temp) = (Some(p), owns && !m.loud);
+            (m.whole, m.temp) = (Some(p), self.tt.owns(&self.c.vars, t));
         }
         m
     }
@@ -377,30 +322,16 @@ impl Lower<'_, '_, '_> {
             let p = self.place_of(m, s.up);
             return self.led(p, m.spots[s.up as usize].ty);
         }
-        let up = &m.spots[s.up as usize];
-        // The length is in the reference.
-        if s.part == LENGTH {
-            let p = self.place_of(m, if up.ty == REF_STR { s.up } else { up.up });
-            return Self::part(p, 8, 1);
-        }
         let p = self.place_of(m, s.up);
-        let Some(d) = self.tt.get(up.ty).filter(|d| matches!(d.kind, Kind::Array | Kind::Slice)) else { return self.field(p, up.ty, s.part).0 };
-        let e = self.layout(self.c.vars.settle(d.elem));
-        let first = match s.part { i if i < BACK => i, i => ends(i).0 };
-        if s.part >> 28 != BACK >> 28 || e.scalars == 0 { return Self::element(p, e, first as u64) }
-        let (len, k) = (self.length_of(m, s.up), self.constant(Ty::Usize, ends(s.part).1 as u64));
-        let i = self.plain(BinOp::Sub, Ty::Usize, len, k);
-        self.index_place(p, Held::Now(i), e)
+        self.field(p, m.spots[s.up as usize].ty, s.part).0
     }
-    /// How long the slice at a spot is.
-    fn length_of(&mut self, m: &Choice, spot: u32) -> Value { let r = self.place_of(m, m.spots[spot as usize].up); self.load(Self::part(r, 8, 1), Ty::Usize) }
 
     /// Find the arm that fits, give its names their values, and call `body` with it. That finds
     /// in `drops` what the arm must free, first as much as this returns of what is left of the
     /// value, then its names. It ends the block, and leaves `drops` as it was before.
     fn choose(&mut self, m: &Choice, mut body: impl FnMut(&mut Self, u32, usize)) {
         let (steps, lefts) = self.plan(m);
-        let (base, floor) = self.scope();
+        let base = self.drops.len();
         // What is left of the value where each arm begins, if it is the same everywhere.
         let mut arms: Vec<(u32, Vec<(u32, u32)>)> = m.guards.iter().map(|_| (0, vec![])).collect();
         let known = if m.temp { self.known_ways(m, &steps, &lefts) } else { vec![] };
@@ -483,7 +414,6 @@ impl Lower<'_, '_, '_> {
             self.drops.append(&mut list);
             body(self, arm, left);
         }
-        self.floor = floor;
     }
     fn has_let(&self, mut e: u32) -> bool {
         while e != NONE {
@@ -501,22 +431,9 @@ impl Lower<'_, '_, '_> {
             if !by_ref {
                 let t = self.c.vars.settle(self.c.decls[d as usize].ty);
                 self.copy(from, self.own_place(home, t), t);
-            } else {
+            } else if let Place::Ptr(l, 0) = home {
                 let at = self.address(from);
-                let to = self.own_place(home, self.c.vars.settle(self.c.decls[d as usize].ty));
-                self.store(to, Ty::Usize, at);
-                let s = &m.spots[spot as usize];
-                if self.tt.kind(s.ty) == Some(Kind::Slice) {
-                    // All of one, or what is left between others.
-                    let of = if s.part >> 28 == MIDDLE >> 28 { s.up } else { spot };
-                    let mut len = self.length_of(m, of);
-                    if of != spot {
-                        let (front, back) = ends(s.part);
-                        let less = self.constant(Ty::Usize, (front + back) as u64);
-                        len = self.plain(BinOp::Sub, Ty::Usize, len, less);
-                    }
-                    self.store(Self::part(to, 8, 1), Ty::Usize, len);
-                }
+                self.emit(Inst::Set(l, at));
             }
         }
     }
@@ -539,23 +456,11 @@ impl Lower<'_, '_, '_> {
                 self.matches(v, want, None)
             }
             Test::Decimal(list) => {
-                let ty = machine(t);
-                let a = self.load(p, ty);
+                let a = self.load(p, Ty::F64);
                 let mut all = NO_VALUE;
                 for &(op, b) in list {
-                    let b = self.constant(ty, b);
-                    let v = self.emit(Inst::Cmp { op, ty, a, b });
-                    all = if all == NO_VALUE { v } else { self.plain(BinOp::And, Ty::Bool, all, v) };
-                }
-                all
-            }
-            Test::Wide(list) => {
-                let signed = t == I128;
-                let a = self.load128(p);
-                let mut all = NO_VALUE;
-                for &(op, b) in list {
-                    let b = self.const128(b);
-                    let v = self.cmp128(op, signed, a, b);
+                    let b = self.constant(Ty::F64, b);
+                    let v = self.emit(Inst::Cmp { op, ty: Ty::F64, a, b });
                     all = if all == NO_VALUE { v } else { self.plain(BinOp::And, Ty::Bool, all, v) };
                 }
                 all
@@ -640,8 +545,7 @@ impl Lower<'_, '_, '_> {
     pub(super) fn choose_between(&mut self, n: Node, goal: Goal) {
         let word = |l: &Self, arm: u32, k: u32| l.p.extra[(n.b + 3 * arm + k) as usize];
         let arms: Vec<(u32, u32)> = (0..n.c).map(|i| (word(self, i, 0), word(self, i, 1))).collect();
-        // As a condition, it ends all that is in it.
-        let (before, floor) = if let Goal::To(_) = goal { (self.drops.len(), self.floor) } else { self.scope() };
+        let before = self.drops.len();
         let m = self.prepare(n.a, &arms);
         // References to what is left of the value may be in the result.
         let base = self.drops.len();
@@ -663,7 +567,6 @@ impl Lower<'_, '_, '_> {
             }
         });
         match goal { Goal::To(_) => self.place_label(join), Goal::Fork(..) => self.drops.truncate(before) }
-        self.floor = floor;
     }
     /// `let p = x` as a condition.
     pub(super) fn fits(&mut self, n: Node, yes: Label, no: Label, all: usize) {
@@ -684,14 +587,7 @@ impl Lower<'_, '_, '_> {
         let (fits, mut names) = (self.label(), vec![]);
         let mut rest = vec![];
         self.choose(&m, |l, arm, left| {
-            if arm == 1 {
-                // The temporary values are gone before the `else`.
-                let rest = l.free_from(temps);
-                l.expr(n.c, To::Nowhere);
-                l.drops.truncate(temps);
-                l.drops.extend(rest);
-                return l.drops.truncate(base);
-            }
+            if arm == 1 { l.expr(n.c, To::Nowhere); l.drops.truncate(base); return }
             names = l.drops.split_off(base + left);
             rest = l.drops.split_off(base);
             if n.c != NONE { l.jump(fits) }
@@ -699,7 +595,6 @@ impl Lower<'_, '_, '_> {
         if n.c != NONE { self.place_label(fits) }
         for o in &mut rest { o.lasts = n.flags & HELD != 0 }
         self.drops.append(&mut rest);
-        if n.flags & HELD != 0 && m.loud { self.drops[base - 1].lasts = true }
         self.unwind(temps);
         for o in &mut self.drops[temps..] { o.lasts = false }
         self.drops.append(&mut names);
@@ -723,13 +618,8 @@ impl Lower<'_, '_, '_> {
         self.set_way(out, ret, !option as u32);
         if !option {
             let ((from, e), (at, _)) = (self.field(p, t, 1), self.field(out, ret, 1));
-            if n.b != NONE {
-                self.homes[n.c as usize] = from;
-                self.expr_into(n.b, at, self.field(out, ret, 1).1);
-            } else {
-                self.copy(from, at, e);
-                if is_place { self.forget(from, e) }
-            }
+            self.copy(from, at, e);
+            if is_place { self.forget(from, e) }
         }
         self.landed(out, ret, To::Return);
         self.place_label(some);
@@ -739,27 +629,15 @@ impl Lower<'_, '_, '_> {
 
     /// `x as T` for an enum without values in it.
     pub(super) fn number_of_variant(&mut self, n: Node) -> Value {
-        let (t, to) = (self.ty(n.a), machine(n.op as Tv));
-        let p = self.place(n.a, false);
-        let tag = self.shape(t).tag;
-        let v = self.load(p, tag);
-        self.variant_number(v, t, to)
-    }
-    /// The same as an `i64`, for casts of a unit enum to `i128`/`u128`.
-    pub(super) fn number_of_variant_i64(&mut self, n: Node) -> Value {
         let t = self.ty(n.a);
+        let to = machine(n.op as Tv);
+        let numbers: Vec<i64> = self.tt.as_struct(t).map_or(vec![], |s| self.tt.variants_of(s).iter().map(|v| v.number as i64).collect());
         let p = self.place(n.a, false);
         let tag = self.shape(t).tag;
-        let v = self.load(p, tag);
-        self.variant_number(v, t, Ty::I64)
-    }
-    /// The number that the declaration gives a variant, of which this is the place in the list.
-    pub(super) fn variant_number(&mut self, mut v: Value, t: Tv, to: Ty) -> Value {
-        let tag = self.shape(t).tag;
-        let numbers: Vec<i64> = self.tt.as_struct(t).map_or(vec![], |s| self.tt.variants_of(s).iter().map(|v| v.number as i64).collect());
         // How much more than its place in the list the number of a variant is.
         let more = |i: usize| numbers[i].wrapping_sub(i as i64);
         let same = (1..numbers.len()).all(|i| more(i) == more(0));
+        let mut v = self.load(p, tag);
         if same && more(0) == 0 { return if tag == to { v } else { self.emit(Inst::Cast { from: tag, to, a: v }) } }
         let by = if same { self.constant(Ty::I64, more(0) as u64) } else {
             let held = self.keep_as(v, tag);
@@ -800,14 +678,8 @@ fn next(m: &Choice, mut left: Left, lefts: &mut Vec<Left>) -> u32 {
 /// about as many rows as possible.
 fn pick<'m>(m: &'m Choice, left: &Left, row: u32, tests: &[u32]) -> (u32, &'m Test) {
     let all = &m.rows[row as usize].tests;
-    // The length of a string literal is tested before its bytes.
-    if m.spots[0].ty == REF_STR {
-        let (spot, test) = &all[tests[0] as usize];
-        return (*spot, test);
-    }
     let spot = |t: u32| all[t as usize].0;
-    // An element is only there if the length is right.
-    let above = |a: u32, s: u32| { if m.spots[a as usize].part == LENGTH { let up = m.spots[a as usize].up; let mut s = s; while s != 0 && m.spots[s as usize].up != up { s = m.spots[s as usize].up } return s != 0 && s != a } let mut s = s; while s != 0 { s = m.spots[s as usize].up; if s == a { return true } } false };
+    let above = |a: u32, s: u32| { let mut s = s; while s != 0 { s = m.spots[s as usize].up; if s == a { return true } } false };
     let score = |s: u32| left.iter().filter(|(row, tests)| tests.iter().any(|t| m.rows[*row as usize].tests[*t as usize].0 == s)).count();
     let mut best = (tests[0], 0);
     if tests.len() > 1 {

@@ -12,8 +12,6 @@ fn grown(cap: usize, need: usize) -> usize {
     let most = if need > twice { need } else { twice };
     if most < 4 { 4 } else { most }
 }
-// Of bytes there are at least 8.
-fn grown_bytes(cap: usize, need: usize) -> usize { grown(cap, if need < 8 { 8 } else { need }) }
 // The same for one element more.
 fn doubled(cap: usize) -> usize { if cap < 2 { 4 } else { cap * 2 } }
 // Room for `cap` elements of `size` bytes, neither of which is 0. What is at `at` moves
@@ -35,16 +33,6 @@ fn reserve(count: usize, size: usize) -> usize {
     if count == 0 || size == 0 { return 0; }
     if count > 9223372036854775807 / size { overflow() }
     fresh(count * size)
-}
-// Room for `more` elements of `size` bytes in the list whose address, capacity and length are at `list`.
-fn widen(list: usize, more: usize, size: usize) {
-    let cap = load_usize(list + 8);
-    let len = load_usize(list + 16);
-    if size == 0 || cap - len >= more { return; }
-    if more > 9223372036854775807 / size - len { overflow() }
-    let new = if size == 1 { grown_bytes(cap, len + more) } else { grown(cap, len + more) };
-    store_usize(list, resize(load_usize(list), new, size));
-    store_usize(list + 8, new);
 }
 fn fresh(bytes: usize) -> usize {
     let to = malloc(bytes);
@@ -68,7 +56,7 @@ fn free_all(at: usize, count: usize) {
 // Let the lists that begin at `at` and then every `size` bytes own nothing.
 fn forget(at: usize, count: usize, size: usize) {
     let mut i = 0;
-    while i < count { store_usize(at + i * size, 0); i += 1; }
+    while i < count { store_usize(at + i * size + 8, 0); i += 1; }
 }
 // Copies of such a list, whose elements have elements of `size` bytes.
 fn copy_all(at: usize, count: usize, size: usize) -> usize {
@@ -162,93 +150,6 @@ fn in_table(table: usize, c: u32) -> bool {
     }
     low & 1 != 0
 }
-fn is_uppercase(c: u32) -> bool { if c < 128 { is_upper(c) } else { in_table(upper(), c) } }
-fn is_lowercase(c: u32) -> bool { if c < 128 { is_lower(c) } else { in_table(lower(), c) } }
-// What a character becomes in the other case. The table has three numbers for each run of characters: the
-// first, the one after the last, and twice how far it is plus 2^22; if that is odd, only every second one is meant.
-fn case_of(table: usize, c: u32) -> u32 {
-    let mut low = 0;
-    let mut high = entry(table, 0) as usize / 3;
-    while low < high {
-        let middle = (low + high) / 2;
-        if entry(table, middle * 3 + 1) <= c { low = middle + 1; } else { high = middle; }
-    }
-    if low == 0 { return c; }
-    let at = low * 3 - 2;
-    let from = entry(table, at);
-    let far = entry(table, at + 2);
-    if c >= entry(table, at + 1) || c - from & far & 1 != 0 { c } else { c + far / 2 - (1 << 21) }
-}
-// Store what a character becomes, which is up to three, at `to`. Gives how many.
-fn upper_case(c: u32, to: usize) -> usize {
-    if c < 128 { store_u32(to, to_upper(c)); return 1; }
-    let table = upper_long();
-    let count = entry(table, 0) as usize;
-    let mut i = 1;
-    while i < count {
-        if entry(table, i) == c {
-            let mut n = 1;
-            while n < 4 && entry(table, i + n) != 0 { store_u32(to + n * 4 - 4, entry(table, i + n)); n += 1; }
-            return n - 1;
-        }
-        i += 4;
-    }
-    store_u32(to, case_of(upper_of(), c));
-    1
-}
-fn lower_case(c: u32, to: usize) -> usize {
-    if c == 304 { store_u32(to, 105); store_u32(to + 4, 775); return 2; }
-    store_u32(to, if c < 128 { to_lower(c) } else { case_of(lower_of(), c) });
-    1
-}
-// Is there a letter with a case before the offset `i`, and none after the character there?
-fn ends_word(at: usize, n: usize, i: usize) -> bool {
-    let mut p = at + i;
-    let mut found = false;
-    while p > at {
-        p = before(p);
-        let c = decode(p);
-        if !in_table(case_ignorable(), c) { found = in_table(cased(), c); break; }
-    }
-    if !found { return false; }
-    p = at + i + 2;
-    while p < at + n {
-        let c = decode(p);
-        if !in_table(case_ignorable(), c) { return !in_table(cased(), c); }
-        p += char_len(c);
-    }
-    true
-}
-fn upper_all(out: usize, at: usize, n: usize) {
-    let to = malloc(12);
-    let mut p = at;
-    while p < at + n {
-        let b = load_u8(p) as u32;
-        if b < 128 { put_char(out, to_upper(b)); p += 1; continue; }
-        let c = decode(p);
-        p += char_len(c);
-        let count = upper_case(c, to);
-        let mut i = 0;
-        while i < count { put_char(out, load_u32(to + i * 4)); i += 1; }
-    }
-    free(to);
-}
-fn lower_all(out: usize, at: usize, n: usize) {
-    let to = malloc(12);
-    let mut p = at;
-    while p < at + n {
-        let b = load_u8(p) as u32;
-        if b < 128 { put_char(out, to_lower(b)); p += 1; continue; }
-        let c = decode(p);
-        // The `s` at the end of a Greek word is another one.
-        if c == 931 { put_char(out, if ends_word(at, n, p - at) { 962 } else { 963 }); p += 2; continue; }
-        p += char_len(c);
-        let count = lower_case(c, to);
-        let mut i = 0;
-        while i < count { put_char(out, load_u32(to + i * 4)); i += 1; }
-    }
-    free(to);
-}
 
 // -------------------------------------------------------------- Text
 
@@ -282,56 +183,19 @@ fn copy_bytes(to: usize, from: usize, n: usize) {
 // Offset of the first such byte that is at `from` or later, or the largest usize.
 fn find_byte(at: usize, n: usize, byte: u8, from: usize) -> usize {
     let mut i = from;
-    let all = byte as u64 * 0x0101010101010101;
     while i + 8 <= n {
         // Which of eight bytes are 0 once `byte` is taken off all? The lowest bit that is set
         // is the highest of the first one.
-        let x = load_u64(at + i) ^ all;
+        let x = load_u64(at + i) ^ byte as u64 * 0x0101010101010101;
         let zero = x - 0x0101010101010101 & !x & 0x8080808080808080;
-        if zero != 0 {
-            // Subtracting one flips every bit through the first match's
-            // high bit. Sum one bit per changed byte except the first.
-            let changed = (zero - 1 ^ zero) & 0x0101010101010100;
-            return i + (changed * 0x0101010101010101 >> 56) as usize;
-        }
+        if zero != 0 { return i + ((zero - 1 & !zero & 0x0101010101010101) * 0x0101010101010101 >> 56) as usize - 1; }
         i += 8;
-        // It is not near: 16 at a time.
-        while i + 16 <= n {
-            let x = load_u64(at + i) ^ all;
-            let y = load_u64(at + i + 8) ^ all;
-            if (x - 0x0101010101010101 & !x | y - 0x0101010101010101 & !y) & 0x8080808080808080 != 0 { break; }
-            i += 16;
-        }
     }
     while i < n {
         if load_u8(at + i) == byte { return i; }
         i += 1;
     }
     18446744073709551615
-}
-// Offset of the last one, or the largest usize.
-fn rfind_byte(at: usize, n: usize, byte: u8) -> usize {
-    let mut i = n;
-    let all = byte as u64 * 0x0101010101010101;
-    while i >= 8 {
-        let x = load_u64(at + i - 8) ^ all;
-        if (x - 0x0101010101010101 & !x) & 0x8080808080808080 != 0 { break; }
-        i -= 8;
-    }
-    while i > 0 {
-        i -= 1;
-        if load_u8(at + i) == byte { return i; }
-    }
-    18446744073709551615
-}
-fn count_byte(at: usize, n: usize, byte: u8) -> usize {
-    let mut count = 0;
-    let mut i = 0;
-    while i < n {
-        if load_u8(at + i) == byte { count += 1; }
-        i += 1;
-    }
-    count
 }
 fn same_text(a: usize, n: usize, b: usize, m: usize) -> bool { n == m && same_bytes(a, b, n) }
 // Negative, 0 or positive.
@@ -350,30 +214,14 @@ fn bad_cut(at: usize, n: usize, from: usize, to: usize, closed: bool) -> bool {
 // Offset of the first match that starts at `from` or later, or the largest usize.
 fn find(a: usize, n: usize, b: usize, m: usize, from: usize) -> usize {
     if m == 0 { return if from <= n { from } else { 18446744073709551615 }; }
-    if m > n || from > n - m { return 18446744073709551615; }
+    if m > n { return 18446744073709551615; }
     let first = load_u8(b);
-    if m == 1 { return find_byte(a, n, first, from); }
-    let last = load_u8(b + m - 1);
     let mut i = from;
-    // Reject eight starts at once if no position can match both ends.
-    // Borrow between bytes may give extra candidates, never hide a match.
-    while i + 8 <= n - m + 1 {
-        let x = load_u64(a + i) ^ first as u64 * 0x0101010101010101;
-        let y = load_u64(a + i + m - 1) ^ last as u64 * 0x0101010101010101;
-        let mut hits = x - 0x0101010101010101 & !x & (y - 0x0101010101010101) & !y & 0x8080808080808080;
-        while hits != 0 {
-            let changed = (hits - 1 ^ hits) & 0x0101010101010100;
-            let k = i + (changed * 0x0101010101010101 >> 56) as usize;
-            if same_bytes(a + k, b, m) { return k; }
-            hits &= hits - 1;
-        }
-        i += 8;
-    }
-    while i <= n - m {
-        if load_u8(a + i) == first && same_bytes(a + i, b, m) { return i; }
+    loop {
+        i = find_byte(a, n - m + 1, first, i);
+        if i > n || same_bytes(a + i, b, m) { return i; }
         i += 1;
     }
-    18446744073709551615
 }
 // Where to look for the next match after one at `i`.
 fn after_match(a: usize, n: usize, i: usize, m: usize) -> usize {
@@ -383,15 +231,9 @@ fn after_match(a: usize, n: usize, i: usize, m: usize) -> usize {
 fn trim_start(at: usize, n: usize) -> usize {
     let mut i = 0;
     while i < n {
-        let b = load_u8(at + i);
-        if b < 128 {
-            if b != 32 && b - 9 >= 5 { return i; }
-            i += 1;
-        } else {
-            let c = decode(at + i);
-            if !is_white(c) { return i; }
-            i += char_len(c);
-        }
+        let c = decode(at + i);
+        if !is_white(c) { return i; }
+        i += char_len(c);
     }
     i
 }
@@ -409,15 +251,9 @@ fn trim_end(at: usize, n: usize) -> usize {
 fn word_end(at: usize, n: usize) -> usize {
     let mut i = 0;
     while i < n {
-        let b = load_u8(at + i);
-        if b < 128 {
-            if b == 32 || b - 9 < 5 { return i; }
-            i += 1;
-        } else {
-            let c = decode(at + i);
-            if is_white(c) { return i; }
-            i += char_len(c);
-        }
+        let c = decode(at + i);
+        if is_white(c) { return i; }
+        i += char_len(c);
     }
     i
 }
@@ -435,17 +271,6 @@ fn splits_char(at: usize, n: usize, i: usize) -> bool { if i < n { load_u8(at + 
 fn count_chars(at: usize, n: usize) -> usize {
     let mut count = 0;
     let mut i = 0;
-    // One bit for each byte that begins a character, of four words at once.
-    while i + 32 <= n {
-        let a = load_u64(at + i);
-        let b = load_u64(at + i + 8);
-        let c = load_u64(at + i + 16);
-        let d = load_u64(at + i + 24);
-        let ab = ((!a >> 7 | a >> 6) & 0x0101010101010101) + ((!b >> 7 | b >> 6) & 0x0101010101010101);
-        let cd = ((!c >> 7 | c >> 6) & 0x0101010101010101) + ((!d >> 7 | d >> 6) & 0x0101010101010101);
-        count += ((ab + cd) * 0x0101010101010101 >> 56) as usize;
-        i += 32;
-    }
     while i < n {
         if load_u8(at + i) & 0xC0 != 0x80 { count += 1; }
         i += 1;
@@ -472,7 +297,7 @@ fn room(out: usize, more: usize) {
     let cap = load_usize(out + 8);
     let len = load_usize(out + 16);
     if cap - len >= more { return; }
-    let new = grown_bytes(cap, len + more);
+    let new = grown(cap, len + more);
     store_usize(out, lengthen(load_usize(out), new));
     store_usize(out + 8, new);
 }
@@ -483,7 +308,7 @@ fn put(out: usize, at: usize, n: usize) {
     store_usize(out + 16, len + n);
 }
 fn put_char(out: usize, c: u32) {
-    room(out, if c < 0x80 { 1 } else { 4 });
+    room(out, 4);
     let len = load_usize(out + 16);
     store_usize(out + 16, len + encode(c, load_usize(out) + len));
 }
@@ -565,10 +390,8 @@ fn put_i64(out: usize, v: i64) {
     let mut left = if v < 0 { store_u8(at, 45); at += 1; 0 - v as u64 } else { v as u64 };
     // How many digits? They come last first. The largest number has 19.
     let mut n = 1;
-    let mut high = left;
-    while high >= 10000 { high /= 10000; n += 4; }
-    if high >= 100 { n += 2; high /= 100; }
-    if high >= 10 { n += 1; }
+    let mut more = 10u64;
+    while left >= more && n < 19 { n += 1; more *= 10; }
     at += n;
     store_usize(out + 16, at - load_usize(out));
     while left >= 100 {
@@ -595,16 +418,6 @@ fn put_f64_debug(out: usize, v: f64) {
     room(out, 352);
     let len = load_usize(out + 16);
     store_usize(out + 16, len + debug_f64(v, load_usize(out) + len));
-}
-fn put_f32(out: usize, v: f32) {
-    room(out, 352);
-    let len = load_usize(out + 16);
-    store_usize(out + 16, len + format_f32(v, load_usize(out) + len));
-}
-fn put_f32_debug(out: usize, v: f32) {
-    room(out, 352);
-    let len = load_usize(out + 16);
-    store_usize(out + 16, len + debug_f32(v, load_usize(out) + len));
 }
 // In base 2, 8 or 16, whose digits have `bits` bits. `ten` is the letter for ten.
 fn put_radix(out: usize, v: u64, bits: u64, ten: u32, prefix: bool) {
@@ -698,13 +511,11 @@ fn digit_char(d: u32) -> u32 { if d < 10 { 48 + d } else { 87 + d } }
 // Offset of the last match, or the largest usize.
 fn rfind(a: usize, n: usize, b: usize, m: usize) -> usize {
     if m > n { return 18446744073709551615; }
-    if m == 0 { return n; }
-    // How many starts are left to look at.
-    let mut left = n - m + 1;
+    let mut i = n - m;
     loop {
-        let i = rfind_byte(a, left, load_u8(b));
-        if i > n || same_bytes(a + i, b, m) { return i; }
-        left = i;
+        if same_bytes(a + i, b, m) { return i; }
+        if i == 0 { return 18446744073709551615; }
+        i -= 1;
     }
 }
 // These write 0 to `wrong`, or 1 more than the number of what is wrong. `most` is the largest
@@ -761,9 +572,6 @@ fn parse_f64(at: usize, n: usize, wrong: usize) -> f64 {
     let v = strtod(copy, 0);
     free(copy);
     v
-}
-fn parse_f32(at: usize, n: usize, wrong: usize) -> f32 {
-    parse_f64(at, n, wrong) as f32
 }
 // `inf`, `infinity` or `nan`
 fn is_named(at: usize, n: usize) -> bool {
@@ -965,714 +773,6 @@ fn cut_message(out: usize, at: usize, n: usize, from: usize, to: usize, closed: 
     say(out, " of string)");
 }
 
-// -------------------------------------------------------------- Formatters
-
-// A `Formatter` has the address of a String, flags, what fills the space, the width, and the
-// precision, each of 8 bytes. The flags: 1 `+`, 2 `0`, 4 `#`, 8 it has a width, 16 it has a
-// precision, 32 to the left, 64 in the middle, 128 to the right.
-fn text_len(out: usize) -> usize { load_usize(out + 16) }
-fn is_pretty(f: usize) -> bool { load_usize(f + 8) & 4 != 0 }
-// What begins at `start` is complete. `skip`: a number has a prefix of so many bytes.
-fn fmt_done(f: usize, start: usize, number: bool, skip: usize) {
-    let out = load_usize(f);
-    let flags = load_usize(f + 8);
-    if flags == 0 { return; }
-    if !number && flags & 16 != 0 { shorten(out, start, load_usize(f + 32)); }
-    if number && flags & 1 != 0 { put_plus(out, start); }
-    if flags & 8 == 0 { return; }
-    let width = load_usize(f + 24);
-    if number && flags & 2 != 0 { return zeros(out, start, width, skip); }
-    let side = if flags & 32 != 0 { 0 } else if flags & 64 != 0 { 1 } else if flags & 128 != 0 || number { 2 } else { 0 };
-    pad(out, start, width, load_usize(f + 16) as u32, side);
-}
-fn fmt_text(f: usize, at: usize, n: usize) {
-    let out = load_usize(f);
-    let start = text_len(out);
-    put(out, at, n);
-    fmt_done(f, start, false, 0);
-}
-fn fmt_bool(f: usize, v: bool) {
-    let out = load_usize(f);
-    let start = text_len(out);
-    put_bool(out, v);
-    fmt_done(f, start, false, 0);
-}
-fn fmt_char(f: usize, c: u32, debug: bool) {
-    let out = load_usize(f);
-    if debug { return put_debug_char(out, c); }
-    let start = text_len(out);
-    put_char(out, c);
-    fmt_done(f, start, false, 0);
-}
-fn fmt_i64(f: usize, v: i64) {
-    let out = load_usize(f);
-    let start = text_len(out);
-    put_i64(out, v);
-    fmt_done(f, start, true, 0);
-}
-fn fmt_u64(f: usize, v: u64) {
-    let out = load_usize(f);
-    let start = text_len(out);
-    put_u64(out, v);
-    fmt_done(f, start, true, 0);
-}
-fn fmt_f64(f: usize, v: f64, debug: bool) {
-    let out = load_usize(f);
-    let start = text_len(out);
-    if load_usize(f + 8) & 16 != 0 { put_fixed(out, v, load_usize(f + 32)) } else if debug { put_f64_debug(out, v) } else { put_f64(out, v) }
-    fmt_done(f, start, true, 0);
-}
-fn fmt_f32(f: usize, v: f32, debug: bool) {
-    let out = load_usize(f);
-    let start = text_len(out);
-    if load_usize(f + 8) & 16 != 0 { put_fixed(out, v as f64, load_usize(f + 32)) } else if debug { put_f32_debug(out, v) } else { put_f32(out, v) }
-    fmt_done(f, start, true, 0);
-}
-fn fmt_quoted(f: usize, at: usize, n: usize) { put_debug(load_usize(f), at, n) }
-fn fmt_fault(f: usize, kind: u8, what: usize, debug: bool) {
-    let out = load_usize(f);
-    let start = text_len(out);
-    put_fault(out, kind, what, debug);
-    if !debug { return fmt_done(f, start, false, 0); }
-    if what == 2 || !is_pretty(f) { return; }
-    // Break the line after the `{` and before the `}`.
-    let open = find_byte(load_usize(out), text_len(out), 123, start);
-    let to = gap(out, open + 1, 4);
-    store_u8(to, 10);
-    memset(to + 1, 32, 4);
-    store_usize(out + 16, text_len(out) - 2);
-    say(out, ",\n}");
-}
-// So much text as it is.
-fn fmt_put(f: usize, at: usize, n: usize) { put(load_usize(f), at, n) }
-// Begin a part of a list or map (0), tuple (1) or struct (2), and give where it begins.
-fn item(f: usize, first: bool, kind: u32) -> usize {
-    let out = load_usize(f);
-    let pretty = is_pretty(f);
-    if first {
-        if kind == 1 { put_char(out, 40); }
-        if kind == 2 { if pretty { say(out, " {") } else { say(out, " { ") } }
-        if pretty { put_char(out, 10); }
-    } else if !pretty { say(out, ", "); }
-    text_len(out)
-}
-// A part is complete. With `{:#?}` it gets lines of its own, which stand further in.
-fn item_done(f: usize, start: usize) {
-    if !is_pretty(f) { return; }
-    let out = load_usize(f);
-    say(out, ",\n");
-    let len = text_len(out);
-    let mut lines = 0;
-    let mut i = start;
-    while i < len { if load_u8(load_usize(out) + i) == 10 { lines += 1; } i += 1; }
-    room(out, 4 * lines);
-    // From the end on, so that everything moves only once.
-    let at = load_usize(out);
-    let mut to = len + 4 * lines;
-    store_usize(out + 16, to);
-    i = len;
-    while i > start {
-        let mut from = i - 1;
-        while from > start && load_u8(at + from - 1) != 10 { from -= 1; }
-        to -= i - from;
-        memmove(at + to, at + from, i - from);
-        to -= 4;
-        memset(at + to, 32, 4);
-        i = from;
-    }
-}
-// After the last part of a tuple or struct. `comma`: it is a tuple with only one.
-fn items_done(f: usize, kind: u32, comma: bool) {
-    let out = load_usize(f);
-    let pretty = is_pretty(f);
-    if kind == 2 { return if pretty { put_char(out, 125) } else { say(out, " }") }; }
-    if comma && !pretty { put_char(out, 44); }
-    put_char(out, 41);
-}
-// Half-to-even rounding check for ASCII digits in `at[0..n]` cut at `end` (where `end >= 1` and `at[end - 1]` is a digit).
-fn should_round(at: usize, end: usize, n: usize) -> bool {
-    let next = load_u8(at + end);
-    if next != 53 { return next > 53; }
-    let mut i = end + 1;
-    while i < n { if load_u8(at + i) != 48 { return true; } i += 1; }
-    load_u8(at + end - 1) & 1 != 0
-}
-// A number with so many digits after the point.
-fn put_fixed(out: usize, v: f64, digits: usize) {
-    let start = text_len(out);
-    room(out, 1500);
-    let to = load_usize(out) + start;
-    if digits == 0 { return store_usize(out + 16, start + fixed_0(v, to)); }
-    if digits == 1 { return store_usize(out + 16, start + fixed_1(v, to)); }
-    if digits == 2 { return store_usize(out + 16, start + fixed_2(v, to)); }
-    if digits == 3 { return store_usize(out + 16, start + fixed_3(v, to)); }
-    if digits == 4 { return store_usize(out + 16, start + fixed_4(v, to)); }
-    if digits == 5 { return store_usize(out + 16, start + fixed_5(v, to)); }
-    if digits == 6 { return store_usize(out + 16, start + fixed_6(v, to)); }
-    // This many show all that there is in any number.
-    let n = fixed_all(v, to);
-    store_usize(out + 16, start + n);
-    let point = find_byte(to, n, 46, 0);
-    if point >= n { return; }
-    if digits >= n - point - 1 { return put_many(out, 48, digits + point + 1 - n); }
-    let end = point + 1 + digits;
-    store_usize(out + 16, start + end);
-    if !should_round(to, end, n) { return; }
-    // Round up.
-    let mut i = end;
-    while i > 0 {
-        i -= 1;
-        let c = load_u8(to + i);
-        if c == 45 { i += 1; break; }
-        if c == 57 { store_u8(to + i, 48); } else if c != 46 { return store_u8(to + i, c + 1); }
-    }
-    store_u8(gap(out, start + i, 1), 49);
-}
-// Turn a plain decimal (no exponent) already written at `out[start..len]` into `{:e}` / `{:E}`.
-fn finish_exp(out: usize, start: usize, has_prec: bool, prec: usize, upper: bool) {
-    let len = text_len(out);
-    let at = load_usize(out);
-    let mut p = start;
-    if p < len && load_u8(at + p) == 45 { p += 1; }
-    if p >= len { return; }
-    let first_c = load_u8(at + p);
-    if first_c < 48 || first_c > 57 { return; }
-    let mut point = len;
-    let mut first = len;
-    let mut i = p;
-    while i < len {
-        let c = load_u8(at + i);
-        if c == 46 { point = i; } else if first == len && c > 48 && c <= 57 { first = i; }
-        i += 1;
-    }
-    let e_ch: u32 = if upper { 69 } else { 101 };
-    if first == len {
-        store_usize(out + 16, p);
-        put_char(out, 48);
-        if has_prec && prec > 0 {
-            put_char(out, 46);
-            put_many(out, 48, prec);
-        }
-        put_char(out, e_ch);
-        put_char(out, 48);
-        return;
-    }
-    let mut exp: i64 = if first < point { (point - first - 1) as i64 } else { -((first - point) as i64) };
-    let mut nd = 0;
-    i = first;
-    while i < len {
-        let c = load_u8(at + i);
-        if c != 46 { store_u8(at + p + nd, c); nd += 1; }
-        i += 1;
-    }
-    if !has_prec {
-        while nd > 1 && load_u8(at + p + nd - 1) == 48 { nd -= 1; }
-        store_usize(out + 16, p + nd);
-        if nd > 1 { store_u8(gap(out, p + 1, 1), 46); }
-        put_char(out, e_ch);
-        put_i64(out, exp);
-        return;
-    }
-    let keep = prec + 1;
-    if keep >= nd {
-        store_usize(out + 16, p + nd);
-        if keep > nd { put_many(out, 48, keep - nd); }
-    } else {
-        if should_round(at + p, keep, nd) {
-            let mut k = keep;
-            let mut carry = true;
-            while k > 0 {
-                k -= 1;
-                let c = load_u8(at + p + k);
-                if c == 57 { store_u8(at + p + k, 48); } else { store_u8(at + p + k, c + 1); carry = false; break; }
-            }
-            if carry { store_u8(at + p, 49); exp += 1; }
-        }
-        store_usize(out + 16, p + keep);
-    }
-    if prec > 0 { store_u8(gap(out, p + 1, 1), 46); }
-    put_char(out, e_ch);
-    put_i64(out, exp);
-}
-fn put_f64_exp(out: usize, v: f64, has_prec: bool, prec: usize, upper: bool) {
-    let start = text_len(out);
-    if has_prec {
-        room(out, 1500);
-        let n = fixed_all(v, load_usize(out) + start);
-        store_usize(out + 16, start + n);
-    } else {
-        put_f64(out, v);
-    }
-    finish_exp(out, start, has_prec, prec, upper);
-}
-fn put_f32_exp(out: usize, v: f32, has_prec: bool, prec: usize, upper: bool) {
-    let start = text_len(out);
-    if has_prec {
-        room(out, 1500);
-        let n = fixed_all(v as f64, load_usize(out) + start);
-        store_usize(out + 16, start + n);
-    } else {
-        put_f32(out, v);
-    }
-    finish_exp(out, start, has_prec, prec, upper);
-}
-fn put_i64_exp(out: usize, v: i64, has_prec: bool, prec: usize, upper: bool) {
-    let start = text_len(out);
-    put_i64(out, v);
-    finish_exp(out, start, has_prec, prec, upper);
-}
-fn put_u64_exp(out: usize, v: u64, has_prec: bool, prec: usize, upper: bool) {
-    let start = text_len(out);
-    put_u64(out, v);
-    finish_exp(out, start, has_prec, prec, upper);
-}
-
-// -------------------------------------------------------------- 128-bit integers
-
-fn u128_mul_fits(a_lo: u64, a_hi: u64, b_lo: u64, b_hi: u64) -> bool {
-    if a_hi != 0 && b_hi != 0 { return false; }
-    if a_hi != 0 {
-        if umulh(a_hi, b_lo) != 0 { return false; }
-        let p = a_hi * b_lo;
-        return p + umulh(a_lo, b_lo) >= p;
-    }
-    if b_hi != 0 {
-        if umulh(b_hi, a_lo) != 0 { return false; }
-        let p = b_hi * a_lo;
-        return p + umulh(a_lo, b_lo) >= p;
-    }
-    true
-}
-fn i128_mul_fits(a_lo: u64, a_hi: u64, b_lo: u64, b_hi: u64) -> bool {
-    let neg_a = (a_hi as i64) < 0;
-    let neg_b = (b_hi as i64) < 0;
-    let am_lo = if neg_a { 0 - a_lo } else { a_lo };
-    let am_hi = if neg_a { (0 - a_hi) - if a_lo != 0 { 1 } else { 0 } } else { a_hi };
-    let bm_lo = if neg_b { 0 - b_lo } else { b_lo };
-    let bm_hi = if neg_b { (0 - b_hi) - if b_lo != 0 { 1 } else { 0 } } else { b_hi };
-    if !u128_mul_fits(am_lo, am_hi, bm_lo, bm_hi) { return false; }
-    let p_lo = am_lo * bm_lo;
-    let p_hi = umulh(am_lo, bm_lo) + am_lo * bm_hi + am_hi * bm_lo;
-    let sign_bit: u64 = 9223372036854775808;
-    if neg_a != neg_b { p_hi < sign_bit || (p_hi == sign_bit && p_lo == 0) } else { p_hi < sign_bit }
-}
-// Divide 128-bit `(hi * 2^64 + lo)` by 64-bit `d` (requires `hi < d`). Stores remainder at `rem_out`.
-fn u128_div64(hi: u64, lo: u64, d: u64, rem_out: usize) -> u64 {
-    let s = clz_64(d) as u64;
-    let dn = d << s;
-    let un64 = if s == 0 { hi } else { (hi << s) | (lo >> (64 - s)) };
-    let un10 = lo << s;
-    let dn1 = dn >> 32;
-    let dn0 = dn & 4294967295;
-    let un1 = un10 >> 32;
-    let un0 = un10 & 4294967295;
-    let b32: u64 = 4294967296;
-    let mut q1 = un64 / dn1;
-    let mut rhat = un64 - q1 * dn1;
-    while q1 >= b32 || q1 * dn0 > (rhat << 32) + un1 {
-        q1 -= 1;
-        rhat += dn1;
-        if rhat >= b32 { break; }
-    }
-    let un21 = (un64 << 32) + un1 - q1 * dn;
-    let mut q0 = un21 / dn1;
-    let mut rhat = un21 - q0 * dn1;
-    while q0 >= b32 || q0 * dn0 > (rhat << 32) + un0 {
-        q0 -= 1;
-        rhat += dn1;
-        if rhat >= b32 { break; }
-    }
-    store_u64(rem_out, ((un21 << 32) + un0 - q0 * dn) >> s);
-    (q1 << 32) | q0
-}
-// Unsigned 128-bit division: writes `[q_lo, q_hi, r_lo, r_hi]` (32 bytes) to `out`.
-fn u128_divrem(a_lo: u64, a_hi: u64, b_lo: u64, b_hi: u64, out: usize) {
-    if b_hi == 0 {
-        if a_hi == 0 {
-            store_u64(out, a_lo / b_lo);
-            store_u64(out + 8, 0);
-            store_u64(out + 16, a_lo % b_lo);
-            store_u64(out + 24, 0);
-            return;
-        }
-        let q_hi = a_hi / b_lo;
-        let r_hi = a_hi % b_lo;
-        let q_lo = u128_div64(r_hi, a_lo, b_lo, out + 16);
-        store_u64(out, q_lo);
-        store_u64(out + 8, q_hi);
-        store_u64(out + 24, 0);
-        return;
-    }
-    if a_hi < b_hi || (a_hi == b_hi && a_lo < b_lo) {
-        store_u64(out, 0);
-        store_u64(out + 8, 0);
-        store_u64(out + 16, a_lo);
-        store_u64(out + 24, a_hi);
-        return;
-    }
-    let n = clz_64(b_hi) as u64;
-    let v1 = if n == 0 { b_hi } else { (b_hi << n) | (b_lo >> (64 - n)) };
-    let a1_hi = a_hi >> 1;
-    let a1_lo = (a_hi << 63) | (a_lo >> 1);
-    let mut q = u128_div64(a1_hi, a1_lo, v1, out + 16) >> (63 - n);
-    let mut p_lo = q * b_lo;
-    let mut c1 = q * b_hi;
-    let mut mh = umulh(q, b_lo);
-    let mut p_hi = c1 + mh;
-    if umulh(q, b_hi) != 0 || p_hi < c1 || p_hi > a_hi || (p_hi == a_hi && p_lo > a_lo) {
-        q -= 1;
-        p_lo = q * b_lo;
-        c1 = q * b_hi;
-        mh = umulh(q, b_lo);
-        p_hi = c1 + mh;
-    }
-    let mut r_lo = a_lo - p_lo;
-    let mut r_hi = a_hi - p_hi - if a_lo < p_lo { 1 } else { 0 };
-    while r_hi > b_hi || (r_hi == b_hi && r_lo >= b_lo) {
-        q += 1;
-        let br = if r_lo < b_lo { 1 } else { 0 };
-        r_lo = r_lo - b_lo;
-        r_hi = r_hi - b_hi - br;
-    }
-    store_u64(out, q);
-    store_u64(out + 8, 0);
-    store_u64(out + 16, r_lo);
-    store_u64(out + 24, r_hi);
-}
-fn i128_divrem(a_lo: u64, a_hi: u64, b_lo: u64, b_hi: u64, out: usize) {
-    let neg_a = (a_hi as i64) < 0;
-    let neg_b = (b_hi as i64) < 0;
-    let am_lo = if neg_a { 0 - a_lo } else { a_lo };
-    let am_hi = if neg_a { (0 - a_hi) - if a_lo != 0 { 1 } else { 0 } } else { a_hi };
-    let bm_lo = if neg_b { 0 - b_lo } else { b_lo };
-    let bm_hi = if neg_b { (0 - b_hi) - if b_lo != 0 { 1 } else { 0 } } else { b_hi };
-    u128_divrem(am_lo, am_hi, bm_lo, bm_hi, out);
-    if neg_a != neg_b {
-        let q_lo = load_u64(out);
-        let q_hi = load_u64(out + 8);
-        store_u64(out, 0 - q_lo);
-        store_u64(out + 8, (0 - q_hi) - if q_lo != 0 { 1 } else { 0 });
-    }
-    if neg_a {
-        let r_lo = load_u64(out + 16);
-        let r_hi = load_u64(out + 24);
-        store_u64(out + 16, 0 - r_lo);
-        store_u64(out + 24, (0 - r_hi) - if r_lo != 0 { 1 } else { 0 });
-    }
-}
-fn u128_to_f64(lo: u64, hi: u64) -> f64 {
-    if hi == 0 { return lo as f64; }
-    let lz = clz_64(hi) as u64;
-    let s = 64 - lz;
-    let top = if s == 64 { hi | if lo != 0 { 1 } else { 0 } } else {
-        let shifted = (hi << lz) | (lo >> s);
-        let dropped = lo << lz;
-        shifted | if dropped != 0 { 1 } else { 0 }
-    };
-    let mut scale = 1.0f64;
-    let mut p = 2.0f64;
-    let mut k = s;
-    while k != 0 {
-        if k & 1 != 0 { scale = scale * p; }
-        p = p * p;
-        k = k >> 1;
-    }
-    (top as f64) * scale
-}
-fn i128_to_f64(lo: u64, hi: u64) -> f64 {
-    if (hi as i64) >= 0 { return u128_to_f64(lo, hi); }
-    let mlo = 0 - lo;
-    let mhi = (0 - hi) - if lo != 0 { 1 } else { 0 };
-    -u128_to_f64(mlo, mhi)
-}
-fn u128_to_f32(lo: u64, hi: u64) -> f32 {
-    if hi == 0 { return lo as f32; }
-    let lz = clz_64(hi) as u64;
-    let s = 64 - lz;
-    let top = if s == 64 { hi | if lo != 0 { 1 } else { 0 } } else {
-        let shifted = (hi << lz) | (lo >> s);
-        let dropped = lo << lz;
-        shifted | if dropped != 0 { 1 } else { 0 }
-    };
-    let mut scale = 1.0f32;
-    let mut p = 2.0f32;
-    let mut k = s;
-    while k != 0 {
-        if k & 1 != 0 { scale = scale * p; }
-        p = p * p;
-        k = k >> 1;
-    }
-    (top as f32) * scale
-}
-fn i128_to_f32(lo: u64, hi: u64) -> f32 {
-    if (hi as i64) >= 0 { return u128_to_f32(lo, hi); }
-    let mlo = 0 - lo;
-    let mhi = (0 - hi) - if lo != 0 { 1 } else { 0 };
-    -u128_to_f32(mlo, mhi)
-}
-fn f64_to_u128(x: f64, out: usize) {
-    store_f64(out, x);
-    let bits = load_u64(out);
-    if x != x || bits >> 63 != 0 {
-        store_u64(out, 0);
-        store_u64(out + 8, 0);
-        return;
-    }
-    let exp = ((bits >> 52) & 2047) as i64 - 1023;
-    if exp < 0 {
-        store_u64(out, 0);
-        store_u64(out + 8, 0);
-        return;
-    }
-    if exp >= 128 {
-        store_u64(out, 18446744073709551615);
-        store_u64(out + 8, 18446744073709551615);
-        return;
-    }
-    let mant = (bits & 4503599627370495) | 4503599627370496;
-    if exp <= 52 {
-        store_u64(out, mant >> (52 - exp) as u64);
-        store_u64(out + 8, 0);
-    } else {
-        let s = (exp - 52) as u64;
-        if s < 64 {
-            store_u64(out, mant << s);
-            store_u64(out + 8, mant >> (64 - s));
-        } else {
-            store_u64(out, 0);
-            store_u64(out + 8, mant << (s - 64));
-        }
-    }
-}
-fn f64_to_i128(x: f64, out: usize) {
-    store_f64(out, x);
-    let bits = load_u64(out);
-    if x != x {
-        store_u64(out, 0);
-        store_u64(out + 8, 0);
-        return;
-    }
-    let neg = bits >> 63 != 0;
-    let exp = ((bits >> 52) & 2047) as i64 - 1023;
-    if exp < 0 {
-        store_u64(out, 0);
-        store_u64(out + 8, 0);
-        return;
-    }
-    if exp >= 127 {
-        if neg {
-            store_u64(out, 0);
-            store_u64(out + 8, 9223372036854775808);
-        } else {
-            store_u64(out, 18446744073709551615);
-            store_u64(out + 8, 9223372036854775807);
-        }
-        return;
-    }
-    let mant = (bits & 4503599627370495) | 4503599627370496;
-    let mut lo: u64 = 0;
-    let mut hi: u64 = 0;
-    if exp <= 52 {
-        lo = mant >> (52 - exp) as u64;
-    } else {
-        let s = (exp - 52) as u64;
-        if s < 64 {
-            lo = mant << s;
-            hi = mant >> (64 - s);
-        } else {
-            hi = mant << (s - 64);
-        }
-    }
-    if neg {
-        let nlo = 0 - lo;
-        let nhi = (0 - hi) - if lo != 0 { 1 } else { 0 };
-        store_u64(out, nlo);
-        store_u64(out + 8, nhi);
-    } else {
-        store_u64(out, lo);
-        store_u64(out + 8, hi);
-    }
-}
-fn put_u64_pad19(out: usize, v: u64) {
-    let start = text_len(out);
-    put_u64(out, v);
-    let have = text_len(out) - start;
-    if have < 19 { memset(gap(out, start, 19 - have), 48, 19 - have); }
-}
-fn put_u128(out: usize, lo: u64, hi: u64) {
-    if hi == 0 { return put_u64(out, lo); }
-    room(out, 64);
-    let scratch = load_usize(out) + text_len(out) + 48;
-    let ten19: u64 = 10000000000000000000;
-    let q1_hi = hi / ten19;
-    let r1_hi = hi % ten19;
-    let q1_lo = u128_div64(r1_hi, lo, ten19, scratch);
-    let d0 = load_u64(scratch);
-    if q1_hi == 0 && q1_lo < ten19 {
-        put_u64(out, q1_lo);
-        put_u64_pad19(out, d0);
-    } else {
-        let q2 = u128_div64(q1_hi, q1_lo, ten19, scratch);
-        let d1 = load_u64(scratch);
-        put_u64(out, q2);
-        put_u64_pad19(out, d1);
-        put_u64_pad19(out, d0);
-    }
-}
-fn put_i128(out: usize, lo: u64, hi: u64) {
-    if (hi as i64) >= 0 { return put_u128(out, lo, hi); }
-    put_char(out, 45);
-    let mlo = 0 - lo;
-    let mhi = (0 - hi) - if lo != 0 { 1 } else { 0 };
-    put_u128(out, mlo, mhi);
-}
-fn put_radix128(out: usize, lo: u64, hi: u64, bits: u64, ten: u32, prefix: bool) {
-    if hi == 0 { return put_radix(out, lo, bits, ten, prefix); }
-    if prefix {
-        put_char(out, 48);
-        put_char(out, if bits == 4 { 120 } else if bits == 3 { 111 } else { 98 });
-    }
-    let mut at: u64 = 0;
-    while at + bits < 128 {
-        let next = at + bits;
-        let nz = if next >= 64 { hi >> (next - 64) != 0 } else { hi != 0 || lo >> next != 0 };
-        if !nz { break; }
-        at = next;
-    }
-    let mask = (1u64 << bits) - 1;
-    loop {
-        let d = if at >= 64 {
-            (hi >> (at - 64)) & mask
-        } else if at + bits <= 64 {
-            (lo >> at) & mask
-        } else {
-            ((lo >> at) | (hi << (64 - at))) & mask
-        } as u32;
-        put_char(out, if d < 10 { 48 + d } else { ten + d - 10 });
-        if at == 0 { break; }
-        at -= bits;
-    }
-}
-fn put_u128_exp(out: usize, lo: u64, hi: u64, has_prec: bool, prec: usize, upper: bool) {
-    let start = text_len(out);
-    put_u128(out, lo, hi);
-    finish_exp(out, start, has_prec, prec, upper);
-}
-fn put_i128_exp(out: usize, lo: u64, hi: u64, has_prec: bool, prec: usize, upper: bool) {
-    let start = text_len(out);
-    put_i128(out, lo, hi);
-    finish_exp(out, start, has_prec, prec, upper);
-}
-fn fmt_u128(f: usize, lo: u64, hi: u64) {
-    let out = load_usize(f);
-    let start = text_len(out);
-    put_u128(out, lo, hi);
-    fmt_done(f, start, true, 0);
-}
-fn fmt_i128(f: usize, lo: u64, hi: u64) {
-    let out = load_usize(f);
-    let start = text_len(out);
-    put_i128(out, lo, hi);
-    fmt_done(f, start, true, 0);
-}
-fn parse_u128(at: usize, n: usize, signed: bool, out: usize, wrong: usize) {
-    store_u32(wrong, 0);
-    store_u64(out, 0);
-    store_u64(out + 8, 0);
-    if n == 0 { store_u32(wrong, 1); return; }
-    let first = load_u8(at);
-    let minus = signed && first == 45;
-    let mut i = if minus || first == 43 { 1 } else { 0 };
-    if i == n { store_u32(wrong, 2); return; }
-    // Limit / 10 and limit % 10 for u128::MAX, i128::MAX, and |i128::MIN|:
-    // u128::MAX = (2^64-1, 2^64-1) -> tenth = (0x9999999999999999, 0x1999999999999999), last = 5
-    // i128::MAX = (2^64-1, 2^63-1) -> tenth = (0xcccccccccccccccc, 0x0ccccccccccccccc), last = 7
-    // |i128::MIN| = (0, 2^63)      -> tenth = (0xcccccccccccccccc, 0x0ccccccccccccccc), last = 8
-    let t_lo: u64 = if !signed { 11068046444225730969 } else { 14757395258967641292 };
-    let t_hi: u64 = if !signed { 1844674407370955161 } else { 922337203685477580 };
-    let last: u64 = if !signed { 5 } else if minus { 8 } else { 7 };
-    let mut v_lo: u64 = 0;
-    let mut v_hi: u64 = 0;
-    while i < n {
-        let d = load_u8(at + i) as u64 - 48;
-        if d > 9 { store_u32(wrong, 2); return; }
-        if v_hi > t_hi || (v_hi == t_hi && (v_lo > t_lo || (v_lo == t_lo && d > last))) {
-            store_u32(wrong, if minus { 4 } else { 3 });
-            return;
-        }
-        let p_lo = v_lo * 10;
-        let p_hi = umulh(v_lo, 10) + v_hi * 10;
-        let n_lo = p_lo + d;
-        v_hi = p_hi + if n_lo < p_lo { 1 } else { 0 };
-        v_lo = n_lo;
-        i += 1;
-    }
-    if minus {
-        store_u64(out, 0 - v_lo);
-        store_u64(out + 8, (0 - v_hi) - if v_lo != 0 { 1 } else { 0 });
-    } else {
-        store_u64(out, v_lo);
-        store_u64(out + 8, v_hi);
-    }
-}
-fn u128_pow(a_lo: u64, a_hi: u64, n: u32, out: usize) {
-    let mut b_lo = a_lo;
-    let mut b_hi = a_hi;
-    let mut r_lo: u64 = 1;
-    let mut r_hi: u64 = 0;
-    let mut left = n;
-    while left != 0 {
-        if left & 1 != 0 {
-            let p_lo = r_lo * b_lo;
-            let p_hi = umulh(r_lo, b_lo) + r_lo * b_hi + r_hi * b_lo;
-            r_lo = p_lo;
-            r_hi = p_hi;
-        }
-        let s_lo = b_lo * b_lo;
-        let s_hi = umulh(b_lo, b_lo) + 2 * b_lo * b_hi;
-        b_lo = s_lo;
-        b_hi = s_hi;
-        left = left >> 1;
-    }
-    store_u64(out, r_lo);
-    store_u64(out + 8, r_hi);
-}
-fn u128_pow_fits(a_lo: u64, a_hi: u64, n: u32, signed: bool) -> bool {
-    if n <= 1 { return true; }
-    if a_hi == 0 && (a_lo == 0 || a_lo == 1) { return true; }
-    if signed && a_hi == 18446744073709551615 && a_lo == 18446744073709551615 { return true; }
-    if n >= 128 { return false; }
-    let mut b_lo = a_lo;
-    let mut b_hi = a_hi;
-    let mut r_lo: u64 = 1;
-    let mut r_hi: u64 = 0;
-    let mut left = n;
-    while left != 0 {
-        if left & 1 != 0 {
-            if signed { if !i128_mul_fits(r_lo, r_hi, b_lo, b_hi) { return false; } }
-            else if !u128_mul_fits(r_lo, r_hi, b_lo, b_hi) { return false; }
-            let p_lo = r_lo * b_lo;
-            let p_hi = umulh(r_lo, b_lo) + r_lo * b_hi + r_hi * b_lo;
-            r_lo = p_lo;
-            r_hi = p_hi;
-        }
-        left = left >> 1;
-        if left != 0 {
-            if signed { if !i128_mul_fits(b_lo, b_hi, b_lo, b_hi) { return false; } }
-            else if !u128_mul_fits(b_lo, b_hi, b_lo, b_hi) { return false; }
-            let s_lo = b_lo * b_lo;
-            let s_hi = umulh(b_lo, b_lo) + 2 * b_lo * b_hi;
-            b_lo = s_lo;
-            b_hi = s_hi;
-        }
-    }
-    true
-}
-fn load_u128(at: usize) -> u128 { (load_u64(at) as u128) | ((load_u64(at + 8) as u128) << 64) }
-fn store_u128(at: usize, v: u128) { store_u64(at, v as u64); store_u64(at + 8, (v >> 64) as u64); }
-fn load_i128(at: usize) -> i128 { load_u128(at) as i128 }
-fn store_i128(at: usize, v: i128) { store_u128(at, v as u128); }
-
 // -------------------------------------------------------------- Sorting
 
 // Sort `n` texts, each of `size` bytes with its address first and its length last.
@@ -1737,25 +837,5 @@ fn swap_texts(a: usize, b: usize, size: usize) {
         store_usize(a + i, load_usize(b + i));
         store_usize(b + i, t);
         i += 8;
-    }
-}
-fn write_stderr(at: usize, len: usize) {
-    let mut p = at;
-    let mut left = len;
-    while left != 0 {
-        let chunk = if left > 1073741824 { 1073741824 } else { left };
-        let n = c_write(2, p, chunk);
-        if n > 0 {
-            p += n as usize;
-            left -= n as usize;
-        } else {
-            if n < 0 {
-                let code = load_i32(c_errno());
-                if code == 4 { continue }
-                if code == 9 { return }
-            }
-            c_exit(101);
-            return;
-        }
     }
 }

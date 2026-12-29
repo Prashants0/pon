@@ -25,12 +25,10 @@ pub const LE: u32 = 13;
 pub const LSL: u32 = 0;
 pub const LSR: u32 = 1;
 pub const ASR: u32 = 2;
-pub const ROR: u32 = 3;
 
 pub const RET: u32 = 0xD65F_03C0;
 pub const B: u32 = 0x1400_0000;
 pub const BL: u32 = 0x9400_0000;
-pub const BLR: u32 = 0xD63F_0000;
 pub const fn brk(n: u32) -> u32 { 0xD420_0000 | n << 5 }
 
 const fn sf(x: bool) -> u32 { (x as u32) << 31 }
@@ -55,7 +53,6 @@ pub const fn arith_imm(v: u64) -> Option<u32> {
 }
 
 pub const fn add_reg(x: bool, d: u32, n: u32, m: u32) -> u32 { rrr(ADD, x, d, n, m) }
-pub const fn adc(x: bool, d: u32, n: u32, m: u32) -> u32 { rrr(0x1A00_0000, x, d, n, m) }
 
 // Opcodes for `shifted`.
 pub const ADD: u32 = 0x0B00_0000;
@@ -129,14 +126,6 @@ pub const fn sdiv(x: bool, d: u32, n: u32, m: u32) -> u32 { rrr(0x1AC0_0C00, x, 
 pub const fn udiv(x: bool, d: u32, n: u32, m: u32) -> u32 { rrr(0x1AC0_0800, x, d, n, m) }
 /// Shift by register, amount taken modulo the width.
 pub const fn shift_reg(kind: u32, x: bool, d: u32, n: u32, m: u32) -> u32 { rrr(0x1AC0_2000 | kind << 10, x, d, n, m) }
-/// Rotate right by a constant below the width (`extr rd, rn, rn, #by`).
-pub const fn ror_imm(x: bool, d: u32, n: u32, by: u32) -> u32 {
-    0x1380_0000 | sf(x) | (x as u32) << 22 | n << 16 | by << 10 | n << 5 | d
-}
-pub const fn clz(x: bool, d: u32, n: u32) -> u32 { 0x5AC0_1000 | sf(x) | n << 5 | d }
-pub const fn rbit(x: bool, d: u32, n: u32) -> u32 { 0x5AC0_0000 | sf(x) | n << 5 | d }
-pub const fn rev(x: bool, d: u32, n: u32) -> u32 { (if x { 0xDAC0_0C00 } else { 0x5AC0_0800 }) | n << 5 | d }
-pub const fn rev16(x: bool, d: u32, n: u32) -> u32 { 0x5AC0_0400 | sf(x) | n << 5 | d }
 /// Shift by a constant below the width.
 pub const fn shift_imm(kind: u32, x: bool, d: u32, n: u32, by: u32) -> u32 {
     let bits = if x { 64 } else { 32 };
@@ -260,19 +249,9 @@ pub const fn fp2(op: u32, d: u32, n: u32) -> u32 { op | n << 5 | d }
 /// with a NaN. Flipping bit 0 is still the exact opposite, true with a NaN.
 pub const fn fcmp(n: u32, m: u32) -> u32 { 0x1E60_2000 | m << 16 | n << 5 }
 pub const fn fcmp_zero(n: u32) -> u32 { 0x1E60_2008 | n << 5 }
-/// Clears the double-precision bit (bit 22) for single-precision `s` instructions.
-pub const fn fp_s(op: u32, single: bool) -> u32 { if single { op & !(1 << 22) } else { op } }
-/// Float width conversion: `fcvt dd, sn` and `fcvt sd, dn`.
-pub const fn fcvt_d_s(d: u32, n: u32) -> u32 { 0x1E22_C000 | n << 5 | d }
-pub const fn fcvt_s_d(d: u32, n: u32) -> u32 { 0x1E62_4000 | n << 5 | d }
 /// Copies bits between register files.
 pub const fn fmov_dx(d: u32, n: u32) -> u32 { 0x9E67_0000 | n << 5 | d }
 pub const fn fmov_xd(d: u32, n: u32) -> u32 { 0x9E66_0000 | n << 5 | d }
-pub const fn fmov_sw(d: u32, n: u32) -> u32 { 0x1E27_0000 | n << 5 | d }
-pub const fn fmov_ws(d: u32, n: u32) -> u32 { 0x1E26_0000 | n << 5 | d }
-/// Population count per byte (`cnt vd.8b, vn.8b`) and sum across 8 bytes (`addv bd, vn.8b`).
-pub const fn cnt_8b(d: u32, n: u32) -> u32 { 0x0E20_5800 | n << 5 | d }
-pub const fn addv_8b(d: u32, n: u32) -> u32 { 0x0E31_B800 | n << 5 | d }
 /// Integer to f64.
 pub const fn cvt_to_f(signed: bool, x: bool, d: u32, n: u32) -> u32 {
     (if signed { 0x1E62_0000 } else { 0x1E63_0000 }) | sf(x) | n << 5 | d
@@ -364,7 +343,6 @@ mod tests {
         add(brk(1), "brk #1");
         add(B | 2, "b .+8");
         add(BL | 2, "bl .+8");
-        add(BLR | 8 << 5, "blr x8");
         for (cond, name) in [
             (EQ, "eq"), (NE, "ne"), (HS, "hs"), (LO, "lo"), (MI, "mi"), (VS, "vs"),
             (HI, "hi"), (LS, "ls"), (GE, "ge"), (LT, "lt"), (GT, "gt"), (LE, "le"),
@@ -399,19 +377,12 @@ mod tests {
                 }
                 add(shift_reg(kind, x, 5, 6, 7), &format!("{shift} {r}5, {r}6, {r}7"));
             }
-            add(shift_reg(ROR, x, 5, 6, 7), &format!("ror {r}5, {r}6, {r}7"));
-            add(ror_imm(x, 5, 6, 7), &format!("ror {r}5, {r}6, #7"));
-            add(clz(x, 5, 6), &format!("clz {r}5, {r}6"));
-            add(rbit(x, 5, 6), &format!("rbit {r}5, {r}6"));
-            add(rev(x, 5, 6), &format!("rev {r}5, {r}6"));
-            add(rev16(x, 5, 6), &format!("rev16 {r}5, {r}6"));
             add(madd(x, 1, 2, 3, 4), &format!("madd {r}1, {r}2, {r}3, {r}4"));
             add(msub(x, 1, 2, 3, 4), &format!("msub {r}1, {r}2, {r}3, {r}4"));
             add(sdiv(x, 1, 2, 3), &format!("sdiv {r}1, {r}2, {r}3"));
             add(udiv(x, 1, 2, 3), &format!("udiv {r}1, {r}2, {r}3"));
             add(csel(x, 1, 2, 3, LT), &format!("csel {r}1, {r}2, {r}3, lt"));
             add(csneg(x, 1, 2, 3, MI), &format!("csneg {r}1, {r}2, {r}3, mi"));
-            add(adc(x, 1, 2, 3), &format!("adc {r}1, {r}2, {r}3"));
             add(ccmp_imm(x, 4, 1, EQ), &format!("ccmp {r}4, #1, #0, eq"));
             add(cbz(x, 7) | 2 << 5, &format!("cbz {r}7, .+8"));
             add(cbnz(x, 7) | 2 << 5, &format!("cbnz {r}7, .+8"));
@@ -490,34 +461,12 @@ mod tests {
         add(fcmp_zero(9), "fcmp d9, #0.0");
         add(fmov_dx(1, 20), "fmov d1, x20");
         add(fmov_xd(1, 20), "fmov x1, d20");
-        add(fmov_sw(1, 20), "fmov s1, w20");
-        add(fmov_ws(1, 20), "fmov w1, s20");
-        add(cnt_8b(1, 20), "cnt.8b v1, v20");
-        add(addv_8b(1, 20), "addv.8b b1, v20");
-        add(fcvt_d_s(1, 20), "fcvt d1, s20");
-        add(fcvt_s_d(1, 20), "fcvt s1, d20");
-        add(fp_s(fp3(FADD, 1, 2, 3), true), "fadd s1, s2, s3");
-        add(fp_s(fp3(FSUB, 1, 2, 3), true), "fsub s1, s2, s3");
-        add(fp_s(fp3(FMUL, 1, 2, 3), true), "fmul s1, s2, s3");
-        add(fp_s(fp3(FDIV, 1, 2, 3), true), "fdiv s1, s2, s3");
-        add(fp_s(fp2(FABS, 1, 2), true), "fabs s1, s2");
-        add(fp_s(fp2(FNEG, 1, 2), true), "fneg s1, s2");
-        add(fp_s(fp2(FSQRT, 1, 2), true), "fsqrt s1, s2");
-        add(fp_s(fp2(FRINTM, 1, 2), true), "frintm s1, s2");
-        add(fp_s(fp2(FRINTP, 1, 2), true), "frintp s1, s2");
-        add(fp_s(fp2(FRINTZ, 1, 2), true), "frintz s1, s2");
-        add(fp_s(fp2(FRINTA, 1, 2), true), "frinta s1, s2");
-        add(fp_s(fcmp(2, 3), true), "fcmp s2, s3");
-        add(fp_s(fcmp_zero(2), true), "fcmp s2, #0.0");
         for x in [false, true] {
             let r = if x { "x" } else { "w" };
             for (signed, s) in [(true, "s"), (false, "u")] {
                 add(cvt_to_f(signed, x, 1, 20), &format!("{s}cvtf d1, {r}20"));
-                add(fp_s(cvt_to_f(signed, x, 1, 20), true), &format!("{s}cvtf s1, {r}20"));
                 add(cvt_from_f(signed, x, 1, 20, 0), &format!("fcvtz{s} {r}1, d20"));
-                add(fp_s(cvt_from_f(signed, x, 1, 20, 0), true), &format!("fcvtz{s} {r}1, s20"));
                 add(cvt_from_f(signed, x, 1, 20, 24), &format!("fcvtz{s} {r}1, d20, #24"));
-                add(fp_s(cvt_from_f(signed, x, 1, 20, 24), true), &format!("fcvtz{s} {r}1, s20, #24"));
             }
         }
         // Every floating-point immediate there is.

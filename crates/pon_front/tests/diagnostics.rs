@@ -51,18 +51,6 @@ fn names() {
     check("fn f(a: i32, «a»: i32) {}", &["duplicate-name"], "");
 }
 
-/// Two types with the same name do not look the same in a message.
-#[test]
-fn same_names() {
-    let says = |src: &str, text: &str| { let d = compile(src).map(|_| ()).unwrap_err(); assert_eq!(d[0].message, text, "{src}") };
-    says("mod a { pub struct X; } mod b { pub struct X; } fn main() { let x: a::X = b::X; }", "expected `a::X`, found `b::X`");
-    says("mod a { pub struct X; } struct X; fn main() { let x: a::X = X; }", "expected `a::X`, found `X`");
-    says("mod a { pub mod c { pub struct X; } } mod b { pub mod c { pub struct X; } } fn main() { let x: Vec<a::c::X> = vec![b::c::X]; }", "expected `a::c::X`, found `b::c::X`");
-    says("mod a { pub struct X; } mod b { pub struct Y; } fn main() { let x: a::X = b::Y; }", "expected `X`, found `Y`");
-    says("struct Ordering; fn main() { let x: Ordering = 1.cmp(&2); }", "expected `Ordering`, found `std::cmp::Ordering`");
-    says("use std::rc::Rc; fn main() { let x: i32 = Rc::new(true); }", "expected `i32`, found `Rc<bool>`");
-}
-
 #[test]
 fn mutability_and_initialisation() {
     check("fn f() { let x = 1; «x = 2»; }", &["missing-mut"], "fn f() { let mut x = 1; x = 2; }");
@@ -109,7 +97,7 @@ fn syntax() {
     check("fn f() { println!(\"a«}»\"); }", &["format-string"], "fn f() { println!(\"a}}\"); }");
     check("fn f() { «println!(\"{} {}\", 1)»; }", &["format-arguments"], "");
     check("fn f() { println!(\"a«\\q»\"); }", &["bad-escape"], "");
-    check("fn f() -> i32 { i32::«DIGITS» }", &["unsupported"], "");
+    check("fn f() -> i32 { i32::«BITS» }", &["unsupported"], "");
     check("fn f() { let x = 1; «/// doc»\n }", &["doc-comment"], "fn f() { let x = 1; // doc\n }");
 }
 
@@ -162,13 +150,11 @@ fn several_independent_errors() {
 
 #[test]
 fn no_follow_on_errors() {
-    check("use std::rc::Rc; struct User { name: «Rc<dyn std::any::Any>», age: u32 } struct Db { users: Vec<User>, best: Option<u32> } fn oldest(db: &Db) -> u32 { db.users.iter().map(|u| u.age).max().unwrap_or(0) } fn find(db: &Db, i: usize) -> u32 { db.users.get(i).map(|u| u.age).unwrap_or(1) } fn take(db: &mut Db) -> u32 { db.best.take().unwrap_or(2) } fn main() { let mut db = Db { users: vec![User { name: Rc::new(3), age: 3 }], best: None }; println!(\"{} {} {}\", oldest(&db), find(&db, 0), take(&mut db)); }", &["unsupported"], "");
-    check("struct S { w: u16 } fn f(s: S) { let _ = s.«size»().min(4); let x = s.«size»(); let _ = x.max(1); }", &["unknown-method", "unknown-method"], "!");
     // One mistake, used many times.
     check("fn f() -> i32 { let a = «b»; let c = a + 1; if a > c { return a; } a.wrapping_add(c) }", &["unknown-variable"], "");
     check("fn f() -> i32 { let a = \"s\"; let c = «-a»; c + 1 }", &["bad-operator"], "");
     check("fn f() -> i32 { let a = «g»(1); a }", &["unknown-function"], "");
-    check("fn f() -> i32 { let a: «f16» = 1.0; let b: i32 = a; b }", &["unsupported"], "");
+    check("fn f() -> i32 { let a: «u128» = 1; let b: i32 = a; b }", &["unsupported"], "");
     check("fn f(c: bool) -> i32 { let a = if c { «b» } else { 1 }; a }", &["unknown-variable"], "");
     check("fn f(x: i32) -> i32 { let a = x * «z»; let b: bool = a; 1 }", &["unknown-variable"], "");
 }
@@ -176,13 +162,14 @@ fn no_follow_on_errors() {
 #[test]
 fn unsupported_features_are_named() {
     for (src, word) in [
-        ("fn f() { let a = 1.0f16; }", "f16"),
-
+        ("struct S;", "struct"), ("use a::b;", "use"), ("fn f<T>(a: T) {}", "generic"),
+        ("fn f(a: [i32; 2]) { let [a, b] = a; }", "slices"), ("fn f() { 'a: loop {} }", "label"),
+        ("fn f() { let a = 1.0f32; }", "f32"), ("fn f() { let a = |x| x; }", "closure"), ("fn f<'a>(a: &mut &'a str) {}", "reference"),
         ("fn f() { let a = const { 5 + 1 }; }", "`const`"),
-        ("#[track_caller] fn f() {}", "#[test]"),
-        ("fn f() { println!(\"{:x?}\", 1); }", "{:x?}"),
-        ("fn f(v: &Vec<i32>) -> usize { v.capacity() }", "capacity"),
-        ("fn f() { let a = c\"x\"; }", "C strings"),
+        ("#[must_use] fn f() {}", "#[test]"), ("struct A<T> {}", "generic"), ("impl A for B {}", "trait"), ("struct A(i32);", "without field names"), ("fn f() { (1, 2) < (3, 4); }", "(integer, integer)"), ("fn f(o: Option<i32>) { o.map(|x| x); }", "closure"),
+        ("fn f(a: i32) { a.leading_zeros(); }", "leading_zeros"), ("fn f() { println!(\"{:#?}\", 1.0); }", "{:#?}"), ("fn f() { println!(\"{:1$}\", 1, 2); }", "width"),
+        ("fn f(mut v: Vec<i32>) { v.drain(..); }", "drain"), ("fn f(v: &Vec<i32>) { let n = v.iter().count(); }", "iter"), ("fn f(v: &Vec<i32>) -> usize { v.capacity() }", "capacity"),
+        ("fn f(s: &str) { s.lines(); }", "lines"), ("fn f() { let a = b\"x\"; }", "byte strings"),
     ] {
         let d = compile(src).err().unwrap_or_else(|| panic!("accepted {src}"));
         assert!(d.iter().any(|d| d.code == "unsupported" && d.message.contains(word)), "{src}: {d:?}");
@@ -191,8 +178,8 @@ fn unsupported_features_are_named() {
 
 #[test]
 fn scanning_continues_after_errors() {
-    check("type S = i32;\nfn ok() {}\nfn f(a: «*i32») {}\nstatic «mut» X: i32 = { 1 };\nfn ok2() {}\nfn «ok»() {}",
-        &["unsupported", "unsupported", "duplicate-name"], "");
+    check("«type» S = i32;\nfn ok() {}\nfn f(a: «*i32») {}\n«static» X: i32 = { 1 };\nfn ok2() {}\nfn «ok»() {}",
+        &["unsupported", "unsupported", "unsupported", "duplicate-name"], "");
     check("fn a() «{» if true {\nfn b(x: «*i8») {}\nfn c() {}", &["unclosed-brace", "unsupported"], "");
     check("fn a() { println!(«\"»a); }\nfn b(x: «*i8») { println!(\"b\"); }", &["unclosed-string", "unsupported"], "");
     check("fn a() {} «}»\nfn b(x: «*i8») {}", &["unexpected-close-brace", "unsupported"], "");
@@ -214,12 +201,7 @@ fn items_are_described_exactly() {
 fn tests_cannot_be_called_from_other_functions() {
     let src = "#[test] fn t() {} #[test] fn u() { t(); } fn f() { t(); }";
     let d = compile(src).err().unwrap();
-    assert_eq!((d.len(), d[0].code, d[0].start), (1, "only-for-tests", 51));
-    // Nothing else of the tests either, but they can use each other.
-    check("#[cfg(test)] fn t() {} fn f() { «t»(); }", &["only-for-tests"], "");
-    check("mod a { #[cfg(test)] pub fn t() {} } use a::«t»; fn main() {}", &["only-for-tests"], "");
-    check("#[cfg(test)] use std::collections::«HashMap»; fn f(m: HashMap<i32, i32>) {}", &["unsupported"], "");
-    if let Err(d) = compile("#[test] fn t() {} #[cfg(test)] fn h() { t(); } #[cfg(test)] mod m { #[test] fn u() { super::h(); } }") { panic!("{d:?}") }
+    assert_eq!((d.len(), d[0].code, d[0].start), (1, "call-to-test", 51));
 }
 
 #[test]
@@ -229,19 +211,4 @@ fn equal_text_gives_equal_ir() {
     let one = compile(&format!("{f}\n{g}")).ok().unwrap();
     let two = compile(&format!("\n\n\n{f}\n{g}")).ok().unwrap();
     assert_eq!(one.fns, two.fns);
-}
-
-/// Brackets are matched before macros are expanded, with the same words.
-#[test]
-fn brackets_around_macros() {
-    for (src, code) in [
-        ("macro_rules! a «{» () => { 1 }\nfn main() { a!(); }\n", "unclosed-brace"),
-        ("macro_rules! a { () => { 1 } }\nfn main() «{» a!();\n", "unclosed-brace"),
-        ("macro_rules! a { () => { 1 } }\nfn main() { a!«(»", "syntax"),
-        ("macro_rules! a { () => { 1 } }\nfn main() { a!(«}»\n", "syntax"),
-        ("macro_rules! a { () => { 1 } }\nfn main() { a!(); }«}»\n", "unexpected-close-brace"),
-        ("mod a «{» //! About a\nfn main() {}\n", "unclosed-brace"),
-    ] {
-        check(src, &[code], "");
-    }
 }

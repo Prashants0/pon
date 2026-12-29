@@ -16,11 +16,8 @@ pub enum Ty {
     U32,
     I64,
     U64,
-    I128,
-    U128,
     Isize,
     Usize,
-    F32,
     F64,
     Bool,
     Unit,
@@ -47,7 +44,7 @@ pub enum Ty {
     Fail(u8),
 }
 pub const FAILS: [&str; 3] = ["std::num::ParseIntError", "std::num::ParseFloatError", "std::str::ParseBoolError"];
-pub const INTS: [Ty; 12] = [Ty::I32, Ty::U32, Ty::I64, Ty::U64, Ty::Usize, Ty::I8, Ty::U8, Ty::I16, Ty::U16, Ty::Isize, Ty::I128, Ty::U128];
+pub const INTS: [Ty; 10] = [Ty::I32, Ty::U32, Ty::I64, Ty::U64, Ty::Usize, Ty::I8, Ty::U8, Ty::I16, Ty::U16, Ty::Isize];
 
 type Kept<T> = Mutex<Option<HashSet<&'static T>>>;
 /// Parts of types are kept forever, so that types stay plain values; there are few.
@@ -110,11 +107,8 @@ impl Ty {
             Ty::U32 => "u32",
             Ty::I64 => "i64",
             Ty::U64 => "u64",
-            Ty::I128 => "i128",
-            Ty::U128 => "u128",
             Ty::Isize => "isize",
             Ty::Usize => "usize",
-            Ty::F32 => "f32",
             Ty::F64 => "f64",
             Ty::Bool => "bool",
             Ty::Unit => "()",
@@ -133,9 +127,6 @@ impl Ty {
     }
     pub fn is_int(self) -> bool {
         INTS.contains(&self)
-    }
-    pub fn is_float(self) -> bool {
-        matches!(self, Ty::F32 | Ty::F64)
     }
     /// Types with parts, or that own memory.
     pub fn big(self) -> bool {
@@ -192,29 +183,24 @@ impl Ty {
         }
     }
     pub fn signed(self) -> bool {
-        matches!(self, Ty::I8 | Ty::I16 | Ty::I32 | Ty::I64 | Ty::I128 | Ty::Isize)
+        matches!(self, Ty::I8 | Ty::I16 | Ty::I32 | Ty::I64 | Ty::Isize)
     }
     pub fn bits(self) -> u32 {
         match self {
             Ty::I8 | Ty::U8 => 8,
             Ty::I16 | Ty::U16 => 16,
             Ty::I32 | Ty::U32 => 32,
-            Ty::I128 | Ty::U128 => 128,
             _ => 64,
         }
     }
     pub fn min(self) -> i128 {
-        if self.signed() { if self == Ty::I128 { i128::MIN } else { -(1i128 << (self.bits() - 1)) } } else { 0 }
+        if self.signed() { -(1i128 << (self.bits() - 1)) } else { 0 }
     }
     pub fn max(self) -> i128 {
-        if matches!(self, Ty::I128 | Ty::U128) { i128::MAX } else { (1i128 << (self.bits() - self.signed() as u32)) - 1 }
-    }
-    pub fn max_u128(self) -> u128 {
-        if self == Ty::U128 { u128::MAX } else { self.max() as u128 }
+        (1i128 << (self.bits() - self.signed() as u32)) - 1
     }
     /// Keep the low bits, as `as` and the wrapping methods do.
     pub fn wrap(self, v: i128) -> i128 {
-        if self.bits() == 128 { return v }
         let m = v & ((1i128 << self.bits()) - 1);
         if self.signed() && m >> (self.bits() - 1) == 1 { m - (1i128 << self.bits()) } else { m }
     }
@@ -438,7 +424,7 @@ pub struct Arm {
 pub enum Expr {
     /// `suffix` says whether the type is written; `style` picks base and underscores.
     /// For F64 `v` holds the bits.
-    Lit { v: u128, ty: Ty, suffix: bool, style: u8 },
+    Lit { v: u64, ty: Ty, suffix: bool, style: u8 },
     Bool(bool),
     Unit,
     /// A variable. For a reference parameter it stands for the reference or for what it
@@ -681,7 +667,7 @@ impl Expr {
     pub fn block_like(&self) -> bool {
         matches!(self, Expr::Match(..) | Expr::Block(_) | Expr::If(..) | Expr::Loop(_) | Expr::While(..) | Expr::For(..))
     }
-    pub fn lit(v: u128, ty: Ty) -> Expr {
+    pub fn lit(v: u64, ty: Ty) -> Expr {
         Expr::Lit { v, ty, suffix: true, style: 0 }
     }
     /// Whether it names a place in memory rather than making a value.
@@ -913,8 +899,7 @@ impl Prog {
         let sum = |from: Regs, all: &mut dyn Iterator<Item = Ty>| all.map(|t| self.scalars(t)).fold(from, |a, b| (a.0 + b.0, a.1 + b.1));
         match t {
             Ty::Unit => (0, 0),
-            Ty::F32 | Ty::F64 => (0, 1),
-            Ty::I128 | Ty::U128 => (2, 0),
+            Ty::F64 => (0, 1),
             // Of an enum all variants count, though some may share.
             Ty::S(s) => self.get(s).map_or((0, 0), |s| sum(((!s.variants.is_empty()) as usize, 0), &mut s.all_fields().map(|f| f.ty))),
             Ty::O(t) => sum((1, 0), &mut [*t].into_iter()),
@@ -1414,14 +1399,13 @@ impl Printer {
     }
     fn bare(&mut self, e: &Expr, ind: usize) -> String {
         match e {
-            Expr::Lit { v, ty: Ty::F64, suffix, style } => decimal(f64::from_bits(*v as u64), *suffix, *style),
-            Expr::Lit { v, ty: Ty::F32, suffix, style } => decimal_f32(f32::from_bits(*v as u32), *suffix, *style),
+            Expr::Lit { v, ty: Ty::F64, suffix, style } => decimal(f64::from_bits(*v), *suffix, *style),
             Expr::Lit { v, ty, suffix, style } => literal(*v, *ty, *suffix, *style),
             Expr::Bool(b) => b.to_string(),
             Expr::Unit => "()".into(),
             Expr::Var(v) => var_name(*v),
             Expr::Const(c) => self.name(*c),
-            Expr::Known(t, k) => format!("{}{}::{}", if *k >= 6 { if *t == Ty::F32 { "std::f32::" } else { "std::f64::" } } else { "" }, if *k >= 6 { "consts" } else { t.name() }, KNOWN[*k as usize]),
+            Expr::Known(t, k) => format!("{}{}::{}", if *k >= 6 { "std::f64::" } else { "" }, if *k >= 6 { "consts" } else { t.name() }, KNOWN[*k as usize]),
             Expr::Neg(a) => format!("-{}", self.expr(a, 11, ind)),
             Expr::Not(a) => format!("!{}", self.expr(a, 11, ind)),
             Expr::Deref(a) => format!("*{}", self.expr(a, 11, ind)),
@@ -1521,7 +1505,7 @@ impl Printer {
                 // Comparisons do not chain.
                 let mut l = self.expr(a, if p == 3 { 4 } else { p }, ind);
                 // `x as u32 < y` would start generic arguments.
-                if matches!(op, Op::Lt | Op::Shl) && INTS.iter().chain(&[Ty::F32, Ty::F64]).any(|t| l.ends_with(&format!("as {}", t.name()))) {
+                if matches!(op, Op::Lt | Op::Shl) && INTS.iter().chain(&[Ty::F64]).any(|t| l.ends_with(&format!("as {}", t.name()))) {
                     l = format!("({l})");
                 }
                 let (s1, s2) = (self.sp(), self.sp());
@@ -1605,11 +1589,7 @@ impl Printer {
             }
             Expr::Assert(c, m) => format!("assert!({}{})", self.args([&**c], ind).trim_end_matches(','), self.last(m, ind)),
             Expr::AssertCmp(eq, a, b, m) => format!("assert_{}!({}{})", if *eq { "eq" } else { "ne" }, self.args([&**a, &**b], ind).trim_end_matches(','), self.last(m, ind)),
-            Expr::Panic(m) => {
-                let plain = m.iter().all(|p| matches!(p, Part::Text(_)));
-                let name = if self.extra(400) { ["unreachable", "todo", "unimplemented"][self.extra(500) as usize + self.extra(500) as usize] } else { "panic" };
-                if plain && self.extra(500) { format!("{name}!()") } else { format!("{name}!({})", self.message(m, ind)) }
-            }
+            Expr::Panic(m) => format!("panic!({})", self.message(m, ind)),
             Expr::Exit(a) => format!("std::process::exit({})", self.args([&**a], ind)),
         }
     }
@@ -1648,7 +1628,7 @@ fn group(s: String, n: usize) -> String {
     out
 }
 
-fn literal(v: u128, ty: Ty, suffix: bool, style: u8) -> String {
+fn literal(v: u64, ty: Ty, suffix: bool, style: u8) -> String {
     let mut s = match style {
         1 => format!("0x{v:x}"),
         2 => format!("0x{}", group(format!("{v:X}"), 4)),
@@ -1689,26 +1669,6 @@ fn decimal(v: f64, suffix: bool, style: u8) -> String {
     };
     if suffix {
         s.push_str(if style % 2 == 0 && style > 0 { "_f64" } else { "f64" });
-    }
-    s
-}
-
-fn decimal_f32(v: f32, suffix: bool, style: u8) -> String {
-    let s = format!("{v:?}");
-    let whole = s.strip_suffix(".0").filter(|w| !w.contains('e'));
-    let mut s = match (style, whole) {
-        (1, Some(w)) if !suffix => format!("{w}."),
-        (1 | 2, Some(w)) if suffix => w.into(),
-        (3, _) => format!("{v:e}"),
-        (4, _) => format!("{v:E}"),
-        (5, Some(w)) => group(w.into(), 3) + ".0",
-        (6, Some(w)) => format!("{w}.0e+0"),
-        (7, _) if !s.contains('e') => s + "00",
-        (8, Some(w)) => format!("0{w}.0_0"),
-        _ => s,
-    };
-    if suffix {
-        s.push_str(if style % 2 == 0 && style > 0 { "_f32" } else { "f32" });
     }
     s
 }

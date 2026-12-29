@@ -141,7 +141,7 @@ fn b<T>(e: T) -> Box<T> {
 fn bin(op: Op, x: Expr, y: Expr) -> Expr {
     Expr::Bin(op, b(x), b(y))
 }
-fn num(v: u128, ty: Ty) -> Expr {
+fn num(v: u64, ty: Ty) -> Expr {
     Expr::Lit { v, ty, suffix: false, style: 0 }
 }
 
@@ -152,23 +152,22 @@ pub fn literal(r: &mut Rng, ty: Ty) -> Expr {
         Ty::Bool => return Expr::Bool(r.chance(50)),
         Ty::Unit => return Expr::Unit,
         Ty::F64 => return float_literal(r),
-        Ty::F32 => return f32_literal(r),
         _ => {}
     }
-    let (max, bits) = (ty.max_u128(), ty.bits());
-    let mut v: u128 = match r.weighted(&[35, 20, 20, 25]) {
-        0 => r.below(12) as u128,
-        1 => max - r.below(3) as u128,
-        2 => (1u128 << r.below(bits as usize)).wrapping_sub(1).wrapping_add(r.below(3) as u128),
-        _ => if bits == 128 { ((r.next() as u128) | ((r.next() as u128) << 64)) >> r.below(128) } else { (r.next() >> r.below(64)) as u128 },
+    let (max, bits) = (ty.max(), ty.bits());
+    let mut v = match r.weighted(&[35, 20, 20, 25]) {
+        0 => r.below(12) as i128,
+        1 => max - r.below(3) as i128,
+        2 => (1i128 << r.below(bits as usize)) - 1 + r.below(3) as i128,
+        _ => (r.next() >> r.below(64)) as i128,
     };
     let neg = ty.signed() && r.chance(35);
-    let top = if neg { max.saturating_add(1) } else { max };
+    let top = if neg { max + 1 } else { max };
     if v > top {
         v &= max;
     }
     let style = if r.chance(70) { 0 } else { r.below(10) as u8 };
-    let e = Expr::Lit { v, ty, suffix: r.chance(25), style };
+    let e = Expr::Lit { v: v as u64, ty, suffix: r.chance(25), style };
     // `-0` and the lowest value are included on purpose.
     if neg { Expr::Neg(b(e)) } else { e }
 }
@@ -188,25 +187,7 @@ fn float_literal(r: &mut Rng) -> Expr {
     };
     let v = if v.is_finite() { v } else { 0.5 };
     let style = if r.chance(60) { 0 } else { r.below(9) as u8 };
-    let e = Expr::Lit { v: v.to_bits() as u128, ty: Ty::F64, suffix: r.chance(15), style };
-    if r.chance(25) { Expr::Neg(b(e)) } else { e }
-}
-
-fn f32_literal(r: &mut Rng) -> Expr {
-    let v: f32 = match r.weighted(&[40, 20, 10, 12, 10, 8]) {
-        0 => r.below(12) as f32 / [1.0, 2.0, 4.0][r.below(3)],
-        1 => r.below(100_000) as f32 / [10.0, 100.0, 1000.0][r.below(3)],
-        2 => 0.0,
-        3 => {
-            let v = 2f32.powi([7, 8, 15, 16, 23, 24, 31, 32][r.below(8)]);
-            [v, v - 1.0, v + 1.0, v - 0.5, v + 0.5][r.below(5)]
-        }
-        4 => *r.pick(&[1e-3, 1e7, 1e15, 1e16, 1e21, 1e-7, 1e35, 1e-35, 1.4e-45, f32::MAX, f32::MIN_POSITIVE, 0.1, 0.3, 1e38]),
-        _ => f32::from_bits(r.next() as u32 & !(1 << 31)),
-    };
-    let v = if v.is_finite() { v } else { 0.5 };
-    let style = if r.chance(60) { 0 } else { r.below(9) as u8 };
-    let e = Expr::Lit { v: v.to_bits() as u128, ty: Ty::F32, suffix: r.chance(25), style };
+    let e = Expr::Lit { v: v.to_bits(), ty: Ty::F64, suffix: r.chance(15), style };
     if r.chance(25) { Expr::Neg(b(e)) } else { e }
 }
 
@@ -252,15 +233,14 @@ impl Gen<'_> {
     fn scalar(&mut self) -> Ty {
         match self.r.below(100) {
             0..14 => Ty::Bool,
-            14..21 => Ty::F64,
-            21..26 => Ty::F32,
+            14..26 => Ty::F64,
             26..33 => Ty::Char,
             33..38 => Ty::Text,
             _ => self.int(),
         }
     }
     fn int(&mut self) -> Ty {
-        INTS[self.r.weighted(&[18, 11, 9, 9, 14, 5, 8, 5, 5, 6, 5, 5])]
+        INTS[self.r.weighted(&[20, 12, 10, 10, 16, 6, 9, 5, 6, 6])]
     }
     /// Any type a variable may have.
     fn ty(&mut self) -> Ty {
@@ -398,7 +378,7 @@ impl Gen<'_> {
         // The place is written twice for `.len()`, so its own indexes may not do anything.
         let look = !has_effect(of) && !inside;
         let n = match len {
-            Len::Array(n) if self.r.chance(80) || !look => num(n as u128, Ty::Usize),
+            Len::Array(n) if self.r.chance(80) || !look => num(n as u64, Ty::Usize),
             Len::Slice | Len::Vector if !look => num(1, Ty::Usize),
             _ => Expr::Len(b(of.clone())),
         };
@@ -407,7 +387,7 @@ impl Gen<'_> {
             0..40 => {
                 // Others may be shorter than the literal says, or just as long.
                 let n = if let Len::Array(n) = len { n } else if self.r.chance(80) { 1 } else { 5 };
-                num(self.r.below(n) as u128, Ty::Usize)
+                num(self.r.below(n) as u64, Ty::Usize)
             }
             40..80 if d > 0 && self.budget > 0 => {
                 self.budget -= 1;
@@ -486,8 +466,7 @@ impl Gen<'_> {
                 2 => self.call(Ty::Unit, d).unwrap_or(Expr::Unit),
                 _ => Expr::Block(self.block(Ty::Unit, d - 1, 2)),
             },
-            Ty::F64 => self.float(Ty::F64, d),
-            Ty::F32 => self.float(Ty::F32, d),
+            Ty::F64 => self.float(d),
             Ty::Char => self.character(d),
             Ty::Text => self.static_text(d),
             Ty::Str => self.string(d),
@@ -504,7 +483,7 @@ impl Gen<'_> {
         }
         if ty == Ty::Bool && self.r.chance(85) {
             // Compare some variable rather than write `true` everywhere.
-            let t = if self.r.chance(12) { Ty::F64 } else if self.r.chance(10) { Ty::F32 } else { self.int() };
+            let t = if self.r.chance(20) { Ty::F64 } else { self.int() };
             if let Some(v) = self.var(t) {
                 return bin(*self.r.pick(&CMP), v, literal(self.r, t));
             }
@@ -518,8 +497,8 @@ impl Gen<'_> {
                 return Expr::Const(*self.r.pick(&c));
             }
         }
-        if self.r.chance(6) && (ty.is_int() || ty.is_float()) {
-            return Expr::Known(ty, self.r.below(if ty.is_float() { KNOWN.len() } else { 2 }) as u8);
+        if self.r.chance(6) && (ty.is_int() || ty == Ty::F64) {
+            return Expr::Known(ty, self.r.below(if ty == Ty::F64 { KNOWN.len() } else { 2 }) as u8);
         }
         literal(self.r, ty)
     }
@@ -575,7 +554,7 @@ impl Gen<'_> {
             // The condition runs first, and may move things. With one, the earlier value lives in
             // one block and is used in another.
             let when = self.r.chance(35).then(|| self.expr(Ty::Bool, d - 1));
-            let mut c = self.spots(Use::Write, &|t| t.is_int() || matches!(t, Ty::Bool | Ty::F32 | Ty::F64));
+            let mut c = self.spots(Use::Write, &|t| t.is_int() || matches!(t, Ty::Bool | Ty::F64));
             c.retain(|x| x.at.0 == s.at.0 && x.at.1.starts_with(&s.at.1));
             let mut stmts = vec![];
             if !c.is_empty() {
@@ -631,13 +610,13 @@ impl Gen<'_> {
     fn small(&mut self, ty: Ty, d: u32) -> Expr {
         let tiny = ty.bits() == 8;
         match self.r.below(4) {
-            0 => num(self.r.below(if tiny { 12 } else { 100 }) as u128, ty),
+            0 => num(self.r.below(if tiny { 12 } else { 100 }) as u64, ty),
             1 => {
-                let m = if tiny { 7 } else { *self.r.pick(&[7u128, 10, 97, 1000]) };
+                let m = if tiny { 7 } else { *self.r.pick(&[7u64, 10, 97, 1000]) };
                 bin(Op::Rem, self.expr(ty, d), num(m, ty))
             }
             _ => {
-                let m = if tiny { *self.r.pick(&[1u128, 7, 15]) } else { *self.r.pick(&[1u128, 7, 15, 31, 255, 1023]) };
+                let m = if tiny { *self.r.pick(&[1u64, 7, 15]) } else { *self.r.pick(&[1u64, 7, 15, 31, 255, 1023]) };
                 let style = if self.r.chance(30) { 1 } else { 0 };
                 bin(Op::And, self.expr(ty, d), Expr::Lit { v: m, ty, suffix: false, style })
             }
@@ -666,9 +645,9 @@ impl Gen<'_> {
                 let x = self.expr(ty, d1);
                 let y = if self.r.chance(80) {
                     match self.r.below(3) {
-                        0 => num(1 + self.r.below(if ty.bits() == 8 { 100 } else { 300 }) as u128, ty),
+                        0 => num(1 + self.r.below(if ty.bits() == 8 { 100 } else { 300 }) as u64, ty),
                         1 => bin(Op::Or, self.small(ty, d1), num(1, ty)),
-                        _ if ty.signed() => Expr::Neg(b(num(2 + self.r.below(30) as u128, ty))),
+                        _ if ty.signed() => Expr::Neg(b(num(2 + self.r.below(30) as u64, ty))),
                         _ => num(1 << self.r.below(ty.bits().min(32) as usize - 1), ty),
                     }
                 } else {
@@ -687,9 +666,9 @@ impl Gen<'_> {
                 // The amount may have any integer type.
                 let by = self.int();
                 let y = match self.r.below(20) {
-                    0..9 => num(self.r.below(ty.bits() as usize) as u128, by),
-                    9..18 => bin(Op::And, self.expr(by, d1), num(ty.bits() as u128 - 1, by)),
-                    18 => num(ty.bits() as u128 - 1 + self.r.below(3) as u128, by),
+                    0..9 => num(self.r.below(ty.bits() as usize) as u64, by),
+                    9..18 => bin(Op::And, self.expr(by, d1), num(ty.bits() as u64 - 1, by)),
+                    18 => num(ty.bits() as u64 - 1 + self.r.below(3) as u64, by),
                     _ => self.expr(by, d1),
                 };
                 bin(op, x, y)
@@ -710,8 +689,7 @@ impl Gen<'_> {
                 }
                 let from = match self.r.below(100) {
                     0..12 => Ty::Bool,
-                    12..24 => Ty::F64,
-                    24..32 => Ty::F32,
+                    12..32 => Ty::F64,
                     32..42 => Ty::Char,
                     _ => self.int(),
                 };
@@ -736,8 +714,8 @@ impl Gen<'_> {
             _ => self.leaf(ty),
         }
     }
-    fn float(&mut self, t: Ty, d: u32) -> Expr {
-        let d1 = d - 1;
+    fn float(&mut self, d: u32) -> Expr {
+        let (d1, t) = (d - 1, Ty::F64);
         match self.r.weighted(&[10, 40, 6, 14, 18, 5, 12, 6, 4, 2]) {
             0 => self.leaf(t),
             1 => {
@@ -747,15 +725,11 @@ impl Gen<'_> {
             }
             2 => Expr::Neg(b(self.expr(t, d1))),
             3 => {
-                let from = if self.r.chance(30) { if t == Ty::F32 { Ty::F64 } else { Ty::F32 } } else { self.int() };
+                let from = self.int();
                 Expr::Cast(b(self.expr(from, d1)), t)
             }
-            4 => {
-                let m = if t == Ty::F32 { self.r.weighted(&[8, 8, 6, 6, 6, 8]) } else { self.r.weighted(&[8, 8, 6, 6, 6, 8, 2, 2, 2, 2, 2, 2, 2]) } as u8;
-                Expr::Math(m, b(self.expr(t, d1)), None)
-            }
-            5 if t == Ty::F64 => Expr::Math(13 + self.r.below(2) as u8, b(self.expr(t, d1)), Some(b(self.expr(t, d1)))),
-            5 => self.leaf(t),
+            4 => Expr::Math(self.r.weighted(&[8, 8, 6, 6, 6, 8, 2, 2, 2, 2, 2, 2, 2]) as u8, b(self.expr(t, d1)), None),
+            5 => Expr::Math(13 + self.r.below(2) as u8, b(self.expr(t, d1)), Some(b(self.expr(t, d1)))),
             6 => self.call(t, d).unwrap_or_else(|| self.leaf(t)),
             7 => self.if_value(t, d1),
             8 => Expr::Block(self.block(t, d1, 2)),
@@ -767,7 +741,7 @@ impl Gen<'_> {
         match self.r.weighted(&[8, 34, 10, 10, 10, 8, 5, 6, 3, 8, 14, 12]) {
             0 => self.leaf(Ty::Bool),
             1 => {
-                let ty = if self.r.chance(12) { Ty::F64 } else if self.r.chance(10) { Ty::F32 } else { self.int() };
+                let ty = if self.r.chance(20) { Ty::F64 } else { self.int() };
                 let op = *self.r.pick(&CMP);
                 let mut read = None;
                 let n = self.moved.len();
@@ -933,7 +907,7 @@ impl Gen<'_> {
             return None;
         }
         let f = &self.fns[*self.r.pick(&c)];
-        let count = f.counter().map(|i| num(self.r.below(6) as u128, f.params[i].ty));
+        let count = f.counter().map(|i| num(self.r.below(6) as u64, f.params[i].ty));
         Some(self.apply(f, count, d - 1))
     }
     /// A call with random arguments, except for the counter of a recursive function.
@@ -1032,7 +1006,7 @@ impl Gen<'_> {
         }
         let ty = s.ty;
         let before = self.moved.clone();
-        if !(ty.is_int() || ty.is_float() || ty == Ty::Bool) || self.r.chance(35) {
+        if !(ty.is_int() || ty == Ty::F64 || ty == Ty::Bool) || self.r.chance(35) {
             // `x = f(x)` may move `x` even in a loop, as it comes back at once.
             let old = std::mem::replace(&mut self.refill, (!s.at.1.contains(&Step::Item)).then(|| s.at.clone()));
             let x = self.expr(ty, d);
@@ -1052,7 +1026,7 @@ impl Gen<'_> {
         }
         let (op, x) = if ty == Ty::Bool {
             (*self.r.pick(&[Op::And, Op::Or, Op::Xor]), self.expr(ty, d))
-        } else if ty.is_float() {
+        } else if ty == Ty::F64 {
             (*self.r.pick(&[Op::Add, Op::Sub, Op::Mul, Op::Div, Op::Rem]), self.expr(ty, d))
         } else {
             let ops = [Op::Add, Op::Sub, Op::Mul, Op::Div, Op::Rem, Op::And, Op::Or, Op::Xor, Op::Shl, Op::Shr];
@@ -1060,7 +1034,7 @@ impl Gen<'_> {
             let rhs = match op {
                 Op::Shl | Op::Shr => {
                     let by = self.int();
-                    num(self.r.below(ty.bits() as usize) as u128, by)
+                    num(self.r.below(ty.bits() as usize) as u64, by)
                 }
                 Op::Div | Op::Rem => bin(Op::Or, self.small(ty, d), num(1, ty)),
                 Op::Add | Op::Sub | Op::Mul => self.small(ty, d),
@@ -1106,7 +1080,7 @@ impl Gen<'_> {
         self.nested(|g| {
             let ty = g.int();
             let i = g.name();
-            let k = [1, 2, 3, 5, 9, 17][g.r.below(6)] as u128;
+            let k = [1, 2, 3, 5, 9, 17][g.r.below(6)] as u64;
             let down = value.is_none() && g.r.chance(20);
             let start = if down { num(k, ty) } else { num(0, ty) };
             let mut stmts = vec![Stmt::Let { v: i, mutable: true, ty, typed: g.r.chance(40), init: Some(start) }];
@@ -1179,20 +1153,20 @@ impl Gen<'_> {
             let (x, y) = match self.r.below(10) {
                 // Up to and over the edges of the type.
                 0 => {
-                    let k = self.r.below(3) as u128;
-                    let top = ty.max_u128();
+                    let k = self.r.below(3) as u64;
+                    let top = ty.max() as u64;
                     (Expr::Lit { v: top - k, ty, suffix: false, style: 0 }, if self.r.chance(50) { Expr::Known(ty, 0) } else { num(top, ty) })
                 }
-                1 if ty.signed() => (Expr::Neg(b(num(1 + self.r.below(4) as u128, ty))), num(self.r.below(4) as u128, ty)),
+                1 if ty.signed() => (Expr::Neg(b(num(1 + self.r.below(4) as u64, ty))), num(self.r.below(4) as u64, ty)),
                 2 => (self.small(ty, d.min(1)), self.small(ty, d.min(1))),
                 3 if ty == Ty::Usize => match self.choose(Use::Read, &|t| t.item().is_some()) {
                     Some(s) => (num(0, ty), Expr::Len(b(self.place(&s, 0)))),
                     None => (num(0, ty), num(3, ty)),
                 },
                 4 => (num(0, ty), bin(Op::And, self.expr(ty, d.min(2)), num(7, ty))),
-                _ => (num(self.r.below(3) as u128, ty), num(self.r.below(9) as u128, ty)),
+                _ => (num(self.r.below(3) as u64, ty), num(self.r.below(9) as u64, ty)),
             };
-            let step = self.r.chance(15).then(|| if self.r.chance(80) { num(1 + self.r.below(4) as u128, Ty::Usize) } else { self.small(Ty::Usize, 1) });
+            let step = self.r.chance(15).then(|| if self.r.chance(80) { num(1 + self.r.below(4) as u64, Ty::Usize) } else { self.small(Ty::Usize, 1) });
             (Iter::Range(b(Range { from: x, to: y, closed: all, rev: self.r.chance(15), step })), ty)
         };
         let v = self.name();
@@ -1220,7 +1194,7 @@ impl Gen<'_> {
         let Expr::Index(base, _) = self.place(&s, 0) else { return None };
         let held = self.held.len();
         self.held.push(self.scope[s.at.0].v);
-        let small = |k: usize| num(k as u128, Ty::Usize);
+        let small = |k: usize| num(k as u64, Ty::Usize);
         // Writing to a vector, its length must be asked for before.
         let first = (writes && s.lens[0] == Len::Vector).then(|| Stmt::Let { v: 172, mutable: false, ty: Ty::Usize, typed: false, init: Some(Expr::Len(base.clone())) });
         let n = match s.lens[0] {
@@ -1470,7 +1444,7 @@ impl Gen<'_> {
                 let c: Vec<&Func> = self.fns.iter().filter(|f| f.params.iter().any(|p| matches!(p.mode, Mode::Mut | Mode::SliceMut))).collect();
                 if !c.is_empty() && self.r.chance(70) {
                     let f = *self.r.pick(&c);
-                    let count = f.counter().map(|i| num(self.r.below(6) as u128, f.params[i].ty));
+                    let count = f.counter().map(|i| num(self.r.below(6) as u64, f.params[i].ty));
                     let c = self.apply(f, count, d1);
                     out.push(Stmt::Expr(c, true));
                 } else {
@@ -1528,7 +1502,7 @@ impl Gen<'_> {
                 let p = if k == 18 {
                     // 0, 1, 2 and 101 have a meaning of their own.
                     let n = [3, 7, 100, 255, 256 + 9, -4][self.r.below(6)];
-                    let n = if n < 0 { Expr::Neg(b(num(-n as u128, Ty::I32))) } else { num(n as u128, Ty::I32) };
+                    let n = if n < 0 { Expr::Neg(b(num(-n as u64, Ty::I32))) } else { num(n as u64, Ty::I32) };
                     Expr::Exit(b(n))
                 } else if self.r.chance(50) {
                     Expr::Panic(self.parts_to_print(d1.min(1)))
@@ -1573,8 +1547,7 @@ fn scalar_type(r: &mut Rng) -> Ty {
     match r.below(100) {
         0..2 => Ty::Unit,
         2..13 => Ty::Bool,
-        13..22 => Ty::F64,
-        22..29 => Ty::F32,
+        13..29 => Ty::F64,
         29..36 => Ty::Char,
         36..42 => Ty::Text,
         _ => INTS[r.weighted(&[20, 12, 10, 10, 16, 6, 9, 5, 6, 6])],
@@ -1606,7 +1579,7 @@ pub fn new_struct(r: &mut Rng, p: &mut Prog, size: usize) -> Struct {
     let mut fields: Vec<Field> = vec![];
     let mut left = size;
     // Often one kind of number only: such structs are passed in registers of one sort.
-    let only = r.chance(25).then(|| if r.chance(40) { Ty::F64 } else if r.chance(35) { Ty::F32 } else { scalar_type(r) });
+    let only = r.chance(25).then(|| if r.chance(60) { Ty::F64 } else { scalar_type(r) });
     while left > 0 && fields.len() < 20 {
         let ty = any_type(r, p, 25).filter(|t| {
             let n = p.scalars(*t);
@@ -1648,7 +1621,7 @@ pub fn const_value(r: &mut Rng, p: &Prog, ty: Ty) -> Expr {
             return Expr::Const(*r.pick(&c));
         }
         if d == 0 || r.chance(30) || matches!(ty, Ty::Char | Ty::Text) {
-            return if r.chance(10) && (ty.is_int() || ty.is_float()) { Expr::Known(ty, r.below(2) as u8) } else { literal(r, ty) };
+            return if r.chance(10) && (ty.is_int() || ty == Ty::F64) { Expr::Known(ty, r.below(2) as u8) } else { literal(r, ty) };
         }
         let sub = |r: &mut Rng, t| b(make(r, p, t, d - 1));
         match (ty, r.below(4)) {
@@ -1658,10 +1631,10 @@ pub fn const_value(r: &mut Rng, p: &Prog, ty: Ty) -> Expr {
                 Expr::Bin(*r.pick(&CMP), sub(r, t), sub(r, t))
             }
             (_, 0) => {
-                let from = *r.pick(&[Ty::F64, Ty::F32, Ty::I32, Ty::U8, Ty::I64, Ty::Usize]);
+                let from = *r.pick(&[Ty::F64, Ty::I32, Ty::U8, Ty::I64, Ty::Usize]);
                 Expr::Cast(sub(r, from), ty)
             }
-            (Ty::F64 | Ty::F32, _) => Expr::Bin(*r.pick(&[Op::Add, Op::Sub, Op::Mul, Op::Div]), sub(r, ty), sub(r, ty)),
+            (Ty::F64, _) => Expr::Bin(*r.pick(&[Op::Add, Op::Sub, Op::Mul, Op::Div]), sub(r, ty), sub(r, ty)),
             (_, 1) => Expr::Not(sub(r, ty)),
             _ => Expr::Bin(*r.pick(&[Op::Add, Op::Sub, Op::Mul, Op::Div, Op::Rem, Op::And, Op::Or, Op::Xor]), sub(r, ty), sub(r, ty)),
         }
@@ -1707,7 +1680,7 @@ fn declarations(r: &mut Rng) -> Prog {
         p.structs.push(s);
     }
     for _ in 0..r.below(5) {
-        let ty = if r.chance(12) { Ty::F64 } else if r.chance(10) { Ty::F32 } else if r.chance(25) { *r.pick(&[Ty::Bool, Ty::Char, Ty::Text, Ty::Text]) } else { *r.pick(&INTS) };
+        let ty = if r.chance(20) { Ty::F64 } else if r.chance(25) { *r.pick(&[Ty::Bool, Ty::Char, Ty::Text, Ty::Text]) } else { *r.pick(&INTS) };
         let c = new_const(r, &mut p, ty);
         p.consts.push(c);
     }
@@ -1765,8 +1738,7 @@ pub fn signature(r: &mut Rng, p: &mut Prog, name: String, rec: bool) -> Func {
         ret = match r.below(20) {
             0 | 1 => Ty::Unit,
             2..5 => Ty::Bool,
-            5..7 => Ty::F64,
-            7 => Ty::F32,
+            5..8 => Ty::F64,
             8 => *r.pick(&[Ty::Char, Ty::Text]),
             9..14 => any_type(r, p, 100).unwrap_or(Ty::I32),
             _ => *r.pick(&INTS),
@@ -1860,7 +1832,7 @@ fn leaves(p: &Prog, e: Expr, ty: Ty, out: &mut Vec<Expr>, lists: &mut Vec<(Expr,
                 leaves(p, Expr::Field(b(e.clone()), f.id), f.ty, out, lists);
             }
         }
-        Ty::A(a) => (0..a.1).for_each(|i| leaves(p, Expr::Index(b(e.clone()), b(num(i as u128, Ty::Usize))), a.0, out, lists)),
+        Ty::A(a) => (0..a.1).for_each(|i| leaves(p, Expr::Index(b(e.clone()), b(num(i as u64, Ty::Usize))), a.0, out, lists)),
         Ty::V(_) => lists.push((e, ty)),
         _ => out.push(e),
     }
@@ -1919,7 +1891,7 @@ pub fn call_stmt(r: &mut Rng, p: &Prog, f: &Func) -> Stmt {
     let (to, mode) = f.ret.split();
     for (i, x) in f.params.iter().enumerate() {
         if f.counter() == Some(i) {
-            args.push(num(r.below(9) as u128, x.ty));
+            args.push(num(r.below(9) as u64, x.ty));
             continue;
         }
         if x.mode == Mode::Str {

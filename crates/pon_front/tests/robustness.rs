@@ -32,27 +32,12 @@ fn survive_unscanned(src: &str) {
     let _culprit = Culprit(src);
     let item = pon_front::Item {
         name: "f".into(), sig: pon_front::Sig::Fn(pon_front::FnSig::default()),
-        start: 0, end: src.len() as u32, line: 1, col: 0, is_test: false, expects: Default::default(), testing: false, within: None,
+        start: 0, end: src.len() as u32, line: 1, col: 0, is_test: false,
     };
     let mut sigs = pon_front::Sigs::new();
     assert!(pon_front::lower_fn(src, &item, &sigs).is_err(), "the name is not interned");
     sigs.intern("f");
     if let Err(d) = pon_front::lower_fn(src, &item, &sigs) { for d in &d { check_diag(src, d) } }
-}
-
-/// What something costs: the time that passes, or that of the processor if that is less, as on a busy computer.
-struct Clock(Instant, Duration);
-impl Clock {
-    fn start() -> Clock { Clock(Instant::now(), Clock::processor()) }
-    fn elapsed(&self) -> Duration { self.0.elapsed().min(Clock::processor() - self.1) }
-    /// Of this whole process.
-    fn processor() -> Duration {
-        unsafe extern "C" { fn clock_gettime(clock: i32, time: *mut [i64; 2]) -> i32; }
-        const PROCESS_CPUTIME: i32 = if cfg!(target_os = "macos") { 12 } else { 2 };
-        let mut time = [0; 2];
-        assert_eq!(unsafe { clock_gettime(PROCESS_CPUTIME, &mut time) }, 0);
-        Duration::new(time[0] as u64, time[1] as u32)
-    }
 }
 
 #[test]
@@ -132,7 +117,7 @@ fn deep_nesting() {
             for tail in ["1", "", "true"] {
                 let (a, b) = (open.repeat(n), close.repeat(n));
                 for body in [format!("{a}{tail}{b}"), format!("{a}{tail}"), format!("let y = {a}{tail}{b};"), format!("loop {{ {a}{tail}{b} }}")] {
-                    let t = Clock::start();
+                    let t = Instant::now();
                     survive(&format!("fn f(x: i32) {{ {body} }}"));
                     survive_unscanned(&format!("fn f(x: i32) {{ {body}"));
                     assert!(t.elapsed() < Duration::from_secs(5), "slow: {open}");
@@ -172,7 +157,7 @@ fn long_flat_code() {
         ("{ ", "if c { x -= 1 } ", "x }"), ("{ ", "println!(\"{x}\"); ", "x }"), ("{ ", "f(c, x); ", "x }"), ("{ ", "{ let z; z = x; } ", "x }"),
     ] {
         let src = format!("fn f(c: bool, mut x: i32) -> i32 {{ {open}{}{close} }}", middle.repeat(n));
-        let t = Clock::start();
+        let t = Instant::now();
         if let Err(d) = compile(&src) { panic!("{middle}: {:?}", d[0]) }
         assert!(t.elapsed() < Duration::from_secs(10), "slow: {middle}: {:?}", t.elapsed());
     }
@@ -199,7 +184,7 @@ fn long_chains_of_declarations_and_huge_types() {
                 format!("{}struct S0 {{ x: i32 }} fn f(s: &S{}) {{}}", chain(n, &|i| format!("struct S{i} {{ s: [S{}; 1000] }}\n", i - 1)), n - 1),
                 format!("fn f(a: &{}u8{}) {{}}", "[".repeat(n), "; 1000]".repeat(n)),
             ] {
-                let t = Clock::start();
+                let t = Instant::now();
                 let ok = compile(&src).is_ok();
                 assert!(t.elapsed() < Duration::from_secs(5), "slow: {n} {:.60}", src);
                 // Nested expressions count too, so only a plain chain is sure to be accepted.
@@ -213,16 +198,4 @@ fn long_chains_of_declarations_and_huge_types() {
         }
         survive("fn f() { let a = [0u64; 1 << 61]; let i = 3; println!(\"{}\", a[i]); }");
     }).unwrap().join().unwrap();
-}
-
-#[test]
-fn patterns_on_unrelated_types() {
-    let items = "struct P { n: i32 } struct T(i32); enum E { A, B(i32), C { n: i32 } }";
-    for ty in ["P", "T", "E", "Option<i32>", "Result<i32, bool>", "(i32,)", "[i32; 1]", "&[i32]", "i32", "bool", "&str", "String", "Box<i32>", "Vec<i32>", "()"] {
-        for by in ["", "&", "&mut ", "&&"] {
-            for pat in ["_", "q", "ref q", "q @ 1", "0..=2", "true", "1 | 2", "&q", "&mut q", "()", "(q,)", "[q, ..]", "[.., q]", "P { n: q }", "T(q)", "E::A", "E::B(q)", "E::C { n: q }", "None", "Some(q)", "Ok(q)", "Err(q)", "Some(Err(q))"] {
-                survive(&format!("{items} fn f(p: {by}{ty}) {{ if let {pat} = p {{ }} }} fn main() {{}}"));
-            }
-        }
-    }
 }

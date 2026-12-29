@@ -13,8 +13,8 @@ use std::collections::BTreeMap;
 fn rustc_errors(src: &str, dir: &std::path::Path) -> BTreeMap<u32, String> {
     let file = dir.join("kept.rs");
     std::fs::write(&file, format!("{src}#[allow(warnings)] fn main() {{}}\n")).unwrap();
-    let out = rustc(std::process::Command::new("rustc").args(["--edition", "2024", "--emit=metadata", "--error-format=short", "-Awarnings", "-o"])
-        .arg(dir.join("kept.rmeta")).arg(&file), dir);
+    let out = std::process::Command::new("rustc").args(["--edition", "2024", "--emit=metadata", "--error-format=short", "-Awarnings", "-o"])
+        .arg(dir.join("kept.rmeta")).arg(&file).output().unwrap();
     let text = String::from_utf8_lossy(&out.stderr);
     let mut errors = BTreeMap::new();
     for l in text.lines() {
@@ -41,11 +41,9 @@ fn random_borrows_agree_with_rustc() {
         let (mut srcs, mut ours, mut good) = (vec![], vec![], vec![]);
         for (n, case) in cases.iter().enumerate() {
             let line = first + 2 * n as u32;
-            // Some cannot be called twice, or their arguments not be shown afterwards.
-            let runs = !theirs.contains_key(&(line + 1));
-            let src = if runs { format!("{PRELUDE}{case}fn main() {{ r{n}(); }}\n") } else { format!("{PRELUDE}{}\nfn main() {{ }}\n", case.lines().next().unwrap()) };
+            assert!(!theirs.contains_key(&(line + 1)), "{case} {theirs:?}");
+            let src = format!("{PRELUDE}{case}fn main() {{ r{n}(); }}\n");
             match (compile(&src), theirs.get(&line)) {
-                (Ok(_), None) if !runs => both += 1,
                 (Ok(p), None) => {
                     both += 1;
                     let Ok(end) = std::panic::catch_unwind(|| run(&p, "main", 300_000)) else { wrong += 1; eprintln!("== BROKEN\n{case}"); continue };
@@ -80,5 +78,5 @@ fn random_borrows_agree_with_rustc() {
     let only = refused.values().sum::<usize>();
     eprintln!("seed {seed}: {both} accepted by both, {neither} by neither, {only} only by rustc {refused:?}, {wrong} wrong");
     assert_eq!(wrong, 0);
-    assert!(both as u64 > 250 * rounds && neither as u64 > 150 * rounds && only * 6 < both, "{both} {neither} {only}");
+    assert!(both as u64 > 250 * rounds && neither as u64 > 150 * rounds && only * 12 < both, "{both} {neither} {only}");
 }

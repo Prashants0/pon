@@ -5,7 +5,6 @@
 //! needs no branch. As that block no longer stands before what follows, values made in it can
 //! come from several places afterwards, which `repair` sorts out.
 use crate::cfg::*;
-use pon_ir::{CmpOp, Ty};
 use crate::clean::join;
 use crate::peel::repair;
 use pon_ssa::{Block, BlockId, Func, Op, Term, Value, interp};
@@ -60,31 +59,11 @@ fn detour(f: &mut Func, e: u32, twins: &mut Vec<(Value, Value)>, term: impl Fn(&
     if let Some(e) = edges_mut(&mut f.blocks[e as usize / 2].term).nth(e as usize % 2) { e.to = new }
 }
 
-/// A lexicographic comparison collects signs from several comparisons and
-/// tests the result. Pass the answer that each predecessor already has.
-fn signs(f: &mut Func, t: usize, incoming: &[u32], cond: Value) -> bool {
-    let Op::Cmp { op: CmpOp::Lt, a, b } = f.node(cond).op else { return false };
-    if !f.ty(a).is_signed() || f.node(b).op != Op::Const(1) { return false }
-    let Some(i) = f.blocks[t].params.iter().position(|&p| p == a) else { return false };
-    let greater = |f: &Func, e| crate::walk::ordering(f, edge(f, e).args[i]).map(|o| o.2);
-    if incoming.is_empty() || !incoming.iter().all(|&e| greater(f, e).is_some()) { return false }
-    let p = Value(f.nodes.len() as u32);
-    f.nodes.push(pon_ssa::Node { op: Op::Param, ty: Ty::Bool });
-    f.blocks[t].params.push(p);
-    for &e in incoming {
-        let gt = greater(f, e).unwrap();
-        edges_mut(&mut f.blocks[e as usize / 2].term).nth(e as usize % 2).unwrap().args.push(gt);
-    }
-    f.nodes[cond.0 as usize].op = Op::Not(p);
-    true
-}
-
 /// One round. Returns whether there was anything to do.
 pub fn thread(f: &mut Func) -> bool {
     let n = f.blocks.len();
     let mut preds = None;
     let mut left = MAX_ALL;
-    let mut changed = false;
     // Values and their copies.
     let mut twins: Vec<(Value, Value)> = vec![];
     for t in 1..n {
@@ -95,8 +74,6 @@ pub fn thread(f: &mut Func) -> bool {
         let preds = preds.get_or_insert_with(|| Preds::new(f));
         // A way around the first block of a loop would be a second way into it.
         if preds.of(t).iter().any(|e| *e as usize / 2 >= t) { continue }
-        // Once a block is copied, the old predecessor list can miss an edge.
-        if f.blocks.len() == n && signs(f, t, preds.of(t), cond) { changed = true; continue }
         for &e in preds.of(t) {
             let Some(c) = known(f, &f.blocks[t], &edge(f, e).args, cond) else { continue };
             if left < size { break }
@@ -107,7 +84,7 @@ pub fn thread(f: &mut Func) -> bool {
             });
         }
     }
-    settle(f, n, &twins) || changed
+    settle(f, n, &twins)
 }
 
 /// Give the arms of a `match` in a loop their own copies of a short end of the loop, so that

@@ -55,9 +55,9 @@ pub fn verify(f: &Func) -> Result<(), String> {
     for (b, bl) in f.blocks.iter().enumerate() {
         for (k, &v) in bl.nodes.iter().enumerate() {
             let (i, node) = (bl.params.len() + k, f.node(v));
-            if let Op::Call { args, .. } | Op::CallAt { args } = node.op {
+            if let Op::Call { args, .. } = node.op {
                 if (args.start + args.len) as usize > f.pool.len() { return Err(format!("{v:?}: bad argument range")); }
-                let floats = f.args(args).iter().filter(|&&a| f.nodes.get(a.0 as usize).is_some_and(|n| n.ty.is_float())).count();
+                let floats = f.args(args).iter().filter(|&&a| f.nodes.get(a.0 as usize).is_some_and(|n| n.ty == Ty::F64)).count();
                 if floats > 8 || args.len as usize - floats > 8 { return Err(format!("{v:?}: too many arguments")); }
             }
             if let Op::CallC { args, .. } = node.op && (args.start + args.len) as usize > f.pool.len() { return Err(format!("{v:?}: bad argument range")); }
@@ -69,53 +69,48 @@ pub fn verify(f: &Func) -> Result<(), String> {
                 Op::Param => false,
                 Op::Const(c) => node.ty != Ty::Unit && (node.ty.bits() == 64 || c >> node.ty.bits() == 0),
                 Op::Bin { op: BinOp::Shl | BinOp::Shr, a, b, .. } => node.ty.is_int() && t(a) == node.ty && t(b) == Ty::U64,
-                Op::Bin { op: BinOp::And | BinOp::Or | BinOp::Xor, a, b, .. } => !matches!(node.ty, Ty::Unit | Ty::F32 | Ty::F64) && t(a) == node.ty && t(b) == node.ty,
-                Op::Bin { a, b, trap, .. } if node.ty.is_float() => !trap && t(a) == node.ty && t(b) == node.ty,
+                Op::Bin { op: BinOp::And | BinOp::Or | BinOp::Xor, a, b, .. } => !matches!(node.ty, Ty::Unit | Ty::F64) && t(a) == node.ty && t(b) == node.ty,
+                Op::Bin { a, b, trap, .. } if node.ty == Ty::F64 => !trap && t(a) == Ty::F64 && t(b) == Ty::F64,
                 Op::MulHi { .. } if node.ty.bits() < 32 => false,
                 Op::Bin { a, b, .. } | Op::MulHi { a, b } | Op::DivUnchecked { a, b } | Op::RemUnchecked { a, b } =>
                     node.ty.is_int() && t(a) == node.ty && t(b) == node.ty,
                 Op::Cmp { a, b, .. } => node.ty == Ty::Bool && t(a) == t(b) && t(a) != Ty::Unit,
-                Op::Not(a) => !matches!(node.ty, Ty::Unit | Ty::F32 | Ty::F64) && t(a) == node.ty,
-                Op::Neg { a, trap, .. } => (node.ty.is_signed() || node.ty.is_float() && !trap) && t(a) == node.ty,
-                Op::Float { a, .. } => node.ty.is_float() && t(a) == node.ty,
-                Op::Bit { op, a } => t(a).is_int() && !(t(a).is_signed() && t(a).bits() < 32) && match op {
-                    BitOp::LeadingZeros | BitOp::TrailingZeros | BitOp::CountOnes => node.ty == Ty::U32,
-                    BitOp::SwapBytes | BitOp::ReverseBits => node.ty == t(a),
-                },
-                Op::Rotate { a, b, .. } => node.ty.is_int() && !(node.ty.is_signed() && node.ty.bits() < 32) && t(a) == node.ty && t(b) == Ty::U32,
+                Op::Not(a) => !matches!(node.ty, Ty::Unit | Ty::F64) && t(a) == node.ty,
+                Op::Neg { a, trap, .. } => (node.ty.is_signed() || node.ty == Ty::F64 && !trap) && t(a) == node.ty,
+                Op::Float { a, .. } => node.ty == Ty::F64 && t(a) == Ty::F64,
                 Op::Cast(a) => t(a) != Ty::Unit && match (t(a), node.ty) {
                     (from, Ty::Bool) => from == Ty::Bool,
-                    (from, to) if to.is_float() => from != Ty::Bool,
-                    (from, to) => to != Ty::Unit && !(from == Ty::Bool && to.is_float()),
+                    (from, Ty::F64) => from != Ty::Bool,
+                    (_, to) => to != Ty::Unit && !(t(a) == Ty::Bool && to == Ty::F64),
                 },
                 Op::Select { cond, a, b } => t(cond) == Ty::Bool && t(a) == node.ty && t(b) == node.ty && node.ty != Ty::Unit,
                 Op::Call { .. } => true,
-                Op::CallAt { args } => f.args(args).last().is_some_and(|&a| t(a) == Ty::Usize),
-                Op::FnAddr(_) => node.ty == Ty::Usize,
                 Op::CallC { f: c, args } => {
                     let (params, ret) = c.sig();
                     ret == node.ty && f.args(args).iter().map(|&a| t(a)).eq(params.iter().copied())
                 }
                 Op::SlotAddr(s) => node.ty == Ty::Usize && (s.0 as usize) < f.slots.len(),
                 Op::StrAddr(s) => node.ty == Ty::Usize && (s as usize) < f.strs.len(),
-                Op::TableAddr(n) => node.ty == Ty::Usize && (n as usize) < f.tables.len(),
                 Op::Load { addr, .. } => node.ty != Ty::Unit && t(addr) == Ty::Usize,
                 Op::Store { addr, a, .. } => t(a) != Ty::Unit && t(addr) == Ty::Usize,
-                Op::Vector { bytes, e, store, lane, a, b, c } =>
-                    (matches!(bytes, 16 | 32 | 64) || !store && (bytes == 8 && lane.bits() == 8
-                        || bytes == 128 && e.0.contains(&crate::Lane::Index))) && t(a) == Ty::Usize &&
-                    node.ty == if store { Ty::Unit } else { lane } && e.valid(lane, store, Some(t(b)), Some(t(c))),
-                Op::Packet { kind, lane, a, b } => {
-                    let (b, ptr) = (b.map(t), Some(Ty::Usize));
+                Op::Packet { kind, lane, a, b, c } => {
+                    let (b, c, ptr) = (b.map(t), c.map(t), Some(Ty::Usize));
                     let out = node.ty;
                     let byte_count = lane == Ty::U8 && matches!(kind, Packet::Count(CmpOp::Eq | CmpOp::Ne));
                     t(a) == Ty::Usize && (lane.bits() >= 32 || byte_count) && match kind {
-                        Packet::Sum => lane.is_int() && b.is_none() &&
+                        Packet::Sum => lane.is_int() && b.is_none() && c.is_none() &&
                             (lane == out || lane == Ty::U32 && matches!(out, Ty::U64 | Ty::Usize)),
-                        Packet::Min | Packet::Max => lane.is_int() && lane.bits() == 32 && out == lane && b.is_none(),
-                        Packet::Count(_) => lane.is_int() && lane.bits() <= 32 && out.is_int() && out.bits() >= 32 && b == Some(lane),
-                        Packet::Fill => out == Ty::Unit && b == Some(lane),
-                        Packet::Copy => out == Ty::Unit && b == ptr,
+                        Packet::Min | Packet::Max => lane.is_int() && lane.bits() == 32 && out == lane && b.is_none() && c.is_none(),
+                        Packet::Count(_) => lane.is_int() && lane.bits() <= 32 && out.is_int() && out.bits() >= 32 && b == Some(lane) && c.is_none(),
+                        Packet::Fill => out == Ty::Unit && b == Some(lane) && c.is_none(),
+                        Packet::Copy => out == Ty::Unit && b == ptr && c.is_none(),
+                        Packet::Zip(op) => out == Ty::Unit && b == ptr && c == ptr && match op {
+                            BinOp::Add | BinOp::Sub => true,
+                            BinOp::Mul => lane.bits() == 32 || lane == Ty::F64,
+                            BinOp::Div => lane == Ty::F64,
+                            BinOp::And | BinOp::Or | BinOp::Xor => lane.is_int(),
+                            _ => false,
+                        },
                     }
                 }
                 Op::Copy { to, from, align, .. } => t(to) == Ty::Usize && t(from) == Ty::Usize && matches!(align, 1 | 2 | 4 | 8 | 16),

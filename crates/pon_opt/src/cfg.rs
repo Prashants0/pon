@@ -10,9 +10,6 @@ struct CfgPool {
     dom: Vec<(Vec<u32>, Vec<u32>, Vec<u32>, Vec<u32>, Vec<u32>)>,
     loops: Vec<(Vec<u32>, Vec<u32>, Vec<u32>, Vec<u32>)>,
     work: Vec<u32>,
-    replacements: Vec<Value>,
-    place: Vec<u32>,
-    joins: Joins,
     rpo_seen: Vec<bool>,
     rpo_out: Vec<u32>,
     rpo_stack: Vec<(u32, u32)>,
@@ -51,25 +48,24 @@ pub fn edges_mut(t: &mut Term) -> impl Iterator<Item = &mut Edge> {
 #[inline]
 pub fn map_operands(op: &mut Op, pool: &mut [Value], mut f: impl FnMut(Value) -> Value) {
     match op {
-        Op::Param | Op::Const(_) | Op::PrintStr(_) | Op::SlotAddr(_) | Op::StrAddr(_) | Op::TableAddr(_) | Op::FnAddr(_) => {}
+        Op::Param | Op::Const(_) | Op::PrintStr(_) | Op::SlotAddr(_) | Op::StrAddr(_) => {}
         Op::Bin { a, b, .. } | Op::Cmp { a, b, .. } | Op::MulHi { a, b }
-        | Op::Rotate { a, b, .. } | Op::DivUnchecked { a, b } | Op::RemUnchecked { a, b } => { *a = f(*a); *b = f(*b) }
+        | Op::DivUnchecked { a, b } | Op::RemUnchecked { a, b } => { *a = f(*a); *b = f(*b) }
         Op::Not(a) | Op::Neg { a, .. } | Op::Cast(a) | Op::PrintVal(a) | Op::PrintFixed { a, .. }
-        | Op::Float { a, .. } | Op::Bit { a, .. } | Op::Load { addr: a, .. } => *a = f(*a),
+        | Op::Float { a, .. } | Op::Load { addr: a, .. } => *a = f(*a),
         Op::Store { addr, a, .. } => { *addr = f(*addr); *a = f(*a) }
-        Op::Vector { a, b, c, .. } => { *a = f(*a); *b = f(*b); *c = f(*c) }
-        Op::Packet { a, b, .. } => { *a = f(*a); if let Some(x) = b { *x = f(*x) } }
+        Op::Packet { a, b, c, .. } => { *a = f(*a); for x in b.iter_mut().chain(c) { *x = f(*x) } }
         Op::Copy { to, from, .. } => { *to = f(*to); *from = f(*from) }
         Op::Bounds { index, len, .. } => { *index = f(*index); *len = f(*len) }
         Op::Format { a, buf, .. } | Op::FormatFixed { a, buf, .. } => { *a = f(*a); *buf = f(*buf) }
         Op::PrintBytes { addr, len } | Op::PanicBytes { addr, len, .. } => { *addr = f(*addr); *len = f(*len) }
         Op::Select { cond, a, b } => { *cond = f(*cond); *a = f(*a); *b = f(*b) }
-        Op::Call { args, .. } | Op::CallAt { args } | Op::CallC { args, .. } => pool[args.start as usize..(args.start + args.len) as usize].iter_mut().for_each(|v| *v = f(*v)),
+        Op::Call { args, .. } | Op::CallC { args, .. } => pool[args.start as usize..(args.start + args.len) as usize].iter_mut().for_each(|v| *v = f(*v)),
     }
 }
 /// Give a call that was copied its own arguments.
 pub fn own_args(op: &mut Op, pool: &mut Vec<Value>) {
-    if let Op::Call { args, .. } | Op::CallAt { args } | Op::CallC { args, .. } = op {
+    if let Op::Call { args, .. } | Op::CallC { args, .. } = op {
         let old = args.start as usize..(args.start + args.len) as usize;
         args.start = pool.len() as u32;
         pool.extend_from_within(old);
@@ -98,18 +94,7 @@ pub fn resolve(rep: &[Value], mut v: Value) -> Value {
     while rep[v.0 as usize] != v { v = rep[v.0 as usize] }
     v
 }
-/// Several passes in succession need a replacement per node, including
-/// nodes they append. Keep the spare capacity between them.
-pub fn identity(n: usize) -> Vec<Value> {
-    let mut rep = CFG_POOL.with(|p| std::mem::take(&mut p.borrow_mut().replacements));
-    rep.clear();
-    rep.extend((0..n as u32).map(Value));
-    rep
-}
-
-pub fn recycle(rep: Vec<Value>) {
-    if rep.capacity() <= POOL_CAP { CFG_POOL.with(|p| p.borrow_mut().replacements = rep); }
-}
+pub fn identity(n: usize) -> Vec<Value> { (0..n as u32).map(Value).collect() }
 
 /// Apply replacements everywhere.
 pub fn rewrite(f: &mut Func, rep: &[Value]) {
@@ -126,14 +111,6 @@ pub fn rewrite(f: &mut Func, rep: &[Value]) {
 pub struct Joins { list: Vec<Join>, args: Vec<(u32, Value)> }
 struct Join { v: Value, block: u32, start: u32, len: u32 }
 impl Joins {
-    pub fn take() -> Self { CFG_POOL.with(|p| std::mem::take(&mut p.borrow_mut().joins)) }
-    pub fn recycle(mut self) {
-        if self.args.capacity() <= POOL_CAP && self.list.capacity() <= POOL_CAP {
-            self.args.clear();
-            self.list.clear();
-            CFG_POOL.with(|p| p.borrow_mut().joins = self);
-        }
-    }
     pub fn is_empty(&self) -> bool { self.list.is_empty() }
     pub fn add(&mut self, v: Value, block: u32, args: &[(u32, Value)]) {
         self.list.push(Join { v, block, start: self.args.len() as u32, len: args.len() as u32 });
@@ -413,32 +390,15 @@ impl Loops {
 /// Keep only the blocks in `order`, in that order.
 fn permute(f: &mut Func, order: &[u32]) {
     if order.len() == f.blocks.len() && order.iter().enumerate().all(|(i, &b)| i as u32 == b) { return }
-    let mut place = CFG_POOL.with(|p| std::mem::take(&mut p.borrow_mut().place));
-    place.clear();
-    place.resize(f.blocks.len(), NONE);
+    let mut place = vec![NONE; f.blocks.len()];
     for (i, &b) in order.iter().enumerate() { place[b as usize] = i as u32 }
-    let remap = |b: &mut Block| {
+    let mut old = std::mem::take(&mut f.blocks);
+    f.blocks = order.iter().map(|&b| {
+        let empty = Block { params: vec![], nodes: vec![], term: Term::Unreachable, loop_depth: 0 };
+        let mut b = std::mem::replace(&mut old[b as usize], empty);
         for e in edges_mut(&mut b.term) { e.to = BlockId(place[e.to.0 as usize]) }
-    };
-    // When blocks were only deleted, compact in place.
-    if order.is_sorted() {
-        let mut at = 0;
-        f.blocks.retain_mut(|b| {
-            let keep = place[at] != NONE;
-            at += 1;
-            if keep { remap(b) }
-            keep
-        });
-    } else {
-        let mut old = std::mem::take(&mut f.blocks);
-        f.blocks = order.iter().map(|&b| {
-            let empty = Block { params: vec![], nodes: vec![], term: Term::Unreachable, loop_depth: 0 };
-            let mut b = std::mem::replace(&mut old[b as usize], empty);
-            remap(&mut b);
-            b
-        }).collect();
-    }
-    if place.capacity() <= POOL_CAP { CFG_POOL.with(|p| p.borrow_mut().place = place); }
+        b
+    }).collect();
 }
 
 /// Drop unreachable blocks and restore reverse postorder.
@@ -477,18 +437,11 @@ pub fn reorder(f: &mut Func) {
 /// The final order: loops in one piece, blocks that only lead to a panic last.
 /// Also sets `loop_depth`, renumbers nodes in the order they appear, and drops
 /// strings and slots that are no longer used.
-pub fn finish(f: &mut Func, layout: Option<(Preds, Loops)>) {
+pub fn finish(f: &mut Func) {
     let n = f.blocks.len();
     if n > 1 {
-        debug_assert!(layout.as_ref().is_none_or(|(p, _)| {
-            let now = Preds::new(f);
-            p.start == now.start && p.list == now.list
-        }));
-        let (preds, loops) = layout.unwrap_or_else(|| {
-            let preds = Preds::new(f);
-            let loops = Loops::new(n, &preds, &Dom::new(n, &preds));
-            (preds, loops)
-        });
+        let preds = Preds::new(f);
+        let loops = Loops::new(n, &preds, &Dom::new(n, &preds));
         for b in 0..n { f.blocks[b].loop_depth = if loops.of[b] == NONE { 0 } else { loops.depth[loops.of[b] as usize] } }
         let (mut cold, mut wait, mut top, mut below, mut order) = CFG_POOL.with(|p| {
             let mut p = p.borrow_mut();
@@ -569,7 +522,7 @@ pub fn finish(f: &mut Func, layout: Option<(Preds, Loops)>) {
     }
     let mut pool = if f.pool.is_empty() { vec![] } else { Vec::with_capacity(f.pool.len()) };
     for n in &mut nodes {
-        if !f.pool.is_empty() && let Op::Call { args, .. } | Op::CallAt { args } | Op::CallC { args, .. } = &mut n.op {
+        if !f.pool.is_empty() && let Op::Call { args, .. } | Op::CallC { args, .. } = &mut n.op {
             let start = pool.len() as u32;
             pool.extend_from_slice(&f.pool[args.start as usize..(args.start + args.len) as usize]);
             args.start = start;
@@ -590,18 +543,6 @@ pub fn finish(f: &mut Func, layout: Option<(Preds, Loops)>) {
         for b in &mut f.blocks {
             for &v in &b.nodes { if let Op::PrintStr(n) | Op::StrAddr(n) = &mut f.nodes[v.0 as usize].op { keep(n) } }
             if let Term::Panic { msg, .. } = &mut b.term { keep(msg) }
-        }
-    }
-    if !f.tables.is_empty() {
-        let old = std::mem::take(&mut f.tables);
-        let mut place = vec![NONE; old.len()];
-        for b in &f.blocks {
-            for &v in &b.nodes {
-                let Op::TableAddr(n) = &mut f.nodes[v.0 as usize].op else { continue };
-                let at = &mut place[*n as usize];
-                if *at == NONE { *at = f.tables.len() as u32; f.tables.push(old[*n as usize].clone()) }
-                *n = *at;
-            }
         }
     }
     if !f.slots.is_empty() {

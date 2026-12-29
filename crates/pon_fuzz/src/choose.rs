@@ -6,10 +6,9 @@ use super::*;
 
 const ENUMS: [&str; 10] = ["E", "Shape", "Op_", "Token", "Expr", "State", "Kind", "Cmd", "Dir", "Msg"];
 pub const VARIANTS: [&str; 18] = ["A", "B", "C", "Num", "Add", "Neg", "Empty", "Text", "List", "Pair", "Leaf", "Node", "On", "Off", "None", "Some", "Vec", "String"];
-const PARSE: [(Ty, &str); 15] = [
+const PARSE: [(Ty, &str); 12] = [
     (Ty::I32, "parse::<i32>"), (Ty::U32, "parse::<u32>"), (Ty::I64, "parse::<i64>"), (Ty::U64, "parse::<u64>"), (Ty::Usize, "parse::<usize>"), (Ty::Isize, "parse::<isize>"),
-    (Ty::I8, "parse::<i8>"), (Ty::U8, "parse::<u8>"), (Ty::I16, "parse::<i16>"), (Ty::U16, "parse::<u16>"), (Ty::F64, "parse::<f64>"), (Ty::Bool, "parse::<bool>"), (Ty::F32, "parse::<f32>"),
-    (Ty::I128, "parse::<i128>"), (Ty::U128, "parse::<u128>"),
+    (Ty::I8, "parse::<i8>"), (Ty::U8, "parse::<u8>"), (Ty::I16, "parse::<i16>"), (Ty::U16, "parse::<u16>"), (Ty::F64, "parse::<f64>"), (Ty::Bool, "parse::<bool>"),
 ];
 
 /// Whether an enum holds more of its own kind.
@@ -64,7 +63,7 @@ pub fn new_made(r: &mut Rng, p: &Prog) -> Ty {
         0..4 => option(x),
         4..7 => result(x, error(r, p)),
         7 | 8 => tuple(if r.chance(70) { vec![x, y] } else { vec![x, y, z] }),
-        _ => *r.pick(&[result(Ty::I32, Ty::Fail(0)), result(Ty::F64, Ty::Fail(1)), result(Ty::F32, Ty::Fail(1)), result(Ty::Bool, Ty::Fail(2)), result(Ty::Usize, Ty::Usize), option(tuple(vec![Ty::Text; 2])), tuple(vec![Ty::U8, Ty::Bool])]),
+        _ => *r.pick(&[result(Ty::I32, Ty::Fail(0)), result(Ty::F64, Ty::Fail(1)), result(Ty::Bool, Ty::Fail(2)), result(Ty::Usize, Ty::Usize), option(tuple(vec![Ty::Text; 2])), tuple(vec![Ty::U8, Ty::Bool])]),
     }
 }
 fn error(r: &mut Rng, p: &Prog) -> Ty {
@@ -102,7 +101,7 @@ fn meth(name: &'static str, v: Vec<Expr>) -> Expr {
     Expr::Meth(name, v)
 }
 fn whole(v: i128, ty: Ty) -> Expr {
-    let e = num(v.unsigned_abs(), ty);
+    let e = num(v.unsigned_abs() as u64, ty);
     if v < 0 { Expr::Neg(b(e)) } else { e }
 }
 /// The same pattern without names.
@@ -213,7 +212,7 @@ impl Gen<'_> {
         let side = |g: &mut Self, v| Some(b(if t == Ty::Char { Expr::Char(char::from_u32(v as u32).unwrap(), 0) } else if v == t.max() && g.r.chance(50) { Expr::Known(t, 0) } else { whole(v, t) }));
         let (open, top) = (if t == Ty::Char { 0 } else { t.min() }, if t == Ty::Char { char::MAX as i128 } else { t.max() });
         // No number is the last one of these.
-        let endless = matches!(t, Ty::Usize | Ty::Isize | Ty::U128);
+        let endless = matches!(t, Ty::Usize | Ty::Isize);
         let x = if lo == open && (self.r.chance(60) || t == Ty::Isize) { None } else { side(self, lo) };
         if endless && hi == top && x.is_none() {
             return Pat::Wild;
@@ -231,7 +230,7 @@ impl Gen<'_> {
         if far && t == Ty::Text {
             return Pat::Wild;
         }
-        let c: Vec<u32> = self.p.consts.iter().filter(|c| c.ty == t && !t.is_float()).map(|c| c.id).collect();
+        let c: Vec<u32> = self.p.consts.iter().filter(|c| c.ty == t && t != Ty::F64).map(|c| c.id).collect();
         if !far && !c.is_empty() && self.r.chance(15) {
             return Pat::Const(*self.r.pick(&c));
         }
@@ -357,7 +356,7 @@ impl Gen<'_> {
                 let mut lo = t.min();
                 for hi in cuts.into_iter().chain([t.max()]) {
                     out.push((self.range(lo, hi, t), vec![]));
-                    lo = hi.wrapping_add(1);
+                    lo = hi + 1;
                 }
                 self.r.shuffle(&mut out);
                 return out;
@@ -480,7 +479,7 @@ impl Gen<'_> {
             return None;
         }
         let p = self.p;
-        let good = |t: Ty| t != Ty::Unit && !t.is_float() && want(p, t);
+        let good = |t: Ty| t != Ty::Unit && t != Ty::F64 && want(p, t);
         let forms = |t: Ty| good(t) && !p.choices(t).is_empty();
         let none = Look { at: None, by: Mode::Val, from: 0, own: true, loans: vec![], temp: !keep, read: false };
         let only = self.r.chance(80);
@@ -652,7 +651,7 @@ impl Gen<'_> {
         } else {
             let t = self.int();
             let v = 173 + self.loops.len() as Var;
-            stmts.push(Stmt::Let { v, mutable: true, ty: option(t), typed: true, init: Some(Expr::Variant { ty: option(t), id: SOME, parts: vec![(INNER, num(self.r.below(6) as u128, t))], typed: false }) });
+            stmts.push(Stmt::Let { v, mutable: true, ty: option(t), typed: true, init: Some(Expr::Variant { ty: option(t), id: SOME, parts: vec![(INNER, num(self.r.below(6) as u64, t))], typed: false }) });
             (Expr::Var(v), t)
         };
         let l = self.nested(|g| {
@@ -754,7 +753,7 @@ impl Gen<'_> {
                         match g.r.below(3) {
                             0 => meth("chars().next", vec![of]),
                             1 => meth("chars().last", vec![of]),
-                            _ => meth("chars().nth", vec![of, num(g.r.below(4) as u128, Ty::Usize)]),
+                            _ => meth("chars().nth", vec![of, num(g.r.below(4) as u64, Ty::Usize)]),
                         }
                     }
                     2 if t == Ty::U32 => meth("to_digit", vec![g.expr(Ty::Char, d1), num([10, 16, 2, 36][g.r.below(4)], Ty::U32)]),
@@ -818,10 +817,10 @@ impl Gen<'_> {
                 // In order and without equals, so that there is one answer.
                 let list = (0..1 + g.r.below(6)).map(|_| {
                     n += 1 + g.r.below(9) as u64;
-                    num(n as u128, t)
+                    num(n, t)
                 });
                 let list = Expr::Arr(t, list.collect());
-                let x = if g.r.chance(70) { num(g.r.below(20) as u128, t) } else { g.temporary(t, d1.min(1)) };
+                let x = if g.r.chance(70) { num(g.r.below(20) as u64, t) } else { g.temporary(t, d1.min(1)) };
                 Some(meth("binary_search", vec![list, Expr::Ref(false, b(x))]))
             }
             Ty::Re(r) if g.r.chance(50) => Some(meth("ok_or", vec![g.expr(option(r.0), d1), g.expr(r.1, d1)])),
@@ -834,36 +833,15 @@ impl Gen<'_> {
     }
     /// The newer methods of numbers.
     pub(super) fn number_method(&mut self, ty: Ty, d: u32) -> Expr {
+        let x = self.expr(ty, d);
         if !choices() {
-            return self.expr(ty, d);
+            return x;
         }
-        if ty == Ty::U32 && self.r.chance(30) {
-            let src = self.int();
-            let v = if self.r.chance(15) { num(0, src) } else { self.expr(src, d) };
-            return meth(*self.r.pick(&["leading_zeros", "trailing_zeros", "count_ones", "count_zeros", "leading_ones", "trailing_ones"]), vec![v]);
-        }
-        let x = if self.r.chance(10) { num(0, ty) } else { self.expr(ty, d) };
-        match self.r.below(15) {
+        match self.r.below(10) {
             0..5 => meth(*self.r.pick(&["saturating_add", "saturating_sub", "saturating_mul", "min", "max"]), vec![x, self.expr(ty, d)]),
             5 | 6 if ty.signed() => meth("abs", vec![x]),
-            7 => meth("pow", vec![bin(Op::Rem, x, num(6, ty)), num(self.r.below(4) as u128, Ty::U32)]),
-            8 => meth("rem_euclid", vec![x, num(1 + self.r.below(20) as u128, ty)]),
-            9 => meth(*self.r.pick(&["swap_bytes", "reverse_bits"]), vec![x]),
-            10 | 11 => {
-                let amt = match self.r.below(4) {
-                    0 => num(0, Ty::U32),
-                    1 => num(ty.bits() as u128, Ty::U32),
-                    2 => num(self.r.below(100) as u128, Ty::U32),
-                    _ => self.expr(Ty::U32, d),
-                };
-                meth(*self.r.pick(&["rotate_left", "rotate_right"]), vec![x, amt])
-            }
-            12 | 13 => {
-                let src = if self.r.chance(50) { ty } else { self.int() };
-                let v = if self.r.chance(15) { num(0, src) } else { self.expr(src, d) };
-                let e = meth(*self.r.pick(&["leading_zeros", "trailing_zeros", "count_ones", "count_zeros", "leading_ones", "trailing_ones"]), vec![v]);
-                if ty == Ty::U32 { e } else { Expr::Cast(Box::new(e), ty) }
-            }
+            7 => meth("pow", vec![bin(Op::Rem, x, num(6, ty)), num(self.r.below(4) as u64, Ty::U32)]),
+            8 => meth("rem_euclid", vec![x, num(1 + self.r.below(20) as u64, ty)]),
             _ => meth(*self.r.pick(&["min", "max"]), vec![x, literal(self.r, ty)]),
         }
     }

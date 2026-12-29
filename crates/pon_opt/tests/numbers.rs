@@ -15,7 +15,7 @@ fn print_all(params: &[Ty], pieces: &[&dyn Fn(&mut Vec<Inst>) -> (Ty, Value)]) -
         insts.push(Inst::PrintStr(0));
     }
     let blocks = vec![Block { start: 0, end: insts.len() as u32, term: Term::Return(None), loop_depth: 0 }];
-    IrFn { sym: SymId(0), locals: params.to_vec(), param_count: params.len() as u32, ret: Ty::Unit, insts, blocks, slots: vec![], promises: vec![], strs: vec![" ".into()], tables: vec![] }
+    IrFn { sym: SymId(0), locals: params.to_vec(), param_count: params.len() as u32, ret: Ty::Unit, insts, blocks, slots: vec![], promises: vec![], strs: vec![" ".into()] }
 }
 fn add(i: &mut Vec<Inst>, inst: Inst) -> Value { i.push(inst); Value(i.len() as u32 - 1) }
 fn check(f: IrFn, args: &[Vec<u64>]) {
@@ -84,8 +84,8 @@ fn decimals() {
     let round = [FloatOp::Sqrt, FloatOp::Abs, FloatOp::Floor, FloatOp::Ceil, FloatOp::Trunc, FloatOp::Round];
     for op in round { for op2 in round {
         check(print_all(&[ty, ty], &[
-            &|i| { let v = add(i, Inst::Float { op, ty, a: x }); (ty, add(i, Inst::Float { op: op2, ty, a: v })) },
-            &|i| { let v = neg(i, x); (ty, add(i, Inst::Float { op, ty, a: v })) },
+            &|i| { let v = add(i, Inst::Float { op, a: x }); (ty, add(i, Inst::Float { op: op2, a: v })) },
+            &|i| { let v = neg(i, x); (ty, add(i, Inst::Float { op, a: v })) },
         ]), &args);
     } }
     // A power of two divides as well as its reciprocal multiplies, but 3 does not.
@@ -142,112 +142,6 @@ fn shifts_and_products_of_small_integers() {
                     &|i| { let v = shift(i, op, Value(0), a); (ty, times(i, BinOp::Mul, v, !0 - b)) },
                 ]), &args);
             } }
-        }
-    }
-}
-
-#[test]
-fn bit_operations() {
-    let mut r = Rng(11);
-    let ops = [BitOp::LeadingZeros, BitOp::TrailingZeros, BitOp::CountOnes, BitOp::SwapBytes, BitOp::ReverseBits];
-    for ty in INTS {
-        if ty.is_signed() && ty.bits() < 32 { continue }
-        let mut args: Vec<Vec<u64>> = vec![
-            vec![0, 0], vec![0, 1], vec![0, ty.bits() as u64], vec![1, 0], vec![1, 1],
-            vec![common::mask(ty), 0], vec![common::mask(ty), 7], vec![1u64 << (ty.bits() - 1), 3],
-        ];
-        args.extend((0..30).map(|_| vec![value(&mut r, ty), value(&mut r, Ty::U32)]));
-        for op in ops {
-            let ret = match op {
-                BitOp::LeadingZeros | BitOp::TrailingZeros | BitOp::CountOnes => Ty::U32,
-                BitOp::SwapBytes | BitOp::ReverseBits => ty,
-            };
-            check(print_all(&[ty, Ty::U32], &[
-                &|i| (ret, add(i, Inst::Bit { op, ty, a: Value(0) })),
-                &|i| {
-                    let v = add(i, Inst::Bit { op, ty, a: Value(0) });
-                    let w = add(i, Inst::Bit { op, ty, a: Value(0) });
-                    (ret, add(i, Inst::Bin { op: BinOp::Xor, ty: ret, a: v, b: w, trap: false, pos: Pos::default() }))
-                },
-                &|i| { let c = add(i, Inst::Const { ty, bits: 0 }); (ret, add(i, Inst::Bit { op, ty, a: c })) },
-                &|i| { let c = add(i, Inst::Const { ty, bits: common::mask(ty) }); (ret, add(i, Inst::Bit { op, ty, a: c })) },
-            ]), &args);
-            if matches!(op, BitOp::SwapBytes | BitOp::ReverseBits) {
-                let f = print_all(&[ty], &[&|i| {
-                    let v = add(i, Inst::Bit { op, ty, a: Value(0) });
-                    (ty, add(i, Inst::Bit { op, ty, a: v }))
-                }]);
-                let opt = optimize(&f, &|_| None, Options::default()).func;
-                assert_eq!(opt.nodes.iter().filter(|n| matches!(n.op, Op::Bit { .. })).count(), 0, "{op:?} {ty:?}");
-            }
-        }
-        for left in [false, true] {
-            check(print_all(&[ty, Ty::U32], &[
-                &|i| (ty, add(i, Inst::Rotate { left, ty, a: Value(0), b: Value(1) })),
-                &|i| { let c = add(i, Inst::Const { ty: Ty::U32, bits: 0 }); (ty, add(i, Inst::Rotate { left, ty, a: Value(0), b: c })) },
-                &|i| { let c = add(i, Inst::Const { ty: Ty::U32, bits: ty.bits() as u64 }); (ty, add(i, Inst::Rotate { left, ty, a: Value(0), b: c })) },
-                &|i| { let c = add(i, Inst::Const { ty: Ty::U32, bits: 3 }); (ty, add(i, Inst::Rotate { left, ty, a: Value(0), b: c })) },
-                &|i| { let z = add(i, Inst::Const { ty, bits: 0 }); (ty, add(i, Inst::Rotate { left, ty, a: z, b: Value(1) })) },
-            ]), &args);
-        }
-        if ty.bits() >= 32 {
-            let margs: Vec<Vec<u64>> = vec![
-                vec![0, 0], vec![0, common::mask(ty)], vec![common::mask(ty), common::mask(ty)],
-                vec![1u64 << (ty.bits() - 1), 1u64 << (ty.bits() - 1)],
-            ].into_iter().chain((0..30).map(|_| vec![value(&mut r, ty), value(&mut r, ty)])).collect();
-            check(print_all(&[ty, ty], &[
-                &|i| (ty, add(i, Inst::MulHi { ty, a: Value(0), b: Value(1) })),
-                &|i| {
-                    let a = add(i, Inst::MulHi { ty, a: Value(0), b: Value(1) });
-                    let b = add(i, Inst::MulHi { ty, a: Value(1), b: Value(0) });
-                    (ty, add(i, Inst::Bin { op: BinOp::Sub, ty, a, b, trap: false, pos: Pos::default() }))
-                },
-                &|i| { let z = add(i, Inst::Const { ty, bits: 0 }); (ty, add(i, Inst::MulHi { ty, a: Value(0), b: z })) },
-            ]), &margs);
-        }
-    }
-}
-
-#[test]
-fn f32_folding_and_casts() {
-    let pos = Pos::default();
-    let f32_vals: Vec<Vec<u64>> = [
-        0.0f32, -0.0, 1.0, -1.0, 0.5, 1.5, 0.1, 0.3, 16777216.0, 16777217.0,
-        f32::MIN_POSITIVE, f32::MAX, f32::INFINITY, f32::NEG_INFINITY, f32::NAN,
-    ].into_iter().map(|x| vec![x.to_bits() as u64, 0.3f32.to_bits() as u64]).collect();
-    check(print_all(&[Ty::F32, Ty::F32], &[
-        &|i| { let k = add(i, Inst::Const { ty: Ty::F32, bits: 4.0f32.to_bits() as u64 }); (Ty::F32, add(i, Inst::Bin { op: BinOp::Div, ty: Ty::F32, a: Value(0), b: k, trap: false, pos })) },
-        &|i| { let a = add(i, Inst::Const { ty: Ty::F32, bits: 0x3f80_0001 }); let b = add(i, Inst::Const { ty: Ty::F32, bits: 0x3380_0000 }); (Ty::F32, add(i, Inst::Bin { op: BinOp::Add, ty: Ty::F32, a, b, trap: false, pos })) },
-        &|i| { let n = add(i, Inst::Neg { ty: Ty::F32, a: Value(0), trap: false, pos }); (Ty::F32, add(i, Inst::Float { op: FloatOp::Abs, ty: Ty::F32, a: n })) },
-        &|i| { let r = add(i, Inst::Float { op: FloatOp::Floor, ty: Ty::F32, a: Value(0) }); (Ty::F32, add(i, Inst::Float { op: FloatOp::Ceil, ty: Ty::F32, a: r })) },
-    ]), &f32_vals);
-    let double_round_args: Vec<Vec<u64>> = [
-        0i64, 1, -1, 16777217, (1i64 << 24) + 1, (1i64 << 53) + 1,
-        ((1i64 << 25) + 1) << 29 | 1, i64::MAX, i64::MIN,
-    ].into_iter().map(|x| vec![x as u64]).collect();
-    check(print_all(&[Ty::I64], &[
-        &|i| { let d = add(i, Inst::Cast { from: Ty::I64, to: Ty::F64, a: Value(0) }); (Ty::F32, add(i, Inst::Cast { from: Ty::F64, to: Ty::F32, a: d })) },
-        &|i| { let f = add(i, Inst::Cast { from: Ty::I64, to: Ty::F32, a: Value(0) }); (Ty::F64, add(i, Inst::Cast { from: Ty::F32, to: Ty::F64, a: f })) },
-    ]), &double_round_args);
-}
-
-#[test]
-fn comparison_signs() {
-    for ty in [Ty::I32, Ty::U8] {
-        for c in [0, 1, 2, pon_ssa::interp::mask(ty, !0)] {
-            for op in [CmpOp::Eq, CmpOp::Ne] {
-                let mut b = common::build::Fun::new(0, &[Ty::I64; 2], Ty::Bool);
-                let (x, y) = (b.arg(0), b.arg(1));
-                let mut less = |a, z| {
-                    let a = b.cmp(CmpOp::Lt, Ty::I64, a, z);
-                    b.i(Inst::Cast { from: Ty::Bool, to: ty, a })
-                };
-                let (gt, lt) = (less(y, x), less(x, y));
-                let sign = b.bin(BinOp::Sub, ty, gt, lt);
-                let k = b.c(ty, c);
-                let same = b.cmp(op, ty, sign, k);
-                check(b.ret(Some(same)), &[vec![0, 1], vec![0, 0], vec![0, !0]]);
-            }
         }
     }
 }

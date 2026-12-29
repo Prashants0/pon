@@ -428,8 +428,7 @@ pub fn plain_value(p: &Prog, t: Ty, n: u64) -> Expr {
     match t {
         Ty::Unit => Expr::Unit,
         Ty::Bool => Expr::Bool(n > 0),
-        Ty::F64 => Expr::lit((n as f64).to_bits() as u128, t),
-        Ty::F32 => Expr::lit((n as f32).to_bits() as u128, t),
+        Ty::F64 => Expr::lit((n as f64).to_bits(), t),
         Ty::S(_) | Ty::O(_) | Ty::Re(_) | Ty::T(_) if !matches!(t, Ty::S(s) if p.get(s).is_none_or(|s| s.variants.is_empty())) => {
             // The variant with the least in it, or for `n` of 1 what is most like a value.
             let mut all = p.choices(t);
@@ -447,7 +446,7 @@ pub fn plain_value(p: &Prog, t: Ty, n: u64) -> Expr {
         Ty::V(t) => Expr::VecOf { ty: *t, items: (0..n).map(|_| plain_value(p, *t, n)).collect(), how: 0, typed: true },
         Ty::R((t, Mode::Str)) => plain_value(p, *t, n),
         Ty::R((t, mode)) => Expr::Ref(mode.writes(), Box::new(plain_value(p, if mode.slice() { arr(*t, 1) } else { *t }, n))),
-        t => Expr::lit(n as u128, t),
+        t => Expr::lit(n, t),
     }
 }
 
@@ -499,15 +498,10 @@ pub fn remove_variant(p: &mut Prog, s: usize, i: usize) {
 fn simpler(p: &Prog, e: &Expr) -> Vec<Expr> {
     let mut out = vec![];
     if let Expr::Lit { v, ty: Ty::F64, .. } = e {
-        let v = f64::from_bits(*v as u64);
+        let v = f64::from_bits(*v);
         // Few digits are simpler than many.
         let short = |x: f64| format!("{x}").len();
-        return [0.0, 1.0, 2.0, 0.5, v.trunc()].iter().filter(|w| short(**w) < short(v)).map(|w| Expr::lit(w.to_bits() as u128, Ty::F64)).collect();
-    }
-    if let Expr::Lit { v, ty: Ty::F32, .. } = e {
-        let v = f32::from_bits(*v as u32);
-        let short = |x: f32| format!("{x}").len();
-        return [0.0f32, 1.0, 2.0, 0.5, v.trunc()].iter().filter(|w| short(**w) < short(v)).map(|w| Expr::lit(w.to_bits() as u128, Ty::F32)).collect();
+        return [0.0, 1.0, 2.0, 0.5, v.trunc()].iter().filter(|w| short(**w) < short(v)).map(|w| Expr::lit(w.to_bits(), Ty::F64)).collect();
     }
     if let Expr::Lit { v, ty, suffix, style } = e {
         for w in [0, 1, 2, v / 2] {
@@ -576,7 +570,7 @@ fn simpler(p: &Prog, e: &Expr) -> Vec<Expr> {
     }
     e.clone().children(&mut |c| out.push(c.clone()));
     out.extend([Expr::Bool(true), Expr::Bool(false), Expr::Unit]);
-    out.extend(INTS.iter().chain(&[Ty::F32, Ty::F64, Ty::Char, Ty::Text, Ty::Str]).map(|t| plain_value(p, *t, 1)));
+    out.extend(INTS.iter().chain(&[Ty::F64, Ty::Char, Ty::Text, Ty::Str]).map(|t| plain_value(p, *t, 1)));
     out.extend(p.structs.iter().map(|s| plain_value(p, Ty::S(s.id), 1)));
     if let Expr::Arr(t, v) = e {
         out.push(plain_value(p, arr(*t, v.len()), 1));

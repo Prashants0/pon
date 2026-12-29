@@ -14,6 +14,10 @@ use pon_ir::{BinOp, FloatOp, Ty};
 use pon_ssa::{Block, BlockId, Edge, Func, Op, Term, Value};
 use pon_ssa::interp::wide;
 
+/// Values that may stay in registers through a loop: about what is left of 28
+/// after the loop's own work, and of the 10 that survive a call.
+const ROOM: u32 = 20;
+const ROOM_WITH_CALLS: u32 = 8;
 /// More for operations that take longer than a load.
 const EXTRA: u32 = 4;
 
@@ -26,7 +30,7 @@ fn kind(f: &Func, v: Value) -> Kind {
         Op::Param | Op::Store { .. } | Op::Copy { .. } => Kind::Stay,
         // Too slow to do in vain.
         Op::CallC { f, .. } if f.is_pure() => Kind::First,
-        Op::Bin { op: BinOp::Rem, .. } if n.ty.is_float() => Kind::First,
+        Op::Bin { op: BinOp::Rem, .. } if n.ty == Ty::F64 => Kind::First,
         _ if mem::is_call(&n.op, n.ty) => Kind::Stay,
         Op::Load { .. } => Kind::Read,
         Op::DivUnchecked { b, .. } | Op::RemUnchecked { b, .. } => match f.node(b).op {
@@ -41,10 +45,10 @@ fn kind(f: &Func, v: Value) -> Kind {
 }
 
 /// Made again where it is used, so it needs no register.
-fn remade(op: &Op) -> bool { matches!(op, Op::Const(_) | Op::SlotAddr(_) | Op::StrAddr(_) | Op::TableAddr(_) | Op::FnAddr(_)) }
+fn remade(op: &Op) -> bool { matches!(op, Op::Const(_) | Op::SlotAddr(_) | Op::StrAddr(_)) }
 
 /// Integers and decimals have registers of their own.
-fn class(l: u32, ty: Ty) -> usize { l as usize * 2 + ty.is_float() as usize }
+fn class(l: u32, ty: Ty) -> usize { l as usize * 2 + (ty == Ty::F64) as usize }
 
 /// For each loop and class, how many values from outside it are used inside, plus its parameters.
 fn pressure(f: &Func, loops: &Loops, of: &[u32]) -> Vec<u32> {
@@ -87,10 +91,7 @@ pub fn limits(range: &[Range], v: Value) -> Option<(i64, i64)> { range.get(v.0 a
 /// Returns whether anything moved. `range` may be shorter than the list of nodes.
 /// `again` gets nodes that would do the same at every turn of an innermost
 /// loop, but had to stay because of what comes before them.
-pub fn hoist(
-    f: &mut Func, lent: &[Lent], range: &[Range], again: &mut Vec<Value>, layout: &mut Option<(Preds, Loops)>,
-    room: [u32; 2], calls_room: [u32; 2],
-) -> bool {
+pub fn hoist(f: &mut Func, lent: &[Lent], range: &[Range], again: &mut Vec<Value>) -> bool {
     let n = f.blocks.len();
     if !f.blocks.iter().enumerate().any(|(b, bl)| bl.term.edges().any(|e| e.to.0 as usize <= b)) { return false }
     let preds = Preds::new(f);
@@ -149,8 +150,7 @@ pub fn hoist(
                     if held.is_empty() { held = pressure(f, &loops, &of) }
                     let slow = matches!(op, Op::Bin { op: BinOp::Mul | BinOp::Div | BinOp::Rem, .. } | Op::MulHi { .. } | Op::DivUnchecked { .. } | Op::RemUnchecked { .. }
                         | Op::Float { op: FloatOp::Sqrt, .. } | Op::CallC { .. } | Op::Load { .. });
-                    let is_float = f.ty(v).is_float() as usize;
-                    let room = if calls[l as usize] { calls_room[is_float] } else { room[is_float] } + if slow { EXTRA } else { 0 };
+                    let room = if calls[l as usize] { ROOM_WITH_CALLS } else { ROOM } + if slow { EXTRA } else { 0 };
                     let held = &mut held[class(l, f.ty(v))];
                     if *held >= room { break }
                     *held += 1;
@@ -181,7 +181,7 @@ pub fn hoist(
         });
         f.blocks[b].nodes = nodes;
     }
-    if !any { *layout = Some((preds, loops)); return false }
+    if !any { return false }
     if !rep.is_empty() { rewrite(f, &rep) }
     for (l, nodes) in moved.into_iter().enumerate() {
         if nodes.is_empty() { continue }

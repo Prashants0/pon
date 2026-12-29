@@ -2894,23 +2894,3 @@ let s = vec![1].to_string();
 let s = Own::new(1).to_string();
 ## to_string_on_unit
 let s = ().to_string();
-#! macro_ambiguous
-macro_rules! amb { ($($i:ident)* $j:ident) => {1} } fn main(){let _=amb!(a);}
-#! macro_bad_follow
-macro_rules! bad { ($a:expr + $b:expr) => {1} }
-#! macro_duplicate
-macro_rules! bad { ($a:ident $a:ident) => {1} }
-#! macro_empty_plus
-macro_rules! bad { ($($a:expr),+) => {1} } fn main(){let _=bad!();}
-#! macro_unbound_repeat
-macro_rules! bad { ($($a:ident),*) => {$a} } fn main(){let _=bad!(x,y);}
-#! macro_repeat_lengths
-macro_rules! bad { ($($a:ident),*; $($b:ident),*) => {$(let $a=$b;)*} } fn main(){bad!(a,b;c);}
-#! macro_missing_rule
-macro_rules! bad { ($x:ident) => {1} } fn main(){bad!(1);}
-#! macro_recursive
-macro_rules! bad { () => {bad!()} } fn main(){bad!();}
-#! macro_local_capture
-macro_rules! bad { () => {x} } fn main(){let x=3;println!("{}",bad!());}
-#! macro_local_escape
-macro_rules! bad { () => {let x=3;} } fn main(){bad!();println!("{}",x);}

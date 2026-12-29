@@ -11,7 +11,7 @@ bad-derive | struct N { x: i32 } #[derive(PartialEq)] struct M { n: «N» }
 duplicate-name | #[derive(Clone, «Clone»)] struct M { k: i32 }
 recursive-constant,recursive-constant | const A: i32 = «B»; const B: i32 = «A + 1»; fn f() -> i32 { A }
 constant-overflow | const A: u8 = «200 + 100»; fn f() -> u8 { A }
-not-constant | const A: i32 = «f()»; fn f() -> i32 { 1 }
+unsupported | const A: i32 = «f()»; fn f() -> i32 { 1 }
 type-mismatch | const A: i32 = «true»;
 missing-type | const «A» = 5;
 type-mismatch | const SIZE: i32 = 3; fn f() -> «[i32; SIZE]» { [0; 3] }
@@ -78,6 +78,7 @@ type-mismatch | fn f() { for i in 0..3u8 { let x: i32 = «i»; } } | fn f() { fo
 type-mismatch | fn f(n: usize) { for i in 0..n { let x: i32 = «i»; } } | fn f(n: usize) { for i in 0..n { let x: i32 = i as i32; } }
 bad-loop | fn f() { for i in «0» { } } | fn f() { for i in 0..0 { } }
 bad-loop | fn f() { for i in «0.0..1.0» { } }
+unsupported | fn f() { for i in 0.. «{» } }
 type-mismatch | fn f() { let a = [1, «true»]; }
 unknown-type | fn f() { let a = «[]»; }
 type-mismatch | fn f() { let a: [i32; 2] = «[1, 2, 3]»; }
@@ -87,7 +88,8 @@ bad-operator | struct P { x: i32 } fn f(p: P, q: P) -> bool { «p == q» }
 bad-operator | struct P { x: i32 } fn f(p: P, q: P) -> bool { «p < q» }
 syntax | struct P { x: i32 } fn f(p: P) { if p == «P» { x: 1 } {} }
 unsupported | fn f(a: «[i32]») {}
-missing-lifetime | struct S { a: «&»i32 }
+unsupported | struct S { a: «&i32» }
+unsupported | «#[derive(Debug, Default)]» struct S { a: i32 }
 bad-attribute | «#[derive(Clone)]» fn f() {}
 bad-attribute | «#»[test] struct S { a: i32 }
 syntax | struct S { a: i32«;» b: i32 } | struct S { a: i32, b: i32 }
@@ -110,6 +112,8 @@ syntax | struct Point { a: i32 } fn f() { while «Point» { a: 1 }.a == 1 {} }
 recursive-type | struct A { a: «A» } fn f(a: A, b: i32) { b = 1; }
 // Text, vectors, formatting and moves
 bad-operator | struct P { x: i32 } fn f(p: P, q: P) -> bool { «p < q» }
+unsupported | fn f(p: [i32; 2], q: [i32; 2]) -> bool { «p < q» }
+unsupported | fn f(p: Vec<i32>, q: Vec<i32>) -> bool { «p < q» }
 type-mismatch | fn f() -> String { «"abc"» } | fn f() -> String { "abc".to_string() }
 type-mismatch | fn f(s: &str) -> String { «s» } | fn f(s: &str) -> String { s.to_string() }
 type-mismatch | fn g(s: String) {} fn f() { g(«"abc"»); } | fn g(s: String) {} fn f() { g("abc".to_string()); }
@@ -175,12 +179,13 @@ syntax | fn f() { let v = Vec<i32>«::»new(); }
 unknown-type | fn f() { let x: «string» = String::new(); } | fn f() { let x: String = String::new(); }
 unsupported | fn f() { let x: «str» = "a"; }
 missing-type | fn f(x: «Vec») { }
-missing-type | fn f(x: «Vec<>») { }
+syntax | fn f(x: Vec<«>») { }
 unknown-type | fn f(x: «Vec<Strin>») { }
 unknown-type | fn f() { let x = «Strin»::new(); }
 unsupported | fn f() { let x = String::«nwe»(); } | fn f() { let x = String::new(); }
 unknown-method | fn f(s: &str) { s.«trimm»(); } | !
-unknown-method | fn f(s: String) { println!("{}", s.«uppercase»()); }
+unsupported | fn f(s: String) { println!("{}", s.«uppercase»()); }
+unsupported | fn f(s: String) { println!("{}", s.«to_uppercase»()); }
 not-printable | fn f(v: Vec<i32>) { println!("{}", «v»); } | fn f(v: Vec<i32>) { println!("{:?}", v); }
 not-printable | fn f(v: Vec<i32>) { println!("{«v»}"); } | fn f(v: Vec<i32>) { println!("{v:?}"); }
 not-printable | struct P { x: i32 } fn f(v: Vec<P>) { println!("{:?}", «v»); }
@@ -188,7 +193,7 @@ not-printable | struct P { x: i32 } fn f(v: P) { println!("{:?}", «v»); }
 unknown-method | struct P { x: i32 } fn f(v: P) { let w = v.«clone»(); }
 bad-operator | struct P { x: i32 } fn f(v: Vec<P>, w: P) { let w = v.«contains»(&w); }
 type-mismatch | fn f(v: Vec<i32>) { let w = v.contains(«3»); } | fn f(v: Vec<i32>) { let w = v.contains(&3); }
-missing-trait | fn f(mut v: Vec<f64>) { v.«sort»(); }
+unsupported | fn f(mut v: Vec<f64>) { v.«sort»(); }
 unsupported | fn f() { println!("«{:d}»", 1); }
 unsupported | fn f() { println!("«{:.2f}»", 1.0); }
 not-printable | fn f() { println!("{:x}", «1.0»); }
@@ -202,13 +207,13 @@ type-mismatch | fn f(s: String) { return «s»; }
 unknown-function | fn f() { «println»("a"); } | fn f() { println!("a"); }
 unsized-value | fn f(s: String) { let t = «s[1..2]»; } | fn f(s: String) { let t = &s[1..2]; }
 unsized-value | fn f(v: Vec<i32>) { let t = «v[1..2]»; } | fn f(v: Vec<i32>) { let t = &v[1..2]; }
-missing-lifetime | fn f(v: Vec<i32>) -> «&[i32]» { &v }
+missing-lifetime | fn f(v: Vec<i32>) -> «&»[i32] { &v }
 use-after-move | struct P { s: String } fn f(p: P) { let a = p.s; let b = «p.s»; } | struct P { s: String } fn f(p: P) { let a = p.s.clone(); let b = p.s; }
 move-out-of-reference | struct P { s: String } fn f(p: &P) -> String { «p.s» } | struct P { s: String } fn f(p: &P) -> String { p.s.clone() }
 move-out-of-reference | struct P { s: String } fn f(p: &mut P) { let q = «p.s»; p.s = String::new(); } | struct P { s: String } fn f(p: &mut P) { let q = p.s.clone(); p.s = String::new(); }
 bad-derive | #[derive(Clone, Copy)] struct P { s: «String» }
 use-after-move | fn f(a: String, b: String) { let s = if true { a } else { b }; println!("{«a»}"); } | fn f(a: String, b: String) { let s = if true { a.clone() } else { b }; println!("{a}"); }
-use-after-move | fn f(n: i32) { let s = String::new(); while n > 0 { drop(«s»); } } | fn f(n: i32) { let s = String::new(); while n > 0 { drop(s.clone()); } }
+unsupported | fn f(n: i32) { let s = String::new(); while n > 0 { «drop»(s); } }
 use-after-move | fn g(s: String) {} fn f(n: i32) { let s = String::new(); while n > 0 { g(«s»); } } | fn g(s: String) {} fn f(n: i32) { let s = String::new(); while n > 0 { g(s.clone()); } }
 unknown-field | fn f(s: &str) -> usize { s.«len» } | fn f(s: &str) -> usize { s.len() }
 unknown-field | fn f(s: String) -> bool { s.«is_empty» } | fn f(s: String) -> bool { s.is_empty() }
@@ -221,8 +226,9 @@ type-mismatch | fn f(s: String, n: char) { let s: String = s + «n»; } | fn f(s
 bad-loop | fn f(s: String) { for c in «s» { } } | fn f(s: String) { for c in s.chars() { } }
 unknown-field | fn f(s: String) { for c in s.«chars» { } }
 type-mismatch | fn f(s: String) { for c in s.chars() { if c == «"a"» { } } } | fn f(s: String) { for c in s.chars() { if c == 'a' { } } }
-unsupported | fn f(s: String) { let c = s.«encode_utf16»().count(); }
-unknown-type | fn f(v: Vec<i32>) { let n = v.iter().«sum»(); }
+unsupported | fn f(s: String) { let c = s.«chars»(); }
+unsupported | fn f(s: String) { let c = s.«lines»().count(); }
+unsupported | fn f(v: Vec<i32>) { let n = v.«iter»().sum(); }
 type-mismatch | fn f(v: Vec<i32>) { let mut v2 = v; v2[0] = «"a"»; }
 type-mismatch | fn f(mut v: Vec<String>) { v[0] = «"a"»; } | fn f(mut v: Vec<String>) { v[0] = "a".to_string(); }
 type-mismatch | fn f(mut v: Vec<String>) { v.push(«"a"»); } | fn f(mut v: Vec<String>) { v.push("a".to_string()); }
@@ -234,7 +240,7 @@ format-string | fn f(v: String) { panic!(«v»); } | fn f(v: String) { panic!("{
 format-string | fn f(v: bool) { assert!(v, «v»); } | fn f(v: bool) { assert!(v, "{}", v); }
 type-mismatch | fn f() { std::process::exit(«"a"»); }
 wrong-argument-count | fn f() { std::process::«exit»(); }
-unknown-type | fn f() { «process»::exit(1); } | fn f() { std::process::exit(1); }
+unsupported | fn f() { «process»::exit(1); } | fn f() { std::process::exit(1); }
 type-mismatch | fn f() -> i32 { std::process::exit(«1u8») } | fn f() -> i32 { std::process::exit(1u8 as i32) }
 // References that are kept.
 borrow-conflict | fn f() { let mut v = vec![1, 2]; let first = &v[0]; «v».push(3); println!("{first}"); }
@@ -246,7 +252,7 @@ returns-local-reference | fn f(a: &str) -> &str { let s = a.to_string(); «s.tri
 returns-local-reference | fn f(a: &str) -> &str { let s = a.to_string(); if a == "x" { a } else { «&s» } }
 returns-local-reference | fn f(a: &str) -> &str { «&a.to_string()» }
 wrong-lifetime | fn f<'a>(a: &'a str, b: &str) -> &'a str { if a == "x" { a } else { «b» } } | fn f<'a>(a: &'a str, b: &'a str) -> &'a str { if a == "x" { a } else { b } }
-missing-lifetime | fn f(a: &str, b: &str) -> «&str» { a }
+missing-lifetime | fn f(a: &str, b: &str) -> «&»str { a }
 unknown-lifetime | fn f(a: &«'a» str) { } | fn f<'a>(a: &'a str) { }
 use-after-move | fn f(r: &mut String) { let a = r; a.push('c'); «r».push('b'); } | fn f(r: &mut String) { let a = &mut *r; a.push('c'); r.push('b'); }
 immutable-reference | fn f() { let mut x = 5; let r = &x; «*r = 6»; x = 1; }
@@ -254,4 +260,4 @@ missing-mut | fn f() { let x = 5; let r = «&mut x»; *r = 6; } | fn f() { let m
 missing-mut | fn f(a: &i32) { let r = a; let b = 1; «r = &b»; println!("{r}"); } | fn f(a: &i32) { let mut r = a; let b = 1; r = &b; println!("{r}"); }
 type-mismatch | fn f(v: &mut i32) { let r = v; «r» = 5; } | fn f(v: &mut i32) { let r = v; *r = 5; }
 type-mismatch | fn f(v: &i32) { let mut r = v; «r» = 5; }
-borrowed-too-short | struct S { t: &'static str } fn f(s: &str) { let x = S { t: «s.trim()» }; }
+unsupported | struct S { t: &'static str } fn f(s: &str) { let x = S { t: «s.trim()» }; }

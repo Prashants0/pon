@@ -112,17 +112,17 @@ fn free_name(r: &mut Rng, p: &Prog, like: &Func) -> String {
 
 fn literal_near(e: &mut Expr) {
     if let Expr::Lit { v, ty, .. } = e {
-        *v = if *ty == Ty::F64 { (f64::from_bits(*v as u64) + 1.0).min(f64::MAX).to_bits() as u128 } else if *ty == Ty::F32 { (f32::from_bits(*v as u32) + 1.0).min(f32::MAX).to_bits() as u128 } else if *v < 100 { *v + 1 } else { *v - 1 };
+        *v = if *ty == Ty::F64 { (f64::from_bits(*v) + 1.0).min(f64::MAX).to_bits() } else if *v < 100 { *v + 1 } else { *v - 1 };
     }
 }
 
 fn scalar(t: Ty) -> bool {
-    t.is_int() || t.is_float()
+    t.is_int() || t == Ty::F64
 }
 
 /// A type for something new, often one that owns memory.
 fn any(r: &mut Rng) -> Ty {
-    let plain = [Ty::I32, Ty::U8, Ty::I64, Ty::Usize, Ty::F32, Ty::F64, Ty::Bool, Ty::Char, Ty::Text, Ty::Str];
+    let plain = [Ty::I32, Ty::U8, Ty::I64, Ty::Usize, Ty::F64, Ty::Bool, Ty::Char, Ty::Text, Ty::Str];
     let e = *r.pick(&plain);
     if r.chance(35) { vec_of(if r.chance(20) { vec_of(e) } else { e }) } else if r.chance(20) { Ty::Str } else { e }
 }
@@ -622,7 +622,7 @@ fn edit_declaration(r: &mut Rng, p: &mut Prog) -> String {
             if returned(r, p) || lost { label + UNSURE } else { label }
         }
         _ => {
-            let ty = if r.chance(12) { Ty::F64 } else if r.chance(10) { Ty::F32 } else if r.chance(20) { Ty::Text } else { *r.pick(&INTS) };
+            let ty = if r.chance(20) { Ty::F64 } else if r.chance(20) { Ty::Text } else { *r.pick(&INTS) };
             let c = generate::new_const(r, p, ty);
             let label = format!("add constant {}", c.name);
             p.consts.push(c);
@@ -791,8 +791,8 @@ impl Session {
                 (Ty::Bool, _) => Expr::Bool(v == "true"),
                 (Ty::Str | Ty::Text, _) => Expr::Text(v, 0),
                 (t, _) if !t.is_int() => continue,
-                (t, Ok(n)) if n < 0 => Expr::Neg(Box::new(Expr::lit(n.unsigned_abs(), t))),
-                (t, Ok(n)) => Expr::lit(n as u128, t),
+                (t, Ok(n)) if n < 0 => Expr::Neg(Box::new(Expr::lit(n.unsigned_abs() as u64, t))),
+                (t, Ok(n)) => Expr::lit(n as u64, t),
                 _ => continue,
             };
             let body = Block { stmts: vec![Stmt::Expr(Expr::AssertCmp(true, Box::new(call), Box::new(want), vec![]), true)], tail: None };
@@ -976,263 +976,22 @@ fn compare(t: &Tools, file: &Path, kinds: &[&[&str]], expect: &Option<(Vec<u8>, 
     None
 }
 
-/// Random edits of methods, associated items, traits, impls (Deref, operators, Drop, Copy,
-/// IntoIterator, From/`?`, Display, blanket impls) and derives, checked against `--no-daemon`.
-struct TraitSession {
-    extras: [bool; 11],
-    toggles: [bool; 8],
-    use_for: bool,
-}
-
-impl TraitSession {
-    const BASE: &'static str = "
-use std::fmt;
-use std::ops::{Add, Deref, Index};
-#[derive(Clone, Copy, PartialEq, Debug)]
-struct K(i32);
-struct Wrap { k: K }
-struct Outer(K);
-struct Seq { n: i32 }
-struct E1(i32);
-struct E2(i32);
-trait Size {
-    fn size(&self) -> i32 { 10 }
-    fn tag() -> i32 { 3 }
-}
-impl Size for K {
-    fn size(&self) -> i32 { self.0 }
-}
-impl Deref for Outer {
-    type Target = K;
-    fn deref(&self) -> &K { &self.0 }
-}
-impl Index<usize> for Outer {
-    type Output = i32;
-    fn index(&self, _i: usize) -> &i32 { &self.0.0 }
-}
-impl Add for K {
-    type Output = K;
-    fn add(self, o: K) -> K { K(self.0 + o.0) }
-}
-impl fmt::Display for K {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { write!(f, \"K({})\", self.0) }
-}
-impl From<E1> for E2 {
-    fn from(e: E1) -> E2 { E2(e.0 + 1) }
-}
-impl Iterator for Seq {
-    type Item = i32;
-    fn next(&mut self) -> Option<i32> {
-        if self.n <= 0 { None } else { self.n -= 1; Some(self.n) }
-    }
-}
-fn make_wrap() -> Wrap { Wrap { k: K(4) } }
-fn generic<T>(k: &K, _t: T) -> i32 { k.size() + K::tag() }
-fn try_conv(x: i32) -> Result<i32, E2> {
-    let r: Result<i32, E1> = if x < 0 { Err(E1(x)) } else { Ok(x) };
-    let v = r?;
-    Ok(v)
-}
-fn use_all(k: K, o: &Outer) -> i32 {
-    let _w = make_wrap();
-    let a = k + K(1);
-    let eq = (a == K(2)) as i32;
-    let s = format!(\"{a}\");
-    let c = |x: &K| x.size();
-    let b = Box::new(a);
-    let mut sum = 0;
-    for x in Seq { n: 3 } { sum += x; }
-    c(&a) + o.deref().size() + o[0] + b.size() + generic(&a, 0i32) + eq + s.len() as i32 + sum + try_conv(k.0).is_ok() as i32
-}
-fn main() {
-    let o = Outer(K(5));
-    println!(\"{}\", use_all(K(1), &o));
-}
-";
-    const EXTRAS: [(&'static str, &'static str); 11] = [
-        ("inherent K::size", "impl K { fn size(&self) -> i32 { self.0 * 100 } }\n"),
-        ("inherent K::tag", "impl K { fn tag() -> i32 { 99 } }\n"),
-        ("assoc const K::SCALE", "impl K { const SCALE: i32 = 7; }\n"),
-        ("inherent K::clone", "impl K { fn clone(&self) -> K { K(self.0 + 50) } }\n"),
-        ("inherent Outer::size", "impl Outer { fn size(&self) -> i32 { 777 } }\n"),
-        ("impl Drop for Wrap", "impl Drop for Wrap { fn drop(&mut self) { println!(\"dw {}\", self.k.0); } }\n"),
-        ("impl Drop for K", "impl Drop for K { fn drop(&mut self) { println!(\"dk {}\", self.0); } }\n"),
-        ("blanket Extra", "trait Extra { fn size(&self) -> i32 { 5 } }\nimpl<T> Extra for T {}\n"),
-        ("impl Ping for i32", "trait Ping { fn ping(&self) -> i32; }\nimpl Ping for i32 { fn ping(&self) -> i32 { *self } }\n"),
-        ("impl Size for Outer", "impl Size for Outer { fn size(&self) -> i32 { 42 } }\n"),
-        ("const shadow", "const x: i32 = 12;\n"),
-    ];
-    const TOGGLES: [(&'static str, &'static str, &'static str); 8] = [
-        ("drop Copy derive", "#[derive(Clone, Copy, PartialEq, Debug)]", "#[derive(Clone, PartialEq, Debug)]"),
-        ("drop PartialEq derive", "#[derive(Clone, Copy, PartialEq, Debug)]", "#[derive(Clone, Copy, Debug)]"),
-        ("use default Size::size", "    fn size(&self) -> i32 { self.0 }", ""),
-        ("change Add body", "K(self.0 + o.0)", "K(self.0 + o.0 + 10)"),
-        ("remove Display", "impl fmt::Display for K {\n    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { write!(f, \"K({})\", self.0) }\n}", ""),
-        ("remove From", "impl From<E1> for E2 {\n    fn from(e: E1) -> E2 { E2(e.0 + 1) }\n}", ""),
-        ("remove Deref", "impl Deref for Outer {\n    type Target = K;\n    fn deref(&self) -> &K { &self.0 }\n}", ""),
-        ("remove Iterator", "impl Iterator for Seq {\n    type Item = i32;\n    fn next(&mut self) -> Option<i32> {\n        if self.n <= 0 { None } else { self.n -= 1; Some(self.n) }\n    }\n}", ""),
-    ];
-
-    fn new() -> Self { Self { extras: [false; 11], toggles: [false; 8], use_for: true } }
-
-    fn render(&self) -> String {
-        let mut src = Self::BASE.to_string();
-        for (&on, &(_, a, b)) in self.toggles.iter().zip(&Self::TOGGLES) {
-            if on { src = src.replace(a, b); }
-        }
-        if !self.use_for {
-            src = src.replace("for x in Seq { n: 3 } { sum += x; }", "sum += 3;");
-        }
-        for (&on, &(_, ex)) in self.extras.iter().zip(&Self::EXTRAS) {
-            if on { src.push_str(ex); }
-        }
-        src
-    }
-
-    fn step(&mut self, r: &mut Rng) -> Shown {
-        let label = match r.below(10) {
-            0 => {
-                self.extras = [false; 11];
-                self.toggles = [false; 8];
-                self.use_for = true;
-                "reset trait/impl file".to_string()
-            }
-            1..=5 => {
-                let k = r.below(Self::EXTRAS.len());
-                self.extras[k] = !self.extras[k];
-                format!("{} {}", if self.extras[k] { "add" } else { "remove" }, Self::EXTRAS[k].0)
-            }
-            6..=8 => {
-                let k = r.below(Self::TOGGLES.len());
-                self.toggles[k] = !self.toggles[k];
-                format!("toggle {}", Self::TOGGLES[k].0)
-            }
-            _ => {
-                self.use_for = !self.use_for;
-                "toggle for loop".to_string()
-            }
-        };
-        Shown { label, text: self.render(), expect: None }
-    }
-}
-
-/// Random edits of a file with one of several texts in each place: hidden types, methods in front of those of traits,
-/// and what the headers of `impl`s reach through names. The tests of the engine go through the same.
-struct PlaceSession {
-    /// Which of the programs in the file.
-    program: usize,
-    now: Vec<usize>,
-    turned: bool,
-    /// The last one without errors.
-    good: (Vec<usize>, bool),
-}
-
-impl PlaceSession {
-    const PROGRAMS: usize = 4;
-    fn places(program: usize) -> Vec<Vec<&'static str>> {
-        let text = include_str!("../../pon/src/edits.txt").split("//#\n").nth(program).unwrap();
-        text.split("//@\n").map(|p| p.split("//|\n").collect()).collect()
-    }
-    fn new(program: usize) -> Self {
-        let now = vec![0; Self::places(program).len()];
-        Self { program, good: (now.clone(), false), now, turned: false }
-    }
-    fn render(&self) -> String {
-        let mut texts: Vec<&str> = Self::places(self.program).iter().zip(&self.now).map(|(p, &i)| p[i]).collect();
-        if self.turned { texts.reverse() }
-        texts.concat()
-    }
-    /// `right`: was the last one without errors?
-    fn step(&mut self, r: &mut Rng, right: bool) -> Shown {
-        if right { self.good = (self.now.clone(), self.turned) } else if r.chance(75) { (self.now, self.turned) = self.good.clone() }
-        let places = Self::places(self.program);
-        let open: Vec<usize> = (0..places.len()).filter(|&i| places[i].len() > 1).collect();
-        let mut label = String::new();
-        for _ in 0..*r.pick(&[1, 1, 2, 4]) {
-            // The names stand first, and matter most.
-            let i = open[r.below(open.len()).min(r.below(open.len()))];
-            self.now[i] = r.below(places[i].len());
-            label += &format!("place {i} has text {}; ", self.now[i]);
-        }
-        if r.chance(12) { self.turned = !self.turned; label += "all turned around" }
-        Shown { label, text: self.render(), expect: None }
-    }
-}
-
 const ALL: [&[&str]; 4] = [&["run"], &["run", "--release"], &["check", "--json"], &["test"]];
-
-/// A failed template used to leave a failed specialization without any
-/// dependencies, so restoring exactly the original file never recovered.
-fn repaired_templates(t: &Tools) -> Option<String> {
-    let file = t.fresh("pon");
-    for (item, call) in [
-        ("fn twice(f: impl Fn(i32)->i32)->i32 { BAD f(f(1)) }", "twice(|x|x+1)"),
-        ("fn show<T: std::fmt::Debug>(x:T)->i32 { BAD println!(\"{:?}\",x); 3 }", "show(1)"),
-        ("struct S<T>(T); impl<T> S<T> { fn f(&self)->i32 { BAD 3 } }", "S(1).f()"),
-        ("trait A {fn f(&self)->i32{ BAD 3 }} struct S; impl A for S {}", "S.f()"),
-        ("trait A {fn f(&self)->i32;} struct S<T>(T); impl<T> A for S<T>{fn f(&self)->i32{ BAD 3 }}", "S(1).f()"),
-    ] {
-        let src = format!("{item} fn main(){{println!(\"{{}}\",{call});}} #[test] fn works(){{assert_eq!({call},3);}}");
-        for bad in ["let n:i32=true;", "let n=String::new();let m=n;drop(n);", "let n=1i32;n.missing;", "let = ;"] {
-            for replacement in ["", bad, ""] {
-                let text = src.replace("BAD", replacement);
-                write(&file, &text);
-                let expected = if replacement.is_empty() {
-                    let output = if call == "show(1)" { b"1\n3\n".to_vec() } else { b"3\n".to_vec() };
-                    Some((output, 0, 0))
-                } else {
-                    Some((vec![], 1, 1))
-                };
-                if let Some(problem) = compare(t, &file, &ALL, &expected) {
-                    return Some(format!("generic edit {bad:?} in {item}, now {text}: {problem}"));
-                }
-            }
-        }
-    }
-    let _ = std::fs::remove_file(file);
-    None
-}
 
 pub fn main(t: &Tools, o: &Options) -> i32 {
     t.pon_stop();
-    if let Some(problem) = repaired_templates(t) {
-        t.pon_stop();
-        eprintln!("{problem}");
-        return 1;
-    }
     let steps = Mutex::new((0usize, 0usize));
     let failures: Mutex<Vec<String>> = Mutex::default();
     parallel(o.cases, o.jobs, |i| {
         let seed = case_seed(o.seed, i);
         let mut r = Rng::new(seed);
-        // Two model-checked files, a trait/method/impl file and one with several texts in each place take turns.
+        // Two files take turns, to catch state shared by mistake.
         let mut files: Vec<(Session, std::path::PathBuf, Vec<Shown>)> =
             (0..2).map(|_| (Session::new(&mut r, o.functions), t.fresh("pon"), vec![])).collect();
-        let mut trait_file = (TraitSession::new(), t.fresh("pon"), Vec::<Shown>::new());
-        let mut place_file = (PlaceSession::new(i % PlaceSession::PROGRAMS), t.fresh("pon"), Vec::<Shown>::new());
         for step in 0..o.edits {
-            let pick = if step < 4 { step } else { r.weighted(&[5, 2, 3, 6]) };
-            let (file, history, shown) = if pick == 2 {
-                let (ts, file, history) = &mut trait_file;
-                let shown = if history.is_empty() {
-                    Shown { label: "first trait/impl version".into(), text: ts.render(), expect: None }
-                } else {
-                    ts.step(&mut r)
-                };
-                (file, history, shown)
-            } else if pick == 3 {
-                let (ps, file, history) = &mut place_file;
-                let shown = if history.is_empty() {
-                    Shown { label: "first version of the places".into(), text: ps.render(), expect: None }
-                } else {
-                    ps.step(&mut r, t.pon(&["check", "--no-daemon"], file, 20).code == Some(0))
-                };
-                (file, history, shown)
-            } else {
-                let (s, file, history) = &mut files[pick];
-                let shown = if history.is_empty() { s.show("first version".into()) } else { s.step(t, &mut r) };
-                (file, history, shown)
-            };
+            let k = if step < 2 { step } else { r.weighted(&[3, 1]) };
+            let (s, file, history) = &mut files[k];
+            let shown = if history.is_empty() { s.show("first version".into()) } else { s.step(t, &mut r) };
             write(file, &shown.text);
             let kinds: Vec<&[&str]> = match r.below(10) {
                 0..3 => vec![ALL[0]],
@@ -1295,8 +1054,6 @@ pub fn main(t: &Tools, o: &Options) -> i32 {
             }
             let _ = std::fs::remove_file(file);
         }
-        let _ = std::fs::remove_file(&trait_file.1);
-        let _ = std::fs::remove_file(&place_file.1);
         true
     });
     t.pon_stop();

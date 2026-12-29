@@ -1,6 +1,6 @@
 //! Printing, and other ways to make text of values.
 use super::*;
-use crate::{Form, Known};
+use crate::Form;
 
 /// An operand of a macro or comparison that has been evaluated, to be looked at.
 #[derive(Clone, Copy)]
@@ -14,52 +14,24 @@ pub(super) enum Shown {
     Place(Place),
 }
 
-/// How something is written.
-#[derive(Clone, Copy)]
-pub(super) struct How {
-    spec: Spec,
-    /// The width and the number of digits that only show when it runs.
-    wide: Option<Held>,
-    exact: Option<Held>,
-    /// The address of a `Formatter` that says all but whether it is for `{:?}`. The text goes where that says.
-    by: Option<Local>,
-}
-impl How {
-    pub(super) const fn plain(debug: bool) -> How {
-        How { spec: Spec { debug, plus: false, alternate: false, zero: false, radix: 0, align: 0, fill: None, width: 0, digits: None, wide: 0, exact: 0 }, wide: None, exact: None, by: None }
-    }
-    pub(super) fn by(f: Local, debug: bool) -> How { How { by: Some(f), ..How::plain(debug) } }
-}
-/// What the standard library says if a `fmt` fails that has no reason to.
-const REFUSED: &str = "a formatting trait implementation returned an error when the underlying stream did not";
 /// The format `{:?}`.
-pub(super) const DEBUG: How = How::plain(true);
+pub(super) const DEBUG: Spec = Spec { debug: true, plus: false, alternate: false, zero: false, radix: 0, align: 0, fill: None, width: 0, digits: None };
 
-impl Lower<'_, '_, '_> {
+impl Lower<'_, '_> {
     /// Evaluate something to be looked at after expressions with the flags `later`.
     pub(super) fn shown(&mut self, id: u32, later: u8) -> Shown {
-        if self.sigs.has_ref_impl(Known::Display, self.tt.tests) || self.sigs.has_ref_impl(Known::Debug, self.tt.tests) {
-            let raw = self.c.ty(id);
-            if self.tt.is_ref(raw) && (self.has_own(raw, Known::Display) || self.has_own(raw, Known::Debug)) {
-                let p = self.new_slot(raw);
-                self.expr(id, To::Ref(p, self.is_wide(raw)));
-                return Shown::Place(p);
-            }
-        }
         let t = self.ty(id);
         if t == UNIT { self.expr(id, To::Nowhere); return Shown::Nothing }
-        if is_single(t) {
+        if t < PRIMS {
             return Shown::Scalar(if self.leaf(id) && later & ASG == 0 { Held::Later(id) } else { self.hold(id, later) });
         }
         match self.tt.kind(t) {
-            None if self.tt.is_object(t) => Shown::Place(self.object_place(id, later)),
             None | Some(Kind::Array | Kind::Fault | Kind::Tuple | Kind::Option | Kind::Result) => { let p = self.place(id, false); Shown::Place(self.stable(p, later)) }
             _ => { let v = self.view(id); Shown::List(self.steady(v, later)) }
         }
     }
 
-    #[inline(never)]
-    pub(super) fn print(&mut self, id: u32, n: Node, to: To) -> Value {
+    pub(super) fn print(&mut self, n: Node, to: To) -> Value {
         let (args, end) = (n.a as usize, (n.a + n.b) as usize);
         let pieces = end..end + n.c as usize;
         let simple = n.op == print::STDOUT && pieces.clone().all(|i| {
@@ -67,7 +39,7 @@ impl Lower<'_, '_, '_> {
             if p & PIECE != 0 { return true }
             let t = self.ty(self.p.extra[args + (p & ((1 << SPEC) - 1)) as usize]);
             let spec = self.p.specs[(p >> SPEC) as usize];
-            spec.is_plain() && t != UNIT && (is_single(t) || self.is_text(t)) || is_float_ty(t) && spec == Spec { digits: spec.digits, ..Spec::default() }
+            spec.is_plain() && t != UNIT && (t < PRIMS || self.is_text(t)) || t == F64 && spec == Spec { digits: spec.digits, ..Spec::default() }
         });
         if simple {
             let base = self.operands(n, 0);
@@ -80,14 +52,7 @@ impl Lower<'_, '_, '_> {
                     Shown::Scalar(h) => {
                         let a = self.take(h);
                         if t == CHAR { self.print_char(a); continue }
-                        let inst = match spec.digits {
-                            Some(digits) => {
-                                let a = if t == F32 { self.emit(Inst::Cast { from: Ty::F32, to: Ty::F64, a }) } else { a };
-                                Inst::PrintFixed { a, digits }
-                            }
-                            None => Inst::PrintVal { ty: machine(t), a },
-                        };
-                        self.emit(inst);
+                        self.emit(match spec.digits { Some(digits) => Inst::PrintFixed { a, digits }, None => Inst::PrintVal { ty: machine(t), a } });
                     }
                     Shown::List(v) => { let [addr, len] = self.both(v); self.emit(Inst::PrintBytes { addr, len }); }
                     _ => {}
@@ -107,21 +72,7 @@ impl Lower<'_, '_, '_> {
         }
         let base = self.operands(n, CF);
         let out = self.new_text();
-        if n.op == print::ARGS { return self.arguments(id, n, out, base, to) }
-        let mut failed = self.label();
-        let old = self.fail.replace(failed);
         self.pieces(n, out, base);
-        self.fail = old;
-        if self.labels[failed.0 as usize] != UNUSED && n.op < print::STRING {
-            // What there is by then has been written.
-            let (label, ok) = (std::mem::replace(&mut failed, self.label()), self.label());
-            self.jump(ok);
-            self.place_label(label);
-            self.write_text(n.op, out);
-            self.jump(failed);
-            self.place_label(ok);
-        }
-        self.if_jumped(failed, REFUSED, n.start);
         match n.op {
             print::PANIC => { let pos = self.pos(n.start); self.panic_with(out, pos); return NO_VALUE }
             print::STRING => {
@@ -130,106 +81,14 @@ impl Lower<'_, '_, '_> {
             }
             _ => {}
         }
-        self.write_text(n.op, out);
+        let (addr, len) = (self.word(out, 0), self.word(out, 2));
+        if n.op == print::STDERR { self.write_error(addr, len) } else { self.emit(Inst::PrintBytes { addr, len }); }
         self.free_buffer(out);
         self.finish(NO_VALUE, unit(to))
     }
-    /// Print the String at `out`.
-    fn write_text(&mut self, op: u8, out: Place) {
-        let (addr, len) = (self.word(out, 0), self.word(out, 2));
-        if op == print::STDERR { self.write_error(addr, len) } else { self.emit(Inst::PrintBytes { addr, len }); }
-    }
-    /// Panic where a `fmt` that the program gives says that it could not.
-    fn if_jumped(&mut self, label: Label, said: &'static str, at: u32) {
-        if self.labels[label.0 as usize] == UNUSED { return }
-        let (s, pos) = (self.string(said), self.pos(at));
-        self.later(label, Rest::Panic(s, pos));
-    }
-    /// What `write!` hands on, for those who write it in their own way.
-    fn arguments(&mut self, id: u32, n: Node, out: Place, base: usize, to: To) -> Value {
-        let failed = self.pieces_or(n, out, base);
-        let t = self.c.ty(id);
-        let p = self.target(to, t);
-        let p = self.stable(p, CF);
-        let ((text, _), (flag, _)) = (self.field(p, t, 0), self.field(p, t, 1));
-        self.copy(out, text, STRING);
-        let v = self.flag(failed);
-        self.store(flag, Ty::Bool, v);
-        self.landed(p, t, to);
-        NO_VALUE
-    }
-    /// The same as `pieces`, and whether one could not be written, after which there is nothing more.
-    fn pieces_or(&mut self, n: Node, out: Place, base: usize) -> Option<Local> {
-        let failed = self.label();
-        let old = self.fail.replace(failed);
-        self.pieces(n, out, base);
-        self.fail = old;
-        self.was_reached(failed)
-    }
-    /// Did something jump to this label? It joins what is here.
-    fn was_reached(&mut self, failed: Label) -> Option<Local> {
-        if self.labels[failed.0 as usize] == UNUSED { return None }
-        let (flag, join) = (self.new_local(Ty::Bool), self.label());
-        for v in [0, 1] {
-            if v == 1 { self.place_label(failed) }
-            let v = self.constant(Ty::Bool, v);
-            self.emit(Inst::Set(flag, v));
-            self.jump(join);
-        }
-        self.place_label(join);
-        Some(flag)
-    }
-    fn flag(&mut self, l: Option<Local>) -> Value { match l { Some(l) => self.emit(Inst::Get(l)), None => self.constant(Ty::Bool, 0) } }
-    /// `write!` to a String or `Formatter` goes there at once. None if `n` is something else.
-    #[inline(never)]
-    pub(super) fn write_at_once(&mut self, id: u32, n: Node, to: To) -> Option<Value> {
-        if n.c != 2 { return None }
-        let [place, what] = [0, 1].map(|i| self.p.extra[(n.b + i) as usize]);
-        let what = self.p.nodes[what as usize];
-        if what.kind != K::Print || what.op != print::ARGS { return None }
-        let t = self.header(SymId(n.a))?.0[0];
-        let t = self.tt.get(t).map_or(t, |d| self.c.vars.settle(d.elem));
-        let is_formatter = self.tt.as_struct(t).is_some_and(|s| Some(s.sym) == crate::instance::std_item("Formatter").map(|f| f.0));
-        if t != STRING && !is_formatter { return None }
-        let p = self.place(place, true);
-        let p = self.stable(p, CF | what.flags | ASG);
-        let base = self.operands(what, CF);
-        let out = if is_formatter { let at = self.word(p, 0); self.stable(Place::Val(at, 0), CF) } else { self.in_memory(p, STRING) };
-        let failed = self.pieces_or(what, out, base);
-        if out != p && !is_formatter { self.copy(out, p, STRING) }
-        let v = self.flag(failed);
-        Some(self.formatted(v, self.c.ty(id), to))
-    }
-    /// The `fmt::Result` for whether it failed.
-    fn formatted(&mut self, failed: Value, t: Tv, to: To) -> Value {
-        if to == To::Nowhere || self.dead { return NO_VALUE }
-        let tag = self.shape(t).tag;
-        let v = if tag == Ty::Bool { failed } else { self.emit(Inst::Cast { from: Ty::Bool, to: tag, a: failed }) };
-        let p = self.target(to, t);
-        self.store(p, tag, v);
-        self.landed(p, t, to);
-        NO_VALUE
-    }
-    /// What `Display::fmt` and `Debug::fmt` do for a type that has none of its own.
-    pub(super) fn shown_by(&mut self, args: [u32; 2], debug: bool, t: Tv, to: To) -> Value {
-        // `self`, which may lead to another reference.
-        let of = self.c.ty(args[0]);
-        let inner = self.tt.get(of).map_or(UNIT, |d| self.c.vars.settle(d.elem));
-        let what = if self.is_wide(of) || of == REF_STR { let v = self.view(args[0]); Err(self.steady(v, CF)) } else { let p = self.place(args[0], false); Ok(self.stable(p, CF)) };
-        let f = self.place(args[1], true);
-        let f = self.address(f);
-        let Held::Local(f) = self.keep_as(f, Ty::Usize) else { return NO_VALUE };
-        let failed = self.label();
-        self.fail = Some(failed);
-        let how = How::by(f, debug);
-        match what { Ok(p) => self.show_at(Place::Zero, p, inner, how), Err(v) => self.show(Place::Zero, Shown::List(v), if of == REF_STR { STR } else { inner }, how) }
-        self.fail = None;
-        let failed = self.was_reached(failed);
-        let v = self.flag(failed);
-        self.formatted(v, t, to)
-    }
     pub(super) fn write_error(&mut self, at: Value, len: Value) {
-        self.run(f::write_stderr, vec![at, len], Ty::Unit);
+        let two = self.constant(Ty::I32, 2);
+        self.emit(Inst::CallC { f: CFn::Write, args: vec![two, at, len] });
     }
     fn print_char(&mut self, c: Value) {
         let (addr, len) = self.encoded(c);
@@ -279,42 +138,12 @@ impl Lower<'_, '_, '_> {
     /// Append what a Print says to a text. Its operands are in `held` from `base` on.
     fn pieces(&mut self, n: Node, out: Place, base: usize) {
         let end = (n.a + n.b) as usize;
-        let pos = self.pos(n.start);
-        for i in end..end + n.c as usize {
-            let p = self.p.extra[i];
-            if p & PIECE != 0 { continue }
-            let spec = self.p.specs[(p >> SPEC) as usize];
-            for k in [spec.wide, spec.exact] {
-                if let Some(Shown::Scalar(h)) = (k as usize).checked_sub(1).map(|j| self.held[base + j]) {
-                    let v = self.take(h);
-                    let max = self.constant(Ty::Usize, 65535);
-                    let ok = self.emit(Inst::Cmp { op: CmpOp::Le, ty: Ty::Usize, a: v, b: max });
-                    self.check_text(ok, "Formatting argument out of range", pos);
-                }
-            }
-        }
         for i in end..end + n.c as usize {
             let p = self.p.extra[i];
             if p & PIECE != 0 { self.say(out, p & !PIECE); continue }
             let k = (p & ((1 << SPEC) - 1)) as usize;
-            let arg = self.p.extra[n.a as usize + k];
-            let spec = self.p.specs[(p >> SPEC) as usize];
-            let (what, t) = if self.sigs.has_ref_impl(Known::Display, self.tt.tests) || self.sigs.has_ref_impl(Known::Debug, self.tt.tests) {
-                let raw = self.c.ty(arg);
-                let kind = if spec.debug { Known::Debug } else { Known::Display };
-                if self.tt.is_ref(raw) && self.has_own(raw, kind) {
-                    (self.held[base + k], raw)
-                } else if self.tt.is_ref(raw) && (self.has_own(raw, Known::Display) || self.has_own(raw, Known::Debug)) {
-                    let Shown::Place(p) = self.held[base + k] else { unreachable!() };
-                    self.shown_at(p, raw, spec.debug)
-                } else {
-                    (self.held[base + k], self.ty(arg))
-                }
-            } else {
-                (self.held[base + k], self.ty(arg))
-            };
-            let [wide, exact] = [spec.wide, spec.exact].map(|k| match (k as usize).checked_sub(1).map(|i| self.held[base + i]) { Some(Shown::Scalar(h)) => Some(h), _ => None });
-            self.show(out, what, t, How { spec, wide, exact, by: None });
+            let (what, t) = (self.held[base + k], self.ty(self.p.extra[n.a as usize + k]));
+            self.show(out, what, t, self.p.specs[(p >> SPEC) as usize]);
         }
         self.held.truncate(base);
     }
@@ -347,48 +176,36 @@ impl Lower<'_, '_, '_> {
     }
 
     /// Append a value of type `t` in a format.
-    pub(super) fn show(&mut self, out: Place, what: Shown, t: Tv, how: How) {
-        if let Some(f) = how.by { return self.show_by(f, what, t, how) }
-        if self.needs_formatter(t, how) {
-            let failed = if self.fail.is_none() { let l = self.label(); self.fail = Some(l); Some(l) } else { None };
-            let f = self.formatter(out, how);
-            self.show_by(f, what, t, How::by(f, how.spec.debug));
-            if let Some(failed) = failed { self.fail = None; self.if_jumped(failed, REFUSED, 0) }
-            return;
-        }
-        let f = how.spec;
-        let (is_wide, is_exact) = (f.width > 0 || how.wide.is_some(), f.digits.is_some() || how.exact.is_some());
+    pub(super) fn show(&mut self, out: Place, what: Shown, t: Tv, f: Spec) {
         let number = t < PRIMS && !matches!(t, UNIT | BOOL | CHAR);
         // These write their quotes and what is between them without regard to a width.
         let quoted = f.debug && (t == CHAR || self.is_text(t));
         let fault = self.tt.kind(t) == Some(Kind::Fault);
         let single = !quoted && (t < PRIMS || self.is_text(t) || fault && !f.debug);
-        let shorten = !number && is_exact;
-        let start = if single && (is_wide || f.plus && number || shorten) { let n = self.word(out, 2); Some(self.keep_as(n, Ty::Usize)) } else { None };
+        let shorten = !number && f.digits.is_some();
+        let start = if single && (f.width > 0 || f.plus && number || shorten) { let n = self.word(out, 2); Some(self.keep_as(n, Ty::Usize)) } else { None };
         match what {
             Shown::Nothing => self.say_text(out, "()"),
             Shown::Scalar(h) => {
                 let v = self.take(h);
-                self.show_scalar(out, v, t, how);
+                self.show_scalar(out, v, t, f);
             }
             Shown::List(v) if self.is_text(t) => { let v = self.both(v); self.put(if f.debug { f::put_debug } else { f::put }, out, &v) }
-            Shown::List(v) => return self.show_list(out, v, t, how),
-            Shown::Place(p) if self.tt.kind(t) == Some(Kind::Array) => { let v = self.view_at(p, t); return self.show_list(out, v, t, how) }
+            Shown::List(v) => return self.show_list(out, v, t, f),
+            Shown::Place(p) if self.tt.kind(t) == Some(Kind::Array) => { let v = self.view_at(p, t); return self.show_list(out, v, t, f) }
             Shown::Place(p) if fault => {
                 let args = [self.load(p, Ty::U8), self.constant(Ty::Usize, (t - FAULT) as u64), self.constant(Ty::Bool, f.debug as u64)];
                 self.put(f::put_fault, out, &args);
             }
-            Shown::Place(p) if is_128_ty(t) => { let (lo, hi) = self.load128(p); self.show_128(out, lo, hi, t, how); }
-            Shown::Place(p) => return self.show_struct(out, p, t, how),
+            Shown::Place(p) => return self.show_struct(out, p, t, f),
         }
         let Some(start) = start else { return };
-        let width = how.wide.unwrap_or(Held::Num(f.width as u64));
-        if shorten { let args = [self.take(start), self.take(how.exact.unwrap_or(Held::Num(f.digits.unwrap_or(0) as u64)))]; self.put(f::shorten, out, &args) }
+        let width = Held::Num(f.width as u64);
+        if shorten { let args = [self.take(start), self.constant(Ty::Usize, f.digits.unwrap_or(0) as u64)]; self.put(f::shorten, out, &args) }
         if f.plus && number { let start = self.take(start); self.put(f::put_plus, out, &[start]) }
-        if !is_wide { return }
+        if f.width == 0 { return }
         if f.zero && number {
-            let prefix = if matches!(f.radix, b'x' | b'X' | b'o' | b'b') && f.alternate { 2 } else { 0 };
-            let args = [self.take(start), self.take(width), self.constant(Ty::Usize, prefix)];
+            let args = [self.take(start), self.take(width), self.constant(Ty::Usize, if f.radix != 0 && f.alternate { 2 } else { 0 })];
             return self.put(f::zeros, out, &args);
         }
         let side = match f.align { b'<' => 0, b'^' => 1, b'>' => 2, _ => 2 * number as u64 };
@@ -396,34 +213,14 @@ impl Lower<'_, '_, '_> {
         self.put(f::pad, out, &args);
     }
 
-    fn show_scalar(&mut self, out: Place, v: Value, t: Tv, how: How) {
-        let f = how.spec;
+    fn show_scalar(&mut self, out: Place, v: Value, t: Tv, f: Spec) {
         let ty = machine(t);
         let wide = |l: &mut Self, from: Ty, a: Value, to: Ty| if from == to { a } else { l.emit(Inst::Cast { from, to, a }) };
         match t {
             BOOL => self.put(f::put_bool, out, &[v]),
             CHAR => self.put(if f.debug { f::put_debug_char } else { f::put_char }, out, &[v]),
-            _ if matches!(f.radix, b'e' | b'E') => {
-                let (has_prec, prec) = match (how.exact, f.digits) {
-                    (Some(h), _) => (self.constant(Ty::Bool, 1), self.take(h)),
-                    (None, Some(d)) => (self.constant(Ty::Bool, 1), self.constant(Ty::Usize, d as u64)),
-                    (None, None) => (self.constant(Ty::Bool, 0), self.constant(Ty::Usize, 0)),
-                };
-                let upper = self.constant(Ty::Bool, (f.radix == b'E') as u64);
-                if t == F64 {
-                    self.put(f::put_f64_exp, out, &[v, has_prec, prec, upper]);
-                } else if t == F32 {
-                    self.put(f::put_f32_exp, out, &[v, has_prec, prec, upper]);
-                } else {
-                    let (put, to) = if ty.is_signed() { (f::put_i64_exp, Ty::I64) } else { (f::put_u64_exp, Ty::U64) };
-                    let v = wide(self, ty, v, to);
-                    self.put(put, out, &[v, has_prec, prec, upper]);
-                }
-            }
-            F64 | F32 if let Some(n) = how.exact => { let v = wide(self, ty, v, Ty::F64); let n = self.take(n); self.put(f::put_fixed, out, &[v, n]) }
-            F64 | F32 => match f.digits {
+            F64 => match f.digits {
                 Some(digits) => {
-                    let v = wide(self, ty, v, Ty::F64);
                     let room = self.constant(Ty::Usize, (pon_ir::FORMAT_ROOM + digits) as u64);
                     self.put(f::room, out, &[room]);
                     let (at, len) = (self.word(out, 0), self.word(out, 2));
@@ -432,7 +229,7 @@ impl Lower<'_, '_, '_> {
                     let len = self.plain(BinOp::Add, Ty::Usize, len, n);
                     self.set_word(out, 2, len);
                 }
-                None => self.put(if t == F32 { if f.debug { f::put_f32_debug } else { f::put_f32 } } else if f.debug { f::put_f64_debug } else { f::put_f64 }, out, &[v]),
+                None => self.put(if f.debug { f::put_f64_debug } else { f::put_f64 }, out, &[v]),
             },
             _ if f.radix != 0 => {
                 // Negative numbers show the bits they have.
@@ -451,27 +248,7 @@ impl Lower<'_, '_, '_> {
         }
     }
 
-    fn show_128(&mut self, out: Place, lo: Value, hi: Value, t: Tv, how: How) {
-        let f = how.spec;
-        if matches!(f.radix, b'e' | b'E') {
-            let (has_prec, prec) = match (how.exact, f.digits) {
-                (Some(h), _) => (self.constant(Ty::Bool, 1), self.take(h)),
-                (None, Some(d)) => (self.constant(Ty::Bool, 1), self.constant(Ty::Usize, d as u64)),
-                (None, None) => (self.constant(Ty::Bool, 0), self.constant(Ty::Usize, 0)),
-            };
-            let upper = self.constant(Ty::Bool, (f.radix == b'E') as u64);
-            let callee = if t == I128 { f::put_i128_exp } else { f::put_u128_exp };
-            return self.put(callee, out, &[lo, hi, has_prec, prec, upper]);
-        }
-        if f.radix != 0 {
-            let (bits, ten) = match f.radix { b'x' => (4, b'a'), b'X' => (4, b'A'), b'o' => (3, 0), _ => (1, 0) };
-            let args = [lo, hi, self.constant(Ty::U64, bits), self.constant(Ty::U32, ten as u64), self.constant(Ty::Bool, f.alternate as u64)];
-            return self.put(f::put_radix128, out, &args);
-        }
-        self.put(if t == I128 { f::put_i128 } else { f::put_u128 }, out, &[lo, hi]);
-    }
-
-    fn show_list(&mut self, out: Place, v: View, t: Tv, f: How) {
+    fn show_list(&mut self, out: Place, v: View, t: Tv, f: Spec) {
         let elem = self.tt.get(t).map_or(UNIT, |d| self.c.vars.settle(d.elem));
         let e = self.layout(elem);
         self.say_text(out, "[");
@@ -491,39 +268,31 @@ impl Lower<'_, '_, '_> {
         self.say_text(out, "]");
     }
     /// Append the value of type `t` at `p`, which outlasts this block.
-    pub(super) fn show_at(&mut self, out: Place, p: Place, t: Tv, f: How) {
-        let (what, t) = self.shown_at(p, t, f.spec.debug);
-        self.show(out, what, t, f)
-    }
-    /// The value of type `t` at `p`, or what it leads to, to be looked at.
-    fn shown_at(&mut self, p: Place, t: Tv, debug: bool) -> (Shown, Tv) {
+    pub(super) fn show_at(&mut self, out: Place, p: Place, t: Tv, f: Spec) {
         let what = match self.tt.kind(t) {
             None if t == UNIT => Shown::Nothing,
-            None if is_single(t) => { let v = self.load(p, machine(t)); Shown::Scalar(self.keep_as(v, machine(t))) }
+            None if t < PRIMS => { let v = self.load(p, machine(t)); Shown::Scalar(self.keep_as(v, machine(t))) }
             None | Some(Kind::Fault | Kind::Tuple | Kind::Option | Kind::Result) => Shown::Place(p),
             Some(Kind::Ref | Kind::RefMut) => {
-                let k = if debug { Known::Debug } else { Known::Display };
-                if self.has_own(t, k) { return (Shown::Place(p), t) }
                 let inner = self.tt.get(t).map_or(UNIT, |d| self.c.vars.settle(d.elem));
-                if !self.is_wide(t) { let p = self.led(p, t); let p = self.stable(p, CF); return self.shown_at(p, inner, debug) }
-                if self.tt.is_object(inner) { return (Shown::Place(p), inner) }
+                if !self.is_wide(t) { let p = self.led(p, t); let p = self.stable(p, CF); return self.show_at(out, p, inner, f) }
                 let v = self.words_at(p);
                 let v = Shown::List(self.steady(v, CF));
-                return (v, inner);
+                return self.show(out, v, inner, f);
             }
             Some(_) => { let v = self.view_at(p, t); Shown::List(self.steady(v, CF)) }
         };
-        (what, t)
+        self.show(out, what, t, f);
     }
-    fn show_struct(&mut self, out: Place, p: Place, t: Tv, f: How) {
-        if self.tt.as_struct(t).is_none() { return self.debug_fields(out, p, t, f) }
-        let callee = self.helper_of(t, Helper::Debug);
+    fn show_struct(&mut self, out: Place, p: Place, t: Tv, f: Spec) {
+        let Some(s) = self.tt.as_struct(t) else { return self.debug_fields(out, p, t, f) };
+        let callee = self.sigs.helper(s.sym, Helper::Debug);
         let p = self.in_memory(p, t);
         let p = self.address(p);
         self.put(callee, out, &[p]);
     }
     /// Append a struct, enum, tuple or the like as `{:?}` does.
-    pub(super) fn debug_fields(&mut self, out: Place, p: Place, t: Tv, f: How) {
+    pub(super) fn debug_fields(&mut self, out: Place, p: Place, t: Tv, f: Spec) {
         let shape = self.shape(t);
         if shape.tag == Ty::Unit { return self.show_way(out, p, t, 0, f) }
         let done = self.label();
@@ -538,12 +307,12 @@ impl Lower<'_, '_, '_> {
         }
         self.place_label(done);
     }
-    fn show_way(&mut self, out: Place, p: Place, t: Tv, way: usize, f: How) {
+    fn show_way(&mut self, out: Place, p: Place, t: Tv, way: usize, f: Spec) {
         let (first, count) = self.shape(t).ways[way];
         let (mut text, named) = match self.tt.as_struct(t) {
             Some(s) => match self.tt.variants_of(s).get(way) {
                 Some(v) => (v.name.to_string(), v.form == Form::Named),
-                None => (crate::modules::short(self.sigs.name(s.sym)).to_string(), matches!(self.sigs.signature(s.sym), Some(Sig::Struct(s)) if s.form == Form::Named)),
+                None => (self.sigs.name(s.sym).to_string(), true),
             },
             None => (match (self.tt.kind(t), way) {
                 (Some(Kind::Option), 0) => "None", (Some(Kind::Option), _) => "Some",
@@ -551,30 +320,6 @@ impl Lower<'_, '_, '_> {
                 _ => "",
             }.to_string(), false),
         };
-        if let Some(by) = f.by {
-            let name = self.p.strs.len() as u32;
-            self.p.strs.push(text);
-            self.put_by(by, name);
-            for i in 0..count {
-                let (p, ty) = self.field(p, t, first + i);
-                let args = [self.constant(Ty::Bool, (i == 0) as u64), self.constant(Ty::U32, 1 + named as u64)];
-                let start = self.run_by(f::item, by, &args, Ty::Usize);
-                let start = self.keep_as(start, Ty::Usize);
-                if named {
-                    let text = format!("{}: ", self.tt.as_struct(t).map_or("", |s| self.tt.fields_of(s)[(first + i) as usize].name));
-                    self.p.strs.push(text);
-                    self.put_by(by, self.p.strs.len() as u32 - 1);
-                }
-                self.show_at(out, p, self.c.vars.settle(ty), f);
-                let start = self.take(start);
-                self.run_by(f::item_done, by, &[start], Ty::Unit);
-            }
-            if count > 0 {
-                let args = [self.constant(Ty::U32, 1 + named as u64), self.constant(Ty::Bool, (count == 1 && self.tt.kind(t) == Some(Kind::Tuple)) as u64)];
-                self.run_by(f::items_done, by, &args, Ty::Unit);
-            }
-            return;
-        }
         for i in 0..count {
             let (p, ty) = self.field(p, t, first + i);
             text += match (i, named) { (0, true) => " { ", (0, false) => "(", _ => ", " };
@@ -589,119 +334,6 @@ impl Lower<'_, '_, '_> {
         if count > 0 { text = if named { " }" } else if count == 1 && self.tt.kind(t) == Some(Kind::Tuple) { ",)" } else { ")" }.into() }
         self.p.strs.push(text);
         self.say(out, self.p.strs.len() as u32 - 1);
-    }
-
-    // -------------------------------------------- Formatters
-
-    /// Does this take a `Formatter`, because a `fmt` that the program gives needs one, or `{:#?}`, or a
-    /// format for the fields of a struct? The rest is simple enough to be written right here.
-    fn needs_formatter(&self, t: Tv, how: How) -> bool {
-        if t < PRIMS || self.is_text(t) { return false }
-        if !how.spec.debug { return self.tt.kind(t) != Some(Kind::Fault) }
-        let plain = how.spec.is_debug() && how.wide.is_none() && how.exact.is_none();
-        how.spec.alternate || !plain && self.tt.any(&self.c.vars, t, &|t| self.tt.as_struct(t).is_some()) || self.tt.custom(&self.c.vars, t, Known::Debug)
-    }
-    /// Make a `Formatter` that writes to `out`. Gives the local with its address.
-    fn formatter(&mut self, out: Place, how: How) -> Local {
-        let f = how.spec;
-        self.slots.push(Slot { size: 40, align: 8 });
-        let at = Place::Slot(SlotId(self.slots.len() as u32 - 1), 0);
-        let mut flags = f.plus as u64 | (f.zero as u64) << 1 | (f.alternate as u64) << 2;
-        if f.width > 0 || how.wide.is_some() { flags |= 8 }
-        if f.digits.is_some() || how.exact.is_some() { flags |= 16 }
-        flags |= match f.align { b'<' => 32, b'^' => 64, b'>' => 128, _ => 0 };
-        let words = [self.address(out), self.constant(Ty::Usize, flags), self.constant(Ty::Usize, f.fill.unwrap_or(' ') as u64),
-            self.take(how.wide.unwrap_or(Held::Num(f.width as u64))), self.take(how.exact.unwrap_or(Held::Num(f.digits.unwrap_or(0) as u64)))];
-        for (i, v) in words.into_iter().enumerate() { self.set_word(at, i as u32, v) }
-        let (local, v) = (self.new_local(Ty::Usize), self.address(at));
-        self.emit(Inst::Set(local, v));
-        local
-    }
-    /// Call a function of the library whose first argument is a `Formatter`.
-    fn run_by(&mut self, callee: SymId, f: Local, args: &[Value], ret: Ty) -> Value {
-        let list = std::iter::once(self.emit(Inst::Get(f))).chain(args.iter().copied()).collect();
-        self.run(callee, list, ret)
-    }
-    fn put_by(&mut self, f: Local, s: u32) {
-        let args = [self.emit(Inst::StrAddr(s)), self.constant(Ty::Usize, self.p.strs[s as usize].len() as u64)];
-        self.run_by(f::fmt_put, f, &args, Ty::Unit);
-    }
-    /// Write a value of type `t` as a `Formatter` says. If that fails, this goes to `fail`.
-    fn show_by(&mut self, f: Local, what: Shown, t: Tv, how: How) {
-        let debug = how.spec.debug;
-        let k = if debug { Known::Debug } else { Known::Display };
-        match what {
-            Shown::Nothing => { let args = self.literal("()"); self.run_by(f::fmt_text, f, &args, Ty::Unit); }
-            Shown::Scalar(h) => {
-                let (v, is_debug) = (self.take(h), self.constant(Ty::Bool, debug as u64));
-                let ty = machine(t);
-                match t {
-                    BOOL => self.run_by(f::fmt_bool, f, &[v], Ty::Unit),
-                    CHAR => self.run_by(f::fmt_char, f, &[v, is_debug], Ty::Unit),
-                    F64 => self.run_by(f::fmt_f64, f, &[v, is_debug], Ty::Unit),
-                    F32 => self.run_by(f::fmt_f32, f, &[v, is_debug], Ty::Unit),
-                    _ => {
-                        let (callee, to) = if ty.is_signed() { (f::fmt_i64, Ty::I64) } else { (f::fmt_u64, Ty::U64) };
-                        let v = if ty == to { v } else { self.emit(Inst::Cast { from: ty, to, a: v }) };
-                        self.run_by(callee, f, &[v], Ty::Unit)
-                    }
-                };
-            }
-            Shown::List(v) if self.is_text(t) => { let v = self.both(v); self.run_by(if debug { f::fmt_quoted } else { f::fmt_text }, f, &v, Ty::Unit); }
-            Shown::List(v) => self.list_by(f, v, t, how),
-            Shown::Place(p) if is_128_ty(t) => {
-                let (lo, hi) = self.load128(p);
-                self.run_by(if t == I128 { f::fmt_i128 } else { f::fmt_u128 }, f, &[lo, hi], Ty::Unit);
-            }
-            Shown::Place(p) => match self.tt.kind(t) {
-                Some(Kind::Array) => { let v = self.view_at(p, t); self.list_by(f, v, t, how) }
-                Some(Kind::Fault) => {
-                    let args = [self.load(p, Ty::U8), self.constant(Ty::Usize, (t - FAULT) as u64), self.constant(Ty::Bool, debug as u64)];
-                    self.run_by(f::fmt_fault, f, &args, Ty::Unit);
-                }
-                _ if self.has_own(t, k) => {
-                    let (r, ret) = self.ask_trait(k, "fmt", t, &[p], Some(f));
-                    let tag = self.shape(ret).tag;
-                    let (v, zero) = (self.load(r, tag), self.constant(tag, 0));
-                    let failed = self.emit(Inst::Cmp { op: CmpOp::Ne, ty: tag, a: v, b: zero });
-                    self.unless_failed(failed);
-                }
-                None => {
-                    let callee = self.helper_of(t, Helper::Shown);
-                    let p = self.in_memory(p, t);
-                    let p = self.address(p);
-                    let failed = self.run_by(callee, f, &[p], Ty::Bool);
-                    // It can only fail where the program itself has a say.
-                    if self.tt.custom(&self.c.vars, t, k) { self.unless_failed(failed) }
-                }
-                Some(_) => self.debug_fields(Place::Zero, p, t, how),
-            },
-        }
-    }
-    fn unless_failed(&mut self, failed: Value) {
-        let (Some(fail), ok) = (self.fail, self.label()) else { return };
-        self.end(Term::Branch { cond: failed, then: fail, els: ok });
-        self.place_label(ok);
-    }
-    fn list_by(&mut self, f: Local, v: View, t: Tv, how: How) {
-        let elem = self.tt.get(t).map_or(UNIT, |d| self.c.vars.settle(d.elem));
-        let e = self.layout(elem);
-        let v = self.steady(v, CF);
-        let open = self.string("[");
-        self.put_by(f, open);
-        self.each(Held::Num(0), self.held(v.len), |l, i| {
-            let (a, b) = (l.emit(Inst::Get(i)), l.constant(Ty::Usize, 0));
-            let args = [l.emit(Inst::Cmp { op: CmpOp::Eq, ty: Ty::Usize, a, b }), l.constant(Ty::U32, 0)];
-            let start = l.run_by(f::item, f, &args, Ty::Usize);
-            let start = l.keep_as(start, Ty::Usize);
-            let p = l.at_index(v.at, i, e);
-            let p = l.stable(p, CF);
-            l.show_at(Place::Zero, p, elem, how);
-            let start = l.take(start);
-            l.run_by(f::item_done, f, &[start], Ty::Unit);
-        });
-        let close = self.string("]");
-        self.put_by(f, close);
     }
 
     // -------------------------------------------- Comparing with literals
@@ -754,9 +386,8 @@ impl Lower<'_, '_, '_> {
 
     // -------------------------------------------- Assertions
 
-    pub(super) fn assert_cmp(&mut self, id: u32, n: Node) {
+    pub(super) fn assert_cmp(&mut self, n: Node) {
         let (ok, bad) = (self.label(), self.label());
-        if let Some(&(_, call)) = self.c.asserts.iter().find(|a| a.0 == id) { return self.assert_by_call(call, n, ok, bad) }
         let (s, t) = (self.ty(n.a), self.ty(n.b));
         // The values are shown if the assertion fails.
         let a = self.shown(n.a, self.flags(n.b) | CF);
@@ -766,48 +397,22 @@ impl Lower<'_, '_, '_> {
                 let (a, b) = (self.take(x), self.take(y));
                 self.emit(Inst::Cmp { op: CMPS[(n.op - CMP) as usize], ty: machine(s), a, b })
             }
-            _ => self.same_values(n.op, a, s, b, t, false),
+            _ => self.same_values(n.op, a, s, b, t),
         };
         self.end(Term::Branch { cond, then: ok, els: bad });
-        self.assert_sides([(a, s), (b, t)], n, ok, bad)
-    }
-    fn assert_sides(&mut self, sides: [(Shown, Tv); 2], n: Node, ok: Label, bad: Label) {
-        let (equal, pos) = (n.op == CMP, self.pos(n.start));
+        let (sides, equal, pos) = ([(a, s), (b, t)], n.op == CMP, self.pos(n.start));
         if n.c == NONE { self.later(bad, Rest::Unequal(Box::new(sides), equal, pos)) } else {
             self.place_label(bad);
-            let (base, floor) = self.scope();
+            let base = self.drops.len();
             self.unequal(sides, equal, n.c, pos);
             self.drops.truncate(base);
-            self.floor = floor;
         }
         self.place_label(ok);
-    }
-    /// The same if a function of a trait compares them, to which both operands are references.
-    fn assert_by_call(&mut self, call: u32, n: Node, ok: Label, bad: Label) {
-        let sides = [n.a, n.b].map(|e| {
-            let t = self.tt.get(self.c.ty(e)).map_or(UNIT, |d| self.c.vars.settle(d.elem));
-            let t = if self.c.ty(e) == REF_STR { STR } else { t };
-            if self.is_wide(self.c.ty(e)) { let v = self.view(e); return (Ok(self.steady(v, CF)), t) }
-            let p = self.place(e, true);
-            let p = self.in_memory(p, t);
-            (Err(self.stable(p, CF)), t)
-        });
-        let mut args = vec![];
-        for (s, _) in sides { match s { Ok(v) => args.extend(self.both(v)), Err(p) => args.push(self.address(p)) } }
-        let v = self.run(SymId(self.p.nodes[call as usize].a), args, Ty::Bool);
-        let cond = if n.op == CMP { v } else { self.emit(Inst::Not { ty: Ty::Bool, a: v }) };
-        self.end(Term::Branch { cond, then: ok, els: bad });
-        self.place_label(bad);
-        // What is shown is at places that are still there.
-        let sides = sides.map(|(s, t)| match s { Ok(v) => (Shown::List(v), t), Err(p) => self.shown_at(p, t, true) });
-        let on = self.label();
-        self.jump(on);
-        self.assert_sides(sides, n, ok, on)
     }
     /// Panic because of two values. `message` is a Print that says more, or NONE.
     pub(super) fn unequal(&mut self, sides: [(Shown, Tv); 2], equal: bool, message: u32, pos: Pos) {
         let out = self.new_slot(STRING);
-        let ty = |t: Tv| if is_single(t) && t != CHAR { machine(t) } else { Ty::Unit };
+        let ty = |t: Tv| if t < PRIMS && t != CHAR { machine(t) } else { Ty::Unit };
         if let [(Shown::Scalar(a), s), (Shown::Scalar(b), t)] = sides && ty(s).is_int() && message == NONE {
             let (f, to) = if ty(s).is_signed() { (f::assert_ints, Ty::I64) } else { (f::assert_uints, Ty::U64) };
             let mut args = vec![];

@@ -8,19 +8,12 @@
 //! is finding and checking row `i` of `a`.
 use crate::cfg::*;
 use crate::promote::Rename;
-use pon_ssa::{Block, BlockId, Func, Op, Value};
+use pon_ssa::{Block, BlockId, Func, Value};
 
 /// Nodes and blocks of a loop that is copied, and nodes copied in one function.
 const MAX_NODES: usize = 64;
 const MAX_BLOCKS: usize = 16;
 const MAX_ALL: usize = 400;
-
-/// Bound the search, expansion of one loop and total growth across rounds.
-const MAX_LOOPS: usize = 32;
-const MAX_TURNS: i128 = 8;
-const MAX_EXPANSION: usize = 300;
-pub const UNROLL_BUDGET: usize = 1200;
-pub const UNROLL_ROUNDS: usize = 3;
 
 /// Peel the innermost loops around the given nodes. Returns whether there were any.
 pub fn peel(f: &mut Func, wanted: &[Value]) -> bool {
@@ -42,7 +35,7 @@ pub fn peel(f: &mut Func, wanted: &[Value]) -> bool {
         let size: usize = body.iter().map(|&b| f.blocks[b as usize].nodes.len()).sum();
         if body.len() > MAX_BLOCKS || size > MAX_NODES.min(left) { body.clear(); continue }
         left -= size;
-        copy(f, preds.of(loops.header[l] as usize), loops.header[l], body, &mut twin);
+        copy(f, &preds, loops.header[l], body, &mut twin);
     }
     if left == MAX_ALL { return false }
     reorder(f);
@@ -51,7 +44,7 @@ pub fn peel(f: &mut Func, wanted: &[Value]) -> bool {
     true
 }
 
-fn copy(f: &mut Func, incoming: &[u32], header: u32, body: &[u32], twin: &mut [Value]) {
+fn copy(f: &mut Func, preds: &Preds, header: u32, body: &[u32], twin: &mut [Value]) {
     let first = f.blocks.len() as u32;
     let place = |b: u32| body.iter().position(|&x| x == b).map(|i| first + i as u32);
     let map = |twin: &[Value], v: Value| match twin.get(v.0 as usize) { Some(&t) if t.0 != NONE => t, _ => v };
@@ -81,7 +74,7 @@ fn copy(f: &mut Func, incoming: &[u32], header: u32, body: &[u32], twin: &mut [V
         for e in edges_mut(&mut bl.term) { if e.to.0 != header && let Some(b) = place(e.to.0) { e.to = BlockId(b) } }
     }
     let Some(entry) = place(header) else { return };
-    for &e in incoming {
+    for &e in preds.of(header as usize) {
         if body.contains(&(e / 2)) { continue }
         if let Some(e) = edges_mut(&mut f.blocks[e as usize / 2].term).nth(e as usize % 2) { e.to = BlockId(entry) }
     }
@@ -127,96 +120,4 @@ pub fn repair(f: &mut Func, twins: &[(Value, Value)]) {
         (r.f.blocks[b].nodes, r.f.blocks[b].term) = (nodes, term);
     }
     r.finish(vec![]);
-}
-
-/// Estimate a trip count for copying only. Keep every test and the original
-/// loop: a break can win, a step can miss the limit, or the index can wrap.
-/// Simplification removes the remaining loop when the last test folds.
-fn turns(f: &Func, preds: &Preds, h: usize, body: &[u32]) -> Option<usize> {
-    use pon_ir::{BinOp, CmpOp};
-    use pon_ssa::{Term, interp::wide};
-    let constant = |v| match f.node(v).op { Op::Const(c) => Some(wide(f.ty(v), c)), _ => None };
-    for (k, &p) in f.blocks[h].params.iter().enumerate() {
-        if !f.ty(p).is_int() { continue }
-        let mut start = None;
-        let mut next = None;
-        if !preds.of(h).iter().all(|&e| {
-            let arg = edge(f, e).args[k];
-            let slot = if body.contains(&(e / 2)) { &mut next } else { &mut start };
-            *slot.get_or_insert(arg) == arg
-        }) { continue }
-        let (Some(from), Some(next)) = (start.and_then(constant), next) else { continue };
-        // A two-turn loop can already pass the constant 1 on its back edge.
-        if constant(next) == Some(from + 1) && body.iter().any(|&b| {
-            let Term::Branch { cond, .. } = f.blocks[b as usize].term else { return false };
-            let Op::Cmp { op: CmpOp::Eq | CmpOp::Ne, a, b } = f.node(cond).op else { return false };
-            b == next && matches!(f.node(a).op, Op::Bin { op: BinOp::Add, a, b, .. } if a == p && constant(b) == Some(1))
-        }) { return Some(2) }
-        let Op::Bin { op: BinOp::Add, a, b, .. } = f.node(next).op else { continue };
-        let Some(step) = constant(b) else { continue };
-        if a != p || step <= 0 { continue }
-        for &b in body {
-            let Term::Branch { cond, then, els } = &f.blocks[b as usize].term else { continue };
-            if body.contains(&then.to.0) == body.contains(&els.to.0) { continue }
-            let Op::Cmp { op: CmpOp::Lt | CmpOp::Ge | CmpOp::Ne | CmpOp::Eq, a, b } = f.node(*cond).op else { continue };
-            if a != p && a != next { continue }
-            let Some(end) = constant(b) else { continue };
-            let count = (end - from + step - 1) / step;
-            if (1..=MAX_TURNS).contains(&count) { return Some(count as usize) }
-        }
-    }
-    None
-}
-
-/// Work inside out. Only copy loops where a constant index can expose a
-/// load from a known address, or a store to one. Bound both the search and the expansion.
-pub fn unroll(f: &mut Func, left: &mut usize) -> bool {
-    let n = f.blocks.len();
-    // Writes to a slot count as well: its parts can become values of their own.
-    let opens = |f: &Func, b: &Block| b.nodes.iter().any(|&v| match f.node(v).op {
-        Op::Load { .. } => true,
-        Op::Store { addr, .. } => matches!(f.node(addr).op, Op::Bin { a, b, .. } if [a, b].iter().any(|&x| matches!(f.node(x).op, Op::SlotAddr(_)))),
-        _ => false,
-    });
-    if *left == 0 || !f.blocks.iter().any(|b| opens(f, b)) { return false }
-    let preds = Preds::new(f);
-    let loops = Loops::new(n, &preds, &Dom::new(n, &preds));
-    let mut done = vec![];
-    let mut twins = vec![];
-    for (l, &header) in loops.header.iter().enumerate().take(MAX_LOOPS) {
-        if done.iter().any(|&d| loops.within(d, l as u32)) { continue }
-        let body: Vec<_> = (0..n as u32).filter(|&b| loops.within(loops.of[b as usize], l as u32)).take(MAX_BLOCKS + 1).collect();
-        if body.len() > MAX_BLOCKS { continue }
-        let blocks = || body.iter().map(|&b| &f.blocks[b as usize]);
-        let size: usize = blocks().map(|b| b.nodes.len() + b.params.len() + 1).sum();
-        if size > MAX_EXPANSION || !blocks().any(|b| opens(f, b)) { continue }
-        let Some(count) = turns(f, &preds, header as usize, &body) else { continue };
-        if size * count > MAX_EXPANSION.min(*left) { continue }
-        *left -= size * count;
-        done.push(l as u32);
-        let mut twin = vec![Value(NONE); f.nodes.len()];
-        // Earlier loops may have added exits to this header. After the
-        // first copy, only the previous copy's back edges need redirecting.
-        let mut incoming = Preds::new(f).of(header as usize).to_vec();
-        for turn in 0..count {
-            let first = f.blocks.len();
-            copy(f, &incoming, header, &body, &mut twin);
-            if turn + 1 < count {
-                incoming.clear();
-                for b in first..f.blocks.len() {
-                    for (side, e) in f.blocks[b].term.edges().enumerate() {
-                        if e.to.0 == header { incoming.push((2 * b + side) as u32) }
-                    }
-                }
-            }
-            for &b in &body {
-                let block = &f.blocks[b as usize];
-                twins.extend(block.params.iter().chain(&block.nodes).map(|&v| (v, twin[v.0 as usize])));
-            }
-        }
-    }
-    if twins.is_empty() { return false }
-    reorder(f);
-    repair(f, &twins);
-    true
 }

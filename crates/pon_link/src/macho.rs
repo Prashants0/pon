@@ -2,21 +2,20 @@
 //!
 //! ```text
 //! __TEXT        header, load commands, then everything `layout` places before the GOT
-//! __DATA_CONST  the GOT and the tables of constants, whose addresses dyld fills in. With a heap it is
-//!               called __DATA, stays writable and ends with the state of the heap, zeros that are not in the file:
-//!               one more segment would cost every start 240,000 instructions
+//! __DATA_CONST  the GOT, filled in by dyld
 //! __LINKEDIT    chained fixups, symbols, indirect symbols, names, code signature
 //! ```
-use crate::layout::{Layout, PAGE, STUB_SIZE};
+use crate::layout::{Layout, GOT_SIZE, PAGE, STUB_SIZE};
 use crate::sha256;
-use pon_ir::{Program, Runtime};
+use pon_ir::{Import, Program, Runtime};
 
 const VM_BASE: u64 = 0x1_0000_0000;
+const IMPORTS: usize = Import::ALL.len();
 /// Page size of the code signature; what Apple's linker uses.
 const SIGN_PAGE: usize = 4096;
 
 /// Lengths of the load commands, in file order.
-const LOAD_COMMANDS: [usize; 13] = [72, 72 + 3 * 80, 72 + 2 * 80, 72, 16, 24, 80, 32, 24, 24, 24, 56, 16];
+const LOAD_COMMANDS: [usize; 13] = [72, 72 + 3 * 80, 72 + 80, 72, 16, 24, 80, 32, 24, 24, 24, 56, 16];
 const HEADER_SIZE: usize = {
     let (mut sum, mut i) = (32, 0);
     while i < LOAD_COMMANDS.len() {
@@ -61,21 +60,19 @@ pub fn macho(p: &Program) -> Result<Vec<u8>, String> {
     macho_inner(p, None)
 }
 
-/// Like `macho`, but the symbols of the functions have these names, for profilers and
-/// debuggers, instead of `_pon_fn_{p.funcs[i].sym.0}`.
-pub fn macho_with_names(p: &Program, names: &[String]) -> Result<Vec<u8>, String> {
-    assert_eq!(names.len(), p.funcs.len());
-    macho_inner(p, Some(names))
+/// Like `macho`, but names each function symbol `_pon_fn_{sym_nums[i]}` instead
+/// of `_pon_fn_{p.funcs[i].sym.0}`, avoiding cloning `CompiledFn`s to renumber them.
+pub fn macho_with_names(p: &Program, sym_nums: &[u32]) -> Result<Vec<u8>, String> {
+    assert_eq!(sym_nums.len(), p.funcs.len());
+    macho_inner(p, Some(sym_nums))
 }
 
-fn macho_inner(p: &Program, fn_names: Option<&[String]>) -> Result<Vec<u8>, String> {
+fn macho_inner(p: &Program, sym_nums: Option<&[u32]>) -> Result<Vec<u8>, String> {
     let l = Layout::new(p, TEXT_START)?;
-    let linkedit = l.total;
-    let links = l.links();
-    let imports = l.imports.len();
+    let linkedit = l.got + PAGE;
 
     let mut out = Out(Vec::with_capacity(4096 + p.funcs.len() * 32));
-    let at = write_linkedit(&mut out, &l, p, fn_names, linkedit, &links);
+    let at = write_linkedit(&mut out, &l, p, sym_nums, linkedit);
     let identifier = identifier(p.file_name);
     let sign_at = linkedit + out.0.len();
     let sign_size = signature_size(&identifier, sign_at);
@@ -87,18 +84,11 @@ fn macho_inner(p: &Program, fn_names: Option<&[String]>) -> Result<Vec<u8>, Stri
     let mut file = vec![0u8; file_size];
     file[linkedit..sign_at].copy_from_slice(&out.0);
     l.emit(&mut file)?;
-    for i in 0..imports {
+    for i in 0..IMPORTS {
         // DYLD_CHAINED_PTR_64_OFFSET bind: import number, distance to the next in 4-byte units.
-        let at = (l.got + i * 8) as u32;
-        let next = if i + 1 < imports { 2 } else { next_link(at, links.first()) };
+        let next = if i + 1 < IMPORTS { 2 } else { 0 };
         let entry = 1u64 << 63 | next << 51 | i as u64;
         file[l.got + i * 8..][..8].copy_from_slice(&entry.to_le_bytes());
-    }
-    for (i, &at) in links.iter().enumerate() {
-        // The same for an address in the program, whose offset is there already.
-        let word = &mut file[at as usize..][..8];
-        let entry = u64::from_le_bytes((&*word).try_into().unwrap()) | next_link(at, links.get(i + 1)) << 51;
-        word.copy_from_slice(&entry.to_le_bytes());
     }
     let (header, uuid_at) = write_header(&l, &at, sign_at, sign_size);
     file[..HEADER_SIZE].copy_from_slice(&header);
@@ -117,12 +107,6 @@ fn macho_inner(p: &Program, fn_names: Option<&[String]>) -> Result<Vec<u8>, Stri
     Ok(file)
 }
 
-/// How far the next address to be filled in is from the one at `at`, in 4 bytes, or 0 if it is
-/// on another page.
-fn next_link(at: u32, next: Option<&u32>) -> u64 {
-    next.filter(|n| **n as usize / PAGE == at as usize / PAGE).map_or(0, |n| (n - at) as u64 / 4)
-}
-
 /// File offsets of the parts of __LINKEDIT.
 struct Linkedit {
     fixups: usize,
@@ -134,32 +118,24 @@ struct Linkedit {
     names_size: usize,
 }
 
-fn write_linkedit(out: &mut Out, l: &Layout, p: &Program, fn_names: Option<&[String]>, base: usize, links: &[u32]) -> Linkedit {
+fn write_linkedit(out: &mut Out, l: &Layout, p: &Program, sym_nums: Option<&[u32]>, base: usize) -> Linkedit {
     // Chained fixups: header, starts per segment, starts in __DATA_CONST, imports, names.
     let mut names = vec![0u8];
-    let imports = l.imports.len();
-    let name_offsets = l.imports.iter().map(|i| {
+    let name_offsets = Import::ALL.map(|i| {
         let at = names.len() as u32;
         names.extend_from_slice(i.symbol().as_bytes());
         names.push(0);
-        1 | at << 9 // library 1, strong
-    }).collect::<Vec<u32>>();
-    // On each page of __DATA_CONST, where the first address is that dyld fills in.
-    let mut starts = vec![0xffffu16; (l.total - l.got) / PAGE];
-    for &at in links.iter().rev() { starts[(at as usize - l.got) / PAGE] = (at as usize % PAGE) as u16 }
-    starts[0] = 0;
-    let segment_size = (22 + 2 * starts.len() as u32).next_multiple_of(4);
-    let imports_at = 32 + 24 + segment_size;
-    out.u32s(&[0, 32, imports_at, imports_at + 4 * imports as u32, imports as u32, 1, 0, 0]);
+        at
+    });
+    let imports_at = 32 + 24 + 24;
+    out.u32s(&[0, 32, imports_at, imports_at + 4 * IMPORTS as u32, IMPORTS as u32, 1, 0, 0]);
     out.u32s(&[4, 0, 0, 24, 0, 0]); // 4 segments; only number 2 has fixups
-    out.u32s(&[segment_size]);
+    out.u32s(&[24]);
     out.u16s(&[PAGE as u16, 6]); // DYLD_CHAINED_PTR_64_OFFSET
     out.u64s(&[l.got as u64]);
     out.u32s(&[0]);
-    out.u16s(&[starts.len() as u16]);
-    out.u16s(&starts);
-    out.align(4);
-    out.u32s(&name_offsets);
+    out.u16s(&[1, 0]); // one page, whose chain starts at 0
+    out.u32s(&name_offsets.map(|n| 1 | n << 9)); // library 1, strong
     out.0.extend_from_slice(&names);
     let fixups_size = out.0.len();
     out.align(8);
@@ -178,11 +154,7 @@ fn write_linkedit(out: &mut Out, l: &Layout, p: &Program, fn_names: Option<&[Str
     for (r, name) in [
         (Runtime::Start, "_pon_start"), (Runtime::Panic, "_pon_panic"),
         (Runtime::PanicBounds, "_pon_panic_bounds"), (Runtime::PrintF64, "_pon_print_f64"),
-        (Runtime::PrintF32, "_pon_print_f32"),
-        (Runtime::PrintBytes, "_pon_print_bytes"), (Runtime::PrintError, "_pon_print_error"),
         (Runtime::PanicBytes, "_pon_panic_bytes"), (Runtime::FormatF64, "_pon_format_f64"),
-        (Runtime::FormatInt, "_pon_format_int"),
-        (Runtime::Malloc, "_pon_malloc"), (Runtime::Realloc, "_pon_realloc"), (Runtime::Free, "_pon_free"), (Runtime::Refill, "_pon_refill"),
     ] {
         if let Some(at) = l.runtime(r) {
             let name_at = names.len() as u32;
@@ -192,13 +164,11 @@ fn write_linkedit(out: &mut Out, l: &Layout, p: &Program, fn_names: Option<&[Str
     }
     for (k, f) in p.funcs.iter().enumerate() {
         let name_at = names.len() as u32;
-        match fn_names {
-            Some(all) => { names.push(b'_'); names.extend_from_slice(all[k].as_bytes()) }
-            None => { names.extend_from_slice(b"_pon_fn_"); push_decimal(&mut names, f.sym.0) }
-        }
+        names.extend_from_slice(b"_pon_fn_");
+        push_decimal(&mut names, sym_nums.map_or(f.sym.0, |s| s[k]));
         local(out, &mut names, name_at, l.func(f.sym).unwrap());
     }
-    for i in &l.imports {
+    for i in Import::ALL {
         out.u32s(&[names.len() as u32, 0x0100_0001]); // undefined, external, library 1
         out.u64s(&[0]);
         names.extend_from_slice(i.symbol().as_bytes());
@@ -206,7 +176,7 @@ fn write_linkedit(out: &mut Out, l: &Layout, p: &Program, fn_names: Option<&[Str
     }
     let indirect = base + out.0.len();
     for _stubs_then_got in 0..2 {
-        for i in 0..imports {
+        for i in 0..IMPORTS {
             out.u32s(&[(local_symbols + i) as u32]);
         }
     }
@@ -253,25 +223,22 @@ fn write_header(l: &Layout, at: &Linkedit, sign_at: usize, sign_size: usize) -> 
         o.u64s(&[VM_BASE + start as u64, (end - start) as u64]);
         o.u32s(&[start as u32, align, 0, 0, flags, r1, r2, 0]);
     };
-    let imports = l.imports.len();
-    let stubs_end = l.stubs + STUB_SIZE * imports;
+    let stubs_end = l.stubs + STUB_SIZE * IMPORTS;
     segment(&mut o, "__PAGEZERO", 0, VM_BASE as usize, 0, 0, 0, 0, 0);
     segment(&mut o, "__TEXT", VM_BASE, text_size, 0, text_size, 5, 3, 0);
     section(&mut o, "__text", "__TEXT", l.base, l.stubs, 2, 0x8000_0400, 0, 0);
     section(&mut o, "__stubs", "__TEXT", l.stubs, stubs_end, 2, 0x8000_0408, 0, STUB_SIZE as u32);
     section(&mut o, "__const", "__TEXT", stubs_end, l.end, 2, 0, 0, 0);
     // 0x10: dyld makes the segment read-only once it has filled it in.
-    let (data, flags) = if l.heap == 0 { ("__DATA_CONST", 0x10) } else { ("__DATA", 0) };
-    segment(&mut o, data, VM_BASE + l.got as u64, l.total - l.got + l.heap, l.got, l.total - l.got, 3, 2, flags);
-    section(&mut o, "__got", data, l.got, l.tables(), 3, 6, imports as u32, 0);
-    section(&mut o, "__const", data, l.tables(), l.total, 3, 0, 0, 0);
+    segment(&mut o, "__DATA_CONST", VM_BASE + l.got as u64, PAGE, l.got, PAGE, 3, 1, 0x10);
+    section(&mut o, "__got", "__DATA_CONST", l.got, l.got + GOT_SIZE, 3, 6, IMPORTS as u32, 0);
     segment(
-        &mut o, "__LINKEDIT", VM_BASE + (linkedit + l.heap) as u64, linkedit_size.next_multiple_of(PAGE),
+        &mut o, "__LINKEDIT", VM_BASE + linkedit as u64, linkedit_size.next_multiple_of(PAGE),
         linkedit, linkedit_size, 1, 0, 0,
     );
     o.u32s(&[0x8000_0034, 16, at.fixups as u32, at.fixups_size as u32]); // LC_DYLD_CHAINED_FIXUPS
     let locals = at.local_symbols as u32;
-    let imports = imports as u32;
+    let imports = IMPORTS as u32;
     // LC_SYMTAB, then LC_DYSYMTAB.
     o.u32s(&[2, 24, at.symbols as u32, locals + imports, at.names as u32, at.names_size as u32]);
     o.u32s(&[0xb, 80, 0, locals, locals, 0, locals, imports, 0, 0, 0, 0, 0, 0, at.indirect as u32, 2 * imports, 0, 0, 0, 0]);

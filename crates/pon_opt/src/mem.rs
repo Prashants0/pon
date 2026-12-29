@@ -216,7 +216,7 @@ pub fn place(f: &Func, s: &Slots, addr: Value, off: i64, size: u64, range: impl 
     let id = of[at.0 as usize];
     p.base = match f.node(at).op {
         Op::SlotAddr(s) => Base::Slot(s.0),
-        Op::StrAddr(_) | Op::TableAddr(_) => Base::Text,
+        Op::StrAddr(_) => Base::Text,
         _ if id == NONE => Base::At(at),
         op => {
             if !matches!(op, Op::Param | Op::CallC { .. }) { p.index = Index::Other; span = None }
@@ -340,17 +340,10 @@ pub fn touches(f: &Func, s: &Slots, lent: &[Lent], op: &Op, ty: Ty, range: impl 
         Op::Format { buf, .. } => out(Write::At(place(f, s, buf, 0, FORMAT_ROOM as u64, range)), false, true),
         Op::FormatFixed { buf, digits, .. } => out(Write::At(place(f, s, buf, 0, FORMAT_ROOM as u64 + digits as u64, range)), false, true),
         // `group` makes these after the last pass that asks; this keeps the order of passes free.
-        Op::Vector { e, store, a, b, c, .. } => {
-            use pon_ssa::Lane::*;
-            out(Write::At(some(f, s, a, Some(if store { 64 } else { 80 }))), true, store);
-            for (token, v) in [(B, b), (C, c)] {
-                if e.0.contains(&token) { out(Write::At(some(f, s, v, Some(64))), true, false) }
-            }
-        }
-        Op::Packet { kind, a, b, .. } => {
+        Op::Packet { kind, a, b, c, .. } => {
             out(Write::At(some(f, s, a, Some(16))), !kind.stores(), kind.stores());
             if kind.stores() && kind != pon_ssa::Packet::Fill {
-                if let Some(x) = b { out(Write::At(some(f, s, x, Some(16))), true, false) }
+                for x in b.into_iter().chain(c) { out(Write::At(some(f, s, x, Some(16))), true, false) }
             }
         }
         Op::PrintBytes { addr, len } | Op::PanicBytes { addr, len, .. } => out(Write::At(some(f, s, addr, count(len))), true, false),
@@ -365,10 +358,6 @@ pub fn touches(f: &Func, s: &Slots, lent: &[Lent], op: &Op, ty: Ty, range: impl 
                 out(Write::Object(id), true, !fixed.iter().any(|&(p, size)| p == i as u32 && whole(size)));
             }
         }
-        Op::CallAt { args } => {
-            out(Write::Shared, true, true);
-            for &a in f.args(args) { let id = s.of[a.0 as usize]; if id != NONE { out(Write::Object(id), true, true) } }
-        }
         Op::CallC { f: c, args } => {
             let a = f.args(args);
             let mut at = |i: usize, n: Option<i64>, reads, writes| out(Write::At(some(f, s, a[i], n)), reads, writes);
@@ -377,8 +366,6 @@ pub fn touches(f: &Func, s: &Slots, lent: &[Lent], op: &Op, ty: Ty, range: impl 
                 CFn::Memset => at(0, count(a[2]), false, true),
                 CFn::Memcmp => { at(0, count(a[2]), true, false); at(1, count(a[2]), true, false) }
                 CFn::Write => at(1, count(a[2]), true, false),
-                CFn::GetLine => { at(0, None, true, true); at(1, Some(8), false, true) }
-                CFn::Getenv => at(0, None, true, false),
                 CFn::Strtod => at(0, None, true, false),
                 // Freed memory may be written by whoever gets it next.
                 CFn::Free | CFn::Realloc => at(0, None, true, true),
@@ -468,9 +455,9 @@ pub fn between(s: &Slots, preds: &Preds, dom: &Dom, own: &[Writes]) -> Vec<Write
 /// Does this take a call in machine code, which few registers survive?
 pub fn is_call(op: &Op, ty: Ty) -> bool {
     match op {
-        Op::Call { .. } | Op::CallAt { .. } | Op::CallC { .. } | Op::PrintStr(_) | Op::PrintVal(_) | Op::PrintFixed { .. } | Op::PrintBytes { .. }
+        Op::Call { .. } | Op::CallC { .. } | Op::PrintStr(_) | Op::PrintVal(_) | Op::PrintFixed { .. } | Op::PrintBytes { .. }
         | Op::Format { .. } | Op::FormatFixed { .. } | Op::PanicBytes { .. } => true,
-        Op::Bin { op: BinOp::Rem, .. } => ty.is_float(),
+        Op::Bin { op: BinOp::Rem, .. } => ty == Ty::F64,
         _ => false,
     }
 }

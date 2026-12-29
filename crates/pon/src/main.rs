@@ -10,14 +10,13 @@ mod sys;
 
 use client::Options;
 use exec::{Cmd, Request};
-use pon_ir::Platform;
 use std::time::{Duration, Instant};
 
 const HELP: &str = r#"pon - a small Rust-like language that compiles in milliseconds
 
 USAGE
   pon check FILE.pon            report errors
-  pon run   FILE.pon [-- ARGS]  compile in memory and run `main`
+  pon run   FILE.pon            compile in memory and run `main`
   pon test  FILE.pon            run every #[test] function
   pon build FILE.pon [-o OUT]   write an executable (default: ./FILE without its extension)
   pon stop                      end the background process
@@ -27,7 +26,6 @@ OPTIONS
   --json             results on stdout, one JSON object per line
   --release          build and run only: optimize for speed; arithmetic wraps on overflow instead of
                      panicking, as with `rustc -O`
-  --target TRIPLE    build only: target triple (default: host)
   --time             print how long each phase took to stderr
   --timeout SECONDS  test only: time limit for each test (default 10)
   --no-daemon        do everything in this process; same results, slower
@@ -49,19 +47,38 @@ ERRORS go to stderr as text:
 
 TESTS
   Each test runs in its own process and fails if it panics, crashes or exceeds the time limit.
-  Tests that passed before and use nothing that changed since are skipped, and those with
-  `#[ignore]` are not run. With --json:
-  {"type":"test","name":STR,"status":"passed"|"failed"|"timed-out"|"ignored","reason":STR|null,"file":STR,
+  Tests that passed before and use nothing that changed since are skipped. With --json:
+  {"type":"test","name":STR,"status":"passed"|"failed"|"timed-out","reason":STR|null,"file":STR,
    "line":N,"ms":N,"stdout":STR,"stderr":STR}
-  {"type":"summary","passed":N,"failed":N,"skipped":N,"ignored":N}
+  {"type":"summary","passed":N,"failed":N,"skipped":N}
 
 LANGUAGE
-  Every Pon program is a valid Rust program (edition 2024) with the same meaning, in one file.
-  Write plain Rust with the standard library: structs, enums, generics, traits, closures, modules
-  in the file, collections, iterators, text, input and output, Rc and RefCell, all integer types
-  including 128-bit, f32 and f64.
-  Not supported: threads, async, unsafe, macro definitions, other crates and files. The error for
-  what is missing has the code `unsupported` and names it.
+  Every Pon program is a valid Rust program with the same meaning, in one file. Supported:
+  Items      functions of up to 8 parameters, `struct` with derives of Clone, Copy, Debug, PartialEq,
+             `impl` with methods and associated functions, `const`, #[test]
+  Types      all integers up to 64 bits, f64, bool, char, (), structs, arrays [T; N], String, Vec<T>,
+             &'static str; as parameters also &T, &mut T, &str, &[T], &mut [T]
+  Statements let, mut, assignment operators, if, while, loop, break with a value, continue, return,
+             for over a..b, a..=b (with .rev() and .step_by(n)), arrays, v, &v, &mut v, and
+             .iter() .iter_mut() .into_iter() .chars() .char_indices() .bytes() .lines() .split(p)
+             .split_whitespace(); .enumerate() after any of these that stand in ( ) or end in ()
+  Printing   println! print! eprintln! eprint! format! panic! assert! assert_eq! assert_ne! with {}
+             and {:?}, names, width, fill, alignment, 0, +, #, precision, x X o b
+  Vec        new with_capacity from push insert remove swap_remove truncate clear resize
+             append extend_from_slice, vec![a, b], vec![v; n]
+  Slices     len is_empty contains starts_with ends_with swap reverse sort sort_unstable fill
+             copy_from_slice to_vec concat join, v[a..b]
+  Text       String::new String::from to_string push push_str insert insert_str truncate clear + +=
+             len is_empty contains starts_with ends_with trim trim_start trim_end repeat replace
+             to_ascii_uppercase to_ascii_lowercase as_str as_bytes, s[a..b]
+  char, u8   is_ascii_digit and the other is_ascii_ methods, to_ascii_uppercase, to_ascii_lowercase;
+             char also is_alphabetic is_numeric is_alphanumeric is_whitespace len_utf8
+  Numbers    wrapping_add wrapping_sub wrapping_mul; f64 also sqrt abs floor ceil trunc round powf
+             sin cos tan atan2 exp ln log2 log10
+  Other      .clone(), `as`, std::process::exit(code)
+  References exist only as parameters, arguments and loop variables: not in variables, fields or
+  results. Not supported yet: enum, match, Option, Result and what returns them (pop, get, find,
+  parse), tuples, generics, traits, modules, closures and other iterators.
 
 BACKGROUND PROCESS
   Started by the first command and keeps compiled functions in memory, so that only what changed
@@ -69,24 +86,16 @@ BACKGROUND PROCESS
   PON_SOCKET_DIR=DIR puts its socket in DIR, which must be yours alone (mode 700).
 "#;
 
-static PRE_LIB: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/pre_lib.bin"));
-
-pub(crate) fn install_pre() {
-    pon_front::pre::install(PRE_LIB);
-}
-
 fn main() {
     let mut raw = std::env::args_os().skip(1);
     if raw.next().as_deref() == Some(std::ffi::OsStr::new("__standby")) && raw.next().is_none() {
         pon_link::standby_main();
     }
-    install_pre();
     let began = Instant::now();
     let args: Vec<String> = std::env::args_os().skip(1).map(|a| a.to_string_lossy().into_owned()).collect();
-    let flags = args.split(|a| a == "--").next().unwrap();
     // If our caller ignores it, exit codes of programs would be lost.
     sys::default_signal(sys::SIGCHLD);
-    let json = flags.iter().any(|a| a == "--json");
+    let json = args.iter().any(|a| a == "--json");
     std::panic::set_hook(Box::new(move |info| {
         let _ = client::fail(json, "internal-error", &format!("internal compiler error: {info}"), None);
         std::process::exit(2);
@@ -97,7 +106,7 @@ fn main() {
         Some("--version" | "-V") => { println!("pon {}", env!("CARGO_PKG_VERSION")); 0 }
         Some("__daemon") if args.len() == 3 => daemon::main(&args[1], &args[2]),
         Some("stop") if args.len() == 1 => client::stop(),
-        Some(_) if flags.iter().any(|a| a == "--help" || a == "-h") => { print_help(); 0 }
+        Some(_) if args.iter().any(|a| a == "--help" || a == "-h") => { print_help(); 0 }
         Some(_) => match parse(&args) {
             Ok(o) => client::run(o, began),
             Err(e) => client::fail(json, "usage", &format!("{e}; see `pon help`"), None),
@@ -121,13 +130,10 @@ fn parse(args: &[String]) -> Result<Options, String> {
         other => return Err(format!("unknown command `{other}`")),
     };
     let (mut json, mut time, mut release, mut no_daemon, mut out, mut file) = (false, false, false, false, None, None);
-    let mut target = Platform::host();
     let mut limit = Duration::from_secs(10);
     let mut rest = args[1..].iter();
-    let mut process = vec![];
     while let Some(a) = rest.next() {
         match a.as_str() {
-            "--" if cmd == Cmd::Run && file.is_some() => break,
             "--json" => json = true,
             "--time" => time = true,
             "--no-daemon" => no_daemon = true,
@@ -135,11 +141,6 @@ fn parse(args: &[String]) -> Result<Options, String> {
             "--release" => release = true,
             "-o" if cmd != Cmd::Build => return Err("-o works only with `pon build`".into()),
             "-o" => out = Some(rest.next().filter(|p| !p.is_empty()).ok_or("-o needs a file name")?.into()),
-            "--target" if cmd != Cmd::Build => return Err("--target works only with `pon build`".into()),
-            "--target" => {
-                let v = rest.next().filter(|p| !p.is_empty()).ok_or("--target needs a target triple")?;
-                target = Platform::parse(v)?;
-            }
             "--timeout" if cmd != Cmd::Test => return Err("--timeout works only with `pon test`".into()),
             "--timeout" => {
                 let v = rest.next().ok_or("--timeout needs a number of seconds")?;
@@ -152,27 +153,7 @@ fn parse(args: &[String]) -> Result<Options, String> {
         }
     }
     let file = file.ok_or(format!("name a file: pon {} FILE.pon", args[0]))?;
-    if cmd == Cmd::Run {
-        use std::os::unix::ffi::OsStrExt;
-        // NUL-terminated arguments, then NAME=value entries. Keep arbitrary Unix bytes.
-        process.extend(file.as_bytes());
-        process.push(0);
-        for a in std::env::args_os().skip(1 + args.len() - rest.len()) {
-            process.extend(a.as_bytes());
-            process.push(0);
-        }
-        process.push(0);
-        // The extra terminator marks the boundary, whose offset also preserves empty arguments.
-        let split = process.len() as u32;
-        for (k, v) in std::env::vars_os() {
-            process.extend(k.as_bytes());
-            process.push(b'=');
-            process.extend(v.as_bytes());
-            process.push(0);
-        }
-        process.extend(split.to_le_bytes());
-    }
-    Ok(Options { req: Request { process, cmd, json, time, release, target, limit, file }, out, no_daemon })
+    Ok(Options { req: Request { cmd, json, time, release, limit, file }, out, no_daemon })
 }
 
 #[cfg(test)]
@@ -187,10 +168,8 @@ mod tests {
         assert_eq!(o.out, Some("x".into()));
         assert!(!o.req.release && p("run a.pon --release").ok().unwrap().req.release);
         assert_eq!(p("test a.pon --timeout 0.5").ok().unwrap().req.limit, Duration::from_millis(500));
-        assert_eq!(p("build a.pon --target x86_64-apple-darwin").ok().unwrap().req.target, Platform::MacX64);
         for bad in ["run", "run a b", "run -x a", "build a -o", "run a -o x", "fly a", "test a --timeout", "test a --timeout 0",
-            "test a --timeout NaN", "test a --timeout inf", "run a --timeout 1", "test a --release", "check a --release", "stop now",
-            "build a --target", "build a --target bogus", "run a --target aarch64-apple-darwin"] {
+            "test a --timeout NaN", "test a --timeout inf", "run a --timeout 1", "test a --release", "check a --release", "stop now"] {
             assert!(p(bad).is_err(), "{bad}");
         }
     }

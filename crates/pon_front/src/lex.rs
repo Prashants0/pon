@@ -1,5 +1,4 @@
 //! A streaming lexer over bytes. It never allocates except to record line starts.
-use crate::list::List;
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Debug)]
 #[repr(u8)]
@@ -36,8 +35,6 @@ pub enum T {
     EqEq, Ne, Lt, Le, Gt, Ge,
     // Compound assignment, in the order of BinOp
     PlusEq, MinusEq, StarEq, SlashEq, PercentEq, AndEq, OrEq, CaretEq, ShlEq, ShrEq,
-    /// `crate` or `super`, with which a path begins. It stands here to keep the numbers of the others small.
-    Up,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -58,7 +55,7 @@ pub struct Lexer<'a> {
     /// Newlines passed so far.
     pub nl: u32,
     /// Offset just after each newline, when `track` is set.
-    pub lines: List<u32>,
+    pub lines: Vec<u32>,
     track: bool,
     /// May a type leave a part open, as in `Vec<_>`?
     pub open: bool,
@@ -76,28 +73,6 @@ const fn ident_table() -> [bool; 256] {
 }
 static IDENT: [bool; 256] = ident_table();
 pub fn is_ident(c: u8) -> bool { IDENT[c as usize] }
-
-/// What a token may be that begins with a certain byte: one that ends there, or one of the others here, which
-/// no token is otherwise. A single jump then decides what was up to six comparisons.
-const fn first_table() -> [T; 256] {
-    let mut t = [T::Bad; 256];
-    let mut i = 0;
-    while i < 256 {
-        t[i] = match i as u8 {
-            b' ' | b'\t' | b'\r' | 0x0B | 0x0C => SPACE,
-            b'a'..=b'z' | b'A'..=b'Z' | b'_' => T::Ident,
-            b'0'..=b'9' => T::Int,
-            b'(' => T::LParen, b')' => T::RParen, b'{' => T::LBrace, b'}' => T::RBrace, b'[' => T::LBracket, b']' => T::RBracket,
-            b',' => T::Comma, b';' => T::Semi, b'#' => T::Hash, b'?' => T::Question, b'@' => T::At, b'$' | b'~' => T::OtherPunct,
-            _ => T::Bad,
-        };
-        i += 1;
-    }
-    t
-}
-static FIRST: [T; 256] = first_table();
-/// Stands for the bytes between tokens.
-const SPACE: T = T::Eof;
 
 /// Hash used for locals and for the function table.
 #[inline]
@@ -152,8 +127,7 @@ fn keyword(s: &[u8]) -> T {
         5 => match s {
             b"while" => T::While, b"break" => T::Break, b"false" => T::False, b"match" => T::Match,
             b"const" => T::Const, b"trait" => T::ItemKw,
-            b"crate" | b"super" => T::Up,
-            b"async" | b"await" | b"where" | b"final" | b"macro" | b"yield" => T::OtherKw,
+            b"async" | b"await" | b"crate" | b"super" | b"where" | b"final" | b"macro" | b"yield" => T::OtherKw,
             _ => T::Ident,
         },
         6 => match s {
@@ -174,7 +148,7 @@ impl<'a> Lexer<'a> {
         Lexer {
             src: src.as_bytes(), pos: 0, tok: T::Eof, start: 0, end: 0, hash: 0, prev_end: 0,
             bad: Bad { code: "syntax", msg: "" }, nl: 0,
-            lines: if track_lines { List::with_room(16) } else { List::default() }, track: track_lines, open: false,
+            lines: if track_lines { Vec::with_capacity(16) } else { Vec::new() }, track: track_lines, open: false,
         }
     }
 
@@ -195,11 +169,6 @@ impl<'a> Lexer<'a> {
         self.end = self.start;
     }
 
-    /// Is a `<` next? It may be the first of `<<`, as in `Vec<<T as Trait>::Name>`.
-    pub fn at_angle(&mut self) -> bool {
-        if self.tok == T::Shl { (self.tok, self.end, self.pos) = (T::Lt, self.start + 1, self.start as usize + 1) }
-        self.tok == T::Lt
-    }
     /// Take the first `>` off a token such as `>>`, for the end of `Vec<Vec<i32>>`. False if there is none.
     pub fn close_angle(&mut self) -> bool {
         let rest = match self.tok { T::Gt => { self.next(); return true } T::Shr => T::Gt, T::Ge => T::Eq, T::ShrEq => T::Ge, _ => return false };
@@ -230,20 +199,16 @@ impl<'a> Lexer<'a> {
         let mut p = self.pos;
         loop {
             let c = self.at(p);
-            match FIRST[c as usize] {
-                SPACE => { p += 1; continue }
-                T::Ident => return self.ident(p),
-                T::Int => return self.number(p),
-                T::Bad => {}
-                alone => return self.put(alone, p, p + 1),
-            }
             match c {
+                b' ' | b'\t' | b'\r' | 0x0B | 0x0C => p += 1,
                 b'\n' => { p += 1; self.newline(p) }
+                b'a'..=b'z' | b'A'..=b'Z' | b'_' => return self.ident(p),
+                b'0'..=b'9' => return self.number(p),
                 b'/' if matches!(self.at(p + 1), b'/' | b'*') => match self.comment(p) {
                     Some(q) => p = q,
                     None => return,
                 },
-                b'"' => return self.string(p, p),
+                b'"' => return self.string(p),
                 b'\'' => return self.quote(p),
                 0 if p >= self.src.len() => {
                     let n = self.src.len();
@@ -260,14 +225,14 @@ impl<'a> Lexer<'a> {
         while p < self.src.len() && is_ident(self.src[p]) { p += 1 }
         let s = &self.src[start..p];
         match self.at(p) {
-            b'"' | b'#' if matches!(s, b"r" | b"br") && raw_hashes(self.src, p).is_some() => return self.raw_string(start, p),
-            b'"' if s == b"b" => return self.string(start, p),
+            b'"' | b'#' if s == b"r" && raw_hashes(self.src, p).is_some() => return self.raw_string(start, p),
             b'\'' if s == b"b" && char_literal_end(self.src, p).is_some() => {
                 let end = char_literal_end(self.src, p).unwrap_or(p);
                 return self.put(T::Char, start, end);
             }
             b'"' | b'#' | b'\'' => return self.fail(start, p + 1, "unsupported", match s {
                 b"r" => "raw identifiers are not supported",
+                b"br" | b"b" => "byte strings are not supported; use `\"..\".as_bytes()`",
                 b"cr" => "C strings are not supported",
                 b"c" => "C strings are not supported",
                 _ => "Rust reserves this prefix; put a space after the name",
@@ -364,9 +329,8 @@ impl<'a> Lexer<'a> {
         None
     }
 
-    /// `"..."` or `b"..."`, the quote being at `p`.
-    fn string(&mut self, start: usize, p: usize) {
-        let mut p = p + 1;
+    fn string(&mut self, start: usize) {
+        let mut p = start + 1;
         loop {
             if p >= self.src.len() {
                 return self.fail(start, start + 1, "unclosed-string", "this string is never closed");
@@ -389,7 +353,7 @@ impl<'a> Lexer<'a> {
         self.put(T::Str, start, p);
     }
 
-    /// `r"..."` or `r#"..."#`, or the same after a `b`, the quote or first `#` being at `p`.
+    /// `r"..."` or `r#"..."#`, the quote or first `#` being at `p`.
     fn raw_string(&mut self, start: usize, p: usize) {
         let hashes = raw_hashes(self.src, p).unwrap_or(0);
         let mut p = p + hashes + 1;
@@ -428,6 +392,14 @@ impl<'a> Lexer<'a> {
         // (token, length), choosing the longest match as rustc does.
         let op_eq = |a: T, b: T| if c1 == b'=' { (b, 2) } else { (a, 1) };
         let (t, n) = match c {
+            b'(' => (T::LParen, 1),
+            b')' => (T::RParen, 1),
+            b'{' => (T::LBrace, 1),
+            b'}' => (T::RBrace, 1),
+            b'[' => (T::LBracket, 1),
+            b']' => (T::RBracket, 1),
+            b',' => (T::Comma, 1),
+            b';' => (T::Semi, 1),
             b'=' => match c1 { b'=' => (T::EqEq, 2), b'>' => (T::FatArrow, 2), _ => (T::Eq, 1) },
             b'+' => op_eq(T::Plus, T::PlusEq),
             b'-' => if c1 == b'>' { (T::Arrow, 2) } else { op_eq(T::Minus, T::MinusEq) },
@@ -457,6 +429,10 @@ impl<'a> Lexer<'a> {
                 (b'.', _) => (T::DotDot, 2),
                 _ => (T::Dot, 1),
             },
+            b'#' => (T::Hash, 1),
+            b'?' => (T::Question, 1),
+            b'@' => (T::At, 1),
+            b'$' | b'~' => (T::OtherPunct, 1),
             0x80.. => return self.non_ascii(p, p),
             _ => return self.fail(p, p + 1, "syntax", "unexpected character"),
         };
@@ -486,14 +462,14 @@ pub fn char_literal_end(s: &[u8], start: usize) -> Option<usize> {
 }
 
 /// Parse an integer token into its value and suffix.
-pub fn parse_int(s: &[u8]) -> Result<(u128, &[u8]), (&'static str, &'static str)> {
+pub fn parse_int(s: &[u8]) -> Result<(u64, &[u8]), (&'static str, &'static str)> {
     let (radix, mut i) = match s {
         [b'0', b'x', ..] => (16u32, 2),
         [b'0', b'o', ..] => (8, 2),
         [b'0', b'b', ..] => (2, 2),
         _ => (10, 0),
     };
-    let (mut v, mut any, mut big) = (0u128, false, false);
+    let (mut v, mut any, mut big) = (0u64, false, false);
     while i < s.len() {
         let c = s[i];
         if c != b'_' {
@@ -505,7 +481,7 @@ pub fn parse_int(s: &[u8]) -> Result<(u128, &[u8]), (&'static str, &'static str)
             };
             if d >= radix { return Err(("bad-literal", "digit is too large for this base")) }
             any = true;
-            match v.checked_mul(radix as u128).and_then(|v| v.checked_add(d as u128)) {
+            match v.checked_mul(radix as u64).and_then(|v| v.checked_add(d as u64)) {
                 Some(n) => v = n,
                 None => big = true,
             }
@@ -517,42 +493,8 @@ pub fn parse_int(s: &[u8]) -> Result<(u128, &[u8]), (&'static str, &'static str)
     Ok((v, &s[i..]))
 }
 
-/// Parse a decimal token such as `1_000.5f64`, `1.5f32`, `2.` or `1e-3`.
-/// Returns `(bits, suffix)` where `suffix` is `Some(Prim::F32 | Prim::F64)` or `None`.
-pub fn parse_float(s: &[u8]) -> Result<(u64, Option<crate::Prim>), (&'static str, String)> {
-    let (text, suffix) = split_float(s)?;
-    match &*suffix {
-        "" => match text.parse::<f64>() {
-            Ok(v) if v.is_finite() => Ok((v.to_bits(), None)),
-            Ok(_) => Err(("literal-out-of-range", "this number does not fit in `f64`".into())),
-            Err(_) => Err(("bad-literal", "malformed number".into())),
-        },
-        "f64" => match text.parse::<f64>() {
-            Ok(v) if v.is_finite() => Ok((v.to_bits(), Some(crate::Prim::F64))),
-            Ok(_) => Err(("literal-out-of-range", "this number does not fit in `f64`".into())),
-            Err(_) => Err(("bad-literal", "malformed number".into())),
-        },
-        "f32" => match text.parse::<f32>() {
-            Ok(v) if v.is_finite() => Ok((v.to_bits() as u64, Some(crate::Prim::F32))),
-            Ok(_) => Err(("literal-out-of-range", "this number does not fit in `f32`".into())),
-            Err(_) => Err(("bad-literal", "malformed number".into())),
-        },
-        "f16" | "f128" => Err(("unsupported", format!("type `{suffix}` is not supported; use f32 or f64"))),
-        _ => Err(("bad-literal", format!("`{suffix}` cannot follow a decimal number"))),
-    }
-}
-
-/// Parse an unsuffixed decimal token directly as `f32` (no double rounding).
-pub fn parse_f32(s: &[u8]) -> Result<u32, (&'static str, String)> {
-    let (text, _) = split_float(s)?;
-    match text.parse::<f32>() {
-        Ok(v) if v.is_finite() => Ok(v.to_bits()),
-        Ok(_) => Err(("literal-out-of-range", "this number does not fit in `f32`".into())),
-        Err(_) => Err(("bad-literal", "malformed number".into())),
-    }
-}
-
-fn split_float(s: &[u8]) -> Result<(String, String), (&'static str, String)> {
+/// Parse a decimal token such as `1_000.5f64`, `2.` or `1e-3`.
+pub fn parse_float(s: &[u8]) -> Result<f64, (&'static str, String)> {
     let bad = |m: &str| Err(("bad-literal", m.to_string()));
     let mut text = String::with_capacity(s.len());
     let mut i = 0;
@@ -577,5 +519,15 @@ fn split_float(s: &[u8]) -> Result<(String, String), (&'static str, String)> {
         if s.get(i) == Some(&b'_') { return bad("write the exponent without a leading `_`") }
         if !digits(&mut i, &mut text) { return bad("the exponent of this number has no digits") }
     }
-    Ok((text, String::from_utf8_lossy(&s[i..]).into_owned()))
+    let suffix = String::from_utf8_lossy(&s[i..]);
+    match &*suffix {
+        "" | "f64" => {}
+        "f16" | "f32" | "f128" => return Err(("unsupported", format!("type `{suffix}` is not supported; use f64"))),
+        _ => return Err(("bad-literal", format!("`{suffix}` cannot follow a decimal number"))),
+    }
+    match text.parse::<f64>() {
+        Ok(v) if v.is_finite() => Ok(v),
+        Ok(_) => Err(("literal-out-of-range", "this number does not fit in `f64`".into())),
+        Err(_) => bad("malformed number"),
+    }
 }

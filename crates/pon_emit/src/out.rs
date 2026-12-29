@@ -57,7 +57,6 @@ pub struct Out {
     out_words: u32,
     /// The last place that is jumped to.
     label: u32,
-    in_loop: bool,
     pairs: Vec<(Loc, Loc)>,
     saved: u32,
     /// Bytes below the saved registers: words for printf, spilled values, slots.
@@ -85,13 +84,12 @@ impl Out {
             assert!(self.far < 2, "function exceeds 128 MB of code");
             self.far += 1;
         }
-        CompiledFn { code: Code::Arm64(self.code.clone()), relocs: self.relocs.clone(), strs: std::mem::take(&mut self.strs), tables: f.tables.clone() }
+        CompiledFn { code: self.code.clone(), relocs: self.relocs.clone(), strs: std::mem::take(&mut self.strs) }
     }
 
     fn emit(&mut self, f: &Func, cfg: &Cfg, is: &Isel, ra: &Ra, frame: Option<u32>) -> bool {
         self.code.clear();
         self.label = 0;
-        self.in_loop = false;
         self.relocs.clear();
         self.strs.clear();
         self.str_of.clear();
@@ -147,7 +145,6 @@ impl Out {
         for (n, &b) in cfg.order.iter().enumerate() {
             let x = &cfg.blocks[b as usize];
             if x.cold && !flushed { flushed = true; self.side_blocks(cfg, ra); }
-            self.in_loop = x.lp != NONE;
             if b != 0 && x.depth > 0 && !x.cold && self.fwd[b as usize] == b { self.moves_above(cfg, is, ra, b, n); }
             if b != 0 && let Some(t) = &mut self.trace { t.block(b); }
             // The edge whose moves come first here, if any.
@@ -414,7 +411,6 @@ impl Out {
             let here = self.label();
             self.bad |= !patch(&mut self.code, at, here);
             if let Some(t) = &mut self.trace { t.enter_side(b, k as u32); }
-            self.in_loop = cfg.blocks[b as usize].lp != NONE;
             self.edge(ra, b, k);
             let to = cfg.blocks[b as usize].succ[k];
             self.to_edge(to, Some((b, k as u32)));
@@ -448,8 +444,7 @@ impl Out {
     /// both stores of neighbours and nothing jumps in between.
     fn memory(&mut self, word: u32) {
         // Loads and stores have 1 in bit 27 and 0 in bit 25.
-        // On M4 a pair can delay a load that follows a store to the same address.
-        if !self.in_loop && word & 0x0A00_0000 == 0x0800_0000 && self.here() > self.label && let Some(last) = self.code.last_mut() && let Some(both) = pair_up(*last, word) { *last = both; return; }
+        if word & 0x0A00_0000 == 0x0800_0000 && self.here() > self.label && let Some(last) = self.code.last_mut() && let Some(both) = pair_up(*last, word) { *last = both; return; }
         self.push(word);
     }
 
@@ -464,8 +459,6 @@ impl Out {
             Con::Num(c) => mov_imm(&mut self.code, reg, c),
             Con::Slot(s, off) => { let at = self.slot_offset(Place { slot: s, off: off as i64 }); self.add_sp(reg, at); }
             Con::Str(s) => { let t = self.str(s); self.address(reg, t); }
-            Con::Table(n) => self.address(reg, Target::Table(n)),
-            Con::Func(s) => self.address(reg, Target::Func(SymId(s))),
         }
     }
 
@@ -565,94 +558,18 @@ impl Out {
         r % FLOAT
     }
 
-    // Larger groups amortize the horizontal sum and loop control.
-    // v23 holds a repeated load, v24..27 are the expression stack, v28 the running sum, v29..31
-    // broadcast operands or the increasing index vector and its step.
-    fn expression(&mut self, is: &Isel, ra: &Ra, m: &Mi, i: u32, lane: Ty, store: bool, bytes: u8, e: pon_ssa::Expr) {
-        use pon_ssa::Lane::*;
-        let log = lane.size().ilog2();
-        let float = lane.is_float();
-        for (token, v, d) in [(ScalarB, m.b, 29), (ScalarC, m.c, 30)] {
-            if !e.0.contains(&token) { continue }
-            let r = self.read(is, ra, v, i, if float { FLOAT + d } else { X16 });
-            self.push(dup_lane(log, float, d, r));
-        }
-        let index = e.0.contains(&Index);
-        if index {
-            let r = self.read(is, ra, m.c, i, X16);
-            self.push(dup_lane(3, false, V30, r));
-            self.push(arith_i(ADD, true, 1) | r << 5 | X17);
-            self.push(insert_high_d(V30, X17));
-            self.push(movz(true, X17, 2, 0));
-            self.push(dup_lane(3, false, V31, X17));
-            self.note(Ev::Kill(X17));
-        }
-        // Preserve a repeated input until the last use in this packet.
-        let reuse = e.0.iter().filter(|&&x| x == A).count() > 1;
-        let packets = i64::from(bytes.div_ceil(16));
-        let load = if bytes == 8 { mem_op(3, true, 1) } else { LDR_Q };
-        for k in 0..packets {
-            if reuse {
-                let r = self.read(is, ra, m.a, i, X16);
-                self.push(mem_at(load, k * 16).unwrap() | r << 5 | 23);
-            }
-            let mut stack = [0; 4];
-            let mut top = 0;
-            for token in e.0 {
-                let r = match token {
-                    End => break,
-                    ScalarB => 29, ScalarC | Index => 30,
-                    A if reuse => 23,
-                    A | B | C | Next | Skip => {
-                        let v = match token { B => m.b, C => m.c, _ => m.a };
-                        let r = self.read(is, ra, v, i, X16);
-                        let shift = match token { Next => 1, Skip => 2, _ => 0 };
-                        let off = k * 16 + (shift << log);
-                        let d = 24 + top as u32;
-                        self.push(mem_at(load, off).unwrap() | r << 5 | d);
-                        d
-                    }
-                    _ => {
-                        top -= 2;
-                        let d = 24 + top as u32;
-                        self.push(lane_op(token, log, float, d, stack[top], stack[top + 1]));
-                        d
-                    }
-                };
-                stack[top] = r;
-                top += 1;
-            }
-            let r = stack[0];
-            if store {
-                let dst = self.read(is, ra, m.a, i, X16);
-                self.push(mem_at(STR_Q, k * 16).unwrap() | dst << 5 | r);
-            } else if k == 0 {
-                self.push(lane_op(Or, log, false, 28, r, r));
-            } else {
-                self.push(lane_op(Add, log, false, 28, 28, r));
-            }
-            if index && k + 1 < packets { self.push(lane_op(Add, log, false, V30, V30, V31)) }
-        }
-        if !store {
-            let (l, r) = self.target(is, ra, m.d, i);
-            self.push(sum_lanes(log, bytes == 8, 28, 28));
-            self.push((if log == 3 { FMOV_XD } else { FMOV_WS }) | 28 << 5 | r);
-            self.finish(m.d, l, r);
-        }
-    }
-
     // v30 and v31 are reserved. Consume each address before fetching the
     // next so even a three-address operation needs only one reload register.
     fn packet(&mut self, f: &Func, is: &Isel, ra: &Ra, m: &Mi, i: u32) {
         use pon_ssa::Packet::*;
         let node = f.nodes[m.n as usize];
-        if let pon_ssa::Op::Vector { bytes, e, lane, store, .. } = node.op { return self.expression(is, ra, m, i, lane, store, bytes, e) }
         let pon_ssa::Op::Packet { kind, lane, .. } = node.op else { unreachable!() };
-        let float = lane.is_float();
+        let float = lane == Ty::F64;
         let wide = lane.bits() == 64;
         if kind == Fill {
             let r = self.read(is, ra, m.b, i, if float { D31 } else { X16 });
-            self.push(dup_lane(lane.size().ilog2(), float, V30, r));
+            let dup = if float { 0x4e08041e } else if wide { 0x4e080c1e } else { 0x4e040c1e };
+            self.push(dup | r << 5);
         } else {
             let r = self.read(is, ra, if kind.stores() { m.b } else { m.a }, i, X16);
             self.push(0x3dc0001e | r << 5); // ldr q30
@@ -666,6 +583,23 @@ impl Out {
         }
         match kind {
             Fill | Copy => {}
+            Zip(op) => {
+                let r = self.read(is, ra, m.c, i, X16);
+                self.push(0x3dc0001f | r << 5);
+                self.push(match op {
+                    BinOp::Add if float => 0x4e7fd7de,
+                    BinOp::Sub if float => 0x4effd7de,
+                    BinOp::Mul if float => 0x6e7fdfde,
+                    BinOp::Div if float => 0x6e7fffde,
+                    BinOp::Add => if wide { 0x4eff87de } else { 0x4ebf87de },
+                    BinOp::Sub => if wide { 0x6eff87de } else { 0x6ebf87de },
+                    BinOp::Mul => 0x4ebf9fde,
+                    BinOp::And => 0x4e3f1fde,
+                    BinOp::Or => 0x4ebf1fde,
+                    BinOp::Xor => 0x6e3f1fde,
+                    _ => unreachable!(),
+                });
+            }
             Sum => self.push(if wide || m.enc != 0 { 0x5ef1bbde } else if node.ty.bits() == 64 { 0x6eb03bde } else { 0x4eb1bbde }),
             Min | Max => self.push(0x4eb0abde | ((kind == Min) as u32) << 16 | (!lane.is_signed() as u32) << 29),
             Count(op) if lane == Ty::U8 => {
@@ -844,19 +778,21 @@ impl Out {
         self.moves();
         c.args(&is.pool, |a, r| self.note(if a.v != NONE { Ev::Use(a.v, r) } else { Ev::UseConst(a.c, r) }));
         match c.target {
-            Some(Target::Runtime(Runtime::FormatF64 | Runtime::FormatInt)) => mov_imm(&mut self.code, 2, c.more as u64),
-            Some(Target::Runtime(Runtime::PanicBytes)) => {
+            Target::Import(Import::Fwrite) => {
+                // fwrite(address, 1, length, stdout); address and length are in x1 and x2.
+                self.branch_link(Target::Import(Import::Stdout));
+                self.code.extend([ldr_x(3, 0, 0), mov(0, 1), movz(false, 1, 1, 0)]);
+            }
+            Target::Runtime(Runtime::FormatF64) => mov_imm(&mut self.code, 2, c.more as u64),
+            Target::Runtime(Runtime::PanicBytes) => {
                 let loc = is.traps[c.more as usize].loc;
                 self.position(loc.pos);
                 self.fn_line(f, loc.func);
             }
             _ => {}
         }
-        match c.target {
-            Some(t) => self.branch_link(t),
-            None => { let mut at = 0; c.args(&is.pool, |_, r| if r < FLOAT { at = r }); self.push(BLR | at << 5) }
-        }
-        self.note(if c.is_light() { Ev::ClobberLight } else { Ev::Clobber });
+        self.branch_link(c.target);
+        self.note(Ev::Clobber);
         if m.d != NONE { self.note(Ev::Def(m.d, is.vregs[m.d as usize].float as Loc * FLOAT)); }
     }
 
@@ -896,8 +832,6 @@ impl Out {
             self.address(0, text);
         }
         self.branch_link(Target::Import(Import::Printf));
-        self.push(0x36f8_0040); // tbz w0, #31, .+8
-        self.branch_link(Target::Runtime(Runtime::PrintError));
         self.note(Ev::Clobber);
     }
 
@@ -965,13 +899,8 @@ impl Out {
         }
         stubs.clear();
         self.stubs = stubs;
-        // The usual case: all panics belong to this function. Group by callee in first-seen order
-        // (not by `SymId.0`, which depends on daemon history).
-        let mut seen = Vec::new();
-        for p in &self.panics {
-            if !seen.contains(&p.func) { seen.push(p.func); }
-        }
-        self.panics.sort_by_key(|p| (p.func != f.sym, seen.iter().position(|&s| s == p.func).unwrap(), p.bounds));
+        // The usual case: all panics belong to this function.
+        self.panics.sort_by_key(|p| (p.func != f.sym, p.func.0, p.bounds));
         let mut i = 0;
         while i < self.panics.len() {
             let Tail { func, bounds, .. } = self.panics[i];

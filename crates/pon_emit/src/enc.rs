@@ -2,28 +2,7 @@
 //! `pon_codegen::enc`. Register fields that the allocator fills in are zero.
 pub use pon_codegen::enc::*;
 
-/// NEON lane arithmetic. log is the log2 of the element size in bytes.
-pub fn lane_op(op: pon_ssa::Lane, log: u32, float: bool, d: u32, n: u32, m: u32) -> u32 {
-    use pon_ssa::Lane::*;
-    let bits = match op {
-        Add if float => 0x4e20d400 | (log - 2) << 22, Sub if float => 0x4ea0d400 | (log - 2) << 22,
-        Mul if float => 0x6e20dc00 | (log - 2) << 22, Div if float => 0x6e20fc00 | (log - 2) << 22,
-        Add => 0x4e208400 | log << 22, Sub => 0x6e208400 | log << 22,
-        Mul => 0x4e209c00 | log << 22,
-        And => 0x4e201c00, Or => 0x4ea01c00, Xor => 0x6e201c00,
-        _ => unreachable!(),
-    };
-    bits | m << 16 | n << 5 | d
-}
-pub fn dup_lane(log: u32, float: bool, d: u32, n: u32) -> u32 {
-    (if float { 0x4e000400 } else { 0x4e000c00 }) | 1 << (16 + log) | n << 5 | d
-}
-pub fn insert_high_d(d: u32, n: u32) -> u32 { 0x4e181c00 | n << 5 | d }
-pub fn sum_lanes(log: u32, half: bool, d: u32, n: u32) -> u32 {
-    let bits = if log == 3 { 0x5ef1b800 } else { 0x0e31b800 | (!half as u32) << 30 | log << 22 };
-    bits | n << 5 | d
-}
-
+pub const ROR: u32 = 3;
 pub const ORN_: u32 = 0x2A20_0000;
 pub const ANDS: u32 = 0x6A00_0000;
 
@@ -68,8 +47,6 @@ pub const SMSUBL: u32 = 0x9B20_8000;
 pub const UMADDL: u32 = 0x9BA0_0000;
 pub const SMULH: u32 = 0x9B40_7C00;
 pub const UMULH: u32 = 0x9BC0_7C00;
-pub const ADC_X: u32 = 0x9A00_0000;
-pub const SBC_X: u32 = 0xDA00_0000;
 pub const SDIV: u32 = 0x1AC0_0C00;
 pub const UDIV: u32 = 0x1AC0_0800;
 pub const SXTW: u32 = 0x9340_7C00;
@@ -95,18 +72,9 @@ pub const FRINTP: u32 = 0x1E64_C000;
 pub const FRINTM: u32 = 0x1E65_4000;
 pub const FRINTZ: u32 = 0x1E65_C000;
 pub const FRINTA: u32 = 0x1E66_4000;
-/// Clears bit 22 to turn a double-precision scalar float opcode into single-precision (`s`).
-pub const fn fp_s(op: u32, single: bool) -> u32 { if single { op & !(1 << 22) } else { op } }
-/// Float width conversion: `fcvt dd, sn` and `fcvt sd, dn`.
-pub const FCVT_DS: u32 = 0x1E22_C000;
-pub const FCVT_SD: u32 = 0x1E62_4000;
 /// fmov xd, dn and fmov dd, xn
 pub const FMOV_XD: u32 = 0x9E66_0000;
 pub const FMOV_DX: u32 = 0x9E67_0000;
-pub const FMOV_WS: u32 = 0x1E26_0000;
-pub const FMOV_SW: u32 = 0x1E27_0000;
-pub const CNT_8B: u32 = 0x0E20_5800;
-pub const ADDV_8B: u32 = 0x0E31_B800;
 /// movi dd, #0
 pub const FZERO: u32 = 0x2F00_E400;
 /// Integer to F64.
@@ -212,35 +180,6 @@ mod tests {
     fn matches_the_system_assembler() {
         let mut cases: Vec<(u32, String)> = vec![];
         let mut add = |word: u32, text: String| cases.push((word, text));
-        {
-            use pon_ssa::Lane::*;
-            for (log, shape) in ["16b", "8h", "4s", "2d"].into_iter().enumerate() {
-                let log = log as u32;
-                let reg = if log == 3 { "x" } else { "w" };
-                add(dup_lane(log, false, 1, 2), format!("dup v1.{shape}, {reg}2"));
-                for (token, name) in [(Add, "add"), (Sub, "sub"), (Mul, "mul")] {
-                    if token == Mul && log == 3 { continue }
-                    add(lane_op(token, log, false, 1, 2, 3), format!("{name} v1.{shape}, v2.{shape}, v3.{shape}"));
-                }
-                if log < 3 {
-                    let lane = shape.chars().last().unwrap();
-                    add(sum_lanes(log, false, 1, 2), format!("addv {lane}1, v2.{shape}"));
-                }
-            }
-            for (log, shape) in [(2, "4s"), (3, "2d")] {
-                for (token, name) in [(Add, "fadd"), (Sub, "fsub"), (Mul, "fmul"), (Div, "fdiv")] {
-                    add(lane_op(token, log, true, 1, 2, 3), format!("{name} v1.{shape}, v2.{shape}, v3.{shape}"));
-                }
-            }
-            for (token, name) in [(And, "and"), (Or, "orr"), (Xor, "eor")] {
-                add(lane_op(token, 0, false, 1, 2, 3), format!("{name} v1.16b, v2.16b, v3.16b"));
-            }
-            add(dup_lane(2, true, 1, 2), "dup v1.4s, v2.s[0]".into());
-            add(dup_lane(3, true, 1, 2), "dup v1.2d, v2.d[0]".into());
-            add(insert_high_d(1, 2), "ins v1.d[1], x2".into());
-            add(sum_lanes(3, false, 1, 2), "addp d1, v2.2d".into());
-            add(sum_lanes(0, true, 1, 2), "addv b1, v2.8b".into());
-        }
         let (d, n, m, a) = (1, 2 << 5, 3 << 16, 4 << 10);
         for x in [false, true] {
             let r = if x { "x" } else { "w" };
@@ -291,42 +230,28 @@ mod tests {
         add(UMADDL | d | n | m | a, "umaddl x1, w2, w3, x4".into());
         add(SMULH | d | n | m, "smulh x1, x2, x3".into());
         add(UMULH | d | n | m, "umulh x1, x2, x3".into());
-        add(ADC_X | d | n | m, "adc x1, x2, x3".into());
-        add(SBC_X | d | n | m, "sbc x1, x2, x3".into());
         add(SXTW | d | n, "sxtw x1, w2".into());
         for (op, name) in [(FADD, "fadd"), (FSUB, "fsub"), (FMUL, "fmul"), (FDIV, "fdiv"), (FNMUL, "fnmul"), (FABD, "fabd")] {
             add(op | d | n | m, format!("{name} d1, d2, d3"));
-            add(fp_s(op, true) | d | n | m, format!("{name} s1, s2, s3"));
         }
         for (op, name) in [
             (FMOV, "fmov"), (FABS, "fabs"), (FNEG, "fneg"), (FSQRT, "fsqrt"),
             (FRINTP, "frintp"), (FRINTM, "frintm"), (FRINTZ, "frintz"), (FRINTA, "frinta"),
         ] {
             add(op | d | n, format!("{name} d1, d2"));
-            add(fp_s(op, true) | d | n, format!("{name} s1, s2"));
         }
-        add(FCVT_DS | d | n, "fcvt d1, s2".into());
-        add(FCVT_SD | d | n, "fcvt s1, d2".into());
         add(FCMP | n | m, "fcmp d2, d3".into());
-        add(fp_s(FCMP, true) | n | m, "fcmp s2, s3".into());
         add(FCMP_ZERO | n, "fcmp d2, #0.0".into());
-        add(fp_s(FCMP_ZERO, true) | n, "fcmp s2, #0.0".into());
         add(FMOV_XD | d | n, "fmov x1, d2".into());
         add(FMOV_DX | d | n, "fmov d1, x2".into());
         add(FZERO | d, "movi d1, #0".into());
         add(fcsel(MI) | d | n | m, "fcsel d1, d2, d3, mi".into());
-        add(fp_s(fcsel(MI), true) | d | n | m, "fcsel s1, s2, s3, mi".into());
         add(fccmp(1, LS) | n | m, "fccmp d2, d3, #1, ls".into());
-        add(fp_s(fccmp(1, LS), true) | n | m, "fccmp s2, s3, #1, ls".into());
         for x in [false, true] {
             let r = if x { "x" } else { "w" };
             for (signed, s) in [(true, "s"), (false, "u")] {
                 add(icvtf(signed, x) | d | n, format!("{s}cvtf d1, {r}2"));
-                add(fp_s(icvtf(signed, x), true) | d | n, format!("{s}cvtf s1, {r}2"));
-                for (mode, c) in [(TO_P, "p"), (TO_M, "m"), (TO_Z, "z"), (TO_A, "a")] {
-                    add(fcvt(mode, signed, x) | d | n, format!("fcvt{c}{s} {r}1, d2"));
-                    add(fp_s(fcvt(mode, signed, x), true) | d | n, format!("fcvt{c}{s} {r}1, s2"));
-                }
+                for (mode, c) in [(TO_P, "p"), (TO_M, "m"), (TO_Z, "z"), (TO_A, "a")] { add(fcvt(mode, signed, x) | d | n, format!("fcvt{c}{s} {r}1, d2")); }
             }
         }
         for sign in [1.0, -1.0] {

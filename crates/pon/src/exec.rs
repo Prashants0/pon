@@ -3,7 +3,7 @@
 use crate::engine::{Engine, Real, Snapshot, Stats, TestInfo};
 use crate::report;
 use crate::sys::{self, Queue};
-use pon_ir::{CompiledFn, Diag, Platform, Runtime};
+use pon_ir::{CompiledFn, Diag, Runtime};
 use pon_link::{Exit, Image, Standby, StandbyPool, Stdio};
 use std::fmt::Write;
 use std::os::fd::{AsRawFd, OwnedFd, RawFd};
@@ -21,13 +21,10 @@ pub struct Request {
     pub time: bool,
     /// Optimized code with `rustc -O` behaviour; for Build and Run.
     pub release: bool,
-    /// Compilation target (defaults to `Platform::host()`).
-    pub target: Platform,
     /// Time limit for each test.
     pub limit: Duration,
     /// The file as the user wrote it; used in messages.
     pub file: String,
-    pub process: Vec<u8>,
 }
 
 /// A finished command: what the caller prints, writes and exits with.
@@ -69,18 +66,9 @@ impl Times {
     fn finish(self) -> String { if self.on { self.text + "\n" } else { String::new() } }
 }
 
-fn runtime(platform: Platform) -> &'static [(Runtime, CompiledFn)] {
-    if platform == Platform::host() {
-        static R: OnceLock<Vec<(Runtime, CompiledFn)>> = OnceLock::new();
-        R.get_or_init(|| pon_codegen::runtime_for(platform))
-    } else {
-        // Cross-target builds run outside the daemon and exit immediately.
-        Box::leak(pon_codegen::runtime_for(platform).into_boxed_slice())
-    }
-}
-fn test_runtime() -> &'static [(Runtime, CompiledFn)] {
+fn runtime() -> &'static [(Runtime, CompiledFn)] {
     static R: OnceLock<Vec<(Runtime, CompiledFn)>> = OnceLock::new();
-    R.get_or_init(|| pon_codegen::runtime_reporting(pon_link::REPORT_FD as u32))
+    R.get_or_init(pon_codegen::runtime)
 }
 
 fn failed(req: &Request, code: &str, message: &str) -> Done {
@@ -94,9 +82,6 @@ pub fn execute(
 ) -> Step {
     let mut times = Times { on: req.time, text: String::new() };
     times.add("read", read_time);
-    if !req.target.is_supported() {
-        return Step::Done(failed(req, "unsupported", &format!("target `{}` is not implemented yet", req.target.triple())));
-    }
     if source.len() > (u32::MAX / 2) as usize { return Step::Done(failed(req, "file-too-large", "the file is larger than 2 GB")); }
     let src = match String::from_utf8(source) {
         Ok(s) => s,
@@ -109,7 +94,7 @@ pub fn execute(
         }
     };
     let compile_debug = !req.release && req.cmd != Cmd::Check;
-    let Stats { total, redone, scan_ns, compile_ns } = engine.update_file(src, compile_debug, &req.file);
+    let Stats { total, redone, scan_ns, compile_ns } = engine.update_owned(src, compile_debug);
     times.add("scan", Duration::from_nanos(scan_ns));
     times.add("compile", Duration::from_nanos(compile_ns));
     let _ = write!(times.text, " ({redone} of {total} functions)");
@@ -138,7 +123,7 @@ pub fn execute(
         Cmd::Test => Step::Test(TestRun::new(engine, req, times)),
         Cmd::Build => {
             let main = engine.main().expect("`main` was checked above");
-            match engine.with_program(main, req.release, &req.file, runtime(req.target), |p, nums| pon_link::link(p, Some(&engine.labels(nums)), req.target)) {
+            match engine.with_program(main, req.release, &req.file, runtime(), |p, nums| pon_link::macho_with_names(p, nums)) {
                 Err(e) => Step::Done(failed(req, "link-failed", &e)),
                 Ok(binary) => {
                     times.add("link", t.elapsed());
@@ -148,17 +133,17 @@ pub fn execute(
         }
         Cmd::Run => {
             let main = engine.main().expect("`main` was checked above");
-            let launched = engine.with_program(main, req.release, &req.file, runtime(req.target), |prog, _| -> Result<_, String> {
+            let launched = engine.with_program(main, req.release, &req.file, runtime(), |prog, _| -> Result<_, String> {
                 if let Some(rt) = run_target
                     && let (Some(pool), Some(sb)) = (rt.pool.as_mut(), rt.standby.take())
                 {
-                    if let Ok((pid, link_time)) = sb.launch(pool, prog, stdio(rt.io), rt.cwd, &req.process) {
+                    let stdio = Stdio { stdin: rt.io[0], stdout: rt.io[1], stderr: rt.io[2] };
+                    if let Ok((pid, link_time)) = sb.launch(pool, prog, stdio, rt.cwd) {
                         return Ok((LaunchKind::Launched { pid, started: Instant::now() }, link_time));
                     }
                 }
                 let t = Instant::now();
-                let mut image = Image::load(prog)?;
-                image.set_process(&req.process);
+                let image = Image::load(prog)?;
                 Ok((LaunchKind::Image(image), t.elapsed()))
             });
             match launched {
@@ -180,10 +165,9 @@ fn errors(req: &Request, diags: &[Diag], src: &str, times: Times) -> Done {
 
 fn plural(n: usize) -> &'static str { if n == 1 { "" } else { "s" } }
 
-fn stdio(io: [RawFd; 3]) -> Stdio { Stdio { stdin: io[0], stdout: io[1], stderr: io[2] } }
 /// Start a program. `cwd` None means it starts where we are.
 fn spawn(image: &Image, io: [RawFd; 3], cwd: Option<RawFd>) -> Result<i32, String> {
-    let stdio = stdio(io);
+    let stdio = Stdio { stdin: io[0], stdout: io[1], stderr: io[2] };
     match cwd {
         Some(fd) => image.spawn_at(stdio, fd),
         None => image.spawn(stdio, Path::new(".")),
@@ -223,7 +207,7 @@ fn signal_text(s: i32) -> String {
 
 /// The first part and the last part of a stream that may be endless.
 #[derive(Default)]
-struct Capture { head: Vec<u8>, tail: Vec<u8>, dropped: usize, /** How much of the end is kept until the program is done, if not `TAIL`. */ keep: usize }
+struct Capture { head: Vec<u8>, tail: Vec<u8>, dropped: usize }
 const HEAD: usize = 8 * 1024;
 const TAIL: usize = 8 * 1024;
 impl Capture {
@@ -232,59 +216,35 @@ impl Capture {
         self.head.extend_from_slice(&b[..n]);
         b = &b[n..];
         self.tail.extend_from_slice(b);
-        let keep = self.keep.max(TAIL);
-        if self.tail.len() > 2 * keep { self.trim(keep); }
+        if self.tail.len() > 2 * TAIL { self.trim(); }
     }
-    fn trim(&mut self, keep: usize) {
-        let extra = self.tail.len().saturating_sub(keep);
+    fn trim(&mut self) {
+        let extra = self.tail.len().saturating_sub(TAIL);
         self.tail.drain(..extra);
         self.dropped += extra;
     }
-    fn all(mut self) -> Vec<u8> {
-        if self.dropped > 0 { return self.tail }
-        self.head.append(&mut self.tail);
-        self.head
-    }
     fn text(mut self) -> String {
-        if self.dropped == 0 && self.tail.len() <= TAIL {
+        self.trim();
+        if self.dropped == 0 {
             self.head.append(&mut self.tail);
             return String::from_utf8_lossy(&self.head).into_owned();
         }
-        self.trim(TAIL);
         format!("{}\n[... {} bytes left out ...]\n{}", String::from_utf8_lossy(&self.head), self.dropped, String::from_utf8_lossy(&self.tail))
     }
 }
 
-/// The verdict on a test that ended with `exit`, and with that in its report if it panicked. With
-/// `#[should_panic]`, `expected` must be in the message.
-fn verdict(expected: Option<&str>, exit: Result<Exit, String>, report: Capture) -> Verdict {
-    let message = report.all();
-    Verdict::Failed(match (message.strip_suffix(b"\n"), exit) {
-        (Some(m), _) => match expected {
-            Some(e) if String::from_utf8_lossy(m).contains(e) => return Verdict::Passed,
-            Some(e) => format!("panicked, but without {e:?} in the message"),
-            None => "panicked".into(),
-        },
-        (_, Ok(Exit::Code(0))) if expected.is_none() => return Verdict::Passed,
-        (_, Ok(Exit::Code(0))) => "it did not panic, as `#[should_panic]` wants".into(),
-        (_, Ok(Exit::Code(c))) => format!("exit code {c}"),
-        (_, Ok(Exit::Signal(s))) => signal_text(s),
-        (_, Err(e)) => format!("no result: {e}"),
-    })
-}
-
 #[derive(Clone, PartialEq, Debug)]
-enum Verdict { Passed, Failed(String), TimedOut, Ignored }
+enum Verdict { Passed, Failed(String), TimedOut }
 struct Outcome { verdict: Verdict, stdout: String, stderr: String, took: Duration }
 
 struct Running {
     test: usize,
     pid: i32,
-    /// Its stdout and stderr, and where a panic writes its message once more.
-    pipes: [Option<OwnedFd>; 3],
-    text: [Capture; 3],
+    pipes: [Option<OwnedFd>; 2],
+    text: [Capture; 2],
     started: Instant,
     killed: bool,
+    exit: Option<Result<Exit, String>>,
 }
 
 /// Runs tests side by side, driven by events from a `Queue`.
@@ -310,7 +270,7 @@ impl TestRun {
     fn new(engine: &mut Engine<Real>, req: &Request, times: Times) -> TestRun {
         let mut tests = engine.tests();
         let all = tests.len();
-        tests.retain(|t| !t.cached || t.expects.ignored);
+        tests.retain(|t| !t.cached);
         TestRun {
             snapshot: engine.snapshot(false), generation: engine.generation(),
             file: req.file.clone(), json: req.json, limit: req.limit, times,
@@ -328,10 +288,6 @@ impl TestRun {
         while self.next < self.tests.len() && self.running.len() < room {
             let test = self.next;
             self.next += 1;
-            if self.tests[test].expects.ignored {
-                self.outcomes[test] = Some(Outcome { verdict: Verdict::Ignored, stdout: String::new(), stderr: String::new(), took: Duration::ZERO });
-                continue;
-            }
             if let Err(e) = self.start(test, queue, cwd) {
                 self.outcomes[test] = Some(Outcome {
                     verdict: Verdict::Failed(format!("could not start: {e}")), stdout: String::new(), stderr: String::new(), took: Duration::ZERO,
@@ -342,29 +298,25 @@ impl TestRun {
 
     fn start(&mut self, test: usize, queue: &Queue, cwd: Option<RawFd>) -> Result<(), String> {
         let text = |e: std::io::Error| e.to_string();
-        let image = Image::load(&self.snapshot.program(self.tests[test].sym, &self.file, test_runtime()))?;
+        let image = Image::load(&self.snapshot.program(self.tests[test].sym, &self.file, runtime()))?;
         if self.null.is_none() {
             self.null = Some(std::fs::File::open("/dev/null").map_err(text)?.into());
         }
         let (out_r, out_w) = sys::new_pipe().map_err(text)?;
         let (err_r, err_w) = sys::new_pipe().map_err(text)?;
-        let (report_r, report_w) = sys::new_pipe().map_err(text)?;
-        for p in [&out_r, &err_r, &report_r] {
+        for p in [&out_r, &err_r] {
             sys::set_nonblocking(p);
             queue.watch_read(p.as_raw_fd()).map_err(text)?;
         }
         // A second line of defence if we are killed while the test hangs.
         let backstop = self.limit.as_secs().saturating_add(3).min(u32::MAX as u64) as u32;
         sys::limit_children(backstop);
-        let io = stdio([self.null.as_ref().unwrap().as_raw_fd(), out_w.as_raw_fd(), err_w.as_raw_fd()]);
-        let pid = image.spawn_reporting(io, report_w.as_raw_fd(), cwd);
+        let pid = spawn(&image, [self.null.as_ref().unwrap().as_raw_fd(), out_w.as_raw_fd(), err_w.as_raw_fd()], cwd);
         sys::limit_children(0);
         let pid = pid?;
         sys::add_kid(pid);
-        // All of the message is looked at.
-        let text = [0, 0, 1 << 24].map(|keep| Capture { keep, ..Capture::default() });
         self.running.push(Running {
-            test, pid, pipes: [Some(out_r), Some(err_r), Some(report_r)], text, started: Instant::now(), killed: false,
+            test, pid, pipes: [Some(out_r), Some(err_r)], text: Default::default(), started: Instant::now(), killed: false, exit: None,
         });
         if !queue.watch_exit(pid) { self.on_exit(pid); }
         Ok(())
@@ -373,7 +325,7 @@ impl TestRun {
     /// Read whatever a test printed. False when `fd` is not ours.
     pub fn on_readable(&mut self, fd: RawFd) -> bool {
         for r in &mut self.running {
-            for i in 0..3 {
+            for i in 0..2 {
                 if r.pipes[i].as_ref().is_some_and(|p| p.as_raw_fd() == fd) {
                     r.drain(i);
                     return true;
@@ -387,14 +339,20 @@ impl TestRun {
     pub fn on_exit(&mut self, pid: i32) -> bool {
         let Some(i) = self.running.iter().position(|r| r.pid == pid) else { return false };
         let mut r = self.running.swap_remove(i);
-        let exit = pon_link::wait(pid);
+        r.exit = Some(pon_link::wait(pid));
         sys::remove_kid(pid);
         // Whatever it printed is in the pipes by now.
-        for i in 0..3 { r.drain(i) }
-        let [stdout, stderr, report] = r.text;
-        // One that ended just before it was to be killed has a verdict of its own.
-        let verdict = if r.killed && exit != Ok(Exit::Code(0)) { Verdict::TimedOut } else { verdict(self.tests[r.test].expects.panic.as_deref(), exit, report) };
-        let [stdout, stderr] = [stdout, stderr].map(Capture::text);
+        r.drain(0);
+        r.drain(1);
+        let verdict = match r.exit.take().unwrap() {
+            Ok(Exit::Code(0)) => Verdict::Passed,
+            _ if r.killed => Verdict::TimedOut,
+            Ok(Exit::Code(101)) => Verdict::Failed("panicked".into()),
+            Ok(Exit::Code(c)) => Verdict::Failed(format!("exit code {c}")),
+            Ok(Exit::Signal(s)) => Verdict::Failed(signal_text(s)),
+            Err(e) => Verdict::Failed(format!("no result: {e}")),
+        };
+        let [stdout, stderr] = r.text.map(Capture::text);
         self.outcomes[r.test] = Some(Outcome { verdict, stdout, stderr, took: r.started.elapsed() });
         true
     }
@@ -424,14 +382,13 @@ impl TestRun {
 
     pub fn finish(mut self) -> Done {
         self.times.add("tests", self.began.elapsed());
-        let (mut passed, mut bad, mut ignored, mut out) = (0, 0, 0, String::new());
+        let (mut passed, mut bad, mut out) = (0, 0, String::new());
         for (t, o) in self.tests.iter().zip(&self.outcomes) {
             let Some(o) = o else { continue };
-            match o.verdict { Verdict::Passed => passed += 1, Verdict::Ignored => ignored += 1, _ => bad += 1 }
+            if o.verdict == Verdict::Passed { passed += 1 } else { bad += 1 }
             let secs = self.limit.as_secs_f64();
             let (status, why) = match &o.verdict {
                 Verdict::Passed => ("passed", String::new()),
-                Verdict::Ignored => ("ignored", String::new()),
                 Verdict::Failed(why) => ("failed", why.clone()),
                 Verdict::TimedOut => ("timed-out", format!("still running after {secs} s; raise the limit with --timeout SECONDS")),
             };
@@ -440,7 +397,7 @@ impl TestRun {
                     report::json_str(&t.name), if why.is_empty() { "null".into() } else { report::json_str(&why) },
                     report::json_str(&self.file), t.line, o.took.as_secs_f64() * 1e3,
                     report::json_str(&o.stdout), report::json_str(&o.stderr));
-            } else if !matches!(o.verdict, Verdict::Passed | Verdict::Ignored) {
+            } else if o.verdict != Verdict::Passed {
                 let _ = writeln!(out, "FAILED {} at {}:{}: {why}", t.name, self.file, t.line);
                 for (name, text) in [("stderr", &o.stderr), ("stdout", &o.stdout)] {
                     if text.is_empty() { continue; }
@@ -451,11 +408,10 @@ impl TestRun {
         }
         let skipped = self.skipped;
         if self.json {
-            let _ = writeln!(out, "{{\"type\":\"summary\",\"passed\":{passed},\"failed\":{bad},\"skipped\":{skipped},\"ignored\":{ignored}}}");
+            let _ = writeln!(out, "{{\"type\":\"summary\",\"passed\":{passed},\"failed\":{bad},\"skipped\":{skipped}}}");
         } else {
             let verdict = if bad == 0 { "ok" } else { "FAILED" };
             let _ = write!(out, "{verdict}: {passed} passed, {bad} failed");
-            if ignored > 0 { let _ = write!(out, ", {ignored} ignored"); }
             if skipped > 0 { let _ = write!(out, ", {skipped} skipped (passed before, nothing they use changed)"); }
             out.push('\n');
         }
@@ -483,7 +439,7 @@ impl Running {
 
 /// Do everything in this process, without the background process.
 pub fn direct(req: &Request, source: Vec<u8>, read_time: Duration) -> Done {
-    let mut engine = Engine::new(Real::for_platform(req.target));
+    let mut engine = Engine::new(Real);
     match execute(&mut engine, req, source, read_time, None) {
         Step::Done(d) => {
             // The process is about to exit; skip freeing thousands of IR/code Vecs.

@@ -80,7 +80,6 @@ fn check(r: c_int) -> io::Result<c_int> {
     if r < 0 { Err(io::Error::last_os_error()) } else { Ok(r) }
 }
 
-// SAFETY: these calls take only scalar arguments. Signal dispositions below are the Darwin constants.
 pub fn euid() -> u32 { unsafe { geteuid() } }
 pub fn kill(pid: i32) { if pid > 0 { unsafe { c_kill(pid, SIGKILL); } } }
 /// Kill this process with SIGALRM after `secs`; 0 cancels.
@@ -94,21 +93,14 @@ pub fn default_signal(sig: i32) { unsafe { signal(sig, SIG_DFL); } }
 
 pub fn set_nonblocking(fd: &OwnedFd) {
     let fd = fd.as_raw_fd();
-    // SAFETY: both operations take integer flags, and the borrowed descriptor remains open.
     unsafe { fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK); }
 }
-/// # Safety
-/// Transfer a valid, newly acquired descriptor with no other owner.
-unsafe fn own(fd: RawFd) -> OwnedFd {
-    // SAFETY: the caller transfers the sole responsibility for closing fd.
-    unsafe { OwnedFd::from_raw_fd(fd) }
-}
+fn own(fd: RawFd) -> OwnedFd { unsafe { OwnedFd::from_raw_fd(fd) } }
 
 /// Seconds after which a program forked from now on kills itself, 0 for never.
 /// Covers tests whose parent was killed before it could enforce the time limit.
 pub fn limit_children(secs: u32) {
     static ONCE: std::sync::Once = std::sync::Once::new();
-    // SAFETY: the callback has static lifetime and uses only an atomic load and alarm(2) after fork.
     ONCE.call_once(|| unsafe { pthread_atfork(null(), null(), Some(in_child)); });
     CHILD_ALARM.store(secs, Relaxed);
 }
@@ -116,39 +108,32 @@ static CHILD_ALARM: AtomicU32 = AtomicU32::new(0);
 extern "C" fn in_child() { alarm(CHILD_ALARM.load(Relaxed)); }
 
 pub fn read_fd(fd: RawFd, buf: &mut [u8]) -> io::Result<usize> {
-    // SAFETY: buf is exclusively writable for the supplied length during the call.
     let n = unsafe { read(fd, buf.as_mut_ptr().cast(), buf.len()) };
     if n < 0 { Err(io::Error::last_os_error()) } else { Ok(n as usize) }
 }
 pub fn write_fd(fd: RawFd, buf: &[u8]) -> io::Result<usize> {
-    // SAFETY: write only reads the live slice and does not retain it.
     let n = unsafe { write(fd, buf.as_ptr().cast(), buf.len()) };
     if n < 0 { Err(io::Error::last_os_error()) } else { Ok(n as usize) }
 }
 /// (read end, write end)
 pub fn new_pipe() -> io::Result<(OwnedFd, OwnedFd)> {
     let mut p = [0; 2];
-    // SAFETY: pipe writes two integers. Only success transfers two distinct new descriptors.
     check(unsafe { pipe(p.as_mut_ptr()) })?;
-    Ok(unsafe { (own(p[0]), own(p[1])) })
+    Ok((own(p[0]), own(p[1])))
 }
 /// Wait until `fd` is readable or closed. False on timeout.
 pub fn wait_readable(fd: RawFd, limit: Duration) -> bool {
     let mut p = PollFd { fd, events: 1, revents: 0 };
-    // SAFETY: p is one writable pollfd and no pointer escapes.
     unsafe { poll(&mut p, 1, limit.as_millis() as c_int) > 0 }
 }
-// SAFETY: the caller reserves the destination descriptor for redirection.
 pub fn redirect(from: RawFd, to: RawFd) { unsafe { dup2(from, to); } }
 /// Close everything inherited except stdin, stdout and stderr.
 pub fn close_inherited() {
     let open: Vec<RawFd> = std::fs::read_dir("/dev/fd").into_iter().flatten().flatten()
         .filter_map(|e| e.file_name().to_str()?.parse().ok()).collect();
-    // SAFETY: startup only, before creating owners of inherited descriptors.
     for fd in open { if fd > 2 { unsafe { close(fd); } } }
 }
 pub fn raise_fd_limit() {
-    // SAFETY: r has the Darwin rlimit layout and is read only on success.
     unsafe {
         let mut r = RLimit { cur: 0, max: 0 };
         if getrlimit(8, &mut r) == 0 && r.cur < 4096 {
@@ -160,7 +145,6 @@ pub fn raise_fd_limit() {
 pub fn fd_path(fd: RawFd) -> Option<PathBuf> {
     use std::os::unix::ffi::OsStrExt;
     let mut b = [0u8; 1025];
-    // SAFETY: F_GETPATH writes at most MAXPATHLEN (1024) bytes.
     if unsafe { fcntl(fd, F_GETPATH, b.as_mut_ptr()) } < 0 { return None; }
     let n = b.iter().position(|&c| c == 0)?;
     Some(Path::new(std::ffi::OsStr::from_bytes(&b[..n])).to_path_buf())
@@ -171,12 +155,10 @@ pub fn fd_path(fd: RawFd) -> Option<PathBuf> {
 /// True when the other end of the socket belongs to this user.
 pub fn peer_is_us(s: RawFd) -> bool {
     let (mut u, mut g) = (0, 0);
-    // SAFETY: both outputs point to writable Darwin uid_t and gid_t values.
     unsafe { getpeereid(s, &mut u, &mut g) == 0 && u == geteuid() }
 }
 pub fn peer_pid(s: RawFd) -> Option<i32> {
     let (mut pid, mut len) = (0i32, 4);
-    // SAFETY: len is the size of the writable pid_t output.
     let ok = unsafe { getsockopt(s, 0, 2, (&raw mut pid).cast(), &mut len) } == 0;
     (ok && pid > 0).then_some(pid)
 }
@@ -197,7 +179,6 @@ pub fn send_with_fds(s: RawFd, data: &[u8], fds: &[RawFd]) -> io::Result<()> {
         control: (&raw mut c).cast(), controllen: len as u32, flags: 0,
     };
     let mut sent = loop {
-        // SAFETY: the bounded control buffer, iovec and payload live through this synchronous send.
         let n = unsafe { sendmsg(s, &m, 0) };
         if n >= 0 { break n as usize; }
         let e = io::Error::last_os_error();
@@ -215,22 +196,18 @@ pub fn send_with_fds(s: RawFd, data: &[u8], fds: &[RawFd]) -> io::Result<()> {
 
 /// Receive bytes and any attached descriptors. Ok(0) is end of file.
 pub fn recv_with_fds(s: RawFd, buf: &mut [u8], fds: &mut Vec<OwnedFd>) -> io::Result<usize> {
-    // SAFETY: Control contains only integer fields, for which zero is valid.
     let mut c: Control = unsafe { zeroed() };
     let mut iov = IoVec { base: buf.as_mut_ptr().cast(), len: buf.len() };
     let mut m = MsgHdr {
         name: null_mut(), namelen: 0, iov: &mut iov, iovlen: 1,
         control: (&raw mut c).cast(), controllen: size_of::<Control>() as u32, flags: 0,
     };
-    // SAFETY: the message points to live, writable buffers of the lengths provided.
     let n = unsafe { recvmsg(s, &mut m, 0) };
     if n < 0 { return Err(io::Error::last_os_error()); }
     let head = size_of::<CmsgHdr>();
     if m.controllen as usize >= head && c.hdr.level == SOL_SOCKET && c.hdr.kind == SCM_RIGHTS {
         let count = ((c.hdr.len as usize).min(size_of::<Control>()).saturating_sub(head)) / 4;
-        // SAFETY: each SCM_RIGHTS entry is a fresh descriptor installed by the
-        // kernel for us. Consume each once, never the unused control padding.
-        fds.extend(c.fds[..count].iter().map(|&f| unsafe { own(f) }));
+        fds.extend(c.fds[..count].iter().map(|&f| own(f)));
     }
     Ok(n as usize)
 }
@@ -250,13 +227,9 @@ const NOTE_EXIT: u32 = 0x8000_0000;
 
 pub struct Queue(OwnedFd);
 impl Queue {
-    pub fn new() -> io::Result<Queue> {
-        // SAFETY: a successful kqueue creates a new descriptor owned only by this queue.
-        unsafe { Ok(Queue(own(check(kqueue())?))) }
-    }
+    pub fn new() -> io::Result<Queue> { Ok(Queue(own(check(unsafe { kqueue() })?))) }
     fn add(&self, ident: usize, filter: i16, flags: u16, fflags: u32) -> io::Result<()> {
         let k = Kevent { ident, filter, flags, fflags, data: 0, udata: null_mut() };
-        // SAFETY: one live change, no event output and no timeout.
         check(unsafe { kevent(self.0.as_raw_fd(), &k, 1, null_mut(), 0, null()) }).map(drop)
     }
     /// Reported again for as long as data or end of file is pending.
@@ -273,7 +246,6 @@ impl Queue {
         let mut out = [Kevent { ident: 0, filter: 0, flags: 0, fflags: 0, data: 0, udata: null_mut() }; 64];
         let t = limit.map(|d| Timespec { sec: d.as_secs().min(1 << 30) as i64, nsec: d.subsec_nanos() as i64 });
         let t = t.as_ref().map_or(null(), |t| t as *const Timespec);
-        // SAFETY: out holds 64 events and the optional timeout lives through the call.
         let n = unsafe { kevent(self.0.as_raw_fd(), null(), 0, out.as_mut_ptr(), 64, t) };
         out[..n.max(0) as usize].iter().filter_map(|k| Some(match k.filter {
             EVFILT_READ => Event::Readable(k.ident as RawFd),
@@ -291,14 +263,12 @@ static KIDS: [AtomicI32; 64] = [const { AtomicI32::new(0) }; 64];
 
 extern "C" fn die_with_kids(sig: c_int) {
     for k in &KIDS { kill(k.load(Relaxed)); }
-    // SAFETY: restore the default disposition and re-raise using async-signal-safe calls.
     unsafe { signal(sig, SIG_DFL); raise(sig); }
 }
 /// When a signal ends this process, end the programs it started too.
 pub fn kill_kids_on_signal() {
     // SIGALRM is what a time limit set with alarm(2) before exec sends.
     for s in [SIGHUP, SIGINT, SIGQUIT, SIGALRM, SIGTERM] {
-        // SAFETY: the handler is a permanent C function of the required signature.
         unsafe {
             // Keep "ignored" as chosen by the caller, as with nohup.
             let f: extern "C" fn(c_int) = die_with_kids;
@@ -318,7 +288,6 @@ pub fn remove_kid(pid: i32) {
 /// Per-user private temporary directory, whatever TMPDIR says.
 pub fn user_temp_dir() -> Option<PathBuf> {
     let mut b = [0u8; 1024];
-    // SAFETY: b is writable for the length passed. The returned size is checked below.
     let n = unsafe { confstr(65537, b.as_mut_ptr().cast(), b.len()) };
     if n <= 1 || n > b.len() { return None; }
     Some(PathBuf::from(std::str::from_utf8(&b[..n - 1]).ok()?))
@@ -327,8 +296,6 @@ pub fn user_temp_dir() -> Option<PathBuf> {
 /// The linker's fingerprint of the code now running, read from memory, so it
 /// stays right even if the file on disk has been replaced since.
 pub fn build_uuid() -> [u8; 16] {
-    // SAFETY: dyld has mapped and validated our own Mach-O header and load commands.
-    // Their sizes include each command header and the UUID payload of LC_UUID.
     unsafe {
         let base = &raw const _mh_execute_header;
         let word = |off: usize| base.add(off).cast::<u32>().read_unaligned();
@@ -339,26 +306,4 @@ pub fn build_uuid() -> [u8; 16] {
         }
     }
     [0; 16]
-}
-
-#[test]
-fn transferred_pipe_has_one_independent_owner() {
-    use std::os::unix::net::UnixStream;
-    for _ in 0..3 {
-        let (a, b) = UnixStream::pair().unwrap();
-        let (read, write) = new_pipe().unwrap();
-        send_with_fds(a.as_raw_fd(), b"!", &[write.as_raw_fd()]).unwrap();
-        drop(write);
-        let mut received = vec![];
-        assert_eq!(recv_with_fds(b.as_raw_fd(), &mut [0], &mut received).unwrap(), 1);
-        assert_eq!(received.len(), 1);
-        assert_eq!(write_fd(received[0].as_raw_fd(), b"x").unwrap(), 1);
-        drop(received);
-        let mut buf = [0];
-        assert_eq!(read_fd(read.as_raw_fd(), &mut buf).unwrap(), 1);
-        assert_eq!(buf, *b"x");
-        assert!(wait_readable(read.as_raw_fd(), Duration::from_secs(1)));
-        assert_eq!(read_fd(read.as_raw_fd(), &mut buf).unwrap(), 0);
-        assert!(recv_with_fds(-1, &mut buf, &mut vec![]).is_err());
-    }
 }

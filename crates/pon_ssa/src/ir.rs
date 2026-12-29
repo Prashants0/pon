@@ -1,6 +1,6 @@
 //! The meaning of `pon_ir`, as a slow and simple interpreter for tests.
 use crate::Loc;
-use crate::interp::{State, Stop, bin, bit, called, cast, cmp, float, fn_addr, mask, mul_hi, rotate};
+use crate::interp::{State, Stop, bin, cast, cmp, float, mask};
 use crate::mem::{debug_text, text};
 use pon_ir::*;
 
@@ -41,30 +41,19 @@ impl<'a> Interp<'a> {
                     Inst::Cmp { op, ty, a, b } => cmp(*op, *ty, v(a), v(b)) as u64,
                     Inst::Not { ty, a } => mask(*ty, !v(a)),
                     Inst::Neg { ty: Ty::F64, a, .. } => v(a) ^ 1 << 63,
-                    Inst::Neg { ty: Ty::F32, a, .. } => v(a) ^ 1 << 31,
                     Inst::Neg { ty, a, trap, pos } => {
                         if *trap && self.checks && v(a) == 1 << (ty.bits() - 1) { return Err(Stop::Panic("attempt to negate with overflow".into(), loc(pos))) }
                         mask(*ty, v(a).wrapping_neg())
                     }
                     Inst::Cast { from, to, a } => cast(*from, *to, v(a)),
-                    Inst::Float { op, ty, a } => float(*op, *ty, v(a)),
-                    Inst::Bit { op, ty, a } => bit(*op, *ty, v(a)),
-                    Inst::Rotate { left, ty, a, b } => rotate(*left, *ty, v(a), v(b)),
-                    Inst::MulHi { ty, a, b } => mul_hi(*ty, v(a), v(b)),
+                    Inst::Float { op, a } => float(*op, v(a)),
                     Inst::Call { callee, args, .. } => {
                         let args: Vec<u64> = args.iter().map(v).collect();
                         self.call(*callee, &args)?
                     }
-                    Inst::FnAddr(sym) => fn_addr(*sym),
-                    Inst::CallAt { args, .. } => {
-                        let mut args: Vec<u64> = args.iter().map(v).collect();
-                        let to = called(args.pop())?;
-                        self.call(to, &args)?
-                    }
                     Inst::CallC { f, args } => s.c(*f, &args.iter().map(v).collect::<Vec<_>>())?,
                     Inst::SlotAddr(n) => slots[n.0 as usize],
                     Inst::StrAddr(n) => s.str_addr(f.sym, *n, &f.strs[*n as usize])?,
-                    Inst::TableAddr(n) => s.table_addr(&f.tables[*n as usize])?,
                     Inst::Load { ty, addr, off } => s.mem.load(*ty, at(addr, off)).map_err(Stop::Broken)?,
                     Inst::Store { ty, addr, off, a } => { s.mem.store(*ty, at(addr, off), v(a)).map_err(Stop::Broken)?; 0 }
                     Inst::Copy { to, from, size, align } => { s.mem.copy_apart(v(to), v(from), *size as u64, *align).map_err(Stop::Broken)?; 0 }

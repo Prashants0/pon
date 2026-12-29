@@ -85,7 +85,7 @@ pub fn compile(f: &IrFn) -> CompiledFn {
         g.run(f).expect("function exceeds 128 MB of code")
     });
     GEN.set(Some(g));
-    CompiledFn { tables: f.tables.clone(), ..out }
+    out
 }
 
 #[derive(Clone, Copy, Default)]
@@ -152,10 +152,6 @@ enum Kind {
     Slot,
     /// The address of `Gen::strs[data]`.
     Str,
-    /// The address of `IrFn::tables[data]`.
-    Table,
-    /// The address of the function `data`.
-    Func,
 }
 
 const F_CROSSES_CALL: u8 = 1;
@@ -291,8 +287,8 @@ fn is_print(i: &Inst) -> bool {
 /// Whether the instruction is, or may be, implemented by a call.
 fn is_call(i: &Inst) -> bool {
     match i {
-        Inst::Call { .. } | Inst::CallAt { .. } | Inst::CallC { .. } | Inst::Format { .. } | Inst::FormatFixed { .. } => true,
-        Inst::Bin { op: BinOp::Rem, ty, .. } if ty.is_float() => true,
+        Inst::Call { .. } | Inst::CallC { .. } | Inst::Format { .. } | Inst::FormatFixed { .. } => true,
+        Inst::Bin { op: BinOp::Rem, ty: Ty::F64, .. } => true,
         Inst::Copy { size, .. } => *size > MAX_INLINE_COPY,
         i => is_print(i),
     }
@@ -412,7 +408,7 @@ impl Gen {
         self.order.clear();
         let mut next = [0, D0 as u8];
         for p in 0..f.param_count {
-            let next = &mut next[f.locals[p as usize].is_float() as usize];
+            let next = &mut next[(f.locals[p as usize] == Ty::F64) as usize];
             let l = &mut self.locals[p as usize];
             l.lo = 0;
             l.weight = 1;
@@ -482,7 +478,7 @@ impl Gen {
                             self.set_now[l.0 as usize / 64] |= 1 << (l.0 % 64);
                         }
                         let local = &mut self.locals[l.0 as usize];
-                        if local.hint == NO_REG && matches!(f.insts[v.0 as usize], Inst::Call { .. } | Inst::CallAt { .. }) {
+                        if local.hint == NO_REG && matches!(f.insts[v.0 as usize], Inst::Call { .. }) {
                             local.hint = result(f.locals[l.0 as usize]) as u8;
                         }
                     }
@@ -504,24 +500,11 @@ impl Gen {
                         self.set_type(i, ty);
                         self.count_use(a, last_call, weight);
                     }
-                    Inst::Float { ty, a, .. } => {
-                        self.set_type(i, ty);
+                    Inst::Float { a, .. } => {
+                        self.set_type(i, Ty::F64);
                         self.count_use(a, last_call, weight);
                     }
-                    Inst::Bit { op, ty, a } => {
-                        let ret = match op {
-                            BitOp::LeadingZeros | BitOp::TrailingZeros | BitOp::CountOnes => Ty::U32,
-                            BitOp::SwapBytes | BitOp::ReverseBits => ty,
-                        };
-                        self.set_type(i, ret);
-                        self.count_use(a, last_call, weight);
-                    }
-                    Inst::Rotate { ty, a, b, .. } | Inst::MulHi { ty, a, b } => {
-                        self.set_type(i, ty);
-                        self.count_use(a, last_call, weight);
-                        self.count_use(b, last_call, weight);
-                    }
-                    Inst::Call { ref args, ret, .. } | Inst::CallAt { ref args, ret } => {
+                    Inst::Call { ref args, ret, .. } => {
                         self.set_type(i, ret);
                         self.scan_args(f, args, last_call, weight);
                     }
@@ -547,7 +530,7 @@ impl Gen {
                             }
                         }
                     }
-                    Inst::PrintStr(_) | Inst::SlotAddr(_) | Inst::StrAddr(_) | Inst::TableAddr(_) | Inst::FnAddr(_) => {}
+                    Inst::PrintStr(_) | Inst::SlotAddr(_) | Inst::StrAddr(_) => {}
                     Inst::PrintVal { a, .. } | Inst::PrintFixed { a, .. } => {
                         self.count_use(a, last_call, weight);
                         // An F64 for PrintVal needs no word, but one too many does no harm.
@@ -600,7 +583,7 @@ impl Gen {
 
     #[inline(always)]
     fn set_type(&mut self, i: u32, ty: Ty) {
-        if ty.is_float() {
+        if ty == Ty::F64 {
             self.vals[i as usize].flags |= F_FLOAT;
         }
     }
@@ -691,7 +674,7 @@ impl Gen {
             }
             let crosses = next_call < self.calls.len() && self.calls[next_call] < l.hi;
             let is_param = id < f.param_count;
-            let file = if f.locals[id as usize].is_float() { D_FILE } else { X_FILE };
+            let file = if f.locals[id as usize] == Ty::F64 { D_FILE } else { X_FILE };
 
             let free = if crosses { 0 } else { LOCAL_CALLER & file & !active };
             let free_callee = used & ALL_CALLEE & file & !active;
@@ -959,7 +942,7 @@ impl Gen {
                 self.own(root, r);
                 r
             }
-            Kind::Slot | Kind::Str | Kind::Table | Kind::Func => {
+            Kind::Slot | Kind::Str => {
                 let r = self.pick(root);
                 self.load_address(r, x.kind, x.data);
                 self.own(root, r);
@@ -1068,12 +1051,12 @@ impl Gen {
         }
     }
 
-    /// For a `Kind::Slot`, `Kind::Str`, `Kind::Table` or `Kind::Func`.
+    /// For a `Kind::Slot` or `Kind::Str`.
     fn load_address(&mut self, reg: u32, kind: Kind, data: u64) {
         if kind == Kind::Slot {
             self.add_offset(reg, SP, data as i64);
         } else {
-            self.load_target(reg, match kind { Kind::Str => Target::Str(data as u32), Kind::Table => Target::Table(data as u32), _ => Target::Func(SymId(data as u32)) });
+            self.load_target(reg, Target::Str(data as u32));
         }
     }
 
@@ -1232,7 +1215,7 @@ impl Gen {
             b.end - b.start <= MAX_EARLY_BLOCK
                 && f.insts[b.start as usize..b.end as usize].iter().all(|i| match i {
                     Inst::Get(l) => l.0 < f.param_count,
-                    Inst::Set(..) | Inst::SlotAddr(_) | Inst::StrAddr(_) | Inst::TableAddr(_) | Inst::FnAddr(_) => false,
+                    Inst::Set(..) | Inst::SlotAddr(_) | Inst::StrAddr(_) => false,
                     i => !is_call(i),
                 })
         };
@@ -1410,7 +1393,7 @@ impl Gen {
                 }
             }
             Kind::Const => self.load_const(reg, x.data),
-            Kind::Slot | Kind::Str | Kind::Table | Kind::Func => self.load_address(reg, x.kind, x.data),
+            Kind::Slot | Kind::Str => self.load_address(reg, x.kind, x.data),
             Kind::Mem => self.load(reg, x.home),
             Kind::Flags => self.push(cset(reg, x.reg as u32)),
             _ => unreachable!("folded value used on its own"),
@@ -1446,20 +1429,8 @@ impl Gen {
                 Inst::Neg { ty, a, trap, pos } => self.neg(f, i, ty, a, trap, pos),
                 Inst::Cast { from, to, a } => self.cast(f, i, from, to, a),
                 Inst::Call { callee, ref args, ret } => self.call(i, Target::Func(callee), args, ret),
-                Inst::CallAt { ref args, ret } => {
-                    self.save_flags();
-                    self.arguments(0, args);
-                    // After the integers before it.
-                    let at = args.iter().filter(|a| self.vals[self.root(**a) as usize].flags & F_FLOAT == 0).count() as u32 - 1;
-                    self.push(BLR | at << 5);
-                    self.returned(i, ret);
-                }
-                Inst::FnAddr(s) => self.define(i, Kind::Func, s.0 as u64),
                 Inst::CallC { f: c, ref args } => self.call(i, Target::Import(Import::C(c)), args, c.sig().1),
-                Inst::Float { op, ty, a } => self.float_op(f, i, op, ty, a),
-                Inst::Bit { op, ty, a } => self.bit_op(f, i, op, ty, a),
-                Inst::Rotate { left, ty, a, b } => self.rotate_op(f, i, left, ty, a, b),
-                Inst::MulHi { ty, a, b } => self.mul_hi_op(f, i, ty, a, b),
+                Inst::Float { op, a } => self.float_op(f, i, op, a),
                 Inst::SlotAddr(s) => self.define(i, Kind::Slot, self.slot_at[s.0 as usize] as u64),
                 Inst::StrAddr(s) => {
                     if !unused {
@@ -1467,13 +1438,12 @@ impl Gen {
                         self.define(i, Kind::Str, s as u64);
                     }
                 }
-                Inst::TableAddr(n) => self.define(i, Kind::Table, n as u64),
                 Inst::Load { ty, addr, off } => self.load_from(f, i, ty, addr, off),
                 Inst::Store { ty, addr, off, a } => self.store_to(ty, addr, off, a),
                 Inst::Copy { to, from, size, .. } => self.copy(to, from, size),
                 Inst::Bounds { index, len, pos } => self.check_bounds(index, len, pos),
-                Inst::Format { ty, a, debug, buf } => self.format(i, ty, a, buf, format_mode(ty, debug)),
-                Inst::FormatFixed { a, digits, buf } => self.format(i, Ty::F64, a, buf, FORMAT_FIXED + digits),
+                Inst::Format { ty, a, debug, buf } => self.format(i, a, buf, format_mode(ty, debug)),
+                Inst::FormatFixed { a, digits, buf } => self.format(i, a, buf, FORMAT_FIXED + digits),
                 Inst::PanicBytes { addr, len, pos } => {
                     self.save_flags();
                     self.arguments(4, &[addr, len]);
@@ -1596,8 +1566,8 @@ impl Gen {
         use BinOp::*;
         let x = ty.bits() == 64;
         let (mut a, mut b) = (self.root(a), self.root(b));
-        if ty.is_float() {
-            return self.float_bin(f, i, op, ty, a, b);
+        if ty == Ty::F64 {
+            return self.float_bin(f, i, op, a, b);
         }
         if let (Some(p), Some(q)) = (self.constant(a), self.constant(b)) {
             self.release(a);
@@ -1940,15 +1910,13 @@ impl Gen {
         let x = ty.bits() == 64;
         let (mut a, mut b) = (self.root(a), self.root(b));
         let signed = ty.is_signed();
-        let float = ty.is_float();
+        let float = ty == Ty::F64;
         let mut op = op;
         if let (Some(p), Some(q)) = (self.constant(a), self.constant(b)) {
             self.release(a);
             self.release(b);
-            let order = if ty == Ty::F64 {
+            let order = if float {
                 f64::from_bits(p).partial_cmp(&f64::from_bits(q))
-            } else if ty == Ty::F32 {
-                f32::from_bits(p as u32).partial_cmp(&f32::from_bits(q as u32))
             } else if signed {
                 Some((extend(ty, p) as i64).cmp(&(extend(ty, q) as i64)))
             } else {
@@ -1997,15 +1965,14 @@ impl Gen {
         }
         self.save_flags();
         if float {
-            let single = ty == Ty::F32;
-            if constant.is_some_and(|c| c & !(1u64 << (ty.bits() - 1)) == 0) {
+            if constant.is_some_and(|c| c << 1 == 0) {
                 self.release(b);
                 let n = self.reg(a);
-                self.push(fp_s(fcmp_zero(n - D0), single));
+                self.push(fcmp_zero(n - D0));
             } else {
                 let n = self.reg(a);
                 let m = self.reg(b);
-                self.push(fp_s(fcmp(n - D0, m - D0), single));
+                self.push(fcmp(n - D0, m - D0));
             }
         } else if let Some((imm, flip)) = constant.and_then(|c| signed_imm(c, x)) {
             self.release(b);
@@ -2068,8 +2035,6 @@ impl Gen {
             self.release(a);
             if ty == Ty::F64 {
                 self.define(i, Kind::Const, c ^ 1 << 63);
-            } else if ty == Ty::F32 {
-                self.define(i, Kind::Const, c ^ 1 << 31);
             } else if trap && c == canon(ty, 1 << (ty.bits() - 1)) {
                 self.trap_always(i, T_NEG, pos);
             } else {
@@ -2077,10 +2042,10 @@ impl Gen {
             }
             return;
         }
-        if ty.is_float() {
+        if ty == Ty::F64 {
             let n = self.reg(a);
             let d = self.dst(f, i, false);
-            self.push(fp_s(fp2(FNEG, d - D0, n - D0), ty == Ty::F32));
+            self.push(fp2(FNEG, d - D0, n - D0));
             return;
         }
         if trap {
@@ -2110,20 +2075,13 @@ impl Gen {
             self.release(a);
             return;
         }
-        if from.is_float() || to.is_float() {
-            if from == to {
-                self.alias(i, a);
-                self.release(a);
-                return;
-            }
+        if (from == Ty::F64) != (to == Ty::F64) {
             let n = self.reg(a);
-            let d = self.dst(f, i, !to.is_float() && to.bits() < 64);
-            if from.is_float() && to.is_float() {
-                self.push(if to == Ty::F64 { fcvt_d_s(d - D0, n - D0) } else { fcvt_s_d(d - D0, n - D0) });
-            } else if to.is_float() {
-                self.push(fp_s(cvt_to_f(from.is_signed(), from.bits() == 64, d - D0, n), to == Ty::F32));
+            let d = self.dst(f, i, to.bits() < 64);
+            if to == Ty::F64 {
+                self.push(cvt_to_f(from.is_signed(), from.bits() == 64, d - D0, n));
             } else {
-                self.float_to_int(from == Ty::F32, to, d, n - D0);
+                self.float_to_int(to, d, n - D0);
             }
             return;
         }
@@ -2148,11 +2106,11 @@ impl Gen {
 
     // ------------------------------------------------------------ F64
 
-    /// `n` is the number of a float register (`s` if `single`, else `d`).
-    fn float_to_int(&mut self, single: bool, to: Ty, d: u32, n: u32) {
+    /// `n` is the number of a d register.
+    fn float_to_int(&mut self, to: Ty, d: u32, n: u32) {
         let (signed, bits) = (to.is_signed(), to.bits());
         if bits >= 32 {
-            self.push(fp_s(cvt_from_f(signed, bits == 64, d, n, 0), single));
+            self.push(cvt_from_f(signed, bits == 64, d, n, 0));
             return;
         }
         // Move the limits of the type to those of a 32-bit register, where the
@@ -2160,98 +2118,62 @@ impl Gen {
         // be negative has to be whole before.
         let mut n = n;
         if signed {
-            self.push(fp_s(fp2(FRINTZ, D30 - D0, n), single));
+            self.push(fp2(FRINTZ, D30 - D0, n));
             n = D30 - D0;
         }
         let by = 32 - bits;
-        self.push(fp_s(cvt_from_f(signed, false, d, n, by), single));
+        self.push(cvt_from_f(signed, false, d, n, by));
         self.push(shift_imm(if signed { ASR } else { LSR }, false, d, d, by));
     }
 
-    fn float_bin(&mut self, f: &IrFn, i: u32, op: BinOp, ty: Ty, a: u32, b: u32) {
-        let single = ty == Ty::F32;
+    fn float_bin(&mut self, f: &IrFn, i: u32, op: BinOp, a: u32, b: u32) {
         if let (Some(p), Some(q)) = (self.constant(a), self.constant(b)) {
             self.release(a);
             self.release(b);
-            let bits = if single {
-                let (p, q) = (f32::from_bits(p as u32), f32::from_bits(q as u32));
-                match op {
-                    BinOp::Add => p + q,
-                    BinOp::Sub => p - q,
-                    BinOp::Mul => p * q,
-                    BinOp::Div => p / q,
-                    BinOp::Rem => p % q,
-                    _ => unreachable!("{op:?} of F32"),
-                }.to_bits() as u64
-            } else {
-                let (p, q) = (f64::from_bits(p), f64::from_bits(q));
-                match op {
-                    BinOp::Add => p + q,
-                    BinOp::Sub => p - q,
-                    BinOp::Mul => p * q,
-                    BinOp::Div => p / q,
-                    BinOp::Rem => p % q,
-                    _ => unreachable!("{op:?} of F64"),
-                }.to_bits()
+            let (p, q) = (f64::from_bits(p), f64::from_bits(q));
+            let v = match op {
+                BinOp::Add => p + q,
+                BinOp::Sub => p - q,
+                BinOp::Mul => p * q,
+                BinOp::Div => p / q,
+                BinOp::Rem => p % q,
+                _ => unreachable!("{op:?} of F64"),
             };
-            self.define(i, Kind::Const, bits);
+            self.define(i, Kind::Const, v.to_bits());
         } else if self.vals[i as usize].uses == 0 {
             self.release(a);
             self.release(b);
         } else if op == BinOp::Rem {
-            if single {
-                self.save_flags();
-                self.arguments(0, &[Value(a), Value(b)]);
-                self.push(fcvt_d_s(0, 0));
-                self.push(fcvt_d_s(1, 1));
-                self.branch_link(Target::Import(Import::Fmod));
-                self.push(fcvt_s_d(0, 0));
-                self.returned(i, Ty::F32);
-            } else {
-                self.call(i, Target::Import(Import::Fmod), &[Value(a), Value(b)], Ty::F64);
-            }
+            self.call(i, Target::Import(Import::Fmod), &[Value(a), Value(b)], Ty::F64);
         } else {
             let opcode = match op {
                 BinOp::Add => FADD,
                 BinOp::Sub => FSUB,
                 BinOp::Mul => FMUL,
                 BinOp::Div => FDIV,
-                _ => unreachable!("{op:?} of float"),
+                _ => unreachable!("{op:?} of F64"),
             };
             let n = self.reg(a);
             let m = self.reg(b);
             let d = self.dst(f, i, false);
-            self.push(fp_s(fp3(opcode, d - D0, n - D0, m - D0), single));
+            self.push(fp3(opcode, d - D0, n - D0, m - D0));
         }
     }
 
-    fn float_op(&mut self, f: &IrFn, i: u32, op: FloatOp, ty: Ty, a: Value) {
-        let single = ty == Ty::F32;
+    fn float_op(&mut self, f: &IrFn, i: u32, op: FloatOp, a: Value) {
         let a = self.root(a);
         if let Some(c) = self.constant(a) {
             self.release(a);
-            let bits = if single {
-                let x = f32::from_bits(c as u32);
-                match op {
-                    FloatOp::Sqrt => x.sqrt(),
-                    FloatOp::Abs => x.abs(),
-                    FloatOp::Floor => x.floor(),
-                    FloatOp::Ceil => x.ceil(),
-                    FloatOp::Trunc => x.trunc(),
-                    FloatOp::Round => x.round(),
-                }.to_bits() as u64
-            } else {
-                let x = f64::from_bits(c);
-                match op {
-                    FloatOp::Sqrt => x.sqrt(),
-                    FloatOp::Abs => x.abs(),
-                    FloatOp::Floor => x.floor(),
-                    FloatOp::Ceil => x.ceil(),
-                    FloatOp::Trunc => x.trunc(),
-                    FloatOp::Round => x.round(),
-                }.to_bits()
+            let x = f64::from_bits(c);
+            let v = match op {
+                FloatOp::Sqrt => x.sqrt(),
+                FloatOp::Abs => x.abs(),
+                FloatOp::Floor => x.floor(),
+                FloatOp::Ceil => x.ceil(),
+                FloatOp::Trunc => x.trunc(),
+                FloatOp::Round => x.round(),
             };
-            self.define(i, Kind::Const, bits);
+            self.define(i, Kind::Const, v.to_bits());
             return;
         }
         let opcode = match op {
@@ -2264,179 +2186,7 @@ impl Gen {
         };
         let n = self.reg(a);
         let d = self.dst(f, i, false);
-        self.push(fp_s(fp2(opcode, d - D0, n - D0), single));
-    }
-
-    fn bit_op(&mut self, f: &IrFn, i: u32, op: BitOp, ty: Ty, a: Value) {
-        let a = self.root(a);
-        let bits = ty.bits();
-        let ret = match op {
-            BitOp::LeadingZeros | BitOp::TrailingZeros | BitOp::CountOnes => Ty::U32,
-            BitOp::SwapBytes | BitOp::ReverseBits => ty,
-        };
-        if let Some(c) = self.constant(a) {
-            self.release(a);
-            let x = c & (!0u64 >> (64 - bits));
-            let v = match op {
-                BitOp::LeadingZeros => (x.leading_zeros() - (64 - bits)) as u64,
-                BitOp::TrailingZeros => if x == 0 { bits as u64 } else { x.trailing_zeros() as u64 },
-                BitOp::CountOnes => x.count_ones() as u64,
-                BitOp::SwapBytes => match bits {
-                    8 => x,
-                    16 => (x as u16).swap_bytes() as u64,
-                    32 => (x as u32).swap_bytes() as u64,
-                    _ => x.swap_bytes(),
-                },
-                BitOp::ReverseBits => x.reverse_bits() >> (64 - bits),
-            };
-            self.define(i, Kind::Const, canon(ret, v));
-            return;
-        }
-        if self.vals[i as usize].uses == 0 {
-            self.release(a);
-            return;
-        }
-        let x = bits == 64;
-        let n = self.reg(a);
-        let d = self.dst(f, i, ret.bits() < 64);
-        match op {
-            BitOp::LeadingZeros => {
-                if bits >= 32 {
-                    self.push(clz(x, d, n));
-                } else {
-                    self.push(clz(false, d, n));
-                    self.push(sub_imm(false, d, d, 32 - bits));
-                }
-            }
-            BitOp::TrailingZeros => {
-                if bits >= 32 {
-                    self.push(rbit(x, X16, n));
-                    self.push(clz(x, d, X16));
-                } else {
-                    self.push(logic_imm(ORR, false, X16, n, bitmask(1 << bits, false).unwrap()));
-                    self.push(rbit(false, X16, X16));
-                    self.push(clz(false, d, X16));
-                }
-            }
-            BitOp::CountOnes => {
-                let v = D30 - D0;
-                self.push(if x { fmov_dx(v, n) } else { fmov_sw(v, n) });
-                self.push(cnt_8b(v, v));
-                if bits != 8 {
-                    self.push(addv_8b(v, v));
-                }
-                self.push(fmov_ws(d, v));
-            }
-            BitOp::SwapBytes => match bits {
-                8 => if d != n { self.push(mov_w(d, n)); },
-                16 => {
-                    self.push(rev16(false, d, n));
-                    self.push(ext(false, 16, d, d));
-                }
-                _ => self.push(rev(x, d, n)),
-            },
-            BitOp::ReverseBits => {
-                if bits >= 32 {
-                    self.push(rbit(x, d, n));
-                } else {
-                    self.push(rbit(false, X16, n));
-                    self.push(shift_imm(LSR, false, d, X16, 32 - bits));
-                }
-            }
-        }
-    }
-
-    fn rotate_op(&mut self, f: &IrFn, i: u32, left: bool, ty: Ty, a: Value, b: Value) {
-        let (a, b) = (self.root(a), self.root(b));
-        let bits = ty.bits();
-        let x = bits == 64;
-        if let (Some(ca), Some(cb)) = (self.constant(a), self.constant(b)) {
-            self.release(a);
-            self.release(b);
-            let ax = ca & (!0u64 >> (64 - bits));
-            let n = (cb as u32) & (bits - 1);
-            let v = if n == 0 { ax } else if left { (ax << n) | (ax >> (bits - n)) } else { (ax >> n) | (ax << (bits - n)) };
-            self.define(i, Kind::Const, canon(ty, v));
-            return;
-        }
-        if self.vals[i as usize].uses == 0 {
-            self.discard(a);
-            self.discard(b);
-            return;
-        }
-        if let Some(cb) = self.constant(b) {
-            self.release(b);
-            let k = (cb as u32) & (bits - 1);
-            let r = if left { (bits - k) & (bits - 1) } else { k };
-            let n = self.reg(a);
-            let d = self.dst(f, i, !x);
-            if r == 0 {
-                if d != n {
-                    self.push(if x { mov(d, n) } else { mov_w(d, n) });
-                }
-            } else if bits >= 32 {
-                self.push(ror_imm(x, d, n, r));
-            } else {
-                self.push(shifted(ORR, false, X16, n, n, LSL, bits));
-                self.push(shift_imm(LSR, false, d, X16, r));
-                self.push(ext(false, bits, d, d));
-            }
-            return;
-        }
-        let n = self.reg(a);
-        let m = self.reg(b);
-        let d = self.dst(f, i, !x);
-        if bits >= 32 {
-            let amt = if left {
-                self.push(shifted(SUB, false, X16, ZR, m, LSL, 0));
-                X16
-            } else {
-                m
-            };
-            self.push(shift_reg(ROR, x, d, n, amt));
-        } else {
-            self.push(shifted(ORR, false, X16, n, n, LSL, bits));
-            let amt = if left {
-                self.push(shifted(SUB, false, X17, ZR, m, LSL, 0));
-                X17
-            } else {
-                m
-            };
-            self.push(logic_imm(AND, false, X17, amt, bitmask((bits - 1) as u64, false).unwrap()));
-            self.push(shift_reg(LSR, false, d, X16, X17));
-            self.push(ext(false, bits, d, d));
-        }
-    }
-
-    fn mul_hi_op(&mut self, f: &IrFn, i: u32, ty: Ty, a: Value, b: Value) {
-        let (a, b) = (self.root(a), self.root(b));
-        let x = ty.bits() == 64;
-        if let (Some(ca), Some(cb)) = (self.constant(a), self.constant(b)) {
-            self.release(a);
-            self.release(b);
-            let hi = if ty.is_signed() {
-                let (xa, xb) = (extend(ty, ca) as i64 as i128, extend(ty, cb) as i64 as i128);
-                ((xa * xb) >> ty.bits()) as u64
-            } else {
-                ((ca as u128 * cb as u128) >> ty.bits()) as u64
-            };
-            self.define(i, Kind::Const, canon(ty, hi));
-            return;
-        }
-        if self.vals[i as usize].uses == 0 {
-            self.discard(a);
-            self.discard(b);
-            return;
-        }
-        let n = self.reg(a);
-        let m = self.reg(b);
-        let d = self.dst(f, i, !x);
-        if x {
-            self.push(if ty.is_signed() { smulh } else { umulh }(d, n, m));
-        } else {
-            self.push(if ty.is_signed() { smull } else { umull }(d, n, m));
-            self.push(shift_imm(LSR, true, d, d, 32));
-        }
+        self.push(fp2(opcode, d - D0, n - D0));
     }
 
     // ------------------------------------------------------------ Memory
@@ -2696,21 +2446,16 @@ impl Gen {
         self.called(i, target, ret);
     }
 
-    fn format(&mut self, i: u32, ty: Ty, a: Value, buf: Value, mode: u32) {
+    fn format(&mut self, i: u32, a: Value, buf: Value, mode: u32) {
         self.save_flags();
         self.arguments(0, &[buf, a]);
         mov_imm(&mut self.code, 2, mode as u64);
-        let rt = if ty.is_float() { Runtime::FormatF64 } else { Runtime::FormatInt };
-        self.called(i, Target::Runtime(rt), Ty::Usize);
+        self.called(i, Target::Runtime(Runtime::FormatF64), Ty::Usize);
     }
 
     /// The rest of a call once the arguments are in place.
     fn called(&mut self, i: u32, target: Target, ret: Ty) {
         self.branch_link(target);
-        self.returned(i, ret);
-    }
-    /// The result of a call.
-    fn returned(&mut self, i: u32, ret: Ty) {
         self.define_reg(i, result(ret), is_clean(ret));
         let x = self.vals[i as usize];
         if x.rem != 0 && x.flags & (F_CROSSES_CALL | F_FLOAT) == F_CROSSES_CALL && self.spare & !self.occupied != 0 {
@@ -2752,7 +2497,7 @@ impl Gen {
                         pending |= 1 << k;
                     }
                 }
-                Kind::Const | Kind::Slot | Kind::Str | Kind::Table | Kind::Func => others.push((register(k), x.kind, x.data)),
+                Kind::Const | Kind::Slot | Kind::Str => others.push((register(k), x.kind, x.data)),
                 Kind::Mem => others.push((register(k), Kind::Mem, x.home as u64)),
                 _ => unreachable!("folded value used on its own"),
             }
@@ -2830,10 +2575,9 @@ impl Gen {
                     if let Some(c) = self.constant(a) {
                         self.release(a);
                         format_const(&mut fmt, ty, c);
-                    } else if ty.is_float() {
+                    } else if ty == Ty::F64 {
                         self.printf(&mut fmt, &mut count, &mut fixed);
-                        let rt = if ty == Ty::F32 { Runtime::PrintF32 } else { Runtime::PrintF64 };
-                        self.call(i, Target::Runtime(rt), &[Value(a)], Ty::Unit);
+                        self.call(i, Target::Runtime(Runtime::PrintF64), &[Value(a)], Ty::Unit);
                     } else {
                         if count == MAX_PRINT_ARGS {
                             self.printf(&mut fmt, &mut count, &mut fixed);
@@ -2876,8 +2620,14 @@ impl Gen {
                 Inst::PrintBytes { addr, len } => {
                     self.printf(&mut fmt, &mut count, &mut fixed);
                     self.lock = 0;
+                    // fwrite(addr, 1, len, stdout). The stub for stdout
+                    // changes only x0.
                     self.arguments(1, &[addr, len]);
-                    self.branch_link(Target::Runtime(Runtime::PrintBytes));
+                    self.branch_link(Target::Import(Import::Stdout));
+                    self.push(ldr_x(3, 0, 0));
+                    self.push(mov(0, 1));
+                    self.push(movz(false, 1, 1, 0));
+                    self.branch_link(Target::Import(Import::Fwrite));
                 }
                 _ => break,
             }
@@ -2914,8 +2664,6 @@ impl Gen {
             patch(&mut self.code, skip, here);
         }
         self.branch_link(Target::Import(Import::Printf));
-        self.push(0x36f8_0040); // tbz w0, #31, .+8
-        self.branch_link(Target::Runtime(Runtime::PrintError));
         fmt.clear();
     }
 
@@ -3071,10 +2819,9 @@ impl Gen {
         let shift = head.len() as u32;
         self.head = head;
         Some(CompiledFn {
-            code: Code::Arm64(code),
+            code,
             relocs: self.relocs.iter().map(|r| Reloc { at: r.at + shift, ..*r }).collect(),
             strs: std::mem::take(&mut self.strs),
-            tables: vec![],
         })
     }
 
@@ -3152,7 +2899,7 @@ fn signed_imm(c: u64, x: bool) -> Option<(u32, bool)> {
 
 /// The register that holds a result of type `ty`.
 fn result(ty: Ty) -> u32 {
-    if ty.is_float() { D0 } else { 0 }
+    if ty == Ty::F64 { D0 } else { 0 }
 }
 
 /// Whether the upper half of every register holding a `ty` is zero.
@@ -3186,32 +2933,19 @@ fn extend(ty: Ty, c: u64) -> u64 {
 }
 
 fn cast_const(from: Ty, to: Ty, c: u64) -> u64 {
-    let x64 = f64::from_bits(c);
-    let x32 = f32::from_bits(c as u32);
+    let x = f64::from_bits(c);
     match (from, to) {
-        (Ty::F64, Ty::F64) | (Ty::F32, Ty::F32) => c,
-        (Ty::F32, Ty::F64) => (x32 as f64).to_bits(),
-        (Ty::F64, Ty::F32) => (x64 as f32).to_bits() as u64,
-        (Ty::F64, Ty::I8) => canon(to, x64 as i8 as u64),
-        (Ty::F64, Ty::U8) => x64 as u8 as u64,
-        (Ty::F64, Ty::I16) => canon(to, x64 as i16 as u64),
-        (Ty::F64, Ty::U16) => x64 as u16 as u64,
-        (Ty::F64, Ty::I32) => canon(to, x64 as i32 as u64),
-        (Ty::F64, Ty::U32) => x64 as u32 as u64,
-        (Ty::F64, Ty::I64) => x64 as i64 as u64,
-        (Ty::F64, _) => x64 as u64,
-        (Ty::F32, Ty::I8) => canon(to, x32 as i8 as u64),
-        (Ty::F32, Ty::U8) => x32 as u8 as u64,
-        (Ty::F32, Ty::I16) => canon(to, x32 as i16 as u64),
-        (Ty::F32, Ty::U16) => x32 as u16 as u64,
-        (Ty::F32, Ty::I32) => canon(to, x32 as i32 as u64),
-        (Ty::F32, Ty::U32) => x32 as u32 as u64,
-        (Ty::F32, Ty::I64) => x32 as i64 as u64,
-        (Ty::F32, _) => x32 as u64,
+        (Ty::F64, Ty::F64) => c,
+        (Ty::F64, Ty::I8) => canon(to, x as i8 as u64),
+        (Ty::F64, Ty::U8) => x as u8 as u64,
+        (Ty::F64, Ty::I16) => canon(to, x as i16 as u64),
+        (Ty::F64, Ty::U16) => x as u16 as u64,
+        (Ty::F64, Ty::I32) => canon(to, x as i32 as u64),
+        (Ty::F64, Ty::U32) => x as u32 as u64,
+        (Ty::F64, Ty::I64) => x as i64 as u64,
+        (Ty::F64, _) => x as u64,
         (_, Ty::F64) if from.is_signed() => (extend(from, c) as i64 as f64).to_bits(),
         (_, Ty::F64) => (c as f64).to_bits(),
-        (_, Ty::F32) if from.is_signed() => (extend(from, c) as i64 as f32).to_bits() as u64,
-        (_, Ty::F32) => (c as f32).to_bits() as u64,
         _ => canon(to, extend(from, c)),
     }
 }

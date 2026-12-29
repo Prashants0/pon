@@ -12,34 +12,24 @@
 //! is in `drops`; see `own`.
 use crate::builtin as method;
 use crate::check::{Checked, Head};
-use crate::consts::Tree;
 use crate::library::{Do, RAW, TABLES, f};
-use crate::list::{List, reused};
 use crate::parse::*;
-use crate::instance::{BOXED, Made, is_std};
 use crate::types::*;
-use crate::{Helper, Known, Lowered, Sig, Sigs, Type};
+use crate::{FnSig, Helper, Lowered, Sig, Sigs, Type};
 use pon_ir::{
-    BinOp, Block, BlockId, CFn, CmpOp, FloatOp, Inst, IrFn, Local, Pos, Promise, Slot, SlotId, SymId, Table, Term, Ty, Value,
+    BinOp, Block, BlockId, CFn, CmpOp, FloatOp, Inst, IrFn, Local, Pos, Promise, Slot, SlotId, SymId, Term, Ty, Value,
 };
 
 mod choose;
 mod holder;
-mod known;
 mod list;
-mod object;
 mod own;
-mod table;
 mod text;
-mod wide;
 use choose::Goal;
-use object::Holds;
-pub use object::through_table;
 use own::{Owned, What};
 use std::cell::RefCell;
 use std::rc::Rc;
-use std::sync::Arc;
-use text::{How, Shown};
+use text::Shown;
 
 const BIN: [BinOp; 10] = [
     BinOp::Add, BinOp::Sub, BinOp::Mul, BinOp::Div, BinOp::Rem, BinOp::And, BinOp::Or, BinOp::Xor, BinOp::Shl, BinOp::Shr,
@@ -51,6 +41,8 @@ const FLOATS: [FloatOp; 6] = [FloatOp::Sqrt, FloatOp::Abs, FloatOp::Floor, Float
 /// A struct or array of at most this many scalars is kept in locals if nothing
 /// needs its address, and is filled and compared without a loop.
 pub const SHORT: u64 = 16;
+/// One of at most this many is passed as its scalars.
+const BY_SCALARS: u64 = 4;
 
 /// Stands for the value of `()` and of code that is never reached.
 const NO_VALUE: Value = Value(u32::MAX);
@@ -140,7 +132,6 @@ type Label = BlockId;
 const UNPLACED: u32 = u32::MAX;
 const UNUSED: u32 = u32::MAX - 1;
 
-reused!(Place, LoopTo, (Tv, u32), Inst, Block);
 /// `base`: what is in `drops` from there on is freed when the loop is left or goes on.
 struct LoopTo { exit: Label, next: Label, to: To, base: usize }
 
@@ -160,14 +151,14 @@ enum Rest {
     Grow(Place, Held, bool, u64, Label),
 }
 
-struct Lower<'l, 'a, 's> {
-    p: &'l mut Parser<'a>,
-    c: &'l mut Checked,
-    tt: &'l mut Types<'s>,
+struct Lower<'a, 's> {
+    p: Parser<'a>,
+    c: Checked,
+    tt: Types<'s>,
     sigs: &'s Sigs,
     /// Where each declaration is. For a reference, what it refers to; the length of a
     /// slice is in the local after its address.
-    homes: List<Place>,
+    homes: Vec<Place>,
     /// Shapes of tuples and the like, as far as they were needed.
     shapes: RefCell<Vec<(Tv, Rc<Shape>)>>,
     /// Where a result of several scalars goes.
@@ -177,24 +168,22 @@ struct Lower<'l, 'a, 's> {
     outcome: Option<Tv>,
     /// The type that the function returns, as declared.
     returned: Tv,
-    insts: List<Inst>,
-    blocks: List<Block>,
+    insts: Vec<Inst>,
+    blocks: Vec<Block>,
     locals: Vec<Ty>,
     slots: Vec<Slot>,
     /// Per label: UNUSED, UNPLACED (something jumps to it), or its block.
-    labels: List<u32>,
+    labels: Vec<u32>,
     dead: bool,
     start: u32,
     /// Loops around the current block.
     depth: u32,
     block_depth: u32,
-    loops: List<LoopTo>,
+    loops: Vec<LoopTo>,
     /// Blocks to place at the end, and the `depth` they have.
     rest: Vec<(Label, u32, Rest)>,
     /// What must be freed when the scope is left that it belongs to, oldest first.
     drops: Vec<Owned>,
-    /// Where the innermost scope of temporary values begins in `drops`.
-    floor: usize,
     /// Where the function returns after freeing something, and the local with the result.
     ret_label: Option<(Label, Option<Local>)>,
     /// The type returned.
@@ -211,14 +200,8 @@ struct Lower<'l, 'a, 's> {
     lent: Vec<(u32, Tv, Place)>,
     /// Texts that lowering has added to `strs`.
     texts: Vec<(&'static str, u32)>,
-    /// The constants used so far that are not numbers or text.
-    tables: Vec<(Tv, Holds, Arc<Table>)>,
-    /// How many locals are parameters, in a function without text.
-    params: u32,
     held: Vec<Shown>,
-    /// Where to go if a `fmt` of the program says that it could not write something.
-    fail: Option<Label>,
-    spine: List<u32>,
+    spine: Vec<u32>,
     fn_line: u32,
     /// Characters before the item on its first line.
     col: u32,
@@ -234,124 +217,84 @@ struct Lower<'l, 'a, 's> {
 /// a bit for each. These are the ones with more than `BY_SCALARS` scalars, and others from
 /// the largest on until the rest fits in 8 registers for F64 and 8 for everything else.
 /// None if that is not enough.
-pub fn by_address(tt: &Types, vars: &Vars, params: &[Tv], ret: Tv) -> Option<u8> {
-    // A closure that keeps nothing may be called by its address, which needs a register too.
-    let first = params.first().copied().unwrap_or(UNIT);
-    let alone = tt.as_struct(first).is_some_and(|s| s.closure.is_some() && s.count == 0);
-    // Nor is one with a `self` that is a reference, in the table of a `dyn`. If it cannot be there, `object` refuses that.
-    let method = tt.get(first).is_some_and(|d| tt.is_ref(first) && !tt.is_unsized(vars.settle(d.elem)));
-    let found = fits_in(tt, vars, params, ret, ROOM - (alone || method) as u64);
-    if method && found.is_none() { fits_in(tt, vars, params, ret, ROOM) } else { found }
-}
-/// How many registers there are for parameters of each kind.
-pub const ROOM: u64 = 8;
-pub fn fits_in(tt: &Types, vars: &Vars, params: &[Tv], ret: Tv, room: u64) -> Option<u8> {
-    if params.len() > 8 { return None }
-    if (params.len() as u64) < room && params.iter().all(|&t| is_single(t)) { return Some(0) }
-    let hidden = (tt.layout(vars, ret).scalars > 1) as u64;
+pub fn by_address(tt: &Types, params: &[Tv], ret: Tv) -> Option<u8> {
+    if params.len() < 8 && params.iter().all(|&t| t < PRIMS) { return Some(0) }
+    let vars = Vars::default();
+    let hidden = (tt.layout(&vars, ret).scalars > 1) as u64;
     let (mut mask, mut list) = (0u8, vec![]);
     let mut needs = [[0u64; 2]; 8];
     for (i, &t) in params.iter().enumerate() {
-        if is_single(t) {
-            needs[i][is_float_ty(t) as usize] = (t != UNIT) as u64;
-        } else if is_128_ty(t) {
-            needs[i][0] = 2;
+        if t < PRIMS {
+            needs[i][(t == F64) as usize] = (t != UNIT) as u64;
         } else if let Some(d) = tt.get(t) && tt.is_ref(t) {
-            needs[i][0] = 1 + tt.is_unsized(vars.settle(d.elem)) as u64;
-        } else if tt.layout(vars, t).scalars > BY_SCALARS {
+            needs[i][0] = 1 + tt.is_unsized(d.elem) as u64;
+        } else if tt.layout(&vars, t).scalars > BY_SCALARS {
             (needs[i][0], mask) = (1, mask | 1 << i);
         } else {
             list.clear();
-            tt.scalars(vars, t, 0, &mut list);
-            for s in &list { needs[i][s.0.is_float() as usize] += 1 }
+            tt.scalars(&vars, t, 0, &mut list);
+            for s in &list { needs[i][(s.0 == Ty::F64) as usize] += 1 }
         }
     }
     loop {
         let sum = |k: usize| needs.iter().map(|n| n[k]).sum::<u64>();
-        if hidden + sum(0) <= room && sum(1) <= ROOM { return Some(mask) }
+        if hidden + sum(0) <= 8 && sum(1) <= 8 { return Some(mask) }
         let size = |i: usize| needs[i][0] + needs[i][1];
-        let free = |&i: &usize| mask >> i & 1 == 0 && size(i) > 0 && !is_single(params[i]) && (!tt.is_ref(params[i]) || size(i) == 2 && tt.get(params[i]).is_some_and(|d| tt.kind(d.elem) == Some(Kind::Slice)));
+        let free = |&i: &usize| mask >> i & 1 == 0 && size(i) > 0 && params[i] >= STRUCT && params[i] != REF_STR && !tt.is_ref(params[i]);
         let largest = (0..params.len()).filter(free).max_by_key(|&i| (size(i), usize::MAX - i))?;
         needs[largest] = [1, 0];
         mask |= 1 << largest;
     }
 }
 
-/// None if a function that is called cannot be, which its declaration reports. The code of the
-/// closures in it goes into the table.
-pub fn lower(p: &mut Parser, c: &mut Checked, tt: &mut Types, params: &[Tv], ret: Tv, body: u32, sym: SymId, at: (u32, u32)) -> Option<Lowered> {
-    for k in 0..c.inner.len() { closure(p, c, tt, k, at)? }
-    // That of a hidden type is known only now.
-    let ret = c.vars.settle(ret);
-    let whole = by_address(tt, &c.vars, params, ret)?;
+/// None if a function that is called cannot be, which its declaration reports.
+pub fn lower(p: Parser, c: Checked, tt: Types, params: &[Tv], ret: Tv, body: u32, sym: SymId, at: (u32, u32)) -> Option<Lowered> {
+    let whole = by_address(&tt, params, ret)?;
     let mut l = Lower::new(p, c, tt, at);
-    if ret >= STRUCT && l.sigs.starts(sym) { l.outcome = Some(ret) }
-    let mut list = List::with_room(8);
-    list.extend(params.iter().copied().zip(0..));
-    let (count, promises, _) = l.enter(&list, ret, whole);
-    for &(t, d) in list.iter() { l.settle_in(d, t, true) }
-    l.expr(body, To::Return);
-    l.end(Term::Unreachable);
-    l.finished(sym, count, promises)
-}
-/// One of the closures of a function.
-fn closure(p: &mut Parser, c: &mut Checked, tt: &mut Types, k: usize, at: (u32, u32)) -> Option<()> {
-    let i = &mut c.inner[k];
-    let (t, body, first, keeps) = (i.ty, i.body, i.decls.0, std::mem::take(&mut i.keeps));
-    let (sym, l) = tt.as_struct(t).and_then(|s| Some((s.sym, &tt.closures[s.closure? as usize])))?;
-    let ret = c.vars.settle(l.ret);
-    let mut params: Vec<(Tv, u32)> = tt.parts(c.vars.settle(l.params), Kind::Tuple).iter().map(|t| c.vars.settle(*t)).zip(first..).collect();
-    let (env, owned) = tt.handed(&c.vars, t);
-    params.insert(0, (env, NONE));
-    let types: Vec<Tv> = params.iter().map(|p| p.0).collect();
-    let Some(whole) = by_address(tt, &c.vars, &types, ret) else {
-        let n = p.nodes[i.node as usize];
-        let m = "the closure, its parameters and result need more than 8 registers; group some parameters in a struct";
-        p.diags.push(crate::diag("unsupported", n.start, n.end, m.into()));
-        return None;
-    };
-    // Each function has texts of its own, and says itself what it calls.
-    let (strs, callees) = (p.strs.clone(), std::mem::take(&mut c.callees));
-    let sigs = tt.sigs;
-    let mut l = Lower::new(p, c, tt, at);
-    let (count, promises, from) = l.enter(&params, ret, whole);
-    for (i, d) in keeps.iter().map(|k| k.decl).enumerate() {
-        let (from, t) = l.field(from, t, i as u32);
-        l.homes[d as usize] = match from {
-            Place::Locals(at) if l.tt.is_ref(t) => Place::Ptr(Local(at), 0),
-            // What it leads to is found once: the variable itself does not change for the next call.
-            Place::Ptr(..) if l.tt.is_ref(t) => {
-                let Place::Locals(to) = l.new_locals(t) else { continue };
-                l.copy(from, Place::Locals(to), t);
-                Place::Ptr(Local(to), 0)
-            }
-            p => p,
-        };
-        l.settle_in(d, t, owned);
+    l.returned = ret;
+    let result = l.layout(ret);
+    if ret >= STRUCT && l.sigs.starts(sym) { l.outcome = Some(ret) } else {
+        if result.scalars > 1 { l.ret_to = Place::Ptr(l.new_local(Ty::Usize), 0) }
+        l.ret = if result.scalars == 1 { l.one_scalar(ret) } else { Ty::Unit };
     }
-    // Unlike variables, parts of a value go away in their order.
-    l.drops.reverse();
-    for (t, d) in params.drain(1..) { l.settle_in(d, t, true) }
+    if l.is_reference(ret) { (l.ret_ref, l.refs) = (Some(l.is_wide(ret)), true) }
+    let mut promises = vec![];
+    if let Place::Ptr(at, _) = l.ret_to { promises.push(Promise { param: at.0, size: result.size as u32, unique: true, out: true }) }
+    for (i, &t) in params.iter().enumerate() {
+        if let Some(d) = l.tt.get(t) && l.tt.is_ref(t) && !l.tt.is_unsized(d.elem) && l.layout(d.elem).size > 0 {
+            promises.push(Promise { param: l.locals.len() as u32, size: l.layout(d.elem).size as u32, unique: d.kind == Kind::RefMut, out: false });
+        }
+        l.homes[i] = l.param(t, whole >> i & 1 != 0);
+    }
+    let param_count = l.locals.len() as u32;
+    if l.outcome.is_some() { l.ret_to = l.new_place(ret, false) }
+    for (i, &t) in params.iter().enumerate() {
+        // Move one that needs an address to where it has one.
+        if l.c.decls[i].mem && let from @ Place::Locals(_) = l.homes[i] {
+            l.homes[i] = l.new_slot(t);
+            l.copy(from, l.homes[i], t);
+        }
+        if t >= STRUCT { l.own(l.homes[i], t) }
+        // The promises are about what the parameter refers to at first.
+        if l.c.decls[i].mutable && t >= DEF && !l.tt.is_ref(t) { l.varying(l.homes[i], t) }
+        if l.c.decls[i].mutable && l.tt.is_ref(t) {
+            let Place::Ptr(from, _) = std::mem::replace(&mut l.homes[i], Place::Zero) else { continue };
+            let Place::Ptr(to, _) = l.variable(i as u32) else { continue };
+            l.copy(Place::Locals(from.0), Place::Locals(to.0), t);
+        }
+    }
     l.expr(body, To::Return);
     l.end(Term::Unreachable);
-    let mut low = l.finished(sym, count, promises)?;
-    for i in &low.ir.insts { if let Inst::Call { callee, .. } | Inst::FnAddr(callee) = i && !low.callees.contains(callee) { low.callees.push(*callee) } }
-    (p.strs, c.callees, c.inner[k].keeps) = (strs, callees, keeps);
-    sigs.keep_code(sym, low);
-    Some(())
+    l.finished(sym, param_count, promises)
 }
 
 /// A function that a struct brings along: `drop(it)`, `clone(out, it)`, `eq(a, b)` or
-/// `debug(out, it)`, or `shown(formatter, it)`, all of them addresses.
-pub fn helper(sym: SymId, of: &Type, which: Helper, sigs: &Sigs) -> Option<Lowered> {
+/// `debug(out, it)`, all of them addresses.
+pub fn helper(sym: SymId, of: SymId, which: Helper, sigs: &Sigs) -> Option<Lowered> {
     let mut tt = Types::new(sigs);
-    tt.in_copy = true;
-    let t = tt.known(of);
-    if t == ERR { return None }
-    if let Helper::Call | Helper::CallOnce = which { return object::entry(sym, t, which == Helper::CallOnce, tt) }
-    object::alone(&mut tt, |l| help(l, sym, t, which))
-}
-fn help(mut l: Lower, sym: SymId, t: Tv, which: Helper) -> Option<Lowered> {
+    let t = tt.declare(of).ok()?;
+    let checked = Checked { tys: vec![], vars: Vars::default(), decls: vec![], pats: vec![], callees: vec![], heads: vec![], passes_mut: false, needs_flow: false, keeps: false, from: 0, each: vec![], same: [0; 8], mixed: 0, params: 0 };
+    let mut l = Lower::new(Parser::new("", None), checked, tt, (0, 0));
     let a = Place::Ptr(l.new_local(Ty::Usize), 0);
     let b = if which == Helper::Drop { a } else { Place::Ptr(l.new_local(Ty::Usize), 0) };
     let (param_count, size) = (l.locals.len() as u32, l.layout(t).size as u32);
@@ -361,25 +304,14 @@ fn help(mut l: Lower, sym: SymId, t: Tv, which: Helper) -> Option<Lowered> {
         Helper::Clone => vec![place(0, true), place(1, false)],
         Helper::Eq => vec![place(0, false), place(1, false)],
         Helper::Debug => vec![Promise { param: 0, size: 24, unique: true, out: false }, place(1, false)],
-        Helper::Order | Helper::Total => vec![place(0, false), place(1, false)],
-        Helper::Shown => vec![place(1, false)],
-        Helper::Call | Helper::CallOnce => vec![],
     };
     match which {
-        // One that is not declared here has no function of its own for this.
-        Helper::Drop if l.tt.as_struct(t).is_none_or(|s| s.custom & Known::Drop.bit() != 0 && !s.marked()) => l.drop_value(a, t),
-        Helper::Drop => match l.shape(t).mark {
-            None => l.drop_fields(a, t),
-            Some((off, scalar)) => {
-                let at = Lower::part(a, off, scalar);
-                l.if_set(at, |l| { l.ask_trait(Known::Drop, "drop", t, &[a], None); l.drop_fields(a, t) });
-            }
-        },
+        Helper::Drop => l.drop_fields(a, t),
         Helper::Clone => l.clone_fields(b, a, t),
         Helper::Eq => {
             l.ret = Ty::Bool;
             let no = l.label();
-            l.compare_fields(a, b, (t, t), no, false);
+            l.compare_fields(a, b, (t, t), no);
             let v = l.constant(Ty::Bool, 1);
             l.end(Term::Return(Some(v)));
             l.place_label(no);
@@ -387,101 +319,24 @@ fn help(mut l: Lower, sym: SymId, t: Tv, which: Helper) -> Option<Lowered> {
             l.end(Term::Return(Some(v)));
         }
         Helper::Debug => l.debug_fields(a, b, t, text::DEBUG),
-        Helper::Shown => {
-            l.ret = Ty::Bool;
-            let failed = l.label();
-            l.fail = Some(failed);
-            l.debug_fields(Place::Zero, b, t, How::by(Local(0), true));
-            let v = l.constant(Ty::Bool, 0);
-            l.end(Term::Return(Some(v)));
-            l.place_label(failed);
-            let v = l.constant(Ty::Bool, 1);
-            l.end(Term::Return(Some(v)));
-        }
-        Helper::Order | Helper::Total => {
-            l.ret = Ty::I32;
-            let v = l.ordered(|l, out, done| l.order_fields(a, b, t, which == Helper::Total, out, done));
-            l.end(Term::Return(Some(v)));
-        }
-        Helper::Call | Helper::CallOnce => {}
     }
-    if l.ret == Ty::Unit { l.end(Term::Return(None)) }
-    let mut promises = if size > 0 { promises } else { vec![] };
-    if l.tt.holds_cell(&l.c.vars, t) { promises.retain(|p| p.unique) }
-    l.finished(sym, param_count, promises)
+    if which != Helper::Eq { l.end(Term::Return(None)) }
+    l.finished(sym, param_count, if size > 0 { promises } else { vec![] })
 }
 
-impl<'l, 'a, 's> Lower<'l, 'a, 's> {
-    /// The parameters of the function, with their variables, and its result: how many locals they are,
-    /// what is promised of them, and where the first one is.
-    fn enter(&mut self, params: &[(Tv, u32)], ret: Tv, whole: u8) -> (u32, Vec<Promise>, Place) {
-        self.returned = ret;
-        let result = self.layout(ret);
-        if self.outcome.is_none() {
-            if result.scalars > 1 { self.ret_to = Place::Ptr(self.new_local(Ty::Usize), 0) }
-            self.ret = if result.scalars == 1 { self.one_scalar(ret) } else { Ty::Unit };
-        }
-        if self.is_reference(ret) { (self.ret_ref, self.refs) = (Some(self.is_wide(ret)), true) }
-        let (mut promises, mut first) = (vec![], Place::Zero);
-        if let Place::Ptr(at, _) = self.ret_to { promises.push(Promise { param: at.0, size: result.size as u32, unique: true, out: true }) }
-        for (i, &(t, d)) in params.iter().enumerate() {
-            if let Some(d) = self.tt.get(t) && self.tt.is_ref(t) && !self.is_wide(t) && self.layout(d.elem).size > 0 && (d.kind == Kind::RefMut || !self.tt.holds_cell(&self.c.vars, d.elem)) {
-                promises.push(Promise { param: self.locals.len() as u32, size: self.layout(d.elem).size as u32, unique: d.kind == Kind::RefMut, out: false });
-            }
-            let p = self.param(t, whole >> i & 1 != 0);
-            if i == 0 { first = p }
-            if d != NONE { self.homes[d as usize] = p }
-        }
-        let count = self.locals.len() as u32;
-        // A slice home is the first of two consecutive locals. Unpack indirect
-        // parameters only after all the incoming registers have been assigned.
-        if whole != 0 {
-            for (i, &(t, d)) in params.iter().enumerate() {
-                if whole >> i & 1 == 0 || !self.tt.is_ref(t) { continue }
-                let from = if d == NONE { first } else { self.homes[d as usize] };
-                let at = self.new_local(Ty::Usize);
-                self.new_local(Ty::Usize);
-                self.copy(from, Place::Locals(at.0), t);
-                let p = Place::Ptr(at, 0);
-                if d != NONE { self.homes[d as usize] = p }
-                if i == 0 { first = p }
-            }
-        }
-        if self.outcome.is_some() { self.ret_to = self.new_place(ret, false) }
-        (count, promises, first)
-    }
-    /// A parameter, or what a closure keeps, becomes a variable, which has a value of type `t` already.
-    fn settle_in(&mut self, d: u32, t: Tv, owned: bool) {
-        let info = self.c.decls[d as usize];
-        let home = self.homes[d as usize];
-        // Move one that needs an address to where it has one.
-        if info.mem && let from @ Place::Locals(_) = self.own_place(home, t) {
-            self.homes[d as usize] = self.new_slot(t);
-            self.copy(from, self.homes[d as usize], t);
-        }
-        if t >= STRUCT && owned { self.own(self.homes[d as usize], t) }
-        // The promises are about what the parameter refers to at first.
-        if info.mutable && t >= DEF && !self.tt.is_ref(t) { self.varying(self.homes[d as usize], t) }
-        if info.mutable && self.tt.is_ref(t) && !info.mem {
-            let Place::Ptr(from, _) = std::mem::replace(&mut self.homes[d as usize], Place::Zero) else { return };
-            let Place::Ptr(to, _) = self.variable(d) else { return };
-            self.copy(Place::Locals(from.0), Place::Locals(to.0), t);
-        }
-    }
-
-    fn new(p: &'l mut Parser<'a>, c: &'l mut Checked, tt: &'l mut Types<'s>, (fn_line, col): (u32, u32)) -> Self {
+impl<'a, 's> Lower<'a, 's> {
+    fn new(p: Parser<'a>, c: Checked, tt: Types<'s>, (fn_line, col): (u32, u32)) -> Self {
         let n = p.nodes.len();
-        c.vars.2.set(false);
         Lower {
             ascii: p.lx.src.is_ascii(), assume: if c.passes_mut { ASG } else { 0 },
-            homes: List::filled(Place::Zero, c.decls.len()),
-            insts: List::with_room(n + n / 4 + 4),
-            blocks: List::with_room(n / 6 + 4),
+            homes: vec![Place::Zero; c.decls.len()],
+            insts: Vec::with_capacity(n + n / 4 + 4),
+            blocks: Vec::with_capacity(n / 6 + 4),
             locals: Vec::with_capacity(8),
-            labels: List::with_room(n / 6 + 4),
+            labels: Vec::with_capacity(n / 6 + 4),
             slots: Vec::new(),
             dead: false, start: 0, depth: 0, block_depth: 0,
-            loops: List::with_room(4), rest: Vec::new(), drops: Vec::new(), floor: 0, held: Vec::new(), fail: None, spine: List::with_room(8), lent: Vec::new(), texts: Vec::new(), tables: Vec::new(), params: 0,
+            loops: Vec::new(), rest: Vec::new(), drops: Vec::new(), held: Vec::new(), spine: Vec::new(), lent: Vec::new(), texts: Vec::new(),
             fn_line, col, ret_to: Place::Zero, outcome: None, returned: UNIT, shapes: RefCell::default(), ret_label: None, ret: Ty::Unit, too_many: false,
             ret_ref: None, refs: c.keeps, lasting: NONE, vary: vec![],
             sigs: tt.sigs, p, c, tt,
@@ -504,7 +359,7 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
             let v = local.map(|l| self.emit(Inst::Get(l)));
             self.end(Term::Return(v));
         }
-        for b in self.blocks.iter_mut() {
+        for b in &mut self.blocks {
             match &mut b.term {
                 Term::Jump(t) => t.0 = self.labels[t.0 as usize],
                 Term::Branch { then, els, .. } => {
@@ -515,13 +370,11 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
             }
         }
         if self.too_many { return None }
-        if self.c.vars.2.get() { self.sigs.lose("a type in it is not known".into()); return None }
         let ir = IrFn {
-            sym, locals: self.locals, param_count, ret: self.ret, insts: self.insts.exact(), blocks: self.blocks.exact(), slots: self.slots, promises,
-            strs: std::mem::take(&mut self.p.strs), tables: self.tables.into_iter().map(|t| t.2).collect(),
+            sym, locals: self.locals, param_count, ret: self.ret, insts: self.insts, blocks: self.blocks, slots: self.slots, promises,
+            strs: self.p.strs,
         };
-        let callees = std::mem::take(&mut self.c.callees).all;
-        Some(Lowered { ir, callees, uses: self.tt.all_uses() })
+        Some(Lowered { ir, callees: self.c.callees, uses: self.tt.uses })
     }
     /// Where a `main` or test ends that returns a `Result`.
     fn tell_outcome(&mut self, t: Tv) {
@@ -537,8 +390,7 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
         self.show_at(out, p, self.c.vars.settle(error), text::DEBUG);
         self.say_text(out, "\n");
         let (addr, len) = (self.word(out, 0), self.word(out, 2));
-        let two = self.constant(Ty::I32, 2);
-        self.emit(Inst::CallC { f: CFn::Write, args: vec![two, addr, len] });
+        self.write_error(addr, len);
         let code = self.constant(Ty::I32, 1);
         self.emit(Inst::CallC { f: CFn::Exit, args: vec![code] });
         self.end(Term::Unreachable);
@@ -571,16 +423,15 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
             }
             Rest::Unequal(sides, equal, pos) => self.unequal(*sides, equal, NONE, pos),
             Rest::Grow(p, more, any, size, back) => {
-                let bytes = size == 1;
                 let (at, cap, size) = (self.word(p, 0), self.word(p, 1), self.constant(Ty::Usize, size));
                 let (new, at) = if let Held::Num(1) = more {
-                    let new = if bytes { self.run(f::grown_bytes, vec![cap, size], Ty::Usize) } else { self.run(f::doubled, vec![cap], Ty::Usize) };
+                    let new = self.run(f::doubled, vec![cap], Ty::Usize);
                     let bytes = self.plain(BinOp::Mul, Ty::Usize, new, size);
                     (new, self.run(f::lengthen, vec![at, bytes], Ty::Usize))
                 } else {
                     let (len, more) = (self.word(p, 2), self.take(more));
                     let need = self.plain(BinOp::Add, Ty::Usize, len, more);
-                    let new = self.run(if bytes { f::grown_bytes } else { f::grown }, vec![cap, need], Ty::Usize);
+                    let new = self.run(f::grown, vec![cap, need], Ty::Usize);
                     // What is in memory already, once or twice, cannot be too much to count.
                     if any { (new, self.run(f::resize, vec![at, new, size], Ty::Usize)) } else {
                         let bytes = self.plain(BinOp::Mul, Ty::Usize, new, size);
@@ -713,7 +564,7 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
         let n = self.p.nodes[id as usize];
         if later & CF != 0 {
             match n.kind {
-                K::Lit | K::Bool | K::Char | K::Float | K::Const | K::Number => return Held::Later(id),
+                K::Lit | K::Bool | K::Char | K::Float | K::Const => return Held::Later(id),
                 K::Path if later & ASG == 0 => return Held::Later(id),
                 _ => {}
             }
@@ -749,19 +600,15 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
     fn expr(&mut self, id: u32, to: To) -> Value {
         let n = self.p.nodes[id as usize];
         if (self.refs || matches!(to, To::Ref(..))) && self.is_reference(self.c.ty(id)) && let Some(v) = self.reference(id, n, to) { return v }
-        // A value that nobody wants goes away after all that is in the block.
-        if to == To::Nowhere && matches!(n.kind, K::Block | K::If | K::Loop | K::Match) && self.tt.owns(&self.c.vars, self.c.ty(id)) { self.place(id, false); return NO_VALUE }
         let v = match n.kind {
             K::Lit => {
                 if to == To::Nowhere { return NO_VALUE }
-                if is_128_ty(self.ty(id)) { return self.lit128(id, n, to) }
                 let ty = self.scalar(id);
                 self.constant(ty, n.a as u64 | (n.b as u64) << 32)
             }
             K::Bool => self.constant(Ty::Bool, n.a as u64),
             K::Char => self.constant(Ty::U32, n.a as u64),
-            K::Float | K::Const | K::Number => {
-                if is_128_ty(self.ty(id)) { return self.lit128(id, n, to) }
+            K::Float | K::Const => {
                 let ty = self.scalar(id);
                 self.emit(Inst::Const { ty, bits: n.a as u64 | (n.b as u64) << 32 })
             }
@@ -769,39 +616,51 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
                 let from = self.place(id, false);
                 let t = self.ty(id);
                 if to == To::Nowhere { return NO_VALUE }
-                if !is_single(t) { return self.deliver(from, t, to, true) }
+                if t >= STRUCT { return self.deliver(from, t, to, true) }
                 self.load(from, machine(t))
             }
-            K::Unit | K::Err | K::Done | K::Let | K::Long | K::Range => NO_VALUE,
+            K::Unit | K::Err | K::Let | K::Long | K::Range => NO_VALUE,
             // Where a value is wanted, what it refers to is copied, as for `&n` in arithmetic.
             K::Ref if self.c.ty(id) != REF_STR => return self.expr(n.a, to),
             // Only a statement, since `reference` has seen to all others.
             K::Str | K::Ref | K::Part => { self.view(id); NO_VALUE }
-            K::Table => { let (t, from) = (self.c.ty(id), self.table(id)); return self.hand(from, t, to, false) }
             K::Make => return self.make(id, n, to),
             K::Concat => return self.concat(id, to),
-            K::Exit => return self.exit_expr(n),
-            K::Raw => return self.raw(id, n, to),
-            K::Invoke => return self.invoke(n, to),
-            K::Object if self.is_reference(self.c.ty(id)) => { self.view(id); NO_VALUE }
-            K::Closure | K::Point | K::Object | K::Struct | K::Array | K::Repeat | K::Tuple | K::Variant | K::Nothing => { self.build(id, n, to); return NO_VALUE }
+            K::Exit => {
+                let a = self.expr(n.a, To::Value);
+                self.emit(Inst::CallC { f: CFn::Exit, args: vec![a] });
+                self.end(Term::Unreachable);
+                return NO_VALUE;
+            }
+            K::Raw => return self.raw(n, to),
+            K::Struct | K::Array | K::Repeat | K::Tuple | K::Variant | K::Nothing => { self.build(id, n, to); return NO_VALUE }
             K::Match => return self.match_expr(id, n, to),
             K::Try => return self.attempt(n, to),
             // Only in conditions, and as a statement.
             K::Is | K::Bind => NO_VALUE,
-            K::Bin if is_128_ty(self.ty(n.a)) => return self.binary128(id, to),
             K::Bin => self.binary(id),
-            K::Not if is_128_ty(self.ty(id)) => return self.not128(id, n, to),
             K::Not => {
                 let a = self.expr(n.a, To::Value);
                 let ty = self.scalar(id);
                 self.emit(Inst::Not { ty, a })
             }
             K::Same => self.same(n),
-            K::Neg if is_128_ty(self.ty(id)) => return self.neg128(n, to),
-            K::Neg => self.neg_expr(id, n),
+            K::Neg => {
+                let ty = self.scalar(id);
+                let a = self.p.nodes[n.a as usize];
+                let bits = a.a as u64 | (a.b as u64) << 32;
+                match a.kind {
+                    K::Lit => self.constant(ty, bits.wrapping_neg()),
+                    K::Float => self.constant(ty, bits ^ 1 << 63),
+                    _ => {
+                        let a = self.expr(n.a, To::Value);
+                        let trap = ty != Ty::F64;
+                        let pos = if trap { self.pos(n.start) } else { Pos::default() };
+                        self.emit(Inst::Neg { ty, a, trap, pos })
+                    }
+                }
+            }
             K::And | K::Or => return self.logic(id, n, to),
-            K::Cast if is_128_ty(self.ty(n.a)) || is_128_ty(n.op as Tv) => return self.cast128(n, n.op as Tv, to),
             K::Cast if self.ty(n.a) >= STRUCT => self.number_of_variant(n),
             K::Cast => {
                 let a = self.expr(n.a, To::Value);
@@ -809,28 +668,63 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
                 if from == ty { a } else { self.emit(Inst::Cast { from, to: ty, a }) }
             }
             K::Method => return self.method(id, n, to),
-            K::Call if let Some(v) = self.write_at_once(id, n, to) => return v,
             K::Call => return self.call(SymId(n.a), None, n, to),
             K::Assign => { self.assign(n); NO_VALUE }
-            K::AssignOp if is_128_ty(self.ty(n.a)) => { self.assign_op128(n); NO_VALUE }
-            K::AssignOp => { self.assign_op(n); NO_VALUE }
+            K::AssignOp if self.ty(n.a) == STRING => {
+                let place = self.place(n.a, false);
+                let place = self.stable(place, CF | self.flags(n.b));
+                let v = self.view(n.b);
+                self.append(place, v);
+                NO_VALUE
+            }
+            K::AssignOp => {
+                // The right side runs first; only then is the place looked at.
+                let b = self.right(n.op, n.b);
+                let ty = if n.op == 8 || n.op == 9 { Ty::U64 } else { self.scalar(n.a) };
+                let b = if self.flags(n.a) & CF != 0 { self.keep_as(b, ty) } else { Held::Now(b) };
+                let place = self.place(n.a, false);
+                let ty = self.scalar(n.a);
+                let a = self.load(place, ty);
+                let b = self.take(b);
+                let v = self.arith(n.op, n.a, a, b, n.start);
+                self.store(place, ty, v);
+                NO_VALUE
+            }
             K::Block => return self.block(n, to),
             K::If => return self.if_expr(id, to),
             K::While => { self.while_loop(n); NO_VALUE }
             K::For => { self.for_loop(n); NO_VALUE }
             K::Loop => return self.loop_expr(id, n, to),
-            K::Break => return self.break_expr(n),
+            K::Break => {
+                let Some(l) = self.loops.last() else { return NO_VALUE };
+                let (exit, to, base) = (l.exit, l.to, l.base);
+                if n.a != NONE { self.expr(n.a, to); } else { self.finish(NO_VALUE, unit(to)); }
+                self.leave(base, exit);
+                return NO_VALUE;
+            }
             K::Continue => {
-                if let Some(l) = self.loops.iter().rev().nth(n.b as usize) { self.leave(l.base, l.next) }
+                if let Some(l) = self.loops.last() { self.leave(l.base, l.next) }
                 return NO_VALUE;
             }
             K::Return => {
                 if n.a != NONE { self.expr(n.a, To::Return); } else { self.ret(NO_VALUE) }
                 return NO_VALUE;
             }
-            K::Print => return self.print(id, n, to),
-            K::Assert => { self.assert_expr(n); NO_VALUE }
-            K::AssertCmp => { self.assert_cmp(id, n); NO_VALUE }
+            K::Print => return self.print(n, to),
+            K::Assert => {
+                let (ok, bad) = (self.label(), self.label());
+                self.condition(n.a, ok, bad, self.drops.len());
+                if n.b == NONE { let pos = self.pos(n.start); self.later(bad, Rest::Panic(n.c, pos)) } else {
+                    self.place_label(bad);
+                    let base = self.drops.len();
+                    self.expr(n.b, To::Nowhere);
+                    // What the message made is not there if the assertion holds.
+                    self.drops.truncate(base);
+                }
+                self.place_label(ok);
+                NO_VALUE
+            }
+            K::AssertCmp => { self.assert_cmp(n); NO_VALUE }
             K::Panic => {
                 let pos = self.pos(n.start);
                 self.end(Term::Panic { msg: n.c, pos });
@@ -840,76 +734,6 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
         self.finish(v, to)
     }
 
-    #[inline(never)]
-    fn exit_expr(&mut self, n: Node) -> Value {
-        let a = self.expr(n.a, To::Value);
-        self.emit(Inst::CallC { f: CFn::Exit, args: vec![a] });
-        self.end(Term::Unreachable);
-        NO_VALUE
-    }
-    #[inline(never)]
-    fn neg_expr(&mut self, id: u32, n: Node) -> Value {
-        let ty = self.scalar(id);
-        let a = self.p.nodes[n.a as usize];
-        let bits = a.a as u64 | (a.b as u64) << 32;
-        match a.kind {
-            K::Lit => self.constant(ty, bits.wrapping_neg()),
-            K::Float => self.constant(ty, bits ^ 1 << (ty.bits() - 1)),
-            _ => {
-                let a = self.expr(n.a, To::Value);
-                let trap = !ty.is_float();
-                let pos = if trap { self.pos(n.start) } else { Pos::default() };
-                self.emit(Inst::Neg { ty, a, trap, pos })
-            }
-        }
-    }
-    #[inline(never)]
-    fn assign_op(&mut self, n: Node) {
-        if self.ty(n.a) == STRING {
-            let place = self.place(n.a, false);
-            let place = self.stable(place, CF | self.flags(n.b));
-            self.append_expr(place, n.b);
-            return;
-        }
-        let (place, b) = if n.c != 0 {
-            // A trait assignment in the template evaluates its receiver first.
-            let p = self.place(n.a, false);
-            (self.stable(p, self.flags(n.b)), Held::Now(self.right(n.op, n.b)))
-        } else {
-            let b = self.right(n.op, n.b);
-            let ty = if n.op == 8 || n.op == 9 { Ty::U64 } else { self.scalar(n.a) };
-            let b = if self.flags(n.a) & CF != 0 { self.keep_as(b, ty) } else { Held::Now(b) };
-            (self.place(n.a, false), b)
-        };
-        let ty = self.scalar(n.a);
-        let a = self.load(place, ty);
-        let b = self.take(b);
-        let v = self.arith(n.op, n.a, a, b, n.start);
-        self.store(place, ty, v);
-    }
-    #[inline(never)]
-    fn break_expr(&mut self, n: Node) -> Value {
-        let Some(l) = self.loops.iter().rev().nth(n.b as usize) else { return NO_VALUE };
-        let (exit, to, base) = (l.exit, l.to, l.base);
-        if n.a != NONE { self.expr(n.a, to); } else { self.finish(NO_VALUE, unit(to)); }
-        self.leave(base, exit);
-        NO_VALUE
-    }
-    #[inline(never)]
-    fn assert_expr(&mut self, n: Node) {
-        let (ok, bad) = (self.label(), self.label());
-        let (base, floor) = self.scope();
-        self.condition(n.a, ok, bad, base);
-        if n.b == NONE { let pos = self.pos(n.start); self.later(bad, Rest::Panic(n.c, pos)) } else {
-            self.place_label(bad);
-            self.expr(n.b, To::Nowhere);
-            // What the message made is not there if the assertion holds.
-            self.drops.truncate(base);
-        }
-        self.floor = floor;
-        self.place_label(ok);
-    }
-
     // -------------------------------------------- References
 
     fn is_reference(&self, t: Tv) -> bool { t == REF_STR || self.tt.is_ref(t) }
@@ -917,7 +741,7 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
     fn is_wide(&self, t: Tv) -> bool { t == REF_STR || self.tt.get(t).is_some_and(|d| self.tt.is_unsized(self.c.vars.settle(d.elem))) }
     /// Does this call write its result where it should go, whatever it is?
     fn delivers(&self, n: Node) -> bool {
-        matches!(n.kind, K::Call | K::Invoke | K::Try | K::Raw) || n.kind == K::Method && (n.op >= method::BY_VALUE || matches!(n.op, method::REMOVE | method::SWAP_REMOVE | method::IS_SOME..))
+        matches!(n.kind, K::Call | K::Try) || n.kind == K::Method && (n.op >= method::BY_VALUE || matches!(n.op, method::REMOVE | method::SWAP_REMOVE | method::IS_SOME..))
     }
     /// An expression whose type is that of a reference. None if `expr` knows what to do.
     fn reference(&mut self, id: u32, n: Node, to: To) -> Option<Value> {
@@ -952,30 +776,11 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
         Some(NO_VALUE)
     }
 
-    /// A call of a value.
-    #[inline(never)]
-    fn invoke(&mut self, n: Node, to: To) -> Value {
-        let of = match self.tt.get(self.ty(n.a)) { Some(d) if self.tt.is_ref(self.ty(n.a)) => self.c.vars.settle(d.elem), _ => self.ty(n.a) };
-        // A `Box` of something that is called once goes along whole.
-        let whole = self.tt.boxed(of);
-        let Some((sym, i)) = self.tt.as_struct(whole.unwrap_or(of)).and_then(|s| Some((s.sym, s.closure? as usize))) else { return NO_VALUE };
-        let (l, mut types) = (&self.tt.closures[i], [UNIT; 8]);
-        let ret = self.c.vars.settle(l.ret);
-        for (t, p) in types[1..].iter_mut().zip(self.tt.parts(self.c.vars.settle(l.params), Kind::Tuple)) { *t = self.c.vars.settle(*p) }
-        let (env, owned) = if whole.is_some() { (of, true) } else { self.tt.handed(&self.c.vars, of) };
-        types[0] = env;
-        // Of a pointer, the address is what is handed, and a `dyn` has a table.
-        let callee = (whole.is_none() && !self.tt.is_pointer(of) && !self.tt.is_object(of)).then_some(sym);
-        if let Some(sym) = callee { self.c.callees.add(sym); }
-        self.call_with(callee, (types, ret, u8::MAX), Some((n.a, owned)), n, to)
-    }
-
     /// If this is a `&` whose temporary value lasts as long as a variable, say so.
-    fn keep_borrowed(&mut self, mut n: Node) {
-        while n.kind == K::Deref { n = self.p.nodes[n.a as usize] }
+    fn keep_borrowed(&mut self, n: Node) {
         if n.kind != K::Ref || n.op & LASTS == 0 { return }
         let mut of = n.a;
-        while let K::Field | K::Index | K::Part | K::Deref | K::Ref = self.p.nodes[of as usize].kind { of = self.p.nodes[of as usize].a }
+        while let K::Field | K::Index | K::Part | K::Deref = self.p.nodes[of as usize].kind { of = self.p.nodes[of as usize].a }
         self.lasting = of;
     }
     /// The place of a variable as that of its own value, not of what it refers to.
@@ -988,7 +793,7 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
     /// Deliver the value of type `t` at `from`, whatever it is. `moved`: it is no longer there.
     fn hand(&mut self, from: Place, t: Tv, to: To, moved: bool) -> Value {
         let t = self.c.vars.settle(t);
-        if is_single(t) { let v = self.load(from, machine(t)); return self.finish(v, if t == UNIT { unit(to) } else { to }) }
+        if t < PRIMS { let v = self.load(from, machine(t)); return self.finish(v, if t == UNIT { unit(to) } else { to }) }
         if !self.is_reference(t) { return self.deliver(from, t, to, moved) }
         let words = match to {
             To::Ref(p, wide) => Some((p, wide)),
@@ -1000,7 +805,7 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
         let Some((words, wide)) = words else {
             // The number that it leads to is wanted.
             let p = self.led(from, t);
-            let v = if is_single(inner) { self.load(p, machine(inner)) } else { NO_VALUE };
+            let v = if inner < PRIMS { self.load(p, machine(inner)) } else { NO_VALUE };
             return self.finish(v, to);
         };
         if wide {
@@ -1026,7 +831,7 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
     }
     fn is_text(&self, t: Tv) -> bool { matches!(self.tt.kind(t), Some(Kind::Str | Kind::RefStr | Kind::String)) }
     /// The same for one that is a number or bool, or never has a value.
-    fn scalar(&self, id: u32) -> Ty { match self.ty(id) { t if is_single(t) => machine(t), _ => Ty::Unit } }
+    fn scalar(&self, id: u32) -> Ty { match self.ty(id) { t if t < PRIMS => machine(t), _ => Ty::Unit } }
     fn layout(&self, t: Tv) -> Layout {
         let t = self.c.vars.settle(t);
         if self.tt.is_compound(t) { self.shape(t).layout } else { self.tt.layout(&self.c.vars, t) }
@@ -1034,10 +839,10 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
     /// How a struct, enum, tuple or the like lies in memory.
     fn shape(&self, t: Tv) -> Rc<Shape> {
         let t = self.c.vars.settle(t);
-        if let Some(s) = self.tt.as_struct(t) { return self.tt.shape_of(&self.c.vars, s) }
+        if let Some(s) = self.tt.as_struct(t) { return s.shape.clone() }
         if let Some(s) = self.shapes.borrow().iter().find(|s| s.0 == t) { return s.1.clone() }
         let new = self.tt.get(t).and_then(|d| self.tt.arrange(&self.c.vars, d));
-        let new = Rc::new(new.unwrap_or(Shape { layout: Layout { size: 0, align: 1, scalars: 0 }, tag: Ty::Unit, ways: vec![], parts: vec![], mark: None }));
+        let new = Rc::new(new.unwrap_or(Shape { layout: Layout { size: 0, align: 1, scalars: 0 }, tag: Ty::Unit, ways: vec![], parts: vec![] }));
         self.shapes.borrow_mut().push((t, new.clone()));
         new
     }
@@ -1060,7 +865,7 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
     }
     /// A place for a variable or temporary value. `mem`: it must have an address.
     fn new_place(&mut self, t: Tv, mem: bool) -> Place {
-        if is_single(t) && !mem { return if t == UNIT { Place::Zero } else { Place::Locals(self.new_local(machine(t)).0) } }
+        if t < PRIMS && !mem { return if t == UNIT { Place::Zero } else { Place::Locals(self.new_local(machine(t)).0) } }
         match self.layout(t).scalars {
             0 => Place::Zero,
             n if n <= SHORT && !mem && !(n > BY_SCALARS && self.is_loose(t)) => self.new_locals(t),
@@ -1078,14 +883,14 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
     }
     /// The locals of a parameter. `whole`: it is passed by address.
     fn param(&mut self, t: Tv, whole: bool) -> Place {
-        if is_single(t) { return self.new_place(t, false) }
-        if whole { return Place::Ptr(self.new_local(Ty::Usize), 0) }
+        if t < STRUCT { return self.new_place(t, false) }
         match self.tt.get(t) {
-            Some(_) if self.tt.is_ref(t) => {
+            Some(d) if self.tt.is_ref(t) => {
                 let p = Place::Ptr(self.new_local(Ty::Usize), 0);
-                if self.is_wide(t) { self.new_local(Ty::Usize); }
+                if self.tt.is_unsized(d.elem) { self.new_local(Ty::Usize); }
                 p
             }
+            _ if whole => Place::Ptr(self.new_local(Ty::Usize), 0),
             _ => self.new_place(t, false),
         }
     }
@@ -1120,9 +925,10 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
             Place::Ptr(l, o) => (self.emit(Inst::Get(l)), o),
             Place::Val(v, o) => (v, o),
             // Nothing is ever read from or written to the address of nothing.
-            Place::Zero => (self.constant(Ty::Usize, 16), 0),
-            Place::Locals(_) if self.dead => (NO_VALUE, 0),
-            Place::Locals(_) => panic!("internal compiler error: live place {p:?} has no address (function line {})", self.fn_line),
+            Place::Zero | Place::Locals(_) => {
+                debug_assert!(self.dead || p == Place::Zero, "this value has no address");
+                (self.constant(Ty::Usize, 16), 0)
+            }
         }
     }
     fn address(&mut self, p: Place) -> Value {
@@ -1162,7 +968,7 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
     fn copy(&mut self, from: Place, to: Place, t: Tv) {
         let l = self.layout(t);
         if self.dead || l.scalars == 0 || from == to { return }
-        if is_single(t) {
+        if t < PRIMS {
             let v = self.load(from, machine(t));
             return self.store(to, machine(t), v);
         }
@@ -1205,10 +1011,10 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
     fn place(&mut self, id: u32, mem: bool) -> Place {
         let n = self.p.nodes[id as usize];
         match n.kind {
-            K::Path => match self.homes[n.c as usize] { p @ Place::Ptr(_, 0) => p, p => self.led(p, self.c.ty(id)) },
-            K::Ref => self.raw_place(n.a, mem),
-            K::Deref | K::Field | K::Index => { let p = self.raw_place(id, mem); self.led(p, self.c.ty(id)) }
-            _ if let Some(p) = self.constant_place(id, mem) => self.led(p, self.c.ty(id)),
+            K::Path => self.homes[n.c as usize],
+            K::Deref | K::Ref => self.place(n.a, mem),
+            K::Field => { let (p, t) = self.raw_field(n, mem); self.led(p, t) }
+            K::Index => self.index(n, mem),
             _ => {
                 let t = self.c.ty(id);
                 if self.tt.is_ref(t) {
@@ -1219,38 +1025,24 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
                 let lasts = std::mem::replace(&mut self.lasting, NONE) == id;
                 let p = self.new_place(t, mem);
                 self.expr_into(id, p, t);
-                self.own_temporary(p, t, lasts);
+                let before = self.drops.len();
+                self.own(p, t);
+                if lasts && let Some(o) = self.drops.get_mut(before) { o.lasts = true }
                 p
             }
         }
     }
 
-    fn raw_field(&mut self, n: Node, mem: bool) -> Place {
-        let t = self.ty(n.a);
-        if n.b == BOXED && self.tt.boxed(t).is_some() {
-            let p = self.place(n.a, false);
-            // One to a `dyn`, slice or text has the two words of a reference to that.
-            if self.tt.boxed(t).is_some_and(|t| self.tt.is_unsized(t)) { return p }
-            return if let Place::Locals(l) = p { Place::Ptr(Local(l), 0) } else { Place::Val(self.word(p, 0), 0) };
-        }
+    fn raw_field(&mut self, n: Node, mem: bool) -> (Place, Tv) {
         let base = self.place(n.a, mem);
-        self.field(base, t, n.b).0
+        self.field(base, self.ty(n.a), n.b)
     }
     /// The same for something that is a place, without looking through the last reference.
     fn raw_place(&mut self, id: u32, mem: bool) -> Place {
         let n = self.p.nodes[id as usize];
         match n.kind {
             K::Path => self.own_place(self.homes[n.c as usize], self.c.ty(id)),
-            K::Field => self.raw_field(n, mem),
-            K::Deref => self.place(n.a, mem),
-            K::Index => self.index(n, mem),
-            _ if let Some(p) = self.constant_place(id, mem) => p,
-            _ if self.tt.is_ref(self.c.ty(id)) => {
-                let t = self.c.ty(id);
-                let p = self.new_place(t, mem);
-                self.expr_into(id, p, t);
-                p
-            }
+            K::Field => self.raw_field(n, mem).0,
             _ => self.place(id, mem),
         }
     }
@@ -1293,11 +1085,8 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
         let n = self.p.nodes[id as usize];
         let t = self.ty(id);
         match n.kind {
-            K::Ref => self.view(n.a),
-            K::Deref if !self.tt.is_ref(self.c.ty(id)) => self.view(n.a),
+            K::Ref | K::Deref => self.view(n.a),
             K::Part => self.cut(n),
-            K::Object => self.object_view(n, t),
-            K::Table if self.tt.is_unsized(t) => { let p = self.table(id); self.words_at(p) }
             K::Str => {
                 let len = self.p.strs[n.a as usize].len() as u64;
                 View { at: Place::Val(self.emit(Inst::StrAddr(n.a)), 0), len: Length::Known(len) }
@@ -1305,9 +1094,9 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
             K::Method if n.op < method::BY_VALUE && (self.tt.is_ref(self.c.ty(id)) || t == REF_STR) && !self.delivers(n) => self.part_by_method(n),
             K::Path if self.tt.is_unsized(t) => match self.homes[n.c as usize] {
                 at @ Place::Ptr(l, _) => View { at, len: Length::Local(Local(l.0 + 1)) },
-                p => self.words_at(p),
+                at => View { at, len: Length::Known(0) },
             },
-            K::Field | K::Deref | K::Index if self.tt.is_unsized(t) => { let p = self.raw_place(id, false); self.words_at(p) }
+            K::Field if self.tt.is_unsized(t) => { let p = self.raw_field(n, false).0; self.words_at(p) }
             // A `&v` at the end of a block leads straight to the elements too: `v` may be in locals.
             _ if self.tt.is_unsized(t) || matches!(n.kind, K::Block | K::If | K::Loop | K::Match) && self.tt.is_ref(self.c.ty(id)) => {
                 let (at, len) = (self.new_local(Ty::Usize), self.new_local(Ty::Usize));
@@ -1332,7 +1121,7 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
     fn view_at(&mut self, p: Place, t: Tv) -> View {
         match self.tt.get(t) {
             Some(d) if d.kind == Kind::Array => View { at: self.in_memory(p, t), len: Length::Known(d.len) },
-            Some(_) if self.is_wide(t) => self.words_at(p),
+            Some(d) if d.kind == Kind::RefStr => self.words_at(p),
             Some(_) => match p {
                 Place::Locals(l) => View { at: Place::Ptr(Local(l), 0), len: Length::Local(Local(l + 2)) },
                 _ => View { at: Place::Val(self.word(p, 0), 0), len: Length::Val(self.word(p, 2)) },
@@ -1386,10 +1175,10 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
         match to {
             _ if self.is_reference(t) => { let to = self.stable(to, self.flags(id)); self.expr(id, To::Ref(to, self.is_wide(t))); }
             Place::Zero => { self.expr(id, To::Nowhere); }
-            Place::Locals(l) if is_single(t) => { self.expr(id, To::Local(Local(l))); }
+            Place::Locals(l) if t < PRIMS => { self.expr(id, To::Local(Local(l))); }
             _ => {
                 let to = self.stable(to, self.flags(id));
-                if !is_single(t) { self.expr(id, To::Place(to)); return }
+                if t >= STRUCT { self.expr(id, To::Place(to)); return }
                 let v = self.expr(id, To::Value);
                 self.store(to, machine(t), v);
             }
@@ -1406,12 +1195,12 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
     }
     /// The struct or array at `p`, the `target` for `to`, is complete.
     fn landed(&mut self, p: Place, t: Tv, to: To) {
-        if to == To::Nowhere { self.own_temporary(p, t, false) }
+        if to == To::Nowhere { self.own(p, t) }
         if to != To::Return { return }
         let v = if self.outcome.is_none() && self.layout(t).scalars == 1 { let ty = self.one_scalar(t); self.load(p, ty) } else { NO_VALUE };
         self.ret(v);
     }
-    fn one_scalar(&self, t: Tv) -> Ty { if is_single(t) { machine(t) } else { self.scalars(t).first().map_or(Ty::Unit, |s| s.0) } }
+    fn one_scalar(&self, t: Tv) -> Ty { if t < PRIMS { machine(t) } else { self.scalars(t).first().map_or(Ty::Unit, |s| s.0) } }
     /// Copy a struct, array or the like to where it should go. `moved`: it is no longer
     /// where it was.
     fn deliver(&mut self, from: Place, t: Tv, to: To, moved: bool) -> Value {
@@ -1424,17 +1213,15 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
     /// A value that is about to be given away, evaluated before expressions with the
     /// flags `later`. `mem`: it needs an address, and the taker may change it.
     fn given(&mut self, id: u32, t: Tv, later: u8, mem: bool) -> Gift {
-        let (owns, mut from) = (self.tt.owns(&self.c.vars, t), None);
-        // Where a `&mut` leads is not where it is itself. What a later expression may leave behind is taken out now.
-        if self.is_place(id) && later & ASG == 0 && !(owns && later & JUMP != 0) && !self.tt.is_ref(t) && (t != REF_STR || self.c.ty(id) == t) && (!mem || !self.tt.is_copy(&self.c.vars, t)) {
+        let owns = self.tt.owns(&self.c.vars, t);
+        if self.is_place(id) && later & ASG == 0 && (t != REF_STR || self.c.ty(id) == t) && (!mem || !self.tt.is_copy(&self.c.vars, t)) {
             let at = self.place(id, false);
             if !mem || !matches!(at, Place::Locals(_)) { return Gift { at: self.stable(at, later), t, forget: owns, flight: false } }
-            from = Some(at);
         }
         let at = self.new_place(t, mem);
-        if let Some(from) = from { self.hand(from, t, To::Place(at), true); } else { self.expr_into(id, at, t) }
+        self.expr_into(id, at, t);
         let flight = owns && later & JUMP != 0;
-        if flight { self.own_part(at, t) }
+        if flight { self.own(at, t) }
         Gift { at, t, forget: false, flight }
     }
     fn taken(&mut self, g: Gift) {
@@ -1453,10 +1240,10 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
         let p = if to == To::Nowhere { Place::Zero } else if aside { self.new_place(t, false) } else { self.target(to, t) };
         let p = self.stable(p, n.flags | self.assume);
         match n.kind {
-            K::Struct | K::Tuple | K::Variant | K::Nothing | K::Closure => {
+            K::Struct | K::Tuple | K::Variant | K::Nothing => {
                 let shape = self.shape(t);
-                let way = match n.kind { K::Nothing => 0, K::Tuple | K::Closure => NONE, _ => n.c };
-                if way != NONE { self.set_way(p, t, way) } else { self.set_mark(p, &shape, 1) }
+                let way = match n.kind { K::Nothing => 0, K::Tuple => NONE, _ => n.c };
+                if way != NONE { self.set_way(p, t, way) }
                 let first = if way == NONE { 0 } else { shape.ways[way as usize].0 };
                 for i in 0..if n.kind == K::Nothing { 0 } else { n.b } {
                     let (k, e) = if n.kind == K::Struct {
@@ -1465,20 +1252,9 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
                     } else { (first + i, self.p.extra[(n.a + i) as usize]) };
                     let (part, t) = self.field(p, t, k);
                     self.expr_into(e, part, t);
-                    if jumps && t >= STRUCT { self.own_part(part, t); parts.push(part) }
+                    if jumps && t >= STRUCT { self.own(part, t); parts.push(part) }
                 }
-                if n.kind == K::Struct && n.op == REST { self.other_fields(n, p, t, shape.parts.len() as u32) }
             }
-            // A pointer coerced to a less general signature keeps its address.
-            K::Point if self.tt.is_pointer(self.c.ty(n.a)) => self.expr_into(n.a, p, t),
-            K::Point => {
-                self.expr(n.a, To::Nowhere);
-                let Some(sym) = self.tt.as_struct(self.c.ty(n.a)).map(|s| s.sym) else { return };
-                self.c.callees.add(sym);
-                let (part, v) = (self.field(p, t, 0).0, self.emit(Inst::FnAddr(sym)));
-                self.store(part, Ty::Usize, v);
-            }
-            K::Object => self.object_box(n, p, t),
             _ if n.op == VEC => self.build_vector(n, p, t),
             K::Array => {
                 let Some(d) = self.tt.get(t) else { return };
@@ -1486,7 +1262,7 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
                 for i in 0..n.b {
                     let part = Self::element(p, e, i as u64);
                     self.expr_into(self.p.extra[(n.a + i) as usize], part, elem);
-                    if jumps && elem >= STRUCT { self.own_part(part, elem); parts.push(part) }
+                    if jumps && elem >= STRUCT { self.own(part, elem); parts.push(part) }
                 }
             }
             _ => {
@@ -1498,34 +1274,16 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
         if aside { self.deliver(p, t, to, false); } else { self.landed(p, t, to) }
     }
 
-    /// Take the fields of the struct at `p` that its literal does not give from what is after `..`.
-    #[inline(never)]
-    fn other_fields(&mut self, n: Node, p: Place, t: Tv, count: u32) {
-        let Some((rest, fields)) = self.p.rest_of(n, count) else { return };
-        let from = self.place(rest, false);
-        let from = self.stable(from, CF);
-        for k in fields {
-            let ((from, t), (part, _)) = (self.field(from, t, k), self.field(p, t, k));
-            match part {
-                Place::Zero => {}
-                Place::Locals(l) if is_single(t) => { self.hand(from, t, To::Local(Local(l)), true); }
-                _ if is_single(t) => { let v = self.load(from, machine(t)); self.store(part, machine(t), v) }
-                _ if self.is_reference(t) => { self.hand(from, t, To::Ref(part, self.is_wide(t)), true); }
-                _ => { self.hand(from, t, To::Place(part), true); }
-            }
-        }
-    }
     /// Fill the array at `p` with a value, which is evaluated once, even for no elements.
     fn fill(&mut self, id: u32, p: Place, d: Def) {
         let (e, elem) = (self.layout(d.elem), self.c.vars.settle(d.elem));
-        if d.len == 0 && self.tt.owns(&self.c.vars, elem) { return self.fill_none(id, elem) }
         if p == Place::Zero || d.len == 0 { self.expr(id, To::Nowhere); return }
         let size = d.len * e.size;
         if !matches!(p, Place::Locals(_)) && size > 64 && self.is_zero(id) {
             let zero = self.constant(Ty::I32, 0);
             return self.memset(p, zero, size);
         }
-        if !is_single(elem) {
+        if elem >= STRUCT {
             // Copy the first element to the others.
             let first = Self::element(p, e, 0);
             self.expr_into(id, first, elem);
@@ -1548,13 +1306,6 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
             self.repeat(0, d.len, |l, i| { let to = l.scaled(p, i, e); let v = l.take(v); l.store(to, ty, v) });
         }
     }
-    /// The value for an array of no elements is dropped at once.
-    #[inline(never)]
-    fn fill_none(&mut self, id: u32, t: Tv) {
-        let at = self.new_place(t, false);
-        self.expr_into(id, at, t);
-        self.drop_value(at, t);
-    }
     fn memset(&mut self, p: Place, byte: Value, size: u64) {
         let addr = self.address(p);
         let size = self.constant(Ty::Usize, size);
@@ -1564,8 +1315,7 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
     fn is_zero(&self, id: u32) -> bool {
         let n = self.p.nodes[id as usize];
         match n.kind {
-            K::Lit | K::Const => self.p.lit_value(n) == 0,
-            K::Float | K::Number => n.a | n.b == 0,
+            K::Lit | K::Float | K::Const => n.a | n.b == 0,
             K::Bool => n.a == 0,
             K::Repeat => n.op != VEC && self.is_zero(n.a),
             _ => false,
@@ -1597,7 +1347,7 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
     fn is_still(&self, id: u32) -> bool {
         let n = self.p.nodes[id as usize];
         match n.kind {
-            K::Path | K::Lit | K::Const | K::Number => true,
+            K::Path | K::Lit | K::Const => true,
             K::Field | K::Deref | K::Cast => self.is_still(n.a),
             K::Index | K::Bin => self.is_still(n.a) && self.is_still(n.b),
             _ => false,
@@ -1608,7 +1358,7 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
         // Let a variable refer to something else.
         if self.tt.is_ref(self.c.ty(n.a)) { let to = self.raw_place(n.a, false); return self.expr_into(n.b, to, self.c.ty(n.a)) }
         let t = self.ty(n.a);
-        if is_single(t) {
+        if t < STRUCT {
             if target.kind == K::Path && let home @ (Place::Zero | Place::Locals(_)) = self.homes[target.c as usize] {
                 return self.expr_into(n.b, home, t);
             }
@@ -1622,7 +1372,7 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
             let temp = self.new_place(t, false);
             self.expr_into(n.b, temp, t);
             let flight = self.flags(n.a) & JUMP != 0;
-            if flight { self.own_part(temp, t) }
+            if flight { self.own(temp, t) }
             let to = self.place(n.a, false);
             let to = self.stable(to, CF);
             self.drop_value(to, t);
@@ -1668,20 +1418,7 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
     fn right(&mut self, op: u8, id: u32) -> Value {
         if op != 8 && op != 9 { return self.expr(id, To::Value) }
         let n = self.p.nodes[id as usize];
-        if matches!(n.kind, K::Lit) {
-            let v = self.p.lit_value(n);
-            return self.constant(Ty::U64, (v as u64) | if v >> 64 != 0 { 1u64 << 63 } else { 0 });
-        }
-        if is_128_ty(self.ty(id)) {
-            let p = self.eval128(id);
-            let (lo, hi) = self.load128(p);
-            let z = self.constant(Ty::U64, 0);
-            let nz = self.emit(Inst::Cmp { op: CmpOp::Ne, ty: Ty::U64, a: hi, b: z });
-            let nzu = self.emit(Inst::Cast { from: Ty::Bool, to: Ty::U64, a: nz });
-            let s63 = self.constant(Ty::U64, 63);
-            let flag = self.plain(BinOp::Shl, Ty::U64, nzu, s63);
-            return self.plain(BinOp::Or, Ty::U64, lo, flag);
-        }
+        if matches!(n.kind, K::Lit) { return self.constant(Ty::U64, n.a as u64 | (n.b as u64) << 32) }
         let a = self.expr(id, To::Value);
         let from = self.scalar(id);
         if from == Ty::U64 { a } else { self.emit(Inst::Cast { from, to: Ty::U64, a }) }
@@ -1692,7 +1429,7 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
         let ty = self.scalar(lhs);
         if op >= CMP { return self.emit(Inst::Cmp { op: CMPS[(op - CMP) as usize], ty, a, b }) }
         let op = BIN[op as usize];
-        let trap = !ty.is_float() && !matches!(op, BinOp::And | BinOp::Or | BinOp::Xor) && !self.sigs.is_library();
+        let trap = ty != Ty::F64 && !matches!(op, BinOp::And | BinOp::Or | BinOp::Xor) && !self.sigs.is_library();
         let pos = if trap { self.pos(at) } else { Pos::default() };
         self.emit(Inst::Bin { op, ty, a, b, trap, pos })
     }
@@ -1700,7 +1437,7 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
     fn binary(&mut self, id: u32) -> Value {
         let base = self.spine.len();
         let mut n = id;
-        while self.p.nodes[n as usize].kind == K::Bin && !is_128_ty(self.ty(self.p.nodes[n as usize].a)) {
+        while self.p.nodes[n as usize].kind == K::Bin {
             self.spine.push(n);
             n = self.p.nodes[n as usize].a;
         }
@@ -1722,7 +1459,6 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
     fn method(&mut self, id: u32, n: Node, to: To) -> Value {
         if n.op >= method::BY_VALUE { return self.call(SymId(self.p.extra[n.b as usize - 1]), Some(n.a), n, to) }
         if n.op > method::LOG10 { return self.builtin(id, n, to) }
-        if n.op < method::WRAPPING && is_128_ty(self.ty(n.a)) { return self.int_method128(id, n, to) }
         let ty = self.scalar(n.a);
         let args = |l: &mut Self| {
             let b = l.p.extra[n.b as usize];
@@ -1737,94 +1473,55 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
             }
             method::SQRT..method::POWF => {
                 let a = self.expr(n.a, To::Value);
-                self.emit(Inst::Float { op: FLOATS[(n.op - method::SQRT) as usize], ty, a })
+                self.emit(Inst::Float { op: FLOATS[(n.op - method::SQRT) as usize], a })
             }
             _ => {
                 let f = CFn::ALL[(n.op - method::POWF) as usize];
                 let args = if f.sig().0.len() == 2 { let (a, b) = args(self); vec![a, b] } else { vec![self.expr(n.a, To::Value)] };
-                self.call_c_float(f, ty, args)
+                self.emit(Inst::CallC { f, args })
             }
         };
         self.finish(v, to)
     }
 
-    #[cold]
-    fn call_c_float(&mut self, f: CFn, ty: Ty, args: Vec<Value>) -> Value {
-        if ty == Ty::F32 {
-            let args = args.into_iter().map(|a| self.emit(Inst::Cast { from: Ty::F32, to: Ty::F64, a })).collect();
-            let r = self.emit(Inst::CallC { f, args });
-            self.emit(Inst::Cast { from: Ty::F64, to: Ty::F32, a: r })
-        } else {
-            self.emit(Inst::CallC { f, args })
-        }
-    }
-
-    /// The function that a declared type brings along.
-    fn helper_of(&mut self, t: Tv, which: Helper) -> SymId {
-        let plain = !matches!(which, Helper::Order | Helper::Total | Helper::Shown | Helper::Call | Helper::CallOnce);
-        let s = self.tt.as_struct(t).filter(|s| plain && s.args.is_empty() && s.closure.is_none() && !is_std(s.sym)).map(|s| s.sym);
-        s.map_or_else(|| self.sigs.make(Made::Helper { of: self.tt.write(t), which }), |s| self.sigs.helper(s, which))
-    }
     /// Call a function that no node names.
     fn run(&mut self, callee: SymId, args: Vec<Value>, ret: Ty) -> Value {
         if self.dead { return NO_VALUE }
-        self.c.callees.add(callee);
+        if !self.c.callees.contains(&callee) { self.c.callees.push(callee) }
         self.emit(Inst::Call { callee, args, ret })
     }
 
     /// Call a function with the arguments of `n`, before which comes `this` for a method.
     fn call(&mut self, callee: SymId, this: Option<u32>, n: Node, to: To) -> Value {
-        let Some(types) = self.header(callee) else { return NO_VALUE };
-        self.call_with(Some(callee), types, this.map(|id| (id, true)), n, to)
-    }
-    #[cold]
-    fn too_many_args(&mut self, n: Node) -> Value {
-        self.p.diags.push(crate::diag("unsupported", n.start, n.end, "the arguments and result need too many registers for this call; group some arguments in a struct".into()));
-        self.too_many = true;
-        NO_VALUE
-    }
-    /// The same with these types of parameters and result, and the parameters that the result may lead to.
-    /// The flag after `this` says whether the function owns that then. Without a callee, `this` is its address, or leads to a `dyn`.
-    fn call_with(&mut self, callee: Option<SymId>, (types, ret, kept): ([Tv; 8], Tv, u8), this: Option<(u32, bool)>, n: Node, to: To) -> Value {
+        let sigs = self.sigs;
+        let Some(Sig::Fn(FnSig { params, ret, from, .. })) = sigs.signature(callee) else { return NO_VALUE };
         let first = this.is_some() as usize;
         let count = n.c as usize + first;
-        let boxed = callee.is_none() && self.tt.boxed(types[0]).is_some();
-        let table = boxed || callee.is_none() && self.is_reference(types[0]);
-        let whole = if callee.is_some() { by_address(&self.tt, &self.c.vars, &types[..count], ret) } else {
-            let mut types = types;
-            types[0] = UNIT;
-            fits_in(&self.tt, &self.c.vars, &types[..count], ret, ROOM - 1 - table as u64)
-        };
-        let Some(whole) = whole else { return self.too_many_args(n) };
+        let ret = self.named(ret, At::Sig);
+        let mut types = [UNIT; 8];
+        for (t, p) in types.iter_mut().zip(params) { *t = self.named(p, At::Sig) }
+        let Some(whole) = by_address(&self.tt, &types[..params.len()], ret) else { self.too_many = true; return NO_VALUE };
         // Flags of all the arguments after each one.
         let mut later = [0u8; 8];
         for i in (1..count).rev() { later[i - 1] = later[i] | self.flags(self.p.extra[n.b as usize + i - first]) }
         let mut args = [Arg::None; 8];
         for i in 0..count {
-            let id = match this { Some((id, _)) if i == 0 => id, _ => self.p.extra[n.b as usize + i - first] };
+            let id = match this { Some(id) if i == 0 => id, _ => self.p.extra[n.b as usize + i - first] };
             args[i] = match types[i] {
-                t if i == 0 && t < DEF && this.is_some_and(|t| !t.1) => {
-                    let at = self.place(id, false);
-                    Arg::Scalars(Gift { at: self.stable(at, later[i]), t, forget: false, flight: false })
-                }
                 UNIT => { self.expr(id, To::Nowhere); Arg::None }
-                t if is_single(t) => Arg::Scalar(self.hold(id, later[i])),
-                t => self.argument(id, t, later[i], whole >> i & 1 != 0, kept >> i & 1 != 0),
+                t if t < PRIMS => Arg::Scalar(self.hold(id, later[i])),
+                t => self.argument(id, t, later[i], whole >> i & 1 != 0, from >> i & 1 != 0),
             };
         }
-        self.finish_call(callee, ret, boxed, table, &args[..count], to)
-    }
-    #[inline(never)]
-    fn finish_call(&mut self, callee: Option<SymId>, ret: Tv, boxed: bool, table: bool, args: &[Arg], to: To) -> Value {
-        let several = !is_single(ret) && self.layout(ret).scalars > 1;
-        let mut list = Vec::with_capacity(args.len() + 1);
+        let several = ret >= STRUCT && self.layout(ret).scalars > 1;
+        let mut list = Vec::with_capacity(count + 1);
         let mut result = Place::Zero;
         if several {
             result = self.target(to, ret);
             if let Place::Locals(_) = result { result = self.new_slot(ret) }
             list.push(self.address(result));
         }
-        for &a in args {
+        for a in args.into_iter().take(count) {
             match a {
                 Arg::None => {}
                 Arg::Scalar(h) => list.push(self.take(h)),
@@ -1835,80 +1532,32 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
                 Arg::Slice(v) => list.extend(self.both(v)),
             }
         }
-        let ty = if is_single(ret) { machine(ret) } else if several || self.layout(ret).scalars == 0 { Ty::Unit } else { self.one_scalar(ret) };
-        let data = list.get(several as usize).copied();
-        if callee.is_none() {
-            let at = list.remove(several as usize + table as usize);
-            list.push(if table { self.emit(Inst::Load { ty: Ty::Usize, addr: at, off: 8 }) } else { at });
-        }
-        let v = self.emit(match callee { Some(callee) => Inst::Call { callee, args: list, ret: ty }, None => Inst::CallAt { args: list, ret: ty } });
-        // What it held was used up.
-        if boxed && let Some(at) = data { self.emit(Inst::CallC { f: CFn::Free, args: vec![at] }); }
-        for &a in args {
+        let ty = if ret < STRUCT { machine(ret) } else if several || self.layout(ret).scalars == 0 { Ty::Unit } else { self.one_scalar(ret) };
+        let v = self.emit(Inst::Call { callee, args: list, ret: ty });
+        for a in args {
             match a {
                 Arg::Scalars(g) | Arg::Whole(g) => self.taken(g),
                 Arg::Lent(slot, home, t) => self.copy(slot, home, t),
                 _ => {}
             }
         }
-        if is_single(ret) { return self.finish(if ty == Ty::Unit { NO_VALUE } else { v }, to) }
-        if to == To::Nowhere {
-            if self.tt.owns(&self.c.vars, ret) {
-                let p = if several || ty == Ty::Unit { result } else { let p = self.new_place(ret, false); self.store(p, ty, v); p };
-                self.own_temporary(p, ret, false);
-            }
-            return NO_VALUE;
-        }
+        if ret < STRUCT { return self.finish(if ty == Ty::Unit { NO_VALUE } else { v }, to) }
+        if to == To::Nowhere { if several { self.own(result, ret) } return NO_VALUE }
         let p = self.target(to, ret);
         if several { self.copy(result, p, ret) } else { self.store(p, ty, v) }
         self.landed(p, ret, to);
         NO_VALUE
     }
 
-    /// The types of the parameters and the result of a function that is called, which the checker has
-    /// seen, and the parameters that the result may lead to.
-    fn header(&mut self, callee: SymId) -> Option<([Tv; 8], Tv, u8)> {
-        let sigs = self.sigs;
-        let from = sigs.made_from(callee);
-        let (of, args) = match from.as_deref() { Some(Made::Copy { of, args }) => (*of, &args[..]), Some(_) => return None, None => (callee, &[][..]) };
-        let Some(Sig::Fn(f)) = sigs.signature(of) else { return None };
-        let named = |tt: &mut Types, t: &Type| if let Type::Prim(p) = t { *p as Tv } else {
-            let t = tt.resolve(t, "", At::Fn).unwrap_or(ERR);
-            if t != ERR && !tt.is_open(t) { return t }
-            // It may follow from what is still to be shown.
-            while let Some(w) = tt.wants.pop() { tt.satisfy(&w, 0); }
-            if t == ERR || tt.is_open(t) { tt.blocked = true; tt.sigs.lose(format!("a type in the header of `{}` is not known", tt.sigs.name(of))) }
-            t
-        };
-        let all = |tt: &mut Types| {
-            let mut types = [UNIT; 8];
-            for (t, p) in types.iter_mut().zip(&f.params) { *t = named(tt, p) }
-            let ret = named(tt, &f.ret);
-            for t in &mut types { *t = tt.closed(*t) }
-            (types, tt.closed(ret))
-        };
-        if from.is_none() {
-            // Names mean something else in the library.
-            let (types, ret) = if self.tt.frame.std == is_std(callee) { all(&mut self.tt) } else { self.tt.inside(callee, vec![], all) };
-            return Some((types, ret, self.tt.kept_by(f)));
-        }
-        let env = args.iter().map(|t| self.tt.known(t)).collect();
-        let (types, ret) = self.tt.inside(of, env, all);
-        let kept = if types.iter().chain([&ret]).any(|t| self.tt.holds(&self.c.vars, *t)) { u8::MAX } else { 0 };
-        Some((types, ret, kept))
+    /// A type in the signature of a function that is called, which the checker has seen.
+    fn named(&mut self, t: &Type, at: At) -> Tv {
+        if let Type::Prim(p) = t { return *p as Tv }
+        self.tt.resolve(t, "", at).unwrap_or(UNIT)
     }
 
     /// Evaluate an argument for a parameter that is not a scalar. `whole`: it is passed by address.
     /// `kept`: the result may lead to what it refers to.
     fn argument(&mut self, id: u32, t: Tv, later: u8, whole: bool, kept: bool) -> Arg {
-        if whole && self.is_reference(t) {
-            let pair = self.new_slot(t);
-            let v = self.view(id);
-            let [at, len] = self.both(v);
-            self.set_word(pair, 0, at);
-            self.set_word(pair, 1, len);
-            return Arg::Address(pair);
-        }
         if t == REF_STR { let v = self.view(id); return Arg::Slice(self.steady(v, later)) }
         let Some(d) = self.tt.get(t).filter(|_| self.tt.is_ref(t)) else {
             return match self.layout(t).scalars {
@@ -1917,7 +1566,7 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
                 _ => Arg::Scalars(self.given(id, t, later, false)),
             };
         };
-        if self.is_wide(t) { let v = self.view(id); return Arg::Slice(self.steady(v, later)) }
+        if self.tt.is_unsized(d.elem) { let v = self.view(id); return Arg::Slice(self.steady(v, later)) }
         let elem = self.c.vars.settle(d.elem);
         let p = self.place(id, kept || elem < STRUCT || !matches!(self.tt.kind(elem), Some(Kind::Vec | Kind::String | Kind::RefStr)));
         let p = self.stable(p, later);
@@ -1928,25 +1577,12 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
     }
 
     fn block(&mut self, b: Node, to: To) -> Value {
-        let (base, floor) = self.scope();
+        let base = self.drops.len();
         for i in b.a..b.a + b.b {
             let s = self.p.extra[i as usize];
             let n = self.p.nodes[s as usize];
-            let temps = self.scope().0;
-            if n.kind == K::Bind {
-                self.unpack(n, temps);
-                let from = self.p.nodes[n.b as usize];
-                if n.flags & APART != 0 && from.kind == K::Path { self.own_after(self.homes[from.c as usize], temps) }
-                continue;
-            }
-            if self.is_place(s) && self.tt.owns(&self.c.vars, self.c.ty(s)) {
-                // `x;` lets it go here.
-                let (t, p) = (self.c.ty(s), self.new_place(self.c.ty(s), false));
-                self.expr_into(s, p, t);
-                self.own(p, t);
-                self.unwind(temps);
-                continue;
-            }
+            let temps = self.drops.len();
+            if n.kind == K::Bind { self.unpack(n, temps); continue }
             if n.kind != K::Let || n.flags & WILD != 0 {
                 self.expr(if n.kind == K::Let { n.b } else { s }, To::Nowhere);
                 self.unwind(temps);
@@ -1959,9 +1595,7 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
             for o in &mut self.drops[temps..] { o.lasts = false }
             if t >= STRUCT { self.own(home, t) }
         }
-        self.scope();
         let v = if b.c != NONE { self.expr(b.c, to) } else { self.finish(NO_VALUE, unit(to)) };
-        self.floor = floor;
         self.close(base, v, b.c, to)
     }
     /// End a scope, and keep the value `v` of `id` if `to` says that it is wanted here.
@@ -1973,7 +1607,7 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
     }
 
     fn leaf(&self, id: u32) -> bool {
-        matches!(self.p.nodes[id as usize].kind, K::Path | K::Lit | K::Bool | K::Char | K::Float | K::Const | K::Number)
+        matches!(self.p.nodes[id as usize].kind, K::Path | K::Lit | K::Bool | K::Char | K::Float | K::Const)
     }
 
     /// Can `id` be evaluated for free, with no side effect or panic?
@@ -1981,7 +1615,7 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
         let leaf = |id: u32| self.leaf(id);
         let n = self.p.nodes[id as usize];
         match n.kind {
-            K::Bin => n.op >= CMP && !is_128_ty(self.ty(n.a)) && leaf(n.a) && leaf(n.b),
+            K::Bin => n.op >= CMP && leaf(n.a) && leaf(n.b),
             K::Not => leaf(n.a),
             _ => leaf(id),
         }
@@ -2000,12 +1634,11 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
         }
         let used = self.spread(id, to);
         let (more, short, join) = (self.label(), self.label(), self.label());
-        let (base, floor) = self.scope();
+        let base = self.drops.len();
         if and { self.condition(n.a, more, short, base) } else { self.condition(n.a, short, more, base) }
         self.place_label(more);
         self.expr(n.b, used);
         self.unwind(base);
-        self.floor = floor;
         self.jump(join);
         self.place_label(short);
         if used != To::Nowhere {
@@ -2045,10 +1678,9 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
             K::Is => self.fits(n, yes, no, base),
             K::Match => self.choose_between(n, Goal::Fork(yes, no, base)),
             _ => {
-                let (temps, floor) = self.scope();
+                let temps = self.drops.len();
                 let cond = self.expr(id, To::Value);
                 let cond = self.close(temps, cond, id, To::Value);
-                self.floor = floor;
                 let no = self.way_out(base, no);
                 self.end(Term::Branch { cond, then: yes, els: no });
             }
@@ -2064,9 +1696,9 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
         let used = self.spread(id, to);
         let join = self.label();
         let mut n = self.p.nodes[id as usize];
-        let (base, floor) = self.scope();
         loop {
             let (yes, no) = (self.label(), self.label());
+            let base = self.drops.len();
             self.condition(n.a, yes, no, base);
             self.place_label(yes);
             // Without an `else`, the value is `()`.
@@ -2085,7 +1717,6 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
             }
             n = e;
         }
-        self.floor = floor;
         self.jump(join);
         self.place_label(join);
         self.gather(to, used)
@@ -2096,35 +1727,32 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
         self.jump(head);
         self.depth += 1;
         self.place_label(head);
-        let (base, floor) = self.scope();
-        self.loops.push(LoopTo { exit, next: head, to: To::Nowhere, base });
+        let base = self.drops.len();
         self.condition(n.a, body, exit, base);
         self.place_label(body);
+        self.loops.push(LoopTo { exit, next: head, to: To::Nowhere, base });
         self.expr(n.b, To::Nowhere);
         self.loops.pop();
         self.unwind(base);
-        self.floor = floor;
         self.jump(head);
         self.depth -= 1;
         self.place_label(exit);
     }
 
     fn for_loop(&mut self, n: Node) {
-        let (base, floor) = self.scope();
+        let base = self.drops.len();
         let decl = (n.flags & WILD == 0).then(|| self.p.extra[n.a as usize + 2]);
         if n.op == range::OTHER { self.for_head(n, decl) } else { self.for_range(n, decl) }
         // What the head has made stays until here.
         self.unwind(base);
-        self.floor = floor;
     }
 
     fn for_range(&mut self, n: Node, decl: Option<u32>) {
-        if is_128_ty(self.ty(n.b)) { return self.for_range128(n, decl) }
         let to = self.p.extra[n.a as usize + 3];
         let ty = self.scalar(n.b);
         let first = self.hold(n.b, self.flags(to));
         // The end is evaluated once.
-        let end = if matches!(self.p.nodes[to as usize].kind, K::Lit | K::Const | K::Number) { Held::Later(to) } else {
+        let end = if matches!(self.p.nodes[to as usize].kind, K::Lit | K::Const) { Held::Later(to) } else {
             let v = self.expr(to, To::Value);
             self.keep_as(v, ty)
         };
@@ -2197,27 +1825,21 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
     fn loop_expr(&mut self, id: u32, n: Node, to: To) -> Value {
         let used = self.spread(id, to);
         let (head, exit) = (self.label(), self.label());
-        // A block has only one turn.
-        let again = n.op != BLOCK;
-        if again {
-            self.jump(head);
-            self.depth += 1;
-            self.place_label(head);
-        }
+        self.jump(head);
+        self.depth += 1;
+        self.place_label(head);
         self.loops.push(LoopTo { exit, next: head, to: used, base: self.drops.len() });
         self.expr(n.a, To::Nowhere);
         self.loops.pop();
-        if again {
-            self.jump(head);
-            self.depth -= 1;
-        }
+        self.jump(head);
+        self.depth -= 1;
         self.place_label(exit);
         self.gather(to, used)
     }
 }
 
 /// The value of an index that is a number or a constant.
-fn known_index(n: Node) -> Option<u64> { matches!(n.kind, K::Lit | K::Const | K::Number).then_some(n.a as u64 | (n.b as u64) << 32) }
+fn known_index(n: Node) -> Option<u64> { matches!(n.kind, K::Lit | K::Const).then_some(n.a as u64 | (n.b as u64) << 32) }
 
 /// Where to put `()`: like `to`, but it is never stored.
 fn unit(to: To) -> To { if to == To::Return { To::Return } else { To::Nowhere } }

@@ -400,7 +400,7 @@ impl Gen<'_> {
             ty = x.ty;
         }
         let v = self.expr(ty, d);
-        let count = f.counter().map(|i| num(self.r.below(6) as u128, f.params[i].ty));
+        let count = f.counter().map(|i| num(self.r.below(6) as u64, f.params[i].ty));
         let mut e = Expr::Deref(b(self.briefly(|g| g.apply(f, count, d))));
         for s in way {
             e = match s {

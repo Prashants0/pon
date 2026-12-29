@@ -188,7 +188,7 @@ impl Daemon {
         let mut spare = None;
         let engine = match &path {
             Some(p) => engine_for(&mut self.files, p),
-            None => spare.insert(Engine::new(Real::HOST)),
+            None => spare.insert(Engine::new(Real)),
         };
         let io = [stdin.as_raw_fd(), stdout.as_raw_fd(), stderr.as_raw_fd()];
         let run_target = (req.cmd == exec::Cmd::Run).then(|| exec::RunTarget {
@@ -295,7 +295,7 @@ fn engine_for<'a>(files: &'a mut Vec<(PathBuf, Engine<Real>)>, path: &Path) -> &
         Some(i) => { let f = files.remove(i); files.push(f); }
         None => {
             if files.len() >= MAX_FILES { files.remove(0); }
-            files.push((path.to_path_buf(), Engine::new(Real::HOST)));
+            files.push((path.to_path_buf(), Engine::new(Real)));
         }
     }
     &mut files.last_mut().unwrap().1

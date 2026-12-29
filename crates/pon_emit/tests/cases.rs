@@ -131,13 +131,7 @@ fn float_operations() {
 
 /// Every comparison, inverted or not, on NaN and all other values.
 #[test]
-fn float_conditions() { check_float_conditions(&CMPS) }
-
-#[test]
-#[ignore = "subset for quick.sh"]
-fn quick_float_conditions() { check_float_conditions(&[CmpOp::Lt, CmpOp::Le]) }
-
-fn check_float_conditions(ops: &[CmpOp]) {
+fn float_conditions() {
     let t = Ty::F64;
     let either = |b: &mut Builder, c, x, y| {
         let ((s, _), (t, _)) = (b.block(&[], 0), b.block(&[], 0));
@@ -147,14 +141,14 @@ fn check_float_conditions(ops: &[CmpOp]) {
         b.at(t);
         y
     };
-    for &op in ops {
+    for op in CMPS {
         for neg in [false, true] {
             let cmp = |b: &mut Builder, x, y| { let c = b.cmp(op, x, y); if neg { b.push(Op::Not(c), Ty::Bool) } else { c } };
             all_pairs([t, t], Ty::Bool, |_, _| true, |b, x, y| cmp(b, x, y));
             all_pairs([t, t], t, |_, _| true, |b, x, y| { let c = cmp(b, x, y); b.select(c, x, y) });
             all_pairs([t, t], Ty::I32, |_, _| true, |b, x, y| { let c = cmp(b, x, y); let (p, q) = (b.konst(Ty::I32, 7), b.konst(Ty::I32, 8)); b.select(c, p, q) });
             all_pairs([t, t], Ty::I64, |_, _| true, |b, x, y| { let c = cmp(b, x, y); let (p, q) = (b.konst(Ty::I64, 5), b.konst(Ty::I64, 9)); either(b, c, p, q) });
-            for &second in ops {
+            for second in CMPS {
                 for join in [And, Or] {
                     // With a second comparison, of F64 or integers.
                     all_pairs([t, t], Ty::I64, |_, _| true, |b, x, y| {
@@ -180,15 +174,9 @@ fn check_float_conditions(ops: &[CmpOp]) {
 
 /// Comparisons as values, in branches and selects, alone and combined.
 #[test]
-fn conditions() { check_conditions(&TYPES, &CMPS) }
-
-#[test]
-#[ignore = "subset for quick.sh"]
-fn quick_conditions() { check_conditions(&[Ty::U32], &[CmpOp::Lt, CmpOp::Le]) }
-
-fn check_conditions(types: &[Ty], ops: &[CmpOp]) {
-    for &ty in types {
-        for &op in ops {
+fn conditions() {
+    for ty in TYPES {
+        for op in CMPS {
             all_pairs([ty, ty], Ty::Bool, |_, _| true, |b, x, y| b.cmp(op, x, y));
             all_pairs([ty, ty], ty, |_, _| true, |b, x, y| { let c = b.cmp(op, x, y); b.select(c, y, x) });
             for neg in [false, true] {
@@ -207,8 +195,8 @@ fn check_conditions(types: &[Ty], ops: &[CmpOp]) {
     }
     // Two comparisons joined, used by a branch, a select and as a value.
     for ty in [Ty::I32, Ty::U64] {
-        for (i, op) in ops.iter().copied().enumerate() {
-            for (j, second) in ops.iter().copied().enumerate() {
+        for (i, op) in CMPS.into_iter().enumerate() {
+            for (j, second) in CMPS.into_iter().enumerate() {
                 for shape in 0..6 {
                     let join = if (i + j + shape) % 2 == 0 { And } else { Or };
                     all_pairs([ty, ty], ty, |_, _| true, |b, x, y| {
@@ -489,21 +477,6 @@ fn panics() {
     check(&funcs, &calls);
 }
 
-/// The numbers of functions differ from build to build; the code does not.
-#[test]
-fn panics_do_not_go_by_the_number_of_their_function() {
-    let code = |one: u32, two: u32| {
-        let t = Ty::I32;
-        let (mut b, p) = Builder::new(0, &[t, t], t);
-        let loc = |s: u32, line| Loc { func: SymId(s), pos: Pos { line, col: 7 } };
-        let mut v = p[0];
-        for (k, s) in [one, two, one, 0, two].into_iter().enumerate() { v = b.push(Op::Bin { op: Add, a: v, b: p[1], trap: true, loc: loc(s, k as u32 + 1) }, t); }
-        b.ret(v);
-        common::compile(&b.f).code
-    };
-    assert!(code(5, 9) == code(9, 5));
-}
-
 /// Functions from the first tier call optimized ones and the reverse.
 #[test]
 fn both_tiers_together() {
@@ -516,7 +489,7 @@ fn both_tiers_together() {
             Inst::Cast { from: Ty::I32, to: Ty::U32, a: pon_ir::Value(3) },
         ],
         blocks: vec![pon_ir::Block { start: 0, end: 5, term: pon_ir::Term::Return(Some(pon_ir::Value(4))), loop_depth: 0 }],
-        slots: vec![], promises: vec![], strs: vec![], tables: vec![],
+        slots: vec![], promises: vec![], strs: vec![],
     };
     // Tier 2: two(x, y) = three(x - y) ^ x, all i32
     let (mut b, p) = Builder::new(1, &[Ty::I32, Ty::I32], Ty::I32);
@@ -533,7 +506,7 @@ fn both_tiers_together() {
             Inst::Bin { op: Mul, ty: Ty::I32, a: pon_ir::Value(1), b: pon_ir::Value(2), trap: false, pos: Pos::default() },
         ],
         blocks: vec![pon_ir::Block { start: 0, end: 4, term: pon_ir::Term::Return(Some(pon_ir::Value(3))), loop_depth: 0 }],
-        slots: vec![], promises: vec![], strs: vec![], tables: vec![],
+        slots: vec![], promises: vec![], strs: vec![],
     };
     let image = Image::new(&[(SymId(0), pon_codegen::compile_fn(&one)), (SymId(1), common::compile(&b.f)), (SymId(2), pon_codegen::compile_fn(&three))], false);
     let mut r = Rng(5);
@@ -551,7 +524,6 @@ fn both_tiers_together() {
 fn early_exit_has_no_frame() {
     let k = common::kernels::all().into_iter().find(|k| k.name == "fib").unwrap();
     let code = common::compile(&k.funcs[0]).code;
-    let code = code.arm64();
     let ret = code.iter().position(|&w| w == pon_codegen::enc::RET).unwrap();
     assert!(code[..ret.min(3)].iter().all(|w| w & 0xFFC0_0000 != 0xA980_0000), "{}", common::disassemble(&common::compile(&k.funcs[0])));
 }
@@ -637,7 +609,7 @@ fn compile_time_of_odd_shapes() {
     for (name, make) in [("block", &block as &dyn Fn(usize) -> pon_ssa::Func), ("nests", &nests), ("params", &params)] {
         let time = |n: usize| {
             let f = make(n);
-            let t = (0..3).map(|_| { let t = work(); std::hint::black_box(pon_emit::emit(&f)); work() - t }).fold(f64::MAX, f64::min);
+            let t = (0..3).map(|_| { let t = std::time::Instant::now(); std::hint::black_box(pon_emit::emit(&f)); t.elapsed().as_secs_f64() }).fold(f64::MAX, f64::min);
             t / f.nodes.len() as f64 * 1e9
         };
         let (small, large) = (time(1_000), time(60_000));
@@ -674,7 +646,7 @@ fn compile_time_is_near_linear() {
     };
     for (live, call) in [(8, false), (30, true), (60, false), (200, true)] {
         let time = |f: &pon_ssa::Func| {
-            (0..3).map(|_| { let t = work(); std::hint::black_box(pon_emit::emit(f)); work() - t }).fold(f64::MAX, f64::min) / f.nodes.len() as f64
+            (0..3).map(|_| { let t = std::time::Instant::now(); std::hint::black_box(pon_emit::emit(f)); t.elapsed().as_secs_f64() }).fold(f64::MAX, f64::min) / f.nodes.len() as f64
         };
         let (small, large) = (time(&make(300, live, call)), time(&make(20_000, live, call)));
         println!("live {live} calls {call}: {:.0} ns per node at 300 diamonds, {:.0} at 20000", small * 1e9, large * 1e9);
@@ -1073,7 +1045,6 @@ fn big_frames_touch_every_page() {
             b.ret(v);
             if size < 1 << 20 { check(&[b.f.clone()], &[(0, vec![0, 5]), (0, vec![size as u64 / 4 * 4 - 4, 6])]); }
             let code = common::compile(&b.f).code;
-            let code = code.arm64();
             // The caller may have left 4096 bytes of its own untouched.
             let (mut sp, mut touched, mut x16, mut pc, mut low) = (0i64, 4096i64, 0u64, 0usize, 0i64);
             loop {
@@ -1098,204 +1069,4 @@ fn big_frames_touch_every_page() {
             assert!(low != 0 && touched - low <= if call { 4096 + 160 } else { 8192 }, "size {size}: sp {low}, touched {touched}");
         }
     }
-}
-
-#[test]
-fn bit_operations() {
-    let ops = [BitOp::LeadingZeros, BitOp::TrailingZeros, BitOp::CountOnes, BitOp::SwapBytes, BitOp::ReverseBits];
-    for ty in INTS {
-        if ty.is_signed() && ty.bits() < 32 { continue }
-        for op in ops {
-            let ret = match op {
-                BitOp::LeadingZeros | BitOp::TrailingZeros | BitOp::CountOnes => Ty::U32,
-                BitOp::SwapBytes | BitOp::ReverseBits => ty,
-            };
-            all_pairs([ty, ret], ret, |_, _| true, |b, x, _| b.push(Op::Bit { op, a: x }, ret));
-            all_pairs([ty, ret], ret, |_, _| true, |b, x, y| { let r = b.push(Op::Bit { op, a: x }, ret); b.bin(Xor, r, y, false) });
-        }
-        for left in [false, true] {
-            all_pairs([ty, Ty::U32], ty, |_, _| true, |b, x, y| b.push(Op::Rotate { left, a: x, b: y }, ty));
-            all_pairs([ty, Ty::U32], ty, |_, _| true, |b, x, y| {
-                let s = b.bin(Add, x, x, false);
-                b.push(Op::Rotate { left, a: s, b: y }, ty)
-            });
-        }
-    }
-}
-
-#[test]
-fn reused_emitter() {
-    let t = Ty::U64;
-    let (mut a, p) = Builder::new(0, &[t], t);
-    let addr = a.slot(8, 8);
-    a.store(addr, 0, p[0]);
-    let live: Vec<_> = (0..40).map(|_| a.load(t, addr, 0)).collect();
-    let mut sum = a.call(CLOBBER1, &p, t);
-    for v in live { sum = a.bin(Add, sum, v, true); }
-    a.ret(sum);
-    a.f.tables.push(Table { bytes: vec![1; 8], ..Table::default() }.into());
-    let (mut b, p) = Builder::new(1, &[t], t);
-    b.ret(p[0]);
-    let (mut c, _) = Builder::new(2, &[], Ty::Unit);
-    let (msg, loc) = (c.str("panic after spills"), c.loc());
-    c.end(Term::Panic { msg, loc });
-    for f in [&a.f, &b.f, &a.f, &c.f, &b.f, &c.f, &a.f] {
-        // emit_checked constructs a fresh emitter and checks the assignments.
-        assert_eq!(pon_emit::emit(f), pon_emit::emit_checked(f).unwrap());
-    }
-}
-
-#[test]
-fn f32_operations() {
-    let f32_edges: Vec<u64> = [
-        0.0f32, -0.0, 1.0, -1.0, 0.5, -0.5, 1.5, -1.5, 2.5, -2.5, 0.1, 0.3,
-        127.0, 128.0, -128.0, -129.0, 255.0, 256.0, 32767.0, -32768.0, 65535.0,
-        16777215.0, 16777216.0, 16777218.0, 2147483648.0, -2147483648.0,
-        f32::MIN_POSITIVE, f32::from_bits(1), f32::MAX, -f32::MAX,
-        f32::INFINITY, f32::NEG_INFINITY, f32::NAN,
-    ].into_iter().map(|x| x.to_bits() as u64).collect();
-    let mut funcs = vec![];
-    let mut calls = vec![];
-    for op in [BinOp::Add, BinOp::Sub, BinOp::Mul, BinOp::Div, BinOp::Rem] {
-        let sym = funcs.len() as u32;
-        let (mut b, p) = Builder::new(sym, &[Ty::F32, Ty::F32], Ty::F32);
-        let r = b.bin(op, p[0], p[1], false);
-        b.ret(r);
-        funcs.push(b.f);
-        for &a in &f32_edges { for &c in &f32_edges[..12] { calls.push((sym, vec![a, c])); } }
-    }
-    for op in [CmpOp::Eq, CmpOp::Ne, CmpOp::Lt, CmpOp::Le, CmpOp::Gt, CmpOp::Ge] {
-        let sym = funcs.len() as u32;
-        let (mut b, p) = Builder::new(sym, &[Ty::F32, Ty::F32], Ty::Bool);
-        let r = b.cmp(op, p[0], p[1]);
-        b.ret(r);
-        funcs.push(b.f);
-        for &a in &f32_edges[..16] { for &c in &f32_edges[..16] { calls.push((sym, vec![a, c])); } }
-    }
-    for op in [FloatOp::Sqrt, FloatOp::Abs, FloatOp::Floor, FloatOp::Ceil, FloatOp::Trunc, FloatOp::Round] {
-        let sym = funcs.len() as u32;
-        let (mut b, p) = Builder::new(sym, &[Ty::F32], Ty::F32);
-        let r = b.push(Op::Float { op, a: p[0] }, Ty::F32);
-        b.ret(r);
-        funcs.push(b.f);
-        for &a in &f32_edges { calls.push((sym, vec![a])); }
-    }
-    // Select + Neg + f32<->f64 + f32<->ints
-    let sym = funcs.len() as u32;
-    let (mut b, p) = Builder::new(sym, &[Ty::F32, Ty::F32], Ty::F32);
-    let c = b.cmp(CmpOp::Lt, p[0], p[1]);
-    let loc = b.loc();
-    let neg = b.push(Op::Neg { a: p[0], trap: false, loc }, Ty::F32);
-    let r = b.select(c, neg, p[1]);
-    b.ret(r);
-    funcs.push(b.f);
-    for &a in &f32_edges[..16] { for &c in &f32_edges[..16] { calls.push((sym, vec![a, c])); } }
-    for to in INTS.into_iter().chain([Ty::F64, Ty::F32]) {
-        let sym = funcs.len() as u32;
-        let (mut b, p) = Builder::new(sym, &[Ty::F32], to);
-        let r = b.cast(p[0], to);
-        b.ret(r);
-        funcs.push(b.f);
-        for &a in &f32_edges { calls.push((sym, vec![a])); }
-    }
-    for from in INTS.into_iter().chain([Ty::F64]) {
-        let sym = funcs.len() as u32;
-        let (mut b, p) = Builder::new(sym, &[from], Ty::F32);
-        let r = b.cast(p[0], Ty::F32);
-        b.ret(r);
-        funcs.push(b.f);
-        for v in edges(from) { calls.push((sym, vec![v])); }
-    }
-    // 4 x f32 NEON Packet Fill + Op::Vector Add/Sub/Mul/Div + 4-byte loads/stores
-    for lane_op in [pon_ssa::Lane::Add, pon_ssa::Lane::Sub, pon_ssa::Lane::Mul, pon_ssa::Lane::Div] {
-        use pon_ssa::Lane::*;
-        let sym = funcs.len() as u32;
-        let (mut b, p) = Builder::new(sym, &[Ty::F32, Ty::F32], Ty::F32);
-        let (sa, sb, sc) = (b.slot(16, 4), b.slot(16, 4), b.slot(16, 4));
-        b.push(Op::Packet { kind: pon_ssa::Packet::Fill, lane: Ty::F32, a: sa, b: Some(p[0]) }, Ty::Unit);
-        b.push(Op::Packet { kind: pon_ssa::Packet::Fill, lane: Ty::F32, a: sb, b: Some(p[1]) }, Ty::Unit);
-        b.push(Op::Vector { bytes: 16, e: pon_ssa::Expr([B, C, lane_op, End, End, End, End]), store: true, lane: Ty::F32, a: sc, b: sa, c: sb }, Ty::Unit);
-        let mut acc = b.load(Ty::F32, sc, 0);
-        for off in [4, 8, 12] { let v = b.load(Ty::F32, sc, off); acc = b.bin(BinOp::Add, acc, v, false); }
-        b.ret(acc);
-        funcs.push(b.f);
-        for &a in &f32_edges[..10] { for &c in &f32_edges[..10] { calls.push((sym, vec![a, c])); } }
-    }
-    check(&funcs, &calls);
-}
-
-#[test]
-fn neighbour_accesses_pair_only_outside_loops() {
-    for looping in [false, true] {
-        let (mut b, p) = Builder::new(0, &[Ty::Usize, Ty::Usize], Ty::U64);
-        let (body, _) = b.block(&[], looping as u32);
-        let (exit, _) = b.block(&[], 0);
-        b.jump(body, &[]);
-        b.at(body);
-        let x = b.load(Ty::U64, p[0], 0);
-        let y = b.load(Ty::U64, p[0], 8);
-        b.store(p[1], 0, x);
-        b.store(p[1], 8, y);
-        if looping {
-            let again = b.cmpi(CmpOp::Ne, x, 0);
-            b.branch(again, (body, &[]), (exit, &[]));
-        } else { b.jump(exit, &[]); }
-        b.at(exit);
-        b.ret(y);
-        let code = common::compile(&b.f).code;
-        let code = code.arm64();
-        for pair in [0xa9400000, 0xa9000000] {
-            assert_eq!(code.iter().any(|w| w & 0xffc00000 == pair), !looping, "{code:x?}");
-        }
-    }
-}
-
-#[test]
-fn carry_add_sub() {
-    let mut funcs = vec![];
-    let mut calls = vec![];
-    // High word of 128-bit add: (a_hi + b_hi) + ((a_lo + b_lo) < a_lo) as u64 -> adds + adc
-    {
-        let (mut b, p) = Builder::new(0, &[Ty::U64, Ty::U64, Ty::U64, Ty::U64], Ty::U64);
-        let lo = b.bin(Add, p[0], p[2], false);
-        let c = b.cmp(CmpOp::Lt, lo, p[0]);
-        let cu = b.push(Op::Cast(c), Ty::U64);
-        let hi0 = b.bin(Add, p[1], p[3], false);
-        let hi = b.bin(Add, hi0, cu, false);
-        b.ret(hi);
-        let code = common::compile(&b.f).code;
-        let code = code.arm64();
-        assert!(code.iter().any(|w| w & 0xFFE0_FC00 == 0x9A00_0000), "expected adc in {code:x?}");
-        funcs.push(b.f);
-    }
-    // High word of 128-bit sub: (a_hi - b_hi) - (a_lo < b_lo) as u64 -> subs + sbc
-    {
-        let (mut b, p) = Builder::new(1, &[Ty::U64, Ty::U64, Ty::U64, Ty::U64], Ty::U64);
-        let br = b.cmp(CmpOp::Lt, p[0], p[2]);
-        let bru = b.push(Op::Cast(br), Ty::U64);
-        let hi0 = b.bin(Sub, p[1], p[3], false);
-        let hi = b.bin(Sub, hi0, bru, false);
-        b.ret(hi);
-        let code = common::compile(&b.f).code;
-        let code = code.arm64();
-        assert!(code.iter().any(|w| w & 0xFFE0_FC00 == 0xDA00_0000), "expected sbc in {code:x?}");
-        funcs.push(b.f);
-    }
-    let edges = [0u64, 1, 2, u64::MAX - 1, u64::MAX, 1 << 63, (1 << 63) - 1, 0x1234_5678_9abc_def0];
-    for &alo in &edges {
-        for &blo in &edges {
-            for &(ahi, bhi) in &[(0, 0), (1, 0), (0, 1), (u64::MAX, 0), (0, u64::MAX), (u64::MAX, u64::MAX), (1 << 63, 1 << 63)] {
-                calls.push((0, vec![alo, ahi, blo, bhi]));
-                calls.push((1, vec![alo, ahi, blo, bhi]));
-            }
-        }
-    }
-    check(&funcs, &calls);
-}
-
-/// Seconds of processor time of this thread, so that a busy computer does not make a test fail.
-fn work() -> f64 {
-    unsafe extern "C" { fn clock_gettime_nsec_np(clock: u32) -> u64; }
-    const THREAD_CPUTIME: u32 = 16;
-    unsafe { clock_gettime_nsec_np(THREAD_CPUTIME) as f64 / 1e9 }
 }

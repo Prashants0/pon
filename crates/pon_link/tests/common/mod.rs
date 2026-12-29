@@ -49,11 +49,11 @@ pub struct Asm(pub CompiledFn);
 impl Asm {
     pub fn new() -> Asm { Asm::default() }
     pub fn op(mut self, word: u32) -> Asm {
-        self.0.code.arm64_mut().push(word);
+        self.0.code.push(word);
         self
     }
     fn reloc(mut self, word: u32, kind: RelocKind, target: Target) -> Asm {
-        self.0.relocs.push(Reloc { at: self.0.code.arm64().len() as u32, kind, target });
+        self.0.relocs.push(Reloc { at: self.0.code.len() as u32, kind, target });
         self.op(word)
     }
     pub fn bl(self, target: Target) -> Asm { self.reloc(0x9400_0000, RelocKind::Branch26, target) }
@@ -68,12 +68,6 @@ impl Asm {
         let n = self.0.strs.len() as u32;
         self.0.strs.push(s.as_bytes().to_vec());
         self.addr(rd, Target::Str(n))
-    }
-    /// xd = address of a new table
-    pub fn table(mut self, rd: u32, t: Table) -> Asm {
-        let n = self.0.tables.len() as u32;
-        self.0.tables.push(t.into());
-        self.addr(rd, Target::Table(n))
     }
     /// Call an address inside this process; works in an Image only.
     pub fn call_address(mut self, address: usize) -> Asm {
@@ -153,7 +147,7 @@ pub fn large(count: u32, words: usize) -> Owned {
     for n in 1..count {
         let mut a = Asm::new().op(FRAME).op(movz(1, n, 0)).op(add(0, 0, 1)).addr(2, Target::FnLine).op(load32(3, 2)).op(add(0, 0, 3));
         // Filler with the usual mix of relocations; the calls are skipped.
-        while a.0.code.arm64().len() + 14 < words {
+        while a.0.code.len() + 14 < words {
             a = a.text(4, "some text").op(SKIP).bl(func(count - 1));
             for _ in 0..5 {
                 a = a.op(NOP);
