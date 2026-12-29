@@ -76,7 +76,7 @@ impl Lower<'_, '_, '_> {
         match &**tree {
             Tree::Bytes(b) => table.bytes[at..at + b.len()].copy_from_slice(b),
             Tree::List(v) => for (i, x) in v.iter().enumerate() { self.fill_table(table, at + i * size, elem, x) },
-            Tree::Repeat(x, n) => for i in 0..*n as usize { self.fill_table(table, at + i * size, elem, x) },
+            Tree::Repeat(x, n) if size > 0 => for i in 0..*n as usize { self.fill_table(table, at + i * size, elem, x) },
             Tree::Parts(way, parts) => {
                 let shape = self.shape(t);
                 let first = if *way == NONE { 0 } else { put(table, at, *way as u64, shape.tag.size() as usize); shape.ways[*way as usize].0 };

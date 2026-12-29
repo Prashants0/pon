@@ -134,9 +134,11 @@ const MAX_CHAIN: u32 = 64;
 const MAX_TYPES: usize = 2000;
 
 /// The type variables of a function, as a union-find forest, and the implementations found for types
-/// with variables in them. The flag: a type that is not known was looked at, which lowering must never do.
+/// with variables in them. The first flag: a type that is not known was looked at, which lowering must
+/// never do. The second: a variable became a 128-bit integer. Its operations need more than one block, but
+/// what was checked before could not know that.
 #[derive(Default, Clone)]
-pub struct Vars(pub List<Cell<u32>>, pub Vec<(Trait, Reason)>, pub Cell<bool>);
+pub struct Vars(pub List<Cell<u32>>, pub Vec<(Trait, Reason)>, pub Cell<bool>, pub Cell<bool>);
 impl Vars {
     /// Follow links to a type or an unbound variable, shortening the path.
     #[inline]
@@ -155,7 +157,10 @@ impl Vars {
     }
     /// State of an unbound variable.
     pub fn state(&self, t: Tv) -> u32 { self.0[(t - VAR) as usize].get() }
-    pub fn set(&self, t: Tv, to: u32) { self.0[(t - VAR) as usize].set(to) }
+    pub fn set(&self, t: Tv, to: u32) {
+        if is_128_ty(to) { self.3.set(true) }
+        self.0[(t - VAR) as usize].set(to)
+    }
     #[cold]
     fn lost(&self) -> Tv { self.2.set(true); UNIT }
     /// The type once everything is known: rustc's defaults for what is still open.
@@ -183,10 +188,13 @@ impl Kind {
 #[derive(Clone, Copy, Debug)]
 pub struct Def { pub kind: Kind, pub elem: Tv, pub len: u64 }
 
-pub const OPEN_LEN: u64 = 1 << 63;
-/// Every known length from here on. It is too much for any element, even for one without a size, as this does not say
-/// how many there are.
-pub const MOST_LEN: u64 = OPEN_LEN - 1;
+const OPEN_LEN: u64 = 1 << 63;
+/// Stands for the known lengths that look like an open one. It is too much for any element, even for one without a
+/// size, as this does not say how many there are.
+const MOST_LEN: u64 = OPEN_LEN - 1;
+pub fn is_open(len: u64) -> bool { len >> 32 == OPEN_LEN >> 32 }
+/// A known length, as it stands in a `Def`.
+pub fn closed_len(len: u64) -> u64 { if is_open(len) { MOST_LEN } else { len } }
 
 /// Where a type is written.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -515,7 +523,7 @@ impl<'s> Types<'s> {
             if is(t) { return true }
             let Some(d) = self.get(t) else { return self.as_struct(t).is_some_and(|s| s.args.iter().any(|a| self.any(vars, *a, is))) };
             if d.kind.is_compound() { return self.parts_of(d).iter().any(|p| self.any(vars, *p, is)) }
-            if d.kind == Kind::Array && d.len >= OPEN_LEN && is(d.len as Tv) { return true }
+            if d.kind == Kind::Array && is_open(d.len) && is(d.len as Tv) { return true }
             t = vars.find(d.elem);
         }
     }
@@ -568,7 +576,7 @@ impl<'s> Types<'s> {
     #[inline]
     pub fn get(&self, t: Tv) -> Option<Def> {
         if t < DEF { return None }
-        if t < STR { return self.defs.get((t - DEF) as usize).map(|d| if d.kind == Kind::Array && d.len >= OPEN_LEN { Def { len: self.length(d.len as Tv), ..*d } } else { *d }) }
+        if t < STR { return self.defs.get((t - DEF) as usize).map(|d| if d.kind == Kind::Array && is_open(d.len) { Def { len: self.length(d.len as Tv), ..*d } } else { *d }) }
         if t >= FAULT { return Some(Def { kind: Kind::Fault, elem: U8, len: (t - FAULT) as u64 }) }
         Some(Def { kind: match t { STR => Kind::Str, REF_STR => Kind::RefStr, _ => Kind::String }, elem: U8, len: 0 })
     }
@@ -581,11 +589,11 @@ impl<'s> Types<'s> {
     /// As the length of an array: the number, or `OPEN_LEN` and what stands for it.
     pub fn length(&self, t: Tv) -> u64 {
         let t = self.vars.find(t);
-        if let Some(n) = self.number_of(t) { return n.min(MOST_LEN) }
+        if let Some(n) = self.number_of(t) { return closed_len(n) }
         if is_param(t) || is_var(t) { OPEN_LEN | t as u64 } else { 0 }
     }
     /// What stands for the length of an array.
-    pub fn len_type(&self, len: u64) -> Tv { if len >= OPEN_LEN { len as Tv } else { self.number(len) } }
+    pub fn len_type(&self, len: u64) -> Tv { if is_open(len) { len as Tv } else { self.number(len) } }
     pub fn kind(&self, t: Tv) -> Option<Kind> { self.get(t).map(|d| d.kind) }
     pub fn as_struct(&self, t: Tv) -> Option<&Struct> {
         if t >= STRUCT && t < DEF { self.structs.get((t - STRUCT) as usize) } else { None }
@@ -776,18 +784,21 @@ impl<'s> Types<'s> {
 
     /// Can a part of it change behind a `&`, because a `Cell` or `RefCell` is in it, not only what an address in it leads to?
     /// The type has been laid out, so all structs in it are known.
-    pub fn holds_cell(&self, vars: &Vars, t: Tv) -> bool { self.has_cells && self.cell_in(vars, t, &mut vec![]) }
-    fn cell_in(&self, vars: &Vars, t: Tv, seen: &mut Vec<Tv>) -> bool {
+    pub fn holds_cell(&self, vars: &Vars, t: Tv) -> bool { self.has_cells && self.cell_in(vars, t, false, &mut vec![]) }
+    /// The same, or could there be one because a type in it is not known yet?
+    pub fn may_hold_cell(&self, vars: &Vars, t: Tv) -> bool { self.cell_in(vars, t, true, &mut vec![]) }
+    fn cell_in(&self, vars: &Vars, t: Tv, open: bool, seen: &mut Vec<Tv>) -> bool {
         let t = vars.settle(t);
+        if open && is_param(t) { return true }
         if let Some(s) = self.as_struct(t) {
             if instance::is_cell(s.sym, self.sigs) { return true }
             if is_box(s.sym) || seen.contains(&t) { return false }
             seen.push(t);
-            return self.fields_of(s).iter().any(|f| self.cell_in(vars, f.ty, seen));
+            return self.fields_of(s).iter().any(|f| self.cell_in(vars, f.ty, open, seen));
         }
         match self.get(t) {
-            Some(d) if d.kind.is_compound() => self.parts_of(d).iter().any(|p| self.cell_in(vars, *p, seen)),
-            Some(d) if d.kind == Kind::Array => self.cell_in(vars, d.elem, seen),
+            Some(d) if d.kind.is_compound() => self.parts_of(d).iter().any(|p| self.cell_in(vars, *p, open, seen)),
+            Some(d) if matches!(d.kind, Kind::Array | Kind::Slice) => self.cell_in(vars, d.elem, open, seen),
             _ => false,
         }
     }
@@ -850,7 +861,7 @@ impl<'s> Types<'s> {
         if words > 0 { return Layout { size: 8 * words, align: 8, scalars: words } }
         let e = self.layout(vars, d.elem);
         // Of a length that is not known, nothing is laid out.
-        let len = if d.len >= OPEN_LEN { 1 } else { d.len };
+        let len = if is_open(d.len) { 1 } else { d.len };
         if len == MOST_LEN { return TOO_MUCH }
         let times = |n: u64| n.saturating_mul(len).min(u64::MAX / 4);
         Layout { size: times(e.size), align: e.align, scalars: times(e.scalars) }
@@ -938,7 +949,7 @@ impl<'s> Types<'s> {
         }
         let e = self.layout(vars, d.elem);
         if e.scalars == 0 { return }
-        if d.len >= OPEN_LEN { return }
+        if is_open(d.len) { return }
         for i in 0..d.len as u32 { self.scalars(vars, d.elem, off + i * e.size as u32, out) }
     }
     pub fn scalars_of(&self, vars: &Vars, s: &Shape, off: u32, out: &mut Vec<(Ty, u32)>) {
@@ -984,7 +995,7 @@ impl<'s> Types<'s> {
             }
             let e = self.show(vars, d.elem);
             return match d.kind {
-                Kind::Array if d.len >= OPEN_LEN && !is_param(d.len as Tv) => format!("[{e}; _]"),
+                Kind::Array if is_open(d.len) && !is_param(d.len as Tv) => format!("[{e}; _]"),
                 Kind::Array => format!("[{e}; {}]", self.show(vars, self.len_type(d.len))),
                 Kind::Slice => format!("[{e}]"),
                 Kind::Ref => format!("&{e}"),
@@ -1010,6 +1021,7 @@ impl<'s> Types<'s> {
         if !is_std(sym) { self.indirect_uses.borrow_mut().push(sym) }
     }
 
+    pub fn indirectly_used(&self, is: impl FnMut(&SymId) -> bool) -> bool { self.indirect_uses.borrow().iter().any(is) }
     pub fn all_uses(&self) -> Vec<SymId> {
         let mut all = self.uses.clone();
         for a in self.indirect_uses.borrow().iter() { if !all.contains(a) { all.push(*a) } }
@@ -1086,7 +1098,7 @@ impl<'s> Types<'s> {
             }
             Type::Array(a) => {
                 let elem = self.resolve(&a.0, owner, at)?;
-                let len = match &a.1 { Len::Value(n) => (*n).min(MOST_LEN), other => { let t = self.numbered(other, USIZE, owner)?; self.length(t) } };
+                let len = match &a.1 { Len::Value(n) => closed_len(*n), other => { let t = self.numbered(other, USIZE, owner)?; self.length(t) } };
                 let known = a.0.open() == 0;
                 let t = self.def(Kind::Array, elem, len);
                 if known && Self::too_big(self.layout(&self.vars, t)) { return unsupported(TOO_BIG) }
@@ -1094,7 +1106,10 @@ impl<'s> Types<'s> {
             }
             Type::Tuple(parts) => {
                 let mut list = Vec::with_capacity(parts.len());
-                for p in parts { list.push(self.resolve(p, owner, at)?) }
+                for p in parts {
+                    let last = !list.is_empty() && list.len() + 1 == parts.len();
+                    list.push(self.resolve(p, owner, at).map_err(|e| match e { Report("unsized-value", m, n) if last => Report("unsupported", m, n), e => e })?);
+                }
                 self.sized(Kind::Tuple, &list, t.open() == 0)
             }
             Type::Option(part) => { let part = self.resolve(part, owner, at)?; self.sized(Kind::Option, &[part], t.open() == 0) }
@@ -1438,11 +1453,22 @@ impl<'s> Types<'s> {
             _ => false,
         }
     }
+    /// The parameters or the result of a type such as `fn(A) -> B`. It says nothing of their sizes.
+    fn taken(&mut self, t: &Type, owner: &str, at: At) -> Result<Tv, Trouble> {
+        match t {
+            Type::Param(_) | Type::Assoc(_) => self.any_size(t, owner, at),
+            Type::Tuple(parts) => {
+                let list = parts.iter().map(|p| if let Type::Param(_) | Type::Assoc(_) = p { self.any_size(p, owner, at) } else { self.resolve(p, owner, at) }).collect::<Result<Vec<_>, _>>()?;
+                self.sized(Kind::Tuple, &list, t.open() == 0)
+            }
+            _ => self.resolve(t, owner, at),
+        }
+    }
     /// What is written in `fn(A) -> B`, as arguments of that type.
     pub fn signature_args(&mut self, of: &crate::TraitRef, owner: &str, at: At) -> Result<Vec<Tv>, Trouble> {
         // Like a reference, it does not depend on what it is about.
         self.in_vec += 1;
-        let all: Result<Vec<Tv>, Trouble> = of.parts().map(|p| self.resolve(p, owner, at)).collect();
+        let all: Result<Vec<Tv>, Trouble> = of.parts().map(|p| self.taken(p, owner, at)).collect();
         self.in_vec -= 1;
         let mut all = all?;
         let binds = match self.new_lives(of) { Err(_) if self.no_lives => 0, n => n? };
@@ -1660,7 +1686,7 @@ impl<'s> Types<'s> {
     fn structure(&mut self, sym: SymId, args: Vec<Tv>) -> Result<Tv, Trouble> {
         if let Some(i) = self.structs.iter().position(|s| s.sym == sym && s.args == args) {
             match self.structs[i].state {
-                State::Broken => return Err(Trouble::Blocked),
+                State::Broken => return Err(self.why_broken(sym, &args)),
                 State::Done => return Ok(STRUCT + i as u32),
                 State::Busy | State::Later if self.in_vec > 0 => return Ok(STRUCT + i as u32),
                 State::Busy => return Err(Trouble::Cycle(sym)),
@@ -1672,11 +1698,17 @@ impl<'s> Types<'s> {
             self.later.push(i);
             return Ok(STRUCT + i as u32);
         }
-        match self.declare(sym, args) {
+        match self.declare(sym, args.clone()) {
             Ok(t) => Ok(t),
             Err(Fault::Field(_, Trouble::Cycle(at))) if at != sym => Err(Trouble::Cycle(at)),
-            Err(_) => Err(Trouble::Blocked),
+            Err(_) => Err(self.why_broken(sym, &args)),
         }
+    }
+    /// The declaration of a struct says itself what is wrong with it, but not that these arguments are, as in `W<bool>`
+    /// for a `struct W<I: Iterator> { next: I::Item }`.
+    #[cold]
+    fn why_broken(&mut self, sym: SymId, args: &[Tv]) -> Trouble {
+        match self.unmet(sym, self.bounds_of(sym), args) { Some(m) => Report("missing-trait", m, None), None => Trouble::Blocked }
     }
 
     /// A type that is met as an argument or the like, and may now be needed with its size: whatever of it

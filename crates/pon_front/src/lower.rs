@@ -481,7 +481,7 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
             tt.frame.of.filter(|&s| is_std(s)).map(|s| if tracks(tt.sigs.name(s)) { Pos::CALLER } else { Pos::LIBRARY })
         };
         Lower {
-            ascii: fixed_pos.is_none() && p.lx.src.is_ascii() && !p.lx.src.contains(&b'\t'), assume: if c.passes_mut { ASG } else { 0 },
+            ascii: fixed_pos.is_none() && p.lx.src.is_ascii() && !p.lx.src.contains(&b'\t'), assume: if c.passes_mut { ASG } else { 0 } | if c.vars.3.get() { CF } else { 0 },
             fixed_pos,
             homes: List::filled(Place::Zero, c.decls.len()),
             insts: List::with_room(n + n / 4 + 4),
@@ -1553,6 +1553,7 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
             // Copy the first element to the others.
             let first = Self::element(p, e, 0);
             self.expr_into(id, first, elem);
+            if e.size == 0 { return }
             if d.len * e.scalars <= SHORT {
                 for i in 1..d.len { self.copy(first, Self::element(p, e, i), elem) }
             } else {

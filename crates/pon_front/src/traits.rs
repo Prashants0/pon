@@ -157,7 +157,7 @@ impl<'s> Types<'s> {
             return Some(if parts == old { t } else { self.compound(d.kind, &parts) });
         }
         let elem = self.frozen(d.elem)?;
-        if d.kind == Kind::Array && d.len >= OPEN_LEN && is_var(d.len as Tv) { return None }
+        if d.kind == Kind::Array && is_open(d.len) && is_var(d.len as Tv) { return None }
         Some(if elem == d.elem { t } else { self.def(d.kind, elem, d.len) })
     }
 
@@ -356,6 +356,8 @@ impl<'s> Types<'s> {
                 if let Some(i) = old { return Ok(PARAM + i as u32) }
                 let shown = format!("<{} as {}>::{name}", self.show(&self.vars, is.args[0]), self.show_trait(is));
                 let assoc = self.trait_sig(is.of).and_then(|s| s.assoc.iter().find(|a| &*a.name == name));
+                // It is kept for longer than the variables that led to it.
+                let is = &Trait { of: is.of, args: is.args.iter().map(|a| self.frozen(*a).unwrap_or(*a)).collect() };
                 self.params.push(Param { name: shown, number: NO_NUMBER, known: 0, of: Some((is.clone(), name.into())), hidden: None, lives: 0, number_type: None, loose: assoc.is_some_and(|a| a.loose) });
                 let t = PARAM + self.params.len() as u32 - 1;
                 let bounds = assoc.map_or(&[][..], |a| &a.bounds);

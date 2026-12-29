@@ -1363,7 +1363,7 @@ fn flatten_hint(outer: (usize, Option<usize>), front: (usize, Option<usize>), ba
     (low, high)
 }
 pub struct FlatMap<I, U: IntoIterator, F> { of: Option<I>, f: F, front: Option<U::IntoIter>, back: Option<U::IntoIter> }
-impl<I: Clone, U: IntoIterator, F: Clone> Clone for FlatMap<I, U, F> where U::IntoIter: Clone { fn clone(&self) -> Self { FlatMap { of: self.of.clone(), f: self.f.clone(), front: self.front.clone(), back: self.back.clone() } } }
+impl<I: Clone, U: Clone + IntoIterator, F: Clone> Clone for FlatMap<I, U, F> where U::IntoIter: Clone { fn clone(&self) -> Self { FlatMap { of: self.of.clone(), f: self.f.clone(), front: self.front.clone(), back: self.back.clone() } } }
 impl<I: Iterator, U: IntoIterator, F: FnMut(I::Item) -> U> Iterator for FlatMap<I, U, F> {
     type Item = U::Item;
     fn next(&mut self) -> Option<U::Item> {
@@ -1959,6 +1959,7 @@ impl<'a, T> DoubleEndedIterator for RChunks<'a, T> {
 }
 impl<T> ExactSizeIterator for RChunks<'_, T> {}
 pub struct ChunkBy<'a, T, P> { of: &'a [T], same: P }
+impl<T, P: Clone> Clone for ChunkBy<'_, T, P> { fn clone(&self) -> Self { ChunkBy { of: self.of, same: self.same.clone() } } }
 impl<'a, T, P: FnMut(&T, &T) -> bool> Iterator for ChunkBy<'a, T, P> {
     type Item = &'a [T];
     fn next(&mut self) -> Option<&'a [T]> {

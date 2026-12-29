@@ -488,8 +488,8 @@ impl<'s> Flow<'_, '_, 's> {
     /// The type that a trait says is called `name`, and its regions, if those of the trait's arguments are `runs`.
     fn projected(&mut self, is: Trait, runs: &[Vec<u32>], name: &str, at: (u32, u32), depth: u32) -> (Tv, Vec<u32>) {
         let Ok(t) = self.tt.project(is.clone(), name) else {
-            // What is wrong with an `impl` is reported there.
-            if let Answer::Yes(Reason::Impl(sym, _)) = self.tt.ask(&is, 0) && !self.tt.sigs.fits(sym) { self.tt.blocked = true }
+            // What is wrong with an `impl` is reported there, also that the type lacks another trait which that one asks for.
+            self.tt.blocked |= match self.tt.ask(&is, 0) { Answer::Yes(Reason::Impl(sym, _)) => !self.tt.sigs.fits(sym), Answer::No => true, _ => false };
             self.unknown(at);
             return (ERR, vec![]);
         };

@@ -11,18 +11,6 @@ found/sa09 on purpose, as sa08
 found/sb03 on purpose, as sa08
 found/sb04 on purpose, as sa08; x * x for `powf(x, 2.0)` is still to come, because it is faster
 found/hv01 lifetimes, being repaired
-found/ka01 constants and paths, being repaired
-found/ka02 constants and paths, being repaired
-found/ka03 constants and paths, being repaired
-found/ka04 constants and paths, being repaired
-found/ka05 constants and paths, being repaired
-found/ka06 constants and paths, being repaired
-found/ka07 constants and paths, being repaired
-found/ka08 constants and paths, being repaired
-found/ka09 constants and paths, being repaired
-found/ka10 constants and paths, being repaired
-found/ka15 constants and paths, being repaired
-found/ka16 constants and paths, being repaired
 found/kb02 names in modules, being repaired
 found/kb03 names in modules, being repaired
 found/kb04 names in modules, being repaired
@@ -64,17 +52,42 @@ found/zb04 patterns that may not match, being repaired
 found/zb05 names of the library, being repaired
 found/zb07 lifetimes, being repaired
 found/zb08 associated types of two traits, being repaired
-found/kg01 lifetimes, being repaired
-found/kg02 lifetimes, being repaired
-found/kg03 lifetimes, being repaired
-found/kg04 lifetimes, being repaired
 found/kg05 lifetimes, being repaired
 found/kg06 lifetimes, being repaired
 found/kg07 lifetimes, being repaired
 found/kg08 lifetimes, being repaired
 found/kg09 lifetimes, being repaired
-found/yd01 the place of a panic, being repaired
-found/yd02 the place of a panic, being repaired
-found/yd03 the place of a panic, being repaired
-found/yd04 how many types a program may have, being repaired
 found/sa11 a range in parentheses as an index, being repaired
+found/sa12 a range in parentheses as an index, being repaired
+found/ks01 constants, being repaired
+found/ks02 constants, being repaired
+found/ks03 constants, being repaired
+found/ks07 constants, being repaired
+found/ks08 constants, being repaired
+found/ks09 constants, being repaired
+found/ks10 constants, being repaired
+found/ks11 constants, being repaired
+found/ks04 on purpose: a lint of rustc about calculations that always fail
+found/ks05 on purpose: a lint of rustc about calculations that always fail
+found/ks06 on purpose: a lint of rustc about calculations that always fail
+found/kn01 lifetimes, being repaired
+found/kn02 lifetimes, being repaired
+found/kn03 lifetimes, being repaired
+found/kn04 lifetimes, being repaired
+found/ue02 cleanup on panics, being repaired
+found/ue04 cleanup on panics, being repaired
+found/ue06 cleanup on panics, being repaired
+found/ue07 cleanup on panics, being repaired
+found/ue08 cleanup on panics, being repaired
+found/ue09 cleanup on panics, being repaired
+found/ue10 cleanup on panics, being repaired
+found/ue11 cleanup on panics, being repaired
+found/ue12 cleanup on panics, being repaired
+found/ue13 cleanup on panics, being repaired
+found/ue14 cleanup on panics, being repaired
+found/ue15 cleanup on panics, being repaired
+found/ue16 cleanup on panics, being repaired
+found/ue17 cleanup on panics, being repaired
+found/ue18 cleanup on panics, being repaired
+found/ue19 cleanup on panics, being repaired
+found/ue21 cleanup on panics, being repaired
