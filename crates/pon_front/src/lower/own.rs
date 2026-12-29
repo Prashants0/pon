@@ -480,6 +480,7 @@ impl Lower<'_, '_, '_> {
         if self.has_own(t, Known::Clone) { let (p, t) = self.ask_trait(Known::Clone, "clone", t, &[from], None); return self.copy(p, to, t) }
         match self.tt.get(t) {
             Some(d) if d.kind == Kind::Array => {
+                let old = self.clone_pos.replace(Pos::LIBRARY);
                 let e = self.layout(d.elem);
                 if matches!((from, to), (Place::Locals(_), _) | (_, Place::Locals(_))) || d.len <= 4 {
                     for i in 0..d.len { self.clone_value(Self::element(from, e, i), Self::element(to, e, i), d.elem) }
@@ -489,16 +490,37 @@ impl Lower<'_, '_, '_> {
                         l.clone_value(from, to, d.elem);
                     });
                 }
+                self.clone_pos = old;
             }
-            Some(d) if d.kind.is_compound() => self.clone_fields(from, to, t),
-            Some(d) => { let v = self.view_at(from, t); self.clone_list(v, to, d.elem) }
-            None if matches!((from, to), (Place::Locals(_), _) | (_, Place::Locals(_))) => self.clone_fields(from, to, t),
+            Some(d) if d.kind.is_compound() => {
+                let old = self.clone_pos.replace(Pos::LIBRARY);
+                self.clone_fields(from, to, t);
+                self.clone_pos = old;
+            }
+            Some(d) => {
+                let old = self.clone_pos.replace(Pos::LIBRARY);
+                let v = self.view_at(from, t);
+                self.clone_list(v, to, d.elem);
+                self.clone_pos = old;
+            }
+            None if matches!((from, to), (Place::Locals(_), _) | (_, Place::Locals(_)))
+                && !self.derived_custom_clone(t) => self.clone_fields(from, to, t),
             None => {
+                let from = self.in_memory(from, t);
+                let out = if matches!(to, Place::Locals(_)) { self.new_slot(t) } else { to };
                 let callee = self.helper_of(t, Helper::Clone);
-                let args = vec![self.address(to), self.address(from)];
+                let args = vec![self.address(out), self.address(from)];
                 self.run(callee, args, Ty::Unit);
+                if out != to { self.copy(out, to, t) }
             }
         }
+    }
+    /// Does `t` derive `Clone` over a field with a custom `Clone` impl (such as `RefCell`)?
+    fn derived_custom_clone(&self, t: Tv) -> bool {
+        !self.sigs.check_only
+            && self.tt.custom(&self.c.vars, t, Known::Clone)
+            && self.tt.as_struct(t).is_some_and(|s| !is_std(s.sym)
+                && matches!(self.sigs.signature(s.sym), Some(Sig::Struct(d)) if d.clone_at.1 > 0))
     }
     /// Is `clone` of it nothing but a copy?
     pub(super) fn copies(&self, t: Tv) -> bool { !self.tt.owns(&self.c.vars, t) && !self.tt.custom(&self.c.vars, t, Known::Clone) }
@@ -537,10 +559,12 @@ impl Lower<'_, '_, '_> {
         let new = Place::Ptr(self.new_local(Ty::Usize), 0);
         let at = self.word(to, 0);
         if let Place::Ptr(l, _) = new { self.emit(Inst::Set(l, at)); }
+        let prev_clone = self.clone_pos.take();
         self.each(Held::Num(0), self.held(v.len), |l, i| {
             let (from, to) = (l.at_index(v.at, i, e), l.at_index(new, i, e));
             l.clone_value(from, to, elem);
         });
+        self.clone_pos = prev_clone;
     }
     /// The words of a vector with memory for as many elements as it has.
     pub(super) fn set_words(&mut self, to: Place, at: Value, len: Value, e: Layout) {

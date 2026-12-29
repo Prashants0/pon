@@ -57,6 +57,7 @@ macro_rules! memory {
             Raw { name: "c_readdir", args: &[USIZE], ret: USIZE, what: Do::C(CFn::Readdir) },
             Raw { name: "c_closedir", args: &[USIZE], ret: I32, what: Do::C(CFn::Closedir) },
             Raw { name: "c_fchmod", args: &[I32, I32], ret: I32, what: Do::C(CFn::Fchmod) },
+            Raw { name: "c_lseek", args: &[I32, I64, I32], ret: I64, what: Do::C(CFn::Lseek) },
             Raw { name: "c_ftruncate", args: &[I32, I64], ret: I32, what: Do::C(CFn::Ftruncate) },
             Raw { name: "c___fcntl", args: &[I32, I32, USIZE], ret: I32, what: Do::C(CFn::Fcntl) },
             Raw { name: "c_clock_gettime", args: &[I32, USIZE], ret: I32, what: Do::C(CFn::ClockGetTime) },

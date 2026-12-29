@@ -643,13 +643,15 @@ impl<'s> Types<'s> {
     /// which programs can see. 1: `size_hint` is right, so there is room for all from the start. 2: `zip` takes the
     /// items by number, so it knows of the end of one before it takes from the other. 4: the program makes the items.
     /// Of any type, 8: it has no bytes in Rust. 16: `next` lets go of one inner iterator before it makes the next one,
-    /// while `try_fold` and all that is made of it do so afterwards, and that can be seen.
+    /// while `try_fold` and all that is made of it do so afterwards, and that can be seen. 32: it can change behind a `&`,
+    /// so nobody may be given the address of a copy.
     pub fn kind_of(&self, vars: &Vars, t: Tv) -> u64 {
         let t = vars.settle(t);
-        self.iterator_kind(t) | if self.is_weightless(vars, t) { 8 } else { 0 } | if self.flattens(vars, t) { 16 } else { 0 }
+        self.iterator_kind(t) | if self.is_weightless(vars, t) { 8 } else { 0 } | if self.flattens(vars, t) { 16 } else { 0 } | if self.holds_cell(vars, t) { 32 } else { 0 }
     }
     /// Only what says that a value with a `drop` is still there takes room in it.
     fn is_weightless(&self, vars: &Vars, t: Tv) -> bool {
+        if self.is_unsized(t) { return false }
         if self.layout(vars, t).size == 0 { return true }
         if let Some(s) = self.as_struct(t) { return !s.object && s.variants.is_none_or(|(from, to)| to - from < 2) && self.fields_of(s).iter().all(|f| self.is_weightless(vars, vars.settle(f.ty))) }
         self.get(t).is_some_and(|d| match d.kind { Kind::Array => self.is_weightless(vars, vars.settle(d.elem)), Kind::Tuple => self.parts_of(d).iter().all(|p| self.is_weightless(vars, vars.settle(*p))), _ => false })
@@ -1189,11 +1191,6 @@ impl<'s> Types<'s> {
             let name = self.sigs.name(sym);
             if instance::is_std(sym) && matches!(name, "Cell" | "RefCell" | "Ref" | "RefMut") { return Err(Report("unsupported", format!("`{name}` with something in it that has no fixed size is not supported; put that in a `Box`"), None)) }
             return Err(self.no_size(t));
-        }
-        let is_box = is_box(sym);
-        if (is_box || is_std(sym) && self.sigs.name(sym) == "Rc") && let Some(&arg) = args.first()
-            && let Some(s) = self.as_struct(self.vars.find(arg)) && is_std(s.sym) && matches!(self.sigs.name(s.sym), "Path" | "OsStr") {
-            return Err(Report("unsupported", format!("the unsized target in `{}<{}>` is not supported", self.sigs.name(sym), self.sigs.name(s.sym)), None));
         }
         self.with(sym, args)
     }
@@ -1799,6 +1796,16 @@ impl<'s> Types<'s> {
         fine
     }
 
+    /// The same for those that were met since there were so many, also while something else is being declared: who uses a
+    /// constant looks into its value.
+    fn complete_since(&mut self, since: usize) -> Result<(), Trouble> {
+        let mut fine = true;
+        while self.later.len() > since && let Some(j) = self.later.pop() {
+            if self.structs[j].state == State::Later { fine &= self.declare(self.structs[j].sym, self.structs[j].args.clone()).is_ok() }
+        }
+        if fine { Ok(()) } else { Err(Trouble::Blocked) }
+    }
+
     /// Is `chain` too much? Then the declaration at the start of the chain says so.
     fn deep(&mut self, chain: u32) -> bool {
         self.too_deep |= chain > MAX_CHAIN;
@@ -1823,7 +1830,7 @@ impl<'s> Types<'s> {
                     return Some(d);
                 }
                 // Rust knows the numbers of an enum before all of them are.
-                if let (Trouble::Cycle(_), Some(at)) = (&t, at.get(i)) { return Some(diag("unsupported", at.ty.0, at.ty.1, "a number that depends on the enum itself is not supported".into())) }
+                if let (Trouble::Cycle(_), Some(at)) = (&t, at.get(i)) { return Some(diag("unsupported", at.ty.0, at.ty.1, "a number that depends on the enum itself is not supported; write the numeric value directly or use a separate `const`".into())) }
                 (i, t)
             }
         };
@@ -2029,10 +2036,24 @@ impl<'s> Types<'s> {
             Err(_) => Err(Trouble::Blocked),
         }
     }
+    /// What this gives, and everything that it uses, also what was used before.
+    pub fn apart<T>(&mut self, f: impl FnOnce(&mut Self) -> T) -> (T, Vec<SymId>) {
+        // A constant that is known already would not say again what it depends on.
+        let busy = self.consts.iter().filter(|c| c.1 != State::Done).copied().collect();
+        let consts = std::mem::replace(&mut self.consts, busy);
+        let outer = (std::mem::take(&mut self.uses), self.indirect_uses.take());
+        let r = f(self);
+        let uses = self.all_uses();
+        (self.uses, self.consts) = (outer.0, consts);
+        self.indirect_uses.replace(outer.1);
+        (r, uses)
+    }
     fn evaluate(&mut self, sym: SymId) -> Result<(Tv, u64), Trouble> {
         let sigs = self.sigs;
         let Some(Sig::Const(c)) = sigs.signature(sym) else { return Err(Trouble::Blocked) };
+        let since = self.later.len();
         let t = match constant_type(&c.ty) { Some(t) => t, None => self.resolve(&c.ty, "", At::Fn)? };
+        self.complete_since(since)?;
         match &c.value {
             ConstValue::Bits(b) => Ok((t, *b)),
             ConstValue::Text(s) => consts::value(self, s, t, (crate::owner(sigs.name(sym)), sym)).map(|v| (t, v)).map_err(|e| e.1),
@@ -2047,7 +2068,9 @@ impl<'s> Types<'s> {
         // Its `impl` lacks it.
         if !sig.fixed.as_ref().is_some_and(|f| f.text.contains('=')) { return Err(Trouble::Blocked) }
         self.used(f);
+        let since = self.later.len();
         let t = self.inside(f, env.clone(), |tt| tt.resolve(&sig.ret, "", At::Fn))?;
+        self.complete_since(since)?;
         let Some(sym) = self.made_for(f, &env) else { return Err(Trouble::Blocked) };
         let found = self.sigs.worth(sym, |m| m.value_of(sym, self, t)).map_err(Stop::trouble)?;
         for u in &found.uses { self.used(*u) }
@@ -2133,7 +2156,7 @@ fn constant_type(t: &Type) -> Option<Tv> {
 }
 
 pub const TOO_DEEP: &str = "this is built from too many levels of other declarations";
-pub const TOO_BIG: &str = "values of more than 1 GB are not supported";
+pub const TOO_BIG: &str = "values of more than 1 GB are not supported; allocate large buffers on the heap with `Vec` instead";
 
 pub const SEND: u8 = 1;
 pub const SYNC: u8 = 2;

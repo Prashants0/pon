@@ -14,6 +14,7 @@ pub fn all(report: Option<u32>) -> Vec<(Runtime, CompiledFn)> {
         (Runtime::PanicBounds, panic_bounds(report)),
         (Runtime::PrintBytes, print_bytes()),
         (Runtime::PrintError, print_error()),
+        (Runtime::Abort, abort()),
         (Runtime::PrintF64, print_float(FORMAT_F64)),
         (Runtime::PrintF32, print_float(FORMAT_F32)),
         (Runtime::PanicBytes, panic_bytes(report)),
@@ -115,6 +116,21 @@ fn start() -> CompiledFn {
     a.0
 }
 
+fn abort() -> CompiledFn {
+    let mut a = Asm::default();
+    a.put(&[stp_pre(FP, LR, SP, -16), add_imm(true, FP, SP, 0)]);
+    // signal(SIGABRT, SIG_DFL)
+    a.put(&[movz(false, 0, 6, 0), movz(true, 1, 0, 0)]);
+    a.import(Import::C(CFn::Signal));
+    // kill(getpid(), SIGABRT): end with signal 6 without libc::abort flushing C stdout.
+    a.import(Import::C(CFn::Getpid));
+    a.put(&[movz(false, 1, 6, 0)]);
+    a.import(Import::C(CFn::Kill));
+    a.import(Import::C(CFn::Abort));
+    a.put(&[brk(1)]);
+    a.0
+}
+
 /// Room for four arguments of dprintf; the position goes to the first three.
 fn panic_frame(a: &mut Asm) {
     a.put(&[stp_pre(FP, LR, SP, -16), add_imm(true, FP, SP, 0), sub_imm(true, SP, SP, 48)]);
@@ -132,6 +148,7 @@ fn panic_frame(a: &mut Asm) {
     a.address(3, Target::FileName);
     let done = a.skip(B);
     a.land(library);
+    a.put(&[movz(false, 1, 1, 0)]);
     a.text(3, "library/pon");
     a.land(done);
     a.put(&[str_x(3, SP, 0), str_x(1, SP, 1), str_x(2, SP, 2)]);

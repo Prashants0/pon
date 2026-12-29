@@ -349,7 +349,7 @@ impl<'a> Parser<'a> {
         let base = self.tmp.len();
         let mut up = self.up(CF, &[of]);
         while self.lx.tok != T::RBrace && !self.fatal {
-            if self.lx.tok == T::Hash { self.stop_unsupported("attributes are not supported here"); }
+            if self.lx.tok == T::Hash { self.stop_unsupported("attributes are not supported here; move `#[allow(..)]` to the enclosing function (other attributes have no replacement)"); }
             while self.lx.tok == T::OuterDoc { self.lx.next() }
             let p = self.pattern(true);
             let mut guard = NONE;
@@ -544,7 +544,7 @@ impl<'a> Parser<'a> {
                 self.extra.extend(&parts);
                 pat(self.extra.len() as u32 - n.b, n.b, if n.kind == K::Tuple { P::Tuple } else { P::List })
             }
-            K::Path | K::Field | K::Index | K::Deref => {
+            K::Path | K::Field | K::Index | K::Part | K::Deref => {
                 *count += 1;
                 let name = [start, end, *count];
                 let v = self.mk(K::Path, 0, start, end, name, Up { flags: 0, depth: 0 });

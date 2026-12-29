@@ -111,6 +111,7 @@ pub enum K {
     Part,
     /// `a..b`, as in Part.
     Range,
+    /// `*a`. With LENT, `a` is the generated Deref call and `b` its implicit borrow.
     Deref,
     /// `&a`; `op` is `PASS_MUT` for `&mut`. The checker adds other `PASS` flags.
     Ref,
@@ -625,6 +626,7 @@ impl<'a> Parser<'a> {
         if self.lx.tok != T::OuterDoc { return self.plain_stmt() }
         let (s, e) = (self.lx.start, self.lx.end);
         while self.lx.tok == T::OuterDoc { self.lx.next() }
+        let discards = self.lx.tok == T::Underscore;
         let (id, tail) = match self.lx.tok {
             T::RBrace | T::Semi => (self.err(s, e), false),
             _ => self.plain_stmt(),
@@ -636,7 +638,7 @@ impl<'a> Parser<'a> {
             n.kind,
             K::Let | K::Bind | K::Path | K::Call | K::If | K::Match | K::While | K::For | K::Loop | K::Block | K::Print | K::Assert | K::AssertCmp | K::Panic
         );
-        if !unit || n.flags & PAREN != 0 {
+        if !unit || discards || n.flags & PAREN != 0 {
             let msg = "a doc comment is not allowed here; use a plain comment".into();
             let fix = self.src(s, e).starts_with(b"//").then(|| Fix {
                 description: "use a plain comment".into(), start: s, end: s + 3, replacement: "//".into(),
@@ -907,7 +909,7 @@ impl<'a> Parser<'a> {
                 let rhs = self.expr(1);
                 let end = self.nodes[rhs as usize].end;
                 if t == T::Eq && matches!(self.nodes[lhs as usize].kind, K::Tuple | K::Array) { lhs = self.assign_parts(lhs, rhs); continue }
-                if !matches!(self.nodes[lhs as usize].kind, K::Path | K::Field | K::Index | K::Deref) {
+                if !matches!(self.nodes[lhs as usize].kind, K::Path | K::Field | K::Index | K::Part | K::Deref) {
                     if self.nodes[lhs as usize].kind != K::Err {
                         let e = self.nodes[lhs as usize].end;
                         self.soft("invalid-assignment", start, e, "only a variable, a field or an element can be assigned to".into(), None);
@@ -1112,7 +1114,7 @@ impl<'a> Parser<'a> {
                     self.in_cond = cond;
                     self.expect(T::RBracket, "`]`");
                     let r = self.nodes[i as usize];
-                    e = if r.kind == K::Range && r.flags & PAREN == 0 {
+                    e = if r.kind == K::Range {
                         // Checking the ends branches.
                         let up = self.up(CF, &[e, i]);
                         self.mk(K::Part, r.op, start, self.lx.prev_end, [e, r.a, r.b], up)
@@ -1403,9 +1405,15 @@ impl<'a> Parser<'a> {
                 }
             }
             T::Match => self.match_expr(),
-            T::Const => self.stop_unsupported("`const` blocks are not supported"),
+            T::Const => self.stop_unsupported("`const` blocks are not supported; declare a `const NAME: T = ..;` item or write the expression directly"),
             T::OtherKw => {
-                let m = format!("`{}` is not supported", String::from_utf8_lossy(text(&self.lx)));
+                let w = text(&self.lx);
+                let m: std::borrow::Cow<'static, str> = match w {
+                    b"unsafe" => "`unsafe` is not supported; Pon has no unsafe code and no replacement for it".into(),
+                    b"async" | b"await" => "`async` is not supported; Pon has no async runtime, so write ordinary synchronous functions instead".into(),
+                    b"extern" => "`extern` is not supported; Pon has no FFI or C ABI, so there is no replacement".into(),
+                    _ => format!("`{}` is not supported", String::from_utf8_lossy(w)).into(),
+                };
                 self.stop_unsupported(&m)
             }
             T::Underscore => {
@@ -1488,7 +1496,7 @@ impl<'a> Parser<'a> {
                     let x = String::from_utf8_lossy(suffix);
                     let known = matches!(suffix, b"f16" | b"f128");
                     let code = if known { "unsupported" } else { "bad-literal" };
-                    let m = if known { format!("type `{x}` is not supported") } else { format!("`{x}` is not a number suffix") };
+                    let m = if known { format!("type `{x}` is not supported; use f32 or f64") } else { format!("`{x}` is not a number suffix") };
                     self.soft(code, start, end, m, None);
                     return self.err(start, end);
                 }
@@ -1828,7 +1836,19 @@ impl<'a> Parser<'a> {
                 let bang = self.lx.end;
                 self.lx.next();
                 skip_group(&mut self.lx);
-                let m = format!("macro `{}!` is not supported", String::from_utf8_lossy(name));
+                let m = match name {
+                    b"debug_assert" => "macro `debug_assert!` is not supported; there is no debug-only check (`assert!` also runs in `--release`)".into(),
+                    b"debug_assert_eq" => "macro `debug_assert_eq!` is not supported; there is no debug-only check (`assert_eq!` also runs in `--release`)".into(),
+                    b"debug_assert_ne" => "macro `debug_assert_ne!` is not supported; there is no debug-only check (`assert_ne!` also runs in `--release`)".into(),
+                    b"format_args" => "macro `format_args!` is not supported; use `format!`, `write!` or `writeln!` instead".into(),
+                    b"include_str" => "macro `include_str!` is not supported; use a string literal or `std::fs::read_to_string` instead".into(),
+                    b"include_bytes" => "macro `include_bytes!` is not supported; use a byte string literal `b\"..\"` or `std::fs::read` instead".into(),
+                    b"cfg" => "macro `cfg!` is not supported; only `#[cfg(test)]` on items is supported, so there is no expression replacement".into(),
+                    b"env" | b"option_env" => format!("macro `{}!` is not supported; read environment variables at run time with `std::env::var` instead", String::from_utf8_lossy(name)),
+                    b"thread_local" => "macro `thread_local!` is not supported; Pon is single-threaded, so pass `&mut` or use a local variable instead".into(),
+                    b"compile_error" => "macro `compile_error!` is not supported; there is no replacement".into(),
+                    _ => format!("macro `{}!` is not supported", String::from_utf8_lossy(name)),
+                };
                 self.soft("unsupported", start, bang, m, None);
                 return self.err(start, self.lx.prev_end);
             }
@@ -2126,7 +2146,7 @@ impl<'a> Parser<'a> {
             b'\\' => match unescape(&s[at..]) {
                 Ok((c, n)) => {
                     let bad = match c {
-                        Some('\0') => "NUL characters are not supported in strings",
+                        Some('\0') => "NUL characters are not supported in strings; use a byte string `b\"..\\0\"` or `Vec<u8>` instead",
                         Some('{' | '}') if format => "write braces as `{{` and `}}`, not as escapes",
                         _ => "",
                     };
@@ -2301,7 +2321,7 @@ fn spec(s: &str, at: u32) -> Result<Hole, &'static str> {
         (None, _) => {}
         (Some('?'), None) => f.debug = true,
         (Some(c @ ('x' | 'X' | 'o' | 'b' | 'e' | 'E')), None) => f.radix = c as u8,
-        (Some('x' | 'X'), Some('?')) => return Err("`{:x?}` is not supported"),
+        (Some('x' | 'X'), Some('?')) => return Err("`{:x?}` is not supported; use `{:?}`, or format each number with `{:x}`"),
         _ => return Err("this format is not known; there are `{}`, `{:?}`, `{:#?}`, `{:>8}`, `{:08.3}`, `{:#x}`, `{:>width$}` and their combinations"),
     }
     h.spec = f;

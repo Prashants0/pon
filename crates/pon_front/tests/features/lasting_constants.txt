@@ -70,7 +70,7 @@ ok | const fn id(x: &&i32) -> i32 { **x } const X: i32 = id(&{ let a = &3; a });
 unsupported | const fn id(x: &i32) -> &i32 { x } const fn g() -> i32 { 7 } const X: &i32 = id(&if g() == 7 { 1 } else { 2 }); fn main() { println!("{X}"); }
 unsupported | const fn id(x: &i32) -> &i32 { x } const X: &i32 = id(&match 1 { 1 => 2, _ => 3 }); fn main() { println!("{X}"); }
 rust unsupported | const fn id(x: &i32) -> &i32 { x } const X: &i32 = id(&{ const K: i32 = 4; K }); fn main() { println!("{X}"); }
-rust unsupported | const fn id(x: &i32) -> &i32 { x } const X: &i32 = id(&'a: { 4 }); fn main() { println!("{X}"); }
+ok | const fn id(x: &i32) -> &i32 { x } const X: &i32 = id(&'a: { 4 }); fn main() { println!("{X}"); }
 unsupported | const fn id(x: &i32) -> &i32 { x } const X: &i32 = id(&'a: { if false { break 'a 3 } 4 }); fn main() { println!("{X}"); }
 unsupported | const fn id(x: &bool) -> &bool { x } const X: &bool = id(&(true && false)); fn main() { println!("{X}"); }
 ok | const fn id(x: &i32) -> &i32 { x } static X: &i32 = id(&{ let mut a = [1, 2]; a[0] = 3; 5 }); fn main() { println!("{X}"); }

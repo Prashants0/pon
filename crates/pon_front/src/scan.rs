@@ -310,7 +310,7 @@ fn read<'a>(src: &'a str, library: bool, mods: Option<&'a Modules>) -> Result<Sc
     s.items(None, false);
     // Each function has its own copy of the tables that it uses, so an address tells which function it is.
     if let Some(i) = s.items.iter().find(|i| matches!(&i.sig, Sig::Const(c) if c.place)) && src.contains("ptr::eq") {
-        s.diags.push(diag("unsupported", i.start, i.start + 6, "a `static` is not supported in a program that compares addresses with `ptr::eq`".into()));
+        s.diags.push(diag("unsupported", i.start, i.start + 6, "a `static` is not supported in a program that compares addresses with `ptr::eq`; use a local variable or compare values instead".into()));
     }
     if !s.only.is_empty() && mods.is_none() { s.known_to_tests() }
     if s.draft.modules.len() > 1 && mods.is_none() {
@@ -446,7 +446,7 @@ impl<'a> Scanner<'a> {
                 self.diags.push(diag("bad-attribute", s, e, "`#[non_exhaustive]` belongs on structs and enums".into()));
             }
             if attrs.deprecated && (kind == Start::Impl || owner.is_some_and(|o| o.block == Block::Impl)) {
-                self.diags.push(diag("unsupported", start, start + 1, "`#[deprecated]` is not supported on `impl` blocks, nor on what is in one for a trait".into()));
+                self.diags.push(diag("unsupported", start, start + 1, "`#[deprecated]` is not supported on `impl` blocks, nor on what is in one for a trait; leave it out or put it on the type".into()));
             }
             let found = match kind {
                 Start::Fn | Start::ConstFn => {
@@ -465,7 +465,10 @@ impl<'a> Scanner<'a> {
                 }
                 Start::Struct | Start::Enum => {
                     let (mut name, mods) = ((0, 0), self.at());
-                    item::struct_decl(&mut self.lx, &mut self.diags, kind == Start::Enum, &attrs, mods, &mut name, &mut vec![]).map(|s| (name, 0, Sig::Struct(s)))
+                    item::struct_decl(&mut self.lx, &mut self.diags, kind == Start::Enum, &attrs, mods, &mut name, &mut vec![]).map(|mut s| {
+                        if let Some((nl, col)) = attrs.clone_at { s.clone_at = (line.saturating_sub(nl + 1), col) }
+                        (name, 0, Sig::Struct(s))
+                    })
                 }
                 // With type parameters around it, its value may be another one for each type, and with lifetimes its type. And others than `B<f64>` do
                 // not have what stands in `impl B<f64>`.
@@ -663,7 +666,7 @@ impl<'a> Scanner<'a> {
         lx.next();
         let mut scope = Scope { mods, strict: true, ..Scope::inside(Some(owner.name), owner.around.map(|a| &**a)) };
         if owner.block == Block::Own { diags.push(diag("unsupported", at.0, at.1, "types inside `impl` are only for traits; declare it outside".into())); return false }
-        if lx.tok == T::Lt { diags.push(diag("unsupported", at.0, at.1, "associated types with parameters are not supported".into())); return false }
+        if lx.tok == T::Lt { diags.push(diag("unsupported", at.0, at.1, "associated types with parameters are not supported; put the parameter on the trait or method instead".into())); return false }
         let what = if owner.block == Block::Impl {
             if lx.tok != T::Eq { diags.push(item::unexpected(lx, "`=` and a type")); return false }
             lx.next();
@@ -678,7 +681,7 @@ impl<'a> Scanner<'a> {
                 lx.next();
                 if bounds(lx, diags, &mut scope, 0, &mut list, Some(&this)).is_none() { return false }
             }
-            if lx.tok == T::Eq { diags.push(diag("unsupported", lx.start, lx.end, "defaults for associated types are not supported".into())); return false }
+            if lx.tok == T::Eq { diags.push(diag("unsupported", lx.start, lx.end, "defaults for associated types are not supported; remove `= ..` and write `type Name = ..;` in each `impl`".into())); return false }
             Associated::Bounds(AssocSig { name: name.into(), bounds: list, loose: !scope.gen_.loose.is_empty(), lives: scope.gen_.lasting.iter().map(|l| l.1).collect() })
         };
         if lx.tok != T::Semi { diags.push(item::unexpected(lx, "`;`")); return false }
@@ -819,7 +822,7 @@ impl<'a> Scanner<'a> {
             for (name, a) in self.assoc.drain(..) { if let Associated::Is(t) = a { s.assoc.push((name, t)) } }
             let mut points = false;
             for t in [&s.around.this].into_iter().chain(&s.of.args) { t.walk(&mut |t| points |= matches!(t, Type::Pointer(_))) }
-            if points { self.diags.push(diag("unsupported", at.0, at.1, "an `impl` for function pointers is not supported".into())) }
+            if points { self.diags.push(diag("unsupported", at.0, at.1, "an `impl` for function pointers is not supported; wrap the function pointer in a tuple struct".into())) }
             self.diags.extend(unsettled(&s.around.gen_, &s.around.this, Some(&s.of), &s.assoc.iter().map(|a| &a.1).collect::<Vec<_>>()));
         }
         true
@@ -859,7 +862,7 @@ impl<'a> Scanner<'a> {
                 && let (Some(a), Some(b)) = (a.generics.as_ref().and_then(|g| g.around.as_ref()), b.generics.as_ref().and_then(|g| g.around.as_ref()))
                 && a.this != b.this
             {
-                diag("unsupported", at.0, at.1, format!("methods named `{name}` for different type arguments are not supported"))
+                diag("unsupported", at.0, at.1, format!("methods named `{name}` for different type arguments are not supported; give them different names or define a trait"))
             } else if is_type(&self.items[i].sig) != is_type(&sig) {
                 diag("unsupported", at.0, at.1, format!("`{name}` is both a type and something else; use different names"))
             } else {

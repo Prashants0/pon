@@ -264,7 +264,10 @@ impl<T: Display> Display for Ref<'_, T> { fn fmt(&self, f: &mut Formatter<'_>) -
 impl<T: Display> Display for RefMut<'_, T> { fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { Display::fmt(&**self, f) } }
 impl<T: Debug> Debug for Ref<'_, T> { fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { Debug::fmt(&**self, f) } }
 impl<T: Debug> Debug for RefMut<'_, T> { fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { Debug::fmt(&**self, f) } }
-impl<T: Clone> Clone for RefCell<T> { fn clone(&self) -> Self { RefCell::new((*RefCell::borrow(self)).clone()) } }
+impl<T: Clone> Clone for RefCell<T> {
+    fn clone(&self) -> Self { RefCell::new((*RefCell::borrow(self)).clone()) }
+    fn clone_from(&mut self, source: &Self) { (*RefCell::get_mut(self)).clone_from(&*RefCell::borrow(source)) }
+}
 impl<T: Debug> Debug for RefCell<T> {
     fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult {
         if load_usize(address(self)) == usize::MAX { return f.write_str("RefCell { value: <borrowed> }"); }

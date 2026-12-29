@@ -327,7 +327,7 @@ codec_struct!(Generics { lives, types, numbers, bounds, loose, outlives, lasting
 codec_struct!(Around { gen_, this, of });
 codec_struct!(FieldSig { name, ty, public });
 codec_struct!(VariantSig { name, form, fields, number, usual });
-codec_struct!(StructSig { fields, variants, form, derives, numbers, generics });
+codec_struct!(StructSig { fields, variants, form, derives, numbers, generics, clone_at });
 codec_struct!(ConstSig { ty, value, place });
 codec_struct!(Fixed { text, constant });
 codec_struct!(AssocSig { name, bounds, loose, lives });
@@ -563,9 +563,13 @@ impl PreLib {
                 }
                 i = (i + 1) & mask;
             }
-            // An unlisted receiver can only match the blanket implementations.
-            if key == 0 { return self.impl_syms.range(0, 0); }
-            key = 0;
+            // An unlisted concrete `&X`/`&mut X` falls back to blanket `&T`/`&mut T`, then blanket `T`.
+            if key == 0 || key == u32::MAX { return self.impl_syms.range(0, 0); }
+            key = if key & REF_TAG != 0 && key != REF_TAG {
+                REF_TAG
+            } else if key & REF_MUT_TAG != 0 && key != REF_MUT_TAG {
+                REF_MUT_TAG
+            } else { 0 };
         }
     }
     #[inline]
@@ -604,9 +608,13 @@ fn impl_hash(tr: u32, tag: u32) -> usize {
     (tr.wrapping_mul(0x9e3779b9) ^ tag.wrapping_mul(0x85ebca6b)) as usize
 }
 
+pub(crate) const REF_TAG: u32 = 1 << 29;
+pub(crate) const REF_MUT_TAG: u32 = 1 << 28;
+
 // Match Types::impl_owner. Aliases, parameters and associated types stay
-// candidates for every receiver. Both &str and &T can match a string slice.
-fn impl_tag(sigs: &Sigs, ty: &Type) -> u32 {
+// candidates for every receiver. One level of `&`/`&mut` is keyed by its
+// pointee so `&Path`, `&str`, `&Vec<T>`, etc. do not collide.
+fn impl_tag_flat(sigs: &Sigs, ty: &Type) -> u32 {
     let named = |name: &str| match sigs.lookup(name.strip_prefix("::").unwrap_or(name)) {
         Some((id, Sig::Struct(_))) => id.0 | STD,
         _ => 0,
@@ -622,6 +630,14 @@ fn impl_tag(sigs: &Sigs, ty: &Type) -> u32 {
         _ => return 0,
     };
     256 + kind as u32
+}
+
+fn impl_tag(sigs: &Sigs, ty: &Type) -> u32 {
+    match ty {
+        Type::Ref(_, inner) => REF_TAG | impl_tag_flat(sigs, inner),
+        Type::RefMut(_, inner) => REF_MUT_TAG | impl_tag_flat(sigs, inner),
+        _ => impl_tag_flat(sigs, ty),
+    }
 }
 
 fn sym_is_global(s: SymId) -> bool { is_std(s) || s.0 < crate::LIBRARY }
@@ -726,7 +742,11 @@ fn generate_from(std_files: &[(&'static str, &str)], lib_src: &'static str, sort
         for key in keys {
             let start = impl_syms.len();
             for &(sym, tag) in &tagged {
-                if key == u32::MAX || tag == 0 || key == tag { impl_syms.push(sym); }
+                if key == u32::MAX || tag == 0 || key == tag
+                    || tag == REF_TAG && key & REF_TAG != 0
+                    || tag == REF_MUT_TAG && key & REF_MUT_TAG != 0 {
+                    impl_syms.push(sym);
+                }
             }
             groups.push([k, key, start as u32, (impl_syms.len() - start) as u32]);
         }
@@ -857,7 +877,7 @@ mod tests {
         let fnsig = FnSig { params: vec![Type::Param(0)], ret: Type::Prim(Prim::Bool), has_self: true, generics: Some(gen_.clone()), body: Some(Arc::new(Body { text: "fn f() {}".into(), col: 2 })), fixed: Some(Arc::new(Fixed { text: "const fn f() {}".into(), constant: true })) };
         for sig in [
             Sig::Fn(fnsig.clone()),
-            Sig::Struct(StructSig { fields: vec![FieldSig { name: "x".into(), ty: Type::Prim(Prim::I32), public: true }], variants: Some(vec![VariantSig { name: "A".into(), form: Form::Plain, fields: vec![], number: Some(ConstValue::Bits(1)), usual: true }]), form: Form::Named, derives: 5, numbers: Prim::U8, generics: Some(gen_.clone()) }),
+            Sig::Struct(StructSig { fields: vec![FieldSig { name: "x".into(), ty: Type::Prim(Prim::I32), public: true }], variants: Some(vec![VariantSig { name: "A".into(), form: Form::Plain, fields: vec![], number: Some(ConstValue::Bits(1)), usual: true }]), form: Form::Named, derives: 5, numbers: Prim::U8, generics: Some(gen_.clone()), clone_at: (1, 10) }),
             Sig::Const(ConstSig { ty: Type::Prim(Prim::Usize), value: ConstValue::Bits(7), place: true }),
             Sig::Trait(TraitSig { around: around.clone(), supers: vec![tr.clone()], assoc: vec![AssocSig { name: "Item".into(), bounds: vec![tr.clone()], loose: true, lives: vec![1] }], methods: vec![MethodSig { name: "next".into(), sig: fnsig, default: true }] }),
             Sig::Impl(ImplSig { around, of: tr, assoc: vec![("Item".into(), Type::Prim(Prim::I32))], methods: vec!["next".into()] }),
@@ -928,9 +948,11 @@ mod tests {
                 let Some(Sig::Impl(i)) = pre.sig((sym.0 - STD) as usize) else { panic!("bad impl") };
                 impl_tag(&st.sigs, &i.around.this)
             }).collect();
-            for &owner in owners.iter().chain([&0, &(STD - 1)]) {
+            for &owner in owners.iter().chain([&0, &255, &(REF_TAG | 255), &(REF_MUT_TAG | 255)]) {
                 let expected: Vec<_> = live.iter().zip(&owners)
-                    .filter_map(|(&sym, &tag)| (tag == 0 || tag == owner).then_some(sym)).collect();
+                    .filter_map(|(&sym, &tag)| (tag == 0 || tag == owner
+                        || tag == REF_TAG && owner & REF_TAG != 0
+                        || tag == REF_MUT_TAG && owner & REF_MUT_TAG != 0).then_some(sym)).collect();
                 assert_eq!(pre.impls_of(t, Some(SymId(owner))).collect::<Vec<_>>(), expected);
             }
         }
