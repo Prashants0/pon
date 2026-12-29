@@ -16,7 +16,7 @@ use crate::scan::insert;
 use crate::traits::{Trait, Want};
 use crate::types::*;
 use crate::{FnSig, Known, Prim, Sig, Sigs, consts, diag_fix, library, suggest};
-use pon_ir::{Fix, SymId, Ty};
+use pon_ir::{BinOp, Fix, SymId, Ty};
 
 /// What of a node has a type that is written, if not the type argument of that number.
 pub mod says {
@@ -447,7 +447,7 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
         if self.tt.is_ref(found) { return self.wants_value(node, found, want) }
         let n = self.node(node);
         let mut msg = format!("expected `{}`, found `{}`", self.show(want), self.show(found));
-        if self.tt.called_as(want).is_some() && self.tt.called_as(found).is_some() && !self.tt.is_pointer(want) && !self.tt.is_pointer(found) { msg = "every closure has a type of its own, so this is not of the same type as the one before; say what they have in common, as in `let f: fn(i32) -> i32 = ..`".into() }
+        if self.tt.called_as(want).is_some() && self.tt.called_as(found).is_some() && !self.tt.is_pointer(want) && !self.tt.is_pointer(found) { msg = "every function and every closure has a type of its own, so this is not of the same type as the one before; say what they have in common, as in `let f: fn(i32) -> i32 = ..`".into() }
         else if self.show(want) == self.show(found) && self.show(want).contains("impl ") { msg = format!("what each function hides as `{}` is a type of its own, also for each type that it is called with, so this is not the type before", self.show(want)) }
         else if self.show(want) == self.show(found) {
             let m = format!("`{}` for other lifetimes is not supported here; write a closure that calls it, as in `|x| f(x)`", self.show(want));
@@ -2486,11 +2486,25 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
     fn array(&mut self, id: u32, n: Node, exp: Exp) -> Tv {
         self.arrays.push(id);
         let kind = if n.op == VEC { Kind::Vec } else { Kind::Array };
-        let elem = match self.wanted_elem(exp, kind) { Some(t) => t, None => self.new_var(ANY) };
+        let wanted = self.wanted_elem(exp, kind);
+        let mut elem = match wanted { Some(t) => t, None => self.new_var(ANY) };
+        let open = self.is_open_var(self.res(elem));
+        // The type of the first function, which the others are looked at with, also if there is a common one by then.
+        let mut like = None;
         for i in n.a..n.a + n.b {
             let e = self.p.extra[i as usize];
-            let t = self.expr(e, Exp::Has(elem));
-            self.coerce(e, t, elem);
+            let t = self.expr(e, Exp::Has(like.unwrap_or(elem)));
+            // Of a type that nothing is known of, only the list as a whole says what it is.
+            if i == n.a && open && self.tt.called_as(self.res(t)).is_some() { elem = self.new_var(ANY); like = Some(t) }
+            if i > n.a && let Some(like) = like {
+                let (f, w) = (self.res(t), self.res(elem));
+                // A block is of the type that is wanted of it, and does not turn into another one.
+                if self.node(e).kind == K::Block && f != NEVER { self.coerce(e, t, like); if f != self.res(like) { continue } }
+                let before = self.p.extra[n.a as usize..i as usize].to_vec();
+                if let Some(to) = self.both_called(&before, &[e], f, w) { elem = to; continue }
+            }
+            let block = self.node(e).kind == K::Block;
+            if self.coerce(e, t, elem) && i > n.a && self.res(elem) >= STRUCT && !block { self.lives_alike(e, t, elem); }
         }
         self.heavy |= n.op == VEC;
         self.tt.def(kind, elem, if n.op == VEC { 0 } else { n.b as u64 })
@@ -3631,7 +3645,7 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
         // An open type says nothing to the branches, and a cast does not reach them.
         let want = match exp { Exp::Has(t) if !self.is_unknown(self.res(t)) => Some(t), _ => None };
         let branch_exp = match exp { Exp::Elem(_) => exp, _ => want.map_or(Exp::None, Exp::Has) };
-        let mut ty = NEVER;
+        let (mut ty, mut functions) = (NEVER, false);
         // Whether every branch so far diverges, and whether that settles the whole.
         let (mut all, mut diverges) = (true, false);
         let mut cur = id;
@@ -3640,6 +3654,16 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
             let base = self.scope.len();
             self.diverges = false;
             self.condition(n.a);
+            // In a copy of the library's, what this type never does need not be looked at.
+            if self.plan.is_some() && self.tt.frame.std && let Some(k) = self.decided(n.a) {
+                let part = if k != 0 { n.b } else { n.c };
+                self.p.nodes[cur as usize] = Node { kind: if part == NONE { K::Unit } else { K::Block }, op: 0, flags: 0, a: 0, b: 0, c: part, ..n };
+                let t = if part == NONE { UNIT } else { self.expr(part, branch_exp) };
+                all &= self.diverges && n.c != NONE;
+                ty = if n.c == NONE { UNIT } else { self.branch(id, part, t, ty, want) };
+                self.c.tys[cur as usize] = ty;
+                break;
+            }
             diverges |= all && self.diverges;
             self.diverges = false;
             let t = self.expr(n.b, branch_exp);
@@ -3659,17 +3683,40 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
                 }
                 break;
             }
-            ty = self.branch(n.b, t, ty, want);
+            if want.is_none() && self.differ_as_functions(t, ty) { functions = true } else { ty = self.branch(id, n.b, t, ty, want) }
             let e = self.node(n.c);
             if e.kind == K::If && e.flags & PAREN == 0 { cur = n.c; continue }
             self.diverges = false;
             let t = self.expr(n.c, branch_exp);
             all &= self.diverges;
-            ty = self.branch(n.c, t, ty, want);
+            if want.is_none() && self.differ_as_functions(t, ty) { functions = true } else { ty = self.branch(id, n.c, t, ty, want) }
+            if functions { ty = self.chained(id) }
             break;
         }
         self.diverges = diverges || all;
         if ty == NEVER { self.assumed(exp) } else { ty }
+    }
+
+    /// The value of an expression that asks for nothing but `kind_of`.
+    fn decided(&self, id: u32) -> Option<u64> {
+        let n = self.node(id);
+        Some(match n.kind {
+            K::Lit => n.a as u64 | (n.b as u64) << 32,
+            K::Raw if n.op == special::KIND_OF => {
+                let t = self.c.tys[n.a as usize];
+                if self.tt.any(&self.tt.vars, t, &|t| t == ERR || is_var(t) || is_param(t)) { return None }
+                self.tt.kind_of(&self.tt.vars, t)
+            }
+            K::And => if self.decided(n.a)? == 0 { 0 } else { self.decided(n.b)? },
+            K::Or => if self.decided(n.a)? != 0 { 1 } else { self.decided(n.b)? },
+            K::Bin => {
+                let a = self.decided(n.a)?;
+                let b = self.decided(n.b)?;
+                const AND: u8 = BinOp::And as u8;
+                match n.op { AND => a & b, CMP => (a == b) as u64, op if op == CMP + 1 => (a != b) as u64, _ => return None }
+            }
+            _ => return None,
+        })
     }
 
     /// The condition of `if` or `while`.
@@ -3698,16 +3745,99 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
         self.report("missing-else", (start, n.end), msg, None);
     }
 
-    /// Combine the type of one more branch with that of the earlier ones.
-    fn branch(&mut self, node: u32, t: Tv, so_far: Tv, want: Option<Tv>) -> Tv {
+    /// Has it a type of its own, or is it a pointer to a function?
+    fn is_function(&self, t: Tv) -> bool { self.tt.as_struct(t).is_some_and(|s| !s.object && s.closure.is_some()) }
+    fn differ_as_functions(&self, a: Tv, b: Tv) -> bool { let (a, b) = (self.res(a), self.res(b)); a != b && self.is_function(a) && self.is_function(b) }
+    /// Different functions, or closures that keep nothing, become pointers to functions: the values `before`, of type `w`
+    /// or `!`, and then those of type `f`.
+    #[cold]
+    fn both_called(&mut self, before: &[u32], after: &[u32], f: Tv, w: Tv) -> Option<Tv> {
+        if self.tt.is_pointer(w) || !self.differ_as_functions(f, w) { return None }
+        let to = if self.tt.is_pointer(f) { f } else {
+            // It has the lifetimes of the first one, which the others must be good enough for.
+            let ((params, ret), other) = (self.tt.called_as(w)?, self.tt.called_as(f)?);
+            let _ = self.unify(other.0, params) && self.unify(other.1, ret);
+            let Ok(binds) = self.lives_of(w).and_then(|b| if b != 0 && (self.is_open(params) || self.is_open(ret)) { Err(Trouble::Blocked) } else { Ok(b) }) else {
+                let m = "the lifetimes of these functions are too involved for a type that nobody wrote; say it, as in `let f: fn(&str) -> &str = ..`";
+                self.report("unsupported", self.span(after[0]), m.into(), None);
+                return Some(ERR);
+            };
+            let binds = self.tt.number(binds);
+            self.tt.pointer(vec![params, ret, binds])
+        };
+        for &i in before.iter().chain(after) {
+            let t = self.res(self.c.tys[i as usize]);
+            if t != NEVER && (!self.coerce(i, t, to) || to == f && !self.lives_alike(i, t, to)) { return Some(ERR) }
+        }
+        Some(to)
+    }
+    /// The values of `if`, `else if` and `else` are functions. As in rustc, the last two come first, and then the one before.
+    #[cold]
+    fn chained(&mut self, mut id: u32) -> Tv {
+        let mut all = vec![];
+        loop {
+            let n = self.node(id);
+            all.push(n.b);
+            let e = self.node(n.c);
+            if e.kind != K::If || e.flags & PAREN != 0 { all.push(n.c); break }
+            id = n.c;
+        }
+        let mut to = NEVER;
+        for k in (0..all.len()).rev() {
+            let t = self.res(self.c.tys[all[k] as usize]);
+            if t == NEVER || t == to { continue }
+            to = if to == NEVER { t }
+                else if self.tt.is_pointer(t) && self.is_function(to) {
+                    for &i in &all[k + 1..] {
+                        let f = self.res(self.c.tys[i as usize]);
+                        if f != NEVER && !(self.coerce(i, f, t) && self.lives_alike(i, f, t)) { return ERR }
+                    }
+                    t
+                }
+                else if let Some(to) = self.both_called(&all[k..k + 1], &all[k + 1..], to, t) { to }
+                else if self.coerce(all[k], t, to) && self.lives_alike(all[k], t, to) { to } else { ERR };
+            if to == ERR { break }
+        }
+        to
+    }
+    /// The lifetimes that a function or closure of this type binds, see `Types::own_lives`.
+    fn lives_of(&mut self, t: Tv) -> Result<u64, Trouble> {
+        let Some(k) = self.c.inner.iter().rposition(|i| i.ty == t) else { return Ok(0) };
+        let i = self.c.inner[k].clone();
+        let made = self.c.calls.iter().rev().find(|c| c.node == i.body).map(|c| (c.sym, c.env.clone()));
+        self.tt.own_lives(self.p, &i, made)
+    }
+    /// Where several values become one pointer to a function, rustc takes only those that bind just the same lifetimes. A
+    /// closure can be good for more of them.
+    fn lives_alike(&mut self, node: u32, found: Tv, to: Tv) -> bool {
+        let (f, w) = (self.res(found), self.res(to));
+        if f == w || self.tt.in_copy || !self.tt.is_pointer(w) || self.tt.called_as(f).is_none() { return true }
+        let pointed = |c: &Self, t: Tv| c.tt.as_struct(t).and_then(|s| c.tt.number_of(c.tt.vars.find(s.args[2]))).unwrap_or(0);
+        let has = if self.tt.is_pointer(f) { Ok(pointed(self, f)) } else if self.c.inner.iter().any(|i| i.named && i.ty == f) { self.lives_of(f) } else { return true };
+        if has.is_ok_and(|b| b == pointed(self, w)) { return true }
+        let m = format!("the lifetimes in this function are not linked just as in the `{}` before it; say the type of this one, or write a closure that calls it", self.show(w));
+        self.report("type-mismatch", self.span(node), m, None);
+        false
+    }
+    /// Combine the type of one more branch of `whole` with that of the earlier ones.
+    fn branch(&mut self, whole: u32, node: u32, t: Tv, so_far: Tv, want: Option<Tv>) -> Tv {
         if let Some(w) = want {
-            self.coerce(node, t, w);
+            // The value of a block has that type already when it leaves the block.
+            let block = self.node(node).kind == K::Block;
+            if self.coerce(node, t, w) && so_far != NEVER && w >= STRUCT && !block { self.lives_alike(node, t, w); }
             return if t == NEVER { so_far } else { w };
         }
         self.stays(node, self.res(t));
         if so_far == NEVER || t == NEVER { return if t == NEVER { so_far } else { t } }
         // Nothing says which type is wanted, so a `&mut` is not lent but moved.
         let (f, w) = (self.res(t), self.res(so_far));
+        if self.tt.called_as(w).is_some() {
+            if whole != NONE && let n = self.node(whole) && n.kind == K::Match {
+                let before: Vec<u32> = (0..n.c).map(|i| self.p.extra[(n.b + 3 * i + 2) as usize]).take_while(|i| *i != node).collect();
+                if let Some(to) = self.both_called(&before, &[node], f, w) { return to }
+            }
+            if self.tt.is_pointer(w) && f != NEVER { return if self.coerce(node, f, w) && self.lives_alike(node, f, w) { w } else { ERR } }
+        }
         // Earlier arms can forget auto traits without changing their vtable.
         if let (Some(x), Some(y)) = (self.tt.boxed(w), self.tt.boxed(f))
             && let (Some(a), Some(b)) = (self.tt.as_struct(x), self.tt.as_struct(y))
@@ -4055,7 +4185,7 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
             let (node, t) = if n.a == NONE { (id, UNIT) } else { (n.a, self.expr(n.a, want.map_or(Exp::None, Exp::Has))) };
             // The value may itself contain a break: `break break 1`.
             ty = self.loops[at].ty;
-            ty = self.branch(node, t, ty, l.want);
+            ty = self.branch(NONE, node, t, ty, l.want);
         }
         let reached = !self.diverges;
         let l = &mut self.loops[at];

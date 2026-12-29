@@ -2337,6 +2337,22 @@ fn thousands_of_function_values() {
     }
 }
 
+/// One function may have to do with any number of types: each closure is one, and what is made with it.
+#[test]
+fn thousands_of_types_in_one_function() {
+    let mut text = String::from("trait T { fn go(&self) -> i64; }\n");
+    for i in 0..800 { text += &format!("struct S{i}; impl T for S{i} {{ fn go(&self) -> i64 {{ {i} }} }}\n") }
+    text += "fn main() {\n let v: Vec<i64> = vec![1, 2]; let mut s = 0i64;\n";
+    for i in 0..800 { text += &format!(" s += v.iter().map(|x| x + {i}).sum::<i64>();\n") }
+    text += " let all: Vec<Box<dyn T>> = vec![";
+    for i in 0..800 { text += &format!("Box::new(S{i}), ") }
+    text += "];\n println!(\"{s} {}\", all.iter().map(|t| t.go()).sum::<i64>());\n}\n";
+    let e = Env::new();
+    e.write("types.pon", &text);
+    let r = e.pon("run types.pon --no-daemon");
+    assert_eq!((r.code, r.out.as_str()), (Some(0), "641600 319600\n"), "{}", r.err);
+}
+
 #[test]
 fn library_panic_call_sites() {
     let e = Env::new();

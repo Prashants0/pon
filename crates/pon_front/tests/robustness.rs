@@ -221,6 +221,28 @@ fn long_chains_of_declarations_and_huge_types() {
     }).unwrap().join().unwrap();
 }
 
+/// Types, impls, closures and iterators may stand 128 in each other, as in Rust, and there is room for that on the stack that
+/// the compiler gives its threads. What is deeper ends with a message.
+#[test]
+fn types_as_deep_as_in_rust() {
+    let each = |n: usize, f: &dyn Fn(usize) -> String| (1..=n).map(f).collect::<String>();
+    let made = move |n: usize| [
+        format!("fn main() {{ let v = vec![1].into_iter(){}.collect::<Vec<i32>>(); }}", ".map(|x| x + 1)".repeat(n)),
+        format!("fn main() {{ let v = vec![1].into_iter(){}.collect::<Vec<i32>>(); }}", ".filter(|x| *x != 2)".repeat(n / 2)),
+        format!("struct S0(i32);\n{}fn main() {{ let x: Vec<S{n}> = vec![]; }}", each(n, &|i| format!("struct S{i}(S{});\n", i - 1))),
+        format!("type T0 = i32;\n{}fn main() {{ let x: T{n} = None; }}", each(n, &|i| format!("type T{i} = Option<T{}>;\n", i - 1))),
+        format!("fn main() {{ let f0 = || 1;\n{} let x = f{n}(); }}", each(n, &|i| format!("let f{i} = move || f{}() + 1;\n", i - 1))),
+        format!("fn f0() -> impl Fn() -> i32 {{ || 1 }}\n{}fn main() {{ let x = f{n}()(); }}", each(n, &|i| format!("fn f{i}() -> impl Fn() -> i32 {{ let g = f{}(); move || g() + 1 }}\n", i - 1))),
+        format!("struct G<T>(T); trait V {{ fn v(&self) -> i32; }} impl V for i32 {{ fn v(&self) -> i32 {{ *self }} }} impl<T: V> V for G<T> {{ fn v(&self) -> i32 {{ self.0.v() + 1 }} }}\nfn main() {{ let x0 = 1;\n{} x{n}.v(); }}", each(n, &|i| format!("let x{i} = G(x{});\n", i - 1))),
+    ];
+    std::thread::Builder::new().stack_size(8 << 20).spawn(move || {
+        for src in made(120) { if let Err(d) = compile(&src) { panic!("{:.90}: {:?}", src, d[0]) } }
+        for src in made(400) { survive(&src) }
+        // The first that is too much is told from a type that nobody knows.
+        for n in 127..=130 { let d = compile(&made(n)[0]); assert_eq!(d.as_ref().err().map(|d| d[0].code), Some("too-deep"), "{n}") }
+    }).unwrap().join().unwrap();
+}
+
 /// The value of one that was looked at before is kept, but it counts with all that it is built from.
 #[test]
 fn the_order_of_constants_does_not_matter() {
@@ -228,14 +250,14 @@ fn the_order_of_constants_does_not_matter() {
         for (ty, value) in [("i32", "C# + 1"), ("usize", "[0; C#].len()"), ("[usize; 2]", "[C#[0] + 1, 2]")] {
             let first = if ty.starts_with('[') { "[1, 2]" } else { "1" };
             let mut most = [0; 2];
-            for n in 40..90 {
+            for n in 40..150 {
                 let one = |i: usize| format!("const C{i}: {ty} = {};\n", value.replace('#', &(i - 1).to_string()));
                 let (up, down) = ((1..n).map(one).collect::<String>(), (1..n).rev().map(one).collect::<String>());
                 for (most, all) in most.iter_mut().zip([up, down]) {
                     if compile(&format!("const C0: {ty} = {first};\n{all}fn f() -> {ty} {{ C{} }}", n - 1)).is_ok() { *most = n }
                 }
             }
-            assert!(most[0] == most[1] && (40..89).contains(&most[0]), "{value}: {most:?}");
+            assert!(most[0] == most[1] && (40..149).contains(&most[0]), "{value}: {most:?}");
         }
     }).unwrap().join().unwrap();
 }

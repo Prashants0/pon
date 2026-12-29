@@ -57,6 +57,8 @@ fn cells() { same_as_rust("cells") }
 #[test]
 fn cell_drops() { same_as_rust("cell_drops") }
 #[test]
+fn asks() { same_as_rust("asks") }
+#[test]
 fn bytes() { same_as_rust("bytes") }
 #[test]
 fn calls() { same_as_rust("calls") }
@@ -66,5 +68,7 @@ fn flat() { same_as_rust("flat") }
 fn room() { same_as_rust("room") }
 #[test]
 fn names() { same_as_rust("names") }
+#[test]
+fn back() { same_as_rust("back") }
 #[test]
 fn captures() { same_as_rust("captures") }

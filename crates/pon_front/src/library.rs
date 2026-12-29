@@ -236,7 +236,7 @@ macro_rules! functions {
 }
 // In the order of the source.
 functions! {
-    grown grown_bytes doubled resize lengthen overflow no_memory reserve widen widen_exactly fresh copy_of free_all forget copy_all
+    grown grown_bytes grown_large doubled resize lengthen overflow no_memory reserve widen widen_exactly fresh copy_of free_all forget copy_all
     char_len encode encode_long decode before to_upper to_lower
     is_ascii is_digit is_upper is_lower is_letter is_letter_or_digit is_hex is_ascii_white is_punctuation is_graphic is_control
     is_white is_alphabetic is_numeric is_alphanumeric entry in_table

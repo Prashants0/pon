@@ -1117,6 +1117,9 @@ fn function_in(mut p: parse::Parser, tt: &mut types::Types, item: Source, sym: S
         }
         let wrong = wrong.or_else(|| Some((h.name, tt.ill_formed_header(sig.generics.as_deref()?)?)));
         if let Some((at, m)) = wrong { p.diags.push(diag("missing-trait", at.0, at.1, m)) }
+        if !matches!(mode, Mode::Template) && p.diags.is_empty() && let Some(g) = sig.generics.as_deref().filter(|g| !g.bounds.is_empty() || !g.loose.is_empty() || !g.lasting.is_empty()) && let Err(t) = tt.where_types(sym, g) {
+            tt.report(t, h.name, p.lx.src, &mut p.diags);
+        }
         if p.diags.is_empty() {
             let block = sig.generics.as_ref().and_then(|g| g.around.as_ref()).filter(|a| a.of.is_none() && a.this != Type::Param(0) && tt.block_demands(a));
             let own = tt.function_demands(&sig, h.constant);
@@ -1125,7 +1128,7 @@ fn function_in(mut p: parse::Parser, tt: &mut types::Types, item: Source, sym: S
             }
         }
     }
-    if p.diags.is_empty() && let Err(n) = tt.elided(&sig) {
+    if p.diags.is_empty() && !matches!(mode, Mode::Copy(_)) {
         let mut all = vec![];
         tt.lifetimes(&sig.ret, &mut all);
         for g in sig.generics.iter().filter(|g| !g.opaque.is_empty()) {
@@ -1134,9 +1137,12 @@ fn function_in(mut p: parse::Parser, tt: &mut types::Types, item: Source, sym: S
                 for t in of.args.iter().chain(of.assoc.iter().map(|a| &a.1)) { tt.lifetimes(t, &mut all) }
             }
         }
-        if all.contains(&written::ANON) { p.diags.push(item::no_lifetime(n, h.ret_at)) }
+        if all.contains(&written::ANON) && let Err(n) = tt.elided(&sig) { p.diags.push(item::no_lifetime(n, h.ret_at)) }
     }
     if p.diags.is_empty() && !tt.frame.std && !matches!(mode, Mode::Copy(_)) && let Some(t) = if h.constant { tt.leaves(&sig.ret, false) } else { tt.result_leaves(&sig) } { tt.report(t, h.ret_at, p.lx.src, &mut p.diags) }
+    // The header of an `impl` for a trait is looked at by itself.
+    if p.diags.is_empty() && !tt.frame.std && !matches!(mode, Mode::Copy(_)) && let Some(a) = sig.generics.as_ref().and_then(|g| g.around.as_ref()) && a.of.is_none()
+        && let Type::Of(of) = &a.this && let Some(t) = of.args.iter().find_map(|t| tt.leaves(t, true)) { tt.report(t, h.name, p.lx.src, &mut p.diags) }
     if p.diags.is_empty() && lower::by_address(tt, &types::Vars::default(), &params, ret).is_none() {
         let m = "the parameters of this function need more than 8 registers; put some of them together in a struct".into();
         p.diags.push(diag("unsupported", h.name.0, h.name.1, m));
@@ -1228,6 +1234,9 @@ fn sigs_fixed(sigs: &Sigs, sym: SymId) -> Option<bool> { sigs.function(sym)?.fix
 
 /// Reports beyond this many are dropped.
 const MAX_DIAGS: usize = 50;
+/// How many types, declarations or implementations may stand in each other, the same as in Rust. `robustness.rs` sees
+/// that a thread has room for that.
+pub(crate) const MAX_LEVELS: u32 = 128;
 
 fn finish(mut diags: Vec<Diag>) -> Vec<Diag> {
     diags.sort_by_key(|d| (d.start, d.end));

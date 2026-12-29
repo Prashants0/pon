@@ -12,6 +12,8 @@ instantly after an edit.
    Pon may reject Rust it does not support, with a clear message, but must never
    run it differently.
    As with Rust’s `panic = "abort"`, a panic skips drops, so a `BufWriter` may lose buffered output.
+   One order is not the same: where an iterator passes over several items at once (`skip`, `nth`, `step_by`, also from the
+   back), those whose `drop` can be seen may go in another order among themselves.
 2. **Targets on an Apple M4:** under 10 ms from a one-function edit to a result,
    and under 100 ms for a full build of 3,000 functions (27,000 lines).
 3. **No LLVM and no third-party crates.** `std` only; declare libc functions by hand.
@@ -525,10 +527,21 @@ Both kinds of programs import only the C functions they call: each import costs 
 
 ## Machines
 
-Macs with Apple chips, and Linux with glibc 2.17 or newer on ARM64 and x86-64 (there without `--release` for now). `pon build --target TRIPLE`
+Macs with Apple chips, and Linux with glibc 2.17 or newer on ARM64 and x86-64. `pon build --target TRIPLE`
 writes programs for the others, without tools of theirs. Everything before the code generators is the same for all; the system calls stand in
 `sys_darwin.pon` and `sys_linux.pon`. A program gives the same output everywhere. One case where rustc itself differs between machines:
 `min` and `max` of `-0.0` and `0.0`. Pon takes `-0.0` as the smaller one on every machine.
+
+Windows 10 and newer on x86-64 (`x86_64-pc-windows-msvc`) is being built: programs in both modes, written on a Mac or on Linux,
+with input, output, arguments, environment, clocks and memory. Files, other programs and the Windows rules of `Path` are missing, and
+Pon itself does not run there yet.
+- `pon_link/src/pe.rs` writes the executable itself. It needs only `kernel32.dll` and `ucrtbase.dll`, which belong to Windows.
+- Pon's code keeps the calling convention of System V there too, so both code generators, the runtime and the allocator are those of Linux.
+  Each `Import` is a small function of ours in `pon_codegen/src/x64/win.rs` that calls Windows in its own convention. A program gets
+  only those that it uses. Code that Windows calls (a handler for faults, the start of a thread) will need one for the other direction.
+- `stdout` and `stdin` are buffers of our own, laid out as those of glibc: the C library of Windows cannot send lines out as they end.
+- The stack has 8 MiB, as on Linux; programs of rustc have 1 MiB there.
+- The manifest in each program asks for UTF-8 in every function of the system with narrow text. Windows before 1903 does not know that.
 
 ## Testing a change
 

@@ -20,8 +20,7 @@ builds it with a code generator, an optimizer and a linker of its own. It does n
 You need [Rust](https://rustup.rs) 1.100 or newer to build Pon itself, and one of these:
 
 - a Mac with an Apple chip (M1 or newer) and Apple's command line tools (`xcode-select --install`),
-- Linux on a 64-bit ARM or Intel/AMD computer, with glibc (Debian, Ubuntu, Fedora, Amazon Linux and others). On Intel/AMD
-  `--release` is still to come.
+- Linux on a 64-bit ARM or Intel/AMD computer, with glibc (Debian, Ubuntu, Fedora, Amazon Linux and others).
 
 ```sh
 git clone https://github.com/Prashants0/pon
@@ -66,7 +65,7 @@ fn greets_by_name() {
 | `pon run --release hello.pon` | the same with optimized code |
 | `pon test hello.pon` | runs the `#[test]` functions |
 | `pon build --release hello.pon -o hello` | writes a program that runs without Pon |
-| `pon build --target aarch64-unknown-linux-gnu hello.pon -o hello` | writes a program for Linux, on a Mac too (`x86_64-unknown-linux-gnu` for Intel/AMD) |
+| `pon build --target aarch64-unknown-linux-gnu hello.pon -o hello` | writes a program for Linux, on a Mac too (`x86_64-unknown-linux-gnu` for Intel/AMD); `x86_64-pc-windows-msvc` for Windows, without files and other programs yet |
 | `pon stop` | ends the background process |
 
 The first command starts a small background process that remembers what is compiled already, so only what you
@@ -143,7 +142,7 @@ hello.pon -> pon_front -> pon_ir -+-> pon_codegen ------------------------> pon_
 | `crates/pon_front` | reading, types, borrow checks, and the library, which is written in Pon |
 | `crates/pon_ir`, `pon_codegen` | the simple form of a program, and machine code from it in one pass |
 | `crates/pon_ssa`, `pon_opt`, `pon_emit` | the optimizer and its code generator, for `--release` |
-| `crates/pon_link` | writes executables for macOS and Linux, and loads code into memory |
+| `crates/pon_link` | writes executables for macOS, Linux and Windows, and loads code into memory |
 | `crates/pon_fuzz` | random programs that are compared with rustc, and speed tests |
 
 ## Work on Pon
