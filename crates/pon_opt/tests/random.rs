@@ -22,7 +22,8 @@ fn look(p: &Program, sym: SymId, args: &[Vec<u64>], s: &mut Seen) -> Result<(), 
     let load = |o: &Op| matches!(o, Op::Load { .. });
     let bounds = |o: &Op| matches!(o, Op::Bounds { .. });
     for f in &p.funcs {
-        let all = stages(f, &p.funcs, Options::default())?;
+        let mut all = stages(f, &p.funcs, Options::default())?;
+        all.retain(|s| s.0 != "claims");
         for w in all.windows(2) {
             let less = |deep, is| count(&w[0].1, deep, is).saturating_sub(count(&w[1].1, deep, is));
             match w[1].0 {
@@ -43,7 +44,7 @@ fn look(p: &Program, sym: SymId, args: &[Vec<u64>], s: &mut Seen) -> Result<(), 
                 _ => {}
             }
         }
-        if let Some((_, f)) = all.last() {
+        if let Some((_, f, _)) = all.last() {
             s.bounds_left += count(f, false, bounds);
             s.floats += f.nodes.iter().filter(|n| n.ty == pon_ir::Ty::F64 && !matches!(n.op, Op::Const(_))).count() as u64;
         }

@@ -1128,7 +1128,7 @@ struct PlaceSession {
 }
 
 impl PlaceSession {
-    const PROGRAMS: usize = 3;
+    const PROGRAMS: usize = 5;
     fn places(program: usize) -> Vec<Vec<&'static str>> {
         let text = include_str!("../../pon/src/edits.txt").split("//#\n").nth(program).unwrap();
         text.split("//@\n").map(|p| p.split("//|\n").collect()).collect()

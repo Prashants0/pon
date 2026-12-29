@@ -144,8 +144,9 @@ fn packets_and_tails() {
             }}"));
         }
     }
-    for ty in ["i32", "u32"] {
-        let mut exprs = vec![("s.min(a[i])".into(), ty), ("s.max(a[i])".into(), ty), ("s + a[i]".into(), ty)];
+    for ty in ["i32", "u32", "i64", "u64"] {
+        let mut exprs = vec![("s + a[i]".into(), ty)];
+        if matches!(ty, "i32" | "u32") { exprs.extend([("s.min(a[i])".into(), ty), ("s.max(a[i])".into(), ty)]) }
         if ty == "u32" { exprs.push(("s + a[i] as u64".into(), "u64")) }
         for op in ["==", "!=", "<", ">", "<=", ">="] { exprs.push((format!("s + (a[i] {op} x) as usize"), "usize")) }
         for (expr, out) in exprs {
@@ -331,5 +332,43 @@ fn vector_expressions() {
         let image = Image::new(&[(f.sym, common::compile(f))], false);
         let want = Ran::Value(same(f.ret, Interp::new(&s.ir, false, 50_000).call(f.sym, &[64]).unwrap()));
         assert_eq!(common::native(&image, f, &[64]).0, want);
+    }
+}
+
+#[test]
+fn arm64_exclusive_and_lse() {
+    use AtomicOp::*;
+    for ty in [Ty::I8, Ty::U8, Ty::I16, Ty::U16, Ty::I32, Ty::U32, Ty::I64, Ty::U64] {
+        for op in [Swap, CompareExchange, Add, Sub, And, Nand, Or, Xor, Min, Max] {
+            let mut b = ir::Builder::new(1, &[Ty::Usize, ty], ty);
+            let (p, x, y, sc) = (b.get(Local(0)), b.get(Local(1)), b.konst(ty, 9), b.konst(Ty::U8, 4));
+            let args = if op == CompareExchange { vec![p, x, y, sc, sc] } else { vec![p, x, sc] };
+            let old = b.push(Inst::Atomic { op, ty, args });
+            b.ret(old);
+            let f = b.finish();
+            let ssa = optimize(&f, &|_| None, Options::default()).func;
+            for platform in [Platform::LinuxArm64, Platform::MacArm64] {
+                for code in [pon_codegen::compile_fn_for(&f, platform), pon_emit::emit_for(&ssa, platform)] {
+                    let image = Image::new(&[(f.sym, code)], false);
+                    for x in [2u64, (-3i64) as u64] {
+                        let a = (-3i64) as u64;
+                        let new = match op {
+                            CompareExchange => if x == a { 9 } else { a },
+                            Swap => x, Add => a.wrapping_add(x), Sub => a.wrapping_sub(x),
+                            And => a & x, Nand => !(a & x), Or => a | x, Xor => a ^ x,
+                            Min | Max => if ty.is_signed() == (op == Min) { a } else { x },
+                            _ => unreachable!(),
+                        };
+                        let mask = mask(ty);
+                        let mut cell = (0xabab_abab_abab_abab & !mask) | (a & mask);
+                        let arg = if ty.is_signed() { x } else { x & mask };
+                        let (result, _) = image.run(f.sym, &[(&raw mut cell) as u64, arg]);
+                        let Ran::Value(v) = result else { panic!("{result:?}") };
+                        assert_eq!(v & mask, a & mask, "{op:?} {ty:?} {platform:?}");
+                        assert_eq!(cell, (0xabab_abab_abab_abab & !mask) | (new & mask), "{op:?} {ty:?} {platform:?}");
+                    }
+                }
+            }
+        }
     }
 }
