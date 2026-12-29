@@ -13,7 +13,7 @@ def one(name):
     for m, flags in (('debug', []), ('release', ['-O'])):
         exe = f'{D}/{name}.{m}.exe'
         if not os.path.exists(exe): r.append((f'refused {m}', '', 0, 0)); continue
-        o = f'{D}/{name}.rustc.{m}.exe'; c = run('rustc', '--edition', '2024', '-Awarnings', '--crate-name', 'x', *flags, f'{D}/{name}.rs', '-o', o, t=180)
+        o = f'{D}/{name}.rustc.{m}.exe'; c = run('rustc', '--edition', '2024', '-Awarnings', '--crate-name', 'x', '-Clink-arg=/STACK:8388608', *flags, f'{D}/{name}.rs', '-o', o, t=180)
         if c[0]: r.append(('rustc refuses', c[2][:200], 0, 0)); continue
         x, y = run(o, *args, stdin=stdin), run(exe, *args, stdin=stdin)
         same = x[:2] == y[:2]
