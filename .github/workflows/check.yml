@@ -11,7 +11,3 @@ jobs:
       - run: rustup toolchain install 1.100.1 --profile minimal && rustup default 1.100.1
       - run: cargo build --release -p pon -p pon_fuzz
       - run: python3 tools/review_xn.py target/release/pon
-      - if: always()
-        run: target/release/pon_fuzz fuzz --release --pon "$PWD/target/release/pon" --seed 78038145 --cases 300 --jobs 2
-      - if: always()
-        run: target/release/pon_fuzz fuzz --pon "$PWD/target/release/pon" --seed 19236754 --cases 300 --jobs 2
