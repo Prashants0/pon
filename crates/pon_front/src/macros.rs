@@ -463,7 +463,9 @@ impl Expander<'_> {
         let Some(def) = def else { return refuse("it is not known before this") };
         if def.test && !self.testing || self.is_ambiguous(&name.text) { return refuse("it is not known everywhere") }
         if place == Place::Statements {
-            fn calls(ts: &[Tree], name: &str) -> bool { (0..ts.len()).any(|i| calls(&ts[i].kids, name) || text(ts, i) == name && text(ts, i + 1) == "!") }
+            // A block with a `use` of its own means that.
+            fn has_own(ts: &[Tree], name: &str) -> bool { ts.split(|t| t.kind == T::Semi || t.kind == T::LBrace).any(|s| s.iter().any(|t| &*t.text == "use") && s.last().is_some_and(|t| &*t.text == name)) }
+            fn calls(ts: &[Tree], name: &str) -> bool { (0..ts.len()).any(|i| !has_own(&ts[i].kids, name) && calls(&ts[i].kids, name) || text(ts, i) == name && text(ts, i + 1) == "!") }
             if calls(&ts[..from], alias) { return refuse("it is called before this") }
             // Those of blocks that have ended are gone.
             if self.defs.iter().any(|d| (d.used, d.blocks) == (self.module.len() + 1, self.blocks) && *d.name == *alias) { return refuse("the name is there twice") }
