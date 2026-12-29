@@ -497,6 +497,7 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
 
     /// `params` are the types in `h`.
     pub fn function(&mut self, h: &Header, params: &[Tv], body: u32) {
+        if !self.p.uses.is_empty() && self.tt.modules().is_none() && !self.tt.frame.std { self.check_imports() }
         for (p, &ty) in h.params.iter().zip(params) {
             let i = self.declare(p.name, p.hash, ty, p.mutable, true);
             self.c.decls[i as usize].fixed = p.ty.is_literal();
@@ -516,6 +517,7 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
         }
         if h.constant { self.extend(body, FOREVER) }
         self.finish();
+        if h.constant { self.lent_for_ever() }
     }
 
     /// No name may be there twice in the parameters, whose patterns end before `body`.
@@ -539,6 +541,15 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
         self.coerce(e, t, ty);
         self.extend(e, FOREVER);
         self.finish();
+        self.lent_for_ever();
+    }
+    /// In a constant, a reference to a value that is made here may be kept for ever, for which `flow` must look.
+    fn lent_for_ever(&mut self) {
+        let odd = |n: &Node| n.kind == K::Ref && {
+            let of = whole_of(self.p, n.a);
+            !matches!(self.node(of).kind, K::Path | K::Str) && (n.op & FOREVER == 0 || self.tt.holds_cell(&self.tt.vars, self.res(self.c.tys[of as usize])))
+        };
+        if self.p.nodes.iter().any(odd) { (self.c.keeps, self.c.needs_flow) = (true, true) }
     }
 
     /// The body ends without the value it must return.
@@ -653,7 +664,9 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
         for i in 0..self.c.decls.len() {
             let d = self.c.decls[i];
             let t = self.res(d.ty);
-            if is_var(t) && self.tt.vars.state(t) == ANY || !told && self.is_open(t) {
+            if t >= DEF && self.tt.is_unsized(t) {
+                self.report("unsized-value", (d.start, d.end), format!("a local variable cannot hold an unsized `{}`; use a reference", self.show(t)), None);
+            } else if is_var(t) && self.tt.vars.state(t) == ANY || !told && self.is_open(t) {
                 let msg = format!("cannot tell the type of `{}`; write it, as in `let {0}: i32;`", self.text((d.start, d.end)));
                 self.report("unknown-type", (d.start, d.end), msg, None);
             }
@@ -774,6 +787,26 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
             })
     }
 
+    /// Block imports must resolve even if no expression mentions them.
+    /// Files with modules already do this in Parser::brought.
+    #[cold]
+    fn check_imports(&mut self) {
+        for u in &self.p.uses {
+            let i = &u.is;
+            let path = self.tt.real(&i.path);
+            if path.starts_with("std::") && crate::names::exists(&path) { continue }
+            let (of, part) = path.split_once("::").map_or((&*path, None), |(a, b)| (a, Some(b)));
+            if let Some((sym, sig)) = self.tt.look(of) {
+                self.tt.used(sym);
+                if part.is_none() && !i.name.is_empty() { continue }
+                if let Sig::Struct(s) = sig && let Some(v) = &s.variants
+                    && part.is_none_or(|p| v.iter().any(|a| &*a.name == p)) { continue }
+            } else if matches!(of, "Option" | "Result") && part.is_none_or(|p| matches!((of, p),
+                ("Option", "Some" | "None") | ("Result", "Ok" | "Err"))) { continue }
+            self.p.diags.push(crate::diag("unknown-path", i.at.0, i.at.1, format!("there is no `{path}` to import here")));
+        }
+    }
+
     fn block(&mut self, b: Node, exp: Exp) -> Tv {
         let base = self.scope.len();
         for i in b.a..b.a + b.b {
@@ -785,7 +818,15 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
                 self.let_pattern(s, n);
             } else if n.flags & SEMI != 0 {
                 // A reference may be a statement, though it is of no use.
-                if n.kind == K::Ref { self.any(s, Exp::None); } else { self.expr(s, Exp::None); }
+                if n.kind == K::Ref { self.any(s, Exp::None); } else {
+                    let t = self.expr(s, Exp::None);
+                    // A discarded place moves even a mutable reference. Track it as
+                    // for a binding, including the last expression of a block.
+                    if matches!(n.kind, K::Path | K::Field | K::Index | K::Deref | K::Block)
+                        && !self.c.keeps && self.tt.kind(self.res(t)) == Some(Kind::RefMut) {
+                        self.keep(s, self.res(t));
+                    }
+                }
             } else {
                 let t = self.expr(s, Exp::Has(UNIT));
                 self.coerce(s, t, UNIT);
@@ -841,7 +882,7 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
                 self.stays(n.b, self.res(t));
                 ty = if t == NEVER { self.new_var(ANY_NEVER) } else { t };
             }
-            if ty >= STRUCT && self.tt.holds(&self.tt.vars, self.res(ty)) { self.extend(n.b, LASTS) }
+            if ty >= STRUCT && n.flags & SEMI == 0 && self.tt.holds(&self.tt.vars, self.res(ty)) { self.extend(n.b, LASTS) }
         } else {
             self.c.needs_flow = true;
             if ann.is_none() { ty = self.new_var(ANY) }
@@ -1713,6 +1754,13 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
         let (a, b) = (self.res(a), self.res(b));
         if a == ERR || b == ERR { return true }
         let (Some(x), Some(y)) = (self.tt.get(a), self.tt.get(b)) else {
+            // In a list comparison neither an unconstrained number nor a
+            // diverging element fixes the other. Rust defaults them separately.
+            if is_var(a) && is_var(b) && matches!((self.tt.vars.state(a), self.tt.vars.state(b)),
+                (ANY_NEVER, INT | FLOAT) | (INT | FLOAT, ANY_NEVER)) {
+                self.unknown_type(node);
+                return false;
+            }
             // A number on the left settles what is on the right, because it can be compared
             // with nothing else.
             if self.is_unknown(a) && !self.is_unknown(b) || self.is_unknown(b) && a >= STRUCT && !self.is_unknown(a) {
@@ -2012,7 +2060,7 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
         let to = if t == REF_STR { STR } else { to };
         // `*&x`, if that keeps no temporary value.
         let mut of = n.a;
-        while n.kind == K::Ref && let K::Field | K::Index | K::Deref = self.node(of).kind { of = self.node(of).a }
+        while n.kind == K::Ref && let Node { kind: K::Field | K::Index | K::Deref, a, .. } | Node { kind: K::Ref, op: 0, a, .. } = self.node(of) { of = a }
         if n.kind == K::Ref && n.op & PASS_MUT == 0 && self.node(of).kind == K::Path && (to == REF_STR || self.tt.kind(to) == Some(Kind::Ref)) {
             self.p.nodes[id as usize] = self.node(n.a);
             self.renumber(n.a, id);
@@ -2204,6 +2252,10 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
         let name = self.name_before(n.a + NAME as u32);
         let at = (name[2], name[3]);
         let (t, way, from, count) = self.braces_of(name, exp);
+        if n.c != NONE {
+            let args = [0, 1].map(|i| self.p.extra[n.c as usize + i]);
+            if way == NONE && matches!(self.global(name), Some((_, Sig::Alias(_)))) { self.report("unsupported", at, "type arguments of a `type` name are not supported before braces; name the struct itself".into(), None) } else { self.typed_way(id, t, args, at) }
+        }
         self.type_bounds(t, at);
         self.say_type(id, name, way == NONE, t);
         self.p.nodes[id as usize].c = way;
@@ -2395,6 +2447,12 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
         if t == ERR {
             for i in 0..n.c { self.any(self.p.extra[(n.b + i) as usize], Exp::None); }
             return ERR;
+        }
+        // Rust looks through all that a `Box` or `Rc` leads to for a method, so that must be known.
+        if self.tt.owner(self.behind(t)).is_some() && !self.tt.frame.std {
+            let last = |c: &Self| { let mut t = t; while let Some(to) = c.pointee(t).map(|p| p.1).or_else(|| c.tt.owner(t).filter(|o| c.tt.sigs.name(o.0) != "Weak").map(|o| o.1)) { t = c.res(to) } t };
+            if self.is_unknown(last(self)) { self.select() }
+            if self.is_unknown(last(self)) { self.unknown_type(n.a); return ERR }
         }
         if self.is_generic(id, t, name) && let Some(t) = self.found_method(id, n, exp) { return t }
         // Most are of plain numbers, where there is not much to look for.
@@ -3055,7 +3113,9 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
     /// it is passed on. `call`: to a call that only looks at it.
     fn refer(&mut self, a: u32, mut t: Tv, want: Tv, call: bool) -> bool {
         let Some((target, to)) = self.pointee(want) else { return false };
+        let first = t;
         if self.is_exact(a) && !self.unify(t, want) { self.mismatch(a, t, want, false); return false }
+        let original = t;
         // For a `dyn`, rustc takes nothing away: it is a reference to it, or to something that has its trait.
         let object = self.tt.is_object(to);
         if !object && !self.is_unknown(to) && !self.is_reference(to) { t = self.shorter(a, t, target) }
@@ -3073,6 +3133,8 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
             self.wrap(a, K::Ref, t);
             if target == Kind::RefMut { self.p.nodes[a as usize].op = PASS_MUT; self.will_change(self.node(a).a) }
         }
+        // An array behind more than one reference or in a box does not turn into a slice as well.
+        if t != first && self.tt.kind(to) == Some(Kind::Slice) && self.tt.kind(self.behind(t)) == Some(Kind::Array) { self.mismatch(a, first, want, false); return false }
         // What is not known yet becomes this very type.
         let mut t = if self.is_unknown(t) && self.unify(t, want) { self.res(t) } else { t };
         // A `&mut` that is part of something is not moved out of it, but borrowed again.
@@ -3115,6 +3177,13 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
         if object && have != to {
             let want = self.tt.def(target, to, 0);
             return self.become_object(a, want, have, to);
+        }
+        // Array unsizing applies directly to a reference. Deref coercion
+        // may reach a slice (e.g. through Vec), but cannot also unsize.
+        if t != original && self.tt.kind(have) == Some(Kind::Array) && self.tt.kind(to) == Some(Kind::Slice)
+            && self.behind(original) != have {
+            self.mismatch(a, original, want, false);
+            return false;
         }
         if self.fits(have, to) {
             let slice = self.tt.kind(to) == Some(Kind::Slice) && self.tt.kind(have) != Some(Kind::Slice);

@@ -178,6 +178,8 @@ struct Flow<'p, 'a, 's> {
     each: u32,
     /// It is the body of a closure.
     within: Option<Within>,
+    /// In a constant, what stands before this runs in any case. Otherwise it is 0.
+    sure: u32,
     /// The number of the next temporary value.
     temp: u32,
     /// Those that may still use what they have when they go away, and where they stand.
@@ -197,8 +199,9 @@ pub type Head<'h> = (SymId, &'h FnSig, Tv);
 
 /// Find out what closures keep, by the plan if there is one, and check the function if there is none.
 pub fn check(p: &mut Parser, c: &mut Checked, tt: &mut Types, head: Head, body: u32, first_line: u32, plan: Option<&Plan>) {
+    // Pattern projections depend on the checked shape of the scrutinee.
+    if !p.diags.is_empty() && (!p.pats.is_empty() || !c.inner.is_empty()) { return }
     if !c.inner.is_empty() {
-        if !p.diags.is_empty() { return }
         capture::closures(p, c, tt, head, plan, first_line);
     }
     if plan.is_some() { return }
@@ -212,6 +215,7 @@ pub fn check(p: &mut Parser, c: &mut Checked, tt: &mut Types, head: Head, body: 
 
 #[allow(clippy::too_many_arguments)]
 fn start<'p, 'a, 's>(p: &'p Parser<'a>, c: &'p Checked, tt: &'p mut Types<'s>, (sym, ret): (SymId, Tv), body: u32, first_line: u32, full: bool, within: Option<Within>) -> Flow<'p, 'a, 's> {
+    let sure = if is_constant(tt, sym) { p.nodes.iter().filter_map(|n| divides(p, n)).min().unwrap_or(u32::MAX) } else { 0 };
     Flow {
         p, c, body, tt, diags: vec![], paths: vec![], path_of: vec![], events: vec![], blocks: vec![], order: vec![],
         dead: true, borrows: vec![], loops: vec![], told: vec![], moves: vec![],
@@ -219,7 +223,18 @@ fn start<'p, 'a, 's>(p: &'p Parser<'a>, c: &'p Checked, tt: &'p mut Types<'s>, (
         checked_bounds: HashMap::new(),
         calls: c.calls.iter().enumerate().map(|(i, c)| (c.node, i)).collect(),
         says: { let mut all = c.says.clone(); all.sort_unstable(); all },
-        temp: c.decls.len() as u32, late: vec![], scope: vec![], lasting: vec![], guarded: vec![], first_line,
+        sure, temp: c.decls.len() as u32, late: vec![], scope: vec![], lasting: vec![], guarded: vec![], first_line,
+    }
+}
+fn is_constant(tt: &Types, sym: SymId) -> bool { sym == crate::instance::NOBODY || crate::sigs_fixed(tt.sigs, sym) == Some(true) }
+/// Where the code begins that only runs in some cases because of this node.
+fn divides(p: &Parser, n: &Node) -> Option<u32> {
+    let after = |id: u32| Some(p.nodes[id as usize].end);
+    match n.kind {
+        K::If | K::Match | K::And | K::Or | K::Assert => after(n.a),
+        K::Bind if n.c != NONE => after(n.b),
+        K::While | K::Loop => Some(n.start),
+        _ => None,
     }
 }
 /// Does an `impl` do what its trait asks for with the lifetimes that it has? `tt` knows its type parameters.
@@ -243,6 +258,8 @@ fn walk<'p, 'a, 's>(p: &'p Parser<'a>, c: &'p Checked, tt: &'p mut Types<'s>, he
     f.place(entry);
     if f.within.is_some() { f.enter_closure(head.1.generics.as_ref().map_or(0, |g| g.lives.len())) } else if full { f.enter_function(head) }
     let value = f.value(body);
+    // All references in the value of a constant last for ever.
+    if full && head.0 == crate::instance::NOBODY { for r in f.regions_of(value).to_vec() { f.l.flow(r, ALWAYS, f.span(f.tail(body))) } }
     f.leave(value, f.span(f.tail(body)));
     f.dead = false;
     if f.clash || f.within.as_ref().is_some_and(|w| w.record) { return f }
@@ -350,6 +367,11 @@ impl Flow<'_, '_, '_> {
         let (v, at) = (self.value(id), self.span(self.tail(id)));
         self.hand_over(v, to, t, at);
         if v != NO && to != NO { self.l.joins.push((to, v, at)) }
+    }
+    /// Does rustc make this value last for ever if that is needed?
+    fn lasts_anyway(&self, id: u32) -> bool {
+        let types = crate::consts::Typed { tys: &self.c.tys, vars: &self.tt.vars, tt: self.tt };
+        crate::consts::lasts_in_constant(self.p, types, id, self.node(id).start < self.sure)
     }
     /// A temporary value that can be borrowed.
     fn temporary(&mut self) -> u32 {
@@ -509,7 +531,7 @@ impl Flow<'_, '_, '_> {
             K::Method if !self.full && self.refers(id) => { let mut p = self.behind(n.a, false); p.steps.push(INDEX); (p.frozen, p.ty) = (true, self.behind_type(self.c.ty(id))); p }
             _ => {
                 let value = self.value(id);
-                let root = if !self.full || self.dead || !change && crate::consts::promoted(self.p, crate::consts::Typed { tys: &self.c.tys, vars: &self.tt.vars, tt: self.tt }, id).is_some() { NONE } else { self.temporary() };
+                let root = if !self.full || self.dead || !change && self.lasts_anyway(id) { NONE } else { self.temporary() };
                 if root != NONE && value != NO && self.ends_late(self.c.ty(id)) { self.late.push((root, value, self.span(id))) }
                 Place { whole: value, val: value, ty: self.c.ty(id), ..Place::new(root, vec![]) }
             }
@@ -708,7 +730,7 @@ impl Flow<'_, '_, '_> {
         let v = self.shorter(id, v);
         if !self.full || self.dead || self.node(id).kind == K::Call || self.says_of(id).is_empty() || self.constant(id).is_some() { return v }
         let (t, at) = (self.c.ty(id), self.span(id));
-        self.said(id, t, v, at);
+        let v = self.said(id, t, v, at);
         // What is done with it later may ask less of it: `Some::<&'static str>("x").unwrap_or(&s)`.
         let new = self.fresh(t, NONE);
         self.relate(v, new, t, false, at);
@@ -722,18 +744,26 @@ impl Flow<'_, '_, '_> {
         let from = self.says.partition_point(|s| s.0 < node);
         self.says[from..].iter().take_while(|s| s.0 == node).map(|s| (s.1, s.2)).collect()
     }
-    /// The value `v` of type `t` has the types that are written for the node.
-    fn said(&mut self, node: u32, t: Tv, v: Val, at: (u32, u32)) {
+    /// The value `v` of type `t` has the types that are written for the node. Gives it with the regions of those types.
+    fn said(&mut self, node: u32, t: Tv, mut v: Val, at: (u32, u32)) -> Val {
         for (part, i) in self.says_of(node) {
-            match part {
-                says::WHOLE => { self.typed(i, t, v, at); }
-                says::AROUND | says::BEHIND => {}
-                k => if node < says::PATTERN && self.node(node).kind == K::Call { } else if let Some(a) = self.tt.as_struct(t).map(|s| s.args.get(k as usize).map(|a| self.tt.vars.settle(*a))) {
+            let (t, of) = match part {
+                says::WHOLE => (t, v),
+                says::AROUND | says::BEHIND => continue,
+                _ if node < says::PATTERN && self.node(node).kind == K::Call => continue,
+                k => if let Some(a) = self.tt.as_struct(t).map(|s| s.args.get(k as usize).map(|a| self.tt.vars.settle(*a))) {
                     let (_, runs) = self.arguments_in(t, v);
-                    if let (Some(a), Some(run)) = (a, runs.get(k as usize)) { let v = self.pooled(run); self.typed(i, a, v, at); }
-                } else { let (a, v) = (self.part_type(t, k), self.part_val(t, k, v)); self.typed(i, a, v, at); }
-            }
+                    let (Some(a), Some(run)) = (a, runs.get(k as usize)) else { continue };
+                    (a, self.pooled(run))
+                } else { (self.part_type(t, k), self.part_val(t, k, v)) },
+            };
+            let to = self.typed(i, t, of, at);
+            if to == NO || of == NO { continue }
+            let (from, to) = (self.regions_of(of).to_vec(), self.regions_of(to).to_vec());
+            let all: Vec<u32> = self.regions_of(v).iter().map(|r| from.iter().position(|f| f == r).and_then(|i| to.get(i)).copied().unwrap_or(*r)).collect();
+            v = self.pooled(&all);
         }
+        v
     }
     /// The same for the receiver of a built-in method, which is the borrow number `base`.
     fn said_behind(&mut self, id: u32, base: usize) {
@@ -946,6 +976,9 @@ impl Flow<'_, '_, '_> {
             if n.op & LASTS != 0 { self.lasting.push(temp) }
         }
         if self.dead { return NO }
+        if n.op & FOREVER != 0 && p.root != NONE && p.root as usize >= self.c.decls.len() && self.tt.holds_cell(&self.tt.vars, self.c.ty(whole_of(self.p, n.a))) {
+            self.diags.push(diag("mutable-constant", at.0, at.1, "a constant cannot hold a reference to a `Cell` or `RefCell` that is made here, as all who use it would share that".into()));
+        }
         let r = self.fresh(self.c.ty(id), NONE);
         if r == NO { return NO }
         self.need(&p, at);
@@ -1395,8 +1428,7 @@ impl Flow<'_, '_, '_> {
         if hides && left_out.len() != self.tt.inside(sym, env.to_vec(), |tt| tt.left_out(&f.params)) { self.unknown(at); return NO }
         self.annotate(&f.ret, ERR, Names { anon: Anon::Is(result), hidden: Some(&left_out), ..names }, &mut out);
         let out = self.pooled(&out);
-        self.said(id, self.c.ty(id), out, at);
-        out
+        self.said(id, self.c.ty(id), out, at)
     }
     fn become_param(&mut self, val: Val, ty: Tv, by: Option<bool>, to: Val, at: (u32, u32)) {
         let Some(mutable) = by else { return self.relate(val, to, ty, false, at) };

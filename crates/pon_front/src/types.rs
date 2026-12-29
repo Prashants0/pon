@@ -190,7 +190,7 @@ pub const OPEN_LEN: u64 = 1 << 63;
 pub enum At {
     /// In the header of a function, or in its body.
     Fn,
-    /// The type of a field or constant, which must name its lifetimes.
+    /// The type of a field or of a constant in an `impl`, which must name its lifetimes.
     Field,
 }
 
@@ -1955,7 +1955,9 @@ impl<'s> Types<'s> {
         let t = match constant_type(&c.ty) {
             Some(t) => t,
             None => {
-                match self.resolve(&c.ty, "", At::Fn) {
+                // One of a type must name its lifetimes, and one that stands alone need not.
+                let of_type = matches!(self.look(crate::owner(self.sigs.name(sym))), Some((_, Sig::Struct(_))));
+                match self.resolve(&c.ty, "", if of_type { At::Field } else { At::Fn }) {
                     Ok(t) if self.constant_refused(t) => diags.push(diag("unsupported", at.ty.0, at.ty.1, "constants of this type are not supported; use `&str`, an array or a slice such as `&[i32]`".into())),
                     Ok(t) if c.place && !self.is_sync(t, &mut vec![]) => {
                         let m = format!("a `static` may be used by several threads at once, which `{}` does not allow", self.show(&self.vars, t));

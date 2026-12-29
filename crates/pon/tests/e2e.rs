@@ -1682,3 +1682,31 @@ fn build_target_flag() {
     let unimpl = e.pon("build hi.pon --target x86_64-unknown-linux-gnu -o hi_lin");
     assert!(unimpl.code == Some(2) && unimpl.err.contains("not implemented yet"), "{unimpl:?}");
 }
+
+#[path = "../../pon_front/tests/common/mixed.rs"]
+#[allow(dead_code)]
+mod mixed;
+
+#[test]
+fn mixed_pipelines_in_both_modes() {
+    let e = Env::new();
+    let mut r = kept::Rng(std::env::var("PON_FUZZ_SEED").ok().and_then(|s| s.parse().ok()).unwrap_or(1));
+    let mut src = mixed::ITEMS.to_owned();
+    let mut calls = String::new();
+    for n in 0..19 {
+        src += &format!("fn test{n}() {{ {} }}\n", mixed::body(&mut r));
+        calls += &format!("test{n}(); ");
+    }
+    src += &format!("fn main() {{ {calls} }}\n");
+    e.write("mixed.rs", &src);
+    e.write("mixed.pon", &src);
+    for (flag, mode) in [("-Copt-level=0", ""), ("-O", "--release")] {
+        let made = Command::new("rustc").args(["--edition", "2024", flag, "-Awarnings", "-o"]).arg(e.path("mixed")).arg(e.path("mixed.rs")).output().unwrap();
+        assert!(made.status.success(), "{}", String::from_utf8_lossy(&made.stderr));
+        let theirs = Command::new(e.path("mixed")).output().unwrap();
+        assert!(theirs.status.success());
+        let ours = e.pon(format!("run mixed.pon {mode}").trim_end());
+        assert_eq!(ours.code, Some(0), "{}", ours.err);
+        assert_eq!(ours.out.as_bytes(), theirs.stdout, "{src}");
+    }
+}

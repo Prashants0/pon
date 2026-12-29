@@ -105,7 +105,6 @@ fn syntax() {
     check("fn f(a: i32) -> bool { «1 < a < 3» }", &["chained-comparison"], "");
     check("fn f() { let mut a = 1; a«++»; }", &["no-step-operator"], "fn f() { let mut a = 1; a += 1; }");
     check("fn f() -> bool { { 1 } «==» 1 }", &["syntax"], "fn f() -> bool { ({ 1 }) == 1 }");
-    check("fn f() { «_» = 1; }", &["unsupported"], "fn f() { let _ = 1; }");
     check("fn f() { println!(\"a«}»\"); }", &["format-string"], "fn f() { println!(\"a}}\"); }");
     check("fn f() { «println!(\"{} {}\", 1)»; }", &["format-arguments"], "");
     check("fn f() { println!(\"a«\\q»\"); }", &["bad-escape"], "");

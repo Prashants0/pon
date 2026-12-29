@@ -58,14 +58,24 @@ impl Lower<'_, '_, '_> {
         let jumps = (n.a..n.a + n.b).any(|i| self.flags(self.p.extra[i as usize]) & JUMP != 0);
         let mut flags = 0;
         for i in n.a..n.a + n.b { flags |= self.flags(self.p.extra[i as usize]) }
-        if jumps { self.own_part(p, t) }
+        // Until the vector is complete, each element is a separate part. A
+        // jump drops them in reverse order before statement temporaries.
+        if jumps {
+            let zero = self.constant(Ty::Usize, 0);
+            self.set_word(p, 2, zero);
+            self.own_part(p, t);
+        }
         let at = self.word(p, 0);
-        let list = self.stable(Place::Val(at, 0), flags);
+        let list = self.stable(Place::Val(at, 0), if jumps { flags | CF } else { flags });
         for i in 0..n.b {
-            if jumps { let done = self.constant(Ty::Usize, i as u64); self.set_word(p, 2, done) }
-            self.expr_into(self.p.extra[(n.a + i) as usize], Self::element(list, e, i as u64), elem);
+            let part = Self::element(list, e, i as u64);
+            self.expr_into(self.p.extra[(n.a + i) as usize], part, elem);
+            if jumps { self.own_part(part, elem) }
         }
         if jumps {
+            if self.tt.owns(&self.c.vars, elem) {
+                for i in (0..n.b).rev() { self.disown(Self::element(list, e, i as u64)) }
+            }
             let all = self.constant(Ty::Usize, n.b as u64);
             self.set_word(p, 2, all);
             self.disown(p);

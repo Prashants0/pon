@@ -2247,13 +2247,20 @@ impl<T> Vec<T> {
     pub fn into_boxed_slice(self) -> Box<[T]> {
         let all = parts_of(self);
         let mut two = [all[0], all[2]];
-        // One that has no memory of its own yet.
-        if all[1] == 0 && all[2] != 0 { two[0] = lib::fresh(all[2] * step::<T>() + 1); memcpy(two[0], all[0], all[2] * step::<T>()); }
+        // Elements without a size need no memory in a list, but they do in a box.
+        if all[1] == 0 && all[2] != 0 { two[0] = lib::fresh(all[2] * step::<T>()); if all[0] != 0 { memcpy(two[0], all[0], all[2] * step::<T>()) } }
         read(address(&two))
     }
 }
 impl<T> Box<[T]> {
-    pub fn into_vec(self) -> Vec<T> { let mut two = [0usize; 2]; write(address(&mut two), self); let all = [two[0], two[1], two[1]]; read(address(&all)) }
+    pub fn into_vec(self) -> Vec<T> {
+        // A list says with its room whether it owns memory, which an empty one could not then.
+        if self.is_empty() { return Vec::new() }
+        let mut two = [0usize; 2];
+        write(address(&mut two), self);
+        let all = [two[0], two[1], two[1]];
+        read(address(&all))
+    }
 }
 impl String { pub fn into_boxed_str(self) -> Box<str> { let of = self.into_bytes().into_boxed_slice(); let mut two = [0usize; 2]; write(address(&mut two), of); read(address(&two)) } }
 impl Box<str> {
