@@ -592,7 +592,7 @@ impl Ra {
             let def = &mut self.acc[def];
             debug_assert!(def.v == p);
             def.cost = (def.cost - w * STORE).max(0.0);
-            def.free = def.cost == 0.0;
+            def.free = def.cost <= w * 1e-3;
         }
         self.edges = edges;
     }

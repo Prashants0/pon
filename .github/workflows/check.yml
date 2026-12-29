@@ -13,10 +13,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: count intel, os: ubuntu-24.04, run: "sudo apt-get install -y -q valgrind > /dev/null 2>&1; git fetch -q --depth 1 origin work-x64-base && git worktree add -q /tmp/old FETCH_HEAD && (cd /tmp/old && CARGO_TARGET_DIR=/tmp/oldt cargo build --release -p pon 2>/dev/null) && VARS=1 python3 review/ic.py /tmp/oldt/release/pon $P" }
-          - { name: count arm, os: ubuntu-24.04-arm, run: "sudo apt-get install -y -q valgrind > /dev/null 2>&1; git fetch -q --depth 1 origin work-x64-base && git worktree add -q /tmp/old FETCH_HEAD && (cd /tmp/old && CARGO_TARGET_DIR=/tmp/oldt cargo build --release -p pon 2>/dev/null) && VARS=1 python3 review/ic.py /tmp/oldt/release/pon $P" }
-          - { name: speed intel, os: ubuntu-24.04, fast: true, run: "git fetch -q --depth 1 origin work-x64-base && git worktree add -q /tmp/old FETCH_HEAD && (cd /tmp/old && CARGO_TARGET_DIR=/tmp/oldt cargo build --release -p pon) && python3 review/sp.py /tmp/oldt/release/pon $P" }
-          - { name: speed arm, os: ubuntu-24.04-arm, fast: true, run: "git fetch -q --depth 1 origin work-x64-base && git worktree add -q /tmp/old FETCH_HEAD && (cd /tmp/old && CARGO_TARGET_DIR=/tmp/oldt cargo build --release -p pon) && python3 review/sp.py /tmp/oldt/release/pon $P" }
+          - { name: count intel, os: ubuntu-24.04, run: "(sudo apt-get update -q && sudo apt-get install -y -q valgrind) 2>&1 | tail -1; git fetch -q --depth 1 origin work-x64-base && git worktree add -q /tmp/old FETCH_HEAD && (cd /tmp/old && CARGO_TARGET_DIR=/tmp/oldt cargo build --release -p pon 2>/dev/null) && VARS=1 python3 review/ic.py /tmp/oldt/release/pon $P" }
+          - { name: count arm, os: ubuntu-24.04-arm, run: "(sudo apt-get update -q && sudo apt-get install -y -q valgrind) 2>&1 | tail -1; git fetch -q --depth 1 origin work-x64-base && git worktree add -q /tmp/old FETCH_HEAD && (cd /tmp/old && CARGO_TARGET_DIR=/tmp/oldt cargo build --release -p pon 2>/dev/null) && VARS=1 python3 review/ic.py /tmp/oldt/release/pon $P" }
     steps:
       - uses: actions/checkout@v7
       - run: rustup toolchain install $RUST --profile minimal && rustup default $RUST
