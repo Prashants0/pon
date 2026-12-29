@@ -259,6 +259,7 @@ pub fn item_start(lx: &mut Lexer, diags: &mut Vec<Diag>, open: &mut Open, line: 
     diags.push(match lx.tok {
         T::ItemKw | T::OtherKw if word == "unsafe" => diag("unsupported", s, e, "`unsafe` is not supported; Pon has no unsafe code and no replacement for it".into()),
         T::ItemKw | T::OtherKw if word == "async" => diag("unsupported", s, e, "`async` is not supported; Pon has no async runtime, so write ordinary synchronous functions instead".into()),
+        T::ItemKw | T::OtherKw if word == "extern" && lx.src[e as usize..].trim_ascii_start().starts_with(b"crate") => diag("unsupported", s, e, "`extern crate` is not supported; leave it out, and write `std` where `alloc` stands".into()),
         T::ItemKw | T::OtherKw if word == "extern" => diag("unsupported", s, e, "`extern` is not supported; Pon has no FFI or C ABI, so there is no replacement".into()),
         T::ItemKw | T::OtherKw | T::Struct | T::Impl if inside => diag("unsupported", s, e, format!("`{word}` is not supported inside `impl`")),
         T::ItemKw | T::OtherKw => diag("unsupported", s, e, match &*word {

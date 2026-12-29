@@ -561,3 +561,28 @@ ok | #[derive(Clone, Copy, PartialEq)] struct s { x: i32 } #[derive(Clone, Copy,
 ok | struct S { n: i32, k: i32 }\Nmacro_rules! a { ($e:expr) => { { const n: i32 = $e; let k = 3; let f = |S { k, .. }: S| k + n; f(S { n, k: 5 }) } } }\Nfn main() { println!("{} {}", a!(1), a!(2)); }
 ok | const N: i32 = 1; macro_rules! m { ($t:ty) => { fn f((a, _): $t, [b, ..]: [i32; 2]) -> i32 { a + b + N } } } m!((i32, i32)); fn main() { println!("{}", f((1, 2), [3, 4])); }
 reserved-name | const N: i32 = 1; fn f(N: i32) -> i32 { N } fn main() { f(1); }
+// `-{ .. }[0]` and `..{ .. } * 2` end after the `}` in a statement, but not in a fragment, and a call is no block.
+syntax | macro_rules! a { ($e:expr) => { { let mut n = 0; -$e[0]; n } } } fn main() { println!("{}", a!({ [1, 2] })); }
+ok | macro_rules! a { ($e:expr) => { { $e; 1 } } } fn main() { println!("{}", a!(-{ [1, 2] }[0])); }
+ok | macro_rules! a { ($e:expr) => { { $e } } } fn main() { println!("{}", a!(-{ [1, 2] }[0])); }
+syntax | macro_rules! a { ($($t:tt)*) => { { $($t)* } } } fn main() { println!("{}", a!(-{ [1, 2] }[0])); }
+syntax | macro_rules! a { ($b:block) => { { -$b[0]; 1 } } } fn main() { println!("{}", a!({ [1, 2] })); }
+ok | macro_rules! a { ($b:block) => { { let x = -$b[0]; x } } } fn main() { println!("{}", a!({ [1, 2] })); }
+syntax | macro_rules! a { ($b:block) => { match 1 { _ => -$b[0], } } } fn main() { println!("{}", a!({ [1, 2] })); }
+syntax | macro_rules! a { ($e:expr) => { match 1 { _ => -$e[0], } } } fn main() { println!("{}", a!({ [1, 2] })); }
+ok | macro_rules! a { ($e:expr) => { match 1 { _ => $e, } } } fn main() { println!("{}", a!(-{ [1, 2] }[0])); }
+syntax | macro_rules! a { ($e:expr) => { { ..$e * 2; 1 } } } fn main() { println!("{}", a!({ 3 })); }
+syntax | macro_rules! a { ($b:block) => { { ..$b * 2; 1 } } } fn main() { println!("{}", a!({ 3 })); }
+ok | macro_rules! a { ($e:expr) => { { $e; 1 } } } fn main() { println!("{}", a!(..{ 3 } * 2)); }
+unsupported | macro_rules! a { ($s:stmt) => { { $s; 1 } } } fn main() { println!("{}", a!(-{ [1, 2] }[0])); }
+macro | macro_rules! a { ($s:stmt) => { { $s 1 } } } fn main() { println!("{}", a!(let x = -{ [1, 2] }[0];)); }
+ok | macro_rules! i { () => { { [1, 2] } } } macro_rules! a { () => { { -i!()[0]; 1 } } } fn main() { println!("{}", a!()); }
+ok | macro_rules! i { () => { { [1, 2] } } } fn main() { -i!()[0]; println!("{}", match 1 { _ => -i!()[1] }); }
+syntax | macro_rules! a { ($e:expr) => { &$e[0] } } fn main() { a!({ [1, 2] }); let x = match 2 { _ => a!({ [1, 2] }) }; println!("{x}"); }
+ok | macro_rules! m { ($n:ident) => { mod $n { pub fn f() -> i32 { 1 } pub mod q { pub use super::*; } } use $n::q::*; } } m!(z); fn main() { println!("{}", f()); }
+ok | macro_rules! m { ($v:expr) => { { use std::collections::HashMap as M; let mut h: M<i32, i32> = M::new(); h.insert($v, 2); h.len() } } } fn main() { struct M; println!("{} {}", m!(1), m!(2)); }
+ok | mod a { macro_rules! g { ($n:ident) => { pub fn $n() -> i32 { super::h() } } } g!(k); } fn h() -> i32 { 4 } use a::k as z; fn main() { println!("{}", z()); }
+ok | macro_rules! m { ($t:ty) => { fn w<T>(x: T) -> T where $t: , T: Clone { x } } } m!(Vec<i32>); fn main() { println!("{}", w(3)); }
+unknown-type | macro_rules! m { ($t:ty) => { fn w<T>(x: T) -> T where $t: , T: Clone { x } } } m!(Bogus); fn main() { println!("{}", w(3)); }
+ok | macro_rules! m { ($t:ident) => { fn w<$t>(x: $t) -> $t where $t: ?Sized + Clone { x } } } m!(T); fn main() { println!("{}", w(3)); }
+ok | macro_rules! m { ($l:lifetime) => { fn w<$l>(x: &$l str) -> &$l str where Vec<&$l str>: $l { x } } } m!('a); fn main() { println!("{}", w("q")); }

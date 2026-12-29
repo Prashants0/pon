@@ -12,6 +12,8 @@ instantly after an edit.
    Pon may reject Rust it does not support, with a clear message, but must never
    run it differently.
    As with Rust’s `panic = "abort"`, a panic skips drops, so a `BufWriter` may lose buffered output.
+   One order is not the same: where an iterator passes over several items at once (`skip`, `nth`, `step_by`, also from the
+   back), those whose `drop` can be seen may go in another order among themselves.
 2. **Targets on an Apple M4:** under 10 ms from a one-function edit to a result,
    and under 100 ms for a full build of 3,000 functions (27,000 lines).
 3. **No LLVM and no third-party crates.** `std` only; declare libc functions by hand.
@@ -338,7 +340,7 @@ such a trait has with a body (`ne`, `lt`, `max`, `nth`, `count`), so an `impl` t
 | `pon_ir` | Shared data types only |
 | `pon_front` | Lexing, parsing, checking, lowering |
 | `pon_codegen` | IR to ARM64 |
-| `pon_link` | Mach-O files, code signatures, running from memory |
+| `pon_link` | Mach-O files with their signatures, ELF files, running from memory |
 | `pon` | Command line, background process, incremental cache |
 | `pon_fuzz` | Random programs compared against rustc; speed tests |
 | `pon_ssa` | The optimizer's representation, a verifier, and interpreters that define what both representations mean |
@@ -525,6 +527,13 @@ sizes up to 1024 or 4096 and units of 4, 16 or 32 KB; the size as an argument of
 (62 million instructions for 8 TB).
 
 Both kinds of programs import only the C functions they call: each import costs a start about 50,000 instructions.
+
+## Machines
+
+Macs with Apple chips, and Linux with glibc 2.17 or newer on ARM64 and x86-64 (there without `--release` for now). `pon build --target TRIPLE`
+writes programs for the others, without tools of theirs. Everything before the code generators is the same for all; the system calls stand in
+`sys_darwin.pon` and `sys_linux.pon`. A program gives the same output everywhere. One case where rustc itself differs between machines:
+`min` and `max` of `-0.0` and `0.0`. Pon takes `-0.0` as the smaller one on every machine.
 
 ## Testing a change
 

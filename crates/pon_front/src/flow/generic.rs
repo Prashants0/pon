@@ -12,7 +12,7 @@ use crate::written::{ANON, Lt, LINK, Bound, TraitRef};
 
 /// How deeply implementations are followed that need others. What is deeper is refused. More than what `traits` allows,
 /// so that this says nothing new.
-const MAX_DEPTH: u32 = 66;
+const MAX_DEPTH: u32 = crate::MAX_LEVELS + 8;
 
 /// The traits, with their regions, that were gone through on the way to others. Several may ask for the same one, and that
 /// again and again, so without this the ways would double with each level.
@@ -27,11 +27,11 @@ pub(super) struct Bounds {
 /// lifetimes that are new ones for each call.
 pub(super) struct Signature { pub params: Vec<u32>, pub ret: Vec<u32>, types: (Tv, Tv) }
 
-/// These hold a value that their type parameters only lead to. Of those with a lifetime, what they hold is in their fields too:
-/// what they borrow is not theirs. The others may have only an address of what is theirs.
-const HOLDS: [&str; 3] = ["Peekable", "FlatMap", "Flatten"];
-/// Types of the library that say in Rust that they look at what they have when they go away.
-const LATE: [&str; 14] = ["Ref", "RefMut", "BufWriter", "BTreeSetIntoIter", "Drain", "DrainText", "DequeDrain", "HashDrain", "HashSetDrain", "PeekMut", "ArrayIter", "BTreeIntoIter", "BTreeIntoKeys", "BTreeIntoValues"];
+/// Types of the library that only let go what they have when they go away: Rust says `#[may_dangle]` of what is in them.
+/// Every other one with an `impl Drop` may look at it.
+const LETS_GO: [&str; 5] = ["Box", "Rc", "Weak", "VecDeque", "BTreeMap"];
+/// Those that look at it in Rust, but have no `impl Drop` here.
+const LATE: [&str; 10] = ["BTreeSetIntoIter", "Drain", "DrainText", "DequeDrain", "HashDrain", "HashSetDrain", "ArrayIter", "BTreeIntoIter", "BTreeIntoKeys", "BTreeIntoValues"];
 
 /// A bound that says that something has a trait.
 struct Given<'s> {
@@ -195,7 +195,11 @@ impl<'s> Flow<'_, '_, 's> {
             if s.marked() { return true }
             seen.push(t);
             let name = if is_std(s.sym) { self.tt.sigs.name(s.sym) } else { "" };
-            LATE.contains(&name) || if name.is_empty() || s.lives > 0 || HOLDS.contains(&name) { self.tt.fields_of(s).iter().any(|f| self.uses_late(f.ty, seen)) } else { name != "Empty" && s.args.iter().any(|a| self.uses_late(*a, seen)) }
+            // In Rust this one has nothing.
+            if name == "Empty" { return false }
+            // Some of the library have only an address of what is theirs: then the type arguments say what that is.
+            LATE.contains(&name) || !name.is_empty() && s.custom & Known::Drop.bit() != 0 && !LETS_GO.contains(&name) || self.tt.fields_of(s).iter().any(|f| self.uses_late(f.ty, seen))
+                || !name.is_empty() && s.lives == 0 && s.args.iter().any(|a| self.uses_late(*a, seen))
         } }
         let Some(d) = self.tt.get(t).filter(|_| !self.tt.is_ref(t)) else { return false };
         if d.kind.is_compound() { self.tt.parts_of(d).iter().any(|p| self.uses_late(*p, seen)) } else { self.uses_late(d.elem, seen) }
@@ -531,10 +535,14 @@ impl<'s> Flow<'_, '_, 's> {
             let from = 1 + before.map(|t| self.slots(t)).sum::<usize>();
             return (t, runs[0].get(from..from + self.slots(t)).unwrap_or(&[]).to_vec());
         }
+        // In a long chain of iterators each one asks for what all those before it give.
+        let key = (runs[0].len() >= 8).then(|| (Bounds { sym: is.of, env: is.args.iter().map(|t| self.tt.vars.settle(*t)).collect(), named: vec![], types: runs.to_vec(), at }, Box::from(name)));
+        if let Some(run) = key.as_ref().and_then(|k| self.projections.get(k)) { return (t, run.clone()) }
         if let Some((sym, env, named, types)) = self.proven(&is, runs, at, depth) {
             let Some((_, written)) = self.tt.impl_sig(sym).and_then(|s| s.assoc.iter().find(|a| &*a.0 == name)) else { if self.slots(t) > 0 { self.involved(at) } return (t, vec![]) };
             let mut out = vec![];
             self.annotate(written, t, Names { of: sym, env: &env, named: &named, types: &types, calls: false, own: false, anon: Anon::New, sound: false, at, hidden: None }, &mut out);
+            if let Some(key) = key { self.projections.insert(key, out.clone()); }
             return (t, out);
         }
         // Nothing says what it is: it follows from these types.
@@ -635,12 +643,10 @@ impl<'s> Flow<'_, '_, 's> {
         }
         let asks = !is_std(is.of) && self.tt.trait_sig(is.of).is_some_and(|t| !t.supers.is_empty());
         // In e.g. Filter, both I: Iterator and FnMut(&I::Item) require the
-        // same bounds on I, and several traits may ask for the same one. Repeat only if we can now follow them further.
+        // same bounds on I, and several traits may ask for the same one. What could not be followed to its end is reported already.
         if !g.bounds.is_empty() || asks {
             let key = Bounds { sym, env: env.iter().map(|t| self.tt.vars.settle(*t)).collect(), named: named.clone(), types: types.clone(), at };
-            let seen = self.checked_bounds.entry(key).or_insert(MAX_DEPTH + 1);
-            if *seen <= depth { return Some((sym, env, named, types)) }
-            *seen = depth;
+            if !self.checked_bounds.insert(key) { return Some((sym, env, named, types)) }
         }
         // Each parent has its own impl. Its lifetimes must agree with what
         // the child promises, both at object creation and in generic calls.

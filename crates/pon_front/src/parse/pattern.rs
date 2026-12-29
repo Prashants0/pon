@@ -373,6 +373,7 @@ impl<'a> Parser<'a> {
                 blocky = self.has_ended(e) && !matches!(self.lx.tok, T::Dot | T::Question);
                 if !blocky { let e = self.postfix(e); self.climb(e, 0) } else { e }
             } else { self.expr(0) };
+            self.whole_value(body);
             self.join(&mut up, body);
             self.tmp.extend([p, guard, body]);
             match self.lx.tok {

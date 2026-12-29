@@ -26,11 +26,22 @@ pub(super) struct Within {
     implied: Vec<(u32, u32)>,
     /// What flows between the regions from outside: see `Inner::flows`.
     flows: Vec<(u32, u32, (u32, u32))>,
+    /// The nodes in it that name a variable, and the variables that it has to do with, in order.
+    nodes: Vec<u32>, pub decls: Vec<u32>,
+    pub room: Room,
     /// Something that cannot be moved, which only the first look at it shows.
     pub(super) stuck: Option<Diag>,
 }
+/// `Flow::path_of` and `Flow::held` with nothing in them, which the next closure can use again.
+type Room = (Vec<u32>, Vec<Val>);
 impl Within {
-    pub fn new(number: usize, record: bool) -> Within { Within { number, record, env: NONE, own: (NONE, 0), slots: vec![], bound: vec![], implied: vec![], flows: vec![], stuck: None } }
+    fn new(p: &Parser, c: &Checked, number: usize, record: bool, nodes: &[u32], room: &mut Room) -> Within {
+        let i = &c.inner[number];
+        let named = nodes.iter().map(|id| p.nodes[*id as usize]).filter(|n| n.kind == K::Path && n.c != NONE).map(|n| n.c);
+        let mut decls: Vec<u32> = named.filter(|d| !(i.decls.0..i.decls.1).contains(d)).chain(i.keeps.iter().map(|k| k.decl)).chain(i.decls.0..i.decls.1).collect();
+        decls.sort_unstable();
+        decls.dedup();
+        Within { number, record, nodes: nodes.to_vec(), decls, room: std::mem::take(room), env: NONE, own: (NONE, 0), slots: vec![], bound: vec![], implied: vec![], flows: vec![], stuck: None } }
 }
 
 /// Find out what each closure of a function keeps, or take that from the plan. Then check their bodies.
@@ -38,7 +49,9 @@ pub fn closures(p: &mut Parser, c: &mut Checked, tt: &mut Types, head: Head, pla
     // Those inside others come first, and those that others call.
     let mut order: Vec<usize> = (0..c.inner.len()).collect();
     order.sort_by_key(|k| (p.nodes[c.inner[*k].node as usize].end, usize::MAX - k));
+    let (mut names, known_calls, mut room) = (Naming::new(p, c), listed(c), Room::default());
     for k in order {
+        names.of[k].sort_unstable();
         // Then only that is told.
         if tt.is_over() { return }
         let i = tt.as_struct(c.inner[k].ty).and_then(|s| s.closure).unwrap_or(0) as usize;
@@ -46,9 +59,10 @@ pub fn closures(p: &mut Parser, c: &mut Checked, tt: &mut Types, head: Head, pla
         let (keeps, kind) = match known {
             Some(c) => (c.keeps.clone(), c.kind),
             None => {
-                let mut f = walk(p, c, tt, head, c.inner[k].body, first_line, true, Some(Within::new(k, true)));
+                let mut f = walk(p, c, tt, head, c.inner[k].body, first_line, true, Some(Within::new(p, c, k, true, &names.of[k], &mut room)), known_calls.clone());
                 let (keeps, kind, vague) = f.found(k);
                 let binds = f.binds(k);
+                f.give_back(&mut room);
                 f.tt.closures[i].binds = binds;
                 let stuck = f.within.take().and_then(|w| w.stuck);
                 p.diags.extend(stuck);
@@ -83,13 +97,17 @@ pub fn closures(p: &mut Parser, c: &mut Checked, tt: &mut Types, head: Head, pla
         if !fixed && kind != Calls::Once && let Some(k) = keeps.iter().find(moved) {
             p.diags.push(diag("unsupported", k.at.0, k.at.1, "a closure that can be called again cannot keep a reference that is declared `mut`; use a variable without `mut`, or leave out `move`".into()));
         }
-        keep(p, c, tt, k, keeps);
+        let before = p.nodes.len() as u32;
+        keep(p, c, tt, k, keeps, &names.of[k]);
+        names.of[k].extend((before..p.nodes.len() as u32).filter(|id| is_name(&p.nodes[*id as usize])));
         if plan.is_none() {
-            let f = walk(p, c, tt, head, c.inner[k].body, first_line, true, Some(Within::new(k, false)));
+            let mut f = walk(p, c, tt, head, c.inner[k].body, first_line, true, Some(Within::new(p, c, k, false, &names.of[k], &mut room)), known_calls.clone());
+            f.give_back(&mut room);
             let (diags, flows) = (f.diags, f.within.map_or(vec![], |w| w.flows));
             p.diags.extend(diags);
             c.inner[k].flows = flows;
         }
+        names.pass_on(k);
     }
     for (t, at) in std::mem::take(&mut tt.pointed) {
         let t = tt.vars.settle(t);
@@ -131,21 +149,55 @@ fn place_of(p: &Parser, c: &Checked, tt: &Types, id: u32) -> Option<(u32, Vec<u3
     }
 }
 
-/// The nodes in a closure that name a place of a variable around it.
-fn outside(p: &Parser, c: &Checked, tt: &Types, k: usize) -> Vec<(u32, u32, Vec<u32>)> {
-    let ((s, e), first) = (c.closure_at(p, k), c.inner[k].decls.0);
-    let inside = p.nodes.iter().enumerate().filter(|(_, n)| matches!(n.kind, K::Path | K::Field | K::Deref) && n.start >= s && n.end <= e);
-    inside.filter_map(|(id, _)| place_of(p, c, tt, id as u32).filter(|w| w.0 < first).map(|(root, steps)| (id as u32, root, steps))).collect()
+fn is_name(n: &Node) -> bool { matches!(n.kind, K::Path | K::Field | K::Deref) }
+/// The nodes in each closure that name a place, by number, and the closure around each. What stands in one inside another
+/// is only with the inner one until that is done.
+struct Naming { of: Vec<Vec<u32>>, around: Vec<u32> }
+impl Naming {
+    fn new(p: &Parser, c: &Checked) -> Naming {
+        let at: Vec<(u32, u32)> = (0..c.inner.len()).map(|k| c.closure_at(p, k)).collect();
+        let mut sorted: Vec<u32> = (0..at.len() as u32).collect();
+        sorted.sort_by_key(|k| { let (s, e) = at[*k as usize]; (s, u32::MAX - e, *k) });
+        let holds = |k: u32, (s, e): (u32, u32)| at[k as usize].0 <= s && e <= at[k as usize].1;
+        let (mut around, mut of) = (vec![NONE; at.len()], vec![vec![]; at.len()]);
+        let up = |around: &[u32], mut k: u32, of: (u32, u32)| { while k != NONE && !holds(k, of) { k = around[k as usize] } k };
+        for w in sorted.windows(2) { around[w[1] as usize] = up(&around, w[0], at[w[1] as usize]) }
+        for (id, n) in p.nodes.iter().enumerate().filter(|n| is_name(n.1)) {
+            let i = sorted.partition_point(|k| at[*k as usize].0 <= n.start);
+            let k = if i == 0 { NONE } else { up(&around, sorted[i - 1], (n.start, n.end)) };
+            if k != NONE { of[k as usize].push(id as u32) }
+        }
+        Naming { of, around }
+    }
+    /// Closure `k` is done.
+    fn pass_on(&mut self, k: usize) {
+        let (mut all, to) = (std::mem::take(&mut self.of[k]), self.around[k]);
+        if to == NONE { return }
+        self.of[to as usize].append(&mut all);
+    }
+}
+
+/// Those of these nodes, which are all in closure `k`, that name a place of a variable around it.
+fn outside(p: &Parser, c: &Checked, tt: &Types, k: usize, nodes: &[u32]) -> Vec<(u32, u32, Vec<u32>)> {
+    let first = c.inner[k].decls.0;
+    nodes.iter().filter(|id| is_name(&p.nodes[**id as usize])).filter_map(|&id| place_of(p, c, tt, id).filter(|w| w.0 < first).map(|(root, steps)| (id, root, steps))).collect()
 }
 
 /// The type at a place, and those on the way there.
 fn types_at(c: &Checked, tt: &Types, root: u32, steps: &[u32]) -> Vec<Tv> { tt.types_at(&c.vars, c.decls[root as usize].ty, steps) }
 
 impl Flow<'_, '_, '_> {
+    fn give_back(&mut self, room: &mut Room) {
+        *room = (std::mem::take(&mut self.path_of), std::mem::take(&mut self.held));
+        for &d in self.within.iter().flat_map(|w| &w.decls) {
+            if let Some(p) = room.0.get_mut(d as usize) { *p = NONE }
+            if let Some(h) = room.1.get_mut(d as usize) { *h = NO }
+        }
+    }
     /// What the body of closure `k`, which was walked, needs of the variables around it, and where that says less than
     /// can be done, so that it would be seen.
     fn found(&self, k: usize) -> (Vec<Keep>, Calls, Option<(u32, u32)>) {
-        let (nodes, i) = (outside(self.p, self.c, self.tt, k), &self.c.inner[k]);
+        let (nodes, i) = (outside(self.p, self.c, self.tt, k, self.within.as_ref().map_or(&[], |w| &w.nodes)), &self.c.inner[k]);
         let (first, mut vague) = (i.decls.0, None);
         let mut all: Vec<Keep> = vec![];
         let loud = |t: Tv| self.tt.is_loud(&self.tt.vars, t);
@@ -224,18 +276,11 @@ impl Flow<'_, '_, '_> {
         }
         // Those of a variant or a tuple struct are of its type.
         if n.kind != K::Call { return all(self, false) }
-        let made = self.c.calls.iter().find(|c| c.node == body).map(|c| (c.sym, c.env.clone()));
-        let (sym, env) = self.of_trait(made.unwrap_or((SymId(n.a), vec![])));
+        let made = self.calls.get(&body).map(|i| &self.c.calls[*i]).map(|c| (c.sym, c.env.clone()));
+        let (sym, env) = self.tt.of_trait(made.unwrap_or((SymId(n.a), vec![])));
         let Some(f) = self.tt.sigs.function(sym) else { return all(self, false) };
         let g = f.generics.as_deref();
-        let around = g.and_then(|g| g.around.as_ref()).map_or(0, |a| a.gen_.lives.len());
-        let bound = |i: usize| g.is_some_and(|g| {
-            let l = crate::written::FIRST + i as Lt;
-            let mut met = g.outlives.iter().any(|o| o.0 == l || o.1 == l) || g.lasting.iter().any(|t| t.1 == l);
-            for b in &g.bounds { met |= b.of.lives.contains(&l); for t in [&b.ty].into_iter().chain(b.of.parts()) { met |= t.lifetimes().contains(&l) } }
-            met
-        });
-        let named: Vec<u32> = (0..g.map_or(0, |g| g.lives.len())).map(|i| if i < around || bound(i) { ALWAYS } else { EACH }).collect();
+        let named: Vec<u32> = (0..g.map_or(0, |g| g.lives.len())).map(|i| if g.is_some_and(|g| g.is_early(i)) { ALWAYS } else { EACH }).collect();
         let runs: Vec<Vec<u32>> = env.iter().map(|t| vec![ALWAYS; self.slots(*t)]).collect();
         let mut out = vec![];
         for (p, t) in f.params.iter().zip(&types) {
@@ -245,19 +290,6 @@ impl Flow<'_, '_, '_> {
             out.extend(run.iter().map(|r| *r >= EACH));
         }
         out
-    }
-    /// If a function stands in the `impl` of a trait: that of the trait itself, with its types, because
-    /// that is what its name means.
-    fn of_trait(&mut self, (sym, env): (SymId, Vec<Tv>)) -> (SymId, Vec<Tv>) {
-        let (sigs, std) = (self.tt.sigs, crate::is_std(sym));
-        let name = sigs.name(sym);
-        let Some(i) = name.rfind("::").filter(|_| name.starts_with('<')) else { return (sym, env) };
-        let Some((by, sig)) = sigs.look(&name[..i], std).and_then(|f| Some((f.0, self.tt.impl_sig(f.0)?))) else { return (sym, env) };
-        let own = env[sig.around.gen_.types.len().min(env.len())..].to_vec();
-        let is = self.tt.inside(by, env.clone(), |tt| { let this = tt.resolve_unsized(&sig.around.this).unwrap_or(ERR); tt.trait_ref(this, &sig.of) });
-        let Ok((is, _)) = is else { return (sym, env) };
-        let Some((f, _)) = sigs.look(&format!("{}{}", sigs.name(is.of), &name[i..]), crate::is_std(is.of)) else { return (sym, env) };
-        (f, is.args.into_iter().chain(own).collect())
     }
     /// The same as far as the bound says it, or what is written.
     fn asked(&mut self, k: usize) -> Vec<u32> {
@@ -276,6 +308,11 @@ impl Flow<'_, '_, '_> {
             self.annotate(&of.args[0], params, n, &mut all);
             let given = of.assoc.first().map(|a| a.1.clone()).unwrap_or_default();
             if all.len() == self.slots(params) { self.annotate(&given, ret, n, &mut all) }
+        } else if i.named {
+            // It is what the function declares, if anybody can say that.
+            let made = self.calls.get(&i.body).map(|k| &self.c.calls[*k]).map(|c| (c.sym, c.env.clone()));
+            let bits = self.tt.own_lives(self.p, i, made).unwrap_or(0);
+            return (0..self.slots(params) + self.slots(ret)).map(|k| if k < 16 { (bits >> (4 * k)) as u32 & 15 } else { 0 }).collect();
         } else {
             let (count, at) = (i.count, i.params as usize);
             let types = self.tt.parts(self.tt.vars.settle(params), T::Tuple).to_vec();
@@ -332,14 +369,17 @@ impl Flow<'_, '_, '_> {
         if let Some(w) = &mut self.within { w.implied = implied }
         self.l.allow();
         // Its variables.
-        for (d, decl) in self.c.decls.iter().enumerate() {
-            let d = d as u32;
+        let (held, decls) = self.within.as_mut().map(|w| (std::mem::take(&mut w.room.1), w.decls.clone())).unwrap_or_default();
+        self.held = held;
+        self.held.resize(self.c.decls.len(), NO);
+        for d in decls {
+            let decl = &self.c.decls[d as usize];
             let run = |t: &[Tv], from: usize, k: usize| { let at = from + t[..k].iter().map(|t| self.slots(*t)).sum::<usize>(); slots[at..at + self.slots(t[k])].to_vec() };
             let v = if d >= i.decls.0 && d < i.decls.0 + i.count { let r = run(&types, kept, (d - i.decls.0) as usize); self.pooled(&r) }
                 else if first_own != NONE && d >= first_own && d < first_own + i.keeps.len() as u32 { let r = run(&fields, 0, (d - first_own) as usize); self.pooled(&r) }
                 else if d < i.decls.0 && !record || d >= i.decls.1 { NO }
                 else { self.fresh(self.tt.vars.settle(decl.ty), d) };
-            self.held.push(v);
+            self.held[d as usize] = v;
         }
         for d in (i.decls.0..i.decls.0 + i.count).chain(i.keeps.iter().map(|k| k.decl)) { self.scope.push(d) }
         self.ret.0 = self.pooled(&slots[kept + taken..].to_vec());
@@ -489,8 +529,8 @@ impl Flow<'_, '_, '_> {
 }
 
 /// The closure `k` keeps these: each gets an expression that takes it, and a variable in the body.
-fn keep(p: &mut Parser, c: &mut Checked, tt: &mut Types, k: usize, mut keeps: Vec<Keep>) {
-    let nodes = outside(p, c, tt, k);
+fn keep(p: &mut Parser, c: &mut Checked, tt: &mut Types, k: usize, mut keeps: Vec<Keep>, names: &[u32]) {
+    let nodes = outside(p, c, tt, k, names);
     let node = |p: &mut Parser, c: &mut Checked, n: Node, t: Tv| { p.nodes.push(n); c.tys.push(t); p.nodes.len() as u32 - 1 };
     let mut fields = vec![];
     for k in &mut keeps {

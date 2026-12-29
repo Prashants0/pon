@@ -8,7 +8,8 @@
 //! the instructions.
 use crate::cfg::Cfg;
 use crate::isel::{Con, FLOAT, Isel};
-use crate::ra::{Loc, REMAT, SLOT, survives_calls, survives_light_calls};
+use crate::ra::{Loc, REMAT, SLOT, survives_calls, survives_calls_for, survives_light_calls, survives_light_calls_for};
+use crate::x64::X64Regs;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 #[derive(Clone, Copy, Debug)]
@@ -52,6 +53,10 @@ enum Sym { V(u32), C(Con) }
 type State = BTreeMap<Loc, BTreeSet<Sym>>;
 
 pub fn check(t: &Trace, cfg: &Cfg, is: &Isel) -> Result<(), String> {
+    check_for(false, t, cfg, is)
+}
+
+pub fn check_for(x64: bool, t: &Trace, cfg: &Cfg, is: &Isel) -> Result<(), String> {
     let index: BTreeMap<Id, usize> = t.blocks.iter().enumerate().map(|(i, b)| (b.0, i)).collect();
     if index.len() != t.blocks.len() { return Err("a block was emitted twice".into()); }
     let mut states: Vec<Option<State>> = vec![None; t.blocks.len()];
@@ -93,8 +98,8 @@ pub fn check(t: &Trace, cfg: &Cfg, is: &Isel) -> Result<(), String> {
                     s.insert(d, new);
                 }
                 Ev::Kill(l) => { s.remove(&l); }
-                Ev::Clobber => s.retain(|&l, _| survives_calls(l)),
-                Ev::ClobberLight => s.retain(|&l, _| survives_light_calls(l)),
+                Ev::Clobber => s.retain(|&l, _| if x64 { survives_calls_for::<X64Regs>(l) } else { survives_calls(l) }),
+                Ev::ClobberLight => s.retain(|&l, _| if x64 { survives_light_calls_for::<X64Regs>(l) } else { survives_light_calls(l) }),
                 Ev::Rename(b, k) => rename(&mut s, (b, k)),
                 Ev::Side(b, k) => out.push(((b, k), s.clone())),
                 Ev::Edge(to, r) => {
@@ -166,7 +171,7 @@ mod tests {
             let f = pon_opt::optimize(&f, &|_| None, Default::default()).func;
             let mut e = Emitter::default();
             e.out.trace = Some(Trace::default());
-            e.run(&f);
+            e.run(&f, pon_ir::Platform::host().os() == pon_ir::Os::Linux);
             let mut t = e.out.trace.take().unwrap();
             check(&t, &e.cfg, &e.isel).unwrap();
             // Each try checks the whole function again.

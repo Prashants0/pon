@@ -879,7 +879,7 @@ impl<'s> Checker<'_, '_, 's> {
             self.diverges = false;
             let b = self.expr(body, branch_exp);
             all &= self.diverges;
-            ty = self.branch(body, b, ty, want);
+            ty = self.branch(id, body, b, ty, want);
             self.scope.truncate(base);
         }
         self.covers.push((id, t));

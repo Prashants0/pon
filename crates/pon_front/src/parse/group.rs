@@ -15,6 +15,8 @@ pub struct Made {
     /// Expressions, from where to where, that are at another place for rustc than where they begin. It joins the places
     /// of their parts one after the other, and the first that a macro made is that of all.
     places: std::collections::BTreeMap<(u32, u32), u32>,
+    /// Expressions that are all of a fragment, or (true) of what a call became.
+    wholes: std::collections::BTreeMap<u32, bool>,
     /// Would that expression end a statement, as `match` does?
     ends: bool,
     /// The groups with statements that the innermost block is in.
@@ -29,7 +31,7 @@ pub struct Made {
     matching: bool,
 }
 impl Default for Made {
-    fn default() -> Self { Made { group: (NONE, 0), right: NONE, outer: false, through: false, places: Default::default(), ends: false, open: vec![], braces: 0, texts: vec![], defined: vec![], matching: false } }
+    fn default() -> Self { Made { group: (NONE, 0), right: NONE, outer: false, through: false, places: Default::default(), wholes: Default::default(), ends: false, open: vec![], braces: 0, texts: vec![], defined: vec![], matching: false } }
 }
 
 impl Parser<'_> {
@@ -132,6 +134,7 @@ impl Parser<'_> {
         };
         let call = matches!(kind, Group::Call | Group::Calls | Group::Braces);
         if kind == Group::Braces { self.made.braces = self.lx.prev_end }
+        *self.made.wholes.entry(e).or_default() |= call;
         self.made.ends = ends && !call;
         if self.made.group.0 != e { (self.made.right, self.made.outer) = (NONE, false) }
         if call || kind == Group::Block { self.made.right = start }
@@ -144,6 +147,8 @@ impl Parser<'_> {
     pub(super) fn ends_whole(&self) -> bool { self.lx.marked && self.lx.src[self.lx.prev_end as usize - 1] == marks::CLOSE && self.made.braces != self.lx.prev_end }
     /// Is this a `$x:literal`?
     pub(super) fn begins_literal(&self) -> bool { self.lx.tok == T::Open && matches!(self.kind(), Group::Literal | Group::Expr) }
+    /// Is this expression all of a fragment, or (true) of what a call became?
+    pub(super) fn whole(&self, e: u32) -> Option<bool> { self.made.wholes.get(&e).copied() }
     /// Does the statement that began with a group end where that ends?
     pub(super) fn has_ended(&self, e: u32) -> bool { self.made.group.0 != e || self.made.ends }
 
@@ -203,7 +208,7 @@ impl Parser<'_> {
                 e = self.postfix(e);
                 self.climb(e, 0);
             }
-            _ => { self.expr(0); }
+            _ => { let e = self.expr(0); self.whole_value(e); }
         }
     }
 

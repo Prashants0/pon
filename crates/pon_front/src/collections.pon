@@ -674,8 +674,8 @@ impl<K: Ord, V> FromIterator<(K, V)> for BTreeMap<K, V> {
     }
 }
 impl<K: Ord, V, const N: usize> From<[(K, V); N]> for BTreeMap<K, V> { fn from(all: [(K, V); N]) -> BTreeMap<K, V> { all.into_iter().collect() } }
-impl<K: Ord, V> Extend<(K, V)> for BTreeMap<K, V> { fn extend<I: IntoIterator<Item = (K, V)>>(&mut self, more: I) { for (k, v) in more { self.insert(k, v); } } }
-impl<'a, K: Ord + Copy, V: Copy> Extend<(&'a K, &'a V)> for BTreeMap<K, V> { fn extend<I: IntoIterator<Item = (&'a K, &'a V)>>(&mut self, more: I) { for (k, v) in more { self.insert(*k, *v); } } }
+impl<K: Ord, V> Extend<(K, V)> for BTreeMap<K, V> { fn extend<I: IntoIterator<Item = (K, V)>>(&mut self, more: I) { if kind_of::<I::IntoIter>() & 16 != 0 { return more.into_iter().for_each(|(k, v)| { self.insert(k, v); }) } for (k, v) in more { self.insert(k, v); } } }
+impl<'a, K: Ord + Copy, V: Copy> Extend<(&'a K, &'a V)> for BTreeMap<K, V> { fn extend<I: IntoIterator<Item = (&'a K, &'a V)>>(&mut self, more: I) { if kind_of::<I::IntoIter>() & 16 != 0 { return more.into_iter().for_each(|(k, v)| { self.insert(*k, *v); }) } for (k, v) in more { self.insert(*k, *v); } } }
 
 pub enum BTreeEntry<'a, K, V> { Vacant(BTreeVacant<'a, K, V>), Occupied(BTreeOccupied<'a, K, V>) }
 pub struct BTreeVacant<'a, K, V> { map: &'a mut BTreeMap<K, V>, node: usize, at: usize, key: K }
@@ -790,8 +790,8 @@ impl<T: Ord> FromIterator<T> for BTreeSet<T> {
     fn from_iter<I: IntoIterator<Item = T>>(from: I) -> BTreeSet<T> { BTreeSet { map: from.into_iter().map(|x| (x, ())).collect() } }
 }
 impl<T: Ord, const N: usize> From<[T; N]> for BTreeSet<T> { fn from(all: [T; N]) -> BTreeSet<T> { all.into_iter().collect() } }
-impl<T: Ord> Extend<T> for BTreeSet<T> { fn extend<I: IntoIterator<Item = T>>(&mut self, more: I) { for x in more { self.insert(x); } } }
-impl<'a, T: Ord + Copy + 'a> Extend<&'a T> for BTreeSet<T> { fn extend<I: IntoIterator<Item = &'a T>>(&mut self, more: I) { for x in more { self.insert(*x); } } }
+impl<T: Ord> Extend<T> for BTreeSet<T> { fn extend<I: IntoIterator<Item = T>>(&mut self, more: I) { if kind_of::<I::IntoIter>() & 16 != 0 { return more.into_iter().for_each(|x| { self.insert(x); }) } for x in more { self.insert(x); } } }
+impl<'a, T: Ord + Copy + 'a> Extend<&'a T> for BTreeSet<T> { fn extend<I: IntoIterator<Item = &'a T>>(&mut self, more: I) { if kind_of::<I::IntoIter>() & 16 != 0 { return more.into_iter().for_each(|x| { self.insert(*x); }) } for x in more { self.insert(*x); } } }
 
 // ------------------------------------------------------------ Hash maps
 
@@ -990,6 +990,7 @@ impl<K: Eq + Hash, V> Extend<(K, V)> for HashMap<K, V> {
         let more = more.into_iter();
         let lower = more.size_hint().0;
         if lower > 0 { self.reserve(if self.is_empty() { lower } else { lower / 2 + 1 }) }
+        if kind_of::<I::IntoIter>() & 16 != 0 { return more.into_iter().for_each(|(k, v)| { self.insert(k, v); }) }
         for (k, v) in more { self.insert(k, v); }
     }
 }
@@ -998,6 +999,7 @@ impl<'a, K: Eq + Hash + Copy, V: Copy> Extend<(&'a K, &'a V)> for HashMap<K, V> 
         let more = more.into_iter();
         let lower = more.size_hint().0;
         if lower > 0 { self.reserve(if self.is_empty() { lower } else { lower / 2 + 1 }) }
+        if kind_of::<I::IntoIter>() & 16 != 0 { return more.into_iter().for_each(|(k, v)| { self.insert(*k, *v); }) }
         for (k, v) in more { self.insert(*k, *v); }
     }
 }
@@ -1100,6 +1102,7 @@ impl<T: Eq + Hash> Extend<T> for HashSet<T> {
         let more = more.into_iter();
         let lower = more.size_hint().0;
         if lower > 0 { self.reserve(if self.is_empty() { lower } else { lower / 2 + 1 }) }
+        if kind_of::<I::IntoIter>() & 16 != 0 { return more.into_iter().for_each(|x| { self.insert(x); }) }
         for x in more { self.insert(x); }
     }
 }
@@ -1108,6 +1111,7 @@ impl<'a, T: Eq + Hash + Copy + 'a> Extend<&'a T> for HashSet<T> {
         let more = more.into_iter();
         let lower = more.size_hint().0;
         if lower > 0 { self.reserve(if self.is_empty() { lower } else { lower / 2 + 1 }) }
+        if kind_of::<I::IntoIter>() & 16 != 0 { return more.into_iter().for_each(|x| { self.insert(*x); }) }
         for x in more { self.insert(*x); }
     }
 }
@@ -1357,6 +1361,7 @@ impl<T> VecDeque<T> {
     fn take_in<I: Iterator<Item = T>>(&mut self, mut more: I) {
         let mut ask = true;
         if kind_of::<I>() & 1 != 0 { self.reserve(more.size_hint().0) }
+        if kind_of::<I>() & 17 == 17 { return more.for_each(|x| self.push_back(x)) }
         while let Some(x) = more.next() {
             if kind_of::<I>() & 1 == 0 && (ask || kind_of::<T>() & 8 == 0 && self.len == self.cap) { ask = false; self.reserve(more.size_hint().0.saturating_add(1)) }
             self.push_back(x)
@@ -1966,11 +1971,12 @@ impl<'a, T> IntoIterator for &'a VecDeque<T> { type Item = &'a T; type IntoIter 
 impl<'a, T> IntoIterator for &'a mut VecDeque<T> { type Item = &'a mut T; type IntoIter = DequeIterMut<'a, T>; fn into_iter(self) -> DequeIterMut<'a, T> { self.iter_mut() } }
 impl<T> FromIterator<T> for VecDeque<T> {
     fn from_iter<I: IntoIterator<Item = T>>(from: I) -> VecDeque<T> {
-        // As in Rust, a Vec takes what comes if nobody knows how many.
-        if kind_of::<I::IntoIter>() & 1 == 0 { return from.into_iter().collect::<Vec<T>>().into() }
-        let mut it = from.into_iter();
-        let mut d = VecDeque::with_capacity(it.size_hint().0);
-        while let Some(x) = it.next() { d.push_back(x) }
+        // As in Rust, a Vec takes what comes if nobody knows how many, or if it comes from one.
+        if kind_of::<I::IntoIter>() & 1 == 0 || kind_of::<(I::IntoIter, T)>() & 64 != 0 { return from.into_iter().collect::<Vec<T>>().into() }
+        let mut more = from.into_iter();
+        let mut d = VecDeque::with_capacity(more.size_hint().0);
+        if kind_of::<I::IntoIter>() & 16 != 0 { more.for_each(|x| d.push_back(x)); return d }
+        while let Some(x) = more.next() { d.push_back(x) }
         d
     }
 }
