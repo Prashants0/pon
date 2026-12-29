@@ -1,0 +1,22 @@
+// What the values of a loop's breaks have in common.
+type-mismatch | fn main() { let n = 2; let p = loop { if n > 1 { break true } if n > 0 { break } }; }
+type-mismatch | fn main() { let n = 2; let p = loop { if n > 1 { break true } break }; }
+type-mismatch | fn main() { let n = 2; let p = loop { if n > 1 { break } break true }; }
+type-mismatch | fn main() { let n = 2; let p: bool = loop { if n > 1 { break true } if n > 0 { break } }; }
+type-mismatch | fn main() { let n = 2; loop { if n > 1 { break true } if n > 0 { break } }; }
+ok | fn main() { let n = 2; let p = loop { if n > 1 { break () } if n > 0 { break } }; }
+type-mismatch | fn main() { let n = 2; let p = 'a: { if n > 1 { break 'a true } if n > 0 { break 'a } true }; }
+ok | fn main() { let n = 2; let p = 'a: { if n > 1 { break 'a true } true }; println!("{p}"); }
+type-mismatch | fn main() { let n = 2; let p = 'a: loop { loop { if n > 1 { break 'a 1 } if n > 0 { break 'a } } }; }
+ok | fn main() { let n = 2; let p = loop { if n > 1 { break return } if n > 0 { break } }; }
+type-mismatch | fn main() { let n = 2; let p = loop { if n > 1 { break 1 } if n > 0 { break 'a' } }; }
+ok | fn main() { let n = 2; let p = loop { if n > 1 { break panic!() } if n > 0 { break 1 } }; }
+type-mismatch | fn f() -> i32 { loop { if true { break } break 1 } } fn main() { }
+type-mismatch | fn f() -> i32 { loop { break } } fn main() { }
+type-mismatch | fn g<T>(t: T) {} fn main() { let n = 2; g(loop { if n > 1 { break 1 } if n > 0 { break } }); }
+ok | fn main() { let x: isize = isize::MIN; let y = x.abs() - 1; }
+ok | fn main() { let x: isize = isize::MIN; let y = x.abs(); println!("{y}"); }
+ok | fn main() { let x: i32 = i32::MIN; let y = x.abs() - 1; println!("{y}"); }
+ok | fn main() { let x: i32 = i32::MIN; let y = x.abs() - 1; }
+ok | fn main() { let x: i64 = i64::MIN; x.abs(); }
+ok | fn f(x: i64) -> i64 { x.abs() - 1 } fn main() { println!("{}", f(i64::MIN)); }

@@ -87,7 +87,8 @@ pub enum K {
     Invoke,
     /// `Name { field: value, .. }`: `a` is a `Name` in `extra`, followed by `b` times
     /// the field's start, end and hash, and the value. The checker replaces the
-    /// hash by the field's number, and sets `c` to that of the variant, if it is one.
+    /// hash by the field's number, and sets `c` to that of the variant, if it is one. Before, `extra[c]` is the
+    /// first of the type arguments in `types` and `extra[c+1]` how many there are, or `c` is NONE.
     Struct,
     /// Elements `extra[a..a+b]`. `op` is `VEC` for `vec![..]`.
     Array,
@@ -219,9 +220,11 @@ pub mod special {
     pub const DROPPED: u8 = 216;
     /// Free what is in a `Box`, but not its memory.
     pub const EMPTIED: u8 = 217;
-    /// Fixed array width for flattened iterators, or usize::MAX for a variable width.
+    /// Fixed array width for flattened iterators, usize::MAX - 1 for an `Option` or `Result`, or usize::MAX for a variable width.
     pub const ARRAY_LENGTH: u8 = 219;
-    pub const ATOMIC: u8 = 220;
+    /// `Types::iterator_kind`.
+    pub const KIND_OF: u8 = 220;
+    pub const ATOMIC: u8 = 221;
     pub const ATOMICS: &[(&[u8], pon_ir::AtomicOp)] = {
         use pon_ir::AtomicOp::*;
         &[(b"load", Load), (b"store", Store), (b"cas", CompareExchange), (b"swap", Swap),
@@ -245,6 +248,11 @@ pub const BLOCK: u8 = 2;
 pub const VEC: u8 = 1;
 /// For Struct: the other fields come from the value that follows those given.
 pub const REST: u8 = 1;
+/// What an expression takes a part of, or follows a reference from.
+pub fn whole_of(p: &Parser, mut id: u32) -> u32 {
+    while let K::Field | K::Index | K::Part | K::Deref = p.nodes[id as usize].kind { id = p.nodes[id as usize].a }
+    id
+}
 /// Flags of the variables of a For, beyond those of the node: the first is `_`, or
 /// `mut`; the second has a `&` before it.
 pub const FIRST_WILD: u32 = 1;
@@ -404,7 +412,7 @@ impl<'a> Parser<'a> {
         debug_assert!(!marks::between(s), "marks in {:?}", String::from_utf8_lossy(s));
         s
     }
-    /// All bytes there, marks too: to look for one of them, or to compare what may be more than a name.
+    /// All bytes there, marks too: for what is inside of a text, to look for one of them, or to compare what may be more than a name.
     #[inline]
     pub fn raw(&self, start: u32, end: u32) -> &'a [u8] { &self.lx.src[start as usize..end as usize] }
     /// The text of any number of them.
@@ -1681,7 +1689,7 @@ impl<'a> Parser<'a> {
                 self.mk(K::Call, if typed[1] > 0 { TYPED } else { 0 }, start, self.lx.prev_end, [start, a, n], up)
             }
             T::Not if first == T::Ident => self.macro_call(start, end),
-            T::LBrace if !self.in_cond && (long || first != T::SelfValue) => self.struct_literal(start, name),
+            T::LBrace if !self.in_cond && (long || first != T::SelfValue) => self.struct_literal(start, name, typed),
             T::LBrace if (long || first != T::SelfValue) && self.looks_like_fields(start) => {
                 let d = diag("syntax", start, end, "a struct literal in a condition needs parentheses around it".into());
                 self.stop(d)
@@ -1708,8 +1716,8 @@ impl<'a> Parser<'a> {
         n > 0 && rest.first() == Some(&b':') && rest.get(1) != Some(&b':')
     }
 
-    /// `Name { a: 1, b }` from its `{`.
-    fn struct_literal(&mut self, start: u32, name: [u32; NAME]) -> u32 {
+    /// `Name { a: 1, b }` from its `{`. `typed`: the type arguments before that.
+    fn struct_literal(&mut self, start: u32, name: [u32; NAME], typed: [u32; 2]) -> u32 {
         self.lx.next();
         let base = self.tmp.len();
         let mut up = Up { flags: 0, depth: 0 };
@@ -1753,7 +1761,8 @@ impl<'a> Parser<'a> {
         self.extra.extend(name);
         self.extra.extend(self.tmp.drain(base..));
         if rest != NONE { self.extra.push(rest) }
-        self.mk(K::Struct, if rest != NONE { REST } else { 0 }, start, self.lx.prev_end, [a, n, NONE], up)
+        let args = if typed[1] > 0 { self.extra.extend(typed); self.extra.len() as u32 - 2 } else { NONE };
+        self.mk(K::Struct, if rest != NONE { REST } else { 0 }, start, self.lx.prev_end, [a, n, args], up)
     }
     /// The `..value` of a struct literal, and those of its `count` fields that come from it.
     pub fn rest_of(&self, n: Node, count: u32) -> Option<(u32, Vec<u32>)> {
@@ -2030,7 +2039,7 @@ impl<'a> Parser<'a> {
     /// The text of a string literal that is a value.
     fn unquote(&mut self, start: u32, end: u32) -> String {
         let (from, to, raw) = self.inside(start, end);
-        let src = self.src(from, to);
+        let src = self.raw(from, to);
         let mut out = String::with_capacity(src.len());
         let (mut at, mut run, mut non_ascii) = (0, 0, 0);
         while at < src.len() {
@@ -2047,7 +2056,7 @@ impl<'a> Parser<'a> {
     /// The bytes of `b"..."`.
     fn byte_string(&mut self, start: u32, end: u32) -> Vec<u8> {
         let (from, to, raw) = self.inside(start + 1, end);
-        let (src, mut out, mut at) = (self.src(from, to), vec![], 0);
+        let (src, mut out, mut at) = (self.raw(from, to), vec![], 0);
         while at < src.len() {
             let c = src[at];
             let place = (from + at as u32, from + at as u32 + 1);
@@ -2081,7 +2090,7 @@ impl<'a> Parser<'a> {
     }
     /// An escape, `\r` or NUL at `at` in the string whose text is `from..to`. Returns where it ends.
     fn special(&mut self, from: u32, to: u32, at: usize, format: bool, out: &mut String) -> usize {
-        let s = self.src(from, to);
+        let s = self.raw(from, to);
         let off = |i: usize| from + i as u32;
         match s[at] {
             b'\\' => match unescape(&s[at..]) {
@@ -2113,7 +2122,7 @@ impl<'a> Parser<'a> {
 
     /// The number of a character literal, or of a byte literal without its `b`.
     fn character(&mut self, start: u32, end: u32, byte: bool) -> Option<u32> {
-        let s = self.src(start + 1, end - 1);
+        let s = self.raw(start + 1, end - 1);
         let mut bad = |m: &str| { self.soft("bad-escape", start, end, m.into(), None); None };
         if s[0] == b'\\' {
             if let (true, [_, b'x', h, l]) = (byte, s) {
@@ -2136,7 +2145,7 @@ impl<'a> Parser<'a> {
     /// an index into `holes`.
     fn format(&mut self, start: u32, end: u32) {
         let (from, to, raw) = self.inside(start, end);
-        let s = self.src(from, to);
+        let s = self.raw(from, to);
         let off = |i: usize| from + i as u32;
         // Runs of plain text are copied whole.
         let mut out = String::new();

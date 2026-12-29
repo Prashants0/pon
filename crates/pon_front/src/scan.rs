@@ -241,6 +241,8 @@ struct Scanner<'a> {
     tested_from: Option<u32>,
     /// Names that only tests know: that of a module with its number, or one from a `use`.
     only: Vec<((u32, u32), Option<u16>)>,
+    /// Items outside of functions that stand just so in a block too: the number, and that block.
+    again: Vec<(u32, (u32, u32))>,
     /// Types with an `impl` block: where it names them, how many lifetimes and types it gives, and `testing`.
     impls: Vec<((u32, u32), [usize; 2], String, bool)>,
     /// What the current block has besides items.
@@ -309,7 +311,7 @@ fn read<'a>(src: &'a str, (library, made): (bool, bool), mods: Option<&'a Module
     lx.next();
     while lx.tok == T::InnerDoc { lx.next() }
     let n = src.len() / 256 + 4;
-    let mut s = Scanner { src, body: 0, lx, items: Vec::with_capacity(n), names: Names::new(n), diags: vec![], early: vec![], testing: false, tested: vec![], tested_from: None, only: vec![], impls: vec![], methods: vec![], assoc: vec![], imports: vec![], within: None, inner: vec![], hiding: vec![], library, draft: Draft::default(), home: 0, mods, seen: vec![], open: PUBLIC, homes: vec![], hidden: vec![], calls: vec![] };
+    let mut s = Scanner { src, body: 0, lx, items: Vec::with_capacity(n), names: Names::new(n), diags: vec![], early: vec![], testing: false, tested: vec![], tested_from: None, only: vec![], again: vec![], impls: vec![], methods: vec![], assoc: vec![], imports: vec![], within: None, inner: vec![], hiding: vec![], library, draft: Draft::default(), home: 0, mods, seen: vec![], open: PUBLIC, homes: vec![], hidden: vec![], calls: vec![] };
     s.draft.modules.push((String::new(), 0, PUBLIC, String::new()));
     s.items(None, false);
     // Each function has its own copy of the tables that it uses, so an address tells which function it is.
@@ -877,8 +879,8 @@ impl<'a> Scanner<'a> {
             let old = &mut self.items[i];
             // The same thing may be declared in several functions.
             let same = match (&old.sig, &sig) { (Sig::Const(a), Sig::Const(b)) => a == b && matches!((&a.ty, &a.value), (Type::Prim(_), crate::ConstValue::Bits(_))), (Sig::Use(a), Sig::Use(b)) => a == b, _ => false };
-            let twice = old.within.as_ref().is_some_and(|w| self.within.is_some_and(|at| w.contains(&at)));
-            if let (true, false, Some(at)) = (same, twice, self.within) { if let Some(w) = &mut old.within { w.push(at) } return }
+            let twice = self.within.is_some_and(|at| old.within.as_ref().map_or(self.again.contains(&(i as u32, at)), |w| w.contains(&at)));
+            if let (true, false, Some(at)) = (same, twice, self.within) { match &mut old.within { Some(w) => w.push(at), None => self.again.push((i as u32, at)) } return }
             if same && !twice && old.within.is_some() { old.within = None; return }
             // Rust keeps the names of types apart from others.
             let is_type = |s: &Sig| matches!(s, Sig::Struct(_) | Sig::Trait(_) | Sig::Alias(_));

@@ -233,7 +233,7 @@ pub(super) fn literal(t: &Tree) -> Res<String> {
             Ok(value.to_string())
         }
         T::Float => {
-            crate::lex::parse_float(s.strip_suffix("f32").unwrap_or(s).as_bytes())
+            crate::lex::parse_float(s.as_bytes())
                 .map_err(|(_, m)| m)?;
             Ok(s.strip_suffix("f64")
                 .or_else(|| s.strip_suffix("f32"))

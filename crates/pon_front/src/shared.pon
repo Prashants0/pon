@@ -25,7 +25,8 @@ fn shared_room(size: usize) -> usize {
 /// Move `len` elements to a place that is shared.
 fn shared_list<T>(from: usize, len: usize) -> Rc<[T]> {
     let two = [shared_room(len * step::<T>()), len];
-    memcpy(two[0], from, len * step::<T>());
+    // A list of elements without a size has no memory.
+    if from != 0 { memcpy(two[0], from, len * step::<T>()) }
     read(address(&two))
 }
 /// The counts of an `Rc` that goes away without giving up its share.

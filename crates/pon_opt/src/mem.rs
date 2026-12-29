@@ -381,7 +381,7 @@ pub fn touches(f: &Func, s: &Slots, lent: &[Lent], op: &Op, ty: Ty, range: impl 
                 CFn::Write => at(1, count(a[2]), true, false),
                 CFn::GetLine => { at(0, None, true, true); at(1, Some(8), false, true) }
                 CFn::Getenv => at(0, None, true, false),
-                CFn::Strtod => at(0, None, true, false),
+                CFn::Strtod | CFn::Strtof => at(0, None, true, false),
                 // Freed memory may be written by whoever gets it next.
                 CFn::Free | CFn::Realloc => at(0, None, true, true),
                 _ => {}

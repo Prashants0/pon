@@ -1098,6 +1098,10 @@ impl Isel {
                             }
                         }
                     }
+                    Op::Fma { a, b, c } => {
+                        let (n, m, acc) = (self.reg(f, x, a), self.reg(f, x, b), self.reg(f, x, c));
+                        self.op3(fp_s(FMADD, ty == Ty::F32), d, n, m, acc);
+                    }
                     Op::Bin { op: op @ (BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::And | BinOp::Or | BinOp::Xor | BinOp::Shl | BinOp::Shr), a, b, trap, loc } if small(ty) =>
                         self.small_bin(f, op, ty, self.clean[v.0 as usize], d, a, b, trap.then_some(loc)),
                     Op::Not(a) if small(ty) => {
