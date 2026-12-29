@@ -2,7 +2,7 @@
 // Accumulate magnitudes so the most negative signed value fits. ParseIntError
 // has the same four kinds for every integer width.
 fn radix_number(s: &str, radix: u32, max: u64, signed: bool) -> Result<u64, ParseIntError> {
-    assert!(radix >= 2 && radix <= 36, "from_str_radix: radix must lie in the range [2, 36]");
+    assert!(radix >= 2 && radix <= 36, "from_ascii_bytes_radix: radix must lie in the range `[2, 36]` - found {radix}");
     let b = s.as_bytes();
     if b.is_empty() { return Err("".parse::<i8>().unwrap_err()); }
     let neg = signed && b[0] == 45;
@@ -24,7 +24,7 @@ fn radix_number(s: &str, radix: u32, max: u64, signed: bool) -> Result<u64, Pars
     Ok(if neg { 0u64.wrapping_sub(v) } else { v })
 }
 fn radix_number128(s: &str, radix: u32, max: u128, signed: bool) -> Result<u128, ParseIntError> {
-    assert!(radix >= 2 && radix <= 36, "from_str_radix: radix must lie in the range [2, 36]");
+    assert!(radix >= 2 && radix <= 36, "from_ascii_bytes_radix: radix must lie in the range `[2, 36]` - found {radix}");
     let b = s.as_bytes();
     if b.is_empty() { return Err("".parse::<i8>().unwrap_err()); }
     let neg = signed && b[0] == 45;

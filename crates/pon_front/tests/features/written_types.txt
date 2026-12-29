@@ -1,0 +1,85 @@
+// The types that are written for a value go on with it, with their lifetimes.
+wrong-lifetime | struct C<'a> { n: &'a str } impl<'a> C<'a> { fn f() -> C<'static> { Self { n: "a" } } }
+ok | struct C<'a> { n: &'a str } impl<'a> C<'a> { fn f() -> C<'static> { C { n: "a" } } }
+wrong-lifetime | struct C<'a> { n: &'a str } impl<'a> C<'a> { fn f<'b>(s: &'b str) -> C<'b> { Self { n: s } } }
+ok | struct C<'a> { n: &'a str } impl<'a> C<'a> { fn f<'b>(s: &'b str) -> C<'b> { C { n: s } } }
+wrong-lifetime | struct C<'a>(&'a str); impl<'a> C<'a> { fn f() -> C<'static> { Self("a") } }
+wrong-lifetime | struct C<'a>(&'a str); impl<'a> C<'a> { fn f<'b>(s: &'b str) -> C<'b> { Self(s) } }
+ok | struct C<'a>(&'a str); impl<'a> C<'a> { fn f<'b: 'a>(s: &'b str) -> C<'a> { Self(s) } }
+wrong-lifetime | struct C<'a>(&'a str); impl<'a> C<'a> { const D: C<'static> = Self("a"); }
+wrong-lifetime | enum E<'a> { A(&'a str), B { x: &'a str }, N } impl<'a> E<'a> { const D: E<'static> = Self::A("a"); }
+wrong-lifetime | enum E<'a> { A(&'a str), B { x: &'a str }, N } impl<'a> E<'a> { const D: E<'static> = Self::B { x: "a" }; }
+wrong-lifetime | enum E<'a> { A(&'a str), B { x: &'a str }, N } impl<'a> E<'a> { const D: E<'static> = Self::N; }
+ok | enum E<'a> { A(&'a str), B { x: &'a str }, N } impl<'a> E<'a> { const D: E<'static> = E::A("a"); const F: E<'_> = E::N; }
+wrong-lifetime | enum E<'a> { A(&'a str), B { x: &'a str }, N } impl<'a> E<'a> { fn f(s: &str) -> E<'_> { Self::A(s) } }
+wrong-lifetime | enum E<'a> { A(&'a str), B { x: &'a str }, N } impl<'a> E<'a> { fn f(s: &str) -> E<'_> { Self::B { x: s } } }
+wrong-lifetime | enum E<'a> { A(&'a str), B { x: &'a str }, N } impl<'a> E<'a> { fn f(s: &str) -> E<'_> { Self::N } }
+wrong-lifetime | enum E<'a> { A(&'a str), B { x: &'a str }, N } impl<'a> E<'a> { fn f(s: &str) -> usize { let e = Self::A(s); match e { Self::A(x) => x.len(), _ => 0 } } }
+wrong-lifetime | struct C<'a>(&'a str); impl<'a> C<'a> { fn g(s: &'a str) -> Self { Self(s) } fn f(s: &str) -> C<'_> { Self::g(s) } }
+ok | struct C<'a>(&'a str); impl<'a> C<'a> { fn g(s: &'a str) -> Self { Self(s) } fn f(s: &str) -> C<'_> { C::g(s) } }
+borrowed-too-short | struct C<'a>(&'a str); impl<'a> C<'a> { fn g(s: &'a str) -> Self { Self(s) } fn f() -> usize { let s = String::new(); let c = Self(&s); c.0.len() } }
+ok | struct C<'a>(&'a str); impl<'a> C<'a> { fn f() -> usize { let s = String::new(); let c = C(&s); c.0.len() } }
+borrowed-too-short | struct C<'a> { n: &'a str } impl<'a> C<'a> { fn f() -> usize { let s = String::new(); let c = Self { n: &s }; c.n.len() } }
+borrowed-too-short | struct C<'a> { n: &'a str } impl<'a> C<'a> { fn f() -> usize { let s = String::new(); let c: Self = C { n: &s }; c.n.len() } }
+borrowed-too-short | struct C<'a> { n: &'a str } impl<'a> C<'a> { fn f(self) -> usize { let s = String::new(); let Self { n } = C { n: &s }; n.len() } }
+ok | struct C<'a> { n: &'a str } impl<'a> C<'a> { fn f(self) -> usize { let s = String::new(); let Self { n } = self; n.len() } }
+wrong-lifetime | struct C<'a> { n: &'a str } impl<'a> C<'a> { fn f(x: C<'_>) -> usize { let Self { n } = x; n.len() } }
+wrong-lifetime | struct C<'a> { n: &'a str } impl<'a> C<'a> { fn f(x: C<'_>) -> usize { match x { Self { n } => n.len() } } }
+wrong-lifetime | enum E<'a> { A(&'a str), N } impl<'a> E<'a> { fn f(x: E<'_>) -> usize { match x { Self::A(n) => n.len(), Self::N => 0 } } }
+wrong-lifetime | enum E<'a> { A(&'a str), N } impl<'a> E<'a> { fn f(x: E<'_>) -> usize { match x { Self::N => 1, _ => 0 } } }
+wrong-lifetime | enum E<'a> { A(&'a str), N } impl<'a> E<'a> { fn f(x: E<'_>) -> bool { matches!(x, Self::N) } }
+wrong-lifetime | struct C<'a>(&'a str); impl<'a> C<'a> { fn f(v: Vec<&str>) -> usize { v.into_iter().map(Self).count() } }
+ok | struct C<'a>(&'a str); impl<'a> C<'a> { fn f(v: Vec<&'a str>) -> usize { v.into_iter().map(Self).count() } }
+borrowed-too-short | trait T { fn f() -> usize; } struct C<'a>(&'a str); impl T for C<'_> { fn f() -> usize { let s = String::new(); let c = Self(&s); c.0.len() } }
+borrowed-too-short | trait T { fn f() -> usize; } struct C<'a> { n: &'a str } impl T for C<'_> { fn f() -> usize { let s = String::new(); let c = Self { n: &s }; c.n.len() } }
+wrong-lifetime | struct C<'a> { n: &'a str, k: i32 } impl<'a> C<'a> { fn f(x: C<'a>, s: &str) -> i32 { let c = Self { n: s, ..x }; c.k } }
+wrong-lifetime | struct C<'a, T> { n: &'a T } impl<'a, T> C<'a, T> { fn f(t: &T) -> &T { let c = Self { n: t }; c.n } }
+ok | struct C<'a, T> { n: &'a T } impl<'a, T> C<'a, T> { fn f(t: &T) -> &T { let c = C { n: t }; c.n } }
+unsupported | struct C<'a> { n: &'a str } impl<'a> C<'a> { fn f() -> C<'static> { C::<'a> { n: "a" } } }
+unsupported | struct C<'a>(&'a str); impl<'a> C<'a> { fn f() -> C<'static> { C::<'a>("a") } }
+wrong-lifetime | struct C<'a>(&'a str); impl<'a> C<'a> { fn f() -> C<'static> { let c: C<'a> = C("a"); c } }
+wrong-lifetime | struct C<'a>(&'a str); impl<'a> C<'a> { fn f() -> C<'static> { let c: Self = C("a"); c } }
+unsupported | struct C<'a>(&'a str); fn f<'a>() -> C<'static> { C::<'a>("a") }
+wrong-lifetime | fn f<'a>() -> &'static str { let c: &'a str = "a"; c }
+wrong-lifetime | fn f<'a>() -> &'static str { let c: &'a str; c = "a"; c }
+wrong-lifetime | fn f<'a>() -> &'static str { g::<&'a str>("a") } fn g<T>(t: T) -> T { t }
+wrong-lifetime | struct C<'a>(&'a str); impl<'a> C<'a> { fn f() -> C<'static> { let c = Self("a"); c } }
+wrong-lifetime | struct C<'a>(&'a str); impl<'a> C<'a> { fn f(k: i32) -> C<'static> { if k > 1 { Self("a") } else { C("b") } } }
+unsupported | enum E<'a> { A(&'a str), N } fn f<'a>() -> E<'static> { E::<'a>::N }
+unsupported | enum E<'a> { A(&'a str), N } fn f<'a>() -> E<'static> { E::<'a>::A("a") }
+wrong-lifetime | fn f<'a>() -> Option<&'static str> { Some::<&'a str>("a") }
+wrong-lifetime | fn f<'a>() -> Option<&'static str> { None::<&'a str> }
+wrong-lifetime | fn f<'a>() -> Vec<&'static str> { Vec::<&'a str>::new() }
+borrowed-too-short | struct P<A, B>(A, B); fn f<'a>() -> P<&'static str, &'static str> { P::<&'a str, &'static str>("a", "b") }
+ok | struct P<A, B>(A, B); fn f<'a>() -> P<&'static str, &'a str> { P::<&'static str, &'a str>("a", "b") }
+borrowed-too-short | struct P<A, B> { a: A, b: B } fn f<'a>() -> P<&'static str, &'static str> { P::<&'a str, &'static str> { a: "a", b: "b" } }
+wrong-lifetime | fn f<'a>() -> Result<&'static str, i32> { Ok::<&'a str, i32>("a") }
+ok | fn main() { let s = String::from("b"); println!("{}", Some::<&'static str>("x").unwrap_or(&s)); }
+unsupported | type T<'a> = Option<&'a str>; fn f<'a>() -> Option<&'static str> { T::<'a>::Some("a") }
+ok | struct C<'a>(&'a str); impl<'a> C<'a> { fn f(s: &str) -> usize { let mut c = Self("a"); c = C("b"); let mut d = C("a"); d = Self("c"); let t = String::new(); d = C(&t); d.0.len() } }
+wrong-lifetime | struct C<'a>(&'a str); impl<'a> C<'a> { fn f(s: &str) -> usize { let mut d = C("a"); d = Self("c"); d.0.len() } fn g(v: &mut Vec<C<'static>>) { v.push(Self("x")) } }
+ok | struct C<'a>(&'a str); impl<'a> C<'a> { fn g(v: &mut Vec<C<'a>>) { v.push(Self("x")); v.push(C("x")); let w = vec![Self("a"), C("b")]; v.extend(w); } }
+wrong-lifetime | struct C<'a>(&'a str); impl<'a> C<'a> { fn g(v: &mut Vec<C<'_>>) { v.push(Self("x")) } }
+ok | #[derive(PartialEq)] struct C<'a>(&'a str); impl<'a> C<'a> { fn g(v: &C<'_>) -> bool { *v == Self("x") } }
+ok | struct P<A, B> { a: A, b: B } fn main() { let p = P::<i32, u8> { a: 1, b: 2 }; println!("{}", p.a); }
+type-mismatch | struct P<A, B> { a: A, b: B } fn main() { let p = P::<i32, u8> { a: "x", b: 2 }; }
+wrong-lifetime | struct P<A, B> { a: A, b: B } fn f<'a>(s: &str) { let p = P::<&'a str, u8> { a: s, b: 2 }; }
+wrong-count | struct P<A, B> { a: A, b: B } fn main() { let p = P::<i32> { a: 1, b: 2 }; }
+wrong-count | struct P<A, B> { a: A, b: B } fn main() { let p = P::<i32, i32, i32> { a: 1, b: 2 }; }
+ok | struct P<A, B> { a: A, b: B } fn main() { let p = P::<_, u8> { a: 1, b: 2 }; let q: i32 = p.a; println!("{}", q); }
+ok | struct P<A, B> { a: A, b: B } fn main() { let q = P { a: 1i32, b: 2u8 }; let p = P::<i32, u8> { a: 1, ..q }; println!("{}", p.b); }
+type-mismatch | struct P<A, B> { a: A, b: B } fn main() { let q = P { a: 1i32, b: 2u16 }; let p = P::<i32, u8> { a: 1, ..q }; }
+wrong-count | struct P { a: i32 } fn main() { let p = P::<i32> { a: 1 }; }
+ok | enum E<T> { A { x: T }, B } fn main() { let e = E::A::<u8> { x: 200 }; if let E::A { x } = e { println!("{}", x.wrapping_add(100)); } let f = E::<u8>::A { x: 200 }; if let E::A { x } = f { println!("{}", x.wrapping_add(100)); } }
+literal-out-of-range | enum E<T> { A { x: T }, B } fn main() { let e = E::A::<u8> { x: 300 }; }
+type-mismatch | enum E<T> { A { x: T }, B } fn main() { let e = E::A::<u8> { x: "a" }; }
+ok | struct N<const K: usize> { a: [u8; K] } fn main() { let n = N::<3> { a: [1; 3] }; println!("{}", n.a.len()); }
+type-mismatch | struct N<const K: usize> { a: [u8; K] } fn main() { let n = N::<3> { a: [1; 4] }; }
+ok | struct P<T> { a: Vec<T> } fn main() { let mut p = P::<u8> { a: vec![] }; p.a.push(200); println!("{}", p.a[0].wrapping_add(100)); }
+ok | struct P<T> { a: T } fn f<T: Default>() -> P<T> { P::<T> { a: T::default() } } fn main() { println!("{}", f::<i32>().a); }
+missing-trait | struct P<T: Clone> { a: T } struct D; fn main() { let p = P::<D> { a: D }; }
+ok | struct P<'a, T> { a: &'a T } fn main() { let x = 1; let p = P::<i32> { a: &x }; println!("{}", p.a); }
+rust unsupported | struct P<'a, T> { a: &'a T } fn main() { let x = 1; let p = P::<'_, i32> { a: &x }; println!("{}", p.a); }
+rust unsupported | type A<T> = P<T, u8>; struct P<X, Y> { a: X, b: Y } fn main() { let p = A::<i32> { a: 1, b: 200 }; println!("{}", p.b.wrapping_add(100)); }
+not-a-function | type A<T> = P<T, u8>; struct P<X, Y>(X, Y); fn main() { let p = A::<i32>(1, 200); println!("{}", p.1.wrapping_add(100)); }
+rust unsupported | type A<X, Y> = P<Y, X>; struct P<X, Y> { a: X, b: Y } fn main() { let p = A::<u8, i32> { a: 300, b: 200 }; println!("{}", p.b); }

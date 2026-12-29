@@ -86,3 +86,18 @@ std::thread AccessError Builder JoinHandle LocalKey Scope ScopedJoinHandle Threa
 std::time Duration Instant SystemTime SystemTimeError TryFromFloatSecsError UNIX_EPOCH
 std::vec Drain ExtractIf IntoIter Splice Vec
 ParseIntError kind
+Command envs get_args get_envs
+Stdio makes_pipe
+File lock lock_shared try_lock try_lock_shared set_modified set_permissions set_times try_clone unlock seek stream_position rewind
+OpenOptions create_new
+Metadata accessed created permissions
+DirEntry file_type
+Path ancestors canonicalize components ends_with iter read_dir read_link strip_prefix symlink_metadata try_exists with_added_extension
+PathBuf capacity clear into_boxed_path reserve reserve_exact set_extension set_file_name shrink_to shrink_to_fit try_reserve try_reserve_exact with_capacity
+OsStr eq_ignore_ascii_case is_ascii make_ascii_lowercase make_ascii_uppercase to_ascii_lowercase to_ascii_uppercase
+OsString capacity clear into_boxed_os_str reserve reserve_exact shrink_to shrink_to_fit try_reserve try_reserve_exact with_capacity
+BufReader seek seek_relative stream_position rewind
+BufWriter into_parts seek stream_position rewind
+Cursor seek stream_position rewind
+Duration div_duration_f32 div_duration_f64
+IoError get_mut get_ref into_inner
