@@ -114,7 +114,7 @@ pub struct TraitSig {
 }
 /// `type Name: Bounds;` in a trait.
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
-pub struct AssocSig { pub name: Box<str>, pub bounds: Vec<TraitRef>, /** It may have no size. */ pub loose: bool }
+pub struct AssocSig { pub name: Box<str>, pub bounds: Vec<TraitRef>, /** It may have no size. */ pub loose: bool, /** It lasts as long as these. */ pub lives: Vec<Lt> }
 /// A function in a trait. `default`: it has a body, and is an item of its own too.
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
 pub struct MethodSig { pub name: Box<str>, pub sig: FnSig, pub default: bool }
@@ -301,6 +301,8 @@ pub struct Sigs {
     slots: Vec<u32>,
     /// How many constants outside `impl` there are.
     consts: u32,
+    /// Structs whose name is also a value, as that of `struct A;` or `struct A(i32);`.
+    values: u32,
     /// How many of the items are traits or `impl Trait for Type`.
     impls: u32,
     /// How many of them `use` brings in.
@@ -352,7 +354,7 @@ impl Sigs {
         s
     }
     /// An empty table in which the numbers start at 0.
-    fn for_library() -> Self { Sigs { origins: None, syms: vec![], text: String::new(), slots: vec![], consts: 0, impls: 0, uses: 0, library: true, modules: None, made: Default::default(), known_impls: Default::default(), known_impls_without: Default::default(), for_tests: 0 } }
+    fn for_library() -> Self { Sigs { origins: None, syms: vec![], text: String::new(), slots: vec![], consts: 0, values: 0, impls: 0, uses: 0, library: true, modules: None, made: Default::default(), known_impls: Default::default(), known_impls_without: Default::default(), for_tests: 0 } }
 
     /// Id for `name`, allocated on first use.
     pub fn intern(&mut self, name: &str) -> SymId {
@@ -403,6 +405,9 @@ impl Sigs {
         if plain {
             self.consts -= matches!(s.sig, Some(Sig::Const(_))) as u32;
             self.consts += matches!(sig, Some(Sig::Const(_))) as u32;
+            let is_value = |s: &Option<Sig>| matches!(s, Some(Sig::Struct(s)) if s.variants.is_none() && s.form != Form::Named);
+            self.values -= is_value(&s.sig) as u32;
+            self.values += is_value(&sig) as u32;
         }
         self.for_tests -= (s.testing && matches!(s.sig, Some(Sig::Impl(_) | Sig::Trait(_)))) as u32;
         self.for_tests += (s.testing && matches!(sig, Some(Sig::Impl(_) | Sig::Trait(_)))) as u32;
@@ -436,6 +441,9 @@ impl Sigs {
     }
     /// Does what a function without `#[cfg(test)]` can use depend on whether it is a test?
     pub(crate) fn sees_tests(&self, sym: SymId) -> bool { self.for_tests == 0 || is_std(sym) || self.syms.get(sym.0 as usize).is_none_or(|s| s.testing) }
+    /// Is it there only for tests?
+    pub(crate) fn is_testing(&self, sym: SymId) -> bool { !is_std(sym) && self.syms.get(sym.0 as usize).is_some_and(|s| s.testing) }
+    fn is_inner(&self, sym: SymId) -> bool { !is_std(sym) && self.syms.get(sym.0 as usize).is_some_and(|s| s.inner) }
     /// Must its users be asked whether they may use it? See `Item::unknown_to` and `Item::tests_only`.
     pub(crate) fn is_limited(&self, sym: SymId) -> bool { !is_std(sym) && self.syms.get(sym.0 as usize).is_some_and(|s| s.testing || s.inner) }
 
@@ -492,6 +500,7 @@ impl Sigs {
     pub(crate) fn is_library(&self) -> bool { self.library }
 
     fn any_consts(&self) -> bool { self.consts > 0 }
+    fn any_values(&self) -> bool { self.values > 0 }
     /// Is there a trait or an `impl Trait for Type`?
     fn has_impls(&self) -> bool { self.impls > 0 }
 

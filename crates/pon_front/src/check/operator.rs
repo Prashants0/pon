@@ -46,7 +46,7 @@ impl Checker<'_, '_, '_> {
         if self.tt.is_ref(self.res(self.c.tys[inner as usize])) { self.keep_place(inner) } else { self.fix_address(inner) }
     }
 
-    /// The library's shared owners and borrow guards have a sized Deref target.
+    /// What the shared owners and borrow guards of the library lead to.
     pub(super) fn shared_target(&self, t: Tv) -> Option<Tv> {
         let s = self.tt.as_struct(t)?;
         if !instance::is_std(s.sym) || !matches!(self.sigs.name(s.sym), "Rc" | "Ref" | "RefMut") { return None }
@@ -58,7 +58,7 @@ impl Checker<'_, '_, '_> {
         let call = self.add(self.node(id));
         self.keys.push((call, iterate::HEAD | id));
         self.becomes_call(call, sym, vec![t], &[base]);
-        let to = self.tt.def(Kind::Ref, target, 0);
+        let to = if target == STR { REF_STR } else { self.tt.def(Kind::Ref, target, 0) };
         self.c.tys[call as usize] = to;
         self.gives(call, to);
         let node = &mut self.p.nodes[id as usize];

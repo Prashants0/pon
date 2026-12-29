@@ -218,9 +218,10 @@ impl Type {
             Type::Dyn(of) => { *out += "dyn "; *out += &life(of.1); of.0.write_named(out, params); for (n, t) in &of.0.assoc { *out += ", "; *out += n; *out += " = "; t.write_named(out, params) } }
         }
     }
-    /// Can `as` make this of something? It may turn into a pointer to a function, or into a `dyn Trait`.
+    /// Can `as` make this of something? It may turn into a pointer to a function, a `dyn Trait` or a slice.
     pub fn is_cast(&self) -> bool {
-        match self { Type::Pointer(_) | Type::Ref(..) | Type::RefMut(..) => true, Type::Of(of) => matches!(of.args[..], [Type::Dyn(_)]) && last(&of.name) == "Box", _ => false }
+        let loose = |t: &Type| matches!(t, Type::Dyn(_) | Type::Slice(_) | Type::Str);
+        match self { Type::Pointer(_) | Type::Ref(..) | Type::RefMut(..) => true, Type::Of(of) => matches!(&of.args[..], [t] if loose(t)) && matches!(last(&of.name), "Box" | "Rc" | "Weak"), _ => false }
     }
     /// Of how many types is it made?
     pub fn nodes(&self) -> usize { let mut n = 0; self.walk(&mut |_| n += 1); n }

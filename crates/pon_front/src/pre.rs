@@ -329,7 +329,7 @@ codec_struct!(VariantSig { name, form, fields, number, usual });
 codec_struct!(StructSig { fields, variants, form, derives, numbers, generics });
 codec_struct!(ConstSig { ty, value, place });
 codec_struct!(Fixed { text, constant });
-codec_struct!(AssocSig { name, bounds, loose });
+codec_struct!(AssocSig { name, bounds, loose, lives });
 codec_struct!(MethodSig { name, sig, default });
 codec_struct!(TraitSig { around, supers, assoc, methods });
 codec_struct!(ImplSig { around, of, assoc, methods });
@@ -770,7 +770,7 @@ mod tests {
             Sig::Fn(fnsig.clone()),
             Sig::Struct(StructSig { fields: vec![FieldSig { name: "x".into(), ty: Type::Prim(Prim::I32), public: true }], variants: Some(vec![VariantSig { name: "A".into(), form: Form::Plain, fields: vec![], number: Some(ConstValue::Bits(1)), usual: true }]), form: Form::Named, derives: 5, numbers: Prim::U8, generics: Some(gen_.clone()) }),
             Sig::Const(ConstSig { ty: Type::Prim(Prim::Usize), value: ConstValue::Bits(7), place: true }),
-            Sig::Trait(TraitSig { around: around.clone(), supers: vec![tr.clone()], assoc: vec![AssocSig { name: "Item".into(), bounds: vec![tr.clone()], loose: true }], methods: vec![MethodSig { name: "next".into(), sig: fnsig, default: true }] }),
+            Sig::Trait(TraitSig { around: around.clone(), supers: vec![tr.clone()], assoc: vec![AssocSig { name: "Item".into(), bounds: vec![tr.clone()], loose: true, lives: vec![1] }], methods: vec![MethodSig { name: "next".into(), sig: fnsig, default: true }] }),
             Sig::Impl(ImplSig { around, of: tr, assoc: vec![("Item".into(), Type::Prim(Prim::I32))], methods: vec!["next".into()] }),
             Sig::Alias(AliasSig { generics: Some(gen_), ty: Type::Prim(Prim::U64) }),
             Sig::Use("std::collections::BTreeMap".into()),

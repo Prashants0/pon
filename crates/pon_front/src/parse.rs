@@ -621,6 +621,25 @@ impl<'a> Parser<'a> {
     fn plain_stmt(&mut self) -> (u32, bool) {
         match self.lx.tok {
             T::Let => return (self.let_stmt(), false),
+            T::Underscore => {
+                let mut next = self.lx.clone();
+                next.next();
+                if next.tok == T::Eq {
+                    // Like `let _ = place;`, but the assignment does not extend
+                    // the lifetime of temporaries in its right hand side.
+                    let start = self.lx.start;
+                    self.lx.next();
+                    self.lx.next();
+                    let init = self.expr(0);
+                    let end = self.lx.prev_end;
+                    self.semi();
+                    let mut up = Up { flags: WILD | SEMI, depth: 0 };
+                    self.join(&mut up, init);
+                    let name = self.extra.len() as u32;
+                    self.extra.extend([start, start + 1, 0, 0]);
+                    return (self.mk(K::Let, NO_TY, start, end, [name, init, NONE], up), false);
+                }
+            }
             T::Fn => return (self.stop_unsupported("a function inside another must stand in its braces, and without a comment before it in its line"), false),
             T::ItemKw | T::Struct | T::Impl | T::Const | T::Pub => return (self.stop_unsupported("an item inside a function must stand in its braces, and without a comment before it in its line"), false),
             _ => {}
@@ -790,7 +809,7 @@ impl<'a> Parser<'a> {
                     // `as` binds tighter than every other operator here.
                     self.lx.next();
                     // After these, `<` is no comparison.
-                    let leads = self.lx.tok == T::And || self.lx.tok == T::Ident && self.src(self.lx.start, self.lx.end) == b"Box";
+                    let leads = self.lx.tok == T::And || self.lx.tok == T::Ident && matches!(self.src(self.lx.start, self.lx.end), b"Box" | b"Rc" | b"Weak");
                     let mut ty = if self.lx.tok == T::Underscore { self.lx.next(); NO_TY } else { self.ty(leads) };
                     let end = self.lx.prev_end;
                     if ty == BIG_TY && !self.types.last().is_some_and(|t| t.0.is_cast()) {
@@ -1623,7 +1642,6 @@ impl<'a> Parser<'a> {
                 self.extra.extend(typed);
                 self.mk(K::Long, if typed[1] > 0 { TYPED } else { 0 }, start, end, [a, 0, 0], Up { flags: 0, depth: 0 })
             }
-            _ if first == T::SelfType => self.unexpected("`::` or `{`"),
             _ if first == T::Up => self.unexpected("`::`"),
             _ => self.mk(K::Path, 0, start, end, [start, end, hash], Up { flags: 0, depth: 0 }),
         }
@@ -1650,8 +1668,11 @@ impl<'a> Parser<'a> {
                 self.lx.next();
                 rest = self.expr(0);
                 self.join(&mut up, rest);
-                if self.lx.tok == T::Comma { return self.unexpected("`}`, since nothing may follow what gives the other fields") }
-                if self.lx.tok != T::RBrace { return self.unexpected("`}`") }
+                if self.lx.tok != T::RBrace {
+                    // The enclosing list must never see field offsets as node ids.
+                    self.tmp.truncate(base);
+                    return self.unexpected(if self.lx.tok == T::Comma { "`}`, since nothing may follow what gives the other fields" } else { "`}`" });
+                }
                 break;
             }
             if self.lx.tok != T::Ident {
