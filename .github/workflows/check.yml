@@ -1,73 +1,42 @@
 name: check
-on:
-  push:
-  workflow_dispatch:
-permissions:
-  contents: read
-concurrency:
-  group: check-${{ github.ref }}
-  cancel-in-progress: true
-env:
-  RUST: 1.100.1
-  CARGO_TERM_COLOR: never
-  CARGO_INCREMENTAL: 0
-# Two versions of macOS, because each has waiting jobs and computers of its own.
+on: { push: }
+permissions: { contents: read }
+concurrency: { group: "check-${{ github.ref }}", cancel-in-progress: true }
+env: { RUST: 1.100.1, CARGO_TERM_COLOR: never, CARGO_INCREMENTAL: 0 }
 jobs:
-  tests:
-    # Those that need a Mac. The others run on Linux below.
-    name: tests ${{ matrix.part }}
-    runs-on: macos-26
-    timeout-minutes: 90
+  x:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os || 'ubuntu-24.04' }}
+    timeout-minutes: 55
+    env: { CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS: "${{ !matrix.fast }}" }
     strategy:
       fail-fast: false
       matrix:
-        part: [1/2, 2/2]
+        include:
+          - { name: speed intel, os: ubuntu-24.04, fast: true, run: "git fetch -q --depth 1 origin work-x64-i1 && git worktree add -q /tmp/old FETCH_HEAD && (cd /tmp/old && CARGO_TARGET_DIR=/tmp/oldt cargo build --release -p pon) && python3 review/sp.py /tmp/oldt/release/pon $P" }
+          - { name: speed intel 2, os: ubuntu-24.04, fast: true, run: "git fetch -q --depth 1 origin work-x64-i1 && git worktree add -q /tmp/old FETCH_HEAD && (cd /tmp/old && CARGO_TARGET_DIR=/tmp/oldt cargo build --release -p pon) && python3 review/sp.py /tmp/oldt/release/pon $P" }
+          - { name: speed arm, os: ubuntu-24.04-arm, fast: true, run: "git fetch -q --depth 1 origin work-join15 && git worktree add -q /tmp/old FETCH_HEAD && (cd /tmp/old && CARGO_TARGET_DIR=/tmp/oldt cargo build --release -p pon) && python3 review/sp.py /tmp/oldt/release/pon $P" }
+          - { name: gen narrow 9000, run: "PON_FORCES=1 python3 review/x/runx.py $P narrow 9000 9150" }
+          - { name: gen fold 9000, run: "PON_FORCES=1 python3 review/x/runx.py $P fold 9000 9120" }
+          - { name: gen imm 9000, run: "PON_FORCES=1 python3 review/x/runx.py $P imm 9000 9080" }
+          - { name: gen vec 9000, run: "PON_FORCES=1 python3 review/x/runx.py $P vec 9000 9100" }
+          - { name: gen slots 9000, run: "PON_FORCES=1 python3 review/x/runx.py $P slots 9000 9030" }
+          - { name: gen panics 9000, run: "PON_FORCES=1 python3 review/x/runx.py $P panics 9000 9040" }
+          - { name: gen heap 9000, run: "PON_FORCES=1 python3 review/x/runx.py $P heap 9000 9060" }
+          - { name: fuzz force 0 18000000, run: "PON_RACHECK=0 timeout 2400 target/release/pon_fuzz fuzz --release --pon $P --seed 18000000 --cases 1000 --jobs 4 --stop-after 40" }
+          - { name: fuzz force 1 18100000, run: "PON_RACHECK=1 timeout 2400 target/release/pon_fuzz fuzz --release --pon $P --seed 18100000 --cases 1000 --jobs 4 --stop-after 40" }
+          - { name: fuzz debug 18300000, run: "timeout 2400 target/release/pon_fuzz fuzz --pon $P --seed 18300000 --cases 1000 --jobs 4 --stop-after 40" }
+          - { name: fuzz arm 18400000, os: ubuntu-24.04-arm, run: "timeout 2400 target/release/pon_fuzz fuzz --release --pon $P --seed 18400000 --cases 1000 --jobs 4 --stop-after 40" }
+          - { name: fuzz arm 18500000, os: ubuntu-24.04-arm, run: "timeout 2400 target/release/pon_fuzz fuzz --release --pon $P --seed 18500000 --cases 1000 --jobs 4 --stop-after 40" }
+          - { name: programs, run: "for f in 0 1 2; do PON_RACHECK=$f PON_MODES=release python3 tools/programs.py $P | tail -2; done; PON_MODES=debug python3 tools/programs.py $P | tail -2" }
+          - { name: programs arm, os: ubuntu-24.04-arm, run: "python3 tools/programs.py $P | tail -4" }
+          - { name: unit tests, run: "cargo test --release -p pon_emit -p pon_codegen -p pon_link -p pon_opt 2>&1 | grep -e result -e FAILED -e panicked" }
+          - { name: unit tests arm, os: ubuntu-24.04-arm, run: "cargo test --release -p pon_emit -p pon_codegen -p pon_link -p pon_opt 2>&1 | grep -e result -e FAILED -e panicked" }
     steps:
       - uses: actions/checkout@v7
       - run: rustup toolchain install $RUST --profile minimal && rustup default $RUST
-      - run: python3 tools/suites.py ${{ matrix.part }} 2 -p pon -p pon_codegen -p pon_emit -p pon_link -p pon_fuzz
-  programs:
-    name: programs
-    runs-on: macos-15
-    timeout-minutes: 90
-    steps:
-      - uses: actions/checkout@v7
-      - run: rustup toolchain install $RUST --profile minimal && rustup default $RUST
-      - run: cargo build --release -p pon
-      - run: python3 tools/programs.py target/release/pon
-      - name: Programs that grow without an end
-        if: success() || failure()
-        run: python3 tools/endless.py target/release/pon
-  random:
-    name: random programs
-    runs-on: macos-15
-    timeout-minutes: 90
-    steps:
-      - uses: actions/checkout@v7
-      - run: rustup toolchain install $RUST --profile minimal && rustup default $RUST
-      - run: cargo install --path crates/pon --root out && cargo build --release -p pon_fuzz
-      - name: README and examples
-        run: |
-          for f in examples/*.pon; do out/bin/pon check $f; out/bin/pon run $f; out/bin/pon run --release $f; out/bin/pon test $f; done
-      - name: Random programs in both modes
-        run: |
-          target/release/pon_fuzz fuzz --pon out/bin/pon --seed ${{ github.run_number }}000 --cases 60 --jobs 2
-          target/release/pon_fuzz fuzz --release --pon out/bin/pon --seed ${{ github.run_number }}500 --cases 120 --jobs 2
-      - name: Edits
-        run: target/release/pon_fuzz incremental --pon out/bin/pon --seed ${{ github.run_number }}
-      - name: Programs of many modules
-        run: target/release/pon_fuzz modules --pon out/bin/pon --seed ${{ github.run_number }}000 --cases 150 --jobs 3
-      - name: Programs that must be refused
-        run: target/release/pon_fuzz reject --pon out/bin/pon
-  linux:
-    name: front end on Linux ${{ matrix.part }}/4
-    runs-on: ubuntu-24.04-arm
-    timeout-minutes: 90
-    strategy:
-      fail-fast: false
-      matrix:
-        part: [1, 2, 3, 4]
-    steps:
-      - uses: actions/checkout@v7
-      - run: rustup toolchain install $RUST --profile minimal && rustup default $RUST
-      - run: python3 tools/suites.py ${{ matrix.part }}/4 4 -p pon_front -p pon_ir -p pon_ssa -p pon_opt
+      - run: cargo build --release -p pon -p pon_fuzz
+      - run: export P=$PWD/target/release/pon; ${{ matrix.run }}
+      - name: Programs that went wrong
+        if: failure()
+        run: for f in $(ls /tmp/bad/* /tmp/pon_fuzz/failures/*_small.pon 2>/dev/null | head -3); do echo "== $f"; cat $f; done

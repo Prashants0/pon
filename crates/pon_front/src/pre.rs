@@ -464,6 +464,7 @@ pub fn install(bytes: &'static [u8]) { let _ = INSTALLED.set(bytes); }
 
 #[inline]
 pub(crate) fn get() -> Option<&'static PreLib> {
+    if !crate::instance::is_host_platform() { return None; }
     #[cfg(test)]
     if let Some(ov) = TEST_OVERRIDE.with(|c| c.get()) { return ov; }
     let bytes = *INSTALLED.get()?;
