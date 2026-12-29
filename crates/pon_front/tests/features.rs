@@ -4,10 +4,11 @@
 mod common;
 use common::*;
 
-const FILES: [(&str, &str); 124] = [
+const FILES: [(&str, &str); 125] = [
     ("fail_closed", include_str!("features/fail_closed.txt")),
     ("named_places", include_str!("features/named_places.txt")),
     ("borrowed_operands", include_str!("features/borrowed_operands.txt")),
+    ("kept_static", include_str!("features/kept_static.txt")),
     ("callbacks", include_str!("features/callbacks.txt")),
     ("dyn_loops", include_str!("features/dyn_loops.txt")),
     ("variance", include_str!("features/variance.txt")),

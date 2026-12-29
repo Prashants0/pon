@@ -464,7 +464,7 @@ impl Lower<'_, '_, '_> {
                 self.finish(v, to)
             }
             special::KIND_OF => {
-                let v = self.constant(Ty::Usize, self.tt.iterator_kind(self.c.ty(n.a)));
+                let v = self.constant(Ty::Usize, self.tt.kind_of(&self.c.vars, self.c.ty(n.a)));
                 self.finish(v, to)
             }
             special::STEP => {

@@ -69,6 +69,12 @@ pub struct BlockId(pub u32);
 /// `col` is 1-based and counts characters, as rustc does.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
 pub struct Pos { pub line: u32, pub col: u32 }
+impl Pos {
+    /// The caller of the current function supplies this position.
+    pub const CALLER: Self = Self { line: 0, col: u32::MAX };
+    /// No user source position for an untracked library panic.
+    pub const LIBRARY: Self = Self { line: 1, col: 0 };
+}
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum BinOp { Add, Sub, Mul, Div, Rem, And, Or, Xor, Shl, Shr }
@@ -147,14 +153,15 @@ pub enum Inst {
     /// Upper half of the double-width product of `a` and `b` (signed or unsigned by `ty`; 32 or 64 bits).
     MulHi { ty: Ty, a: Value, b: Value },
     /// At most 8 arguments that are not F64, and at most 8 F64, in any order.
+    /// Boxed arguments keep instructions at 32 bytes even with a caller position.
     /// No usable value when `ret` is Unit.
-    Call { callee: SymId, args: Vec<Value>, ret: Ty },
+    Call { callee: SymId, args: Box<[Value]>, ret: Ty, caller: Pos },
     /// Address of a function, a Usize, for `CallAt` only. It counts as a call of it for what the
     /// program consists of.
     FnAddr(SymId),
     /// Call the function whose address is the last of `args`, with the others: at most 7 that
     /// are not F64. Their types and `ret` are those of the function.
-    CallAt { args: Vec<Value>, ret: Ty },
+    CallAt { args: Box<[Value]>, ret: Ty },
     /// Call a libSystem function, with the types of `CFn::sig`.
     CallC { f: CFn, args: Vec<Value> },
     /// See AtomicOp for the operand and ordering contract.
@@ -200,6 +207,9 @@ pub enum Inst {
     /// block ends in `Term::Unreachable`.
     PanicBytes { addr: Value, len: Value, pos: Pos },
 }
+
+// An extra word here is paid by every instruction in every lowered function.
+const _: () = assert!(std::mem::size_of::<Inst>() <= 32);
 
 pub const FORMAT_ROOM: u32 = 352;
 
@@ -701,6 +711,9 @@ pub enum Runtime {
     Start,
     /// Standalone program entry when user code can allocate descriptors.
     StartIo,
+    /// Look up a return PC without touching the stack. See pon_codegen.
+    FindSite,
+    FindCaller,
     /// Resume at the landing pad for the return PC in LR.
     Unwind,
     /// Internal; see pon_codegen. Prints to stderr
@@ -811,11 +824,17 @@ impl Code {
     }
 }
 
+/// The instruction after a tracked call, in bytes from the function entry.
+/// After inlining, the original caller still supplies the source line.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Caller { pub at: u32, pub func: SymId, pub pos: Pos }
+
 /// Position-independent machine code for one function. Immediates covered by a relocation are zero.
 #[derive(Clone, PartialEq, Eq, Debug, Default)]
 pub struct CompiledFn {
     /// Byte offsets from function entry. Return PC and its cold continuation.
     pub unwind: Vec<(u32, u32)>,
+    pub callers: Vec<Caller>,
     pub code: Code, pub relocs: Vec<Reloc>, pub strs: Vec<Vec<u8>>, pub tables: Vec<Arc<Table>> }
 
 /// Everything needed to lay out a program, in order.

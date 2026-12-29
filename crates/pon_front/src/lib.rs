@@ -310,6 +310,7 @@ pub struct Sigs {
     imports: Vec<SymId>,
     /// These are the library's own, whose functions may use memory directly.
     library: bool,
+    check_only: bool,
     made: std::sync::Mutex<instance::Table>,
     modules: Option<SymId>,
     known_impls: std::sync::OnceLock<instance::Impls>,
@@ -355,7 +356,7 @@ impl Sigs {
         s
     }
     /// An empty table in which the numbers start at 0.
-    fn for_library() -> Self { Sigs { origins: None, syms: vec![], text: String::new(), slots: vec![], consts: 0, values: 0, impls: 0, imports: vec![], library: true, modules: None, made: Default::default(), known_impls: Default::default(), known_impls_without: Default::default(), for_tests: 0 } }
+    fn for_library() -> Self { Sigs { origins: None, syms: vec![], text: String::new(), slots: vec![], consts: 0, values: 0, impls: 0, imports: vec![], library: true, check_only: false, modules: None, made: Default::default(), known_impls: Default::default(), known_impls_without: Default::default(), for_tests: 0 } }
 
     /// Id for `name`, allocated on first use.
     pub fn intern(&mut self, name: &str) -> SymId {
@@ -502,6 +503,9 @@ impl Sigs {
     /// Is it called when the program or a test begins?
     pub(crate) fn starts(&self, id: SymId) -> bool { !instance::is_made(id) && !is_std(id) && self.name(id) == "main" || !self.library && self.is_test(id) }
 
+    /// For a one-shot check whose lowered functions will never be emitted.
+    /// A daemon keeps its functions for later builds and needs their positions.
+    pub fn omit_call_sites(&mut self) { self.check_only = true }
     pub(crate) fn is_library(&self) -> bool { self.library }
 
     fn any_consts(&self) -> bool { self.consts > 0 }

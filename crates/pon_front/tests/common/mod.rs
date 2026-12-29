@@ -179,7 +179,7 @@ pub fn verify(f: &IrFn, others: &[IrFn], name: &str) {
                 }
                 Inst::Rotate { ty, a, b, .. } => { assert!(ty.is_int()); use_(*a, *ty); use_(*b, Ty::U32); Some(*ty) }
                 Inst::MulHi { ty, a, b } => { assert!(ty.is_int() && ty.bits() >= 32); use_(*a, *ty); use_(*b, *ty); Some(*ty) }
-                Inst::Call { callee, args, ret } => {
+                Inst::Call { callee, args, ret, .. } => {
                     for a in args { use_(*a, types[a.0 as usize].expect("an argument with a value")) }
                     let floats = args.iter().filter(|a| types[a.0 as usize].is_some_and(Ty::is_float)).count();
                     assert!(floats <= 8 && args.len() - floats <= 8, "{name}: too many arguments");

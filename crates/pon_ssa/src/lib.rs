@@ -103,7 +103,7 @@ pub enum Op {
     Bit { op: BitOp, a: Value },
     /// Wrapping bit rotation of `a` (any integer) by `b` (`U32`).
     Rotate { left: bool, a: Value, b: Value },
-    Call { callee: SymId, args: Args },
+    Call { callee: SymId, args: Args, caller: Loc },
     CallAt { args: Args },
     CallC { f: CFn, args: Args },
     Atomic { op: pon_ir::AtomicOp, ty: Ty, args: Args },

@@ -442,7 +442,8 @@ impl<'s> Types<'s> {
         }
         let marker = self.auto_trait(is.of);
         if marker != 0 { return self.auto_answer(this, marker) }
-        if instance::is_sized(is.of) { return if self.is_unsized(this) { Answer::No } else { Answer::Yes(Reason::Built) } }
+        // The library asks `kind_of` before it does what only types with a size can.
+        if instance::is_sized(is.of) { return if self.is_unsized(this) && !(self.frame.std && is_param(this)) { Answer::No } else { Answer::Yes(Reason::Built) } }
         let fitting: Vec<Trait> = self.givens.iter().filter(|g| g.of == is.of && self.same(g.args[0], this)).cloned().collect();
         let fitting: Vec<Trait> = fitting.into_iter().filter(|g| self.attempt(|tt| g.args.iter().zip(&is.args).all(|(a, b)| tt.unify(*a, *b)))).collect();
         match &fitting[..] {
@@ -533,8 +534,10 @@ impl<'s> Types<'s> {
     fn impl_owner(&self, t: Tv) -> Option<SymId> {
         let t = self.find(t);
         if is_var(t) { return None; }
-        // Match the primitive tags in pre::impls_of. User symbols can have
-        // small numbers too, but cannot name a concrete library receiver.
+        // Keep in step with pre::impl_tag. User symbols cannot be
+        // receivers of concrete library implementations.
+        if t == REF_STR { return Some(SymId(256 + Kind::Ref as u32)); }
+        if let Some(k) = self.kind(t) { return Some(SymId(256 + k as u32)); }
         if t < STRUCT { return Some(SymId(t + 1)); }
         Some(self.as_struct(t).filter(|s| is_std(s.sym)).map_or(SymId(0), |s| s.sym))
     }

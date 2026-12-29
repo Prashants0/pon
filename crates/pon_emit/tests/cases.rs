@@ -531,7 +531,7 @@ fn both_tiers_together() {
         sym: SymId(0), locals: vec![Ty::I64, Ty::I32], param_count: 2, ret: Ty::U32,
         insts: vec![
             Inst::Get(pon_ir::Local(0)), Inst::Get(pon_ir::Local(1)), Inst::Cast { from: Ty::I64, to: Ty::I32, a: pon_ir::Value(0) },
-            Inst::Call { callee: SymId(1), args: vec![pon_ir::Value(1), pon_ir::Value(2)], ret: Ty::I32 },
+            Inst::Call { caller: Default::default(), callee: SymId(1), args: vec![pon_ir::Value(1), pon_ir::Value(2)].into(), ret: Ty::I32 },
             Inst::Cast { from: Ty::I32, to: Ty::U32, a: pon_ir::Value(3) },
         ],
         blocks: vec![pon_ir::Block { start: 0, end: 5, term: pon_ir::Term::Return(Some(pon_ir::Value(4))), loop_depth: 0 }],
