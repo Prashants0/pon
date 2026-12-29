@@ -918,7 +918,10 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
         match n.kind {
             K::Ref => {
                 let mut of = n.a;
-                while let K::Field | K::Index | K::Part | K::Deref = self.node(of).kind { of = self.node(of).a }
+                while let K::Field | K::Index | K::Part | K::Deref = self.node(of).kind {
+                    let node = self.node(of);
+                    of = if node.kind == K::Deref && node.op == LENT { node.b } else { node.a };
+                }
                 if how == FOREVER && n.op & PASS_MUT != 0 && self.node(of).kind != K::Path && (of == n.a || !matches!(self.node(of).kind, K::Ref | K::Str)) {
                     self.report("mutable-constant", (n.start, n.end), "a constant cannot hold a `&mut` to a value that is made here; write `&`".into(), None);
                 }

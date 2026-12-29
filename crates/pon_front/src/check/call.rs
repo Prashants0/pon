@@ -397,7 +397,9 @@ impl<'p, 's> Checker<'_, 'p, 's> {
             builtin::Takes::Change | builtin::Takes::ChangeSlice => self.tt.def(Kind::RefMut, t, 0),
         };
         if want == t { let v = self.expr(this, Exp::Has(t)); self.coerce(this, v, t); } else { self.argument(this, want) }
-        self.p.extra.extend(name);
+        let mut call_name = name;
+        call_name[2] = n.start;
+        self.p.extra.extend(call_name);
         let b = self.p.extra.len() as u32;
         for i in 1..n.c { let a = self.p.extra[(n.b + i) as usize]; self.p.extra.push(a) }
         let node = Node { kind: K::Method, op, a: this, b, c: n.c - 1, ..n };

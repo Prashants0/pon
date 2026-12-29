@@ -89,6 +89,8 @@ pub struct StructSig {
     /// Of which type the numbers of the variants are.
     pub numbers: Prim,
     pub generics: Option<Arc<Generics>>,
+    /// Relative `(lines_above, col)` of `Clone` inside `#[derive(Clone)]`, or `(0, 0)`.
+    pub clone_at: (u32, u32),
 }
 
 /// Traits that the compiler itself knows, in the order of their bits.
@@ -676,6 +678,24 @@ pub fn origin(sym: SymId, sigs: &Sigs) -> Option<SymId> {
         instance::Made::Closure(c) => if instance::is_made(c.within) { origin(c.within, sigs) } else { Some(c.within) },
         instance::Made::Helper { .. } => None,
     }
+}
+
+/// The item that a provided function counts its line numbers from, and how many lines above
+/// that item's own line it starts (for `#[derive(Clone)]`).
+pub fn origin_line(sym: SymId, sigs: &Sigs) -> Option<(SymId, u32)> {
+    if let Some(s) = origin(sym, sigs) { return Some((s, 0)) }
+    let owner = if let Some(made) = sigs.made_from(sym) {
+        let instance::Made::Helper { of, which: Helper::Clone } = &*made else { return None };
+        let name = match of { Type::Named(n) => &**n, Type::Of(o) => &*o.name, _ => return None };
+        sigs.look(name, false).filter(|(s, _)| !is_std(*s)).map(|(s, _)| s)?
+    } else {
+        let Some(Sym { helpers: Helpers::Of(of), .. }) = sigs.syms.get(sym.0 as usize) else { return None };
+        let Helpers::First(first) = sigs.syms[*of as usize].helpers else { return None };
+        if is_std(SymId(*of)) || HELPERS.get((sym.0 - first) as usize).is_none_or(|h| h.0 != Helper::Clone) { return None }
+        SymId(*of)
+    };
+    let above = match sigs.signature(owner) { Some(Sig::Struct(s)) => s.clone_at.0, _ => 0 };
+    Some((owner, above))
 }
 
 /// Why a function of a program without errors could not be provided: because a constant has no value with these types, or

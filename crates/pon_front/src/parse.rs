@@ -111,6 +111,7 @@ pub enum K {
     Part,
     /// `a..b`, as in Part.
     Range,
+    /// `*a`. With LENT, `a` is the generated Deref call and `b` its implicit borrow.
     Deref,
     /// `&a`; `op` is `PASS_MUT` for `&mut`. The checker adds other `PASS` flags.
     Ref,
@@ -886,7 +887,7 @@ impl<'a> Parser<'a> {
                 let rhs = self.expr(1);
                 let end = self.nodes[rhs as usize].end;
                 if t == T::Eq && matches!(self.nodes[lhs as usize].kind, K::Tuple | K::Array) { lhs = self.assign_parts(lhs, rhs); continue }
-                if !matches!(self.nodes[lhs as usize].kind, K::Path | K::Field | K::Index | K::Deref) {
+                if !matches!(self.nodes[lhs as usize].kind, K::Path | K::Field | K::Index | K::Part | K::Deref) {
                     if self.nodes[lhs as usize].kind != K::Err {
                         let e = self.nodes[lhs as usize].end;
                         self.soft("invalid-assignment", start, e, "only a variable, a field or an element can be assigned to".into(), None);
@@ -1091,7 +1092,7 @@ impl<'a> Parser<'a> {
                     self.in_cond = cond;
                     self.expect(T::RBracket, "`]`");
                     let r = self.nodes[i as usize];
-                    e = if r.kind == K::Range && r.flags & PAREN == 0 {
+                    e = if r.kind == K::Range {
                         // Checking the ends branches.
                         let up = self.up(CF, &[e, i]);
                         self.mk(K::Part, r.op, start, self.lx.prev_end, [e, r.a, r.b], up)

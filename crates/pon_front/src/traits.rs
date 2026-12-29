@@ -634,6 +634,10 @@ impl<'s> Types<'s> {
             if let Reason::Impl(sym, around) = why && let Some((f, _)) = self.sigs.look(&format!("{}{}::{method}", if is_std(sym) { "::" } else { "" }, self.sigs.name(sym)), false) {
                 if !self.sigs.fits(sym) { self.blocked = true; return None }
                 (of, env) = (f, around);
+            } else if method == "clamp" && is.of == instance::known_sym(Known::Ord as usize)
+                && let t = self.find(is.args[0]) && crate::types::is_int_ty(t)
+                && let Some((f, _)) = instance::std_item(&format!("{}::clamp", crate::item::prim_name(t))) {
+                (of, env) = (f, vec![]);
             }
             env.extend(own);
         }

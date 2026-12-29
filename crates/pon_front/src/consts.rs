@@ -300,6 +300,8 @@ fn may_last(p: &Parser, c: Typed, id: u32, sure: u32) -> bool {
 /// Is it sure that this division does not fail? For that, rustc wants to see the numbers themselves, and does not calculate.
 fn is_safe(p: &Parser, c: Typed, n: Node) -> bool {
     let t = c.ty(n.a);
+    // A reference to a number, or a type of the program or a parameter, is no number itself.
+    if !is_int_ty(t) { return false }
     let number = |id: u32| {
         let n = p.nodes[id as usize];
         let is = matches!(n.kind, K::Lit | K::Const) || n.kind == K::Neg && p.nodes[n.a as usize].kind == K::Lit;

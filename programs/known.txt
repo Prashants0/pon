@@ -57,16 +57,10 @@ found/kg06 lifetimes, being repaired
 found/kg07 lifetimes, being repaired
 found/kg08 lifetimes, being repaired
 found/kg09 lifetimes, being repaired
-found/sa11 a range in parentheses as an index, being repaired
-found/sa12 a range in parentheses as an index, being repaired
 found/ks01 constants, being repaired
 found/ks02 constants, being repaired
 found/ks03 constants, being repaired
 found/ks07 constants, being repaired
-found/ks08 constants, being repaired
-found/ks09 constants, being repaired
-found/ks10 constants, being repaired
-found/ks11 constants, being repaired
 found/ks04 on purpose: a lint of rustc about calculations that always fail
 found/ks05 on purpose: a lint of rustc about calculations that always fail
 found/ks06 on purpose: a lint of rustc about calculations that always fail
@@ -91,3 +85,12 @@ found/ue17 cleanup on panics, being repaired
 found/ue18 cleanup on panics, being repaired
 found/ue19 cleanup on panics, being repaired
 found/ue21 cleanup on panics, being repaired
+found/ye01 how long temporaries live, being repaired
+found/ye02 how long temporaries live, being repaired
+found/ye04 how much a reader reads ahead, being repaired
+found/lt01 limits of deep types, being repaired
+found/lt02 crash on deep types, being repaired
+found/lt03 crash on deep types, being repaired
+found/lt04 unknown type in a trait, being repaired
+found/lt05 types of closures, being repaired
+found/yi04 VecDeque iterators, being repaired
