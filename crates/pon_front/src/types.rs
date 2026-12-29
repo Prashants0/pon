@@ -1193,8 +1193,10 @@ impl<'s> Types<'s> {
         let (sym, sig) = self.type_named(name)?;
         let (lives, types) = match sig { Sig::Struct(StructSig { generics, .. }) | Sig::Alias(AliasSig { generics, .. }) => generics.as_ref().map_or((0, 0), |g| (g.lives.len(), g.types.len())), _ => (0, 0) };
         let (given, count) = of.map_or((0, 0), |o| (o.lives.len(), o.args.len()));
-        let default_unit = count == 1 && types == 2 && instance::is_std(sym) && self.sigs.name(sym) == "ControlFlow";
-        if count != types && !default_unit {
+        let std_name = if instance::is_std(sym) { self.sigs.name(sym) } else { "" };
+        let default_unit = count == 1 && types == 2 && std_name == "ControlFlow";
+        let default_fn = count == 1 && types == 2 && std_name == "LazyCell";
+        if count != types && !default_unit && !default_fn {
             let m = if types == 0 { format!("`{name}` has no type parameters") } else { format!("`{name}` has {types} type parameter{}, but this gives {count}", if types == 1 { "" } else { "s" }) };
             return Err(Report(if count < types { "missing-type" } else { "wrong-count" }, m, None));
         }
@@ -1208,10 +1210,11 @@ impl<'s> Types<'s> {
         let numbers = match sig { Sig::Struct(StructSig { generics: Some(g), .. }) | Sig::Alias(AliasSig { generics: Some(g), .. }) => &g.numbers[..], _ => &[] };
         for (i, a) in of.iter().flat_map(|o| &o.args).enumerate() { match self.loose_argument(a, numbers.iter().find(|n| n.0 as usize == i).map(|n| n.1), "", at) { Ok(t) => args.push(t), Err(e) => { self.in_vec -= 1; return Err(e) } } }
         if default_unit { args.push(UNIT) }
+        if default_fn { let f = self.pointer(vec![UNIT, args[0], self.number(0)]); args.push(f); }
         self.in_vec -= 1;
         if let Some(t) = self.generics_of(sym).and_then(|g| self.too_loose(g, &args)) {
             let name = self.sigs.name(sym);
-            if instance::is_std(sym) && matches!(name, "Cell" | "RefCell" | "Ref" | "RefMut") { return Err(Report("unsupported", format!("`{name}` with something in it that has no fixed size is not supported; put that in a `Box`"), None)) }
+            if instance::is_std(sym) && matches!(name, "Cell" | "RefCell" | "Ref" | "RefMut" | "OnceCell" | "LazyCell") { return Err(Report("unsupported", format!("`{name}` with something in it that has no fixed size is not supported; put that in a `Box`"), None)) }
             return Err(self.no_size(t));
         }
         self.with(sym, args)
@@ -1919,6 +1922,10 @@ impl<'s> Types<'s> {
                     let not_yet = |s: &Struct| is_std(s.sym) && !s.object && s.known & known.bit() == 0 && !match crate::instance::std_name(s.sym) {
                         "HashMap" | "HashSet" => matches!(known, Known::PartialOrd | Known::Ord | Known::Hash),
                         "Cell" | "RefCell" => known == Known::Hash,
+                        "OnceCell" => matches!(known, Known::Copy | Known::PartialOrd | Known::Ord | Known::Hash),
+                        "LazyCell" => matches!(known, Known::Clone | Known::Copy | Known::PartialEq | Known::Eq | Known::PartialOrd | Known::Ord | Known::Hash),
+                        "Permissions" => matches!(known, Known::Copy | Known::Default | Known::PartialOrd | Known::Ord | Known::Hash),
+                        "DirBuilder" | "JoinPathsError" => matches!(known, Known::Clone | Known::Copy | Known::Default | Known::PartialEq | Known::Eq | Known::PartialOrd | Known::Ord | Known::Hash),
                         "BinaryHeap" => matches!(known, Known::PartialEq | Known::Eq | Known::PartialOrd | Known::Ord | Known::Hash),
                         _ => false,
                     };
@@ -2262,12 +2269,12 @@ impl Types<'_> {
                     // Args and Vars deliberately remain non-Send and non-Sync.
                     "OffsetError" | "ErrorKind" | "BufReader" | "Cursor" | "IntoInnerError" | "IoBytes" |
                     "IoChain" | "IoEmpty" | "IoRepeat" | "IoSplit" | "IoTake" | "Sink" | "Stderr" |
-                    "DirEntry" | "File" | "FileType" | "Metadata" | "OpenOptions" | "OsStr" |
-                    "Path" | "PathBuf" | "PathDisplay" | "ReadDir" | "Duration" | "SystemTime" |
+                    "DirBuilder" | "DirEntry" | "File" | "FileType" | "JoinPathsError" | "Metadata" | "OpenOptions" | "OsStr" |
+                    "Path" | "PathBuf" | "PathDisplay" | "Permissions" | "ReadDir" | "SplitPaths" | "Duration" | "SystemTime" |
                     "SystemTimeError" | "Instant" | "TryFromFloatSecsError" | "FloatSecsKind" |
                     "Command" | "Child" | "ChildStdin" | "ChildStdout" | "ChildStderr" |
                     "ExitCode" | "ExitStatus" | "Stdio" | "Output" => {}
-                    "Cell" | "RefCell" if need == SEND => {}
+                    "Cell" | "RefCell" | "OnceCell" | "LazyCell" if need == SEND => {}
                     "PhantomData" | "Box" => { pending.push((s.args[0], need)); continue }
                     "Discriminant" => continue,
                     // Library storage often uses integers in place of Rust's
@@ -2285,7 +2292,7 @@ impl Types<'_> {
                     "Flatten" | "FmtError" | "FromFn" | "FromUtf8Error" | "Fuse" | "HashDifference" | "HashDrain" |
                     "HashEntry" | "HashIndex" | "HashIntersection" | "HashMap" | "HashOccupied" | "HashSet" |
                     "HashSetDrain" | "HashSymmetricDifference" | "HashUnion" | "HashVacant" | "HeapIntoIter" | "HeapIter" | "Infallible" | "Inspect" | "IntErrorKind" |
-                    "IntoIter" | "IoError" | "IoLines" | "Iter" | "IterMut" | "LineWriter" | "Lines" | "Map" | "MapWhile" |
+                    "IntoIter" | "IoError" | "IoLines" | "Iter" | "IterMut" | "LazyState" | "LineWriter" | "Lines" | "Map" | "MapWhile" |
                     "MatchIndices" | "Matches" | "NonZeroI8" | "NonZeroI16" | "NonZeroI32" | "NonZeroI64" | "NonZeroI128" | "NonZeroIsize" |
                     "NonZeroU8" | "NonZeroU16" | "NonZeroU32" | "NonZeroU64" | "NonZeroU128" | "NonZeroUsize" |
                     "Once" | "OnceWith" | "Ordering" | "OsString" | "Overflow" | "PeekMut"

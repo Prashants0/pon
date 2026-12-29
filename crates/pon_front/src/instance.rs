@@ -421,7 +421,7 @@ pub fn is_box(sym: SymId) -> bool {
 }
 /// The library's types whose contents change behind a `&`.
 pub fn is_atomic(name: &str) -> bool { name.starts_with("Atomic") && name != "AtomicOrdering" }
-pub fn is_cell(sym: SymId, sigs: &Sigs) -> bool { is_std(sym) && { let name = sigs.name(sym); matches!(name, "Cell" | "RefCell") || is_atomic(name) } }
+pub fn is_cell(sym: SymId, sigs: &Sigs) -> bool { is_std(sym) && { let name = sigs.name(sym); matches!(name, "Cell" | "RefCell" | "OnceCell" | "LazyCell") || is_atomic(name) } }
 /// The type of pointers to functions.
 pub fn pointer_sym() -> SymId {
     if let Some(p) = crate::pre::get() { return p.pointer_sym }

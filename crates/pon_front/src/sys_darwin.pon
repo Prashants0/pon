@@ -241,7 +241,7 @@ fn sys_write(fd: i32, buf: &[u8]) -> IoResult<usize> {
 fn sys_status(status: i32) -> IoResult<()> {
     if status < 0 { Err(IoError::last_os_error()) } else { Ok(()) }
 }
-// Darwin struct stat is 144 bytes, with mode at 4, mtime at 48 and size at 96.
+// Darwin struct stat is 144 bytes, with mode at 4, atime at 32, mtime at 48, birthtime at 80 and size at 96.
 fn sys_stat(name: Option<&Path>, fd: i32, follow: bool) -> IoResult<Metadata> {
     let mut data = [0u64; 18];
     let at = address(&mut data);
@@ -254,8 +254,10 @@ fn sys_stat(name: Option<&Path>, fd: i32, follow: bool) -> IoResult<Metadata> {
     // S_IFMT, S_IFDIR, S_IFREG and S_IFLNK.
     let tag = mode & 61440;
     let kind = FileType { directory: tag == 16384, regular: tag == 32768, link: tag == 40960 };
+    let accessed = SystemTime { seconds: load_usize(at + 32) as i64, nanos: load_usize(at + 40) as u32 };
     let modified = SystemTime { seconds: load_usize(at + 48) as i64, nanos: load_usize(at + 56) as u32 };
-    Ok(Metadata { kind, length: load_usize(at + 96) as u64, modified, mode })
+    let created = SystemTime { seconds: load_usize(at + 80) as i64, nanos: load_usize(at + 88) as u32 };
+    Ok(Metadata { kind, length: load_usize(at + 96) as u64, accessed, modified, created, mode })
 }
 // mkdir applies the process umask to mode 0777.
 fn sys_mkdir(path: &Path) -> IoResult<()> {
@@ -791,3 +793,50 @@ fn sys_seek(fd: i32, pos: SeekFrom) -> IoResult<u64> {
     let n = c_lseek(fd, offset, whence);
     if n < 0 { Err(IoError::last_os_error()) } else { Ok(n as u64) }
 }
+
+fn sys_canonicalize(path: &Path) -> IoResult<PathBuf> {
+    let c = sys_path(path)?;
+    let p = c_realpath(address(&c[..]), 0);
+    if p == 0 { return Err(IoError::last_os_error()); }
+    let bytes = sys_bytes(p).to_vec();
+    free(p);
+    Ok(PathBuf::from(OsString { bytes }))
+}
+fn sys_read_link(path: &Path) -> IoResult<PathBuf> {
+    let c = sys_path(path)?;
+    let mut size = 256usize;
+    loop {
+        let mut bytes = vec![0u8; size];
+        let n = c_readlink(address(&c[..]), address(&mut bytes[..]), size);
+        if n < 0 { return Err(IoError::last_os_error()); }
+        let n = n as usize;
+        if n < size {
+            bytes.truncate(n);
+            return Ok(PathBuf::from(OsString { bytes }));
+        }
+        size *= 2;
+    }
+}
+fn sys_hard_link(original: &Path, link: &Path) -> IoResult<()> {
+    let a = sys_path(original)?;
+    let b = sys_path(link)?;
+    sys_status(c_link(address(&a[..]), address(&b[..])))
+}
+fn sys_chmod(path: &Path, mode: u32) -> IoResult<()> {
+    let c = sys_path(path)?;
+    loop {
+        match sys_status(c_chmod(address(&c[..]), (mode & 4095) as i32)) {
+            Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+            result => return result,
+        }
+    }
+}
+
+pub const ENV_OS: &str = "macos";
+pub const ENV_ARCH: &str = "aarch64";
+pub const ENV_FAMILY: &str = "unix";
+pub const ENV_EXE_SUFFIX: &str = "";
+pub const ENV_EXE_EXTENSION: &str = "";
+pub const ENV_DLL_PREFIX: &str = "lib";
+pub const ENV_DLL_SUFFIX: &str = ".dylib";
+pub const ENV_DLL_EXTENSION: &str = "dylib";

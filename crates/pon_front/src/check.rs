@@ -1377,8 +1377,12 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
             self.set_constant128(id, bits);
             return t;
         }
-        if qualifier == b"std::time" && name == b"UNIX_EPOCH"
-            && let Some((sym, Sig::Const(_))) = instance::std_item("UNIX_EPOCH") {
+        if qualifier.starts_with(b"std::")
+            && let (Ok(q), Ok(nm)) = (std::str::from_utf8(qualifier), std::str::from_utf8(name))
+            && let Some(flat) = crate::names::find(&format!("{q}::{nm}"))
+            && !flat.is_empty()
+            && let Some((sym, Sig::Const(_))) = instance::std_item(flat)
+        {
             return self.named_constant(id, sym);
         }
         if qualifier == b"std::f64::consts" {
@@ -3338,9 +3342,9 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
             let want = self.tt.def(target, to, 0);
             return self.become_object(a, want, have, to);
         }
-        // Use the library Deref implementation to produce the byte slice and
+        // Use the library Deref / DerefMut implementation to produce the byte slice and
         // its length. The owner itself is a single-word reference.
-        if target == Kind::Ref && have != to && let (Some(h), Some(w)) = (self.tt.as_struct(have), self.tt.as_struct(to))
+        if (target == Kind::Ref || kind == Kind::RefMut) && have != to && let (Some(h), Some(w)) = (self.tt.as_struct(have), self.tt.as_struct(to))
             && instance::is_std(h.sym) && instance::is_std(w.sym)
             && matches!((self.sigs.name(h.sym), self.sigs.name(w.sym)), ("PathBuf", "Path") | ("OsString", "OsStr")) {
             if n.kind == K::Ref { self.fix_address(n.a); }
@@ -3348,6 +3352,7 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
             self.wrap(a, K::Deref, to);
             self.shared_deref(a, self.node(a).a, have, to);
             self.wrap(a, K::Ref, want);
+            if target == Kind::RefMut { self.p.nodes[a as usize].op = PASS_MUT; self.will_change(self.node(a).a); }
             return true;
         }
         // Array unsizing applies directly to a reference. Deref coercion

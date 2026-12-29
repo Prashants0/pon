@@ -25,8 +25,8 @@ fn lacking_help(path: &str) -> Option<&'static str> {
         "std::sync::Mutex" | "std::sync::RwLock" | "std::sync::MutexGuard" | "std::sync::RwLockReadGuard" | "std::sync::RwLockWriteGuard" => {
             "Pon is single-threaded, so use `std::cell::RefCell` (or `std::cell::Cell` for `Copy` types) instead"
         }
-        "std::sync::OnceLock" | "std::sync::LazyLock" | "std::cell::OnceCell" | "std::cell::LazyCell" => {
-            "compute the value in a function, or store an `Option` inside `std::cell::RefCell` instead"
+        "std::sync::OnceLock" | "std::sync::LazyLock" => {
+            "Pon is single-threaded, so use `std::cell::OnceCell` or `std::cell::LazyCell` instead"
         }
         p if p.starts_with("std::thread::") || p.starts_with("std::sync::mpsc") || matches!(p, "std::sync::Barrier" | "std::sync::Condvar" | "std::sync::Once") => {
             "Pon is single-threaded (only `std::thread::sleep` is supported), so run the work sequentially instead"
@@ -59,6 +59,9 @@ fn lacking_help(path: &str) -> Option<&'static str> {
         "std::ffi::CStr" | "std::ffi::CString" => "Pon has no C FFI; use `&[u8]` or `String` instead",
         "std::panic::catch_unwind" | "std::panic::set_hook" | "std::panic::take_hook" => {
             "catching panics is not supported; return a `Result` or `Option` instead"
+        }
+        "std::env::set_var" | "std::env::remove_var" => {
+            "mutating process environment variables is unsafe in Rust 2024; pass overrides to child processes with `Command::env` instead"
         }
         _ => return None,
     })

@@ -63,8 +63,8 @@ unknown-method | use std::collections::*; fn main() { let m: BTreeMap<i32, i32> 
 ok | use std::cell::*; fn main() { let c = RefCell::new(1); let _ = c.borrow().clone(); println!("{}", c.borrow().clone()); }
 unknown-method | use std::cell::*; struct N; fn main() { let c = RefCell::new(N); let _ = c.borrow().clone(); }
 unknown-method | use std::cell::*; fn main() { let c = Cell::new(String::new()); let _ = c.clone(); }
-rust unsupported | use std::cell::*; fn main() { let c = OnceCell::<i32>::new(); let _ = c.clone(); println!("{:?}", c.get()); }
-unsupported | use std::cell::*; struct N; fn main() { let c = OnceCell::<N>::new(); let _ = c.clone(); }
+ok | use std::cell::*; fn main() { let c = OnceCell::<i32>::new(); let _ = c.clone(); println!("{:?}", c.get()); }
+unknown-method | use std::cell::*; struct N; fn main() { let c = OnceCell::<N>::new(); let _ = c.clone(); }
 unknown-method | use std::sync::atomic::*; fn main() { let c = AtomicU8::new(1); let _ = c.clone(); }
 unknown-method | struct N; fn main() { let _ = (N..N).clone(); }
 unknown-method | struct N; fn main() { let _ = (..=N).clone(); }
