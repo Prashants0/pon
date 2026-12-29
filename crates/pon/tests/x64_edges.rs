@@ -9,10 +9,10 @@ fn run_compare(name: &str, src: &str, expect_panic: bool) {
     fs::create_dir_all(&dir).unwrap();
     fs::write(dir.join("main.rs"), src).unwrap();
 
-    let modes: &[&str] = if cfg!(target_arch = "aarch64") {
-        &["rustc", "debug", "release"]
-    } else {
+    let modes: &[&str] = if expect_panic {
         &["rustc", "debug"]
+    } else {
+        &["rustc", "debug", "release"]
     };
 
     let mut expected_out = String::new();
@@ -328,6 +328,41 @@ fn f(a: u64, n: u32) -> u64 { a << n }
 fn main() { println!("{}", f(1, 64)); }
 "#;
     run_compare("shift_full_panic", src, true);
+}
+
+#[test]
+fn shift_by_full_width_wraps_in_release() {
+    let dir = std::env::temp_dir().join(format!("pon-x64-edge-shift-rel-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    let src = r#"
+#[inline(never)]
+fn shl64(a: u64, n: u32) -> u64 { a << n }
+#[inline(never)]
+fn shr64(a: u64, n: u32) -> u64 { a >> n }
+#[inline(never)]
+fn shl32(a: u32, n: u32) -> u32 { a << n }
+#[inline(never)]
+fn sar64(a: i64, n: u32) -> i64 { a >> n }
+#[inline(never)]
+fn shl8(a: u8, n: u32) -> u8 { a << n }
+#[inline(never)]
+fn shr16(a: i16, n: u32) -> i16 { a >> n }
+fn main() {
+    println!("{} {} {} {} {} {}",
+        shl64(7, 64), shr64(7, 64), shl32(7, 32), sar64(-8, 64), shl8(5, 8), shr16(-12, 16));
+}
+"#;
+    fs::write(dir.join("main.rs"), src).unwrap();
+    let rb = Command::new("rustc").current_dir(&dir).args(["--edition=2024", "-Awarnings", "-O", "main.rs", "-o", "r"]).output().unwrap();
+    assert!(rb.status.success());
+    let pb = Command::new(env!("CARGO_BIN_EXE_pon")).current_dir(&dir).args(["build", "--no-daemon", "--release", "main.rs", "-o", "p"]).output().unwrap();
+    assert!(pb.status.success(), "{}", String::from_utf8_lossy(&pb.stderr));
+    let ro = Command::new(dir.join("r")).output().unwrap();
+    let po = Command::new(dir.join("p")).output().unwrap();
+    assert_eq!(po.status.code(), ro.status.code());
+    assert_eq!(po.stdout, ro.stdout);
+    let _ = fs::remove_dir_all(&dir);
 }
 
 #[test]

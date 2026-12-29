@@ -23,7 +23,7 @@
 use crate::NONE;
 use crate::cfg::Cfg;
 use crate::enc::{fmov_imm, mov_len};
-use crate::isel::{Con, FLOAT, Isel, K};
+use crate::isel::{Con, FLOAT, Isel, K, TIED};
 use pon_ssa::Func;
 use std::collections::BinaryHeap;
 
@@ -33,6 +33,21 @@ pub type Loc = u32;
 pub const SLOT: Loc = 64;
 /// A constant that is recomputed at each use, or in `Move::src` the constant `c`.
 pub const REMAT: Loc = NONE - 1;
+
+/// Compile-time register file description shared between ARM64 and x86-64.
+/// Monomorphized over `R: RegFile` so ARM64 incurs zero extra branches or loads.
+pub trait RegFile {
+    const IS_X64: bool;
+    const CALLER: [u32; 2];
+    const LIGHT: [u32; 2];
+    const CALLEE: [u32; 2];
+    const ORDER: [&'static [u8]; 2];
+    const RANK: [[u8; 32]; 2];
+    const PAIR_SAVE: bool;
+    fn first_in_order(class: usize, mask: u32) -> u8;
+}
+
+pub struct Arm64Regs;
 
 /// Registers that calls overwrite, per class: x0-x15; d0-d7 and d16-d28.
 const CALLER: [u32; 2] = [0xFFFF, 0x1FFF_00FF];
@@ -51,29 +66,39 @@ const RANK: [[u8; 32]; 2] = [
     [20, 19, 18, 17, 16, 15, 14, 13, 21, 22, 23, 24, 25, 26, 27, 28, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 31, 31, 31],
 ];
 
-#[inline]
-fn first_in_order(class: usize, mask: u32) -> u8 {
-    if class == 0 {
-        let m = mask & 0xFF00;
-        if m != 0 { return m.trailing_zeros() as u8; }
-        let m = mask & 0x00FF;
-        if m != 0 { return (31 - m.leading_zeros()) as u8; }
-        mask.trailing_zeros() as u8
-    } else {
-        let m = mask & 0x1FFF_0000;
-        if m != 0 { return m.trailing_zeros() as u8; }
-        let m = mask & 0x00FF;
-        if m != 0 { return (31 - m.leading_zeros()) as u8; }
-        mask.trailing_zeros() as u8
+impl RegFile for Arm64Regs {
+    const IS_X64: bool = false;
+    const CALLER: [u32; 2] = CALLER;
+    const LIGHT: [u32; 2] = LIGHT;
+    const CALLEE: [u32; 2] = CALLEE;
+    const ORDER: [&'static [u8]; 2] = ORDER;
+    const RANK: [[u8; 32]; 2] = RANK;
+    const PAIR_SAVE: bool = true;
+
+    #[inline]
+    fn first_in_order(class: usize, mask: u32) -> u8 {
+        if class == 0 {
+            let m = mask & 0xFF00;
+            if m != 0 { return m.trailing_zeros() as u8; }
+            let m = mask & 0x00FF;
+            if m != 0 { return (31 - m.leading_zeros()) as u8; }
+            mask.trailing_zeros() as u8
+        } else {
+            let m = mask & 0x1FFF_0000;
+            if m != 0 { return m.trailing_zeros() as u8; }
+            let m = mask & 0x00FF;
+            if m != 0 { return (31 - m.leading_zeros()) as u8; }
+            mask.trailing_zeros() as u8
+        }
     }
 }
 
 #[inline]
-fn pick_no_hint(class: usize, free: u32, used: u32, cost: f32, price: f32) -> Option<(f32, u8)> {
-    let c = free & CALLER[class];
-    if c != 0 { return Some((0.0, first_in_order(class, c))); }
+fn pick_no_hint<R: RegFile>(class: usize, free: u32, used: u32, cost: f32, price: f32) -> Option<(f32, u8)> {
+    let c = free & R::CALLER[class];
+    if c != 0 { return Some((0.0, R::first_in_order(class, c))); }
     let u = free & used;
-    let n = if cost >= price { free & CALLEE[class] & !used } else { 0 };
+    let n = if cost >= price { free & R::CALLEE[class] & !used } else { 0 };
     if u != 0 && (n == 0 || price > 0.01) {
         Some((-0.01, u.trailing_zeros() as u8))
     } else if n != 0 && (u == 0 || price < 0.01) {
@@ -86,12 +111,33 @@ fn pick_no_hint(class: usize, free: u32, used: u32, cost: f32, price: f32) -> Op
 }
 
 /// Does the contents of a register or slot outlive a call?
-pub fn survives_calls(l: Loc) -> bool { l >= SLOT || CALLEE[(l / FLOAT) as usize] >> (l % FLOAT) & 1 != 0 }
+pub fn survives_calls(l: Loc) -> bool { survives_calls_for::<Arm64Regs>(l) }
 /// Those of `Call::is_light`?
-pub fn survives_light_calls(l: Loc) -> bool { l >= SLOT || (LIGHT[(l / FLOAT) as usize] | 7 << 16) >> (l % FLOAT) & 1 == 0 }
+pub fn survives_light_calls(l: Loc) -> bool { survives_light_calls_for::<Arm64Regs>(l) }
+
+#[inline]
+pub fn survives_calls_for<R: RegFile>(l: Loc) -> bool {
+    l >= SLOT || R::CALLEE[(l / FLOAT) as usize] >> (l % FLOAT) & 1 != 0
+}
+#[inline]
+pub fn survives_light_calls_for<R: RegFile>(l: Loc) -> bool {
+    if R::IS_X64 {
+        survives_calls_for::<R>(l)
+    } else {
+        l >= SLOT || (R::LIGHT[(l / FLOAT) as usize] | 7 << 16) >> (l % FLOAT) & 1 == 0
+    }
+}
 
 /// Roughly how many simple instructions make a constant.
-fn con_len(c: Con, float: bool) -> f32 {
+fn con_len<R: RegFile>(c: Con, float: bool) -> f32 {
+    if R::IS_X64 {
+        return match c {
+            Con::Num(0) => 1.0,
+            Con::Num(_) if float => 2.0,
+            Con::Num(v) => if v <= u32::MAX as u64 || (i32::MIN as i64..=i32::MAX as i64).contains(&(v as i64)) { 1.0 } else { 2.0 },
+            Con::Slot(..) | Con::Str(_) | Con::Table(_) | Con::Func(_) => 1.0,
+        };
+    }
     match c {
         Con::Num(0) if float => 1.0,
         Con::Num(c) if float => if fmov_imm(c).is_some() { 1.0 } else { mov_len(c) as f32 + 2.0 },
@@ -245,14 +291,18 @@ fn reset<T: Clone>(v: &mut Vec<T>, n: usize, x: T) { v.clear(); v.resize(n, x); 
 impl Ra {
     /// `frame` is the block that starts with a `K::Frame`, if any.
     pub fn run(&mut self, f: &Func, cfg: &Cfg, is: &Isel, frame: Option<u32>) {
+        self.run_for::<Arm64Regs>(f, cfg, is, frame);
+    }
+
+    pub fn run_for<R: RegFile>(&mut self, f: &Func, cfg: &Cfg, is: &Isel, frame: Option<u32>) {
         self.liveness(f, cfg, is);
-        self.make_ranges(f, cfg, is);
+        self.make_ranges::<R>(f, cfg, is);
         self.make_bundles(is);
-        self.allocate(cfg, is, frame);
-        self.assign_slots(is);
+        self.allocate::<R>(cfg, is, frame);
+        self.assign_slots::<R>(is);
         self.find_pieces(is);
         self.resolve(f, cfg, is, frame);
-        self.find_touched(cfg, is);
+        self.find_touched::<R>(cfg, is);
     }
 
     // ------------------------------------------------------------ Liveness
@@ -346,7 +396,7 @@ impl Ra {
 
     // ------------------------------------------------------------ Ranges
 
-    fn make_ranges(&mut self, f: &Func, cfg: &Cfg, is: &Isel) {
+    fn make_ranges<R: RegFile>(&mut self, f: &Func, cfg: &Cfg, is: &Isel) {
         let n = is.vregs.len();
         reset(&mut self.open, n, 0);
         reset(&mut self.head, n, NONE);
@@ -389,10 +439,17 @@ impl Ra {
                     self.close(m.d, at);
                     self.found.push(Access { v: m.d, at, to: at + 1, cost: freq * STORE });
                     if is_call { self.hint(m.d, at, 0, freq); }
+                    if R::IS_X64 && m.fl & TIED != 0 && m.a != NONE {
+                        self.hint(m.d, at, 32 + m.a, freq);
+                        self.hint(m.a, i * 2, 32 + m.d, freq);
+                    }
                 }
                 match m.k {
-                    K::Call => is.calls[m.n as usize].args(&is.pool, |a, r| {
-                        if a.v != NONE { self.hint(a.v, i * 2, r % FLOAT, freq); self.read(a.v, i * 2 + 1, i * 2 + 1, freq); }
+                    K::Call => is.calls[m.n as usize].args_for(R::IS_X64, &is.pool, |a, r| {
+                        if a.v != NONE {
+                            if r != NONE { self.hint(a.v, i * 2, r % FLOAT, freq); }
+                            self.read(a.v, i * 2 + 1, i * 2 + 1, freq);
+                        }
                     }),
                     K::Print => {
                         let p = &is.prints[m.n as usize];
@@ -402,8 +459,11 @@ impl Ra {
                         let a = is.pool[m.n as usize];
                         if a.v != NONE { self.hint(a.v, i * 2, 0, freq); self.read(a.v, i * 2 + 1, i * 2 + 2, freq); }
                     }
-                    // Needed only if it panics.
-                    K::Bounds => for v in [m.a, m.b] { if v != NONE { self.read(v, i * 2 + 1, i * 2 + 2, 0.0); } }
+                    // Needed only if it panics (on ARM64); on x86-64 `Bounds` compares `a` and `b` directly.
+                    K::Bounds => {
+                        let w = if R::IS_X64 { freq } else { 0.0 };
+                        for v in [m.a, m.b] { if v != NONE { self.read(v, i * 2 + 1, i * 2 + 2, w); } }
+                    }
                     _ => for v in [m.a, m.b, m.c] { if v != NONE { self.read(v, i * 2 + 1, i * 2 + 2, freq); } }
                 }
             }
@@ -412,7 +472,7 @@ impl Ra {
                 s.close(p, start);
                 s.found.push(Access { v: p, at: start, to: start + 1, cost: freq * STORE });
             });
-            if b == 0 { for &(p, r) in &is.params { if p != NONE { self.hint(p, 0, r % FLOAT, freq); } } }
+            if b == 0 { for &(p, r) in &is.params { if p != NONE && r < SLOT { self.hint(p, 0, r % FLOAT, freq); } } }
             if !self.simple && self.words > 0 {
                 for k in 0..self.words {
                     let mut bits = self.live_in[b as usize * self.words + k];
@@ -442,7 +502,7 @@ impl Ra {
         }
         for v in 0..n {
             if is.vregs[v].is_const {
-                let len = con_len(is.vregs[v].con, is.vregs[v].float);
+                let len = con_len::<R>(is.vregs[v].con, is.vregs[v].float);
                 for a in &mut self.acc[self.acc_at[v] as usize..self.acc_at[v + 1] as usize] {
                     a.cost *= if a.at % 2 == 1 { 0.0 } else { 0.7 * len / LOAD };
                 }
@@ -557,9 +617,11 @@ impl Ra {
         s + list.partition_point(|a| a.at < r.from)..s + list.partition_point(|a| a.at < r.to)
     }
 
-    fn measure(&mut self, b: u32) {
+    fn measure<R: RegFile>(&mut self, is: &Isel, b: u32) {
         let (mut cost, mut size, mut crosses, mut light) = (0.0, 0, false, false);
+        let mut extra_lost = 0u32;
         let has_calls = !self.calls.is_empty();
+        let has_clobbers = R::IS_X64 && self.bundles[b as usize].class == 0 && !is.clobbers.is_empty();
         for i in self.slice(b) {
             let r = self.ranges[i];
             size += r.to - r.from;
@@ -572,17 +634,25 @@ impl Ra {
                     light = true;
                 }
             }
+            if has_clobbers {
+                let mut c = is.clobbers.partition_point(|&(ci, _)| ci * 2 + 1 < r.from);
+                while let Some(&(ci, mask)) = is.clobbers.get(c) {
+                    if ci * 2 + 1 >= r.to { break; }
+                    extra_lost |= mask;
+                    c += 1;
+                }
+            }
         }
         let x = &mut self.bundles[b as usize];
         let class = x.class as usize;
-        (x.cost, x.size, x.crosses) = (cost, size, crosses || light && LIGHT[class] == CALLER[class]);
-        x.lost = if x.crosses { CALLER[class] } else if light { LIGHT[class] } else { 0 };
+        (x.cost, x.size, x.crosses) = (cost, size, crosses || light && R::LIGHT[class] == R::CALLER[class]);
+        x.lost = (if x.crosses { R::CALLER[class] } else if light { R::LIGHT[class] } else { 0 }) | extra_lost;
         x.weight = cost / (size as f32 * 0.5 + 6.0);
     }
 
     // ------------------------------------------------------------ Allocation
 
-    fn allocate(&mut self, cfg: &Cfg, is: &Isel, frame: Option<u32>) {
+    fn allocate<R: RegFile>(&mut self, cfg: &Cfg, is: &Isel, frame: Option<u32>) {
         self.points = (is.code.len() as u32 * 2 + 2).next_multiple_of(CHUNK);
         let classes = 1 + is.vregs.iter().any(|v| v.float) as usize;
         let points = self.points as usize * classes;
@@ -600,26 +670,38 @@ impl Ra {
         self.budget = if self.force == 2 { 0 } else { 200_000 + is.code.len() as u64 * 400 };
         self.frame_freq = frame.map_or(1.0, |b| cfg.blocks[b as usize].freq);
         let globals = if self.simple { self.globals.len() } else { 0 };
-        self.far_slots = is.vregs.len() + globals + 8 > 4000;
-        self.allowed = [CALLER[0] | CALLEE[0], CALLER[1] | CALLEE[1]];
-        if is.expressions { self.allowed[1] &= 0x007f_ffff; }
-        if self.far_slots { self.allowed[0] &= !(1 << 15); }
+        self.allowed = [R::CALLER[0] | R::CALLEE[0], R::CALLER[1] | R::CALLEE[1]];
+        if R::IS_X64 {
+            self.far_slots = false;
+            if is.expressions { self.allowed[1] &= 0x0FFF; }
+        } else {
+            self.far_slots = is.vregs.len() + globals + 8 > 4000;
+            if is.expressions { self.allowed[1] &= 0x007f_ffff; }
+            if self.far_slots { self.allowed[0] &= !(1 << 15); }
+        }
         for i in 0..self.calls.len() {
             let heavy = self.heavy[i] != if i == 0 { 0 } else { self.heavy[i - 1] };
-            for (k, lost) in if heavy { CALLER } else { LIGHT }.into_iter().enumerate().take(classes) {
+            for (k, lost) in if heavy { R::CALLER } else { R::LIGHT }.into_iter().enumerate().take(classes) {
                 let p = self.calls[i] as usize * 2 + 1 + self.points as usize * k;
                 self.occ[p] = lost;
                 self.summary[p / CHUNK as usize] |= lost;
             }
         }
+        if R::IS_X64 {
+            for &(ci, mask) in &is.clobbers {
+                let p = ci as usize * 2 + 1;
+                self.occ[p] |= mask;
+                self.summary[p / CHUNK as usize] |= mask;
+            }
+        }
         for b in 0..self.bundles.len() as u32 {
             if self.bundles[b as usize].len == 0 { continue; }
             self.bundles[b as usize].set = b;
-            self.measure(b);
-            if let Some(s) = frame && self.bundles[b as usize].crosses && self.split_at_frame(cfg, is, b, s) { continue; }
+            self.measure::<R>(is, b);
+            if let Some(s) = frame && self.bundles[b as usize].crosses && self.split_at_frame::<R>(cfg, is, b, s) { continue; }
             self.queue(b);
         }
-        while let Some((_, b)) = self.heap.pop() { self.place(cfg, is, !b); }
+        while let Some((_, b)) = self.heap.pop() { self.place::<R>(cfg, is, !b); }
     }
 
     fn queue(&mut self, b: u32) {
@@ -628,20 +710,20 @@ impl Ra {
         self.heap.push((if x.cost == 0.0 { 0 } else { x.size }, !b));
     }
 
-    fn new_bundle(&mut self, at: usize, like: u32, ctx: u32, stage: u8) -> u32 {
+    fn new_bundle<R: RegFile>(&mut self, is: &Isel, at: usize, like: u32, ctx: u32, stage: u8) -> u32 {
         let b = self.bundles.len() as u32;
         let Bundle { set, class, .. } = self.bundles[like as usize];
         self.bundles.push(Bundle {
             at: at as u32, len: (self.ranges.len() - at) as u32, cost: 0.0, weight: 0.0, size: 0, ctx, set, class, reg: UNSET, stage, crosses: false, lost: 0, wished: false,
         });
-        self.measure(b);
+        self.measure::<R>(is, b);
         b
     }
 
     /// Where the points of the bundle's class start in `occ`.
     fn base(&self, b: u32) -> u32 { self.bundles[b as usize].class as u32 * self.points }
     /// Callee-saved registers in use.
-    fn callee(&self, class: usize) -> u32 { CALLEE[class] & self.busy[class] }
+    fn callee<R: RegFile>(&self, class: usize) -> u32 { R::CALLEE[class] & self.busy[class] }
 
     /// Registers that are taken somewhere in the bundle.
     fn conflicts(&mut self, b: u32) -> u32 {
@@ -762,19 +844,23 @@ impl Ra {
         s.get(i).is_some_and(|r| r.from <= at)
     }
 
-    fn place(&mut self, cfg: &Cfg, is: &Isel, b: u32) {
+    fn place<R: RegFile>(&mut self, cfg: &Cfg, is: &Isel, b: u32) {
         let x = self.bundles[b as usize];
         if x.len == 0 || x.reg != UNSET { return; }
         let class = x.class as usize;
         let free = self.allowed[class] & !self.conflicts(b);
-        let used = self.callee(class);
-        // Registers are saved in pairs.
-        let price = 2.0 * self.frame_freq * if used.count_ones() % 2 == 0 { 1.0 } else { 0.6 };
+        let used = self.callee::<R>(class);
+        // Registers are saved in pairs on ARM64, individually on x86-64.
+        let price = if R::PAIR_SAVE {
+            2.0 * self.frame_freq * if used.count_ones() % 2 == 0 { 1.0 } else { 0.6 }
+        } else {
+            2.0 * self.frame_freq
+        };
         let split = x.set != b;
         if !split && x.len == 1 && self.hint_head[self.ranges[x.at as usize].v as usize] == NONE {
-            if let Some((_, r)) = pick_no_hint(class, free, used, x.cost, price) { self.assign(b, r); return; }
-            if self.budget != 0 && self.make_room(b) { return; }
-            self.split(cfg, is, b);
+            if let Some((_, r)) = pick_no_hint::<R>(class, free, used, x.cost, price) { self.assign(b, r); return; }
+            if self.budget != 0 && self.make_room::<R>(b) { return; }
+            self.split::<R>(cfg, is, b);
             return;
         }
         let (score, any) = self.wishes(b);
@@ -783,16 +869,16 @@ impl Ra {
             let good = free & any;
             if good == 0 { self.to_stack(b); return; }
         }
-        let mut best = pick_no_hint(class, free & !any, used, x.cost, price);
+        let mut best = pick_no_hint::<R>(class, free & !any, used, x.cost, price);
         let mut m = free & any;
         while m != 0 {
             let r = m.trailing_zeros() as u8;
             m &= m - 1;
-            let saved = CALLEE[class] >> r & 1 != 0;
+            let saved = R::CALLEE[class] >> r & 1 != 0;
             let new = saved && used >> r & 1 == 0;
             if new && x.cost < price { continue; }
             let s = score[r as usize] - if new { price } else if saved { 0.01 } else { 0.0 };
-            if best.is_none_or(|(bs, br)| s > bs || (s == bs && RANK[class][r as usize] < RANK[class][br as usize])) {
+            if best.is_none_or(|(bs, br)| s > bs || (s == bs && R::RANK[class][r as usize] < R::RANK[class][br as usize])) {
                 best = Some((s, r));
             }
         }
@@ -807,7 +893,7 @@ impl Ra {
                 if score[r] > top { (want, top) = (r, score[r]); }
             }
             if want < 32 && free >> want & 1 == 0 && self.allowed[class] >> want & 1 != 0 && x.lost >> want & 1 == 0
-                && best.is_some() && self.take_wish(b, want as u8, top - have)
+                && best.is_some() && self.take_wish::<R>(b, want as u8, top - have)
             {
                 self.bundles[b as usize].wished = true;
                 self.assign(b, want as u8);
@@ -815,8 +901,8 @@ impl Ra {
             }
         }
         if let Some((_, r)) = best { self.assign(b, r); return; }
-        if self.budget != 0 && self.make_room(b) { return; }
-        self.split(cfg, is, b);
+        if self.budget != 0 && self.make_room::<R>(b) { return; }
+        self.split::<R>(cfg, is, b);
     }
 
     fn occupants(&mut self, b: u32, mut g: impl FnMut(&Self, u32)) {
@@ -840,7 +926,7 @@ impl Ra {
     }
 
     /// Evicts lighter bundles from one register, if there is one where all are.
-    fn make_room(&mut self, b: u32) -> bool {
+    fn make_room<R: RegFile>(&mut self, b: u32) -> bool {
         let x = self.bundles[b as usize];
         let mut heaviest = [0f32; 32];
         let mut total = [0f32; 32];
@@ -851,7 +937,7 @@ impl Ra {
         });
         let mut best: Option<(f32, f32, u8)> = None;
         let class = x.class as usize;
-        for &r in ORDER[class] {
+        for &r in R::ORDER[class] {
             if self.allowed[class] >> r & 1 == 0 || x.lost >> r & 1 != 0 { continue; }
             let i = r as usize;
             if heaviest[i] >= x.weight || total[i] == 0.0 && self.count[class][i] == 0 { continue; }
@@ -871,12 +957,12 @@ impl Ra {
 
     /// Clears `r` for `b` if everything in it can go elsewhere and gains less
     /// than `gain` from being there.
-    fn take_wish(&mut self, b: u32, r: u8, gain: f32) -> bool {
+    fn take_wish<R: RegFile>(&mut self, b: u32, r: u8, gain: f32) -> bool {
         let mut out = vec![];
         self.occupants(b, |s, o| if s.bundles[o as usize].reg == r { out.push(o) });
         let mut lost = 0.0;
         let class = self.bundles[b as usize].class as usize;
-        let cheap = CALLER[class] | self.busy[class];
+        let cheap = R::CALLER[class] | self.busy[class];
         for &o in &out {
             lost += self.wishes(o).0[r as usize];
             if lost >= gain * 0.99 || self.allowed[class] & !self.conflicts(o) & cheap == 0 { return false; }
@@ -889,15 +975,15 @@ impl Ra {
 
     // ------------------------------------------------------------ Splitting
 
-    fn split(&mut self, cfg: &Cfg, is: &Isel, b: u32) {
+    fn split<R: RegFile>(&mut self, cfg: &Cfg, is: &Isel, b: u32) {
         if self.budget == 0 { self.to_stack(b); return; }
         loop {
             let x = self.bundles[b as usize];
             self.budget = self.budget.saturating_sub(x.len as u64);
             let done = match x.stage {
-                0 => self.split_loops(cfg, is, b),
-                1 => x.crosses && self.split_clusters(b, true),
-                2 => self.split_clusters(b, false),
+                0 => self.split_loops::<R>(cfg, is, b),
+                1 => x.crosses && self.split_clusters::<R>(is, b, true),
+                2 => self.split_clusters::<R>(is, b, false),
                 _ => { self.to_stack(b); return; }
             };
             if done { return; }
@@ -932,28 +1018,28 @@ impl Ra {
         None
     }
 
-    fn split_loops(&mut self, cfg: &Cfg, is: &Isel, b: u32) -> bool {
+    fn split_loops<R: RegFile>(&mut self, cfg: &Cfg, is: &Isel, b: u32) -> bool {
         loop {
             let ctx = self.bundles[b as usize].ctx;
             match self.regroup(is, b, |bl, _| cfg.child_loop(cfg.blocks[bl as usize].lp, ctx), None) {
                 Some(NONE) => return false,
                 Some(l) => self.bundles[b as usize].ctx = l,
                 None => {
-                    self.make_groups(b, |l| if l == NONE { (ctx, 1) } else { (l, 0) });
+                    self.make_groups::<R>(is, b, |l| if l == NONE { (ctx, 1) } else { (l, 0) });
                     return true;
                 }
             }
         }
     }
 
-    fn make_groups(&mut self, b: u32, how: impl Fn(u32) -> (u32, u8)) {
+    fn make_groups<R: RegFile>(&mut self, is: &Isel, b: u32, how: impl Fn(u32) -> (u32, u8)) {
         let tmp = std::mem::take(&mut self.tmp);
         let mut i = 0;
         while i < tmp.len() {
             let (t, at) = (tmp[i].0, self.ranges.len());
             while i < tmp.len() && tmp[i].0 == t { self.ranges.push(tmp[i].1); i += 1; }
             let (ctx, stage) = how(t);
-            let n = self.new_bundle(at, b, ctx, stage);
+            let n = self.new_bundle::<R>(is, at, b, ctx, stage);
             self.queue(n);
         }
         self.tmp = tmp;
@@ -962,17 +1048,17 @@ impl Ra {
 
     /// Separates what comes before the prologue, so that a parameter can stay
     /// where it is on a path that returns early.
-    fn split_at_frame(&mut self, cfg: &Cfg, is: &Isel, b: u32, frame: u32) -> bool {
+    fn split_at_frame<R: RegFile>(&mut self, cfg: &Cfg, is: &Isel, b: u32, frame: u32) -> bool {
         let cut = is.spans[frame as usize].start * 2 + 2;
         let one = self.regroup(is, b, |bl, at| (cfg.dominates(frame, bl) && (bl != frame || at >= cut)) as u32, Some(cut));
         if one.is_some() { return false; }
-        self.make_groups(b, |_| (NONE, 0));
+        self.make_groups::<R>(is, b, |_| (NONE, 0));
         true
     }
 
     /// Cuts out the stretches between calls, or inside blocks, that have more
     /// than one access. The rest goes to the stack.
-    fn split_clusters(&mut self, b: u32, by_calls: bool) -> bool {
+    fn split_clusters<R: RegFile>(&mut self, is: &Isel, b: u32, by_calls: bool) -> bool {
         // (first point, end) of each stretch.
         let mut keep: Vec<(u32, u32)> = vec![];
         let mut now: Option<(u32, u32, u32, u32)> = None; // (group, from, to, count)
@@ -1015,14 +1101,14 @@ impl Ra {
         self.tmp.sort_by_key(|t| t.0);
         let rest = self.bundles.len();
         let has_rest = self.tmp.first().is_some_and(|t| t.0 == 0);
-        self.make_groups(b, |_| (ctx, stage));
+        self.make_groups::<R>(is, b, |_| (ctx, stage));
         if has_rest { self.to_stack(rest as u32); }
         true
     }
 
     // ------------------------------------------------------------ Results
 
-    fn assign_slots(&mut self, is: &Isel) {
+    fn assign_slots<R: RegFile>(&mut self, is: &Isel) {
         self.slots = 0;
         // (first point, end, set)
         let mut sets: Vec<(u32, u32, u32)> = vec![];
@@ -1050,7 +1136,7 @@ impl Ra {
                 busy.push(std::cmp::Reverse((to, slot)));
             }
         }
-        self.callee_used = [self.callee(0), self.callee(1)];
+        self.callee_used = [self.callee::<R>(0), self.callee::<R>(1)];
     }
 
     fn find_pieces(&mut self, is: &Isel) {
@@ -1218,9 +1304,9 @@ impl Ra {
         if src != slot { self.moves.push(Move { key, src, dst: slot, c: Con::Num(0) }); }
     }
 
-    fn find_touched(&mut self, cfg: &Cfg, is: &Isel) {
+    fn find_touched<R: RegFile>(&mut self, cfg: &Cfg, is: &Isel) {
         reset(&mut self.touched, cfg.blocks.len(), false);
-        let far = |l: Loc| l < REMAT && survives_calls(l);
+        let far = |l: Loc| l < REMAT && survives_calls_for::<R>(l);
         if self.callee_used != [0, 0] || self.slots != 0 {
             for x in &self.bundles {
                 if x.len == 0 || !far(self.home(x)) { continue; }

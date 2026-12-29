@@ -1,0 +1,2464 @@
+//! x86-64 (System V AMD64) code emission from register-allocated `Isel` + `Ra`.
+//!
+//! Reuses `pon_codegen::x64::enc` and `pon_codegen::x64::atomic` directly.
+//! Follows the exact same ABI, stack-probe, panic, and frame-pointer conventions as
+//! `pon_codegen::x64::{gen, runtime}` so debug and release functions mix freely.
+use crate::cfg::{Cfg, End};
+use crate::check::{Ev, Trace};
+use crate::isel::{Con, FLOAT, Isel, K, Mi, Place, STORES, T_BOUNDS, Trap};
+use crate::ra::{AT_START, BEFORE, Loc, Move, REMAT, Ra, SLOT};
+use crate::x64::{INT_ARG_REGS, PARAM_STACK, XOp};
+use crate::NONE;
+use pon_codegen::x64::atomic;
+use pon_codegen::x64::enc::*;
+use pon_ir::*;
+use pon_ssa::{Func, Lane};
+
+const SCRATCH_G0: u8 = R10;
+const SCRATCH_G1: u8 = R11;
+const SCRATCH_X0: u8 = XMM14;
+const SCRATCH_X1: u8 = XMM15;
+const PROBE_PAGE: i32 = 4096;
+const MAX_FRAME: u64 = 1 << 30;
+
+struct Fix {
+    at: usize,
+    to: u32,
+}
+
+struct Side {
+    at: usize,
+    b: u32,
+    k: usize,
+}
+
+struct Stub {
+    at: usize,
+    trap: u32,
+    args: [(Loc, Con); 2],
+}
+
+const NOTHING: (Loc, Con) = (REMAT, Con::Num(0));
+
+#[derive(Clone, Copy)]
+struct Tail {
+    at: usize,
+    func: SymId,
+    bounds: bool,
+}
+
+#[derive(Default)]
+pub struct X64Out {
+    pub linux: bool,
+    code: Vec<u8>,
+    relocs: Vec<Reloc>,
+    callers: Vec<Caller>,
+    strs: Vec<Vec<u8>>,
+    str_of: Vec<u32>,
+    fixes: Vec<Fix>,
+    sides: Vec<Side>,
+    stubs: Vec<Stub>,
+    labels: Vec<usize>,
+    fwd: Vec<u32>,
+    edge_at: Vec<(u32, u32)>,
+    panics: Vec<Tail>,
+
+    // Frame layout (all offsets negative from rbp)
+    framed: bool,
+    callee_regs: Vec<u8>,
+    saved_bytes: i32,
+    spill_base: i32, // rbp - spill_base - 8 * (slot + 1)
+    call_at_off: i32,
+    pkt_tmp_off: i32,
+    slot_offs: Vec<i32>,
+    out_arg_space: i32,
+    sub_rsp: i32,
+
+    // Parallel move resolver
+    pend: Vec<Move>,
+    readers: Vec<u32>,
+    writer: Vec<u32>,
+    ready: Vec<u32>,
+
+    pub trace: Option<Trace>,
+}
+
+impl X64Out {
+    pub fn run(&mut self, f: &Func, cfg: &Cfg, is: &Isel, ra: &Ra) -> CompiledFn {
+        self.code.clear();
+        self.relocs.clear();
+        self.callers.clear();
+        self.strs.clear();
+        self.str_of.clear();
+        self.str_of.resize(f.strs.len(), NONE);
+        self.fixes.clear();
+        self.sides.clear();
+        self.stubs.clear();
+        self.panics.clear();
+        self.labels.clear();
+        self.labels.resize(cfg.blocks.len(), usize::MAX);
+        self.pend.clear();
+        self.readers.clear();
+        self.readers.resize((SLOT + ra.slots) as usize, 0);
+        self.writer.clear();
+        self.writer.resize((SLOT + ra.slots) as usize, NONE);
+        if let Some(t) = &mut self.trace {
+            t.clear();
+        }
+
+        // Index edge moves by key `b * 2 + k`.
+        self.edge_at.clear();
+        self.edge_at.resize(cfg.blocks.len() * 2, (0, 0));
+        let mut ei = 0;
+        while ei < ra.edge_moves.len() {
+            let mut ej = ei;
+            while ej < ra.edge_moves.len() && ra.edge_moves[ej].key == ra.edge_moves[ei].key {
+                ej += 1;
+            }
+            self.edge_at[ra.edge_moves[ei].key as usize] = (ei as u32, ej as u32);
+            ei = ej;
+        }
+
+        self.plan_frame(f, is, ra);
+        self.forward(cfg, is, ra);
+
+        if self.framed {
+            self.prologue();
+        }
+
+        // Entry block parameters.
+        if let Some(t) = &mut self.trace {
+            t.block(0);
+            for &(p, r) in &is.params {
+                if p != NONE && r < SLOT {
+                    t.push(Ev::Def(p, r));
+                }
+            }
+        }
+        // First handle register parameters in parallel.
+        for &(p, src) in &is.params {
+            if p == NONE || src >= SLOT {
+                continue;
+            }
+            let dst = ra.at(p, 0);
+            if dst != NONE {
+                self.pend.push(Move { key: 0, src, dst, c: Con::Num(0) });
+            }
+        }
+        self.moves();
+        // Then load any 7th+ incoming integer parameters from `[rbp + 16 + k * 8]`.
+        for &(p, src) in &is.params {
+            if p == NONE || src < PARAM_STACK {
+                continue;
+            }
+            let dst = ra.at(p, 0);
+            if dst == NONE {
+                continue;
+            }
+            let k = (src & !PARAM_STACK) as i32;
+            let mem = Mem::base(RBP, 16 + k * 8);
+            if dst < SLOT {
+                mov_rm(&mut self.code, true, dst as u8, mem);
+                self.note(Ev::Def(p, dst));
+            } else {
+                mov_rm(&mut self.code, true, SCRATCH_G1, mem);
+                self.note(Ev::Def(p, SCRATCH_G1 as Loc));
+                self.mv(dst, SCRATCH_G1 as Loc, Con::Num(0));
+            }
+        }
+
+        // Emit blocks in layout order.
+        let mut m = 0usize;
+        let mut flushed = false;
+        for (n, &b) in cfg.order.iter().enumerate() {
+            let x = &cfg.blocks[b as usize];
+            if x.cold && !flushed {
+                flushed = true;
+                self.side_blocks(cfg, ra);
+            }
+            if b != 0 {
+                if let Some(t) = &mut self.trace {
+                    t.block(b);
+                }
+            }
+            let sunk = match *cfg.preds(b) {
+                [p] if cfg.succs(p).len() == 2 => Some((p, (cfg.blocks[p as usize].succ[1] == b) as u32)),
+                _ => None,
+            };
+            if self.fwd[b as usize] != b {
+                if let Some((p, k)) = sunk {
+                    self.note(Ev::Rename(p, k));
+                }
+                self.to_edge(x.succ[0], Some((b, 0)));
+                continue;
+            }
+            let next = cfg.order[n + 1..]
+                .iter()
+                .copied()
+                .find(|&c| self.fwd[c as usize] == c)
+                .filter(|&c| flushed || !cfg.blocks[c as usize].cold)
+                .unwrap_or(NONE);
+            self.labels[b as usize] = self.here();
+            if let Some((p, k)) = sunk {
+                self.edge(ra, p, k as usize);
+                self.note(Ev::Rename(p, k));
+            }
+            let s = is.spans[b as usize];
+            for i in s.start..s.end {
+                if m < ra.moves.len() && ra.moves[m].key < (i + 1) * 2 {
+                    for phase in [AT_START, BEFORE] {
+                        while m < ra.moves.len() && ra.moves[m].key == i * 2 + phase {
+                            self.pend.push(ra.moves[m]);
+                            m += 1;
+                        }
+                        if !self.pend.is_empty() {
+                            self.moves();
+                        }
+                    }
+                }
+                let mi = &is.code[i as usize];
+                match mi.k {
+                    K::Op => self.emit_op(is, ra, mi, i),
+                    K::Slot => self.emit_slot(is, ra, mi, i),
+                    K::Packet => self.emit_packet(f, is, ra, mi, i),
+                    K::Copy => self.emit_copy(is, ra, mi, i),
+                    K::Const => {
+                        let loc = ra.at(mi.d, i * 2 + 1);
+                        if loc < SLOT {
+                            self.make(loc, is.vregs[mi.d as usize].con);
+                            self.note(Ev::Def(mi.d, loc));
+                        }
+                    }
+                    K::Bounds => self.emit_bounds(is, ra, mi, i),
+                    K::Call => self.emit_call(f, is, ra, mi, i),
+                    K::Print => self.emit_print(is, ra, mi, i),
+                    K::Frame | K::Trap => {}
+                    K::Jump => {
+                        self.edge(ra, b, 0);
+                        self.to_edge(x.succ[0], Some((b, 0)));
+                        self.jump(x.succ[0], next);
+                    }
+                    K::Branch => self.emit_branch(cfg, is, ra, mi, i, b, next),
+                    K::Ret => {
+                        if mi.n != NONE {
+                            let a = is.pool[mi.n as usize];
+                            let src = if a.v == NONE { REMAT } else { ra.at(a.v, i * 2) };
+                            let c = if a.v == NONE { a.c } else { is.vregs[a.v as usize].con };
+                            let dst = a.float as Loc * FLOAT;
+                            self.pend.push(Move { key: 0, src, dst, c });
+                            self.moves();
+                            self.note(if a.v != NONE { Ev::Use(a.v, dst) } else { Ev::UseConst(a.c, dst) });
+                        }
+                        self.epilogue();
+                    }
+                    K::Panic => {
+                        let Trap { kind, loc, .. } = is.traps[mi.n as usize];
+                        let text = self.str_from_func(kind);
+                        self.addr(RDI, text);
+                        self.panic_at(loc.pos, loc.func, false);
+                    }
+                    K::Brk => ud2(&mut self.code),
+                }
+            }
+        }
+
+        self.side_blocks(cfg, ra);
+        self.trap_stubs(f, is);
+
+        // Patch all block jumps.
+        for Fix { at, to } in std::mem::take(&mut self.fixes) {
+            let dst = self.labels[self.fwd[to as usize] as usize];
+            debug_assert!(dst != usize::MAX);
+            patch_rel32(&mut self.code, at, dst);
+        }
+
+        for (n, &at) in self.str_of.iter().enumerate() {
+            if at != NONE {
+                self.strs[at as usize] = f.strs[n].as_bytes().to_vec();
+            }
+        }
+
+        CompiledFn {
+            callers: std::mem::take(&mut self.callers),
+            unwind: vec![],
+            code: Code::X64(std::mem::take(&mut self.code)),
+            relocs: std::mem::take(&mut self.relocs),
+            strs: std::mem::take(&mut self.strs),
+            tables: f.tables.clone(),
+        }
+    }
+
+    #[inline]
+    fn here(&self) -> usize { self.code.len() }
+    #[inline]
+    fn note(&mut self, e: Ev) { if let Some(t) = &mut self.trace { t.push(e); } }
+    #[inline]
+    fn to_edge(&mut self, to: u32, rename: Option<(u32, u32)>) { self.note(Ev::Edge(to, rename)); }
+
+    fn call_target(&mut self, target: Target) {
+        let at = call_rel32(&mut self.code, 0);
+        self.relocs.push(Reloc { at: at as u32, kind: RelocKind::Disp32, target });
+    }
+
+    fn addr(&mut self, dst: u8, target: Target) {
+        lea(&mut self.code, true, dst, Mem::rip(0));
+        let at = self.here() - 4;
+        self.relocs.push(Reloc { at: at as u32, kind: RelocKind::RipRel32, target });
+    }
+
+    fn str_from_func(&mut self, n: u32) -> Target {
+        if self.str_of[n as usize] == NONE {
+            self.str_of[n as usize] = self.strs.len() as u32;
+            self.strs.push(vec![]);
+        }
+        Target::Str(self.str_of[n as usize])
+    }
+
+    fn string(&mut self, s: &[u8]) -> Target {
+        let n = self.strs.len();
+        for k in n.saturating_sub(4)..n {
+            if self.strs[k] == s {
+                return Target::Str(k as u32);
+            }
+        }
+        self.strs.push(s.to_vec());
+        Target::Str(n as u32)
+    }
+
+    // ------------------------------------------------------------ Frame
+
+    fn plan_frame(&mut self, f: &Func, is: &Isel, ra: &Ra) {
+        self.callee_regs.clear();
+        let mut mask = ra.callee_used[0];
+        while mask != 0 {
+            let r = mask.trailing_zeros() as u8;
+            mask &= mask - 1;
+            self.callee_regs.push(r);
+        }
+        self.saved_bytes = (self.callee_regs.len() as i32) * 8;
+
+        let has_calls = !ra.calls.is_empty();
+        let has_call_at = is.calls.iter().any(|c| c.target.is_none() && c.more == 0);
+        let has_prints = !is.prints.is_empty();
+        let has_stack_params = is.params.iter().any(|&(p, r)| p != NONE && r >= PARAM_STACK);
+        let has_caller_pos = is.traps.iter().any(|t| t.loc.pos == Pos::CALLER);
+        let any_slot = is.slot_used.contains(&true);
+
+        let mut max_out = 0i32;
+        for c in &is.calls {
+            let mut ni = 0usize;
+            c.args_for(true, &is.pool, |a, _| {
+                if !a.float {
+                    ni += 1;
+                }
+            });
+            let is_call_at = c.target.is_none() && c.more == 0;
+            let call_ints = if is_call_at { ni.saturating_sub(1) } else { ni };
+            if call_ints > 6 {
+                max_out = max_out.max(((call_ints - 6) * 8) as i32);
+            }
+        }
+        if has_prints {
+            // Up to 8 print args (5 in regs, 3 on stack -> 24 bytes).
+            max_out = max_out.max(32);
+        }
+        self.out_arg_space = (max_out as usize).next_multiple_of(16) as i32;
+
+        self.framed = !self.callee_regs.is_empty()
+            || ra.slots > 0
+            || any_slot
+            || has_calls
+            || has_prints
+            || is.expressions
+            || has_stack_params
+            || has_caller_pos
+            || cleanup();
+
+        self.spill_base = self.saved_bytes;
+        let mut off = -(self.saved_bytes + (ra.slots as i32) * 8);
+
+        if has_call_at {
+            off -= 8;
+            self.call_at_off = off;
+        } else {
+            self.call_at_off = 0;
+        }
+
+        if is.expressions {
+            off -= 24;
+            self.pkt_tmp_off = off;
+        } else {
+            self.pkt_tmp_off = 0;
+        }
+
+        self.slot_offs.clear();
+        self.slot_offs.resize(f.slots.len(), 0);
+        for (s, slot) in f.slots.iter().enumerate() {
+            if !is.slot_used[s] {
+                continue;
+            }
+            let align = (slot.align as i32).max(1);
+            off -= slot.size as i32;
+            let rem = (-off) % align;
+            if rem != 0 {
+                off -= align - rem;
+            }
+            self.slot_offs[s] = off;
+        }
+
+        if self.framed {
+            let total_below_rbp = (-off).max(self.saved_bytes) + self.out_arg_space;
+            let aligned_below_rbp = (total_below_rbp as u64).next_multiple_of(16).min(MAX_FRAME) as i32;
+            self.sub_rsp = aligned_below_rbp - self.saved_bytes;
+        } else {
+            self.sub_rsp = 0;
+        }
+    }
+
+    fn prologue(&mut self) {
+        push(&mut self.code, RBP);
+        mov_rr(&mut self.code, true, RBP, RSP);
+        for &r in &self.callee_regs {
+            push(&mut self.code, r);
+        }
+        let sub_rsp = self.sub_rsp;
+        if sub_rsp <= 0 {
+            return;
+        }
+        if sub_rsp <= PROBE_PAGE {
+            alu_ri(&mut self.code, Alu::Sub, true, RSP, sub_rsp);
+            return;
+        }
+        // Touch every 4 KB page top-down so stack overflow always hits the guard page.
+        mov_rr(&mut self.code, true, R11, RSP);
+        alu_ri(&mut self.code, Alu::Sub, true, R11, sub_rsp);
+        let probe = self.here();
+        alu_ri(&mut self.code, Alu::Sub, true, RSP, PROBE_PAGE);
+        alu_rr(&mut self.code, Alu::Cmp, true, RSP, R11);
+        let done = jcc_rel32(&mut self.code, Cc::BE, 0);
+        mov_mi8(&mut self.code, Mem::base(RSP, 0), 0);
+        let back = jmp_rel32(&mut self.code, 0);
+        patch_rel32(&mut self.code, back, probe);
+        let done_at = self.here();
+        patch_rel32(&mut self.code, done, done_at);
+        mov_rr(&mut self.code, true, RSP, R11);
+        mov_mi8(&mut self.code, Mem::base(RSP, 0), 0);
+    }
+
+    fn epilogue(&mut self) {
+        if self.framed {
+            if self.sub_rsp > 0 {
+                alu_ri(&mut self.code, Alu::Add, true, RSP, self.sub_rsp);
+            }
+            for &r in self.callee_regs.iter().rev() {
+                pop(&mut self.code, r);
+            }
+            pop(&mut self.code, RBP);
+        }
+        ret(&mut self.code);
+    }
+
+    #[inline]
+    fn spill_mem(&self, slot: Loc) -> Mem {
+        let k = (slot - SLOT) as i32;
+        Mem::base(RBP, -(self.spill_base + (k + 1) * 8))
+    }
+
+    #[inline]
+    fn place_off(&self, p: Place) -> i32 {
+        (self.slot_offs[p.slot as usize] as i64 + p.off) as i32
+    }
+
+    // ------------------------------------------------------------ Control flow
+
+    fn forward(&mut self, cfg: &Cfg, is: &Isel, ra: &Ra) {
+        self.fwd.clear();
+        self.fwd.extend(0..cfg.blocks.len() as u32);
+        for &b in cfg.rpo.iter().rev() {
+            let s = is.spans[b as usize];
+            let x = &cfg.blocks[b as usize];
+            if b == 0 || x.end != End::Jump || s.end - s.start != 1 {
+                continue;
+            }
+            let (from, to) = self.edge_at[b as usize * 2];
+            if from != to {
+                continue;
+            }
+            if let &[p] = cfg.preds(b) && cfg.succs(p).len() == 2 {
+                let k = (cfg.blocks[p as usize].succ[1] == b) as usize;
+                let (from, to) = self.edge_at[p as usize * 2 + k];
+                if from != to {
+                    continue;
+                }
+            }
+            let i = ra.moves.partition_point(|m| m.key < s.start * 2);
+            if ra.moves.get(i).is_some_and(|m| m.key < s.end * 2) {
+                continue;
+            }
+            let to = self.fwd[x.succ[0] as usize];
+            if to != b {
+                self.fwd[b as usize] = to;
+            }
+        }
+        for b in 0..self.fwd.len() {
+            let mut t = self.fwd[b];
+            let mut steps = 0;
+            while self.fwd[t as usize] != t && steps < 64 {
+                t = self.fwd[t as usize];
+                steps += 1;
+            }
+            if self.fwd[t as usize] == t && t != b as u32 {
+                self.fwd[b] = t;
+            } else if self.fwd[t as usize] != t {
+                self.fwd[b] = b as u32;
+            }
+        }
+    }
+
+    fn edge(&mut self, ra: &Ra, b: u32, k: usize) {
+        let (from, to) = self.edge_at[b as usize * 2 + k];
+        self.pend.extend_from_slice(&ra.edge_moves[from as usize..to as usize]);
+        self.moves();
+    }
+
+    fn jump(&mut self, to: u32, next: u32) {
+        if self.fwd[to as usize] == next {
+            return;
+        }
+        let at = jmp_rel32(&mut self.code, 0);
+        self.fixes.push(Fix { at, to });
+    }
+
+    fn emit_branch(&mut self, cfg: &Cfg, is: &Isel, ra: &Ra, mi: &Mi, i: u32, b: u32, next: u32) {
+        let x = &cfg.blocks[b as usize];
+        let has_moves = |s: &X64Out, k: usize| {
+            s.edge_at[b as usize * 2 + k].0 != s.edge_at[b as usize * 2 + k].1
+                && cfg.preds(x.succ[k]).len() > 1
+        };
+        let has = [has_moves(self, 0), has_moves(self, 1)];
+        let cond = self.read_gpr(is, ra, mi.a, i, SCRATCH_G0);
+        test8_rr(&mut self.code, cond, cond);
+
+        // succ[0] is taken when cond != 0 (Cc::NE), succ[1] when cond == 0 (Cc::E).
+        let when = |k: usize| if k == 0 { Cc::NE } else { Cc::E };
+        let lab = [self.fwd[x.succ[0] as usize], self.fwd[x.succ[1] as usize]];
+        let sunk = |k: usize| cfg.preds(x.succ[k]).len() == 1;
+        let rename = |k: usize| if sunk(k) { None } else { Some((b, k as u32)) };
+
+        if !has[0] && !has[1] {
+            for k in 0..2 {
+                self.to_edge(x.succ[k], rename(k));
+            }
+            if lab[0] == lab[1] {
+                self.jump(x.succ[0], next);
+                return;
+            }
+            let freq = |k: usize| cfg.blocks[x.succ[k] as usize].freq;
+            let k = if lab[0] == next {
+                1
+            } else if lab[1] == next {
+                0
+            } else {
+                (freq(1) > freq(0)) as usize
+            };
+            let at = jcc_rel32(&mut self.code, when(k), 0);
+            self.fixes.push(Fix { at, to: x.succ[k] });
+            self.jump(x.succ[1 - k], next);
+            return;
+        }
+
+        let freq = |k: usize| cfg.blocks[x.succ[k] as usize].freq;
+        let hot = (freq(1) > freq(0)) as usize;
+        let k = if has[0] && has[1] {
+            hot
+        } else {
+            let m = has[1] as usize;
+            if lab[m] == next || m == hot { m } else { 1 - m }
+        };
+        let o = 1 - k;
+        let at = jcc_rel32(&mut self.code, when(o), 0);
+        if has[o] {
+            self.note(Ev::Side(b, o as u32));
+            self.sides.push(Side { at, b, k: o });
+        } else {
+            self.fixes.push(Fix { at, to: x.succ[o] });
+            self.to_edge(x.succ[o], rename(o));
+        }
+        if has[k] {
+            self.edge(ra, b, k);
+        }
+        self.to_edge(x.succ[k], rename(k));
+        self.jump(x.succ[k], next);
+    }
+
+    fn side_blocks(&mut self, cfg: &Cfg, ra: &Ra) {
+        for Side { at, b, k } in std::mem::take(&mut self.sides) {
+            let here = self.here();
+            patch_rel32(&mut self.code, at, here);
+            if let Some(t) = &mut self.trace {
+                t.enter_side(b, k as u32);
+            }
+            self.edge(ra, b, k);
+            let to = cfg.blocks[b as usize].succ[k];
+            self.to_edge(to, Some((b, k as u32)));
+            self.jump(to, NONE);
+        }
+    }
+
+    // ------------------------------------------------------------ Moves
+
+    fn make(&mut self, reg: Loc, c: Con) {
+        if reg >= FLOAT {
+            let x = (reg - FLOAT) as u8;
+            match c {
+                Con::Num(0) => pxor(&mut self.code, x, x),
+                Con::Num(bits) => {
+                    mov_imm(&mut self.code, SCRATCH_G1, bits, false);
+                    mov_xg(&mut self.code, true, x, SCRATCH_G1);
+                }
+                _ => unreachable!("non-numeric float constant"),
+            }
+            return;
+        }
+        let g = reg as u8;
+        match c {
+            Con::Num(v) => mov_imm(&mut self.code, g, v, false),
+            Con::Slot(s, off) => {
+                let d = self.place_off(Place { slot: s, off: off as i64 });
+                lea(&mut self.code, true, g, Mem::base(RBP, d));
+            }
+            Con::Str(s) => {
+                let t = self.str_from_func(s);
+                self.addr(g, t);
+            }
+            Con::Table(n) => self.addr(g, Target::Table(n)),
+            Con::Func(s) => self.addr(g, Target::Func(SymId(s))),
+        }
+    }
+
+    fn mv(&mut self, dst: Loc, src: Loc, c: Con) {
+        self.note(Ev::Move(dst, src, c));
+        let is_fp = |l: Loc| (FLOAT..SLOT).contains(&l);
+        if dst < SLOT {
+            match src {
+                REMAT => self.make(dst, c),
+                s if s >= SLOT => {
+                    let m = self.spill_mem(s);
+                    if is_fp(dst) {
+                        movsd_rm(&mut self.code, (dst - FLOAT) as u8, m);
+                    } else {
+                        mov_rm(&mut self.code, true, dst as u8, m);
+                    }
+                }
+                s => match (is_fp(dst), is_fp(s)) {
+                    (false, false) => mov_rr(&mut self.code, true, dst as u8, s as u8),
+                    (true, true) => movsd_rr(&mut self.code, (dst - FLOAT) as u8, (s - FLOAT) as u8),
+                    (true, false) => mov_xg(&mut self.code, true, (dst - FLOAT) as u8, s as u8),
+                    (false, true) => mov_gx(&mut self.code, true, dst as u8, (s - FLOAT) as u8),
+                },
+            }
+            return;
+        }
+        // Store to stack slot `dst`.
+        let m = self.spill_mem(dst);
+        match src {
+            REMAT => {
+                self.make(SCRATCH_G1 as Loc, c);
+                mov_mr(&mut self.code, true, m, SCRATCH_G1);
+            }
+            s if s >= SLOT => {
+                let sm = self.spill_mem(s);
+                mov_rm(&mut self.code, true, SCRATCH_G1, sm);
+                mov_mr(&mut self.code, true, m, SCRATCH_G1);
+            }
+            s if is_fp(s) => movsd_mr(&mut self.code, m, (s - FLOAT) as u8),
+            s => mov_mr(&mut self.code, true, m, s as u8),
+        }
+    }
+
+    fn moves(&mut self) {
+        if self.pend.is_empty() {
+            return;
+        }
+        self.pend.retain(|m| m.src != m.dst);
+        for (i, m) in self.pend.iter().enumerate() {
+            if m.src != REMAT {
+                self.readers[m.src as usize] += 1;
+            }
+            debug_assert!(self.writer[m.dst as usize] == NONE, "two moves to {}", m.dst);
+            self.writer[m.dst as usize] = i as u32;
+        }
+        self.ready.clear();
+        for (i, m) in self.pend.iter().enumerate() {
+            if self.readers[m.dst as usize] == 0 {
+                self.ready.push(i as u32);
+            }
+        }
+        let mut left = self.pend.len();
+        let mut scan = 0;
+        while left != 0 {
+            while let Some(i) = self.ready.pop() {
+                let m = self.pend[i as usize];
+                self.mv(m.dst, m.src, m.c);
+                self.writer[m.dst as usize] = NONE;
+                left -= 1;
+                if m.src == REMAT {
+                    continue;
+                }
+                self.readers[m.src as usize] -= 1;
+                let w = self.writer[m.src as usize];
+                if self.readers[m.src as usize] == 0 && w != NONE {
+                    self.ready.push(w);
+                }
+            }
+            if left == 0 {
+                break;
+            }
+            while self.writer[self.pend[scan].dst as usize] != scan as u32 {
+                scan += 1;
+            }
+            let l = self.pend[scan].dst;
+            let free = if (FLOAT..SLOT).contains(&l) {
+                FLOAT + SCRATCH_X0 as Loc
+            } else {
+                SCRATCH_G0 as Loc
+            };
+            self.mv(free, l, Con::Num(0));
+            for m in &mut self.pend {
+                if m.src == l && self.writer[m.dst as usize] != NONE {
+                    m.src = free;
+                    self.readers[free as usize] += 1;
+                    self.readers[l as usize] -= 1;
+                }
+            }
+            self.ready.push(scan as u32);
+        }
+        self.pend.clear();
+    }
+
+    // ------------------------------------------------------------ Operand helpers
+
+    fn read_gpr(&mut self, is: &Isel, ra: &Ra, v: u32, i: u32, scratch: u8) -> u8 {
+        let l = ra.at(v, i * 2);
+        let r = if l < SLOT {
+            l as u8
+        } else {
+            self.mv(scratch as Loc, l, is.vregs[v as usize].con);
+            scratch
+        };
+        self.note(Ev::Use(v, r as Loc));
+        r
+    }
+
+    fn read_xmm(&mut self, is: &Isel, ra: &Ra, v: u32, i: u32, scratch: u8) -> u8 {
+        let l = ra.at(v, i * 2);
+        let r = if l < SLOT {
+            (l - FLOAT) as u8
+        } else {
+            self.mv(FLOAT + scratch as Loc, l, is.vregs[v as usize].con);
+            scratch
+        };
+        self.note(Ev::Use(v, FLOAT + r as Loc));
+        r
+    }
+
+    fn target_gpr(&self, ra: &Ra, d: u32, i: u32) -> (Loc, u8) {
+        if d == NONE {
+            return (NONE, SCRATCH_G0);
+        }
+        let l = ra.at(d, i * 2 + 1);
+        (l, if l < SLOT { l as u8 } else { SCRATCH_G0 })
+    }
+
+    fn finish_gpr(&mut self, d: u32, l: Loc, r: u8) {
+        if d == NONE {
+            return;
+        }
+        self.note(Ev::Def(d, r as Loc));
+        if l >= SLOT {
+            self.mv(l, r as Loc, Con::Num(0));
+        }
+    }
+
+    fn target_xmm(&self, ra: &Ra, d: u32, i: u32) -> (Loc, u8) {
+        if d == NONE {
+            return (NONE, SCRATCH_X0);
+        }
+        let l = ra.at(d, i * 2 + 1);
+        (l, if l < SLOT { (l - FLOAT) as u8 } else { SCRATCH_X0 })
+    }
+
+    fn finish_xmm(&mut self, d: u32, l: Loc, r: u8) {
+        if d == NONE {
+            return;
+        }
+        self.note(Ev::Def(d, FLOAT + r as Loc));
+        if l >= SLOT {
+            self.mv(l, FLOAT + r as Loc, Con::Num(0));
+        }
+    }
+
+    fn extend_abi(&mut self, ty: Ty, reg: u8) {
+        match ty {
+            Ty::I8 => movsx_rr8(&mut self.code, false, reg, reg),
+            Ty::I16 => movsx_rr16(&mut self.code, false, reg, reg),
+            Ty::U8 | Ty::Bool => movzx_rr8(&mut self.code, reg, reg),
+            Ty::U16 => movzx_rr16(&mut self.code, reg, reg),
+            Ty::U32 => mov_rr(&mut self.code, false, reg, reg),
+            _ => {}
+        }
+    }
+
+    fn emit_trap_jcc(&mut self, cc: Cc, trap: u32) {
+        let at = jcc_rel32(&mut self.code, cc, 0);
+        self.stubs.push(Stub { at, trap, args: [NOTHING; 2] });
+    }
+
+    // ------------------------------------------------------------ Operations
+
+    fn emit_op(&mut self, is: &Isel, ra: &Ra, m: &Mi, i: u32) {
+        let op = is.x64_ops[m.enc as usize];
+        match op {
+            XOp::IntBin { op: bin, ty, trap } => {
+                let ra_r = self.read_gpr(is, ra, m.a, i, SCRATCH_G0);
+                let rb_r = self.read_gpr(is, ra, m.b, i, SCRATCH_G1);
+                let (dl, rd) = self.target_gpr(ra, m.d, i);
+                let alu = match bin {
+                    BinOp::Add => Alu::Add,
+                    BinOp::Sub => Alu::Sub,
+                    BinOp::And => Alu::And,
+                    BinOp::Or => Alu::Or,
+                    BinOp::Xor => Alu::Xor,
+                    _ => unreachable!(),
+                };
+                let comm = bin != BinOp::Sub;
+                // Choose destination register `work` without clobbering `rb_r`.
+                let (work, rhs) = if rd != rb_r {
+                    if rd != ra_r {
+                        mov_rr(&mut self.code, true, rd, ra_r);
+                    }
+                    (rd, rb_r)
+                } else if comm {
+                    (rd, ra_r)
+                } else {
+                    if ra_r != SCRATCH_G0 {
+                        mov_rr(&mut self.code, true, SCRATCH_G0, ra_r);
+                    }
+                    (SCRATCH_G0, rb_r)
+                };
+                let cc = if ty.is_signed() { Cc::O } else { Cc::B };
+                match ty.bits() {
+                    8 => {
+                        alu8_rr(&mut self.code, alu, work, rhs);
+                        if let Some(t) = trap { self.emit_trap_jcc(cc, t); }
+                        if matches!(bin, BinOp::Add | BinOp::Sub) {
+                            self.extend_abi(ty, work);
+                        }
+                    }
+                    16 => {
+                        alu16_rr(&mut self.code, alu, work, rhs);
+                        if let Some(t) = trap { self.emit_trap_jcc(cc, t); }
+                        if matches!(bin, BinOp::Add | BinOp::Sub) {
+                            self.extend_abi(ty, work);
+                        }
+                    }
+                    32 | 64 => {
+                        alu_rr(&mut self.code, alu, ty.bits() == 64, work, rhs);
+                        if let Some(t) = trap { self.emit_trap_jcc(cc, t); }
+                    }
+                    _ => unreachable!(),
+                }
+                if work != rd {
+                    mov_rr(&mut self.code, true, rd, work);
+                }
+                self.finish_gpr(m.d, dl, rd);
+            }
+            XOp::IntBinImm { op: bin, ty, imm, trap } => {
+                let ra_r = self.read_gpr(is, ra, m.a, i, SCRATCH_G0);
+                let (dl, rd) = self.target_gpr(ra, m.d, i);
+                let x = ty.bits() == 64;
+                if rd != ra_r {
+                    mov_rr(&mut self.code, x, rd, ra_r);
+                }
+                let alu = match bin {
+                    BinOp::Add => Alu::Add,
+                    BinOp::Sub => Alu::Sub,
+                    BinOp::And => Alu::And,
+                    BinOp::Or => Alu::Or,
+                    BinOp::Xor => Alu::Xor,
+                    _ => unreachable!(),
+                };
+                alu_ri(&mut self.code, alu, x, rd, imm);
+                if let Some(t) = trap {
+                    self.emit_trap_jcc(if ty.is_signed() { Cc::O } else { Cc::B }, t);
+                }
+                self.finish_gpr(m.d, dl, rd);
+            }
+            XOp::Mul { ty, trap } => {
+                let ra_r = self.read_gpr(is, ra, m.a, i, SCRATCH_G0);
+                let rb_r = self.read_gpr(is, ra, m.b, i, SCRATCH_G1);
+                let (dl, rd) = self.target_gpr(ra, m.d, i);
+                let needs_rax_rdx = ty.bits() < 32 || (trap.is_some() && !ty.is_signed());
+                if needs_rax_rdx {
+                    if rb_r != SCRATCH_G1 {
+                        mov_rr(&mut self.code, true, SCRATCH_G1, rb_r);
+                    }
+                    if ra_r != RAX {
+                        mov_rr(&mut self.code, true, RAX, ra_r);
+                    }
+                    self.note(Ev::Kill(RAX as Loc));
+                    self.note(Ev::Kill(RDX as Loc));
+                    match (ty.is_signed(), ty.bits()) {
+                        (true, 8) => {
+                            imul8(&mut self.code, SCRATCH_G1);
+                            if let Some(t) = trap { self.emit_trap_jcc(Cc::O, t); }
+                            movsx_rr8(&mut self.code, false, RAX, RAX);
+                        }
+                        (false, 8) => {
+                            mul8(&mut self.code, SCRATCH_G1);
+                            if let Some(t) = trap { self.emit_trap_jcc(Cc::B, t); }
+                            movzx_rr8(&mut self.code, RAX, RAX);
+                        }
+                        (true, 16) => {
+                            imul16(&mut self.code, SCRATCH_G1);
+                            if let Some(t) = trap { self.emit_trap_jcc(Cc::O, t); }
+                            movsx_rr16(&mut self.code, false, RAX, RAX);
+                        }
+                        (false, 16) => {
+                            mul16(&mut self.code, SCRATCH_G1);
+                            if let Some(t) = trap { self.emit_trap_jcc(Cc::B, t); }
+                            movzx_rr16(&mut self.code, RAX, RAX);
+                        }
+                        (false, 32 | 64) => {
+                            mul1(&mut self.code, ty.bits() == 64, SCRATCH_G1);
+                            if let Some(t) = trap { self.emit_trap_jcc(Cc::B, t); }
+                        }
+                        _ => unreachable!(),
+                    }
+                    if rd != RAX {
+                        mov_rr(&mut self.code, true, rd, RAX);
+                    }
+                } else {
+                    let x = ty.bits() == 64;
+                    let rhs = if rd == rb_r {
+                        ra_r
+                    } else {
+                        if rd != ra_r {
+                            mov_rr(&mut self.code, x, rd, ra_r);
+                        }
+                        rb_r
+                    };
+                    imul_rr(&mut self.code, x, rd, rhs);
+                    if let Some(t) = trap {
+                        self.emit_trap_jcc(Cc::O, t);
+                    }
+                }
+                self.finish_gpr(m.d, dl, rd);
+            }
+            XOp::DivRem { is_rem, ty, traps } => {
+                let ra_r = self.read_gpr(is, ra, m.a, i, SCRATCH_G0);
+                let rb_r = self.read_gpr(is, ra, m.b, i, SCRATCH_G1);
+                let (dl, rd) = self.target_gpr(ra, m.d, i);
+                if rb_r != SCRATCH_G1 {
+                    mov_rr(&mut self.code, true, SCRATCH_G1, rb_r);
+                }
+                if ra_r != RAX {
+                    mov_rr(&mut self.code, true, RAX, ra_r);
+                }
+                self.note(Ev::Kill(RAX as Loc));
+                self.note(Ev::Kill(RDX as Loc));
+                let x = ty.bits() == 64;
+                if let Some((zero_trap, ovf_trap)) = traps {
+                    test_rr(&mut self.code, x, SCRATCH_G1, SCRATCH_G1);
+                    self.emit_trap_jcc(Cc::E, zero_trap);
+                    if ty.is_signed() {
+                        let min_val: i64 = match ty.bits() {
+                            8 => i8::MIN as i64,
+                            16 => i16::MIN as i64,
+                            32 => i32::MIN as i64,
+                            64 => i64::MIN,
+                            _ => unreachable!(),
+                        };
+                        alu_ri(&mut self.code, Alu::Cmp, x, SCRATCH_G1, -1);
+                        let not_neg1 = jcc_rel32(&mut self.code, Cc::NE, 0);
+                        if x {
+                            mov_imm64(&mut self.code, SCRATCH_G0, min_val as u64);
+                            alu_rr(&mut self.code, Alu::Cmp, true, RAX, SCRATCH_G0);
+                        } else {
+                            alu_ri(&mut self.code, Alu::Cmp, false, RAX, min_val as i32);
+                        }
+                        self.emit_trap_jcc(Cc::E, ovf_trap);
+                        let at = self.here();
+                        patch_rel32(&mut self.code, not_neg1, at);
+                    }
+                }
+                if ty.is_signed() {
+                    if x { cqo(&mut self.code); } else { cdq(&mut self.code); }
+                    idiv(&mut self.code, x, SCRATCH_G1);
+                    let res = if is_rem { RDX } else { RAX };
+                    if rd != res {
+                        mov_rr(&mut self.code, x, rd, res);
+                    }
+                    self.extend_abi(ty, rd);
+                } else {
+                    alu_rr(&mut self.code, Alu::Xor, false, RDX, RDX);
+                    div(&mut self.code, x, SCRATCH_G1);
+                    let res = if is_rem { RDX } else { RAX };
+                    if rd != res {
+                        mov_rr(&mut self.code, x, rd, res);
+                    }
+                }
+                self.finish_gpr(m.d, dl, rd);
+            }
+            XOp::MulHi { ty } => {
+                let ra_r = self.read_gpr(is, ra, m.a, i, SCRATCH_G0);
+                let rb_r = self.read_gpr(is, ra, m.b, i, SCRATCH_G1);
+                let (dl, rd) = self.target_gpr(ra, m.d, i);
+                if rb_r != SCRATCH_G1 {
+                    mov_rr(&mut self.code, true, SCRATCH_G1, rb_r);
+                }
+                if ra_r != RAX {
+                    mov_rr(&mut self.code, true, RAX, ra_r);
+                }
+                self.note(Ev::Kill(RAX as Loc));
+                self.note(Ev::Kill(RDX as Loc));
+                let x = ty.bits() == 64;
+                if ty.is_signed() {
+                    imul1(&mut self.code, x, SCRATCH_G1);
+                } else {
+                    mul1(&mut self.code, x, SCRATCH_G1);
+                }
+                if rd != RDX {
+                    mov_rr(&mut self.code, true, rd, RDX);
+                }
+                self.finish_gpr(m.d, dl, rd);
+            }
+            XOp::ShiftImm { op: bin, ty, count } => {
+                let ra_r = self.read_gpr(is, ra, m.a, i, SCRATCH_G0);
+                let (dl, rd) = self.target_gpr(ra, m.d, i);
+                let x = ty.bits() == 64;
+                if rd != ra_r {
+                    mov_rr(&mut self.code, true, rd, ra_r);
+                }
+                let sop = if bin == BinOp::Shl {
+                    Shift::Shl
+                } else if ty.is_signed() {
+                    Shift::Sar
+                } else {
+                    Shift::Shr
+                };
+                if count != 0 {
+                    match ty.bits() {
+                        8 => { shift8_imm(&mut self.code, sop, rd, count); self.extend_abi(ty, rd); }
+                        16 => { shift16_imm(&mut self.code, sop, rd, count); self.extend_abi(ty, rd); }
+                        32 | 64 => shift_imm(&mut self.code, sop, x, rd, count),
+                        _ => unreachable!(),
+                    }
+                }
+                self.finish_gpr(m.d, dl, rd);
+            }
+            XOp::ShiftVar { op: bin, ty, trap } => {
+                let ra_r = self.read_gpr(is, ra, m.a, i, SCRATCH_G0);
+                let rb_r = self.read_gpr(is, ra, m.b, i, SCRATCH_G1);
+                let (dl, rd) = self.target_gpr(ra, m.d, i);
+                if ra_r != SCRATCH_G0 {
+                    mov_rr(&mut self.code, true, SCRATCH_G0, ra_r);
+                }
+                if rb_r != RCX {
+                    mov_rr(&mut self.code, true, RCX, rb_r);
+                }
+                self.note(Ev::Kill(RCX as Loc));
+                let bits = ty.bits();
+                if let Some(t) = trap {
+                    alu_ri(&mut self.code, Alu::Cmp, true, RCX, bits as i32);
+                    self.emit_trap_jcc(Cc::AE, t);
+                }
+                let sop = if bin == BinOp::Shl {
+                    Shift::Shl
+                } else if ty.is_signed() {
+                    Shift::Sar
+                } else {
+                    Shift::Shr
+                };
+                match bits {
+                    8 => {
+                        alu_ri(&mut self.code, Alu::And, false, RCX, 7);
+                        shift8_cl(&mut self.code, sop, SCRATCH_G0);
+                        self.extend_abi(ty, SCRATCH_G0);
+                    }
+                    16 => {
+                        alu_ri(&mut self.code, Alu::And, false, RCX, 15);
+                        shift16_cl(&mut self.code, sop, SCRATCH_G0);
+                        self.extend_abi(ty, SCRATCH_G0);
+                    }
+                    32 | 64 => shift_cl(&mut self.code, sop, bits == 64, SCRATCH_G0),
+                    _ => unreachable!(),
+                }
+                if rd != SCRATCH_G0 {
+                    mov_rr(&mut self.code, true, rd, SCRATCH_G0);
+                }
+                self.finish_gpr(m.d, dl, rd);
+            }
+            XOp::RotateImm { left, ty, count } => {
+                let ra_r = self.read_gpr(is, ra, m.a, i, SCRATCH_G0);
+                let (dl, rd) = self.target_gpr(ra, m.d, i);
+                if rd != ra_r {
+                    mov_rr(&mut self.code, true, rd, ra_r);
+                }
+                let sop = if left { Shift::Rol } else { Shift::Ror };
+                if count != 0 {
+                    match ty.bits() {
+                        8 => { shift8_imm(&mut self.code, sop, rd, count); self.extend_abi(ty, rd); }
+                        16 => { shift16_imm(&mut self.code, sop, rd, count); self.extend_abi(ty, rd); }
+                        32 => shift_imm(&mut self.code, sop, false, rd, count),
+                        64 => shift_imm(&mut self.code, sop, true, rd, count),
+                        _ => unreachable!(),
+                    }
+                }
+                self.finish_gpr(m.d, dl, rd);
+            }
+            XOp::RotateVar { left, ty } => {
+                let ra_r = self.read_gpr(is, ra, m.a, i, SCRATCH_G0);
+                let rb_r = self.read_gpr(is, ra, m.b, i, SCRATCH_G1);
+                let (dl, rd) = self.target_gpr(ra, m.d, i);
+                if ra_r != SCRATCH_G0 {
+                    mov_rr(&mut self.code, true, SCRATCH_G0, ra_r);
+                }
+                if rb_r != RCX {
+                    mov_rr(&mut self.code, true, RCX, rb_r);
+                }
+                self.note(Ev::Kill(RCX as Loc));
+                let sop = if left { Shift::Rol } else { Shift::Ror };
+                match ty.bits() {
+                    8 => { shift8_cl(&mut self.code, sop, SCRATCH_G0); self.extend_abi(ty, SCRATCH_G0); }
+                    16 => { shift16_cl(&mut self.code, sop, SCRATCH_G0); self.extend_abi(ty, SCRATCH_G0); }
+                    32 => shift_cl(&mut self.code, sop, false, SCRATCH_G0),
+                    64 => shift_cl(&mut self.code, sop, true, SCRATCH_G0),
+                    _ => unreachable!(),
+                }
+                if rd != SCRATCH_G0 {
+                    mov_rr(&mut self.code, true, rd, SCRATCH_G0);
+                }
+                self.finish_gpr(m.d, dl, rd);
+            }
+            XOp::IntCmp { op: cmp, ty } => {
+                let ra_r = self.read_gpr(is, ra, m.a, i, SCRATCH_G0);
+                let rb_r = self.read_gpr(is, ra, m.b, i, SCRATCH_G1);
+                let (dl, rd) = self.target_gpr(ra, m.d, i);
+                alu_rr(&mut self.code, Alu::Cmp, ty.bits() == 64, ra_r, rb_r);
+                let cc = match (cmp, ty.is_signed()) {
+                    (CmpOp::Eq, _) => Cc::E,
+                    (CmpOp::Ne, _) => Cc::NE,
+                    (CmpOp::Lt, true) => Cc::L,
+                    (CmpOp::Le, true) => Cc::LE,
+                    (CmpOp::Gt, true) => Cc::G,
+                    (CmpOp::Ge, true) => Cc::GE,
+                    (CmpOp::Lt, false) => Cc::B,
+                    (CmpOp::Le, false) => Cc::BE,
+                    (CmpOp::Gt, false) => Cc::A,
+                    (CmpOp::Ge, false) => Cc::AE,
+                };
+                setcc(&mut self.code, cc, rd);
+                movzx_rr8(&mut self.code, rd, rd);
+                self.finish_gpr(m.d, dl, rd);
+            }
+            XOp::FpBin { op: bin, single } => {
+                let xa = self.read_xmm(is, ra, m.a, i, SCRATCH_X0);
+                let xb = self.read_xmm(is, ra, m.b, i, SCRATCH_X1);
+                let (dl, xd) = self.target_xmm(ra, m.d, i);
+                let fop = match bin {
+                    BinOp::Add => FpOp::Add,
+                    BinOp::Sub => FpOp::Sub,
+                    BinOp::Mul => FpOp::Mul,
+                    BinOp::Div => FpOp::Div,
+                    _ => unreachable!(),
+                };
+                let comm = matches!(bin, BinOp::Add | BinOp::Mul);
+                let (work, rhs) = if xd != xb {
+                    if xd != xa {
+                        movsd_rr(&mut self.code, xd, xa);
+                    }
+                    (xd, xb)
+                } else if comm {
+                    (xd, xa)
+                } else {
+                    if xa != SCRATCH_X0 {
+                        movsd_rr(&mut self.code, SCRATCH_X0, xa);
+                    }
+                    (SCRATCH_X0, xb)
+                };
+                fp_rr(&mut self.code, fop, single, work, rhs);
+                if work != xd {
+                    movsd_rr(&mut self.code, xd, work);
+                }
+                self.finish_xmm(m.d, dl, xd);
+            }
+            XOp::FpCmp { op: cmp, single } => {
+                let xa = self.read_xmm(is, ra, m.a, i, SCRATCH_X0);
+                let xb = self.read_xmm(is, ra, m.b, i, SCRATCH_X1);
+                let (dl, rd) = self.target_gpr(ra, m.d, i);
+                let ucomi = |code: &mut Vec<u8>, x0, x1| {
+                    if single { ucomiss(code, x0, x1); } else { ucomisd(code, x0, x1); }
+                };
+                match cmp {
+                    CmpOp::Eq => {
+                        ucomi(&mut self.code, xa, xb);
+                        setcc(&mut self.code, Cc::E, SCRATCH_G0);
+                        setcc(&mut self.code, Cc::NP, SCRATCH_G1);
+                        alu8_rr(&mut self.code, Alu::And, SCRATCH_G0, SCRATCH_G1);
+                        movzx_rr8(&mut self.code, rd, SCRATCH_G0);
+                    }
+                    CmpOp::Ne => {
+                        ucomi(&mut self.code, xa, xb);
+                        setcc(&mut self.code, Cc::NE, SCRATCH_G0);
+                        setcc(&mut self.code, Cc::P, SCRATCH_G1);
+                        alu8_rr(&mut self.code, Alu::Or, SCRATCH_G0, SCRATCH_G1);
+                        movzx_rr8(&mut self.code, rd, SCRATCH_G0);
+                    }
+                    CmpOp::Gt => {
+                        ucomi(&mut self.code, xa, xb);
+                        setcc(&mut self.code, Cc::A, rd);
+                        movzx_rr8(&mut self.code, rd, rd);
+                    }
+                    CmpOp::Ge => {
+                        ucomi(&mut self.code, xa, xb);
+                        setcc(&mut self.code, Cc::AE, rd);
+                        movzx_rr8(&mut self.code, rd, rd);
+                    }
+                    CmpOp::Lt => {
+                        ucomi(&mut self.code, xb, xa);
+                        setcc(&mut self.code, Cc::A, rd);
+                        movzx_rr8(&mut self.code, rd, rd);
+                    }
+                    CmpOp::Le => {
+                        ucomi(&mut self.code, xb, xa);
+                        setcc(&mut self.code, Cc::AE, rd);
+                        movzx_rr8(&mut self.code, rd, rd);
+                    }
+                }
+                self.finish_gpr(m.d, dl, rd);
+            }
+            XOp::Not { ty } => {
+                let ra_r = self.read_gpr(is, ra, m.a, i, SCRATCH_G0);
+                let (dl, rd) = self.target_gpr(ra, m.d, i);
+                if rd != ra_r {
+                    mov_rr(&mut self.code, true, rd, ra_r);
+                }
+                if ty == Ty::Bool {
+                    alu_ri(&mut self.code, Alu::Xor, false, rd, 1);
+                } else {
+                    not(&mut self.code, ty.bits() == 64, rd);
+                    self.extend_abi(ty, rd);
+                }
+                self.finish_gpr(m.d, dl, rd);
+            }
+            XOp::Neg { ty, trap } => {
+                if ty.is_float() {
+                    let xa = self.read_xmm(is, ra, m.a, i, SCRATCH_X0);
+                    let (dl, xd) = self.target_xmm(ra, m.d, i);
+                    if xd != xa {
+                        movsd_rr(&mut self.code, xd, xa);
+                    }
+                    if ty == Ty::F32 {
+                        mov_imm32(&mut self.code, false, SCRATCH_G1, i32::MIN);
+                        mov_xg(&mut self.code, false, SCRATCH_X1, SCRATCH_G1);
+                        xorps_rr(&mut self.code, xd, SCRATCH_X1);
+                    } else {
+                        mov_imm64(&mut self.code, SCRATCH_G1, 1u64 << 63);
+                        mov_xg(&mut self.code, true, SCRATCH_X1, SCRATCH_G1);
+                        xorpd_rr(&mut self.code, xd, SCRATCH_X1);
+                    }
+                    self.finish_xmm(m.d, dl, xd);
+                } else {
+                    let ra_r = self.read_gpr(is, ra, m.a, i, SCRATCH_G0);
+                    let (dl, rd) = self.target_gpr(ra, m.d, i);
+                    if rd != ra_r {
+                        mov_rr(&mut self.code, true, rd, ra_r);
+                    }
+                    match ty {
+                        Ty::I8 => {
+                            neg8(&mut self.code, rd);
+                            if let Some(t) = trap { self.emit_trap_jcc(Cc::O, t); }
+                            movsx_rr8(&mut self.code, false, rd, rd);
+                        }
+                        Ty::I16 => {
+                            neg16(&mut self.code, rd);
+                            if let Some(t) = trap { self.emit_trap_jcc(Cc::O, t); }
+                            movsx_rr16(&mut self.code, false, rd, rd);
+                        }
+                        Ty::I32 => {
+                            neg(&mut self.code, false, rd);
+                            if let Some(t) = trap { self.emit_trap_jcc(Cc::O, t); }
+                        }
+                        Ty::I64 => {
+                            neg(&mut self.code, true, rd);
+                            if let Some(t) = trap { self.emit_trap_jcc(Cc::O, t); }
+                        }
+                        _ => unreachable!(),
+                    }
+                    self.finish_gpr(m.d, dl, rd);
+                }
+            }
+            XOp::Cast { from, to } => self.emit_cast(is, ra, m, i, from, to),
+            XOp::Select { ty } => self.emit_select(is, ra, m, i, ty),
+            XOp::FloatUnary { op: fop, single } => {
+                let xa = self.read_xmm(is, ra, m.a, i, SCRATCH_X0);
+                let (dl, xd) = self.target_xmm(ra, m.d, i);
+                match fop {
+                    FloatOp::Sqrt => fp_rr(&mut self.code, FpOp::Sqrt, single, xd, xa),
+                    FloatOp::Abs => {
+                        if xd != xa {
+                            movsd_rr(&mut self.code, xd, xa);
+                        }
+                        if single {
+                            mov_imm32(&mut self.code, false, SCRATCH_G1, 0x7FFF_FFFF);
+                            mov_xg(&mut self.code, false, SCRATCH_X1, SCRATCH_G1);
+                            andps_rr(&mut self.code, xd, SCRATCH_X1);
+                        } else {
+                            mov_imm64(&mut self.code, SCRATCH_G1, 0x7FFF_FFFF_FFFF_FFFF);
+                            mov_xg(&mut self.code, true, SCRATCH_X1, SCRATCH_G1);
+                            andpd_rr(&mut self.code, xd, SCRATCH_X1);
+                        }
+                    }
+                    _ => unreachable!(),
+                }
+                self.finish_xmm(m.d, dl, xd);
+            }
+            XOp::Bit { op: bop, ty } => self.emit_bit(is, ra, m, i, bop, ty),
+            XOp::Load { ty, off } => {
+                let base = self.read_gpr(is, ra, m.a, i, SCRATCH_G0);
+                let mem = Mem::base(base, off);
+                self.emit_load_mem(ra, m.d, i, ty, mem);
+            }
+            XOp::Store { ty, off } => {
+                let base = self.read_gpr(is, ra, m.a, i, SCRATCH_G0);
+                let mem = Mem::base(base, off);
+                self.emit_store_mem(is, ra, m.c, i, ty, mem, SCRATCH_G1);
+            }
+        }
+    }
+
+    fn emit_load_mem(&mut self, ra: &Ra, d: u32, i: u32, ty: Ty, mem: Mem) {
+        if ty.is_float() {
+            let (dl, xd) = self.target_xmm(ra, d, i);
+            if ty == Ty::F32 {
+                movss_rm(&mut self.code, xd, mem);
+            } else {
+                movsd_rm(&mut self.code, xd, mem);
+            }
+            self.finish_xmm(d, dl, xd);
+        } else {
+            let (dl, rd) = self.target_gpr(ra, d, i);
+            match ty {
+                Ty::I8 => movsx_rm8(&mut self.code, false, rd, mem),
+                Ty::I16 => movsx_rm16(&mut self.code, false, rd, mem),
+                Ty::U8 | Ty::Bool => movzx_rm8(&mut self.code, rd, mem),
+                Ty::U16 => movzx_rm16(&mut self.code, rd, mem),
+                Ty::I32 | Ty::U32 => mov_rm(&mut self.code, false, rd, mem),
+                Ty::I64 | Ty::U64 | Ty::Usize => mov_rm(&mut self.code, true, rd, mem),
+                _ => unreachable!(),
+            }
+            self.finish_gpr(d, dl, rd);
+        }
+    }
+
+    fn emit_store_mem(&mut self, is: &Isel, ra: &Ra, c: u32, i: u32, ty: Ty, mem: Mem, scratch: u8) {
+        if ty.is_float() {
+            let xc = self.read_xmm(is, ra, c, i, SCRATCH_X1);
+            if ty == Ty::F32 {
+                movss_mr(&mut self.code, mem, xc);
+            } else {
+                movsd_mr(&mut self.code, mem, xc);
+            }
+        } else {
+            let rc = self.read_gpr(is, ra, c, i, scratch);
+            match ty.size() {
+                1 => mov_mr8(&mut self.code, mem, rc),
+                2 => mov_mr16(&mut self.code, mem, rc),
+                4 => mov_mr(&mut self.code, false, mem, rc),
+                8 => mov_mr(&mut self.code, true, mem, rc),
+                _ => unreachable!(),
+            }
+        }
+    }
+
+    fn emit_slot(&mut self, is: &Isel, ra: &Ra, m: &Mi, i: u32) {
+        let off = self.place_off(is.places[m.n as usize]);
+        let mem = Mem::base(RBP, off);
+        let ty = ty_from_u32(m.enc);
+        if m.fl & STORES != 0 {
+            self.emit_store_mem(is, ra, m.c, i, ty, mem, SCRATCH_G0);
+        } else {
+            self.emit_load_mem(ra, m.d, i, ty, mem);
+        }
+    }
+
+    fn emit_cast(&mut self, is: &Isel, ra: &Ra, m: &Mi, i: u32, from: Ty, to: Ty) {
+        if from == to {
+            if from.is_float() {
+                let xa = self.read_xmm(is, ra, m.a, i, SCRATCH_X0);
+                let (dl, xd) = self.target_xmm(ra, m.d, i);
+                if xd != xa { movsd_rr(&mut self.code, xd, xa); }
+                self.finish_xmm(m.d, dl, xd);
+            } else {
+                let ra_r = self.read_gpr(is, ra, m.a, i, SCRATCH_G0);
+                let (dl, rd) = self.target_gpr(ra, m.d, i);
+                if rd != ra_r { mov_rr(&mut self.code, true, rd, ra_r); }
+                self.finish_gpr(m.d, dl, rd);
+            }
+            return;
+        }
+        if from.is_float() && to.is_float() {
+            let xa = self.read_xmm(is, ra, m.a, i, SCRATCH_X0);
+            let (dl, xd) = self.target_xmm(ra, m.d, i);
+            if from == Ty::F32 {
+                cvtss2sd(&mut self.code, xd, xa);
+            } else {
+                cvtsd2ss(&mut self.code, xd, xa);
+            }
+            self.finish_xmm(m.d, dl, xd);
+            return;
+        }
+        if to.is_float() {
+            let single = to == Ty::F32;
+            let ra_r = self.read_gpr(is, ra, m.a, i, SCRATCH_G0);
+            let (dl, xd) = self.target_xmm(ra, m.d, i);
+            match from {
+                Ty::I8 | Ty::I16 | Ty::I32 => cvtsi2fp(&mut self.code, single, false, xd, ra_r),
+                Ty::I64 | Ty::U8 | Ty::U16 | Ty::U32 | Ty::Bool => {
+                    cvtsi2fp(&mut self.code, single, true, xd, ra_r);
+                }
+                Ty::U64 | Ty::Usize => {
+                    test_rr(&mut self.code, true, ra_r, ra_r);
+                    let neg = jcc_rel32(&mut self.code, Cc::S, 0);
+                    cvtsi2fp(&mut self.code, single, true, xd, ra_r);
+                    let done = jmp_rel32(&mut self.code, 0);
+                    let neg_at = self.here();
+                    patch_rel32(&mut self.code, neg, neg_at);
+                    mov_rr(&mut self.code, true, SCRATCH_G0, ra_r);
+                    mov_rr(&mut self.code, true, SCRATCH_G1, ra_r);
+                    shift_imm(&mut self.code, Shift::Shr, true, SCRATCH_G0, 1);
+                    alu_ri(&mut self.code, Alu::And, false, SCRATCH_G1, 1);
+                    alu_rr(&mut self.code, Alu::Or, true, SCRATCH_G0, SCRATCH_G1);
+                    cvtsi2fp(&mut self.code, single, true, xd, SCRATCH_G0);
+                    fp_rr(&mut self.code, FpOp::Add, single, xd, xd);
+                    let done_at = self.here();
+                    patch_rel32(&mut self.code, done, done_at);
+                }
+                _ => unreachable!(),
+            }
+            self.finish_xmm(m.d, dl, xd);
+            return;
+        }
+        if from.is_float() {
+            let xa = self.read_xmm(is, ra, m.a, i, SCRATCH_X0);
+            let (dl, rd) = self.target_gpr(ra, m.d, i);
+            // Widen f32 -> f64 into SCRATCH_X0 so one exact saturating path covers both widths.
+            if from == Ty::F32 {
+                cvtss2sd(&mut self.code, SCRATCH_X0, xa);
+            } else if xa != SCRATCH_X0 {
+                movsd_rr(&mut self.code, SCRATCH_X0, xa);
+            }
+            match to {
+                Ty::U64 | Ty::Usize => {
+                    mov_imm64(&mut self.code, SCRATCH_G1, (9223372036854775808.0f64).to_bits());
+                    mov_xg(&mut self.code, true, SCRATCH_X1, SCRATCH_G1);
+                    ucomisd(&mut self.code, SCRATCH_X0, SCRATCH_X1);
+                    let is_nan = jcc_rel32(&mut self.code, Cc::P, 0);
+                    let ge_2p63 = jcc_rel32(&mut self.code, Cc::AE, 0);
+                    pxor(&mut self.code, SCRATCH_X1, SCRATCH_X1);
+                    ucomisd(&mut self.code, SCRATCH_X0, SCRATCH_X1);
+                    let le_zero = jcc_rel32(&mut self.code, Cc::BE, 0);
+                    cvttfp2si(&mut self.code, false, true, rd, SCRATCH_X0);
+                    let done1 = jmp_rel32(&mut self.code, 0);
+
+                    let ge_at = self.here();
+                    patch_rel32(&mut self.code, ge_2p63, ge_at);
+                    mov_imm64(&mut self.code, SCRATCH_G1, (18446744073709551616.0f64).to_bits());
+                    mov_xg(&mut self.code, true, SCRATCH_X1, SCRATCH_G1);
+                    ucomisd(&mut self.code, SCRATCH_X0, SCRATCH_X1);
+                    let ge_2p64 = jcc_rel32(&mut self.code, Cc::AE, 0);
+                    mov_imm64(&mut self.code, SCRATCH_G1, (9223372036854775808.0f64).to_bits());
+                    mov_xg(&mut self.code, true, SCRATCH_X1, SCRATCH_G1);
+                    fp_rr(&mut self.code, FpOp::Sub, false, SCRATCH_X0, SCRATCH_X1);
+                    cvttfp2si(&mut self.code, false, true, rd, SCRATCH_X0);
+                    mov_imm64(&mut self.code, SCRATCH_G1, 1u64 << 63);
+                    alu_rr(&mut self.code, Alu::Add, true, rd, SCRATCH_G1);
+                    let done2 = jmp_rel32(&mut self.code, 0);
+
+                    let sat_max = self.here();
+                    patch_rel32(&mut self.code, ge_2p64, sat_max);
+                    mov_imm32(&mut self.code, true, rd, -1);
+                    let done3 = jmp_rel32(&mut self.code, 0);
+
+                    let sat_zero = self.here();
+                    patch_rel32(&mut self.code, is_nan, sat_zero);
+                    patch_rel32(&mut self.code, le_zero, sat_zero);
+                    alu_rr(&mut self.code, Alu::Xor, false, rd, rd);
+
+                    let done_at = self.here();
+                    patch_rel32(&mut self.code, done1, done_at);
+                    patch_rel32(&mut self.code, done2, done_at);
+                    patch_rel32(&mut self.code, done3, done_at);
+                }
+                _ => {
+                    cvttfp2si(&mut self.code, false, true, rd, SCRATCH_X0);
+                    mov_imm64(&mut self.code, SCRATCH_G1, (9223372036854775808.0f64).to_bits());
+                    mov_xg(&mut self.code, true, SCRATCH_X1, SCRATCH_G1);
+                    ucomisd(&mut self.code, SCRATCH_X0, SCRATCH_X1);
+                    let is_nan = jcc_rel32(&mut self.code, Cc::P, 0);
+                    let not_hi = jcc_rel32(&mut self.code, Cc::B, 0);
+                    mov_imm64(&mut self.code, rd, i64::MAX as u64);
+                    let done1 = jmp_rel32(&mut self.code, 0);
+                    let nan_at = self.here();
+                    patch_rel32(&mut self.code, is_nan, nan_at);
+                    alu_rr(&mut self.code, Alu::Xor, false, rd, rd);
+                    let done_at = self.here();
+                    patch_rel32(&mut self.code, not_hi, done_at);
+                    patch_rel32(&mut self.code, done1, done_at);
+
+                    if to != Ty::I64 {
+                        let (lo, hi): (i64, i64) = match to {
+                            Ty::I8 => (i8::MIN as i64, i8::MAX as i64),
+                            Ty::I16 => (i16::MIN as i64, i16::MAX as i64),
+                            Ty::I32 => (i32::MIN as i64, i32::MAX as i64),
+                            Ty::U8 => (0, u8::MAX as i64),
+                            Ty::U16 => (0, u16::MAX as i64),
+                            Ty::U32 => (0, u32::MAX as i64),
+                            _ => unreachable!(),
+                        };
+                        mov_imm(&mut self.code, SCRATCH_G1, lo as u64, true);
+                        alu_rr(&mut self.code, Alu::Cmp, true, rd, SCRATCH_G1);
+                        cmovcc(&mut self.code, Cc::L, true, rd, SCRATCH_G1);
+                        mov_imm(&mut self.code, SCRATCH_G1, hi as u64, true);
+                        alu_rr(&mut self.code, Alu::Cmp, true, rd, SCRATCH_G1);
+                        cmovcc(&mut self.code, Cc::G, true, rd, SCRATCH_G1);
+                        self.extend_abi(to, rd);
+                    }
+                }
+            }
+            self.finish_gpr(m.d, dl, rd);
+            return;
+        }
+        // Int -> Int
+        let ra_r = self.read_gpr(is, ra, m.a, i, SCRATCH_G0);
+        let (dl, rd) = self.target_gpr(ra, m.d, i);
+        match (from, to) {
+            (Ty::I8 | Ty::I16 | Ty::I32, Ty::I64 | Ty::U64 | Ty::Usize) => {
+                movsxd_rr(&mut self.code, rd, ra_r);
+            }
+            _ => {
+                if rd != ra_r {
+                    mov_rr(&mut self.code, true, rd, ra_r);
+                }
+                self.extend_abi(to, rd);
+            }
+        }
+        self.finish_gpr(m.d, dl, rd);
+    }
+
+    fn emit_select(&mut self, is: &Isel, ra: &Ra, m: &Mi, i: u32, ty: Ty) {
+        let cl = ra.at(m.c, i * 2);
+        if ty.is_float() {
+            let xa = self.read_xmm(is, ra, m.a, i, SCRATCH_X0);
+            let xb = self.read_xmm(is, ra, m.b, i, SCRATCH_X1);
+            let rc = self.read_gpr(is, ra, m.c, i, SCRATCH_G0);
+            let (dl, xd) = self.target_xmm(ra, m.d, i);
+            test8_rr(&mut self.code, rc, rc);
+            let pick_b = jcc_rel32(&mut self.code, Cc::E, 0);
+            if xd != xa { movsd_rr(&mut self.code, xd, xa); }
+            let done = jmp_rel32(&mut self.code, 0);
+            let b_at = self.here();
+            patch_rel32(&mut self.code, pick_b, b_at);
+            if xd != xb { movsd_rr(&mut self.code, xd, xb); }
+            let done_at = self.here();
+            patch_rel32(&mut self.code, done, done_at);
+            self.finish_xmm(m.d, dl, xd);
+            return;
+        }
+        let ra_r = self.read_gpr(is, ra, m.a, i, SCRATCH_G0);
+        let rb_r = self.read_gpr(is, ra, m.b, i, SCRATCH_G1);
+        let (dl, rd) = self.target_gpr(ra, m.d, i);
+        // Set flags from `cond` without clobbering `ra_r` or `rb_r`.
+        if cl < SLOT {
+            self.note(Ev::Use(m.c, cl));
+            test8_rr(&mut self.code, cl as u8, cl as u8);
+        } else if cl == REMAT {
+            let Con::Num(v) = is.vregs[m.c as usize].con else { unreachable!() };
+            let src = if v != 0 { ra_r } else { rb_r };
+            if rd != src { mov_rr(&mut self.code, true, rd, src); }
+            self.finish_gpr(m.d, dl, rd);
+            return;
+        } else {
+            self.note(Ev::Use(m.c, cl));
+            let sm = self.spill_mem(cl);
+            alu_mi(&mut self.code, Alu::Cmp, true, sm, 0);
+        }
+        if rd == ra_r {
+            cmovcc(&mut self.code, Cc::E, true, rd, rb_r);
+        } else if rd == rb_r {
+            cmovcc(&mut self.code, Cc::NE, true, rd, ra_r);
+        } else {
+            mov_rr(&mut self.code, true, rd, rb_r);
+            cmovcc(&mut self.code, Cc::NE, true, rd, ra_r);
+        }
+        self.finish_gpr(m.d, dl, rd);
+    }
+
+    fn emit_bit(&mut self, is: &Isel, ra: &Ra, m: &Mi, i: u32, op: BitOp, ty: Ty) {
+        let bits = ty.bits();
+        let x = bits == 64;
+        let ra_r = self.read_gpr(is, ra, m.a, i, SCRATCH_G0);
+        let (dl, rd) = self.target_gpr(ra, m.d, i);
+        match op {
+            BitOp::LeadingZeros => {
+                // Zero-extend narrow signed types into SCRATCH_G0 before `bsr`.
+                match bits {
+                    8 => movzx_rr8(&mut self.code, SCRATCH_G0, ra_r),
+                    16 => movzx_rr16(&mut self.code, SCRATCH_G0, ra_r),
+                    32 => if ra_r != SCRATCH_G0 { mov_rr(&mut self.code, false, SCRATCH_G0, ra_r); },
+                    64 => if ra_r != SCRATCH_G0 { mov_rr(&mut self.code, true, SCRATCH_G0, ra_r); },
+                    _ => unreachable!(),
+                }
+                test_rr(&mut self.code, x, SCRATCH_G0, SCRATCH_G0);
+                let is_zero = jcc_rel32(&mut self.code, Cc::E, 0);
+                bsr(&mut self.code, x, SCRATCH_G1, SCRATCH_G0);
+                mov_imm32(&mut self.code, false, rd, (bits - 1) as i32);
+                alu_rr(&mut self.code, Alu::Sub, false, rd, SCRATCH_G1);
+                let done = jmp_rel32(&mut self.code, 0);
+                let z = self.here();
+                patch_rel32(&mut self.code, is_zero, z);
+                mov_imm32(&mut self.code, false, rd, bits as i32);
+                let d = self.here();
+                patch_rel32(&mut self.code, done, d);
+            }
+            BitOp::TrailingZeros => {
+                match bits {
+                    8 => movzx_rr8(&mut self.code, SCRATCH_G0, ra_r),
+                    16 => movzx_rr16(&mut self.code, SCRATCH_G0, ra_r),
+                    32 => if ra_r != SCRATCH_G0 { mov_rr(&mut self.code, false, SCRATCH_G0, ra_r); },
+                    64 => if ra_r != SCRATCH_G0 { mov_rr(&mut self.code, true, SCRATCH_G0, ra_r); },
+                    _ => unreachable!(),
+                }
+                test_rr(&mut self.code, x, SCRATCH_G0, SCRATCH_G0);
+                let is_zero = jcc_rel32(&mut self.code, Cc::E, 0);
+                bsf(&mut self.code, x, rd, SCRATCH_G0);
+                let done = jmp_rel32(&mut self.code, 0);
+                let z = self.here();
+                patch_rel32(&mut self.code, is_zero, z);
+                mov_imm32(&mut self.code, false, rd, bits as i32);
+                let d = self.here();
+                patch_rel32(&mut self.code, done, d);
+            }
+            BitOp::CountOnes => {
+                // SWAR popcount (x86-64 v1 baseline: no POPCNT). Clobbers RAX.
+                match bits {
+                    8 => movzx_rr8(&mut self.code, RAX, ra_r),
+                    16 => movzx_rr16(&mut self.code, RAX, ra_r),
+                    32 => if ra_r != RAX { mov_rr(&mut self.code, false, RAX, ra_r); },
+                    64 => if ra_r != RAX { mov_rr(&mut self.code, true, RAX, ra_r); },
+                    _ => unreachable!(),
+                }
+                self.note(Ev::Kill(RAX as Loc));
+                if x {
+                    mov_rr(&mut self.code, true, SCRATCH_G0, RAX);
+                    shift_imm(&mut self.code, Shift::Shr, true, SCRATCH_G0, 1);
+                    mov_imm64(&mut self.code, SCRATCH_G1, 0x5555_5555_5555_5555);
+                    alu_rr(&mut self.code, Alu::And, true, SCRATCH_G0, SCRATCH_G1);
+                    alu_rr(&mut self.code, Alu::Sub, true, RAX, SCRATCH_G0);
+
+                    mov_rr(&mut self.code, true, SCRATCH_G0, RAX);
+                    shift_imm(&mut self.code, Shift::Shr, true, SCRATCH_G0, 2);
+                    mov_imm64(&mut self.code, SCRATCH_G1, 0x3333_3333_3333_3333);
+                    alu_rr(&mut self.code, Alu::And, true, RAX, SCRATCH_G1);
+                    alu_rr(&mut self.code, Alu::And, true, SCRATCH_G0, SCRATCH_G1);
+                    alu_rr(&mut self.code, Alu::Add, true, RAX, SCRATCH_G0);
+
+                    mov_rr(&mut self.code, true, SCRATCH_G0, RAX);
+                    shift_imm(&mut self.code, Shift::Shr, true, SCRATCH_G0, 4);
+                    alu_rr(&mut self.code, Alu::Add, true, RAX, SCRATCH_G0);
+                    mov_imm64(&mut self.code, SCRATCH_G1, 0x0F0F_0F0F_0F0F_0F0F);
+                    alu_rr(&mut self.code, Alu::And, true, RAX, SCRATCH_G1);
+                    mov_imm64(&mut self.code, SCRATCH_G1, 0x0101_0101_0101_0101);
+                    imul_rr(&mut self.code, true, RAX, SCRATCH_G1);
+                    shift_imm(&mut self.code, Shift::Shr, true, RAX, 56);
+                } else {
+                    mov_rr(&mut self.code, false, SCRATCH_G0, RAX);
+                    shift_imm(&mut self.code, Shift::Shr, false, SCRATCH_G0, 1);
+                    alu_ri(&mut self.code, Alu::And, false, SCRATCH_G0, 0x5555_5555);
+                    alu_rr(&mut self.code, Alu::Sub, false, RAX, SCRATCH_G0);
+
+                    mov_rr(&mut self.code, false, SCRATCH_G0, RAX);
+                    shift_imm(&mut self.code, Shift::Shr, false, SCRATCH_G0, 2);
+                    alu_ri(&mut self.code, Alu::And, false, RAX, 0x3333_3333);
+                    alu_ri(&mut self.code, Alu::And, false, SCRATCH_G0, 0x3333_3333);
+                    alu_rr(&mut self.code, Alu::Add, false, RAX, SCRATCH_G0);
+
+                    mov_rr(&mut self.code, false, SCRATCH_G0, RAX);
+                    shift_imm(&mut self.code, Shift::Shr, false, SCRATCH_G0, 4);
+                    alu_rr(&mut self.code, Alu::Add, false, RAX, SCRATCH_G0);
+                    alu_ri(&mut self.code, Alu::And, false, RAX, 0x0F0F_0F0F);
+                    imul_rri(&mut self.code, false, RAX, RAX, 0x0101_0101);
+                    shift_imm(&mut self.code, Shift::Shr, false, RAX, 24);
+                }
+                if rd != RAX {
+                    mov_rr(&mut self.code, false, rd, RAX);
+                }
+            }
+            BitOp::SwapBytes => {
+                if rd != ra_r {
+                    mov_rr(&mut self.code, true, rd, ra_r);
+                }
+                match bits {
+                    8 => self.extend_abi(ty, rd),
+                    16 => { shift16_imm(&mut self.code, Shift::Rol, rd, 8); self.extend_abi(ty, rd); }
+                    32 => bswap(&mut self.code, false, rd),
+                    64 => bswap(&mut self.code, true, rd),
+                    _ => unreachable!(),
+                }
+            }
+            BitOp::ReverseBits => {
+                if ra_r != RAX {
+                    mov_rr(&mut self.code, true, RAX, ra_r);
+                }
+                self.note(Ev::Kill(RAX as Loc));
+                if x {
+                    for (mask_lo, sh) in [
+                        (0x5555_5555_5555_5555u64, 1u8),
+                        (0x3333_3333_3333_3333u64, 2u8),
+                        (0x0F0F_0F0F_0F0F_0F0Fu64, 4u8),
+                    ] {
+                        mov_imm64(&mut self.code, SCRATCH_G1, mask_lo);
+                        mov_rr(&mut self.code, true, SCRATCH_G0, RAX);
+                        shift_imm(&mut self.code, Shift::Shr, true, SCRATCH_G0, sh);
+                        alu_rr(&mut self.code, Alu::And, true, SCRATCH_G0, SCRATCH_G1);
+                        alu_rr(&mut self.code, Alu::And, true, RAX, SCRATCH_G1);
+                        shift_imm(&mut self.code, Shift::Shl, true, RAX, sh);
+                        alu_rr(&mut self.code, Alu::Or, true, RAX, SCRATCH_G0);
+                    }
+                    bswap(&mut self.code, true, RAX);
+                } else {
+                    for (mask_lo, sh) in [
+                        (0x5555_5555i32, 1u8),
+                        (0x3333_3333i32, 2u8),
+                        (0x0F0F_0F0Fi32, 4u8),
+                    ] {
+                        mov_rr(&mut self.code, false, SCRATCH_G0, RAX);
+                        shift_imm(&mut self.code, Shift::Shr, false, SCRATCH_G0, sh);
+                        alu_ri(&mut self.code, Alu::And, false, SCRATCH_G0, mask_lo);
+                        alu_ri(&mut self.code, Alu::And, false, RAX, mask_lo);
+                        shift_imm(&mut self.code, Shift::Shl, false, RAX, sh);
+                        alu_rr(&mut self.code, Alu::Or, false, RAX, SCRATCH_G0);
+                    }
+                    bswap(&mut self.code, false, RAX);
+                    if bits < 32 {
+                        shift_imm(&mut self.code, Shift::Shr, false, RAX, (32 - bits) as u8);
+                        self.extend_abi(ty, RAX);
+                    }
+                }
+                if rd != RAX {
+                    mov_rr(&mut self.code, true, rd, RAX);
+                }
+            }
+        }
+        self.finish_gpr(m.d, dl, rd);
+    }
+
+    // ------------------------------------------------------------ Copy / Bounds / Call / Print
+
+    fn emit_copy(&mut self, is: &Isel, ra: &Ra, m: &Mi, i: u32) {
+        let c = is.copies[m.n as usize];
+        let total = c.size as i32;
+        if total == 0 {
+            return;
+        }
+        let dst = if m.a == NONE {
+            let off = self.place_off(c.to);
+            lea(&mut self.code, true, SCRATCH_G0, Mem::base(RBP, off));
+            SCRATCH_G0
+        } else {
+            self.read_gpr(is, ra, m.a, i, SCRATCH_G0)
+        };
+        let src = if m.b == NONE {
+            let off = self.place_off(c.from);
+            lea(&mut self.code, true, SCRATCH_G1, Mem::base(RBP, off));
+            SCRATCH_G1
+        } else {
+            self.read_gpr(is, ra, m.b, i, SCRATCH_G1)
+        };
+        let mut done = 0i32;
+        while total - done >= 16 {
+            movdqu_rm(&mut self.code, SCRATCH_X1, Mem::base(src, done));
+            movdqu_mr(&mut self.code, Mem::base(dst, done), SCRATCH_X1);
+            done += 16;
+        }
+        if total - done >= 8 {
+            movsd_rm(&mut self.code, SCRATCH_X1, Mem::base(src, done));
+            movsd_mr(&mut self.code, Mem::base(dst, done), SCRATCH_X1);
+            done += 8;
+        }
+        if total - done >= 4 {
+            movss_rm(&mut self.code, SCRATCH_X1, Mem::base(src, done));
+            movss_mr(&mut self.code, Mem::base(dst, done), SCRATCH_X1);
+            done += 4;
+        }
+        if total - done > 0 {
+            if total >= 4 {
+                // Non-overlapping regions: one overlapping 4-byte copy finishes the tail cleanly.
+                movss_rm(&mut self.code, SCRATCH_X1, Mem::base(src, total - 4));
+                movss_mr(&mut self.code, Mem::base(dst, total - 4), SCRATCH_X1);
+            } else {
+                // 1..3 bytes total: pick a free temp GPR (saving RAX in XMM14 if both scratches are busy).
+                let (tmp, save_rax) = if dst != SCRATCH_G0 && src != SCRATCH_G0 {
+                    (SCRATCH_G0, false)
+                } else if dst != SCRATCH_G1 && src != SCRATCH_G1 {
+                    (SCRATCH_G1, false)
+                } else {
+                    (RAX, true)
+                };
+                if save_rax {
+                    mov_xg(&mut self.code, true, SCRATCH_X0, RAX);
+                }
+                if total - done >= 2 {
+                    movzx_rm16(&mut self.code, tmp, Mem::base(src, done));
+                    mov_mr16(&mut self.code, Mem::base(dst, done), tmp);
+                    done += 2;
+                }
+                if total - done >= 1 {
+                    movzx_rm8(&mut self.code, tmp, Mem::base(src, done));
+                    mov_mr8(&mut self.code, Mem::base(dst, done), tmp);
+                }
+                if save_rax {
+                    mov_gx(&mut self.code, true, RAX, SCRATCH_X0);
+                }
+            }
+        }
+    }
+
+    fn emit_bounds(&mut self, is: &Isel, ra: &Ra, m: &Mi, i: u32) {
+        let ra_r = self.read_gpr(is, ra, m.a, i, SCRATCH_G0);
+        let rb_r = self.read_gpr(is, ra, m.b, i, SCRATCH_G1);
+        alu_rr(&mut self.code, Alu::Cmp, true, ra_r, rb_r);
+        let at = jcc_rel32(&mut self.code, Cc::AE, 0);
+        let args = is.traps[m.n as usize].args.map(|a| {
+            if a.v == NONE {
+                (REMAT, a.c)
+            } else {
+                (ra.at(a.v, i * 2), is.vregs[a.v as usize].con)
+            }
+        });
+        self.stubs.push(Stub { at, trap: m.n, args });
+    }
+
+    fn emit_call(&mut self, f: &Func, is: &Isel, ra: &Ra, m: &Mi, i: u32) {
+        let c = is.calls[m.n as usize];
+        let slice = &is.pool[c.at as usize..(c.at + c.len) as usize];
+        let is_call_at = c.target.is_none() && c.more == 0;
+        let call_slice = if is_call_at { &slice[..slice.len() - 1] } else { slice };
+
+        // Save CallAt target function pointer before parallel moves overwrite argument registers.
+        if is_call_at {
+            let fn_arg = slice[slice.len() - 1];
+            let (src, con) = if fn_arg.v == NONE {
+                (REMAT, fn_arg.c)
+            } else {
+                (ra.at(fn_arg.v, i * 2), is.vregs[fn_arg.v as usize].con)
+            };
+            if src < SLOT {
+                self.note(Ev::Use(fn_arg.v, src));
+                mov_mr(&mut self.code, true, Mem::base(RBP, self.call_at_off), src as u8);
+            } else if src == REMAT {
+                self.make(SCRATCH_G1 as Loc, con);
+                mov_mr(&mut self.code, true, Mem::base(RBP, self.call_at_off), SCRATCH_G1);
+            } else {
+                self.note(Ev::Use(fn_arg.v, src));
+                let sm = self.spill_mem(src);
+                mov_rm(&mut self.code, true, SCRATCH_G1, sm);
+                mov_mr(&mut self.code, true, Mem::base(RBP, self.call_at_off), SCRATCH_G1);
+            }
+        }
+
+        // Pass 1: store any 7th+ integer arguments onto `[rsp + (ni - 6) * 8]` BEFORE register moves.
+        let mut ni = match c.target {
+            Some(Target::Runtime(Runtime::PanicBytes)) => 4,
+            _ => 0,
+        };
+        for &a in call_slice {
+            if !a.float {
+                if ni >= 6 {
+                    let off = ((ni - 6) * 8) as i32;
+                    let (src, con) = if a.v == NONE {
+                        (REMAT, a.c)
+                    } else {
+                        (ra.at(a.v, i * 2), is.vregs[a.v as usize].con)
+                    };
+                    if src < SLOT {
+                        self.note(Ev::Use(a.v, src));
+                        mov_mr(&mut self.code, true, Mem::base(RSP, off), src as u8);
+                    } else if src == REMAT {
+                        self.make(SCRATCH_G1 as Loc, con);
+                        mov_mr(&mut self.code, true, Mem::base(RSP, off), SCRATCH_G1);
+                    } else {
+                        self.note(Ev::Use(a.v, src));
+                        let sm = self.spill_mem(src);
+                        mov_rm(&mut self.code, true, SCRATCH_G1, sm);
+                        mov_mr(&mut self.code, true, Mem::base(RSP, off), SCRATCH_G1);
+                    }
+                }
+                ni += 1;
+            }
+        }
+
+        // Pass 2: parallel moves for all register arguments.
+        let mut n_fp = 0i32;
+        c.args_for(true, &is.pool, |a, dst| {
+            if a.float {
+                n_fp += 1;
+            }
+            if dst != NONE {
+                let (src, con) = if a.v == NONE {
+                    (REMAT, a.c)
+                } else {
+                    (ra.at(a.v, i * 2), is.vregs[a.v as usize].con)
+                };
+                self.pend.push(Move { key: 0, src, dst, c: con });
+            }
+        });
+        self.moves();
+        c.args_for(true, &is.pool, |a, r| {
+            if r != NONE {
+                self.note(if a.v != NONE { Ev::Use(a.v, r) } else { Ev::UseConst(a.c, r) });
+            }
+        });
+
+        match c.target {
+            Some(Target::Runtime(Runtime::FormatF64 | Runtime::FormatInt)) => {
+                mov_imm32(&mut self.code, false, RDX, c.more as i32);
+            }
+            Some(Target::Runtime(Runtime::PanicBytes)) => {
+                let loc = is.traps[c.more as usize].loc;
+                self.position(loc.pos);
+                self.fn_line(f, loc.func);
+            }
+            Some(Target::Import(Import::C(_))) => {
+                // Variadic C calls (`open`, `openat`, `fcntl`, `syscall`) require `al = n_fp`.
+                if n_fp == 0 {
+                    alu_rr(&mut self.code, Alu::Xor, false, RAX, RAX);
+                } else {
+                    mov_imm32(&mut self.code, false, RAX, n_fp);
+                }
+            }
+            _ => {}
+        }
+
+        match c.target {
+            Some(t @ Target::Func(_)) if c.more != 0 => {
+                self.call_target(t);
+                let pon_ssa::Op::Call { caller, .. } = f.node(pon_ssa::Value(c.more - 1)).op else {
+                    unreachable!()
+                };
+                self.callers.push(Caller { at: self.here() as u32, func: caller.func, pos: caller.pos });
+            }
+            Some(t) => self.call_target(t),
+            None if c.more != 0 => {
+                let pon_ssa::Op::Atomic { op, ty, args } = f.node(pon_ssa::Value(c.more - 1)).op else {
+                    unreachable!()
+                };
+                let order = |k| match f.args(args).get(k).map(|&v| f.node(v).op) {
+                    Some(pon_ssa::Op::Const(bits)) => bits,
+                    _ => 4,
+                };
+                atomic::emit(&mut self.code, op, ty, order(op.inputs()), order(op.inputs() + 1));
+            }
+            None => {
+                mov_rm(&mut self.code, true, R11, Mem::base(RBP, self.call_at_off));
+                call_reg(&mut self.code, R11);
+            }
+        }
+        self.note(Ev::Clobber);
+        if m.d != NONE {
+            self.note(Ev::Def(m.d, is.vregs[m.d as usize].float as Loc * FLOAT));
+        }
+    }
+
+    fn emit_print(&mut self, is: &Isel, ra: &Ra, m: &Mi, i: u32) {
+        let p = &is.prints[m.n as usize];
+        let is_fixed = p.tys.len() == 1 && p.tys[0] == Ty::F64;
+        if is_fixed {
+            let v = is.pool[p.at as usize].v;
+            let src = ra.at(v, i * 2);
+            self.pend.push(Move { key: 0, src, dst: FLOAT, c: is.vregs[v as usize].con });
+            self.moves();
+            self.note(Ev::Use(v, FLOAT));
+            let normal_id = self.string(&p.fmt);
+            let nan_id = self.string(&p.nan);
+            ucomisd(&mut self.code, XMM0, XMM0);
+            let is_nan = jcc_rel32(&mut self.code, Cc::P, 0);
+            self.addr(RDI, normal_id);
+            mov_imm32(&mut self.code, false, RAX, 1);
+            let do_call = jmp_rel32(&mut self.code, 0);
+            let nan_at = self.here();
+            patch_rel32(&mut self.code, is_nan, nan_at);
+            self.addr(RDI, nan_id);
+            alu_rr(&mut self.code, Alu::Xor, false, RAX, RAX);
+            let call_at = self.here();
+            patch_rel32(&mut self.code, do_call, call_at);
+        } else {
+            // Pass 1: stack args (idx >= 5 -> `[rsp + (idx - 5) * 8]`), converting Bool to str ptr.
+            for (idx, &ty) in p.tys.iter().enumerate() {
+                if idx < 5 {
+                    continue;
+                }
+                let v = is.pool[p.at as usize + idx].v;
+                let r = self.read_gpr(is, ra, v, i, SCRATCH_G0);
+                let val_r = if ty == Ty::Bool {
+                    let t_id = self.string(b"true");
+                    let f_id = self.string(b"false");
+                    test_rr(&mut self.code, false, r, r);
+                    self.addr(SCRATCH_G0, t_id);
+                    self.addr(SCRATCH_G1, f_id);
+                    cmovcc(&mut self.code, Cc::NE, true, SCRATCH_G1, SCRATCH_G0);
+                    SCRATCH_G1
+                } else {
+                    r
+                };
+                mov_mr(&mut self.code, true, Mem::base(RSP, ((idx - 5) * 8) as i32), val_r);
+            }
+            // Pass 2: register args (idx 0..5 -> rsi, rdx, rcx, r8, r9).
+            for (idx, &_ty) in p.tys.iter().enumerate().take(5) {
+                let v = is.pool[p.at as usize + idx].v;
+                let src = ra.at(v, i * 2);
+                let dst = INT_ARG_REGS[idx + 1];
+                self.pend.push(Move { key: 0, src, dst, c: is.vregs[v as usize].con });
+            }
+            self.moves();
+            for (idx, &ty) in p.tys.iter().enumerate().take(5) {
+                let v = is.pool[p.at as usize + idx].v;
+                let dst = INT_ARG_REGS[idx + 1];
+                self.note(Ev::Use(v, dst));
+                if ty == Ty::Bool {
+                    let t_id = self.string(b"true");
+                    let f_id = self.string(b"false");
+                    test_rr(&mut self.code, false, dst as u8, dst as u8);
+                    self.addr(SCRATCH_G0, t_id);
+                    self.addr(SCRATCH_G1, f_id);
+                    cmovcc(&mut self.code, Cc::NE, true, SCRATCH_G1, SCRATCH_G0);
+                    mov_rr(&mut self.code, true, dst as u8, SCRATCH_G1);
+                }
+            }
+            let fmt_id = self.string(&p.fmt);
+            self.addr(RDI, fmt_id);
+            alu_rr(&mut self.code, Alu::Xor, false, RAX, RAX);
+        }
+        self.call_target(Target::Import(Import::Printf));
+        test_rr(&mut self.code, false, RAX, RAX);
+        let ok = jcc_rel32(&mut self.code, Cc::NS, 0);
+        self.call_target(Target::Runtime(Runtime::PrintError));
+        let ok_at = self.here();
+        patch_rel32(&mut self.code, ok, ok_at);
+        self.note(Ev::Clobber);
+    }
+
+    // ------------------------------------------------------------ Packet / Vector (Step 1 scalar)
+
+    fn emit_packet(&mut self, f: &Func, is: &Isel, ra: &Ra, m: &Mi, i: u32) {
+        // Save operand values into `[rbp + pkt_tmp_off + 0/8/16]` before clobbering RAX/RCX/RDX/RSI.
+        let save_op = |s: &mut Self, v: u32, slot_idx: i32| {
+            if v == NONE {
+                return;
+            }
+            let off = s.pkt_tmp_off + slot_idx * 8;
+            if is.vregs[v as usize].float {
+                let xr = s.read_xmm(is, ra, v, i, SCRATCH_X0);
+                movsd_mr(&mut s.code, Mem::base(RBP, off), xr);
+            } else {
+                let gr = s.read_gpr(is, ra, v, i, SCRATCH_G0);
+                mov_mr(&mut s.code, true, Mem::base(RBP, off), gr);
+            }
+        };
+        save_op(self, m.a, 0);
+        save_op(self, m.b, 1);
+        save_op(self, m.c, 2);
+
+        self.note(Ev::Kill(RAX as Loc));
+        self.note(Ev::Kill(RCX as Loc));
+        self.note(Ev::Kill(RDX as Loc));
+        self.note(Ev::Kill(RSI as Loc));
+
+        let node = f.nodes[m.n as usize];
+        match node.op {
+            pon_ssa::Op::Packet { kind, lane, .. } => {
+                self.emit_packet_scalar(kind, lane, node.ty, m, ra, i);
+            }
+            pon_ssa::Op::Vector { bytes, e, store, lane, .. } => {
+                self.emit_vector_scalar(bytes, e, store, lane, node.ty, m, ra, i);
+            }
+            _ => unreachable!(),
+        }
+    }
+
+    fn load_lane_int(&mut self, dst: u8, lane: Ty, mem: Mem) {
+        match lane {
+            Ty::I8 => movsx_rm8(&mut self.code, true, dst, mem),
+            Ty::I16 => movsx_rm16(&mut self.code, true, dst, mem),
+            Ty::I32 => movsxd_rm(&mut self.code, dst, mem),
+            Ty::U8 | Ty::Bool => movzx_rm8(&mut self.code, dst, mem),
+            Ty::U16 => movzx_rm16(&mut self.code, dst, mem),
+            Ty::U32 => mov_rm(&mut self.code, false, dst, mem),
+            Ty::I64 | Ty::U64 | Ty::Usize => mov_rm(&mut self.code, true, dst, mem),
+            _ => unreachable!(),
+        }
+    }
+
+    fn store_lane_int(&mut self, lane: Ty, mem: Mem, src: u8) {
+        match lane.size() {
+            1 => mov_mr8(&mut self.code, mem, src),
+            2 => mov_mr16(&mut self.code, mem, src),
+            4 => mov_mr(&mut self.code, false, mem, src),
+            8 => mov_mr(&mut self.code, true, mem, src),
+            _ => unreachable!(),
+        }
+    }
+
+    fn emit_packet_scalar(&mut self, kind: pon_ssa::Packet, lane: Ty, ret_ty: Ty, m: &Mi, ra: &Ra, i: u32) {
+        use pon_ssa::Packet::*;
+        let sz = lane.size() as i32;
+        let lanes = 16 / sz;
+        let mem_a = Mem::base(RBP, self.pkt_tmp_off);
+        let mem_b = Mem::base(RBP, self.pkt_tmp_off + 8);
+        match kind {
+            Copy => {
+                mov_rm(&mut self.code, true, RAX, mem_a); // dst
+                mov_rm(&mut self.code, true, RDX, mem_b); // src
+                movdqu_rm(&mut self.code, SCRATCH_X1, Mem::base(RDX, 0));
+                movdqu_mr(&mut self.code, Mem::base(RAX, 0), SCRATCH_X1);
+            }
+            Fill => {
+                mov_rm(&mut self.code, true, RAX, mem_a); // dst
+                if lane.is_float() {
+                    movsd_rm(&mut self.code, SCRATCH_X1, mem_b);
+                    for k in 0..lanes {
+                        if lane == Ty::F32 {
+                            movss_mr(&mut self.code, Mem::base(RAX, k * sz), SCRATCH_X1);
+                        } else {
+                            movsd_mr(&mut self.code, Mem::base(RAX, k * sz), SCRATCH_X1);
+                        }
+                    }
+                } else {
+                    mov_rm(&mut self.code, true, RDX, mem_b);
+                    for k in 0..lanes {
+                        self.store_lane_int(lane, Mem::base(RAX, k * sz), RDX);
+                    }
+                }
+            }
+            Sum => {
+                mov_rm(&mut self.code, true, RSI, mem_a);
+                alu_rr(&mut self.code, Alu::Xor, false, RAX, RAX);
+                for k in 0..lanes {
+                    self.load_lane_int(RDX, lane, Mem::base(RSI, k * sz));
+                    alu_rr(&mut self.code, Alu::Add, ret_ty.bits() == 64, RAX, RDX);
+                }
+                self.extend_abi(ret_ty, RAX);
+                let (dl, rd) = self.target_gpr(ra, m.d, i);
+                if rd != RAX { mov_rr(&mut self.code, true, rd, RAX); }
+                self.finish_gpr(m.d, dl, rd);
+            }
+            Min | Max => {
+                mov_rm(&mut self.code, true, RSI, mem_a);
+                self.load_lane_int(RAX, lane, Mem::base(RSI, 0));
+                let cc = match (lane.is_signed(), kind == Min) {
+                    (true, true) => Cc::L,
+                    (true, false) => Cc::G,
+                    (false, true) => Cc::B,
+                    (false, false) => Cc::A,
+                };
+                for k in 1..lanes {
+                    self.load_lane_int(RDX, lane, Mem::base(RSI, k * sz));
+                    alu_rr(&mut self.code, Alu::Cmp, true, RDX, RAX);
+                    cmovcc(&mut self.code, cc, true, RAX, RDX);
+                }
+                self.extend_abi(ret_ty, RAX);
+                let (dl, rd) = self.target_gpr(ra, m.d, i);
+                if rd != RAX { mov_rr(&mut self.code, true, rd, RAX); }
+                self.finish_gpr(m.d, dl, rd);
+            }
+            Count(cmp) => {
+                mov_rm(&mut self.code, true, RSI, mem_a);
+                mov_rm(&mut self.code, true, RCX, mem_b);
+                // Match sign/zero extension of `load_lane_int` for `RCX`.
+                match lane {
+                    Ty::I8 => movsx_rr8(&mut self.code, true, RCX, RCX),
+                    Ty::I16 => movsx_rr16(&mut self.code, true, RCX, RCX),
+                    Ty::I32 => movsxd_rr(&mut self.code, RCX, RCX),
+                    Ty::U8 | Ty::Bool => movzx_rr8(&mut self.code, RCX, RCX),
+                    Ty::U16 => movzx_rr16(&mut self.code, RCX, RCX),
+                    Ty::U32 => mov_rr(&mut self.code, false, RCX, RCX),
+                    _ => {}
+                }
+                let cc = match (cmp, lane.is_signed()) {
+                    (CmpOp::Eq, _) => Cc::E,
+                    (CmpOp::Ne, _) => Cc::NE,
+                    (CmpOp::Lt, true) => Cc::L,
+                    (CmpOp::Le, true) => Cc::LE,
+                    (CmpOp::Gt, true) => Cc::G,
+                    (CmpOp::Ge, true) => Cc::GE,
+                    (CmpOp::Lt, false) => Cc::B,
+                    (CmpOp::Le, false) => Cc::BE,
+                    (CmpOp::Gt, false) => Cc::A,
+                    (CmpOp::Ge, false) => Cc::AE,
+                };
+                alu_rr(&mut self.code, Alu::Xor, false, RAX, RAX);
+                for k in 0..lanes {
+                    self.load_lane_int(RDX, lane, Mem::base(RSI, k * sz));
+                    alu_rr(&mut self.code, Alu::Cmp, true, RDX, RCX);
+                    setcc(&mut self.code, cc, SCRATCH_G0);
+                    movzx_rr8(&mut self.code, SCRATCH_G0, SCRATCH_G0);
+                    alu_rr(&mut self.code, Alu::Add, true, RAX, SCRATCH_G0);
+                }
+                self.extend_abi(ret_ty, RAX);
+                let (dl, rd) = self.target_gpr(ra, m.d, i);
+                if rd != RAX { mov_rr(&mut self.code, true, rd, RAX); }
+                self.finish_gpr(m.d, dl, rd);
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn emit_vector_scalar(
+        &mut self,
+        bytes: u8,
+        e: pon_ssa::Expr,
+        store: bool,
+        lane: Ty,
+        ret_ty: Ty,
+        m: &Mi,
+        ra: &Ra,
+        i: u32,
+    ) {
+        let sz = lane.size() as i32;
+        let count = (bytes as i32) / sz;
+        let mem_a = Mem::base(RBP, self.pkt_tmp_off);
+        let mem_b = Mem::base(RBP, self.pkt_tmp_off + 8);
+        let mem_c = Mem::base(RBP, self.pkt_tmp_off + 16);
+
+        if lane.is_float() {
+            // `Expr::valid` guarantees float vectors always have `store == true`.
+            // Use `XMM12..XMM15` (4 reserved XMMs) as our postfix evaluation stack!
+            let single = lane == Ty::F32;
+            let stk = [XMM12, XMM13, XMM14, XMM15];
+            for k in 0..count {
+                let mut top = 0usize;
+                for tok in e.0 {
+                    match tok {
+                        Lane::End => break,
+                        Lane::A | Lane::B | Lane::C | Lane::Next | Lane::Skip => {
+                            let src_mem = match tok { Lane::B => mem_b, Lane::C => mem_c, _ => mem_a };
+                            let shift = match tok { Lane::Next => 1, Lane::Skip => 2, _ => 0 };
+                            mov_rm(&mut self.code, true, RAX, src_mem);
+                            let em = Mem::base(RAX, (k + shift) * sz);
+                            if single { movss_rm(&mut self.code, stk[top], em); } else { movsd_rm(&mut self.code, stk[top], em); }
+                            top += 1;
+                        }
+                        Lane::ScalarB | Lane::ScalarC => {
+                            let sm = if tok == Lane::ScalarB { mem_b } else { mem_c };
+                            if single { movss_rm(&mut self.code, stk[top], sm); } else { movsd_rm(&mut self.code, stk[top], sm); }
+                            top += 1;
+                        }
+                        _ => {
+                            top -= 2;
+                            let fop = match tok {
+                                Lane::Add => FpOp::Add,
+                                Lane::Sub => FpOp::Sub,
+                                Lane::Mul => FpOp::Mul,
+                                Lane::Div => FpOp::Div,
+                                _ => unreachable!(),
+                            };
+                            fp_rr(&mut self.code, fop, single, stk[top], stk[top + 1]);
+                            top += 1;
+                        }
+                    }
+                }
+                mov_rm(&mut self.code, true, RAX, mem_a);
+                let dm = Mem::base(RAX, k * sz);
+                if single { movss_mr(&mut self.code, dm, stk[0]); } else { movsd_mr(&mut self.code, dm, stk[0]); }
+            }
+            return;
+        }
+
+        // Integer `Op::Vector`: loop `k = 0..count` with `RCX = k`, `RSI = running sum`,
+        // and postfix stack in `[RAX, RDX, R10, R11]` (max depth 4).
+        let x = lane.bits() == 64;
+        if !store {
+            alu_rr(&mut self.code, Alu::Xor, false, RSI, RSI); // running sum
+        }
+        alu_rr(&mut self.code, Alu::Xor, false, RCX, RCX); // k = 0
+        let loop_top = self.here();
+        let stk = [RAX, RDX, SCRATCH_G0, SCRATCH_G1];
+        let mut top = 0usize;
+        for tok in e.0 {
+            match tok {
+                Lane::End => break,
+                Lane::A | Lane::B | Lane::C | Lane::Next | Lane::Skip => {
+                    let src_mem = match tok { Lane::B => mem_b, Lane::C => mem_c, _ => mem_a };
+                    let shift = match tok { Lane::Next => 1, Lane::Skip => 2, _ => 0 };
+                    let dst = stk[top];
+                    mov_rm(&mut self.code, true, dst, src_mem);
+                    let scale = sz.trailing_zeros() as u8;
+                    let em = Mem::index(dst, RCX, scale, shift * sz);
+                    self.load_lane_int(dst, lane, em);
+                    top += 1;
+                }
+                Lane::ScalarB | Lane::ScalarC => {
+                    let sm = if tok == Lane::ScalarB { mem_b } else { mem_c };
+                    let dst = stk[top];
+                    mov_rm(&mut self.code, true, dst, sm);
+                    top += 1;
+                }
+                Lane::Index => {
+                    let dst = stk[top];
+                    mov_rm(&mut self.code, true, dst, mem_c);
+                    alu_rr(&mut self.code, Alu::Add, true, dst, RCX);
+                    top += 1;
+                }
+                _ => {
+                    top -= 2;
+                    let lhs = stk[top];
+                    let rhs = stk[top + 1];
+                    match tok {
+                        Lane::Add => alu_rr(&mut self.code, Alu::Add, x, lhs, rhs),
+                        Lane::Sub => alu_rr(&mut self.code, Alu::Sub, x, lhs, rhs),
+                        Lane::Mul => imul_rr(&mut self.code, x, lhs, rhs),
+                        Lane::And => alu_rr(&mut self.code, Alu::And, x, lhs, rhs),
+                        Lane::Or => alu_rr(&mut self.code, Alu::Or, x, lhs, rhs),
+                        Lane::Xor => alu_rr(&mut self.code, Alu::Xor, x, lhs, rhs),
+                        _ => unreachable!(),
+                    }
+                    top += 1;
+                }
+            }
+        }
+        if store {
+            mov_rm(&mut self.code, true, RDX, mem_a);
+            let scale = sz.trailing_zeros() as u8;
+            self.store_lane_int(lane, Mem::index(RDX, RCX, scale, 0), stk[0]);
+        } else {
+            // Extend lane result to `ret_ty` before wrapping add into `RSI`.
+            match lane {
+                Ty::I8 => movsx_rr8(&mut self.code, true, RAX, RAX),
+                Ty::I16 => movsx_rr16(&mut self.code, true, RAX, RAX),
+                Ty::I32 => movsxd_rr(&mut self.code, RAX, RAX),
+                Ty::U8 | Ty::Bool => movzx_rr8(&mut self.code, RAX, RAX),
+                Ty::U16 => movzx_rr16(&mut self.code, RAX, RAX),
+                Ty::U32 => mov_rr(&mut self.code, false, RAX, RAX),
+                _ => {}
+            }
+            alu_rr(&mut self.code, Alu::Add, ret_ty.bits() == 64, RSI, RAX);
+        }
+        alu_ri(&mut self.code, Alu::Add, true, RCX, 1);
+        alu_ri(&mut self.code, Alu::Cmp, true, RCX, count);
+        let back = jcc_rel32(&mut self.code, Cc::B, 0);
+        patch_rel32(&mut self.code, back, loop_top);
+
+        if !store {
+            self.extend_abi(ret_ty, RSI);
+            let (dl, rd) = self.target_gpr(ra, m.d, i);
+            if rd != RSI {
+                mov_rr(&mut self.code, true, rd, RSI);
+            }
+            self.finish_gpr(m.d, dl, rd);
+        }
+    }
+
+    // ------------------------------------------------------------ Panics & stubs
+
+    fn panic_at(&mut self, pos: Pos, func: SymId, bounds: bool) {
+        self.position(pos);
+        let at = jmp_rel32(&mut self.code, 0);
+        self.panics.push(Tail { at, func, bounds });
+    }
+
+    fn position(&mut self, pos: Pos) {
+        if pos == Pos::CALLER {
+            mov_rm(&mut self.code, true, R10, Mem::base(RBP, 8));
+            mov_rm(&mut self.code, true, R11, Mem::base(RBP, 0));
+            self.call_target(Target::Runtime(Runtime::FindCaller));
+        } else {
+            mov_imm32(&mut self.code, false, RSI, pos.line as i32);
+            mov_imm32(&mut self.code, false, RDX, pos.col as i32);
+        }
+    }
+
+    fn fn_line(&mut self, f: &Func, func: SymId) {
+        let target = if func == f.sym { Target::FnLine } else { Target::FnLineOf(func) };
+        self.addr(RCX, target);
+    }
+
+    fn bounds_args(&mut self, args: [(Loc, Con); 2]) {
+        // PanicBounds expects `rdi = index`, `r8 = len`.
+        for ((src, c), dst) in args.into_iter().zip([RDI as Loc, R8 as Loc]) {
+            self.pend.push(Move { key: 0, src, dst, c });
+        }
+        let trace = self.trace.take();
+        self.moves();
+        self.trace = trace;
+    }
+
+    fn trap_stubs(&mut self, f: &Func, is: &Isel) {
+        let mut made: Vec<usize> = vec![usize::MAX; is.traps.len()];
+        let stubs = std::mem::take(&mut self.stubs);
+        for s in &stubs {
+            let Trap { kind, loc, .. } = is.traps[s.trap as usize];
+            if made[s.trap as usize] == usize::MAX {
+                made[s.trap as usize] = self.here();
+                if kind == T_BOUNDS {
+                    self.bounds_args(s.args);
+                } else {
+                    mov_imm32(&mut self.code, false, RDI, kind as i32);
+                }
+                self.panic_at(loc.pos, loc.func, kind == T_BOUNDS);
+            }
+            patch_rel32(&mut self.code, s.at, made[s.trap as usize]);
+        }
+        let mut seen = Vec::new();
+        for p in &self.panics {
+            if !seen.contains(&p.func) {
+                seen.push(p.func);
+            }
+        }
+        self.panics.sort_by_key(|p| {
+            (p.func != f.sym, seen.iter().position(|&s| s == p.func).unwrap(), p.bounds)
+        });
+        let mut i = 0;
+        while i < self.panics.len() {
+            let Tail { func, bounds, .. } = self.panics[i];
+            let same = |p: &Tail| (p.func, p.bounds) == (func, bounds);
+            let tail = self.here();
+            while i < self.panics.len() && same(&self.panics[i]) {
+                patch_rel32(&mut self.code, self.panics[i].at, tail);
+                i += 1;
+            }
+            self.fn_line(f, func);
+            self.call_target(Target::Runtime(if bounds { Runtime::PanicBounds } else { Runtime::Panic }));
+            ud2(&mut self.code);
+        }
+    }
+}
+
+fn ty_from_u32(v: u32) -> Ty {
+    match v {
+        x if x == Ty::Unit as u32 => Ty::Unit,
+        x if x == Ty::Bool as u32 => Ty::Bool,
+        x if x == Ty::I8 as u32 => Ty::I8,
+        x if x == Ty::I16 as u32 => Ty::I16,
+        x if x == Ty::I32 as u32 => Ty::I32,
+        x if x == Ty::I64 as u32 => Ty::I64,
+        x if x == Ty::U8 as u32 => Ty::U8,
+        x if x == Ty::U16 as u32 => Ty::U16,
+        x if x == Ty::U32 as u32 => Ty::U32,
+        x if x == Ty::U64 as u32 => Ty::U64,
+        x if x == Ty::Usize as u32 => Ty::Usize,
+        x if x == Ty::F32 as u32 => Ty::F32,
+        x if x == Ty::F64 as u32 => Ty::F64,
+        _ => unreachable!("invalid Ty discriminant {v}"),
+    }
+}

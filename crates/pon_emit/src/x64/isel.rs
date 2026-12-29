@@ -1,0 +1,848 @@
+//! x86-64 instruction selection: SSA (`pon_ssa::Func`) to machine instructions
+//! in the shared `Isel` buffers, ready for `ra::Ra::run_for::<X64Regs>`.
+use crate::cfg::{Cfg, End};
+use crate::isel::{
+    Arg, CLOBBERS, Call, Con, Copy as MiCopy, FLOAT, Isel, K, Mi, Place, Print, STORES, Span,
+    TIED, T_BOUNDS, Trap, Vreg,
+};
+use crate::x64::{INT_ARG_REGS, PARAM_STACK, XOp};
+use crate::NONE;
+use pon_codegen::{FORMAT_FIXED, format_const, format_mode, format_spec, format_text};
+use pon_ir::*;
+use pon_ssa::{Func, Loc, Op, Term, Value};
+use std::io::Write;
+
+const MAX_PRINT_ARGS: usize = 8;
+const MAX_INLINE_COPY: u32 = 256;
+
+const T_ADD: u32 = 0;
+const T_SUB: u32 = 1;
+const T_MUL: u32 = 2;
+const T_DIV_ZERO: u32 = 3;
+const T_DIV: u32 = 4;
+const T_REM_ZERO: u32 = 5;
+const T_REM: u32 = 6;
+const T_SHL: u32 = 7;
+const T_SHR: u32 = 8;
+const T_NEG: u32 = 9;
+
+/// GPR clobber masks for fixed-register x86-64 instructions.
+const CLOBBER_RAX: u32 = 1 << 0;
+const CLOBBER_RCX: u32 = 1 << 1;
+const CLOBBER_RAX_RDX: u32 = (1 << 0) | (1 << 2);
+/// Packet/Vector scalar fallback clobbers RAX, RCX, RDX, RSI.
+const CLOBBER_PACKET: u32 = (1 << 0) | (1 << 1) | (1 << 2) | (1 << 6);
+
+fn canon(ty: Ty, c: u64) -> u64 {
+    match ty {
+        Ty::I8 => c as i8 as i32 as u32 as u64,
+        Ty::I16 => c as i16 as i32 as u32 as u64,
+        _ => c,
+    }
+}
+
+fn returned(f: &Func, cfg: &Cfg, b: u32) -> u32 {
+    let x = &cfg.blocks[b as usize];
+    if x.copied {
+        x.ret
+    } else if let Term::Return(Some(v)) = f.blocks[b as usize].term {
+        v.0
+    } else {
+        NONE
+    }
+}
+
+/// If `v` is a constant-like SSA node, return its `Con`.
+fn const_of(f: &Func, v: Value) -> Option<Con> {
+    let n = f.node(v);
+    Some(match n.op {
+        Op::Const(bits) => {
+            if n.ty.is_float() {
+                Con::Num(bits)
+            } else {
+                Con::Num(canon(n.ty, bits))
+            }
+        }
+        Op::SlotAddr(s) => Con::Slot(s.0, 0),
+        Op::StrAddr(s) => Con::Str(s),
+        Op::TableAddr(t) => Con::Table(t),
+        Op::FnAddr(sym) => Con::Func(sym.0),
+        _ => return None,
+    })
+}
+
+fn slot_of(f: &Func, v: Value) -> Option<u32> {
+    match f.node(v).op {
+        Op::SlotAddr(s) => Some(s.0),
+        _ => None,
+    }
+}
+
+/// Returns `Some(imm32)` if `b` is a `Const` that fits in a signed 32-bit x86-64 immediate.
+fn int_imm32(f: &Func, ty: Ty, b: Value) -> Option<i32> {
+    if ty.bits() < 32 {
+        return None;
+    }
+    let Op::Const(c) = f.node(b).op else { return None };
+    if ty.bits() == 32 {
+        Some(c as u32 as i32)
+    } else if (c as i32) as i64 as u64 == c {
+        Some(c as i32)
+    } else {
+        None
+    }
+}
+
+fn shift_const(f: &Func, ty: Ty, b: Value, trap: bool) -> Option<u8> {
+    let Op::Const(c) = f.node(b).op else { return None };
+    let bits = ty.bits() as u64;
+    if trap && c >= bits {
+        return None;
+    }
+    Some((c & (bits - 1)) as u8)
+}
+
+pub fn run(is: &mut Isel, f: &Func, cfg: &Cfg) {
+    let (n, blocks) = (f.nodes.len(), cfg.blocks.len());
+    is.expressions = false;
+    is.code.clear();
+    is.vregs.clear();
+    is.pool.clear();
+    is.calls.clear();
+    is.prints.clear();
+    is.traps.clear();
+    is.places.clear();
+    is.copies.clear();
+    is.edge_moves.clear();
+    is.params.clear();
+    is.clobbers.clear();
+    is.x64_ops.clear();
+    is.spans.clear();
+    is.spans.resize(blocks, Span::default());
+    is.edges.clear();
+    is.edges.resize(blocks, [Span::default(); 2]);
+    is.vreg_of.clear();
+    is.vreg_of.resize(n, NONE);
+    is.slot_used.clear();
+    is.slot_used.resize(f.slots.len(), false);
+
+    // Pre-pass 1: count uses across reachable blocks, and identify which constants need a Vreg.
+    let mut uses = vec![0u32; n];
+    let mut need_vreg = vec![false; n];
+    for &b in &cfg.rpo {
+        if (b as usize) < f.blocks.len() {
+            for &v in &f.blocks[b as usize].nodes {
+                let node = f.node(v);
+                node.op.operands(&f.pool, |u| uses[u.0 as usize] += 1);
+                mark_reg_uses(f, v, &mut need_vreg);
+            }
+        }
+        match cfg.blocks[b as usize].end {
+            End::Branch => {
+                if let Term::Branch { cond, .. } = f.blocks[b as usize].term {
+                    uses[cond.0 as usize] += 1;
+                    need_vreg[cond.0 as usize] = true;
+                }
+            }
+            End::Ret => {
+                let v = returned(f, cfg, b);
+                if v != NONE {
+                    uses[v as usize] += 1;
+                }
+            }
+            _ => {}
+        }
+        for k in 0..cfg.succs(b).len() {
+            for &v in cfg.args(f, b, k) {
+                uses[v.0 as usize] += 1;
+            }
+        }
+    }
+
+    // Create vregs for all used block parameters up front so edge_moves can reference forward blocks.
+    for &b in &cfg.rpo {
+        if (b as usize) < f.blocks.len() {
+            for &p in &f.blocks[b as usize].params {
+                if uses[p.0 as usize] > 0 || b == 0 {
+                    // For block 0 params, create vreg only if used (matching ARM64).
+                    if uses[p.0 as usize] > 0 {
+                        ensure_vreg(is, f, p);
+                    }
+                }
+            }
+        }
+    }
+
+    // Record incoming parameter locations for block 0.
+    let mut ni = 0usize;
+    let mut nf = 0u32;
+    for &p in &f.blocks[0].params {
+        let loc = if f.ty(p).is_float() {
+            let r = FLOAT + nf;
+            nf += 1;
+            r
+        } else {
+            let r = if ni < 6 {
+                INT_ARG_REGS[ni]
+            } else {
+                PARAM_STACK | (ni - 6) as u32
+            };
+            ni += 1;
+            r
+        };
+        is.params.push((is.vreg_of[p.0 as usize], loc));
+    }
+
+    // Emit blocks in layout order (`cfg.order`).
+    let mut s = XSel { is, f, uses: &uses, need_vreg: &need_vreg };
+    for &b in &cfg.order {
+        s.emit_block(cfg, b);
+    }
+}
+
+fn mark_reg_uses(f: &Func, v: Value, need: &mut [bool]) {
+    let node = *f.node(v);
+    match node.op {
+        Op::Param | Op::Const(_) | Op::SlotAddr(_) | Op::StrAddr(_) | Op::TableAddr(_)
+        | Op::FnAddr(_) | Op::PrintStr(_) => {}
+        Op::Call { .. } | Op::CallAt { .. } | Op::CallC { .. } | Op::Atomic { .. }
+        | Op::PrintBytes { .. } | Op::PanicBytes { .. } | Op::Format { .. }
+        | Op::FormatFixed { .. } | Op::Bounds { .. } => {
+            // These pass operands as `Arg` (constants rematerialized directly), except
+            // `Bounds` needs register operands if not constant. Wait: `Bounds` checks `a` vs `b`
+            // in `out`, so mark both if `Bounds`.
+            if let Op::Bounds { index, len, .. } = node.op {
+                need[index.0 as usize] = true;
+                need[len.0 as usize] = true;
+            }
+        }
+        Op::PrintVal(a) => {
+            if !f.ty(a).is_float() && !matches!(f.node(a).op, Op::Const(_)) {
+                need[a.0 as usize] = true;
+            }
+        }
+        Op::PrintFixed { a, .. } => {
+            need[a.0 as usize] = true;
+        }
+        Op::Load { addr, .. } => {
+            if slot_of(f, addr).is_none() {
+                need[addr.0 as usize] = true;
+            }
+        }
+        Op::Store { addr, a, .. } => {
+            if slot_of(f, addr).is_none() {
+                need[addr.0 as usize] = true;
+            }
+            need[a.0 as usize] = true;
+        }
+        Op::Copy { to, from, size, .. } => {
+            if size == 0 {
+                return;
+            }
+            if size <= MAX_INLINE_COPY {
+                if slot_of(f, to).is_none() {
+                    need[to.0 as usize] = true;
+                }
+                if slot_of(f, from).is_none() {
+                    need[from.0 as usize] = true;
+                }
+            }
+        }
+        Op::Bin { op, a, b, trap, .. } => {
+            if op == BinOp::Rem && node.ty.is_float() {
+                if node.ty == Ty::F32 {
+                    need[a.0 as usize] = true;
+                    need[b.0 as usize] = true;
+                }
+                return;
+            }
+            need[a.0 as usize] = true;
+            let folded = match op {
+                BinOp::Add | BinOp::Sub | BinOp::And | BinOp::Or | BinOp::Xor
+                    if !node.ty.is_float() =>
+                {
+                    int_imm32(f, node.ty, b).is_some()
+                }
+                BinOp::Shl | BinOp::Shr => shift_const(f, node.ty, b, trap).is_some(),
+                _ => false,
+            };
+            if !folded {
+                need[b.0 as usize] = true;
+            }
+        }
+        Op::Rotate { a, b, .. } => {
+            need[a.0 as usize] = true;
+            if shift_const(f, node.ty, b, false).is_none() {
+                need[b.0 as usize] = true;
+            }
+        }
+        Op::Float { op: FloatOp::Floor | FloatOp::Ceil | FloatOp::Trunc | FloatOp::Round, a } => {
+            if node.ty == Ty::F32 {
+                need[a.0 as usize] = true;
+            }
+        }
+        Op::Fma { .. } => {}
+        _ => node.op.operands(&f.pool, |u| need[u.0 as usize] = true),
+    }
+}
+
+fn ensure_vreg(is: &mut Isel, f: &Func, v: Value) -> u32 {
+    if is.vreg_of[v.0 as usize] == NONE {
+        let r = is.vregs.len() as u32;
+        let c = const_of(f, v);
+        is.vregs.push(Vreg {
+            con: c.unwrap_or(Con::Num(0)),
+            is_const: c.is_some(),
+            float: f.ty(v).is_float(),
+        });
+        is.vreg_of[v.0 as usize] = r;
+    }
+    is.vreg_of[v.0 as usize]
+}
+
+struct XSel<'a> {
+    is: &'a mut Isel,
+    f: &'a Func,
+    uses: &'a [u32],
+    need_vreg: &'a [bool],
+}
+
+impl<'a> XSel<'a> {
+    fn new_temp(&mut self, float: bool) -> u32 {
+        let r = self.is.vregs.len() as u32;
+        self.is.vregs.push(Vreg { con: Con::Num(0), is_const: false, float });
+        r
+    }
+
+    fn vreg(&mut self, v: Value) -> u32 {
+        ensure_vreg(self.is, self.f, v)
+    }
+
+    fn arg(&mut self, v: Value) -> Arg {
+        if let Some(c) = const_of(self.f, v) {
+            if let Con::Slot(s, _) = c {
+                self.is.slot_used[s as usize] = true;
+            }
+            Arg { v: NONE, float: self.f.ty(v).is_float(), c }
+        } else {
+            let r = self.vreg(v);
+            Arg { v: r, float: self.f.ty(v).is_float(), c: Con::Num(0) }
+        }
+    }
+
+    fn push_xop(&mut self, op: XOp, d: u32, a: u32, b: u32, c: u32, fl: u8, clobber: u32) {
+        let idx = self.is.x64_ops.len() as u32;
+        self.is.x64_ops.push(op);
+        let inst_idx = self.is.code.len() as u32;
+        self.is.code.push(Mi { k: K::Op, fl, enc: idx, d, a, b, c, n: 0 });
+        if clobber != 0 {
+            self.is.clobbers.push((inst_idx, clobber));
+        }
+    }
+
+    fn push_trap(&mut self, kind: u32, loc: Loc) -> u32 {
+        let n = self.is.traps.len() as u32;
+        self.is.traps.push(Trap { kind, loc, args: [Arg { v: NONE, float: false, c: Con::Num(0) }; 2] });
+        n
+    }
+
+    fn push_call(&mut self, d: u32, target: Option<Target>, args: &[Arg], more: u32) {
+        let at = self.is.pool.len() as u32;
+        self.is.pool.extend_from_slice(args);
+        let n = self.is.calls.len() as u32;
+        self.is.calls.push(Call { target, at, len: args.len() as u32, more });
+        self.is.code.push(Mi { k: K::Call, fl: 0, enc: 0, d, a: NONE, b: NONE, c: NONE, n });
+    }
+
+    fn emit_block(&mut self, cfg: &Cfg, b: u32) {
+        let x = cfg.blocks[b as usize];
+        let start = self.is.code.len() as u32;
+
+        if (b as usize) < self.f.blocks.len() {
+            let nodes = &self.f.blocks[b as usize].nodes;
+            let mut idx = 0usize;
+            while idx < nodes.len() {
+                let v = nodes[idx];
+                if self.starts_print_batch(v) {
+                    idx = self.emit_print_batch(nodes, idx);
+                    continue;
+                }
+                self.emit_node(v);
+                idx += 1;
+            }
+        }
+
+        // Edge moves to successors.
+        for k in 0..cfg.succs(b).len() {
+            let from = self.is.edge_moves.len() as u32;
+            let args = cfg.args(self.f, b, k);
+            for (i, &a) in args.iter().enumerate() {
+                let p = self.f.blocks[x.succ[k] as usize].params[i];
+                if self.uses[p.0 as usize] == 0 {
+                    continue;
+                }
+                let pv = self.vreg(p);
+                let av = self.arg(a);
+                self.is.edge_moves.push((pv, av));
+            }
+            self.is.edges[b as usize][k] = Span { start: from, end: self.is.edge_moves.len() as u32 };
+        }
+
+        // Terminator.
+        match x.end {
+            End::Jump => {
+                self.is.code.push(Mi { k: K::Jump, d: NONE, a: NONE, b: NONE, c: NONE, ..Mi::default() });
+            }
+            End::Branch => {
+                let Term::Branch { cond, .. } = self.f.blocks[b as usize].term else { unreachable!() };
+                let cv = self.vreg(cond);
+                self.is.code.push(Mi { k: K::Branch, fl: 0, enc: 0xFF, d: NONE, a: cv, b: NONE, c: NONE, n: 0 });
+            }
+            End::Ret => {
+                let v = returned(self.f, cfg, b);
+                let n = if v == NONE {
+                    NONE
+                } else {
+                    let a = self.arg(Value(v));
+                    let at = self.is.pool.len() as u32;
+                    self.is.pool.push(a);
+                    at
+                };
+                self.is.code.push(Mi { k: K::Ret, fl: 0, enc: 0, d: NONE, a: NONE, b: NONE, c: NONE, n });
+            }
+            End::Panic => {
+                let Term::Panic { msg, loc } = self.f.blocks[b as usize].term else { unreachable!() };
+                let n = self.push_trap(msg, loc);
+                self.is.code.push(Mi { k: K::Panic, fl: 0, enc: 0, d: NONE, a: NONE, b: NONE, c: NONE, n });
+            }
+            End::Brk => {
+                self.is.code.push(Mi { k: K::Brk, d: NONE, a: NONE, b: NONE, c: NONE, ..Mi::default() });
+            }
+        }
+
+        self.is.spans[b as usize] = Span { start, end: self.is.code.len() as u32 };
+    }
+
+    fn starts_print_batch(&self, v: Value) -> bool {
+        match self.f.node(v).op {
+            Op::PrintStr(_) | Op::PrintFixed { .. } => true,
+            Op::PrintVal(a) => !self.f.ty(a).is_float(),
+            _ => false,
+        }
+    }
+
+    fn emit_print_batch(&mut self, nodes: &[Value], start: usize) -> usize {
+        let mut fmt = Vec::new();
+        let mut nan = Vec::new();
+        let mut tys = Vec::new();
+        let pool_at = self.is.pool.len() as u32;
+        let mut i = start;
+        while i < nodes.len() {
+            let v = nodes[i];
+            match self.f.node(v).op {
+                Op::PrintStr(s) => {
+                    let text = &self.f.strs[s as usize];
+                    format_text(&mut fmt, text);
+                    format_text(&mut nan, text);
+                    i += 1;
+                }
+                Op::PrintVal(a) if !self.f.ty(a).is_float() => {
+                    if tys.len() >= MAX_PRINT_ARGS {
+                        break;
+                    }
+                    let ty = self.f.ty(a);
+                    if let Op::Const(bits) = self.f.node(a).op {
+                        format_const(&mut fmt, ty, bits);
+                        format_const(&mut nan, ty, bits);
+                    } else {
+                        let r = self.vreg(a);
+                        self.is.pool.push(Arg { v: r, float: false, c: Con::Num(0) });
+                        tys.push(ty);
+                        let spec = format_spec(ty).as_bytes();
+                        fmt.extend_from_slice(spec);
+                        nan.extend_from_slice(spec);
+                    }
+                    i += 1;
+                }
+                Op::PrintFixed { a, digits } => {
+                    if !tys.is_empty() {
+                        break;
+                    }
+                    let r = self.vreg(a);
+                    self.is.pool.push(Arg { v: r, float: true, c: Con::Num(0) });
+                    tys.push(Ty::F64);
+                    write!(fmt, "%.{digits}f").unwrap();
+                    nan.extend_from_slice(b"NaN");
+                    i += 1;
+                    break;
+                }
+                _ => break,
+            }
+        }
+        let n = self.is.prints.len() as u32;
+        self.is.prints.push(Print { fmt, nan, at: pool_at, tys });
+        self.is.code.push(Mi { k: K::Print, fl: 0, enc: 0, d: NONE, a: NONE, b: NONE, c: NONE, n });
+        i
+    }
+
+    fn emit_node(&mut self, v: Value) {
+        let node = *self.f.node(v);
+        let ty = node.ty;
+        if self.uses[v.0 as usize] == 0 && !node.op.has_effect(ty) {
+            return;
+        }
+        match node.op {
+            Op::Param => {}
+            Op::Const(_) | Op::SlotAddr(_) | Op::StrAddr(_) | Op::TableAddr(_) | Op::FnAddr(_) => {
+                if let Op::SlotAddr(s) = node.op {
+                    self.is.slot_used[s.0 as usize] = true;
+                }
+                if self.need_vreg[v.0 as usize] {
+                    let d = self.vreg(v);
+                    self.is.code.push(Mi { k: K::Const, fl: 0, enc: 0, d, a: NONE, b: NONE, c: NONE, n: 0 });
+                }
+            }
+            Op::Bin { op, a, b, trap, loc } => {
+                let d = if self.uses[v.0 as usize] > 0 { self.vreg(v) } else { NONE };
+                if ty.is_float() {
+                    let single = ty == Ty::F32;
+                    if op == BinOp::Rem {
+                        if single {
+                            let fa = self.vreg(a);
+                            let fb = self.vreg(b);
+                            let wa = self.new_temp(true);
+                            let wb = self.new_temp(true);
+                            self.push_xop(XOp::Cast { from: Ty::F32, to: Ty::F64 }, wa, fa, NONE, NONE, 0, 0);
+                            self.push_xop(XOp::Cast { from: Ty::F32, to: Ty::F64 }, wb, fb, NONE, NONE, 0, 0);
+                            let wr = self.new_temp(true);
+                            self.push_call(
+                                wr,
+                                Some(Target::Import(Import::Fmod)),
+                                &[Arg { v: wa, float: true, c: Con::Num(0) }, Arg { v: wb, float: true, c: Con::Num(0) }],
+                                0,
+                            );
+                            if d != NONE {
+                                self.push_xop(XOp::Cast { from: Ty::F64, to: Ty::F32 }, d, wr, NONE, NONE, 0, 0);
+                            }
+                        } else {
+                            let aa = self.arg(a);
+                            let ab = self.arg(b);
+                            self.push_call(d, Some(Target::Import(Import::Fmod)), &[aa, ab], 0);
+                        }
+                        return;
+                    }
+                    let ra = self.vreg(a);
+                    let rb = self.vreg(b);
+                    self.push_xop(XOp::FpBin { op, single }, d, ra, rb, NONE, TIED, 0);
+                    return;
+                }
+                match op {
+                    BinOp::Add | BinOp::Sub | BinOp::And | BinOp::Or | BinOp::Xor => {
+                        let ra = self.vreg(a);
+                        let trap_idx = if trap {
+                            Some(self.push_trap(if op == BinOp::Add { T_ADD } else { T_SUB }, loc))
+                        } else {
+                            None
+                        };
+                        if let Some(imm) = int_imm32(self.f, ty, b) {
+                            self.push_xop(XOp::IntBinImm { op, ty, imm, trap: trap_idx }, d, ra, NONE, NONE, TIED, 0);
+                        } else {
+                            let rb = self.vreg(b);
+                            self.push_xop(XOp::IntBin { op, ty, trap: trap_idx }, d, ra, rb, NONE, TIED, 0);
+                        }
+                    }
+                    BinOp::Mul => {
+                        let ra = self.vreg(a);
+                        let rb = self.vreg(b);
+                        let trap_idx = if trap { Some(self.push_trap(T_MUL, loc)) } else { None };
+                        let needs_rax_rdx = ty.bits() < 32 || (trap && !ty.is_signed());
+                        let (fl, clobber) = if needs_rax_rdx { (CLOBBERS, CLOBBER_RAX_RDX) } else { (TIED, 0) };
+                        self.push_xop(XOp::Mul { ty, trap: trap_idx }, d, ra, rb, NONE, fl, clobber);
+                    }
+                    BinOp::Div | BinOp::Rem => {
+                        let ra = self.vreg(a);
+                        let rb = self.vreg(b);
+                        let is_rem = op == BinOp::Rem;
+                        let z = self.push_trap(if is_rem { T_REM_ZERO } else { T_DIV_ZERO }, loc);
+                        let o = self.push_trap(if is_rem { T_REM } else { T_DIV }, loc);
+                        self.push_xop(
+                            XOp::DivRem { is_rem, ty, traps: Some((z, o)) },
+                            d,
+                            ra,
+                            rb,
+                            NONE,
+                            CLOBBERS,
+                            CLOBBER_RAX_RDX,
+                        );
+                    }
+                    BinOp::Shl | BinOp::Shr => {
+                        let ra = self.vreg(a);
+                        if let Some(count) = shift_const(self.f, ty, b, trap) {
+                            self.push_xop(XOp::ShiftImm { op, ty, count }, d, ra, NONE, NONE, TIED, 0);
+                        } else {
+                            let rb = self.vreg(b);
+                            let trap_idx = if trap {
+                                Some(self.push_trap(if op == BinOp::Shl { T_SHL } else { T_SHR }, loc))
+                            } else {
+                                None
+                            };
+                            self.push_xop(
+                                XOp::ShiftVar { op, ty, trap: trap_idx },
+                                d,
+                                ra,
+                                rb,
+                                NONE,
+                                CLOBBERS | TIED,
+                                CLOBBER_RCX,
+                            );
+                        }
+                    }
+                }
+            }
+            Op::DivUnchecked { a, b } | Op::RemUnchecked { a, b } => {
+                let is_rem = matches!(node.op, Op::RemUnchecked { .. });
+                let d = self.vreg(v);
+                let ra = self.vreg(a);
+                let rb = self.vreg(b);
+                self.push_xop(XOp::DivRem { is_rem, ty, traps: None }, d, ra, rb, NONE, CLOBBERS, CLOBBER_RAX_RDX);
+            }
+            Op::MulHi { a, b } => {
+                let d = self.vreg(v);
+                let ra = self.vreg(a);
+                let rb = self.vreg(b);
+                self.push_xop(XOp::MulHi { ty }, d, ra, rb, NONE, CLOBBERS, CLOBBER_RAX_RDX);
+            }
+            Op::Cmp { op, a, b } => {
+                let d = self.vreg(v);
+                let ra = self.vreg(a);
+                let rb = self.vreg(b);
+                let cmp_ty = self.f.ty(a);
+                if cmp_ty.is_float() {
+                    self.push_xop(XOp::FpCmp { op, single: cmp_ty == Ty::F32 }, d, ra, rb, NONE, 0, 0);
+                } else {
+                    self.push_xop(XOp::IntCmp { op, ty: cmp_ty }, d, ra, rb, NONE, 0, 0);
+                }
+            }
+            Op::Not(a) => {
+                let d = self.vreg(v);
+                let ra = self.vreg(a);
+                self.push_xop(XOp::Not { ty }, d, ra, NONE, NONE, TIED, 0);
+            }
+            Op::Neg { a, trap, loc } => {
+                let d = if self.uses[v.0 as usize] > 0 { self.vreg(v) } else { NONE };
+                let ra = self.vreg(a);
+                let trap_idx = if trap && !ty.is_float() { Some(self.push_trap(T_NEG, loc)) } else { None };
+                self.push_xop(XOp::Neg { ty, trap: trap_idx }, d, ra, NONE, NONE, TIED, 0);
+            }
+            Op::Cast(a) => {
+                let d = self.vreg(v);
+                let ra = self.vreg(a);
+                let from = self.f.ty(a);
+                self.push_xop(XOp::Cast { from, to: ty }, d, ra, NONE, NONE, 0, 0);
+            }
+            Op::Select { cond, a, b } => {
+                let d = self.vreg(v);
+                let ra = self.vreg(a);
+                let rb = self.vreg(b);
+                let rc = self.vreg(cond);
+                self.push_xop(XOp::Select { ty }, d, ra, rb, rc, 0, 0);
+            }
+            Op::Float { op, a } => {
+                let d = if self.uses[v.0 as usize] > 0 { self.vreg(v) } else { NONE };
+                let single = ty == Ty::F32;
+                match op {
+                    FloatOp::Sqrt | FloatOp::Abs => {
+                        let ra = self.vreg(a);
+                        self.push_xop(XOp::FloatUnary { op, single }, d, ra, NONE, NONE, TIED, 0);
+                    }
+                    FloatOp::Floor | FloatOp::Ceil | FloatOp::Trunc | FloatOp::Round => {
+                        let imp = match op {
+                            FloatOp::Floor => Import::Floor,
+                            FloatOp::Ceil => Import::Ceil,
+                            FloatOp::Trunc => Import::Trunc,
+                            FloatOp::Round => Import::Round,
+                            _ => unreachable!(),
+                        };
+                        if single {
+                            let ra = self.vreg(a);
+                            let wa = self.new_temp(true);
+                            self.push_xop(XOp::Cast { from: Ty::F32, to: Ty::F64 }, wa, ra, NONE, NONE, 0, 0);
+                            let wr = self.new_temp(true);
+                            self.push_call(wr, Some(Target::Import(imp)), &[Arg { v: wa, float: true, c: Con::Num(0) }], 0);
+                            if d != NONE {
+                                self.push_xop(XOp::Cast { from: Ty::F64, to: Ty::F32 }, d, wr, NONE, NONE, 0, 0);
+                            }
+                        } else {
+                            let aa = self.arg(a);
+                            self.push_call(d, Some(Target::Import(imp)), &[aa], 0);
+                        }
+                    }
+                }
+            }
+            Op::Fma { a, b, c } => {
+                let d = if self.uses[v.0 as usize] > 0 { self.vreg(v) } else { NONE };
+                let imp = if ty == Ty::F32 { Import::FmaF } else { Import::C(CFn::Fma) };
+                let aa = self.arg(a);
+                let ab = self.arg(b);
+                let ac = self.arg(c);
+                self.push_call(d, Some(Target::Import(imp)), &[aa, ab, ac], 0);
+            }
+            Op::Bit { op, a } => {
+                let d = self.vreg(v);
+                let ra = self.vreg(a);
+                let src_ty = self.f.ty(a);
+                let clobber = match op {
+                    BitOp::CountOnes | BitOp::ReverseBits => CLOBBER_RAX,
+                    _ => 0,
+                };
+                let fl = if clobber != 0 { CLOBBERS } else { 0 };
+                self.push_xop(XOp::Bit { op, ty: src_ty }, d, ra, NONE, NONE, fl, clobber);
+            }
+            Op::Rotate { left, a, b } => {
+                let d = self.vreg(v);
+                let ra = self.vreg(a);
+                if let Some(count) = shift_const(self.f, ty, b, false) {
+                    self.push_xop(XOp::RotateImm { left, ty, count }, d, ra, NONE, NONE, TIED, 0);
+                } else {
+                    let rb = self.vreg(b);
+                    self.push_xop(XOp::RotateVar { left, ty }, d, ra, rb, NONE, CLOBBERS | TIED, CLOBBER_RCX);
+                }
+            }
+            Op::Call { callee, args, caller } => {
+                let d = if ty != Ty::Unit && self.uses[v.0 as usize] > 0 { self.vreg(v) } else { NONE };
+                let list: Vec<Arg> = self.f.args(args).iter().map(|&u| self.arg(u)).collect();
+                let more = if caller.pos != Pos::default() && caller.pos != Pos::LIBRARY { v.0 + 1 } else { 0 };
+                self.push_call(d, Some(Target::Func(callee)), &list, more);
+            }
+            Op::CallAt { args } => {
+                let d = if ty != Ty::Unit && self.uses[v.0 as usize] > 0 { self.vreg(v) } else { NONE };
+                let list: Vec<Arg> = self.f.args(args).iter().map(|&u| self.arg(u)).collect();
+                self.push_call(d, None, &list, 0);
+            }
+            Op::CallC { f: cfn, args } => {
+                let d = if ty != Ty::Unit && self.uses[v.0 as usize] > 0 { self.vreg(v) } else { NONE };
+                let list: Vec<Arg> = self.f.args(args).iter().map(|&u| self.arg(u)).collect();
+                let target = if cfn == CFn::Abort { Target::Runtime(Runtime::Abort) } else { Target::Import(Import::C(cfn)) };
+                self.push_call(d, Some(target), &list, 0);
+            }
+            Op::Atomic { op, args, .. } => {
+                let d = if ty != Ty::Unit && self.uses[v.0 as usize] > 0 { self.vreg(v) } else { NONE };
+                let list: Vec<Arg> = self.f.args(args)[..op.inputs()].iter().map(|&u| self.arg(u)).collect();
+                self.push_call(d, None, &list, v.0 + 1);
+            }
+            Op::Load { addr, off } => {
+                let d = self.vreg(v);
+                if let Some(slot) = slot_of(self.f, addr) {
+                    self.is.slot_used[slot as usize] = true;
+                    let n = self.is.places.len() as u32;
+                    self.is.places.push(Place { slot, off: off as i64 });
+                    self.is.code.push(Mi { k: K::Slot, fl: 0, enc: ty as u32, d, a: NONE, b: NONE, c: NONE, n });
+                } else {
+                    let ra = self.vreg(addr);
+                    self.push_xop(XOp::Load { ty, off }, d, ra, NONE, NONE, 0, 0);
+                }
+            }
+            Op::Store { addr, off, a } => {
+                let val_ty = self.f.ty(a);
+                let rc = self.vreg(a);
+                if let Some(slot) = slot_of(self.f, addr) {
+                    self.is.slot_used[slot as usize] = true;
+                    let n = self.is.places.len() as u32;
+                    self.is.places.push(Place { slot, off: off as i64 });
+                    self.is.code.push(Mi { k: K::Slot, fl: STORES, enc: val_ty as u32, d: NONE, a: NONE, b: NONE, c: rc, n });
+                } else {
+                    let ra = self.vreg(addr);
+                    self.push_xop(XOp::Store { ty: val_ty, off }, NONE, ra, NONE, rc, STORES, 0);
+                }
+            }
+            Op::Copy { to, from, size, .. } => {
+                if size == 0 {
+                    return;
+                }
+                if size > MAX_INLINE_COPY {
+                    let a_to = self.arg(to);
+                    let a_from = self.arg(from);
+                    let a_sz = Arg { v: NONE, float: false, c: Con::Num(size as u64) };
+                    self.push_call(NONE, Some(Target::Import(Import::C(CFn::Memcpy))), &[a_to, a_from, a_sz], 0);
+                } else {
+                    let (to_p, ra) = if let Some(s) = slot_of(self.f, to) {
+                        self.is.slot_used[s as usize] = true;
+                        (Place { slot: s, off: 0 }, NONE)
+                    } else {
+                        (Place { slot: NONE, off: 0 }, self.vreg(to))
+                    };
+                    let (from_p, rb) = if let Some(s) = slot_of(self.f, from) {
+                        self.is.slot_used[s as usize] = true;
+                        (Place { slot: s, off: 0 }, NONE)
+                    } else {
+                        (Place { slot: NONE, off: 0 }, self.vreg(from))
+                    };
+                    let n = self.is.copies.len() as u32;
+                    self.is.copies.push(MiCopy { to: to_p, from: from_p, size });
+                    self.is.code.push(Mi { k: K::Copy, fl: 0, enc: 0, d: NONE, a: ra, b: rb, c: NONE, n });
+                }
+            }
+            Op::Bounds { index, len, loc } => {
+                let ra = self.vreg(index);
+                let rb = self.vreg(len);
+                let n = self.is.traps.len() as u32;
+                let a0 = Arg { v: ra, float: false, c: Con::Num(0) };
+                let a1 = Arg { v: rb, float: false, c: Con::Num(0) };
+                self.is.traps.push(Trap { kind: T_BOUNDS, loc, args: [a0, a1] });
+                self.is.code.push(Mi { k: K::Bounds, fl: 0, enc: 0, d: NONE, a: ra, b: rb, c: NONE, n });
+            }
+            Op::PrintVal(a) => {
+                debug_assert!(self.f.ty(a).is_float());
+                let aa = self.arg(a);
+                let rt = if self.f.ty(a) == Ty::F32 { Runtime::PrintF32 } else { Runtime::PrintF64 };
+                self.push_call(NONE, Some(Target::Runtime(rt)), &[aa], 0);
+            }
+            Op::PrintBytes { addr, len } => {
+                let a0 = self.arg(addr);
+                let a1 = self.arg(len);
+                self.push_call(NONE, Some(Target::Runtime(Runtime::PrintBytes)), &[a0, a1], 0);
+            }
+            Op::Format { a, debug, buf } => {
+                let d = if self.uses[v.0 as usize] > 0 { self.vreg(v) } else { NONE };
+                let src_ty = self.f.ty(a);
+                let mode = format_mode(src_ty, debug);
+                let a_buf = self.arg(buf);
+                let a_val = self.arg(a);
+                let rt = if src_ty.is_float() { Runtime::FormatF64 } else { Runtime::FormatInt };
+                self.push_call(d, Some(Target::Runtime(rt)), &[a_buf, a_val], mode);
+            }
+            Op::FormatFixed { a, digits, buf } => {
+                let d = if self.uses[v.0 as usize] > 0 { self.vreg(v) } else { NONE };
+                let a_buf = self.arg(buf);
+                let a_val = self.arg(a);
+                self.push_call(d, Some(Target::Runtime(Runtime::FormatF64)), &[a_buf, a_val], FORMAT_FIXED + digits);
+            }
+            Op::PanicBytes { addr, len, loc } => {
+                let n = self.push_trap(0, loc);
+                let a0 = self.arg(addr);
+                let a1 = self.arg(len);
+                self.push_call(NONE, Some(Target::Runtime(Runtime::PanicBytes)), &[a0, a1], n);
+            }
+            Op::Packet { kind, a, b, .. } => {
+                self.is.expressions = true;
+                let d = if !kind.stores() && self.uses[v.0 as usize] > 0 { self.vreg(v) } else { NONE };
+                let ra = self.vreg(a);
+                let rb = b.map_or(NONE, |u| self.vreg(u));
+                let inst_idx = self.is.code.len() as u32;
+                self.is.code.push(Mi { k: K::Packet, fl: CLOBBERS, enc: 0, d, a: ra, b: rb, c: NONE, n: v.0 });
+                self.is.clobbers.push((inst_idx, CLOBBER_PACKET));
+            }
+            Op::Vector { store, a, b, c, .. } => {
+                self.is.expressions = true;
+                let d = if !store && self.uses[v.0 as usize] > 0 { self.vreg(v) } else { NONE };
+                let ra = self.vreg(a);
+                let rb = if b != a { self.vreg(b) } else { ra };
+                let rc = if c != a { self.vreg(c) } else { ra };
+                let inst_idx = self.is.code.len() as u32;
+                self.is.code.push(Mi { k: K::Packet, fl: CLOBBERS, enc: 0, d, a: ra, b: rb, c: rc, n: v.0 });
+                self.is.clobbers.push((inst_idx, CLOBBER_PACKET));
+            }
+            Op::PrintStr(_) | Op::PrintFixed { .. } => unreachable!("handled by emit_print_batch"),
+        }
+    }
+}
