@@ -310,15 +310,23 @@ pub fn scan(src: &str, library: bool) -> Result<Vec<Item>, Vec<Diag>> {
     inside.dedup_by(|a, b| a.0 == b.0);
     mods.inside = inside.into_iter().map(|(name, block)| (name.into(), block - BLOCKS + mods.blocks)).collect();
     // What a type hides, it hides under its other names too.
-    if !hidden.is_empty() { for _ in 0..8 {
-        let count = hidden.len();
-        for i in &items { if let Sig::Alias(a) = &i.sig && let Some(of) = modules::name_in(&a.ty) {
-            let more: Vec<_> = hidden.iter().filter_map(|h| Some((format!("{}{}", i.name, h.0.strip_prefix(of).filter(|r| r.starts_with("::"))?).into(), h.1))).filter(|m| !hidden.contains(m)).collect();
-            hidden.extend(more);
-        } }
-        if hidden.len() == count { break }
+    if !hidden.is_empty() {
+        let mut of: std::collections::HashMap<&str, &str> = items.iter().filter_map(|i| if let Sig::Alias(a) = &i.sig { Some((&*i.name, modules::name_in(&a.ty)?)) } else { None }).collect();
+        let mut more: Vec<(Box<str>, u16)> = vec![];
+        for i in items.iter().filter(|i| matches!(i.sig, Sig::Alias(_))) {
+            // To the end of the chain, and from then on all in it lead there at once. One that leads back to itself ends somewhere.
+            let mut end = &*i.name;
+            for _ in 0..of.len() { match of.get(end) { Some(n) => end = n, None => break } }
+            let mut at = &*i.name;
+            while at != end && let Some(n) = of.get_mut(at) { at = std::mem::replace(n, end) }
+            of.remove(end);
+            let from = format!("{end}::");
+            more.extend(hidden[hidden.partition_point(|h| *h.0 < *from)..].iter().map_while(|h| Some((format!("{}::{}", i.name, h.0.strip_prefix(&*from)?).into(), h.1))));
+        }
+        hidden.extend(more);
         hidden.sort_unstable();
-    } }
+        hidden.dedup();
+    }
     // The table says it better.
     for i in &mut items { i.within = None }
     (mods.homes, mods.hidden, mods.whole) = (homes, hidden, true);

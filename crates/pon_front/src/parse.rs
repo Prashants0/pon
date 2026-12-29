@@ -873,14 +873,8 @@ impl<'a> Parser<'a> {
                         || self.lx.tok == T::Ident && (crate::item::prim(self.src(self.lx.start, self.lx.end)).is_none()
                             || self.lx.src.get(self.lx.end as usize..self.lx.end as usize + 2) == Some(b"::") && self.leads_qualified_cast())
                         || self.lx.tok == T::PathSep && self.leads_qualified_cast();
-                    let mut ty = if self.lx.tok == T::Underscore { self.lx.next(); NO_TY } else { self.ty(leads) };
+                    let ty = if self.lx.tok == T::Underscore { self.lx.next(); NO_TY } else { self.ty(leads) };
                     let end = self.lx.prev_end;
-                    if ty == BIG_TY && !self.types.last().is_some_and(|t| t.0.is_cast() || t.0.may_be_number()) {
-                        ty = ERR_TY;
-                        if let Some((_, at)) = self.types.pop() {
-                            self.soft("bad-cast", at.0, at.1, "`as` only converts to numbers, bool and char".into(), None);
-                        }
-                    }
                     let up = self.up(0, &[lhs]);
                     lhs = self.mk(K::Cast, ty, start, end, [lhs, (self.types.len() as u32).wrapping_sub(1), 0], up);
                     if matches!(self.lx.tok, T::Lt | T::Shl) && !self.fatal && !self.src(start, end).ends_with(b")") { self.cast_before_less(start, end) }

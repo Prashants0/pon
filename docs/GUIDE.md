@@ -80,7 +80,7 @@ or that a `use` is missing.
 | `use E::*` where another `E` stands further out or comes with a `*`, if this one was itself brought by a `*` or has `#[derive(..)]`: `ambiguous`, as in rustc | `use self::E::*` or `use crate::E::*` |
 | `use m::*` where `m` has a private type with `#[derive(..)]` and gets another of that name from a `*` | a `use` that writes out the names |
 | `use Option::Some as S`: the names `Some`, `None`, `Ok` and `Err` in a `use` | the names themselves; they are known everywhere |
-| `x as Name` where `Name` is another name of a reference, a `fn` pointer or a `Box`; for a number, `bool` or `char` it works | the type itself after `as`, or `let y: Name = x;` |
+| `x as Name` where `Name` is another name of a reference, a `fn` pointer or a `Box`, and `x as T` where `T` is no number, `bool`, `char` or pointer but the type that `x` has, as a tuple | the type itself after `as`, or `let y: Name = x;` |
 | `macro_rules!` | a function, a generic function or a trait; or the code itself |
 | `static mut`, `unsafe`, threads | functions; `&mut` for what changes |
 | `Cow` | `String`, `Vec<T>` |

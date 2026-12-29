@@ -1939,8 +1939,14 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
             self.p.nodes[id as usize].op = n.op;
             if n.op == ERR_TY && to != ERR {
                 let known = self.pointee(to).is_some() || self.tt.is_pointer(to) || self.tt.owner(to).is_some();
+                let from = self.expr(n.a, Exp::Has(to));
+                let from = self.res(from);
+                // A value can be given the type that it has.
+                let same = from == to || from == NEVER || self.tt.kind(to).is_some() && self.tt.kind(from) == self.tt.kind(to);
                 if known { self.report("unsupported", at, format!("`as` with another name for `{}` is not supported; write that type itself", self.show(to)), None) }
+                else if same { self.report("unsupported", at, format!("`as` with a type like `{}` is not supported; leave it out, or give the type in a `let`", self.show(to)), None) }
                 else { self.report("bad-cast", at, "`as` only converts to numbers, bool and char".into(), None) }
+                return ERR;
             }
         }
         if n.op == ERR_TY {

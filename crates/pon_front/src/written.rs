@@ -223,8 +223,6 @@ impl Type {
         let loose = |t: &Type| matches!(t, Type::Dyn(_) | Type::Slice(_) | Type::Str);
         match self { Type::Pointer(_) | Type::Ref(..) | Type::RefMut(..) => true, Type::Of(of) => matches!(&of.args[..], [t] if loose(t)) && matches!(last(&of.name), "Box" | "Rc" | "Weak"), _ => false }
     }
-    /// Could it be another name of a number?
-    pub fn may_be_number(&self) -> bool { matches!(self, Type::Named(_) | Type::Of(_) | Type::Assoc(_)) }
     /// Of how many types is it made?
     pub fn nodes(&self) -> usize { let mut n = 0; self.walk(&mut |_| n += 1); n }
     /// Do more than `left` types stand in each other in it?
@@ -341,8 +339,8 @@ pub fn goes_up(lx: &Lexer, before: &str) -> bool { lx.tok == T::Up && text(lx) =
 
 fn last_of(name: &str) -> &str { last(name) }
 /// A constant expression that can be read in any module: its names begin with `crate`. Or a name that means nothing
-/// here, and why, as `modules::explain` knows it.
-fn absolute(s: &str, (mods, home): (&Modules, u16), at: (u32, u32)) -> Result<String, (&'static str, String)> {
+/// here, and why, as `modules::explain` knows it. `this`: what `Self` is.
+fn absolute(s: &str, (mods, home): (&Modules, u16), this: Option<&str>, at: (u32, u32)) -> Result<String, (&'static str, String)> {
     let (mut lx, mut out, mut done) = (Lexer::new(s, false), String::new(), 0);
     lx.next();
     // `last`: the item that the last path leads to, of which something may follow as in `<Name>::LEN` or `Name::<i32>::LEN`.
@@ -363,7 +361,9 @@ fn absolute(s: &str, (mods, home): (&Modules, u16), at: (u32, u32)) -> Result<St
             T::Lt => { typed = false; open.push(last.take()) }
             T::Gt | T::Shr => for _ in 0..1 + (tok == T::Shr) as u8 { last = open.pop().flatten().or(last) },
             T::PathSep => {}
-            T::Ident if ahead == T::PathSep => { if let Some(of) = &last { hides(&format!("{of}::{}", shown(word)))? } last = None }
+            // Its name is put there later.
+            T::SelfType => (last, typed) = (this.map(Into::into), true),
+            T::Ident if ahead == T::PathSep => { if let Some(of) = &last { hides(&format!("{of}::{}", shown(word)))? } (last, typed) = (None, false) }
             T::Ident | T::Up | T::SelfValue if ahead != T::Dot => {
                 let mut end = lx.prev_end as usize;
                 while lx.tok == T::PathSep {
@@ -446,7 +446,8 @@ impl Scope<'_> {
         if let Some(i) = self.gen_.number(s) { return Len::Param(i) }
         let mut text = shown(s);
         if let Some(m) = self.mods {
-            match absolute(&text, m, at) {
+            let this = self.self_type();
+            match absolute(&text, m, this.as_ref().and_then(crate::modules::name_in), at) {
                 Ok(o) => text = o.into(),
                 // It may be a variable in there.
                 Err(("", n)) if text.contains("let ") || text.contains('|') => diags.push(diag("unsupported", at.0, at.1, format!("`{n}` is also a name at the root of the file; give the variable in this length another one"))),
