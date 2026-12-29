@@ -520,7 +520,7 @@ impl Lower<'_, '_, '_> {
         let t = self.ty(n.a);
         let signed = t == I128;
         let trap = !self.sigs.is_library();
-        let pos = self.pos(n.start);
+        let pos = self.pos_of(n);
         if n.op == 8 || n.op == 9 {
             let ap = self.eval128(n.a);
             let (s, ok) = self.shift_rhs_128(n.b, 128);
@@ -586,7 +586,7 @@ impl Lower<'_, '_, '_> {
             return self.deliver128(lo, hi, I128, to);
         }
         let ap = self.eval128(n.a);
-        let pos = self.pos(n.start);
+        let pos = self.pos_of(n);
         if !self.sigs.is_library() {
             self.guard_checked(|l| {
                 let (lo, hi) = l.load128(ap);
@@ -672,7 +672,7 @@ impl Lower<'_, '_, '_> {
         let t = self.ty(n.a);
         let signed = t == I128;
         let trap = !self.sigs.is_library();
-        let pos = self.pos(n.start);
+        let pos = self.pos_of(n);
         if n.op == 8 || n.op == 9 {
             let (place, s, ok) = if n.c != 0 {
                 let p = self.place(n.a, false);
@@ -731,7 +731,7 @@ impl Lower<'_, '_, '_> {
         let (t, result) = (self.ty(n.a), self.c.ty(id));
         let signed = t == I128;
         let arg = if n.c > 0 { self.p.extra[n.b as usize] } else { NONE };
-        let pos = self.pos(self.p.extra[n.b as usize - NAME + 2]);
+        let pos = self.pos(self.name_site(n));
         let ap = self.eval128(n.a);
         let ops = [BinOp::Add, BinOp::Sub, BinOp::Mul];
         let to_out = if to == To::Value { To::Nowhere } else { to };
@@ -1004,8 +1004,7 @@ impl Lower<'_, '_, '_> {
         let step = if h.step == NONE { None } else {
             let s = self.number(h.step, 0);
             let cond = self.compare_words(CmpOp::Ne, s, Held::Num(0));
-            let [_, _, at, ..] = std::array::from_fn::<u32, 5, _>(|i| self.p.extra[self.step_name(n, h) + i]);
-            let pos = self.pos(at);
+            let pos = self.pos(self.step_site(n, h));
             self.check_text(cond, "assertion failed: step != 0", pos);
             Some(s)
         };

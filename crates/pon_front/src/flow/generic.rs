@@ -27,11 +27,11 @@ pub(super) struct Bounds {
 /// lifetimes that are new ones for each call.
 pub(super) struct Signature { pub params: Vec<u32>, pub ret: Vec<u32>, types: (Tv, Tv) }
 
-/// Types of the library that only let go what they have when they go away: Rust says `#[may_dangle]` of what is in them.
-/// Every other one with an `impl Drop` may look at it.
-const LETS_GO: [&str; 5] = ["Box", "Rc", "Weak", "VecDeque", "BTreeMap"];
-/// Those that look at it in Rust, but have no `impl Drop` here.
-const LATE: [&str; 10] = ["BTreeSetIntoIter", "Drain", "DrainText", "DequeDrain", "HashDrain", "HashSetDrain", "ArrayIter", "BTreeIntoIter", "BTreeIntoKeys", "BTreeIntoValues"];
+/// These hold a value that their type parameters only lead to. Of those with a lifetime, what they hold is in their fields too:
+/// what they borrow is not theirs. The others may have only an address of what is theirs.
+const HOLDS: [&str; 3] = ["Peekable", "FlatMap", "Flatten"];
+/// Types of the library that say in Rust that they look at what they have when they go away.
+const LATE: [&str; 14] = ["Ref", "RefMut", "BufWriter", "BTreeSetIntoIter", "Drain", "DrainText", "DequeDrain", "HashDrain", "HashSetDrain", "PeekMut", "ArrayIter", "BTreeIntoIter", "BTreeIntoKeys", "BTreeIntoValues"];
 
 /// A bound that says that something has a trait.
 struct Given<'s> {
@@ -195,11 +195,7 @@ impl<'s> Flow<'_, '_, 's> {
             if s.marked() { return true }
             seen.push(t);
             let name = if is_std(s.sym) { self.tt.sigs.name(s.sym) } else { "" };
-            // In Rust this one has nothing.
-            if name == "Empty" { return false }
-            // Some of the library have only an address of what is theirs: then the type arguments say what that is.
-            LATE.contains(&name) || !name.is_empty() && s.custom & Known::Drop.bit() != 0 && !LETS_GO.contains(&name) || self.tt.fields_of(s).iter().any(|f| self.uses_late(f.ty, seen))
-                || !name.is_empty() && s.lives == 0 && s.args.iter().any(|a| self.uses_late(*a, seen))
+            LATE.contains(&name) || if name.is_empty() || s.lives > 0 || HOLDS.contains(&name) { self.tt.fields_of(s).iter().any(|f| self.uses_late(f.ty, seen)) } else { name != "Empty" && s.args.iter().any(|a| self.uses_late(*a, seen)) }
         } }
         let Some(d) = self.tt.get(t).filter(|_| !self.tt.is_ref(t)) else { return false };
         if d.kind.is_compound() { self.tt.parts_of(d).iter().any(|p| self.uses_late(*p, seen)) } else { self.uses_late(d.elem, seen) }

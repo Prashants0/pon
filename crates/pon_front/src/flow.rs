@@ -535,7 +535,7 @@ impl Flow<'_, '_, '_> {
 
     fn node(&self, id: u32) -> Node { self.p.nodes[id as usize] }
     fn span(&self, id: u32) -> (u32, u32) { let n = &self.p.nodes[id as usize]; (n.start, n.end) }
-    fn text(&self, (s, e): (u32, u32)) -> String { String::from_utf8_lossy(self.p.src(s, e)).into_owned() }
+    fn text(&self, (s, e): (u32, u32)) -> String { String::from_utf8_lossy(&self.p.piece(s, e)).into_owned() }
     fn is_place(&self, id: u32) -> bool { matches!(self.node(id).kind, K::Path | K::Field | K::Index | K::Deref) }
     fn is_ref(&self, id: u32) -> bool { self.tt.is_ref(self.c.ty(id)) }
     /// Is it a reference that a method made from its receiver, or the like?

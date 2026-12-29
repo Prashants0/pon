@@ -143,7 +143,7 @@ impl Checker<'_, '_, '_> {
         let fix = if n.c == 0 { insert(n.end - 1, &format!(" {arm} "), "add an arm for the rest") } else {
             let last = |k| self.p.extra[(n.b + 3 * (n.c - 1) + k) as usize];
             let first = self.p.pats[last(0) as usize].start;
-            let before = self.p.src(0, first);
+            let before = self.p.raw(0, first);
             let line = before.iter().rposition(|c| *c == b'\n').map_or(0, |i| i + 1);
             let own = before[line..].iter().all(u8::is_ascii_whitespace);
             let gap = if own { format!("\n{}", self.text((line as u32, first))) } else { " ".into() };

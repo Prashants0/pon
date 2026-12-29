@@ -101,11 +101,11 @@ An error with the code `unsupported` means that Rust has it but Pon does not yet
 
 | Works | Not yet |
 |---|---|
-| structs, enums, `match`, generics, traits, `dyn`, closures, iterators | macros of your own (`macro_rules!`) |
+| structs, enums, `match`, generics, traits, `dyn`, closures, iterators, `macro_rules!` | procedural macros |
 | ownership, borrowing and lifetimes, checked as in Rust | threads, `async`, `unsafe` |
 | `Vec`, `String`, `HashMap`, `BTreeMap`, `VecDeque`, `BinaryHeap`, `Rc`, `RefCell` | several files, packages |
-| all number types, formatting, `Result` and `?`, constants, modules in the file | networking |
-| files and folders, time, other programs, arguments, standard input and output, tests | Linux, Windows, Intel, the web |
+| all number types, formatting, `Result` and `?`, constants, modules in the file | `std::fs`, `std::time` |
+| arguments, standard input and output, tests | Linux, Windows, Intel, the web |
 
 Everything on the right is planned. A few things differ from Rust on purpose, for example that a panic runs no
 `drop`. [docs/GUIDE.md](docs/GUIDE.md) lists them, and what to write instead of what is missing.
@@ -148,7 +148,7 @@ hello.pon -> pon_front -> pon_ir -+-> pon_codegen ------------------------> pon_
 ./quick.sh                        # a quick sample of the tests, compared with rustc
 cargo test --workspace            # everything, which takes long
 python3 tools/suites.py 1/4       # one quarter of everything
-python3 tools/programs.py PON     # about 1,400 programs with the compiler PON and with rustc
+python3 tools/programs.py PON     # about 1,000 programs with the compiler PON and with rustc
 ```
 
 Every push runs all of this on GitHub, and random programs too. [programs/known.txt](programs/known.txt) lists the programs that

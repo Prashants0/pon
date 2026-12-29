@@ -124,7 +124,8 @@ impl Hunt {
 
     pub fn check(&mut self, src: &str, theirs: Option<&str>) -> Option<Result<Program, Vec<Diag>>> {
         self.tried += 1;
-        let ours = attempt(|| compile(src));
+        // `rustc --test` is asked about these too.
+        let ours = attempt(|| compile(src).and_then(|p| if has_tests(src) { compile_for_tests(src).map(|_| p) } else { Ok(p) }));
         if let Some(e) = theirs {
             let result = match &ours { Ok(Ok(_)) => "accepted", Ok(Err(d)) => d[0].code, Err(_) => "crash" };
             self.record(e, result);

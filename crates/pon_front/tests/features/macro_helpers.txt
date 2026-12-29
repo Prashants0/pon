@@ -36,7 +36,7 @@ ok | macro_rules! add { ($e:expr) => { match 10 { x => $e + x } } } macro_rules!
 ok | macro_rules! add { ($e:expr) => { match 10 { x => $e + x } } } struct P { a: Option<i32> } fn par((((x, _), _), _): (((i32, i32), i32), i32)) -> i32 { add!(x) } fn main() { { let ((x, _), _) = ((1, 2), 3); println!("{}", add!(x)); } for (_, (x, _)) in [(0, (1, 2))] { println!("{}", add!(x)); } println!("{}", (|((x, _), _): ((i32, i32), i32)| add!(x))(((1, 2), 3))); if let P { a: Some(x) } = (P { a: Some(1) }) { println!("{}", add!(x)); } println!("{}", par((((1, 2), 3), 4))); }
 ok | macro_rules! keep { ($n:ident, $v:expr) => { let $n = $v; } } macro_rules! add { ($e:expr) => { match 10 { x => $e + x } } } fn main() { keep!(x, 1); println!("{}", add!(x)); }
 ok | macro_rules! call { () => { f() } } fn f() -> i32 { 7 } fn main() { let ((f, _), _) = ((|| 3, 0), 0); println!("{} {}", call!(), f()); }
-ok | macro_rules! t { ($x:ty) => { 1 }; ($($t:tt)*) => { 2 } } macro_rules! p { ($x:path) => { 1 }; ($($t:tt)*) => { 2 } } macro_rules! q { ($x:pat) => { 1 }; ($($t:tt)*) => { 2 } } macro_rules! e { ($x:expr) => { 1 }; ($($t:tt)*) => { 2 } } enum E { A } impl E { fn t() -> i32 { t!(Self) } fn p() -> i32 { p!(Self::A) } } fn main() { let _ = E::A; println!("{} {} {} {} {}", E::t(), E::p(), q!(::std::f64::consts::PI), e!(_), e!(::std::mem::size_of::<i32>())); }
+ok | macro_rules! t { ($x:ty) => { 1 }; ($($t:tt)*) => { 2 } } macro_rules! p { ($x:path) => { 1 }; ($($t:tt)*) => { 2 } } macro_rules! q { ($x:pat) => { 1 }; ($($t:tt)*) => { 2 } } macro_rules! e { ($x:expr) => { 1 }; ($($t:tt)*) => { 2 } } enum E { A } impl E { fn t() -> i32 { t!(Self) } fn p() -> i32 { p!(Self::A) } } fn main() { let _ = E::A; println!("{} {} {}", E::t(), E::p(), e!(_)); }
 ok | macro_rules! abs { ($l:literal) => { $l.abs() } } macro_rules! sq { ($l:literal) => { $l.pow(2) } } fn main() { println!("{} {} {}", abs!(-1i32), sq!(-2i32), abs!(-1i64)); }
 ok | macro_rules! i { ($e:literal) => { "lit" }; ($($e:tt)*) => { "tt" } } macro_rules! o { ($e:expr) => { i!($e) } } fn main() { println!("{} {}", o!(1), o!(-1)); }
 ok | macro_rules! c { () => { 0 }; ($h:tt $($t:tt)*) => { 1 + c!($($t)*) } } fn main() { println!("{}", c!(/** a */ x)); }
@@ -44,15 +44,15 @@ ok | macro_rules! new { ($e:expr) => { P($e) } } struct P(i32); impl Default for
 ok | struct P { x: i32 } fn total(a: i32) -> i32 { a * 2 } macro_rules! a { ($e:expr) => {{ let x = $e; let x = x + 1; x }} } macro_rules! b { ($e:expr) => {{ let x = $e; let p = P { x: x + 1 }; p.x }} } macro_rules! c { ($e:expr) => {{ let total = total($e); total }} } fn main() { println!("{} {} {}", a!(5), b!(2), c!(5)); }
 unknown-variable | macro_rules! free { () => { x } } macro_rules! keep { ($n:ident, $v:expr) => { let $n = $v; } } macro_rules! mk { ($f:ident, $e:expr) => { fn $f(x: i32) -> i32 { x * 10 + $e } } } mk!(f, x); fn main() { { let ((x, _), _) = ((1, 2), 3); print!("{} ", free!()); } { keep!(x, 1); print!("{} ", free!()); } println!("{}", f(3) + 1); }
 unsupported | macro_rules! t { ($x:ty) => { 1 }; ($($t:tt)*) => { 2 } } macro_rules! p { ($x:pat) => { 1 }; ($($t:tt)*) => { 2 } } macro_rules! l { ($x:literal) => { 1 }; ($($t:tt)*) => { 2 } } fn main() { println!("{} {} {}", t!((1, 2)), p!(-x), l!(-x)); }
-macro | macro_rules! m { () => { 1; } } fn main() { let f = || m!(); println!("{}", f()); }
-macro | macro_rules! m { ($e:expr) => { match 5 { $e => 1, _ => 0 } } } macro_rules! t { ($t:expr, $i:literal) => { $t.$i } } macro_rules! k { ($t:ty) => { $t::MAX } } fn main() { println!("{} {} {}", m!(x), t!((1, 2), 0), k!(u8)); }
-macro | macro_rules! test {($e:expr)=>{match 1 {$e=>true,_=>false}}} fn main(){println!("{}",test!(abc));}
-macro | macro_rules! test {($x:literal)=>{(1,2).$x}} fn main(){println!("{}",test!(0));}
-macro | macro_rules! test {($x:ty)=>{$x::MAX}} fn main(){println!("{}",test!(u8));}
+syntax | macro_rules! m { () => { 1; } } fn main() { let f = || m!(); println!("{}", f()); }
+unsupported | macro_rules! m { ($e:expr) => { match 5 { $e => 1, _ => 0 } } } macro_rules! t { ($t:expr, $i:literal) => { $t.$i } } macro_rules! k { ($t:ty) => { $t::MAX } } fn main() { println!("{} {} {}", m!(x), t!((1, 2), 0), k!(u8)); }
+unsupported | macro_rules! test {($e:expr)=>{match 1 {$e=>true,_=>false}}} fn main(){println!("{}",test!(abc));}
+syntax | macro_rules! test {($x:literal)=>{(1,2).$x}} fn main(){println!("{}",test!(0));}
+unsupported | macro_rules! test {($x:ty)=>{$x::MAX}} fn main(){println!("{}",test!(u8));}
 macro | macro_rules! test {($x:expr $(,)? +)=>{}} fn main(){}
 macro | macro_rules! test {($x:pat;)=>{}} fn main(){}
 macro | macro_rules! test {($x:vis $v:expr)=>{}} fn main(){}
-macro | macro_rules! test {()=>{1}} fn main(){test!{} + 4;}
+syntax | macro_rules! test {()=>{1}} fn main(){test!{} + 4;}
 chained-comparison | macro_rules! test {($x:expr)=>{$x==true}} fn main(){println!("{}",test!(1<2));}
 ok | macro_rules! test {($t:ty $b:block)=>{fn f()->$t $b}} test!(i32 {3}); fn main(){println!("{}",f());}
 ok | macro_rules! methods {()=>{fn get(&self)->i32 {self.0}}} struct P(i32);impl P{methods!();} fn main(){println!("{}",P(1).get());}

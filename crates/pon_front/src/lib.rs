@@ -22,6 +22,7 @@ pub mod macros;
 mod library;
 mod list;
 mod lower;
+mod marks;
 mod modules;
 mod names;
 mod object;
@@ -301,7 +302,8 @@ fn owner(name: &str) -> &str { if name.ends_with('>') { "" } else { name.rfind("
 /// Names and declarations of all items. `SymId`s are never reused or changed by
 /// later `set` calls, so a daemon can keep one table for its whole life.
 pub struct Sigs {
-    origins: Option<Box<macros::hygiene::Table>>,
+    /// The text of the file is what macros made, see `marks`.
+    pub marked: bool,
     /// Those of the library come first, without a name here.
     syms: Vec<Sym>,
     /// Every name, one after another.
@@ -326,6 +328,8 @@ pub struct Sigs {
     known_impls_without: std::sync::OnceLock<instance::Impls>,
     /// How many traits and `impl` blocks are there only for tests.
     for_tests: u32,
+    /// See `see_tests`.
+    all_tests: bool,
 }
 struct Sym { start: u32, end: u32, hash: u32, order: u32, sig: Option<Sig>, is_test: bool, /** Is it known only to tests, or only in a function? */ testing: bool, inner: bool, helpers: Helpers, /** See `Sig::is_quiet`. */ quiet: bool }
 
@@ -364,7 +368,7 @@ impl Sigs {
         s
     }
     /// An empty table in which the numbers start at 0.
-    fn for_library() -> Self { Sigs { origins: None, syms: vec![], text: String::new(), slots: vec![], consts: 0, values: 0, impls: 0, imports: vec![], library: true, check_only: false, modules: None, made: Default::default(), known_impls: Default::default(), known_impls_without: Default::default(), for_tests: 0 } }
+    fn for_library() -> Self { Sigs { marked: false, syms: vec![], text: String::new(), slots: vec![], consts: 0, values: 0, impls: 0, imports: vec![], library: true, check_only: false, modules: None, made: Default::default(), known_impls: Default::default(), known_impls_without: Default::default(), for_tests: 0, all_tests: false } }
 
     /// Id for `name`, allocated on first use.
     pub fn intern(&mut self, name: &str) -> SymId {
@@ -457,7 +461,7 @@ impl Sigs {
         self.forget_plans();
     }
     /// Does what a function without `#[cfg(test)]` can use depend on whether it is a test?
-    pub(crate) fn sees_tests(&self, sym: SymId) -> bool { self.for_tests == 0 || is_std(sym) || self.syms.get(sym.0 as usize).is_none_or(|s| s.testing) }
+    pub(crate) fn sees_tests(&self, sym: SymId) -> bool { self.for_tests == 0 || self.all_tests || is_std(sym) || self.syms.get(sym.0 as usize).is_none_or(|s| s.testing) }
     /// Is it there only for tests?
     pub(crate) fn is_testing(&self, sym: SymId) -> bool { !is_std(sym) && self.syms.get(sym.0 as usize).is_some_and(|s| s.testing) }
     fn is_inner(&self, sym: SymId) -> bool { !is_std(sym) && self.syms.get(sym.0 as usize).is_some_and(|s| s.inner) }
@@ -517,6 +521,10 @@ impl Sigs {
     /// For a one-shot check whose lowered functions will never be emitted.
     /// A daemon keeps its functions for later builds and needs their positions.
     pub fn omit_call_sites(&mut self) { self.check_only = true }
+    /// Check ordinary functions as `rustc --test` does too: with the traits and `impl` blocks that are there only for tests.
+    pub fn see_tests(&mut self) { self.all_tests = true }
+    /// Are there any of those?
+    pub fn has_some_for_tests(&self) -> bool { self.for_tests > 0 }
     pub(crate) fn is_library(&self) -> bool { self.library }
 
     fn any_consts(&self) -> bool { self.consts > 0 }
@@ -717,6 +725,8 @@ impl TraitSig {
 /// Reports duplicate names, anything at top level that is not supported, and
 /// unbalanced braces.
 pub fn scan(src: &str) -> Result<Vec<Item>, Vec<Diag>> { scan::scan(src, false) }
+/// The same for what `macros::expand` made. `Sigs::marked` must say so too.
+pub fn scan_made(src: &str) -> Result<Vec<Item>, Vec<Diag>> { scan::scan_made(src, false, true) }
 
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Lowered {
@@ -958,7 +968,7 @@ fn lowered(text: &str, item: &Item, sigs: &Sigs) -> Result<Lowered, Vec<Diag>> {
 fn begin<'t>(text: &'t str, name: &'t str, sig: &Sig, sigs: &'t Sigs) -> (parse::Parser<'t>, Option<item::Start>, item::Attrs, u32) {
     let owner = Some(owner(name)).filter(|o| !o.is_empty());
     let mut p = parse::Parser::new(text, owner);
-    if let Some(table) = &sigs.origins { p.origins = table.get(name); }
+    p.lx.marked = sigs.marked;
     // The library is in none of the modules, whatever their names mean.
     let mods = sigs.at(name).filter(|_| !name.starts_with("::"));
     if let Sig::Fn(FnSig { generics: Some(g), .. }) = sig && let Some(a) = &g.around {

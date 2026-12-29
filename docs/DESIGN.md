@@ -369,6 +369,9 @@ If the header of an `impl` or a trait reaches a changed `use`, alias or constant
 the side before the edit and on that after it. Everything is redone if the first `mod`
 of a file appears or the last one goes, and for a few kinds of `impl` (`affected_by`).
 What a removed or changed item affects is asked for with the signatures from before the edit.
+`#[cfg(test)]` traits and `impl` blocks count only in tests for `check`, `run` and `build` (`Sigs::sees_tests`), but for all code in `rustc --test`.
+So `test` checks a file that has some a second time, in an engine of its own (`Engine::for_tests`) that sees them everywhere, and runs its code.
+That engine is brought up to date and reuses its code like the first, and remembers which tests passed.
 Quick code of library functions is made only for debug builds that run or are written, not by `check` or `--release`.
 While lowering, lists take the memory of earlier ones on the same thread (`list.rs`); they are always emptied first.
 The background process also keeps one process ready that has nothing to do yet: it gets the next
@@ -569,30 +572,32 @@ the name of the file.
 
 ## Declarative macros
 
-Switched off for users: `macro_rules!` is `unsupported` unless the variable `PON_OWN_MACROS` is set. Two reviews found
-programs that ran differently from Rust without a sign, because expansion makes text that is read again. It comes back
-when expansion hands the parser tokens that know where they come from. What follows describes the version that is off.
+`macros.rs` works on trees of tokens and hands the parser tokens, never text to be read again. A file without a macro of
+its own takes no other way than before: a search for `!` after certain words decides that.
 
-Before scanning items, look for a possible macro definition or a built-in
-that needs expansion. Skip top-level function bodies without a bang. Walk them in source order with a stack of visible definitions
-and expand outer calls first. Match arms in order. A fragment consumes a whole
-syntactic unit. Repetitions give captures one index per nesting level and use
-those same indices when emitting tokens. Keep expression operands grouped and
-mark their invisible delimiters so the parser can distinguish them from
-parentheses the author wrote. A side table records expansion origins for
-locals, labels and implicit format arguments. Substituted tokens retain their
-original context. Item names, fields and methods use their spelling alone.
+- **Reading.** The file becomes trees, in which a bracket holds what is in it. Bodies of functions without a `!` are left out.
+- **Matching** (`macros/rules.rs`) follows rustc's `macro_parser`: all ways through a pattern at once, and a fragment only when
+  no other way is left; more than one is an error. The real parser says where a fragment ends (`parse::fragment`). If
+  a token can begin a fragment and what follows is none, that is an error and no reason to try the next rule. What
+  Pon's parser does not know is `unsupported`, for the same reason.
+- **Output** goes into the text of the file in place of the call, as tokens with marks between them (`marks.rs`): groups
+  without brackets for fragments and calls, contexts, and which tokens are of the file. The parser takes a group as one thing of its kind.
+  So whatever is cut out of the text keeps all of that. Only the cold path of the lexer sees marks.
+- **Names.** Each expansion adds a mark to the tokens of the macro, so a context is a list of expansions. A name means a local with the
+  same context; where the macro was defined in the function, a `DEFINED` token says for which contexts the last mark goes
+  away there. Locals, labels and names in format strings compare in one function, `Parser::sees`. Items, fields and methods
+  compare by their spelling, as in Rust. Contexts are numbered in each function as they come, so that an edit elsewhere does not change it.
+- **Items in blocks.** Each expansion has its own `fn`, `const` or `static` in a block (`macros/inner.rs`). The file has them side by
+  side, so they get a number where the name is there more than once. If it is not sure what a name there means, it is refused.
+- **Places.** A table leads from each token back to the file; what a macro made has the place of the outermost call. The place of an
+  expression is joined from those of its parts while it is parsed, as in rustc (`parse/group.rs`): left side, operator, right side.
+  The first part that a macro made decides; if all are of the file, it is the first of them there. What was a `$x:ident`, a
+  `path` or a `block` counts as made by the macro, also a whole fragment on the left; an `expr`, `literal` or `tt` on the right
+  counts as what is in it. Without marks in the text nothing of this runs. `Map::positions` replaces the places in the IR and
+  `Map::report` those of errors. The engine compares places as well as text before it uses old code again.
 
-The engine keeps both the original source and the expansion with a map back to
-the caller. Diagnostics use original offsets. Runtime positions are relative
-to the original function. The ordinary item comparison sees expanded text, so
-changing a definition changes the items it generates and a change to one
-invocation leaves unrelated functions reusable. No expansion cache survives
-an edit independently of the source.
+Refused with a message: rules for attributes and `derive`, `${..}`, `$$`, `macro` 2.0, attributes before a call that change something,
+a macro that is only for tests and is called elsewhere, types and traits declared in a function by several expansions, names that Rust calls ambiguous, and too much or too deep expansion.
 
-Run `cargo test -p pon_front --test features -- --exact macros macro_helpers`
-for the tables. Run
-`cargo test -p pon_front --test macro_fragments -- --ignored --nocapture`
-to compare arm selection and refusals against rustc for every fragment kind.
-Use `cargo test -p pon --test e2e macro_oracle -- --ignored`
-for the separate debug and release comparisons with rustc.
+`cargo test -p pon_front --test features macro` runs the tables, `cargo test -p pon_front --test macro_fragments -- --ignored`
+compares for every kind of fragment which rule fits with rustc, and `cargo test -p pon --test e2e macro_oracle -- --ignored` compares runs.

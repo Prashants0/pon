@@ -304,7 +304,7 @@ impl<'p, 's> Checker<'_, 'p, 's> {
         let (q, name) = (if qe == IN_TYPES { &b""[..] } else { self.p.src(qs, qe) }, self.p.src(s, e));
         let simple = !self.sigs.has_uses() && self.p.uses.is_empty() && !q.contains(&b':') && !matches!(q, b"crate" | b"self" | b"super");
         if simple || self.tt.frame.std || qe == IN_TYPES { return (q.into(), name.into()) }
-        let mut whole = crate::written::path(self.p.src(if qe == 0 { s } else { qs }, e)).to_string();
+        let mut whole = crate::written::path(self.p.raw(if qe == 0 { s } else { qs }, e)).to_string();
         // The innermost block counts, and in it what is written out.
         let mut near: Vec<_> = self.p.uses.iter().filter(|u| (u.from..u.to).contains(&s)).collect();
         near.sort_by_key(|u| (std::cmp::Reverse(u.from), self.p.src(u.is.at.0, u.is.at.0 + 1) == b"*"));
@@ -531,12 +531,9 @@ impl<'p, 's> Checker<'_, 'p, 's> {
         let of_trait = std::str::from_utf8(name).is_ok_and(of_a_trait);
         if !of_trait || is_float_ty(t) && matches!(name, b"max" | b"min" | b"clamp") || !self.sigs.has_impls() || !self.sigs.own_traits_with(std::str::from_utf8(name).unwrap_or(""), self.tt.tests) { return false }
         let Some((of, _)) = self.of_traits(t, name, s).into_iter().find(|a| !is_std(a.0)) else { return false };
-        self.both(name, of, (s, e));
-        true
-    }
-    fn both(&mut self, name: &[u8], of: SymId, at: (u32, u32)) {
         let m = format!("`{0}` is a function of the trait `{1}` and of one of the standard library, which this type both has; write which one, as in `{1}::{0}(..)`", String::from_utf8_lossy(name), self.sigs.name(of));
-        self.report("ambiguous-method", at, m, None);
+        self.report("ambiguous-method", (s, e), m, None);
+        true
     }
     fn ambiguous(&mut self, name: &[u8], a: SymId, b: SymId, at: (u32, u32)) {
         let m = format!("`{}` is a function of the traits `{}` and `{}`, which this type both has; write which one, as in `Trait::{0}(..)`", String::from_utf8_lossy(name), self.sigs.name(a), self.sigs.name(b));
@@ -817,24 +814,6 @@ impl<'p, 's> Checker<'_, 'p, 's> {
             builtin::Takes::Change | builtin::Takes::ChangeSlice => kind == Some(Kind::RefMut),
         }
     }
-    /// Is this built-in method of a type one of a trait in Rust?
-    fn of_trait(&self, t: Tv, name: &[u8]) -> bool { std::str::from_utf8(name).is_ok_and(of_a_trait) && !(is_float_ty(t) && matches!(name, b"max" | b"min" | b"clamp")) }
-    /// Has the type a method of this name from a trait of the standard library, which is not in Pon, for this receiver?
-    fn shares(&mut self, t: Tv, name: &[u8], borrow: Option<Kind>) -> bool {
-        let (kind, to) = match (borrow, self.pointee(t)) { (None, Some((k, to))) => (Some(k), to), _ => (borrow, t) };
-        if name == b"as_mut" { return kind == Some(Kind::RefMut) && (to == STR || matches!(self.tt.kind(to), Some(Kind::Vec | Kind::String | Kind::Array | Kind::Slice))) }
-        if !self.of_trait(to, name) || !self.builtin_receiver(t, name, borrow) { return false }
-        let known = match name {
-            b"clone" => Known::Clone,
-            b"eq" | b"ne" => Known::PartialEq,
-            b"to_string" => Known::Display,
-            b"to_owned" => { if self.tt.is_unsized(to) { return true } Known::Clone }
-            b"cmp" | b"max" | b"min" | b"clamp" => Known::Ord,
-            _ => Known::PartialOrd,
-        };
-        let args = vec![to; 1 + matches!(known, Known::PartialEq | Known::PartialOrd) as usize];
-        !matches!(self.tt.attempt(|tt| tt.ask(&Trait { of: crate::instance::known_sym(known as usize), args }, 0)), Answer::No)
-    }
     /// Has the list or text itself this, and not only the slice or `str` in it?
     fn is_own_op(&self, t: Tv, op: u8) -> bool {
         let m = &builtin::METHODS[op as usize];
@@ -888,9 +867,7 @@ impl<'p, 's> Checker<'_, 'p, 's> {
             for borrow in [None, Some(Kind::Ref), Some(Kind::RefMut)] {
                 if let Some((sym, f, env)) = &own && form(f) == borrow { return Some(Pick { callee: Callee { sym: *sym, f, env: env.clone(), says: vec![] }, stars, borrow }) }
                 // A built-in one of the type itself goes before those of traits.
-                // But one that is of a trait in Rust is there together with them, if the type has that.
-                let shared = ours && self.shares(u, name, borrow);
-                if ours && !shared && self.builtin_receiver(u, name, borrow) && !self.of_trait(u, name) { return None }
+                if ours && self.builtin_receiver(u, name, borrow) { return None }
                 // One of a `T` that takes a `&T` is also there for the `&T`.
                 if borrow.is_none() && !traits.is_empty() && let Some((kind, to)) = self.pointee(u)
                     && let Some((sym, env)) = self.own_function(to, name)
@@ -933,10 +910,6 @@ impl<'p, 's> Checker<'_, 'p, 's> {
                         break;
                     }
                     if found.is_none() || given { found = Some((Pick { callee: Callee { sym, f, env: args, says: vec![] }, stars, borrow }, trait_)) }
-                }
-                if shared {
-                    if let Some((_, of)) = found && !is_std(of) { self.both(name, of, at) }
-                    return None;
                 }
                 if let Some((pick, of)) = found {
                     if own.is_none() && !(is_std(of) && self.tt.as_struct(u).is_some()) && self.lacks(u, name, false) { self.lacking(u, name, of, at); return None }

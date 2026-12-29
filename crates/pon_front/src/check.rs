@@ -315,7 +315,7 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
 
     fn node(&self, n: u32) -> Node { self.p.nodes[n as usize] }
     fn span(&self, n: u32) -> (u32, u32) { let n = &self.p.nodes[n as usize]; (n.start, n.end) }
-    fn text(&self, (s, e): (u32, u32)) -> String { String::from_utf8_lossy(self.p.src(s, e)).into_owned() }
+    fn text(&self, (s, e): (u32, u32)) -> String { String::from_utf8_lossy(&self.p.piece(s, e)).into_owned() }
     /// A name that means nothing here, from which `modules::explain` sees why.
     fn unknown(&self, name @ [qs, qe, s, e, _]: [u32; NAME]) -> String {
         let (of, last) = self.real(name);
@@ -500,7 +500,7 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
 
     /// A literal that `.0` makes a decimal number.
     fn plain_number(&self, n: Node) -> bool {
-        n.kind == K::Lit && n.op == NO_TY && self.p.src(n.start, n.end).iter().all(|c| c.is_ascii_digit() || *c == b'_')
+        n.kind == K::Lit && n.op == NO_TY && self.p.raw(n.start, n.end).iter().all(|c| c.is_ascii_digit() || *c == b'_')
     }
 
     /// Replace a node by a cast of it. `operand`: it sits beside an operator.
@@ -585,7 +585,7 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
             let n = self.node(last);
             let t = self.res(self.c.tys[last as usize]);
             let fits = t == self.ret || self.is_int_var(t) && is_int_ty(self.ret) || self.is_float(t) && self.is_float(self.ret);
-            let rest = &self.p.src(0, b.end)[n.end as usize..];
+            let rest = &self.p.raw(0, b.end)[n.end as usize..];
             if n.kind != K::Let && n.flags & SEMI != 0 && fits && rest.starts_with(b";") {
                 fix = Some(Fix { description: "remove `;`".into(), start: n.end, end: n.end + 1, replacement: String::new() });
             }
@@ -634,7 +634,8 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
             let n = &self.p.nodes[id as usize];
             if n.kind == K::Float {
                 if self.res(self.c.tys[id as usize]) == F32 {
-                    let mut s = self.p.src(n.start, n.end).trim_ascii();
+                    let text = self.p.piece(n.start, n.end);
+                    let mut s = text.trim_ascii();
                     while let Some(r) = s.strip_prefix(b"(").and_then(|r| r.strip_suffix(b")")) {
                         s = r.trim_ascii();
                     }
@@ -790,17 +791,19 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
     }
 
     fn declare(&mut self, name: (u32, u32), hash: u32, ty: Tv, mutable: bool, init: bool) -> u32 {
-        if self.sigs.any_consts() && !self.tt.frame.std && let Some((_, Sig::Const(_))) = self.global([0, 0, name.0, name.1, hash]) {
+        // A parameter can be a pattern, whose names come later.
+        let is_name = |s: &[u8]| s.iter().all(|c| *c == b'_' || *c >= 0x80 || c.is_ascii_alphanumeric());
+        if self.sigs.any_consts() && !self.tt.frame.std && is_name(self.p.raw(name.0, name.1)) && let Some((_, Sig::Const(_))) = self.global([0, 0, name.0, name.1, hash]) {
             let m = format!("`{}` is a constant or static, so a variable cannot have this name", self.text(name));
             self.report("reserved-name", name, m, None);
         }
-        if let Some(g) = self.tt.frame.of.and_then(|f| self.tt.generics_of(f)) && g.number(self.p.src(name.0, name.1)).is_some() {
+        if let Some(g) = self.tt.frame.of.and_then(|f| self.tt.generics_of(f)) && g.number(self.p.raw(name.0, name.1)).is_some() {
             self.report("reserved-name", name, format!("`{}` is a parameter that is a number, so a variable cannot have this name", self.text(name)), None);
         }
         let seen = !(self.sigs.any_values() || self.sigs.has_uses() || !self.p.uses.is_empty()) || self.tt.frame.std || self.is_variable(name, hash, ty, mutable);
         let i = self.c.decls.len() as u32;
         // One that stands for a whole pattern is as good as the value itself.
-        let mutable = mutable || !self.p.src(name.0, name.1).iter().all(|c| crate::lex::is_ident(*c));
+        let mutable = mutable || !self.p.raw(name.0, name.1).iter().all(|c| crate::lex::is_ident(*c));
         self.c.decls.push(Decl { start: name.0, end: name.1, hash, ty, mutable, init, mem: false, fixed: false });
         if seen { self.scope.push(i) }
         i
@@ -809,10 +812,11 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
     /// The innermost declaration of a name.
     #[inline]
     fn find(&self, start: u32, end: u32, hash: u32) -> Option<u32> {
-        let name = self.p.src(start, end);
+        // A whole pattern, where that stands for the value.
+        let name = self.p.raw(start, end);
         let i = self.scope.iter().rev().copied().find(|&i| {
             let d = &self.c.decls[i as usize];
-            d.hash == hash && self.p.src(d.start, d.end) == name && self.p.sees(start, d.start)
+            d.hash == hash && self.p.raw(d.start, d.end) == name && self.p.sees(start, d.start)
         })?;
         if self.p.uses.is_empty() && self.p.inner.is_empty() && self.p.homes.is_empty() || !self.is_hidden(self.c.decls[i as usize].start, (start, end)) { Some(i) } else { None }
     }
@@ -821,7 +825,7 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
     #[cold]
     #[inline(never)]
     fn is_hidden(&self, decl: u32, at: (u32, u32)) -> bool {
-        let name = self.p.src(at.0, at.1);
+        let name = self.p.raw(at.0, at.1);
         let between = |from, to| (from..to).contains(&at.0) && !(from..to).contains(&decl);
         if let Some((m, _)) = self.tt.modules() { return std::str::from_utf8(name).is_ok_and(|name| self.p.homes.iter().any(|h| between(h.0, h.1) && m.named(h.2, name, Space::Value).is_some())) }
         let is_value = |s: &Sig| match s { Sig::Fn(_) | Sig::Const(_) => true, Sig::Struct(s) => s.variants.is_none() && s.form != crate::Form::Named, _ => false };
@@ -1328,9 +1332,9 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
         }
         let near = suggest(name, self.scope.iter().rev().map(|&d| {
             let d = &self.c.decls[d as usize];
-            self.p.src(d.start, d.end)
+            self.p.raw(d.start, d.end)
         }).chain(self.sigs.names(|s| matches!(s, Sig::Const(_)))));
-        let near = near.filter(|n| self.tt.is_near(n) || self.scope.iter().any(|&d| { let d = &self.c.decls[d as usize]; self.p.src(d.start, d.end) == n.as_bytes() }));
+        let near = near.filter(|n| self.tt.is_near(n) || self.scope.iter().any(|&d| { let d = &self.c.decls[d as usize]; self.p.raw(d.start, d.end) == n.as_bytes() }));
         let msg = format!("there is no variable `{}` here", self.unknown(path));
         self.report("unknown-variable", at, msg, near.map(|s| use_instead(at, s)));
         ERR
@@ -1340,7 +1344,7 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
     /// this `impl`, if there is one of that name.
     fn inside(&self, name: &[u8], call: bool) -> Option<&'static str> {
         let owner = self.p.scope.owner?;
-        let this = self.scope.iter().any(|&d| { let d = self.c.decls[d as usize]; self.p.src(d.start, d.end) == b"self" });
+        let this = self.scope.iter().any(|&d| { let d = self.c.decls[d as usize]; self.p.raw(d.start, d.end) == b"self" });
         if let Some((_, Sig::Struct(s))) = self.sigs.lookup(owner) && this && !call && s.fields.iter().any(|f| f.name.as_bytes() == name) {
             return Some("self.");
         }
@@ -2573,7 +2577,7 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
             // Name the likely mistake.
             let hidden = |d: &pon_ir::Diag| d.code == "unknown-variable" && self.scope.iter().any(|&v| {
                 let v = &self.c.decls[v as usize];
-                self.p.src(v.start, v.end) == self.p.src(d.start, d.end)
+                self.p.raw(v.start, v.end) == self.p.raw(d.start, d.end)
             });
             if let Some(i) = (before..self.p.diags.len()).find(|&i| hidden(&self.p.diags[i])) {
                 let d = &mut self.p.diags[i];
@@ -2587,7 +2591,8 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
             Ok(v) => Some(closed_len(v)),
             Err((code, ..)) if code == "unsupported" && !self.is_template => {
                 let owner = self.p.scope.owner.unwrap_or("");
-                match consts::ran(self.tt, &self.text((n.start, n.end)), USIZE, (owner, crate::instance::NOBODY)) {
+                // It is read again, so the contexts of its names matter.
+                match consts::ran(self.tt, &String::from_utf8_lossy(self.p.raw(n.start, n.end)), USIZE, (owner, crate::instance::NOBODY)) {
                     Ok(v) => Some(closed_len(self.tt.keep_tree(USIZE, &v))),
                     Err((diags, t)) => {
                         for d in diags { self.report(d.code, (n.start + d.start, n.start + d.end), d.message, None) }
@@ -2859,8 +2864,8 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
         // Unsigned numbers have no `abs`.
         if op == Some(builtin::INT_ABS) && is_int_ty(t) && !limit(t).1 { op = None }
         match op {
-            // These are also there for references, and then want one.
-            Some(op) if matches!(op, builtin::MIN | builtin::MAX) && self.tt.is_ref(whole) => {
+            // These are also there for references, and then want one. Not to floats, which are not `Ord`.
+            Some(op) if matches!(op, builtin::MIN | builtin::MAX) && self.tt.is_ref(whole) && !is_float_ty(t) => {
                 let n = self.node(n.a);
                 let fix = Fix { description: "use the number itself".into(), start: n.start, end: n.end, replacement: format!("(*{})", self.text((n.start, n.end))) };
                 self.report("type-mismatch", at, format!("`{}` of a reference compares references; use the number that it refers to", self.text(at)), (n.kind == K::Path).then_some(fix));
@@ -2960,7 +2965,7 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
         let mut fix = None;
         let hint = |at, text: &str| Some(insert(at, text, "say which number type"));
         if matches!(n.kind, K::Lit | K::Float) && n.flags & PAREN == 0 {
-            if self.p.src(n.start, n.end).last().is_some_and(u8::is_ascii_digit) { fix = hint(n.end, ty) }
+            if self.p.raw(n.start, n.end).last().is_some_and(u8::is_ascii_digit) { fix = hint(n.end, ty) }
         } else if n.kind == K::Path && n.c != NONE && !whole {
             let d = self.c.decls[n.c as usize];
             let declares = |l: &&Node| l.kind == K::Let && l.op == NO_TY && self.p.extra[l.a as usize] == d.start;
@@ -4111,8 +4116,7 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
             let t = self.print_type(a, k);
             if t == ERR || t == NEVER { continue }
             let digits = spec.digits.is_some() && spec == Spec { digits: spec.digits, ..Spec::default() } && self.is_float(t);
-            // A 128-bit integer is written by several blocks.
-            self.heavy |= is_128_ty(t) || !(spec.is_plain() && t != UNIT && (!self.tt.is_ref(t) && t < STRUCT || self.is_text(t)) || digits);
+            self.heavy |= !(spec.is_plain() && t != UNIT && (!self.tt.is_ref(t) && t < STRUCT || self.is_text(t)) || digits);
             let count = self.p.diags.len();
             self.printable(self.span(a), t, &spec);
             if self.p.diags.len() > count && spec.is_plain() && self.tt.is_debug(&self.tt.vars, t) {
@@ -4147,9 +4151,9 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
     /// there is only one.
     #[cold]
     fn braces(&self, n: Node, a: (u32, u32)) -> Option<u32> {
-        let text = self.p.src(n.start, n.end);
-        let after = |at: u32| self.p.src(at, at + 1) == b"}";
-        if self.p.src(a.0 - 1, a.0) == b"{" && after(a.1) { return Some(a.1) }
+        let text = self.p.raw(n.start, n.end);
+        let after = |at: u32| self.p.raw(at, at + 1) == b"}";
+        if self.p.raw(a.0 - 1, a.0) == b"{" && after(a.1) { return Some(a.1) }
         let mut found = text.windows(2).enumerate().filter(|(_, w)| *w == b"{}").map(|(i, _)| n.start + i as u32 + 1);
         found.next().filter(|_| found.next().is_none())
     }

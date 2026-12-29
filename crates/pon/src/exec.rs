@@ -110,7 +110,7 @@ pub fn execute(
             return Step::Done(errors(req, &[d], good, times));
         }
     };
-    let compile_debug = !req.release && req.cmd != Cmd::Check;
+    let compile_debug = !req.release && req.cmd != Cmd::Check && !(req.cmd == Cmd::Test && engine.for_tests.is_some());
     let Stats { total, redone, scan_ns, compile_ns } = engine.update_file(src, compile_debug, &req.file);
     times.add("scan", Duration::from_nanos(scan_ns));
     times.add("compile", Duration::from_nanos(compile_ns));
@@ -122,13 +122,25 @@ pub fn execute(
         let src = engine.source();
         return Step::Done(errors(req, &diags, src, times));
     }
+    if req.cmd == Cmd::Test && engine.needs_another() {
+        let (engine, Stats { total, redone, scan_ns, compile_ns }) = engine.for_tests(&req.file);
+        times.add("compile for tests", Duration::from_nanos(scan_ns + compile_ns));
+        let _ = write!(times.text, " ({redone} of {total} functions)");
+        let mut diags = engine.diags();
+        if !diags.is_empty() {
+            for d in &mut diags { d.message.push_str(" (this is so only for `test`, where all code sees the traits and `impl` blocks with `#[cfg(test)]`)") }
+            return Step::Done(errors(req, &diags, engine.source(), times));
+        }
+        engine.ensure_debug_code();
+        return Step::Test(TestRun::new(engine, true, req, times));
+    }
 
     if req.release && let Some(main) = engine.main() {
         let t = Instant::now();
         let n = engine.optimize(main);
         times.add("optimize", t.elapsed());
         let _ = write!(times.text, " ({n} functions)");
-    } else if compile_debug {
+    } else if compile_debug || req.cmd == Cmd::Test {
         engine.ensure_debug_code();
     }
     let t = Instant::now();
@@ -137,7 +149,7 @@ pub fn execute(
             let err = if req.json { String::new() } else { format!("ok: {total} function{} checked\n", plural(total)) };
             Step::Done(Done { err: err + &times.finish(), ..Done::default() })
         }
-        Cmd::Test => Step::Test(TestRun::new(engine, req, times)),
+        Cmd::Test => Step::Test(TestRun::new(engine, false, req, times)),
         Cmd::Build => {
             let main = engine.main().expect("`main` was checked above");
             match engine.with_program(main, req.release, &req.file, runtime(req.target), |p, nums| pon_link::link(p, Some(&engine.labels(nums)), req.target)) {
@@ -336,6 +348,8 @@ pub struct TestRun {
     snapshot: Snapshot,
     /// Identifies the code being tested, for `Engine::record_pass`.
     pub generation: u64,
+    /// Did `Engine::for_tests` make it?
+    pub another: bool,
     file: String,
     json: bool,
     limit: Duration,
@@ -351,12 +365,12 @@ pub struct TestRun {
 }
 
 impl TestRun {
-    fn new(engine: &mut Engine<Real>, req: &Request, times: Times) -> TestRun {
+    fn new(engine: &mut Engine<Real>, another: bool, req: &Request, times: Times) -> TestRun {
         let mut tests = engine.tests();
         let all = tests.len();
         tests.retain(|t| !t.cached || t.expects.ignored);
         TestRun {
-            snapshot: engine.snapshot(false), generation: engine.generation(),
+            snapshot: engine.snapshot(false), generation: engine.generation(), another,
             file: req.file.clone(), json: req.json, limit: req.limit, times,
             outcomes: tests.iter().map(|_| None).collect(), skipped: all - tests.len(),
             tests, next: 0, running: vec![], began: Instant::now(), null: None,
