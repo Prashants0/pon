@@ -341,6 +341,10 @@ impl Checker<'_, '_, '_> {
         }
         let ways = self.count_ways(t);
         if ways.is_some() || rows.iter().any(|r| matches!(r[0], Q::Parts(..))) {
+            // Ordering is non-exhaustive outside the standard library.
+            if let Some(s) = self.tt.as_struct(t) && crate::is_std(s.sym) && self.sigs.name(s.sym) == "AtomicOrdering" {
+                return with("_".into(), self.missing(rest, &others(), steps)).collect();
+            }
             let mut used = vec![false; ways.unwrap_or(1) as usize];
             for r in rows { if let Q::Parts(w, _) = r[0] { used[*w as usize] = true } }
             let mut unused = None;

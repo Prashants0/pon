@@ -775,9 +775,10 @@ impl Lower<'_, '_, '_> {
         let (equal, pos) = (n.op == CMP, self.pos(n.start));
         if n.c == NONE { self.later(bad, Rest::Unequal(Box::new(sides), equal, pos)) } else {
             self.place_label(bad);
-            let base = self.drops.len();
+            let (base, floor) = self.scope();
             self.unequal(sides, equal, n.c, pos);
             self.drops.truncate(base);
+            self.floor = floor;
         }
         self.place_label(ok);
     }

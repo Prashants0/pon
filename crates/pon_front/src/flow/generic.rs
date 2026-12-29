@@ -8,7 +8,7 @@ use super::*;
 use crate::instance::{self, is_std};
 use crate::traits::{Answer, Reason, Trait};
 use crate::types::Kind as T;
-use crate::written::{ANON, Around, LINK, Bound, TraitRef};
+use crate::written::{ANON, Around, Bound, LINK, STATIC, TraitRef};
 
 /// How deeply implementations are followed that need others.
 const MAX_DEPTH: u32 = 12;
@@ -52,6 +52,28 @@ impl<'s> Flow<'_, '_, 's> {
             for r in run { self.l.flow(r, l, n.at) }
         }
     }
+    /// What is known to last for ever, because a trait that it has says so.
+    pub(super) fn promised(&mut self, at: (u32, u32)) {
+        for i in 0..self.tt.params.len() {
+            let this = PARAM + i as Tv;
+            let mut all: Vec<Trait> = vec![];
+            for b in self.tt.frame.bounds {
+                if self.tt.resolve_unsized(&b.ty).is_ok_and(|t| self.tt.same(t, this)) && let Ok((is, _)) = self.tt.trait_ref(this, &b.of) { all.push(is) }
+            }
+            let mut ever = false;
+            if let Some((by, own)) = self.tt.params[i].of.clone() && let Some(a) = self.tt.trait_sig(by.of).and_then(|t| t.assoc.iter().find(|a| a.name == own)) {
+                ever = a.lives.contains(&STATIC);
+                all.extend(self.tt.inside(by.of, by.args.clone(), |tt| a.bounds.iter().filter_map(|b| Some(tt.trait_ref(this, b).ok()?.0)).collect::<Vec<_>>()));
+            }
+            let mut next = 0;
+            while !ever && let Some(is) = all.get(next).cloned() {
+                ever = self.tt.trait_sig(is.of).is_some_and(|t| t.around.gen_.lasting.contains(&(Type::Param(0), STATIC)));
+                for s in self.tt.supers(&is) { if !all.contains(&s) { all.push(s) } }
+                next += 1;
+            }
+            if ever { self.l.flow(self.rigid[i], ALWAYS, at) }
+        }
+    }
     /// See `fits`.
     pub(super) fn fits_trait(&mut self, around: &Around, of: &TraitRef, assoc: &[(Box<str>, Type)], at: (u32, u32)) -> bool {
         self.l.region(NONE);
@@ -65,6 +87,7 @@ impl<'s> Flow<'_, '_, 's> {
         // The types in the header are well formed for whoever uses it.
         let n = Names { of: self.sym, env: &env, named: &named, types: &types, calls: false, anon: Anon::New, sound: true, at: (0, 0), hidden: None };
         self.outlive(Some(g), n);
+        self.promised((0, 0));
         let (this, mut run) = (self.in_place(&around.this, n), vec![]);
         self.annotate(&around.this, this, n, &mut run);
         let Ok((is, _)) = self.tt.inside(self.sym, env.clone(), |tt| tt.trait_ref(this, of)) else { return true };
@@ -79,7 +102,10 @@ impl<'s> Flow<'_, '_, 's> {
             let mut run = vec![];
             self.annotate(ty, ERR, Names { at, ..n }, &mut run);
             let this = Type::Assoc(Box::new((Type::Param(0), None, name.clone())));
-            for b in t.assoc.iter().filter(|a| a.name == *name).flat_map(|a| &a.bounds) { self.holds(&this, b, theirs, 0) }
+            for a in t.assoc.iter().filter(|a| a.name == *name) {
+                for b in &a.bounds { self.holds(&this, b, theirs, 0) }
+                for l in &a.lives { let l = self.life(*l, theirs.named); for r in &run { self.l.flow(*r, l, at) } }
+            }
         }
         self.diags.is_empty() && self.l.all_allowed()
     }
@@ -570,7 +596,7 @@ impl<'s> Flow<'_, '_, 's> {
             }
             Type::Ref(l, inner) | Type::RefMut(l, inner) => {
                 life(self, *l, run);
-                if let Type::Dyn(of) = &**inner && of.1 == LINK { return self.meet(&Type::Dyn(Box::new((of.0.clone(), *l))), args[0], run, found) }
+                if let Type::Dyn(of) = &**inner && of.1 == LINK { return self.meet(&Type::Dyn(Box::new((of.0.clone(), *l, of.2.clone()))), args[0], run, found) }
                 vec![inner]
             }
             Type::Slice(t) | Type::Vec(t) | Type::Option(t) => vec![t],
@@ -654,9 +680,11 @@ impl<'s> Flow<'_, '_, 's> {
     /// The reference or `Box` `n.a` with the regions `v` as one to a `dyn`, which is the node `id`.
     pub(super) fn objected(&mut self, id: u32, n: Node, v: Val) -> Val {
         let (from, t, at) = (self.c.ty(n.a), self.c.ty(id), self.span(id));
+        // An array that becomes a slice keeps all that is in it.
+        if self.tt.owner(t).is_some_and(|o| !self.tt.is_object(o.1)) { return v }
         let to = self.fresh(t, NONE);
         let [mut has, mut want] = [v, to].map(|v| self.regions_of(v).to_vec());
-        let inner = |f: &Self, t: Tv| f.tt.vars.settle(f.tt.boxed(t).unwrap_or_else(|| f.behind_type(t)));
+        let inner = |f: &Self, t: Tv| f.tt.vars.settle(f.tt.owner(t).map_or_else(|| f.behind_type(t), |o| o.1));
         let (x, o) = (inner(self, from), inner(self, t));
         if self.tt.is_ref(t) {
             self.l.flow(has[0], want[0], at);

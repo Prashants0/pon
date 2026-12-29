@@ -157,7 +157,7 @@ pub trait Borrow<T: ?Sized> { fn borrow(&self) -> &T; }
 impl<T: ?Sized> Borrow<T> for T { fn borrow(&self) -> &T { self } }
 impl<T: ?Sized> Borrow<T> for &T { fn borrow(&self) -> &T { *self } }
 impl<T: ?Sized> Borrow<T> for &mut T { fn borrow(&self) -> &T { *self } }
-impl<T> Borrow<T> for Box<T> { fn borrow(&self) -> &T { &**self } }
+impl<T: ?Sized> Borrow<T> for Box<T> { fn borrow(&self) -> &T { &**self } }
 impl Borrow<str> for String { fn borrow(&self) -> &str { self.as_str() } }
 impl<T> Borrow<[T]> for Vec<T> { fn borrow(&self) -> &[T] { &self[..] } }
 impl<T, const N: usize> Borrow<[T]> for [T; N] { fn borrow(&self) -> &[T] { &self[..] } }
@@ -1274,6 +1274,15 @@ impl<T> VecDeque<T> {
         free(at);
         (to, cap)
     }
+    /// Take all of `more`. Rust asks how many come once at the start and when there is no room.
+    fn take_in<I: Iterator<Item = T>>(&mut self, mut more: I) {
+        let mut ask = true;
+        if kind_of::<I>() & 1 != 0 { self.reserve(more.size_hint().0) }
+        while let Some(x) = more.next() {
+            if kind_of::<I>() & 1 == 0 && (ask || elem_size::<T>() > 0 && self.len == self.cap) { ask = false; self.reserve(more.size_hint().0.saturating_add(1)) }
+            self.push_back(x)
+        }
+    }
     /// Where the element `i` is, or would be.
     fn spot(&self, i: usize) -> usize { if elem_size::<T>() == 0 { 8 } else { self.at + (self.head + i & self.cap - 1) * step::<T>() } }
     pub fn push_back(&mut self, x: T) {
@@ -1432,16 +1441,23 @@ impl<'a, T> IntoIterator for &'a VecDeque<T> { type Item = &'a T; type IntoIter 
 impl<'a, T> IntoIterator for &'a mut VecDeque<T> { type Item = &'a mut T; type IntoIter = DequeIterMut<'a, T>; fn into_iter(self) -> DequeIterMut<'a, T> { self.iter_mut() } }
 impl<T> FromIterator<T> for VecDeque<T> {
     fn from_iter<I: IntoIterator<Item = T>>(from: I) -> VecDeque<T> {
-        let mut from = from.into_iter();
-        let Some(first) = from.next() else { return VecDeque::new() };
-        let mut d = VecDeque::with_capacity(from.size_hint().0.saturating_add(1));
-        d.push_back(first);
-        d.extend(from);
+        // As in Rust, a Vec takes what comes if nobody knows how many.
+        if kind_of::<I::IntoIter>() & 1 == 0 { return from.into_iter().collect::<Vec<T>>().into() }
+        let mut d = VecDeque::new();
+        d.take_in(from.into_iter());
         d
     }
 }
-impl<T> From<Vec<T>> for VecDeque<T> { fn from(all: Vec<T>) -> VecDeque<T> { all.into_iter().collect() } }
+impl<T> From<Vec<T>> for VecDeque<T> {
+    fn from(mut all: Vec<T>) -> VecDeque<T> {
+        let (mut d, n) = (VecDeque::with_capacity(all.len()), all.len());
+        memcpy(d.at, load_usize(address(&all)), n * elem_size::<T>());
+        store_usize(address(&mut all) + 16, 0);
+        d.len = n;
+        d
+    }
+}
 impl<T, const N: usize> From<[T; N]> for VecDeque<T> { fn from(all: [T; N]) -> VecDeque<T> { all.into_iter().collect() } }
 impl<T> From<VecDeque<T>> for Vec<T> { fn from(all: VecDeque<T>) -> Vec<T> { all.into_iter().collect() } }
-impl<T> Extend<T> for VecDeque<T> { fn extend<I: IntoIterator<Item = T>>(&mut self, more: I) { for x in more { self.push_back(x) } } }
-impl<'a, T: Copy + 'a> Extend<&'a T> for VecDeque<T> { fn extend<I: IntoIterator<Item = &'a T>>(&mut self, more: I) { for x in more { self.push_back(*x) } } }
+impl<T> Extend<T> for VecDeque<T> { fn extend<I: IntoIterator<Item = T>>(&mut self, more: I) { self.take_in(more.into_iter()) } }
+impl<'a, T: Copy + 'a> Extend<&'a T> for VecDeque<T> { fn extend<I: IntoIterator<Item = &'a T>>(&mut self, more: I) { self.take_in(more.into_iter().copied()) } }
