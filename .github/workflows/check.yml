@@ -13,17 +13,31 @@ env:
   CARGO_INCREMENTAL: 0
 jobs:
   tests:
-    name: tests ${{ matrix.part }}/4
+    # All tests on main; elsewhere those that need a Mac, as the others run on Linux below.
+    name: tests ${{ matrix.part }}
     runs-on: macos-26
     timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
-        part: [1, 2, 3, 4]
+        part: ${{ fromJSON(github.ref == 'refs/heads/main' && '["1/4","2/4","3/4","4/4"]' || '["1/2","2/2"]') }}
     steps:
       - uses: actions/checkout@v7
       - run: rustup toolchain install $RUST --profile minimal && rustup default $RUST
-      - run: python3 tools/suites.py ${{ matrix.part }}/4 2
+      - run: python3 tools/suites.py ${{ matrix.part }} 2 ${{ github.ref != 'refs/heads/main' && '-p pon -p pon_codegen -p pon_emit -p pon_link -p pon_fuzz' || '' }}
+  programs:
+    name: programs ${{ matrix.part }}
+    runs-on: macos-26
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1/2, 2/2]
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install $RUST --profile minimal && rustup default $RUST
+      - run: cargo build --release -p pon
+      - run: python3 tools/programs.py target/release/pon ${{ matrix.part }}
   random:
     name: random programs
     runs-on: macos-26

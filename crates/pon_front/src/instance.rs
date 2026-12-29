@@ -755,7 +755,9 @@ mod tests {
         }
     }
 
+    // The numbers of errors in the library are those of the Mac, and `std` here has those of the computer it runs on.
     #[test]
+    #[cfg(target_os = "macos")]
     fn io_error_kinds_match_rust() {
         let sigs = Sigs::default();
         let of = std_item("error_kind").expect("error_kind in io.pon").0;

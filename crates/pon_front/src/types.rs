@@ -1795,9 +1795,14 @@ impl<'s> Types<'s> {
             let how = if name.starts_with('\'') { "a reference with it" } else { "a value of it" };
             return Err(Fault::Itself("unused-parameter", format!("`{name}` is not used in this type; leave it out, or keep {how} in a field")));
         }
-        // What rustc derives is an `impl` that names this type where the parameter hides it.
-        if s.derives != 0 && let Some(g) = &s.generics && g.types.iter().any(|t| **t == *crate::modules::short(sigs.name(sym))) {
-            return Err(Fault::Itself("wrong-count", format!("the type parameter `{}` has the name of the type itself, for which nothing can be derived then; rename one of them", crate::modules::short(sigs.name(sym)))));
+        // What rustc derives is an `impl` that names this type, where a type parameter hides it. A number hides only the function
+        // that makes a value, which `Default` calls, and `Clone` unless it copies all at once.
+        if s.derives != 0 && let Some(g) = &s.generics && let Some(at) = g.types.iter().position(|t| **t == *crate::modules::short(sigs.name(sym))) {
+            let copies = s.derives & Known::Copy.bit() != 0 && g.numbers.len() == g.types.len();
+            let makes = s.derives & Known::Default.bit() != 0 || s.derives & Known::Clone.bit() != 0 && !copies;
+            if !g.numbers.iter().any(|n| n.0 as usize == at) || s.variants.is_none() && s.form != crate::Form::Named && makes {
+                return Err(Fault::Itself("wrong-count", format!("the parameter `{}` has the name of the type itself, for which this cannot be derived then; rename one of them", g.types[at])));
+            }
         }
         if s.derives & Known::Default.bit() != 0 && s.variants.as_ref().is_some_and(|v| !v.iter().any(|v| v.usual)) {
             return Err(Fault::Itself("bad-derive", "to derive `Default`, write `#[default]` before one of the variants".into()));

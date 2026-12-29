@@ -124,7 +124,9 @@ fn time_is_near_linear() {
 
 /// Seconds of processor time of this thread, so that a busy computer does not make a test fail.
 fn work() -> f64 {
-    unsafe extern "C" { fn clock_gettime_nsec_np(clock: u32) -> u64; }
-    const THREAD_CPUTIME: u32 = 16;
-    unsafe { clock_gettime_nsec_np(THREAD_CPUTIME) as f64 / 1e9 }
+    unsafe extern "C" { fn clock_gettime(clock: i32, time: *mut [i64; 2]) -> i32; }
+    const THREAD_CPUTIME: i32 = if cfg!(target_os = "macos") { 16 } else { 3 };
+    let mut time = [0; 2];
+    assert_eq!(unsafe { clock_gettime(THREAD_CPUTIME, &mut time) }, 0);
+    time[0] as f64 + time[1] as f64 / 1e9
 }

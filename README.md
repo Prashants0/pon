@@ -148,7 +148,11 @@ hello.pon -> pon_front -> pon_ir -+-> pon_codegen ------------------------> pon_
 ./quick.sh                        # a quick sample of the tests, compared with rustc
 cargo test --workspace            # everything, which takes long
 python3 tools/suites.py 1/4       # one quarter of everything
+python3 tools/programs.py PON     # about 1,000 programs with the compiler PON and with rustc
 ```
+
+Every push runs all of this on GitHub, and random programs too. [programs/known.txt](programs/known.txt) lists the programs that
+Pon is known to treat wrongly.
 
 The one rule that decides everything: Pon may refuse a program that Rust accepts, with a clear error, but it must never
 run one differently. If you find one, a small example in an issue helps most.
