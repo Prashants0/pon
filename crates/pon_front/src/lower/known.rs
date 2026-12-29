@@ -24,8 +24,8 @@ impl Lower<'_, '_, '_> {
         let out = if several { self.new_slot(ret) } else { self.new_place(ret, false) };
         if several { list.push(self.address(out)) }
         for a in args {
-            // That of a `dyn` is where its two words are.
-            if self.tt.is_object(t) { list.extend([self.word(*a, 0), self.word(*a, 1)]); continue }
+            // Unsized receivers pass both the address and its metadata.
+            if self.tt.is_unsized(t) { list.extend([self.word(*a, 0), self.word(*a, 1)]); continue }
             let a = self.in_memory(*a, t);
             list.push(self.address(a))
         }
@@ -37,7 +37,7 @@ impl Lower<'_, '_, '_> {
     }
 
     /// What a function of a trait of the library is for these types.
-    fn function_of(&mut self, of: &str, name: &str, types: &[Tv]) -> Option<SymId> {
+    pub(super) fn function_of(&mut self, of: &str, name: &str, types: &[Tv]) -> Option<SymId> {
         let f = self.sigs.look(&format!("::{of}::{name}"), true)?.0;
         self.tt.chosen(f, types)
     }
@@ -75,7 +75,7 @@ impl Lower<'_, '_, '_> {
             Some(d) if self.tt.is_ref(t) => {
                 let to = self.behind_words(t);
                 if to != t { return self.hash_asked(p, to, state, h) }
-                if self.is_wide(t) { let elem = self.tt.get(self.c.vars.settle(d.elem)).map_or(UNIT, |d| d.elem); let v = self.words_at(p); return self.hash_list(v, elem, state, h) }
+                if self.is_wide(t) { let elem = self.elem(self.elem(t)); let v = self.words_at(p); return self.hash_list(v, elem, state, h) }
                 let p = self.led(p, t);
                 let p = self.stable(p, CF);
                 self.hash_value(p, d.elem, state, h, false);
@@ -102,13 +102,14 @@ impl Lower<'_, '_, '_> {
     }
     fn hash_asked(&mut self, p: Place, t: Tv, state: Local, h: Tv) {
         let Some(callee) = self.function_of("Hash", "hash", &[t, h]) else { return };
-        let mut args = if self.tt.is_object(t) { vec![self.word(p, 0), self.word(p, 1)] } else { let p = self.in_memory(p, t); vec![self.address(p)] };
+        let mut args = if self.tt.is_unsized(t) { vec![self.word(p, 0), self.word(p, 1)] } else { let p = self.in_memory(p, t); vec![self.address(p)] };
         args.push(self.emit(Inst::Get(state)));
         self.run(callee, args, Ty::Unit);
     }
-    /// The `dyn` that a reference leads to, whose place for `ask_trait` is that of the reference. Any other type is itself.
-    fn behind_words(&self, t: Tv) -> Tv {
-        if self.tt.is_ref(t) && let to = self.elem(t) && self.tt.is_object(to) { to } else { t }
+    /// A reference to an unsized named type already holds the address and
+    /// metadata its methods take. Only slices and str use list operations.
+    pub(super) fn behind_words(&self, t: Tv) -> Tv {
+        if self.tt.is_ref(t) && self.is_wide(t) && let to = self.elem(t) && self.tt.as_struct(to).is_some() { to } else { t }
     }
     fn is_std_type(&self, t: Tv, name: &str) -> bool { self.tt.as_struct(t).is_some_and(|s| is_std(s.sym) && self.sigs.name(s.sym) == name) }
     fn hash_scalar(&mut self, v: Value, t: Tv, state: Local, h: Tv) {
@@ -195,7 +196,7 @@ impl Lower<'_, '_, '_> {
             return self.order(a, b, elem, total, out, done);
         }
         if self.tt.is_ref(t) {
-            let elem = self.tt.get(elem).map_or(UNIT, |d| self.c.vars.settle(d.elem));
+            let elem = self.elem(elem);
             let (v, w) = (self.words_at(a), self.words_at(b));
             return self.order_elements(v, w, elem, total, out, done);
         }

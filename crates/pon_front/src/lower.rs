@@ -524,27 +524,41 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
         let callees = std::mem::take(&mut self.c.callees).all;
         Some(Lowered { ir, callees, uses: self.tt.all_uses() })
     }
-    /// Where a `main` or test ends that returns a `Result`.
+    /// Report the outcome of a main function or test after dropping its locals.
     fn tell_outcome(&mut self, t: Tv) {
-        let (Some((label, _)), Some(&error)) = (self.ret_label.take(), self.tt.parts(t, Kind::Result).get(1)) else { return };
+        let Some((label, _)) = self.ret_label.take() else { return };
         self.place_label(label);
+        self.report_outcome(self.ret_to, t);
+    }
+    fn report_outcome(&mut self, at: Place, t: Tv) {
+        if t == UNIT { return self.end(Term::Return(None)) }
+        let Some(&error) = self.tt.parts(t, Kind::Result).get(1) else {
+            // ExitCode carries one byte. This block runs after local drops.
+            let byte = self.load(at, Ty::U8);
+            let code = self.emit(Inst::Cast { from: Ty::U8, to: Ty::I32, a: byte });
+            self.emit(Inst::CallC { f: CFn::Exit, args: vec![code] });
+            self.end(Term::Unreachable);
+            return;
+        };
         let (fine, wrong) = (self.label(), self.label());
-        let cond = self.second(self.ret_to);
+        let cond = self.second(at);
         self.end(Term::Branch { cond, then: wrong, els: fine });
         self.place_label(wrong);
         let out = self.new_text();
         self.say_text(out, "Error: ");
-        let p = self.field(self.ret_to, t, 1).0;
+        let p = self.field(at, t, 1).0;
         self.show_at(out, p, self.c.vars.settle(error), text::DEBUG);
         self.say_text(out, "\n");
         let (addr, len) = (self.word(out, 0), self.word(out, 2));
         let two = self.constant(Ty::I32, 2);
         self.emit(Inst::CallC { f: CFn::Write, args: vec![two, addr, len] });
+        self.drop_value(p, error);
         let code = self.constant(Ty::I32, 1);
         self.emit(Inst::CallC { f: CFn::Exit, args: vec![code] });
         self.end(Term::Unreachable);
         self.place_label(fine);
-        self.end(Term::Return(None));
+        let (value, ok) = self.field(at, t, 0);
+        self.report_outcome(value, ok);
     }
     /// The code of a block that was put off.
     fn remaining(&mut self, rest: Rest) {
@@ -843,8 +857,12 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
 
     #[inline(never)]
     fn exit_expr(&mut self, n: Node) -> Value {
-        let a = self.expr(n.a, To::Value);
-        self.emit(Inst::CallC { f: CFn::Exit, args: vec![a] });
+        if n.a == NONE {
+            self.emit(Inst::CallC { f: CFn::Abort, args: vec![] });
+        } else {
+            let a = self.expr(n.a, To::Value);
+            self.emit(Inst::CallC { f: CFn::Exit, args: vec![a] });
+        }
         self.end(Term::Unreachable);
         NO_VALUE
     }
@@ -1386,8 +1404,9 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
     /// Evaluate an expression of type `t` into a place that it does not mention.
     fn expr_into(&mut self, id: u32, to: Place, t: Tv) {
         match to {
-            _ if self.is_reference(t) => { let to = self.stable(to, self.flags(id)); self.expr(id, To::Ref(to, self.is_wide(t))); }
+            // Nobody wants it: a part of a value that is only made.
             Place::Zero => { self.expr(id, To::Nowhere); }
+            _ if self.is_reference(t) => { let to = self.stable(to, self.flags(id)); self.expr(id, To::Ref(to, self.is_wide(t))); }
             Place::Locals(l) if is_single(t) => { self.expr(id, To::Local(Local(l))); }
             _ => {
                 let to = self.stable(to, self.flags(id));

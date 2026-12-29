@@ -263,11 +263,6 @@ impl<'s> Block<'_, 's> {
         if self.tt.auto_trait(is.of) != 0 {
             return Err(Trouble::Report("unsupported", "implementing Send or Sync requires an unsafe impl".into(), None));
         }
-        // These library traits expose only the operations on standard streams.
-        // Their required methods in Rust also include byte-oriented operations.
-        if matches!(self.tt.sigs.name(is.of), "Read" | "BufRead" | "IoWrite") {
-            return Err(Trouble::Report("unsupported", "implementing I/O traits is not supported".into(), None));
-        }
         for a in &is.args {
             let mut t = self.tt.find(*a);
             loop {

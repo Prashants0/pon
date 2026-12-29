@@ -3,7 +3,6 @@ found/ra01 lifetimes, being repaired
 found/ra02 lifetimes, being repaired
 found/ra03 lifetimes, being repaired
 found/ra04 lifetimes, being repaired
-found/ra06 lifetimes, being repaired
 found/ra07 lifetimes, being repaired
 found/ra08 lifetimes, being repaired
 found/sa04 on purpose, as g04
@@ -22,3 +21,51 @@ found/sa08 on purpose: Rust promises no exact last digit of this function, and `
 found/sa09 on purpose, as sa08
 found/sb03 on purpose, as sa08
 found/sb04 on purpose, as sa08; x * x for `powf(x, 2.0)` is still to come, because it is faster
+found/hv01 lifetimes, being repaired
+found/ka01 constants and paths, being repaired
+found/ka02 constants and paths, being repaired
+found/ka03 constants and paths, being repaired
+found/ka04 constants and paths, being repaired
+found/ka05 constants and paths, being repaired
+found/ka06 constants and paths, being repaired
+found/ka07 constants and paths, being repaired
+found/ka08 constants and paths, being repaired
+found/ka09 constants and paths, being repaired
+found/ka10 constants and paths, being repaired
+found/ka15 constants and paths, being repaired
+found/ka16 constants and paths, being repaired
+found/kb02 names in modules, being repaired
+found/kb03 names in modules, being repaired
+found/kb04 names in modules, being repaired
+found/kb05 names in modules, being repaired
+found/kb06 names in modules, being repaired
+found/kb07 names in modules, being repaired
+found/kb08 names in modules, being repaired
+found/kb09 names in modules, being repaired
+found/kb10 names in modules, being repaired
+found/kb11 names in modules, being repaired
+found/kb12 names in modules, being repaired
+found/kb13 names in modules, being repaired
+found/kb14 names in modules, being repaired
+found/kb22 names in modules, being repaired
+found/lc01 how often the library calls a function of the program, being repaired
+found/lc02 how often the library calls a function of the program, being repaired
+found/lc03 how often the library calls a function of the program, being repaired
+found/lc04 how often the library calls a function of the program, being repaired
+found/lc05 how often the library calls a function of the program, being repaired
+found/lc06 how often the library calls a function of the program, being repaired
+found/lc07 how often the library calls a function of the program, being repaired
+found/lc08 how often the library calls a function of the program, being repaired
+found/lc09 how often the library calls a function of the program, being repaired
+found/lc11 how often the library calls a function of the program, being repaired
+found/lc12 how often the library calls a function of the program, being repaired
+found/lc13 how often the library calls a function of the program, being repaired
+found/md01 names in modules, being repaired
+found/md02 names in modules, being repaired
+found/md03 names in modules, being repaired
+found/md04 names in modules, being repaired
+found/md05 names in modules, being repaired
+found/md06 names in modules, being repaired
+found/md07 names in modules, being repaired
+found/md08 names in modules, being repaired
+found/wa10_static_bound_deep endless types, being repaired

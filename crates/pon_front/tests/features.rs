@@ -190,6 +190,30 @@ fn macro_helpers() {
 }
 
 #[test]
+fn io_traits() {
+    assert!(have_rustc());
+    assert_eq!(disagreements("io_traits", include_str!("features/io_traits.txt")), 0);
+}
+
+#[test]
+fn paths() {
+    assert!(have_rustc());
+    assert_eq!(disagreements("paths", include_str!("features/paths.txt")), 0);
+}
+
+#[test]
+fn durations() {
+    assert!(have_rustc());
+    assert_eq!(disagreements("durations", include_str!("features/durations.txt")), 0);
+}
+
+#[test]
+fn commands() {
+    assert!(have_rustc());
+    assert_eq!(disagreements("commands", include_str!("features/commands.txt")), 0);
+}
+
+#[test]
 fn hunt() {
     assert_eq!(disagreements("hunt", include_str!("features/hunt.txt")), 0);
 }

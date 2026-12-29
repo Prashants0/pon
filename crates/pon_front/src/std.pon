@@ -157,6 +157,8 @@ impl Display for TextError { fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult {
 impl Error for TextError {}
 impl<'a, E: Error + 'a> From<E> for Box<dyn Error + 'a> { fn from(x: E) -> Box<dyn Error + 'a> { Box::new(x) } }
 impl<'a> From<String> for Box<dyn Error + 'a> { fn from(x: String) -> Box<dyn Error + 'a> { Box::new(TextError(x)) } }
+impl<'a> From<Cow<'_>> for Box<dyn Error + 'a> { fn from(x: Cow<'_>) -> Box<dyn Error + 'a> { Box::new(TextError(x.into_owned())) } }
+impl<'a> From<Cow<'_>> for Box<dyn Error + Send + Sync + 'a> { fn from(x: Cow<'_>) -> Box<dyn Error + Send + Sync + 'a> { Box::new(TextError(x.into_owned())) } }
 impl<'a> From<&str> for Box<dyn Error + 'a> { fn from(x: &str) -> Box<dyn Error + 'a> { Box::new(TextError(x.to_string())) } }
 impl<'a, E: Error + Send + Sync + 'a> From<E> for Box<dyn Error + Send + Sync + 'a> { fn from(x: E) -> Box<dyn Error + Send + Sync + 'a> { Box::new(x) } }
 impl<'a> From<String> for Box<dyn Error + Send + Sync + 'a> { fn from(x: String) -> Box<dyn Error + Send + Sync + 'a> { Box::new(TextError(x)) } }
@@ -267,9 +269,12 @@ impl String {
 #[derive(Clone)]
 pub struct Cow<'a> { own: Option<String>, text: &'a str }
 impl Cow<'_> {
+    pub fn to_owned(&self) -> Self { self.clone() }
     pub fn into_owned(self) -> String { match self.own { Some(s) => s, None => self.text.to_string() } }
     fn whole(&self) -> &str { match &self.own { Some(s) => s, None => self.text } }
 }
+impl AsRef<str> for Cow<'_> { fn as_ref(&self) -> &str { self.whole() } }
+impl Deref for Cow<'_> { type Target = str; fn deref(&self) -> &str { self.whole() } }
 impl Display for Cow<'_> { fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { Display::fmt(self.whole(), f) } }
 impl Debug for Cow<'_> { fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { Debug::fmt(self.whole(), f) } }
 
@@ -280,22 +285,120 @@ pub struct FmtError;
 impl Debug for FmtError { fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { f.write_str("Error") } }
 impl Display for FmtError { fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { f.pad("an error occurred when formatting an argument") } }
 pub type FmtResult = Result<(), FmtError>;
-/// What `write!` hands on: the text so far, and whether something could not be written after that.
-pub struct Arguments<'a> { text: String, failed: bool, of: [&'a u8; 0] }
+// The compiler evaluates operands once before constructing these pieces.
+// An ordinary piece owns its bytes. A custom formatter borrows its evaluated
+// operand for the write_fmt call and runs only when the stream reaches it.
+struct ArgPiece { text: String, value: usize, method: usize, spec: usize }
+pub struct Arguments<'a> { parts: Vec<ArgPiece>, failed: bool, of: [&'a u8; 0] }
+fn fmt_push(parts: &mut Vec<ArgPiece>, text: &mut String, value: usize, method: usize, spec: usize) {
+    parts.push(ArgPiece { text: mem_replace(text, String::new()), value, method, spec });
+}
+// When bit 8 is set, the string pointed to by Formatter.out is the first
+// field of this buffer. Direct formatting helpers append to that string.
+struct FormatBuffer<'a> { text: String, sink: &'a mut dyn FmtWrite }
+impl FormatBuffer<'_> {
+    fn drain(&mut self) -> FmtResult {
+        if !self.text.is_empty() {
+            let r = self.sink.write_str(&self.text);
+            self.text.clear();
+            return r;
+        }
+        Ok(())
+    }
+}
+// A sign, decimal point and exponent are separate writes. The shortest
+// float renderer also emits runs of leading or trailing zeros separately.
+// kind is 1 for an integer, 2 for a shortest float, 3 for a fixed precision.
+fn fmt_number(out: &mut dyn FmtWrite, s: &str, kind: usize) -> FmtResult {
+    let mut start = 0;
+    let mut end = s.len();
+    let b = s.as_bytes();
+    while start < end && b[start] == 32 { out.write_str(" ")?; start += 1; }
+    while start < end && b[end-1] == 32 { end -= 1; }
+    fmt_digits(out, &s[start..end], kind)?;
+    while end < s.len() { out.write_str(" ")?; end += 1; }
+    Ok(())
+}
+fn fmt_digits(out: &mut dyn FmtWrite, mut s: &str, kind: usize) -> FmtResult {
+    if s.starts_with("-") || s.starts_with("+") {
+        out.write_str(&s[..1])?;
+        s = &s[1..];
+    }
+    if s.starts_with("0x") || s.starts_with("0o") || s.starts_with("0b") {
+        out.write_str(&s[..2])?;
+        s = &s[2..];
+    }
+    if kind >= 4 {
+        while s.len() > 1 && s.as_bytes()[0] == 48 && s.as_bytes()[1] != 46 {
+            out.write_str("0")?;
+            s = &s[1..];
+        }
+    }
+    let kind = kind & 3;
+    if kind == 1 { return out.write_str(s); }
+    let b = s.as_bytes();
+    let mut i = 0;
+    while i < b.len() && b[i] != 101 && b[i] != 69 { i += 1; }
+    let mut dot = 0;
+    while dot < i && b[dot] != 46 { dot += 1; }
+    if dot < i {
+        let mut j = dot + 1;
+        if dot == 1 && b[0] == 48 {
+            out.write_str(&s[..j])?;
+            let mut k = j;
+            while k < i && b[k] == 48 { k += 1; }
+            if k > j && k < i { out.write_str(&s[j..k])?; j = k; }
+        } else {
+            out.write_str(&s[..dot])?;
+            out.write_str(".")?;
+        }
+        out.write_str(&s[j..i])?;
+    } else {
+        let mut k = i;
+        if kind == 2 { while k > 1 && b[k-1] == 48 { k -= 1; } }
+        out.write_str(&s[..k])?;
+        if k < i { out.write_str(&s[k..i])?; }
+    }
+    if i < b.len() {
+        let j = if i + 1 < b.len() && b[i+1] == 45 { i + 2 } else { i + 1 };
+        out.write_str(&s[i..j])?;
+        out.write_str(&s[j..])?;
+    }
+    Ok(())
+}
+fn fmt_render(mut out: &mut dyn FmtWrite, args: Arguments<'_>) -> FmtResult {
+    for piece in args.parts {
+        if piece.method == 0 {
+            if piece.value != 0 { fmt_number(out, &piece.text, piece.value)?; }
+            else if !piece.text.is_empty() { out.write_str(&piece.text)?; }
+        } else {
+            let mut buf = FormatBuffer { text: String::new(), sink: out };
+            let spec: &Formatter<'_> = refer(piece.spec);
+            let mut f = Formatter { out: address(&mut buf), flags: spec.flags | 256,
+                fill: spec.fill, wide: spec.wide, exact: spec.exact, of: [] };
+            let method: fn(usize, &mut Formatter<'_>) -> FmtResult = read(address(&piece.method));
+            let r = method(piece.value, &mut f);
+            buf.drain()?;
+            r?;
+        }
+    }
+    if args.failed { Err(FmtError) } else { Ok(()) }
+}
 pub trait FmtWrite {
     fn write_str(&mut self, s: &str) -> FmtResult;
     fn write_char(&mut self, c: char) -> FmtResult { self.write_str(&c.to_string()) }
     fn write_fmt(&mut self, args: Arguments<'_>) -> FmtResult {
-        let r = self.write_str(&args.text);
-        if args.failed { Err(FmtError) } else { r }
+        let mut writer = self;
+        fmt_render(&mut writer, args)
     }
 }
 impl FmtWrite for String {
     fn write_str(&mut self, s: &str) -> FmtResult { self.push_str(s); Ok(()) }
     fn write_char(&mut self, c: char) -> FmtResult { self.push(c); Ok(()) }
 }
-impl FmtWrite for Formatter<'_> { fn write_str(&mut self, s: &str) -> FmtResult { lib::put(self.out, address(s), s.len()); Ok(()) } }
-impl<W: FmtWrite> FmtWrite for &mut W {
+impl FmtWrite for Formatter<'_> { fn write_str(&mut self, s: &str) -> FmtResult { self.write_str(s) } }
+impl<W: FmtWrite + ?Sized> FmtWrite for &mut W {
+    fn write_fmt(&mut self, args: Arguments<'_>) -> FmtResult { (**self).write_fmt(args) }
     fn write_str(&mut self, s: &str) -> FmtResult { (**self).write_str(s) }
     fn write_char(&mut self, c: char) -> FmtResult { (**self).write_char(c) }
 }
@@ -304,8 +407,13 @@ pub enum Alignment { Left, Right, Center }
 /// `out` is the address of a String. `library.pon` knows where the fields are, and what the `flags` mean.
 pub struct Formatter<'a> { out: usize, flags: usize, fill: usize, wide: usize, exact: usize, of: [&'a mut String; 0] }
 impl<'a> Formatter<'a> {
-    pub fn write_str(&mut self, s: &str) -> FmtResult { lib::put(self.out, address(s), s.len()); Ok(()) }
-    pub fn write_fmt(&mut self, args: Arguments<'_>) -> FmtResult { lib::put(self.out, address(&args.text[..]), args.text.len()); if args.failed { Err(FmtError) } else { Ok(()) } }
+    pub fn write_str(&mut self, s: &str) -> FmtResult {
+        if self.flags & 256 == 0 { lib::put(self.out, address(s), s.len()); return Ok(()); }
+        let buf: &mut FormatBuffer<'_> = refer(self.out);
+        buf.drain()?;
+        buf.sink.write_str(s)
+    }
+    pub fn write_fmt(&mut self, args: Arguments<'_>) -> FmtResult { fmt_render(self, args) }
     pub fn pad(&mut self, s: &str) -> FmtResult { lib::fmt_text(address(self), address(s), s.len()); Ok(()) }
     pub fn pad_integral(&mut self, is_nonnegative: bool, prefix: &str, buf: &str) -> FmtResult {
         let start = lib::text_len(self.out);

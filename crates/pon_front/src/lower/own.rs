@@ -574,7 +574,7 @@ impl Lower<'_, '_, '_> {
         if self.tt.is_ref(s) || self.tt.is_ref(t) {
             let inner = |l: &Self, t: Tv| l.tt.get(t).map_or(UNIT, |d| l.c.vars.settle(d.elem));
             let (x, y) = (inner(self, s), inner(self, t));
-            if self.tt.is_object(x) { return self.ask_equal(a, b, x, no, ne) }
+            if self.behind_words(s) != s { return self.ask_equal(a, b, x, no, ne) }
             if self.is_wide(s) || self.is_wide(t) || self.tt.is_ref(s) != self.tt.is_ref(t) {
                 // The other can lead to a `Vec` or an array.
                 let view = |l: &mut Self, at: Place, t: Tv, to: Tv| {
