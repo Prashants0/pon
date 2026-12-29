@@ -95,7 +95,7 @@ pub struct Inliner<'a, 'b> {
 pub fn weight(i: &Inst) -> u32 {
     match i {
         Inst::Const { .. } | Inst::Checked | Inst::Get(_) | Inst::Set(..) | Inst::SlotAddr(_) => 0,
-        Inst::Call { .. } | Inst::CallAt { .. } | Inst::CallC { .. } | Inst::PrintVal { .. } | Inst::PrintStr(_) | Inst::PrintFixed { .. } | Inst::PrintBytes { .. }
+        Inst::Call { .. } | Inst::CallAt { .. } | Inst::Atomic { .. } | Inst::CallC { .. } | Inst::PrintVal { .. } | Inst::PrintStr(_) | Inst::PrintFixed { .. } | Inst::PrintBytes { .. }
         | Inst::Format { .. } | Inst::FormatFixed { .. } | Inst::PanicBytes { .. }
         | Inst::Bin { op: BinOp::Rem, ty: Ty::F32 | Ty::F64, .. } => CALL,
         Inst::Copy { size, .. } => 1 + (size / 16).min(100),
@@ -257,6 +257,7 @@ impl<'a, 'b> Inliner<'a, 'b> {
                     Inst::Bin { a, b, .. } | Inst::Rotate { a, b, .. } | Inst::MulHi { a, b, .. } => of(a) | of(b),
                     Inst::Not { a, .. } | Inst::Neg { a, .. } | Inst::Cast { a, .. } | Inst::Bit { a, .. } => of(a),
                     Inst::Store { a, .. } => { kept |= of(a); 0 }
+                    Inst::Atomic { args, .. } => { for a in args { kept |= of(a) } 0 }
                     Inst::CallAt { args, .. } => { for a in args { kept |= of(a) } 0 }
                     Inst::CallC { f: CFn::Realloc, args } => { kept |= of(&args[0]); 0 }
                     Inst::Call { callee, args, .. } => {

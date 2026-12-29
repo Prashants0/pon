@@ -31,7 +31,7 @@ impl Fun {
     pub fn load(&mut self, ty: Ty, addr: Value, off: i32) -> Value { self.i(Inst::Load { ty, addr, off }) }
     pub fn store(&mut self, ty: Ty, addr: Value, off: i32, a: Value) { self.i(Inst::Store { ty, addr, off, a }); }
     pub fn copy(&mut self, to: Value, from: Value, size: u32) { self.i(Inst::Copy { to, from, size, align: 8 }); }
-    pub fn call(&mut self, f: u32, args: &[Value], ret: Ty) -> Value { self.i(Inst::Call { callee: SymId(f), args: args.to_vec(), ret }) }
+    pub fn call(&mut self, f: u32, args: &[Value], ret: Ty) -> Value { self.i(Inst::Call { caller: Default::default(), callee: SymId(f), args: args.into(), ret }) }
     /// Address of element `i` after its check.
     pub fn element(&mut self, base: Value, i: Value, len: Value, size: u64) -> Value {
         let pos = self.pos();

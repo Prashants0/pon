@@ -1,0 +1,149 @@
+// Which values rustc keeps for ever behind a &, what fails while a constant is found, and what the types of constants refer to.
+move-out-of-reference | struct A<'a> { v: &'a mut Vec<i32> } fn bad(a: &mut A<'_>) { let mut c = || { let t = a.v; t.push(1); }; c(); } fn main() { let mut v = vec![1]; bad(&mut A { v: &mut v }); println!("{v:?}"); }
+move-out-of-reference | struct A<'a> { v: &'a mut Vec<i32> } fn bad(a: &mut A<'_>) { let mut c = || { for x in a.v { *x += 1; } }; c(); } fn main() { let mut v = vec![1]; bad(&mut A { v: &mut v }); println!("{v:?}"); }
+ok | struct A<'a> { v: &'a mut Vec<i32> } fn ok(a: A<'_>) { let c = || { for x in a.v { *x += 1; } }; c(); } fn main() { let mut v = vec![1]; ok(A { v: &mut v }); println!("{v:?}"); }
+use-after-move | struct A<'a> { v: &'a mut Vec<i32> } fn ok(a: A<'_>) { let mut c = || { for x in a.v { *x += 1; } }; c(); c(); } fn main() { let mut v = vec![1]; ok(A { v: &mut v }); println!("{v:?}"); }
+ok | struct A<'a> { v: &'a mut Vec<i32> } fn ok(a: &mut A<'_>) { let mut c = || { for x in &mut *a.v { *x += 1; } }; c(); c(); } fn main() { let mut v = vec![1]; ok(&mut A { v: &mut v }); println!("{v:?}"); }
+ok | struct A<'a> { v: &'a mut Vec<i32> } fn ok(a: &mut A<'_>) { let mut c = || { for x in a.v.iter_mut() { *x += 1; } }; c(); c(); } fn main() { let mut v = vec![1]; ok(&mut A { v: &mut v }); println!("{v:?}"); }
+ok | fn ok(v: &mut Vec<i32>) { let mut c = || { for x in v { *x += 1; } }; c(); } fn main() { let mut v = vec![1]; ok(&mut v); println!("{v:?}"); }
+ok | fn ok(v: &mut Vec<i32>) { let c = || { for x in v { *x += 1; } }; c(); } fn main() { let mut v = vec![1]; ok(&mut v); println!("{v:?}"); }
+move-out-of-reference | fn ok(v: &mut &mut Vec<i32>) { let mut c = || { for x in *v { *x += 1; } }; c(); } fn main() { let mut v = vec![1]; ok(&mut &mut v); println!("{v:?}"); }
+ok | struct A<'a> { v: &'a Vec<i32> } fn ok(a: &mut A<'_>) { let mut c = || { let mut s = 0; for x in a.v { s += *x; } s }; println!("{}", c()); println!("{}", c()); } fn main() { let v = vec![1]; ok(&mut A { v: &v }); }
+move-out-of-reference | struct A<'a> { v: &'a mut [i32] } fn bad(a: &mut A<'_>) { let mut c = move || { for x in a.v { *x += 1; } }; c(); } fn main() { let mut v = vec![1]; bad(&mut A { v: &mut v }); println!("{v:?}"); }
+move-out-of-reference | struct A<'a> { v: &'a mut Vec<i32> } fn bad(a: &mut A<'_>) { let mut d = || { let mut c = || { for x in a.v { *x += 1; } }; c(); }; d(); } fn main() { let mut v = vec![1]; bad(&mut A { v: &mut v }); println!("{v:?}"); }
+ok | struct A<'a> { v: Box<&'a mut Vec<i32>> } fn ok(a: A<'_>) { let c = || { for x in *a.v { *x += 1; } }; c(); } fn main() { let mut v = vec![1]; ok(A { v: Box::new(&mut v) }); println!("{v:?}"); }
+rust unsupported | fn f() -> &'static i32 { &match 0 { _ => 1 } } fn main() { println!("{}", f()); }
+returns-local-reference | fn f() -> &'static i32 { &match 0 { 0 => 1, _ => 2 } } fn main() { println!("{}", f()); }
+returns-local-reference | fn f() -> &'static i32 { &match 5 { x => x } } fn main() { println!("{}", f()); }
+rust unsupported | fn f() -> &'static i32 { &match 5 { _x => 1 } } fn main() { println!("{}", f()); }
+rust unsupported | fn f() -> &'static i32 { &loop { break 1 } } fn main() { println!("{}", f()); }
+returns-local-reference | fn f(b: bool) -> &'static i32 { &loop { if b { break 1 } break 1 } } fn main() { println!("{}", f(true)); }
+rust unsupported | fn f() -> &'static i32 { &'a: { 1 } } fn main() { println!("{}", f()); }
+rust unsupported | fn f() -> &'static i32 { &'a: { break 'a 1 } } fn main() { println!("{}", f()); }
+returns-local-reference | fn f() -> &'static i32 { &if true { 1 } else { 1 } } fn main() { println!("{}", f()); }
+rust unsupported | fn f() -> &'static i32 { &if true { 1 } else { panic!() } } fn main() { println!("{}", f()); }
+rust unsupported | fn f() -> &'static i32 { &match Some(1) { Some(_) => 1, None => return &5 } } fn main() { println!("{}", f()); }
+rust unsupported | fn f() -> &'static i32 { &{ if false { return &3 } 4 } } fn main() { println!("{}", f()); }
+ok | fn f() -> &'static mut [i32] { &mut [1; 0] } fn main() { println!("{}", f().len()); }
+ok | fn f() -> &'static mut [i32; 0] { &mut [1; 0] } fn main() { println!("{}", f().len()); }
+ok | fn f() -> &'static mut [i32] { &mut [] } fn main() { println!("{}", f().len()); }
+ok | const N: usize = 0; fn f() -> &'static mut [i32] { &mut [1; N] } fn main() { println!("{}", f().len()); }
+returns-local-reference | fn f<const N: usize>() -> &'static mut [i32] { &mut [1; N] } fn main() { println!("{}", f::<0>().len()); }
+rust unsupported | fn g() -> i32 { print!("g"); 1 } fn f() -> &'static mut [i32] { &mut [g(); 0] } fn main() { println!("{}", f().len()); }
+returns-local-reference | fn f() -> &'static mut [i32] { &mut [1; 1] } fn main() { println!("{}", f().len()); }
+returns-local-reference | fn f() -> &'static mut () { &mut () } fn main() { f(); }
+ok | fn f() -> &'static mut [i32] { &mut { [] } } fn main() { println!("{}", f().len()); }
+ok | fn f() -> (&'static mut [i32], i32) { (&mut [1; 0], 1) } fn main() { println!("{}", f().0.len()); }
+borrowed-too-short | type R<T> = &'static T; struct S<T>(T); impl<T> S<T> { const X: Option<R<T>> = None; } fn main() {}
+ok | type R<T> = &'static T; struct S<T>(T); impl<T: 'static> S<T> { const X: Option<R<T>> = None; } fn main() { println!("{}", S::<i32>::X.is_none()); }
+borrowed-too-short | struct S<T>(T); impl<T> S<T> { const X: Option<&'static T> = None; } fn main() {}
+borrowed-too-short | type R<'a, T> = &'a T; struct S<T>(T); impl<T> S<T> { const X: Option<R<'static, T>> = None; } fn main() {}
+ok | type R<T> = &'static T; fn f<T>(x: Option<R<T>>) -> bool { x.is_none() } fn main() { println!("{}", f::<i32>(None)); }
+borrowed-too-short | type R<T> = &'static T; fn f<T>() -> bool { let x: Option<R<T>> = None; x.is_none() } fn main() { println!("{}", f::<i32>()); }
+wrong-lifetime | type R<T> = &'static T; struct S<T>(Option<R<T>>); fn main() {}
+ok | type R<T> = &'static T; struct S<T: 'static>(Option<R<T>>); fn main() { println!("{}", S::<i32>(None).0.is_none()); }
+wrong-lifetime | type R<T> = &'static T; trait Q { type A; } struct S<T>(T); impl<T> Q for S<T> { type A = R<T>; } fn main() {}
+borrowed-too-short | type R<T> = &'static T; trait Q<T> { const A: Option<R<T>>; } fn main() {}
+syntax | type R<T> = &'static T; trait Q { const A: Option<R<Self>> where Self: Sized; } fn main() {}
+ok | type D<T> = Option<Box<dyn Fn(T) + 'static>>; struct S<T>(T); impl<T> S<T> { const X: D<T> = None; } fn main() {}
+wrong-lifetime | type R<T> = &'static T; enum E<T> { A(R<T>), B } fn main() { let e: E<i32> = E::B; println!("{}", matches!(e, E::A(_))); }
+ok | type R<T> = &'static T; struct S<T>(T); impl<T> S<T> { fn f(&self, _x: R<T>) {} } fn main() { S(1).f(&2); }
+unsupported | const fn add(a: u8, b: u8) -> u8 { a + b } const X: u8 = add(200, 100); fn main() { println!("{X}"); }
+constant-overflow | const X: u8 = 200 + 100; fn main() { println!("{X}"); }
+constant-overflow | const fn add(a: u8) -> u8 { a / 0 } const X: u8 = add(200); fn main() { println!("{X}"); }
+unsupported | const fn sh(a: u32) -> u8 { 1 << a } const X: u8 = sh(9); fn main() { println!("{X}"); }
+unsupported | const fn neg(a: i8) -> i8 { -a } const X: i8 = neg(-128); fn main() { println!("{X}"); }
+constant-overflow | const fn at(a: [i32; 2], i: usize) -> i32 { a[i] } const X: i32 = at([1, 2], 2); fn main() { println!("{X}"); }
+ok | fn f<const N: u8>() -> &'static u64 { &((N - 1) as u64 + 5) } fn main() { let r = f::<0>(); println!("{r}"); }
+ok | fn f<const N: u8>() -> &'static u64 { &((N - 1) as u64 + 5) } fn main() { let r = f::<9>(); println!("{r}"); }
+ok | fn f<const N: i8>() -> &'static i8 { &-N } fn main() { let r = f::<{ -128 }>(); println!("{r}"); }
+ok | fn f<const N: u32>() -> &'static i32 { &(1 << N) } fn main() { let r = f::<33>(); println!("{r}"); }
+ok | fn f<const N: u32>() -> &'static i128 { &(3 << N) } fn main() { let r = f::<129>(); println!("{r}"); }
+ok | fn f<const N: i64>() -> &'static i64 { &(N * 7) } fn main() { let r = f::<{ i64::MAX }>(); println!("{r}"); }
+ok | fn f<const N: u64>() -> &'static u64 { &(N * N) } fn main() { let r = f::<{ u64::MAX - 5 }>(); println!("{r}"); }
+rust unsupported | fn f<const N: u128>() -> &'static u128 { &(N * N) } fn main() { let r = f::<{ u128::MAX - 5 }>(); println!("{r}"); }
+rust unsupported | fn f<const N: i128>() -> &'static i128 { &-N } fn main() { let r = f::<{ i128::MIN }>(); println!("{r}"); }
+ok | fn f<const N: u8>() -> &'static (u8, i32) { &(N - 1, 4) } fn main() { let r = f::<0>(); println!("{r:?}"); }
+ok | fn f<const N: u8>() -> &'static [u8; 2] { &[N + 250, 4] } fn main() { let r = f::<10>(); println!("{r:?}"); }
+ok | fn f<const N: u8>() -> &'static [u8] { &[N + 250, 4] } fn main() { let r = f::<10>(); println!("{r:?}"); }
+ok | trait T { const C: u8; } struct A; impl T for A { const C: u8 = 255; } fn f<X: T>() -> &'static u8 { &(X::C + 1) } fn main() { println!("{}", f::<A>()); }
+ok | fn f<const N: usize>() -> &'static i32 { &[1, 2][N] } fn main() { println!("{}", f::<1>()); }
+ok | fn f<const N: i32>() -> &'static i32 { &[N, 2][1] } fn main() { println!("{}", f::<1>()); }
+ok | fn f<const N: usize>() -> &'static i32 { &[7; N][1] } fn main() { println!("{}", f::<3>()); }
+ok | fn f<const N: usize>() -> i32 { let r = &[7; N][1]; *r } fn main() { println!("{}", f::<3>()); }
+ok | fn f<const N: u8>() { let r = &(N - 1); println!("{r}"); } fn main() { f::<0>(); }
+ok | fn f<const N: u8>() { let c = || { let r: &'static u8 = &(N - 1); r }; println!("{}", c()); } fn main() { f::<0>(); }
+ok | use std::cell::Cell; const C: Option<Cell<i32>> = { let mut x: Option<Cell<i32>> = None; let mut y: Option<Cell<i32>> = None; if false { x = y; y = x; } None }; fn main() { println!("{}", C.is_none()); }
+missing-trait | use std::cell::Cell; const C: Option<Cell<i32>> = { let mut x: Option<Cell<i32>> = None; let mut y = None; if false { x = y; y = Some(Cell::new(1)); } x }; static R: &Option<Cell<i32>> = &C; fn main() {}
+ok | use std::cell::Cell; const C: Option<Cell<i32>> = { let mut x: Option<Cell<i32>> = None; if false { x = x; } x }; fn f() -> &'static Option<Cell<i32>> { &C } fn main() { println!("{}", f().is_none()); }
+constant-overflow | trait T { const C: i32; } struct V<X>(X); impl<X: T> T for V<X> { const C: i32 = 1 / X::C; } struct Z; impl T for Z { const C: i32 = 0; } const W: i32 = <V<Z> as T>::C + 1; fn main() { println!("{W}"); }
+constant-overflow | trait T { const C: i32; } struct V<X>(X); impl<X: T> T for V<X> { const C: i32 = 1 / X::C; } struct Z; impl T for Z { const C: i32 = 0; } fn main() { println!("{}", <V<Z> as T>::C); }
+constant-overflow | trait T { const C: i32; } struct V<X>(X); impl<X: T> T for V<X> { const C: i32 = X::C + 1; } struct Z; impl T for Z { const C: i32 = i32::MAX; } struct Q; impl T for Q { const C: i32 = V::<Z>::C; } fn main() { println!("{}", Q::C); }
+recursive-constant | trait T { const C: i32 = Self::D; const D: i32 = Self::C; } struct Z; impl T for Z {} fn main() { println!("{}", Z::C); }
+borrowed-too-short | type R<T> = &'static T; struct S<T>(T); impl<T> S<T> { const X: Option<R<R<T>>> = None; } fn main() {}
+borrowed-too-short | type R<T> = &'static T; type Q<T> = (i32, R<T>); struct S<T>(T); impl<T> S<T> { const X: Option<Q<T>> = None; } fn main() {}
+borrowed-too-short | type V<T> = Vec<T>; struct S<T>(T); impl<T> S<T> { const X: Option<&'static V<T>> = None; } fn main() {}
+ok | type V<T> = Vec<T>; struct S<T>(T); impl<T: 'static> S<T> { const X: Option<&'static V<T>> = None; } fn main() { println!("{}", S::<i32>::X.is_none()); }
+ok | type R<'a, T> = &'a T; struct S<'a, T>(&'a T); impl<'a, T> S<'a, T> { const X: Option<R<'a, T>> = None; } fn main() { println!("{}", S::<i32>::X.is_none()); }
+borrowed-too-short | type R<'a, 'b> = &'a &'b i32; struct S<'a, 'b>(&'a i32, &'b i32); impl<'a, 'b> S<'a, 'b> { const X: Option<R<'a, 'b>> = None; } fn main() {}
+borrowed-too-short | type R<'a> = &'static &'a i32; struct S<'a>(&'a i32); impl<'a> S<'a> { const X: Option<R<'a>> = None; } fn main() {}
+borrowed-too-short | type R<T> = &'static [T]; trait Tr { type I; const X: Option<R<Self::I>>; } fn main() {}
+ok | type R<T> = &'static [T]; trait Tr { type I: 'static; const X: Option<R<Self::I>>; } struct Q; impl Tr for Q { type I = i32; const X: Option<R<i32>> = Some(&[1]); } fn main() { println!("{:?}", Q::X); }
+ok | type R = &'static str; struct S<T>(T); impl<T> S<T> { const X: Option<R> = Some("a"); } fn main() { println!("{:?}", S::<i32>::X); }
+borrowed-too-short | struct W<T: 'static>(T); struct S<T>(T); impl<T> S<T> { const X: Option<W<T>> = None; } fn main() {}
+borrowed-too-short | struct W<T: 'static>(T); type A<T> = Option<W<T>>; struct S<T>(T); impl<T> S<T> { const X: A<T> = None; } fn main() {}
+ok | struct W<T: 'static>(T); struct S<T>(T); impl<T: 'static> S<T> { const X: Option<W<T>> = None; } fn main() { println!("{}", S::<i32>::X.is_none()); }
+borrowed-too-short | struct W<'a, T>(&'a T); struct S<T>(T); impl<T> S<T> { const X: Option<W<'static, T>> = None; } fn main() {}
+ok | type F<T> = fn(&T) -> &T; struct S<T>(T); impl<T> S<T> { const X: Option<F<T>> = None; } fn main() { println!("{}", S::<i32>::X.is_none()); }
+borrowed-too-short | type F<T> = &'static fn(&T); struct S<T>(T); impl<T> S<T> { const X: Option<F<T>> = None; } fn main() {}
+borrowed-too-short | struct S<T>(T); trait Tr { type I; } impl<T: Tr> S<T> { const X: Option<&'static T::I> = None; } fn main() {}
+ok | struct S<T>(T); trait Tr { type I; } impl<T: Tr + 'static> S<T> { const X: Option<&'static T::I> = None; } struct Q; impl Tr for Q { type I = i32; } fn main() { println!("{}", S::<Q>::X.is_none()); }
+ok | struct S<T>(T); trait Tr { type I; } impl<T: Tr> S<T> where T::I: 'static { const X: Option<&'static T::I> = None; } struct Q; impl Tr for Q { type I = i32; } fn main() { println!("{}", S::<Q>::X.is_none()); }
+ok | const fn id(x: &i32) -> &i32 { x } const X: &i32 = id(&match 0 { _ => 1 }); fn main() { println!("{X}"); }
+unsupported | const fn id(x: &i32) -> &i32 { x } const X: &i32 = id(&match 0 { 0 => 1, _ => 2 }); fn main() { println!("{X}"); }
+ok | const fn id(x: &i32) -> &i32 { x } const X: &i32 = id(&match 0 { 0 => 1, _ => panic!() }); fn main() { println!("{X}"); }
+ok | const fn id(x: &i32) -> &i32 { x } const X: &i32 = id(&if true { 1 } else { panic!() }); fn main() { println!("{X}"); }
+ok | const fn id(x: &i32) -> &i32 { x } const X: &i32 = id(&loop { break 1 }); fn main() { println!("{X}"); }
+ok | const fn id(x: &i32) -> &i32 { x } const X: &i32 = id(&'a: { 1 }); fn main() { println!("{X}"); }
+ok | const fn id(x: &mut [i32]) -> &mut [i32] { x } const X: &[i32] = id(&mut [1; 0]); fn main() { println!("{X:?}"); }
+returns-local-reference | fn f() -> &'static i32 { &match 5 { x if x > 3 => 1, _ => 2 } } fn main() { println!("{}", f()); }
+rust unsupported | fn f() -> &'static i32 { &match 5 { x if x > 3 => 1, _ => panic!() } } fn main() { println!("{}", f()); }
+rust unsupported | fn f() -> &'static i32 { &match 5 { 1 | 5 => 1, _ => unreachable!() } } fn main() { println!("{}", f()); }
+rust unsupported | fn f() -> &'static (i32, i32) { &(match 5 { _ => 1 }, 2) } fn main() { println!("{:?}", f()); }
+rust unsupported | fn f() -> &'static i32 { &(1 + match 5 { _ => 1 }) } fn main() { println!("{:?}", f()); }
+rust unsupported | fn f(o: Option<i32>) -> &'static i32 { &if let Some(_) = o { 1 } else { return &2 } } fn main() { println!("{:?}", f(None)); }
+rust unsupported | fn f(o: Option<i32>) -> &'static i32 { &{ let Some(_) = o else { return &2 }; 1 } } fn main() { println!("{:?}", f(None)); }
+ok | fn f() -> &'static mut [i32] { let r = &mut [1; 0]; r } fn main() { println!("{:?}", f()); }
+ok | fn f() -> &'static mut [i32; 0] { &mut { [] } } fn main() { println!("{:?}", f()); }
+returns-local-reference | fn e() -> [i32; 0] { [] } fn f() -> &'static mut [i32; 0] { &mut e() } fn main() { println!("{:?}", f()); }
+ok | fn f() -> &'static mut [Box<i32>] { &mut [] } fn main() { println!("{:?}", f()); }
+ok | struct D; impl Drop for D { fn drop(&mut self) { println!("d"); } } fn f() -> &'static mut [D] { &mut [] } fn main() { println!("{:?}", f().len()); }
+ok | struct S { a: &'static mut [i32] } fn main() { let mut s = S { a: &mut [1; 0] }; s.a = &mut []; println!("{}", s.a.len()); }
+ok | fn f() -> &'static mut [[i32; 2]] { &mut [[1; 2]; 0] } fn main() { println!("{:?}", f()); }
+returns-local-reference | fn f() -> &'static mut [i32; 0] { &mut if true { [] } else { [] } } fn main() { println!("{:?}", f()); }
+returns-local-reference | fn f<const N: usize>() -> &'static mut [i32; N] { &mut [0; N] } fn main() { println!("{:?}", f::<0>()); }
+constant-overflow | const fn add(a: u8, b: u8) -> u8 { a + b } const X: u8 = add(200, 50) + 10; fn main() { println!("{X}"); }
+unsupported | const fn add(a: u8, b: u8) -> u8 { a - b } const X: u8 = add(200, 201); fn main() { println!("{X}"); }
+constant-overflow | const fn d(a: i8, b: i8) -> i8 { a / b } const X: i8 = d(-128, -1); fn main() { println!("{X}"); }
+constant-overflow | const fn d(a: i8, b: i8) -> i8 { a / b } const X: i8 = d(-128, 0); fn main() { println!("{X}"); }
+constant-overflow | const X: i32 = 7i32.pow(70); fn main() { println!("{X}"); }
+constant-overflow | const X: i32 = (-2147483648i32).abs(); fn main() { println!("{X}"); }
+constant-overflow | const X: i32 = { let mut a = 1; let mut i = 0; while i < 40 { a *= 2; i += 1 } a }; fn main() { println!("{X}"); }
+constant-overflow | trait T { const C: u8; } struct V<const N: u8>; impl<const N: u8> T for V<N> { const C: u8 = N + 1; } const X: u8 = V::<255>::C; fn main() { println!("{X}"); }
+constant-overflow | const fn f() -> u8 { const A: u8 = 200; const B: u8 = A + 100; B } const X: u8 = f(); fn main() { println!("{X}"); }
+unsupported | const fn a(x: u8) -> [u8; 2] { [x + 1, 2] } fn main() { let y = [0u8; a(255)[1] as usize]; println!("{}", y.len()); }
+unsupported | enum E { A = add(2147483647) } const fn add(x: isize) -> isize { x * x * x * x } fn main() { println!("{}", E::A as isize); }
+rust unsupported | fn f() -> &'static mut [i32] { &mut [g(); 0] } fn g() -> i32 { 1 } fn main() { println!("{}", f().len()); }
+ok | trait T { const C: i32; } struct S20; impl T for S20 { const C: i32 = S19::C + 1; } struct S19; impl T for S19 { const C: i32 = S18::C + 1; } struct S18; impl T for S18 { const C: i32 = S17::C + 1; } struct S17; impl T for S17 { const C: i32 = S16::C + 1; } struct S16; impl T for S16 { const C: i32 = S15::C + 1; } struct S15; impl T for S15 { const C: i32 = S14::C + 1; } struct S14; impl T for S14 { const C: i32 = S13::C + 1; } struct S13; impl T for S13 { const C: i32 = S12::C + 1; } struct S12; impl T for S12 { const C: i32 = S11::C + 1; } struct S11; impl T for S11 { const C: i32 = S10::C + 1; } struct S10; impl T for S10 { const C: i32 = S9::C + 1; } struct S9; impl T for S9 { const C: i32 = S8::C + 1; } struct S8; impl T for S8 { const C: i32 = S7::C + 1; } struct S7; impl T for S7 { const C: i32 = S6::C + 1; } struct S6; impl T for S6 { const C: i32 = S5::C + 1; } struct S5; impl T for S5 { const C: i32 = S4::C + 1; } struct S4; impl T for S4 { const C: i32 = S3::C + 1; } struct S3; impl T for S3 { const C: i32 = S2::C + 1; } struct S2; impl T for S2 { const C: i32 = S1::C + 1; } struct S1; impl T for S1 { const C: i32 = S0::C + 1; } struct S0; impl T for S0 { const C: i32 = 0; } fn main() { println!("{}", S20::C); }
+ok | struct D(i32); impl Drop for D { fn drop(&mut self) {} } const K: &[D] = &[D(3), D(4)]; const J: i32 = K[1].0; fn main() { println!("{J}"); }
+ok | struct D(i32); impl Drop for D { fn drop(&mut self) {} } const J: i32 = K[1].0; const K: &[D] = &[D(3), D(4)]; fn main() { println!("{J}"); }
+ok | struct D(i32); const K: &[D] = &[D(3), D(4)]; const J: i32 = K[1].0; fn main() { println!("{J}"); }
+ok | struct D { x: i32 } const K: &D = &D { x: 1 }; const J: i32 = K.x; fn main() { println!("{J}"); }
+ok | struct D { x: i32 } impl Drop for D { fn drop(&mut self) {} } const K: &D = &D { x: 1 }; const J: i32 = K.x; fn main() { println!("{J}"); }
+ok | struct D { x: i32 } const K: Option<&[D]> = Some(&[D { x: 1 }]); const J: i32 = match K { Some(l) => l[0].x, None => 0 }; fn main() { println!("{J}"); }
+ok | struct D { x: i32 } const K: &[D] = &[D { x: 1 }]; fn main() { println!("{}", K[0].x); }
+ok | struct D { x: i32 } const fn mk() -> &'static D { &D { x: 5 } } const K: &D = mk(); const J: i32 = K.x; fn main() { println!("{J}"); }
+ok | struct D { x: i32 } trait T { const K: &'static D; const J: i32 = Self::K.x; } struct S; impl T for S { const K: &'static D = &D { x: 6 }; } fn main() { println!("{}", S::J); }
+ok | struct D { x: i32, n: Option<&'static D> } const K: &D = &D { x: 1, n: Some(&D { x: 2, n: None }) }; const J: i32 = match K.n { Some(d) => d.x, None => 0 }; const L: [u8; J as usize] = [1; J as usize]; struct Q { a: [u8; J as usize] } fn main() { println!("{J} {:?} {}", L, Q { a: [0; 2] }.a.len()); }
+ok | struct D { a: Vec<E> } struct E { b: Vec<D>, c: &'static F } struct F { z: u8 } const K: Option<&E> = None; const J: u8 = match K { Some(e) => e.c.z, None => 3 }; fn main() { println!("{J}"); }
+ok | struct D<T> { x: T } const K: &[D<u8>] = &[D { x: 1 }]; const J: u8 = K[0].x; fn main() { println!("{J}"); }

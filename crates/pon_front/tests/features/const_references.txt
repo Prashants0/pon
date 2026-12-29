@@ -1,0 +1,52 @@
+// Operators on references are no constant, and what is.
+not-constant | const fn f(x: i32) -> i32 { let t = (&x, 2); let (a, b) = t; a + b } fn main() { println!("{}", f(3)); }
+ok | const fn f(a: &i32, b: i32) -> i32 { *a + b } fn main() { println!("{}", f(&3, 1)); }
+not-constant | const fn f(a: &i32, b: i32) -> i32 { a - b } fn main() { println!("{}", f(&3, 1)); }
+not-constant | const fn f(a: &i32, b: &i32) -> i32 { a * b } fn main() { println!("{}", f(&3, &1)); }
+not-constant | const fn f(a: i32, b: &i32) -> i32 { a / b } fn main() { println!("{}", f(3, &1)); }
+not-constant | const fn f(a: i32, b: &i32) -> i32 { a % b } fn main() { println!("{}", f(3, &1)); }
+not-constant | const fn f(a: i32, b: &i32) -> i32 { a & b } fn main() { println!("{}", f(3, &1)); }
+not-constant | const fn f(a: &i32, b: &i32) -> i32 { a << b } fn main() { println!("{}", f(&3, &1)); }
+not-constant | const fn f(a: &i32) -> i32 { -a } fn main() { println!("{}", f(&3)); }
+not-constant | const fn f(a: &i32) -> i32 { !a } fn main() { println!("{}", f(&3)); }
+not-constant | const fn f(a: &bool) -> bool { !a } fn main() { println!("{}", f(&true)); }
+ok | const fn f(a: &bool) -> bool { !*a } fn main() { println!("{}", f(&true)); }
+not-constant | const fn f(a: &i32, b: &i32) -> bool { a == b } fn main() { println!("{}", f(&3, &1)); }
+not-constant | const fn f(a: &i32, b: &i32) -> bool { a < b } fn main() { println!("{}", f(&3, &1)); }
+ok | const fn f(a: &i32, b: &i32) -> bool { *a < *b } fn main() { println!("{}", f(&3, &1)); }
+not-constant | const fn f(a: &str, b: &str) -> bool { a == b } fn main() { println!("{}", f("3", "1")); }
+ok | const fn f(a: char, b: char) -> bool { a == b } fn main() { println!("{}", f('3', '1')); }
+ok | const fn f(a: bool, b: bool) -> bool { a == b && a != b || a < b } fn main() { println!("{}", f(true, false)); }
+not-constant | const fn f(a: (), b: ()) -> bool { a == b } fn main() { println!("{}", f((), ())); }
+not-constant | const fn f(a: (i32, i32), b: (i32, i32)) -> bool { a == b } fn main() { println!("{}", f((1, 2), (1, 2))); }
+not-constant | const fn f(a: [i32; 2], b: [i32; 2]) -> bool { a == b } fn main() { println!("{}", f([1, 2], [1, 2])); }
+not-constant | const fn f(a: Option<i32>) -> bool { a == None } fn main() { println!("{}", f(None)); }
+not-constant | const fn f(b: &i32) -> i32 { let mut a = 1; a += b; a } fn main() { println!("{}", f(&3)); }
+ok | const fn f(b: &i32) -> i32 { let mut a = 1; a += *b; a } fn main() { println!("{}", f(&3)); }
+not-constant | const fn f(b: &i32) -> i32 { let mut a = 1; a <<= b; a } fn main() { println!("{}", f(&3)); }
+ok | const fn f(b: &mut i32) -> i32 { *b += 1; *b } fn main() { println!("{}", f(&mut 3)); }
+not-constant | const fn f(b: &f64) -> f64 { b + 1.0 } fn main() { println!("{}", f(&3.0)); }
+not-constant | const fn f(b: &f64) -> f64 { -b } fn main() { println!("{}", f(&3.0)); }
+not-constant | const A: i32 = 1 + &2; fn main() { println!("{}", A); }
+unsupported | const A: i32 = -&2; fn main() { println!("{}", A); }
+not-constant | const A: bool = &1 == &2; fn main() { println!("{}", A); }
+not-constant | const A: bool = "a" == "b"; fn main() { println!("{}", A); }
+not-constant | const A: bool = !&true; fn main() { println!("{}", A); }
+not-constant | static A: i32 = &1 + &2; fn main() { println!("{}", A); }
+not-constant | static A: [i32; 1 + &2] = [0; 3]; fn main() { println!("{:?}", A); }
+not-constant | struct S; impl S { const A: i32 = 1 + &2; } fn main() { println!("{}", S::A); }
+not-constant | struct S<T>(T); impl<T> S<T> { const A: i32 = 1 + &2; } fn main() { println!("{}", S::<u8>::A); }
+not-constant | #[derive(PartialEq, Clone, Copy)] enum E { A, B } const fn f(a: E) -> bool { a == E::A } fn main() { println!("{}", f(E::B)); }
+ok | #[derive(PartialEq, Clone, Copy)] enum E { A, B } const fn f(a: E) -> bool { a as i32 == E::A as i32 } fn main() { println!("{}", f(E::B)); }
+ok | #[derive(PartialEq, Clone, Copy)] enum E { A, B } const fn f(a: E) -> bool { matches!(a, E::A) } fn main() { println!("{}", f(E::B)); }
+not-constant | use std::ops::Add; #[derive(Clone, Copy)] struct V(i32); impl Add for V { type Output = V; fn add(self, o: V) -> V { V(self.0 + o.0) } } const fn f(a: V) -> V { a + a } fn main() { println!("{}", f(V(1)).0); }
+ok | const fn f(a: &&i32) -> i32 { **a + 1 } fn main() { println!("{}", f(&&1)); }
+ok | const fn f(a: &i32) -> i32 { match a { 1 => 2, _ => 3 } } fn main() { println!("{}", f(&1)); }
+not-constant | const fn f(a: &str) -> i32 { match a { "x" => 2, _ => 3 } } fn main() { println!("{}", f("x")); }
+ok | const fn f(a: &[i32]) -> i32 { let i = &1; a[*i] } fn main() { println!("{}", f(&[1, 2])); }
+not-constant | const fn f(a: &i32) -> i32 { assert!(*a == 1); assert!(a == &1); 1 } fn main() { println!("{}", f(&1)); }
+not-constant | const fn f(a: usize) -> usize { let x = &a; x + 1 } fn main() { let z = [0; f(1)]; println!("{:?}", z); }
+ok | const fn f(a: &i32) -> i64 { *a as i64 } fn main() { println!("{}", f(&1)); }
+ok | const fn f(a: i32) -> i32 { if a == 1 && 2 > a { 1 } else { a ^ 2 } } fn main() { println!("{}", f(1)); }
+ok | fn g(a: &i32) -> i32 { const Q: i32 = 4; a + Q } fn main() { println!("{}", g(&1)); }
+ok | const fn f(a: i32) -> i32 { let c = &a; { fn g(a: &i32) -> i32 { a + 1 } } *c } fn main() { println!("{}", f(1)); }
