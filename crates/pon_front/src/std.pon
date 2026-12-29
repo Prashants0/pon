@@ -2417,6 +2417,11 @@ impl<T> Vec<T> {
     pub fn split_off(&mut self, at: usize) -> Vec<T> {
         let n = self.len();
         if at > n { panic!("`at` split index (is {at}) should be <= len (is {n})") }
+        if elem_size::<T>() == 0 {
+            store_usize(address(self) + 16, at);
+            let all = [0usize, 0, n - at];
+            return read(address(&all));
+        }
         let mut rest = Vec::with_capacity(n - at);
         let base = address(&self[..]);
         for i in at..n { rest.push(read(base + i * step::<T>())) }
@@ -2600,8 +2605,14 @@ impl<T> Vec<T> {
     pub fn into_boxed_slice(self) -> Box<[T]> {
         let all = parts_of(self);
         let mut two = [all[0], all[2]];
-        // Elements without a size need no memory in a list, but they do in a box.
-        if all[1] == 0 && all[2] != 0 { two[0] = lib::fresh(all[2] * step::<T>()); if all[0] != 0 { memcpy(two[0], all[0], all[2] * step::<T>()) } }
+        if elem_size::<T>() == 0 {
+            if all[1] != 0 { free(all[0]) }
+            two[0] = 0;
+        } else if all[1] == 0 && all[2] != 0 {
+            let bytes = all[2] * elem_size::<T>();
+            two[0] = lib::fresh(bytes);
+            if all[0] != 0 { memcpy(two[0], all[0], bytes) }
+        }
         read(address(&two))
     }
 }
@@ -2611,6 +2622,11 @@ impl<T> Box<[T]> {
         if self.is_empty() { return Vec::new() }
         let mut two = [0usize; 2];
         write(address(&mut two), self);
+        if elem_size::<T>() == 0 {
+            free(two[0]);
+            let all = [0usize, 0, two[1]];
+            return read(address(&all));
+        }
         let all = [two[0], two[1], two[1]];
         read(address(&all))
     }

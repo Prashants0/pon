@@ -833,6 +833,24 @@ impl<'a> Parser<'a> {
         self.mk(K::Block, 0, start, end, [a + 4, 1, NONE], self.up(0, &[stmt]))
     }
 
+    /// Does a path-qualified type after `as` end in `Box`, `Rc`, or `Weak`?
+    #[cold]
+    #[inline(never)]
+    fn leads_qualified_cast(&self) -> bool {
+        let (s, mut i, mut last) = (self.lx.src, self.lx.start as usize, &b""[..]);
+        loop {
+            while i < s.len() && s[i].is_ascii_whitespace() { i += 1 }
+            if s.get(i..i + 2) == Some(b"::") { i += 2; continue }
+            let start = i;
+            while i < s.len() && crate::lex::is_ident(s[i]) { i += 1 }
+            if i == start { break }
+            last = &s[start..i];
+            while i < s.len() && s[i].is_ascii_whitespace() { i += 1 }
+            if s.get(i..i + 2) == Some(b"::") { i += 2 } else { break }
+        }
+        matches!(last, b"Box" | b"Rc" | b"Weak")
+    }
+
     /// Extend `lhs` with binary operators, casts and assignments.
     fn climb(&mut self, mut lhs: u32, min: u8) -> u32 {
         loop {
@@ -843,7 +861,10 @@ impl<'a> Parser<'a> {
                     // `as` binds tighter than every other operator here.
                     self.lx.next();
                     // After these, `<` is no comparison.
-                    let leads = self.lx.tok == T::And || self.lx.tok == T::Ident && matches!(self.src(self.lx.start, self.lx.end), b"Box" | b"Rc" | b"Weak");
+                    let leads = self.lx.tok == T::And
+                        || self.lx.tok == T::Ident && (matches!(self.src(self.lx.start, self.lx.end), b"Box" | b"Rc" | b"Weak")
+                            || self.lx.src.get(self.lx.end as usize..self.lx.end as usize + 2) == Some(b"::") && self.leads_qualified_cast())
+                        || self.lx.tok == T::PathSep && self.leads_qualified_cast();
                     let mut ty = if self.lx.tok == T::Underscore { self.lx.next(); NO_TY } else { self.ty(leads) };
                     let end = self.lx.prev_end;
                     if ty == BIG_TY && !self.types.last().is_some_and(|t| t.0.is_cast()) {

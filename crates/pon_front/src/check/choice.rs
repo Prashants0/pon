@@ -181,6 +181,8 @@ impl<'s> Checker<'_, '_, 's> {
     }
     /// A variable cannot have the name of a tuple struct or variant. That of one without fields is no variable
     /// but a pattern for it, which fits if the value is of that type. Is it a variable?
+    #[cold]
+    #[inline(never)]
     pub(super) fn is_variable(&mut self, name: (u32, u32), hash: u32, ty: Tv, mutable: bool) -> bool {
         let text = self.p.src(name.0, name.1);
         if text == b"self" || !text.iter().all(|c| crate::lex::is_ident(*c)) { return true }
@@ -188,7 +190,16 @@ impl<'s> Checker<'_, '_, 's> {
         // `function_value` calls its parameters like the function, with numbers in place of the hash.
         if crate::lex::hash(text) != hash { return true }
         if w.form == Form::Tuple || mutable { self.no_variable(name); return true }
-        if self.unify(ty, w.ty) { return false }
+        if self.unify(ty, w.ty) {
+            if w.way != NONE
+                && (self.tt.kind(w.ty) == Some(Kind::Option)
+                    || self.tt.as_struct(w.ty).is_some_and(|s| self.tt.variants_of(s).len() > 1))
+            {
+                let m = format!("`{}` does not cover every variant of `{}`; use `if let`, `match`, or `let .. else {{ .. }}`", self.text(name), self.show(w.ty));
+                self.report("refutable-pattern", name, m, None);
+            }
+            return false;
+        }
         self.pattern_mismatch(name, w.ty, ty);
         true
     }
@@ -826,7 +837,9 @@ impl<'s> Checker<'_, '_, 's> {
         let names = self.scope.split_off(base);
         let outer = std::mem::replace(&mut self.diverges, false);
         let r = self.expr(n.c, Exp::Has(NEVER));
-        if !self.diverges && self.res(r) != ERR {
+        let r = self.res(r);
+        let diverges = self.diverges || r == NEVER || is_var(r) && self.tt.vars.state(r) == ANY_NEVER && self.unify(r, NEVER);
+        if !diverges && r != ERR {
             let end = self.node(n.c).end;
             self.report("missing-return", (end - 1, end), "this `else` must not go on: end it with `return`, `break`, `continue` or a panic".into(), None);
         }

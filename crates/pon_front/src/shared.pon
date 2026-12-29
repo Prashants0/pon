@@ -24,21 +24,21 @@ fn shared_room(size: usize) -> usize {
 }
 /// Move `len` elements to a place that is shared.
 fn shared_list<T>(from: usize, len: usize) -> Rc<[T]> {
-    let two = [shared_room(len * step::<T>()), len];
-    // A list of elements without a size has no memory.
-    if from != 0 { memcpy(two[0], from, len * step::<T>()) }
+    let bytes = len * elem_size::<T>();
+    let two = [shared_room(bytes), len];
+    if bytes != 0 { memcpy(two[0], from, bytes) }
     read(address(&two))
 }
 /// The counts of an `Rc` that goes away without giving up its share.
 fn counts_left<T>(this: Rc<T>) -> usize { let mut at = 0usize; write(address(&mut at), this); at - 16 }
 impl<T> Rc<T> {
     pub fn new(x: T) -> Self {
-        let at = shared_room(step::<T>());
+        let at = shared_room(elem_size::<T>());
         write(at, x);
         Rc { data: refer(at), marker: [] }
     }
     pub fn new_cyclic<F: FnOnce(&Weak<T>) -> T>(f: F) -> Rc<T> {
-        let at = shared_room(step::<T>());
+        let at = shared_room(elem_size::<T>());
         // Until there is a value, only the weak one that all owners have together.
         store_usize(at - 16, 0);
         let weak: Weak<T> = Weak { data: refer(at), marker: [] };

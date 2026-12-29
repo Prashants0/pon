@@ -459,6 +459,8 @@ pub struct Types<'s> {
     too_deep: bool,
     /// The copy of a generic type for some arguments was too big, which nothing says at its declaration.
     huge: bool,
+    /// A `&mut str` or `&mut ?T` was constructed and must be checked after inference.
+    pub mut_str_maybe: bool,
 }
 
 impl<'s> Types<'s> {
@@ -466,7 +468,7 @@ impl<'s> Types<'s> {
         Types {
             sigs, params: Vec::new(), frame: Frame::default(), givens: Vec::new(), equal: Vec::new(), clash: None, found: Vec::new(), wants: Vec::new(), at: (0, 0), closures: Vec::new(), copied: Vec::new(), in_copy: false, no_lives: false, pointed: Vec::new(), hiding: Vec::new(), hides: false, customs: false, home: 0, copying: None, checked: None, declaring: None, vars: Vars::default(), changes: Cell::new(0), unsized_vars: Cell::new(false), defs: Vec::new(), numbers: RefCell::default(), parts: Vec::new(), structs: Vec::new(), has_cells: false, fields: Vec::new(), variants: Vec::new(), consts: Vec::new(), texts: Vec::new(), trees: Vec::new(), uses: Vec::new(), tests: true, indirect_uses: RefCell::default(),
             later: Vec::new(), open: Vec::new(), in_vec: 0,
-            blocked: false, cycle: None, chain: 0, too_deep: false, huge: false,
+            blocked: false, cycle: None, chain: 0, too_deep: false, huge: false, mut_str_maybe: false,
         }
     }
 
@@ -476,6 +478,7 @@ impl<'s> Types<'s> {
         for (i, d) in self.defs.iter().enumerate().rev().take(4) {
             if d.kind == kind && d.elem == elem && d.len == len { return DEF + i as u32 }
         }
+        if kind == Kind::RefMut { self.mut_str_maybe = true }
         self.defs.push(Def { kind, elem, len });
         DEF + self.defs.len() as u32 - 1
     }
@@ -1126,6 +1129,8 @@ impl<'s> Types<'s> {
                 };
                 self.in_vec -= 1;
                 let to = to?;
+                let is_str = to == STR || is_var(to) && ((to - VAR) as usize) < self.vars.0.len() && self.vars.find(to) == STR;
+                if matches!(t, Type::RefMut(..)) && is_str { return unsupported("`&mut str` is not supported; use `&mut String`") }
                 Ok(self.def(if matches!(t, Type::Ref(..)) { Kind::Ref } else { Kind::RefMut }, to, 0))
             }
         }

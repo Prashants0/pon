@@ -688,6 +688,7 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
                 break;
             }
         }
+        if self.p.diags.is_empty() && self.tt.mut_str_maybe { self.check_mut_str() }
         if self.p.diags.is_empty() { self.cover() }
         if self.p.diags.is_empty() && self.plan.is_none() && !self.tt.frame.std && self.tt.is_strict() { self.well_formed() }
         if self.is_template || self.tt.custom_object() || !self.c.keeps && self.may_demand() { (self.c.keeps, self.c.needs_flow) = (true, true) }
@@ -743,6 +744,22 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
             t = self.res(part);
         }
         t
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn check_mut_str(&mut self) {
+        let mut_str = |c: &Self, t: Tv| {
+            if is_var(t) && ((t - VAR) as usize) >= c.tt.vars.0.len() { return false }
+            c.res(t) == STR
+        };
+        if !self.tt.defs.iter().any(|d| d.kind == Kind::RefMut && mut_str(self, d.elem)) { return }
+        let has_mut_str = |c: &Self, t: Tv| c.tt.any(&c.tt.vars, t, &|u| c.tt.get(u).is_some_and(|d| d.kind == Kind::RefMut && mut_str(c, d.elem)));
+        let at = (0..self.c.tys.len()).find(|&i| has_mut_str(self, self.c.tys[i])).map(|i| self.span(i as u32))
+            .or_else(|| self.c.decls.iter().find(|d| has_mut_str(self, d.ty)).map(|d| (d.start, d.end)));
+        if let Some(at) = at {
+            self.report("unsupported", at, "`&mut str` is not supported; use `&mut String`".into(), None);
+        }
     }
 
     #[cold]
@@ -1654,7 +1671,7 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
         let err = Err(if op >= CMP { BOOL } else { ERR });
         if lt == ERR || rt == ERR { return err }
         // rustc takes a right side that never finishes if only one type could stand there.
-        if rt == NEVER {
+        if rt == NEVER || is_var(rt) && self.tt.vars.state(rt) == ANY_NEVER {
             let kind = match op {
                 0 if lt == STRING => K::Concat,
                 _ if op <= CMP + 1 && op >= CMP && self.tt.as_struct(lt).is_some() && self.tt.is_eq(&self.tt.vars, lt) => K::Same,
@@ -3333,6 +3350,17 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
                 && (target | to.markers) & !available == 0 {
                 self.c.tys[id as usize] = want;
                 return true
+            }
+            let is_super = self.tt.object_traits(x).iter().skip(1).any(|tr| {
+                let to = self.tt.as_struct(o).unwrap();
+                tr.of == to.sym && tr.args.len() == 1 + to.args.len()
+                    && tr.args[1..].iter().zip(&to.args).all(|(&a, &b)| self.tt.same(a, b))
+            });
+            let to = self.tt.as_struct(o).unwrap();
+            if is_super && to.markers & !available == 0 {
+                let m = format!("upcasting `{}` to `{}` is not supported", self.show(x), self.show(o));
+                self.report("unsupported", at, m, None);
+                return false;
             }
             let m = format!("a `{}` does not turn into a `{}` here; write a function that takes the one it is", self.show(x), self.show(o));
             self.report("type-mismatch", at, m, None);

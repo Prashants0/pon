@@ -65,6 +65,9 @@ impl Attrs {
 /// What `#[repr(..)]` says of a type. Only the type of the numbers of an enum changes what a program does.
 #[derive(Default, Clone, Copy)]
 pub struct Repr { pub at: Option<(u32, u32)>, number: Option<Prim>, hints: u8 }
+impl Repr {
+    pub(crate) fn is_transparent(&self) -> bool { self.hints & CLEAR != 0 }
+}
 /// The hints of `Repr`: `C`, `Rust`, `transparent` and `align(..)`.
 const HINTS: [&[u8]; 4] = [b"C", b"Rust", b"transparent", b"align"];
 const C: u8 = 1;
@@ -440,7 +443,6 @@ pub fn struct_decl<'a>(lx: &mut Lexer, diags: &mut Vec<Diag>, choice: bool, attr
     if let (Some((s, e)), Err(m)) = (attrs.repr.at, attrs.repr.fits(choice)) { diags.push(diag("bad-attribute", s, e, m.into())) }
     if !choice {
         if form != Form::Plain { sig.fields = fields(lx, diags, &mut scope, if form == Form::Tuple { T::RParen } else { T::RBrace }, at)? }
-        if attrs.repr.hints & CLEAR != 0 && !one_field(&sig.fields) && let Some((s, e)) = attrs.repr.at { diags.push(diag("unsupported", s, e, ONE_FIELD.into())) }
         if form == Form::Tuple && !where_clauses(lx, diags, &mut scope) { return None }
         if form != Form::Named { if lx.tok != T::Semi { diags.push(unexpected(lx, "`;`")); return None } lx.next() }
         if !scope.gen_.is_empty() { sig.generics = Some(Arc::new(scope.gen_)) }
@@ -489,7 +491,7 @@ pub fn struct_decl<'a>(lx: &mut Lexer, diags: &mut Vec<Diag>, choice: bool, attr
     }
     let bare = |v: &VariantSig| v.form == Form::Plain;
     if let Some((s, e)) = attrs.repr.at {
-        if attrs.repr.hints & CLEAR != 0 && (variants.len() > 1 || variants.iter().any(|v| !one_field(&v.fields))) { diags.push(diag("unsupported", s, e, ONE_FIELD.into())) }
+        if attrs.repr.hints & CLEAR != 0 && variants.len() > 1 { diags.push(diag("unsupported", s, e, ONE_FIELD.into())) }
         if attrs.repr.hints & C != 0 && attrs.repr.number.is_some() && variants.iter().all(bare) { diags.push(diag("bad-attribute", s, e, "for an enum without values in it, `C` and the type of its numbers exclude each other".into())) }
     }
     if attrs.repr.number.is_none() && !variants.iter().all(bare) && let Some(i) = variants.iter().position(|v| v.number.is_some()) {
@@ -503,16 +505,7 @@ pub fn struct_decl<'a>(lx: &mut Lexer, diags: &mut Vec<Diag>, choice: bool, attr
     Some(sig)
 }
 
-const ONE_FIELD: &str = "with `#[repr(transparent)]`, only a type with at most one field besides `()`, `[u8; 0]` and `PhantomData` is supported; leave `#[repr(transparent)]` out";
-fn one_field(fields: &[FieldSig]) -> bool {
-    let is_nothing = |t: &Type| match t {
-        Type::Prim(p) => *p == Prim::Unit,
-        Type::Array(a) => a.1 == crate::written::Len::Value(0) && matches!(a.0, Type::Prim(Prim::Unit | Prim::Bool | Prim::I8 | Prim::U8)),
-        Type::Of(of) => crate::modules::short(&of.name) == "PhantomData",
-        _ => false,
-    };
-    fields.iter().filter(|f| !is_nothing(&f.ty)).count() < 2
-}
+pub(crate) const ONE_FIELD: &str = "with `#[repr(transparent)]`, only a type with at most one field besides `()`, `[u8; 0]` and `PhantomData` is supported; leave `#[repr(transparent)]` out";
 /// Read a condition of `#[cfg(..)]` and say whether it holds in a program and among its tests, if it asks for nothing else.
 fn condition(lx: &mut Lexer, depth: u32) -> Option<[bool; 2]> {
     let of = text(lx);

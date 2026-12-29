@@ -1300,7 +1300,7 @@ impl<T> VecDeque<T> {
         if cap > (isize::MAX as usize) / size { cap = n }
         let to = lib::fresh(cap * size);
         let new_head = if len == 0 {
-            0
+            head
         } else if head + len <= old {
             memcpy(to + head * size, at + head * size, len * size);
             head
@@ -1469,9 +1469,23 @@ impl<T> VecDeque<T> {
     pub fn truncate(&mut self, n: usize) { for i in n..self.len { let x: T = read(self.spot(i)); drop(x) } self.len = least(self.len, n) }
     pub fn resize(&mut self, n: usize, x: T) where T: Clone { self.truncate(n); while self.len + 1 < n { self.push_back(x.clone()) } if self.len < n { self.push_back(x) } }
     pub fn resize_with<F: FnMut() -> T>(&mut self, n: usize, mut f: F) { self.truncate(n); while self.len < n { self.push_back(f()) } }
-    pub fn append(&mut self, other: &mut VecDeque<T>) { self.reserve(other.len); while let Some(x) = other.pop_front() { self.push_back(x) } }
+    pub fn append(&mut self, other: &mut VecDeque<T>) {
+        if elem_size::<T>() == 0 {
+            let Some(n) = self.len.checked_add(other.len) else { lib::overflow(); return };
+            (self.len, other.len) = (n, 0);
+            return;
+        }
+        self.reserve(other.len);
+        while let Some(x) = other.pop_front() { self.push_back(x) }
+        other.head = 0
+    }
     pub fn split_off(&mut self, at: usize) -> VecDeque<T> {
         assert!(at <= self.len, "`at` out of bounds");
+        if elem_size::<T>() == 0 {
+            let rest = VecDeque { at: 0, cap: 0, head: 0, len: self.len - at, of: [] };
+            self.len = at;
+            return rest;
+        }
         let mut rest = VecDeque::with_capacity(self.len - at);
         for i in at..self.len { rest.push_back(read(self.spot(i))) }
         self.len = at;
@@ -1619,7 +1633,8 @@ impl<'a, T> Iterator for DequeIter<'a, T> {
         while at < end {
             let p = at;
             at += size;
-            match f(acc, refer(p)).split() { Ok(v) => acc = v, Err(e) => { self.at = at; return e } }
+            self.at = at;
+            match f(acc, refer(p)).split() { Ok(v) => acc = v, Err(e) => return e }
         }
         self.at = self.next_at;
         self.end = self.next_end;
@@ -1630,9 +1645,9 @@ impl<'a, T> Iterator for DequeIter<'a, T> {
         while at < end {
             let p = at;
             at += size;
-            match f(acc, refer(p)).split() { Ok(v) => acc = v, Err(e) => { self.at = at; return e } }
+            self.at = at;
+            match f(acc, refer(p)).split() { Ok(v) => acc = v, Err(e) => return e }
         }
-        self.at = end;
         R::done(acc)
     }
     fn any<F: FnMut(&'a T) -> bool>(&mut self, mut f: F) -> bool {
@@ -1643,15 +1658,14 @@ impl<'a, T> Iterator for DequeIter<'a, T> {
         }
         let mut at = self.at;
         let end = self.end;
-        while at < end { let p = at; at += size; if f(refer(p)) { self.at = at; return true } }
+        while at < end { let p = at; at += size; self.at = at; if f(refer(p)) { return true } }
         self.at = self.next_at;
         self.end = self.next_end;
         self.next_at = 0;
         self.next_end = 0;
         let mut at = self.at;
         let end = self.end;
-        while at < end { let p = at; at += size; if f(refer(p)) { self.at = at; return true } }
-        self.at = end;
+        while at < end { let p = at; at += size; self.at = at; if f(refer(p)) { return true } }
         false
     }
     fn all<F: FnMut(&'a T) -> bool>(&mut self, mut f: F) -> bool {
@@ -1662,15 +1676,14 @@ impl<'a, T> Iterator for DequeIter<'a, T> {
         }
         let mut at = self.at;
         let end = self.end;
-        while at < end { let p = at; at += size; if !f(refer(p)) { self.at = at; return false } }
+        while at < end { let p = at; at += size; self.at = at; if !f(refer(p)) { return false } }
         self.at = self.next_at;
         self.end = self.next_end;
         self.next_at = 0;
         self.next_end = 0;
         let mut at = self.at;
         let end = self.end;
-        while at < end { let p = at; at += size; if !f(refer(p)) { self.at = at; return false } }
-        self.at = end;
+        while at < end { let p = at; at += size; self.at = at; if !f(refer(p)) { return false } }
         true
     }
     fn find<P: FnMut(&&'a T) -> bool>(&mut self, mut f: P) -> Option<&'a T> {
@@ -1681,15 +1694,14 @@ impl<'a, T> Iterator for DequeIter<'a, T> {
         }
         let mut at = self.at;
         let end = self.end;
-        while at < end { let p = at; at += size; let x: &'a T = refer(p); if f(&x) { self.at = at; return Some(x) } }
+        while at < end { let p = at; at += size; self.at = at; let x: &'a T = refer(p); if f(&x) { return Some(x) } }
         self.at = self.next_at;
         self.end = self.next_end;
         self.next_at = 0;
         self.next_end = 0;
         let mut at = self.at;
         let end = self.end;
-        while at < end { let p = at; at += size; let x: &'a T = refer(p); if f(&x) { self.at = at; return Some(x) } }
-        self.at = end;
+        while at < end { let p = at; at += size; self.at = at; let x: &'a T = refer(p); if f(&x) { return Some(x) } }
         None
     }
     fn position<P: FnMut(&'a T) -> bool>(&mut self, mut f: P) -> Option<usize> {
@@ -1701,15 +1713,14 @@ impl<'a, T> Iterator for DequeIter<'a, T> {
         }
         let mut at = self.at;
         let end = self.end;
-        while at < end { let p = at; at += size; if f(refer(p)) { self.at = at; return Some(i) } i += 1 }
+        while at < end { let p = at; at += size; self.at = at; if f(refer(p)) { return Some(i) } i += 1 }
         self.at = self.next_at;
         self.end = self.next_end;
         self.next_at = 0;
         self.next_end = 0;
         let mut at = self.at;
         let end = self.end;
-        while at < end { let p = at; at += size; if f(refer(p)) { self.at = at; return Some(i) } i += 1 }
-        self.at = end;
+        while at < end { let p = at; at += size; self.at = at; if f(refer(p)) { return Some(i) } i += 1 }
         None
     }
 }
@@ -1798,7 +1809,8 @@ impl<'a, T> Iterator for DequeIterMut<'a, T> {
         while at < end {
             let p = at;
             at += size;
-            match f(acc, refer(p)).split() { Ok(v) => acc = v, Err(e) => { self.at = at; return e } }
+            self.at = at;
+            match f(acc, refer(p)).split() { Ok(v) => acc = v, Err(e) => return e }
         }
         self.at = self.next_at;
         self.end = self.next_end;
@@ -1809,9 +1821,9 @@ impl<'a, T> Iterator for DequeIterMut<'a, T> {
         while at < end {
             let p = at;
             at += size;
-            match f(acc, refer(p)).split() { Ok(v) => acc = v, Err(e) => { self.at = at; return e } }
+            self.at = at;
+            match f(acc, refer(p)).split() { Ok(v) => acc = v, Err(e) => return e }
         }
-        self.at = end;
         R::done(acc)
     }
     fn any<F: FnMut(&'a mut T) -> bool>(&mut self, mut f: F) -> bool {
@@ -1822,15 +1834,14 @@ impl<'a, T> Iterator for DequeIterMut<'a, T> {
         }
         let mut at = self.at;
         let end = self.end;
-        while at < end { let p = at; at += size; if f(refer(p)) { self.at = at; return true } }
+        while at < end { let p = at; at += size; self.at = at; if f(refer(p)) { return true } }
         self.at = self.next_at;
         self.end = self.next_end;
         self.next_at = 0;
         self.next_end = 0;
         let mut at = self.at;
         let end = self.end;
-        while at < end { let p = at; at += size; if f(refer(p)) { self.at = at; return true } }
-        self.at = end;
+        while at < end { let p = at; at += size; self.at = at; if f(refer(p)) { return true } }
         false
     }
     fn all<F: FnMut(&'a mut T) -> bool>(&mut self, mut f: F) -> bool {
@@ -1841,15 +1852,14 @@ impl<'a, T> Iterator for DequeIterMut<'a, T> {
         }
         let mut at = self.at;
         let end = self.end;
-        while at < end { let p = at; at += size; if !f(refer(p)) { self.at = at; return false } }
+        while at < end { let p = at; at += size; self.at = at; if !f(refer(p)) { return false } }
         self.at = self.next_at;
         self.end = self.next_end;
         self.next_at = 0;
         self.next_end = 0;
         let mut at = self.at;
         let end = self.end;
-        while at < end { let p = at; at += size; if !f(refer(p)) { self.at = at; return false } }
-        self.at = end;
+        while at < end { let p = at; at += size; self.at = at; if !f(refer(p)) { return false } }
         true
     }
     fn find<P: FnMut(&&'a mut T) -> bool>(&mut self, mut f: P) -> Option<&'a mut T> {
@@ -1860,15 +1870,14 @@ impl<'a, T> Iterator for DequeIterMut<'a, T> {
         }
         let mut at = self.at;
         let end = self.end;
-        while at < end { let p = at; at += size; let x: &'a mut T = refer(p); if f(&x) { self.at = at; return Some(x) } }
+        while at < end { let p = at; at += size; self.at = at; let x: &'a mut T = refer(p); if f(&x) { return Some(x) } }
         self.at = self.next_at;
         self.end = self.next_end;
         self.next_at = 0;
         self.next_end = 0;
         let mut at = self.at;
         let end = self.end;
-        while at < end { let p = at; at += size; let x: &'a mut T = refer(p); if f(&x) { self.at = at; return Some(x) } }
-        self.at = end;
+        while at < end { let p = at; at += size; self.at = at; let x: &'a mut T = refer(p); if f(&x) { return Some(x) } }
         None
     }
     fn position<P: FnMut(&'a mut T) -> bool>(&mut self, mut f: P) -> Option<usize> {
@@ -1880,15 +1889,14 @@ impl<'a, T> Iterator for DequeIterMut<'a, T> {
         }
         let mut at = self.at;
         let end = self.end;
-        while at < end { let p = at; at += size; if f(refer(p)) { self.at = at; return Some(i) } i += 1 }
+        while at < end { let p = at; at += size; self.at = at; if f(refer(p)) { return Some(i) } i += 1 }
         self.at = self.next_at;
         self.end = self.next_end;
         self.next_at = 0;
         self.next_end = 0;
         let mut at = self.at;
         let end = self.end;
-        while at < end { let p = at; at += size; if f(refer(p)) { self.at = at; return Some(i) } i += 1 }
-        self.at = end;
+        while at < end { let p = at; at += size; self.at = at; if f(refer(p)) { return Some(i) } i += 1 }
         None
     }
 }
@@ -1969,7 +1977,10 @@ impl<T> FromIterator<T> for VecDeque<T> {
 impl<T> From<Vec<T>> for VecDeque<T> {
     fn from(all: Vec<T>) -> VecDeque<T> {
         let p = parts_of(all);
-        if elem_size::<T>() == 0 { return VecDeque { at: 0, cap: 0, head: 0, len: p[2], of: [] } }
+        if elem_size::<T>() == 0 {
+            if p[1] != 0 { free(p[0]) }
+            return VecDeque { at: 0, cap: 0, head: 0, len: p[2], of: [] };
+        }
         VecDeque { at: p[0], cap: p[1], head: 0, len: p[2], of: [] }
     }
 }
