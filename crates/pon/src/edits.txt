@@ -334,3 +334,71 @@ fn f7() { let y = mk().0.clone(); let a = y; println!("{}", a.0); }
 fn main() { f1(); f2(); f3(); f4(); f6(); f7(); }
 //|
 fn main() { f1(); f7(); }
+//#
+struct S;
+//|
+struct S(i32);
+//|
+struct S { a: i32 }
+//|
+#[cfg(test)]
+struct S;
+//|
+enum S { A }
+//|
+type S = i32;
+//|
+const S: i32 = 3;
+//@
+//|
+#[cfg(test)]
+impl Drop for S { fn drop(&mut self) {} }
+//|
+#[cfg(test)]
+mod t { impl Drop for super::S { fn drop(&mut self) {} } }
+//|
+#[cfg(test)]
+mod t { use super::A as K; impl Drop for K { fn drop(&mut self) {} } }
+//|
+impl Drop for S { fn drop(&mut self) {} }
+//@
+//|
+impl S {}
+//|
+impl S { fn new() -> i32 { 1 } }
+//|
+#[cfg(test)]
+impl S { fn new() -> i32 { 1 } }
+//|
+impl S { const K: i32 = 1; }
+//@
+type A = i32;
+//|
+type A = S;
+//|
+#[cfg(test)]
+type A = S;
+//|
+enum N { V(i32), W }
+use N::V as A;
+//|
+enum N { V(i32), W }
+use N::W as A;
+//|
+struct A;
+//@
+fn f() -> i32 { let S = 3; 4 }
+//|
+fn f() -> i32 { let S = S; 4 }
+//|
+fn f(S: i32) -> i32 { 4 }
+//|
+fn f() -> i32 { let g = |A: i32| 4; g(3) }
+//|
+fn f() -> i32 { let mut n = 0; for A in 0..3 { n += 1; } n }
+//|
+fn f() -> i32 { match Some(3) { Some(A) => 4, _ => 5 } }
+//|
+fn f() -> i32 { 4 }
+//@
+fn main() {}

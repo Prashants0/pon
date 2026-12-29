@@ -82,6 +82,8 @@ pub const FMUL: u32 = 0x1E60_0800;
 pub const FDIV: u32 = 0x1E60_1800;
 /// d = -(n * m), rounded once
 pub const FNMUL: u32 = 0x1E60_8800;
+/// d = n * m + a, rounded once
+pub const FMADD: u32 = 0x1F40_0000;
 /// d = |n - m|, rounded once
 pub const FABD: u32 = 0x7EE0_D400;
 pub const FCMP: u32 = 0x1E60_2000;
@@ -199,13 +201,31 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let (src, obj) = (dir.join("t.s"), dir.join("t.o"));
         std::fs::write(&src, text).unwrap();
-        let out = Command::new("as").args(["-arch", "arm64", "-o"]).arg(&obj).arg(&src).output().unwrap();
+        let mut cmd = Command::new("as");
+        if cfg!(target_os = "macos") { cmd.args(["-arch", "arm64"]); }
+        let out = cmd.arg("-o").arg(&obj).arg(&src).output().unwrap();
         assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
-        let dump = Command::new("otool").args(["-t", "-X"]).arg(&obj).output().unwrap();
+        let mut words = vec![];
+        if cfg!(target_os = "macos") {
+            let dump = Command::new("otool").args(["-t", "-X"]).arg(&obj).output().unwrap();
+            for line in String::from_utf8(dump.stdout).unwrap().lines() {
+                words.extend(line.split_whitespace().skip(1).map(|w| u32::from_str_radix(w, 16).unwrap()));
+            }
+        } else {
+            let dump = Command::new("objdump").args(["-d"]).arg(&obj).output().unwrap();
+            for line in String::from_utf8(dump.stdout).unwrap().lines() {
+                let mut parts = line.split_whitespace();
+                if parts.next().is_some_and(|a| a.ends_with(':'))
+                    && let Some(hex) = parts.next()
+                    && hex.len() == 8
+                    && let Ok(w) = u32::from_str_radix(hex, 16)
+                {
+                    words.push(w);
+                }
+            }
+        }
         std::fs::remove_dir_all(&dir).unwrap();
-        String::from_utf8(dump.stdout).unwrap().lines()
-            .flat_map(|l| l.split_whitespace().skip(1).map(|w| u32::from_str_radix(w, 16).unwrap()).collect::<Vec<_>>())
-            .collect()
+        words
     }
 
     #[test]
@@ -298,6 +318,8 @@ mod tests {
             add(op | d | n | m, format!("{name} d1, d2, d3"));
             add(fp_s(op, true) | d | n | m, format!("{name} s1, s2, s3"));
         }
+        add(FMADD | d | n | m | a, "fmadd d1, d2, d3, d4".into());
+        add(fp_s(FMADD, true) | d | n | m | a, "fmadd s1, s2, s3, s4".into());
         for (op, name) in [
             (FMOV, "fmov"), (FABS, "fabs"), (FNEG, "fneg"), (FSQRT, "fsqrt"),
             (FRINTP, "frintp"), (FRINTM, "frintm"), (FRINTZ, "frintz"), (FRINTA, "frinta"),

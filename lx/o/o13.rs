@@ -1,0 +1,2 @@
+struct D(i32); impl Drop for D { fn drop(&mut self) { print!("{} ", self.0); } } fn d(n: i32) -> D { D(n) } fn eat<T>(_: T) {} fn a3(n: i32) -> [D; 3] { [D(n), D(n + 1), D(n + 2)] }
+struct L([D; 3], D); fn f(k: i32) { let mut l = L(a3(1), D(4)); let [_, x, _] = l.0; if k == 0 { l.0 = a3(10); } else { l.1 = D(20); } if k == 2 { l.0 = a3(30); } drop(x); print!("e "); } fn main() { for k in 0..3 { f(k); println!(); } }

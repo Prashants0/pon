@@ -53,6 +53,8 @@ struct Row {
 /// The value that patterns are about, and the patterns.
 #[derive(Default)]
 pub(super) struct Choice {
+    /// The value, as it is written.
+    of: u32,
     spots: Vec<Spot>,
     rows: Vec<Row>,
     /// The condition of each arm, or NONE.
@@ -205,8 +207,8 @@ impl Lower<'_, '_, '_> {
             _ => (0, self.shape(t).ways.len() as i128 - 1),
         }
     }
-    fn bits(&self, e: u32) -> u64 { consts::eval(&self.p, consts::Typed { tys: &self.c.tys, vars: &self.c.vars, tt: &self.tt }, e).unwrap_or(0) }
-    fn bits128(&self, e: u32) -> u128 { consts::eval128(&self.p, consts::Typed { tys: &self.c.tys, vars: &self.c.vars, tt: &self.tt }, e).unwrap_or(0) }
+    fn bits(&self, e: u32) -> u64 { consts::eval(&self.p, consts::Typed { tys: &self.c.tys, vars: &self.c.vars, tt: &self.tt, wraps: None }, e).unwrap_or(0) }
+    fn bits128(&self, e: u32) -> u128 { consts::eval128(&self.p, consts::Typed { tys: &self.c.tys, vars: &self.c.vars, tt: &self.tt, wraps: None }, e).unwrap_or(0) }
     fn number_in(&self, e: u32) -> i128 { consts::wide(machine(self.c.ty(e)), self.bits(e)) }
 
     // -------------------------------------------- The plan
@@ -330,7 +332,7 @@ impl Lower<'_, '_, '_> {
     /// the pattern of what happens if no other fits.
     fn prepare(&mut self, of: u32, arms: &[(u32, u32)]) -> Choice {
         let t = self.c.ty(of);
-        let mut m = Choice { spots: vec![Spot { up: NONE, part: 0, ty: t }], ..Choice::default() };
+        let mut m = Choice { of, spots: vec![Spot { up: NONE, part: 0, ty: t }], ..Choice::default() };
         for (i, &(p, guard)) in arms.iter().enumerate() {
             m.guards.push(guard);
             let row = vec![Row { arm: i as u32, ..Row::default() }];
@@ -363,7 +365,7 @@ impl Lower<'_, '_, '_> {
             // If that can be seen, what is left of it goes away when Rust says, all at once.
             let owns = self.tt.owns(&self.c.vars, t);
             m.loud = owns && self.tt.is_loud(&self.c.vars, t);
-            if m.loud { self.own(p, t) }
+            if m.loud { self.own_temporary(p, t, false) }
             (m.whole, m.temp) = (Some(p), owns && !m.loud);
         }
         m
@@ -400,7 +402,7 @@ impl Lower<'_, '_, '_> {
     /// value, then its names. It ends the block, and leaves `drops` as it was before.
     fn choose(&mut self, m: &Choice, mut body: impl FnMut(&mut Self, u32, usize)) {
         let (steps, lefts) = self.plan(m);
-        let base = self.drops.len();
+        let (base, floor) = self.scope();
         // What is left of the value where each arm begins, if it is the same everywhere.
         let mut arms: Vec<(u32, Vec<(u32, u32)>)> = m.guards.iter().map(|_| (0, vec![])).collect();
         let known = if m.temp { self.known_ways(m, &steps, &lefts) } else { vec![] };
@@ -413,6 +415,8 @@ impl Lower<'_, '_, '_> {
             if arm.0 > 0 && arm.1 != left { left = vec![(0, NONE)] }
             *arm = (arm.0 + 1, left);
         }
+        // What is moved out of an array decides in which order the rest goes away.
+        let cuts = m.spots.len() > 1 && m.whole.is_some() && m.spots.iter().any(|s| self.tt.kind(s.ty) == Some(Kind::Array)) && self.tt.is_loud(&self.c.vars, m.spots[0].ty);
         let labels: Vec<Label> = steps.iter().map(|_| self.label()).collect();
         // Arms that several steps lead to, and what is in `drops` there.
         let mut shared: Vec<(u32, Label, Vec<Owned>, usize)> = vec![];
@@ -441,7 +445,9 @@ impl Lower<'_, '_, '_> {
                     let row = &m.rows[*row as usize];
                     let (count, left) = &arms[row.arm as usize];
                     let guard = m.guards[row.arm as usize];
-                    self.names(m, row);
+                    // What the condition changes behind a `&` is changed in the value itself.
+                    let lent = if guard == NONE { vec![] } else { self.lend_names(m, row) };
+                    self.names(m, row, &lent);
                     if guard != NONE {
                         // Until it is clear that the arm is the right one, everything stays there.
                         let whole = self.place_of(m, 0);
@@ -450,6 +456,10 @@ impl Lower<'_, '_, '_> {
                         let inner = self.drops.len();
                         self.condition(guard, yes, labels[*other as usize], inner);
                         self.place_label(yes);
+                        for (d, from, home) in lent {
+                            self.homes[d as usize] = home;
+                            self.copy(from, home, self.c.vars.settle(self.c.decls[d as usize].ty));
+                        }
                         if m.temp { self.disown(whole) }
                         go.push(*other);
                     }
@@ -462,6 +472,7 @@ impl Lower<'_, '_, '_> {
                     let left = self.drops.len() - base;
                     self.drops.extend(guards);
                     self.take_names(m, row, left > 0);
+                    if cuts && !self.dead { self.split_choice(m, row) }
                     // Variables of the condition are elsewhere each time.
                     if *count == 1 || self.has_let(guard) { body(self, row.arm, left) } else {
                         let list = self.drops.split_off(base);
@@ -483,6 +494,7 @@ impl Lower<'_, '_, '_> {
             self.drops.append(&mut list);
             body(self, arm, left);
         }
+        self.floor = floor;
     }
     fn has_let(&self, mut e: u32) -> bool {
         while e != NONE {
@@ -492,9 +504,23 @@ impl Lower<'_, '_, '_> {
         }
         false
     }
-    /// Give the names of a row their values, which stay where they are too.
-    fn names(&mut self, m: &Choice, row: &Row) {
+    /// Names of parts with a `Cell` in them stand for these themselves until the condition of the arm holds.
+    fn lend_names(&mut self, m: &Choice, row: &Row) -> Vec<(u32, Place, Place)> {
+        let mut lent = vec![];
         for &(d, spot, by_ref) in &row.names {
+            if by_ref || !self.tt.holds_cell(&self.c.vars, self.c.decls[d as usize].ty) { continue }
+            let from = self.place_of(m, spot);
+            let from = self.stable(from, CF);
+            let home = self.variable(d);
+            self.homes[d as usize] = from;
+            lent.push((d, from, home));
+        }
+        lent
+    }
+    /// Give the names of a row their values, which stay where they are too, but for those in `lent`.
+    fn names(&mut self, m: &Choice, row: &Row, lent: &[(u32, Place, Place)]) {
+        for &(d, spot, by_ref) in &row.names {
+            if lent.iter().any(|l| l.0 == d) { continue }
             let from = self.place_of(m, spot);
             let home = self.variable(d);
             if !by_ref {
@@ -639,7 +665,8 @@ impl Lower<'_, '_, '_> {
     pub(super) fn choose_between(&mut self, n: Node, goal: Goal) {
         let word = |l: &Self, arm: u32, k: u32| l.p.extra[(n.b + 3 * arm + k) as usize];
         let arms: Vec<(u32, u32)> = (0..n.c).map(|i| (word(self, i, 0), word(self, i, 1))).collect();
-        let before = self.drops.len();
+        // As a condition, it ends all that is in it.
+        let (before, floor) = if let Goal::To(_) = goal { (self.drops.len(), self.floor) } else { self.scope() };
         let m = self.prepare(n.a, &arms);
         // References to what is left of the value may be in the result.
         let base = self.drops.len();
@@ -661,6 +688,7 @@ impl Lower<'_, '_, '_> {
             }
         });
         match goal { Goal::To(_) => self.place_label(join), Goal::Fork(..) => self.drops.truncate(before) }
+        self.floor = floor;
     }
     /// `let p = x` as a condition.
     pub(super) fn fits(&mut self, n: Node, yes: Label, no: Label, all: usize) {
@@ -679,27 +707,135 @@ impl Lower<'_, '_, '_> {
         let m = self.prepare(n.b, &arms);
         let base = self.drops.len();
         let (fits, mut names) = (self.label(), vec![]);
+        // Without an `else`, the other variants can have no value.
+        let tested = n.c != NONE || m.rows.iter().any(|r| !r.tests.is_empty());
         let mut rest = vec![];
         self.choose(&m, |l, arm, left| {
             if arm == 1 {
                 // The temporary values are gone before the `else`.
                 let rest = l.free_from(temps);
                 l.expr(n.c, To::Nowhere);
+                if !l.dead { l.end(Term::Unreachable) }
                 l.drops.truncate(temps);
                 l.drops.extend(rest);
                 return l.drops.truncate(base);
             }
             names = l.drops.split_off(base + left);
             rest = l.drops.split_off(base);
-            if n.c != NONE { l.jump(fits) }
+            if tested { l.jump(fits) }
         });
-        if n.c != NONE { self.place_label(fits) }
+        if tested { self.place_label(fits) }
         for o in &mut rest { o.lasts = n.flags & HELD != 0 }
         self.drops.append(&mut rest);
         if n.flags & HELD != 0 && m.loud { self.drops[base - 1].lasts = true }
         self.unwind(temps);
         for o in &mut self.drops[temps..] { o.lasts = false }
         self.drops.append(&mut names);
+    }
+
+    /// The names of a row have taken parts of an array: rustc frees what is left of it in pieces between
+    /// these, the last first, each from its beginning on.
+    #[cold]
+    #[inline(never)]
+    fn split_choice(&mut self, m: &Choice, row: &Row) {
+        let Some(whole) = m.whole else { return };
+        let mut cut: Option<Cut> = None;
+        for &(_, spot, by_ref) in &row.names {
+            if by_ref || !self.tt.owns(&self.c.vars, m.spots[spot as usize].ty) { continue }
+            let mut steps = vec![];
+            let (mut cur, mut has_arr, mut ok) = (spot, false, true);
+            while cur != 0 {
+                let s = &m.spots[cur as usize];
+                if s.part == BEHIND || s.part == LENGTH { ok = false; break }
+                let up_ty = m.spots[s.up as usize].ty;
+                if self.tt.kind(up_ty) == Some(Kind::Array) { has_arr = true }
+                steps.push((s.up, s.part));
+                cur = s.up;
+            }
+            if !ok || !has_arr { continue }
+            steps.reverse();
+            let sub = self.cut_from_steps(m, &steps);
+            cut = Some(match cut { Some(old) => merge_cut(old, sub), None => sub });
+        }
+        let Some(mut cut) = cut else { return };
+        let (root, t) = if m.loud { (whole, m.spots[0].ty) } else {
+            let (mut cur, mut fields) = (m.of, vec![]);
+            let root = loop {
+                let n = self.p.nodes[cur as usize];
+                match n.kind {
+                    K::Path => { let t = self.c.ty(cur); break (self.own_place(self.homes[n.c as usize], t), t) }
+                    K::Field => {
+                        let t = self.ty(n.a);
+                        if n.b == BOXED && self.tt.boxed(t).is_some() { return }
+                        fields.push(n.b);
+                        cur = n.a;
+                    }
+                    _ => return,
+                }
+            };
+            for f in fields { cut = Cut::Fields(vec![(f, cut)]) }
+            root
+        };
+        self.set_cut(root, t, cut);
+    }
+    fn cut_from_steps(&self, m: &Choice, steps: &[(u32, u32)]) -> Cut {
+        let Some(&(up, part)) = steps.first() else { return Cut::All };
+        let rest = &steps[1..];
+        let t = m.spots[up as usize].ty;
+        if let Some(d) = self.tt.get(t).filter(|d| d.kind == Kind::Array) {
+            let mut slots = vec![None; d.len as usize];
+            if part >= SPAN {
+                let (from, to) = ends(part);
+                for i in from..to { if let Some(s) = slots.get_mut(i as usize) { *s = Some(Cut::All) } }
+            } else if (part as usize) < slots.len() {
+                slots[part as usize] = Some(self.cut_from_steps(m, rest));
+            }
+            return Cut::Array(slots);
+        }
+        let sub = self.cut_from_steps(m, rest);
+        let shape = self.shape(t);
+        if shape.tag != Ty::Unit
+            && let Some(w) = shape.ways.iter().position(|&(first, count)| part >= first && part < first + count)
+        {
+            return Cut::Enum(vec![(w as u32, vec![(part, sub)])]);
+        }
+        Cut::Fields(vec![(part, sub)])
+    }
+    /// The pieces of the value at `p`, and their order.
+    pub(super) fn plan_of(&mut self, p: Place, t: Tv, cut: &Cut) -> Plan {
+        let t = self.c.vars.settle(t);
+        match cut {
+            Cut::All => Plan::Value(p, t),
+            Cut::Array(slots) => {
+                let Some(d) = self.tt.get(t).filter(|d| d.kind == Kind::Array && d.len as usize == slots.len()) else { return Plan::Value(p, t) };
+                let (elem, e) = (self.c.vars.settle(d.elem), self.layout(d.elem));
+                let (mut out, mut i) = (vec![], 0);
+                while i < slots.len() {
+                    let at = Self::element(p, e, i as u64);
+                    if let Some(sub) = &slots[i] {
+                        out.push(self.plan_of(at, elem, sub));
+                        i += 1;
+                        continue;
+                    }
+                    let len = slots[i..].iter().take_while(|s| s.is_none()).count();
+                    out.push(Plan::Value(at, if len == 1 { elem } else { self.tt.def(Kind::Array, elem, len as u64) }));
+                    i += len;
+                }
+                out.reverse();
+                Plan::Array(out)
+            }
+            Cut::Fields(cuts) => { let n = self.shape(t).parts.len() as u32; self.plan_fields(p, t, (0, n), cuts) }
+            Cut::Enum(ways) => {
+                let shape = self.shape(t);
+                Plan::Enum(p, t, ways.iter().map(|(w, cuts)| (*w, self.plan_fields(p, t, shape.ways[*w as usize], cuts))).collect())
+            }
+        }
+    }
+    fn plan_fields(&mut self, p: Place, t: Tv, (first, count): (u32, u32), cuts: &[(u32, Cut)]) -> Plan {
+        Plan::Fields((first..first + count).map(|i| {
+            let (p, t) = self.field(p, t, i);
+            match cuts.iter().find(|c| c.0 == i) { Some((_, cut)) => self.plan_of(p, t, cut), None => Plan::Value(p, t) }
+        }).collect())
     }
 
     /// `x?`
@@ -728,8 +864,14 @@ impl Lower<'_, '_, '_> {
                 if is_place { self.forget(from, e) }
             }
         }
+        let early = std::mem::replace(&mut self.early, true);
         self.landed(out, ret, To::Return);
+        self.early = early;
         self.place_label(some);
+        if self.tt.parts(t, if option { Kind::Option } else { Kind::Result }).first().is_some_and(|v| self.c.vars.find(*v) == NEVER) {
+            self.end(Term::Unreachable);
+            return NO_VALUE;
+        }
         let (from, value) = self.field(p, t, 0);
         self.hand(from, value, to, is_place)
     }
@@ -742,13 +884,13 @@ impl Lower<'_, '_, '_> {
         let v = self.load(p, tag);
         self.variant_number(v, t, to)
     }
-    /// The same as an `i64`, for casts of a unit enum to `i128`/`u128`.
-    pub(super) fn number_of_variant_i64(&mut self, n: Node) -> Value {
+    /// The same as `to` (`Ty::I64` or `Ty::U64`), for casts of a unit enum to `i128`/`u128`.
+    pub(super) fn number_of_variant_as(&mut self, n: Node, to: Ty) -> Value {
         let t = self.ty(n.a);
         let p = self.place(n.a, false);
         let tag = self.shape(t).tag;
         let v = self.load(p, tag);
-        self.variant_number(v, t, Ty::I64)
+        self.variant_number(v, t, to)
     }
     /// The number that the declaration gives a variant, of which this is the place in the list.
     pub(super) fn variant_number(&mut self, mut v: Value, t: Tv, to: Ty) -> Value {
@@ -816,4 +958,42 @@ fn pick<'m>(m: &'m Choice, left: &Left, row: u32, tests: &[u32]) -> (u32, &'m Te
     }
     let (s, test) = &all[best.0 as usize];
     (*s, test)
+}
+
+#[derive(Clone)]
+pub(super) enum Cut {
+    All,
+    Array(Vec<Option<Cut>>),
+    Fields(Vec<(u32, Cut)>),
+    Enum(Vec<(u32, Vec<(u32, Cut)>)>),
+}
+pub(super) fn merge_cut(a: Cut, b: Cut) -> Cut {
+    match (a, b) {
+        (Cut::All, other) | (other, Cut::All) => other,
+        (Cut::Array(mut x), Cut::Array(y)) => {
+            for (s, t) in x.iter_mut().zip(y) {
+                if let Some(t) = t { *s = Some(match s.take() { Some(old) => merge_cut(old, t), None => t }) }
+            }
+            Cut::Array(x)
+        }
+        (Cut::Fields(mut x), Cut::Fields(y)) => {
+            for (f, c) in y {
+                if let Some((_, old)) = x.iter_mut().find(|(ef, _)| *ef == f) {
+                    let prev = std::mem::replace(old, Cut::All);
+                    *old = merge_cut(prev, c);
+                } else { x.push((f, c)) }
+            }
+            Cut::Fields(x)
+        }
+        (Cut::Enum(mut x), Cut::Enum(y)) => {
+            for (w, fc) in y {
+                if let Some((_, old)) = x.iter_mut().find(|(ew, _)| *ew == w) {
+                    let merged = merge_cut(Cut::Fields(std::mem::take(old)), Cut::Fields(fc));
+                    if let Cut::Fields(f) = merged { *old = f }
+                } else { x.push((w, fc)) }
+            }
+            Cut::Enum(x)
+        }
+        (a, _) => a,
+    }
 }
