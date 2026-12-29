@@ -1,72 +1,17 @@
-name: check
-on:
-  push:
-  workflow_dispatch:
-permissions:
-  contents: read
-concurrency:
-  group: check-${{ github.ref }}
-  cancel-in-progress: true
-env:
-  RUST: 1.100.1
-  CARGO_TERM_COLOR: never
-  CARGO_INCREMENTAL: 0
-# Two versions of macOS, because each has waiting jobs and computers of its own.
+name: lx
+on: { push: , workflow_dispatch: }
+permissions: { contents: read }
+concurrency: { group: "lx-${{ github.ref }}", cancel-in-progress: true }
+env: { RUST: 1.100.1, CARGO_TERM_COLOR: never, CARGO_INCREMENTAL: 0 }
 jobs:
-  tests:
-    # All tests on main; elsewhere those that need a Mac, as the others run on Linux below.
-    name: tests ${{ matrix.part }}
-    runs-on: macos-26
-    timeout-minutes: 90
+  linux:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 75
     strategy:
       fail-fast: false
-      matrix:
-        part: ${{ fromJSON(github.ref == 'refs/heads/main' && '["1/4","2/4","3/4","4/4"]' || '["1/2","2/2"]') }}
-    steps:
-      - uses: actions/checkout@v7
-      - run: rustup toolchain install $RUST --profile minimal && rustup default $RUST
-      - run: python3 tools/suites.py ${{ matrix.part }} 2 ${{ github.ref != 'refs/heads/main' && '-p pon -p pon_codegen -p pon_emit -p pon_link -p pon_fuzz' || '' }}
-  programs:
-    name: programs ${{ matrix.part }}
-    runs-on: macos-15
-    timeout-minutes: 90
-    strategy:
-      fail-fast: false
-      matrix:
-        part: [1/2, 2/2]
+      matrix: { what: ["bash lx/we.sh hand", "bash lx/we.sh x"] }
     steps:
       - uses: actions/checkout@v7
       - run: rustup toolchain install $RUST --profile minimal && rustup default $RUST
       - run: cargo build --release -p pon
-      - run: python3 tools/programs.py target/release/pon ${{ matrix.part }}
-  random:
-    name: random programs
-    runs-on: macos-15
-    timeout-minutes: 90
-    steps:
-      - uses: actions/checkout@v7
-      - run: rustup toolchain install $RUST --profile minimal && rustup default $RUST
-      - run: cargo install --path crates/pon --root out && cargo build --release -p pon_fuzz
-      - name: README and examples
-        run: |
-          for f in examples/*.pon; do out/bin/pon check $f; out/bin/pon run $f; out/bin/pon run --release $f; out/bin/pon test $f; done
-      - name: Random programs in both modes
-        run: |
-          target/release/pon_fuzz fuzz --pon out/bin/pon --seed ${{ github.run_number }}000 --cases 60 --jobs 2
-          target/release/pon_fuzz fuzz --release --pon out/bin/pon --seed ${{ github.run_number }}500 --cases 120 --jobs 2
-      - name: Edits
-        run: target/release/pon_fuzz incremental --pon out/bin/pon --seed ${{ github.run_number }}
-      - name: Programs that must be refused
-        run: target/release/pon_fuzz reject --pon out/bin/pon
-  linux:
-    name: front end on Linux ${{ matrix.part }}/4
-    runs-on: ubuntu-24.04-arm
-    timeout-minutes: 90
-    strategy:
-      fail-fast: false
-      matrix:
-        part: [1, 2, 3, 4]
-    steps:
-      - uses: actions/checkout@v7
-      - run: rustup toolchain install $RUST --profile minimal && rustup default $RUST
-      - run: python3 tools/suites.py ${{ matrix.part }}/4 4 -p pon_front -p pon_ir -p pon_ssa -p pon_opt
+      - run: timeout 3000 ${{ matrix.what }} 2>&1

@@ -51,7 +51,7 @@ pub fn peel(f: &mut Func, wanted: &[Value]) -> bool {
     true
 }
 
-fn copy(f: &mut Func, incoming: &[u32], header: u32, body: &[u32], twin: &mut [Value]) {
+pub(crate) fn copy(f: &mut Func, incoming: &[u32], header: u32, body: &[u32], twin: &mut [Value]) {
     let first = f.blocks.len() as u32;
     let place = |b: u32| body.iter().position(|&x| x == b).map(|i| first + i as u32);
     let map = |twin: &[Value], v: Value| match twin.get(v.0 as usize) { Some(&t) if t.0 != NONE => t, _ => v };

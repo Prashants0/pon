@@ -1419,10 +1419,15 @@ impl Map {
             let Some(&line) = self.lines.get(n) else {
                 return;
             };
+            let mut column = 1;
             let at = line
                 + src[line..]
                     .char_indices()
-                    .nth(pos.col.saturating_sub(1) as usize)
+                    .find(|&(_, c)| {
+                        if column >= pos.col { return true }
+                        column += crate::columns::width(c);
+                        false
+                    })
                     .map_or(src.len() - line, |x| x.0);
             let (mut old, edit) = self.locate(at as u32);
             if let Some(e) = edit
@@ -1436,7 +1441,7 @@ impl Map {
                     .count() as u32;
             }
             let before = &original[..old as usize];
-            pos.col = before.rsplit('\n').next().unwrap().chars().count() as u32 + 1;
+            pos.col = crate::columns::count(before.rsplit('\n').next().unwrap().as_bytes()) + 1;
         };
         for inst in &mut ir.insts {
             match inst {
@@ -1562,7 +1567,7 @@ pub fn expand_file(src: &str, file: &str, own: bool) -> Result<Option<(String, M
         // in a call's length invalidates cached columns in the same function.
         edit.text.push_str(&format!(
             " /*{}",
-            old.rsplit('\n').next().unwrap().chars().count()
+            crate::columns::count(old.rsplit('\n').next().unwrap().as_bytes())
         ));
         for &(_, arg) in &edit.arguments {
             edit.text.push_str(&format!(",{}", arg - edit.start));

@@ -1,0 +1,23 @@
+use std::convert::Infallible; enum E0 { A(Infallible), B(Infallible) }
+enum E1 { A(E0), B(E0) }
+enum E2 { A(E1), B(E1) }
+enum E3 { A(E2), B(E2) }
+enum E4 { A(E3), B(E3) }
+enum E5 { A(E4), B(E4) }
+enum E6 { A(E5), B(E5) }
+enum E7 { A(E6), B(E6) }
+enum E8 { A(E7), B(E7) }
+enum E9 { A(E8), B(E8) }
+enum E10 { A(E9), B(E9) }
+enum E11 { A(E10), B(E10) }
+enum E12 { A(E11), B(E11) }
+enum E13 { A(E12), B(E12) }
+enum E14 { A(E13), B(E13) }
+enum E15 { A(E14), B(E14) }
+enum E16 { A(E15), B(E15) }
+enum E17 { A(E16), B(E16) }
+enum E18 { A(E17), B(E17) }
+enum E19 { A(E18), B(E18) }
+enum E20 { A(E19), B(E19) }
+enum E21 { A(E20), B(E20) }
+fn f(r: Result<i32, E21>) -> i32 { let Ok(x) = r; x } fn main() { println!("{}", f(Ok(1))); }

@@ -1,0 +1,17 @@
+// References in constants to values whose type has a cell or an atomic
+ok | use std::cell::Cell; const R: &Option<Cell<i32>> = &None; fn main() { println!("{}", R.is_none()); }
+ok | use std::cell::Cell; const R: &[Option<Cell<i32>>] = &[None, None]; fn main() { println!("{}", R.len()); }
+ok | use std::cell::Cell; const R: &[Cell<i32>] = &[]; fn main() { println!("{}", R.len()); }
+mutable-constant | use std::cell::Cell; const R: &Option<Cell<i32>> = &Some(Cell::new(1)); fn main() { println!("{}", R.is_none()); }
+ok | use std::cell::Cell; const fn n() -> Option<Cell<i32>> { None } const R: Option<Cell<i32>> = n(); fn main() { println!("{}", R.is_none()); }
+ok | use std::cell::Cell; struct P { a: Option<Cell<i32>>, b: i32 } const R: &P = &P { a: None, b: 3 }; fn main() { println!("{} {}", R.a.is_none(), R.b); }
+ok | use std::sync::atomic::*; static A: AtomicU32 = AtomicU32::new(1); static R: &AtomicU32 = &A; fn main() { R.fetch_add(1, Ordering::SeqCst); println!("{}", A.load(Ordering::SeqCst)); }
+ok | use std::sync::atomic::*; static A: Option<AtomicU32> = None; static R: &Option<AtomicU32> = &A; fn main() { println!("{}", R.is_none()); }
+ok | use std::sync::atomic::*; const C: AtomicU32 = AtomicU32::new(3); fn main() { let r = &C; r.store(4, Ordering::Relaxed); println!("{} {}", r.load(Ordering::Relaxed), C.load(Ordering::Relaxed)); }
+returns-local-reference | use std::sync::atomic::*; const C: AtomicU32 = AtomicU32::new(3); fn f() -> &'static AtomicU32 { &C } fn main() { f(); }
+mutable-constant | use std::sync::atomic::*; const C: &AtomicU32 = &AtomicU32::new(3); fn main() { }
+mutable-constant | use std::sync::atomic::*; static C: &AtomicU32 = &AtomicU32::new(3); fn main() { C.store(1, Ordering::SeqCst); println!("{}", C.load(Ordering::SeqCst)); }
+ok | use std::sync::atomic::*; const C: Option<AtomicU32> = None; fn f() -> &'static Option<AtomicU32> { &C } fn main() { println!("{}", f().is_none()); }
+ok | use std::sync::atomic::*; const C: [AtomicU8; 2] = [AtomicU8::new(1), AtomicU8::new(2)]; fn main() { let r = &C; r[0].store(9, Ordering::Relaxed); println!("{:?} {:?}", r, C); }
+unsupported | use std::sync::atomic::*; #[derive(Clone)] struct S { a: AtomicU8 }
+ok | use std::sync::atomic::*; static A: AtomicUsize = AtomicUsize::new(0); fn next() -> usize { A.fetch_add(1, Ordering::Relaxed) } fn main() { next(); next(); println!("{}", next()); }

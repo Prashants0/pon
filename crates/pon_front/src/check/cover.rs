@@ -72,7 +72,13 @@ impl Checker<'_, '_, '_> {
             };
             let mut steps = if self.p.pats.iter().any(|p| p.kind == P::Or) && self.cases(n) > CASES { LIMIT + 1 } else { 0 };
             if steps == 0 && rows.iter().any(|q| matches!(q, Q::Any)) { continue }
-            let missing = self.missing(&[t], &rows.iter().map(|q| vec![q]).collect::<Vec<_>>(), &mut steps);
+            let sure = match n.kind { K::Match => self.has_value(n.a) || t == NEVER || self.is_std_never(t), K::Bind => self.has_value(n.b), _ => true };
+            let missing = {
+                let rows: Vec<Vec<&Q>> = rows.iter().map(|q| vec![q]).collect();
+                let missing = self.missing(&[(t, sure)], &rows, &mut steps, false);
+                // Only now it matters whether some of these can have no value.
+                if missing.is_empty() { missing } else { self.missing(&[(t, sure)], &rows, &mut steps, true) }
+            };
             if steps > LIMIT {
                 self.report("unsupported", (n.start, n.end), "these patterns are too complicated to tell whether they cover every value; take them apart".into(), None);
             } else if !missing.is_empty() { self.not_covered(n, &missing) }
@@ -128,7 +134,9 @@ impl Checker<'_, '_, '_> {
             return self.report("refutable-pattern", (p.start, p.end), m, None);
         }
         let of = self.span(n.a);
-        let m = format!("this `match` does not cover {list}; every value needs an arm");
+        let m = if self.tt.as_struct(self.res(self.c.tys[n.a as usize])).is_some_and(|s| crate::is_std(s.sym) && self.sigs.name(s.sym) == "ErrorKind") {
+            "`ErrorKind` is non-exhaustive, so this match needs a wildcard arm (`_`)".into()
+        } else { format!("this `match` does not cover {list}; every value needs an arm") };
         // Behind the last arm, in a line of its own if that one has one.
         let what = if missing.len() > names.len() || names.iter().any(|n| n.contains(['\'', '='])) { "_".to_string() } else { names.join(" | ") };
         let arm = format!("{what} => panic!(\"not handled\")");
@@ -269,6 +277,7 @@ impl Checker<'_, '_, '_> {
         let mut first = 0;
         if s.variants.is_some() {
             let v = &self.tt.variants_of(s)[way as usize];
+            if crate::is_std(s.sym) && name == "ErrorKind" { return "_".into() }
             name = format!("{name}::{}", v.name);
             first = v.first;
             match v.form { crate::Form::Plain => return name, crate::Form::Tuple => return format!("{name}({list})"), _ => {} }
@@ -278,18 +287,54 @@ impl Checker<'_, '_, '_> {
         if list.len() == parts.len() { format!("{name} {{ {} }}", list.join(", ")) } else if list.is_empty() { format!("{name} {{ .. }}") } else { format!("{name} {{ {}, .. }}", list.join(", ")) }
     }
 
-    /// Values of these types that none of the rows covers, at most about `SHOWN`.
-    fn missing(&self, types: &[Tv], rows: &[Vec<&Q>], steps: &mut u32) -> Missing {
+    /// Whether a place or value surely holds a value of its type: not if a reference leads there.
+    fn has_value(&self, e: u32) -> bool {
+        let n = self.node(e);
+        match n.kind {
+            K::Deref => false,
+            K::Field => n.b != crate::instance::BOXED && !self.tt.is_ref(self.typed().ty(n.a)) && self.has_value(n.a),
+            K::Index => self.tt.kind(self.typed().ty(n.a)) == Some(Kind::Array) && self.has_value(n.a),
+            _ => true,
+        }
+    }
+    /// Whether no value of the type can be made, as `Infallible` is in it. An `enum` without variants is refused.
+    fn has_none(&self, t: Tv) -> bool { self.none_in(t, &mut vec![], 0) }
+    /// `with`: the types in which there surely is a value.
+    fn none_in(&self, t: Tv, with: &mut Vec<Tv>, depth: u32) -> bool {
+        let t = self.tt.vars.settle(t);
+        if t < STRUCT || depth > 200 || with.contains(&t) { return t == NEVER }
+        // rustc does not look into types of the library, nor at fields that cannot be seen from here.
+        if self.tt.as_struct(t).is_some_and(|s| crate::is_std(s.sym)) { return self.is_std_never(t) }
+        let none = if let Some(d) = self.tt.get(t).filter(|d| d.kind == Kind::Array) { d.len > 0 && self.none_in(d.elem, with, depth + 1) } else {
+            let hidden = |i: u32| self.tt.as_struct(t).is_some_and(|s| self.tt.fields_of(s).get(i as usize).is_some_and(|f| f.private));
+            match self.count_ways(t) {
+                Some(n) => (0..n).all(|w| { let (first, count) = self.way_of(t, w); (first..first + count).any(|i| self.none_in(self.part_type(t, i), with, depth + 1)) }),
+                None if self.tt.is_compound(t) || self.tt.as_struct(t).is_some() => (0..self.count_parts(t, NONE) as u32).any(|i| !hidden(i) && self.none_in(self.part_type(t, i), with, depth + 1)),
+                None => false,
+            }
+        };
+        if !none { with.push(t) }
+        none
+    }
+    fn is_std_never(&self, t: Tv) -> bool { self.tt.as_struct(self.tt.vars.settle(t)).is_some_and(|s| crate::is_std(s.sym) && self.sigs.name(s.sym) == "Infallible") }
+    /// Whether every value of the type is of that variant, which has no parts: the others can have no value.
+    pub(super) fn is_only_way(&self, t: Tv, way: u32) -> bool {
+        self.count_ways(t) == Some(1) || self.missing(&[(t, true)], &[vec![&Q::Parts(way, vec![])]], &mut 0, true).is_empty()
+    }
+
+    /// Values of these types that none of the rows covers, at most about `SHOWN`. With `false`, rustc wants a
+    /// pattern even for those that cannot be made, as a reference leads there. `empty`: the others may be left out.
+    fn missing(&self, types: &[(Tv, bool)], rows: &[Vec<&Q>], steps: &mut u32, empty: bool) -> Missing {
         *steps += 1 + rows.len() as u32 / 8;
-        if *steps > LIMIT { return vec![] }
-        let Some(&t) = types.first() else { return if rows.is_empty() { vec![vec![]] } else { vec![] } };
+        if *steps > LIMIT || empty && types.iter().any(|t| t.1 && self.has_none(t.0)) { return vec![] }
+        let Some(&(t, mut sure)) = types.first() else { return if rows.is_empty() { vec![vec![]] } else { vec![] } };
         if rows.is_empty() { return vec![types.iter().map(|_| "_".to_string()).collect()] }
         let mut t = self.tt.vars.settle(t);
-        while self.tt.is_ref(t) { t = self.tt.vars.settle(self.behind(t)) }
+        while self.tt.is_ref(t) { (t, sure) = (self.tt.vars.settle(self.behind(t)), false) }
         if rows.iter().any(|r| matches!(r[0], Q::Or(_))) {
             let mut all = vec![];
             for r in rows { spread(r, &mut all) }
-            return self.missing(types, &all, steps);
+            return self.missing(types, &all, steps, empty);
         }
         let rest = &types[1..];
         // The rows that fit whatever stands here.
@@ -324,9 +369,9 @@ impl Checker<'_, '_, '_> {
                     new.extend(&r[1..]);
                     Some(new)
                 }).collect();
-                let mut inner = vec![elem; n];
+                let mut inner = vec![(elem, sure); n];
                 inner.extend(rest);
-                for m in self.missing(&inner, &fitting, steps) {
+                for m in self.missing(&inner, &fitting, steps, empty) {
                     let (parts, after) = m.split_at(n);
                     let (a, b) = parts.split_at(n - tail);
                     let mut all = a.to_vec();
@@ -341,6 +386,10 @@ impl Checker<'_, '_, '_> {
         }
         let ways = self.count_ways(t);
         if ways.is_some() || rows.iter().any(|r| matches!(r[0], Q::Parts(..))) {
+            // Ordering is non-exhaustive outside the standard library.
+            if let Some(s) = self.tt.as_struct(t) && crate::is_std(s.sym) && self.sigs.name(s.sym) == "AtomicOrdering" {
+                return with("_".into(), self.missing(rest, &others(), steps, empty)).collect();
+            }
             let mut used = vec![false; ways.unwrap_or(1) as usize];
             for r in rows { if let Q::Parts(w, _) = r[0] { used[*w as usize] = true } }
             let mut unused = None;
@@ -349,13 +398,14 @@ impl Checker<'_, '_, '_> {
                 if out.len() >= SHOWN { break }
                 let (first, count) = if ways.is_some() { self.way_of(t, w) } else { (0, self.count_parts(t, NONE) as u32) };
                 if !used[w as usize] {
-                    let found = unused.get_or_insert_with(|| self.missing(rest, &others(), steps));
+                    if empty && sure && (first..first + count).any(|i| self.has_none(self.part_type(t, i))) { continue }
+                    let found = unused.get_or_insert_with(|| self.missing(rest, &others(), steps, empty));
                     if any { out.extend(with("_".into(), found.clone())); break }
                     let blank = vec!["_".to_string(); count as usize];
                     out.extend(with(self.way_text(t, w, &blank), found.clone()));
                     continue;
                 }
-                let mut inner: Vec<Tv> = (first..first + count).map(|i| self.part_type(t, i)).collect();
+                let mut inner: Vec<(Tv, bool)> = (first..first + count).map(|i| (self.part_type(t, i), sure)).collect();
                 inner.extend(rest);
                 let fitting: Vec<Vec<&Q>> = rows.iter().filter_map(|r| {
                     let mut new: Vec<&Q> = match r[0] {
@@ -366,7 +416,7 @@ impl Checker<'_, '_, '_> {
                     new.extend(&r[1..]);
                     Some(new)
                 }).collect();
-                for m in self.missing(&inner, &fitting, steps) {
+                for m in self.missing(&inner, &fitting, steps, empty) {
                     let (parts, after) = m.split_at(count as usize);
                     let mut m = vec![self.way_text(t, w, parts)];
                     m.extend_from_slice(after);
@@ -391,13 +441,13 @@ impl Checker<'_, '_, '_> {
                 let b = cuts.get(i + 1).map_or(u128::MAX, |&n| n - 1);
                 let fits = |q: &Q| match q { Q::Any => true, Q::Wide(x, y) => *x <= a && b <= *y, _ => false };
                 let fitting: Vec<Vec<&Q>> = rows.iter().filter(|r| fits(r[0])).map(|r| r[1..].to_vec()).collect();
-                let found = self.missing(rest, &fitting, steps);
+                let found = self.missing(rest, &fitting, steps, empty);
                 if !found.is_empty() { out.extend(with(wide_text(t, a, b), found)) }
             }
             return out;
         }
         let numbers = rows.iter().any(|r| matches!(r[0], Q::Numbers(..)));
-        if !numbers { return with("_".into(), self.missing(rest, &others(), steps)).collect() }
+        if !numbers { return with("_".into(), self.missing(rest, &others(), steps, empty)).collect() }
         // Between two of these ends, all numbers are treated alike.
         let mut cuts = vec![];
         for r in rows { if let Q::Numbers(a, b) = r[0] { cuts.extend([*a, *b + 1]) } }
@@ -411,7 +461,7 @@ impl Checker<'_, '_, '_> {
                 let (a, b) = (pair[0], pair[1] - 1);
                 let fits = |q: &Q| match q { Q::Any => true, Q::Numbers(x, y) => *x <= a && b <= *y, _ => false };
                 let fitting: Vec<Vec<&Q>> = rows.iter().filter(|r| fits(r[0])).map(|r| r[1..].to_vec()).collect();
-                let found = self.missing(rest, &fitting, steps);
+                let found = self.missing(rest, &fitting, steps, empty);
                 if !found.is_empty() { out.extend(with(numbers_text(t, a, b), found)) }
             }
         }
