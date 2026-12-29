@@ -163,3 +163,8 @@ fn macro_helpers() {
     assert!(have_rustc());
     assert_eq!(disagreements("macro_helpers", include_str!("features/macro_helpers.txt")), 0);
 }
+
+#[test]
+fn hunt() {
+    assert_eq!(disagreements("hunt", include_str!("features/hunt.txt")), 0);
+}

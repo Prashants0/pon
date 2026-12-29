@@ -779,7 +779,15 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
                 self.let_pattern(s, n);
             } else if n.flags & SEMI != 0 {
                 // A reference may be a statement, though it is of no use.
-                if n.kind == K::Ref { self.any(s, Exp::None); } else { self.expr(s, Exp::None); }
+                if n.kind == K::Ref { self.any(s, Exp::None); } else {
+                    let t = self.expr(s, Exp::None);
+                    // A discarded place moves even a mutable reference. Track it as
+                    // for a binding, including the last expression of a block.
+                    if matches!(n.kind, K::Path | K::Field | K::Index | K::Deref | K::Block)
+                        && !self.c.keeps && self.tt.kind(self.res(t)) == Some(Kind::RefMut) {
+                        self.keep(s, self.res(t));
+                    }
+                }
             } else {
                 let t = self.expr(s, Exp::Has(UNIT));
                 self.coerce(s, t, UNIT);
@@ -3020,6 +3028,7 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
     fn refer(&mut self, a: u32, mut t: Tv, want: Tv, call: bool) -> bool {
         let Some((target, to)) = self.pointee(want) else { return false };
         if self.is_exact(a) && !self.unify(t, want) { self.mismatch(a, t, want, false); return false }
+        let original = t;
         // For a `dyn`, rustc takes nothing away: it is a reference to it, or to something that has its trait.
         let object = self.tt.is_object(to);
         if !object && !self.is_unknown(to) && !self.is_reference(to) { t = self.shorter(a, t, target) }
@@ -3079,6 +3088,13 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
         if object && have != to {
             let want = self.tt.def(target, to, 0);
             return self.become_object(a, want, have, to);
+        }
+        // Array unsizing applies directly to a reference. Deref coercion
+        // may reach a slice (e.g. through Vec), but cannot also unsize.
+        if t != original && self.tt.kind(have) == Some(Kind::Array) && self.tt.kind(to) == Some(Kind::Slice)
+            && self.behind(original) != have {
+            self.mismatch(a, original, want, false);
+            return false;
         }
         if self.fits(have, to) {
             let slice = self.tt.kind(to) == Some(Kind::Slice) && self.tt.kind(have) != Some(Kind::Slice);

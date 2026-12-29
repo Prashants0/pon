@@ -1,0 +1,26 @@
+// Do not project the fields of the pattern from an unrelated type.
+type-mismatch | struct P { n: i32 } fn f(p: P) -> i32 { let x = if let Some(q) = p { q } else { &3 }; *x }
+type-mismatch | struct P { n: i32 } fn f(p: &P) { if let Some(q) = p { println!("{q}"); } }
+type-mismatch | enum E { A } fn f(p: &mut E) { if let Err(q) = p { } }
+type-mismatch | fn f(p: &[i32; 1]) { if let [a, .., b] = p { } }
+// A place in a statement moves, a wildcard does not.
+use-after-move | fn f(v: &mut [i32]) { v[0] = 1; v; v[0] = 2; }
+use-after-move | fn f(v: &mut i32) { (v); *v = 2; }
+use-after-move | fn f(v: &mut i32) { { v }; *v = 2; }
+rust unsupported | fn f(v: &mut i32) { _ = v; *v = 2; }
+use-after-move | fn f(v: String) { v; drop(v); }
+use-after-move | struct P { f: String } fn f(v: P) { v.f; drop(v.f); }
+use-after-move | fn f(b: Box<String>) { *b; drop(*b); }
+ok | fn f(v: &mut i32) { let _ = v; *v = 2; } fn main() { let mut x = 0; f(&mut x); println!("{x}"); }
+ok | fn main() { let s = String::from("abc"); let _ = s; println!("{s}"); }
+// Deref coercion cannot also unsize an array.
+type-mismatch | fn show(v: &[i32]) {} fn main() { let a = &mut [1, 2, 3]; show(&a); }
+type-mismatch | fn show<T>(v: &[T]) {} fn main() { let a = &[1, 2]; show(&a); }
+type-mismatch | fn f(a: &mut [i32; 2]) { let b: &[i32] = &a; }
+type-mismatch | fn f<'a>(a: &'a &'a [i32; 2]) -> &'a [i32] { a }
+type-mismatch | fn f(mut a: &mut [i32; 2]) { let b: &mut [i32] = &mut a; }
+type-mismatch | struct S<'a> { a: &'a [i32] } fn main() { let a = &[1]; let s = S { a: &a }; }
+type-mismatch | fn main() { let b = Box::new([1, 2]); let a: &[i32] = &b; }
+ok | fn show(v: &[i32]) { println!("{v:?}"); } fn main() { let a = &mut [1, 2]; show(a); show(&*a); show(&&vec![1, 2]); println!("{}", (&a).len()); }
+ok | fn main() { let a = &mut [1, 2]; let b: &mut [i32] = a; b[1] += 1; println!("{a:?}"); }
+ok | trait A { fn n(&self) -> i32; } impl A for i32 { fn n(&self) -> i32 { *self } } fn main() { let x: &dyn A = &3; println!("{}", x.n()); }

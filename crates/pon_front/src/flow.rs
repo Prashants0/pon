@@ -197,8 +197,9 @@ pub type Head<'h> = (SymId, &'h FnSig, Tv);
 
 /// Find out what closures keep, by the plan if there is one, and check the function if there is none.
 pub fn check(p: &mut Parser, c: &mut Checked, tt: &mut Types, head: Head, body: u32, first_line: u32, plan: Option<&Plan>) {
+    // Pattern projections depend on the checked shape of the scrutinee.
+    if !p.diags.is_empty() && (!p.pats.is_empty() || !c.inner.is_empty()) { return }
     if !c.inner.is_empty() {
-        if !p.diags.is_empty() { return }
         capture::closures(p, c, tt, head, plan, first_line);
     }
     if plan.is_some() { return }
