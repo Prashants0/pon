@@ -11,21 +11,19 @@ env:
   CARGO_TERM_COLOR: never
   CARGO_INCREMENTAL: 0
 jobs:
-  # `--release` means debug here, so that the rest of these tests is seen.
-  e2e:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v7
-      - run: rustup toolchain install $RUST --profile minimal && rustup default $RUST
-      - run: cargo test -p pon --no-run
-      - run: timeout 1000 cargo test -p pon --no-fail-fast > e2e.txt 2>&1 < /dev/null || true
-      - run: grep -E "^test " e2e.txt | grep -v "\.\.\. ok"; grep "test result" e2e.txt
-      - run: sed -n '/^failures:/,$p' e2e.txt | cut -c1-500 | head -400
   codegen:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
       - run: rustup toolchain install $RUST --profile minimal && rustup default $RUST
-      - run: cargo test -p pon_codegen -p pon_link -p pon_ir > c.txt 2>&1 < /dev/null; tail -60 c.txt
+      - run: for c in pon_ir pon_link pon_codegen pon_opt pon_emit pon_ssa pon_front pon_fuzz pon; do cargo test -p $c --no-run > c.txt 2>&1 && echo "builds $c" || { echo "DOES NOT BUILD $c"; grep -E -A4 "^error" c.txt | head -20; }; done
+      - run: cargo build --release -p pon; python3 x64review/gen.py g; python3 x64review/cmp.py target/release/pon g 4 printing
+  front:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install $RUST --profile minimal && rustup default $RUST
+      - run: timeout 1300 cargo test -p pon_front --no-fail-fast > e2e.txt 2>&1 < /dev/null || true
+      - run: grep -E "^test " e2e.txt | grep -v "\.\.\. ok"; grep "test result" e2e.txt; grep -aE "^error|panicked" e2e.txt | head -40

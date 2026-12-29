@@ -296,3 +296,18 @@ fn tree(n: u64, v: &mut Vec<u64>) -> u64 { if n == 0 { return v.len() as u64 } v
 fn list(n: u64) -> Option<Box<u64>> { if n == 0 { return Some(Box::new(1)) } let mut words = vec![n, n + 1]; words.sort(); if words.contains(&7) { words.clear(); } let r = list(n - 1)?; let t = words.iter().map(|x| x % 5).sum::<u64>(); Some(Box::new(*r + t)) }
 fn main() { let a: Vec<String> = std::env::args().collect(); let n: u64 = a[2].parse().unwrap(); match a[1].as_str() { "plain" => println!("{}", plain(n)), "text" => println!("{}", text(n)), "tree" => println!("{}", tree(n, &mut vec![])), _ => println!("{:?}", list(n)) } }
 """)
+
+# one print of many values of all kinds, with texts C's printf would read differently
+text = 'fn t(n: u64) -> bool { n % 2 == 1 }\nfn main() {\n    let one = std::env::args().count() as u64;\n'
+kinds = {'i8': '-128i8', 'u8': '255u8', 'i16': 'i16::MIN', 'u16': '65535u16', 'i32': 'i32::MIN', 'u32': 'u32::MAX', 'i64': 'i64::MIN', 'u64': 'u64::MAX', 'isize': '-1isize', 'usize': 'usize::MAX', 'i128': 'i128::MIN', 'u128': 'u128::MAX',
+         'f32': '-0.1f32', 'f64': '1e300f64', 'char': "'é'", 'bool': 'true', 's': '"100%d %s %%"', 'g': 'String::from("%n x")'}
+for k, v in kinds.items(): text += f'    let v{k} = {v};\n'
+for i in range(500):
+    n = R.randint(1, 16); fmt = ''; args = []
+    for _ in range(n):
+        k = R.choice(list(kinds) if i % 3 else ['i8', 'u64', 'bool', 'f64', 'i32'])
+        fmt += R.choice(['', ' ', '%', '%d', '%%', '{{', '}}', 'é', '\\n', '%5$n', '\\\\'])
+        fmt += (R.choice(['{:.0}', '{:.3}', '{:.12}', '{}', '{:?}']) if k in ('f32', 'f64') else R.choice(['{}', '{}', '{:?}', '{:>6}'])) if R.random() < .95 else '{:?}'
+        args.append(f't(one + {R.randint(0, 9)})' if k == 'bool' else 'v' + k if k not in ('i8', 'i32', 'u64') or R.random() < .5 else f'(v{k} {R.choice(["/", "%"])} {R.randint(2, 9)})')
+    text += f'    {R.choice(["println", "print", "println", "eprintln"])}!("{fmt}", {", ".join(args)});\n'
+w('printing', text + '}\n')
