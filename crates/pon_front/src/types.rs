@@ -514,6 +514,10 @@ pub struct Types<'s> {
     /// How deep the current declaration is inside others.
     chain: u32,
     too_deep: bool,
+    /// The most that `chain` was since somebody asked.
+    highest: u32,
+    /// How many of `consts` do not count if they are known.
+    apart: usize,
     /// How many traits and associated types are looked for because of each other.
     pub nest: u32,
     /// What has been found to have no end, and where. The item is refused then, whatever else is found.
@@ -533,7 +537,7 @@ impl<'s> Types<'s> {
         Types {
             sigs, params: Vec::new(), frame: Frame::default(), givens: Vec::new(), equal: Vec::new(), clash: None, found: Vec::new(), wants: Vec::new(), at: (0, 0), closures: Vec::new(), copied: Vec::new(), in_copy: false, no_lives: false, pointed: Vec::new(), hiding: Vec::new(), hides: false, customs: false, home: 0, copying: None, checked: None, declaring: None, vars: Vars::default(), changes: Cell::new(0), unsized_vars: Cell::new(false), defs: Vec::new(), numbers: RefCell::default(), parts: Vec::new(), structs: Vec::new(), has_cells: false, fields: Vec::new(), variants: Vec::new(), consts: Vec::new(), texts: Vec::new(), trees: Vec::new(), uses: Vec::new(), tests: true, indirect_uses: RefCell::default(),
             later: Vec::new(), behind: 0, open: Vec::new(), in_vec: 0,
-            blocked: false, cycle: None, chain: 0, too_deep: false, nest: 0, over: Cell::new(None), loose: Cell::new(0), steps: Cell::new(0), tried: Cell::new(0), huge: false,
+            blocked: false, cycle: None, chain: 0, too_deep: false, highest: 0, apart: 0, nest: 0, over: Cell::new(None), loose: Cell::new(0), steps: Cell::new(0), tried: Cell::new(0), huge: false,
         }
     }
 
@@ -1180,6 +1184,11 @@ impl<'s> Types<'s> {
     }
 
     pub fn used(&mut self, sym: SymId) { if !instance::is_std(sym) && !self.uses.contains(&sym) { self.uses.push(sym) } }
+    /// The same for all that something else uses, where each is there once.
+    pub fn used_too(&mut self, all: &[SymId]) {
+        let count = self.uses.len();
+        for u in all { if !instance::is_std(*u) && !self.uses[..count].contains(u) { self.uses.push(*u) } }
+    }
 
     pub(crate) fn used_indirectly(&self, sym: SymId) {
         if !is_std(sym) { self.indirect_uses.borrow_mut().push(sym) }
@@ -1256,7 +1265,7 @@ impl<'s> Types<'s> {
     }
     #[cold]
     fn no_fixed_size(&self, t: Tv) -> Trouble { Report("unsized-value", format!("`{}` may have no fixed size, so it can only stand behind a reference here", self.show(&self.vars, t)), None) }
-    #[inline(never)]
+    #[cfg_attr(debug_assertions, inline(never))]
     fn array_of(&mut self, elem: Tv, a: &(Type, Len), owner: &str) -> Result<Tv, Trouble> {
         let len = match &a.1 { Len::Value(n) => closed_len(*n), other => { let t = self.numbered(other, USIZE, owner)?; self.length(t) } };
         let known = a.0.open() == 0;
@@ -1264,7 +1273,7 @@ impl<'s> Types<'s> {
         if known && Self::too_big(self.layout(&self.vars, t)) { return Err(Report("unsupported", TOO_BIG.into(), None)) }
         Ok(t)
     }
-    #[inline(never)]
+    #[cfg_attr(debug_assertions, inline(never))]
     fn resolve_parts(&mut self, t: &Type, owner: &str, at: At) -> Result<Tv, Trouble> {
         match t {
             Type::Tuple(parts) => {
@@ -1823,7 +1832,7 @@ impl<'s> Types<'s> {
             t => self.resolve(t, owner, at),
         }
     }
-    #[inline(never)]
+    #[cfg_attr(debug_assertions, inline(never))]
     fn dyn_type(&mut self, of: &(crate::TraitRef, Lt, Vec<Box<str>>), owner: &str, at: At) -> Result<Tv, Trouble> {
         self.in_vec += 1;
         let t = match self.marker_bits(&of.2, self.frame.std) {
@@ -2030,8 +2039,19 @@ impl<'s> Types<'s> {
     fn deep(&mut self, chain: u32) -> bool {
         let deep = chain > MAX_CHAIN || instance::is_full();
         self.too_deep |= deep;
+        self.highest = self.highest.max(chain);
         deep
     }
+    /// Do something, and say how many levels it goes down from here.
+    pub fn levels_of<T>(&mut self, f: impl FnOnce(&mut Self) -> T) -> (T, u32) {
+        let outer = std::mem::replace(&mut self.highest, self.chain);
+        let r = f(self);
+        let levels = self.highest - self.chain;
+        self.highest = self.highest.max(outer);
+        (r, levels)
+    }
+    /// Is it too deep to use something here that goes down so many levels? Whether its value is known already must not matter.
+    pub fn is_too_deep_with(&mut self, levels: u32) -> bool { self.deep(self.chain + levels) }
 
     /// Did a chain get too long that starts here?
     pub fn starts_too_deep(&self) -> bool { self.too_deep && self.chain == 0 }
@@ -2113,7 +2133,7 @@ impl<'s> Types<'s> {
         Ok(())
     }
     /// Can this one of the fields be of this type, with what is derived?
-    #[inline(never)]
+    #[cfg_attr(debug_assertions, inline(never))]
     fn field_fits(&mut self, i: usize, s: &StructSig, list: &[FieldSig], k: usize, ty: Tv) -> Result<(), (&'static str, String)> {
         let (f, tt) = (&list[k], self);
         let own = tt.is_own(i);
@@ -2152,7 +2172,7 @@ impl<'s> Types<'s> {
     /// With other arguments than parameters, only what is in it has to be known.
     fn is_own(&self, i: usize) -> bool { self.structs[i].args.is_empty() || self.declaring == Some(self.structs[i].sym) }
     /// The number of a variant after these, of which the last has the number `before`.
-    #[inline(never)]
+    #[cfg_attr(debug_assertions, inline(never))]
     fn variant_number(&mut self, sym: SymId, s: &StructSig, variants: &[Variant], v: &crate::VariantSig, before: i128, n: usize) -> Result<i128, Fault> {
         let mut number = before;
         let fault = |code, m: String| Err(Fault::Field(n, Report(code, m, None)));
@@ -2173,7 +2193,7 @@ impl<'s> Types<'s> {
         Ok(number)
     }
     /// All fields are known: is the rest right, and how does it lie in memory?
-    #[inline(never)]
+    #[cfg_attr(debug_assertions, inline(never))]
     fn filled_in(&mut self, i: usize, s: &'s StructSig, fields: Vec<Field<'s>>, variants: Vec<Variant<'s>>) -> Result<(), Fault> {
         let (sigs, sym, own, vars) = (self.sigs, self.structs[i].sym, self.is_own(i), Vars::default());
         // Those of the library are right.
@@ -2258,7 +2278,7 @@ impl<'s> Types<'s> {
 
     /// Type and bits of a constant.
     pub fn constant(&mut self, sym: SymId) -> Result<(Tv, u64), Trouble> {
-        if let Some(c) = self.consts.iter().find(|c| c.0 == sym) {
+        if let Some((_, c)) = self.consts.iter().enumerate().find(|(i, c)| c.0 == sym && (*i >= self.apart || c.1 != State::Done)) {
             return match c.1 {
                 State::Broken => Err(Trouble::Blocked),
                 State::Done => Ok((c.2, c.3)),
@@ -2279,12 +2299,13 @@ impl<'s> Types<'s> {
     /// What this gives, and everything that it uses, also what was used before.
     pub fn apart<T>(&mut self, f: impl FnOnce(&mut Self) -> T) -> (T, Vec<SymId>) {
         // A constant that is known already would not say again what it depends on.
-        let busy = self.consts.iter().filter(|c| c.1 != State::Done).copied().collect();
-        let consts = std::mem::replace(&mut self.consts, busy);
+        let count = self.consts.len();
+        let apart = std::mem::replace(&mut self.apart, count);
         let outer = (std::mem::take(&mut self.uses), self.indirect_uses.take());
         let r = f(self);
         let uses = self.all_uses();
-        (self.uses, self.consts) = (outer.0, consts);
+        self.consts.truncate(count);
+        (self.uses, self.apart) = (outer.0, apart);
         self.indirect_uses.replace(outer.1);
         (r, uses)
     }
@@ -2313,7 +2334,7 @@ impl<'s> Types<'s> {
         self.complete_since(since)?;
         let Some(sym) = self.made_for(f, &env) else { self.goes_on(Over::Trait); return Err(Trouble::Blocked) };
         let found = self.sigs.worth(sym, |m| m.value_of(sym, self, t)).map_err(Stop::trouble)?;
-        for u in &found.uses { self.used(*u) }
+        self.used_too(&found.uses);
         Ok((t, self.keep_tree(t, &found.is)))
     }
     /// What stands for a constant of this type: its bits, or an index into `texts` or `trees`.

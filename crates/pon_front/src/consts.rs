@@ -59,7 +59,8 @@ type Bad = (&'static str, (u32, u32), String);
 pub fn value(tt: &mut Types, text: &str, ty: Tv, of: (&str, SymId)) -> Result<u64, (Vec<Diag>, Trouble)> { value_in(tt, text, ty, of, false) }
 fn value_in(tt: &mut Types, text: &str, ty: Tv, (owner, of): (&str, SymId), length: bool) -> Result<u64, (Vec<Diag>, Trouble)> {
     if of != NOBODY && let Some(w) = tt.sigs.known_worth(of) {
-        for u in &w.uses { tt.used(*u) }
+        if tt.is_too_deep_with(w.levels) || !tt.sigs.has_room_for(&w) { return Err((vec![], Trouble::Blocked)) }
+        tt.used_too(&w.uses);
         return Ok(tt.keep_tree(ty, &w.is));
     }
     // The names in the length of an array begin at the root of the file.
@@ -67,9 +68,9 @@ fn value_in(tt: &mut Types, text: &str, ty: Tv, (owner, of): (&str, SymId), leng
     let home = std::mem::replace(&mut tt.home, home);
     let r = if of == NOBODY { value_here(tt, text, ty, (owner, of)) } else {
         // It is kept for all others that need it, with everything that it depends on.
-        let (r, uses) = tt.apart(|tt| value_here(tt, text, ty, (owner, of)));
-        for u in &uses { tt.used(*u) }
-        r.map(|is| { tt.sigs.keep_worth(of, Worth { is: is.clone(), uses }); is })
+        let (((r, uses), levels), values) = crate::instance::values_of(|| tt.levels_of(|tt| tt.apart(|tt| value_here(tt, text, ty, (owner, of)))));
+        tt.used_too(&uses);
+        r.map(|is| { tt.sigs.keep_worth(of, Worth { is: is.clone(), uses, levels, values }); is })
     };
     tt.home = home;
     r.map(|v| tt.keep_tree(ty, &v))
@@ -97,7 +98,7 @@ fn value_here(tt: &mut Types, text: &str, ty: Tv, (owner, of): (&str, SymId)) ->
     found(tt, &p, &checked, (e, ty), text, (owner, of))
 }
 /// The value of what was checked. Apart, because checking one constant leads to others.
-#[inline(never)]
+#[cfg_attr(debug_assertions, inline(never))]
 fn found(tt: &mut Types, p: &Parser, checked: &Checked, (e, ty): (u32, Tv), text: &str, (owner, of): (&str, SymId)) -> Result<Arc<Tree>, (Vec<Diag>, Trouble)> {
     let typed = Typed { tys: &checked.tys, vars: &checked.vars, tt, wraps: None };
     let bad = |(code, at, msg): Bad| (vec![diag(code, at.0, at.1, msg)], Trouble::Blocked);
@@ -123,7 +124,7 @@ pub fn ran(tt: &mut Types, text: &str, ty: Tv, (owner, of): (&str, SymId)) -> Re
         Trouble::Report(code, m, _) => (vec![diag(code, 0, text.len() as u32, m)], Trouble::Blocked),
         t => (diags, t),
     })?;
-    for u in &v.uses { tt.used(*u) }
+    tt.used_too(&v.uses);
     Ok(v.is.clone())
 }
 

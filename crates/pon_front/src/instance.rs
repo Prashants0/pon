@@ -50,10 +50,13 @@ pub enum Calls { Shared, Changing, Once }
 #[derive(Default)]
 pub struct Table { list: Vec<Arc<Made>>, levels: Vec<u8>, numbers: HashMap<Arc<Made>, u32>, code: HashMap<u32, Lowered>, plans: HashMap<SymId, Arc<Plan>>, hidden: HashMap<SymId, Arc<Vec<Type>>>, fits: HashMap<SymId, bool>, values: HashMap<SymId, Arc<Worth>>, cells: HashMap<SymId, bool>, lost: Option<String> }
 /// The value of a constant that had to be run for, and what that depends on.
-pub struct Worth { pub is: Arc<Tree>, pub uses: Vec<SymId> }
+/// How many levels of declarations and of other values it is built from says whether it can be used where that is one of many.
+pub struct Worth { pub is: Arc<Tree>, pub uses: Vec<SymId>, pub levels: u32, pub values: usize }
 thread_local! { static BUSY: std::cell::RefCell<Vec<SymId>> = const { std::cell::RefCell::new(vec![]) }; static CYCLE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// Those of which `shows_cell` is asked.
     static CELLS: std::cell::RefCell<Vec<SymId>> = const { std::cell::RefCell::new(vec![]) };
+    /// The most that were busy since somebody asked.
+    static MOST_BUSY: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     /// The last copy that could not be made, and why.
     static UNMADE: std::cell::RefCell<Option<(SymId, &'static str, String)>> = const { std::cell::RefCell::new(None) };
     /// Why there is no value for one that others need, where it does not say that itself: they only see that something is wrong.
@@ -74,6 +77,15 @@ pub(crate) fn is_full() -> bool {
         LOWEST.set(low + size / 5 * 2);
     }
     here < LOWEST.get()
+}
+/// Do something, and say how many values it needs in a row.
+pub(crate) fn values_of<T>(f: impl FnOnce() -> T) -> (T, usize) {
+    let busy = BUSY.with_borrow(Vec::len);
+    let outer = MOST_BUSY.replace(busy);
+    let r = f();
+    let most = MOST_BUSY.get();
+    MOST_BUSY.set(most.max(outer));
+    (r, most.saturating_sub(busy))
 }
 /// Where the stack of this thread ends, and its size.
 #[cfg(target_os = "macos")]
@@ -173,14 +185,15 @@ impl Sigs {
     /// The value of the constant `of`, which `find` finds if nobody has asked before.
     /// `NOBODY` is a value without a name, such as the length of an array.
     pub(crate) fn worth(&self, of: SymId, find: impl FnOnce(&mut Machine) -> Result<Arc<Tree>, Stop>) -> Result<Arc<Worth>, Stop> {
-        if let Some(w) = self.known_worth(of) { return Ok(w) }
         if BUSY.with_borrow(Vec::is_empty) { WHY.take(); }
         let stop = |why: Stop| { WHY.set(Some(why.clone())); Err(why) };
+        let too_many = || Stop::Cannot("it is built from too many levels of other declarations".into());
+        if let Some(w) = self.known_worth(of) { return if self.has_room_for(&w) { Ok(w) } else { stop(too_many()) } }
         if of != NOBODY && BUSY.with_borrow(|b| b.contains(&of)) { return stop(Stop::Cycle) }
-        if is_full() || BUSY.with_borrow(|b| b.len() >= MOST_VALUES) { return stop(Stop::Cannot("it is built from too many levels of other declarations".into())) }
+        if is_full() || BUSY.with_borrow(|b| b.len() >= MOST_VALUES) { return stop(too_many()) }
         BUSY.with_borrow_mut(|b| b.push(of));
         let mut m = Machine::new(self);
-        let mut is = find(&mut m);
+        let (mut is, values) = values_of(|| find(&mut m));
         BUSY.with_borrow_mut(|b| b.pop());
         match &is {
             Err(Stop::Blocked) => if let Some(why) = WHY.with_borrow(Clone::clone) { is = Err(why) },
@@ -188,9 +201,17 @@ impl Sigs {
             Err(why) if is_made(of) => WHY.set(Some(why.clone())),
             _ => {}
         }
-        let w = Arc::new(Worth { is: is?, uses: m.uses });
+        m.uses.sort_unstable_by_key(|s| s.0);
+        m.uses.dedup();
+        let w = Arc::new(Worth { is: is?, uses: m.uses, levels: 0, values: values + 1 });
         if of != NOBODY { self.table().values.insert(of, w.clone()); }
         Ok(w)
+    }
+    /// Would it have been found here too, if nobody had looked before?
+    pub(crate) fn has_room_for(&self, w: &Worth) -> bool {
+        let all = BUSY.with_borrow(Vec::len) + w.values;
+        MOST_BUSY.set(MOST_BUSY.get().max(all));
+        all <= MOST_VALUES
     }
     pub(crate) fn keep_worth(&self, of: SymId, worth: Worth) { self.table().values.insert(of, Arc::new(worth)); }
     pub(crate) fn known_worth(&self, of: SymId) -> Option<Arc<Worth>> { self.table().values.get(&of).cloned() }
