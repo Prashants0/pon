@@ -21,6 +21,7 @@ pub mod macros;
 mod library;
 mod list;
 mod lower;
+mod marks;
 mod modules;
 mod names;
 mod object;
@@ -114,7 +115,7 @@ pub struct TraitSig {
 }
 /// `type Name: Bounds;` in a trait.
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
-pub struct AssocSig { pub name: Box<str>, pub bounds: Vec<TraitRef>, /** It may have no size. */ pub loose: bool }
+pub struct AssocSig { pub name: Box<str>, pub bounds: Vec<TraitRef>, /** It may have no size. */ pub loose: bool, /** It lasts as long as these. */ pub lives: Vec<Lt> }
 /// A function in a trait. `default`: it has a body, and is an item of its own too.
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
 pub struct MethodSig { pub name: Box<str>, pub sig: FnSig, pub default: bool }
@@ -292,7 +293,8 @@ fn owner(name: &str) -> &str { if name.ends_with('>') { "" } else { name.rfind("
 /// Names and declarations of all items. `SymId`s are never reused or changed by
 /// later `set` calls, so a daemon can keep one table for its whole life.
 pub struct Sigs {
-    origins: Option<Box<macros::hygiene::Table>>,
+    /// The text of the file is what macros made, see `marks`.
+    pub marked: bool,
     /// Those of the library come first, without a name here.
     syms: Vec<Sym>,
     /// Every name, one after another.
@@ -301,10 +303,12 @@ pub struct Sigs {
     slots: Vec<u32>,
     /// How many constants outside `impl` there are.
     consts: u32,
+    /// Structs whose name is also a value, as that of `struct A;` or `struct A(i32);`.
+    values: u32,
     /// How many of the items are traits or `impl Trait for Type`.
     impls: u32,
     /// How many of them `use` brings in.
-    uses: u32,
+    imports: Vec<SymId>,
     /// These are the library's own, whose functions may use memory directly.
     library: bool,
     made: std::sync::Mutex<instance::Table>,
@@ -352,7 +356,7 @@ impl Sigs {
         s
     }
     /// An empty table in which the numbers start at 0.
-    fn for_library() -> Self { Sigs { origins: None, syms: vec![], text: String::new(), slots: vec![], consts: 0, impls: 0, uses: 0, library: true, modules: None, made: Default::default(), known_impls: Default::default(), known_impls_without: Default::default(), for_tests: 0 } }
+    fn for_library() -> Self { Sigs { marked: false, syms: vec![], text: String::new(), slots: vec![], consts: 0, values: 0, impls: 0, imports: vec![], library: true, modules: None, made: Default::default(), known_impls: Default::default(), known_impls_without: Default::default(), for_tests: 0 } }
 
     /// Id for `name`, allocated on first use.
     pub fn intern(&mut self, name: &str) -> SymId {
@@ -397,12 +401,19 @@ impl Sigs {
         let s = &mut self.syms[sym.0 as usize];
         self.impls -= matches!(s.sig, Some(Sig::Impl(_) | Sig::Trait(_))) as u32;
         self.impls += matches!(sig, Some(Sig::Impl(_) | Sig::Trait(_))) as u32;
-        self.uses -= matches!(s.sig, Some(Sig::Use(_))) as u32;
-        self.uses += matches!(sig, Some(Sig::Use(_))) as u32;
+        // Keep import lookup in symbol order when the daemon replaces an item.
+        let import = matches!(sig, Some(Sig::Use(_)));
+        if import != matches!(s.sig, Some(Sig::Use(_))) {
+            let i = self.imports.partition_point(|id| id.0 < sym.0);
+            if import { self.imports.insert(i, sym) } else { self.imports.remove(i); }
+        }
         if matches!(sig, Some(Sig::Modules(_))) { self.modules = Some(sym) } else if self.modules == Some(sym) { self.modules = None }
         if plain {
             self.consts -= matches!(s.sig, Some(Sig::Const(_))) as u32;
             self.consts += matches!(sig, Some(Sig::Const(_))) as u32;
+            let is_value = |s: &Option<Sig>| matches!(s, Some(Sig::Struct(s)) if s.variants.is_none() && s.form != Form::Named);
+            self.values -= is_value(&s.sig) as u32;
+            self.values += is_value(&sig) as u32;
         }
         self.for_tests -= (s.testing && matches!(s.sig, Some(Sig::Impl(_) | Sig::Trait(_)))) as u32;
         self.for_tests += (s.testing && matches!(sig, Some(Sig::Impl(_) | Sig::Trait(_)))) as u32;
@@ -436,6 +447,9 @@ impl Sigs {
     }
     /// Does what a function without `#[cfg(test)]` can use depend on whether it is a test?
     pub(crate) fn sees_tests(&self, sym: SymId) -> bool { self.for_tests == 0 || is_std(sym) || self.syms.get(sym.0 as usize).is_none_or(|s| s.testing) }
+    /// Is it there only for tests?
+    pub(crate) fn is_testing(&self, sym: SymId) -> bool { !is_std(sym) && self.syms.get(sym.0 as usize).is_some_and(|s| s.testing) }
+    fn is_inner(&self, sym: SymId) -> bool { !is_std(sym) && self.syms.get(sym.0 as usize).is_some_and(|s| s.inner) }
     /// Must its users be asked whether they may use it? See `Item::unknown_to` and `Item::tests_only`.
     pub(crate) fn is_limited(&self, sym: SymId) -> bool { !is_std(sym) && self.syms.get(sym.0 as usize).is_some_and(|s| s.testing || s.inner) }
 
@@ -492,10 +506,11 @@ impl Sigs {
     pub(crate) fn is_library(&self) -> bool { self.library }
 
     fn any_consts(&self) -> bool { self.consts > 0 }
+    fn any_values(&self) -> bool { self.values > 0 }
     /// Is there a trait or an `impl Trait for Type`?
     fn has_impls(&self) -> bool { self.impls > 0 }
 
-    fn has_uses(&self) -> bool { self.uses > 0 || self.modules.is_some() }
+    fn has_uses(&self) -> bool { !self.imports.is_empty() || self.modules.is_some() }
     fn modules(&self) -> Option<&Modules> { match self.own(self.modules?) { Some(Sig::Modules(m)) => Some(m), _ => None } }
     /// The modules, and the one in which the item with this name stands.
     fn at(&self, name: &str) -> Option<(&Modules, u16)> { self.modules().map(|m| (m, m.home_of(name))) }
@@ -589,6 +604,8 @@ impl TraitSig {
 /// Reports duplicate names, anything at top level that is not supported, and
 /// unbalanced braces.
 pub fn scan(src: &str) -> Result<Vec<Item>, Vec<Diag>> { scan::scan(src, false) }
+/// The same for what `macros::expand` made. `Sigs::marked` must say so too.
+pub fn scan_made(src: &str) -> Result<Vec<Item>, Vec<Diag>> { scan::scan_made(src, false, true) }
 
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Lowered {
@@ -792,7 +809,7 @@ fn lowered(text: &str, item: &Item, sigs: &Sigs) -> Result<Lowered, Vec<Diag>> {
 fn begin<'t>(text: &'t str, name: &'t str, sig: &Sig, sigs: &'t Sigs) -> (parse::Parser<'t>, Option<item::Start>, item::Attrs, u32) {
     let owner = Some(owner(name)).filter(|o| !o.is_empty());
     let mut p = parse::Parser::new(text, owner);
-    if let Some(table) = &sigs.origins { p.origins = table.get(name); }
+    p.lx.marked = sigs.marked;
     // The library is in none of the modules, whatever their names mean.
     let mods = sigs.at(name).filter(|_| !name.starts_with("::"));
     if let Sig::Fn(FnSig { generics: Some(g), .. }) = sig && let Some(a) = &g.around {
@@ -961,7 +978,10 @@ fn function(mut p: parse::Parser, mut tt: types::Types, item: Source, sym: SymId
     tt.wants.clear();
     if known.is_some() && !matches!(mode, Mode::Copy(_)) && p.diags.is_empty() && !tt.blocked { p.diags.extend(fixed::wrong(&p, &checked, &tt, h.constant)) }
     let plan = if let Mode::Copy(plan) = mode { Some(&**plan) } else { None };
-    if checked.needs_flow && !tt.blocked && (plan.is_none() || !checked.inner.is_empty()) { flow::check(&mut p, &mut checked, &mut tt, (sym, &sig, ret), body, item.line - line, plan) }
+    if checked.needs_flow && !tt.blocked && (plan.is_none() || !checked.inner.is_empty()) {
+        // An unscanned item can start on line one even with leading attributes.
+        flow::check(&mut p, &mut checked, &mut tt, (sym, &sig, ret), body, item.line.saturating_sub(line), plan)
+    }
     if !p.diags.is_empty() || tt.blocked { return Err(finish(p.diags)) }
     if let Mode::Template = mode {
         let plan = checked.plan(&tt);

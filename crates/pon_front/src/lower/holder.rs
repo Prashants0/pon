@@ -88,14 +88,14 @@ impl Lower<'_, '_, '_> {
     fn use_up(&mut self, id: u32, n: Node, (t, result): (Tv, Tv), arg: u32, to: To) -> Value {
         let later = CF | if arg == NONE { 0 } else { self.flags(arg) };
         let is_ref = self.tt.is_ref(self.c.ty(n.a));
-        // It may stay where it is if nothing changes it before it is looked at.
-        let there = is_ref || self.is_place(n.a) && later & ASG == 0;
+        // It may stay where it is if nothing changes it or leaves it behind before it is looked at.
+        let there = is_ref || self.is_place(n.a) && later & ASG == 0 && (later & JUMP == 0 || !self.tt.owns(&self.c.vars, t));
         let p = if there { self.place(n.a, false) } else { self.aside(n.a, t) };
         let mut p = self.stable(p, later);
         if is_ref && later & ASG != 0 { let q = self.new_place(t, false); self.copy(p, q, t); p = q }
         let moved = there && !is_ref;
         let flight = !moved && later & JUMP != 0;
-        if flight { self.own(p, t) }
+        if flight { self.own_part(p, t) }
         let message = METHODS[n.op as usize].args.first() == Some(&method::Arg::Text);
         let (mut with, mut text, mut given) = (Place::Zero, None, UNIT);
         if message {
@@ -116,7 +116,7 @@ impl Lower<'_, '_, '_> {
         let none = |l: &mut Self| l.wrap(result, 0, Place::Zero, UNIT, false, used);
         for (label, there) in [(value, true), (other, false)] {
             self.place_label(label);
-            let base = self.drops.len();
+            let (base, floor) = self.scope();
             // What of the two is not part of the result is freed first.
             let part = if there { 0 } else { error };
             let gone = match n.op {
@@ -170,6 +170,7 @@ impl Lower<'_, '_, '_> {
                 _ => { self.hand(with, given, used, false); }
             }
             self.unwind(base);
+            self.floor = floor;
             self.jump(join);
         }
         self.place_label(join);
@@ -196,7 +197,7 @@ impl Lower<'_, '_, '_> {
     }
     /// Panic because there is no such value. `part`: the number of what is there instead.
     fn disappoint(&mut self, n: Node, (p, t, part): (Place, Tv, u32), arg: u32, text: Option<View>) {
-        let pos = self.pos(self.p.extra[n.b as usize - NAME + 2]);
+        let pos = self.pos(self.name_site(n));
         let what = match n.op {
             method::UNWRAP if self.tt.kind(t) == Some(Kind::Option) => Some("called `Option::unwrap()` on a `None` value"),
             method::UNWRAP => Some("called `Result::unwrap()` on an `Err` value: "),
@@ -241,7 +242,7 @@ impl Lower<'_, '_, '_> {
     pub(super) fn if_so(&mut self, result: Tv, cond: Value, to: To, fill: impl FnOnce(&mut Self) -> (Place, Tv)) -> Value {
         let (yes, no, join) = (self.label(), self.label(), self.label());
         self.end(Term::Branch { cond, then: yes, els: no });
-        let base = self.drops.len();
+        let (base, floor) = self.scope();
         self.place_label(yes);
         let (from, t) = fill(self);
         self.wrap(result, 1, from, t, false, to);
@@ -250,6 +251,7 @@ impl Lower<'_, '_, '_> {
         self.place_label(no);
         self.wrap(result, 0, Place::Zero, UNIT, false, to);
         self.unwind(base);
+        self.floor = floor;
         self.jump(join);
         self.place_label(join);
         NO_VALUE
@@ -540,7 +542,7 @@ impl Lower<'_, '_, '_> {
         let radix = if known { Held::Now(radix) } else { self.keep_as(radix, Ty::U32) };
         let from = n.op == method::FROM_DIGIT;
         if !known {
-            let pos = self.pos(self.p.extra[n.b as usize - NAME + 2]);
+            let pos = self.pos(self.name_site(n));
             let (a, low, high) = (self.take(radix), self.constant(Ty::U32, if from { 0 } else { 2 }), self.constant(Ty::U32, if from { 36 } else { 34 }));
             let a = self.plain(BinOp::Sub, Ty::U32, a, low);
             let cond = self.emit(Inst::Cmp { op: CmpOp::Le, ty: Ty::U32, a, b: high });
@@ -615,7 +617,7 @@ impl Lower<'_, '_, '_> {
         if is_128_ty(t) { return self.int_method128(id, n, to) }
         let ty = machine(t);
         let arg = if n.c > 0 { self.p.extra[n.b as usize] } else { NONE };
-        let pos = self.pos(self.p.extra[n.b as usize - NAME + 2]);
+        let pos = self.pos(self.name_site(n));
         let power = matches!(n.op, method::POW | method::WRAPPING_POW | method::CHECKED_POW | method::SATURATING_POW);
         let known = [n.a, arg].map(|i| if power { known_index(self.p.nodes[i as usize]) } else { None });
         let held = self.hold(n.a, if arg == NONE { 0 } else { self.flags(arg) });

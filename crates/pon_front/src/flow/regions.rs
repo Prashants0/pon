@@ -337,10 +337,13 @@ impl Flow<'_, '_, '_> {
     }
     /// What one field adds to that.
     fn learn(&mut self, t: &Type, both: bool, std: bool, new: &mut Facts) {
-        let mark = |new: &mut Facts, l: Lt, both: bool| if both && l >= FIRST { new.fixed |= 1 << (l - FIRST) };
+        // Those of what a function is given are none of the type.
+        let own = |l: Lt| (FIRST..LINK).contains(&l);
+        let mark = |new: &mut Facts, l: Lt, both: bool| if both && own(l) { new.fixed |= 1 << (l - FIRST) };
         // Everything in `t` lasts at least as long as `l`.
         let lasts = |new: &mut Facts, t: &Type, l: Lt| {
-            for longer in t.lifetimes() { if longer >= FIRST && l >= FIRST && longer != l { add(&mut new.longer, (longer, l)) } }
+            if l >= LINK { return }
+            for longer in t.lifetimes() { if own(longer) && l >= FIRST && longer != l { add(&mut new.longer, (longer, l)) } }
             t.walk(&mut |t| if let Type::Param(i) = t { add(&mut new.lasting, (*i, l)) });
         };
         match t {
@@ -363,7 +366,7 @@ impl Flow<'_, '_, '_> {
             Type::Dyn(of) => {
                 for p in of.0.parts() { self.learn(p, true, std, new); p.walk(&mut |t| if let Type::Param(i) = t { new.fixed_types |= 1 << i }) }
                 if of.1 != LINK { mark(new, of.1, both) }
-                for l in of.0.parts().flat_map(Type::lifetimes) { if l < BOUND { mark(new, l, true) } }
+                for l in of.0.parts().flat_map(Type::lifetimes) { mark(new, l, true) }
             }
             Type::Of(of) => {
                 let Some((sym, sig)) = self.tt.sigs.look(&of.name, std) else { return };

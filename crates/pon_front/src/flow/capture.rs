@@ -57,7 +57,7 @@ pub fn closures(p: &mut Parser, c: &mut Checked, tt: &mut Types, head: Head, pla
         if kind > needed {
             let (s, _) = c.closure_at(p, k);
             let why = keeps.iter().filter(|k| k.how == if kind == Calls::Once { Hold::Value } else { Hold::Mut }).map(|k| k.at).next().unwrap_or((s, s + 1));
-            let what = String::from_utf8_lossy(p.src(why.0, why.1)).into_owned();
+            let what = String::from_utf8_lossy(&p.piece(why.0, why.1)).into_owned();
             let m = if kind == Calls::Once { format!("`{what}` is moved out of the closure here, so that can be called only once, but it is needed more often; use `.clone()`") } else { format!("`{what}` is changed by the closure here, but where the closure is given it may not change anything (`Fn`)") };
             p.diags.push(diag("wrong-closure", why.0, why.1, m));
         }
@@ -92,7 +92,7 @@ pub fn closures(p: &mut Parser, c: &mut Checked, tt: &mut Types, head: Head, pla
         types.extend(tt.parts(tt.vars.settle(i.params), T::Tuple));
         if !tt.is_pointer(t) && s.count > 0 {
             let kept = c.inner.iter().find(|i| i.ty == t).and_then(|i| i.keeps.first()).map_or((0, 0), |k| { let d = &c.decls[k.root as usize]; (d.start, d.end) });
-            let name = String::from_utf8_lossy(p.src(kept.0, kept.1)).into_owned();
+            let name = String::from_utf8_lossy(&p.piece(kept.0, kept.1)).into_owned();
             let m = format!("this closure keeps `{name}`, so it cannot be a function pointer; give `{name}` to it as a parameter, or use a type parameter with a bound, as in `fn f<F: Fn(i32) -> i32>(f: F)`");
             p.diags.push(diag("wrong-closure", at.0, at.1, m));
         } else if types.len() > 7 || crate::lower::fits_in(tt, &tt.vars, &types, tt.vars.settle(i.ret), crate::lower::ROOM - 1).is_none() {
@@ -100,8 +100,10 @@ pub fn closures(p: &mut Parser, c: &mut Checked, tt: &mut Types, head: Head, pla
         }
     }
     for (t, k, at) in std::mem::take(&mut tt.copied) {
-        if tt.has(&tt.vars, t, k) { continue }
-        let m = format!("this closure keeps something that is not `{0}`, so it is not `{0}` itself", crate::Known::NAMES[k as usize]);
+        if let Some(known) = crate::instance::known(k) {
+            if tt.has(&tt.vars, t, known) { continue }
+        } else if matches!(tt.auto_answer(t, tt.auto_trait(k)), crate::traits::Answer::Yes(_)) { continue }
+        let m = format!("this closure keeps something that is not `{0}`, so it is not `{0}` itself", tt.sigs.name(k));
         p.diags.push(diag("missing-trait", at.0, at.1, m));
     }
 }

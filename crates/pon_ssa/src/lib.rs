@@ -104,6 +104,7 @@ pub enum Op {
     Call { callee: SymId, args: Args },
     CallAt { args: Args },
     CallC { f: CFn, args: Args },
+    Atomic { op: pon_ir::AtomicOp, ty: Ty, args: Args },
     FnAddr(SymId),
     /// The memory operations mean what they do in `pon_ir::Inst`. The type of a
     /// Load node is what it reads; the type of `a` in Store is what it writes.
@@ -214,7 +215,7 @@ impl Op {
             Op::PrintBytes { addr, len } | Op::PanicBytes { addr, len, .. } => { f(addr); f(len) }
             Op::Format { a, buf, .. } | Op::FormatFixed { a, buf, .. } => { f(a); f(buf) }
             Op::Select { cond, a, b } => { f(cond); f(a); f(b) }
-            Op::Call { args, .. } | Op::CallAt { args } | Op::CallC { args, .. } => pool[args.start as usize..(args.start + args.len) as usize].iter().for_each(|v| f(*v)),
+            Op::Call { args, .. } | Op::CallAt { args } | Op::Atomic { args, .. } | Op::CallC { args, .. } => pool[args.start as usize..(args.start + args.len) as usize].iter().for_each(|v| f(*v)),
         }
     }
     /// Can panic, print, write memory or call: must neither be removed, duplicated
@@ -228,7 +229,7 @@ impl Op {
             Op::CallC { f, .. } => !f.is_pure(),
             Op::Vector { store, .. } => *store,
             Op::Packet { kind, .. } => kind.stores(),
-            Op::Call { .. } | Op::CallAt { .. } | Op::Store { .. } | Op::Copy { .. } | Op::Bounds { .. }
+            Op::Call { .. } | Op::CallAt { .. } | Op::Atomic { .. } | Op::Store { .. } | Op::Copy { .. } | Op::Bounds { .. }
             | Op::PrintStr(_) | Op::PrintVal(_) | Op::PrintFixed { .. } | Op::PrintBytes { .. }
             | Op::Format { .. } | Op::FormatFixed { .. } | Op::PanicBytes { .. } => true,
             _ => false,
@@ -239,7 +240,7 @@ impl Op {
         match self {
             Op::Vector { store, .. } => *store,
             Op::Packet { kind, .. } => kind.stores(),
-            Op::Call { .. } | Op::CallAt { .. } | Op::Store { .. } | Op::Copy { .. } | Op::Format { .. } | Op::FormatFixed { .. } => true,
+            Op::Call { .. } | Op::CallAt { .. } | Op::Atomic { .. } | Op::Store { .. } | Op::Copy { .. } | Op::Format { .. } | Op::FormatFixed { .. } => true,
             Op::CallC { f, .. } => !f.is_pure() && !matches!(f, CFn::Memcmp | CFn::Write | CFn::Strtod),
             _ => false,
         }

@@ -24,7 +24,7 @@ impl Stages for &Fake {
         SymId(i as u32)
     }
     fn set(&self, s: &mut FakeSigs, sym: SymId, sig: Option<Sig>) { s.sigs[sym.0 as usize] = sig; }
-    fn scan(&self, src: &str) -> Result<Vec<Item>, Vec<Diag>> {
+    fn scan(&self, src: &str, _made: bool) -> Result<Vec<Item>, Vec<Diag>> {
         self.scans.fetch_add(1, Relaxed);
         let (mut items, mut at, mut test_at) = (vec![], 0u32, None);
         for (n, line) in src.split('\n').enumerate() {
@@ -370,7 +370,7 @@ impl Stages for &Front {
     fn intern(&self, sigs: &mut Self::Sigs, name: &str) -> SymId { Real::HOST.intern(sigs, name) }
     fn set(&self, sigs: &mut Self::Sigs, sym: SymId, sig: Option<Sig>) { Real::HOST.set(sigs, sym, sig) }
     fn set_order(&self, sigs: &mut Self::Sigs, sym: SymId, order: u32) { Real::HOST.set_order(sigs, sym, order) }
-    fn scan(&self, src: &str) -> Result<Vec<Item>, Vec<Diag>> { Real::HOST.scan(src) }
+    fn scan(&self, src: &str, made: bool) -> Result<Vec<Item>, Vec<Diag>> { Real::HOST.scan(src, made) }
     fn lower(&self, text: &str, item: &Item, sigs: &Self::Sigs) -> Result<Lowered, Vec<Diag>> {
         self.redone.lock().unwrap().push(item.name.clone());
         let mut low = Real::HOST.lower(text, item, sigs)?;
@@ -1249,6 +1249,8 @@ fn random_edits_of_uses_and_hidden_types() { random_places(0, 11, 120) }
 fn random_edits_of_names_in_headers() { random_places(1, 13, 100) }
 #[test]
 fn random_edits_of_names_in_modules() { random_places(2, 13, 60) }
+#[test]
+fn random_edits_of_names_of_values_and_for_tests() { random_places(3, 13, 300) }
 
 /// What the header of an `impl` reaches through names, in any mixture, and all of it in one edit (j01 to j03).
 #[test]

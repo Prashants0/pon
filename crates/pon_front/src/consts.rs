@@ -30,6 +30,7 @@ pub enum Tree {
     Text(String),
     /// What a reference leads to.
     Link(Arc<Tree>),
+    Static(SymId, Arc<Tree>),
     /// The fields of a struct, tuple or variant, whose number comes first; otherwise that is NONE.
     Parts(u32, Vec<Arc<Tree>>),
     List(Vec<Arc<Tree>>),
@@ -194,9 +195,19 @@ fn tree(p: &Parser, c: Typed, id: u32) -> Result<Arc<Tree>, Bad> {
     if part != NONE && is_lost(p, c, part) { return Err(no()) }
     Ok(match n.kind {
         K::Str => Tree::Text(p.strs[n.a as usize].clone()).into(),
+        K::Table if n.op == 1 => return Err(no()),
         K::Table => p.trees[n.a as usize].clone(),
         K::Number => Tree::Bits(n.a as u64 | (n.b as u64) << 32).into(),
         K::Ref if n.op & PASS_MUT != 0 => return Err(no()),
+        // Keep the identity of shared statics. More complex borrows are
+        // checked when reading the result of the constant interpreter.
+        K::Ref if c.tt.holds_cell(c.vars, c.ty(n.a)) => {
+            let place = p.nodes[n.a as usize];
+            if place.kind != K::Deref { return Err(no()) }
+            let target = p.nodes[place.a as usize];
+            if target.kind != K::Table || target.op != 1 { return Err(no()) }
+            p.trees[target.a as usize].clone()
+        }
         K::Ref => Tree::Link(tree(p, c, n.a)?).into(),
         K::Deref => match &*tree(p, c, n.a)? { Tree::Link(t) => t.clone(), _ => return Err(no()) },
         // For a constant of a type parameter, only `flow` asks, and just whether there is a value.
@@ -244,6 +255,8 @@ fn tree(p: &Parser, c: Typed, id: u32) -> Result<Arc<Tree>, Bad> {
 pub fn promoted(p: &Parser, c: Typed, id: u32) -> Option<Arc<Tree>> {
     fn may(p: &Parser, c: Typed, id: u32) -> bool {
         let n = p.nodes[id as usize];
+        // Each use of a const with interior mutability needs its own place.
+        if matches!(n.kind, K::Table | K::Struct | K::Variant) && c.tt.holds_cell(c.vars, c.ty(id)) { return false }
         // Something must be left that goes away.
         if matches!(n.kind, K::Struct | K::Variant) && c.tt.as_struct(c.ty(id)).is_some_and(|s| s.marked()) { return false }
         let all = |a: u32, count: u32| (a..a + count).all(|i| may(p, c, p.extra[i as usize]));

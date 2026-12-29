@@ -1,5 +1,6 @@
 //! Incremental compilation of one file. After an edit, only functions are
 //! compiled again whose text changed, or a declaration that they depend on.
+use pon_front::macros::Map;
 use pon_front::{Expects, Item, Lowered, Sig, Word};
 use pon_ir::{Code, CompiledFn, Diag, IrFn, Platform, Program, ProgramFn, Runtime, SymId};
 use pon_opt::{HOT, Use};
@@ -13,11 +14,12 @@ pub trait Stages: Sync {
     fn new_sigs(&self) -> Self::Sigs;
     fn intern(&self, sigs: &mut Self::Sigs, name: &str) -> SymId;
     fn set(&self, sigs: &mut Self::Sigs, sym: SymId, sig: Option<Sig>);
-    fn origins(&self, _sigs: &mut Self::Sigs, _map: Option<&pon_front::macros::Map>, _items: &[Item]) {}
+    /// `made`: the text is what macros made.
+    fn made(&self, _sigs: &mut Self::Sigs, _made: bool) {}
     fn set_marks(&self, _sigs: &mut Self::Sigs, _sym: SymId, _item: &Item) {}
     /// Record an item's source position order in the current file.
     fn set_order(&self, _sigs: &mut Self::Sigs, _sym: SymId, _order: u32) {}
-    fn scan(&self, src: &str) -> Result<Vec<Item>, Vec<Diag>>;
+    fn scan(&self, src: &str, made: bool) -> Result<Vec<Item>, Vec<Diag>>;
     fn lower(&self, text: &str, item: &Item, sigs: &Self::Sigs) -> Result<Lowered, Vec<Diag>>;
     fn compile(&self, f: &IrFn) -> CompiledFn;
     /// Is this a function that the program uses without having written it?
@@ -27,6 +29,8 @@ pub trait Stages: Sync {
     fn compile_provided(&self, f: &IrFn) -> Arc<CompiledFn> { Arc::new(self.compile(f)) }
     /// For a closure, the function that it stands in, with which it is lowered.
     fn closure_in(&self, sym: SymId, sigs: &Self::Sigs) -> Option<SymId> { let _ = (sym, sigs); None }
+    /// The item that a copy of a generic function, or a closure, was written in.
+    fn origin(&self, sym: SymId, sigs: &Self::Sigs) -> Option<SymId> { let _ = (sym, sigs); None }
     /// Why a function of a program without errors could not be provided, and which one of the program is at fault.
     /// If a function could not be made and that is a fault of the compiler: which.
     fn lost(&self, sigs: &Self::Sigs) -> Option<String> { let _ = sigs; None }
@@ -67,10 +71,10 @@ impl Stages for Real {
     fn new_sigs(&self) -> Self::Sigs { crate::install_pre(); pon_front::Sigs::new() }
     fn intern(&self, sigs: &mut Self::Sigs, name: &str) -> SymId { sigs.intern(name) }
     fn set(&self, sigs: &mut Self::Sigs, sym: SymId, sig: Option<Sig>) { sigs.set(sym, sig) }
-    fn origins(&self, sigs: &mut Self::Sigs, map: Option<&pon_front::macros::Map>, items: &[Item]) { sigs.set_origins(map, items) }
+    fn made(&self, sigs: &mut Self::Sigs, made: bool) { sigs.marked = made }
     fn set_marks(&self, sigs: &mut Self::Sigs, sym: SymId, item: &Item) { sigs.set_marks(sym, item) }
     fn set_order(&self, sigs: &mut Self::Sigs, sym: SymId, order: u32) { sigs.set_order(sym, order) }
-    fn scan(&self, src: &str) -> Result<Vec<Item>, Vec<Diag>> { pon_front::scan(src) }
+    fn scan(&self, src: &str, made: bool) -> Result<Vec<Item>, Vec<Diag>> { if made { pon_front::scan_made(src) } else { pon_front::scan(src) } }
     fn lower(&self, text: &str, item: &Item, sigs: &Self::Sigs) -> Result<Lowered, Vec<Diag>> {
         pon_front::lower_fn(text, item, sigs)
     }
@@ -95,6 +99,7 @@ impl Stages for Real {
         sigs.affects(item, words, syms)
     }
     fn label(&self, sym: SymId, sigs: &Self::Sigs) -> String { pon_front::label(sym, sigs) }
+    fn origin(&self, sym: SymId, sigs: &Self::Sigs) -> Option<SymId> { pon_front::origin(sym, sigs) }
     fn optimize<'a>(&self, f: &'a IrFn, body: &dyn Fn(SymId) -> Option<&'a IrFn>, uses: &dyn Fn(SymId) -> Use) -> (CompiledFn, Vec<SymId>) {
         let o = pon_opt::optimize_in_program_for(f, body, uses, pon_opt::Options { overflow_checks: false, ..Default::default() }, self.platform);
         (pon_emit::emit_for(&o.func, self.platform), o.consulted)
@@ -197,7 +202,9 @@ pub struct Engine<S: Stages> {
     /// The last source that scanned without errors. `items` points into it and
     /// `fns` runs parallel to `items`, followed by the provided functions that these use.
     src: Option<String>,
-    expansion: Option<(String, pon_front::macros::Map)>,
+    expansion: Option<(String, Arc<Map>)>,
+    /// The way back for `src`, which is an older text while the file is broken.
+    map: Option<Arc<Map>>,
     items: Vec<Item>,
     fns: Vec<FnState>,
     index: HashMap<SymId, u32, Fast>,
@@ -235,7 +242,7 @@ impl<S: Stages> Engine<S> {
     pub fn new(stages: S) -> Self {
         let sigs = stages.new_sigs();
         Engine {
-            stages, sigs, src: None, expansion: None, items: vec![], fns: vec![], index: HashMap::default(),
+            stages, sigs, src: None, expansion: None, map: None, items: vec![], fns: vec![], index: HashMap::default(),
             broken: None, generation: 0, pending: vec![],
         }
     }
@@ -254,10 +261,10 @@ impl<S: Stages> Engine<S> {
     }
     pub fn update_file(&mut self, src: String, compile_debug: bool, file: &str) -> Stats {
         self.expansion = None;
-        let src = match pon_front::macros::expand_file(&src, file, cfg!(test) || pon_front::macros::own_macros()) {
+        let src = match pon_front::macros::expand_file(&src, file) {
             Ok(None) => src,
             Ok(Some((expanded, map))) => {
-                self.expansion = Some((src, map));
+                self.expansion = Some((src, Arc::new(map)));
                 expanded
             }
             Err(ds) => {
@@ -267,12 +274,13 @@ impl<S: Stages> Engine<S> {
         };
         if self.broken.as_ref().is_some_and(|(s, _)| *s == src) { return Stats::default(); }
         let unchanged = Stats { total: self.items.iter().filter(|i| i.is_fn()).count(), ..Stats::default() };
-        if self.src.as_deref() == Some(src.as_str()) {
+        let map = self.expansion.as_ref().map(|e| e.1.clone());
+        if self.src.as_deref() == Some(src.as_str()) && !Map::differs(map.as_deref(), self.map.as_deref()) {
             self.broken = None;
             return unchanged;
         }
         let t0 = std::time::Instant::now();
-        let scanned = self.stages.scan(&src);
+        let scanned = self.stages.scan(&src, self.expansion.is_some());
         let scan_ns = t0.elapsed().as_nanos() as u64;
         let items = match scanned {
             Ok(items) => items,
@@ -290,6 +298,7 @@ impl<S: Stages> Engine<S> {
         let t1 = std::time::Instant::now();
 
         let old_src = self.src.take().unwrap_or_default();
+        let old_map = std::mem::replace(&mut self.map, map.clone());
         let old_items = std::mem::take(&mut self.items);
         let same_order = !old_items.is_empty()
             && items.len() == old_items.len()
@@ -309,7 +318,7 @@ impl<S: Stages> Engine<S> {
         let old_words: Vec<(String, Option<(SymId, String)>)> = old_words.into_iter().map(|(w, of)| (w.into(), of.map(|(s, n)| (s, n.into())))).collect();
 
         // Update signatures, noting every name that was added, removed or changed.
-        self.stages.origins(&mut self.sigs, self.expansion.as_ref().map(|(_, m)| m), &items);
+        self.stages.made(&mut self.sigs, self.expansion.is_some());
         let mut changed_sigs: HashSet<SymId, Fast> = HashSet::default();
         let mut changed_new: Vec<usize> = vec![];
         let mut redo = vec![];
@@ -341,7 +350,7 @@ impl<S: Stages> Engine<S> {
                     changed_sigs.insert(state.sym);
                     changed_new.push(i);
                 }
-                if !state.done || marks(old) != marks(item) || old.col != item.col || old_src[old.start as usize..old.end as usize] != src[item.start as usize..item.end as usize] {
+                if !state.done || marks(old) != marks(item) || old.col != item.col || Map::moved(map.as_deref(), item, old_map.as_deref(), old) || old_src[old.start as usize..old.end as usize] != src[item.start as usize..item.end as usize] {
                     redo.push(i);
                 }
             }
@@ -363,7 +372,7 @@ impl<S: Stages> Engine<S> {
                             changed_sigs.insert(state.sym);
                             changed_new.push(i);
                         }
-                        if !state.done || marks(old) != marks(item) || old.col != item.col || (o != i && matches!(item.sig, Sig::Impl(_))) || old_src[old.start as usize..old.end as usize] != *text { redo.push(i); }
+                        if !state.done || marks(old) != marks(item) || old.col != item.col || Map::moved(map.as_deref(), item, old_map.as_deref(), old) || (o != i && matches!(item.sig, Sig::Impl(_))) || old_src[old.start as usize..old.end as usize] != *text { redo.push(i); }
                         fns.push(state);
                     }
                     None => {
@@ -415,12 +424,12 @@ impl<S: Stages> Engine<S> {
             }
         }
 
-        let results = if let Some((original, map)) = &self.expansion {
+        let results = if let Some((_, map)) = &self.expansion {
             // Only the expansion path needs a pass over positions before codegen.
             let mut results = compile_all(&self.stages, &self.sigs, &src, &items, &fns, &redo, false);
             for (&i, result) in redo.iter().zip(&mut results) {
                 if let Ok((code, low)) = result {
-                    map.positions(&src, original, &items[i], &mut low.ir);
+                    map.positions(&src, &items[i], &mut low.ir);
                     if compile_debug && items[i].is_fn() { *code = Some(self.stages.compile(&low.ir)) }
                 }
             }
@@ -454,15 +463,15 @@ impl<S: Stages> Engine<S> {
             && changed_sigs.is_empty()
             && !redo_all
             && redo.iter().all(|&i| fns[i].callees.iter().all(|&c| !self.stages.is_provided(c, &self.sigs)));
+        self.src = Some(src);
+        self.items = items;
         if !no_new_provided {
             let redone = redo.iter().map(|&i| fns[i].sym).collect();
             for &i in &redo {
-                if !items[i].is_fn() { changed_sigs.insert(fns[i].sym); }
+                if !self.items[i].is_fn() { changed_sigs.insert(fns[i].sym); }
             }
-            self.add_provided(&mut fns, old_extras, (redo_all, &changed_sigs), &redone, compile_debug);
+            self.add_provided(&mut fns, old_extras, (redo_all, &changed_sigs), (&redone, map.is_some() || old_map.is_some()), compile_debug);
         }
-        self.src = Some(src);
-        self.items = items;
         self.fns = fns;
         let redone = redo.iter().filter(|&&i| self.items[i].is_fn()).count();
         let total = self.items.iter().filter(|i| i.is_fn()).count();
@@ -487,13 +496,18 @@ impl<S: Stages> Engine<S> {
 
     /// Add what the functions use beyond the file, directly or not, in an order that
     /// depends on nothing but the source. `redone` are the functions of the file that were lowered again. Of the `old`
-    /// ones, those that depend on something `changed` are made again, or all.
-    fn add_provided(&mut self, fns: &mut Vec<FnState>, old: Vec<FnState>, (all, changed): (bool, &HashSet<SymId, Fast>), redone: &HashSet<SymId, Fast>, compile_debug: bool) {
+    /// ones, those that depend on something `changed` are made again, or all. `macros`: the file has some, or had.
+    fn add_provided(&mut self, fns: &mut Vec<FnState>, old: Vec<FnState>, (all, changed): (bool, &HashSet<SymId, Fast>), (redone, macros): (&HashSet<SymId, Fast>, bool), compile_debug: bool) {
         // A failed specialization has no dependencies to invalidate it.
         // Retry it after an edit instead of caching the failure forever.
         let known = old.into_iter().filter(|f| f.done).map(|f| (f.sym, f));
         let (mut again, mut old): (HashMap<SymId, FnState, Fast>, HashMap<SymId, FnState, Fast>) =
             known.partition(|(_, f)| all || f.uses.iter().chain(&f.callees).any(|s| changed.contains(s)));
+        // With macros the places in the same text can be others.
+        if macros {
+            let moved: Vec<SymId> = old.keys().copied().filter(|&s| self.stages.origin(s, &self.sigs).is_some_and(|o| redone.contains(&o))).collect();
+            again.extend(moved.iter().filter_map(|s| old.remove_entry(s)));
+        }
         // A closure keeps its number when the function around it is lowered again, but may have other code then.
         let is_new = |f: SymId| redone.contains(&f) || self.stages.is_provided(f, &self.sigs) && !old.contains_key(&f);
         let around_new: Vec<SymId> = old.keys().copied().filter(|&s| self.stages.closure_in(s, &self.sigs).is_some_and(is_new)).collect();
@@ -512,7 +526,10 @@ impl<S: Stages> Engine<S> {
             from = fns.len();
             let made = fan_out(wanted.len(), wanted.len() >= 256, |i| {
                 if wanted[i].1.is_some() { return None }
-                let p = self.stages.provide(wanted[i].0, &self.sigs)?;
+                let mut p = self.stages.provide(wanted[i].0, &self.sigs)?;
+                if let Some((src, map)) = &self.expansion && let Some(of) = self.stages.origin(wanted[i].0, &self.sigs) && let Some(item) = self.index.get(&of).and_then(|&i| self.items.get(i as usize)) {
+                    map.positions(self.src.as_deref().unwrap_or(src), item, Arc::make_mut(&mut p.ir));
+                }
                 let has_code = again.get(&wanted[i].0).is_some_and(|f| f.has_code(&p.ir));
                 Some(((compile_debug && !has_code).then(|| self.stages.compile_provided(&p.ir)), p))
             });
@@ -807,6 +824,14 @@ impl<S: Stages> Engine<S> {
         }
     }
 
+    /// The line where function `i` begins, from which its panics count. One of the library has no place in the file.
+    fn line(&self, i: usize) -> u32 {
+        let item = if i < self.items.len() { Some(i) } else {
+            self.stages.origin(self.fns[i].sym, &self.sigs).and_then(|s| self.index.get(&s)).map(|&i| i as usize)
+        };
+        item.and_then(|i| self.items.get(i)).map_or(1, |it| it.line)
+    }
+
     /// The compiled program as it is now, unaffected by later updates.
     /// Call only when there are no errors. For `release`, call `optimize` first;
     /// functions that `main` cannot reach then still have their quick code.
@@ -815,9 +840,7 @@ impl<S: Stages> Engine<S> {
             Some(o) if release => o.code.clone(),
             _ => f.code.clone().unwrap_or_default(),
         };
-        // A panic in a provided function has no place in the file.
-        let lines = self.items.iter().map(|i| i.line).chain(std::iter::repeat(1));
-        let funcs = self.fns.iter().zip(lines).map(|(f, line)| (f.sym, line, code(f))).collect();
+        let funcs = self.fns.iter().enumerate().map(|(i, f)| (f.sym, self.line(i), code(f))).collect();
         let (mut ends, mut calls) = (Vec::with_capacity(self.fns.len()), vec![]);
         for f in &self.fns {
             calls.extend(f.callees.iter().filter_map(|c| self.index.get(c).copied()));
@@ -863,8 +886,7 @@ impl<S: Stages> Engine<S> {
                 Some(o) if release => &o.code,
                 _ => st.code.as_deref().unwrap_or(&EMPTY),
             };
-            let line = self.items.get(i).map_or(1, |it| it.line);
-            funcs.push(ProgramFn { sym: st.sym, line, code });
+            funcs.push(ProgramFn { sym: st.sym, line: self.line(i), code });
             sym_nums.push(i as u32);
         }
         let prog = Program { file_name, funcs, runtime, main };

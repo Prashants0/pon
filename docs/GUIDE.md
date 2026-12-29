@@ -54,7 +54,9 @@ appear after a fix. A program is one file.
 ### Macros
 
 `file!`, `line!`, `column!`, `concat!`, `stringify!`, `dbg!`, `vec!`, `matches!` and those for printing, asserting and
-stopping are there. Macros of your own (`macro_rules!`) are not, so far.
+stopping are there. Macros of your own work as in Rust: all kinds of fragments, repetitions, macros in macros, names that do not
+mix with those of the caller, `#[macro_use]`, `#[macro_export]`, `$crate` and `use name;`. Not there: `#[macro_use]` from other files, rules
+for attributes, procedural macros. What Pon cannot do surely right gives the error `unsupported` at the call.
 
 ## Not there yet, and what to write instead
 
@@ -68,10 +70,11 @@ or that a `use` is missing.
 | a `move` closure that takes a part of a value with an `impl Drop` by a pattern | `let` before the closure |
 | `mod name;` for another file, `pub(in path)`, `#[cfg(..)]` on anything but `mod` | `mod name { .. }`, `pub(super)` |
 | one name for a type and something else, or a `pub fn` with a private type in it | two names; `pub` for the type |
-| `macro_rules!` | a function, a generic function or a trait; or the code itself |
+| a `struct`, `enum`, `trait` or `impl` that a macro puts into a function, used more than once | the item outside of the function |
+| `#[derive]` macros and attributes of your own | the code itself, or a `macro_rules!` |
 | `static mut`, `unsafe`, threads | functions; `&mut` for what changes |
 | `std::time`, `std::fs` and other files, own `impl Read` or `Write` | input through `stdin()` and arguments, output through `print!` |
-| `Box<str>`, `Box<[T]>`, `Cow` | `String`, `Vec<T>` |
+| `Cow` | `String`, `Vec<T>` |
 | `ne`, `lt`, `max` or `nth`, `count` in an `impl` of `PartialEq`, `PartialOrd`, `Ord`, `Iterator` | only `eq`, `partial_cmp`, `cmp`, `next` and `size_hint` |
 | a function whose parameters need more than 8 registers (a `&str`, slice, `i128` or `u128` needs 2) | a struct for some of them |
 | `capacity()`, `LowerExp`/`UpperExp` bounds or impls | nothing like it; leave it out |

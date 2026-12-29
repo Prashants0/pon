@@ -58,14 +58,24 @@ impl Lower<'_, '_, '_> {
         let jumps = (n.a..n.a + n.b).any(|i| self.flags(self.p.extra[i as usize]) & JUMP != 0);
         let mut flags = 0;
         for i in n.a..n.a + n.b { flags |= self.flags(self.p.extra[i as usize]) }
-        if jumps { self.own(p, t) }
+        // Until the vector is complete, each element is a separate part. A
+        // jump drops them in reverse order before statement temporaries.
+        if jumps {
+            let zero = self.constant(Ty::Usize, 0);
+            self.set_word(p, 2, zero);
+            self.own_part(p, t);
+        }
         let at = self.word(p, 0);
-        let list = self.stable(Place::Val(at, 0), flags);
+        let list = self.stable(Place::Val(at, 0), if jumps { flags | CF } else { flags });
         for i in 0..n.b {
-            if jumps { let done = self.constant(Ty::Usize, i as u64); self.set_word(p, 2, done) }
-            self.expr_into(self.p.extra[(n.a + i) as usize], Self::element(list, e, i as u64), elem);
+            let part = Self::element(list, e, i as u64);
+            self.expr_into(self.p.extra[(n.a + i) as usize], part, elem);
+            if jumps { self.own_part(part, elem) }
         }
         if jumps {
+            if self.tt.owns(&self.c.vars, elem) {
+                for i in (0..n.b).rev() { self.disown(Self::element(list, e, i as u64)) }
+            }
             let all = self.constant(Ty::Usize, n.b as u64);
             self.set_word(p, 2, all);
             self.disown(p);
@@ -178,7 +188,7 @@ impl Lower<'_, '_, '_> {
         let p = if jumps { self.new_place(STRING, false) } else { self.target(to, STRING) };
         let p = self.stable(p, CF);
         self.expr_into(left, p, STRING);
-        if jumps { self.own(p, STRING) }
+        if jumps { self.own_part(p, STRING) }
         while self.spine.len() > base {
             let Some(m) = self.spine.pop() else { break };
             self.append_expr(p, self.p.nodes[m as usize].b);
@@ -308,7 +318,7 @@ impl Lower<'_, '_, '_> {
         let from = if n.b == NONE { Held::Num(0) } else { self.number(n.b, if n.c == NONE { 0 } else { self.flags(n.c) }) };
         let len = self.held(v.len);
         let to = if n.c == NONE { len } else { self.number(n.c, 0) };
-        let (closed, pos) = (n.op == range::CLOSED, self.pos(self.bracket(n)));
+        let (closed, pos) = (n.op == range::CLOSED, self.pos(self.site(self.bracket(n), n.end)));
         let flag = |l: &mut Self, b: bool| { let v = l.constant(Ty::Bool, b as u64); l.keep_as(v, Ty::Bool) };
         if self.is_text(t) {
             let [at, count] = self.both(v);
@@ -370,7 +380,7 @@ impl Lower<'_, '_, '_> {
         let args: [u32; 2] = std::array::from_fn(|i| if (i as u32) < n.c { self.p.extra[n.b as usize + i] } else { NONE });
         let flags = args.map(|a| if a == NONE { 0 } else { self.flags(a) });
         // A panic is reported where the name of the method stands.
-        let at = self.p.extra[n.b as usize - NAME + 2];
+        let at = self.name_site(n);
         match n.op {
             _ if self.tt.is_compound(t) && n.op != method::CLONE => return self.holder_method(id, n, to),
             _ if Self::gives_holder(n.op) => return self.search(id, n, to),
@@ -876,7 +886,7 @@ impl Lower<'_, '_, '_> {
     // -------------------------------------------- Operations of the library
 
     pub(super) fn raw(&mut self, id: u32, n: Node, to: To) -> Value {
-        if n.op >= special::ORDER { return self.own_raw(id, n, to) }
+        if (special::ORDER..special::ATOMIC).contains(&n.op) { return self.own_raw(id, n, to) }
         let mut args = Vec::with_capacity(n.c as usize);
         let mut later = 0;
         for i in (0..n.c).rev() {
@@ -888,6 +898,13 @@ impl Lower<'_, '_, '_> {
             let a = self.p.extra[(n.b + i) as usize];
             // A text is a literal.
             held.push(if self.c.ty(a) == REF_STR { Held::Num(self.p.nodes[a as usize].a as u64) } else { self.hold(a, args[(n.c - 1 - i) as usize]) });
+        }
+        if n.op >= special::ATOMIC {
+            let op = special::ATOMICS[(n.op - special::ATOMIC) as usize].1;
+            let ty = crate::types::machine(n.a);
+            let args = held.into_iter().map(|h| self.take(h)).collect();
+            let v = self.emit(Inst::Atomic { op, ty, args });
+            return if op.ret(ty) == Ty::Unit { self.finish(NO_VALUE, unit(to)) } else { self.finish(v, to) }
         }
         let text = |l: &mut Self, i: usize| {
             let s = match held[i] { Held::Num(s) => s as u32, _ => 0 };
@@ -1087,11 +1104,12 @@ impl Lower<'_, '_, '_> {
         }
         // From here on it belongs to the variable.
         self.step(next);
-        let base = self.drops.len();
+        let (base, floor) = self.scope();
         self.loops.push(LoopTo { exit, next: on, to: To::Nowhere, base });
         if !by_copy { self.own(var, elem) }
         self.expr(n.c, To::Nowhere);
         self.unwind(base);
+        self.floor = floor;
         self.loops.pop();
         self.jump(on);
         self.place_label(on);
@@ -1111,8 +1129,7 @@ impl Lower<'_, '_, '_> {
         let step = if h.step == NONE { None } else {
             let s = self.number(h.step, 0);
             let cond = self.compare_words(CmpOp::Ne, s, Held::Num(0));
-            let [_, _, at, ..] = std::array::from_fn::<u32, 5, _>(|i| self.p.extra[self.step_name(n, h) + i]);
-            let pos = self.pos(at);
+            let pos = self.pos(self.step_site(n, h));
             self.check_text(cond, "assertion failed: step != 0", pos);
             Some(s)
         };
@@ -1166,13 +1183,13 @@ impl Lower<'_, '_, '_> {
         self.depth -= 1;
         self.place_label(exit);
     }
-    /// Where the name of the `step_by` in the head of a loop is in `extra`.
-    pub(super) fn step_name(&self, n: Node, h: Head) -> usize {
+    /// The place of the `step_by` in the head of a loop.
+    pub(super) fn step_site(&self, n: Node, h: Head) -> u32 {
         let mut id = n.b;
         loop {
             let n = self.p.nodes[id as usize];
             if n.kind != K::Method { return 0 }
-            if n.c == 1 && self.p.extra[n.b as usize] == h.step { return n.b as usize - NAME }
+            if n.c == 1 && self.p.extra[n.b as usize] == h.step { return self.name_site(n) }
             id = n.a;
         }
     }

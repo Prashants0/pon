@@ -64,12 +64,12 @@ pub fn map_operands(op: &mut Op, pool: &mut [Value], mut f: impl FnMut(Value) ->
         Op::Format { a, buf, .. } | Op::FormatFixed { a, buf, .. } => { *a = f(*a); *buf = f(*buf) }
         Op::PrintBytes { addr, len } | Op::PanicBytes { addr, len, .. } => { *addr = f(*addr); *len = f(*len) }
         Op::Select { cond, a, b } => { *cond = f(*cond); *a = f(*a); *b = f(*b) }
-        Op::Call { args, .. } | Op::CallAt { args } | Op::CallC { args, .. } => pool[args.start as usize..(args.start + args.len) as usize].iter_mut().for_each(|v| *v = f(*v)),
+        Op::Call { args, .. } | Op::CallAt { args } | Op::Atomic { args, .. } | Op::CallC { args, .. } => pool[args.start as usize..(args.start + args.len) as usize].iter_mut().for_each(|v| *v = f(*v)),
     }
 }
 /// Give a call that was copied its own arguments.
 pub fn own_args(op: &mut Op, pool: &mut Vec<Value>) {
-    if let Op::Call { args, .. } | Op::CallAt { args } | Op::CallC { args, .. } = op {
+    if let Op::Call { args, .. } | Op::CallAt { args } | Op::Atomic { args, .. } | Op::CallC { args, .. } = op {
         let old = args.start as usize..(args.start + args.len) as usize;
         args.start = pool.len() as u32;
         pool.extend_from_within(old);
@@ -569,7 +569,7 @@ pub fn finish(f: &mut Func, layout: Option<(Preds, Loops)>) {
     }
     let mut pool = if f.pool.is_empty() { vec![] } else { Vec::with_capacity(f.pool.len()) };
     for n in &mut nodes {
-        if !f.pool.is_empty() && let Op::Call { args, .. } | Op::CallAt { args } | Op::CallC { args, .. } = &mut n.op {
+        if !f.pool.is_empty() && let Op::Call { args, .. } | Op::CallAt { args } | Op::Atomic { args, .. } | Op::CallC { args, .. } = &mut n.op {
             let start = pool.len() as u32;
             pool.extend_from_slice(&f.pool[args.start as usize..(args.start + args.len) as usize]);
             args.start = start;

@@ -157,7 +157,7 @@ pub trait Borrow<T: ?Sized> { fn borrow(&self) -> &T; }
 impl<T: ?Sized> Borrow<T> for T { fn borrow(&self) -> &T { self } }
 impl<T: ?Sized> Borrow<T> for &T { fn borrow(&self) -> &T { *self } }
 impl<T: ?Sized> Borrow<T> for &mut T { fn borrow(&self) -> &T { *self } }
-impl<T> Borrow<T> for Box<T> { fn borrow(&self) -> &T { &**self } }
+impl<T: ?Sized> Borrow<T> for Box<T> { fn borrow(&self) -> &T { &**self } }
 impl Borrow<str> for String { fn borrow(&self) -> &str { self.as_str() } }
 impl<T> Borrow<[T]> for Vec<T> { fn borrow(&self) -> &[T] { &self[..] } }
 impl<T, const N: usize> Borrow<[T]> for [T; N] { fn borrow(&self) -> &[T] { &self[..] } }

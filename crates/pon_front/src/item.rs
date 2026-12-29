@@ -1,6 +1,7 @@
 //! The parts of items that are not code: attributes, signatures, fields and
 //! variants, constants and written types. `scan` and `lower_fn` share them.
 use crate::lex::{self, Lexer, T};
+use crate::marks;
 use crate::modules::{Modules, SEP};
 use crate::types::{BOOL, Tv, is_int_ty, limit};
 use crate::written::{ANON, FIRST, Of, Scope, generics, ty, where_clauses};
@@ -83,6 +84,10 @@ pub fn unexpected(lx: &Lexer, wanted: &str) -> Diag {
     match lx.tok {
         T::Bad => diag(lx.bad.code, s, e, lx.bad.msg.into()),
         T::Eof => diag("syntax", s, e, format!("expected {wanted}, found the end of the text")),
+        T::Open | T::Close | T::Defined => {
+            let what = match lx.tok { T::Open => "something that a macro got or gives as a whole", T::Close => "the end of what a macro puts here", _ => "a macro" };
+            diag("syntax", s, e, format!("expected {wanted}, found {what}"))
+        }
         T::OuterDoc | T::InnerDoc => {
             let d = "a doc comment is not allowed here; use a plain comment".into();
             let fix = lx.src[s as usize..].starts_with(b"//").then(|| Fix {
@@ -148,10 +153,16 @@ pub fn attribute(lx: &mut Lexer, diags: &mut Vec<Diag>, attrs: &mut Attrs) -> bo
     } else if harmless(lx, diags, attrs) {
         ok = true;
     } else if name == b"cfg" {
-        // A macro writes blanks between them.
-        for wanted in [&b"("[..], b"test", b")"] { lx.next(); ok = text(lx) == wanted; if !ok { break } }
-        if ok { lx.next() }
-        attrs.testing |= ok;
+        lx.next();
+        msg = "in `#[cfg(..)]`, only `test` is supported, for what is there only for tests";
+        if lx.tok == T::LParen {
+            lx.next();
+            match condition(lx, 0).filter(|_| lx.tok == T::RParen) {
+                Some([program, true]) => { lx.next(); (ok, attrs.testing) = (true, attrs.testing | !program) }
+                Some(_) => msg = "what is there only without tests is not supported; leave out `#[cfg(not(test))]`, and give what is only for tests another name",
+                None => {}
+            }
+        }
     } else if name == b"repr" {
         match representation(lx, &mut attrs.repr) { Ok(()) => ok = true, Err(m) => msg = m }
         attrs.repr.at.get_or_insert((start, lx.end));
@@ -301,9 +312,9 @@ pub fn header(lx: &mut Lexer, diags: &mut Vec<Diag>, h: &mut Header) {
                 return diags.push(diag("unsupported", lx.start, lx.end, "a type for `self` is not supported; write `self`, `&self` or `&mut self`".into()));
             }
         } else {
-            let next = lx.src[lx.pos..].trim_ascii_start();
+            let next = lx.ahead();
             let word = matches!(lx.tok, T::Ident | T::Underscore) && next.starts_with(b":") && !next.starts_with(b"::");
-            if by_ref || !word && (matches!(lx.tok, T::LParen | T::LBracket | T::Ident | T::SelfType) || lx.tok == T::OtherKw && text(lx) == b"ref") {
+            if by_ref || !word && (matches!(lx.tok, T::LParen | T::LBracket | T::Ident | T::SelfType | T::Open) || lx.tok == T::OtherKw && text(lx) == b"ref") {
                 // The function takes it apart at its start.
                 p.apart = true;
                 let mut depth = 0;
@@ -331,7 +342,8 @@ pub fn header(lx: &mut Lexer, diags: &mut Vec<Diag>, h: &mut Header) {
             diags.push(diag("unsupported", p.name.0, p.name.1, "functions with more than 8 parameters are not supported".into()));
         }
         let name = |p: &Param| &lx.src[p.name.0 as usize..p.name.1 as usize];
-        if !p.wild && !p.apart && h.params.iter().any(|q| !q.wild && !q.apart && q.hash == p.hash && name(q) == name(&p)) {
+        let context = |p: &Param| marks::context_of(lx.src, p.name.0);
+        if !p.wild && !p.apart && h.params.iter().any(|q| !q.wild && !q.apart && q.hash == p.hash && name(q) == name(&p) && context(q) == context(&p)) {
             diags.push(diag("duplicate-name", p.name.0, p.name.1, format!("parameter `{}` is declared twice", shown(name(&p)))));
         }
         if h.params.len() < 8 { h.params.push(p) }
@@ -353,7 +365,8 @@ pub fn header(lx: &mut Lexer, diags: &mut Vec<Diag>, h: &mut Header) {
     h.scope.hidden = 0;
     if diags.len() == before { missing_lifetime(diags, h) }
     if !where_clauses(lx, diags, &mut h.scope) { return }
-    if lx.tok != T::LBrace && !(h.may_end && lx.tok == T::Semi) && diags.len() == before {
+    let fragment = lx.tok == T::Open && crate::marks::group(text(lx)) == crate::marks::Group::Block;
+    if lx.tok != T::LBrace && !fragment && !(h.may_end && lx.tok == T::Semi) && diags.len() == before {
         diags.push(unexpected(lx, "`{`"));
     }
 }
@@ -465,7 +478,7 @@ pub fn struct_decl<'a>(lx: &mut Lexer, diags: &mut Vec<Diag>, choice: bool, attr
             }
             if lx.prev_end <= from { diags.push(unexpected(lx, "a number")); return None }
             at[place].ty = (from, lx.prev_end);
-            let expr = &lx.src[from as usize..lx.prev_end as usize];
+            let expr = marks::bare(&lx.src[from as usize..lx.prev_end as usize]);
             number = Some(simple_const(sig.numbers as Tv, expr).map_or_else(|| ConstValue::Text(shown(expr).into()), ConstValue::Bits));
         }
         variants.push(VariantSig { name: name.into(), form, fields, number, usual });
@@ -487,8 +500,35 @@ pub fn struct_decl<'a>(lx: &mut Lexer, diags: &mut Vec<Diag>, choice: bool, attr
     Some(sig)
 }
 
-const ONE_FIELD: &str = "with `#[repr(transparent)]`, only a type with at most one field besides `()` is supported";
-fn one_field(fields: &[FieldSig]) -> bool { fields.iter().filter(|f| f.ty != Type::Prim(Prim::Unit)).count() < 2 }
+const ONE_FIELD: &str = "with `#[repr(transparent)]`, only a type with at most one field besides `()`, `[u8; 0]` and `PhantomData` is supported";
+fn one_field(fields: &[FieldSig]) -> bool {
+    let is_nothing = |t: &Type| match t {
+        Type::Prim(p) => *p == Prim::Unit,
+        Type::Array(a) => a.1 == crate::written::Len::Value(0) && matches!(a.0, Type::Prim(Prim::Unit | Prim::Bool | Prim::I8 | Prim::U8)),
+        Type::Of(of) => crate::modules::short(&of.name) == "PhantomData",
+        _ => false,
+    };
+    fields.iter().filter(|f| !is_nothing(&f.ty)).count() < 2
+}
+/// Read a condition of `#[cfg(..)]` and say whether it holds in a program and among its tests, if it asks for nothing else.
+fn condition(lx: &mut Lexer, depth: u32) -> Option<[bool; 2]> {
+    let of = text(lx);
+    lx.next();
+    if of == b"test" { return Some([false, true]) }
+    if !matches!(of, b"not" | b"all" | b"any") || lx.tok != T::LParen || depth > 20 { return None }
+    lx.next();
+    let mut parts = vec![];
+    while lx.tok != T::RParen {
+        parts.push(condition(lx, depth + 1)?);
+        if lx.tok == T::Comma { lx.next() } else if lx.tok != T::RParen { return None }
+    }
+    lx.next();
+    match of {
+        b"not" => <[_; 1]>::try_from(parts).ok().map(|[p]| p.map(|b| !b)),
+        b"all" => Some([0, 1].map(|i| parts.iter().all(|p| p[i]))),
+        _ => Some([0, 1].map(|i| parts.iter().any(|p| p[i]))),
+    }
+}
 
 fn text_word<'a>(lx: &Lexer<'a>) -> &'a [u8] { if lx.tok == T::Ident { text(lx) } else { b"" } }
 /// The place of the text in `= "text"`, which must be a valid one.
@@ -579,7 +619,7 @@ fn representation(lx: &mut Lexer, repr: &mut Repr) -> Result<(), &'static str> {
     while lx.tok != T::RParen {
         let hint = text(lx);
         if hint == b"packed" { return Err("`#[repr(packed)]` is not supported") }
-        if matches!(hint, b"u128" | b"i128") { return Err("whole numbers of 128 bits are not supported") }
+        if matches!(hint, b"u128" | b"i128") { return Err("`#[repr(i128)]` and `#[repr(u128)]` are not supported") }
         let number = prim(hint).filter(|p| is_int_ty(*p as Tv));
         let bit = HINTS.iter().position(|h| *h == hint).map_or(0, |i| 1 << i);
         if number.is_none() && bit == 0 { return Err(FORM) }
@@ -779,7 +819,7 @@ pub fn const_decl(lx: &mut Lexer, diags: &mut Vec<Diag>, scope: &mut Scope, at: 
     lx.next();
     at.expr = const_value(lx, diags)?;
     let ty = ty?;
-    let expr = &lx.src[at.expr.0 as usize..at.expr.1 as usize];
+    let expr = marks::bare(&lx.src[at.expr.0 as usize..at.expr.1 as usize]);
     let known = match ty { Type::Prim(p) => simple_const(p as Tv, expr), _ => None };
     Some(ConstSig { ty, value: known.map_or_else(|| ConstValue::Text(shown(expr).into()), ConstValue::Bits), place })
 }

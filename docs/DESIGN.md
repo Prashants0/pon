@@ -419,6 +419,66 @@ from a constant, while the Rust and C files start from the number of arguments);
 than replacing code inside a running program, because most runs are short. Replacing it
 in a running program comes later, by swapping entries of a table that calls go through.
 
+## Atomic operations
+Both generators consume `Atomic { op: AtomicOp, ty: Ty, args }` (`Inst` has a vector, SSA `Op` a pool range).
+The operands are a naturally aligned Usize address, then zero (Load), one (Store, Swap, Add, Sub,
+And, Nand, Or, Xor, Max, Min) or two (CompareExchange: expected, desired) integers of type `ty`.
+The last operand is the order as U8 (Relaxed 0, Acquire 1, Release 2, AcqRel 3, SeqCst 4).
+CompareExchange has one more U8 for failure. It is strong, which also implements weak.
+Fence and CompilerFence take only the order and have Unit type. Stores and fences return Unit,
+everything else the old value. Arithmetic wraps. Min and Max use the signedness of `ty`.
+All are effects and memory barriers to the optimizer. A target can strengthen a dynamic order to SeqCst.
+CompilerFence alone needs no machine instruction. AtomicBool uses Ty::U8, one byte containing 0 or 1.
+Results use the ordinary register convention: u8, u16 and u32 are zero extended and i8 and i16 are
+sign extended to 32 bits. On ARM64, Platform::has_lse() permits the single-instruction read-modify-write
+forms. Baseline Linux ARM64 uses load-exclusive/store-exclusive retry loops. NAND needs a loop on both.
+
+## Threaded programs (design)
+
+The linker chooses one allocator for the whole image from the reachable routines, including indirect
+callees. If thread creation is reachable, every allocation, reallocation and free uses the system heap.
+Release heap entry points wrap the system calls to preserve the register contract of optimized callers.
+No thread may return a block to a different heap. Without threads, keep the existing release allocator
+and its entry points byte for byte. Debug already uses system allocation. A change of reachability must
+invalidate the linked image. A daemon with multiple threads may only fork to exec.
+Start a standby process while the daemon is single-threaded, or use posix_spawn for a fresh runner.
+Before enabling threads, use strerror_r with caller-owned storage. StdinLock and StdoutLock take the
+corresponding FILE lock for their lifetime, including direct buffer access. Serialize each complete
+panic report under the stderr lock.
+
+### Panic cleanup
+
+Both generators and the in-memory runner use one cleanup policy, chosen before lowering and included
+in the compilation cache key. During development compare forced cleanup with the current abort mode.
+Abort mode emits no exceptional edges, cleanup blocks or tables. Measure check and both builds, image
+size and execution time before choosing the default. The main thread must have consistent drop
+semantics even if a dependency adds a reference to spawn. Scoped threads require cleanup on main.
+
+Record an exceptional successor at each potentially unwinding instruction. Bounds, checked arithmetic,
+division, remainder and PanicBytes can each trap between changes to the live set in a single block.
+A cleanup edge reads memory. Loop carry must write back before that point. Dead-store elimination,
+hoisting and promotion must preserve the same observable values. Keep values needed for cleanup in
+saved registers or stack slots. Share cold pads only for identical cleanup states. Verify before
+linking that every emitted call or trap requiring cleanup has an entry, including runtime helpers.
+Calls proved unable to panic need none. Never unwind through a foreign callback boundary.
+
+Lowering tracks moves, partial initialization, temporary scopes and return places, and drops in
+Rust order. During normal destruction of a collection advance the cursor before invoking each
+destructor. If it panics, the pad destroys just the remaining elements and frees the buffer. A
+second panic during cleanup aborts. Apply the same rule to partly built arrays and vectors.
+
+Platform describes frame layouts and tables keyed by return PC. Encode addresses as image-relative
+offsets in both files and memory images. The normal path needs no status test. On ARM64 capture x30
+at panic entry for a frameless leaf. Each frame description gives the caller stack pointer, return
+address and locations of saved x19–x28 and d8–d15. Restore them even when skipping a frame without
+a pad. Mark thread boundaries explicitly. Abort with a diagnostic on an unknown PC.
+
+Run the hook once per panic with thread name and position. Keep unwinding state and the owned payload
+local to that thread. Guard drops poison locks. A scope joins all children before destroying any
+borrowed parent data, even on a main-thread panic. After cleanup main exits with status 101. At a
+worker boundary publish Err and signal completion. The joiner takes ownership of the payload. If
+the handle was detached, the last owner of the completion record frees it, whichever finished first.
+
 ## Heap of release programs
 `pon_codegen/heap.rs`, written in machine code and linked only into programs that allocate. Debug programs use the system's.
 
@@ -452,30 +512,29 @@ Run `cargo test --workspace` for the full matrices and the other suites.
 
 ## Declarative macros
 
-Switched off for users: `macro_rules!` is `unsupported` unless the variable `PON_OWN_MACROS` is set. Two reviews found
-programs that ran differently from Rust without a sign, because expansion makes text that is read again. It comes back
-when expansion hands the parser tokens that know where they come from. What follows describes the version that is off.
+`macros.rs` works on trees of tokens and hands the parser tokens, never text to be read again. A file without a macro of
+its own takes no other way than before: a search for `!` after certain words decides that.
 
-Before scanning items, look for a possible macro definition or a built-in
-that needs expansion. Skip top-level function bodies without a bang. Walk them in source order with a stack of visible definitions
-and expand outer calls first. Match arms in order. A fragment consumes a whole
-syntactic unit. Repetitions give captures one index per nesting level and use
-those same indices when emitting tokens. Keep expression operands grouped and
-mark their invisible delimiters so the parser can distinguish them from
-parentheses the author wrote. A side table records expansion origins for
-locals, labels and implicit format arguments. Substituted tokens retain their
-original context. Item names, fields and methods use their spelling alone.
+- **Reading.** The file becomes trees, in which a bracket holds what is in it. Bodies of functions without a `!` are left out.
+- **Matching** (`macros/rules.rs`) follows rustc's `macro_parser`: all ways through a pattern at once, and a fragment only when
+  no other way is left; more than one is an error. The real parser says where a fragment ends (`parse::fragment`). If
+  a token can begin a fragment and what follows is none, that is an error and no reason to try the next rule. What
+  Pon's parser does not know is `unsupported`, for the same reason.
+- **Output** goes into the text of the file in place of the call, as tokens with marks between them (`marks.rs`): groups
+  without brackets for fragments and calls, contexts, and which tokens are of the file. The parser takes a group as one thing of its kind.
+  So whatever is cut out of the text keeps all of that. Only the cold path of the lexer sees marks.
+- **Names.** Each expansion adds a mark to the tokens of the macro, so a context is a list of expansions. A name means a local with the
+  same context; where the macro was defined in the function, a `DEFINED` token says for which contexts the last mark goes
+  away there. Locals, labels and names in format strings compare in one function, `Parser::sees`. Items, fields and methods
+  compare by their spelling, as in Rust. Contexts are numbered in each function as they come, so that an edit elsewhere does not change it.
+- **Items in blocks.** Each expansion has its own `fn`, `const` or `static` in a block (`macros/inner.rs`). The file has them side by
+  side, so they get a number where the name is there more than once. If it is not sure what a name there means, it is refused.
+- **Places.** A table leads from each token back to the file; what a macro made has the place of the outermost call. An expression
+  from a token of the file to one of the macro has that too. `Map::positions` replaces the places in the IR and
+  `Map::report` those of errors. The engine compares places as well as text before it uses old code again.
 
-The engine keeps both the original source and the expansion with a map back to
-the caller. Diagnostics use original offsets. Runtime positions are relative
-to the original function. The ordinary item comparison sees expanded text, so
-changing a definition changes the items it generates and a change to one
-invocation leaves unrelated functions reusable. No expansion cache survives
-an edit independently of the source.
+Refused with a message: rules for attributes and `derive`, `${..}`, `$$`, `macro` 2.0, attributes before a call that change something,
+a macro that is only for tests and is called elsewhere, types and traits declared in a function by several expansions, names that Rust calls ambiguous, and too much or too deep expansion.
 
-Run `cargo test -p pon_front --test features -- --exact macros macro_helpers`
-for the tables. Run
-`cargo test -p pon_front --test macro_fragments -- --ignored --nocapture`
-to compare arm selection and refusals against rustc for every fragment kind.
-Use `cargo test -p pon --test e2e macro_oracle -- --ignored`
-for the separate debug and release comparisons with rustc.
+`cargo test -p pon_front --test features macro` runs the tables, `cargo test -p pon_front --test macro_fragments -- --ignored`
+compares for every kind of fragment which rule fits with rustc, and `cargo test -p pon --test e2e macro_oracle -- --ignored` compares runs.

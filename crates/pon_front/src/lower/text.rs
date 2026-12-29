@@ -121,9 +121,9 @@ impl Lower<'_, '_, '_> {
             self.jump(failed);
             self.place_label(ok);
         }
-        self.if_jumped(failed, REFUSED, n.start);
+        self.if_jumped(failed, REFUSED, self.site(n.start, n.end));
         match n.op {
-            print::PANIC => { let pos = self.pos(n.start); self.panic_with(out, pos); return NO_VALUE }
+            print::PANIC => { let pos = self.pos_of(n); self.panic_with(out, pos); return NO_VALUE }
             print::STRING => {
                 if to == To::Nowhere { self.free_buffer(out); return NO_VALUE }
                 return self.deliver(out, STRING, to, false);
@@ -279,7 +279,7 @@ impl Lower<'_, '_, '_> {
     /// Append what a Print says to a text. Its operands are in `held` from `base` on.
     fn pieces(&mut self, n: Node, out: Place, base: usize) {
         let end = (n.a + n.b) as usize;
-        let pos = self.pos(n.start);
+        let pos = self.pos_of(n);
         for i in end..end + n.c as usize {
             let p = self.p.extra[i];
             if p & PIECE != 0 { continue }
@@ -772,12 +772,13 @@ impl Lower<'_, '_, '_> {
         self.assert_sides([(a, s), (b, t)], n, ok, bad)
     }
     fn assert_sides(&mut self, sides: [(Shown, Tv); 2], n: Node, ok: Label, bad: Label) {
-        let (equal, pos) = (n.op == CMP, self.pos(n.start));
+        let (equal, pos) = (n.op == CMP, self.pos_of(n));
         if n.c == NONE { self.later(bad, Rest::Unequal(Box::new(sides), equal, pos)) } else {
             self.place_label(bad);
-            let base = self.drops.len();
+            let (base, floor) = self.scope();
             self.unequal(sides, equal, n.c, pos);
             self.drops.truncate(base);
+            self.floor = floor;
         }
         self.place_label(ok);
     }
