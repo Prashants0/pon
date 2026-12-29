@@ -32,7 +32,7 @@ fn main() {
 
     let big = large(3000, 85);
     let p = big.program();
-    let words: usize = big.funcs.iter().map(|f| f.code.len()).sum();
+    let words: usize = big.funcs.iter().map(|f| f.code.arm64().len()).sum();
     let relocs: usize = big.funcs.iter().map(|f| f.relocs.len()).sum();
     let file = macho(&p).unwrap();
     println!("3000 functions, {} KB of code, {relocs} relocations, {} KB file\n", words * 4 / 1024, file.len() / 1024);

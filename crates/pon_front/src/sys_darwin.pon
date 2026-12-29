@@ -1,0 +1,150 @@
+// OS seam for Darwin (macOS ARM64 and macOS x86-64).
+//
+// Contract for OS-dependent stdlib code (fs, io, time, process, env):
+// - All OS-specific constants (errno tables, EBADF, O_* flags, SEEK_*, S_IF*, CLOCK_*),
+//   C struct layouts/offsets (stat, timespec, dirent, waitpid status), and raw c_* calls
+//   live in this file (`sys_darwin.pon`; later mirrored by `sys_linux.pon` / `sys_windows.pon`).
+// - Portable stdlib files (`io.pon`, `process.pon`, `fs.pon`, `time.pon`) call OS-neutral
+//   helpers defined here and never hardcode OS errno numbers, open flags, or struct offsets.
+// - Architecture-specific Darwin symbol names (such as `$INODE64` variants on macOS x86-64)
+//   are mapped in `pon_ir::Import::symbol_for(Platform)` so this file stays shared across
+//   both macOS ARM64 and macOS x86-64.
+
+// Darwin errno to `io::ErrorKind` name.
+fn error_kind(code: i32) -> &'static str {
+    match code {
+        1 | 13 => "PermissionDenied",
+        2 => "NotFound",
+        4 => "Interrupted",
+        5 => "InputOutputError",
+        7 => "ArgumentListTooLong",
+        11 => "Deadlock",
+        12 => "OutOfMemory",
+        16 => "ResourceBusy",
+        17 => "AlreadyExists",
+        18 => "CrossesDevices",
+        20 => "NotADirectory",
+        21 => "IsADirectory",
+        22 => "InvalidInput",
+        23 | 24 => "TooManyOpenFiles",
+        26 => "ExecutableFileBusy",
+        27 => "FileTooLarge",
+        28 => "StorageFull",
+        29 => "NotSeekable",
+        30 => "ReadOnlyFilesystem",
+        31 => "TooManyLinks",
+        32 => "BrokenPipe",
+        35 => "WouldBlock",
+        36 => "InProgress",
+        45 | 78 | 102 => "Unsupported",
+        48 => "AddrInUse",
+        49 => "AddrNotAvailable",
+        50 => "NetworkDown",
+        51 => "NetworkUnreachable",
+        53 => "ConnectionAborted",
+        54 => "ConnectionReset",
+        57 => "NotConnected",
+        60 => "TimedOut",
+        61 => "ConnectionRefused",
+        62 => "FilesystemLoop",
+        63 => "InvalidFilename",
+        65 => "HostUnreachable",
+        66 => "DirectoryNotEmpty",
+        69 => "QuotaExceeded",
+        70 => "StaleNetworkFileHandle",
+        _ => "Uncategorized",
+    }
+}
+
+// Darwin standard stream operations.
+// fgetln shares the stream buffer between every handle. The returned slice is
+// valid only until the next read. Validate and append before asking for more.
+fn input(buf: &mut String, one: bool) -> Result<usize, IoError> {
+    let file = load_usize(c_stdin());
+    let start = buf.len();
+    let mut invalid = false;
+    loop {
+        let mut len = 0usize;
+        let p = c_getline(file, address(&mut len));
+        if p == 0 {
+            if c_ferror(file) != 0 {
+                let code = load_i32(c_errno());
+                if code != 9 { return Err(IoError { code }); }
+            }
+            break;
+        }
+        let bytes: &[u8] = refer(p, len);
+        match from_utf8(bytes) {
+            Ok(s) => if !invalid { buf.push_str(s); },
+            Err(_) => { invalid = true; buf.truncate(start); }
+        }
+        if one { break; }
+    }
+    if invalid { Err(IoError { code: 0 }) } else { Ok(buf.len() - start) }
+}
+
+fn output_flush() -> Result<(), IoError> {
+    if c_flush(load_usize(c_stdout())) == 0 { return Ok(()); }
+    let code = load_i32(c_errno());
+    if code == 9 { Ok(()) } else { Err(IoError { code }) }
+}
+
+fn output(buf: &[u8]) -> Result<usize, IoError> {
+    let n = c_fwrite(address(buf), 1, buf.len(), load_usize(c_stdout()));
+    if n == buf.len() || n != 0 { return Ok(n); }
+    let code = load_i32(c_errno());
+    if code == 9 { Ok(buf.len()) } else { Err(IoError { code }) }
+}
+
+// Darwin argv is a null-terminated table. Decode on consumption, so len()
+// doesn't inspect the contents of any individual argument.
+pub struct Args { front: usize, end: usize }
+pub fn args() -> Args {
+    let front = load_usize(c_argv());
+    let mut end = front;
+    while load_usize(end) != 0 { end += 8; }
+    Args { front, end }
+}
+fn c_text(p: usize) -> Result<String, Utf8Error> {
+    let mut n = 0;
+    while load_u8(p + n) != 0 { n += 1; }
+    let bytes: &[u8] = refer(p, n);
+    Ok(from_utf8(bytes)?.to_string())
+}
+impl Iterator for Args {
+    type Item = String;
+    fn next(&mut self) -> Option<String> {
+        if self.front == self.end { return None; }
+        let p = self.front;
+        self.front += 8;
+        Some(c_text(load_usize(p)).unwrap())
+    }
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        let n = (self.end - self.front) / 8;
+        (n, Some(n))
+    }
+}
+impl ExactSizeIterator for Args {}
+impl DoubleEndedIterator for Args {
+    fn next_back(&mut self) -> Option<String> {
+        if self.front == self.end { return None; }
+        self.end -= 8;
+        Some(c_text(load_usize(self.end)).unwrap())
+    }
+}
+
+pub fn var(key: &str) -> Result<String, VarError> {
+    if key.is_empty() || key.contains('=') || key.contains('\0') { return Err(VarError::NotPresent); }
+    let mut name = key.to_string();
+    name.push('\0');
+    let p = c_getenv(address(name.as_bytes()));
+    if p == 0 { return Err(VarError::NotPresent); }
+    match c_text(p) {
+        Ok(s) => Ok(s),
+        Err(_) => {
+            let mut bytes = Vec::new();
+            while load_u8(p + bytes.len()) != 0 { bytes.push(load_u8(p + bytes.len())); }
+            Err(VarError::NotUnicode(OsString { bytes }))
+        }
+    }
+}

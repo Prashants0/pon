@@ -222,6 +222,7 @@ pub(crate) const STD_FILES: &[(&str, &str)] = &[
     ("crates/pon_front/src/std.pon", include_str!("std.pon")),
     ("crates/pon_front/src/collections.pon", include_str!("collections.pon")),
     ("crates/pon_front/src/process.pon", include_str!("process.pon")),
+    ("crates/pon_front/src/sys_darwin.pon", include_str!("sys_darwin.pon")),
     ("crates/pon_front/src/io.pon", include_str!("io.pon")),
     ("crates/pon_front/src/extras.pon", include_str!("extras.pon")),
     ("crates/pon_front/src/shared.pon", include_str!("shared.pon")),
@@ -230,6 +231,7 @@ pub(crate) const STD_TEXT: &str = concat!(
     include_str!("std.pon"),
     include_str!("collections.pon"),
     include_str!("process.pon"),
+    include_str!("sys_darwin.pon"),
     include_str!("io.pon"),
     include_str!("extras.pon"),
     include_str!("shared.pon"),
@@ -760,7 +762,7 @@ mod tests {
     #[cfg(target_os = "macos")]
     fn io_error_kinds_match_rust() {
         let sigs = Sigs::default();
-        let of = std_item("error_kind").expect("error_kind in io.pon").0;
+        let of = std_item("error_kind").expect("error_kind in sys_darwin.pon").0;
         let sym = sigs.make(Made::Copy { of, args: vec![] });
         let lowered = crate::provide(sym, &sigs).expect("lower error_kind");
         let funcs = [lowered.ir];

@@ -23,8 +23,8 @@ pub fn all() -> Vec<(Runtime, CompiledFn)> {
 #[derive(Default)]
 pub(crate) struct Asm(pub(crate) CompiledFn);
 impl Asm {
-    pub(crate) fn put(&mut self, words: &[u32]) { self.0.code.extend_from_slice(words) }
-    pub(crate) fn here(&self) -> u32 { self.0.code.len() as u32 }
+    pub(crate) fn put(&mut self, words: &[u32]) { self.0.code.arm64_mut().extend_from_slice(words) }
+    pub(crate) fn here(&self) -> u32 { self.0.code.arm64().len() as u32 }
     pub(crate) fn call(&mut self, target: Target) {
         self.0.relocs.push(Reloc { at: self.here(), kind: RelocKind::Branch26, target });
         self.put(&[BL]);
@@ -56,11 +56,11 @@ impl Asm {
     }
     pub(crate) fn land(&mut self, from: u32) {
         let here = self.here();
-        crate::patch(&mut self.0.code, from, here);
+        crate::patch(self.0.code.arm64_mut(), from, here);
     }
     pub(crate) fn back(&mut self, word: u32, to: u32) {
         let at = self.skip(word);
-        crate::patch(&mut self.0.code, at, to);
+        crate::patch(self.0.code.arm64_mut(), at, to);
     }
 }
 
@@ -204,7 +204,7 @@ fn append(t: u32, n: u32) -> u32 { mem_post(Mem::int(0, false, false), t, n, 1) 
 fn cmp(n: u32, imm: u32) -> u32 { subs_imm(true, ZR, n, imm) }
 /// Up to eight characters as they lie in memory.
 fn letters(a: &mut Asm, reg: u32, text: &str) {
-    mov_imm(&mut a.0.code, reg, text.bytes().rev().fold(0, |v, c| v << 8 | c as u64));
+    mov_imm(a.0.code.arm64_mut(), reg, text.bytes().rev().fold(0, |v, c| v << 8 | c as u64));
 }
 
 /// `Runtime::FormatInt`: `Inst::Format` for integers and `bool`.
@@ -370,7 +370,7 @@ fn write_digits(a: &mut Asm) {
     const FAR: u32 = 64;
     a.put(&[add_imm(true, 9, 0, FAR)]);
     // n / 100 is the upper half of n / 4 times this, divided by 4.
-    mov_imm(&mut a.0.code, 10, 0x28F5_C28F_5C28_F5C3);
+    mov_imm(a.0.code.arm64_mut(), 10, 0x28F5_C28F_5C28_F5C3);
     a.put(&[movz(false, 11, 100, 0), movz(false, 12, 10, 0), movz(false, 13, 103, 0)]);
     let again = a.here();
     a.put(&[
@@ -489,9 +489,9 @@ fn write_shortest(a: &mut Asm) {
         sub_imm(true, 9, 8, 2),
         add_reg(true, 9, 9, 7),
     ]);
-    mov_imm(&mut a.0.code, 12, 1_262_611);
+    mov_imm(a.0.code.arm64_mut(), 12, 1_262_611);
     a.put(&[madd(true, 11, 6, 12, ZR)]);
-    mov_imm(&mut a.0.code, 12, 524_031);
+    mov_imm(a.0.code.arm64_mut(), 12, 524_031);
     a.put(&[
         shifted(SUB, true, 13, 11, 12, LSL, 0),
         cmp(7, 0),
@@ -501,7 +501,7 @@ fn write_shortest(a: &mut Asm) {
 
     // 3. h = q + ((neg_k * 1741647) >> 19) + 1; shift cb/cbl/cbr left by h.
     a.put(&[shifted(SUB, true, 4, ZR, 11, LSL, 0)]); // x4 = neg_k = -k
-    mov_imm(&mut a.0.code, 5, 1_741_647);
+    mov_imm(a.0.code.arm64_mut(), 5, 1_741_647);
     a.put(&[
         madd(true, 7, 4, 5, ZR),
         shift_imm(ASR, true, 7, 7, 19),
@@ -611,7 +611,7 @@ fn write_shortest(a: &mut Asm) {
         cmp(5, 10),
     ]);
     let try_sw = a.skip(b_cond(LO));
-    mov_imm(&mut a.0.code, 14, 0xCCCC_CCCC_CCCC_CCCD);
+    mov_imm(a.0.code.arm64_mut(), 14, 0xCCCC_CCCC_CCCC_CCCD);
     a.put(&[
         umulh(15, 5, 14),
         shift_imm(LSR, true, 15, 15, 3), // q10 = s / 10
@@ -659,7 +659,7 @@ fn write_shortest(a: &mut Asm) {
     a.land(got_dec);
     a.land(got_dec2);
     a.put(&[add_imm(true, 6, 0, FORMAT_ROOM), mov(7, 6), movz(true, 15, 10, 0)]);
-    mov_imm(&mut a.0.code, 14, 0xCCCC_CCCC_CCCC_CCCD);
+    mov_imm(a.0.code.arm64_mut(), 14, 0xCCCC_CCCC_CCCC_CCCD);
     let digit_loop = a.here();
     a.put(&[
         umulh(16, 5, 14),

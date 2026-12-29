@@ -187,7 +187,7 @@ fn compile_time(name: &str, f: &IrFn, rounds: u32) {
         }
         best = best.min(start.elapsed().as_secs_f64() / rounds as f64);
     }
-    let words = pon_codegen::compile_fn(f).code.len();
+    let words = pon_codegen::compile_fn(f).code.arm64().len();
     println!(
         "{name:<28}{:>8} IR {:>8} words {:>10.2} us {:>7.1} ns/IR",
         f.insts.len(),
