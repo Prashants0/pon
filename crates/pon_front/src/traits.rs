@@ -442,7 +442,8 @@ impl<'s> Types<'s> {
         }
         let marker = self.auto_trait(is.of);
         if marker != 0 { return self.auto_answer(this, marker) }
-        if instance::is_sized(is.of) { return if self.is_unsized(this) { Answer::No } else { Answer::Yes(Reason::Built) } }
+        // The library asks `kind_of` before it does what only types with a size can.
+        if instance::is_sized(is.of) { return if self.is_unsized(this) && !(self.frame.std && is_param(this)) { Answer::No } else { Answer::Yes(Reason::Built) } }
         let fitting: Vec<Trait> = self.givens.iter().filter(|g| g.of == is.of && self.same(g.args[0], this)).cloned().collect();
         let fitting: Vec<Trait> = fitting.into_iter().filter(|g| self.attempt(|tt| g.args.iter().zip(&is.args).all(|(a, b)| tt.unify(*a, *b)))).collect();
         match &fitting[..] {

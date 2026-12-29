@@ -2258,3 +2258,15 @@ fn panics_name_the_line_in_the_file() {
         }
     }
 }
+
+/// Every closure and function value has a type of its own, however many there are.
+#[test]
+fn thousands_of_function_values() {
+    let e = Env::new();
+    let list = "f, |x| x + 1, ".repeat(1100);
+    e.write("many.pon", &format!("fn f(x: u64) -> u64 {{ x * 2 }}\nfn main() {{\n    let v: Vec<fn(u64) -> u64> = vec![{list}];\n    println!(\"{{}} {{}}\", v.len(), v.iter().fold(0, |a, f| f(a) % 1000));\n    println!(\"{{:?}}\", std::fs::read_to_string(\"nothing here\").is_err());\n}}\n"));
+    for args in ["run many.pon --no-daemon", "run many.pon --release --no-daemon"] {
+        let r = e.pon(args);
+        assert_eq!((r.code, r.out.as_str()), (Some(0), "2200 375\ntrue\n"), "{args}: {}", r.err);
+    }
+}

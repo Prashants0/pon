@@ -318,7 +318,7 @@ pub struct Sigs {
     /// How many traits and `impl` blocks are there only for tests.
     for_tests: u32,
 }
-struct Sym { start: u32, end: u32, hash: u32, order: u32, sig: Option<Sig>, is_test: bool, /** Is it known only to tests, or only in a function? */ testing: bool, inner: bool, helpers: Helpers }
+struct Sym { start: u32, end: u32, hash: u32, order: u32, sig: Option<Sig>, is_test: bool, /** Is it known only to tests, or only in a function? */ testing: bool, inner: bool, helpers: Helpers, /** See `Sig::is_quiet`. */ quiet: bool }
 
 /// Functions that a struct or enum brings along, in this order. Those that few need are made like
 /// copies.
@@ -350,7 +350,7 @@ impl Sigs {
     pub fn new() -> Self {
         let mut s = Sigs::for_library();
         s.library = false;
-        let none = || Sym { start: 0, end: 0, hash: 0, order: 0, sig: None, is_test: false, testing: false, inner: false, helpers: Helpers::None };
+        let none = || Sym { start: 0, end: 0, hash: 0, order: 0, sig: None, is_test: false, testing: false, inner: false, helpers: Helpers::None, quiet: false };
         s.syms.resize_with(LIBRARY as usize, none);
         s
     }
@@ -376,7 +376,7 @@ impl Sigs {
         let start = self.text.len() as u32;
         self.text.push_str(name);
         let order = self.syms.len() as u32;
-        self.syms.push(Sym { start, end: self.text.len() as u32, hash, order, sig: None, is_test: false, testing: false, inner: false, helpers });
+        self.syms.push(Sym { start, end: self.text.len() as u32, hash, order, sig: None, is_test: false, testing: false, inner: false, helpers, quiet: false });
         order
     }
 
@@ -417,8 +417,11 @@ impl Sigs {
         self.for_tests -= (s.testing && matches!(s.sig, Some(Sig::Impl(_) | Sig::Trait(_)))) as u32;
         self.for_tests += (s.testing && matches!(sig, Some(Sig::Impl(_) | Sig::Trait(_)))) as u32;
         if sig.is_none() { (s.is_test, s.testing, s.inner) = (false, false, false) }
+        s.quiet = sig.as_ref().is_some_and(Sig::is_quiet);
         s.sig = sig;
     }
+    /// May a function that names this be looked at without its loans? See `Sig::is_quiet`.
+    pub(crate) fn is_quiet(&self, sym: SymId) -> bool { if is_std(sym) { self.signature(sym).is_none_or(Sig::is_quiet) } else { sym.0 < LIBRARY || self.syms.get(sym.0 as usize).is_some_and(|s| s.quiet) } }
 
     fn forget_impls(&mut self) { self.known_impls.take(); self.known_impls_without.take(); }
 
@@ -593,6 +596,24 @@ pub fn reaches_impls(items: &[Item], changed: &[usize]) -> bool {
     let mut others: Vec<(String, Vec<String>)> = items.iter().filter(leads).map(|i| (last(i), words(i))).collect();
     while let Some(k) = others.iter().position(|o| o.1.iter().any(|w| names.contains(w))) { names.push(others.swap_remove(k).0) }
     heads().any(|i| words(i).iter().any(|w| names.contains(w)))
+}
+impl Sig {
+    /// Does this demand nothing of lifetimes, beyond what each reference in a call does? If all that a function names is like
+    /// that and it keeps no references, no loan in it can last too long. What is not listed here is taken to demand something.
+    pub(crate) fn is_quiet(&self) -> bool {
+        let quiet = |g: &Option<Arc<Generics>>| g.as_ref().is_none_or(|g| g.is_quiet());
+        match self {
+            Sig::Fn(f) => quiet(&f.generics) && !f.params.iter().any(Type::has_static),
+            Sig::Struct(s) => quiet(&s.generics),
+            Sig::Alias(a) => quiet(&a.generics) && !a.ty.has_static(),
+            Sig::Trait(t) => t.around.gen_.is_quiet(),
+            // A `static` may be a place to put something.
+            Sig::Const(c) => !c.place || matches!(c.ty, Type::Prim(_)) || c.ty.lifetimes().is_empty(),
+            // What they lead to has a name of its own.
+            Sig::Use(_) | Sig::Modules(_) => true,
+            Sig::Impl(_) => false,
+        }
+    }
 }
 impl TraitSig {
     fn words<'a>(&'a self, out: &mut Vec<&'a str>) {

@@ -631,7 +631,25 @@ impl<'s> Types<'s> {
     /// What Rust's library knows of its own iterators. That decides when `size_hint` is called and what `zip` runs,
     /// which programs can see. 1: `size_hint` is right, so there is room for all from the start. 2: `zip` takes the
     /// items by number, so it knows of the end of one before it takes from the other. 4: the program makes the items.
-    pub fn iterator_kind(&self, t: Tv) -> u64 {
+    /// Of any type, 8: it has no bytes in Rust. 16: `next` lets go of one inner iterator before it makes the next one,
+    /// while `try_fold` and all that is made of it do so afterwards, and that can be seen.
+    pub fn kind_of(&self, vars: &Vars, t: Tv) -> u64 {
+        let t = vars.settle(t);
+        self.iterator_kind(t) | if self.is_weightless(vars, t) { 8 } else { 0 } | if self.flattens(vars, t) { 16 } else { 0 }
+    }
+    /// Only what says that a value with a `drop` is still there takes room in it.
+    fn is_weightless(&self, vars: &Vars, t: Tv) -> bool {
+        if self.layout(vars, t).size == 0 { return true }
+        if let Some(s) = self.as_struct(t) { return !s.object && s.variants.is_none_or(|(from, to)| to - from < 2) && self.fields_of(s).iter().all(|f| self.is_weightless(vars, vars.settle(f.ty))) }
+        self.get(t).is_some_and(|d| match d.kind { Kind::Array => self.is_weightless(vars, vars.settle(d.elem)), Kind::Tuple => self.parts_of(d).iter().all(|p| self.is_weightless(vars, vars.settle(*p))), _ => false })
+    }
+    /// Is there a `flat_map` or `flatten` in it, with something that can be seen going away?
+    fn flattens(&self, vars: &Vars, t: Tv) -> bool {
+        let t = vars.settle(t);
+        if let Some(d) = self.get(t).filter(|d| d.kind == Kind::RefMut) { return self.flattens(vars, d.elem) }
+        self.as_struct(t).is_some_and(|s| crate::is_std(s.sym) && (matches!(self.sigs.name(s.sym), "FlatMap" | "Flatten") && self.is_loud(vars, t) || s.args.iter().any(|a| self.flattens(vars, *a))))
+    }
+    fn iterator_kind(&self, t: Tv) -> u64 {
         let Some(s) = self.as_struct(t).filter(|s| crate::is_std(s.sym)) else {
             return self.get(t).filter(|d| d.kind == Kind::RefMut).map_or(0, |d| self.iterator_kind(d.elem) & 1);
         };
@@ -992,6 +1010,7 @@ impl<'s> Types<'s> {
         if !is_std(sym) { self.indirect_uses.borrow_mut().push(sym) }
     }
 
+    pub fn indirectly_used(&self, is: impl FnMut(&SymId) -> bool) -> bool { self.indirect_uses.borrow().iter().any(is) }
     pub fn all_uses(&self) -> Vec<SymId> {
         let mut all = self.uses.clone();
         for a in self.indirect_uses.borrow().iter() { if !all.contains(a) { all.push(*a) } }
@@ -1289,7 +1308,10 @@ impl<'s> Types<'s> {
             }
             Trouble::Cycle(sym) => (self.blocked, self.cycle) = (true, Some(sym)),
             Trouble::Blocked if self.huge && diags.is_empty() => { self.blocked = true; diags.push(diag("unsupported", at.0, at.1, TOO_BIG.into())) }
-            Trouble::Blocked => self.blocked = true,
+            Trouble::Blocked => {
+                if self.too_deep && diags.is_empty() { diags.push(diag("too-deep", at.0, at.1, TOO_DEEP.into())) }
+                self.blocked = true;
+            }
         }
     }
 
@@ -1708,7 +1730,7 @@ impl<'s> Types<'s> {
         self.structs[i].state = State::Busy;
         self.chain += 1;
         let in_vec = std::mem::replace(&mut self.in_vec, 0);
-        let mut r = if self.deep(self.chain) || i > MAX_TYPES { self.too_deep = true; Err(Fault::Field(0, Trouble::Blocked)) } else {
+        let mut r = if self.deep(self.chain) || i > MAX_TYPES + self.closures.len() { self.too_deep = true; Err(Fault::Field(0, Trouble::Blocked)) } else {
             let args = self.structs[i].args.clone();
             self.inside(sym, args, |tt| tt.fill(i, sym))
         };

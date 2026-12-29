@@ -690,9 +690,16 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
         }
         if self.p.diags.is_empty() { self.cover() }
         if self.p.diags.is_empty() && self.plan.is_none() && !self.tt.frame.std && self.tt.is_strict() { self.well_formed() }
+        if self.is_template || self.tt.custom_object() || !self.c.keeps && self.may_demand() { (self.c.keeps, self.c.needs_flow) = (true, true) }
+    }
+
+    /// May something that is named here demand more of a lifetime than that it lasts for a call? All that a function depends on
+    /// is in these lists, or an edit of it would go unseen.
+    fn may_demand(&self) -> bool {
+        let loud = |s: &SymId| !self.sigs.is_quiet(*s);
         // Types that a parameter stands for may have references in them.
-        let holds = |c: &Self, t: Tv| c.tt.holds(&c.tt.vars, c.res(t));
-        if self.is_template || self.tt.custom_object() || !self.c.keeps && self.c.calls.iter().any(|c| c.env.iter().any(|t| holds(self, *t)) || !c.env.is_empty() && self.tt.generics_of(c.sym).is_some_and(|g| g.binds())) { (self.c.keeps, self.c.needs_flow) = (true, true) }
+        self.c.calls.iter().any(|c| c.env.iter().any(|t| self.tt.holds(&self.tt.vars, self.res(*t))) || loud(&c.sym))
+            || self.tt.uses.iter().any(loud) || self.tt.indirectly_used(loud) || self.c.callees.all.iter().any(loud)
     }
 
     /// The types of all that is written or made here keep the bounds of their declarations.
@@ -3625,7 +3632,7 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
             self.p.extra[at + 6] = self.declare((fs, fe), fhash, first, more & FIRST_MUT != 0, true);
         }
         if n.flags & WILD == 0 {
-            if pair && more & FIRST_WILD == 0 && self.p.src(fs, fe) == self.p.src(s, e) {
+            if pair && fs != s && more & FIRST_WILD == 0 && self.p.src(fs, fe) == self.p.src(s, e) {
                 self.report("duplicate-name", (s, e), format!("`{}` is declared twice", self.text((s, e))), None);
             }
             self.p.extra[at + 2] = self.declare((s, e), hash, ty, n.flags & MUT != 0, true);
@@ -3697,6 +3704,8 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
         while n.kind == K::Method {
             let step = name(n);
             if !matches!(step, b"enumerate" | b"rev" | b"step_by") { break }
+            // Another method of that name.
+            if n.c != (step == b"step_by") as u32 { return false }
             steps.push(step);
             n = self.node(n.a);
         }
@@ -3738,6 +3747,11 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
                 if t == ERR { return None }
                 if t == NEVER || self.is_unknown(t) { self.unknown_type(n.a); return None }
                 let split = over == Over::Split(NONE);
+                // What the program defines goes by its own rules.
+                if !match over { Over::Elements(_) => self.tt.get(t).is_some_and(|d| matches!(d.kind, Kind::Vec | Kind::Slice | Kind::Array)), _ => self.is_text(t) } {
+                    self.set_aside(n.a);
+                    return None;
+                }
                 if over == Over::Elements(By::RefMut) { self.will_change(n.a) }
                 if n.c != split as u32 { self.wrong_count((s, e), split as usize, n.c); return None }
                 (h.over, h.of) = (over, n.a);

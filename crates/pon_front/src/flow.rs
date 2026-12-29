@@ -328,6 +328,8 @@ impl Flow<'_, '_, '_> {
             self.lives.push(r);
         }
         let named = self.lives.clone();
+        // `T::A` gets its number where it is first met.
+        for (t, _) in sig.generics.iter().flat_map(|g| &g.lasting).filter(|l| !matches!(l.0, Type::Param(_) | Type::Opaque(_))) { let _ = self.tt.resolve_unsized(t); }
         for i in 0..self.tt.params.len() {
             // The first parameter that has something of this type.
             let of = |p: &Type| { let mut has = false; p.walk(&mut |t| has |= matches!(t, Type::Param(k) if self.tt.frame.env.get(*k as usize) == Some(&(PARAM + i as u32)))); has };
@@ -1449,7 +1451,7 @@ impl Flow<'_, '_, '_> {
                 self.typed_as(i, t, v, true, at);
             }
         }
-        if types.iter().any(|t| !t.is_empty()) || g.is_some_and(Generics::binds) { self.call_bounds(sym, g, names) }
+        if types.iter().any(|t| !t.is_empty()) || g.is_some_and(|g| !g.is_quiet()) { self.call_bounds(sym, g, names) }
         // For a function that does not say it, `elided` would ask for the names in its frame.
         let elided = self.tt.inside(sym, vec![], |tt| tt.elided(f)).ok();
         let hides = g.is_some_and(|g| !g.opaque.is_empty());
