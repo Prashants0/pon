@@ -159,11 +159,11 @@ jobs:
       - uses: actions/checkout@v7
       - run: rustup toolchain install $RUST --profile minimal && rustup default $RUST
       - run: cargo install --path crates/pon --root out && cargo build --release -p pon_fuzz
-      - name: Random programs in both modes
-        run: |
-          target/release/pon_fuzz fuzz --pon out/bin/pon --seed ${{ github.run_number }}000 --cases 60 --jobs 2
-          target/release/pon_fuzz fuzz --release --pon out/bin/pon --seed ${{ github.run_number }}500 --cases 120 --jobs 2
       - name: Edits
         run: target/release/pon_fuzz incremental --pon out/bin/pon --seed ${{ github.run_number }}
       - name: Programs that must be refused
         run: target/release/pon_fuzz reject --pon out/bin/pon
+      - name: Random programs in both modes
+        run: |
+          target/release/pon_fuzz fuzz --pon out/bin/pon --seed ${{ github.run_number }}000 --cases 60 --jobs 2
+          target/release/pon_fuzz fuzz --release --pon out/bin/pon --seed ${{ github.run_number }}500 --cases 120 --jobs 2

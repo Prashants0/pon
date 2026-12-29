@@ -44,6 +44,7 @@ fn elf_hash(s: &[u8]) -> u32 {
 /// executables match `rustc` and `dlsym` bit-for-bit.
 fn linux_symbol_version(sym: &str) -> &'static str {
     match sym {
+        "hypot" | "hypotf" => "GLIBC_2.35",
         "exp" | "exp2" | "log" | "log2" | "pow" => "GLIBC_2.29",
         "expf" | "exp2f" | "logf" | "log2f" | "powf" => "GLIBC_2.27",
         _ => "GLIBC_2.17",

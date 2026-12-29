@@ -408,7 +408,7 @@ pon_emit_test_enter:
     stp d10, d11, [sp, #16]
     stp d12, d13, [sp, #32]
     stp d14, d15, [sp, #48]
-    adrp x9, :pg_hi21:PON_EMIT_TEST_SP
+    adrp x9, PON_EMIT_TEST_SP
     mov x10, sp
     str x10, [x9, :lo12:PON_EMIT_TEST_SP]
     mov x16, x0
@@ -446,7 +446,7 @@ pon_emit_test_enter:
     movn x15, #8
     blr x16
     mov x1, #2
-    adrp x9, :pg_hi21:PON_EMIT_TEST_D0
+    adrp x9, PON_EMIT_TEST_D0
     str d0, [x9, :lo12:PON_EMIT_TEST_D0]
     add x9, sp, #64
     cmp x9, x29
@@ -457,7 +457,7 @@ pon_emit_test_enter:
     cmp x9, x10
     b.ne 2f
     .endr
-    adrp x9, :pg_hi21:PON_EMIT_TEST_SP
+    adrp x9, PON_EMIT_TEST_SP
     ldr x9, [x9, :lo12:PON_EMIT_TEST_SP]
     add x9, x9, #64
     cmp x9, x29
@@ -493,7 +493,7 @@ pon_emit_test_enter:
     cmp x28, x9
     b.ne 2f
     mov x1, #0
-2:  adrp x9, :pg_hi21:PON_EMIT_TEST_SP
+2:  adrp x9, PON_EMIT_TEST_SP
     ldr x9, [x9, :lo12:PON_EMIT_TEST_SP]
     mov sp, x9
     ldp d10, d11, [sp, #16]
@@ -511,7 +511,7 @@ pon_emit_test_enter:
 .globl pon_emit_test_panic
 pon_emit_test_panic:
     ldr x9, [sp]
-    adrp x9, :pg_hi21:PON_EMIT_TEST_TRAP
+    adrp x9, PON_EMIT_TEST_TRAP
     add x9, x9, :lo12:PON_EMIT_TEST_TRAP
     stp x0, x1, [x9]
     stp x2, x3, [x9, #16]
@@ -521,7 +521,7 @@ pon_emit_test_panic:
 .globl pon_emit_test_panic_bytes
 pon_emit_test_panic_bytes:
     ldr x9, [sp]
-    adrp x9, :pg_hi21:PON_EMIT_TEST_TRAP
+    adrp x9, PON_EMIT_TEST_TRAP
     add x9, x9, :lo12:PON_EMIT_TEST_TRAP
     stp x0, x1, [x9]
     stp x2, x3, [x9, #16]
@@ -540,7 +540,7 @@ pon_emit_test_exit:
 .globl pon_emit_test_bounds
 pon_emit_test_bounds:
     ldr x9, [sp]
-    adrp x9, :pg_hi21:PON_EMIT_TEST_TRAP
+    adrp x9, PON_EMIT_TEST_TRAP
     add x9, x9, :lo12:PON_EMIT_TEST_TRAP
     stp x0, x1, [x9]
     stp x2, x3, [x9, #16]

@@ -539,7 +539,7 @@ pon_test_enter:
     stp d10, d11, [sp, #112]
     stp d12, d13, [sp, #128]
     stp d14, d15, [sp, #144]
-    adrp x9, :pg_hi21:PON_TEST_SP
+    adrp x9, PON_TEST_SP
     mov x10, sp
     str x10, [x9, :lo12:PON_TEST_SP]
     mov x16, x0
@@ -585,13 +585,13 @@ pon_test_enter:
     fmov d30, x13
     fmov d31, x14
     blr x16
-    adrp x9, :pg_hi21:PON_TEST_D0
+    adrp x9, PON_TEST_D0
     str d0, [x9, :lo12:PON_TEST_D0]
     mov x1, #2
     mov x9, sp
     cmp x9, x29
     b.ne 2f
-    adrp x9, :pg_hi21:PON_TEST_SP
+    adrp x9, PON_TEST_SP
     ldr x9, [x9, :lo12:PON_TEST_SP]
     cmp x9, x29
     b.ne 2f
@@ -650,7 +650,7 @@ pon_test_enter:
     cmp x9, x26
     b.ne 2f
     mov x1, #0
-2:  adrp x9, :pg_hi21:PON_TEST_SP
+2:  adrp x9, PON_TEST_SP
     ldr x9, [x9, :lo12:PON_TEST_SP]
     mov sp, x9
     ldp x19, x20, [sp, #16]
@@ -668,7 +668,7 @@ pon_test_enter:
 .globl pon_test_panic
 pon_test_panic:
     ldr x9, [sp]
-    adrp x9, :pg_hi21:PON_TEST_TRAP
+    adrp x9, PON_TEST_TRAP
     add x9, x9, :lo12:PON_TEST_TRAP
     stp x0, x1, [x9]
     stp x2, x3, [x9, #16]
@@ -678,7 +678,7 @@ pon_test_panic:
 .globl pon_test_panic_bounds
 pon_test_panic_bounds:
     ldr x9, [sp]
-    adrp x9, :pg_hi21:PON_TEST_TRAP
+    adrp x9, PON_TEST_TRAP
     add x9, x9, :lo12:PON_TEST_TRAP
     stp x0, x1, [x9]
     stp x2, x3, [x9, #16]
@@ -689,7 +689,7 @@ pon_test_panic_bounds:
 .globl pon_test_panic_bytes
 pon_test_panic_bytes:
     ldr x9, [sp]
-    adrp x9, :pg_hi21:PON_TEST_TRAP
+    adrp x9, PON_TEST_TRAP
     add x9, x9, :lo12:PON_TEST_TRAP
     stp x0, x1, [x9]
     stp x2, x3, [x9, #16]
