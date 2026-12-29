@@ -685,7 +685,7 @@ pub fn rows(f: &mut Func) -> bool {
         if h == latch { row_addresses(&mut g, fast, twin[i.0 as usize]); }
         reorder(f);
         let pairs = twin.into_iter().enumerate().filter(|(_, t)| t.0 != NONE).map(|(v, t)| (Value(v as u32), t)).collect::<Vec<_>>();
-        crate::peel::repair(f, &pairs);
+        crate::peel::repair(f, &pairs, false);
         return true
     }
     false
