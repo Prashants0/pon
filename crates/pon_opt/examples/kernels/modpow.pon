@@ -1,0 +1,18 @@
+fn mulmod(a: u64, b: u64, m: u64) -> u64 { a * b % m }
+fn modpow(mut base: u64, mut exp: u64, m: u64) -> u64 {
+    let mut r = 1;
+    base %= m;
+    while exp > 0 {
+        if exp & 1 == 1 { r = mulmod(r, base, m); }
+        base = mulmod(base, base, m);
+        exp >>= 1;
+    }
+    r
+}
+fn main() {
+    let m = 1_000_000_007u64;
+    let mut i = 1u64;
+    let mut sum = 0u64;
+    while i < 300 { sum = (sum + modpow(i, m - 2, m)) % m; i += 1; }
+    println!("{sum}");
+}

@@ -1,0 +1,15 @@
+fn isqrt(n: u64) -> u64 {
+    let mut lo = 0u64;
+    let mut hi = if n < 4294967296 { n + 1 } else { 4294967296 };
+    while lo + 1 < hi {
+        let mid = lo + (hi - lo) / 2;
+        if mid * mid <= n { lo = mid; } else { hi = mid; }
+    }
+    lo
+}
+fn main() {
+    let mut i = 0u64;
+    let mut sum = 0u64;
+    while i < 1000000 { sum += isqrt(i * i * 3 + i); i += 1; }
+    println!("{sum}");
+}

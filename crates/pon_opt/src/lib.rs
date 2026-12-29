@@ -1,0 +1,208 @@
+//! `IrFn` to optimized SSA. See "Optimizer" in docs/DESIGN.md.
+//!
+//! Properties of the result that `pon_emit` can use, beyond `pon_ssa::verify`:
+//! - Constants are in the entry block, once each, however far away they are
+//!   used. They are meant to be folded into instructions or made again.
+//! - A constant operand is on the right, except of Sub, Div, Rem and shifts.
+//!   `x - 5` is a Sub, never an Add of -5 (but F64 is left as it is written).
+//! - Comparisons of two variables are Eq, Ne, Lt or Le; with a constant they
+//!   are Eq, Ne, Lt or Ge, or for F64 any of the six.
+//! - Loops are in one piece, and blocks that only lead to a panic come last.
+//! - Values are numbered in the order they appear.
+use pon_ir::{IrFn, SymId};
+use pon_ssa::Func;
+
+mod build;
+mod bytes;
+mod carry;
+mod cfg;
+mod clean;
+mod hoist;
+mod group;
+mod inline;
+mod lend;
+mod lower;
+mod mem;
+mod peel;
+mod print;
+mod promote;
+mod select;
+mod settle;
+mod thread;
+mod walk;
+pub use print::print;
+
+/// Bits of `Options::passes`. SSA construction and the final block order are always on.
+pub mod pass {
+    /// Replace calls of small functions by their bodies.
+    pub const INLINE: u32 = 1;
+    /// Test a loop's condition at its end.
+    pub const ROTATE: u32 = 2;
+    /// Folding, value numbering and facts from branches.
+    pub const SIMPLIFY: u32 = 4;
+    /// Integer ranges, which remove checks. Part of SIMPLIFY.
+    pub const RANGES: u32 = 8;
+    /// Dead code and control flow.
+    pub const CLEAN: u32 = 16;
+    /// Small branches to selects.
+    pub const SELECT: u32 = 32;
+    /// Move computations out of loops.
+    pub const HOIST: u32 = 64;
+    /// Division and remainder by constants.
+    pub const DIVISION: u32 = 128;
+    /// Multiplication by constants near a power of two.
+    pub const STRENGTH: u32 = 256;
+    /// Tail recursion to loops.
+    pub const TAIL: u32 = 512;
+    /// Slots to SSA values.
+    pub const PROMOTE: u32 = 1024;
+    /// Reuse of what was read from memory or written to it, and removal of
+    /// writes that others cover. Part of SIMPLIFY and CLEAN.
+    pub const MEMORY: u32 = 2048;
+    /// Places in memory that a loop works on to SSA values. Needs PROMOTE.
+    pub const CARRY: u32 = 4096;
+    /// Make the first turn of a loop before it, where that saves checks and
+    /// reads in the turns that follow. Needs HOIST, SIMPLIFY, CLEAN and MEMORY.
+    pub const PEEL: u32 = 8192;
+    /// Lead ways that decide a branch around it.
+    pub const THREAD: u32 = 16384;
+    /// Vector groups, and unrolling with ordered additions.
+    pub const GROUP: u32 = 32768;
+    /// Put results together where they go.
+    pub const SETTLE: u32 = 65536;
+    /// Copy short counted loops before folding their tests and loads.
+    pub const UNROLL: u32 = 131072;
+    /// Read and write the bytes of a number at once.
+    pub const BYTES: u32 = 262144;
+    pub const ALL: [(u32, &str); 19] = [
+        (INLINE, "inline"), (ROTATE, "rotate"), (SIMPLIFY, "simplify"), (RANGES, "ranges"), (CLEAN, "clean"),
+        (SELECT, "select"), (HOIST, "hoist"), (DIVISION, "division"), (STRENGTH, "strength"), (TAIL, "tail"),
+        (PROMOTE, "promote"), (MEMORY, "memory"), (CARRY, "carry"), (PEEL, "peel"),
+        (THREAD, "thread"), (GROUP, "group"), (SETTLE, "settle"), (UNROLL, "unroll"), (BYTES, "bytes"),
+    ];
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct Options {
+    /// true: panic on overflow, as rustc debug builds do. false: wrap, as `rustc -O` does.
+    pub overflow_checks: bool,
+    /// Bit set of enabled passes, for finding faults and measuring each pass.
+    pub passes: u32,
+}
+impl Default for Options { fn default() -> Self { Options { overflow_checks: true, passes: u32::MAX } } }
+
+pub struct Optimized {
+    pub func: Func,
+    /// Every function whose body was looked at, whether or not it was inlined.
+    /// The result must be redone when any of these bodies changes.
+    pub consulted: Vec<SymId>,
+}
+
+/// Pure, deterministic and thread-safe. `body` gives the IR of other functions.
+pub fn optimize<'a>(f: &'a IrFn, body: &dyn Fn(SymId) -> Option<&'a IrFn>, o: Options) -> Optimized {
+    optimize_traced(f, body, o, &mut |_, _| {})
+}
+
+/// What all calls in a program say about a function. Only the inliner decides with it.
+#[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
+pub struct Use {
+    /// There is only one call of it.
+    pub once: bool,
+    /// How deep in loops it is called, counting those of the functions around it, up to `HOT`.
+    pub heat: u8,
+    /// It may be called again before it returns.
+    pub recursive: bool,
+}
+/// Calls so deep in loops are worth more code.
+pub const HOT: u8 = 2;
+
+/// The same with what is known about the program. The result must be redone when `uses` changes for
+/// `f`, or `once` for one of `consulted`. Without it, every function is taken for one that runs often
+/// and has more calls, and recursion is looked for.
+pub fn optimize_in_program<'a>(f: &'a IrFn, body: &dyn Fn(SymId) -> Option<&'a IrFn>, uses: &dyn Fn(SymId) -> Use, o: Options) -> Optimized {
+    run(f, body, Some(uses), o, &mut |_, _| {})
+}
+/// Functions with more instructions are never inlined.
+pub const MAX_INLINED: usize = inline::MAX_INSTS;
+
+/// Rounds of `thread`. Tests of a number by halves go through 256 in 8.
+const MAX_THREAD: usize = 8;
+/// Functions with more nodes than this are only simplified and cleaned.
+const LARGE: usize = 100_000;
+
+/// Like `optimize`, and shows the function after each pass.
+pub fn optimize_traced<'a>(
+    f: &'a IrFn, body: &dyn Fn(SymId) -> Option<&'a IrFn>, o: Options, trace: &mut dyn FnMut(&'static str, &Func),
+) -> Optimized {
+    run(f, body, None, o, trace)
+}
+
+fn run<'a>(
+    f: &'a IrFn, body: &dyn Fn(SymId) -> Option<&'a IrFn>, uses: Option<&dyn Fn(SymId) -> Use>, o: Options, trace: &mut dyn FnMut(&'static str, &Func),
+) -> Optimized {
+    let mut passes = o.passes;
+    let (mut func, consulted, lent) = build::build(f, body, uses, o.overflow_checks, passes & pass::INLINE != 0, passes & pass::ROTATE != 0, passes & pass::TAIL != 0);
+    trace("build", &func);
+    if func.nodes.len() > LARGE { passes &= pass::SIMPLIFY | pass::RANGES | pass::CLEAN }
+    let on = |p: u32| passes & p != 0;
+    if on(pass::PROMOTE) && lend::lend(&mut func, &lent) { trace("lend", &func) }
+    let mut ranges = vec![];
+    let simplify = |func: &mut Func, ranges: &mut Vec<walk::Range>, trace: &mut dyn FnMut(&'static str, &Func)| {
+        if on(pass::SIMPLIFY) { *ranges = walk::walk(func, &lent, on(pass::RANGES), on(pass::MEMORY)); trace("simplify", func) }
+        if on(pass::CLEAN) { if on(pass::MEMORY) { clean::overwritten(func, &lent) } clean::dead(func); clean::control(func); trace("clean", func) }
+    };
+    // Folding can make offsets constant, and removing code can remove the use
+    // that kept a slot in memory, so there is a second chance. `carry` makes
+    // new slots for it.
+    for round in 0..2 {
+        if on(pass::PROMOTE) && promote::promote(&mut func) { trace("promote", &func) } else if round > 0 { break }
+        if round == 0 && on(pass::SETTLE) && settle::settle(&mut func, &lent) { trace("settle", &func) }
+        simplify(&mut func, &mut ranges, trace);
+        // Each round can decide the next branch of a `match`.
+        for _ in 0..MAX_THREAD {
+            if !on(pass::THREAD) || !thread::thread(&mut func) { break }
+            trace("thread", &func);
+            simplify(&mut func, &mut ranges, trace);
+        }
+        if round == 0 && on(pass::UNROLL) && !o.overflow_checks && on(pass::SIMPLIFY) && on(pass::CLEAN) {
+            let mut left = peel::UNROLL_BUDGET;
+            for _ in 0..peel::UNROLL_ROUNDS {
+                if !peel::unroll(&mut func, &mut left) { break }
+                trace("unroll", &func);
+                simplify(&mut func, &mut ranges, trace);
+                if on(pass::PROMOTE) && promote::promote(&mut func) {
+                    trace("promote", &func);
+                    simplify(&mut func, &mut ranges, trace);
+                }
+            }
+        }
+        if round == 0 && on(pass::BYTES) && !o.overflow_checks && bytes::bytes(&mut func) {
+            trace("bytes", &func);
+            simplify(&mut func, &mut ranges, trace);
+        }
+        if round == 0 && on(pass::CARRY) && on(pass::PROMOTE) && carry::carry(&mut func, &lent, &ranges) { trace("carry", &func) }
+    }
+    if on(pass::SELECT) && select::select(&mut func, &lent, &ranges) { trace("select", &func) }
+    // Reuse the graph for final block ordering until a pass changes edges.
+    let mut layout = None;
+    let mut again = vec![];
+    if on(pass::HOIST) && hoist::hoist(&mut func, &lent, &ranges, &mut again, &mut layout) { trace("hoist", &func) }
+    if on(pass::PEEL) && on(pass::SIMPLIFY) && on(pass::CLEAN) && on(pass::MEMORY) && peel::peel(&mut func, &again) {
+        layout = None;
+        trace("peel", &func);
+        simplify(&mut func, &mut ranges, trace);
+        // Addresses found in the first turn are now the same all through the loop.
+        if on(pass::CARRY) && on(pass::PROMOTE) && carry::carry(&mut func, &lent, &ranges) {
+            trace("carry", &func);
+            if promote::promote(&mut func) { trace("promote", &func) }
+            simplify(&mut func, &mut ranges, trace);
+        }
+        if hoist::hoist(&mut func, &lent, &ranges, &mut again, &mut layout) { trace("hoist", &func) }
+    }
+    if (on(pass::DIVISION) || on(pass::STRENGTH)) && lower::lower(&mut func, &ranges, on(pass::DIVISION), on(pass::STRENGTH)) { trace("lower", &func) }
+    if on(pass::THREAD) && thread::tails(&mut func) { layout = None; trace("tails", &func) }
+    if on(pass::GROUP) && !o.overflow_checks && group::group(&mut func) { layout = None; trace("group", &func) }
+    cfg::finish(&mut func, layout);
+    trace("finish", &func);
+    Optimized { func, consulted }
+}

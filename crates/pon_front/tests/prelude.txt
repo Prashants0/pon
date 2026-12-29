@@ -1,0 +1,10 @@
+#[derive(Clone, Copy, Debug, PartialEq)] struct C { x: i32, y: i32 }
+#[derive(Debug, PartialEq)] struct N { x: i32, y: i32 }
+#[derive(Debug, Clone, PartialEq)] struct W { a: N2, b: N2, k: i32, arr: [i32; 3] }
+#[derive(Debug, Clone, PartialEq)] struct N2 { x: i32, y: i32 }
+impl N { fn new(x: i32) -> N { N { x, y: 0 } } fn get(&self) -> i32 { self.x } fn add(&mut self, k: i32) { self.x += k; } fn inc(&mut self) -> i32 { self.x += 1; self.x } fn eat(self) -> i32 { self.x } fn cmp2(&mut self, o: &N) {} fn both(&self, o: &N) {} fn two(&mut self, a: i32, b: i32) {} }
+impl C { fn get(&self) -> i32 { self.x } fn add(&mut self, k: i32) { self.x += k; } fn eat(self) -> i32 { self.x } fn with(mut self, k: i32) -> C { self.x = k; self } }
+impl W { fn new() -> W { W { a: N2 { x: 1, y: 2 }, b: N2 { x: 3, y: 4 }, k: 5, arr: [1, 2, 3] } } fn inc(&mut self) -> i32 { self.k += 1; self.k } fn add(&mut self, k: i32) {} }
+fn mutc(a: &mut C, b: i32) -> i32 { a.x = b; b } fn mutn(a: &mut N, b: i32) -> i32 { b } fn refc(a: &C, b: i32) -> i32 { b } fn refn(a: &N, b: i32) -> i32 { b } fn eatn(a: N) -> i32 { 0 } fn eatn2(a: N2) -> i32 { 0 } fn eatc(a: C) -> i32 { 0 } fn eatw(a: W) -> i32 { 0 }
+fn mm(a: &mut i32, b: &mut i32) {} fn rm(a: &i32, b: &mut i32) {} fn mr(a: &mut i32, b: &i32) {} fn rr(a: &i32, b: &i32) {} fn mi(a: &mut i32) -> i32 { *a += 1; *a } fn ri(a: &i32) -> i32 { *a } fn mim(a: &mut i32, b: i32) {} fn i2(a: i32, b: i32) {}
+fn sl(a: &[i32]) -> i32 { a[0] } fn slm(a: &mut [i32]) -> i32 { 1 } fn slm2(a: &mut [i32], b: usize) {} fn arr(a: &[i32; 3]) {} fn cond() -> bool { true } fn sls(a: &mut [i32], b: &[i32]) {} fn us(a: usize) -> usize { a } fn id(a: i32) -> i32 { a }

@@ -1,0 +1,26 @@
+#[derive(Debug, Clone, PartialEq)]
+struct P { name: String, n: i32, next: Option<String> }
+fn p() -> P { P { name: "p".to_string(), n: 1, next: Some("q".to_string()) } }
+fn s(t: &str) -> String { t.to_string() }
+fn os(b: bool) -> Option<String> { if b { Some(s("yes")) } else { None } }
+fn tk(a: &mut P) -> Option<String> { a.next.take() }
+fn uo(o: Option<i32>) -> Option<i32> { let x = os(true).unwrap_or(s(if o? > 3 { "a" } else { "b" })); println!("{x}"); Some(1) }
+fn ar(a: &P) -> Option<&String> { a.next.as_ref() }
+fn ad(a: &P) -> Option<&str> { a.next.as_deref() }
+fn cnt(o: &mut Option<i32>) -> i32 { let x = o.take().unwrap_or(0); *o = Some(x + 1); x }
+fn pu(t: &str) -> Result<u64, std::num::ParseIntError> { t.parse() }
+fn pf(t: &str) -> Option<f64> { t.parse().ok() }
+fn q1(a: &str) -> Option<String> { let (x, y) = a.split_once('=')?; let c = y.chars().next()?; Some(format!("{x}/{c}")) }
+fn q3(v: &[i32]) -> Option<i32> { let a = v.first()?; let b = v.get(1)?; a.checked_add(*b) }
+fn fm<'a>(v: &'a mut Vec<P>, n: &str) -> Option<&'a mut P> { for i in 0..v.len() { if v[i].name == n { return v.get_mut(i); } } None }
+fn longest<'a>(v: &'a [String]) -> Option<&'a str> { let mut b: Option<&str> = None; for x in v { if x.len() > b.unwrap_or("").len() { b = Some(x); } } b }
+struct N { a: i32 }
+#[derive(Debug, Clone, PartialEq)] struct D { a: String }
+#[derive(Debug, Clone, PartialEq)] enum Op { Push(i32), Name(String), Pair(String, i32), Move { x: i32, to: String }, Stop }
+fn op() -> Op { Op::Stop }
+fn cond() -> bool { true }
+fn eat(a: String) {}
+fn look(a: &str) {}
+fn eato(a: Option<String>) {}
+fn eatop(a: Op) {}
+fn looks(a: &P) {}

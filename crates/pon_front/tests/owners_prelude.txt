@@ -1,0 +1,6 @@
+#[derive(Clone, Debug, PartialEq)] struct S { a: String, b: String, v: Vec<i32>, n: i32 }
+#[derive(Debug)] struct M { a: String }
+impl S { fn new() -> S { S { a: mk(), b: mk(), v: mkv(), n: 1 } } fn put(&mut self, s: &str) -> usize { self.a.push_str(s); s.len() } fn get(&self) -> usize { self.a.len() } fn eat(self) -> String { self.a } fn add(&mut self, n: usize) {} }
+fn mk() -> String { String::new() } fn mkv() -> Vec<i32> { vec![1] } fn c() -> bool { true } fn eat(s: String) {} fn eatv(v: Vec<i32>) {} fn look(s: &str) {} fn lookv(v: &[i32]) {} fn eats(s: S) {} fn looks(s: &S) {}
+fn vm(v: &mut Vec<i32>) {} fn sm(v: &mut [i32]) {} fn stm(s: &mut String) {} fn two(a: &mut Vec<i32>, n: usize) {}
+fn t2(a: &str, n: i32) {}

@@ -1,0 +1,7 @@
+[package]
+name = "pon_ssa"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+pon_ir = { path = "../pon_ir" }

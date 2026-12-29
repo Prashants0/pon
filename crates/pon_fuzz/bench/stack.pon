@@ -1,0 +1,75 @@
+// A stack machine: `match` over a list of operations, `push` and `pop`.
+#[derive(Clone, Copy)]
+enum Op {
+    Push(i64),
+    Add,
+    Mul,
+    Sub,
+    Dup,
+    Swap,
+    Drop,
+    JumpIfNotZero(usize),
+    Halt,
+}
+
+fn run(code: &Vec<Op>, start: i64) -> i64 {
+    let mut stack = vec![start];
+    let mut at = 0;
+    while at < code.len() {
+        match code[at] {
+            Op::Push(v) => stack.push(v),
+            Op::Add => {
+                let b = stack.pop().unwrap();
+                let a = stack.pop().unwrap();
+                stack.push(a.wrapping_add(b));
+            }
+            Op::Mul => {
+                let b = stack.pop().unwrap();
+                let a = stack.pop().unwrap();
+                stack.push(a.wrapping_mul(b));
+            }
+            Op::Sub => {
+                let b = stack.pop().unwrap();
+                let a = stack.pop().unwrap();
+                stack.push(a.wrapping_sub(b));
+            }
+            Op::Dup => {
+                let a = stack[stack.len() - 1];
+                stack.push(a);
+            }
+            Op::Swap => {
+                let n = stack.len();
+                stack.swap(n - 1, n - 2);
+            }
+            Op::Drop => {
+                stack.pop();
+            }
+            Op::JumpIfNotZero(to) => {
+                if stack.pop() != Some(0) {
+                    at = to;
+                    continue;
+                }
+            }
+            Op::Halt => break,
+        }
+        at += 1;
+    }
+    let mut total = 0i64;
+    while let Some(x) = stack.pop() {
+        total = total.wrapping_mul(31).wrapping_add(x);
+    }
+    total
+}
+
+fn main() {
+    // n total -> loop { total = total * 3 + 11; n -= 1 }, which leaves every total on the stack.
+    let code = vec![
+        Op::Push(7), Op::Swap, Op::Dup, Op::Push(5), Op::Mul, Op::Drop, Op::Swap, Op::Dup, Op::Push(3), Op::Mul, Op::Push(11), Op::Add, Op::Swap, Op::Drop, Op::Dup, Op::Dup, Op::Sub, Op::Add,
+        Op::Dup, Op::Push(1), Op::Swap, Op::Drop, Op::Drop, Op::Swap, Op::Push(1), Op::Sub, Op::Dup, Op::JumpIfNotZero(2), Op::Halt,
+    ];
+    let mut total = 0i64;
+    for round in 0..20 {
+        total = total.wrapping_mul(7).wrapping_add(run(&code, 300_000 + round));
+    }
+    println!("{total}");
+}

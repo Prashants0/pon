@@ -1,0 +1,70 @@
+// Text put together from short pieces, as reports, JSON and code generators do.
+struct Item {
+    name: String,
+    price: u32,
+    tags: Vec<String>,
+}
+
+fn quoted(out: &mut String, s: &str) {
+    out.push('"');
+    for c in s.chars() {
+        if c == '"' || c == '\\' {
+            out.push('\\');
+        }
+        out.push(c);
+    }
+    out.push('"');
+}
+
+fn json(items: &[Item]) -> String {
+    let mut out = String::new();
+    out.push_str("[");
+    for (i, item) in items.iter().enumerate() {
+        if i > 0 {
+            out.push_str(", ");
+        }
+        out.push_str("{\"name\": ");
+        quoted(&mut out, &item.name);
+        out.push_str(", \"price\": ");
+        out.push_str(&item.price.to_string());
+        out.push_str(", \"tags\": [");
+        for (k, t) in item.tags.iter().enumerate() {
+            if k > 0 {
+                out.push_str(", ");
+            }
+            quoted(&mut out, t);
+        }
+        out.push_str("]}");
+    }
+    out.push(']');
+    out
+}
+
+fn main() {
+    let names = ["bolt", "a \"small\" nut", "washer", "back\\slash", "gear wheel"];
+    let mut items = Vec::new();
+    let mut x = 5u32;
+    for i in 0..400 {
+        x = x.wrapping_mul(1664525).wrapping_add(1013904223);
+        let mut tags = Vec::new();
+        for k in 0..x >> 30 {
+            tags.push(names[((x >> 7) + k) as usize % 5].to_string());
+        }
+        items.push(Item { name: names[(x >> 12) as usize % 5].to_string(), price: x >> 18, tags });
+        if i % 50 == 0 {
+            items[i / 2].price += 1;
+        }
+    }
+    let mut check = 0u64;
+    for _ in 0..1500 {
+        let s = json(&items);
+        for b in s.bytes() {
+            if b == b',' {
+                check += 1;
+            }
+        }
+        check = check.wrapping_mul(7).wrapping_add(s.len() as u64);
+        items[(check % 400) as usize].price += 1;
+    }
+    println!("{check}");
+}

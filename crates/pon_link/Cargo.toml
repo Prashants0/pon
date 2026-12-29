@@ -1,0 +1,13 @@
+[package]
+name = "pon_link"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+pon_ir = { path = "../pon_ir" }
+
+# These tests fork, so they need a process with a single thread, which the
+# standard test runner does not give them.
+[[test]]
+name = "programs"
+harness = false

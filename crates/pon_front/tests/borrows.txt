@@ -1,0 +1,347 @@
+// Moves, borrows, mutability, initialisation, inference and declarations, one
+// case per line. Lines that do not start with an item are bodies of a function.
+// See verdicts.rs for the format and the declarations they use.
+ok | fn t(r: &mut N) { mutn(r, r.x); }
+borrow-conflict | fn t(r: &mut N) { mutn(r, r.inc()); }
+ok | fn t(r: &mut N) { r.add(r.x); }
+ok | fn t(r: &mut N) { r.add(r.get()); }
+borrow-conflict | fn t(r: &mut N) { r.add(r.inc()); }
+ok | fn t(r: &mut i32) { mim(r, *r); }
+assign-while-borrowed | fn t(r: &mut i32) { mim(r, {*r = 1; 2}); }
+ok | fn t(r: &mut [i32]) { slm2(r, r.len()); }
+borrow-conflict | fn t(r: &mut [i32; 3]) { slm2(r, r.len()); }
+borrow-conflict | let mut a = [1,2,3]; slm2(&mut a, a.len());
+ok | let mut n = N::new(1); n.add(n.x);
+ok | let mut n = N::new(1); n.add(n.get());
+borrow-conflict | let mut n = N::new(1); n.add(n.inc());
+assign-while-borrowed | let mut n = N::new(1); n.add({n.x = 1; 2});
+borrow-conflict | let mut n = N::new(1); n.cmp2(&n);
+ok | let mut n = N::new(1); n.both(&n);
+borrow-conflict | let mut n = N::new(1); n.add(eatn(n));
+ok | let mut n = N::new(1); n.add({ let y = &n; y.x });
+borrow-conflict | let mut x = C{x:1,y:2}; mutc(&mut x, x.y);
+ok | let mut x = C{x:1,y:2}; refc(&x, x.y);
+assign-while-borrowed | let mut x = C{x:1,y:2}; refc(&x, {x.y = 1; 2});
+borrow-conflict | let mut x = C{x:1,y:2}; refc(&x, mutc(&mut x, 1));
+ok | let mut x = C{x:1,y:2}; mm(&mut x.x, &mut x.y);
+borrow-conflict | let mut x = C{x:1,y:2}; mm(&mut x.x, &mut x.x);
+ok | let mut x = C{x:1,y:2}; mr(&mut x.x, &x.y);
+borrow-conflict | let mut x = C{x:1,y:2}; mr(&mut x.x, &x.x);
+borrow-conflict | let mut a = [1,2,3]; mm(&mut a[0], &mut a[1]);
+ok | let mut a = [1,2,3]; rr(&a[0], &a[1]);
+borrow-conflict | let mut a = [1,2,3]; mim(&mut a[0], a[1]);
+ok | let mut a = [1,2,3]; let mut i = 0; mim(&mut a[i], {i = 1; 2});
+borrow-conflict | let mut a = [1,2,3]; let mut i = 0; mim(&mut a[i], mi(&mut a[1]));
+borrow-conflict | let n = N::new(1); refn(&n, eatn(n));
+ok | fn t(r: &N) { return; let q = *r; }
+move-out-of-reference | fn t(r: &N) { let q = *r; }
+ok | fn t(r: &N) { return; r.x = 5; }
+immutable-reference | fn t(r: &N) { r.x = 5; }
+ok | fn t() { let x = 1; return; x = 2; }
+ok | fn t() { let x = N::new(1); return; mutn(&mut x, 1); }
+ok | fn t() { let a = [N::new(1)]; return; let b = a[0]; }
+move-out-of-array | let a = [N::new(1)]; let b = a[0];
+ok | let n = N::new(1); let m = n; let _ = n;
+ok | let n: N; let _ = n;
+ok | let n = N::new(1); let _ = n; let m = n;
+use-after-move | let n = N::new(1); let _ = {n}; let m = n;
+use-after-move | let n = N::new(1); n; let m = n;
+use-after-move | let n = N::new(1); eatn(n); n.x;
+ok | let w = W::new(); eatn2(w.a); eatn2(w.b);
+use-after-move | let w = W::new(); eatn2(w.a); eatn2(w.a);
+ok | let w = W::new(); eatn2(w.a); w.k; w.arr[0]; w.b.x;
+use-after-move | let w = W::new(); eatn2(w.a); eatw(w);
+use-after-move | let w = W::new(); eatn2(w.a); w.a.x;
+ok | let mut w = W::new(); eatn2(w.a); w.a = N2{x:1,y:1}; eatw(w);
+use-after-move | let mut w = W::new(); eatn2(w.a); w.a.x = 1;
+use-after-move | let mut w = W::new(); eatw(w); w.a = N2{x:1,y:1};
+use-after-move | let mut w = W::new(); eatw(w); w.k = 1;
+ok | let mut w = W::new(); eatw(w); w = W::new(); eatw(w);
+missing-mut | let w = W::new(); eatw(w); w = W::new();
+ok | let w; w = W::new(); eatw(w);
+missing-mut | let w; w = W::new(); eatw(w); w = W::new();
+uninitialised | let mut n: N; n.x = 1;
+uninitialised | let mut n: C; n.x = 1;
+uninitialised | let mut a: [i32; 3]; a[0] = 1;
+use-after-move | let mut w = W::new(); eatn2(w.a); w.inc();
+ok | let mut w = W::new(); eatn2(w.a); w.k += 1; w.arr[1] = 2;
+use-after-move | let mut w = W::new(); eatn2(w.a); let q = w == W::new();
+use-after-move | let n = N::new(1); loop { eatn(n); }
+ok | let n = N::new(1); loop { eatn(n); break; }
+ok | let mut n = N::new(1); loop { eatn(n); n = N::new(2); }
+ok | let mut n = N::new(1); while cond() { eatn(n); n = N::new(2); }
+ok | let mut n = N::new(1); while eatn(n) > 0 { n = N::new(2); }
+use-after-move | let mut n = N::new(1); while eatn(n) > 0 { }
+use-after-move | let n = N::new(1); if cond() { eatn(n); } n.x;
+ok | let n = N::new(1); if cond() { eatn(n); return; } n.x;
+use-after-move | let n = N::new(1); if cond() && eatn(n) > 0 { } else { n.x; }
+ok | let n = N::new(1); if cond() && n.x > 0 { eatn(n); } else { eatn(n); }
+use-after-move | let n = N::new(1); for i in 0..3 { eatn(n); }
+use-after-move | let n = N::new(1); let a = [n, n];
+use-after-move | let n = N::new(1); let a = [n]; let b = a; let c = a;
+ok | let n = N::new(1); let a = [n; 1];
+not-copy | let n = N::new(1); let a = [n; 2];
+ok | let n = N::new(1); let a = [n; 0];
+ok | let c = C{x:1,y:1}; let a = [c; 2]; c.x;
+ok | let mut a = [1,2,3]; let mut b = 1; a[us(mi(&mut b) as usize)] += b;
+ok | let mut a = [1,2,3]; a[{a = [4,5,6]; 0}];
+rust assign-while-borrowed | let mut a = [[1,2],[3,4]]; a[0][{a = [[4,5],[6,7]]; 0}];
+ok | let mut a = [1,2,3]; a[{a[0] = 9; 0}] = a[1];
+ok | fn t(r: &mut [i32]) { r[{r[0] = 9; 0}] = 1; }
+ok | fn t(r: &mut [i32]) { r[{r[0] = 9; 0}]; }
+ok | let mut x = C{x:1,y:1}; x.y += mutc(&mut x, 5);
+ok | let mut x = C{x:1,y:1}; x = C { x: x.y, y: x.x };
+ok | let mut x = C{x:1,y:1}; x = x.with(5);
+ok | let mut x = 1; x += mi(&mut x);
+ok | let mut x = 1; let y = x + mi(&mut x);
+assign-while-borrowed | let mut x = C{x:1,y:1}; let b = x == { x.y = 2; x };
+ok | let mut x = C{x:1,y:1}; let b = x.x == { x.y = 2; 5 };
+ok | let mut x = C{x:1,y:1}; println!("{} {}", x.x, { x.y = 2; 5 });
+assign-while-borrowed | let mut x = C{x:1,y:1}; println!("{} {}", x.x, { x.x = 2; 5 });
+ok | let mut x = C{x:1,y:1}; println!("{} {}", x.x, x.eat());
+borrow-conflict | let mut x = N::new(1); println!("{} {}", x.x, x.eat());
+borrow-conflict | let mut x = N::new(1); assert_eq!(x.x, x.eat());
+assign-while-borrowed | let mut x = C{x:1,y:1}; assert_eq!(x, { x.x = 1; x });
+ok | let x = N::new(1); assert_eq!(x, x); x.x;
+ok | let x = N::new(1); let y = N::new(1); let b = x == y; x.x; y.x;
+ok | let x = 1; let y = x.clone(); let z: i64 = y;
+ok | let x = 1.0; let y = x.clone();
+ambiguous-float | let x = 1.0; x.sqrt();
+ambiguous-float | 2.0.sqrt();
+ambiguous-integer | 2.sqrt();
+ambiguous-integer | let x = [1, 2]; x[0].wrapping_add(1);
+ok | let x = [1, 2]; let z: u8 = x[0]; x[0].wrapping_add(1);
+ok | let x = [1, 2]; let y = [3i64, 4]; let b = x == y; x[0].wrapping_add(1);
+ok | let x = [1, 2]; let y = [3i64, 4]; let b = x == y;
+ok | let x = [1, 2]; let y = [3i64, 4]; let b = y == x; x[0].wrapping_add(1);
+ok | let x = [1, 2]; let y = [3, 4]; let b = y == x; let z: u8 = x[0];
+ok | let x = [1, 2]; let y = [3, 4]; let b = y == x; let z: u8 = x[0]; let w: u8 = y[0];
+type-mismatch | let x = [1, 2]; let y = [3, 4]; let b = y == x; let z: u8 = x[0]; let w: i8 = y[0];
+type-mismatch | let x = [1, 2]; let y = [3, 4, 5]; let b = y == x;
+type-mismatch | let x = [1.0, 2.0]; let y = [3, 4]; let b = y == x;
+ok | let x = [1, 2]; let b = x < [1, 3];
+type-mismatch | let x: f64 = 1;
+type-mismatch | let x: f64 = 1.0 + 1;
+ok | let x = 1.0 as i32;
+ok | let x = 1 as f64;
+literal-out-of-range | let x = 3000000000 as f64;
+bad-cast | let x = true as f64;
+bad-cast | let x = 1.0 as bool;
+literal-out-of-range | let x = 1.5f64 as u8; let y = 1e999;
+literal-out-of-range | let x = 1e999;
+ok | let x = 1.0 % 2.0;
+bad-operator | let x = 1.0 & 2.0;
+bad-operator | let x = !1.0;
+ok | let x = -1.0;
+bad-operator | let x = 1 << 1.0;
+bad-operator | let x = 1.0 << 1;
+ok | for i in 0..3u8 { let z: u8 = i; }
+ambiguous-integer | for i in 0..3 { i.wrapping_add(1); }
+ok | for i in 0u8..3 { i.wrapping_add(1); }
+ok | for i in 0..3 { let z: u8 = i; i.wrapping_add(1); }
+bad-loop | for i in 0.0..3.0 { }
+bad-loop | for i in true..false { }
+literal-out-of-range | for i in 0..256 { let z: u8 = i; }
+ok | for i in 0..=255 { let z: u8 = i; }
+literal-out-of-range | for i in 0u8..256 { }
+type-mismatch | for i in 0u8..3u16 { }
+missing-mut | for i in 0..3 { i = 5; }
+ok | for mut i in 0..3 { i = 5; }
+type-mismatch | for i in 0..3 { 5 }
+ok | for i in 0..3 { continue; }
+break-with-value | for i in 0..3 { break 5; }
+no-value | for i in return..3 { }
+syntax | for i in 0..return { }
+ok | for x in [1,2,3] { let z: u8 = x; }
+ok | let a = [1,2,3]; for x in a { let z: u8 = x; } a[0];
+use-after-move | let a = [N::new(1)]; for x in a { } a[0].x;
+ok | let mut a = [1,2,3]; for x in a { a[0] = x; }
+not-constant | let n = 5; let a = [0; n];
+ok | let a = [0; 2 + 1];
+ok | let a = [0; { 3 }];
+type-mismatch | let a = [0; 3u32];
+unknown-type | let a = []; 
+ok | let a: [i32; 0] = [];
+type-mismatch | let a: [i32; 2] = [1, 2, 3];
+type-mismatch | let a = [1, true];
+type-mismatch | let a = [1, 2u8]; let b: i32 = a[0];
+type-mismatch | let a = [1, 2]; a[0u8];
+type-mismatch | let a = [1, 2]; let i = 0; a[i]; let j: i32 = i;
+ok | let a = [1, 2]; let i = 0; a[i]; let j: usize = i;
+ok | let i; let a = [1,2]; i = 0; a[i];
+type-mismatch | let a = [1,2]; let i = 0i32; a[i];
+no-value | let a = [1,2]; a[return];
+no-value | let a = [1,2]; a[{return}];
+ok | let a; a = [1,2]; a[0];
+unknown-type | let a; a[0]; a = [1,2];
+unknown-field | (5).x;
+bad-operator | let x = 5; x[0];
+unknown-type | let x; x.y; x = C{x:1,y:1};
+no-value | let x = return; x.y;
+missing-field | C { x: 1 };
+unknown-field | C { x: 1, y: 2, z: 3 };
+duplicate-name | C { x: 1, x: 2, y: 3 };
+ok | C { x: return, y: 1 };
+type-mismatch | let x: i32 = C { x: return, y: 1 };
+ok | fn t() -> i32 { C { x: return 1, y: 1 }; }
+ok | fn t() -> i32 { [return 1]; }
+ok | fn t() -> i32 { [1; { 3 }]; return 1 }
+syntax | if C{x:1,y:1} == C{x:1,y:1} { }
+ok | if (C{x:1,y:1}) == (C{x:1,y:1}) { }
+ok | if (C{x:1,y:1}).x == 1 { }
+syntax | if cond() == C{x:1,y:1}.x == 1 { }
+unknown-field | let x = C{x:1,y:1}; x.foo;
+unknown-field | let x = C{x:1,y:1}; x.get;
+unknown-method | let x = C{x:1,y:1}; x.x();
+ok | let x = C{x:1,y:1}; C::get(&x);
+unknown-method | let x = C{x:1,y:1}; x.new();
+unknown-method | let x = N{x:1,y:1}; x.new();
+borrow-conflict | let mut x = C{x:1,y:1}; x.add(1); C::add(&mut x, x.x);
+ok | C{x:1,y:1}.add(1);
+rust unsupported | C{x:1,y:1}.x = 5;
+missing-mut | let x = C{x:1,y:1}; x.add(1);
+unknown-method | let x = N{x:1,y:1}; x.clone();
+rust unknown-method | fn t(r: &N) { r.clone(); }
+unknown-method | fn t(r: &N) -> N { r.clone() }
+unknown-method | fn t(r: &mut N) -> N { r.clone() }
+ok | fn t(r: &N2) -> N2 { r.clone() }
+ok | fn t(r: &mut N2) -> N2 { r.clone() }
+ok | fn t(r: &i32) -> i32 { r.clone() }
+ok | fn t(r: &i32) -> i32 { r + 1 }
+type-mismatch | fn t(r: &i32) -> bool { r == 1 }
+ok | fn t(r: &i32) -> bool { *r == 1 }
+ok | fn t(r: &i32, s: &i32) -> bool { r == s }
+ok | fn t(r: &i32, s: &i32) -> bool { r < s }
+ok | fn t(r: &mut i32, s: &i32) -> bool { r == s }
+type-mismatch | fn t(r: &mut i32, s: &i32) -> bool { r < s }
+ok | fn t(r: &mut i32, s: &mut i32) -> bool { r < s }
+ok | fn t(r: &i32, s: &mut i32) -> bool { r == s }
+ok | fn t(r: &N, s: &N) -> bool { r == s }
+ok | fn t(r: &N, s: &N) -> bool { *r == *s }
+ok | fn t(r: &N, s: N) -> bool { *r == s }
+type-mismatch | fn t(r: &N, s: N) -> bool { r == s }
+ok | fn t(r: &mut N) { r.add(1); r.x = 5; *r = N::new(1); }
+ok | fn t(r: &mut N) { mutn(r, 1); mutn(r, 2); refn(r, 1); r.x; }
+missing-mut | fn t(r: &mut N) { mutn(&mut r, 1); }
+ok | fn t(mut r: &mut N) { mutn(&mut r, 1); }
+ok | fn t(r: &mut N) { mutn(&mut *r, 1); refn(&*r, 1); refn(&r, 1); }
+type-mismatch | fn t(r: &N) { refn(&r, 1); mutn(r, 1); }
+immutable-reference | fn t(r: &N) { r.add(1); }
+move-out-of-reference | fn t(r: &N) { r.eat(); }
+ok | fn t(r: &C) { r.eat(); let q = *r; }
+ok | fn t(r: &[i32; 3]) { sl(r); r.len(); r[0]; arr(r); }
+type-mismatch | fn t(r: &[i32]) { arr(r); }
+ok | fn t(r: &mut [i32]) { r[0] = 1; r[1] += r[0]; slm(r); sl(r); slm(r); let n = r.len(); }
+ok | fn t(r: &mut [i32]) { slm(&mut *r); }
+ok | fn t(r: &mut i32, b: bool) { *r += 1; *r = if b { 1 } else { *r }; println!("{} {}", r, *r); }
+missing-mut | fn t(a: [i32; 3]) { a[0] = 1; }
+ok | fn t(mut a: [i32; 3]) { a[0] = 1; slm(&mut a); sl(&a); sl(&[1,2]); slm(&mut [1,2]); }
+type-mismatch | fn t(mut a: [i32; 3]) { sl(&a[0]); }
+ok | rm(&5, &mut 5); mi(&mut (1 + 2));
+borrow-conflict | let mut p = [C{x:1,y:1}; 3]; p[0].x = 1; p[1].add(1); p[2] = C{x:1,y:1}; mutc(&mut p[0], p[1].x);
+ok | let mut p = [N::new(1), N::new(1)]; p[0].x = 1; p[1].add(1); p[0] = N::new(1); let b = p[0].x + p[1].get(); let z = p[0].x.clone();
+borrow-conflict | let mut p = [[1,2],[3,4]]; p[0] = p[1]; sl(&p[0]); slm(&mut p[1]); let q = p[0]; let z = p == p; sls(&mut p[0], &p[1]);
+ok | let a = 1_e3; let b = 1e3_; let c = 1.0_f64; let d = 1_f64; let e = 2.;
+rust bad-literal | let a = 1e_3;
+rust bad-literal | let a = 1.5e+_3;
+bad-literal | let a = 1.0u8;
+ok | let a = 1e3f64; let b = 0.5E-3;
+ok | let a = 0x1f64;
+recursive-type | struct A { a: A } fn t() {}
+recursive-type | struct A { a: [A; 0] } fn t() {}
+ok | struct A {} fn t() { let a = A {}; let b = a; }
+ok | struct A { x: i32, } fn t() { let a = A { x: 1, }; let A = 5; }
+duplicate-name | struct A { x: i32, x: i32 } fn t() {}
+ok | #[derive(Clone)] #[derive(Copy)] struct A { x: i32 } fn t() {}
+duplicate-name | #[derive(Clone, Clone)] struct A { x: i32 } fn t() {}
+bad-derive | #[derive(Copy)] struct A { x: i32 } fn t() {}
+ok | #[derive()] struct A { x: i32 } fn t() {}
+bad-derive | #[derive(Clone, Copy)] struct A { x: N } fn t() {}
+bad-derive | #[derive(PartialEq)] struct B { x: i32 } #[derive(Clone)] struct A { x: B } fn t() {}
+bad-derive | struct B { x: i32 } #[derive(PartialEq)] struct A { x: B } fn t() {}
+bad-derive | struct B { x: i32 } #[derive(Debug)] struct A { x: B } fn t() {}
+rust unsupported | struct A { x: i32 } fn A() {} fn t() {}
+rust unsupported | struct A { x: i32 } const A: i32 = 5; fn t() { let b = A; let c = A { x: 1 }; }
+reserved-name | const K: i32 = 5; fn t() { let K = 5; }
+reserved-name | const K: i32 = 5; fn t(K: i32) { }
+invalid-assignment | const K: i32 = 5; fn t() { K = 5; }
+ok | const K: i32 = 5; fn t() { mi(&mut K); ri(&K); }
+recursive-constant | const K: i32 = L + 1; const L: i32 = K; fn t() { }
+constant-overflow | const K: i32 = 2147483647 + 1; fn t() { }
+constant-overflow | const K: i32 = 1 / 0; fn t() { }
+constant-overflow | const K: u8 = 1 << 8; fn t() { }
+constant-overflow | const K: i32 = -i32::MIN; fn t() { }
+ok | const K: f64 = 1.0 / 3.0 * 2.0 - 5.5 % 2.0; const L: i32 = K as i32; const M: bool = K < 1.0 && L == 3; fn t() { }
+not-constant | const K: f64 = 1.0; const L: f64 = K.sqrt(); fn t() { }
+ok | const K: f64 = 1.0; const L: f64 = K.floor(); fn t() { }
+ok | const K: i32 = 7i32.wrapping_add(i32::MAX); fn t() { }
+ok | const K: i32 = if 1 < 2 { 5 } else { 6 }; fn t() { }
+ok | const K: i32 = if 1 < 2 { 5 } else { 6 / 0 }; fn t() { }
+ok | const K: bool = false && 1 / 0 == 1; fn t() { }
+ok | const K: i32 = { 5 }; fn t() { }
+syntax | const K: i32 = 5 fn t() { }
+missing-type | const K = 5; fn t() { }
+ok | const K: usize = 3; fn t(a: [i32; K]) { let b: [i32; K + 1] = [0; K + 1]; let c = [0; K * 2]; arr(&a); }
+type-mismatch | const K: i32 = 3; fn t(a: [i32; K]) { }
+ok | struct A { x: i32 } impl A { const Z: i32 = 5; fn f(&self) -> i32 { Self::Z + A::Z } fn g() -> Self { Self { x: Self::Z } } } fn t() { A::g().f(); A::Z; }
+duplicate-name | struct A { x: i32 } impl A { fn f(&self) {} } impl A { fn f(&self) {} } fn t() { }
+ok | struct A { f: i32 } impl A { fn f(&self) -> i32 { self.f } } fn t() { A { f: 1 }.f(); }
+expected-item | struct A { f: i32 }; fn t() { }
+missing-lifetime | struct A { f: &i32 } fn t() { }
+ok | struct A { pub f: i32, /// doc\N g: i32 } fn t() { }
+doc-comment | struct A { f: i32, /// doc\N } fn t() { }
+rust unsupported | struct A { f: i32 } impl A { fn f(self: Self) {} } fn t() { }
+ok | struct A { f: i32 } impl A { fn clone(&self) -> i32 { 5 } } fn t() { let a: i32 = A { f: 1 }.clone(); }
+ok | #[derive(Clone)] struct A { f: i32 } impl A { fn clone(&self) -> i32 { 5 } } fn t() { let a: i32 = A { f: 1 }.clone(); }
+wrong-argument-count | #[derive(Clone)] struct A { f: i32 } impl A { fn clone(self, x: i32) -> i32 { 5 } } fn t() { let a: A = A { f: 1 }.clone(); }
+reserved-name | struct i32 { a: u8 } fn t() { }
+rust reserved-name | struct Vec { a: u8 } fn t() { let v = Vec { a: 1 }; }
+ok | fn t() -> bool { let a = 5; let b = &a == &a; b }
+ok | fn t(a: i32, b: i32) { let C { x, y } = C { x: 1, y: 2 }; }
+ok | fn t() { let x = C { x: 1, y: 2, }.x; if x == 1 { } }
+ok | fn t(r: &mut C) { *r = C { x: r.y, y: r.x }; r.x += r.y; *r = r.with(1); }
+ok | fn t() { let mut x = C { x: 1, y: 2 }; x = { x.x = 5; x }; }
+ok | fn t(r: &[C]) { let s = r[0]; let y = r[1].x; r[0].eat(); r[0].get(); }
+move-out-of-reference | fn t(r: &[N]) { r[0].eat(); }
+ok | fn t(r: &mut [N], s: &mut N) { r[0].add(1); *s = N::new(1); r[0] = N::new(1); }
+use-after-move | fn t(r: &mut [N], s: N) { r[0] = s; let q = s; }
+ok | fn t(r: &C) -> i32 { if cond() { r.x } else { (*r).y } }
+ok | fn t(r: &i32) -> i32 { let x: i32 = *r; -*r + *r * 2 }
+bad-cast | fn t(r: &i32) { let q = r as i32; }
+ok | fn t(r: &mut i32) { ri(r); rr(r, r); }
+borrow-conflict | fn t(r: &mut i32) { mm(r, r); }
+borrow-conflict | fn t(r: &mut i32) { rm(r, r); }
+borrow-conflict | fn t(r: &mut i32) { mr(r, r); }
+ok | fn t(r: &mut W) { mm(&mut r.a.x, &mut r.a.y); mm(&mut r.a.x, &mut r.b.x); r.a.x += r.b.y; }
+ok | fn t(r: &mut W) { r.add(r.a.x); r.a.x = r.inc(); }
+borrow-conflict | fn t(r: &mut W) { mm(&mut r.a.x, &mut r.arr[0]); mm(&mut r.arr[1], &mut r.arr[0]); }
+move-out-of-reference | fn t(r: &mut W) { eatn2(r.a); }
+ok | fn t(r: &mut W) { let x = r.a.clone(); r.a = x; r.b = N2 { x: 1, y: 2 }; }
+ok | fn t() { let x: C; x = C { x: 1, y: 1 }; x.x; }
+ok | fn t() { let x; if cond() { x = N::new(1); } else { x = N::new(2); } eatn(x); }
+ok | fn t() { let x: N; loop { x = N::new(1); break; } eatn(x); }
+missing-mut | fn t() { let x: N; while cond() { x = N::new(1); } }
+use-after-move | fn t() { let n = N::new(1); let a = C { x: eatn(n), y: 1 }; n.x; }
+use-after-move | fn t() { let mut a = [N::new(1), N::new(2)]; a[1] = N::new(3); let b = a; a[0] = N::new(1); }
+use-after-move | fn t() { let mut a = [N::new(1), N::new(2)]; let b = a; a[0].x = 5; }
+ok | fn t() { let mut a = [N::new(1), N::new(2)]; let b = a; a = [N::new(1), N::new(2)]; a[0].x = 5; }
+use-after-move | fn t() { let n = N::new(1); let b = if cond() { n } else { N::new(2) }; n.x; }
+ok | fn t() -> N { let n = N::new(1); return n; n.x; }
+use-after-move | fn t() { let n = N::new(1); let m = { n }; let k = (m); k.x; m.x; }
+use-after-move | fn t() { let n = N::new(1); (n).x; {n}.x; n.x; }
+ok | fn t() { let n = N::new(1); let mut i = 0; while i < 5 { if i == 3 { eatn(n); break; } i += 1; } }
+use-after-move | fn t() { let n = N::new(1); let mut i = 0; while i < 5 { if i == 3 { eatn(n); } i += 1; } }
+ok | fn t() { let n = N::new(1); loop { loop { eatn(n); break; } break; } }
+use-after-move | fn t() { let n = N::new(1); loop { loop { eatn(n); break; } } }
+ok | fn t() { let mut n = N::new(1); loop { loop { eatn(n); break; } n = N::new(1); } }
+ok | const A: u8 = 255; const M: bool = A == 255 || A + 1 == 0;
+ok | const M: i32 = if true { 1 } else { 1 / 0 };
+ok | const M: bool = false && 1 / 1 == 0;
+constant-overflow | const M: bool = true && 1 / 0 == 0;
+constant-overflow | const M: i32 = if false { 1 } else { 1 / 0 };
+ok | <i32>::wrapping_add(1, 2);
+ok | id(-4).abs();
+ok | 2.0f64.powi(2);
+ok | 2i32.wrapping_shl(2);
+unknown-method | 2.0f64.sqrtt();
+unknown-method | 2.0f64.wrapping_add(2.0);

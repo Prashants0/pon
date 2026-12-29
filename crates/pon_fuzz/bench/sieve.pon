@@ -1,0 +1,26 @@
+// The sieve of Eratosthenes over a local array, many times.
+fn sieve(limit: usize) -> u32 {
+    let mut composite = [false; 200_000];
+    let mut count = 0;
+    let mut i = 2;
+    while i < limit {
+        if !composite[i] {
+            count += 1;
+            let mut j = i * i;
+            while j < limit {
+                composite[j] = true;
+                j += i;
+            }
+        }
+        i += 1;
+    }
+    count
+}
+
+fn main() {
+    let mut total = 0;
+    for round in 0..150 {
+        total += sieve(200_000 - round);
+    }
+    println!("{}", total);
+}

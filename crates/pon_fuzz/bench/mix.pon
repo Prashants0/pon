@@ -1,0 +1,18 @@
+fn next(x0: u64) -> u64 {
+    let mut x = x0;
+    x ^= x << 13;
+    x ^= x >> 7;
+    x ^= x << 17;
+    x
+}
+fn main() {
+    let mut x: u64 = 88172645463325252;
+    let mut sum: u64 = 0;
+    let mut i: u32 = 0;
+    while i < 150000000 {
+        x = next(x);
+        sum = sum.wrapping_add(x.wrapping_mul(2685821657736338717));
+        i += 1;
+    }
+    println!("{}", sum);
+}

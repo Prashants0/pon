@@ -1,0 +1,301 @@
+//! Values that patterns take apart, and those they are made of.
+//!
+//! As in rustc, the arms of a `match` are a chain: each can be reached from the one before,
+//! whatever that one looks for. Looking for something reads only those parts that decide it,
+//! and binding a name copies, moves or borrows the part it stands for.
+use super::*;
+use crate::check::children;
+use crate::types::Kind as T;
+
+/// A place that a pattern is about.
+#[derive(Clone)]
+struct Spot {
+    place: Place,
+    /// The place is already what this reference leads to, as the quick walk has it.
+    behind: bool,
+}
+
+impl Flow<'_, '_, '_> {
+    pub(super) fn part_type(&self, t: Tv, i: u32) -> Tv {
+        let ty = match self.tt.as_struct(t) {
+            None if let Some(d) = self.tt.get(t).filter(|d| matches!(d.kind, T::Array | T::Slice)) => Some(if i < MIDDLE { d.elem } else if i < SPAN { t } else { ERR }),
+            Some(s) => self.tt.fields_of(s).get(i as usize).map(|f| f.ty),
+            None => self.tt.get(t).and_then(|d| self.tt.parts_of(d).get(i as usize).copied()),
+        };
+        self.tt.vars.settle(ty.unwrap_or(ERR))
+    }
+
+    /// `x?`: what is not a value is returned.
+    pub(super) fn attempt(&mut self, id: u32, n: Node) -> Val {
+        let (from, at) = (self.c.ty(n.a), (n.start, n.end));
+        let value = self.value(n.a);
+        self.uses(value, at);
+        let (back, on) = (self.label(), self.label());
+        self.end([back, on]);
+        self.place(back);
+        let mut out = NO;
+        if self.tt.kind(from) == Some(T::Result) && !self.dead {
+            // The error is the last part of the result.
+            let (error, ret) = (self.part_val(from, 1, value), self.ret);
+            let t = self.part_type(from, 1);
+            if n.b != NONE {
+                // It becomes the error of the function first.
+                let (d, scope) = (n.c, self.scope.len());
+                if self.full { let to = self.held[d as usize]; self.hand_over(error, to, t, at); }
+                if self.path_of[d as usize] != NONE { self.event(Event::Set(self.path_of[d as usize])) }
+                if self.full { self.scope.push(d) }
+                let made = self.value(n.b);
+                if made != NO {
+                    out = self.fresh(ret.1, NONE);
+                    self.defines(out);
+                    let (to, t) = (self.part_val(ret.1, 1, out), self.part_type(ret.1, 1));
+                    self.relate(made, to, t, false, at);
+                }
+                self.scope.truncate(scope);
+            } else if error != NO {
+                out = self.fresh(ret.1, NONE);
+                self.defines(out);
+                let to = self.part_val(ret.1, 1, out);
+                self.relate(error, to, t, false, at);
+            }
+        }
+        self.leave(out, at);
+        self.place(on);
+        if !self.full || self.dead { return NO }
+        let t = self.c.ty(id);
+        let r = self.fresh(t, NONE);
+        let value = self.part_val(from, 0, value);
+        self.hand_over(value, r, t, at);
+        r
+    }
+
+    // -------------------------------------------- Patterns
+
+    /// The value that patterns are about. A place is not used by this alone.
+    fn subject(&mut self, id: u32) -> Spot {
+        let ty = self.c.ty(id);
+        let place = self.find(id, false);
+        // It must have got a value at some time.
+        if self.c.decls.get(place.root as usize).is_some_and(|d| !d.init) { self.need(&place, self.span(id)) }
+        Spot { behind: !self.full && self.tt.is_ref(ty) && !self.is_place(id), place: Place { ty, ..place } }
+    }
+    /// What `refs` references lead to.
+    fn follow(&mut self, s: &Spot, refs: u32) -> Spot {
+        let mut s = s.clone();
+        for _ in 0..refs {
+            if std::mem::replace(&mut s.behind, false) {
+                s.place.shared |= self.tt.kind(s.place.ty) == Some(T::Ref);
+                s.place.ty = self.behind_type(s.place.ty);
+            } else { self.into_target(&mut s.place) }
+        }
+        s
+    }
+    fn inside(&mut self, s: &Spot, i: u32) -> Spot {
+        let mut place = s.place.clone();
+        if self.tt.kind(place.ty).is_some_and(|k| matches!(k, T::Array | T::Slice)) { self.into_list(&mut place, i) } else { self.into_part(&mut place, i) }
+        Spot { place, behind: false }
+    }
+    /// Read what decides whether the pattern fits.
+    fn test(&mut self, id: u32, s: &Spot) {
+        if self.dead { return }
+        let p = self.p.pats[id as usize];
+        let refs = self.c.pats[id as usize].refs;
+        match p.kind {
+            P::Err | P::Wild | P::Rest | P::Path => {}
+            P::Bind => { let sub = self.p.extra[p.a as usize + 3]; if sub != NONE { self.test(sub, s) } }
+            P::Value | P::Range => { let s = self.follow(s, refs); self.read(&s, (p.start, p.end)) }
+            P::Ref => { let s = self.follow(s, refs); self.test(p.a, &s) }
+            P::Or => for i in 0..p.b { self.test(self.p.extra[(p.a + i) as usize], s) },
+            P::Tuple | P::Variant | P::Struct => {
+                let s = self.follow(s, refs);
+                if p.kind != P::Tuple && p.c != NONE { self.read(&s, (p.start, p.end)) }
+                for (i, q) in children(self.p, self.tt, &p, s.place.ty) { let s = self.inside(&s, i); self.test(q, &s) }
+            }
+            P::List => {
+                let s = self.follow(s, refs);
+                // How long it is.
+                if self.tt.kind(s.place.ty) == Some(T::Slice) { self.read(&s, (p.start, p.end)) }
+                for (i, q) in children(self.p, self.tt, &p, s.place.ty) { let s = self.inside(&s, i); self.test(q, &s) }
+            }
+        }
+    }
+    fn read(&mut self, s: &Spot, at: (u32, u32)) {
+        self.need(&s.place, at);
+        self.access(Access::Read, &s.place, at);
+        self.touch(&s.place, at);
+    }
+
+    /// The variables that a pattern binds.
+    fn names(&self, id: u32, out: &mut Vec<u32>) {
+        let p = self.p.pats[id as usize];
+        let (first, step) = if p.kind == P::Struct { (3, 4) } else { (0, 1) };
+        match p.kind {
+            P::Bind => { out.push(p.b); let sub = self.p.extra[p.a as usize + 3]; if sub != NONE { self.names(sub, out) } }
+            P::Ref => self.names(p.a, out),
+            P::Or | P::Struct | P::Tuple | P::Variant | P::List => for i in 0..p.b { self.names(self.p.extra[(p.a + first + i * step) as usize], out) },
+            _ => {}
+        }
+    }
+    /// Give the names in a pattern that fits their values. `look`: only for the condition of an
+    /// arm, for which everything stays where it is.
+    fn bind(&mut self, id: u32, s: &Spot, look: bool) {
+        if self.dead { return }
+        let p = self.p.pats[id as usize];
+        let refs = self.c.pats[id as usize].refs;
+        match p.kind {
+            P::Err | P::Wild | P::Rest | P::Path | P::Value | P::Range => {}
+            P::Ref => { let s = self.follow(s, refs); self.bind(p.a, &s, look) }
+            P::Or if { let mut names = vec![]; self.names(id, &mut names); !names.is_empty() } => {
+                let join = self.label();
+                let base = self.scope.len();
+                let mut names = vec![];
+                for i in 0..p.b {
+                    let (this, other) = (self.label(), self.label());
+                    self.end([this, if i + 1 < p.b { other } else { NONE }]);
+                    self.place(this);
+                    self.scope.truncate(base);
+                    self.bind(self.p.extra[(p.a + i) as usize], s, look);
+                    if i == 0 { names = self.scope[base..].to_vec() }
+                    self.jump(join);
+                    self.place(other);
+                }
+                self.scope.truncate(base);
+                self.scope.extend(names);
+                self.place(join);
+            }
+            P::Or => {}
+            P::Tuple | P::Variant | P::Struct | P::List => {
+                let s = self.follow(s, refs);
+                if self.full && !look { self.said(says::PATTERN | id, s.place.ty, s.place.val, (p.start, p.end)) }
+                for (i, q) in children(self.p, self.tt, &p, s.place.ty) { let s = self.inside(&s, i); self.bind(q, &s, look) }
+            }
+            P::Bind => {
+                let sub = self.p.extra[p.a as usize + 3];
+                // What is copied out of it comes before the whole is moved.
+                if sub != NONE { self.bind(sub, s, look) }
+                self.bind_name(&p, s, look);
+            }
+        }
+    }
+    fn bind_name(&mut self, p: &Pat, s: &Spot, look: bool) {
+        let (d, at) = (p.b, (p.start, p.end));
+        let mut whole = s.clone();
+        if s.place.steps.last().is_some_and(|i| i >> 28 == SPAN >> 28) {
+            // Part of an array: its type is that of the name, or what that refers to.
+            let t = self.tt.vars.settle(self.c.decls[d as usize].ty);
+            whole.place.ty = if p.flags & (BY_REFERENCE | IMPLICIT) != 0 { self.behind_type(t) } else { t };
+        }
+        let s = &whole;
+        let to = if self.full { self.held[d as usize] } else { NO };
+        if p.flags & (BY_REFERENCE | IMPLICIT) != 0 {
+            let change = !look && self.tt.kind(self.tt.vars.settle(self.c.decls[d as usize].ty)) == Some(T::RefMut);
+            self.need(&s.place, at);
+            if change { self.writable(&s.place, at) }
+            self.access(if change { Access::Borrow } else { Access::Read }, &s.place, at);
+            if to != NO { self.lend(&s.place, if change { Kind::Mut } else { Kind::Shared }, at, to); } else { self.clash = true }
+        } else {
+            let t = s.place.ty;
+            let r = if look { self.copy(&s.place, t, at) } else { self.take_at(&s.place, t, at, false) };
+            self.hand_over(r, to, t, at);
+        }
+        let path = self.path_of[d as usize];
+        if path != NONE { self.event(Event::Set(path)) }
+        if self.full { self.scope.push(d) }
+    }
+
+    pub(super) fn match_expr(&mut self, id: u32, n: Node) -> Val {
+        let t = self.c.ty(id);
+        let value = self.fresh(t, NONE);
+        let s = self.subject(n.a);
+        let join = self.label();
+        for i in 0..n.c {
+            let [p, guard, body] = [0, 1, 2].map(|k| self.p.extra[(n.b + 3 * i + k) as usize]);
+            let base = self.scope.len();
+            self.test(p, &s);
+            let (arm, next) = (self.label(), self.label());
+            self.end([arm, next]);
+            self.place(arm);
+            let mut all = vec![];
+            let mut more = vec![];
+            if guard != NONE {
+                let held = self.borrows.len();
+                let at = self.span(guard);
+                // Nor may what the patterns look at be changed.
+                let place = s.place.clone();
+                self.borrow(place, Kind::Shared, self.span(n.a));
+                self.bind(p, &s, true);
+                let mut names = vec![];
+                self.names(p, &mut names);
+                let outer = self.guarded.len();
+                self.guarded.extend(names);
+                let names = self.scope.len();
+                let (yes, no) = (self.label(), self.label());
+                self.condition(guard, yes, no);
+                self.guarded.truncate(outer);
+                all = self.scope[base..].to_vec();
+                more = self.scope.split_off(names);
+                self.place(no);
+                self.use_from(held, at);
+                self.jump(next);
+                self.place(yes);
+                self.use_from(held, at);
+                self.borrows.truncate(held);
+                self.unwind(base);
+            }
+            self.bind(p, &s, false);
+            self.scope.append(&mut more);
+            self.one_of(body, value, t);
+            self.unwind(base);
+            self.jump(join);
+            self.place(next);
+            if guard != NONE {
+                self.scope.append(&mut all);
+                self.unwind(base);
+            }
+        }
+        // One of them fits.
+        self.end([NONE; 2]);
+        self.place(join);
+        value
+    }
+
+    /// `let p = x` as a condition.
+    pub(super) fn fits(&mut self, n: Node, yes: u32, no: u32) {
+        let s = self.subject(n.b);
+        self.test(n.a, &s);
+        let bind = self.label();
+        self.end([bind, no]);
+        self.place(bind);
+        self.bind(n.a, &s, false);
+        self.jump(yes);
+    }
+
+    /// `let p = x;`
+    pub(super) fn unpack(&mut self, id: u32) {
+        let n = self.node(id);
+        let base = self.scope.len();
+        let outer = std::mem::take(&mut self.lasting);
+        let [p, ty] = [0, 1].map(|k| self.p.extra[(n.a + k) as usize]);
+        let s = self.subject(n.b);
+        if n.flags & HELD != 0 && s.place.root != NONE && let Some(i) = self.scope.iter().rposition(|r| *r == s.place.root) && i >= base {
+            self.lasting.push(self.scope.remove(i));
+        }
+        if n.op == BIG_TY { self.typed(ty, s.place.ty, s.place.val, self.span(n.b)); }
+        self.test(p, &s);
+        if n.c != NONE {
+            let (fits, other) = (self.label(), self.label());
+            self.end([fits, other]);
+            self.place(other);
+            let inner = self.scope.len();
+            self.value(n.c);
+            self.unwind(inner);
+            self.end([NONE; 2]);
+            self.place(fits);
+        }
+        let from = self.scope.len();
+        self.bind(p, &s, false);
+        let names = self.scope.split_off(from);
+        self.keep_lasting(base, outer);
+        if n.flags & APART != 0 && let Some(i) = self.scope.iter().rposition(|r| *r == s.place.root) { self.scope.splice(i + 1..i + 1, names); } else { self.scope.extend(names) }
+    }
+}

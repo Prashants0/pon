@@ -1,0 +1,214 @@
+//! Nothing may panic, hang or overflow the stack, whatever the input.
+mod common;
+use common::*;
+use std::time::{Duration, Instant};
+
+fn programs() -> Vec<&'static str> {
+    include_str!("programs.txt").split("//#").skip(1).map(|p| p.split_once('\n').unwrap().1).collect()
+}
+
+struct Rng(u64);
+impl Rng {
+    fn below(&mut self, n: usize) -> usize {
+        self.0 = self.0.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        ((self.0 >> 33) % n.max(1) as u64) as usize
+    }
+}
+
+/// Prints the program if the compiler panics on it.
+struct Culprit<'a>(&'a str);
+impl Drop for Culprit<'_> {
+    fn drop(&mut self) { if std::thread::panicking() { eprintln!("---- the program:\n{}", self.0.chars().take(5000).collect::<String>()) } }
+}
+
+/// `compile` also checks diagnostic ranges and the IR.
+fn survive(src: &str) {
+    let _culprit = Culprit(src);
+    let _ = compile(src);
+}
+
+/// Lower the text as one function, without `scan` having vetted it.
+fn survive_unscanned(src: &str) {
+    let _culprit = Culprit(src);
+    let item = pon_front::Item {
+        name: "f".into(), sig: pon_front::Sig::Fn(pon_front::FnSig::default()),
+        start: 0, end: src.len() as u32, line: 1, col: 0, is_test: false, expects: Default::default(), testing: false, within: None,
+    };
+    let mut sigs = pon_front::Sigs::new();
+    assert!(pon_front::lower_fn(src, &item, &sigs).is_err(), "the name is not interned");
+    sigs.intern("f");
+    if let Err(d) = pon_front::lower_fn(src, &item, &sigs) { for d in &d { check_diag(src, d) } }
+}
+
+/// What something costs: the time that passes, or that of the processor if that is less, as on a busy computer.
+struct Clock(Instant, Duration);
+impl Clock {
+    fn start() -> Clock { Clock(Instant::now(), Clock::processor()) }
+    fn elapsed(&self) -> Duration { self.0.elapsed().min(Clock::processor() - self.1) }
+    /// Of this whole process.
+    fn processor() -> Duration {
+        unsafe extern "C" { fn clock_gettime_nsec_np(clock: u32) -> u64; }
+        const PROCESS_CPUTIME: u32 = 12;
+        Duration::from_nanos(unsafe { clock_gettime_nsec_np(PROCESS_CPUTIME) })
+    }
+}
+
+#[test]
+fn truncated_programs() {
+    for p in programs() {
+        for i in (0..p.len()).filter(|&i| p.is_char_boundary(i)) {
+            survive(&p[..i]);
+            survive(&p[i..]);
+            survive_unscanned(&p[..i]);
+            // Closed again, so that `lower_fn` sees it too.
+            survive(&format!("{}}}", &p[..i]));
+        }
+    }
+}
+
+#[test]
+fn mutated_programs() {
+    let words = [
+        "{", "}", "(", ")", "[", "]", "<", ">", ";", ":", ",", ".", "..", "::", "=", "==", "<-", "->", "=>", "+", "-", "!", "&", "|",
+        "&&", "||", "<<", ">>=", "as", "as u8", "if", "else", "while", "loop", "break", "continue", "return", "let", "mut", "fn", "x",
+        "_", "1", "1u8", "0x", "1.5", "99999999999999999999", "2147483648", "\"", "\"{\"", "'", "'a", "'a'", "\\", "//", "///", "//!", "/*", "*/", "#",
+        "#[test]", "println!", "println!(\"{}\")", "assert!", "assert_eq!(1,", "panic!()", "é", "\u{202E}", "\0", "\r", "\n", "r#\"", "b'", "struct",
+        "i32", "bool", "()", "true", "?", "@", "$", "~", "`",
+        "struct S { x: i32 }", "struct S", "impl S {", "impl", "const N: i32 = 1;", "const", "#[derive(Clone, Copy)]", "Self", "self", "&self", "&mut ", ".x", ".0", ".len()", ".clone()",
+        "[1, 2]", "[0; 3]", "[i32; 2]", "&[i32]", "[0]", "for i in 0..3 {", "in", "..=", "f64", "1e9", "2.", "f64::MAX", "i32::MIN", "{:?}", "{:.2}", ".sqrt()", "S { x: 1 }", "S::new", "usize",
+    ];
+    let mut r = Rng(std::env::var("PON_FUZZ_SEED").ok().and_then(|s| s.parse().ok()).unwrap_or(1));
+    let programs = programs();
+    for _ in 0..40_000 {
+        let mut s = programs[r.below(programs.len())].to_string();
+        for _ in 0..1 + r.below(4) {
+            let mut at = |s: &str| { let mut i = r.below(s.len() + 1); while !s.is_char_boundary(i) { i -= 1 } i };
+            let (a, b) = (at(&s), at(&s));
+            match r.below(4) {
+                0 => s.insert_str(a, words[r.below(words.len())]),
+                1 => s.insert_str(a, &format!(" {} ", words[r.below(words.len())])),
+                2 => { let b = (a.min(b) + 12).min(a.max(b)); if s.is_char_boundary(b) { s.replace_range(a.min(b)..b, "") } }
+                _ => { let t = s[a.min(b)..a.max(b)].to_string(); if t.len() < 60 { s.insert_str(a, &t) } }
+            }
+        }
+        survive(&s);
+        survive_unscanned(&s);
+    }
+}
+
+#[test]
+fn random_words() {
+    let words = [
+        "{ ", "} ", "( ", ") ", "; ", "x ", "x ", "1 ", "+ ", "- ", "= ", "== ", "&& ", "if ", "else ", "while ", "loop ", "break ", "return ",
+        "let ", "mut ", ": ", "i32 ", "bool ", ", ", "f(", "println!(", "\"{}\"", "\"{x}\"", ".wrapping_add(", "as ", "! ", "true ", "assert!(", "+= ",
+        "for ", "in ", ".. ", "..= ", "[ ", "] ", "& ", "&mut ", ". ", "len() ", "clone() ", "1.5 ", "sqrt() ", "S ", "{ x: ", "f64 ", "const N: i32 = ", "fn g() ", "* ", ":: ", "MAX ",
+    ];
+    let mut r = Rng(2);
+    for _ in 0..60_000 {
+        let n = r.below(30);
+        let body: String = (0..n).map(|_| words[r.below(words.len())]).collect();
+        survive_unscanned(&format!("fn f(x: i32) {{ {body} }}"));
+    }
+}
+
+#[test]
+fn deep_nesting() {
+    // On half the default stack of a thread, in an unoptimised build.
+    std::thread::Builder::new().stack_size(1 << 20).spawn(|| {
+        let n = 100_000;
+        let nested = [
+            ("(", ")"), ("{", "}"), ("-", ""), ("!", ""), ("- -", ""), ("&", ""), ("*", ""), ("if true {", "}"), ("while true {", "}"), ("loop {", "}"),
+            ("if ", " {}"), ("while ", " {}"), ("if true { 1 } else {", "}"), ("if true { 1 } else ", ""), ("if true { 1 } else if true ", ""), ("f(", ")"),
+            ("f(1, ", ")"), ("1 + ", ""), ("1 * 1 + ", ""), ("1 + (", ")"), ("true && ", ""), ("true && (", ")"), ("x = ", ""), ("x += ", ""), ("return ", ""),
+            ("break ", ""), ("println!(\"{}\", ", ")"), ("assert!(", ")"), ("assert_eq!(1, ", ")"), ("let x = {", "}"), ("x[", "]"), ("x.y(", ")"),
+            ("1.wrapping_add(", ")"), ("x::", ""), ("[", "]"), ("/*", "*/"), ("|x| ", ""), ("'a: ", ""), ("return {", "}"), ("break {", "}"), ("(-", ")"),
+            ("for i in 0..1 {", "}"), ("for i in ", " {}"), ("for i in 0..", " {}"), ("[1; ", "]"), ("[1, ", "]"), ("S { x: ", "}"), ("x[1 + ", "]"), ("f(&", ")"), ("f(&mut ", ")"),
+            ("x[0]", ""), ("x.y", ".y"), ("x", "[0]"), ("x", ".clone()"), ("1 as ", ""), ("const N: i32 = ", ";"), ("let x: [", "; 1]"), ("let x: &", ""), ("1. + ", ""), ("*x = ", ""),
+            ("return if true {", "}"), ("x == ", ""), ("1 < ", ""), ("1 << ", ""),
+        ];
+        for (open, close) in nested {
+            for tail in ["1", "", "true"] {
+                let (a, b) = (open.repeat(n), close.repeat(n));
+                for body in [format!("{a}{tail}{b}"), format!("{a}{tail}"), format!("let y = {a}{tail}{b};"), format!("loop {{ {a}{tail}{b} }}")] {
+                    let t = Clock::start();
+                    survive(&format!("fn f(x: i32) {{ {body} }}"));
+                    survive_unscanned(&format!("fn f(x: i32) {{ {body}"));
+                    assert!(t.elapsed() < Duration::from_secs(5), "slow: {open}");
+                }
+            }
+        }
+    }).unwrap().join().unwrap();
+}
+
+#[test]
+fn deepest_accepted_nesting_fits_the_stack() {
+    std::thread::Builder::new().stack_size(1 << 20).spawn(|| {
+        let mut accepted = 0;
+        for (open, close) in [
+            ("(", ")"), ("{", "}"), ("-", ""), ("if c {", "} else { 1 }"), ("if c { 1 } else {", "}"), ("loop { break ", "}"), ("f(c, ", ")"), ("1 + (", ")"),
+            ("(1 + ", ")"), ("{ let y: i32 = ", "; y }"), ("if { x = 1; 1 == ", " } { 1 } else { 2 }"), ("f(c && c || 1 == ", ", 1)"),
+            ("{ println!(\"{}\", ", "); 1 }"), ("{ assert_eq!(1, ", "); 1 }"), ("{ while c { ", "; } 1 }"), ("1i32.wrapping_add(", ")"),
+            ("{ for i in 0..(", ") {} 1 }"), ("{ for i in 0..2 { ", "; } 1 }"), ("[1, ", "][0]"), ("[", "; 2][0]"), ("S { x: ", " }.x"), ("g(&", ")"),
+        ] {
+            let mut best = 0;
+            for n in 0..260 {
+                let src = format!("struct S {{ x: i32 }} fn g(x: &i32) -> i32 {{ *x }} fn f(c: bool, mut x: i32) -> i32 {{ {}1{} }}", open.repeat(n), close.repeat(n));
+                if compile(&src).is_ok() { best = n }
+            }
+            assert!(best >= 25, "{open}: only {best} levels");
+            accepted += 1;
+        }
+        assert_eq!(accepted, 22);
+    }).unwrap().join().unwrap();
+}
+
+#[test]
+fn long_flat_code() {
+    let n = 20_000;
+    for (open, middle, close) in [
+        ("1", " + 1", ""), ("x", " * x - x", ""), ("if c { 1 }", " else if c { 2 }", " else { 3 }"), ("{ ", "x += 1; ", "x }"), ("{ ", "let y = x; ", "y }"),
+        ("{ ", "if c { x -= 1 } ", "x }"), ("{ ", "println!(\"{x}\"); ", "x }"), ("{ ", "f(c, x); ", "x }"), ("{ ", "{ let z; z = x; } ", "x }"),
+    ] {
+        let src = format!("fn f(c: bool, mut x: i32) -> i32 {{ {open}{}{close} }}", middle.repeat(n));
+        let t = Clock::start();
+        if let Err(d) = compile(&src) { panic!("{middle}: {:?}", d[0]) }
+        assert!(t.elapsed() < Duration::from_secs(10), "slow: {middle}: {:?}", t.elapsed());
+    }
+    // One error each, many times over.
+    for middle in ["y; ", "x = true; ", "let a: f32 = 1; ", "-\"a\"; ", "g(); "] {
+        let d = compile(&format!("fn f(c: bool, mut x: i32) {{ {} }}", middle.repeat(n))).err().unwrap();
+        assert!(d.len() <= 50);
+    }
+}
+
+#[test]
+fn long_chains_of_declarations_and_huge_types() {
+    let chain = |n: usize, each: &dyn Fn(usize) -> String| (1..n).rev().map(each).collect::<String>();
+    let deep = format!("{}1{}", "(1 + ".repeat(40), ")".repeat(40));
+    // The default stack of a thread; the compiler gives itself more.
+    std::thread::Builder::new().stack_size(2 << 20).spawn(move || {
+        for n in [40, 60, 63, 64, 65, 3000] {
+            for src in [
+                format!("{}const C0: i32 = 1; fn f() -> i32 {{ C{} }}", chain(n, &|i| format!("const C{i}: i32 = C{} + 1;\n", i - 1)), n - 1),
+                format!("{}const C0: i32 = 1; fn f() -> i32 {{ C{} }}", chain(n, &|i| format!("const C{i}: i32 = C{} / {deep};\n", i - 1)), n - 1),
+                format!("{}const C0: usize = 1; fn f() -> [u8; C{}] {{ [0; C1] }}", chain(n, &|i| format!("const C{i}: usize = [0; C{}].len();\n", i - 1)), n - 1),
+                format!("{}struct S0 {{ x: i32 }} fn f(s: &S{}) {{}}", chain(n, &|i| format!("struct S{i} {{ s: S{} }}\n", i - 1)), n - 1),
+                format!("{}#[derive(Clone)] struct S0 {{ x: i32 }} fn f(s: S{}) {{}}", chain(n, &|i| format!("#[derive(Clone)] struct S{i} {{ s: S{0}, t: S{0} }}\n", i - 1)), n - 1),
+                format!("{}struct S0 {{ x: i32 }} fn f(s: &S{}) {{}}", chain(n, &|i| format!("struct S{i} {{ s: [S{}; 1000] }}\n", i - 1)), n - 1),
+                format!("fn f(a: &{}u8{}) {{}}", "[".repeat(n), "; 1000]".repeat(n)),
+            ] {
+                let t = Clock::start();
+                let ok = compile(&src).is_ok();
+                assert!(t.elapsed() < Duration::from_secs(5), "slow: {n} {:.60}", src);
+                // Nested expressions count too, so only a plain chain is sure to be accepted.
+                if n <= 40 && src.contains(" + 1;") { assert!(ok, "{src}") }
+            }
+        }
+        for t in ["[u8; 1 << 40]", "[u64; usize::MAX]", "[[u64; 1 << 40]; 1 << 40]", "[i32; 1 << 28]"] {
+            survive(&format!("fn f() {{ let a: {t} = [0; 1]; }}"));
+            survive(&format!("fn g(a: &{t}) {{}} fn f(a: &{t}) {{ g(a); }}"));
+            survive(&format!("struct S {{ a: {t} }} fn f(s: S) -> S {{ let i = s.a.len(); s }}"));
+        }
+        survive("fn f() { let a = [0u64; 1 << 61]; let i = 3; println!(\"{}\", a[i]); }");
+    }).unwrap().join().unwrap();
+}

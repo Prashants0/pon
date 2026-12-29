@@ -1,0 +1,109 @@
+// // Labels of loops and blocks, and ranges without an end in a for
+ok | fn main() { 'a: loop { loop { break 'a; } } println!("x"); }
+ok | fn main() { let x = 'b: { if std::env::args().count() > 0 { break 'b 1; } 2 }; println!("{x}"); }
+ok | fn main() { 'o: for i in 0..3 { for j in 0..3 { if j == 1 { continue 'o } if i == 2 { break 'o } println!("{i}{j}"); } } let y = 'c: loop { loop { break 'c 5 } }; println!("{y}"); }
+ok | fn main() { let mut n = 0; 'w: while n < 9 { n += 1; for c in "abc".chars() { if c == 'b' && n % 2 == 0 { continue 'w } if n == 5 { break 'w } print!("{c}{n} "); } println!("|"); } println!("{n}"); }
+ok | fn main() { let mut n = 0; 'a: while { n += 1; if n > 3 { break 'a } true } { println!("{n}"); } }
+ok | fn main() { let mut n = 0; 'a: while { n += 1; if n < 3 { continue 'a } n < 5 } { println!("{n}"); } }
+ok | fn main() { let mut n = 0; 'a: loop { while { n += 1; if n > 3 { break 'a } true } { println!("{n}"); } } }
+jump-in-condition | fn main() { let mut n = 0; while { n += 1; if n > 3 { break } true } { println!("{n}"); } }
+jump-in-condition | fn main() { let mut n = 0; 'a: loop { while { n += 1; if n > 3 { break } true } { println!("{n}"); } } }
+ok | fn main() { let mut n = 0; while { loop { n += 1; if n > 3 { break } } n < 9 } { n += 5; println!("{n}"); } }
+unknown-label | fn main() { 'a: for i in 0..3 { break 'b; } }
+unknown-label | fn main() { loop { continue 'b; } }
+continue-block | fn main() { 'a: { continue 'a; } }
+jump-needs-label | fn main() { 'a: { break; } }
+jump-needs-label | fn main() { loop { 'a: { break; } } }
+jump-needs-label | fn main() { loop { 'a: { continue; } } }
+ok | fn main() { 'a: { loop { break; } println!("x"); } }
+ok | fn main() { loop { 'a: { loop { break; } break 'a; } println!("x"); break; } }
+outside-loop | fn main() { 'a: loop { let f = || { break 'a; }; f(); } }
+ok | fn main() { 'a: loop { let f = || { 'a: loop { break 'a; } 1 }; println!("{}", f()); break 'a; } }
+break-with-value | fn main() { let x = 'a: while true { break 'a 3; }; }
+break-with-value | fn main() { let x = 'a: for i in 0..3 { loop { break 'a 3; } }; }
+type-mismatch | fn main() { let x: i32 = 'a: loop { loop { break 'a; } }; }
+type-mismatch | fn main() { let x: i32 = 'a: { break 'a "x"; }; }
+missing-else | fn main() { let x: i32 = 'a: { if 1 < 2 { break 'a 4; } }; }
+ok | fn main() { let x = 'a: { if 1 < 2 { break 'a; } println!("no"); }; println!("{x:?}"); }
+ok | fn main() { let x: String = 'a: { let s = String::from("in"); if s.len() == 2 { break 'a s; } s + "x" }; println!("{x}"); }
+ok | fn main() { 'a: loop { 'a: loop { break 'a; } println!("o"); break 'a; } }
+syntax | fn main() { 'static: loop { break 'static; } }
+syntax | fn main() { '_: loop { break; } }
+ok | fn main() { let v = vec![String::from("a"), String::from("b")]; 'o: for s in v { for i in 0..3 { let t = s.clone() + "x"; if i == 1 { continue 'o; } println!("{t}"); } } }
+ok | fn main() { let v = vec![String::from("a")]; 'o: loop { let k = v; loop { break 'o; } } }
+use-after-move | fn main() { let v = vec![String::from("a")]; 'o: loop { loop { let k = v; continue 'o; } } }
+ok | fn main() { let v = vec![String::from("a")]; let r = 'o: loop { loop { let k = v; break 'o k; } }; println!("{r:?}"); }
+ok | fn main() { let x; 'a: { x = 1; break 'a; } println!("{x}"); }
+uninitialised | fn main() { let x; 'a: { if 1 < 2 { break 'a; } x = 1; } println!("{x}"); }
+borrowed-too-short | fn main() { let r; 'a: { let s = String::new(); r = &s; break 'a; } println!("{r}"); }
+ok | fn f(v: &mut Vec<i32>) -> &mut i32 { 'a: { if v.len() > 3 { break 'a; } v.push(1); } &mut v[0] } fn main() { let mut v = vec![7]; *f(&mut v) += 1; println!("{v:?}"); }
+ok | fn main() { let mut v = vec![1, 2]; 'a: for x in v.iter() { loop { v.push(*x); break 'a; } } }
+ok | fn main() { let mut v = vec![1, 2]; let n = 'a: { for x in v.iter() { if *x == 2 { break 'a *x; } } 0 }; v.push(n); println!("{v:?}"); }
+ok | fn f(n: i32) -> i32 { 'a: { match n { 0 => break 'a, 1 => return 5, _ => {} } return 9; } 3 } fn main() { println!("{} {} {}", f(0), f(1), f(2)); }
+ok | fn main() { let x = 'a: { 'b: { if 1 < 2 { break 'a 1; } break 'b; } 2 }; println!("{x}"); }
+ok | fn f() -> i32 { 'a: loop { break 'a 'b: { break 'b 7; }; } } fn main() { println!("{}", f()); }
+ok | fn main() { let x = 'a: loop { break 'a loop { break 'a 3 } }; println!("{x}"); }
+ok | fn main() { let r: Result<i32, String> = 'a: { let n: i32 = match "x".parse::<i32>() { Ok(n) => n, Err(e) => break 'a Err(e.to_string()) }; Ok(n) }; println!("{r:?}"); }
+ok | fn main() { 'a: { println!("only"); } let z = 'b: { 3 }; println!("{z}"); 'c: loop { break; } }
+syntax | fn main() { 'a: if true { } }
+syntax | fn main() { 'a: 3; }
+ok | fn main() { let x = 'a: { 1 } + 2; println!("{x}"); }
+syntax | fn main() { 'a: { 1 } + 2; }
+ok | fn main() { if 'a: { break 'a true } { println!("y"); } match 'b: { break 'b 3 } { 3 => println!("3"), _ => {} } }
+jump-needs-label | fn main() { let mut i = 0; let s = loop { i += 1; 'n: { if i % 2 == 0 { break 'n; } if i > 6 { break i; } println!("{i}"); } }; println!("{s}"); }
+ok | fn main() { let mut i = 0; 'l: loop { i += 1; 'n: { if i % 2 == 0 { continue 'l; } if i > 6 { break 'l; } println!("{i}"); } } }
+ok | fn f(g: &[Vec<i32>], t: i32) -> Option<(usize, usize)> { let mut at = None; 'o: for (i, r) in g.iter().enumerate() { for (j, &x) in r.iter().enumerate() { if x == t { at = Some((i, j)); break 'o; } } } at } fn main() { println!("{:?} {:?}", f(&[vec![1, 2], vec![3]], 3), f(&[], 1)); }
+ok | fn main() { 'p: for n in (2..30).rev().step_by(1) { let mut d = 2; while d * d <= n { if n % d == 0 { continue 'p; } d += 1; } print!("{n} "); } println!(); }
+ok | fn main() { let x: &str = 'a: { let v = vec![1]; if v.len() == 1 { break 'a "one"; } "many" }; println!("{x}"); let y: Box<dyn Fn() -> i32> = 'a: { if x == "one" { break 'a Box::new(|| 1); } Box::new(|| 2) }; println!("{}", y()); }
+ok | fn main() { let x = 'a: { break 'a 1; 2 }; println!("{x}"); }
+ok | fn main() { let mut s = String::new(); 'o: for w in "a b,c d".split(',') { for (i, x) in w.split(' ').enumerate() { if x == "c" { s += "!"; continue 'o; } s += &format!("{i}{x}"); } s.push('/'); } println!("{s}"); }
+ok | const N: i32 = 'a: { break 'a 3; }; fn main() { println!("{N}"); }
+ok | fn main() { 'a: for i in 0..2 { let s = i.to_string(); 'b: for j in 0..2 { let t = s.clone(); if j == 1 { break 'b; } if i == 1 { break 'a; } println!("{t}"); } println!("e{s}"); } }
+ok | fn main() { let c = 'x'; 'x: loop { if c == 'x' { break 'x } } println!("{c}"); }
+ok | fn main() { let f = |n: i32| 'a: { if n > 1 { break 'a "big"; } "small" }; println!("{}{}", f(1), f(2)); }
+syntax | fn main() { 'a: loop { break 'a: loop { break; }; } }
+ok | fn main() { let x = 'a: { let y = 'b: loop { if 1 < 2 { break 'a 1u8; } break 'b 300; }; y as u8 }; println!("{x}"); }
+rust unsupported | fn never() -> ! { 'a: loop { loop { continue 'a; } } } fn f(b: bool) -> i32 { if b { never() } 3 } fn main() { println!("{}", f(false)); }
+ok | fn f(x: i32) -> i32 { match x { 1 => 'a: { break 'a 4 } _ => 5 } } fn main() { println!("{} {}", f(1), f(2)); }
+ok | fn f(x: i32) -> i32 { match x { 1 => 'a: { break 'a 4 }, 2 => 'b: loop { break 'b 6 }, _ => 5 } } fn main() { println!("{} {} {}", f(1), f(2), f(3)); }
+ok | fn f(x: i32) -> i32 { match x { 1 => 'b: loop { break 'b 6 } _ => 5 } } fn main() { println!("{} {}", f(1), f(2)); }
+ok | fn main() { let mut v: Vec<String> = Vec::new(); 'a: for i in 0..4 { let s = format!("s{i}"); let r = &s; 'b: loop { if i == 2 { continue 'a; } v.push(r.clone()); break 'b; } v.push('c: { if i == 3 { break 'a; } s }); } println!("{v:?}"); }
+ok | fn main() { let s = String::from("a"); let t = 'a: { if s.len() > 3 { break 'a s; } let u = s; u + "b" }; println!("{t}"); }
+use-after-move | fn main() { let s = String::from("a"); 'a: { if s.len() > 3 { drop(s); break 'a; } } println!("{s}"); }
+ok | fn main() { let s = String::from("a"); 'a: { if s.len() == 1 { drop(s); break 'a; } println!("{s}"); } }
+ok | fn main() { let mut s = String::from("a"); 'a: loop { loop { let t = s; if t.len() > 3 { break 'a; } s = t + "b"; continue 'a; } } println!("done"); }
+ok | fn main() { let mut x = 5; let r = &mut x; 'a: { if *r > 3 { *r += 1; break 'a; } *r = 0; } println!("{x}"); }
+ok | fn main() { let mut v = vec![1]; let r = 'a: { let k = &mut v; if k.len() == 1 { break 'a k; } k.push(3); k }; r.push(2); println!("{v:?}"); }
+ok | fn f<'a>(x: &'a str) -> &'a str { 'a: loop { break 'a x; } } fn main() { println!("{}", f("q")); }
+unknown-label | fn f<'a>(x: &'a str) -> i32 { 'b: loop { break 'a 2; } } fn main() { println!("{}", f("q")); }
+ok | fn main() { let r = 'a: { let v = vec![1, 2]; let s: &[i32] = &v; if s.len() == 2 { break 'a s[1]; } s[0] }; println!("{r}"); }
+borrowed-too-short | fn main() { let r = 'a: { let v = vec![1, 2]; break 'a &v[0]; }; println!("{r}"); }
+ok | fn main() { let r: Vec<i32> = (0..4).map(|x| 'a: { if x == 2 { break 'a 0; } x * 3 }).collect(); println!("{r:?}"); }
+ok | fn main() { let mut it = vec![1, 2, 3].into_iter(); let n = 'a: loop { while let Some(x) = it.next() { if x == 2 { break 'a Some(x); } } break None; }; println!("{n:?} {:?}", it.next()); }
+ok | fn main() { 'a: while let Some(x) = Some(1) { loop { if x == 1 { break 'a; } } } println!("k"); }
+ok | fn main() { let mut n = 0; 'a: while let Some(x) = ('b: { n += 1; if n > 3 { break 'b None; } Some(n) }) { if x == 2 { continue 'a; } println!("{x}"); } }
+ok | fn main() { let mut n = 0u8; 'a: loop { n += match n { 0..=2 => 1, 3 => { n = 7; continue 'a } _ => break 'a }; } println!("{n}"); }
+ok | fn main() { 'a: loop { let s = String::from("x"); let t = (s, 'b: { if 1 < 2 { break 'a; } break 'b 3; }); println!("{}", t.1); } println!("e"); }
+ok | fn main() { let v = vec![vec![1, 2], vec![3]]; 'o: for r in v { for x in r { if x == 2 { break 'o; } println!("{x}"); } } }
+ok | fn main() { let x = if true { 'a: { break 'a 3 } } else { 4 }; let y = [1, 'c: { break 'c 2 }]; println!("{x} {y:?} {}", 'd: { break 'd "z" }); }
+ok | fn main() { let x = 'a: { 5 }.max(3); println!("{x}"); }
+ok | fn main() { 'a: { 5 }.max(3); }
+ok | fn main() { 'a : loop { break 'a ; } 'b: while true { break 'b } for _ in 0..1 { 'c: for _ in 0..1 { break 'c } } }
+ok | fn main() { 'a: loop { if true { break 'a } else { continue 'a } } let z = 'q: loop { break 'q }; println!("{z:?}"); }
+ok | fn g(n: u32) -> Option<u32> { let r = 'a: { for i in 1.. { if i * i == n { break 'a Some(i); } if i * i > n { break; } } None }; r.map(|x| x + 1) } fn main() { println!("{:?} {:?}", g(49), g(50)); }
+ok | fn main() { let c = 'outer: loop { let mut k = 0; 'inner: loop { k += 1; if k == 3 { continue 'inner; } if k > 5 { break 'outer k * 2; } } }; println!("{c}"); }
+rust syntax | fn main() { 'é: loop { break 'é; } println!("u"); }
+ok | fn main() { let r: Result<(), String> = (|| { 'a: for i in 0..3 { for j in 0..3 { if i + j == 2 { continue 'a; } if i == 2 { return Err(format!("{i}{j}")); } } } Ok(()) })(); println!("{r:?}"); }
+ok | fn main() { let x: u64 = 'a: { if std::env::args().count() == 0 { break 'a 1; } 2 }; println!("{}", x + 1u64); }
+ok | fn main() { let x = 'a: { if std::env::args().count() == 0 { break 'a 1; } 2u8 }; println!("{}", x.wrapping_add(255)); }
+ok | fn main() { let b = 'a: { break 'a; }; let c: () = b; println!("{c:?}"); let mut m = 1; 'l: { m += 1; if m == 2 { break 'l } m = 9; }; println!("{m}"); }
+ok | fn main() { let r = 'a: { return; }; println!("{r:?}"); }
+ok | fn main() { for i in 1.. { if i > 3 { break; } println!("{i}"); } }
+ok | fn main() { for (i, c) in (0..).zip("ab".chars()) { println!("{i}{c}"); } for i in 1u64.. { if i * i > 50 { println!("{i}"); break; } } }
+syntax | fn main() { for i in 1..= { } }
+ok | fn main() { let mut v = vec![3, 4]; for i in 0.. { match v.pop() { Some(x) => println!("{i} {x}"), None => break } } }
+ok | fn main() { for c in 'a'.. { if c == 'd' { break; } print!("{c}"); } println!(); }
+ok | fn main() { let s = 2; for i in s + 1.. { if i == 5 { break } println!("{i}"); } }
+ok | fn main() { let s = 2; for mut i in s.. { i += 1; if i == 5 { break } println!("{i}"); } }
+bad-loop | fn main() { for x in 1.5.. { } }
+ok | fn main() { for _ in 0.. { println!("a"); break; } }

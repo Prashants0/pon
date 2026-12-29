@@ -1,0 +1,6 @@
+[package]
+name = "pon_fuzz"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]

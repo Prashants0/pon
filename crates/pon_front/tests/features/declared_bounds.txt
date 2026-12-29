@@ -1,0 +1,134 @@
+// The bounds of a struct, enum or trait hold wherever it is named or made.
+missing-trait | struct A<T: Copy> { v: T } fn f<T>(x: A<T>) {} fn main() {}
+ok | struct A<T: Copy> { v: T } fn f<T: Copy>(x: A<T>) {} fn main() { f(A { v: 1 }); }
+ok | struct A<T: Copy> { v: T } fn f<T>(x: A<T>) where T: Copy {} fn main() { f(A { v: 1 }); }
+missing-trait | struct A<T: Copy> { v: T } fn f<T: Clone>(x: A<T>) {} fn main() {}
+ok | struct A<T: Clone> { v: T } fn f<T: Copy>(x: &A<T>) {} fn main() { f(&A { v: 1 }); }
+missing-trait | struct A<T: Copy> { v: T } struct B<T> { a: A<T> } fn main() {}
+ok | struct A<T: Copy> { v: T } struct B<T: Copy> { a: A<T> } fn main() { let b = B { a: A { v: 1 } }; println!("{}", b.a.v); }
+missing-trait | struct A<T: Copy> { v: T } struct B<T> { a: Vec<A<T>> } fn main() {}
+missing-trait | struct A<T: Copy> { v: T } enum B<T> { X(A<T>), Y } fn main() {}
+missing-trait | struct A<T: Copy> { v: T } enum B { X(A<String>), Y } fn main() {}
+missing-trait | struct A<T: Copy> { v: T } struct B(Option<Box<A<String>>>); fn main() {}
+missing-trait | struct A<T: Copy> { v: T } impl<T> A<T> {} fn main() {}
+ok | struct A<T: Copy> { v: T } impl<T: Copy> A<T> { fn g(&self) -> T { self.v } } fn main() { println!("{}", A { v: 3 }.g()); }
+missing-trait | struct A<T: Copy> { v: T } impl A<String> { fn g(&self) {} } fn main() {}
+missing-trait | struct A<T: Copy> { v: T } trait Q {} impl<T> Q for A<T> {} fn main() {}
+missing-trait | struct A<T: Copy> { v: T } trait Q {} impl Q for A<String> {} fn main() {}
+missing-trait | struct A<T: Copy> { v: T } trait Q<T> {} impl Q<A<String>> for i32 {} fn main() {}
+missing-trait | struct A<T: Copy> { v: T } trait Q { type O; } impl Q for i32 { type O = A<String>; } fn main() {}
+missing-trait | struct A<T: Copy> { v: T } trait Q { type O; } impl<T: Clone> Q for Vec<T> { type O = A<T>; } fn main() {}
+missing-trait | struct A<T: Copy> { v: T } fn main() { let a = A { v: String::new() }; }
+missing-trait | struct A<T: Copy>(T); fn main() { let a = A(String::new()); }
+ok | struct A<T: Copy>(T); fn main() { let a = A(5); println!("{}", a.0); }
+missing-trait | enum A<T: Copy> { X(T), Y } fn main() { let a = A::X(String::new()); }
+missing-trait | enum A<T: Copy> { X(T), Y } fn main() { let a: A<String> = A::Y; }
+missing-trait | enum A<T: Copy> { X(T), Y } fn main() { let a = A::<String>::Y; }
+missing-trait | enum A<T: Copy> { X { a: T }, Y } fn main() { let a = A::X { a: vec![1] }; }
+ok | enum A<T: Copy> { X { a: T }, Y } fn main() { let a = A::X { a: 'c' }; if let A::X { a } = a { println!("{a}"); } }
+missing-trait | struct A<T: Copy> { v: T } fn f(x: A<String>) {} fn main() {}
+missing-trait | struct A<T: Copy> { v: T } fn f() -> Option<A<String>> { None } fn main() {}
+missing-trait | struct A<T: Copy> { v: T } fn main() { let a: Option<A<String>> = None; }
+missing-trait | struct A<T: Copy> { v: T } fn main() { let a = None::<A<String>>; }
+missing-trait | struct A<T: Copy> { v: T } fn main() { let a = Vec::<A<String>>::new(); }
+missing-trait | struct A<T: Copy> { v: T } fn main() { let a: Vec<A<String>> = Vec::new(); println!("{}", a.len()); }
+missing-trait | struct A<T: Copy> { v: T } fn main() { let f = |x: A<String>| 1; }
+missing-trait | struct A<T: Copy> { v: T } fn main() { let f = |x: &A<String>| -> i32 { 1 }; }
+missing-trait | struct A<T: Copy> { v: T } fn main() { let f = || -> Option<A<String>> { None }; f(); }
+missing-trait | struct A<T: Copy> { v: T } fn n<T>() -> i32 { 1 } fn main() { println!("{}", n::<A<String>>()); }
+ok | struct A<T: Copy> { v: T } fn n<T>() -> i32 { 1 } fn main() { println!("{}", n::<A<u8>>()); }
+missing-trait | struct A<T: Copy> { v: T } impl<T: Copy> A<T> { fn n() -> i32 { 1 } } fn main() { println!("{}", A::<String>::n()); }
+ok | struct A<T: Copy> { v: T } impl<T: Copy> A<T> { fn n() -> i32 { 1 } } fn main() { println!("{}", A::<i32>::n()); }
+missing-trait | struct A<T: Copy> { v: T } fn main() { let f: fn(A<String>) = |x| {}; }
+missing-trait | struct A<T: Copy> { v: T } fn main() { let f: fn() -> A<String>; }
+missing-trait | struct A<T: Copy> { v: T } fn f<F: Fn(A<String>)>(f: F) {} fn main() { }
+missing-trait | struct A<T: Copy> { v: T } fn f(f: impl Fn(A<String>)) {} fn main() { }
+missing-trait | struct A<T: Copy> { v: T } fn f() -> impl Iterator<Item = A<String>> { Vec::new().into_iter() } fn main() { }
+missing-trait | struct A<T: Copy> { v: T } fn f<I: Iterator<Item = A<String>>>(i: I) { } fn main() { }
+missing-trait | struct A<T: Copy> { v: T } trait Q<U: Copy> { } fn f<I: Q<String>>(i: I) { } fn main() { }
+missing-trait | struct A<T: Copy> { v: T } trait Q<U: Copy> { } fn f<I: Q<U>, U>(i: I) { } fn main() { }
+ok | struct A<T: Copy> { v: T } trait Q<U: Copy> { } fn f<I: Q<U>, U: Copy>(i: I) { } fn main() { println!("1"); }
+missing-trait | trait Q<U: Copy> { } trait R<U>: Q<U> { } fn main() { }
+ok | trait Q<U: Copy> { } trait R<U: Copy>: Q<U> { } fn main() { }
+missing-trait | trait Q<U: Copy> { } trait R { type T: Q<String>; } fn main() { }
+missing-trait | trait Q<U: Copy> { } struct S; impl Q<String> for S {} fn main() { }
+missing-trait | trait Q<U: Copy> { } struct S; impl<U> Q<U> for S {} fn main() { }
+missing-trait | struct A<T: Copy> { v: T } trait R { fn f(&self, a: A<String>); } fn main() { }
+missing-trait | struct A<T: Copy> { v: T } trait R<T> { fn f(&self, a: A<T>); } fn main() { }
+ok | struct A<T: Copy> { v: T } trait R<T: Copy> { fn f(&self, a: A<T>); } fn main() { }
+missing-trait | struct A<T: Copy> { v: T } trait R { fn f<T>(&self, a: A<T>); } fn main() { }
+ok | struct A<T: Copy> { v: T } type B = A<String>; fn main() { }
+missing-trait | struct A<T: Copy> { v: T } type B = A<String>; fn f(b: B) {} fn main() { }
+ok | struct A<T: Copy> { v: T } type B<T> = A<T>; fn f(b: B<i32>) { println!("{}", b.v); } fn main() { f(A { v: 1 }); }
+unsupported | struct A<T: Copy> { v: T } const C: Option<A<String>> = None; fn main() { }
+ok | struct A<T: Copy> { v: T } fn main() { let v = 5 as u8; let a = [A { v }; 1]; println!("{}", a[0].v); }
+missing-trait | struct A<T: Copy> { v: T } #[derive(Clone)] struct P; fn main() { let a = A { v: P }; }
+missing-trait | struct A<T: std::fmt::Display> { v: T } fn main() { let a = A { v: vec![1] }; }
+ok | struct A<T: std::fmt::Display> { v: T } impl<T: std::fmt::Display> A<T> { fn s(&self) -> String { format!("<{}>", self.v) } } fn main() { println!("{}{}", A { v: 1 }.s(), A { v: "x" }.s()); }
+missing-trait | struct A<T> where T: std::fmt::Display + Clone { v: T } fn main() { let a = A { v: vec![1] }; }
+ok | struct A<T> where T: std::fmt::Display + Clone { v: T } fn main() { let a = A { v: 1.5 }; println!("{}", a.v); }
+ok | struct A<T> where Vec<T>: Clone { v: T } #[derive(Clone)] struct P; struct Q; fn f(a: A<P>) {} fn main() { }
+missing-trait | struct A<T> where Vec<T>: Clone { v: T } struct Q; fn f(a: A<Q>) {} fn main() { }
+ok | trait Shape { fn area(&self) -> f64; } struct Sq(f64); impl Shape for Sq { fn area(&self) -> f64 { self.0 } } struct H<S: Shape> { s: S } fn main() { let h = H { s: Sq(2.0) }; println!("{}", h.s.area()); }
+missing-trait | trait Shape { fn area(&self) -> f64; } struct Sq(f64); struct H<S: Shape> { s: S } fn main() { let h = H { s: Sq(2.0) }; }
+ok | struct A<I: Iterator> { i: I, last: Option<I::Item> } fn main() { let a = A { i: vec![1, 2].into_iter(), last: None }; for x in a.i { println!("{x}"); } }
+missing-trait | struct A<I: Iterator> { i: I, last: Option<I::Item> } fn main() { let a = A { i: 5, last: None }; }
+missing-trait | struct A<I: Iterator<Item = u8>> { i: I } fn main() { let a = A { i: vec![1i32].into_iter() }; }
+ok | struct A<I: Iterator<Item = u8>> { i: I } fn main() { let a = A { i: vec![1, 2].into_iter() }; for x in a.i { println!("{}", x.wrapping_sub(3)); } }
+missing-trait | struct A<T: Copy> { v: T } fn mk<T: Copy>(v: T) -> A<T> { A { v } } fn main() { let a = mk(String::new()); }
+missing-trait | struct A<T: Copy> { v: T } fn mk<T>(v: T) -> A<T> { A { v } } fn main() { }
+missing-trait | struct A<T: Copy> { v: T } fn mk<T>(v: T) -> i32 { let a = A { v }; 1 } fn main() { }
+missing-trait | struct A<T: Copy> { v: T } fn mk<T>(v: Vec<T>) -> usize { v.into_iter().map(|v| A { v }).count() } fn main() { }
+missing-trait | struct A<T: Copy>(T); fn mk<T>(v: Vec<T>) -> usize { v.into_iter().map(A).count() } fn main() { }
+missing-trait | struct A<T: Copy>(T); fn main() { println!("{}", vec![String::new()].into_iter().map(A).count()); }
+ok | struct A<T: Copy>(T); fn main() { println!("{}", vec![1].into_iter().map(A).map(|a| a.0).sum::<i32>()); }
+missing-trait | struct A<const N: usize, T: Copy> { v: [T; N] } fn main() { let a = A { v: [String::new()] }; }
+ok | struct A<const N: usize, T: Copy> { v: [T; N] } fn main() { let a = A { v: [1, 2] }; println!("{}", a.v.len()); }
+missing-trait | struct A<'a, T: Copy> { v: &'a T } fn f<'a>(x: &'a String) -> A<'a, String> { A { v: x } } fn main() { }
+ok | struct A<'a, T: Clone> { v: &'a T } fn f<'a>(x: &'a String) -> A<'a, String> { A { v: x } } fn main() { println!("{}", f(&String::from("s")).v); }
+ok | struct A<T: Default + PartialEq> { v: T } #[derive(PartialEq, Default)] struct P(f64); fn main() { let a = A { v: P(1.0) }; println!("{}", a.v == P::default()); }
+missing-trait | struct A<T: Eq> { v: T } #[derive(PartialEq, Default)] struct P(f64); fn main() { let a = A { v: P(1.0) }; }
+missing-trait | struct A<T: Ord> { v: T } fn main() { let a = A { v: 1.0 }; }
+ok | struct A<T: Into<i64>> { v: T } fn main() { let a = A { v: 1u8 }; let b: i64 = a.v.into(); println!("{b}"); }
+missing-trait | struct A<T: Into<i64>> { v: T } fn main() { let a = A { v: 1u64 }; }
+ok | struct A<T: Copy> { v: T } impl<T: Copy> Clone for A<T> { fn clone(&self) -> A<T> { A { v: self.v } } } fn main() { println!("{}", A { v: 2 }.clone().v); }
+missing-trait | struct A<T: Copy> { v: T } impl<T> Default for A<T> where T: Default { fn default() -> Self { A { v: T::default() } } } fn main() { }
+ok | #[derive(Clone, Debug, PartialEq)] struct A<T: Copy> { v: T } fn main() { println!("{:?}", A { v: 2 }.clone()); }
+missing-trait | #[derive(Clone, Debug, PartialEq)] struct A<T: Copy> { v: T } #[derive(Clone, Debug)] struct B<T> { v: A<T> } fn main() { }
+ok | struct Stack<T: std::fmt::Debug> { v: Vec<T> } impl<T: std::fmt::Debug> Stack<T> { fn new() -> Self { Stack { v: Vec::new() } } fn push(&mut self, t: T) { self.v.push(t); } } fn main() { let mut s = Stack::new(); s.push(1); println!("{:?}", s.v); }
+missing-trait | struct Stack<T: std::fmt::Debug> { v: Vec<T> } impl<T: std::fmt::Debug> Stack<T> { fn new() -> Self { Self { v: vec![] } } } struct Q; fn main() { let mut s: Stack<Q> = Stack::new(); }
+missing-trait | struct A<T: Copy> { v: T } fn main() { let x = std::mem::replace(&mut None, Some(A { v: String::new() })); }
+missing-trait | struct A<T: Copy> { v: T } fn main() { let x: (i32, A<Vec<i32>>); }
+missing-trait | struct A<T: Copy> { v: T } fn main() { if let Some(A { v }) = None::<A<String>> { } }
+missing-trait | struct A<T: Copy> { v: T } trait M { fn k() -> i32; } impl<T: Copy> M for A<T> { fn k() -> i32 { 4 } } fn main() { println!("{}", <A<String> as M>::k()); }
+missing-trait | struct A<T: Copy> { v: T } trait M { fn k() -> i32; } impl<T> M for Option<T> { fn k() -> i32 { 4 } } fn main() { println!("{}", <Option<A<String>> as M>::k()); }
+ok | struct A<T: Copy> { v: T } trait M { fn k() -> i32; } impl<T> M for Option<T> { fn k() -> i32 { 4 } } fn main() { println!("{}", <Option<A<i32>> as M>::k()); }
+missing-trait | struct A<T: Copy> { v: T } fn main() { let a = Vec::<A<String>>::new(); println!("{}", a.len()); }
+ok | struct A<T: Copy> { v: T } fn main() { let a = Vec::<A<i32>>::new(); println!("{}", a.len()); }
+missing-trait | struct A<T: Copy> { v: T } fn main() { let a = Vec::<A<String>>::with_capacity(3); }
+missing-trait | struct A<T: Copy> { v: T } impl<T> A<T> { fn f() {} } fn main() {}
+missing-trait | struct A<T: Copy> { v: T } impl<T> A<T> { fn f(&self) {} } fn main() {}
+missing-trait | struct A<T: Copy> { v: T } impl<T: Clone> A<Vec<T>> { fn f(&self) {} } fn main() {}
+ok | struct A<T: Copy> { v: T } impl<T: Copy> A<T> {} fn main() { println!("1"); }
+ok | struct A<T: Copy> { v: T } impl A<i32> {} fn main() { println!("1"); }
+missing-trait | struct A<T: Copy> { v: T } impl A<String> {} fn main() { println!("1"); }
+ok | struct B; struct A<T: Copy> { v: T } impl B {} fn main() { println!("1"); }
+unused-parameter | struct A<T: Copy> { v: T } struct Z; trait Q<T> {} impl<T: Q<A<String>>> Z { fn f() {} } fn main() {}
+missing-trait | struct A<T: Copy> { v: T } struct Z<T>(T); trait Q<T> {} impl<T: Q<A<String>>> Z<T> { fn f() {} } fn main() {}
+missing-trait | struct A<T: Copy> { v: T } fn main() { let v: Vec<String> = vec![]; let w: Vec<_> = v.into_iter().map(|v| A { v }).collect(); }
+ok | struct A<T: Copy> { v: T } fn main() { let v: Vec<i32> = vec![3]; let w: Vec<_> = v.into_iter().map(|v| A { v }).collect(); println!("{}", w[0].v); }
+ok | struct A<K: std::hash::Hash + Eq, V> { m: std::collections::HashMap<K, V> } impl<K: std::hash::Hash + Eq, V: Clone> A<K, V> { fn new() -> Self { A { m: std::collections::HashMap::new() } } fn put(&mut self, k: K, v: V) -> &mut Self { self.m.insert(k, v); self } } fn main() { let mut a = A::new(); a.put("a", 1).put("b", 2); println!("{}", a.m.len()); }
+ok | use std::fmt::Debug; struct Node<T: Debug + PartialOrd> { v: T, l: Option<Box<Node<T>>>, r: Option<Box<Node<T>>> } impl<T: Debug + PartialOrd> Node<T> { fn new(v: T) -> Self { Node { v, l: None, r: None } } fn add(&mut self, v: T) { let s = if v < self.v { &mut self.l } else { &mut self.r }; match s { Some(n) => n.add(v), None => *s = Some(Box::new(Node::new(v))) } } fn show(&self) { if let Some(l) = &self.l { l.show() } println!("{:?}", self.v); if let Some(r) = &self.r { r.show() } } } fn main() { let mut n = Node::new(5); for x in [3, 8, 1] { n.add(x) } n.show(); }
+too-deep | use std::fmt::Debug; struct Node<T: Debug> { v: T, l: Option<Box<Node<Vec<T>>>> } fn main() { let n: Node<i32> = Node { v: 1, l: None }; println!("{:?}", n.v); }
+ok | struct A<'a, T: 'a + Copy> { v: &'a [T] } fn sum<'a, T: Copy + Into<i64>>(a: &A<'a, T>) -> i64 { let mut s = 0; for x in a.v { s += (*x).into(); } s } fn main() { println!("{}", sum(&A { v: &[1i32, 2] })); }
+rust unsupported | struct P<T: Copy = i32> { v: T } fn main() { let p: P = P { v: 1 }; println!("{}", p.v); }
+ok | trait S { fn a(&self) -> i32; } struct W<T: S> { t: T } impl<T: S> S for W<T> { fn a(&self) -> i32 { self.t.a() + 1 } } struct Z; impl S for Z { fn a(&self) -> i32 { 1 } } fn main() { println!("{}", W { t: W { t: Z } }.a()); }
+missing-trait | trait S { fn a(&self) -> i32; } struct W<T: S> { t: T } struct Z; impl S for Z { fn a(&self) -> i32 { 1 } } fn main() { println!("{}", W { t: &Z }.t.a()); }
+ok | trait S { fn a(&self) -> i32; } struct W<T: S> { t: T } impl<T: S> S for &T { fn a(&self) -> i32 { 7 } } struct Z; impl S for Z { fn a(&self) -> i32 { 1 } } fn main() { println!("{}", W { t: &Z }.t.a()); }
+missing-trait | struct A<T>(T) where T: Copy; fn main() { let a = A(Some(String::new())); }
+ok | struct A<T>(T) where T: Copy; fn main() { let a = A(Some(1)); println!("{:?}", a.0); }
+missing-trait | struct A<T: Copy>(T); fn f(a: &[A<String>]) {} fn main() { }
+missing-trait | struct A<T: Copy>(T); fn f(a: [A<String>; 2]) {} fn main() { }
+missing-trait | struct A<T: Copy>(T); fn f(a: std::collections::BTreeMap<i32, A<String>>) {} fn main() { }
+ok | struct A<T: Copy>(T); impl<T: Copy> A<T> { const N: i32 = 1; } fn main() { println!("{}", A::<i32>::N); }
+missing-trait | struct A<T: Copy>(T); impl<T> A<T> { const N: i32 = 1; } fn main() { }

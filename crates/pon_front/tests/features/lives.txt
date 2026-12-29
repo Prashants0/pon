@@ -1,0 +1,64 @@
+ok | struct P<'a> { t: &'a str, n: usize }\Nfn mk<'a>(s: &'a str) -> P<'a> { P { t: s, n: 0 } }\Nfn main() { let s = String::from("ab"); let p = mk(&s); println!("{} {}", p.t, p.n); }
+borrowed-too-short | struct P<'a> { t: &'a str }\Nfn mk(s: &str) -> P { P { t: s } }\Nfn main() { let p; { let s = String::from("ab"); p = mk(&s); } println!("{}", p.t); }
+ok | struct P<'a> { t: &'a str }\Nfn get<'a>(p: &P<'a>) -> &'a str { p.t }\Nfn main() { let s = String::from("ab"); let r; { let p = P { t: &s }; r = get(&p); } println!("{r}"); }
+borrowed-too-short | struct P<'a> { t: &'a str }\Nfn get<'a>(p: &'a P) -> &'a str { p.t }\Nfn main() { let s = String::from("ab"); let r; { let p = P { t: &s }; r = get(&p); } println!("{r}"); }
+ok | struct P<'a> { v: &'a mut Vec<i32> }\Nfn add(p: &mut P, x: i32) { p.v.push(x); }\Nfn main() { let mut v = vec![1]; { let mut p = P { v: &mut v }; add(&mut p, 2); add(&mut p, 3); } println!("{v:?}"); }
+borrow-conflict | struct P<'a> { v: &'a mut Vec<i32> }\Nfn main() { let mut v = vec![1]; let p = P { v: &mut v }; v.push(2); p.v.push(3); }
+wrong-lifetime | struct P<'a, 'b> { a: &'a str, b: &'b str }\Nfn f<'a, 'b>(p: P<'a, 'b>) -> &'a str { p.b }
+ok | struct P<'a, 'b> { a: &'a str, b: &'b str }\Nfn f<'a, 'b>(p: P<'a, 'b>) -> (&'b str, &'a str) { (p.b, p.a) }\Nfn main() { println!("{:?}", f(P { a: "x", b: "y" })); }
+unused-parameter | struct P<'a> { n: i32 }
+unused-parameter | struct P<'a> { n: Vec<P<'a>> }
+unused-parameter | struct P<'a> { n: Q<'a> } struct Q<'a> { v: Vec<P<'a>> }
+ok | struct P<'a> { n: Q<'a> } struct Q<'a> { v: Vec<P<'a>>, t: &'a i32 }
+ok | struct P<'a> { t: &'a str }\Nfn put<'a>(p: &mut P<'a>, s: &'a str) { p.t = s; }\Nfn main() { let a = String::from("a"); let mut p = P { t: "x" }; put(&mut p, &a); println!("{}", p.t); }
+wrong-lifetime | struct P<'a> { t: &'a str }\Nfn put(p: &mut P, s: &str) { p.t = s; }
+borrowed-too-short | struct P<'a> { t: &'a str }\Nfn put<'a>(p: &mut P<'a>, s: &'a str) { p.t = s; }\Nfn main() { let mut p = P { t: "x" }; { let a = String::from("a"); put(&mut p, &a); } println!("{}", p.t); }
+ok | struct P<'a> { v: Vec<&'a str> }\Nfn f<'a>(s: &'a str) -> P<'a> { let mut v = Vec::new(); for w in s.split(' ') { v.push(w); } P { v } }\Nfn main() { let s = "a b c".to_string(); let p = f(&s); println!("{:?}", p.v); }
+wrong-lifetime | fn f(v: &mut Vec<&str>, s: &str) { v.push(s); }
+ok | fn f<'a>(v: &mut Vec<&'a str>, s: &'a str) { v.push(s); }\Nfn main() { let a = "x".to_string(); let mut v = vec![]; f(&mut v, &a); println!("{v:?}"); }
+borrowed-too-short | fn f<'a>(v: &mut Vec<&'a str>, s: &'a str) { v.push(s); }\Nfn main() { let mut v = vec![]; { let a = "x".to_string(); f(&mut v, &a); } println!("{v:?}"); }
+ok | #[derive(Debug, Clone, Copy, PartialEq)] enum T<'a> { W(&'a str), N(i32) }\Nfn f<'a>(s: &'a str) -> Vec<T<'a>> { let mut o = vec![T::N(s.len() as i32)]; for w in s.split_whitespace() { o.push(T::W(w)); } o }\Nfn main() { let s = String::from("to be"); let v = f(&s); let w = v[1]; drop_it(v); println!("{w:?}"); }\Nfn drop_it(_v: Vec<T>) {}
+borrowed-too-short | struct S<'a> { a: [&'a i32; 2] }\Nfn main() { let x = 1; let s; { let y = 2; s = S { a: [&x, &y] }; } println!("{}", s.a[0]); }
+ok | struct P<'a> { v: &'a [i32] }\Nfn first<'a>(p: &'a P<'a>) -> &'a i32 { &p.v[0] }\Nfn main() { let v = vec![1]; let p = P { v: &v }; println!("{}", first(&p)); }
+borrow-conflict | struct M<'a> { v: &'a mut i32 }\Nfn f<'a>(m: &'a mut M<'a>) -> &'a mut i32 { m.v }\Nfn main() { let mut x = 1; let mut m = M { v: &mut x }; *f(&mut m) += 1; println!("{}", m.v); }
+ok | struct M<'a> { v: &'a mut i32 }\Nfn f<'b>(m: &'b mut M) -> &'b mut i32 { m.v }\Nfn main() { let mut x = 1; let mut m = M { v: &mut x }; *f(&mut m) += 1; println!("{}", m.v); }
+borrowed-too-short | struct P<'a> { t: &'static str, u: &'a str }\Nfn f<'a>(s: &'a str) -> P<'a> { P { t: s, u: s } }
+ok | struct P<'a: 'b, 'b> { a: &'a str, b: &'b str }\Nfn f<'a, 'b>(p: P<'a, 'b>) -> &'b str { p.a }
+ok | struct P<'a> { t: &'a str }\Nfn f(p: &P<'_>) -> usize { p.t.len() }\Nfn main() { println!("{}", f(&P { t: "abc" })); }
+borrowed-too-short | struct P<'a> { t: &'a str }\Nfn f(p: P<'static>) -> &'static str { p.t }\Nfn main() { let s = String::new(); f(P { t: &s }); }
+missing-lifetime | struct P<'a> { t: &'a str }\Nstruct Q { p: P }
+ok | struct P<'a> { t: &'a str }\Nstruct Q<'a> { p: Vec<P<'a>>, o: Option<&'a P<'a>> }\Nfn main() { let s = "k".to_string(); let p = P { t: &s }; let q = Q { p: vec![P { t: &s }], o: Some(&p) }; println!("{}{}", q.p[0].t, q.o.unwrap().t); }
+borrowed-too-short | struct S { t: &'static str }\Nfn f(s: &str) -> usize { let mut x = S { t: "a" }; x.t = s; x.t.len() }\Nfn main() { println!("{}", f("abc")); }
+borrowed-too-short | struct S { t: &'static str }\Nfn f(s: &str) -> usize { let mut x = (S { t: "a" }, 1); x.0.t = s; x.0.t.len() }\Nfn main() { println!("{}", f("abc")); }
+borrowed-too-short | struct S { t: &'static str }\Nfn f(s: &str) -> usize { let mut x = vec![S { t: "a" }]; x[0].t = s; x[0].t.len() }\Nfn main() { println!("{}", f("abc")); }
+ok | struct S { t: &'static str }\Nfn f(s: &S) -> &'static str { s.t }\Nfn main() { println!("{}", f(&S { t: "abc" })); }
+borrowed-too-short | struct S { t: &'static str }\Nfn f(s: &str) -> Option<S> { Some(S { t: s }) }\Nfn main() { println!("{}", f("abc").is_some()); }
+borrowed-too-short | struct S { t: Option<&'static str> }\Nfn f(s: &str) { let mut x = S { t: None }; if let Some(q) = &mut x.t { *q = s; } }\Nfn main() { f("abc"); }
+ok | struct H<'a> { s: &'a str, n: i32 }\Nimpl<'a> H<'a> { fn new(s: &'a str) -> H<'a> { H { s, n: 1 } } fn text(&self) -> &'a str { self.s } fn near(&self) -> &str { self.s } fn me(s: &'a str) -> Self { Self { s, n: 2 } } }\Nfn main() { let t = String::from("abc"); let h = H::new(&t); let a = h.text(); let b = h.near().len(); println!("{a} {b} {}", H::me("q").s); }
+ok | struct H<'a> { s: &'a str }\Nimpl<'a> H<'a> { fn text(&self) -> &'a str { self.s } }\Nfn f(t: &str) -> &str { let h = H { s: t }; h.text() }\Nfn main() { println!("{}", f("ab")); }
+returns-local-reference | struct H<'a> { s: &'a str }\Nimpl<'a> H<'a> { fn near(&self) -> &str { self.s } }\Nfn f(t: &str) -> &str { let h = H { s: t }; h.near() }\Nfn main() { println!("{}", f("ab")); }
+ok | struct H<'a> { s: &'a str }\Nimpl H<'_> { fn near(&self) -> &str { self.s } fn n(&self) -> usize { self.s.len() } }\Nfn main() { println!("{}", H { s: "abc" }.n()); }
+missing-lifetime | struct H<'a> { s: &'a str }\Nimpl H { fn n(&self) -> usize { self.s.len() } }\Nfn main() { println!("{}", H { s: "abc" }.n()); }
+ok | struct H<'a> { s: &'a str }\Nimpl<'a> H<'a> { fn n<'b>(&'b self, o: &'b str) -> &'b str { if o.len() > 1 { o } else { self.s } } fn set(&mut self, s: &'a str) { self.s = s; } }\Nfn main() { let mut h = H { s: "abc" }; println!("{}", h.n("x")); h.set("yy"); println!("{}", h.n("x")); }
+wrong-lifetime | struct H<'a> { s: &'a str }\Nimpl<'a> H<'a> { fn set(&mut self, s: &str) { self.s = s; } }\Nfn main() { let mut h = H { s: "abc" }; h.set("yy"); }
+ok | struct H<'a> { s: &'a str }\Nimpl<'a, 'b> H<'a> { fn n(&self) -> usize { self.s.len() } }\Nfn main() { println!("{}", H { s: "abc" }.n()); }
+ok | struct H<'a> { s: &'a str }\Nimpl<'a> H<'static> { fn n(&self) -> &'static str { self.s } }\Nfn main() { println!("{}", H { s: "abc" }.n()); }
+borrowed-too-short | struct H<'a> { s: &'a str }\Nimpl H<'static> { fn n(&self) -> &'static str { self.s } }\Nfn f(t: &str) -> usize { H { s: t }.n().len() }\Nfn main() { println!("{}", f("abc")); }
+ok | struct H<'a> { s: &'a str }\Nimpl<'a> H<'a> { const N: usize = 3; fn n(&self) -> usize { self.s.len() + Self::N + H::N } }\Nfn main() { println!("{}", H { s: "abc" }.n()); }
+ok | struct H<'a, 'b> { s: &'a str, t: &'b str }\Nimpl<'a, 'b> H<'a, 'b> { fn s(&self) -> &'a str { self.s } fn t(&self) -> &'b str { self.t } }\Nfn main() { let a = String::from("x"); let t; { let b = String::from("yy"); let h = H { s: &a, t: &b }; t = h.s(); println!("{}", h.t()); } println!("{t}"); }
+borrowed-too-short | struct H<'a, 'b> { s: &'a str, t: &'b str }\Nimpl<'a, 'b> H<'a, 'b> { fn s(&self) -> &'a str { self.s } fn t(&self) -> &'b str { self.t } }\Nfn main() { let a = String::from("x"); let t; { let b = String::from("yy"); let h = H { s: &a, t: &b }; t = h.t(); println!("{}", h.t()); } println!("{t}"); }
+wrong-count | struct H<'a> { s: &'a str }\Nimpl<'a> H<'a, 'a> { fn n(&self) -> usize { self.s.len() } }\Nfn main() { println!("{}", H { s: "abc" }.n()); }
+ok | struct P { a: i32 }\Nimpl<'a> P { fn n(&'a self) -> &'a i32 { &self.a } }\Nfn main() { println!("{}", P { a: 3 }.n()); }
+wrong-lifetime | struct H<'a> { s: &'a str }\Nfn f<'a>(a: &'a str, b: H<'_>) -> H<'a> { b }\Nfn main() { println!("{}", f("a", H { s: "b" }).s); }
+ok | struct H<'a> { s: &'a str }\Nfn f<'a>(a: &'a str, b: H<'a>) -> H<'a> { b }\Nfn main() { println!("{}", f("a", H { s: "b" }).s); }
+wrong-lifetime | struct H<'a> { s: &'a str }\Nfn g<'a>(mut a: H<'a>, b: H<'_>) -> usize { a = b; a.s.len() }\Nfn main() { println!("{}", g(H { s: "a" }, H { s: "b" })); }
+wrong-lifetime | struct H<'a> { s: &'a str }\Nfn g<'a>(a: &mut H<'a>, b: H<'_>) { *a = b; }\Nfn main() { let mut h = H { s: "a" }; g(&mut h, H { s: "b" }); println!("{}", h.s); }
+wrong-lifetime | struct H<'a> { s: &'a str }\Nfn g(v: &mut Vec<H>, b: H) { v.push(b); }\Nfn main() { let mut v = vec![]; g(&mut v, H { s: "b" }); println!("{}", v.len()); }
+borrowed-too-short | struct H<'a> { s: &'a str }\Nfn g<'a>(v: &mut Vec<H<'a>>, b: H<'a>) { v.push(b); }\Nfn main() { let mut v = vec![]; { let s = String::from("x"); g(&mut v, H { s: &s }); } println!("{}", v.len()); }
+borrowed-too-short | struct H<'a> { s: &'a str }\Nfn g(v: H) -> Vec<H> { vec![v] }\Nfn main() { let r; { let s = String::from("x"); r = g(H { s: &s }); } println!("{}", r.len()); }
+ok | fn f(v: &mut Vec<i32>, c: bool) -> usize { let x = if c { &*v } else { v }; x.len() }\Nfn main() { println!("{}", f(&mut vec![1], false)); }
+use-after-move | fn f(v: &mut Vec<i32>, c: bool) -> usize { let x = if c { &*v } else { v }; let n = x.len(); v.push(1); n }\Nfn main() { println!("{}", f(&mut vec![1], false)); }
+ok | fn f(v: &mut Vec<i32>, c: bool) -> usize { let x = match c { true => &*v, _ => v }; let n = x.len(); v.push(1); n + v.len() }\Nfn main() { println!("{}", f(&mut vec![1], false)); }
+ok | fn f(v: &mut Vec<i32>, c: bool) -> usize { let x: &Vec<i32> = if c { &*v } else { v }; let n = x.len(); v.push(1); n + v.len() }\Nfn main() { println!("{}", f(&mut vec![1], false)); }
+ok | fn f(v: &mut (i32, i32), c: bool) -> i32 { let x = if c { &*v } else { { v } }; x.0 + x.1 }\Nfn main() { println!("{}", f(&mut (1, 4), false)); }
+move-out-of-reference | struct M<'a> { v: &'a mut Vec<i32> }\Nfn f(a: &mut M, c: bool) -> usize { let x = if c { &*a.v } else { a.v }; x.len() }\Nfn main() { println!("{}", f(&mut M { v: &mut vec![1] }, false)); }

@@ -1,0 +1,49 @@
+// Text behind a `Box`, an `Rc` or a guard, and library types beside a `Box`.
+ok | struct S; impl S { fn chars(&self) -> std::vec::IntoIter<char> { vec!['a'].into_iter() } fn bytes(&self) -> std::vec::IntoIter<u8> { vec![1].into_iter() } } fn main() { let s = S; println!("{}", s.chars().count()); println!("{:?}", s.chars().next()); println!("{}", s.bytes().count()); for c in s.chars() { println!("{c}") } for (i, c) in s.chars().enumerate() { println!("{i}{c}") } println!("{}", s.bytes().map(|x| x as u32).sum::<u32>()); }
+ok | fn main() { let s: Box<String> = Box::new("hello".into()); println!("{}", s.bytes().count()); }
+ok | fn main() { let s: Box<String> = Box::new("hello".into()); for c in s.chars() { print!("{c}") } for (i, c) in s.bytes().enumerate() { print!("{i}{c}") } for w in s.split('l') { print!("{w},") } }
+ok | fn main() { let s: Box<String> = Box::new("hello".into()); println!("{:?}", s.chars().next()); }
+ok | fn main() { let s: Box<String> = Box::new("hello".into()); println!("{:?}", s.chars().last()); println!("{:?}", s.chars().nth(1)); println!("{}", s.bytes().map(|x| x as u32).sum::<u32>()); }
+ok | fn main() { let s = std::rc::Rc::new("hello".to_string()); println!("{:?}", s.chars().last()); println!("{:?}", s.chars().nth(1)); println!("{}", s.bytes().map(|x| x as u32).sum::<u32>()); for c in s.chars() { print!("{c}") } println!("{}", s.lines().count()); println!("{}", s.split('l').count()); }
+ok | fn main() { let s = std::cell::RefCell::new("hello".to_string()); println!("{:?}", s.borrow().chars().last()); println!("{:?}", s.borrow().chars().nth(1)); println!("{}", s.borrow().chars().count()); println!("{}", s.borrow().split('l').count()); }
+ok | struct P { s: std::rc::Rc<String>, b: Box<String> } fn main() { let p = P { s: std::rc::Rc::new("abc".into()), b: Box::new("de".into()) }; println!("{} {} {:?}", p.s.chars().count(), p.b.chars().count(), p.b.chars().next()); }
+ok | fn main() { let s: Box<String> = Box::new("hello".into()); let mut b = s.bytes(); println!("{:?}", b.next()); }
+ok | fn main() { let s: std::rc::Rc<String> = std::rc::Rc::new("hello".into()); let mut b = s.bytes(); println!("{:?}", b.next()); }
+ok | fn main() { let s: Box<String> = Box::new("hello".into()); let mut b = s.char_indices(); println!("{:?}", b.next()); }
+ok | fn main() { let s: Box<String> = Box::new("hello".into()); let mut b = s.chars(); println!("{:?}", b.next()); }
+ok | fn main() { let s: Box<String> = Box::new("hello".into()); let b = s.as_bytes(); println!("{:?}", b); }
+ok | fn main() { let s: Box<String> = Box::new("hello".into()); let b = s.trim(); println!("{:?}", b); }
+ok | fn main() { let s: Box<String> = Box::new("hello".into()); let b = s.is_char_boundary(1); println!("{:?}", b); }
+ok | fn main() { let s: Box<String> = Box::new("hello".into()); let b = s.bytes(); }
+ok | fn main() { let s: Box<String> = Box::new("hello".into()); let b = s.char_indices(); }
+ok | fn main() { let s: Box<String> = Box::new("hello".into()); let b = s.split('l'); }
+ok | fn main() { let s: Box<String> = Box::new("hello".into()); let b = s.lines(); }
+ok | fn main() { let s: Box<String> = Box::new("hello".into()); let b = s.split_whitespace(); }
+ok | fn main() { let s: Box<String> = Box::new("hello".into()); let b = (*s).bytes(); }
+ok | fn main() { let s: Box<String> = Box::new("hello".into()); let b = (**s).bytes(); }
+ok | fn main() { let s: Box<String> = Box::new("hello".into()); let b = s.as_str().bytes(); }
+ok | struct P { s: String } fn main() { let s = P { s: "a".into() }; let b = s.s.bytes(); }
+ok | struct P { s: String } fn main() { let s = Box::new(P { s: "a".into() }); let b = s.s.bytes(); }
+ok | fn main() { let x = Box::new(1); let b = "a".bytes(); }
+ok | fn main() { let s = String::from("a"); let x = Box::new(1); let b = s.bytes(); }
+ok | fn main() { let s = Box::new(String::from("a")); let b = (*s).bytes(); }
+ok | fn main() { let s = Box::new(vec![1]); let b = s.iter().map(|x| x + 1); }
+ok | fn main() { let s = Box::new(vec![1]); let b = s.iter(); let c = s.iter().copied(); }
+ok | struct A<'a>(&'a str); struct B<'a>(A<'a>); fn f<'a>(x: &'a str) -> B<'a> { B(A(x)) } fn main() { let s = Box::new(String::from("a")); let b = f(&s); }
+ok | use std::error::Error; fn f(s: &str) -> Result<usize, Box<dyn Error>> { let mut n = 0; for (i, b) in s.char_indices().skip(1) { if b == 'x' { return Err("x".into()) } n += i } Ok(n + s.bytes().map(|b| b as usize).sum::<usize>()) } fn main() { println!("{:?} {:?}", f("abc").ok(), f("abx").is_err()); }
+ok | use std::fmt::Debug; #[derive(Debug)] struct S<'a> { x: Box<dyn Debug + 'a> } fn main() { let k = 3; let s = S { x: Box::new(&k) }; println!("{s:?}"); }
+ok | trait T { fn a(&self) -> i32; } struct A(i32); impl T for A { fn a(&self) -> i32 { self.0 } } impl PartialEq for dyn T { fn eq(&self, o: &dyn T) -> bool { self.a() == o.a() } } #[derive(Clone, PartialEq, Debug)] struct S<'a> { x: &'a str } fn main() { let b: Box<dyn T> = Box::new(A(1)); let c: Box<dyn T> = Box::new(A(1)); println!("{} {:?} {}", *b == *c, S { x: "a" }, "ab".bytes().count()); }
+ok | #[derive(Clone)] struct S<'a> { b: std::str::Bytes<'a> } fn main() { let x = Box::new(2); let s = S { b: "ab".bytes() }; println!("{:?} {x}", s.clone().b.next()); }
+ok | fn main() { let s: Box<String> = Box::new("a b".into()); let e = "xé".to_string(); for c in e.chars().chain(s.chars()) { print!("{c}") } println!("{}", s.split(' ').count()); let r = std::cell::RefCell::new(String::from("ab")); for c in r.borrow().chars() { println!("{c} {}", r.try_borrow_mut().is_err()); } println!("{}", r.try_borrow_mut().is_ok()); }
+ok | fn main() { let r = std::rc::Rc::new(std::cell::RefCell::new(String::from("ab"))); let n = r.borrow().chars().count(); r.borrow_mut().push('c'); println!("{n} {}", r.borrow().chars().count()); let x: Vec<char> = r.borrow().chars().rev().collect(); println!("{x:?}"); let l = r.borrow().chars().next(); println!("{l:?}"); }
+borrow-conflict | fn main() { let s: Box<String> = Box::new("ab".into()); let c = s.chars(); drop(s); println!("{}", c.count()); }
+borrowed-too-short | fn main() { let n = Box::new(String::from("ab")).chars().count(); println!("{n}"); let c = Box::new(String::from("ab")).chars(); println!("{}", c.count()); }
+ok | fn f(b: &Box<String>, r: &mut Box<String>) -> usize { r.push('x'); b.chars().count() + r.chars().count() + r.bytes().count() } fn main() { println!("{}", f(&Box::new("a".into()), &mut Box::new("bc".into()))); }
+ok | use std::error::Error; fn f() -> Result<i32, Box<dyn Error>> { let mut n = 0; for b in "12".bytes() { n += b as i32 } for (i, _) in "ab".char_indices() { n += i as i32 } Ok(n + "7".parse::<i32>()?) } fn main() { println!("{:?}", f().unwrap()); }
+ok | trait T { fn a(&self) -> i32; } impl Clone for Box<dyn T> { fn clone(&self) -> Self { Box::new(self.a()) } } impl T for i32 { fn a(&self) -> i32 { *self } } #[derive(Clone)] struct S { b: Box<dyn T> } fn main() { let s = S { b: Box::new(4) }; println!("{} {}", s.clone().b.a(), "xy".bytes().rev().count()); }
+bad-derive | trait T { fn a(&self) -> i32; } impl Clone for Box<dyn T> { fn clone(&self) -> Self { Box::new(self.a()) } } impl T for i32 { fn a(&self) -> i32 { *self } } #[derive(Clone)] struct S<'a> { b: Box<dyn T + 'a> } fn main() { }
+ok | use std::rc::Rc; fn main() { let v: Vec<Rc<String>> = vec![Rc::new("ab".into()), Rc::new("cde".into())]; println!("{}", v.iter().map(|s| s.chars().count()).sum::<usize>()); println!("{:?}", v[1].chars().nth(2)); println!("{:?}", v[0].char_indices().last()); for (i, c) in v[1].chars().enumerate() { print!("{i}{c}") } println!(); }
+ok | use std::cell::RefCell; fn main() { let r = RefCell::new(String::from("ab")); for c in r.borrow_mut().chars() { print!("{c}{} ", r.try_borrow().is_err()) } println!("{}", r.try_borrow().is_ok()); let n = r.borrow().bytes().count() + r.borrow().chars().count(); r.borrow_mut().push('x'); println!("{n} {}", r.borrow()); }
+borrow-conflict | fn main() { let s = Box::new(String::from("ab")); let c = s.chars(); let t = s; println!("{}", c.count()); }
+borrowed-too-short | use std::cell::RefCell; fn main() { let r = RefCell::new(String::from("ab")); let mut c = r.borrow().chars(); println!("{:?}", c.next()); }
+ok | struct C { t: Box<&'static str> } fn main() { let c = C { t: Box::new("a b") }; println!("{} {:?}", c.t.chars().count(), c.t.split(' ').collect::<Vec<_>>()); let r = &&c; for w in r.t.split_whitespace() { print!("{w}.") } for l in r.t.lines() { print!("{l}.") } println!(); }

@@ -1,0 +1,23 @@
+fn gcd(a0: u64, b0: u64) -> u64 {
+    let mut a = a0;
+    let mut b = b0;
+    while b != 0 {
+        let t = a % b;
+        a = b;
+        b = t;
+    }
+    a
+}
+fn main() {
+    let mut sum: u64 = 0;
+    let mut a: u64 = 1;
+    while a < 3300 {
+        let mut b: u64 = 1;
+        while b < 3300 {
+            sum += gcd(a, b);
+            b += 1;
+        }
+        a += 1;
+    }
+    println!("{}", sum);
+}

@@ -1,0 +1,40 @@
+ok | macro_rules! twice { ($e:expr) => { $e * 2 } } fn main(){println!("{}", twice!(1+2));}
+ok | macro_rules! sum { ($($e:expr),+ $(,)?) => { 0 $(+ $e)* } } fn main(){println!("{}",sum![1,2,3,]);}
+ok | macro_rules! rows { ($($($e:literal),+);*)=>{ $( $(print!("{}", $e);)+ println!(); )* } } fn main(){rows!{1,2;3;4,5}}
+ok | macro_rules! f { ($v:vis $n:ident : $t:ty)=>{$v fn $n(x:$t)->$t{x}} } f!(pub a:i32); f!(b:u32); fn main(){println!("{} {}",a(4),b(5));}
+ok | macro_rules! wrap { ($e:expr)=>{{let x=2; $e+x}} } fn main(){let x=3;println!("{} {}",wrap!(x),x);}
+ok | fn main(){macro_rules! m {()=>{1}} { macro_rules! m {()=>{2}} println!("{}",m!()); } println!("{}",m!());}
+ok | macro_rules! ty {()=>{i32}} macro_rules! pat {()=>{Some(n)}} fn main(){let x:ty!()=2; match Some(x){Some(v)=>println!("{}",v),_=>{}}}
+ok | macro_rules! pick { ($v:expr,$p:pat)=>{match $v {$p=>1,_=>0}} } fn main(){println!("{}",pick!(Some(3),Some(3)));}
+ok | macro_rules! b { ($e:block)=>{ $e }} fn main(){println!("{}",b!({4}));}
+ok | macro_rules! it { ($i:item)=>{$i} } it!{ fn a()->i32{3} } fn main(){println!("{}",a());}
+ok | macro_rules! say { ($s:stmt)=>{{ $s; }} } fn main(){say!(println!("hi"));}
+ok | macro_rules! apply { ($p:path, $e:expr)=>{$p($e)} } fn f(a:i32)->i32{a} fn main(){println!("{}",apply!(f,3));}
+ok | macro_rules! lifetime { ($a:lifetime)=>{fn f<$a>(x:&$a i32)->&$a i32{x}} } lifetime!('a); fn main(){println!("{}",f(&4));}
+ok | macro_rules! len { () => {0}; ($head:tt $($tail:tt)*)=>{1+len!($($tail)*)} } fn main(){println!("{}",len!(a b c));}
+ok | macro_rules! order { (3)=>{1}; ($e:expr)=>{2} } fn main(){println!("{} {}",order!(3),order!(4));}
+ok | macro_rules! none {()=>{None}} fn main(){match Some(1){none!()=>println!("no"),Some(a)=>println!("{}",a)}}
+macro | macro_rules! a { ($($x:ident)* $y:ident)=>{0} } fn main(){let _=a!(x);}
+macro | macro_rules! b { ($x:expr +)=>{0} } fn main(){}
+macro | macro_rules! c { ($x:ident)=>{0} } fn main(){let _=c!(1);}
+macro | macro_rules! d { ($($x:ident),+)=>{0} } fn main(){let _=d!();}
+macro | macro_rules! d { ($x:ident,$x:ident)=>{0} } fn main(){}
+ok | macro_rules! sub { ($x:expr) => { $x + 1 } } fn main(){println!("{}",sub!(sub!(1))*2);}
+ok | macro_rules! ty {()=>{u32}} fn f()->ty!(){2} fn main(){println!("{}",f());}
+ok | macro_rules! t { (3)=>{1}; ($x:expr)=>{2} } macro_rules! s { ($v:expr)=>{t!($v)} } fn main(){println!("{}",s!(3));}
+unknown-variable | macro_rules! leak {()=>{x}} fn main(){let x=4;println!("{}",leak!());}
+ok | macro_rules! keep {($n:ident)=>{let $n=9;}} fn main(){keep!(value);println!("{}",value);}
+ok | macro_rules! make {()=>{let a=4;}} fn main(){let a=3;make!();println!("{}",a);}
+ok | macro_rules! cases { ($($n:ident=$e:expr);*)=>{$(fn $n()->i32{$e})*} } cases!{first=1+2;second=4} fn main(){println!("{}",first()+second());}
+ok | macro_rules! optional { ($v:expr $(,$w:expr)?)=>{$v $(+$w)?} } fn main(){println!("{} {}",optional!(3),optional!(1,2));}
+ok | macro_rules! table { ($($n:ident=$v:literal;)*)=>{struct Codes; impl Codes { $(fn $n()->i32{$v})* }} } table!{a=1;b=3;} fn main(){println!("{}",Codes::a()+Codes::b());}
+ok | macro_rules! st { ($s:stmt; $e:expr)=>{{ $s; $e }} } fn main(){println!("{}",st!(let x=4; x+1));}
+ok | macro_rules! run { ($x:expr)=>{for i in 0..2 { println!("{}", $x+i); }} } fn main(){let i=5;run!(i);}
+macro | macro_rules! end {()=>{1;}} fn main(){let x=end!();}
+unknown-variable | macro_rules! m {()=>{Some(x)}} fn main(){if let m!()=Some(5){println!("{}",x)}}
+unknown-variable | macro_rules! m {()=>{x}} fn main(){let f=|x:i32| m!();println!("{}",f(3))}
+unknown-variable | macro_rules! m {()=>{x}} fn main(){match Some(2){Some(x)=>println!("{}",m!()),None=>{}}}
+unsupported | macro_rules! m {($x:expr)=>{1};($($x:tt)*)=>{2}} fn main(){println!("{}",m!(1+));}
+macro | macro_rules! m {()=>{1,2}} fn main(){println!("{:?}",(m!(),3));}
+ok | macro_rules! m {($x:expr)=>{println!($x)}} fn main(){m!("hi");}
+ok | macro_rules! num_table { ($name:ident : $t:ty = [$($v:expr),+ $(,)?]) => { const $name: &[$t] = &[$($v),+]; }; } num_table!(FS: f32 = [1.5f32, -0.25, f32::INFINITY]); num_table!(US: u128 = [1u128 << 100, 340282366920938463463374607431768211455u128]); num_table!(IS: i128 = [-(1i128 << 99), i128::MIN, i128::MAX]); fn main() { println!("{:?} {:?} {:?} {} {}", FS, US, IS, US[0] + 7, IS[0] - 1); }

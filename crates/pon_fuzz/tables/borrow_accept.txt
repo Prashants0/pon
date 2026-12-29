@@ -1,0 +1,236 @@
+Programs that keep borrows in variables or return them (docs/DESIGN.md, "References"). Marks as in accept.txt.
+## kept_trim
+let s = String::from("  hi there "); let t = s.trim(); println!("[{}] {} {}", t, t.len(), s.len()); let u = t.trim_start(); println!("{u}|{t}"); let e = s.trim_end(); println!("{:?}", e);
+## kept_text_parts
+let s = String::from("hello world"); let a = &s[..5]; let b = &s[6..]; let c = &a[1..3]; let d = s.as_str(); let e: &str = &s; println!("{a} {b} {c} {d} {e} {}", a.len() + b.len()); println!("{}", a < b);
+## kept_text_of_literal
+let s = "abc def"; let t = &s[4..]; let u: &'static str = s; println!("{t} {u}"); let w = "  x ".trim(); println!("{w}.");
+## kept_bytes
+let s = String::from("az"); let b = s.as_bytes(); println!("{} {} {:?}", b[0], b[1], b); let p = "xy".as_bytes(); println!("{}", p.len()); let mut n = 0u32; for x in b { n += *x as u32; } println!("{n}");
+## kept_reference_to_scalar
+let a = 5; let r = &a; println!("{} {} {}", *r + 1, r, *r * *r); let b = true; let q = &b; if *q { println!("yes"); } let f = 1.5; let g = &f; println!("{}", *g * 2.0); let c = 'x'; let d = &c; println!("{d} {}", *d as u32);
+## kept_reference_used_after_owner_read
+let a = 5; let r = &a; println!("{}", a + *r); let b = a; println!("{} {} {}", b, *r, a);
+## kept_reference_to_vector
+let v = vec![3, 1, 2]; let r = &v; println!("{} {:?} {}", r.len(), r, r[0]); let q = r; println!("{} {}", q[1], r[2]); println!("{}", v.len()); for x in r { print!("{x} "); } println!();
+## kept_reference_to_struct
+let m = Mv::new(4); let r = &m; println!("{} {} {}", r.a, r.get(), look(r)); let f = &r.b; println!("{f}"); println!("{}", m.a + *f);
+## kept_mut_reference_to_scalar
+let mut a = 5; let r = &mut a; *r += 1; *r *= 2; println!("{}", *r); println!("{a}"); a = 1; println!("{a}");
+## kept_mut_reference_to_struct
+let mut m = Mv::new(1); let r = &mut m; r.a = 7; r.b += r.a; println!("{} {}", r.set(9), r.get()); println!("{} {}", m.a, m.b);
+## kept_mut_reference_to_field
+let mut t = Two::new(1); let r = &mut t.p; r.a = 5; let q = &mut t.q.b; *q = 6; println!("{} {} {}", t.p.a, t.q.b, t.n); let k = &mut t.k[2]; *k += 40; println!("{}", t.k[2]);
+## kept_mut_references_to_two_fields
+let mut t = Two::new(1); let p = &mut t.p; let q = &mut t.q; p.a = q.a + 1; q.b = p.a * 2; std_swap(p, q); fn std_swap(a: &mut Mv, b: &mut Mv) { let t = a.a; a.a = b.a; b.a = t; } println!("{} {} {} {}", t.p.a, t.p.b, t.q.a, t.q.b);
+## kept_mut_and_shared_of_two_fields
+let mut t = Two::new(3); let p = &t.p; let q = &mut t.q; q.a = p.a + 5; t.n = p.b; println!("{} {} {}", p.a, t.n, t.q.a);
+## kept_mut_vector
+let mut v = vec![1, 2]; let r = &mut v; r.push(3); r[0] = 9; r.push(r.len() as i32); println!("{:?}", r); println!("{} {:?}", v.len(), v); v.clear(); println!("{}", v.is_empty());
+## kept_mut_string
+let mut s = String::from("a"); let r = &mut s; r.push('b'); r.push_str("cd"); *r += "e"; println!("{r} {}", r.len()); *r = String::from("new"); println!("{s}");
+## kept_element
+let v = vec![5, 6, 7]; let r = &v[0]; let q = &v[2]; println!("{} {}", r, *q - *r); let a = [1, 2, 3]; let s = &a[1]; println!("{s}");
+## kept_element_of_strings
+let v = vec![String::from("aa"), String::from("b")]; let r = &v[0]; println!("{} {}", r, r.len()); let t: &str = &v[1]; let u = v[0].as_str(); println!("{t}{u}");
+## kept_mut_element
+let mut v = vec![5, 6, 7]; let r = &mut v[1]; *r += 10; *r -= 1; println!("{:?}", v); let mut w = vec![vec![1], vec![2]]; let x = &mut w[1]; x.push(3); x[0] = 0; println!("{:?}", w);
+## kept_mut_element_of_structs
+let mut v = vec![Mv::new(1), Mv::new(2)]; let i = 1; let m = &mut v[i]; m.a = 50; m.b += m.a; let n = m.set(8); println!("{} {} {n}", v[1].a, v[1].b);
+## kept_slice
+let v = vec![1, 2, 3, 4, 5]; let a = &v[1..3]; let b = &v[3..]; let c = &v[..=1]; let d = &v[..]; let e = v.as_slice(); println!("{:?} {:?} {:?} {:?} {}", a, b, c, d, e.len()); let f = &d[1..4]; let g = &f[1..]; println!("{:?} {}", g, g[0]);
+## kept_slice_of_array
+let a = [1, 2, 3, 4]; let s = &a[1..3]; println!("{} {} {}", s.len(), s[0], total(s)); let w: &[i32] = &a; println!("{}", w.len()); let r = &a; println!("{} {}", r.len(), r[3]); let p: &[i32; 4] = &a; println!("{}", total(p));
+## kept_mut_slice
+let mut v = vec![4, 3, 2, 1, 0]; let s = &mut v[1..4]; s[0] = 30; s.sort(); s.swap(0, 1); println!("{:?}", s); println!("{:?}", v); let mut a = [1, 2, 3]; let t = &mut a[..2]; t.reverse(); t[1] += 5; println!("{:?}", a);
+## kept_mut_slice_whole
+let mut a = [3, 2, 1]; let s: &mut [i32] = &mut a; s.sort(); s[0] = 10; println!("{:?} {}", s, s.len()); let n = fill(s, 7); println!("{n} {:?}", a);
+## kept_slice_out_of_range
+let v = vec![1, 2, 3]; let s = &v[1..]; println!("{}", s[1]); println!("{}", s[2]);
+## kept_slice_reversed_range
+let v = vec![1, 2, 3]; let (a, b) = (2, 1); let s = &v[a..b]; println!("{}", s.len());
+## kept_text_inside_character
+let s = String::from("aé"); let t = &s[1..]; println!("{t}"); let u = &s[..2]; println!("{u}");
+## kept_shadowed
+let s = String::from("  a b  "); let s = s.trim(); let s = &s[1..]; let s = s.trim(); println!("[{s}]"); let v = vec![1, 2, 3]; let v = &v; let v = &v[1..]; println!("{:?}", v);
+## kept_shadowed_in_loop
+let v = vec![5, 6, 7]; let mut i = 0; while i < v.len() { let x = &v[i]; let x = *x + 1; let y = &x; print!("{y} "); i += 1; } println!(); let words = vec![String::from(" a "), String::from("b ")]; for w in &words { let w = w.trim(); print!("<{w}>"); } println!();
+## kept_shadowed_owner
+let v = vec![1]; let r = &v; let v = vec![2, 3]; println!("{:?} {:?}", r, v); let s = String::from("x"); let t = s.as_str(); let s = 5; println!("{t} {s}");
+## kept_mut_in_loop
+let mut v = vec![1, 2, 3]; for i in 0..v.len() { let r = &mut v[i]; *r *= 2; let n = *r; v.push(n); } println!("{:?}", v); let mut t = 0; for _ in 0..3 { let r = &mut t; *r += 2; } println!("{t}");
+## kept_dead_before_change
+let mut a = 1; let r = &a; println!("{r}"); a = 2; println!("{a}"); let r = &a; println!("{r}"); a += 1; let mut v = vec![a]; let l = v.len(); let f = &v[0]; let k = *f; v.push(k + l as i32); println!("{:?}", v);
+## kept_dead_before_move
+let v = vec![1, 2]; let r = &v; println!("{}", r.len()); let w = v; println!("{:?}", w); let s = String::from("ab"); let t = &s[..1]; let u = t.to_string(); let z = s; println!("{u} {z}");
+## kept_dead_in_one_branch
+let mut v = vec![1, 2, 3]; let r = &v; if r.len() > 2 { v.push(4); } else { println!("{}", r.len()); } println!("{:?}", v); let mut n = 5; let q = &mut n; if *q > 9 { *q = 0; } else { n = 6; } println!("{n}");
+## kept_change_in_a_branch_that_leaves
+fn f(mut v: Vec<i32>, k: i32) -> i32 { let r = &v; if k > 0 { v.push(k); return v.len() as i32; } r.len() as i32 * 100 } println!("{} {}", f(vec![1], 5), f(vec![1], 0)); let mut a = 0; loop { let r = &a; if *r > 3 { a = 50; break; } a += 1; } println!("{a}");
+## kept_reassigned
+let a = 1; let b = 2; let mut r = &a; println!("{r}"); r = &b; println!("{}", *r + a); if a < b { r = &a; } println!("{r}"); let c = [7, 8]; for x in &c { r = x; } println!("{r}");
+## kept_reassigned_text
+let s = String::from("one two three"); let mut t = s.as_str(); while !t.is_empty() { print!("{}|", t.len()); t = &t[1..]; if t.len() < 9 { t = ""; } } println!("."); t = "static"; println!("{t}");
+## kept_reassigned_slice
+let v = vec![1, 2, 3, 4, 5, 6]; let mut s = &v[..]; let mut n = 0; while s.len() > 1 { n += s[0] * s[s.len() - 1]; s = &s[1..s.len() - 1]; } println!("{n} {:?}", s);
+## kept_reassigned_longest
+let v = vec![String::from("a"), String::from("ccc"), String::from("bb")]; let mut best = &v[0]; for s in &v { if s.len() > best.len() { best = s; } } println!("{best}"); let mut big = &v[0]; for i in 1..v.len() { if v[i] > *big { big = &v[i]; } } println!("{big}");
+## kept_reassigned_mut
+let mut a = 1; let mut b = 10; let mut r = &mut a; *r += 1; r = &mut b; *r += 1; println!("{r}"); println!("{a} {b}"); r = &mut a; *r = 0; println!("{a}");
+## kept_declared_later
+let a = 5; let r; let s: &str; if a > 3 { r = &a; s = "big"; } else { r = &7; s = "small"; } println!("{r} {s}"); let v = vec![1, 2]; let q: &Vec<i32>; q = &v; println!("{}", q.len());
+## kept_copied_references
+let v = vec![1, 2]; let a = &v; let b = a; let c = b; println!("{} {} {}", a.len(), b[0], c[1]); let t = "x"; let u = t; println!("{t}{u}"); let s = &v[1..]; let z = s; println!("{:?}{:?}", s, z);
+## kept_reborrowed_mut
+let mut v = vec![1]; let r = &mut v; growv(r); growv(r); { let q = &mut *r; q.push(5); } r.push(6); let p = &mut r[0]; *p = 100; println!("{:?}", r); println!("{}", v.len());
+## kept_reborrowed_mut_field
+let mut t = Two::new(1); let r = &mut t; let p = &mut r.p; p.a = 4; let q = &mut r.q; q.a = p.a + 1; r.n = 8; println!("{} {} {}", t.p.a, t.q.a, t.n);
+## kept_reborrowed_as_shared
+let mut v = vec![1, 2]; let r = &mut v; let s = &*r; println!("{} {}", s.len(), s[0]); let l = &r[1]; println!("{l} {}", r.len()); r.push(3); println!("{:?}", r); let mut s = String::from(" q "); let m = &mut s; let t = m.trim(); println!("{t}"); m.push('!'); println!("{m}");
+## kept_mut_moved
+let mut a = 1; let r = &mut a; let q = r; *q += 1; println!("{q}"); let mut m = Mv::new(1); let r = &mut m; let q: &mut Mv = r; q.a = 5; r.b = 6; println!("{} {}", r.a, r.b);
+## kept_mut_passed_on
+fn f(r: &mut i32) { g(r); g(r); let q = &mut *r; g(q); *r += 1; } fn g(r: &mut i32) { *r *= 2; } let mut a = 1; f(&mut a); let r = &mut a; f(r); f(r); println!("{r}"); println!("{a}");
+## kept_reference_to_reference_part
+let t = Two::new(2); let r = &t; let p = &r.p; let a = &p.a; let k = &r.k; let e = &k[3]; println!("{} {} {}", a, k.len(), e); let r2 = &r.k[1..]; println!("{:?}", r2);
+## kept_reference_compared
+let a = vec![1, 2]; let b = vec![1, 2]; let (r, q) = (&a, &b); println!("{} {}", r == q, r != q); let (x, y) = (3, 4); let (p, o) = (&x, &y); println!("{} {} {}", p < o, p == o, *p == 3); let s = String::from("k"); let t = s.as_str(); println!("{} {}", t == "k", s == t);
+?# kept_reference_arithmetic
+let a = 5; let b = 3; let r = &a; let q = &b; println!("{} {} {} {}", r + q, r * 2, 1 - q, -r); println!("{}", r % q); let f = 2.5; let g = &f; println!("{}", g + 1.0);
+## kept_reference_methods
+let a = -5i32; let r = &a; println!("{} {}", r.wrapping_add(1), r.to_string()); let c = 'q'; let d = &c; println!("{}", d.is_ascii_digit()); let x = 2.25f64; let y = &x; println!("{}", y.sqrt()); let s = String::from("ab"); let t = &s; println!("{} {}", t.repeat(2), t.contains("b"));
+## kept_reference_cloned
+let v = vec![1, 2]; let r = &v; let mut w = r.clone(); w.push(3); println!("{:?} {:?}", v, w); let s = &v[..1]; let x = s.to_vec(); println!("{:?}", x); let o = Own::new(3); let p = &o; let q = p.clone(); println!("{}", *p == q);
+## kept_reference_to_static
+let r = &5; let t: &'static str = "lit"; let q: &i32 = &(2 + 3); println!("{} {} {}", r, t, r == q); let s: &[i32] = &[1, 2, 3]; println!("{}", s.len()); let e: &[i32] = &[]; println!("{}", e.is_empty()); let u = &-1; println!("{u}");
+## kept_temporary_extended
+let r = &String::from("abc"); println!("{} {}", r, r.len()); let v = &vec![1, 2, 3]; println!("{:?}", v); let m = &Mv::new(3); println!("{} {}", m.a, m.get()); let t: &str = &String::from("text"); println!("{t}"); let n = &(1 + v.len()); println!("{n}");
+## kept_temporary_extended_mut
+let r = &mut String::from("abc"); r.push('d'); println!("{r}"); let v = &mut vec![1]; v.push(2); v[0] = 7; println!("{:?}", v); let n = &mut 5; *n += 1; println!("{n}"); let a = &mut [3, 1, 2]; a.sort(); println!("{:?}", a);
+## kept_temporary_extended_part
+let s: &[i32] = &vec![1, 2, 3]; println!("{}", s.len()); let t = &vec![4, 5, 6][1..]; println!("{:?}", t); let f = &Two::new(5).p; println!("{}", f.b); let u = &format!("{}-{}", 1, 2)[1..]; println!("{u}"); let k = &Two::new(6).k[0]; println!("{k}");
+## kept_temporary_extended_in_block
+let mut n = 0; for i in 0..3 { let s = &i.to_string(); let t = &format!("<{s}>"); print!("{t}"); n += t.len(); } println!(" {n}"); let x = { let v = &vec![1, 2]; v.len() }; println!("{x}");
+?# kept_temporary_extended_in_branches
+let c = 3; let r = if c > 2 { &String::from("yes") } else { &String::from("no") }; println!("{r}"); let b = { &vec![1, 2] }; println!("{}", b.len());
+?# kept_temporary_extended_in_tuple
+let (a, b) = (&String::from("x"), &5); println!("{a}{b}"); let t = (&String::from("y"), 1); println!("{}{}", t.0, t.1);
+## kept_if_value
+let a = 1; let b = 2; let r = if a > b { &a } else { &b }; println!("{r}"); let s = String::from("left"); let t = if s.len() > 9 { &s[1..] } else if s.is_empty() { "none" } else { s.as_str() }; println!("{t}"); let v = [1, 2, 3]; let w = if a == 1 { &v[1..] } else { &v[..1] }; println!("{:?}", w);
+## kept_if_value_mut
+let mut a = 1; let mut b = 2; for i in 0..4 { let r = if i % 2 == 0 { &mut a } else { &mut b }; *r += i * 10; } println!("{a} {b}"); let mut t = Two::new(1); let c = t.n > 0; let m = if c { &mut t.p } else { &mut t.q }; m.a = 77; println!("{} {}", t.p.a, t.q.a);
+## kept_block_value
+let s = String::from(" ab "); let t = { let u = s.trim(); &u[1..] }; println!("{t}"); let v = vec![1, 2, 3]; let r = { let n = v.len(); &v[n - 1] }; println!("{r}"); let mut a = 1; let m = { a += 1; &mut a }; *m += 1; println!("{a}");
+## kept_break_value
+let v = vec![3, 8, 5]; let mut i = 0; let r = loop { if v[i] > 4 { break &v[i]; } i += 1; }; println!("{r}"); let s = String::from("a,b"); let t = loop { if s.len() > 1 { break &s[2..]; } break "x"; }; println!("{t}");
+## kept_value_with_return_in_a_branch
+fn f(v: &[i32]) -> i32 { let r = if v.is_empty() { return -1; } else { &v[0] }; *r + 1 } println!("{} {}", f(&[]), f(&[5]));
+## kept_in_tuple
+let a = 1; let s = String::from("xy"); let t = (&a, &s[1..], 5); println!("{} {} {}", t.0, t.1, t.2); let (p, q) = (&a, s.as_str()); println!("{p} {q}"); let mut m = 1; let mut n = 2; let u = (&mut m, &mut n); *u.0 += 5; *u.1 += *u.0; println!("{m} {n}");
+## result_elided_scalar
+fn first(v: &[i32]) -> &i32 { &v[0] } fn last(v: &Vec<i32>) -> &i32 { &v[v.len() - 1] } let v = vec![4, 5, 6]; let r = first(&v); println!("{} {}", r, *last(&v) + *r); println!("{}", *first(&[9]));
+## result_elided_mut
+fn first(v: &mut [i32]) -> &mut i32 { &mut v[0] } let mut v = vec![4, 5]; *first(&mut v) = 9; let r = first(&mut v); *r += 1; println!("{:?}", v); *first(&mut v[1..]) *= 2; println!("{:?}", v);
+## result_elided_text
+fn word(s: &str) -> &str { let mut n = 0; for c in s.bytes() { if c == b' ' { break; } n += 1; } &s[..n] } let s = String::from("hello world"); let w = word(&s); println!("{w} {}", w.len()); println!("{}", word("a b")); println!("{}", word(word(&s[6..])));
+## result_elided_slice
+fn tail(v: &[i32]) -> &[i32] { if v.is_empty() { v } else { &v[1..] } } let v = vec![1, 2, 3]; let mut s = tail(&v); println!("{:?}", s); while !s.is_empty() { s = tail(s); print!("{} ", s.len()); } println!("{}", tail(tail(&[7, 8, 9]))[0]);
+## result_elided_mut_slice
+fn half(v: &mut [i32]) -> &mut [i32] { let n = v.len() / 2; &mut v[n..] } let mut v = vec![1, 2, 3, 4]; half(&mut v)[0] = 30; let h = half(&mut v); h.reverse(); h[0] += 1; println!("{:?}", v); half(half(&mut v))[0] = 0; println!("{:?}", v);
+## result_elided_struct
+fn p(t: &Two) -> &Mv { &t.p } fn q(t: &mut Two) -> &mut Mv { &mut t.q } let mut t = Two::new(1); println!("{} {}", p(&t).a, p(&t).get()); q(&mut t).a = 5; let m = q(&mut t); m.set(6); let a = m.a; println!("{} {}", a, t.q.b);
+?# result_elided_with_other_parameters
+fn at(v: &[i32], i: usize, d: i32) -> &i32 { if d > 0 && i < v.len() { &v[i] } else { &-1 } } println!("{} {} {}", at(&[1, 2], 1, 1), at(&[1, 2], 5, 1), at(&[1, 2], 0, 0));
+## result_elided_static
+fn name(n: i32) -> &'static str { if n > 0 { "plus" } else { "minus" } } fn pick(s: &str) -> &str { if s.is_empty() { "empty" } else { s } } let t = name(1); println!("{t} {}", name(-1)); println!("{} {}", pick(""), pick("x")); let u = { let s = String::from("gone"); name(s.len() as i32) }; println!("{u}");
+## result_shared_from_mut
+fn top(v: &mut Vec<i32>) -> &i32 { v.push(1); &v[v.len() - 1] } let mut v = vec![]; println!("{}", top(&mut v)); let r = top(&mut v); println!("{r}"); println!("{}", v.len());
+## result_named_lifetime
+fn longer<'a>(a: &'a str, b: &'a str) -> &'a str { if a.len() >= b.len() { a } else { b } } let s = String::from("long one"); let r; { let t = String::from("tiny"); let q = longer(&s, &t); println!("{q}"); r = longer(&s, "x"); } println!("{r}");
+## result_named_lifetime_of_one
+fn f<'a>(a: &'a str, b: &str) -> &'a str { if b.len() > 2 { &a[1..] } else { a } } let s = String::from("hello"); let r = { let t = String::from("abc"); f(&s, &t) }; println!("{r}");
+## result_named_two_lifetimes
+fn f<'a, 'b>(a: &'a i32, b: &'b mut i32) -> &'b mut i32 { *b += *a; b } let mut x = 1; let mut y = 2; let r = f(&y, &mut x); y = 5; *r += 1; println!("{x} {y}"); fn g<'x>(a: &'x [i32], b: &'x Vec<i32>, n: usize) -> &'x i32 { if n < a.len() { &a[n] } else { &b[0] } } println!("{} {}", g(&[1, 2], &vec![9], 1), g(&[1], &vec![9], 1));
+## result_named_lifetime_mut
+fn pick<'a>(c: bool, a: &'a mut i32, b: &'a mut i32) -> &'a mut i32 { if c { a } else { b } } let mut x = 1; let mut y = 2; *pick(true, &mut x, &mut y) += 10; let r = pick(false, &mut x, &mut y); *r += 20; println!("{x} {y}"); for i in 0..5 { *pick(i % 3 == 0, &mut x, &mut y) += i; } println!("{x} {y}");
+## result_named_static_mixed
+fn f<'a>(a: &'a str, b: &'static str) -> &'a str { if a.is_empty() { b } else { a } } println!("{} {}", f("", "none"), f("some", "none"));
+## result_of_method
+struct S { name: String, v: Vec<i32> } impl S { fn name(&self) -> &str { &self.name } fn v(&self) -> &Vec<i32> { &self.v } fn v_mut(&mut self) -> &mut Vec<i32> { &mut self.v } fn at(&self, i: usize) -> &i32 { &self.v[i] } fn all(&self) -> &[i32] { &self.v } } let mut s = S { name: String::from("nm"), v: vec![1, 2] }; let n = s.name(); println!("{n} {} {}", s.v().len(), s.at(1)); s.v_mut().push(3); let w = s.v_mut(); w[0] = 8; println!("{:?} {:?}", s.all(), s.name.as_str());
+## result_of_method_with_other_reference
+struct S { k: Vec<String> } impl S { fn find(&self, w: &str) -> &str { for s in &self.k { if s.starts_with(w) { return s; } } "none" } fn or<'a>(&self, o: &'a str) -> &'a str { if self.k.is_empty() { "e" } else { o } } } let s = S { k: vec![String::from("ab"), String::from("bc")] }; let r = { let w = String::from("b"); s.find(&w) }; println!("{r} {}", s.find("z")); let o = String::from("own"); let q = { let s = S { k: vec![String::new()] }; s.or(&o) }; println!("{q}");
+## result_of_method_chained
+struct B { t: String } impl B { fn new() -> B { B { t: String::new() } } fn add(&mut self, s: &str) -> &mut B { self.t.push_str(s); self } fn get(&self) -> &str { self.t.trim() } } let mut b = B::new(); b.add("a").add(" b").add(" "); println!("[{}]", b.get()); let r = b.add("c"); r.add("d"); println!("{}", b.t); println!("{}", B::new().add("x").get().len());
+## result_returned_early
+fn find(v: &[String], k: &str) -> usize { v.len() + k.len() } fn get<'a>(v: &'a [String], k: &str) -> &'a String { for s in v { if s.contains(k) { return s; } } let mut i = 0; loop { if i + 1 >= v.len() { break &v[i]; } i += 1; } } let v = vec![String::from("one"), String::from("two")]; println!("{} {} {}", get(&v, "w"), get(&v, "zz"), find(&v, "a"));
+## result_through_variable
+fn f(v: &[i32]) -> &i32 { let mut best = &v[0]; for x in v { if *x > *best { best = x; } } best } fn g(s: &str) -> &str { let t = s.trim(); let u = &t[1..]; u } let v = [3, 9, 4]; println!("{} {}", f(&v), g("  abc "));
+## result_mut_through_variable
+fn big(v: &mut Vec<i32>) -> &mut i32 { let mut k = 0; for i in 0..v.len() { if v[i] > v[k] { k = i; } } let r = &mut v[k]; *r += 1; r } let mut v = vec![1, 5, 2]; *big(&mut v) *= 2; println!("{:?}", v);
+## result_recursive
+fn skip(s: &str, n: usize) -> &str { if n == 0 || s.is_empty() { s } else { skip(&s[1..], n - 1) } } println!("{} [{}]", skip("abcdef", 2), skip("ab", 9)); fn low<'a>(v: &'a [i32], b: &'a i32) -> &'a i32 { if v.is_empty() { b } else if v[0] < *b { low(&v[1..], &v[0]) } else { low(&v[1..], b) } } println!("{}", low(&[4, 2, 7], &3));
+## result_in_expressions
+fn a(v: &[i32]) -> &i32 { &v[0] } let v = vec![2, 3]; println!("{}", *a(&v) + *a(&v[1..]) * 2); if *a(&v) == 2 && a(&v) < a(&v[1..]) { println!("ok"); } let n: i32 = *a(&v); let k = [*a(&v), n]; println!("{:?}", k); let mut t = 0; t += *a(&v); println!("{t}");
+## result_kept_then_owner_changes
+fn a(v: &Vec<i32>) -> &i32 { &v[0] } let mut v = vec![2]; let r = a(&v); let k = *r; v.push(k); let r = a(&v); println!("{r}"); v[0] = 5; println!("{}", a(&v));
+## kept_loop_variable
+let v = vec![String::from("x"), String::from("yy")]; let mut last = ""; for s in &v { last = s; } println!("{last}"); let mut keep = &v[0]; for (i, s) in v.iter().enumerate() { if i == 1 { keep = s; } } println!("{keep}"); let t = String::from("a b c"); let mut w = "none"; for p in t.split(' ') { if p > "a" { w = p; break; } } println!("{w}");
+## kept_loop_mut_variable
+let mut v = vec![1, 2, 3]; for x in &mut v { let r = &mut *x; *r += 1; let q = x; *q *= 2; } println!("{:?}", v); let mut m = vec![Mv::new(1), Mv::new(5)]; for x in m.iter_mut() { let a = &mut x.a; *a += 10; let b = &x.b; let n = *b; x.a += n; } println!("{} {}", m[0].a, m[1].a);
+## kept_lines_and_words
+let text = String::from("k = 1\nname = x y\n\nz"); for l in text.lines() { let l = l.trim(); if l.is_empty() { println!("-"); continue; } let mut key = l; let mut val = ""; for (i, c) in l.char_indices() { if c == '=' { key = l[..i].trim(); val = l[i + 1..].trim(); break; } } println!("{key}:{val}"); }
+## kept_parameter_mut_variable
+fn f(mut a: &[i32], mut b: &str) -> i32 { let mut n = 0; while !a.is_empty() { n += a[0]; a = &a[1..]; } while b.starts_with('x') { b = &b[1..]; n += 100; } n } println!("{}", f(&[1, 2, 3], "xxy"));
+## kept_binary_search_by_slices
+fn has(mut v: &[i32], k: i32) -> bool { while !v.is_empty() { let m = v.len() / 2; let x = &v[m]; if *x == k { return true; } v = if *x < k { &v[m + 1..] } else { &v[..m] }; } false } let v = [1, 3, 5, 8, 9]; let mut s = String::new(); for k in 0..10 { s.push(if has(&v, k) { 'y' } else { '.' }); } println!("{s}");
+## kept_mut_writes_seen_by_owner
+let mut a = [1, 2, 3]; let mut n = 0; { let r = &mut a[1]; *r = 20; n += *r; let s = &mut n; *s += 1; } n += a[1]; let r = &mut a; r[0] = n; n = r[0] + 1; println!("{:?} {n}", a);
+## kept_mut_chosen_by_condition
+fn f(c: bool) -> i32 { let mut x = 1; let mut y = 2; let r = if c { &mut x } else { &mut y }; *r = 10; *r += 5; x * 100 + y } println!("{} {}", f(true), f(false)); let mut v = [0; 3]; for i in 0..9 { let s = if i % 2 == 0 { &mut v[0] } else { &mut v[i % 3] }; *s += i; } println!("{:?}", v);
+## kept_mut_alternating_in_loop
+let mut a = 0; let mut b = 100; let mut i = 0; while i < 6 { let r = &mut a; *r += 1; let was = b; if i % 3 == 0 { let r = &mut b; *r -= a; } a += was - b; i += 1; } println!("{a} {b}");
+## kept_shared_while_other_changes
+let a = vec![1, 2, 3]; let mut b = vec![0]; let r = &a; let s = &a[1..]; for x in r { b.push(*x); b[0] += s[0]; } println!("{:?}", b);
+## kept_reference_never_used
+let mut v = vec![1]; let r = &v; let _q = &mut v; v.push(2); println!("{}", v.len()); let mut a = 1; let _r = &mut a; a += 1; println!("{a}");
+## kept_reference_moved_owner_in_loop
+let mut n = 0; for i in 0..3 { let v = vec![i; 2]; let r = &v; n += r.len(); let w = v; n += w.len(); } println!("{n}");
+## kept_deref_whole_copy
+let c = Cp::new(1, 2); let r = &c; let mut d = *r; d.x = 9; println!("{} {}", c.x, d.x); let mut e = c; let m = &mut e; *m = d; m.y = 7; println!("{:?} {:?}", d, e); let a = [1, 2]; let q = &a; let b = *q; println!("{:?}", b);
+## kept_deref_assign_owner
+let mut o = Own::new(1); let r = &mut o; *r = Own::new(2); r.add(5); r.name = String::from("z"); let i = &mut r.items; *i = vec![1]; i.push(3); println!("{:?}", o); let mut v = vec![String::from("a")]; let e = &mut v[0]; *e = String::from("b"); e.push('c'); println!("{:?}", v);
+## kept_debug_and_formats
+let n = 255; let r = &n; println!("{r:?} {:x} {:>6} {:<4}|", r, r, r); let f = &1.5; println!("{f:.3} {:?}", f); let s = &"q"; println!("{s} {:?}", *s); let b = &Cp::new(1, 2); println!("{:?}", b);
+## kept_arguments_and_order
+let mut v = vec![1, 2, 3]; let n = { let r = &mut v; r.push(4); r.len() }; println!("{n}"); let a = &v; println!("{} {}", total(a), total(&a[1..])); let i = &2usize; println!("{}", v[*i]);
+#! kept_in_tests_and_methods
+struct Bank { a: Vec<i32>, log: String }
+impl Bank {
+    fn slot(&mut self, i: usize) -> &mut i32 { let n = self.a.len(); &mut self.a[i % n] }
+    fn best(&self) -> &i32 { let mut b = &self.a[0]; for x in &self.a { if x > b { b = x; } } b }
+    fn note(&mut self, s: &str) -> &str { self.log.push_str(s); let l = &self.log; &l[l.len() - s.len()..] }
+}
+fn main() { let mut b = Bank { a: vec![1, 2, 3], log: String::new() }; *b.slot(4) += 50; let s = b.slot(0); *s = 7; println!("{} {:?}", b.best(), b.a); let n = b.note("abc").len(); println!("{} {}", b.note("de"), n); println!("{}", b.log); }
+#[test] fn t() { let v = vec![1]; let r = &v; assert_eq!(r.len(), 1); }
+## kept_two_phase
+let mut v = vec![1, 2]; let r = &mut v; r.push(r[0] + r[1]); r.insert(r.len(), 9); println!("{:?}", r); let mut s = String::from("ab"); let t = &mut s; t.truncate(t.len() - 1); println!("{s}");
+?# kept_loan_ends_by_assignment
+let mut a = 1; let b = 2; let mut r = &a; println!("{r}"); r = &b; a = 5; println!("{r} {a}"); let mut v = vec![1]; let w = vec![2]; let mut q = &v; if q.len() == 1 { q = &w; v.push(3); } println!("{:?} {:?}", q, v);
+?# kept_loan_per_reborrow_step
+let mut v = vec![1, 2, 3]; let mut s = &mut v[..]; while s.len() > 1 { s[0] += 1; s = &mut s[1..]; } s[0] = 0; println!("{:?}", v);
+?# kept_reference_to_unrelated_loan
+fn id<'a>(a: &'a i32, _b: &i32) -> &'a i32 { a } let a = 1; let mut b = 2; let r = id(&a, &b); b += 1; println!("{r} {b}");
+?# kept_reference_to_a_reference
+let a = 5; let r = &a; let q = &r; println!("{} {}", **q, q); let s = "ab"; let t = &s; println!("{} {}", t.len(), t); let v = vec!["a", "b"]; let w = &v[1]; println!("{w} {}", w.len());
+?# kept_vector_of_references
+let s = String::from("a b"); let w: Vec<&str> = vec![&s[..1], &s[2..]]; println!("{:?}", w);
+?# kept_two_phase_with_older_loan
+let mut v = vec![String::from("a")]; let r = &v[0]; v.insert(0, r.clone()); println!("{:?}", v);
+## returned_borrow_taken_again
+fn f(v: &mut Vec<i32>) -> &i32 { if v[0] > 0 { return &v[0]; } v.push(1); &v[v.len() - 1] } println!("{} {}", f(&mut vec![5]), f(&mut vec![0])); fn g(v: &mut Vec<i32>, k: i32) -> &mut i32 { let mut i = 0; while i < v.len() { if v[i] == k { return &mut v[i]; } i += 1; } v.push(k); let n = v.len(); &mut v[n - 1] } let mut v = vec![1]; *g(&mut v, 3) += 5; *g(&mut v, 1) = 9; println!("{:?}", v);
+## returned_borrow_while_others_change
+fn f(m: &mut Mv) -> &i32 { let r = &m.a; if *r > 9 { return r; } m.b += 1; if m.b > 2 { &m.b } else { r } } println!("{} {} {}", f(&mut Mv::new(10)), f(&mut Mv::new(0)), f(&mut Mv::new(5)));
+## value_worked_out_before_its_place
+struct P0 { a: i32, b: [i32; 1] } struct Q0 { a: i32, b: i32 } fn fp(p: &mut P0) -> &mut P0 { p.a = 0; p } fn fq(q: &mut Q0) -> &mut Q0 { q.a = 0; q } fn fi(i: &mut i32) -> &mut i32 { *i = 0; i } let mut x = P0 { a: 1, b: [2] }; *fp(&mut x) = P0 { a: x.a, b: [3] }; println!("{} {}", x.a, x.b[0]); let mut y = Q0 { a: 1, b: 2 }; *fq(&mut y) = Q0 { a: y.a, b: 3 }; println!("{} {}", y.a, y.b); let mut z = 1; *fi(&mut z) = z; println!("{z}"); let mut w = P0 { a: 7, b: [2] }; fp(&mut w).b = [w.a]; println!("{} {}", w.a, w.b[0]);
+#! result_reference_to_static_inside
+struct S { name: Option<&'static str> } impl S { fn name(&self) -> &Option<&'static str> { &self.name } } fn f<'a>(r: &'a Result<&'static str, u8>) -> &'a Result<&'static str, u8> { r } fn main() { println!("{:?}", S { name: Some("a") }.name()); let r = Ok("b"); println!("{:?}", f(&r)); }

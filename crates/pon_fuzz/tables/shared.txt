@@ -1,0 +1,30 @@
+Cp #[derive(Clone, Copy, Debug, PartialEq)] struct Cp { x: i32, y: i32 } impl Cp { fn new(x: i32, y: i32) -> Cp { Cp { x, y } } fn sum(self) -> i32 { self.x + self.y } fn get(&self) -> i32 { self.x } fn set(&mut self, v: i32) { self.x = v; } }
+Mv struct Mv { a: i32, b: i32 } impl Mv { fn new(a: i32) -> Mv { Mv { a, b: a + 1 } } fn eat(self) -> i32 { self.a * 10 + self.b } fn get(&self) -> i32 { self.a } fn set(&mut self, v: i32) -> i32 { self.a = v; v + 1 } }
+Two struct Two { p: Mv, q: Mv, k: [i32; 4], n: i32 } impl Two { fn new(n: i32) -> Two { Two { p: Mv::new(n), q: Mv::new(n + 10), k: [n; 4], n } } }
+Fl #[derive(Clone, Copy, Debug, PartialEq)] struct Fl { x: f64, y: f64 } impl Fl { fn len(self) -> f64 { (self.x * self.x + self.y * self.y).sqrt() } }
+eat fn eat(m: Mv) -> i32 { m.a * 10 + m.b }
+look fn look(m: &Mv) -> i32 { m.a }
+edit fn edit(m: &mut Mv, v: i32) -> i32 { m.a = v; v + 1 }
+both fn both(m: &mut Mv, n: &mut Mv) -> i32 { m.a += n.a; n.b += m.b; m.a }
+pair fn pair(m: &Mv, n: &Mv) -> i32 { m.a * 100 + n.a }
+bump fn bump(n: &mut i32) -> i32 { *n += 1; *n }
+read fn read(n: &i32) -> i32 { *n }
+total fn total(s: &[i32]) -> i32 { let mut t = 0; for i in 0..s.len() { t += s[i]; } t }
+fill fn fill(s: &mut [i32], v: i32) -> i32 { for i in 0..s.len() { s[i] = v + i as i32; } v }
+say fn say(n: i32) -> i32 { print!("{} ", n); n }
+at fn at(n: usize) -> usize { print!("[{}] ", n); n }
+Own #[derive(Clone, Debug, PartialEq)] struct Own { name: String, items: Vec<i32>, n: i32 } impl Own { fn new(n: i32) -> Own { Own { name: n.to_string(), items: vec![n; 3], n } } fn eat(self) -> i32 { self.n } fn get(&self) -> i32 { self.n } fn add(&mut self, v: i32) -> i32 { self.items.push(v); v } }
+gulp fn gulp(s: String) -> usize { s.len() }
+gulpv fn gulpv(v: Vec<i32>) -> usize { v.len() }
+peek fn peek(s: &str) -> usize { s.len() }
+peekv fn peekv(v: &[i32]) -> i32 { v.len() as i32 }
+growv fn growv(v: &mut Vec<i32>) -> i32 { v.push(7); v.len() as i32 }
+grows fn grows(s: &mut String) -> usize { s.push('!'); s.len() }
+tell fn tell(s: &str) -> String { print!("<{}> ", s); s.to_string() }
+Col #[derive(Clone, Copy, Debug, PartialEq, Eq)] enum Col { Red, Green, Blue } impl Col { fn next(self) -> Col { match self { Col::Red => Col::Green, Col::Green => Col::Blue, Col::Blue => Col::Red } } fn name(&self) -> &'static str { match self { Self::Red => "red", Self::Green => "green", Self::Blue => "blue" } } }
+Shp #[derive(Clone, Copy, Debug, PartialEq)] enum Shp { Dot, Circle(f64), Rect { w: f64, h: f64 } } impl Shp { fn area(&self) -> f64 { match self { Shp::Dot => 0.0, Shp::Circle(r) => 3.0 * r * r, Shp::Rect { w, h } => w * h } } }
+Tok #[derive(Clone, Debug, PartialEq)] enum Tok { Num(i64), Word(String), Pair(String, Vec<i32>), End }
+Tre #[derive(Clone, Debug, PartialEq)] enum Tre { Leaf(i32), Node(Vec<Tre>) } impl Tre { fn sum(&self) -> i32 { match self { Tre::Leaf(n) => *n, Tre::Node(v) => { let mut t = 0; for x in v { t += x.sum(); } t } } } }
+Act #[derive(Clone, Copy, Debug, PartialEq, Eq)] enum Act { Go(i32, i32), Wait { ms: u32 }, Say(char), Off(bool), Stop }
+half fn half(n: i32) -> Option<i32> { if n % 2 == 0 { Some(n / 2) } else { None } }
+part fn part(a: i32, b: i32) -> Result<i32, String> { if b == 0 { Err(String::from("zero")) } else { Ok(a / b) } }

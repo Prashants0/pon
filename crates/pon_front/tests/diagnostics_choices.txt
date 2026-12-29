@@ -1,0 +1,67 @@
+// As in diagnostics.txt, with ¦ between the parts, because patterns have |.
+// rustc refuses all of these too, but for what is unsupported.
+non-exhaustive ¦ enum E { A, B(i32), C { x: bool } } fn f(e: E) { match «e» { E::A => {} } } ¦ enum E { A, B(i32), C { x: bool } } fn f(e: E) { match e { E::A => {}, E::B(_) | E::C { .. } => panic!("not handled") } }
+non-exhaustive ¦ fn f(o: Option<i32>) -> i32 { match «o» { Some(x) if x > 0 => x, None => 0 } } ¦ fn f(o: Option<i32>) -> i32 { match o { Some(x) if x > 0 => x, None => 0, Some(_) => panic!("not handled") } }
+non-exhaustive ¦ fn f(a: bool, b: bool) { match «(a, b)» { (true, _) => {}, (_, true) => {} } } ¦ fn f(a: bool, b: bool) { match (a, b) { (true, _) => {}, (_, true) => {}, (false, false) => panic!("not handled") } }
+non-exhaustive ¦ fn f(n: u8) { match «n» { 0..=9 => {}, 11.. => {} } } ¦ fn f(n: u8) { match n { 0..=9 => {}, 11.. => {}, 10 => panic!("not handled") } }
+refutable-pattern ¦ fn f(o: Option<i32>) -> i32 { let «Some(x)» = o; x }
+refutable-pattern ¦ fn f(o: Result<i32, String>) { for «Ok(x)» in vec![o] {} }
+wrong-variant ¦ enum E { A, B(i32) } fn f(e: E) { match e { «E::B» => {}, _ => {} } }
+unknown-variant ¦ enum E { A, B(i32) } fn f() -> E { E::«Bb»(1) }
+wrong-variant ¦ enum E { A, B(i32) } fn f() -> E { «E::B» }
+wrong-variant ¦ enum E { A, B(i32) } fn f() -> E { E::«A»(1) }
+wrong-variant ¦ enum E { A, B { x: i32 } } fn f() -> E { E::«B»(1) }
+unknown-field ¦ enum E { A, B { x: i32 } } fn f(e: E) { match e { E::B { «y» } => {}, _ => {} } }
+move-in-guard ¦ fn f(o: Option<String>) { match o { Some(s) if { s.len(); drop1(«s»); true } => {}, _ => {} } } fn drop1(s: String) {}
+assign-while-borrowed ¦ fn f(mut o: Option<i32>) { match o { Some(x) if { «o = None»; true } => {}, _ => {} } }
+misplaced-let ¦ fn f(a: i32, b: i32) { if a > 0 && («let Some(x) = Some(b)» || b > 1) {} }
+bad-try ¦ fn f(o: Option<i32>) -> i32 { «o?» }
+bad-try ¦ fn f(o: Option<i32>) -> Result<i32, String> { Ok(«o?») }
+missing-trait ¦ fn f(o: Result<i32, i64>) -> Result<i32, String> { Ok(«o?») }
+missing-binding ¦ fn f(a: (i32, i32)) { match a { «(x, 1) | (1, y)» => {}, _ => {} } }
+not-default ¦ #[derive(Debug)] struct S {} fn f(o: Option<S>) -> S { o.«unwrap_or_default»() }
+not-printable ¦ struct S {} fn f(o: Result<i32, S>) -> i32 { o.«unwrap»() }
+unknown-type ¦ fn f() { let o = «None»; }
+unknown-field ¦ fn f(t: (i32, i32)) -> i32 { t.«2» }
+type-mismatch ¦ fn f(t: (i32, i32)) { let «(a, b, c)» = t; }
+bad-derive ¦ #[derive(Clone)] enum E { A } #[derive(PartialEq)] enum F { A(«E») }
+type-mismatch ¦ fn f(s: String) { match s { «"a"» => {}, _ => {} } }
+bad-operator ¦ fn f(o: Option<i32>) -> i32 { «o + 1» }
+type-mismatch ¦ fn f(o: Option<i32>) -> i32 { «o» }
+type-mismatch ¦ fn f() -> Option<i32> { «5» } ¦ fn f() -> Option<i32> { Some(5) }
+duplicate-name ¦ enum E { A = 1, «B» = 1 }
+bad-cast ¦ enum E { A(i32) } fn f(e: E) -> i32 { «e as i32» }
+bad-pattern ¦ fn f(n: i32) { match n { «5..1» => {}, _ => {} } }
+type-mismatch ¦ fn f(n: i32) { match n { «"a"» => {}, _ => {} } }
+type-mismatch ¦ fn f(v: Vec<i32>) { match v { «[a, b]» => {}, _ => {} } }
+type-mismatch ¦ fn f(v: [i32; 3]) { let «[a, b]» = v; }
+non-exhaustive ¦ fn f(v: &[i32]) { match «v» { [] => {}, [_, _] => {} } } ¦ fn f(v: &[i32]) { match v { [] => {}, [_, _] => {}, [_] | [_, _, _, ..] => panic!("not handled") } }
+non-exhaustive ¦ fn f(v: &[bool]) { match «v» { [true, ..] | [] => {}, [.., true] => {} } } ¦ fn f(v: &[bool]) { match v { [true, ..] | [] => {}, [.., true] => {}, [false] | [false, .., false] => panic!("not handled") } }
+refutable-pattern ¦ fn f(v: &[i32]) { let «[a]» = v; }
+syntax ¦ fn f(v: [i32; 3]) { let «[.., a, ..]» = v; }
+type-mismatch ¦ fn f(o: Option<i32>) { if let «Some(x)» = o.unwrap() {} }
+missing-return ¦ fn f(a: i32) { let x = a else { 5 «}»; }
+missing-return ¦ fn f(o: Option<i32>) { let Some(x) = o else { «}»; }
+bad-try ¦ fn f(s: &str) -> i32 { «s.parse()?» }
+move-out-of-reference ¦ fn f(o: &Option<String>) -> String { «o».unwrap() }
+not-printable ¦ fn f(o: Option<i32>) { println!("{}", «o»); } ¦ fn f(o: Option<i32>) { println!("{:?}", o); }
+type-mismatch,syntax ¦ fn f(n: i32) { match n { «&«1..=5»» => {}, _ => {} } } ¦ fn f(n: i32) { match n { (1..=5) => {}, _ => {} } }
+syntax ¦ fn f(n: &i32) { match n { &«1..=5» => {}, _ => {} } } ¦ fn f(n: &i32) { match n { &(1..=5) => {}, _ => {} } }
+bad-pattern ¦ fn f(o: &Option<i32>) { if let Some(«ref mut x») = o { *x = 1; } } ¦ !
+missing-mut ¦ fn f(o: Option<i32>) { if let Some(«ref mut x») = o { *x = 1; } } ¦ fn f(mut o: Option<i32>) { if let Some(ref mut x) = o { *x = 1; } }
+missing-mut ¦ fn f(o: Option<i32>) { if let Some(x) = «&mut o» { *x = 1; } } ¦ fn f(mut o: Option<i32>) { if let Some(x) = &mut o { *x = 1; } }
+unknown-variant ¦ enum E { Add, Sub } fn f() -> E { E::«Ad» }
+unknown-variant ¦ enum E { Add, Sub } fn f(e: E) { match e { E::«Ad» => {}, _ => {} } }
+unknown-field ¦ enum E { A { left: i32 } } fn f(e: E) -> i32 { let E::A { «lef» } = e; 1 } ¦ enum E { A { left: i32 } } fn f(e: E) -> i32 { let E::A { left } = e; 1 }
+missing-field ¦ enum E { A { left: i32, right: i32 } } fn f(e: E) -> i32 { let «E::A { left }» = e; left } ¦ enum E { A { left: i32, right: i32 } } fn f(e: E) -> i32 { let E::A { left, .. } = e; left }
+use-after-move ¦ struct P { x: i32 } fn f(o: Option<P>) { match o { Some(p) => g(p), None => {} } h(«o»); } fn g(p: P) {} fn h(o: Option<P>) {}
+move-out-of-reference ¦ fn f(o: &Option<String>) -> String { match *o { Some(«s») => s, None => String::new() } }
+borrow-conflict ¦ fn f(mut v: Vec<i32>) { if let Some(x) = v.get_mut(0) { «v».push(1); *x = 2; } }
+non-exhaustive ¦ fn f(o: Option<i32>) -> i32 { match «o» { Some(x) => x } } ¦ fn f(o: Option<i32>) -> i32 { match o { Some(x) => x, None => panic!("not handled") } }
+non-exhaustive ¦ fn f(a: bool) -> i32 { match «a» { true => 1, } } ¦ fn f(a: bool) -> i32 { match a { true => 1, false => panic!("not handled"), } }
+non-exhaustive ¦ enum E { A } fn f(e: E) -> i32 { match «e» {} } ¦ enum E { A } fn f(e: E) -> i32 { match e { _ => panic!("not handled") } }
+bad-pattern ¦ struct P { x: i32, y: i32 } fn f(p: &P) -> i32 { let P { «ref x», y } = p; *x + *y } ¦ struct P { x: i32, y: i32 } fn f(p: &P) -> i32 { let P { x, y } = p; *x + *y }
+missing-field ¦ struct P { x: i32, y: i32 } fn f(p: P) -> i32 { let «P { x, }» = p; x } ¦ struct P { x: i32, y: i32 } fn f(p: P) -> i32 { let P { x, .. } = p; x }
+missing-field ¦ struct P { x: i32, y: i32 } fn f(p: P) -> i32 { let «P {}» = p; 1 } ¦ struct P { x: i32, y: i32 } fn f(p: P) -> i32 { let P { .. } = p; 1 }
+bad-pattern ¦ fn f(o: &Option<i32>) -> i32 { if let Some(«mut x») = o { x += 1; x } else { 0 } } ¦ !
+unsupported ¦ fn f() { let a = 5; let r = &a; let b = «-r»; } ¦ fn f() { let a = 5; let r = &a; let b = -*r; }

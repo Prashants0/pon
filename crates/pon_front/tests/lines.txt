@@ -1,0 +1,610 @@
+// Sections that begin with a line `//#`: a few items, then bodies of `main`, one per line.
+//# vectors and texts
+let c = 'a'; println!("{} {}", c, 'é'); let s = "héllo"; println!("{s} {}", s.len());
+let mut v = Vec::new(); v.push(1); v.push(2); println!("{} {}", v[0] + v[1], v.len());
+let mut v: Vec<i32> = Vec::new(); for i in 0..100 { v.push(i * i); } let mut t = 0; for x in &v { t += x; } println!("{t}");
+let v = vec![1, 2, 3]; println!("{:?}", v);
+let mut s = String::new(); s.push('a'); s.push_str("bcd"); s += "x"; println!("{s} {:?}", s);
+let s = "a".to_string() + "b" + &"c".to_string(); println!("{}", s);
+let s = String::from("x"); let t = s; println!("{t}");
+let v = vec!["a".to_string(), "b".to_string()]; for x in v { println!("{x}"); }
+let v = vec![1, 2, 3]; let i = 7; println!("{}", v[i]);
+let v = vec![1, 2, 3]; let i = 7; let x = v[i];
+let v = vec![1, 2, 3]; let i = 7; println!("{}", v[i]);
+let v = vec![1, 2, 3]; let i = 7; println!("{}", (v[i] + 1));
+let mut v = vec![1, 2, 3]; let i = 7; v[i] = 1;
+let mut v = vec![1, 2, 3]; let i = 7; v[i] += 1;
+let mut v = vec![vec![1, 2, 3]]; let i = 7; v[i][0] += 1;
+let mut v = vec![vec![1, 2, 3]]; let i = 7; v[0][i] += 1;
+let mut v = vec![vec![1, 2, 3]]; let i = 7; assert_eq!(v[i], [1]);
+let mut v = vec![vec![1, 2, 3]]; let i = 7; assert!(v[i].is_empty());
+let mut v = vec![1, 2, 3]; let i = 7; let x = v[i..].len();
+let mut v = vec![1, 2, 3]; let i = 7; println!("{:?}", &v[i..]);
+let mut v = vec![1, 2, 3]; let i = 7; v.remove(i);
+let mut v = vec![1, 2, 3]; let i = 7; println!("{:?}", v.remove(i));
+let mut v = [1, 2, 3]; let i = 7; println!("{:?}", v[i]);
+//# indexes
+struct P { t: String, v: Vec<i32>, a: [i32; 3] }
+fn sl(a: &[i32], i: usize) -> i32 { a[i] }
+let v = vec![1, 2, 3]; let i = 7; let x = (v)[i];
+let v = vec![1, 2, 3]; let i = 7; let x = v  [i];
+let v = [1, 2, 3]; let i = 7; let x = v[i..].len();
+let v = [1, 2, 3]; let i = 7; let x = (&v)[i..].len();
+let v = String::from("abc"); let i = 7; let x = v[i..].len();
+let v = "abc"; let i = 7; let x = v[i..].len();
+let p = P { t: String::new(), v: vec![1], a: [1, 2, 3] }; let i = 7; let x = p.v[i];
+let p = P { t: String::new(), v: vec![1], a: [1, 2, 3] }; let i = 7; let x = p.a[i];
+let p = P { t: String::new(), v: vec![1], a: [1, 2, 3] }; let i = 7; let x = p.t[i..].len();
+let i = 7; let x = vec![1, 2][i];
+let v = vec![1, 2, 3]; let i = 7; for x in &v[i..] {}
+let mut v = vec![1, 2, 3]; let i = 7; v[i..].fill(3);
+let mut v = vec![1, 2, 3]; let i = 7; v[1..3][i] = 3;
+let mut v = vec![String::new()]; let i = 7; v[i] += "a";
+let mut v = vec![String::new()]; let i = 7; v[i].push('a');
+let mut v = vec![String::new()]; let i = 7; v[i] = String::new();
+let v = vec![1, 2, 3]; let i = 7; let x = v /* [ */ [i];
+let v = vec![vec![1, 2, 3]]; let i = 7; let x = v[0][i];
+let v = vec![vec![1, 2, 3]]; let i = 7; let x = (v[0])[i];
+//# numbers behind references
+fn f(a: &i32) -> i32 { a + 1 }
+let a = 1; let b = a + &a; println!("{}", b);
+let a = 1; let b = a + &a + a; println!("{}", b);
+let a = 1; let b = &a + a; println!("{}", b);
+let a = 1; let b = &a + &a; println!("{}", b * &3);
+let a = 1.5; let b = &a + &a; println!("{}", b * &3.0);
+let a = i32::MAX; let b = &a + &a; println!("{}", b);
+let a = i32::MAX; let b = 3 * (&a + a); println!("{}", b);
+let a = i32::MAX; let b = a - &-3; println!("{}", b);
+let mut a = 3; let z = 0; println!("{}", &a / &z);
+let mut a = vec![i32::MAX, 1]; for x in &a { println!("{}", x + 1); }
+let mut a = vec![i32::MIN, 1]; for x in &a { println!("{}", -x); }
+let mut a = vec![i32::MIN, 1]; for x in &a { println!("{}", x - 1); }
+let a = vec![i32::MIN, -1]; let mut s = 0; for x in &a { s += x; println!("{}", s); }
+let a = vec![3u8, 4]; for x in &a { for y in &a { println!("{} {} {}", *x == *y, x < y, x == y); } }
+//# ownership
+#[derive(Clone, Debug, PartialEq)] struct S { a: String, b: String, v: Vec<i32>, n: i32 }
+#[derive(Clone, Debug, PartialEq)] struct Tree { name: String, kids: Vec<Tree> }
+#[derive(Clone, Debug, PartialEq)] struct W { s: S, t: [String; 2], k: Vec<Vec<String>> }
+fn mk(n: i32) -> S { S { a: format!("a{n}"), b: format!("bee {n}"), v: vec![n; 3], n } }
+fn st(n: i32) -> String { format!("text {n}") }
+fn eat(s: String) -> usize { s.len() }
+fn eats(s: S) -> i32 { s.n }
+fn two(a: String, b: i32) -> usize { a.len() + b as usize }
+fn id(s: String) -> String { s }
+fn ids(s: S) -> S { s }
+fn look(s: &S) -> usize { s.a.len() + s.v.len() }
+fn cond(n: i32) -> bool { n % 2 == 0 }
+fn early(n: i32) -> usize { let a = st(n); if cond(n) { return a.len(); } let b = st(n + 1); if n > 5 { return eat(b); } a.len() + b.len() }
+fn f2(n: i32) -> usize { two(st(1), if n > 0 { return 7 } else { 3 }) }
+fn f3(n: i32) -> S { let s = mk(n); let mut t = s.clone(); t.a.push('x'); if n > 3 { return s; } t }
+fn f4(n: i32) -> S { S { a: st(n), b: if n > 2 { return mk(9) } else { st(3) }, v: vec![], n } }
+fn f5(v: Vec<String>, n: usize) -> usize { let mut t = 0; for s in v { if t > n { return t; } t += eat(s); } t }
+fn tree(n: i32) -> Tree { let mut t = Tree { name: st(n), kids: vec![] }; for i in 0..n { t.kids.push(tree(i)); } t }
+let s = mk(1); println!("{} {} {:?} {}", s.a, s.b, s.v, s.n);
+let s = mk(1); let t = s; println!("{}", t.a);
+let s = mk(1); let a = s.a; println!("{} {}", a, s.b);
+let s = mk(1); let a = s.a; let v = s.v; println!("{} {:?}", a, v);
+let mut s = mk(1); let a = s.a; s.a = st(4); println!("{} {:?}", a, s);
+let mut s = mk(1); s = mk(2); println!("{:?}", s); s = ids(s); println!("{:?}", s);
+let mut s = mk(1); s.a = s.b.clone(); s.b = id(s.b); println!("{:?}", s);
+let mut s = mk(1); s.a = s.b; s.b = st(5); println!("{:?}", s);
+for i in 0..4 { let s = st(i); if cond(i) { println!("{}", eat(s)); } }
+for i in 0..4 { let s = st(i); if cond(i) { println!("{}", eat(s)); } else { println!("{}", s); } }
+for i in 0..4 { let s = mk(i); if cond(i) { println!("{}", eat(s.a)); } println!("{}", s.b); }
+for i in 0..4 { let s = mk(i); if cond(i) { println!("{}", eat(s.a)); if i > 1 { eat(s.b); } } }
+for i in 0..7 { println!("{}", early(i)); }
+println!("{} {}", f2(1), f2(0));
+println!("{:?} {:?}", f3(1), f3(5));
+println!("{:?} {:?}", f4(1), f4(5));
+println!("{} {}", f5(vec![st(1), st(2), st(3)], 7), f5(vec![st(1), st(2), st(3)], 100));
+let mut s = String::new(); for i in 0..5 { if i == 3 { continue; } let t = st(i); if i == 4 { break; } s += &t; } println!("{s}");
+let mut s = String::from("a"); let mut n = 0; while n < 5 { let t = s; s = t + "b"; n += 1; } println!("{s}");
+let mut s = String::from("a"); let mut n = 0; loop { let t = s + "c"; if n == 3 { println!("{t}"); break; } s = t; n += 1; }
+let x = { let a = st(1); let b = st(2); a.len() * b.len() }; println!("{x}");
+let x = { let a = st(1); let b = st(2); if a.len() > 3 { a } else { b } }; println!("{x}");
+let v = vec![st(1), st(2)]; for s in v { println!("{s}"); }
+let v = vec![st(1), st(2), st(3), st(4)]; for s in v { if s.ends_with("2") { continue; } if s.ends_with('3') { break; } println!("{s}"); }
+let v = vec![mk(1), mk(2), mk(3)]; for s in v { let a = s.a; if s.n == 2 { break; } println!("{a}"); }
+let mut v = vec![st(1), st(2)]; v[1] = st(5); v[0] = v[1].clone(); println!("{:?}", v);
+let mut v = vec![mk(1), mk(2)]; v[1].a = st(5); v[0].v[1] = 7; v[0].v.push(3); println!("{:?}", v);
+let mut v = vec![vec![1, 2], vec![3]]; v[1] = vec![5; 3]; v[0].push(9); let w = v.clone(); v.push(w[1].clone()); println!("{:?} {:?} {}", v, w, v == w);
+let t = tree(3); println!("{:?}", t); let u = t.clone(); println!("{}", t == u);
+let mut t = tree(3); t.kids[2] = tree(1); let u = t.clone(); t.kids[0].name.push('z'); println!("{:?} {}", t, t == u);
+let t = tree(4); for k in t.kids { for g in k.kids { println!("{}", g.name); } }
+let w = W { s: mk(1), t: [st(1), st(2)], k: vec![vec![st(3)], vec![]] }; let x = w.clone(); println!("{:?} {}", x, x == w);
+let w = W { s: mk(1), t: [st(1), st(2)], k: vec![vec![st(3)], vec![]] }; let a = w.s.a; let t = w.t; println!("{:?} {:?} {:?}", w.k, t, w.s.b); eat(a);
+let w = W { s: mk(1), t: [st(1), st(2)], k: vec![vec![st(3)], vec![]] }; let W2 = 1; if cond(W2) { let k = w.k; println!("{:?}", k); }
+let a; let c = 3; if cond(c) { a = st(1); } else { a = st(2); } println!("{a}");
+let a: String; if cond(3) { a = st(1); println!("{a}"); }
+let mut a: S; for i in 0..3 { a = mk(i); println!("{}", a.n); if i == 1 { eats(a); } }
+let _ = st(1); let _ = mk(1).v; let _x = st(3); st(5); mk(5); mk(6).a; vec![st(1)];
+println!("{}", mk(4).a); println!("{}", mk(4).v[1]); println!("{}", mk(4).v.len() + mk(3).a.len());
+let n = mk(4).n; let a = mk(4).a; println!("{n} {a}");
+if mk(4).a.len() > 1 && mk(5).b == "bee 5" { println!("y"); } while st(3).len() < 2 { } if st(4) == "x" || st(5) != "text 5" { println!("no"); } else { println!("z"); }
+let v = [st(1), st(2)]; println!("{:?}", v); let w = v; println!("{}", w[1]);
+let v = [mk(1), mk(2)]; let w = v.clone(); println!("{}", w == v);
+let mut v = [st(1), st(2)]; let i = 1; v[i] = st(9); v[0] += "q"; println!("{:?}", v);
+let mut s = st(1); let t = s.clone() + &s + "x" + &st(3); s += &t; println!("{s} {t}");
+let mut v: Vec<S> = Vec::new(); for i in 0..10 { v.push(mk(i)); } let mut n = 0; for s in &v { n += s.n; } for s in &mut v { s.n += n; s.a.push('!'); } println!("{} {}", v[9].n, v[3].a);
+let mut v = vec![st(1), st(2), st(3), st(4)]; let r = v.remove(1); let q = v.swap_remove(0); println!("{r} {q} {:?}", v); v.insert(1, st(8)); v.truncate(2); println!("{:?}", v); v.clear(); println!("{:?}", v);
+let mut v = vec![st(1), st(2)]; let mut w = vec![st(3)]; v.append(&mut w); println!("{:?} {:?}", v, w); v.extend_from_slice(&w); w.push(st(5)); v.extend_from_slice(&w); v.resize(6, st(7)); println!("{:?}", v); v.resize(1, st(7)); println!("{:?}", v);
+let v = vec![st(3); 4]; println!("{:?}", v); let v = vec![vec![1; 2]; 0]; println!("{:?}", v); let v = vec![vec![1; 2]; 3]; println!("{:?}", v);
+let s = mk(1); let t = S { a: s.a, b: st(3), v: s.v, n: 3 }; println!("{:?} {}", t, s.b);
+let s = mk(1); println!("{}", two(s.a, look(&mk(2)) as i32)); println!("{}", s.b);
+let mut s = mk(3); s.a.clear(); s.v.truncate(1); let l = look(&s); println!("{l}"); s.b.insert_str(0, "abc"); println!("{:?}", s);
+let mut i = 0; let s = loop { i += 1; let s = st(i); if i > 4 { break s; } }; println!("{s}");
+let s = if cond(2) { "abc" } else { "b" }; println!("{s}");
+let x = st(1) == st(1); let y = mk(1) == mk(2); let z = vec![st(1)] == vec![st(1)]; println!("{x} {y} {z}");
+//# values of which a part is taken
+fn mk(n: i32) -> S { S { a: format!("a{n}"), v: vec![n; 3], n } }
+struct S { a: String, v: Vec<i32>, n: i32 }
+let n = mk(4).n; println!("{n}");
+let a = mk(4).a; println!("{a}");
+let a = mk(4).v[1]; println!("{a}");
+let v = mk(4).v; println!("{:?}", v);
+mk(4).a; mk(4).v.len();
+//# texts
+const NAME: &str = "Pön";
+#[derive(Clone, Copy, Debug, PartialEq)] struct T { s: &'static str, c: char, n: u8 }
+fn word(n: i32) -> &'static str { if n == 0 { "zero" } else if n == 1 { return "one"; } else { "many €" } }
+fn show(s: &str) { println!("[{s}] {} {}", s.len(), s.is_empty()); }
+fn change(s: &mut String, c: char) { s.push(c); s.push_str("--"); *s += "x"; }
+fn count(s: &String) -> usize { let mut n = 0; for c in s.chars() { if c.is_alphabetic() { n += 1; } } n }
+println!("{} {} {:?} {}", NAME, NAME.len(), NAME, NAME);
+let t = T { s: "x\ty", c: '\'', n: 3 }; println!("{:?} {}", t, t == T { s: word(0), c: 'a', n: 2 });
+let t = T { s: "x\ty", c: '\'', n: 3 }; let u = t; println!("{:?} {} {}", t, u == t, t.s);
+let a = [word(0), word(1), word(2)]; for w in a { show(w); } let b = a; println!("{:?} {}", b, a == b);
+show("abc"); show(&String::from("é€😀")); show(&"héllo"[1..3]); show(&"héllo"[3..]); show(&"héllo"[..]); show(&"héllo"[..=2]); show("  x ".trim());
+let mut s = String::new(); for c in "añ€😀z".chars() { s.push(c); println!("{} {} {:?} {}", c, c as u32, c, c.len_utf8()); } println!("{s} {}", s.len());
+for (i, c) in "añ€😀z".char_indices() { println!("{i} {c}"); }
+for b in "añ€".bytes() { print!("{b} "); } println!();
+for w in "  one two\t three\u{2003}four \u{00a0} ".split_whitespace() { show(w); }
+for w in "a,b,,c,".split(',') { show(w); } for w in "a--b---c".split("--") { show(w); } for w in "".split(',') { show(w); } for w in "aéa".split('é') { show(w); }
+for l in "one\ntwo\r\n\nthree\r".lines() { show(l); } for l in "\n".lines() { show(l); } for l in "".lines() { show(l); } for l in "a\n\n".lines() { show(l); } for l in "a\rb\r\r\n".lines() { println!("{:?}", l); }
+let s = String::from("  \t x y \u{3000}\n"); println!("{:?} {:?} {:?}", s.trim(), s.trim_start(), s.trim_end());
+let s = "Hello, World"; println!("{} {} {} {}", s.contains("lo, "), s.contains('W'), s.contains("w"), s.contains("")); println!("{} {} {}", s.starts_with("Hell"), s.starts_with('h'), s.ends_with("ld")); println!("{}", s.ends_with('d'));
+let s = "abcabca"; println!("{} {} {}", s.replace("bc", "-"), s.replace('a', "xx"), s.replace("", "_")); println!("{}", "aéé".replace("é", "e")); println!("{}", s.repeat(3)); println!("[{}]", s.repeat(0));
+let s = "Straße É"; println!("{} {}", s.to_ascii_uppercase(), s.to_ascii_lowercase());
+let mut s = String::from("abc"); change(&mut s, 'é'); println!("{s} {}", count(&s)); s.insert(0, '€'); s.insert(3, 'x'); s.insert_str(4, "yy"); println!("{s}"); s.truncate(100); s.truncate(3); println!("{s}"); s.clear(); println!("[{s}]");
+let s = String::from("b"); println!("{} {} {} {}", s == "b", "b" == s, s < "c".to_string(), s.as_str() > "a"); println!("{} {}", "a" < "b", "ab" <= "a"); println!("{} {}", "" < "a", "é" > "z"); println!("{}", s != "b");
+let s = String::from("aé"); println!("{:?} {} {}", s.as_bytes(), s.as_bytes()[1], s.as_bytes().len());
+let s = String::from("count me 123 éß"); let mut n = 0; let mut d = 0; for c in s.chars() { if c.is_alphanumeric() { n += 1; } if c.is_numeric() { d += 1; } } println!("{n} {d}");
+println!("{} {} {} {}", 5.to_string(), (-3i8).to_string(), true.to_string(), 'x'.to_string()); println!("{} {}", 1.5.to_string(), "a".to_string()); println!("{}", (1u64 << 63).to_string() + "!");
+let s = "x".to_owned() + "y" + &"z".to_string() + &7.to_string(); println!("{s}"); let s = String::from('c'); println!("{s}");
+let c = 'a'; println!("{} {} {}", c.is_ascii_digit(), c.is_ascii_lowercase(), c.to_ascii_uppercase()); println!("{} {}", c < 'b', c == 'a'); println!("{} {}", (c as u8 + 1) as char, 200u8 as char); println!("{}", b'a'.is_ascii_alphabetic());
+let s = r"raw\n"; let t = r#"a "q" \"#; println!("{s} {t} {:?}", t);
+let w = vec!["a", "b", "c"]; println!("{} {} {:?}", w.join("-"), w.concat(), w); let v = vec![String::from("x"), String::from("yy")]; println!("{} {}", v.join(", "), v.concat()); println!("[{}]", ["q"].join("zz"));
+let mut v = vec!["pear", "fig", "apple", "fi"]; v.sort(); println!("{:?} {}", v, v.contains(&"fig")); let mut v = vec![String::from("b"), String::from("a")]; v.sort(); println!("{:?} {}", v, v.contains(&"a".to_string()));
+let s = String::with_capacity(10); println!("{}", s.len()); let s = String::from("abc"); let t = s.clone(); println!("{}", s == t);
+let s = format!("{}-{:>4}|{:<4}|{:^5}|{:*^6}", 1, "é", "ab", 'c', "zz"); println!("{s} {}", s.len());
+let s: &str = "a"; let t: &'static str = s; let u = t; println!("{u}{t}");
+let x = "abc"; let y = &x[1..]; println!("{y}"); let z = x.trim(); println!("{z}");
+//# methods, panics and loops
+#[derive(Clone, Debug, PartialEq)] struct P { x: i32, name: String }
+#[derive(Clone, Copy, Debug, PartialEq)] struct Q { x: i32, y: f64 }
+fn pr(n: i32) -> P { P { x: n, name: format!("n{n}") } }
+fn sum(v: &[i32]) -> i32 { let mut s = 0; for x in v { s += x; } s }
+fn fillup(v: &mut [i32], x: i32) { for i in 0..v.len() { v[i] = x + i as i32; } }
+fn grow(v: &mut Vec<i32>, n: usize) { while v.len() < n { v.push(v.len() as i32); } }
+fn halves(v: &mut [i32]) { if v.len() > 1 { let m = v.len() / 2; halves(&mut v[..m]); halves(&mut v[m..]); v.reverse(); } }
+fn z(n: usize) -> usize { n }
+let v = vec![1, 2, 3]; let i = z(3); v[i];
+let v = vec![1, 2, 3]; println!("{:?}", &v[z(2)..z(1)]);
+let v = vec![1, 2, 3]; println!("{:?}", &v[z(2)..z(4)]);
+let v = vec![1, 2, 3]; println!("{:?}", &v[z(4)..]);
+let v = vec![1, 2, 3]; println!("{:?}", &v[..z(4)]);
+let v = vec![1, 2, 3]; println!("{:?}", &v[..=z(3)]);
+let v = vec![1, 2, 3]; println!("{:?}", &v[z(3)..=z(1)]);
+let v = vec![1, 2, 3]; println!("{:?} {:?} {:?}", &v[z(3)..], &v[z(2)..=z(1)], &v[z(1)..=z(2)]);
+let v = vec![1, 2, 3]; println!("{:?}", &v[z(0)..=z(usize::MAX)]);
+let v = "aéz"; println!("{:?}", &v[z(2)..]);
+let v = "aéz"; println!("{:?}", &v[..z(2)]);
+let v = "aéz"; println!("{:?}", &v[z(9)..]);
+let v = "aéz"; println!("{:?}", &v[..=z(4)]);
+let v = "aéz"; println!("{:?}", &v[z(3)..z(1)]);
+let v = "aéz"; println!("{:?}", &v[z(2)..z(1)]);
+let v = "aéz"; println!("{:?} {:?} {:?}", &v[z(1)..z(3)], &v[z(4)..], &v[z(1)..=z(2)]);
+let v = "aéz"; println!("{:?}", &v[..=z(usize::MAX)]);
+let mut v = vec![1]; v.insert(3, 4);
+let mut v = vec![1]; v.remove(1);
+let mut v = vec![1]; v.swap_remove(1);
+let mut v = vec![1]; v[..].copy_from_slice(&[1, 2]);
+let mut v = [1, 2]; v.swap(0, z(2));
+let mut v = vec![1, 2]; let i = z(9); v.swap(i, 0);
+let mut s = String::from("aé"); s.insert(2, 'x');
+let mut s = String::from("aé"); s.insert_str(9, "x");
+let mut s = String::from("aé"); s.truncate(2);
+let v = vec![0u8; z(usize::MAX)];
+let v = vec![0u64; z(usize::MAX / 8)];
+let v: Vec<i32> = Vec::with_capacity(z(usize::MAX));
+let s = "ab".repeat(z(usize::MAX));
+for i in (0..5).step_by(z(0)) { println!("{i}"); }
+let a = vec![1, 2]; let b = vec![1, 3]; assert_eq!(a, b);
+let a = String::from("a\nb"); assert_eq!(a, "ab", "text {}", 5);
+let a = 1.5; assert_ne!(a, 1.5);
+let a = pr(1); assert_eq!(a, pr(2));
+let a = 'c'; assert_eq!(a, 'd', "no {a}");
+let a = vec![1]; assert!(a.is_empty(), "a has {} elements: {:?}", a.len(), a);
+let a = vec![1]; assert!(a.is_empty(), "plain {{}}");
+let a = vec![1]; panic!("a has {} elements: {:?}", a.len(), a);
+let a = true; assert_eq!(a, false);
+let a = 3u64; assert_eq!(a, 4, "x");
+let a = -3i8; assert_eq!(a, 4);
+let a = [1, 2]; assert_eq!(a, [1, 3]);
+let mut v = vec![5, 3, 9, 1]; v.sort(); println!("{:?} {}", v, sum(&v)); v.reverse(); println!("{:?}", v); v.swap(0, 3); println!("{:?} {}", v, v.contains(&9)); v.fill(4); println!("{:?}", v); fillup(&mut v, 2); fillup(&mut v[1..3], 7); println!("{:?} {}", v, sum(&v[1..]));
+let mut v = Vec::new(); grow(&mut v, 20); println!("{:?}", v); halves(&mut v); println!("{:?}", v); println!("{} {}", v.starts_with(&[0, 1]), v.ends_with(&v)); v.sort_unstable(); println!("{:?} {:?}", v[2..5].to_vec(), v.as_slice()[3]);
+let v = vec![Q { x: 1, y: 2.0 }; 3]; let mut w = v.clone(); w[1].x = 4; w.push(v[0]); println!("{:?} {} {}", w, v == w, w.contains(&v[0])); for q in &mut w { q.x += 1; } for q in w.iter() { print!("{} ", q.x); } for q in w { print!("{} ", q.y); } println!();
+let mut v = vec![pr(1), pr(2), pr(3)]; for p in v.iter_mut() { p.x *= 2; p.name.push('z'); } for (i, p) in v.iter().enumerate() { println!("{i} {} {}", p.x, p.name); } println!("{}", v.contains(&pr(2))); let w = v[1..].to_vec(); println!("{:?} {}", w, w == v[1..]); v.swap(0, 2); v.reverse(); println!("{:?}", v);
+let mut g = vec![vec![0; 4]; 3]; for i in 0..3 { for j in 0..4 { g[i][j] = i * j; } } for r in &g { for x in r { print!("{x} "); } println!(); } g[1].swap(0, 3); g.swap(0, 1); println!("{:?} {}", g, g[2].len());
+for i in (0..5).rev() { print!("{i} "); } for i in (0..=5).rev() { print!("{i} "); } for i in (0..10).step_by(3) { print!("{i} "); } for i in (0..=9).step_by(3) { print!("{i} "); } for i in (0u8..=255).step_by(100) { print!("{i} "); } for i in (0..=255u8).rev() { if i > 252 { print!("{i} "); } } for i in (3..1).rev() { print!("no"); } for i in (0..10).rev().step_by(4) { print!("{i} "); } println!();
+for i in (0..=9).rev().step_by(4) { print!("{i} "); } println!();
+let mut v = vec![true, false, true]; v.sort(); println!("{:?}", v); let mut v = vec!['z', 'é', 'a']; v.sort(); println!("{:?}", v); let mut v = [3i8, -5, 0]; v.sort(); println!("{:?}", v); let mut v = vec![u64::MAX, 0, 1 << 63]; v.sort(); println!("{:?}", v);
+let v = vec![1.0, f64::NAN]; println!("{} {} {}", v == v, v[0] == v[0], v.contains(&f64::NAN)); let v = vec![0.0]; println!("{}", v == [-0.0]);
+let v = [1, 2, 3]; for x in v.iter() { print!("{x}"); } for x in &v { print!("{x}"); } for x in v { print!("{x}"); } for x in &v[1..] { print!("{x}"); } for (i, x) in v.iter().enumerate() { print!("{i}{x}"); } let mut v = v; for x in &mut v { *x += 1; } for x in &mut v[..2] { *x *= 2; } println!("{:?}", v);
+let mut v: Vec<()> = vec![(); 3]; v.push(()); println!("{:?} {}", v, v.len());
+let mut v: Vec<[i32; 2]> = vec![[1, 2]]; v.push([3, 4]); v[1][0] = 9; let r = v.remove(0); println!("{:?} {:?}", v, r); v.insert(0, r); v.resize(4, [0, 0]); println!("{:?}", v); v.truncate(3); v.extend_from_slice(&[[7, 7]]); println!("{:?}", v);
+let v = Vec::from([1, 2]); let w: Vec<u8> = Vec::new(); println!("{:?} {:?} {}", v, w, w.is_empty()); let s = Vec::from(["a".to_string()]); println!("{:?}", s);
+let v = vec![1, 2, 3]; println!("{:?}", &v[1..=z(7)]);
+let v = vec![1, 2, 3]; println!("{:?}", &v[5..=z(7)]);
+let v = vec![1, 2, 3]; println!("{:?}", &v[5..=z(4)]);
+let v = vec![1, 2, 3]; println!("{:?}", &v[4..=z(3)]);
+let v = vec![1, 2, 3]; println!("{:?}", &v[4..z(3)]);
+let v = vec![1, 2, 3]; println!("{:?}", &v[4..z(5)]);
+let v = vec![1, 2, 3]; println!("{:?}", &v[7..z(5)]);
+let v = "abc"; println!("{:?}", &v[1..=z(7)]);
+let v = "abc"; println!("{:?}", &v[5..=z(7)]);
+let v = "abc"; println!("{:?}", &v[5..=z(4)]);
+let v = "abc"; println!("{:?}", &v[4..=z(3)]);
+let v = "abc"; println!("{:?}", &v[3..=z(3)]);
+let v = "abc"; println!("{:?}", &v[4..z(3)]);
+let v = "abc"; println!("{:?}", &v[4..z(5)]);
+let v = "abc"; println!("{:?}", &v[7..z(5)]);
+let v = "aé"; println!("{:?}", &v[0..=z(1)]);
+let v = "aé"; println!("{:?}", &v[2..=z(1)]);
+let v = "aé"; println!("{:?}", &v[3..=z(1)]);
+let v = "aé"; println!("{:?}", &v[4..=z(2)]);
+let v = vec![vec![0u8; 3]; 2]; println!("{:?} {:?}", v, [vec![0; 2], vec![0; 0]]); let v = vec![[0; 3]; 2]; println!("{:?}", v); let v = vec![[vec![0], vec![]]; 2]; println!("{:?}", v); let v = [[0; 3]; 3]; println!("{:?}", v);
+//# printing
+#[derive(Clone, Debug, PartialEq)] struct P { x: i32, name: String }
+#[derive(Debug)] struct E { }
+#[derive(Debug)] struct G { p: P, v: Vec<P>, a: [f64; 2], c: char, s: &'static str, b: bool, vv: Vec<Vec<u8>> }
+fn pr(n: i32) -> P { println!("call {n}"); P { x: n, name: format!("n\"{n}") } }
+fn show(p: &P, s: &str, v: &[P], w: &Vec<i32>) { println!("{p:?} {s:?} {v:?} {w:?} {s:>6} {:?} {:?}", p.name, w[0]); }
+#[derive(Clone, Copy, Debug)] struct Pt { x: i32 }
+let p = pr(1); println!("{:?} {:?} {}", p, pr(2), pr(3).name); show(&p, "q", &[pr(4), pr(5)], &vec![7, 8]);
+println!("{:?}", E { }); let g = G { p: pr(1), v: vec![pr(2), pr(3)], a: [1.0, 0.1], c: '\n', s: "a\"", b: true, vv: vec![vec![], vec![1, 2]] }; println!("{g:?} {:?}", g.vv);
+let v: Vec<i32> = vec![]; println!("{:?} {v:?} {:?}", v, [0u8; 0]); println!("{:?}", [[1, 2], [3, 4]]); println!("{:5?}|{:<5?}|{:05?}|{:+?}|{:x}", vec![1, 2], [3, 4], vec![5], vec![6, -7], 255); println!("{:.1?} {:7.2?}", vec![1.0, 2.55], [0.5]);
+println!("{:?} {:?} {:>8?} {:8?}|", "a'\"b\u{7f}\u{200b}é\u{e000}", '\'', "ab", 'c'); println!("{:?}", ["a", "b"]); println!("{:5?}|{:.1?}", vec!["ab"], vec!["abc"]);
+let a = 5; print!("{a} "); print!("x"); println!(); eprintln!("err {a}"); eprint!("b"); println!("{}", format!("{:>3}", format!("{a}")));
+println!("{}", { print!("first "); 1 }); println!("{} {}", { println!("a"); 1 }, { println!("b"); 2 });
+println!("{} {} {}", 'a' as u8, 3 > 2, 1.0 / 3.0); println!("{:e<4}|{:^4}|{:>4}", 1, true, 'x'); println!("{:3}|{:3}|{:3}|{:3}|{:03}", 1, "a", 'b', false, 4u8);
+println!("{:.3} {:.0} {:.1}", 1.0005, 2.5, 0.25); println!("{:10.3}|{:<10.3}|{:+.2}|{:+}", 3.14159, 2.0, 1.0, 7); println!("{:.2}", "abc"); println!("{:5.1}|", "é€");
+println!("{:?} {:?} {:?} {:?} {:?}", 1.0, 0.1, 1e100, 1.0e-10, f64::NAN); println!("{} {} {}", 1e100, 1.0e-10, -0.0);
+println!("{}", i64::MIN); println!("{:x} {:X} {:b} {:o}", -1i8, -255i16, -2i32, i64::MIN); println!("{:#x} {:#X} {:#b} {:#o}", 0, 171, 5u8, 8);
+let v = vec![String::from("a"), String::from("b\n")]; println!("{:?} {:?} {:?}", v, &v[1..], v[0]); for s in &v { print!("{s}{s:?}"); } println!("{}", v[1].trim());
+let x = 3; let r = [1, 2, 3]; for i in &r { println!("{i} {:?} {:>3}", i, i); } for (i, v) in r.iter().enumerate() { println!("{i}:{v}"); }
+let v = vec![Pt { x: 1 }]; println!("{:?}", v);
+println!("ab {} \"", 1);
+println!("{}", "x".repeat(300)); println!("{:>300}", 1); println!("{:300}|", "é"); println!("{:.200}", 0.1); println!("{:.0}", 1e300);
+//# references that are written out
+#[derive(Clone, Debug, PartialEq)] struct S { a: String, n: i32 }
+#[derive(Clone, Copy, Debug, PartialEq)] struct C { a: i32, n: i32 }
+fn mk() -> String { String::from("abc") }
+fn mkv() -> Vec<i32> { vec![3, 1, 2] }
+impl S { fn get(&self) -> usize { self.a.len() } fn add(&mut self, n: i32) { self.n += n; } fn eat(self) -> String { self.a } }
+impl C { fn sum(self) -> i32 { self.a + self.n } }
+let mut s=mk(); let t=(&mut s).clone(); let u=(&s).clone(); println!("{t} {u}");
+let mut n=1; let t: i32=(&mut n).clone(); let u=(&n).clone(); println!("{t} {u}");
+let mut v=mkv(); let t=(&mut v).clone(); println!("{:?} {:?} {:?}", t, (&v).clone(), (&mut v).to_vec());
+let mut c='a'; let t=(&mut c).clone(); println!("{t}"); let mut c="a"; let t=(&mut c).clone(); println!("{t} {}", (&c).clone());
+let mut x=S{a:mk(),n:2}; (&mut x).add(4); println!("{} {} {}", (&mut x).get(), (&x).get(), (&mut x).n); println!("{:?} {:?}", (&mut x).clone(), (&x).a.clone()); println!("{}", (&(&x).a).len());
+let t=(&mk()).clone(); println!("{t} {}", (&mk()).len()); let t=(&mut mkv()).clone(); println!("{:?}", t); (&mut mkv()).sort(); println!("{:?}", (&[1, 2]).clone()); println!("{:?}", (&[mk()]).clone());
+let mut c=C{a:1,n:2}; let d=(&mut c).clone(); let e=(&c).sum(); println!("{:?} {e} {}", d, (&mut c).sum()); println!("{}", (&C{a:1,n:5}).sum());
+let mut v=mkv(); (&mut v).sort(); println!("{:?}", v); (&mut v[1..]).reverse(); println!("{:?} {}", v, (&v)[0]); (&mut v[..]).swap(0, 1); println!("{}", (&mut v)[1]); for x in (&mut v).iter_mut() { *x += 1; } println!("{:?}", &mut v);
+let mut a=[mk(), mk()]; (&mut a)[0].push('x'); println!("{:?}", &mut a); println!("{:?}", (&mut a).clone()); let b=*&a[0].len(); println!("{b}");
+let mut a=[1, 2]; println!("{:?} {}", (&mut a).clone(), (&a).len()); println!("{}", (&mut a) == &mut [1, 2]); println!("{}", (&a[..]) == [1, 2]);
+let v=vec![S{a:mk(),n:1}]; let t=(&v[0]).clone(); let u=(&v)[0].a.clone(); println!("{:?} {u}", t); println!("{}", (&v[0].a).to_string() + &(&v[0]).a);
+let x=S{a:mk(),n:1}; if (&x)==(&x.clone()) { println!("same"); } let y = &x == &S{a:mk(),n:2}; println!("{y}"); assert_eq!((&x).a, "abc"); println!("{}", (&x).a.to_owned().trim());
+for x in &vec![C{a:1,n:2}] { let y = x.clone(); println!("{:?} {:?} {}", y, *x, x.sum()); } for x in &mut vec![mk()] { let y = x.clone(); x.push('z'); println!("{y} {x} {}", x.to_owned()); }
+let q = vec![1, 2] == (&mut vec![1, 2][..]); println!("{q}");
+let q = (&mut vec![1, 2][..]) == vec![1, 2]; println!("{q}");
+let mut v = vec![1, 2]; let q = (&mut v[1..]) == [2]; println!("{q}"); assert_eq!(&mut v[..], [1, 3]);
+let q = [1,2] == (&mut vec![1, 2][..]); println!("{q}");
+let v = vec!["a"]; for x in &v { let y = x.to_owned(); println!("{y} {}", v[0].to_owned() + "b"); }
+let mut v = vec!["a"]; for x in &mut v { let y: String = x.to_owned(); println!("{y}"); *x = "b"; } println!("{}", v[0]);
+//# ranges of characters
+fn last() -> char { '\u{e001}' }
+let mut s = String::new(); for c in 'a'..='z' { s.push(c); } for c in 'x'..'z' { s.push(c); } println!("{s}"); for c in 'b'..'a' { println!("{c}"); }
+let mut n = 0; for c in '\u{d7fe}'..='\u{e002}' { n += 1; print!("{:?} ", c); } println!("{n}"); for c in '\u{d7fe}'..last() { print!("{} ", c as u32); }
+let mut n = 0; for c in '\u{d7fe}'..'\u{e000}' { n += 1; print!("{:?} ", c); } println!("{n}"); for c in '\u{10fffe}'..='\u{10ffff}' { print!("{} ", c as u32); }
+let mut counts = vec![0; 26]; for c in "hello".chars() { counts[(c as u8 - b'a') as usize] += 1; } for (i, n) in counts.iter().enumerate() { if *n > 0 { print!("{}{n} ", (b'a' + i as u8) as char); } } for mut c in 'a'..='c' { c = c.to_ascii_uppercase(); print!("{c}"); } for _ in 'a'..='c' { print!("."); }
+//# sorting
+fn next(x: u64) -> u64 { x.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407) }
+let mut x = 7; let mut h: u64 = 0; for n in [0, 1, 2, 31, 40, 41, 48, 49, 64, 65, 96, 97, 200, 700] { for shift in [3, 33, 60] { let mut v: Vec<i8> = Vec::new(); for _ in 0..n { x = next(x); v.push((x >> shift) as i8); } if shift == 33 { v.push(i8::MIN); v.push(i8::MAX); v.push(0); } let mut w = v.clone(); w.reverse(); v.sort(); w.sort_unstable(); assert!(v == w); for i in 0..v.len() { assert!(i == 0 || v[i - 1] <= v[i]); h = next(h ^ v[i] as u64); } v.sort(); assert_eq!(v, w); } } println!("{h}");
+let mut x = 7; let mut h: u64 = 0; for n in [0, 1, 2, 31, 40, 41, 48, 49, 64, 65, 96, 97, 200, 700] { for shift in [3, 33, 60] { let mut v: Vec<u8> = Vec::new(); for _ in 0..n { x = next(x); v.push((x >> shift) as u8); } if shift == 33 { v.push(u8::MIN); v.push(u8::MAX); v.push(0); } let mut w = v.clone(); w.reverse(); v.sort(); w.sort_unstable(); assert!(v == w); for i in 0..v.len() { assert!(i == 0 || v[i - 1] <= v[i]); h = next(h ^ v[i] as u64); } v.sort(); assert_eq!(v, w); } } println!("{h}");
+let mut x = 7; let mut h: u64 = 0; for n in [0, 1, 2, 31, 40, 41, 48, 49, 64, 65, 96, 97, 200, 700] { for shift in [3, 33, 60] { let mut v: Vec<i16> = Vec::new(); for _ in 0..n { x = next(x); v.push((x >> shift) as i16); } if shift == 33 { v.push(i16::MIN); v.push(i16::MAX); v.push(0); } let mut w = v.clone(); w.reverse(); v.sort(); w.sort_unstable(); assert!(v == w); for i in 0..v.len() { assert!(i == 0 || v[i - 1] <= v[i]); h = next(h ^ v[i] as u64); } v.sort(); assert_eq!(v, w); } } println!("{h}");
+let mut x = 7; let mut h: u64 = 0; for n in [0, 1, 2, 31, 40, 41, 48, 49, 64, 65, 96, 97, 200, 700] { for shift in [3, 33, 60] { let mut v: Vec<u16> = Vec::new(); for _ in 0..n { x = next(x); v.push((x >> shift) as u16); } if shift == 33 { v.push(u16::MIN); v.push(u16::MAX); v.push(0); } let mut w = v.clone(); w.reverse(); v.sort(); w.sort_unstable(); assert!(v == w); for i in 0..v.len() { assert!(i == 0 || v[i - 1] <= v[i]); h = next(h ^ v[i] as u64); } v.sort(); assert_eq!(v, w); } } println!("{h}");
+let mut x = 7; let mut h: u64 = 0; for n in [0, 1, 2, 31, 40, 41, 48, 49, 64, 65, 96, 97, 200, 700] { for shift in [3, 33, 60] { let mut v: Vec<i32> = Vec::new(); for _ in 0..n { x = next(x); v.push((x >> shift) as i32); } if shift == 33 { v.push(i32::MIN); v.push(i32::MAX); v.push(0); } let mut w = v.clone(); w.reverse(); v.sort(); w.sort_unstable(); assert!(v == w); for i in 0..v.len() { assert!(i == 0 || v[i - 1] <= v[i]); h = next(h ^ v[i] as u64); } v.sort(); assert_eq!(v, w); } } println!("{h}");
+let mut x = 7; let mut h: u64 = 0; for n in [0, 1, 2, 31, 40, 41, 48, 49, 64, 65, 96, 97, 200, 700] { for shift in [3, 33, 60] { let mut v: Vec<u32> = Vec::new(); for _ in 0..n { x = next(x); v.push((x >> shift) as u32); } if shift == 33 { v.push(u32::MIN); v.push(u32::MAX); v.push(0); } let mut w = v.clone(); w.reverse(); v.sort(); w.sort_unstable(); assert!(v == w); for i in 0..v.len() { assert!(i == 0 || v[i - 1] <= v[i]); h = next(h ^ v[i] as u64); } v.sort(); assert_eq!(v, w); } } println!("{h}");
+let mut x = 7; let mut h: u64 = 0; for n in [0, 1, 2, 31, 40, 41, 48, 49, 64, 65, 96, 97, 200, 700] { for shift in [3, 33, 60] { let mut v: Vec<i64> = Vec::new(); for _ in 0..n { x = next(x); v.push((x >> shift) as i64); } if shift == 33 { v.push(i64::MIN); v.push(i64::MAX); v.push(0); } let mut w = v.clone(); w.reverse(); v.sort(); w.sort_unstable(); assert!(v == w); for i in 0..v.len() { assert!(i == 0 || v[i - 1] <= v[i]); h = next(h ^ v[i] as u64); } v.sort(); assert_eq!(v, w); } } println!("{h}");
+let mut x = 7; let mut h: u64 = 0; for n in [0, 1, 2, 31, 40, 41, 48, 49, 64, 65, 96, 97, 200, 700] { for shift in [3, 33, 60] { let mut v: Vec<u64> = Vec::new(); for _ in 0..n { x = next(x); v.push((x >> shift) as u64); } if shift == 33 { v.push(u64::MIN); v.push(u64::MAX); v.push(0); } let mut w = v.clone(); w.reverse(); v.sort(); w.sort_unstable(); assert!(v == w); for i in 0..v.len() { assert!(i == 0 || v[i - 1] <= v[i]); h = next(h ^ v[i] as u64); } v.sort(); assert_eq!(v, w); } } println!("{h}");
+let mut x = 7; let mut h: u64 = 0; for n in [0, 1, 2, 31, 40, 41, 48, 49, 64, 65, 96, 97, 200, 700] { for shift in [3, 33, 60] { let mut v: Vec<isize> = Vec::new(); for _ in 0..n { x = next(x); v.push((x >> shift) as isize); } if shift == 33 { v.push(isize::MIN); v.push(isize::MAX); v.push(0); } let mut w = v.clone(); w.reverse(); v.sort(); w.sort_unstable(); assert!(v == w); for i in 0..v.len() { assert!(i == 0 || v[i - 1] <= v[i]); h = next(h ^ v[i] as u64); } v.sort(); assert_eq!(v, w); } } println!("{h}");
+let mut x = 7; let mut h: u64 = 0; for n in [0, 1, 2, 31, 40, 41, 48, 49, 64, 65, 96, 97, 200, 700] { for shift in [3, 33, 60] { let mut v: Vec<usize> = Vec::new(); for _ in 0..n { x = next(x); v.push((x >> shift) as usize); } if shift == 33 { v.push(usize::MIN); v.push(usize::MAX); v.push(0); } let mut w = v.clone(); w.reverse(); v.sort(); w.sort_unstable(); assert!(v == w); for i in 0..v.len() { assert!(i == 0 || v[i - 1] <= v[i]); h = next(h ^ v[i] as u64); } v.sort(); assert_eq!(v, w); } } println!("{h}");
+let mut v = vec![]; for i in 0..100 { v.push(i % 3 == 1); } v.sort(); println!("{:?}", v); let mut c = vec![]; for i in 0..100 { c.push(if i % 7 == 0 { '\u{10ffff}' } else { (b'z' - (i % 26) as u8) as char }); } c.sort(); println!("{:?}", c); let mut v = vec![2; 100]; v[99] = 1; v[50..].sort(); v[..10].sort(); println!("{:?}", v);
+let mut v = Vec::new(); let mut x = 3; for i in 0..150 { x = next(x); v.push(format!("{}", x >> (40 + i % 20))); } v.sort(); println!("{}", v.join(" ")); let mut w = vec!["b", "", "é", "a", "ab"]; w.sort(); println!("{:?}", w);
+//# copies of its own elements, separators that change, texts chosen for a parameter
+#[derive(Clone, Copy, Debug, PartialEq)] struct C { n: i32, t: &'static str } #[derive(Debug, PartialEq)] struct N { n: i32 } fn show(s: &str) { println!("<{s}>"); }
+let mut v = vec!["ab", "cd"]; for _ in 0..20 { v.push(v[0]); v.push(v[v.len() - 2]); v.insert(1, v[v.len() - 1]); } println!("{:?}", v);
+let mut v = vec![C { n: 1, t: "x" }]; for i in 0..30 { v.push(v[i]); v[i].n = i as i32; v.resize(v.len() + 3, v[0]); v.insert(0, v[2]); } println!("{} {:?}", v.len(), v);
+let mut v = vec![[1u32, 2]]; for i in 0..20 { v.push(v[i]); v[i][0] = 7; v.insert(i, v[0]); } println!("{:?}", v);
+let mut c = 'a'; for p in "xaybza".split(c) { c = 'b'; print!("{p}{c} "); } println!();
+let mut c = 'a'; for p in "xaybza".split(c) { if p == "y" { break; } c = 'z'; print!("{p}{c} "); } println!("{c}");
+let b = 3 > 2; show(if b { "a" } else { "b" }); show({ "ab" }); show(if !b { "a" } else if b { "é" } else { "" });
+let a = [N { n: 1 }, N { n: 2 }]; let v = vec![N { n: 1 }]; println!("{:?} {:?} {}", a, v, v[0] == a[0]);
+//# what an operand is a copy of changes while the others are evaluated
+#[derive(Clone, Copy, Debug, PartialEq)] struct C { n: i32, t: &'static str } #[derive(Clone, Copy, Debug, PartialEq)] struct U { w: u8 } #[derive(Clone, Copy, Debug)] struct B { a: [i32; 5], t: &'static str } #[derive(Debug)] struct P { x: C, y: i32, t: &'static str, a: [i32; 2], u: U, z: i32 }
+impl C { fn put(self, k: i32) -> String { format!("{:?} {}", self, k) } fn look(&self, k: i32) -> i32 { self.n * 10 + k } } impl U { fn put(self, k: i32) -> String { format!("{:?} {}", self, k) } } impl B { fn put(self, k: i32) -> String { format!("{:?} {}", self, k) } }
+fn i2(a: i32, b: i32) -> i32 { a * 100 + b } fn f2(a: f64, b: i32) -> f64 { a + b as f64 } fn c2(a: char, b: i32) -> i32 { a as i32 + b } fn b2(a: bool, b: i32) -> i32 { if a { b } else { -b } } fn t2(a: &str, b: i32) -> String { format!("{a}{b}") } fn s2(a: &'static str, b: i32) -> String { format!("{a}{b}") } fn cc(a: C, b: i32) -> String { a.put(b) } fn bb(a: B, b: i32) -> String { a.put(b) } fn aa(a: [i32; 2], b: i32) -> i32 { a[0] * 100 + a[1] * 10 + b } fn uu(a: U, b: i32) -> i32 { a.w as i32 * 10 + b } fn tt(a: &str, b: &[i32], c: &str) -> String { format!("{a}{:?}{c}", b) } fn t3(a: &str, b: &str, c: i32) -> String { format!("{a}|{b}|{c}") }
+let mut x: i32 = 3; let r = i2(x, { x = 8; 2 }); println!("{:?} {:?}", r, x);
+let mut x: i32 = 3; let r = x + { x = 8; 2 }; println!("{:?} {:?}", r, x);
+let mut x: i32 = 3; let r = x - { x = 8; 2 }; println!("{:?} {:?}", r, x);
+let mut x: i32 = 3; let r = x * { x = 8; 2 }; println!("{:?} {:?}", r, x);
+let mut x: i32 = 3; let r = x & { x = 8; 2 }; println!("{:?} {:?}", r, x);
+let mut x: i32 = 3; let r = x == { x = 8; 2 }; println!("{:?} {:?}", r, x);
+let mut x: i32 = 3; let r = x < { x = 8; 2 }; println!("{:?} {:?}", r, x);
+let mut x: i32 = 3; let r = [x, { x = 8; 2 }]; println!("{:?} {:?}", r, x);
+let mut x: i32 = 3; let r = C { n: x, t: { let k = { x = 8; 2 }; "z" } }; println!("{:?} {:?}", r, x);
+let mut w = vec![3, 3]; let r = C { n: w[1], t: { let k = { w[1] = 8; 2 }; "z" } }; println!("{:?} {:?}", r, w[1]);
+let mut x: i32 = 3; let r = x.wrapping_add({ x = 8; 2 }); println!("{:?} {:?}", r, x);
+let mut x: i32 = 3; let r = i2(x, i2({ x = 8; 2 }, x)); println!("{:?} {:?}", r, x);
+let mut x: i32 = 3; let r = (x as f64) + ({ x = 8; 2 } as f64); println!("{:?} {:?}", r, x);
+let mut x: i32 = 3; let r = x as i64 + { x = 8; 2 } as i64; println!("{:?} {:?}", r, x);
+let mut x: i32 = 3; let r = i2(-x, { x = 8; 2 }); println!("{:?} {:?}", r, x);
+let mut x: i32 = 3; let r = (x + 1) * { x = 8; 2 }; println!("{:?} {:?}", r, x);
+let mut x: i32 = 3; let r = if x < { x = 8; 2 } { 1 } else { 2 }; println!("{:?} {:?}", r, x);
+let mut x: i32 = 3; let r = vec![x, { x = 8; 2 }]; println!("{:?} {:?}", r, x);
+let mut x: i32 = 3; let r = vec![x; { x = 8; 2 } as usize]; println!("{:?} {:?}", r, x);
+let mut x: usize = 1; let r = [5, 6, 7][x] + { x = 2; 2 }; println!("{:?} {:?}", r, x);
+let mut x: usize = 1; let r = x + { x = 2; 2 } as usize; println!("{:?} {:?}", r, x);
+let mut x: usize = 1; let r = [5, 6, 7, 8, 9][x..{ x = 2; 2 } as usize + 3].len(); println!("{:?} {:?}", r, x);
+let mut x: usize = 1; let r = "abcdefghijklm"[x..{ x = 2; 2 } as usize + 3].len(); println!("{:?} {:?}", r, x);
+let mut x: usize = 1; let r = [[1, 2, 3], [4, 5, 6], [7, 8, 9]][x][{ x = 2; 2 } as usize % 3]; println!("{:?} {:?}", r, x);
+let mut x: usize = 1; let r = { let mut v = vec![1, 2, 3]; v.insert(x, { x = 2; 2 }); v }; println!("{:?} {:?}", r, x);
+let mut x: usize = 1; let r = { let mut v = vec![1, 2, 3]; v.resize(x, { x = 2; 2 }); v }; println!("{:?} {:?}", r, x);
+let mut x: usize = 1; let r = { let mut v = vec![1, 2, 3]; v.swap(x, { x = 2; 2 } as usize % 3); v }; println!("{:?} {:?}", r, x);
+let mut x: usize = 1; let r = { let mut v = [[1, 2], [3, 4], [5, 6]]; v[x][{ x = 2; 2 } as usize % 2] += 5; v }; println!("{:?} {:?}", r, x);
+let mut x: usize = 1; let r = { let mut v = [1, 2, 3]; v[x] = { x = 2; 2 }; v }; println!("{:?} {:?}", r, x);
+let mut x: usize = 1; let r = { let mut v = vec![1, 2, 3]; v[x] += { x = 2; 2 }; v }; println!("{:?} {:?}", r, x);
+let mut x: usize = 1; let r = { let mut s = String::from("abcd"); s.insert(x, { let k = { x = 2; 2 }; 'z' }); s }; println!("{:?} {:?}", r, x);
+let mut x: usize = 1; let r = { let mut s = String::from("abcd"); s.insert_str(x, { let k = { x = 2; 2 }; "zz" }); s }; println!("{:?} {:?}", r, x);
+let mut x: f64 = 1.5; let r = f2(x, { x = 9.25; 2 }); println!("{:?} {:?}", r, x);
+let mut x: f64 = 1.5; let r = x + { x = 9.25; 2 } as f64; println!("{:?} {:?}", r, x);
+let mut x: f64 = 1.5; let r = x < { x = 9.25; 2 } as f64; println!("{:?} {:?}", r, x);
+let mut x: f64 = 1.5; let r = x.powf({ x = 9.25; 2 } as f64); println!("{:?} {:?}", r, x);
+let mut x: f64 = 1.5; let r = x.atan2({ x = 9.25; 2 } as f64); println!("{:?} {:?}", r, x);
+let mut x: f64 = 1.5; let r = [x, { x = 9.25; 2 } as f64]; println!("{:?} {:?}", r, x);
+let mut x: char = 'a'; let r = c2(x, { x = 'q'; 2 }); println!("{:?} {:?}", r, x);
+let mut x: char = 'a'; let r = x == { let k = { x = 'q'; 2 }; 'a' }; println!("{:?} {:?}", r, x);
+let mut x: char = 'a'; let r = x < { let k = { x = 'q'; 2 }; 'b' }; println!("{:?} {:?}", r, x);
+let mut x: char = 'a'; let r = [x, { let k = { x = 'q'; 2 }; 'b' }]; println!("{:?} {:?}", r, x);
+let mut x: char = 'a'; let r = "xaya".replace(x, { let k = { x = 'q'; 2 }; "-" }); println!("{:?} {:?}", r, x);
+let mut x: char = 'a'; let r = { let mut s = String::new(); s.push(x); s.push({ let k = { x = 'q'; 2 }; x }); s }; println!("{:?} {:?}", r, x);
+let mut x: &'static str = "abcabc"; let r = t2(x, { x = "xyzw"; 2 }); println!("{:?} {:?}", r, x);
+let mut p = P { x: C { n: 1, t: "one" }, y: 3, t: "abcabc", a: [1, 2], u: U { w: 1 }, z: 0 }; let r = t2(p.t, { p.t = "xyzw"; 2 }); println!("{:?} {:?}", r, p.t);
+let mut x: &'static str = "abcabc"; let r = s2(x, { x = "xyzw"; 2 }); println!("{:?} {:?}", r, x);
+let mut x: &'static str = "abcabc"; let r = tt(x, &[{ x = "xyzw"; 2 }], x); println!("{:?} {:?}", r, x);
+let mut p = P { x: C { n: 1, t: "one" }, y: 3, t: "abcabc", a: [1, 2], u: U { w: 1 }, z: 0 }; let r = tt(p.t, &[{ p.t = "xyzw"; 2 }], p.t); println!("{:?} {:?}", r, p.t);
+let mut x: &'static str = "abcabc"; let r = tt(x, &[1], { let k = { x = "xyzw"; 2 }; x }); println!("{:?} {:?}", r, x);
+let mut p = P { x: C { n: 1, t: "one" }, y: 3, t: "abcabc", a: [1, 2], u: U { w: 1 }, z: 0 }; let r = tt(p.t, &[1], { let k = { p.t = "xyzw"; 2 }; p.t }); println!("{:?} {:?}", r, p.t);
+let mut x: &'static str = "abcabc"; let r = t3(x, x, { x = "xyzw"; 2 }); println!("{:?} {:?}", r, x);
+let mut x: &'static str = "abcabc"; let r = t2(&x[1..], { x = "xyzw"; 2 }); println!("{:?} {:?}", r, x);
+let mut p = P { x: C { n: 1, t: "one" }, y: 3, t: "abcabc", a: [1, 2], u: U { w: 1 }, z: 0 }; let r = t2(&p.t[1..], { p.t = "xyzw"; 2 }); println!("{:?} {:?}", r, p.t);
+let mut x: &'static str = "abcabc"; let r = t2(x.trim(), { x = "xyzw"; 2 }); println!("{:?} {:?}", r, x);
+let mut p = P { x: C { n: 1, t: "one" }, y: 3, t: "abcabc", a: [1, 2], u: U { w: 1 }, z: 0 }; let r = t2(p.t.trim(), { p.t = "xyzw"; 2 }); println!("{:?} {:?}", r, p.t);
+let mut x: &'static str = "abcabc"; let r = [x, { let k = { x = "xyzw"; 2 }; "b" }]; println!("{:?} {:?}", r, x);
+let mut x: &'static str = "abcabc"; let r = vec![x, { let k = { x = "xyzw"; 2 }; x }]; println!("{:?} {:?}", r, x);
+let mut x: &'static str = "abcabc"; let r = C { t: x, n: { x = "xyzw"; 2 } }; println!("{:?} {:?}", r, x);
+let mut w = vec!["abcabc", "abcabc"]; let r = C { t: w[1], n: { w[1] = "xyzw"; 2 } }; println!("{:?} {:?}", r, w[1]);
+let mut x: &'static str = "abcabc"; let r = P { t: x, y: { x = "xyzw"; 2 }, x: C { n: 1, t: x }, a: [1, 2], u: U { w: 1 }, z: 0 }; println!("{:?} {:?}", r, x);
+let mut w = vec!["abcabc", "abcabc"]; let r = P { t: w[1], y: { w[1] = "xyzw"; 2 }, x: C { n: 1, t: w[1] }, a: [1, 2], u: U { w: 1 }, z: 0 }; println!("{:?} {:?}", r, w[1]);
+let mut x: &'static str = "abcabc"; let r = x[1..{ x = "xyzw"; 2 } as usize % 3 + 1].to_string(); println!("{:?} {:?}", r, x);
+let mut x: &'static str = "abcabc"; let r = x[{ x = "xyzw"; 2 } as usize % 3..].to_string(); println!("{:?} {:?}", r, x);
+let mut x: &'static str = "abcabc"; let r = x.starts_with({ let k = { x = "xyzw"; 2 }; "ab" }); println!("{:?} {:?}", r, x);
+let mut p = P { x: C { n: 1, t: "one" }, y: 3, t: "abcabc", a: [1, 2], u: U { w: 1 }, z: 0 }; let r = p.t.starts_with({ let k = { p.t = "xyzw"; 2 }; "ab" }); println!("{:?} {:?}", r, p.t);
+let mut x: &'static str = "abcabc"; let r = x.contains({ let k = { x = "xyzw"; 2 }; 'a' }); println!("{:?} {:?}", r, x);
+let mut x: &'static str = "abcabc"; let r = x.replace({ let k = { x = "xyzw"; 2 }; "b" }, "--"); println!("{:?} {:?}", r, x);
+let mut p = P { x: C { n: 1, t: "one" }, y: 3, t: "abcabc", a: [1, 2], u: U { w: 1 }, z: 0 }; let r = p.t.replace({ let k = { p.t = "xyzw"; 2 }; "b" }, "--"); println!("{:?} {:?}", r, p.t);
+let mut x: &'static str = "abcabc"; let r = x.replace("b", { let k = { x = "xyzw"; 2 }; "--" }); println!("{:?} {:?}", r, x);
+let mut p = P { x: C { n: 1, t: "one" }, y: 3, t: "abcabc", a: [1, 2], u: U { w: 1 }, z: 0 }; let r = p.t.replace("b", { let k = { p.t = "xyzw"; 2 }; "--" }); println!("{:?} {:?}", r, p.t);
+let mut x: &'static str = "abcabc"; let r = "q-b".replace("b", { let k = { x = "xyzw"; 2 }; x }); println!("{:?} {:?}", r, x);
+let mut x: &'static str = "abcabc"; let r = "q-abcabc".replace(x, { let k = { x = "xyzw"; 2 }; x }); println!("{:?} {:?}", r, x);
+let mut x: &'static str = "abcabc"; let r = x.repeat({ x = "xyzw"; 2 } as usize); println!("{:?} {:?}", r, x);
+let mut x: &'static str = "abcabc"; let r = x.len() as i32 + { x = "xyzw"; 2 }; println!("{:?} {:?}", r, x);
+let mut x: &'static str = "abcabc"; let r = x.is_empty() == ({ x = "xyzw"; 2 } > 1); println!("{:?} {:?}", r, x);
+let mut x: &'static str = "abcabc"; let r = x.as_bytes()[{ x = "xyzw"; 2 } as usize % 3]; println!("{:?} {:?}", r, x);
+let mut x: &'static str = "abcabc"; let r = x.to_string() + { let k = { x = "xyzw"; 2 }; x }; println!("{:?} {:?}", r, x);
+let mut x: &'static str = "abcabc"; let r = { let mut s = String::from(x); s.push_str({ let k = { x = "xyzw"; 2 }; x }); s }; println!("{:?} {:?}", r, x);
+let mut x: &'static str = "abcabc"; let r = { let mut s = String::new(); s.insert_str({ x = "xyzw"; 2 } as usize * 0, x); s }; println!("{:?} {:?}", r, x);
+let mut x: &'static str = "abcabc"; let r = { let mut n = 0; for c in x.chars() { n = n * 3 + c as i32 % 50; { x = "xyzw"; 2 }; } n }; println!("{:?} {:?}", r, x);
+let mut p = P { x: C { n: 1, t: "one" }, y: 3, t: "abcabc", a: [1, 2], u: U { w: 1 }, z: 0 }; let r = { let mut n = 0; for c in p.t.chars() { n = n * 3 + c as i32 % 50; { p.t = "xyzw"; 2 }; } n }; println!("{:?} {:?}", r, p.t);
+let mut x: &'static str = "abcabc"; let r = { let mut n = 0; for c in x.bytes() { n = n * 3 + c as i32 % 50; { x = "xyzw"; 2 }; } n }; println!("{:?} {:?}", r, x);
+let mut p = P { x: C { n: 1, t: "one" }, y: 3, t: "abcabc", a: [1, 2], u: U { w: 1 }, z: 0 }; let r = { let mut n = 0; for c in p.t.bytes() { n = n * 3 + c as i32 % 50; { p.t = "xyzw"; 2 }; } n }; println!("{:?} {:?}", r, p.t);
+let mut x: &'static str = "abcabc"; let r = { let mut n = 0; for (i, c) in x.char_indices() { n = n * 3 + c as i32 % 50 + i as i32; { x = "xyzw"; 2 }; } n }; println!("{:?} {:?}", r, x);
+let mut p = P { x: C { n: 1, t: "one" }, y: 3, t: "abcabc", a: [1, 2], u: U { w: 1 }, z: 0 }; let r = { let mut n = 0; for (i, c) in p.t.char_indices() { n = n * 3 + c as i32 % 50 + i as i32; { p.t = "xyzw"; 2 }; } n }; println!("{:?} {:?}", r, p.t);
+let mut x: &'static str = "abcabc"; let r = { let mut n = 0; for (i, c) in x.chars().enumerate() { n = n * 3 + c as i32 % 50 + i as i32; { x = "xyzw"; 2 }; } n }; println!("{:?} {:?}", r, x);
+let mut p = P { x: C { n: 1, t: "one" }, y: 3, t: "abcabc", a: [1, 2], u: U { w: 1 }, z: 0 }; let r = { let mut n = 0; for (i, c) in p.t.chars().enumerate() { n = n * 3 + c as i32 % 50 + i as i32; { p.t = "xyzw"; 2 }; } n }; println!("{:?} {:?}", r, p.t);
+let mut x: &'static str = "abcabc"; let r = { let mut o = String::new(); for c in x.split('b') { o += c; o.push('/'); { x = "xyzw"; 2 }; } o }; println!("{:?} {:?}", r, x);
+let mut p = P { x: C { n: 1, t: "one" }, y: 3, t: "abcabc", a: [1, 2], u: U { w: 1 }, z: 0 }; let r = { let mut o = String::new(); for c in p.t.split('b') { o += c; o.push('/'); { p.t = "xyzw"; 2 }; } o }; println!("{:?} {:?}", r, p.t);
+let mut x: &'static str = "abcabc"; let r = { let mut o = String::new(); for c in x.split("b") { o += c; o.push('/'); { x = "xyzw"; 2 }; } o }; println!("{:?} {:?}", r, x);
+let mut p = P { x: C { n: 1, t: "one" }, y: 3, t: "abcabc", a: [1, 2], u: U { w: 1 }, z: 0 }; let r = { let mut o = String::new(); for c in p.t.split("b") { o += c; o.push('/'); { p.t = "xyzw"; 2 }; } o }; println!("{:?} {:?}", r, p.t);
+let mut x: &'static str = "abcabc"; let r = { let mut o = String::new(); for c in "1abcabc2abcabc3".split(x) { o += c; o.push('/'); { x = "xyzw"; 2 }; } o }; println!("{:?} {:?}", r, x);
+let mut p = P { x: C { n: 1, t: "one" }, y: 3, t: "abcabc", a: [1, 2], u: U { w: 1 }, z: 0 }; let r = { let mut o = String::new(); for c in "1abcabc2abcabc3".split(p.t) { o += c; o.push('/'); { p.t = "xyzw"; 2 }; } o }; println!("{:?} {:?}", r, p.t);
+let mut x: &'static str = "abcabc"; let r = { let mut o = String::new(); for c in x.lines() { o += c; o.push('/'); { x = "xyzw"; 2 }; } o }; println!("{:?} {:?}", r, x);
+let mut p = P { x: C { n: 1, t: "one" }, y: 3, t: "abcabc", a: [1, 2], u: U { w: 1 }, z: 0 }; let r = { let mut o = String::new(); for c in p.t.lines() { o += c; o.push('/'); { p.t = "xyzw"; 2 }; } o }; println!("{:?} {:?}", r, p.t);
+let mut x: &'static str = "abcabc"; let r = { let mut o = String::new(); for c in x.split_whitespace() { o += c; o.push('/'); { x = "xyzw"; 2 }; } o }; println!("{:?} {:?}", r, x);
+let mut p = P { x: C { n: 1, t: "one" }, y: 3, t: "abcabc", a: [1, 2], u: U { w: 1 }, z: 0 }; let r = { let mut o = String::new(); for c in p.t.split_whitespace() { o += c; o.push('/'); { p.t = "xyzw"; 2 }; } o }; println!("{:?} {:?}", r, p.t);
+let mut x: &'static str = "abcabc"; let r = { let mut o = String::new(); for c in x[1..].chars() { o.push(c); { x = "xyzw"; 2 }; } o }; println!("{:?} {:?}", r, x);
+let mut p = P { x: C { n: 1, t: "one" }, y: 3, t: "abcabc", a: [1, 2], u: U { w: 1 }, z: 0 }; let r = { let mut o = String::new(); for c in p.t[1..].chars() { o.push(c); { p.t = "xyzw"; 2 }; } o }; println!("{:?} {:?}", r, p.t);
+let mut x: &'static str = "abcabc"; let r = { let mut o = String::new(); for c in x.as_bytes() { o += &c.to_string(); { x = "xyzw"; 2 }; } o }; println!("{:?} {:?}", r, x);
+let mut p = P { x: C { n: 1, t: "one" }, y: 3, t: "abcabc", a: [1, 2], u: U { w: 1 }, z: 0 }; let r = { let mut o = String::new(); for c in p.t.as_bytes() { o += &c.to_string(); { p.t = "xyzw"; 2 }; } o }; println!("{:?} {:?}", r, p.t);
+let mut x: &'static str = "abcabc"; let r = { let mut o = String::new(); for c in x.trim().bytes() { o += &c.to_string(); { x = "xyzw"; 2 }; } o }; println!("{:?} {:?}", r, x);
+let mut p = P { x: C { n: 1, t: "one" }, y: 3, t: "abcabc", a: [1, 2], u: U { w: 1 }, z: 0 }; let r = { let mut o = String::new(); for c in p.t.trim().bytes() { o += &c.to_string(); { p.t = "xyzw"; 2 }; } o }; println!("{:?} {:?}", r, p.t);
+let mut x: &'static str = "abcabc"; let r = [x, "x"].join({ let k = { x = "xyzw"; 2 }; "-" }); println!("{:?} {:?}", r, x);
+let mut x: &'static str = "abcabc"; let r = ["y", "x"].join(x).len() as i32 + { x = "xyzw"; 2 }; println!("{:?} {:?}", r, x);
+let mut x: C = C { n: 1, t: "one" }; let r = cc(x, { x = C { n: 2, t: "two" }; 2 }); println!("{:?} {:?}", r, x);
+let mut w = vec![C { n: 1, t: "one" }, C { n: 1, t: "one" }]; let r = cc(w[1], { w[1] = C { n: 2, t: "two" }; 2 }); println!("{:?} {:?}", r, w[1]);
+let mut x: C = C { n: 1, t: "one" }; let r = x.put({ x = C { n: 2, t: "two" }; 2 }); println!("{:?} {:?}", r, x);
+let mut w = vec![C { n: 1, t: "one" }, C { n: 1, t: "one" }]; let r = w[1].put({ w[1] = C { n: 2, t: "two" }; 2 }); println!("{:?} {:?}", r, w[1]);
+let mut x: C = C { n: 1, t: "one" }; let r = [x, C { n: { x = C { n: 2, t: "two" }; 2 }, t: "k" }]; println!("{:?} {:?}", r, x);
+let mut w = vec![C { n: 1, t: "one" }, C { n: 1, t: "one" }]; let r = [w[1], C { n: { w[1] = C { n: 2, t: "two" }; 2 }, t: "k" }]; println!("{:?} {:?}", r, w[1]);
+let mut x: C = C { n: 1, t: "one" }; let r = P { x: x, y: { x = C { n: 2, t: "two" }; 2 }, t: "", a: [1, 2], u: U { w: 1 }, z: 0 }; println!("{:?} {:?}", r, x);
+let mut w = vec![C { n: 1, t: "one" }, C { n: 1, t: "one" }]; let r = P { x: w[1], y: { w[1] = C { n: 2, t: "two" }; 2 }, t: "", a: [1, 2], u: U { w: 1 }, z: 0 }; println!("{:?} {:?}", r, w[1]);
+let mut x: C = C { n: 1, t: "one" }; let r = x.n + { x = C { n: 2, t: "two" }; 2 }; println!("{:?} {:?}", r, x);
+let mut w = vec![C { n: 1, t: "one" }, C { n: 1, t: "one" }]; let r = w[1].n + { w[1] = C { n: 2, t: "two" }; 2 }; println!("{:?} {:?}", r, w[1]);
+let mut x: C = C { n: 1, t: "one" }; let r = t2(x.t, { x = C { n: 2, t: "two" }; 2 }); println!("{:?} {:?}", r, x);
+let mut w = vec![C { n: 1, t: "one" }, C { n: 1, t: "one" }]; let r = t2(w[1].t, { w[1] = C { n: 2, t: "two" }; 2 }); println!("{:?} {:?}", r, w[1]);
+let mut x: C = C { n: 1, t: "one" }; let r = cc(x.clone(), { x = C { n: 2, t: "two" }; 2 }); println!("{:?} {:?}", r, x);
+let mut w = vec![C { n: 1, t: "one" }, C { n: 1, t: "one" }]; let r = cc(w[1].clone(), { w[1] = C { n: 2, t: "two" }; 2 }); println!("{:?} {:?}", r, w[1]);
+let mut x: C = C { n: 1, t: "one" }; let r = vec![x, { let k = { x = C { n: 2, t: "two" }; 2 }; x }]; println!("{:?} {:?}", r, x);
+let mut w = vec![C { n: 1, t: "one" }, C { n: 1, t: "one" }]; let r = vec![w[1], { let k = { w[1] = C { n: 2, t: "two" }; 2 }; w[1] }]; println!("{:?} {:?}", r, w[1]);
+let mut x: C = C { n: 1, t: "one" }; let r = { let mut v = vec![x]; v.push({ let k = { x = C { n: 2, t: "two" }; 2 }; x }); v }; println!("{:?} {:?}", r, x);
+let mut w = vec![C { n: 1, t: "one" }, C { n: 1, t: "one" }]; let r = { let mut v = vec![w[1]]; v.push({ let k = { w[1] = C { n: 2, t: "two" }; 2 }; w[1] }); v }; println!("{:?} {:?}", r, w[1]);
+let mut x: C = C { n: 1, t: "one" }; let r = { let mut v = vec![x]; v.insert({ x = C { n: 2, t: "two" }; 2 } as usize * 0, x); v }; println!("{:?} {:?}", r, x);
+let mut w = vec![C { n: 1, t: "one" }, C { n: 1, t: "one" }]; let r = { let mut v = vec![w[1]]; v.insert({ w[1] = C { n: 2, t: "two" }; 2 } as usize * 0, w[1]); v }; println!("{:?} {:?}", r, w[1]);
+let mut x: C = C { n: 1, t: "one" }; let r = { let mut v = Vec::new(); v.resize({ x = C { n: 2, t: "two" }; 2 } as usize, x); v }; println!("{:?} {:?}", r, x);
+let mut w = vec![C { n: 1, t: "one" }, C { n: 1, t: "one" }]; let r = { let mut v = Vec::new(); v.resize({ w[1] = C { n: 2, t: "two" }; 2 } as usize, w[1]); v }; println!("{:?} {:?}", r, w[1]);
+let mut x: U = U { w: 1 }; let r = uu(x, { x = U { w: 2 }; 2 }); println!("{:?} {:?}", r, x);
+let mut w = vec![U { w: 1 }, U { w: 1 }]; let r = uu(w[1], { w[1] = U { w: 2 }; 2 }); println!("{:?} {:?}", r, w[1]);
+let mut x: U = U { w: 1 }; let r = x.put({ x = U { w: 2 }; 2 }); println!("{:?} {:?}", r, x);
+let mut w = vec![U { w: 1 }, U { w: 1 }]; let r = w[1].put({ w[1] = U { w: 2 }; 2 }); println!("{:?} {:?}", r, w[1]);
+let mut x: U = U { w: 1 }; let r = [x, U { w: { x = U { w: 2 }; 2 } as u8 }]; println!("{:?} {:?}", r, x);
+let mut w = vec![U { w: 1 }, U { w: 1 }]; let r = [w[1], U { w: { w[1] = U { w: 2 }; 2 } as u8 }]; println!("{:?} {:?}", r, w[1]);
+let mut x: U = U { w: 1 }; let r = vec![x; { x = U { w: 2 }; 2 } as usize]; println!("{:?} {:?}", r, x);
+let mut w = vec![U { w: 1 }, U { w: 1 }]; let r = vec![w[1]; { w[1] = U { w: 2 }; 2 } as usize]; println!("{:?} {:?}", r, w[1]);
+let mut x: U = U { w: 1 }; let r = [x; 3]; println!("{:?} {:?}", r, x);
+let mut w = vec![U { w: 1 }, U { w: 1 }]; let r = [w[1]; 3]; println!("{:?} {:?}", r, w[1]);
+let mut x: U = U { w: 1 }; let r = vec![x, { let k = { x = U { w: 2 }; 2 }; x }]; println!("{:?} {:?}", r, x);
+let mut w = vec![U { w: 1 }, U { w: 1 }]; let r = vec![w[1], { let k = { w[1] = U { w: 2 }; 2 }; w[1] }]; println!("{:?} {:?}", r, w[1]);
+let mut x: B = B { a: [1; 5], t: "b" }; let r = bb(x, { x = B { a: [2; 5], t: "bb" }; 2 }); println!("{:?} {:?}", r, x);
+let mut x: B = B { a: [1; 5], t: "b" }; let r = x.put({ x = B { a: [2; 5], t: "bb" }; 2 }); println!("{:?} {:?}", r, x);
+let mut x: B = B { a: [1; 5], t: "b" }; let r = [x, { let k = { x = B { a: [2; 5], t: "bb" }; 2 }; x }]; println!("{:?} {:?}", r, x);
+let mut x: B = B { a: [1; 5], t: "b" }; let r = vec![x; { x = B { a: [2; 5], t: "bb" }; 2 } as usize]; println!("{:?} {:?}", r, x);
+let mut x: B = B { a: [1; 5], t: "b" }; let r = x.a[{ x = B { a: [2; 5], t: "bb" }; 2 } as usize % 5]; println!("{:?} {:?}", r, x);
+let mut x: B = B { a: [1; 5], t: "b" }; let r = x.a[1] + { x = B { a: [2; 5], t: "bb" }; 2 }; println!("{:?} {:?}", r, x);
+let mut x: B = B { a: [1; 5], t: "b" }; let r = t2(x.t, { x = B { a: [2; 5], t: "bb" }; 2 }); println!("{:?} {:?}", r, x);
+let mut x: [i32; 2] = [1, 2]; let r = aa(x, { x = [8, 9]; 2 }); println!("{:?} {:?}", r, x);
+let mut x: [i32; 2] = [1, 2]; let r = [x, [{ x = [8, 9]; 2 }; 2]]; println!("{:?} {:?}", r, x);
+let mut x: [i32; 2] = [1, 2]; let r = x[{ x = [8, 9]; 2 } as usize % 2]; println!("{:?} {:?}", r, x);
+let mut x: [i32; 2] = [1, 2]; let r = x[0] + { x = [8, 9]; 2 }; println!("{:?} {:?}", r, x);
+let mut x: [i32; 2] = [1, 2]; let r = P { a: x, y: { x = [8, 9]; 2 }, x: C { n: 1, t: "" }, t: "", u: U { w: 1 }, z: 0 }; println!("{:?} {:?}", r, x);
+let mut w = vec![[1, 2], [1, 2]]; let r = P { a: w[1], y: { w[1] = [8, 9]; 2 }, x: C { n: 1, t: "" }, t: "", u: U { w: 1 }, z: 0 }; println!("{:?} {:?}", r, w[1]);
+let mut x: [i32; 2] = [1, 2]; let r = vec![x; { x = [8, 9]; 2 } as usize]; println!("{:?} {:?}", r, x);
+let mut x: [i32; 2] = [1, 2]; let r = { let mut n = 0; for i in x { n = n * 10 + i; { x = [8, 9]; 2 }; } n }; println!("{:?} {:?}", r, x);
+let mut x: [i32; 2] = [1, 2]; let r = x.len() as i32 + { x = [8, 9]; 2 }; println!("{:?} {:?}", r, x);
+let mut x: [i32; 2] = [1, 2]; let r = vec![x, { let k = { x = [8, 9]; 2 }; x }]; println!("{:?} {:?}", r, x);
+//# operands that never finish, and types that become known late
+#[derive(Clone, Debug, PartialEq)] struct S { a: String, v: Vec<i32> } fn mk(n: i32) -> S { S { a: n.to_string(), v: vec![n; 2] } } fn stop(n: i32) -> bool { let x = mk(n); let y = mk(n + 1); let z = x == { println!("{:?}", y); return y.v.len() == 2; }; z } fn add(n: i32) -> String { let x = mk(n); let y = mk(n); let t = x.a + "q" + { println!("{:?}", y); return y.a; }; t } fn less(n: i32) -> String { let x = mk(n); let b = x.a < return mk(9).a; if b { x.a } else { String::new() } } fn grow(n: i32) -> String { let mut x = mk(n); x.a += return mk(8).a; x.a }
+println!("{} {} {} {}", stop(1), add(2), less(3), grow(4));
+let x = mk(3); if x.v.len() == 2 { & panic!("{:?}", x); } println!("no");
+let x = mk(3); { println!("a"); } & panic!("{}", x.a);
+let x = mk(3); &x; &x.v[1]; &mk(4); println!("{:?}", x);
+let mut v = vec![]; v.sort(); v.push(3u8); v.push(1); v.sort(); println!("{:?}", v);
+let mut v = vec![]; v.sort(); println!("{:?} {}", v, v.len()); v.push("b"); v.push("a"); v.sort(); println!("{:?}", v);
+let mut v = vec![]; for i in 0..3 { let s = v.concat(); println!("<{}>", s); v.push(format!("{i}{}", v.len())); } println!("{:?}", v);
+let mut v = vec![]; let s = v.concat(); let t = v.join(","); v.push("a"); let mut u = s; u.push('x'); println!("{u} {} {t}", u.len());
+let mut v = vec![]; let w = vec![v.concat()]; v.push("a"); println!("{:?} {:?} {}", w, v, w[0].len());
+let mut v = vec![]; let w = v.clone(); let e = v == w; println!("{:?} {e}", v); v.push(mk(1)); println!("{:?} {:?}", v, w);
+let b = vec![S { a: String::new(), v: vec![] }; 2]; println!("{:?}", b); let q = vec![[true]; 3]; println!("{:?} {:?}", q, vec![[1i8; 1]; 2]);
+//# more parameters than registers
+fn f(a: String, b: String, c: &str) -> String { let mut t = a; t += &b; t += c; t } fn five(a: f64, b: [f64; 4], c: [f64; 4], d: f64) -> f64 { a + b[3] * c[0] - d } #[derive(Clone, Debug, PartialEq)] struct Two { a: String, n: i32 } #[derive(Clone, Copy, Debug)] struct P { x: f64, y: f64 } fn ps(mut a: P, b: P, c: P, d: P, mut e: P) -> P { a.x += b.y; e = P { x: e.x + a.x, y: c.x + d.y }; e } fn arr(mut a: [i32; 4], b: [i32; 4], c: i32) -> [i32; 4] { a[c as usize] = b[0]; a[0] += 1; a } fn deep(a: String, b: String, c: String, n: usize) -> String { if n == 0 { return a + "." + &c; } let d = a; deep(b, c + &d, d, n - 1) } impl Two { fn join(self, b: String, c: Vec<i32>, d: &str) -> String { let t = self.a; if c.len() > 1 { return b; } t + &b + d } fn part(self, x: Two, y: Two) -> String { let s = x.a; if y.n > 1 { let q = self; return q.a + &s; } s } } fn eight(a: String, b: Vec<i32>, c: String, d: [i32; 2], e: Two, f: &[i32], g: &mut Vec<String>, h: f64) -> usize { g.push(c); g.push(e.a); let v = b; v.len() + f.len() + d[1] as usize + h as usize } fn none(a: String, b: String, c: String) {} fn keep(a: String, b: String, c: String, v: &mut Vec<String>) { if v.len() > 1 { v.push(b); } else { v.push(a); } }
+println!("{}", f("a".to_string(), String::from("bc"), "de")); let s = String::from("x"); let t = s.clone(); println!("{}", f(s, t, "y"));
+println!("{}", five(1.5, [1.0, 2.0, 3.0, 4.0], [5.0, 6.0, 7.0, 8.0], 0.25));
+let p = P { x: 1.0, y: 2.0 }; let q = ps(p, p, P { x: 9.0, y: 0.5 }, p, p); println!("{:?} {:?}", p, q);
+let a = [1, 2, 3, 4]; let mut b = arr(a, [9; 4], 2); println!("{:?} {:?}", a, b); b = arr(b, b, 1); println!("{:?}", b); b = arr(b, a, 5); println!("{:?}", b);
+println!("{}", deep("a".to_string(), "b".to_string(), "c".to_string(), 6));
+let t = Two { a: "t".to_string(), n: 1 }; let u = t.clone(); println!("{} {}", t.join("b".to_string(), vec![1], "d"), u.join("b".to_string(), vec![1, 2], "d"));
+let t = Two { a: "t".to_string(), n: 1 }; let u = Two { a: "u".to_string(), n: 2 }; println!("{} {}", t.clone().part(u.clone(), t.clone()), t.part(u.clone(), u));
+let mut g = vec![]; let e = Two { a: "e".to_string(), n: 1 }; let b = vec![1, 2]; let n = eight("a".to_string(), b.clone(), "c".to_string(), [3, 4], e, &b, &mut g, 2.5); println!("{n} {:?} {:?}", g, b);
+let mut v = vec![]; for i in 0..4 { keep(i.to_string(), format!("b{i}"), "c".to_string(), &mut v); none(String::new(), i.to_string(), "z".to_string()); } println!("{:?}", v);
+let mut s = "a".to_string(); for i in 0..3 { s = f(s, i.to_string(), "-"); } println!("{s}"); s = f(s.clone(), s, "!"); println!("{s}");
+let s = "a".to_string(); let mut i = 0; let r = loop { i += 1; let t = s.clone(); let u = f(t, if i < 3 { continue; } else { "k".to_string() }, "z"); break u; }; println!("{r}{s}");
+//# References that are kept
+struct P { name: String, v: Vec<i32>, n: i32 }
+#[derive(Debug, Clone, PartialEq)] struct Item { id: u32, tag: String }
+struct Shop { items: Vec<Item>, best: usize }
+impl P { fn name(&self) -> &str { &self.name } fn v_mut(&mut self) -> &mut Vec<i32> { &mut self.v } fn n(&mut self) -> &mut i32 { &mut self.n } fn me(&mut self) -> &mut P { self } }
+impl Shop { fn get(&self, i: usize) -> &Item { &self.items[i] } fn get_mut(&mut self, i: usize) -> &mut Item { &mut self.items[i] } fn best(&mut self) -> &mut Item { let i = self.best; self.get_mut(i) } fn all(&self) -> &[Item] { &self.items } fn find<'a>(&'a self, tag: &str) -> &'a Item { for i in &self.items { if i.tag == tag { return i; } } self.get(0) } fn pick<'a>(&self, a: &'a str, b: &'a str) -> &'a str { if self.best == 0 { a } else { b } } }
+fn p() -> P { P { name: "ann lee".to_string(), v: vec![3, 1, 2], n: 7 } }
+fn shop() -> Shop { Shop { items: vec![Item { id: 1, tag: "a".to_string() }, Item { id: 2, tag: "b".to_string() }], best: 1 } }
+fn longest<'a>(a: &'a str, b: &'a str) -> &'a str { if a.len() >= b.len() { a } else { b } }
+fn first_word(s: &str) -> &str { for w in s.split(' ') { return w; } "" }
+fn largest(v: &[i32]) -> &i32 { let mut best = &v[0]; for x in v { if *x > *best { best = x; } } best }
+fn tail(v: &[i32]) -> &[i32] { if v.is_empty() { v } else { &v[1..] } }
+fn cell<'a>(m: &'a mut [i32], i: usize) -> &'a mut i32 { &mut m[i] }
+fn same(s: &'static str) -> &'static str { s }
+fn bump(r: &mut i32) -> &mut i32 { *r += 1; r }
+fn grid(g: &mut Vec<Vec<i32>>, y: usize) -> &mut Vec<i32> { &mut g[y] }
+fn skip<'a>(mut s: &'a str, c: char) -> &'a str { while s.starts_with(c) { s = &s[1..]; } s }
+let s = String::from("  hi "); let t = s.trim(); println!("[{t}] {} {}", t.len(), s.len());
+let v = vec![1, 2, 3]; let r = &v; println!("{:?} {} {}", r, r.len(), r[1]);
+let mut v = vec![1, 2, 3]; let r = &mut v; r.push(1); r[0] = 9; println!("{:?} {}", r, r.len()); v.push(4); println!("{v:?}");
+let v = vec![5, 6, 7]; let first = &v[0]; let last = &v[v.len() - 1]; println!("{first} {} {}", *last, first + last);
+let v = vec![1, 2, 3, 4]; let part = &v[1..3]; println!("{part:?} {} {}", part.len(), part[1]); let q = &part[1..]; println!("{q:?} {part:?}");
+let owned = String::from("abc"); let r: &str = &owned; let q = r; println!("{r} {q} {}", owned);
+let text = "a, b ,c"; let mut n = 0; for t in text.split(',') { let t = t.trim(); print!("[{t}]"); n += t.len(); } println!("{n}");
+let a = String::from("aa"); let b = String::from("b"); let c = a.len() > 1; let r = if c { &a } else { &b }; println!("{r}"); let r = if !c { a.as_str() } else if b == "x" { "x" } else { &b }; println!("{r}");
+let a = vec![1, 2]; let r = { let i = 1; &a[i] }; println!("{r}"); let b = 5; let r = { println!("in"); &b }; println!("{}", *r + 1);
+let v = vec![3, 8, 5]; let mut i = 0; let r = loop { if v[i] > 4 { break &v[i]; } i += 1; }; println!("{r} {i}");
+let r = p(); let x = r.name.as_str(); let y = r.name(); println!("{x} {y} {}", r.n);
+let a = String::from("a"); let b = String::from("b"); let mut r = &a; print!("{r}"); r = &b; print!("{r}"); let k = r; r = &a; println!("{r}{k}");
+let x = 5; let r = &x; let q = r; println!("{} {} {}", r, q, r == q);
+let mut x = 5; let r = &mut x; *r += 1; let q = r; *q += 10; println!("{q}"); x += 1; println!("{x}");
+let mut x = 5; let r = &mut x; { let q = &mut *r; *q += 1; } *r += 1; bump(r); let q: &mut i32 = r; *q *= 2; *r -= 1; println!("{r}"); println!("{x}");
+let a = 1; let b = 2; let r; if a > b { r = &a; } else { r = &b; } println!("{r}"); let s: &str; s = "k"; println!("{s}");
+let r = &String::from("x"); println!("{r}"); let q: &str = &String::from("yy"); println!("{q}{r}"); let z = &mut String::from("m"); z.push('n'); println!("{z}");
+let r = &5; let q = &(1 + 2); let v = &vec![1, 2]; let w = &p().v; println!("{r} {q} {v:?} {w:?}");
+let r = &mut 5; *r += 1; println!("{r}"); let a = &[1, 2, 3]; println!("{:?} {}", a, a[2]); let b = &p().name[1..3]; println!("{b}");
+println!("{}", longest("ab", "abc")); let a = String::from("xyz"); let r; { let b = String::from("zz"); println!("{}", longest(&a, &b)); r = longest(&a, "q"); } println!("{r}");
+let s = String::from("one two"); let w = first_word(&s); println!("{w} {}", first_word("k l")); let w = first_word(&s[4..]); println!("{w}");
+let v = vec![3, 9, 4]; let m = largest(&v); println!("{m} {}", largest(&v[2..])); let t = tail(tail(&v)); println!("{t:?} {:?}", tail(t));
+let mut p = p(); p.v_mut().push(5); *p.n() += 1; let v = p.v_mut(); v.sort(); v[0] = 0; println!("{:?} {}", v, v.len()); p.me().me().n = 3; let q = p.me(); q.v.push(1); println!("{:?} {}", p.v, p.n);
+let mut s = shop(); s.get_mut(0).id += 5; let b = s.best(); b.tag.push('!'); b.id = 9; println!("{:?} {:?} {}", s.get(1), s.all(), s.find("a").id); let i = s.find("zz"); println!("{}", i.tag);
+let s = shop(); let t = { let n = String::from("b"); s.find(&n) }; println!("{:?} {}", t, s.pick("x", "y")); let k = t.clone(); println!("{}", k == *t);
+let mut a = [1, 2, 3]; let c = cell(&mut a, 1); *c = 7; *cell(&mut a, 2) += 1; println!("{a:?}"); let r = &mut a; r[0] = 4; let q = &mut r[1..]; q[0] = 8; println!("{:?}", a);
+let mut g = vec![vec![1], vec![2, 3]]; grid(&mut g, 1).push(4); let r = grid(&mut g, 0); r.push(6); r[0] += 1; println!("{g:?}"); let row = &g[1]; let c = &row[2]; println!("{row:?} {c}");
+println!("[{}] [{}]", skip("xxabx", 'x'), skip("", 'a')); let s = String::from("  k"); let t = skip(&s, ' '); println!("{t}");
+let mut v = vec![1, 2, 3]; for x in &mut v { let r = x; *r += 1; let q = &mut *r; *q *= 2; } let mut sum = 0; for x in &v { let y = x; sum += y; } println!("{v:?} {sum}");
+let v = vec!["a".to_string(), "bcd".to_string()]; let mut best = &v[0]; for s in &v { if s.len() > best.len() { best = s; } } println!("{best}"); let mut b = ""; for s in &v { b = s; } println!("{b}");
+let mut s = String::from("a b c"); let n = { let w = first_word(&s); w.len() }; s.push('d'); let t = s.trim(); let t = t.trim_start(); println!("{t} {n}"); s = t.to_string(); println!("{s}");
+let a = String::from("q"); let r = a.as_str(); let rr = &r; println!("{} {} {}", rr, rr.len(), *rr == r);
+let mut x = 1; let mut y = 10; let mut r = &mut x; *r += 1; r = &mut y; *r += 1; println!("{r}"); println!("{x} {y}");
+let mut p = p(); let n = &mut p.n; let v = &mut p.v; *n += 1; v.push(*n); let s = &p.name; println!("{s} {:?} {}", p.v, p.n);
+let mut it = Item { id: 1, tag: "t".to_string() }; let r = &mut it; *r = Item { id: 2, tag: "new".to_string() }; r.tag += "x"; println!("{:?}", it);
+let s = String::from("a-b-c"); let mut last = ""; let mut count = 0; for w in s.split('-') { if w != "b" { last = w; count += 1; } } println!("{last} {count}");
+let s = String::from("áé"); let b = s.as_bytes(); let c = &b[1..]; println!("{} {:?}", b.len(), c);
+let c = same("st"); let d: &'static str = c; println!("{c}{d}"); let mut i = 0; let mut r = &i; while i < 0 { r = &0; i += 1; } println!("{i}");
+let mut out = vec![]; let t = String::from("x y z"); for w in t.split(' ') { let up = w.to_ascii_uppercase(); let r = &up; out.push(r.clone()); if r == "Y" { continue; } let k = r; print!("{k}"); } println!("{out:?}");
+let a = 7u8; let ra = &a; let b = 300i64; let rb = &b; let c = 1.5; let rc = &c; let d = true; let rd = &d; let e = 'x'; let re = &e; println!("{ra} {rb} {rc} {rd} {re} {} {}", *ra as i64 + *rb, rc * 2.0); if *rd { println!("{}", *re); }
+let mut c = 1.5; let mut d = true; let mut e = 'x'; let mut a = 250u8; let r = &mut a; *r += 5; let q = &mut c; *q /= 2.0; let w = &mut d; *w = !*w; let z = &mut e; *z = 'y'; println!("{r}{q}{w}{z}"); println!("{a}{c}{d}{e}");
+let mut v = vec![1]; let mut n = 0; while n < 3 { let l = &v; let k = l[n] + 1; v.push(k); n += 1; } println!("{v:?}");
+let v = vec![1]; let r = &v; let i = 4; println!("{}", r[i]);
+let mut v = vec![1, 2]; let r = &mut v[..]; r[1] = 5; r.sort(); let q = &r[0]; println!("{q}"); println!("{:?}", v); let e: &[i32] = &[]; println!("{}", e.len());
+fn swap(a: &mut i32, b: &mut i32) { let t = *a; *a = *b; *b = t; }
+let mut a = [1, 2]; let mut b = 5; let r = &mut a[1]; swap(r, &mut b); swap(r, &mut b); swap(&mut *r, &mut b); println!("{a:?} {b}");
+let x = vec!["a".to_string(), "b".to_string()]; let mut n = 0; println!("{}", one({ n += 1; &x }, 1)); let c = n > 0; println!("{} {n}", one(if c { &x } else { &x }, 0)); let v = vec![1, 2]; println!("{:?} {}", tail({ n += 1; &v }), ({ n += 1; &v }).len()); println!("{}", first_word({ n = 0; &x[1] })); println!("{n}");
+fn one(w: &[String], i: usize) -> &String { &w[i] }
+//# An index that makes the reference before it lead elsewhere
+struct P { v: Vec<i32>, a: [i32; 2], w: Vec<String> }
+fn p(k: i32) -> P { P { v: vec![k, k + 1], a: [k + 2, k + 3], w: vec![k.to_string(), String::new()] } }
+fn f<'a>(mut r: &'a [i32], z: &'a [i32]) -> i32 { r[{ r = z; 0 }] * 10 + r[0] }
+fn g<'a>(mut r: &'a P, z: &'a P) { println!("{} {}", r.v[{ r = z; 0 }], r.v[0]); }
+fn h<'a>(mut r: &'a P, z: &'a P) { println!("{} {}", r.a[{ r = z; 0 }], r.a[0]); }
+fn i<'a>(mut r: &'a P, z: &'a P) { println!("{} {}", r.w[{ r = z; 0 }].len(), r.w[0]); }
+fn j<'a>(mut r: &'a P, z: &'a P) { println!("{:?} {:?}", &r.v[{ r = z; 0 }..], r.v); }
+fn k<'a>(mut r: &'a mut P, z: &'a mut P) { r.v[{ r = z; 0 }] = 5; r.a[1] += 100; }
+fn l<'a>(mut r: &'a mut P, z: &'a mut P) { r.a[{ r = z; 0 }] = 5; r.a[1] += 100; }
+fn m<'a>(mut r: &'a mut P, z: &'a mut P) { r.a[{ r = z; 0 }] += 5; r.w[1].push('k'); }
+fn n<'a>(mut r: &'a mut P, z: &'a mut P) { r.v[{ r = z; 0 }] += 5; r.w[1].push('k'); }
+fn o<'a>(mut r: &'a mut P, z: &'a mut P) { let q = &mut r.w[{ r = z; 0 }]; q.push('!'); r.w[1].push('k'); }
+let a = [1, 2]; let b = [3, 4]; println!("{}", f(&a, &b)); let x = p(10); let y = p(200); g(&x, &y); h(&x, &y); i(&x, &y); j(&x, &y);
+for t in 0..5 { let mut x = p(10); let mut y = p(20); if t == 0 { k(&mut x, &mut y); } if t == 1 { l(&mut x, &mut y); } if t == 2 { m(&mut x, &mut y); } if t == 3 { n(&mut x, &mut y); } if t == 4 { o(&mut x, &mut y); } println!("{:?} {:?} {:?} {:?} {:?} {:?}", x.v, x.a, x.w, y.v, y.a, y.w); }

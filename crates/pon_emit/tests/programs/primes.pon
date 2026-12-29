@@ -1,0 +1,16 @@
+fn is_prime(n: u32) -> bool {
+    if n < 2 { return false; }
+    if n % 2 == 0 { return n == 2; }
+    let mut d = 3u32;
+    while d * d <= n {
+        if n % d == 0 { return false; }
+        d += 2;
+    }
+    true
+}
+fn main() {
+    let mut count = 0;
+    let mut i = 0u32;
+    while i < 500000 { if is_prime(i) { count += 1; } i += 1; }
+    println!("{count}");
+}

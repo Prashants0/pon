@@ -1,0 +1,27 @@
+fn escape(cx: i64, cy: i64, limit: i32) -> i32 {
+    let mut x: i64 = 0;
+    let mut y: i64 = 0;
+    let mut n: i32 = 0;
+    while n < limit {
+        let xx = (x * x) >> 24;
+        let yy = (y * y) >> 24;
+        if xx + yy > 67108864 { return n; }
+        y = ((x * y) >> 23) + cy;
+        x = xx - yy + cx;
+        n += 1;
+    }
+    n
+}
+fn main() {
+    let mut total: i64 = 0;
+    let mut row: i64 = 0;
+    while row < 480 {
+        let mut col: i64 = 0;
+        while col < 640 {
+            total += escape(col * 78643 - 33554432, row * 69905 - 16777216, 1500) as i64;
+            col += 1;
+        }
+        row += 1;
+    }
+    println!("{}", total);
+}

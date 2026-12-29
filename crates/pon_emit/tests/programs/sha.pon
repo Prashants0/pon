@@ -1,0 +1,20 @@
+fn rotr(x: u32, n: u32) -> u32 { x >> n | x << (32 - n) }
+fn ch(e: u32, f: u32, g: u32) -> u32 { (e & f) ^ (!e & g) }
+fn maj(a: u32, b: u32, c: u32) -> u32 { (a & b) ^ (a & c) ^ (b & c) }
+fn main() {
+    let mut a = 0x6a09e667u32; let mut b = 0xbb67ae85u32; let mut c = 0x3c6ef372u32; let mut d = 0xa54ff53au32;
+    let mut e = 0x510e527fu32; let mut f = 0x9b05688cu32; let mut g = 0x1f83d9abu32; let mut h = 0x5be0cd19u32;
+    let mut w = 0x428a2f98u32;
+    let mut i = 0u32;
+    while i < 8000000 {
+        let s1 = rotr(e, 6) ^ rotr(e, 11) ^ rotr(e, 25);
+        let t1 = h.wrapping_add(s1).wrapping_add(ch(e, f, g)).wrapping_add(w);
+        let s0 = rotr(a, 2) ^ rotr(a, 13) ^ rotr(a, 22);
+        let t2 = s0.wrapping_add(maj(a, b, c));
+        h = g; g = f; f = e; e = d.wrapping_add(t1);
+        d = c; c = b; b = a; a = t1.wrapping_add(t2);
+        w = rotr(w, 7) ^ (w >> 3).wrapping_add(i);
+        i += 1;
+    }
+    println!("{a} {b} {c} {d} {e} {f} {g} {h}");
+}

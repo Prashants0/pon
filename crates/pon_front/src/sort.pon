@@ -1,0 +1,69 @@
+// `T` stands for a type: this is made once for each kind of number.
+fn sort_T(at: usize, n: usize) {
+    let size = SIZE;
+    let bytes = n * size;
+    if n <= 32 + 8 * size {
+        let mut j = size;
+        while j < bytes {
+            let v = load_T(at + j);
+            let mut k = j;
+            while k > 0 {
+                let u = load_T(at + k - size);
+                if u <= v { break; }
+                store_T(at + k, u);
+                k -= size;
+            }
+            store_T(at + k, v);
+            j += size;
+        }
+        return;
+    }
+    let mut i = size;
+    while i < bytes && load_T(at + i - size) <= load_T(at + i) { i += size; }
+    if i == bytes { return; }
+    // By each byte, the lowest first: count how many elements have which value there, which
+    // says where the first of each goes.
+    let other = fresh(bytes);
+    let counts = fresh(2048);
+    let mut from = at;
+    let mut to = other;
+    let mut byte = 0;
+    while byte < size {
+        // A negative number is less than others, though its highest bit is set.
+        let flip = if byte == size - 1 { TOP } else { 0 };
+        memset(counts, 0, 2048);
+        i = byte;
+        while i < bytes {
+            let c = counts + load_u8(from + i) as usize * 8;
+            store_usize(c, load_usize(c) + size);
+            i += size;
+        }
+        // If all are the same there, this step changes nothing.
+        if load_usize(counts + load_u8(from + byte) as usize * 8) != bytes {
+            let mut start = 0;
+            i = 0;
+            while i < 256 {
+                let c = counts + (i ^ flip) * 8;
+                let count = load_usize(c);
+                store_usize(c, start);
+                start += count;
+                i += 1;
+            }
+            i = 0;
+            while i < bytes {
+                let c = counts + load_u8(from + i + byte) as usize * 8;
+                let place = load_usize(c);
+                store_T(to + place, load_T(from + i));
+                store_usize(c, place + size);
+                i += size;
+            }
+            let t = from;
+            from = to;
+            to = t;
+        }
+        byte += 1;
+    }
+    if from != at { memcpy(at, from, bytes); }
+    free(other);
+    free(counts);
+}

@@ -1,0 +1,35 @@
+// Lifetimes together with constants, `impl Drop`, macros, modules and labels.
+ok | trait K { const X: &'static str; } struct A; impl K for A { const X: &'static str = "ab"; } fn f<T: K>(t: &T) -> &'static str { T::X } fn main() { let r; { let a = A; r = f(&a); } println!("{r}"); }
+ok | trait K<'a> { const X: &'a str; } struct A<'a>(&'a str); impl<'a> K<'a> for A<'a> { const X: &'a str = "ab"; } fn f<'a, T: K<'a>>(t: &T) -> &'a str { T::X } fn main() { let r; { let s = String::from("q"); let a = A(&s); r = f(&a); println!("{r} {}", a.0); } }
+borrowed-too-short | trait K<'a> { const X: &'a str; } struct A<'a>(&'a str); impl<'a> K<'a> for A<'a> { const X: &'a str = "ab"; } fn f<'a, T: K<'a>>(t: &T) -> &'a str { T::X } fn main() { let r; { let s = String::from("q"); let a = A(&s); r = f(&a); } println!("{r}"); }
+borrowed-too-short | use std::cell::Cell; struct A<T>(T); impl<T> A<T> { const N: Option<Cell<T>> = None; } fn main() { let mut v = A::<&'static str>::N; { let s = String::from("a"); v = Some(Cell::new(&s)); } println!("{}", v.is_some()); }
+borrowed-too-short | use std::cell::Cell; struct A<T>(T); impl<T> A<T> { const N: Option<Cell<T>> = None; } fn main() { let s = String::from("a"); let mut v = A::<&'static str>::N; println!("{}", v.is_some()); v = Some(Cell::new(&s)); println!("{}", v.unwrap().get()); }
+rust borrowed-too-short | use std::cell::Cell; struct A<T>(T); impl<T> A<T> { const N: Option<Cell<T>> = None; } fn main() { let s = String::from("a"); let mut v = A::<&str>::N; println!("{}", v.is_some()); v = Some(Cell::new(&s)); println!("{}", v.unwrap().get()); }
+unsupported | struct A<T>(T); impl<T> A<T> { const N: Vec<T> = Vec::new(); } fn main() { let mut v = A::<&str>::N; { let s = String::from("a"); v.push(&s); } println!("{v:?}"); }
+ok | trait Z { const E: Self; } impl<'a> Z for &'a str { const E: &'a str = ""; } fn g<T: Z>(t: T) -> T { T::E } fn main() { let s = String::from("a"); let r = g(s.as_str()); println!("{r:?}"); }
+borrowed-too-short | trait Z { const E: Self; } impl<'a> Z for &'a str { const E: &'a str = ""; } fn g<T: Z>(t: T) -> T { T::E } fn main() { let r; { let s = String::from("a"); r = g(s.as_str()); } println!("{r:?}"); }
+borrowed-too-short | struct D<'a>(&'a str); impl Drop for D<'_> { fn drop(&mut self) { println!("{}", self.0) } } fn main() { let d; let s = String::from("a"); d = D(&s); }
+ok | struct D<'a>(&'a str); impl Drop for D<'_> { fn drop(&mut self) { println!("{}", self.0) } } fn main() { let s = String::from("a"); let d; d = D(&s); }
+unsupported | struct D<'a>(&'a str); impl<'a> Drop for D<'a> { fn drop(&mut self) { println!("{}", self.0) } } fn mk<'a>(s: &'a str) -> impl Sized + use<'a> { D(s) } fn main() { let d; let s = String::from("a"); d = mk(&s); }
+ok | struct D<'a>(&'a str); impl<'a> Drop for D<'a> { fn drop(&mut self) { println!("{}", self.0) } } fn mk(s: &str) -> impl Sized { D(s) } fn main() { let s = String::from("a"); let d = mk(&s); println!("x"); }
+borrow-conflict | struct D<'a>(&'a str); impl<'a> Drop for D<'a> { fn drop(&mut self) { println!("{}", self.0) } } fn mk(s: &str) -> impl Sized { D(s) } fn main() { let mut s = String::from("a"); let d = mk(&s); s.push('x'); }
+unsupported | struct D<'a>(&'a str); impl Drop for D<'static> { fn drop(&mut self) { println!("{}", self.0) } } fn main() { let d = D("a"); }
+ok | struct D<'a, T: 'a>(&'a T); impl<'a, T> Drop for D<'a, T> { fn drop(&mut self) { println!("d") } } fn main() { let x; let d; x = 5; d = D(&x); }
+ok | trait N { fn n(&self) {} } struct D<'a>(&'a str); impl N for D<'_> {} impl<'a> Drop for D<'a> { fn drop(&mut self) { println!("{}", self.0) } } fn main() { let mut s = String::from("a"); { let d: Box<dyn N + '_> = Box::new(D(&s)); d.n(); } s.push('x'); println!("{s}"); }
+borrow-conflict | trait N { fn n(&self) {} } struct D<'a>(&'a str); impl N for D<'_> {} impl<'a> Drop for D<'a> { fn drop(&mut self) { println!("{}", self.0) } } fn main() { let mut s = String::from("a"); let d: Box<dyn N + '_> = Box::new(D(&s)); d.n(); s.push('x'); println!("{s}"); }
+borrowed-too-short | macro_rules! k { ($t:ty, $e:expr) => { { let x: $t = $e; x } } } fn main() { let r; { let s = String::from("a"); r = k!(&str, &s[..]); } println!("{r}"); }
+borrowed-too-short | macro_rules! k { ($t:ty, $e:expr) => { { let x = Some::<$t>($e); x } } } fn main() { let s = String::from("a"); let r = k!(&'static str, &s[..]); println!("{r:?}"); }
+ok | macro_rules! k { ($t:ty, $e:expr) => { { let x = Some::<$t>($e); x } } } fn main() { let s = String::from("a"); let r = k!(&str, &s[..]); let q = k!(&'static str, "b"); println!("{r:?} {q:?}"); }
+ok | macro_rules! k { ($l:lifetime, $n:ident) => { fn $n<$l>(a: &$l str, b: &str) -> &$l str { a } } } k!('a, f); fn main() { let r; let s = String::from("a"); { let t = String::from("b"); r = f(&s, &t); } println!("{r}"); }
+wrong-lifetime | macro_rules! k { ($l:lifetime, $n:ident) => { fn $n<$l>(a: &$l str, b: &str) -> &$l str { b } } } k!('a, f); fn main() { println!("{}", f("a", "b")); }
+ok | static S: &str = "ab"; fn f(x: &'static str) -> usize { x.len() } fn main() { println!("{}", f(S)); let r: &'static &'static str = &S; println!("{r}"); }
+borrowed-too-short | mod m { pub struct H<'a>(pub &'a str); impl<'a> H<'a> { pub fn new(s: &'a str) -> H<'a> { H(s) } } pub fn mk(s: &str) -> impl Fn() -> usize { move || s.len() } } fn main() { let f; { let s = String::from("a"); f = m::mk(&s); } println!("{}", f()); }
+ok | mod m { pub struct H<'a>(pub &'a str); impl<'a> H<'a> { pub fn new(s: &'a str) -> H<'a> { H(s) } } pub fn mk(s: &str) -> impl Fn() -> usize { move || s.len() } } fn main() { let s = String::from("a"); let f = m::mk(&s); println!("{} {}", f(), m::H::<>::new(&s).0); }
+borrowed-too-short | mod m { pub trait Q { type O; fn o(&self) -> Self::O; } impl<'a> Q for &'a str { type O = &'a str; fn o(&self) -> &'a str { self } } } use m::Q; fn main() { let r; { let s = String::from("a"); r = s.as_str().o(); } println!("{r}"); }
+ok | fn f<'a>(v: &'a [String], d: &'a str) -> &'a str { let r = 'o: { for s in v { if s.len() > 1 { break 'o s.as_str() } } d }; r } fn main() { let v = vec!["a".to_string(), "bc".to_string()]; println!("{}", f(&v, "x")); }
+wrong-lifetime | fn f<'a>(v: &'a [String], d: &str) -> &'a str { let r = 'o: { for s in v { if s.len() > 1 { break 'o s.as_str() } } d }; r } fn main() { let v = vec!["a".to_string(), "bc".to_string()]; println!("{}", f(&v, "x")); }
+wrong-count | #[derive(Clone, Copy)] struct T<T>(T); fn main() { let _a = 1; }
+wrong-count | #[derive(Debug)] enum T<T> { A(T) } fn main() { println!("{:?}", T::A(1)); }
+wrong-count | #[derive(Clone)] struct T<'a, T>(&'a T); fn main() { let _a = 1; }
+ok | struct T<T>(T); fn g() -> T<i32> { T(4) } fn main() { let T(a) = g(); println!("{a}"); }
+ok | #[derive(Clone, Debug)] struct N<const N: usize>([i32; N]); fn main() { println!("{:?}", N([1, 2]).clone()); }

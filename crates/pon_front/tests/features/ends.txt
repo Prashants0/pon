@@ -1,0 +1,19 @@
+// Values with hidden types that go away, also by an assignment.
+borrow-conflict | fn a<'a>(x: &'a mut i32) -> impl FnMut() + 'a { move || *x += 1 } fn main() { let mut n = 0; let mut f = a(&mut n); f(); f = a(&mut n); f(); }
+borrow-conflict | fn a<'a>(x: &'a mut i32) -> impl FnMut() + 'a { move || *x += 1 } fn main() { let mut n = 0; let mut f; f = a(&mut n); f(); f = a(&mut n); f(); }
+ok | fn a<'a>(x: &'a mut i32) -> impl FnMut() + 'a { move || *x += 1 } fn main() { let mut n = 0; let mut f = a(&mut n); f(); drop(f); f = a(&mut n); f(); }
+assign-while-borrowed | fn a<'a>(x: &'a i32) -> impl Fn() -> i32 + 'a { move || *x } fn main() { let mut n = 0; let mut f = a(&n); f(); n += 1; f = a(&n); f(); }
+ok | fn a<'a>(x: &'a i32) -> impl Fn() -> i32 + Copy + 'a { move || *x } fn main() { let mut n = 0; let mut f = a(&n); f(); n += 1; f = a(&n); f(); }
+borrow-conflict | fn a<'a>(x: &'a [i32]) -> impl Iterator<Item = i32> + 'a { x.iter().map(|x| *x) } fn main() { let mut n = vec![1]; let mut f = a(&n); f.next(); n.push(1); f = a(&n); println!("{}", f.count()); }
+borrow-conflict | fn a<'a>(x: &'a [i32]) -> impl Iterator<Item = i32> + 'a { x.iter().map(|x| *x) } struct S<T> { t: T } fn main() { let mut n = vec![1]; let mut f = S { t: a(&n) }; f.t.next(); n.push(1); f = S { t: a(&n) }; println!("{}", f.t.count()); }
+borrow-conflict | fn a<'a>(x: &'a [i32]) -> impl Iterator<Item = i32> + 'a { x.iter().map(|x| *x) } struct S<T> { t: T } fn main() { let mut n = vec![1]; let mut f = S { t: a(&n) }; f.t.next(); n.push(1); f.t = a(&n); println!("{}", f.t.count()); }
+borrow-conflict | fn a<'a>(x: &'a [i32]) -> impl Iterator<Item = i32> + 'a { x.iter().map(|x| *x) } fn main() { let mut n = vec![1]; let mut f = vec![a(&n)]; n.push(1); f = vec![]; f.push(a(&n)); }
+ok | fn a<'a>(x: &'a [i32]) -> impl Iterator<Item = i32> + 'a { x.iter().map(|x| *x) } fn main() { let mut n = vec![1]; { let f = a(&n); } n.push(1); }
+borrow-conflict | fn a<'a>(x: &'a [i32]) -> impl Iterator<Item = i32> + 'a { x.iter().map(|x| *x) } fn main() { let mut n = vec![1]; let f = a(&n); n.push(1); }
+borrow-conflict | fn a<'a>(x: &'a [i32]) -> impl Iterator<Item = i32> + 'a { x.iter().map(|x| *x) } fn main() { let mut n = vec![1]; let f = Some(a(&n)); n.push(1); }
+borrow-conflict | fn a<'a>(x: &'a [i32]) -> impl Iterator<Item = i32> + 'a { x.iter().map(|x| *x) } fn g<T>(mut a: T, b: T) -> T { a = b; a } fn main() { let mut n = vec![1]; let f = g(a(&n), a(&n)); n.push(1); }
+ok | fn g<'a, T: Iterator<Item = &'a mut i32>>(mut a: T, b: T) { a = b; } fn main() { }
+borrow-conflict | fn a<'a>(x: &'a mut i32) -> impl FnMut() + 'a { move || *x += 1 } fn main() { let mut n = 0; for i in 0..2 { let mut f = a(&mut n); f(); if i == 1 { f = a(&mut n); f(); } } }
+borrow-conflict | fn a<'a>(x: &'a mut i32) -> impl FnMut() + 'a { move || *x += 1 } fn main() { let mut n = 0; let mut f; loop { f = a(&mut n); f(); if true { break; } } drop(f); println!("{n}"); }
+borrow-conflict | fn a<'a>(x: &'a mut i32) -> impl FnMut() + 'a { move || *x += 1 } fn main() { let mut n = 0; let mut f; for i in 0..3 { f = a(&mut n); f(); } }
+ok | fn a<'a>(x: &'a mut i32) -> impl FnMut() + 'a { move || *x += 1 } fn main() { let mut n = 0; let mut f; for i in 0..3 { f = a(&mut n); f(); drop(f); } }

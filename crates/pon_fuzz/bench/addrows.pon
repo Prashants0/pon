@@ -1,0 +1,17 @@
+// Repeated element-wise additions with a final ordered checksum.
+fn add(a: &mut [f64], b: &[f64]) {
+    for i in 0..a.len() { a[i] += b[i]; }
+}
+
+fn main() {
+    let mut a = [0.0; 16387];
+    let mut b = [0.0; 16387];
+    for i in 0..b.len() { b[i] = (i % 97) as f64 / 97.0; }
+    for i in 0..5000 {
+        add(&mut a, &b);
+        b[i] = a[i] / 1000.0;
+    }
+    let mut s = 0.0;
+    for x in &a { s += *x; }
+    println!("{:.6}", s);
+}

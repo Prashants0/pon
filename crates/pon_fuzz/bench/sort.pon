@@ -1,0 +1,60 @@
+// Quicksort with insertion sort for short parts, on a slice.
+fn insertion(s: &mut [i32], lo: usize, hi: usize) {
+    for i in lo + 1..hi {
+        let x = s[i];
+        let mut j = i;
+        while j > lo && s[j - 1] > x {
+            s[j] = s[j - 1];
+            j -= 1;
+        }
+        s[j] = x;
+    }
+}
+
+fn swap(s: &mut [i32], i: usize, j: usize) {
+    let t = s[i];
+    s[i] = s[j];
+    s[j] = t;
+}
+
+fn sort(s: &mut [i32], lo: usize, hi: usize) {
+    if hi - lo < 16 {
+        insertion(s, lo, hi);
+        return;
+    }
+    let mid = lo + (hi - lo) / 2;
+    if s[mid] < s[lo] { swap(s, mid, lo); }
+    if s[hi - 1] < s[lo] { swap(s, hi - 1, lo); }
+    if s[hi - 1] < s[mid] { swap(s, hi - 1, mid); }
+    let p = s[mid];
+    let mut i = lo;
+    let mut j = hi - 1;
+    loop {
+        while s[i] < p { i += 1; }
+        while s[j] > p { j -= 1; }
+        if i >= j { break; }
+        swap(s, i, j);
+        i += 1;
+        j -= 1;
+    }
+    sort(s, lo, j + 1);
+    sort(s, j + 1, hi);
+}
+
+fn main() {
+    let mut a = [0i32; 50_000];
+    let mut seed = 12345u32;
+    let mut check = 0i64;
+    for round in 0..50 {
+        for i in 0..a.len() {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            a[i] = (seed >> 3) as i32 - 200_000_000;
+        }
+        sort(&mut a, 0, 50_000);
+        for i in 1..a.len() {
+            assert!(a[i - 1] <= a[i]);
+        }
+        check += a[round * 100] as i64 * (round as i64 + 1);
+    }
+    println!("{}", check);
+}

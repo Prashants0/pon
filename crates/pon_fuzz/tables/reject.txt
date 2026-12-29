@@ -1,0 +1,2916 @@
+Programs rustc refuses, so Pon must refuse them too. `## name` holds statements for
+`main`; `#! name` holds whole items (an empty `main` is added when there is none).
+## let_type_mismatch_bool
+let x: i32 = true;
+## let_type_mismatch_int
+let x: bool = 1;
+## let_wrong_suffix
+let x: i32 = 5u32;
+## let_wrong_var_type
+let a = 5u64; let b: u32 = a;
+## let_unit_to_int
+let x: i32 = ();
+## let_int_to_unit
+let x: () = 5;
+## usize_is_not_u64
+let a: u64 = 1; let b: usize = a;
+## i64_is_not_usize
+let a: i64 = 1; let b: usize = a;
+## add_mixed_types
+let a = 1i32; let b = 2i64; let c = a + b;
+## add_mixed_suffix
+let c = 1u32 + 2u64;
+## add_bools
+let c = true + false;
+## add_int_bool
+let c = 1 + true;
+## sub_bools
+let c = true - false;
+## mul_unit
+let c = () * 2;
+## compare_mixed_types
+let a = 1i32; let b = 2u32; let c = a < b;
+## compare_int_bool
+let c = 1 == true;
+## compare_usize_u64
+let a = 1usize; let b = 1u64; let c = a == b;
+## compare_unit_int
+let c = () == 0;
+## compare_chain_lt
+let c = 1 < 2 < 3;
+## compare_chain_eq
+let c = true == true == true;
+## compare_chain_mixed
+let c = 1 < 2 == true;
+## bitand_mixed
+let a = 1u8 & 1u32;
+## bitand_int_bool
+let c = 1 & true;
+## bitor_mixed_vars
+let a = 1u32; let b = 1i32; let c = a | b;
+## shift_bool_left
+let c = true << 1;
+## shift_by_bool
+let c = 1 << true;
+## and_ints
+let c = 1 && 2;
+## or_int_right
+let c = true || 0;
+## and_unit
+let c = true && ();
+## not_unit
+let c = !();
+## neg_bool
+let c = -true;
+## neg_u32
+let a = 5u32; let c = -a;
+## neg_unsigned_literal
+let c: u32 = -1;
+## neg_usize_suffix
+let c = -1usize;
+## neg_u64_expr
+let a: u64 = 3; let c = -(a + 1);
+## neg_then_cast_hint
+let c = -1 as u32;
+## neg_unsigned_later
+let c = -1; let d: u64 = c;
+## if_condition_int
+if 1 { }
+## if_condition_unit
+if () { }
+## if_condition_assign
+let mut x = true; if x = false { }
+## while_condition_int
+while 1 { }
+## while_condition_unit
+while {} { }
+## if_branches_differ
+let x = if true { 1 } else { false };
+## if_branches_differ_suffix
+let x = if true { 1u32 } else { 1i32 };
+## if_no_else_value
+let x: i32 = if true { 1 };
+## if_no_else_statement_value
+if true { 1 }
+println!("x");
+## if_else_statement_value
+if true { 1 } else { 2 }
+println!("x");
+## else_if_missing_else
+let x = if true { 1 } else if false { 2 };
+## else_if_type
+let x: i32 = if false { 1 } else if true { true } else { 3 };
+## block_value_missing
+let x: i32 = { 5; };
+## block_wrong_type
+let x: i32 = { true };
+## block_statement_value
+{ 5 }
+println!("x");
+## loop_break_types_differ
+let x = loop { if true { break 1; } break true; };
+## loop_break_plain_and_value
+let x = loop { if true { break; } break 1; };
+## loop_break_missing_value
+let x: i32 = loop { break; };
+## loop_statement_value
+loop { break 5; }
+println!("x");
+## while_break_value
+while true { break 5; }
+## while_as_value
+let x: i32 = while false { };
+## while_body_value
+while false { 5 }
+## loop_body_value
+loop { 5 }
+## break_outside
+break;
+## continue_outside
+continue;
+## break_in_if_outside
+if true { break; }
+## break_in_while_condition
+while { break; true } { }
+## continue_in_while_condition
+while { if true { continue; } true } { }
+## break_in_nested_while_condition
+loop { while { break; true } { } break; }
+## break_value_outside
+break 3;
+## assign_immutable
+let x = 1; x = 2;
+## assign_immutable_op
+let x = 1; x += 2;
+## assign_immutable_in_loop
+let x; let mut i = 0; while i < 2 { x = i; i += 1; }
+## assign_immutable_twice
+let x; x = 1; x = 2; println!("{}", x);
+## assign_immutable_maybe_twice
+let x: i32; if true { x = 1; } x = 2; println!("{}", x);
+## assign_immutable_after_loop_break
+let x; loop { x = 1; if x == 2 { break; } }
+## assign_immutable_shadow
+let mut x = 1; x = 2; let x = x; x = 3;
+## assign_immutable_inner
+let mut x = 1; { let x = x; x = 3; } x = 4;
+## assign_wrong_type
+let mut x = 1i32; x = true;
+## assign_wrong_int_type
+let mut x = 1i32; x = 1i64;
+## assign_unit_value
+let mut x = 1; let y: i32 = x = 2;
+## assign_chained
+let mut a = 1; let mut b = 1; a = b = 2;
+## assign_op_wrong_type
+let mut x = 1i32; x += 1u32;
+## assign_op_bool
+let mut x = true; x += true;
+## assign_op_bool_int
+let mut x = 1; x &= true;
+## assign_op_unit
+let mut x = 1; x += {};
+## assign_op_shift_bool
+let mut x = 1; x <<= true;
+## assign_undeclared
+y = 5;
+## assign_op_undeclared
+y += 5;
+## assign_literal
+5 = 6;
+## assign_call
+fn f() -> i32 { 1 } f() = 2;
+## assign_expression
+let mut a = 1; a + 1 = 2;
+## assign_op_literal
+1 += 1;
+## assign_op_parenthesised_sum
+let mut a = 1; (a + 1) += 1;
+## assign_op_value
+let mut a = 1; let b: i32 = a += 1;
+## assign_op_uninitialised
+let mut a: i32; a += 1;
+## undeclared
+println!("{}", nope);
+## undeclared_in_own_let
+let x = x + 1;
+## undeclared_after_block
+{ let x = 1; } println!("{}", x);
+## undeclared_after_if
+if true { let x = 1; } let y = x;
+## undeclared_after_loop
+loop { let x = 1; break; } let y = x;
+## undeclared_other_branch
+if true { let x = 1; } else { let y = x; }
+## undeclared_in_loop_condition
+while x < 3 { let x = 1; }
+## undeclared_later
+let y = x; let x = 1;
+## undeclared_macro
+nope!("x");
+## undeclared_inline_name
+println!("{nope}");
+## uninitialised
+let x: i32; println!("{}", x);
+## uninitialised_inline_name
+let x: i32; println!("{x}");
+## uninitialised_mut
+let mut x: i32; let y = x;
+## uninitialised_one_branch
+let x: i32; if true { x = 1; } println!("{}", x);
+## uninitialised_one_of_three
+let x: i32; if true { x = 1; } else if false { } else { x = 2; } println!("{}", x);
+## uninitialised_after_while
+let x: i32; let mut n = 0; while n < 1 { n += 1; x = 1; break; } println!("{}", x);
+## uninitialised_after_while_true
+let x: i32; while true { x = 1; break; } println!("{}", x);
+## uninitialised_loop_break_early
+let x: i32; loop { if true { break; } x = 1; break; } println!("{}", x);
+## uninitialised_short_circuit_and
+let x: bool; if false && { x = true; x } { } println!("{}", x);
+## uninitialised_short_circuit_or
+let x: bool; let y = true || { x = true; x }; println!("{}", x);
+## uninitialised_self
+let x: i32; x = x + 1;
+## uninitialised_shadowed_assign
+let x: i32; { let x: i32; x = 1; } println!("{}", x);
+## uninitialised_in_condition
+let x: bool; if x { }
+## uninitialised_argument
+fn f(a: i32) {} let x: i32; f(x);
+## uninitialised_continue
+let mut i = 0; while i < 2 { i += 1; let x: i32; if i == 1 { x = 1; } else { } println!("{}", x); }
+## uninitialised_no_type
+let x;
+## uninitialised_wrong_type
+let x: i32; x = true;
+## untyped_two_types
+let x; if true { x = 1; } else { x = false; }
+## literal_i32_max
+let x: i32 = 2147483648;
+## literal_i32_default
+let x = 2147483648;
+## literal_i32_min
+let x: i32 = -2147483649;
+## literal_i32_positive_parens
+let x: i32 = -(2147483648 + 0);
+## literal_u32_max
+let x: u32 = 4294967296;
+## literal_i64_max
+let x: i64 = 9223372036854775808;
+## literal_u64_max
+let x: u64 = 18446744073709551616;
+## literal_usize_max
+let x = 18446744073709551616usize;
+## literal_beyond_u128
+let x: u64 = 999999999999999999999999999999999999999999999999;
+## literal_hex_i32
+let x: i32 = 0xFFFF_FFFF;
+## literal_hex_suffix
+let x = 0x8000_0000i32;
+## literal_binary_i32
+let x: i32 = 0b1000_0000_0000_0000_0000_0000_0000_0000;
+## literal_in_unused_branch
+if false { let x: i32 = 3000000000; }
+## literal_print_default
+println!("{}", 3000000000);
+## literal_inferred_later
+let x = 4294967296; let y: u32 = x;
+## literal_through_argument
+fn f(a: u32) {} f(5000000000);
+## literal_compare
+let a = 1i32; let b = a < 4294967295;
+## literal_cast_inner_default
+let x = (3000000000 + 1) as u64;
+## literal_cast_hint
+let x = 5000000000 as u32;
+## literal_cast_hint_negative
+let x = -5 as usize;
+## literal_cast_hint_later
+let a = 5000000000; let x = a as u64;
+## print_space_around_name
+let x = 1; println!("{ x }");
+## literal_shift_amount
+let x = 1u64 << 3000000000;
+## literal_shift_left_side
+let x = 3000000000 >> 1;
+## literal_bad_suffix
+let x = 5q32;
+## literal_bad_suffix_i31
+let x = 5i31;
+## literal_empty_hex
+let x = 0x;
+## literal_empty_hex_underscore
+let x = 0x_;
+## literal_empty_binary
+let x = 0b;
+## literal_binary_digit
+let x = 0b12;
+## literal_octal_digit
+let x = 0o18;
+## literal_hex_upper_x
+let x = 0XFF;
+## literal_decimal_letter
+let x = 12abc;
+## literal_hex_letter
+let x = 0xfg;
+## literal_space
+let x = 1 000;
+## literal_suffix_space
+let x = 1 u32;
+## literal_float_to_int
+let x: i32 = 1.0;
+## literal_float_add
+let x = 1 + 1.0;
+## literal_exponent_to_int
+let x: i32 = 1e3;
+## name_underscore_value
+let x = _;
+## name_underscore_read
+let _ = 1; let y = _;
+## name_underscore_number
+let x: i32 = _1;
+## infer_conflict_later
+let x = 1; let a: u32 = x; let b: u64 = x;
+## infer_conflict_calls
+fn f(a: u32) {} fn g(a: i64) {} let x = 1; f(x); g(x);
+## infer_conflict_if
+let x = if true { 1 } else { 2 }; let a: u64 = x; let b: i32 = x;
+## infer_method_ambiguous
+let x = 1; let y = x.wrapping_add(1);
+## infer_method_ambiguous_literal
+let y: u32 = 1.wrapping_add(1);
+## infer_method_ambiguous_later
+let x = 1; let y = x.wrapping_mul(2); let z: u64 = x;
+## infer_method_ambiguous_sum
+let y: u64 = (1 + 2).wrapping_sub(1);
+## infer_method_ambiguous_block
+let y: u32 = { let a = 5; a.wrapping_add(1) };
+## infer_shift_result
+let a = 1 << 2u64; let b: u64 = a; let c: i32 = a;
+## infer_default_then_mismatch
+let a = 5; let b = 5; let c: u64 = a; let d: bool = a == b; let e: i32 = b;
+## method_on_bool
+let x = true.wrapping_add(false);
+## method_wrong_argument_type
+let x = 1u32.wrapping_add(1u64);
+## method_bool_argument
+let x = 1u32.wrapping_add(true);
+## method_no_arguments
+let x = 1u32.wrapping_add();
+## method_two_arguments
+let x = 1u32.wrapping_add(1, 2);
+## method_unknown
+let x = 1u32.wrapping_frob(1);
+## method_result_type
+let x: u64 = 1u32.wrapping_mul(1);
+## method_as_field
+let x = 1u32.wrapping_add;
+## method_on_unit
+let x = ().wrapping_add(1);
+## method_as_function
+let x = wrapping_add(1u32, 2);
+## cast_int_to_bool
+let x = 1 as bool;
+## cast_int_var_to_bool
+let a = 1u32; let x = a as bool;
+## cast_unit_to_int
+let x = () as i32;
+## cast_int_to_unit
+let x = 1 as ();
+## cast_unknown_type
+let x = 1 as foo;
+## cast_missing_type
+let x = 1 as;
+## cast_less_than
+let a = 1u32; let x = a as usize < 5;
+## cast_shift_left
+let a = 1u32; let x = a as usize << 5;
+## cast_result_type
+let x: u32 = 1i32 as u64;
+## cast_binds_tighter
+let a = 1u64; let x: i64 = a + 1 as i64;
+## cast_method_without_parens
+let a = 1u64; let x = a as u32.wrapping_add(1);
+## call_unknown
+nope(1);
+## call_variable
+let f = 1; f(2);
+## call_shadowed_function
+fn f() -> i32 { 1 } let f = 2; let x = f();
+## call_literal
+let x = 5(3);
+## call_too_few
+fn f(a: i32, b: i32) {} f(1);
+## call_too_many
+fn f(a: i32) {} f(1, 2);
+## call_none_expected
+fn f() {} f(1);
+## call_none_given
+fn f(a: i32) {} f();
+## call_wrong_type
+fn f(a: i32) {} f(true);
+## call_wrong_int_type
+fn f(a: i32) {} f(1u32);
+## call_wrong_int_var
+fn f(a: usize) {} let x = 1u32; f(x);
+## call_swapped
+fn f(a: i32, b: bool) {} f(true, 1);
+## call_unit_argument
+fn f(a: i32) {} fn g() {} f(g());
+## call_result_type
+fn f() -> i32 { 1 } let x: bool = f();
+## call_unit_result
+fn f() {} let x: i32 = f();
+## call_result_unused_tail
+fn f() -> i32 { 1 } f()
+## call_double_comma
+fn f(a: i32, b: i32) {} f(1,, 2);
+## call_leading_comma
+fn f(a: i32) {} f(, 1);
+## call_missing_paren
+fn f(a: i32) {} f(1;
+## main_returns_value
+return 5;
+## main_tail_value
+5
+## print_unit
+println!("{}", ());
+## print_unit_variable
+let u = (); println!("{u}");
+## print_unit_call
+fn f() {} println!("{}", f());
+## print_missing_argument
+println!("{}");
+## print_missing_second
+println!("{} {}", 1);
+## print_extra_argument
+println!("{}", 1, 2);
+## print_extra_only
+println!("x", 1);
+## print_not_literal
+let x = 5; println!(x);
+## print_number
+println!(5);
+## print_open_brace
+println!("{");
+## print_close_brace
+println!("}");
+## print_odd_braces
+println!("{{}");
+## print_unclosed_name
+let x = 1; println!("{x");
+## print_expression_inside
+let x = 1; println!("{x + 1}");
+## print_call_inside
+fn f() -> i32 { 1 } println!("{f()}");
+## print_name_unused_argument
+let x = 1; println!("{x}", x);
+## print_missing_comma
+println!("{}" 1);
+## print_semicolon
+println!("{}"; 1);
+## print_bad_escape
+println!("\q");
+## print_empty_print
+print!();
+## print_assigns_borrowed
+let mut x = 1; println!("{} {}", x, { x = 2; x });
+## print_as_value
+let x: i32 = println!("a");
+## print_name_is_number_suffix
+println!("{1x}");
+## assert_int
+assert!(1);
+## assert_empty
+assert!();
+## assert_eq_types
+assert_eq!(1, true);
+## assert_eq_int_types
+assert_eq!(1u32, 1u64);
+## assert_eq_one
+assert_eq!(1);
+## assert_ne_types
+assert_ne!(1i32, 1usize);
+## assert_eq_borrow
+let mut x = 1; assert_eq!(x, { x = 2; x });
+## panic_open_brace
+panic!("{");
+## panic_missing_argument
+panic!("{}");
+## syntax_missing_semicolon_let
+let x = 1 let y = 2;
+## syntax_missing_semicolon_call
+fn f() {} f() f();
+## syntax_missing_semicolon_expr
+let mut x = 1; x = 2 x = 3;
+## syntax_missing_value
+let x = ;
+## syntax_missing_operand
+let x = 1 + ;
+## syntax_missing_left_operand
+let x = * 2 + 1;
+## syntax_unary_plus
+let x = +1;
+## syntax_double_operator
+let x = 1 * / 2;
+## syntax_power
+let x = 2 ** 3;
+## syntax_increment
+let mut x = 1; x++;
+## syntax_increment_prefix
+let mut x = 1; ++x;
+## syntax_tilde
+let x = ~1;
+## syntax_not_equal_spaced
+let x = 1 ! = 2;
+## syntax_op_assign_spaced
+let mut x = 1; x + = 2;
+## syntax_shift_spaced
+let x = 1 < < 2;
+## syntax_or_spaced
+let x = true | | false;
+## syntax_equal_spaced
+let x = 1 = = 1;
+## syntax_triple_equals
+let x = 1 === 1;
+## syntax_spaceship
+let x = 1 <> 2;
+## syntax_ternary
+let x = true ? 1 : 2;
+## syntax_unclosed_paren
+let x = (1 + 2;
+## syntax_extra_paren
+let x = 1 + 2);
+## syntax_mismatched_brackets
+let x = (1 + 2];
+## syntax_empty_parens_value
+let x: i32 = ();
+## syntax_if_no_block
+if true println!("x");
+## syntax_if_parens_no_block
+if (true) println!("x");
+## syntax_else_no_block
+if true { } else println!("x");
+## syntax_else_alone
+else { }
+## syntax_else_after_semicolon
+if true { }; else { }
+## syntax_elseif
+if true { } elseif true { }
+## syntax_while_no_condition
+while { }
+## syntax_while_no_block
+while true;
+## syntax_loop_condition
+loop true { }
+## syntax_do_while
+do { } while true;
+## syntax_let_no_name
+let = 5;
+## syntax_let_number
+let 5x = 5;
+## syntax_let_keyword
+let fn = 5;
+## syntax_let_keyword_if
+let if = 5;
+## syntax_let_keyword_loop
+let loop = 5;
+## syntax_let_keyword_true
+let mut true = false;
+## syntax_let_reserved
+let abstract = 5;
+## syntax_let_reserved_gen
+let gen = 5;
+## syntax_let_mut_mut
+let mut mut x = 5;
+## syntax_let_mut_order
+mut let x = 5;
+## syntax_let_missing_type
+let x: = 5;
+## syntax_let_unknown_type
+let x: int = 5;
+## syntax_let_type_after
+let x = 5: i32;
+## syntax_let_op_assign
+let x += 5;
+## syntax_let_in_expression
+let y = (let x = 5);
+## syntax_let_walrus
+let x := 5;
+## syntax_block_as_operand_statement
+let mut x = 1; { 1 } + { x };
+## syntax_if_as_operand_statement
+let a: i32 = { if true { 1 } else { 2 } + 1 };
+## syntax_block_method_statement_mismatch
+let a: i32 = { { 1 } - 1 };
+## syntax_type_as_value
+let x = i32;
+## syntax_comment_unclosed
+/* open
+## syntax_comment_unclosed_nested
+/* a /* b */
+## syntax_comment_extra_close
+/* a */ */
+## syntax_string_unclosed
+println!("abc);
+## syntax_stray_character
+let x = 1 @ 2;
+## syntax_stray_hash
+let x = #1;
+## syntax_dollar
+let $x = 1;
+## syntax_backslash
+let x = 1 \ 2;
+## syntax_control_character_unicode_space
+let x = 1 ​+ 2;
+## syntax_break_label_missing
+loop { break 'a; }
+## syntax_doc_comment_at_end
+let x = 1; /// doc
+## syntax_doc_comment_block_at_end
+let x = 1; /** doc */
+## syntax_struct_like
+let x = 1; if x { x: 1 } { }
+## return_in_unit_main_value
+if true { return 1; }
+## number_dot_method_missing
+let x = 1.;
+let y: i32 = x;
+## tuple_to_int
+let x: i32 = (1,);
+## range_to_int
+let x: i32 = 1..2;
+#! fn_missing_return
+fn f() -> i32 { }
+#! fn_missing_return_semicolon
+fn f() -> i32 { 5; }
+#! fn_missing_return_after_if
+fn f(a: bool) -> i32 { if a { return 1; } }
+#! fn_missing_return_after_while
+fn f() -> i32 { while true { return 1; } }
+#! fn_missing_return_loop_break
+fn f() -> i32 { loop { break; } }
+#! fn_missing_return_if_else
+fn f(a: bool) -> i32 { if a { 1 } else { } }
+#! fn_missing_return_if_else_semicolon
+fn f(a: bool) -> i32 { if a { 1 } else { 2 }; }
+#! fn_missing_return_one_arm_returns
+fn f(a: bool) -> i32 { if a { return 1; } else { } }
+#! fn_tail_type
+fn f() -> i32 { true }
+#! fn_tail_int_type
+fn f(a: u32) -> i32 { a }
+#! fn_tail_let
+fn f() -> i32 { let x = 5; }
+#! fn_tail_assign
+fn f(mut a: i32) -> i32 { a = 5 }
+#! fn_return_type
+fn f() -> i32 { return true; }
+#! fn_return_int_type
+fn f(a: u64) -> usize { return a; }
+#! fn_return_nothing
+fn f() -> i32 { return; }
+#! fn_return_value_from_unit
+fn f() { return 1; }
+#! fn_unit_tail_value
+fn f() { 1 }
+#! fn_unit_tail_call
+fn g() -> i32 { 1 } fn f() { g() }
+#! fn_unit_tail_if_value
+fn f(a: bool) { if a { 1 } else { 2 } }
+#! fn_return_literal_range
+fn f() -> u32 { 4294967296 }
+#! fn_return_negative_unsigned
+fn f() -> u32 { -1 }
+#! fn_early_return_type
+fn f(a: i32) -> bool { if a == 0 { return 0; } true }
+#! fn_argument_immutable
+fn f(a: i32) { a = 1; }
+#! fn_argument_immutable_op
+fn f(a: i32) -> i32 { a += 1; a }
+#! fn_argument_missing_type
+fn f(a) { }
+#! fn_argument_unknown_type
+fn f(a: int) { }
+#! fn_argument_duplicate
+fn f(a: i32, a: i32) { }
+#! fn_argument_no_name
+fn f(i32) { }
+#! fn_argument_default
+fn f(a: i32 = 5) { }
+#! fn_argument_semicolon
+fn f(a: i32; b: i32) { }
+#! fn_argument_unclosed
+fn f(a: i32 { }
+#! fn_argument_type_first
+fn f(i32 a) { }
+#! fn_uninitialised_use_of_other_scope
+fn f() { let x = 1; } fn g() -> i32 { x }
+#! fn_caller_locals
+fn g() -> i32 { y } fn main() { let y = 1; println!("{}", g()); }
+#! fn_duplicate
+fn f() { } fn f() { }
+#! fn_duplicate_different
+fn f(a: i32) { } fn f() -> i32 { 1 }
+#! fn_duplicate_main
+fn main() { } fn main() { }
+#! fn_no_body
+fn f();
+#! fn_no_body_type
+fn f() -> i32
+fn main() { }
+#! fn_no_name
+fn () { }
+#! fn_no_parens
+fn f { }
+#! fn_arrow_missing_type
+fn f() -> { }
+#! fn_arrow_spaced
+fn f() - > i32 { 1 }
+#! fn_colon_return
+fn f(): i32 { 1 }
+#! fn_unknown_return
+fn f() -> nope { }
+#! fn_unclosed
+fn f() { 
+#! fn_unclosed_inner
+fn f() { if true { }
+fn main() { }
+#! fn_extra_close
+fn f() { } }
+#! fn_name_number
+fn 1f() { }
+#! fn_name_keyword
+fn loop() { }
+#! fn_keyword_wrong
+func f() { }
+#! fn_def_keyword
+def f() { }
+#! fn_mut_after_colon
+fn f(a: mut i32) { }
+#! fn_pub_twice
+pub pub fn f() { }
+#! fn_attribute_unknown
+#[nope] fn f() { }
+#! fn_attribute_unclosed
+#[inline fn f() { }
+#! fn_attribute_dangling
+fn main() { }
+#[inline]
+#! fn_attribute_bad_inline
+#[inline(sometimes)] fn f() { }
+#! fn_test_with_argument
+#[test] fn t(a: i32) { }
+fn main() { t(1); }
+#! fn_test_called
+#[test] fn t() { }
+fn main() { t(); }
+#! item_let
+let x = 5;
+#! item_statement
+println!("x");
+#! item_expression
+1 + 2
+#! item_stray_word
+hello
+#! item_stray_semicolon_only_expression
+fn main() { } ;;; 5
+#! main_missing
+fn f() { }
+//fn main
+#! main_with_argument
+fn main(a: i32) { }
+#! main_returns_int
+fn main() -> i32 { 0 }
+#! main_file_empty
+//fn main
+#! main_wrong_case
+fn Main() { }
+//fn main
+#! main_is_test
+#[test] fn main() { }
+#! call_other_wrong_order
+fn f(a: u32, b: u64) -> u64 { b } fn main() { let a = 1u32; let b = 2u64; println!("{}", f(b, a)); }
+#! call_recursive_wrong_type
+fn f(n: u32) -> u32 { if n == 0 { 0 } else { f(true) } }
+#! call_recursive_wrong_count
+fn f(n: u32) -> u32 { f(n, n) }
+#! error_in_unused_function
+fn unused() { let x: i32 = true; } fn main() { println!("fine"); }
+#! error_after_return
+fn f() -> i32 { return 1; let x: i32 = true; }
+#! error_after_loop
+fn f() { loop { } let x: bool = 1; }
+#! error_after_panic
+fn f() -> i32 { panic!("x"); true }
+#! error_in_test_like_function
+fn check() { assert_eq!(1, 2, 3 4); }
+#! shadow_type_changes
+fn f() -> i32 { let x = 1; let x = true; x }
+#! shadow_in_block_does_not_leak
+fn f() -> bool { let x = 1; { let x = true; } x }
+#! nested_function_sees_local
+fn main() { let x = 1; fn g() -> i32 { x } println!("{}", g()); }
+#! loop_never_ends_type
+fn f() -> i32 { loop { if true { break true; } } }
+#! nested_loop_break_type
+fn f() -> i32 { loop { let x: bool = loop { break 1; }; break 2; } }
+#! bool_param_arithmetic
+fn f(a: bool, b: i32) -> i32 { a * b }
+#! bool_returned_as_int
+fn f(a: i32, b: i32) -> i32 { a == b }
+#! deferred_mut_missing
+fn f(c: bool) -> i32 { let x; if c { x = 1; } else { x = 2; } x += 1; x }
+#! deferred_read_after_partial
+fn f(c: bool) -> i32 { let x: i32; if c { x = 1; } else { return x; } x }
+#! deferred_loop_reassign
+fn f() -> i32 { let mut i = 0; let r: i32; loop { r = i; i += 1; if i > 2 { break; } } r }
+## move_then_use
+let m = Mv::new(1); let n = m; println!("{}", m.a);
+## move_then_use_whole
+let m = Mv::new(1); let n = m; let k = m;
+## move_into_call_then_use
+let m = Mv::new(1); eat(m); eat(m);
+## move_into_call_then_field
+let m = Mv::new(1); eat(m); println!("{}", m.b);
+## move_into_method_then_use
+let m = Mv::new(1); m.eat(); m.eat();
+## move_into_method_then_get
+let m = Mv::new(1); m.eat(); println!("{}", m.get());
+## move_then_borrow
+let m = Mv::new(1); eat(m); look(&m);
+## move_then_borrow_mut
+let mut m = Mv::new(1); eat(m); edit(&mut m, 1);
+## move_then_assign_field
+let mut m = Mv::new(1); eat(m); m.a = 5;
+## move_then_assign_field_compound
+let mut m = Mv::new(1); eat(m); m.a += 5;
+## move_twice_in_one_call
+fn f(a: Mv, b: Mv) { } let m = Mv::new(1); f(m, m);
+## move_then_field_in_one_call
+fn f(a: Mv, b: i32) { } let m = Mv::new(1); f(m, m.a);
+## move_twice_in_literal
+let m = Mv::new(1); let t = Two { p: m, q: m, k: [0; 4], n: 0 };
+## move_twice_in_array
+let m = Mv::new(1); let a = [m, m];
+## move_repeat_element
+let a = [Mv::new(1); 3];
+## move_repeat_variable
+let m = Mv::new(1); let a = [m; 2];
+## move_receiver_then_argument
+impl R { fn f(self, n: i32) -> i32 { self.n + n } } struct R { n: i32 } let r = R { n: 1 }; r.f(r.n);
+## move_in_one_branch
+fn f(c: bool) { let m = Mv::new(1); if c { eat(m); } eat(m); }
+## move_in_else_branch
+fn f(c: bool) { let m = Mv::new(1); if c { } else { eat(m); } look(&m); }
+## move_in_else_if
+fn f(c: i32) { let m = Mv::new(1); if c == 0 { } else if c == 1 { eat(m); } else { } println!("{}", m.a); }
+## move_in_condition
+let m = Mv::new(1); if eat(m) > 3 { println!("{}", m.a); }
+## move_in_else_if_condition
+let m = Mv::new(1); if false { } else if eat(m) > 3 { } println!("{}", m.a);
+## move_in_short_circuit
+fn f(c: bool) { let m = Mv::new(1); let d = c && eat(m) > 3; look(&m); }
+## move_in_short_circuit_or
+fn f(c: bool) { let m = Mv::new(1); if c || eat(m) > 3 { look(&m); } }
+## move_in_loop
+let m = Mv::new(1); loop { eat(m); }
+## move_in_while
+let m = Mv::new(1); let mut i = 0; while i < 3 { eat(m); i += 1; }
+## move_in_while_condition
+let m = Mv::new(1); while eat(m) > 3 { }
+## move_in_for
+let m = Mv::new(1); for i in 0..3 { eat(m); }
+## move_in_for_let
+let m = Mv::new(1); for i in 0..3 { let n = m; }
+## move_in_loop_one_branch
+let m = Mv::new(1); for i in 0..3 { if i == 1 { eat(m); } }
+## move_in_loop_before_continue
+let m = Mv::new(1); let mut i = 0; loop { i += 1; if i < 3 { eat(m); continue; } break; }
+## move_in_loop_reinit_after_continue
+let mut m = Mv::new(1); for i in 0..3 { eat(m); if i == 1 { continue; } m = Mv::new(2); }
+## move_in_loop_reinit_one_branch
+let mut m = Mv::new(1); for i in 0..3 { eat(m); if i == 1 { m = Mv::new(2); } }
+## move_before_loop
+let m = Mv::new(1); eat(m); for i in 0..3 { look(&m); }
+## move_before_break_then_use
+let m = Mv::new(1); loop { if true { eat(m); break; } } look(&m);
+## move_as_break_value_then_use
+let m = Mv::new(1); let n = loop { break m; }; look(&m);
+## move_in_nested_loop
+let m = Mv::new(1); for i in 0..2 { let k = Mv::new(1); for j in 0..2 { eat(k); } }
+## move_in_loop_used_earlier_in_body
+let m = Mv::new(1); for i in 0..3 { look(&m); if i == 2 { eat(m); } }
+## move_reinit_one_branch
+fn f(c: bool) { let mut m = Mv::new(1); eat(m); if c { m = Mv::new(2); } look(&m); }
+## move_reinit_in_loop_may_not_run
+fn f(n: i32) { let mut m = Mv::new(1); eat(m); for i in 0..n { m = Mv::new(2); } look(&m); }
+## move_reinit_immutable
+let m = Mv::new(1); eat(m); m = Mv::new(2);
+## move_partial_then_whole
+let t = Two::new(1); eat(t.p); let u = t;
+## move_partial_then_borrow
+fn f(t: &Two) { } let t = Two::new(1); eat(t.p); f(&t);
+## move_partial_then_method
+impl X { fn f(&self) { } } struct X { p: Mv, n: i32 } let x = X { p: Mv::new(1), n: 1 }; eat(x.p); x.f();
+## move_partial_twice
+let t = Two::new(1); eat(t.p); eat(t.p);
+## move_partial_then_part_of_it
+let t = Two::new(1); eat(t.p); println!("{}", t.p.a);
+## move_partial_assign_inside
+let mut t = Two::new(1); eat(t.p); t.p.a = 5;
+## move_whole_then_part
+let t = Two::new(1); let u = t; eat(t.p);
+## move_partial_in_loop
+let t = Two::new(1); for i in 0..2 { eat(t.p); }
+## move_partial_branch_then_whole
+fn f(c: bool, t: Two) -> Two { if c { eat(t.q); } t }
+## move_out_of_reference
+fn f(m: &Mv) -> i32 { eat(*m) }
+## move_out_of_reference_let
+fn f(m: &Mv) { let n = *m; }
+## move_out_of_reference_mut
+fn f(m: &mut Mv) -> Mv { *m }
+## move_out_of_reference_field
+fn f(t: &Two) { eat(t.p); }
+## move_out_of_reference_mut_field
+fn f(t: &mut Two) { let p = t.p; t.p = Mv::new(1); }
+## move_out_of_reference_method
+fn f(m: &Mv) -> i32 { m.eat() }
+## move_out_of_reference_field_method
+fn f(t: &Two) -> i32 { t.q.eat() }
+## move_out_of_self_reference
+impl X { fn f(&self) -> Mv { self.p } } struct X { p: Mv }
+## move_out_of_self_reference_mut
+impl X { fn f(&mut self) -> i32 { self.p.eat() } } struct X { p: Mv }
+## move_out_of_self_whole
+impl X { fn f(&self) -> X { *self } } struct X { n: i32 }
+## move_out_of_array
+let a = [Mv::new(1), Mv::new(2)]; let m = a[0];
+## move_out_of_array_call
+let a = [Mv::new(1), Mv::new(2)]; eat(a[1]);
+## move_out_of_array_method
+let a = [Mv::new(1), Mv::new(2)]; let i = 0; a[i].eat();
+## move_out_of_array_field
+let a = [Two::new(1), Two::new(2)]; eat(a[0].p);
+## move_out_of_slice
+fn f(s: &[Mv]) { eat(s[0]); }
+## move_out_of_slice_mut
+fn f(s: &mut [Mv]) { let t = s[0]; s[0] = s[1]; s[1] = t; }
+## move_out_of_temporary_array
+eat([Mv::new(1), Mv::new(2)][0]);
+## move_array
+let a = [Mv::new(1), Mv::new(2)]; let b = a; look(&a[0]);
+## move_struct_statement
+let m = Mv::new(1); m; look(&m);
+## move_field_statement
+let t = Two::new(1); t.p; look(&t.p);
+## move_into_block
+let m = Mv::new(1); { m }; look(&m);
+## move_block_value
+let m = Mv::new(1); look(&{ m }); look(&m);
+## move_assign_other
+let m = Mv::new(1); let mut n = Mv::new(2); n = m; look(&m);
+## move_assign_to_field
+let m = Mv::new(1); let mut t = Two::new(2); t.p = m; look(&m);
+## move_assign_self
+let mut m = Mv::new(1); let n = m; m = m;
+## move_return_unreachable_is_fine_but_not_this
+fn f(c: bool) -> i32 { let m = Mv::new(1); if c { eat(m); } else { return 0; } m.a }
+## move_self_twice
+impl X { fn f(self) -> i32 { self.g(); self.g() } fn g(self) -> i32 { 1 } } struct X { n: i32 }
+## move_parameter_twice
+fn f(m: Mv) -> i32 { eat(m) + eat(m) }
+## move_in_operands
+let m = Mv::new(1); println!("{}", eat(m) + m.a);
+## move_in_compound_assign
+let m = Mv::new(1); let mut n = 0; n += eat(m) + m.a;
+## move_deferred_twice
+let m; m = Mv::new(1); eat(m); eat(m);
+## move_captured_by_print
+let m = Mv::new(1); println!("{} {}", eat(m), m.a);
+## move_clone_needs_derive
+let m = Mv::new(1); let n: Mv = m.clone();
+## move_clone_through_reference
+fn f(m: &Mv) -> Mv { m.clone() }
+## move_clone_array
+let a = [Mv::new(1)]; let b = a.clone();
+## borrow_mut_twice
+fn f(a: &mut i32, b: &mut i32) { } let mut n = 1; f(&mut n, &mut n);
+## borrow_mut_and_shared
+fn f(a: &mut i32, b: &i32) { } let mut n = 1; f(&mut n, &n);
+## borrow_shared_and_mut
+fn f(a: &i32, b: &mut i32) { } let mut n = 1; f(&n, &mut n);
+## borrow_mut_then_read
+fn f(a: &mut i32, b: i32) { } let mut n = 1; f(&mut n, n);
+## borrow_mut_then_read_in_expression
+fn f(a: &mut i32, b: i32) { } let mut n = 1; f(&mut n, n * 2 + 1);
+## borrow_mut_then_read_in_block
+fn f(a: &mut i32, b: i32) { } let mut n = 1; f(&mut n, { let k = n; k });
+## borrow_mut_then_write
+fn f(a: &mut i32, b: ()) { } let mut n = 1; f(&mut n, n = 2);
+## borrow_shared_then_write
+fn f(a: &i32, b: ()) { } let mut n = 1; f(&n, n = 2);
+## borrow_shared_then_write_in_block
+fn f(a: &i32, b: i32) { } let mut n = 1; f(&n, { n += 1; 5 });
+## borrow_shared_then_mut_inside
+fn f(a: &i32, b: i32) { } let mut n = 1; f(&n, bump(&mut n));
+## borrow_mut_then_mut_inside
+fn f(a: &mut i32, b: i32) { } let mut n = 1; f(&mut n, bump(&mut n));
+## borrow_mut_then_shared_inside
+fn f(a: &mut i32, b: i32) { } let mut n = 1; f(&mut n, read(&n));
+## borrow_shared_then_move
+fn f(a: &Mv, b: Mv) { } let m = Mv::new(1); f(&m, m);
+## borrow_field_then_move_whole
+fn f(a: &Mv, b: Two) { } let t = Two::new(1); f(&t.p, t);
+## borrow_whole_then_move_field
+fn f(a: &Two, b: Mv) { } let t = Two::new(1); f(&t, t.p);
+## borrow_mut_whole_and_field
+fn f(a: &mut Two, b: &mut Mv) { } let mut t = Two::new(1); f(&mut t, &mut t.p);
+## borrow_mut_field_and_whole
+fn f(a: &mut Mv, b: &Two) { } let mut t = Two::new(1); f(&mut t.p, &t);
+## borrow_mut_field_twice
+let mut t = Two::new(1); both(&mut t.p, &mut t.p);
+## borrow_mut_field_and_its_field
+fn f(a: &mut Mv, b: &mut i32) { } let mut t = Two::new(1); f(&mut t.p, &mut t.p.a);
+## borrow_mut_field_then_read
+fn f(a: &mut Mv, b: i32) { } let mut t = Two::new(1); f(&mut t.p, t.p.b);
+## borrow_mut_elements
+fn f(a: &mut i32, b: &mut i32) { } let mut a = [1, 2]; f(&mut a[0], &mut a[1]);
+## borrow_mut_elements_variable
+fn f(a: &mut i32, b: &i32) { } let mut a = [1, 2]; let i = 0; let j = 1; f(&mut a[i], &a[j]);
+## borrow_mut_array_then_element
+fn f(a: &mut [i32], b: i32) { } let mut a = [1, 2]; f(&mut a, a[0]);
+## borrow_mut_array_twice
+fn f(a: &mut [i32], b: &mut [i32]) { } let mut a = [1, 2]; f(&mut a, &mut a);
+## borrow_mut_array_and_shared
+fn f(a: &mut [i32], b: &[i32]) { } let mut a = [1, 2]; f(&mut a, &a);
+## borrow_mut_element_then_array
+fn f(a: &mut i32, b: &[i32]) { } let mut a = [1, 2]; f(&mut a[0], &a);
+## borrow_reference_twice
+fn f(a: &mut i32, b: &mut i32) { } fn g(n: &mut i32) { f(n, n); }
+## borrow_reference_and_shared
+fn f(a: &mut i32, b: &i32) { } fn g(n: &mut i32) { f(n, n); }
+## borrow_slice_twice
+fn f(a: &mut [i32], b: &mut [i32]) { } fn g(s: &mut [i32]) { f(s, s); }
+## borrow_receiver_and_argument
+impl X { fn f(&mut self, o: &mut X) { } } struct X { n: i32 } let mut x = X { n: 1 }; x.f(&mut x);
+## borrow_receiver_and_shared_argument
+impl X { fn f(&mut self, o: &X) { } } struct X { n: i32 } let mut x = X { n: 1 }; x.f(&x);
+## borrow_receiver_shared_then_mut
+impl X { fn f(&self, o: &mut X) { } } struct X { n: i32 } let mut x = X { n: 1 }; x.f(&mut x);
+## borrow_receiver_then_write
+impl X { fn f(&self, n: i32) { } } struct X { n: i32 } let mut x = X { n: 1 }; x.f({ x.n = 2; 1 });
+## borrow_receiver_mut_then_write
+impl X { fn f(&mut self, n: i32) { } } struct X { n: i32 } let mut x = X { n: 1 }; x.f({ x.n = 2; 1 });
+## borrow_receiver_mut_twice
+let mut m = Mv::new(1); m.set(m.set(3));
+## borrow_receiver_then_move
+impl X { fn f(&self, o: X) { } } struct X { n: i32 } let x = X { n: 1 }; x.f(x);
+## borrow_self_twice
+impl X { fn f(&mut self) { g(self, self); } } struct X { n: i32 } fn g(a: &mut X, b: &mut X) { }
+## borrow_self_and_field
+impl X { fn f(&mut self) { g(self, &mut self.n); } } struct X { n: i32 } fn g(a: &mut X, b: &mut i32) { }
+## borrow_self_field_method
+impl X { fn f(&mut self, k: &i32) { } fn g(&mut self) { self.f(&self.n); } } struct X { n: i32 }
+## borrow_compare_then_write
+let mut p = Cp::new(1, 2); let b = p == { p.x = 5; Cp::new(1, 2) };
+## borrow_compare_then_move
+#[derive(PartialEq)] struct X { n: i32 } let x = X { n: 1 }; let b = x == { let y = x; X { n: 1 } };
+## borrow_print_then_write
+let mut n = 1; println!("{} {}", n, { n = 2; n });
+## borrow_print_then_mut
+let mut n = 1; println!("{} {}", n, bump(&mut n));
+## borrow_print_name_then_mut
+let mut n = 1;  println!("{n} {} {}", n, bump(&mut n));
+## borrow_print_then_move
+let m = Mv::new(1); println!("{} {}", m.a, eat(m));
+## borrow_assert_then_mut
+let mut n = 1; assert_eq!(n, bump(&mut n));
+## borrow_mut_of_immutable
+let n = 1; bump(&mut n);
+## borrow_mut_of_immutable_struct
+let m = Mv::new(1); edit(&mut m, 2);
+## borrow_mut_of_immutable_field
+let t = Two::new(1); edit(&mut t.p, 2);
+## borrow_mut_of_immutable_array
+let a = [1, 2]; fill(&mut a, 2);
+## borrow_mut_of_immutable_element
+let a = [1, 2]; bump(&mut a[0]);
+## borrow_mut_of_parameter
+fn f(n: i32) { bump(&mut n); }
+## borrow_mut_of_shared_reference
+fn f(n: &i32) { bump(n); }
+## borrow_mut_through_shared_reference
+fn f(n: &i32) { bump(&mut *n); }
+## borrow_mut_through_shared_field
+fn f(t: &Two) { edit(&mut t.p, 1); }
+## borrow_mut_through_shared_slice
+fn f(s: &[i32]) { bump(&mut s[0]); }
+## borrow_mut_through_shared_self
+impl X { fn f(&self) { bump(&mut self.n); } } struct X { n: i32 }
+## borrow_mut_for_variable
+for i in 0..3 { bump(&mut i); }
+## borrow_uninitialised
+let n: i32; read(&n);
+## borrow_mut_uninitialised
+let mut n: i32; bump(&mut n);
+## borrow_out_parameter_uninitialised
+let mut m: Mv; edit(&mut m, 1); look(&m);
+## method_mut_on_immutable
+let p = Cp::new(1, 2); p.set(5);
+## method_mut_on_shared_reference
+fn f(p: &Cp) { p.set(5); }
+## method_mut_on_shared_self
+impl X { fn f(&self) { self.g(); } fn g(&mut self) { } } struct X { n: i32 }
+## method_mut_on_self_value
+impl X { fn f(self) { self.g(); } fn g(&mut self) { } } struct X { n: i32 }
+## method_mut_on_immutable_field
+let t = Two::new(1); t.p.set(5);
+## method_mut_on_immutable_element
+let a = [Cp::new(1, 2)]; a[0].set(5);
+## method_mut_on_parameter
+fn f(p: Cp) { p.set(5); }
+## method_unknown_on_struct
+let p = Cp::new(1, 2); p.nope();
+## method_is_a_field
+let p = Cp::new(1, 2); p.x();
+## method_without_call
+let p = Cp::new(1, 2); let n = p.sum;
+## method_missing_argument
+let mut p = Cp::new(1, 2); p.set();
+## method_extra_argument
+let p = Cp::new(1, 2); p.sum(1);
+## method_wrong_argument
+let mut p = Cp::new(1, 2); p.set(true);
+## method_wrong_argument_int
+let mut p = Cp::new(1, 2); p.set(5u8);
+## method_called_as_function
+let p = Cp::new(1, 2); sum(p);
+## method_called_on_type
+let n = Cp::sum();
+## method_of_other_struct
+let m = Mv::new(1); m.sum();
+## method_associated_on_value
+let p = Cp::new(1, 2); let q = p.new(1, 2);
+## method_on_number_of_struct
+let n = 5; n.sum();
+## method_duplicate
+struct X { n: i32 } impl X { fn f(&self) { } fn f(self) { } }
+#! method_duplicate_two_blocks
+struct X { n: i32 } impl X { fn f(&self) { } } impl X { fn f(&self) { } }
+## method_unknown_associated
+let p = Cp::nope(1);
+## method_unknown_type
+let p = Nope::new(1);
+## method_result_of_struct_type
+let b: bool = Cp::new(1, 2).sum();
+## method_self_outside_impl
+fn f(self) -> i32 { 1 }
+## method_self_not_first
+struct X { n: i32 } impl X { fn f(n: i32, self) { } }
+## method_self_in_associated
+struct X { n: i32 } impl X { fn f() -> i32 { self.n } }
+## method_self_missing_prefix
+struct X { n: i32 } impl X { fn f(&self) -> i32 { n } }
+## method_missing_self_call
+struct X { n: i32 } impl X { fn g(&self) { } fn f(&self) { g(); } }
+## method_self_type_outside
+fn f() -> Self { 5 }
+## method_private_order_self_mut_ref
+struct X { n: i32 } impl X { fn f(&self mut) { } }
+## method_assign_self_field_shared
+struct X { n: i32 } impl X { fn f(&self) { self.n = 1; } }
+## method_assign_self_field_value
+struct X { n: i32 } impl X { fn f(self) { self.n = 1; } }
+## method_assign_self_reference
+struct X { n: i32 } impl X { fn f(&mut self) { self = X { n: 1 }; } }
+## method_assign_whole_shared_self
+struct X { n: i32 } impl X { fn f(&self) { *self = X { n: 1 }; } }
+#! impl_unknown_type
+impl Nope { fn f() { } }
+#! impl_on_integer
+impl i32 { fn f(self) { } }
+#! impl_statement_inside
+struct X { n: i32 } impl X { let a = 5; }
+#! impl_unclosed
+struct X { n: i32 } impl X { fn f() { }
+#! impl_field_inside
+struct X { n: i32 } impl X { m: i32 }
+## assign_through_shared_reference
+fn f(n: &i32) { *n = 5; }
+## assign_through_shared_reference_compound
+fn f(n: &i32) { *n += 5; }
+## assign_through_shared_field
+fn f(p: &Cp) { p.x = 5; }
+## assign_through_shared_nested
+fn f(t: &Two) { t.p.a = 5; }
+## assign_through_shared_slice
+fn f(s: &[i32]) { s[0] = 5; }
+## assign_through_shared_slice_field
+fn f(s: &[Cp]) { s[0].x += 5; }
+## assign_through_shared_array
+fn f(s: &[i32; 3]) { s[0] = 5; }
+## assign_reference_itself
+fn f(n: &mut i32) { n = 5; }
+## assign_reference_compound_without_star
+fn f(n: &mut i32) { n += 5; }
+## assign_immutable_field
+let p = Cp::new(1, 2); p.x = 5;
+## assign_immutable_field_compound
+let p = Cp::new(1, 2); p.x += 5;
+## assign_immutable_nested_field
+let t = Two::new(1); t.p.a = 5;
+## assign_immutable_element
+let a = [1, 2]; a[0] = 5;
+## assign_immutable_element_compound
+let a = [1, 2]; a[0] += 5;
+## assign_immutable_nested_element
+let a = [[1, 2]]; a[0][1] = 5;
+## assign_immutable_parameter_field
+fn f(p: Cp) { p.x = 5; }
+## assign_immutable_parameter_element
+fn f(a: [i32; 2]) { a[0] = 5; }
+## assign_for_variable
+for i in 0..3 { i = 5; }
+## assign_for_variable_compound
+for i in 0..3 { i += 1; }
+## assign_for_array_variable
+for p in [Cp::new(1, 2)] { p.x = 5; }
+## assign_field_uninitialised
+let mut p: Cp; p.x = 5;
+## assign_field_all_uninitialised
+let mut p: Cp; p.x = 5; p.y = 6; println!("{}", p.x);
+## assign_element_uninitialised
+let mut a: [i32; 2]; a[0] = 5;
+## assign_struct_twice_immutable
+let p; p = Cp::new(1, 2); p = Cp::new(1, 2);
+## assign_field_wrong_type
+let mut p = Cp::new(1, 2); p.x = true;
+## assign_field_wrong_int
+let mut p = Cp::new(1, 2); p.x = 5u8;
+## assign_field_float
+let mut p = Cp::new(1, 2); p.x = 1.5;
+## assign_element_wrong_type
+let mut a = [1, 2]; a[0] = 1.5;
+## assign_array_wrong_length
+let mut a = [1, 2]; a = [1, 2, 3];
+## assign_struct_wrong_struct
+let mut p = Cp::new(1, 2); p = Mv::new(1);
+## assign_to_method_result
+let p = Cp::new(1, 2); p.sum() = 5;
+## assign_to_struct_literal
+Cp { x: 1, y: 2 } = 5;
+## assign_struct_compound
+let mut p = Cp::new(1, 2); p += Cp::new(1, 2);
+## assign_to_constant
+const K1: i32 = 5; K1 = 6;
+## assign_to_constant_compound
+const K1: i32 = 5; K1 += 6;
+## assign_to_len
+let mut a = [1, 2]; a.len() = 3;
+## assign_deref_non_reference
+let mut n = 5; *n = 6;
+## deref_integer
+let n = 5; let m = *n;
+## deref_struct
+let p = Cp::new(1, 2); let q = *p;
+## deref_twice
+fn f(n: &i32) -> i32 { **n }
+## struct_missing_field
+let p = Cp { x: 1 };
+## struct_missing_all_fields
+let p = Cp { };
+## struct_unknown_field
+let p = Cp { x: 1, y: 2, z: 3 };
+## struct_unknown_instead
+let p = Cp { x: 1, z: 2 };
+## struct_duplicate_field
+let p = Cp { x: 1, y: 2, x: 3 };
+## struct_field_wrong_type
+let p = Cp { x: 1, y: true };
+## struct_field_wrong_int
+let p = Cp { x: 1, y: 2u32 };
+## struct_field_float
+let p = Fl { x: 1, y: 2.0 };
+## struct_field_unit
+let p = Cp { x: 1, y: { 2; } };
+## struct_shorthand_undeclared
+let x = 1; let p = Cp { x, y };
+## struct_shorthand_wrong_type
+let x = true; let y = 1; let p = Cp { x, y };
+## struct_field_equals
+let p = Cp { x = 1, y = 2 };
+## struct_field_no_comma
+let p = Cp { x: 1 y: 2 };
+## struct_literal_unknown
+let p = Nope { x: 1 };
+## struct_literal_of_variable
+let v = 1; let p = v { x: 1 };
+## struct_literal_of_type
+let p = i32 { x: 1 };
+## struct_literal_in_if
+let p = Cp::new(1, 2); if p == Cp { x: 1, y: 2 } { }
+## struct_literal_in_while
+let p = Cp::new(1, 2); while p == Cp { x: 1, y: 2 } { break; }
+## struct_literal_in_for
+for i in 0..Cp { x: 1, y: 2 }.x { }
+## struct_as_value
+let p = Cp;
+## struct_as_function
+let p = Cp(1, 2);
+## struct_read_unknown_field
+let p = Cp::new(1, 2); println!("{}", p.z);
+## struct_read_field_of_integer
+let n = 5; println!("{}", n.x);
+## struct_read_field_of_array
+let a = [1, 2]; println!("{}", a.x);
+## struct_read_field_of_call
+println!("{}", say(1).x);
+## struct_read_tuple_field
+let p = Cp::new(1, 2); println!("{}", p.0);
+## struct_read_uninitialised_field
+let p: Cp; println!("{}", p.x);
+## struct_wrong_type_let
+let p: Cp = Mv::new(1);
+## struct_same_fields_other_name
+#[derive(Clone, Copy)] struct Cq { x: i32, y: i32 } let p: Cp = Cq { x: 1, y: 2 };
+## struct_wrong_argument
+look(&Cp::new(1, 2));
+## struct_argument_missing_reference
+look(Mv::new(1));
+## struct_argument_extra_reference
+eat(&Mv::new(1));
+## struct_argument_shared_for_mut
+let mut m = Mv::new(1); edit(&m, 1);
+## struct_argument_temporary_shared_for_mut
+bump(&5);
+## struct_return_wrong
+fn f() -> Cp { Mv::new(1) }
+## struct_return_missing
+fn f() -> Cp { Cp::new(1, 2); }
+## struct_if_branches_differ
+let p = if true { Cp::new(1, 2) } else { Mv::new(1) };
+## struct_print
+println!("{}", Cp::new(1, 2));
+## struct_print_name
+let p = Cp::new(1, 2); println!("{p}");
+## struct_print_field_name
+let p = Cp::new(1, 2); println!("{p.x}");
+## struct_add
+let p = Cp::new(1, 2) + Cp::new(1, 2);
+## struct_negate
+let p = -Cp::new(1, 2);
+## struct_not
+let p = !Cp::new(1, 2);
+## struct_less
+let b = Cp::new(1, 2) < Cp::new(1, 3);
+## struct_cast
+let n = Cp::new(1, 2) as i32;
+## struct_cast_to
+let n = 5 as Cp;
+## struct_condition
+if Cp::new(1, 2) { }
+## struct_index
+let p = Cp::new(1, 2); p[0];
+## struct_len
+let p = Cp::new(1, 2); p.len();
+## struct_unknown_type
+let p: Nope = 5;
+#! struct_unknown_field_type
+struct A { x: Nope }
+#! struct_unknown_parameter_type
+fn f(a: Nope) { }
+#! struct_unknown_result_type
+fn f() -> Nope { loop { } }
+#! struct_recursive
+struct A { x: i32, a: A }
+#! struct_recursive_two
+struct A { b: B } struct B { a: A }
+#! struct_recursive_three
+struct A { b: B } struct B { c: C } struct C { x: i32, a: A }
+#! struct_recursive_array
+struct A { a: [A; 2] }
+#! struct_recursive_array_nested
+struct A { b: [[B; 2]; 3] } struct B { a: A }
+#! struct_recursive_derives
+#[derive(Clone, Copy, PartialEq, Debug)] struct A { x: i32, a: A }
+#! struct_duplicate
+struct A { x: i32 } struct A { y: i32 }
+#! struct_duplicate_field_declared
+struct A { x: i32, x: u8 }
+#! struct_field_without_type
+struct A { x }
+#! struct_field_semicolon
+struct A { x: i32; y: i32 }
+#! struct_field_missing_comma
+struct A { x: i32 y: i32 }
+#! struct_field_keyword
+struct A { type: i32 }
+#! struct_field_number
+struct A { 0: i32 }
+#! struct_name_keyword
+struct for { x: i32 }
+#! struct_name_missing
+struct { x: i32 }
+#! struct_field_with_value
+struct A { x: i32 = 5 }
+#! struct_field_let
+struct A { let x: i32 }
+#! struct_unclosed
+struct A { x: i32
+#! struct_same_name_as_type_in_use
+struct A { x: i32 } fn f(a: a) { }
+#! struct_generic_argument_missing
+struct A { x: i32 } fn f(a: A<i32>) { }
+#! struct_reference_field_without_lifetime
+struct A { x: &i32 }
+#! struct_slice_field
+struct A { x: [i32], y: i32 }
+#! derive_copy_without_clone
+#[derive(Copy)] struct A { x: i32 }
+#! derive_copy_with_non_copy_field
+#[derive(Clone)] struct A { x: i32 } #[derive(Clone, Copy)] struct B { a: A }
+#! derive_copy_with_non_copy_array
+#[derive(Clone)] struct A { x: i32 } #[derive(Clone, Copy)] struct B { a: [A; 2] }
+#! derive_clone_with_non_clone_field
+struct A { x: i32 } #[derive(Clone)] struct B { a: A }
+#! derive_eq_with_non_eq_field
+struct A { x: i32 } #[derive(PartialEq)] struct B { a: A }
+#! derive_debug_with_non_debug_field
+struct A { x: i32 } #[derive(Debug)] struct B { a: A }
+#! derive_twice
+#[derive(Clone, Clone)] struct A { x: i32 }
+#! derive_unknown
+#[derive(Nope)] struct A { x: i32 }
+#! derive_on_function
+#[derive(Clone)] fn f() { }
+#! derive_on_impl
+struct A { x: i32 } #[derive(Clone)] impl A { }
+#! derive_on_nothing
+fn main() { } #[derive(Clone)]
+#! derive_quoted
+#[derive("Clone")] struct A { x: i32 }
+#! derive_eq_of_float
+#[derive(PartialEq, Eq)] struct A { x: f64 }
+## compare_without_partial_eq
+let a = Mv::new(1); let b = Mv::new(1); let c = a == b;
+## compare_without_partial_eq_ne
+let c = Mv::new(1) != Mv::new(1);
+## compare_array_without_partial_eq
+let c = [Mv::new(1)] == [Mv::new(1)];
+## compare_assert_without_partial_eq
+assert_eq!(Mv::new(1), Mv::new(1));
+## compare_assert_without_debug
+#[derive(PartialEq)] struct A { x: i32 } assert_eq!(A { x: 1 }, A { x: 1 });
+## compare_struct_with_integer
+let c = Cp::new(1, 2) == 1;
+## compare_two_structs
+let c = Cp::new(1, 2) == Mv::new(1);
+## compare_struct_with_reference
+fn f(a: &Cp, b: Cp) -> bool { a == b }
+## compare_reference_with_integer
+fn f(a: &i32) -> bool { a == 5 }
+## compare_reference_with_integer_order
+fn f(a: &i32) -> bool { *a < a }
+## compare_arrays_of_other_length
+let c = [1, 2] == [1, 2, 3];
+## compare_arrays_of_other_type
+let c = [1u8, 2] == [1i8, 2];
+## compare_array_with_integer
+let c = [1, 2] == 1;
+## compare_references_without_partial_eq
+fn f(a: &Mv, b: &Mv) -> bool { a == b }
+## array_mixed_types
+let a = [1, true];
+## array_mixed_int_types
+let a = [1u8, 2u16];
+## array_mixed_int_float
+let a = [1, 2.0];
+## array_wrong_length
+let a: [i32; 2] = [1, 2, 3];
+## array_wrong_length_repeat
+let a: [i32; 2] = [1; 3];
+## array_wrong_length_argument
+fn f(a: [i32; 2]) { } f([1, 2, 3]);
+## array_wrong_length_reference
+fn f(a: &[i32; 2]) { } f(&[1, 2, 3]);
+## array_wrong_length_return
+fn f() -> [i32; 2] { [1] }
+## array_wrong_element
+let a: [u8; 2] = [1, 300];
+## array_wrong_element_negative
+let a: [u8; 2] = [1, -3];
+## array_empty_unknown
+let a = [];
+## array_length_missing
+let a: [i32] = [1, 2];
+## array_length_negative
+let a: [i32; -1] = [];
+## array_length_variable
+let n = 3; let a = [0; n];
+## array_length_other_type
+let a = [0; 3u8];
+## array_length_float
+let a = [0; 3.0];
+## array_type_comma
+let a: [i32, 2] = [1, 2];
+## array_no_commas
+let a = [1 2];
+## array_unclosed
+let a = [1, 2;
+## array_index_i32
+let a = [1, 2]; let i = 1i32; a[i];
+## array_index_u8
+let a = [1, 2]; let i = 1u8; a[i];
+## array_index_u64
+let a = [1, 2]; a[1u64];
+## array_index_negative
+let a = [1, 2]; a[-1];
+## array_index_bool
+let a = [1, 2]; a[true];
+## array_index_float
+let a = [1, 2]; a[1.0];
+## array_index_empty
+let a = [1, 2]; a[];
+## array_index_two
+let a = [[1, 2]]; a[0, 1];
+## array_index_integer
+let n = 5; n[0];
+## array_index_too_deep
+let a = [1, 2]; a[0][0];
+## array_len_field
+let a = [1, 2]; let n = a.len;
+## array_len_argument
+let a = [1, 2]; let n = a.len(1);
+## array_len_type
+let a = [1, 2]; let n: i32 = a.len();
+## array_len_compare_type
+let a = [1, 2]; let n = 2i32; let b = a.len() == n;
+## array_len_of_integer
+let n = 5; n.len();
+## array_push
+let mut a = [1, 2]; a.push(3);
+## array_print
+let a = [1, 2]; println!("{}", a);
+## array_add
+let a = [1, 2] + [3, 4];
+## array_negate
+let a = -[1, 2];
+## array_to_slice_by_value
+fn f(s: [i32]) { }
+## array_as_argument_without_reference
+total([1, 2]);
+## array_struct_without_copy_repeat
+let a = [Two::new(1); 2];
+## slice_wrong_element
+total(&[1u8, 2]);
+## slice_wrong_element_float
+total(&[1.0, 2.0]);
+## slice_shared_for_mut
+let mut a = [1, 2]; fill(&a, 1);
+## slice_for_array
+fn f(a: &[i32; 2]) { } fn g(s: &[i32]) { f(s); }
+## slice_for_array_value
+fn f(a: [i32; 2]) { } fn g(s: &[i32]) { f(*s); }
+## slice_of_scalar
+let n = 5; total(&n);
+## slice_index_i32
+fn f(s: &[i32], i: i32) -> i32 { s[i] }
+## slice_print
+fn f(s: &[i32]) { println!("{}", s); }
+## slice_result_by_value
+fn f(s: &[i32]) -> [i32; 2] { *s }
+## for_over_integer
+for i in 5 { }
+## for_over_struct
+for i in Cp::new(1, 2) { }
+## for_over_bool_range
+for i in false..true { }
+## for_over_float_range
+for i in 0.0..1.0 { }
+## for_over_unit
+for i in () { }
+## for_range_mixed_types
+for i in 0u8..5i32 { }
+## for_range_mixed_variables
+let a = 1u32; let b = 5usize; for i in a..b { }
+## for_range_literal_too_large
+for i in 0..256u8 { }
+## for_range_negative_unsigned
+for i in -1..5u32 { }
+## for_range_no_end_inclusive
+for i in 0..= { }
+## for_range_block_end
+for i in 0..{ 3 } { }
+## for_range_three_dots
+for i in 0...3 { }
+## for_range_two_ends
+for i in 0..3..5 { }
+## for_range_struct_end
+for i in 0..Cp::new(1, 2) { }
+## for_variable_after
+for i in 0..3 { } println!("{}", i);
+## for_variable_in_range
+for i in 0..i { }
+## for_variable_type
+for i in 0..3 { let b: bool = i; }
+## for_variable_two_types
+for i in 0..3 { let a: u8 = i; let b: u16 = i; }
+## for_variable_with_type
+for i: i32 in 0..3 { }
+## for_index_by_i32
+let a = [1, 2]; for i in 0..2i32 { a[i]; }
+## for_index_len_and_i32
+let a = [1, 2]; let n: i32 = 0; for i in n..a.len() { }
+## for_missing_in
+for i 0..3 { }
+## for_equals
+for i = 0..3 { }
+## for_no_variable
+for in 0..3 { }
+## for_no_block
+for i in 0..3;
+## for_parenthesised_c_style
+for (i = 0; i < 3; i += 1) { }
+## for_variable_keyword
+for mut in 0..3 { }
+## for_break_value
+for i in 0..3 { break i; }
+## for_as_value
+let x: i32 = for i in 0..3 { };
+## for_body_value
+for i in 0..3 { i }
+## for_does_not_initialise
+let x: i32; for i in 0..3 { x = 1; break; } println!("{}", x);
+## for_assigns_twice
+let x; for i in 0..3 { x = i; }
+## for_return_missing
+fn f() -> i32 { for i in 0..3 { return i; } }
+## f64_plus_integer
+let x = 1.5 + 1;
+## f64_plus_integer_variable
+let a = 1; let x = 1.5 * a;
+## f64_integer_variable_later
+let a = 1; let b: f64 = a;
+## f64_from_integer_literal
+let x: f64 = 1;
+## f64_to_integer_let
+let x: i32 = 1.0;
+## f64_integer_argument
+fn f(x: f64) { } f(1);
+## f64_integer_return
+fn f() -> f64 { 0 }
+## f64_bitand
+let x = 1.0 & 2.0;
+## f64_xor
+let x = 1.0f64 ^ 2.0f64;
+## f64_shift
+let x = 1.0 << 2;
+## f64_shift_by
+let x = 1 << 2.0;
+## f64_not
+let x = !1.0;
+## f64_cast_to_bool
+let x = 1.0 as bool;
+## f64_cast_from_bool
+let x = true as f64;
+## f64_cast_from_unit
+let x = () as f64;
+## f64_condition
+if 1.0 { }
+## f64_compare_integer
+let b = 1.0 == 1;
+## f64_compare_integer_variable
+let n = 1; let b = 1.5 < n;
+## f64_index
+let a = [1, 2]; let x = 1.0; a[x];
+## f64_wrapping
+let x = 1.0f64.wrapping_add(2.0);
+## f64_literal_two_dots
+let x = 1.2.3;
+## f64_literal_exponent_empty
+let x = 1e;
+## f64_literal_exponent_sign
+let x = 1e+;
+## f64_literal_leading_dot
+let x = .5;
+## f64_literal_int_suffix
+let x = 1.5i32;
+## f64_literal_bad_suffix
+let x = 1.5f63;
+## f64_literal_hex
+let x = 0x1.8;
+## f64_literal_octal_suffix
+let x = 0o17f64;
+## f64_literal_dot_suffix
+let x = 1.f64;
+## f64_literal_dot_underscore
+let x = 1._5;
+## f64_method_ambiguous
+let x = 2.0.sqrt();
+## f64_method_ambiguous_variable
+let x = 2.0; let y = x.sqrt();
+## f64_method_ambiguous_later
+let x = 2.0; let y = x.abs(); let z: f64 = x;
+## f64_method_ambiguous_negative
+let x = (-2.0).abs();
+## f64_method_ambiguous_sum
+let x = (1.0 + 2.0).floor();
+## f64_method_ambiguous_powf
+let y = 2.0f64; let x = 3.0.powf(y);
+## f64_method_ambiguous_element
+let a = [1.0, 2.0]; let x = a[0].sqrt();
+## f64_method_ambiguous_block
+let x = { 2.0 }.sqrt();
+## int_method_ambiguous_element
+let a = [1, 2]; let x = a[0].wrapping_add(1);
+## int_method_ambiguous_for
+for i in 0..3 { i.wrapping_add(1); }
+## f64_method_on_integer
+let x = 4.sqrt();
+## f64_method_on_typed_integer
+let x = 4i32.sqrt();
+## f64_method_on_integer_variable
+let n = 4u64; let x = n.floor();
+## f64_method_unknown
+let x = 4.0f64.nope();
+## f64_method_missing_argument
+let x = 4.0f64.powf();
+## f64_method_extra_argument
+let x = 4.0f64.sqrt(1.0);
+## f64_method_integer_argument
+let x = 4.0f64.powf(2);
+## f64_method_without_call
+let x = 4.0f64.sqrt;
+## f64_method_result_type
+let x: i32 = 4.0f64.sqrt();
+## f64_method_as_function
+let x = sqrt(4.0);
+## f64_constant_unknown
+let x = f64::NOPE;
+## f64_constant_lower_case
+let x = f64::nan;
+## f64_constant_bare
+let x = NAN;
+## f64_constant_pi_wrong_place
+let x = f64::PI;
+## f64_constant_of_integer
+let x = i32::NAN;
+## f64_constant_result_type
+let x: i32 = f64::MAX;
+## int_constant_unknown
+let x = i32::NOPE;
+## int_constant_called
+let x = i32::MAX();
+## int_constant_type
+let x: u8 = i32::MAX;
+## bool_constant
+let x = bool::MAX;
+## print_f64_precision_word
+println!("{:.x}", 1.0);
+## print_precision_of_struct
+println!("{:.2}", Cp::new(1, 2));
+## print_debug_without_derive
+println!("{:?}", Mv::new(1));
+## print_debug_reference_without_derive
+fn f(m: &Mv) { println!("{:?}", m); }
+## print_format_unknown
+println!("{:y}", 5);
+## print_colon_only_unclosed
+println!("{:", 5);
+## literal_u8_max
+let x = 256u8;
+## literal_u8_inferred
+let x: u8 = 256;
+## literal_u8_later
+let x = 256; let y: u8 = x;
+## literal_i8_max
+let x = 128i8;
+## literal_i8_min
+let x = -129i8;
+## literal_i8_inferred
+let x: i8 = 200;
+## literal_i8_parens
+let x: i8 = -(129);
+## literal_i16_max
+let x = 32768i16;
+## literal_u16_max
+let x: u16 = 65536;
+## literal_isize_max
+let x = 9223372036854775808isize;
+## literal_i8_hex
+let x: i8 = 0xff;
+## literal_u8_argument
+fn f(a: u8) { } f(256);
+## literal_u8_compare
+let a = 5u8; let b = a < 300;
+## literal_u8_operand
+let a = 5u8; let b = a + 256;
+## literal_u8_element
+let mut a = [0u8; 2]; a[0] = 256;
+## literal_u8_field
+struct A { x: u8 } let a = A { x: 256 };
+## neg_u8
+let a = -1u8;
+## neg_u16_variable
+let a = 5u16; let b = -a;
+## neg_u8_inferred
+let a: u8 = -1;
+## small_mixed_u8_u16
+let a = 1u8; let b = 2u16; let c = a + b;
+## small_mixed_i8_u8
+let a = 1i8; let b = 1u8; let c = a == b;
+## small_isize_i64
+let a = 1isize; let b: i64 = a;
+## small_isize_usize
+let a = 1isize; let b = 1usize; let c = a + b;
+## small_u8_return
+fn f(a: u8) -> i32 { a }
+## small_u8_compound
+let mut a = 1u8; a += 1i32;
+#! constant_no_type
+const A = 5;
+#! constant_no_value
+const A: i32;
+#! constant_wrong_type
+const A: i32 = true;
+#! constant_wrong_int_type
+const A: i32 = 5u8;
+#! constant_float_from_int
+const A: f64 = 1;
+#! constant_overflow_add
+const A: i32 = i32::MAX + 1; fn main() { println!("{}", A); }
+#! constant_overflow_u8
+const A: u8 = 200 + 100; fn main() { println!("{}", A); }
+#! constant_overflow_sub
+const A: usize = 0 - 1; fn main() { println!("{}", A); }
+#! constant_overflow_mul
+const A: i64 = i64::MAX * 2; fn main() { println!("{}", A); }
+#! constant_overflow_neg
+const A: i32 = -i32::MIN; fn main() { println!("{}", A); }
+#! constant_overflow_shift
+const A: i32 = 1 << 32; fn main() { println!("{}", A); }
+#! constant_overflow_unused
+const A: i32 = i32::MAX + 1;
+#! constant_overflow_through_other
+const A: u8 = 255; const B: u8 = A + 1; fn main() { println!("{}", B); }
+#! constant_divide_zero
+const A: i32 = 1 / 0; fn main() { println!("{}", A); }
+#! constant_remainder_zero
+const A: i32 = 1 % (2 - 2); fn main() { println!("{}", A); }
+#! constant_divide_min
+const A: i32 = i32::MIN / -1; fn main() { println!("{}", A); }
+#! constant_literal_range
+const A: u8 = 256;
+#! constant_negative_unsigned
+const A: u32 = -1;
+#! constant_cycle
+const A: i32 = B; const B: i32 = A;
+#! constant_cycle_self
+const A: i32 = A + 1;
+#! constant_unknown_name
+const A: i32 = NOPE;
+#! constant_calls_function
+fn f() -> i32 { 5 } const A: i32 = f();
+#! constant_uses_println
+const A: i32 = { println!("x"); 5 };
+#! constant_float_method
+const A: f64 = 2.0f64.sin();
+#! constant_duplicate
+const A: i32 = 1; const A: i32 = 2;
+#! constant_same_name_as_function
+const A: i32 = 1; fn A() { }
+#! constant_mut
+const mut A: i32 = 5;
+#! constant_let
+let A: i32 = 5;
+#! constant_missing_semicolon
+const A: i32 = 5 fn f() { }
+#! constant_keyword_name
+const fn: i32 = 5;
+#! constant_sees_local
+fn main() { let n = 5; const A: i32 = n; }
+#! constant_unknown_type
+const A: Nope = 5;
+## constant_shadowed_by_let
+const N1: i32 = 5; let N1 = 6;
+## constant_shadowed_by_for
+const N1: i32 = 5; for N1 in 0..3 { }
+#! constant_shadowed_by_parameter
+const N1: i32 = 5; fn f(N1: i32) { }
+## constant_called
+const N1: i32 = 5; N1();
+## constant_wrong_use
+const N1: i32 = 5; let b: bool = N1;
+## constant_borrowed_mut_static_type
+const N1: i32 = 5; fn f(a: &mut u8) { } f(&mut N1);
+#! nested_item_constant_uses_struct
+struct A { x: i32 } const K: i32 = A { x: 1 };
+#! call_reference_for_value
+fn f(a: i32) { } fn main() { f(&5); }
+#! call_value_for_reference
+fn f(a: &i32) { } fn main() { f(5); }
+#! call_value_for_mut_reference
+fn f(a: &mut i32) { } fn main() { let mut n = 5; f(n); }
+#! call_reference_wrong_type
+fn f(a: &i32) { } fn main() { f(&5u8); }
+#! call_reference_wrong_type_mut
+fn f(a: &mut u64) { } fn main() { let mut n = 5i32; f(&mut n); }
+#! call_mut_keyword_order
+fn f(a: &mut i32) { } fn main() { let mut n = 5; f(mut &n); }
+#! call_reference_result_used_as_value
+fn f(a: &i32) -> i32 { a } fn main() { }
+#! call_reference_in_let_type
+fn f(a: &i32) { let b: i32 = a; }
+#! call_reference_as_condition
+fn f(a: &bool) -> i32 { if a { 1 } else { 2 } }
+#! call_reference_as_index
+fn f(a: &[i32], i: &usize) -> i32 { a[i] }
+#! call_reference_cast
+fn f(a: &i32) -> i64 { a as i64 }
+#! call_reference_in_struct_field
+struct A { x: i32 } fn f(a: &i32) -> A { A { x: a } }
+#! call_reference_missing_result_lifetime
+fn f(a: &i32, b: &i32) -> &i32 { a }
+#! call_reference_to_local_returned
+fn f() -> &i32 { let a = 5; &a }
+#! parameter_reference_no_type
+fn f(a: &) { }
+#! parameter_mut_reference_order
+fn f(a: mut &i32) { }
+#! parameter_slice_unclosed
+fn f(a: &[i32) { }
+#! parameter_self_typed_outside
+fn f(self: &i32) { }
+#! uninitialised_struct_one_branch
+struct A { x: i32 } fn f(c: bool) -> i32 { let a: A; if c { a = A { x: 1 }; } a.x }
+#! uninitialised_array_in_loop
+fn f(n: i32) -> i32 { let a: [i32; 2]; for i in 0..n { a = [1, 2]; break; } a[0] }
+## own_string_used_after_move
+let s = String::from("a"); let t = s; println!("{}", s);
+## own_vec_used_after_move
+let v = vec![1]; let w = v; println!("{}", v.len());
+## own_string_used_after_call
+let s = String::from("a"); gulp(s); gulp(s);
+## own_vec_used_after_call
+let v = vec![1]; gulpv(v); println!("{}", v[0]);
+## own_struct_used_after_move
+let o = Own::new(1); let p = o; println!("{}", o.n);
+## own_struct_used_after_method
+let o = Own::new(1); o.eat(); o.get();
+## own_moved_in_one_branch
+let c = 1 < 2; let s = String::new(); if c { gulp(s); } println!("{}", s);
+## own_moved_in_else
+let c = 1 < 2; let s = String::new(); if c { } else { gulp(s); } gulp(s);
+## own_moved_in_both_branches
+let c = 1 < 2; let s = String::new(); if c { gulp(s); } else { gulp(s); } peek(&s);
+## own_moved_in_nested_if
+let n = 3; let s = String::new(); if n > 1 { if n > 2 { gulp(s); } } s.len();
+## own_moved_in_else_if
+let n = 3; let v = vec![1]; if n > 5 { } else if n > 2 { gulpv(v); } else { } v.len();
+## own_moved_in_condition
+let s = String::new(); if gulp(s) > 0 { } println!("{}", s);
+## own_moved_in_while_body
+let s = String::new(); let mut i = 0; while i < 2 { gulp(s); i += 1; }
+## own_moved_in_while_condition
+let s = String::new(); while gulp(s) > 5 { }
+## own_moved_in_loop
+let s = String::new(); loop { gulp(s); if 1 > 2 { break; } }
+## own_moved_in_loop_with_continue
+let v = vec![1]; let mut i = 0; loop { i += 1; if i > 3 { break; } if i == 2 { continue; } gulpv(v); }
+## own_moved_in_for
+let v = vec![1]; for i in 0..2 { gulpv(v); }
+## own_moved_in_for_over_vector
+let v = vec![1]; let s = String::new(); for x in v { gulp(s); }
+## own_moved_before_use_later_in_loop
+let mut s = String::new(); for i in 0..2 { println!("{}", s); gulp(s); }
+## own_moved_break_before_reinit
+let mut s = String::new(); loop { gulp(s); if 1 < 2 { break; } s = String::new(); } println!("{}", s);
+## own_moved_continue_before_reinit
+let mut s = String::new(); for i in 0..3 { gulp(s); if i == 1 { continue; } s = String::new(); }
+## own_moved_after_loop_break_value
+let s = String::from("a"); let t = loop { break s; }; println!("{}", s);
+## own_moved_by_for
+let v = vec![1, 2]; for x in v { } println!("{}", v.len());
+## own_moved_by_for_twice
+let v = vec![String::new()]; for x in v { } for x in v { }
+## own_moved_into_struct
+let s = String::new(); let o = Own { name: s, items: vec![], n: 1 }; println!("{}", s);
+## own_moved_into_struct_twice
+#[derive(Debug)] struct A { x: String, y: String } let s = String::new(); let a = A { x: s, y: s };
+## own_moved_into_vector
+let s = String::new(); let v = vec![s]; println!("{}", s);
+## own_moved_into_vector_twice
+let s = String::new(); let v = vec![s, s];
+## own_moved_into_array_twice
+let s = String::new(); let v = [s, s];
+## own_moved_by_push
+let s = String::new(); let mut v = vec![]; v.push(s); v.push(s);
+## own_moved_by_insert
+let s = String::new(); let mut v = vec![]; v.insert(0, s); s.len();
+## own_moved_by_plus
+let s = String::from("a"); let t = s + "b"; println!("{}", s);
+## own_moved_by_plus_both
+let s = String::from("a"); let t = s + &s;
+## own_moved_by_block
+let s = String::new(); let t = { s }; println!("{}", s);
+## own_moved_by_if_value
+let s = String::new(); let t = if 1 < 2 { s } else { String::new() }; println!("{}", s);
+## own_moved_by_statement
+let s = String::new(); s; s;
+## own_moved_by_short_circuit
+let s = String::new(); let b = 1 > 2 && gulp(s) == 0; println!("{}", s);
+## own_moved_within_arguments
+fn f(a: String, b: usize) { } let s = String::new(); f(s, s.len());
+## own_moved_within_arguments_twice
+fn f(a: String, b: String) { } let s = String::new(); f(s, s);
+## own_moved_within_expression
+let s = String::new(); let n = gulp(s) + s.len();
+## own_moved_field_then_whole
+let o = Own::new(1); let s = o.name; let p = o;
+## own_moved_field_then_field
+let o = Own::new(1); let s = o.name; println!("{}", o.name);
+## own_moved_field_then_reference
+let o = Own::new(1); let s = o.name; o.get();
+## own_moved_field_then_clone
+let o = Own::new(1); let s = o.items; let p = o.clone();
+## own_moved_field_then_print
+let o = Own::new(1); let s = o.items; println!("{:?}", o);
+## own_moved_field_then_compare
+let o = Own::new(1); let p = Own::new(1); let s = o.items; println!("{}", o == p);
+## own_moved_whole_then_field
+let o = Own::new(1); let p = o; println!("{}", o.name);
+## own_moved_whole_then_field_assigned
+let mut o = Own::new(1); let p = o; o.name = String::new();
+## own_moved_field_in_loop
+let o = Own::new(1); for i in 0..2 { gulp(o.name); }
+## own_moved_field_twice
+let o = Own::new(1); gulp(o.name); gulp(o.name);
+## own_moved_nested_field
+struct B { o: Own, k: i32 } let b = B { o: Own::new(1), k: 1 }; gulp(b.o.name); let o = b.o;
+## own_moved_then_borrowed
+let v = vec![1]; gulpv(v); peekv(&v);
+## own_moved_then_borrowed_mut
+let mut v = vec![1]; gulpv(v); growv(&mut v);
+## own_moved_then_indexed_assign
+let mut v = vec![1]; gulpv(v); v[0] = 1;
+## own_moved_then_pushed
+let mut v = vec![1]; gulpv(v); v.push(1);
+## own_moved_then_appended_text
+let mut s = String::new(); gulp(s); s += "a";
+## own_moved_then_looped
+let v = vec![1]; gulpv(v); for x in &v { }
+## own_moved_then_compared
+let v = vec![1]; gulpv(v); println!("{}", v == vec![1]);
+## own_moved_shadow_does_not_restore
+let s = String::new(); gulp(s); { let s = 1; } println!("{}", s);
+#! own_moved_parameter_twice
+fn f(s: String) -> String { gulp(s); s }
+#! own_moved_parameter_in_branch
+fn f(s: String, c: bool) -> String { if c { gulp(s); } s }
+#! own_moved_self
+struct A { s: String } impl A { fn f(self) -> String { gulp(self.s); self.s } }
+#! own_moved_self_then_method
+struct A { s: String } impl A { fn g(self) { } fn f(self) { self.g(); self.g(); } }
+#! own_returned_twice
+fn f(v: Vec<i32>) -> Vec<i32> { if v.len() > 1 { let w = v; } return v; }
+## own_uninitialised_string
+let s: String; println!("{}", s);
+## own_uninitialised_in_one_branch
+let s: String; if 1 < 2 { s = String::new(); } println!("{}", s);
+## own_uninitialised_vec_pushed
+let mut v: Vec<i32>; v.push(1);
+## own_not_mut_reassigned
+let s = String::new(); s = String::new();
+## own_not_mut_reassigned_after_move
+let s = String::new(); gulp(s); s = String::new();
+## out_of_vector
+let v = vec![String::new()]; let s = v[0];
+## out_of_vector_of_vectors
+let v = vec![vec![1]]; let w = v[0];
+## out_of_vector_of_structs
+let v = vec![Own::new(1)]; let w = v[0];
+## out_of_vector_field
+let v = vec![Own::new(1)]; let w = v[0].name;
+## out_of_vector_by_argument
+let v = vec![String::new()]; gulp(v[0]);
+## out_of_vector_by_return
+fn f(v: Vec<String>) -> String { v[0] }
+## out_of_vector_by_method
+let v = vec![Own::new(1)]; v[0].eat();
+## out_of_vector_in_block
+let v = vec![String::new()]; gulp({ v[0] });
+## out_of_vector_plus
+let v = vec![String::new()]; let s = v[0] + "a";
+## out_of_array
+let v = [String::new(), String::new()]; let s = v[0];
+## out_of_array_repeat
+let v = [String::new(); 3];
+#! out_of_reference
+fn f(s: &String) -> String { *s }
+#! out_of_reference_to_vector
+fn f(s: &Vec<i32>) -> Vec<i32> { *s }
+#! out_of_reference_field
+fn f(o: &Own) -> String { o.name }
+#! out_of_mut_reference_field
+fn f(o: &mut Own) -> Vec<i32> { o.items }
+#! out_of_mut_reference
+fn f(o: &mut Vec<i32>) -> Vec<i32> { *o }
+#! out_of_mut_reference_then_filled
+fn f(o: &mut Own) { gulp(o.name); o.name = String::new(); }
+#! out_of_self_reference
+struct A { s: String } impl A { fn f(&self) -> String { self.s } }
+#! out_of_self_mut_reference
+struct A { v: Vec<i32> } impl A { fn f(&mut self) -> usize { gulpv(self.v) } }
+#! out_of_self_by_method
+struct A { v: Vec<i32> } impl A { fn g(self) { } fn f(&self) { self.g() } }
+#! out_of_slice
+fn f(v: &[String]) -> String { v[0] }
+#! out_of_mut_slice
+fn f(v: &mut [Vec<i32>]) { gulpv(v[0]); }
+## out_of_loop_reference
+let v = vec![String::new()]; for s in &v { gulp(*s); }
+## out_of_loop_reference_field
+let v = vec![Own::new(1)]; for o in &v { gulp(o.name); }
+## out_of_loop_mut_reference
+let mut v = vec![String::new()]; for s in &mut v { gulp(*s); }
+## out_of_loop_iter
+let v = vec![String::new()]; for s in v.iter() { gulp(*s); }
+## out_of_slice_part
+let v = vec![1, 2]; let w: Vec<i32> = v[..1];
+## out_of_plus_reference
+fn f(s: &String) -> String { *s + "a" }
+## out_of_for_by_reference
+fn f(o: &Own) { for x in o.items { } }
+## held_push_in_loop
+let mut v = vec![1]; for x in &v { v.push(1); }
+## held_push_in_iter
+let mut v = vec![1]; for x in v.iter() { v.push(*x); }
+## held_push_in_iter_enumerate
+let mut v = vec![1]; for (i, x) in v.iter().enumerate() { v.push(*x); }
+## held_clear_in_loop
+let mut v = vec![1]; for x in &v { v.clear(); }
+## held_assign_in_loop
+let mut v = vec![1]; for x in &v { v = vec![]; }
+## held_assign_element_in_loop
+let mut v = vec![1]; for x in &v { v[0] = *x; }
+## held_sort_in_loop
+let mut v = vec![1]; for x in &v { v.sort(); }
+## held_move_in_loop
+let v = vec![1]; for x in &v { gulpv(v); }
+## held_borrow_mut_in_loop
+let mut v = vec![1]; for x in &v { growv(&mut v); }
+## held_nested_mut_loop
+let mut v = vec![1]; for x in &v { for y in &mut v { } }
+## held_read_in_mut_loop
+let mut v = vec![1]; for x in &mut v { println!("{}", v[0]); }
+## held_len_in_mut_loop
+let mut v = vec![1]; for x in &mut v { *x = v.len() as i32; }
+## held_len_in_iter_mut_loop
+let mut v = vec![1usize]; for x in v.iter_mut() { *x = v.len(); }
+## held_nested_read_loop_in_mut
+let mut v = vec![1]; for x in &mut v { for y in &v { } }
+## held_print_in_mut_loop
+let mut v = vec![1]; for x in &mut v { println!("{:?}", v); }
+## held_text_changed_in_chars
+let mut s = String::from("ab"); for c in s.chars() { s.push(c); }
+## held_text_changed_in_char_indices
+let mut s = String::from("ab"); for (i, c) in s.char_indices() { s.insert(i, c); }
+## held_text_changed_in_bytes
+let mut s = String::from("ab"); for b in s.bytes() { s.clear(); }
+## held_text_changed_in_split
+let mut s = String::from("a b"); for w in s.split(' ') { s += w; }
+## held_text_changed_in_split_whitespace
+let mut s = String::from("a b"); for w in s.split_whitespace() { s.truncate(1); }
+## held_text_changed_in_lines
+let mut s = String::from("a b"); for w in s.lines() { s = String::new(); }
+## held_text_moved_in_chars
+let s = String::from("ab"); for c in s.chars() { gulp(s); }
+## held_text_trimmed_changed
+let mut s = String::from(" ab "); for c in s.trim().chars() { s.push(c); }
+## held_text_part_changed
+let mut s = String::from("abc"); for c in s[1..].chars() { s.push(c); }
+## held_part_changed_in_loop
+let mut v = vec![1, 2, 3]; for x in &v[1..] { v.push(*x); }
+## held_field_changed_in_loop
+let mut o = Own::new(1); for x in &o.items { o.items.push(*x); }
+## held_whole_changed_in_field_loop
+let mut o = Own::new(1); for x in &o.items { o = Own::new(2); }
+## held_whole_borrowed_in_field_loop
+let mut o = Own::new(1); for x in &o.items { o.add(*x); }
+## held_whole_read_in_mut_field_loop
+let mut o = Own::new(1); for x in &mut o.items { *x = o.get(); }
+## held_whole_moved_in_field_loop
+let o = Own::new(1); for x in &o.items { o.eat(); }
+#! held_parameter_changed_in_loop
+fn f(v: &mut Vec<i32>) { for x in v.iter() { v.push(*x); } }
+#! held_parameter_read_in_mut_loop
+fn f(v: &mut Vec<i32>) { for x in v.iter_mut() { *x = v[0]; } }
+#! held_self_changed_in_loop
+struct A { v: Vec<i32>, n: i32 } impl A { fn g(&mut self) { } fn f(&mut self) { for x in &self.v { self.g(); } } }
+#! held_self_read_in_mut_loop
+struct A { v: Vec<i32>, n: i32 } impl A { fn g(&self) -> i32 { 1 } fn f(&mut self) { for x in &mut self.v { *x = self.g(); } } }
+## held_array_changed_in_loop
+let mut v = [1, 2]; for x in &v { v[0] = *x; }
+## held_loop_variable_reassigned
+let v = vec![1]; for x in &v { *x = 2; }
+## held_loop_variable_changed
+let v = vec![1]; for x in v.iter() { *x += 1; }
+## held_loop_variable_field_changed
+let v = vec![Own::new(1)]; for x in &v { x.n = 2; }
+## held_loop_variable_pushed
+let v = vec![vec![1]]; for x in &v { x.push(1); }
+## held_loop_variable_mut_method
+let v = vec![Own::new(1)]; for x in &v { x.add(1); }
+## held_loop_variable_of_vector_changed
+let v = vec![1]; for x in v { x += 1; }
+## held_loop_variable_after_loop
+let v = vec![1]; for x in &v { } println!("{}", x);
+## held_loop_not_mut
+let v = vec![1]; for x in &mut v { *x = 1; }
+## held_loop_not_mut_iter
+let v = vec![1]; for x in v.iter_mut() { *x = 1; }
+## held_enumerate_index_wrong
+let v = vec![1]; for (i, x) in v.iter().enumerate() { let k: i32 = i; }
+## twice_push_borrowed_own_text
+let mut s = String::from("a"); s.push_str(&s);
+## twice_plus_assign_own_text
+let mut s = String::from("a"); s += &s;
+## twice_push_str_part_of_own
+let mut s = String::from("a"); s.push_str(&s[..1]);
+## twice_push_str_as_str
+let mut s = String::from("a"); s.push_str(s.as_str());
+## twice_push_str_trim
+let mut s = String::from("a"); s.push_str(s.trim());
+## twice_insert_str_own
+let mut s = String::from("a"); s.insert_str(0, &s);
+## twice_extend_own
+let mut v = vec![1]; v.extend_from_slice(&v);
+## twice_extend_part_of_own
+let mut v = vec![1]; v.extend_from_slice(&v[..1]);
+## twice_append_own
+let mut v = vec![1]; v.append(&mut v);
+## twice_copy_from_own
+let mut v = vec![1, 2]; v.copy_from_slice(&v);
+## twice_index_with_own_length
+let mut v = vec![1, 2]; v[v.len() - 1] = 5;
+## twice_index_with_own_length_added
+let mut v = vec![1, 2]; v[v.len() - 1] += 5;
+## twice_index_with_own_element
+let mut v = vec![1usize, 0]; v[v[0]] = 5;
+#! twice_index_with_own_length_parameter
+fn f(v: &mut Vec<i32>) { v[v.len() - 1] = 5; }
+#! twice_index_with_own_length_self
+struct A { v: Vec<i32> } impl A { fn f(&mut self) { self.v[self.v.len() - 1] = 5; } }
+## twice_nested_index_with_outer_length
+let mut v = vec![vec![1, 2]]; v[0][v.len()] = 5;
+## twice_nested_index_with_inner_length
+let mut v = vec![vec![1, 2]]; v[0][v[0].len() - 1] = 5;
+## twice_push_inside_with_outer_length
+let mut v = vec![vec![1usize]]; v[0].push(v.len());
+## twice_push_inside_with_element
+let mut v = vec![vec![1]]; v[0].push(v[0][0]);
+## twice_swap_with_own_length
+let mut v = vec![1, 2]; v.swap(0, v.len() - 1);
+## twice_swap_array_with_own_length
+let mut v = [1, 2]; v.swap(0, v.len() - 1);
+## twice_fill_with_own_element
+let mut v = vec![1, 2]; v.fill(v[0]);
+## twice_fill_array_with_own_element
+let mut v = [1, 2]; v.fill(v[0]);
+## twice_sort_part_by_own_length
+let mut v = vec![2, 1]; v[..v.len() - 1].sort();
+## twice_reverse_array_part_by_own_length
+let mut v = [2, 1]; v[..v.len() - 1].reverse();
+#! twice_sort_slice_part_by_own_length
+fn f(v: &mut [i32]) { v[..v.len() - 1].sort(); }
+#! twice_mut_part_by_own_length
+fn g(v: &mut [i32]) { } fn f(v: &mut [i32]) { g(&mut v[..v.len() - 1]); }
+## twice_method_mut_and_field
+let mut o = Own::new(1); fn f(o: &mut Own, s: &str) { } f(&mut o, &o.name);
+## twice_two_mut_parts
+fn f(a: &mut [i32], b: &mut [i32]) { } let mut v = vec![1, 2]; f(&mut v[..1], &mut v[1..]);
+## twice_two_mut_elements
+fn f(a: &mut String, b: &mut String) { } let mut v = vec![String::new(), String::new()]; f(&mut v[0], &mut v[1]);
+## twice_mut_and_read_element
+fn f(a: &mut String, b: &str) { } let mut v = vec![String::new(), String::new()]; f(&mut v[0], &v[1]);
+## twice_mut_then_length
+fn f(a: &mut Vec<i32>, n: usize) { } let mut v = vec![1]; f(&mut v, v.len());
+## twice_read_then_change
+fn f(a: &Vec<i32>, n: i32) { } let mut v = vec![1]; f(&v, growv(&mut v));
+## twice_read_then_move
+fn f(a: &str, n: usize) { } let s = String::new(); f(&s, gulp(s));
+## twice_push_after_change
+let mut v = vec![1]; v.push(growv(&mut v));
+## twice_push_str_after_change
+let mut s = String::new(); s.push_str(&grows(&mut s).to_string());
+## twice_push_after_move
+let mut v = vec![1usize]; v.push({ let w = v; w.len() });
+## twice_print_and_change
+let mut s = String::new(); println!("{} {}", s, grows(&mut s));
+## twice_print_and_move
+let s = String::new(); println!("{} {}", s, gulp(s));
+## twice_print_named_and_move
+let s = String::new(); println!("{s} {}", gulp(s));
+## twice_format_and_change
+let mut s = String::new(); let t = format!("{}{}", s, { s.push('a'); 1 });
+## twice_assert_and_change
+let mut s = String::from("a"); assert_eq!(s, { s.push('a'); "a" });
+## twice_compare_and_change
+let mut s = String::from("a"); let b = s == { s.push('a'); "a" };
+## twice_contains_and_change
+let mut s = String::from("a"); let b = s.contains({ s.push('a'); "a" });
+## twice_replace_and_move
+let s = String::from("a"); let t = s.replace("a", &{ s });
+## twice_plus_move
+let s = String::from("a"); let t = String::new() + &s + &{ s } + &s;
+## text_literal_for_string
+let s: String = "a";
+## text_string_for_literal
+let s: &str = String::from("a");
+## text_literal_argument_for_string
+gulp("a");
+## text_string_argument_for_str
+let s = String::new(); peek(s);
+## text_literal_returned_for_string
+fn f() -> String { "a" }
+## text_string_returned_for_static
+fn f() -> &'static str { String::from("a") }
+## text_local_returned_as_static
+fn f() -> &'static str { let s = String::from("a"); &s }
+## text_local_part_returned_as_static
+fn f() -> &'static str { let s = String::from("a"); s.as_str() }
+#! text_parameter_returned_as_static
+fn f(s: &str) -> &'static str { s }
+#! text_parameter_part_returned_as_static
+fn f(s: &String) -> &'static str { s.trim() }
+#! text_parameter_in_struct_field
+struct A { s: &'static str } fn f(s: &str) -> A { A { s } }
+#! text_parameter_pushed_as_static
+fn f(s: &str, v: &mut Vec<&'static str>) { v.push(s); }
+#! text_no_lifetime_in_struct
+struct A { s: &str }
+#! text_no_lifetime_in_result
+fn f() -> &str { "a" }
+## text_literal_in_struct_field
+let o = Own { name: "a", items: vec![], n: 1 };
+## text_plus_literals
+let s = "a" + "b";
+## text_plus_literal_and_string
+let s = "a" + String::from("b");
+## text_plus_two_strings
+let s = String::from("a") + String::from("b");
+## text_plus_char
+let s = String::from("a") + 'b';
+## text_plus_integer
+let s = String::from("a") + 1;
+## text_plus_assign_string
+let mut s = String::from("a"); s += String::from("b");
+## text_plus_assign_char
+let mut s = String::from("a"); s += 'b';
+## text_plus_assign_on_literal
+let mut s = "a"; s += "b";
+## text_minus
+let s = String::from("a") - "a";
+## text_times
+let s = "a" * 3;
+## text_not
+let s = !"a";
+## text_push_text
+let mut s = String::new(); s.push("a");
+## text_push_str_char
+let mut s = String::new(); s.push_str('a');
+## text_push_str_string
+let mut s = String::new(); s.push_str(String::new());
+## text_push_on_literal
+let mut s = "a"; s.push('b');
+## text_push_not_mut
+let s = String::new(); s.push('a');
+## text_clear_not_mut
+let s = String::new(); s.clear();
+## text_plus_assign_not_mut
+let s = String::new(); s += "a";
+#! text_push_through_reference
+fn f(s: &String) { s.push('a'); }
+#! text_push_through_str
+fn f(s: &str) { s.push('a'); }
+#! text_push_parameter_not_mut
+fn f(s: String) { s.push('a'); }
+## text_index_by_integer
+let s = String::from("abc"); let c = s[0];
+## text_index_literal
+let c = "abc"[0];
+## text_index_as_place
+let mut s = String::from("abc"); s[0] = 'b';
+## text_slice_without_borrow
+let s = String::from("abc"); let t = s[1..];
+## text_slice_by_i32
+let s = String::from("abc"); let i = 1i32; peek(&s[i..]);
+## text_slice_by_char
+let s = String::from("abc"); peek(&s['a'..]);
+## text_compare_with_char
+let b = "a" == 'a';
+## text_compare_string_with_char
+let b = String::from("a") == 'a';
+## text_compare_with_integer
+let b = String::from("1") == 1;
+## text_less_than_mixed
+let b = String::from("a") < "b";
+## text_compare_with_reference
+let s = String::new(); let b = s == &s;
+## text_as_integer
+let n = "1" as i32;
+## text_as_string
+let n = 'a' as String;
+## text_in_condition
+if "a" { }
+## text_is_empty_as_integer
+let n: usize = "a".is_empty();
+## text_len_as_i32
+let n: i32 = "a".len();
+## text_repeat_i32
+let n = 3i32; let s = "a".repeat(n);
+## text_repeat_missing
+let s = "a".repeat();
+## text_replace_one_argument
+let s = "a".replace("a");
+## text_replace_by_char
+let s = "a".replace('a', 'b');
+## text_contains_string
+let s = "a".contains(String::from("a"));
+## text_contains_integer
+let s = "a".contains(1);
+## text_unknown_method
+let s = "a".size();
+## text_insert_text
+let mut s = String::new(); s.insert(0, "a");
+## text_insert_missing_index
+let mut s = String::new(); s.insert('a');
+## text_truncate_i32
+let mut s = String::new(); s.truncate(1i32);
+## text_from_char_for_literal
+let s: &str = 'a';
+## text_two_characters_in_char
+let c = 'ab';
+## text_empty_char
+let c = '';
+## text_literal_for_char
+let c: char = "a";
+## text_char_for_string
+let s: String = 'a';
+## text_byte_for_char
+let c: char = b'a';
+## text_unknown_escape
+let s = "\d";
+## text_unknown_escape_in_char
+let s = '\d';
+## text_escape_out_of_range
+let s = "\u{110000}";
+## text_escape_surrogate
+let s = '\u{d800}';
+## text_escape_byte_too_large
+let s = "\xff";
+## text_escape_unclosed
+let s = "\u{41";
+## text_escape_empty
+let s = "\u{}";
+## text_escape_too_long
+let s = "\u{0000041}";
+## char_plus_integer
+let c = 'a' + 1;
+## char_plus_assign
+let mut c = 'a'; c += 1;
+## char_minus_char
+let n = 'b' - 'a';
+## char_from_u32
+let c = 97u32 as char;
+## char_from_i32
+let n = 97i32; let c = n as char;
+## char_from_large_literal
+let c = 300 as char;
+## char_as_f64
+let c = 'a' as f64;
+## char_as_bool
+let c = 'a' as bool;
+## char_compare_with_integer
+let b = 'a' == 97;
+## char_compare_with_byte
+let b = 'a' == b'a';
+## char_for_integer
+let n: u8 = 'a';
+## char_len
+let n = 'a'.len();
+## char_not
+let n = !'a';
+## char_negative
+let n = -'a';
+## char_unknown_method
+let n = 'a'.is_digit_ascii();
+## char_index
+let v = [1, 2]; let n = v['a'];
+## char_range_of_mixed
+for c in 'a'..5 { }
+## vec_mixed_elements
+let v = vec![1, "a"];
+## vec_mixed_integers
+let v = vec![1u8, 2u16];
+## vec_mixed_text
+let v = vec![String::from("a"), "b"];
+## vec_mixed_char_text
+let v = vec!['a', "b"];
+## vec_wrong_element_type
+let v: Vec<i64> = vec![1i32];
+## vec_wrong_element_text
+let v: Vec<String> = vec!["a"];
+## vec_push_wrong_type
+let mut v = vec![1u8]; v.push(300u16);
+## vec_push_literal_out_of_range
+let mut v = vec![1u8]; v.push("a");
+## vec_push_text_for_string
+let mut v = vec![String::new()]; v.push("a");
+## vec_push_reference
+let mut v = vec![1]; let n = 2; v.push(&n);
+## vec_push_two
+let mut v = vec![1]; v.push(1, 2);
+## vec_push_result_used
+let mut v = vec![1]; let n: i32 = v.push(2);
+## vec_push_changes_type_later
+let mut v = Vec::new(); v.push(1); v.push("a");
+## vec_push_not_mut
+let v = Vec::new(); v.push(1);
+#! vec_push_through_reference
+fn f(v: &Vec<i32>) { v.push(1); }
+#! vec_push_on_slice
+fn f(v: &mut [i32]) { v.push(1); }
+## vec_push_on_array
+let mut v = [1, 2]; v.push(3);
+## vec_index_i32
+let v = vec![1]; let i = 0i32; println!("{}", v[i]);
+## vec_index_negative
+let v = vec![1]; println!("{}", v[-1]);
+## vec_index_u8
+let v = vec![1]; let i = 0u8; println!("{}", v[i]);
+## vec_index_not_mut
+let v = vec![1]; v[0] = 2;
+#! vec_index_through_reference
+fn f(v: &Vec<i32>) { v[0] = 1; }
+#! vec_index_through_slice
+fn f(v: &[i32]) { v[0] = 1; }
+## vec_index_wrong_value
+let mut v = vec![1u8]; v[0] = 'a';
+## vec_index_field_not_mut
+let v = vec![Own::new(1)]; v[0].n = 2;
+## vec_slice_without_borrow
+let v = vec![1, 2]; let w = v[0..1];
+## vec_slice_i32
+let v = vec![1, 2]; let i = 1i32; peekv(&v[..i]);
+## vec_for_array
+let v: [i32; 2] = vec![1, 2];
+## vec_from_array_for_vec
+let v: Vec<i32> = [1, 2];
+## vec_argument_without_reference
+let v = vec![1]; peekv(v);
+## vec_argument_reference_for_vec
+let v = vec![1]; gulpv(&v);
+## vec_argument_array_for_vec
+gulpv([1, 2]);
+## vec_argument_wrong_elements
+let v = vec![1u8]; peekv(&v);
+## vec_argument_immutable_for_mut
+let mut v = vec![1]; growv(&v);
+## vec_argument_mut_of_immutable
+let v = vec![1]; growv(&mut v);
+## vec_argument_slice_for_vec_reference
+let mut v = vec![1, 2]; growv(&mut v[..]);
+## vec_missing_type_argument
+let v: Vec = vec![1];
+## vec_two_type_arguments
+let v: Vec<i32, i32> = vec![1];
+## vec_unknown_element
+let v: Vec<Nope> = Vec::new();
+## vec_unknown_never_pushed
+let v = Vec::new();
+## vec_unknown_never_pushed_macro
+let v = vec![];
+## vec_unknown_only_length
+let v = Vec::new(); println!("{}", v.len());
+## vec_print_plain
+println!("{}", vec![1]);
+## vec_compare_different_elements
+let b = vec![1u8] == vec![1u16];
+## vec_compare_text_elements_with_integers
+let b = vec!["a"] == vec![1];
+## vec_compare_without_partial_eq
+struct A { x: i32 } let b = vec![A { x: 1 }] == vec![A { x: 1 }];
+## vec_clone_without_clone
+struct A { x: i32 } let v = vec![A { x: 1 }]; let w = v.clone();
+## vec_repeat_without_clone
+struct A { x: i32 } let v = vec![A { x: 1 }; 2];
+## vec_repeat_i32_count
+let n = 2i32; let v = vec![0; n];
+## vec_debug_without_debug
+struct A { x: i32 } println!("{:?}", vec![A { x: 1 }]);
+## vec_contains_without_reference
+let b = vec![1].contains(1);
+## vec_contains_wrong_type
+let b = vec![1u8].contains(&1u16);
+## vec_contains_without_partial_eq
+struct A { x: i32 } let b = vec![A { x: 1 }].contains(&A { x: 1 });
+## vec_sort_f64
+let mut v = vec![1.0, 2.0]; v.sort();
+## vec_sort_structs
+let mut v = vec![Own::new(1)]; v.sort();
+## vec_sort_not_mut
+let v = vec![1]; v.sort();
+## vec_sort_result_used
+let mut v = vec![2, 1]; let w: Vec<i32> = v.sort();
+## vec_insert_order
+let mut v = vec!["a"]; v.insert("b", 0);
+## vec_insert_missing
+let mut v = vec![1]; v.insert(1);
+## vec_remove_reference
+let mut v = vec![1]; v.remove(&0);
+## vec_remove_wrong_result
+let mut v = vec![1]; let s: String = v.remove(0);
+## vec_truncate_missing
+let mut v = vec![1]; v.truncate();
+## vec_resize_missing
+let mut v = vec![1]; v.resize(5);
+## vec_resize_wrong_value
+let mut v = vec![1]; v.resize(5, "a");
+## vec_append_value
+let mut v = vec![1]; v.append(vec![2]);
+## vec_append_immutable
+let mut v = vec![1]; let w = vec![2]; v.append(&mut w);
+## vec_append_reference
+let mut v = vec![1]; let mut w = vec![2]; v.append(&w);
+## vec_append_array
+let mut v = vec![1]; v.append(&mut [2]);
+## vec_extend_value
+let mut v = vec![1]; v.extend_from_slice(vec![2]);
+## vec_extend_wrong_elements
+let mut v = vec![1u8]; v.extend_from_slice(&[1u16]);
+## vec_extend_without_clone
+struct A { x: i32 } let mut v = vec![A { x: 1 }]; v.extend_from_slice(&[A { x: 2 }]);
+## vec_to_vec_without_clone
+struct A { x: i32 } let v = [A { x: 1 }].to_vec();
+## vec_fill_without_clone
+struct A { x: i32 } let mut v = [A { x: 1 }]; v.fill(A { x: 2 });
+## vec_copy_from_slice_not_copy
+let mut v = [String::new()]; v.copy_from_slice(&[String::new()]);
+## vec_swap_one_index
+let mut v = vec![1, 2]; v.swap(0);
+## vec_join_integers
+let s = vec![1, 2].join(",");
+## vec_join_char
+let s = vec!["a"].join(',');
+## vec_concat_argument
+let s = vec!["a"].concat("b");
+## vec_starts_with_value
+let b = vec![1].starts_with(1);
+## vec_unknown_method
+let mut v = vec![1]; v.add(2);
+## vec_field
+let v = vec![1]; let n = v.len;
+## vec_plus
+let v = vec![1] + vec![2];
+## vec_plus_assign
+let mut v = vec![1]; v += 1;
+## vec_less_without_order
+struct A { x: i32 } let b = vec![A { x: 1 }] < vec![A { x: 1 }];
+## vec_in_condition
+if vec![true] { }
+## vec_as_integer
+let n = vec![1] as i32;
+## vec_deref_assign_wrong
+let mut v = vec![1]; for x in &mut v { x = 5; }
+## vec_loop_value_without_deref
+let mut v = vec![1]; for x in &mut v { x += 5; }
+## vec_loop_reference_as_value
+let v = vec![1]; let mut n: i32 = 0; for x in &v { n = x; }
+## vec_loop_reference_compared
+let v = vec![1]; for x in &v { if x == 1 { } }
+## vec_loop_reference_less
+let v = vec![1]; for x in &v { if x > 0 { } }
+## vec_loop_reference_as_index
+let v = vec![0usize]; for i in &v { println!("{}", v[i]); }
+## vec_loop_reference_as_argument
+fn f(a: i32) { } let v = vec![1]; for x in &v { f(x); }
+## vec_loop_reference_as_condition
+let v = vec![true]; for x in &v { if x { } }
+## vec_loop_reference_cast
+let v = vec![1]; for x in &v { let n = x as i64; }
+## vec_loop_reference_to_reference
+let v = vec![1]; fn f(v: &Vec<i32>) { for x in &v { } } f(&v);
+## vec_loop_value_dereferenced
+let v = vec![1]; for x in v { println!("{}", *x); }
+## vec_loop_pair_without_enumerate
+let v = vec![1]; for (i, x) in v.iter() { }
+## vec_loop_enumerate_on_vector
+let v = vec![1]; for (i, x) in v.enumerate() { }
+## vec_loop_single_with_enumerate
+let v = vec![1]; for x in v.iter().enumerate() { println!("{}", x); }
+## vec_loop_over_integer
+let n = 5; for i in n { }
+## vec_loop_over_text
+let s = String::from("ab"); for c in s { }
+## vec_loop_over_text_reference
+for c in "ab" { }
+## vec_loop_chars_on_vector
+let v = vec!['a']; for c in v.chars() { }
+## vec_loop_char_as_text
+for c in "ab".chars() { peek(c); }
+## vec_loop_byte_as_char
+for c in "ab".bytes() { let x: char = c; }
+## vec_loop_split_integer
+for c in "ab".split(1) { }
+## vec_loop_split_missing
+for c in "ab".split() { }
+## vec_loop_lines_argument
+for c in "ab".lines(1) { }
+## vec_loop_word_as_string
+for w in "a b".split(' ') { gulp(w); }
+## vec_loop_rev_without_brackets
+for i in 0..3.rev() { }
+## vec_loop_step_by_i32
+let n = 2i32; for i in (0..5).step_by(n) { }
+## vec_loop_step_by_missing
+for i in (0..5).step_by() { }
+## vec_loop_rev_f64
+for i in (0.0..5.0).rev() { }
+## format_missing_argument
+println!("{} {}", 1);
+## format_missing_all
+println!("{}");
+## format_unused_argument
+println!("{}", 1, 2);
+## format_unused_without_place
+println!("a", 1);
+## format_unknown_name
+println!("{nope}");
+## format_expression_in_name
+let a = 1; println!("{a + 1}");
+## format_field_in_name
+let o = Own::new(1); println!("{o.n}");
+## format_index_in_name
+let v = vec![1]; println!("{v[0]}");
+## format_not_a_literal
+let s = "a"; println!(s);
+## format_string_first
+let s = String::from("a"); println!(s, 1);
+## format_unclosed
+println!("{", 1);
+## format_unopened
+println!("}");
+## format_only_open_at_end
+println!("a{");
+## format_unknown_kind
+println!("{:y}", 1);
+## format_wrong_order
+println!("{:<*5}", 1);
+## format_wrong_order_debug
+println!("{:?5}", 1);
+## format_precision_without_dot
+println!("{:.x.2}", 1.0);
+## format_struct_without_display
+println!("{}", Own::new(1));
+## format_struct_without_debug
+struct A { x: i32 } println!("{:?}", A { x: 1 });
+## format_struct_field_without_debug
+struct A { x: i32 } #[derive(Debug)] struct B { a: Vec<A> } println!("{:?}", B { a: vec![] });
+## format_array_without_display
+println!("{}", [1, 2]);
+## format_unit_display
+println!("{}", ());
+## format_hex_text
+println!("{:x}", "a");
+## format_hex_f64
+println!("{:x}", 1.5);
+## format_hex_char
+println!("{:x}", 'a');
+## format_hex_bool
+println!("{:x}", true);
+## format_binary_string
+println!("{:b}", String::new());
+## format_octal_vector_of_text
+println!("{:o}", vec!["a"][0]);
+## format_format_not_string
+let n: i32 = format!("{}", 1);
+## format_format_for_str
+let s: &str = format!("{}", 1);
+## format_format_missing
+let s = format!("{}{}", 1);
+## format_format_empty
+let s = format!();
+## format_panic_missing
+panic!("{}");
+## format_panic_unused
+panic!("a", 1);
+## format_panic_string
+let s = String::from("a"); panic!(s);
+## format_assert_message_missing
+assert!(true, "{}");
+## format_assert_message_not_literal
+let s = "a"; assert!(true, s);
+## format_assert_eq_message_missing
+assert_eq!(1, 1, "{} {}", 1);
+## format_assert_eq_without_debug
+#[derive(PartialEq)] struct A { x: i32 } assert_eq!(A { x: 1 }, A { x: 1 });
+## format_assert_eq_different_text_kinds
+assert_eq!("a", 'a');
+## format_assert_eq_vector_elements
+assert_eq!(vec![1u8], vec![1i8]);
+## format_print_result_used
+let n: i32 = println!("a");
+## format_eprint_missing
+eprintln!("{}");
+## format_named_moved
+let s = String::new(); gulp(s); println!("{s}");
+## exit_without_argument
+std::process::exit();
+## exit_wrong_type
+std::process::exit(1u8);
+## exit_bool
+std::process::exit(true);
+## exit_two
+std::process::exit(1, 2);
+#! derive_copy_with_string
+#[derive(Clone, Copy)] struct A { s: String }
+#! derive_copy_with_vector
+#[derive(Clone, Copy)] struct A { s: Vec<i32> }
+#! derive_copy_with_nested_owner
+#[derive(Clone)] struct B { s: String } #[derive(Clone, Copy)] struct A { b: B }
+#! derive_clone_missing_inside_vector
+struct B { x: i32 } #[derive(Clone)] struct A { b: Vec<B> }
+#! derive_debug_missing_inside_vector
+struct B { x: i32 } #[derive(Debug)] struct A { b: Vec<B> }
+#! derive_partial_eq_missing_inside_vector
+struct B { x: i32 } #[derive(PartialEq)] struct A { b: Vec<B> }
+#! constant_string
+const S: String = String::from("a");
+#! constant_string_from_text
+const S: String = "a";
+#! constant_text_from_char
+const S: &str = 'a';
+#! constant_char_from_text
+const S: char = "a";
+#! constant_text_plus
+const S: &str = "a" + "b";
+#! constant_vector
+const S: Vec<i32> = vec![1];
+## constant_text_changed
+const S: &str = "a"; S = "b";
+## string_new_argument
+let s = String::new("a");
+## string_from_missing
+let s = String::from();
+## string_from_integer
+let s = String::from(5);
+## string_from_reference_to_integer
+let n = 1; let s = String::from(&n);
+## string_with_capacity_text
+let s = String::with_capacity("a");
+## string_unknown_function
+let s = String::make("a");
+## string_name_as_function
+let s = String("a");
+## vec_unknown_function
+let v: Vec<i32> = Vec::make();
+## vec_with_capacity_i32
+let v: Vec<i32> = Vec::with_capacity(5i32);
+## vec_new_argument
+let v: Vec<i32> = Vec::new(5);
+## vec_macro_semicolon_missing_count
+let v = vec![1; ];
+## vec_macro_two_semicolons
+let v = vec![1; 2; 3];
+## to_string_argument
+let s = 5.to_string(1);
+## to_string_on_vector
+let s = vec![1].to_string();
+## to_string_on_struct
+let s = Own::new(1).to_string();
+## to_string_on_unit
+let s = ().to_string();
+#! macro_ambiguous
+macro_rules! amb { ($($i:ident)* $j:ident) => {1} } fn main(){let _=amb!(a);}
+#! macro_bad_follow
+macro_rules! bad { ($a:expr + $b:expr) => {1} }
+#! macro_duplicate
+macro_rules! bad { ($a:ident $a:ident) => {1} }
+#! macro_empty_plus
+macro_rules! bad { ($($a:expr),+) => {1} } fn main(){let _=bad!();}
+#! macro_unbound_repeat
+macro_rules! bad { ($($a:ident),*) => {$a} } fn main(){let _=bad!(x,y);}
+#! macro_repeat_lengths
+macro_rules! bad { ($($a:ident),*; $($b:ident),*) => {$(let $a=$b;)*} } fn main(){bad!(a,b;c);}
+#! macro_missing_rule
+macro_rules! bad { ($x:ident) => {1} } fn main(){bad!(1);}
+#! macro_recursive
+macro_rules! bad { () => {bad!()} } fn main(){bad!();}
+#! macro_local_capture
+macro_rules! bad { () => {x} } fn main(){let x=3;println!("{}",bad!());}
+#! macro_local_escape
+macro_rules! bad { () => {let x=3;} } fn main(){bad!();println!("{}",x);}

@@ -1,0 +1,136 @@
+// Lifetimes of `dyn` where an impl of the program is asked for something built in, and in the functions of a trait
+rust moved-value | trait T { fn a(&self) -> i32; } impl PartialEq for dyn T { fn eq(&self, o: &dyn T) -> bool { self.a() == o.a() } } struct A(i32); impl T for A { fn a(&self) -> i32 { self.0 } } fn main() { let x: Box<dyn T> = Box::new(A(2)); let y: Box<dyn T> = Box::new(A(2)); println!("{}", x == y); println!("{}", x.a()); }
+moved-value | trait T { fn a(&self) -> i32; } impl PartialEq for dyn T { fn eq(&self, o: &dyn T) -> bool { self.a() == o.a() } } struct A(i32); impl T for A { fn a(&self) -> i32 { self.0 } } fn main() { let x: Box<dyn T> = Box::new(A(2)); let y: Box<dyn T> = Box::new(A(2)); println!("{}", x == y); println!("{}", y.a()); }
+ok | trait T { fn a(&self) -> i32; } impl PartialEq for dyn T { fn eq(&self, o: &dyn T) -> bool { self.a() == o.a() } } struct A(i32); impl T for A { fn a(&self) -> i32 { self.0 } } fn main() { let x: Box<dyn T> = Box::new(A(2)); let y: Box<dyn T> = Box::new(A(2)); println!("{}", &x == &y); println!("{}", y.a()); }
+ok | trait T { fn a(&self) -> i32; } impl PartialEq for dyn T { fn eq(&self, o: &dyn T) -> bool { self.a() == o.a() } } struct A(i32); impl T for A { fn a(&self) -> i32 { self.0 } } fn main() { let x: Vec<Box<dyn T>> = vec![Box::new(A(2))]; let y: Vec<Box<dyn T>> = vec![Box::new(A(2))]; println!("{}", x == y); println!("{}", y[0].a()); }
+moved-value | trait T { fn a(&self) -> i32; } impl PartialEq for dyn T { fn eq(&self, o: &dyn T) -> bool { self.a() == o.a() } } struct A(i32); impl T for A { fn a(&self) -> i32 { self.0 } } fn main() { let x: Vec<Box<dyn T>> = vec![Box::new(A(2))]; let y: Vec<Box<dyn T>> = vec![Box::new(A(2))]; println!("{}", x[0] == y[0]); println!("{}", y[0].a()); }
+ok | trait T { fn a(&self) -> i32; } impl PartialEq for dyn T { fn eq(&self, o: &dyn T) -> bool { self.a() == o.a() } } struct A(i32); impl T for A { fn a(&self) -> i32 { self.0 } } fn main() { let x: Option<Box<dyn T>> = Some(Box::new(A(2))); let y: Option<Box<dyn T>> = Some(Box::new(A(2))); println!("{}", x == y); println!("{}", y.unwrap().a()); }
+bad-derive | trait T { fn a(&self) -> i32; } impl PartialEq for dyn T { fn eq(&self, o: &dyn T) -> bool { self.a() == o.a() } } #[derive(PartialEq)] struct W { b: Box<dyn T> } struct A(i32); impl T for A { fn a(&self) -> i32 { self.0 } } fn main() { let x = W { b: Box::new(A(2)) }; let y = W { b: Box::new(A(2)) }; println!("{}", x == y); println!("{}", y.b.a()); }
+moved-value | trait T { fn a(&self) -> i32; } impl PartialEq for dyn T { fn eq(&self, o: &dyn T) -> bool { self.a() == o.a() } } struct A(i32); impl T for A { fn a(&self) -> i32 { self.0 } } fn main() { let x: Box<dyn T> = Box::new(A(2)); let y: Box<dyn T> = Box::new(A(2)); println!("{}", x != y); println!("{}", y.a()); }
+ok | trait T { fn a(&self) -> i32; } impl PartialEq for dyn T { fn eq(&self, o: &dyn T) -> bool { self.a() == o.a() } } struct A(i32); impl T for A { fn a(&self) -> i32 { self.0 } } fn main() { let x: Box<dyn T> = Box::new(A(2)); println!("{}", x == Box::new(A(2)) as Box<dyn T>); println!("{}", x.a()); }
+rust moved-value | trait T { fn a(&self) -> i32; } impl PartialEq for dyn T { fn eq(&self, o: &dyn T) -> bool { self.a() == o.a() } } struct A(i32); impl T for A { fn a(&self) -> i32 { self.0 } } fn main() { let x: Box<dyn T> = Box::new(A(2)); let y: Box<dyn T> = Box::new(A(2)); let z = &y; println!("{}", x == y); println!("{}", x.a()); }
+moved-value | trait T { fn a(&self) -> i32; } impl PartialEq for dyn T { fn eq(&self, o: &dyn T) -> bool { self.a() == o.a() } } impl PartialOrd for dyn T { fn partial_cmp(&self, o: &dyn T) -> Option<std::cmp::Ordering> { self.a().partial_cmp(&o.a()) } } struct A(i32); impl T for A { fn a(&self) -> i32 { self.0 } } fn main() { let x: Box<dyn T> = Box::new(A(2)); let y: Box<dyn T> = Box::new(A(2)); println!("{}", x < y); println!("{}", y.a()); }
+moved-value | trait T { fn a(&self) -> i32; } impl PartialEq for dyn T { fn eq(&self, o: &dyn T) -> bool { self.a() == o.a() } } struct A(i32); impl T for A { fn a(&self) -> i32 { self.0 } } fn f(x: &Box<dyn T>, y: &Box<dyn T>) -> bool { *x == *y } fn main() { println!("{}", f(&(Box::new(A(2)) as Box<dyn T>), &(Box::new(A(2)) as Box<dyn T>))); }
+ok | trait T { fn a(&self) -> i32; } impl PartialEq for dyn T { fn eq(&self, o: &dyn T) -> bool { self.a() == o.a() } } struct A(i32); impl T for A { fn a(&self) -> i32 { self.0 } } fn f(x: &Box<dyn T>, y: &Box<dyn T>) -> bool { x == y } fn main() { println!("{}", f(&(Box::new(A(2)) as Box<dyn T>), &(Box::new(A(2)) as Box<dyn T>))); }
+missing-trait | fn f() where str: Copy {} fn main() {}
+missing-trait | fn f() where str: Clone {} fn main() {}
+missing-trait | fn f() where [i32]: Clone {} fn main() {}
+missing-trait | fn f() where [i32]: Copy {} fn main() {}
+missing-trait | fn f() where str: Default {} fn main() {}
+ok | fn f() where str: PartialEq {} fn main() {}
+ok | fn f() where str: Ord {} fn main() {}
+ok | fn f() where str: std::hash::Hash {} fn main() {}
+missing-trait | fn f() where [i32]: Default {} fn main() {}
+ok | fn f() where str: std::fmt::Debug {} fn main() {}
+missing-trait | trait S {} fn f() where dyn S: Clone {} fn main() {}
+missing-trait | trait S {} fn f() where dyn S: PartialEq {} fn main() {}
+bad-derive | trait T { fn a(&self) -> i32; } impl PartialEq for dyn T { fn eq(&self, o: &dyn T) -> bool { self.a() == o.a() } } #[derive(PartialEq)] struct W(Box<dyn T>); fn main() { }
+ok | trait T { fn a(&self) -> i32; } impl PartialEq for dyn T { fn eq(&self, o: &dyn T) -> bool { self.a() == o.a() } } #[derive(PartialEq)] enum W { A(Box<dyn T>), B } fn main() { }
+ok | trait T { fn a(&self) -> i32; } impl PartialEq for dyn T { fn eq(&self, o: &dyn T) -> bool { self.a() == o.a() } } #[derive(PartialEq)] enum W { A { x: Box<dyn T>, y: i32 }, B } fn main() { }
+ok | trait T { fn a(&self) -> i32; } impl PartialEq for dyn T { fn eq(&self, o: &dyn T) -> bool { self.a() == o.a() } } #[derive(PartialEq)] struct W(Option<Box<dyn T>>); fn main() { }
+ok | trait T { fn a(&self) -> i32; } impl PartialEq for dyn T { fn eq(&self, o: &dyn T) -> bool { self.a() == o.a() } } #[derive(PartialEq)] struct W((Box<dyn T>, i32)); fn main() { }
+bad-derive | trait T { fn a(&self) -> i32; } impl PartialEq for dyn T { fn eq(&self, o: &dyn T) -> bool { self.a() == o.a() } } #[derive(PartialEq)] struct W<'a>(&'a dyn T); fn main() { }
+bad-derive | trait T { fn a(&self) -> i32; } impl PartialEq for dyn T { fn eq(&self, o: &dyn T) -> bool { self.a() == o.a() } } #[derive(PartialEq)] struct W<'a>(&'a mut dyn T); fn main() { }
+ok | trait T { fn a(&self) -> i32; } impl PartialEq for dyn T { fn eq(&self, o: &dyn T) -> bool { self.a() == o.a() } } impl PartialOrd for dyn T { fn partial_cmp(&self, o: &dyn T) -> Option<std::cmp::Ordering> { self.a().partial_cmp(&o.a()) } } #[derive(PartialOrd)] struct W(Box<dyn T>); impl PartialEq for W { fn eq(&self, o: &W) -> bool { *self.0 == *o.0 } } fn main() { }
+borrowed-too-short | trait T { fn a(&self) -> i32; } impl PartialEq for dyn T { fn eq(&self, o: &dyn T) -> bool { self.a() == o.a() } } fn f(a: &mut dyn T, b: &mut dyn T) -> bool { let x = a == b; x && a.a() == b.a() } fn main() { }
+wrong-lifetime | trait T { fn a(&self) -> i32; } impl PartialEq for dyn T { fn eq(&self, o: &dyn T) -> bool { self.a() == o.a() } } fn f(a: &&mut dyn T, b: &&mut dyn T) -> bool { *a == *b } fn main() { }
+ok | trait T { fn a(&self) -> i32; } impl PartialEq for dyn T { fn eq(&self, o: &dyn T) -> bool { self.a() == o.a() } } fn f(a: &mut Box<dyn T>, b: &mut Box<dyn T>) -> bool { let x = a == b; x && a.a() == b.a() } fn main() { }
+ok | trait T { fn a(&self) -> i32; } impl PartialEq for dyn T { fn eq(&self, o: &dyn T) -> bool { self.a() == o.a() } } fn f(a: &Box<dyn T>, b: &Box<dyn T>) -> bool { let x = a.eq(b); x && a.a() == b.a() } fn main() { }
+wrong-signature | use std::error::Error; use std::fmt; #[derive(Debug)] struct Out; impl fmt::Display for Out { fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result { f.write_str("out") } } impl Error for Out { fn source(&self) -> Option<&(dyn Error + '_)> { None } } fn main() { }
+ok | use std::error::Error; use std::fmt; #[derive(Debug)] struct Out; impl fmt::Display for Out { fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result { f.write_str("out") } } impl Error for Out { fn source(&self) -> Option<&(dyn Error + 'static)> { None } } fn main() { }
+wrong-signature | use std::error::Error; use std::fmt; #[derive(Debug)] struct Out; impl fmt::Display for Out { fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result { f.write_str("out") } } impl Error for Out { fn source(&self) -> Option<&dyn Error> { None } } fn main() { }
+ok | trait D {} trait Q { fn f(&self) -> Option<&(dyn D + '_)>; } impl Q for i32 { fn f(&self) -> Option<&(dyn D + 'static)> { None } } fn main() { }
+ok | trait D {} trait Q { fn f(&self) -> Option<&dyn D>; } impl Q for i32 { fn f(&self) -> Option<&(dyn D + 'static)> { None } } fn main() { }
+ok | trait D {} trait Q { fn f(&self, x: Box<dyn D>); } impl Q for i32 { fn f(&self, x: Box<dyn D + '_>) { } } fn main() { }
+wrong-signature | trait D {} trait Q { fn f(&self, x: Box<dyn D + '_>); } impl Q for i32 { fn f(&self, x: Box<dyn D>) { } } fn main() { }
+ok | trait D {} trait Q { fn f(&self, x: &dyn D); } impl Q for i32 { fn f(&self, x: &dyn D) { } } fn main() { }
+wrong-signature | trait D {} trait Q { fn f(&self, x: &dyn D); } impl Q for i32 { fn f(&self, x: &(dyn D + 'static)) { } } fn main() { }
+ok | trait D {} trait Q { fn f(&self, x: &(dyn D + 'static)); } impl Q for i32 { fn f(&self, x: &dyn D) { } } fn main() { }
+wrong-signature | trait D {} trait Q { fn f(&self, x: &i32) -> Box<dyn D>; } impl Q for i32 { fn f(&self, x: &i32) -> Box<dyn D + '_> { loop {} } } fn main() { }
+ok | trait D {} trait Q { fn f(&self, x: &i32) -> Box<dyn D + '_>; } impl Q for i32 { fn f(&self, x: &i32) -> Box<dyn D> { loop {} } } fn main() { }
+ok | trait D {} trait Q { fn f<'a>(&'a self, x: &'a i32) -> Box<dyn D + 'a>; } impl Q for i32 { fn f<'a>(&'a self, x: &'a i32) -> Box<dyn D + 'a> { loop {} } } fn main() { }
+wrong-signature | trait D {} trait Q { fn f<'a, 'b>(&'a self, x: &'b i32) -> Box<dyn D + 'a>; } impl Q for i32 { fn f<'a, 'b>(&'a self, x: &'b i32) -> Box<dyn D + 'b> { loop {} } } fn main() { }
+ok | trait D {} trait Q { fn f(&self, x: &mut Vec<Box<dyn D + '_>>); } impl Q for i32 { fn f(&self, x: &mut Vec<Box<dyn D + '_>>) { } } fn main() { }
+ok | trait D {} trait Q { fn f(&self, x: &mut Vec<Box<dyn D>>); } impl Q for i32 { fn f(&self, x: &mut Vec<Box<dyn D + '_>>) { } } fn main() { }
+wrong-signature | trait D {} trait Q { fn f(&self, x: &mut Vec<Box<dyn D + '_>>); } impl Q for i32 { fn f(&self, x: &mut Vec<Box<dyn D>>) { } } fn main() { }
+ok | trait D {} struct S<'a>(Box<dyn D + 'a>); trait Q<T> { fn f(&self, x: T); } impl<'a> Q<S<'a>> for i32 { fn f(&self, x: S<'a>) { } } fn main() { }
+ok | trait D {} struct S<'a>(Vec<&'a dyn D>); trait Q { fn f(&mut self, x: Box<dyn D>); } impl<'a> Q for S<'a> { fn f(&mut self, x: Box<dyn D>) { } } fn main() { }
+ok | trait D {} trait Q { type O; fn f(&mut self) -> Self::O; } impl Q for i32 { type O = Box<dyn D>; fn f(&mut self) -> Box<dyn D> { loop {} } } fn main() { }
+wrong-signature | trait D {} trait Q { type O; fn f(&mut self) -> Self::O; } impl Q for i32 { type O = Box<dyn D>; fn f(&mut self) -> Box<dyn D + '_> { loop {} } } fn main() { }
+borrowed-too-short | trait T { fn a(&self) -> i32; } trait Q { fn q(&self) {} } impl Q for dyn T {} fn f(a: &dyn T) { a.q() } fn main() { }
+ok | trait T { fn a(&self) -> i32; } trait Q { fn q(&self) {} } impl Q for dyn T + '_ {} fn f(a: &dyn T) { a.q() } fn main() { }
+ok | trait T { fn a(&self) -> i32; } trait Q { fn q(&self) {} } impl<'a> Q for dyn T + 'a {} fn f(a: &dyn T) { a.q() } fn main() { }
+ok | trait T { fn a(&self) -> i32; } trait Q { fn q(&self) {} } impl Q for &dyn T {} fn f(a: &dyn T) { a.q() } fn main() { }
+ok | trait T { fn a(&self) -> i32; } trait Q { fn q(&self) {} } impl Q for Box<dyn T> {} fn f(a: Box<dyn T>) { a.q() } fn main() { }
+borrowed-too-short | trait T { fn a(&self) -> i32; } trait Q { fn q(&self) {} } impl Q for Box<dyn T> {} fn f<'a>(a: Box<dyn T + 'a>) { a.q() } fn main() { }
+ok | trait T { fn a(&self) -> i32; } trait Q { fn q(&self) {} } impl Q for Box<dyn T + '_> {} fn f<'a>(a: Box<dyn T + 'a>) { a.q() } fn main() { }
+borrowed-too-short | trait T { fn a(&self) -> i32; } trait Q { fn q(&self) {} } impl Q for dyn T {} fn g<X: Q + ?Sized>(x: &X) {} fn f(a: &dyn T) { g(a) } fn main() { }
+borrowed-too-short | trait T { fn a(&self) -> i32; } trait Q { fn q(&self) {} } impl Q for Box<dyn T> {} fn g<X: Q>(x: X) {} fn f<'a>(a: Box<dyn T + 'a>) { g(a) } fn main() { }
+missing-trait | trait T { fn a(&self) -> i32; } trait Q { fn q(&self) {} } impl Q for Box<dyn T> {} fn g<X: Q>(x: &X) {} fn f<'a>(a: &'a i32) where i32: T { let b: Box<dyn T + 'a> = Box::new(*a); g(&b) } fn main() { }
+borrowed-too-short | trait T { fn a(&self) -> i32; } impl PartialEq for dyn T { fn eq(&self, o: &dyn T) -> bool { self.a() == o.a() } } fn g<X: PartialEq + ?Sized>(x: &X, y: &X) {} fn f(a: &dyn T, b: &dyn T) { g(a, b) } fn main() { }
+borrowed-too-short | trait T { fn a(&self) -> i32; } impl PartialEq for dyn T { fn eq(&self, o: &dyn T) -> bool { self.a() == o.a() } } fn f(a: &dyn T, b: &dyn T) { a.eq(b); } fn main() { }
+ok | trait T { fn a(&self) -> i32; } impl PartialEq for dyn T + '_ { fn eq(&self, o: &(dyn T + '_)) -> bool { self.a() == o.a() } } fn f(a: &dyn T, b: &dyn T) -> bool { a == b } fn main() { }
+ok | trait T { fn a(&self) -> i32; } impl<'a> PartialEq for dyn T + 'a { fn eq(&self, o: &(dyn T + 'a)) -> bool { self.a() == o.a() } } fn f(a: &dyn T, b: &dyn T) -> bool { a == b } fn main() { }
+ok | trait T { fn a(&self) -> i32; } impl PartialEq for dyn T + '_ { fn eq(&self, o: &Self) -> bool { self.a() == o.a() } } fn f(a: &dyn T, b: &dyn T) -> bool { a == b } fn main() { }
+borrowed-too-short | trait T { fn a(&self) -> i32; } impl PartialEq for dyn T { fn eq(&self, o: &Self) -> bool { self.a() == o.a() } } fn f(a: &dyn T, b: &dyn T) -> bool { *a == *b } fn main() { }
+ok | trait T { fn a(&self) -> i32; } impl PartialEq for dyn T { fn eq(&self, o: &Self) -> bool { self.a() == o.a() } } fn f(a: &(dyn T + 'static), b: &(dyn T + 'static)) -> bool { *a == *b } fn main() { }
+ok | trait T { fn a(&self) -> i32; } impl T for i32 { fn a(&self) -> i32 { *self } } impl PartialEq for dyn T { fn eq(&self, o: &Self) -> bool { self.a() == o.a() } } fn main() { let (x, y) = (3, 3); let (a, b): (&dyn T, &dyn T) = (&x, &y); println!("{}", a == b); }
+borrowed-too-short | trait T { fn a(&self) -> i32; } impl T for &i32 { fn a(&self) -> i32 { **self } } impl PartialEq for dyn T { fn eq(&self, o: &Self) -> bool { self.a() == o.a() } } fn main() { let (x, y) = (3, 3); let (a, b): (&dyn T, &dyn T) = (&&x, &&y); println!("{}", a == b); }
+borrowed-too-short | trait T { fn a(&self) -> i32; } impl T for &i32 { fn a(&self) -> i32 { **self } } impl PartialEq for dyn T { fn eq(&self, o: &Self) -> bool { self.a() == o.a() } } fn main() { let (x, y) = (3, 3); let (a, b): (Vec<Box<dyn T>>, Vec<Box<dyn T>>) = (vec![Box::new(&x)], vec![Box::new(&y)]); println!("{}", a == b); }
+borrowed-too-short | use std::fmt; trait T { fn a(&self) -> i32; } impl fmt::Debug for dyn T { fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result { write!(f, "T{}", self.a()) } } fn f(a: &dyn T) { println!("{:?}", a) } fn main() { }
+ok | use std::fmt; trait T { fn a(&self) -> i32; } impl fmt::Debug for dyn T + '_ { fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result { write!(f, "T{}", self.a()) } } fn f(a: &dyn T) { println!("{:?}", a) } fn main() { }
+borrowed-too-short | use std::fmt; trait T { fn a(&self) -> i32; } impl fmt::Display for dyn T { fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result { write!(f, "T{}", self.a()) } } fn f(a: &dyn T) { println!("{}", a) } fn main() { }
+borrowed-too-short | use std::fmt; trait T { fn a(&self) -> i32; } impl fmt::Display for dyn T { fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result { write!(f, "T{}", self.a()) } } fn f(a: &dyn T) -> String { a.to_string() } fn main() { }
+ok | use std::fmt; trait T { fn a(&self) -> i32; } impl fmt::Display for dyn T { fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result { write!(f, "T{}", self.a()) } } fn f(a: Box<dyn T>) -> String { format!("{a}") } fn main() { }
+borrowed-too-short | trait T { fn a(&self) -> i32; } impl Clone for Box<dyn T> { fn clone(&self) -> Box<dyn T> { loop {} } } fn f<'a>(a: &Box<dyn T + 'a>) { let b = a.clone(); } fn main() { }
+borrowed-too-short | trait T { fn a(&self) -> i32; } impl Clone for Box<dyn T> { fn clone(&self) -> Box<dyn T> { loop {} } } fn f<'a>(a: &Vec<Box<dyn T + 'a>>) { let b = a.clone(); } fn main() { }
+ok | trait T { fn a(&self) -> i32; } impl Clone for Box<dyn T> { fn clone(&self) -> Box<dyn T> { loop {} } } fn f(a: &Vec<Box<dyn T>>) { let b = a.clone(); } fn main() { }
+ok | trait T { fn a(&self) -> i32; } impl std::ops::Neg for &dyn T { type Output = i32; fn neg(self) -> i32 { 1 } } fn f(a: &dyn T) -> i32 { -a } fn main() { }
+borrowed-too-short | trait T { fn a(&self) -> i32; } impl std::ops::Add for Box<dyn T> { type Output = i32; fn add(self, o: Box<dyn T>) -> i32 { 1 } } fn f<'a>(a: Box<dyn T + 'a>, b: Box<dyn T + 'a>) -> i32 { a + b } fn main() { }
+borrowed-too-short | trait T { fn a(&self) -> i32; } #[derive(Debug)] struct P<'a>(&'a i32); trait Q { fn q(&self) {} } impl Q for P<'static> {} fn f(a: P) { a.q() } fn main() { }
+unsupported | #[derive(Debug)] struct P<'a>(&'a i32); impl PartialEq for P<'static> { fn eq(&self, o: &Self) -> bool { true } } fn f(a: P, b: P) -> bool { a == b } fn main() { }
+unsupported | #[derive(Debug)] struct P<'a>(&'a i32); impl PartialEq for P<'static> { fn eq(&self, o: &Self) -> bool { true } } fn f(a: &[P], b: &[P]) -> bool { a == b } fn main() { }
+unsupported | struct P<'a>(&'a i32); impl std::fmt::Display for P<'static> { fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result { f.write_str("a") } } fn f(a: &P) { println!("{a}") } fn main() { }
+unsupported | struct P<'a>(&'a i32); impl Clone for P<'static> { fn clone(&self) -> Self { P(self.0) } } fn f(a: &Vec<P>) { let b = a.clone(); } fn main() { }
+unsupported | struct P<'a>(&'a i32); impl Clone for P<'static> { fn clone(&self) -> Self { P(self.0) } } fn f(a: &P) { let b = a.clone(); } fn main() { }
+wrong-signature | trait Q<'a> { fn f(&self, x: &mut &'static i32); } impl<'a> Q<'a> for &'a i32 { fn f(&self, x: &mut &'a i32) { } } fn main() { }
+wrong-signature | trait Q { fn f(&self, x: &mut &'static i32); } impl<'a> Q for &'a i32 { fn f(&self, x: &mut &'a i32) { *x = *self; } } fn main() { }
+ok | trait Q { fn f(&self, x: &&'static i32); } impl<'a> Q for &'a i32 { fn f(&self, x: &&'a i32) { } } fn main() { }
+ok | trait Q { fn f(&self, x: &mut &'static i32); } impl Q for i32 { fn f(&self, x: &mut &i32) { } } fn main() { }
+ok | trait Q { fn f<'p, 'q>(&self, x: &mut &'p i32, y: &mut &'q i32); } impl Q for i32 { fn f<'p, 'q>(&self, x: &mut &'p i32, y: &mut &'q i32) { } } fn main() { }
+wrong-signature | trait Q { fn f(&self, x: &mut &i32, y: &mut &i32); } impl Q for i32 { fn f<'p>(&self, x: &mut &'p i32, y: &mut &'p i32) { *x = *y; } } fn main() { }
+wrong-signature | trait Q { fn f(&self, x: &mut &i32, y: &i32); } impl Q for i32 { fn f<'p>(&self, x: &mut &'p i32, y: &'p i32) { *x = y; } } fn main() { }
+ok | trait Q { fn f(&self, x: &i32, y: &i32); } impl Q for i32 { fn f<'p>(&self, x: &'p i32, y: &'p i32) { } } fn main() { }
+ok | trait Q { fn f<'p>(&self, x: &mut &'p i32, y: &'p i32); } impl Q for i32 { fn f<'p>(&self, x: &mut &'p i32, y: &'p i32) { *x = y; } } fn main() { }
+ok | trait Q { fn f<'p>(&self, x: &mut &'p i32, y: &'p i32); } impl Q for i32 { fn f(&self, x: &mut &i32, y: &i32) { } } fn main() { }
+ok | trait Q { fn f<'p>(&self, x: &'p mut &'static i32) -> &'p mut &'static i32; } impl Q for i32 { fn f<'p>(&self, x: &'p mut &'static i32) -> &'p mut &'static i32 { x } } fn main() { }
+wrong-signature | trait Q { fn f<'p>(&self, x: &'p mut &'static i32) -> &'p mut &'p i32; } impl Q for i32 { fn f<'p>(&self, x: &'p mut &'static i32) -> &'p mut &'static i32 { x } } fn main() { }
+ok | trait Q { fn f<'p>(&self, x: &'p i32) -> Vec<&'p i32>; } impl Q for i32 { fn f<'p>(&self, x: &'p i32) -> Vec<&'static i32> { vec![] } } fn main() { }
+ok | struct S<'a>(&'a i32); trait Q { fn f(&self, x: &i32) -> S<'_>; } impl Q for i32 { fn f(&self, x: &i32) -> S<'_> { S(self) } } fn main() { }
+ok | struct S<'a>(&'a i32); trait Q { fn f(&self, x: S<'static>); } impl Q for i32 { fn f(&self, x: S) { } } fn main() { }
+rust wrong-signature | struct S<'a>(&'a i32); trait Q { fn f(&self, x: S, y: S); } impl Q for i32 { fn f<'a>(&self, x: S<'a>, y: S<'a>) { } } fn main() { }
+ok | trait Q { fn f(&self, x: &mut dyn Fn(&i32) -> i32); } impl Q for i32 { fn f(&self, x: &mut dyn Fn(&i32) -> i32) { } } fn main() { }
+ok | trait Q { fn f(&self, x: Box<dyn Fn(&i32) -> i32>); } impl Q for i32 { fn f(&self, x: Box<dyn Fn(&i32) -> i32 + '_>) { } } fn main() { }
+wrong-signature | trait Q { fn f(&self, x: Box<dyn Fn(&i32) -> i32 + '_>); } impl Q for i32 { fn f(&self, x: Box<dyn Fn(&i32) -> i32>) { } } fn main() { }
+ok | trait Q { fn f<'a>(&self, x: &'a i32, g: &dyn Fn(&'a i32)); } impl Q for i32 { fn f<'a>(&self, x: &'a i32, g: &dyn Fn(&'a i32)) { g(x) } } fn main() { }
+wrong-signature | trait Q { fn f<'a>(&self, x: &'a i32, g: &dyn Fn(&'static i32)); } impl Q for i32 { fn f<'a>(&self, x: &'a i32, g: &dyn Fn(&'a i32)) { g(x) } } fn main() { }
+wrong-signature | trait Q { fn f<'a>(&self, x: &'a i32, g: fn(&'static i32)); } impl Q for i32 { fn f<'a>(&self, x: &'a i32, g: fn(&'a i32)) { g(x) } } fn main() { }
+ok | trait Q { fn f<'a>(&self, x: &'a i32, g: fn(&'a i32)); } impl Q for i32 { fn f<'a>(&self, x: &'a i32, g: fn(&'a i32)) { g(x) } } fn main() { }
+wrong-signature | trait D<T> {} trait Q { fn f<'a>(&self, x: &'a i32, g: &dyn D<&'static i32>); } impl Q for i32 { fn f<'a>(&self, x: &'a i32, g: &dyn D<&'a i32>) { } } fn main() { }
+ok | trait D<T> {} trait Q { fn f<'a>(&self, x: &'a i32, g: &dyn D<&'a i32>); } impl Q for i32 { fn f<'a>(&self, x: &'a i32, g: &dyn D<&'a i32>) { } } fn main() { }
+ok | trait Q { fn f(&self, x: &mut Vec<&str>, y: &mut Option<&str>); } impl Q for i32 { fn f(&self, x: &mut Vec<&str>, y: &mut Option<&str>) { } } fn main() { }
+ok | trait Q { type T; fn f(&mut self) -> Option<Self::T>; } struct S<'a> { v: &'a [i32] } impl<'a> Q for S<'a> { type T = &'a i32; fn f(&mut self) -> Option<&'a i32> { None } } fn main() { }
+wrong-signature | trait Q { type T; fn f(&mut self) -> Option<Self::T>; } struct S<'a> { v: &'a [i32] } impl<'a> Q for S<'a> { type T = &'a i32; fn f(&mut self) -> Option<&i32> { None } } fn main() { }
+ok | struct S<'a> { v: &'a mut Vec<i32> } impl<'a> Iterator for S<'a> { type Item = i32; fn next(&mut self) -> Option<i32> { self.v.pop() } } impl<'a> std::ops::Index<usize> for S<'a> { type Output = i32; fn index(&self, i: usize) -> &i32 { &self.v[i] } } impl std::ops::AddAssign<&S<'_>> for S<'_> { fn add_assign(&mut self, o: &S<'_>) { self.v.push(o.v[0]) } } fn main() { }
+ok | use std::collections::HashMap; trait V { fn go<'a>(&mut self, m: &mut HashMap<&'a str, Vec<&'a str>>, s: &'a str) -> Option<&'a str>; } impl V for i32 { fn go<'a>(&mut self, m: &mut HashMap<&'a str, Vec<&'a str>>, s: &'a str) -> Option<&'a str> { m.entry(s).or_default().push(s); None } } fn main() { }
+borrowed-too-short | trait D {} #[derive(PartialEq)] struct W<X> { x: X } impl PartialEq for dyn D { fn eq(&self, o: &dyn D) -> bool { true } } fn f(a: W<&dyn D>, b: W<&dyn D>) -> bool { a == b } fn main() {}
+ok | trait D {} #[derive(PartialEq)] struct W<X> { x: X } impl PartialEq for dyn D { fn eq(&self, o: &dyn D) -> bool { true } } fn f(a: W<Box<dyn D>>, b: W<Box<dyn D>>) -> bool { a == b } fn main() {}
+ok | trait D {} impl PartialEq for dyn D { fn eq(&self, o: &dyn D) -> bool { true } } fn f(a: Vec<Box<dyn D>>, b: &[Box<dyn D>]) -> bool { a == b && a.contains(&b[0]) } fn main() {}
+borrowed-too-short | trait D {} impl PartialEq for dyn D { fn eq(&self, o: &dyn D) -> bool { true } } fn f<'a>(a: Vec<Box<dyn D + 'a>>, b: &[Box<dyn D + 'a>]) -> bool { a.contains(&b[0]) } fn main() {}
+borrowed-too-short | trait D {} impl PartialEq for dyn D { fn eq(&self, o: &dyn D) -> bool { true } } fn f<'a>(a: &[&'a dyn D], b: &'a dyn D) -> bool { a.contains(&b) } fn main() {}
+ok | trait D {} impl PartialEq for dyn D { fn eq(&self, o: &dyn D) -> bool { true } } fn f<'a>(a: &[&'a dyn D], b: &'a dyn D) -> usize { a.len() } fn main() {}
+borrowed-too-short | trait D {} impl std::fmt::Debug for dyn D { fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result { Ok(()) } } fn f(a: &dyn D) { dbg!(a); } fn main() {}
+borrowed-too-short | trait D {} impl std::fmt::Debug for dyn D { fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result { Ok(()) } } fn f<'a>(a: Result<i32, &'a dyn D>) { a.unwrap(); } fn main() {}
+borrowed-too-short | trait D {} impl std::fmt::Debug for dyn D { fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result { Ok(()) } } impl PartialEq for dyn D { fn eq(&self, o: &dyn D) -> bool { true } } fn f<'a>(a: &'a dyn D) { assert_eq!(a, a); } fn main() {}
+bad-derive | trait D {} impl std::fmt::Debug for dyn D { fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result { Ok(()) } } #[derive(Debug)] struct S<'a> { a: &'a dyn D } fn main() {}
+rust bad-derive | trait D {} impl std::fmt::Debug for dyn D + '_ { fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result { Ok(()) } } #[derive(Debug)] struct S<'a> { a: &'a dyn D } fn main() {}

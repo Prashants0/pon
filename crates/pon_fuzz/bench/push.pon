@@ -1,0 +1,27 @@
+// Growing vectors by one element at a time, then reading them.
+fn fill(n: usize, seed: u32) -> Vec<u32> {
+    let mut v = Vec::new();
+    let mut x = seed;
+    for i in 0..n {
+        x = x.wrapping_mul(1664525).wrapping_add(1013904223);
+        v.push(x >> 8);
+    }
+    v
+}
+
+fn sum(v: &[u32]) -> u64 {
+    let mut total = 0;
+    for x in v {
+        total += *x as u64;
+    }
+    total
+}
+
+fn main() {
+    let mut total = 0u64;
+    for round in 0..50 {
+        let v = fill(1_000_000 - round, round as u32);
+        total += sum(&v) + v[round * 1000] as u64;
+    }
+    println!("{}", total);
+}

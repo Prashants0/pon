@@ -1,0 +1,293 @@
+// References that are kept, passed on, changed and returned, with the declarations of
+// `kept_prelude.txt`. See verdicts.rs for the format.
+ok | fn f(a: &mut i32) { let b: &mut i32 = a; *b = 1; *a = 2; }
+use-after-move | fn f(a: &mut i32) { let b = a; *b = 1; *a = 2; }
+ok | fn f(a: &mut i32) { let b: &mut i32 = { a }; *b = 1; *a = 2; }
+ok | fn f(a: &mut i32) { let b: &mut i32 = if true { a } else { panic!() }; *b = 1; *a = 2; }
+use-after-move | fn f(a: &mut i32, c: &mut i32) { let b = if true { a } else { c }; *b = 1; *c = 2; }
+use-after-move | fn f(a: &mut i32, c: &mut i32) { let b = if true { a } else { c }; *b = 1; *a = 2; }
+use-after-move | fn f(a: &mut i32) { let b; b = a; *b = 1; *a = 2; }
+ok | fn f(a: &mut i32) { let b: &mut i32; b = a; *b = 1; *a = 2; }
+ok | fn f(a: &mut i32, c: &mut i32) { let mut b = c; b = a; *b = 1; *a = 2; }
+ok | fn f(a: &mut i32) -> &mut i32 { if *a > 1 { return a; } *a = 2; a }
+ok | fn f(a: &mut i32) { let b: &mut i32 = loop { break a; }; *b = 1; *a = 2; }
+borrowed-too-short | fn f(mut a: &i32) { let x = 1; a = &x; println!("{:?}", a); }
+wrong-lifetime | fn f(mut a: &i32, b: &i32) { a = b; println!("{:?}", a); }
+ok | fn f<'a>(mut a: &'a i32, b: &'a i32) { a = b; println!("{:?}", a); }
+ok | fn f(mut a: &str) { a = a.trim(); a = &a[1..]; println!("{:?}", a); }
+ok | fn f(v: &mut Vec<i32>) -> &mut i32 { if v.len() > 3 { return &mut v[0]; } v.push(1); &mut v[1] }
+borrow-conflict | fn f(v: &mut Vec<i32>) -> &mut i32 { let r = &mut v[0]; if *r > 3 { return r; } v.push(1); &mut v[1] }
+ok | fn f() { let r = &mk(); println!("{:?}", r); }
+borrowed-too-short | fn f() { let r = mk().trim(); println!("{:?}", r); }
+ok | fn f() { let r = &mk()[..]; println!("{:?}", r); }
+rust unsupported | fn f() { let r = if true { &mk() } else { &mk() }; println!("{:?}", r); }
+ok | fn f() { let r = { let y = 1; println!("{:?}", y); &mk() }; println!("{:?}", r); }
+ok | fn f() { let r = { &mk()[..] }; println!("{:?}", r); }
+borrowed-too-short | fn f() { let r; r = &mk(); println!("{:?}", r); }
+ok | fn f() { let r = id(&5); println!("{:?}", r); }
+ok | fn f() { let r = id(&(5+1)); println!("{:?}", r); }
+ok | fn f() { let r; { r = &5; } println!("{:?}", r); }
+ok | fn f() { let r = id(&-5); println!("{:?}", r); }
+ok | fn f() -> &'static [i32] { &[1,2] }
+ok | fn f(a: &i32) -> &i32 { &5 }
+ok | fn f<'a>() -> &'a str { "x" }
+missing-lifetime | fn f<'a>(a: &'a str, b: &'a str) -> &str { a }
+ok | fn f(a: &'static str) -> &str { a }
+missing-lifetime | fn f(a: &'static str, b: &i32) -> &str { a }
+wrong-lifetime | fn f(a: &str) -> &'static str { a }
+ok | fn f<'a>(a: &str) {}
+unknown-lifetime | fn f(a: &'b str) {}
+ok | fn f<'a>(a: &'a str) { let b: &'a str = a; println!("{:?}", b) }
+ok | fn f(r: &[i32]) { let mut r = r; let z = [1]; let i = r[{ r = &z; 0 }]; println!("{:?}", i); }
+ok | fn f(r: &Vec<i32>) { let mut r = r; let z = vec![1]; let i = r[{ r = &z; 0 }]; println!("{:?}", i); }
+ok | fn f() { let mut p = P{x:1,s:mk(),v:vec![]}; let a = &p.x; p.s.push('a'); println!("{:?}", a); }
+ok | fn f() { let mut p = P{x:1,s:mk(),v:vec![]}; let a = &mut p.v; p.s.push('a'); a.push(1); }
+assign-while-borrowed | fn f() { let mut a = [1,2]; let r = &a[0]; a[1] = 3; println!("{:?}", r); }
+borrow-conflict | fn f() { let mut a = [1,2]; let r = &mut a[0]; let i = 1; let y = a[i]; *r = y; }
+ok | fn f() { let mut v = vec![1]; let r = &v; v.push(r.len() as i32); }
+borrow-conflict | fn f() { let mut v = vec![1]; let r = &v; v.push(1); println!("{:?}", r); }
+ok | fn f() { let mut x = 1; let r = &mut x; let s = &*r; println!("{:?}", s); *r = 2; x = 3; }
+assign-while-borrowed | fn f() { let mut x = 1; let r = &mut x; let s = &*r; *r = 2; println!("{:?}", s); }
+ok | fn f() { let mut x = 1; let mut y = 2; let mut r = &mut x; let s = &mut *r; r = &mut y; *s = 1; *r = 2; }
+ok | fn f() { let mut x = 1; let mut r = &x; println!("{:?}", r); let y = 2; r = &y; x = 5; println!("{:?}", r); }
+ok | fn f() { let mut x = 1; let r = &x; if x > 0 { x = 2; return; } println!("{:?}", r); }
+ok | fn f() { let s = "a"; let x = &s; let t; { let q = mk(); let w: &str = &q; let y = &w; t = *y; } println!("{:?}", x); }
+ok | fn f() { let x = mk(); let t; { let w: &str = &x; let y = &w; t = *y; } println!("{:?}", t); }
+ok | fn f() { let mut v = vec!["a"]; let mut b = ""; for x in v.iter() { b = *x; } v.push("c"); println!("{:?}", b); }
+ok | fn f() { let mut v = vec![1]; for x in &mut v { *x = 1; if *x > 0 { v.push(2); break; } } }
+ok | fn f() { let mut v = vec![1]; for x in &v { if *x > 0 { v.push(2); break; } } }
+ok | fn f() { let mut v = vec![1]; for x in &v { if *x > 0 { v.push(*x); break; } } }
+use-after-move | fn f(a: &mut i32) { let c = a; let d = &a; }
+ok | fn f() -> i32 { let mut x = 1; add(&mut x, if true { return x } else { 1 }) }
+borrow-conflict | fn f() { let mut v = vec![1]; v[v.len()-1] = 2; }
+ok | fn f() { let mut v = vec![1]; let i = v[v.len()-1]; }
+borrow-conflict | fn f() { let mut v = vec![vec![1]]; v[0][v.len()-1] = 2; }
+assign-while-borrowed | fn f() { let mut x = 1; let r = &x; let y = r + { x = 2; 1 }; }
+ok | fn f() { let mut x = 1; let r = &x; let y = *r + { x = 2; 1 }; }
+assign-while-borrowed | fn f() { let x = 1; let z = 2; let mut r = &x; let y = r == { r = &z; r }; }
+borrow-conflict | fn f() { let mut x = 1; let z = &mut x; let w = &mut *z; let q = z; *w = 1; }
+ok | fn f() { let mut x = 1; let z = &mut x; let w = &*z; let q = &*z; println!("{:?}", w); println!("{:?}", q); println!("{:?}", z); }
+ok | fn f(c: bool) { let mut x = 1; let r; if c { r = &mut x; } else { return; } *r = 1; x = 2; }
+ok | fn f() { let mut x = 1; let mut r = &mut x; loop { let s = &mut *r; *s = 1; r = s; if *r > 1 { break } } }
+ok | fn f() { let mut x = 1; loop { let r = &mut x; *r = 1; } }
+ok | fn f(p: &mut P) { let a = &mut p.x; let b = &mut p.v; *a = 1; b.push(1); }
+ok | fn f(p: &mut P) -> &i32 { p.x = 2; &p.x }
+ok | fn f(p: &P) -> &P { let q = p; q }
+ok | fn f(p: &mut P) -> &mut Vec<i32> { let q = p; let w = &mut *q; &mut w.v }
+ok | fn f(p: &mut P) -> &mut Vec<i32> { let q = &mut *p; q.x = 1; &mut q.v }
+ok | fn f(p: &mut P) { let q: &P = p; println!("{:?}", q); p.x = 1; }
+assign-while-borrowed | fn f(p: &mut P) { let q: &P = p; p.x = 1; println!("{:?}", q); }
+ok | fn f(p: &mut P) { let q = &p.x; let r = *q; p.x = 1; println!("{:?}", r); }
+ok | fn f(mut p: P) { let a = &p.v; let b = p.s; println!("{:?}", a); }
+borrow-conflict | fn f(mut p: P) { let a = &p.v; let b = p; println!("{:?}", a); }
+ok | fn f(mut p: P) { let a = &p.v; let b = p; }
+ok | fn f(a: &mut i32) { let c; { c = &*a; } *a = 1; }
+ok | fn f(a: &mut i32) { let c; { let b = a; c = &*b; } println!("{:?}", c); }
+ok | fn f(a: &mut i32) { let c; { let b = &mut *a; c = &mut *b; } println!("{:?}", c); }
+borrow-conflict | fn f() { let s = mk(); let t: &str = &s; let k = s; println!("{:?}", t); }
+ok | fn f() { let s = mk(); let t: &str = &s; let k = s; }
+assign-while-borrowed | fn f() { let mut s = mk(); let t = s.as_str(); s = mk(); println!("{:?}", t); }
+ok | fn f() { let mut s = mk(); let mut t = s.as_str(); println!("{:?}", t); s = mk(); t = "a"; println!("{:?}", t); }
+ok | fn f() { let mut s = mk(); let mut t = s.as_str(); s = mk(); t = &s; println!("{:?}", t); }
+ok | fn f() { let mut s = mk(); let t = &mut s; t.push('a'); let k = &mut *t; k.push('b'); t.push('c'); s.push('d'); }
+ok | fn f() { let c = { let s = mk(); s.trim().len() }; }
+ok | fn f() -> usize { let s = mk(); s.trim().len() }
+borrowed-too-short | fn f() { let c = { let s = mk(); s.trim() }; }
+borrowed-too-short | fn f() { let c = { let s = mk(); s.trim() }; println!("{:?}", c) }
+ok | fn f() { let x; let y = 1; x = &y; println!("{:?}", x); }
+ok | fn f() { let x; let y = 1; x = &y; }
+ok | fn f() { let mut a = [1,2,3]; for x in a.iter_mut() { *x += 1; } let r = &a[1..]; println!("{:?}", r); }
+ok | fn f() { let mut a = [1,2,3]; let mut k = &0; for x in a.iter() { k = x; } a[0] = 2; }
+assign-while-borrowed | fn f() { let mut a = [1,2,3]; let mut k = &0; for x in a.iter() { k = x; } a[0] = 2; println!("{:?}", k); }
+ok | fn f(p: &mut P) { let v = &mut p.v; for x in v { *x = 1; } }
+use-after-move | fn f(p: &mut P) { let v = &mut p.v; for x in v { *x = 1; } v.push(1); }
+ok | fn f(p: &mut P) { let v = &mut p.v; for x in v.iter_mut() { *x = 1; } v.push(1); }
+ok | fn f() { let mut x = 5; let y = &mut x; let z: &i32 = y; println!("{:?}", z); *y = 1; }
+assign-while-borrowed | fn f() { let mut x = 5; let y = &mut x; let z: &i32 = y; *y = 1; println!("{:?}", z); }
+wrong-lifetime | fn f<'a>(a: &'a str, b: &str) -> &'a str { b }
+wrong-lifetime | fn f<'a,'b>(a: &'a str, b: &'b str) -> &'a str { let mut r = a; r = b; r }
+wrong-lifetime | fn f<'a,'b>(a: &'a str, b: &'b str) -> &'a str { let mut r = b; r = a; r }
+wrong-lifetime | fn f<'a,'b>(a: &'a str, b: &'b str) -> &'a str { let mut r = b; println!("{:?}", r); r = a; r }
+ok | fn f() { let mut x = 1; let r = &x; x = *r; println!("{:?}", x); }
+ok | fn f() { let mut x = 1; let r = &x; x += *r; println!("{:?}", x); }
+ok | fn f() { let mut x = 1; let r = &x; x = *r + 1; println!("{:?}", x); }
+ok | fn f() { let mut x = 1; let r = &x; x = -*r; println!("{:?}", x); }
+ok | fn f() { let mut x = 1; let r = &x; x = *id(r); println!("{:?}", x); }
+ok | fn f() { let mut x = 1; let r = &x; x = { *r }; println!("{:?}", x); }
+ok | fn f() { let mut p = mkp(); let r = &p; p.x = r.x; println!("{:?}", p); }
+ok | fn f() { let mut p = [1,2]; let r = &p; p[0] = r[1]; println!("{:?}", p); }
+ok | fn f() { let mut p = vec![1,2]; let r = &p; p[0] = r[1]; println!("{:?}", p); }
+ok | fn f() { let mut p = vec![1,2]; let r = &mut p; let k = r[0]; p[0] = k; println!("{:?}", p); }
+ok | fn f() { let mut t = "a"; let s = mk(); let m = &mut t; *m = s.trim(); println!("{:?}", t); }
+borrowed-too-short | fn f() { let mut t = "a"; { let s = mk(); let m = &mut t; *m = s.trim(); } println!("{:?}", t); }
+ok | fn f() { let r; { r = &(5+1); } println!("{:?}", r); }
+ok | fn f() { let r; { r = &[1,2]; } println!("{:?}", r); }
+ok | fn f() { let r: &[i32]; { r = &[1,2,3]; } println!("{:?}", r); }
+ok | fn f() { let r; { r = &(5/2); } println!("{:?}", r); }
+ok | fn f() { let r; { r = &(5 as i64); } println!("{:?}", r); }
+ok | fn f() { let r; { r = &!5; } println!("{:?}", r); }
+ok | fn f() { let r; { r = &(1 < 2); } println!("{:?}", r); }
+ok | fn f() { let r; { r = &i32::MAX; } println!("{:?}", r); }
+borrowed-too-short | fn f() { let x = 1; let r; { r = &(x+1); } println!("{:?}", r); }
+ok | fn f() { let mut a = [1,2]; let r = &mut a; for x in r.iter_mut() { *x += 1; } r[0] = 1; println!("{:?}", a); }
+ok | fn f() { let mut v = vec![1]; for x in v.iter() { if *x == 1 { v.push(1); break; } } }
+borrow-conflict | fn f() { let mut v = vec![1]; for x in v.iter() { v.push(1); println!("{:?}", x); break; } }
+ok | fn f() { let mut v = vec![1]; for x in v.iter() { v.push(1); break; } }
+ok | fn f(a: &mut i32) { let b = &mut *a; *b = 1; *a = 2; }
+ok | fn f(a: &mut i32) { let b = a; *b = 1; }
+borrow-conflict | fn f(a: &mut Vec<i32>) { let b = &a[0]; let c = &mut a[1]; *c = *b; }
+ok | fn f() { let mut v = vec![1]; let n = &v; let k = v.len() + n.len(); v.push(k as i32); }
+rust unsupported | fn f(c: bool) { let s = mk(); let t = if c { &mk() } else { &s }; println!("{:?}", t); }
+rust unsupported | fn f(c: bool) { let s = mk(); let t: &str = if c { &mk() } else { &s }; println!("{:?}", t); }
+borrowed-too-short | fn f(c: bool) { let s = mk(); let t = if c { mk().as_str() } else { &s }; println!("{:?}", t); }
+ok | fn f() { let mut s = mk(); let t = s.as_str(); s = t.to_string(); println!("{:?}", s); }
+ok | fn f() { let mut s = mk(); let t = s.as_str(); s = String::from(t); println!("{:?}", s); }
+ok | fn f() { let mut x = 1; let mut y = 2; let mut r = &mut x; *r = 1; r = &mut y; x = 5; *r = 2; println!("{:?}", x); }
+ok | fn f() { let mut x = 1; let r = &mut x; let q = &*r; let z = *q; *r = z; }
+assign-while-borrowed | fn f() { let mut x = 1; let r = &mut x; let q = &*r; *r = 1; println!("{:?}", q); }
+ok | fn f() { let mut x = 1; let r = &mut x; let q = &*r; println!("{:?}", *r); println!("{:?}", q); }
+borrowed-too-short | fn f(mut a: &'static str) { let s = mk(); a = s.as_str(); }
+borrowed-too-short | fn f() { let s = mk(); let a: &'static str = s.as_str(); }
+borrowed-too-short | fn f() { let s = mk(); let a: &'static str; a = s.as_str(); }
+ok | fn f() { let a: &'static str = "x"; let s = mk(); let mut b = a; b = &s; println!("{:?}", b); }
+ok | fn f(p: &P) -> &str { let t = p.s.trim(); t }
+ok | fn f(p: &mut P) -> &mut Vec<i32> { p.x = 1; let r = &mut p.v; r.push(1); r }
+ok | fn f(p: &mut P) -> &mut i32 { if p.x == 1 { return &mut p.x; } &mut p.v[0] }
+ok | fn f(p: &mut Vec<i32>) -> &mut i32 { if p.len() == 1 { return &mut p[0]; } p.push(1); &mut p[1] }
+borrow-conflict | fn f(p: &mut Vec<i32>) -> &mut i32 { let r = &mut p[0]; if *r == 1 { return r; } p.push(1); &mut p[1] }
+borrow-conflict | fn f() { let mut v = vec![1, 2]; let r = &mut v; v.push({ r.push(1); 2 }); }
+borrow-conflict | fn f() { let mut s = mk(); let r = &mut s; s.push({ r.push('a'); 'b' }); }
+ok | fn f() { let mut s = mk(); let r = &s; s.push({ println!("{r}"); 'b' }); }
+borrow-conflict | fn f() { let mut s = mk(); let r = &s; add2(&mut s, r); } fn add2(a: &mut String, b: &str) {}
+assign-while-borrowed | fn f() { let mut x = 1; let mut y = 2; let mut a = &x; let mut b = &y; for i in 0..3 { let t = a; a = b; b = t; } y = 3; println!("{a}"); }
+assign-while-borrowed | fn f() { let mut x = 1; let y = 2; let mut a = &y; let mut b = &y; for i in 0..3 { a = b; x = 2; b = &x; } println!("{a}"); }
+ok | fn f() { let mut x = 1; let y = 2; let mut a = &y; let mut b = &y; for i in 0..3 { a = b; b = &x; } println!("{a}"); x = 2; }
+borrowed-too-short | fn f() { let mut r = &0; for i in 0..3 { let k = i; r = &k; } println!("{r}"); }
+ok | fn f() { let mut r = &0; for i in 0..3 { let k = i; r = &k; println!("{r}"); } }
+borrowed-too-short | fn f() { let r = loop { let k = 5; break &k; }; println!("{r}"); }
+ok | fn f() { let r = loop { let k = 5; if true { continue; } break &5; }; println!("{r}"); }
+ok | fn f() { let mut v = vec![1]; let r = &mut v; for x in r.iter() { println!("{x}"); } r.push(1); v.push(2); }
+ok | fn f(v: &mut Vec<i32>) { for x in v.iter_mut() { let r = x; *r += 1; } v.push(1); }
+ok | fn f(v: &mut Vec<String>) { let mut last = ""; for x in v.iter() { last = x; } println!("{last}"); v.push(mk()); }
+borrow-conflict | fn f(v: &mut Vec<String>) { let mut last = ""; for x in v.iter() { last = x; } v.push(mk()); println!("{last}"); }
+ok | fn f(t: &str) -> &str { let mut last = ""; for x in t.split(' ') { last = x; } last }
+ok | fn f(t: &str) -> String { let mut last = ""; let u = t.to_string(); for x in u.split(' ') { last = x; } last.to_string() }
+returns-local-reference | fn f(t: &str) -> &str { let mut last = ""; let u = t.to_string(); for x in u.split(' ') { last = x; } last }
+assign-while-borrowed | fn f() { let mut p = mkp(); let n = p.name(); p.x = 2; println!("{n}"); }
+ok | fn f() { let mut p = mkp(); let n = &p.s; p.x = 2; println!("{n}"); }
+ok | fn f() { let mut p = mkp(); let l = p.list(); l.push(1); let n = p.name(); println!("{n}"); }
+borrow-conflict | fn f() { let mut p = mkp(); let l = p.list(); let n = p.name(); l.push(1); println!("{n}"); }
+ok | fn f() { let mut p = mkp(); let t = mk(); let r = p.or(&t); p.x = 1; println!("{r}"); }
+borrowed-too-short | fn f() { let mut p = mkp(); let r; { let t = mk(); r = p.or(&t); } println!("{r}"); }
+borrow-conflict | fn f() { let mut p = mkp(); p.list().push(p.x); }
+ok | fn f() { let mut p = mkp(); let n = p.len(); p.list().push(n as i32); }
+ok | fn f() { let mut p = mkp(); let k = p.name().len(); p.x = 3; println!("{k}"); }
+ok | fn f() { let mut p = mkp(); let r = &mut p; let q = &mut r.v; r.x = 2; q.push(1); r.s.push('a'); p.x = 1; }
+borrow-conflict | fn f() { let mut p = mkp(); let r = &mut p; let q = &mut r.v; r.v.push(2); q.push(1); }
+assign-while-borrowed | fn f() { let mut p = mkp(); let q = &p.v; p = mkp(); println!("{q:?}"); }
+ok | fn f() { let mut p = mkp(); let q = &p.v; let r = p.s; println!("{q:?}{r}"); }
+ok | fn f() { let r = two(&mk(), "a").len(); println!("{r}"); }
+borrowed-too-short | fn f() { let r = two(&mk(), "a"); println!("{r}"); }
+ok | fn f() { let r = two(&mk(), "a"); }
+ok | fn f() { println!("{}", two(&mk(), "a")); }
+ok | fn f() { let s = mk(); let r = part(part(&s).trim()); eat(s); }
+borrow-conflict | fn f() { let s = mk(); let r = part(part(&s).trim()); eat(s); println!("{r}"); }
+ok | fn f() { let mut s = mk(); let r = part(&s).to_string(); s.push('a'); println!("{r}"); }
+ok | fn f(b: bool) { let s = mk(); let r; if b { r = s.trim(); } else { r = "a"; } println!("{r}"); eat(s); }
+uninitialised | fn f(b: bool) { let s = mk(); let r: &str; if b { r = s.trim(); } println!("{r}"); }
+missing-mut | fn f(b: bool) { let s = mk(); let r = "b"; r = s.trim(); }
+missing-mut | fn f(a: &i32) { a = &1; }
+use-after-move | fn f() { let mut x = 1; let r = &mut x; let q = r; *r = 2; *q = 1; }
+ok | fn f() { let mut x = 1; let r = &mut x; add(r, 1); add(r, 2); *r = 1; }
+borrow-conflict | fn f() { let mut x = 1; let r = &mut x; let q: &mut i32 = r; add(r, 2); *q = 1; }
+ok | fn f() { let mut x = 1; let r = &mut x; let q = idm(r); *q = 1; *r = 2; }
+assign-while-borrowed | fn f() { let mut x = 1; let r = &mut x; let q = idm(r); *r = 2; *q = 1; }
+ok | fn f() { let mut x = 1; let r = &mut x; let q = id(r); println!("{r} {q}"); }
+borrow-conflict | fn f() { let mut x = 1; let r = &x; add(&mut x, *r); }
+borrow-conflict | fn f() { let mut x = 1; let r = &x; let q = add(&mut x, 2); println!("{q}"); println!("{r}"); }
+ok | fn f() { let r = &mut 5; *r = 1; }
+borrowed-too-short | fn f() { let r; r = &mut 5; *r = 1; }
+ok | fn f() { let r = &mut mkp().x; *r = 1; }
+ok | fn f() { let r = &mkp().v[0]; println!("{r}"); }
+ok | fn f() { let r = mkp().name().len(); let q = mkp().list().len(); }
+borrowed-too-short | fn f() { let r = mkp().list(); r.push(1); }
+ok | fn f() -> &'static str { let r = "a"; r }
+returns-local-reference | fn f() -> &'static str { let s = mk(); part(&s) }
+returns-local-reference | fn f<'a>(a: &'a str) -> &'a str { let s = mk(); two(a, &s) }
+ok | fn f<'a>(a: &'a P, b: &'a P) -> &'a Vec<i32> { let r = if a.x > b.x { a } else { b }; &r.v }
+wrong-lifetime | fn f<'a, 'b>(a: &'a P, b: &'b P) -> &'a Vec<i32> { let r = if a.x > b.x { a } else { b }; &r.v }
+ok | fn f<'a, 'b>(a: &'a P, b: &'b P) -> &'a Vec<i32> { let r = if a.x > b.x { b } else { a }; &a.v }
+missing-lifetime | fn f(p: P) -> &str { &p.s }
+ok | fn f(p: &mut P) -> &str { p.s = mk(); let r = p.name(); r }
+assign-while-borrowed | fn f(p: &mut P) -> &mut i32 { let r = &mut p.x; p.x = 1; r }
+ok | fn f(p: &mut P) -> &i32 { let r = &mut p.x; *r = 1; r }
+immutable-reference | fn f(p: &P) -> &mut i32 { &mut p.x }
+type-mismatch | fn f(p: &P) -> &mut Vec<i32> { &p.v }
+borrow-conflict | fn f(p: &mut P) { let r = &p.v; let q = &mut p.v; q.push(r.len() as i32); }
+ok | fn f(p: &mut P) { let r = &p.v; let n = r.len(); let q = &mut p.v; q.push(n as i32); }
+borrow-conflict | fn f(a: &mut [i32]) { let l = &mut a[..2]; let r = &mut a[2..]; l[0] = r[0]; }
+ok | fn f(a: &mut [i32]) { let l = &mut a[..2]; l[0] = 1; let r = &mut a[2..]; r[0] = 1; }
+ok | fn f() { let mut i = 0; let v = vec![1, 2]; let r = &v[i]; i += 1; println!("{r}"); }
+ok | fn f() { let mut i = 0; let mut v = vec![1, 2]; let r = &mut i; v[*r] = 2; *r += 1; i = 2; }
+borrow-conflict | fn f() { let mut i = 0; let mut v = vec![1, 2]; let r = &mut i; v[i] = 2; *r += 1; }
+borrow-conflict | fn f() { let a = mk(); let r = &a; let c = r; eat(a); println!("{c}"); }
+ok | fn f() { let a = mk(); let r = &a; let c = r.clone(); eat(a); println!("{c}"); }
+borrow-conflict | fn f() { let a = mk(); let r = a.as_str(); let c = r.clone(); eat(a); println!("{c}"); }
+move-out-of-reference | fn f() { let a = mk(); let r = &a; eat(*r); }
+ok | fn f() { let a = mk(); let b = mk(); println!("{}", if a == b { &a } else { &b }); let c = two(&a, &b) == "x"; eat(a); }
+ok | fn f(c: bool) { let mut a = 1; let mut b = 2; let r = if c { &mut a } else { &mut b }; *r = 5; println!("{a}{b}"); }
+assign-while-borrowed | fn f(c: bool) { let mut a = 1; let mut b = 2; let r = if c { &mut a } else { &mut b }; b = 5; *r = 5; }
+ok | fn f(c: bool) { let mut a = 1; let r = &mut a; while *r < 5 { *r += 1; } a = 1; }
+assign-while-borrowed | fn f(c: bool) { let mut a = 1; let r = &mut a; while c { *r += 1; a = 1; } }
+ok | fn f(c: bool) { let mut a = 1; let r = &mut a; while c { a = 1; break; } }
+borrowed-too-short | fn f(c: bool) { let mut a = 1; let mut r = &mut a; while c { *r += 1; let mut b = 2; r = &mut b; } }
+ok | fn f(c: bool) { let mut a = 1; let mut b = 2; let mut r = &mut a; while c { *r += 1; r = &mut b; } }
+assign-while-borrowed | fn f(c: bool) { let mut a = 1; let mut b = 2; let mut r = &mut a; while c { *r += 1; r = &mut b; b = 1; } }
+ok | fn f(mut v: Vec<i32>) { let r = &v; if r.len() > 1 { v.push(1); return; } println!("{r:?}"); }
+borrow-conflict | fn f(mut v: Vec<i32>) { let r = &v; if r.len() > 1 { v.push(1); } println!("{r:?}"); }
+ok | fn f() { let s = mk(); { let r = &s; let q = r; println!("{q}"); } eat(s); }
+assign-while-borrowed | fn f() { let mut a = [mk(), mk()]; let r = &a[0]; a[1] = mk(); println!("{r}"); }
+ok | fn f() { let mut a = [mk(), mk()]; let r = &a[0]; println!("{r}"); a[1] = mk(); }
+ok | fn f() { let a = &[mk(), mk()]; let r = &a[0]; println!("{r}"); let b = a[1].as_str(); println!("{b}"); }
+ok | fn f() { let a = "x"; let r = &a; let q: &str = r; println!("{r}{q}"); }
+ok | fn f() { let t; { let s = mk(); let a = s.as_str(); let r = &a; t = r.len(); } println!("{t}"); }
+borrowed-too-short | fn f() { let t; { let s = mk(); let a = s.as_str(); let r = &a; t = *r; } println!("{t}"); }
+borrowed-too-short | fn f() { let s = mk(); let t; { let a = s.as_str(); let r = &a; t = r; } println!("{t}"); }
+ok | fn f() { let s = mk(); let t: &str; { let a = s.as_str(); let r = &a; t = r; } println!("{t}"); }
+ok | fn f(a: &mut &str) {}
+ok | fn f(a: &&str) -> usize { a.len() }
+ok | fn f<'a>(a: &'a i32, b: &'a mut i32) { *b = *a; }
+ok | fn f() { let mut x = 1; let y = 2; g(&y, &mut x); x = 3; println!("{y}"); } fn g<'a>(a: &'a i32, b: &'a mut i32) { *b = *a; }
+assign-while-borrowed | fn f() { let mut x = 1; let y = 2; let r = g(&y, &mut x); x = 3; println!("{r}"); } fn g<'a>(a: &'a i32, b: &'a mut i32) -> &'a i32 { *b = *a; b }
+ok | fn f() { let mut x = 1; let y = 2; let r = g(&y, &mut x); x = 3; println!("{r}"); } fn g<'a, 'b>(a: &'a i32, b: &'b mut i32) -> &'a i32 { *b = *a; a }
+ok | fn f() { let _ = &mk(); let r = &mk(); let _ = r; let s = mk(); let _ = &s; eat(s); }
+ok | fn f() { let s = mk(); let r = &s; let _ = s; println!("{r}"); }
+ok | fn f() { let mut s = mk(); let r = &mut s; r.push('a'); *r = mk(); println!("{r}"); s += "a"; }
+ok | fn f() { let mut s = mk(); let r = &mut s; let old = r.clone(); *r = old + "x"; println!("{s}"); }
+ok | fn f() { let mut s = mk(); let r = s.trim(); s = r.to_string() + "a"; println!("{s}"); }
+borrow-conflict | fn f() { let mut s = mk(); let r = s.trim(); s += r; println!("{s}"); }
+ok | fn f() { let mut s = mk(); let r = s.trim().to_string(); s += &r; println!("{s}"); }
+ok | fn f() { let s = mk(); let r = &s[..]; let q = &r[..]; let c = q.starts_with('a') && r == q; eat(s); }
+ok | fn f() { let v = vec![1, 2, 3]; let r: &[i32] = &v; let q = r.contains(&2); let w = r.to_vec(); println!("{q} {w:?}"); }
+ok | fn f() { let mut v = vec![3, 1]; let r: &mut [i32] = &mut v; r.sort(); r[0] = 1; println!("{:?}", v); }
+ok | fn f() { let mut v = vec![3, 1]; let r = &mut v; r.sort(); let q = &r; println!("{:?}", q); }
+ok | fn f(v: &Vec<Vec<i32>>) -> &i32 { let row = &v[0]; let c = &row[1]; c }
+ok | fn f(v: &mut Vec<Vec<i32>>) -> &mut i32 { let row = &mut v[0]; row.push(1); let c = &mut row[1]; c }
+ok | fn f(v: &[i32]) -> &[i32] { if v.len() > 2 { &v[2..] } else { &[] } }
+ok | fn f() -> &'static [i32] { &[] }
+ok | fn f(v: &mut [i32]) -> &mut [i32] { if v.len() > 2 { return &mut v[2..]; } &mut [] }
+ok | fn f() { let mut r: &[i32] = &[]; { let v = vec![1]; r = &v; println!("{r:?}"); } r = &[]; println!("{r:?}"); }
+// An index that gives the reference another value.
+assign-while-borrowed | fn f<'a>(mut r: &'a [[i32; 2]], z: &'a [[i32; 2]]) -> i32 { r[0][{ r = z; 0 }] }
+ok | fn f<'a>(mut r: &'a [Vec<i32>], z: &'a [Vec<i32>]) -> i32 { r[0][{ r = z; 0 }] }
+rust assign-while-borrowed | fn f(z: &[[i32; 2]; 2]) -> i32 { let mut r = z; r[0][{ r = z; 0 }] }
+ok | fn f(z: &[i32]) -> i32 { let r: &[i32]; r[{ r = z; 0 }] }
+uninitialised | fn f(z: &Vec<i32>) -> i32 { let r: &Vec<i32>; r[{ r = z; 0 }] }
+ok | fn f(z: [i32; 2]) -> i32 { let r: [i32; 2]; r[{ r = z; 0 }] }
+ok | fn f(z: &P2) -> i32 { let r: &P2; r.a[{ r = z; 0 }] } struct P2 { a: [i32; 2] }
+uninitialised | fn f(z: &P) -> i32 { let r: &P; r.v[{ r = z; 0 }] }
+uninitialised | fn f(z: &[i32]) -> usize { let r: &[i32]; r[{ r = z; 0 }..].len() }
+uninitialised | fn f(z: &[i32]) -> &[i32] { let r: &[i32]; &r[{ r = z; 0 }..] }
+ok | fn f(mut z: [i32; 2]) -> i32 { z[{ z = [5, 6]; 0 }] }
+borrow-conflict | fn f(mut z: Vec<i32>) -> i32 { z[{ z[0] = 5; 0 }] }
+use-after-move | fn f(z: [String; 2]) -> usize { z[{ let q = z; q.len() - 1 }].len() }

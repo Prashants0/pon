@@ -1,0 +1,17 @@
+// Panic macros with and without a message, before and inside of others that print.
+ok | fn main() { let a = "abcdef".len(); if a == 5 { unreachable!() } println!("{}", a); if a == 5 { todo!() } println!("{a}"); if a == 5 { unimplemented!() } let s = format!("[{a}]"); println!("{s}"); }
+ok | fn main() { let x = 3; if x == 3 { unreachable!("{}", format!("{x}")) } }
+ok | fn main() { let x = 3; if x == 3 { todo!("{} {}", format!("{x}"), x) } }
+ok | fn main() { let x = 3; if x == 3 { unimplemented!("a {}", if x == 4 { unreachable!() } else { format!("b{x}") }) } }
+ok | fn f(x: i32) -> i32 { if x > 5 { todo!() } x } fn main() { println!("{} {}", f(3), if f(2) == 9 { unreachable!() } else { format!("{}", f(1)) }); println!("{}", 5); eprintln!("x"); print!("{:?}", "q"); }
+ok | fn main() { let x = 3; println!("{}", if x == 3 { x } else { todo!() }); println!("after {x}"); assert!(x == 3, "no {}", if x > 9 { unreachable!() } else { 2 }); assert_eq!(x, 4, "bad {}", x); }
+ok | fn main() { let x = 3; assert!(x == 4, "bad {}", if x > 9 { todo!() } else { format!("n{x}") }); }
+ok | fn main() { let x = 3; let f = |y: i32| -> String { if y > 9 { unreachable!() } format!("<{y}>") }; println!("{}", f(x)); panic!("{}", f(4)); }
+ok | fn main() { let x = 3; if x == 3 { unreachable!("{}", x,) } }
+ok | fn main() { let x = 3; if x == 9 { panic!() } if x == 3 { unreachable!("plain") } }
+ok | fn main() { let x = 3; match x { 3 => println!("three"), _ => unreachable!(), } match x { 4 => todo!(), _ => print!("{x}"), } println!(); println!("e{}", 1); }
+ok | fn main() { if 1 + 1 == 2 { todo!() } }
+ok | fn main() { if 1 + 1 == 2 { unimplemented!() } }
+ok | fn main() { if 1 + 1 == 2 { unreachable!() } }
+ok | fn main() { if 1 + 1 == 2 { unimplemented!("x{}", 1) } }
+ok | use std::fmt; struct P(i32); impl fmt::Display for P { fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result { if self.0 == 9 { todo!() } write!(f, "P{}", self.0) } } fn main() { println!("{}", P(2)); writeln!(&mut String::new(), "{}", 1).unwrap(); } use std::fmt::Write;

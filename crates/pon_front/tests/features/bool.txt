@@ -1,0 +1,31 @@
+// // `then` and `then_some`; loops with `&x` over references.
+ok | fn main() { let x = 3; println!("{:?} {:?}", (x > 2).then_some("a"), (x > 4).then_some(x)); }
+ok | fn main() { let x = 3; println!("{:?} {:?}", (x > 2).then(|| x * 2), (x > 4).then(|| panic!("a"))); let _: Option<i32> = None; }
+ok | fn main() { let x = 3; let y: Option<i32> = (x > 4).then(|| panic!("a")); println!("{y:?}"); }
+ok | fn f(b: bool) -> Option<i32> { b.then_some(())?; Some(1) } fn main() { println!("{:?} {:?}", f(true), f(false)); }
+use-after-move | fn main() { let s = String::from("a"); let b = true; let t = b.then_some(s); println!("{t:?} {s}"); }
+ok | fn main() { let v: Vec<i32> = (0..10).filter_map(|x| (x % 3 == 0).then(|| x * x)).collect(); println!("{v:?}"); }
+ok | fn main() { let b = &true; println!("{:?}", b.then_some(1)); }
+unknown-method | fn main() { println!("{:?}", 1.then_some(1)); }
+missing-trait | fn main() { let b = true; println!("{:?}", b.then(1)); }
+ok | struct T { v: Vec<&'static str> } fn f(t: &T) -> Option<&'static str> { for n in &t.v { return Some(*n); } None } fn main() { println!("{:?}", f(&T { v: vec!["a"] })); }
+ok | struct T { v: Vec<&'static str> } fn f(t: &T) -> Option<&'static str> { for n in &t.v { return Some(n); } None } fn main() { println!("{:?}", f(&T { v: vec!["a"] })); }
+ok | struct T { v: Vec<&'static str> } fn f(t: &T) -> Option<&'static str> { for &n in t.v.iter() { return Some(n); } None } fn main() { println!("{:?}", f(&T { v: vec!["a"] })); }
+ok | struct T { v: Vec<&'static str> } fn f(t: &T) -> &'static str { let &n = &t.v[0]; n } fn main() { println!("{:?}", f(&T { v: vec!["a"] })); }
+ok | struct T { v: Vec<&'static str> } fn f(t: &T) -> &'static str { let n = &t.v[0]; *n } fn main() { println!("{:?}", f(&T { v: vec!["a"] })); }
+ok | struct T { v: Vec<&'static str> } fn f(t: &T) -> &'static str { let n = &t.v[0]; n } fn main() { println!("{:?}", f(&T { v: vec!["a"] })); }
+ok | struct T { v: Vec<&'static str> } fn f(t: &T) -> &'static str { match t.v.first() { Some(&n) => n, None => "" } } fn main() { println!("{:?}", f(&T { v: vec!["a"] })); }
+ok | struct T { v: Vec<&'static str> } fn f(t: &T) -> &'static str { match t.v.first() { Some(n) => n, None => "" } } fn main() { println!("{:?}", f(&T { v: vec!["a"] })); }
+ok | struct T { v: Vec<(i32, &'static str)> } fn f(t: &T) -> &'static str { for &(_, n) in &t.v { return n; } "" } fn main() { println!("{:?}", f(&T { v: vec![(1, "a")] })); }
+ok | struct T { v: Vec<(i32, &'static str)> } fn f(t: &T) -> &'static str { for (_, n) in &t.v { return n; } "" } fn main() { println!("{:?}", f(&T { v: vec![(1, "a")] })); }
+ok | struct T<'a> { v: Vec<&'a str> } fn f<'a>(t: &T<'a>) -> &'a str { for &n in &t.v { return n; } "" } fn main() { println!("{:?}", f(&T { v: vec!["a"] })); }
+ok | struct T<'a> { v: Vec<&'a str> } fn f<'a>(t: &T<'a>) -> &'a str { for n in &t.v { return n; } "" } fn main() { println!("{:?}", f(&T { v: vec!["a"] })); }
+wrong-lifetime | struct T { v: Vec<String> } fn f(t: &T) -> &'static str { for n in &t.v { return n; } "" } fn main() { println!("{:?}", f(&T { v: vec![] })); }
+ok | struct T { v: Vec<&'static str> } fn f(t: &T) -> &&'static str { for n in &t.v { return n; } &"" } fn main() { println!("{:?}", f(&T { v: vec!["a"] })); }
+ok | fn f(v: &Vec<&'static str>) -> &'static str { for (i, &n) in v.iter().enumerate() { if i == 0 { return n; } } "" } fn main() { println!("{}", f(&vec!["a"])); }
+ok | fn main() { let mut best = ""; let v = vec!["a", "b"]; { let w = v.clone(); for &n in &w { best = n; } } println!("{best}"); }
+borrowed-too-short | fn main() { let mut best = ""; { let s = String::from("x"); let w = vec![s.as_str()]; for &n in &w { best = n; } } println!("{best}"); }
+ok | fn main() { let mut best = ""; let s = String::from("x"); { let w = vec![s.as_str()]; for &n in &w { best = n; } } println!("{best}"); }
+ok | fn main() { let mut best = &0; let a = [1, 2]; { let w = [&a[0], &a[1]]; for &n in w.iter().rev() { best = n; } } println!("{best}"); }
+borrowed-too-short | fn main() { let mut best = &0; { let a = [1, 2]; let w = [&a[0], &a[1]]; for &n in w.iter().rev() { best = n; } } println!("{best}"); }
+borrow-conflict | fn main() { let mut v = vec!["a"]; for &n in &v { v.push(n); } }

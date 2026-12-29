@@ -1,0 +1,77 @@
+# Pon in one page, for AI agents
+
+Pon is a subset of Rust (edition 2024) with its own very fast compiler. **Write plain Rust.** What Pon accepts means exactly
+what it means in Rust, including overflow panics and borrow rules. What it does not support, it refuses with a clear error.
+As with Rust’s `panic = "abort"`, a panic skips drops, so a `BufWriter` may lose buffered output.
+
+## Work loop
+
+    pon check FILE.pon            # errors only
+    pon run FILE.pon              # compile in memory and run
+    pon run --release FILE.pon    # optimized
+    pon test FILE.pon             # run the #[test] functions
+    pon build FILE.pon -o OUT     # an executable
+
+Every command takes milliseconds, so run it after each change. Add `--json` for errors as data. Many errors carry
+an exact replacement (`= fix:`): apply it. Errors come in stages (names and types first, then borrows), so new ones may
+appear after a fix. A program is one file.
+
+## Use freely
+
+- `fn`, `struct`, `enum`, `trait`, `impl`, `type`, `const` (tables too), `use std::..`, all of them also inside a `fn` or block; `#[test]`;
+  `#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]`.
+- Tests: `#[test]`, `#[should_panic]`, `#[should_panic(expected = "part of the message")]`, `#[ignore]`, and `#[cfg(test)]` before any item.
+  Ordinary code cannot use what is only for tests. One difference, on purpose: `run` and `build` also report errors inside such code, which rustc leaves out there.
+- `#[repr(u8)]` and other integers for the numbers of an enum, `#[repr(C)]`, `align`, `transparent`; not `packed`. `#[allow(..)]`, `#[must_use]`, `#[doc(hidden)]`,
+  `#[inline]`, `#[cold]`, `#[deprecated]` and the like are read, and change nothing.
+- Generics with bounds and `where`, `const N: usize`, `impl Trait` for parameters and results, associated types, operators
+  (`impl Add for ..`), `impl Display`, `impl Iterator for ..`, `impl From<..>`, `dyn Trait` behind `&`, `&mut` and `Box`.
+- Constants anywhere: `const N: usize = 4;`, tables, in traits and `impl` (`T::NAME`, `Self::MAX`), `static` for a table that is used in
+  many places, `const _: () = assert!(N > 0);`. Their values can call `const fn`, with `while`, `if`, `match`, recursion and arrays; no `for`,
+  `?`, closures or text that is made there, as in Rust. A constant can have no `String`, `Vec`, function or value with a `drop` in it.
+- Modules in the file: `mod shapes { .. }` with `pub`, `pub(crate)`, `pub(super)`, `use` of them with `*`, `as`, `crate::`, `self::`, `super::`, and
+  `#[cfg(test)] mod tests { use super::*; .. }`. What is private stays private, as in Rust.
+- Closures, `Fn`, `FnMut`, `FnOnce`, `Box<dyn Fn(i32) -> i32>`, function pointers.
+- All integer types (`i8..i128`, `u8..u128`, `isize`, `usize`), `f32`, `f64`, `bool`, `char`, `String`, `&str`, arrays, slices, tuples, `Vec`, `Option`, `Result`, `Box`,
+  references anywhere, also in fields (`struct P<'a> { text: &'a str }`).
+- `HashMap`, `HashSet`, `BTreeMap`, `BTreeSet`, `BinaryHeap` with `Reverse`, `VecDeque`: with `entry`, `range`, `retain` and the other usual methods.
+- Iterators with their usual methods: `map filter enumerate zip chain rev skip take windows chunks fold sum min_by_key collect ..`,
+  `collect` into every collection, into `String` and into `Result<Vec<_>, _>`.
+- `match` with guards, nested patterns, ranges, `|`, `@`, slice patterns; `if let` with `&&`, `while let`, `let .. else`, `matches!`.
+- Labels: `'outer: loop`, `break 'outer value`, `continue 'outer`, `'found: { .. break 'found x; .. }`.
+- `impl Drop`, for own types: values go away where and in the order they do in Rust, also those that the library keeps. Two things differ:
+  a panic runs no `drop`, as in Rust with `panic = "abort"`, and a `HashMap` drops its entries in an order of its own.
+- Errors: `?` with `From`, `Box<dyn std::error::Error>`, `map_err`, `ok_or`; `fn main() -> Result<(), ..>`, `std::process::exit`.
+- Arithmetic that surely overflows, divides by zero or reads past the end is an error only where Rust needs a constant (constants, lengths of arrays,
+  patterns). Elsewhere rustc has a lint for it; Pon has no lints, and the program panics when it gets there.
+- `println!`, `print!`, `eprintln!`, `format!`, `write!`, `panic!`, `assert!`, `assert_eq!`, `unreachable!`, `todo!` with `{name}`, `{:>8.2}`,
+  `{:>width$}`, `{:?}`, `{:#?}`, `{:08b}`, `{:e}`, `{:E}` (`LowerExp`/`UpperExp` as trait bounds or own impls are not supported).
+- Input and output: `std::env::args()`, `env::var`, `io::stdin()` with `read_line`, `lines()`, `read_to_string`, `io::stdout()` with `lock`, `flush`,
+  `BufWriter`, `writeln!`, `io::Result` with `?`. Arguments: `pon run FILE.pon -- ARG ..`.
+- `Rc`, `Weak`, `Cell`, `RefCell` (`Rc<RefCell<Node>>`), `PhantomData`, `i64::from_str_radix`.
+- `std::mem::{take, replace, swap}`, `std::cmp::{max, min, Ordering, Reverse}`, `sort_by`, `sort_by_key`, `sort_unstable`, `f64::total_cmp`.
+
+### Macros
+
+`file!`, `line!`, `column!`, `concat!`, `stringify!`, `dbg!`, `vec!`, `matches!` and those for printing, asserting and
+stopping are there. Macros of your own (`macro_rules!`) are not, so far.
+
+## Not there yet, and what to write instead
+
+A name that Rust has and Pon does not gives the error `unsupported`; `unknown-..` means that Rust does not have it either,
+or that a `use` is missing.
+
+| Instead of | Write |
+|---|---|
+| a constant of a type with an `impl Drop`, a `String`, a `Vec` or a function in it | a function that makes the value, or a `match` that calls the functions |
+| in a `fn`: an item with the name of any other in the file, one after a comment in the same line, one in the value of a constant | a name of its own; the comment above it; the item before the constant |
+| a `move` closure that takes a part of a value with an `impl Drop` by a pattern | `let` before the closure |
+| `mod name;` for another file, `pub(in path)`, `#[cfg(..)]` on anything but `mod` | `mod name { .. }`, `pub(super)` |
+| one name for a type and something else, or a `pub fn` with a private type in it | two names; `pub` for the type |
+| `macro_rules!` | a function, a generic function or a trait; or the code itself |
+| `static mut`, `unsafe`, threads | functions; `&mut` for what changes |
+| `std::time`, `std::fs` and other files, own `impl Read` or `Write` | input through `stdin()` and arguments, output through `print!` |
+| `Box<str>`, `Box<[T]>`, `Cow` | `String`, `Vec<T>` |
+| `ne`, `lt`, `max` or `nth`, `count` in an `impl` of `PartialEq`, `PartialOrd`, `Ord`, `Iterator` | only `eq`, `partial_cmp`, `cmp`, `next` and `size_hint` |
+| a function whose parameters need more than 8 registers (a `&str`, slice, `i128` or `u128` needs 2) | a struct for some of them |
+| `capacity()`, `LowerExp`/`UpperExp` bounds or impls | nothing like it; leave it out |

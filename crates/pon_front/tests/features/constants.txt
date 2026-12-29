@@ -1,0 +1,92 @@
+// Constants of all types, byte strings, and values that last for ever when a reference to them is needed
+ok | const NAMES: &'static [&'static str] = &["one", "two", "three"]; const N2: [&str; 2] = ["x", "yy"]; const M: [[i32; 2]; 3] = [[1, 2], [3, 4], [5, 6]]; fn main() { for n in NAMES { print!("{n} "); } for (i, n) in NAMES.iter().enumerate() { print!("{i}{n} "); } println!("{} {} {:?} {:?}", NAMES.len(), NAMES[1], N2, M); let mut s = 0; for r in M.iter() { for x in r { s += x; } } for r in M { s += r[0]; } println!("{s} {} {}", M[2][1], N2[1].len()); }
+ok | const T: [u32; 8] = [0; 8]; const U: &[u8] = b"hello\n\x01\xff"; const K: usize = U.len() + T.len(); const F: [f64; 3] = [1.5, -2.0, 1e10]; fn main() { println!("{:?} {:?} {K} {:?} {}", T, U, F, F[1] * 2.0); let a = [1u8; K]; println!("{}", a.len()); let mut t = T; t[3] = 4; println!("{:?} {:?}", t, T); }
+ok | #[derive(Debug, Clone, Copy, PartialEq)] enum Dir { N, E, S, W } #[derive(Debug)] struct Rule { name: &'static str, d: Dir, w: (i32, char), o: Option<u8> } const RULES: &[Rule] = &[Rule { name: "a", d: Dir::N, w: (1, 'x'), o: None }, Rule { name: "bb", d: Dir::W, w: (-1, 'é'), o: Some(7) }]; const ALL: [Dir; 4] = [Dir::N, Dir::E, Dir::S, Dir::W]; fn main() { for r in RULES { println!("{r:?} {} {:?}", r.name, r.d); } println!("{:?}", ALL.iter().position(|d| *d == Dir::S)); let d = ALL[3]; println!("{d:?} {}", RULES.iter().find(|r| r.d == d).unwrap().name); }
+ok | fn names() -> &'static [&'static str] { const X: &[&str] = &["p", "q"]; X } fn main() { println!("{:?}", names()); }
+ok | const NAMES: &[&str] = &["p", "q"]; fn names() -> &'static [&'static str] { NAMES } fn one(i: usize) -> &'static str { NAMES[i] } fn r(i: usize) -> &'static &'static str { &NAMES[i] } struct S { n: &'static [&'static str] } fn main() { let s = S { n: NAMES }; println!("{:?} {} {} {}", names(), one(1), r(0), s.n[1]); println!("{}", one(5)); }
+ok | const A: [i32; 3] = [1, 2, 3]; fn f() -> &'static [i32; 3] { &A } fn g() -> &'static [i32] { &A } fn main() { println!("{:?} {:?}", f(), g()); }
+ok | const A: [i32; 3] = [1, 2, 3]; fn f(i: usize) -> &'static i32 { &A[i] } fn main() { println!("{}", f(1)); }
+rust unsupported | const A: [i32; 3] = [3, 1, 2]; fn main() { let mut b = A; b.sort(); println!("{:?} {:?}", A, b); let r = &mut A; r.sort(); r[0] = 9; println!("{:?} {:?}", r, A); A[0] = 5; println!("{:?}", A); let m = A.iter().max().unwrap(); println!("{m} {} {}", A.contains(&2), A.iter().map(|x| x * 2).sum::<i32>()); }
+ok | #[derive(Debug, Clone, PartialEq)] struct P { x: i32, y: i32 } impl P { const ORIGIN: P = P { x: 0, y: 0 }; const UNIT: P = P { x: 1, ..P::ORIGIN }; const NS: [&'static str; 2] = ["a", "b"]; fn up(&mut self) { self.x += 1; } } const X: i32 = P::UNIT.x + 4; fn main() { let mut p = P::ORIGIN; p.x = 3; println!("{p:?} {:?} {:?} {X} {}", P::ORIGIN, P::UNIT, P::NS[1]); P::ORIGIN.up(); let mut q = P::UNIT; q.up(); println!("{:?} {:?} {}", P::ORIGIN, q, q == P::UNIT); let P { x, y } = P::UNIT; println!("{x}{y}"); }
+type-mismatch | const A: [i32; 3] = [1, 2]; fn main() { println!("{:?}", A); }
+type-mismatch | const A: [i32; 2] = [1, 2u8]; fn main() { println!("{:?}", A); }
+type-mismatch | const A: [&str; 2] = ["1", 2]; fn main() { println!("{:?}", A); }
+constant-overflow | const A: [i32; 2] = [1, i32::MAX + 1]; fn main() { println!("{:?}", A); }
+constant-overflow | const A: [i32; 2] = [1, 2]; const B: i32 = A[2]; fn main() { println!("{:?}", B); }
+ok | const A: [i32; 2] = [1, 2]; const B: i32 = A[1] + A.len() as i32; const C: &str = N[1]; const N: [&str; 2] = ["k", "l"]; fn main() { println!("{:?} {C}", B); }
+unsupported | const A: Vec<i32> = vec![1]; fn main() { println!("{:?}", A); }
+unsupported | const A: [String; 1] = [String::from("a")]; fn main() { println!("{:?}", A); }
+mutable-constant | const A: &mut [i32] = &mut [1, 2]; fn main() { println!("{:?}", A); }
+ok | const A: &[&[i32]] = &[&[1], &[2, 3], &[]]; const P: &[(&str, &[(&str, i32)])] = &[("a", &[("x", 1)]), ("b", &[("y", 2), ("z", 3)])]; fn main() { for r in A { println!("{:?} {}", r, r.len()); } for (n, l) in P { for (m, k) in l.iter() { println!("{n}{m}{k}"); } } let (n, l) = P[1]; println!("{n} {}", l[1].0); println!("{}", A.iter().map(|r| r.len()).sum::<usize>()); }
+ok | const O: Option<&str> = Some("q"); const R: Result<i32, &str> = Err("bad"); const T: (i32, f64, bool) = (1, 2.5, true); fn main() { println!("{:?} {:?} {:?} {}", O, R, T, T.1); if let Some(x) = O { println!("{x}"); } match R { Ok(v) => println!("{v}"), Err(e) => println!("{e}") } let (a, _, c) = T; println!("{a}{c}"); }
+ok | const BIG: [u64; 300] = [7; 300]; const E: [u8; 0] = []; const EE: &[i32] = &[]; fn main() { let mut s = 0; for i in 0..BIG.len() { s += BIG[i]; } println!("{s} {:?} {:?} {}", E, EE, EE.is_empty()); let v = BIG.to_vec(); println!("{}", v.len()); let w: Vec<u64> = BIG.iter().copied().take(3).collect(); println!("{w:?}"); }
+ok | fn main() { let b = b"ab\"c"; println!("{:?} {} {}", b, b.len(), b[1]); let s: &[u8] = b"xyz"; println!("{:?} {}", s, s == b"xyz"); let r = br"a\n"; println!("{:?}", r); let q = br#"a"b"#; println!("{:?}", q); for c in b"hi" { print!("{c} "); } println!("{}", "abc".as_bytes() == b"abc"); let o = b"\x7f\\\0\t'"; println!("{o:?}"); let v = b"abc".to_vec(); println!("{v:?} {}", String::from_utf8_lossy(b"ok")); }
+bad-character | fn main() { let b = b"é"; println!("{:?}", b); }
+bad-escape | fn main() { let b = b"\u{41}"; println!("{:?}", b); }
+type-mismatch | fn main() { let b: &str = b"a"; println!("{:?}", b); }
+unclosed-string | fn main() { let b = b"a\
+ok | fn find(h: &[u8], n: &[u8]) -> Option<usize> { h.windows(n.len()).position(|w| w == n) } fn main() { println!("{:?} {:?}", find(b"hello world", b"wor"), find(b"abc", b"x")); let mut t = *b"mut"; t[0] = b'c'; println!("{:?}", std::str::from_utf8(&t)); }
+ok | #[derive(Clone, Copy, Debug)] struct V { x: f64, y: f64 } const ZERO: V = V { x: 0.0, y: 0.0 }; const DIRS: [(i32, i32); 4] = [(0, 1), (1, 0), (0, -1), (-1, 0)]; fn main() { let mut v = ZERO; for (dx, dy) in DIRS { v.x += dx as f64; v.y += 2.0 * dy as f64; } for &(dx, dy) in DIRS.iter() { v.x += dx as f64 * 0.5; let _ = dy; } for (i, (dx, dy)) in DIRS.iter().enumerate() { v.y += (i as i32 * (dx + dy)) as f64; } println!("{v:?} {:?}", ZERO); }
+rust unsupported | const A: [i32; 2] = [1, 2]; fn main() { match [1, 2] { A => println!("y"), _ => println!("n") } }
+ok | const C: char = 'x'; const CS: [char; 3] = [C, 'y', '\u{1F600}']; const S: &str = "a"; const SS: [&str; 2] = [S, "b"]; const NEST: &[[&str; 2]] = &[SS, SS]; fn main() { println!("{:?} {:?} {:?}", CS, SS, NEST); println!("{}", CS.iter().collect::<String>()); let s: String = NEST.concat().concat(); println!("{s}"); }
+ok | const A: &str = if N > 2 { "big" } else { "small" }; const N: usize = 3; const P: (i32, &str) = if N == 3 { (1, "x") } else { (2, "y") }; fn main() { println!("{A} {:?}", P); }
+recursive-constant | const A: [i32; 3] = B; const B: [i32; 3] = A; fn main() { println!("{:?}", A); }
+ok | struct S { v: [i32; 2] } const A: S = S { v: [1, 2] }; fn main() { let a = A; let b = A; println!("{} {}", a.v[0], b.v[1]); let c = A.v; println!("{:?}", c); let r = &A; println!("{}", r.v[1]); }
+ok | const W: &[&str] = &["a", "b"]; fn pick<'a>(i: usize, o: &'a str) -> &'a str { if i < W.len() { W[i] } else { o } } fn main() { let r; { let s = String::from("zz"); println!("{}", pick(7, &s)); r = W[0]; } println!("{r}"); let v: Vec<&str> = W.to_vec(); println!("{}", v.join("-")); let u: Vec<String> = W.iter().map(|s| s.to_string()).collect(); println!("{u:?} {}", W.contains(&"b")); println!("{:?}", W.iter().max_by_key(|s| s.len())); }
+ok | fn main() { const LIM: usize = 3; const T: [i32; LIM] = [1; LIM]; println!("{:?}", T); }
+ok | static NAMES: [&str; 2] = ["a", "b"]; static N: i32 = 4; fn main() { println!("{:?} {}", NAMES, N + 1); for n in NAMES.iter() { println!("{n}"); } }
+move-out-of-reference | static P: S = S { n: 1 }; struct S { n: i32 } fn main() { let q = P; println!("{}", q.n); }
+rust unsupported | static mut C: i32 = 0; fn main() { unsafe { C += 1; } }
+ok | const I: i32 = { let a = 3; a * 2 }; fn main() { println!("{I}"); }
+ok | const X: &i32 = &5; const Y: &&str = &"k"; const Q: &(i32, [u8; 2]) = &(3, [1, 2]); fn main() { println!("{} {} {:?} {}", X + 1, Y, Q, Q.1[1]); let z: i32 = *X; println!("{z}"); }
+ok | fn sum(v: &[i32]) -> i32 { v.iter().sum() } const A: [i32; 4] = [1, 2, 3, 4]; fn main() { println!("{} {} {}", sum(&A), sum(&A[1..3]), sum(&A[..2])); let mut b = [0; 4]; b.copy_from_slice(&A); println!("{b:?} {:?} {:?}", A.first(), A.last()); let [x, .., y] = A; println!("{x}{y}"); println!("{:?}", A.iter().rev().zip(A).collect::<Vec<_>>()); }
+ok | fn f() -> &'static i32 { &[1,2,3][1] }
+ok | fn f() -> &'static i32 { &(1,2).0 }
+ok | struct P { x: i32 } const A: P = P { x: 1 }; fn f() -> &'static i32 { &A.x }
+ok | const A: [i32; 3] = [1, 2, 3]; fn f() -> &'static [i32] { &A[1..] }
+ok | const A: [i32; 3] = [1, 2, 3]; fn f() -> &'static i32 { &A[1] }
+ok | const A: [[i32; 1]; 3] = [[1]; 3]; fn f(i: usize) -> &'static i32 { &A[i][i] }
+ok | const A: [(i32, u8); 3] = [(1, 1); 3]; fn f(i: usize) -> &'static i32 { &A[i].0 }
+ok | struct P { x: i32 } fn f() -> &'static P { &P { x: 1 } }
+ok | struct P { x: i32 } fn f() -> &'static i32 { &P { x: 1 }.x }
+ok | fn f() -> &'static Option<String> { &None }
+ok | fn f() -> &'static i32 { &-5 }
+ok | fn f() -> &'static i32 { &!5 }
+ok | fn f() -> &'static i32 { &(1 + 2) }
+ok | const N: i32 = 4; fn f() -> &'static i32 { &-N }
+ok | const N: i32 = 4; fn f() -> &'static i32 { &N }
+ok | fn f() -> &'static i32 { &(1 / 2) }
+ok | fn f() -> std::slice::Iter<'static, i32> { [1, 2].iter() }
+ok | const A: [i32; 3] = [1, 2, 3]; fn f() -> std::slice::Iter<'static, i32> { A.iter() }
+ok | const A: [i32; 3] = [1, 2, 3]; fn f() -> Option<&'static i32> { A.first() }
+ok | const A: [i32; 3] = [1, 2, 3]; fn f(i: usize) -> Option<&'static i32> { A.get(i) }
+returns-local-reference | fn f() -> &'static Vec<i32> { &Vec::new() }
+ok | fn f() -> &'static mut [i32] { &mut [] }
+returns-local-reference | fn f() -> &'static mut [i32] { &mut [1] }
+ok | fn f() -> &'static [i32; 3] { &[7; 3] }
+ok | fn f<T>() -> &'static Option<T> { &None }
+ok | fn f() -> &'static (i32, &'static str) { &(1, "a") }
+ok | fn f() -> &'static bool { &(1 < 2) }
+ok | fn f() -> &'static u8 { &(5 as u8) }
+ok | struct U; fn f() -> &'static U { &U }
+ok | struct U(i32); fn f() -> &'static U { &U(4) }
+rust returns-local-reference | struct U(i32); impl U { fn n(&self) -> i32 { 3 } } fn f() -> &'static U { &U({ 4 }) }
+ok | fn f() -> impl Iterator<Item = &'static i32> { [1, 2].iter() }
+ok | fn f() -> impl std::fmt::Display { &5 }
+ok | fn f() { let mut v: Vec<&'static i32> = vec![]; { v.push(&5); } v.push(&6); }
+ok | fn f() { let r: &'static i32; { r = &5; } }
+ok | fn f(i: usize) -> &'static i32 { &[1, 2, 3][i] } fn g() -> &'static [i32; 3] { &[7; 3] } fn h() -> std::slice::Iter<'static, i32> { [1, 2].iter() } struct P { x: i32, n: &'static str } fn p() -> &'static P { &P { x: 1, n: "nn" } } fn q() -> &'static str { P { x: 1, n: "k" }.n } fn o() -> &'static Option<String> { &None } fn s() -> &'static i32 { &(1 + 2 * -3) } fn d() -> impl std::fmt::Display { &5 } fn e() -> &'static i32 { &P { x: 9, n: "" }.x } fn main() { println!("{} {:?} {:?} {}{} {} {:?} {} {} {}", f(1), g(), h().rev().collect::<Vec<_>>(), p().x, p().n, q(), o(), s(), d(), e()); let mut v: Vec<&'static i32> = vec![]; for _ in 0..2 { v.push(&5); v.push(f(2)); } println!("{v:?}"); }
+ok | struct P { x: i32 } impl P { fn up(&mut self) -> i32 { self.x += 1; self.x } fn get(&self) -> i32 { self.x } } fn inc(r: &mut i32) -> i32 { *r += 1; *r } fn main() { for _ in 0..2 { println!("{} {} {}", P { x: 4 }.up(), P { x: 4 }.get(), inc(&mut 7)); [3, 1, 2].sort(); let r = &mut [3, 1, 2]; r.sort(); r[1] = 9; println!("{:?}", r); for x in [1, 2, 3].iter_mut() { *x += 1; print!("{x} "); } for x in &mut [1, 2] { *x *= 2; print!("{x} "); } let q = &mut (1, "a"); q.0 = 5; q.1 = "b"; println!("{q:?}"); let mut o = Some(3); println!("{:?} {:?}", o.take(), Some(4).take()); let k = &mut P { x: 1 }; k.up(); k.up(); println!("{}", k.x); std::mem::swap(&mut 1, &mut 2); let z = std::mem::replace(&mut 5, 6); println!("{z}"); } }
+ok | fn main() { let mut a = [&mut 1, &mut 2]; *a[0] += 5; println!("{} {}", a[0], a[1]); let s = &mut Some(5); if let Some(x) = s { *x += 1; } println!("{s:?}"); if let Some(ref mut x) = Some(3) { *x += 1; println!("{x}"); } match (1, 2) { (ref mut a, b) => { *a += b; println!("{a}"); } } let t = [1, 2, 3].iter_mut().map(|x| { *x += 1; *x }).sum::<i32>(); println!("{t}"); let (x, y) = (&mut 3, &mut [1]); *x += 1; y[0] += *x; println!("{x} {y:?}"); }
+unsupported | fn main() { let mut f = |r: &mut i32| { *r += 1; *r }; println!("{} {}", f(&mut 1), f(&mut 1)); let v = &mut [[0; 2]; 2]; v[1][0] = 3; println!("{v:?}"); let w = &mut [1, 2, 3][1..]; w[0] = 7; println!("{w:?}"); let u = [1, 2, 3].map(|x| x + 1); println!("{u:?}"); let c = 'a'.make_ascii_uppercase(); println!("{c:?}"); let (a, b) = [5, 4, 3, 2].split_at_mut(2); a[0] = b[0]; println!("{a:?}{b:?}"); [1, 2].swap(0, 1); [1, 2].reverse(); let n = [2, 1].iter().min(); println!("{n:?}"); }
+ok | fn f<const N: usize>() -> &'static usize { &N } fn g<const N: usize>() -> &'static [u8; N] { &[1; N] } fn main() { println!("{} {:?} {:?}", f::<4>(), g::<3>(), g::<0>()); }
+ok | fn f<T>(_: T) -> &'static Option<T> { &None } fn main() { println!("{:?} {:?}", f(1), f(String::new())); }
+returns-local-reference | fn f() -> &'static i32 { let x = 5; &x } fn main() { println!("{}", f()); }
+returns-local-reference | fn f() -> &'static [i32] { let x = 5; &[x, 1] } fn main() { println!("{:?}", f()); }
+returns-local-reference | fn f() -> &'static mut i32 { &mut 5 } fn main() { println!("{}", f()); }
+returns-local-reference | fn f() -> &'static String { &String::new() } fn main() { println!("{}", f()); }
+returns-local-reference | fn f(x: i32) -> &'static i32 { &(x + 1) } fn main() { println!("{}", f(1)); }
+returns-local-reference | fn f() -> &'static i32 { &(1 / 0) } fn main() { println!("{}", f()); }
+ok | fn main() { let r: &'static [i32]; { r = &[1, 2, 3]; } println!("{r:?}"); let c = || &7; println!("{}", c()); let g: Vec<&'static str> = vec!["a"; 2]; println!("{g:?}"); let k = |i: usize| &[1, 2, 3][i]; println!("{}", k(2)); }
+ok | fn t(v: &[i32]) -> &[i32] { if v.is_empty() { &[0] } else { v } } fn u<'a>(o: Option<&'a i32>) -> &'a i32 { o.unwrap_or(&0) } fn main() { println!("{:?} {:?} {} {}", t(&[]), t(&[4]), u(None), u(Some(&3))); let m = [1, 5, 2]; println!("{}", m.iter().max().unwrap_or(&0)); println!("{}", m.contains(&5)); println!("{}", *m.iter().fold(&0, |a, b| if a > b { a } else { b })); }
+ok | fn f() -> Option<&'static i32> { Some(&5) } fn g() -> (&'static i32, &'static str) { (&6, "g") } fn h() -> Vec<&'static i32> { vec![&1, &2] } fn main() { println!("{} {} {} {:?}", f().unwrap(), g().0, g().1, h()); let x = f().unwrap(); println!("{}", x + 1); println!("{}", *h()[1] + *f().unwrap_or(&3)); }

@@ -1,0 +1,324 @@
+// Bodies of `main` with choices in them, after the items of their section, as in `lines.txt`.
+//# Methods of Option and Result, and what returns them
+#[derive(Debug, Clone, PartialEq)]
+struct P { name: String, n: i32, next: Option<String>, r: Result<Vec<i32>, String> }
+fn p() -> P { P { name: "p".to_string(), n: 1, next: Some("q".to_string()), r: Ok(vec![1, 2]) } }
+fn s(t: &str) -> String { t.to_string() }
+fn os(b: bool) -> Option<String> { if b { Some(s("yes")) } else { None } }
+fn rs(b: bool) -> Result<String, Vec<i32>> { if b { Ok(s("yes")) } else { Err(vec![1, 2]) } }
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct C { a: i32, b: u8 }
+let mut a = p(); let t = a.next.take(); println!("{:?} {:?}", a, t);
+let mut a = p(); a.next.take(); println!("{:?}", a);
+let mut o = Some(5); let x = o.take(); println!("{:?} {:?}", o, x); o = Some(6); if let Some(x) = o.take() { println!("{x} {o:?}"); }
+let mut a = p(); let old = a.next.replace(s("new")); println!("{:?} {:?}", old, a.next); a.next.replace(s("newer")); println!("{:?}", a);
+let mut o = None; o.replace(3); println!("{:?} {:?}", o.replace(4), o);
+let mut a = p(); a.next.insert(s("abc")).push('d'); println!("{:?}", a.next); let r = a.next.insert(s("x")); r.push('y'); println!("{:?}", a.next);
+let mut o: Option<i32> = None; *o.insert(3) += 1; println!("{:?}", o); let x = *o.insert(9); println!("{x}");
+let a = p(); println!("{} {:?}", a.next.unwrap(), a.r.unwrap());
+let a = p(); let n = a.next.clone().unwrap(); println!("{n} {:?}", a);
+let v: Option<Vec<i32>> = None; let w = v.unwrap(); println!("{}", w.len());
+rs(false).unwrap();
+rs(true).unwrap_err();
+let r: Result<i32, String> = Err(s("bad")); println!("{}", r.expect("reading"));
+let m = s("dynamic"); let r: Result<i32, String> = Err(s("bad")); println!("{}", r.expect(&m));
+let m = s("dynamic"); let r: Option<i32> = None; println!("{}", r.expect(&m));
+let r: Result<i32, String> = Ok(5); println!("{}", r.expect_err("must fail"));
+println!("{} {} {:?}", os(true).unwrap(), rs(true).unwrap(), rs(false).unwrap_err());
+println!("{}", os(true).expect("there").len()); os(true).unwrap(); rs(false).unwrap_err();
+let r: Result<(), String> = Ok(()); r.clone().unwrap(); println!("{:?} {}", r, r.is_ok());
+println!("{} {}", os(false).unwrap_or(s("no")), os(true).unwrap_or(s("no")));
+println!("{:?} {:?}", rs(false).unwrap_or(s("no")), rs(false).unwrap_or_default());
+let v = vec![1, 2]; println!("{} {}", v.get(5).unwrap_or(&0), v.get(1).unwrap_or(&v[0]));
+let t = "a=b"; let (a, b) = t.split_once('=').unwrap_or(("", t)); println!("{a} {b}"); let (a, b) = t.split_once(':').unwrap_or(("", t)); println!("{a} {b}");
+let o: Option<&str> = None; let n = s("dflt"); println!("{}", o.unwrap_or(&n)); println!("{:?}", o.unwrap_or_default());
+let o: Option<(i32, String)> = None; println!("{:?}", o.unwrap_or_default()); let o: Option<[u8; 3]> = None; println!("{:?}", o.unwrap_or_default());
+let o: Option<C> = None; println!("{:?}", o.unwrap_or(C { a: 1, b: 2 })); println!("{:?}", Some(C { a: 5, b: 5 }).unwrap_or(C { a: 1, b: 2 }));
+let mut i = 0; let r = Some(1).unwrap_or({ i += 1; i }); println!("{r} {i}");
+let a = p(); let r = a.next.as_ref().unwrap(); println!("{} {:?}", r, a); if let Some(x) = a.next.as_ref() { println!("{}", x.len()); }
+let mut a = p(); if let Some(x) = a.next.as_mut() { x.push('!'); } a.next.as_mut().unwrap().push('?'); println!("{:?}", a.next); a.r.as_mut().unwrap().push(4); println!("{:?}", a.r);
+let a = p(); println!("{:?} {:?} {:?}", a.r.as_ref(), a.r.as_ref().ok(), a.r.as_ref().err());
+let a = p(); println!("{:?} {:?}", a.next.as_deref(), a.next.as_deref().unwrap_or("none")); let n: Option<String> = None; println!("{:?} {}", n.as_deref(), n.as_deref().unwrap_or("none"));
+let mut o = Some(3); if let Some(x) = o.as_mut() { *x += 1; } println!("{:?}", o); *o.as_mut().unwrap() = 9; println!("{:?}", o);
+let v = vec![3, 4]; println!("{:?} {:?} {:?}", v.first().copied(), v.last().cloned(), v.get(7).copied()); let w = vec![s("a")]; println!("{:?} {:?}", w.first().cloned(), w.get(1).cloned());
+let v = vec![C { a: 1, b: 2 }]; let c = v.first().copied().unwrap(); println!("{:?}", c); let c = v.get(3).copied().unwrap_or(C { a: 0, b: 0 }); println!("{:?}", c.a);
+let r: Result<i32, String> = Some(4).ok_or(s("none")); println!("{:?}", r); let o: Option<i32> = None; println!("{:?} {:?}", o.ok_or(s("none")), o.ok_or(5u8));
+println!("{:?} {:?}", os(true).ok_or("x"), os(false).ok_or(s("x")));
+println!("{:?} {:?} {:?}", os(true).or(os(false)), os(false).or(os(true)), os(true).or(Some(s("other")))); println!("{:?} {:?} {:?}", os(true).xor(os(true)), os(false).xor(os(true)), os(true).xor(None));
+println!("{:?} {:?} {:?}", os(true).and(Some(5)), os(false).and(Some(5)), os(true).and(os(true))); os(true).and(os(true)); os(true).or(os(true)); os(true).xor(os(true)); os(false).xor(os(true));
+println!("{:?} {:?} {:?} {:?}", rs(true).ok(), rs(false).ok(), rs(true).err(), rs(false).err()); rs(true).ok(); rs(false).ok(); rs(true).err();
+let r = rs(true); let o = r.ok(); println!("{:?}", o); let r = rs(false); if let Some(e) = r.err() { println!("{}", e.len()); }
+println!("{} {} {}", os(true) == os(true), os(true) == None, os(false) != Some(s("x"))); println!("{} {}", rs(true) == rs(true), rs(true) == rs(false)); println!("{} {}", Some(1) == Some(2), Some(1.5) == Some(1.5));
+let o = Some(3); assert_eq!(o, Some(3)); assert!(o != None); assert_eq!(o.unwrap(), 4, "why {}", 1);
+let v = vec![1, 2]; assert_eq!(v.first(), Some(&1)); assert_eq!(v.get(9), None); assert_eq!(v.last(), Some(&3));
+let a = os(true); let b = a.clone(); println!("{:?} {:?}", a, b); let r = rs(false); let q = r.clone(); println!("{:?} {:?}", r, q); let o = Some(&a); let c = o.clone(); println!("{:?}", c);
+let a = p(); if a.next.is_some() && a.r.is_ok() && !a.next.is_none() && !a.r.is_err() { println!("ok"); } let r = &a.next; println!("{}", r.is_some()); println!("{}", os(true).is_some());
+let o: Option<Option<i32>> = Some(None); println!("{:?} {:?}", o, o.unwrap()); let r: Result<Option<String>, String> = Ok(Some(s("a"))); println!("{:?}", r.unwrap().unwrap());
+let mut v = vec![Some(s("a")), None, Some(s("c"))]; let t = v[0].take(); println!("{:?} {:?}", t, v); v[1] = Some(s("b")); let l = v.pop(); println!("{:?} {:?}", l, v); println!("{:?}", v.pop().unwrap().unwrap());
+let v = vec![Some(1), None]; let mut n = 0; for x in &v { if let Some(y) = x { n += y; } } for x in v { n += x.unwrap_or(10); } println!("{n}");
+let o = Some(s("a")); let r = &o; match r { Some(x) => println!("{x}"), None => {} } println!("{:?}", r.as_ref().unwrap()); println!("{}", r.clone().unwrap());
+let mut o = Some(s("a")); let r = &mut o; r.as_mut().unwrap().push('b'); let t = r.take(); println!("{:?} {:?}", t, o);
+let r = "12x".parse::<i32>(); match r { Ok(n) => println!("{n}"), Err(e) => println!("bad: {e}") } let n: u8 = "200".parse().unwrap(); println!("{n}"); let n: f64 = " 2".trim().parse().unwrap(); println!("{n}");
+let v: Vec<String> = vec![s("1"), s("x"), s("300")]; for t in &v { match t.parse::<u8>() { Ok(n) => println!("{n}"), Err(e) => println!("{e:?} {e}") } }
+let n: i32 = "x".parse().unwrap();
+let n = "1.x".parse::<f64>().unwrap();
+let n = "yes".parse::<bool>().expect("a bool"); println!("{n}");
+let a = "5".parse().unwrap_or(0); let b = "x".parse().unwrap_or(-1i64); println!("{a} {b}"); if "7".parse() == Ok(7u8) { println!("seven"); }
+let e = "".parse::<i32>().unwrap_err(); let f = e.clone(); println!("{} {}", e == f, e.to_string()); println!("{:?}", "x".parse::<i8>() == "y".parse::<i8>());
+let v = vec![1]; v.first(); v.get(3); "a b".split_once(' '); "x".parse::<i32>().ok(); let mut w = vec![s("a")]; w.pop(); w.pop(); println!("{:?}", w);
+let mut v = vec![s("a"), s("b")]; if let Some(x) = v.get_mut(1) { x.push('c'); } if let Some(x) = v.last_mut() { *x = s("z"); } v.first_mut().unwrap().push('y'); println!("{:?}", v);
+let mut v = [1, 2, 3, 4]; if let Some(p) = v.get_mut(1..3) { p[0] = 9; p.reverse(); } println!("{:?}", v); println!("{:?}", v.get_mut(9..)); for x in v.get_mut(..2).unwrap() { *x = 0; } println!("{:?}", v);
+let v = vec![s("a"), s("c"), s("e")]; println!("{:?} {:?}", v.binary_search(&s("c")), v.binary_search(&s("d"))); match v.binary_search(&s("b")) { Ok(i) => println!("at {i}"), Err(i) => println!("not {i}") } println!("{:?}", ['a', 'b'].binary_search(&'b').is_ok());
+let mut v = vec![5, 1, 3]; v.sort(); for x in 0..7 { match v.binary_search(&x) { Ok(_) => {} Err(i) => v.insert(i, x) } } println!("{:?}", v);
+let t = "key: value: x"; println!("{:?} {:?} {:?}", t.split_once(": "), t.rsplit_once(": "), t.split_once("")); println!("{:?} {:?} {:?}", t.find("value"), t.find(' '), t.rfind(':')); if let Some(i) = t.find(':') { println!("{}|{}", &t[..i], &t[i + 1..]); }
+let u = s("héy"); println!("{:?} {:?} {:?} {:?} {:?}", u.get(1..3), u.get(1..2), u.get(..), u.get(4..), u.get(5..)); println!("{:?} {:?}", u.chars().nth(2), u.chars().last()); let c = u.chars().next().unwrap(); println!("{c}");
+let u = s("a,b"); let (x, y) = u.split_once(',').unwrap(); let z = x.to_string() + y; println!("{z}"); println!("{:?} {:?} {:?}", "".find(""), "ab".rfind(""), "aXbX".rfind('X'));
+println!("{:?} {:?} {:?} {:?}", 'f'.to_digit(16), 'F'.to_digit(16), 'g'.to_digit(36), '9'.to_digit(8)); println!("{:?} {:?} {:?}", char::from_digit(35, 36), char::from_digit(0, 2), char::from_u32(0x110000)); let d = '7'.to_digit(10).unwrap(); println!("{}", d * 2);
+let r = 40; '1'.to_digit(r);
+char::from_digit(1, 40);
+println!("{} {} {}", (-7i32).rem_euclid(-3), 7i32.rem_euclid(-3), (-7i8).rem_euclid(7)); println!("{:?} {:?}", 5u32.checked_sub(6), 5u32.checked_neg()); println!("{} {}", i32::MIN.wrapping_pow(2), 3u8.wrapping_pow(9));
+let a = i32::MIN; println!("{}", a.abs());
+let z = 0; println!("{}", 5i32.rem_euclid(z));
+let (v, o) = 250u8.overflowing_add(10); println!("{v} {o}"); if let (x, true) = i64::MAX.overflowing_mul(2) { println!("{x}"); } if let Some(x) = 5u8.checked_mul(60) { println!("{x}"); } else { println!("no"); }
+let a = 5i32; let b = 6; println!("{} {}", a.min(b), a.max(b + 1)); println!("{}", a.pow(2) + b.pow(2)); println!("{:?}", 2i32.checked_pow(31));
+//# Results that borrow
+#[derive(Debug, Clone, PartialEq)]
+struct P { name: String, n: i32, next: Option<String> }
+fn p() -> P { P { name: "p".to_string(), n: 1, next: Some("q".to_string()) } }
+fn s(t: &str) -> String { t.to_string() }
+fn os(b: bool) -> Option<String> { if b { Some(s("yes")) } else { None } }
+fn tk(a: &mut P) -> Option<String> { a.next.take() }
+fn uo(o: Option<i32>) -> Option<i32> { let x = os(true).unwrap_or(s(if o? > 3 { "a" } else { "b" })); println!("{x}"); Some(1) }
+fn ar(a: &P) -> Option<&String> { a.next.as_ref() }
+fn ad(a: &P) -> Option<&str> { a.next.as_deref() }
+fn cnt(o: &mut Option<i32>) -> i32 { let x = o.take().unwrap_or(0); *o = Some(x + 1); x }
+fn pu(t: &str) -> Result<u64, std::num::ParseIntError> { t.parse() }
+fn pf(t: &str) -> Option<f64> { t.parse().ok() }
+fn q1(a: &str) -> Option<String> { let (x, y) = a.split_once('=')?; let c = y.chars().next()?; Some(format!("{x}/{c}")) }
+fn q3(v: &[i32]) -> Option<i32> { let a = v.first()?; let b = v.get(1)?; a.checked_add(*b) }
+fn fm<'a>(v: &'a mut Vec<P>, n: &str) -> Option<&'a mut P> { for i in 0..v.len() { if v[i].name == n { return v.get_mut(i); } } None }
+fn longest<'a>(v: &'a [String]) -> Option<&'a str> { let mut b: Option<&str> = None; for x in v { if x.len() > b.unwrap_or("").len() { b = Some(x); } } b }
+let mut a = p(); println!("{:?} {:?} {:?}", tk(&mut a), tk(&mut a), a);
+println!("{:?} {:?}", uo(Some(1)), uo(None));
+let a = p(); println!("{:?} {:?}", ar(&a), ad(&a));
+let mut o = None; cnt(&mut o); cnt(&mut o); println!("{} {:?}", cnt(&mut o), o);
+println!("{:?} {:?} {:?} {:?}", pu("99"), pu("-1"), pf("1e3"), pf("e"));
+println!("{:?} {:?} {:?} {:?} {:?} {:?}", q1("a=b"), q1("a="), q1("a"), q3(&[1, 2]), q3(&[1]), q3(&[i32::MAX, 1]));
+let mut v = vec![p(), p()]; v[1].name = s("z"); if let Some(x) = fm(&mut v, "z") { x.n = 9; } println!("{:?}", v); println!("{}", fm(&mut v, "no").is_none());
+let v = vec![s("a"), s("abc"), s("ab")]; println!("{:?} {:?}", longest(&v), longest(&[]));
+//# Types of values in calls, and `x @`
+fn ok() -> Option<i32> { None }
+let a = None::<i32>; let b = Some::<u8>(3); println!("{:?} {:?}", a, b);
+let a = Ok::<i32, String>(1); let b = Err::<i32, String>("x".to_string()); println!("{:?} {}", a, a == b);
+let a = Err::<_, String>("x".to_string()); let n: i32 = a.unwrap_or(5); println!("{n}");
+let a = Ok::<_, ()>(5); println!("{:?}", a.unwrap());
+let v = vec![1]; let a = Some::<&i32>(&v[0]); println!("{:?}", a);
+let mut x @ _ = 5; x += 1; println!("{x}");
+let mut x @ (_, _) = (1, 2); x.0 += 1; println!("{:?}", x);
+let mut n @ Some(_) = ok() else { println!("else"); return }; n = None; println!("{:?}", n);
+let mut   x   @ _ = 5; println!("{x}");
+if let mut a @ Some(_) = Some(3) { a.take(); println!("{:?}", a); }
+//# `else` that is not needed
+fn ok() -> Option<i32> { None }
+let x = 5 else { panic!("no") }; println!("{x}");
+let mut x: i64 = 5 else { return; }; x += 1; println!("{x}");
+let s = "a".to_string(); let t = s else { println!("{}", s); return }; println!("{t}");
+let (a, b) = (1, 2) else { return }; println!("{a}{b}");
+let x = if true { 1 } else { 2 }; println!("{x}");
+let _ = ok() else { return }; println!("x");
+let mut v = vec![1]; let r = &mut v else { return }; r.push(1); println!("{:?}", v);
+//# What is computed first in an assignment
+#[derive(Clone, Copy, Debug)] struct N { r: i64, s: i64, t: i64, u: i64, v: i64 }
+#[derive(Clone, Copy, Debug)] struct S { r: i64, s: i64 }
+fn n(r: i64) -> N { N { r, s: 0, t: 0, u: 0, v: 0 } }
+fn f(a: &mut N) -> &mut N { a.r += 1; println!("f {}", a.r); a }
+fn fs(a: &mut S) -> &mut S { a.r += 1; println!("fs {}", a.r); a }
+fn fv(a: &mut Vec<N>, i: usize) -> &mut N { println!("fv {i}"); a[0].r += 10; &mut a[i] }
+fn ix(a: &mut N) -> usize { a.r += 5; 0 }
+fn st(a: &mut String) -> &mut String { a.push('!'); println!("{a}"); a }
+let mut a = n(1); let mut b = n(5); *f(&mut a) = *f(&mut b); println!("{:?} {:?}", a.r, b.r);
+let mut a = n(1); *f(&mut a) = a; println!("{:?}", a.r);
+let mut a = S { r: 1, s: 2 }; *fs(&mut a) = a; println!("{:?}", a.r);
+let mut a = vec![n(1), n(2)]; *fv(&mut a, 1) = a[0]; println!("{:?}", a);
+let mut a = vec![n(1), n(2)]; let mut c = n(3); a[ix(&mut c)] = c; println!("{:?} {:?}", a[0].r, c.r);
+let mut a = n(1); let mut q = S { r: 1, s: 1 }; f(&mut a).r = { println!("rhs"); a.r }; fs(&mut q).s = q.r; println!("{} {:?}", a.r, q);
+let mut a = "a".to_string(); let mut b = "b".to_string(); *st(&mut a) = st(&mut b).clone(); println!("{a} {b}");
+let mut a = n(1); let b = n(2); *f(&mut a) = b; f(&mut a).s = 4; f(&mut a).s += f(&mut n(8)).r; println!("{:?}", a);
+let mut a = [n(1), n(2)]; let mut c = n(3); a[ix(&mut c)] = N { r: c.r, s: 1, t: 1, u: 1, v: 1 }; println!("{:?} {:?}", a[0].r, c.r);
+let mut v = vec![n(1), n(2)]; let mut w = vec![1usize, 0]; v[w.pop().unwrap()] = v[1]; println!("{:?} {:?}", v, w);
+let mut v = vec![n(1), n(2)]; let mut w = vec![0usize, 1]; let k = 1; v[w[k] - 1] = v[w[0] + 1]; println!("{:?} {:?}", v, w);
+//# What is computed first in an assignment, 1
+#[derive(Clone, Copy, Debug)] struct K { a: i64, b: i64, c: i64, i: usize, d: i64 } impl K { fn go(&mut self) -> usize { self.i += 1; self.i - 1 } }
+let mut k = K { a: 1, b: 2, c: 3, i: 0, d: 4 }; let mut v = [k, k]; v[k.go()] = k; println!("{:?} {:?}", v, k);
+//# Types known from elsewhere
+fn f(b: bool, r: &i32) {}
+fn e1() -> Result<usize, i32> { Err(0)?; Ok(1) }
+fn e2() -> Result<usize, f64> { Err(0.5)?; Ok(1) }
+f(Err(12u8).unwrap_or_default(), &1);
+let x: i64 = Err(12u8).unwrap_or_default(); println!("{x}");
+let x = None.unwrap_or_default(); let y: u8 = x; println!("{y}");
+println!("{:?} {:?}", e1(), e2());
+let mut v = vec![1.5]; v.push(None.unwrap_or_default()); println!("{:?}", v);
+let b: bool = None.unwrap();
+let b = !None.unwrap_or(true); println!("{b}");
+let r: &i32 = None.unwrap_or(&5); println!("{r}");
+let x: String = None.unwrap_or_default(); println!("{x:?}"); let y: Vec<i32> = Err(1).unwrap_or_default(); println!("{y:?}");
+let x: Option<i32> = None.or(Some(1)); let y: Option<u8> = Some(None).unwrap(); println!("{x:?} {y:?}");
+f(None.unwrap(), &1);
+return None.unwrap();
+//# Types known from elsewhere, 1
+fn e() -> Option<i32> { let x = None?; Some(1) } fn g() -> Option<i32> { None?; Some(1) } fn h() -> Option<u8> { let x = None?; Some(x) }
+println!("{:?} {:?} {:?}", e(), g(), h());
+//# Types known from elsewhere, 2
+fn h() -> Option<u8> { let v: Vec<i32> = None?; let mut w = vec![None?]; w.push(3u8); Some(w[0]) }
+println!("{:?}", h());
+//# Types known from elsewhere, 3
+fn ff(a: &str, b: &mut i32) { println!("{a} {b}"); } fn g() -> Option<i32> { ff(Err(10u8).ok().unwrap_or_default(), &mut 5); let mut o = None; let mut k = 7; ff("x", o.unwrap_or(&mut k)); o = None; ff(None?, &mut 5); Some(1) }
+println!("{:?}", g());
+//# Types known from elsewhere, 4
+fn ff(a: &String) { println!("{a}"); }
+let mut o = None; let s = "a".to_string(); ff(o.unwrap_or(&s)); let t = "b".to_string(); o = Some(&t); println!("{:?}", o); ff(None.unwrap());
+//# Types known from elsewhere, 5
+fn ff(a: &String) { println!("{a}"); }
+let mut o = None; { let s = "a".to_string(); ff(o.unwrap_or(&s)); } let t = "b".to_string(); o = Some(&t); println!("{:?}", o);
+//# Ranges in patterns
+match &5 { &(1..=5) => println!("x"), _ => {} }
+match Some(5) { Some(1..) => println!("y"), _ => {} }
+match &-5 { &-5 => println!("z"), _ => {} }
+match 5 { 1.. | 0 => println!("z"), _ => {} }
+match 5 { x @ 1..=7 => println!("z{x}"), _ => {} }
+println!("{}", matches!(5, 1..=5 | 7));
+println!("{}", matches!(5, | 1 | 7));
+println!("{}", matches!(5, (..=5)));
+println!("{}", matches!(Some(5), Some(..=5)));
+println!("{}", matches!(5, ..5));
+println!("{}", matches!(5, 1..));
+println!("{}", matches!(5, 1.. if true));
+println!("{}", matches!(5, x @ ..=9 if x > 3,));
+println!("{}", matches!(-5, -7..=-1));
+//# `ref mut` in patterns
+#[derive(Debug, Clone, PartialEq)] struct Q { a: i32, b: String }
+let mut v = Some(5); match &mut v { &mut Some(ref mut n) => *n = 1, _ => {} } println!("{:?}", v);
+let v = Some(5); match &v { &Some(ref n) => println!("{n}"), _ => {} }
+let mut v = vec![Some(5)]; match v.first_mut() { Some(&mut Some(ref mut n)) => *n = 1, _ => {} } println!("{:?}", v);
+let mut v = 5; let w = Some(&mut v); match w { Some(&mut ref mut n) => *n = 1, _ => {} } println!("{v}");
+//# Names of a whole and of its parts, and equal texts
+fn c(n: i32) -> bool { n > 0 }
+let mut v = 5; match v { ref mut a @ b => println!("{a} {b}") }
+let mut v = (1, 2); match v { ref mut a @ (_, b) => println!("{a:?} {b}") }
+let mut v = (1, 2); match v { ref a @ (_, b) if c(1) => println!("{a:?} {b}"), _ => {} }
+let mut v = (1, 2); match v { ref a @ (_, ref b) if c(1) => println!("{a:?} {b}"), _ => {} }
+let mut v = (1, 2); match v { a @ (_, ref b) if c(1) => println!("{a:?} {b}"), _ => {} }
+let mut v = (1, 2); match v { a @ (_, mut b) if c(1) => println!("{a:?} {b}"), _ => {} }
+let mut v = (1, 2); if let ref mut a @ (_, b) = v && c(1) { println!("{a:?} {b}") }
+let mut v = (1, 2); let ref mut a @ (_, b) = v; println!("{a:?} {b}");
+let mut v = (1, 2); match v { (ref mut a, b) if c(1) => println!("{a:?} {b}"), _ => {} }
+//# Names of a whole and of its parts, and equal texts, 1
+const YES: &str = "yes"; fn f(v: (bool, &str, bool)) -> i32 { match v { (false, YES, true) | (false | _, "yes", true) => 1, (_, "no", _) | (_, "yes", _) => 2, _ => 3 } }
+println!("{} {} {} {}", f((true, "yes", true)), f((true, "yes", false)), f((false, "no", false)), f((true, "", true)));
+//# A new value that is made from what the place held
+#[derive(Debug, Clone, Copy, PartialEq)] enum E { A(i32, i32), B(i64, i64, i64, i64, i64), C }
+#[derive(Debug, Clone, Copy, PartialEq)] struct P { a: i32, b: i32 }
+#[derive(Debug, Clone, Copy, PartialEq)] struct Q { a: i64, b: i64, c: i64, d: i64, e: i64 }
+fn q(n: i64) -> Q { Q { a: n, b: n + 1, c: n + 2, d: n + 3, e: n + 4 } }
+fn rot(r: &Q) -> Q { Q { a: r.b, b: r.c, c: r.d, d: r.e, e: r.a } }
+fn two(a: i64, r: &Q) -> Q { Q { a: r.e, b: a, c: r.a, d: r.b, e: r.c } }
+let mut e = E::A(1, 2); if let E::A(x, y) = &e { e = E::A(*y, *x); } println!("{:?}", e);
+let mut e = E::A(1, 2); if let E::A(x, y) = e { e = E::A(y, x); } println!("{:?}", e);
+let mut e = E::B(1, 2, 3, 4, 5); if let E::B(a, b, c, d, f) = &e { e = E::B(*f, *a, *b, *c, *d); } println!("{:?}", e);
+let mut p = P { a: 1, b: 2 }; let r = &p; p = P { a: r.b, b: r.a }; println!("{:?}", p);
+let mut p = q(1); let r = &p; p = Q { a: r.b, b: r.a, c: r.e, d: r.c, e: r.d }; println!("{:?}", p);
+let mut p = q(1); let r = &p; p = rot(r); println!("{:?}", p);
+let mut p = q(1); let r = &p; p = if r.a > 0 { Q { a: r.b, b: r.a, c: r.c, d: r.d, e: r.e } } else { rot(r) }; println!("{:?}", p);
+let mut p = q(1); let r = &p; p = match r.a { 1 => { let k = r.c; Q { a: r.b, b: r.a, c: r.e, d: k, e: r.d } } _ => q(9) }; println!("{:?}", p);
+let mut t = (1, 2); let r = &t; t = (r.1, r.0); println!("{:?}", t);
+let mut t = (1i64, 2i64, 3i64, 4i64, 5i64); let r = &t; t = (r.1, r.0, r.4, r.2, r.3); println!("{:?}", t);
+let mut t = [1, 2, 3, 4, 5, 6]; let r = &t; t = [r[1], r[0], r[5], r[2], r[3], r[4]]; println!("{:?}", t);
+let mut t = [1, 2, 3, 4, 5, 6]; let r = &t; t = [r[1]; 6]; println!("{:?}", t);
+let mut v = vec![q(1), q(10)]; let i = 0; v[i] = Q { a: v[0].b, b: v[0].a, c: v[1].a, d: v[0].c, e: v[0].d }; println!("{:?}", v);
+let mut v = vec![q(1), q(10)]; let r = &v[0]; v[0] = rot(r); println!("{:?}", v);
+let mut v = vec![q(1), q(10)]; let r = &v[0]; v[0] = Q { a: r.b, b: r.a, c: 0, d: r.c, e: r.d }; println!("{:?}", v);
+let mut p = q(1); { let m = &mut p; *m = Q { a: m.b, b: m.a, c: m.e, d: m.c, e: m.d }; } println!("{:?}", p);
+let mut p = q(1); { let m = &mut p; let r = &*m; *m = Q { a: r.b, b: r.a, c: r.e, d: r.c, e: r.d }; } println!("{:?}", p);
+let mut p = q(1); { let m = &mut p; *m = rot(m); } println!("{:?}", p);
+let mut o = Some(q(1)); if let Some(r) = &o { o = Some(Q { a: r.b, b: r.a, c: r.e, d: r.c, e: r.d }); } println!("{:?}", o);
+let mut o = Some(q(1)); if let Some(r) = &o { o = Some(rot(r)); } println!("{:?}", o);
+let mut o = Some((1, 2)); if let Some((a, b)) = &o { o = Some((*b, *a)); } println!("{:?}", o);
+let mut o = Some((1, 2)); while let Some((a, b)) = &o { o = if *a > 5 { None } else { Some((*b + 1, *a)) }; println!("{:?}", o); }
+let mut o: Result<(i64, i64, i64), i32> = Ok((1, 2, 3)); match &o { Ok((a, b, c)) => o = Ok((*c, *a, *b)), Err(e) => o = Err(*e) } println!("{:?}", o);
+let mut p = q(1); let r = &p.b; p = Q { a: *r, b: 7, c: *r, d: *r, e: *r }; println!("{:?}", p);
+let mut p = q(1); let r = &p; p = two(r.b, r); println!("{:?}", p);
+let mut a = [q(1), q(10)]; let r = &a[1]; a[0] = rot(r); let r = &a; a = [r[1], r[0]]; println!("{:?}", a);
+let mut a = [q(1), q(10)]; let r = &a; a[0] = Q { a: r[0].b, b: r[0].a, c: r[1].c, d: r[1].d, e: r[1].e }; println!("{:?}", a);
+let mut s = (q(1), 5); let r = &s.0; s.0 = rot(r); let r = &s; s = (rot(&r.0), r.1 + 1); println!("{:?}", s);
+let mut e = E::A(1, 2); match &e { E::A(x, y) if *x < *y => e = E::A(*y, *x), _ => {} } println!("{:?}", e);
+let mut e = E::A(1, 2); let f = &mut e; if let E::A(x, y) = f { *f = E::A(*y, *x); } println!("{:?}", e);
+let mut e = E::A(1, 2); if let E::A(ref x, ref y) = e { e = E::A(*y, *x); } println!("{:?}", e);
+let mut p = q(1); p = loop { let r = &p; break Q { a: r.b, b: r.a, c: r.e, d: r.c, e: r.d }; }; println!("{:?}", p);
+let mut p = q(1); p = { let r = &p; Q { a: r.b, b: r.a, c: r.e, d: r.c, e: r.d } }; println!("{:?}", p);
+let mut p = q(1); p = { let r = &p; let k = r.a; if k > 9 { q(4) } else { two(k, r) } }; println!("{:?}", p);
+let mut v = vec![q(1)]; let r = &v[0]; v.push(rot(r)); let r = &v[1]; v.push(Q { a: r.b, b: r.a, c: r.e, d: r.d, e: r.c }); println!("{:?}", v);
+let mut v = vec![q(1)]; v.push(rot(&v[0])); v.push(v[1]); v.push(Q { a: v[1].a, b: v[0].b, c: v[2].a, d: 1, e: 2 }); println!("{:?}", v);
+let mut o = Some(q(1)); let r = o; o.replace(rot(&r.unwrap())); println!("{:?}", o);
+let mut o = Some(q(1)); o.replace(rot(&o.unwrap())); println!("{:?}", o);
+let mut o = Some(q(1)); if let Some(r) = &o { o.replace(rot(r)); } println!("{:?}", o);
+let mut o = Some(q(1)); if let Some(r) = &o { let k = o.insert(Q { a: r.b, b: r.a, c: r.e, d: r.d, e: r.c }); k.a += 1; } println!("{:?}", o);
+let mut o = Some((1, 2)); if let Some(r) = &o { let k = o.insert((r.1, r.0)); k.0 += 10; } println!("{:?}", o);
+let mut v = vec![q(1), q(2)]; let r = &v[1]; v.insert(0, rot(r)); println!("{:?}", v);
+let mut v = vec![(1, 2), (3, 4)]; let r = &v[1]; v.push((r.1, r.0)); let r = &v[2]; v.insert(1, (r.1, r.0)); println!("{:?}", v);
+let s = "hello world"; let mut a = &s[..]; let r = a; a = &r[a.len() - 5..r.len() - 1]; println!("{a}"); a = if a.len() > 2 { &a[1..a.len() - 1] } else { a }; println!("{a}");
+let mut t = ("ab", "cd"); let r = &t; t = (r.1, r.0); println!("{:?}", t); t = (t.1, t.0); println!("{:?}", t);
+let mut t = Some("a b"); if let Some(x) = t { t = Some(&x[1..]); } println!("{:?}", t); if let Some(x) = &t { t = Some(&x[1..]); } println!("{:?}", t);
+let mut t = ("ab", 1); let r = &t; t = (&r.0[r.1..], r.1 + 5); println!("{:?}", t);
+let mut v = vec![(1, 2), (3, 4)]; let r = &v[0]; v[1] = (r.1, r.0); let r = &v[1]; v[1] = (r.1, r.0); println!("{:?}", v);
+let mut v = vec![[1, 2, 3, 4, 5]]; let r = &v[0]; v[0] = [r[4], r[3], r[2], r[1], r[0]]; for x in &mut v { let y = &*x; *x = [y[4], y[0], y[2], y[1], y[0]]; } println!("{:?}", v);
+let mut v = vec![E::A(1, 2), E::B(1, 2, 3, 4, 5)]; for x in &mut v { match x { E::A(a, b) => *x = E::A(*b, *a), E::B(a, b, c, d, e) => *x = E::B(*e, *d, *c, *b, *a), E::C => {} } } println!("{:?}", v);
+let mut s = String::from("ab"); let r = &s; s = format!("{r}{r}"); let r = &s; s = r.clone() + r; println!("{s}");
+let mut v = vec![1, 2, 3]; let r = &v; v = vec![r[2], r[1], r[0]]; let r = &v; v = r.clone(); v.extend_from_slice(&v.clone()); println!("{:?}", v);
+let mut o = Some("ab".to_string()); if let Some(r) = &o { o = Some(format!("{r}{r}")); } if let Some(r) = &o { o.replace(r.clone() + "x"); } println!("{:?}", o);
+//# Powers, `()` by reference, and texts behind a `&mut`
+let n = 10i32; println!("{}", n.pow(9)); println!("{}", n.pow(10));
+let mut n = 3u8; for i in 0..9 { println!("{}", n.pow(i)); }
+let mut n = 3i64; for i in 30..60 { println!("{}", n.pow(i) + n.pow(3)); }
+let mut n = &(); n = &(); println!("{:?}", n);
+let k = 2; println!("{}", 2i32.pow(30) + k); println!("{}", k.pow(31));
+//# Texts behind a `&mut`, 1
+struct S { name: Option<&'static str> } impl S { fn name(&self) -> &Option<&'static str> { &self.name } fn set(&mut self) -> &mut Option<&'static str> { &mut self.name } } fn f<'a>(r: &'a Result<&'static str, u8>) -> &'a Result<&'static str, u8> { r }
+let mut s = S { name: Some("a") }; println!("{:?}", s.name()); let r = Ok("b"); println!("{:?}", f(&r)); *s.set() = Some("k"); println!("{:?}", s.name().unwrap());
+//# Texts behind a `&mut`, 2
+fn g(o: &mut Option<&'static str>) -> Option<&'static str> { let k = o.take(); *o = Some("new"); if let Some(x) = o { *x = "newer"; } k }
+let mut a = Some("x"); println!("{:?}", g(&mut a)); println!("{:?}", a); let mut v = vec![Some("k")]; println!("{:?} {:?}", g(&mut v[0]), v);
+//# Texts behind a `&mut`, 3
+fn g(o: &mut (i32, &'static str)) { o.0 += 1; o.1 = "k"; }
+let mut o = (1, "a"); g(&mut o); println!("{:?}", o); let s = "x".to_string(); let mut p = (1, &s[..]); println!("{:?}", p);
+//# Texts behind a `&mut`, 4
+fn g(o: &mut (i32, &'static str)) -> &'static str { o.1 }
+let r; { let mut o = (1, "a"); r = g(&mut o); } println!("{r}");
+//# Texts behind a `&mut`, 5
+fn g(o: &mut Vec<&'static str>, m: &mut [Option<&'static str>]) { o.push("a"); m[0] = Some("b"); }
+let mut v = vec!["z"]; let mut w = vec![None]; g(&mut v, &mut w); println!("{:?} {:?}", v, w);
+//# Texts behind a `&mut`, 6
+fn g(o: &mut Option<&'static str>) { *o = Some("x"); }
+let mut o = None; g(&mut o); let mut p = o; g(&mut p); println!("{o:?} {p:?}"); for x in &mut [Some("a"), None] { g(x); println!("{x:?}"); }
+//# Texts behind a `&mut`, 7
+fn unused() {}
+let mut a = [(1, "x"), (2, "y")]; let r = &mut a; r[0].1 = "z"; let t = &mut r[1]; t.1 = "w"; *t = (5, t.1); println!("{a:?}");
+//# Values kept while others are worked out
+#[derive(Debug, Clone, Copy, PartialEq)] enum E { A, B = 5 }
+#[derive(Debug, Clone, Copy, PartialEq)] enum G { X(i32), Y { a: i32, b: char } }
+fn h(a: i32) -> i32 { a + 1 }
+fn id(a: Option<i32>) -> Option<i32> { a }
+let p = 3; let o = Some(5); let q: Option<i32> = Some(1); println!("{}", (p + 1) as i64 * ((o.is_some()) as i64) - h(p * 2) as i64); println!("{}", (p + 1) as i64 * ((o.is_none()) as i64) - h(p * 2) as i64); println!("{}", (p + 1) as i64 * ((o.unwrap()) as i64) - h(p * 2) as i64); println!("{}", (p + 1) as i64 * ((o.unwrap_or(4)) as i64) - h(p * 2) as i64); println!("{}", (p + 1) as i64 * ((o.unwrap_or_default()) as i64) - h(p * 2) as i64); println!("{}", (p + 1) as i64 * ((o.expect("x")) as i64) - h(p * 2) as i64); println!("{}", (p + 1) as i64 * ((o == Some(3)) as i64) - h(p * 2) as i64); println!("{}", (p + 1) as i64 * ((o == q) as i64) - h(p * 2) as i64);
+let p = 3; let o = Some(5); let r: Result<i32, String> = Ok(3); println!("{}", (p + 1) as i64 * ((o != None) as i64) - h(p * 2) as i64); println!("{}", (p + 1) as i64 * ((r.is_ok()) as i64) - h(p * 2) as i64); println!("{}", (p + 1) as i64 * ((r.is_err()) as i64) - h(p * 2) as i64); println!("{}", (p + 1) as i64 * ((r.clone().unwrap()) as i64) - h(p * 2) as i64); println!("{}", (p + 1) as i64 * ((r.clone().unwrap_or(2)) as i64) - h(p * 2) as i64); println!("{}", (p + 1) as i64 * ((r == Ok(3)) as i64) - h(p * 2) as i64); println!("{}", (p + 1) as i64 * ((r.clone().ok() == Some(3)) as i64) - h(p * 2) as i64); println!("{}", (p + 1) as i64 * ((r.clone().err().is_none()) as i64) - h(p * 2) as i64);
+let p = 3; let o = Some(5); let q: Option<i32> = Some(1); let v = vec![1, 2, 3]; println!("{}", (p + 1) as i64 * ((o.ok_or("x") == Ok(5)) as i64) - h(p * 2) as i64); println!("{}", (p + 1) as i64 * ((o.or(q) == o) as i64) - h(p * 2) as i64); println!("{}", (p + 1) as i64 * ((o.and(q) == o) as i64) - h(p * 2) as i64); println!("{}", (p + 1) as i64 * ((o.xor(q) == o) as i64) - h(p * 2) as i64); println!("{}", (p + 1) as i64 * ((o.as_ref().copied() == o) as i64) - h(p * 2) as i64); println!("{}", (p + 1) as i64 * ((v.first().copied().unwrap()) as i64) - h(p * 2) as i64); println!("{}", (p + 1) as i64 * ((v.last() == Some(&3)) as i64) - h(p * 2) as i64); println!("{}", (p + 1) as i64 * ((v.get(1) == Some(&2)) as i64) - h(p * 2) as i64);
+let p = 3; let v = vec![1, 2, 3]; let w = vec![1, 2, 4]; println!("{}", (p + 1) as i64 * ((v.get(0..2) == Some(&[1, 2][..])) as i64) - h(p * 2) as i64); println!("{}", (p + 1) as i64 * ((v.binary_search(&2) == Ok(1)) as i64) - h(p * 2) as i64); println!("{}", (p + 1) as i64 * ((v.binary_search(&2).is_ok()) as i64) - h(p * 2) as i64); println!("{}", (p + 1) as i64 * ((v.contains(&2)) as i64) - h(p * 2) as i64); println!("{}", (p + 1) as i64 * ((v.len()) as i64) - h(p * 2) as i64); println!("{}", (p + 1) as i64 * ((v == [1, 2, 3]) as i64) - h(p * 2) as i64); println!("{}", (p + 1) as i64 * ((v == w) as i64) - h(p * 2) as i64); println!("{}", (p + 1) as i64 * ((v.clone() == w) as i64) - h(p * 2) as i64);
+let p = 3; let s = "ab".to_string(); println!("{}", (p + 1) as i64 * ((s == "ab") as i64) - h(p * 2) as i64); println!("{}", (p + 1) as i64 * ((s.len()) as i64) - h(p * 2) as i64); println!("{}", (p + 1) as i64 * ((s.clone() == s) as i64) - h(p * 2) as i64); println!("{}", (p + 1) as i64 * ((s.find('b') == Some(1)) as i64) - h(p * 2) as i64); println!("{}", (p + 1) as i64 * ((s.find("b").unwrap()) as i64) - h(p * 2) as i64); println!("{}", (p + 1) as i64 * ((s.rfind('a').unwrap_or(9)) as i64) - h(p * 2) as i64); println!("{}", (p + 1) as i64 * ((s.split_once('b') == Some(("a", ""))) as i64) - h(p * 2) as i64); println!("{}", (p + 1) as i64 * ((s.strip_prefix("a") == Some("b")) as i64) - h(p * 2) as i64);
+let p = 3; let s = "ab".to_string(); println!("{}", (p + 1) as i64 * ((s.starts_with("a")) as i64) - h(p * 2) as i64); println!("{}", (p + 1) as i64 * ((s.contains('b')) as i64) - h(p * 2) as i64); println!("{}", (p + 1) as i64 * ((s.chars().next() == Some('a')) as i64) - h(p * 2) as i64); println!("{}", (p + 1) as i64 * ((s.chars().last().unwrap() as i32) as i64) - h(p * 2) as i64); println!("{}", (p + 1) as i64 * ((s.chars().nth(1).is_some()) as i64) - h(p * 2) as i64); println!("{}", (p + 1) as i64 * ((s.chars().count()) as i64) - h(p * 2) as i64); println!("{}", (p + 1) as i64 * ((s.get(0..1) == Some("a")) as i64) - h(p * 2) as i64); println!("{}", (p + 1) as i64 * (("12".parse::<i32>().unwrap()) as i64) - h(p * 2) as i64);
+let p = 3; let a = 7i32; let b = 2; println!("{}", (p + 1) as i64 * (("12".parse::<i32>() == Ok(12)) as i64) - h(p * 2) as i64); println!("{}", (p + 1) as i64 * (("1.5".parse::<f64>().unwrap()) as i64) - h(p * 2) as i64); println!("{}", (p + 1) as i64 * (("x".parse::<u8>().is_err()) as i64) - h(p * 2) as i64); println!("{}", (p + 1) as i64 * (("true".parse::<bool>().unwrap()) as i64) - h(p * 2) as i64); println!("{}", (p + 1) as i64 * (("c".parse::<char>().unwrap() as i32) as i64) - h(p * 2) as i64); println!("{}", (p + 1) as i64 * ((a.checked_add(b).is_some()) as i64) - h(p * 2) as i64); println!("{}", (p + 1) as i64 * ((a.checked_mul(b).unwrap()) as i64) - h(p * 2) as i64); println!("{}", (p + 1) as i64 * ((a.overflowing_mul(b).0) as i64) - h(p * 2) as i64);
+let p = 3; let a = 7i32; let b = 2; println!("{}", (p + 1) as i64 * ((a.overflowing_sub(b).1) as i64) - h(p * 2) as i64); println!("{}", (p + 1) as i64 * ((a.saturating_mul(b)) as i64) - h(p * 2) as i64); println!("{}", (p + 1) as i64 * ((a.saturating_sub(b)) as i64) - h(p * 2) as i64); println!("{}", (p + 1) as i64 * ((a.wrapping_mul(b)) as i64) - h(p * 2) as i64); println!("{}", (p + 1) as i64 * ((a.pow(2)) as i64) - h(p * 2) as i64); println!("{}", (p + 1) as i64 * ((a.checked_pow(3).unwrap_or(1)) as i64) - h(p * 2) as i64); println!("{}", (p + 1) as i64 * ((a.saturating_pow(3)) as i64) - h(p * 2) as i64); println!("{}", (p + 1) as i64 * ((a.abs()) as i64) - h(p * 2) as i64);
+let p = 3; let a = 7i32; let b = 2; println!("{}", (p + 1) as i64 * ((a.min(b)) as i64) - h(p * 2) as i64); println!("{}", (p + 1) as i64 * ((a.max(b)) as i64) - h(p * 2) as i64); println!("{}", (p + 1) as i64 * ((a.rem_euclid(b)) as i64) - h(p * 2) as i64); println!("{}", (p + 1) as i64 * ((a.checked_div(b).unwrap()) as i64) - h(p * 2) as i64); println!("{}", (p + 1) as i64 * ((a / b) as i64) - h(p * 2) as i64); println!("{}", (p + 1) as i64 * ((a % b) as i64) - h(p * 2) as i64); println!("{}", (p + 1) as i64 * ((char::from_digit(5, 10).unwrap() as i32) as i64) - h(p * 2) as i64); println!("{}", (p + 1) as i64 * (('7'.to_digit(10).unwrap()) as i64) - h(p * 2) as i64);
+let p = 3; let a = 7i32; let b = 2; let t = (1, "x"); let e = E::B; let g = G::X(3); println!("{}", (p + 1) as i64 * ((char::from_u32(65) == Some('A')) as i64) - h(p * 2) as i64); println!("{}", (p + 1) as i64 * ((t == (1, "x")) as i64) - h(p * 2) as i64); println!("{}", (p + 1) as i64 * ((t.1 == "x") as i64) - h(p * 2) as i64); println!("{}", (p + 1) as i64 * (((1, 2) == (a, b)) as i64) - h(p * 2) as i64); println!("{}", (p + 1) as i64 * ((e as i32) as i64) - h(p * 2) as i64); println!("{}", (p + 1) as i64 * ((e == E::B) as i64) - h(p * 2) as i64); println!("{}", (p + 1) as i64 * ((g == G::X(3)) as i64) - h(p * 2) as i64); println!("{}", (p + 1) as i64 * ((g != G::Y { a: 1, b: 'c' }) as i64) - h(p * 2) as i64);
+let p = 3; let a = 7i32; let g = G::X(3); let arr = [1, 2, 3]; println!("{}", (p + 1) as i64 * ((matches!(g, G::X(3))) as i64) - h(p * 2) as i64); println!("{}", (p + 1) as i64 * ((matches!(g, G::X(n) if n > 3)) as i64) - h(p * 2) as i64); println!("{}", (p + 1) as i64 * ((if let G::X(n) = g { n } else { 0 }) as i64) - h(p * 2) as i64); println!("{}", (p + 1) as i64 * ((match g { G::X(n) => n, _ => 9 }) as i64) - h(p * 2) as i64); println!("{}", (p + 1) as i64 * (({ let z = a; z + 1 }) as i64) - h(p * 2) as i64); println!("{}", (p + 1) as i64 * ((arr[1]) as i64) - h(p * 2) as i64); println!("{}", (p + 1) as i64 * ((arr == [1, 2, 3]) as i64) - h(p * 2) as i64); println!("{}", (p + 1) as i64 * ((arr[a as usize - 1..].len()) as i64) - h(p * 2) as i64);
+let p = 3; let a = 7i32; let o = Some(5); let k = [("a", 1)]; let u = ((1, 2), "z"); let x2 = Some("q".to_string()); println!("{}", (p + 1) as i64 * ((h(a)) as i64) - h(p * 2) as i64); println!("{}", (p + 1) as i64 * ((id(o) == o) as i64) - h(p * 2) as i64); println!("{}", (p + 1) as i64 * ((k == [("a", 1)]) as i64) - h(p * 2) as i64); println!("{}", (p + 1) as i64 * ((u.0 .1) as i64) - h(p * 2) as i64); println!("{}", (p + 1) as i64 * ((u == ((1, 2), "z")) as i64) - h(p * 2) as i64); println!("{}", (p + 1) as i64 * (((if a > 0 { o } else { None }).is_some()) as i64) - h(p * 2) as i64); println!("{}", (p + 1) as i64 * ((x2.as_deref() == Some("q")) as i64) - h(p * 2) as i64); println!("{}", (p + 1) as i64 * ((x2.as_ref().unwrap().len()) as i64) - h(p * 2) as i64);
+let p = 3; let o = Some(5); let q: Option<i32> = Some(1); let v = vec![1, 2, 3]; let s = "ab".to_string(); let x2 = Some("q".to_string()); let c = 'q'; println!("{}", (p + 1) as i64 * ((x2.is_some()) as i64) - h(p * 2) as i64); println!("{}", (p + 1) as i64 * ((x2 == None) as i64) - h(p * 2) as i64); println!("{}", (p + 1) as i64 * (([o, q].len()) as i64) - h(p * 2) as i64); println!("{}", (p + 1) as i64 * ((v[0]) as i64) - h(p * 2) as i64); println!("{}", (p + 1) as i64 * ((v[v.len() - 1]) as i64) - h(p * 2) as i64); println!("{}", (p + 1) as i64 * ((s.trim() == "ab") as i64) - h(p * 2) as i64); println!("{}", (p + 1) as i64 * ((c.is_alphabetic()) as i64) - h(p * 2) as i64); println!("{}", (p + 1) as i64 * ((c.is_ascii_digit()) as i64) - h(p * 2) as i64);
+let p = 3; let a = 7i32; let f: f64 = 2.5; let c = 'q'; println!("{}", (p + 1) as i64 * ((c.to_ascii_uppercase() as i32) as i64) - h(p * 2) as i64); println!("{}", (p + 1) as i64 * ((c.to_ascii_uppercase() == 'Q') as i64) - h(p * 2) as i64); println!("{}", (p + 1) as i64 * ((c == 'q') as i64) - h(p * 2) as i64); println!("{}", (p + 1) as i64 * ((c as u8) as i64) - h(p * 2) as i64); println!("{}", (p + 1) as i64 * ((i32::MAX) as i64) - h(p * 2) as i64); println!("{}", (p + 1) as i64 * ((f as i32) as i64) - h(p * 2) as i64); println!("{}", (p + 1) as i64 * (((f as i32).pow(2)) as i64) - h(p * 2) as i64);

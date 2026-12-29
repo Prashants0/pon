@@ -1,0 +1,16 @@
+fn count(a: &[i32], limit: i32) -> usize {
+    let mut n = 0;
+    for x in a { n += (*x > limit) as usize; }
+    n
+}
+
+fn main() {
+    let mut a = [0i32; 32771];
+    for i in 0..a.len() { a[i] = (i as i32).wrapping_mul(123456789); }
+    let mut s = 0;
+    for i in 0..3000 {
+        s += count(&a, a[i]);
+        a[i * 9] = s as i32;
+    }
+    println!("{}", s);
+}

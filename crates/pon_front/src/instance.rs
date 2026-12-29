@@ -1,0 +1,804 @@
+//! Functions that no item stands for: copies of generic ones for certain types, closures, and
+//! what types bring along. And the part of the library that is generic code, `std.pon`.
+use crate::check::Plan;
+use crate::consts::Tree;
+use crate::run::{Machine, Stop};
+use crate::{Body, FnSig, Helper, Known, Item, Lowered, Sig, Sigs, Type, scan};
+use pon_ir::SymId;
+use std::collections::HashMap;
+use std::sync::{Arc, MutexGuard, OnceLock, atomic::{AtomicUsize, Ordering::Relaxed}};
+
+/// Numbers from here on belong to the items of `std.pon`, and those from `MADE` on to functions
+/// that are made when something needs them.
+pub const STD: u32 = 1 << 30;
+pub const MADE: u32 = 1 << 31;
+pub const NOBODY: SymId = SymId(u32::MAX);
+pub fn is_std(sym: SymId) -> bool { sym.0 & (STD | MADE) == STD }
+pub fn is_made(sym: SymId) -> bool { sym.0 >= MADE }
+
+/// What a function is made from. The types in it are closed, and those of the library have `::`
+/// before their name.
+#[derive(Clone, PartialEq, Eq, Hash, Debug)]
+pub enum Made {
+    /// The function `of`, with these for its type parameters.
+    Copy { of: SymId, args: Vec<Type> },
+    /// What a type brings along: a declared one with arguments, or a closure.
+    Helper { of: Type, which: Helper },
+    Closure(Closure),
+}
+/// Closures are equal if nothing about them differs that those who are given one can see, and
+/// they are the same one by number in the same function. So an edit in the body of that function leaves
+/// what was made for its closures as it is; only their own code is made again.
+#[derive(Clone, PartialEq, Eq, Hash, Debug)]
+pub struct Closure {
+    /// The function that it stands in, and which one of its closures it is.
+    pub within: SymId,
+    pub number: u32,
+    pub params: Vec<Type>,
+    pub ret: Type,
+    /// The types of what it keeps.
+    pub fields: Vec<Type>,
+    pub kind: Calls,
+    /// See `Lambda::fixed`.
+    pub fixed: bool,
+}
+/// How often a closure can be called, and whether that changes what it keeps.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
+pub enum Calls { Shared, Changing, Once }
+
+#[derive(Default)]
+pub struct Table { list: Vec<Arc<Made>>, numbers: HashMap<Arc<Made>, u32>, code: HashMap<u32, Lowered>, plans: HashMap<SymId, Arc<Plan>>, hidden: HashMap<SymId, Arc<Vec<Type>>>, fits: HashMap<SymId, bool>, values: HashMap<SymId, Arc<Worth>>, lost: Option<String> }
+/// The value of a constant that had to be run for, and what that depends on.
+pub struct Worth { pub is: Arc<Tree>, pub uses: Vec<SymId> }
+thread_local! { static BUSY: std::cell::RefCell<Vec<SymId>> = const { std::cell::RefCell::new(vec![]) }; static CYCLE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// A value was found to depend on itself. Those between the two only see that what they need is wrong.
+    static LOOPS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
+/// Was the last answer of `revealed` None because a function hides something that depends on itself?
+pub(crate) fn was_cycle() -> bool { CYCLE.get() }
+
+impl Table { fn forget(&mut self) { self.plans.clear(); self.hidden.clear(); self.fits.clear(); self.values.clear(); self.lost = None } }
+
+impl Sigs {
+    fn table(&self) -> MutexGuard<'_, Table> { self.made.lock().unwrap_or_else(|e| e.into_inner()) }
+    /// The number of a function that is made from this.
+    pub(crate) fn make(&self, from: Made) -> SymId {
+        let mut t = self.table();
+        if let Some(i) = t.numbers.get(&from) { return SymId(MADE | i) }
+        let (from, i) = (Arc::new(from), t.list.len() as u32);
+        t.list.push(from.clone());
+        t.numbers.insert(from, i);
+        SymId(MADE | i)
+    }
+    pub(crate) fn made_from(&self, sym: SymId) -> Option<Arc<Made>> {
+        if !is_made(sym) { return None }
+        self.table().list.get((sym.0 - MADE) as usize).cloned()
+    }
+    /// The compiler itself is at fault: some function cannot be made because of this.
+    #[cold]
+    pub(crate) fn lose(&self, why: String) { self.table().lost.get_or_insert(why); }
+    /// Why a function of a program without errors could not be made, if that is a fault of the compiler.
+    pub fn lost(&self) -> Option<String> { self.table().lost.clone() }
+    /// The code of a closure, which is made together with the function around it.
+    pub(crate) fn keep_code(&self, sym: SymId, code: Lowered) { self.table().code.insert(sym.0, code); }
+    pub(crate) fn code_of(&self, sym: SymId) -> Option<Lowered> { self.table().code.get(&sym.0).cloned() }
+    /// What checking a generic function has found out.
+    pub(crate) fn keep_plan(&self, of: SymId, plan: Plan) { self.table().plans.insert(of, Arc::new(plan)); }
+    pub(crate) fn forget_plans(&mut self) { self.made.get_mut().unwrap_or_else(|e| e.into_inner()).forget() }
+    /// What the result of `of`, with these for its type parameters, hides. None if that is wrong or depends on itself.
+    pub(crate) fn revealed(&self, of: SymId, args: Vec<Type>) -> Option<Arc<Vec<Type>>> {
+        let sym = self.make(Made::Copy { of, args: args.clone() });
+        if let Some(h) = self.table().hidden.get(&sym) { return Some(h.clone()) }
+        if BUSY.with_borrow(|b| { if b.is_empty() { CYCLE.set(false) } b.contains(&sym) }) { CYCLE.set(true); return None }
+        // One that needs ever larger types has no end either.
+        if BUSY.with_borrow(|b| b.len() > 24) { CYCLE.set(true); return None }
+        struct Checking;
+        impl Drop for Checking {
+            fn drop(&mut self) {
+                BUSY.with_borrow_mut(|b| { b.pop(); });
+                if std::thread::panicking() { CYCLE.set(false) }
+            }
+        }
+        BUSY.with_borrow_mut(|b| b.push(sym));
+        let _checking = Checking;
+        crate::copy(sym, of, &args, self)?;
+        self.table().hidden.get(&sym).cloned()
+    }
+    /// The value of the constant `of`, which `find` finds if nobody has asked before.
+    /// `NOBODY` is a value without a name, such as the length of an array.
+    pub(crate) fn worth(&self, of: SymId, find: impl FnOnce(&mut Machine) -> Result<Arc<Tree>, Stop>) -> Result<Arc<Worth>, Stop> {
+        if let Some(w) = self.known_worth(of) { return Ok(w) }
+        if BUSY.with_borrow(Vec::is_empty) { LOOPS.set(false) }
+        if of != NOBODY && BUSY.with_borrow(|b| b.contains(&of)) { LOOPS.set(true); return Err(Stop::Cycle) }
+        if BUSY.with_borrow(|b| b.len() > 16) { return Err(Stop::Cannot("it is built from too many levels of other declarations".into())) }
+        BUSY.with_borrow_mut(|b| b.push(of));
+        let mut m = Machine::new(self);
+        let mut is = find(&mut m);
+        BUSY.with_borrow_mut(|b| b.pop());
+        if is == Err(Stop::Blocked) && LOOPS.get() { is = Err(Stop::Cycle) }
+        let w = Arc::new(Worth { is: is?, uses: m.uses });
+        if of != NOBODY { self.table().values.insert(of, w.clone()); }
+        Ok(w)
+    }
+    pub(crate) fn known_worth(&self, of: SymId) -> Option<Arc<Worth>> { self.table().values.get(&of).cloned() }
+    pub(crate) fn keep_hidden(&self, of: SymId, hidden: Vec<Type>) { self.table().hidden.insert(of, Arc::new(hidden)); }
+    /// Is what an `impl` says as its trait wants it? Its own item reports what is not, and nothing else may rely on it.
+    pub(crate) fn fits(&self, of: SymId) -> bool {
+        if is_std(of) { return true }
+        let known = self.table().fits.get(&of).copied();
+        known.unwrap_or_else(|| {
+            let fits = crate::block::fits(of, self);
+            self.keep_fits(of, fits);
+            fits
+        })
+    }
+    pub(crate) fn keep_fits(&self, of: SymId, fits: bool) { self.table().fits.insert(of, fits); }
+    /// The plan of a function that may not be checked yet. None if there is something wrong with it.
+    pub(crate) fn plan(&self, of: SymId) -> Option<Arc<Plan>> {
+        if is_std(of) && let Some(p) = crate::pre::get() {
+            return p.plan((of.0 - STD) as usize);
+        }
+        // Those of the library are the same for all programs.
+        let of_std = if is_std(of) { Some(std().sigs.table()) } else { None };
+        let known = of_std.as_ref().map_or_else(|| self.table().plans.get(&of).cloned(), |t| t.plans.get(&of).cloned());
+        drop(of_std);
+        if known.is_some() { return known }
+        let found = self.template(of)?;
+        #[cfg(debug_assertions)]
+        if let (true, Err(e)) = (is_std(of), &found) { panic!("std.pon: `{}`: {e:?}", self.name(of)) }
+        let plan = Arc::new(found.ok()?);
+        let at = if is_std(of) { &std().sigs } else { self };
+        at.table().plans.insert(of, plan.clone());
+        Some(plan)
+    }
+    #[cfg(test)]
+    pub(crate) fn template_live(&self, of: SymId) -> Option<Result<Plan, Vec<pon_ir::Diag>>> { self.template(of) }
+    pub(crate) fn template_sig(&self, of: SymId, sig: &Sig) -> Option<Result<Plan, Vec<pon_ir::Diag>>> {
+        let Sig::Fn(FnSig { body: Some(body), .. }) = sig else { return None };
+        let name = if is_std(of) { format!("::{}", self.name(of)) } else { self.name(of).to_string() };
+        let (p, start, _, line) = crate::begin(&body.text, &name, sig, self);
+        if !matches!(start, Some(crate::item::Start::Fn | crate::item::Start::Const)) { return None }
+        let mut tt = crate::types::Types::new(self);
+        (tt.frame.std, tt.tests) = (is_std(of), self.sees_tests(of));
+        let what = crate::Source { name: &name, line, col: body.col, is_test: false };
+        Some(crate::function(p, tt, what, of, line - 1, crate::Mode::Template).map(|f| f.1))
+    }
+    /// Check a generic function. None if it is none.
+    fn template(&self, of: SymId) -> Option<Result<Plan, Vec<pon_ir::Diag>>> {
+        let sig = self.signature(of)?;
+        self.template_sig(of, sig)
+    }
+
+    /// What a name in a declaration or body stands for. `std`: in the library's own.
+    pub(crate) fn look(&self, name: &str, std: bool) -> Option<(SymId, &Sig)> {
+        if let Some(n) = name.strip_prefix("::") { return std_item(n) }
+        if std { return std_item(name) }
+        let name = &*self.real(name, |_| {});
+        if name.starts_with("std::") { return std_item(crate::names::find(name)?) }
+        self.lookup(name).or_else(|| if crate::names::is_prelude(name) { std_item(name) } else { None })
+    }
+    pub(crate) fn signature(&self, sym: SymId) -> Option<&Sig> {
+        if is_std(sym) {
+            if let Some(p) = crate::pre::get() { return p.sig((sym.0 - STD) as usize) }
+            return std().sigs.own(SymId(sym.0 - STD));
+        }
+        if sym.0 < crate::LIBRARY && !self.is_library() { return crate::library::signature(sym) }
+        self.own(sym)
+    }
+    /// The declaration of a function, or of the one that it is a copy of.
+    pub(crate) fn function(&self, sym: SymId) -> Option<&FnSig> {
+        let sym = match self.made_from(sym).as_deref() { Some(Made::Copy { of, .. }) => *of, Some(_) => return None, None => sym };
+        match self.signature(sym) { Some(Sig::Fn(f)) => Some(f), _ => None }
+    }
+}
+
+/// The items of `std.pon`, and the traits in it that the compiler knows.
+pub(crate) struct Std { pub(crate) sigs: Sigs, pub(crate) known: Vec<SymId>, pub(crate) calls: [SymId; 3], pub(crate) operators: Vec<SymId>, pub(crate) sized: SymId }
+pub(crate) struct StdOrigin { pub(crate) file: &'static str, pub(crate) line: u32 }
+pub(crate) fn build_std_from(files: &[(&'static str, &str)]) -> Result<(Std, Vec<StdOrigin>), Vec<String>> {
+    let items = scan_files(files)?;
+    let mut sigs = Sigs::for_library();
+    let mut origins = vec![];
+    for (i, file, line) in items {
+        let s = sigs.intern(&i.name);
+        if origins.len() <= s.0 as usize { origins.resize_with(s.0 as usize + 1, || StdOrigin { file: "", line: 0 }); }
+        origins[s.0 as usize] = StdOrigin { file, line };
+        sigs.set(s, Some(i.sig));
+    }
+    let mut find = |name: &str| SymId(sigs.intern(name).0 | STD);
+    let known = Known::NAMES.iter().map(|n| find(n)).collect();
+    let calls = ["Fn", "FnMut", "FnOnce"].map(&mut find);
+    let operators = ["", "Assign"].iter().flat_map(|end| OPERATORS.iter().map(move |o| format!("{}{end}", o.0))).chain(["Neg".into(), "Not".into()]).map(|n| find(&n)).collect();
+    let sized = find("Sized");
+    Ok((Std { sigs, known, calls, operators, sized }, origins))
+}
+pub(crate) fn build_std_live() -> Std {
+    build_std_from(STD_FILES).unwrap_or_else(|e| panic!("library scan failed:\n{}", e.join("\n"))).0
+}
+fn std() -> &'static Std {
+    static ALL: OnceLock<Std> = OnceLock::new();
+    ALL.get_or_init(build_std_live)
+}
+pub(crate) const STD_FILES: &[(&str, &str)] = &[
+    ("crates/pon_front/src/std.pon", include_str!("std.pon")),
+    ("crates/pon_front/src/collections.pon", include_str!("collections.pon")),
+    ("crates/pon_front/src/process.pon", include_str!("process.pon")),
+    ("crates/pon_front/src/io.pon", include_str!("io.pon")),
+    ("crates/pon_front/src/extras.pon", include_str!("extras.pon")),
+    ("crates/pon_front/src/shared.pon", include_str!("shared.pon")),
+];
+pub(crate) const STD_TEXT: &str = concat!(
+    include_str!("std.pon"),
+    include_str!("collections.pon"),
+    include_str!("process.pon"),
+    include_str!("io.pon"),
+    include_str!("extras.pon"),
+    include_str!("shared.pon"),
+);
+/// Format a diagnostic inside `text` at byte `start` against a `.pon` file.
+pub(crate) fn format_pon_diag(file: &str, line: u32, col_off: u32, text: &str, d: &pon_ir::Diag) -> String {
+    let at = (d.start as usize).min(text.len());
+    let rel = text[..at].bytes().filter(|&b| b == b'\n').count() as u32;
+    let ls = text[..at].rfind('\n').map_or(0, |i| i + 1);
+    let le = text[at..].find('\n').map_or(text.len(), |i| at + i);
+    let col = text[ls..at].chars().count() as u32 + 1 + if rel == 0 { col_off } else { 0 };
+    format!("error[{}]: {}\n --> {file}:{}:{col}\n  | {}", d.code, d.message, line + rel, &text[ls..le])
+}
+/// The items in `files`, in order, with each item's source `.pon` file and 1-based start line.
+fn scan_files(files: &[(&'static str, &str)]) -> Result<Vec<(Item, &'static str, u32)>, Vec<String>> {
+    let mut parts: Vec<(&'static str, &str, u32, OnceLock<Result<Vec<(Item, &'static str, u32)>, Vec<String>>>)> = vec![];
+    for &(file, mut rest) in files {
+        let mut base_line = 1u32;
+        while !rest.is_empty() {
+            let end = rest.get(PART..).and_then(|r| r.find("\n\n")).map_or(rest.len(), |i| PART + i + 2);
+            let chunk = &rest[..end];
+            parts.push((file, chunk, base_line, OnceLock::new()));
+            base_line += chunk.bytes().filter(|&b| b == b'\n').count() as u32;
+            rest = &rest[end..];
+        }
+    }
+    let next = AtomicUsize::new(0);
+    let work = || while let Some((file, part, base_line, out)) = parts.get(next.fetch_add(1, Relaxed)) {
+        let (text, line_map) = with_ints_mapped(part, *base_line);
+        let res = match scan::scan(&text, true) {
+            Ok(mut found) => {
+                let mut mapped = Vec::with_capacity(found.len());
+                let (mut prev_off, mut exp_line) = (0usize, 0usize);
+                for i in &mut found {
+                    if let Sig::Fn(f) = &mut i.sig {
+                        f.body.get_or_insert_with(|| Arc::new(Body { text: text[i.start as usize..i.end as usize].into(), col: i.col }));
+                    }
+                    let start = (i.start as usize).min(text.len());
+                    if start >= prev_off {
+                        exp_line += text[prev_off..start].bytes().filter(|&b| b == b'\n').count();
+                    } else {
+                        exp_line = text[..start].bytes().filter(|&b| b == b'\n').count();
+                    }
+                    prev_off = start;
+                    let orig_line = line_map.get(exp_line).copied().unwrap_or(*base_line);
+                    mapped.push((i.clone(), *file, orig_line));
+                }
+                Ok(mapped)
+            }
+            Err(diags) => Err(diags.iter().map(|d| {
+                let at = (d.start as usize).min(text.len());
+                let exp_line = text[..at].bytes().filter(|&b| b == b'\n').count();
+                let orig_line = line_map.get(exp_line).copied().unwrap_or(*base_line);
+                let ls = text[..at].rfind('\n').map_or(0, |i| i + 1);
+                let le = text[at..].find('\n').map_or(text.len(), |i| at + i);
+                let col = text[ls..at].chars().count() as u32 + 1;
+                format!("error[{}]: {}\n --> {file}:{orig_line}:{col}\n  | {}", d.code, d.message, &text[ls..le])
+            }).collect()),
+        };
+        let _ = out.set(res);
+    };
+    std::thread::scope(|s| {
+        for _ in 0..3 { let _ = std::thread::Builder::new().spawn_scoped(s, work); }
+        work();
+    });
+    let (mut all, mut errs) = (vec![], vec![]);
+    for (_, _, _, cell) in parts {
+        match cell.into_inner().unwrap() {
+            Ok(v) => all.extend(v),
+            Err(e) => errs.extend(e),
+        }
+    }
+    if !errs.is_empty() { return Err(errs); }
+    Ok(all)
+}
+const PART: usize = 12_000;
+/// Expand `@int`/`@small`/`@signed`/`@unsigned`/`@into`/`@tries`/`@part`/`@only` directives,
+/// tracking the original 1-based line number of each output line.
+fn with_ints_mapped(text: &str, base_line: u32) -> (String, Vec<u32>) {
+    const ALL: [&str; 12] = ["i8", "i16", "u8", "u16", "i32", "i64", "isize", "u32", "u64", "usize", "i128", "u128"];
+    let mut out = String::with_capacity(text.len() * 2);
+    let mut map: Vec<u32> = Vec::with_capacity(text.len() / 24 + 16);
+    let push_lines = |out: &mut String, map: &mut Vec<u32>, s: &str, orig: u32| {
+        let added = s.bytes().filter(|&b| b == b'\n').count();
+        out.push_str(s);
+        map.resize(map.len() + added, orig);
+    };
+    let mut lines = text.lines().enumerate();
+    while let Some((idx, l)) = lines.next() {
+        let orig = base_line + idx as u32;
+        if l == "@tries" {
+            let sure: Vec<(&str, &str)> = STD_TEXT.lines().filter_map(|l| l.strip_prefix("@into ")?.split_once(": ")).flat_map(|(a, all)| all.split(' ').map(move |b| (a, b))).collect();
+            for a in ALL { for b in ALL { if a != b && !sure.contains(&(a, b)) {
+                push_lines(&mut out, &mut map, &format!("impl TryFrom<{a}> for {b} {{ type Error = TryFromIntError; fn try_from(x: {a}) -> Result<{b}, TryFromIntError> {{ let y = x as {b}; if y as {a} == x && (y < 0) == (x < 0) {{ Ok(y) }} else {{ Err(TryFromIntError(if x < 0 {{ Overflow::NegOverflow }} else {{ Overflow::PosOverflow }})) }} }} }}\n"), orig);
+            } } }
+            continue;
+        }
+        if let Some((a, all)) = l.strip_prefix("@into ").and_then(|l| l.split_once(": ")) {
+            for b in all.split(' ') { push_lines(&mut out, &mut map, &format!("impl From<{a}> for {b} {{ fn from(x: {a}) -> {b} {{ x as {b} }} }}\n"), orig); }
+            continue;
+        }
+        if let Some((back, l)) = l.strip_prefix("@part ").map(|l| (true, l)).or_else(|| l.strip_prefix("@only ").map(|l| (false, l))) && let [name, of, item, part] = l.split("; ").collect::<Vec<_>>()[..] {
+            let params = &name[name.find('<').unwrap_or(0)..];
+            let step = |f: &str| format!("fn {f}(&mut self) -> Option<{item}> {{ match self.of.{f}() {{ Some((k, v)) => Some({part}), None => None }} }}");
+            push_lines(&mut out, &mut map, &format!("pub struct {name} {{ of: {of} }}\nimpl{params} Iterator for {name} {{ type Item = {item}; {} fn size_hint(&self) -> (usize, Option<usize>) {{ self.of.size_hint() }} }}\nimpl{params} ExactSizeIterator for {name} {{}}\n", step("next")), orig);
+            if back { push_lines(&mut out, &mut map, &format!("impl{params} DoubleEndedIterator for {name} {{ {} }}\n", step("next_back")), orig); }
+            continue;
+        }
+        let Some((kind, l)) = l.strip_prefix('@').and_then(|l| l.split_once(' ')) else {
+            out.push_str(l);
+            out.push('\n');
+            map.push(orig);
+            continue;
+        };
+        let mut part = l.to_string();
+        if l.ends_with('{') { for (_, l) in lines.by_ref() { part.push('\n'); part += l; if l == "}" { break } } }
+        for (i, t) in ALL.iter().enumerate() {
+            let (signed, size) = (t.starts_with('i'), &t[1..]);
+            if match kind { "small" => i >= 4, "int64" => size == "128", "int128" => size != "128", "signed" => !signed, "unsigned" => signed, _ => false } { continue }
+            let with = |c: char| format!("{c}{size}");
+            let mut expanded = part.replace("UINT", &with('u')).replace("INT", t).replace("OTHER", &with(if signed { 'u' } else { 'i' })).replace("BITS", if size == "size" { "64" } else { size });
+            expanded.push('\n');
+            push_lines(&mut out, &mut map, &expanded, orig);
+        }
+    }
+    (out, map)
+}
+pub fn std_item(name: &str) -> Option<(SymId, &'static Sig)> {
+    if let Some(p) = crate::pre::get() {
+        let i = p.find(name.as_bytes(), crate::lex::hash(name.as_bytes()))?;
+        return Some((SymId(i as u32 | STD), p.sig(i)?));
+    }
+    std().sigs.lookup(name).map(|(s, sig)| (SymId(s.0 | STD), sig))
+}
+/// The field of a `Box` that is not in it, but where its address leads.
+pub const BOXED: u32 = 1;
+pub fn is_box(sym: SymId) -> bool {
+    if !is_std(sym) { return false }
+    if let Some(p) = crate::pre::get() { return p.box_sym == sym }
+    static BOX: OnceLock<u32> = OnceLock::new();
+    *BOX.get_or_init(|| std_item("Box").map_or(0, |i| i.0.0)) == sym.0
+}
+/// The library's types whose contents change behind a `&`.
+pub fn is_cell(sym: SymId, sigs: &Sigs) -> bool { is_std(sym) && matches!(sigs.name(sym), "Cell" | "RefCell") }
+/// The type of pointers to functions.
+pub fn pointer_sym() -> SymId {
+    if let Some(p) = crate::pre::get() { return p.pointer_sym }
+    static POINTER: OnceLock<u32> = OnceLock::new();
+    SymId(*POINTER.get_or_init(|| std_item("FnPointer").map_or(0, |i| i.0.0)))
+}
+/// What the library has in its `impl` blocks for a type, such as `i32`, `[]` or `str`.
+pub fn std_members(owner: &str) -> impl Iterator<Item = &'static str> {
+    let owner = format!("{owner}::");
+    let count = crate::pre::get().map_or_else(|| std().sigs.syms.len(), |p| p.sym_count());
+    (0..count).filter_map(move |i| {
+        let name = crate::pre::get().map_or_else(|| std().sigs.name_at(i), |p| p.name_at(i));
+        name.strip_prefix(&*owner)
+    })
+}
+pub fn std_name(sym: SymId) -> &'static str {
+    if let Some(p) = crate::pre::get() { return p.name_at((sym.0 - STD) as usize) }
+    std().sigs.name_at((sym.0 - STD) as usize)
+}
+/// The traits of `+` and the others up to `>>`, and their functions.
+pub const OPERATORS: [(&str, &str); 10] = [
+    ("Add", "add"), ("Sub", "sub"), ("Mul", "mul"), ("Div", "div"), ("Rem", "rem"), ("BitAnd", "bitand"), ("BitOr", "bitor"), ("BitXor", "bitxor"), ("Shl", "shl"), ("Shr", "shr"),
+];
+/// Which operator a trait of the library is for, or that number and 10 for `+=` and the others.
+pub fn operator(sym: SymId) -> Option<usize> {
+    if !is_std(sym) { return None }
+    let list = if let Some(p) = crate::pre::get() { &p.operators[..] } else { &std().operators[..] };
+    list.iter().position(|k| *k == sym)
+}
+/// What the compiler itself writes for a function of a trait of the library that has no body there.
+pub fn built(name: &str) -> &'static str {
+    match name {
+        "Clone::clone" => "{ cloned(self) }",
+        "Display::fmt" => "{ shown(self, f) }", "Debug::fmt" => "{ shown_debug(self, f) }",
+        "Default::default" => "{ default_of() }", "Hash::hash" => "{ hashed(self, state) }",
+        "PartialEq::eq" => "{ *self == *other }",
+        "Ord::cmp" => "{ total(self, other) }",
+        "PartialOrd::partial_cmp" => "{ let o = order(self, other); if o > 1 { None } else { Some(ordering(o)) } }",
+        "Add::add" => "{ self + other }", "Sub::sub" => "{ self - other }", "Mul::mul" => "{ self * other }", "Div::div" => "{ self / other }", "Rem::rem" => "{ self % other }",
+        "BitAnd::bitand" => "{ self & other }", "BitOr::bitor" => "{ self | other }", "BitXor::bitxor" => "{ self ^ other }", "Shl::shl" => "{ self << other }", "Shr::shr" => "{ self >> other }",
+        "AddAssign::add_assign" => "{ *self += other }", "SubAssign::sub_assign" => "{ *self -= other }", "MulAssign::mul_assign" => "{ *self *= other }",
+        "DivAssign::div_assign" => "{ *self /= other }", "RemAssign::rem_assign" => "{ *self %= other }", "BitAndAssign::bitand_assign" => "{ *self &= other }",
+        "BitOrAssign::bitor_assign" => "{ *self |= other }", "BitXorAssign::bitxor_assign" => "{ *self ^= other }",
+        "ShlAssign::shl_assign" => "{ *self <<= other }", "ShrAssign::shr_assign" => "{ *self >>= other }",
+        "Neg::neg" => "{ -self }", "Not::not" => "{ !self }",
+        _ => "",
+    }
+}
+/// The trait of the library that this is, if the compiler knows it.
+pub fn known(sym: SymId) -> Option<Known> {
+    if !is_std(sym) { return None }
+    let list = if let Some(p) = crate::pre::get() { &p.known[..] } else { &std().known[..] };
+    list.iter().position(|k| *k == sym).map(|i| Known::ALL[i])
+}
+pub fn known_sym(k: usize) -> SymId {
+    if let Some(p) = crate::pre::get() { return p.known[k] }
+    std().known[k]
+}
+/// Is it the trait `Sized`, which nobody can implement?
+pub fn is_sized(sym: SymId) -> bool { is_std(sym) && sized_sym() == sym }
+pub fn sized_sym() -> SymId {
+    if let Some(p) = crate::pre::get() { return p.sized }
+    std().sized
+}
+/// For `Fn`, `FnMut` and `FnOnce`, what they promise.
+pub fn calls(sym: SymId) -> Option<Calls> {
+    if !is_std(sym) { return None }
+    let list = if let Some(p) = crate::pre::get() { &p.calls } else { &std().calls };
+    list.iter().position(|k| *k == sym).map(|i| [Calls::Shared, Calls::Changing, Calls::Once][i])
+}
+
+pub fn calls_sym(kind: Calls) -> SymId {
+    if let Some(p) = crate::pre::get() { return p.calls[kind as usize] }
+    std().calls[kind as usize]
+}
+
+/// What `impl KnownTrait for Type` says for one type: which known traits have written impls,
+/// which of those are not simple blanket impls over the type's parameters, and which type
+/// parameters must implement each trait.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) struct WrittenTraits {
+    pub custom: u16,
+    pub special: u16,
+    pub needs: [u32; Known::NAMES.len()],
+}
+impl Default for WrittenTraits {
+    fn default() -> Self { Self { custom: 0, special: 0, needs: [u32::MAX; Known::NAMES.len()] } }
+}
+impl WrittenTraits {
+    pub(crate) fn merge(self, more: Self) -> Self {
+        if self.custom == 0 { return more }
+        if more.custom == 0 { return self }
+        let mut out = self;
+        out.special |= more.special | (self.custom & more.custom);
+        out.custom |= more.custom;
+        for k in 0..Known::NAMES.len() {
+            if more.custom >> k & 1 != 0 { out.needs[k] = more.needs[k] }
+        }
+        out
+    }
+}
+
+/// The implementations of each trait, which traits have a function of a name, and the indexed
+/// known-trait implementations by target symbol.
+#[derive(Default)]
+pub struct Impls {
+    pub(crate) of: HashMap<SymId, Vec<SymId>>,
+    pub(crate) methods: HashMap<Box<str>, Vec<SymId>>,
+    written: HashMap<SymId, WrittenTraits>,
+    pub(crate) std_written: Vec<WrittenTraits>,
+    ref_written: u16,
+}
+
+fn subst_type(t: &Type, args: &[Type]) -> Type {
+    match t {
+        Type::Param(i) => args.get(*i as usize).cloned().unwrap_or_else(|| t.clone()),
+        Type::Of(o) => Type::Of(Box::new(crate::Of {
+            name: o.name.clone(),
+            lives: o.lives.clone(),
+            args: o.args.iter().map(|a| subst_type(a, args)).collect(),
+        })),
+        Type::Array(a) => {
+            let len = match &a.1 {
+                crate::Len::Param(i) => match args.get(*i as usize) {
+                    Some(Type::Number(n)) => (**n).clone(),
+                    _ => a.1.clone(),
+                },
+                other => other.clone(),
+            };
+            Type::Array(Box::new((subst_type(&a.0, args), len)))
+        }
+        Type::Slice(u) => Type::Slice(Box::new(subst_type(u, args))),
+        Type::Ref(l, u) => Type::Ref(*l, Box::new(subst_type(u, args))),
+        Type::RefMut(l, u) => Type::RefMut(*l, Box::new(subst_type(u, args))),
+        Type::Vec(u) => Type::Vec(Box::new(subst_type(u, args))),
+        Type::Option(u) => Type::Option(Box::new(subst_type(u, args))),
+        Type::Result(b) => Type::Result(Box::new((subst_type(&b.0, args), subst_type(&b.1, args)))),
+        Type::Tuple(parts) => Type::Tuple(parts.iter().map(|p| subst_type(p, args)).collect()),
+        Type::Dyn(of) => Type::Dyn(Box::new((crate::TraitRef {
+            name: of.0.name.clone(),
+            lives: of.0.lives.clone(),
+            args: of.0.args.iter().map(|a| subst_type(a, args)).collect(),
+            assoc: of.0.assoc.iter().map(|(n, u)| (n.clone(), subst_type(u, args))).collect(),
+        }, of.1))),
+        Type::Number(n) => match **n {
+            crate::Len::Param(i) => args.get(i as usize).cloned().unwrap_or_else(|| t.clone()),
+            _ => t.clone(),
+        },
+        _ => t.clone(),
+    }
+}
+
+fn type_nodes(t: &Type) -> usize {
+    let mut n = 0;
+    t.walk(&mut |_| n += 1);
+    n
+}
+
+/// Follow top-level type aliases to the underlying written type.
+pub(crate) fn expand_alias<'a>(sigs: &Sigs, std: bool, t: &'a Type) -> std::borrow::Cow<'a, Type> {
+    let mut cur = std::borrow::Cow::Borrowed(t);
+    let mut seen: Vec<(SymId, usize)> = Vec::new();
+    loop {
+        let (name, args) = match cur.as_ref() {
+            Type::Named(n) => (&**n, &[][..]),
+            Type::Of(o) => (&*o.name, &o.args[..]),
+            _ => break,
+        };
+        let found = if std {
+            let n = name.strip_prefix("::").unwrap_or(name);
+            sigs.lookup(n).map(|(sym, sig)| (SymId(sym.0 | STD), sig))
+        } else {
+            sigs.look(name, false)
+        };
+        let Some((sym, Sig::Alias(alias))) = found else { break };
+        let size = type_nodes(cur.as_ref());
+        if seen.iter().any(|&(s, prev)| s == sym && size >= prev) { break }
+        seen.push((sym, size));
+        cur = std::borrow::Cow::Owned(subst_type(&alias.ty, args));
+    }
+    cur
+}
+
+fn record_written(sigs: &Sigs, std: bool, k: usize, trait_sym: SymId, imp: SymId, all: &mut Impls) {
+    let sig = if std { sigs.own(SymId(imp.0 - STD)) } else { sigs.signature(imp) };
+    let Some(Sig::Impl(sig)) = sig else { return };
+    let this = expand_alias(sigs, std, &sig.around.this);
+    if !std && matches!(this.as_ref(), Type::Ref(..) | Type::RefMut(..)) {
+        all.ref_written |= 1 << k;
+        return;
+    }
+    let (name, args) = match this.as_ref() {
+        Type::Named(n) => (&**n, &[][..]),
+        Type::Of(o) => (&*o.name, &o.args[..]),
+        Type::Dyn(of) => (&*of.0.name, &of.0.args[..]),
+        _ => return,
+    };
+    let look = |n: &str| -> Option<(SymId, &Sig)> {
+        if std {
+            let n = n.strip_prefix("::").unwrap_or(n);
+            sigs.lookup(n).map(|(s, sig)| (SymId(s.0 | STD), sig))
+        } else {
+            sigs.look(n, false)
+        }
+    };
+    let Some((target, _)) = look(name) else { return };
+    if sig.of.args.iter().any(|a| *a != sig.around.this && expand_alias(sigs, std, a).as_ref() != this.as_ref()) { return }
+    let entry = if std {
+        let Some(e) = is_std(target).then(|| all.std_written.get_mut((target.0 - STD) as usize)).flatten() else { return };
+        e
+    } else {
+        all.written.entry(target).or_default()
+    };
+    let is_known = |tn: &str| look(tn).filter(|f| matches!(f.1, Sig::Trait(_))).map(|f| f.0) == Some(trait_sym);
+    let asks = |b: &crate::Bound| args.contains(&b.ty) && b.of.args.is_empty() && is_known(&b.of.name);
+    let target_sig = if std && is_std(target) { sigs.own(SymId(target.0 - STD)) } else { sigs.signature(target) };
+    let any_size = |idx: usize| matches!(target_sig, Some(Sig::Struct(s)) if s.generics.as_ref().is_some_and(|g| g.is_loose(idx)));
+    let simple = args.iter().enumerate().all(|(idx, a)| {
+        matches!(a, Type::Param(p) if sig.around.gen_.is_loose(*p as usize) || !any_size(idx)) && !args[..idx].contains(a)
+    }) && sig.around.gen_.bounds.iter().all(asks);
+    if !simple || entry.custom >> k & 1 != 0 { entry.special |= 1 << k }
+    entry.custom |= 1 << k;
+    entry.needs[k] = 0;
+    for (a, t) in args.iter().enumerate() {
+        let asks = |b: &crate::Bound| b.ty == *t && is_known(&b.of.name);
+        if sig.around.gen_.bounds.iter().any(asks) { entry.needs[k] |= 1 << a }
+    }
+}
+
+/// `tests`: also what is there only for them.
+fn list_impls(sigs: &Sigs, std: bool, known: Option<&[SymId]>, tests: bool) -> Impls {
+    let mut all = Impls::default();
+    for (i, s) in sigs.syms.iter().enumerate().filter(|s| tests || !s.1.testing) {
+        let sym = SymId(i as u32 | if std { STD } else { 0 });
+        if let Some(Sig::Trait(t)) = &s.sig { for m in &t.methods { all.methods.entry(m.name.clone()).or_default().push(sym) } }
+        let Some(Sig::Impl(s)) = &s.sig else { continue };
+        let Some((of, _)) = (if std {
+            let n = s.of.name.strip_prefix("::").unwrap_or(&s.of.name);
+            sigs.lookup(n).map(|(id, sig)| (SymId(id.0 | STD), sig))
+        } else {
+            sigs.look(&s.of.name, false)
+        }) else { continue };
+        all.of.entry(of).or_default().push(sym);
+    }
+    if !std {
+        for v in all.methods.values_mut() { v.sort_by_key(|&s| sigs.order(s)); }
+        for v in all.of.values_mut() { v.sort_by_key(|&s| sigs.order(s)); }
+    }
+    if std {
+        let known = known.expect("known traits required for std");
+        all.std_written = vec![WrittenTraits::default(); sigs.syms.len()];
+        for (k, &trait_sym) in known.iter().enumerate() {
+            let Some(list) = all.of.get(&trait_sym).cloned() else { continue };
+            for imp in list { record_written(sigs, true, k, trait_sym, imp, &mut all); }
+        }
+    } else if all.of.keys().any(|&k| is_std(k)) {
+        for k in 0..Known::NAMES.len() {
+            let trait_sym = known_sym(k);
+            let Some(list) = all.of.get(&trait_sym).cloned() else { continue };
+            for imp in list { record_written(sigs, false, k, trait_sym, imp, &mut all); }
+        }
+    }
+    all
+}
+pub(crate) fn build_std_impls_live(sigs: &Sigs, known: &[SymId]) -> Impls {
+    list_impls(sigs, true, Some(known), true)
+}
+fn std_impls() -> &'static Impls {
+    static ALL: OnceLock<Impls> = OnceLock::new();
+    ALL.get_or_init(|| {
+        let st = std();
+        build_std_impls_live(&st.sigs, &st.known)
+    })
+}
+impl Sigs {
+    fn own_impls(&self, tests: bool) -> &Impls { if tests { self.known_impls.get_or_init(|| list_impls(self, false, None, true)) } else { self.known_impls_without.get_or_init(|| list_impls(self, false, None, false)) } }
+    /// The traits that have a function of this name.
+    pub(crate) fn traits_with(&self, name: &str, tests: bool) -> impl Iterator<Item = SymId> + 'static {
+        let own = if self.has_impls() { self.own_impls(tests).methods.get(name).cloned() } else { None };
+        let (pre_it, live_it) = match crate::pre::get() {
+            Some(p) => (Some(p.traits_with(name)), None),
+            None => (None, Some(std_impls().methods.get(name).map_or(&[][..], |v| &v[..]).iter().copied())),
+        };
+        own.into_iter().flatten().chain(pre_it.into_iter().flatten()).chain(live_it.into_iter().flatten())
+    }
+    /// Has a trait of the file a function of this name?
+    pub(crate) fn own_traits_with(&self, name: &str, tests: bool) -> bool { self.own_impls(tests).methods.contains_key(name) }
+    /// Those of the file first.
+    pub(crate) fn impls_of(&self, of: SymId, tests: bool) -> impl Iterator<Item = SymId> + 'static {
+        let own = if self.has_impls() { self.own_impls(tests).of.get(&of).cloned() } else { None };
+        let (pre_it, live_it) = if is_std(of) {
+            match crate::pre::get() {
+                Some(p) => (Some(p.impls_of(of)), None),
+                None => (None, Some(std_impls().of.get(&of).map_or(&[][..], |v| &v[..]).iter().copied())),
+            }
+        } else { (None, None) };
+        own.into_iter().flatten().chain(pre_it.into_iter().flatten()).chain(live_it.into_iter().flatten())
+    }
+    /// Does the file implement known trait `k` directly for any reference type?
+    pub(crate) fn has_ref_impl(&self, k: Known, tests: bool) -> bool {
+        self.has_impls() && (self.own_impls(tests).ref_written >> k as usize & 1 != 0)
+    }
+    /// Which of the known traits the file itself implements for `sym`.
+    pub(crate) fn written_by_program(&self, sym: SymId, tests: bool) -> u16 { if self.has_impls() { self.own_impls(tests).written.get(&sym).map_or(0, |w| w.custom) } else { 0 } }
+    /// Indexed known-trait implementations targeting `sym`, merging file impls then std impls.
+    pub(crate) fn written_traits_of(&self, sym: SymId, tests: bool) -> WrittenTraits {
+        let own = if self.has_impls() { self.own_impls(tests).written.get(&sym).copied().unwrap_or_default() } else { WrittenTraits::default() };
+        let more = if is_std(sym) {
+            if let Some(p) = crate::pre::get() { p.written_traits((sym.0 - STD) as usize) } else { std_impls().std_written.get((sym.0 - STD) as usize).copied().unwrap_or_default() }
+        } else { WrittenTraits::default() };
+        own.merge(more)
+    }
+}
+pub(crate) fn endless(name: &str) -> String { format!("what the result of `{name}` hides depends on itself, so there is no such type") }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    /// All functions in `std.pon` are right, whatever types they are used with.
+    #[test]
+    fn library_is_right() {
+        let (sigs, mut wrong) = (Sigs::default(), 0);
+        for i in 0..std().sigs.syms.len() as u32 {
+            let of = SymId(i | STD);
+            if sigs.name(of).starts_with("::") { continue }
+            let found = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| sigs.template(of)));
+            let e = match found { Ok(Some(Err(e))) => e, Ok(_) => continue, Err(_) => { println!("{} crashes the compiler", sigs.name(of)); wrong += 1; continue } };
+            let Some(Sig::Fn(FnSig { body: Some(b), .. })) = sigs.signature(of) else { continue };
+            for d in e { println!("{}: {}: {}\n    {}", sigs.name(of), d.code, d.message, &b.text[d.start as usize..d.end as usize]); }
+            wrong += 1;
+        }
+        assert_eq!(wrong, 0);
+    }
+
+    #[test]
+    fn written_traits_index_matches_slow() {
+        let src = r#"
+            struct Plain(i32);
+            impl PartialEq for Plain { fn eq(&self, other: &Self) -> bool { self.0 == other.0 } }
+            struct Pair<A, B>(A, B);
+            impl<A: Clone, B: Clone> Clone for Pair<A, B> { fn clone(&self) -> Self { Pair(self.0.clone(), self.1.clone()) } }
+            impl PartialEq for Pair<i32, i32> { fn eq(&self, _other: &Self) -> bool { true } }
+            impl PartialEq for Pair<u32, u32> { fn eq(&self, _other: &Self) -> bool { true } }
+            struct Loose<T: ?Sized>(Box<T>);
+            impl<T> Clone for Loose<T> { fn clone(&self) -> Self { panic!() } }
+            trait Show {}
+            impl std::fmt::Display for dyn Show { fn fmt(&self, _f: &mut std::fmt::Formatter) -> std::fmt::Result { Ok(()) } }
+            impl std::fmt::Debug for dyn Show { fn fmt(&self, _f: &mut std::fmt::Formatter) -> std::fmt::Result { Ok(()) } }
+            struct Aliased(i32);
+            type Alias1 = Aliased;
+            type Alias2 = Alias1;
+            impl std::fmt::Display for Alias2 { fn fmt(&self, _f: &mut std::fmt::Formatter) -> std::fmt::Result { Ok(()) } }
+            struct Gen<T>(T);
+            type GenI = Gen<i32>;
+            impl std::fmt::Display for GenI { fn fmt(&self, _f: &mut std::fmt::Formatter) -> std::fmt::Result { Ok(()) } }
+        "#;
+        let items = crate::scan(src).expect("scan");
+        let mut sigs = Sigs::new();
+        for item in &items {
+            let s = sigs.intern(&item.name);
+            sigs.set(s, Some(item.sig.clone()));
+        }
+        let mut tt = crate::types::Types::new(&sigs);
+        for i in 0..std().sigs.syms.len() as u32 {
+            let sym = SymId(i | STD);
+            let (mut k1, mut k2) = (0u16, 0u16);
+            let (mut n1, mut n2) = ([u32::MAX; Known::NAMES.len()], [u32::MAX; Known::NAMES.len()]);
+            let r1 = tt.written_traits(sym, &mut k1, &mut n1);
+            let r2 = tt.written_traits_slow(sym, &mut k2, &mut n2);
+            assert_eq!((r1, k1, n1), (r2, k2, n2), "std sym {}", sigs.name(sym));
+        }
+        for name in ["Plain", "Pair", "Loose", "Show", "Aliased", "Gen"] {
+            let sym = sigs.lookup(name).unwrap().0;
+            let (mut k1, mut k2) = (0u16, 0u16);
+            let (mut n1, mut n2) = ([u32::MAX; Known::NAMES.len()], [u32::MAX; Known::NAMES.len()]);
+            let r1 = tt.written_traits(sym, &mut k1, &mut n1);
+            let r2 = tt.written_traits_slow(sym, &mut k2, &mut n2);
+            assert_eq!((r1, k1, n1), (r2, k2, n2), "user sym {name}");
+        }
+    }
+
+    #[test]
+    fn io_error_kinds_match_rust() {
+        let sigs = Sigs::default();
+        let of = std_item("error_kind").expect("error_kind in io.pon").0;
+        let sym = sigs.make(Made::Copy { of, args: vec![] });
+        let lowered = crate::provide(sym, &sigs).expect("lower error_kind");
+        let funcs = [lowered.ir];
+        let mut interp = pon_ssa::ir::Interp::new(&funcs, true, 1_000_000);
+        let out = interp.state.mem.malloc(16).unwrap();
+        for code in 1..=106i32 {
+            interp.call(sym, &[out, code as u32 as u64]).unwrap();
+            let ptr = u64::from_le_bytes(interp.state.mem.read(out, 8).unwrap().try_into().unwrap());
+            let len = u64::from_le_bytes(interp.state.mem.read(out + 8, 8).unwrap().try_into().unwrap());
+            let got = std::str::from_utf8(interp.state.mem.read(ptr, len).unwrap()).unwrap();
+            let want = format!("{:?}", std::io::Error::from_raw_os_error(code).kind());
+            assert_eq!(got, want, "errno {code}");
+        }
+    }
+
+    #[test]
+    fn expand_alias_handles_long_chains_and_cycles() {
+        let mut src = String::from("struct X;\ntype A0 = X;\n");
+        for i in 1..25 {
+            src.push_str(&format!("type A{i} = A{};\n", i - 1));
+        }
+        src.push_str(
+            "type Id<T> = T;\n\
+             type Deep = Id<Id<Id<Id<Id<Id<Id<Id<Id<Id<Id<Id<Id<Id<Id<Id<Id<Id<Id<Id<X>>>>>>>>>>>>>>>>>>>>;\n\
+             type SelfLoop = SelfLoop;\n\
+             type CycA = CycB;\n\
+             type CycB = CycA;\n\
+             type Grow<T> = Grow<Vec<T>>;\n\
+             type GrowUse = Grow<i32>;\n",
+        );
+        let items = crate::scan(&src).expect("scan");
+        let mut sigs = Sigs::new();
+        for item in &items {
+            let s = sigs.intern(&item.name);
+            sigs.set(s, Some(item.sig.clone()));
+        }
+        assert_eq!(expand_alias(&sigs, false, &Type::Named("A24".into())).as_ref(), &Type::Named("X".into()));
+        assert_eq!(expand_alias(&sigs, false, &Type::Named("Deep".into())).as_ref(), &Type::Named("X".into()));
+        assert_eq!(expand_alias(&sigs, false, &Type::Named("SelfLoop".into())).as_ref(), &Type::Named("SelfLoop".into()));
+        assert_eq!(expand_alias(&sigs, false, &Type::Named("CycA".into())).as_ref(), &Type::Named("CycA".into()));
+        assert_ne!(expand_alias(&sigs, false, &Type::Named("GrowUse".into())).as_ref(), &Type::Named("X".into()));
+    }
+}

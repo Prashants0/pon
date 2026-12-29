@@ -1,0 +1,12 @@
+fn solve(cols: u32, left: u32, right: u32, all: u32) -> u32 {
+    if cols == all { return 1; }
+    let mut free = all & !(cols | left | right);
+    let mut count = 0;
+    while free != 0 {
+        let bit = free & 0u32.wrapping_sub(free);
+        free ^= bit;
+        count += solve(cols | bit, (left | bit) << 1, (right | bit) >> 1, all);
+    }
+    count
+}
+fn main() { println!("{}", solve(0, 0, 0, (1 << 11) - 1)); }

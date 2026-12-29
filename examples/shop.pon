@@ -1,0 +1,85 @@
+// A small shop: structs, methods, lists of a fixed size, decimals and tests.
+// This file is also valid Rust.
+
+const TAX: f64 = 0.13;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Item {
+    id: u32,
+    price: f64,
+    count: u8,
+}
+
+impl Item {
+    fn new(id: u32, price: f64, count: u8) -> Item {
+        Item { id, price, count }
+    }
+
+    fn total(&self) -> f64 {
+        self.price * self.count as f64
+    }
+}
+
+struct Cart {
+    items: [Item; 4],
+    len: usize,
+}
+
+impl Cart {
+    fn new() -> Cart {
+        Cart { items: [Item::new(0, 0.0, 0); 4], len: 0 }
+    }
+
+    /// Says whether there was room.
+    fn add(&mut self, item: Item) -> bool {
+        if self.len == self.items.len() {
+            return false;
+        }
+        self.items[self.len] = item;
+        self.len += 1;
+        true
+    }
+
+    fn total(&self) -> f64 {
+        let mut sum = 0.0;
+        for i in 0..self.len {
+            sum += self.items[i].total();
+        }
+        sum * (1.0 + TAX)
+    }
+}
+
+fn sort_by_price(items: &mut [Item]) {
+    for i in 1..items.len() {
+        let mut j = i;
+        while j > 0 && items[j - 1].price > items[j].price {
+            let other = items[j - 1];
+            items[j - 1] = items[j];
+            items[j] = other;
+            j -= 1;
+        }
+    }
+}
+
+fn main() {
+    let mut cart = Cart::new();
+    cart.add(Item::new(1, 12.5, 2));
+    cart.add(Item::new(2, 3.99, 3));
+    cart.add(Item::new(3, 7.25, 1));
+    cart.add(Item::new(4, 0.99, 10));
+    sort_by_price(&mut cart.items);
+    for item in cart.items {
+        println!("item {} costs {} x {}", item.id, item.price, item.count);
+    }
+    println!("total with tax: {:.2}", cart.total());
+}
+
+#[test]
+fn a_full_cart_refuses_more() {
+    let mut cart = Cart::new();
+    for i in 0..4 {
+        assert!(cart.add(Item::new(i, 1.0, 1)));
+    }
+    assert!(!cart.add(Item::new(9, 1.0, 1)));
+    assert_eq!(cart.len, 4);
+}

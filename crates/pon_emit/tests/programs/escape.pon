@@ -1,0 +1,23 @@
+fn escape(cx: f64, cy: f64, limit: u32) -> u32 {
+    let mut x = 0.0;
+    let mut y = 0.0;
+    let mut n = 0;
+    while n < limit {
+        let xx = x * x;
+        let yy = y * y;
+        if xx + yy > 4.0 { break; }
+        y = 2.0 * x * y + cy;
+        x = xx - yy + cx;
+        n += 1;
+    }
+    n
+}
+fn main() {
+    let mut total = 0;
+    for row in 0..240 {
+        for col in 0..480 {
+            total += escape(col as f64 * 3.0 / 480.0 - 2.0, row as f64 * 2.0 / 240.0 - 1.0, 200);
+        }
+    }
+    println!("{total}");
+}

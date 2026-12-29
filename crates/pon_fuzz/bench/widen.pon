@@ -1,0 +1,17 @@
+// Change one element between sums, including across the final short group.
+fn total(a: &[u32]) -> u64 {
+    let mut s = 0;
+    for x in a { s += *x as u64; }
+    s
+}
+
+fn main() {
+    let mut a = [0u32; 32771];
+    for i in 0..a.len() { a[i] = (i as u32).wrapping_mul(2654435761); }
+    let mut s = 0u64;
+    for i in 0..4000 {
+        s += total(&a);
+        a[i * 7] = s as u32;
+    }
+    println!("{}", s);
+}

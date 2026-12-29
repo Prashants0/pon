@@ -1,0 +1,24 @@
+fn popcount(mut x: u64) -> u64 {
+    x = x - (x >> 1 & 0x5555555555555555);
+    x = (x & 0x3333333333333333) + (x >> 2 & 0x3333333333333333);
+    x = x + (x >> 4) & 0x0f0f0f0f0f0f0f0f;
+    x.wrapping_mul(0x0101010101010101) >> 56
+}
+fn reverse(x: u32) -> u32 {
+    let mut v = x;
+    let mut r = 0u32;
+    let mut i = 0;
+    while i < 32 { r = r << 1 | v & 1; v >>= 1; i += 1; }
+    r
+}
+fn main() {
+    let mut s = 88172645463325252u64;
+    let mut total = 0u64;
+    let mut i = 0;
+    while i < 2000000 {
+        s ^= s << 13; s ^= s >> 7; s ^= s << 17;
+        total = total.wrapping_add(popcount(s)).wrapping_add(reverse(s as u32) as u64);
+        i += 1;
+    }
+    println!("{total}");
+}

@@ -1,0 +1,451 @@
+//! The contract shared by every Pon crate. See docs/DESIGN.md.
+//! Data only: no crate-specific logic belongs here.
+use std::sync::Arc;
+
+/// Stable for the life of a process. Assigned by `pon_front::Sigs`.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, PartialOrd, Ord)]
+pub struct SymId(pub u32);
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum Ty { Unit, Bool, I32, U32, I64, U64, Usize, I8, U8, I16, U16, F32, F64 }
+// Addresses are Usize values. Language types that need no code of their own are
+// expressed with these: isize is I64, char is U32, structs are memory or scalars.
+
+impl Ty {
+    pub fn is_float(self) -> bool { matches!(self, Ty::F32 | Ty::F64) }
+    pub fn is_int(self) -> bool { !matches!(self, Ty::Unit | Ty::Bool | Ty::F32 | Ty::F64) }
+    /// Signed integers; not F32/F64.
+    pub fn is_signed(self) -> bool { matches!(self, Ty::I8 | Ty::I16 | Ty::I32 | Ty::I64) }
+    /// Bytes in memory, which is also the alignment. Bool is one byte, 0 or 1.
+    pub fn size(self) -> u32 { self.bits().div_ceil(8) }
+    /// Width of the value in bits. Bool is 1, Unit is 0.
+    pub fn bits(self) -> u32 {
+        match self {
+            Ty::Unit => 0, Ty::Bool => 1, Ty::I8 | Ty::U8 => 8, Ty::I16 | Ty::U16 => 16,
+            Ty::I32 | Ty::U32 | Ty::F32 => 32, Ty::I64 | Ty::U64 | Ty::Usize | Ty::F64 => 64,
+        }
+    }
+}
+
+// ---------------------------------------------------------------- IR
+
+/// Index into `IrFn::insts`. A value may be used any number of times, but only
+/// by later instructions, or the terminator, of the SAME block.
+/// Data crosses blocks through locals.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct Value(pub u32);
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct Local(pub u32);
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct BlockId(pub u32);
+
+/// Position relative to the function: `line` counts from the line of the `fn`
+/// keyword (which is 0), so moving a function never invalidates its code.
+/// `col` is 1-based and counts characters, as rustc does.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+pub struct Pos { pub line: u32, pub col: u32 }
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum BinOp { Add, Sub, Mul, Div, Rem, And, Or, Xor, Shl, Shr }
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum CmpOp { Eq, Ne, Lt, Le, Gt, Ge }
+/// As the f64 methods of the same name. `Round` rounds halves away from zero.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum FloatOp { Sqrt, Abs, Floor, Ceil, Trunc, Round }
+/// Bit operations on integers. `LeadingZeros`, `TrailingZeros` and `CountOnes`
+/// produce `U32`; `SwapBytes` and `ReverseBits` produce `ty`.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum BitOp { LeadingZeros, TrailingZeros, CountOnes, SwapBytes, ReverseBits }
+
+/// Parameter `param` is the address of a place of `size` bytes that lasts for the
+/// whole call. `unique` (from `&mut T`): during the call the place is read and written only
+/// through this parameter or addresses made from it. Otherwise (from `&T`): nobody
+/// writes it during the call. The place is readable throughout the call, with `unique` also
+/// writable, and was written before it, except for bytes nobody reads. This is about the place itself, not about memory that
+/// addresses stored in it lead to. `out` (with `unique`): the function has a result to write
+/// there. What is there before the call matters to nobody, and neither does what is there
+/// after it in bytes that are no part of the result, such as those of another variant.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct Promise { pub param: u32, pub size: u32, pub unique: bool, pub out: bool }
+
+/// Index into `IrFn::slots`.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct SlotId(pub u32);
+/// Memory in the frame of a function. Every call has its own; the contents
+/// start out undefined, and nothing uses the address after the call returns.
+/// `align` is 1, 2, 4, 8 or 16. `size` may be large: a frame of more than one
+/// page (16 KB) must touch every page in order from the top, so that running out of stack is
+/// always a fault and never a write into other memory.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct Slot { pub size: u32, pub align: u32 }
+
+#[derive(Clone, PartialEq, Eq, Hash, Debug)]
+pub enum Inst {
+    /// `bits` holds the value (`f64::to_bits` for F64); bits above the type's width are zero.
+    Const { ty: Ty, bits: u64 },
+    /// Bool: does this build check for overflow? True, except that the optimizer makes it
+    /// false where it also ignores the `trap` of Bin and Neg. For checks that no other
+    /// instruction makes.
+    Checked,
+    Get(Local),
+    /// Defines no usable value.
+    Set(Local, Value),
+    /// Operands and result have type `ty`, except that the right operand of
+    /// Shl/Shr is always U64 (the front end sign- or zero-extends it).
+    /// `trap: true`: panic as rustc debug builds do, on overflow or a shift
+    /// amount >= the bit width. `trap: false`: wrap (shift amounts are masked).
+    /// Div/Rem ALWAYS panic on a zero divisor and on MIN / -1.
+    /// And/Or/Xor also accept Bool.
+    /// F64 has Add, Sub, Mul, Div and Rem (C's `fmod`), IEEE with rounding to
+    /// nearest. They never panic and `trap` is false. Each operation rounds:
+    /// never fuse a multiplication and an addition.
+    Bin { op: BinOp, ty: Ty, a: Value, b: Value, trap: bool, pos: Pos },
+    /// Result is Bool. `ty` is the operand type, not Unit. With a NaN only Ne
+    /// is true, so for F64 `!(a < b)` is not `a >= b`.
+    Cmp { op: CmpOp, ty: Ty, a: Value, b: Value },
+    /// Bitwise not for integers, logical not for Bool.
+    Not { ty: Ty, a: Value },
+    /// Signed integers, which panic on MIN when `trap`, and F64 (flips the sign bit).
+    Neg { ty: Ty, a: Value, trap: bool, pos: Pos },
+    /// Rust `as`: truncate, or extend by the SOURCE type's signedness. Bool to int is 0/1.
+    /// From F64: round toward zero, saturate at the limits of `to`, NaN gives 0.
+    /// To F64: round to nearest even. Never between Bool and F64.
+    Cast { from: Ty, to: Ty, a: Value },
+    Float { op: FloatOp, ty: Ty, a: Value },
+    /// Unary integer bit operation. `LeadingZeros`, `TrailingZeros` and `CountOnes`
+    /// return `U32`; `SwapBytes` and `ReverseBits` return `ty`.
+    Bit { op: BitOp, ty: Ty, a: Value },
+    /// Wrapping bit rotation of `a` (any integer `ty`) by `b` (`U32`), returning `ty`.
+    Rotate { left: bool, ty: Ty, a: Value, b: Value },
+    /// Upper half of the double-width product of `a` and `b` (signed or unsigned by `ty`; 32 or 64 bits).
+    MulHi { ty: Ty, a: Value, b: Value },
+    /// At most 8 arguments that are not F64, and at most 8 F64, in any order.
+    /// No usable value when `ret` is Unit.
+    Call { callee: SymId, args: Vec<Value>, ret: Ty },
+    /// Address of a function, a Usize, for `CallAt` only. It counts as a call of it for what the
+    /// program consists of.
+    FnAddr(SymId),
+    /// Call the function whose address is the last of `args`, with the others: at most 7 that
+    /// are not F64. Their types and `ret` are those of the function.
+    CallAt { args: Vec<Value>, ret: Ty },
+    /// Call a libSystem function, with the types of `CFn::sig`.
+    CallC { f: CFn, args: Vec<Value> },
+    /// Address of a slot.
+    SlotAddr(SlotId),
+    /// Address of the bytes of `IrFn::strs[n]`, which must not be written.
+    StrAddr(u32),
+    /// Address of `IrFn::tables[n]`, a multiple of 8. It must not be written.
+    TableAddr(u32),
+    /// Read or write a `ty` at `addr + off`. The front end guarantees that the
+    /// place exists, is aligned and, for Load, was written before with the same
+    /// `ty` (so what is read as a Usize was written as one). Text may also be read and
+    /// written as U16, U32 and U64, several bytes at a time at any address. It guarantees that only where the instruction stands: do not move
+    /// one above a branch or a check without proof.
+    Load { ty: Ty, addr: Value, off: i32 },
+    /// Defines no usable value.
+    Store { ty: Ty, addr: Value, off: i32, a: Value },
+    /// Copy `size` bytes; both addresses are aligned to `align`. The two places
+    /// are the same or do not overlap. Bytes may be undefined. No usable value.
+    Copy { to: Value, from: Value, size: u32, align: u32 },
+    /// Panic unless `index < len`, both Usize, with the message
+    /// `index out of bounds: the len is {len} but the index is {index}`. No usable value.
+    Bounds { index: Value, len: Value, pos: Pos },
+    /// Print `IrFn::strs[n]` to stdout.
+    PrintStr(u32),
+    /// Print a value to stdout as `{}` would. For F64 that is the shortest text
+    /// that reads back as the same number, never with an exponent: `1`, `0.1`,
+    /// `-0`, `NaN`, `inf`.
+    PrintVal { ty: Ty, a: Value },
+    /// Print an F64 as `{:.digits$}` would, which is what C's `%.*f` does
+    /// except that Rust writes `NaN`, never with a sign.
+    PrintFixed { a: Value, digits: u32 },
+    /// Print `len` (Usize) bytes at `addr`; they may contain NUL.
+    PrintBytes { addr: Value, len: Value },
+    /// Write the text of a value to `buf`, which has room for `FORMAT_ROOM`
+    /// bytes, and give its length (Usize). The same text as `PrintVal`; with
+    /// `debug`, that of `{:?}`, which differs for F64 only: `1.0`, `1e-7`, `1e16`.
+    Format { ty: Ty, a: Value, debug: bool, buf: Value },
+    /// The same for `PrintFixed`; the room needed is `FORMAT_ROOM + digits`.
+    FormatFixed { a: Value, digits: u32, buf: Value },
+    /// Panic with `len` bytes at `addr` as the message. Never returns; the
+    /// block ends in `Term::Unreachable`.
+    PanicBytes { addr: Value, len: Value, pos: Pos },
+}
+
+pub const FORMAT_ROOM: u32 = 352;
+
+#[derive(Clone, PartialEq, Eq, Hash, Debug)]
+pub enum Term {
+    Jump(BlockId),
+    Branch { cond: Value, then: BlockId, els: BlockId },
+    /// `None` exactly when the function returns Unit.
+    Return(Option<Value>),
+    /// Panic with `IrFn::strs[msg]`.
+    Panic { msg: u32, pos: Pos },
+    /// Control cannot reach here; codegen emits `brk`.
+    Unreachable,
+}
+
+#[derive(Clone, PartialEq, Eq, Hash, Debug)]
+pub struct Block {
+    /// Half-open range into `IrFn::insts`. Block ranges never overlap.
+    pub start: u32,
+    pub end: u32,
+    pub term: Term,
+    /// How many loops contain this block; a hint for register allocation.
+    pub loop_depth: u32,
+}
+
+#[derive(Clone, PartialEq, Eq, Hash, Debug)]
+pub struct IrFn {
+    pub sym: SymId,
+    /// Parameters are locals 0..param_count. No local has type Unit. A local
+    /// that is read before it is set is 0.
+    pub locals: Vec<Ty>,
+    pub param_count: u32,
+    pub ret: Ty,
+    pub insts: Vec<Inst>,
+    /// Block 0 is the entry.
+    pub blocks: Vec<Block>,
+    pub slots: Vec<Slot>,
+    /// What the types of reference parameters say about memory.
+    pub promises: Vec<Promise>,
+    /// UTF-8 without NUL bytes; no terminator included.
+    pub strs: Vec<String>,
+    pub tables: Vec<Arc<Table>>,
+}
+/// Constant data.
+#[derive(Clone, PartialEq, Eq, Hash, Debug, Default)]
+pub struct Table {
+    pub bytes: Vec<u8>,
+    /// Where an address in the table itself stands, in ascending order, all multiples of 8.
+    /// `bytes` has its distance from the start of the table there, in 8 bytes.
+    pub links: Vec<u32>,
+    /// Where the address of a function stands, the same way, but `bytes` has 0 there.
+    pub funcs: Vec<(u32, SymId)>,
+}
+
+// ---------------------------------------------------------------- Machine code
+
+/// libSystem functions generated code may call.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum Import {
+    Printf, Dprintf, Exit, Setvbuf, Snprintf, Strtod, Fmod,
+    C(CFn),
+}
+impl Import {
+    pub const COUNT: usize = 7 + CFn::ALL.len();
+    pub const ALL: [Import; Import::COUNT] = {
+        let mut all = [Import::Printf; Import::COUNT];
+        let own = [Import::Printf, Import::Dprintf, Import::Exit, Import::Setvbuf, Import::Snprintf, Import::Strtod, Import::Fmod];
+        let mut i = 0;
+        while i < Import::COUNT {
+            all[i] = if i < own.len() { own[i] } else { Import::C(CFn::ALL[i - own.len()]) };
+            i += 1;
+        }
+        all
+    };
+    /// Position in `ALL`.
+    pub fn index(self) -> usize {
+        match self {
+            Import::Printf => 0, Import::Dprintf => 1, Import::Exit => 2, Import::Setvbuf => 3,
+            Import::Snprintf => 4, Import::Strtod => 5, Import::Fmod => 6,
+            Import::C(f) => 7 + f as usize,
+        }
+    }
+    /// Mach-O symbol name.
+    pub fn symbol(self) -> &'static str {
+        match self {
+            Import::Printf => "_printf", Import::Dprintf => "_dprintf", Import::Exit => "_exit",
+            Import::Setvbuf => "_setvbuf",
+            Import::Snprintf => "_snprintf", Import::Strtod => "_strtod", Import::Fmod => "_fmod",
+            Import::C(f) => match f {
+                CFn::Stdin => "___stdinp", CFn::GetLine => "_fgetln", CFn::Ferror => "_ferror", CFn::Flush => "_fflush",
+                CFn::Errno => "___error", CFn::Stdout => "___stdoutp", CFn::Fwrite => "_fwrite", CFn::Signal => "_signal", CFn::Strerror => "_strerror",
+                CFn::Argv => "__NSGetArgv", CFn::Getenv => "_getenv",
+                CFn::Pow => "_pow", CFn::Sin => "_sin", CFn::Cos => "_cos", CFn::Tan => "_tan", CFn::Atan2 => "_atan2",
+                CFn::Exp => "_exp", CFn::Ln => "_log", CFn::Log2 => "_log2", CFn::Log10 => "_log10",
+                CFn::Malloc => "_malloc", CFn::Realloc => "_realloc", CFn::Free => "_free",
+                CFn::Memcpy => "_memcpy", CFn::Memmove => "_memmove", CFn::Memset => "_memset", CFn::Memcmp => "_memcmp",
+                CFn::Calloc => "_calloc", CFn::Write => "_write", CFn::Exit => "_exit", CFn::Strtod => "_strtod",
+                CFn::Asin => "_asin", CFn::Acos => "_acos", CFn::Atan => "_atan", CFn::Sinh => "_sinh", CFn::Cosh => "_cosh", CFn::Tanh => "_tanh",
+                CFn::Exp2 => "_exp2", CFn::ExpM1 => "_expm1", CFn::Ln1p => "_log1p", CFn::Cbrt => "_cbrt", CFn::Hypot => "_hypot", CFn::Fma => "_fma",
+                CFn::Mmap => "_mmap",
+            },
+        }
+    }
+}
+
+/// C functions a program can call through `Inst::CallC`.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum CFn { Pow, Sin, Cos, Tan, Atan2, Exp, Ln, Log2, Log10, Malloc, Realloc, Free, Memcpy, Memmove, Memset, Memcmp,
+    Calloc,
+    /// write(2), given up to 2^63 bytes. Used for stderr only.
+    Write,
+    /// Writes out what was printed and ends the program. Never returns.
+    Exit,
+    /// strtod(text ending in NUL, 0): correctly rounded.
+    Strtod,
+    Asin, Acos, Atan, Sinh, Cosh, Tanh, Exp2, ExpM1, Ln1p, Cbrt, Hypot, Fma, Argv, Getenv, Stdin, GetLine, Ferror, Flush, Errno,
+    /// The stub returns the address of the stdout variable and changes only x0.
+    Stdout, Fwrite, Signal, Strerror,
+    /// Only for the runtime.
+    Mmap,
+}
+impl CFn {
+    pub const ALL: [CFn; 44] = [
+        CFn::Pow, CFn::Sin, CFn::Cos, CFn::Tan, CFn::Atan2, CFn::Exp, CFn::Ln, CFn::Log2, CFn::Log10,
+        CFn::Malloc, CFn::Realloc, CFn::Free, CFn::Memcpy, CFn::Memmove, CFn::Memset, CFn::Memcmp,
+        CFn::Calloc, CFn::Write, CFn::Exit, CFn::Strtod,
+        CFn::Asin, CFn::Acos, CFn::Atan, CFn::Sinh, CFn::Cosh, CFn::Tanh, CFn::Exp2, CFn::ExpM1, CFn::Ln1p, CFn::Cbrt, CFn::Hypot, CFn::Fma, CFn::Argv, CFn::Getenv, CFn::Stdin, CFn::GetLine, CFn::Ferror, CFn::Flush, CFn::Errno, CFn::Stdout, CFn::Fwrite, CFn::Signal, CFn::Strerror, CFn::Mmap,
+    ];
+    /// Parameter types and result. The results of Memcpy, Memmove and Memset
+    /// repeat the first argument and are dropped. Only the sign of Memcmp's counts.
+    pub fn sig(self) -> (&'static [Ty], Ty) {
+        use Ty::*;
+        match self {
+            CFn::Pow | CFn::Atan2 | CFn::Hypot => (&[F64, F64], F64),
+            CFn::Fma => (&[F64, F64, F64], F64),
+            CFn::Sin | CFn::Cos | CFn::Tan | CFn::Exp | CFn::Ln | CFn::Log2 | CFn::Log10 | CFn::Asin | CFn::Acos | CFn::Atan | CFn::Sinh | CFn::Cosh | CFn::Tanh
+                | CFn::Exp2 | CFn::ExpM1 | CFn::Ln1p | CFn::Cbrt => (&[F64], F64),
+            CFn::Fwrite => (&[Usize, Usize, Usize, Usize], Usize),
+            CFn::Signal => (&[I32, Usize], Usize),
+            CFn::Strerror => (&[I32], Usize),
+            CFn::Argv | CFn::Stdin | CFn::Stdout | CFn::Errno => (&[], Usize),
+            CFn::GetLine => (&[Usize, Usize], Usize),
+            CFn::Ferror | CFn::Flush => (&[Usize], I32),
+            CFn::Getenv | CFn::Malloc => (&[Usize], Usize),
+            CFn::Realloc => (&[Usize, Usize], Usize),
+            CFn::Free => (&[Usize], Unit),
+            CFn::Memcpy | CFn::Memmove => (&[Usize, Usize, Usize], Unit),
+            CFn::Memset => (&[Usize, I32, Usize], Unit),
+            CFn::Memcmp => (&[Usize, Usize, Usize], I32),
+            CFn::Calloc => (&[Usize, Usize], Usize),
+            CFn::Write => (&[I32, Usize, Usize], I64),
+            CFn::Exit => (&[I32], Unit),
+            CFn::Strtod => (&[Usize, Usize], F64),
+            CFn::Mmap => (&[Usize, Usize, I32, I32, I32, I64], Usize),
+        }
+    }
+    /// The result depends on the arguments alone and nothing else happens.
+    pub fn is_pure(self) -> bool { self.sig().1 == Ty::F64 && self != CFn::Strtod }
+}
+
+/// Helper routines emitted once per program by `pon_codegen::runtime`.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum Runtime {
+    /// C-ABI program entry: makes stdout write out every finished line, like
+    /// Rust's, calls `Target::Main`, returns 0.
+    Start,
+    /// Internal; see pon_codegen. Prints to stderr
+    /// `panicked at FILE:LINE:COL:\nMESSAGE\n`, then calls exit(101).
+    Panic,
+    /// Internal; see pon_codegen. Panic for `Bounds`.
+    PanicBounds,
+    /// Internal; see pon_codegen. Prints the F64 in d0 as `PrintVal` requires.
+    PrintF64,
+    /// Internal; see pon_codegen. Prints the F32 in s0 as `PrintVal` requires.
+    PrintF32,
+    /// Internal; see pon_codegen. Panic with a message of any length: `PanicBytes`.
+    PanicBytes,
+    /// Internal; see pon_codegen. `Format` for F64.
+    FormatF64,
+    /// Internal; see pon_codegen. `Format` for integers and `bool`.
+    FormatInt,
+    /// Print x2 bytes at x1, checking for a short write.
+    PrintBytes,
+    /// Report a failed print, unless the descriptor is closed.
+    PrintError,
+    /// `CFn::Malloc`, `Realloc` and `Free` of release builds; see `pon_codegen::heap`.
+    Malloc, Realloc, Free,
+    /// Internal; a part of `Malloc`. It stays the last one, see `COUNT`.
+    Refill,
+}
+impl Runtime { pub const COUNT: usize = Runtime::Refill as usize + 1; }
+/// Bytes at `Target::Heap`.
+pub const HEAP_SIZE: usize = 13 << 20;
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum Target {
+    Func(SymId),
+    /// The program's `main`.
+    Main,
+    Import(Import),
+    Runtime(Runtime),
+    /// `CompiledFn::strs[n]` of the function holding the relocation, NUL-terminated by the linker.
+    Str(u32),
+    /// `CompiledFn::tables[n]` of the function holding the relocation.
+    Table(u32),
+    /// Address of a u32 holding the 1-based source line of the `fn` keyword of
+    /// the function holding the relocation.
+    FnLine,
+    /// The same for another function, which must be part of the program. Used
+    /// for panics in inlined code.
+    FnLineOf(SymId),
+    /// Address of the NUL-terminated source file name.
+    FileName,
+    /// Address of `HEAP_SIZE` bytes that may be written, all 0 at the start. Only in programs with `Runtime::Malloc`.
+    Heap,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum RelocKind {
+    /// imm26 of `b` or `bl`.
+    Branch26,
+    /// imm21 of `adrp`.
+    Page21,
+    /// imm12 of a 64-bit `add` completing an `adrp`.
+    PageOff12,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct Reloc {
+    /// Index of the instruction word in `CompiledFn::code`.
+    pub at: u32,
+    pub kind: RelocKind,
+    pub target: Target,
+}
+
+/// Position-independent ARM64 code for one function. Immediates covered by a relocation are zero.
+#[derive(Clone, PartialEq, Eq, Debug, Default)]
+pub struct CompiledFn { pub code: Vec<u32>, pub relocs: Vec<Reloc>, pub strs: Vec<Vec<u8>>, pub tables: Vec<Arc<Table>> }
+
+/// Everything needed to lay out a program, in order.
+pub struct Program<'a> {
+    pub file_name: &'a str,
+    pub funcs: Vec<ProgramFn<'a>>,
+    pub runtime: &'a [(Runtime, CompiledFn)],
+    /// Function that `Target::Main` refers to.
+    pub main: SymId,
+}
+pub struct ProgramFn<'a> { pub sym: SymId, pub line: u32, pub code: &'a CompiledFn }
+
+// ---------------------------------------------------------------- Diagnostics
+
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Diag {
+    /// Stable kebab-case identifier, such as "type-mismatch".
+    pub code: &'static str,
+    pub message: String,
+    /// Byte range. Relative to the item's first byte when returned by
+    /// `lower_fn`, and to the file when returned by `scan`.
+    pub start: u32,
+    pub end: u32,
+    /// Exact replacement text, when one fix is clearly right.
+    pub fix: Option<Fix>,
+}
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Fix { pub description: String, pub start: u32, pub end: u32, pub replacement: String }
+
+#[test]
+fn import_tables() {
+    for (i, f) in Import::ALL.into_iter().enumerate() {
+        assert_eq!(f.index(), i, "{f:?}");
+        if let Import::C(c) = f { assert_eq!(CFn::ALL[c as usize], c) }
+    }
+    // Two paths to a symbol still need distinct table entries.
+    for (direct, c) in [(Import::Exit, CFn::Exit), (Import::Strtod, CFn::Strtod)] {
+        assert_eq!(direct.symbol(), Import::C(c).symbol());
+        assert_ne!(direct.index(), Import::C(c).index());
+    }
+}

@@ -1,0 +1,26 @@
+// The sieve of Eratosthenes over a vector, which returns the primes in another one.
+fn sieve(limit: usize) -> Vec<u32> {
+    let mut composite = vec![false; limit];
+    let mut primes = Vec::new();
+    for i in 2..limit {
+        if composite[i] {
+            continue;
+        }
+        primes.push(i as u32);
+        let mut j = i * i;
+        while j < limit {
+            composite[j] = true;
+            j += i;
+        }
+    }
+    primes
+}
+
+fn main() {
+    let mut total = 0u64;
+    for round in 0..15 {
+        let primes = sieve(2_000_000 - round);
+        total += primes.len() as u64 * primes[primes.len() - 1 - round] as u64;
+    }
+    println!("{}", total);
+}

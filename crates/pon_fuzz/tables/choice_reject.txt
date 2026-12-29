@@ -1,0 +1,906 @@
+Programs with a mistake in an enum, tuple, Option, Result or pattern. Marks as in reject.txt. What follows the
+name must stand in every error of rustc.
+## cover_enum E0004
+let c = Col::Red; match c { Col::Red => 1, Col::Green => 2 };
+## cover_enum_with_values E0004
+let a = Act::Stop; match a { Act::Go(..) => 1, Act::Wait { .. } => 2, Act::Say(_) => 3, Act::Stop => 4 };
+## cover_enum_none E0004
+let c = Col::Red; match c { };
+## cover_enum_reference E0004
+let c = Col::Red; match &c { Col::Red => {} Col::Blue => {} }
+## cover_enum_inner_value E0004
+let a = Act::Stop; match a { Act::Off(true) => 1, Act::Go(..) | Act::Wait { .. } | Act::Say(_) | Act::Stop => 2 };
+## cover_enum_inner_number E0004
+let a = Act::Stop; match a { Act::Go(0, _) => 1, Act::Go(_, 0) => 2, Act::Wait { .. } | Act::Say(_) | Act::Stop | Act::Off(_) => 3 };
+## cover_enum_inner_field E0004
+let a = Act::Stop; match a { Act::Wait { ms: 5 } => 1, Act::Go(..) | Act::Say(_) | Act::Stop | Act::Off(_) => 3 };
+## cover_guard_does_not_count E0004
+let c = Col::Red; match c { Col::Red => 1, Col::Green => 2, Col::Blue if true => 3 };
+## cover_guard_only E0004
+let n = 5; match n { x if x > 0 => 1, x if x <= 0 => 2 };
+## cover_nested_enums E0004
+enum O { A(Col), B } let o = O::B; match o { O::A(Col::Red) => 1, O::A(Col::Blue) => 2, O::B => 3 };
+## cover_option_none E0004
+match half(4) { Some(n) => n };
+## cover_option_some E0004
+match half(4) { None => 0 };
+## cover_option_some_value E0004
+match half(4) { None => 0, Some(5) => 1 };
+## cover_option_nested E0004
+let o = Some(half(4)); match o { None => 0, Some(None) => 1 };
+## cover_option_bool E0004
+let o = Some(true); match o { None => 0, Some(true) => 1 };
+## cover_result_err E0004
+match part(1, 2) { Ok(n) => println!("{}", n) }
+## cover_result_ok E0004
+match part(1, 2) { Err(e) => println!("{}", e), Ok(1..) => {} }
+## cover_bool E0004
+let b = 1 > 2; match b { true => 1 };
+## cover_unit_pair E0004
+match (true, false) { (true, true) => 1, (false, false) => 2, (true, false) => 3 };
+## cover_pair_of_enums E0004
+let a = Col::Red; let b = Col::Blue; match (a, b) { (Col::Red, _) => 1, (_, Col::Red) => 2, (Col::Green, Col::Green) => 3, (Col::Blue, _) => 4 };
+## cover_pair_of_options E0004
+match (half(2), half(3)) { (Some(a), Some(b)) => a + b, (None, None) => 0, (Some(a), None) => a };
+## cover_integer E0004
+let n = 5; match n { 0 => 1, 1 => 2 };
+## cover_integer_gap E0004
+let n = 5u8; match n { 0..=9 => 1, 11..=255 => 2 };
+## cover_integer_ends E0004
+let n = 5i8; match n { -127..=127 => 1 };
+## cover_integer_half_open E0004
+let n = 5u8; match n { 0..255 => 1 };
+## cover_integer_i32_range E0004
+let n = 5; match n { i32::MIN..0 => 1, 1..=i32::MAX => 2 };
+## cover_integer_usize_end E0004
+let n = 5usize; match n { 0..=18446744073709551615 => 1 };
+## cover_char E0004
+match 'x' { 'a'..='z' => 1, 'A'..='Z' => 2 };
+## cover_char_gap E0004
+match 'x' { '\0'..='a' => 1, 'c'.. => 2 };
+## cover_text E0004
+match "x" { "x" => 1, "y" => 2 };
+## cover_float E0004
+match 1.0 { 1.0 => 1 };
+## cover_struct E0004
+match Cp::new(1, 2) { Cp { x: 0, .. } => 1, Cp { y: 0, .. } => 2 };
+## cover_alternatives E0004
+let c = Col::Red; match c { Col::Red | Col::Blue => 1 };
+## cover_after_binding E0004
+let c = Col::Red; match c { x @ Col::Red => 1, x @ (Col::Blue) => 2 };
+## cover_reference_pattern E0004
+let n = 3; match &n { &1 => 1, &2 => 2 };
+## cover_empty_integer E0004
+let n = 3; match n { }
+## cover_vector_by_none E0004
+let mut v = vec![1]; match v.pop() { Some(1) => {} None => {} }
+## cover_recursive E0004
+let t = Tre::Leaf(1); match &t { Tre::Leaf(0) => 1, Tre::Node(_) => 2 };
+## cover_many_variants E0004
+enum K { A, B, C, D, E, F, G, H } let k = K::A; match k { K::A | K::B | K::C => 1, K::D | K::E | K::F => 2, K::H => 3 };
+## refutable_let_option E0005
+let Some(n) = half(4); println!("{}", n);
+## refutable_let_enum E0005
+let a = Act::Stop; let Act::Go(x, y) = a; println!("{}", x + y);
+## refutable_let_number E0005
+let 5 = 5;
+## refutable_let_tuple E0005
+let (1, b) = (1, 2);
+## refutable_let_ok E0005
+let Ok(n) = part(1, 1);
+## refutable_let_range E0005
+let 0..=5 = 3u8;
+## refutable_parameter E0005
+fn f(Some(n): Option<i32>) -> i32 { n } println!("{}", f(Some(1)));
+## refutable_parameter_tuple E0005
+fn f((a, 1): (i32, i32)) -> i32 { a } println!("{}", f((1, 1)));
+## refutable_for E0005
+for Some(n) in vec![Some(1), None] { println!("{}", n); }
+## refutable_for_enumerate E0005
+let v = vec![1]; for (0, x) in v.iter().enumerate() { println!("{}", x); }
+## let_else_falls_through E0308
+let Some(n) = half(4) else { println!("none"); }; println!("{}", n);
+## let_else_value E0308
+let Some(n) = half(4) else { 5 }; println!("{}", n);
+## let_else_empty E0308
+let Some(n) = half(4) else { };
+## let_else_diverges_on_one_path E0308
+let Some(n) = half(4) else { if 1 > 2 { return; } };
+## let_else_name_in_else E0425
+let Some(n) = half(4) else { println!("{}", n); return; };
+## let_else_without_semicolon expected
+let Some(n) = half(4) else { return } println!("{}", n);
+## let_else_break_outside E0
+fn f(o: Option<i32>) { let Some(n) = o else { break; }; }
+## variant_unknown E0599
+let c = Col::Pink;
+## variant_unknown_with_value E0599
+let c = Act::Run(5);
+## variant_unknown_with_fields E0559
+let c = Act::Wait { ms: 1, s: 2 };
+## variant_unknown_struct_like E0599
+let c = Act::Sleep { ms: 1 };
+## variant_unknown_in_pattern E0599
+let c = Col::Red; match c { Col::Pink => 1, _ => 2 };
+## variant_unknown_in_tuple_pattern E0599
+let a = Act::Stop; if let Act::Run(x) = a { }
+## variant_unknown_through_self E0599
+enum E { A } impl E { fn f(&self) -> E { Self::B } }
+## variant_of_other_enum E0308
+let c = Col::Red; match c { Act::Stop => 1, _ => 2 };
+## variant_of_other_enum_value E0308
+let c: Col = Act::Stop;
+## variant_without_enum_name E0425
+let c = Red;
+## variant_without_enum_name_call E0425
+let c = Go(1, 2);
+## variant_without_enum_name_pattern E0531
+let a = Act::Stop; match a { Go(x, y) => 1, _ => 2 };
+## variant_from_value E0609
+let c = Col::Red; let d = c.Green;
+## variant_as_type E0573
+fn f(c: Col::Red) { }
+## enum_unknown E0433
+let c = Colour::Red;
+## enum_unknown_in_pattern E0433
+let c = Col::Red; match c { Colour::Red => 1, _ => 2 };
+## enum_name_as_value E0423
+let c = Col;
+## enum_called E0423
+let c = Act(1, 2);
+## enum_as_struct E0574
+let c = Act { ms: 1 };
+#! enum_twice E0428
+enum E { A } enum E { B }
+#! enum_and_struct_same_name E0428
+enum E { A } struct E { x: i32 }
+#! enum_variant_twice E0428
+enum E { A, B, A }
+#! enum_variant_field_twice E0124
+enum E { A { x: i32, x: i32 } }
+#! enum_unknown_type E0425
+enum E { A(Nope) }
+#! enum_contains_itself E0072
+enum E { A, B(E) }
+#! enum_contains_itself_in_option E0072
+enum E { A, B(Option<E>) }
+#! enum_contains_itself_in_tuple E0072
+enum E { A, B((i32, E)) }
+#! enum_contains_itself_through_struct E0072
+enum E { A, B(S) } struct S { e: E }
+#! enum_contains_itself_in_array E0072
+enum E { A, B([E; 2]) }
+#! enum_number_twice E0081
+enum E { A = 1, B = 1 }
+#! enum_number_twice_by_counting E0081
+enum E { A = 1, B = 0, C }
+#! enum_number_not_integer E0308
+enum E { A = 1.5 }
+#! enum_number_text E0308
+enum E { A = "a" }
+#! enum_number_too_large
+enum E { A = 99999999999999999999 }
+#! enum_missing_comma expected
+enum E { A B }
+#! enum_semicolon_inside expected
+enum E { A; B }
+#! enum_without_name expected
+enum { A }
+#! enum_public_field E0449
+enum E { A { pub x: i32 } }
+#! enum_copy_with_string E0204
+#[derive(Clone, Copy)] enum E { A(String) }
+#! enum_copy_with_vector_field E0204
+#[derive(Clone, Copy)] enum E { A, B { v: Vec<i32> } }
+#! enum_copy_with_plain_struct E0204
+#[derive(Clone, Copy)] enum E { A(S) } #[derive(Clone)] struct S { x: i32 }
+#! enum_copy_without_clone E0277
+#[derive(Copy)] enum E { A }
+#! enum_clone_of_plain_struct E0277
+#[derive(Clone)] enum E { A(S) } struct S { x: i32 }
+#! enum_debug_of_plain_struct E0277
+#[derive(Debug)] enum E { A(S) } struct S { x: i32 }
+#! enum_equal_of_plain_struct E0369
+#[derive(PartialEq)] enum E { A(S) } struct S { x: i32 }
+#! enum_eq_of_float E0277
+#[derive(PartialEq, Eq)] enum E { A(f64) }
+#! enum_eq_without_partial E0277
+#[derive(Eq)] enum E { A }
+#! struct_eq_of_float E0277
+#[derive(PartialEq, Eq)] struct S { a: f64 }
+#! enum_reference_without_lifetime E0106
+enum E { A(&i32) }
+#! enum_derive_twice E0119
+#[derive(Clone, Clone)] enum E { A }
+## enum_print_without_debug E0277
+enum E { A } println!("{:?}", E::A);
+## enum_print_plainly E0277
+println!("{}", Col::Red);
+## enum_compare_without_equal E0369
+enum E { A } println!("{}", E::A == E::A);
+## enum_compare_order E0369
+println!("{}", Col::Red < Col::Blue);
+## enum_clone_without_derive E0599
+enum E { A } let e = E::A; let f = e.clone();
+## enum_compare_with_number E0308
+println!("{}", Col::Red == 0);
+## enum_as_with_values E0605
+let n = Act::Stop as i32;
+## enum_as_bool E0054
+let n = Col::Red as bool;
+## enum_as_float E0606
+let n = Col::Red as f64;
+## enum_as_char E0604
+let n = Col::Red as char;
+## enum_from_number E0605
+let c = 1 as Col;
+## enum_number_without_as E0308
+let n: i32 = Col::Red;
+## enum_as_reference E0606
+let c = Col::Red; let r = &c; let n = r as i32;
+## enum_as_after_move E0382
+enum E { A, B } let e = E::A; let n = e as i32; let m = e as i32;
+## enum_index_by E0277
+let a = [1, 2, 3]; println!("{}", a[Col::Red]);
+## enum_in_arithmetic E0369
+let n = Col::Red + 1;
+## enum_field_access E0609
+let a = Act::Wait { ms: 1 }; println!("{}", a.ms);
+## enum_field_access_number E0609
+let a = Act::Go(1, 2); println!("{}", a.0);
+## enum_method_unknown E0599
+Col::Red.prev();
+## enum_method_as_function E0599
+Col::prev(Col::Red);
+## enum_method_twice E0592
+enum E { A } impl E { fn f(&self) { } fn f(&self) { } }
+## enum_method_changes_constant_owner E0596
+enum E { A, B } impl E { fn f(&mut self) { *self = E::B; } } let e = E::A; e.f();
+## enum_method_changes_through_shared E0594
+enum E { A, B } impl E { fn f(&self) { *self = E::B; } }
+## values_too_few E0061
+let a = Act::Go(1);
+## values_too_many E0061
+let a = Act::Go(1, 2, 3);
+## values_for_plain_variant E0618
+let c = Col::Red(1);
+## values_for_plain_variant_empty E0618
+let c = Col::Red();
+## values_wrong_type E0308
+let a = Act::Go(1, "x");
+## values_wrong_integer E0308
+let n = 5i64; let a = Act::Go(1, n);
+## values_as_fields E0559
+let a = Act::Go { x: 1, y: 2 };
+## values_missing E0533
+let a: Act = Act::Wait;
+## fields_as_values E0533
+let a = Act::Wait(5);
+## fields_missing E0063
+let a = Act::Wait { };
+## fields_wrong_type E0308
+let a = Act::Wait { ms: -1i32 };
+## fields_twice E0062
+let a = Act::Wait { ms: 1, ms: 2 };
+## fields_for_plain_variant E0559
+let c = Col::Red { x: 1 };
+## variant_without_values E0308
+let a: Act = Act::Go;
+## pattern_too_few E0023
+let a = Act::Stop; if let Act::Go(x) = a { }
+## pattern_too_many E0023
+let a = Act::Stop; match a { Act::Go(x, y, z) => 1, _ => 2 };
+## pattern_some_empty E0023
+match half(1) { Some() => 1, _ => 2 };
+## pattern_some_two E0023
+match half(1) { Some(a, b) => 1, _ => 2 };
+## pattern_some_bare E0530
+match half(1) { Some => 1, _ => 2 };
+## pattern_values_missing E0532
+let a = Act::Stop; match a { Act::Go => 1, _ => 2 };
+## pattern_plain_with_values E0532
+let c = Col::Red; match c { Col::Red(x) => 1, _ => 2 };
+## pattern_none_with_value E0532
+match half(1) { None(x) => 1, _ => 2 };
+## pattern_fields_as_values E0164
+let a = Act::Stop; match a { Act::Wait(ms) => 1, _ => 2 };
+## pattern_fields_missing E0027
+let a = Act::Stop; match a { Act::Wait { } => 1, _ => 2 };
+## pattern_fields_missing_struct E0027
+let Cp { x } = Cp::new(1, 2);
+## pattern_field_unknown E0026
+let a = Act::Stop; match a { Act::Wait { ms, s } => 1, _ => 2 };
+## pattern_field_unknown_struct E0026
+let Cp { x, z, .. } = Cp::new(1, 2);
+## pattern_field_twice E0025
+let Cp { x, x: a, y } = Cp::new(1, 2);
+## pattern_struct_wrong E0308
+let Mv { a, b } = Cp::new(1, 2);
+## pattern_struct_unknown E0422
+let Nope { a } = Cp::new(1, 2);
+## pattern_rest_twice can only be used once
+let (a, .., b, ..) = (1, 2, 3);
+## pattern_rest_not_last expected
+let Cp { .., x } = Cp::new(1, 2);
+## pattern_tuple_too_short E0308
+let (a, b) = (1, 2, 3);
+## pattern_tuple_too_long E0308
+let (a, b, c) = (1, 2);
+## pattern_tuple_for_number E0308
+let (a, b) = 5;
+## pattern_number_for_tuple E0308
+match (1, 2) { 5 => 1, _ => 2 };
+## pattern_some_for_number E0308
+let n = 5; if let Some(x) = n { }
+## pattern_ok_for_option E0308
+if let Ok(x) = half(1) { }
+## pattern_none_for_result E0308
+if let None = part(1, 1) { }
+## pattern_number_for_text E0308
+match "a" { 5 => 1, _ => 2 };
+## pattern_text_for_string E0308
+let s = String::from("a"); match s { "a" => 1, _ => 2 };
+## pattern_char_for_text E0308
+match "a" { 'a' => 1, _ => 2 };
+## pattern_bool_for_number E0308
+match 1 { true => 1, _ => 2 };
+## pattern_wrong_integer E0308
+let n = 5u8; match n { 5i32 => 1, _ => 2 };
+## pattern_out_of_range out of range
+let n = 5u8; match n { 256 => 1, _ => 2 };
+## pattern_negative_for_unsigned E0277
+let n = 5u8; match n { -1 => 1, _ => 2 };
+## pattern_range_reversed E0030
+match 5 { 9..=1 => 1, _ => 2 };
+## pattern_range_empty E0579
+match 5 { 5..5 => 1, _ => 2 };
+## pattern_range_mixed E0308
+match 5 { 1..='a' => 1, _ => 2 };
+## pattern_range_text E0029
+match "a" { "a"..="b" => 1, _ => 2 };
+## pattern_range_closed_without_end E0586
+match 5 { 1..= => 1, _ => 2 };
+## pattern_range_by_variable E0080
+let hi = 9; match 5 { 1..=hi => 1, _ => 2 };
+## pattern_expression expected
+match 5 { 1 + 2 => 1, _ => 2 };
+## pattern_call E0532
+match 5 { say(5) => 1, _ => 2 };
+## pattern_constant_wrong_type E0308
+const N: i64 = 5; let n = 5i32; match n { N => 1, _ => 2 };
+## pattern_name_twice E0416
+let (a, a) = (1, 2);
+## pattern_name_twice_in_match E0416
+let a = Act::Stop; match a { Act::Go(x, x) => 1, _ => 2 };
+## pattern_name_twice_in_parameters E0415
+fn f((a, b): (i32, i32), a: i32) { }
+## pattern_name_twice_in_parameter E0415
+fn f((a, a): (i32, i32)) { }
+## pattern_name_twice_with_at E0416
+match 5 { x @ (1 | 2) => 1, y @ y => 2 };
+## pattern_reference_for_value E0308
+let n = 5; match n { &5 => 1, _ => 2 };
+## pattern_reference_in_tuple E0308
+let (&a, b) = (1, 2);
+## pattern_mut_reference_for_shared E0308
+let n = 5; let r = &n; let &mut m = r;
+## pattern_ref_after_mut E0658
+let mut ref x = 5;
+## pattern_name_is_constant E0005
+const N: i32 = 5; let N = 6;
+## alternatives_other_names E0408
+let a = Act::Stop; match a { Act::Go(x, 0) | Act::Go(0, y) => 1, _ => 2 };
+## alternatives_missing_name E0408
+let a = Act::Stop; match a { Act::Go(x, _) | Act::Stop => 1, _ => 2 };
+## alternatives_missing_name_nested E0408
+match (half(1), 5) { (Some(n) | None, _) => 1 };
+## alternatives_other_types E0308
+let a = Act::Stop; match a { Act::Go(x, _) | Act::Say(x) => 1, _ => 2 };
+## alternatives_other_types_result E0308
+match part(1, 1) { Ok(x) | Err(x) => 1 };
+## alternatives_other_modes E0
+let t = (1, 2); match t { (x, 1) | (1, ref x) => 1, _ => 2 };
+## alternatives_name_for_variant E0408
+let c = Col::Red; match c { Col::Red | other => 1 };
+## name_from_other_arm E0425
+let a = Act::Stop; match a { Act::Go(x, _) => x, Act::Say(_) => x, _ => 0 };
+## name_after_if_let E0425
+if let Some(n) = half(4) { } println!("{}", n);
+## name_in_else E0425
+if let Some(n) = half(4) { } else { println!("{}", n); }
+## name_after_match E0425
+match 5 { n => { } } println!("{}", n);
+## name_after_matches E0425
+let b = matches!(half(4), Some(n)); println!("{}", n);
+## name_in_guard_unknown E0425
+match 5 { x if y > 3 => 1, _ => 2 };
+## name_before_chain E0425
+if n > 1 && let Some(n) = half(4) { }
+## arms_other_types E0308
+let n = match 5 { 1 => 1, _ => "x" };
+## arms_other_integers E0308
+let n = match 5 { 1 => 1u8, _ => 2i32 };
+## arms_unit_and_value E0308
+let n: i32 = match 5 { 1 => { 1; } _ => 2 };
+## arms_result_unused_value E0308
+fn f(n: i32) { match n { 1 => 5, _ => 6 } }
+## arms_wrong_for_declared E0308
+let n: u8 = match 5 { 1 => 'a', _ => 'b' };
+## arms_wrong_for_result E0308
+fn f(n: i32) -> i32 { match n { 1 => 5.0, _ => 6.0 } }
+## arms_missing_comma expected
+match 5 { 1 => 2 _ => 3 };
+## arms_missing_arrow expected
+match 5 { 1 2, _ => 3 };
+## guard_not_bool E0308
+match 5 { x if x => 1, _ => 2 };
+## guard_changes E0510
+let mut n = Some(5); match n { Some(_) if { n = None; false } => 1, _ => 2 };
+## guard_changes_binding E0594
+match Some(5) { Some(mut x) if { x = 3; true } => 1, _ => 2 };
+## guard_moves_binding E0507
+match Some(String::from("a")) { Some(s) if gulp(s) > 0 => 1, _ => 2 };
+## match_struct_literal_scrutinee struct literals
+match Cp { x: 1, y: 2 } { _ => 1 };
+## match_type_of_scrutinee_unknown E0282
+match None { _ => 1 };
+## if_let_without_let E0
+if Some(1) = half(4) { }
+## if_let_or let
+if let Some(a) = half(4) || let Some(b) = half(6) { }
+## if_let_in_parentheses expected
+if (let Some(a) = half(4)) { }
+## let_as_value expected
+let b = let Some(a) = half(4);
+## if_let_wrong_value E0317
+let n: i32 = if let Some(n) = half(4) { n };
+## while_let_value E0308
+let n: i32 = while let Some(n) = half(4) { };
+## chain_not_bool E0308
+if let Some(a) = half(4) && a { }
+## matches_not_covering_type E0308
+println!("{}", matches!(5, Some(_)));
+## matches_missing_pattern unexpected end
+println!("{}", matches!(5));
+## assign_in_match_to_constant E0384
+let n = 1; match 5 { 5 => n = 2, _ => {} }
+## assign_to_binding E0384
+match Some(5) { Some(n) => { n = 6; } None => {} }
+## assign_to_binding_of_let E0384
+let (a, b) = (1, 2); a = 3;
+## assign_to_at_binding E0384
+match 5 { x @ 1..=9 => { x += 1; } _ => {} }
+## assign_through_shared_binding E0594
+let o = Some(5); if let Some(n) = &o { *n = 6; }
+## assign_to_reference_binding E0308
+let mut o = Some(5); if let Some(n) = &mut o { n = 6; }
+## assign_binding_as_number E0308
+let o = Some(5); if let Some(n) = &o { let m: i32 = n; }
+## borrow_mut_of_constant E0596
+let o = Some(5); if let Some(n) = &mut o { }
+## borrow_mut_of_constant_ref_mut E0596
+let o = Some(5); if let Some(ref mut n) = o { }
+## borrow_mut_method_of_binding E0596
+if let Some(s) = Some(String::new()) { s.push('a'); }
+## borrow_mut_in_mut_pattern E0596
+let t = (String::new(), 1); let (s, n) = &t; s.push('x');
+## move_out_of_vector_by_match E0507
+let v = vec![Some(String::new())]; match v[0] { Some(s) => {} None => {} }
+## move_out_of_reference_by_match E0507
+let o = Some(String::new()); let r = &o; match *r { Some(s) => {} None => {} }
+## move_out_of_reference_by_let E0507
+let t = (String::new(), 1); let r = &t; let (s, n) = *r;
+## move_out_of_reference_by_pattern E0507
+let t = Tok::End; let r = &t; if let &Tok::Word(s) = r { }
+## move_out_of_reference_by_unwrap E0507
+struct H { o: Option<String> } fn f(h: &H) -> String { h.o.unwrap() }
+## move_out_of_self_by_match E0507
+enum E { A(String), B } impl E { fn f(&self) -> String { match *self { E::A(s) => s, E::B => String::new() } } }
+## move_out_of_mut_self_field E0507
+struct H { o: Option<String> } impl H { fn f(&mut self) -> Option<String> { self.o } }
+## move_out_of_mut_reference E0507
+fn f(t: &mut Tok) -> Tok { *t }
+## move_out_of_loop_pattern E0507
+let v = vec![(String::new(), 1)]; for &(s, n) in &v { }
+## move_reference_binding_returned E0308
+enum E { A(String), B } impl E { fn f(&self) -> String { match self { E::A(s) => s, E::B => String::new() } } }
+## moved_by_match E0382
+let o = Some(String::new()); match o { Some(s) => {} None => {} } println!("{:?}", o);
+## moved_by_if_let E0382
+let o = Some(String::new()); if let Some(s) = o { } println!("{:?}", o);
+## moved_by_let_else E0382
+let o = Some(String::new()); let Some(s) = o else { return }; println!("{:?}", o);
+## moved_by_let_tuple E0382
+let t = (String::new(), 1); let (s, n) = t; println!("{}", t.0);
+## moved_by_let_tuple_whole E0382
+let t = (String::new(), 1); let (s, _) = t; println!("{:?}", t);
+## moved_by_unwrap E0382
+let o = Some(String::new()); let s = o.unwrap(); println!("{}", o.is_some());
+## moved_by_ok E0382
+let r = part(1, 0); let e = r.err(); println!("{:?}", r);
+## moved_by_unwrap_or E0382
+let o = Some(String::new()); let s = o.unwrap_or(String::new()); let t = o.unwrap_or(s);
+## moved_by_match_in_loop E0382
+let o = Some(String::new()); for _ in 0..2 { if let Some(s) = o { } }
+## moved_by_match_all_binding E0382
+let t = Tok::End; match t { x => {} } println!("{:?}", t);
+## moved_by_question E0382
+fn f(o: Option<String>) -> Option<String> { let s = o?; o }
+## moved_by_while_let E0382
+let o = Some(String::new()); while let Some(s) = o { }
+## moved_into_variant E0382
+let s = String::new(); let t = Tok::Word(s); println!("{}", s);
+## moved_into_tuple E0382
+let s = String::new(); let t = (s, 1); println!("{}", s);
+## moved_into_some E0382
+let s = vec![1]; let o = Some(s); println!("{:?}", s);
+## moved_enum_not_copy E0382
+let t = Tok::End; let u = t; println!("{:?}", t);
+## moved_enum_not_copy_plain E0382
+enum E { A } let a = E::A; let b = a; let c = a;
+## moved_option_of_mut E0382
+let mut a = 1; let o = Some(&mut a); if let Some(r) = o { *r = 2; } if let Some(r) = o { *r = 3; }
+## moved_part_of_tuple E0382
+let t = (String::new(), String::new()); let s = t.0; println!("{:?}", t);
+## moved_scrutinee_method E0382
+let t = Tok::End; let u = match t { Tok::Word(s) => s, _ => String::new() }; let v = t.clone();
+## moved_at_and_part E0382
+let t = Tok::End; if let x @ Tok::Word(s) = t { }
+## moved_at_and_reference moved
+let t = Tok::Word(String::new()); if let x @ Tok::Word(ref s) = t { }
+## borrowed_scrutinee_changed E0506
+let mut o = Some(5); if let Some(n) = &o { o = None; println!("{}", n); }
+## borrowed_scrutinee_moved E0505
+let o = Some(String::new()); if let Some(s) = &o { gulp(o.unwrap()); println!("{}", s); }
+## borrowed_scrutinee_ref_changed E0506
+let mut t = (1, 2); let (ref a, b) = t; t.0 = 5; println!("{}", a);
+## borrowed_scrutinee_mut_read E0502
+let mut o = Some(5); if let Some(n) = &mut o { println!("{:?}", o); *n = 1; }
+## borrowed_scrutinee_mut_used E0503
+let mut o = Some(5); if let Some(n) = &mut o { let m = o.unwrap(); *n = 1; }
+## borrowed_scrutinee_twice E0499
+let mut o = Some(5); let Some(a) = &mut o else { return }; let Some(b) = &mut o else { return }; *a = *b;
+## borrowed_first_then_push E0502
+let mut v = vec![1]; let f = v.first(); v.push(2); println!("{:?}", f);
+## borrowed_get_then_clear E0502
+let mut v = vec![1]; if let Some(x) = v.get(0) { v.clear(); println!("{}", x); }
+## borrowed_last_mut_then_read E0502
+let mut v = vec![1]; if let Some(x) = v.last_mut() { println!("{}", v.len()); *x = 2; }
+## borrowed_last_mut_twice E0499
+let mut v = vec![1, 2]; let a = v.first_mut(); let b = v.last_mut(); println!("{:?} {:?}", a, b);
+## borrowed_get_mut_kept E0499
+let mut v = vec![1, 2]; let a = v.get_mut(0).unwrap(); let b = v.get_mut(1).unwrap(); *a = *b;
+## borrowed_in_while_let E0499
+let mut v = vec![1]; while let Some(x) = v.last_mut() { v.pop(); *x = 1; }
+## borrowed_in_while_let_shared E0502
+let mut v = vec![1]; while let Some(x) = v.last() { v.push(*x); println!("{}", x); }
+## borrowed_as_ref_then_take E0502
+let mut o = Some(String::new()); let r = o.as_ref(); let t = o.take(); println!("{:?}", r);
+## borrowed_as_mut_then_read E0502
+let mut o = Some(5); let r = o.as_mut(); println!("{:?}", o); if let Some(n) = r { *n = 1; }
+## borrowed_as_deref_then_drop E0506
+let mut o = Some(String::from("a")); let r = o.as_deref(); o = None; println!("{:?}", r);
+## borrowed_insert_result E0502
+let mut o = None; let r = o.insert(5); println!("{:?}", o); *r = 6;
+## borrowed_split_once_then_push E0502
+let mut s = String::from("a=b"); let p = s.split_once('='); s.push('c'); println!("{:?}", p);
+## borrowed_strip_prefix_moved E0505
+let s = String::from("a=b"); let p = s.strip_prefix("a"); gulp(s); println!("{:?}", p);
+## borrowed_text_get_then_clear E0502
+let mut s = String::from("ab"); let p = s.get(0..1); s.clear(); println!("{:?}", p);
+## borrowed_tuple_holds E0502
+let mut v = vec![1]; let t = (&v, 5); v.push(1); println!("{:?}", t);
+## borrowed_tuple_holds_mut E0499
+let mut v = vec![1]; let t = (&mut v, 5); let u = &mut v; t.0.push(1); u.push(2);
+## borrowed_option_holds E0506
+let mut a = 1; let o = Some(&a); a = 2; println!("{:?}", o);
+## borrowed_option_assigned_later E0506
+let mut a = 1; let mut o = None; o = Some(&a); a = 2; println!("{:?}", o);
+## borrowed_through_match_result E0506
+let mut a = 1; let b = 2; let r = match b { 2 => &a, _ => &b }; a = 5; println!("{}", r);
+## borrowed_through_if_let_result E0506
+let mut o = Some(1); let z = 0; let r = if let Some(n) = &o { n } else { &z }; o = None; println!("{}", r);
+## borrowed_match_self_call E0502
+struct H { o: Option<Vec<i32>>, n: i32 } impl H { fn up(&mut self) { self.n += 1; } fn f(&mut self) { if let Some(v) = &self.o { self.up(); println!("{:?}", v); } } }
+## outlived_option E0597
+let mut o = None; { let a = 1; o = Some(&a); } println!("{:?}", o);
+## outlived_tuple E0597
+let t; { let a = 1; t = (&a, 2); } println!("{:?}", t);
+## outlived_match_arm E0597
+let r = match 5 { n => { let k = n; &k } }; println!("{}", r);
+## outlived_binding E0597
+let r; match String::from("a") { s => { r = s.as_str(); } } println!("{}", r);
+## outlived_temporary_option E0716
+let r = Some(String::from("a")).as_deref().unwrap(); println!("{}", r);
+## outlived_temporary_first E0716
+let r = vec![1, 2].first(); println!("{:?}", r);
+## returned_option_of_local E0515
+fn f() -> Option<&'static i32> { let a = 1; Some(&a) }
+## returned_first_of_local E0515
+fn f() -> Option<&'static i32> { let v = vec![1]; v.first() }
+## returned_tuple_of_local E0515
+fn f(a: &i32) -> (&i32, &i32) { let b = 1; (a, &b) }
+## returned_option_without_lifetime E0106
+fn f() -> Option<&i32> { None }
+## returned_option_two_parameters E0106
+fn f(a: &i32, b: &i32) -> Option<&i32> { Some(a) }
+## returned_tuple_other_parameter E0621
+fn f<'a>(a: &'a i32, b: &i32) -> (&'a i32, &'a i32) { (a, b) }
+## question_in_main E0277
+half(1)?;
+## question_in_unit_function E0277
+fn f() { part(1, 1)?; }
+## question_in_integer_function E0277
+fn f() -> i32 { half(4)? }
+## question_option_in_result E0277
+fn f() -> Result<i32, String> { let n = half(4)?; Ok(n) }
+## question_result_in_option E0277
+fn f() -> Option<i32> { let n = part(4, 1)?; Some(n) }
+## question_other_error E0277
+fn f() -> Result<i32, i32> { let n = part(4, 1)?; Ok(n) }
+## question_other_error_enum E0277
+fn f(s: &str) -> Result<i32, Col> { Ok(s.parse::<i32>()?) }
+## question_on_number E0277
+fn f() -> Option<i32> { Some(5?) }
+## question_on_text E0277
+fn f(s: &str) -> Option<i32> { s?; None }
+## question_on_reference E0277
+fn f(o: &Option<i32>) -> Option<i32> { let n = o?; Some(1) }
+## question_forgotten_ok E0308
+fn f() -> Result<i32, String> { let n = part(4, 1)?; n }
+## question_forgotten_some E0308
+fn f() -> Option<i32> { let n = half(4)?; n + 1 }
+## question_double E0277
+fn f() -> Option<i32> { Some(half(4)??) }
+## question_first_expression expected
+fn f() -> Option<i32> { ?half(4) }
+## question_moves_out_of_reference E0507
+struct H { o: Option<String> } fn f(h: &H) -> Option<String> { let s = h.o?; Some(s) }
+#! main_result_without_debug E0277
+enum E { A } fn main() -> Result<(), E> { Err(E::A) }
+#! main_result_forgotten_ok E0308
+fn main() -> Result<(), String> { println!("a"); }
+#! main_result_of_number E0277
+fn main() -> Result<i32, String> { Ok(5) }
+#! main_option E0277
+fn main() -> Option<()> { None }
+## option_used_as_value E0308
+let n: i32 = half(4);
+## option_in_arithmetic E0369
+let n = half(4) + 1;
+## option_value_as_option E0308
+let n: Option<i32> = 5;
+## option_wrong_inside E0308
+let n: Option<i32> = Some("a");
+## option_wrong_integer_inside E0308
+let a = 5u8; let n: Option<i32> = Some(a);
+## option_type_unknown E0282
+let n = None;
+## option_type_without_parts E0107
+let n: Option = None;
+## option_type_two_parts E0107
+let n: Option<i32, i32> = None;
+## result_type_one_part E0107
+let n: Result<i32> = Ok(5);
+## result_type_unknown E0282
+let n = Ok(5); println!("{}", n.is_ok());
+## result_type_unknown_ok E0282
+let r = Err(5); println!("{}", r.is_ok());
+## option_print_plainly E0277
+println!("{}", half(4));
+## result_print_plainly E0277
+println!("{}", part(4, 1));
+## option_debug_of_plain E0277
+let o = Some(Mv::new(1)); println!("{:?}", o);
+## tuple_debug_of_plain E0277
+println!("{:?}", (1, Mv::new(1)));
+## tuple_print_plainly E0277
+println!("{}", (1, 2));
+## result_unwrap_without_debug E0277
+fn f() -> Result<i32, Mv> { Ok(1) } f().unwrap();
+## result_expect_without_debug E0277
+fn f() -> Result<i32, Mv> { Ok(1) } f().expect("a");
+## result_unwrap_err_without_debug E0277
+fn f() -> Result<Mv, i32> { Err(1) } f().unwrap_err();
+## option_compare_of_plain E0369
+println!("{}", Some(Mv::new(1)) == Some(Mv::new(1)));
+## option_compare_with_value E0308
+println!("{}", half(4) == 2);
+## option_compare_other_types E0308
+println!("{}", Some(1) == Some("a"));
+## option_clone_of_plain E0599
+let o = Some(Mv::new(1)); let p = o.clone();
+## option_copied_of_owned E0277
+let v = vec![String::new()]; let s = v.first().copied();
+## option_copied_of_value E0599
+let s = half(4).copied();
+## option_unwrap_with_argument E0061
+half(4).unwrap(5);
+## option_expect_without_text E0061
+half(4).expect();
+## option_expect_string E0308
+half(4).expect(String::from("a"));
+## option_unwrap_or_wrong E0308
+half(4).unwrap_or("a");
+## option_unwrap_or_default_of_plain E0277
+Some(Mv::new(1)).unwrap_or_default();
+## option_or_wrong E0308
+half(4).or(Some('a'));
+## option_or_value E0308
+half(4).or(5);
+## option_unknown_method E0599
+half(4).ok();
+## option_result_method E0599
+half(4).is_ok();
+## option_is_err E0599
+part(1, 1).is_none();
+## option_len E0624
+println!("{}", Some(vec![1]).len());
+## option_method_of_inside E0599
+let s = Some(String::from("a")); println!("{}", s.trim());
+## option_field_of_inside E0609
+let s = Some(Cp::new(1, 2)); println!("{}", s.x);
+## option_index_inside
+let s = Some(vec![1]); println!("{}", s[0]);
+## option_take_of_constant E0596
+let o = Some(1); o.take();
+## option_replace_of_constant E0596
+let o = Some(1); o.replace(2);
+## option_insert_wrong E0308
+let mut o = Some(1); o.insert("a");
+## option_as_mut_of_constant E0596
+let o = Some(1); o.as_mut();
+## option_as_deref_of_number E0599
+let o = Some(1); o.as_deref();
+## option_assign_value E0308
+let mut o = Some(1); o = 2;
+## option_loop_over_wrong E0308
+for x in Some(1) { let s: &str = x; }
+## some_without_value E0308
+let o: Option<i32> = Some;
+## some_empty E0061
+let o: Option<i32> = Some();
+## some_two E0061
+let o = Some(1, 2);
+## none_called E0618
+let o: Option<i32> = None();
+## ok_empty_for_unit E0061
+fn f() -> Result<(), i32> { Ok() }
+## err_wrong E0308
+fn f() -> Result<i32, String> { Err("text") }
+## ok_wrong E0308
+fn f() -> Result<i32, String> { Ok("text") }
+## ok_err_swapped E0308
+fn f() -> Result<i32, String> { if 1 > 2 { Ok(String::new()) } else { Err(5) } }
+## return_wrong_result E0308
+fn f() -> Result<i32, String> { return Some(5); }
+## tuple_index_too_large E0609
+let t = (1, 2); println!("{}", t.2);
+## tuple_index_brackets E0608
+let t = (1, 2); println!("{}", t[0]);
+## tuple_field_name E0609
+let t = (1, 2); println!("{}", t.x);
+## tuple_method E0599
+let t = (1, 2); println!("{}", t.len());
+## tuple_wrong_type E0308
+let t: (i32, u8) = (1, 'a');
+## tuple_wrong_length E0308
+let t: (i32, i32) = (1, 2, 3);
+## tuple_for_parameters E0061
+fn f(a: i32, b: i32) { } f((1, 2));
+## tuple_for_one E0308
+let t: (i32,) = 5;
+## tuple_one_without_comma E0308
+let t: (i32,) = (5);
+## tuple_in_arithmetic E0369
+let t = (1, 2) + (3, 4);
+## tuple_compare_lengths E0308
+println!("{}", (1, 2) == (1, 2, 3));
+## tuple_compare_types E0308
+println!("{}", (1, 2) == (1, 'a'));
+## tuple_compare_of_plain E0369
+println!("{}", (1, Mv::new(1)) == (1, Mv::new(1)));
+## tuple_change_constant E0594
+let t = (1, 2); t.0 = 3;
+## tuple_change_through_shared E0594
+fn f(t: &(i32, i32)) { t.0 = 1; }
+## tuple_clone_of_plain E0599
+let t = (1, Mv::new(1)); let u = t.clone();
+## tuple_assign_wrong_part E0308
+let mut t = (1, 2); t.0 = "a";
+## tuple_unset_part E0381
+let t: (i32, i32); t.0 = 1; println!("{}", t.0);
+## tuple_as_number E0605
+let n = (1, 2) as i32;
+## unset_in_one_arm E0381
+let n: i32; match 5 { 1 => n = 1, _ => {} } println!("{}", n);
+## unset_in_if_let E0381
+let n: i32; if let Some(k) = half(4) { n = k; } println!("{}", n);
+## set_twice_in_arms E0384
+let n: i32; match 5 { 1 => n = 1, _ => n = 2 } n = 3;
+## parse_without_type E0284
+let n = "5".parse().unwrap();
+## parse_to_text E0277
+let n = "5".parse::<&str>();
+## parse_to_enum E0277
+let n = "5".parse::<Col>();
+## parse_used_as_number E0308
+let n: i32 = "5".parse::<i32>();
+## parse_wrong_type E0308
+let n: i64 = "5".parse::<i32>().unwrap();
+## parse_of_number E0689
+let n = 5.parse::<i32>();
+## parse_of_char E0599
+let n = '5'.parse::<i32>();
+## pop_as_value E0308
+let mut v = vec![1]; let n: i32 = v.pop();
+## pop_of_constant E0596
+let v = vec![1]; v.pop();
+## pop_of_array E0599
+let mut v = [1]; v.pop();
+## pop_with_argument E0061
+let mut v = vec![1]; v.pop(0);
+## first_mut_of_constant E0596
+let v = vec![1]; v.first_mut();
+## first_as_value E0308
+let v = vec![1]; let n: Option<i32> = v.first();
+## get_with_wrong_index E0277
+let v = vec![1]; let i = 0i32; v.get(i);
+## get_with_reference E0277
+let v = vec![1]; let i = 0usize; v.get(&i);
+## get_text_by_number E0277
+let s = "abc"; s.get(1);
+## get_changes_shared E0594
+let mut v = vec![1]; if let Some(x) = v.get(0) { *x = 2; }
+## search_by_value E0308
+let v = vec![1]; v.binary_search(1);
+## search_of_float E0277
+let v = vec![1.0]; v.binary_search(&1.0);
+## find_number E0277
+"abc".find(5);
+## find_used_as_index E0277
+let s = "abc"; let i = s.find('b'); println!("{}", &s[i..]);
+## split_once_one_name E0308
+if let Some(a) = "a=b".split_once('=') { let s: &str = a; }
+## split_once_without_argument E0061
+"a".split_once();
+## chars_next_as_char E0308
+let c: char = "a".chars().next();
+## chars_nth_text E0308
+"a".chars().nth("a");
+## to_digit_without_base E0061
+'5'.to_digit();
+## to_digit_as_i32 E0308
+let n: i32 = '5'.to_digit(10).unwrap();
+## from_digit_wrong E0308
+let c = char::from_digit('5', 10);
+## from_u32_negative E0600
+let c = char::from_u32(-5);
+## checked_wrong_type E0308
+let n = 5i32.checked_add(5u8);
+## checked_as_number E0308
+let n: i32 = 5i32.checked_add(5);
+## checked_of_float E0599
+let n = 5.0f64.checked_add(1.0);
+## checked_unknown_type E0689
+let n = 5.checked_add(1);
+## overflowing_as_number E0308
+let n: i32 = 5i32.overflowing_add(5);
+## pow_signed_exponent E0308
+let e = 2i32; let n = 5i32.pow(e);
+## pow_negative E0600
+let n = 5i32.pow(-1);
+## abs_of_unsigned E0599
+let n = 5u32.abs();
+## max_other_type E0308
+let n = 5u32.max(5i32);
+## max_one_argument E0061
+let n = 5u32.max();
+## rem_euclid_float_argument E0308
+let n = 5u32.rem_euclid(1.0);
+## enum_literal_out_of_range out of range
+let a = Act::Go(3000000000, 1);
+## some_literal_out_of_range out of range
+let a: Option<u8> = Some(256);
+## tuple_literal_out_of_range out of range
+let a: (u8, i8) = (1, 200);

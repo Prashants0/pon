@@ -1,0 +1,528 @@
+//! How long borrows last, as rustc's NLL finds out.
+//!
+//! Every variable and value that holds a reference has a region: the set of loans
+//! that may be in it, wherever in the function they were put there. A loan is active
+//! from where it is made, along every path on which something that has it may still be
+//! used, until its place gets a new value. Meanwhile its place must be left alone.
+use super::*;
+
+/// The region of what lasts for ever, `'static`. It is the first in the pool too.
+pub(super) const ALWAYS: u32 = 0;
+/// From here on, instead of a region: a lifetime that is a new one for each call, by number.
+pub(super) const EACH: u32 = 1 << 31;
+/// Where the owner of a region is not a declaration: what a `for` goes over.
+pub(super) const LOOP: u32 = NONE - 1;
+pub(super) const MAX_LIVES: usize = 60;
+
+/// What happens to a place, as far as loans of it care.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(super) enum How {
+    Read,
+    /// The start of a two-phase borrow.
+    Reserve,
+    /// Borrowed as `&mut`.
+    Take,
+    Move,
+    /// Given a new value.
+    Write,
+    /// Its variable or temporary value goes away.
+    Dead,
+}
+/// The steps of a place are part of `Loans::steps`.
+type Steps = (u32, u32);
+struct Access { root: u32, steps: Steps, how: How, at: (u32, u32) }
+struct Loan {
+    root: u32, steps: Steps, mutable: bool, waits: bool, at: (u32, u32),
+    /// After so many steps, there is a value with a `drop` that may use all that it leads to.
+    within: Option<u32>,
+}
+
+/// A lifetime in the header of the function, which lasts longer than the function: its region,
+/// the first parameter that has it, and what it is allowed to have in it.
+pub(super) struct Outer { pub region: u32, pub param: u32, allowed: u64 }
+
+#[derive(Default)]
+pub(super) struct Loans {
+    loans: Vec<Loan>,
+    accesses: Vec<Access>,
+    steps: Vec<u32>,
+    /// The regions of values, one after another.
+    pub pool: Vec<u32>,
+    /// A declaration, `LOOP` or NONE.
+    owner: Vec<u32>,
+    marks: Vec<u64>,
+    /// The loans that are made for a region.
+    own: Vec<(u32, u32)>,
+    /// Everything in the first region is also in the second, because of what is at this place.
+    edges: Vec<(u32, u32, (u32, u32))>,
+    /// What is returned, and where.
+    pub returned: Vec<(Val, (u32, u32))>,
+    /// Values that are one of several: the whole, this one, and where that stands.
+    pub joins: Vec<(Val, Val, (u32, u32))>,
+    outer: Vec<Outer>,
+    /// The regions of what the result hides, which are for the caller too.
+    pub hidden: Vec<u32>,
+    /// The regions of lifetimes that can be any, and where they are needed.
+    pub any: Vec<(u32, (u32, u32))>,
+}
+
+/// Bits of a row in a table with `words` words for each.
+fn bits(row: &[u64]) -> impl Iterator<Item = u32> + '_ {
+    row.iter().enumerate().flat_map(|(i, &w)| std::iter::successors(Some(w), |w| Some(w & w.wrapping_sub(1))).take_while(|w| *w != 0)
+        .map(move |w| i as u32 * 64 + w.trailing_zeros()))
+}
+fn has(row: &[u64], i: u32) -> bool { row[i as usize / 64] >> (i % 64) & 1 != 0 }
+fn put(row: &mut [u64], i: u32, on: bool) {
+    if on { row[i as usize / 64] |= 1 << (i % 64) } else { row[i as usize / 64] &= !(1 << (i % 64)) }
+}
+
+impl Loans {
+    pub fn region(&mut self, owner: u32) -> u32 {
+        self.owner.push(owner);
+        self.marks.push(0);
+        self.marks.len() as u32 - 1
+    }
+    /// The region of a lifetime in the header.
+    pub fn outer(&mut self, param: u32) -> u32 {
+        let region = self.region(NONE);
+        self.marks[region as usize] = 1 << self.outer.len();
+        self.outer.push(Outer { region, param, allowed: 0 });
+        region
+    }
+    /// The region of a lifetime that can be any, or None if there are too many.
+    pub fn any_life(&mut self, at: (u32, u32)) -> Option<u32> {
+        if self.outer.len() > MAX_LIVES { return None }
+        let r = self.outer(NONE);
+        if let Some(o) = self.outer.last_mut() { o.allowed = self.marks[r as usize] }
+        self.any.push((r, at));
+        Some(r)
+    }
+    /// Which of them last longer than others is all that is known so far.
+    pub fn allow(&mut self) {
+        self.outer.insert(0, Outer { region: ALWAYS, param: NONE, allowed: 0 });
+        let marks = self.marks.clone();
+        self.close(&mut Table::new(self.marks.len(), 0));
+        for o in &mut self.outer { o.allowed = self.marks[o.region as usize] }
+        self.marks = marks;
+    }
+    /// Does nothing lead where it must not?
+    pub fn all_allowed(&mut self) -> bool {
+        self.close(&mut Table::new(self.marks.len(), 0));
+        self.outer.iter().all(|o| self.marks[o.region as usize] & !o.allowed == 0) && self.any.iter().all(|a| self.marks[..a.0 as usize].iter().all(|m| m & self.marks[a.0 as usize] == 0))
+    }
+    /// Every use of a place, in order.
+    pub fn accesses(&self) -> impl Iterator<Item = (u32, &[u32], How, (u32, u32))> { self.accesses.iter().map(|a| (a.root, self.steps(a.steps), a.how, a.at)) }
+    fn is_outer(&self, r: u32) -> bool { self.hidden.contains(&r) || self.outer.iter().any(|o| o.region == r) }
+    /// The parameter that a region of the header is for.
+    pub fn param_with(&self, region: u32) -> u32 { self.outer.iter().find(|o| o.region == region).map_or(NONE, |o| o.param) }
+    /// What gets from one region of the header to another although nothing says that it may, and where.
+    pub fn passed(&self) -> Vec<(u32, u32, (u32, u32))> {
+        let mut all = vec![];
+        for o in &self.outer {
+            for i in bits(&[self.marks[o.region as usize] & !o.allowed]) {
+                let edge = self.edges.iter().find(|e| e.1 == o.region && e.2 != (0, 0) && self.marks[e.0 as usize] >> i & 1 != 0);
+                if let Some(from) = self.outer.get(i as usize + 1) { all.push((from.region, o.region, edge.map_or((0, 0), |e| e.2))) }
+            }
+        }
+        all
+    }
+    pub fn owned_by(&mut self, r: u32, owner: u32) { self.owner[r as usize] = owner }
+    pub fn flow(&mut self, from: u32, to: u32, at: (u32, u32)) { if from != to { self.edges.push((from, to, at)) } }
+    /// Find out what is in each region, going round until nothing changes.
+    fn close(&mut self, sets: &mut Table) {
+        let mut change = true;
+        while change {
+            change = false;
+            for &(from, to, _) in &self.edges {
+                let marks = self.marks[to as usize] | self.marks[from as usize];
+                change |= marks != std::mem::replace(&mut self.marks[to as usize], marks);
+                for w in 0..sets.words {
+                    let (a, b) = (sets.rows[from as usize * sets.words + w], &mut sets.rows[to as usize * sets.words + w]);
+                    change |= a & !*b != 0;
+                    *b |= a;
+                }
+            }
+        }
+    }
+    pub fn loan(&mut self, r: u32, p: &Place, kind: Kind, at: (u32, u32)) -> u32 {
+        let steps = self.add_steps(&p.steps[..p.called.map_or(p.steps.len(), |c| c as usize)]);
+        self.loans.push(Loan { root: p.root, steps, mutable: kind != Kind::Shared, waits: kind == Kind::Waiting, at, within: p.within.map(|w| w.1) });
+        let loan = self.loans.len() as u32 - 1;
+        self.own.push((r, loan));
+        loan
+    }
+    pub fn access(&mut self, root: u32, steps: &[u32], how: How, at: (u32, u32)) -> u32 {
+        let steps = self.add_steps(steps);
+        self.accesses.push(Access { root, steps, how, at });
+        self.accesses.len() as u32 - 1
+    }
+    fn add_steps(&mut self, steps: &[u32]) -> Steps {
+        let from = self.steps.len() as u32;
+        self.steps.extend_from_slice(steps);
+        (from, from + steps.len() as u32)
+    }
+    fn steps(&self, (from, to): Steps) -> &[u32] { &self.steps[from as usize..to as usize] }
+    fn overlap(&self, l: &Loan, root: u32, steps: Steps) -> bool { l.root == root && self.steps(l.steps).iter().zip(self.steps(steps)).all(|(a, b)| meet(*a, *b)) }
+    /// Must the access not happen while the loan is active?
+    fn forbids(&self, l: &Loan, a: &Access, begun: bool) -> bool {
+        if !self.overlap(l, a.root, a.steps) { return false }
+        match a.how {
+            How::Read => l.mutable && (begun || !l.waits),
+            How::Reserve => l.mutable,
+            How::Take | How::Move => true,
+            // What is behind a reference stays when the reference goes.
+            How::Write | How::Dead => {
+                let n = a.steps.1 - a.steps.0;
+                l.within.is_some_and(|w| w >= n) || !self.steps(l.steps).get(n as usize..).is_some_and(|rest| rest.contains(&DEREF))
+            }
+        }
+    }
+}
+
+/// What holds at one place in the graph.
+struct Table { words: usize, rows: Vec<u64> }
+impl Table {
+    fn new(rows: usize, bits: usize) -> Table { let words = bits.div_ceil(64); Table { words, rows: vec![0; rows * words] } }
+    fn row(&self, i: usize) -> &[u64] { &self.rows[i * self.words..][..self.words] }
+    fn row_mut(&mut self, i: usize) -> &mut [u64] { &mut self.rows[i * self.words..][..self.words] }
+    /// Add a row to another. Did that change it?
+    fn join(&mut self, i: usize, from: &[u64]) -> bool {
+        let mut change = false;
+        for (to, from) in self.row_mut(i).iter_mut().zip(from) { change |= from & !*to != 0; *to |= from }
+        change
+    }
+}
+
+impl Flow<'_, '_, '_> {
+    /// Check every use of a place against the loans that are active there.
+    pub(super) fn solve_loans(&mut self) {
+        let mut sets = Table::new(self.l.marks.len(), self.l.loans.len());
+        for &(r, l) in &self.l.own { put(sets.row_mut(r as usize), l, true) }
+        self.l.close(&mut sets);
+        if self.within.is_some() { self.check_closure() } else { self.check_outer() }
+        if self.l.loans.is_empty() { return }
+        if self.events.iter().any(|e| matches!(e, Event::End(..))) { self.settle_ends() }
+        let live = self.liveness();
+        // After each event, the loans that something has which is still used.
+        let count = self.l.loans.len();
+        let mut kept = Table::new(self.events.len() + 1, count);
+        // The same at the start of each block.
+        let mut starts = Table::new(self.blocks.len(), count);
+        // How many regions with each loan are alive, and what follows from that.
+        let (mut holders, mut alive, mut active) = (vec![0u32; count], vec![0u64; live.words], vec![0u64; kept.words]);
+        for i in 0..self.order.len() {
+            let b = self.order[i] as usize;
+            holders.fill(0);
+            alive.fill(0);
+            for t in self.blocks[b].to { if t != NONE { for (a, l) in alive.iter_mut().zip(live.row(t as usize)) { *a |= l } } }
+            for r in self.l.outer.iter().map(|o| o.region).chain(self.l.hidden.iter().copied()) { put(&mut alive, r, true) }
+            for r in bits(&alive) { for l in bits(sets.row(r as usize)) { holders[l as usize] += 1 } }
+            for (l, h) in holders.iter().enumerate() { put(&mut active, l as u32, *h > 0) }
+            for e in (self.blocks[b].start..self.blocks[b].end).rev() {
+                kept.row_mut(e as usize).copy_from_slice(&active);
+                let (r, on) = match self.events[e as usize] { Event::Def(r) => (r, false), Event::Use(r, _) => (r, true), _ => continue };
+                if has(&alive, r) == on || !on && self.l.is_outer(r) { continue }
+                put(&mut alive, r, on);
+                for l in bits(sets.row(r as usize)) {
+                    let h = &mut holders[l as usize];
+                    if on { *h += 1 } else { *h -= 1 }
+                    put(&mut active, l, *h > 0);
+                }
+            }
+            starts.row_mut(b).copy_from_slice(&active);
+        }
+        // Which loans are active, and which of the two-phase ones have begun.
+        let mut entry = Table::new(2 * self.blocks.len(), count);
+        let (mut change, words) = (true, entry.words);
+        let mut s = vec![0u64; 2 * words];
+        while change {
+            change = false;
+            for i in 0..self.order.len() {
+                let b = self.order[i] as usize;
+                self.enter(b, &entry, &starts, &mut s);
+                for e in self.blocks[b].start..self.blocks[b].end { self.advance(e, &kept, &mut s) }
+                for t in self.blocks[b].to {
+                    if t != NONE { for k in 0..2 { change |= entry.join(2 * t as usize + k, &s[k * words..][..words]) } }
+                }
+            }
+        }
+        let mut told = vec![];
+        for i in 0..self.order.len() {
+            let b = self.order[i];
+            self.enter(b as usize, &entry, &starts, &mut s);
+            for e in self.blocks[b as usize].start..self.blocks[b as usize].end {
+                match self.events[e as usize] {
+                    Event::Check(a) => {
+                        let a = &self.l.accesses[a as usize];
+                        let clash = bits(&s[..words]).find(|&l| self.l.forbids(&self.l.loans[l as usize], a, has(&s[words..], l)));
+                        if let Some(l) = clash { self.clash(l, a.how, a.at, (b, e), &sets, &mut told) }
+                    }
+                    Event::Start(l) => {
+                        let this = &self.l.loans[l as usize];
+                        let other = bits(&s[..words]).find(|&o| o != l && self.l.overlap(&self.l.loans[o as usize], this.root, this.steps));
+                        if let Some(o) = other {
+                            let (this, other) = (this.at, self.l.loans[o as usize].at);
+                            if other.0 < this.0 { self.clash(o, How::Take, this, (b, e), &sets, &mut told) } else {
+                                let m = format!("`{}` is borrowed mutably for the same call, so it cannot be borrowed again here", self.text(this));
+                                self.diags.push(diag("borrow-conflict", other.0, other.1, m));
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+                self.advance(e, &kept, &mut s);
+            }
+        }
+    }
+
+    fn enter(&self, b: usize, entry: &Table, starts: &Table, s: &mut [u64]) {
+        for (k, half) in s.chunks_mut(entry.words).enumerate() {
+            for (i, w) in half.iter_mut().enumerate() { *w = entry.row(2 * b + k)[i] & starts.row(b)[i] }
+        }
+    }
+    fn advance(&self, e: u32, kept: &Table, s: &mut [u64]) {
+        let (active, begun) = s.split_at_mut(kept.words);
+        match self.events[e as usize] {
+            Event::Issue(l) => { put(active, l, true); put(begun, l, false) }
+            Event::Start(l) => put(begun, l, true),
+            Event::Check(a) => {
+                let a = &self.l.accesses[a as usize];
+                // Whatever was borrowed from what was there is not there any more.
+                if a.how == How::Dead || a.how == How::Write && a.steps.0 == a.steps.1 {
+                    for (l, loan) in self.l.loans.iter().enumerate() { if loan.root == a.root { put(active, l as u32, false) } }
+                }
+            }
+            _ => {}
+        }
+        for (i, k) in kept.row(e as usize).iter().enumerate() { active[i] &= k; begun[i] &= k }
+    }
+
+    /// Make a use of each `End` at which the variable may still have its value.
+    fn settle_ends(&mut self) {
+        let roots: Vec<u32> = self.events.iter().filter_map(|e| if let Event::End(_, v) = e { Some(*v) } else { None }).fold(vec![], |mut all, v| { if !all.contains(&v) { all.push(v) } all });
+        let first: Vec<u32> = roots.iter().map(|v| self.regions_of(self.held[*v as usize])[0]).collect();
+        let step = |e: Event, s: &mut [u64]| {
+            let (i, on) = match e { Event::Def(r) => (first.iter().position(|f| *f == r), true), Event::Gone(v) => (roots.iter().position(|o| *o == v), false), _ => return };
+            if let Some(i) = i { put(s, i as u32, on) }
+        };
+        let mut has_value = Table::new(self.blocks.len(), roots.len());
+        // Parameters have one from the start.
+        for (i, f) in first.iter().enumerate() { if self.l.is_outer(*f) { put(has_value.row_mut(0), i as u32, true) } }
+        let (mut change, mut s) = (true, vec![0u64; has_value.words]);
+        while change {
+            change = false;
+            for &i in &self.order {
+                let b = &self.blocks[i as usize];
+                s.copy_from_slice(has_value.row(i as usize));
+                for e in b.start..b.end { step(self.events[e as usize], &mut s) }
+                for t in b.to { if t != NONE { change |= has_value.join(t as usize, &s) } }
+            }
+        }
+        for i in 0..self.order.len() {
+            let b = self.order[i] as usize;
+            s.copy_from_slice(has_value.row(b));
+            for e in self.blocks[b].start..self.blocks[b].end {
+                let e = e as usize;
+                if let Event::End(r, v) = self.events[e] {
+                    let d = &self.c.decls[v as usize];
+                    let still = roots.iter().position(|o| *o == v).is_some_and(|i| has(&s, i as u32));
+                    self.events[e] = if still { Event::Use(r, (d.start, d.end)) } else { Event::Gone(v) };
+                } else { step(self.events[e], &mut s) }
+            }
+        }
+    }
+    /// For each block, the regions that may be used from its start on.
+    fn liveness(&self) -> Table {
+        let regions = self.l.marks.len();
+        let (mut live, mut defs) = (Table::new(self.blocks.len(), regions), Table::new(self.blocks.len(), regions));
+        for &b in &self.order {
+            for e in self.blocks[b as usize].start..self.blocks[b as usize].end {
+                let (r, on) = match self.events[e as usize] { Event::Def(r) => (r, false), Event::Use(r, _) => (r, true), _ => continue };
+                if !on { put(defs.row_mut(b as usize), r, true) } else if !has(defs.row(b as usize), r) { put(live.row_mut(b as usize), r, true) }
+            }
+        }
+        let mut change = true;
+        while change {
+            change = false;
+            for &b in self.order.iter().rev() {
+                for t in self.blocks[b as usize].to {
+                    if t == NONE { continue }
+                    for w in 0..live.words {
+                        let new = live.rows[t as usize * live.words + w] & !defs.rows[b as usize * live.words + w];
+                        let old = &mut live.rows[b as usize * live.words + w];
+                        change |= new & !*old != 0;
+                        *old |= new;
+                    }
+                }
+            }
+        }
+        live
+    }
+
+    // -------------------------------------------- Reporting
+
+    /// The line of the file that `at` is on.
+    fn line(&self, at: u32) -> u32 { self.first_line + self.p.lx.lines.partition_point(|&l| l <= at) as u32 }
+
+    /// The parameter that has the first of these lifetimes.
+    fn param_of(&self, marks: u64) -> u32 { self.l.outer.get(marks.trailing_zeros() as usize + 1).map_or(NONE, |o| o.param) }
+    pub(super) fn param_name(&self, param: u32) -> String { self.c.decls.get(param as usize).map_or("a parameter".into(), |d| format!("`{}`", self.text((d.start, d.end)))) }
+
+    /// Which of the values that the one with region `r` may be is it about?
+    fn origin(&self, mut r: u32, mut at: (u32, u32), is: impl Fn(u32) -> bool) -> (u32, u32) {
+        // What is put into a place can come from there.
+        for _ in 0..32 {
+            let from = |j: &(Val, Val, (u32, u32))| {
+                let i = self.regions_of(j.0).iter().position(|x| *x == r)?;
+                self.regions_of(j.1).get(i).copied().filter(|r| is(*r)).map(|r| (r, j.2))
+            };
+            if let Some(j) = self.l.joins.iter().find_map(from) { (r, at) = j } else { break }
+        }
+        at
+    }
+
+    /// The regions that get what is in these, without going through some.
+    fn reached(&self, mut all: Vec<u32>, stop: impl Fn(u32) -> bool) -> Vec<u32> {
+        let mut i = 0;
+        while let Some(&r) = all.get(i) {
+            i += 1;
+            if !stop(r) { for e in &self.l.edges { if e.0 == r && !all.contains(&e.1) { all.push(e.1) } } }
+        }
+        all
+    }
+
+    /// Check what gets a lifetime of the header, for which a loan of this function's own is not
+    /// good enough, nor another lifetime that may be shorter.
+    fn check_outer(&mut self) {
+        for i in 0..self.l.outer.len() {
+            let Outer { region, param, allowed } = self.l.outer[i];
+            let bad = self.l.marks[region as usize] & !allowed;
+            if bad == 0 { continue }
+            let mut found = false;
+            for k in 0..=self.l.edges.len() {
+                // If no place says it, say it for the whole.
+                let (from, to, at) = if let Some(e) = self.l.edges.get(k) { *e } else if !found { let at = self.span(self.body).0; (region, region, (at, at + 1)) } else { break };
+                if to != region || at == (0, 0) || self.l.marks[from as usize] & bad == 0 { continue }
+                found = true;
+                let bad = self.l.marks[from as usize] & bad;
+                let returned = self.l.returned.iter().any(|r| r.1 == at && self.regions_of(r.0).contains(&from));
+                let of = self.l.outer.iter().skip(1).enumerate().filter(|(i, _)| bad >> i & 1 != 0).map(|(_, o)| o.region).collect();
+                let reached = self.reached(of, |r| r == region);
+                let at = self.origin(from, at, |r| self.l.marks[r as usize] & bad != 0 && reached.contains(&r));
+                let borrows = format!("this is borrowed from {}", self.param_name(self.param_of(bad)));
+                let (code, m) = if region == ALWAYS && !returned {
+                    ("borrowed-too-short", format!("{borrows}, but a `'static` reference must last for ever, as a literal does"))
+                } else if returned {
+                    let allowed = if region == ALWAYS { "lasts for ever".into() } else { format!("is borrowed from {}", self.param_name(param)) };
+                    ("wrong-lifetime", format!("{borrows}, but the function says that what it returns {allowed}; give the result and that parameter the same lifetime"))
+                } else {
+                    ("wrong-lifetime", format!("{borrows}, which may not last as long as what {} refers to; give both the same lifetime, or use a new variable", self.param_name(param)))
+                };
+                let fix = if returned { self.name_lifetime(bad) } else { None };
+                if !self.diags.iter().any(|d| d.code == code && (d.start, d.end) == at) { self.diags.push(diag_fix(code, at.0, at.1, m, fix)) }
+            }
+        }
+        // What was there before cannot be about a lifetime that is any.
+        for &(r, at) in &self.l.any {
+            let own = self.l.marks[r as usize];
+            if self.l.marks[..r as usize].iter().any(|m| m & own != 0) && !self.diags.iter().any(|d| (d.start, d.end) == at) {
+                self.diags.push(diag("wrong-lifetime", at.0, at.1, "the function that is called needs this for every lifetime, but here it is only so for one".into()));
+            }
+        }
+        // What is hidden has lifetimes of its own, each of which must be one that the header has.
+        for &r in &self.l.hidden {
+            let marks = self.l.marks[r as usize];
+            if self.l.outer.iter().any(|o| marks & !o.allowed == 0) { continue }
+            let at = self.l.edges.iter().find(|e| e.1 == r && e.2 != (0, 0) && self.l.marks[e.0 as usize] != 0).map_or_else(|| { let at = self.span(self.body).0; (at, at + 1) }, |e| e.2);
+            let m = format!("one part of this is borrowed from {} and from others; give them the same lifetime", self.param_name(self.param_of(marks)));
+            self.diags.push(diag("wrong-lifetime", at.0, at.1, m));
+        }
+    }
+    /// Give the parameter in `marks` the lifetime of the result, if that has a name and the
+    /// parameter has none.
+    fn name_lifetime(&self, marks: u64) -> Option<Fix> {
+        let decl = self.c.decls.get(self.param_of(marks) as usize)?;
+        let src = std::str::from_utf8(self.p.lx.src).ok()?;
+        let result = src[..self.span(self.body).0 as usize].rsplit_once("->")?.1.trim_start().strip_prefix("&'")?;
+        let name = &result[..result.find(|c: char| !c.is_alphanumeric() && c != '_')?];
+        let ty = src[decl.end as usize..].trim_start().strip_prefix(':')?.trim_start().strip_prefix('&')?;
+        if name == "static" || marks.count_ones() != 1 || ty.trim_start().starts_with('\'') { return None }
+        Some(insert((src.len() - ty.len()) as u32, &format!("'{name} "), "give it the lifetime of the result"))
+    }
+
+    /// The next use of something that has the loan, after an event of a block.
+    fn next_use(&self, loan: u32, (b, e): (u32, u32), sets: &Table) -> Option<(u32, (u32, u32))> {
+        let mut seen = vec![false; self.blocks.len()];
+        let mut work = std::collections::VecDeque::from([(b, e + 1)]);
+        while let Some((b, from)) = work.pop_front() {
+            for e in from..self.blocks[b as usize].end {
+                if let Event::Use(r, at) = self.events[e as usize] && has(sets.row(r as usize), loan) { return Some((r, at)) }
+            }
+            for t in self.blocks[b as usize].to {
+                if t != NONE && !std::mem::replace(&mut seen[t as usize], true) { work.push_back((t, self.blocks[t as usize].start)) }
+            }
+        }
+        None
+    }
+
+    fn clash(&mut self, loan: u32, how: How, at: (u32, u32), event: (u32, u32), sets: &Table, told: &mut Vec<(u32, u32)>) {
+        let l = &self.l.loans[loan as usize];
+        // Once for each place in the text, and once for each loan of what ends too soon.
+        let key = if how == How::Dead { (NONE, loan) } else { at };
+        // Assigning to `v[0]` first borrows `v`.
+        if told.contains(&key) || how == How::Write && told.iter().any(|t| t.0 == at.0) { return }
+        told.push(key);
+        let (root, borrow, mutable) = (l.root, l.at, l.mutable);
+        let given = self.l.returned.iter().find_map(|(v, at)| self.regions_of(*v).iter().find(|r| has(sets.row(**r as usize), loan)).map(|r| (*r, *at)));
+        let returned = given.is_some();
+        let next = self.next_use(loan, event, sets);
+        let place = self.c.decls.get(root as usize).map(|d| self.text((d.start, d.end)));
+        // How the borrow is used later.
+        let later = match next {
+            _ if returned => "and may be returned".to_string(),
+            Some((r, _)) if self.l.owner[r as usize] == LOOP => format!("by the loop on line {} until it ends", self.line(self.span_of_loop(r).0)),
+            Some((_, u)) if u.0 <= at.0 && u.1 >= at.1 => "by the call, macro or operator around it".to_string(),
+            Some((r, u)) => {
+                let holder = self.c.decls.get(self.l.owner[r as usize] as usize).map_or(String::new(), |d| format!(" through `{}`", self.text((d.start, d.end))));
+                format!("and used again{holder} on line {}", self.line(u.0))
+            }
+            None => "by a parameter".to_string(),
+        };
+        let by_loop = next.is_some_and(|(r, _)| self.l.owner[r as usize] == LOOP) && !returned;
+        let held = self.text(borrow);
+        if how == How::Dead {
+            // Not what has it by way of the header, whose lifetimes get all that is returned.
+            let reached = self.reached(self.l.own.iter().filter(|o| o.1 == loan).map(|o| o.0).collect(), |r| self.l.is_outer(r));
+            let goal = given.map(|(r, at)| self.origin(r, at, |r| reached.contains(&r)));
+            let constant = self.sym == crate::instance::NOBODY || crate::sigs_fixed(self.tt.sigs, self.sym) == Some(true);
+            let (code, at, m) = match (place, goal) {
+                // Rust gives some of those a place that lasts.
+                (None, _) if constant => ("unsupported", borrow, "in a constant, `&` of a temporary value is only supported where the reference is itself a part of the value".into()),
+                (Some(p), Some(g)) if returned => ("returns-local-reference", g, format!("this returns a reference to `{p}`, which is gone when the function ends; return the value itself")),
+                (None, Some(g)) if returned => ("returns-local-reference", g, "this returns a reference to a temporary value, which is gone when the function ends; return the value itself".into()),
+                (Some(p), _) if next.is_none() && reached.contains(&ALWAYS) => ("borrowed-too-short", borrow, format!("`{p}` does not live long enough: it goes away at the end of the block it is declared in, but a `'static` reference to it is needed here, which lasts for ever, as a literal does")),
+                (Some(p), _) => ("borrowed-too-short", borrow, format!("`{p}` does not live long enough: it goes away at the end of the block it is declared in, but is borrowed here {later}; {}", if next.is_some() || returned { "declare it further out" } else { "use a new variable instead of the parameter" })),
+                // In Rust it lasts.
+                (None, _) if self.p.nodes.iter().any(|n| n.kind == K::Ref && (n.start, n.end) == borrow && n.op & SOMETIMES != 0) =>
+                    ("unsupported", borrow, "a temporary value that is only made in some cases cannot be kept by a reference; put it into a variable first, with `let`".into()),
+                (None, _) => ("borrowed-too-short", borrow, format!("this value is temporary and goes away at the end of the statement, but is borrowed {later}; put it into a variable first, with `let`")),
+            };
+            self.diags.push(diag(code, at.0, at.1, m));
+            return;
+        }
+        let name = self.text(at);
+        let since = if by_loop { String::new() } else { format!(" on line {}", self.line(borrow.0)) };
+        let (code, m) = if how == How::Write {
+            let place = place.unwrap_or(held);
+            ("assign-while-borrowed", format!("this changes `{place}`, which is borrowed{since} {later}"))
+        } else {
+            let how = match how { How::Move => "moved", How::Take if !mutable => "changed", _ => "used" };
+            ("borrow-conflict", format!("`{name}` cannot be {how} here, because `{held}` is borrowed{since} {later}"))
+        };
+        self.diags.push(diag(code, at.0, at.1, m));
+    }
+    /// Where the head of the loop stands that a region is for.
+    fn span_of_loop(&self, r: u32) -> (u32, u32) {
+        self.events.iter().find_map(|e| match e { Event::Use(u, at) if *u == r => Some(*at), _ => None }).unwrap_or_default()
+    }
+}

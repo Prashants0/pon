@@ -1,0 +1,20 @@
+fn clamp(x: i32, lo: i32, hi: i32) -> i32 { if x < lo { lo } else if x > hi { hi } else { x } }
+fn weight(x: i32, y: i32, w: i32, h: i32) -> i32 {
+    let area = w * h;
+    let k = y * w + x;
+    clamp(k * 7 - area, -100, 100) + (if k % 4 == 0 { 3 } else { 1 })
+}
+fn sum(w: i32, h: i32) -> i32 {
+    let mut total = 0;
+    let mut y = 0;
+    while y < h {
+        let mut x = 0;
+        while x < w {
+            total += weight(x, y, w, h);
+            x += 1;
+        }
+        y += 1;
+    }
+    total
+}
+fn main() { println!("{} {}", sum(60, 50), sum(31, 17)); }

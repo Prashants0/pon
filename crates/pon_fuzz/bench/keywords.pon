@@ -1,0 +1,64 @@
+// The words of a small language sorted into keywords, names, numbers and signs.
+#[derive(Clone, Copy, PartialEq)]
+enum Kind {
+    Let,
+    Fn,
+    If,
+    Else,
+    While,
+    Return,
+    True,
+    False,
+    Name,
+    Number,
+    Sign,
+}
+
+fn kind(word: &str) -> Kind {
+    match word {
+        "let" => Kind::Let,
+        "fn" => Kind::Fn,
+        "if" => Kind::If,
+        "else" => Kind::Else,
+        "while" => Kind::While,
+        "return" => Kind::Return,
+        "true" => Kind::True,
+        "false" => Kind::False,
+        _ => match word.as_bytes()[0] {
+            b'0'..=b'9' => Kind::Number,
+            b'a'..=b'z' | b'_' => Kind::Name,
+            _ => Kind::Sign,
+        },
+    }
+}
+
+fn main() {
+    let source = "fn area ( width , height ) {
+let total = width * height ;
+if total > 100 { return true ; } else {
+while total < 7 { let step_size = 5 ; total += step_size ; }
+}
+return false ;
+}
+// nothing here
+fn main ( ) { let answer = area ( 12 , 34 ) ; if answer == true { print ( answer ) ; } }";
+    let mut counts = [0usize; 11];
+    let (mut longest, mut comments) = ("", 0);
+    for round in 0..150_000 {
+        for line in source.lines() {
+            if line.starts_with("//") {
+                comments += 1;
+                continue;
+            }
+            for word in line.split(' ') {
+                let k = kind(word);
+                counts[k as usize] += 1;
+                if k == Kind::Name && word.len() > longest.len() {
+                    longest = word;
+                }
+            }
+        }
+        counts[round % 11] += 1;
+    }
+    println!("{counts:?} {longest} {comments}");
+}

@@ -1,0 +1,367 @@
+Programs with enums, tuples, Option, Result and patterns (docs/DESIGN.md, "Choices"). Marks as in accept.txt.
+## enum_plain
+let c = Col::Red; println!("{:?} {:?} {}", c, c.next(), c.next().next().name()); println!("{} {}", c == Col::Red, c != Col::Blue.next()); let d = c; println!("{:?} {:?}", c, d);
+## enum_to_number
+println!("{} {} {}", Col::Red as i32, Col::Blue as u8, Col::Green as usize + 1); let c = Col::Blue; println!("{}", c as i64 * 100); println!("{}", c as u8 as char as u32);
+## enum_numbers_given
+#[derive(Clone, Copy, Debug)] enum E { A = 3, B, C = 10, D = -5, F } println!("{} {} {} {} {}", E::A as i32, E::B as i32, E::C as i32, E::D as i32, E::F as i32); println!("{} {}", E::D as u8, E::D as i64); let e = E::F; println!("{:?} {}", e, e as isize);
+## enum_numbers_from_expressions
+enum E { A = 1 << 4, B = 2 * 3 + 1, C = 0xff, D = -(4 - 1) } println!("{} {} {} {}", E::A as u32, E::B as u32, E::C as u8, E::D as i8);
+## enum_large_numbers
+enum E { A = 1000000, B = -1000000, C = 300 } println!("{} {} {} {}", E::A as i32, E::B as i64, E::C as u8, E::A as i16);
+## enum_values
+let a = Shp::Circle(2.0); let b = Shp::Rect { w: 1.5, h: 2.0 }; let c = Shp::Dot; println!("{} {} {}", a.area(), b.area(), c.area()); println!("{:?} {:?} {:?}", a, b, c); println!("{} {} {}", a == a, a == b, a == Shp::Circle(2.5));
+## enum_copies_are_apart
+let mut a = Act::Go(1, 2); let b = a; if let Act::Go(x, _) = &mut a { *x = 9; } println!("{:?} {:?} {}", a, b, a == b); a = Act::Stop; println!("{:?} {:?}", a, b);
+## enum_owns_memory
+let t = Tok::Word(String::from("hi")); let u = t.clone(); println!("{:?} {:?} {}", t, u, t == u); let v = Tok::Pair("k".to_string(), vec![1, 2]); println!("{:?}", v); match v { Tok::Pair(s, w) => println!("{} {}", s, w.len()), _ => println!("other") } println!("{:?}", u);
+## enum_overwritten
+let mut t = Tok::Word(String::from("one")); println!("{:?}", t); t = Tok::Num(4); println!("{:?}", t); t = Tok::Pair(String::new(), vec![]); println!("{:?}", t); for i in 0..4 { t = if i % 2 == 0 { Tok::Word(i.to_string()) } else { Tok::End }; } println!("{:?}", t);
+## enum_in_struct
+#[derive(Clone, Debug, PartialEq)] struct Card { col: Col, act: Act, note: Option<String> } let mut c = Card { col: Col::Green, act: Act::Say('x'), note: None }; println!("{:?}", c); c.note = Some("n".to_string()); c.col = c.col.next(); c.act = Act::Wait { ms: 5 }; println!("{:?} {}", c, c.clone() == c); if let Some(s) = &c.note { println!("{}", s.len()); }
+## enum_in_vector
+let v = vec![Act::Go(1, -1), Act::Stop, Act::Say('é'), Act::Off(true), Act::Wait { ms: 7 }]; for a in &v { match a { Act::Go(x, y) => println!("go {} {}", x, y), Act::Say(c) => println!("say {}", c), Act::Off(b) => println!("off {}", b), Act::Wait { ms } => println!("wait {}", ms + 1), Act::Stop => println!("stop") } } println!("{:?} {}", v, v.contains(&Act::Stop));
+## enum_in_array
+let mut a = [Col::Red; 4]; a[1] = Col::Blue; a[3] = a[1].next(); println!("{:?} {}", a, a[0] == a[3]); for c in a { print!("{} ", c.name()); } println!(); let b = [Tok::End, Tok::Num(1)]; println!("{:?}", b);
+## enum_in_enum
+#[derive(Clone, Copy, Debug, PartialEq)] enum Out { In(Act), Col(Col), None_ } let a = Out::In(Act::Go(3, 4)); println!("{:?} {:?} {:?}", a, Out::Col(Col::Red), Out::None_); let n = match a { Out::In(Act::Go(3, y)) => y, Out::In(_) => 1, Out::Col(Col::Red | Col::Blue) => 2, Out::Col(_) => 3, Out::None_ => 4 }; println!("{}", n);
+## enum_recursive
+let t = Tre::Node(vec![Tre::Leaf(1), Tre::Node(vec![Tre::Leaf(5), Tre::Leaf(-2)]), Tre::Node(vec![])]); println!("{} {:?}", t.sum(), t); let mut u = t.clone(); if let Tre::Node(v) = &mut u { v.push(Tre::Leaf(100)); v.remove(0); } println!("{} {} {}", u.sum(), t.sum(), t == u);
+## enum_recursive_deep
+let mut t = Tre::Leaf(1); for i in 0..200 { t = Tre::Node(vec![t, Tre::Leaf(i)]); } println!("{}", t.sum()); let mut n = 0; let mut r = &t; while let Tre::Node(v) = r { r = &v[0]; n += 1; } println!("{}", n);
+## enum_recursive_through_struct
+#[derive(Debug, Clone, PartialEq)] struct Fun { name: String, args: Vec<Ex> } #[derive(Debug, Clone, PartialEq)] enum Ex { Num(i64), Call(Fun) } fn count(e: &Ex) -> usize { match e { Ex::Num(_) => 1, Ex::Call(f) => { let mut n = 1; for a in &f.args { n += count(a); } n } } } let e = Ex::Call(Fun { name: "f".to_string(), args: vec![Ex::Num(1), Ex::Call(Fun { name: "g".to_string(), args: vec![] })] }); println!("{} {:?}", count(&e), e);
+## enum_many_sizes
+#[derive(Clone, Copy, Debug, PartialEq)] enum M { A(u8), B(u64, u8), C(f64), D(u16, u16, u16), E([u8; 5]), F { x: i8, y: f64, z: bool }, G(()), H(char, usize) } let all = [M::A(200), M::B(1 << 63, 7), M::C(-0.5), M::D(1, 65535, 3), M::E([1, 2, 3, 4, 250]), M::F { x: -8, y: 1e300, z: true }, M::G(()), M::H('ß', 9)]; for i in 0..all.len() { let m = all[i]; println!("{:?} {}", m, m == all[(i + 1) % all.len()]); }
+## enum_same_place_other_type
+#[derive(Clone, Copy, Debug)] enum N { I(i64), F(f64), U(u32, f64), B(bool) } let mut n = N::I(-1); for i in 0..6 { n = match n { N::I(x) => N::F(x as f64 + 0.5), N::F(f) => N::U(f.abs() as u32 + i, f), N::U(a, f) => N::B(a as f64 > f), N::B(b) => N::I(b as i64 * 7) }; println!("{:?}", n); }
+## enum_one_variant
+#[derive(Clone, Debug, PartialEq)] enum One { Only(i32, String) } let a = One::Only(3, "x".to_string()); let One::Only(n, s) = &a; println!("{} {}", n, s); let One::Only(n, s) = a; println!("{} {}", n, s);
+## enum_one_plain_variant
+#[derive(Clone, Copy, Debug, PartialEq)] enum One { A } let a = One::A; match a { One::A => println!("{:?} {}", a, One::A as i32) } println!("{}", a == One::A);
+## enum_with_empty_parts
+#[derive(Debug, Clone, PartialEq)] enum E { A(), B {}, C } let v = vec![E::A(), E::B {}, E::C]; for e in &v { match e { E::A() => println!("a"), E::B {} => println!("b"), E::C => println!("c") } } println!("{:?}", v);
+## enum_methods
+#[derive(Debug)] enum Sw { On(i32), Off } impl Sw { fn new(n: i32) -> Self { if n > 0 { Self::On(n) } else { Self::Off } } fn flip(&mut self) { *self = match self { Self::On(_) => Self::Off, Self::Off => Self::On(1) }; } fn up(&mut self) -> i32 { match self { Sw::On(n) => { *n += 1; *n } Sw::Off => -1 } } fn take(self) -> i32 { if let Sw::On(n) = self { n } else { 0 } } } let mut s = Sw::new(5); println!("{} {}", s.up(), s.up()); s.flip(); print!("{:?} ", s); println!("{}", s.up()); s.flip(); print!("{:?} ", s); println!("{}", s.up()); println!("{} {}", s.take(), Sw::new(-1).take());
+## enum_passed_and_returned
+fn f(a: Act, n: i32) -> Act { match a { Act::Go(x, y) => Act::Go(y + n, x), Act::Say(c) if c > 'm' => Act::Stop, Act::Say(_) => Act::Off(n > 0), x => x } } println!("{:?} {:?} {:?} {:?}", f(Act::Go(1, 2), 5), f(Act::Say('z'), 0), f(Act::Say('a'), 1), f(Act::Wait { ms: 3 }, 1)); fn g(t: Tok) -> Tok { match t { Tok::Word(s) => Tok::Pair(s, vec![1]), Tok::Num(n) => Tok::Word(n.to_string()), t => t } } println!("{:?} {:?} {:?}", g(Tok::Word("a".to_string())), g(Tok::Num(-3)), g(Tok::End));
+## enum_by_reference
+fn f(a: &mut Act) { match a { Act::Go(x, y) => { let t = *x; *x = *y; *y = t; } Act::Wait { ms } => *ms *= 2, Act::Say(c) => *c = 'q', Act::Off(b) => *b = !*b, Act::Stop => *a = Act::Go(0, 1) } } let mut a = Act::Stop; f(&mut a); f(&mut a); println!("{:?}", a); let mut b = Act::Off(false); f(&mut b); println!("{:?}", b); let mut c = Act::Wait { ms: 8 }; f(&mut c); println!("{:?}", c); let mut d = Act::Say(' '); f(&mut d); println!("{:?}", d);
+## enum_match_in_loop
+let mut c = Col::Red; let mut n = 0; loop { c = match c { Col::Red => { n += 1; Col::Green } Col::Green => { n += 10; if n > 40 { break; } Col::Blue } Col::Blue => { n += 100; c = Col::Red; continue; } }; if n > 100 { break; } } println!("{:?} {}", c, n);
+## enum_field_order
+#[derive(Debug, PartialEq)] enum E { V { a: i32, b: String, c: u8 } } let e = E::V { c: at(3) as u8, a: say(1), b: tell("x") }; println!("{:?}", e); let E::V { b, c: z, .. } = e; println!("{} {}", b, z);
+## enum_field_short_names
+#[derive(Debug)] enum E { V { a: i32, b: u8 } } let a = 5; let b = 6; let e = E::V { b, a }; println!("{:?}", e); let E::V { a: p, b: q } = e; println!("{}", p + q as i32);
+## enum_many_variants
+#[derive(Clone, Copy, Debug, PartialEq, Eq)] enum K { A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, B0, B1, B2, B3, B4, B5, B6, B7, B8, B9 } let k = K::B7; println!("{} {:?}", k as i32, k); let n = match k { K::A0 => 0, K::A5 | K::A6 => 5, K::B7 => 17, K::B9 => 19, _ => -1 }; println!("{}", n); let mut t = 0; for x in [K::A0, K::A6, K::B9, K::B8] { t = t * 10 + match x { K::A0 => 1, K::A6 => 2, K::B9 => 3, _ => 4 }; } println!("{}", t);
+## enum_print_formats
+println!("[{:>8?}] [{:<6?}] [{:^9?}]", Col::Red, Col::Blue, Col::Green); println!("{:?} {:?}", Some(1.0), Some("a\"b\n")); println!("{:?} {:?}", Shp::Rect { w: 1.0, h: 0.1 }, Some('\''));
+## enum_and_struct_same_names
+#[derive(Debug)] struct Red { n: i32 } #[derive(Debug)] enum P { Red(Red), Green } let p = P::Red(Red { n: 4 }); if let P::Red(Red { n }) = &p { println!("{}", n); } println!("{:?} {:?}", p, P::Green);
+## enum_variant_named_like_type
+#[derive(Debug)] enum V { String(String), Vec(Vec<u8>), I32(i32), Some(bool) } println!("{:?} {:?} {:?} {:?}", V::String("s".to_string()), V::Vec(vec![1]), V::I32(1), V::Some(true));
+#! enum_declared_after_use
+fn main() { let l = Later::B(2); println!("{}", l.n()); } impl Later { fn n(&self) -> i32 { match self { Later::A => 0, Later::B(x) => *x } } } #[allow(dead_code)] enum Later { A, B(i32) }
+## enum_compare_owned
+let a = Tok::Pair("a".to_string(), vec![1, 2]); let b = Tok::Pair("a".to_string(), vec![1, 3]); println!("{} {} {}", a == b, a != b, a == a.clone()); println!("{}", Tok::Word("x".to_string()) == Tok::Pair("x".to_string(), vec![])); let v = vec![Tok::End, Tok::Num(3)]; println!("{} {}", v == vec![Tok::End, Tok::Num(3)], v[1] == Tok::Num(4));
+## enum_nan_is_not_itself
+let a = Shp::Circle(f64::NAN); println!("{} {}", a == a, Some(f64::NAN) == Some(f64::NAN)); println!("{} {}", Shp::Circle(0.0) == Shp::Circle(-0.0), Some(1.0) != None);
+## enum_moved_in_one_arm
+let t = Tok::Word("long enough".to_string()); let n = match t { Tok::Num(n) => n, Tok::Word(s) => { gulp(s) as i64 } Tok::Pair(a, _) => a.len() as i64, Tok::End => 0 }; println!("{}", n); let u = Tok::Pair("a".to_string(), vec![1, 2, 3]); if let Tok::Pair(_, v) = u { println!("{:?}", v); }
+## enum_moved_on_some_paths
+for i in 0..3 { let t = Tok::Word(i.to_string()); if i == 1 { if let Tok::Word(s) = t { println!("took {}", s); } } else { println!("{:?}", t); } }
+## tuple_basic
+let t = (1, 2.5, 'c', true); println!("{} {} {} {}", t.0, t.1, t.2, t.3); let (a, b, c, d) = t; println!("{} {} {} {}", a + 1, b * 2.0, c, d); println!("{:?}", t); let u = (5,); println!("{:?} {}", u, u.0); let e = (); println!("{:?}", e);
+## tuple_change
+let mut t = (1, String::from("a")); t.0 += 5; t.1.push('b'); println!("{:?}", t); t = (0, "z".to_string()); println!("{} {}", t.0, t.1); let r = &mut t; r.0 = 9; r.1 = String::new(); println!("{:?}", t);
+## tuple_nested
+let t = ((1, 2), [3, 4], (5, (6, 7))); println!("{} {} {} {}", t.0.1, t.1[1], (t.2).1.0, t.2.1.1); let ((a, _), b, (.., (d, e))) = t; println!("{} {} {} {}", a, b[0], d, e); println!("{:?}", t);
+## tuple_result
+fn f(a: i32, b: i32) -> (i32, i32) { (a / b, a % b) } let (q, r) = f(17, 5); println!("{} {}", q, r); println!("{} {:?}", f(9, 2).1, f(-9, 2)); fn g(s: &str) -> (String, usize) { (s.to_string() + "!", s.len()) } let (s, n) = g("hey"); println!("{} {}", s, n); fn h() -> (f64, u8, i64, bool, char) { (0.5, 1, -2, true, 'x') } println!("{:?}", h());
+## tuple_parameters
+fn f(t: (i32, f64), (a, b): (u8, String)) -> f64 { t.0 as f64 + t.1 + a as f64 + b.len() as f64 } println!("{}", f((1, 0.5), (2, "abc".to_string()))); fn g(t: &(i32, i32)) -> i32 { t.0 * t.1 } println!("{}", g(&(6, 7))); fn h(t: &mut (i32, Vec<i32>)) { t.0 += 1; t.1.push(t.0); } let mut t = (1, vec![]); h(&mut t); h(&mut t); println!("{:?}", t);
+## tuple_compare
+println!("{} {} {}", (1, 2) == (1, 2), (1, 2) != (1, 3), (1, "a") == (1, "b")); let a = (String::from("x"), vec![1]); println!("{}", a == a.clone());
+?# tuple_order
+println!("{} {} {}", (1, 2) < (1, 3), (2, 0) > (1, 9), (1.0, 'a') <= (1.0, 'a')); let mut v = vec![(3, "c"), (1, "a"), (2, "b")]; v.sort(); println!("{:?}", v);
+## tuple_in_vector
+let mut v = vec![(1, "a"), (2, "b"), (3, "c")]; println!("{:?}", v); for (n, s) in &v { print!("{}{} ", n, s); } println!(); v.push((0, "z")); let (n, s) = v[3]; println!("{} {}", n, s); for (i, (n, _)) in v.iter().enumerate() { print!("{} ", i as i32 * n); } println!(); for (n, s) in v { print!("{s}{n}"); } println!();
+## tuple_in_struct
+#[derive(Clone, Debug, PartialEq)] struct S { p: (i32, i32), q: Vec<(char, usize)> } let mut s = S { p: (1, 2), q: vec![('a', 1)] }; s.p.1 = 7; s.q[0].1 += 4; s.q.push(('b', 2)); println!("{:?} {}", s, s.q[1].0); let S { p: (x, y), q } = s; println!("{} {} {}", x, y, q.len());
+## tuple_move_out_parts
+let t = (String::from("a"), vec![1, 2], 3); let s = t.0; println!("{} {:?} {}", s, t.1, t.2); let (_, v, _) = t; println!("{:?}", v);
+?# tuple_swap
+let mut a = 1; let mut b = 2; (a, b) = (b, a); println!("{} {}", a, b); let mut v = [1, 2, 3]; (v[0], v[2]) = (v[2], v[0]); println!("{:?}", v); let x; let y; (x, y) = (5, 6); println!("{}", x * y);
+?# tuple_assign_with_rest
+let mut a = 0; let mut b = 0; (a, _) = (4, 5); println!("{} {}", a, b); (a, .., b) = (1, 2, 3); println!("{} {}", a, b); 
+## tuple_types_from_use
+let mut t = (0, 0); t.1 = 3000000000u32; let n: u8 = 200; t.0 = n; println!("{:?}", t); let p: (u64, f64) = (1, 2.0); println!("{:?}", p); let mut m = (Vec::new(), None); m.0.push(1u8); m.1 = Some('x'); println!("{:?}", m);
+## tuple_order_of_evaluation
+let t = (say(1), at(2), tell("x")); println!("{:?}", t); let (a, b) = (say(3) + say(4), { let q = say(5); q * 2 }); println!("{} {}", a, b);
+## tuple_of_references
+let a = 5; let mut b = String::from("b"); let t = (&a, &mut b); t.1.push('c'); println!("{} {}", t.0, t.1); let (x, y) = t; y.push('d'); println!("{} {}", *x + 1, y); println!("{}", b); fn both<'a>(s: &'a str) -> (&'a str, &'a str) { (&s[..1], &s[1..]) } let (p, q) = both(&b); println!("{p} {q}");
+## match_numbers
+for n in [-5, 0, 1, 7, 10, 99, 100, 2147483647] { let s = match n { 0 => "zero", 1 | 2 | 3 => "few", 4..=9 => "some", i32::MIN..=-1 => "negative", 10..100 => "many", 100.. => "lots" }; print!("{} ", s); } println!();
+## match_number_is_exhaustive_by_ranges
+for n in [0u8, 9, 10, 127, 128, 255] { let k = match n { 0..=9 => 'a', 10..=127 => 'b', 128..=254 => 'c', 255 => 'd' }; print!("{}", k); } println!(); for n in [-128i8, -1, 0, 127] { print!("{} ", match n { i8::MIN..0 => 1, 0..=i8::MAX => 2 }); } println!();
+## match_chars
+let mut n = 0; for c in "aZ5 _é\n".chars() { n = n * 10 + match c { 'a'..='z' => 1, 'A'..='Z' => 2, '0'..='9' => 3, ' ' | '\t' | '\n' => 4, '_' => 5, '\u{80}'.. => 6, _ => 7 }; } println!("{}", n);
+## match_bools
+fn f(a: bool, b: bool) -> i32 { match (a, b) { (true, true) => 3, (true, false) => 2, (false, x) => x as i32 } } println!("{}{}{}{}", f(true, true), f(true, false), f(false, true), f(false, false)); let b = match 3 > 2 { true => "y", false => "n" }; println!("{}", b);
+## match_text
+fn f(s: &str) -> i32 { match s { "" => 0, "add" | "plus" => 1, "sub" => 2, x if x.starts_with("m") => 3, _ => -1 } } println!("{} {} {} {} {} {}", f(""), f("add"), f("plus"), f("sub"), f("mul"), f("ad")); let s = String::from("sub"); match s.as_str() { "sub" => println!("yes {}", s), _ => println!("no") } match &s[1..] { "ub" => println!("ub"), _ => {} }
+## match_text_in_tuple
+fn f(a: &str, b: Option<&str>) -> i32 { match (a, b) { ("x", Some("y")) => 1, ("x", Some(_)) => 2, (_, None) => 3, _ => 4 } } println!("{}{}{}{}", f("x", Some("y")), f("x", Some("z")), f("q", None), f("q", Some("y")));
+## match_guards
+fn f(p: (i32, i32)) -> i32 { match p { (x, y) if x == y => 0, (x, _) if x > 10 => 1, (x, 3) | (3, x) if x < 0 => x, (0, y) => y * 2, _ => 9 } } println!("{} {} {} {} {} {}", f((4, 4)), f((11, 2)), f((-7, 3)), f((3, -6)), f((0, 5)), f((8, 9)));
+## match_guard_reads_owned
+let t = Tok::Word("hello".to_string()); let n = match t { Tok::Word(s) if s.len() > 10 => s.len(), Tok::Word(s) if s == "hello" => { let u = s; u.len() * 100 } Tok::Word(_) => 1, _ => 0 }; println!("{}", n);
+## match_guard_runs_in_order
+fn c(n: i32, b: bool) -> bool { print!("{} ", n); b } let v = match 5 { x if c(1, x > 9) => 1, 5 if c(2, false) => 2, 4 if c(3, true) => 3, 5 | 6 if c(4, true) => 4, _ => 5 }; println!("-> {}", v);
+## match_at_binding
+for n in [3, 7, 15, 40] { match n { x @ 1..=5 => println!("low {}", x), x @ (7 | 8) => println!("pick {}", x), x @ 10..=20 if x % 5 == 0 => println!("five {}", x), x => println!("rest {}", x) } } let o = Some(12); if let Some(x @ 10..) = o { println!("{}", x); } let w @ (a, b) = (1, 2); println!("{:?} {} {}", w, a, b);
+## match_at_binding_reference
+let t = Tok::Word("abc".to_string()); match &t { all @ Tok::Word(s) => println!("{:?} {}", all, s), _ => {} } match t { ref r @ Tok::Word(ref s) => println!("{:?} {}", r, s.len()), _ => {} } println!("{:?}", t);
+## match_constants
+const LOW: i32 = 5; const HIGH: i32 = LOW * 2; const NAME: &str = "bob"; fn f(n: i32) -> i32 { match n { LOW => 1, HIGH => 2, LOW..=HIGH => 3, i32::MAX => 4, _ => 0 } } println!("{}{}{}{}{}", f(5), f(10), f(7), f(2147483647), f(0)); println!("{}", match "bob" { NAME => 1, _ => 2 });
+## match_struct
+fn f(p: Cp) -> i32 { match p { Cp { x: 0, y: 0 } => 0, Cp { x, y: 0 } => x, Cp { x: 0, .. } => -1, Cp { x: a @ 1..=3, y } => a * 100 + y, Cp { .. } => 99 } } println!("{} {} {} {} {}", f(Cp::new(0, 0)), f(Cp::new(7, 0)), f(Cp::new(0, 7)), f(Cp::new(2, 7)), f(Cp::new(8, 8)));
+?# match_arrays
+fn f(a: [i32; 3]) -> i32 { match a { [0, _, _] => 0, [x, 1, y] => x + y, [_, _, z] => z } } println!("{} {} {}", f([0, 1, 2]), f([3, 1, 4]), f([5, 6, 7])); let [a, .., c] = [1, 2, 3]; println!("{}", a * c);
+## match_references
+let n = 5; let r = &n; match r { &5 => println!("five"), _ => println!("no") } match r { 5 => println!("five"), _ => println!("no") } match *r { 5 => println!("five"), _ => println!("no") } let &m = r; println!("{}", m + 1); let v = vec![1, 2, 3]; for &x in &v { print!("{} ", x * 2); } println!(); for (i, &x) in v.iter().enumerate() { print!("{} ", x + i as i32); } println!();
+## match_reference_to_option
+let mut o = Some(String::from("a")); match &o { Some(s) => println!("{}", s.len()), None => println!("none") } match &mut o { Some(s) => s.push('b'), None => {} } if let Some(s) = &mut o { s.push('c'); } println!("{:?}", o); if let Some(ref mut s) = o { s.push('d'); } if let Some(ref s) = o { println!("{}", s); } println!("{:?}", o);
+## match_binding_modes_nested
+let mut v = vec![(1, Some(String::from("a"))), (2, None)]; for (n, o) in &mut v { *n += 1; if let Some(s) = o { s.push('!'); *n += 10; } else { *o = Some("new".to_string()); } } println!("{:?}", v); for (n, o) in &v { if let Some(s) = o { print!("{}{} ", s, n); } } println!();
+## match_mutable_binding
+let mut x = 5; match x { mut y => { y += 1; println!("{}", y); } } match &mut x { y => *y += 10 } println!("{}", x); let o = Some(3); if let Some(mut n) = o { n *= 2; println!("{} {:?}", n, o); } let (mut a, b) = (1, 2); a += b; println!("{}", a);
+## match_as_value_everywhere
+let c = Col::Green; let n = 1 + match c { Col::Red => 1, _ => 2 } * 10; println!("{}", n); println!("{}", match c { Col::Green => "g", _ => "x" }); let v = [match c { Col::Red => 1, Col::Green => 2, Col::Blue => 3 }; 2]; println!("{:?} {}", v, eat(Mv::new(match c { Col::Green => 4, _ => 0 }))); if match c { Col::Green => true, _ => false } { println!("yes"); }
+## match_arms_diverge
+fn f(n: i32) -> i32 { let x = match n { 0 => return -1, 1 => panic!("one"), 2 => loop { break 20; }, _ => n * 2 }; x + 1 } println!("{} {} {}", f(0), f(2), f(5)); let mut t = 0; for i in 0..6 { t += match i { 1 => continue, 4 => break, i => i }; } println!("{}", t);
+## match_unit_and_blocks
+let mut n = 0; match 3 { 3 => n += 1, _ => () } match n { 1 => { n = 5; } _ => {} }; match n { 5 => (), _ => unreachable_() } fn unreachable_() { println!("bad"); } println!("{}", n); match () { () => println!("unit") }
+## match_scrutinee_once
+let v = match say(3) { 1 => 1, 2 => 2, 3 => 3, _ => 4 }; println!("{}", v); if let 7 | 8 = say(8) { println!("hit"); } match (say(1), say(2)) { (1, 1) => println!("a"), (1, 2) => println!("b"), _ => println!("c") }
+## match_temporary_owned
+match String::from("ab") + "c" { s if s.len() == 2 => println!("two"), s => println!("{}", s) } match Own::new(3).items.len() { 3 => println!("three"), _ => println!("?") } match (String::from("x"), 1).0.as_str() { "x" => println!("x"), _ => println!("y") }
+## match_nested_deep
+#[derive(Debug)] enum L { A(Option<Result<i32, char>>), B((bool, Option<u8>)) } fn f(l: &L) -> i32 { match l { L::A(Some(Ok(1..=5))) => 1, L::A(Some(Ok(n))) => *n, L::A(Some(Err('x' | 'y'))) => 2, L::A(Some(Err(c))) => *c as i32, L::A(None) => 3, L::B((true, None)) => 4, L::B((_, Some(n))) => *n as i32 + 1000, L::B((false, None)) => 5 } } for l in [L::A(Some(Ok(3))), L::A(Some(Ok(60))), L::A(Some(Err('y'))), L::A(Some(Err('a'))), L::A(None), L::B((true, None)), L::B((true, Some(7))), L::B((false, Some(8))), L::B((false, None))] { print!("{} ", f(&l)); } println!();
+## match_first_arm_wins
+let v = match (1, 2) { (1, _) => "a", (_, 2) => "b", _ => "c" }; println!("{}", v); let v = match 5 { 0..=9 => 1, 5 => 2, _ => 3 }; println!("{}", v); let v = match Some(3) { Some(_) => 1, Some(3) => 2, None => 3 }; println!("{}", v);
+## match_bindings_shadow
+let x = 1; let y = match Some(5) { Some(x) => x * 10, None => x }; println!("{} {}", x, y); let x = match x { x => x + 1 }; println!("{}", x); match x { 2 => { let x = "in"; println!("{}", x); } _ => {} } println!("{}", x);
+## match_alternatives_bind_same
+fn f(a: Act) -> i32 { match a { Act::Go(n, 0) | Act::Go(0, n) => n, Act::Go(a, b) => a * b, Act::Off(true) | Act::Stop => -1, _ => -2 } } println!("{} {} {} {} {}", f(Act::Go(5, 0)), f(Act::Go(0, 6)), f(Act::Go(2, 3)), f(Act::Stop), f(Act::Off(false))); fn g(r: Result<i32, i32>) -> i32 { let (Ok(n) | Err(n)) = r; n } println!("{} {}", g(Ok(1)), g(Err(2)));
+## match_leading_bar
+match 5 { | 5 | 6 => println!("a"), | _ => println!("b") } if let | Some(1) | None = Some(1) { println!("c"); }
+## match_large_jump
+fn f(n: u8) -> u32 { match n { 0 => 10, 1 => 21, 2 => 32, 3 => 43, 4 => 54, 5 => 65, 6 => 76, 7 => 87, 8 => 98, 9 => 109, 20 => 1, 40 => 2, 200 => 3, 255 => 4, _ => 0 } } let mut t = 0; for i in 0..=255u8 { t = t * 3 % 1000003 + f(i); } println!("{}", t);
+## if_let_forms
+let o = Some(4); if let Some(n) = o { println!("{}", n); } if let None = o { println!("none"); } else { println!("some"); } let x = if let Some(n) = half(10) { n } else { 0 }; println!("{}", x); if let Some(n) = half(3) { println!("{}", n); } else if let Some(n) = half(8) { println!("then {}", n); } else { println!("nothing"); }
+## if_let_chain
+let a = Some(4); let b: Result<i32, i32> = Ok(5); if let Some(x) = a && let Ok(y) = b && x < y { println!("{} {}", x, y); } if a.is_some() && let Some(x) = a && x > 10 { println!("big"); } else { println!("small"); } if let Some(x) = a && let Some(y) = half(x) && let Some(z) = half(y) { println!("{} {} {}", x, y, z); }
+## while_let_pop
+let mut v = vec![1, 2, 3]; while let Some(x) = v.pop() { if x == 2 { v.push(10); v.push(20); } print!("{} ", x); if x == 10 { break; } } println!("{:?}", v); let mut n = 40; while let Some(m) = half(n) { n = m; } println!("{}", n);
+## while_let_chain
+let mut v = vec![5, 4, -1, 3]; let mut t = 0; while let Some(x) = v.pop() && x > 0 { t += x; } println!("{} {:?}", t, v);
+## let_else_forms
+fn f(o: Option<i32>) -> i32 { let Some(n) = o else { return -1; }; n * 2 } println!("{} {}", f(Some(4)), f(None)); let mut t = 0; for i in 0..6 { let Some(h) = half(i) else { continue }; t += h; } println!("{}", t); fn g(r: Result<String, i32>) -> String { let Ok(s) = r else { panic!("no text") }; s } println!("{}", g(Ok("x".to_string())));
+## let_else_mutable_and_nested
+fn f(t: (Option<i32>, &str)) -> i32 { let (Some(mut n), "go") = t else { return 0 }; n += 1; n } println!("{} {} {}", f((Some(3), "go")), f((Some(3), "no")), f((None, "go")));
+## let_patterns
+let (a, (b, _), ..) = (1, (2, 3), 4, 5); println!("{} {}", a, b); let Cp { x, y: z } = Cp::new(3, 4); println!("{} {}", x, z); let _ = tell("dropped"); let _x = tell("kept"); println!(); let (p, q): (u8, i64) = (1, 2); println!("{} {}", p, q); let ref r = 5; println!("{}", r); let &(m, n) = &(8, 9); println!("{} {}", m, n);
+## parameter_patterns
+fn f(_: i32, (a, b): (i32, i32), Cp { x, y }: Cp, &r: &i32) -> i32 { a + b * 10 + x * 100 + y * 1000 + r } println!("{}", f(9, (1, 2), Cp::new(3, 4), &7)); fn g((mut a, b): (i32, &str)) -> i32 { a += 1; a + b.len() as i32 } println!("{}", g((1, "ab")));
+## for_patterns
+for (a, b) in [(1, 'x'), (2, 'y')] { print!("{}{} ", a, b); } for Cp { x, .. } in vec![Cp::new(1, 2), Cp::new(3, 4)] { print!("{} ", x); } for _ in 0..2 { print!("."); } for mut i in 0..2 { i += 1; print!("{} ", i); } for (_, c) in "ab".char_indices() { print!("{}", c); } println!();
+## matches_macro
+let c = Col::Blue; println!("{} {}", matches!(c, Col::Red | Col::Blue), matches!(c, Col::Green)); println!("{} {} {}", matches!(5, 1..=9), matches!(Some(5), Some(x) if x > 5), matches!('q', 'a'..='z' | 'A'..='Z')); let t = Tok::Word("a".to_string()); println!("{} {:?}", matches!(&t, Tok::Word(s) if s == "a"), t); println!("{}", !matches!(t, Tok::End,));
+## option_print
+println!("{:?} {:?}", Some(5), None::<i32>); let o: Option<Option<i32>> = Some(None); println!("{:?} {:?}", o, Some(Some(1))); println!("{:?} {:?}", Some("a"), Some(String::from("b"))); println!("{:?}", Some(vec![Some(1), None])); println!("{:?} {:?}", Some((1, 'c')), Some(Cp::new(1, 2))); println!("{:?} {:?}", Some(()), Some([1u8; 2]));
+## option_ask
+let a = Some(3); let b: Option<i32> = None; println!("{} {} {} {}", a.is_some(), a.is_none(), b.is_some(), b.is_none()); println!("{} {} {}", a.unwrap(), b.unwrap_or(7), a.unwrap_or(9)); println!("{} {} {:?}", b.unwrap_or_default(), a.expect("there"), None::<String>.unwrap_or_default()); println!("{} {} {}", a == Some(3), a == b, b == None);
+## option_combine
+let a = Some(1); let b = Some(2); let n: Option<i32> = None; println!("{:?} {:?} {:?}", a.or(b), n.or(b), n.or(None)); println!("{:?} {:?}", a.and(b), n.and(b)); println!("{:?} {:?} {:?} {:?}", a.xor(b), a.xor(n), n.xor(b), n.xor(n)); println!("{:?} {:?}", a.ok_or("e"), n.ok_or("e")); println!("{:?}", a.and(Some("other type")));
+## option_change
+let mut o = Some(String::from("a")); let t = o.take(); println!("{:?} {:?}", o, t); let old = o.replace("b".to_string()); println!("{:?} {:?}", o, old); let old = o.replace("c".to_string()); println!("{:?} {:?}", o, old); let r = o.insert("d".to_string()); r.push('!'); println!("{:?}", o); o = None; println!("{:?} {:?}", o.take(), o);
+## option_as_ref
+let mut o = Some(String::from("abc")); println!("{} {}", o.as_ref().unwrap().len(), o.as_ref().unwrap()); if let Some(s) = o.as_mut() { s.push('d'); } o.as_mut().unwrap().push('e'); println!("{:?} {:?}", o.as_deref(), o.as_deref().unwrap_or("none")); let n: Option<String> = None; println!("{:?} {}", n.as_deref(), n.as_deref().unwrap_or("none")); println!("{:?}", o);
+## option_copied_cloned
+let v = vec![4, 5]; println!("{:?} {:?} {}", v.first().copied(), v.last().cloned(), v.get(7).copied().unwrap_or(-1)); let w = vec![String::from("x")]; let s = w.first().cloned(); println!("{:?} {:?}", s, w); let r = Some(&v[1]); let q = r.copied(); println!("{:?} {:?}", r, q);
+## option_moves_out
+let o = Some(vec![1, 2, 3]); let v = o.unwrap(); println!("{:?}", v); let o = Some(String::from("t")); let s = match o { Some(s) => s, None => String::new() }; println!("{}", s); let v = vec![Some("a".to_string()), None, Some("c".to_string())]; for o in v { if let Some(s) = o { print!("{} ", s); } else { print!("- "); } } println!();
+## option_in_place
+struct Slot { a: Option<Own>, n: Option<u8> } let mut s = Slot { a: None, n: Some(3) }; println!("{} {:?}", s.a.is_none(), s.n); s.a = Some(Own::new(2)); if let Some(o) = &mut s.a { o.items.push(9); } println!("{:?}", s.a); let t = s.a.take(); println!("{:?} {}", t, s.a.is_none()); if let Some(n) = s.n.as_mut() { *n += 1; } println!("{:?}", s.n);
+## option_in_vector
+let mut v: Vec<Option<i32>> = vec![None; 4]; v[1] = Some(5); v[3] = v[1].take(); println!("{:?}", v); let mut t = 0; for o in &v { if let Some(n) = o { t += n; } } println!("{}", t); for o in v.iter_mut() { *o = match o { Some(n) => Some(*n + 1), None => Some(0) }; } println!("{:?} {}", v, v.contains(&Some(6)));
+## option_of_reference
+fn big(v: &[i32]) -> Option<&i32> { for x in v { if *x > 10 { return Some(x); } } None } let v = vec![1, 20, 3]; println!("{:?} {:?}", big(&v), big(&v[2..])); if let Some(n) = big(&v) { println!("{}", *n + 1); } fn slot(v: &mut Vec<i32>, i: usize) -> Option<&mut i32> { if i < v.len() { Some(&mut v[i]) } else { None } } let mut w = vec![1, 2]; if let Some(n) = slot(&mut w, 1) { *n = 50; } println!("{:?}", w); println!("{}", slot(&mut w, 2).is_none());
+?# option_compare
+println!("{} {} {}", Some(1) < Some(2), None < Some(0), Some(3) >= None); println!("{} {}", Some("a") == Some("a"), Some(String::from("a")) == None); let mut v = vec![Some(3), None, Some(1)]; v.sort(); println!("{:?}", v);
+## option_default_types
+let mut best = None; for x in [3, 9, 4] { best = match best { None => Some(x), Some(b) if x > b => Some(x), b => b }; } println!("{:?}", best); let mut last = None; last = Some(2u8); println!("{:?}", last); let e = None; let f: Option<u64> = e; println!("{:?}", f);
+## option_unwrap_none
+let o: Option<i32> = None; println!("before"); let n = o.unwrap(); println!("{}", n);
+## option_expect_none
+let v: Vec<String> = Vec::new(); let s = v.first().expect("needs one: {}"); println!("{}", s);
+## option_expect_built_text
+let m = String::from("because") + "!"; let o: Option<u8> = None; println!("{}", o.expect(&m));
+## result_print
+let a: Result<i32, String> = Ok(5); let b: Result<i32, String> = Err("bad \"x\"".to_string()); println!("{:?} {:?}", a, b); println!("{} {} {}", a.is_ok(), b.is_ok(), b.is_err()); println!("{} {}", a == Ok(5), a == b); let c: Result<(), ()> = Ok(()); println!("{:?} {:?}", c, { let d: Result<u8, Col> = Err(Col::Red); d });
+?# result_types_in_call
+println!("{:?} {:?} {:?} {:?}", Err::<u8, _>(Col::Red), Ok::<_, String>(1), Some::<u8>(2), Option::<i32>::None);
+## result_ask
+let a: Result<i32, &str> = Ok(5); let b: Result<i32, &str> = Err("e"); println!("{} {} {}", a.unwrap(), b.unwrap_or(6), b.unwrap_or_default()); println!("{} {} {}", b.unwrap_err(), a.expect("fine"), b.expect_err("is wrong")); println!("{:?} {:?} {:?} {:?}", a.ok(), a.err(), b.ok(), b.err());
+## result_as_ref
+let mut a: Result<String, Vec<i32>> = Ok("x".to_string()); if let Ok(s) = a.as_mut() { s.push('y'); } if let Ok(s) = a.as_ref() { println!("{}", s); } println!("{:?} {:?}", a, a.clone().ok()); a = Err(vec![1]); if let Err(v) = &mut a { v.push(2); } println!("{:?} {}", a, a.as_ref().unwrap_err().len());
+## result_owned
+fn f(n: i32) -> Result<Own, Tok> { if n > 0 { Ok(Own::new(n)) } else if n == 0 { Err(Tok::End) } else { Err(Tok::Word(n.to_string())) } } for n in [2, 0, -3] { match f(n) { Ok(o) => println!("{} {:?}", o.name, o.items), Err(Tok::Word(s)) => println!("word {}", s), Err(e) => println!("{:?}", e) } } println!("{}", f(1).unwrap().eat());
+## result_unwrap_err_value
+let r: Result<i32, String> = Err("broken \"pipe\"".to_string()); println!("go"); println!("{}", r.unwrap());
+## result_unwrap_err_enum
+#[derive(Debug)] enum E { Low(i32), High { by: u8 } } fn f(n: i32) -> Result<i32, E> { if n < 0 { Err(E::Low(n)) } else if n > 9 { Err(E::High { by: 3 }) } else { Ok(n) } } println!("{:?} {:?}", f(-1), f(4)); f(10).unwrap();
+## result_expect_err_value
+let r: Result<i32, i32> = Err(7); println!("{}", r.expect("wanted a number"));
+## result_unwrap_err_of_ok
+let r: Result<Vec<i32>, i32> = Ok(vec![1, 2]); println!("{}", r.unwrap_err());
+## result_expect_err_of_ok
+let r: Result<char, i32> = Ok('x'); println!("{}", r.expect_err("should fail"));
+## question_option
+fn f(a: Option<i32>, b: Option<i32>) -> Option<i32> { let x = a?; let y = b? + 1; Some(x * y) } println!("{:?} {:?} {:?}", f(Some(2), Some(3)), f(None, Some(1)), f(Some(1), None)); fn g(n: i32) -> Option<String> { let a = half(half(n)?)?; Some(a.to_string() + "q") } println!("{:?} {:?} {:?}", g(8), g(6), g(3));
+## question_result
+fn f(a: i32, b: i32, c: i32) -> Result<i32, String> { let x = part(a, b)?; let y = part(x, c)?; Ok(x + y) } println!("{:?} {:?} {:?}", f(20, 2, 5), f(1, 0, 1), f(1, 1, 0)); fn g(v: &[i32]) -> Result<Vec<i32>, String> { let mut out = vec![]; for x in v { out.push(part(100, *x)?); } Ok(out) } println!("{:?} {:?}", g(&[1, 2, 3]), g(&[1, 0, 3]));
+## question_inside_expressions
+fn f(v: &Vec<i32>) -> Option<i32> { let t = *v.first()? + v.last().copied()? * 2; if v.get(1)? > &3 { return Some(-t); } Some([t, *v.get(2)?][1]) } println!("{:?} {:?} {:?} {:?}", f(&vec![]), f(&vec![1]), f(&vec![1, 5]), f(&vec![1, 2, 3])); fn g(s: &str) -> Option<usize> { Some(s.find('=')? + s.rfind(';')?) } println!("{:?} {:?}", g("a=b;"), g("a=b"));
+## question_drops_what_is_owned
+fn f(n: i32) -> Result<String, String> { let a = Own::new(n); let mut v = vec![String::from("x"), a.name.clone()]; let k = part(10, n)?; v.push(k.to_string()); part(1, n - 1)?; Ok(v.concat() + &a.name) } println!("{:?} {:?} {:?}", f(2), f(0), f(1));
+## question_in_loop
+fn f(s: &str) -> Result<i32, String> { let mut t = 0; for w in s.split(' ') { if w.is_empty() { continue; } let n = match w { "one" => 1, "two" => 2, _ => return Err(w.to_string() + "?") }; t += part(n * 10, n)?; } Ok(t) } println!("{:?} {:?} {:?}", f("one two  one"), f("one six"), f(""));
+## question_in_method
+struct P { s: Vec<char>, at: usize } impl P { fn peek(&self) -> Option<char> { self.s.get(self.at).copied() } fn digit(&mut self) -> Option<u32> { let d = self.peek()?.to_digit(10)?; self.at += 1; Some(d) } fn num(&mut self) -> Option<u32> { let mut n = self.digit()?; while let Some(d) = self.digit() { n = n * 10 + d; } Some(n) } } let mut s = vec![]; for c in "12x345".chars() { s.push(c); } let mut p = P { s, at: 0 }; println!("{:?} {:?} {:?}", p.num(), p.num(), p.peek()); p.at += 1; println!("{:?} {:?} {:?}", p.num(), p.num(), p.peek());
+#! main_result_ok
+fn main() -> Result<(), String> { let n = "12".parse::<i32>().unwrap(); println!("{}", n); Ok(()) }
+#! main_result_err
+fn f(n: i32) -> Result<i32, String> { if n > 1 { Err(format!("too big: {}", n)) } else { Ok(n) } } fn main() -> Result<(), String> { println!("{}", f(1)?); println!("{}", f(2)?); println!("never"); Ok(()) }
+#! main_result_err_enum
+#[derive(Debug)] enum Fault { At { line: u32, text: String }, Gone } fn f(n: u32) -> Result<(), Fault> { if n == 3 { return Err(Fault::At { line: n, text: "x\"y".to_string() }); } if n > 3 { Err(Fault::Gone) } else { Ok(()) } } fn main() -> Result<(), Fault> { for i in 0..9 { println!("{}", i); f(i)?; } Ok(()) }
+#! main_result_parse
+fn f(s: &str) -> Result<i32, std::num::ParseIntError> { let a: i32 = s.parse()?; Ok(a * 2) } fn main() -> Result<(), std::num::ParseIntError> { println!("{}", f("21")?); println!("{}", f("x")?); Ok(()) }
+## parse_integers
+println!("{:?} {:?} {:?}", "42".parse::<i32>(), "-7".parse::<i64>(), "+5".parse::<u8>()); println!("{:?} {:?} {:?}", "".parse::<i32>(), "a".parse::<i32>(), "-".parse::<i32>()); println!("{:?} {:?} {:?}", "256".parse::<u8>(), "-129".parse::<i8>(), "-1".parse::<u32>()); println!("{:?} {:?} {:?}", " 1".parse::<i32>(), "1_0".parse::<i32>(), "0x10".parse::<i32>()); println!("{:?} {:?}", "18446744073709551615".parse::<u64>(), "-9223372036854775808".parse::<i64>()); println!("{:?} {:?}", "00012".parse::<usize>(), "+".parse::<i16>());
+## parse_errors_print
+for s in ["", "x", "999", "-999"] { match s.parse::<i8>() { Ok(n) => println!("{}", n), Err(e) => println!("{} / {:?}", e, e) } } if let Err(e) = "".parse::<f64>() { println!("{} / {:?}", e, e); } if let Err(e) = "1.2.3".parse::<f64>() { println!("{} / {:?}", e, e); } if let Err(e) = "yes".parse::<bool>() { println!("{} / {:?}", e, e); } if let Err(e) = "".parse::<char>() { println!("{} / {:?}", e, e); } if let Err(e) = "ab".parse::<char>() { println!("{} / {:?}", e, e); }
+## parse_decimals
+for s in ["1", "1.5", "-0", ".5", "5.", "1e3", "1E-2", "+2.5", "inf", "-infinity", "NaN", "1e999", "0.1", "123456789012345678901234567890", "4.9e-324", "e5", "1e", "0x1", " 1"] { print!("{:?} ", s.parse::<f64>()); } println!();
+## parse_other
+println!("{:?} {:?} {:?}", "true".parse::<bool>(), "false".parse::<bool>(), "True".parse::<bool>().is_err()); println!("{:?} {:?}", "é".parse::<char>(), "xy".parse::<char>().is_err()); let n: Result<u16, _> = "77".parse(); println!("{:?}", n); let m: i32 = "8".parse().unwrap(); println!("{}", m); println!("{}", " 9 ".trim().parse::<i32>().unwrap() + 1);
+## parse_unwrap_error
+println!("{}", "12".parse::<u8>().unwrap()); println!("{}", "1x".parse::<u8>().unwrap());
+## parse_expect_error
+println!("{}", "x".parse::<f64>().expect("a decimal"));
+## vector_ends
+let mut v = vec![1, 2, 3]; println!("{:?} {:?}", v.first(), v.last()); println!("{:?}", v.pop()); if let Some(x) = v.first_mut() { *x = 10; } if let Some(x) = v.last_mut() { *x += 5; } println!("{:?}", v); v.clear(); println!("{:?} {:?}", v.first(), v.last()); println!("{:?}", v.pop()); let mut w = vec![String::from("a")]; let s = w.pop(); println!("{:?} {:?}", s, w); let a = [5u8, 6]; println!("{:?} {:?}", a.first(), a[..0].last());
+## vector_get
+let mut v = vec![10, 20, 30, 40]; println!("{:?} {:?}", v.get(1), v.get(4)); println!("{:?} {:?} {:?} {:?}", v.get(1..3), v.get(2..), v.get(..=1), v.get(3..9)); println!("{:?} {:?}", v.get(3..1), v.get(4..)); if let Some(x) = v.get_mut(2) { *x = 0; } if let Some(s) = v.get_mut(..2) { s[0] = 7; } println!("{:?}", v); println!("{}", v.get_mut(9).is_none());
+## vector_binary_search
+let v = [1, 3, 5, 7, 9]; for x in [0, 1, 2, 5, 8, 9, 10] { print!("{:?} ", v.binary_search(&x)); } println!(); let e: Vec<i32> = vec![]; println!("{:?}", e.binary_search(&1)); let mut w = vec!["pear".to_string(), "fig".to_string()]; w.sort(); println!("{:?} {:?}", w.binary_search(&"fig".to_string()), w.binary_search(&"kiwi".to_string())); let mut s = vec![2, 4, 6]; if let Err(i) = s.binary_search(&5) { s.insert(i, 5); } println!("{:?}", s);
+## text_find
+let s = String::from("héllo wörld l"); println!("{:?} {:?} {:?}", s.find('l'), s.find("wö"), s.find('q')); println!("{:?} {:?} {:?}", s.rfind('l'), s.rfind("l"), s.rfind("zz")); println!("{:?} {:?}", s.find(""), s.rfind("")); if let Some(i) = s.find(' ') { println!("{}|{}", &s[..i], &s[i + 1..]); }
+## text_split_once
+println!("{:?} {:?} {:?}", "a=b=c".split_once('='), "a=b=c".rsplit_once('='), "abc".split_once('=')); println!("{:?} {:?}", "k: v".split_once(": "), ":".split_once(':')); let s = String::from("x,y"); if let Some((a, b)) = s.split_once(',') { println!("{} {}", b, a); } fn key(l: &str) -> Option<&str> { let (k, _) = l.split_once(' ')?; Some(k) } println!("{:?} {:?}", key("ab cd"), key("ab"));
+## text_strip
+println!("{:?} {:?} {:?}", "0xff".strip_prefix("0x"), "ff".strip_prefix("0x"), "-5".strip_prefix('-')); println!("{:?} {:?}", "a.rs".strip_suffix(".rs"), "a.rs".strip_suffix('x')); let s = String::from("//note"); if let Some(t) = s.strip_prefix("//") { println!("{} {}", t, t.len()); }
+## text_get
+let s = "aéb"; println!("{:?} {:?} {:?} {:?}", s.get(0..1), s.get(0..2), s.get(1..3), s.get(..9)); println!("{:?} {:?}", s.get(3..), s.get(4..)); println!("{:?}", s.get(1..=2));
+## text_chars_pick
+let s = String::from("añz"); println!("{:?} {:?} {:?} {:?}", s.chars().next(), s.chars().last(), s.chars().nth(1), s.chars().nth(3)); println!("{:?} {:?}", "".chars().next(), "".chars().last()); let c = s.chars().next().unwrap(); println!("{}", c as u32);
+## char_digits
+for c in ['0', '9', 'a', 'F', 'g', ' '] { print!("{:?}/{:?} ", c.to_digit(10), c.to_digit(16)); } println!(); println!("{:?} {:?} {:?}", char::from_digit(7, 10), char::from_digit(11, 16), char::from_digit(10, 10)); println!("{:?} {:?} {:?} {:?}", char::from_u32(65), char::from_u32(0x1F600), char::from_u32(0xD800), char::from_u32(0x110000));
+## checked_integers
+println!("{:?} {:?} {:?}", 5i32.checked_add(6), i32::MAX.checked_add(1), i32::MIN.checked_sub(1)); println!("{:?} {:?} {:?}", 200u8.checked_add(55), 200u8.checked_add(56), 3u8.checked_sub(4)); println!("{:?} {:?} {:?} {:?}", 7i32.checked_mul(6), i64::MAX.checked_mul(2), 7i32.checked_div(0), i32::MIN.checked_div(-1)); println!("{:?} {:?} {:?}", 7u32.checked_rem(4), 7u32.checked_rem(0), i8::MIN.checked_neg());
+## overflowing_integers
+println!("{:?} {:?} {:?}", 5u8.overflowing_add(250), 5u8.overflowing_add(251), 0u8.overflowing_sub(1)); println!("{:?} {:?} {:?}", i32::MAX.overflowing_add(1), i64::MIN.overflowing_sub(1), 100i8.overflowing_mul(3)); let (a, b) = u64::MAX.overflowing_mul(2); println!("{} {}", a, b);
+## saturating_integers
+println!("{} {} {}", 250u8.saturating_add(9), 3u8.saturating_sub(9), 100u8.saturating_mul(3)); println!("{} {} {}", i32::MAX.saturating_add(5), i32::MIN.saturating_sub(5), i32::MIN.saturating_mul(2)); println!("{} {}", (-100i8).saturating_mul(2), 5i64.saturating_sub(-6)); println!("{} {}", i64::MAX.saturating_mul(-2), usize::MAX.saturating_add(1));
+## integer_methods
+println!("{} {} {} {}", 3i32.pow(4), 2u64.pow(40), (-2i64).pow(3), 5u8.pow(0)); println!("{} {} {}", (-5i32).abs(), 5i8.abs(), 0i64.abs()); println!("{} {} {}", 3.min(-4), 3.max(-4), 7u8.min(7)); println!("{} {} {} {}", (-7i32).rem_euclid(3), 7i32.rem_euclid(-3), (-6i32).rem_euclid(3), 7u32.rem_euclid(4)); let a = say(2).max(say(3)); println!("{}", a);
+## integer_pow_overflow
+let n = 10i32; println!("{}", n.pow(9)); println!("{}", n.pow(10));
+## integer_abs_overflow
+let n = i32::MIN; println!("{}", (n + 1).abs()); println!("{}", n.abs());
+## integer_rem_euclid_zero
+let n = 0; println!("{}", 5i32.rem_euclid(n));
+## integer_rem_euclid_overflow
+let n = -1; println!("{}", i32::MIN.rem_euclid(n));
+?# decimal_min_max
+println!("{} {} {}", 1.5f64.max(2.0), 1.5f64.min(2.0), f64::NAN.max(1.0)); let a = 2.0; let b: f64 = 3.0; println!("{} {}", b.max(a), b.min(a));
+## derive_eq
+#[derive(Clone, Copy, Debug, PartialEq, Eq)] struct P { x: i32 } #[derive(PartialEq, Eq, Debug, Clone)] enum E { A(P), B(String) } println!("{} {}", E::A(P { x: 1 }) == E::A(P { x: 1 }), E::B("a".to_string()) == E::A(P { x: 1 }));
+## evaluator
+#[derive(Clone, Copy, Debug)] enum Ins { Push(i64), Add, Mul, Dup, Swap, Jz(usize), Jmp(usize), Halt } fn pop(st: &mut Vec<i64>) -> Result<i64, String> { match st.pop() { Some(n) => Ok(n), None => Err("empty".to_string()) } } fn run(code: &[Ins]) -> Result<i64, String> { let mut st: Vec<i64> = vec![]; let mut pc = 0; let mut left = 1000; while pc < code.len() { left -= 1; if left == 0 { return Err("too long".to_string()); } match code[pc] { Ins::Push(n) => st.push(n), Ins::Add => { let b = pop(&mut st)?; let a = pop(&mut st)?; st.push(a + b); } Ins::Mul => { let (Some(b), Some(a)) = (st.pop(), st.pop()) else { return Err(format!("mul at {}", pc)); }; st.push(a * b); } Ins::Dup => { let a = pop(&mut st)?; st.push(a); st.push(a); } Ins::Swap => { let n = st.len(); if n < 2 { return Err("swap".to_string()); } st.swap(n - 1, n - 2); } Ins::Jz(to) => { if st.pop() == Some(0) { pc = to; continue; } } Ins::Jmp(to) => { pc = to; continue; } Ins::Halt => break } pc += 1; } pop(&mut st) } println!("{:?}", run(&[Ins::Push(2), Ins::Push(3), Ins::Add, Ins::Dup, Ins::Mul])); println!("{:?} {:?} {:?}", run(&[Ins::Add]), run(&[Ins::Push(1), Ins::Mul]), run(&[Ins::Jmp(0)])); println!("{:?} {:?}", run(&[Ins::Swap]), run(&[Ins::Push(0), Ins::Jz(3), Ins::Halt, Ins::Push(9)])); println!("{:?}", run(&[Ins::Push(1), Ins::Push(2), Ins::Swap, Ins::Halt, Ins::Add]));
+## tokenizer
+#[derive(Debug, Clone, PartialEq)] enum T { Num(i64), Name(String), Op(char) } fn scan(s: &str) -> Result<Vec<T>, String> { let b = s.as_bytes(); let mut out = vec![]; let mut i = 0; while i < b.len() { match b[i] { b' ' => i += 1, b'0'..=b'9' => { let from = i; while i < b.len() && matches!(b[i], b'0'..=b'9') { i += 1; } match s[from..i].parse() { Ok(n) => out.push(T::Num(n)), Err(e) => return Err(format!("{}: {}", &s[from..i], e)) } } b'a'..=b'z' | b'_' => { let from = i; while i < b.len() && matches!(b[i], b'a'..=b'z' | b'_' | b'0'..=b'9') { i += 1; } out.push(T::Name(s[from..i].to_string())); } b'+' | b'-' | b'*' | b'(' | b')' => { out.push(T::Op(b[i] as char)); i += 1; } c => return Err(format!("odd byte {} at {}", c, i)) } } Ok(out) } println!("{:?}", scan("12 + ab_3*(7)")); println!("{:?} {:?}", scan("1 $"), scan("99999999999999999999")); println!("{:?}", scan(""));
+## binary_tree_in_vector
+#[derive(Clone, Copy, Debug)] struct N { key: i32, left: Option<usize>, right: Option<usize> } struct Tree { all: Vec<N>, root: Option<usize> } impl Tree { fn add(&mut self, key: i32) -> bool { let new = self.all.len(); let Some(mut at) = self.root else { self.all.push(N { key, left: None, right: None }); self.root = Some(new); return true; }; loop { let n = self.all[at]; if key == n.key { return false; } let next = if key < n.key { n.left } else { n.right }; match next { Some(i) => at = i, None => { if key < n.key { self.all[at].left = Some(new); } else { self.all[at].right = Some(new); } self.all.push(N { key, left: None, right: None }); return true; } } } } fn walk(&self, at: Option<usize>, out: &mut Vec<i32>) { if let Some(i) = at { self.walk(self.all[i].left, out); out.push(self.all[i].key); self.walk(self.all[i].right, out); } } } let mut t = Tree { all: vec![], root: None }; for k in [5, 2, 8, 2, 9, 1] { print!("{} ", t.add(k)); } let mut out = vec![]; t.walk(t.root, &mut out); println!("{:?}", out);
+## state_machine
+#[derive(Clone, Copy, Debug, PartialEq, Eq)] enum St { Start, In { depth: u32 }, Done, Bad } fn step(s: St, c: char) -> St { match (s, c) { (St::Start, '(') => St::In { depth: 1 }, (St::In { depth }, '(') => St::In { depth: depth + 1 }, (St::In { depth: 1 }, ')') => St::Done, (St::In { depth }, ')') => St::In { depth: depth - 1 }, (St::In { .. }, _) => s, _ => St::Bad } } for t in ["(a(b)c)", "((x)", "())", "x", ""] { let mut s = St::Start; for c in t.chars() { s = step(s, c); } print!("{:?} ", s); } println!();
+## enum_assert
+let a = Act::Go(1, 2); assert_eq!(a, Act::Go(1, 2)); assert_ne!(Some(a), None); assert!(matches!(a, Act::Go(..)), "not {:?}", a); assert_eq!(part(1, 0), Err("zero".to_string())); println!("ok"); assert_eq!(half(8), Some(5), "half of {}", 8);
+## enum_assert_values
+assert_eq!(Tok::Word("a".to_string()), Tok::Pair("a".to_string(), vec![1]));
+## tuple_assert_values
+assert_eq!((1, "a", 2.0), (1, "b", 2.0));
+## enum_shared_by_functions
+fn weigh(a: &Act) -> u32 { if let Act::Wait { ms } = a { *ms } else { 1 } } fn total_(v: &[Act]) -> u32 { let mut t = 0; for a in v { t += weigh(a); } t } let v = [Act::Wait { ms: 40 }, Act::Stop, Act::Say('x')]; println!("{} {}", total_(&v), total_(&v[1..])); let mut w = v.to_vec(); w.reverse(); println!("{:?} {}", w.last(), w[2] == v[0]);
+## option_result_nested
+let a: Option<Result<i32, String>> = Some(Err("e".to_string())); match &a { Some(Ok(n)) => println!("{}", n), Some(Err(s)) if s.len() > 3 => println!("long"), Some(Err(s)) => println!("err {}", s), None => println!("none") } let b: Result<Option<i32>, ()> = Ok(None); if let Ok(None) = b { println!("ok none"); } println!("{:?} {:?}", a, b);
+## evaluation_keeps_old_value
+let mut o = Some(1); let n = match o { Some(n) => { o = None; n + 1 } None => 0 }; println!("{} {:?}", n, o); let mut c = Col::Red; let d = { let old = c; c = c.next(); old }; println!("{:?} {:?}", c, d); let mut a = Act::Go(1, 2); a = match a { Act::Go(x, y) => Act::Go(y, x), o => o }; println!("{:?}", a);
+## copy_enum_through_reference
+let v = vec![Col::Red, Col::Blue]; let r = &v[1]; let c = *r; println!("{:?} {}", c, r.name()); fn f(c: &Col) -> Col { *c } println!("{:?} {}", f(&v[0]).next(), *r == Col::Blue); let o = Some(Cp::new(1, 2)); let q = &o; println!("{:?}", q.unwrap().sum());
+## option_as_flag_in_loop
+let mut first: Option<usize> = None; let mut last = None; let w = [0, 3, 0, 5, 0]; for (i, x) in w.iter().enumerate() { if *x > 0 { if first.is_none() { first = Some(i); } last = Some(i); } } match (first, last) { (Some(a), Some(b)) => println!("{} {}", a, b), _ => println!("none") }
+?# match_slices
+fn f(v: &[i32]) -> i32 { match v { [] => 0, [x] => *x, [a, .., b] => a * b } } println!("{} {} {}", f(&[]), f(&[5]), f(&[2, 9, 4])); if let [a, rest @ ..] = &[1, 2, 3][..] { println!("{} {:?}", a, rest); }
+?# enum_constants
+const C: Col = Col::Green; const O: Option<i32> = Some(4); const T: (i32, char) = (1, 'x'); println!("{:?} {:?} {:?}", C, O, T); println!("{}", match Col::Green { C => 1, _ => 2 });
+?! enum_use_variants
+use E::*; #[derive(Debug)] enum E { A, B(i32) } fn main() { let e = B(2); if let B(n) = e { println!("{} {:?}", n, A); } }
+?# enum_other_derives
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)] enum E { A, B(u8) } println!("{} {}", E::A < E::B(0), E::B(3) > E::B(2)); #[derive(Default, Debug)] enum D { #[default] X, #[allow(dead_code)] Y } println!("{:?}", D::default());
+?# enum_mixed_numbers
+#[repr(u8)] #[derive(Clone, Copy)] enum E { A = 200, B } println!("{} {}", E::A as u8, E::B as i32);
+?# option_with_closures
+println!("{:?} {:?}", Some(2).map(|x| x + 1), Some(2).filter(|x| *x > 5)); println!("{}", None.unwrap_or_else(|| 4)); println!("{:?}", "7".parse::<i32>().map_err(|e| e.to_string()));
+?# question_other_error
+fn f(s: &str) -> Result<i32, Box<dyn std::error::Error>> { let n: i32 = s.parse()?; if n > 5 { return Err("big".into()); } Ok(n) } println!("{:?} {}", f("3").unwrap(), f("9").unwrap_err());
+?# result_other_methods
+let a: Result<i32, i32> = Ok(3); println!("{:?} {:?} {:?}", a.or(Err::<i32, u8>(1)), a.and(Ok::<u8, i32>(2)), a.iter().next()); println!("{:?} {:?}", Some(1).zip(Some('a')), Some(Some(3)).flatten()); println!("{:?}", Some(Ok::<i32, i32>(3)).transpose());
+?# integer_more_methods
+println!("{:?} {:?} {:?}", 5i32.checked_pow(20), 5u8.checked_shl(9), 7i32.checked_rem_euclid(-2)); println!("{} {} {}", 7i32.div_euclid(-2), 5i32.signum(), 12u8.count_ones()); println!("{} {} {}", 40u32.leading_zeros(), 8u64.trailing_zeros(), 5.clamp(1, 3)); println!("{}", 3u32.abs_diff(9));
+## enum_beyond_a_byte
+#[derive(Clone, Copy, Debug, PartialEq)] enum Big { N0, N1, N2, N3, N4, N5, N6, N7, N8, N9, N10, N11, N12, N13, N14, N15, N16, N17, N18, N19, N20, N21, N22, N23, N24, N25, N26, N27, N28, N29, N30, N31, N32, N33, N34, N35, N36, N37, N38, N39, N40, N41, N42, N43, N44, N45, N46, N47, N48, N49, N50, N51, N52, N53, N54, N55, N56, N57(i32), N58, N59, N60, N61, N62, N63, N64, N65, N66, N67, N68, N69, N70, N71, N72, N73, N74, N75, N76, N77, N78, N79, N80, N81, N82, N83, N84, N85, N86, N87, N88, N89, N90, N91, N92, N93, N94, N95, N96, N97, N98, N99, N100, N101, N102, N103, N104, N105, N106, N107, N108, N109, N110, N111, N112, N113, N114, N115, N116, N117, N118, N119, N120, N121, N122, N123, N124, N125, N126, N127, N128, N129, N130, N131, N132, N133, N134, N135, N136, N137, N138, N139, N140, N141, N142, N143, N144, N145, N146, N147, N148, N149, N150, N151, N152, N153, N154, N155, N156, N157(i32), N158, N159, N160, N161, N162, N163, N164, N165, N166, N167, N168, N169, N170, N171, N172, N173, N174, N175, N176, N177, N178, N179, N180, N181, N182, N183, N184, N185, N186, N187, N188, N189, N190, N191, N192, N193, N194, N195, N196, N197, N198, N199, N200, N201, N202, N203, N204, N205, N206, N207, N208, N209, N210, N211, N212, N213, N214, N215, N216, N217, N218, N219, N220, N221, N222, N223, N224, N225, N226, N227, N228, N229, N230, N231, N232, N233, N234, N235, N236, N237, N238, N239, N240, N241, N242, N243, N244, N245, N246, N247, N248, N249, N250, N251, N252, N253, N254, N255, N256, N257(i32), N258, N259, N260, N261, N262, N263, N264, N265, N266, N267, N268, N269, N270, N271, N272, N273, N274, N275, N276, N277, N278, N279, N280, N281, N282, N283, N284, N285, N286, N287, N288, N289, N290, N291, N292, N293, N294, N295, N296, N297, N298, N299 } let v = [Big::N0, Big::N1, Big::N255, Big::N256, Big::N257(5), Big::N299, Big::N57(-5)]; for x in v { let n = match x { Big::N0 => 0, Big::N1 => 1, Big::N255 => 255, Big::N256 => 256, Big::N257(n) => 257 + n, Big::N57(n) => n, _ => 9 }; print!("{:?}={} ", x, n); } println!("{} {}", v[0] == v[3], v[1] == Big::N257(5));
+## enum_beyond_a_byte_numbers
+enum Big { N0, N1, N2, N3, N4, N5, N6, N7, N8, N9, N10, N11, N12, N13, N14, N15, N16, N17, N18, N19, N20, N21, N22, N23, N24, N25, N26, N27, N28, N29, N30, N31, N32, N33, N34, N35, N36, N37, N38, N39, N40, N41, N42, N43, N44, N45, N46, N47, N48, N49, N50, N51, N52, N53, N54, N55, N56, N57, N58, N59, N60, N61, N62, N63, N64, N65, N66, N67, N68, N69, N70, N71, N72, N73, N74, N75, N76, N77, N78, N79, N80, N81, N82, N83, N84, N85, N86, N87, N88, N89, N90, N91, N92, N93, N94, N95, N96, N97, N98, N99, N100, N101, N102, N103, N104, N105, N106, N107, N108, N109, N110, N111, N112, N113, N114, N115, N116, N117, N118, N119, N120, N121, N122, N123, N124, N125, N126, N127, N128, N129, N130, N131, N132, N133, N134, N135, N136, N137, N138, N139, N140, N141, N142, N143, N144, N145, N146, N147, N148, N149, N150, N151, N152, N153, N154, N155, N156, N157, N158, N159, N160, N161, N162, N163, N164, N165, N166, N167, N168, N169, N170, N171, N172, N173, N174, N175, N176, N177, N178, N179, N180, N181, N182, N183, N184, N185, N186, N187, N188, N189, N190, N191, N192, N193, N194, N195, N196, N197, N198, N199, N200, N201, N202, N203, N204, N205, N206, N207, N208, N209, N210, N211, N212, N213, N214, N215, N216, N217, N218, N219, N220, N221, N222, N223, N224, N225, N226, N227, N228, N229, N230, N231, N232, N233, N234, N235, N236, N237, N238, N239, N240, N241, N242, N243, N244, N245, N246, N247, N248, N249, N250, N251, N252, N253, N254, N255, N256, N257, N258, N259, N260, N261, N262, N263, N264, N265, N266, N267, N268, N269, N270, N271, N272, N273, N274, N275, N276, N277, N278, N279, N280, N281, N282, N283, N284, N285, N286, N287, N288, N289, N290, N291, N292, N293, N294, N295, N296, N297, N298, N299 } println!("{} {} {}", Big::N256 as i32, Big::N299 as u8, Big::N0 as u16);
+?! error_type_by_use
+use std::num::ParseIntError; fn f(s: &str) -> Result<i32, ParseIntError> { s.parse() } fn main() { println!("{:?}", f("4")); }
+#! guard_always_true_on_text
+fn f(r: &str) -> i32 { match r { "b" if true => 1, "a" => 2, _ => 3 } } fn main() { println!("{} {} {}", f("a"), f("b"), f("c")); }
+#! guard_always_true_on_enum
+enum Msg { Num, Text } fn f(m: &Msg) -> i32 { match m { Msg::Text if false => 0, Msg::Num | _ if true => 1, _ => 2 } } fn main() { println!("{} {}", f(&Msg::Num), f(&Msg::Text)); }
+## let_mutable_name_of_whole
+let mut n @ Some(4) = Some(4) else { return }; n = None; println!("{:?}", n); let mut t @ (a, b) = (1, 2); t.0 = 5; println!("{:?} {a} {b}", t);
+?! static_text_in_option_changed_by_reference
+struct S { name: Option<&'static str> } fn main() { let mut s = S { name: Some("a") }; if let Some(x) = &mut s.name { *x = "b"; } let r = &mut s.name; println!("{:?}", r); *r = None; println!("{:?}", s.name); }
+?! tuple_with_text_changed_by_pattern
+fn main() { let mut t = ("a", 1); if let (_, n) = &mut t { *n = 4; } println!("{:?}", t); }
+## let_else_after_parentheses
+let (a, b) = (true, false); let true = (a || b) else { return }; let false = (a && b) else { return }; println!("{a} {b}");
+#! value_reads_its_place_by_reference
+#[derive(Debug)] struct V { a: i32, b: i32, c: i32 } fn f(t: &mut (i32, i32)) { let (x, y) = t; *t = (*y, *x); } fn main() { let mut v = V { a: 7, b: 8, c: 9 }; let x = &v.a; v = V { a: 0, b: 1, c: *x }; println!("{:?}", v); let mut t = (1, 2); f(&mut t); println!("{:?}", t); let mut w = [1, 2, 3]; let y = &w[0]; w = [7, *y, *y]; println!("{:?}", w); }
+#! value_reads_its_place_by_pattern
+#[derive(Debug)] enum E { A(i32, i32), B } fn main() { let mut e = E::A(1, 2); if let E::A(x, y) = &e { e = E::A(*y, *x); } println!("{:?}", e); let mut o = Some((1, 2)); if let Some((x, y)) = &o { o = Some((*y, *x)); } println!("{:?}", o); e = E::B; println!("{:?}", e); }
+## reference_to_unit_taken_again
+let mut n = &(); n = &(); println!("{:?}", n);

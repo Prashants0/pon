@@ -1,0 +1,90 @@
+// `static` items.
+ok | static N: i32 = 3;\Nfn main() { println!("{} {}", N, N + 1); let x = N; println!("{x}"); }
+ok | static N: [i32; 3] = [1, 2, 3];\Nfn main() { for i in 0..3 { print!("{} ", N[i]); } println!("{:?} {}", N, N.len()); let s: i32 = N.iter().sum(); println!("{s}"); for x in &N { println!("{x}"); } for x in N { println!("{x}"); } }
+ok | static S: &str = "abc";\Nfn main() { println!("{} {}", S, S.len()); let t: &'static str = S; println!("{t}"); }
+ok | static L: &[&str] = &["a", "b"];\Nfn main() { println!("{:?} {}", L, L[1]); for x in L { println!("{x}"); } }
+ok | struct P { x: i32, y: i32 }\Nstatic Q: P = P { x: 1, y: 2 };\Nfn f() -> &'static P { &Q }\Nfn main() { println!("{} {}", Q.x, f().y); let r = &Q.y; println!("{r}"); }
+move-out-of-reference | struct P { x: i32, y: i32 }\Nstatic Q: P = P { x: 1, y: 2 };\Nfn main() { let p = Q; println!("{}", p.x); }
+ok | #[derive(Clone, Copy)] struct P { x: i32, y: i32 }\Nstatic Q: P = P { x: 1, y: 2 };\Nfn main() { let mut p = Q; p.x = 9; println!("{} {}", p.x, Q.x); }
+immutable-reference | static N: i32 = 3;\Nfn main() { N = 4; }
+immutable-reference | static N: i32 = 3;\Nfn main() { N += 4; }
+immutable-reference | static N: [i32; 2] = [3, 4];\Nfn main() { N[0] = 4; }
+immutable-reference | static N: [i32; 2] = [3, 4];\Nfn main() { let r = &mut N; r[0] = 3; }
+immutable-reference | static N: [i32; 2] = [3, 4];\Nfn main() { N.sort(); }
+immutable-reference | struct P { x: i32 } static N: P = P { x: 1 };\Nfn main() { N.x = 4; }
+ok | struct P { x: i32 } impl P { fn f(&mut self) {} fn g(&self) -> i32 { self.x } fn h(self) {} } static N: P = P { x: 1 };\Nfn main() { println!("{}", N.g()); }
+immutable-reference | struct P { x: i32 } impl P { fn f(&mut self) {} fn g(&self) -> i32 { self.x } fn h(self) {} } static N: P = P { x: 1 };\Nfn main() { N.f() }
+move-out-of-reference | struct P { x: i32 } impl P { fn f(&mut self) {} fn g(&self) -> i32 { self.x } fn h(self) {} } static N: P = P { x: 1 };\Nfn main() { N.h() }
+reserved-name | static N: i32 = 3;\Nfn main() { match 3 { N => println!("a"), _ => println!("b") } }
+reserved-name | static N: i32 = 3;\Nfn main() { let N = 4; }
+reserved-name | static N: i32 = 3;\Nfn f(N: i32) {}\Nfn main() { }
+ok | static A: i32 = 3; static B: i32 = A + 1; const C: i32 = 5; static D: i32 = C * 2;\Nfn main() { println!("{} {}", B, D); }
+ok | static A: i32 = 3; const C: i32 = A;\Nfn main() { println!("{}", C); }
+ok | static A: i32 = 3; const C: &i32 = &A;\Nfn main() { println!("{}", C); }
+ok | static A: i32 = 3; static C: &i32 = &A;\Nfn main() { println!("{}", C); }
+ok | static A: i32 = 3; const fn f() -> i32 { A }\Nfn main() { println!("{}", f()); }
+ok | static A: usize = 3;\Nfn main() { let x = [0; A]; }
+ok | static A: [i32; 3] = [1, 2, 3];\Nfn g(i: usize) -> &'static i32 { &A[i] }\Nfn h() -> &'static [i32] { &A[1..] }\Nfn k() -> std::slice::Iter<'static, i32> { A.iter() }\Nfn main() { println!("{} {:?} {}", g(2), h(), k().count()); }
+ok | const A: [i32; 3] = [1, 2, 3];\Nfn g(i: usize) -> &'static i32 { &A[i] }\Nfn main() { println!("{}", g(2)); }
+missing-trait | use std::cell::Cell; static A: Cell<i32> = Cell::new(3);\Nfn main() { println!("{}", A.get()); }
+missing-trait | use std::cell::Cell; static A: Option<&'static Cell<i32>> = None;\Nfn main() { println!("{}", A.is_none()); }
+missing-trait | use std::rc::Rc; static A: Option<&'static Rc<i32>> = None;\Nfn main() { println!("{}", A.is_none()); }
+missing-trait | trait T {} static A: Option<&'static dyn T> = None;\Nfn main() { println!("{}", A.is_none()); }
+rust unsupported | static A: String = String::new();\Nfn main() { println!("[{}]", A); }
+rust unsupported | static A: Vec<i32> = Vec::new();\Nfn main() { println!("[{}]", A.len()); }
+unsupported | struct S; impl S { static A: i32 = 3; }\Nfn main() { }
+syntax | static A: i32;\Nfn main() { }
+missing-type | static A = 3;\Nfn main() { }
+rust unsupported | static mut A: i32 = 3;\Nfn main() { }
+not-constant | static A: i32 = f(); fn f() -> i32 { 3 }\Nfn main() { }
+ok | static A: i32 = f(); const fn f() -> i32 { 3 }\Nfn main() { println!("{A}"); }
+ok | static T: [u8; 256] = make(); const fn make() -> [u8; 256] { let mut t = [0; 256]; let mut i = 0; while i < 256 { t[i] = (i * 7 % 256) as u8; i += 1; } t }\Nfn main() { let mut s = 0u32; for i in 0..1000usize { s = s * 3 % 1009 + T[i % 256] as u32; } println!("{s} {}", T[255]); }
+ok | fn main() {\N    static A: i32 = 3;\N    println!("{A}");\N}
+ok | fn f() -> &'static str {\N    static A: &str = "x";\N    A\N}\Nfn main() { println!("{}", f()); }
+ok | pub static A: i32 = 3;\Nfn main() { println!("{A}"); }
+constant-overflow | static A: i32 = 1 / 0;\Nfn main() { }
+recursive-constant | static A: i32 = B; static B: i32 = A;\Nfn main() { }
+ok | #[derive(Debug)] enum E { A, B(i32), C { s: &'static str } } static L: [E; 3] = [E::A, E::B(3), E::C { s: "q" }];\Nfn main() { println!("{:?}", L); for e in L.iter() { match e { E::A => println!("a"), E::B(n) => println!("{n}"), E::C { s } => println!("{s}") } } match L[1] { E::B(n) => println!("{n}"), _ => {} } }
+ok | #[derive(Debug)] enum E { A, B(i32) } static X: E = E::B(4);\Nfn main() { match X { E::B(n) => println!("{n}"), E::A => {} } if let E::B(n) = &X { println!("{n}"); } match &X { x => println!("{:?}", x) } }
+ok | #[derive(Debug, PartialEq)] struct P(i32, f64); static X: P = P(1, 2.5);\Nfn main() { println!("{} {:?}", X == P(1, 2.5), X); let P(a, b) = X; println!("{a} {b}"); let P(c, _) = &X; println!("{c}"); }
+ok | static X: Option<i32> = Some(3);\Nfn main() { println!("{}", X.unwrap()); if let Some(n) = X { println!("{n}"); } println!("{:?}", X.map(|x| x + 1)); }
+move-out-of-reference | #[derive(Debug)] struct Q(i32); static X: Option<Q> = Some(Q(3));\Nfn main() { println!("{:?}", X.unwrap()); }
+ok | #[derive(Debug)] struct Q(i32); static X: Option<Q> = Some(Q(3));\Nfn main() { println!("{:?}", X.as_ref().unwrap()); }
+ok | static M: [[i32; 2]; 2] = [[1, 2], [3, 4]];\Nfn main() { println!("{} {:?}", M[1][0], M[0]); let c = |i: usize| M[i][i]; println!("{} {}", c(0), c(1)); }
+ok | static N: i32 = 3;\Nfn main() { let f = move || N + 1; println!("{}", f()); let r = &N; let q = *r; println!("{q}"); }
+duplicate-name | static N: usize = 3;\Nfn N() {}\Nfn main() { }
+rust unsupported | static A: i32 = 3;\Nfn main() { println!("{}", std::ptr::eq(&A, &A)); }
+ok | static NAMES: [&str; 3] = ["x", "y", "z"];\Nfn name(i: usize) -> &'static str { NAMES[i] }\Nfn main() { println!("{}", name(1)); println!("{}", NAMES.join("-")); println!("{:?}", NAMES.iter().position(|n| *n == "z")); println!("{}", NAMES.contains(&"y")); }
+ok | static F: f64 = 2.5; static C: char = 'x'; static B: bool = true; static U: () = ();\Nfn main() { println!("{} {} {} {:?} {}", F * 2.0, C, !B, U, F.sqrt()); }
+ok | static F32: f32 = 2.5; static BIG: u128 = (1u128 << 100) + 7; static NEG: i128 = -(1i128 << 99) - 3;\Nfn main() { println!("{} {} {} {}", F32 * 2.0, BIG, NEG, BIG + 1); }
+ok | static A: i32 = 3;\Nfn f<T: Copy>(x: &'static T) -> T { *x }\Nfn main() { println!("{}", f(&A)); let v: Vec<&'static i32> = vec![&A, &A]; println!("{:?}", v); }
+ok | trait Sh { fn a(&self) -> i32; } struct K(i32); impl Sh for K { fn a(&self) -> i32 { self.0 } } static A: K = K(3);\Nfn g() -> &'static dyn Sh { &A }\Nfn main() { println!("{}", g().a()); }
+rust unsupported | struct D(i32); impl Drop for D { fn drop(&mut self) { println!("drop"); } } static A: D = D(3);\Nfn main() { println!("{}", A.0); }
+syntax | static _A: i32 = 3; static _: i32 = 4;\Nfn main() { }
+reserved-name | static x: i32 = 3;\Nfn main() { println!("{x}"); let y = x; let c = { let x = 5; x }; println!("{}", c + y); }
+ok | fn main() {\N    static A: i32 = 3;\N    static B: [i32; 2] = [A, A + 1];\N    fn g() -> i32 { 1 }\N    println!("{A} {:?} {}", B, g());\N}
+ok | fn f(i: usize) -> char {\N    // digits\N    static D: &[u8; 16] = b"0123456789abcdef";\N    D[i] as char\N}\Nfn main() { println!("{}{}", f(3), f(12)); }
+immutable-reference | static N: i32 = 3;\Nfn main() { let r = &mut N; }
+immutable-reference | static N: Option<i32> = Some(3);\Nfn main() { N.take(); }
+immutable-reference | static N: [[i32; 2]; 2] = [[3, 4], [5, 6]];\Nfn main() { N[0][1] = 4; }
+immutable-reference | static N: [[i32; 2]; 2] = [[3, 4], [5, 6]];\Nfn main() { N[0].swap(0, 1); }
+ok | static N: [i32; 2] = [3, 4];\Nfn main() { let [a, b] = N; let [ref c, _] = N; println!("{a} {b} {c}"); for x in N.iter().rev() { println!("{x}"); } println!("{:?} {:?}", N.map(|x| x * 2), N.to_vec()); }
+immutable-reference | static N: (i32, &str) = (3, "x");\Nfn main() { let (a, b) = N; println!("{a} {b} {}", N.1); N.0 = 4; }
+ok | #[derive(Clone, Debug)] struct P { v: i32 } static N: P = P { v: 3 };\Nfn main() { let mut p = N.clone(); p.v += 1; println!("{:?} {:?}", p, N); }
+move-out-of-reference | struct P { v: i32 } static N: P = P { v: 3 };\Nfn f() -> P { N }\Nfn main() { }
+move-out-of-array | struct P { v: i32 } static N: [P; 1] = [P { v: 3 }];\Nfn main() { let p = N[0]; }
+rust unsupported | static TABLE: [fn(i32) -> i32; 2] = [a, b]; fn a(x: i32) -> i32 { x } fn b(x: i32) -> i32 { x + 1 }\Nfn main() { println!("{}", TABLE[1](3)); }
+rust unsupported | static mut A: i32 = 3;\Nfn main() { unsafe { A = 4; } }
+ok | #[allow(dead_code)]\Nstatic A: i32 = 3;\N/// doc\Nstatic B: i32 = 4;\Nfn main() { println!("{}", A + B); }
+ok | struct W<T: 'static>(&'static T); static A: i32 = 3; static B: W<i32> = W(&A);\Nfn main() { println!("{}", B.0); }
+ok | static A: [u64; 4] = [1 << 40, 2, 3, 4];\Nfn main() { let mut s = 0u64; let mut i = 0; while i < A.len() { s += A[i]; i += 1; } println!("{}", s); println!("{}", A.iter().max().unwrap()); }
+ok | static A: [i32; 3] = [1, 2, 3];\Nfn f(i: usize) -> i32 { A[i] }\Nfn main() { println!("{}", f(3)); }
+immutable-reference | fn f() -> &'static i32 { &3 }\Nfn main() { *f() = 4; }
+immutable-reference | fn f() -> &'static i32 { &3 }\Nfn main() { *f() += 4; }
+immutable-reference | fn f() -> &'static [i32; 2] { &[3, 4] }\Nfn main() { f()[0] = 4; }
+immutable-reference | struct P { x: i32 } fn f() -> &'static P { &P { x: 1 } }\Nfn main() { f().x = 4; }
+move-out-of-reference | struct P { x: i32 } fn f() -> &'static P { &P { x: 1 } }\Nfn main() { let p = *f(); }
+immutable-reference | struct P { x: i32 } impl P { fn g(&mut self) {} } fn f() -> &'static P { &P { x: 1 } }\Nfn main() { f().g(); }
+move-out-of-reference | struct P { x: i32 } impl P { fn g(self) {} } fn f() -> &'static P { &P { x: 1 } }\Nfn main() { f().g(); }
+immutable-reference | fn f() -> &'static [i32; 2] { &[3, 4] }\Nfn main() { f().sort(); let r = &mut f()[1]; }
+immutable-reference | struct S { v: Vec<i32> } fn f(s: &S) -> &S { s }\Nfn main() { let s = S { v: vec![] }; f(&s).v.push(3); let w = f(&s).v; }

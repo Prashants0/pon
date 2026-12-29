@@ -1,0 +1,57 @@
+// Borrows, moves and patterns of choices, with the declarations of `choice_prelude.txt`. See `borrows.txt`.
+borrow-conflict | let mut v = vec![1, 2]; let f = v.first(); v.push(3); println!("{:?}", f);
+ok | let mut v = vec![1, 2]; let f = v.first().copied(); v.push(3); println!("{:?}", f);
+ok | let mut v = vec![s("a")]; let f = v.get(0).cloned(); v.clear(); println!("{:?}", f);
+borrow-conflict | let mut v = vec![s("a")]; let f = v.get(0).unwrap(); v.clear(); println!("{:?}", f);
+borrow-conflict | let mut v = vec![1]; if let Some(x) = v.get_mut(0) { *x = v.len() as i32; }
+ok | let mut v = vec![1]; if let Some(x) = v.first() { v.push(*x); }
+ok | let mut v = vec![1]; if let Some(&x) = v.first() { v.push(x); } println!("{:?}", v);
+borrow-conflict | let mut v = vec![1]; let a = v.get_mut(0); let b = v.get_mut(0); println!("{:?} {:?}", a, b);
+borrowed-too-short | let f; { let t = s("a=b"); f = t.split_once('='); } println!("{:?}", f);
+borrow-conflict | let mut t = s("a=b"); let (x, y) = t.split_once('=').unwrap(); t.push('c'); println!("{x}");
+ok | let mut t = s("a=b"); let (x, y) = t.split_once('=').unwrap(); println!("{x} {y}"); t.push('c'); println!("{t}");
+assign-while-borrowed | let mut o = Some(s("a")); let r = o.as_ref(); o = None; println!("{:?}", r);
+ok | let mut o = Some(s("a")); let r = o.as_mut().unwrap(); r.push('b'); println!("{:?}", o);
+use-after-move | let o = Some(s("a")); let t = o.unwrap(); println!("{:?}", o);
+ok | let o = Some(5); let t = o.unwrap(); println!("{:?}", o);
+move-out-of-reference | let o = Some(s("a")); let r = &o; let t = r.unwrap();
+ok | let o = Some(s("a")); let r = &o; let t = r.clone().unwrap(); println!("{t}");
+move-out-of-array | let v = vec![Some(s("a"))]; let t = v[0].unwrap();
+missing-mut | let o = Some(s("a")); o.take();
+borrow-conflict | let mut a = p(); let r = &a.next; a.next.take(); println!("{:?}", r);
+assign-while-borrowed | let mut o = Some(s("a")); let r = o.insert(s("b")); o = None; r.push('c');
+ok | let mut o = Some(1); let old = o.replace(o.unwrap() + 1); println!("{:?} {:?}", old, o);
+borrow-conflict | let mut o = Some(1); let x = o.insert(2); println!("{}", o.unwrap() + *x);
+ok | let d = s("d"); let v: Vec<String> = vec![]; let r = v.first().unwrap_or(&d); println!("{r}"); drop(d);
+borrow-conflict | let d = s("d"); let v: Vec<String> = vec![]; let r = v.first().unwrap_or(&d); drop(d); println!("{r}");
+borrowed-too-short | let v = vec![s("a")]; let r = v.first().unwrap_or(&s("tmp")); println!("{r}");
+ok | let v = vec![s("a")]; println!("{}", v.first().unwrap_or(&s("tmp")));
+ok | let a = p(); let n = a.next.unwrap(); println!("{} {}", a.name, n);
+use-after-move | let a = p(); let n = a.next.unwrap(); println!("{:?}", a);
+ok | let mut v = vec![1, 2]; let x = v.pop().unwrap() + v.pop().unwrap(); println!("{x} {:?}", v);
+borrow-conflict | let mut v = vec![s("a")]; let x = v.last_mut().unwrap(); let y = v.pop(); x.push('b');
+ok | let t = s("5"); let n: i32 = t.parse().unwrap(); drop(t); println!("{n}");
+borrow-conflict | let t = s("ab"); let c = t.strip_prefix("a").unwrap_or(&t); drop(t); println!("{c}");
+ok | let mut a = p(); if let Some(x) = &mut a.next { x.push('1'); a.n = 2; x.push('2'); } println!("{:?}", a);
+assign-while-borrowed | let mut a = p(); if let Some(x) = &mut a.next { a.next = None; x.push('2'); }
+ok | let mut a = p(); while let Some(x) = a.next.take() { if x.len() < 4 { a.next = Some(x + "+"); } } println!("{:?}", a);
+use-after-move | let o = os(true); let t = o.or(Some(s("b"))); println!("{:?} {:?}", o, t);
+borrowed-too-short | let o: Option<&String>; { let x = s("a"); o = Some(&x); } println!("{:?}", o);
+use-after-move | let e = "x".parse::<i32>(); let f = e; println!("{:?}", e);
+ok | let e = "5".parse::<i32>().ok(); let f = e; println!("{:?} {:?}", e, f);
+not-printable | let v = vec![N { a: 1 }]; println!("{:?}", v.first());
+bad-operator | let v = vec![N { a: 1 }]; println!("{}", v.first() == v.last());
+not-printable | let v = vec![N { a: 1 }]; let r = &v[0]; println!("{:?}", r);
+not-printable | let v = vec![N { a: 1 }]; let t = (&v[0], 1); println!("{:?}", t);
+not-printable | let v = vec![N { a: 1 }]; let r: Result<i32, &N> = Err(&v[0]); println!("{}", r.unwrap());
+not-printable | let v = vec![N { a: 1 }]; let r: Result<i32, &N> = Err(&v[0]); println!("{:?}", r);
+bad-operator | let v = vec![N { a: 1 }]; assert_eq!(v.first(), None);
+ok | let mut v = vec![D { a: "x".to_string() }]; println!("{:?}", v.first_mut()); println!("{:?}", v.get_mut(4));
+ok | let mut o = Some(D { a: "x".to_string() }); let r: Result<&mut D, i32> = o.as_mut().ok_or(4); println!("{:?}", r);
+ok | let mut v = vec![1, 2]; let mut w = vec![1]; println!("{}", v.first_mut() == w.first_mut());
+ok | let mut v = vec![D { a: "x".to_string() }]; let r = v.first_mut().unwrap(); println!("{:?}", r); let t = (r, 5); println!("{:?}", t);
+ok | let v = vec![N { a: 1 }]; let o = v.first(); let c = o.clone(); println!("{}", c.unwrap().a + o.unwrap().a);
+not-clone | let mut v = vec![D { a: "x".to_string() }]; let o = v.first_mut(); let c = o.clone();
+ok | let mut v = vec![D { a: "x".to_string() }]; let r: Result<i32, &mut D> = Err(&mut v[0]); r.unwrap();
+not-printable | let a = [N { a: 1 }]; let r: Result<i32, &[N]> = Err(&a[..]); r.unwrap();
+ok | let mut a = [1, 2]; println!("{:?}", a.get_mut(..)); let r: Option<&mut [i32]> = a.get_mut(1..); println!("{:?}", r);

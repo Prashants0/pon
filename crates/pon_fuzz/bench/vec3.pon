@@ -1,0 +1,67 @@
+// Rays against spheres: small Copy structs passed and returned by value.
+#[derive(Clone, Copy)]
+struct Vec3 { x: f64, y: f64, z: f64 }
+
+impl Vec3 {
+    fn new(x: f64, y: f64, z: f64) -> Vec3 { Vec3 { x, y, z } }
+    fn add(self, o: Vec3) -> Vec3 { Vec3::new(self.x + o.x, self.y + o.y, self.z + o.z) }
+    fn sub(self, o: Vec3) -> Vec3 { Vec3::new(self.x - o.x, self.y - o.y, self.z - o.z) }
+    fn scale(self, k: f64) -> Vec3 { Vec3::new(self.x * k, self.y * k, self.z * k) }
+    fn dot(self, o: Vec3) -> f64 { self.x * o.x + self.y * o.y + self.z * o.z }
+    fn unit(self) -> Vec3 { self.scale(1.0 / self.dot(self).sqrt()) }
+}
+
+#[derive(Clone, Copy)]
+struct Sphere { center: Vec3, radius: f64 }
+
+impl Sphere {
+    // Distance along the ray, or -1.
+    fn hit(&self, from: Vec3, dir: Vec3) -> f64 {
+        let oc = from.sub(self.center);
+        let b = oc.dot(dir);
+        let d = b * b - oc.dot(oc) + self.radius * self.radius;
+        if d < 0.0 { -1.0 } else { -b - d.sqrt() }
+    }
+}
+
+fn shade(world: &[Sphere], from: Vec3, dir: Vec3, depth: u32) -> f64 {
+    let mut best = 1e30;
+    let mut which = world.len();
+    for i in 0..world.len() {
+        let t = world[i].hit(from, dir);
+        if t > 1e-6 && t < best {
+            best = t;
+            which = i;
+        }
+    }
+    if which == world.len() {
+        return 0.5 + 0.5 * dir.y;
+    }
+    let p = from.add(dir.scale(best));
+    let n = p.sub(world[which].center).unit();
+    let light = n.dot(Vec3::new(0.57735, 0.57735, -0.57735));
+    let own = if light > 0.0 { light } else { 0.0 };
+    if depth == 0 {
+        return own;
+    }
+    let bounce = dir.sub(n.scale(2.0 * dir.dot(n)));
+    0.7 * own + 0.3 * shade(world, p, bounce, depth - 1)
+}
+
+fn main() {
+    let world = [
+        Sphere { center: Vec3::new(0.0, 0.0, 5.0), radius: 1.0 },
+        Sphere { center: Vec3::new(1.5, 0.5, 4.0), radius: 0.7 },
+        Sphere { center: Vec3::new(-1.5, -0.3, 4.5), radius: 0.8 },
+        Sphere { center: Vec3::new(0.0, -101.0, 5.0), radius: 100.0 },
+    ];
+    let size = 1200;
+    let mut sum = 0.0;
+    for row in 0..size {
+        for col in 0..size {
+            let dir = Vec3::new(col as f64 / size as f64 - 0.5, 0.5 - row as f64 / size as f64, 1.0).unit();
+            sum += shade(&world, Vec3::new(0.0, 0.0, 0.0), dir, 4);
+        }
+    }
+    println!("{:.9}", sum);
+}

@@ -1,0 +1,4 @@
+#[derive(Clone, Debug, PartialEq)] struct P { x: i32, s: String, v: Vec<i32> }
+impl P { fn name(&self) -> &str { &self.s } fn list(&mut self) -> &mut Vec<i32> { &mut self.v } fn or<'a>(&self, o: &'a str) -> &'a str { o } fn len(&self) -> usize { self.s.len() } }
+fn mk() -> String { String::new() } fn mkp() -> P { P { x: 1, s: mk(), v: vec![1] } }
+fn id(a: &i32) -> &i32 { a } fn idm(a: &mut i32) -> &mut i32 { a } fn eat(s: String) {} fn add(a: &mut i32, b: i32) -> i32 { *a + b } fn part(s: &str) -> &str { s } fn two<'a>(a: &'a str, b: &'a str) -> &'a str { a }

@@ -1,0 +1,13 @@
+[workspace]
+resolver = "3"
+members = ["crates/pon_ir", "crates/pon_front", "crates/pon_codegen", "crates/pon_link", "crates/pon", "crates/pon_fuzz", "crates/pon_ssa", "crates/pon_opt", "crates/pon_emit"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+
+[profile.release]
+opt-level = 3
+codegen-units = 1
+lto = "thin"
+panic = "abort"

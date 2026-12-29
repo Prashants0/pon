@@ -1,0 +1,119 @@
+// Lifetimes that are left out, in results and bounds, and bounds that hold for nothing.
+ok | fn main() { let a = [1, 2]; let l: Vec<&i32> = a.iter().collect(); for (i, &x) in l.into_iter().enumerate() { println!("{i}{x}"); } }
+ok | fn main() { let a = [1, 2]; let l: Vec<&i32> = a.iter().collect(); for (i, x) in l.into_iter().enumerate() { println!("{i}{x}"); } }
+ok | fn main() { let a = [1, 2]; let l: Vec<&i32> = a.iter().collect(); for &x in l.into_iter() { println!("{x}"); } }
+ok | fn main() { let a = [1, 2]; for (i, &x) in a.iter().enumerate() { println!("{i}{x}"); } }
+ok | fn main() { let a = [1, 2]; let l: Vec<&i32> = a.iter().collect(); for &x in l { println!("{x}"); } }
+ok | fn main() { let l: Vec<&(i32, i32)> = vec![&(1, 2)]; for (i, &(x, y)) in l.into_iter().enumerate() { println!("{i}{x}{y}"); } }
+ok | use std::ops::Index; struct G { v: Vec<String> } impl Index<usize> for G { type Output = String; fn index(&self, i: usize) -> &String { &self.v[i] } } fn main() { let mut g = G { v: vec!["a".into()] }; let s = &g[0]; println!("{}", s); println!("{} {}", &g[1], g[1].len()); g.v.push("b".into()); }
+ok | use std::ops::Index; struct G { v: Vec<String> } impl Index<usize> for G { type Output = String; fn index(&self, i: usize) -> &String { &self.v[i] } } fn main() { let g = G { v: vec!["a".into()] }; println!("{}", g[1].len()); }
+ok | use std::ops::Index; struct G { v: Vec<String> } impl Index<usize> for G { type Output = String; fn index(&self, i: usize) -> &String { &self.v[i] } } fn main() { let g = G { v: vec!["a".into()] }; let x = &g[1]; println!("{x}"); }
+unknown-type | fn main() { let v = "1 2".split(' ').map(str::parse::<T>).collect::<Vec<_>>(); }
+unknown-type | fn main() { let v = "1 2".split(' ').map(|s| s.parse::<T>()).count(); }
+unknown-type | fn main() { let v = Vec::<T>::new(); }
+unknown-type | fn f<T>() {} fn main() { f::<Q>(); let g = f::<Q>; }
+unknown-type | fn main() { let f = <Q>::new; let x = Some::<Q>; }
+wrong-count | fn main() { let f = str::len::<Q>; }
+type-mismatch | fn main() { let f = String::from::<Q>; }
+wrong-count | fn main() { let f = i32::pow::<Q>; }
+wrong-count | fn main() { let f = str::trim::<Q>; }
+unknown-type | fn main() { let f = str::parse::<Q, Q>; }
+missing-lifetime | struct H<'a> { s: &'a str } impl H<'_> { fn near(self) -> &str { self.s } } fn main() { }
+missing-lifetime | struct H<'a> { s: &'a str } impl<'a> H<'a> { fn near(self) -> &str { self.s } } fn main() { }
+ok | struct H<'a> { s: &'a str } impl<'a> H<'a> { fn near(self, t: &str) -> &str { t } } fn main() { }
+rust missing-lifetime | struct H<'a> { s: &'a str } impl<'a> H<'a> { fn near(self, t: H<'a>) -> &str { t.s } } fn main() { }
+missing-lifetime | struct H<'a> { s: &'a str } impl<'a> H<'a> { fn near(t: Self) -> &str { t.s } } fn main() { }
+missing-lifetime | struct H<'a> { s: &'a str } impl<'a> H<'a> { fn near(t: Self) -> H { t } } fn main() { }
+missing-lifetime | struct H<'a> { s: &'a str } impl<'a> H<'a> { fn near(self) -> H { self } } fn main() { }
+missing-lifetime | struct H<'a> { s: &'a str } impl H<'_> { fn near(self) -> H<'_> { self } } fn main() { }
+rust missing-lifetime | struct H<'a> { s: &'a str } impl<'a> H<'a> { fn near(t: H<'a>) -> &str { t.s } } fn main() { }
+ok | struct H<'a> { s: &'a str } fn near<'a>(t: H<'a>) -> &str { t.s } fn main() { }
+ok | struct H<'a> { s: &'a str } fn near(t: H) -> &str { t.s } fn main() { }
+missing-lifetime | trait K { fn near(self) -> &str; } fn main() { }
+missing-lifetime | trait K { fn near(t: Self) -> &str; } fn main() { }
+wrong-signature | impl<'a> K for &'a str { fn near(self) -> &str { self } } trait K { fn near(&self) -> &str; } fn main() { }
+missing-trait | fn f<F>(g: F) where i32: Fn() -> F {} fn main() {}
+missing-trait | fn f() where i32: Iterator {} fn main() {}
+ok | fn f() where i32: Copy {} fn main() {}
+missing-trait | fn f() where String: Copy {} fn main() {}
+ok | fn f<T>() where Vec<i32>: PartialEq<T> {} fn main() {}
+ok | fn f<T>() where Vec<T>: Copy {} fn main() {}
+ok | fn f<T>() where i32: From<T> {} fn main() {}
+missing-trait | struct Q; fn f<T>(t: T) where Q: Clone {} fn main() {}
+missing-trait | struct Q; struct R<T>(T) where Q: Clone; fn main() {}
+missing-trait | struct Q; trait R where Q: Clone {} fn main() {}
+missing-trait | struct Q; trait R {} impl R for Q where Q: Clone {} fn main() {}
+missing-trait | struct Q; struct W<T>(T); impl<T> W<T> where Q: Clone { fn a() {} } fn main() {}
+missing-trait | fn f<T: Iterator>() where T::Item: Copy, <std::vec::IntoIter<String> as Iterator>::Item: Copy {} fn main() {}
+rust missing-trait | fn f<'a>() where &'a str: Default {} fn main() {}
+rust missing-trait | fn f<'a>() where &'a mut i32: Copy {} fn main() {}
+ok | struct H<'a> { s: &'a str } impl<'a> H<'a> { fn near(self, t: &str) -> usize { t.len() } fn b(self, t: &str) -> &str { t } } fn main() { }
+ok | struct Q; impl Clone for Q { fn clone(&self) -> Q { Q } } fn f<T>(t: T) -> Q where Q: Clone { Q.clone() } fn main() { f(1); }
+ok | fn f<T>(t: T) where u8: Into<T> {} fn main() { f(1u32); }
+ok | fn f<T>(t: T) where Option<i32>: PartialEq<Option<T>> {} fn main() { }
+ok | trait K<T> { fn g(&self) -> T; } impl K<i32> for u8 { fn g(&self) -> i32 { 3 } } fn f<T>() -> T where u8: K<T> { 2u8.g() } fn main() { println!("{}", f::<i32>()); }
+ok | struct S where S: Sized; trait K where i32: Copy { } fn main() { }
+ok | trait A where Self: Sized { fn n() -> Self; } impl A for i32 { fn n() -> i32 { 3 } } fn main() { println!("{}", i32::n()); }
+missing-trait | fn f() where [i32]: Sized { } fn main() { }
+ok | fn f() where str: ToString { } fn main() { }
+wrong-count | fn main() { let x = str::len::<Q>("a"); }
+wrong-count | fn main() { let x = i32::pow::<Q>(2, 3); }
+wrong-count | fn main() { let x = "a".len::<Q>(); }
+wrong-count | fn main() { let x = 2i32.pow::<i32>(3); }
+wrong-count | fn main() { let x = vec![1].len::<i32>(); }
+unknown-type | fn main() { let x = Vec::<Q>::len(&vec![1]); }
+wrong-count | fn main() { let x = String::new::<Q>(); }
+unknown-type | fn main() { let x = String::<Q>::new(); }
+unknown-type | fn main() { let x = i32::<Q>::pow(2, 3); }
+wrong-count | fn main() { let x = i32::MAX::<Q>; }
+wrong-count | fn f() {} fn main() { f::<Q>(); let g = f::<i32>; }
+wrong-count | struct S; impl S { fn g(&self) {} fn h() {} } fn main() { S.g::<Q>(); S::h::<i32>(); let x = S::<Q>::h; let x = S::g::<Q>; }
+wrong-count | fn main() { let c = |x: i32| x; c::<i32>(3); }
+unknown-type | fn main() { let x = std::cmp::max::<Q>(1, 2); let y = std::mem::swap::<i32, i32>; }
+missing-lifetime | fn f<T: '_>(t: T) { } fn main() { }
+missing-lifetime | fn f<T>(t: T) where T: '_ { } fn main() { }
+missing-lifetime | fn f<I: Iterator<Item = &i32>>(t: I) { } fn main() { }
+missing-lifetime | fn f<I>(t: I) where I: Iterator<Item = &i32> { } fn main() { }
+missing-lifetime | fn f<I>(t: I) where I: Iterator<Item = &'_ i32> { } fn main() { }
+missing-lifetime | fn f(t: impl Iterator<Item = &i32>) { } fn main() { }
+missing-lifetime | fn f(t: impl Iterator<Item = &'_ i32>) { } fn main() { }
+ok | fn f(t: &[i32]) -> impl Iterator<Item = &i32> { t.iter() } fn main() { }
+ok | fn f(t: &[i32]) -> impl Iterator<Item = &'_ i32> + '_ { t.iter() } fn main() { }
+missing-lifetime | fn f<I>(t: I) where &I: Copy { } fn main() { }
+ok | fn f<I: Fn(&i32)>(t: I) { } fn main() { }
+ok | fn f<I: Fn(Option<&i32>) -> bool>(t: I) { } fn main() { }
+ok | struct P<'a>(&'a i32); fn f<I: Fn(P) -> bool>(t: I) { } fn main() { }
+missing-trait | struct P<'a>(&'a i32); fn f<I: Iterator<Item = P>>(t: I) { } fn main() { }
+missing-lifetime | struct P<'a>(&'a i32); fn f<I: Iterator<Item = P<'_>>>(t: I) { } fn main() { }
+missing-trait | struct P<'a>(&'a i32); fn f(t: impl Iterator<Item = P>) { } fn main() { }
+missing-trait | struct P<'a>(&'a i32); fn f<I>(t: I) where P: Into<I> { } fn main() { }
+missing-lifetime | struct P<'a>(&'a i32); fn f<I>(t: I) where I: From<P<'_>> { } fn main() { }
+missing-trait | struct P<'a>(&'a i32); struct Q<I: Iterator<Item = P>>(I); fn main() { }
+missing-lifetime | struct Q<I: Iterator<Item = &i32>>(I); fn main() { }
+missing-lifetime | trait K: From<&str> { } fn main() { }
+missing-lifetime | trait K { type A: From<&str>; } fn main() { }
+missing-lifetime | trait K<T> { } impl<T: From<&str>> K<T> for i32 { } fn main() { }
+ok | trait K<T> { } impl K<&str> for i32 { } fn main() { }
+missing-lifetime | trait K { type A; } impl K for i32 { type A = &str; } fn main() { }
+missing-lifetime | trait K { type A; } impl K for &i32 { type A = &str; } fn main() { }
+missing-lifetime | trait K { type A; } impl K for &i32 { type A = &'_ str; } fn main() { }
+unknown-trait | fn f() -> i32 { <Option<i32> as String>::k() } fn main() { }
+unknown-trait | struct Q; fn f() -> i32 { <i32 as Q>::k() } fn main() { }
+unknown-trait | fn f() -> i32 { <i32 as Vec<i32>>::k() } fn main() { }
+unknown-trait | fn f() -> i32 { <i32 as W>::k() } fn main() { }
+unknown-trait | fn f(x: <i32 as String>::K) { } fn main() { }
+unknown-trait | fn f<T: String>(x: T) { } fn main() { }
+unknown-trait | impl String for i32 { } fn main() { }
+unknown-trait | struct Q; impl Q for i32 { } fn main() { }
+unknown-trait | struct Q; fn f(x: impl Q) { } fn main() { }
+unknown-trait | trait K: String { } fn main() { }
+unknown-type | struct B; impl std::ops::Add for &B { type Output = T; fn add(self, o: &B) -> B { B } } fn main() { let _ = &B + &B; }
+unknown-type | struct B; impl std::ops::Add for B { type Output = T; fn add(self, o: B) -> B { B } } fn main() { let _ = B + B; }
+unknown-type | struct B; impl std::ops::Neg for B { type Output = T; fn neg(self) -> B { B } } fn main() { let _ = -B; }
+unknown-type | struct B; impl std::ops::Index<i32> for B { type Output = T; fn index(&self, i: i32) -> &i32 { &3 } } fn main() { let _ = &B[3]; }
+unknown-type | struct B; impl std::ops::Deref for B { type Target = T; fn deref(&self) -> &i32 { &3 } } fn main() { let b = B; let _ = *b; }
+unknown-type | struct B; impl Iterator for B { type Item = T; fn next(&mut self) -> Option<i32> { None } } fn main() { for x in B { } let v = B.map(|x| x); }
+unknown-type | struct B; impl std::ops::AddAssign<T> for B { fn add_assign(&mut self, o: i32) { } } fn main() { let mut b = B; b += 3; }
+unknown-type | struct B; impl PartialEq<T> for B { fn eq(&self, o: &i32) -> bool { true } } fn main() { let b = B; b == 3; }
+unknown-type | struct B; impl From<T> for B { fn from(o: i32) -> B { B } } fn main() { let b: B = 3.into(); let c = B::from(3); }
+unknown-type | use std::str::FromStr; struct B; impl FromStr for B { type Err = T; fn from_str(o: &str) -> Result<B, ()> { Ok(B) } } fn main() { let b: B = "a".parse().unwrap(); }

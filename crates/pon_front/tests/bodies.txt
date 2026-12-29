@@ -1,0 +1,271 @@
+// evaluation order
+println!("{}", say(1) + say(2) * say(3) - say(4));
+six(say(1), say(2), if yes(3) { say(3) } else { 0 }, say(4), { say(5); 6 }, say(7));
+let mut x = 1; let y = x + { x = 5; 1 }; println!("{x} {y}");
+let mut x = 1; x += { x = 5; 1 }; println!("{x}");
+let mut x = 1; x -= if x == 1 { x = 50; 8 } else { 9 }; println!("{x}");
+let mut x = 2u32; x <<= { x = 1; 3 }; println!("{x}");
+let mut x = 1; println!("{x} {}", { x = 5; 1 });
+let mut x = 1; println!("{} {} {}", x + 0, { x = 5; x }, x);
+let mut x = 1; six(x, { x = 2; x }, x, { x += 1; if x > 1 { x } else { 0 } }, x, { x = 9; 1 });
+let mut x = 1i32; println!("{}", x.wrapping_sub({ x = 7; if yes(1) { 2 } else { 3 } }));
+let mut b = true; b &= { b = false; true }; println!("{b}");
+let mut x = 1; let r = x == { x = 2; 2 }; println!("{r}");
+println!("{} {}", say(1), say(2));
+println!("before {}", big() + 1);
+print!("a"); println!("{}{}", say(1), 1 / id(0));
+let x = 5; let y = x * if yes(1) { say(2) } else { 0 } + if no(2) { 0 } else { x }; println!("{y}");
+let mut x = 1; x = x + { x = 10; x } + x; println!("{x}");
+let mut x = 1; x = { x = 3; x } * 2; println!("{x}");
+let mut x = 0; assert_eq!(x + 1, { x = 3; 1 }); println!("{x}");
+let y = say(1) + { let z = say(2); z * say(3) } + say(4); println!("{y}");
+// short circuit
+println!("{} {}", yes(1) && no(2) && yes(3), no(1) || yes(2) || yes(3));
+if yes(1) || yes(2) && no(3) { println!("t") } else { println!("f") }
+if !(no(1) || no(2)) && !no(3) { println!("t") }
+let a = true; let b = false; println!("{} {} {} {}", a && b, a || b, a & b, a ^ b | b);
+let x = id(0); println!("{}", x != 0 && 10 / x > 1);
+let x = id(0); println!("{}", x == 0 || 10 / x > 1);
+let a = no(1) && { println!("skipped"); true }; println!("{a}");
+let x = 3; let a = x > 2 && x < 5; let b = !a || x == 3; println!("{a} {b}");
+let r = yes(1) && (yes(2) || no(3)) && !(no(4) && yes(5)); println!("{r}");
+while yes(1) && no(2) {} println!();
+println!("{}", (1 < 2) == (3 > 2) && true != false && false < true && true >= true);
+// integer types
+println!("{}", -1i32 as u32); println!("{}", -1i64 as u32); println!("{}", 4294967295u32 as i32);
+println!("{} {}", -5i32 as i64, 4000000000u32 as i64); println!("{}", -5i32 as u64); println!("{}", 5000000000i64 as i32);
+println!("{} {} {}", true as i32, false as u64, (3 > 2) as usize + 1);
+println!("{}", 3u64 as usize as i64 as u32 as i32);
+let x: u64 = 18446744073709551615; println!("{x} {}", x as i64); println!("{}", !0u64); println!("{} {}", !5, !5u32);
+println!("{} {}", -2147483648, -9223372036854775808i64);
+println!("{}", 4294967295 as u32); println!("{}", 0xFFFF_FFFF as i64); println!("{}", ({ 4294967295 }) as u32);
+let x = 1 << 31; println!("{x}"); let y = 1u64 << 63; println!("{y}");
+println!("{} {} {}", 7 / -2, 7 % -2, -7 % 2); println!("{} {}", -8 >> 1, 0x8000_0000u32 >> 31);
+println!("{}", 1_0 + 0b1010 + 0o17 + 0xfF); println!("{}", 0b1_1u64 + 1_u64);
+let a = 5; let b = a; let c: u64 = b; println!("{}", c + a);
+let x = 5; let y = -x; let z: i64 = y; println!("{z}");
+let mut a = 0; a += w(3); println!("{}", a.wrapping_sub(4));
+let x = 1; let y = x + u(4); println!("{}", x.wrapping_sub(y));
+let x; if yes(1) { x = 5 } else { x = u(3) } println!("{x}");
+let x = if yes(1) { 1 } else { u(2) }; println!("{}", x.wrapping_sub(2));
+let x = loop { break 7 }; println!("{}", x + 1u64);
+println!("{}", 1u32 << 3i64); println!("{}", 1u32 << 3usize); println!("{}", 100i64 >> 2u32); println!("{}", 1 << u(4) << w(2));
+let a = 6; println!("{}", a & 3 | 8 ^ 1); println!("{}", 1 + 2 << 3 & 0xff);
+println!("{}", big().wrapping_add(1).wrapping_mul(3).wrapping_sub(id(-1)));
+println!("{}", -1i32.wrapping_add(5)); println!("{}", (-1i32).wrapping_add(5));
+println!("{}", 5u32 as i32 - 6 > 0 || 3 as u64 >= 3);
+println!("{}", { 1i32 }.wrapping_add(2));
+println!("{}", 2 - -3 - - -4); println!("{}", !!5 + --5);
+// overflow and other panics
+let x = 3 * (big() + 1);
+let x = (big() + 1) * 3;
+let x = (((big() + 1))) * 3;
+let x = 1 + 2 * id(3) + big();
+let mut x = big(); x += 1;
+let mut x = big(); (x) += 1;
+let mut x = u(0); if yes(1) { x -= 1; }
+let x = -(-big() - 1);
+let x = -(-2147483648);
+let x = --2147483648;
+let x = 5 / id(0);
+let x = 5 % id(0);
+let mut x = 5; x /= id(0);
+let x = (-big() - 1) / id(-1);
+let x = (-big() - 1) % id(-1);
+let x = 1 << id(-1);
+let x = 1 << id(32);
+let x = 1u64 << id(63) >> 64u64;
+let x = 1u32 >> w(4294967296);
+let mut x = 1; x <<= 32;
+let x = 3 + { big() + 1 };
+let x = 3 + if no(1) { 1 } else {\N    big() + 1 };
+let x = w(1 << 32) * w(1 << 32);
+let x = (id(-1) as i64 - 9223372036854775807) - 1;
+let x = big() * 2;
+let x = 9223372036854775807i64 * id(-2) as i64;
+let x = u(3) - 4;
+panic!();
+panic!("one {{two}} \"three\"");
+print!("x"); let x: i32 = panic!("in a let");
+assert!(1 > 2);
+assert!(id(1) as u32 >= 2 & 3 ^ 4 | 5, );
+assert!(big().wrapping_add(1) > 0 && true);
+assert_eq!(id(3), 4);
+assert_ne!(id(3) == 3, true);
+assert_eq!(-1, id(-1)); assert!(true); assert_ne!(1, 2); println!("fine");
+let c = 255u32 / 0;
+// blocks, statements and values
+if yes(1) { println!("a"); } -id(1); println!("b");
+let mut i = 0; { i += 1; } { i += 1 } (i) += 1; println!("{i}");
+let x = if no(1) { 1 } else if no(2) { 2 } else if yes(3) { 3 } else { 4 }; println!("{x}");
+if yes(1) { 1i32 } else { 2 }.wrapping_add({ println!("arg"); 0i32 });
+let x = { 1 } + 2; println!("{}", x + { 3 });
+let x = if yes(1) { 1 } else { 2 } + 10; println!("{x}");
+let mut i = 0; let r = loop { i += 1; if i % 2 == 0 { continue; } if i > 7 { break i * 2; } }; println!("{r}");
+let mut i = 0; while i < 10 { i += 1; if i == 3 { continue } if i == 6 { break } print!("{i}"); } println!();
+let mut n = 0; let mut i = 0; while i < 5 { let mut j = 0; while j < i { n += j; j += 1; } i += 1; } println!("{n}");
+let mut i = 0; let x = loop { let y = loop { i += 1; if i > 3 { break i } }; if y > 5 { break y * 10 } }; println!("{x}");
+let mut i = 3; while { i -= 1; i > 0 } { print!("{i}"); } println!();
+while loop { break false } {} println!("ok");
+let u = loop { break; }; let v = while false {}; let w = if no(1) {}; u; v; w
+let x = 5; let c = x > 3; let y = if c && x < 10 { if x == 5 { 50 } else { 51 } } else { 0 }; println!("{y}");
+let a = { let mut t = 0; let mut i = 0; while i < 4 { t += i * i; i += 1; } t }; println!("{a}");
+let _ = say(4); let _ = 1 + say(5); let _x = 2; println!();
+nothing(()); nothing({}); nothing(println!("arg")); nothing(nothing(()));
+;;; let x = 1;; println!("{x}");
+let mut x = false; let y = x = true; println!("{x}"); y
+if true { println!("t") } else { println!("f") } if false { println!("t") } else { println!("f") }
+let mut x = 10; while x > 0 { x /= 2; print!("{x},"); } println!("{}", x == 0);
+let mut a = 1; let mut b = 1; let mut i = 0; while i < 10 { let t = a + b; a = b; b = t; i += 1 } println!("{a} {b}");
+// diverging expressions
+print!("a"); return; println!("b");
+let mut i = 0; loop { let x = if i > 3 { return println!("done {i}") } else { i }; i = x + 1; }
+let x: i32 = if yes(1) { 5 } else { return }; println!("{x}");
+let x = 5 + if yes(1) { say(1) } else { panic!("no") }; println!("{x}");
+let b = no(1) || return; println!("{b}");
+let b = no(1) && return; println!("{b}");
+let mut i = 0; let x = loop { i += if i < 5 { 2 } else { break i } }; println!("{x}");
+let mut i = 0; while i < 5 { i += 1; let y = if i % 2 == 0 { continue } else { i }; print!("{y}"); } println!();
+let x = id(1) == if yes(1) { return } else { 2 };
+let x = id(1) == return;
+id(return println!("argument"));
+six(say(1), say(2), { println!(); return }, say(4), say(5), say(6));
+println!("{}", return);
+let x = (return) as i32;
+let x = !return;
+loop { break return; }
+assert!(return);
+let x; x = return; 
+let x = panic!("a"); let y: i32 = x; println!("{y}");
+return; let x = 1; x = 2; let y: i32; println!("{y}");
+return return return;
+// formatting
+println!("a{{b}}c{}{}{{}}", 1, true); println!(); print!("{}", 1); print!(""); println!("");
+println!("\t\"\\\'\x41\u{1F600}\u{e9}é{}é\\N           joined", 5);
+let x = 1; let y = false; println!("{x}{y}{x }{} { }", x, y,);
+println!("two\Nlines {}",\N  2\N);
+let some = 3; println!("{some}{}{some}", { some + 1 });
+// evaluation order with places
+let mut a = [1, 2, 3]; a[at(1)] = say(7); show(&a);
+let mut a = [1, 2, 3]; a[at(1)] += say(7); show(&a);
+let mut a = [1, 2, 3]; a[at(5)] = say(7);
+let mut a = [1, 2, 3]; a[at(5)] += say(7);
+let mut a = [1, 2, 3]; let mut i = 0; a[i] = { i = 2; 9 }; show(&a);
+let mut a = [1, 2, 3]; let mut i = 0; a[i] += { i = 2; 9 }; show(&a);
+let mut a = [1, 2, 3]; let mut b = 0; a[inc(&mut b) as usize] += b; show(&a);
+let mut a = [1, 2, 3]; let mut b = 0; a[{ b += 1; b as usize }] += { b += 10; b }; show(&a);
+let mut a = [[1, 2], [3, 4]]; a[at(1)][at(0)] = say(5); println!("{}", a[at(1)][at(0)]);
+let mut a = [[1, 2], [3, 4]]; a[at(1)][at(2)] = say(5);
+let mut a = [[1, 2], [3, 4]]; a[at(2)][at(2)] = say(5);
+let mut a = [1, 2, 3]; a[0] = a[2]; a[2] = a[1] + a[0]; show(&a);
+let mut a = [1, 2, 3]; a = [a[1], { a[0] = 9; a[0] }, a[0]]; show(&a);
+let mut p = P::new(1, 2); p.x += p.add(5); println!("{} {}", p.x, p.y);
+let mut p = P::new(1, 2); p.add(p.x); p.add(p.sum()); println!("{} {}", p.x, p.y);
+let mut p = P::new(1, 2); p = P { y: p.x, x: p.y }; println!("{} {}", p.x, p.y);
+let mut p = P::new(1, 2); let q = P { x: p.add(1), y: p.add(1) }; println!("{} {} {}", p.x, q.x, q.y);
+let mut p = P::new(1, 2); six(p.x, p.add(1), p.x, { p.x = 50; p.y }, p.x, p.plus(1).x);
+let mut x = 1; six(x, inc(&mut x), x, inc(&mut x) + x, x, inc(&mut x));
+let mut a = [1, 2, 3]; set(&mut a, 1, say(8)); set(&mut a, at(2), get(&[4, 5, 6], at(0))); show(&a);
+let mut a = [1, 2, 3]; let t = a; a[0] = 5; show(&t); show(&a);
+let mut a = [1, 2, 3]; let v = [a, { a[1] = 0; a }, a]; show(&v[0]); show(&v[1]); show(&v[2]);
+let mut p = P::new(1, 2); let v = [p, { p.x = 9; p }]; println!("{} {}", v[0].x, v[1].x);
+let mut p = P::new(1, 2); println!("{} {}", p.sum(), p.add(3));
+let mut p = P::new(1, 2); println!("{} {} {}", p.x, p.y, { let q = p.plus(3); q.x });
+let mut p = P::new(1, 2); p.plus({ p.x = 100; 1 }); println!("{}", p.plus({ p.x = 7; 1 }).x);
+let v = [P::new(1, 2), P::new(3, 4)]; println!("{} {}", v[at(1)].plus(2).sum(), v[at(0)] == v[at(1)]);
+let mut v = [P::new(1, 2), P::new(3, 4)]; v[2] = { print!("first "); P::new(5, 6) };
+let mut v = [P::new(1, 2), P::new(3, 4)]; put(&mut v); println!("{}", v[1].x);
+let mut v = [E {}]; v[at(1)] = { print!("first "); E {} };
+let mut v = [E {}]; v[1] = { print!("first "); E {} };
+// bounds and other panics, with their columns
+let a = [1, 2, 3]; let i = 3; println!("{}", a[i]);
+let a = [1, 2, 3]; let i = at(7); let b = 1 + a[ i ] * 2;
+let a = [[1, 2], [3, 4]]; let i = at(1); println!("{}", a[i][i + 1]);
+let a = [[1, 2], [3, 4]]; let i = at(2); println!("{}", a[i][i]);
+let a = [P::new(1, 2)]; let i = at(1); println!("{}", a[i].x);
+let a = [P::new(1, 2)]; let i = at(1); println!("{}", a[i].sum());
+let a = [1, 2, 3]; get(&a, 3);
+let mut a = [1, 2, 3]; let i = at(9); set(&mut a, 1, 1); a[i] -= 1;
+let a: [i32; 0] = []; let i = at(0); a[i];
+let a = [250u8]; let x = a[0] + 6;
+let a = [1, 2]; for i in 0..3 { print!("{} ", a[i]); }
+let x: i8 = -128; let i = id(0) as i8; let y = -(x + i);
+let x: i8 = -128; let i = id(-1) as i8; let y = x / i;
+let x: i16 = 300; let y = x * 200;
+let x: u16 = 1; let y = x << id(16);
+let x: isize = isize::MIN; let y = x - 1;
+let a = [2147483647, 1]; let mut t = 0; for x in a { t += x; } println!("{t}");
+let mut p = P::new(2147483647, 0); p.add(1);
+let i = at(2); i32::MAX + [1, 2][i];
+// loops over ranges
+let mut n = 3; for i in 0..n { n += 1; print!("{i} {n} "); } println!("{n}");
+for i in say(2)..say(5) { print!("{i} "); }
+for i in say(2)..=say(3) { print!("{i} "); }
+let x = for i in 0..2 { if i == 1 { break; } }; x
+for i in 0..u(3) { let j = i - 1; }
+let mut c = 0; for a in 0..=255u8 { for b in 254..=255u8 { c += (a == b) as i32; } } println!("{c}");
+let mut c = 0; for a in i8::MIN..=i8::MAX { if a % 50 == 0 { continue; } c += 1; } println!("{c}");
+for i in 0..3 { let v; if i > 0 { v = i; } else { v = 10 } print!("{v} "); }
+for i in 0..3 { let mut a = [0; 5]; a[i] = 1; a[4] += a[i]; print!("{} ", a[4]); }
+for x in [P::new(1, 2), P::new(3, 4)] { print!("{} ", x.sum()); }
+for x in { print!("once "); [5; 3] } { print!("{x} "); }
+let a = [3, 4]; for x in a { for y in a { if y == x { break; } print!("{x}{y} "); } }
+// shadowing, scopes and initialisation of parts
+let p = P::new(1, 2); let p = p.x; println!("{p}");
+let p = P::new(1, 2); { let mut p = p; p.x = 5; print!("{} ", p.x); } println!("{}", p.x);
+let p; if yes(1) { p = P::new(3, 4); } else { return; } println!("{}", p.y);
+let a: [i32; 3]; a = [4; 3]; show(&a);
+let mut p: P; p = P::new(1, 1); p.y = 6; println!("{}", p.sum());
+let x = P { x: 1, y: { let x = 4; x } }.y; println!("{x}");
+if (P { x: 1, y: 2 }).x == 1 { println!("y"); }
+let x = 1; let y = 2; let p = P { y, x }; println!("{} {}", p.x, p.y);
+// inference
+let x = 5; let a = [x, 1u8]; println!("{}", a[0]);
+let mut a = [0; 3]; a[1] = 5u64; println!("{}", a[0] + a[1]);
+let x = 2.0; let y = x * 3.; println!("{y}");
+let x = 3; let y = x as f64 / 2.0; println!("{y}");
+let i = 1; let a = [5, 6]; println!("{}", a[i]); let j: usize = i; println!("{j}");
+for i in 0..3 { let k: u8 = i; print!("{k}"); }
+let n = 2; for i in 0..n { let k: i64 = i; } println!("{n}");
+let a = [1.0; 3]; let mut t = 0.0; for x in a { t += x; } println!("{t} {}", t == 3.0);
+println!("{}", [1, 2, 300][1] + 1u16);
+let x = -1; let y: i8 = x; println!("{y}");
+// decimals
+println!("{} {} {}", d(0.1) + d(0.7), d(1e16) + 1.0, d(1.0) / 3.0);
+println!("{} {} {} {}", d(-0.5).round(), d(0.5).round(), d(1.5).round(), d(-1.5).trunc());
+println!("{} {} {}", d(1e100), d(1.5e-10), d(123456789.125));
+println!("{:.0} {:.1} {:.5} {:.10}", d(0.5), d(0.25), d(1e-3), d(1.0) / 3.0);
+println!("{:.2} {:.2}", d(f64::NAN), d(-f64::INFINITY));
+println!("{} {} {}", d(-1.0) as u8, d(255.9) as u8, d(256.0) as u8);
+println!("{} {} {}", d(3e9) as i32, d(-3e9) as i32, d(-3e9) as i64);
+println!("{} {}", d(9.3e18) as i64, d(1.9e19) as u64);
+println!("{} {}", 16777217i32 as f64, 9007199254740993i64 as f64);
+let mut x = 1.0; x += 0.5; x *= x; x -= 1.0; x /= 4.0; x %= 0.2; println!("{x}");
+println!("{}", d(4.0).sqrt().powf(d(0.5)));
+println!("{:.6} {:.6} {:.6}", d(1.0).exp(), d(2.0).ln(), d(2.0).log10());
+println!("{:.6} {:.6} {:.6}", d(1.0).sin(), d(1.0).cos(), d(1.0).tan());
+println!("{}", if d(1.0) > 0.5 { 1.5 } else { 2.5 });
+println!("{} {}", -d(0.0), 0.0 == -d(0.0));
+assert!(d(1.5) == 1.5); assert_eq!(d(2.0) * 2.0, 5.0);
+// equality of values
+println!("{} {}", [1, 2] == [1, 2], [1, 2] != [1, 3]);
+println!("{} {}", [d(f64::NAN)] == [d(f64::NAN)], [d(0.0)] == [-d(0.0)]);
+println!("{} {}", [[P::new(1, 2)]] == [[P::new(1, 2)]], [P::new(1, 2); 9] == [P::new(1, 3); 9]);
+println!("{}", [1u8; 100] == [1u8; 100]); let mut a = [1u8; 100]; a[99] = 0; println!("{}", a == [1u8; 100]);
+assert_eq!(P::new(1, 2), P::new(1, 2)); assert_ne!([1, 2], [1, 2]);
+let a = [true, false]; let b = [true, true]; println!("{} {}", a == b, a[1] == b[1]);
+let e: [i32; 0] = []; println!("{}", e == []);
+let a = [[0; 2]; 2]; let b: u16 = a[1][1]; println!("{b}");
+// printing
+println!("{:?} {:?} {}", 5u8, true, -3i16);
+let x = 1.5; let y = 2; println!("{x:.3} {y:?} {{}} {x}");
+// what a callee may change is its own copy
+let b = wide(3); let c = shrink(b); println!("{} {}", b[9], c); println!("{}", b[0]);
+let mut b = wide(3); b[at(1)] = 5; let c = shrink(b); println!("{} {} {c}", b[0], b[at(9)]);
+let b = [wide(1), wide(2)]; println!("{} {} {}", shrink(b[1]), b[1][0], b[1][9]);
+let mut v = [P::new(1, 2), P::new(3, 4)]; let mut p = P::new(5, 6); v[{ p.x = 9; 1 }] = p; println!("{} {}", v[1].x, p.x);
+let mut v = [P::new(1, 2), P::new(3, 4)]; v[{ v[0].x = 9; 1 }] = v[0]; println!("{} {}", v[1].x, v[0].x);
+let mut a = [1i16, -2, 3]; for i in 0..3 { a[i] *= 1000; a[2 - i] += i as i16; } println!("{} {} {}", a[0], a[1], a[2]);
+let a = [[1u16, 2, 3], [4, 5, 6]]; let mut t = 0; for i in 0..2 { for j in 0..3 { t = t * 7 + a[i][j]; } } println!("{t}");
+let a = [true, false, true]; let mut n = 0; for i in 0..3 { if a[i] { n += i; } } println!("{n}");
+let a = [1.5, 2.5, 4.0]; let mut t = 0.0; for i in 0..3 { t = t * 2.0 + a[i]; } println!("{t}");

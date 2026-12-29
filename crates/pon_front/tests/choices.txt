@@ -1,0 +1,447 @@
+//# Enums, tuples and patterns
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Color { Red, Green = 5, Blue }
+#[derive(Debug, Clone, PartialEq)]
+enum Shape { Circle(f64), Rect { w: f64, h: f64 }, Named(String, i32), Empty }
+impl Shape {
+    fn area(&self) -> f64 {
+        match self {
+            Shape::Circle(r) => r * r * 3.0,
+            Shape::Rect { w, h } => w * h,
+            Self::Named(_, n) => *n as f64,
+            Self::Empty => 0.0,
+        }
+    }
+    fn unit() -> Self { Self::Rect { w: 1.0, h: 1.0 } }
+}
+#[derive(Debug, Clone, PartialEq)]
+struct Holder { c: Color, s: Shape, t: (i32, String) }
+fn pair(a: i32, b: i32) -> (i32, i32) { (b, a) }
+fn main() {
+    let t = (1, 2.5, 'x');
+    println!("{:?} {} {} {}", t, t.0, t.1, t.2);
+    let (a, b) = pair(3, 4);
+    println!("{a} {b}");
+    let c = Color::Blue;
+    println!("{:?} {} {} {}", c, c as i32, Color::Red as u8, Color::Green as i64);
+    println!("{}", c == Color::Blue);
+    let list = vec![Shape::Circle(2.0), Shape::unit(), Shape::Named("hey".to_string(), 7), Shape::Empty];
+    for s in &list { println!("{:?} {}", s, s.area()); }
+    let copy = list.clone();
+    println!("{} {}", copy == list, copy[0] == list[1]);
+    let h = Holder { c, s: list[2].clone(), t: (5, "five".to_string()) };
+    println!("{:?}", h);
+    let mut h2 = h.clone();
+    h2.t.0 = 6;
+    println!("{} {:?}", h == h2, h2.t);
+    h2.s = Shape::Empty;
+    println!("{:?}", h2);
+    let nested = ((1, 2), (3, (4, "s")));
+    println!("{:?} {}", nested, nested.1.1.1);
+    let mut arr = [(0, 0); 3];
+    arr[1].0 = 9;
+    println!("{:?} {:5?} {:?}", arr, (1, 2), (1,));
+    let n = 5;
+    let word = match n { 0 => "zero", 1..=4 => "few", 5 | 6 => "some", _ => "many" };
+    println!("{word}");
+}
+//# Moves out of parts, and what is dropped when
+#[derive(Debug, Clone, PartialEq)]
+enum Tok { Num(i64), Op(char), Word(String), Pair(String, String), End }
+fn lex(s: &str) -> Vec<Tok> {
+    let mut out = Vec::new();
+    let mut word = String::new();
+    for c in s.chars() {
+        match c {
+            '0'..='9' => out.push(Tok::Num(c as i64 - 48)),
+            '+' | '-' | '*' => out.push(Tok::Op(c)),
+            ' ' => if !word.is_empty() { out.push(Tok::Word(word.clone())); word.clear(); },
+            'P' => out.push(Tok::Pair("a".to_string(), word.clone())),
+            c if c.is_alphabetic() => word.push(c),
+            _ => out.push(Tok::End),
+        }
+    }
+    out
+}
+fn take(t: Tok) -> String {
+    match t {
+        Tok::Word(w) => w,
+        Tok::Pair(a, b) if b.len() > 2 => { let mut r = a; r.push_str(&b); r }
+        Tok::Pair(_, b) => b,
+        Tok::Num(n @ (1 | 3 | 5..=7)) => format!("odd-ish {n}"),
+        Tok::Num(n) => format!("{n}"),
+        other => format!("{other:?}"),
+    }
+}
+fn classify(p: (i32, bool), s: &str) -> i32 {
+    match (p, s) {
+        ((0, true), "a") => 1,
+        ((0, _), "b") => 2,
+        ((x, true), _) if x > 10 => x,
+        ((_, true), "a" | "c") => 3,
+        ((-5..=5, false), _) => 4,
+        _ => 5,
+    }
+}
+fn first(o: Option<&str>) -> usize { if let Some(s) = o { s.len() } else { 100 } }
+fn half(n: i32) -> Option<i32> { if n % 2 == 0 { Some(n / 2) } else { None } }
+fn quarter(n: i32) -> Option<i32> { let h = half(n)?; half(h) }
+fn parse(s: &str) -> Result<i32, String> { if s == "x" { Err(format!("bad {s}")) } else { Ok(s.len() as i32) } }
+fn sum(a: &str, b: &str) -> Result<i32, String> { Ok(parse(a)? + parse(b)?) }
+fn parse2(n: i32) -> Result<i32, i32> { if n > 3 { Err(n) } else { Ok(n) } }
+fn main() {
+    for t in lex("ab1+3 cdP9 longer P!") { println!("{:?} -> {}", t.clone(), take(t)); }
+    for x in [0, 3, 11] { for b in [true, false] { for s in ["a", "b", "c"] { print!("{} ", classify((x, b), s)); } } }
+    println!();
+    println!("{} {}", first(Some("abc")), first(None));
+    println!("{:?} {:?} {:?}", quarter(8), quarter(6), quarter(5));
+    println!("{:?} {:?} {:?}", sum("ab", "c"), sum("x", "c"), sum("c", "x"));
+    let mut o = Some(3);
+    while let Some(n) = o { println!("{n}"); o = if n > 0 { Some(n - 1) } else { None }; }
+    let mut list = vec![Tok::Num(1), Tok::Word("w".to_string()), Tok::Num(3)];
+    for t in &mut list { if let Tok::Num(n) = t { *n += 1; } }
+    if let Tok::Word(w) = &mut list[1] { w.push('!'); }
+    println!("{:?}", list);
+    let Some(q) = quarter(12) else { panic!("no") };
+    let r: Result<i32, String> = Err("bad".to_string());
+    let msg = match &r { Ok(_) => "ok", Err(e) => e.as_str() };
+    println!("{q} {msg} {}", matches!(r, Err(ref e) if e.len() == 3));
+    let (Ok(n) | Err(n)) = parse2(4);
+    println!("{n}");
+}
+//# Option, Result and what returns them
+#[derive(Debug, Clone, PartialEq)]
+struct P { name: String, n: i32 }
+
+fn sign(n: i32) -> Option<i32> { if n < 0 { None } else { Some(n * 2) } }
+fn half(n: i32) -> Result<i32, String> { if n % 2 == 0 { Ok(n / 2) } else { Err(format!("{} is odd", n)) } }
+fn find<'a>(v: &'a [P], name: &str) -> Option<&'a P> { for p in v { if p.name == name { return Some(p); } } None }
+fn kv(s: &str) -> Option<(&str, i32)> {
+    let (k, v) = s.split_once('=')?;
+    let n = v.trim().parse::<i32>().ok()?;
+    Some((k.trim(), n))
+}
+fn total(s: &str) -> Result<i64, std::num::ParseIntError> {
+    let mut t = 0;
+    for w in s.split(',') { let n: i64 = w.trim().parse()?; t += n; }
+    Ok(t)
+}
+
+fn main() {
+    println!("{:?} {:?} {}", sign(3), sign(-1), sign(4).is_some());
+    println!("{} {} {}", sign(3).unwrap(), sign(-3).unwrap_or(7), sign(-3).unwrap_or_default());
+    println!("{:?} {:?} {:?}", half(4), half(5), half(5).ok());
+    println!("{:?} {:?}", half(4).err(), half(5).err());
+    println!("{} {}", half(5).unwrap_err(), half(5).unwrap_or(9));
+    println!("{:?} {:?}", sign(1).ok_or("neg"), sign(-1).ok_or("neg".to_string()));
+    println!("{:?} {:?} {:?}", sign(1).or(Some(5)), sign(-1).or(Some(5)), sign(-1).xor(Some(4)));
+    println!("{:?} {:?}", sign(1).and(Some("a")), sign(-1).and(Some("a")));
+    let v = vec![P { name: "a".to_string(), n: 1 }, P { name: "b".to_string(), n: 2 }];
+    println!("{:?} {:?}", find(&v, "b"), find(&v, "c"));
+    if let Some(p) = find(&v, "a") { println!("{} {}", p.name, p.n); }
+    println!("{:?}", find(&v, "b").cloned().unwrap());
+    let mut o = Some(String::from("hello"));
+    println!("{:?} {:?}", o.as_deref(), o.as_ref().unwrap().len());
+    if let Some(s) = o.as_mut() { s.push('!'); }
+    let t = o.take();
+    println!("{:?} {:?}", o, t);
+    println!("{:?}", o.replace("new".to_string()));
+    o.insert("newer".to_string()).push_str("est");
+    println!("{:?}", o);
+    println!("{:?} {:?} {:?}", kv("a = 5"), kv("a5"), kv("a=x"));
+    println!("{:?} {:?} {:?}", total("1, 2,3"), total("1,,2"), total("1,99999999999999999999"));
+    let mut s = vec![1, 2, 3];
+    while let Some(x) = s.pop() { print!("{} ", x); }
+    println!("{:?}", s.pop());
+    let w = vec![10, 20, 30];
+    println!("{:?} {:?} {:?} {:?}", w.first(), w.last(), w.get(1), w.get(3));
+    println!("{:?} {:?} {:?} {:?}", w.get(1..), w.get(..=2), w.get(2..1), w.get(..=3));
+    println!("{} {}", w.get(9).unwrap_or(&0), w.get(1).copied().unwrap_or(0));
+    println!("{:?} {:?} {:?}", w.binary_search(&20), w.binary_search(&5), w.binary_search(&35));
+    let mut w = w;
+    if let Some(x) = w.get_mut(1) { *x += 5; }
+    if let Some(x) = w.first_mut() { *x = 1; }
+    *w.last_mut().unwrap() += 1;
+    println!("{:?}", w);
+    let s = "héllo wörld";
+    println!("{:?} {:?} {:?} {:?}", s.find('o'), s.rfind("o"), s.find("zz"), s.rfind('l'));
+    println!("{:?} {:?}", s.split_once(' '), s.rsplit_once("l"));
+    println!("{:?} {:?} {:?}", s.strip_prefix("hé"), s.strip_suffix('d'), s.strip_prefix('x'));
+    println!("{:?} {:?} {:?} {:?}", s.get(0..1), s.get(0..2), s.get(3..), s.get(..=99));
+    println!("{:?} {:?} {:?} {:?}", s.chars().next(), s.chars().last(), s.chars().nth(1), s.chars().nth(50));
+    println!("{} {:?}", s.chars().count(), "".chars().next());
+    println!("{:?} {:?} {:?} {:?}", "1.5".parse::<f64>(), ".5e2".parse::<f64>(), "x".parse::<f64>(), "".parse::<f64>());
+    println!("{:?} {:?} {:?}", "true".parse::<bool>(), "false".parse::<bool>(), "no".parse::<bool>());
+    println!("{:?} {:?} {:?}", "é".parse::<char>(), "".parse::<char>(), "ab".parse::<char>());
+    println!("{:?} {:?} {:?} {:?}", 200u8.checked_add(55), 200u8.checked_add(56), i32::MIN.checked_sub(1), i64::MAX.checked_mul(2));
+    println!("{:?} {:?} {:?}", 7i32.checked_div(0), i32::MIN.checked_div(-1), 7i32.checked_rem(4));
+    println!("{:?} {:?} {:?}", i8::MIN.overflowing_sub(1), 5u8.overflowing_add(1), 200u8.overflowing_mul(2));
+    println!("{} {} {} {}", 250u8.saturating_add(9), (-100i8).saturating_sub(100), 3u32.saturating_sub(4), i64::MIN.saturating_mul(3));
+    println!("{} {} {} {:?} {}", 3i32.pow(4), 2u64.pow(63), (-2i32).pow(31), 10i32.checked_pow(10), 10u8.saturating_pow(3));
+    println!("{} {} {} {}", (-5i32).abs(), 3.min(4), 3.max(4), (-7i32).rem_euclid(3));
+    println!("{:?} {:?} {:?} {:?}", '7'.to_digit(10), 'g'.to_digit(16), char::from_digit(11, 16), char::from_u32(0x41));
+    println!("{:?} {:?}", char::from_u32(0xD800), char::from_digit(9, 8));
+    let e = "x".parse::<u8>().unwrap_err();
+    println!("{} [{:>40}] {:?} {}", e, e, e, e.to_string().len());
+    let (a, b) = ("k:v:w".split_once(':').unwrap(), "z".parse::<i32>().is_err());
+    println!("{:?} {}", a, b);
+}
+//# Types with parts left open
+fn main() {
+    let n: Result<u16, _> = "77".parse(); println!("{:?}", n);
+    let v: Vec<_> = vec![1u8, 2]; println!("{:?} {}", v, v[0].wrapping_sub(3));
+    let x: _ = 5; println!("{}", x);
+    let mut w: Vec<_> = Vec::new(); w.push((1, "a")); println!("{:?}", w);
+    let o: Option<_> = v.get(1); println!("{:?}", o);
+    let (a, b): (_, i64) = (1u8, 2); println!("{} {}", a, b);
+    let r: &[_] = &v; println!("{:?}", r.len());
+    let e: Vec<Option<_>> = vec![None, Some('c')]; println!("{:?}", e);
+    let z: [_; 2] = [1.5, 2.0]; println!("{:?}", z);
+    let q: Result<Vec<_>, String> = Ok(vec![true]); println!("{:?}", q);
+    let p = "3".parse::<i32>().unwrap_or_default(); println!("{:?}", p);
+}
+//# A guard that is always true, on text
+fn f(r: &str) -> i32 { match r { "b" if true => 1, "a" => 2, _ => 3 } }
+fn main() { println!("{} {} {}", f("a"), f("b"), f("c")); }
+//# A guard that is never true
+fn f(r: i32) -> i32 { match r { 1 if false => 1, 2 => 2, _ => 3 } }
+fn g(r: &str) -> i32 { match r { "a" if false => 1, "b" => 2, _ => 3 } }
+fn main() { println!("{} {} {}", f(1), f(2), f(3)); println!("{} {} {}", g("a"), g("b"), g("c")); }
+//# The smaller and larger of two decimals
+fn show(a: f64, b: f64) { print!("{:?} {:?};", a.min(b), a.max(b)); }
+fn main() {
+    let v = [0.0, -0.0, 1.5, -1.5, f64::NAN, f64::INFINITY, f64::NEG_INFINITY, 1e-300];
+    for a in v { for b in v { show(a, b); } println!(); }
+    let mut m = f64::NEG_INFINITY; for x in &v { m = m.max(*x); } println!("{}", m);
+    println!("{} {}", 2.0f64.min(1.0), 'a'.max('b'));
+}
+//# Powers at the limits, with one side known or both unknown
+
+fn a_i8(a: i8, n: u32) { print!("{:?} {} {};", a.checked_pow(n), a.wrapping_pow(n), a.saturating_pow(n)); if let Some(_) = a.checked_pow(n) { print!("{} ", a.pow(n)); } }
+fn a_u8(a: u8, n: u32) { print!("{:?} {} {};", a.checked_pow(n), a.wrapping_pow(n), a.saturating_pow(n)); if let Some(_) = a.checked_pow(n) { print!("{} ", a.pow(n)); } }
+fn a_u32(a: u32, n: u32) { print!("{:?} {} {};", a.checked_pow(n), a.wrapping_pow(n), a.saturating_pow(n)); if let Some(_) = a.checked_pow(n) { print!("{} ", a.pow(n)); } }
+fn a_i64(a: i64, n: u32) { print!("{:?} {} {};", a.checked_pow(n), a.wrapping_pow(n), a.saturating_pow(n)); if let Some(_) = a.checked_pow(n) { print!("{} ", a.pow(n)); } }
+fn g0() {
+for n in [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 6, 7, 8, 9, 70, 4294967295] { a_i8(i8::MIN, n); } println!();
+for n in [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 6, 7, 8, 9, 70, 4294967295] { a_i8((-127i8), n); } println!();
+for n in [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 6, 7, 8, 9, 70, 4294967295] { a_i8((-12i8), n); } println!();
+for n in [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 6, 7, 8, 9, 70, 4294967295] { a_i8((-11i8), n); } println!();
+for n in [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 6, 7, 8, 9, 70, 4294967295] { a_i8((-10i8), n); } println!();
+for n in [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 6, 7, 8, 9, 70, 4294967295] { a_i8((-6i8), n); } println!();
+for n in [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 6, 7, 8, 9, 70, 4294967295] { a_i8((-5i8), n); } println!();
+for n in [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 6, 7, 8, 9, 70, 4294967295] { a_i8((-4i8), n); } println!();
+for n in [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 6, 7, 8, 9, 70, 4294967295] { a_i8((-3i8), n); } println!();
+for n in [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 6, 7, 8, 9, 70, 4294967295] { a_i8((-2i8), n); } println!();
+for n in [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 6, 7, 8, 9, 70, 4294967295] { a_i8((-1i8), n); } println!();
+for n in [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 6, 7, 8, 9, 70, 4294967295] { a_i8(0i8, n); } println!();
+for n in [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 6, 7, 8, 9, 70, 4294967295] { a_i8(1i8, n); } println!();
+for n in [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 6, 7, 8, 9, 70, 4294967295] { a_i8(2i8, n); } println!();
+for n in [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 6, 7, 8, 9, 70, 4294967295] { a_i8(3i8, n); } println!();
+for n in [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 6, 7, 8, 9, 70, 4294967295] { a_i8(4i8, n); } println!();
+for n in [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 6, 7, 8, 9, 70, 4294967295] { a_i8(5i8, n); } println!();
+for n in [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 6, 7, 8, 9, 70, 4294967295] { a_i8(6i8, n); } println!();
+for n in [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 6, 7, 8, 9, 70, 4294967295] { a_i8(10i8, n); } println!();
+for n in [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 6, 7, 8, 9, 70, 4294967295] { a_i8(11i8, n); } println!();
+}
+fn g1() {
+for n in [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 6, 7, 8, 9, 70, 4294967295] { a_i8(12i8, n); } println!();
+for n in [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 6, 7, 8, 9, 70, 4294967295] { a_i8(127i8, n); } println!();
+for a in [i8::MIN, (-127i8), (-12i8), (-11i8), (-10i8), (-6i8), (-5i8), (-4i8), (-3i8), (-2i8), (-1i8), 0i8, 1i8, 2i8, 3i8, 4i8, 5i8, 6i8, 10i8, 11i8, 12i8, 127i8] { print!("{:?} {} {};", a.checked_pow(0), a.wrapping_pow(0), a.saturating_pow(0)); if a.checked_pow(0).is_some() { print!("{} ", a.pow(0)); } } println!();
+for a in [i8::MIN, (-127i8), (-12i8), (-11i8), (-10i8), (-6i8), (-5i8), (-4i8), (-3i8), (-2i8), (-1i8), 0i8, 1i8, 2i8, 3i8, 4i8, 5i8, 6i8, 10i8, 11i8, 12i8, 127i8] { print!("{:?} {} {};", a.checked_pow(1), a.wrapping_pow(1), a.saturating_pow(1)); if a.checked_pow(1).is_some() { print!("{} ", a.pow(1)); } } println!();
+for a in [i8::MIN, (-127i8), (-12i8), (-11i8), (-10i8), (-6i8), (-5i8), (-4i8), (-3i8), (-2i8), (-1i8), 0i8, 1i8, 2i8, 3i8, 4i8, 5i8, 6i8, 10i8, 11i8, 12i8, 127i8] { print!("{:?} {} {};", a.checked_pow(2), a.wrapping_pow(2), a.saturating_pow(2)); if a.checked_pow(2).is_some() { print!("{} ", a.pow(2)); } } println!();
+for a in [i8::MIN, (-127i8), (-12i8), (-11i8), (-10i8), (-6i8), (-5i8), (-4i8), (-3i8), (-2i8), (-1i8), 0i8, 1i8, 2i8, 3i8, 4i8, 5i8, 6i8, 10i8, 11i8, 12i8, 127i8] { print!("{:?} {} {};", a.checked_pow(3), a.wrapping_pow(3), a.saturating_pow(3)); if a.checked_pow(3).is_some() { print!("{} ", a.pow(3)); } } println!();
+for a in [i8::MIN, (-127i8), (-12i8), (-11i8), (-10i8), (-6i8), (-5i8), (-4i8), (-3i8), (-2i8), (-1i8), 0i8, 1i8, 2i8, 3i8, 4i8, 5i8, 6i8, 10i8, 11i8, 12i8, 127i8] { print!("{:?} {} {};", a.checked_pow(4), a.wrapping_pow(4), a.saturating_pow(4)); if a.checked_pow(4).is_some() { print!("{} ", a.pow(4)); } } println!();
+for a in [i8::MIN, (-127i8), (-12i8), (-11i8), (-10i8), (-6i8), (-5i8), (-4i8), (-3i8), (-2i8), (-1i8), 0i8, 1i8, 2i8, 3i8, 4i8, 5i8, 6i8, 10i8, 11i8, 12i8, 127i8] { print!("{:?} {} {};", a.checked_pow(5), a.wrapping_pow(5), a.saturating_pow(5)); if a.checked_pow(5).is_some() { print!("{} ", a.pow(5)); } } println!();
+for a in [i8::MIN, (-127i8), (-12i8), (-11i8), (-10i8), (-6i8), (-5i8), (-4i8), (-3i8), (-2i8), (-1i8), 0i8, 1i8, 2i8, 3i8, 4i8, 5i8, 6i8, 10i8, 11i8, 12i8, 127i8] { print!("{:?} {} {};", a.checked_pow(7), a.wrapping_pow(7), a.saturating_pow(7)); if a.checked_pow(7).is_some() { print!("{} ", a.pow(7)); } } println!();
+for a in [i8::MIN, (-127i8), (-12i8), (-11i8), (-10i8), (-6i8), (-5i8), (-4i8), (-3i8), (-2i8), (-1i8), 0i8, 1i8, 2i8, 3i8, 4i8, 5i8, 6i8, 10i8, 11i8, 12i8, 127i8] { print!("{:?} {} {};", a.checked_pow(8), a.wrapping_pow(8), a.saturating_pow(8)); if a.checked_pow(8).is_some() { print!("{} ", a.pow(8)); } } println!();
+for a in [i8::MIN, (-127i8), (-12i8), (-11i8), (-10i8), (-6i8), (-5i8), (-4i8), (-3i8), (-2i8), (-1i8), 0i8, 1i8, 2i8, 3i8, 4i8, 5i8, 6i8, 10i8, 11i8, 12i8, 127i8] { print!("{:?} {} {};", a.checked_pow(7), a.wrapping_pow(7), a.saturating_pow(7)); if a.checked_pow(7).is_some() { print!("{} ", a.pow(7)); } } println!();
+for a in [i8::MIN, (-127i8), (-12i8), (-11i8), (-10i8), (-6i8), (-5i8), (-4i8), (-3i8), (-2i8), (-1i8), 0i8, 1i8, 2i8, 3i8, 4i8, 5i8, 6i8, 10i8, 11i8, 12i8, 127i8] { print!("{:?} {} {};", a.checked_pow(8), a.wrapping_pow(8), a.saturating_pow(8)); if a.checked_pow(8).is_some() { print!("{} ", a.pow(8)); } } println!();
+for n in [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 6, 7, 8, 9, 70, 4294967295] { print!("{:?} {} {};", 0i8.checked_pow(n), 0i8.wrapping_pow(n), 0i8.saturating_pow(n)); if 0i8.checked_pow(n).is_some() { print!("{} ", 0i8.pow(n)); } } println!();
+for n in [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 6, 7, 8, 9, 70, 4294967295] { print!("{:?} {} {};", 1i8.checked_pow(n), 1i8.wrapping_pow(n), 1i8.saturating_pow(n)); if 1i8.checked_pow(n).is_some() { print!("{} ", 1i8.pow(n)); } } println!();
+for n in [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 6, 7, 8, 9, 70, 4294967295] { print!("{:?} {} {};", 2i8.checked_pow(n), 2i8.wrapping_pow(n), 2i8.saturating_pow(n)); if 2i8.checked_pow(n).is_some() { print!("{} ", 2i8.pow(n)); } } println!();
+for n in [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 6, 7, 8, 9, 70, 4294967295] { print!("{:?} {} {};", 3i8.checked_pow(n), 3i8.wrapping_pow(n), 3i8.saturating_pow(n)); if 3i8.checked_pow(n).is_some() { print!("{} ", 3i8.pow(n)); } } println!();
+for n in [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 6, 7, 8, 9, 70, 4294967295] { print!("{:?} {} {};", 4i8.checked_pow(n), 4i8.wrapping_pow(n), 4i8.saturating_pow(n)); if 4i8.checked_pow(n).is_some() { print!("{} ", 4i8.pow(n)); } } println!();
+for n in [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 6, 7, 8, 9, 70, 4294967295] { print!("{:?} {} {};", 10i8.checked_pow(n), 10i8.wrapping_pow(n), 10i8.saturating_pow(n)); if 10i8.checked_pow(n).is_some() { print!("{} ", 10i8.pow(n)); } } println!();
+for n in [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 6, 7, 8, 9, 70, 4294967295] { print!("{:?} {} {};", 16i8.checked_pow(n), 16i8.wrapping_pow(n), 16i8.saturating_pow(n)); if 16i8.checked_pow(n).is_some() { print!("{} ", 16i8.pow(n)); } } println!();
+for n in [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 6, 7, 8, 9, 70, 4294967295] { print!("{:?} {} {};", 127i8.checked_pow(n), 127i8.wrapping_pow(n), 127i8.saturating_pow(n)); if 127i8.checked_pow(n).is_some() { print!("{} ", 127i8.pow(n)); } } println!();
+}
+fn g2() {
+for n in [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 6, 7, 8, 9, 70, 4294967295] { print!("{:?} {} {};", (-1i8).checked_pow(n), (-1i8).wrapping_pow(n), (-1i8).saturating_pow(n)); if (-1i8).checked_pow(n).is_some() { print!("{} ", (-1i8).pow(n)); } } println!();
+for n in [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 6, 7, 8, 9, 70, 4294967295] { print!("{:?} {} {};", (-2i8).checked_pow(n), (-2i8).wrapping_pow(n), (-2i8).saturating_pow(n)); if (-2i8).checked_pow(n).is_some() { print!("{} ", (-2i8).pow(n)); } } println!();
+for n in [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 6, 7, 8, 9, 70, 4294967295] { print!("{:?} {} {};", (-3i8).checked_pow(n), (-3i8).wrapping_pow(n), (-3i8).saturating_pow(n)); if (-3i8).checked_pow(n).is_some() { print!("{} ", (-3i8).pow(n)); } } println!();
+for n in [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 6, 7, 8, 9, 70, 4294967295] { print!("{:?} {} {};", (-4i8).checked_pow(n), (-4i8).wrapping_pow(n), (-4i8).saturating_pow(n)); if (-4i8).checked_pow(n).is_some() { print!("{} ", (-4i8).pow(n)); } } println!();
+for n in [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 6, 7, 8, 9, 70, 4294967295] { print!("{:?} {} {};", i8::MIN.checked_pow(n), i8::MIN.wrapping_pow(n), i8::MIN.saturating_pow(n)); if i8::MIN.checked_pow(n).is_some() { print!("{} ", i8::MIN.pow(n)); } } println!();
+for n in [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 6, 7, 8, 9, 70, 4294967295] { a_u8(0u8, n); } println!();
+for n in [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 6, 7, 8, 9, 70, 4294967295] { a_u8(1u8, n); } println!();
+for n in [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 6, 7, 8, 9, 70, 4294967295] { a_u8(2u8, n); } println!();
+for n in [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 6, 7, 8, 9, 70, 4294967295] { a_u8(3u8, n); } println!();
+for n in [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 6, 7, 8, 9, 70, 4294967295] { a_u8(5u8, n); } println!();
+for n in [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 6, 7, 8, 9, 70, 4294967295] { a_u8(6u8, n); } println!();
+for n in [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 6, 7, 8, 9, 70, 4294967295] { a_u8(7u8, n); } println!();
+for n in [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 6, 7, 8, 9, 70, 4294967295] { a_u8(10u8, n); } println!();
+for n in [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 6, 7, 8, 9, 70, 4294967295] { a_u8(15u8, n); } println!();
+for n in [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 6, 7, 8, 9, 70, 4294967295] { a_u8(16u8, n); } println!();
+for n in [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 6, 7, 8, 9, 70, 4294967295] { a_u8(17u8, n); } println!();
+for n in [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 6, 7, 8, 9, 70, 4294967295] { a_u8(255u8, n); } println!();
+for a in [0u8, 1u8, 2u8, 3u8, 5u8, 6u8, 7u8, 10u8, 15u8, 16u8, 17u8, 255u8] { print!("{:?} {} {};", a.checked_pow(0), a.wrapping_pow(0), a.saturating_pow(0)); if a.checked_pow(0).is_some() { print!("{} ", a.pow(0)); } } println!();
+for a in [0u8, 1u8, 2u8, 3u8, 5u8, 6u8, 7u8, 10u8, 15u8, 16u8, 17u8, 255u8] { print!("{:?} {} {};", a.checked_pow(1), a.wrapping_pow(1), a.saturating_pow(1)); if a.checked_pow(1).is_some() { print!("{} ", a.pow(1)); } } println!();
+for a in [0u8, 1u8, 2u8, 3u8, 5u8, 6u8, 7u8, 10u8, 15u8, 16u8, 17u8, 255u8] { print!("{:?} {} {};", a.checked_pow(2), a.wrapping_pow(2), a.saturating_pow(2)); if a.checked_pow(2).is_some() { print!("{} ", a.pow(2)); } } println!();
+}
+fn g3() {
+for a in [0u8, 1u8, 2u8, 3u8, 5u8, 6u8, 7u8, 10u8, 15u8, 16u8, 17u8, 255u8] { print!("{:?} {} {};", a.checked_pow(3), a.wrapping_pow(3), a.saturating_pow(3)); if a.checked_pow(3).is_some() { print!("{} ", a.pow(3)); } } println!();
+for a in [0u8, 1u8, 2u8, 3u8, 5u8, 6u8, 7u8, 10u8, 15u8, 16u8, 17u8, 255u8] { print!("{:?} {} {};", a.checked_pow(4), a.wrapping_pow(4), a.saturating_pow(4)); if a.checked_pow(4).is_some() { print!("{} ", a.pow(4)); } } println!();
+for a in [0u8, 1u8, 2u8, 3u8, 5u8, 6u8, 7u8, 10u8, 15u8, 16u8, 17u8, 255u8] { print!("{:?} {} {};", a.checked_pow(5), a.wrapping_pow(5), a.saturating_pow(5)); if a.checked_pow(5).is_some() { print!("{} ", a.pow(5)); } } println!();
+for a in [0u8, 1u8, 2u8, 3u8, 5u8, 6u8, 7u8, 10u8, 15u8, 16u8, 17u8, 255u8] { print!("{:?} {} {};", a.checked_pow(7), a.wrapping_pow(7), a.saturating_pow(7)); if a.checked_pow(7).is_some() { print!("{} ", a.pow(7)); } } println!();
+for a in [0u8, 1u8, 2u8, 3u8, 5u8, 6u8, 7u8, 10u8, 15u8, 16u8, 17u8, 255u8] { print!("{:?} {} {};", a.checked_pow(8), a.wrapping_pow(8), a.saturating_pow(8)); if a.checked_pow(8).is_some() { print!("{} ", a.pow(8)); } } println!();
+for a in [0u8, 1u8, 2u8, 3u8, 5u8, 6u8, 7u8, 10u8, 15u8, 16u8, 17u8, 255u8] { print!("{:?} {} {};", a.checked_pow(7), a.wrapping_pow(7), a.saturating_pow(7)); if a.checked_pow(7).is_some() { print!("{} ", a.pow(7)); } } println!();
+for a in [0u8, 1u8, 2u8, 3u8, 5u8, 6u8, 7u8, 10u8, 15u8, 16u8, 17u8, 255u8] { print!("{:?} {} {};", a.checked_pow(8), a.wrapping_pow(8), a.saturating_pow(8)); if a.checked_pow(8).is_some() { print!("{} ", a.pow(8)); } } println!();
+for n in [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 6, 7, 8, 9, 70, 4294967295] { print!("{:?} {} {};", 0u8.checked_pow(n), 0u8.wrapping_pow(n), 0u8.saturating_pow(n)); if 0u8.checked_pow(n).is_some() { print!("{} ", 0u8.pow(n)); } } println!();
+for n in [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 6, 7, 8, 9, 70, 4294967295] { print!("{:?} {} {};", 1u8.checked_pow(n), 1u8.wrapping_pow(n), 1u8.saturating_pow(n)); if 1u8.checked_pow(n).is_some() { print!("{} ", 1u8.pow(n)); } } println!();
+for n in [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 6, 7, 8, 9, 70, 4294967295] { print!("{:?} {} {};", 2u8.checked_pow(n), 2u8.wrapping_pow(n), 2u8.saturating_pow(n)); if 2u8.checked_pow(n).is_some() { print!("{} ", 2u8.pow(n)); } } println!();
+for n in [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 6, 7, 8, 9, 70, 4294967295] { print!("{:?} {} {};", 3u8.checked_pow(n), 3u8.wrapping_pow(n), 3u8.saturating_pow(n)); if 3u8.checked_pow(n).is_some() { print!("{} ", 3u8.pow(n)); } } println!();
+for n in [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 6, 7, 8, 9, 70, 4294967295] { print!("{:?} {} {};", 4u8.checked_pow(n), 4u8.wrapping_pow(n), 4u8.saturating_pow(n)); if 4u8.checked_pow(n).is_some() { print!("{} ", 4u8.pow(n)); } } println!();
+for n in [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 6, 7, 8, 9, 70, 4294967295] { print!("{:?} {} {};", 10u8.checked_pow(n), 10u8.wrapping_pow(n), 10u8.saturating_pow(n)); if 10u8.checked_pow(n).is_some() { print!("{} ", 10u8.pow(n)); } } println!();
+for n in [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 6, 7, 8, 9, 70, 4294967295] { print!("{:?} {} {};", 16u8.checked_pow(n), 16u8.wrapping_pow(n), 16u8.saturating_pow(n)); if 16u8.checked_pow(n).is_some() { print!("{} ", 16u8.pow(n)); } } println!();
+for n in [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 6, 7, 8, 9, 70, 4294967295] { print!("{:?} {} {};", 255u8.checked_pow(n), 255u8.wrapping_pow(n), 255u8.saturating_pow(n)); if 255u8.checked_pow(n).is_some() { print!("{} ", 255u8.pow(n)); } } println!();
+for n in [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 30, 31, 32, 33, 70, 4294967295] { a_u32(0u32, n); } println!();
+for n in [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 30, 31, 32, 33, 70, 4294967295] { a_u32(1u32, n); } println!();
+for n in [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 30, 31, 32, 33, 70, 4294967295] { a_u32(2u32, n); } println!();
+for n in [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 30, 31, 32, 33, 70, 4294967295] { a_u32(3u32, n); } println!();
+for n in [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 30, 31, 32, 33, 70, 4294967295] { a_u32(10u32, n); } println!();
+}
+fn g4() {
+for n in [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 30, 31, 32, 33, 70, 4294967295] { a_u32(23u32, n); } println!();
+for n in [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 30, 31, 32, 33, 70, 4294967295] { a_u32(24u32, n); } println!();
+for n in [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 30, 31, 32, 33, 70, 4294967295] { a_u32(25u32, n); } println!();
+for n in [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 30, 31, 32, 33, 70, 4294967295] { a_u32(1624u32, n); } println!();
+for n in [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 30, 31, 32, 33, 70, 4294967295] { a_u32(1625u32, n); } println!();
+for n in [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 30, 31, 32, 33, 70, 4294967295] { a_u32(1626u32, n); } println!();
+for n in [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 30, 31, 32, 33, 70, 4294967295] { a_u32(65535u32, n); } println!();
+for n in [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 30, 31, 32, 33, 70, 4294967295] { a_u32(65536u32, n); } println!();
+for n in [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 30, 31, 32, 33, 70, 4294967295] { a_u32(65537u32, n); } println!();
+for n in [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 30, 31, 32, 33, 70, 4294967295] { a_u32(4294967295u32, n); } println!();
+for a in [0u32, 1u32, 2u32, 3u32, 10u32, 23u32, 24u32, 25u32, 1624u32, 1625u32, 1626u32, 65535u32, 65536u32, 65537u32, 4294967295u32] { print!("{:?} {} {};", a.checked_pow(0), a.wrapping_pow(0), a.saturating_pow(0)); if a.checked_pow(0).is_some() { print!("{} ", a.pow(0)); } } println!();
+for a in [0u32, 1u32, 2u32, 3u32, 10u32, 23u32, 24u32, 25u32, 1624u32, 1625u32, 1626u32, 65535u32, 65536u32, 65537u32, 4294967295u32] { print!("{:?} {} {};", a.checked_pow(1), a.wrapping_pow(1), a.saturating_pow(1)); if a.checked_pow(1).is_some() { print!("{} ", a.pow(1)); } } println!();
+for a in [0u32, 1u32, 2u32, 3u32, 10u32, 23u32, 24u32, 25u32, 1624u32, 1625u32, 1626u32, 65535u32, 65536u32, 65537u32, 4294967295u32] { print!("{:?} {} {};", a.checked_pow(2), a.wrapping_pow(2), a.saturating_pow(2)); if a.checked_pow(2).is_some() { print!("{} ", a.pow(2)); } } println!();
+for a in [0u32, 1u32, 2u32, 3u32, 10u32, 23u32, 24u32, 25u32, 1624u32, 1625u32, 1626u32, 65535u32, 65536u32, 65537u32, 4294967295u32] { print!("{:?} {} {};", a.checked_pow(3), a.wrapping_pow(3), a.saturating_pow(3)); if a.checked_pow(3).is_some() { print!("{} ", a.pow(3)); } } println!();
+for a in [0u32, 1u32, 2u32, 3u32, 10u32, 23u32, 24u32, 25u32, 1624u32, 1625u32, 1626u32, 65535u32, 65536u32, 65537u32, 4294967295u32] { print!("{:?} {} {};", a.checked_pow(4), a.wrapping_pow(4), a.saturating_pow(4)); if a.checked_pow(4).is_some() { print!("{} ", a.pow(4)); } } println!();
+for a in [0u32, 1u32, 2u32, 3u32, 10u32, 23u32, 24u32, 25u32, 1624u32, 1625u32, 1626u32, 65535u32, 65536u32, 65537u32, 4294967295u32] { print!("{:?} {} {};", a.checked_pow(5), a.wrapping_pow(5), a.saturating_pow(5)); if a.checked_pow(5).is_some() { print!("{} ", a.pow(5)); } } println!();
+for a in [0u32, 1u32, 2u32, 3u32, 10u32, 23u32, 24u32, 25u32, 1624u32, 1625u32, 1626u32, 65535u32, 65536u32, 65537u32, 4294967295u32] { print!("{:?} {} {};", a.checked_pow(7), a.wrapping_pow(7), a.saturating_pow(7)); if a.checked_pow(7).is_some() { print!("{} ", a.pow(7)); } } println!();
+for a in [0u32, 1u32, 2u32, 3u32, 10u32, 23u32, 24u32, 25u32, 1624u32, 1625u32, 1626u32, 65535u32, 65536u32, 65537u32, 4294967295u32] { print!("{:?} {} {};", a.checked_pow(8), a.wrapping_pow(8), a.saturating_pow(8)); if a.checked_pow(8).is_some() { print!("{} ", a.pow(8)); } } println!();
+for a in [0u32, 1u32, 2u32, 3u32, 10u32, 23u32, 24u32, 25u32, 1624u32, 1625u32, 1626u32, 65535u32, 65536u32, 65537u32, 4294967295u32] { print!("{:?} {} {};", a.checked_pow(31), a.wrapping_pow(31), a.saturating_pow(31)); if a.checked_pow(31).is_some() { print!("{} ", a.pow(31)); } } println!();
+for a in [0u32, 1u32, 2u32, 3u32, 10u32, 23u32, 24u32, 25u32, 1624u32, 1625u32, 1626u32, 65535u32, 65536u32, 65537u32, 4294967295u32] { print!("{:?} {} {};", a.checked_pow(32), a.wrapping_pow(32), a.saturating_pow(32)); if a.checked_pow(32).is_some() { print!("{} ", a.pow(32)); } } println!();
+}
+fn g5() {
+for n in [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 30, 31, 32, 33, 70, 4294967295] { print!("{:?} {} {};", 0u32.checked_pow(n), 0u32.wrapping_pow(n), 0u32.saturating_pow(n)); if 0u32.checked_pow(n).is_some() { print!("{} ", 0u32.pow(n)); } } println!();
+for n in [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 30, 31, 32, 33, 70, 4294967295] { print!("{:?} {} {};", 1u32.checked_pow(n), 1u32.wrapping_pow(n), 1u32.saturating_pow(n)); if 1u32.checked_pow(n).is_some() { print!("{} ", 1u32.pow(n)); } } println!();
+for n in [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 30, 31, 32, 33, 70, 4294967295] { print!("{:?} {} {};", 2u32.checked_pow(n), 2u32.wrapping_pow(n), 2u32.saturating_pow(n)); if 2u32.checked_pow(n).is_some() { print!("{} ", 2u32.pow(n)); } } println!();
+for n in [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 30, 31, 32, 33, 70, 4294967295] { print!("{:?} {} {};", 3u32.checked_pow(n), 3u32.wrapping_pow(n), 3u32.saturating_pow(n)); if 3u32.checked_pow(n).is_some() { print!("{} ", 3u32.pow(n)); } } println!();
+for n in [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 30, 31, 32, 33, 70, 4294967295] { print!("{:?} {} {};", 4u32.checked_pow(n), 4u32.wrapping_pow(n), 4u32.saturating_pow(n)); if 4u32.checked_pow(n).is_some() { print!("{} ", 4u32.pow(n)); } } println!();
+for n in [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 30, 31, 32, 33, 70, 4294967295] { print!("{:?} {} {};", 10u32.checked_pow(n), 10u32.wrapping_pow(n), 10u32.saturating_pow(n)); if 10u32.checked_pow(n).is_some() { print!("{} ", 10u32.pow(n)); } } println!();
+for n in [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 30, 31, 32, 33, 70, 4294967295] { print!("{:?} {} {};", 16u32.checked_pow(n), 16u32.wrapping_pow(n), 16u32.saturating_pow(n)); if 16u32.checked_pow(n).is_some() { print!("{} ", 16u32.pow(n)); } } println!();
+for n in [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 30, 31, 32, 33, 70, 4294967295] { print!("{:?} {} {};", 4294967295u32.checked_pow(n), 4294967295u32.wrapping_pow(n), 4294967295u32.saturating_pow(n)); if 4294967295u32.checked_pow(n).is_some() { print!("{} ", 4294967295u32.pow(n)); } } println!();
+for n in [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 62, 63, 64, 65, 70, 4294967295] { a_i64(i64::MIN, n); } println!();
+for n in [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 62, 63, 64, 65, 70, 4294967295] { a_i64((-9223372036854775807i64), n); } println!();
+for n in [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 62, 63, 64, 65, 70, 4294967295] { a_i64((-3037000501i64), n); } println!();
+for n in [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 62, 63, 64, 65, 70, 4294967295] { a_i64((-3037000500i64), n); } println!();
+for n in [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 62, 63, 64, 65, 70, 4294967295] { a_i64((-3037000499i64), n); } println!();
+for n in [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 62, 63, 64, 65, 70, 4294967295] { a_i64((-2097153i64), n); } println!();
+for n in [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 62, 63, 64, 65, 70, 4294967295] { a_i64((-2097152i64), n); } println!();
+for n in [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 62, 63, 64, 65, 70, 4294967295] { a_i64((-2097151i64), n); } println!();
+for n in [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 62, 63, 64, 65, 70, 4294967295] { a_i64((-513i64), n); } println!();
+for n in [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 62, 63, 64, 65, 70, 4294967295] { a_i64((-512i64), n); } println!();
+for n in [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 62, 63, 64, 65, 70, 4294967295] { a_i64((-511i64), n); } println!();
+for n in [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 62, 63, 64, 65, 70, 4294967295] { a_i64((-10i64), n); } println!();
+}
+fn g6() {
+for n in [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 62, 63, 64, 65, 70, 4294967295] { a_i64((-3i64), n); } println!();
+for n in [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 62, 63, 64, 65, 70, 4294967295] { a_i64((-2i64), n); } println!();
+for n in [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 62, 63, 64, 65, 70, 4294967295] { a_i64((-1i64), n); } println!();
+for n in [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 62, 63, 64, 65, 70, 4294967295] { a_i64(0i64, n); } println!();
+for n in [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 62, 63, 64, 65, 70, 4294967295] { a_i64(1i64, n); } println!();
+for n in [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 62, 63, 64, 65, 70, 4294967295] { a_i64(2i64, n); } println!();
+for n in [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 62, 63, 64, 65, 70, 4294967295] { a_i64(3i64, n); } println!();
+for n in [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 62, 63, 64, 65, 70, 4294967295] { a_i64(10i64, n); } println!();
+for n in [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 62, 63, 64, 65, 70, 4294967295] { a_i64(511i64, n); } println!();
+for n in [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 62, 63, 64, 65, 70, 4294967295] { a_i64(512i64, n); } println!();
+for n in [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 62, 63, 64, 65, 70, 4294967295] { a_i64(513i64, n); } println!();
+for n in [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 62, 63, 64, 65, 70, 4294967295] { a_i64(2097151i64, n); } println!();
+for n in [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 62, 63, 64, 65, 70, 4294967295] { a_i64(2097152i64, n); } println!();
+for n in [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 62, 63, 64, 65, 70, 4294967295] { a_i64(2097153i64, n); } println!();
+for n in [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 62, 63, 64, 65, 70, 4294967295] { a_i64(3037000499i64, n); } println!();
+for n in [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 62, 63, 64, 65, 70, 4294967295] { a_i64(3037000500i64, n); } println!();
+for n in [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 62, 63, 64, 65, 70, 4294967295] { a_i64(3037000501i64, n); } println!();
+for n in [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 62, 63, 64, 65, 70, 4294967295] { a_i64(9223372036854775807i64, n); } println!();
+for a in [i64::MIN, (-9223372036854775807i64), (-3037000501i64), (-3037000500i64), (-3037000499i64), (-2097153i64), (-2097152i64), (-2097151i64), (-513i64), (-512i64), (-511i64), (-10i64), (-3i64), (-2i64), (-1i64), 0i64, 1i64, 2i64, 3i64, 10i64, 511i64, 512i64, 513i64, 2097151i64, 2097152i64, 2097153i64, 3037000499i64, 3037000500i64, 3037000501i64, 9223372036854775807i64] { print!("{:?} {} {};", a.checked_pow(0), a.wrapping_pow(0), a.saturating_pow(0)); if a.checked_pow(0).is_some() { print!("{} ", a.pow(0)); } } println!();
+for a in [i64::MIN, (-9223372036854775807i64), (-3037000501i64), (-3037000500i64), (-3037000499i64), (-2097153i64), (-2097152i64), (-2097151i64), (-513i64), (-512i64), (-511i64), (-10i64), (-3i64), (-2i64), (-1i64), 0i64, 1i64, 2i64, 3i64, 10i64, 511i64, 512i64, 513i64, 2097151i64, 2097152i64, 2097153i64, 3037000499i64, 3037000500i64, 3037000501i64, 9223372036854775807i64] { print!("{:?} {} {};", a.checked_pow(1), a.wrapping_pow(1), a.saturating_pow(1)); if a.checked_pow(1).is_some() { print!("{} ", a.pow(1)); } } println!();
+}
+fn g7() {
+for a in [i64::MIN, (-9223372036854775807i64), (-3037000501i64), (-3037000500i64), (-3037000499i64), (-2097153i64), (-2097152i64), (-2097151i64), (-513i64), (-512i64), (-511i64), (-10i64), (-3i64), (-2i64), (-1i64), 0i64, 1i64, 2i64, 3i64, 10i64, 511i64, 512i64, 513i64, 2097151i64, 2097152i64, 2097153i64, 3037000499i64, 3037000500i64, 3037000501i64, 9223372036854775807i64] { print!("{:?} {} {};", a.checked_pow(2), a.wrapping_pow(2), a.saturating_pow(2)); if a.checked_pow(2).is_some() { print!("{} ", a.pow(2)); } } println!();
+for a in [i64::MIN, (-9223372036854775807i64), (-3037000501i64), (-3037000500i64), (-3037000499i64), (-2097153i64), (-2097152i64), (-2097151i64), (-513i64), (-512i64), (-511i64), (-10i64), (-3i64), (-2i64), (-1i64), 0i64, 1i64, 2i64, 3i64, 10i64, 511i64, 512i64, 513i64, 2097151i64, 2097152i64, 2097153i64, 3037000499i64, 3037000500i64, 3037000501i64, 9223372036854775807i64] { print!("{:?} {} {};", a.checked_pow(3), a.wrapping_pow(3), a.saturating_pow(3)); if a.checked_pow(3).is_some() { print!("{} ", a.pow(3)); } } println!();
+for a in [i64::MIN, (-9223372036854775807i64), (-3037000501i64), (-3037000500i64), (-3037000499i64), (-2097153i64), (-2097152i64), (-2097151i64), (-513i64), (-512i64), (-511i64), (-10i64), (-3i64), (-2i64), (-1i64), 0i64, 1i64, 2i64, 3i64, 10i64, 511i64, 512i64, 513i64, 2097151i64, 2097152i64, 2097153i64, 3037000499i64, 3037000500i64, 3037000501i64, 9223372036854775807i64] { print!("{:?} {} {};", a.checked_pow(4), a.wrapping_pow(4), a.saturating_pow(4)); if a.checked_pow(4).is_some() { print!("{} ", a.pow(4)); } } println!();
+for a in [i64::MIN, (-9223372036854775807i64), (-3037000501i64), (-3037000500i64), (-3037000499i64), (-2097153i64), (-2097152i64), (-2097151i64), (-513i64), (-512i64), (-511i64), (-10i64), (-3i64), (-2i64), (-1i64), 0i64, 1i64, 2i64, 3i64, 10i64, 511i64, 512i64, 513i64, 2097151i64, 2097152i64, 2097153i64, 3037000499i64, 3037000500i64, 3037000501i64, 9223372036854775807i64] { print!("{:?} {} {};", a.checked_pow(5), a.wrapping_pow(5), a.saturating_pow(5)); if a.checked_pow(5).is_some() { print!("{} ", a.pow(5)); } } println!();
+for a in [i64::MIN, (-9223372036854775807i64), (-3037000501i64), (-3037000500i64), (-3037000499i64), (-2097153i64), (-2097152i64), (-2097151i64), (-513i64), (-512i64), (-511i64), (-10i64), (-3i64), (-2i64), (-1i64), 0i64, 1i64, 2i64, 3i64, 10i64, 511i64, 512i64, 513i64, 2097151i64, 2097152i64, 2097153i64, 3037000499i64, 3037000500i64, 3037000501i64, 9223372036854775807i64] { print!("{:?} {} {};", a.checked_pow(7), a.wrapping_pow(7), a.saturating_pow(7)); if a.checked_pow(7).is_some() { print!("{} ", a.pow(7)); } } println!();
+for a in [i64::MIN, (-9223372036854775807i64), (-3037000501i64), (-3037000500i64), (-3037000499i64), (-2097153i64), (-2097152i64), (-2097151i64), (-513i64), (-512i64), (-511i64), (-10i64), (-3i64), (-2i64), (-1i64), 0i64, 1i64, 2i64, 3i64, 10i64, 511i64, 512i64, 513i64, 2097151i64, 2097152i64, 2097153i64, 3037000499i64, 3037000500i64, 3037000501i64, 9223372036854775807i64] { print!("{:?} {} {};", a.checked_pow(8), a.wrapping_pow(8), a.saturating_pow(8)); if a.checked_pow(8).is_some() { print!("{} ", a.pow(8)); } } println!();
+for a in [i64::MIN, (-9223372036854775807i64), (-3037000501i64), (-3037000500i64), (-3037000499i64), (-2097153i64), (-2097152i64), (-2097151i64), (-513i64), (-512i64), (-511i64), (-10i64), (-3i64), (-2i64), (-1i64), 0i64, 1i64, 2i64, 3i64, 10i64, 511i64, 512i64, 513i64, 2097151i64, 2097152i64, 2097153i64, 3037000499i64, 3037000500i64, 3037000501i64, 9223372036854775807i64] { print!("{:?} {} {};", a.checked_pow(63), a.wrapping_pow(63), a.saturating_pow(63)); if a.checked_pow(63).is_some() { print!("{} ", a.pow(63)); } } println!();
+for a in [i64::MIN, (-9223372036854775807i64), (-3037000501i64), (-3037000500i64), (-3037000499i64), (-2097153i64), (-2097152i64), (-2097151i64), (-513i64), (-512i64), (-511i64), (-10i64), (-3i64), (-2i64), (-1i64), 0i64, 1i64, 2i64, 3i64, 10i64, 511i64, 512i64, 513i64, 2097151i64, 2097152i64, 2097153i64, 3037000499i64, 3037000500i64, 3037000501i64, 9223372036854775807i64] { print!("{:?} {} {};", a.checked_pow(64), a.wrapping_pow(64), a.saturating_pow(64)); if a.checked_pow(64).is_some() { print!("{} ", a.pow(64)); } } println!();
+for n in [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 62, 63, 64, 65, 70, 4294967295] { print!("{:?} {} {};", 0i64.checked_pow(n), 0i64.wrapping_pow(n), 0i64.saturating_pow(n)); if 0i64.checked_pow(n).is_some() { print!("{} ", 0i64.pow(n)); } } println!();
+for n in [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 62, 63, 64, 65, 70, 4294967295] { print!("{:?} {} {};", 1i64.checked_pow(n), 1i64.wrapping_pow(n), 1i64.saturating_pow(n)); if 1i64.checked_pow(n).is_some() { print!("{} ", 1i64.pow(n)); } } println!();
+for n in [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 62, 63, 64, 65, 70, 4294967295] { print!("{:?} {} {};", 2i64.checked_pow(n), 2i64.wrapping_pow(n), 2i64.saturating_pow(n)); if 2i64.checked_pow(n).is_some() { print!("{} ", 2i64.pow(n)); } } println!();
+for n in [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 62, 63, 64, 65, 70, 4294967295] { print!("{:?} {} {};", 3i64.checked_pow(n), 3i64.wrapping_pow(n), 3i64.saturating_pow(n)); if 3i64.checked_pow(n).is_some() { print!("{} ", 3i64.pow(n)); } } println!();
+for n in [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 62, 63, 64, 65, 70, 4294967295] { print!("{:?} {} {};", 4i64.checked_pow(n), 4i64.wrapping_pow(n), 4i64.saturating_pow(n)); if 4i64.checked_pow(n).is_some() { print!("{} ", 4i64.pow(n)); } } println!();
+for n in [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 62, 63, 64, 65, 70, 4294967295] { print!("{:?} {} {};", 10i64.checked_pow(n), 10i64.wrapping_pow(n), 10i64.saturating_pow(n)); if 10i64.checked_pow(n).is_some() { print!("{} ", 10i64.pow(n)); } } println!();
+for n in [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 62, 63, 64, 65, 70, 4294967295] { print!("{:?} {} {};", 16i64.checked_pow(n), 16i64.wrapping_pow(n), 16i64.saturating_pow(n)); if 16i64.checked_pow(n).is_some() { print!("{} ", 16i64.pow(n)); } } println!();
+for n in [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 62, 63, 64, 65, 70, 4294967295] { print!("{:?} {} {};", 9223372036854775807i64.checked_pow(n), 9223372036854775807i64.wrapping_pow(n), 9223372036854775807i64.saturating_pow(n)); if 9223372036854775807i64.checked_pow(n).is_some() { print!("{} ", 9223372036854775807i64.pow(n)); } } println!();
+for n in [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 62, 63, 64, 65, 70, 4294967295] { print!("{:?} {} {};", (-1i64).checked_pow(n), (-1i64).wrapping_pow(n), (-1i64).saturating_pow(n)); if (-1i64).checked_pow(n).is_some() { print!("{} ", (-1i64).pow(n)); } } println!();
+for n in [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 62, 63, 64, 65, 70, 4294967295] { print!("{:?} {} {};", (-2i64).checked_pow(n), (-2i64).wrapping_pow(n), (-2i64).saturating_pow(n)); if (-2i64).checked_pow(n).is_some() { print!("{} ", (-2i64).pow(n)); } } println!();
+for n in [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 62, 63, 64, 65, 70, 4294967295] { print!("{:?} {} {};", (-3i64).checked_pow(n), (-3i64).wrapping_pow(n), (-3i64).saturating_pow(n)); if (-3i64).checked_pow(n).is_some() { print!("{} ", (-3i64).pow(n)); } } println!();
+for n in [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 62, 63, 64, 65, 70, 4294967295] { print!("{:?} {} {};", (-4i64).checked_pow(n), (-4i64).wrapping_pow(n), (-4i64).saturating_pow(n)); if (-4i64).checked_pow(n).is_some() { print!("{} ", (-4i64).pow(n)); } } println!();
+}
+fn g8() {
+for n in [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 62, 63, 64, 65, 70, 4294967295] { print!("{:?} {} {};", i64::MIN.checked_pow(n), i64::MIN.wrapping_pow(n), i64::MIN.saturating_pow(n)); if i64::MIN.checked_pow(n).is_some() { print!("{} ", i64::MIN.pow(n)); } } println!();
+}
+fn main() { g0(); g1(); g2(); g3(); g4(); g5(); g6(); g7(); g8(); }
+//# Numbers at their limits
+fn of_i8() {
+    let v: [i8; 12] = [i8::MIN, i8::MIN + 1, -2, -1, 0, 1, 2, 100, i8::MAX / 2, i8::MAX / 2 + 1, i8::MAX - 1, i8::MAX];
+    for a in v {
+        for b in v {
+            println!("{a} {b} {:?} {:?} {:?}", a.checked_add(b), a.checked_sub(b), a.checked_mul(b));
+            println!("{:?} {:?} {:?}", a.overflowing_add(b), a.overflowing_sub(b), a.overflowing_mul(b));
+            println!("{} {} {}", a.saturating_add(b), a.saturating_sub(b), a.saturating_mul(b));
+            println!("{} {} {}", a.wrapping_add(b), a.wrapping_sub(b), a.wrapping_mul(b));
+            println!("{:?} {:?} {} {}", a.checked_div(b), a.checked_rem(b), a.min(b), a.max(b));
+            if a.checked_rem(b).is_some() { println!("{} {} {}", a.rem_euclid(b), a / b, a % b); }
+        }
+        for n in [0, 1, 2, 3, 7, 8, 31, 32, 63, 64, 65] { println!("{a} {n} {:?} {} {}", a.checked_pow(n), a.saturating_pow(n), a.wrapping_pow(n)); }
+    }
+}
+fn of_i64() {
+    let v: [i64; 12] = [i64::MIN, i64::MIN + 1, -2, -1, 0, 1, 2, 100, i64::MAX / 2, i64::MAX / 2 + 1, i64::MAX - 1, i64::MAX];
+    for a in v {
+        for b in v {
+            println!("{a} {b} {:?} {:?} {:?}", a.checked_add(b), a.checked_sub(b), a.checked_mul(b));
+            println!("{:?} {:?} {:?}", a.overflowing_add(b), a.overflowing_sub(b), a.overflowing_mul(b));
+            println!("{} {} {}", a.saturating_add(b), a.saturating_sub(b), a.saturating_mul(b));
+            println!("{} {} {}", a.wrapping_add(b), a.wrapping_sub(b), a.wrapping_mul(b));
+            println!("{:?} {:?} {} {}", a.checked_div(b), a.checked_rem(b), a.min(b), a.max(b));
+            if a.checked_rem(b).is_some() { println!("{} {} {}", a.rem_euclid(b), a / b, a % b); }
+        }
+        for n in [0, 1, 2, 3, 7, 8, 31, 32, 63, 64, 65] { println!("{a} {n} {:?} {} {}", a.checked_pow(n), a.saturating_pow(n), a.wrapping_pow(n)); }
+    }
+}
+fn of_u64() {
+    let v: [u64; 11] = [u64::MIN, u64::MIN + 1, 0, 1, 2, 3, 100, u64::MAX / 2, u64::MAX / 2 + 1, u64::MAX - 1, u64::MAX];
+    for a in v {
+        for b in v {
+            println!("{a} {b} {:?} {:?} {:?}", a.checked_add(b), a.checked_sub(b), a.checked_mul(b));
+            println!("{:?} {:?} {:?}", a.overflowing_add(b), a.overflowing_sub(b), a.overflowing_mul(b));
+            println!("{} {} {}", a.saturating_add(b), a.saturating_sub(b), a.saturating_mul(b));
+            println!("{} {} {}", a.wrapping_add(b), a.wrapping_sub(b), a.wrapping_mul(b));
+            println!("{:?} {:?} {} {}", a.checked_div(b), a.checked_rem(b), a.min(b), a.max(b));
+            if a.checked_rem(b).is_some() { println!("{} {} {}", a.rem_euclid(b), a / b, a % b); }
+        }
+        for n in [0, 1, 2, 3, 7, 8, 31, 32, 63, 64, 65] { println!("{a} {n} {:?} {} {}", a.checked_pow(n), a.saturating_pow(n), a.wrapping_pow(n)); }
+    }
+}
+fn main() { of_i8(); of_i64(); of_u64(); }

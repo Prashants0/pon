@@ -1,0 +1,21 @@
+// A small register machine: dispatch, many live variables, helper calls.
+#[inline(never)]
+fn mix(a: i64, b: i64) -> i64 { (a ^ b).wrapping_mul(31) ^ (a >> 7) }
+fn main() {
+    let mut r0 = 1i64; let mut r1 = 2i64; let mut r2 = 3i64; let mut r3 = 5i64;
+    let mut acc = 0i64; let mut branches = 0i64; let mut pc = 0i64; let mut n = 0i64;
+    while n < 20000000 {
+        let op = (r0 ^ r1 ^ pc) & 7;
+        if op == 0 { r0 = r0.wrapping_add(r1); }
+        else if op == 1 { r1 = r1.wrapping_sub(r2); }
+        else if op == 2 { r2 = r2 ^ r3 << 1; }
+        else if op == 3 { r3 = r3.wrapping_mul(r0 | 1); }
+        else if op == 4 { acc = acc.wrapping_add(r0 >> 3); branches += 1; }
+        else if op == 5 { acc = mix(acc, r3); }
+        else if op == 6 { if r1 < r2 { r1 = r2; } else { r2 = r1; } }
+        else { pc += r3 & 3; }
+        pc += 1;
+        n += 1;
+    }
+    println!("{r0} {r1} {r2} {r3} {acc} {branches} {pc}");
+}

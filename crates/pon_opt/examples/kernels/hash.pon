@@ -1,0 +1,12 @@
+fn next(mut x: u32) -> u32 { x ^= x << 13; x ^= x >> 17; x ^= x << 5; x }
+fn mix(h: u64, v: u64) -> u64 {
+    let h = (h ^ v).wrapping_mul(0x100_0000_01b3);
+    h ^ h >> 29
+}
+fn main() {
+    let mut x = 2463534242u32;
+    let mut h = 0xcbf2_9ce4_8422_2325u64;
+    let mut i = 0usize;
+    while i < 5000 { x = next(x); h = mix(h, x as u64); i += 1; }
+    println!("{x} {h}");
+}

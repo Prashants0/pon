@@ -1,0 +1,179 @@
+// A tokenizer and a parser that works out what it reads: `Option` and `Result` all the way.
+#[derive(Debug, Clone, PartialEq)]
+enum Token {
+    Number(i64),
+    Name(String),
+    Plus,
+    Minus,
+    Star,
+    Slash,
+    Open,
+    Close,
+}
+
+#[derive(Debug, PartialEq)]
+enum Trouble {
+    Strange(char),
+    TooLarge { at: usize },
+    Unknown(String),
+    Unexpected(Token),
+    DivideByZero,
+    End,
+}
+
+// The next digit of a number, if there is one and it fits.
+fn digit(v: i64, c: char) -> Option<i64> {
+    let d = c.to_digit(10)?;
+    v.checked_mul(10)?.checked_add(d as i64)
+}
+
+fn tokens(text: &str) -> Result<Vec<Token>, Trouble> {
+    let b = text.as_bytes();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < b.len() {
+        let from = i;
+        let c = b[i] as char;
+        i += 1;
+        let token = match c {
+            ' ' => continue,
+            '+' => Token::Plus,
+            '-' => Token::Minus,
+            '*' => Token::Star,
+            '/' => Token::Slash,
+            '(' => Token::Open,
+            ')' => Token::Close,
+            '0'..='9' => {
+                let mut v = 0;
+                i = from;
+                while i < b.len() && b[i].is_ascii_digit() {
+                    v = digit(v, b[i] as char).ok_or(Trouble::TooLarge { at: from })?;
+                    i += 1;
+                }
+                Token::Number(v)
+            }
+            'a'..='z' => {
+                while i < b.len() && matches!(b[i] as char, 'a'..='z' | '0'..='9' | '_') {
+                    i += 1;
+                }
+                Token::Name(text[from..i].to_string())
+            }
+            c => return Err(Trouble::Strange(c)),
+        };
+        out.push(token);
+    }
+    Ok(out)
+}
+
+struct Parser {
+    tokens: Vec<Token>,
+    at: usize,
+}
+
+impl Parser {
+    fn peek(&self) -> Option<&Token> {
+        self.tokens.get(self.at)
+    }
+    fn next(&mut self) -> Option<Token> {
+        let t = self.tokens.get(self.at).cloned();
+        self.at += 1;
+        t
+    }
+    fn sum(&mut self, names: &[(String, i64)]) -> Result<i64, Trouble> {
+        let mut v = self.product(names)?;
+        loop {
+            match self.peek() {
+                Some(Token::Plus) => {
+                    self.at += 1;
+                    v = v.wrapping_add(self.product(names)?);
+                }
+                Some(Token::Minus) => {
+                    self.at += 1;
+                    v = v.wrapping_sub(self.product(names)?);
+                }
+                _ => return Ok(v),
+            }
+        }
+    }
+    fn product(&mut self, names: &[(String, i64)]) -> Result<i64, Trouble> {
+        let mut v = self.value(names)?;
+        while let Some(op @ (Token::Star | Token::Slash)) = self.peek() {
+            let times = *op == Token::Star;
+            self.at += 1;
+            let w = self.value(names)?;
+            v = if times {
+                v.wrapping_mul(w)
+            } else if w != 0 {
+                v / w
+            } else {
+                return Err(Trouble::DivideByZero);
+            };
+        }
+        Ok(v)
+    }
+    fn value(&mut self, names: &[(String, i64)]) -> Result<i64, Trouble> {
+        match self.next().ok_or(Trouble::End)? {
+            Token::Number(v) => Ok(v),
+            Token::Minus => Ok(0i64.wrapping_sub(self.value(names)?)),
+            Token::Name(name) => {
+                for (n, v) in names {
+                    if *n == name {
+                        return Ok(*v);
+                    }
+                }
+                Err(Trouble::Unknown(name))
+            }
+            Token::Open => {
+                let v = self.sum(names)?;
+                match self.next() {
+                    Some(Token::Close) => Ok(v),
+                    Some(other) => Err(Trouble::Unexpected(other)),
+                    None => Err(Trouble::End),
+                }
+            }
+            other => Err(Trouble::Unexpected(other)),
+        }
+    }
+}
+
+fn work_out(text: &str, names: &[(String, i64)]) -> Result<i64, Trouble> {
+    let mut p = Parser { tokens: tokens(text)?, at: 0 };
+    let v = p.sum(names)?;
+    match p.next() {
+        None => Ok(v),
+        Some(t) => Err(Trouble::Unexpected(t)),
+    }
+}
+
+fn main() {
+    let lines = [
+        "1 + 2 * 3 - 4",
+        "(width + 2) * (height - 3) / 7",
+        "-(round * 31 + 7) * -2",
+        "((((round))))/(1 + 1) - width * height",
+        "10 / (width - 640)",
+        "total_of_all + 12345678901234567890",
+        "(1 + 2",
+        "speed * 3",
+        "3 $ 4",
+        "total_of_all * total_of_all + round * (width - (height - 12)) / 9",
+    ];
+    let mut names = vec![("width".to_string(), 640), ("height".to_string(), 480), ("round".to_string(), 0), ("total_of_all".to_string(), 0)];
+    let (mut total, mut bad) = (0i64, 0);
+    for round in 0..150000 {
+        names[2].1 = round;
+        names[3].1 = total % 1000;
+        for line in lines {
+            match work_out(line, &names) {
+                Ok(v) => total = total.wrapping_mul(3).wrapping_add(v),
+                Err(Trouble::Unknown(name)) => bad += name.len(),
+                Err(Trouble::TooLarge { at }) => bad += at,
+                Err(_) => bad += 1,
+            }
+        }
+    }
+    println!("{total} {bad}");
+    for line in lines {
+        println!("{line} = {:?}", work_out(line, &names));
+    }
+}

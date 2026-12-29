@@ -1,0 +1,1668 @@
+//! Runs the real `pon` command against a background process of its own, in a
+//! private socket directory that is stopped and checked at the end.
+use std::fs;
+use std::io::{Read, Write};
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
+use std::os::unix::net::UnixListener;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Output, Stdio};
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::{Duration, Instant};
+#[path = "../../pon_front/tests/common/kept.rs"]
+mod kept;
+
+struct Env { root: PathBuf, sockets: PathBuf, exe: PathBuf, idle_ms: u64 }
+
+impl Env {
+    fn new() -> Env {
+        static N: AtomicU32 = AtomicU32::new(0);
+        let root = std::env::temp_dir().canonicalize().unwrap()
+            .join(format!("pon-e2e-{}-{}", std::process::id(), N.fetch_add(1, Ordering::Relaxed)));
+        fs::create_dir_all(root.join("work")).unwrap();
+        // The idle limit is only a safety net, in case a test is killed.
+        Env { sockets: root.join("s"), root, exe: env!("CARGO_BIN_EXE_pon").into(), idle_ms: 60_000 }
+    }
+    fn path(&self, name: &str) -> PathBuf { self.root.join("work").join(name) }
+    fn write(&self, name: &str, text: &str) { fs::write(self.path(name), text).unwrap(); }
+    fn cmd(&self, args: &str) -> Command {
+        let mut c = Command::new(&self.exe);
+        c.args(args.split(' ')).current_dir(self.root.join("work")).stdin(Stdio::null())
+            .env("PON_SOCKET_DIR", &self.sockets).env("PON_IDLE_MS", self.idle_ms.to_string())
+            // See `pon_front::macros::own_macros`.
+            .env("PON_OWN_MACROS", "1");
+        c
+    }
+    fn pon(&self, args: &str) -> Res { finish(self.cmd(args).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap()) }
+    /// Process ids of background processes that use our socket directory.
+    /// Forked programs look the same but for their parent.
+    fn daemons(&self) -> Vec<i32> {
+        let all = pids(&["-f", &format!("__daemon {}", self.sockets.display())]);
+        let kids: Vec<i32> = all.iter().flat_map(|p| pids(&["-P", &p.to_string()])).collect();
+        all.into_iter().filter(|p| !kids.contains(p)).collect()
+    }
+    fn daemon(&self) -> i32 {
+        let d = self.daemons();
+        assert_eq!(d.len(), 1, "expected one background process");
+        d[0]
+    }
+    /// The process id of the one program the background process is running.
+    fn program(&self) -> i32 {
+        let d = self.daemon().to_string();
+        let mut found = 0;
+        until("a program to start", || { let p = pids(&["-P", &d]); found = p.first().copied().unwrap_or(0); p.len() == 1 });
+        found
+    }
+}
+impl Drop for Env {
+    fn drop(&mut self) {
+        let _ = self.cmd("stop").stdout(Stdio::null()).status();
+        let start = Instant::now();
+        while !self.daemons().is_empty() && start.elapsed() < Duration::from_secs(3) { std::thread::sleep(Duration::from_millis(10)); }
+        let left = self.daemons();
+        for p in &left { kill("-KILL", *p); }
+        let _ = fs::remove_dir_all(&self.root);
+        if !std::thread::panicking() { assert!(left.is_empty(), "background processes survived `pon stop`: {left:?}"); }
+    }
+}
+
+#[derive(Debug, PartialEq)]
+struct Res { code: Option<i32>, out: String, err: String }
+
+/// Collect the result, but give up after 30 seconds.
+fn finish(mut c: Child) -> Res {
+    let pid = c.id() as i32;
+    let read = |s: Option<Box<dyn Read + Send>>| std::thread::spawn(move || {
+        let mut t = vec![];
+        if let Some(mut s) = s { s.read_to_end(&mut t).unwrap(); }
+        String::from_utf8(t).unwrap()
+    });
+    let out = read(c.stdout.take().map(|s| Box::new(s) as _));
+    let err = read(c.stderr.take().map(|s| Box::new(s) as _));
+    let start = Instant::now();
+    let code = loop {
+        if let Some(s) = c.try_wait().unwrap() { break s.code(); }
+        if start.elapsed() > Duration::from_secs(30) { kill("-KILL", pid); c.wait().unwrap(); panic!("a command hung"); }
+        std::thread::sleep(Duration::from_millis(1));
+    };
+    Res { code, out: out.join().unwrap(), err: err.join().unwrap() }
+}
+fn pids(args: &[&str]) -> Vec<i32> {
+    let Output { stdout, .. } = Command::new("pgrep").args(args).output().unwrap();
+    String::from_utf8(stdout).unwrap().lines().map(|l| l.parse().unwrap()).collect()
+}
+fn kill(sig: &str, pid: i32) { Command::new("kill").args([sig, &pid.to_string()]).stderr(Stdio::null()).status().unwrap(); }
+fn alive(pid: i32) -> bool { Command::new("kill").args(["-0", &pid.to_string()]).stderr(Stdio::null()).status().unwrap().success() }
+fn until(what: &str, mut f: impl FnMut() -> bool) {
+    let start = Instant::now();
+    while !f() {
+        assert!(start.elapsed() < Duration::from_secs(10), "waited too long for {what}");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+fn names(dir: &Path) -> Vec<String> {
+    let mut v: Vec<_> = fs::read_dir(dir).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+    v.sort();
+    v
+}
+
+const HELLO: &str = "fn greet() {\n    println!(\"hello\");\n}\n\nfn main() {\n    greet();\n}\n";
+const FOREVER: &str = "fn main() {\n    println!(\"started\");\n    loop {}\n}\n";
+
+#[test]
+fn run_is_the_same_with_and_without_background_process() {
+    let e = Env::new();
+    e.write("a.pon", HELLO);
+    e.write("panic.pon", "fn main() {\n    println!(\"before\");\n    assert!(false);\n}\n");
+    e.write("bad.pon", "fn main() {\n    nope();\n}\n");
+    for args in ["run a.pon", "run panic.pon", "run bad.pon", "run bad.pon --json", "check a.pon", "check a.pon --json",
+        "test a.pon", "run missing.pon", "run missing.pon --json", "run .", "check bad.pon"] {
+        let first = e.pon(args);
+        assert_eq!(first, e.pon(args), "second time: {args}");
+        assert_eq!(first, e.pon(&format!("{args} --no-daemon")), "direct: {args}");
+    }
+    assert_eq!(e.pon("run a.pon"), Res { code: Some(0), out: "hello\n".into(), err: "".into() });
+    let p = e.pon("run panic.pon");
+    assert_eq!((p.code, &*p.out), (Some(101), "before\n"));
+    assert!(p.err.contains("panicked at"));
+    let b = e.pon("run bad.pon");
+    assert_eq!((b.code, &*b.out), (Some(1), ""));
+    assert!(b.err.contains("--> bad.pon:2:5\n  |\n2 |     nope();\n  |     ^^^^"), "{}", b.err);
+    let j = e.pon("run bad.pon --json");
+    assert_eq!((j.code, &*j.err), (Some(1), ""));
+    assert!(j.out.starts_with("{\"type\":\"error\",\"code\":\"") && j.out.contains("\"file\":\"bad.pon\",\"start\":16,"), "{}", j.out);
+    assert!(j.out.contains("\"line\":2,\"column\":5,"));
+    assert_eq!(e.pon("run missing.pon").code, Some(2));
+    e.daemon();
+}
+
+#[test]
+fn only_what_changed_is_compiled_again() {
+    let e = Env::new();
+    e.write("a.pon", HELLO);
+    assert!(e.pon("run a.pon --time").err.contains("(2 of 2 functions)"));
+    let r = e.pon("run a.pon --time");
+    assert!(r.err.contains("(0 of 2 functions)") && r.err.contains("(background process)"), "{}", r.err);
+    e.write("a.pon", &HELLO.replace("hello", "bye"));
+    let r = e.pon("run a.pon --time");
+    assert!(r.out == "bye\n" && r.err.contains("(1 of 2 functions)"), "{r:?}");
+    // The same file under another name shares the work but not the name in messages.
+    fs::create_dir(e.path("d")).unwrap();
+    assert!(e.pon("run d/../a.pon --time").err.contains("(0 of 2 functions)"));
+    // An error, then the fix.
+    e.write("a.pon", &HELLO.replace("println!", "nope"));
+    assert_eq!(e.pon("run a.pon").code, Some(1));
+    e.write("a.pon", HELLO);
+    assert_eq!(e.pon("run a.pon").out, "hello\n");
+}
+
+const ACCOUNTS: &str = "\
+const LIMIT: i64 = 500;
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+struct Entry {
+    from: usize,
+    to: usize,
+    amount: i64,
+}
+
+struct Bank {
+    held: [i64; 4],
+    log: [Entry; 8],
+    count: usize,
+    fee: f64,
+}
+
+impl Bank {
+    fn new() -> Bank {
+        Bank { held: [100; 4], log: [Entry { from: 0, to: 0, amount: 0 }; 8], count: 0, fee: 0.0 }
+    }
+
+    fn pay(&mut self, e: Entry) -> bool {
+        if e.amount > LIMIT || self.held[e.from] < e.amount {
+            return false;
+        }
+        self.held[e.from] -= e.amount;
+        self.held[e.to] += e.amount;
+        self.log[self.count] = e;
+        self.count += 1;
+        self.fee += e.amount as f64 * 0.01;
+        true
+    }
+
+    fn total(&self) -> i64 { sum(&self.held) }
+}
+
+fn sum(v: &[i64]) -> i64 {
+    let mut t = 0;
+    for i in 0..v.len() {
+        t += v[i];
+    }
+    t
+}
+
+fn main() {
+    let mut bank = Bank::new();
+    let ok = bank.pay(Entry { from: 0, to: 1, amount: 70 });
+    let not = bank.pay(Entry { from: 0, to: 1, amount: 70 });
+    println!(\"{ok} {not} {} {} {:.2} {}\", bank.held[1], bank.total(), bank.fee, bank.fee);
+}
+
+#[test]
+fn money_is_kept() {
+    let mut bank = Bank::new();
+    bank.pay(Entry { from: 2, to: 3, amount: 5 });
+    assert_eq!(bank.total(), 400);
+}
+
+#[test]
+fn entries_compare() {
+    let e = Entry { from: 1, to: 2, amount: 3 };
+    assert!(e == e.clone());
+}
+";
+
+#[test]
+fn structs_methods_arrays_and_constants() {
+    let e = Env::new();
+    let run = |src: &str, args: &str| {
+        e.write("bank.pon", src);
+        let r = e.pon(&format!("{args} bank.pon"));
+        assert_eq!(r, e.pon(&format!("{args} bank.pon --no-daemon")), "{args} {src}");
+        r
+    };
+    let want = Res { code: Some(0), out: "true false 170 400 0.70 0.7000000000000001\n".into(), err: "".into() };
+    assert_eq!(run(ACCOUNTS, "run"), want);
+    assert_eq!(run(ACCOUNTS, "run --release"), want);
+    // How much is compiled again: a method, a constant, a struct.
+    let redone = |from: &str, to: &str, n: &str| {
+        e.write("bank.pon", ACCOUNTS);
+        e.pon("run bank.pon");
+        assert!(ACCOUNTS.contains(from));
+        e.write("bank.pon", &ACCOUNTS.replace(from, to));
+        let r = e.pon("run bank.pon --time");
+        assert!(r.err.contains(&format!("({n} of 7 functions)")), "{to}: {r:?}");
+        r.out
+    };
+    assert_eq!(redone("self.count += 1;", "self.count += 2;", "1"), want.out);
+    assert_eq!(redone("LIMIT: i64 = 500", "LIMIT: i64 = 5", "1"), "false false 100 400 0.00 0\n");
+    assert_eq!(redone("    amount: i64,\n}", "    amount: i64,\n    note: u8,\n}", "6"), "");
+    assert_eq!(redone("fee: f64,", "fee: f64, // paid", "0"), want.out);
+    // A panic in a method shows its line and column in the file.
+    let r = run(&ACCOUNTS.replace("sum(&self.held) }", "self.held[self.count + 9] }"), "run");
+    assert_eq!((r.code, &*r.out), (Some(101), ""));
+    assert!(r.err.contains("panicked at bank.pon:34:30") && r.err.contains("index out of bounds: the len is 4 but the index is 10"), "{}", r.err);
+    // An error in a declaration, seen again by the next command.
+    for _ in 0..2 {
+        let r = run(&ACCOUNTS.replace("held: [i64; 4]", "held: [i46; 4]"), "run");
+        assert!(r.code == Some(1) && r.err.contains("--> bank.pon:11:11") && r.err.contains("1 error in bank.pon"), "{}", r.err);
+    }
+    // Tests reached through methods.
+    assert_eq!(e.pon("test bank.pon").code, Some(1));
+    e.write("bank.pon", ACCOUNTS);
+    assert!(e.pon("test bank.pon").out.starts_with("ok: 2 passed"));
+    e.write("bank.pon", &ACCOUNTS.replace("sum(&self.held) }", "sum(&self.held) + 0 }"));
+    assert!(e.pon("test bank.pon").out.starts_with("ok: 1 passed, 0 failed, 1 skipped"));
+    e.write("bank.pon", &ACCOUNTS.replace("LIMIT: i64 = 500", "LIMIT: i64 = 400"));
+    assert!(e.pon("test bank.pon").out.starts_with("ok: 1 passed, 0 failed, 1 skipped"));
+}
+
+const NOTES: &str = r##"#[derive(Clone, Debug, PartialEq)]
+struct Note {
+    title: String,
+    tags: Vec<String>,
+}
+
+struct Book {
+    notes: Vec<Note>,
+}
+
+impl Book {
+    fn add(&mut self, line: &str) {
+        let mut title = String::new();
+        let mut tags = Vec::new();
+        for word in line.split(' ') {
+            if word.starts_with('#') {
+                tags.push(word[1..].to_string());
+            } else {
+                title.push_str(word);
+                title.push(' ');
+            }
+        }
+        self.notes.push(Note { title: title.trim().to_string(), tags });
+    }
+
+    fn with(&self, tag: &str) -> Vec<String> {
+        let mut found = Vec::new();
+        for n in &self.notes {
+            if n.tags.contains(&tag.to_string()) {
+                found.push(n.title.clone());
+            }
+        }
+        found
+    }
+}
+
+fn book() -> Book {
+    let mut b = Book { notes: Vec::new() };
+    for line in "buy milk #home\ncall Zoë #work #home\n\"plan\" #work".lines() {
+        b.add(line);
+    }
+    b
+}
+
+fn main() {
+    let b = book();
+    eprintln!("{} notes", b.notes.len());
+    println!("{}", b.with("home").join(", "));
+    println!("{:?}", b.notes[2]);
+    print!("{:>8}|", b.notes[1].title);
+    if b.with("work").len() == 2 {
+        eprint!("two at work");
+        std::process::exit(3);
+    }
+}
+
+#[test]
+fn finds() {
+    assert_eq!(book().with("work"), ["call Zoë", "\"plan\""]);
+}
+
+#[test]
+fn nothing_to_find() {
+    assert!(book().with("play").is_empty(), "{:?}", book().with("play"));
+}
+"##;
+
+#[test]
+fn texts_and_vectors() {
+    let e = Env::new();
+    let run = |src: &str, args: &str| {
+        e.write("notes.pon", src);
+        let r = e.pon(&format!("{args} notes.pon"));
+        assert_eq!(r, e.pon(&format!("{args} notes.pon --no-daemon")), "{args} {src}");
+        r
+    };
+    let out = "buy milk, call Zoë\nNote { title: \"\\\"plan\\\"\", tags: [\"work\"] }\ncall Zoë|";
+    let want = Res { code: Some(3), out: out.into(), err: "3 notes\ntwo at work".into() };
+    assert_eq!(run(NOTES, "run"), want);
+    assert_eq!(run(NOTES, "run --release"), want);
+    for args in ["build notes.pon -o notes", "build --release notes.pon -o notes"] {
+        assert_eq!(e.pon(args).code, Some(0));
+        assert_eq!(finish(Command::new(e.path("notes")).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap()), want);
+    }
+    let t = run(NOTES, "test --timeout 9");
+    assert!(t.out.starts_with("ok: 2 passed"), "{t:?}");
+    // A message made when it is needed, and the position of the panic.
+    let r = run(&NOTES.replace("std::process::exit(3)", "panic!(\"{:?} and {}\", b.notes[0].tags, b.notes[0].title)"), "run");
+    assert_eq!((r.code, &*r.out), (Some(101), out));
+    assert!(r.err.contains("panicked at notes.pon:53:9:\n[\"home\"] and buy milk\n"), "{}", r.err);
+    // An edit of one function keeps the others, also what copies and frees the structs.
+    e.write("notes.pon", NOTES);
+    let of = |r: &Res| r.err.split_once(" functions)").unwrap().0.rsplit_once('(').unwrap().1.to_string();
+    e.pon("run notes.pon");
+    let all = of(&e.pon("run notes.pon --time"));
+    let all = all.strip_prefix("0 of ").unwrap();
+    e.write("notes.pon", &NOTES.replace("title.push(' ')", "title.push('_')"));
+    let r = e.pon("run notes.pon --time");
+    assert_eq!((of(&r), r.out.contains("buy_milk_, call_Zoë_")), (format!("1 of {all}"), true), "{r:?}");
+}
+
+const NAMES: &str = r##"struct Book { names: Vec<String>, best: usize }
+impl Book {
+    fn best(&self) -> &str { &self.names[self.best] }
+    fn best_mut(&mut self) -> &mut String { &mut self.names[self.best] }
+}
+fn longest<'a>(a: &'a str, b: &'a str) -> &'a str {
+    if a.len() >= b.len() { a } else { b }
+}
+fn kept<'a>(a: &'a str, b: &str) -> &'a str {
+    let mut last = a;
+    for w in a.split(' ') {
+        if w != b { last = w; }
+    }
+    last
+}
+fn show(text: &str) {
+    let r;
+    {
+        let other = text.to_string() + " x";
+        r = kept(text, &other);
+    }
+    println!("{r}");
+}
+fn main() {
+    let mut book = Book { names: vec!["Ann Lee".to_string(), "Bo".to_string()], best: 1 };
+    let name = book.best_mut();
+    name.push_str(" Li");
+    *name += "!";
+    let first = &book.names[0];
+    println!("{} {}", longest(first, book.best()), first.len());
+    show("one two");
+}
+"##;
+
+#[test]
+fn references_are_kept() {
+    let e = Env::new();
+    let run = |src: &str, args: &str| {
+        e.write("n.pon", src);
+        let r = e.pon(&format!("{args} n.pon"));
+        assert_eq!(r, e.pon(&format!("{args} n.pon --no-daemon")), "{args} {src}");
+        r
+    };
+    let want = Res { code: Some(0), out: "Ann Lee 7\ntwo\n".into(), err: "".into() };
+    assert_eq!(run(NAMES, "run"), want);
+    assert_eq!(run(NAMES, "run --release"), want);
+    // A lifetime is part of what the callers see: when it changes, they are looked at again.
+    let bad = NAMES.replace("b: &str) -> &'a str {\n    let mut", "b: &'a str) -> &'a str {\n    let mut");
+    assert_ne!(NAMES, bad);
+    let r = run(&bad, "check");
+    assert!(r.code == Some(1) && r.err.contains("error[borrowed-too-short]") && r.err.contains("used again through `r` on line 22"), "{r:?}");
+    // The lines that a message names move with the text.
+    let r = run(&format!("\n\n{bad}"), "check");
+    assert!(r.err.contains("used again through `r` on line 24"), "{r:?}");
+    assert_eq!(run(NAMES, "run"), want);
+    // And only they are compiled again.
+    let redone = |src: &str| { e.write("n.pon", src); e.pon("run n.pon --time").err.split_once(" functions)").unwrap().0.rsplit_once('(').unwrap().1.to_string() };
+    let fine = NAMES.replace("r = kept(text, &other);", "r = kept(text, &other); println!(\"{r}\");");
+    let all = redone(&fine).split_once(" of ").unwrap().1.to_string();
+    let named = fine.replace("fn longest<'a>(a: &'a str, b: &'a str) -> &'a str {\n    if a.len() >= b.len() { a } else { b }", "fn longest<'a>(a: &'a str, b: &'a str) -> &'a str {\n    a");
+    assert_eq!(redone(&named), format!("1 of {all}"));
+    assert_eq!(redone(&named.replace("(a: &'a str, b: &'a str) -> &'a str {\n    a", "(a: &'a str, b: &str) -> &'a str {\n    a")), format!("2 of {all}"));
+}
+
+const COMMANDS: &str = r##"#[derive(Debug, Clone, PartialEq)]
+enum Command {
+    Add { name: String, amount: i64 },
+    Take(String, i64),
+    Show,
+}
+#[derive(Debug)]
+enum Problem {
+    Empty,
+    Unknown(String),
+    Amount(ParseIntError),
+}
+fn amount(text: &str) -> Result<i64, Problem> {
+    match text.parse::<i64>() {
+        Ok(n) => Ok(n),
+        Err(e) => Err(Problem::Amount(e)),
+    }
+}
+fn read(line: &str) -> Result<Command, Problem> {
+    let Some((first, rest)) = line.split_once(' ') else {
+        return if line == "show" { Ok(Command::Show) } else if line.is_empty() { Err(Problem::Empty) } else { Err(Problem::Unknown(line.to_string())) };
+    };
+    let (name, n) = rest.split_once('=').unwrap_or((rest, "1"));
+    match first {
+        "add" => Ok(Command::Add { name: name.to_string(), amount: amount(n)? }),
+        "take" => Ok(Command::Take(name.to_string(), amount(n)?)),
+        other => Err(Problem::Unknown(other.to_string())),
+    }
+}
+fn change(c: &Command) -> i64 {
+    match c {
+        Command::Add { amount, .. } => *amount,
+        Command::Take(_, n) => -n,
+        Command::Show => 0,
+    }
+}
+fn twice(n: i64) -> i64 { n * 2 }
+fn main() -> Result<(), Problem> {
+    let mut sum = 0;
+    for line in ["add tea=5", "take tea=2", "show", "add milk"] {
+        let c = read(line)?;
+        sum += change(&c);
+        println!("{c:?} {sum}");
+    }
+    println!("{}", twice(sum));
+    read("add tea=x")?;
+    Ok(())
+}
+#[test]
+fn reads() {
+    assert_eq!(change(&read("take a=7").unwrap()), -7);
+}
+"##;
+
+#[test]
+fn choices() {
+    let e = Env::new();
+    let commands = COMMANDS.replace("ParseIntError", "std::num::ParseIntError");
+    let run = |src: &str, args: &str| {
+        e.write("c.pon", src);
+        let r = e.pon(&format!("{args} c.pon"));
+        assert_eq!(r, e.pon(&format!("{args} c.pon --no-daemon")), "{args} {src}");
+        r
+    };
+    let want = Res {
+        code: Some(1),
+        out: "Add { name: \"tea\", amount: 5 } 5\nTake(\"tea\", 2) 3\nShow 3\nAdd { name: \"milk\", amount: 1 } 4\n8\n".into(),
+        err: "Error: Amount(ParseIntError { kind: InvalidDigit })\n".into(),
+    };
+    assert_eq!(run(&commands, "run"), want);
+    assert_eq!(run(&commands, "run --release"), want);
+    assert!(run(&commands, "test").out.starts_with("ok: 1 passed"));
+    // The functions that see an enum are compiled again when it changes, and no others.
+    e.write("c.pon", &commands);
+    let of = |r: &Res| r.err.split_once(" functions)").unwrap().0.rsplit_once('(').unwrap().1.split_once(" of ").map(|(a, b)| (a.parse::<usize>().unwrap(), b.parse::<usize>().unwrap())).unwrap();
+    e.pon("run c.pon");
+    assert_eq!(of(&e.pon("run c.pon --time")).0, 0);
+    let more = commands.replace("    Show,\n}", "    Show,\n    Clear(u8),\n}");
+    let r = run(&more, "run");
+    assert!(r.code == Some(1) && r.err.contains("error[non-exhaustive]") && r.err.contains("Clear(_)"), "{}", r.err);
+    // Another order gives the variants other numbers, which nobody can observe.
+    let turned = commands.replace("    Take(String, i64),\n    Show,\n", "    Show,\n    Take(String, i64),\n");
+    e.write("c.pon", &turned);
+    let r = e.pon("run c.pon --time");
+    assert_eq!((r.code, &r.out), (want.code, &want.out));
+    let (some, all) = of(&r);
+    assert!((3..all).contains(&some), "{some} of {all}");
+    assert_eq!(e.pon("run c.pon --no-daemon"), want);
+    // With arms for it, all is well again.
+    let full = more.replace("Command::Show => 0,", "Command::Show | Command::Clear(_) => 0,");
+    assert_eq!(run(&full, "run"), want);
+    e.write("c.pon", &full.replace("n * 2", "n + n"));
+    let r = e.pon("run c.pon --time");
+    assert_eq!((of(&r).0, &r.out), (1, &want.out));
+}
+
+/// Random functions that keep references do the same as with rustc, optimized or not.
+#[test]
+fn random_kept_references() {
+    if Command::new("rustc").arg("--version").output().is_err() { return }
+    let e = Env::new();
+    let mut r = kept::Rng(77);
+    let cases: Vec<String> = (0..400).map(|n| kept::function(&mut r, n)).collect();
+    let mut left: Vec<usize> = (0..cases.len()).collect();
+    let first = kept::PRELUDE.matches('\n').count();
+    let source = |left: &[usize]| {
+        let calls: String = left.iter().map(|n| format!("println!(\"#{n}\"); r{n}(); ")).collect();
+        format!("{}{}fn main() {{ {calls}}}\n", kept::PRELUDE, left.iter().map(|&n| &cases[n][..]).collect::<String>())
+    };
+    // Leave out what is refused, and then what panics.
+    e.write("k.pon", &source(&left));
+    let errors = e.pon("check k.pon --json");
+    let lines: Vec<usize> = errors.out.lines().filter_map(|l| l.split_once("\"line\":")?.1.split(',').next()?.parse().ok()).collect();
+    left = left.iter().enumerate().filter(|(i, _)| !lines.contains(&(first + 2 * i + 1)) && !lines.contains(&(first + 2 * i + 2))).map(|l| *l.1).collect();
+    let ours = loop {
+        e.write("k.pon", &source(&left));
+        let r = e.pon("run k.pon");
+        if r.code == Some(0) { break r }
+        assert_eq!(r.code, Some(101), "{}", r.err);
+        let last = r.out.rsplit_once('#').unwrap().1.lines().next().unwrap().parse::<usize>().unwrap();
+        left.retain(|n| *n != last);
+    };
+    assert!(left.len() > 100, "{}", left.len());
+    assert_eq!(e.pon("run k.pon --release"), ours);
+    e.write("k.rs", &source(&left));
+    let made = Command::new("rustc").args(["--edition", "2024", "-Awarnings", "-o"]).arg(e.path("k")).arg(e.path("k.rs")).output().unwrap();
+    assert!(made.status.success(), "{}", String::from_utf8_lossy(&made.stderr));
+    let theirs = Command::new(e.path("k")).output().unwrap();
+    assert!(String::from_utf8(theirs.stdout).unwrap() == ours.out, "{}", source(&left));
+}
+
+#[test]
+fn examples() {
+    let e = Env::new();
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples");
+    for name in ["hello.pon", "shop.pon", "words.pon"] {
+        e.write(name, &fs::read_to_string(dir.join(name)).unwrap());
+        let r = e.pon(&format!("run {name}"));
+        assert_eq!((r.code, &*r.err), (Some(0), ""), "{name}");
+        assert_eq!(e.pon(&format!("run --release {name}")), r, "{name}");
+        let t = e.pon(&format!("test {name}"));
+        assert!(t.code == Some(0), "{name}: {t:?}");
+        if name == "words.pon" { assert!(r.out.contains("the       |    5 | [1, 2, 3] #####\n"), "{}", r.out) }
+    }
+}
+
+#[test]
+fn each_print_is_one_write() {
+    let e = Env::new();
+    e.write("a.pon", "fn main() {\n    let v = vec![1, 2];\n    eprintln!(\"{:?} {}\", v, \"é\".repeat(3));\n    eprint!(\"a{}b\", v[1]);\n    eprintln!();\n}\n");
+    for args in ["build a.pon", "build a.pon --release"] {
+        assert_eq!(e.pon(args).code, Some(0));
+        // Each write to such a socket is a message of its own.
+        let (ours, theirs) = std::os::unix::net::UnixDatagram::pair().unwrap();
+        let status = Command::new(e.path("a")).stderr(Stdio::from(std::os::fd::OwnedFd::from(theirs))).status().unwrap();
+        assert!(status.success());
+        ours.set_nonblocking(true).unwrap();
+        let mut got = vec![];
+        let mut buf = [0; 100];
+        while let Ok(n) = ours.recv(&mut buf) { got.push(String::from_utf8_lossy(&buf[..n]).into_owned()) }
+        assert_eq!(got, ["[1, 2] ééé\n", "a2b", "\n"], "{args}");
+    }
+}
+
+/// A long series of edits, some of them broken: after each, the background
+/// process must give the very bytes and errors that a build from nothing does.
+#[test]
+fn many_edits_match_builds_from_nothing() {
+    let e = Env::new();
+    let mut seed = 7u64;
+    let mut rnd = |n: u64| { seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407); (seed >> 33) % n };
+    // Each function: (comment above, text printed, function called, broken)
+    let mut fns: Vec<(bool, u64, u64, bool)> = (0..12).map(|i| (false, i, 0, false)).collect();
+    let mut order: Vec<usize> = (0..12).collect();
+    let (mut good, mut bad) = (0, 0);
+    for _ in 0..60 {
+        let i = rnd(12) as usize;
+        match rnd(6) {
+            0 => fns[i].0 ^= true,
+            1 => fns[i].1 = rnd(100),
+            // Calls go to lower numbers only, so that programs end.
+            2 | 3 => fns[i].2 = rnd(i as u64 + 1),
+            4 => order.swap(i, rnd(12) as usize),
+            _ => fns[i].3 = !fns[i].3,
+        }
+        for f in &mut fns { if rnd(4) == 0 { f.3 = false; } }
+        let mut src = String::new();
+        for &i in &order {
+            let (comment, text, callee, broken) = fns[i];
+            if comment { src += "// a comment\n\n"; }
+            src += &format!("fn f{i}() {{\n    println!(\"{text}\");\n");
+            if i > 0 { src += &format!("    f{callee}();\n"); }
+            if broken { src += "    nope();\n"; }
+            src += "}\n";
+        }
+        src += "fn main() {\n    f11();\n    f10();\n}\n";
+        e.write("a.pon", &src);
+        let (a, b) = (e.pon("build a.pon -o x --json"), e.pon("build a.pon -o y --json --no-daemon"));
+        assert_eq!(a, b, "{src}");
+        if a.code == Some(0) {
+            let read = |n: &str| { let b = fs::read(e.path(n)).unwrap(); fs::remove_file(e.path(n)).unwrap(); b };
+            assert!(read("x") == read("y"), "different programs for {src}");
+            assert_eq!(e.pon("run a.pon"), e.pon("run a.pon --no-daemon"));
+            good += 1;
+        } else { bad += 1; }
+    }
+    assert!(good > 10 && bad > 10, "{good} good and {bad} bad edits");
+}
+
+/// The same for what the values of constants are made of: `const fn`, other constants, those of traits, statics.
+#[test]
+fn edits_of_constants_reach_all_that_use_them() {
+    let e = Env::new();
+    let mut seed = 3u64;
+    let mut rnd = |n: u64| { seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407); (seed >> 33) % n };
+    let mut n = [2u64, 1, 3, 5, 1, 2];
+    let (mut good, mut bad) = (0, 0);
+    for _ in 0..50 {
+        n[rnd(6) as usize] = rnd(7);
+        let [a, b, c, d, f, g] = n;
+        let src = format!("const fn grow(x: usize) -> usize {{\n    if x == 0 {{ {a} }} else {{ grow(x - 1) + {b} }}\n}}\n\
+            const LEN: usize = grow({c});\n\
+            trait Size {{\n    const SIZE: usize;\n    const TWICE: usize = grow(Self::SIZE) * 2;\n}}\n\
+            struct A;\nimpl Size for A {{\n    const SIZE: usize = {d};\n}}\n\
+            struct B;\nimpl Size for B {{\n    const SIZE: usize = LEN;\n    const TWICE: usize = 10 / {f};\n}}\n\
+            static TABLE: [usize; LEN] = [grow({g}); LEN];\n\
+            struct M<const N: usize>;\nimpl<const N: usize> M<N> {{\n    const OK: () = assert!(N > {g}, \"too small\");\n    fn show(&self) {{\n        Self::OK;\n        println!(\"{{N}}\");\n    }}\n}}\n\
+            fn twice<T: Size>() -> usize {{\n    T::TWICE + 1\n}}\n\
+            fn main() {{\n    println!(\"{{}} {{}} {{:?}} {{}}\", twice::<A>(), twice::<B>(), TABLE, A::SIZE);\n    M::<4>.show();\n}}\n");
+        e.write("a.pon", &src);
+        let (x, y) = (e.pon("build a.pon -o x --json"), e.pon("build a.pon -o y --json --no-daemon"));
+        assert_eq!(x, y, "{src}");
+        if x.code == Some(0) {
+            assert!(fs::read(e.path("x")).unwrap() == fs::read(e.path("y")).unwrap(), "different programs for {src}");
+            good += 1;
+        } else { bad += 1; }
+    }
+    assert!(good > 10 && bad > 10, "{good} good and {bad} bad edits");
+}
+
+#[test]
+fn main_is_needed_only_to_run() {
+    let e = Env::new();
+    e.write("lib.pon", "fn f() {\n}\n");
+    for d in ["", " --no-daemon"] {
+        assert_eq!(e.pon(&format!("check lib.pon{d}")).code, Some(0));
+        assert_eq!(e.pon(&format!("test lib.pon{d}")).code, Some(0));
+        for c in ["run", "build"] {
+            let r = e.pon(&format!("{c} lib.pon --json{d}"));
+            assert!(r.code == Some(1) && r.out.contains("\"code\":\"missing-main\""), "{r:?}");
+        }
+    }
+    assert_eq!(names(&e.root.join("work")), ["lib.pon"]);
+}
+
+#[test]
+fn build_writes_only_the_output() {
+    let e = Env::new();
+    e.write("a.pon", HELLO);
+    for d in ["", " --no-daemon"] {
+        let r = e.pon(&format!("build a.pon -o out{d}"));
+        assert_eq!((r.code, &*r.err), (Some(0), "built out\n"));
+        assert_eq!(names(&e.root.join("work")), ["a.pon", "out"]);
+        let first = fs::metadata(e.path("out")).unwrap().ino();
+        let ran = Command::new(e.path("out")).output().unwrap();
+        assert_eq!(ran.stdout, b"hello\n");
+        e.pon(&format!("build a.pon -o out{d}"));
+        assert_ne!(first, fs::metadata(e.path("out")).unwrap().ino(), "must be a new file, not an overwritten one");
+        fs::remove_file(e.path("out")).unwrap();
+    }
+    assert_eq!(e.pon("build a.pon").err, "built a\n");
+    fs::remove_file(e.path("a")).unwrap();
+
+    // Never over the source, a directory, or after an error.
+    e.write("prog", HELLO);
+    assert_eq!(e.pon("build prog").code, Some(2));
+    assert_eq!(e.pon("build a.pon -o a.pon").code, Some(2));
+    assert_eq!(e.pon("build a.pon -o .").code, Some(2));
+    assert_eq!(e.pon("build a.pon -o no/such/dir").code, Some(2));
+    e.write("bad.pon", "fn main() {\n    nope();\n}\n");
+    assert_eq!(e.pon("build bad.pon").code, Some(1));
+    assert_eq!(names(&e.root.join("work")), ["a.pon", "bad.pon", "prog"]);
+    assert_eq!(fs::read_to_string(e.path("prog")).unwrap(), HELLO);
+}
+
+const TESTS: &str = "fn helper() {\n}\n\n#[test]\nfn good() {\n    helper();\n}\n\n#[test]\nfn bad() {\n    println!(\"from bad\");\n    assert!(false);\n}\n\n#[test]\nfn hangs() {\n    loop {}\n}\n\n#[test]\nfn also_good() {\n}\n";
+
+#[test]
+fn tests_report_failures_and_skip_unchanged_passes() {
+    let e = Env::new();
+    e.write("t.pon", TESTS);
+    for d in ["", " --no-daemon"] {
+        let r = e.pon(&format!("test t.pon --timeout 1.5{d}"));
+        assert_eq!(r.code, Some(1));
+        assert!(r.out.contains("FAILED bad at t.pon:10: panicked\n  stderr:\n    panicked at "), "{}", r.out);
+        assert!(r.out.contains("\n  stdout:\n    from bad\n"), "{}", r.out);
+        assert!(r.out.contains("FAILED hangs at t.pon:16: still running after 1.5 s"), "{}", r.out);
+        assert!(r.out.ends_with("\nFAILED: 2 passed, 2 failed\n"), "{}", r.out);
+    }
+    let r = e.pon("test t.pon --timeout 1.5 --json");
+    assert_eq!(r.out.lines().count(), 3, "{}", r.out);
+    assert!(r.out.contains("{\"type\":\"test\",\"name\":\"bad\",\"status\":\"failed\",\"reason\":\"panicked\",\"file\":\"t.pon\",\"line\":10,"));
+    assert!(r.out.contains("\"stdout\":\"from bad\\n\",") && r.out.contains("\"status\":\"timed-out\""));
+    assert!(r.out.ends_with("{\"type\":\"summary\",\"passed\":0,\"failed\":2,\"skipped\":2,\"ignored\":0}\n"));
+
+    let fixed = TESTS.replace("assert!(false)", "assert!(true)").replace("loop {}", "assert!(true)");
+    e.write("t.pon", &fixed);
+    let r = e.pon("test t.pon");
+    assert_eq!((r.code, &*r.out), (Some(0), "ok: 2 passed, 0 failed, 2 skipped (passed before, nothing they use changed)\n"));
+    assert!(e.pon("test t.pon").out.starts_with("ok: 0 passed, 0 failed, 4 skipped"));
+    // Changing the helper reaches only the test that calls it.
+    e.write("t.pon", &fixed.replace("helper() {\n}", "helper() {\n    println!(\"x\");\n}"));
+    assert!(e.pon("test t.pon").out.starts_with("ok: 1 passed, 0 failed, 3 skipped"));
+}
+
+#[test]
+fn many_tests_run_once_each() {
+    let e = Env::new();
+    let src: String = (0..100).map(|i| format!("#[test]\nfn t{i}() {{\n    assert!({});\n}}\n", i % 10 != 0)).collect();
+    e.write("t.pon", &src);
+    for d in ["", " --no-daemon"] {
+        let r = e.pon(&format!("test t.pon{d}"));
+        assert!(r.out.ends_with("FAILED: 90 passed, 10 failed\n"), "{}", r.out);
+        assert_eq!(r.out.matches("FAILED t").count(), 10);
+        if d.is_empty() { e.pon("stop"); }
+    }
+}
+
+/// What rustc's own test program says about each of these is in the name of the test.
+const PANICS: &str = r##"
+fn fail(r: Result<i32, String>) -> i32 { r.unwrap() }
+#[test] #[should_panic] fn ok_any() { panic!("x"); }
+#[test] #[should_panic] fn failed_none() { }
+#[should_panic] #[test] fn ok_index() { let v: Vec<i32> = vec![]; v[0]; }
+#[test] #[should_panic(expected = "does not fit")] fn ok_part() { panic!("this does not fit here"); }
+#[test] #[should_panic(expected = "does not fit",)] fn failed_other() { panic!("other"); }
+#[test] #[should_panic = "abc"] fn ok_short() { panic!("xabcx"); }
+#[test] #[should_panic(expected = "q\"\\ \u{e9}")] fn ok_escapes() { panic!("q\"\\ é"); }
+#[test] #[should_panic(expected = r"q\d")] fn ok_raw() { panic!("q\\d"); }
+#[test] #[should_panic(expected = "panicked")] fn failed_word() { panic!("x"); }
+#[test] #[should_panic(expected = "a.pon")] fn failed_place() { panic!("x"); }
+#[test] #[should_panic(expected = "printed")] fn failed_printed() { eprintln!("printed"); panic!("x"); }
+#[test] #[should_panic(expected = "a\nb")] fn ok_lines() { panic!("a\nb\nc"); }
+#[test] #[should_panic(expected = "x\n")] fn failed_line() { panic!("x"); }
+#[test] #[should_panic] fn failed_exit() { std::process::exit(101); }
+#[test] #[should_panic(expected = "a")] fn failed_fake() { eprintln!("panicked at x:1:1:\na"); }
+#[test] #[should_panic(expected = "first")] fn ok_long() { panic!("first {}", "-".repeat(50_000)); }
+#[test] #[should_panic(expected = "`Result::unwrap()` on an `Err` value: \"why\"")] fn ok_unwrap() { fail(Err("why".into())); }
+#[test] #[should_panic(expected = "left == right")] fn ok_equal() { assert_eq!(1, 2); }
+#[test] #[ignore] fn ignored_plain() { panic!("x"); }
+#[test] #[ignore = "slow"] #[should_panic] fn ignored_why() { }
+#[test] fn ok_usual() { }
+macro_rules! t { ($n:ident, $e:literal) => { #[test] #[should_panic(expected = $e)] fn $n() { panic!("abc") } } }
+t!(ok_macro, "b");
+t!(failed_macro, "x");
+"##;
+
+#[test]
+fn tests_that_should_panic() {
+    let e = Env::new();
+    e.write("a.pon", PANICS);
+    let r = e.pon("test --json a.pon");
+    let mut seen = [0; 3];
+    for l in r.out.lines().filter(|l| l.starts_with("{\"type\":\"test\"")) {
+        let i = ["ok", "failed", "ignored"].iter().position(|k| l.contains(&format!("\"name\":\"{k}_"))).unwrap();
+        assert!(l.contains(&format!("\"status\":\"{}\"", ["passed", "failed", "ignored"][i])), "{l}");
+        seen[i] += 1;
+    }
+    assert_eq!(seen, [12, 9, 2]);
+    assert!(r.out.ends_with("{\"type\":\"summary\",\"passed\":12,\"failed\":9,\"skipped\":0,\"ignored\":2}\n"), "{}", r.out);
+    // What passed before is asked again when only what is expected of it is another.
+    e.write("a.pon", &PANICS.replace("#[test] #[should_panic] fn ok_any", "#[test] fn ok_any").replace("\"left == right\"", "\"left != right\"").replace("#[ignore] ", ""));
+    let r = e.pon("test a.pon");
+    assert!(r.out.contains("FAILED ok_any at a.pon:3: panicked\n") && r.out.contains("FAILED ok_equal at a.pon:20: panicked, but without \"left != right\" in the message\n"), "{}", r.out);
+    assert!(r.out.contains("FAILED ignored_plain ") && r.out.contains("FAILED failed_none at a.pon:4: it did not panic, as `#[should_panic]` wants\n"), "{}", r.out);
+    assert!(r.out.ends_with("FAILED: 0 passed, 12 failed, 1 ignored, 10 skipped (passed before, nothing they use changed)\n"), "{}", r.out);
+}
+
+#[test]
+fn endless_test_output_is_cut() {
+    let e = Env::new();
+    // Many lines, by calling a function that calls a function and so on.
+    let mut src = String::from("fn f0() {\n    println!(\"0123456789012345678901234567890123456789\");\n}\n");
+    for i in 1..14 { src += &format!("fn f{i}() {{\n    f{0}();\n    f{0}();\n}}\n", i - 1); }
+    src += "#[test]\nfn t() {\n    f13();\n    assert!(false);\n}\n";
+    e.write("t.pon", &src);
+    let r = e.pon("test t.pon");
+    assert_eq!(r.code, Some(1));
+    assert!(r.out.len() < 40_000 && r.out.contains("bytes left out"), "{} bytes", r.out.len());
+}
+
+#[test]
+fn clients_starting_together_share_one_background_process() {
+    let e = Env::new();
+    e.write("a.pon", HELLO);
+    std::thread::scope(|s| for _ in 0..12 { s.spawn(|| assert_eq!(e.pon("run a.pon").out, "hello\n")); });
+    e.daemon();
+    assert!(e.pon("run a.pon --time").err.contains("(background process)"));
+}
+
+#[test]
+fn stale_socket_is_replaced() {
+    let e = Env::new();
+    e.write("a.pon", HELLO);
+    e.pon("run a.pon");
+    let old = e.daemon();
+    kill("-KILL", old);
+    until("it to die", || e.daemons().is_empty());
+    assert!(names(&e.sockets).iter().any(|n| n.ends_with(".sock")), "the socket should be left behind");
+    let r = e.pon("run a.pon --time");
+    assert!(r.out == "hello\n" && r.err.contains("(background process)"), "{r:?}");
+    assert_ne!(e.daemon(), old);
+}
+
+#[test]
+fn lost_socket_file_is_survived() {
+    let e = Env::new();
+    e.write("a.pon", HELLO);
+    e.pon("run a.pon");
+    for n in names(&e.sockets) { fs::remove_file(e.sockets.join(n)).unwrap(); }
+    assert_eq!(e.pon("run a.pon").out, "hello\n");
+    for p in e.daemons() { kill("-TERM", p); }
+}
+
+#[test]
+fn interrupting_the_command_kills_the_program() {
+    // Shells start background jobs with SIGINT ignored, and children inherit
+    // that, so without this the test would wait forever in such a job.
+    unsafe extern "C" {
+        fn signal(sig: i32, handler: usize) -> usize;
+    }
+    const SIGINT: i32 = 2;
+    const SIG_DFL: usize = 0;
+    unsafe { signal(SIGINT, SIG_DFL) };
+    let e = Env::new();
+    e.write("loop.pon", FOREVER);
+    for sig in ["-INT", "-KILL"] {
+        let mut c = e.cmd("run loop.pon").stdout(Stdio::null()).spawn().unwrap();
+        until("the background process", || !e.daemons().is_empty());
+        let program = e.program();
+        kill(sig, c.id() as i32);
+        c.wait().unwrap();
+        until("the program to die", || !alive(program));
+    }
+    // The same while tests run, and in direct mode.
+    e.write("t.pon", "#[test]\nfn t() {\n    loop {}\n}\n");
+    let mut c = e.cmd("test t.pon").stdout(Stdio::null()).spawn().unwrap();
+    let program = e.program();
+    kill("-INT", c.id() as i32);
+    c.wait().unwrap();
+    until("the test to die", || !alive(program));
+    for args in ["run loop.pon --no-daemon", "test t.pon --no-daemon"] {
+        let mut c = e.cmd(args).stdout(Stdio::null()).spawn().unwrap();
+        let mut kid = vec![];
+        until("the program", || { kid = pids(&["-P", &c.id().to_string()]); !kid.is_empty() });
+        kill("-TERM", c.id() as i32);
+        c.wait().unwrap();
+        until("the program to die", || !alive(kid[0]));
+    }
+    e.daemon();
+}
+
+#[test]
+fn crash_while_a_program_runs() {
+    let e = Env::new();
+    e.write("loop.pon", FOREVER);
+    let c = e.cmd("run loop.pon").stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    until("the background process", || !e.daemons().is_empty());
+    let program = e.program();
+    kill("-KILL", e.daemon());
+    let r = finish(c);
+    assert_eq!(r.code, Some(2));
+    assert!(r.err.contains("run it again"), "{r:?}");
+    until("the program to die", || !alive(program));
+}
+
+#[test]
+fn crash_before_the_answer_means_doing_it_directly() {
+    let e = Env::new();
+    e.write("a.pon", HELLO);
+    e.pon("run a.pon");
+    kill("-KILL", e.daemon());
+    until("it to die", || e.daemons().is_empty());
+    let sock = names(&e.sockets).into_iter().find(|n| n.ends_with(".sock")).unwrap();
+    let sock = e.sockets.join(sock);
+    fs::remove_file(&sock).unwrap();
+    let l = UnixListener::bind(&sock).unwrap();
+    // Answers with half a result and hangs up. (Reading the request here with a
+    // plain `read` would leak the descriptors that come with it.)
+    let t = std::thread::spawn(move || {
+        let (mut s, _) = l.accept().unwrap();
+        s.write_all(b"O\x05\0\0\0wrongX\x04\0").unwrap();
+        std::thread::sleep(Duration::from_millis(100));
+    });
+    let r = e.pon("run a.pon --time");
+    assert_eq!((r.code, &*r.out), (Some(0), "hello\n"));
+    assert!(r.err.contains("no background process: it stopped before answering"), "{}", r.err);
+    t.join().unwrap();
+}
+
+#[test]
+fn a_program_killed_by_a_signal() {
+    let e = Env::new();
+    e.write("deep.pon", "fn f() {\n    f();\n}\n\nfn main() {\n    f();\n}\n\n#[test]\nfn t() {\n    f();\n}\n");
+    let r = e.pon("run deep.pon");
+    assert_eq!(r, e.pon("run deep.pon --no-daemon"));
+    // From the second run on a process that was started ahead takes the program.
+    for _ in 0..3 { assert_eq!(r, e.pon("run deep.pon")); }
+    assert!(matches!(r.code, Some(138 | 139)) && r.err.contains("stack overflow"), "{r:?}");
+    let t = e.pon("test deep.pon");
+    assert!(t.code == Some(1) && t.out.contains("FAILED t at deep.pon:10: the program was killed by signal"), "{t:?}");
+}
+
+/// Every finished line is out at once, as with Rust: a crash loses nothing,
+/// and with one file for both streams the order is right.
+#[test]
+fn printed_lines_come_out_at_once() {
+    let e = Env::new();
+    e.write("crash.pon", "fn f(a: u64) -> u64 {\n    f(a + 1) + 1\n}\n\nfn main() {\n    println!(\"before\");\n    println!(\"{}\", f(1));\n}\n");
+    e.write("panic.pon", "fn main() {\n    println!(\"first\");\n    assert!(false);\n}\n");
+    for build in ["build crash.pon -o crash", "build panic.pon -o panic"] { assert_eq!(e.pon(build).code, Some(0)); }
+    let exe = |name: &str| { let mut c = Command::new(e.path(name)); c.current_dir(e.root.join("work")); c };
+    for (how, mut c) in [("run", e.cmd("run crash.pon")), ("alone", e.cmd("run crash.pon --no-daemon")), ("built", exe("crash"))] {
+        let r = finish(c.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap());
+        assert!(r.code != Some(0) && r.out == "before\n", "{how}: {r:?}");
+    }
+    for (how, mut c) in [("run", e.cmd("run panic.pon")), ("alone", e.cmd("run panic.pon --no-daemon")), ("built", exe("panic"))] {
+        let f = fs::File::create(e.path("both")).unwrap();
+        let r = finish(c.stdout(f.try_clone().unwrap()).stderr(f).spawn().unwrap());
+        let text = fs::read_to_string(e.path("both")).unwrap();
+        assert!(r.code == Some(101) && text.starts_with("first\npanicked at"), "{how}: {text}");
+    }
+}
+
+#[test]
+fn a_running_program_blocks_nobody() {
+    let e = Env::new();
+    e.write("loop.pon", FOREVER);
+    e.write("a.pon", HELLO);
+    e.pon("check a.pon");
+    let mut c = e.cmd("run loop.pon").stdout(Stdio::null()).spawn().unwrap();
+    let program = e.program();
+    let start = Instant::now();
+    // `finish` waits for end of file, so this also shows that the endless
+    // program has not kept anyone else's pipe open.
+    for _ in 0..10 { assert_eq!(e.pon("run a.pon").out, "hello\n"); }
+    assert!(start.elapsed() < Duration::from_secs(5));
+    assert!(alive(program) && c.try_wait().unwrap().is_none());
+    assert_eq!(e.pon("stop").out, "stopped 1 background process\n");
+    assert_eq!(c.wait().unwrap().code(), Some(2));
+    assert!(!alive(program));
+    assert_eq!(e.pon("stop").out, "no background process was running\n");
+}
+
+#[test]
+fn a_pipe_open_during_the_first_command_is_not_kept() {
+    let e = Env::new();
+    e.write("a.pon", HELLO);
+    // Descriptor 9 is a copy of the pipe we read; the new background process must drop it.
+    let out = Command::new("sh").arg("-c").arg(format!("exec 9>&1; '{}' run a.pon", e.exe.display()))
+        .current_dir(e.root.join("work")).env("PON_SOCKET_DIR", &e.sockets).env("PON_IDLE_MS", "60000")
+        .stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    let start = Instant::now();
+    assert_eq!(finish(out).out, "hello\n");
+    assert!(start.elapsed() < Duration::from_secs(5));
+    e.daemon();
+}
+
+#[test]
+fn idle_background_process_exits_and_cleans_up() {
+    let mut e = Env::new();
+    e.idle_ms = 300;
+    e.write("a.pon", HELLO);
+    e.pon("run a.pon");
+    until("it to exit", || e.daemons().is_empty());
+    assert_eq!(names(&e.sockets), [""; 0]);
+    assert_eq!(e.pon("run a.pon").out, "hello\n");
+}
+
+#[test]
+fn a_rebuilt_compiler_gets_its_own_background_process() {
+    let mut e = Env::new();
+    let built = e.exe.clone();
+    e.exe = e.root.join("pon");
+    fs::copy(&built, &e.exe).unwrap();
+    e.write("a.pon", HELLO);
+    e.pon("run a.pon");
+    let old = e.daemon();
+    let tmp = e.root.join("pon.new");
+    fs::copy(&built, &tmp).unwrap();
+    fs::rename(&tmp, &e.exe).unwrap();
+    let r = e.pon("run a.pon --time");
+    assert!(r.out == "hello\n" && r.err.contains("(2 of 2 functions)") && r.err.contains("(background process)"), "{r:?}");
+    let now = e.daemons();
+    assert!(now.len() == 2 && now.contains(&old), "{now:?}");
+    assert_eq!(e.pon("stop").out, "stopped 2 background processes\n");
+}
+
+#[test]
+fn an_open_socket_directory_is_refused() {
+    let e = Env::new();
+    e.write("a.pon", HELLO);
+    fs::create_dir(&e.sockets).unwrap();
+    fs::set_permissions(&e.sockets, fs::Permissions::from_mode(0o755)).unwrap();
+    let r = e.pon("run a.pon --time");
+    assert!(r.out == "hello\n" && r.err.contains("only you can access"), "{r:?}");
+    assert_eq!(names(&e.sockets), [""; 0]);
+    fs::set_permissions(&e.sockets, fs::Permissions::from_mode(0o700)).unwrap();
+    e.pon("run a.pon");
+    e.daemon();
+    assert_eq!(fs::metadata(&e.sockets).unwrap().mode() & 0o777, 0o700);
+}
+
+#[test]
+fn a_long_socket_directory_works() {
+    let mut e = Env::new();
+    let deep = e.root.join("d".repeat(120));
+    fs::create_dir(&deep).unwrap();
+    e.sockets = deep.join("s");
+    e.write("a.pon", HELLO);
+    let r = e.pon("run a.pon --time");
+    assert!(r.out == "hello\n" && r.err.contains("(background process)"), "{r:?}");
+}
+
+#[test]
+fn a_slow_reader_gets_everything_and_blocks_nobody() {
+    let e = Env::new();
+    e.write("a.pon", HELLO);
+    let bad: String = (0..20_000).map(|i| format!("fn f{i}() {{\n    1 + true;\n}}\n")).collect();
+    e.write("bad.pon", &bad);
+    let c = e.cmd("check bad.pon --json").stdout(Stdio::piped()).spawn().unwrap();
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(e.pon("run a.pon").out, "hello\n");
+    let r = finish(c);
+    assert_eq!((r.code, r.out.lines().count()), (Some(1), 20_000));
+    // A stopped command does not read its answer at all.
+    let c = e.cmd("check bad.pon --json").stdout(Stdio::piped()).spawn().unwrap();
+    kill("-STOP", c.id() as i32);
+    assert_eq!(e.pon("run a.pon").out, "hello\n");
+    kill("-CONT", c.id() as i32);
+    assert_eq!(finish(c).out.lines().count(), 20_000);
+}
+
+#[test]
+fn source_from_a_pipe() {
+    let e = Env::new();
+    let mut c = e.cmd("run /dev/stdin").stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+    c.stdin.take().unwrap().write_all(HELLO.as_bytes()).unwrap();
+    assert_eq!(finish(c).out, "hello\n");
+}
+
+#[test]
+fn more_files_than_are_remembered() {
+    let e = Env::new();
+    for round in 0..2 {
+        for i in 0..40 {
+            let name = format!("f{i}.pon");
+            if round == 0 { e.write(&name, &HELLO.replace("hello", &name)); }
+            assert_eq!(e.pon(&format!("run {name}")).out, format!("{name}\n"));
+        }
+    }
+    e.daemon();
+}
+
+#[test]
+fn bad_usage_and_help() {
+    let e = Env::new();
+    for args in ["fly", "run", "run a.pon --fast", "run a.pon b.pon"] {
+        let r = e.pon(args);
+        assert!(r.code == Some(2) && r.out.is_empty() && r.err.contains("pon help"), "{r:?}");
+    }
+    let j = e.pon("run --json");
+    assert!(j.code == Some(2) && j.err.is_empty() && j.out.starts_with("{\"type\":\"error\",\"code\":\"usage\""));
+    let h = e.pon("help");
+    assert!(h.code == Some(0) && h.err.is_empty() && h.out.lines().all(|l| l.chars().count() <= 110));
+    e.write("latin1.pon", "");
+    fs::write(e.path("latin1.pon"), b"// caf\xe9\nfn main() {}\n").unwrap();
+    let r = e.pon("check latin1.pon --json");
+    assert!(r.code == Some(1) && r.out.contains("\"code\":\"invalid-utf8\"") && r.out.contains("\"start\":6,"), "{r:?}");
+}
+
+#[test]
+fn fifo_source_is_opened_once() {
+    let e = Env::new();
+    e.write("warm.pon", HELLO);
+    assert_eq!(e.pon("run warm.pon").out, "hello\n");
+    let fifo = e.path("src.fifo");
+    assert!(Command::new("mkfifo").arg(&fifo).status().unwrap().success());
+    let writer_path = fifo.clone();
+    let writer = std::thread::spawn(move || {
+        fs::write(&writer_path, "fn main() { println!(\"OK\"); }\n").unwrap();
+    });
+    let r = e.pon("run src.fifo");
+    writer.join().unwrap();
+    assert_eq!((r.code, &*r.out), (Some(0), "OK\n"), "{r:?}");
+}
+
+#[test]
+fn small_stack_limit_works() {
+    let e = Env::new();
+    e.write("a.pon", HELLO);
+    assert_eq!(e.pon("run a.pon").out, "hello\n");
+    let out = Command::new("/bin/sh")
+        .args(["-c", "ulimit -s 128 && exec \"$1\" run a.pon", "sh"])
+        .arg(&e.exe)
+        .current_dir(e.root.join("work"))
+        .env("PON_SOCKET_DIR", &e.sockets)
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(0), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(out.stdout, b"hello\n");
+}
+
+#[test]
+fn build_dash_o_help_prints_help() {
+    let e = Env::new();
+    e.write("a.pon", HELLO);
+    assert_eq!(e.pon("run a.pon").out, "hello\n");
+    let r = e.pon("build a.pon -o --help");
+    assert_eq!(r.code, Some(0), "{r:?}");
+    assert!(r.out.contains("USAGE"), "{r:?}");
+    assert!(!e.path("--help").exists(), "must not create a file named --help");
+}
+
+#[test]
+fn small_fsize_limit_keeps_daemon_alive() {
+    let e = Env::new();
+    e.write("a.pon", HELLO);
+    // 2048 * 512 bytes = 1 MiB RLIMIT_FSIZE.
+    let out = Command::new("/bin/sh")
+        .args(["-c", "ulimit -f 2048 && \"$1\" run a.pon && \"$1\" run a.pon --time", "sh"])
+        .arg(&e.exe)
+        .current_dir(e.root.join("work"))
+        .env("PON_SOCKET_DIR", &e.sockets)
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(0), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(out.stdout, b"hello\nhello\n");
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("(background process)"), "daemon did not stay alive: {err}");
+    e.daemon();
+}
+
+#[test]
+fn version_into_closed_pipe_reports_error_and_exits_2() {
+    let e = Env::new();
+    // Real broken pipe (EPIPE): close read end before `pon --version` writes to stdout.
+    let out = Command::new("/usr/bin/python3")
+        .args([
+            "-c",
+            "import os, subprocess, sys; r, w = os.pipe(); os.close(r); p = subprocess.run([sys.argv[1], '--version'], stdout=w, stderr=subprocess.PIPE); os.close(w); sys.stderr.buffer.write(p.stderr); sys.exit(p.returncode)",
+        ])
+        .arg(&e.exe)
+        .env("PON_SOCKET_DIR", &e.sockets)
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2), "err={:?}", String::from_utf8_lossy(&out.stderr));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("error[internal-error]"), "err={:?}", String::from_utf8_lossy(&out.stderr));
+}
+
+#[test]
+fn stop_and_continue_running_program() {
+    let e = Env::new();
+    e.write("a.pon", "fn main() {\n    let mut s: u64 = 0;\n    let mut i: u64 = 0;\n    while i < 80_000_000 { s = s.wrapping_add(i); i += 1; }\n    println!(\"{s}\");\n}\n");
+    assert_eq!(e.pon("run a.pon").code, Some(0));
+    let c = e.cmd("run a.pon").stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    std::thread::sleep(Duration::from_millis(20));
+    kill("-TSTP", c.id() as i32);
+    std::thread::sleep(Duration::from_millis(50));
+    kill("-CONT", c.id() as i32);
+    let r = finish(c);
+    assert_eq!(r.code, Some(0), "{r:?}");
+    assert!(!r.out.is_empty(), "{r:?}");
+}
+
+/// The process that waits for the next program must not hold up anything, even when stopped.
+#[test]
+fn a_stopped_runner_blocks_nothing() {
+    let e = Env::new();
+    e.write("a.pon", "fn main() {\n    println!(\"hello\");\n}\n\n#[test]\nfn t() {}\n");
+    for next in ["run a.pon", "test a.pon", "stop"] {
+        assert_eq!(e.pon("run a.pon").code, Some(0));
+        kill("-STOP", e.program());
+        assert_eq!(e.pon(next).code, Some(0), "{next}");
+    }
+}
+
+#[test]
+fn arguments_and_environment_belong_to_the_invocation() {
+    let e = Env::new();
+    e.write("args.pon", r#"use std::env;
+fn main() {
+    assert_eq!(env::args().len(), 4);
+    assert_eq!(env::args().nth(2).unwrap(), "");
+    assert!(env::var("PON_MISSING_TEST_KEY").is_err());
+    println!("{} {:?}", env::var("PON_TEST_KEY").unwrap(), env::args().skip(1).collect::<Vec<String>>());
+}"#);
+    for mode in ["", " --release"] {
+        assert_eq!(e.pon(&format!("build{mode} args.pon -o args")).code, Some(0));
+        for (i, mut cmd) in [e.cmd(&format!("run{mode} --no-daemon args.pon --")),
+            e.cmd(&format!("run{mode} args.pon --")), e.cmd(&format!("run{mode} args.pon --")),
+            Command::new(e.path("args"))].into_iter().enumerate() {
+            let out = cmd.args(["a b", "", "--help"]).env("PON_TEST_KEY", i.to_string()).env_remove("PON_MISSING_TEST_KEY").output().unwrap();
+            assert!(out.status.success(), "{out:?}");
+            assert_eq!(String::from_utf8(out.stdout).unwrap(), format!("{i} [\"a b\", \"\", \"--help\"]\n"));
+        }
+    }
+}
+
+#[test]
+fn shared_input_and_buffered_output() {
+    let e = Env::new();
+    e.write("stream.pon", r#"use std::io::{self, Write, BufRead};
+fn main() -> io::Result<()> {
+    let mut first = String::from("prefix");
+    let n = io::stdin().read_line(&mut first)?;
+    let mut buf = io::BufWriter::new(io::stdout().lock());
+    write!(buf, "buffer")?;
+    print!("A");
+    write!(io::stdout(), "B")?;
+    buf.flush()?;
+    writeln!(io::stdout().lock(), "{n} {first:?}")?;
+    for line in io::stdin().lock().lines() { writeln!(buf, "{}", line?)?; }
+    Ok(())
+}"#);
+    for mode in ["", " --release"] {
+        assert_eq!(e.pon(&format!("build{mode} stream.pon -o stream")).code, Some(0));
+        for mut cmd in [e.cmd(&format!("run{mode} --no-daemon stream.pon")), e.cmd(&format!("run{mode} stream.pon")),
+                        e.cmd(&format!("run{mode} stream.pon")), Command::new(e.path("stream"))] {
+            let mut child = cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+            child.stdin.take().unwrap().write_all("a\r\né\r\n\nlast".as_bytes()).unwrap();
+            let out = child.wait_with_output().unwrap();
+            assert!(out.status.success(), "{out:?}");
+            assert_eq!(String::from_utf8(out.stdout).unwrap(), "ABbuffer3 \"prefixa\\r\\n\"\né\n\nlast\n");
+        }
+    }
+}
+
+#[test]
+fn closed_streams() {
+    use std::os::unix::process::CommandExt;
+    unsafe extern "C" { fn close(fd: i32) -> i32; }
+    let e = Env::new();
+    for (name, body, status) in [
+        ("print", r#"println!("hello");"#, 101),
+        ("bytes", r#"let s = String::from("hello\n"); print!("{s}");"#, 101),
+        ("write", r#"if let Err(e) = writeln!(io::stdout(), "hello") { eprintln!("{e}"); std::process::exit(42); }"#, 42),
+        ("flush", r#"let mut out = io::stdout(); write!(out, "hello").unwrap(); if let Err(e) = out.flush() { eprintln!("{e}"); std::process::exit(42); }"#, 42),
+    ] {
+        e.write("stream.pon", &format!(r#"use std::io::{{self, Write}}; fn main() {{
+            let mut s = String::new();
+            assert_eq!(io::stdin().read_line(&mut s).unwrap(), 0);
+            {body}
+        }}"#));
+        for mode in ["", " --release"] {
+            assert_eq!(e.pon(&format!("build{mode} stream.pon -o stream")).code, Some(0));
+            let (read, write) = std::io::pipe().unwrap();
+            drop(read);
+            let out = Command::new(e.path("stream")).stdin(Stdio::null()).stdout(write).output().unwrap();
+            assert_eq!(out.status.code(), Some(status), "{name} {mode} {out:?}");
+            assert!(String::from_utf8_lossy(&out.stderr).contains("Broken pipe (os error 32)"), "{out:?}");
+            let mut cmd = Command::new(e.path("stream"));
+            // SAFETY: close is async-signal-safe.
+            unsafe { cmd.pre_exec(|| { close(0); close(1); close(2); Ok(()) }); }
+            assert!(cmd.status().unwrap().success(), "{name} {mode}");
+        }
+    }
+}
+
+#[test]
+fn broken_and_closed_stderr() {
+    use std::io::Read;
+    use std::os::unix::process::CommandExt;
+    unsafe extern "C" { fn close(fd: i32) -> i32; }
+    let e = Env::new();
+    for (name, body, broken_code, closed_code) in [
+        ("literal", r#"fn main() { eprintln!("hello stderr"); }"#, 101, 0),
+        ("formatted", r#"fn main() { let x = 42; eprintln!("err {x}"); }"#, 101, 0),
+        ("eprint", r#"fn main() { let s = String::from("abc\n"); eprint!("{s}"); }"#, 101, 0),
+        ("panic", r#"fn main() { panic!("boom on broken stderr"); }"#, 101, 101),
+        ("result_err", r#"fn main() -> Result<(), String> { Err(String::from("failed")) }"#, 1, 1),
+    ] {
+        e.write("err.pon", body);
+        for mode in ["", " --release"] {
+            assert_eq!(e.pon(&format!("build --no-daemon{mode} err.pon -o err")).code, Some(0), "{name} {mode}");
+            let (read, write) = std::io::pipe().unwrap();
+            drop(read);
+            let status = Command::new(e.path("err")).stdin(Stdio::null()).stderr(write).status().unwrap();
+            assert_eq!(status.code(), Some(broken_code), "broken {name} {mode} {status:?}");
+            let mut cmd = Command::new(e.path("err"));
+            // SAFETY: close is async-signal-safe.
+            unsafe { cmd.pre_exec(|| { close(2); Ok(()) }); }
+            let status = cmd.stdin(Stdio::null()).status().unwrap();
+            assert_eq!(status.code(), Some(closed_code), "closed {name} {mode} {status:?}");
+        }
+    }
+    // Partial writes: > 200 KB through a pipe must arrive intact.
+    e.write("big.pon", r#"fn main() { let s = "a".repeat(250_000); eprint!("{s}"); }"#);
+    for mode in ["", " --release"] {
+        assert_eq!(e.pon(&format!("build --no-daemon{mode} big.pon -o big")).code, Some(0));
+        let (mut read, write) = std::io::pipe().unwrap();
+        let mut child = Command::new(e.path("big")).stdin(Stdio::null()).stderr(write).spawn().unwrap();
+        let mut got = Vec::new();
+        read.read_to_end(&mut got).unwrap();
+        let status = child.wait().unwrap();
+        assert!(status.success(), "{mode} {status:?}");
+        assert_eq!(got.len(), 250_000, "{mode}");
+        assert!(got.iter().all(|&b| b == b'a'), "{mode}");
+    }
+    // Programs that never use eprint must not carry write_stderr.
+    e.write("plain.pon", r#"fn main() { println!("hi"); }"#);
+    assert_eq!(e.pon("build --no-daemon plain.pon -o plain").code, Some(0));
+    let nm = Command::new("nm").arg(e.path("plain")).output().unwrap();
+    let syms = String::from_utf8_lossy(&nm.stdout);
+    assert!(!syms.contains("write_stderr"), "unexpected write_stderr in plain binary:\n{syms}");
+}
+
+#[test]
+fn io_error_debug_on_directory() {
+    let e = Env::new();
+    e.write("dir.pon", r#"use std::io::Read;
+fn main() {
+    let mut s = String::new();
+    let err = std::io::stdin().read_to_string(&mut s).unwrap_err();
+    println!("{err:?}");
+}"#);
+    let want = format!("{:?}\n", std::io::Error::from_raw_os_error(21));
+    for mode in ["", " --release"] {
+        assert_eq!(e.pon(&format!("build --no-daemon{mode} dir.pon -o dir")).code, Some(0), "{mode}");
+        let dir = std::fs::File::open(e.path(".")).unwrap();
+        let out = Command::new(e.path("dir")).stdin(Stdio::from(dir)).output().unwrap();
+        assert!(out.status.success(), "{mode} {out:?}");
+        assert_eq!(String::from_utf8_lossy(&out.stdout), want, "{mode}");
+    }
+}
+
+#[test]
+fn buffered_bytes() {
+    let e = Env::new();
+    e.write("bytes.pon", r#"use std::io::{self, Write, BufWriter};
+fn main() -> io::Result<()> {
+    let mut w = BufWriter::new(BufWriter::new(io::stdout()));
+    w.write_all(&[255u8, 0, 1])?;
+    assert_eq!(w.write(&[128u8, 10])?, 2);
+    Ok(())
+}"#);
+    for mode in ["", " --release"] {
+        assert_eq!(e.pon(&format!("build{mode} bytes.pon -o bytes")).code, Some(0));
+        let out = Command::new(e.path("bytes")).output().unwrap();
+        assert!(out.status.success(), "{out:?}");
+        assert_eq!(out.stdout, [255, 0, 1, 128, 10]);
+    }
+}
+
+/// Exercise both scalar registers and the by-address aggregate ABI. Make the
+/// receiver and the ordinary argument come from the same computed reference.
+#[test]
+fn computed_copy_arguments() {
+    let e = Env::new();
+    for n in [1, 2, 3, 4, 5, 9, 17] {
+        let types = "i64,".repeat(n);
+        let values: String = (1..=n).map(|k| format!("{k},")).collect();
+        let mut src = format!("use std::rc::Rc; use std::cell::RefCell;
+            #[derive(Clone, Copy, Debug)] struct P({types});
+            #[derive(Clone, Copy, Debug)] enum E {{ A(P), B }}
+            impl P {{ fn get(self)->P {{ self }} }}
+            impl E {{ fn get(self)->E {{ self }} }}
+            fn pick<T>(v:&[T])->&T {{ &v[0] }}
+            fn pass<T>(x:T)->T {{ x }}
+            fn main() {{");
+        for (value, method) in [(format!("P({values})"), true), (format!("E::A(P({values}))"), true),
+                                (if n > 12 { "([0i64; 16],17i64)".to_string() } else { format!("({values})") }, false), (format!("[{values}]"), false)] {
+            src += &format!("{{ let mut v=[{value}]; let b=Box::new(v[0]); let r=Rc::new(v[0]); let c=RefCell::new(v[0]);");
+            for (expr, stars) in [("pick(&v)", "*"), ("&pick(&v)", "**"), ("&mut v[0]", "*"),
+                ("v.iter().next().unwrap()", "*"), ("if v.len()==1 {pick(&v)} else {&v[0]}", "*"),
+                ("match v.len(){1=>pick(&v),_=>&v[0]}", "*"), ("{pick(&v)}", "*"),
+                ("b", "*"), ("r", "*"), ("c.borrow()", "*")] {
+                src += &format!("println!(\"{{:?}}\",pass({stars}({expr})));");
+                if method { src += &format!("println!(\"{{:?}}\",({expr}).get());"); }
+            }
+            src += "}";
+        }
+        src += "}";
+        e.write("args.rs", &src);
+        let rust = Command::new("rustc").current_dir(e.path(".")).args(["--edition=2024","-Awarnings","args.rs","-o","reference"]).output().unwrap();
+        assert!(rust.status.success(), "{}", String::from_utf8_lossy(&rust.stderr));
+        let reference = Command::new(e.path("reference")).output().unwrap();
+        assert!(reference.status.success());
+        for mode in ["", "--release "] {
+            let built = e.pon(&format!("build --no-daemon {mode}args.rs -o args"));
+            assert_eq!(built.code, Some(0), "{n} {mode} {}", built.err);
+            let got = Command::new(e.path("args")).output().unwrap();
+            assert!(got.status.success(), "{n} {mode} {got:?}");
+            assert_eq!(String::from_utf8_lossy(&got.stdout), String::from_utf8_lossy(&reference.stdout), "{n} {mode}");
+        }
+    }
+}
+
+#[test]
+fn repaired_generic_call() {
+    let e = Env::new();
+    let good = "fn twice(f:impl Fn(i32)->i32)->i32{f(f(1))} fn main(){println!(\"{}\",twice(|x|x+1));}";
+    for command in ["check", "run", "test"] {
+        for (src, code) in [(good.to_owned(), 0), (good.replace("f(1)", "f(1u8)"), 1), (good.to_owned(), 0)] {
+            e.write("repair.pon", &src);
+            let warm = e.pon(&format!("{command} repair.pon"));
+            let cold = e.pon(&format!("{command} --no-daemon repair.pon"));
+            assert_eq!(warm.code, Some(code), "{command} {src}: {}", warm.err);
+            assert_eq!(warm.code, cold.code);
+            if command != "test" { assert_eq!(warm, cold) }
+        }
+    }
+}
+
+#[test]
+fn result_test_entry() {
+    let e = Env::new();
+    for body in ["Ok(())", "Err(String::from(\"failed\"))", "Ok(())"] {
+        e.write("result.pon", &format!("#[test]\nfn simple() -> Result<(), String> {{ {body} }}\nfn main() {{}}\n"));
+        for more in ["", " --no-daemon"] {
+            let r = e.pon(&format!("test result.pon{more}"));
+            assert_eq!(r.code, Some(if body.starts_with("Ok") { 0 } else { 1 }), "{r:?}");
+            assert!(!r.out.contains("signal"), "{r:?}");
+        }
+    }
+}
+
+#[test]
+fn macro_test_and_panic_site() {
+    let e = Env::new();
+    for value in [1,2,1] {
+        e.write("m.rs", &format!("macro_rules! test_it {{ ($v:expr)=>{{#[test] fn generated(){{assert_eq!($v,1);}}}} }}\ntest_it!({value});\n"));
+        for more in ["", " --no-daemon"] {
+            let r = e.pon(&format!("test m.rs{more}"));
+            assert_eq!(r.code, Some(if value==1 {0} else {1}), "{r:?}");
+        }
+    }
+    e.write("m.rs", "macro_rules! die { () => {panic!(\"bad\")} }\nfn main(){die!()}");
+    for more in ["", " --release"] {
+        let r = e.pon(&format!("run m.rs{more}"));
+        assert_eq!(r.code, Some(101), "{r:?}");
+        assert!(r.err.contains("m.rs:2:11"), "{r:?}");
+    }
+    e.write("m.rs", "macro_rules! pass { ($e:expr) => {$e} }\nfn main(){pass!(\n    panic!(\"bad\")\n)}");
+    for more in ["", " --release"] {
+        let r = e.pon(&format!("run m.rs{more}"));
+        assert_eq!(r.code, Some(101), "{r:?}");
+        assert!(r.err.contains("m.rs:3:5"), "{r:?}");
+    }
+}
+
+/// Exercise matching and substitution with different delimiters, values and
+/// repetition lengths. Keep each source independent, including the failures.
+#[test]
+#[ignore = "600 rustc invocations"]
+fn macro_oracle() {
+    let e = Env::new();
+    let table = include_str!("../../pon_front/tests/features/macros.txt");
+    let mut count = 0;
+    let rows: Vec<_> = table.lines().filter(|l| !l.is_empty() && !l.starts_with("//")).collect();
+    for (index,row) in rows.iter().enumerate() {
+        let (_,src) = row.split_once(" | ").unwrap();
+        let variants = 300 / rows.len() + usize::from(index < 300 % rows.len());
+        for i in 0..variants {
+            let name = src.split_once("macro_rules! ").unwrap().1.split_whitespace().next().unwrap();
+            let renamed = format!("probe_{i}_{name}");
+            let mut text = src.replace(&format!("macro_rules! {name} "), &format!("macro_rules! {renamed} "))
+                .replace(&format!("{name}!"), &format!("{renamed}!"));
+            // Vary the outer delimiter without touching nested arguments.
+            let call = format!("{renamed}!(");
+            if let Some(begin) = text.rfind(&call) {
+                let open = begin+call.len()-1;
+                let mut depth = 0;
+                for (j,c) in text[open..].char_indices() {
+                    if c=='(' {depth+=1}
+                    if c==')' {depth-=1}
+                    if depth==0 {
+                        let (left,right) = [("(",")"),("[","]")][i%2];
+                        text.replace_range(open+j..open+j+1,right);
+                        text.replace_range(open..open+1,left);
+                        break
+                    }
+                }
+            }
+            if !text.contains("fn main") { text += " fn main(){}" }
+            let n = i+2;
+            text = text.replace("1+2", &format!("{n}+{i}"))
+                .replace("1,2,3,", &(0..n).map(|v|format!("{v},")).collect::<String>())
+                .replace("1,2;3;4,5", &format!("1,{n};{i};4,5"))
+                .replace("a b c", &"a ".repeat(n))
+                .replace("Some(3)", &format!("Some({n})"));
+            e.write("probe.rs", &text);
+            for release in [false,true] {
+                let mut cmd = Command::new("rustc");
+                cmd.current_dir(e.path(".")).args(["--edition=2024","-Awarnings","probe.rs","-o","reference"]);
+                if release { cmd.arg("-O"); }
+                let rust = cmd.output().unwrap();
+                let mode = if release { "--release " } else { "" };
+                let pon = e.pon(&format!("build --no-daemon {mode}probe.rs -o actual"));
+                assert_eq!(pon.code, Some(if rust.status.success() {0} else {1}), "{text} {mode}\n{}\n{}",pon.err,String::from_utf8_lossy(&rust.stderr));
+                if rust.status.success() {
+                    let run = |name| Command::new(e.path(name)).output().unwrap();
+                    let (a,b) = (run("actual"),run("reference"));
+                    assert_eq!((a.status,a.stdout),(b.status,b.stdout),"{text} {mode}");
+                }
+            }
+            count += 1;
+        }
+    }
+    assert_eq!(count,300);
+}
+
+#[test]
+fn location_macros() {
+    let e = Env::new();
+    let src = "macro_rules! loc {($e:expr)=>{(column!(), $e)}}\nfn main(){println!(\"{:?} {} {} {}\",loc!(column!()),column!(),line!(),file!());}";
+    for extra in ["", "\n"] {
+        e.write("here.rs", &format!("{extra}{src}"));
+        for mode in ["", " --no-daemon", " --release"] {
+            let r = e.pon(&format!("run here.rs{mode}"));
+            assert_eq!(r.out, format!("(36, 41) 52 {} here.rs\n", 2+extra.len()), "{r:?}");
+        }
+    }
+}
+
+#[test]
+fn stringify_spacing() {
+    let e = Env::new();
+    let words = ["a","if","fn","Self","true","1","\"a\"","'a","()","[]","{}",",",";",":","::",".","..","+","!","?","@","#","$","=","=>","<",">","&","-","*","|"];
+    let mut src = String::from("fn main(){\n");
+    for a in words {
+        for b in words { src += &format!("println!(\"{{}}\",stringify!({a} {b}));\n"); }
+    }
+    src.push('}');
+    e.write("spacing.rs", &src);
+    let rust = Command::new("rustc").current_dir(e.path(".")).args(["--edition=2024","spacing.rs","-o","reference"]).output().unwrap();
+    assert!(rust.status.success(), "{}", String::from_utf8_lossy(&rust.stderr));
+    let answer = Command::new(e.path("reference")).output().unwrap();
+    assert!(answer.status.success());
+    let got = e.pon("run spacing.rs --no-daemon");
+    assert_eq!(got.code, Some(0), "{}",got.err);
+    assert_eq!(got.out.as_bytes(), answer.stdout);
+}
+
+#[test]
+fn exported_macro_paths() {
+    // Run as separate crates. The front-end table normally wraps each row
+    // in a module and rewrites crate::, which does not fit macro_export.
+    let e = Env::new();
+    for src in [
+        r#"mod helpers {#[macro_export] macro_rules! val {()=>{7}}} fn main(){println!("{}",crate::val!());}"#,
+        r#"#[macro_export] macro_rules! inc {($x:expr)=>{$x+1}} macro_rules! add {($x:expr)=>{$crate::inc!($x)}} fn main(){println!("{}",add!(3));}"#,
+    ] {
+        e.write("m.rs", src);
+        let rust = Command::new("rustc").current_dir(e.path(".")).args(["--edition=2024","m.rs","-o","reference"]).output().unwrap();
+        assert!(rust.status.success(), "{}", String::from_utf8_lossy(&rust.stderr));
+        let answer = Command::new(e.path("reference")).output().unwrap();
+        for mode in ["", " --release"] {
+            let got = e.pon(&format!("run m.rs{mode}"));
+            assert_eq!(got.code, Some(0), "{}",got.err);
+            assert_eq!(got.out.as_bytes(), answer.stdout);
+        }
+    }
+}
+
+#[test]
+fn debug_macro() {
+    let e = Env::new();
+    let src = r#"macro_rules! d {($e:expr)=>{dbg!($e)}}
+fn main(){let mut x=1;let y=d!({x+=1;x});let a=dbg!(x+1,Some(y),vec![1,2]);dbg!();println!("{:?}",a);}"#;
+    e.write("d.rs", src);
+    let rust = Command::new("rustc").current_dir(e.path(".")).args(["--edition=2024","-Awarnings","d.rs","-o","reference"]).output().unwrap();
+    assert!(rust.status.success(), "{}", String::from_utf8_lossy(&rust.stderr));
+    let answer = Command::new(e.path("reference")).output().unwrap();
+    for mode in ["", " --release"] {
+        let got = e.pon(&format!("run d.rs{mode}"));
+        assert_eq!(got.code, Some(0), "{}",got.err);
+        assert_eq!(got.out.as_bytes(), answer.stdout);
+        assert_eq!(got.err, String::from_utf8_lossy(&answer.stderr));
+    }
+}
+
+/// Without the switch for who works on them, macros of the program are refused: everywhere, and also after an edit.
+#[test]
+fn own_macros_are_refused() {
+    let e = Env::new();
+    let run = |args: &str| finish(e.cmd(args).env_remove("PON_OWN_MACROS").stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap());
+    let plain = "fn main() { println!(\"{} {}\", concat!(\"a\", 1), vec![1, 2].len()); }";
+    for (src, line) in [
+        ("macro_rules! two { () => { 2 } }\nfn main() { println!(\"{}\", two!()); }", 1),
+        ("fn main() {\n    macro_rules! two { () => { 2 } }\n    println!(\"{}\", two!());\n}", 2),
+        ("mod a {\n    #[macro_export]\n    macro_rules! two { () => { 2 } }\n}\nfn main() {}", 3),
+        ("fn main() {}\n#[cfg(test)]\nmod t {\n    macro_rules! two { () => { 2 } }\n}", 4),
+    ] {
+        for how in ["run t.pon", "run --release t.pon", "test t.pon", "run --no-daemon t.pon"] {
+            e.write("t.pon", plain);
+            if !how.starts_with("test") { assert_eq!(run(how).out, "a1 2\n", "{how}") }
+            e.write("t.pon", src);
+            let r = run(how);
+            let all = format!("{}{}", r.out, r.err);
+            assert!(r.code != Some(0) && all.contains("error[unsupported]: macros of your own") && all.contains(&format!("t.pon:{line}:")), "{how}\n{src}\n{all}");
+        }
+    }
+}
+
+/// What goes into a function that is called again before it returns takes stack in every turn. Three functions
+/// in a circle share one frame of 96 bytes, and the large arrays of their helpers stay out of it.
+#[test]
+fn recursion_stays_shallow_in_release() {
+    let e = Env::new();
+    e.write("circle.pon", "
+fn big(seed: u64) -> u64 {
+   let mut a = [0u64; 60];
+   for i in 0..60 { a[i] = seed.wrapping_add(i as u64).wrapping_mul(3); }
+   let mut s = 0u64;
+   for i in 0..60 { s = s.wrapping_add(a[i]); }
+   s ^ a[(seed % 60) as usize]
+}
+fn small(seed: u64) -> u64 { let a = [seed, 2, 3, seed ^ 7]; a[(seed % 4) as usize] }
+fn big2(seed: u64) -> u64 {
+   let mut a = [0u64; 60];
+   for i in 0..60 { a[i] = seed.wrapping_add(i as u64).wrapping_mul(3); }
+   let mut s = 0u64;
+   for i in 0..60 { s = s.wrapping_add(a[i]); }
+   s ^ a[(seed % 60) as usize]
+}
+fn small2(seed: u64) -> u64 { let a = [seed, 2, 3, seed ^ 7]; a[(seed % 4) as usize] }
+fn a(n: u64) -> u64 { if n == 0 { return 1 } b(n - 1) + if n % 999 == 0 { big(n) } else { 1 } }
+fn b(n: u64) -> u64 { if n == 0 { return 2 } c(n - 1) ^ if n % 999 == 1 { big2(n) } else { 1 } }
+fn c(n: u64) -> u64 { if n == 0 { return 3 } a(n - 1) + small(n) }
+fn main() { println!(\"{}\", a(200_000)); }
+");
+    let r = e.pon("run circle.pon --release --no-daemon");
+    assert!(r.code == Some(0) && r.out.trim().parse::<u64>().is_ok(), "{r:?}");
+}

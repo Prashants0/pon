@@ -1,0 +1,68 @@
+// Counting the words of a text in a hash table made of vectors.
+struct Table {
+    slots: Vec<usize>,
+    words: Vec<String>,
+    counts: Vec<u32>,
+}
+
+fn hash(s: &str) -> u32 {
+    let mut h = 2166136261u32;
+    for b in s.bytes() {
+        h = (h ^ b as u32).wrapping_mul(16777619);
+    }
+    h
+}
+
+impl Table {
+    fn new() -> Table {
+        Table { slots: vec![0; 4096], words: Vec::new(), counts: Vec::new() }
+    }
+    // A slot holds one more than the number of the word, or 0.
+    fn add(&mut self, word: &str) {
+        let mut at = hash(word) as usize % 4096;
+        while self.slots[at] != 0 {
+            let k = self.slots[at] - 1;
+            if self.words[k] == word {
+                self.counts[k] += 1;
+                return;
+            }
+            at = (at + 1) % 4096;
+        }
+        self.words.push(word.to_string());
+        self.counts.push(1);
+        self.slots[at] = self.words.len();
+    }
+}
+
+fn text(n: usize) -> String {
+    let parts = ["ka", "lo", "mi", "ne", "ru", "so", "ti", "va"];
+    let mut s = String::new();
+    let mut x = 7u32;
+    for i in 0..n {
+        x = x.wrapping_mul(1664525).wrapping_add(1013904223);
+        let k = x >> 20;
+        s.push_str(parts[(k & 7) as usize]);
+        s.push_str(parts[(k >> 3 & 7) as usize]);
+        if k & 64 != 0 {
+            s.push_str(parts[(k >> 7 & 7) as usize]);
+        }
+        s.push(' ');
+    }
+    s
+}
+
+fn main() {
+    let t = text(200_000);
+    let mut check = 0u64;
+    for round in 0..30 {
+        let mut table = Table::new();
+        for w in t.split(' ') {
+            table.add(w);
+        }
+        for (i, w) in table.words.iter().enumerate() {
+            check += (w.len() * i) as u64 * table.counts[i] as u64;
+        }
+        check += table.words.len() as u64;
+    }
+    println!("{}", check);
+}

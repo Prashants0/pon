@@ -1,0 +1,29 @@
+// The sort of the library, on vectors of different sizes.
+fn numbers(n: usize, seed: u32, few: bool) -> Vec<i32> {
+    let mut v = Vec::with_capacity(n);
+    let mut x = seed;
+    for i in 0..n {
+        x = x.wrapping_mul(1664525).wrapping_add(1013904223);
+        let k = (x >> 3) as i32 - 200_000_000;
+        v.push(if few { k % 100 } else { k });
+    }
+    v
+}
+
+fn main() {
+    let mut check = 0i64;
+    for round in 0..30 {
+        let mut v = numbers(100_000, round, round % 3 == 0);
+        v.sort();
+        for i in 1..v.len() {
+            assert!(v[i - 1] <= v[i]);
+        }
+        check += v[round as usize * 100] as i64 * (round as i64 + 1);
+        for k in 0..2000 {
+            let mut w = numbers(20, round * 5000 + k, false);
+            w.sort();
+            check += w[10] as i64;
+        }
+    }
+    println!("{}", check);
+}

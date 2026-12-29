@@ -1,0 +1,140 @@
+// A small stack machine: a `match` over a list of operations, and a stack that may run empty.
+#[derive(Debug, Clone, Copy)]
+enum Op {
+    Push(i64),
+    Load(usize),
+    Store(usize),
+    Add,
+    Sub,
+    Mul,
+    Rem,
+    Less,
+    Jump(usize),
+    Unless(usize),
+    Print,
+    Halt,
+}
+
+#[derive(Debug)]
+enum Fault {
+    Empty(usize),
+    Zero(usize),
+    Slot(usize),
+}
+
+struct Machine {
+    stack: Vec<i64>,
+    slots: Vec<i64>,
+    at: usize,
+    steps: u64,
+}
+
+impl Machine {
+    fn new(slots: usize) -> Machine {
+        Machine { stack: Vec::new(), slots: vec![0; slots], at: 0, steps: 0 }
+    }
+    fn pop(&mut self) -> Result<i64, Fault> {
+        self.stack.pop().ok_or(Fault::Empty(self.at))
+    }
+    fn run(&mut self, code: &[Op]) -> Result<Option<i64>, Fault> {
+        while let Some(op) = code.get(self.at) {
+            self.steps += 1;
+            self.at += 1;
+            match *op {
+                Op::Push(v) => self.stack.push(v),
+                Op::Load(k) => match self.slots.get(k) {
+                    Some(v) => self.stack.push(*v),
+                    None => return Err(Fault::Slot(k)),
+                },
+                Op::Store(k) => {
+                    let v = self.pop()?;
+                    if k >= self.slots.len() {
+                        return Err(Fault::Slot(k));
+                    }
+                    self.slots[k] = v;
+                }
+                Op::Add | Op::Sub | Op::Mul | Op::Less => {
+                    let b = self.pop()?;
+                    let a = self.pop()?;
+                    self.stack.push(match op {
+                        Op::Add => a.wrapping_add(b),
+                        Op::Sub => a.wrapping_sub(b),
+                        Op::Mul => a.wrapping_mul(b),
+                        _ => (a < b) as i64,
+                    });
+                }
+                Op::Rem => {
+                    let b = self.pop()?;
+                    let a = self.pop()?;
+                    if b == 0 {
+                        return Err(Fault::Zero(self.at));
+                    }
+                    self.stack.push(a % b);
+                }
+                Op::Jump(to) => self.at = to,
+                Op::Unless(to) => {
+                    if self.pop()? == 0 {
+                        self.at = to;
+                    }
+                }
+                Op::Print => println!("{}", self.pop()?),
+                Op::Halt => return Ok(self.stack.pop()),
+            }
+        }
+        Ok(None)
+    }
+}
+
+// for i in 0..n { x = (x * 31 + i) % 1000003; if x < 500000 { sum += x } }
+fn program(n: i64) -> Vec<Op> {
+    vec![
+        Op::Load(0),
+        Op::Push(n),
+        Op::Less,
+        Op::Unless(25),
+        Op::Load(1),
+        Op::Push(31),
+        Op::Mul,
+        Op::Load(0),
+        Op::Add,
+        Op::Push(1000003),
+        Op::Rem,
+        Op::Store(1),
+        Op::Load(1),
+        Op::Push(500000),
+        Op::Less,
+        Op::Unless(20),
+        Op::Load(2),
+        Op::Load(1),
+        Op::Add,
+        Op::Store(2),
+        Op::Load(0),
+        Op::Push(1),
+        Op::Add,
+        Op::Store(0),
+        Op::Jump(0),
+        Op::Load(1),
+        Op::Print,
+        Op::Load(2),
+        Op::Halt,
+    ]
+}
+
+fn main() {
+    let mut machine = Machine::new(3);
+    match machine.run(&program(6000000)) {
+        Ok(Some(v)) => println!("result {v} after {} steps", machine.steps),
+        Ok(None) => println!("no result"),
+        Err(e) => println!("fault: {e:?}"),
+    }
+    // Programs that go wrong.
+    for code in [vec![Op::Push(1), Op::Add], vec![Op::Push(1), Op::Push(0), Op::Rem], vec![Op::Load(7)], vec![Op::Push(2), Op::Push(3), Op::Sub, Op::Halt], vec![]] {
+        let mut machine = Machine::new(1);
+        match machine.run(&code) {
+            Ok(v) => println!("{v:?}"),
+            Err(Fault::Empty(at)) => println!("empty at {at}"),
+            Err(Fault::Zero(at)) => println!("zero at {at}"),
+            Err(Fault::Slot(k)) => println!("no slot {k}"),
+        }
+    }
+}

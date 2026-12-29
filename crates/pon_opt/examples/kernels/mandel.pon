@@ -1,0 +1,28 @@
+// Fixed point with 12 fractional bits.
+fn escape(cx: i64, cy: i64, limit: u32) -> u32 {
+    let mut x = 0i64;
+    let mut y = 0i64;
+    let mut n = 0u32;
+    while n < limit {
+        let xx = x * x >> 12;
+        let yy = y * y >> 12;
+        if xx + yy > 4 << 12 { break; }
+        y = (2 * x * y >> 12) + cy;
+        x = xx - yy + cx;
+        n += 1;
+    }
+    n
+}
+fn main() {
+    let mut total = 0u32;
+    let mut row = 0i64;
+    while row < 24 {
+        let mut col = 0i64;
+        while col < 48 {
+            total += escape(col * 12288 / 48 - 8192, row * 8192 / 24 - 4096, 60);
+            col += 1;
+        }
+        row += 1;
+    }
+    println!("{total}");
+}

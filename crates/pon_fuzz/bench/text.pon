@@ -1,0 +1,25 @@
+// Building text out of numbers, words and single characters.
+fn line(out: &mut String, i: u32, name: &str) {
+    out.push_str(name);
+    out.push('=');
+    *out += &i.to_string();
+    out.push_str(&format!(" {:>6}|{:04x};", i * 7 % 1000, i & 0xffff));
+    out.push('\n');
+}
+
+fn main() {
+    let names = ["alpha", "beta", "gamma", "delta"];
+    let mut check = 0u32;
+    let mut bytes = 0;
+    for round in 0..18 {
+        let mut out = String::new();
+        for i in 0..40_000 {
+            line(&mut out, i * 31 + round, names[(i % 4) as usize]);
+        }
+        for b in out.bytes() {
+            check = check.wrapping_mul(31).wrapping_add(b as u32);
+        }
+        bytes += out.len();
+    }
+    println!("{} {}", bytes, check);
+}

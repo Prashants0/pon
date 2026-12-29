@@ -1,0 +1,136 @@
+// A small bank that reads its orders from text: enums, `match`, `Option`, `Result` and `?`.
+//   pon run examples/bank.pon
+
+#[derive(Debug, Clone, PartialEq)]
+enum Order {
+    Open { name: String, cents: i64 },
+    Pay(String, i64),
+    Move { from: String, to: String, cents: i64 },
+    Close(String),
+    Report,
+}
+
+#[derive(Debug, PartialEq)]
+enum Problem {
+    Empty,
+    UnknownOrder(String),
+    BadAmount(String),
+    NoAccount(String),
+    AlreadyThere(String),
+    TooLittle { name: String, missing: i64 },
+}
+
+struct Account {
+    name: String,
+    cents: i64,
+}
+
+struct Bank {
+    accounts: Vec<Account>,
+}
+
+// "12.50" or "12" as cents.
+fn amount(text: &str) -> Result<i64, Problem> {
+    let (whole, part) = text.split_once('.').unwrap_or((text, "00"));
+    match (whole.parse::<i64>(), part.parse::<i64>(), part.len()) {
+        (Ok(w @ 0..=1_000_000), Ok(p), 2) => Ok(w * 100 + p),
+        _ => Err(Problem::BadAmount(text.to_string())),
+    }
+}
+
+fn parse(line: &str) -> Result<Order, Problem> {
+    let mut words = Vec::new();
+    for w in line.split_whitespace() {
+        words.push(w.to_string());
+    }
+    let first = words.first().ok_or(Problem::Empty)?;
+    match (first.as_str(), words.len()) {
+        ("open", 3) => Ok(Order::Open { name: words[1].clone(), cents: amount(&words[2])? }),
+        ("pay", 3) => Ok(Order::Pay(words[1].clone(), amount(&words[2])?)),
+        ("move", 4) => Ok(Order::Move { from: words[1].clone(), to: words[2].clone(), cents: amount(&words[3])? }),
+        ("close", 2) => Ok(Order::Close(words[1].clone())),
+        ("report", 1) => Ok(Order::Report),
+        _ => Err(Problem::UnknownOrder(line.to_string())),
+    }
+}
+
+impl Bank {
+    fn find(&self, name: &str) -> Option<usize> {
+        for (i, a) in self.accounts.iter().enumerate() {
+            if a.name == name {
+                return Some(i);
+            }
+        }
+        None
+    }
+    fn account(&mut self, name: &str) -> Result<&mut Account, Problem> {
+        let i = self.find(name).ok_or(Problem::NoAccount(name.to_string()))?;
+        Ok(&mut self.accounts[i])
+    }
+    // The amount that is left, if the order was about one account.
+    fn run(&mut self, order: Order) -> Result<Option<i64>, Problem> {
+        match order {
+            Order::Open { name, .. } if self.find(&name).is_some() => Err(Problem::AlreadyThere(name)),
+            Order::Open { name, cents } => {
+                self.accounts.push(Account { name, cents });
+                Ok(Some(cents))
+            }
+            Order::Pay(name, cents) => {
+                let account = self.account(&name)?;
+                account.cents += cents;
+                Ok(Some(account.cents))
+            }
+            Order::Move { from, to, cents } => {
+                self.account(&to)?;
+                let source = self.account(&from)?;
+                if source.cents < cents {
+                    return Err(Problem::TooLittle { missing: cents - source.cents, name: from });
+                }
+                source.cents -= cents;
+                let left = source.cents;
+                self.account(&to)?.cents += cents;
+                Ok(Some(left))
+            }
+            Order::Close(name) => {
+                let i = self.find(&name).ok_or(Problem::NoAccount(name))?;
+                Ok(Some(self.accounts.remove(i).cents))
+            }
+            Order::Report => {
+                for Account { name, cents } in &self.accounts {
+                    println!("  {name:<6}{:>7}.{:02}", cents / 100, cents % 100);
+                }
+                Ok(None)
+            }
+        }
+    }
+}
+
+fn main() {
+    let orders = "open ada 100\nopen bob 20.50\nmove ada bob 12.25\nreport\nmove bob ada 99.00\npay eve 1\nopen ada 5\npay bob 1.5\n\ndance\nclose bob\nreport";
+    let mut bank = Bank { accounts: Vec::new() };
+    for line in orders.lines() {
+        let done = match parse(line) {
+            Ok(order) => bank.run(order),
+            Err(e) => Err(e),
+        };
+        match done {
+            Ok(Some(left)) => println!("{line}: {}.{:02}", left / 100, left % 100),
+            Ok(None) => println!("{line}: done"),
+            Err(Problem::TooLittle { name, missing }) => println!("{line}: {name} lacks {missing} cents"),
+            Err(e) => println!("{line}: {e:?}"),
+        }
+    }
+}
+
+#[test]
+fn amounts() {
+    assert_eq!(amount("12"), Ok(1200));
+    assert_eq!(amount("0.05"), Ok(5));
+    assert_eq!(amount("1.5"), Err(Problem::BadAmount("1.5".to_string())));
+}
+
+#[test]
+fn orders() {
+    assert_eq!(parse("pay bob 3.00"), Ok(Order::Pay("bob".to_string(), 300)));
+    assert_eq!(parse(" "), Err(Problem::Empty));
+}
