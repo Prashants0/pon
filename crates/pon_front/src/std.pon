@@ -2,7 +2,33 @@
 // The compiler itself knows how built-in types and derived traits do the first of these.
 /// What has a size that is known. The compiler knows which types those are.
 pub trait Sized {}
-pub trait Clone: Sized { fn clone(&self) -> Self; }
+pub trait Clone: Sized {
+    fn clone(&self) -> Self;
+    fn clone_from(&mut self, source: &Self) { *self = Self::clone(source) }
+}
+fn vec_clone_from<T: Clone>(dst: &mut Vec<T>, src: &Vec<T>) {
+    dst.truncate(src.len());
+    let n = dst.len();
+    for i in 0..n { dst[i].clone_from(&src[i]) }
+    if src.len() > n { dst.extend_from_slice(&src[n..]) }
+}
+fn string_clone_from(dst: &mut String, src: &String) { dst.clear(); dst.push_str(src) }
+fn option_clone_from<T: Clone>(dst: &mut Option<T>, src: &Option<T>) {
+    match (dst.as_mut(), src.as_ref()) {
+        (Some(to), Some(from)) => to.clone_from(from),
+        _ => *dst = src.clone(),
+    }
+}
+fn result_clone_from<T: Clone, E: Clone>(dst: &mut Result<T, E>, src: &Result<T, E>) {
+    match (dst.as_mut(), src.as_ref()) {
+        (Ok(to), Ok(from)) => to.clone_from(from),
+        (Err(to), Err(from)) => to.clone_from(from),
+        _ => *dst = src.clone(),
+    }
+}
+fn array_clone_from<T: Clone, const N: usize>(dst: &mut [T; N], src: &[T; N]) {
+    for i in 0..N { dst[i].clone_from(&src[i]) }
+}
 pub trait Copy: Clone {}
 pub trait Debug { fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult; }
 pub trait Display { fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult; }
@@ -41,8 +67,12 @@ pub trait Ord: Eq + PartialOrd {
     }
 }
 /// The other way round.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Default, Debug)]
+#[derive(Copy, PartialEq, Eq, Hash, Default, Debug)]
 pub struct Reverse<T>(pub T);
+impl<T: Clone> Clone for Reverse<T> {
+    fn clone(&self) -> Reverse<T> { Reverse(self.0.clone()) }
+    fn clone_from(&mut self, source: &Reverse<T>) { self.0.clone_from(&source.0) }
+}
 impl<T: PartialOrd> PartialOrd for Reverse<T> {
     fn partial_cmp(&self, other: &Reverse<T>) -> Option<Ordering> { other.0.partial_cmp(&self.0) }
     fn lt(&self, other: &Reverse<T>) -> bool { other.0 < self.0 }
@@ -2112,7 +2142,7 @@ impl<T> [T] {
         if self.len() < 2 { return }
         let mut keys: Vec<(K, usize)> = self.iter().map(|x| f(x)).zip(0..self.len()).collect();
         merge_sort(&mut keys[..], |a, b| a.0 < b.0);
-        if step::<[T; 2]>() == 1 { return } // No bytes to move.
+        if kind_of::<T>() & 8 != 0 { return } // No bytes to move.
         let more = lib::fresh(self.len() * size);
         for (i, k) in keys.iter().enumerate() { memcpy(more + i * size, base + k.1 * size, size) }
         memcpy(base, more, self.len() * size);
@@ -2141,16 +2171,17 @@ impl<T> [T] {
 /// Sort without changing the order of equal ones. `less` may give anything, but then so does this.
 fn merge_sort<T, F: FnMut(&T, &T) -> bool>(v: &mut [T], mut less: F) {
     let (n, size, base) = (v.len(), step::<T>(), address(v));
-    if n < 2 || step::<[T; 2]>() == 1 { return } // Elements without bytes are all alike.
+    if n < 2 || kind_of::<T>() & 8 != 0 { return } // Elements without bytes are all alike.
+    if n <= 20 { return small_sort::<T, F>(base, n, &mut less) }
     // How far it is in order already, or in the opposite one.
-    let mut i = 1;
-    while i < n && !less(refer(base + i * size), refer(base + (i - 1) * size)) { i += 1 }
-    if i == n { return }
-    if i == 1 {
+    let mut i = 2;
+    if !less(refer(base + size), refer(base)) {
+        while i < n && !less(refer(base + i * size), refer(base + (i - 1) * size)) { i += 1 }
+        if i == n { return }
+    } else {
         while i < n && less(refer(base + i * size), refer(base + (i - 1) * size)) { i += 1 }
         if i == n { return v.reverse() }
     }
-    if n <= 16 { return small_sort::<T, F>(base, n, &mut less) }
     let more = lib::fresh(n * size);
     // To split, elements are compared with a copy of one of them: what `less` changes in it would be lost.
     split_sort::<T, F>(base, more, n, if kind_of::<T>() & 32 != 0 { 0 } else { 2 * n.ilog2() }, &mut less);
@@ -2386,6 +2417,11 @@ impl<T> Vec<T> {
     pub fn split_off(&mut self, at: usize) -> Vec<T> {
         let n = self.len();
         if at > n { panic!("`at` split index (is {at}) should be <= len (is {n})") }
+        if elem_size::<T>() == 0 {
+            store_usize(address(self) + 16, at);
+            let all = [0usize, 0, n - at];
+            return read(address(&all));
+        }
         let mut rest = Vec::with_capacity(n - at);
         let base = address(&self[..]);
         for i in at..n { rest.push(read(base + i * step::<T>())) }
@@ -2569,8 +2605,14 @@ impl<T> Vec<T> {
     pub fn into_boxed_slice(self) -> Box<[T]> {
         let all = parts_of(self);
         let mut two = [all[0], all[2]];
-        // Elements without a size need no memory in a list, but they do in a box.
-        if all[1] == 0 && all[2] != 0 { two[0] = lib::fresh(all[2] * step::<T>()); if all[0] != 0 { memcpy(two[0], all[0], all[2] * step::<T>()) } }
+        if elem_size::<T>() == 0 {
+            if all[1] != 0 { free(all[0]) }
+            two[0] = 0;
+        } else if all[1] == 0 && all[2] != 0 {
+            let bytes = all[2] * elem_size::<T>();
+            two[0] = lib::fresh(bytes);
+            if all[0] != 0 { memcpy(two[0], all[0], bytes) }
+        }
         read(address(&two))
     }
 }
@@ -2580,6 +2622,11 @@ impl<T> Box<[T]> {
         if self.is_empty() { return Vec::new() }
         let mut two = [0usize; 2];
         write(address(&mut two), self);
+        if elem_size::<T>() == 0 {
+            free(two[0]);
+            let all = [0usize, 0, two[1]];
+            return read(address(&all));
+        }
         let all = [two[0], two[1], two[1]];
         read(address(&all))
     }
@@ -2589,7 +2636,13 @@ impl Box<str> {
     pub fn into_string(self) -> String { let mut all = [0usize; 3]; write(address(&mut all), self.into_boxed_bytes().into_vec()); read(address(&all)) }
     pub fn into_boxed_bytes(self) -> Box<[u8]> { let mut two = [0usize; 2]; write(address(&mut two), self); read(address(&two)) }
 }
-impl<T: Clone> Clone for Box<[T]> { fn clone(&self) -> Box<[T]> { (**self).to_vec().into_boxed_slice() } }
+impl<T: Clone> Clone for Box<[T]> {
+    fn clone(&self) -> Box<[T]> { (**self).to_vec().into_boxed_slice() }
+    fn clone_from(&mut self, source: &Box<[T]>) {
+        if self.len() == source.len() { for i in 0..self.len() { self[i].clone_from(&source[i]) } }
+        else { *self = source.clone() }
+    }
+}
 impl Clone for Box<str> { fn clone(&self) -> Box<str> { (**self).to_string().into_boxed_str() } }
 impl<T> Default for Box<[T]> { fn default() -> Box<[T]> { Vec::new().into_boxed_slice() } }
 impl Default for Box<str> { fn default() -> Box<str> { String::new().into_boxed_str() } }
@@ -2608,7 +2661,10 @@ impl<T: ?Sized> Box<T> {
     pub fn as_ref(&self) -> &T { &**self }
     pub fn as_mut(&mut self) -> &mut T { &mut **self }
 }
-impl<T: Clone> Clone for Box<T> { fn clone(&self) -> Box<T> { Box::new((**self).clone()) } }
+impl<T: Clone> Clone for Box<T> {
+    fn clone(&self) -> Box<T> { Box::new((**self).clone()) }
+    fn clone_from(&mut self, source: &Box<T>) { (**self).clone_from(&**source) }
+}
 impl<T: Default> Default for Box<T> { fn default() -> Box<T> { Box::new(T::default()) } }
 impl<T: Debug + ?Sized> Debug for Box<T> { fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { (**self).fmt(f) } }
 impl<T: Display + ?Sized> Display for Box<T> { fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { (**self).fmt(f) } }

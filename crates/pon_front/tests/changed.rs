@@ -132,6 +132,9 @@ fn changed_programs_agree_with_rustc() {
                 continue
             };
             let theirs = if ours.is_ok() && theirs.is_some() { hunt_accepts(src, &dir, 0).err() } else { theirs };
+            // A trait that is only for tests gives a method a second meaning in all code, for `rustc --test`. Pon says so where
+            // a test calls it; without any test, it goes by the ordinary program.
+            let theirs = theirs.filter(|e| !(ours.is_ok() && e.contains("multiple applicable items") && !src.contains("#[test]") && rustc_accepts(src, &dir, 0).is_ok()));
             match (ours, theirs) {
                 (Ok(p), None) => {
                     counts[0] += 1;

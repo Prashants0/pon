@@ -498,3 +498,11 @@ unsupported | mod a {\N    macro_rules! foo { () => { 1 } }\N    pub(crate) use 
 unsupported | #[macro_export]\Nmacro_rules! m { () => { 1 } }\Nfn main() {\N    println!("{} {}", super::m!(), bogus::crate::m!());\N}
 unsupported | #[macro_export]\Nmacro_rules! m { () => { 1 } }\Npub(super) use m as k;\Nfn main() {\N    println!("{}", k!());\N}
 macro | macro_rules! empty { () => {} }\Nfn main() {\N    println!("{:?}", concat!(empty!()));\N}
+unsupported | fn main() { println!("{}", m!()); }\N#[allow(*)]\Nmacro_rules! m { () => { 1 } }
+unsupported | #[allow(*)]\Nmacro_rules! m { () => { 1 } }\Nfn main() { println!("{}", m!()); }
+unsupported | macro_rules! m { () => { fn f() {} } }\N#[deprecated(foo = 1)] m!{}\Nfn main() { f(); }
+unsupported | macro_rules! m { () => { 1 } }\N#[allow = "x"] use m as k;\Nfn main() { println!("{}", k!()); }
+ok | #[allow(unused_macros, clippy::all, reason = "x")] #[doc(hidden)] #[deprecated(note = "x", since = "1")] #[rustfmt::skip] macro_rules! m { () => { 1 } }\N#[allow(unused_imports)] pub(crate) use m;\Nfn main() { println!("{}", 2); }
+unsupported | mod a { macro_rules! m { () => { 1 } } pub(crate()) use m; }\Nfn main() { println!("{}", a::m!()); }
+unsupported | mod a { macro_rules! m { () => { 7 } } pub(crate) use m; }\Nfn main() { use a::m; use a::m; println!("{}", m!()); }
+ok | mod a { macro_rules! m { () => { 7 } } pub(crate) use m; }\Nmod b { macro_rules! m { () => { 8 } } pub(crate) use m; }\Nfn main() { { use a::m; println!("{}", m!()); } { use b::m; println!("{}", m!()); { use a::m; println!("{}", m!()); } } use a::m; println!("{}", m!()); }

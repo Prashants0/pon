@@ -195,7 +195,15 @@ struct Attribute<'t> { name: &'t str, ts: &'t [Tree] }
 impl Attribute<'_> {
     fn is_test(&self) -> bool { self.name == "cfg" && self.ts.len() == 2 && matches!(&*self.ts[1].kids, [t] if &*t.text == "test") }
     /// Does it say nothing about what the program does?
-    fn is_idle(&self) -> bool { matches!(self.name, "allow" | "warn" | "deny" | "expect" | "forbid" | "doc" | "rustfmt" | "clippy" | "deprecated" | "must_use") }
+    fn is_idle(&self) -> bool {
+        fn write(ts: &[Tree], out: &mut String) { for t in ts { *out += &t.text; out.push(' '); write(&t.kids, out); *out += close(&t.text); } }
+        let mut all = String::new();
+        write(self.ts, &mut all);
+        // A comment has none.
+        all.is_empty() || matches!(self.name, "allow" | "warn" | "expect" | "doc" | "rustfmt" | "clippy" | "deprecated" | "must_use") && crate::item::is_harmless(&(all + "]"))
+    }
+    /// `#[macro_export]`, with the one word that it may have.
+    fn is_export(&self) -> bool { self.name == "macro_export" && match self.ts { [_] => true, [_, a] => &*a.text == "(" && matches!(&*a.kids, [t] if &*t.text == "local_inner_macros"), _ => false } }
 }
 /// These were made from a doc comment that stands there.
 fn stand_at(ts: &mut [Tree], start: u32, end: u32) {
@@ -387,8 +395,8 @@ impl Expander<'_> {
         if place == Place::Other { return Err(wrong(self, "a macro cannot be defined inside of an expression")) }
         let mut exported = false;
         for a in attrs {
-            exported |= a.name == "macro_export";
-            if !a.is_test() && !a.is_idle() && a.name != "macro_export" { return Err(wrong(self, &format!("unsupported: `#[{}]` before a macro", a.name))) }
+            exported |= a.is_export();
+            if !a.is_test() && !a.is_idle() && !a.is_export() { return Err(wrong(self, &format!("unsupported: `#[{}]` before a macro", a.name))) }
         }
         let list = Rc::new(rules::definition(&rules.kids).map_err(|m| wrong(self, &m))?);
         self.count += 1;
@@ -457,12 +465,14 @@ impl Expander<'_> {
         if place == Place::Statements {
             fn calls(ts: &[Tree], name: &str) -> bool { (0..ts.len()).any(|i| calls(&ts[i].kids, name) || text(ts, i) == name && text(ts, i + 1) == "!") }
             if calls(&ts[..from], alias) { return refuse("it is called before this") }
+            // Those of blocks that have ended are gone.
+            if self.defs.iter().any(|d| (d.used, d.blocks) == (self.module.len() + 1, self.blocks) && *d.name == *alias) { return refuse("the name is there twice") }
             self.defs.push(Def { name: alias.into(), used: self.module.len() + 1, home: self.here().into(), blocks: self.blocks, ..def })
         } else {
             let here = self.here();
             let seen_in = match (ts[start].kind == T::Pub, ts.get(start + 1)) {
                 (false, _) => here,
-                (true, Some(p)) if p.kind == T::LParen => match text(&p.kids, 0) { "crate" => String::new(), "self" => here, "super" => match self.path(&["super"]) { Some(up) => up, None => return refuse("there is no module around this one") }, _ => return refuse("this kind of `pub` is not supported") },
+                (true, Some(p)) if p.kind == T::LParen => match if p.kids.len() == 1 && p.kids[0].kids.is_empty() { text(&p.kids, 0) } else { "" } { "crate" => String::new(), "self" => here, "super" => match self.path(&["super"]) { Some(up) => up, None => return refuse("there is no module around this one") }, _ => return refuse("this kind of `pub` is not supported") },
                 _ if def.exported => String::new(),
                 _ => return refuse("it is only public with `#[macro_export]`; write `pub(crate)`"),
             };

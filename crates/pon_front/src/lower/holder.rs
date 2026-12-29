@@ -95,7 +95,7 @@ impl Lower<'_, '_, '_> {
         if is_ref && later & ASG != 0 { let q = self.new_place(t, false); self.copy(p, q, t); p = q }
         let moved = there && !is_ref;
         let flight = !moved && later & JUMP != 0;
-        if flight { self.own_part(p, t) }
+        if flight { if id == self.tail { self.own(p, t) } else { self.own_part(p, t) } }
         let message = METHODS[n.op as usize].args.first() == Some(&method::Arg::Text);
         let (mut with, mut text, mut given) = (Place::Zero, None, UNIT);
         if message {
