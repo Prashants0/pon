@@ -1407,6 +1407,24 @@ impl<'a> Parser<'a> {
             }
             T::For => self.for_loop(label),
             T::LBracket => self.array(),
+            T::Loop => {
+                self.lx.next();
+                self.around.push((label.0, label.1, false));
+                let b = self.block(false);
+                self.around.pop();
+                let up = self.up(CF, &[b]);
+                self.mk(K::Loop, 0, start, self.lx.prev_end, [b, 0, 0], up)
+            }
+            T::Match => self.match_expr(),
+            T::Const => self.stop_unsupported("`const` blocks are not supported; declare a `const NAME: T = ..;` item or write the expression directly"),
+            T::Lt | T::Shl => self.qualified(start, end),
+            _ => self.leaf(start, end),
+        }
+    }
+    /// What has no expressions in it. All that does stands in few functions, which take little of the stack.
+    fn leaf(&mut self, start: u32, end: u32) -> u32 {
+        let leaf = Up { flags: 0, depth: 0 };
+        match self.lx.tok {
             T::Float => {
                 let s = self.src(start, end);
                 self.lx.next();
@@ -1417,14 +1435,6 @@ impl<'a> Parser<'a> {
                     }
                     Err((code, msg)) => { self.soft(code, start, end, msg, None); self.err(start, end) }
                 }
-            }
-            T::Loop => {
-                self.lx.next();
-                self.around.push((label.0, label.1, false));
-                let b = self.block(false);
-                self.around.pop();
-                let up = self.up(CF, &[b]);
-                self.mk(K::Loop, 0, start, self.lx.prev_end, [b, 0, 0], up)
             }
             T::Str => {
                 if self.lx.src[start as usize] == b'b' {
@@ -1449,8 +1459,6 @@ impl<'a> Parser<'a> {
                     None => self.err(start, end),
                 }
             }
-            T::Match => self.match_expr(),
-            T::Const => self.stop_unsupported("`const` blocks are not supported; declare a `const NAME: T = ..;` item or write the expression directly"),
             T::OtherKw => {
                 let w = text(&self.lx);
                 let m: std::borrow::Cow<'static, str> = match w {
@@ -1469,49 +1477,50 @@ impl<'a> Parser<'a> {
                 let d = diag_fix("unsupported", start, end, d, fix);
                 self.stop(d)
             }
-            T::Lt | T::Shl => {
-                // `<T as Trait>::name`
-                self.lx.at_angle();
-                self.lx.next();
-                let Some(t) = self.whole_ty(true) else { return self.err(start, end) };
-                let of = if self.lx.tok == T::As {
-                    self.lx.next();
-                    match crate::written::trait_ref(&mut self.lx, &mut self.diags, &mut self.scope, 0) { Some(of) => Some(of), None => { self.fatal = true; return self.err(start, end) } }
-                } else { None };
-                if !self.lx.close_angle() { return self.unexpected("`>`") }
-                let at = (start, self.lx.prev_end);
-                if self.lx.tok != T::PathSep { return self.unexpected("`::`") }
-                self.lx.next();
-                let (mut s, mut e, mut hash) = (self.lx.start, self.lx.end, self.lx.hash);
-                if self.lx.tok != T::Ident { return self.unexpected("a name") }
-                self.lx.next();
-                let (mut t, mut of, mut at, mut typed) = (t, of, at, [0; 2]);
-                while self.lx.tok == T::PathSep && typed[1] == 0 {
-                    self.lx.next();
-                    if self.lx.tok != T::Ident { typed = self.angles(); if self.fatal { return self.err(start, end) } continue }
-                    let name = String::from_utf8_lossy(self.src(s, e)).into();
-                    t = if of.is_some() { Type::Assoc(Box::new((t, of.take(), name))) } else if let Some(t) = self.type_in(t, (start, s, e)) { t } else { return self.err(start, end) };
-                    at.1 = e;
-                    (s, e, hash) = (self.lx.start, self.lx.end, self.lx.hash);
-                    self.lx.next();
-                }
-                // The trait is the name of an associated type that is empty.
-                let t = if let Some(of) = of { Type::Assoc(Box::new((t, Some(of), "".into()))) } else { t };
-                self.types.push((t, at));
-                let name = [self.types.len() as u32 - 1, IN_TYPES, s, e, hash];
-                if self.lx.tok != T::LParen {
-                    let a = self.extra.len() as u32;
-                    self.extra.extend(name);
-                    return self.mk(K::Long, 0, start, e, [a, 0, 0], leaf);
-                }
-                let base = self.args();
-                let mut up = leaf;
-                let (a, n) = self.named(name, base, &mut up);
-                if typed[1] > 0 { self.extra.extend(typed) }
-                self.mk(K::Call, if typed[1] > 0 { TYPED } else { 0 }, start, self.lx.prev_end, [start, a, n], up)
-            }
             _ => self.unexpected("an expression"),
         }
+    }
+    /// `<T as Trait>::name`
+    fn qualified(&mut self, start: u32, end: u32) -> u32 {
+        let leaf = Up { flags: 0, depth: 0 };
+        self.lx.at_angle();
+        self.lx.next();
+        let Some(t) = self.whole_ty(true) else { return self.err(start, end) };
+        let of = if self.lx.tok == T::As {
+            self.lx.next();
+            match crate::written::trait_ref(&mut self.lx, &mut self.diags, &mut self.scope, 0) { Some(of) => Some(of), None => { self.fatal = true; return self.err(start, end) } }
+        } else { None };
+        if !self.lx.close_angle() { return self.unexpected("`>`") }
+        let at = (start, self.lx.prev_end);
+        if self.lx.tok != T::PathSep { return self.unexpected("`::`") }
+        self.lx.next();
+        let (mut s, mut e, mut hash) = (self.lx.start, self.lx.end, self.lx.hash);
+        if self.lx.tok != T::Ident { return self.unexpected("a name") }
+        self.lx.next();
+        let (mut t, mut of, mut at, mut typed) = (t, of, at, [0; 2]);
+        while self.lx.tok == T::PathSep && typed[1] == 0 {
+            self.lx.next();
+            if self.lx.tok != T::Ident { typed = self.angles(); if self.fatal { return self.err(start, end) } continue }
+            let name = String::from_utf8_lossy(self.src(s, e)).into();
+            t = if of.is_some() { Type::Assoc(Box::new((t, of.take(), name))) } else if let Some(t) = self.type_in(t, (start, s, e)) { t } else { return self.err(start, end) };
+            at.1 = e;
+            (s, e, hash) = (self.lx.start, self.lx.end, self.lx.hash);
+            self.lx.next();
+        }
+        // The trait is the name of an associated type that is empty.
+        let t = if let Some(of) = of { Type::Assoc(Box::new((t, Some(of), "".into()))) } else { t };
+        self.types.push((t, at));
+        let name = [self.types.len() as u32 - 1, IN_TYPES, s, e, hash];
+        if self.lx.tok != T::LParen {
+            let a = self.extra.len() as u32;
+            self.extra.extend(name);
+            return self.mk(K::Long, 0, start, e, [a, 0, 0], leaf);
+        }
+        let base = self.args();
+        let mut up = leaf;
+        let (a, n) = self.named(name, base, &mut up);
+        if typed[1] > 0 { self.extra.extend(typed) }
+        self.mk(K::Call, if typed[1] > 0 { TYPED } else { 0 }, start, self.lx.prev_end, [start, a, n], up)
     }
 
     pub fn lit_value(&self, n: Node) -> u128 {
