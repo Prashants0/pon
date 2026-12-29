@@ -24,10 +24,10 @@ ok | use std::io::{self, BufRead}; fn main() { for l in io::stdin().lock().lines
 ok | use std::io::Write; fn main() { std::io::stdout().flush().unwrap(); }
 ok | fn main() { println!("{}", std::mem::size_of::<i32>()); }
 ok | struct S<T> { a: std::marker::PhantomData<T> } fn main() { let s: S<i32> = S { a: std::marker::PhantomData }; println!("{}", 1); }
-rust unsupported | use std::sync::Mutex; static M: Mutex<i32> = Mutex::new(1); fn main() { println!("{}", M.lock().unwrap()); }
+ok | use std::sync::Mutex; static M: Mutex<i32> = Mutex::new(1); fn main() { println!("{}", M.lock().unwrap()); }
 unknown-path | use std::nothing::Foo; fn main() { println!("1"); }
 unknown-path | use std::collections::Foo; fn main() { println!("1"); }
-rust unsupported | fn f(x: &dyn std::any::Any) -> i32 { 1 } fn main() { println!("{}", f(&1)); }
+ok | fn f(x: &dyn std::any::Any) -> i32 { 1 } fn main() { println!("{}", f(&1)); }
 rust unsupported | use std::borrow::Cow; fn main() { let c: Cow<str> = Cow::Borrowed("a"); println!("{c}"); }
 unsupported | #[derive(Debug, Clone, Copy)] struct P(i32); impl std::hash::BuildHasher for P { } fn main() { println!("1"); }
 rust unsupported | fn main() { let a = [1, 2, 3]; println!("{:?}", a.each_ref()); let b = Some(4); println!("{:?}", b.as_slice()); let c: Result<i32, i32> = Ok(1); println!("{:?}", c.iter().count()); }

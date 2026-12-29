@@ -57,7 +57,7 @@ impl Lower<'_, '_, '_> {
         debug_assert!(self.dead || !matches!(what, What::Value(Place::Val(..), _)), "this place is gone after the block");
         let on_panic = match pon_ir::Cleanup::current() {
             pon_ir::Cleanup::Off => false,
-            pon_ir::Cleanup::All { .. } => true,
+            pon_ir::Cleanup::All { .. } | pon_ir::Cleanup::Threads { .. } => true,
             pon_ir::Cleanup::Observable { .. } => match what {
                 What::Allocation(_) | What::Buffer(_) => false,
                 What::Plan(..) => true,

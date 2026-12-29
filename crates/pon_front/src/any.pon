@@ -1,0 +1,56 @@
+/// Which type a value has. The number is made of all that says which type it is.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct TypeId { number: u64 }
+impl TypeId { pub fn of<T: ?Sized + 'static>() -> TypeId { TypeId { number: type_number::<T>() as u64 } } }
+impl Debug for TypeId { fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { write!(f, "TypeId({:#034x})", self.number) } }
+pub trait Any: 'static { fn type_id(&self) -> TypeId; }
+impl<T: 'static + ?Sized> Any for T { fn type_id(&self) -> TypeId { TypeId::of::<T>() } }
+impl Debug for dyn Any { fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { f.write_str("Any { .. }") } }
+impl Debug for dyn Any + Send { fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { f.write_str("Any { .. }") } }
+impl Debug for dyn Any + Send + Sync { fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { f.write_str("Any { .. }") } }
+/// The functions that `dyn Any` has of its own.
+pub trait AnyDyn {
+    fn is<T: Any>(&self) -> bool;
+    fn downcast_ref<T: Any>(&self) -> Option<&T>;
+    fn downcast_mut<T: Any>(&mut self) -> Option<&mut T>;
+}
+impl AnyDyn for dyn Any {
+    fn is<T: Any>(&self) -> bool { self.type_id() == TypeId::of::<T>() }
+    fn downcast_ref<T: Any>(&self) -> Option<&T> { if self.type_id() == TypeId::of::<T>() { Some(refer(address(self))) } else { None } }
+    fn downcast_mut<T: Any>(&mut self) -> Option<&mut T> { if (*self).type_id() == TypeId::of::<T>() { Some(refer(address(self))) } else { None } }
+}
+impl AnyBox for Box<dyn Any> {
+    fn downcast<T: Any>(self) -> Result<Box<T>, Self> {
+        if (*self).type_id() != TypeId::of::<T>() { return Err(self) }
+        let mut two = [0usize; 2];
+        write(address(&mut two), self);
+        Ok(read(address(&two)))
+    }
+}
+impl AnyDyn for dyn Any + Send {
+    fn is<T: Any>(&self) -> bool { self.type_id() == TypeId::of::<T>() }
+    fn downcast_ref<T: Any>(&self) -> Option<&T> { if self.type_id() == TypeId::of::<T>() { Some(refer(address(self))) } else { None } }
+    fn downcast_mut<T: Any>(&mut self) -> Option<&mut T> { if (*self).type_id() == TypeId::of::<T>() { Some(refer(address(self))) } else { None } }
+}
+impl AnyBox for Box<dyn Any + Send> {
+    fn downcast<T: Any>(self) -> Result<Box<T>, Self> {
+        if (*self).type_id() != TypeId::of::<T>() { return Err(self) }
+        let mut two = [0usize; 2];
+        write(address(&mut two), self);
+        Ok(read(address(&two)))
+    }
+}
+impl AnyDyn for dyn Any + Send + Sync {
+    fn is<T: Any>(&self) -> bool { self.type_id() == TypeId::of::<T>() }
+    fn downcast_ref<T: Any>(&self) -> Option<&T> { if self.type_id() == TypeId::of::<T>() { Some(refer(address(self))) } else { None } }
+    fn downcast_mut<T: Any>(&mut self) -> Option<&mut T> { if (*self).type_id() == TypeId::of::<T>() { Some(refer(address(self))) } else { None } }
+}
+impl AnyBox for Box<dyn Any + Send + Sync> {
+    fn downcast<T: Any>(self) -> Result<Box<T>, Self> {
+        if (*self).type_id() != TypeId::of::<T>() { return Err(self) }
+        let mut two = [0usize; 2];
+        write(address(&mut two), self);
+        Ok(read(address(&two)))
+    }
+}
+pub trait AnyBox: Sized { fn downcast<T: Any>(self) -> Result<Box<T>, Self>; }

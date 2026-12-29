@@ -1308,7 +1308,8 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
         let at = (path[2], path[3]);
         let name = self.p.src(at.0, at.1);
         let prelude = |c: &Self| std::str::from_utf8(name).ok().filter(|n| crate::names::is_prelude(n)).and_then(|n| c.sigs.look(n, false)).filter(|f| matches!(f.1, Sig::Fn(_)));
-        match self.global(path).filter(|_| !self.tt.frame.std).or_else(|| prelude(self)) {
+        let own = |c: &Self| c.sigs.look(&String::from_utf8_lossy(name), true).filter(|f| matches!(f.1, Sig::Fn(_)));
+        match if self.tt.frame.std { own(self) } else { self.global(path).or_else(|| prelude(self)) } {
             // A value is only made of a name with a capital letter.
             Some((_, Sig::Struct(s))) if s.variants.is_none() && s.form != crate::Form::Named => {
                 self.small_letter(at);
@@ -2386,7 +2387,7 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
         // Already found to be what is in a `Box`.
         if n.c == NONE { return self.res(self.c.tys[id as usize]) }
         let name = self.p.src(n.b, n.c);
-        if !(self.tt.frame.std && matches!(name, b"at" | b"data" | b"own" | b"text" | b"heap" | b"sift")) { self.unbox(n.a); }
+        if !(self.tt.frame.std && matches!(name, b"at" | b"data" | b"own" | b"of" | b"was" | b"text" | b"heap" | b"sift")) { self.unbox(n.a); }
         let t = self.single(n.a);
         if t == ERR { return ERR }
         if t == NEVER || self.is_unknown(t) { self.unknown_type(n.a); return ERR }
@@ -3098,7 +3099,7 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
         }
         let op = match name {
             b"order" => special::ORDER, b"total" => special::TOTAL, b"default_of" => special::DEFAULT, b"cloned" => special::CLONED,
-            b"array_length" => special::ARRAY_LENGTH, b"kind_of" => special::KIND_OF, b"loud" => special::LOUD, b"unwinds" => special::UNWINDS, b"careful" => special::CAREFUL, b"in_place" => special::IN_PLACE, b"step" => special::STEP, b"size_in_rust" => special::SIZE, b"align_in_rust" | b"align" => special::ALIGN, b"address" => special::ADDRESS, b"extent" => special::EXTENT, b"refer" => special::REFER, b"read" => special::READ, b"write" => special::WRITE, b"blank" => special::BLANK, b"zeroed" => special::ZEROED, b"there" => special::THERE, b"copy" => special::COPY, b"ordering" => special::ORDERING, b"shown" => special::SHOWN, b"shown_debug" => special::SHOWN_DEBUG, b"hashed" => special::HASHED, b"dropped" => special::DROPPED, b"emptied" => special::EMPTIED,
+            b"array_length" => special::ARRAY_LENGTH, b"kind_of" => special::KIND_OF, b"loud" => special::LOUD, b"unwinds" => special::UNWINDS, b"careful" => special::CAREFUL, b"in_place" => special::IN_PLACE, b"step" => special::STEP, b"size_in_rust" => special::SIZE, b"align_in_rust" | b"align" => special::ALIGN, b"address" => special::ADDRESS, b"extent" => special::EXTENT, b"refer" => special::REFER, b"read" => special::READ, b"write" => special::WRITE, b"blank" => special::BLANK, b"zeroed" => special::ZEROED, b"there" => special::THERE, b"type_number" => special::NUMBER, b"copy" => special::COPY, b"ordering" => special::ORDERING, b"shown" => special::SHOWN, b"shown_debug" => special::SHOWN_DEBUG, b"hashed" => special::HASHED, b"dropped" => special::DROPPED, b"emptied" => special::EMPTIED,
             _ => return None,
         };
         let mut of = self.ret;
@@ -3110,9 +3111,9 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
             special::ORDER => I32,
             special::TOTAL | special::SHOWN | special::SHOWN_DEBUG => self.ret,
             special::ORDERING => self.tt.named("Ordering").unwrap_or(ERR),
-            special::ARRAY_LENGTH | special::KIND_OF | special::LOUD..=special::IN_PLACE | special::STEP | special::SIZE | special::ALIGN | special::BLANK | special::ZEROED | special::THERE | special::COPY | special::DROPPED => {
+            special::ARRAY_LENGTH | special::KIND_OF | special::LOUD..=special::IN_PLACE | special::STEP | special::SIZE | special::ALIGN | special::NUMBER | special::BLANK | special::ZEROED | special::THERE | special::COPY | special::DROPPED => {
                 let at = (n.b + n.c) as usize;
-                let of = if n.op == TYPED { self.written(BIG_TY, self.p.extra[at]) } else { None };
+                let of = if n.op == TYPED { self.written_as(BIG_TY, self.p.extra[at], None, op == special::NUMBER) } else { None };
                 if matches!(name, b"size_in_rust" | b"align_in_rust") && let Some(t) = of && !self.tt.any(&self.tt.vars, t, &|v| is_var(v) || is_param(v)) && !self.tt.laid_as_in_rust(t) {
                     self.report("unsupported", (n.start, n.end), format!("the size of `{}` may be another one in Rust, so asking for it is not supported", self.show(t)), None);
                 }
@@ -3120,7 +3121,7 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
                 self.p.nodes[id as usize].a = self.c.tys.len() as u32;
                 self.p.nodes.push(Node { kind: K::Err, ..n });
                 self.c.tys.push(of.unwrap_or(if op == special::UNWINDS { UNIT } else { ERR }));
-                match op { special::ARRAY_LENGTH | special::KIND_OF | special::STEP | special::SIZE | special::ALIGN => USIZE, special::LOUD..=special::IN_PLACE => BOOL, special::COPY | special::DROPPED => UNIT, _ => of.unwrap_or(ERR) }
+                match op { special::ARRAY_LENGTH | special::KIND_OF | special::STEP | special::SIZE | special::ALIGN | special::NUMBER => USIZE, special::LOUD..=special::IN_PLACE => BOOL, special::COPY | special::DROPPED => UNIT, _ => of.unwrap_or(ERR) }
             }
             special::ADDRESS | special::EXTENT => USIZE,
             special::REFER | special::READ => { self.made.push(id); self.new_var(ANY) }

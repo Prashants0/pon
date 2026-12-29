@@ -8,7 +8,7 @@ use super::*;
 use crate::instance::{self, is_std};
 use crate::traits::{Answer, Reason, Trait};
 use crate::types::Kind as T;
-use crate::written::{ANON, Around, FIRST, Lt, LINK, Bound, TraitRef};
+use crate::written::{ANON, Around, ALWAYS_SO, FIRST, Lt, LINK, Bound, TraitRef};
 
 /// How deeply implementations are followed that need others. What is deeper is refused. More than what `traits` allows,
 /// so that this says nothing new.
@@ -24,7 +24,7 @@ pub(super) struct Bounds {
 pub(super) struct Signature { pub params: Vec<u32>, pub ret: Vec<u32>, types: (Tv, Tv) }
 
 /// Types of the library that say in Rust that they look at what they have when they go away.
-const LATE: [&str; 13] = ["Ref", "RefMut", "BTreeSetIntoIter", "Drain", "DrainText", "DequeDrain", "HashDrain", "HashSetDrain", "PeekMut", "ArrayIter", "BTreeIntoIter", "BTreeIntoKeys", "BTreeIntoValues"];
+const LATE: [&str; 20] = ["MutexGuard", "RwLockReadGuard", "RwLockWriteGuard", "Sender", "SyncSender", "Receiver", "ScopedJoinHandle", "Ref", "RefMut", "BTreeSetIntoIter", "Drain", "DrainText", "DequeDrain", "HashDrain", "HashSetDrain", "PeekMut", "ArrayIter", "BTreeIntoIter", "BTreeIntoKeys", "BTreeIntoValues"];
 
 /// A bound that says that something has a trait.
 struct Given<'s> {
@@ -87,7 +87,8 @@ impl<'s> Flow<'_, '_, 's> {
         }
     }
     fn promised_by(&mut self, ty: &Type, by: &'s TraitRef, n: &Scope) {
-        if self.tt.look_trait(&by.name, is_std(n.of)).is_none_or(is_std) { return }
+        // Of those of the library, only `Any` says something.
+        if self.tt.look_trait(&by.name, is_std(n.of)).is_none_or(|t| is_std(t) && self.tt.sigs.name(t) != "Any") { return }
         let found = self.tt.inside(n.of, n.env.clone(), |tt| { let this = tt.resolve_unsized(ty).ok()?; tt.trait_ref(this, by).ok() });
         let Some((is, _)) = found else { return };
         let outer = self.declared_here.replace((false, vec![]));
@@ -720,7 +721,7 @@ impl<'s> Flow<'_, '_, 's> {
             *run = rest;
             // One that a function in it declares itself is nobody else's.
             if l >= crate::written::BOUND { return }
-            let known = match l { ANON => return, crate::written::STATIC | LINK => Some(ALWAYS), l => found.named.get((l - crate::written::FIRST) as usize).copied().filter(|r| *r != NONE) };
+            let known = match l { ANON => return, crate::written::STATIC | LINK | ALWAYS_SO => Some(ALWAYS), l => found.named.get((l - crate::written::FIRST) as usize).copied().filter(|r| *r != NONE) };
             match known { Some(k) => f.equate(&[k], &[r], found.at), None => found.named[(l - crate::written::FIRST) as usize] = r }
         };
         let whole = instance::expand_alias(self.tt.sigs, found.std, t);

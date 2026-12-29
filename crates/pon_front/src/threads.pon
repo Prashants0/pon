@@ -1,0 +1,491 @@
+// An `Arc` is an `Rc` whose counts are atomic. While somebody asks whether there is only one owner, the second
+// count is `usize::MAX`.
+pub struct Arc<T: ?Sized> { data: &'static T, marker: [Box<T>; 0] }
+pub struct ArcWeak<T: ?Sized> { data: &'static T, marker: [Box<T>; 0] }
+/// One more, of which nobody has to know at once.
+fn retain_shared(p: usize) { if atomic_add::<usize>(p, 1, 0) > usize::MAX / 2 { std::process::abort() } }
+fn retain_weak(p: usize) {
+    loop {
+        let n = atomic_load::<usize>(p, 0);
+        if n == usize::MAX { spin_loop(); continue }
+        if n > usize::MAX / 2 { panic!("Arc counter overflow") }
+        if atomic_cas::<usize>(p, n, n + 1, 1, 0) == n { return }
+    }
+}
+/// Gives up one of those that keep the memory.
+fn release_weak(p: usize) {
+    if atomic_sub::<usize>(p + 8, 1, 2) != 1 { return }
+    atomic_fence(1);
+    free(p);
+}
+/// The counts of an `Arc` that goes away without giving up its share.
+fn arc_left<T>(this: Arc<T>) -> usize { let mut at = 0usize; write(address(&mut at), this); at - 16 }
+/// Is this the only owner, with nobody else who may become one? The counts of nobody else may change then.
+fn is_alone(p: usize) -> bool {
+    if atomic_cas::<usize>(p + 8, 1, usize::MAX, 1, 0) != 1 { return false }
+    let alone = atomic_load::<usize>(p, 1) == 1;
+    atomic_store::<usize>(p + 8, 1, 2);
+    alone
+}
+impl<T> Arc<T> {
+    pub fn new(x: T) -> Self {
+        let at = shared_room(elem_size::<T>());
+        write(at, x);
+        Arc { data: refer(at), marker: [] }
+    }
+    pub fn new_cyclic<F: FnOnce(&ArcWeak<T>) -> T>(f: F) -> Arc<T> {
+        let at = shared_room(elem_size::<T>());
+        store_usize(at - 16, 0);
+        let weak: ArcWeak<T> = ArcWeak { data: refer(at), marker: [] };
+        let value = f(&weak);
+        write(at, value);
+        atomic_store::<usize>(at - 16, 1, 2);
+        let mut left = 0usize;
+        write(address(&mut left), weak);
+        Arc { data: refer(at), marker: [] }
+    }
+    pub fn try_unwrap(this: Self) -> Result<T, Self> {
+        if atomic_cas::<usize>(counts_of(this.data), 1, 0, 2, 0) != 1 { return Err(this) }
+        atomic_fence(1);
+        let at = arc_left(this);
+        let value: T = read(at + 16);
+        release_weak(at);
+        Ok(value)
+    }
+    pub fn into_inner(this: Self) -> Option<T> {
+        let at = arc_left(this);
+        if atomic_sub::<usize>(at, 1, 2) != 1 { return None }
+        atomic_fence(1);
+        let value: T = read(at + 16);
+        release_weak(at);
+        Some(value)
+    }
+}
+impl<T: ?Sized> Arc<T> {
+    pub fn strong_count(this: &Self) -> usize { atomic_load::<usize>(counts_of(this.data), 0) }
+    pub fn weak_count(this: &Self) -> usize {
+        let n = atomic_load::<usize>(counts_of(this.data) + 8, 0);
+        if n == usize::MAX { 0 } else { n - 1 }
+    }
+    pub fn ptr_eq(a: &Self, b: &Self) -> bool { address(a.data) == address(b.data) }
+    pub fn get_mut(this: &mut Self) -> Option<&mut T> { if is_alone(counts_of(this.data)) { Some(read(address(&this.data))) } else { None } }
+    pub fn downgrade(this: &Self) -> ArcWeak<T> { retain_weak(counts_of(this.data) + 8); ArcWeak { data: this.data, marker: [] } }
+}
+impl<T: Clone> Arc<T> {
+    pub fn make_mut(this: &mut Self) -> &mut T {
+        let at = counts_of(this.data);
+        if atomic_cas::<usize>(at, 1, 0, 1, 0) != 1 {
+            *this = Arc::new((**this).clone());
+        } else if atomic_load::<usize>(at + 8, 0) != 1 {
+            // Only weak ones are left besides this, and they get nothing anymore.
+            let value: T = read(at + 16);
+            write(address(this), Arc::new(value));
+            release_weak(at);
+        } else { atomic_store::<usize>(at, 1, 2) }
+        read(address(&this.data))
+    }
+    pub fn unwrap_or_clone(this: Self) -> T { match Arc::try_unwrap(this) { Ok(x) => x, Err(this) => (*this).clone() } }
+}
+/// What an `Rc` that only this function has is as an `Arc`.
+fn as_arc<T: ?Sized>(x: Rc<T>) -> Arc<T> { let mut two = [0usize; 2]; write(address(&mut two), x); read(address(&two)) }
+impl<T> From<T> for Arc<T> { fn from(x: T) -> Self { Arc::new(x) } }
+impl<T> From<Box<T>> for Arc<T> { fn from(x: Box<T>) -> Self { Arc::new(*x) } }
+impl<T: Clone> From<&[T]> for Arc<[T]> { fn from(x: &[T]) -> Self { x.to_vec().into() } }
+impl<T, const N: usize> From<[T; N]> for Arc<[T]> { fn from(x: [T; N]) -> Self { Vec::from(x).into() } }
+impl<T> From<Vec<T>> for Arc<[T]> { fn from(x: Vec<T>) -> Self { let x: Rc<[T]> = x.into(); as_arc(x) } }
+impl<T> From<Box<[T]>> for Arc<[T]> { fn from(x: Box<[T]>) -> Self { x.into_vec().into() } }
+impl<T> FromIterator<T> for Arc<[T]> { fn from_iter<I: IntoIterator<Item = T>>(from: I) -> Self { let all: Rc<[T]> = from.into_iter().collect(); as_arc(all) } }
+impl From<&str> for Arc<str> { fn from(x: &str) -> Self { let x: Rc<str> = x.into(); as_arc(x) } }
+impl From<String> for Arc<str> { fn from(x: String) -> Self { x.as_str().into() } }
+impl From<Box<str>> for Arc<str> { fn from(x: Box<str>) -> Self { (*x).into() } }
+impl<T: Hash + ?Sized> Hash for Arc<T> { fn hash<H: Hasher>(&self, state: &mut H) { (**self).hash(state) } }
+impl<T: ?Sized> Clone for Arc<T> { fn clone(&self) -> Self { retain_shared(counts_of(self.data)); Arc { data: self.data, marker: [] } } }
+impl<T: ?Sized> Deref for Arc<T> { type Target = T; fn deref(&self) -> &T { self.data } }
+impl<T: ?Sized> AsRef<T> for Arc<T> { fn as_ref(&self) -> &T { self.data } }
+impl<T: ?Sized> Borrow<T> for Arc<T> { fn borrow(&self) -> &T { self.data } }
+impl<T: ?Sized> Drop for Arc<T> {
+    fn drop(&mut self) {
+        let at = counts_of(self.data);
+        if atomic_sub::<usize>(at, 1, 2) != 1 { return }
+        atomic_fence(1);
+        emptied(&self.data);
+        release_weak(at);
+    }
+}
+impl<T: Default> Default for Arc<T> { fn default() -> Self { Arc::new(T::default()) } }
+impl<T> Default for Arc<[T]> { fn default() -> Self { let x: Rc<[T]> = Rc::default(); as_arc(x) } }
+impl Default for Arc<str> { fn default() -> Self { "".into() } }
+impl<T: Debug + ?Sized> Debug for Arc<T> { fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { Debug::fmt(self.data, f) } }
+impl<T: Display + ?Sized> Display for Arc<T> { fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { Display::fmt(self.data, f) } }
+impl<T: Error> Error for Arc<T> { fn source(&self) -> Option<&(dyn Error + 'static)> { self.data.source() } }
+impl<T: PartialEq + ?Sized> PartialEq for Arc<T> { fn eq(&self, other: &Self) -> bool { *self.data == *other.data } fn ne(&self, other: &Self) -> bool { *self.data != *other.data } }
+impl<T: Eq + ?Sized> Eq for Arc<T> {}
+impl<T: PartialOrd + ?Sized> PartialOrd for Arc<T> { fn partial_cmp(&self, other: &Self) -> Option<Ordering> { self.data.partial_cmp(other.data) }
+    fn lt(&self, other: &Self) -> bool { *self.data < *other.data }
+    fn le(&self, other: &Self) -> bool { *self.data <= *other.data }
+    fn gt(&self, other: &Self) -> bool { *self.data > *other.data }
+    fn ge(&self, other: &Self) -> bool { *self.data >= *other.data } }
+impl<T: Ord + ?Sized> Ord for Arc<T> { fn cmp(&self, other: &Self) -> Ordering { self.data.cmp(other.data) } }
+
+impl<T> ArcWeak<T> { pub fn new() -> Self { ArcWeak { data: refer(1), marker: [] } } }
+impl<T: ?Sized> ArcWeak<T> {
+    pub fn strong_count(&self) -> usize { if is_nowhere(self.data) { 0 } else { atomic_load::<usize>(counts_of(self.data), 0) } }
+    pub fn weak_count(&self) -> usize {
+        if is_nowhere(self.data) { return 0 }
+        let n = atomic_load::<usize>(counts_of(self.data) + 8, 1);
+        if atomic_load::<usize>(counts_of(self.data), 0) == 0 { 0 } else { n - 1 }
+    }
+    pub fn ptr_eq(&self, other: &Self) -> bool { address(self.data) == address(other.data) }
+    pub fn upgrade(&self) -> Option<Arc<T>> {
+        if is_nowhere(self.data) { return None }
+        let at = counts_of(self.data);
+        let mut n = atomic_load::<usize>(at, 0);
+        loop {
+            if n == 0 { return None }
+            if n > usize::MAX / 2 { std::process::abort() }
+            let found = atomic_cas::<usize>(at, n, n + 1, 1, 0);
+            if found == n { return Some(Arc { data: self.data, marker: [] }) }
+            n = found;
+        }
+    }
+}
+impl<T: ?Sized> Clone for ArcWeak<T> { fn clone(&self) -> Self { if !is_nowhere(self.data) { retain_shared(counts_of(self.data) + 8) } ArcWeak { data: self.data, marker: [] } } }
+impl<T: ?Sized> Drop for ArcWeak<T> { fn drop(&mut self) { if !is_nowhere(self.data) { release_weak(counts_of(self.data)) } } }
+impl<T> Default for ArcWeak<T> { fn default() -> Self { ArcWeak::new() } }
+impl<T: ?Sized> Debug for ArcWeak<T> { fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { f.write_str("(Weak)") } }
+
+// The words that threads wait for. A lock is 0 when it is free, 1 when somebody has it, and 2 when somebody waits too.
+fn lock_word(at: usize) { if atomic_cas::<u32>(at, 0, 1, 1, 0) != 0 { wait_for_word(at) } }
+fn wait_for_word(at: usize) {
+    let mut left = 100u32;
+    let mut now = atomic_load::<u32>(at, 0);
+    while now == 1 && left > 0 { spin_loop(); left -= 1; now = atomic_load::<u32>(at, 0); }
+    if now == 0 && atomic_cas::<u32>(at, 0, 1, 1, 0) == 0 { return }
+    while atomic_swap::<u32>(at, 2, 1) != 0 { sys_sleep_on(at, 2, 0); }
+}
+fn try_lock_word(at: usize) -> bool { atomic_cas::<u32>(at, 0, 1, 1, 0) == 0 }
+fn unlock_word(at: usize) { if atomic_swap::<u32>(at, 0, 2) == 2 { sys_wake_one(at) } }
+
+/// Is this thread on its way out of a panic?
+fn is_panicking() -> bool { if unwinds() { load_usize(c_block()) != 0 } else { false } }
+
+pub struct PoisonError<T> { data: T }
+impl<T> PoisonError<T> {
+    pub fn new(data: T) -> Self { PoisonError { data } }
+    pub fn into_inner(self) -> T { self.data }
+    pub fn get_ref(&self) -> &T { &self.data }
+    pub fn get_mut(&mut self) -> &mut T { &mut self.data }
+}
+impl<T> Debug for PoisonError<T> { fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { f.write_str("PoisonError { .. }") } }
+impl<T> Display for PoisonError<T> { fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { f.write_str("poisoned lock: another task failed inside") } }
+impl<T> Error for PoisonError<T> {}
+pub enum TryLockError<T> { Poisoned(PoisonError<T>), WouldBlock }
+impl<T> From<PoisonError<T>> for TryLockError<T> { fn from(e: PoisonError<T>) -> Self { TryLockError::Poisoned(e) } }
+impl<T> Debug for TryLockError<T> { fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { match self { TryLockError::Poisoned(_) => f.write_str("Poisoned(..)"), TryLockError::WouldBlock => f.pad("WouldBlock") } } }
+impl<T> Display for TryLockError<T> { fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { match self { TryLockError::Poisoned(_) => f.write_str("poisoned lock: another task failed inside"), TryLockError::WouldBlock => f.write_str("try_lock failed because the operation would block") } } }
+impl<T> Error for TryLockError<T> {}
+pub type LockResult<T> = Result<T, PoisonError<T>>;
+pub type TryLockResult<T> = Result<T, TryLockError<T>>;
+
+pub struct Mutex<T> { word: AtomicU32, poisoned: AtomicBool, value: UnsafeCell<T> }
+pub struct MutexGuard<'a, T: 'a> { of: &'a Mutex<T>, was: bool }
+impl<T> Mutex<T> {
+    pub const fn new(value: T) -> Self { Mutex { word: AtomicU32::new(0), poisoned: AtomicBool::new(false), value: UnsafeCell::new(value) } }
+    pub fn lock(&self) -> LockResult<MutexGuard<'_, T>> {
+        lock_word(address(&self.word));
+        let guard = MutexGuard { of: self, was: is_panicking() };
+        if self.is_poisoned() { Err(PoisonError { data: guard }) } else { Ok(guard) }
+    }
+    pub fn try_lock(&self) -> TryLockResult<MutexGuard<'_, T>> {
+        if !try_lock_word(address(&self.word)) { return Err(TryLockError::WouldBlock) }
+        let guard = MutexGuard { of: self, was: is_panicking() };
+        if self.is_poisoned() { Err(TryLockError::Poisoned(PoisonError { data: guard })) } else { Ok(guard) }
+    }
+    pub fn is_poisoned(&self) -> bool { atomic_load::<u8>(address(&self.poisoned), 0) != 0 }
+    pub fn clear_poison(&self) { atomic_store::<u8>(address(&self.poisoned), 0, 0) }
+    pub fn get_mut(&mut self) -> LockResult<&mut T> { if self.is_poisoned() { Err(PoisonError { data: self.value.get_mut() }) } else { Ok(self.value.get_mut()) } }
+    pub fn into_inner(self) -> LockResult<T> { let bad = self.is_poisoned(); let value = self.value.into_inner(); if bad { Err(PoisonError { data: value }) } else { Ok(value) } }
+}
+impl<T> Drop for MutexGuard<'_, T> {
+    fn drop(&mut self) {
+        if !self.was && is_panicking() { atomic_store::<u8>(address(&self.of.poisoned), 1, 0) }
+        unlock_word(address(&self.of.word));
+    }
+}
+impl<T> Deref for MutexGuard<'_, T> { type Target = T; fn deref(&self) -> &T { refer(address(&self.of.value)) } }
+impl<T> DerefMut for MutexGuard<'_, T> { fn deref_mut(&mut self) -> &mut T { refer(address(&self.of.value)) } }
+impl<T: Debug> Debug for MutexGuard<'_, T> { fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { Debug::fmt(&**self, f) } }
+impl<T: Display> Display for MutexGuard<'_, T> { fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { Display::fmt(&**self, f) } }
+impl<T: Default> Default for Mutex<T> { fn default() -> Self { Mutex::new(T::default()) } }
+impl<T> From<T> for Mutex<T> { fn from(x: T) -> Self { Mutex::new(x) } }
+impl<T: Debug> Debug for Mutex<T> {
+    fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult {
+        let mut d = f.debug_struct("Mutex");
+        match self.try_lock() {
+            Ok(guard) => { d.field("data", &*guard); }
+            Err(TryLockError::Poisoned(e)) => { d.field("data", &**e.get_ref()); }
+            Err(TryLockError::WouldBlock) => { d.field("data", &"<locked>"); }
+        }
+        d.field("poisoned", &self.is_poisoned());
+        d.finish_non_exhaustive()
+    }
+}
+
+// What a thread keeps in its block (see `Runtime::Block`), counted in bytes: at 16 the last panic that nobody has caught,
+// at 24 the text of its name, at 32 its `Thread`, at 40 the values that are its own.
+// In that of the main thread there are besides, at 112, how many threads have got a number, and at 120 the key and 1.
+
+/// What was said by the panic that ended just now.
+fn last_panic() -> Box<dyn Any + Send> {
+    let block = c_block();
+    let at = load_usize(block + 16);
+    store_usize(block + 16, load_usize(at));
+    let kind = load_usize(at + 8);
+    let two = [load_usize(at + 16), load_usize(at + 24)];
+    free(at);
+    match kind {
+        0 => { let mut n = 0; while load_u8(two[0] + n) != 0 { n += 1; } let text: &'static str = refer(two[0], n); Box::new(text) }
+        1 => { let text = [two[0], two[1], two[1]]; let text: String = read(address(&text)); Box::new(text) }
+        2 => Box::new(format!("index out of bounds: the len is {} but the index is {}", two[1], two[0])),
+        _ => read(address(&two)),
+    }
+}
+fn run_attempt(at: usize) { let f: &mut dyn FnMut() = read(at); f() }
+/// Call it, and give what it says if it panics.
+fn attempt<T, F: FnOnce() -> T>(f: F) -> Result<T, Box<dyn Any + Send>> {
+    if !unwinds() { return Ok(f()) }
+    let mut f = Some(f);
+    let mut out: Option<T> = None;
+    let mut run = || { let f = f.take().unwrap(); out = Some(f()); };
+    let run: &mut dyn FnMut() = &mut run;
+    let code: fn(usize) = run_attempt;
+    if c_attempt(read(address(&code)), address(&run)) != 0 { return Err(last_panic()) }
+    Ok(out.unwrap())
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub struct ThreadId { number: u64 }
+impl Debug for ThreadId { fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { f.debug_tuple("ThreadId").field(&self.number).finish() } }
+struct ThreadInner { id: ThreadId, name: Option<String>, token: AtomicU32 }
+pub struct Thread { of: Arc<ThreadInner> }
+impl Clone for Thread { fn clone(&self) -> Self { Thread { of: self.of.clone() } } }
+impl Thread {
+    pub fn id(&self) -> ThreadId { self.of.id }
+    pub fn name(&self) -> Option<&str> { match &self.of.name { Some(n) => Some(n.as_str()), None => None } }
+    pub fn unpark(&self) { let at = address(&self.of.token); if atomic_swap::<u32>(at, 1, 2) == 2 { sys_wake_one(at) } }
+}
+impl Debug for Thread { fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { f.debug_struct("Thread").field("id", &self.id()).field("name", &self.name()).finish_non_exhaustive() } }
+/// The block of the main thread.
+fn main_block() -> usize { let at = c_block(); let main = load_usize(at + 104); if main == 0 { at } else { main } }
+fn new_thread(name: Option<String>) -> Thread {
+    let id = atomic_add::<usize>(main_block() + 112, 1, 0) as u64 + 2;
+    Thread { of: Arc::new(ThreadInner { id: ThreadId { number: id }, name, token: AtomicU32::new(0) }) }
+}
+fn current_thread() -> Thread {
+    let block = c_block();
+    if load_usize(block + 32) == 0 {
+        // Only the main thread has not got it from who made it.
+        let it = Thread { of: Arc::new(ThreadInner { id: ThreadId { number: 1 }, name: Some("main".to_string()), token: AtomicU32::new(0) }) };
+        write(block + 32, it);
+    }
+    let it: &Thread = refer(block + 32);
+    it.clone()
+}
+pub fn park() {
+    let it = current_thread();
+    let at = address(&it.of.token);
+    // 1 says that it need not wait, and 2 that it does.
+    if atomic_swap::<u32>(at, 0, 1) == 1 { return }
+    if atomic_cas::<u32>(at, 0, 2, 1, 1) != 0 { atomic_store::<u32>(at, 0, 1); return }
+    loop {
+        sys_sleep_on(at, 2, 0);
+        if atomic_cas::<u32>(at, 1, 0, 1, 1) == 1 { return }
+    }
+}
+pub fn yield_now() { c_sched_yield(); }
+pub fn panicking() -> bool { is_panicking() }
+
+pub type ThreadResult<T> = Result<T, Box<dyn Any + Send + 'static>>;
+/// Where a thread leaves what it gives.
+struct Packet<T> { result: UnsafeCell<Option<Result<T, Box<dyn Any + Send>>>> }
+pub struct JoinHandle<T> { id: usize, thread: Thread, packet: Arc<Packet<T>> }
+/// What a new thread finds: itself, and what it does.
+struct Start { thread: Thread, run: [usize; 2] }
+fn run_start(at: usize) { let f: Box<dyn FnOnce()> = read(at); f() }
+fn thread_begin(data: usize) -> usize {
+    let start: Start = read(data);
+    let block = load_usize(data - 8);
+    free(data - 8);
+    let key = load_usize(load_usize(block + 104) + 120) - 1;
+    sys_set_key(key, block);
+    if let Some(n) = start.thread.name() {
+        let text = lib::fresh(n.len() + 1);
+        memcpy(text, address(n), n.len());
+        store_u8(text + n.len(), 0);
+        store_usize(block + 24, text);
+        sys_name_thread(n);
+    }
+    let run = start.run;
+    write(block + 32, start.thread);
+    let code: fn(usize) = run_start;
+    if c_attempt(read(address(&code)), address(&run)) != 0 { std::process::abort() }
+    let it: Thread = read(block + 32);
+    sys_set_key(key, 0);
+    drop(it);
+    free(load_usize(block + 24));
+    free(block);
+    0
+}
+/// The two words of a box with this function, for a thread that ends before what is in it does.
+fn boxed_start<'a, F: FnOnce() + 'a>(f: F) -> [usize; 2] {
+    let f: Box<dyn FnOnce() + 'a> = Box::new(f);
+    let mut two = [0usize; 2];
+    write(address(&mut two), f);
+    two
+}
+/// Start a thread that does `f`, and leaves the result in the packet.
+fn start_thread<T, F: FnOnce() -> T>(thread: Thread, stack: usize, packet: Arc<Packet<T>>, f: F) -> Result<usize, i32> {
+    let main = main_block();
+    if load_usize(main + 120) == 0 { store_usize(main + 120, sys_key() + 1) }
+    let run = boxed_start(move || {
+        let result = attempt(f);
+        write(address(&packet.result), Some(result));
+        drop(packet);
+    });
+    let block = lib::fresh(128);
+    memset(block, 0, 128);
+    store_usize(block + 104, main);
+    let data = lib::fresh(8 + elem_size::<Start>());
+    store_usize(data, block);
+    write(data + 8, Start { thread, run });
+    let code: fn(usize) -> usize = thread_begin;
+    let started = sys_thread(stack, read(address(&code)), data + 8);
+    if started.is_err() {
+        let start: Start = read(data + 8);
+        let f: Box<dyn FnOnce()> = read(address(&start.run));
+        drop(f);
+        free(data);
+        free(block);
+    }
+    started
+}
+impl<T> JoinHandle<T> {
+    pub fn thread(&self) -> &Thread { &self.thread }
+    pub fn is_finished(&self) -> bool { Arc::strong_count(&self.packet) == 1 }
+    pub fn join(mut self) -> Result<T, Box<dyn Any + Send + 'static>> {
+        let id = self.id;
+        self.id = 0;
+        sys_thread_join(id);
+        let at = address(&self.packet.result);
+        let result: Option<Result<T, Box<dyn Any + Send>>> = read(at);
+        let none: Option<Result<T, Box<dyn Any + Send>>> = None;
+        write(at, none);
+        result.unwrap()
+    }
+}
+impl<T> Drop for JoinHandle<T> { fn drop(&mut self) { if self.id != 0 { sys_thread_leave(self.id) } } }
+impl<T> Debug for JoinHandle<T> { fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { f.write_str("JoinHandle { .. }") } }
+/// How much stack a thread has if nobody says it.
+fn usual_stack() -> usize { match var("RUST_MIN_STACK") { Ok(s) => s.parse().unwrap_or(2097152), Err(_) => 2097152 } }
+pub fn spawn<F, T>(f: F) -> JoinHandle<T> where F: FnOnce() -> T, F: Send + 'static, T: Send + 'static {
+    match spawn_named(None, usual_stack(), f) { Ok(h) => h, Err(e) => panic!("failed to spawn thread: {e:?}") }
+}
+fn spawn_named<F, T>(name: Option<String>, stack: usize, f: F) -> IoResult<JoinHandle<T>> where F: FnOnce() -> T, F: Send + 'static, T: Send + 'static {
+    let packet: Arc<Packet<T>> = Arc::new(Packet { result: UnsafeCell::new(None) });
+    let thread = new_thread(name);
+    match start_thread(thread.clone(), stack, packet.clone(), f) { Ok(id) => Ok(JoinHandle { id, thread, packet }), Err(e) => Err(IoError::from_raw_os_error(e)) }
+}
+
+// Channels. All that both ends know is in one place, behind a lock.
+struct Channel<T> { word: AtomicU32, came: AtomicU32, waiting: Cell<bool>, senders: AtomicUsize, open: Cell<bool>, queue: UnsafeCell<VecDeque<T>> }
+pub struct Sender<T> { of: Arc<Channel<T>> }
+pub struct Receiver<T> { of: Arc<Channel<T>> }
+#[derive(Clone, Copy, PartialEq, Eq)] pub struct SendError<T>(pub T);
+#[derive(Clone, Copy, PartialEq, Eq, Debug)] pub struct RecvError;
+#[derive(Clone, Copy, PartialEq, Eq, Debug)] pub enum TryRecvError { Empty, Disconnected }
+#[derive(Clone, Copy, PartialEq, Eq, Debug)] pub enum RecvTimeoutError { Timeout, Disconnected }
+impl<T> Debug for SendError<T> { fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { f.write_str("SendError { .. }") } }
+impl<T> Display for SendError<T> { fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { f.write_str("sending on a closed channel") } }
+impl<T> Error for SendError<T> {}
+impl Display for RecvError { fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { f.write_str("receiving on a closed channel") } }
+impl Error for RecvError {}
+impl Display for TryRecvError { fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { match self { TryRecvError::Empty => f.write_str("receiving on an empty channel"), TryRecvError::Disconnected => f.write_str("receiving on a closed channel") } } }
+impl Error for TryRecvError {}
+impl From<RecvError> for TryRecvError { fn from(_e: RecvError) -> Self { TryRecvError::Disconnected } }
+impl Display for RecvTimeoutError { fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { match self { RecvTimeoutError::Timeout => f.write_str("timed out waiting on channel"), RecvTimeoutError::Disconnected => f.write_str("channel is empty and sending half is closed") } } }
+impl Error for RecvTimeoutError {}
+impl From<RecvError> for RecvTimeoutError { fn from(_e: RecvError) -> Self { RecvTimeoutError::Disconnected } }
+
+pub fn channel<T>() -> (Sender<T>, Receiver<T>) {
+    let of = Arc::new(Channel { word: AtomicU32::new(0), came: AtomicU32::new(0), waiting: Cell::new(false), senders: AtomicUsize::new(1), open: Cell::new(true), queue: UnsafeCell::new(VecDeque::new()) });
+    (Sender { of: of.clone() }, Receiver { of })
+}
+impl<T> Channel<T> {
+    fn lock(&self) { lock_word(address(&self.word)) }
+    /// Let go of the lock, and wake who waits for something, if anybody does.
+    fn unlock_and_tell(&self) {
+        let waits = self.waiting.replace(false);
+        if waits { atomic_add::<u32>(address(&self.came), 1, 2); }
+        unlock_word(address(&self.word));
+        if waits { sys_wake_one(address(&self.came)) }
+    }
+    fn items(&self) -> &mut VecDeque<T> { refer(address(&self.queue)) }
+}
+impl<T> Sender<T> {
+    pub fn send(&self, t: T) -> Result<(), SendError<T>> {
+        self.of.lock();
+        if !self.of.open.get() { self.of.unlock_and_tell(); return Err(SendError(t)) }
+        self.of.items().push_back(t);
+        self.of.unlock_and_tell();
+        Ok(())
+    }
+}
+impl<T> Clone for Sender<T> { fn clone(&self) -> Self { retain_shared(address(&self.of.senders)); Sender { of: self.of.clone() } } }
+impl<T> Drop for Sender<T> {
+    fn drop(&mut self) {
+        if atomic_sub::<usize>(address(&self.of.senders), 1, 3) != 1 { return }
+        self.of.lock();
+        self.of.unlock_and_tell();
+    }
+}
+impl<T> Debug for Sender<T> { fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { f.write_str("Sender { .. }") } }
+impl<T> Receiver<T> {
+    pub fn try_recv(&self) -> Result<T, TryRecvError> {
+        self.of.lock();
+        let found = self.of.items().pop_front();
+        let left = atomic_load::<usize>(address(&self.of.senders), 1);
+        unlock_word(address(&self.of.word));
+        match found { Some(t) => Ok(t), None => Err(if left == 0 { TryRecvError::Disconnected } else { TryRecvError::Empty }) }
+    }
+    pub fn recv(&self) -> Result<T, RecvError> {
+        loop {
+            self.of.lock();
+            if let Some(t) = self.of.items().pop_front() { unlock_word(address(&self.of.word)); return Ok(t) }
+            if atomic_load::<usize>(address(&self.of.senders), 1) == 0 { unlock_word(address(&self.of.word)); return Err(RecvError) }
+            self.of.waiting.set(true);
+            let seen = atomic_load::<u32>(address(&self.of.came), 0);
+            unlock_word(address(&self.of.word));
+            sys_sleep_on(address(&self.of.came), seen, 0);
+        }
+    }
+    pub fn iter(&self) -> ChannelIter<'_, T> { ChannelIter { of: self } }
+    pub fn try_iter(&self) -> ChannelTryIter<'_, T> { ChannelTryIter { of: self } }
+}
+impl<T> Drop for Receiver<T> {
+    fn drop(&mut self) {
+        self.of.lock();
+        self.of.open.set(false);
+        let left = mem_take(self.of.items());
+        unlock_word(address(&self.of.word));
+        drop(left);
+    }
+}
+impl<T> Debug for Receiver<T> { fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { f.write_str("Receiver { .. }") } }
+#[derive(Debug)] pub struct ChannelIter<'a, T: 'a> { of: &'a Receiver<T> }
+#[derive(Debug)] pub struct ChannelTryIter<'a, T: 'a> { of: &'a Receiver<T> }
+#[derive(Debug)] pub struct ChannelIntoIter<T> { of: Receiver<T> }
+impl<T> Iterator for ChannelIter<'_, T> { type Item = T; fn next(&mut self) -> Option<T> { self.of.recv().ok() } }
+impl<T> Iterator for ChannelTryIter<'_, T> { type Item = T; fn next(&mut self) -> Option<T> { self.of.try_recv().ok() } }
+impl<T> Iterator for ChannelIntoIter<T> { type Item = T; fn next(&mut self) -> Option<T> { self.of.recv().ok() } }
+impl<'a, T> IntoIterator for &'a Receiver<T> { type Item = T; type IntoIter = ChannelIter<'a, T>; fn into_iter(self) -> ChannelIter<'a, T> { self.iter() } }
+impl<T> IntoIterator for Receiver<T> { type Item = T; type IntoIter = ChannelIntoIter<T>; fn into_iter(self) -> ChannelIntoIter<T> { ChannelIntoIter { of: self } } }

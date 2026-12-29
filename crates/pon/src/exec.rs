@@ -73,16 +73,16 @@ impl Times {
 
 fn runtime(platform: Platform) -> &'static [(Runtime, CompiledFn)] {
     if platform == Platform::host() {
-        static R: [OnceLock<Vec<(Runtime, CompiledFn)>>; 2] = [const { OnceLock::new() }; 2];
-        R[pon_ir::cleanup() as usize].get_or_init(|| pon_codegen::runtime_for(platform))
+        static R: [OnceLock<Vec<(Runtime, CompiledFn)>>; 3] = [const { OnceLock::new() }; 3];
+        R[pon_ir::cleanup() as usize + pon_ir::threads() as usize].get_or_init(|| pon_codegen::runtime_for(platform))
     } else {
         // Cross-target builds run outside the daemon and exit immediately.
         Box::leak(pon_codegen::runtime_for(platform).into_boxed_slice())
     }
 }
 fn test_runtime() -> &'static [(Runtime, CompiledFn)] {
-    static R: [OnceLock<Vec<(Runtime, CompiledFn)>>; 2] = [const { OnceLock::new() }; 2];
-    R[pon_ir::cleanup() as usize].get_or_init(|| pon_codegen::runtime_reporting(pon_link::REPORT_FD as u32))
+    static R: [OnceLock<Vec<(Runtime, CompiledFn)>>; 3] = [const { OnceLock::new() }; 3];
+    R[pon_ir::cleanup() as usize + pon_ir::threads() as usize].get_or_init(|| pon_codegen::runtime_reporting(pon_link::REPORT_FD as u32))
 }
 
 fn failed(req: &Request, code: &str, message: &str) -> Done {

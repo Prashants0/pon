@@ -1513,7 +1513,12 @@ impl Gen {
                 Inst::CallC { f: CFn::Landing, .. } => {}
                 Inst::CallC { f: CFn::Resume, .. } => { self.resumes.push(self.here()); self.push(B) }
                 Inst::CallC { f: c, ref args } => {
-                    let target = if c == CFn::Abort { Target::Runtime(Runtime::Abort) } else { Target::Import(Import::C(c)) };
+                    let target = match c {
+                        CFn::Abort => Target::Runtime(Runtime::Abort),
+                        CFn::Attempt => Target::Runtime(Runtime::Attempt),
+                        CFn::Block => Target::Runtime(Runtime::Block),
+                        c => Target::Import(Import::C(c)),
+                    };
                     self.call(i, target, args, c.sig().1);
                 }
                 Inst::Float { op, ty, a } => self.float_op(f, i, op, ty, a),

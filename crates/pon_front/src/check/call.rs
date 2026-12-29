@@ -115,7 +115,7 @@ impl<'p, 's> Checker<'_, 'p, 's> {
             m
         };
         // What only Pon's library has a trait for, or has no `impl` for yet.
-        let ours = is_std(w.is.of) && self.sigs.name(w.is.of) == "List" && self.tt.as_struct(self.res(w.is.args[0])).is_some_and(|s| is_std(s.sym)) || self.tt.owner(self.res(w.is.args[0])).is_some_and(|o| self.sigs.name(o.0) == "Rc") && self.sigs.name(w.is.of) == "From";
+        let ours = is_std(w.is.of) && self.sigs.name(w.is.of) == "List" && self.tt.as_struct(self.res(w.is.args[0])).is_some_and(|s| is_std(s.sym)) || self.tt.owner(self.res(w.is.args[0])).is_some_and(|o| matches!(self.sigs.name(o.0), "Rc" | "Arc")) && self.sigs.name(w.is.of) == "From";
         self.report(if ours { "unsupported" } else { "missing-trait" }, w.at, m, None);
     }
     /// All types that can be known are: numbers get the usual ones, and what is still wanted is told.
@@ -248,7 +248,7 @@ impl<'p, 's> Checker<'_, 'p, 's> {
         let mut given = typed[0]..if typed[1] as usize == named { typed[0] + typed[1] } else { typed[0] };
         for name in own {
             let number = g.type_of(env.len());
-            let t = if name.is_empty() { None } else { given.next().and_then(|i| { if self.says(i) { says.push((env.len() as u32, i)) } self.written_as(BIG_TY, i, number, true) }) };
+            let t = if name.is_empty() { None } else { given.next().and_then(|i| { if self.says_for(i) { says.push((env.len() as u32, i)) } self.written_as(BIG_TY, i, number, true) }) };
             env.push(t.unwrap_or_else(|| self.tt.new_var()));
         }
         self.want_bounds(sym, &g.bounds, &env, at);
@@ -441,7 +441,7 @@ impl<'p, 's> Checker<'_, 'p, 's> {
                     for t in all {
                         self.p.types.push((t, at));
                         let i = self.p.types.len() as u32 - 1;
-                        if self.says(i) { says.push((args.len() as u32, i)) }
+                        if self.says_for(i) { says.push((args.len() as u32, i)) }
                         let t = self.written_as(BIG_TY, i, None, true).unwrap_or_else(|| self.tt.new_var());
                         args.push(t);
                     }
@@ -580,7 +580,7 @@ impl<'p, 's> Checker<'_, 'p, 's> {
         // In its own `impl`, a trait is always there.
         if let Some(i) = self.p.scope.owner.filter(|o| o.starts_with('<')).and_then(|o| self.sigs.find(o.as_bytes(), crate::lex::hash(o.as_bytes()))) && let Some(i) = self.tt.impl_sig(i) && self.tt.look_trait(&i.of.name, false) == Some(of) { return true }
         let is = |path: &str| crate::names::find(path) == Some(self.sigs.name(of));
-        crate::names::is_prelude(self.sigs.name(of)) || self.p.uses.iter().any(|u| is(&u.is.path)) || self.tt.uses_of(is)
+        crate::names::is_prelude(self.sigs.name(of)) || matches!(self.sigs.name(of), "AnyDyn" | "AnyBox") || self.p.uses.iter().any(|u| is(&u.is.path)) || self.tt.uses_of(is)
     }
     /// Is `t` a type parameter of which a bound says that it has this trait? Then the trait need not be in scope.
     fn is_given(&self, of: SymId, t: Tv) -> bool { is_param(t) && self.tt.param(t).of.is_none() && self.tt.givens.iter().any(|g| g.of == of && self.tt.find(g.args[0]) == t) }
@@ -604,6 +604,8 @@ impl<'p, 's> Checker<'_, 'p, 's> {
 
     /// Does the written type number `i` name lifetimes?
     pub(super) fn says(&self, i: u32) -> bool { self.plan.is_none() && self.tt.says(&self.p.types[i as usize].0) }
+    /// The same for what a function is called for: what it demands may be demanded of a type parameter here.
+    fn says_for(&self, i: u32) -> bool { self.says(i) || self.is_template && self.plan.is_none() && self.p.types[i as usize].0.names_param() }
     pub(super) fn said_type(&mut self, t: Type, at: (u32, u32)) -> Option<u32> {
         if self.plan.is_some() || !self.tt.says(&t) { return None }
         self.p.types.push((t, at));

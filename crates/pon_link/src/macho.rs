@@ -176,7 +176,7 @@ fn write_linkedit(out: &mut Out, l: &Layout, p: &Program, fn_names: Option<&[Str
         local_symbols += 1;
     };
     for (r, name) in [
-        (Runtime::Start, "_pon_start"), (Runtime::Unwind, "_pon_unwind"), (Runtime::FindSite, "_pon_find_site"), (Runtime::FindCaller, "_pon_find_caller"), (Runtime::Panic, "_pon_panic"),
+        (Runtime::Start, "_pon_start"), (Runtime::Unwind, "_pon_unwind"), (Runtime::Attempt, "_pon_attempt"), (Runtime::Block, "_pon_block"), (Runtime::FindSite, "_pon_find_site"), (Runtime::FindCaller, "_pon_find_caller"), (Runtime::Panic, "_pon_panic"),
         (Runtime::PanicBounds, "_pon_panic_bounds"), (Runtime::PrintF64, "_pon_print_f64"),
         (Runtime::PrintF32, "_pon_print_f32"),
         (Runtime::PrintBytes, "_pon_print_bytes"), (Runtime::PrintError, "_pon_print_error"), (Runtime::Abort, "_pon_abort"),

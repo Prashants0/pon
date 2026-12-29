@@ -802,3 +802,35 @@ fn sys_seek(fd: i32, pos: SeekFrom) -> IoResult<u64> {
     let n = c_lseek(fd, offset, whence);
     if n < 0 { Err(IoError::last_os_error()) } else { Ok(n as u64) }
 }
+
+// Threads. A word that threads wait on has 32 bits.
+/// Sleep until somebody wakes those that wait on this word, if it is still `value`. This may end at any time. With 0
+/// it waits for ever, and else for so many microseconds at most.
+fn sys_sleep_on(at: usize, value: u32, micros: u32) { c___ulock_wait(0x1000001, at, value as u64, micros); }
+fn sys_wake_one(at: usize) { c___ulock_wake(0x1000001, at, 0); }
+fn sys_wake_all(at: usize) { c___ulock_wake(0x1000101, at, 0); }
+/// Start a thread that calls `code(data)`. Gives what it is known by, or the number of the error.
+fn sys_thread(stack: usize, code: usize, data: usize) -> Result<usize, i32> {
+    let mut attr = [0usize; 8];
+    let mut id = 0usize;
+    c_pthread_attr_init(address(&mut attr));
+    // The least that a stack has, and whole pages.
+    let size = stack.max(16384).div_ceil(16384).saturating_mul(16384);
+    let size = if size % 16384 == 0 { size } else { usize::MAX / 16384 * 16384 };
+    if c_pthread_attr_setstacksize(address(&mut attr), size) != 0 { return Err(22) }
+    let failed = c_pthread_create(address(&mut id), address(&mut attr), code, data);
+    c_pthread_attr_destroy(address(&mut attr));
+    if failed == 0 { Ok(id) } else { Err(failed) }
+}
+fn sys_thread_join(id: usize) { if c_pthread_join(id, 0) != 0 { panic!("failed to join thread") } }
+fn sys_thread_leave(id: usize) { c_pthread_detach(id); }
+/// The name that other programs see. `at` is that with a NUL after it, and the system takes 63 bytes.
+fn sys_name_thread(name: &str) {
+    let mut short = [0u8; 64];
+    memcpy(address(&mut short), address(name), name.len().min(63));
+    c_pthread_setname_np(address(&short));
+}
+/// A place for a word that every thread has for itself.
+fn sys_key() -> usize { let mut key = 0usize; if c_pthread_key_create(address(&mut key), 0) != 0 { panic!("out of TLS keys") } key }
+fn sys_set_key(key: usize, value: usize) { c_pthread_setspecific(key, value); }
+fn sys_processors() -> usize { c_sysconf(58).max(1) as usize }

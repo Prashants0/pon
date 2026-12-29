@@ -199,6 +199,8 @@ pub mod special {
     pub const ALIGN: u8 = 243;
     /// A value of a type that has no bytes in Rust. All that it says here is that it is there.
     pub const THERE: u8 = 244;
+    /// A number that no other type has.
+    pub const NUMBER: u8 = 245;
     /// The address that a reference holds.
     pub const ADDRESS: u8 = 205;
     /// The other word of a wide reference, or 0.
@@ -871,7 +873,7 @@ impl<'a> Parser<'a> {
             while i < s.len() && s[i].is_ascii_whitespace() { i += 1 }
             if s.get(i..i + 2) == Some(b"::") { i += 2 } else { break }
         }
-        matches!(last, b"Box" | b"Rc" | b"Weak")
+        matches!(last, b"Box" | b"Rc" | b"Arc" | b"Weak")
     }
 
     /// Extend `lhs` with binary operators, casts and assignments.
@@ -885,7 +887,7 @@ impl<'a> Parser<'a> {
                     self.lx.next();
                     // After these, `<` is no comparison.
                     let leads = matches!(self.lx.tok, T::And | T::Star)
-                        || self.lx.tok == T::Ident && (matches!(self.src(self.lx.start, self.lx.end), b"Box" | b"Rc" | b"Weak")
+                        || self.lx.tok == T::Ident && (matches!(self.src(self.lx.start, self.lx.end), b"Box" | b"Rc" | b"Arc" | b"Weak")
                             || self.lx.src.get(self.lx.end as usize..self.lx.end as usize + 2) == Some(b"::") && self.leads_qualified_cast())
                         || self.lx.tok == T::PathSep && self.leads_qualified_cast();
                     let mut ty = if self.lx.tok == T::Underscore { self.lx.next(); NO_TY } else { self.ty(leads) };

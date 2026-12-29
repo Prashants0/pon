@@ -161,7 +161,7 @@ fn several_independent_errors() {
 
 #[test]
 fn no_follow_on_errors() {
-    check("use std::rc::Rc; struct User { name: «Rc<dyn std::any::Any>», age: u32 } struct Db { users: Vec<User>, best: Option<u32> } fn oldest(db: &Db) -> u32 { db.users.iter().map(|u| u.age).max().unwrap_or(0) } fn find(db: &Db, i: usize) -> u32 { db.users.get(i).map(|u| u.age).unwrap_or(1) } fn take(db: &mut Db) -> u32 { db.best.take().unwrap_or(2) } fn main() { let mut db = Db { users: vec![User { name: Rc::new(3), age: 3 }], best: None }; println!(\"{} {} {}\", oldest(&db), find(&db, 0), take(&mut db)); }", &["unsupported"], "");
+    check("use std::rc::Rc; struct User { name: «Rc<dyn std::hash::Hasher>», age: u32 } struct Db { users: Vec<User>, best: Option<u32> } fn oldest(db: &Db) -> u32 { db.users.iter().map(|u| u.age).max().unwrap_or(0) } fn find(db: &Db, i: usize) -> u32 { db.users.get(i).map(|u| u.age).unwrap_or(1) } fn take(db: &mut Db) -> u32 { db.best.take().unwrap_or(2) } fn main() { let mut db = Db { users: vec![User { name: Rc::new(3), age: 3 }], best: None }; println!(\"{} {} {}\", oldest(&db), find(&db, 0), take(&mut db)); }", &["unsupported"], "");
     check("struct S { w: u16 } fn f(s: S) { let _ = s.«size»().min(4); let x = s.«size»(); let _ = x.max(1); }", &["unknown-method", "unknown-method"], "!");
     // One mistake, used many times.
     check("fn f() -> i32 { let a = «b»; let c = a + 1; if a > c { return a; } a.wrapping_add(c) }", &["unknown-variable"], "");
@@ -198,14 +198,10 @@ fn unsupported_refusals_give_help() {
         ("fn f(#[allow(unused)] x: i32) {}", "move `#[allow(..)]` to the enclosing function"),
         ("struct S { #[inline] a: i32 }", "other attributes have no replacement"),
         ("#[derive(Serialize)] struct S(i32);", "write an `impl` by hand"),
-        ("use std::sync::Arc; fn f() { let _ = Arc::new(1); }", "use `std::rc::Rc` instead"),
-        ("use std::sync::Mutex; fn f() { let _ = Mutex::new(1); }", "use `std::cell::RefCell`"),
-        ("fn f() { let _ = std::thread::spawn(|| 1); }", "run the work sequentially instead"),
         ("use std::borrow::Cow; fn f(c: Cow<str>) { let _ = c; }", "use an owned `String`"),
         ("fn f() -> u32 { unsafe { std::mem::transmute(1.0f32) } }", "`to_bits`"),
         ("use std::net::Ipv4Addr; fn f() { let _ = Ipv4Addr::LOCALHOST; }", "no replacement"),
         ("use std::pin::Pin; fn f() {}", "Pon has no `Pin`"),
-        ("use std::any::Any; fn f(x: &dyn Any) { let _ = x; }", "use an `enum` or a `dyn` trait instead"),
         ("use std::collections::LinkedList; fn f() { let _: LinkedList<i32> = LinkedList::new(); }", "use `std::collections::VecDeque`"),
         ("fn f() { let _ = std::char::from_u32(65); }", "call `char::from_u32(..)` instead"),
         ("fn f<T: std::fmt::LowerExp>(x: T) { println!(\"{x:e}\"); }", "use a concrete type instead"),

@@ -986,6 +986,10 @@ impl Isel {
             Op::CallC { f: CFn::Landing, .. } => {}
             Op::CallC { f: c, args } => {
                 let target = match c {
+                    // Our allocator is for one thread only.
+                    CFn::Malloc | CFn::Realloc | CFn::Free if pon_ir::threads() => Target::Import(Import::C(c)),
+                    CFn::Attempt => Target::Runtime(Runtime::Attempt),
+                    CFn::Block => Target::Runtime(Runtime::Block),
                     CFn::Malloc => Target::Runtime(Runtime::Malloc),
                     CFn::Realloc => Target::Runtime(Runtime::Realloc),
                     CFn::Free => Target::Runtime(Runtime::Free),

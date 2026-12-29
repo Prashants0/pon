@@ -398,7 +398,7 @@ impl Flow<'_, '_, '_> {
             self.held.push(v);
         }
     }
-    fn life(&self, l: Lt, named: &[u32]) -> u32 { if !(crate::written::FIRST..crate::written::LINK).contains(&l) { ALWAYS } else { named[(l - crate::written::FIRST) as usize] } }
+    fn life(&self, l: Lt, named: &[u32]) -> u32 { if !(crate::written::FIRST..crate::written::ALWAYS_SO).contains(&l) { ALWAYS } else { named[(l - crate::written::FIRST) as usize] } }
 
     /// Give the variable or value `to` the value `from`.
     fn hand_over(&mut self, from: Val, to: Val, t: Tv, at: (u32, u32)) {

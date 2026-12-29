@@ -5,7 +5,7 @@
 //! Every function starts from nothing here and looks only at declarations, so
 //! the recorded list is complete, and what one function learns cannot differ
 //! from what another does.
-use crate::written::{Bound, Generics, ANON, FIRST, LINK, Lt, Of, each_life};
+use crate::written::{Bound, Generics, ANON, ALWAYS_SO, FIRST, LINK, Lt, Of, each_life};
 use crate::check::{Hold, Plan};
 use crate::instance::{self, Calls, Made, is_box};
 use crate::consts::Tree;
@@ -628,11 +628,11 @@ impl<'s> Types<'s> {
     pub fn boxed(&self, t: Tv) -> Option<Tv> { self.as_struct(t).filter(|s| is_box(s.sym)).map(|s| self.vars.find(s.args[0])) }
     /// What such a `Box`, `Rc` or `Weak` leads to, and which of them it is.
     pub fn owner(&self, t: Tv) -> Option<(SymId, Tv)> {
-        let s = self.as_struct(t).filter(|s| is_std(s.sym) && (is_box(s.sym) || matches!(self.sigs.name(s.sym), "Rc" | "Weak")))?;
+        let s = self.as_struct(t).filter(|s| is_std(s.sym) && (is_box(s.sym) || matches!(self.sigs.name(s.sym), "Rc" | "Weak" | "Arc" | "ArcWeak")))?;
         Some((s.sym, self.vars.find(s.args[0])))
     }
     /// Is it text with an owner, or a reference to text? All of them consist of an address and the length at the end.
-    pub fn holds_text(&self, t: Tv) -> bool { matches!(t, STRING | REF_STR) || self.owner(t).is_some_and(|o| o.1 == STR && self.sigs.name(o.0) != "Weak") }
+    pub fn holds_text(&self, t: Tv) -> bool { matches!(t, STRING | REF_STR) || self.owner(t).is_some_and(|o| o.1 == STR && !matches!(self.sigs.name(o.0), "Weak" | "ArcWeak")) }
     /// The number of the field with this name.
     pub fn field_named(&self, s: &Struct, name: &[u8]) -> Option<usize> {
         self.fields_of(s).iter().position(|f| f.name.as_bytes() == name && (!f.private || self.frame.std))
@@ -851,7 +851,7 @@ impl<'s> Types<'s> {
         let t = vars.settle(t);
         if t < STRUCT || seen.contains(&t) { return false }
         seen.push(t);
-        if let Some(s) = self.as_struct(t) { return !self.never_drops(s) && (s.object || s.marked() || is_std(s.sym) && matches!(self.sigs.name(s.sym), "Rc" | "Weak" | "Ref" | "RefMut" | "BufWriter" | "LineWriter" | "File" | "Child" | "ReadDir" | "SysActions" | "SysAttrs" | "CopyState" | "PeekMut" | "Gap" | "HashGap" | "Hole" | "Later" | "Mend" | "Keep" | "Rest" | "StdinLock" | "StdoutLock" | "StderrLock") || s.args.iter().any(|a| self.loud_in(vars, *a, seen)) || self.fields_of(s).iter().any(|f| self.loud_in(vars, f.ty, seen))) }
+        if let Some(s) = self.as_struct(t) { return !self.never_drops(s) && (s.object || s.marked() || is_std(s.sym) && matches!(self.sigs.name(s.sym), "Arc" | "ArcWeak" | "MutexGuard" | "RwLockReadGuard" | "RwLockWriteGuard" | "Sender" | "SyncSender" | "Receiver" | "JoinHandle" | "Rc" | "Weak" | "Ref" | "RefMut" | "BufWriter" | "LineWriter" | "File" | "Child" | "ReadDir" | "SysActions" | "SysAttrs" | "CopyState" | "PeekMut" | "Gap" | "HashGap" | "Hole" | "Later" | "Mend" | "Keep" | "Rest" | "StdinLock" | "StdoutLock" | "StderrLock") || s.args.iter().any(|a| self.loud_in(vars, *a, seen)) || self.fields_of(s).iter().any(|f| self.loud_in(vars, f.ty, seen))) }
         let Some(d) = self.get(t).filter(|_| !self.is_ref(t)) else { return false };
         if d.kind.is_compound() { self.parts_of(d).iter().any(|p| self.loud_in(vars, *p, seen)) } else { self.loud_in(vars, d.elem, seen) }
     }
@@ -1333,7 +1333,7 @@ impl<'s> Types<'s> {
             // Those that it declares itself are nobody else's.
             Type::Pointer(_) => out.extend(t.lifetimes()),
             Type::Dyn(of) if of.0.is_call() => out.extend(t.lifetimes()),
-            Type::Dyn(of) => { if of.1 != LINK { out.push(of.1) } for p in of.0.parts() { self.lifetimes(p, out) } }
+            Type::Dyn(of) => { if !matches!(of.1, LINK | ALWAYS_SO) { out.push(of.1) } for p in of.0.parts() { self.lifetimes(p, out) } }
             Type::Result(both) => { self.lifetimes(&both.0, out); self.lifetimes(&both.1, out) }
             Type::Named(name) => out.extend((0..self.lives_of(name)).map(|_| ANON)),
             Type::Of(of) => {
@@ -1536,7 +1536,7 @@ impl<'s> Types<'s> {
                 fine
             }
             Type::Dyn(of) => {
-                out.push(if of.1 == LINK { crate::written::STATIC } else { of.1 });
+                out.push(if matches!(of.1, LINK | ALWAYS_SO) { crate::written::STATIC } else { of.1 });
                 let i = out.len();
                 of.0.parts().fold(true, |c, p| self.lives_in(p, types, out) && c) && !(of.0.is_call() && out.len() > i)
             }
@@ -2336,7 +2336,15 @@ impl Types<'_> {
                 if self.closures[i as usize].kind.is_none() { stable = false }
             } else if is_std(s.sym) {
                 match self.sigs.name(s.sym) {
-                    "Empty" | "AtomicPtr" => continue,
+                    "Empty" | "AtomicPtr" | "JoinHandle" | "Scope" | "ScopedJoinHandle" | "Thread" | "LocalKey" => continue,
+                    // More than one thread gets to what is in these.
+                    "Arc" | "ArcWeak" => { pending.extend([(s.args[0], SEND), (s.args[0], SYNC)]); continue }
+                    "RwLock" | "OnceLock" | "LazyLock" if need == SYNC => { pending.extend([(s.args[0], SEND), (s.args[0], SYNC)]); pending.extend(s.args.get(1).map(|f| (*f, SEND))); continue }
+                    // One at a time, whichever that is.
+                    "Mutex" | "Sender" | "SyncSender" => { pending.push((s.args[0], SEND)); continue }
+                    "Receiver" | "RwLock" | "OnceLock" | "LazyLock" if need == SEND => { pending.extend(s.args.iter().map(|t| (*t, SEND))); continue }
+                    // Whoever has locked it is who lets go of it.
+                    "MutexGuard" | "RwLockReadGuard" | "RwLockWriteGuard" | "MappedGuard" if need == SYNC => { pending.push((s.args[0], SYNC)); continue }
                     "StdinLock" if need == SYNC => continue,
                     // These handles own their descriptors or wrap owned data.
                     // Args and Vars deliberately remain non-Send and non-Sync.
@@ -2350,6 +2358,8 @@ impl Types<'_> {
                     "ManuallyDrop" | "MaybeUninit" | "SeekFrom" | "FnPointer" | "PrefixComponent" | "Component" | "Components" | "PathIter" | "StripPrefixError" | "Ancestors"
                     | "HashIterMut" | "HashIntoIter" => {}
                     "Cell" | "RefCell" | "UnsafeCell" if need == SEND => {}
+                    "TypeId" | "ThreadId" | "Builder" | "Condvar" | "SyncOnce" | "OnceState" | "Barrier" | "BarrierWaitResult" | "WaitTimeoutResult" | "PoisonError" | "TryLockError" | "AccessError"
+                    | "SendError" | "TrySendError" | "RecvError" | "TryRecvError" | "RecvTimeoutError" | "ChannelIter" | "ChannelTryIter" | "ChannelIntoIter" => {}
                     "PhantomData" | "Box" => { pending.push((s.args[0], need)); continue }
                     // Library storage often uses integers in place of Rust's
                     // pointers. Only audited types may inherit from their fields.

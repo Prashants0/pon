@@ -38,7 +38,6 @@ fn lacking_help(path: &str) -> Option<&'static str> {
         }
         "std::mem::transmute" | "std::mem::transmute_copy" => "use `to_bits` and `from_bits`, `as`, or a cast of a raw pointer instead",
         "std::ptr::slice_from_raw_parts" | "std::ptr::slice_from_raw_parts_mut" => "a raw pointer to a slice is not supported, so use `std::slice::from_raw_parts` or `from_raw_parts_mut` instead",
-        "std::any::Any" | "std::any::TypeId" => "dynamic downcasting is not supported, so use an `enum` or a `dyn` trait instead",
         "std::any::type_name" | "std::any::type_name_of_val" => "runtime type names are not supported and have no replacement",
         p if p == "std::collections::LinkedList" || p.starts_with("std::collections::linked_list") => {
             "use `std::collections::VecDeque` or `Vec` instead"
@@ -114,7 +113,7 @@ mod tests {
     #[test]
     fn names_of_rust_are_known() {
         assert!(method("Vec", "reserve") && method("[]", "rchunks") && method("i64", "abs") && method("u8", "is_ascii") && !method("u16", "abs") && !method("Vec", "lenght"));
-        for n in ["std::sync::Arc", "std::thread::spawn", "std::net::TcpStream", "Mutex", "f16"] { assert!(lacking(n).is_some(), "{n}") }
+        for n in ["std::net::TcpStream", "LinkedList", "f16"] { assert!(lacking(n).is_some(), "{n}") }
         for n in ["std::thread", "std::time::Instant::now", "std::nothing::Rc", "std::rc::Rc", "std::vec::Vec", "Own", "std::collections::Foo"] { assert!(lacking(n).is_none(), "{n}") }
     }
 }

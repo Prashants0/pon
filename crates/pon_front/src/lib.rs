@@ -1195,7 +1195,7 @@ pub fn panic_policy(src: &str, items: &[Item], release: bool) -> pon_ir::Cleanup
             if l.tok == lex::T::Eof { break }
             if l.tok != lex::T::Ident { continue }
             match &src[l.start as usize..l.end as usize] {
-                "catch_unwind" => return Cleanup::All { release },
+                "catch_unwind" => return Cleanup::Threads { release },
                 "thread" => thread = true,
                 "spawn" | "scope" => start = true,
                 "process" => process = true,
@@ -1204,7 +1204,7 @@ pub fn panic_policy(src: &str, items: &[Item], release: bool) -> pon_ir::Cleanup
                 _ => {}
             }
         }
-        if thread && start { return Cleanup::All { release } }
+        if thread && start { return Cleanup::Threads { release } }
         observable |= process && child;
     }
     if observable { Cleanup::Observable { release } } else { Cleanup::Off }

@@ -7,7 +7,7 @@ use crate::instance::{self, is_std};
 use crate::parse::Parser;
 use crate::traits::{Answer, Trait, Want};
 use crate::types::*;
-use crate::written::{ANON, BOUND, FIRST, Generics, LINK, Lt, STATIC};
+use crate::written::{ANON, BOUND, ALWAYS_SO, FIRST, Generics, LINK, Lt, STATIC};
 use crate::{AliasSig, FnSig, ImplSig, Known, Prim, Sig, Sigs, StructSig, TraitSig, Type, diag, lex};
 use pon_ir::SymId;
 
@@ -499,7 +499,7 @@ impl<'s> Block<'_, 's> {
                 v.behind.extend(out[from + 1..].iter().map(|x| (x.0, l)));
             }
             Type::Dyn(of) => {
-                let l = if of.1 == LINK { STATIC as Life } else { life(v, of.1) };
+                let l = if matches!(of.1, LINK | ALWAYS_SO) { STATIC as Life } else { life(v, of.1) };
                 out.push((l, v.exact));
                 if !of.0.is_call() { return all(self, v, &mut of.0.parts(), out) }
                 for l in of.0.parts().flat_map(Type::lifetimes).filter(|l| *l < BOUND) { let l = life(v, l); out.push((l, true)) }

@@ -292,7 +292,7 @@ impl Lower<'_, '_, '_> {
         let t = self.c.vars.settle(t);
         if let Some(s) = self.tt.as_struct(t) {
             if !is_std(s.sym) { return self.has_own(t, k) }
-            return (self.is_std_type(t, "Box") || self.is_std_type(t, "Rc") || self.is_std_type(t, "Reverse") && k == Known::PartialOrd)
+            return (self.is_std_type(t, "Box") || self.is_std_type(t, "Rc") || self.is_std_type(t, "Arc") || self.is_std_type(t, "Reverse") && k == Known::PartialOrd)
                 && s.args.first().is_some_and(|t| self.forwards_operator(*t, k));
         }
         if self.tt.is_ref(t) { return self.forwards_operator(self.elem(t), k) }
@@ -483,6 +483,15 @@ impl Lower<'_, '_, '_> {
                 // What says that a value is there has an alignment only here.
                 let bare = l.size > 0 && self.tt.is_weightless(&self.c.vars, t);
                 let v = self.constant(Ty::Usize, if n.op == special::SIZE { l.size } else if bare { 1 } else { l.align as u64 });
+                self.finish(v, to)
+            }
+            special::NUMBER => {
+                let mut name = String::new();
+                self.tt.write(self.c.ty(n.a)).write(&mut name);
+                // FNV-1a, and then every bit depends on every other one.
+                let mut h = name.bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ b as u64).wrapping_mul(0x100_0000_01b3));
+                h = (h ^ h >> 32).wrapping_mul(0xd6e8_feb8_6659_fd93);
+                let v = self.constant(Ty::Usize, h ^ h >> 32);
                 self.finish(v, to)
             }
             special::STEP => {

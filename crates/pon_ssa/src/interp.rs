@@ -363,6 +363,8 @@ impl State {
                 }
                 return text.parse::<f32>().map(|x| x.to_bits() as u64).map_err(|e| broken(e.to_string()));
             }
+            // There is only one thread here.
+            CFn::Block | CFn::Attempt | CFn::ThreadCreate | CFn::KeyCreate | CFn::KeySet | CFn::KeyGet | CFn::Yield | CFn::WaitOn | CFn::WakeOn | CFn::Sysconf => return Err(Stop::Limit),
             _ => return pure(f, a).ok_or_else(|| Stop::Broken(format!("{f:?} without arguments"))),
         }.map_err(broken)?;
         Ok(0)

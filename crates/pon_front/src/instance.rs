@@ -4,7 +4,7 @@ use crate::check::Plan;
 use crate::consts::Tree;
 use crate::run::{Machine, Stop};
 use crate::{Body, FnSig, Helper, Known, Item, Lowered, Sig, Sigs, Type, scan};
-use crate::written::{ANON, FIRST, LINK, Lt};
+use crate::written::{ANON, ALWAYS_SO, FIRST, LINK, Lt};
 use pon_ir::SymId;
 use std::collections::HashMap;
 use std::sync::{Arc, MutexGuard, OnceLock, atomic::{AtomicUsize, Ordering::Relaxed}};
@@ -269,6 +269,8 @@ pub(crate) const STD_FILES: &[(&str, &str)] = &[
     ("crates/pon_front/src/shared.pon", include_str!("shared.pon")),
     ("crates/pon_front/src/atomic.pon", include_str!("atomic.pon")),
     ("crates/pon_front/src/pointer.pon", include_str!("pointer.pon")),
+    ("crates/pon_front/src/any.pon", include_str!("any.pon")),
+    ("crates/pon_front/src/threads.pon", include_str!("threads.pon")),
 ];
 pub(crate) const STD_TEXT: &str = concat!(
     include_str!("std.pon"),
@@ -282,6 +284,8 @@ pub(crate) const STD_TEXT: &str = concat!(
     include_str!("shared.pon"),
     include_str!("atomic.pon"),
     include_str!("pointer.pon"),
+    include_str!("any.pon"),
+    include_str!("threads.pon"),
 );
 /// Format a diagnostic inside `text` at byte `start` against a `.pon` file.
 pub(crate) fn format_pon_diag(file: &str, line: u32, col_off: u32, text: &str, d: &pon_ir::Diag) -> String {
@@ -542,7 +546,7 @@ pub struct Impls {
 pub(crate) fn subst_type(t: &Type, lives: &[Lt], args: &[Type]) -> Type {
     let subst_type = |t: &Type, args: &[Type]| subst_type(t, lives, args);
     // One that is left out is left out in what it stands for.
-    let life = |l: Lt| if (FIRST..LINK).contains(&l) { lives.get((l - FIRST) as usize).copied().unwrap_or(ANON) } else { l };
+    let life = |l: Lt| if (FIRST..ALWAYS_SO).contains(&l) { lives.get((l - FIRST) as usize).copied().unwrap_or(ANON) } else { l };
     let trait_ref = |of: &crate::TraitRef| crate::TraitRef {
         name: of.name.clone(),
         lives: of.lives.iter().map(|l| life(*l)).collect(),
@@ -627,7 +631,7 @@ pub(crate) fn lifetimes_named(sigs: &Sigs, std: bool, t: &Type) -> Vec<Lt> {
         Type::Array(a) => all.extend(lifetimes_named(sigs, std, &a.0)),
         Type::Result(b) => for u in [&b.0, &b.1] { all.extend(lifetimes_named(sigs, std, u)) },
         Type::Tuple(parts) => for u in parts { all.extend(lifetimes_named(sigs, std, u)) },
-        Type::Dyn(of) => { if of.1 != LINK { all.push(of.1) } all.extend(&of.0.lives); for u in of.0.parts() { all.extend(lifetimes_named(sigs, std, u)) } }
+        Type::Dyn(of) => { if !matches!(of.1, LINK | ALWAYS_SO) { all.push(of.1) } all.extend(&of.0.lives); for u in of.0.parts() { all.extend(lifetimes_named(sigs, std, u)) } }
         Type::Pointer(of) => for u in of.parts() { all.extend(lifetimes_named(sigs, std, u)) },
         t => all = t.lifetimes(),
     }
@@ -643,7 +647,7 @@ pub(crate) fn components(sigs: &Sigs, std: bool, t: &Type, lives: &mut Vec<Lt>, 
         Type::Of(of) if !std::ptr::eq(u, t.as_ref()) && matches!(sigs.look(&of.name, std), Some((_, Sig::Alias(_)))) => { components(sigs, std, u, lives, types); false }
         Type::Named(_) if !std::ptr::eq(u, t.as_ref()) => { components(sigs, std, u, lives, types); false }
         Type::Of(of) => { lives.extend(&of.lives); true }
-        Type::Dyn(of) => { lives.extend(Some(of.1).filter(|l| *l != LINK)); lives.extend(of.0.lives.iter().filter(|l| **l < crate::written::BOUND)); true }
+        Type::Dyn(of) => { lives.extend(Some(of.1).filter(|l| !matches!(*l, LINK | ALWAYS_SO))); lives.extend(of.0.lives.iter().filter(|l| **l < crate::written::BOUND)); true }
         _ => true,
     });
 }
@@ -776,7 +780,7 @@ impl Sigs {
         let Some((of, _)) = std_item(Known::NAMES[k as usize]) else { return false };
         self.impls_of(of, tests).filter(|i| !is_std(*i)).any(|i| {
             let mut fixed = false;
-            if let Some(Sig::Impl(s)) = self.signature(i) { s.around.this.walk(&mut |t| fixed |= matches!(t, Type::Dyn(d) if matches!(d.1, crate::written::LINK | crate::written::STATIC))) }
+            if let Some(Sig::Impl(s)) = self.signature(i) { s.around.this.walk(&mut |t| fixed |= matches!(t, Type::Dyn(d) if matches!(d.1, LINK | ALWAYS_SO | crate::written::STATIC))) }
             fixed
         })
     }
