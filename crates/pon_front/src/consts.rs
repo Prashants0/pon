@@ -252,7 +252,7 @@ pub fn promoted(p: &Parser, c: Typed, id: u32) -> Option<Arc<Tree>> {
             K::Tuple | K::Variant => all(n.a, n.b),
             K::Array => n.op != VEC && all(n.a, n.b),
             K::Repeat => n.op != VEC && may(p, c, n.a),
-            K::Struct => n.op != REST && (0..n.b).all(|i| may(p, c, p.extra[(n.a + NAME as u32 + i * 4 + 3) as usize])),
+            K::Struct => n.op & REST == 0 && (0..n.b).all(|i| may(p, c, p.extra[(n.a + NAME as u32 + i * 4 + 3) as usize])),
             K::Neg | K::Not | K::Cast => may(p, c, n.a),
             K::Ref => n.op & PASS_MUT == 0 && may(p, c, n.a),
             K::Bin => {

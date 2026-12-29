@@ -4,7 +4,8 @@
 mod common;
 use common::*;
 
-const FILES: [(&str, &str); 94] = [
+const FILES: [(&str, &str); 95] = [
+    ("fail_closed", include_str!("features/fail_closed.txt")),
     ("variance", include_str!("features/variance.txt")),
     ("written_lives", include_str!("features/written_lives.txt")),
     ("hidden_lives", include_str!("features/hidden_lives.txt")),

@@ -117,6 +117,11 @@ impl Checker<'_, '_, '_> {
             self.report("unsupported", (s, e), "`ptr::eq` is only supported in a call; write a closure, as in `|a, b| std::ptr::eq(a, b)`".into(), None);
             return ERR;
         }
+        // There are two of each: for an `Option<&T>` and an `Option<&mut T>`.
+        if { let (q, short) = self.real(name); name[1] != IN_TYPES && &*q == b"Option" && matches!(&*short, b"cloned" | b"copied") } {
+            self.report("ambiguous-method", (s, e), "`Option` has more than one of these; write a closure, as in `|x| x.cloned()`".into(), None);
+            return ERR;
+        }
         let words = self.p.extra.len() as u32;
         self.p.extra.extend([count as u32, NO_TY as u32, 0]);
         for i in 0..count as u32 { self.p.extra.extend([s, e, i, NO_TY as u32, 0, 0]) }

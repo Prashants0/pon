@@ -2169,6 +2169,12 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
         let name = self.name_before(n.a + NAME as u32);
         let at = (name[2], name[3]);
         let (t, way, from, count) = self.braces_of(name, exp);
+        if n.op & WITH_TYPES != 0 {
+            let last = (n.a as usize + NAME) + n.b as usize * 4 + (n.op & REST != 0) as usize;
+            let is_alias = way == NONE && matches!(self.tt.look(&String::from_utf8_lossy(&self.real(name).1)), Some((_, Sig::Alias(_))));
+            if is_alias { self.report("unsupported", at, format!("types for the alias `{}` are not supported here; write the name of the type itself", self.text(at)), None) }
+            else { self.typed_way(id, &choice::Way { ty: t, way, form: crate::Form::Named, first: from, count }, [self.p.extra[last], self.p.extra[last + 1]], at) }
+        }
         self.type_bounds(t, at);
         self.say_type(id, name, way == NONE, t);
         self.p.nodes[id as usize].c = way;
@@ -2190,7 +2196,7 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
             let v = self.expr(value, want);
             if let Exp::Has(w) = want { self.coerce(value, v, w); }
         }
-        if n.op == REST {
+        if n.op & REST != 0 {
             let rest = self.p.extra[first as usize + n.b as usize * 4];
             let v = self.expr(rest, Exp::Has(t));
             if way != NONE { self.report("wrong-variant", at, "only the fields of a struct can come from `..`, not those of a variant; write every field".into(), None) }

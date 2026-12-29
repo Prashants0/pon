@@ -13,6 +13,8 @@ pub(super) const EACH: u32 = 1 << 31;
 /// Where the owner of a region is not a declaration: what a `for` goes over.
 pub(super) const LOOP: u32 = NONE - 1;
 pub(super) const MAX_LIVES: usize = 60;
+/// While a type is looked at: a lifetime that a function type in it declares, so that nothing is known or asked of it.
+pub(super) const NOBODY: u32 = u32::MAX - 1;
 
 /// What happens to a place, as far as loans of it care.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -127,7 +129,7 @@ impl Loans {
         all
     }
     pub fn owned_by(&mut self, r: u32, owner: u32) { self.owner[r as usize] = owner }
-    pub fn flow(&mut self, from: u32, to: u32, at: (u32, u32)) { if from != to { self.edges.push((from, to, at)) } }
+    pub fn flow(&mut self, from: u32, to: u32, at: (u32, u32)) { if from != to && from != NOBODY && to != NOBODY { self.edges.push((from, to, at)) } }
     /// Find out what is in each region, going round until nothing changes.
     fn close(&mut self, sets: &mut Table) {
         let mut change = true;

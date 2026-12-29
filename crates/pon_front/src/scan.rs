@@ -267,7 +267,7 @@ struct Scanner<'a> {
     hidden: Vec<(Box<str>, u16)>,
 }
 /// `type Name: Bounds;` or `type Name = Type;` in a block.
-enum Associated { Bounds(Vec<TraitRef>, bool), Is(Type) }
+enum Associated { Bounds(Vec<TraitRef>, bool, Vec<crate::Lt>), Is(Type) }
 #[derive(Clone, Copy, PartialEq)]
 enum Block { Own, Trait, Impl }
 /// The block that an item stands in, named as in the names of its items.
@@ -664,14 +664,16 @@ impl<'a> Scanner<'a> {
             let Some(t) = ty(lx, diags, true, &mut scope, 0) else { return false };
             Associated::Is(t)
         } else {
-            let mut list = vec![];
+            let (mut list, mut lasts, before) = (vec![], vec![], scope.gen_.lasting.len());
             scope.gen_.loose.clear();
             if lx.tok == T::Colon {
                 lx.next();
-                if bounds(lx, diags, &mut scope, 0, &mut list, None).is_none() { return false }
+                let of = Type::Assoc(Box::new((Type::Param(0), None, name.into())));
+                if bounds(lx, diags, &mut scope, 0, &mut list, Some(&of)).is_none() { return false }
+                lasts = scope.gen_.lasting.split_off(before).into_iter().map(|l| l.1).collect();
             }
             if lx.tok == T::Eq { diags.push(diag("unsupported", lx.start, lx.end, "defaults for associated types are not supported".into())); return false }
-            Associated::Bounds(list, !scope.gen_.loose.is_empty())
+            Associated::Bounds(list, !scope.gen_.loose.is_empty(), lasts)
         };
         if lx.tok != T::Semi { diags.push(item::unexpected(lx, "`;`")); return false }
         lx.next();
@@ -718,7 +720,7 @@ impl<'a> Scanner<'a> {
         self.block(Owner { name, around: Some(&around), block: Block::Trait }, i);
         if let Sig::Trait(t) = &mut self.items[i].sig {
             t.methods = std::mem::take(&mut self.methods);
-            for (name, a) in self.assoc.drain(..) { if let Associated::Bounds(bounds, loose) = a { t.assoc.push(AssocSig { name, bounds, loose }) } }
+            for (name, a) in self.assoc.drain(..) { if let Associated::Bounds(bounds, loose, lasts) = a { t.assoc.push(AssocSig { name, bounds, loose, lasts }) } }
         }
         true
     }

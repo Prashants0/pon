@@ -4,7 +4,7 @@ use crate::Form;
 
 /// A variant of a type: its number, how it is written, and the range of its parts.
 #[derive(Clone, Copy)]
-pub(super) struct Way { pub ty: Tv, pub way: u32, form: Form, first: u32, count: u32 }
+pub(super) struct Way { pub ty: Tv, pub way: u32, pub form: Form, pub first: u32, pub count: u32 }
 
 /// What is known of a pattern.
 #[derive(Clone, Copy)]
@@ -190,7 +190,7 @@ impl<'s> Checker<'_, '_, 's> {
         Some(w.ty)
     }
     /// The arguments in `Name::<i32>(x)`.
-    fn typed_way(&mut self, id: u32, w: &Way, typed: [u32; 2], at: (u32, u32)) {
+    pub(super) fn typed_way(&mut self, id: u32, w: &Way, typed: [u32; 2], at: (u32, u32)) {
         if typed[1] == 0 || w.ty == ERR { return }
         let (sym, args) = if let Some(s) = self.tt.as_struct(w.ty) {
             (Some(s.sym), s.args.clone())

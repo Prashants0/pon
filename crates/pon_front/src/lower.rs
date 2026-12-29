@@ -1466,7 +1466,7 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
                     self.expr_into(e, part, t);
                     if jumps && t >= STRUCT { self.own(part, t); parts.push(part) }
                 }
-                if n.kind == K::Struct && n.op == REST { self.other_fields(n, p, t, shape.parts.len() as u32) }
+                if n.kind == K::Struct && n.op & REST != 0 { self.other_fields(n, p, t, shape.parts.len() as u32) }
             }
             // A pointer coerced to a less general signature keeps its address.
             K::Point if self.tt.is_pointer(self.c.ty(n.a)) => self.expr_into(n.a, p, t),
