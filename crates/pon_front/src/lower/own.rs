@@ -651,7 +651,29 @@ impl Lower<'_, '_, '_> {
             let cond = self.emit(Inst::Cmp { op: CmpOp::Eq, ty: tag, a, b });
             self.or_else(cond, no);
         }
+        // `#[derive(PartialEq)]` in rustc compares fields whose written type is a
+        // primitive number, `bool`, `char`, or a reference to one before the rest.
+        let written: Option<Vec<bool>> = self.tt.as_struct(s).and_then(|st| match self.sigs.signature(st.sym) {
+            Some(Sig::Struct(d)) => Some(match &d.variants {
+                Some(vs) => vs.iter().flat_map(|v| v.fields.iter()).map(|f| eq_first(&f.ty)).collect(),
+                None => d.fields.iter().map(|f| eq_first(&f.ty)).collect(),
+            }),
+            _ => None,
+        });
         self.for_ways(a, s, |l, ty| l.layout(ty).scalars > 0 || l.tt.custom(&l.c.vars, ty, Known::PartialEq), |l, (first, count)| {
+            if let Some(flags) = &written && count > 1
+                && (first..first + count).any(|i| flags.get(i as usize) == Some(&true))
+                && (first..first + count).any(|i| flags.get(i as usize) != Some(&true))
+            {
+                for want in [true, false] {
+                    for i in first..first + count {
+                        if (flags.get(i as usize) == Some(&true)) != want { continue }
+                        let ((x, f), (y, g)) = (l.field(a, s, i), l.field(b, t, i));
+                        l.compare(x, y, (f, g), no, ne);
+                    }
+                }
+                return;
+            }
             for i in first..first + count {
                 let ((x, f), (y, g)) = (l.field(a, s, i), l.field(b, t, i));
                 l.compare(x, y, (f, g), no, ne);
@@ -697,4 +719,9 @@ impl Lower<'_, '_, '_> {
         }
         (!is_float_ty(t)).then(|| self.layout(t).size)
     }
+}
+
+fn eq_first(mut ty: &crate::written::Type) -> bool {
+    while let crate::written::Type::Ref(_, inner) | crate::written::Type::RefMut(_, inner) = ty { ty = inner }
+    matches!(ty, crate::written::Type::Prim(p) if *p != crate::Prim::Unit)
 }

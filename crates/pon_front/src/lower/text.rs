@@ -240,6 +240,254 @@ impl Lower<'_, '_, '_> {
         }
         Some(total.max(1))
     }
+    /// Lower bound on bytes written by `n`, used to skip speculative `BufWriter`
+    /// buffering when the write is already guaranteed to overflow `capacity`.
+    fn fmt_min_len(&self, n: Node) -> u32 {
+        let (args, end) = (n.a as usize, (n.a + n.b) as usize);
+        let mut total: u32 = 0;
+        for i in end..end + n.c as usize {
+            let p = self.p.extra[i];
+            if p & PIECE != 0 {
+                total = total.saturating_add(self.p.strs[(p & !PIECE) as usize].len().min(u32::MAX as usize) as u32);
+                continue;
+            }
+            let k = (p & ((1 << SPEC) - 1)) as usize;
+            let arg = self.p.extra[args + k];
+            let t = self.ty(arg);
+            if t == BOOL { total = total.saturating_add(4); }
+            else if t == CHAR || is_int_ty(t) || is_float_ty(t) { total = total.saturating_add(1); }
+        }
+        total
+    }
+    /// True if `n` can be streamed piece-by-piece directly to `Formatter::write_str` or
+    /// `BufWriter::write_all` without heap-allocating `Arguments`.
+    fn can_stream_directly(&mut self, n: Node) -> bool {
+        if self.sigs.has_ref_impl(Known::Display, self.tt.tests) || self.sigs.has_ref_impl(Known::Debug, self.tt.tests) {
+            return false;
+        }
+        let (args, end) = (n.a as usize, (n.a + n.b) as usize);
+        for i in end..end + n.c as usize {
+            let p = self.p.extra[i];
+            if p & PIECE != 0 { continue }
+            let k = (p & ((1 << SPEC) - 1)) as usize;
+            let arg = self.p.extra[args + k];
+            let spec = self.p.specs[(p >> SPEC) as usize];
+            if spec.wide != 0 || spec.exact != 0 { return false }
+            let node = self.p.nodes[arg as usize];
+            // Foldable literals are merged with adjacent literal pieces by `Arguments`.
+            if spec.is_plain() && (node.kind == K::Str || node.kind == K::Lit) { return false }
+            let t = self.ty(arg);
+            let kind = if spec.debug { Known::Debug } else { Known::Display };
+            if !self.tt.is_unsized(t) && self.has_own(t, kind) {
+                if self.function_of(Known::NAMES[kind as usize], "fmt", &[t]).is_none() { return false }
+                continue;
+            }
+            if !spec.is_plain() { return false }
+            if self.is_text(t) || t == BOOL || t == CHAR || is_int_ty(t) { continue }
+            return false;
+        }
+        true
+    }
+    fn make_stack_scratch(&mut self) -> Place {
+        self.slots.push(Slot { size: 64, align: 8 });
+        let buf_addr = self.emit(Inst::SlotAddr(SlotId(self.slots.len() as u32 - 1)));
+        let scratch = self.new_slot(STRING);
+        self.set_word(scratch, 0, buf_addr);
+        let cap = self.constant(Ty::Usize, 64);
+        self.set_word(scratch, 1, cap);
+        let zero = self.constant(Ty::Usize, 0);
+        self.set_word(scratch, 2, zero);
+        scratch
+    }
+    /// Stream pieces of `what` directly without building `Arguments`.
+    /// `emit_slice(self, ptr, len, fail)` writes one non-empty byte slice and jumps to `fail` on error.
+    /// `emit_custom(self, arg_place, method, spec_local, fail)` invokes a custom `Display`/`Debug` impl and jumps to `fail` on error.
+    fn stream_pieces(
+        &mut self,
+        what: Node,
+        base: usize,
+        fail: Label,
+        mut emit_slice: impl FnMut(&mut Self, Value, Value, Label),
+        mut emit_custom: impl FnMut(&mut Self, Place, SymId, Local, Label),
+    ) {
+        let end = (what.a + what.b) as usize;
+        let mut scratch: Option<Place> = None;
+        for i in end..end + what.c as usize {
+            let p = self.p.extra[i];
+            if p & PIECE != 0 {
+                let s_id = p & !PIECE;
+                let s_len = self.p.strs[s_id as usize].len();
+                if s_len != 0 {
+                    let ptr = self.emit(Inst::StrAddr(s_id));
+                    let len = self.constant(Ty::Usize, s_len as u64);
+                    emit_slice(self, ptr, len, fail);
+                }
+                continue;
+            }
+            let k = (p & ((1 << SPEC) - 1)) as usize;
+            let arg = self.p.extra[what.a as usize + k];
+            let spec = self.p.specs[(p >> SPEC) as usize];
+            let t = self.ty(arg);
+            let kind = if spec.debug { Known::Debug } else { Known::Display };
+            let held = self.held[base + k];
+            if let Shown::Place(arg_p) = held && !self.tt.is_unsized(t) && self.has_own(t, kind)
+                && let Some(method) = self.function_of(Known::NAMES[kind as usize], "fmt", &[t]) {
+                let arg_p = self.in_memory(arg_p, t);
+                let arg_p = self.stable(arg_p, CF);
+                let sc = *scratch.get_or_insert_with(|| self.make_stack_scratch());
+                let how = How { spec, wide: None, exact: None, by: None };
+                let spec_f = self.formatter(sc, how);
+                self.c.callees.add(method);
+                emit_custom(self, arg_p, method, spec_f, fail);
+                continue;
+            }
+            if self.is_text(t) {
+                let Shown::List(v) = held else { unreachable!() };
+                let [sp, sl] = self.both(v);
+                let sp = self.keep_as(sp, Ty::Usize);
+                let sl = self.keep_as(sl, Ty::Usize);
+                let zero = self.constant(Ty::Usize, 0);
+                let sl_v = self.take(sl);
+                let nonempty = self.emit(Inst::Cmp { op: CmpOp::Ne, ty: Ty::Usize, a: sl_v, b: zero });
+                let (send, skip) = (self.label(), self.label());
+                self.end(Term::Branch { cond: nonempty, then: send, els: skip });
+                self.place_label(send);
+                let (sp, sl) = (self.take(sp), self.take(sl));
+                emit_slice(self, sp, sl, fail);
+                self.jump(skip);
+                self.place_label(skip);
+                continue;
+            }
+            let sc = *scratch.get_or_insert_with(|| self.make_stack_scratch());
+            let zero = self.constant(Ty::Usize, 0);
+            self.set_word(sc, 2, zero);
+            self.show(sc, held, t, How::plain(false));
+            let ptr = self.word(sc, 0);
+            let len = self.word(sc, 2);
+            if is_int_ty(t) && (t == I128 || machine(t).is_signed()) {
+                let b0 = self.load(Place::Val(ptr, 0), Ty::U8);
+                let dash = self.constant(Ty::U8, b'-' as u64);
+                let is_neg = self.emit(Inst::Cmp { op: CmpOp::Eq, ty: Ty::U8, a: b0, b: dash });
+                let (neg_lbl, pos_lbl, next_lbl) = (self.label(), self.label(), self.label());
+                self.end(Term::Branch { cond: is_neg, then: neg_lbl, els: pos_lbl });
+                self.place_label(neg_lbl);
+                let [mp, ml] = self.literal("-");
+                emit_slice(self, mp, ml, fail);
+                let p1 = self.word(sc, 0);
+                let l1 = self.word(sc, 2);
+                let one = self.constant(Ty::Usize, 1);
+                let p1 = self.plain(BinOp::Add, Ty::Usize, p1, one);
+                let l1 = self.plain(BinOp::Sub, Ty::Usize, l1, one);
+                emit_slice(self, p1, l1, fail);
+                self.jump(next_lbl);
+                self.place_label(pos_lbl);
+                let p2 = self.word(sc, 0);
+                let l2 = self.word(sc, 2);
+                emit_slice(self, p2, l2, fail);
+                self.jump(next_lbl);
+                self.place_label(next_lbl);
+            } else {
+                emit_slice(self, ptr, len, fail);
+            }
+        }
+    }
+    fn stream_to_bufwriter(
+        &mut self,
+        what: Node,
+        p: Place,
+        bw_ty: Tv,
+        base: usize,
+        out_res: Place,
+        ret_ty: Tv,
+        done: Label,
+    ) {
+        let write_all = self.function_of("IoWrite", "write_all", &[bw_ty]).expect("BufWriter::write_all");
+        let w_ty = self.c.vars.settle(self.tt.as_struct(bw_ty).unwrap().args[0]);
+        let bw_fmt_of = crate::instance::std_item("bufwriter_fmt").unwrap().0;
+        let bw_fmt = self.sigs.make(Made::Copy { of: bw_fmt_of, args: vec![self.tt.write(w_ty)] });
+        let tag = self.shape(ret_ty).tag;
+        self.stream_pieces(
+            what,
+            base,
+            done,
+            |l, ptr, len, fail| {
+                let res_addr = l.address(out_res);
+                let bw_addr = l.address(p);
+                l.run(write_all, vec![res_addr, bw_addr, ptr, len], Ty::Unit);
+                let way = l.load(out_res, tag);
+                let zero = l.constant(tag, 0);
+                let ok = l.emit(Inst::Cmp { op: CmpOp::Eq, ty: tag, a: way, b: zero });
+                let cont = l.label();
+                l.end(Term::Branch { cond: ok, then: cont, els: fail });
+                l.place_label(cont);
+            },
+            |l, arg_p, method, spec_f, fail| {
+                let res_addr = l.address(out_res);
+                let bw_addr = l.address(p);
+                let val_addr = l.address(arg_p);
+                let fn_addr = l.emit(Inst::FnAddr(method));
+                let spec_addr = l.emit(Inst::Get(spec_f));
+                l.run(bw_fmt, vec![res_addr, bw_addr, val_addr, fn_addr, spec_addr], Ty::Unit);
+                let way = l.load(out_res, tag);
+                let zero = l.constant(tag, 0);
+                let ok = l.emit(Inst::Cmp { op: CmpOp::Eq, ty: tag, a: way, b: zero });
+                let cont = l.label();
+                l.end(Term::Branch { cond: ok, then: cont, els: fail });
+                l.place_label(cont);
+            },
+        );
+        self.set_way(out_res, ret_ty, 0);
+        self.jump(done);
+    }
+    fn stream_to_formatter(
+        &mut self,
+        what: Node,
+        p: Place,
+        base: usize,
+        ret_ty: Tv,
+        result: Local,
+        done: Label,
+    ) {
+        let ws_of = crate::instance::std_item("Formatter::write_str").unwrap().0;
+        let write_str = self.sigs.make(Made::Copy { of: ws_of, args: vec![] });
+        let call_of = crate::instance::std_item("fmt_stream_call").unwrap().0;
+        let stream_call = self.sigs.make(Made::Copy { of: call_of, args: vec![] });
+        let tag = self.shape(ret_ty).tag;
+        let fail = self.label();
+        self.stream_pieces(
+            what,
+            base,
+            fail,
+            |l, ptr, len, fail| {
+                let f_addr = l.address(p);
+                let r = l.run(write_str, vec![f_addr, ptr, len], tag);
+                let zero = l.constant(tag, 0);
+                let ok = l.emit(Inst::Cmp { op: CmpOp::Eq, ty: tag, a: r, b: zero });
+                let cont = l.label();
+                l.end(Term::Branch { cond: ok, then: cont, els: fail });
+                l.place_label(cont);
+            },
+            |l, arg_p, method, spec_f, fail| {
+                let f_addr = l.address(p);
+                let val_addr = l.address(arg_p);
+                let fn_addr = l.emit(Inst::FnAddr(method));
+                let spec_addr = l.emit(Inst::Get(spec_f));
+                let r = l.run(stream_call, vec![f_addr, val_addr, fn_addr, spec_addr], tag);
+                let zero = l.constant(tag, 0);
+                let ok = l.emit(Inst::Cmp { op: CmpOp::Eq, ty: tag, a: r, b: zero });
+                let cont = l.label();
+                l.end(Term::Branch { cond: ok, then: cont, els: fail });
+                l.place_label(cont);
+            },
+        );
+        let zero = self.constant(Ty::Bool, 0);
+        self.emit(Inst::Set(result, zero));
+        self.jump(done);
+        self.place_label(fail);
+        let one = self.constant(Ty::Bool, 1);
+        self.emit(Inst::Set(result, one));
+        self.jump(done);
+    }
     fn ok_io_result(&mut self, t: Tv, to: To) -> Value {
         if to == To::Nowhere || self.dead { return NO_VALUE }
         let p = self.target(to, t);
@@ -283,7 +531,18 @@ impl Lower<'_, '_, '_> {
         } else {
             return None;
         };
-        if matches!(kind, FastWrite::BufWriter | FastWrite::Stdout) && !self.direct_fmt_safe(what) {
+        let safe_direct = self.direct_fmt_safe(what);
+        let can_stream = match kind {
+            FastWrite::Formatter => self.can_stream_directly(what),
+            FastWrite::BufWriter => self.can_stream_directly(what)
+                && self.tt.as_struct(t).is_some_and(|s| !s.args.is_empty())
+                && self.function_of("IoWrite", "write_all", &[t]).is_some(),
+            _ => false,
+        };
+        if matches!(kind, FastWrite::Stdout) && !safe_direct {
+            return None;
+        }
+        if matches!(kind, FastWrite::BufWriter) && !safe_direct && !can_stream {
             return None;
         }
         let mut p = self.place(place, true);
@@ -298,10 +557,11 @@ impl Lower<'_, '_, '_> {
         match kind {
             FastWrite::Formatter => {
                 // Only a formatter forwarding to an observable writer needs
-                // Arguments. Evaluate the receiver and operands once, before
+                // streaming. Evaluate the receiver and operands once, before
                 // branching, so both paths use the same borrows and temporaries.
                 let (stream, direct, done) = (self.label(), self.label(), self.label());
                 let result = self.new_local(Ty::Bool);
+                let ret_ty = self.c.ty(id);
                 let (flags, bit) = (self.word(p, 1), self.constant(Ty::Usize, 256));
                 let flags = self.plain(BinOp::And, Ty::Usize, flags, bit);
                 let cond = self.emit(Inst::Cmp { op: CmpOp::Eq, ty: Ty::Usize, a: flags, b: bit });
@@ -314,32 +574,36 @@ impl Lower<'_, '_, '_> {
                 self.emit(Inst::Set(result, v));
                 self.jump(done);
                 self.place_label(stream);
-                let args = self.c.ty(arg);
-                let packet = self.new_slot(args);
-                let text = self.new_text();
-                self.arguments(arg, what, text, base, To::Place(packet));
-                let mut recv = self.address(p);
-                for _ in 1..depth {
-                    let slot = self.new_slot(USIZE);
-                    self.store(slot, Ty::Usize, recv);
-                    recv = self.address(slot);
-                }
-                let mut list = vec![recv];
-                let ret_ty = self.c.ty(id);
-                let by_addr = by_address(&self.tt, &self.c.vars, &[header_self, args], ret_ty).unwrap_or(0);
-                if by_addr & (1 << 1) != 0 {
-                    list.push(self.address(packet));
+                if can_stream {
+                    self.stream_to_formatter(what, p, base, ret_ty, result, done);
+                    self.held.truncate(base);
                 } else {
-                    for (i, (ty, off)) in self.scalars(args).into_iter().enumerate() {
-                        list.push(self.load(Self::part(packet, off, i as u32), ty));
+                    let args = self.c.ty(arg);
+                    let packet = self.new_slot(args);
+                    let text = self.new_text();
+                    self.arguments(arg, what, text, base, To::Place(packet));
+                    let mut recv = self.address(p);
+                    for _ in 1..depth {
+                        let slot = self.new_slot(USIZE);
+                        self.store(slot, Ty::Usize, recv);
+                        recv = self.address(slot);
                     }
+                    let mut list = vec![recv];
+                    let by_addr = by_address(&self.tt, &self.c.vars, &[header_self, args], ret_ty).unwrap_or(0);
+                    if by_addr & (1 << 1) != 0 {
+                        list.push(self.address(packet));
+                    } else {
+                        for (i, (ty, off)) in self.scalars(args).into_iter().enumerate() {
+                            list.push(self.load(Self::part(packet, off, i as u32), ty));
+                        }
+                    }
+                    let tag = self.shape(ret_ty).tag;
+                    let r = self.run(callee, list, tag);
+                    let zero = self.constant(tag, 0);
+                    let v = self.emit(Inst::Cmp { op: CmpOp::Ne, ty: tag, a: r, b: zero });
+                    self.emit(Inst::Set(result, v));
+                    self.jump(done);
                 }
-                let tag = self.shape(ret_ty).tag;
-                let r = self.run(callee, list, tag);
-                let zero = self.constant(tag, 0);
-                let v = self.emit(Inst::Cmp { op: CmpOp::Ne, ty: tag, a: r, b: zero });
-                self.emit(Inst::Set(result, v));
-                self.jump(done);
                 self.place_label(done);
                 let v = self.emit(Inst::Get(result));
                 Some(self.formatted(v, ret_ty, to))
@@ -368,48 +632,102 @@ impl Lower<'_, '_, '_> {
             }
             FastWrite::BufWriter => {
                 let p = self.in_memory(p, t);
-                let (cap_place, _) = self.field(p, t, 2);
-                let (pending, _) = self.field(p, t, 3);
-                let old_len = self.word(pending, 2);
-                let old_len = self.keep_as(old_len, Ty::Usize);
-                self.write_pieces(what, pending, base, None);
-                let new_len = self.word(pending, 2);
-                let cap = self.load(cap_place, Ty::Usize);
-                let fits = self.emit(Inst::Cmp { op: CmpOp::Le, ty: Ty::Usize, a: new_len, b: cap });
-                let (ok, overflow, done) = (self.label(), self.label(), self.label());
                 let ret_ty = self.c.ty(id);
                 let dst = if to == To::Nowhere { Place::Zero } else { let d = self.target(to, ret_ty); self.stable(d, CF) };
                 let res = if to == To::Nowhere { Place::Zero } else if matches!(dst, Place::Locals(_)) { self.new_slot(ret_ty) } else { dst };
-                self.end(Term::Branch { cond: fits, then: ok, els: overflow });
-                self.place_label(ok);
-                if to != To::Nowhere { self.set_way(res, ret_ty, 0); }
-                self.jump(done);
-                self.place_label(overflow);
-                let old = self.take(old_len);
-                self.set_word(pending, 2, old);
-                let args_ty = self.c.ty(arg);
-                let packet = self.new_slot(args_ty);
-                let text = self.new_text();
-                self.arguments(arg, what, text, base, To::Place(packet));
-                let out_res = if to == To::Nowhere { self.new_slot(ret_ty) } else { res };
-                let mut recv = self.address(p);
-                for _ in 1..depth {
-                    let slot = self.new_slot(USIZE);
-                    self.store(slot, Ty::Usize, recv);
-                    recv = self.address(slot);
-                }
-                let mut list = vec![self.address(out_res), recv];
-                let by_addr = by_address(&self.tt, &self.c.vars, &[header_self, args_ty], ret_ty).unwrap_or(0);
-                if by_addr & (1 << 1) != 0 {
-                    list.push(self.address(packet));
-                } else {
-                    for (i, (ty, off)) in self.scalars(args_ty).into_iter().enumerate() {
-                        list.push(self.load(Self::part(packet, off, i as u32), ty));
+                let done = self.label();
+                if !safe_direct {
+                    // Custom Display/Debug: stream directly through BufWriter::write_all
+                    // and bufwriter_fmt without heap-allocating Arguments.
+                    let out_res = if to == To::Nowhere { self.new_slot(ret_ty) } else { res };
+                    let stream_end = if to == To::Nowhere { self.label() } else { done };
+                    self.stream_to_bufwriter(what, p, t, base, out_res, ret_ty, stream_end);
+                    self.held.truncate(base);
+                    if to == To::Nowhere {
+                        self.place_label(stream_end);
+                        self.drop_value(out_res, ret_ty);
+                        self.jump(done);
                     }
+                    self.place_label(done);
+                    if to != To::Nowhere {
+                        if res != dst { self.copy(res, dst, ret_ty) }
+                        self.landed(dst, ret_ty, to);
+                    }
+                    return Some(NO_VALUE);
                 }
-                self.run(callee, list, Ty::Unit);
-                if to == To::Nowhere { self.drop_value(out_res, ret_ty); }
-                self.jump(done);
+                let (cap_place, _) = self.field(p, t, 2);
+                let (pending, _) = self.field(p, t, 3);
+                let old_len = self.word(pending, 2);
+                let cap = self.load(cap_place, Ty::Usize);
+                let avail = self.plain(BinOp::Sub, Ty::Usize, cap, old_len);
+                let (fast, overflow) = (self.label(), self.label());
+                if let Some(bound) = self.fmt_stack_bound(what) {
+                    // Guaranteed upper bound: check before formatting so overflowing
+                    // writes never format twice or touch `pending`.
+                    let need = self.constant(Ty::Usize, bound as u64);
+                    let fits = self.emit(Inst::Cmp { op: CmpOp::Gt, ty: Ty::Usize, a: avail, b: need });
+                    self.end(Term::Branch { cond: fits, then: fast, els: overflow });
+                    self.place_label(fast);
+                    self.write_pieces(what, pending, base, None);
+                    if to != To::Nowhere { self.set_way(res, ret_ty, 0); }
+                    self.jump(done);
+                } else {
+                    let old_len = self.keep_as(old_len, Ty::Usize);
+                    let min_len = self.fmt_min_len(what);
+                    let need = self.constant(Ty::Usize, min_len as u64);
+                    let may_fit = self.emit(Inst::Cmp { op: CmpOp::Gt, ty: Ty::Usize, a: avail, b: need });
+                    let (ok, rollback) = (self.label(), self.label());
+                    self.end(Term::Branch { cond: may_fit, then: fast, els: overflow });
+                    self.place_label(fast);
+                    self.write_pieces(what, pending, base, None);
+                    let new_len = self.word(pending, 2);
+                    let cap = self.load(cap_place, Ty::Usize);
+                    // A piece that fills the empty buffer goes on at once in Rust, so a full one is left to the slow way.
+                    let fits = self.emit(Inst::Cmp { op: CmpOp::Lt, ty: Ty::Usize, a: new_len, b: cap });
+                    self.end(Term::Branch { cond: fits, then: ok, els: rollback });
+                    self.place_label(ok);
+                    if to != To::Nowhere { self.set_way(res, ret_ty, 0); }
+                    self.jump(done);
+                    self.place_label(rollback);
+                    let old = self.take(old_len);
+                    self.set_word(pending, 2, old);
+                    self.jump(overflow);
+                }
+                self.place_label(overflow);
+                let out_res = if to == To::Nowhere { self.new_slot(ret_ty) } else { res };
+                if can_stream {
+                    let stream_end = if to == To::Nowhere { self.label() } else { done };
+                    self.stream_to_bufwriter(what, p, t, base, out_res, ret_ty, stream_end);
+                    self.held.truncate(base);
+                    if to == To::Nowhere {
+                        self.place_label(stream_end);
+                        self.drop_value(out_res, ret_ty);
+                        self.jump(done);
+                    }
+                } else {
+                    let args_ty = self.c.ty(arg);
+                    let packet = self.new_slot(args_ty);
+                    let text = self.new_text();
+                    self.arguments(arg, what, text, base, To::Place(packet));
+                    let mut recv = self.address(p);
+                    for _ in 1..depth {
+                        let slot = self.new_slot(USIZE);
+                        self.store(slot, Ty::Usize, recv);
+                        recv = self.address(slot);
+                    }
+                    let mut list = vec![self.address(out_res), recv];
+                    let by_addr = by_address(&self.tt, &self.c.vars, &[header_self, args_ty], ret_ty).unwrap_or(0);
+                    if by_addr & (1 << 1) != 0 {
+                        list.push(self.address(packet));
+                    } else {
+                        for (i, (ty, off)) in self.scalars(args_ty).into_iter().enumerate() {
+                            list.push(self.load(Self::part(packet, off, i as u32), ty));
+                        }
+                    }
+                    self.run(callee, list, Ty::Unit);
+                    if to == To::Nowhere { self.drop_value(out_res, ret_ty); }
+                    self.jump(done);
+                }
                 self.place_label(done);
                 if to != To::Nowhere {
                     if res != dst { self.copy(res, dst, ret_ty) }

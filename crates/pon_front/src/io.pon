@@ -222,13 +222,58 @@ pub trait Read {
     }
     fn read_to_end(&mut self, buf: &mut Vec<u8>) -> IoResult<usize> {
         let start = buf.len();
-        let mut block = [0u8; 8192];
+        let start_cap = load_usize(address(buf) + 8);
+        let mut cap = start_cap;
+        let mut ptr = load_usize(address(buf));
+        let mut init = start;
+        let mut probe = [0u8; 32];
         loop {
-            if buf.len() == load_usize(address(buf) + 8) { buf.reserve(32); }
-            let want = (load_usize(address(buf) + 8) - buf.len()).min(8192);
-            match self.read(&mut block[..want]) {
-                Ok(0) => return Ok(buf.len() - start),
-                Ok(n) => buf.extend_from_slice(&block[..io_count(n, want)]),
+            let len = buf.len();
+            let spare = cap - len;
+            if spare < 32 && cap == start_cap {
+                match self.read(&mut probe) {
+                    Ok(0) => return Ok(len - start),
+                    Ok(n) => {
+                        let n = io_count(n, 32);
+                        if n > spare {
+                            let need = len + n + 32;
+                            cap = cap.saturating_mul(2).max(need);
+                        }
+                        buf.extend_from_slice(&probe[..n]);
+                        let new_ptr = load_usize(address(buf));
+                        if new_ptr != ptr { ptr = new_ptr; init = buf.len(); }
+                        else if buf.len() > init { init = buf.len(); }
+                        continue;
+                    }
+                    Err(e) => if e.kind() != ErrorKind::Interrupted { return Err(e); } else { continue; }
+                }
+            }
+            let spare = if spare < 32 {
+                let need = len + 32;
+                cap = cap.saturating_mul(2).max(need);
+                cap - len
+            } else {
+                spare
+            };
+            let actual = load_usize(address(buf) + 8);
+            if actual < cap {
+                buf.reserve(cap - len);
+                ptr = load_usize(address(buf));
+                init = len;
+            }
+            let end = len + spare;
+            if init < end {
+                let mut i = init;
+                while i < end { store_u8(ptr + i, 0); i += 1; }
+                init = end;
+            }
+            let dst: &mut [u8] = refer(ptr + len, spare);
+            match self.read(dst) {
+                Ok(0) => return Ok(len - start),
+                Ok(n) => {
+                    let n = io_count(n, spare);
+                    store_usize(address(buf) + 16, len + n);
+                }
                 Err(e) => if e.kind() != ErrorKind::Interrupted { return Err(e); }
             }
         }
@@ -261,6 +306,18 @@ impl Read for &[u8] {
         let n = copy_input(*self, buf);
         *self = &self[n..];
         Ok(())
+    }
+    fn read_to_end(&mut self, buf: &mut Vec<u8>) -> IoResult<usize> {
+        let n = self.len();
+        buf.extend_from_slice(*self);
+        *self = &self[n..];
+        Ok(n)
+    }
+    // As in Rust, nothing counts as read if it is no text.
+    fn read_to_string(&mut self, buf: &mut String) -> IoResult<usize> {
+        let n = append_utf8(buf, *self, Ok(self.len()))?;
+        *self = &self[n..];
+        Ok(n)
     }
 }
 impl<R: Read + ?Sized> Read for &mut R {
@@ -469,6 +526,19 @@ impl<T: AsRef<[u8]>> Read for Cursor<T> {
         if available < buf.len() { self.pos = self.inner.as_ref().len() as u64; return Err(short_read()); }
         self.read(buf)?;
         Ok(())
+    }
+    fn read_to_end(&mut self, buf: &mut Vec<u8>) -> IoResult<usize> {
+        let src = self.fill_buf()?;
+        let n = src.len();
+        buf.extend_from_slice(src);
+        self.pos = self.pos.wrapping_add(n as u64);
+        Ok(n)
+    }
+    fn read_to_string(&mut self, buf: &mut String) -> IoResult<usize> {
+        let src = self.fill_buf()?;
+        let n = append_utf8(buf, src, Ok(src.len()))?;
+        self.pos = self.pos.wrapping_add(n as u64);
+        Ok(n)
     }
 }
 fn cursor_write(bytes: &mut Vec<u8>, pos: &mut u64, buf: &[u8]) -> IoResult<usize> {
@@ -732,6 +802,21 @@ impl<W: IoWrite + ?Sized> FmtWrite for IoFormat<'_, W> {
             Ok(()) => Ok(()),
             Err(e) => { self.error = Some(e); Err(FmtError) }
         }
+    }
+}
+fn bufwriter_fmt<W: IoWrite>(bw: &mut BufWriter<W>, val: usize, method: usize, spec: usize) -> IoResult<()> {
+    let mut adapter = IoFormat { writer: bw, error: None };
+    let mut buf = FormatBuffer { text: String::new(), sink: &mut adapter };
+    let s: &Formatter<'_> = refer(spec);
+    let mut f = Formatter { out: address(&mut buf), flags: s.flags | 256,
+        fill: s.fill, wide: s.wide, exact: s.exact, of: [] };
+    let call: fn(usize, &mut Formatter<'_>) -> FmtResult = read(address(&method));
+    let r = call(val, &mut f);
+    let d = buf.drain();
+    if d.is_ok() && r.is_ok() { return Ok(()); }
+    match adapter.error {
+        Some(err) => Err(err),
+        None => panic!("a formatting trait implementation returned an error when the underlying stream did not")
     }
 }
 

@@ -155,6 +155,60 @@ fn only_what_changed_is_compiled_again() {
     assert_eq!(e.pon("run a.pon").out, "hello\n");
 }
 
+/// Constants of constants, of traits, through names, in lengths, patterns and statics.
+const CONSTANTS: &str = "\
+mod low { pub const BASE: i32 = 3; pub const fn twice(a: i32) -> i32 { a * 2 } }
+use low::BASE as FIRST;
+const A: i32 = FIRST + 1;
+const B: i32 = low::twice(A) + 1;
+const C: i32 = B * 10;
+const LEN: usize = 2 + B as usize;
+struct Pair { a: i32, b: i32 }
+const P: Pair = Pair { a: C, b: A };
+const LIST: [i32; 3] = [P.a, P.b, 7];
+const SUM: i32 = { let mut i = 0; let mut s = 0; while i < 3 { s += LIST[i]; i += 1 } s };
+trait Has { const N: i32; const M: i32 = Self::N + SUM; }
+struct S;
+impl Has for S { const N: i32 = B; }
+impl S { const OWN: i32 = <S as Has>::M + 1; }
+static TEXTS: [&str; 2] = [\"x\", NAME];
+const NAME: &str = \"first\";
+fn one() -> i32 { C + SUM }
+fn two() -> i32 { SUM + C }
+fn three() -> usize { let a = [0u8; LEN]; a.len() }
+fn four() -> i32 { S::OWN }
+fn five() -> i32 { let r: &'static [i32; 3] = &LIST; r[0] + r[1] }
+fn six(x: i32) -> i32 { match x { A => 1, B => 2, _ => 3 } }
+fn main() { println!(\"{} {} {} {} {} {} {}\", one(), two(), three(), four(), five(), six(4), TEXTS[1]); }
+";
+
+#[test]
+fn a_changed_constant_reaches_all_that_use_it() {
+    let e = Env::new();
+    let run = |src: &str| {
+        e.write("a.pon", src);
+        let r = e.pon("run a.pon");
+        assert_eq!((r.code, r.out, r.err), { let r = e.pon("run a.pon --no-daemon"); (r.code, r.out, r.err) }, "{src}");
+        e.pon("run a.pon").out
+    };
+    let first = run(CONSTANTS);
+    assert_eq!(first, "191 191 11 111 94 1 first\n");
+    for (old, new, out) in [
+        ("BASE: i32 = 3", "BASE: i32 = 4", "232 232 13 134 115 3 first\n"),
+        ("a * 2", "a * 3", "271 271 15 155 134 1 first\n"),
+        ("a: C, b: A", "a: A, b: C", "191 191 11 111 94 1 first\n"),
+        ("i < 3", "i < 2", "184 184 11 104 94 1 first\n"),
+        ("for S { const N: i32 = B", "for S { const N: i32 = C", "191 191 11 192 94 1 first\n"),
+        ("use low::BASE as FIRST", "const FIRST: i32 = 9", "437 437 23 249 220 3 first\n"),
+        ("\"first\"", "\"second\"", "191 191 11 111 94 1 second\n"),
+        ("B * 10", "B / 0", ""),
+        ("A: i32 = FIRST + 1", "A: i32 = B", ""),
+    ] {
+        assert_eq!(run(&CONSTANTS.replacen(old, new, 1)), out, "{old} -> {new}");
+        assert_eq!(run(CONSTANTS), first, "{new} -> {old}");
+    }
+}
+
 const ACCOUNTS: &str = "\
 const LIMIT: i64 = 500;
 
@@ -2394,6 +2448,7 @@ fn generic_cases<T>(v: &[T], k: usize, zero: i32, max_i: i32) {
 }
 
 fn gclamp<T: Ord>(x: T, a: T, b: T) -> T { x.clamp(a, b) }
+fn run_fn<F: Fn(&Grid, (usize, usize)) -> &i32>(f: F, g: &Grid) -> i32 { *f(g, (9, 0)) }
 #[derive(Clone)] struct OptCell { r: Option<RefCell<i32>> }
 #[derive(Clone)] struct VecCell { r: Vec<RefCell<i32>> }
 #[derive(Clone)] struct TupCell { r: (RefCell<i32>,) }
@@ -2444,6 +2499,9 @@ fn main() {
         49 => { let a = VecCell { r: vec![RefCell::new(1)] }; let _g = a.r[0].borrow_mut(); let _ = a.clone(); }
         50 => { let a = TupCell { r: (RefCell::new(1),) }; let _g = a.r.0.borrow_mut(); let _ = a.clone(); }
         51 => { let a = ArrCell { r: [RefCell::new(1)] }; let _g = a.r[0].borrow_mut(); let _ = a.clone(); }
+        52 => { let f = <Grid as Index<(usize, usize)>>::index; let _ = f(&grid, (9, 0)); }
+        53 => { let f = Option::unwrap; let _ = f(None::<i32>); }
+        54 => { let _ = run_fn(<Grid as Index<(usize, usize)>>::index, &grid); }
         _ => {}
     }
 }
@@ -2469,7 +2527,7 @@ fn main() {
         assert!(build.status.success(), "{build:?}");
         let pb = e.pon(pflags);
         assert_eq!(pb.code, Some(0), "{pb:?}");
-        for k in 0..52 {
+        for k in 0..55 {
             let ro = Command::new(e.path(rbin)).arg(k.to_string()).output().unwrap();
             let po = Command::new(e.path(pbin)).arg(k.to_string()).output().unwrap();
             assert_eq!(po.status.code(), ro.status.code(), "k={k} release={release}");

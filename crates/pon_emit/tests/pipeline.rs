@@ -144,8 +144,9 @@ fn packets_and_tails() {
             }}"));
         }
     }
-    for ty in ["i32", "u32"] {
-        let mut exprs = vec![("s.min(a[i])".into(), ty), ("s.max(a[i])".into(), ty), ("s + a[i]".into(), ty)];
+    for ty in ["i32", "u32", "i64", "u64"] {
+        let mut exprs = vec![("s + a[i]".into(), ty)];
+        if matches!(ty, "i32" | "u32") { exprs.extend([("s.min(a[i])".into(), ty), ("s.max(a[i])".into(), ty)]) }
         if ty == "u32" { exprs.push(("s + a[i] as u64".into(), "u64")) }
         for op in ["==", "!=", "<", ">", "<=", ">="] { exprs.push((format!("s + (a[i] {op} x) as usize"), "usize")) }
         for (expr, out) in exprs {

@@ -398,6 +398,17 @@ fn fmt_render(mut out: &mut dyn FmtWrite, args: Arguments<'_>) -> FmtResult {
     }
     if args.failed { Err(FmtError) } else { Ok(()) }
 }
+fn fmt_stream_call(outer: &mut Formatter<'_>, val: usize, method: usize, spec: usize) -> FmtResult {
+    let buf: &mut FormatBuffer<'_> = refer(outer.out);
+    buf.drain()?;
+    let s: &Formatter<'_> = refer(spec);
+    let mut f = Formatter { out: outer.out, flags: s.flags | 256,
+        fill: s.fill, wide: s.wide, exact: s.exact, of: [] };
+    let call: fn(usize, &mut Formatter<'_>) -> FmtResult = read(address(&method));
+    let r = call(val, &mut f);
+    buf.drain()?;
+    r
+}
 pub trait FmtWrite {
     fn write_str(&mut self, s: &str) -> FmtResult;
     fn write_char(&mut self, c: char) -> FmtResult { self.write_str(&c.to_string()) }
@@ -1381,7 +1392,7 @@ fn flatten_hint(outer: (usize, Option<usize>), front: (usize, Option<usize>), ba
     (low, high)
 }
 pub struct FlatMap<I, U: IntoIterator, F> { of: Option<I>, f: F, front: Option<U::IntoIter>, back: Option<U::IntoIter> }
-impl<I: Clone, U: IntoIterator, F: Clone> Clone for FlatMap<I, U, F> where U::IntoIter: Clone { fn clone(&self) -> Self { FlatMap { of: self.of.clone(), f: self.f.clone(), front: self.front.clone(), back: self.back.clone() } } }
+impl<I: Clone, U: Clone + IntoIterator, F: Clone> Clone for FlatMap<I, U, F> where U::IntoIter: Clone { fn clone(&self) -> Self { FlatMap { of: self.of.clone(), f: self.f.clone(), front: self.front.clone(), back: self.back.clone() } } }
 impl<I: Iterator, U: IntoIterator, F: FnMut(I::Item) -> U> Iterator for FlatMap<I, U, F> {
     type Item = U::Item;
     fn next(&mut self) -> Option<U::Item> {
@@ -1977,6 +1988,7 @@ impl<'a, T> DoubleEndedIterator for RChunks<'a, T> {
 }
 impl<T> ExactSizeIterator for RChunks<'_, T> {}
 pub struct ChunkBy<'a, T, P> { of: &'a [T], same: P }
+impl<T, P: Clone> Clone for ChunkBy<'_, T, P> { fn clone(&self) -> Self { ChunkBy { of: self.of, same: self.same.clone() } } }
 impl<'a, T, P: FnMut(&T, &T) -> bool> Iterator for ChunkBy<'a, T, P> {
     type Item = &'a [T];
     fn next(&mut self) -> Option<&'a [T]> {
@@ -2151,7 +2163,8 @@ fn merge_sort<T, F: FnMut(&T, &T) -> bool>(v: &mut [T], mut less: F) {
     }
     if n <= 16 { return small_sort::<T, F>(base, n, &mut less) }
     let more = lib::fresh(n * size);
-    split_sort::<T, F>(base, more, n, 2 * n.ilog2(), &mut less);
+    // To split, elements are compared with a copy of one of them: what `less` changes in it would be lost.
+    split_sort::<T, F>(base, more, n, if kind_of::<T>() & 32 != 0 { 0 } else { 2 * n.ilog2() }, &mut less);
     free(more);
 }
 /// Insertion sort. By itself, so that `x`, which may be large, is not in every frame of `split_sort`.

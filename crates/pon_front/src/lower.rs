@@ -37,7 +37,7 @@ use choose::Goal;
 use object::Holds;
 pub use object::through_table;
 use own::{Owned, What};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
 use text::{How, Shown};
@@ -321,7 +321,7 @@ fn closure(p: &mut Parser, c: &mut Checked, tt: &mut Types, k: usize, at: (u32, 
     let (strs, callees) = (p.strs.clone(), std::mem::take(&mut c.callees));
     let sigs = tt.sigs;
     let mut l = Lower::new(p, c, tt, at);
-    l.fixed_pos = if l.sigs.check_only { Some(Pos::default()) } else if l.tt.frame.std || named { Some(Pos::LIBRARY) } else { None };
+    l.fixed_pos = if l.sigs.check_only { Some(Pos::default()) } else if named { Some(Pos::CALLER) } else if l.tt.frame.std { Some(Pos::LIBRARY) } else { None };
     let (count, promises, from) = l.enter(&params, ret, whole);
     for (i, d) in keeps.iter().map(|k| k.decl).enumerate() {
         let (from, t) = l.field(from, t, i as u32);
@@ -469,7 +469,7 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
         let info = self.c.decls[d as usize];
         let home = self.homes[d as usize];
         // Move one that needs an address to where it has one.
-        if info.mem && let from @ Place::Locals(_) = self.own_place(home, t) {
+        if (info.mem || t >= STRUCT && self.tt.holds_cell(&self.c.vars, t)) && let from @ Place::Locals(_) = self.own_place(home, t) {
             self.homes[d as usize] = self.new_slot(t);
             self.copy(from, self.homes[d as usize], t);
         }
@@ -494,7 +494,7 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
             })
         };
         Lower {
-            ascii: fixed_pos.is_none() && p.lx.src.is_ascii() && !p.lx.src.contains(&b'\t'), assume: if c.passes_mut { ASG } else { 0 },
+            ascii: fixed_pos.is_none() && p.lx.src.is_ascii() && !p.lx.src.contains(&b'\t'), assume: if c.passes_mut { ASG } else { 0 } | if c.vars.3.get() { CF } else { 0 },
             fixed_pos, clone_pos: None,
             homes: List::filled(Place::Zero, c.decls.len()),
             insts: List::with_room(n + n / 4 + 4),
@@ -807,8 +807,8 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
                 let ty = self.scalar(id);
                 self.emit(Inst::Const { ty, bits: n.a as u64 | (n.b as u64) << 32 })
             }
+            K::Deref if to == To::Nowhere => { self.discarded_deref(id, n); NO_VALUE }
             K::Path | K::Field | K::Index | K::Deref => {
-                if to == To::Nowhere && n.kind == K::Deref { self.keep_borrowed(n); }
                 let from = self.place(id, false);
                 let t = self.ty(id);
                 if to == To::Nowhere { return NO_VALUE }
@@ -816,11 +816,7 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
                 self.load(from, machine(t))
             }
             K::Unit | K::Err | K::Done | K::Let | K::Long | K::Range => NO_VALUE,
-            K::Ref if to == To::Nowhere && n.op & LASTS != 0 => {
-                self.keep_borrowed(n);
-                if self.is_wide(self.c.ty(id)) { self.view(id); } else { self.place(id, false); }
-                NO_VALUE
-            }
+            K::Ref if to == To::Nowhere && n.op & LASTS != 0 => { self.discarded_ref(id, n); NO_VALUE }
             // Where a value is wanted, what it refers to is copied, as for `&n` in arithmetic.
             K::Ref if self.c.ty(id) != REF_STR => return self.expr(n.a, to),
             // Only a statement, since `reference` has seen to all others.
@@ -1022,6 +1018,27 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
         self.call_with(callee, (types, ret, u8::MAX), Some((n.a, owned)), n, to)
     }
 
+    #[cold]
+    #[inline(never)]
+    fn discarded_deref(&mut self, id: u32, n: Node) {
+        self.keep_borrowed(n);
+        self.place(id, false);
+    }
+    #[cold]
+    #[inline(never)]
+    fn discarded_ref(&mut self, id: u32, n: Node) {
+        self.keep_borrowed(n);
+        if self.is_wide(self.c.ty(id)) { self.view(id); } else { self.place(id, false); }
+    }
+    #[cold]
+    #[inline(never)]
+    fn wild_let(&mut self, n: Node, temps: usize) {
+        if n.b != NONE { self.expr(n.b, To::Nowhere); }
+        self.unwind(temps);
+        if n.flags & SEMI == 0 {
+            for o in &mut self.drops[temps..] { o.lasts = false }
+        }
+    }
     /// If this is a `&` whose temporary value lasts as long as a variable, say so.
     fn keep_borrowed(&mut self, mut n: Node) {
         while n.kind == K::Deref { n = self.p.nodes[n.a as usize] }
@@ -1118,7 +1135,8 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
         if is_single(t) && !mem { return if t == UNIT { Place::Zero } else { Place::Locals(self.new_local(machine(t)).0) } }
         match self.layout(t).scalars {
             0 => Place::Zero,
-            n if n <= SHORT && !mem && !(n > BY_SCALARS && self.is_loose(t)) => self.new_locals(t),
+            // What changes behind a `&` is lent by its address, never as a copy.
+            n if n <= SHORT && !mem && !(n > BY_SCALARS && self.is_loose(t)) && !self.tt.holds_cell(&self.c.vars, t) => self.new_locals(t),
             _ => self.new_slot(t),
         }
     }
@@ -1141,7 +1159,9 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
                 if self.is_wide(t) { self.new_local(Ty::Usize); }
                 p
             }
-            _ => self.new_place(t, false),
+            // It comes in registers. `settle_in` moves it if it needs an address.
+            _ if self.layout(t).scalars == 0 => Place::Zero,
+            _ => self.new_locals(t),
         }
     }
 
@@ -1582,6 +1602,7 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
             // Copy the first element to the others.
             let first = Self::element(p, e, 0);
             self.expr_into(id, first, elem);
+            if e.size == 0 { return }
             if d.len * e.scalars <= SHORT {
                 for i in 1..d.len { self.copy(first, Self::element(p, e, i), elem) }
             } else {
@@ -1859,7 +1880,8 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
             args[i] = match types[i] {
                 t if i == 0 && t < DEF && this.is_some_and(|t| !t.1) => {
                     let at = self.place(id, false);
-                    Arg::Scalars(Gift { at: self.stable(at, later[i]), t, forget: false, flight: false })
+                    let at = self.stable(at, later[i]);
+                    if whole & 1 != 0 { Arg::Address(self.in_memory(at, t)) } else { Arg::Scalars(Gift { at, t, forget: false, flight: false }) }
                 }
                 UNIT => { self.expr(id, To::Nowhere); Arg::None }
                 t if is_single(t) => Arg::Scalar(self.hold(id, later[i])),
@@ -1926,6 +1948,7 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
 
     pub(super) fn tracks_call(&self, callee: SymId) -> bool {
         tracks_sym(self.sigs, callee)
+            || self.c.inner.iter().any(|i| i.named && self.tt.as_struct(i.ty).is_some_and(|s| s.sym == callee))
     }
 
     /// The types of the parameters and the result of a function that is called, which the checker has
@@ -2010,14 +2033,13 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
                 self.unwind(temps);
                 continue;
             }
-            if n.kind != K::Let || n.flags & WILD != 0 {
-                if n.kind != K::Let || n.b != NONE {
-                    self.expr(if n.kind == K::Let { n.b } else { s }, To::Nowhere);
-                }
+            if n.kind != K::Let {
+                self.expr(s, To::Nowhere);
                 self.unwind(temps);
-                if n.kind == K::Let && n.flags & SEMI == 0 {
-                    for o in &mut self.drops[temps..] { o.lasts = false }
-                }
+                continue;
+            }
+            if n.flags & WILD != 0 {
+                self.wild_let(n, temps);
                 continue;
             }
             let t = self.c.vars.settle(self.c.decls[n.c as usize].ty);

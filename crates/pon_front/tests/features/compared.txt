@@ -156,3 +156,12 @@ ok | fn f(a: &Vec<&i32>, b: &Vec<&i32>) { println!("{:?}", b.lt(a)); } fn main()
 ok | fn f(a: &&Vec<&i32>, b: &&Vec<&i32>) { println!("{:?}", b.lt(a)); } fn main() { let a = vec![&1]; f(&&a, &&a); }
 ok | fn f(a: &Vec<&i32>, b: &Vec<&i32>) { println!("{:?}", b.cmp(a)); } fn main() { let a = vec![&1]; f(&a, &a); }
 ok | fn f(a: &&Vec<&i32>, b: &&Vec<&i32>) { println!("{:?}", b.cmp(a)); } fn main() { let a = vec![&1]; f(&&a, &&a); }
+ok | fn main() { let (x, y) = (1.0, 2.0); let a = [1, 2, 3]; let v = vec![1.5, 2.5]; println!("{:?} {:?} {:?}", (x, y).partial_cmp(&(y, x)), a.partial_cmp(&[1, 2, 4]), v.partial_cmp(&vec![1.5])); println!("{:?} {}", Some(1.5).partial_cmp(&Some(2.5)), (1, 2.0).lt(&(1, 3.0))); let known: f64 = x; println!("{:?} {:?}", Some(known).partial_cmp(&None), Vec::new().partial_cmp(&vec![known])); }
+// Ordering &str with references that deref-coerce to &str (&String, &Cow, &Box<str>, &Rc<str>)
+ok | use std::rc::Rc; fn main() { let mut s = String::from("b"); let sr: &String = &s; let cb = String::from_utf8_lossy(b"b"); let co = String::from_utf8_lossy(b"b\xff"); let bx: Box<str> = "b".into(); let rc: Rc<str> = Rc::from("b"); println!("{} {} {} {}", "a" < &s, "b" <= &s, "c" > &s, "b" >= &s); println!("{} {} {}", "a" < &sr, "a" < &mut s, "a" < { &cb }); println!("{} {} {} {}", "a" < &cb, "a" < &co, "a" < &bx, "a" < &rc); println!("{} {}", "c" < &co, "b" < &cb); }
+type-mismatch | fn main() { let s = String::from("b"); println!("{}", &s < "a"); }
+type-mismatch | fn main() { let c = String::from_utf8_lossy(b"b"); println!("{}", &c < "a"); }
+type-mismatch | fn main() { let s = String::from("b"); println!("{}", "a" < s); }
+type-mismatch | fn main() { let c = String::from_utf8_lossy(b"b"); println!("{}", "a" < c); }
+type-mismatch | fn main() { let s = String::from("b"); println!("{}", &"a" < &s); }
+type-mismatch | fn main() { let c = String::from_utf8_lossy(b"b"); println!("{}", &"a" < &c); }
