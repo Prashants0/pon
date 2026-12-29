@@ -114,7 +114,7 @@ pub struct TraitSig {
 }
 /// `type Name: Bounds;` in a trait.
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
-pub struct AssocSig { pub name: Box<str>, pub bounds: Vec<TraitRef>, /** It may have no size. */ pub loose: bool }
+pub struct AssocSig { pub name: Box<str>, pub bounds: Vec<TraitRef>, /** It may have no size. */ pub loose: bool, /** It lasts as long as these. */ pub lives: Vec<Lt> }
 /// A function in a trait. `default`: it has a body, and is an item of its own too.
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
 pub struct MethodSig { pub name: Box<str>, pub sig: FnSig, pub default: bool }
@@ -254,8 +254,9 @@ impl Item {
     }
 }
 
+/// Is it known that who has a value of this type knows one of those in `out`?
 fn collect_user_types(sigs: &Sigs, ty: &Type, depth: u8, out: &mut Vec<SymId>) -> bool {
-    let mut any_user = false;
+    let (mut any_user, mut lost) = (false, false);
     ty.walk(&mut |t| {
         let name = match t {
             Type::Named(n) => Some(&**n),
@@ -275,6 +276,7 @@ fn collect_user_types(sigs: &Sigs, ty: &Type, depth: u8, out: &mut Vec<SymId>) -
                         out.push(s);
                         any_user = true;
                     }
+                    Sig::Alias(_) => lost = true,
                     _ => {}
                 }
             }
@@ -283,7 +285,7 @@ fn collect_user_types(sigs: &Sigs, ty: &Type, depth: u8, out: &mut Vec<SymId>) -
             any_user = true;
         }
     });
-    any_user
+    any_user && !lost
 }
 
 /// The type whose `impl` block an item stands in, the trait, or `<Type as Trait>`. Or else "".
@@ -301,10 +303,12 @@ pub struct Sigs {
     slots: Vec<u32>,
     /// How many constants outside `impl` there are.
     consts: u32,
+    /// Structs whose name is also a value, as that of `struct A;` or `struct A(i32);`.
+    values: u32,
     /// How many of the items are traits or `impl Trait for Type`.
     impls: u32,
     /// How many of them `use` brings in.
-    uses: u32,
+    imports: Vec<SymId>,
     /// These are the library's own, whose functions may use memory directly.
     library: bool,
     made: std::sync::Mutex<instance::Table>,
@@ -352,7 +356,7 @@ impl Sigs {
         s
     }
     /// An empty table in which the numbers start at 0.
-    fn for_library() -> Self { Sigs { origins: None, syms: vec![], text: String::new(), slots: vec![], consts: 0, impls: 0, uses: 0, library: true, modules: None, made: Default::default(), known_impls: Default::default(), known_impls_without: Default::default(), for_tests: 0 } }
+    fn for_library() -> Self { Sigs { origins: None, syms: vec![], text: String::new(), slots: vec![], consts: 0, values: 0, impls: 0, imports: vec![], library: true, modules: None, made: Default::default(), known_impls: Default::default(), known_impls_without: Default::default(), for_tests: 0 } }
 
     /// Id for `name`, allocated on first use.
     pub fn intern(&mut self, name: &str) -> SymId {
@@ -397,12 +401,19 @@ impl Sigs {
         let s = &mut self.syms[sym.0 as usize];
         self.impls -= matches!(s.sig, Some(Sig::Impl(_) | Sig::Trait(_))) as u32;
         self.impls += matches!(sig, Some(Sig::Impl(_) | Sig::Trait(_))) as u32;
-        self.uses -= matches!(s.sig, Some(Sig::Use(_))) as u32;
-        self.uses += matches!(sig, Some(Sig::Use(_))) as u32;
+        // Keep import lookup in symbol order when the daemon replaces an item.
+        let import = matches!(sig, Some(Sig::Use(_)));
+        if import != matches!(s.sig, Some(Sig::Use(_))) {
+            let i = self.imports.partition_point(|id| id.0 < sym.0);
+            if import { self.imports.insert(i, sym) } else { self.imports.remove(i); }
+        }
         if matches!(sig, Some(Sig::Modules(_))) { self.modules = Some(sym) } else if self.modules == Some(sym) { self.modules = None }
         if plain {
             self.consts -= matches!(s.sig, Some(Sig::Const(_))) as u32;
             self.consts += matches!(sig, Some(Sig::Const(_))) as u32;
+            let is_value = |s: &Option<Sig>| matches!(s, Some(Sig::Struct(s)) if s.variants.is_none() && s.form != Form::Named);
+            self.values -= is_value(&s.sig) as u32;
+            self.values += is_value(&sig) as u32;
         }
         self.for_tests -= (s.testing && matches!(s.sig, Some(Sig::Impl(_) | Sig::Trait(_)))) as u32;
         self.for_tests += (s.testing && matches!(sig, Some(Sig::Impl(_) | Sig::Trait(_)))) as u32;
@@ -436,6 +447,9 @@ impl Sigs {
     }
     /// Does what a function without `#[cfg(test)]` can use depend on whether it is a test?
     pub(crate) fn sees_tests(&self, sym: SymId) -> bool { self.for_tests == 0 || is_std(sym) || self.syms.get(sym.0 as usize).is_none_or(|s| s.testing) }
+    /// Is it there only for tests?
+    pub(crate) fn is_testing(&self, sym: SymId) -> bool { !is_std(sym) && self.syms.get(sym.0 as usize).is_some_and(|s| s.testing) }
+    fn is_inner(&self, sym: SymId) -> bool { !is_std(sym) && self.syms.get(sym.0 as usize).is_some_and(|s| s.inner) }
     /// Must its users be asked whether they may use it? See `Item::unknown_to` and `Item::tests_only`.
     pub(crate) fn is_limited(&self, sym: SymId) -> bool { !is_std(sym) && self.syms.get(sym.0 as usize).is_some_and(|s| s.testing || s.inner) }
 
@@ -492,10 +506,11 @@ impl Sigs {
     pub(crate) fn is_library(&self) -> bool { self.library }
 
     fn any_consts(&self) -> bool { self.consts > 0 }
+    fn any_values(&self) -> bool { self.values > 0 }
     /// Is there a trait or an `impl Trait for Type`?
     fn has_impls(&self) -> bool { self.impls > 0 }
 
-    fn has_uses(&self) -> bool { self.uses > 0 || self.modules.is_some() }
+    fn has_uses(&self) -> bool { !self.imports.is_empty() || self.modules.is_some() }
     fn modules(&self) -> Option<&Modules> { match self.own(self.modules?) { Some(Sig::Modules(m)) => Some(m), _ => None } }
     /// The modules, and the one in which the item with this name stands.
     fn at(&self, name: &str) -> Option<(&Modules, u16)> { self.modules().map(|m| (m, m.home_of(name))) }
@@ -525,12 +540,17 @@ impl Sigs {
         let Sig::Fn(_) = item.sig else { return None };
         let (of, name) = item.name.rsplit_once("::")?;
         let (sym, Sig::Struct(_)) = self.lookup(of)? else { return None };
-        (!self.uses().any(|u| u.1.rsplit("::").next() == Some(name))).then(|| (sym, self.name(sym)))
+        let short = modules::short(self.name(sym));
+        // In a module it may have another name.
+        if self.modules().is_some_and(|m| m.names_of(self.name(sym)).any(|n| n != short)) { return None }
+        (!self.uses().any(|u| u.1.rsplit("::").next() == Some(name))).then_some((sym, short))
     }
     /// What other items can change meaning when `item` is added, removed, or changes signature.
     /// Appends identifier words to match against item text, each with the type that must be known there for it to
     /// matter, and `SymId`s to treat as changed; returns `true` when every item and provided function must be
     /// checked again (blanket or non-user-type `impl`).
+    ///
+    /// The table of modules is not for this: see `Modules::renamed`.
     pub fn affects<'a>(&'a self, item: &'a Item, words: &mut Vec<Word<'a>>, syms: &mut Vec<SymId>) -> bool {
         let mut plain = vec![];
         item.own_words(&mut plain);
@@ -543,8 +563,6 @@ impl Sigs {
     }
     fn affects_beyond<'a>(&'a self, item: &'a Item, words: &mut Vec<&'a str>, syms: &mut Vec<SymId>) -> bool {
         match &item.sig {
-            // Any name may mean something else then, also in the copies of a generic function.
-            Sig::Modules(_) => true,
             Sig::Use(path) => {
                 if let Some((_, Sig::Trait(t))) = self.look(path, false) { t.words(words) }
                 false
@@ -552,6 +570,14 @@ impl Sigs {
             Sig::Impl(im) => self.affected_by(im, words, syms),
             _ => false,
         }
+    }
+    /// The functions of a trait that a name of a module means, if it does: they can be called where it is brought in.
+    pub fn brought<'a>(&'a self, is: &str, words: &mut Vec<&'a str>) {
+        let found = if is.starts_with("std::") { names::find(is).and_then(instance::std_item) } else { self.lookup(is) };
+        let Some((_, Sig::Trait(t))) = found else { return };
+        let from = words.len();
+        t.words(words);
+        if words[from..].contains(&"write_fmt") { words.extend(["write", "writeln"]) }
     }
     fn affected_by<'a>(&'a self, im: &'a ImplSig, words: &mut Vec<&'a str>, syms: &mut Vec<SymId>) -> bool {
         if let Some((of, sig)) = self.look(&im.of.name, false) {
@@ -563,22 +589,80 @@ impl Sigs {
 }
 /// A name, and the type that it is one of, if it is.
 pub type Word<'a> = (&'a str, Option<(SymId, &'a str)>);
-/// Does an `impl` or a trait depend on a name that means something else now? Then who has which trait may be different
-/// for any type, and everything must be checked again. `changed` are those of `items` that were added, removed or changed.
-/// This goes by words, so it sees more than there is, but nothing between the two is missed: any mixture of `use`,
-/// aliases and constants. An alias can also be reached through the table of modules, so for one it is enough that
-/// there is an `impl`; when that table changes everything is checked again anyway.
-pub fn reaches_impls(items: &[Item], changed: &[usize]) -> bool {
-    let leads = |i: &&Item| matches!(i.sig, Sig::Use(_) | Sig::Alias(_) | Sig::Const(_));
-    let last = |i: &Item| i.name.rsplit(|c: char| c != '_' && !c.is_alphanumeric()).next().unwrap_or("").to_string();
-    let mut names: Vec<String> = changed.iter().map(|&i| &items[i]).filter(leads).map(last).collect();
-    if names.is_empty() { return false }
-    let heads = || items.iter().filter(|i| matches!(i.sig, Sig::Impl(_) | Sig::Trait(_)));
-    if changed.iter().any(|&i| matches!(items[i].sig, Sig::Alias(_))) { return heads().next().is_some() }
-    let words = |i: &Item| -> Vec<String> { format!("{:?}", i.sig).split(|c: char| c != '_' && !c.is_alphanumeric()).map(String::from).collect() };
-    let mut others: Vec<(String, Vec<String>)> = items.iter().filter(leads).map(|i| (last(i), words(i))).collect();
-    while let Some(k) = others.iter().position(|o| o.1.iter().any(|w| names.contains(w))) { names.push(others.swap_remove(k).0) }
-    heads().any(|i| words(i).iter().any(|w| names.contains(w)))
+/// A set of names, to look for in text.
+pub struct Names<'w> { all: std::collections::HashSet<&'w str>, first: [bool; 256] }
+impl<'w> Names<'w> {
+    pub fn new(all: impl IntoIterator<Item = &'w str>) -> Self {
+        let mut names = Names { all: Default::default(), first: [false; 256] };
+        for n in all { names.add(n); }
+        names
+    }
+    /// False if it is there.
+    pub fn add(&mut self, n: &'w str) -> bool { if let Some(&c) = n.as_bytes().first() { self.first[c as usize] = true } !n.is_empty() && self.all.insert(n) }
+    pub fn is_empty(&self) -> bool { self.all.is_empty() }
+    /// Those that stand in a text as whole words, until `is` says yes to one.
+    pub fn find(&self, text: &str, mut is: impl FnMut(&str) -> bool) -> bool {
+        const WORD: [bool; 256] = { let (mut t, mut i) = ([false; 256], 0); while i < 256 { let c = i as u8; t[i] = c.is_ascii_alphanumeric() || c == b'_' || c >= 0x80; i += 1 } t };
+        // What stands between a module and a name has bytes like those of letters.
+        let (b, mut i) = (text.as_bytes(), 0);
+        let part = |i: usize| WORD[b[i] as usize] && (b[i] != 0xE2 || !b[i..].starts_with("›".as_bytes()));
+        while i < b.len() {
+            if !part(i) { i += if b[i] == 0xE2 { 3 } else { 1 }; continue }
+            let start = i;
+            while i < b.len() && part(i) { i += 1 }
+            if self.first[b[start] as usize] && let Some(w) = self.all.get(&text[start..i]) && is(w) { return true }
+        }
+        false
+    }
+    pub fn stand_in(&self, text: &str) -> bool { self.find(text, |_| true) }
+}
+/// The table of modules, which is the last of the items if there is one.
+pub fn table(items: &[Item]) -> Option<&modules::Modules> { match &items.last()?.sig { Sig::Modules(m) => Some(m), _ => None } }
+/// The items whose declaration means something else because it reaches one of those that `changed`: any mixture of `use`,
+/// aliases and constants leads there. An `impl` among them is as good as another one. `text`: that of an item.
+/// This goes by words, so it sees more than there is, but misses nothing between the two.
+pub fn reached<'s>(items: &'s [Item], text: impl Fn(usize) -> &'s str, changed: &[usize]) -> Vec<usize> {
+    let leads = |i: &Item| matches!(i.sig, Sig::Use(_) | Sig::Alias(_) | Sig::Const(_));
+    let last = |i: &'s Item| i.name.rsplit(|c: char| c != '_' && !c.is_alphanumeric()).next().unwrap_or("");
+    let mut names = Names::new(changed.iter().map(|&i| &items[i]).filter(|i| leads(i)).map(last));
+    if names.is_empty() { return vec![] }
+    // A module can know it by another name.
+    let table = table(items);
+    let others = |i: &'s Item, names: &mut Names<'s>| if let Some(t) = table { for n in t.names_of(&i.name) { names.add(n); } };
+    for &i in changed { if leads(&items[i]) { others(&items[i], &mut names) } }
+    let mut open: Vec<usize> = (0..items.len()).filter(|&i| leads(&items[i])).collect();
+    loop {
+        let before = open.len();
+        open.retain(|&i| {
+            let hit = names.stand_in(text(i)) || matches!(&items[i].sig, Sig::Use(p) if names.stand_in(p));
+            if hit { names.add(last(&items[i])); others(&items[i], &mut names) }
+            !hit
+        });
+        if open.len() == before { break }
+    }
+    // The body of a function says nothing about its declaration.
+    let head = |i: &Item| match &i.sig {
+        Sig::Fn(f) => format!("{:?} {:?} {:?}", f.params, f.ret, f.generics),
+        s => format!("{s:?}"),
+    };
+    (0..items.len()).filter(|&i| !matches!(items[i].sig, Sig::Modules(_)) && names.stand_in(text(i)) && (leads(&items[i]) || names.stand_in(&head(&items[i])))).collect()
+}
+impl Item {
+    /// Does its declaration have code in it, whose names were not looked up when it was read?
+    pub fn has_open_names(&self) -> bool {
+        match &self.sig {
+            Sig::Fn(f) => f.body.is_some() || f.fixed.is_some(),
+            Sig::Const(c) => matches!(c.value, ConstValue::Text(_)),
+            Sig::Struct(s) => s.variants.iter().flatten().any(|v| matches!(v.number, Some(ConstValue::Text(_)))),
+            _ => false,
+        }
+    }
+    /// Does it stand in this block, or is it that?
+    pub fn is_in(&self, block: &str) -> bool { self.name == block || owner(&self.name) == block }
+}
+impl StructSig {
+    /// Is it written like `struct Name(..)`, with fields that only its module sees?
+    pub fn is_closed(&self) -> bool { self.variants.is_none() && self.form != Form::Named && self.fields.iter().any(|f| !f.public) }
 }
 impl TraitSig {
     fn words<'a>(&'a self, out: &mut Vec<&'a str>) {
@@ -693,11 +777,7 @@ pub fn complete(funcs: &mut Vec<IrFn>, sigs: &Sigs) -> Option<SymId> {
 pub fn lower_fn(text: &str, item: &Item, sigs: &Sigs) -> Result<Lowered, Vec<Diag>> {
     let Some(names) = sigs.modules else { return lowered(text, item, sigs) };
     if let Sig::Modules(_) = item.sig { return Ok(empty(names, vec![])) }
-    let mut low = lowered(text, item, sigs).map_err(modules::explain)?;
-    low.uses.push(names);
-    low.uses.sort_unstable_by_key(|s| s.0);
-    low.uses.dedup();
-    Ok(low)
+    lowered(text, item, sigs).map_err(modules::explain)
 }
 fn lowered(text: &str, item: &Item, sigs: &Sigs) -> Result<Lowered, Vec<Diag>> {
     let Some(sym) = sigs.find(item.name.as_bytes(), lex::hash(item.name.as_bytes())) else {
@@ -961,7 +1041,10 @@ fn function(mut p: parse::Parser, mut tt: types::Types, item: Source, sym: SymId
     tt.wants.clear();
     if known.is_some() && !matches!(mode, Mode::Copy(_)) && p.diags.is_empty() && !tt.blocked { p.diags.extend(fixed::wrong(&p, &checked, &tt, h.constant)) }
     let plan = if let Mode::Copy(plan) = mode { Some(&**plan) } else { None };
-    if checked.needs_flow && !tt.blocked && (plan.is_none() || !checked.inner.is_empty()) { flow::check(&mut p, &mut checked, &mut tt, (sym, &sig, ret), body, item.line - line, plan) }
+    if checked.needs_flow && !tt.blocked && (plan.is_none() || !checked.inner.is_empty()) {
+        // An unscanned item can start on line one even with leading attributes.
+        flow::check(&mut p, &mut checked, &mut tt, (sym, &sig, ret), body, item.line.saturating_sub(line), plan)
+    }
     if !p.diags.is_empty() || tt.blocked { return Err(finish(p.diags)) }
     if let Mode::Template = mode {
         let plan = checked.plan(&tt);

@@ -162,6 +162,7 @@ impl Builder {
                         Inst::Call { callee, args: args.into_iter().map(v).collect(), ret }
                     }
                     Inst::CallAt { args, ret } => Inst::CallAt { args: args.into_iter().map(v).collect(), ret },
+                    Inst::Atomic { op, ty, args } => Inst::Atomic { op, ty, args: args.into_iter().map(v).collect() },
                     Inst::CallC { f, args } => Inst::CallC { f, args: args.into_iter().map(v).collect() },
                     Inst::Float { op, ty, a } => Inst::Float { op, ty, a: v(a) },
                     Inst::Bit { op, ty, a } => Inst::Bit { op, ty, a: v(a) },

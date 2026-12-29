@@ -125,8 +125,7 @@ impl<'s> Checker<'_, '_, 's> {
         }
         if path.starts_with(b"std::") && let Some(of) = self.library_type(path, name) { return self.struct_way([qs, qe, s, e, 0], of.as_bytes(), exp) }
         let of = if qe == IN_TYPES { type_name(&self.p.types[qs as usize].0)?.into() } else if path == b"Self" { self.p.scope.this.as_ref().and_then(type_name).or(self.p.scope.owner)?.into() } else { crate::written::path(path) };
-        let (mut sym, mut found) = self.tt.look(&of)?;
-        while let Sig::Alias(a) = found { (sym, found) = self.tt.look(type_name(&a.ty)?)? }
+        let (sym, found) = self.tt.behind(self.tt.look(&of)?)?;
         let Sig::Struct(sig) = found else { return None };
         let way = sig.variants.as_ref()?.iter().position(|v| v.name.as_bytes() == name)?;
         let form = sig.variants.as_ref()?[way].form;
@@ -137,21 +136,61 @@ impl<'s> Checker<'_, '_, 's> {
         let (first, count) = self.tt.as_struct(ty).and_then(|s| self.tt.variants_of(s).get(way)).map_or((0, 0), |v| (v.first, v.count));
         Some(Way { ty, way: way as u32, form, first, count })
     }
+    /// Does this path lead to a struct without its constructor?
+    #[cold]
+    fn is_bare(&self, [qs, qe, s, e, _]: [u32; NAME]) -> bool {
+        let Some((m, home)) = self.tt.modules() else { return false };
+        let written = String::from_utf8_lossy(self.p.src(if qe == 0 || qe == IN_TYPES { s } else { qs }, e)).into_owned();
+        let (first, rest) = written.split_at(written.find("::").unwrap_or(written.len()));
+        match self.p.uses.iter().rev().find(|u| (u.from..u.to).contains(&s) && *u.is.name == *first) { Some(u) => m.is_bare(home, &format!("{}{rest}", u.is.path)), None => m.is_bare(home, &written) }
+    }
     /// The same for a struct that is written like a variant, as `Name(..)` or `Name`.
     fn struct_way(&mut self, full: [u32; NAME], name: &[u8], exp: Exp) -> Option<Way> {
         if !crate::modules::short(&String::from_utf8_lossy(name)).starts_with(|c: char| c.is_ascii_uppercase()) && !name.starts_with(b"std::") { return None }
+        self.struct_value(full, name, exp)
+    }
+    fn struct_value(&mut self, full: [u32; NAME], name: &[u8], exp: Exp) -> Option<Way> {
         let text = String::from_utf8_lossy(name);
         let of = if name == b"Self" { self.p.scope.this.as_ref().and_then(type_name).or(self.p.scope.owner)?.into() } else { text };
-        let (mut sym, mut found) = self.tt.look(&of)?;
-        while let Sig::Alias(a) = found { (sym, found) = self.tt.look(type_name(&a.ty)?)? }
+        // An alias is the name of a type only. `Self` may be one, but means the struct.
+        let (sym, found) = self.tt.look(&of)?;
+        let (sym, found) = if name == b"Self" { self.tt.behind((sym, found))? } else { (sym, found) };
         let Sig::Struct(sig) = found else { return None };
-        if sig.variants.is_some() || sig.form == Form::Named || sig.fields.iter().any(|f| !f.public) && !self.tt.sees_all(sym) { return None }
+        if sig.variants.is_some() || sig.form == Form::Named || sig.fields.iter().any(|f| !f.public) && (!self.tt.sees_all(sym) || name != b"Self" && self.is_bare(full)) { return None }
         let wanted = match exp { Exp::Has(t) => Some(self.res(t)).filter(|t| self.tt.as_struct(*t).is_some_and(|s| s.sym == sym && !s.args.is_empty())), _ => None };
         let at = (full[2], full[3]);
         let ty = if name == b"Self" { self.qualifier(at) } else { self.tt.named(&of).map_err(|t| self.trouble(at, t)).ok() }.unwrap_or(ERR);
         let ty = match wanted { Some(w) if self.unify(ty, w) => w, _ => ty };
         Some(Way { ty, way: NONE, form: sig.form, first: 0, count: sig.fields.len() as u32 })
     }
+    /// The struct or variant for which a name alone stands as a value, if it does.
+    fn value_named(&mut self, (s, e): (u32, u32), hash: u32) -> Option<Way> {
+        let full = [0, 0, s, e, hash];
+        let (path, name) = self.real(full);
+        if !path.is_empty() { return self.way(full, Exp::None).filter(|w| w.form != Form::Named) }
+        // An alias is the name of a type alone.
+        let Some((sym, Sig::Struct(_))) = self.global(full) else { return None };
+        // One of a function is known only in its block.
+        if self.sigs.is_inner(sym) && !self.p.inner.iter().any(|i| (i[0]..i[1]).contains(&s) && self.p.src(i[2], i[3]) == self.p.src(s, e)) { return None }
+        self.struct_value(full, &name, Exp::None)
+    }
+    /// A variable cannot have the name of a tuple struct or variant. That of one without fields is no variable
+    /// but a pattern for it, which fits if the value is of that type. Is it a variable?
+    pub(super) fn is_variable(&mut self, name: (u32, u32), hash: u32, ty: Tv, mutable: bool) -> bool {
+        let text = self.p.src(name.0, name.1);
+        if text == b"self" || !text.iter().all(|c| crate::lex::is_ident(*c)) { return true }
+        let Some(w) = self.value_named(name, hash) else { return true };
+        // `function_value` calls its parameters like the function, with numbers in place of the hash.
+        if crate::lex::hash(text) != hash { return true }
+        if w.form == Form::Tuple || mutable { self.no_variable(name); return true }
+        if self.unify(ty, w.ty) { return false }
+        self.pattern_mismatch(name, w.ty, ty);
+        true
+    }
+    fn no_variable(&mut self, name: (u32, u32)) {
+        self.report("reserved-name", name, format!("`{}` is a struct or variant that is written like this, so a variable cannot have this name", self.text(name)), None);
+    }
+
     /// The path of a type of the library.
     fn library_type(&self, module: &[u8], name: &[u8]) -> Option<String> {
         let path = format!("{}::{}", crate::written::path(module), String::from_utf8_lossy(name));
@@ -427,7 +466,11 @@ impl<'s> Checker<'_, '_, 's> {
             P::Variant => {
                 let name = self.name_before(p.a);
                 let Some(w) = self.way(name, Exp::Has(self.innermost(t))) else {
-                    if name[1] != 0 { if let Some(t) = self.qualified(name) { self.no_variant(t, (name[2], name[3]), at) } } else {
+                    if name[1] == 0 && self.value_named((name[2], name[3]), name[4]).is_some() { self.small_letter((name[2], name[3])) }
+                    else if let Some((_, Sig::Struct(s))) = self.global(name) && s.is_closed() { self.closed((name[2], name[3])) }
+                    else if name[1] != 0 { if let Some(t) = self.qualified(name) { self.no_variant(t, (name[2], name[3]), at) } }
+                    else if let Some((_, s)) = self.global(name) && self.is_only_a_type(s) { self.only_a_type("unknown-variant", (name[2], name[3])) }
+                    else {
                         self.report("unknown-variant", (name[2], name[3]), format!("there is no variant `{}`; write `Type::{0}`", self.text((name[2], name[3]))), None);
                     }
                     let list: Vec<u32> = self.p.extra[p.a as usize..(p.a + p.b) as usize].to_vec();
@@ -628,6 +671,7 @@ impl<'s> Checker<'_, '_, 's> {
             self.scope = scope;
             return;
         }
+        if (p.flags & BY_REFERENCE != 0 || sub != NONE) && !self.tt.frame.std && self.value_named((s, e), hash).is_some() { self.no_variable((s, e)); return self.no_pattern(id) }
         if p.flags & SPREAD == 0 && sub != NONE && self.p.pats[sub as usize].kind == P::Rest {
             self.report("syntax", (p.start, p.end), "a name for `..` can only stand in the `[..]` of an array or slice".into(), None);
             return self.no_pattern(id);

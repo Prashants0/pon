@@ -4,7 +4,7 @@
 mod common;
 use common::*;
 
-const FILES: [(&str, &str); 94] = [
+const FILES: [(&str, &str); 104] = [
     ("variance", include_str!("features/variance.txt")),
     ("written_lives", include_str!("features/written_lives.txt")),
     ("hidden_lives", include_str!("features/hidden_lives.txt")),
@@ -90,7 +90,17 @@ const FILES: [(&str, &str); 94] = [
     ("repr", include_str!("features/repr.txt")),
     ("macro_items", include_str!("features/macro_items.txt")),
     ("macro_names", include_str!("features/macro_names.txt")),
+    ("boxed_lists", include_str!("features/boxed_lists.txt")),
     ("text_behind", include_str!("features/text_behind.txt")),
+    ("casts_slices", include_str!("features/casts_slices.txt")),
+    ("shared", include_str!("features/shared.txt")),
+    ("taken_names", include_str!("features/taken_names.txt")),
+    ("for_tests2", include_str!("features/for_tests2.txt")),
+    ("for_tests3", include_str!("features/for_tests3.txt")),
+    ("clashes", include_str!("features/clashes.txt")),
+    ("drop_order", include_str!("features/drop_order.txt")),
+    ("constants_lives", include_str!("features/constants_lives.txt")),
+    ("promised", include_str!("features/promised.txt")),
 ];
 
 #[test]
@@ -111,7 +121,11 @@ fn features_agree_with_rustc() {
     let next = std::sync::atomic::AtomicUsize::new(0);
     let some = || {
         let mut wrong = 0;
-        while let Some((name, text)) = FILES.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)) { wrong += disagreements(name, text) }
+        while let Some((name, text)) = FILES.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)) {
+            // ONLY=modules looks at one table.
+            if std::env::var("ONLY").is_ok_and(|o| o != *name) { continue }
+            wrong += disagreements(name, text)
+        }
         wrong
     };
     let wrong: u32 = std::thread::scope(|s| [s.spawn(some), s.spawn(some), s.spawn(some)].map(|t| t.join().unwrap()).iter().sum());
@@ -162,4 +176,9 @@ fn macros() {
 fn macro_helpers() {
     assert!(have_rustc());
     assert_eq!(disagreements("macro_helpers", include_str!("features/macro_helpers.txt")), 0);
+}
+
+#[test]
+fn hunt() {
+    assert_eq!(disagreements("hunt", include_str!("features/hunt.txt")), 0);
 }

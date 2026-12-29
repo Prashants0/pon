@@ -39,6 +39,8 @@ pub trait Stages: Sync {
         words.extend(own.into_iter().map(|w| (w, None)));
         false
     }
+    /// The functions of a trait, if that is what a name in the table of modules means.
+    fn brought<'a>(&self, _sigs: &'a Self::Sigs, _is: &str, _words: &mut Vec<&'a str>) {}
     /// What profilers and debuggers call it. Several may have the same name.
     fn label(&self, sym: SymId, sigs: &Self::Sigs) -> String { let _ = sigs; format!("pon_fn_{}", sym.0) }
     /// Release code for `f`, and every function whose body it depends on.
@@ -94,6 +96,7 @@ impl Stages for Real {
     fn affects<'a>(&self, sigs: &'a Self::Sigs, item: &'a Item, words: &mut Vec<Word<'a>>, syms: &mut Vec<SymId>) -> bool {
         sigs.affects(item, words, syms)
     }
+    fn brought<'a>(&self, sigs: &'a Self::Sigs, is: &str, words: &mut Vec<&'a str>) { sigs.brought(is, words) }
     fn label(&self, sym: SymId, sigs: &Self::Sigs) -> String { pon_front::label(sym, sigs) }
     fn optimize<'a>(&self, f: &'a IrFn, body: &dyn Fn(SymId) -> Option<&'a IrFn>, uses: &dyn Fn(SymId) -> Use) -> (CompiledFn, Vec<SymId>) {
         let o = pon_opt::optimize_in_program_for(f, body, uses, pon_opt::Options { overflow_checks: false, ..Default::default() }, self.platform);
@@ -301,10 +304,35 @@ impl<S: Stages> Engine<S> {
             let by_name: HashMap<&str, &Item> = if old_items.is_empty() { HashMap::new() } else { items.iter().map(|i| (&*i.name, i)).collect() };
             old_items.iter().map(|o| by_name.get(&*o.name).is_none_or(|n| differs(n, o))).collect()
         };
-        let changed_old: Vec<usize> = (0..old_items.len()).filter(|&o| was_changed[o]).collect();
+        let is_table = |i: &Item| matches!(i.sig, Sig::Modules(_));
+        let mut changed_old: Vec<usize> = (0..old_items.len()).filter(|&o| was_changed[o] && !is_table(&old_items[o])).collect();
         let mut extra_syms: Vec<SymId> = vec![];
-        let mut redo_all = pon_front::reaches_impls(&old_items, &changed_old);
+        // What the names in the modules mean. Without a table on one side there is nothing to compare.
+        let (renamed, mut redo_all) = match (pon_front::table(&old_items), pon_front::table(&items)) {
+            (Some(a), Some(b)) if !old_items.is_empty() => (a.renamed(b), false),
+            (a, b) => (Default::default(), !old_items.is_empty() && a.is_some() != b.is_some()),
+        };
         let mut old_words: Vec<Word> = vec![];
+        let mut plain: Vec<&str> = vec![];
+        for is in &renamed.means { self.stages.brought(&self.sigs, is, &mut plain) }
+        old_words.extend(plain.into_iter().map(|w| (w, None)));
+        let of_table = old_words.len();
+        // Declarations with code in them mean something else too then. All others say what they mean in full.
+        let open = |items: &[Item], src: &str, more: &[Word], changed: &mut Vec<usize>, all: &mut Vec<usize>| {
+            if renamed.names.is_empty() && renamed.moved.is_empty() { return }
+            let names = pon_front::Names::new(renamed.names.iter().map(|n| &**n).chain(more.iter().map(|w| w.0)));
+            let hit = |i: &Item| renamed.moved.iter().any(|m| i.is_in(m)) || names.stand_in(&src[i.start as usize..i.end as usize]);
+            for (i, item) in items.iter().enumerate() {
+                if renamed.moved.iter().any(|m| item.is_in(m)) { all.push(i) }
+                if item.has_open_names() && hit(item) { changed.push(i) }
+            }
+            changed.sort_unstable();
+            changed.dedup();
+        };
+        open(&old_items, &old_src, &old_words, &mut changed_old, &mut vec![]);
+        changed_old.extend(pon_front::reached(&old_items, |i| &old_src[old_items[i].start as usize..old_items[i].end as usize], &changed_old));
+        changed_old.sort_unstable();
+        changed_old.dedup();
         for &o in &changed_old { redo_all |= self.stages.affects(&self.sigs, &old_items[o], &mut old_words, &mut extra_syms); }
         let old_words: Vec<(String, Option<(SymId, String)>)> = old_words.into_iter().map(|(w, of)| (w.into(), of.map(|(s, n)| (s, n.into())))).collect();
 
@@ -338,8 +366,7 @@ impl<S: Stages> Engine<S> {
                 if was_changed[i] {
                     self.stages.set(&mut self.sigs, state.sym, Some(item.sig.clone()));
                     self.stages.set_marks(&mut self.sigs, state.sym, item);
-                    changed_sigs.insert(state.sym);
-                    changed_new.push(i);
+                    if !is_table(item) { changed_sigs.insert(state.sym); changed_new.push(i) }
                 }
                 if !state.done || marks(old) != marks(item) || old.col != item.col || old_src[old.start as usize..old.end as usize] != src[item.start as usize..item.end as usize] {
                     redo.push(i);
@@ -360,8 +387,7 @@ impl<S: Stages> Engine<S> {
                         if was_changed[o] {
                             self.stages.set(&mut self.sigs, state.sym, Some(item.sig.clone()));
                             self.stages.set_marks(&mut self.sigs, state.sym, item);
-                            changed_sigs.insert(state.sym);
-                            changed_new.push(i);
+                            if !is_table(item) { changed_sigs.insert(state.sym); changed_new.push(i) }
                         }
                         if !state.done || marks(old) != marks(item) || old.col != item.col || (o != i && matches!(item.sig, Sig::Impl(_))) || old_src[old.start as usize..old.end as usize] != *text { redo.push(i); }
                         fns.push(state);
@@ -388,7 +414,20 @@ impl<S: Stages> Engine<S> {
             (fns, old_extras)
         };
         let mut words: Vec<Word> = old_words.iter().map(|(w, of)| (&**w, of.as_ref().map(|(s, n)| (*s, &**n)))).collect();
-        redo_all |= pon_front::reaches_impls(&items, &changed_new);
+        let mut plain: Vec<&str> = vec![];
+        for is in &renamed.means { self.stages.brought(&self.sigs, is, &mut plain) }
+        let more: Vec<Word> = words[..of_table].iter().copied().chain(plain.into_iter().map(|w| (w, None))).collect();
+        words.extend(more.iter().copied().chain(renamed.names.iter().map(|n| (&**n, None))));
+        let text = |i: usize| &src[items[i].start as usize..items[i].end as usize];
+        let mut moved = vec![];
+        open(&items, &src, &more, &mut changed_new, &mut moved);
+        changed_new.extend(pon_front::reached(&items, text, &changed_new));
+        changed_new.sort_unstable();
+        changed_new.dedup();
+        changed_sigs.extend(changed_new.iter().map(|&i| fns[i].sym));
+        redo.extend(moved);
+        redo.sort_unstable();
+        redo.dedup();
         for &i in &changed_new { redo_all |= self.stages.affects(&self.sigs, &items[i], &mut words, &mut extra_syms); }
         changed_sigs.extend(extra_syms);
         words.sort_unstable();
@@ -403,12 +442,11 @@ impl<S: Stages> Engine<S> {
                 if !std::mem::take(&mut look) { break }
                 // `redo` is sorted, so merge by walking both in order.
                 let mut listed = redo.iter().copied().peekable();
+                let names = pon_front::Names::new(words.iter().map(|w| w.0));
                 let stale = |i: usize| {
-                    let text = &src[items[i].start as usize..items[i].end as usize];
+                    let matters = |&(_, of): &Word| of.is_none_or(|(sym, name)| fns[i].uses.contains(&sym) || contains_word(text(i), name) || contains_word(&items[i].name, name));
                     fns[i].callees.iter().chain(&fns[i].uses).any(|c| changed_sigs.contains(c))
-                        || words.iter().any(|(w, of)| contains_word(text, w) && of.is_none_or(|(sym, name)| {
-                            fns[i].uses.contains(&sym) || contains_word(text, name) || contains_word(&items[i].name, name)
-                        }))
+                        || !names.is_empty() && names.find(text(i), |w| words[words.partition_point(|o| o.0 < w)..].iter().take_while(|o| o.0 == w).any(matters))
                 };
                 redo = (0..fns.len()).filter(|&i| listed.next_if_eq(&i).is_some() || stale(i)).collect();
                 words.clear();

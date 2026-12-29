@@ -1,0 +1,39 @@
+// `as` for references, slices and boxes of them.
+unsupported | fn main() { let b = &[1, 2, 3] as &[u8]; }
+ok | fn main() { let b = &[1, 2, 3] as &[i32]; println!("{b:?}"); }
+ok | fn main() { let b = &[1.5] as &[f64]; println!("{b:?}"); }
+ok | fn main() { let b = &[] as &[i32]; println!("{b:?}"); }
+ok | fn main() { let b = Box::new([]) as Box<[i32]>; println!("{b:?}"); }
+unsupported | fn main() { let b = Box::new([1]) as Box<[u8]>; println!("{b:?}"); }
+rust unsupported | fn main() { let v = vec![1]; let b = &v as &[u8]; println!("{b:?} {}", v[0] == 1u8); }
+unsupported | fn main() { let v = vec![1]; let b = &v as &[u8]; println!("{b:?}"); }
+ok | fn main() { let v = Vec::new(); let b = &v as &[u8]; println!("{b:?}"); }
+ok | fn main() { let v = Vec::<u8>::new(); let b = &v as &[u8]; println!("{b:?}"); }
+unsupported | fn main() { let b = &[Some(1)] as &[Option<u8>]; }
+ok | fn main() { let b = &[Some(1)] as &[Option<i32>]; }
+ok | fn main() { let b = &[None] as &[Option<i32>]; }
+ok | fn main() { let b = &vec![1, 2] as &[i32]; println!("{b:?}"); }
+ok | fn main() { let b = &["a".into(), String::new()] as &[String]; println!("{b:?}"); }
+ok | fn main() { let b = &["a".into()] as &[String]; println!("{b:?}"); }
+unsupported | fn main() { let x = 3; let b = &[x] as &[i64]; println!("{b:?}"); }
+type-mismatch | fn main() { let x = 3; let b = &[x] as &[i32]; let y: u8 = x; }
+rust unsupported | fn main() { let x = 3; let b = &[x, 1] as &[u8]; let y: u8 = x; println!("{b:?}"); }
+ok | trait T { fn a(&self) -> i32; } impl T for u8 { fn a(&self) -> i32 { 8 } } impl T for i32 { fn a(&self) -> i32 { 32 } } fn main() { let b = Box::new(1) as Box<dyn T>; println!("{}", b.a()); let c = [Box::new(1) as Box<dyn T>, Box::new(2u8)]; println!("{}", c.len()); }
+ok | fn main() { let b = &[&[1, 2] as &[i32], &[3]] as &[&[i32]]; println!("{b:?}"); }
+ok | fn main() { let b = &[Box::new(|x: i32| x + 1) as Box<dyn Fn(i32) -> i32>] as &[Box<dyn Fn(i32) -> i32>]; println!("{}", b[0](1)); }
+type-mismatch | fn main() { let b = &[Box::new(|x| x + 1)] as &[Box<dyn Fn(i32) -> i32>]; println!("{}", b[0](1)); }
+unsupported | fn main() { let b: &[u8] = &[1, 2] as _; println!("{b:?}"); }
+unsupported | fn main() { let a = &1 as &u8; println!("{a}"); }
+ok | fn main() { let a = &1 as &i32; println!("{a}"); }
+unsupported | fn main() { let a = &[1] as &[u8; 1]; println!("{a:?}"); }
+unsupported | fn main() { let a = &(1, 2.0) as &(u8, f64); println!("{a:?}"); }
+ok | fn main() { let a = &1.5 as &f64; println!("{a}"); }
+unsupported | fn main() { let a = &1.5 as &f32; println!("{a}"); }
+unsupported | fn main() { let a = &vec![1] as &Vec<i64>; println!("{a:?}"); }
+ok | fn main() { let a = &5u8 as &u8; println!("{a}"); }
+unsupported | fn main() { let a = [&1.5 as &f32]; println!("{a:?}"); }
+unsupported | fn main() { let a = &[1.0] as &[f32]; println!("{a:?}"); }
+unsupported | fn main() { let mut x = 1; let a = &mut x as &mut u8; println!("{a:?}"); }
+unsupported | fn main() { let mut x = 1; let a = &mut x as &mut u8; *a += 1u8; println!("{a:?}"); }
+ok | fn main() { let x: u8 = 1; let a = &x as &u8 as &dyn std::fmt::Debug; println!("{a:?}"); }
+ok | fn main() { let a = &None as &Option<i32>; println!("{a:?}"); }

@@ -219,6 +219,13 @@ pub mod special {
     pub const EMPTIED: u8 = 217;
     /// Fixed array width for flattened iterators, or usize::MAX for a variable width.
     pub const ARRAY_LENGTH: u8 = 219;
+    pub const ATOMIC: u8 = 220;
+    pub const ATOMICS: &[(&[u8], pon_ir::AtomicOp)] = {
+        use pon_ir::AtomicOp::*;
+        &[(b"load", Load), (b"store", Store), (b"cas", CompareExchange), (b"swap", Swap),
+          (b"add", Add), (b"sub", Sub), (b"and", And), (b"or", Or), (b"xor", Xor),
+          (b"nand", Nand), (b"min", Min), (b"max", Max), (b"fence", Fence), (b"compiler_fence", CompilerFence)]
+    };
 }
 pub mod range { pub const OPEN: u8 = 0; pub const CLOSED: u8 = 1; pub const OTHER: u8 = 2; }
 /// What it means for a Print: where the text goes.
@@ -342,6 +349,8 @@ pub struct Parser<'a> {
     pub diags: Vec<Diag>,
     /// What `use` brings into the blocks of the function.
     pub uses: Vec<Used>,
+    /// With what the path of each of them begins, and where that is.
+    begins: Vec<(Box<str>, (u32, u32))>,
     /// The functions, constants and structs in it: where their block begins and ends, and their names.
     pub inner: Vec<[u32; 4]>,
     /// A syntax error ended parsing early.
@@ -376,7 +385,7 @@ impl<'a> Parser<'a> {
             nodes: List::with_room(n / 4 + 8),
             extra: List::with_room(n / 8 + 8),
             strs: Vec::new(), trees: Vec::new(), big: Vec::new(), types: Vec::new(), pats: Vec::new(), specs: Vec::new(), holes: Vec::new(), scope: crate::written::Scope { owner, ..Default::default() },
-            diags: Vec::new(), uses: Vec::new(), inner: Vec::new(),
+            diags: Vec::new(), uses: Vec::new(), begins: Vec::new(), inner: Vec::new(),
             fatal: false,
             tmp: List::with_room(16),
             nest: 0,
@@ -493,6 +502,7 @@ impl<'a> Parser<'a> {
         self.in_cond = cond;
         let end = self.lx.end;
         for u in &mut self.uses { if u.from == start { u.to = end } }
+        if !self.begins.is_empty() { self.unclear_begins(start) }
         for i in &mut self.inner { if i[0] == start { i[1] = end } }
         self.lx.next();
         let a = self.extra.len() as u32;
@@ -525,7 +535,7 @@ impl<'a> Parser<'a> {
             if self.lx.tok == T::Hash { self.lx.next(); crate::item::skip_group(&mut self.lx) } else { self.lx.next() }
         }
         if self.lx.tok == T::Pub { self.lx.next(); if self.lx.tok == T::LParen { crate::item::skip_group(&mut self.lx) } }
-        if matches!(self.lx.tok, T::Fn | T::Const | T::Struct) || text(&self.lx) == b"static" {
+        if matches!(self.lx.tok, T::Fn | T::Const | T::Struct) || matches!(text(&self.lx), b"static" | b"trait" | b"enum" | b"type") {
             // The word before the name may be another one, as in `const fn`.
             let mut lx = self.lx.clone();
             while !matches!(lx.tok, T::Ident | T::Underscore | T::Eof | T::Bad) { lx.next() }
@@ -550,6 +560,7 @@ impl<'a> Parser<'a> {
         self.lx.next();
         let list = crate::names::import(&mut self.lx, &mut self.diags);
         if list.is_none() { self.fatal = true; self.lx.stop(); return false }
+        if self.scope.mods.is_some() { for i in list.iter().flatten() { let first = i.path.split("::").next().unwrap_or(""); if !matches!(first, "crate" | "self" | "super") { self.begins.push((first.into(), i.at)) } } }
         for mut i in list.map(|l| self.brought(l)).into_iter().flatten() {
             // The path may begin with what another `use` brings in.
             let (first, rest) = i.path.split_at(i.path.find("::").unwrap_or(i.path.len()));
@@ -577,6 +588,21 @@ impl<'a> Parser<'a> {
         }
         true
     }
+    /// What a `use` begins with may not be brought by a `*` of the block from `start` on and be something else outside of that.
+    #[cold]
+    fn unclear_begins(&mut self, start: u32) {
+        let Some((m, home)) = self.scope.mods else { return };
+        let is_type = |is: &Is| match is { Is::Module(_) => true, Is::Item(i) => crate::modules::short(i).starts_with(|c: char| c.is_ascii_uppercase()) };
+        let (src, end) = (self.lx.src, self.lx.end);
+        let star = |u: &Used| src[u.is.at.0 as usize] == b'*';
+        for (name, at) in self.begins.iter().filter(|b| (start..end).contains(&b.1.0)) {
+            if self.uses.iter().any(|u| u.from >= start && !star(u) && u.is.name == *name && (u.from..u.to).contains(&at.0)) { continue }
+            let Ok(outside) = m.find(home, name, true) else { continue };
+            if self.uses.iter().any(|u| u.from == start && star(u) && u.is.name == *name && m.find(home, &u.is.path, true).is_ok_and(|is| is_type(&is) && is != outside)) {
+                self.diags.push(diag("ambiguous", at.0, at.1, format!("a `*` in this block brings another `{name}`; begin this path with `crate`, `self` or `super`")));
+            }
+        }
+    }
     /// What a `use` in a function brings: a `*` after a module stands for all that is in that.
     fn brought(&mut self, mut list: Vec<Import>) -> Vec<Import> {
         let Some((m, home)) = self.scope.mods else { crate::names::at_root(&mut list, &mut self.diags); return list };
@@ -584,7 +610,7 @@ impl<'a> Parser<'a> {
         for i in list {
             let known = self.scope.known.iter().any(|k| *k.0 == *i.path.split("::").next().unwrap_or(""));
             match m.find(home, &i.path, i.name.is_empty()) {
-                Ok(Is::Module(of)) if i.name.is_empty() => all.extend(m.all(home, of).filter(|n| &*n.name != "_").map(|n| Import { name: n.name.clone(), at: i.at, path: format!("{}::{}", i.path, n.name).into() })),
+                Ok(Is::Module(of)) if i.name.is_empty() => all.extend(m.all(home, of).filter(|n| &*n.name != "_").map(|n| Import { name: (&*n.name).into(), at: i.at, path: format!("{}::{}", i.path, n.name).into() })),
                 Err(_) if !known => { let name = m.real(home, &i.path); self.diags.push(diag("unknown-path", i.at.0, i.at.1, format!("there is no `{}` here", if name.starts_with('?') { name } else { (&*i.path).into() }))) }
                 _ => all.push(i),
             }
@@ -774,10 +800,33 @@ impl<'a> Parser<'a> {
         self.nest += 1;
         // A generated grouping delimiter and its operand each take a frame.
         if self.nest > MAX_NEST && (self.origins.is_none() || self.nest > MAX_NEST + 6) { return self.too_deep(self.lx.start) }
-        let lhs = self.prefix();
-        let e = self.climb(lhs, min);
+        let e = if self.lx.tok == T::Underscore && min <= 1 {
+            self.discard()
+        } else {
+            let lhs = self.prefix();
+            self.climb(lhs, min)
+        };
         self.nest -= 1;
         e
+    }
+
+    /// Wildcard assignment evaluates to unit. Its right hand side has its
+    /// own temporary scope and, unlike a let binding, extends no lifetimes.
+    #[cold]
+    fn discard(&mut self) -> u32 {
+        let start = self.lx.start;
+        let mut next = self.lx.clone();
+        next.next();
+        if next.tok != T::Eq { return self.primary() }
+        self.lx.next();
+        self.lx.next();
+        let init = self.expr(1);
+        let end = self.nodes[init as usize].end;
+        let a = self.extra.len() as u32;
+        self.extra.extend([start, start + 1, 0, 0]);
+        let stmt = self.mk(K::Let, NO_TY, start, end, [a, init, NONE], self.up(WILD | SEMI, &[init]));
+        self.extra.push(stmt);
+        self.mk(K::Block, 0, start, end, [a + 4, 1, NONE], self.up(0, &[stmt]))
     }
 
     /// Extend `lhs` with binary operators, casts and assignments.
@@ -790,7 +839,7 @@ impl<'a> Parser<'a> {
                     // `as` binds tighter than every other operator here.
                     self.lx.next();
                     // After these, `<` is no comparison.
-                    let leads = self.lx.tok == T::And || self.lx.tok == T::Ident && self.src(self.lx.start, self.lx.end) == b"Box";
+                    let leads = self.lx.tok == T::And || self.lx.tok == T::Ident && matches!(self.src(self.lx.start, self.lx.end), b"Box" | b"Rc" | b"Weak");
                     let mut ty = if self.lx.tok == T::Underscore { self.lx.next(); NO_TY } else { self.ty(leads) };
                     let end = self.lx.prev_end;
                     if ty == BIG_TY && !self.types.last().is_some_and(|t| t.0.is_cast()) {
@@ -1088,7 +1137,7 @@ impl<'a> Parser<'a> {
             let from = self.lx.start;
             if self.lx.tok == T::Lifetime { self.stop_unsupported("lifetimes in `::<..>` are not supported; leave them out, or name the type of a variable"); return [0; 2] }
             // One that is reported elsewhere fits everywhere.
-            let t = match crate::written::number(&mut self.lx, &self.scope) { Some(n) => n, None => self.whole_ty(true) }.unwrap_or(Type::Open);
+            let t = match crate::written::number(&mut self.lx, &mut self.diags, &self.scope) { Some(n) => n, None => self.whole_ty(true) }.unwrap_or(Type::Open);
             self.types.push((t, (from, self.lx.prev_end)));
             if self.fatal { return [0; 2] }
             if self.lx.tok == T::Comma { continue }
@@ -1182,14 +1231,21 @@ impl<'a> Parser<'a> {
     fn args(&mut self) -> usize {
         let base = self.tmp.len();
         let cond = std::mem::replace(&mut self.in_cond, false);
+        let format = self.lx.tok == T::Comma;
         self.lx.next();
-        self.arg_list();
+        self.arg_list(format);
         self.in_cond = cond;
         base
     }
     /// The rest of it, up to and with the `)`.
-    fn arg_list(&mut self) {
+    fn arg_list(&mut self, format: bool) {
         while self.lx.tok != T::RParen && !self.fatal {
+            // A format argument can be named by a keyword, as in `loop = 0`.
+            if format && (self.lx.tok == T::Up || (T::As..=T::OtherKw).contains(&self.lx.tok)) {
+                let mut next = self.lx.clone();
+                next.next();
+                if next.tok == T::Eq { self.lx.tok = T::Ident }
+            }
             let e = self.expr(0);
             self.tmp.push(e);
             if self.lx.tok == T::Comma {
@@ -1238,7 +1294,7 @@ impl<'a> Parser<'a> {
                     self.tmp.push(e);
                     let base = self.tmp.len() - 1;
                     let cond = std::mem::replace(&mut self.in_cond, false);
-                    self.arg_list();
+                    self.arg_list(false);
                     self.in_cond = cond;
                     let mut up = leaf;
                     for i in base..self.tmp.len() { self.join(&mut up, self.tmp[i]) }
@@ -1623,7 +1679,6 @@ impl<'a> Parser<'a> {
                 self.extra.extend(typed);
                 self.mk(K::Long, if typed[1] > 0 { TYPED } else { 0 }, start, end, [a, 0, 0], Up { flags: 0, depth: 0 })
             }
-            _ if first == T::SelfType => self.unexpected("`::` or `{`"),
             _ if first == T::Up => self.unexpected("`::`"),
             _ => self.mk(K::Path, 0, start, end, [start, end, hash], Up { flags: 0, depth: 0 }),
         }
@@ -1650,8 +1705,11 @@ impl<'a> Parser<'a> {
                 self.lx.next();
                 rest = self.expr(0);
                 self.join(&mut up, rest);
-                if self.lx.tok == T::Comma { return self.unexpected("`}`, since nothing may follow what gives the other fields") }
-                if self.lx.tok != T::RBrace { return self.unexpected("`}`") }
+                if self.lx.tok != T::RBrace {
+                    // The enclosing list must never see field offsets as node ids.
+                    self.tmp.truncate(base);
+                    return self.unexpected(if self.lx.tok == T::Comma { "`}`, since nothing may follow what gives the other fields" } else { "`}`" });
+                }
                 break;
             }
             if self.lx.tok != T::Ident {
@@ -1739,7 +1797,7 @@ impl<'a> Parser<'a> {
             Macro::Print(op, newline) => self.print(start, op, newline),
             Macro::Panic(whole, before) => {
                 let (id, msg) = self.message(start, whole, before);
-                if self.fatal || id != NONE { return id }
+                if id != NONE { return id }
                 self.mk(K::Panic, 0, start, self.lx.prev_end, [0, 0, msg], Up { flags: CF, depth: 0 })
             }
             Macro::Assert => {

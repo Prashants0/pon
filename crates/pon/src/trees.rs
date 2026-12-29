@@ -1,0 +1,222 @@
+//! Random programs of many modules, and random edits of them. The names are few, so that they hide each other,
+//! come from several sides and mean something else after an edit. `pon_fuzz` uses this too.
+use std::fmt::Write;
+
+/// A number below the one given.
+pub type Rnd<'r> = &'r mut dyn FnMut(usize) -> usize;
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Kind { Fn, Generic, Fixed, Number, Size, Type, Alias, Choice, Trait, Module, Block, All }
+use Kind::*;
+#[derive(Clone)]
+struct Part { kind: Kind, vis: &'static str, name: &'static str, text: String, is_use: bool }
+#[derive(Clone)]
+struct Mod { name: &'static str, up: usize, vis: &'static str, parts: Vec<Part>, gone: bool }
+#[derive(Clone)]
+pub struct Tree { mods: Vec<Mod>, main: String }
+
+const VIS: [&str; 6] = ["pub ", "pub ", "pub ", "", "pub(crate) ", "pub(super) "];
+fn names(k: Kind) -> &'static [&'static str] {
+    match k {
+        Fn => &["f", "g", "h"], Generic => &["any", "f"], Fixed => &["fixed", "g"], Number => &["K", "J"], Size => &["N", "J"], Type => &["S", "T"], Alias => &["A", "T"],
+        Choice => &["E", "S"], Trait => &["P", "Q", "R"], Module => &["a", "b", "c", "d", "f"], Block | All => &[""],
+    }
+}
+const KINDS: [Kind; 14] = [Fn, Fn, Generic, Fixed, Number, Size, Type, Type, Alias, Choice, Trait, Block, Block, Block];
+
+fn pick<T: Copy>(r: Rnd, l: &[T]) -> T { l[r(l.len())] }
+
+impl Tree {
+    /// A program without errors, as far as `right` can tell.
+    pub fn new(r: Rnd, size: usize, right: &mut dyn FnMut(&str) -> bool) -> Tree {
+        let module = |name, up| Mod { name, up, vis: "pub ", parts: vec![], gone: false };
+        let mut t = Tree { mods: vec![Mod { vis: "", ..module("", 0) }, module("a", 0), module("b", 0), module("c", 1)], main: "0i32".into() };
+        // What most others need, in any of the modules.
+        for (kind, name) in [(Type, "S"), (Type, "T"), (Trait, "P"), (Trait, "Q"), (Number, "K"), (Size, "N"), (Alias, "A"), (Block, ""), (Block, ""), (Block, ""), (Block, "")] {
+            for _ in 0..20 {
+                let (old, m) = (t.clone(), r(4));
+                let text = t.item(r, m, kind, name);
+                t.mods[m].parts.push(Part { kind, vis: "pub ", name, text, is_use: false });
+                if right(&t.text()) { break }
+                t = old;
+            }
+        }
+        let (mut some, mut tries) = (0, 0);
+        while some < size && tries < 8 * size {
+            let old = t.clone();
+            tries += 1;
+            if r(2) == 0 { t.longer(r) } else if r(9) == 0 && t.mods.len() < 9 { t.add_module(r) } else if r(4) == 0 { t.add_use(r) } else { t.add(r) }
+            if right(&t.text()) { some += 1 } else { t = old }
+        }
+        t
+    }
+    /// Another version, and what was done.
+    pub fn edit(&mut self, r: Rnd) -> String {
+        let m = self.any(r);
+        let n = self.mods[m].parts.len();
+        let at = |t: &Tree, what: &str| format!("{what} in {}; ", t.whole(m));
+        match r(18) {
+            0..=2 => { self.add(r); "new item; ".into() }
+            3 | 4 => { self.add_use(r); "new use; ".into() }
+            5 if self.mods.len() < 14 => { self.add_module(r); "new module; ".into() }
+            6 if m > 0 => { let s = at(self, "module gone"); self.remove(m); s }
+            7 if m > 0 => { let s = at(self, "module renamed"); self.mods[m].name = pick(r, names(Module)); s }
+            8 if m > 0 => { self.mods[m].vis = pick(r, &VIS); at(self, "module seen elsewhere") }
+            9 | 10 if n > 0 => { let i = r(n); self.mods[m].parts.remove(i); at(self, "item gone") }
+            11 if n > 0 => { let i = r(n); self.mods[m].parts[i].vis = pick(r, &VIS); at(self, "item seen elsewhere") }
+            12 if n > 0 => { let i = r(n); let p = self.mods[m].parts.remove(i); let to = self.any(r); self.mods[to].parts.push(p); at(self, "item moved away") }
+            13 if n > 1 => { let (i, j) = (r(n), r(n)); self.mods[m].parts.swap(i, j); at(self, "items change places") }
+            14 if n > 0 => {
+                let i = r(n);
+                let (kind, name) = (self.mods[m].parts[i].kind, self.mods[m].parts[i].name);
+                if !self.mods[m].parts[i].is_use { self.mods[m].parts[i].text = self.item(r, m, kind, name) }
+                at(self, "item written again")
+            }
+            15 | 16 => { self.longer(r); "one more term; ".into() }
+            _ => { self.main = self.sum(r, 0); "other `main`; ".into() }
+        }
+    }
+    pub fn text(&self) -> String {
+        let mut out = String::new();
+        self.write(0, 0, &mut out);
+        write!(out, "fn main() {{\n    let n = 3;\n    println!(\"{{}}\", {});\n}}\n#[test]\nfn works() {{ let n = 1; assert_eq!({}, 7); }}\n", self.main, self.main).unwrap();
+        out
+    }
+    fn write(&self, m: usize, deep: usize, out: &mut String) {
+        let tab = "    ".repeat(deep);
+        for p in &self.mods[m].parts {
+            let derive = match p.kind { _ if p.is_use => "", Type => "#[derive(Clone, Copy)] ", Choice => "#[derive(Clone, Copy)] #[repr(i32)] ", _ => "" };
+            writeln!(out, "{tab}{derive}{}{}", if p.kind == Block { "" } else { p.vis }, p.text).unwrap();
+        }
+        for (i, s) in self.mods.iter().enumerate().skip(1).filter(|s| !s.1.gone && s.1.up == m) {
+            writeln!(out, "{tab}{}mod {} {{", s.vis, s.name).unwrap();
+            self.write(i, deep + 1, out);
+            writeln!(out, "{tab}}}").unwrap();
+        }
+    }
+    fn any(&self, r: Rnd) -> usize { loop { let m = r(self.mods.len()); if !self.mods[m].gone { return m } } }
+    fn remove(&mut self, m: usize) {
+        self.mods[m].gone = true;
+        for i in 1..self.mods.len() { if !self.mods[i].gone && self.mods[i].up == m { self.remove(i) } }
+    }
+    fn add_module(&mut self, r: Rnd) {
+        let up = self.any(r);
+        let m = Mod { name: pick(r, names(Module)), up, vis: pick(r, &VIS), parts: vec![], gone: false };
+        // One name for two modules says nothing new.
+        if !self.mods.iter().any(|o| !o.gone && o.up == up && o.name == m.name) { self.mods.push(m) }
+    }
+    fn add(&mut self, r: Rnd) {
+        let (m, kind) = (self.any(r), pick(r, &KINDS));
+        let name = pick(r, names(kind));
+        let text = self.item(r, m, kind, name);
+        let vis = pick(r, &VIS);
+        let at = r(self.mods[m].parts.len() + 1);
+        self.mods[m].parts.insert(at, Part { kind, vis, name, text, is_use: false });
+    }
+    /// One more term in some sum.
+    fn longer(&mut self, r: Rnd) {
+        let sums: Vec<(usize, usize)> = self.mods.iter().enumerate().filter(|m| !m.1.gone).flat_map(|(m, of)| of.parts.iter().enumerate().filter(|p| p.1.text.contains("0i32")).map(move |p| (m, p.0))).collect();
+        if sums.is_empty() || r(5) == 0 { let t = self.term(r, 0); self.main = self.main.replacen("0i32", &format!("0i32.wrapping_add({t})"), 1); return }
+        let (m, i) = pick(r, &sums);
+        let t = self.term(r, m);
+        let text = &mut self.mods[m].parts[i].text;
+        *text = text.replacen("0i32", &format!("0i32.wrapping_add({t})"), 1);
+    }
+    fn add_use(&mut self, r: Rnd) {
+        let m = self.any(r);
+        let vis = pick(r, &["", "", "pub ", "pub(crate) "]);
+        let part = if r(3) == 0 {
+            let of = self.any(r);
+            Part { kind: All, vis, name: "", text: format!("use {}*;", self.around(r, m, of)), is_use: true }
+        } else {
+            let kind = pick(r, &[Fn, Generic, Fixed, Number, Size, Type, Choice, Trait, Trait, Module]);
+            let Some((path, name)) = self.find(r, m, kind) else { return };
+            // Alone, its own name is no path in a `use`.
+            let path = if path.contains("::") { path } else { format!("self::{path}") };
+            let (name, text) = match r(4) { 0 => { let n = pick(r, names(kind)); (n, format!("use {path} as {n};")) } 1 if kind == Trait => ("", format!("use {path} as _;")), _ => (name, format!("use {path};")) };
+            Part { kind, vis, name, text, is_use: true }
+        };
+        self.mods[m].parts.push(part);
+    }
+    /// The path of a module from the root on.
+    fn whole(&self, m: usize) -> String { if m == 0 { "crate".into() } else { format!("{}::{}", self.whole(self.mods[m].up), self.mods[m].name) } }
+    /// What to write in `from` before the name of something in `to`.
+    fn around(&self, r: Rnd, from: usize, to: usize) -> String {
+        if from == to { return "self::".into() }
+        if to != 0 && self.mods[to].up == from && r(2) == 0 { return format!("{}::", self.mods[to].name) }
+        if r(2) == 0 {
+            let (mut at, mut ups) = (from, String::new());
+            while at != 0 {
+                at = self.mods[at].up;
+                ups += "super::";
+                if at == to { return ups }
+                if to != 0 && self.mods[to].up == at { return format!("{ups}{}::", self.mods[to].name) }
+            }
+        }
+        format!("{}::", self.whole(to))
+    }
+    /// How `from` can write something of this kind, if there is one, and its name.
+    fn find(&self, r: Rnd, from: usize, kind: Kind) -> Option<(String, &'static str)> {
+        if kind == Module {
+            let m = self.any(r);
+            return (m > 0).then(|| (format!("{}{}", self.around(r, from, self.mods[m].up), self.mods[m].name), self.mods[m].name));
+        }
+        let all: Vec<(usize, &'static str)> = self.mods.iter().enumerate().filter(|m| !m.1.gone).flat_map(|(i, m)| m.parts.iter().filter(|p| p.kind == kind && !p.name.is_empty()).map(move |p| (i, p.name))).collect();
+        if all.is_empty() { return None }
+        // What stands near, more often.
+        let near = all.iter().copied().filter(|a| a.0 == from).collect::<Vec<_>>();
+        let (m, name) = if !near.is_empty() && r(2) == 0 { pick(r, &near) } else { pick(r, &all) };
+        let bare = m == from || self.mods[from].parts.iter().any(|p| p.kind == All);
+        Some((if bare && r(4) > 0 { name.into() } else { format!("{}{name}", self.around(r, from, m)) }, name))
+    }
+    fn path(&self, r: Rnd, from: usize, kind: Kind) -> Option<String> { self.find(r, from, kind).map(|p| p.0) }
+    /// A number that is known when the program is compiled.
+    fn fixed(&self, r: Rnd, m: usize, deeper: Option<&str>) -> String {
+        let kind = pick(r, &[Number, Number, Fixed, Choice, Size, Block]);
+        let Some(path) = self.path(r, m, kind) else { return (r(9) + 1).to_string() };
+        match kind { Number => format!("{path} % 50 + {}", r(9)), Fixed => format!("{path}({})", deeper.map_or(r(4).to_string(), String::from)), Choice => format!("{path}::X as i32 + {}", r(4)), _ => format!("{path} as i32 + {}", r(4)) }
+    }
+    /// The text of an item without what stands before it.
+    fn item(&self, r: Rnd, m: usize, kind: Kind, name: &str) -> String {
+        match kind {
+            Fn => format!("fn {name}(n: i32) -> i32 {{ if n <= 0 {{ return {}; }} {} }}", r(9), self.sum(r, m)),
+            Generic => format!("fn {name}<X>(_: X, n: i32) -> i32 {{ if n <= 0 {{ return {}; }} {} }}", r(9), self.sum(r, m)),
+            Fixed => format!("const fn {name}(n: i32) -> i32 {{ if n <= 0 {{ {} }} else {{ {} }} }}", r(9), self.fixed(r, m, Some("n - 1"))),
+            Number => format!("const {name}: i32 = {};", self.fixed(r, m, None)),
+            Size => { let of = self.path(r, m, Size); match of { Some(p) if r(2) == 0 => format!("const {name}: usize = {p} % 5 + {};", r(3) + 1), _ => format!("const {name}: usize = ({}) as usize % 7 + 1;", self.fixed(r, m, None)) } }
+            Type => format!("struct {name}({}i32);", pick(r, &["pub ", "pub ", "", "pub(crate) "])),
+            Alias => format!("type {name} = {};", self.path(r, m, Type).unwrap_or("i32".into())),
+            Choice => format!("enum {name} {{ X = {}, Y }}", self.fixed(r, m, None)),
+            Trait => format!("trait {name} {{ fn {}(&self, n: i32) -> i32 {{ if n <= 0 {{ return {}; }} {} }} }}", pick(r, &["p", "q"]), r(9), self.sum(r, m)),
+            _ => {
+                let kind = pick(r, &[Type, Type, Type, Alias, Size]);
+                let this = match self.path(r, m, kind) { Some(p) if kind == Size => format!("[i32; {p}]"), Some(p) => p, None => "i32".into() };
+                let f = format!("fn {}(&self, n: i32) -> i32 {{ if n <= 0 {{ return {}; }} {} }}", pick(r, &["p", "q"]), r(9), self.sum(r, m));
+                match self.path(r, m, Trait) { Some(t) if r(3) > 0 => format!("impl {t} for {this} {{ {} }}", if r(2) == 0 { &f } else { "" }), _ => format!("impl {this} {{ {}{f} }}", pick(r, &VIS)) }
+            }
+        }
+    }
+    fn sum(&self, r: Rnd, m: usize) -> String {
+        let mut out = "0i32".to_string();
+        for _ in 0..1 + r(3) / 2 { let t = self.term(r, m); write!(out, ".wrapping_add({t})").unwrap() }
+        out
+    }
+    fn term(&self, r: Rnd, m: usize) -> String { (0..6).find_map(|_| self.term_of(r, m)).unwrap_or_else(|| format!("n + {}", r(9))) }
+    fn term_of(&self, r: Rnd, m: usize) -> Option<String> {
+        let method = pick(r, &["p", "q"]);
+        Some(match r(16) {
+            0 => format!("{}(n - 1)", self.path(r, m, Fn)?),
+            1 => format!("{}('x', n - 1)", self.path(r, m, Generic)?),
+            2 => self.fixed(r, m, None),
+            3 | 4 | 13..=15 => format!("{}(n).{method}(n - 1)", self.path(r, m, Type)?),
+            5 => format!("{{ use {}; {}(4).{method}(n - 1) }}", self.path(r, m, Trait)?, self.path(r, m, Type)?),
+            6 => { let of = self.any(r); format!("{{ use {}*; {}(4).{method}(n - 1) }}", self.around(r, m, of), self.path(r, m, Type)?) }
+            7 => { let of = self.any(r); format!("{{ use {}*; {}(n - 1) }}", self.around(r, m, of), pick(r, names(Fn))) }
+            8 => format!("{}::{method}(&{}(2), n - 1)", self.path(r, m, Trait)?, self.path(r, m, Type)?),
+            9 => format!("(|x: {}| x.{method}(n - 1))({}(1))", self.path(r, m, Alias)?, self.path(r, m, Type)?),
+            10 => format!("[1i32; {}].{method}(n - 1)", self.path(r, m, Size)?),
+            11 => format!("{}(5).0", self.path(r, m, Type)?),
+            _ => format!("{}::{}(n - 1)", self.path(r, m, Module)?, pick(r, names(Fn))),
+        })
+    }
+}

@@ -76,7 +76,9 @@ impl<'s> Block<'_, 's> {
     fn say(&mut self, code: &'static str, m: String) { self.wrong.push((code, m)) }
 
     fn is_alias(&mut self, a: &AliasSig) -> Result<(), Trouble> {
-        if a.ty == Type::Str || matches!(a.ty, Type::Slice(_)) { self.tt.resolve_unsized(&a.ty)?; } else { self.tt.resolve(&a.ty, "", At::Field)?; }
+        let is = if a.ty == Type::Str || matches!(a.ty, Type::Slice(_) | Type::Dyn(_)) { self.tt.resolve_unsized(&a.ty) } else { self.tt.resolve(&a.ty, "", At::Field) };
+        if let Err(Trouble::Cycle(_)) = is { self.say("recursive-type", "what this names leads back to it, or goes through too many others".into()); return Ok(()) }
+        is?;
         let Some(g) = &a.generics else { return Ok(()) };
         for (i, name) in g.types.iter().enumerate() {
             let mut used = g.is_number(i);
@@ -220,6 +222,8 @@ impl<'s> Block<'_, 's> {
             return Ok(());
         };
         let (of, args) = (of.sym, of.args.clone());
+        // What is not for tests goes away without it, and nobody names a `drop`, so nobody could be told.
+        if self.tt.sigs.is_testing(sym) && !self.tt.sigs.is_testing(of) { self.say("unsupported", "a `drop` only for tests is not supported for a type that is not only for them".into()) }
         if self.tt.is_copy(&self.tt.vars, this) { self.say("bad-drop", format!("`{shown}` is `Copy`, so it cannot have a `drop` of its own: that of a copy would run too")) }
         if args.iter().enumerate().any(|(i, a)| !is_param(*a) || args[..i].contains(a)) {
             self.say("bad-drop", format!("this is only for some values of this type, `{shown}`; a `drop` must be for all of them"));
@@ -258,6 +262,9 @@ impl<'s> Block<'_, 's> {
     /// Either the trait or the type must be of this file, so that no two files can say it.
     fn may_implement(&mut self, is: &Trait) -> Result<(), Trouble> {
         if !is_std(is.of) || self.tt.frame.std { return Ok(()) }
+        if self.tt.auto_trait(is.of) != 0 {
+            return Err(Trouble::Report("unsupported", "implementing Send or Sync requires an unsafe impl".into(), None));
+        }
         // These library traits expose only the operations on standard streams.
         // Their required methods in Rust also include byte-oriented operations.
         if matches!(self.tt.sigs.name(is.of), "Read" | "BufRead" | "IoWrite") {
@@ -398,8 +405,9 @@ impl<'s> Block<'_, 's> {
         }
         known.append(&mut there.behind);
         let longer = |a: Life, b: Life| a == b || a == STATIC as Life || known.contains(&(a, b));
-        let mut fine = true;
-        for ((x, exact), (y, _)) in pairs { if x >= OWN { given.push((x, y, exact)) } else { fine &= longer(y, x) && (!exact || longer(x, y)) } }
+        // Many types that are taken to need just the same are not that strict in Rust.
+        let (mut fine, mut same) = (true, true);
+        for ((x, exact), (y, _)) in pairs { if x >= OWN { given.push((x, y, exact)) } else { fine &= longer(y, x); same &= !exact || longer(x, y) } }
         // One that must be just that of the trait cannot be another too.
         for g in given.iter().filter(|g| g.2) { fine &= given.iter().all(|o| o.0 != g.0 || longer(o.1, g.1)) }
         let (mut x, mut y) = (vec![], vec![]);
@@ -407,12 +415,12 @@ impl<'s> Block<'_, 's> {
         self.lives(&w.ret, &mut there, first[1], &mut y);
         if x.len() != y.len() { return self.unclear(name) }
         for ((x, exact), (y, _)) in x.into_iter().zip(y) {
-            if x < OWN { fine &= longer(x, y) && (!exact || longer(y, x)) } else {
+            if x < OWN { fine &= longer(x, y); same &= !exact || longer(y, x) } else {
                 let mut from = given.iter().filter(|g| g.0 == x).peekable();
                 fine &= from.peek().is_some() && from.all(|g| longer(g.1, y) && (!exact || !g.2 || longer(y, g.1)));
             }
         }
-        if !fine { self.say("wrong-signature", format!("the lifetimes of `{name}` are not those that it has in the trait; write them as they are there")) }
+        if !fine { self.say("wrong-signature", format!("the lifetimes of `{name}` are not those that it has in the trait; write them as they are there")) } else if !same { self.unclear(name) }
     }
     fn unclear(&mut self, name: &str) { self.say("unsupported", format!("the lifetimes in the types of `{name}` are too involved; write the types as they are in the trait")) }
 
@@ -572,6 +580,13 @@ fn bounds_can_hold<'s>(tt: &mut Types<'s>, bounds: &[Trait], depth: u32) -> bool
     let this = tt.find(b.args[0]);
     if instance::is_sized(b.of) {
         return !tt.is_unsized(this) && bounds_can_hold(tt, &rest, depth);
+    }
+    // Auto traits of a trait object are fixed by its principal and markers.
+    // For open types, a future implementation can still satisfy the bound.
+    let marker = tt.auto_trait(b.of);
+    if marker != 0 {
+        return (!tt.is_object(this) || matches!(tt.auto_answer(this, marker), crate::traits::Answer::Yes(_)))
+            && bounds_can_hold(tt, &rest, depth + 1)
     }
     if tt.is_object(this) && let Some(have) = tt.object_traits(this).into_iter().find(|t| t.of == b.of) {
         let ok = tt.attempt(|tt| {
