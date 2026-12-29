@@ -1890,6 +1890,9 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
             return self.report("bad-cast", (n.start, n.end), format!("`{}` has a `drop`, so `as` cannot make a number of it", self.show(from)), None);
         }
         let n = self.node(id);
+        if is_int_ty(to) && (self.tt.is_pointer(from) || self.c.inner.iter().any(|c| c.named && c.ty == from)) {
+            return self.report("unsupported", (n.start, n.end), "casting a function address to an integer is not supported".into(), None);
+        }
         if let Some(star) = self.star_fix(n.a, from) {
             let m = format!("`{}` cannot be converted to `{}` with `as`", self.show(from), self.show(to));
             return self.report("bad-cast", (n.start, n.end), m, Some(star));
@@ -2016,7 +2019,8 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
         }
         // What refers to a list or text leads straight to its memory, not to the variable.
         let direct = to.is_some_and(|w| if self.is_reference(t) { !self.is_reference(w) && !self.is_unknown(w) } else { self.tt.is_unsized(w) }) && !matches!(self.tt.kind(t), Some(Kind::Array));
-        if !direct { if self.tt.is_ref(t) { self.keep_place(n.a) } else if !brief { self.fix_address(n.a) } }
+        // An outer borrow may keep this reference even when the target needs fewer layers.
+        if self.is_reference(t) { self.keep_place(n.a) } else if !direct && !brief { self.fix_address(n.a) }
         self.tt.def(if n.op & PASS_MUT != 0 { Kind::RefMut } else { Kind::Ref }, t, 0)
     }
 
@@ -3429,14 +3433,15 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
             if !self.unify(f, w) { self.mismatch(node, f, w, false) }
         } else {
             // The value of a block has left its place before it turns into another reference.
-            if self.is_reference(w) && self.tt.kind(f) == Some(Kind::RefMut) && self.node(node).kind == K::Block {
+            // A bare break contributes unit, not the type of the break node.
+            let found = if self.is_reference(w) && self.tt.kind(f) == Some(Kind::RefMut) && self.node(node).kind == K::Block {
                 let to = self.behind(f);
                 self.star(node);
                 let t = self.tt.def(Kind::Ref, to, 0);
                 self.wrap(node, K::Ref, t);
-            }
-            let t = self.c.tys[node as usize];
-            self.coerce(node, t, so_far);
+                t
+            } else { t };
+            self.coerce(node, found, so_far);
         }
         if self.res(so_far) == ERR { t } else { so_far }
     }

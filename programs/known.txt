@@ -3,7 +3,6 @@ found/ra01 lifetimes, being repaired
 found/ra02 lifetimes, being repaired
 found/ra03 lifetimes, being repaired
 found/ra04 lifetimes, being repaired
-found/ra05 lifetimes, being repaired
 found/ra06 lifetimes, being repaired
 found/ra07 lifetimes, being repaired
 found/ra08 lifetimes, being repaired
@@ -18,10 +17,13 @@ found/sa09 numbers, being repaired
 found/sa10 numbers, being repaired
 found/ta01 attributes and tests, being repaired
 found/z05 on purpose: a panic runs no drops
-found/n06 lifetimes, being repaired
 found/n07 constants, being repaired
 found/n08 constants, being repaired
 found/n09 items, being repaired
 found/wa05 endless types, being repaired
 found/wa08 endless types, being repaired
 found/ua01 `extend` asks a user's iterator for its size hint, being repaired
+found/ra12 lifetimes, being repaired
+found/na01 constants, being repaired
+found/ua02 large programs, being repaired
+found/va03 an error inside `write!` to a stream, being repaired
