@@ -12,20 +12,23 @@ pub fn wrong(p: &Parser, c: &Checked, tt: &Types, constant: bool) -> Option<Diag
     let f = Look { p, c, tt };
     let what = if constant { "a constant" } else { "a `const fn`" };
     // What a closure does is no business of the function that makes it.
-    let closure = p.nodes.iter().position(|n| n.kind == K::Closure).map(|i| (i as u32, Reason::NotHere("a closure or a function as a value".into())));
+    let closure = p.nodes.iter().position(|n| n.kind == K::Closure).map(|i| (i as u32, Reason::NotHere("a closure or a function as a value".into(), Some("call the function directly or build it in a regular `fn`"))));
     let found = closure.or_else(|| (0..p.nodes.len() as u32).find_map(|id| f.node(id, constant).map(|r| (id, r)))).or_else(|| f.kept());
     found.map(|(id, r)| {
         let n = p.nodes[id as usize];
         match r {
             Reason::Never(m) => diag("not-constant", n.start, n.end, format!("{m}, which is not possible in {what}")),
             Reason::Call(f) => diag("not-constant", n.start, n.end, format!("`{f}` is not a `const fn`, so {what} cannot call it")),
-            Reason::NotHere(m) => diag("unsupported", n.start, n.end, format!("{m} is not supported in {what}")),
+            Reason::NotHere(m, Some(help)) => diag("unsupported", n.start, n.end, format!("{m} is not supported in {what}; {help}")),
+            Reason::NotHere(m, None) => diag("unsupported", n.start, n.end, format!("{m} is not supported in {what}")),
         }
     })
 }
 
+const OF_REF: &str = "this calculates with a reference, by a function of a trait; write a `*` before it";
+
 /// Rust does not allow it either, or only Pon does not.
-enum Reason { Never(String), NotHere(String), /** This function is not a `const fn`. */ Call(String) }
+enum Reason { Never(String), NotHere(String, Option<&'static str>), /** This function is not a `const fn`. */ Call(String) }
 
 struct Look<'l, 'a, 's> { p: &'l Parser<'a>, c: &'l Checked, tt: &'l Types<'s> }
 
@@ -40,10 +43,15 @@ impl Look<'_, '_, '_> {
     fn node(&self, id: u32, constant: bool) -> Option<Reason> {
         let n = self.p.nodes[id as usize];
         let never = |m: &str| Some(Reason::Never(m.into()));
-        let here = |m: &str| Some(Reason::NotHere(m.into()));
+        let here = |m: &str| Some(Reason::NotHere(m.into(), None));
         match n.kind {
             K::For => never("this is a `for`; write it as a `while`"),
             K::Try => never("this uses `?`; write it as a `match`"),
+            K::Bin if self.is_ref(n.a) || self.is_ref(n.b) => never(OF_REF),
+            K::AssignOp if self.is_ref(n.b) => never(OF_REF),
+            K::Not | K::Neg if self.is_ref(n.a) => never(OF_REF),
+            // The nodes of text in patterns are of no expression.
+            K::Match | K::Is | K::Bind if self.p.pats.iter().any(|q| q.kind == P::Value && self.p.nodes[q.a as usize].kind == K::Str && (n.start..n.end).contains(&q.start)) => never("this compares text in a pattern"),
             K::Same if self.behind(id) != STRUCT => never("this compares with a function of a trait"),
             K::Concat => never("this makes a String"),
             K::AssertCmp => never("this prints values if they differ; write `assert!(a == b)`"),
@@ -67,6 +75,7 @@ impl Look<'_, '_, '_> {
             _ => None,
         }
     }
+    fn is_ref(&self, id: u32) -> bool { self.tt.is_ref(self.ty(id)) }
     fn is_list(&self, id: u32) -> bool { matches!(self.tt.kind(self.behind(id)), Some(Kind::Vec | Kind::String)) }
     /// Is this method of the library `const`?
     fn is_fixed(&self, n: Node) -> bool {
@@ -84,9 +93,10 @@ impl Look<'_, '_, '_> {
     fn call(&self, sym: SymId) -> Option<Reason> {
         let name = self.tt.sigs.name(sym);
         let number = |t: &str| matches!(t, "u8" | "u16" | "u32" | "u64" | "u128" | "usize" | "i8" | "i16" | "i32" | "i64" | "i128" | "isize");
-        if is_std(sym) && (STD.contains(&name) || name.split_once("::").is_some_and(|(t, _)| number(t))) { return None }
+        // Of the functions of the integers, `clamp` belongs to a trait (`Ord`).
+        if is_std(sym) && (STD.contains(&name) || name.split_once("::").is_some_and(|(t, f)| number(t) && f != "clamp")) { return None }
         if self.tt.sigs.function(sym).is_some_and(|f| f.fixed.is_some()) { return None }
-        if name == "range" { return Some(Reason::NotHere("a range".into())) }
+        if name == "range" { return Some(Reason::NotHere("a range".into(), Some("use a `while` loop with an index instead"))) }
         Some(Reason::Call(name.into()))
     }
 
@@ -101,7 +111,7 @@ impl Look<'_, '_, '_> {
             K::Assign => owns(self.ty(nodes[id as usize].a)),
             _ => !passed[id as usize] && !self.is_place(id) && owns(self.ty(id)),
         };
-        if let Some(id) = (0..nodes.len() as u32).find(|id| gone(*id)) { return Some((id, Reason::NotHere("letting go of a value that may own something".into()))) }
+        if let Some(id) = (0..nodes.len() as u32).find(|id| gone(*id)) { return Some((id, Reason::NotHere("letting go of a value that may own something".into(), Some("avoid dropping owned values such as `Vec` or `String` in constants")))) }
         // rustc takes it that something can still go away in a variable once there was a reference to it.
         let lent: Vec<u32> = nodes.iter().filter_map(|n| match n.kind {
             K::Ref | K::Match | K::Same => Some(n.a),
@@ -116,7 +126,7 @@ impl Look<'_, '_, '_> {
             });
             if lent.contains(&(d as u32)) || !nodes.iter().enumerate().any(|(i, n)| n.kind == K::Path && n.c as usize == d && passed[i] && is_sure(n.start)) {
                 let at = nodes.iter().position(|n| (n.start..n.end).contains(&v.start)).unwrap_or(nodes.len() - 1);
-                return Some((at as u32, Reason::NotHere("a variable that may own something and is not moved for sure".into())));
+                return Some((at as u32, Reason::NotHere("a variable that may own something and is not moved for sure".into(), Some("move the value unconditionally or use a `Copy` type"))));
             }
         }
         None

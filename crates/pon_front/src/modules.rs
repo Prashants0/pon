@@ -158,7 +158,7 @@ pub fn name_in(t: &Type) -> Option<&str> {
     match t { Type::Named(n) => Some(n), Type::Of(o) => Some(&o.name), Type::Dyn(d) => Some(&d.0.name), _ => None }
 }
 /// Names that the compiler itself knows.
-fn is_built_in(name: &str) -> bool {
+pub(crate) fn is_built_in(name: &str) -> bool {
     crate::item::prim(name.as_bytes()).is_some() || matches!(name, "String" | "str" | "Vec" | "Option" | "Result" | "Some" | "None" | "Ok" | "Err" | "Self")
 }
 
@@ -289,6 +289,22 @@ impl Draft {
     }
 }
 impl Modules {
+    /// The names that something else is meant by in `to`, or that others can see there, and what they lead to in both.
+    /// None if the modules themselves are not the same.
+    pub fn moved(&self, to: &Modules) -> Option<Vec<(String, Is)>> {
+        if self.list.len() != to.list.len() || self.list.iter().zip(&to.list).any(|(a, b)| a.path != b.path || a.up != b.up) { return None }
+        // What stands in another module now sees other names.
+        if self.homes.iter().any(|h| to.homes.binary_search_by(|o| o.0.cmp(&h.0)).is_ok_and(|i| to.homes[i].1 != h.1)) { return None }
+        let mut out = vec![];
+        for (a, b) in self.list.iter().zip(&to.list).filter(|(a, b)| a.names != b.names) {
+            let has = |list: &[Name], n: &Name| list[list.partition_point(|o| *o.name < *n.name)..].iter().take_while(|o| o.name == n.name).any(|o| o == n);
+            out.extend(a.names.iter().filter(|n| !has(&b.names, n)).chain(b.names.iter().filter(|n| !has(&a.names, n))).map(|n| (n.name.to_string(), n.is.clone())));
+        }
+        let has = |list: &[(Box<str>, u16)], h: &(Box<str>, u16)| list.binary_search_by(|o| o.0.cmp(&h.0)).is_ok_and(|i| list[i].1 == h.1);
+        let hidden = self.hidden.iter().filter(|h| !has(&to.hidden, h)).chain(to.hidden.iter().filter(|h| !has(&self.hidden, h)));
+        out.extend(hidden.map(|h| (h.0.rsplit("::").next().unwrap_or("").to_string(), Is::Module(0))));
+        Some(out)
+    }
     /// Is everything that can see `b` able to see `a` too?
     fn covers(&self, a: u16, b: u16) -> bool { a == PUBLIC || b != PUBLIC && self.sees(b, a) }
     fn narrow(&self, a: u16, b: u16) -> u16 { if self.covers(a, b) { b } else { a } }
