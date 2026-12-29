@@ -25,14 +25,10 @@ found/kb13 names in modules, being repaired
 found/kb14 names in modules, being repaired
 found/kb22 names in modules, being repaired
 found/lc01 how often the library calls a function of the program, being repaired
-found/lc04 how often the library calls a function of the program, being repaired
-found/lc05 how often the library calls a function of the program, being repaired
-found/lc06 how often the library calls a function of the program, being repaired
 found/lc07 how often the library calls a function of the program, being repaired
 found/lc08 how often the library calls a function of the program, being repaired
 found/lc09 how often the library calls a function of the program, being repaired
 found/lc11 how often the library calls a function of the program, being repaired
-found/lc13 how often the library calls a function of the program, being repaired
 found/md01 names in modules, being repaired
 found/md02 names in modules, being repaired
 found/md03 names in modules, being repaired
@@ -81,7 +77,6 @@ found/ue21 cleanup on panics, being repaired
 found/lt01 limits of deep types, being repaired
 found/lt02 crash on deep types, being repaired
 found/lt03 crash on deep types, being repaired
-found/yi04 VecDeque iterators, being repaired
 found/kt01 `ref` patterns on values that last for ever, being repaired
 found/kt02 methods on values that last for ever, being repaired
 found/yg02 how much a reader reads ahead, being repaired

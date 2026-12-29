@@ -136,7 +136,7 @@ impl<'s> Checker<'_, '_, 's> {
         // They cannot be named in a program, so a match still needs a catch-all.
         if !self.tt.frame.std && crate::is_std(sym) && self.sigs.name(sym) == "ErrorKind"
             && matches!(name, b"InputOutputError" | b"TooManyOpenFiles" | b"InProgress" | b"FilesystemLoop" | b"Uncategorized") {
-            self.report("unsupported", (s, e), "this ErrorKind variant is unstable in Rust".into(), None);
+            self.report("unsupported", (s, e), "this ErrorKind variant is unstable in Rust; match it with `_` instead".into(), None);
             return Some(Way { ty: ERR, way: 0, form: Form::Plain, first: 0, count: 0 });
         }
         let form = sig.variants.as_ref()?[way].form;
@@ -353,7 +353,7 @@ impl<'s> Checker<'_, '_, 's> {
             // Only a constant with a name, or a text, is compared as what it is.
             let refs = if named || have == REF_STR { 0 } else { self.look_through(&mut t, &mut mode) };
             if have != ERR && t != ERR && !matches!(self.node(value).kind, K::Const | K::Str | K::Lit | K::Float | K::Char | K::Bool | K::Neg) {
-                self.report("unsupported", at, "only a constant can stand here".into(), None);
+                self.report("unsupported", at, "only a constant can stand here; bind a variable and compare in a guard, as in `x if x == VALUE`".into(), None);
             } else if !self.unify(have, t) { self.pattern_mismatch(at, have, t) }
             if self.node(value).kind == K::Const && (have == F64 && f64::from_bits(self.bits(value)).is_nan() || have == F32 && f32::from_bits(self.bits(value) as u32).is_nan()) {
                 self.report("bad-pattern", at, "NaN is not equal to anything, so this never fits; use `.is_nan()`".into(), None);
@@ -380,7 +380,7 @@ impl<'s> Checker<'_, '_, 's> {
                         return self.no_pattern(id);
                     }
                     if !matches!(self.node(e).kind, K::Const | K::Lit | K::Float | K::Char | K::Neg) {
-                        self.report("unsupported", self.span(e), "only a constant can stand here".into(), None);
+                        self.report("unsupported", self.span(e), "only a constant can stand here; bind a variable and compare in a guard, as in `x if x == VALUE`".into(), None);
                         return self.no_pattern(id);
                     }
                     if !self.unify(have, t) { self.pattern_mismatch(self.span(e), have, t); return self.no_pattern(id) }
@@ -872,7 +872,7 @@ impl<'s> Checker<'_, '_, 's> {
         (self.heavy, self.c.needs_flow, self.p.nodes[id as usize].b) = (true, true, NONE);
         if t == ERR { return ERR }
         if t == NEVER || self.is_unknown(t) { self.unknown_type(n.a); return ERR }
-        if self.is_const { self.report("unsupported", (n.start, n.end), "`?` is not supported in constants".into(), None); return ERR }
+        if self.is_const { self.report("unsupported", (n.start, n.end), "`?` is not supported in constants; use `match` instead".into(), None); return ERR }
         let (some, ok) = (self.tt.parts(t, Kind::Option).first().copied(), self.tt.parts(t, Kind::Result).to_vec());
         let Some(value) = some.or(ok.first().copied()) else {
             self.report("bad-operator", (n.start, n.end), format!("`?` needs an `Option` or a `Result`, but this is a `{}`", self.show(t)), None);

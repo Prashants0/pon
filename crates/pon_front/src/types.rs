@@ -648,6 +648,7 @@ impl<'s> Types<'s> {
     }
     /// Only what says that a value with a `drop` is still there takes room in it.
     fn is_weightless(&self, vars: &Vars, t: Tv) -> bool {
+        if self.is_unsized(t) { return false }
         if self.layout(vars, t).size == 0 { return true }
         if let Some(s) = self.as_struct(t) { return !s.object && s.variants.is_none_or(|(from, to)| to - from < 2) && self.fields_of(s).iter().all(|f| self.is_weightless(vars, vars.settle(f.ty))) }
         self.get(t).is_some_and(|d| match d.kind { Kind::Array => self.is_weightless(vars, vars.settle(d.elem)), Kind::Tuple => self.parts_of(d).iter().all(|p| self.is_weightless(vars, vars.settle(*p))), _ => false })
@@ -1824,7 +1825,7 @@ impl<'s> Types<'s> {
                     return Some(d);
                 }
                 // Rust knows the numbers of an enum before all of them are.
-                if let (Trouble::Cycle(_), Some(at)) = (&t, at.get(i)) { return Some(diag("unsupported", at.ty.0, at.ty.1, "a number that depends on the enum itself is not supported".into())) }
+                if let (Trouble::Cycle(_), Some(at)) = (&t, at.get(i)) { return Some(diag("unsupported", at.ty.0, at.ty.1, "a number that depends on the enum itself is not supported; write the numeric value directly or use a separate `const`".into())) }
                 (i, t)
             }
         };
@@ -2150,7 +2151,7 @@ fn constant_type(t: &Type) -> Option<Tv> {
 }
 
 pub const TOO_DEEP: &str = "this is built from too many levels of other declarations";
-pub const TOO_BIG: &str = "values of more than 1 GB are not supported";
+pub const TOO_BIG: &str = "values of more than 1 GB are not supported; allocate large buffers on the heap with `Vec` instead";
 
 pub const SEND: u8 = 1;
 pub const SYNC: u8 = 2;
