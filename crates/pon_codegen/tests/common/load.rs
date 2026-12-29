@@ -1148,9 +1148,9 @@ impl Image {
                     Target::FnLine => line,
                     Target::FnLineOf(_) => unreachable!("only the optimizer uses this"),
                     Target::FileName => file_name,
-                    // It stands before the image.
+                    // It stands before the image (RW mapping).
                     Target::Heap => 0usize.wrapping_sub(HEAP_SIZE),
-                    Target::Argv => 0,
+                    Target::Argv => 0usize.wrapping_sub(8),
                 } as i64;
                 let from = code as i64 + r.at as i64 * 4;
                 let w = &mut words[r.at as usize];

@@ -121,14 +121,14 @@ fn verify(path: &Path, used: &[Import]) {
     }
     #[cfg(target_os = "linux")]
     {
-        let text = tool(&["readelf", "-h", "-l", "-d", "-r"], path);
+        let text = tool(&["readelf", "-h", "-l", "-d", "-D", "-W", "-r"], path);
         assert!(text.contains("AArch64") && text.contains("DYN") && text.contains("libc.so.6"), "{text}");
-        let syms = tool(&["readelf", "-D", "-W", "--dyn-syms"], path);
+        let relocs: Vec<&str> = text.lines().filter(|l| l.contains("R_AARCH64_GLOB_DAT")).collect();
         for i in Import::ALL {
             let sym = i.symbol_for(Platform::LinuxArm64);
             if sym.is_empty() { continue; }
-            let there = syms.lines().any(|l| l.split_whitespace().any(|w| w == sym || w.starts_with(&format!("{sym}@"))));
-            assert_eq!(there, used.iter().any(|u| u.symbol_for(Platform::LinuxArm64) == sym), "{i:?}: {syms}");
+            let there = relocs.iter().any(|l| l.split_whitespace().any(|w| w == sym || w.starts_with(&format!("{sym}@"))));
+            assert_eq!(there, used.iter().any(|u| u.symbol_for(Platform::LinuxArm64) == sym), "{i:?}: {text}");
         }
     }
 }

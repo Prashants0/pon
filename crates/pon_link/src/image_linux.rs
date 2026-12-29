@@ -79,7 +79,11 @@ const F_SETFD: c_int = 2;
 const FD_CLOEXEC: c_int = 1;
 const F_DUPFD_CLOEXEC: c_int = 1030;
 const O_RDWR_CREAT_EXCL_CLOEXEC: c_int = 2 | 64 | 128 | 0x80000;
-const O_RDONLY_CLOEXEC: c_int = 0x80000;
+#[cfg(target_arch = "aarch64")]
+const O_DIRECTORY: c_int = 0x4000;
+#[cfg(target_arch = "x86_64")]
+const O_DIRECTORY: c_int = 0x10000;
+const O_DIR_CLOEXEC: c_int = O_DIRECTORY | 0x80000;
 const SIG_SETMASK: c_int = 2;
 const EINTR: i32 = 4;
 const RLIMIT_FSIZE: c_int = 1;
@@ -210,7 +214,7 @@ impl Image {
 
     pub fn spawn(&self, io: Stdio, cwd: &std::path::Path) -> Result<i32, String> {
         let path = CString::new(cwd.as_os_str().as_bytes()).map_err(|_| "directory name contains a NUL byte")?;
-        let dir = Fd::new(unsafe { open(path.as_ptr(), O_RDONLY_CLOEXEC) })
+        let dir = Fd::new(unsafe { open(path.as_ptr(), O_DIR_CLOEXEC) })
             .ok_or_else(|| os_error(&format!("cannot enter directory {}", cwd.display())))?;
         self.spawn_with_dir(io, None, &dir)
     }
@@ -225,7 +229,7 @@ impl Image {
         let dir = match cwd_fd {
             Some(fd) => Fd::new(unsafe { fcntl(fd, F_DUPFD_CLOEXEC, FREE_FD) })
                 .ok_or_else(|| os_error(&format!("cannot use descriptor {fd} as cwd")))?,
-            None => Fd::new(unsafe { open(c".".as_ptr(), O_RDONLY_CLOEXEC) })
+            None => Fd::new(unsafe { open(c".".as_ptr(), O_DIR_CLOEXEC) })
                 .ok_or_else(|| os_error("cannot enter directory ."))?,
         };
         self.spawn_with_dir(io, Some(report), &dir)

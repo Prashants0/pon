@@ -86,10 +86,11 @@ fn output_flush() -> Result<(), IoError> {
 }
 
 fn output(buf: &[u8]) -> Result<usize, IoError> {
-    let n = c_fwrite(address(buf), 1, buf.len(), load_usize(c_stdout()));
-    if n == buf.len() || n != 0 { return Ok(n); }
+    let file = load_usize(c_stdout());
+    let n = c_fwrite(address(buf), 1, buf.len(), file);
+    if n == buf.len() && c_ferror(file) == 0 { return Ok(n); }
     let code = load_i32(c_errno());
-    if code == 9 { Ok(buf.len()) } else { Err(IoError { code }) }
+    if code == 9 { Ok(buf.len()) } else if n != 0 && c_ferror(file) == 0 { Ok(n) } else { Err(IoError { code }) }
 }
 
 // Linux argv is saved by `Runtime::Start` into the `Target::Argv` slot; no `/proc` needed.
