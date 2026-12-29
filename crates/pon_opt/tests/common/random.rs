@@ -252,7 +252,7 @@ impl Gen<'_> {
 
     /// Call a function, now and then through its address, which the optimizer sees or not.
     fn call(&mut self, callee: u32, mut args: Vec<Value>, ret: Ty) -> Value {
-        if args.len() > 7 || !self.r.one_in(6) { return self.push(Inst::Call { callee: SymId(callee), args, ret }) }
+        if args.len() > 7 || !self.r.one_in(6) { return self.push(Inst::Call { caller: Default::default(), callee: SymId(callee), args: args.into(), ret }) }
         let mut at = self.push(Inst::FnAddr(SymId(callee)));
         // From a variable, not from memory: what the call is to fill counts as full already.
         let fits: Vec<Local> = self.scope.iter().copied().filter(|&l| self.ty(l) == Ty::Usize).collect();
@@ -265,7 +265,7 @@ impl Gen<'_> {
             at = self.bin(BinOp::Add, Ty::Usize, at, off, false);
         }
         args.push(at);
-        self.push(Inst::CallAt { args, ret })
+        self.push(Inst::CallAt { args: args.into(), ret })
     }
 
     fn operation(&mut self, ty: Ty, d: usize) -> Value {
@@ -1399,7 +1399,7 @@ impl Gen<'_> {
             self.bin(BinOp::Shr, t, a, one, false)
         }).collect();
         let other = ((s.ret.is_int() || s.ret == Ty::F64) && !self.r.one_in(3)).then(|| self.expr(s.ret, 1));
-        let v = self.push(Inst::Call { callee: self.f.sym, args, ret: s.ret });
+        let v = self.push(Inst::Call { caller: Default::default(), callee: self.f.sym, args, ret: s.ret });
         if s.ret == Ty::Unit { return self.end(Term::Return(None)) }
         let v = match other {
             Some(o) => {
@@ -1542,7 +1542,8 @@ impl Gen<'_> {
                     | Inst::Bounds { index: a, len: b, .. } | Inst::PrintBytes { addr: a, len: b } | Inst::PanicBytes { addr: a, len: b, .. }
                     | Inst::Format { a, buf: b, .. } | Inst::FormatFixed { a, buf: b, .. } => { fix(a); fix(b) }
                     Inst::Fma { a, b, c, .. } => { fix(a); fix(b); fix(c) }
-                    Inst::Atomic { args, .. } | Inst::Call { args, .. } | Inst::CallAt { args, .. } | Inst::CallC { args, .. } => args.iter_mut().for_each(fix),
+                    Inst::Atomic { args, .. } | Inst::CallC { args, .. } => args.iter_mut().for_each(fix),
+                    Inst::Call { args, .. } | Inst::CallAt { args, .. } => args.iter_mut().for_each(fix),
                     Inst::Const { .. } | Inst::Checked | Inst::Get(_) | Inst::SlotAddr(_) | Inst::StrAddr(_) | Inst::TableAddr(_) | Inst::FnAddr(_) | Inst::PrintStr(_) => {}
                 }
                 self.f.insts.push(inst);

@@ -52,12 +52,12 @@ unknown-name | fn main() {\N trait T {\N fn t() -> i32;\N }\N impl T for i32 {\N
 rust unknown-name | struct S;\Nfn main() {\N impl S {\N fn t() -> i32 { 1 }\N }\N println!("{}", S::t() + z()); }\Nfn z() -> i32 { S::t() }
 ok | fn main() { use std::collections::HashMap; let m: HashMap<i32, i32> = HashMap::new(); let v: Vec<HashMap<i32, i32>> = vec![m]; println!("{}", v.len()); }
 ok | fn main() { let k = 1; use std::collections::HashMap as M; let m: M<i32, i32> = M::new(); println!("{}", m.len() + k); }
-rust unsupported | struct A; struct B; fn main() { let a: B = B; use A as B; }
-rust unsupported | struct A(i32); fn main() { use A as B; let a: B = B(3); println!("{}", a.0); { let c: B = B(2); println!("{}", c.0); } }
-rust unsupported | struct A(i32); struct B; fn main() { { use A as B; let a: B = B(3); println!("{}", a.0); } let b: B = B; let _ = b; }
+ok | struct A; struct B; fn main() { let a: B = B; use A as B; }
+ok | struct A(i32); fn main() { use A as B; let a: B = B(3); println!("{}", a.0); { let c: B = B(2); println!("{}", c.0); } }
+ok | struct A(i32); struct B; fn main() { { use A as B; let a: B = B(3); println!("{}", a.0); } let b: B = B; let _ = b; }
 ok | fn main() { use std::fmt; let mut s = String::new(); use fmt::Write; write!(s, "x").unwrap(); let r: fmt::Result = Ok(()); println!("{s} {r:?}"); }
 ok | fn main() { use std::fmt; use fmt::Error; let r: Result<i32, Error> = Err(Error); println!("{r:?}"); }
-rust unsupported | struct A(i32); struct B(i32); impl A { fn n(&self) -> i32 { self.0 } } impl B { fn n(&self) -> i32 { -self.0 } } fn main() { use A as B; println!("{}", B(3).n()); }
+ok | struct A(i32); struct B(i32); impl A { fn n(&self) -> i32 { self.0 } } impl B { fn n(&self) -> i32 { -self.0 } } fn main() { use A as B; println!("{}", B(3).n()); }
 ok | fn main() { #[allow(unused_variables, clippy::all)] let x = 1; #[allow(unused)] #[allow(dead_code)] let y = 2; println!("a"); }
 unsupported | fn main() { #[allow(unused_variables] let x = 1; println!("a"); }
 unsupported | fn main() { #[allow] let x = 1; println!("a"); }

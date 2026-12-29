@@ -6,7 +6,7 @@ use std::fmt::Write;
 pub type Rnd<'r> = &'r mut dyn FnMut(usize) -> usize;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-enum Kind { Fn, Generic, Fixed, Number, Size, Type, Alias, Choice, Trait, Module, Block, All }
+enum Kind { Fn, Generic, Fixed, Number, Size, Type, Alias, Choice, Shape, Trait, Module, Block, All }
 use Kind::*;
 #[derive(Clone)]
 struct Part { kind: Kind, vis: &'static str, name: &'static str, text: String, is_use: bool }
@@ -20,10 +20,11 @@ fn names(k: Kind) -> &'static [&'static str] {
     match k {
         // Many are names of types and of values, which are not the same thing.
         Fn => &["f", "g", "h", "T", "P", "a"], Generic => &["any", "f", "Q"], Fixed => &["fixed", "g", "S"], Number => &["K", "J", "P", "T"], Size => &["N", "J", "Q"], Type => &["S", "T", "P"], Alias => &["A", "T", "K"],
-        Choice => &["E", "S"], Trait => &["P", "Q", "R", "S"], Module => &["a", "b", "c", "d", "f", "T"], Block | All => &[""],
+        Choice => &["E", "S"], Shape => &["H", "E", "T"], Trait => &["P", "Q", "R", "S"], Module => &["a", "b", "c", "d", "f", "T"], Block | All => &[""],
     }
 }
-const KINDS: [Kind; 14] = [Fn, Fn, Generic, Fixed, Number, Size, Type, Type, Alias, Choice, Trait, Block, Block, Block];
+const VARIANTS: [&str; 2] = ["V", "P"];
+const KINDS: [Kind; 15] = [Fn, Fn, Generic, Fixed, Number, Size, Type, Type, Alias, Choice, Shape, Trait, Block, Block, Block];
 
 fn pick<T: Copy>(r: Rnd, l: &[T]) -> T { l[r(l.len())] }
 
@@ -31,11 +32,14 @@ impl Tree {
     /// A program without errors, as far as `right` can tell.
     pub fn new(r: Rnd, size: usize, right: &mut dyn FnMut(&str) -> bool) -> Tree {
         let module = |name, up| Mod { name, up, vis: "pub ", parts: vec![], gone: false };
+        // Without modules, a file has no table of names.
+        let flat = r(4) == 0;
         let mut t = Tree { mods: vec![Mod { vis: "", ..module("", 0) }, module("a", 0), module("b", 0), module("c", 1)], main: "0i32".into() };
+        if flat { t.mods.truncate(1) }
         // What most others need, in any of the modules.
-        for (kind, name) in [(Type, "S"), (Type, "T"), (Trait, "P"), (Trait, "Q"), (Number, "K"), (Size, "N"), (Alias, "A"), (Block, ""), (Block, ""), (Block, ""), (Block, "")] {
+        for (kind, name) in [(Type, "S"), (Type, "T"), (Trait, "P"), (Trait, "Q"), (Number, "K"), (Size, "N"), (Alias, "A"), (Shape, "H"), (Block, ""), (Block, ""), (Block, ""), (Block, "")] {
             for _ in 0..20 {
-                let (old, m) = (t.clone(), r(4));
+                let (old, m) = (t.clone(), r(t.mods.len()));
                 let text = t.item(r, m, kind, name);
                 t.mods[m].parts.push(Part { kind, vis: "pub ", name, text, is_use: false });
                 if right(&t.text()) { break }
@@ -46,7 +50,7 @@ impl Tree {
         while some < size && tries < 8 * size {
             let old = t.clone();
             tries += 1;
-            if r(2) == 0 { t.longer(r) } else if r(9) == 0 && t.mods.len() < 9 { t.add_module(r) } else if r(4) == 0 { t.add_use(r) } else { t.add(r) }
+            if r(2) == 0 { t.longer(r) } else if !flat && r(9) == 0 && t.mods.len() < 9 { t.add_module(r) } else if r(4) == 0 { t.add_use(r) } else { t.add(r) }
             if right(&t.text()) { some += 1 } else { t = old }
         }
         t
@@ -86,7 +90,7 @@ impl Tree {
     fn write(&self, m: usize, deep: usize, out: &mut String) {
         let tab = "    ".repeat(deep);
         for p in &self.mods[m].parts {
-            let derive = match p.kind { _ if p.is_use => "", Type => "#[derive(Clone, Copy)] ", Choice => "#[derive(Clone, Copy)] #[repr(i32)] ", _ => "" };
+            let derive = match p.kind { _ if p.is_use => "", Type | Shape => "#[derive(Clone, Copy)] ", Choice => "#[derive(Clone, Copy)] #[repr(i32)] ", _ => "" };
             writeln!(out, "{tab}{derive}{}{}", if p.kind == Block { "" } else { p.vis }, p.text).unwrap();
         }
         for (i, s) in self.mods.iter().enumerate().skip(1).filter(|s| !s.1.gone && s.1.up == m) {
@@ -130,7 +134,7 @@ impl Tree {
             let of = self.any(r);
             Part { kind: All, vis, name: "", text: format!("use {}*;", self.around(r, m, of)), is_use: true }
         } else {
-            let kind = pick(r, &[Fn, Generic, Fixed, Number, Size, Type, Choice, Trait, Trait, Module]);
+            let kind = pick(r, &[Fn, Generic, Fixed, Number, Size, Type, Choice, Shape, Trait, Trait, Module]);
             let Some((path, name)) = self.find(r, m, kind) else { return };
             // Alone, its own name is no path in a `use`.
             let path = if path.contains("::") { path } else { format!("self::{path}") };
@@ -188,6 +192,8 @@ impl Tree {
             Type => format!("struct {name}({}i32);", pick(r, &["pub ", "pub ", "", "pub(crate) "])),
             Alias => format!("type {name} = {};", self.path(r, m, Type).unwrap_or("i32".into())),
             Choice => format!("enum {name} {{ X = {}, Y }}", self.fixed(r, m, None)),
+            // Variants of every form, some with names that other things have too.
+            Shape => format!("enum {name} {{ {} {{ n: i32, k: i32 }}, {}(i32), Z }}", VARIANTS[0], VARIANTS[1]),
             Trait => format!("trait {name} {{ fn {}(&self, n: i32) -> i32 {{ if n <= 0 {{ return {}; }} {} }} }}", pick(r, &["p", "q"]), r(9), self.sum(r, m)),
             _ => {
                 let kind = pick(r, &[Type, Type, Type, Alias, Size]);
@@ -205,7 +211,7 @@ impl Tree {
     fn term(&self, r: Rnd, m: usize) -> String { (0..6).find_map(|_| self.term_of(r, m)).unwrap_or_else(|| format!("n + {}", r(9))) }
     fn term_of(&self, r: Rnd, m: usize) -> Option<String> {
         let method = pick(r, &["p", "q"]);
-        Some(match r(21) {
+        Some(match r(26) {
             0 => format!("{}(n - 1)", self.path(r, m, Fn)?),
             1 => format!("{}('x', n - 1)", self.path(r, m, Generic)?),
             2 => self.fixed(r, m, None),
@@ -225,6 +231,25 @@ impl Tree {
                 format!("{{ let x = {name}(4).{method}(n - 1); use {}*; struct {name}(i32); impl {name} {{ fn {method}(&self, n: i32) -> i32 {{ self.0 + n + {} }} }} x }}", self.around(r, m, of), r(9))
             }
             19 => { let (path, name) = self.find(r, m, Trait)?; format!("{{ use {path}; fn {name}(n: i32) -> i32 {{ {}(4).{method}(n) }} {name}(n - 1) }}", self.path(r, m, Type)?) }
+            // The variants of an enum, brought into a block in every way, made and taken apart.
+            20..=24 => {
+                let (path, name) = self.find(r, m, Shape)?;
+                let [v, p] = VARIANTS;
+                let (bring, v, p, z) = match r(8) {
+                    0..=2 => (format!("{path}::*"), v.into(), p.into(), "Z".into()),
+                    3 => (format!("{path}::{{{v}, {p}, Z}}"), v.into(), p.into(), "Z".into()),
+                    4 => (format!("{path}::{{self, {v} as {p}, {p} as {v}}}"), p.into(), v.into(), format!("{name}::Z")),
+                    5 => (format!("{path}::{{self as L}}"), format!("L::{v}"), format!("L::{p}"), "L::Z".into()),
+                    6 if path.contains("::") => (format!("{path}::{{self}}"), format!("{name}::{v}"), format!("{name}::{p}"), format!("{name}::Z")),
+                    _ => (format!("{path}::{{}}"), format!("{path}::{v}"), format!("{path}::{p}"), format!("{path}::Z")),
+                };
+                let made = match r(4) { 0 => format!("{v} {{ n, k: {} }}", r(9)), 1 => format!("{v} {{ k: n - 1, n: {} }}", r(9)), 2 => format!("{p}(n)"), _ => z.clone() };
+                let hides = if r(4) == 0 { format!("fn {}(n: i32) -> i32 {{ n }} ", pick(r, names(Fn))) } else { String::new() };
+                match r(3) {
+                    0 => format!("{{ use {bring}; {hides}if let {v} {{ k, .. }} = ({made}) {{ k }} else {{ n }} }}"),
+                    _ => format!("{{ use {bring}; {hides}let x = {made}; match x {{ {v} {{ n, k }} => n.wrapping_sub(k), {p}(k) => k, {z} => {} }} }}", r(9)),
+                }
+            }
             _ => format!("{}::{}(n - 1)", self.path(r, m, Module)?, pick(r, names(Fn))),
         })
     }

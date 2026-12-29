@@ -531,7 +531,8 @@ impl Image {
     /// routine instead of the hooks.
     pub fn new(funcs: &[(SymId, CompiledFn)], real: bool) -> Image {
         let lock = LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let runtime = pon_codegen::runtime();
+        let mut runtime = pon_codegen::runtime();
+        runtime.retain(|(r, _)| !matches!(r, Runtime::FindCaller | Runtime::FindSite));
         let all: Vec<(&CompiledFn, SymId)> =
             funcs.iter().map(|(s, c)| (c, *s)).chain(runtime.iter().map(|(_, c)| (c, SymId(0)))).collect();
         let runtime_at = |r: Runtime| funcs.len() + runtime.iter().position(|x| x.0 == r).unwrap();
@@ -628,7 +629,9 @@ impl Image {
                     Target::Table(n) => tables[n as usize],
                     Target::FnLine => line,
                     Target::FnLineOf(_) => unreachable!("only the optimizer uses this"),
-                    Target::UnwindTable | Target::Panicking => unreachable!("test loader uses abort mode"),
+                    // The code of panics names it, but only looks there for a place that a caller has.
+                    Target::UnwindTable => line,
+                    Target::Panicking => unreachable!("test loader uses abort mode"),
                     // It stands before the image.
                     Target::Heap => 0usize.wrapping_sub(HEAP_SIZE),
                 } as i64;

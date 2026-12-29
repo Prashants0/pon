@@ -77,6 +77,9 @@ or that a `use` is missing.
 | `mod name;` for another file, `pub(in path)`, `#[cfg(..)]` on anything but `mod` | `mod name { .. }`, `pub(super)` |
 | in one module, one name for a type and something else that both stand there (a `use` may bring one of them), or a `pub fn` with a private type in it | two names; `pub` for the type |
 | calling a method of a trait when two `*` bring different traits of that name (`use a::*; use b::*;`): the error is `ambiguous`, where rustc takes one of them and warns | a `use` that writes out which one is meant: `use a::Shape;` or `use a::Shape as _;` |
+| `use E::*` where another `E` stands further out or comes with a `*`, if this one was itself brought by a `*` or has `#[derive(..)]`: `ambiguous`, as in rustc | `use self::E::*` or `use crate::E::*` |
+| `use m::*` where `m` has a private type with `#[derive(..)]` and gets another of that name from a `*` | a `use` that writes out the names |
+| `use Option::Some as S`: the names `Some`, `None`, `Ok` and `Err` in a `use` | the names themselves; they are known everywhere |
 | `macro_rules!` | a function, a generic function or a trait; or the code itself |
 | `static mut`, `unsafe`, threads | functions; `&mut` for what changes |
 | `Cow` | `String`, `Vec<T>` |

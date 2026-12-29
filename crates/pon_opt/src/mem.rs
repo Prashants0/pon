@@ -76,7 +76,7 @@ impl Slots {
         s.follow(f, |s, op| match op {
             Op::Load { .. } | Op::Copy { .. } | Op::PrintBytes { .. } | Op::PanicBytes { .. } | Op::Cmp { .. } | Op::CallC { .. } | Op::Format { .. } | Op::FormatFixed { .. } => {}
             Op::Store { a, .. } => s.escape(a),
-            Op::Call { callee, args } => {
+            Op::Call { callee, args, .. } => {
                 let kept = lent.iter().find(|l| l.sym == callee).map_or(!0, |l| l.kept);
                 for (i, &a) in f.args(args).iter().enumerate() { if kept >> i & 1 != 0 { s.escape(a) } }
             }
@@ -355,7 +355,7 @@ pub fn touches(f: &Func, s: &Slots, lent: &[Lent], op: &Op, ty: Ty, range: impl 
             }
         }
         Op::PrintBytes { addr, len } | Op::PanicBytes { addr, len, .. } => out(Write::At(some(f, s, addr, count(len))), true, false),
-        Op::Call { callee, args } => {
+        Op::Call { callee, args, .. } => {
             out(Write::Shared, true, true);
             let fixed = lent.iter().find(|l| l.sym == callee).map_or(&[][..], |l| &l.fixed);
             for (i, &a) in f.args(args).iter().enumerate() {

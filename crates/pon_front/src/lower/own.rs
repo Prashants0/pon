@@ -8,6 +8,19 @@ pub(super) enum What {
     /// What a `for` has not yet taken out of a vector, of which address, capacity and
     /// length are in locals from the first on, and the next index in the second.
     Rest(u32, Local, Tv),
+    /// A value at `Place` whose drop order was split by a pattern moving out of an array.
+    Plan(Place, u32),
+}
+/// Custom drop order for a value containing a partially moved array.
+#[derive(Clone)]
+pub(super) enum Plan {
+    Value(Place, Tv),
+    /// Array pieces in drop order (reverse index order), each `(start, len, plan)`.
+    Array(Vec<(u32, u32, Plan)>),
+    /// Struct or tuple fields in drop order (forward field order), each `(field, plan)`.
+    Fields(Vec<(u32, Plan)>),
+    /// Enum `(place, type)` with custom plans for specific variants `(way, plan)`.
+    Enum(Place, Tv, Vec<(u32, Plan)>),
 }
 pub(super) struct Owned {
     what: What,
@@ -56,13 +69,13 @@ impl Lower<'_, '_, '_> {
     pub(super) fn scope(&mut self) -> (usize, usize) { let base = self.drops.len(); (base, std::mem::replace(&mut self.floor, base)) }
     /// What was added since `drops` had the length `from` goes away just before what is at `p`.
     pub(super) fn own_after(&mut self, p: Place, from: usize) {
-        let Some(i) = self.drops[..from].iter().rposition(|o| matches!(o.what, What::Value(q, _) if q == p)) else { return };
+        let Some(i) = self.drops[..from].iter().rposition(|o| matches!(o.what, What::Value(q, _) | What::Plan(q, _) if q == p)) else { return };
         for o in &mut self.drops[i + 1..] { o.exits.clear() }
         self.drops[i + 1..].rotate_left(from - i - 1);
     }
     /// The value there now belongs to something else.
     pub(super) fn disown(&mut self, p: Place) {
-        let Some(i) = self.drops.iter().rposition(|o| matches!(o.what, What::Value(q, _) if q == p)) else { return };
+        let Some(i) = self.drops.iter().rposition(|o| matches!(o.what, What::Value(q, _) | What::Plan(q, _) if q == p)) else { return };
         self.drops.remove(i);
         for o in &mut self.drops[i..] { o.exits.clear() }
     }
@@ -113,7 +126,88 @@ impl Lower<'_, '_, '_> {
                 self.drop_elements(Place::Ptr(Local(vec), 0), Held::Local(next), Held::Local(Local(vec + 2)), elem);
                 self.free_buffer(Place::Locals(vec));
             }
+            What::Plan(_, idx) => {
+                let plan = self.plans.as_ref().unwrap()[idx as usize].clone();
+                self.free_plan(&plan);
+            }
         }
+    }
+    /// Drop a place before overwriting it; if it had a split drop plan, follow it and reset to whole.
+    #[inline]
+    pub(super) fn drop_place(&mut self, p: Place, t: Tv) {
+        if self.plans.is_some() && self.drop_planned(p, t) { return }
+        self.drop_value(p, t);
+    }
+    #[cold]
+    fn drop_planned(&mut self, p: Place, t: Tv) -> bool {
+        let Some(i) = self.drops.iter().rposition(|o| matches!(o.what, What::Plan(q, _) if q == p)) else { return false };
+        let What::Plan(_, idx) = self.drops[i].what else { return false };
+        let plan = self.plans.as_ref().unwrap()[idx as usize].clone();
+        self.free_plan(&plan);
+        self.drops[i].what = What::Value(p, t);
+        for o in &mut self.drops[i..] { o.exits.clear() }
+        true
+    }
+    #[cold]
+    #[inline(never)]
+    fn free_plan(&mut self, plan: &Plan) {
+        match plan {
+            Plan::Value(p, t) => self.drop_value(*p, *t),
+            Plan::Array(items) => for (_, _, sub) in items { self.free_plan(sub) },
+            Plan::Fields(items) => for (_, sub) in items { self.free_plan(sub) },
+            Plan::Enum(p, t, custom) => {
+                let shape = self.shape(*t);
+                if shape.tag == Ty::Unit {
+                    if let Some((_, sub)) = custom.first() { self.free_plan(sub) } else { self.drop_fields(*p, *t) }
+                    return;
+                }
+                let done = self.label();
+                let mut cases = vec![];
+                let mut ways = vec![];
+                for (i, &(first, count)) in shape.ways.iter().enumerate() {
+                    let has = shape.parts[first as usize..][..count as usize].iter().any(|part| self.tt.owns(&self.c.vars, part.ty));
+                    let to = if has { let to = self.label(); ways.push((to, i as u32, (first, count))); to } else { done };
+                    cases.push((i as i128, i as i128, to));
+                }
+                if ways.is_empty() { return }
+                cases.push((shape.ways.len() as i128, i128::MAX, done));
+                let tag = self.load(*p, shape.tag);
+                self.branch_on(tag, shape.tag, cases);
+                for (label, way, (first, count)) in ways {
+                    self.place_label(label);
+                    if let Some((_, sub)) = custom.iter().find(|(w, _)| *w == way) {
+                        self.free_plan(sub);
+                    } else {
+                        for i in first..first + count {
+                            let (fp, ft) = self.field(*p, *t, i);
+                            self.drop_value(fp, ft);
+                        }
+                    }
+                    self.jump(done);
+                }
+                self.place_label(done);
+            }
+        }
+    }
+    /// Find the drop entry for `p`, returning its index and current plan.
+    pub(super) fn find_plan(&self, p: Place) -> Option<(usize, Plan)> {
+        let i = self.drops.iter().rposition(|o| matches!(o.what, What::Value(q, _) | What::Plan(q, _) if q == p))?;
+        let plan = match self.drops[i].what {
+            What::Value(q, t) => Plan::Value(q, t),
+            What::Plan(_, idx) => self.plans.as_ref()?[idx as usize].clone(),
+            What::Rest(..) => return None,
+        };
+        Some((i, plan))
+    }
+    /// Replace the drop entry at `i` with a split drop plan.
+    pub(super) fn set_plan(&mut self, i: usize, p: Place, plan: Plan) {
+        let plans = self.plans.get_or_insert_with(|| Box::new(Vec::new()));
+        let idx = match self.drops[i].what {
+            What::Plan(_, idx) => { plans[idx as usize] = plan; idx }
+            _ => { let idx = plans.len() as u32; plans.push(plan); idx }
+        };
+        self.drops[i].what = What::Plan(p, idx);
+        for o in &mut self.drops[i..] { o.exits.clear() }
     }
     /// Free what the value at `p`, which outlasts this block, owns.
     pub(super) fn drop_value(&mut self, p: Place, t: Tv) {
@@ -326,7 +420,7 @@ impl Lower<'_, '_, '_> {
     }
     /// The variable there has a value again.
     pub(super) fn alive(&mut self, p: Place) {
-        for o in &mut self.drops { if matches!(o.what, What::Value(q, _) if q == p) { o.gone = NONE } }
+        for o in &mut self.drops { if matches!(o.what, What::Value(q, _) | What::Plan(q, _) if q == p) { o.gone = NONE } }
     }
 
     // -------------------------------------------- Loops
@@ -386,6 +480,7 @@ impl Lower<'_, '_, '_> {
         if self.has_own(t, Known::Clone) { let (p, t) = self.ask_trait(Known::Clone, "clone", t, &[from], None); return self.copy(p, to, t) }
         match self.tt.get(t) {
             Some(d) if d.kind == Kind::Array => {
+                let old = self.clone_pos.replace(Pos::LIBRARY);
                 let e = self.layout(d.elem);
                 if matches!((from, to), (Place::Locals(_), _) | (_, Place::Locals(_))) || d.len <= 4 {
                     for i in 0..d.len { self.clone_value(Self::element(from, e, i), Self::element(to, e, i), d.elem) }
@@ -395,16 +490,37 @@ impl Lower<'_, '_, '_> {
                         l.clone_value(from, to, d.elem);
                     });
                 }
+                self.clone_pos = old;
             }
-            Some(d) if d.kind.is_compound() => self.clone_fields(from, to, t),
-            Some(d) => { let v = self.view_at(from, t); self.clone_list(v, to, d.elem) }
-            None if matches!((from, to), (Place::Locals(_), _) | (_, Place::Locals(_))) => self.clone_fields(from, to, t),
+            Some(d) if d.kind.is_compound() => {
+                let old = self.clone_pos.replace(Pos::LIBRARY);
+                self.clone_fields(from, to, t);
+                self.clone_pos = old;
+            }
+            Some(d) => {
+                let old = self.clone_pos.replace(Pos::LIBRARY);
+                let v = self.view_at(from, t);
+                self.clone_list(v, to, d.elem);
+                self.clone_pos = old;
+            }
+            None if matches!((from, to), (Place::Locals(_), _) | (_, Place::Locals(_)))
+                && !self.derived_custom_clone(t) => self.clone_fields(from, to, t),
             None => {
+                let from = self.in_memory(from, t);
+                let out = if matches!(to, Place::Locals(_)) { self.new_slot(t) } else { to };
                 let callee = self.helper_of(t, Helper::Clone);
-                let args = vec![self.address(to), self.address(from)];
+                let args = vec![self.address(out), self.address(from)];
                 self.run(callee, args, Ty::Unit);
+                if out != to { self.copy(out, to, t) }
             }
         }
+    }
+    /// Does `t` derive `Clone` over a field with a custom `Clone` impl (such as `RefCell`)?
+    fn derived_custom_clone(&self, t: Tv) -> bool {
+        !self.sigs.check_only
+            && self.tt.custom(&self.c.vars, t, Known::Clone)
+            && self.tt.as_struct(t).is_some_and(|s| !is_std(s.sym)
+                && matches!(self.sigs.signature(s.sym), Some(Sig::Struct(d)) if d.clone_at.1 > 0))
     }
     /// Is `clone` of it nothing but a copy?
     pub(super) fn copies(&self, t: Tv) -> bool { !self.tt.owns(&self.c.vars, t) && !self.tt.custom(&self.c.vars, t, Known::Clone) }
@@ -443,10 +559,12 @@ impl Lower<'_, '_, '_> {
         let new = Place::Ptr(self.new_local(Ty::Usize), 0);
         let at = self.word(to, 0);
         if let Place::Ptr(l, _) = new { self.emit(Inst::Set(l, at)); }
+        let prev_clone = self.clone_pos.take();
         self.each(Held::Num(0), self.held(v.len), |l, i| {
             let (from, to) = (l.at_index(v.at, i, e), l.at_index(new, i, e));
             l.clone_value(from, to, elem);
         });
+        self.clone_pos = prev_clone;
     }
     /// The words of a vector with memory for as many elements as it has.
     pub(super) fn set_words(&mut self, to: Place, at: Value, len: Value, e: Layout) {

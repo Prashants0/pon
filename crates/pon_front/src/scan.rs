@@ -272,6 +272,9 @@ struct Scanner<'a> {
     late: Vec<(Lexer<'a>, u16, bool)>,
     /// Is there a function that has items and a `use` in it? What they mean only the table of modules can tell.
     mixed: bool,
+    /// Is each `use` in a function looked at, or was one passed over?
+    all: bool,
+    passed: bool,
     /// What the names in the file mean, when that is known.
     mods: Option<&'a Modules>,
     /// From where each of the items can be seen, and from where the next one can.
@@ -289,12 +292,12 @@ enum Block { Own, Trait, Impl }
 struct Owner<'o> { name: &'o str, around: Option<&'o Arc<Around>>, block: Block }
 
 pub fn scan(src: &str, library: bool) -> Result<Vec<Item>, Vec<Diag>> {
-    let mut s = read(src, library, None)?;
+    let mut s = read(src, library, None, false)?;
     if !s.has_table() { return Ok(s.items) }
     let mut diags = vec![];
     let mut mods = std::mem::take(&mut s.draft).build(&s.items, src, &mut diags);
     if !diags.is_empty() { return Err(explain(diags)) }
-    let mut s = read(src, library, Some(&mods)).map_err(explain)?;
+    let mut s = read(src, library, Some(&mods), true).map_err(explain)?;
     let (mut items, mut homes, mut hidden) = (std::mem::take(&mut s.items), std::mem::take(&mut s.homes), std::mem::take(&mut s.hidden));
     homes.sort_unstable();
     hidden.sort_unstable();
@@ -321,8 +324,8 @@ pub fn scan(src: &str, library: bool) -> Result<Vec<Item>, Vec<Diag>> {
     items.push(Item { name: modules::ITEM.into(), sig: Sig::Modules(Arc::new(mods)), start: 0, end: 0, line: 1, col: 0, is_test: false, expects: Default::default(), testing: false, within: None });
     Ok(items)
 }
-/// Read the file. `mods`: what is known of its modules.
-fn read<'a>(src: &'a str, library: bool, mods: Option<&'a Modules>) -> Result<Scanner<'a>, Vec<Diag>> {
+/// Read the file. `mods`: what is known of its modules. `all`: look at each `use` in a function too, which only a table needs.
+fn read<'a>(src: &'a str, library: bool, mods: Option<&'a Modules>, all: bool) -> Result<Scanner<'a>, Vec<Diag>> {
     if src.len() > i32::MAX as usize {
         return Err(vec![diag("file-too-large", 0, 0, "files over 2 GB are not supported".into())]);
     }
@@ -336,15 +339,17 @@ fn read<'a>(src: &'a str, library: bool, mods: Option<&'a Modules>) -> Result<Sc
     lx.next();
     while lx.tok == T::InnerDoc { lx.next() }
     let n = src.len() / 256 + 4;
-    let mut s = Scanner { src, body: 0, lx, items: Vec::with_capacity(n), names: Names::new(n), diags: vec![], early: vec![], testing: false, tested: vec![], tested_from: None, only: vec![], again: vec![], impls: vec![], methods: vec![], assoc: vec![], imports: vec![], within: None, inner: vec![], hiding: vec![], library, draft: Draft::default(), home: 0, block: None, stands: vec![], also: vec![], blocks: vec![], late: vec![], mixed: false, mods, seen: vec![], open: PUBLIC, homes: vec![], hidden: vec![] };
+    let mut s = Scanner { src, body: 0, lx, items: Vec::with_capacity(n), names: Names::new(n), diags: vec![], early: vec![], testing: false, tested: vec![], tested_from: None, only: vec![], again: vec![], impls: vec![], methods: vec![], assoc: vec![], imports: vec![], within: None, inner: vec![], hiding: vec![], library, draft: Draft::default(), home: 0, block: None, stands: vec![], also: vec![], blocks: vec![], late: vec![], mixed: false, all, passed: false, mods, seen: vec![], open: PUBLIC, homes: vec![], hidden: vec![] };
     s.draft.modules.push((String::new(), 0, PUBLIC, String::new()));
     s.items(None, false);
+    if s.passed && s.has_table() { return read(src, library, mods, true) }
     // Each function has its own copy of the tables that it uses, so an address tells which function it is.
     if let Some(i) = s.items.iter().find(|i| matches!(&i.sig, Sig::Const(c) if c.place)) && src.contains("ptr::eq") {
-        s.diags.push(diag("unsupported", i.start, i.start + 6, "a `static` is not supported in a program that compares addresses with `ptr::eq`".into()));
+        s.diags.push(diag("unsupported", i.start, i.start + 6, "a `static` is not supported in a program that compares addresses with `ptr::eq`; use a local variable or compare values instead".into()));
     }
     if !s.only.is_empty() && mods.is_none() { s.known_to_tests() }
     if mods.is_none() && !s.mixed && s.draft.modules.len() == 1 && !s.imports.is_empty() { s.mixed = s.splits() }
+    if s.passed && s.has_table() { return read(src, library, mods, true) }
     if mods.is_none() && s.has_table() {
         if s.draft.modules.len() == 1 { s.keep_names() }
         // The second reading finds out.
@@ -380,8 +385,12 @@ impl<'a> Scanner<'a> {
     fn splits(&self) -> bool {
         let mut seen: std::collections::HashMap<&str, &str> = std::collections::HashMap::with_capacity(self.imports.len());
         self.imports.iter().map(|i| &i.0).filter(|i| !i.name.is_empty() && &*i.name != "_").any(|i| {
-            let spaces = |path: &str| modules::SPACES.map(|s| names::is_in(path, s));
+            let spaces = names::spaces;
             let library = i.path.starts_with("std::");
+            // The table knows what is there without any `use`.
+            if !library && names::everywhere(i.path.split("::").next().unwrap_or("")).is_some() { return true }
+            // Nor is there an item for a name that is another import.
+            if !i.path.contains("::") && self.names.find(&self.items, i.path.as_bytes(), lex::hash(i.path.as_bytes())).is_err() { return true }
             if let Some(other) = seen.insert(&i.name, &i.path) && *other != *i.path && library && other.starts_with("std::") && spaces(other) != spaces(&i.path) { return true }
             self.names.find(&self.items, i.name.as_bytes(), lex::hash(i.name.as_bytes())).is_ok_and(|k| !library || spaces(&i.path) != modules::SPACES.map(|s| Self::is_in(&self.items[k].sig, s)))
         })
@@ -402,18 +411,20 @@ impl<'a> Scanner<'a> {
             if i.name.contains(':') { continue }
             self.draft.items.push(modules::Own::new(0, home, &i.name, &i.name, &i.sig, 0));
         }
-        let (lx, block, testing) = (self.lx.clone(), self.block, self.testing);
+        let (lx, block, testing, open) = (self.lx.clone(), self.block, self.testing, self.open);
         for (at, block, testing) in std::mem::take(&mut self.late) {
             (self.lx, self.block, self.testing) = (at, Some(block), testing);
             self.items(None, true);
         }
-        (self.lx, self.block, self.testing) = (lx, block, testing);
+        (self.lx, self.block, self.testing, self.open) = (lx, block, testing, open);
     }
     /// The whole name of an item of this module.
     fn whole(&self, name: &str) -> String { if self.home == 0 { name.into() } else { format!("{}{SEP}{name}", self.draft.modules[self.home as usize].0) } }
 
     /// The rest of `mod name { .. }`. False after an error.
     fn module(&mut self, testing: bool) -> bool {
+        // Now it takes a table, for which all is read again.
+        if self.passed { self.mixed = true; self.lx.stop(); return true }
         let lx = &mut self.lx;
         if lx.tok != T::Ident { self.diags.push(item::unexpected(lx, "the name of the module")); return false }
         let (at, name) = ((lx.start, lx.end), &self.src[lx.start as usize..lx.end as usize]);
@@ -513,7 +524,7 @@ impl<'a> Scanner<'a> {
                 self.diags.push(diag("bad-attribute", s, e, "`#[non_exhaustive]` belongs on structs and enums".into()));
             }
             if attrs.deprecated && (kind == Start::Impl || owner.is_some_and(|o| o.block == Block::Impl)) {
-                self.diags.push(diag("unsupported", start, start + 1, "`#[deprecated]` is not supported on `impl` blocks, nor on what is in one for a trait".into()));
+                self.diags.push(diag("unsupported", start, start + 1, "`#[deprecated]` is not supported on `impl` blocks, nor on what is in one for a trait; leave it out or put it on the type".into()));
             }
             let found = match kind {
                 Start::Fn | Start::ConstFn => {
@@ -532,7 +543,10 @@ impl<'a> Scanner<'a> {
                 }
                 Start::Struct | Start::Enum => {
                     let (mut name, mods) = ((0, 0), self.at());
-                    item::struct_decl(&mut self.lx, &mut self.diags, kind == Start::Enum, &attrs, mods, &mut name, &mut vec![]).map(|s| (name, 0, Sig::Struct(s)))
+                    item::struct_decl(&mut self.lx, &mut self.diags, kind == Start::Enum, &attrs, mods, &mut name, &mut vec![]).map(|mut s| {
+                        if let Some((nl, col)) = attrs.clone_at { s.clone_at = (line.saturating_sub(nl + 1), col) }
+                        (name, 0, Sig::Struct(s))
+                    })
                 }
                 // With type parameters around it, its value may be another one for each type, and with lifetimes its type. And others than `B<f64>` do
                 // not have what stands in `impl B<f64>`.
@@ -643,6 +657,11 @@ impl<'a> Scanner<'a> {
     /// The items in a function, which stands at `place`. They are items like others, but known only
     /// there; see `Item::within`.
     fn inside(&mut self, place: (u32, u32), types: Vec<Box<str>>) {
+        if self.mods.is_none() && self.inner.iter().all(|i| self.src[i.0..].starts_with("use")) {
+            self.mixed |= odd_uses(&self.src[..self.lx.prev_end as usize], &self.inner);
+            // The function itself deals with them.
+            if !self.all { self.passed = true; self.inner.clear(); if self.has_table() { self.lx.stop() } return }
+        }
         let name = self.items.last().map_or(String::new(), |i| i.name.clone());
         let (found, open) = (std::mem::take(&mut self.inner), self.body);
         let after = self.lx.clone();
@@ -750,7 +769,7 @@ impl<'a> Scanner<'a> {
         lx.next();
         let mut scope = Scope { mods, strict: true, ..Scope::inside(Some(owner.name), owner.around.map(|a| &**a)) };
         if owner.block == Block::Own { diags.push(diag("unsupported", at.0, at.1, "types inside `impl` are only for traits; declare it outside".into())); return false }
-        if lx.tok == T::Lt { diags.push(diag("unsupported", at.0, at.1, "associated types with parameters are not supported".into())); return false }
+        if lx.tok == T::Lt { diags.push(diag("unsupported", at.0, at.1, "associated types with parameters are not supported; put the parameter on the trait or method instead".into())); return false }
         let what = if owner.block == Block::Impl {
             if lx.tok != T::Eq { diags.push(item::unexpected(lx, "`=` and a type")); return false }
             lx.next();
@@ -765,7 +784,7 @@ impl<'a> Scanner<'a> {
                 lx.next();
                 if bounds(lx, diags, &mut scope, 0, &mut list, Some(&this)).is_none() { return false }
             }
-            if lx.tok == T::Eq { diags.push(diag("unsupported", lx.start, lx.end, "defaults for associated types are not supported".into())); return false }
+            if lx.tok == T::Eq { diags.push(diag("unsupported", lx.start, lx.end, "defaults for associated types are not supported; remove `= ..` and write `type Name = ..;` in each `impl`".into())); return false }
             Associated::Bounds(AssocSig { name: name.into(), bounds: list, loose: !scope.gen_.loose.is_empty(), lives: scope.gen_.lasting.iter().map(|l| l.1).collect() })
         };
         if lx.tok != T::Semi { diags.push(item::unexpected(lx, "`;`")); return false }
@@ -906,7 +925,7 @@ impl<'a> Scanner<'a> {
             for (name, a) in self.assoc.drain(..) { if let Associated::Is(t) = a { s.assoc.push((name, t)) } }
             let mut points = false;
             for t in [&s.around.this].into_iter().chain(&s.of.args) { t.walk(&mut |t| points |= matches!(t, Type::Pointer(_))) }
-            if points { self.diags.push(diag("unsupported", at.0, at.1, "an `impl` for function pointers is not supported".into())) }
+            if points { self.diags.push(diag("unsupported", at.0, at.1, "an `impl` for function pointers is not supported; wrap the function pointer in a tuple struct".into())) }
             self.diags.extend(unsettled(&s.around.gen_, &s.around.this, Some(&s.of), &s.assoc.iter().map(|a| &a.1).collect::<Vec<_>>()));
         }
         true
@@ -947,7 +966,7 @@ impl<'a> Scanner<'a> {
                 && let (Some(a), Some(b)) = (a.generics.as_ref().and_then(|g| g.around.as_ref()), b.generics.as_ref().and_then(|g| g.around.as_ref()))
                 && a.this != b.this
             {
-                diag("unsupported", at.0, at.1, format!("methods named `{name}` for different type arguments are not supported"))
+                diag("unsupported", at.0, at.1, format!("methods named `{name}` for different type arguments are not supported; give them different names or define a trait"))
             } else if is_type(&self.items[i].sig) != is_type(&sig) {
                 diag("unsupported", at.0, at.1, format!("`{name}` is both a type and something else; use different names"))
             } else {
@@ -995,6 +1014,7 @@ impl<'a> Scanner<'a> {
             let found = self.names.find(&self.items, first.as_bytes(), lex::hash(first.as_bytes())).ok().map(|i| &self.items[i]);
             if let Some(d) = found.filter(|f| f.testing && !testing).map(|f| modules::only_for_tests(f, i.at)) { self.diags.push(d) }
             let found = found.map(|f| &f.sig);
+            if i.itself && found.is_some_and(|f| !matches!(f, Sig::Use(_))) && !(rest.is_empty() && found.is_some_and(|f| f.holds())) { self.diags.push(diag("unknown-path", i.at.0, i.at.1, names::not_itself(&path))); continue }
             let variants: Vec<Box<str>> = match found { Some(Sig::Struct(s)) => s.variants.iter().flatten().map(|v| v.name.clone()).collect(), _ => vec![] };
             if i.name.is_empty() && !variants.is_empty() && rest.is_empty() {
                 for v in variants {
@@ -1084,6 +1104,33 @@ fn recover(lx: &mut Lexer) {
         }
     }
     lx.stop();
+}
+
+/// Does it take a table to say what the `use`s in a function mean? One that is only a name, or has `{self}` or `{}` in it, or
+/// that begins with a name while there is a `*` that may bring that, or with one that the library has everywhere.
+fn odd_uses(src: &str, starts: &Inner) -> bool {
+    let (mut stars, mut owns) = (0, 0);
+    for &(at, _) in starts {
+        let rest = src[at + 3..].trim_ascii_start();
+        if ["std::", "core::", "alloc::"].iter().any(|s| rest.starts_with(s)) { stars += rest[..rest.find(';').unwrap_or(rest.len())].contains('*') as u32; continue }
+        let mut lx = Lexer::new(src, false);
+        lx.pos = at + 3;
+        lx.next();
+        let first = item::text(&lx);
+        let named = !matches!(first, b"crate" | b"self" | b"super" | b"::");
+        // What is known without any `use` may be meant, or stand in the way.
+        if named && std::str::from_utf8(first).is_ok_and(|n| names::everywhere(n).is_some()) { return true }
+        owns += named as u32;
+        let (mut before, mut count) = (T::Eof, 0);
+        while !matches!(lx.tok, T::Semi | T::Eof | T::Bad) {
+            if count > 0 && lx.tok == T::SelfValue || before == T::LBrace && lx.tok == T::RBrace || named && count == 1 && lx.tok != T::PathSep || !named && count == 3 && lx.tok == T::As { return true }
+            stars += (lx.tok == T::Star) as u32;
+            (before, count) = (lx.tok, count + 1);
+            lx.next();
+        }
+        if named && count == 1 { return true }
+    }
+    stars > 0 && owns > 0 && starts.len() > 1
 }
 
 /// Is this an item inside a function that `scan` finds, and is it a `use`?

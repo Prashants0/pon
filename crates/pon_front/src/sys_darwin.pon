@@ -153,7 +153,7 @@ fn stdout_tail(buf: &[u8]) -> IoResult<usize> {
 fn output(buf: &[u8]) -> IoResult<usize> {
     let end = line_end(buf);
     if end == 0 { return stdout_tail(buf); }
-    output_flush()?;
+    if stdout_pending() != 0 { output_flush()?; }
     let n = stdout_direct(&buf[..end])?;
     if n == 0 || n == end && buf.len() - n >= 1024 { return Ok(n); }
     let stop = if n == end { buf.len() } else if end - n <= 1024 { end } else {
@@ -166,11 +166,14 @@ fn output_all(buf: &[u8]) -> IoResult<()> {
     let end = line_end(buf);
     let mut at = 0;
     if end > 0 {
-        if stdout_pending() != 0 && end < 1024 {
-            if end > 1024usize.saturating_sub(stdout_pending()) { output_flush()?; }
-            at = stdout_buffer(&buf[..end])?;
+        let pending = stdout_pending();
+        if pending != 0 {
+            if end < 1024 {
+                if end > 1024usize.saturating_sub(pending) { output_flush()?; }
+                at = stdout_buffer(&buf[..end])?;
+            }
             output_flush()?;
-        } else { output_flush()?; }
+        }
     }
     while at < buf.len() {
         let r = if at < end { stdout_direct(&buf[at..end]) } else { stdout_tail(&buf[at..]) };
@@ -279,6 +282,15 @@ fn sys_set_mode(fd: i32, mode: i32) -> IoResult<()> {
     }
 }
 // Synchronize file changes or set the length in bytes.
+fn sys_clone(fd: i32) -> IoResult<File> {
+    // F_DUPFD_CLOEXEC is 67 on Darwin.
+    loop {
+        let dup = c___fcntl(fd, 67, 0);
+        if dup >= 0 { return Ok(File { live: 1, fd: dup }); }
+        let err = IoError::last_os_error();
+        if err.kind() != ErrorKind::Interrupted { return Err(err); }
+    }
+}
 fn sys_sync(fd: i32) -> IoResult<()> {
     // Both sync_all and sync_data request F_FULLFSYNC on Apple platforms.
     loop {
@@ -767,4 +779,14 @@ pub fn temp_dir() -> PathBuf {
         }
     }
     PathBuf::from("/tmp")
+}
+
+fn sys_seek(fd: i32, pos: SeekFrom) -> IoResult<u64> {
+    let (offset, whence) = match pos {
+        SeekFrom::Start(n) => (n as i64, 0),
+        SeekFrom::Current(n) => (n, 1),
+        SeekFrom::End(n) => (n, 2),
+    };
+    let n = c_lseek(fd, offset, whence);
+    if n < 0 { Err(IoError::last_os_error()) } else { Ok(n as u64) }
 }

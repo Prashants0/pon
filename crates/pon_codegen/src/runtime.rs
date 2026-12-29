@@ -14,12 +14,15 @@ pub fn all(report: Option<u32>) -> Vec<(Runtime, CompiledFn)> {
         (Runtime::PanicBounds, panic_bounds(report)),
         (Runtime::PrintBytes, print_bytes()),
         (Runtime::PrintError, print_error()),
+        (Runtime::Abort, abort()),
         (Runtime::PrintF64, print_float(FORMAT_F64)),
         (Runtime::PrintF32, print_float(FORMAT_F32)),
         (Runtime::PanicBytes, panic_bytes(report)),
         (Runtime::FormatF64, format()),
         (Runtime::FormatInt, format_int()),
     ];
+    all.push((Runtime::FindSite, find_site()));
+    all.push((Runtime::FindCaller, find_caller()));
     if cleanup() { all.push((Runtime::Unwind, unwind())) }
     all
 }
@@ -113,13 +116,42 @@ fn start() -> CompiledFn {
     a.0
 }
 
+fn abort() -> CompiledFn {
+    let mut a = Asm::default();
+    a.put(&[stp_pre(FP, LR, SP, -16), add_imm(true, FP, SP, 0)]);
+    // signal(SIGABRT, SIG_DFL)
+    a.put(&[movz(false, 0, 6, 0), movz(true, 1, 0, 0)]);
+    a.import(Import::C(CFn::Signal));
+    // kill(getpid(), SIGABRT): end with signal 6 without libc::abort flushing C stdout.
+    a.import(Import::C(CFn::Getpid));
+    a.put(&[movz(false, 1, 6, 0)]);
+    a.import(Import::C(CFn::Kill));
+    a.import(Import::C(CFn::Abort));
+    a.put(&[brk(1)]);
+    a.0
+}
+
 /// Room for four arguments of dprintf; the position goes to the first three.
 fn panic_frame(a: &mut Asm) {
     a.put(&[stp_pre(FP, LR, SP, -16), add_imm(true, FP, SP, 0), sub_imm(true, SP, SP, 48)]);
     if cleanup() {
         a.put(&[sub_imm(true, SP, SP, 32), stp(19, 20, SP, 48), stp(21, 22, SP, 64)]);
     }
+    // Without a column it is a panic in the library, for which there is no place in the program.
+    a.put(&[subs_imm(false, ZR, 2, 0)]);
+    let library = a.skip(b_cond(EQ));
+    let own = a.skip(b_cond(GE));
+    // `find_caller` found it: the upper half of x1 says where that function has its line and file.
+    a.address(3, Target::UnwindTable);
+    a.put(&[ldr_w(6, 3, 0), shifted(SUB, true, 3, 3, 6, LSL, 0), shifted(ADD, true, 3, 3, 1, LSR, 32),
+        logic_imm(AND, false, 2, 2, bitmask(0x7fff_ffff, false).unwrap())]);
+    a.land(own);
     a.put(&[ldr_w(6, 3, 1), add_reg(true, 6, 3, 6), ldr_w(3, 3, 0), add_reg(false, 1, 1, 3)]);
+    let done = a.skip(B);
+    a.land(library);
+    a.put(&[movz(false, 1, 1, 0)]);
+    a.text(6, "library/pon");
+    a.land(done);
     a.put(&[str_x(6, SP, 0), str_x(1, SP, 1), str_x(2, SP, 2)]);
 }
 
@@ -139,22 +171,71 @@ fn exit(a: &mut Asm) {
     a.put(&[brk(1)]);
 }
 
+// Input x12 is a return PC. Output x10 is the image base, w13 the
+// landing offset (0x7fffffff when absent), w14:w15 the line in its function
+// and the column (both zero when absent), w11 the offset of that function's place then. Only x9..x15 are touched. See Layout::new.
+fn find_site() -> CompiledFn {
+    let mut a = Asm::default();
+    a.address(9, Target::UnwindTable);
+    a.put(&[ldr_w(10, 9, 0), ldr_w(11, 9, 1), shifted(SUB, true, 10, 9, 10, LSL, 0),
+        shifted(SUB, true, 12, 12, 10, LSL, 0), mov(14, ZR), mov(15, ZR),
+        movn(false, 13, 0x8000, 1), add_imm(true, 9, 9, 8)]);
+    let again = a.here();
+    let empty = a.skip(cbz(false, 11));
+    a.put(&[ldr_w(14, 9, 0), shifted(SUBS, true, ZR, 14, 12, LSL, 0)]);
+    let found = a.skip(b_cond(EQ));
+    let past = a.skip(b_cond(HI));
+    if cleanup() {
+        a.put(&[ldr_w(14, 9, 1), add_imm(true, 9, 9, 8), shift_imm(LSR, false, 14, 14, 31),
+            shifted(ADD, true, 9, 9, 14, LSL, 3), shifted(ADD, true, 9, 9, 14, LSL, 2)]);
+    } else { a.put(&[add_imm(true, 9, 9, 16)]) }
+    a.put(&[sub_imm(false, 11, 11, 1)]);
+    a.back(B, again);
+    a.land(empty);
+    a.land(past);
+    a.put(&[mov(14, ZR), RET]);
+    a.land(found);
+    if cleanup() {
+        a.put(&[ldr_w(14, 9, 1), shifted(AND, false, 13, 14, 13, LSL, 0), shift_imm(LSR, false, 14, 14, 31)]);
+        let none = a.skip(cbz(false, 14));
+        a.put(&[ldr_w(14, 9, 2), ldr_w(15, 9, 3), ldr_w(11, 9, 4)]);
+        a.land(none);
+    } else { a.put(&[ldr_w(14, 9, 1), ldr_w(15, 9, 2), ldr_w(11, 9, 3)]) }
+    a.put(&[RET]);
+    a.0
+}
+
+// x12 is the saved return address and x8 its caller's frame. Advance
+// only for a recorded forwarding call. Every such call saves FP and LR.
+fn find_caller() -> CompiledFn {
+    let mut a = Asm::default();
+    a.put(&[mov(16, LR)]);
+    let again = a.here();
+    a.call(Target::Runtime(Runtime::FindSite));
+    a.put(&[adds_imm(false, ZR, 15, 1)]);
+    let found = a.skip(b_cond(NE));
+    a.put(&[ldr_x(12, 8, 1), ldr_x(8, 8, 0)]);
+    a.back(B, again);
+    a.land(found);
+    a.put(&[shifted(ADD, true, 1, 14, 11, LSL, 32), mov(2, 15)]);
+    let missing = a.skip(cbz(false, 2));
+    a.put(&[logic_imm(ORR, false, 2, 2, bitmask(0x8000_0000, false).unwrap())]);
+    a.land(missing);
+    a.put(&[mov(LR, 16), RET]);
+    a.0
+}
+
 // LR names the call whose frame is now exposed. A cold epilogue restores
 // that frame's saved registers and branches back here with the next LR.
 fn unwind() -> CompiledFn {
     let mut a = Asm::default();
-    a.address(9, Target::UnwindTable);
-    a.put(&[ldr_w(10, 9, 0), ldr_w(11, 9, 1), shifted(SUB, true, 10, 9, 10, LSL, 0),
-        shifted(SUB, true, 12, LR, 10, LSL, 0)]);
-    let again = a.here();
-    a.put(&[add_imm(true, 9, 9, 8), ldr_w(13, 9, 0), shifted(SUBS, true, ZR, 13, 12, LSL, 0)]);
-    let found = a.skip(b_cond(EQ));
-    a.put(&[subs_imm(true, 11, 11, 1)]);
-    a.back(b_cond(NE), again);
+    a.put(&[mov(17, LR), mov(12, LR)]);
+    a.call(Target::Runtime(Runtime::FindSite));
+    a.put(&[mov(LR, 17), movn(false, 11, 0x8000, 1), shifted(SUBS, false, ZR, 13, 11, LSL, 0)]);
+    let found = a.skip(b_cond(NE));
     print(&mut a, 2, "panic cleanup failed: unknown return address\n");
     a.import(Import::C(CFn::Abort));
     a.land(found);
-    a.put(&[ldr_w(13, 9, 1)]);
     let main = a.skip(cbz(true, 13));
     a.put(&[add_reg(true, 13, 10, 13), 0xd61f0000 | 13 << 5]); // br x13
     a.land(main);

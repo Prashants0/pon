@@ -193,6 +193,12 @@ instantly after an edit.
   Explicit `use`s settle before `*`, which they hide. A name for which two `*` bring different things is `vague`: nobody can write it, and
   `unclear` lists what may be behind it, because rustc still lets methods of one such trait be called, with a warning, and
   which one depends on its order of work; Pon says `ambiguous` there.
+  What a `use` *begins* with is checked more strictly, as in rustc: something that a `*` brought, or that has a `#[derive(..)]` (for rustc it
+  comes out of a macro), must not hide another thing of that name further out, in the same `*` or in what is known everywhere (`E0659`).
+  `P::{self}` and `P::{}` look only at types, and only at what can hold names (`Import::itself`).
+  `Draft::build` goes over all `use`s until nothing changes, but looks one up again only after a change that it can see (`told`, `moved`),
+  and once for all blocks of a module that have the same `use` (`shared`): agents write `use` into functions, so that has to cost nothing.
+  `names::INDEX`, which finds a name of the library, is made when the compiler is built.
 - **The table after an edit** is an item, `#modules`, but nobody depends on it as a whole. `Modules::renamed` compares the old one and the new
   one by path and says which names mean something else in any module (`names`), what they mean on either side (`means`) and which items now
   stand elsewhere (`moved`). A body is redone if it has such a name in its text, or, if a trait is among `means`, the name of one of its
@@ -291,7 +297,7 @@ hold traits, iterators, the methods of `Option`, `Result`, slices and text that 
 sets, the heap, the deque, `std::env`, `std::io`, `Rc` and `RefCell`, in ordinary generic Pon, plus
 the operations on memory that `library.pon` also uses. Its names are found after those of the file;
 those outside of Rust's prelude need their `use`, or their path. What a `Cell` or `RefCell` holds lies in it,
-as in Rust, and changes behind `&`; so a function promises the optimizer nothing about a `&T` with one in it (`Types::holds_cell`). `BTreeMap` is a B-tree. `HashMap`
+as in Rust, and changes behind `&`; so a function promises the optimizer nothing about a `&T` with one in it (`Types::holds_cell`). `BTreeMap` is a B-tree, which halves the keys of a node to find one; Rust goes through them, so a `cmp` that prints or counts shows a difference (Rust promises nothing about it). `HashMap`
 keeps its entries in the order of insertion and an index beside them; the order Rust gives is not
 specified, and this one is the same on every run.
 

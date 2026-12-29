@@ -31,7 +31,13 @@ impl Lower<'_, '_, '_> {
         }
         if let Some(f) = more { list.push(self.emit(Inst::Get(f))) }
         let ty = if several || ret == UNIT || self.layout(ret).scalars == 0 { Ty::Unit } else { self.one_scalar(ret) };
-        let v = self.run(callee, list, ty);
+        let caller = if !self.sigs.check_only && k == Known::Clone && self.tracks_call(callee) { self.clone_pos.unwrap_or_default() } else { Pos::default() };
+        let v = if caller == Pos::default() {
+            self.run(callee, list, ty)
+        } else {
+            self.c.callees.add(callee);
+            self.emit(Inst::Call { callee, args: list.into(), ret: ty, caller })
+        };
         if ty != Ty::Unit { self.store(out, ty, v) }
         (out, ret)
     }
@@ -464,7 +470,7 @@ impl Lower<'_, '_, '_> {
                 self.finish(v, to)
             }
             special::KIND_OF => {
-                let v = self.constant(Ty::Usize, self.tt.iterator_kind(self.c.ty(n.a)));
+                let v = self.constant(Ty::Usize, self.tt.kind_of(&self.c.vars, self.c.ty(n.a)));
                 self.finish(v, to)
             }
             special::STEP => {

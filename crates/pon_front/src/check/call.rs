@@ -64,7 +64,7 @@ impl Checked {
             let (n, takes) = (self.closure_at(p, k), made.params.len());
             let sym = tt.sigs.make(instance::Made::Closure(made));
             tt.structs[(i.ty - STRUCT) as usize].sym = sym;
-            if takes > 7 { p.diags.push(crate::diag("unsupported", n.0, n.0 + 1, "closures with more than 7 parameters are not supported".into())) }
+            if takes > 7 { p.diags.push(crate::diag("unsupported", n.0, n.0 + 1, "closures with more than 7 parameters are not supported; group some parameters in a struct or tuple".into())) }
         }
         for c in std::mem::take(&mut self.calls) {
             let n = p.nodes[c.node as usize];
@@ -297,7 +297,7 @@ impl<'p, 's> Checker<'_, 'p, 's> {
                 if !matches!(self.tt.look(&u.is.path), Some((_, Sig::Struct(s))) if s.variants.iter().flatten().any(is)) { continue }
                 format!("{}::{first}", u.is.path)
             } else if *u.is.name == *first {
-                let other = |o: &crate::parse::Used| o.is.path.starts_with("std::") && !crate::names::is_in(&o.is.path, space);
+                let other = |o: &crate::parse::Used| !o.spaces[space as usize];
                 if other(u) { continue }
                 // Two that a `*` brings hide each other if they are not the same.
                 let star = |u: &crate::parse::Used| self.p.src(u.is.at.0, u.is.at.0 + 1) == b"*";
@@ -325,7 +325,8 @@ impl<'p, 's> Checker<'_, 'p, 's> {
             let (of, last) = self.real_in(name, space);
             if of.is_empty() && last.first() == Some(&b'?') { self.report("unknown-name", (if qe == 0 { s } else { qs }, e), format!("there is no `{}`", self.unknown(name)), None); return None }
             let of = String::from_utf8_lossy(&of).into_owned();
-            if qe != 0 && self.tt.modules().is_some() && self.here(of.trim_start_matches(['?', crate::modules::SEP]), qs, Space::Type).starts_with("?module") {
+            // At the root, a name that means nothing stays as it is.
+            if qe != 0 && self.home(qs).is_some_and(|(m, home)| of.starts_with('?') || m.module(home) == 0) && self.here(of.trim_start_matches(['?', crate::modules::SEP]), qs, Space::Type).starts_with("?module") {
                 self.report("unknown-path", (s, e), format!("the module `{}` has no `{}`", self.text((qs, qe)), self.text((s, e))), None);
                 return None;
             }
@@ -363,7 +364,18 @@ impl<'p, 's> Checker<'_, 'p, 's> {
     /// The built-in method that `Type::name` means, and the type.
     pub(super) fn static_method(&mut self, name: [u32; NAME]) -> Option<(Tv, u8)> {
         if name[1] == 0 { return None }
+        let other = |s: &Self| if name[1] == IN_TYPES { matches!(&s.p.types[name[0] as usize].0, Type::Assoc(a) if !a.2.is_empty()) }
+            else { matches!(s.tt.look(&String::from_utf8_lossy(&s.real(name).0)), Some((_, Sig::Alias(_)))) };
         let known = match name[1] {
+            // Another name for a type.
+            _ if other(self) => {
+                let before = self.p.diags.len();
+                let t = self.qualified(name);
+                // Who asks next says what is wrong.
+                self.p.diags.truncate(before);
+                let t = self.res(t?);
+                t < PRIMS || t == STRING || t == STR || matches!(self.tt.kind(t), Some(Kind::Vec | Kind::Option | Kind::Result | Kind::Slice))
+            }
             IN_TYPES => matches!(self.p.types[name[0] as usize].0, Type::Prim(_) | Type::Vec(_) | Type::Option(_) | Type::Result(_) | Type::String | Type::Str | Type::Slice(_)),
             _ => { let q = self.real(name).0; self.number_type(&q).is_some() || matches!(&*q, b"String" | b"str" | b"Vec" | b"Option" | b"Result") }
         };
@@ -393,7 +405,9 @@ impl<'p, 's> Checker<'_, 'p, 's> {
             builtin::Takes::Change | builtin::Takes::ChangeSlice => self.tt.def(Kind::RefMut, t, 0),
         };
         if want == t { let v = self.expr(this, Exp::Has(t)); self.coerce(this, v, t); } else { self.argument(this, want) }
-        self.p.extra.extend(name);
+        let mut call_name = name;
+        call_name[2] = n.start;
+        self.p.extra.extend(call_name);
         let b = self.p.extra.len() as u32;
         for i in 1..n.c { let a = self.p.extra[(n.b + i) as usize]; self.p.extra.push(a) }
         let node = Node { kind: K::Method, op, a: this, b, c: n.c - 1, ..n };
@@ -581,7 +595,7 @@ impl<'p, 's> Checker<'_, 'p, 's> {
             let star = |u: &Used| self.p.src(u.is.at.0, u.is.at.0 + 1) == b"*";
             if !star(u) { return Some(true) }
             // What the same block writes out hides what a `*` brings there.
-            let mut same = self.p.uses.iter().filter(|o| o.from == u.from && o.is.name == u.is.name && (!o.is.path.starts_with("std::") || crate::names::is_in(&o.is.path, Space::Type)));
+            let mut same = self.p.uses.iter().filter(|o| o.from == u.from && o.is.name == u.is.name && o.spaces[Space::Type as usize]);
             if same.clone().any(|o| !star(o)) { continue }
             if same.all(|o| is(&o.is.path)) { return Some(true) }
             found = Some(false);

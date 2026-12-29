@@ -3,7 +3,7 @@
 use crate::item::{prim, text, unexpected};
 use crate::lex::{Lexer, T};
 use crate::types::{FAULTS, Tv};
-use crate::modules::{Is, Modules, SEP, Space, Wrong};
+use crate::modules::{Is, Modules, SEP, Space, Wrong, NOWHERE};
 use crate::{Prim, diag, diag_fix};
 use pon_ir::{Diag, Fix};
 use std::fmt::Write;
@@ -338,13 +338,16 @@ pub struct Scope<'a> {
 pub fn goes_up(lx: &Lexer, before: &str) -> bool { lx.tok == T::Up && text(lx) == b"super" && (before == "self" || before.ends_with("super")) }
 
 fn last_of(name: &str) -> &str { last(name) }
-/// A constant expression that can be read in any module: its names begin with `crate`.
-fn absolute(s: &str, (mods, home): (&Modules, u16)) -> Result<String, Wrong> {
+/// A constant expression that can be read in any module: its names begin with `crate`. Or a name that means nothing
+/// here, and why, as `modules::explain` knows it.
+fn absolute(s: &str, (mods, home): (&Modules, u16)) -> Result<String, (&'static str, String)> {
     let (mut lx, mut out, mut done) = (Lexer::new(s, false), String::new(), 0);
     lx.next();
     // `last`: the item that the last path leads to, of which something may follow as in `<Name>::LEN` or `Name::<i32>::LEN`.
     let (mut before, mut last, mut open) = (T::Eof, None::<std::sync::Arc<str>>, vec![]);
-    let hides = |is: &str| if mods.hides(home, is) { Err(Wrong::Private(last_of(is).into())) } else { Ok(()) };
+    // Where this is read, the names of the root are known, which a module does not have.
+    let astray = |first: &str| !matches!(first, "crate" | "self" | "super") && mods.module(home) != 0 && [Space::Value, Space::Type].iter().any(|&s| !matches!(mods.find(NOWHERE, first, s), Err(Wrong::Unknown)));
+    let hides = |is: &str| if mods.hides(home, is) { Err(("?private", last_of(is).into())) } else { Ok(()) };
     while !matches!(lx.tok, T::Eof | T::Bad) {
         let (start, tok, word) = (lx.start as usize, lx.tok, text(&lx));
         let ahead = std::mem::replace(&mut before, if word == b"as" { T::Colon } else { tok });
@@ -369,14 +372,21 @@ fn absolute(s: &str, (mods, home): (&Modules, u16)) -> Result<String, Wrong> {
                 let spaces = if matches!(ahead, T::Colon | T::Lt) { [Space::Type, Space::Value] } else { [Space::Value, Space::Type] };
                 let is = mods.find(home, &name, spaces[0]).or_else(|e| mods.find(home, &name, spaces[1]).map_err(|_| e));
                 last = match is {
-                    Err(e @ (Wrong::Private(_) | Wrong::Vague(_))) => return Err(e),
+                    Err(Wrong::Private(n)) => return Err(("?private", n)),
+                    Err(Wrong::Vague(n)) => return Err(("?vague", n)),
                     Ok(Is::Item(is)) => { hides(&is)?; Some(is) }
-                    _ => None,
+                    Ok(Is::Module(_)) => None,
+                    Err(Wrong::Unknown) => {
+                        let first = crate::names::cut(&name).map_or(&*name, |p| p.0);
+                        if !astray(first) || crate::modules::is_built_in(first) { None }
+                        else if let Some(whole) = crate::names::everywhere(first) { Some(format!("{whole}{}", &name[first.len()..]).into()) }
+                        else { return Err(("", first.into())) }
+                    }
                 };
                 out += &s[done..start];
                 done = end;
                 // The parts of a name stay in the table under what they are written as.
-                out += &match &last { Some(is) if !is.starts_with("std::") => mods.everywhere(is), _ => s[start..end].to_string() };
+                out += &match &last { Some(is) if !is.starts_with("std::") => mods.everywhere(is), Some(is) if name.split("::").next().is_some_and(astray) => is.to_string(), _ => s[start..end].to_string() };
             }
             _ => last = None,
         }
@@ -426,9 +436,14 @@ impl Scope<'_> {
         if let Some(i) = self.gen_.number(s) { return Len::Param(i) }
         let mut text = shown(s);
         if let Some(m) = self.mods {
-            // `modules::explain` says why.
-            let mut bad = |why: &str, name: String| diags.push(diag("unknown-name", at.0, at.1, format!("{why}{SEP}{name}")));
-            match absolute(&text, m) { Ok(o) => text = o.into(), Err(Wrong::Private(n)) => bad("?private", n), Err(Wrong::Vague(n)) => bad("?vague", n), Err(Wrong::Unknown) => {} }
+            match absolute(&text, m) {
+                Ok(o) => text = o.into(),
+                // It may be a variable in there.
+                Err(("", n)) if text.contains("let ") || text.contains('|') => diags.push(diag("unsupported", at.0, at.1, format!("`{n}` is also a name at the root of the file; give the variable in this length another one"))),
+                Err(("", n)) if let Some(m) = crate::rust_names::lacking(&n) => diags.push(diag("unsupported", at.0, at.1, m.into())),
+                Err(("", n)) => diags.push(diag("unknown-name", at.0, at.1, format!("there is no `{n}` here"))),
+                Err((why, n)) => diags.push(diag("unknown-name", at.0, at.1, format!("{why}{SEP}{n}"))),
+            }
         }
         let mut out = String::new();
         for part in text.split_inclusive("Self") {
@@ -564,11 +579,13 @@ pub fn ty(lx: &mut Lexer, diags: &mut Vec<Diag>, generic: bool, scope: &mut Scop
             scope.bound.truncate(mark);
             return Some(Type::Pointer(Box::new(of)));
         }
-        T::Impl => "`impl Trait` is only supported as the type of a parameter or result",
-        T::Star => "raw pointers are not supported",
-        T::Not => "the type `!` is not supported",
+        T::Impl => "`impl Trait` is only supported as the type of a parameter or result; use a concrete type, a type parameter `<T: Trait>`, or `Box<dyn Trait>` instead",
+        T::Star => "raw pointers are not supported; use `&T`, `&mut T`, `Box<T>`, or an index into a `Vec` instead",
+        T::Not => "the type `!` is not supported; return `()` or the expected type, or use `std::convert::Infallible` in `Result`",
         T::Underscore => "the type `_` is not supported; leave the type out",
         T::OtherKw if text(lx) == b"dyn" => return object(lx, diags, scope, nest, link),
+        T::OtherKw | T::ItemKw if text(lx) == b"extern" => "`extern` is not supported; Pon has no FFI or C ABI, so there is no replacement",
+        T::OtherKw | T::ItemKw if text(lx) == b"unsafe" => "`unsafe` is not supported; Pon has no unsafe code and no replacement for it",
         T::OtherKw | T::ItemKw => "this kind of type is not supported",
         _ => { diags.push(unexpected(lx, "a type")); return None }
     };
@@ -597,7 +614,7 @@ fn object(lx: &mut Lexer, diags: &mut Vec<Diag>, scope: &mut Scope, nest: u32, l
             scope.bound.truncate(mark);
             if group { if lx.tok != T::RParen { diags.push(unexpected(lx, "`)`")); return None } lx.next() }
             if last(&of.name) == "Unpin" {
-                diags.push(diag("unsupported", at.0, at.1, "`Unpin` is not supported".into()));
+                diags.push(diag("unsupported", at.0, at.1, "`Unpin` is not supported; Pon has no `Pin`, so leave `Unpin` out".into()));
                 return None;
             }
             // Resolve names later. An import may rename an auto trait, and
@@ -638,7 +655,13 @@ fn associated(lx: &mut Lexer, diags: &mut Vec<Diag>, t: Type, of: Option<TraitRe
     let name = shown(text(lx)).into();
     lx.next();
     let t = Type::Assoc(Box::new((t, of, name)));
-    if lx.tok == T::PathSep { return associated(lx, diags, t, None) }
+    if lx.tok == T::PathSep {
+        // Rust looks for a name only in the trait around, or in what the bounds of a parameter say.
+        lx.next();
+        let name = if lx.tok == T::Ident { shown(text(lx)) } else { "Name".into() };
+        diags.push(diag("ambiguous-type", lx.start, lx.end, format!("Rust wants to know here which trait has the type `{name}`; write it, as in `<Type as Trait>::{name}`")));
+        return None;
+    }
     Some(t)
 }
 
@@ -790,8 +813,11 @@ impl Generics {
     pub fn number(&self, name: &[u8]) -> Option<u8> { self.numbers.iter().map(|n| n.0).find(|i| self.types[*i as usize].as_bytes() == name) }
     /// The type of a parameter that is a number.
     pub fn type_of(&self, i: usize) -> Option<Prim> { self.numbers.iter().find(|n| n.0 as usize == i).map(|n| n.1) }
-    /// Does a bound say something of certain lifetimes?
-    pub fn binds(&self) -> bool { self.bounds.iter().any(|b| !b.of.lives.is_empty() || !b.ty.lifetimes().is_empty() || !b.of.is_call() && b.of.parts().any(|t| !t.lifetimes().is_empty())) }
+    /// Is nothing said of certain lifetimes, or of how long something lasts?
+    pub fn is_quiet(&self) -> bool {
+        self.outlives.is_empty() && self.lasting.is_empty()
+            && !self.bounds.iter().any(|b| !b.of.lives.is_empty() || !b.ty.lifetimes().is_empty() || !b.of.is_call() && b.of.parts().any(|t| !t.lifetimes().is_empty()))
+    }
     pub fn is_loose(&self, i: usize) -> bool { self.loose.contains(&Type::Param(i as u8)) }
     pub fn is_number(&self, i: usize) -> bool { self.numbers.iter().any(|n| n.0 as usize == i) }
 }
@@ -914,7 +940,7 @@ pub fn bounds(lx: &mut Lexer, diags: &mut Vec<Diag>, scope: &mut Scope, nest: u3
                 if let Some(t) = of { scope.gen_.lasting.push((t.clone(), l)) }
             }
             _ if text(lx) == b"use" => {
-                diags.push(diag("unsupported", lx.start, lx.end, "saying what a type keeps with `use<..>` is not supported".into()));
+                diags.push(diag("unsupported", lx.start, lx.end, "saying what a type keeps with `use<..>` is not supported; leave `+ use<..>` out".into()));
                 return None;
             }
             T::Question => {
@@ -994,7 +1020,7 @@ pub fn generics(lx: &mut Lexer, diags: &mut Vec<Diag>, scope: &mut Scope) -> boo
                     scope.gen_.bounds.extend(list.into_iter().map(|of| Bound { ty: t.clone(), of }));
                 }
                 if lx.tok == T::Eq {
-                    diags.push(diag("unsupported", lx.start, lx.end, "defaults for type parameters are not supported".into()));
+                    diags.push(diag("unsupported", lx.start, lx.end, "defaults for type parameters are not supported; remove `= ..` and write the type arguments where the type is used".into()));
                     return false;
                 }
             }
@@ -1007,11 +1033,11 @@ pub fn generics(lx: &mut Lexer, diags: &mut Vec<Diag>, scope: &mut Scope) -> boo
                 let (start, end) = (lx.start, lx.end);
                 match ty(lx, diags, true, scope, 0) {
                     Some(Type::Prim(p)) if !matches!(p, Prim::Unit | Prim::F32 | Prim::F64 | Prim::I128 | Prim::U128) => for n in &mut scope.gen_.numbers { if n.0 == i { n.1 = p } },
-                    Some(_) => { diags.push(diag("unsupported", start, end, "the type of a constant parameter must be an integer, `bool` or `char`".into())); return false }
+                    Some(_) => { diags.push(diag("unsupported", start, end, "the type of a constant parameter must be an integer up to 64 bits, `bool` or `char`; use `usize` or `u64` instead".into())); return false }
                     None => return false,
                 }
                 if lx.tok == T::Eq {
-                    diags.push(diag("unsupported", lx.start, lx.end, "defaults for parameters are not supported".into()));
+                    diags.push(diag("unsupported", lx.start, lx.end, "defaults for const parameters are not supported; remove `= ..` and write the constant where the type is used".into()));
                     return false;
                 }
             }
