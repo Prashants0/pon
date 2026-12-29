@@ -65,6 +65,9 @@ impl Attrs {
 /// What `#[repr(..)]` says of a type. Only the type of the numbers of an enum changes what a program does.
 #[derive(Default, Clone, Copy)]
 pub struct Repr { pub at: Option<(u32, u32)>, number: Option<Prim>, hints: u8 }
+impl Repr {
+    pub(crate) fn is_transparent(&self) -> bool { self.hints & CLEAR != 0 }
+}
 /// The hints of `Repr`: `C`, `Rust`, `transparent` and `align(..)`.
 const HINTS: [&[u8]; 4] = [b"C", b"Rust", b"transparent", b"align"];
 const C: u8 = 1;
@@ -90,7 +93,7 @@ pub fn unexpected(lx: &Lexer, wanted: &str) -> Diag {
             });
             diag_fix("doc-comment", s, e, d, fix)
         }
-        T::Hash => diag("unsupported", s, e, "attributes are only supported before items and `let`".into()),
+        T::Hash => diag("unsupported", s, e, "attributes are only supported before items and `let`; move `#[allow(..)]` to the enclosing function (other attributes have no replacement)".into()),
         t => {
             let reserved = t >= T::As && t <= T::OtherKw && wanted.ends_with("name");
             let word = if reserved { "the reserved word " } else { "" };
@@ -105,7 +108,7 @@ pub fn attribute(lx: &mut Lexer, diags: &mut Vec<Diag>, attrs: &mut Attrs) -> bo
     lx.next();
     if lx.tok != T::LBracket {
         diags.push(if lx.tok == T::Not {
-            diag("unsupported", start, lx.end, "inner attributes `#![..]` are not supported".into())
+            diag("unsupported", start, lx.end, "inner attributes `#![..]` are not supported; put `#[allow(..)]` on each item instead (other inner attributes have no replacement)".into())
         } else {
             unexpected(lx, "`[`")
         });
@@ -117,7 +120,7 @@ pub fn attribute(lx: &mut Lexer, diags: &mut Vec<Diag>, attrs: &mut Attrs) -> bo
     lx.next();
     let name = text(lx);
     let mut ok = false;
-    let mut msg = "only `#[test]`, `#[inline]`, `#[inline(never)]`, `#[inline(always)]`, `#[allow(..)]`, `#[derive(..)]`, `#[repr(..)]`, `#[cfg(test)]`, `#[should_panic]`, `#[ignore]` and those for warnings and documentation, such as `#[must_use]`, are supported";
+    let mut msg = "only `#[test]`, `#[inline]`, `#[inline(never)]`, `#[inline(always)]`, `#[allow(..)]`, `#[derive(..)]`, `#[repr(..)]`, `#[cfg(test)]`, `#[should_panic]`, `#[ignore]` and those for warnings and documentation, such as `#[must_use]`, are supported; other attributes have no replacement";
     if matches!(name, b"test" | b"inline") {
         lx.next();
         ok = true;
@@ -169,7 +172,7 @@ pub fn attribute(lx: &mut Lexer, diags: &mut Vec<Diag>, attrs: &mut Attrs) -> bo
             let bit = Known::NAMES[..Known::Display as usize].iter().position(|n| n.as_bytes() == text(lx)).map_or(0, |i| 1 << i);
             if bit == 0 {
                 ok = false;
-                msg = "only `Clone`, `Copy`, `Debug`, `Default`, `PartialEq`, `Eq`, `PartialOrd`, `Ord` and `Hash` can be derived";
+                msg = "only `Clone`, `Copy`, `Debug`, `Default`, `PartialEq`, `Eq`, `PartialOrd`, `Ord` and `Hash` can be derived; write an `impl` by hand instead";
             } else if attrs.traits & bit != 0 {
                 diags.push(diag("duplicate-name", lx.start, lx.end, format!("`{}` is derived twice", shown(text(lx)))));
             } else if bit == Known::Clone.bit() {
@@ -247,9 +250,15 @@ pub fn item_start(lx: &mut Lexer, diags: &mut Vec<Diag>, open: &mut Open, line: 
     let (s, e) = (lx.start, lx.end);
     let wanted = if inside { "a function or constant" } else { "a function, struct, enum, trait, impl, constant or static" };
     diags.push(match lx.tok {
+        T::ItemKw | T::OtherKw if word == "unsafe" => diag("unsupported", s, e, "`unsafe` is not supported; Pon has no unsafe code and no replacement for it".into()),
+        T::ItemKw | T::OtherKw if word == "async" => diag("unsupported", s, e, "`async` is not supported; Pon has no async runtime, so write ordinary synchronous functions instead".into()),
+        T::ItemKw | T::OtherKw if word == "extern" => diag("unsupported", s, e, "`extern` is not supported; Pon has no FFI or C ABI, so there is no replacement".into()),
         T::ItemKw | T::OtherKw | T::Struct | T::Impl if inside => diag("unsupported", s, e, format!("`{word}` is not supported inside `impl`")),
-        T::ItemKw | T::OtherKw => diag("unsupported", s, e, format!("`{word}` items are not supported; only functions, structs, enums, traits, impl blocks, types, constants, statics, `use` and `mod` are")),
-        T::Ident if word == "macro_rules" => diag("unsupported", s, e, "macro definitions are not supported".into()),
+        T::ItemKw | T::OtherKw => diag("unsupported", s, e, match &*word {
+            "union" => "`union` is not supported; use an `enum` instead".into(),
+            _ => format!("`{word}` items are not supported; only functions, structs, enums, traits, impl blocks, types, constants, statics, `use` and `mod` are"),
+        }),
+        T::Ident if word == "macro_rules" => diag("unsupported", s, e, "macro definitions are not supported; write a function or write the code out".into()),
         T::RBrace => diag("unexpected-close-brace", s, e, "this `}` closes nothing".into()),
         T::Bad | T::Eof | T::OuterDoc | T::InnerDoc => unexpected(lx, wanted),
         _ => diag("expected-item", s, e, format!("expected {wanted}, found `{word}`")),
@@ -262,7 +271,7 @@ fn restricted(lx: &mut Lexer, diags: &mut Vec<Diag>) -> Open {
     if lx.tok != T::LParen { return Open::All }
     let (before, start) = (lx.clone(), lx.start);
     lx.next();
-    let open = match text(lx) { b"crate" => Open::File, b"super" => Open::Above, b"self" => Open::No, b"in" => { diags.push(diag("unsupported", start, lx.end, "`pub(in ..)` is not supported".into())); *lx = before; skip_group(lx); return Open::No } _ => { *lx = before; return Open::All } };
+    let open = match text(lx) { b"crate" => Open::File, b"super" => Open::Above, b"self" => Open::No, b"in" => { diags.push(diag("unsupported", start, lx.end, "`pub(in ..)` is not supported; use `pub`, `pub(crate)`, `pub(super)`, or leave it private".into())); *lx = before; skip_group(lx); return Open::No } _ => { *lx = before; return Open::All } };
     lx.next();
     // The type of a field can begin with a parenthesis too.
     if lx.tok != T::RParen { *lx = before; return Open::All }
@@ -338,7 +347,7 @@ pub fn header(lx: &mut Lexer, diags: &mut Vec<Diag>, h: &mut Header) {
             p.ty_at = (start, lx.prev_end);
         }
         if h.params.len() >= 8 {
-            diags.push(diag("unsupported", p.name.0, p.name.1, "functions with more than 8 parameters are not supported".into()));
+            diags.push(diag("unsupported", p.name.0, p.name.1, "functions with more than 8 parameters are not supported; group some parameters in a struct or tuple".into()));
         }
         let name = |p: &Param| &lx.src[p.name.0 as usize..p.name.1 as usize];
         if !p.wild && !p.apart && h.params.iter().any(|q| !q.wild && !q.apart && q.hash == p.hash && name(q) == name(&p)) {
@@ -434,7 +443,6 @@ pub fn struct_decl<'a>(lx: &mut Lexer, diags: &mut Vec<Diag>, choice: bool, attr
     if let (Some((s, e)), Err(m)) = (attrs.repr.at, attrs.repr.fits(choice)) { diags.push(diag("bad-attribute", s, e, m.into())) }
     if !choice {
         if form != Form::Plain { sig.fields = fields(lx, diags, &mut scope, if form == Form::Tuple { T::RParen } else { T::RBrace }, at)? }
-        if attrs.repr.hints & CLEAR != 0 && !one_field(&sig.fields) && let Some((s, e)) = attrs.repr.at { diags.push(diag("unsupported", s, e, ONE_FIELD.into())) }
         if form == Form::Tuple && !where_clauses(lx, diags, &mut scope) { return None }
         if form != Form::Named { if lx.tok != T::Semi { diags.push(unexpected(lx, "`;`")); return None } lx.next() }
         if !scope.gen_.is_empty() { sig.generics = Some(Arc::new(scope.gen_)) }
@@ -483,30 +491,21 @@ pub fn struct_decl<'a>(lx: &mut Lexer, diags: &mut Vec<Diag>, choice: bool, attr
     }
     let bare = |v: &VariantSig| v.form == Form::Plain;
     if let Some((s, e)) = attrs.repr.at {
-        if attrs.repr.hints & CLEAR != 0 && (variants.len() > 1 || variants.iter().any(|v| !one_field(&v.fields))) { diags.push(diag("unsupported", s, e, ONE_FIELD.into())) }
+        if attrs.repr.hints & CLEAR != 0 && variants.len() > 1 { diags.push(diag("unsupported", s, e, ONE_FIELD.into())) }
         if attrs.repr.hints & C != 0 && attrs.repr.number.is_some() && variants.iter().all(bare) { diags.push(diag("bad-attribute", s, e, "for an enum without values in it, `C` and the type of its numbers exclude each other".into())) }
     }
     if attrs.repr.number.is_none() && !variants.iter().all(bare) && let Some(i) = variants.iter().position(|v| v.number.is_some()) {
         let (s, e) = at[places[i]].ty;
         diags.push(diag("bad-attribute", s, e, "an enum with values in it can give numbers to its variants only if `#[repr(..)]` says of which type they are, as in `#[repr(u8)]`".into()));
     }
-    if variants.is_empty() { diags.push(diag("unsupported", name.0, name.1, "an enum without variants is not supported, since it can have no value".into())) }
+    if variants.is_empty() { diags.push(diag("unsupported", name.0, name.1, "an enum without variants is not supported, since it can have no value; there is no direct replacement".into())) }
     lx.next();
     sig.variants = Some(variants);
     if !scope.gen_.is_empty() { sig.generics = Some(Arc::new(scope.gen_)) }
     Some(sig)
 }
 
-const ONE_FIELD: &str = "with `#[repr(transparent)]`, only a type with at most one field besides `()`, `[u8; 0]` and `PhantomData` is supported";
-fn one_field(fields: &[FieldSig]) -> bool {
-    let is_nothing = |t: &Type| match t {
-        Type::Prim(p) => *p == Prim::Unit,
-        Type::Array(a) => a.1 == crate::written::Len::Value(0) && matches!(a.0, Type::Prim(Prim::Unit | Prim::Bool | Prim::I8 | Prim::U8)),
-        Type::Of(of) => crate::modules::short(&of.name) == "PhantomData",
-        _ => false,
-    };
-    fields.iter().filter(|f| !is_nothing(&f.ty)).count() < 2
-}
+pub(crate) const ONE_FIELD: &str = "with `#[repr(transparent)]`, only a type with at most one field besides `()`, `[u8; 0]` and `PhantomData` is supported; leave `#[repr(transparent)]` out";
 /// Read a condition of `#[cfg(..)]` and say whether it holds in a program and among its tests, if it asks for nothing else.
 fn condition(lx: &mut Lexer, depth: u32) -> Option<[bool; 2]> {
     let of = text(lx);
@@ -615,8 +614,8 @@ fn representation(lx: &mut Lexer, repr: &mut Repr) -> Result<(), &'static str> {
     lx.next();
     while lx.tok != T::RParen {
         let hint = text(lx);
-        if hint == b"packed" { return Err("`#[repr(packed)]` is not supported") }
-        if matches!(hint, b"u128" | b"i128") { return Err("`#[repr(i128)]` and `#[repr(u128)]` are not supported") }
+        if hint == b"packed" { return Err("`#[repr(packed)]` is not supported; leave it out (Pon does not pack struct fields)") }
+        if matches!(hint, b"u128" | b"i128") { return Err("`#[repr(i128)]` and `#[repr(u128)]` are not supported; use `#[repr(i64)]` or `#[repr(u64)]`, or store the value in a field") }
         let number = prim(hint).filter(|p| is_int_ty(*p as Tv));
         let bit = HINTS.iter().position(|h| *h == hint).map_or(0, |i| 1 << i);
         if number.is_none() && bit == 0 { return Err(FORM) }
@@ -705,7 +704,7 @@ fn documented(lx: &mut Lexer, diags: &mut Vec<Diag>, what: &str, close: T, mark:
         } else {
             let mut attrs = Attrs::default();
             if !attribute(lx, diags, &mut attrs) { return None }
-            if !attrs.harmless() { diags.push(diag("unsupported", from, lx.prev_end, format!("this attribute on a {what} is not supported"))) }
+            if !attrs.harmless() { diags.push(diag("unsupported", from, lx.prev_end, format!("this attribute on a {what} is not supported; put `#[allow(..)]` on the type (other attributes have no replacement)"))) }
         }
         last = Some((from, lx.prev_end));
     }

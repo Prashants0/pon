@@ -205,6 +205,8 @@ impl<'s> Types<'s> {
             if let Some(clash) = self.contradiction() { return Err(clash) }
             if left.len() == count { return wrong.map_or(Ok(()), Err) }
         }
+        // `T::Name: 'a` too must be a type.
+        if !self.frame.std { for (t, _) in g.lasting.iter().filter(|l| !matches!(l.0, Type::Param(_) | Type::Opaque(_))) { self.resolve_unsized(t)?; } }
         // What a trait says of its own types is looked at when something asks for them.
         if let Some(t) = self.trait_sig(sym) && !is_std(sym) {
             for a in t.assoc.iter().filter(|a| a.bounds.len() > 1) {
@@ -218,10 +220,20 @@ impl<'s> Types<'s> {
     fn bound(&mut self, ty: &Type, of: &TraitRef) -> Result<(), Trouble> {
         let this = self.resolve_unsized(ty)?;
         let (is, assoc) = self.trait_ref(this, of)?;
-        if of.lives.is_empty() && !of.is_call() && let Some(n) = self.trait_sig(is.of).map(|t| t.around.gen_.lives.len()).filter(|n| *n > 0) {
-            return Err(Trouble::Report("missing-lifetime", format!("`{}` has {n} lifetime parameter{}, which must be given here", of.name, if n == 1 { "" } else { "s" }), None));
-        }
+        self.gives_lives(of, false)?;
+        if !self.frame.std && let Some(t) = self.leaves(ty, false) { return Err(t) }
         self.promise(is, assoc)
+    }
+    /// Does it leave out the lifetimes that the trait has? How many they are.
+    pub fn leaves_out(&self, of: &TraitRef) -> Option<usize> {
+        if !of.lives.is_empty() || of.is_call() { return None }
+        self.trait_sig(self.look_trait(&of.name, self.frame.std)?).map(|t| t.around.gen_.lives.len()).filter(|n| *n > 0)
+    }
+    /// The same where all of them must be written, as nearly everywhere in a header, also for the types that the trait is given.
+    pub fn gives_lives(&self, of: &TraitRef, names: bool) -> Result<(), Trouble> {
+        if self.frame.std { return Ok(()) }
+        let in_types = || if of.is_call() { None } else { of.parts().find_map(|t| self.leaves(t, names)) };
+        self.leaves_out(of).map(|n| unwritten(of, n)).or_else(in_types).map_or(Ok(()), Err)
     }
     /// Take it that something has a trait, and that its associated types are these.
     pub fn promise(&mut self, is: Trait, assoc: Vec<(Box<str>, Tv)>) -> Result<(), Trouble> {
@@ -514,9 +526,7 @@ impl<'s> Types<'s> {
             _ => return Answer::Wait,
         }
         if let Some(kind) = instance::calls(is.of) {
-            // `&F` is called like an `F`, if that can be shared, and `&mut F` if it can be changed.
-            let led = self.get(this).and_then(|d| match d.kind { Kind::Ref => Some((d.elem, Calls::Shared)), Kind::RefMut if kind > Calls::Shared => Some((d.elem, Calls::Changing)), _ => None });
-            let Some((to, least)) = led.or_else(|| self.boxed(this).map(|to| (to, kind))) else { return self.callable(this, is.args[1], kind) };
+            let Some((to, least)) = self.called_through(this, kind) else { return self.callable(this, is.args[1], kind) };
             let of = instance::calls_sym(least);
             return match self.ask(&Trait { of, args: vec![to, is.args[1]] }, depth + 1) { Answer::Yes(_) => Answer::Yes(Reason::Built), a => a };
         }
@@ -569,7 +579,10 @@ impl<'s> Types<'s> {
         if let [one] = fits[..] {
             if let Some(env) = self.trial(|tt| tt.fit(one, is, depth, true)) {
                 let mut all = |list: &[Tv]| list.iter().map(|t| self.frozen(*t)).collect::<Option<Vec<Tv>>>();
-                match (all(&is.args), all(&env)) {
+                // The one place where an `impl` is chosen, so nobody else has to say that it was used.
+                let kept = (all(&is.args), all(&env));
+                self.used(one);
+                match kept {
                     (Some(args), Some(env)) => self.found.push((Trait { of: is.of, args }, Reason::Impl(one, env))),
                     _ => self.vars.1.push((is.clone(), Reason::Impl(one, env.clone()))),
                 }
@@ -725,13 +738,33 @@ impl<'s> Types<'s> {
             let own = env.split_off(is.args.len());
             let why = match self.ask(&is, 0) { Answer::Yes(why) => why, _ => return None };
             while let Some(w) = self.wants.pop() { if let Answer::No = self.satisfy(&w, 0) { return None } }
-            if let Reason::Impl(sym, around) = why && let Some((f, _)) = self.sigs.look(&format!("{}{}::{method}", if is_std(sym) { "::" } else { "" }, self.sigs.name(sym)), false) {
-                if !self.sigs.fits(sym) { self.blocked = true; return None }
-                (of, env) = (f, around);
-            } else if method == "clamp" && is.of == instance::known_sym(Known::Ord as usize)
-                && let t = self.find(is.args[0]) && (crate::types::is_int_ty(t) || t == CHAR)
-                && let Some((f, _)) = instance::std_item(&format!("{}::clamp", crate::item::prim_name(t))) {
-                (of, env) = (f, vec![]);
+            match why {
+                Reason::Impl(sym, around) => {
+                    if let Some((f, _)) = self.sigs.look(&format!("{}{}::{method}", if is_std(sym) { "::" } else { "" }, self.sigs.name(sym)), false) {
+                        if !self.sigs.fits(sym) { self.blocked = true; return None }
+                        (of, env) = (f, around);
+                    }
+                }
+                Reason::Built if is_std(of) && self.sigs.name(of) == "Clone::clone_from" => {
+                    let this = self.find(is.args[0]);
+                    let helper = match self.get(this) {
+                        Some(d) if d.kind == Kind::Vec => Some(("vec_clone_from", vec![d.elem])),
+                        Some(d) if d.kind == Kind::String => Some(("string_clone_from", vec![])),
+                        Some(d) if d.kind == Kind::Option => Some(("option_clone_from", self.parts_of(d).to_vec())),
+                        Some(d) if d.kind == Kind::Result => Some(("result_clone_from", self.parts_of(d).to_vec())),
+                        Some(d) if d.kind == Kind::Array => Some(("array_clone_from", vec![d.elem, self.len_type(d.len)])),
+                        _ => None,
+                    };
+                    if let Some((name, args)) = helper && let Some((f, _)) = self.sigs.look(&format!("::{name}"), true) {
+                        (of, env) = (f, args);
+                    }
+                }
+                _ if method == "clamp" && is.of == instance::known_sym(Known::Ord as usize)
+                    && let t = self.find(is.args[0]) && (crate::types::is_int_ty(t) || t == CHAR)
+                    && let Some((f, _)) = instance::std_item(&format!("{}::clamp", crate::item::prim_name(t))) => {
+                    (of, env) = (f, vec![]);
+                }
+                _ => {}
             }
             env.extend(own);
         }
@@ -761,6 +794,11 @@ impl<'s> Types<'s> {
     pub fn called_as(&self, t: Tv) -> Option<(Tv, Tv)> {
         let i = self.as_struct(self.find(t))?.closure?;
         Some((self.closures[i as usize].params, self.closures[i as usize].ret))
+    }
+    /// `&F` is called like an `F`, if that can be shared, and `&mut F` if it can be changed. A `Box<F>` is called as an `F` is.
+    pub fn called_through(&self, this: Tv, kind: Calls) -> Option<(Tv, Calls)> {
+        let led = self.get(this).and_then(|d| match d.kind { Kind::Ref => Some((d.elem, Calls::Shared)), Kind::RefMut if kind > Calls::Shared => Some((d.elem, Calls::Changing)), _ => None });
+        led.or_else(|| self.boxed(this).map(|to| (to, kind)))
     }
     /// Can a value of type `this` be called with the arguments in the tuple `args`?
     fn callable(&mut self, this: Tv, args: Tv, kind: Calls) -> Answer {
@@ -799,7 +837,7 @@ impl<'s> Types<'s> {
                 let asks = |b: &crate::Bound| args.contains(&b.ty) && b.of.args.is_empty() && self.look_trait(&b.of.name, is_std(i)) == Some(instance::known_sym(k));
                 let any_size = |i: usize| matches!(self.sigs.signature(sym), Some(Sig::Struct(s)) if s.generics.as_ref().is_some_and(|g| g.is_loose(i)));
                 let simple = args.iter().enumerate().all(|(i, a)| matches!(a, Type::Param(p) if sig.around.gen_.is_loose(*p as usize) || !any_size(i)) && !args[..i].contains(a)) && sig.around.gen_.bounds.iter().all(asks);
-                if !simple || custom >> k & 1 != 0 { special |= 1 << k }
+                if !simple || custom >> k & 1 != 0 || !sig.around.gen_.is_quiet() || instance::is_for_some(&instance::lifetimes_named(self.sigs, is_std(i), &sig.around.this)) { special |= 1 << k }
                 (*known, custom) = (*known | 1 << k, custom | 1 << k);
                 needs[k] = 0;
                 for (a, t) in args.iter().enumerate() {
@@ -824,7 +862,7 @@ impl<'s> Types<'s> {
         let t = vars.find(t);
         self.tried.set(self.tried.get() + 1);
         if depth > MAX_DEPTH || self.tried.get() > MAX_TRIED { self.goes_on(Over::Trait) }
-        !self.is_over() && self.sigs.impls_for(of, self.tests, self.impl_owner(t)).any(|i| {
+        !self.is_over() && self.sigs.impls_for(of, self.tests, self.impl_owner(t)).find(|&i| {
             let Some(sig) = self.impl_sig(i) else { return false };
             let g = &sig.around.gen_;
             let mut env = vec![None; g.types.len()];
@@ -833,7 +871,7 @@ impl<'s> Types<'s> {
                 let (Type::Param(p), true, Some(of)) = (&b.ty, b.of.args.is_empty() && b.of.assoc.is_empty(), self.look_trait(&b.of.name, is_std(i))) else { return false };
                 env[*p as usize].is_some_and(|t| self.meets(vars, of, t, depth + 1))
             })
-        })
+        }).is_some_and(|i| { self.used_indirectly(i); true })
     }
     /// Is it the type that is written, if its parameters stand for those in `env`?
     fn is_like(&self, vars: &Vars, w: &Type, t: Tv, std: bool, env: &mut [Option<Tv>]) -> bool {
@@ -885,6 +923,10 @@ impl<'s> Types<'s> {
 
 /// How many of the arguments of a `dyn` are associated types.
 fn names_len(s: &Struct, tt: &Types) -> usize { if s.closure.is_some() { 1 } else { tt.trait_sig(s.sym).map_or(0, |t| t.assoc.len()) } }
+#[cold]
+pub fn unwritten(of: &TraitRef, n: usize) -> Trouble {
+    Trouble::Report("missing-lifetime", format!("`{}` has {n} lifetime parameter{}, which must be given here", of.name, if n == 1 { "" } else { "s" }), None)
+}
 fn no_assoc(tt: &Types, of: SymId, name: &str) -> Trouble {
     Trouble::Report("unknown-type", format!("the trait `{}` has no associated type `{name}`", tt.sigs.name(of)), None)
 }

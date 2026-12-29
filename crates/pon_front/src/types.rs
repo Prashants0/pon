@@ -530,6 +530,8 @@ pub struct Types<'s> {
     pub tried: Cell<u32>,
     /// The copy of a generic type for some arguments was too big, which nothing says at its declaration.
     huge: bool,
+    /// A `&mut str` or `&mut ?T` was constructed and must be checked after inference.
+    pub mut_str_maybe: bool,
 }
 
 impl<'s> Types<'s> {
@@ -537,7 +539,7 @@ impl<'s> Types<'s> {
         Types {
             sigs, params: Vec::new(), frame: Frame::default(), givens: Vec::new(), equal: Vec::new(), clash: None, found: Vec::new(), wants: Vec::new(), at: (0, 0), closures: Vec::new(), copied: Vec::new(), in_copy: false, no_lives: false, pointed: Vec::new(), hiding: Vec::new(), hides: false, customs: false, home: 0, copying: None, checked: None, declaring: None, vars: Vars::default(), changes: Cell::new(0), unsized_vars: Cell::new(false), defs: Vec::new(), numbers: RefCell::default(), parts: Vec::new(), structs: Vec::new(), has_cells: false, fields: Vec::new(), variants: Vec::new(), consts: Vec::new(), texts: Vec::new(), trees: Vec::new(), uses: Vec::new(), tests: true, indirect_uses: RefCell::default(),
             later: Vec::new(), behind: 0, open: Vec::new(), in_vec: 0,
-            blocked: false, cycle: None, chain: 0, too_deep: false, highest: 0, apart: 0, nest: 0, over: Cell::new(None), loose: Cell::new(0), steps: Cell::new(0), tried: Cell::new(0), huge: false,
+            blocked: false, cycle: None, chain: 0, too_deep: false, highest: 0, apart: 0, nest: 0, over: Cell::new(None), loose: Cell::new(0), steps: Cell::new(0), tried: Cell::new(0), huge: false, mut_str_maybe: false,
         }
     }
 
@@ -547,6 +549,7 @@ impl<'s> Types<'s> {
         for (i, d) in self.defs.iter().enumerate().rev().take(4) {
             if d.kind == kind && d.elem == elem && d.len == len { return DEF + i as u32 }
         }
+        if kind == Kind::RefMut { self.mut_str_maybe = true }
         let Some(bulk) = Sum::ONE.with(self.bulk(elem)).fits() else { return self.too_large() };
         self.defs.push(Def { kind, bulk, elem, len });
         DEF + self.defs.len() as u32 - 1
@@ -806,6 +809,7 @@ impl<'s> Types<'s> {
     }
     /// Only what says that a value with a `drop` is still there takes room in it.
     fn is_weightless(&self, vars: &Vars, t: Tv) -> bool {
+        if self.is_unsized(t) { return false }
         if self.layout(vars, t).size == 0 { return true }
         if let Some(s) = self.as_struct(t) { return !s.object && s.variants.is_none_or(|(from, to)| to - from < 2) && self.fields_of(s).iter().all(|f| self.is_weightless(vars, vars.settle(f.ty))) }
         self.get(t).is_some_and(|d| match d.kind { Kind::Array => self.is_weightless(vars, vars.settle(d.elem)), Kind::Tuple => self.parts_of(d).iter().all(|p| self.is_weightless(vars, vars.settle(*p))), _ => false })
@@ -924,6 +928,8 @@ impl<'s> Types<'s> {
     pub fn custom(&self, vars: &Vars, t: Tv, k: Known) -> bool { t >= STRUCT && (self.customs || self.sigs.has_ref_impl(k, self.tests)) && self.custom_in(vars, t, k, &mut vec![]) }
     /// Does an `impl` of the program say for a `dyn`, or something in a `Box`, how it does something?
     pub fn custom_object(&self) -> bool { self.customs && self.structs.iter().any(|s| self.by_program(s, !Known::Drop.bit())) }
+    /// Or may one be only for some lifetimes?
+    pub fn custom_for_some(&self) -> bool { self.customs && self.structs.iter().any(|s| self.by_program(s, !Known::Drop.bit()) || s.special & !Known::Drop.bit() != 0 && !is_std(s.sym)) }
     /// The same for this one, and one of these traits.
     fn by_program(&self, s: &Struct, these: u16) -> bool {
         s.custom & these != 0 && (s.object || is_box(s.sym)) && self.sigs.written_by_program(s.sym, self.tests) & these != 0
@@ -1258,7 +1264,11 @@ impl<'s> Types<'s> {
                 self.in_vec += 1;
                 let to = self.any_size(inner, owner, at);
                 self.in_vec -= 1;
-                Ok(self.def(if matches!(t, Type::Ref(..)) { Kind::Ref } else { Kind::RefMut }, to?, 0))
+                let to = to?;
+                if let Type::Ref(..) = t { return Ok(self.def(Kind::Ref, to, 0)) }
+                let is_str = to == STR || is_var(to) && ((to - VAR) as usize) < self.vars.0.len() && self.vars.find(to) == STR;
+                if is_str { return self.resolve_other(t, owner, at) }
+                Ok(self.def(Kind::RefMut, to, 0))
             }
             _ => self.resolve_other(t, owner, at),
         }
@@ -1295,7 +1305,7 @@ impl<'s> Types<'s> {
         match t {
             Type::Closure(i) => Ok(self.closure_type(*i)),
             Type::Pointer(of) => {
-                let all = self.signature_args(of, owner, at)?;
+                let all = self.signature_args(of, owner, At::Fn)?;
                 Ok(self.pointer(all))
             }
             Type::Dyn(of) => Err(Report("unsized-value", format!("`dyn {0}` has no fixed size, so it can only stand behind a reference or in a `Box`, as in `&dyn {0}` or `Box<dyn {0}>`", crate::written::last(&of.0.name)), None)),
@@ -1452,8 +1462,8 @@ impl<'s> Types<'s> {
             _ => {}
         }
     }
-    /// Does a type that is written in a body name lifetimes, or an alias that does?
-    pub fn says(&self, t: &Type) -> bool { t.lifetimes().iter().any(|l| *l != ANON) || self.names_static(t, 8) }
+    /// Does a type that is written in a body name lifetimes, or an alias that does, or demand something of a type parameter?
+    pub fn says(&self, t: &Type) -> bool { t.lifetimes().iter().any(|l| *l != ANON) || self.names_static(t, 8) || !self.params.is_empty() && self.demands_ever(t) }
     fn names_static(&self, t: &Type, depth: u32) -> bool {
         let mut any = t.has_static();
         t.walk(&mut |t| if !any && depth > 0 && let Some(name) = match t { Type::Named(n) => Some(n), Type::Of(of) => Some(&of.name), _ => None } && let Some((_, Sig::Alias(a))) = self.look(name) { any = self.names_static(&a.ty, depth - 1) });
@@ -1462,6 +1472,35 @@ impl<'s> Types<'s> {
     /// How many lifetimes the declaration of a type has as parameters.
     pub fn lives_of(&self, name: &str) -> usize {
         match self.look(name) { Some((_, Sig::Struct(StructSig { generics: Some(g), .. }) | Sig::Alias(AliasSig { generics: Some(g), .. }))) => g.lives.len(), _ => 0 }
+    }
+    /// What it leaves out: the lifetimes of a trait, as in `<S as Tr>::A`, and if `names` also those of a declared type. What
+    /// `Fn(..)` and the like take and give has rules of its own.
+    pub fn leaves(&self, t: &Type, names: bool) -> Option<Trouble> {
+        let mut out = None;
+        t.walk_if(&mut |t| {
+            if out.is_some() { return false }
+            out = match t {
+                Type::Prim(_) | Type::Param(_) => None,
+                Type::Assoc(a) => a.1.as_ref().and_then(|of| Some(crate::traits::unwritten(of, self.leaves_out(of)?))),
+                Type::Named(name) if names => Some(self.lives_of(name)).filter(|n| *n > 0).map(|n| Self::miscounted(name, [0, 0, n, 0])),
+                Type::Of(of) if names && of.lives.is_empty() => Some(self.lives_of(&of.name)).filter(|n| *n > 0).map(|n| Self::miscounted(&of.name, [0, 0, n, 0])),
+                Type::Pointer(_) => return false,
+                Type::Dyn(of) => return !of.0.is_call(),
+                _ => None,
+            };
+            true
+        });
+        out
+    }
+    /// The same for the result of a function, where one can be that of a parameter.
+    pub fn result_leaves(&self, f: &FnSig) -> Option<Trouble> {
+        let hidden = || f.generics.iter().flat_map(|g| g.opaque.iter().flatten()).filter(|of| !of.is_call());
+        let out = hidden().find_map(|of| Some(crate::traits::unwritten(of, self.leaves_out(of)?)))
+            .or_else(|| hidden().flat_map(|of| of.parts()).chain([&f.ret]).find_map(|t| self.leaves(t, false)))?;
+        let mut more = vec![];
+        for p in &f.params { p.walk(&mut |t| if let Type::Assoc(a) = t && let Some(of) = &a.1 { more.extend(of.lives.iter().copied().chain((0..self.leaves_out(of).unwrap_or(0)).map(|_| ANON))) }) }
+        let count = match self.elided(f) { Ok(_) if f.has_self => return None, Ok(_) => 1, Err(n) => n };
+        (count + crate::written::sources(&more) != 1).then_some(out)
     }
     /// Where the lifetimes come from that the result of a function leaves out: a parameter, and
     /// the lifetime there. Or else how many there are to choose from.
@@ -1484,11 +1523,16 @@ impl<'s> Types<'s> {
     }
     /// The parameters that references may be kept to after a call, in its result or in what
     /// another parameter leads to, as bits.
-    pub fn kept_by(&self, f: &FnSig) -> u8 {
+    pub fn kept_by(&mut self, f: &FnSig) -> u8 {
+        if f.is_plain() { return 0 }
         let mut all = vec![];
         self.lifetimes(&f.ret, &mut all);
         // Types that a parameter stands for may have any.
         if f.generics.as_ref().is_some_and(|g| !g.types.is_empty()) { return u8::MAX }
+        // An associated type does not show whether it has any.
+        let mut parts = vec![];
+        for t in f.params.iter().chain([&f.ret]) { t.walk(&mut |t| if let Type::Assoc(_) = t { parts.push(t.clone()) }) }
+        if parts.iter().any(|t| self.resolve_unsized(t).map_or(true, |t| self.holds(&self.vars, t))) { return u8::MAX }
         let gives = !all.is_empty();
         let (mut bits, mut takes) = (0, false);
         for (i, p) in f.params.iter().enumerate() {
@@ -1584,7 +1628,9 @@ impl<'s> Types<'s> {
     /// new one for each call, and in the result it is the only one of those.
     pub fn filled<'t>(&self, of: &'t crate::TraitRef) -> Result<Cow<'t, crate::TraitRef>, Trouble> {
         let mut all = vec![];
-        for p in of.parts() { self.lifetimes(p, &mut all) }
+        for p in &of.args { self.lifetimes(p, &mut all) }
+        if crate::written::sources(&all) != 1 && let Some(t) = of.assoc.iter().find_map(|a| self.leaves(&a.1, false)) { return Err(t) }
+        for a in &of.assoc { self.lifetimes(&a.1, &mut all) }
         if !all.contains(&ANON) { return Ok(Cow::Borrowed(of)) }
         let mut of = of.clone();
         let (mut next, mut met) = (Lt::MAX, vec![]);
@@ -1826,6 +1872,7 @@ impl<'s> Types<'s> {
             Type::Param(i) => { let t = self.frame.env.get(*i as usize).copied().unwrap_or(ERR); self.embedded(t) }
             Type::Assoc(a) => {
                 let base = self.any_size(&a.0, owner, at)?;
+                if at == At::Field && !self.frame.std && let Some(of) = &a.1 { self.gives_lives(of, true)? }
                 let t = self.associated(base, &a.0, a.1.as_ref(), &a.2)?;
                 self.embedded(t)
             }
@@ -1834,6 +1881,9 @@ impl<'s> Types<'s> {
     }
     #[cfg_attr(debug_assertions, inline(never))]
     fn dyn_type(&mut self, of: &(crate::TraitRef, Lt, Vec<Box<str>>), owner: &str, at: At) -> Result<Tv, Trouble> {
+        // In `dyn Fn(A)`, one that is not written is a new one for each call.
+        let at = if of.0.is_call() { At::Fn } else { at };
+        if at == At::Field && !self.frame.std && let Some(t) = of.0.parts().find_map(|p| self.leaves(p, true)) { return Err(t) }
         self.in_vec += 1;
         let t = match self.marker_bits(&of.2, self.frame.std) {
             Some(markers) => self.object(&of.0, owner, at, markers),
@@ -2071,7 +2121,7 @@ impl<'s> Types<'s> {
                     return Some(d);
                 }
                 // Rust knows the numbers of an enum before all of them are.
-                if let (Trouble::Cycle(_), Some(at)) = (&t, at.get(i)) { return Some(diag("unsupported", at.ty.0, at.ty.1, "a number that depends on the enum itself is not supported".into())) }
+                if let (Trouble::Cycle(_), Some(at)) = (&t, at.get(i)) { return Some(diag("unsupported", at.ty.0, at.ty.1, "a number that depends on the enum itself is not supported; write the numeric value directly or use a separate `const`".into())) }
                 (i, t)
             }
         };
@@ -2417,7 +2467,7 @@ fn constant_type(t: &Type) -> Option<Tv> {
 }
 
 pub const TOO_DEEP: &str = "this is built from too many levels of other declarations";
-pub const TOO_BIG: &str = "values of more than 1 GB are not supported";
+pub const TOO_BIG: &str = "values of more than 1 GB are not supported; allocate large buffers on the heap with `Vec` instead";
 
 pub const SEND: u8 = 1;
 pub const SYNC: u8 = 2;

@@ -48,7 +48,7 @@ pub struct Closure {
 pub enum Calls { Shared, Changing, Once }
 
 #[derive(Default)]
-pub struct Table { list: Vec<Arc<Made>>, levels: Vec<u8>, numbers: HashMap<Arc<Made>, u32>, code: HashMap<u32, Lowered>, plans: HashMap<SymId, Arc<Plan>>, hidden: HashMap<SymId, Arc<Vec<Type>>>, fits: HashMap<SymId, bool>, values: HashMap<SymId, Arc<Worth>>, cells: HashMap<SymId, bool>, lost: Option<String> }
+pub struct Table { list: Vec<Arc<Made>>, levels: Vec<u8>, numbers: HashMap<Arc<Made>, u32>, code: HashMap<u32, Lowered>, plans: HashMap<SymId, Arc<Plan>>, hidden: HashMap<SymId, Arc<Vec<Type>>>, fits: HashMap<SymId, bool>, values: HashMap<SymId, Arc<Worth>>, cells: HashMap<SymId, bool>, lost: Option<String>, left: HashMap<SymId, (u32, u32)> }
 /// The value of a constant that had to be run for, and what that depends on.
 /// How many levels of declarations and of other values it is built from says whether it can be used where that is one of many.
 pub struct Worth { pub is: Arc<Tree>, pub uses: Vec<SymId>, pub levels: u32, pub values: usize }
@@ -153,6 +153,13 @@ impl Sigs {
     /// The compiler itself is at fault: some function cannot be made because of this.
     #[cold]
     pub(crate) fn lose(&self, why: String) { self.table().lost.get_or_insert(why); }
+    /// Something is wrong at `at` in this item, which another report should say.
+    pub(crate) fn leave(&self, sym: SymId, at: (u32, u32)) { self.table().left.insert(sym, at); }
+    /// What to say of an item with something wrong in it if nothing was reported anywhere.
+    pub fn left(&self, sym: SymId) -> Option<pon_ir::Diag> {
+        let at = *self.table().left.get(&sym)?;
+        Some(crate::diag("unsupported", at.0, at.1, "the types here are too involved to see what they ask of their lifetimes; write them out, or leave a bound out that is not needed".into()))
+    }
     /// Why a function of a program without errors could not be made, if that is a fault of the compiler.
     pub fn lost(&self) -> Option<String> { self.table().lost.clone() }
     /// The code of a closure, which is made together with the function around it.
@@ -688,6 +695,8 @@ pub(crate) fn expand_alias<'a>(sigs: &Sigs, std: bool, t: &'a Type) -> std::borr
     cur
 }
 
+/// Is a type with these lifetimes only one of those that differ in them?
+pub(crate) fn is_for_some(lives: &[Lt]) -> bool { lives.iter().enumerate().any(|(i, l)| *l == crate::written::STATIC || *l != ANON && lives[..i].contains(l)) }
 /// The lifetimes that a type names, also those in aliases.
 pub(crate) fn lifetimes_named(sigs: &Sigs, std: bool, t: &Type) -> Vec<Lt> {
     let t = expand_alias(sigs, std, t);
@@ -758,7 +767,7 @@ fn record_written(sigs: &Sigs, std: bool, k: usize, trait_sym: SymId, imp: SymId
     let simple = args.iter().enumerate().all(|(idx, a)| {
         matches!(a, Type::Param(p) if sig.around.gen_.is_loose(*p as usize) || !any_size(idx)) && !args[..idx].contains(a)
     }) && sig.around.gen_.bounds.iter().all(asks);
-    if !simple || entry.custom >> k & 1 != 0 { entry.special |= 1 << k }
+    if !simple || entry.custom >> k & 1 != 0 || !sig.around.gen_.is_quiet() || is_for_some(&lifetimes_named(sigs, std, &sig.around.this)) { entry.special |= 1 << k }
     entry.custom |= 1 << k;
     entry.needs[k] = 0;
     for (a, t) in args.iter().enumerate() {

@@ -221,7 +221,7 @@ fn tree(p: &Parser, c: Typed, id: u32) -> Result<Arc<Tree>, Bad> {
     }
 }
 #[cold]
-fn unfit(n: Node) -> Bad { ("unsupported", (n.start, n.end), "this is not supported in constants".to_string()) }
+fn unfit(n: Node) -> Bad { ("unsupported", (n.start, n.end), NOT_IN_CONST.to_string()) }
 #[inline(never)]
 fn trees(p: &Parser, c: Typed, n: Node) -> Result<Vec<Arc<Tree>>, Bad> {
     let mut out = Vec::with_capacity(n.b as usize);
@@ -490,7 +490,7 @@ pub fn eval128(p: &Parser, c: Typed, id: u32) -> Result<u128, Bad> {
         K::And => { let v = eval128(p, c, n.a)?; v & part(p, c, n.b, v != 0)? }
         K::Or => { let v = eval128(p, c, n.a)?; v | part(p, c, n.b, v == 0)? }
         K::Cast => if let Some(s) = c.tt.as_struct(c.ty(n.a)) && s.variants.is_some() && s.count == 0 {
-            let Tree::Parts(way, _) = &*tree(p, c, n.a)? else { return Err(("unsupported", at, "this is not supported in constants".into())) };
+            let Tree::Parts(way, _) = &*tree(p, c, n.a)? else { return Err(("unsupported", at, NOT_IN_CONST.into())) };
             let num = c.tt.variants_of(s)[*way as usize].number;
             if is_128_ty(t) {
                 if machine(c.tt.numbers_of(s)).is_signed() { num as i64 as i128 as u128 } else { num as u128 }
@@ -515,11 +515,13 @@ pub fn eval128(p: &Parser, c: Typed, id: u32) -> Result<u128, Bad> {
         K::Field | K::Index | K::Deref | K::Table => match &*tree(p, c, id)? {
             Tree::Bits(b) => *b as u128,
             Tree::Bits128(b) => *b,
-            _ => return Err(("unsupported", at, "this is not supported in constants".into())),
+            _ => return Err(("unsupported", at, NOT_IN_CONST.into())),
         },
-        _ => return Err(("unsupported", at, "this is not supported in constants".into())),
+        _ => return Err(("unsupported", at, NOT_IN_CONST.into())),
     })
 }
+
+const NOT_IN_CONST: &str = "this is not supported in constants; compute it in a function at run time instead";
 
 /// Evaluate a part that Rust evaluates only if `runs`. rustc has checks of its
 /// own for the other parts, which differ between kinds of constants.
@@ -532,7 +534,7 @@ fn never_runs(bad: Bad, runs: bool) -> Bad { if runs { bad } else { ("unsupporte
 fn binary(p: &Parser, c: Typed, id: u32, l: u128) -> Result<u128, Bad> {
     let n = p.nodes[id as usize];
     let t = c.ty(n.a);
-    if t >= STRUCT { return Err(("unsupported", (n.start, n.end), "this is not supported in constants".into())) }
+    if t >= STRUCT { return Err(("unsupported", (n.start, n.end), NOT_IN_CONST.into())) }
     let r = eval128(p, c, n.b)?;
     let bad = |m: String| Err(("constant-overflow", (n.start, n.end), m));
     if t == F64 {

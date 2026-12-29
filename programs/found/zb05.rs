@@ -1,10 +1,4 @@
-// Kind: wrong accept
-// Severity: high (accepts invalid #[repr(transparent)] structs and enums with 2 non-ZST fields)
-// rustc --edition 2024: refuses with E0690 (`transparent struct needs at most one non-trivial field,
-// but has 2` and `the variant of a transparent enum needs at most one non-trivial field, but has 2`).
-// pon55: accepts and runs it. Also accepts `type PhantomData<T> = T;` and `mod m { pub struct PhantomData<T>(pub T); }`.
-// Source: crates/pon_front/src/item.rs (`one_field` only checks `modules::short(&of.name) == "PhantomData"`
-// without verifying it refers to `std::marker::PhantomData`).
+// zb05: #[repr(transparent)] must check the resolved std::marker::PhantomData type, not the name (E0690).
 struct PhantomData<T>(T);
 
 #[repr(transparent)]

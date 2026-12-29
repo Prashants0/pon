@@ -4,8 +4,8 @@ ok | fn go<'a, 'b>(c: &'b &'static str) -> &'a &'b str { c } fn main() { let thi
 ok | fn go<'a, 'b>(c: &'b &'static str) -> &'a &'b str { c } fn main() { }
 ok | fn go<'a, 'b, F: Fn(&'a &'static str) -> &'a &'b str>(f: F, c: &'b &'static str) -> &'a &'b str { c } fn main() { }
 ok | fn go<'a, 'b, F: Fn(&'a &'static str) -> &'a &'b str>(f: F, c: &'a &'static str) -> &'a &'b str { f(c) } fn same<'l, 'a>(c: &'a &'l str) -> &'a &'l str { c } fn main() { let thing: &str = "ok"; let r = go(same, &thing); println!("{r}"); }
-borrowed-too-short | fn go<'a, 'b, F: Fn(&'a &'static str) -> &'a &'b str>(f: F, c: &'b &'static str) { } fn same<'l, 'a>(c: &'a &'l str) -> &'a &'l str { c } fn main() { let thing: &str = "ok"; go(same, &thing); }
-borrowed-too-short | fn go<'a, 'b, F: Fn(&'a &'static str) -> &'a &'b str>(f: F, c: &'b &'static str) -> &'b str { c } fn same<'l, 'a>(c: &'a &'l str) -> &'a &'l str { c } fn main() { let thing: &str = "ok"; let r = go(same, &thing); }
+wrong-lifetime | fn go<'a, 'b, F: Fn(&'a &'static str) -> &'a &'b str>(f: F, c: &'b &'static str) { } fn same<'l, 'a>(c: &'a &'l str) -> &'a &'l str { c } fn main() { let thing: &str = "ok"; go(same, &thing); }
+wrong-lifetime | fn go<'a, 'b, F: Fn(&'a &'static str) -> &'a &'b str>(f: F, c: &'b &'static str) -> &'b str { c } fn same<'l, 'a>(c: &'a &'l str) -> &'a &'l str { c } fn main() { let thing: &str = "ok"; let r = go(same, &thing); }
 ok | fn go<'a, 'b, F: Fn(&'a str) -> &'b str>(f: F, c: &'b &'static str) -> &'b str { c } fn same<'l>(c: &'l str) -> &'l str { c } fn main() { let thing: &str = "ok"; let r = go(same, &thing); }
 borrowed-too-short | fn go<'a, 'b, F: Fn(&'b str) -> &'static str>(f: F, c: &'b str) -> &'b str { c } fn same<'l>(c: &'l str) -> &'l str { c } fn main() { let thing = String::from("a"); let r = go(same, &thing); }
 borrowed-too-short | fn go<'b, F: Fn(&'b str) -> &'static str>(f: F, c: &'b str) -> &'b str { c } fn main() { let thing = String::from("a"); let r = go(|x| x, &thing); }

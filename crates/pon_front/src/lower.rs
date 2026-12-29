@@ -36,7 +36,7 @@ pub(crate) use wide::guarded_std_int;
 use choose::Goal;
 use object::Holds;
 pub use object::through_table;
-use own::{Owned, What};
+use own::{Owned, Plan, What};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -198,8 +198,12 @@ struct Lower<'l, 'a, 's> {
     rest: Vec<(Label, u32, Rest)>,
     /// What must be freed when the scope is left that it belongs to, oldest first.
     drops: Vec<Owned>,
+    /// Custom drop plans for values with partially moved arrays.
+    plans: Option<Box<Vec<Plan>>>,
     /// Where the innermost scope of temporary values begins in `drops`.
     floor: usize,
+    /// Current block tail / condition expression when it contains a jump (for edition 2024 drop order).
+    tail: u32,
     /// Where the function returns after freeing something, and the local with the result.
     ret_label: Option<(Label, Option<Local>)>,
     /// The type returned.
@@ -340,6 +344,7 @@ fn closure(p: &mut Parser, c: &mut Checked, tt: &mut Types, k: usize, at: (u32, 
     // Unlike variables, parts of a value go away in their order.
     l.drops.reverse();
     for (t, d) in params.drain(1..) { l.settle_in(d, t, true) }
+    l.tail = body;
     l.expr(body, To::Return);
     l.end(Term::Unreachable);
     let mut low = l.finished(sym, count, promises)?;
@@ -503,7 +508,7 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
             labels: List::with_room(n / 6 + 4),
             slots: Vec::new(),
             dead: false, start: 0, depth: 0, block_depth: 0,
-            loops: List::with_room(4), rest: Vec::new(), drops: Vec::new(), floor: 0, held: Vec::new(), fail: None, spine: List::with_room(8), lent: Vec::new(), texts: Vec::new(), tables: Vec::new(), params: 0,
+            loops: List::with_room(4), rest: Vec::new(), drops: Vec::new(), plans: None, floor: 0, tail: NONE, held: Vec::new(), fail: None, spine: List::with_room(8), lent: Vec::new(), texts: Vec::new(), tables: Vec::new(), params: 0,
             fn_line, col, ret_to: Place::Zero, outcome: None, returned: UNIT, shapes: RefCell::default(), ret_label: None, ret: Ty::Unit, too_many: false, skipped: false,
             ret_ref: None, refs: c.keeps, lasting: NONE, vary: vec![],
             sigs: tt.sigs, p, c, tt,
@@ -830,7 +835,7 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
             K::Concat => return self.concat(id, to),
             K::Exit => return self.exit_expr(n),
             K::Raw => return self.raw(id, n, to),
-            K::Invoke => return self.invoke(n, to),
+            K::Invoke => return self.invoke(id, n, to),
             K::Object if self.is_reference(self.c.ty(id)) => { self.view(id); NO_VALUE }
             K::Closure | K::Point | K::Object | K::Struct | K::Array | K::Repeat | K::Tuple | K::Variant | K::Nothing => { self.build(id, n, to); return NO_VALUE }
             K::Match => return self.match_expr(id, n, to),
@@ -858,8 +863,8 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
             }
             K::Method => return self.method(id, n, to),
             K::Call if let Some(v) = self.write_at_once(id, n, to) => return v,
-            K::Call => return self.call(SymId(n.a), None, n, to),
-            K::Assign => { self.assign(n); NO_VALUE }
+            K::Call => return self.call(id, SymId(n.a), None, n, to),
+            K::Assign => { self.assign(id, n); NO_VALUE }
             K::AssignOp if is_128_ty(self.ty(n.a)) => { self.assign_op128(n); NO_VALUE }
             K::AssignOp => { self.assign_op(n); NO_VALUE }
             K::Block => return self.block(n, to),
@@ -1006,7 +1011,7 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
 
     /// A call of a value.
     #[inline(never)]
-    fn invoke(&mut self, n: Node, to: To) -> Value {
+    fn invoke(&mut self, id: u32, n: Node, to: To) -> Value {
         let of = match self.tt.get(self.ty(n.a)) { Some(d) if self.tt.is_ref(self.ty(n.a)) => self.c.vars.settle(d.elem), _ => self.ty(n.a) };
         // A `Box` of something that is called once goes along whole.
         let whole = self.tt.boxed(of);
@@ -1019,7 +1024,7 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
         // Of a pointer, the address is what is handed, and a `dyn` has a table.
         let callee = (whole.is_none() && !self.tt.is_pointer(of) && !self.tt.is_object(of)).then_some(sym);
         if let Some(sym) = callee { self.c.callees.add(sym); }
-        self.call_with(callee, (types, ret, u8::MAX), Some((n.a, owned)), n, to)
+        self.call_with(id, callee, (types, ret, u8::MAX), Some((n.a, owned)), n, to)
     }
 
     /// If this is a `&` whose temporary value lasts as long as a variable, say so.
@@ -1481,7 +1486,8 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
     }
     /// A value that is about to be given away, evaluated before expressions with the
     /// flags `later`. `mem`: it needs an address, and the taker may change it.
-    fn given(&mut self, id: u32, t: Tv, later: u8, mem: bool) -> Gift {
+    fn given(&mut self, id: u32, t: Tv, later: u8, mem: bool) -> Gift { self.given_part(id, t, later, mem, false) }
+    fn given_part(&mut self, id: u32, t: Tv, later: u8, mem: bool, tail: bool) -> Gift {
         let (owns, mut from) = (self.tt.owns(&self.c.vars, t), None);
         // Where a `&mut` leads is not where it is itself. What a later expression may leave behind is taken out now.
         if self.is_place(id) && later & ASG == 0 && !(owns && later & JUMP != 0) && !self.tt.is_ref(t) && (t != REF_STR || self.c.ty(id) == t) && (!mem || !self.tt.is_copy(&self.c.vars, t)) {
@@ -1492,7 +1498,7 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
         let at = self.new_place(t, mem);
         if let Some(from) = from { self.hand(from, t, To::Place(at), true); } else { self.expr_into(id, at, t) }
         let flight = owns && later & JUMP != 0;
-        if flight { self.own_part(at, t) }
+        if flight { if tail { self.own(at, t) } else { self.own_part(at, t) } }
         Gift { at, t, forget: false, flight }
     }
     fn taken(&mut self, g: Gift) {
@@ -1507,6 +1513,7 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
         // If a later part leaves the function or loop, the earlier ones are freed. A value
         // that it takes along may go where this one should.
         let (jumps, mut parts) = (self.flags(id) & JUMP != 0, vec![]);
+        let is_tail = jumps && id == self.tail;
         let aside = jumps && self.tt.owns(&self.c.vars, t);
         let p = if to == To::Nowhere { Place::Zero } else if aside { self.new_place(t, false) } else { self.target(to, t) };
         let p = self.stable(p, n.flags | self.assume);
@@ -1523,7 +1530,7 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
                     } else { (first + i, self.p.extra[(n.a + i) as usize]) };
                     let (part, t) = self.field(p, t, k);
                     self.expr_into(e, part, t);
-                    if jumps && t >= STRUCT { self.own_part(part, t); parts.push(part) }
+                    if jumps && t >= STRUCT { if is_tail { self.own(part, t) } else { self.own_part(part, t) }; parts.push(part) }
                 }
                 if n.kind == K::Struct && n.op & REST != 0 { self.other_fields(n, p, t, shape.parts.len() as u32) }
             }
@@ -1544,7 +1551,7 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
                 for i in 0..n.b {
                     let part = Self::element(p, e, i as u64);
                     self.expr_into(self.p.extra[(n.a + i) as usize], part, elem);
-                    if jumps && elem >= STRUCT { self.own_part(part, elem); parts.push(part) }
+                    if jumps && elem >= STRUCT { if is_tail { self.own(part, elem) } else { self.own_part(part, elem) }; parts.push(part) }
                 }
             }
             _ => {
@@ -1662,7 +1669,7 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
             _ => false,
         }
     }
-    fn assign(&mut self, n: Node) {
+    fn assign(&mut self, id: u32, n: Node) {
         let target = self.p.nodes[n.a as usize];
         // Let a variable refer to something else.
         if self.tt.is_ref(self.c.ty(n.a)) { let to = self.raw_place(n.a, false); return self.expr_into(n.b, to, self.c.ty(n.a)) }
@@ -1681,10 +1688,10 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
             let temp = self.new_place(t, false);
             self.expr_into(n.b, temp, t);
             let flight = self.flags(n.a) & JUMP != 0;
-            if flight { self.own_part(temp, t) }
+            if flight { if id == self.tail { self.own(temp, t) } else { self.own_part(temp, t) } }
             let to = self.place(n.a, false);
             let to = self.stable(to, CF);
-            self.drop_value(to, t);
+            self.drop_place(to, t);
             self.copy(temp, to, t);
             if flight { self.disown(temp) }
             return self.alive(to);
@@ -1779,7 +1786,7 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
     // -------------------------------------------- Calls
 
     fn method(&mut self, id: u32, n: Node, to: To) -> Value {
-        if n.op >= method::BY_VALUE { return self.call(SymId(self.p.extra[n.b as usize - 1]), Some(n.a), n, to) }
+        if n.op >= method::BY_VALUE { return self.call(id, SymId(self.p.extra[n.b as usize - 1]), Some(n.a), n, to) }
         if n.op > method::LOG10 { return self.builtin(id, n, to) }
         if n.op < method::WRAPPING && is_128_ty(self.ty(n.a)) { return self.int_method128(id, n, to) }
         let ty = self.scalar(n.a);
@@ -1833,9 +1840,9 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
     }
 
     /// Call a function with the arguments of `n`, before which comes `this` for a method.
-    fn call(&mut self, callee: SymId, this: Option<u32>, n: Node, to: To) -> Value {
+    fn call(&mut self, id: u32, callee: SymId, this: Option<u32>, n: Node, to: To) -> Value {
         let Some(types) = self.header(callee) else { return NO_VALUE };
-        self.call_with(Some(callee), types, this.map(|id| (id, true)), n, to)
+        self.call_with(id, Some(callee), types, this.map(|id| (id, true)), n, to)
     }
     #[cold]
     fn too_many_args(&mut self, n: Node) -> Value {
@@ -1845,7 +1852,8 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
     }
     /// The same with these types of parameters and result, and the parameters that the result may lead to.
     /// The flag after `this` says whether the function owns that then. Without a callee, `this` is its address, or leads to a `dyn`.
-    fn call_with(&mut self, callee: Option<SymId>, (types, ret, kept): ([Tv; 8], Tv, u8), this: Option<(u32, bool)>, n: Node, to: To) -> Value {
+    fn call_with(&mut self, call_id: u32, callee: Option<SymId>, (types, ret, kept): ([Tv; 8], Tv, u8), this: Option<(u32, bool)>, n: Node, to: To) -> Value {
+        let is_tail = call_id == self.tail;
         let first = this.is_some() as usize;
         let count = n.c as usize + first;
         let boxed = callee.is_none() && self.tt.boxed(types[0]).is_some();
@@ -1870,7 +1878,7 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
                 }
                 UNIT => { self.expr(id, To::Nowhere); Arg::None }
                 t if is_single(t) => Arg::Scalar(self.hold(id, later[i])),
-                t => self.argument(id, t, later[i], whole >> i & 1 != 0, kept >> i & 1 != 0),
+                t => self.argument(id, t, later[i], whole >> i & 1 != 0, kept >> i & 1 != 0, is_tail),
             };
         }
         let at = if n.kind == K::Method || n.kind == K::Call && n.b as usize >= NAME && self.p.extra[n.b as usize - NAME + 1] == 0 {
@@ -1970,7 +1978,7 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
 
     /// Evaluate an argument for a parameter that is not a scalar. `whole`: it is passed by address.
     /// `kept`: the result may lead to what it refers to.
-    fn argument(&mut self, id: u32, t: Tv, later: u8, whole: bool, kept: bool) -> Arg {
+    fn argument(&mut self, id: u32, t: Tv, later: u8, whole: bool, kept: bool, tail: bool) -> Arg {
         if whole && self.is_reference(t) {
             let pair = self.new_slot(t);
             let v = self.view(id);
@@ -1983,8 +1991,8 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
         let Some(d) = self.tt.get(t).filter(|_| self.tt.is_ref(t)) else {
             return match self.layout(t).scalars {
                 0 => { self.expr(id, To::Nowhere); Arg::None }
-                _ if whole => Arg::Whole(self.given(id, t, later, true)),
-                _ => Arg::Scalars(self.given(id, t, later, false)),
+                _ if whole => Arg::Whole(self.given_part(id, t, later, true, tail)),
+                _ => Arg::Scalars(self.given_part(id, t, later, false, tail)),
             };
         };
         if self.is_wide(t) { let v = self.view(id); return Arg::Slice(self.steady(v, later)) }
@@ -2018,13 +2026,17 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
                 continue;
             }
             if n.kind != K::Let || n.flags & WILD != 0 {
-                if n.kind != K::Let || n.b != NONE {
-                    self.expr(if n.kind == K::Let { n.b } else { s }, To::Nowhere);
+                let e = if n.kind == K::Let { n.b } else { s };
+                if e != NONE {
+                    let t = self.c.vars.settle(self.c.ty(e));
+                    // In `let _ = &f();` what `f` gives stays until the end of the block.
+                    if n.kind == K::Let && n.flags & HELD != 0 && t >= STRUCT && !self.tt.owns(&self.c.vars, t) {
+                        let p = self.new_place(t, false);
+                        self.expr_into(e, p, t);
+                    } else { self.expr(e, To::Nowhere); }
                 }
                 self.unwind(temps);
-                if n.kind == K::Let && n.flags & SEMI == 0 {
-                    for o in &mut self.drops[temps..] { o.lasts = false }
-                }
+                if n.kind == K::Let && n.flags & SEMI == 0 { for o in &mut self.drops[temps..] { o.lasts = false } }
                 continue;
             }
             let t = self.c.vars.settle(self.c.decls[n.c as usize].ty);
@@ -2035,7 +2047,9 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
             if t >= STRUCT { self.own(home, t) }
         }
         self.scope();
+        let prev_tail = std::mem::replace(&mut self.tail, b.c);
         let v = if b.c != NONE { self.expr(b.c, to) } else { self.finish(NO_VALUE, unit(to)) };
+        self.tail = prev_tail;
         self.floor = floor;
         self.close(base, v, b.c, to)
     }
@@ -2078,7 +2092,9 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
         let (base, floor) = self.scope();
         if and { self.condition(n.a, more, short, base) } else { self.condition(n.a, short, more, base) }
         self.place_label(more);
+        let prev_tail = std::mem::replace(&mut self.tail, n.b);
         self.expr(n.b, used);
+        self.tail = prev_tail;
         self.unwind(base);
         self.floor = floor;
         self.jump(join);
@@ -2121,7 +2137,9 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
             K::Match => self.choose_between(n, Goal::Fork(yes, no, base)),
             _ => {
                 let (temps, floor) = self.scope();
+                let prev_tail = std::mem::replace(&mut self.tail, id);
                 let cond = self.expr(id, To::Value);
+                self.tail = prev_tail;
                 let cond = self.close(temps, cond, id, To::Value);
                 self.floor = floor;
                 // What never runs calls nothing either.
@@ -2340,7 +2358,8 @@ fn tracks(name: &str) -> bool {
         "String::remove" | "String::truncate" | "String::split_off" | "String::replace_range" |
         "String::drain" => true,
         _ => matches!(name.rsplit("::").next(), Some("index" | "index_mut" | "ends" | "cut"))
-            || name.starts_with("<RefCell<") && name.ends_with(" as Clone>::clone")
+            || name.starts_with("<RefCell<")
+                && (name.ends_with(" as Clone>::clone") || name.ends_with(" as Clone>::clone_from"))
             || name.starts_with("<Duration as Div<")
             || name.starts_with("<Duration as DivAssign<")
             || (name.starts_with("<Instant as ") || name.starts_with("<SystemTime as "))

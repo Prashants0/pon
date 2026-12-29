@@ -34,6 +34,8 @@ pub trait Stages: Sync {
     /// Why a function of a program without errors could not be provided, and which one of the program is at fault.
     /// If a function could not be made and that is a fault of the compiler: which.
     fn lost(&self, sigs: &Self::Sigs) -> Option<String> { let _ = sigs; None }
+    /// What to say of an item that failed though nothing was reported.
+    fn left(&self, sym: SymId, sigs: &Self::Sigs) -> Option<Diag> { let _ = (sym, sigs); None }
     fn unmade<'s>(&self, sym: SymId, sigs: &'s Self::Sigs) -> (Option<&'s str>, Diag) { let _ = (sym, sigs); (None, Diag { code: "", message: String::new(), start: 0, end: 0, fix: None }) }
     /// What other items can change meaning when `item` is added, removed, or changes signature.
     /// Returns `true` when every item and provided function must be checked again.
@@ -94,6 +96,7 @@ impl Stages for Real {
     }
     fn closure_in(&self, sym: SymId, sigs: &Self::Sigs) -> Option<SymId> { pon_front::closure_in(sym, sigs) }
     fn lost(&self, sigs: &Self::Sigs) -> Option<String> { sigs.lost() }
+    fn left(&self, sym: SymId, sigs: &Self::Sigs) -> Option<Diag> { sigs.left(sym) }
     fn unmade<'s>(&self, sym: SymId, sigs: &'s Self::Sigs) -> (Option<&'s str>, Diag) { pon_front::unmade(sym, sigs) }
     fn affects<'a>(&self, sigs: &'a Self::Sigs, item: &'a Item, words: &mut Vec<Word<'a>>, syms: &mut Vec<SymId>) -> bool {
         sigs.affects(item, words, syms)
@@ -777,6 +780,10 @@ impl<S: Stages> Engine<S> {
         }
         if self.items.iter().any(|i| i.within.is_some() || i.testing) { self.not_for_all(&mut out); }
         // An item without errors of its own can fail because of another's.
+        if out.is_empty() && let Some((item, mut d)) = self.items.iter().zip(&self.fns).filter(|(_, f)| !f.done).find_map(|(i, f)| Some((i, self.stages.left(f.sym, &self.sigs)?))) {
+            (d.start, d.end) = (item.start + d.start, if d.end == 0 { item.end } else { item.start + d.end });
+            return vec![d];
+        }
         if out.is_empty() && let Some((item, _)) = self.items.iter().zip(&self.fns).find(|(_, f)| !f.done) { return internal(&format!("`{}` failed without an error{}", item.name, self.stages.lost(&self.sigs).map_or(String::new(), |w| format!(": {w}")))); }
         if out.is_empty() && let Some(f) = self.fns[self.items.len()..].iter().find(|f| !f.done) {
             if let Some(why) = self.stages.lost(&self.sigs) { return internal(&why) }

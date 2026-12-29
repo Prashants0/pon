@@ -71,6 +71,8 @@ pub struct FnSig {
 impl FnSig {
     /// Is it a constant of a trait or `impl`?
     pub fn is_constant(&self) -> bool { self.fixed.as_ref().is_some_and(|f| f.constant) }
+    /// Has it only simple types, and no parameters for lifetimes or types? Then nothing in it can be kept or demanded.
+    pub fn is_plain(&self) -> bool { self.generics.is_none() && self.params.iter().chain([&self.ret]).all(|t| matches!(t, Type::Prim(_))) }
 }
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
 pub struct Fixed { pub text: Box<str>, pub constant: bool }
@@ -646,12 +648,12 @@ impl Sig {
             Sig::Fn(f) => quiet(&f.generics) && !f.params.iter().any(Type::has_static),
             Sig::Struct(s) => quiet(&s.generics),
             Sig::Alias(a) => quiet(&a.generics) && !a.ty.has_static(),
-            Sig::Trait(t) => t.around.gen_.is_quiet(),
+            Sig::Trait(t) => t.around.gen_.is_quiet() && t.supers.iter().all(|s| s.is_quiet()) && t.assoc.iter().all(|a| a.lives.is_empty() && a.bounds.iter().all(|b| b.is_quiet())),
             // A `static` may be a place to put something.
             Sig::Const(c) => !c.place || matches!(c.ty, Type::Prim(_)) || c.ty.lifetimes().is_empty(),
             // What they lead to has a name of its own.
             Sig::Use(_) | Sig::Modules(_) => true,
-            Sig::Impl(_) => false,
+            Sig::Impl(i) => i.around.gen_.is_quiet() && i.of.lives.is_empty() && !i.of.parts().chain([&i.around.this]).chain(i.assoc.iter().map(|a| &a.1)).any(Type::has_static),
         }
     }
 }
@@ -739,13 +741,15 @@ pub fn origin_line(sym: SymId, sigs: &Sigs) -> Option<(SymId, u32)> {
 pub fn unmade(sym: SymId, sigs: &Sigs) -> (Option<&str>, Diag) {
     let of = origin(sym, sigs);
     let name = of.map(|s| sigs.name(s));
-    if let Some(name) = name && let Some(made) = sigs.made_from(sym) && let instance::Made::Copy { of, args } = &*made
+    if let Some(made) = sigs.made_from(sym) && let instance::Made::Copy { of, args } = &*made
         && let Some(Err(found)) = copied(sym, *of, args, sigs) && let Some(mut d) = found.into_iter().next()
         && matches!(d.code, "constant-overflow" | "recursive-constant" | "unsupported" | "too-deep")
         && let mut tt = types::Types::new(sigs) && !(d.code == "too-deep" && args.iter().any(|a| { let t = tt.known(a); tt.is_large(t) })) {
-        let with: Vec<String> = args.iter().map(|a| { let t = tt.known(a); format!("`{}`", tt.show(&types::Vars::default(), t)) }).collect();
-        d.message += &format!(" (in `{name}` with {})", with.join(", "));
-        return (Some(name), d);
+        if let Some(name) = name {
+            let with: Vec<String> = args.iter().map(|a| { let t = tt.known(a); format!("`{}`", tt.show(&types::Vars::default(), t)) }).collect();
+            d.message += &format!(" (in `{name}` with {})", with.join(", "));
+        }
+        return (name, d);
     }
     let m = format!("`{}` needs itself again for ever larger types; let it call itself with the types that it has, or use an enum or a `Vec` for what grows", name.unwrap_or("a function of the library"));
     (name, diag("endless-types", 0, 0, m))
@@ -856,13 +860,26 @@ fn lowered(text: &str, item: &Item, sigs: &Sigs) -> Result<Lowered, Vec<Diag>> {
                 match tt.declare(sym, args) {
                     Err(fault) => p.diags.extend(tt.explain(fault, name, attrs.derive, &at, text.as_bytes())),
                     Ok(t) => {
+                        if attrs.repr.is_transparent() && let Some((s, e)) = attrs.repr.at && let Some(st) = tt.as_struct(t) {
+                            let is_nothing = |ty: types::Tv| {
+                                let ty = tt.vars.settle(ty);
+                                ty == types::UNIT
+                                    || tt.get(ty).is_some_and(|d| d.kind == types::Kind::Array && d.len == 0 && matches!(tt.vars.settle(d.elem), types::UNIT | types::BOOL | types::I8 | types::U8))
+                                    || tt.as_struct(ty).is_some_and(|s| is_std(s.sym) && sigs.name(s.sym) == "PhantomData")
+                            };
+                            let fields = tt.fields_of(st);
+                            let bad = if let Some(variants) = sig.as_ref().and_then(|s| s.variants.as_ref()) {
+                                variants.len() > 1 || tt.variants_of(st).iter().any(|v| fields[v.first as usize..][..v.count as usize].iter().filter(|f| !is_nothing(f.ty)).count() >= 2)
+                            } else {
+                                fields.iter().filter(|f| !is_nothing(f.ty)).count() >= 2
+                            };
+                            if bad { p.diags.push(diag("unsupported", s, e, item::ONE_FIELD.into())) }
+                        }
                         let mut say = |at: (u32, u32), m: Option<String>| if let Some(m) = m && p.diags.is_empty() { p.diags.push(diag("missing-trait", at.0, at.1, m)) };
                         say(name, tt.ill_formed_bounds(tt.bounds_of(sym)));
                         if tt.is_strict() { for (f, at) in tt.as_struct(t).map_or(vec![], |s| tt.fields_of(s).iter().map(|f| f.ty).collect()).into_iter().zip(&at) { say(at.ty, tt.ill_formed(f)) } }
                         // Only for what a field asks to last for ever: the rest follows by itself.
-                        if p.diags.is_empty() && let Some(Sig::Struct(s)) = sigs.signature(sym) && let Some(g) = &s.generics && let Err(why) = flow::lasts(&mut tt, sym, s, g, name) {
-                            p.diags.push(diag(if why.is_some() { "unsupported" } else { "wrong-lifetime" }, name.0, name.1, why.unwrap_or_else(|| "a field needs something that lasts for ever; say that here too, as in `T: 'static`".into())));
-                        }
+                        if p.diags.is_empty() && let Some(Sig::Struct(s)) = sigs.signature(sym) && let Some(g) = &s.generics && let Err((code, m)) = flow::formed(&mut tt, sym, flow::Header::Fields(s, g), name) { p.diags.push(diag(code, name.0, name.1, m)) }
                     }
                 }
             }
@@ -1042,6 +1059,13 @@ fn function_in(mut p: parse::Parser, tt: &mut types::Types, item: Source, sym: S
         }
         let wrong = wrong.or_else(|| Some((h.name, tt.ill_formed_header(sig.generics.as_deref()?)?)));
         if let Some((at, m)) = wrong { p.diags.push(diag("missing-trait", at.0, at.1, m)) }
+        if p.diags.is_empty() {
+            let block = sig.generics.as_ref().and_then(|g| g.around.as_ref()).filter(|a| a.of.is_none() && a.this != Type::Param(0) && tt.block_demands(a));
+            let own = tt.function_demands(&sig, h.constant);
+            for of in block.map(|a| flow::Header::Block(a)).into_iter().chain(own.then_some(flow::Header::Function(&sig))) {
+                if p.diags.is_empty() && let Err((code, m)) = flow::formed(tt, sym, of, h.name) { p.diags.push(diag(code, h.name.0, h.name.1, m)) }
+            }
+        }
     }
     if p.diags.is_empty() && let Err(n) = tt.elided(&sig) {
         let mut all = vec![];
@@ -1054,10 +1078,7 @@ fn function_in(mut p: parse::Parser, tt: &mut types::Types, item: Source, sym: S
         }
         if all.contains(&written::ANON) { p.diags.push(item::no_lifetime(n, h.ret_at)) }
     }
-    if h.constant && p.diags.is_empty() && !matches!(mode, Mode::Copy(_)) && let Some(g) = sig.generics.as_deref() && let Err(why) = flow::constant_lasts(tt, sym, &sig.ret, g, h.ret_at) {
-        let m = "a reference in a constant lasts for ever if nothing else is written, but what is behind this one does not; give it the same lifetime, or a bound such as `T: 'static`";
-        p.diags.push(diag(if why.is_some() { "unsupported" } else { "borrowed-too-short" }, h.ret_at.0, h.ret_at.1, why.unwrap_or_else(|| m.into())));
-    }
+    if p.diags.is_empty() && !tt.frame.std && !matches!(mode, Mode::Copy(_)) && let Some(t) = if h.constant { tt.leaves(&sig.ret, false) } else { tt.result_leaves(&sig) } { tt.report(t, h.ret_at, p.lx.src, &mut p.diags) }
     if p.diags.is_empty() && lower::by_address(tt, &types::Vars::default(), &params, ret).is_none() {
         let m = "the parameters of this function need more than 8 registers; put some of them together in a struct".into();
         p.diags.push(diag("unsupported", h.name.0, h.name.1, m));
