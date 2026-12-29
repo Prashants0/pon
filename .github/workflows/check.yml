@@ -7,7 +7,7 @@ jobs:
   panics:
     runs-on: macos-26
     timeout-minutes: 60
-    strategy: { fail-fast: false, matrix: { what: ["random 10000 13000 900", "groups tBD tRD tA2 tVD tBIG expr flow"] } }
+    strategy: { fail-fast: false, matrix: { what: ["writes", "random 13000 16000 900"] } }
     steps:
       - uses: actions/checkout@v7
       - run: rustup toolchain install $RUST --profile minimal && rustup default $RUST

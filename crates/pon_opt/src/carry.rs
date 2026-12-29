@@ -113,6 +113,9 @@ pub fn carry(f: &mut Func, lent: &[Lent], range: &[Range]) -> bool {
         })).map(|&a| (a, true)));
         candidates.extend(u.single.iter().filter(|a| slots.lasts(&a.place)).map(|&a| (a, true)));
         let mut chosen: Vec<(Access, bool)> = vec![];
+        // Trial: a drop in a caller may read what this loop has written when it panics.
+        let leaves = pon_ir::cleanup() && (0..n).any(|b| loops.within(loops.of[b], l as u32)
+            && (f.blocks[b].nodes.iter().any(|&v| f.node(v).op.can_panic(f.ty(v))) || f.blocks[b].term.edges().any(|e| matches!(f.blocks[e.to.0 as usize].term, Term::Panic { .. }))));
         for (a, read) in candidates {
             if done[a.v.0 as usize] || !outside(a.addr) || a.place.base == Base::Text || chosen.iter().any(|c| mem::same(&c.0.place, &a.place)) || chosen.len() >= MOST { continue }
             let same = |b: &Access| b.ty == a.ty && mem::same(&b.place, &a.place);
@@ -121,6 +124,7 @@ pub fn carry(f: &mut Func, lent: &[Lent], range: &[Range]) -> bool {
             if u.single.iter().any(|b| !same(b) && if b.store { mem::overlap(&b.place, &a.place, &slots) } else { Write::At(a.place.of_type(a.ty)).hits(&b.place.of_type(b.ty), &slots) }) { continue }
             let stores: Vec<u32> = u.single.iter().filter(|b| b.store && same(b)).map(|b| b.block).collect();
             let written = |e: u32| stores.iter().any(|&s| dom.dominates(s as usize, e as usize / 2));
+            if leaves && !matches!(a.place.base, Base::Slot(_)) { continue }
             if stores.is_empty() || !matches!(a.place.base, Base::Slot(_)) && !slots.lasts(&a.place) && !u.exits.iter().all(|&e| written(e)) { continue }
             chosen.push((a, read));
         }

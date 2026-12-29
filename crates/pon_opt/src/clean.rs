@@ -111,6 +111,7 @@ pub fn overwritten(f: &mut Func, lent: &[Lent]) {
                 if later.iter().any(covered) { *v = Value(NONE); any = true; continue }
                 if later.len() < 16 { later.push(p) }
             }
+            if pon_ir::cleanup() && op.can_panic(f.ty(*v)) { later.clear() }
             if !later.is_empty() { mem::touches(f, &slots, lent, &op, f.ty(*v), |_| None, |r, reads, _| if reads { later.retain(|w| !r.hits(w, &slots)) }) }
         }
         if any { nodes.retain(|v| v.0 != NONE) }
