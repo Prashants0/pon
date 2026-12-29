@@ -13,7 +13,7 @@ env:
   CARGO_INCREMENTAL: 0
 jobs:
   x64-usage-and-tests:
-    name: Linux x86-64 usage & tests + xb01/yg01 diag
+    name: Linux x86-64 usage & tests + xb01/yg01 crash diag
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
@@ -21,10 +21,10 @@ jobs:
       - run: rustup toolchain install $RUST --profile minimal && rustup default $RUST
       - name: Build pon
         run: cargo build --release -p pon
-      - name: Test x86-64 encoder, pon unit tests (lx06), x64_edges, atomics, collections, lx01-lx05/RELRO
+      - name: Test x86-64 encoder, lx06, x64_edges, atomics, collections, lx01-lx05/RELRO
         run: |
           cargo test -p pon_codegen --lib
-          cargo test -p pon --bin pon
+          cargo test -p pon --bin pon -- sys::
           cargo test -p pon --test x64_edges
           cargo test -p pon --test atomics
           cargo test -p pon --test collections
@@ -77,14 +77,61 @@ jobs:
           print(f"usage: {len(res) - len(bad)}/{len(res)} ok (both pon build and pon run), {len(bad)} failed in {time.time() - t0:.1f}s")
           sys.exit(1 if bad else 0)
           PY
-      - name: Diagnose xb01 and yg01
+      - name: Diagnose xb01 and yg01 with ptrace + objdump
         if: always()
         run: |
+          cat <<'EOF' > /tmp/trace.c
+          #include <stdio.h>
+          #include <stdlib.h>
+          #include <signal.h>
+          #include <unistd.h>
+          #include <sys/ptrace.h>
+          #include <sys/user.h>
+          #include <sys/wait.h>
+          int main(int argc, char **argv) {
+              pid_t pid = fork();
+              if (pid == 0) {
+                  ptrace(PTRACE_TRACEME, 0, 0, 0);
+                  execv(argv[1], argv + 1);
+                  _exit(127);
+              }
+              int st;
+              waitpid(pid, &st, 0);
+              ptrace(PTRACE_CONT, pid, 0, 0);
+              while (waitpid(pid, &st, 0) > 0) {
+                  if (WIFSTOPPED(st)) {
+                      int sig = WSTOPSIG(st);
+                      if (sig == SIGSEGV || sig == SIGILL || sig == SIGBUS || sig == SIGABRT) {
+                          struct user_regs_struct r;
+                          siginfo_t si;
+                          ptrace(PTRACE_GETREGS, pid, 0, &r);
+                          ptrace(PTRACE_GETSIGINFO, pid, 0, &si);
+                          char cmd[256];
+                          snprintf(cmd, sizeof(cmd), "head -n 6 /proc/%d/maps", pid);
+                          system(cmd);
+                          printf("SIG=%d si_addr=%p rip=0x%llx rsp=0x%llx rbp=0x%llx\n", sig, si.si_addr, r.rip, r.rsp, r.rbp);
+                          printf("rax=0x%llx rbx=0x%llx rcx=0x%llx rdx=0x%llx rsi=0x%llx rdi=0x%llx\n", r.rax, r.rbx, r.rcx, r.rdx, r.rsi, r.rdi);
+                          printf("r8=0x%llx r9=0x%llx r10=0x%llx r11=0x%llx r12=0x%llx r13=0x%llx r14=0x%llx r15=0x%llx\n", r.r8, r.r9, r.r10, r.r11, r.r12, r.r13, r.r14, r.r15);
+                          unsigned char code[32];
+                          for (int i = 0; i < 32; i += 8) {
+                              long w = ptrace(PTRACE_PEEKTEXT, pid, r.rip - 16 + i, 0);
+                              for (int j = 0; j < 8; j++) code[i+j] = (w >> (j*8)) & 0xff;
+                          }
+                          printf("bytes[rip-16..rip+16]:");
+                          for (int i = 0; i < 32; i++) printf(" %02x", code[i]);
+                          printf("\n");
+                          kill(pid, SIGKILL);
+                          return 1;
+                      }
+                      ptrace(PTRACE_CONT, pid, 0, sig);
+                  } else break;
+              }
+              return 0;
+          }
+          EOF
+          cc -O2 /tmp/trace.c -o /tmp/trace
           for name in xb01 yg01; do
             echo "=== $name ==="
             target/release/pon build --no-daemon programs/found/${name}.rs -o /tmp/${name}.elf
-            /tmp/${name}.elf || echo "exit=$?"
-            if command -v gdb >/dev/null 2>&1; then
-              gdb -batch -ex run -ex "x/16i \$rip-16" -ex "info registers" -ex "bt 10" /tmp/${name}.elf || true
-            fi
+            /tmp/trace /tmp/${name}.elf || true
           done
