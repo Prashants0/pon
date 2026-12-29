@@ -2545,8 +2545,8 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
             if typed > 0 { self.no_types(self.name_before(n.b)) }
             return self.builtin_call(id, n, t, op, at);
         }
-        // Cow has its own methods and Clone, which precede str in method lookup.
-        let on_cow = matches!(name, b"whole" | b"into_owned" | b"clone" | b"to_owned" | b"as_ref" | b"deref")
+        // Cow has its own methods and Clone/ToOwned, which precede its target in method lookup.
+        let on_cow = matches!(name, b"to_mut" | b"into_owned" | b"clone" | b"to_owned" | b"as_ref" | b"deref" | b"borrow")
             && self.tt.as_struct(self.base_of(t)).is_some_and(|s| instance::is_std(s.sym) && self.sigs.name(s.sym) == "Cow");
         if !on_cow && let Some(inner) = self.unbox(n.a) { t = inner }
         // What these compare is the reference itself, if there is one behind it.

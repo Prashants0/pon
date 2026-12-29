@@ -2249,18 +2249,19 @@ impl Types<'_> {
                     "BTreeIter" | "BTreeIterMut" | "BTreeMap" | "BTreeOccupied" | "BTreeRange" | "BTreeRangeMut" |
                     "BTreeSet" | "BTreeSetRange" | "BTreeSymmetricDifference" | "BTreeUnion" | "BTreeVacant" | "Beside"
                     | "BinaryHeap" | "BorrowError" | "BorrowMutError" | "Bound" | "BufWriter" | "Bytes" | "Chain" |
-                    "CharIndices" | "CharTryFromError" | "Chars" | "ChunkBy" | "Chunks" | "ChunksMut" | "Cloned" |
+                    "CharEscapeDebug" | "CharEscapeDefault" | "CharEscapeUnicode" |
+                    "CharIndices" | "CharTryFromError" | "Chars" | "ChunkBy" | "Chunks" | "ChunksExact" | "ChunksExactMut" | "ChunksMut" | "Cloned" |
                     "Copied" | "Cow" | "Cycle" | "DefaultHasher" | "DequeDrain" | "DequeIntoIter" | "DequeIter" |
-                    "DequeIterMut" | "Drain" | "DrainText" | "Enumerate" | "Filter" | "FilterMap" | "FlatMap" |
+                    "DequeIterMut" | "Drain" | "DrainText" | "Enumerate" | "EscapeAscii" | "ExtractIf" | "Filter" | "FilterMap" | "FlatMap" |
                     "Flatten" | "FmtError" | "FromFn" | "FromUtf8Error" | "Fuse" | "HashDifference" | "HashDrain" |
                     "HashEntry" | "HashIndex" | "HashIntersection" | "HashMap" | "HashOccupied" | "HashSet" |
                     "HashSetDrain" | "HashSymmetricDifference" | "HashUnion" | "HashVacant" | "Infallible" | "Inspect" |
                     "IntoIter" | "IoError" | "IoLines" | "Iter" | "IterMut" | "Lines" | "Map" | "MapWhile" |
                     "MatchIndices" | "Matches" | "Once" | "OnceWith" | "Ordering" | "OsString" | "Overflow" | "PeekMut"
-                    | "Peekable" | "RChunks" | "RSplit" | "RSplitN" | "Range" | "RangeFrom" | "RangeFull" |
+                    | "Peekable" | "RChunks" | "RChunksExact" | "RChunksExactMut" | "RChunksMut" | "RMatchIndices" | "RMatches" | "RSplit" | "RSplitN" | "RSplitTerminator" | "Range" | "RangeFrom" | "RangeFull" |
                     "RangeInclusive" | "RangeTo" | "RangeToInclusive" | "Repeat" | "RepeatN" | "RepeatWith" | "Rev" |
-                    "Reverse" | "Scan" | "Skip" | "SkipWhile" | "Split" | "SplitN" | "SplitWhitespace" | "Stdin" |
-                    "Stdout" | "StepBy" | "Successors" | "Take" | "TakeWhile" | "TextError" | "ToLowercase" |
+                    "Reverse" | "Scan" | "Skip" | "SkipWhile" | "SliceRSplit" | "SliceRSplitMut" | "SliceRSplitN" | "SliceRSplitNMut" | "SliceSplit" | "SliceSplitInclusive" | "SliceSplitInclusiveMut" | "SliceSplitMut" | "SliceSplitN" | "SliceSplitNMut" | "Splice" | "Split" | "SplitAsciiWhitespace" | "SplitN" | "SplitWhitespace" | "Stdin" |
+                    "Stdout" | "StepBy" | "StrEscapeDebug" | "StrEscapeDefault" | "StrEscapeUnicode" | "Successors" | "Take" | "TakeWhile" | "TextError" | "ToLowercase" |
                     "ToUppercase" | "TryFromCharError" | "TryFromIntError" | "TryFromSliceError" | "Utf8Error" |
                     "VarError" | "VecDeque" | "Walk" | "Windows" | "Zip" => {}
                     _ => return No,

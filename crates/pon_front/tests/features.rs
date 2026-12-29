@@ -229,6 +229,18 @@ fn commands() {
 }
 
 #[test]
+fn borrow() {
+    assert!(have_rustc());
+    assert_eq!(disagreements("borrow", include_str!("features/borrow.txt")), 0);
+}
+
+#[test]
+fn str_slice_vec() {
+    assert!(have_rustc());
+    assert_eq!(disagreements("str_slice_vec", include_str!("features/str_slice_vec.txt")), 0);
+}
+
+#[test]
 fn hunt() {
     assert_eq!(disagreements("hunt", include_str!("features/hunt.txt")), 0);
 }

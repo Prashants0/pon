@@ -14,9 +14,9 @@ const MODULES: &[(&str, &str)] = &[
     ("std::default", "Default"),
     ("std::f64::consts", "PI! TAU! E! SQRT_2! LN_2! LN_10! LOG2_E! LOG2_10! LOG10_E! LOG10_2! FRAC_PI_2! FRAC_PI_3! FRAC_PI_4! FRAC_PI_6! FRAC_PI_8! FRAC_1_PI! FRAC_2_PI! FRAC_1_SQRT_2! FRAC_2_SQRT_PI!"),
     ("std::f32::consts", "PI! TAU! E! SQRT_2! LN_2! LN_10! LOG2_E! LOG2_10! LOG10_E! LOG10_2! FRAC_PI_2! FRAC_PI_3! FRAC_PI_4! FRAC_PI_6! FRAC_PI_8! FRAC_1_PI! FRAC_2_PI! FRAC_1_SQRT_2! FRAC_2_SQRT_PI!"),
-    ("std::char", "ToUppercase ToLowercase CharTryFromError TryFromCharError ParseCharError"),
+    ("std::char", "ToUppercase ToLowercase EscapeDebug=CharEscapeDebug EscapeDefault=CharEscapeDefault EscapeUnicode=CharEscapeUnicode CharTryFromError TryFromCharError ParseCharError"),
     ("std::array", "IntoIter=ArrayIter from_fn=from_fn_array TryFromSliceError"),
-    ("std::borrow", "Borrow"),
+    ("std::borrow", "Borrow Cow ToOwned"),
     ("std::collections", "BTreeMap BTreeSet HashMap HashSet BinaryHeap VecDeque"),
     ("std::boxed", "Box"),
     ("std::collections::vec_deque", "VecDeque Iter=DequeIter IterMut=DequeIterMut IntoIter=DequeIntoIter Drain=DequeDrain"),
@@ -47,10 +47,10 @@ const MODULES: &[(&str, &str)] = &[
     ("std::rc", "Rc Weak"),
     ("std::cell", "Cell RefCell Ref RefMut BorrowError BorrowMutError"),
     ("std::result", "Result!"),
-    ("std::slice", "Iter IterMut Windows Chunks ChunksMut RChunks ChunkBy"),
-    ("std::str", "FromStr from_utf8 Utf8Error ParseBoolError Chars CharIndices Bytes Lines Split SplitN SplitWhitespace MatchIndices Matches"),
+    ("std::slice", "Iter IterMut Windows Chunks ChunksMut ChunksExact ChunksExactMut RChunks RChunksMut RChunksExact RChunksExactMut ChunkBy Split=SliceSplit SplitMut=SliceSplitMut SplitInclusive=SliceSplitInclusive SplitInclusiveMut=SliceSplitInclusiveMut RSplit=SliceRSplit RSplitMut=SliceRSplitMut SplitN=SliceSplitN SplitNMut=SliceSplitNMut RSplitN=SliceRSplitN RSplitNMut=SliceRSplitNMut EscapeAscii"),
+    ("std::str", "FromStr from_utf8 Utf8Error ParseBoolError Chars CharIndices Bytes Lines Split SplitN SplitWhitespace SplitAsciiWhitespace RSplitTerminator MatchIndices Matches RMatchIndices RMatches EscapeDebug=StrEscapeDebug EscapeDefault=StrEscapeDefault EscapeUnicode=StrEscapeUnicode"),
     ("std::string", "String! FromUtf8Error ToString Drain=DrainText"),
-    ("std::vec", "Vec! IntoIter Drain"),
+    ("std::vec", "Vec! IntoIter Drain Splice ExtractIf"),
     ("std::sync::atomic", "Ordering=AtomicOrdering AtomicBool AtomicU8 AtomicU16 AtomicU32 AtomicU64 AtomicUsize AtomicI8 AtomicI16 AtomicI32 AtomicI64 AtomicIsize fence compiler_fence"),
 ];
 /// The types whose names mean themselves everywhere, with their modules.
@@ -67,7 +67,7 @@ macro_rules! prelude {
         pub fn is_prelude(name: &str) -> bool { matches!(name, $($name)|*) }
     };
 }
-prelude!("Box", "Clone", "Copy", "Sized", "Send", "Sync", "PartialEq", "Eq", "PartialOrd", "Ord", "Default", "Fn", "FnMut", "FnOnce", "ToString", "Iterator", "IntoIterator", "DoubleEndedIterator", "ExactSizeIterator", "Extend", "FromIterator", "From", "Into", "AsRef", "TryFrom", "TryInto", "Drop", "drop");
+prelude!("Box", "Clone", "Copy", "Sized", "Send", "Sync", "PartialEq", "Eq", "PartialOrd", "Ord", "Default", "Fn", "FnMut", "FnOnce", "ToString", "ToOwned", "Iterator", "IntoIterator", "DoubleEndedIterator", "ExactSizeIterator", "Extend", "FromIterator", "From", "Into", "AsRef", "TryFrom", "TryInto", "Drop", "drop");
 
 fn all() -> impl Iterator<Item = (&'static str, &'static str, &'static str)> { MODULES.iter().flat_map(of_module) }
 fn of_module((module, names): &'static (&'static str, &'static str)) -> impl Iterator<Item = (&'static str, &'static str, &'static str)> {
