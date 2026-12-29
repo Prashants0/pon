@@ -70,7 +70,7 @@ ok | fn f() -> &'static bool { &(1 < 2) }
 ok | fn f() -> &'static u8 { &(5 as u8) }
 ok | struct U; fn f() -> &'static U { &U }
 ok | struct U(i32); fn f() -> &'static U { &U(4) }
-rust returns-local-reference | struct U(i32); impl U { fn n(&self) -> i32 { 3 } } fn f() -> &'static U { &U({ 4 }) }
+ok | struct U(i32); impl U { fn n(&self) -> i32 { 3 } } fn f() -> &'static U { &U({ 4 }) }
 ok | fn f() -> impl Iterator<Item = &'static i32> { [1, 2].iter() }
 ok | fn f() -> impl std::fmt::Display { &5 }
 ok | fn f() { let mut v: Vec<&'static i32> = vec![]; { v.push(&5); } v.push(&6); }

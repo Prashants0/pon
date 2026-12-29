@@ -3,7 +3,7 @@ use super::*;
 use crate::consts;
 
 impl Lower<'_, '_, '_> {
-    /// Where the constant at a Table node lies, which nothing may change.
+    /// Where the value at a Table node lies.
     #[inline(never)]
     pub(super) fn table(&mut self, id: u32) -> Place {
         let tree = self.p.trees[self.p.nodes[id as usize].a as usize].clone();
@@ -15,9 +15,20 @@ impl Lower<'_, '_, '_> {
     pub(super) fn constant_place(&mut self, id: u32, mem: bool) -> Option<Place> {
         let t = self.c.ty(id);
         if t < STRUCT && !mem || self.c.changed.contains(&id) { return None }
-        let tree = consts::promoted(&self.p, consts::Typed { tys: &self.c.tys, vars: &self.c.vars, tt: &self.tt }, id)?;
+        let wraps = Cell::new(false);
+        let found = consts::promoted(&self.p, consts::Typed { tys: &self.c.tys, vars: &self.c.vars, tt: &self.tt, wraps: Some(&wraps) }, id)?;
         // Something may be moved out of one that could own memory, and that writes there.
         if self.tt.owns(&self.c.vars, t) && !self.is_referred(id) { return None }
+        let tree = match found {
+            Ok(tree) => tree,
+            // With its type parameters, it was said to last.
+            Err(bad) => { if self.tt.in_copy { self.p.diags.push(crate::diag("unsupported", bad.1.0, bad.1.1, format!("a reference to this would last for ever, but its value cannot be found: {}", bad.2))) } return None }
+        };
+        // The checks come first, wherever there are any.
+        if wraps.get() {
+            let first = self.new_place(t, true);
+            self.expr_into(id, first, t);
+        }
         if self.lasting == id { self.lasting = NONE }
         Some(self.table_of(t, tree))
     }
@@ -49,7 +60,11 @@ impl Lower<'_, '_, '_> {
         let elem = self.tt.get(t).filter(|d| !d.kind.is_compound()).map(|d| self.c.vars.settle(d.elem));
         if t == REF_STR || self.tt.is_ref(t) {
             // The checker looks through references that are not needed.
-            let mut to = if let Tree::Link(to) = &**tree { to } else { tree };
+            let mut to = match &**tree {
+                Tree::Link(to) => to,
+                Tree::Static(_, to) => to,
+                _ => tree,
+            };
             let elem = elem.filter(|_| t != REF_STR).unwrap_or(STR);
             while !self.is_reference(elem) && let Tree::Link(i) = &**to { to = i }
             let (one, len) = match (self.tt.get(elem), &**to) {
@@ -59,6 +74,7 @@ impl Lower<'_, '_, '_> {
                 (Some(d), Tree::Bytes(b)) if d.kind == Kind::Slice => (self.layout(d.elem), Some(b.len() as u64)),
                 _ => (self.layout(elem), None),
             };
+            if let Tree::Static(sym, _) = &**tree { table.writable.push((at as u32, *sym, one.align)) }
             let place = table.bytes.len().next_multiple_of(one.align as usize);
             table.bytes.resize(place + one.size as usize * len.unwrap_or(1) as usize, 0);
             put(table, at, place as u64, 8);
@@ -71,7 +87,7 @@ impl Lower<'_, '_, '_> {
         match &**tree {
             Tree::Bytes(b) => table.bytes[at..at + b.len()].copy_from_slice(b),
             Tree::List(v) => for (i, x) in v.iter().enumerate() { self.fill_table(table, at + i * size, elem, x) },
-            Tree::Repeat(x, n) => for i in 0..*n as usize { self.fill_table(table, at + i * size, elem, x) },
+            Tree::Repeat(x, n) if size > 0 => for i in 0..*n as usize { self.fill_table(table, at + i * size, elem, x) },
             Tree::Parts(way, parts) => {
                 let shape = self.shape(t);
                 let first = if *way == NONE { 0 } else { put(table, at, *way as u64, shape.tag.size() as usize); shape.ways[*way as usize].0 };

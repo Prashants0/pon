@@ -31,7 +31,7 @@
 //! | x0 | Below 16: a `T_*` trap number, an index into [`TRAP_MESSAGES`]. Otherwise the address of a NUL-terminated message, which may contain `%`. All 64 bits count. |
 //! | w1 | `Pos::line`, relative to the `fn` line |
 //! | w2 | `Pos::col` |
-//! | x3 | Address of the u32 line of the `fn` keyword: `Target::FnLine`, or `Target::FnLineOf` for inlined code |
+//! | x3 | Address of the line of the `fn` keyword and of the way to the name of its file: `Target::FnLine`, or `Target::FnLineOf` for inlined code |
 //!
 //! It prints line `*x3 + w1` and clobbers everything. Messages come from
 //! `CompiledFn::strs` through `Target::Str`. This crate gives each trap a cold
@@ -84,6 +84,8 @@
 //! `Runtime::PrintF64`, `PrintBytes` ends it and calls `Runtime::PrintBytes`. All of them
 //! write through the same `stdout`, which keeps them in order.
 pub mod enc;
+pub mod x64;
+pub mod atomic;
 mod r#gen;
 mod heap;
 mod runtime;
@@ -209,13 +211,14 @@ pub fn patch(code: &mut [u32], at: u32, to: u32) -> bool {
 /// parameter) on every path from the entry; Rust's initialisation rules
 /// guarantee this. Reading an unset local gives an unspecified value.
 pub fn compile_fn(f: &IrFn) -> CompiledFn {
-    r#gen::compile(f)
+    compile_fn_for(f, Platform::host())
 }
 
 /// Compile `f` for `platform`.
 pub fn compile_fn_for(f: &IrFn, platform: Platform) -> CompiledFn {
     match platform {
-        Platform::MacArm64 => compile_fn(f),
+        Platform::MacArm64 | Platform::LinuxArm64 => r#gen::compile(f, platform),
+        Platform::LinuxX64 | Platform::MacX64 => x64::r#gen::compile(f, platform),
         other => unimplemented!("pon_codegen does not support target {} yet", other.triple()),
     }
 }
@@ -223,15 +226,27 @@ pub fn compile_fn_for(f: &IrFn, platform: Platform) -> CompiledFn {
 /// The linker leaves those of the heap out if nothing calls them: this crate calls the system's malloc,
 /// `pon_emit` ours.
 pub fn runtime() -> Vec<(Runtime, CompiledFn)> {
-    let mut all = runtime::all();
-    all.extend(heap::all());
-    all
+    runtime_with(Platform::host(), None)
+}
+/// The same for tests: a panic also writes its message, and a line feed, to the descriptor `fd`. So
+/// it differs from anything that a program can print and from any code that it can exit with.
+pub fn runtime_reporting(fd: u32) -> Vec<(Runtime, CompiledFn)> {
+    runtime_with(Platform::host(), Some(fd))
 }
 
 /// Runtime routines for `platform`.
 pub fn runtime_for(platform: Platform) -> Vec<(Runtime, CompiledFn)> {
+    runtime_with(platform, None)
+}
+
+fn runtime_with(platform: Platform, report: Option<u32>) -> Vec<(Runtime, CompiledFn)> {
     match platform {
-        Platform::MacArm64 => runtime(),
+        Platform::MacArm64 | Platform::LinuxArm64 => {
+            let mut all = runtime::all_for(platform, report);
+            all.extend(heap::all_for(platform));
+            all
+        }
+        Platform::LinuxX64 | Platform::MacX64 => x64::runtime::all_for(platform, report),
         other => unimplemented!("pon_codegen runtime does not support target {} yet", other.triple()),
     }
 }

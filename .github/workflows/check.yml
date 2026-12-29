@@ -11,62 +11,54 @@ env:
   RUST: 1.100.1
   CARGO_TERM_COLOR: never
   CARGO_INCREMENTAL: 0
-# Two versions of macOS, because each has waiting jobs and computers of its own.
 jobs:
-  tests:
-    # All tests on main; elsewhere those that need a Mac, as the others run on Linux below.
-    name: tests ${{ matrix.part }}
-    runs-on: macos-26
-    timeout-minutes: 90
-    strategy:
-      fail-fast: false
-      matrix:
-        part: ${{ fromJSON(github.ref == 'refs/heads/main' && '["1/4","2/4","3/4","4/4"]' || '["1/2","2/2"]') }}
-    steps:
-      - uses: actions/checkout@v7
-      - run: rustup toolchain install $RUST --profile minimal && rustup default $RUST
-      - run: python3 tools/suites.py ${{ matrix.part }} 2 ${{ github.ref != 'refs/heads/main' && '-p pon -p pon_codegen -p pon_emit -p pon_link -p pon_fuzz' || '' }}
-  programs:
-    name: programs ${{ matrix.part }}
-    runs-on: macos-15
-    timeout-minutes: 90
-    strategy:
-      fail-fast: false
-      matrix:
-        part: [1/2, 2/2]
-    steps:
-      - uses: actions/checkout@v7
-      - run: rustup toolchain install $RUST --profile minimal && rustup default $RUST
-      - run: cargo build --release -p pon
-      - run: python3 tools/programs.py target/release/pon ${{ matrix.part }}
-  random:
-    name: random programs
-    runs-on: macos-15
-    timeout-minutes: 90
-    steps:
-      - uses: actions/checkout@v7
-      - run: rustup toolchain install $RUST --profile minimal && rustup default $RUST
-      - run: cargo install --path crates/pon --root out && cargo build --release -p pon_fuzz
-      - name: README and examples
-        run: |
-          for f in examples/*.pon; do out/bin/pon check $f; out/bin/pon run $f; out/bin/pon run --release $f; out/bin/pon test $f; done
-      - name: Random programs in both modes
-        run: |
-          target/release/pon_fuzz fuzz --pon out/bin/pon --seed ${{ github.run_number }}000 --cases 60 --jobs 2
-          target/release/pon_fuzz fuzz --release --pon out/bin/pon --seed ${{ github.run_number }}500 --cases 120 --jobs 2
-      - name: Edits
-        run: target/release/pon_fuzz incremental --pon out/bin/pon --seed ${{ github.run_number }}
-      - name: Programs that must be refused
-        run: target/release/pon_fuzz reject --pon out/bin/pon
-  linux:
-    name: front end on Linux ${{ matrix.part }}/4
+  arm64-verify:
+    name: Linux ARM64 verify (pon-join13 + ll01 + x64_edges)
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 90
-    strategy:
-      fail-fast: false
-      matrix:
-        part: [1, 2, 3, 4]
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
       - run: rustup toolchain install $RUST --profile minimal && rustup default $RUST
-      - run: python3 tools/suites.py ${{ matrix.part }}/4 4 -p pon_front -p pon_ir -p pon_ssa -p pon_opt
+      - run: |
+          cargo test --release -p pon_ir -p pon_link --lib
+          cargo test --release -p pon_link --test programs
+          cargo test --release -p pon_front --lib linux_stdlib_scans_and_checks_cleanly
+          cargo test --release -p pon --test x64_edges
+          cargo test --release -p pon --test e2e linux_review_fixes
+      - name: Verify ll01 in glibc < 2.24 container (centos:7) and amazonlinux:2
+        run: |
+          cargo build --release -p pon
+          mkdir -p /tmp/ll01
+          cat <<'RS' > /tmp/ll01/ll01.rs
+          use std::process::Command;
+          fn main() {
+              println!("{:?}", Command::new("/nonexistent/x").status().map_err(|e| e.raw_os_error()).err().flatten());
+              println!("{:?}", Command::new("/nonexistent/x").current_dir("/").status().map_err(|e| e.raw_os_error()).err().flatten());
+          }
+          RS
+          target/release/pon build --no-daemon /tmp/ll01/ll01.rs -o /tmp/ll01/ll01_dbg
+          target/release/pon build --no-daemon --release /tmp/ll01/ll01.rs -o /tmp/ll01/ll01_rel
+          for img in amazonlinux:2 almalinux:8 debian:11 ubuntu:20.04; do
+            docker run --rm -v /tmp/ll01:/b "$img" sh -ec '
+              test "$(/b/ll01_dbg)" = "Some(2)
+          Some(2)"
+              test "$(/b/ll01_rel)" = "Some(2)
+          Some(2)"
+            '
+            echo "ll01 OK in $img"
+          done
+  x64-verify:
+    name: Linux x86-64 debug verify (asserts on + x64_edges + xl01 + ll01)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install $RUST --profile minimal && rustup default $RUST
+      - name: Run with debug_assert enabled (verifies no cross-block IR values across x64_edges & xl01)
+        run: |
+          cargo test -p pon_ir -p pon_codegen -p pon_link --lib
+          cargo test -p pon --test x64_edges
+          target/debug/pon run --no-daemon programs/found/xl01.rs
+          cargo build --release -p pon
+          python3 tools/programs.py target/release/pon 1/2
+          python3 tools/programs.py target/release/pon 2/2

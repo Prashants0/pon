@@ -1,0 +1,270 @@
+// Which constants and calculations last for ever behind a &, and which could have a cell.
+ok | const fn id(x: &i32) -> &i32 { x } const X: &i32 = id(&{ let _ = 1; 2 }); fn main() { println!("{X}"); }
+unsupported | const fn id(x: &i32) -> &i32 { x } const X: &i32 = id(&{ let a = 1; a }); fn main() { println!("{X}"); }
+unsupported | const fn id(x: &i32) -> &i32 { x } const X: &i32 = id(&{ let a = 1; a + 1 }); fn main() { println!("{X}"); }
+ok | const fn id(x: &i32) -> &i32 { x } const X: &i32 = id(&{ let a = 1; 3 + 1 }); fn main() { println!("{X}"); }
+ok | const fn id(x: &i32) -> &i32 { x } const fn g() -> i32 { 7 } const X: &i32 = id(&{ let a = 1; g() }); fn main() { println!("{X}"); }
+unsupported | const fn id(x: &i32) -> &i32 { x } const fn g(a: i32) -> i32 { a } const X: &i32 = id(&{ let a = 1; g(a) }); fn main() { println!("{X}"); }
+ok | const fn id(x: &i32) -> &i32 { x } const X: &i32 = id(&{ { 2 } }); fn main() { println!("{X}"); }
+unsupported | const fn id(x: &i32) -> &i32 { x } const X: &i32 = id(&{ if true { 1 } else { 2 } }); fn main() { println!("{X}"); }
+ok | const fn id(x: &i32) -> &i32 { x } const X: &i32 = id(&{ let mut i = 0; while i < 3 { i += 1 } 5 }); fn main() { println!("{X}"); }
+ok | const fn id(x: &(i32, i32)) -> &(i32, i32) { x } const X: &(i32, i32) = id(&{ let _ = 1; (2, 3) }); fn main() { println!("{X:?}"); }
+ok | const fn id(x: &(i32, i32)) -> &(i32, i32) { x } const X: &(i32, i32) = id(&({ let _ = 1; 2 }, 3)); fn main() { println!("{X:?}"); }
+unsupported | const fn id(x: &(i32, i32)) -> &(i32, i32) { x } const X: &(i32, i32) = id(&({ let a = 1; a }, 3)); fn main() { println!("{X:?}"); }
+ok | fn f() -> &'static i32 { &{ 2 } } fn main() { println!("{}", f()); }
+rust unsupported | fn f() -> &'static i32 { &{ let _ = 1; 2 } } fn main() { println!("{}", f()); }
+rust unsupported | fn f() -> &'static i32 { &{ println!("a"); 2 } } fn main() { println!("{}", f()); }
+returns-local-reference | fn f() -> &'static i32 { &{ let a = 2; a } } fn main() { println!("{}", f()); }
+ok | fn f() -> &'static i32 { &(1 + { 2 }) } fn main() { println!("{}", f()); }
+rust unsupported | fn f() -> &'static (i32, i32) { &(1, { println!("a"); 2 }) } fn main() { println!("{:?}", f()); }
+ok | fn f() -> &'static i32 { &({ 4 } / 2) } fn main() { println!("{}", f()); }
+returns-local-reference | fn f() -> &'static i32 { &(4 / { 2 }) } fn main() { println!("{}", f()); }
+ok | fn f() -> &'static i32 { &(4 / 2) } fn main() { println!("{}", f()); }
+ok | fn f() -> &'static i32 { &(4 / (2)) } fn main() { println!("{}", f()); }
+ok | fn f() -> &'static i32 { &(4 / -2) } fn main() { println!("{}", f()); }
+ok | fn f() -> &'static i32 { &(4 / -1) } fn main() { println!("{}", f()); }
+ok | fn f() -> &'static i32 { &(4 % -1) } fn main() { println!("{}", f()); }
+returns-local-reference | fn f() -> &'static i32 { &((2 + 2) / -1) } fn main() { println!("{}", f()); }
+ok | fn f() -> &'static i32 { &((2 + 2) / 2) } fn main() { println!("{}", f()); }
+returns-local-reference | fn f() -> &'static i32 { &(i32::MIN / -1) } fn main() { println!("{}", f()); }
+ok | fn f() -> &'static i32 { &(i32::MAX / -1) } fn main() { println!("{}", f()); }
+ok | fn f() -> &'static i32 { &(-5 / -1) } fn main() { println!("{}", f()); }
+returns-local-reference | fn f() -> &'static i32 { &(4 / (2 as i32)) } fn main() { println!("{}", f()); }
+returns-local-reference | fn f() -> &'static i32 { &(4 / (2u8 as i32)) } fn main() { println!("{}", f()); }
+returns-local-reference | fn f() -> &'static i32 { &(4 / !2) } fn main() { println!("{}", f()); }
+ok | fn f() -> &'static i32 { &(4 / -(2)) } fn main() { println!("{}", f()); }
+returns-local-reference | fn f() -> &'static i32 { &(4 / --2) } fn main() { println!("{}", f()); }
+ok | const D: i32 = 2; fn f() -> &'static i32 { &(4 / D) } fn main() { println!("{}", f()); }
+returns-local-reference | const D: i32 = 2; fn f() -> &'static i32 { &(4 / -D) } fn main() { println!("{}", f()); }
+ok | const D: i32 = 1 + 1; fn f() -> &'static i32 { &(4 / D % D) } fn main() { println!("{}", f()); }
+ok | struct S; impl S { const D: i32 = 3; } fn f() -> &'static i32 { &(4 / S::D) } fn main() { println!("{}", f()); }
+ok | trait T { const D: i32; } impl T for u8 { const D: i32 = 3; } fn f() -> &'static i32 { &(4 / u8::D) } fn main() { println!("{}", f()); }
+returns-local-reference | trait T { const D: i32; } impl T for u8 { const D: i32 = 3; } fn f<X: T>() -> &'static i32 { &(4 / X::D) } fn main() { println!("{}", f::<u8>()); }
+ok | trait T { const D: i32; } impl T for u8 { const D: i32 = 3; } fn f<X: T>() -> &'static i32 { &(4 + X::D) } fn main() { println!("{}", f::<u8>()); }
+returns-local-reference | fn f<const N: i32>() -> &'static i32 { &(4 / N) } fn main() { println!("{}", f::<2>()); }
+ok | fn f<const N: i32>() -> &'static i32 { &(4 + N) } fn main() { println!("{}", f::<2>()); }
+ok | fn f() -> &'static u128 { &(4 / 0x1_0000_0000_0000_0000) } fn main() { println!("{}", f()); }
+ok | fn f() -> &'static u128 { &(4 / 0xffff_ffff_ffff_ffff_ffff_ffff_ffff_ffff) } fn main() { println!("{}", f()); }
+ok | fn f() -> &'static f64 { &(4.0 / (1.0 + 1.0)) } fn main() { println!("{}", f()); }
+ok | fn f() -> &'static f64 { &(4.0 / 0.0) } fn main() { println!("{}", f()); }
+ok | fn f() -> &'static u8 { &(200 / 255) } fn main() { println!("{}", f()); }
+ok | fn f() -> &'static i8 { &(-128 / 127) } fn main() { println!("{}", f()); }
+ok | fn f() -> &'static i32 { &(1 << (1 + 1)) } fn main() { println!("{}", f()); }
+returns-local-reference | fn f() -> &'static [i32; 2] { &[4 / 2, 4 / (1 + 1)] } fn main() { println!("{:?}", f()); }
+ok | const fn id(x: &i32) -> &i32 { x } const X: &i32 = id(&(4 / 2)); fn main() { println!("{X}"); }
+ok | const fn id(x: &i32) -> &i32 { x } const X: &i32 = id(&(4 / -1)); fn main() { println!("{X}"); }
+ok | const fn id(x: &i32) -> &i32 { x } const fn g() -> i32 { 4 } const X: &i32 = id(&(g() / 2)); fn main() { println!("{X}"); }
+unsupported | const fn id(x: &i32) -> &i32 { x } const fn g() -> i32 { 4 } const X: &i32 = id(&(g() / -1)); fn main() { println!("{X}"); }
+unsupported | const fn id(x: &i32) -> &i32 { x } const fn g() -> i32 { 4 } const X: &i32 = id(&(8 / g())); fn main() { println!("{X}"); }
+ok | const X: &i32 = &(4 / (1 + 1)); fn main() { println!("{X}"); }
+ok | static X: &i32 = &(4 % (1 + 1)); fn main() { println!("{X}"); }
+unsupported | const fn id(x: &i32) -> &i32 { x } const fn g() -> i32 { 7 } const X: &i32 = id(&{ let mut i = 0; while i < 3 { i += 1 } g() }); fn main() { println!("{X}"); }
+unsupported | const fn id(x: &i32) -> &i32 { x } const fn g() -> i32 { 7 } const X: &i32 = id(&{ if true { let _ = 1; } g() }); fn main() { println!("{X}"); }
+ok | const fn id(x: &i32) -> &i32 { x } const fn g() -> i32 { 7 } const X: &i32 = id(&{ { let _ = g(); } g() }); fn main() { println!("{X}"); }
+ok | const fn id(x: &i32) -> &i32 { x } const X: &i32 = id(&{ if true { let _ = 1; } 7 }); fn main() { println!("{X}"); }
+ok | const fn id(x: &i32) -> &i32 { x } const X: &i32 = id(&(1 + { let _ = 1; 7 })); fn main() { println!("{X}"); }
+unsupported | const fn id(x: &i32) -> &i32 { x } const fn g() -> i32 { 7 } const X: &i32 = id(&({ if true { let _ = 1; } 7 } + g())); fn main() { println!("{X}"); }
+ok | const fn id(x: &i32) -> &i32 { x } const X: &i32 = id(&*&{ let _ = 1; 2 }); fn main() { println!("{X}"); }
+unsupported | const fn id(x: &i32) -> &i32 { x } const X: &i32 = id(&{ let a = &3; *a }); fn main() { println!("{X}"); }
+ok | const fn id(x: &&i32) -> i32 { **x } const X: i32 = id(&{ let a = &3; a }); fn main() { println!("{X}"); }
+unsupported | const fn id(x: &i32) -> &i32 { x } const fn g() -> i32 { 7 } const X: &i32 = id(&if g() == 7 { 1 } else { 2 }); fn main() { println!("{X}"); }
+unsupported | const fn id(x: &i32) -> &i32 { x } const X: &i32 = id(&match 1 { 1 => 2, _ => 3 }); fn main() { println!("{X}"); }
+rust unsupported | const fn id(x: &i32) -> &i32 { x } const X: &i32 = id(&{ const K: i32 = 4; K }); fn main() { println!("{X}"); }
+ok | const fn id(x: &i32) -> &i32 { x } const X: &i32 = id(&'a: { 4 }); fn main() { println!("{X}"); }
+unsupported | const fn id(x: &i32) -> &i32 { x } const X: &i32 = id(&'a: { if false { break 'a 3 } 4 }); fn main() { println!("{X}"); }
+unsupported | const fn id(x: &bool) -> &bool { x } const X: &bool = id(&(true && false)); fn main() { println!("{X}"); }
+ok | const fn id(x: &i32) -> &i32 { x } static X: &i32 = id(&{ let mut a = [1, 2]; a[0] = 3; 5 }); fn main() { println!("{X}"); }
+ok | fn f() -> &'static i32 { &{ { 2 } } } fn main() { println!("{}", f()); }
+ok | fn f() -> &'static (i32, i32) { &{ (2, 3) } } fn main() { println!("{:?}", f()); }
+ok | fn f() -> &'static i32 { let x: &'static i32 = &{ 2 }; x } fn main() { println!("{}", f()); }
+ok | fn f<const N: u32>() -> &'static u32 { &(N - 1) } fn main() { println!("{}", f::<2>()); println!("{}", f::<0>()); }
+ok | fn f<const N: u32>() -> &'static (u32, u32) { &(N, N + 1) } fn main() { println!("{:?}", f::<2>()); }
+ok | fn f<const N: u32>() -> &'static u32 { &(N * 2 + 1) } fn main() { println!("{:?}", f::<2>()); }
+ok | fn f<const N: i32>() -> &'static i32 { &-N } fn main() { println!("{:?}", f::<2>()); }
+ok | fn f<const N: i32>() -> &'static i64 { &(N as i64) } fn main() { println!("{:?}", f::<2>()); }
+ok | fn f<const N: i32>() -> &'static bool { &(N > 4) } fn main() { println!("{:?}", f::<2>()); }
+ok | fn f<const N: i32>() -> &'static i32 { &(N / 2) } fn main() { println!("{:?}", f::<2>()); }
+returns-local-reference | fn f<const N: i32>() -> &'static i32 { &(N / -1) } fn main() { println!("{:?}", f::<2>()); }
+ok | fn f<const N: i32>() -> &'static [i32; 2] { &[N + 1; 2] } fn main() { println!("{:?}", f::<2>()); }
+ok | fn f<const N: usize>() -> &'static [i32] { &[7; N] } fn main() { println!("{:?}", f::<2>()); }
+returns-local-reference | fn f<const N: i32>() -> &'static i32 { &(7 % N) } fn main() { println!("{:?}", f::<2>()); }
+ok | trait T { const D: i32; const S: &'static str; } impl T for u8 { const D: i32 = 3; const S: &'static str = "s"; } fn f<X: T>() -> &'static (i32, &'static str) { &(X::D - 4, X::S) } fn main() { println!("{:?}", f::<u8>()); }
+ok | fn f() -> &'static i32 { &(i32::MAX / 2) } fn main() { println!("{}", f()); }
+ok | fn f() -> &'static i32 { &(5 / i32::MAX) } fn main() { println!("{}", f()); }
+ok | fn f() -> &'static i32 { &(5 / 2 / 2) } fn main() { println!("{}", f()); }
+returns-local-reference | fn f() -> &'static i32 { &(5 / 2 / -1) } fn main() { println!("{}", f()); }
+ok | fn f() -> &'static i32 { &(5 / 2 % 7 + 5 / 1) } fn main() { println!("{}", f()); }
+ok | fn f() -> &'static u8 { &(b'a' / 2) } fn main() { println!("{}", f()); }
+returns-local-reference | fn f() -> &'static i64 { &(-9223372036854775808 / -1) } fn main() { println!("{}", f()); }
+ok | fn f() -> &'static u64 { &(5 / 18446744073709551615) } fn main() { println!("{}", f()); }
+ok | fn f() -> &'static i128 { &(5 / -1) } fn main() { println!("{}", f()); }
+returns-local-reference | struct P { a: i32 } const C: P = P { a: 2 }; fn f() -> &'static i32 { &(5 / C.a) } fn main() { println!("{}", f()); }
+ok | const C: (i32, i32) = (1, 2); fn f() -> &'static i32 { &(5 + C.1) } fn main() { println!("{}", f()); }
+ok | use std::cell::Cell; const C: Option<Cell<i32>> = None; const R: &Option<Cell<i32>> = &C; fn main() { println!("{}", R.is_none()); }
+mutable-constant | use std::cell::Cell; const fn f() -> Option<Cell<i32>> { None } const R: &Option<Cell<i32>> = &f(); fn main() {}
+mutable-constant | use std::cell::Cell; const fn f() -> Option<Cell<i32>> { None } const C: Option<Cell<i32>> = f(); const D: Option<Cell<i32>> = C; const R: &Option<Cell<i32>> = &D; fn main() {}
+ok | use std::cell::Cell; const C: Option<Cell<i32>> = None; const D: Option<Cell<i32>> = C; const R: &Option<Cell<i32>> = &D; fn main() {}
+ok | use std::cell::Cell; const C: Option<Cell<i32>> = { None }; const R: &Option<Cell<i32>> = &C; fn main() {}
+ok | use std::cell::Cell; const C: Option<Cell<i32>> = { let _ = 1; None }; const R: &Option<Cell<i32>> = &C; fn main() {}
+ok | use std::cell::Cell; const C: Option<Cell<i32>> = if true { None } else { None }; const R: &Option<Cell<i32>> = &C; fn main() {}
+mutable-constant | use std::cell::Cell; const C: Option<Cell<i32>> = if true { None } else { Some(Cell::new(1)) }; const R: &Option<Cell<i32>> = &C; fn main() {}
+ok | use std::cell::Cell; const C: (Option<Cell<i32>>, i32) = (None, 1); const R: &(Option<Cell<i32>>, i32) = &C; fn main() {}
+mutable-constant | use std::cell::Cell; const C: (Option<Cell<i32>>, Option<Cell<i32>>) = (None, Some(Cell::new(1))); const R: &(Option<Cell<i32>>, Option<Cell<i32>>) = &C; fn main() {}
+ok | use std::cell::Cell; const C: [Option<Cell<i32>>; 2] = [None, None]; const R: &[Option<Cell<i32>>] = &C; fn main() {}
+ok | use std::cell::Cell; const N: Option<Cell<i32>> = None; const C: [Option<Cell<i32>>; 2] = [N; 2]; const R: &[Option<Cell<i32>>] = &C; fn main() {}
+ok | use std::cell::Cell; const C: [Cell<i32>; 0] = []; const R: &[Cell<i32>] = &C; fn main() {}
+ok | use std::cell::Cell; const N: Cell<i32> = Cell::new(1); const C: [Cell<i32>; 0] = [N; 0]; const R: &[Cell<i32>] = &C; fn main() {}
+ok | use std::cell::Cell; struct P { a: Option<Cell<i32>>, b: i32 } const C: P = P { a: None, b: 1 }; const R: &P = &C; fn main() {}
+ok | use std::cell::Cell; struct P { a: Option<Cell<i32>>, b: i32 } impl P { const C: P = P { a: None, b: 1 }; } const R: &P = &P::C; fn main() {}
+mutable-constant | use std::cell::Cell; trait T { const C: Option<Cell<i32>>; } impl T for u8 { const C: Option<Cell<i32>> = None; } const R: &Option<Cell<i32>> = &<u8 as T>::C; fn main() {}
+mutable-constant | use std::cell::Cell; trait T { const C: Option<Cell<i32>>; } impl T for u8 { const C: Option<Cell<i32>> = None; } const R: &Option<Cell<i32>> = &u8::C; fn main() {}
+returns-local-reference | use std::cell::Cell; trait T { const C: Option<Cell<i32>>; } impl T for u8 { const C: Option<Cell<i32>> = None; } fn r() -> &'static Option<Cell<i32>> { &u8::C } fn main() {}
+returns-local-reference | use std::cell::Cell; trait T { const C: Option<Cell<i32>>; } fn r<X: T>() -> &'static Option<Cell<i32>> { &X::C } fn main() {}
+ok | use std::cell::Cell; trait T { const C: i32; } fn r<X: T>() -> &'static i32 { &X::C } fn main() {}
+mutable-constant | use std::cell::Cell; trait T { const C: Option<Cell<i32>> = None; const D: &'static Option<Cell<i32>> = &Self::C; } fn main() {}
+ok | use std::cell::Cell; trait T { const C: Option<i32> = None; const D: &'static Option<i32> = &Self::C; } impl T for u8 {} fn main() { println!("{:?}", u8::D); }
+ok | use std::cell::Cell; struct S<X>(X); impl<X> S<X> { const C: Option<Cell<i32>> = None; const D: &'static Option<Cell<i32>> = &Self::C; } fn main() { println!("{}", S::<u8>::D.is_none()); }
+rust unsupported | use std::cell::Cell; struct S<X>(X); impl<X: 'static> S<X> { const C: Option<X> = None; const D: &'static Option<X> = &Self::C; } fn main() { println!("{}", S::<u8>::D.is_none()); }
+rust unsupported | use std::cell::Cell; struct S<X>(X); impl<X: 'static> S<X> { const D: &'static Option<X> = &None; } fn main() { println!("{}", S::<Cell<u8>>::D.is_none()); }
+ok | use std::cell::Cell; struct S<X>(X); impl<X: 'static> S<X> { const C: Option<X> = None; fn f() -> &'static Option<X> { &Self::C } } fn main() { println!("{}", S::<Cell<u8>>::f().is_none()); }
+ok | use std::cell::Cell; const C: Option<Cell<i32>> = None; fn f() -> &'static Option<Cell<i32>> { &C } fn main() { println!("{}", f().is_none()); }
+returns-local-reference | use std::cell::Cell; const C: Option<Cell<i32>> = Some(Cell::new(1)); fn f() -> &'static Option<Cell<i32>> { &C } fn main() { println!("{}", f().is_none()); }
+ok | use std::cell::Cell; const fn g() -> i32 { 1 } const C: (i32, Option<Cell<i32>>) = (g(), None); fn f() -> &'static (i32, Option<Cell<i32>>) { &C } fn main() { println!("{}", f().1.is_none()); }
+ok | use std::cell::Cell; fn f() -> &'static Option<Cell<i32>> { &None } fn main() { println!("{}", f().is_none()); }
+ok | use std::cell::Cell; const C: Option<Cell<i32>> = { let a = None; a }; const R: &Option<Cell<i32>> = &C; fn main() {}
+ok | use std::cell::Cell; const C: Option<&Cell<i32>> = None; const R: &Option<&Cell<i32>> = &C; fn main() {}
+ok | use std::cell::RefCell; const C: Option<RefCell<i32>> = None; static R: &[i32] = &[1]; fn main() { let r = &C; println!("{}", r.is_none() && R.len() == 1); }
+rust unsupported | use std::sync::atomic::*; static A: [AtomicU8; 2] = [AtomicU8::new(0), AtomicU8::new(1)]; const fn g(a: &[AtomicU8]) -> &AtomicU8 { &a[1] } static R: &AtomicU8 = g(&A); fn main() { R.store(5, Ordering::Relaxed); println!("{}", A[1].load(Ordering::Relaxed)); }
+ok | use std::sync::atomic::*; static A: [AtomicU8; 2] = [AtomicU8::new(0), AtomicU8::new(1)]; static R: &[AtomicU8] = &A; fn main() { R[0].store(5, Ordering::Relaxed); println!("{}", A[0].load(Ordering::Relaxed)); }
+rust unsupported | use std::sync::atomic::*; static A: [AtomicU8; 2] = [AtomicU8::new(0), AtomicU8::new(1)]; const fn g(a: &[AtomicU8]) -> (&[AtomicU8], i32) { (a, 1) } static R: (&[AtomicU8], i32) = g(&A); fn main() { R.0[0].store(5, Ordering::Relaxed); println!("{}", A[0].load(Ordering::Relaxed)); }
+ok | use std::sync::atomic::*; static A: [AtomicU8; 0] = []; const fn g(a: &[AtomicU8]) -> &[AtomicU8] { a } static R: &[AtomicU8] = g(&A); fn main() { println!("{}", R.len()); }
+ok | use std::sync::atomic::*; struct P { a: AtomicU8, b: &'static [i32] } static A: P = P { a: AtomicU8::new(0), b: &[1, 2] }; const fn g(a: &P) -> &[i32] { a.b } static R: &[i32] = g(&A); fn main() { println!("{}", R.len()); }
+returns-local-reference | use std::cell::Cell; struct S<X>(X); impl<X: 'static> S<X> { const fn m() -> Option<X> { None } const C: Option<X> = Self::m(); fn f() -> &'static Option<X> { &Self::C } } fn main() { println!("{}", S::<u8>::f().is_none()); }
+ok | use std::cell::Cell; struct S<X>(X); impl<X: 'static> S<X> { const A: Option<X> = None; const C: Option<X> = Self::A; fn f() -> &'static Option<X> { &Self::C } } fn main() { println!("{}", S::<u8>::f().is_none()); }
+ok | struct S<X>(X); impl<X: 'static> S<X> { const C: [Option<X>; 2] = [None, None]; fn f() -> &'static [Option<X>] { &Self::C } } fn main() { println!("{}", S::<u8>::f().len()); }
+returns-local-reference | trait T: Sized + 'static { const C: Option<Self> = None; fn f() -> &'static Option<Self> { &Self::C } } impl T for u8 {} fn main() { println!("{}", u8::f().is_none()); }
+returns-local-reference | trait T: Sized + 'static { const C: Self; fn f() -> &'static Self { &Self::C } } impl T for u8 { const C: u8 = 3; } fn main() { println!("{}", u8::f()); }
+returns-local-reference | trait T: Copy + 'static { const C: Self; fn f() -> &'static Self { &Self::C } } impl T for u8 { const C: u8 = 3; } fn main() { println!("{}", u8::f()); }
+returns-local-reference | trait T: 'static { type A: 'static; const C: Self::A; fn f() -> &'static Self::A { &Self::C } } impl T for u8 { type A = u8; const C: u8 = 3; } fn main() { println!("{}", u8::f()); }
+ok | trait T: 'static { const C: &'static Self; fn f() -> &'static &'static Self { &Self::C } } impl T for u8 { const C: &'static u8 = &3; } fn main() { println!("{}", u8::f()); }
+ok | trait T: 'static { const C: Self; } impl T for u8 { const C: u8 = 3; } fn f() -> &'static u8 { &u8::C } fn main() { println!("{}", f()); }
+returns-local-reference | use std::cell::Cell; struct P; impl P { const C: Option<Cell<i32>> = P::m(); const fn m() -> Option<Cell<i32>> { None } } fn f() -> &'static Option<Cell<i32>> { &P::C } fn main() { println!("{}", f().is_none()); }
+ok | use std::cell::Cell; struct P; impl P { const C: Option<Cell<i32>> = None; } fn f() -> &'static Option<Cell<i32>> { &P::C } fn main() { println!("{}", f().is_none()); }
+ok | use std::cell::Cell; const P: (Option<Cell<i32>>, i32) = (None, 1); const C: Option<Cell<i32>> = P.0; fn f() -> &'static Option<Cell<i32>> { &C } fn main() { println!("{}", f().is_none()); }
+ok | use std::cell::Cell; const P: (Option<Cell<i32>>, i32) = (None, 1); fn f() -> &'static i32 { &P.1 } fn main() { println!("{}", f()); }
+ok | use std::cell::Cell; const P: (Option<Cell<i32>>, i32) = (None, 1); fn f() -> &'static Option<Cell<i32>> { &P.0 } fn main() { println!("{}", f().is_none()); }
+returns-local-reference | use std::cell::Cell; const P: (Cell<i32>, i32) = (Cell::new(1), 1); fn f() -> &'static i32 { &P.1 } fn main() { println!("{}", f()); }
+ok | use std::cell::Cell; const C: Option<Cell<i32>> = match 1 { 1 => None, _ => None }; fn f() -> &'static Option<Cell<i32>> { &C } fn main() { println!("{}", f().is_none()); }
+returns-local-reference | use std::cell::Cell; const C: Option<Cell<i32>> = match 1 { 1 => None, _ => Some(Cell::new(1)) }; fn f() -> &'static Option<Cell<i32>> { &C } fn main() { println!("{}", f().is_none()); }
+ok | use std::cell::Cell; const C: Option<Cell<i32>> = { let mut a = None; a = None; a }; fn f() -> &'static Option<Cell<i32>> { &C } fn main() { println!("{}", f().is_none()); }
+returns-local-reference | use std::cell::Cell; const C: Option<Cell<i32>> = { let mut a = Some(Cell::new(1)); a = None; a }; fn f() -> &'static Option<Cell<i32>> { &C } fn main() { println!("{}", f().is_none()); }
+rust returns-local-reference | use std::cell::Cell; const C: Option<Cell<i32>> = { let (a, _) = (None, 1); a }; fn f() -> &'static Option<Cell<i32>> { &C } fn main() { println!("{}", f().is_none()); }
+ok | use std::cell::Cell; #[derive(Default)] struct Q { a: Option<Cell<i32>>, b: i32 } const Z: Q = Q { a: None, b: 1 }; const C: Q = Q { b: 2, ..Z }; fn f() -> &'static Q { &C } fn main() { println!("{}", f().b); }
+ok | use std::cell::Cell; const C: &Option<Cell<i32>> = &None; const D: Option<Cell<i32>> = { let _x = C; None }; fn f() -> &'static Option<Cell<i32>> { &D } fn main() { println!("{}", f().is_none()); }
+ok | use std::cell::Cell; mod m { use std::cell::Cell; pub const N: Option<Cell<i32>> = None; pub const C: Option<Cell<i32>> = N; pub const D: Option<Cell<i32>> = g(); const fn g() -> Option<Cell<i32>> { None } } fn f() -> &'static Option<Cell<i32>> { &m::C } fn main() { println!("{}", f().is_none()); }
+returns-local-reference | use std::cell::Cell; mod m { use std::cell::Cell; pub const N: Option<Cell<i32>> = None; pub const C: Option<Cell<i32>> = N; pub const D: Option<Cell<i32>> = g(); const fn g() -> Option<Cell<i32>> { None } } fn f() -> &'static Option<Cell<i32>> { &m::D } fn main() { println!("{}", f().is_none()); }
+rust unsupported | use std::rc::Rc; const C: Option<Rc<i32>> = None; fn f() -> &'static Option<Rc<i32>> { &C } fn main() { println!("{}", f().is_none()); }
+ok | use std::cell::Cell; const fn n() -> Vec<Cell<i32>> { Vec::new() } fn f() -> &'static [Cell<i32>] { &[] } fn main() { println!("{}", f().len()); }
+ok | use std::cell::Cell; const C: Option<Cell<i32>> = None; fn main() { let r: &'static (Option<Cell<i32>>, i32) = &(C, 1); println!("{}", r.1); }
+borrowed-too-short | use std::cell::Cell; const fn g() -> Option<Cell<i32>> { None } const C: Option<Cell<i32>> = g(); fn main() { let r: &'static (Option<Cell<i32>>, i32) = &(C, 1); println!("{}", r.1); }
+ok | use std::cell::Cell; const fn g() -> Option<Cell<i32>> { None } const C: Option<Cell<i32>> = g(); fn main() { let r = &C; println!("{}", r.is_none()); }
+ok | use std::cell::Cell; const fn g() -> Option<Cell<i32>> { None } const C: Option<Cell<i32>> = g(); const N: i32 = match &C { None => 1, _ => 2 }; fn main() { println!("{}", N); }
+ok | const A: [i32; 2] = [1, 2]; fn f() -> &'static i32 { &(5 + A[1]) } fn main() { println!("{}", f()); }
+ok | const A: [i32; 2] = [1, 2]; fn f() -> &'static (i32, i32) { &(5, A[1]) } fn main() { println!("{:?}", f()); }
+ok | const A: [i32; 2] = [1, 2]; const I: usize = 1; fn f() -> &'static (i32, i32) { &(5, A[I]) } fn main() { println!("{:?}", f()); }
+returns-local-reference | const A: [i32; 2] = [1, 2]; fn f() -> &'static (i32, i32) { &(5, A[0 + 1]) } fn main() { println!("{:?}", f()); }
+returns-local-reference | const A: &[i32] = &[1, 2]; fn f() -> &'static (i32, i32) { &(5, A[1]) } fn main() { println!("{:?}", f()); }
+returns-local-reference | const A: &(i32, i32) = &(1, 2); fn f() -> &'static (i32, i32) { &(5, A.1) } fn main() { println!("{:?}", f()); }
+returns-local-reference | const A: &i32 = &1; fn f() -> &'static i32 { &(*A + 1) } fn main() { println!("{:?}", f()); }
+returns-local-reference | static A: i32 = 1; fn f() -> &'static i32 { &(A + 1) } fn main() { println!("{:?}", f()); }
+returns-local-reference | static A: (i32, i32) = (1, 2); fn f() -> &'static i32 { &(A.0 + 1) } fn main() { println!("{:?}", f()); }
+ok | static A: (i32, i32) = (1, 2); fn f() -> &'static i32 { &A.0 } fn main() { println!("{:?}", f()); }
+ok | const A: ((i32, u8), i32) = ((1, 7), 2); fn f() -> &'static (u8, i32) { &(A.0.1, A.0.0) } fn main() { println!("{:?}", f()); }
+ok | struct P { a: i32, b: &'static str } const C: P = P { a: 2, b: "x" }; fn f() -> &'static (i32, &'static str) { &(C.a, C.b) } fn main() { println!("{:?}", f()); }
+ok | struct P { a: i32, b: &'static str } const C: P = P { a: 2, b: "x" }; fn f() -> &'static P { &P { a: 3, ..C } } fn main() { println!("{:?}", f().b); }
+ok | struct P { a: i32 } fn f() -> &'static i32 { &P { a: 3 }.a } fn main() { println!("{:?}", f()); }
+ok | struct P { a: i32 } fn f() -> &'static i32 { &(P { a: 3 }.a + 1) } fn main() { println!("{:?}", f()); }
+ok | fn f() -> &'static i32 { &((1, 2).0 + 1) } fn main() { println!("{:?}", f()); }
+ok | fn f() -> &'static i32 { &([1, 2][1] + 1) } fn main() { println!("{:?}", f()); }
+ok | fn f() -> &'static i32 { &[1, 2][1] } fn main() { println!("{:?}", f()); }
+ok | trait T { const C: (i32, i32); } impl T for u8 { const C: (i32, i32) = (3, 4); } fn f<X: T>() -> &'static i32 { &(X::C.1 + 1) } fn main() { println!("{:?}", f::<u8>()); }
+ok | trait T { const C: (i32, i32); } impl T for u8 { const C: (i32, i32) = (3, 4); } fn f<X: T>() -> &'static i32 { &X::C.1 } fn main() { println!("{:?}", f::<u8>()); }
+ok | use std::cell::Cell; const P: (Cell<i32>, i32) = (Cell::new(1), 1); fn f() -> &'static i32 { &(P.1 + 1) } fn main() { println!("{}", f()); }
+ok | use std::cell::Cell; trait T { const P: (Option<Cell<i32>>, i32); } impl T for u8 { const P: (Option<Cell<i32>>, i32) = (None, 1); } fn f() -> &'static i32 { &(u8::P.1 + 1) } fn main() { println!("{}", f()); }
+returns-local-reference | use std::cell::Cell; trait T { const P: (Option<Cell<i32>>, i32); } impl T for u8 { const P: (Option<Cell<i32>>, i32) = (None, 1); } fn f() -> &'static i32 { &u8::P.1 } fn main() { println!("{}", f()); }
+returns-local-reference | use std::cell::Cell; const C: Option<Cell<i32>> = { let mut a = None; { let b = &mut a; *b = Some(Cell::new(1)); } a }; fn f() -> &'static Option<Cell<i32>> { &C } fn main() { println!("{}", f().is_none()); }
+ok | use std::cell::Cell; const C: (Option<Cell<i32>>, i32) = { let mut a = (None, 1); a.1 = 2; a }; fn f() -> &'static (Option<Cell<i32>>, i32) { &C } fn main() { println!("{}", f().1); }
+returns-local-reference | use std::cell::Cell; const C: (Option<Cell<i32>>, i32) = { let mut a = (None, 1); a.0 = Some(Cell::new(1)); a }; fn f() -> &'static (Option<Cell<i32>>, i32) { &C } fn main() { println!("{}", f().1); }
+ok | use std::cell::Cell; const C: Option<Cell<i32>> = { let a; a = None; a }; fn f() -> &'static Option<Cell<i32>> { &C } fn main() { println!("{}", f().is_none()); }
+returns-local-reference | use std::cell::Cell; const fn g(x: &mut Option<Cell<i32>>) {} const C: Option<Cell<i32>> = { let mut a = None; g(&mut a); a }; fn f() -> &'static Option<Cell<i32>> { &C } fn main() { println!("{}", f().is_none()); }
+ok | use std::cell::Cell; const C: Option<Cell<i32>> = { let mut a = None; let mut i = 0; while i < 2 { a = None; i += 1; } a }; fn f() -> &'static Option<Cell<i32>> { &C } fn main() { println!("{}", f().is_none()); }
+ok | use std::cell::Cell; const C: Option<Cell<i32>> = { let a = Some(Cell::new(1)); let a = None; a }; fn f() -> &'static Option<Cell<i32>> { &C } fn main() { println!("{}", f().is_none()); }
+rust returns-local-reference | use std::cell::Cell; const C: Option<Cell<i32>> = 'a: { if false { break 'a None; } None }; fn f() -> &'static Option<Cell<i32>> { &C } fn main() { println!("{}", f().is_none()); }
+rust returns-local-reference | use std::cell::Cell; const C: Option<Cell<i32>> = { let a: Option<Cell<i32>> = None; match a { None => None, Some(x) => Some(x) } }; fn f() -> &'static Option<Cell<i32>> { &C } fn main() { println!("{}", f().is_none()); }
+ok | use std::cell::Cell; const N: Cell<i32> = Cell::new(1); fn f() -> &'static [Cell<i32>; 0] { &[N; 0] } fn main() { println!("{}", f().len()); }
+ok | use std::cell::Cell; const N: Cell<i32> = Cell::new(1); const A: [Cell<i32>; 0] = [N; 0]; fn f() -> &'static [Cell<i32>; 0] { &A } fn main() { println!("{}", f().len()); }
+returns-local-reference | use std::cell::Cell; const fn g() -> [Cell<i32>; 0] { [] } const A: [Cell<i32>; 0] = g(); fn f() -> &'static [Cell<i32>; 0] { &A } fn main() { println!("{}", f().len()); }
+ok | use std::cell::Cell; #[derive(Clone, Copy)] enum E { A, B } struct W(E, Option<Cell<i32>>); const A: W = W(E::A, None); fn f() -> &'static W { &A } fn main() { println!("{}", f().1.is_none()); }
+ok | use std::cell::Cell; enum E { A, B(Cell<i32>) } const A: E = E::A; fn f() -> &'static E { &A } fn g() -> &'static E { &E::A } fn main() { f(); g(); println!("x"); }
+returns-local-reference | use std::cell::Cell; enum E { A, B(Cell<i32>) } trait T { const A: E = E::A; } impl T for u8 {} fn f() -> &'static E { &u8::A } fn main() { f(); }
+rust unsupported | #[derive(Debug)] struct N; const fn n() -> N { N } fn main() { let a = [const { N }; 3]; println!("{:?}", a); }
+ok | struct D; impl Drop for D { fn drop(&mut self) { println!("d"); } } fn main() { let a = [D, D]; let b: [D; 0] = []; println!("{}", a.len()); }
+ok | fn main() { let mut n = 0; let a = [{ n += 1; () }; 3]; println!("{n} {:?}", a); }
+ok | fn main() { let mut n = 0; let a = [{ n += 1; () }; 0]; println!("{n} {:?}", a); }
+ok | fn main() { let a = vec![(); usize::MAX]; println!("{}", a.len()); }
+ok | fn main() { let a = [[(); 1 << 40]; 1 << 20]; println!("{}", a.len()); let b = a; println!("{}", b[5].len()); }
+ok | fn main() { let a = [(); 1 << 40]; let b = &a; println!("{}", b[1..].len()); println!("{:?}", a.first()); }
+ok | #[derive(Clone, Copy)] struct Z; fn main() { let a = [(Z, ()); 1 << 40]; println!("{}", a.len()); }
+ok | trait A { const K: i32; } trait B { type T: A; const K: i32 = 4; const N: i32 = Self::T::K; } impl A for u8 { const K: i32 = 9; } impl B for i8 { type T = u8; } fn main() { println!("{}", i8::N); }
+rust unsupported | use std::sync::atomic::{AtomicU8, Ordering}; static A: [AtomicU8; 1] = [AtomicU8::new(0)]; const fn id(a: &[AtomicU8]) -> &[AtomicU8] { a } const R: &[AtomicU8] = id(&A); fn main() { A[0].store(1, Ordering::Relaxed); println!("{}", R[0].load(Ordering::Relaxed)); }
+unknown-method | struct N; impl IntoIterator for N { type Item = i32; type IntoIter = std::ops::Range<i32>; fn into_iter(self) -> Self::IntoIter { 0..1 } } fn main() { (0..1).flat_map(|_| N).clone(); }
+mutable-constant | use std::cell::Cell; const fn f() -> Option<Cell<i32>> { None } const C: Option<Cell<i32>> = f(); const R: &Option<Cell<i32>> = &C; fn main() {}
+returns-local-reference | use std::cell::Cell; const fn empty() -> Option<Cell<i32>> { None } const N: Option<Cell<i32>> = empty(); fn get() -> &'static Option<Cell<i32>> { &N } fn main() { println!("{}",get().is_none()); }
+unknown-type | trait A { const K: i32 = 1; const N: i32 = Self::Missing::K; } fn main() {}
+mutable-constant | use std::cell::Cell; trait A { const X: Cell<i32>; const Y: &'static Cell<i32> = &Self::X; } fn main() {}
+unsupported | const fn id(x: &i32) -> &i32 { x } const X: &i32 = id(&(4 / (1 + 1))); fn main() {}
+rust unsupported | use std::sync::atomic::{AtomicU8, Ordering}; static A: [AtomicU8; 1] = [AtomicU8::new(0)]; const fn id(a: &[AtomicU8]) -> &[AtomicU8] { a } const R: &[AtomicU8] = id(&A); fn main() { R[0].store(1, Ordering::Relaxed); println!("{}", A[0].load(Ordering::Relaxed)); }
+ok | trait A { type T; const X: Self::T; } impl<U: A> A for Option<U> { type T = U::T; const X: Self::T = U::X; } fn main() {}
+ok | trait A { const N: i32; } trait B { type T: A; const N: i32 = Self::T::N; } impl A for u8 { const N: i32 = 1; } impl B for i8 { type T = u8; } fn main() { println!("{}", i8::N); }
+ok | trait A { const N: i32; } trait B { type T: A; const K: i32 = Self::T::N; } impl A for u8 { const N: i32 = 1; } impl B for i8 { type T = u8; } fn main() { println!("{}", i8::K); }
+ok | struct S<const N: usize>; impl<const N: usize> S<N> { const A: usize = [(); N].len(); } fn main() { println!("{}", S::<{usize::MAX}>::A); }
+ok | const fn len<const N: usize>() -> usize { [(); N].len() } const A: usize = len::<{usize::MAX}>(); fn main() {}
+returns-local-reference | fn f() -> &'static i32 { &(4 / (1 + 1)) } fn main() { println!("{}", f()); }
+unsupported | const fn f() -> i32 { 4 } const fn id(x: &i32) -> &i32 { x } const X: &i32 = id(&(f() / (1 + 1))); fn main() {}
+ok | struct U(i32); fn f() -> &'static U { &U({ 4 }) } fn main() { f(); }
+ok | struct U(i32); fn f() -> &'static U { &U(4) } fn main() { f(); }
+ok | struct U(i32); fn f() -> &'static U { &U(4 + 1) } fn main() { f(); }
+ok | struct U(i32); fn f() -> &'static U { &U(4 + { 1 }) } fn main() { f(); }
+ok | struct U { a: i32 } fn f() -> &'static U { &U { a: { 4 } } } fn main() { f(); }
+ok | fn f() -> &'static Option<i32> { &Some({ 4 }) } fn main() { f(); }
+ok | fn f() -> &'static (i32,) { &({ 4 },) } fn main() { f(); }
+ok | fn f() -> &'static [i32; 1] { &[{ 4 }] } fn main() { f(); }
+ok | fn f() -> &'static [i32; 2] { &[{ 4 }; 2] } fn main() { f(); }
+ok | fn f() -> &'static &'static i32 { &&{ 4 } } fn main() { f(); }
+ok | fn f() -> &'static i32 { &-{ 4 } } fn main() { f(); }
+ok | fn f() -> &'static i64 { &({ 4 } as i64) } fn main() { f(); }
+ok | fn f() -> &'static (i32, (i32, i32)) { &(1, ({ 4 }, 2)) } fn main() { f(); }
+ok | enum E { A(i32), B { x: i32 } } fn f() -> &'static E { &E::A({ 4 }) } fn main() { f(); }
+ok | enum E { A(i32), B { x: i32 } } fn f() -> &'static E { &E::B { x: { 4 } } } fn main() { f(); }
+ok | struct U(i32); fn f() -> &'static U { &{ U(4) } } fn main() { f(); }
+ok | struct U(i32); fn f() -> &'static (U, i32) { &(U({ 4 }), 1) } fn main() { f(); }
+ok | struct U(i32); struct W(U); fn f() -> &'static W { &W(U(4)) } fn main() { f(); }
+ok | struct U(i32); const fn id(x: &U) -> &U { x } const X: &U = id(&U({ 4 })); fn main() { println!("{}", X.0); }
+ok | const fn id(x: &(i32, i32)) -> &(i32, i32) { x } const X: &(i32, i32) = id(&({ 4 }, 1)); fn main() { println!("{}", X.0); }
+ok | struct U(i32); const fn id(x: &U) -> &U { x } const fn g() -> i32 { 3 } const X: &U = id(&U(g())); fn main() { println!("{}", X.0); }
+ok | struct U(i32); const fn id(x: &U) -> &U { x } const fn g() -> i32 { 3 } const X: &U = id(&U({ let _ = 1; g() })); fn main() { println!("{}", X.0); }
+ok | struct U(i32); const C: i32 = 3; fn f() -> &'static U { &U(C) } fn main() { f(); }
+ok | struct U(&'static i32); fn f() -> &'static U { &U(&4) } fn main() { f(); }
+ok | struct U((i32, i32)); fn f() -> &'static U { &U((4, 5)) } fn main() { f(); }
+ok | struct U((i32, i32)); fn f() -> &'static U { &U(({ 4 }, 5)) } fn main() { f(); }
+ok | trait T { const X: &'static [Self::I]; type I: std::fmt::Debug + 'static; } struct A; impl T for A { type I = i32; const X: &'static [i32] = &[1, 2]; } fn f<U: T>() { println!("{:?}", U::X.len()); } fn main() { f::<A>() }
+borrowed-too-short | trait T { const X: &'static [Self::I]; type I: std::fmt::Debug; } struct A; impl T for A { type I = i32; const X: &'static [i32] = &[1, 2]; } fn f<U: T>() { println!("{:?}", U::X.len()); } fn main() { f::<A>() }
+ok | trait S: 'static { } trait T { const X: &'static [Self::I]; type I: S; } fn main() { }
+ok | trait S: 'static { } trait T: S + Sized { const X: &'static [Self]; } fn main() { }
+ok | trait S: 'static { } trait R: S {} trait T { const X: &'static [Self::I]; type I: R; } fn main() { }
+ok | trait T { type I: 'static; } struct P<X>(X); impl<X: T> P<X> { const X: Option<&'static X::I> = None; } fn main() { }
+borrowed-too-short | trait T { type I; } struct P<X>(X); impl<X: T> P<X> { const X: Option<&'static X::I> = None; } fn main() { }
+ok | trait T { type I; } struct P<X>(X); impl<X: T<I = u8>> P<X> { const X: Option<&'static X::I> = None; } fn main() { }
+ok | trait T { type I; } struct P<X>(X); impl<X: T> P<X> where X::I: 'static { const X: Option<&'static X::I> = None; } fn main() { }
+unsupported | fn f<const N: usize>() -> [i32; 2] { [0; N + 1] } fn main() { }
+ok | struct S<const N: usize>; impl<const N: usize> S<N> { const A: usize = N + 1; const B: [i32; 2] = [N as i32; 2]; } fn main() { println!("{} {:?}", S::<3>::A, S::<4>::B); }
