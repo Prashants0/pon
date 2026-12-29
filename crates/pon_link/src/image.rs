@@ -203,7 +203,7 @@ impl Image {
         });
         if start >= got || got > tables || tables > writable || writable > total || writable % PAGE != 0 || total > bytes.len()
             || got % PAGE != 0 || total % PAGE != 0 || tables % 8 != 0 || bytes.len() % 4 != 0
-            || (heap != 0 && heap != HEAP_SIZE) { return Err(bad.into()); }
+            || ![0, PAGE, HEAP_SIZE, HEAP_SIZE + PAGE].contains(&heap) { return Err(bad.into()); }
         let imports = imports()?;
         let links = bytes[total..].chunks_exact(4).map(|b| u32::from_le_bytes(b.try_into().unwrap()));
         Self::map(start, got, writable, total, heap, links, |buf| {

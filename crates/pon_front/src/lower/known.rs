@@ -31,7 +31,13 @@ impl Lower<'_, '_, '_> {
         }
         if let Some(f) = more { list.push(self.emit(Inst::Get(f))) }
         let ty = if several || ret == UNIT || self.layout(ret).scalars == 0 { Ty::Unit } else { self.one_scalar(ret) };
-        let v = self.run(callee, list, ty);
+        let caller = if !self.sigs.check_only && k == Known::Clone && self.tracks_call(callee) { self.clone_pos.unwrap_or_default() } else { Pos::default() };
+        let v = if caller == Pos::default() {
+            self.run(callee, list, ty)
+        } else {
+            self.c.callees.add(callee);
+            self.emit(Inst::Call { callee, args: list.into(), ret: ty, caller })
+        };
         if ty != Ty::Unit { self.store(out, ty, v) }
         (out, ret)
     }
@@ -463,8 +469,12 @@ impl Lower<'_, '_, '_> {
                 let v = self.constant(Ty::Usize, self.tt.width_of(self.c.ty(n.a)));
                 self.finish(v, to)
             }
+            special::LOUD..=special::IN_PLACE => {
+                let v = self.constant(Ty::Bool, self.known_now(n) as u64);
+                self.finish(v, to)
+            }
             special::KIND_OF => {
-                let v = self.constant(Ty::Usize, self.tt.iterator_kind(self.c.ty(n.a)));
+                let v = self.constant(Ty::Usize, self.tt.kind_of(&self.c.vars, self.c.ty(n.a)));
                 self.finish(v, to)
             }
             special::STEP => {
@@ -545,6 +555,23 @@ impl Lower<'_, '_, '_> {
                 if is_single(t) { let v = self.load(p, machine(t)); return self.finish(v, if t == UNIT { unit(to) } else { to }) }
                 self.landed(p, t, to);
                 NO_VALUE
+            }
+        }
+    }
+
+    /// What the library asks while code is made: `special::LOUD` and what follows it.
+    pub(super) fn known_now(&self, n: Node) -> bool {
+        let t = self.c.vars.settle(self.c.ty(n.a));
+        match n.op {
+            special::LOUD => self.tt.observable_drop(&self.c.vars, t),
+            special::UNWINDS => pon_ir::cleanup(),
+            special::CAREFUL => [Known::Clone, Known::PartialEq, Known::PartialOrd, Known::Ord].iter().any(|k| self.tt.custom(&self.c.vars, t, *k))
+                || self.tt.any(&self.c.vars, t, &|t| self.tt.as_struct(t).is_some_and(|s| crate::is_std(s.sym) && self.tt.sigs.name(s.sym) == "RefCell")),
+            _ => {
+                let &[from, to] = self.tt.parts(t, Kind::Tuple) else { return false };
+                let Some(from) = self.tt.collected_from(from) else { return false };
+                let (from, to) = (self.layout(self.c.vars.settle(from)), self.layout(self.c.vars.settle(to)));
+                from.size >= to.size && to.size > 0 && from.align >= to.align
             }
         }
     }

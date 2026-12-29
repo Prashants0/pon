@@ -37,10 +37,16 @@ impl Lower<'_, '_, '_> {
                 let p = self.stable(p, later);
                 let (home, value) = self.field(p, t, 0);
                 let new = if arg == NONE { Place::Zero } else { self.aside(arg, value) };
-                let out = if n.op == method::INSERT_VALUE { self.drop_value(p, t); Place::Zero } else { let out = self.target(to, t); self.copy(p, out, t); out };
+                let out = if n.op == method::INSERT_VALUE && pon_ir::cleanup() {
+                    // The new value is there before the old one goes away.
+                    let out = self.new_place(t, false);
+                    self.copy(p, out, t);
+                    self.stable(out, 0)
+                } else if n.op == method::INSERT_VALUE { self.drop_value(p, t); Place::Zero } else { let out = self.target(to, t); self.copy(p, out, t); out };
                 let way = self.constant(tag, (arg != NONE) as u64);
                 self.store(p, tag, way);
                 if arg != NONE { self.copy(new, home, value) }
+                if n.op == method::INSERT_VALUE && pon_ir::cleanup() { self.drop_value(out, t) }
                 if n.op == method::INSERT_VALUE { return self.refer(home, result, to) }
                 self.landed(out, t, to);
                 NO_VALUE
@@ -149,7 +155,10 @@ impl Lower<'_, '_, '_> {
                     let cond = self.second(with);
                     self.end(Term::Branch { cond, then: both, els: one });
                     self.place_label(both);
+                    let kept = self.drops.len();
+                    if pon_ir::cleanup() { self.own_part(with, given) }
                     self.lose(p, t, 0, moved);
+                    self.drops.truncate(kept);
                     self.drop_value(with, given);
                     none(self);
                     self.unwind(base);
@@ -179,6 +188,13 @@ impl Lower<'_, '_, '_> {
     /// Free a part of the value of type `t` at `p`.
     fn lose(&mut self, p: Place, t: Tv, part: u32, moved: bool) {
         let (from, ty) = self.field(p, t, part);
+        if moved && pon_ir::cleanup() && self.tt.owns(&self.c.vars, ty) {
+            // If that panics, nobody else may free it once more.
+            let aside = self.new_place(ty, false);
+            self.copy(from, aside, ty);
+            self.forget(from, ty);
+            return self.drop_value(aside, ty)
+        }
         self.drop_value(from, ty);
         if moved { self.forget(from, ty) }
     }
@@ -542,7 +558,7 @@ impl Lower<'_, '_, '_> {
         let radix = if known { Held::Now(radix) } else { self.keep_as(radix, Ty::U32) };
         let from = n.op == method::FROM_DIGIT;
         if !known {
-            let pos = self.pos(self.p.extra[n.b as usize - NAME + 2]);
+            let pos = Pos::LIBRARY;
             let (a, low, high) = (self.take(radix), self.constant(Ty::U32, if from { 0 } else { 2 }), self.constant(Ty::U32, if from { 36 } else { 34 }));
             let a = self.plain(BinOp::Sub, Ty::U32, a, low);
             let cond = self.emit(Inst::Cmp { op: CmpOp::Le, ty: Ty::U32, a, b: high });
@@ -681,7 +697,7 @@ impl Lower<'_, '_, '_> {
                 self.place_label(check);
                 let (x, n) = (self.take(a), self.take(b));
                 let fits = self.power_fits(t, (x, known[0]), (n, known[1]));
-                self.check_text(fits, "attempt to exponentiate with overflow", pos);
+                self.check_text(fits, "attempt to exponentiate with overflow", Pos::LIBRARY);
                 self.end(Term::Jump(go));
                 self.place_label(go);
                 let (a, b) = (self.take(a), self.take(b));
@@ -715,7 +731,7 @@ impl Lower<'_, '_, '_> {
                 self.end(Term::Branch { cond, then: less, els: join });
                 self.place_label(less);
                 let a = self.emit(Inst::Get(r));
-                let v = self.emit(Inst::Neg { ty, a, trap: true, pos });
+                let v = self.emit(Inst::Neg { ty, a, trap: true, pos: Pos::LIBRARY });
                 self.emit(Inst::Set(r, v));
                 self.jump(join);
                 self.place_label(join);

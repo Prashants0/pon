@@ -5,6 +5,7 @@
 //! forty simple instructions, which run up to eight at a time, so this is more
 //! for them than for decimals and multiplications, whose results take longer.
 use crate::cfg::*;
+use crate::clean;
 use crate::mem::{self, Lent, Slots};
 use crate::hoist::limits;
 use crate::walk::{Range, invert, plain};
@@ -203,7 +204,7 @@ pub fn select(f: &mut Func, lent: &[Lent], range: &[Range]) -> bool {
                 *x = if a == b2 { a } else { choose(f, b, cond, a, b2, f.ty(a)) };
             }
             while rep.len() < f.nodes.len() { rep.push(Value(rep.len() as u32)) }
-            if count[to] > 1 || to == b { f.blocks[b].term = Term::Jump(left); break }
+            if count[to] > 1 || to == b || clean::apart(f, b, to) { f.blocks[b].term = Term::Jump(left); break }
             // The place where the sides met follows directly.
             let at = &mut f.blocks[to];
             for (p, a) in std::mem::take(&mut at.params).into_iter().zip(left.args) { rep[p.0 as usize] = a }

@@ -45,7 +45,7 @@ def look(job):
     with tempfile.TemporaryDirectory() as d:
         src = d + '/program.rs'; open(src, 'w').write(text)
         code, out, err = run(20, PON, 'check', '--no-daemon', src)
-        if code not in (0, 1): return name, 'CRASH', f'{code} {first(err + out)}'
+        if code not in (0, 1) or 'internal-error' in err + out: return name, 'CRASH', f'{code} {first(err + out)}'
         if code == 1:
             valid = rust(d, src, text, [], args, stdin)[0] == 0
             return name, 'refused' if valid else 'both refuse', first(err + out)

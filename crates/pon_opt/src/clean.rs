@@ -1,6 +1,7 @@
 //! Dead code and control-flow cleanup.
 use crate::cfg::*;
 use crate::mem::{self, Checked, Index, Lent, Place, Slots, pointee};
+use pon_ir::CFn;
 use pon_ssa::{Edge, Func, Op, Term, Value};
 use std::cell::Cell;
 
@@ -180,6 +181,14 @@ pub fn control(f: &mut Func) {
                 forwarded = true;
             }
         }
+        // What this Landing was for is gone.
+        if let Term::Branch { cond, then, els } = &term && landing(f, *cond) && !panics(f, b) {
+            count[then.to.0 as usize] -= 1;
+            dead_code = true;
+            forwarded = true;
+            f.blocks[b].nodes.retain(|v| v != cond);
+            term = Term::Jump(els.clone());
+        }
         if let Term::Branch { then, els, .. } = &term && then == els {
             count[then.to.0 as usize] -= 1;
             dead_code = true;
@@ -198,6 +207,14 @@ pub fn control(f: &mut Func) {
     if dead_code { dead(f) }
 }
 
+fn landing(f: &Func, cond: Value) -> bool { matches!(f.node(cond).op, Op::CallC { f: CFn::Landing, .. }) }
+fn panics(f: &Func, b: usize) -> bool { f.blocks[b].nodes.iter().any(|&v| f.node(v).op.can_panic(f.ty(v))) }
+
+/// The second block may not become a part of the first one.
+pub fn apart(f: &Func, b: usize, to: usize) -> bool {
+    matches!(f.blocks[to].term, Term::Branch { cond, .. } if landing(f, cond)) && panics(f, b)
+}
+
 /// Append blocks to their only predecessor when it goes nowhere else.
 pub fn join(f: &mut Func) {
     let n = f.blocks.len();
@@ -214,6 +231,8 @@ fn join_counted(f: &mut Func, count: &mut [u32]) {
     let mut joined = false;
     for b in 0..n {
         while let Term::Jump(e) = &f.blocks[b].term && count[e.to.0 as usize] == 1 && e.to.0 as usize != b {
+            // A Landing is for everything in its block that can panic.
+            if apart(f, b, e.to.0 as usize) { break }
             if !joined { rep = identity(f.nodes.len()); joined = true }
             let Term::Jump(e) = std::mem::replace(&mut f.blocks[b].term, Term::Unreachable) else { unreachable!() };
             let to = &mut f.blocks[e.to.0 as usize];

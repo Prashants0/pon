@@ -75,7 +75,8 @@ fn slots_leave(ir: &IrFn) -> bool {
             Inst::Bin { op: BinOp::Add | BinOp::Sub, a, b, .. } => of[i] = of_(a) || of_(b),
             Inst::Set(_, a) | Inst::Store { a, .. } | Inst::Not { a, .. } | Inst::Cast { a, .. } | Inst::Bit { a, .. } => leave |= of_(a),
             Inst::Bin { a, b, .. } | Inst::Cmp { a, b, .. } | Inst::Rotate { a, b, .. } | Inst::MulHi { a, b, .. } => leave |= of_(a) || of_(b),
-            Inst::Call { args, .. } | Inst::CallAt { args, .. } | Inst::Atomic { args, .. } | Inst::CallC { args, .. } => leave |= args.iter().any(of_),
+            Inst::Call { args, .. } | Inst::CallAt { args, .. } => leave |= args.iter().any(of_),
+            Inst::Atomic { args, .. } | Inst::CallC { args, .. } => leave |= args.iter().any(of_),
             _ => {}
         }
     }
@@ -113,6 +114,7 @@ struct Build<'a, 'b> {
     /// Inlining or cutting off a block can invalidate the plan's reverse postorder.
     changed_cfg: bool,
     joins: Joins,
+    raw_access: bool,
     slots: Vec<Slot>,
     strs: Vec<String>,
     tables: Vec<Arc<Table>>,
@@ -288,11 +290,11 @@ pub fn build<'a>(f: &'a IrFn, body: &dyn Fn(SymId) -> Option<&'a IrFn>, uses: Op
         inl: Inliner::new(f, body, uses, inline, tail.then_some(checks)), checks, rotate, tail,
         nodes: Vec::with_capacity(size + size / 2), pool: vec![],
         blocks: Vec::with_capacity(f.blocks.len() + 4), changed_cfg: false,
-        joins: Joins::take(), slots: vec![], strs: vec![], tables: vec![], str_maps: vec![], undefined: vec![],
+        joins: Joins::take(), raw_access: false, slots: vec![], strs: vec![], tables: vec![], str_maps: vec![], undefined: vec![],
     };
     let entry = b.block();
     let params: Vec<Value> = f.locals[..f.param_count as usize].iter().map(|&ty| b.node(Op::Param, ty)).collect();
-    b.frame(f, &params, entry, 0);
+    b.frame(f, &params, entry, 0, None);
     b.blocks[0].params = params;
     b.finish(f)
 }
@@ -428,7 +430,7 @@ impl<'a> Build<'a, '_> {
 
     /// Build `ir` with the given arguments, starting at the end of block `cur`.
     /// Returns the block in which control continues, and the result.
-    fn frame(&mut self, ir: &'a IrFn, args: &[Value], cur: u32, depth: u32) -> (u32, Option<Value>) {
+    fn frame(&mut self, ir: &'a IrFn, args: &[Value], cur: u32, depth: u32, inherited: Option<Loc>) -> (u32, Option<Value>) {
         let pb = PLAN_POOL.with(|p| p.borrow_mut().pop()).unwrap_or_default();
         let (mut fr, mut pb) = self.plan(ir, cur, pb);
         for (l, &a) in args.iter().enumerate() { fr.defs.set(0, l as u32, a) }
@@ -443,6 +445,7 @@ impl<'a> Build<'a, '_> {
         // Every turn of a loop around an inlined call has the same slots: what
         // is in them at the start of a call is undefined.
         let base = self.slots.len() as u32;
+        self.raw_access |= ir.raw_access;
         self.slots.extend_from_slice(&ir.slots);
         let mut vals = std::mem::take(&mut pb.vals);
         vals.clear();
@@ -457,11 +460,16 @@ impl<'a> Build<'a, '_> {
                 continue;
             }
             let bl = &ir.blocks[fr.from[b as usize] as usize];
-            let loc = |pos| Loc { func: ir.sym, pos };
+            // The instruction that a Landing belongs to, the last one before it, was an inlined call.
             let mut inlined = false;
+            let loc = |pos| {
+                let here = Loc { func: ir.sym, pos };
+                if pos == pon_ir::Pos::CALLER { inherited.unwrap_or(here) } else { here }
+            };
             let tail = fr.tails.iter().find(|t| t.block == fr.from[b as usize]).map(|t| (t.call, t.more));
             for i in bl.start as usize..tail.map_or(bl.end, |t| t.0) as usize {
                 let v = |v: &pon_ir::Value| vals[v.0 as usize];
+                if !matches!(&ir.insts[i], Inst::Set(..) | Inst::CallC { f: CFn::Landing, .. }) { inlined = false }
                 let (op, ty) = match &ir.insts[i] {
                     Inst::Const { ty, bits } => (Op::Const(*bits), *ty),
                     Inst::Checked => (Op::Const(self.checks as u64), Ty::Bool),
@@ -499,6 +507,10 @@ impl<'a> Build<'a, '_> {
                             self.blocks[cur as usize].nodes.push(vals[i]);
                             continue
                         };
+                        let caller = match ir.insts[i] {
+                            Inst::Call { caller, .. } => loc(caller),
+                            _ => loc(pon_ir::Pos::default()),
+                        };
                         let consts = args.iter().filter(|a| matches!(op(a), Op::Const(_))).count();
                         // Not every address of a slot looks like one, but most do.
                         let slot = args.iter().any(|a| match op(a) { Op::SlotAddr(_) => true, Op::Bin { op: BinOp::Add, a, .. } => matches!(self.nodes[a.0 as usize].op, Op::SlotAddr(_)), _ => false });
@@ -509,7 +521,7 @@ impl<'a> Build<'a, '_> {
                             let args: Vec<Value> = args.iter().map(v).collect();
                             self.changed_cfg = true;
                             self.inl.stack.push(callee);
-                            let (next, r) = self.frame(inner, &args, cur, depth + bl.loop_depth);
+                            let (next, r) = self.frame(inner, &args, cur, depth + bl.loop_depth, (caller.pos != pon_ir::Pos::default()).then_some(caller));
                             self.inl.stack.pop();
                             self.inl.sometimes = sometimes;
                             cur = next;
@@ -522,7 +534,7 @@ impl<'a> Build<'a, '_> {
                         if args.iter().any(|a| { let n = self.nodes[vals[a.0 as usize].0 as usize]; n.ty == Ty::Usize && !matches!(n.op, Op::Const(_)) }) { self.inl.lend(callee, 1); }
                         let start = self.pool.len() as u32;
                         self.pool.extend(args.iter().map(v));
-                        (Op::Call { callee, args: Args { start, len: args.len() as u32 } }, *ret)
+                        (Op::Call { callee, caller, args: Args { start, len: args.len() as u32 } }, *ret)
                     }
                     Inst::FnAddr(sym) => (Op::FnAddr(*sym), Ty::Usize),
                     Inst::Atomic { op, ty, args } => {
@@ -712,7 +724,7 @@ impl<'a> Build<'a, '_> {
         if !self.undefined.is_empty() {
             self.blocks[0].nodes.splice(0..0, self.undefined);
         }
-        let mut out = Func { sym: f.sym, ret: f.ret, nodes: self.nodes, pool: self.pool, blocks: self.blocks, slots: self.slots, promises: f.promises.clone(), strs: self.strs, tables: self.tables };
+        let mut out = Func { raw_access: self.raw_access, sym: f.sym, ret: f.ret, nodes: self.nodes, pool: self.pool, blocks: self.blocks, slots: self.slots, promises: f.promises.clone(), strs: self.strs, tables: self.tables };
         self.joins.recycle();
         if any { rewrite(&mut out, &rep) }
         if !rep.is_empty() { crate::cfg::recycle(rep) }

@@ -174,7 +174,11 @@ impl Flow<'_, '_, '_> {
             if args.is_empty() { way = Way::Both }
             let c = &self.tt.closures[c as usize];
             let all: Vec<Tv> = self.tt.fields_of(s).iter().map(|f| f.ty).chain([c.params, c.ret]).collect();
-            for (k, t) in all.iter().enumerate() { self.each_slot(*t, i, if k == all.len() - 2 { way.turned() } else { way }, f) }
+            let signature = self.only_kept && args.is_empty() && !self.of_types(t);
+            for (k, t) in all.iter().enumerate() {
+                if signature && k + 2 >= all.len() { *i += self.slots(*t); continue }
+                self.each_slot(*t, i, if k == all.len() - 2 { way.turned() } else { way }, f)
+            }
             return;
         }
         if lives == 0 && args.is_empty() { return }
@@ -184,14 +188,37 @@ impl Flow<'_, '_, '_> {
         for (k, a) in args.iter().enumerate() { self.each_slot(*a, i, of(facts.fixed_types, k), f) }
     }
 
+    /// Is this a function by its name whose own type arguments have lifetimes? They are a part of its type.
+    fn of_types(&self, t: Tv) -> bool {
+        let Some(i) = self.c.inner.iter().find(|i| i.named && self.tt.vars.settle(i.ty) == t) else { return false };
+        self.c.calls.iter().find(|c| c.node == i.body).is_some_and(|c| c.env.iter().any(|t| self.slots(*t) > 0))
+    }
+    fn written_part(&self, t: Tv, i: usize) -> Tv {
+        let t = self.tt.vars.settle(t);
+        if let Some(s) = self.tt.as_struct(t) { return s.args.get(i).copied().unwrap_or(ERR) }
+        self.tt.get(t).map_or(ERR, |d| if d.kind.is_compound() { self.tt.parts_of(d).get(i).copied().unwrap_or(ERR) } else { d.elem })
+    }
+    /// What the parameters in `t` stand for if it is the type `is`.
+    fn stand_for(&self, t: &Type, is: Tv, std: bool, all: &mut [Tv]) {
+        if is == ERR { return }
+        let t = &*crate::instance::expand_alias(self.tt.sigs, std, t);
+        let parts: Vec<&Type> = match t {
+            Type::Param(i) => { if let Some(a) = all.get_mut(*i as usize) { *a = is } return }
+            Type::Ref(_, t) | Type::RefMut(_, t) | Type::Slice(t) | Type::Vec(t) | Type::Option(t) => vec![t],
+            Type::Array(a) => vec![&a.0],
+            Type::Tuple(parts) => parts.iter().collect(),
+            Type::Result(both) => vec![&both.0, &both.1],
+            Type::Of(of) => of.args.iter().collect(),
+            Type::Pointer(of) => of.parts().collect(),
+            Type::Dyn(of) => self.tt.object_parts(&of.0),
+            _ => return,
+        };
+        for (i, p) in parts.into_iter().enumerate() { self.stand_for(p, self.written_part(is, i), std, all) }
+    }
     /// The regions in a type as it is written. `as_`: the type that it is, if a part of it may be
     /// left open.
     pub(super) fn annotate(&mut self, t: &Type, as_: Tv, n: Names, out: &mut Vec<u32>) {
-        let part = |f: &Self, i: usize| {
-            let t = f.tt.vars.settle(as_);
-            if let Some(s) = f.tt.as_struct(t) { return s.args.get(i).copied().unwrap_or(ERR) }
-            f.tt.get(t).map_or(ERR, |d| if d.kind.is_compound() { f.tt.parts_of(d).get(i).copied().unwrap_or(ERR) } else { d.elem })
-        };
+        let part = |f: &Self, i: usize| f.written_part(as_, i);
         match t {
             Type::Ref(l, inner) | Type::RefMut(l, inner) => {
                 let r = self.named(*l, n);
@@ -213,7 +240,10 @@ impl Flow<'_, '_, '_> {
             Type::Result(both) => { self.annotate(&both.0, part(self, 0), n, out); self.annotate(&both.1, part(self, 1), n, out) }
             Type::Named(name) => self.declared(name, &[], &[], vec![], n, out),
             Type::Of(of) => {
-                let args = of.args.iter().enumerate().map(|(i, a)| { let mut run = vec![]; self.annotate(a, part(self, i), n, &mut run); run }).collect();
+                // Those of an alias are somewhere in what it stands for.
+                let mut are: Vec<Tv> = (0..of.args.len()).map(|i| part(self, i)).collect();
+                if of.args.iter().any(|a| a.open() > 0) && let Some((sym, Sig::Alias(a))) = self.tt.sigs.look(&of.name, is_std(n.of)) { are.fill(ERR); self.stand_for(&a.ty, as_, is_std(sym), &mut are) }
+                let args = of.args.iter().zip(are).map(|(a, is)| { let mut run = vec![]; self.annotate(a, is, n, &mut run); run }).collect();
                 self.declared(&of.name, &of.lives, &of.args, args, n, out)
             }
             Type::Param(i) => out.extend(n.types.get(*i as usize).into_iter().flatten()),
@@ -289,10 +319,12 @@ impl Flow<'_, '_, '_> {
         if named.is_empty() && args.iter().all(Vec::is_empty) { return }
         let facts = self.facts(sym);
         for &(a, b) in &facts.longer { let [a, b] = [a, b].map(|l| self.life(l, named)); self.l.flow(a, b, at) }
-        let env = if facts.lasting.iter().any(|l| !matches!(l.0, Type::Param(_))) { are(self) } else { vec![] };
+        let env = if facts.lasting.iter().any(|l| if let Type::Param(t) = l.0 { args.get(t as usize).is_some_and(|a| !a.is_empty()) } else { true }) { are(self) } else { vec![] };
         for (t, l) in &facts.lasting {
             let (l, mut run) = (self.life(*l, named), vec![]);
-            if let Type::Param(t) = t { run.extend(args.get(*t as usize).into_iter().flatten()) } else {
+            if let Type::Param(t) = t {
+                if let Some(a) = args.get(*t as usize).filter(|a| !a.is_empty()) { run = env.get(*t as usize).map_or(a.clone(), |t| self.kept_in(*t, a)) }
+            } else {
                 self.annotate(t, ERR, Names { of: sym, env: &env, named, types: args, calls: false, own: false, anon: Anon::New, sound: false, at, hidden: None }, &mut run);
             }
             for r in run { self.l.flow(r, l, at) }
@@ -341,8 +373,8 @@ impl Flow<'_, '_, '_> {
                 let sym = self.known[i].0;
                 let Some(Sig::Struct(s)) = self.tt.sigs.signature(sym) else { i += 1; continue };
                 let mut new = Facts::default();
-                // Shared access permits writing T through either cell.
-                if is_std(sym) && matches!(self.tt.sigs.name(sym), "Cell" | "RefCell") { new.fixed_types = 1 }
+                // A cell or mutable pointer permits writes of T.
+                if is_std(sym) && matches!(self.tt.sigs.name(sym), "Cell" | "RefCell" | "UnsafeCell" | "RawMut" | "AtomicPtr") { new.fixed_types = 1 }
                 if let Some(g) = &s.generics {
                     // Longer than any other is for ever.
                     let any = |l: Lt| if l >= BOUND { STATIC } else { l };

@@ -135,6 +135,8 @@ impl<'p, 's> Checker<'_, 'p, 's> {
         }
         self.tt.changes.set(self.tt.changes.get() + 1);
         self.select();
+        // As in rustc, casts can still say what `*p += 1` is about.
+        if !self.casts.is_empty() && self.p.diags.is_empty() && !self.tt.blocked { self.pointer_casts(); self.select() }
         if !self.p.diags.is_empty() || self.tt.blocked { return self.tt.wants.clear() }
         if !self.open.is_empty() {
             self.last = true;
@@ -356,7 +358,18 @@ impl<'p, 's> Checker<'_, 'p, 's> {
     /// The built-in method that `Type::name` means, and the type.
     pub(super) fn static_method(&mut self, name: [u32; NAME]) -> Option<(Tv, u8)> {
         if name[1] == 0 { return None }
+        let other = |s: &Self| if name[1] == IN_TYPES { matches!(&s.p.types[name[0] as usize].0, Type::Assoc(a) if !a.2.is_empty()) }
+            else { matches!(s.tt.look(&String::from_utf8_lossy(&s.real(name).0)), Some((_, Sig::Alias(_)))) };
         let known = match name[1] {
+            // Another name for a type.
+            _ if other(self) => {
+                let before = self.p.diags.len();
+                let t = self.qualified(name);
+                // Who asks next says what is wrong.
+                self.p.diags.truncate(before);
+                let t = self.res(t?);
+                t < PRIMS || t == STRING || t == STR || matches!(self.tt.kind(t), Some(Kind::Vec | Kind::Option | Kind::Result | Kind::Slice))
+            }
             IN_TYPES => matches!(self.p.types[name[0] as usize].0, Type::Prim(_) | Type::Vec(_) | Type::Option(_) | Type::Result(_) | Type::String | Type::Str | Type::Slice(_)),
             _ => { let q = self.real(name).0; crate::item::prim(&q).is_some() || matches!(&*q, b"String" | b"str" | b"Vec" | b"Option" | b"Result") }
         };
@@ -386,7 +399,9 @@ impl<'p, 's> Checker<'_, 'p, 's> {
             builtin::Takes::Change | builtin::Takes::ChangeSlice => self.tt.def(Kind::RefMut, t, 0),
         };
         if want == t { let v = self.expr(this, Exp::Has(t)); self.coerce(this, v, t); } else { self.argument(this, want) }
-        self.p.extra.extend(name);
+        let mut call_name = name;
+        call_name[2] = n.start;
+        self.p.extra.extend(call_name);
         let b = self.p.extra.len() as u32;
         for i in 1..n.c { let a = self.p.extra[(n.b + i) as usize]; self.p.extra.push(a) }
         let node = Node { kind: K::Method, op, a: this, b, c: n.c - 1, ..n };
@@ -698,7 +713,12 @@ impl<'p, 's> Checker<'_, 'p, 's> {
                         self.c.needs_flow = true;
                         let t = self.any(a, Exp::Has(r));
                         let t = self.res(t);
-                        if let (Some((_, have)), Some((_, to))) = (self.pointee(t), self.pointee(r)) && self.unify(have, to) {
+                        if let Some((have, _)) = self.tt.raw_pointer(t) && self.unify(have, self.behind(r)) {
+                            // Compare the addresses directly. A null operand
+                            // cannot be converted into a reference.
+                            self.p.nodes[id as usize] = Node { kind: K::Raw, op: special::PTR_EQ, ..n };
+                            self.heavy = true;
+                        } else if let (Some((_, have)), Some((_, to))) = (self.pointee(t), self.pointee(r)) && self.unify(have, to) {
                             self.refer(a, t, r, true);
                         } else if t != ERR && t != NEVER { self.mismatch(a, t, r, false) }
                     } else { self.argument(a, r) }
@@ -715,6 +735,12 @@ impl<'p, 's> Checker<'_, 'p, 's> {
                     let of = |c: &Self, t: Tv| c.tt.owner(t).map(|o| o.1).or(c.pointee(t).map(|p| p.1));
                     let list = self.tt.owner(self.res(t)).is_some_and(|x| self.tt.kind(x.1) == Some(Kind::Array));
                     let goal = hint.filter(|h| of(self, *h).is_some_and(|o| self.tt.is_object(o) || list && self.tt.kind(o) == Some(Kind::Slice)));
+                    // A `&mut` becomes a raw pointer before anything else is known of it.
+                    let goal = goal.or_else(|| {
+                        let (h, t) = (hint?, self.res(t));
+                        let (elem, mutable) = self.tt.raw_pointer(h)?;
+                        (self.is_unknown(self.res(want)) && self.tt.is_ref(t) && (!mutable || self.tt.kind(t) == Some(Kind::RefMut)) && self.tt.fits_type(self.behind(t), elem)).then_some(h)
+                    });
                     self.coerce(a, t, goal.unwrap_or(want));
                     if let Some(g) = goal { self.unify(want, g); }
                     let m = self.node(a);

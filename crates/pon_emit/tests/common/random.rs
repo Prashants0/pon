@@ -506,7 +506,7 @@ impl Gen<'_> {
         let start = self.f.pool.len() as u32;
         self.f.pool.extend(&args);
         if through { self.push(Op::CallAt { args: Args { start, len: args.len() as u32 } }, sig.ret); return }
-        self.push(Op::Call { callee: SymId(sig.sym), args: Args { start, len: args.len() as u32 } }, sig.ret);
+        self.push(Op::Call { caller: pon_ssa::Loc { func: pon_ir::SymId(0), pos: Default::default() }, callee: SymId(sig.sym), args: Args { start, len: args.len() as u32 } }, sig.ret);
     }
 }
 
@@ -569,7 +569,7 @@ pub fn function(r: &mut Rng, sym: u32, sigs: &[Signature], layouts: &[Layout], r
     let pressure = r.one_in(3);
     let (many, width) = (r.one_in(5), r.pick(&[2, 5, 12]));
     let mut g = Gen {
-        f: Func { sym: SymId(sym), ret, nodes: vec![], pool: vec![], blocks: vec![], slots: vec![], promises: vec![], strs: STRS.map(String::from).to_vec(), tables: vec![] },
+        f: Func { raw_access: false, sym: SymId(sym), ret, nodes: vec![], pool: vec![], blocks: vec![], slots: vec![], promises: vec![], strs: STRS.map(String::from).to_vec(), tables: vec![] },
         sigs, layouts, memory: vec![], scope: vec![], cur: 0, trappy: r.one_in(3), calls: !r.one_in(3), pressure, floaty, line: 0, r,
     };
     for b in 0..succ.len() {

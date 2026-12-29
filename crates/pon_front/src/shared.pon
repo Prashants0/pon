@@ -101,7 +101,7 @@ impl<T> From<Vec<T>> for Rc<[T]> {
     }
 }
 impl<T> From<Box<[T]>> for Rc<[T]> { fn from(x: Box<[T]>) -> Self { x.into_vec().into() } }
-impl<T> FromIterator<T> for Rc<[T]> { fn from_iter<I: IntoIterator<Item = T>>(from: I) -> Self { let all: Vec<T> = from.into_iter().collect(); all.into() } }
+impl<T> FromIterator<T> for Rc<[T]> { fn from_iter<I: IntoIterator<Item = T>>(from: I) -> Self { let all: Vec<T> = if unwinds() && kind_of::<I::IntoIter>() & 1 != 0 { Vec::gather(from.into_iter()) } else { from.into_iter().collect() }; all.into() } }
 impl From<&str> for Rc<str> { fn from(x: &str) -> Self { let of = shared_list::<u8>(address(x), x.len()); read(address(&of)) } }
 impl From<String> for Rc<str> { fn from(x: String) -> Self { x.as_str().into() } }
 impl From<Box<str>> for Rc<str> { fn from(x: Box<str>) -> Self { (*x).into() } }

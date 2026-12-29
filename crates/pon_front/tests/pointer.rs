@@ -47,3 +47,21 @@ fn atomic_pointer_bounds_and_orders() {
         assert!(compile(&src).err().is_some_and(|d| d.iter().any(|e| e.code == "invalid-atomic-ordering")), "{src}");
     }
 }
+
+
+#[test]
+fn pointer_lifetimes() {
+    for bad in [
+        "fn shrink_mut<'a>(p: *mut &'static str) -> *mut &'a str { p }",
+        "fn shrink_cell<'a, 'b>(c: &'b UnsafeCell<&'static str>) -> &'b UnsafeCell<&'a str> { c }",
+        "fn shrink_atomic<'a, 'b>(a: &'b AtomicPtr<&'static str>) -> &'b AtomicPtr<&'a str> { a }",
+        "fn launder_cast<'a>(r: &'a &'a str) -> *const &'static str { r as *const _ }",
+        "fn launder_coerce<'a>(r: &'a str) -> *const &'static str { let p: *const &str = &r; p }",
+        "fn launder_deref_const<'a>(p: *const &'a str) -> &'static str { unsafe { *p } }",
+        "fn launder_deref_mut<'a>(p: *mut &'a str) -> &'static str { unsafe { *p } }",
+    ] {
+        let src = format!("use std::cell::UnsafeCell; use std::sync::atomic::AtomicPtr; {bad} fn main() {{}}");
+        let errors = compile(&src).err().unwrap_or_else(|| panic!("accepted {bad}"));
+        assert!(errors.iter().any(|e| e.code == "wrong-lifetime"), "{bad}: {errors:?}");
+    }
+}

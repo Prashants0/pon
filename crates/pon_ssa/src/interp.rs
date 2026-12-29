@@ -18,10 +18,16 @@ pub enum Stop {
 /// What running code can change, for this interpreter and the one in `ir`.
 pub struct State { pub stdout: String, pub stderr: String, pub steps: u64, pub mem: Memory, depth: u32, strs: HashMap<(SymId, u32), u64>, statics: HashMap<SymId, u64>, tables: HashMap<Arc<Table>, u64> }
 
-pub struct Interp<'a> { pub funcs: &'a HashMap<SymId, Func>, pub state: State }
+pub struct Interp<'a> {
+    pub funcs: &'a HashMap<SymId, Func>,
+    pub state: State,
+    /// Smallest and largest number that each value of a function is said to be, which is checked.
+    pub claims: Option<&'a HashMap<SymId, Vec<(i128, i128)>>>,
+}
 
-/// What stands for the address of a function: no memory is there.
-const FUNCTIONS: u64 = 1 << 56;
+/// What stands for the address of a function: no memory is there. All of them are below 1 << 56, as
+/// addresses in real programs are, which the optimizer relies on.
+const FUNCTIONS: u64 = 1 << 48;
 pub fn fn_addr(sym: SymId) -> u64 { FUNCTIONS + 16 * sym.0 as u64 }
 /// The function at the address that a `CallAt` got.
 pub fn called(addr: Option<u64>) -> Result<SymId, Stop> {
@@ -309,14 +315,14 @@ impl State {
                 return self.mem.constant(&argv.to_le_bytes()).ok_or(Stop::Limit);
             }
             CFn::Fwrite => { self.print_bytes(a[0], a[1] * a[2])?; return Ok(a[2]) }
-            CFn::Signal | CFn::Strerror => return Ok(0),
+            CFn::Signal | CFn::StrerrorR | CFn::Flock | CFn::Funlock => return Ok(0),
             CFn::Stdout => {
                 // The interpreter prints immediately. Equal current and base
                 // pointers in the Darwin FILE indicate no pending bytes.
                 let file = self.mem.constant(&[0; 32]).ok_or(Stop::Limit)?;
                 return self.mem.constant(&file.to_le_bytes()).ok_or(Stop::Limit);
             }
-            CFn::Errno | CFn::Stdin => return self.mem.constant(&[0; 8]).ok_or(Stop::Limit),
+            CFn::Stderr | CFn::Errno | CFn::Stdin => return self.mem.constant(&[0; 8]).ok_or(Stop::Limit),
             CFn::Getenv | CFn::GetLine | CFn::Flush | CFn::Ferror => return Ok(0),
             CFn::Malloc => return self.mem.malloc(a[0]).ok_or(Stop::Limit),
             CFn::Calloc => {
@@ -364,7 +370,7 @@ impl State {
 }
 
 impl<'a> Interp<'a> {
-    pub fn new(funcs: &'a HashMap<SymId, Func>, steps: u64) -> Self { Interp { funcs, state: State::new(steps) } }
+    pub fn new(funcs: &'a HashMap<SymId, Func>, steps: u64) -> Self { Interp { funcs, state: State::new(steps), claims: None } }
 
     pub fn call(&mut self, sym: SymId, args: &[u64]) -> Result<u64, Stop> {
         let f = self.funcs.get(&sym).ok_or_else(|| Stop::Broken(format!("no body for {sym:?}")))?;
@@ -380,10 +386,20 @@ impl<'a> Interp<'a> {
         // move them (Load, Store, block parameters) and calculate with them, but no effect, address
         // or decision may depend on them.
         let mut undefined = vec![false; f.nodes.len()];
+        let claims = self.claims.and_then(|c| c.get(&f.sym));
+        let check = |v: Value, bits: u64| {
+            let (Some(c), ty) = (claims, f.ty(v)) else { return Ok(()) };
+            let ((lo, hi), x) = (c[v.0 as usize], wide(ty, bits));
+            if ty.is_float() || (lo..=hi).contains(&x) { return Ok(()) }
+            Err(Stop::Broken(format!("{v:?} = {:?} is {x}, which is not in {lo}..={hi}", f.node(v).op)))
+        };
         let (mut b, mut incoming) = (0usize, args.iter().map(|&a| (a, false)).collect::<Vec<_>>());
         loop {
             let bl = &f.blocks[b];
-            for (p, a) in bl.params.iter().zip(&incoming) { (val[p.0 as usize], undefined[p.0 as usize]) = *a; }
+            for (p, a) in bl.params.iter().zip(&incoming) {
+                (val[p.0 as usize], undefined[p.0 as usize]) = *a;
+                if !a.1 { check(*p, a.0)? }
+            }
             for &v in &bl.nodes {
                 self.state.step()?;
                 let node = f.node(v);
@@ -431,7 +447,7 @@ impl<'a> Interp<'a> {
                     Op::Rotate { left, a, b } => rotate(left, node.ty, g(a), g(b)),
                     Op::Select { cond, a, b } => if g(cond) != 0 { g(a) } else { g(b) },
                     Op::MulHi { a, b } => mul_hi(node.ty, g(a), g(b)),
-                    Op::Call { callee, args } => {
+                    Op::Call { callee, args, .. } => {
                         let a: Vec<u64> = f.args(args).iter().map(|&x| g(x)).collect();
                         self.call(callee, &a)?
                     }
@@ -536,6 +552,7 @@ impl<'a> Interp<'a> {
                     Op::PrintVal(a) => { self.state.stdout.push_str(&text(f.ty(a), g(a))); 0 }
                 };
                 val[v.0 as usize] = r;
+                if !undefined[v.0 as usize] { check(v, r)? }
             }
             self.state.step()?;
             if let Term::Branch { cond: v, .. } | Term::Return(Some(v)) = &bl.term && undefined[v.0 as usize] {

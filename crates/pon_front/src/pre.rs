@@ -20,7 +20,7 @@ use pon_ir::{
 use std::collections::HashMap;
 use std::sync::{Arc, OnceLock};
 
-const MAGIC: u32 = 0x504F_4E34;
+const MAGIC: u32 = 0x504F_4E36;
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum PreErr { Eof, BadUtf8, BadTag, BadIndex, BadMagic, StaleSource }
@@ -312,7 +312,7 @@ codec_enum!(Inst {
     Const { ty, bits }, Checked, Get(a), Set(a, b), Bin { op, ty, a, b, trap, pos },
     Cmp { op, ty, a, b }, Not { ty, a }, Neg { ty, a, trap, pos }, Cast { from, to, a },
     Float { op, ty, a }, Fma { ty, a, b, c }, Bit { op, ty, a }, Rotate { left, ty, a, b }, MulHi { ty, a, b },
-    Call { callee, args, ret }, FnAddr(a), CallAt { args, ret },
+    Call { callee, args, ret, caller }, FnAddr(a), CallAt { args, ret },
     CallC { f, args }, Atomic { op, ty, args }, SlotAddr(a), StrAddr(a), TableAddr(a), Load { ty, addr, off },
     Store { ty, addr, off, a }, Copy { to, from, size, align }, Bounds { index, len, pos },
     PrintStr(a), PrintVal { ty, a }, PrintFixed { a, digits }, PrintBytes { addr, len },
@@ -327,7 +327,7 @@ codec_struct!(Generics { lives, types, numbers, bounds, loose, outlives, lasting
 codec_struct!(Around { gen_, this, of });
 codec_struct!(FieldSig { name, ty, public });
 codec_struct!(VariantSig { name, form, fields, number, usual });
-codec_struct!(StructSig { fields, variants, form, derives, numbers, generics });
+codec_struct!(StructSig { fields, variants, form, derives, numbers, generics, clone_at });
 codec_struct!(ConstSig { ty, value, place });
 codec_struct!(Fixed { text, constant });
 codec_struct!(AssocSig { name, bounds, loose, lives });
@@ -345,7 +345,7 @@ codec_struct!(Slot { size, align });
 codec_struct!(Promise { param, size, unique, out });
 codec_struct!(Block { start, end, term, loop_depth });
 codec_struct!(Table { writable, bytes, links, funcs });
-codec_struct!(IrFn { sym, locals, param_count, ret, insts, blocks, slots, promises, strs, tables });
+codec_struct!(IrFn { raw_access, sym, locals, param_count, ret, insts, blocks, slots, promises, strs, tables });
 codec_struct!(Lowered { ir, callees, uses });
 
 // ------------------------------------------------------------ Zero-copy fixed-width tables
@@ -484,7 +484,7 @@ pub(crate) struct PreLib {
     sigs: Cells<Box<Sig>>, plans: Cells<Arc<Plan>>,
     pub(crate) known: Vec<SymId>, pub(crate) by_sym: Vec<Option<Known>>, pub(crate) calls: [SymId; 3], pub(crate) operators: Vec<SymId>,
     pub(crate) sized: SymId, pub(crate) box_sym: SymId, pub(crate) pointer_sym: SymId,
-    impls_of_idx: LeTable<'static, (u32, u32, u32)>, impl_syms: LeTable<'static, [u32; 2]>,
+    impls_of_idx: LeTable<'static, [u32; 4]>, impl_syms: LeTable<'static, SymId>,
     methods: LeTable<'static, (u32, u32, u32)>, method_traits: LeTable<'static, SymId>,
     written: LeTable<'static, PreWritten>, written_needs: LeTable<'static, [u32; Known::NAMES.len()]>,
     pub(crate) lib_named_count: usize, lib_syms: LeTable<'static, PreLibFn>, lib_sigs: Cells<Box<Sig>>,
@@ -551,15 +551,22 @@ impl PreLib {
     }
     #[inline]
     pub(crate) fn impls_of(&self, trait_sym: SymId, owner: Option<SymId>) -> impl Iterator<Item = SymId> + 'static {
-        let (mut lo, mut hi, mut r) = (0, self.impls_of_idx.len(), (0, 0));
-        while lo < hi {
-            let mid = lo + (hi - lo) / 2;
-            let (k, s, l) = self.impls_of_idx.get(mid).unwrap();
-            match k.cmp(&trait_sym.0) { std::cmp::Ordering::Less => lo = mid + 1, std::cmp::Ordering::Greater => hi = mid, std::cmp::Ordering::Equal => { r = (s as usize, l as usize); break; } }
+        let mask = self.impls_of_idx.len() - 1;
+        let mut key = owner.map_or(u32::MAX, |s| s.0);
+        loop {
+            let mut i = impl_hash(trait_sym.0, key) & mask;
+            loop {
+                let [t, receiver, start, len] = self.impls_of_idx.get(i).unwrap();
+                if t == 0 { break; }
+                if t == trait_sym.0 && receiver == key {
+                    return self.impl_syms.range(start as usize, len as usize);
+                }
+                i = (i + 1) & mask;
+            }
+            // An unlisted receiver can only match the blanket implementations.
+            if key == 0 { return self.impl_syms.range(0, 0); }
+            key = 0;
         }
-        self.impl_syms.range(r.0, r.1).filter_map(move |[sym, of]| {
-            (of == 0 || owner.is_none_or(|s| s.0 == of)).then_some(SymId(sym))
-        })
     }
     #[inline]
     pub(crate) fn traits_with(&self, name: &str) -> impl Iterator<Item = SymId> + 'static {
@@ -591,6 +598,31 @@ impl PreLib {
 }
 
 // ------------------------------------------------------------ Build-time generator
+
+#[inline]
+fn impl_hash(tr: u32, tag: u32) -> usize {
+    (tr.wrapping_mul(0x9e3779b9) ^ tag.wrapping_mul(0x85ebca6b)) as usize
+}
+
+// Match Types::impl_owner. Aliases, parameters and associated types stay
+// candidates for every receiver. Both &str and &T can match a string slice.
+fn impl_tag(sigs: &Sigs, ty: &Type) -> u32 {
+    let named = |name: &str| match sigs.lookup(name.strip_prefix("::").unwrap_or(name)) {
+        Some((id, Sig::Struct(_))) => id.0 | STD,
+        _ => 0,
+    };
+    let kind = match ty {
+        Type::Prim(p) => return *p as u32 + 1,
+        Type::Named(n) => return named(n),
+        Type::Of(o) => return named(&o.name),
+        Type::Vec(_) => Kind::Vec, Type::Array(_) => Kind::Array, Type::Slice(_) => Kind::Slice,
+        Type::Ref(..) => Kind::Ref, Type::RefMut(..) => Kind::RefMut, Type::String => Kind::String,
+        Type::Str => Kind::Str, Type::Option(_) => Kind::Option, Type::Result(_) => Kind::Result,
+        Type::Fault(_) => Kind::Fault, Type::Tuple(_) => Kind::Tuple,
+        _ => return 0,
+    };
+    256 + kind as u32
+}
 
 fn sym_is_global(s: SymId) -> bool { is_std(s) || s.0 < crate::LIBRARY }
 
@@ -675,31 +707,36 @@ fn generate_from(std_files: &[(&'static str, &str)], lib_src: &'static str, sort
 
     let mut impl_pairs: Vec<(u32, Vec<SymId>)> = im.of.into_iter().map(|(k, v)| (k.0, v)).collect();
     impl_pairs.sort_by_key(|x| x.0);
-    let (mut impls_of_idx, mut impl_syms) = (Vec::with_capacity(impl_pairs.len()), vec![]);
+    // Form the lists here, in declaration order. Looking up one receiver in a
+    // running compiler must not visit the impls of every other library type.
+    let mut groups = vec![];
+    let mut impl_syms = vec![];
     for (k, v) in impl_pairs {
-        impls_of_idx.push((k, impl_syms.len() as u32, v.len() as u32));
-        for sym in v {
-            // Exclude unrelated concrete receivers before decoding signatures.
-            // Keep aliases, type parameters and blanket implementations in play.
-            let this = match st.sigs.own_at((sym.0 - STD) as usize) {
-                Some(Sig::Impl(i)) => match &i.around.this {
-                    Type::Prim(p) => {
-                        // Zero is a wildcard. Concrete library symbols start at STD.
-                        impl_syms.push([sym.0, *p as u32 + 1]);
-                        continue;
-                    }
-                    Type::Named(n) => Some(&**n),
-                    Type::Of(o) => Some(&*o.name),
-                    _ => None,
-                },
-                _ => None,
-            };
-            let of = match this.and_then(|n| st.sigs.lookup(n.strip_prefix("::").unwrap_or(n))) {
-                Some((id, Sig::Struct(_))) => id.0 | STD,
+        let tagged: Vec<_> = v.iter().map(|&sym| {
+            let tag = match st.sigs.own_at((sym.0 - STD) as usize) {
+                Some(Sig::Impl(i)) => impl_tag(&st.sigs, &i.around.this),
                 _ => 0,
             };
-            impl_syms.push([sym.0, of]);
+            (sym, tag)
+        }).collect();
+        let mut keys: Vec<_> = tagged.iter().map(|&(_, tag)| tag).collect();
+        keys.push(u32::MAX);
+        keys.sort_unstable();
+        keys.dedup();
+        for key in keys {
+            let start = impl_syms.len();
+            for &(sym, tag) in &tagged {
+                if key == u32::MAX || tag == 0 || key == tag { impl_syms.push(sym); }
+            }
+            groups.push([k, key, start as u32, (impl_syms.len() - start) as u32]);
         }
+    }
+    let mut impls_of_idx = vec![[0u32; 4]; (groups.len() * 2).next_power_of_two()];
+    let mask = impls_of_idx.len() - 1;
+    for group in groups {
+        let mut i = impl_hash(group[0], group[1]) & mask;
+        while impls_of_idx[i][0] != 0 { i = (i + 1) & mask; }
+        impls_of_idx[i] = group;
     }
 
     let mut method_pairs: Vec<(Box<str>, Vec<SymId>)> = im.methods.into_iter().collect();
@@ -820,7 +857,7 @@ mod tests {
         let fnsig = FnSig { params: vec![Type::Param(0)], ret: Type::Prim(Prim::Bool), has_self: true, generics: Some(gen_.clone()), body: Some(Arc::new(Body { text: "fn f() {}".into(), col: 2 })), fixed: Some(Arc::new(Fixed { text: "const fn f() {}".into(), constant: true })) };
         for sig in [
             Sig::Fn(fnsig.clone()),
-            Sig::Struct(StructSig { fields: vec![FieldSig { name: "x".into(), ty: Type::Prim(Prim::I32), public: true }], variants: Some(vec![VariantSig { name: "A".into(), form: Form::Plain, fields: vec![], number: Some(ConstValue::Bits(1)), usual: true }]), form: Form::Named, derives: 5, numbers: Prim::U8, generics: Some(gen_.clone()) }),
+            Sig::Struct(StructSig { fields: vec![FieldSig { name: "x".into(), ty: Type::Prim(Prim::I32), public: true }], variants: Some(vec![VariantSig { name: "A".into(), form: Form::Plain, fields: vec![], number: Some(ConstValue::Bits(1)), usual: true }]), form: Form::Named, derives: 5, numbers: Prim::U8, generics: Some(gen_.clone()), clone_at: (1, 10) }),
             Sig::Const(ConstSig { ty: Type::Prim(Prim::Usize), value: ConstValue::Bits(7), place: true }),
             Sig::Trait(TraitSig { around: around.clone(), supers: vec![tr.clone()], assoc: vec![AssocSig { name: "Item".into(), bounds: vec![tr.clone()], loose: true, lives: vec![1] }], methods: vec![MethodSig { name: "next".into(), sig: fnsig, default: true }] }),
             Sig::Impl(ImplSig { around, of: tr, assoc: vec![("Item".into(), Type::Prim(Prim::I32))], methods: vec!["next".into()] }),
@@ -839,8 +876,8 @@ mod tests {
             Inst::Const { ty: Ty::I64, bits: 99 }, Inst::Checked, Inst::Get(Local(1)), Inst::Set(Local(1), v),
             Inst::Bin { op: BinOp::Add, ty: Ty::I32, a: v, b: v, trap: true, pos }, Inst::Cmp { op: CmpOp::Lt, ty: Ty::U64, a: v, b: v },
             Inst::Not { ty: Ty::Bool, a: v }, Inst::Neg { ty: Ty::I32, a: v, trap: false, pos }, Inst::Cast { from: Ty::I32, to: Ty::F64, a: v },
-            Inst::Float { op: FloatOp::Sqrt, ty: Ty::F64, a: v }, Inst::Call { callee: SymId(5), args: vec![v], ret: Ty::Unit }, Inst::FnAddr(SymId(6)),
-            Inst::CallAt { args: vec![v], ret: Ty::I32 }, Inst::CallC { f: CFn::Stdin, args: vec![] }, Inst::SlotAddr(SlotId(0)),
+            Inst::Float { op: FloatOp::Sqrt, ty: Ty::F64, a: v }, Inst::Call { caller: Pos::default(), callee: SymId(5), args: vec![v].into(), ret: Ty::Unit }, Inst::FnAddr(SymId(6)),
+            Inst::CallAt { args: vec![v].into(), ret: Ty::I32 }, Inst::CallC { f: CFn::Stdin, args: vec![] }, Inst::SlotAddr(SlotId(0)),
             Inst::StrAddr(0), Inst::TableAddr(0), Inst::Load { ty: Ty::U8, addr: v, off: -16 }, Inst::Store { ty: Ty::Usize, addr: v, off: 8, a: v },
             Inst::Copy { to: v, from: v, size: 16, align: 8 }, Inst::Bounds { index: v, len: v, pos }, Inst::PrintStr(0),
             Inst::PrintVal { ty: Ty::I32, a: v }, Inst::PrintFixed { a: v, digits: 2 }, Inst::PrintBytes { addr: v, len: v },
@@ -849,7 +886,7 @@ mod tests {
         let terms = [Term::Jump(BlockId(1)), Term::Branch { cond: v, then: BlockId(2), els: BlockId(3) }, Term::Return(Some(v)), Term::Panic { msg: 0, pos }, Term::Unreachable];
         roundtrip(&Lowered {
             ir: IrFn {
-                sym: SymId(7), locals: vec![Ty::Usize, Ty::I32], param_count: 1, ret: Ty::I32, insts,
+                raw_access: false, sym: SymId(7), locals: vec![Ty::Usize, Ty::I32], param_count: 1, ret: Ty::I32, insts,
                 blocks: terms.into_iter().enumerate().map(|(i, term)| Block { start: 0, end: 0, term, loop_depth: i as u32 }).collect(),
                 slots: vec![Slot { size: 32, align: 8 }], promises: vec![Promise { param: 0, size: 8, unique: true, out: false }],
                 strs: vec!["hello".into()], tables: vec![Arc::new(Table { writable: vec![], bytes: vec![1, 2, 3, 4], links: vec![0], funcs: vec![(8, SymId(2))] })],
@@ -885,7 +922,18 @@ mod tests {
                 assert_eq!(*pre.plan(i).expect("plan"), user_sigs.template_live(sym).unwrap().unwrap(), "plan {name}");
             }
         }
-        for (&t, live) in &im.of { assert_eq!(pre.impls_of(t, None).collect::<Vec<_>>(), *live); }
+        for (&t, live) in &im.of {
+            assert_eq!(pre.impls_of(t, None).collect::<Vec<_>>(), *live);
+            let owners: Vec<_> = live.iter().map(|sym| {
+                let Some(Sig::Impl(i)) = pre.sig((sym.0 - STD) as usize) else { panic!("bad impl") };
+                impl_tag(&st.sigs, &i.around.this)
+            }).collect();
+            for &owner in owners.iter().chain([&0, &(STD - 1)]) {
+                let expected: Vec<_> = live.iter().zip(&owners)
+                    .filter_map(|(&sym, &tag)| (tag == 0 || tag == owner).then_some(sym)).collect();
+                assert_eq!(pre.impls_of(t, Some(SymId(owner))).collect::<Vec<_>>(), expected);
+            }
+        }
         for (m, live) in &im.methods { assert_eq!(pre.traits_with(m).collect::<Vec<_>>(), *live); }
 
         let lib = crate::library::library_live();

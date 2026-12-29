@@ -26,3 +26,30 @@ impl<T> RawMut<T> {
 pub const fn null<T>() -> RawConst<T> { RawConst { at: 0, marker: PhantomData } }
 pub const fn null_mut<T>() -> RawMut<T> { RawMut { at: 0, marker: PhantomData } }
 fn pointer_at<T>(at: usize) -> RawMut<T> { RawMut { at, marker: PhantomData } }
+
+impl<T> PartialOrd for RawConst<T> { fn partial_cmp(&self, other: &Self) -> Option<Ordering> { self.at.partial_cmp(&other.at) } }
+impl<T> Ord for RawConst<T> { fn cmp(&self, other: &Self) -> Ordering { self.at.cmp(&other.at) } }
+impl<T> Hash for RawConst<T> { fn hash<H: Hasher>(&self, state: &mut H) { self.at.hash(state) } }
+impl<T> Debug for RawConst<T> { fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { fmt_pointer(self.at, f) } }
+
+impl<T> PartialOrd for RawMut<T> { fn partial_cmp(&self, other: &Self) -> Option<Ordering> { self.at.partial_cmp(&other.at) } }
+impl<T> Ord for RawMut<T> { fn cmp(&self, other: &Self) -> Ordering { self.at.cmp(&other.at) } }
+impl<T> Hash for RawMut<T> { fn hash<H: Hasher>(&self, state: &mut H) { self.at.hash(state) } }
+impl<T> Debug for RawMut<T> { fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { fmt_pointer(self.at, f) } }
+// As rustc: `#` fills with zeros, up to all digits that there can be if no width says more.
+fn fmt_pointer(at: usize, f: &mut Formatter<'_>) -> FmtResult {
+    let (flags, wide) = (f.flags, f.wide);
+    if flags & 4 != 0 {
+        f.flags |= 2;
+        if flags & 8 == 0 { f.flags |= 8; f.wide = 18; }
+    }
+    f.flags |= 4;
+    let mut digits = String::new();
+    lib::put_radix(address(&mut digits), at as u64, 4, 97, false);
+    let r = f.pad_integral(true, "0x", &digits);
+    f.flags = flags;
+    f.wide = wide;
+    r
+}
+impl<T> Default for RawConst<T> { fn default() -> Self { null() } }
+impl<T> Default for RawMut<T> { fn default() -> Self { null_mut() } }

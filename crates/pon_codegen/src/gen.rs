@@ -257,11 +257,15 @@ struct Gen {
     code: Vec<u32>,
     head: Vec<u32>,
     relocs: Vec<Reloc>,
+    callers: Vec<Caller>,
     strs: Vec<Vec<u8>>,
     fixes: Vec<Fix>,
     stubs: Vec<Stub>,
     pads: Vec<(u32, u32)>,
     trap_pads: Vec<(usize, u32)>,
+    /// Where the code of the last IR block begins, and its first stub: a repeated
+    /// loop condition is not part of the block it is repeated in.
+    begin: (u32, usize),
     resumes: Vec<u32>,
     /// Index and length of failed `Inst::Bounds`.
     bounds: Vec<(Operand, Operand)>,
@@ -1170,6 +1174,7 @@ impl Gen {
     fn emit(&mut self, f: &IrFn) {
         self.code.clear();
         self.relocs.clear();
+        self.callers.clear();
         self.strs.clear();
         self.fixes.clear();
         self.stubs.clear();
@@ -1314,7 +1319,6 @@ impl Gen {
     }
 
     fn block(&mut self, f: &IrFn, b: usize, next: u32) {
-        let first_stub = self.stubs.len();
         self.blocks[b].label = self.here();
         self.body(f, b);
         let mut from = b;
@@ -1343,7 +1347,7 @@ impl Gen {
             Term::Jump(_) => unreachable!(),
             Term::Branch { cond, then, els } if matches!(f.insts[cond.0 as usize], Inst::CallC { f: CFn::Landing, .. }) => {
                 let pad = self.blocks[then.0 as usize].fwd;
-                let start = self.blocks[b].label;
+                let (start, first_stub) = self.begin;
                 for (pc, _) in Platform::host().unwind_sites(&self.code[start as usize..], 0) {
                     self.pads.push((start + pc / 4, pad));
                 }
@@ -1456,6 +1460,7 @@ impl Gen {
     /// Emits the instructions of a block, without its terminator.
     fn body(&mut self, f: &IrFn, b: usize) {
         let blk = &f.blocks[b];
+        self.begin = (self.here(), self.stubs.len());
         self.end = blk.end;
         self.returned = if let Term::Return(Some(v)) = blk.term { v.0 } else { NONE };
         self.branched_on = if let Term::Branch { cond, .. } = blk.term { cond.0 } else { NONE };
@@ -1478,7 +1483,15 @@ impl Gen {
                 Inst::Not { ty, a } => self.not(f, i, ty, a),
                 Inst::Neg { ty, a, trap, pos } => self.neg(f, i, ty, a, trap, pos),
                 Inst::Cast { from, to, a } => self.cast(f, i, from, to, a),
-                Inst::Call { callee, ref args, ret } => self.call(i, Target::Func(callee), args, ret),
+                Inst::Call { callee, ref args, ret, caller } => {
+                    self.save_flags();
+                    self.arguments(0, args);
+                    self.branch_link(Target::Func(callee));
+                    if caller != Pos::default() && caller != Pos::LIBRARY {
+                        self.callers.push(Caller { at: self.here() * 4, func: f.sym, pos: caller });
+                    }
+                    self.returned(i, ret);
+                }
                 Inst::CallAt { ref args, ret } => {
                     self.save_flags();
                     self.arguments(0, args);
@@ -1522,8 +1535,7 @@ impl Gen {
                 Inst::PanicBytes { addr, len, pos } => {
                     self.save_flags();
                     self.arguments(4, &[addr, len]);
-                    mov_imm(&mut self.code, 1, pos.line as u64);
-                    mov_imm(&mut self.code, 2, pos.col as u64);
+                    self.position(pos);
                     self.load_target(3, Target::FnLine);
                     self.branch_link(Target::Runtime(Runtime::PanicBytes));
                 }
@@ -3009,17 +3021,30 @@ impl Gen {
 
     /// Loads the location and joins the shared tail; the other registers of
     /// the panic routine are already set.
+    fn position(&mut self, pos: Pos) {
+        if pos == Pos::CALLER {
+            if self.unwinds || !self.calls.is_empty() {
+                self.push(ldr_x(12, FP, 1));
+                self.push(ldr_x(8, FP, 0));
+            } else {
+                self.push(mov(12, LR));
+                self.push(mov(8, FP));
+            }
+            self.branch_link(Target::Runtime(Runtime::FindCaller));
+        } else {
+            mov_imm(&mut self.code, 1, pos.line as u64);
+            mov_imm(&mut self.code, 2, pos.col as u64);
+        }
+    }
     fn panic_at(&mut self, pos: Pos) {
-        mov_imm(&mut self.code, 1, pos.line as u64);
-        mov_imm(&mut self.code, 2, pos.col as u64);
+        self.position(pos);
         self.panics.push(self.here());
         self.push(B);
     }
 
     fn trap_site(&mut self, k: usize, pos: Pos, routine: Runtime) {
         if let Ok(i) = self.trap_pads.binary_search_by_key(&k, |p| p.0) {
-            mov_imm(&mut self.code, 1, pos.line as u64);
-            mov_imm(&mut self.code, 2, pos.col as u64);
+            self.position(pos);
             self.load_target(3, Target::FnLine);
             self.branch_link(Target::Runtime(routine));
             self.pads.push((self.here(), self.trap_pads[i].1));
@@ -3187,7 +3212,7 @@ impl Gen {
         let shift = head.len() as u32;
         self.head = head;
         Some(CompiledFn {
-            callers: vec![], unwind,
+            callers: self.callers.iter().map(|c| Caller { at: c.at + 4 * shift, ..*c }).collect(), unwind,
             code: Code::Arm64(code),
             relocs: self.relocs.iter().map(|r| Reloc { at: r.at + shift, ..*r }).collect(),
             strs: std::mem::take(&mut self.strs),

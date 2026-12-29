@@ -31,6 +31,7 @@ pub struct Lent {
 struct Thing { size: u64, frozen: bool, fresh: bool, out: bool }
 
 pub struct Slots {
+    raw_access: bool,
     /// For each value the object it points into, or NONE. Slots come first.
     pub of: Vec<u32>,
     pub private: Vec<bool>,
@@ -54,7 +55,7 @@ impl Slots {
     /// Only slots, which are private if nothing but this function's own loads,
     /// stores and copies uses their addresses.
     pub fn new(f: &Func) -> Slots {
-        let mut s = Slots { of: vec![NONE; f.nodes.len()], private: vec![true; f.slots.len()], things: vec![], slots: f.slots.len(), params: vec![] };
+        let mut s = Slots { raw_access: f.raw_access, of: vec![NONE; f.nodes.len()], private: vec![true; f.slots.len()], things: vec![], slots: f.slots.len(), params: vec![] };
         if f.slots.is_empty() { return s }
         s.follow(f, |s, op| match op {
             Op::Load { .. } | Op::Copy { .. } | Op::PrintBytes { .. } => {}
@@ -66,7 +67,7 @@ impl Slots {
     }
     /// All objects.
     pub fn all(f: &Func, lent: &[Lent]) -> Slots {
-        let mut s = Slots { of: vec![NONE; f.nodes.len()], private: vec![true; f.slots.len()], things: vec![], slots: f.slots.len(), params: f.blocks[0].params.clone() };
+        let mut s = Slots { raw_access: f.raw_access, of: vec![NONE; f.nodes.len()], private: vec![true; f.slots.len()], things: vec![], slots: f.slots.len(), params: f.blocks[0].params.clone() };
         let mut thing = |v: Value, t: Thing| { s.of[v.0 as usize] = s.private.len() as u32; s.private.push(true); s.things.push(t) };
         for p in &f.promises { if let Some(&v) = f.blocks[0].params.get(p.param as usize) { thing(v, Thing { size: p.size as u64, frozen: !p.unique, fresh: false, out: p.out }) } }
         for &v in f.blocks.iter().flat_map(|b| &b.nodes) {
@@ -76,7 +77,7 @@ impl Slots {
         s.follow(f, |s, op| match op {
             Op::Load { .. } | Op::Copy { .. } | Op::PrintBytes { .. } | Op::PanicBytes { .. } | Op::Cmp { .. } | Op::CallC { .. } | Op::Format { .. } | Op::FormatFixed { .. } => {}
             Op::Store { a, .. } => s.escape(a),
-            Op::Call { callee, args } => {
+            Op::Call { callee, args, .. } => {
                 let kept = lent.iter().find(|l| l.sym == callee).map_or(!0, |l| l.kept);
                 for (i, &a) in f.args(args).iter().enumerate() { if kept >> i & 1 != 0 { s.escape(a) } }
             }
@@ -134,7 +135,7 @@ pub struct Place {
     pub span: Option<(i64, i64)>,
     /// Certainly in the object that the base is, not next to it.
     pub inside: bool,
-    /// For a load or store: is it of a Usize? The contract says that a load
+    /// For a load or store: is it of a Usize? Apart from raw accesses a load
     /// finds what was written with the same type, so other stores do not matter
     /// to it. This is used only to keep apart addresses and lengths from all else.
     word: Option<bool>,
@@ -317,7 +318,7 @@ impl Write {
     pub fn hits(&self, p: &Place, s: &Slots) -> bool {
         if s.frozen(p) { return false }
         match *self {
-            Write::At(w) if w.word.is_some() && p.word.is_some() && w.word != p.word => false,
+            Write::At(w) if !s.raw_access && w.word.is_some() && p.word.is_some() && w.word != p.word => false,
             Write::At(w) => overlap(&w, p, s),
             Write::Object(id) => s.base(id) == p.base,
             Write::Shared => p.base != Base::Text && !s.alone(p),
@@ -355,7 +356,7 @@ pub fn touches(f: &Func, s: &Slots, lent: &[Lent], op: &Op, ty: Ty, range: impl 
             }
         }
         Op::PrintBytes { addr, len } | Op::PanicBytes { addr, len, .. } => out(Write::At(some(f, s, addr, count(len))), true, false),
-        Op::Call { callee, args } => {
+        Op::Call { callee, args, .. } => {
             out(Write::Shared, true, true);
             let fixed = lent.iter().find(|l| l.sym == callee).map_or(&[][..], |l| &l.fixed);
             for (i, &a) in f.args(args).iter().enumerate() {

@@ -100,8 +100,13 @@ Dereferencing requires an `unsafe { ... }` block. The caller must ensure the add
 live and valid for the access, and respect existing references. A read by value requires `Copy`.
 Ordinary borrowing and type checks still apply inside the block.
 
-Pointers support equality, casts to and from `usize`, `addr`, `is_null`, `cast`, `cast_const` on
-mutable pointers and `cast_mut` on constant pointers. Use `std::ptr::null` or `null_mut` for a
+A `&mut` that becomes a pointer is borrowed for a moment, as in `&mut *x`, so nothing else may
+borrow `x` at that point. A pointer itself keeps no borrow.
+
+Pointers support equality, order, `Hash`, `Default` (null), casts to and from every integer type,
+`as *const _`, `addr`, `is_null`, `cast`, `cast_const` on mutable pointers and `cast_mut` on constant pointers. A
+reference to an array can become a pointer to its first element. `{:p}` and `{:?}` print the address;
+`{:p}` also takes a reference to a sized value, a `Box` or an `Rc`. Use `std::ptr::null` or `null_mut` for a
 null pointer. Casting a pointer does not grant permission to write through it.
 
 `std::cell::UnsafeCell<T>::get` returns a mutable raw pointer through a shared reference. You

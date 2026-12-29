@@ -277,7 +277,7 @@ hold traits, iterators, the methods of `Option`, `Result`, slices and text that 
 sets, the heap, the deque, `std::env`, `std::io`, `Rc` and `RefCell`, in ordinary generic Pon, plus
 the operations on memory that `library.pon` also uses. Its names are found after those of the file;
 those outside of Rust's prelude need their `use`, or their path. What a `Cell` or `RefCell` holds lies in it,
-as in Rust, and changes behind `&`; so a function promises the optimizer nothing about a `&T` with one in it (`Types::holds_cell`). `BTreeMap` is a B-tree. `HashMap`
+as in Rust, and changes behind `&`; so a function promises the optimizer nothing about a `&T` with one in it (`Types::holds_cell`). `BTreeMap` is a B-tree, which halves the keys of a node to find one; Rust goes through them, so a `cmp` that prints or counts shows a difference (Rust promises nothing about it). `HashMap`
 keeps its entries in the order of insertion and an index beside them; the order Rust gives is not
 specified, and this one is the same on every run.
 
@@ -498,10 +498,25 @@ saved registers or stack slots. Share cold pads only for identical cleanup state
 linking that every emitted call or trap requiring cleanup has an entry, including runtime helpers.
 Calls proved unable to panic need none. Never unwind through a foreign callback boundary.
 
+A `Landing` ends its block and is for everything in it that can panic, which is one instruction.
+Lowering puts earlier instructions without a pad into a block of their own, `clean::apart` keeps the
+two from being joined, and a Landing whose block can no longer panic goes away. `IrFn::landings` and
+`verify::landings` check this after lowering and after each pass, in builds with debug assertions.
+
 Lowering tracks moves, partial initialization, temporary scopes and return places, and drops in
 Rust order. During normal destruction of a collection advance the cursor before invoking each
 destructor. If it panics, the pad destroys just the remaining elements and frees the buffer. A
 second panic during cleanup aborts. Apply the same rule to partly built arrays and vectors.
+
+What a destructor can see of a container after a panic is as in Rust. `clear`, `truncate` and `resize` set the
+length before the first element goes away. Library code that moves elements does it through a guard, a struct whose
+`Drop` leaves the container whole: `Gap` and `HashGap` (retain, dedup), `Hole` and `Mend` (heaps), `Keep` and `Rest`
+(maps in order), `Later` (queues). Such a struct is in the list of `Types::loud_in`, and its first field is never 0.
+As for every library type with a `Drop`, nothing else frees its fields. In a program without cleanup the older, shorter
+code is used: `unwinds()`, `loud::<T>()`, `careful::<T>()` and `in_place::<(I, T)>()` are known when code is made, and only
+the chosen side of such an `if` becomes code. `collect` frees what is left of the source before the results, but the
+other way round where Rust would collect into the memory of the source (`Types::collected_from`).
+`tools/panics.py` puts a panic at every step of 240 operations and compares with rustc.
 
 Platform describes frame layouts and tables keyed by return PC. Encode addresses as image-relative
 offsets in both files and memory images. The normal path needs no status test. On ARM64 capture x30

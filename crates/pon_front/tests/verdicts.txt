@@ -175,6 +175,8 @@ ok | fn f(c:bool){ /// doc\N println!("a"); }
 doc-comment | fn f(c:bool){ /// doc\N ; }
 ok | fn f(c:bool){ /// doc\N c; }
 doc-comment | fn f(c:bool){ let c = c; /// doc\N }
+doc-comment | fn f(c:bool){ /// doc\N _ = 1 + 5 }
+doc-comment | fn f(c:bool){ /// doc\N _ = 1 + 5; }
 ok | fn f(c:bool){ //! doc\N }
 doc-comment | fn f(c:bool){ let x=1; //! doc\N }
 doc-comment | fn f(c:bool){ let x = 1 + /// doc\N 2; }

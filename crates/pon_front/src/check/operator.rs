@@ -52,7 +52,7 @@ impl Checker<'_, '_, '_> {
         if !instance::is_std(s.sym) { return None }
         match self.sigs.name(s.sym) {
             "Cow" => Some(STR),
-            "Rc" | "Ref" | "RefMut" => s.args.first().map(|t| self.res(*t)),
+            "Rc" | "Ref" | "RefMut" | "PeekMut" => s.args.first().map(|t| self.res(*t)),
             _ => None,
         }
     }
@@ -66,7 +66,9 @@ impl Checker<'_, '_, '_> {
         self.c.tys[call as usize] = to;
         self.gives(call, to);
         let node = &mut self.p.nodes[id as usize];
-        (node.kind, node.a, node.b, node.c, node.flags) = (K::Deref, call, NONE, NONE, node.flags | CF);
+        // Keep the implicit borrow so a surrounding `let r = &*value`
+        // extends the lifetime of value through this generated call.
+        (node.kind, node.op, node.a, node.b, node.c, node.flags) = (K::Deref, LENT, call, base, NONE, node.flags | CF);
     }
 
     /// `a[i]`, or `a[i..j]` with a range `i`, where a trait says what that is: it becomes `*index(&a, i)`.
@@ -79,6 +81,8 @@ impl Checker<'_, '_, '_> {
         let call = self.add(self.node(id));
         self.keys.push((call, iterate::HEAD | id));
         self.becomes_call(call, sym, env, &[base, i]);
+        let b = self.node(call).b as usize;
+        self.p.extra[b - NAME + 2] = self.p.bracket(self.node(id));
         let to = self.tt.def(Kind::Ref, ret, 0);
         self.c.tys[call as usize] = to;
         self.gives(call, to);

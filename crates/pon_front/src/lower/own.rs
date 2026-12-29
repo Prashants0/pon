@@ -10,6 +10,8 @@ pub(super) enum What {
     CopyBack(Place, Place, Tv),
     Allocation(Local),
     Tail(Place, Local, Held, Tv),
+    /// The elements at a place that are complete, of which a local has the number.
+    Made(Place, Local, Tv),
     /// What a `for` has not yet taken out of a vector, of which address, capacity and
     /// length are in locals from the first on, and the next index in the second.
     Rest(u32, Local, Tv),
@@ -42,7 +44,7 @@ impl Lower<'_, '_, '_> {
             pon_ir::Cleanup::Observable { .. } => match what {
                 What::Allocation(_) | What::Buffer(_) => false,
                 What::CopyBack(..) => true, // A destructor can read the new vector header.
-                What::Value(_, t) | What::Fields(_, t) | What::Tail(_, _, _, t) | What::Rest(_, _, t) =>
+                What::Value(_, t) | What::Fields(_, t) | What::Tail(_, _, _, t) | What::Made(_, _, t) | What::Rest(_, _, t) =>
                     self.tt.observable_drop(&self.c.vars, t),
             },
         };
@@ -155,6 +157,7 @@ impl Lower<'_, '_, '_> {
                 let v = self.emit(Inst::Get(l));
                 self.emit(Inst::CallC { f: CFn::Free, args: vec![v] });
             }
+            What::Made(at, count, elem) => self.drop_elements(at, Held::Num(0), Held::Local(count), elem),
             What::Tail(at, next, end, elem) => self.drop_elements(at, Held::Local(next), end, elem),
             What::Rest(vec, next, elem) => {
                 let base = self.drops.len();
@@ -464,25 +467,46 @@ impl Lower<'_, '_, '_> {
         if self.has_own(t, Known::Clone) { let (p, t) = self.ask_trait(Known::Clone, "clone", t, &[from], None); return self.copy(p, to, t) }
         match self.tt.get(t) {
             Some(d) if d.kind == Kind::Array => {
-                let e = self.layout(d.elem);
+                let (e, d) = (self.layout(d.elem), Def { elem: self.c.vars.settle(d.elem), ..d });
                 if matches!((from, to), (Place::Locals(_), _) | (_, Place::Locals(_))) || d.len <= 4 {
-                    for i in 0..d.len { self.clone_value(Self::element(from, e, i), Self::element(to, e, i), d.elem) }
+                    let base = self.drops.len();
+                    for i in 0..d.len {
+                        self.clone_value(Self::element(from, e, i), Self::element(to, e, i), d.elem);
+                        // If a later one panics, these go away from the first on.
+                        if pon_ir::cleanup() && i + 1 < d.len && !self.cleaning {
+                            self.own_part(Self::element(to, e, i), d.elem);
+                            for o in &mut self.drops[base..] { o.exits.clear() }
+                            if self.drops.len() > base { self.drops[base..].rotate_right(1) }
+                        }
+                    }
+                    self.drops.truncate(base);
                 } else {
                     self.each(Held::Num(0), Held::Num(d.len), |l, i| {
-                        let (from, to) = (l.at_index(from, i, e), l.at_index(to, i, e));
-                        l.clone_value(from, to, d.elem);
+                        let (source, copy) = (l.at_index(from, i, e), l.at_index(to, i, e));
+                        l.making(What::Made(to, i, d.elem), |l| l.clone_value(source, copy, d.elem));
                     });
                 }
             }
             Some(d) if d.kind.is_compound() => self.clone_fields(from, to, t),
             Some(d) => { let v = self.view_at(from, t); self.clone_list(v, to, d.elem) }
-            None if matches!((from, to), (Place::Locals(_), _) | (_, Place::Locals(_))) => self.clone_fields(from, to, t),
+            None if matches!((from, to), (Place::Locals(_), _) | (_, Place::Locals(_)))
+                && !self.derived_custom_clone(t) => self.clone_fields(from, to, t),
             None => {
+                let from = self.in_memory(from, t);
+                let out = if matches!(to, Place::Locals(_)) { self.new_slot(t) } else { to };
                 let callee = self.helper_of(t, Helper::Clone);
-                let args = vec![self.address(to), self.address(from)];
+                let args = vec![self.address(out), self.address(from)];
                 self.run(callee, args, Ty::Unit);
+                if out != to { self.copy(out, to, t) }
             }
         }
+    }
+    /// Does `t` derive `Clone` over a field with a custom `Clone` impl (such as `RefCell`)?
+    fn derived_custom_clone(&self, t: Tv) -> bool {
+        !self.sigs.check_only
+            && self.tt.custom(&self.c.vars, t, Known::Clone)
+            && self.tt.as_struct(t).is_some_and(|s| !is_std(s.sym)
+                && matches!(self.sigs.signature(s.sym), Some(Sig::Struct(d)) if d.clone_at.1 > 0))
     }
     /// Is `clone` of it nothing but a copy?
     pub(super) fn copies(&self, t: Tv) -> bool { !self.tt.owns(&self.c.vars, t) && !self.tt.custom(&self.c.vars, t, Known::Clone) }
@@ -491,10 +515,13 @@ impl Lower<'_, '_, '_> {
         let whole = self.shape(t).tag != Ty::Unit;
         if whole { self.copy(from, to, t) } else { let shape = self.shape(t); self.set_mark(to, &shape, 1) }
         self.for_ways(from, t, |l, ty| !l.copies(ty), |l, (first, count)| {
+            let base = l.drops.len();
             for i in first..first + count {
                 let ((from, f), (to, _)) = (l.field(from, t, i), l.field(to, t, i));
                 if !whole || !l.copies(f) { l.clone_value(from, to, f) }
+                if pon_ir::cleanup() && !l.cleaning && i + 1 < first + count { let f = l.c.vars.settle(f); l.own_part(to, f) }
             }
+            l.drops.truncate(base);
         });
     }
     /// Make a vector or String at `to`, which outlasts this block, of copies of a list.
@@ -521,10 +548,22 @@ impl Lower<'_, '_, '_> {
         let new = Place::Ptr(self.new_local(Ty::Usize), 0);
         let at = self.word(to, 0);
         if let Place::Ptr(l, _) = new { self.emit(Inst::Set(l, at)); }
+        let base = self.drops.len();
+        if pon_ir::cleanup() && !self.cleaning { self.own_what(What::Buffer(to)) }
+        let prev_clone = self.clone_pos.take();
         self.each(Held::Num(0), self.held(v.len), |l, i| {
             let (from, to) = (l.at_index(v.at, i, e), l.at_index(new, i, e));
-            l.clone_value(from, to, elem);
+            l.making(What::Made(new, i, elem), |l| l.clone_value(from, to, elem));
         });
+        self.drops.truncate(base);
+        self.clone_pos = prev_clone;
+    }
+    /// Do something, and if it panics, free this.
+    pub(super) fn making(&mut self, what: What, make: impl FnOnce(&mut Self)) {
+        let base = self.drops.len();
+        if pon_ir::cleanup() && !self.cleaning { self.own_what(what) }
+        make(self);
+        self.drops.truncate(base);
     }
     /// The words of a vector with memory for as many elements as it has.
     pub(super) fn set_words(&mut self, to: Place, at: Value, len: Value, e: Layout) {

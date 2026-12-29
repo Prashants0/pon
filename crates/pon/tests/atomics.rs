@@ -202,3 +202,110 @@ fn main() {
 }
 "#, 0);
 }
+
+#[test]
+fn pointer_words() {
+    compare("pointer-words", r#"
+fn pun_load(p: *mut u64, q: *mut usize) -> (u64, u64) {
+    let a = unsafe { *p };
+    unsafe { *q = 0x123456789abcdef0; }
+    let b = unsafe { *p };
+    (a, b)
+}
+fn pun_loop(p: *mut u64, q: *mut usize, n: usize) -> u64 {
+    let mut sum = 0u64;
+    for i in 0..n {
+        unsafe { *q = i + 1; }
+        sum += unsafe { *p };
+    }
+    sum
+}
+fn main() {
+    let mut x: u64 = 1;
+    let p: *mut u64 = &mut x;
+    let q: *mut usize = p.cast();
+    let (a, b) = pun_load(p, q);
+    println!("{a} {b:x} {x:x}");
+    let mut y: u64 = 0;
+    let py: *mut u64 = &mut y;
+    let qy: *mut usize = py.cast();
+    println!("{} {}", pun_loop(py, qy, 5), y);
+}
+"#, 0);
+}
+
+#[test]
+fn pointer_address() {
+    compare("pointer-address", r#"
+fn read_ptr(p: *const i32) -> i32 { unsafe { *p } }
+fn bump_ptr(p: *mut i32) { unsafe { *p += 1; } }
+struct S;
+impl S { fn take(&self, p: *const i32) -> i32 { unsafe { *p } } }
+
+fn main() {
+    let x = 5;
+    let mut y = 10;
+    bump_ptr(&mut y);
+    println!("{} {} {}", read_ptr(&x), y, S.take(&x));
+}
+"#, 0);
+}
+
+#[test]
+fn pointer_reborrow() {
+    compare("pointer-reborrow", r#"
+fn f(x: &mut i32) -> (i32, i32, i32) {
+    let p: *mut i32 = x;
+    let q: *const i32 = x;
+    let a = *x;
+    unsafe { *p = 50; }
+    let b = *x;
+    *x = 70;
+    let c = unsafe { *q };
+    (a, b, c)
+}
+fn main() {
+    let mut n = 10;
+    let (a, b, c) = f(&mut n);
+    println!("{a} {b} {c} {n}");
+}
+"#, 0);
+}
+
+#[test]
+fn pointer_boundaries() {
+    compare("pointer-boundaries", r#"
+use std::cell::Cell;
+use std::sync::atomic::{AtomicU64,AtomicUsize,Ordering::*};
+fn assign(p: *mut usize, a: usize) { unsafe { *p = a; } }
+fn read<T:Copy>(p: *const T) -> T { unsafe { *p } }
+fn through_call(p: *mut u64, q:*mut usize, set: fn(*mut usize,usize)) {
+    let a = read(p);
+    set(q, 29);
+    let b = read(p);
+    println!("{} {}", a,b);
+}
+fn through_cells(a:&Cell<u64>, b:&Cell<usize>) {
+    let first = a.get();
+    b.set(51);
+    println!("{} {}",first, a.get());
+}
+fn through_atomics(a:&AtomicU64,b:&AtomicUsize) {
+    let first=a.load(Relaxed);
+    b.store(71,Relaxed);
+    println!("{} {}",first,a.load(Relaxed));
+}
+fn main() {
+    let mut x=1u64;
+    let p:*mut u64=&mut x;
+    let q:*mut usize=p.cast();
+    let get=|| unsafe { *p };
+    let a=get();
+    assign(q,13);
+    println!("{} {}",a,get());
+    through_call(p,q,assign);
+    unsafe { through_cells(&*p.cast::<Cell<u64>>(), &*q.cast::<Cell<usize>>()); }
+    unsafe { through_atomics(&*p.cast::<AtomicU64>(), &*q.cast::<AtomicUsize>()); }
+}
+"#, 0);
+}

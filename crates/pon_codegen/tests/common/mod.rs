@@ -41,7 +41,7 @@ impl Builder {
     pub fn new(sym: u32, params: &[Ty], ret: Ty) -> Builder {
         let mut b = Builder {
             f: IrFn {
-                sym: SymId(sym),
+                raw_access: false, sym: SymId(sym),
                 locals: params.to_vec(),
                 param_count: params.len() as u32,
                 ret,
@@ -114,13 +114,13 @@ impl Builder {
         self.push(Inst::Cmp { op, ty, a, b })
     }
     pub fn call(&mut self, callee: u32, args: Vec<Value>, ret: Ty) -> Value {
-        self.push(Inst::Call { callee: SymId(callee), args, ret })
+        self.push(Inst::Call { caller: Default::default(), callee: SymId(callee), args: args.into(), ret })
     }
     /// The same through the address of the function, `off` bytes further, which is 0.
     pub fn call_at(&mut self, callee: u32, mut args: Vec<Value>, ret: Ty, off: Option<Value>) -> Value {
         let at = self.push(Inst::FnAddr(SymId(callee)));
         args.push(match off { Some(off) => self.bin(BinOp::Add, Ty::Usize, at, off, false), None => at });
-        self.push(Inst::CallAt { args, ret })
+        self.push(Inst::CallAt { args: args.into(), ret })
     }
     pub fn ret(&mut self, v: Value) { self.end(Term::Return(Some(v))); }
     pub fn branch(&mut self, cond: Value, then: BlockId, els: BlockId) { self.end(Term::Branch { cond, then, els }); }
@@ -158,8 +158,8 @@ impl Builder {
                     Inst::Not { ty, a } => Inst::Not { ty, a: v(a) },
                     Inst::Neg { ty, a, trap, pos } => Inst::Neg { ty, a: v(a), trap, pos },
                     Inst::Cast { from, to, a } => Inst::Cast { from, to, a: v(a) },
-                    Inst::Call { callee, args, ret } => {
-                        Inst::Call { callee, args: args.into_iter().map(v).collect(), ret }
+                    Inst::Call { callee, args, ret, caller } => {
+                        Inst::Call { caller, callee, args: args.into_iter().map(v).collect(), ret }
                     }
                     Inst::CallAt { args, ret } => Inst::CallAt { args: args.into_iter().map(v).collect(), ret },
                     Inst::Atomic { op, ty, args } => Inst::Atomic { op, ty, args: args.into_iter().map(v).collect() },

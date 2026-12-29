@@ -50,8 +50,19 @@ impl<'s> Flow<'_, '_, 's> {
         for (t, l) in g.lasting.iter().filter(|l| !matches!(l.0, Type::Opaque(_))) {
             let (mut run, l) = (vec![], self.life(*l, n.named));
             self.annotate(t, ERR, Names { sound: false, ..n }, &mut run);
+            if !run.is_empty() { let t = if let Type::Param(i) = t { n.env.get(*i as usize).copied().unwrap_or(ERR) } else { self.in_place(t, n) }; run = self.kept_in(t, &run) }
             for r in run { self.l.flow(r, l, n.at) }
         }
+    }
+    /// What must last as long as a type does, of its regions: all but what a closure or function takes and gives.
+    pub(super) fn kept_in(&mut self, t: Tv, run: &[u32]) -> Vec<u32> {
+        // Where the type is not known, all of it counts.
+        if self.slots(t) != run.len() { return run.to_vec() }
+        let mut out = vec![];
+        let outer = std::mem::replace(&mut self.only_kept, true);
+        self.each_slot(t, &mut 0, Way::Along, &mut |_, i, _| out.extend(run.get(i)));
+        self.only_kept = outer;
+        out
     }
     /// What the traits in the header say of how long something lasts, as `trait A: 'static` and `type B: 'static` do.
     pub(super) fn promised(&mut self) {
@@ -140,13 +151,13 @@ impl<'s> Flow<'_, '_, 's> {
         }
         self.diags.is_empty() && self.l.all_allowed()
     }
-    /// See `lasts`.
-    pub(super) fn fields_last(&mut self, s: &crate::StructSig, g: &Generics, at: (u32, u32)) -> bool {
+    /// See `lasts` and `constant_lasts`: `this` is what the `impl` with the constant is for.
+    pub(super) fn fields_last(&mut self, parts: &[&Type], this: Option<&Type>, is_struct: bool, g: &Generics, at: (u32, u32)) -> bool {
         self.l.region(NONE);
         self.l.pool.push(ALWAYS);
-        let facts = self.facts(self.sym);
+        let facts = if is_struct { self.facts(self.sym) } else { Default::default() };
         let last = |l: &Lt| *l < FIRST;
-        if !facts.lasting.iter().any(|l| last(&l.1)) && !facts.longer.iter().any(|l| last(&l.1)) { return true }
+        if is_struct && !facts.lasting.iter().any(|l| last(&l.1)) && !facts.longer.iter().any(|l| last(&l.1)) { return true }
         if g.lives.len() + self.tt.params.len() > super::loans::MAX_LIVES {
             self.diags.push(diag("unsupported", at.0, at.1, "a type with so many lifetimes and types is not supported".into()));
             return false;
@@ -165,8 +176,11 @@ impl<'s> Flow<'_, '_, 's> {
             self.annotate(t, ERR, Names { sound: false, ..n }, &mut run);
             for r in run { self.l.flow(r, l, at) }
         }
+        if let Some(this) = this { self.annotate(this, ERR, n, &mut vec![]) }
         self.l.allow();
-        for f in s.fields.iter().chain(s.variants.iter().flatten().flat_map(|v| &v.fields)) { self.annotate(&f.ty, ERR, n, &mut vec![]) }
+        // What is not written in a constant lasts for ever.
+        let n = if is_struct { n } else { Names { anon: Anon::Is(ALWAYS), ..n } };
+        for t in parts { self.annotate(t, ERR, n, &mut vec![]) }
         self.diags.is_empty() && self.l.all_allowed()
     }
     /// What the bounds of a function say of the types that it is called with.
@@ -183,7 +197,8 @@ impl<'s> Flow<'_, '_, 's> {
         for (t, l) in &g.lasting {
             let Type::Opaque(k) = t else { continue };
             let l = self.named(*l, n);
-            for r in self.hides[*k as usize].clone() { self.l.flow(r, l, n.at) }
+            let run = self.hides[*k as usize].clone();
+            for r in self.kept_in(self.tt.hiding[*k as usize], &run) { self.l.flow(r, l, n.at) }
         }
         for (t, run) in self.tt.hiding.clone().into_iter().zip(self.hides.clone()) { self.well_formed(t, &run, n.at) }
         for (k, list) in g.opaque.iter().enumerate() { for of in list { self.holds(&Type::Opaque(k as u8), of, Names { sound: false, ..n }, 0) } }
@@ -476,8 +491,8 @@ impl<'s> Flow<'_, '_, 's> {
     /// The type that a trait says is called `name`, and its regions, if those of the trait's arguments are `runs`.
     fn projected(&mut self, is: Trait, runs: &[Vec<u32>], name: &str, at: (u32, u32), depth: u32) -> (Tv, Vec<u32>) {
         let Ok(t) = self.tt.project(is.clone(), name) else {
-            // What is wrong with an `impl` is reported there.
-            if let Answer::Yes(Reason::Impl(sym, _)) = self.tt.ask(&is, 0) && !self.tt.sigs.fits(sym) { self.tt.blocked = true }
+            // What is wrong with an `impl` is reported there, also that the type lacks another trait which that one asks for.
+            self.tt.blocked |= match self.tt.ask(&is, 0) { Answer::Yes(Reason::Impl(sym, _)) => !self.tt.sigs.fits(sym), Answer::No => true, _ => false };
             self.unknown(at);
             return (ERR, vec![]);
         };
@@ -801,8 +816,7 @@ impl<'s> Flow<'_, '_, 's> {
             (has, want) = (has.split_off(1), want.split_off(1));
         }
         // All that is in it lasts as long as the `dyn` says. What a closure takes and gives is not in it.
-        let kept = self.tt.as_struct(x).filter(|s| s.closure.is_some() && s.args.is_empty()).map(|s| self.tt.fields_of(s).iter().map(|f| self.slots(f.ty)).sum::<usize>());
-        for r in &has[..kept.unwrap_or(has.len()).min(has.len())] { self.l.flow(*r, want[0], at) }
+        for r in self.kept_in(x, &has) { self.l.flow(r, want[0], at) }
         if self.tt.object_calls(o).is_some() {
             let (Some(has), Some(want)) = (self.signature_of(x, &has), self.signature_of(o, &want)) else { self.unknown(at); return to };
             self.agrees(has, want, true, at);

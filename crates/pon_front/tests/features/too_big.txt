@@ -12,14 +12,14 @@ unsupported | fn main() { let a: ([u64; 1 << 60], u8); }
 unsupported | fn main() { let a: Option<[u64; 1 << 60]> = None; }
 unsupported | fn main() { let a: Vec<[u64; 1 << 60]> = Vec::new(); println!("{}", a.len()); }
 rust unsupported | fn main() { let a: Box<[u64; 1 << 60]>; }
-rust unsupported | fn main() { let a: [(); usize::MAX] = [(); usize::MAX]; println!("{}", a.len()); }
+ok | fn main() { let a: [(); usize::MAX] = [(); usize::MAX]; println!("{}", a.len()); }
 unsupported | fn main() { let a: [[u64; usize::MAX]; 0] = []; println!("{}", a.len()); }
 unsupported | fn main() { let z = [1u64; !30]; println!("{}", z[3]); }
 rust unsupported | struct S<T, const N: usize> { a: [T; N] } fn f<T>(x: &S<T, { !30 }>) {} fn main() { }
 rust unsupported | struct S<T, const N: usize> { a: [T; N] } fn f(x: &S<u8, { !30 }>) {} fn main() { }
-rust unsupported | struct S<T, const N: usize> { a: [T; N] } fn f(x: &S<(), { !30 }>) {} fn main() { }
+ok | struct S<T, const N: usize> { a: [T; N] } fn f(x: &S<(), { !30 }>) {} fn main() { }
 unsupported | enum E { A([u16; !0]), B } fn main() { let e = E::B; }
-rust unsupported | fn f<const N: usize>() -> usize { let a = [(); N]; a.len() } fn main() { println!("{}", f::<{ usize::MAX }>()); }
+ok | fn f<const N: usize>() -> usize { let a = [(); N]; a.len() } fn main() { println!("{}", f::<{ usize::MAX }>()); }
 ok | fn f<const N: usize>() -> usize { N } fn main() { println!("{}", f::<{ usize::MAX }>()); }
 unsupported | const N: usize = !30; static A: [u8; N] = [0; N]; fn main() { }
 unsupported | fn main() { let a = &[0u8; usize::MAX]; }

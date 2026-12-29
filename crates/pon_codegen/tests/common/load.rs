@@ -529,7 +529,8 @@ impl Image {
     /// routine instead of the hooks.
     pub fn new(funcs: &[(SymId, CompiledFn)], real: bool) -> Image {
         let lock = LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let runtime = pon_codegen::runtime();
+        let mut runtime = pon_codegen::runtime();
+        runtime.retain(|(r, _)| !matches!(r, Runtime::FindCaller | Runtime::FindSite));
         let all: Vec<(&CompiledFn, SymId)> =
             funcs.iter().map(|(s, c)| (c, *s)).chain(runtime.iter().map(|(_, c)| (c, SymId(0)))).collect();
         let runtime_at = |r: Runtime| funcs.len() + runtime.iter().position(|x| x.0 == r).unwrap();

@@ -40,7 +40,7 @@ fn required_sites(code: &CompiledFn, mut emit: impl FnMut(u32, u32)) -> Result<(
             while calls.peek().is_some_and(|r| r.at < i as u32) { calls.next(); }
             let Some(r) = calls.next().filter(|r| r.at == i as u32) else { return Err("call without a target".into()) };
             if matches!(r.target, Target::Import(_) | Target::Runtime(Runtime::Malloc | Runtime::Realloc
-                | Runtime::Free | Runtime::Refill | Runtime::FormatF64 | Runtime::FormatInt)) { continue }
+                | Runtime::Free | Runtime::Refill | Runtime::FindCaller | Runtime::FormatF64 | Runtime::FormatInt)) { continue }
         }
         emit(pc, pad);
     }
@@ -293,7 +293,7 @@ impl<'a> Layout<'a> {
             sites[first..].sort_unstable_by_key(|s| s.pc);
             if sites[first..].windows(2).any(|w| w[0].pc == w[1].pc) { return Err("duplicate return PC".into()) }
         }
-        let end = if sites.is_empty() { unwind } else {
+        let end = if sites.is_empty() && runtime[Runtime::FindSite as usize].is_none() { unwind } else {
             unwind.next_multiple_of(4) + 8 + sites.len() * (if cleanup { 8 } else { 4 }) + positions * 8
         };
         let got = end.next_multiple_of(PAGE);
@@ -356,7 +356,7 @@ impl<'a> Layout<'a> {
             at += f.code.code.byte_len();
         }
         debug_assert_eq!((at, string), (self.stubs, self.unwind));
-        if !self.sites.is_empty() {
+        if self.end != self.unwind {
             let back = self.unwind.next_multiple_of(4);
             let mut words = buf[back..self.end].chunks_exact_mut(4);
             let mut push = |v: u32| words.next().unwrap().copy_from_slice(&v.to_le_bytes());
@@ -380,7 +380,7 @@ impl<'a> Layout<'a> {
         for (i, import) in self.imports.iter().enumerate() {
             let (at, slot) = (self.stubs + i * STUB_SIZE, self.got + i * 8);
             let offset = ((slot % 4096 / 8) as u32) << 10;
-            let stub = if matches!(*import, Import::C(CFn::Stdin | CFn::Stdout)) {
+            let stub = if matches!(*import, Import::C(CFn::Stdin | CFn::Stdout | CFn::Stderr)) {
                 [
                     patch(0x9000_0000, RelocKind::Page21, at, slot)?, // adrp x0, slot
                     0xf940_0000 | offset,                             // ldr x0, [x0, slot]

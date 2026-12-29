@@ -5,7 +5,7 @@ use pon_ir::*;
 pub struct Fun { pub f: IrFn, start: u32, line: u32 }
 impl Fun {
     pub fn new(sym: u32, params: &[Ty], ret: Ty) -> Fun {
-        Fun { f: IrFn { sym: SymId(sym), locals: params.to_vec(), param_count: params.len() as u32, ret, insts: vec![], blocks: vec![], slots: vec![], promises: vec![], strs: vec![" ".into(), "stop".into()], tables: vec![] }, start: 0, line: 0 }
+        Fun { f: IrFn { raw_access: false, sym: SymId(sym), locals: params.to_vec(), param_count: params.len() as u32, ret, insts: vec![], blocks: vec![], slots: vec![], promises: vec![], strs: vec![" ".into(), "stop".into()], tables: vec![] }, start: 0, line: 0 }
     }
     pub fn i(&mut self, i: Inst) -> Value { self.f.insts.push(i); Value(self.f.insts.len() as u32 - 1) }
     pub fn local(&mut self, ty: Ty) -> Local { self.f.locals.push(ty); Local(self.f.locals.len() as u32 - 1) }
@@ -31,7 +31,7 @@ impl Fun {
     pub fn load(&mut self, ty: Ty, addr: Value, off: i32) -> Value { self.i(Inst::Load { ty, addr, off }) }
     pub fn store(&mut self, ty: Ty, addr: Value, off: i32, a: Value) { self.i(Inst::Store { ty, addr, off, a }); }
     pub fn copy(&mut self, to: Value, from: Value, size: u32) { self.i(Inst::Copy { to, from, size, align: 8 }); }
-    pub fn call(&mut self, f: u32, args: &[Value], ret: Ty) -> Value { self.i(Inst::Call { callee: SymId(f), args: args.to_vec(), ret }) }
+    pub fn call(&mut self, f: u32, args: &[Value], ret: Ty) -> Value { self.i(Inst::Call { caller: Default::default(), callee: SymId(f), args: args.into(), ret }) }
     /// Address of element `i` after its check.
     pub fn element(&mut self, base: Value, i: Value, len: Value, size: u64) -> Value {
         let pos = self.pos();

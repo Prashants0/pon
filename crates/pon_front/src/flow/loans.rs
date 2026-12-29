@@ -203,8 +203,9 @@ impl Flow<'_, '_, '_> {
         self.l.close(&mut sets);
         if self.within.is_some() { self.check_closure() } else { self.check_outer() }
         if self.l.loans.is_empty() { return }
-        if self.events.iter().any(|e| matches!(e, Event::End(..))) { self.settle_ends() }
-        let live = self.liveness();
+        // For each block, the regions of variables that have no value at its end.
+        let empty = if self.events.iter().any(|e| matches!(e, Event::End(..))) { self.settle_ends() } else { Table::new(self.blocks.len(), 0) };
+        let live = self.liveness(&empty);
         // After each event, the loans that something has which is still used.
         let count = self.l.loans.len();
         let mut kept = Table::new(self.events.len() + 1, count);
@@ -217,6 +218,7 @@ impl Flow<'_, '_, '_> {
             holders.fill(0);
             alive.fill(0);
             for t in self.blocks[b].to { if t != NONE { for (a, l) in alive.iter_mut().zip(live.row(t as usize)) { *a |= l } } }
+            for (a, e) in alive.iter_mut().zip(empty.row(b)) { *a &= !e }
             for r in self.l.outer.iter().map(|o| o.region).chain(self.l.hidden.iter().copied()) { put(&mut alive, r, true) }
             for r in bits(&alive) { for l in bits(sets.row(r as usize)) { holders[l as usize] += 1 } }
             for (l, h) in holders.iter().enumerate() { put(&mut active, l as u32, *h > 0) }
@@ -299,17 +301,18 @@ impl Flow<'_, '_, '_> {
         for (i, k) in kept.row(e as usize).iter().enumerate() { active[i] &= k; begun[i] &= k }
     }
 
-    /// Make a use of each `End` at which the variable may still have its value.
-    fn settle_ends(&mut self) {
+    /// Make a use of each `End` at which the variable may still have its value. As in rustc, its regions matter
+    /// only where it may have one: gives those that do not at the end of each block.
+    fn settle_ends(&mut self) -> Table {
         let roots: Vec<u32> = self.events.iter().filter_map(|e| if let Event::End(_, v) = e { Some(*v) } else { None }).fold(vec![], |mut all, v| { if !all.contains(&v) { all.push(v) } all });
-        let first: Vec<u32> = roots.iter().map(|v| self.regions_of(self.held[*v as usize])[0]).collect();
+        let first: Vec<u32> = roots.iter().map(|v| self.regions_of(self.held_by(*v).0)[0]).collect();
         let step = |e: Event, s: &mut [u64]| {
             let (i, on) = match e { Event::Def(r) => (first.iter().position(|f| *f == r), true), Event::Gone(v) => (roots.iter().position(|o| *o == v), false), _ => return };
             if let Some(i) = i { put(s, i as u32, on) }
         };
         let mut has_value = Table::new(self.blocks.len(), roots.len());
         // Parameters have one from the start.
-        for (i, f) in first.iter().enumerate() { if self.l.is_outer(*f) { put(has_value.row_mut(0), i as u32, true) } }
+        for (i, f) in first.iter().enumerate() { if self.l.is_outer(*f) || !self.events.iter().any(|e| matches!(e, Event::Def(r) if r == f)) { put(has_value.row_mut(0), i as u32, true) } }
         let (mut change, mut s) = (true, vec![0u64; has_value.words]);
         while change {
             change = false;
@@ -320,21 +323,25 @@ impl Flow<'_, '_, '_> {
                 for t in b.to { if t != NONE { change |= has_value.join(t as usize, &s) } }
             }
         }
+        let mut empty = Table::new(self.blocks.len(), self.l.marks.len());
         for i in 0..self.order.len() {
             let b = self.order[i] as usize;
             s.copy_from_slice(has_value.row(b));
             for e in self.blocks[b].start..self.blocks[b].end {
                 let e = e as usize;
                 if let Event::End(r, v) = self.events[e] {
-                    let d = &self.c.decls[v as usize];
                     let still = roots.iter().position(|o| *o == v).is_some_and(|i| has(&s, i as u32));
-                    self.events[e] = if still { Event::Use(r, (d.start, d.end)) } else { Event::Gone(v) };
+                    self.events[e] = if still { Event::Use(r, self.held_by(v).1) } else { Event::Gone(v) };
                 } else { step(self.events[e], &mut s) }
             }
+            for (i, v) in roots.iter().enumerate() {
+                if !has(&s, i as u32) { for r in self.regions_of(self.held_by(*v).0) { put(empty.row_mut(b), *r, true) } }
+            }
         }
+        empty
     }
     /// For each block, the regions that may be used from its start on.
-    fn liveness(&self) -> Table {
+    fn liveness(&self, empty: &Table) -> Table {
         let regions = self.l.marks.len();
         let (mut live, mut defs) = (Table::new(self.blocks.len(), regions), Table::new(self.blocks.len(), regions));
         for &b in &self.order {
@@ -350,7 +357,7 @@ impl Flow<'_, '_, '_> {
                 for t in self.blocks[b as usize].to {
                     if t == NONE { continue }
                     for w in 0..live.words {
-                        let new = live.rows[t as usize * live.words + w] & !defs.rows[b as usize * live.words + w];
+                        let new = live.rows[t as usize * live.words + w] & !defs.rows[b as usize * live.words + w] & !empty.row(b as usize).get(w).unwrap_or(&0);
                         let old = &mut live.rows[b as usize * live.words + w];
                         change |= new & !*old != 0;
                         *old |= new;
@@ -500,6 +507,8 @@ impl Flow<'_, '_, '_> {
             let (code, at, m) = match (place, goal) {
                 // Rust gives some of those a place that lasts.
                 (None, _) if constant => ("unsupported", borrow, "in a constant, `&` of a temporary value is only supported where the reference is itself a part of the value".into()),
+                (None, _) if self.p.nodes.iter().any(|n| n.kind == K::Ref && (n.start, n.end) == borrow && (n.op & PASS_MUT == 0 || self.is_empty(n.a)) && self.lasts_anyway(whole_of(self.p, n.a), 1)) =>
+                    ("unsupported", borrow, "Rust keeps this value for ever, but Pon only does so where no statement or branch is in it; write the `&` right before the value, as in `{ f(); &2 }` instead of `&{ f(); 2 }`".into()),
                 (Some(p), Some(g)) if returned => ("returns-local-reference", g, format!("this returns a reference to `{p}`, which is gone when the function ends; return the value itself")),
                 (None, Some(g)) if returned => ("returns-local-reference", g, "this returns a reference to a temporary value, which is gone when the function ends; return the value itself".into()),
                 (Some(p), _) if next.is_none() && reached.contains(&ALWAYS) => ("borrowed-too-short", borrow, format!("`{p}` does not live long enough: it goes away at the end of the block it is declared in, but a `'static` reference to it is needed here, which lasts for ever, as a literal does")),

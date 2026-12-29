@@ -288,6 +288,8 @@ impl Flow<'_, '_, '_> {
             let (fits, other) = (self.label(), self.label());
             self.end([fits, other]);
             self.place(other);
+            // What the value needed is gone before the other branch.
+            self.kill(base);
             let inner = self.scope.len();
             self.value(n.c);
             self.unwind(inner);

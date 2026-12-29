@@ -866,8 +866,20 @@ impl Lower<'_, '_, '_> {
             }
             _ => self.same_values(n.op, a, s, b, t, false),
         };
+        // A reference that became a raw pointer is shown as what it leads to.
+        let right = self.p.nodes[n.b as usize];
+        let of = if right.kind == K::Raw && right.op == special::PTR_CAST { self.tt.get(self.c.ty(self.p.extra[right.b as usize])).filter(|d| matches!(d.kind, Kind::Ref | Kind::RefMut)) } else { None };
+        let right = match (of, b) {
+            (Some(d), Shown::Place(p)) => {
+                let at = self.load(p, Ty::Usize);
+                let l = self.new_local(Ty::Usize);
+                self.emit(Inst::Set(l, at));
+                self.shown_at(Place::Ptr(l, 0), self.c.vars.settle(d.elem), true)
+            }
+            _ => (b, t),
+        };
         self.end(Term::Branch { cond, then: ok, els: bad });
-        self.assert_sides([(a, s), (b, t)], n, ok, bad)
+        self.assert_sides([(a, s), right], n, ok, bad)
     }
     fn assert_sides(&mut self, sides: [(Shown, Tv); 2], n: Node, ok: Label, bad: Label) {
         let (equal, pos) = (n.op == CMP, self.pos(n.start));

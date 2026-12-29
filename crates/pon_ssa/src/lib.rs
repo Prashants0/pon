@@ -103,7 +103,7 @@ pub enum Op {
     Bit { op: BitOp, a: Value },
     /// Wrapping bit rotation of `a` (any integer) by `b` (`U32`).
     Rotate { left: bool, a: Value, b: Value },
-    Call { callee: SymId, args: Args },
+    Call { callee: SymId, args: Args, caller: Loc },
     CallAt { args: Args },
     CallC { f: CFn, args: Args },
     Atomic { op: pon_ir::AtomicOp, ty: Ty, args: Args },
@@ -178,6 +178,8 @@ pub struct Block {
 
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
 pub struct Func {
+    /// Set also when a raw dereference was inlined into this function.
+    pub raw_access: bool,
     pub sym: SymId,
     pub ret: Ty,
     /// May contain dead entries that no block lists.
@@ -236,6 +238,15 @@ impl Op {
             | Op::PrintStr(_) | Op::PrintVal(_) | Op::PrintFixed { .. } | Op::PrintBytes { .. }
             | Op::Format { .. } | Op::FormatFixed { .. } | Op::PanicBytes { .. } => true,
             _ => false,
+        }
+    }
+    /// Can leave the function by a panic. Without overflow checks nothing else has `trap`.
+    pub fn can_panic(&self, ty: Ty) -> bool {
+        match self {
+            Op::Bin { op: BinOp::Div | BinOp::Rem, .. } => !ty.is_float(),
+            Op::Bin { trap, .. } | Op::Neg { trap, .. } => *trap,
+            _ => matches!(self, Op::Call { .. } | Op::CallAt { .. } | Op::Bounds { .. } | Op::PanicBytes { .. }
+                | Op::PrintStr(_) | Op::PrintVal(_) | Op::PrintFixed { .. } | Op::PrintBytes { .. }),
         }
     }
     /// Can write memory that a Load may read.

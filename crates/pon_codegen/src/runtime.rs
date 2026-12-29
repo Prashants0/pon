@@ -20,7 +20,9 @@ pub fn all(report: Option<u32>) -> Vec<(Runtime, CompiledFn)> {
         (Runtime::FormatF64, format()),
         (Runtime::FormatInt, format_int()),
     ];
-    if cleanup() { all.push((Runtime::FindSite, find_site())); all.push((Runtime::Unwind, unwind())) }
+    all.push((Runtime::FindSite, find_site()));
+    all.push((Runtime::FindCaller, find_caller()));
+    if cleanup() { all.push((Runtime::Unwind, unwind())) }
     all
 }
 
@@ -119,8 +121,20 @@ fn panic_frame(a: &mut Asm) {
     if cleanup() {
         a.put(&[sub_imm(true, SP, SP, 32), stp(19, 20, SP, 48), stp(21, 22, SP, 64)]);
     }
+    // A looked-up line is absolute. A zero column denotes a library
+    // panic for which there is no user position.
+    a.put(&[subs_imm(false, ZR, 2, 0)]);
+    let library = a.skip(b_cond(EQ));
+    let absolute = a.skip(b_cond(MI));
     a.put(&[ldr_w(3, 3, 0), add_reg(false, 1, 1, 3)]);
+    a.land(absolute);
+    a.put(&[logic_imm(AND, false, 2, 2, bitmask(0x7fff_ffff, false).unwrap())]);
     a.address(3, Target::FileName);
+    let done = a.skip(B);
+    a.land(library);
+    a.put(&[movz(false, 1, 1, 0)]);
+    a.text(3, "library/pon");
+    a.land(done);
     a.put(&[str_x(3, SP, 0), str_x(1, SP, 1), str_x(2, SP, 2)]);
 }
 
@@ -176,6 +190,26 @@ fn find_site() -> CompiledFn {
         a.land(none);
     } else { a.put(&[ldr_w(14, 9, 1), ldr_w(15, 9, 2)]) }
     a.put(&[RET]);
+    a.0
+}
+
+// x12 is the saved return address and x8 its caller's frame. Advance
+// only for a recorded forwarding call. Every such call saves FP and LR.
+fn find_caller() -> CompiledFn {
+    let mut a = Asm::default();
+    a.put(&[mov(16, LR)]);
+    let again = a.here();
+    a.call(Target::Runtime(Runtime::FindSite));
+    a.put(&[adds_imm(false, ZR, 15, 1)]);
+    let found = a.skip(b_cond(NE));
+    a.put(&[ldr_x(12, 8, 1), ldr_x(8, 8, 0)]);
+    a.back(B, again);
+    a.land(found);
+    a.put(&[mov(1, 14), mov(2, 15)]);
+    let missing = a.skip(cbz(false, 2));
+    a.put(&[logic_imm(ORR, false, 2, 2, bitmask(0x8000_0000, false).unwrap())]);
+    a.land(missing);
+    a.put(&[mov(LR, 16), RET]);
     a.0
 }
 
@@ -309,13 +343,14 @@ fn print_error() -> CompiledFn {
     a.import(Import::C(CFn::Errno));
     a.put(&[ldr_w(0, 0, 0), cmp(0, 9)]);
     let closed = a.skip(b_cond(EQ));
-    a.put(&[sub_imm(true, SP, SP, 16), str_x(0, SP, 1)]);
-    a.import(Import::C(CFn::Strerror));
-    a.put(&[str_x(0, SP, 0)]);
+    // Keep the message alongside the varargs until dprintf returns.
+    a.put(&[sub_imm(true, SP, SP, 1040), str_x(0, SP, 1), add_imm(true, 1, SP, 16),
+        str_x(1, SP, 0), str_x(ZR, SP, 2), movz(true, 2, 1024, 0)]);
+    a.import(Import::C(CFn::StrerrorR));
     print(&mut a, 2, "failed printing to stdout: %s (os error %d)\n");
     if cleanup() {
         start_unwind(&mut a);
-        a.put(&[add_imm(true, SP, SP, 16), ldp_post(FP, LR, SP, 16)]);
+        a.put(&[add_imm(true, SP, SP, 1040), ldp_post(FP, LR, SP, 16)]);
         a.branch(Target::Runtime(Runtime::Unwind));
     } else { exit(&mut a) }
     a.land(closed);
