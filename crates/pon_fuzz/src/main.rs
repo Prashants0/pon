@@ -12,8 +12,11 @@ mod infer;
 mod interp;
 mod library;
 mod selftest;
+mod modules;
 mod shrink;
 mod table;
+#[path = "../../pon/src/trees.rs"]
+mod trees;
 mod util;
 
 use std::path::PathBuf;
@@ -37,6 +40,8 @@ Usage: pon_fuzz COMMAND --pon PATH [options]
                  --seed N --cases N --shrink SECONDS --no-rustc (crashes and hangs only)
   incremental  random edits: the background process against --no-daemon
                  --seed N --cases N --edits N --functions N
+  modules      random programs of many modules, compared with rustc
+                 --seed N --cases N --functions N (items per program)
   bench        build, edit and running time against clang, rustc and zig
                  --functions N --repeats N --only build,edit,run --no-zig
                  --programs nbody,sort (for the running time; all if not given)
@@ -155,6 +160,10 @@ fn real_main() -> i32 {
                 stop_after: args.num("stop-after", 10) as usize,
             };
             incremental::main(&tools(), &o)
+        }
+        "modules" => {
+            let o = fuzz::Options { seed, cases: args.num("cases", 100) as usize, jobs, functions: args.num("functions", 30) as usize, shrink_secs: 0, stop_after: args.num("stop-after", 20) as usize, verbose: false };
+            modules::main(&tools(), &o)
         }
         "selftest" => selftest::main(&work, jobs, args.text("only")),
         "fake" => {

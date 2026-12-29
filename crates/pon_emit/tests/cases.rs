@@ -73,6 +73,25 @@ fn every_binary_operation() {
         }
     }
     for op in [And, Or, Xor] { all_pairs([Ty::Bool; 2], Ty::Bool, |_, _| true, |b, x, y| b.bin(op, x, y, false)); }
+    for ty in [Ty::F32, Ty::F64] {
+        let c_bits = if ty == Ty::F32 { (-1e-30f32).to_bits() as u64 } else { (-1e-300f64).to_bits() };
+        all_pairs([ty, ty], ty, |_, _| true, |b, x, y| { let c = b.push(Op::Const(c_bits), ty); b.push(Op::Fma { a: x, b: y, c }, ty) });
+        // Force all three FMA operands to be spilled across 32 live floats so D31/D30/D29 fetch is exercised.
+        let (mut b, ps) = Builder::new(0, &[ty, ty, ty], ty);
+        let (x, y, z) = (ps[0], ps[1], ps[2]);
+        let mut live = vec![];
+        for i in 0..32u32 {
+            let bits = if ty == Ty::F32 { (i as f32 + 1.5).to_bits() as u64 } else { (i as f64 + 1.5).to_bits() };
+            let k = b.push(Op::Const(bits), ty);
+            live.push(b.bin(Add, x, k, false));
+        }
+        let mut acc = b.push(Op::Fma { a: x, b: y, c: z }, ty);
+        for v in live { acc = b.push(Op::Fma { a: acc, b: y, c: v }, ty); }
+        b.ret(acc);
+        let a_bits = if ty == Ty::F32 { 1.5f32.to_bits() as u64 } else { 1.5f64.to_bits() };
+        let b_bits = if ty == Ty::F32 { 1065353217 } else { 4607182418800017409 };
+        check(&[b.f], &[(0, vec![a_bits, b_bits, c_bits])]);
+    }
 }
 
 #[test]
@@ -512,7 +531,7 @@ fn both_tiers_together() {
         sym: SymId(0), locals: vec![Ty::I64, Ty::I32], param_count: 2, ret: Ty::U32,
         insts: vec![
             Inst::Get(pon_ir::Local(0)), Inst::Get(pon_ir::Local(1)), Inst::Cast { from: Ty::I64, to: Ty::I32, a: pon_ir::Value(0) },
-            Inst::Call { callee: SymId(1), args: vec![pon_ir::Value(1), pon_ir::Value(2)], ret: Ty::I32 },
+            Inst::Call { caller: Default::default(), callee: SymId(1), args: vec![pon_ir::Value(1), pon_ir::Value(2)].into(), ret: Ty::I32 },
             Inst::Cast { from: Ty::I32, to: Ty::U32, a: pon_ir::Value(3) },
         ],
         blocks: vec![pon_ir::Block { start: 0, end: 5, term: pon_ir::Term::Return(Some(pon_ir::Value(4))), loop_depth: 0 }],
@@ -1298,4 +1317,27 @@ fn work() -> f64 {
     unsafe extern "C" { fn clock_gettime_nsec_np(clock: u32) -> u64; }
     const THREAD_CPUTIME: u32 = 16;
     unsafe { clock_gettime_nsec_np(THREAD_CPUTIME) as f64 / 1e9 }
+}
+
+#[test]
+fn reversed_comparison_before_branch() {
+    for ty in [Ty::I32, Ty::U64, Ty::F64] {
+        for op in [CmpOp::Eq, CmpOp::Ne, CmpOp::Lt, CmpOp::Ge] {
+            let (mut b, p) = Builder::new(0, &[ty, ty], Ty::I32);
+            let lt = b.cmp(CmpOp::Lt, p[0], p[1]);
+            let n = b.cast(lt, Ty::I32);
+            let cond = b.cmp(op, p[1], p[0]);
+            let (yes, _) = b.block(&[], 0);
+            let (no, _) = b.block(&[], 0);
+            b.branch(cond, (yes, &[]), (no, &[]));
+            b.at(yes);
+            let v = b.bini(Add, n, 2, false);
+            b.ret(v);
+            b.at(no);
+            b.ret(n);
+            let vals = edges(ty);
+            let calls: Vec<_> = vals.iter().flat_map(|&x| vals.iter().map(move |&y| (0, vec![x, y]))).collect();
+            check(&[b.f], &calls);
+        }
+    }
 }

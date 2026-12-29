@@ -1,0 +1,33 @@
+// References that become a `dyn`, in loops and blocks.
+ok | use std::fmt::Display; fn show(d: &dyn Display) { println!("{d}"); } fn main() { for i in 0..2 { let p = i; show(&p); } }
+ok | use std::fmt::Display; fn show(d: &dyn Display) { println!("{d}"); } fn main() { for i in 0..2 { let p = format!("{i}"); show(&p); } }
+ok | use std::fmt::Display; fn show(d: &dyn Display) { println!("{d}"); } fn main() { let mut i = 0; while i < 2 { let p = i; show(&p); i += 1; } }
+ok | use std::fmt::Display; fn show(d: &dyn Display) { println!("{d}"); } fn main() { for i in 0..2 { show(&i); } }
+ok | use std::fmt::Display; fn show(d: Box<dyn Display + '_>) { println!("{d}"); } fn main() { for i in 0..2 { let p = i; show(Box::new(&p)); } }
+ok | trait T { fn n(&self) -> i32; } impl T for i32 { fn n(&self) -> i32 { *self } } fn show(d: &dyn T) { println!("{}", d.n()); } fn main() { for i in 0..2 { let p = i; show(&p); } }
+ok | trait T { fn n(&mut self) -> i32; } impl T for i32 { fn n(&mut self) -> i32 { *self += 1; *self } } fn show(d: &mut dyn T) { println!("{}", d.n()); } fn main() { for i in 0..2 { let mut p = i; show(&mut p); show(&mut p); } }
+ok | fn show(d: &dyn Fn() -> i32) { println!("{}", d()); } fn main() { for i in 0..2 { let p = i; show(&|| p); let f = || p + 1; show(&f); } }
+ok | use std::fmt::Display; fn main() { let mut last: Option<&dyn Display> = None; for i in 0..2 { let p = i; let d: &dyn Display = &p; println!("{d}"); } println!("{}", last.is_none()); }
+ok | use std::fmt::Display; fn main() { let mut last: Option<&dyn Display> = None; for i in 0..2 { let p = i; last = Some(&p); println!("{}", last.unwrap()); } }
+borrowed-too-short | use std::fmt::Display; fn main() { let mut last: Option<&dyn Display> = None; for i in 0..2 { let p = i; last = Some(&p); } println!("{}", last.is_none()); }
+ok | use std::fmt::Display; fn show(d: &[&dyn Display]) { println!("{}", d[0]); } fn main() { for i in 0..2 { let p = i; let s = format!("{p}"); show(&[&p, &s]); } }
+ok | use std::fmt::Display; struct S<'a> { d: &'a dyn Display } fn main() { for i in 0..2 { let p = i; let s = S { d: &p }; println!("{}", s.d); } }
+ok | fn s(a: &str) -> &str { a } fn go(f: fn(&str) -> &str, p: &str) { println!("{}", f(p)); } fn main() { for i in 0..2 { let p = format!("{i}"); go(s, &p); go(|x| x, &p); let f: fn(&str) -> &str = s; println!("{}", f(&p)); } }
+ok | fn go<'a>(f: fn(&'a str) -> &'a str, p: &'a str) { println!("{}", f(p)); } fn main() { for i in 0..2 { let p = format!("{i}"); go(|x| x, &p); } }
+ok | fn main() { for i in 0..2 { let p = format!("{i}"); let v = Vec::<&str>::from([&p[..]]); let o = Some::<&str>(&p); println!("{v:?}{o:?}"); let n = None::<&str>.unwrap_or(&p); println!("{n}"); } }
+ok | use std::fmt::Display; fn mk<'a>(p: &'a i32) -> Box<dyn Display + 'a> { Box::new(p) } fn main() { let mut all: Vec<Box<dyn Display>> = vec![]; for i in 0..2 { let p = i; println!("{}", mk(&p)); all.push(Box::new(p)); } for a in &all { println!("{a}"); } }
+borrowed-too-short | use std::fmt::Display; fn main() { let mut all: Vec<Box<dyn Display>> = vec![]; for i in 0..2 { let p = i; all.push(Box::new(&p)); } }
+borrowed-too-short | use std::fmt::Display; fn main() { let mut d: &dyn Display = &0; for i in 0..2 { println!("{d}"); let p = i; d = &p; } }
+ok | use std::fmt::Display; fn main() { let mut d: &dyn Display = &0; for i in 0..2 { let p = i; d = &p; println!("{d}"); } }
+ok | use std::rc::Rc; use std::fmt::Display; fn main() { for i in 0..2 { let p = i; let r: Rc<dyn Display + '_> = Rc::new(&p); println!("{r}"); } }
+ok | use std::fmt::Display; fn main() { let mut p = 1; let d: &dyn Display = &p; println!("{d}"); p = 2; let d: &dyn Display = &p; println!("{d}"); p += 1; println!("{p}"); }
+ok | use std::fmt::Display; fn main() { let mut p = 1; loop { let d: &dyn Display = &p; println!("{d}"); p += 1; if p > 3 { break; } } }
+assign-while-borrowed | use std::fmt::Display; fn main() { let mut p = 1; let mut k: &dyn Display = &0; loop { let d: &dyn Display = &p; println!("{d}"); p += 1; if p > 3 { break; } k = d; } println!("{k}"); }
+borrowed-too-short | fn main() { let mut last: Option<&i32> = None; for i in 0..2 { let p = i; last = Some(&p); } println!("{}", last.is_none()); }
+borrowed-too-short | fn main() { let mut d: &i32 = &0; for i in 0..2 { println!("{d}"); let p = i; d = &p; } }
+borrowed-too-short | use std::fmt::Display; fn main() { let mut d: &dyn Display = &0; { let p = 1; d = &p; } println!("{d}"); }
+borrowed-too-short | use std::fmt::Display; fn main() { let mut last: Option<&dyn Display> = None; { let p = 1; last = Some(&p); } println!("{}", last.is_none()); }
+borrowed-too-short | use std::fmt::Display; fn main() { let mut last: Option<&dyn Display> = None; { let p = 1; let d: &dyn Display = &p; last = Some(d); } println!("{}", last.is_none()); }
+borrowed-too-short | use std::fmt::Display; fn main() { let mut last: Vec<&dyn Display> = vec![]; { let p = 1; last.push(&p); } println!("{}", last.len()); }
+borrowed-too-short | use std::fmt::Display; fn main() { let mut last: &dyn Display; { let p = 1; last = &p; } println!("{}", last); }
+borrowed-too-short | use std::fmt::Display; fn main() { let last: &dyn Display = { let p = 1; &p }; println!("{}", last); }

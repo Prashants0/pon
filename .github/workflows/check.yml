@@ -14,21 +14,9 @@ env:
 # Two versions of macOS, because each has waiting jobs and computers of its own.
 jobs:
   tests:
-    # All tests on main; elsewhere those that need a Mac, as the others run on Linux below.
+    # Those that need a Mac. The others run on Linux below.
     name: tests ${{ matrix.part }}
     runs-on: macos-26
-    timeout-minutes: 90
-    strategy:
-      fail-fast: false
-      matrix:
-        part: ${{ fromJSON(github.ref == 'refs/heads/main' && '["1/4","2/4","3/4","4/4"]' || '["1/2","2/2"]') }}
-    steps:
-      - uses: actions/checkout@v7
-      - run: rustup toolchain install $RUST --profile minimal && rustup default $RUST
-      - run: python3 tools/suites.py ${{ matrix.part }} 2 ${{ github.ref != 'refs/heads/main' && '-p pon -p pon_codegen -p pon_emit -p pon_link -p pon_fuzz' || '' }}
-  programs:
-    name: programs ${{ matrix.part }}
-    runs-on: macos-15
     timeout-minutes: 90
     strategy:
       fail-fast: false
@@ -37,8 +25,19 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - run: rustup toolchain install $RUST --profile minimal && rustup default $RUST
+      - run: python3 tools/suites.py ${{ matrix.part }} 2 -p pon -p pon_codegen -p pon_emit -p pon_link -p pon_fuzz
+  programs:
+    name: programs
+    runs-on: macos-15
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install $RUST --profile minimal && rustup default $RUST
       - run: cargo build --release -p pon
-      - run: python3 tools/programs.py target/release/pon ${{ matrix.part }}
+      - run: python3 tools/programs.py target/release/pon
+      - name: Programs that grow without an end
+        if: success() || failure()
+        run: python3 tools/endless.py target/release/pon
   random:
     name: random programs
     runs-on: macos-15
@@ -56,6 +55,8 @@ jobs:
           target/release/pon_fuzz fuzz --release --pon out/bin/pon --seed ${{ github.run_number }}500 --cases 120 --jobs 2
       - name: Edits
         run: target/release/pon_fuzz incremental --pon out/bin/pon --seed ${{ github.run_number }}
+      - name: Programs of many modules
+        run: target/release/pon_fuzz modules --pon out/bin/pon --seed ${{ github.run_number }}000 --cases 150 --jobs 3
       - name: Programs that must be refused
         run: target/release/pon_fuzz reject --pon out/bin/pon
   linux:

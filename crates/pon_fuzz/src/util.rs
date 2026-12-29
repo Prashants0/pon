@@ -155,7 +155,7 @@ pub fn guardian() {
 /// Run to completion. Output goes through files, not pipes: a background process
 /// that keeps our pipe open would otherwise make us wait for it forever.
 pub fn run(cmd: &mut Command, timeout: Duration, tmp: &Path) -> Out {
-    let id = unique();
+    let id = format!("{}_{}", std::process::id(), unique());
     let (po, pe) = (tmp.join(format!("o{id}")), tmp.join(format!("e{id}")));
     let make = |p: &Path| File::create(p).unwrap_or_else(|e| die(&format!("cannot create {}: {e}", p.display())));
     cmd.stdin(Stdio::null()).stdout(make(&po)).stderr(make(&pe)).process_group(0);
@@ -357,13 +357,15 @@ impl Tools {
     }
     /// Whether rustc without its optimizer gives this result. LLVM's changes the last digits
     /// of some functions, as when `2.0.powf(x)` becomes `exp2(x)`, and takes 2^64 rounds in one
-    /// step after a wrapped `0..n - 1`; that is no fault of Pon.
+    /// step after a wrapped `0..n - 1`; that is no fault of Pon. Nor is a recursion that is endless
+    /// after wrapping, which LLVM calculates: both must say then that their stack is full.
     pub fn plain_agrees(&self, src: &Path, got: &Out) -> bool {
         let bin = self.fresh("bin");
         let built = self.exec(Command::new(&self.rustc).args(JUDGE).args(["-Coverflow-checks=off", "--crate-name", "judge", "-o"]).arg(&bin).arg(src), 60);
         let o = built.ok().then(|| self.exec(&mut Command::new(&bin), if got.timed_out { 5 } else { 20 }));
         let _ = fs::remove_file(&bin);
-        o.is_some_and(|o| if got.timed_out { o.timed_out } else { o.code == got.code && o.stdout == got.stdout })
+        let full = |o: &Out| { let e = o.err_text(); e.contains("has overflowed its stack") || e.contains("usually a stack overflow") };
+        o.is_some_and(|o| if got.timed_out { o.timed_out } else { (o.code == got.code || full(&o) && full(got)) && o.stdout == got.stdout })
     }
     /// Only ask whether the judge accepts the program.
     pub fn judge_check(&self, src: &Path) -> Result<(), String> {

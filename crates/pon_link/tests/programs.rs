@@ -139,7 +139,17 @@ fn chain(count: u32, gap: u32, text: &str) -> Table {
     for &l in &links { bytes[l as usize..][..8].copy_from_slice(&(l as u64 + gap as u64).to_le_bytes()) }
     bytes.extend_from_slice(text.as_bytes());
     bytes.push(0);
-    Table { bytes, links, funcs: vec![] }
+    Table { writable: vec![], bytes, links, funcs: vec![] }
+}
+
+fn aligned_statics() {
+    let mut first = chain(1, 8, "0123456789abcde");
+    first.writable.push((0, SymId(8), 8));
+    let mut second = chain(1, 16, "0123456789abcdef0123456789abcde");
+    second.writable.push((0, SymId(9), 16));
+    // Return the low four bits of the address of the second static.
+    let main = Asm::new().table(0, first).table(0, second).op(load(0, 0, 0)).op(0x92400c00).op(RET);
+    both("aligned", &Owned::new(start_with_result(), vec![main.done()]), outcome(Exit::Code(0), "", ""));
 }
 
 fn addresses_in_tables() {
@@ -167,7 +177,7 @@ fn functions_in_tables() {
     let mut bytes = vec![0; 40];
     bytes[16..24].copy_from_slice(&32u64.to_le_bytes());
     bytes[32..].copy_from_slice(b"three\n\0\0");
-    let table = Table { bytes, links: vec![16], funcs: vec![(0, SymId(1)), (8, SymId(2)), (24, SymId(1))] };
+    let table = Table { writable: vec![], bytes, links: vec![16], funcs: vec![(0, SymId(1)), (8, SymId(2)), (24, SymId(1))] };
     let mut main = Asm::new().op(FRAME);
     for at in [0, 1, 3] { main = main.table(9, table.clone()).op(load(9, 9, at * 8)).op(blr(9)) }
     main = main.table(9, table).op(load(0, 9, 16)).bl(Target::Import(Import::Printf)).op(UNFRAME).op(RET);
@@ -242,7 +252,14 @@ fn panics_report_file_and_line() {
         .op(FRAME).text(4, "unused").text(0, "attempt to add with overflow").addr(1, Target::FnLine)
         .op(movz(2, 3, 0)).op(movz(3, 9, 0)).bl(Target::Runtime(Runtime::Panic)).op(BRK).done();
     let want = "panicked at dir/test.pon:24:9:\nattempt to add with overflow\n";
-    both("panic", &Owned::new(start(), vec![main, other, fails]), outcome(Exit::Code(101), "before\n", want));
+    let mut p = Owned::new(start(), vec![main, other, fails]);
+    both("panic", &p, outcome(Exit::Code(101), "before\n", want));
+    // Function 2 stands in the last of three files.
+    p.files = ["main.rs", "", "a/mod.rs"].map(String::from).into();
+    both("panic", &p, outcome(Exit::Code(101), "before\n", &want.replace("dir/test.pon", "a/mod.rs")));
+    let mut program = p.program();
+    program.funcs[2].file = 3;
+    assert!(macho(&program).unwrap_err().contains("function 2 is in file 3 of 3"));
 }
 
 fn crashes_report_the_signal() {
@@ -251,7 +268,7 @@ fn crashes_report_the_signal() {
     let null = Asm::new().op(movz(1, 0, 0)).op(store(1, 1, 0)).op(RET).done();
     both("null", &Owned::new(start(), vec![null]), outcome(Exit::Signal(11), "", ""));
     // Code and constants are not writable.
-    let write = Asm::new().addr(1, Target::FileName).op(add_imm(1, 1, 0)).op(store(1, 1, 0)).op(RET).done();
+    let write = Asm::new().addr(1, Target::FnLine).op(add_imm(1, 1, 0)).op(store(1, 1, 0)).op(RET).done();
     let p = Owned::new(start(), vec![write]);
     let Exit::Signal(s) = run_image(&Image::load(&p.program()).unwrap(), Path::new("/"), "").exit else { panic!() };
     assert!(s == 10 || s == 11);
@@ -322,7 +339,7 @@ fn mistakes_are_errors() {
     has(error(|p| p.runtime.push((Runtime::Panic, panic()))), "defined twice");
     has(error(|p| p.funcs[0] = CompiledFn::default()), "no code");
     has(error(|p| p.funcs[0] = Asm::new().addr(0, Target::Str(0)).done()), "only 0 strings");
-    has(error(|p| p.funcs[0] = Asm::new().bl(Target::FileName).done()), "branch to data");
+    has(error(|p| p.funcs[0] = Asm::new().bl(Target::FnLine).done()), "branch to data");
     has(error(|p| p.funcs[0].relocs.push(Reloc { at: 9, kind: RelocKind::Branch26, target: Target::Main })), "past the end");
     has(error(|p| p.funcs[0].relocs.push(Reloc { at: 0, kind: RelocKind::Page21, target: Target::Main })), "not adrp");
     has(error(|p| p.runtime[1].1 = Asm::new().addr(0, Target::FnLine).done()), "no source line");
@@ -335,14 +352,14 @@ fn mistakes_are_errors() {
     let nop = Asm::new().op(RET).done();
     let p = Owned::new(start(), vec![nop]);
     let mut program = p.program();
-    program.funcs.push(ProgramFn { sym: SymId(0), line: 1, code: &p.funcs[0] });
+    program.funcs.push(ProgramFn { sym: SymId(0), file: 0, line: 1, code: &p.funcs[0] });
     has(macho(&program).unwrap_err(), "function 0 is defined twice");
 }
 
 fn unused_runtime_and_tables_are_omitted() {
     let marker = b"PON_FLOAT_TABLE_MARKER_7331".to_vec();
     let mut rt_with_table = Asm::new().addr(0, Target::Table(0)).op(RET).done();
-    rt_with_table.tables.push(std::sync::Arc::new(Table { bytes: marker.clone(), links: vec![], funcs: vec![] }));
+    rt_with_table.tables.push(std::sync::Arc::new(Table { writable: vec![], bytes: marker.clone(), links: vec![], funcs: vec![] }));
     let mut p_unused = Owned::new(start(), vec![Asm::new().op(RET).done()]);
     p_unused.runtime.push((Runtime::FormatF64, rt_with_table.clone()));
     let bin_unused = macho(&p_unused.program()).unwrap();
@@ -544,6 +561,7 @@ fn main() {
         encodings_match_the_system_assembler
         hello_with_printf_arguments
         addresses_in_tables
+        aligned_statics
         functions_in_tables
         every_import_reaches_its_function
         calls_and_exit_codes

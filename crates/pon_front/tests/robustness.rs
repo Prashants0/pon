@@ -57,19 +57,22 @@ impl Clock {
 
 #[test]
 fn truncated_programs() {
+    let mut hunt = Hunt::default();
     for p in programs() {
         for i in (0..p.len()).filter(|&i| p.is_char_boundary(i)) {
-            survive(&p[..i]);
-            survive(&p[i..]);
-            survive_unscanned(&p[..i]);
+            hunt.probe(&p[..i], |s| { let _ = compile(s); });
+            hunt.probe(&p[i..], |s| { let _ = compile(s); });
+            hunt.probe(&p[..i], survive_unscanned);
             // Closed again, so that `lower_fn` sees it too.
-            survive(&format!("{}}}", &p[..i]));
+            hunt.probe(&format!("{}}}", &p[..i]), |s| { let _ = compile(s); });
         }
     }
+    hunt.finish(&temp_dir("truncated_programs"));
 }
 
 #[test]
 fn mutated_programs() {
+    let mut hunt = Hunt::default();
     let words = [
         "{", "}", "(", ")", "[", "]", "<", ">", ";", ":", ",", ".", "..", "::", "=", "==", "<-", "->", "=>", "+", "-", "!", "&", "|",
         "&&", "||", "<<", ">>=", "as", "as u8", "if", "else", "while", "loop", "break", "continue", "return", "let", "mut", "fn", "x",
@@ -93,24 +96,27 @@ fn mutated_programs() {
                 _ => { let t = s[a.min(b)..a.max(b)].to_string(); if t.len() < 60 { s.insert_str(a, &t) } }
             }
         }
-        survive(&s);
-        survive_unscanned(&s);
+        hunt.probe(&s, |s| { let _ = compile(s); });
+        hunt.probe(&s, survive_unscanned);
     }
+    hunt.finish(&temp_dir("mutated_programs"));
 }
 
 #[test]
 fn random_words() {
+    let mut hunt = Hunt::default();
     let words = [
         "{ ", "} ", "( ", ") ", "; ", "x ", "x ", "1 ", "+ ", "- ", "= ", "== ", "&& ", "if ", "else ", "while ", "loop ", "break ", "return ",
         "let ", "mut ", ": ", "i32 ", "bool ", ", ", "f(", "println!(", "\"{}\"", "\"{x}\"", ".wrapping_add(", "as ", "! ", "true ", "assert!(", "+= ",
         "for ", "in ", ".. ", "..= ", "[ ", "] ", "& ", "&mut ", ". ", "len() ", "clone() ", "1.5 ", "sqrt() ", "S ", "{ x: ", "f64 ", "const N: i32 = ", "fn g() ", "* ", ":: ", "MAX ",
     ];
-    let mut r = Rng(2);
+    let mut r = Rng(std::env::var("PON_FUZZ_SEED").ok().and_then(|s| s.parse().ok()).unwrap_or(2));
     for _ in 0..60_000 {
         let n = r.below(30);
         let body: String = (0..n).map(|_| words[r.below(words.len())]).collect();
-        survive_unscanned(&format!("fn f(x: i32) {{ {body} }}"));
+        hunt.probe(&format!("fn f(x: i32) {{ {body} }}"), survive_unscanned);
     }
+    hunt.finish(&temp_dir("random_words"));
 }
 
 #[test]
@@ -213,4 +219,28 @@ fn long_chains_of_declarations_and_huge_types() {
         }
         survive("fn f() { let a = [0u64; 1 << 61]; let i = 3; println!(\"{}\", a[i]); }");
     }).unwrap().join().unwrap();
+}
+
+/// The value of one that was looked at before is kept, but it counts with all that it is built from.
+#[test]
+fn the_order_of_constants_does_not_matter() {
+    std::thread::Builder::new().stack_size(8 << 20).spawn(|| {
+        for (ty, value) in [("i32", "C# + 1"), ("usize", "[0; C#].len()"), ("[usize; 2]", "[C#[0] + 1, 2]")] {
+            let first = if ty.starts_with('[') { "[1, 2]" } else { "1" };
+            let mut most = [0; 2];
+            for n in 40..90 {
+                let one = |i: usize| format!("const C{i}: {ty} = {};\n", value.replace('#', &(i - 1).to_string()));
+                let (up, down) = ((1..n).map(one).collect::<String>(), (1..n).rev().map(one).collect::<String>());
+                for (most, all) in most.iter_mut().zip([up, down]) {
+                    if compile(&format!("const C0: {ty} = {first};\n{all}fn f() -> {ty} {{ C{} }}", n - 1)).is_ok() { *most = n }
+                }
+            }
+            assert!(most[0] == most[1] && (40..89).contains(&most[0]), "{value}: {most:?}");
+        }
+    }).unwrap().join().unwrap();
+}
+
+#[test]
+fn unscanned_leading_lines() {
+    survive_unscanned("#[inline]\n\nfn f() { let x = 1; let y = &x; }");
 }

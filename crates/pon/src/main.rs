@@ -3,6 +3,8 @@ mod client;
 mod daemon;
 mod engine;
 mod exec;
+#[allow(dead_code)] // Until programs can have several files.
+mod files;
 mod place;
 mod proto;
 mod report;
@@ -79,6 +81,9 @@ fn main() {
     let mut raw = std::env::args_os().skip(1);
     if raw.next().as_deref() == Some(std::ffi::OsStr::new("__standby")) && raw.next().is_none() {
         pon_link::standby_main();
+    }
+    if std::env::var_os("PON_TEST_UNWIND").as_deref() == Some(std::ffi::OsStr::new("1")) {
+        pon_ir::enable_cleanup();
     }
     install_pre();
     let began = Instant::now();
@@ -170,8 +175,11 @@ fn parse(args: &[String]) -> Result<Options, String> {
             process.extend(v.as_bytes());
             process.push(0);
         }
+        process.extend(sys::current_umask().to_le_bytes());
         process.extend(split.to_le_bytes());
+        pon_link::append_limits(&mut process);
     }
+    no_daemon |= pon_ir::cleanup();
     Ok(Options { req: Request { process, cmd, json, time, release, target, limit, file }, out, no_daemon })
 }
 

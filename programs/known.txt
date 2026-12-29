@@ -1,31 +1,68 @@
 found/g04 on purpose: rustc has a lint for what surely overflows, Pon has none
-found/ra01 lifetimes, being repaired
-found/ra02 lifetimes, being repaired
-found/ra03 lifetimes, being repaired
-found/ra04 lifetimes, being repaired
-found/ra05 lifetimes, being repaired
-found/ra06 lifetimes, being repaired
-found/ra07 lifetimes, being repaired
-found/ra08 lifetimes, being repaired
-found/sa01 numbers, being repaired
-found/sa02 numbers, being repaired
-found/sa03 numbers, being repaired
 found/sa04 on purpose, as g04
 found/sa05 on purpose, as g04
 found/sa06 on purpose, as g04
-found/sa08 numbers, being repaired
-found/sa09 numbers, being repaired
-found/sa10 numbers, being repaired
-found/ta01 attributes and tests, being repaired
-found/ta05 attributes and tests, being repaired
-found/ta06 attributes and tests, being repaired
 found/z05 on purpose: a panic runs no drops
-found/n06 lifetimes, being repaired
-found/n07 constants, being repaired
-found/n08 constants, being repaired
-found/n09 items, being repaired
-found/n10 coercions, being repaired
-found/n11 moves, being repaired
-found/n12 patterns, being repaired
-found/wa05 endless types, being repaired
-found/wa08 endless types, being repaired
+found/sa08 on purpose: Rust promises no exact last digit of this function, and `rustc -O` calculates it in another way than its debug build
+found/sa09 on purpose, as sa08
+found/sb03 on purpose, as sa08
+found/sb04 on purpose, as sa08; x * x for `powf(x, 2.0)` is still to come, because it is faster
+found/lc01 how often the library calls a function of the program, being repaired
+found/lc07 how often the library calls a function of the program, being repaired
+found/lc08 how often the library calls a function of the program, being repaired
+found/lc09 how often the library calls a function of the program, being repaired
+found/lc11 how often the library calls a function of the program, being repaired
+found/ks04 on purpose: a lint of rustc about calculations that always fail
+found/ks05 on purpose: a lint of rustc about calculations that always fail
+found/ks06 on purpose: a lint of rustc about calculations that always fail
+found/ue02 cleanup on panics, being repaired
+found/ue04 cleanup on panics, being repaired
+found/ue06 cleanup on panics, being repaired
+found/ue07 cleanup on panics, being repaired
+found/ue08 cleanup on panics, being repaired
+found/ue09 cleanup on panics, being repaired
+found/ue10 cleanup on panics, being repaired
+found/ue11 cleanup on panics, being repaired
+found/ue12 cleanup on panics, being repaired
+found/ue13 cleanup on panics, being repaired
+found/ue14 cleanup on panics, being repaired
+found/ue15 cleanup on panics, being repaired
+found/ue16 cleanup on panics, being repaired
+found/ue17 cleanup on panics, being repaired
+found/ue18 cleanup on panics, being repaired
+found/ue19 cleanup on panics, being repaired
+found/ue21 cleanup on panics, being repaired
+found/lt01 limits of deep types, being repaired
+found/kt01 `ref` patterns on values that last for ever, being repaired
+found/kt02 methods on values that last for ever, being repaired
+found/yg05 an own `Deref` for a reference, being repaired
+found/wc03 arrays go away in the pieces of all patterns of a function, being repaired
+found/wc04 the same for an array in a Box, being repaired
+found/we07 the same where the later pattern stands in a block, being repaired
+found/wf03 the same with more shapes, being repaired
+found/yd04 refused: too many types in one function, being repaired
+found/kg11 refused: `let _: T = x;` moves here, in Rust it does not
+found/kg12 refused: a change in the index of an array of arrays
+found/kg13 refused: a function pointer in an implementation that takes less than the one in the trait
+found/oh01 a statement that begins with `..` goes on after a block, being repaired
+found/wd01 a lifetime left out in the header of an `impl` without a trait, being repaired
+found/wd03 the same as oh01, being repaired
+found/wd04 `::alloc` without `extern crate`, being repaired
+found/wd05 an internal error where a trait has two fitting implementations, being repaired
+found/xa10 small difference in the library, being repaired
+found/xa11 small difference in the library, being repaired
+found/xa12 small difference in the library, being repaired
+found/xa13 small difference in the library, being repaired
+found/xa14 small difference in the library, being repaired
+found/xa15 refused: a guard in `if let` in a loop, being repaired
+found/ml02 `where` with an unknown type, being repaired
+found/km01 a value that always fails, seen by rustc, being repaired
+found/km02 a value that always fails, seen by rustc, being repaired
+found/km03 a value that always fails, seen by rustc, being repaired
+found/by01 `as_mut` of a `Box` and of a trait of the program, being repaired
+found/by02 `as_ref` of a `Box` and of a trait of the program, being repaired
+found/by03 `as_ref` on a `Vec` with nothing that says into what, being repaired
+found/by04 refused: a `Weak` of a value that is used late, being repaired
+found/by05 refused: `as_mut` on a `&mut String`, being repaired
+found/by06 `clamp` of integers and of a trait of the program, being repaired
+found/by07 refused: `as_mut` on an array, being repaired

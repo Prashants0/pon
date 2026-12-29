@@ -1,0 +1,92 @@
+// What may have no size in a header without a body, and values that rustc keeps for ever.
+unsized-value | trait S: 'static { } trait T: S { const X: &'static [Self]; } fn main() { }
+unsized-value | trait T: 'static { const X: &'static [Self]; } fn main() { }
+ok | trait T: 'static + Sized { const X: &'static [Self]; } fn main() { }
+syntax | trait T: 'static { const X: &'static [Self] where Self: Sized; } fn main() { }
+ok | trait T: 'static { const X: Self; } fn main() { }
+unsized-value | trait T: 'static { const X: Option<Self>; } fn main() { }
+ok | trait T: 'static { const X: &'static Self; } fn main() { }
+unsized-value | trait T: 'static { const X: &'static (Self, i32); } fn main() { }
+rust unsupported | trait T: 'static { const X: &'static (i32, Self); } fn main() { }
+ok | trait T: 'static { const X: [&'static Self; 2]; } fn main() { }
+unsized-value | trait T: 'static { const X: &'static [Self; 2]; } fn main() { }
+unsized-value | trait T: 'static { const X: &'static Option<Self>; } fn main() { }
+unsized-value | trait T: 'static { const X: &'static Vec<Self>; } fn main() { }
+ok | trait T: 'static { const X: &'static Box<Self>; } fn main() { }
+unsized-value | trait T { fn f(x: &[Self]); } fn main() { }
+ok | trait T { fn f(x: &[Self]) where Self: Sized; } fn main() { }
+unsized-value | trait T { fn f(x: &[Self]) {} } fn main() { }
+ok | trait T { fn f(x: Self); } fn main() { }
+ok | trait T { fn f() -> Self; } fn main() { }
+unsized-value | trait T { fn f() -> Option<Self>; } fn main() { }
+unsized-value | trait T { fn f() -> Vec<Self>; } fn main() { }
+unsized-value | trait T { fn f(x: Vec<Self>); } fn main() { }
+unsized-value | trait T { fn f(x: &(Self, i32)); } fn main() { }
+unsized-value | trait T { fn f(x: &Vec<Self>) -> i32; } fn main() { }
+unsized-value | trait T { fn f(&self, x: &[Self; 3]); } fn main() { }
+unsized-value | trait T { fn f(&self) { let x: &[Self] = &[]; } } fn main() { }
+ok | trait T { fn f(&self) { let x: Option<&Self> = None; } } fn main() { }
+unsized-value | trait T { type A: ?Sized; const X: &'static [Self::A]; } fn main() { }
+unsized-value | trait T { type A: ?Sized; fn f(x: &[Self::A]); } fn main() { }
+ok | trait T { type A: ?Sized; fn f(x: &Self::A); } fn main() { }
+unsized-value | fn f<T: ?Sized>(x: &[T]) {} fn main() { }
+unsized-value | fn f<T: ?Sized>(x: &Vec<T>) {} fn main() { }
+unsized-value | struct S<T: ?Sized>(Vec<T>); fn main() { }
+unsized-value | struct S<T: ?Sized> { x: &'static [T] } fn main() { }
+unsized-value | struct S<T: ?Sized>(Box<T>); impl<T: ?Sized + 'static> S<T> { const X: &'static [T] = &[]; } fn main() { }
+unsized-value | struct S<T: ?Sized>(Box<T>); impl<T: ?Sized + 'static> S<T> { fn f(x: &[T]) {} } fn main() { }
+unsized-value | struct W<T>(T); trait T { fn f(x: &W<Self>); } fn main() { }
+unsized-value | struct W<T>(T); trait T: 'static { const X: &'static W<Self>; } fn main() { }
+ok | struct W<T: ?Sized>(Box<T>); trait T: 'static { const X: &'static W<Self>; fn f(x: W<Self>); } fn main() { }
+unsupported | const X: &[str] = &[]; fn main() { }
+unsupported | const X: &[[i32]] = &[]; fn main() { }
+unsupported | fn f(x: &[str]) {} fn main() { }
+rust unsupported | trait T { const X: str; } fn main() { }
+borrowed-too-short | trait T { type A; const X: &'static [Self::A]; } fn main() { }
+ok | trait T { type A: 'static; const X: &'static [Self::A]; } fn main() { }
+unsized-value | use std::fmt::Debug; trait T { const X: &'static [dyn Debug]; } fn main() { }
+ok | trait T { type A: ?Sized; fn f(x: Self::A); fn g() -> Self::A; const X: Self::A; } fn main() { }
+ok | trait T<B: ?Sized> { fn f(x: B); fn g() -> B; fn h(x: &B); } fn main() { }
+unsized-value | trait T<B: ?Sized> { fn f(x: Option<B>); } fn main() { }
+rust unsupported | trait T { fn f(x: Self, y: Self) -> Self; fn g(self); fn h(self: Self) -> Self; } impl T for i32 { fn f(x: i32, y: i32) -> i32 { x + y } fn g(self) {} fn h(self) -> i32 { self } } fn main() { println!("{}", i32::f(1, 2)); }
+unsized-value | trait T { fn f(x: Result<Self, i32>); } fn main() { }
+unsized-value | trait T { fn f() -> Result<Self, String>; } fn main() { }
+ok | trait T { fn f() -> Result<Self, String> where Self: Sized; } impl T for i32 { fn f() -> Result<i32, String> { Ok(1) } } fn main() { println!("{:?}", i32::f()); }
+ok | trait T: Sized { fn f() -> Result<Self, String>; } impl T for i32 { fn f() -> Result<i32, String> { Ok(1) } } fn main() { println!("{:?}", i32::f()); }
+ok | trait T: Clone { fn f() -> Option<Self>; } impl T for i32 { fn f() -> Option<i32> { Some(1) } } fn main() { println!("{:?}", i32::f()); }
+ok | trait T: Copy { fn f(x: [Self; 2]) -> Vec<Self>; } fn main() { }
+unsized-value | trait T: PartialEq { fn f(x: Option<Self>); } fn main() { }
+unsized-value | trait T: PartialOrd { fn f(x: Option<Self>); } fn main() { }
+ok | trait T: Default { fn f(x: Option<Self>); } fn main() { }
+unsized-value | trait T: std::fmt::Debug { fn f(x: Option<Self>); } fn main() { }
+unsized-value | trait T: Iterator { fn f(x: Option<Self>); } fn main() { }
+ok | trait T: From<i32> { fn f(x: Option<Self>); } fn main() { }
+rust unsupported | trait T { fn f(x: Box<Self>, y: std::rc::Rc<Self>, z: &mut Self, w: *const i32) ; } fn main() { }
+ok | trait T { fn f(x: Box<Self>, y: std::rc::Rc<Self>, z: &mut Self) ; } fn main() { }
+unsized-value | trait T { fn f(x: impl Fn(Self)); } fn main() { }
+ok | trait T { fn f(x: fn(Self) -> Self); } fn main() { }
+ok | trait T { fn f(x: Option<fn(Self) -> i32>); } fn main() { }
+ok | trait T { fn f(x: &dyn Fn(Self)); } fn main() { }
+ok | trait T { fn f(x: impl Iterator<Item = Self>); } fn main() { }
+unsized-value | trait T { fn f(x: impl Into<Self>); } fn main() { }
+ok | trait T { fn f<I: Iterator<Item = Self>>(x: I); } fn main() { }
+unsized-value | trait T { fn f<I: Into<Self>>(x: I); } fn main() { }
+ok | trait T { fn f(x: Option<Box<dyn Fn(Self) -> Self>>); } fn main() { }
+ok | trait T { fn f(&self, x: impl FnMut(&Self) -> Option<i32>); fn g(&self, x: fn(i32, Self)); } fn main() { }
+ok | trait T { fn f(&self, x: impl Fn() -> Self) where Self: Sized { let y = x(); } } impl T for i32 {} fn main() { 1.f(|| 3); }
+rust unsupported | fn f(x: fn([i32]) -> i32) {} fn main() { }
+unsupported | fn f(x: fn(Option<str>) -> i32) {} fn main() { }
+unsized-value | trait T { fn f(x: fn(Option<Self>)); } fn main() { }
+unsized-value | trait T { fn f(x: &dyn Fn(Option<Self>)); } fn main() { }
+rust unsupported | fn f() -> &'static i32 { &{ let _ = 1; 2 } } fn main() { println!("{}", f()); }
+ok | fn f() -> &'static i32 { let _ = 1; &2 } fn main() { println!("{}", f()); }
+rust unsupported | fn main() { let x: &'static i32 = &{ println!("a"); 2 }; println!("{x}"); }
+rust unsupported | fn main() { let x; { x = &{ println!("a"); 2 }; } println!("{x}"); }
+rust unsupported | fn f() -> &'static (i32, i32) { &(1, { println!("a"); 2 }) } fn main() { println!("{:?}", f()); }
+returns-local-reference | fn f() -> &'static i32 { &{ let a = 2; a } } fn main() { println!("{}", f()); }
+returns-local-reference | fn f() -> &'static i32 { &mut { let _ = 1; 2 } } fn main() { println!("{}", f()); }
+returns-local-reference | fn f() -> &'static String { &{ let _ = 1; String::new() } } fn main() { println!("{}", f()); }
+returns-local-reference | fn f(a: i32) -> &'static i32 { &{ let _ = 1; a } } fn main() { println!("{}", f(1)); }
+returns-local-reference | fn f() -> &'static i32 { &(4 / { let _ = 1; 2 }) } fn main() { println!("{}", f()); }
+returns-local-reference | fn g() -> i32 { 1 } fn f() -> &'static i32 { &{ let _ = 1; g() } } fn main() { println!("{}", f()); }
+returns-local-reference | use std::cell::Cell; fn f() -> &'static Cell<i32> { &{ let _ = 1; Cell::new(1) } } fn main() { println!("{}", f().get()); }
