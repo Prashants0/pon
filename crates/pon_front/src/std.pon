@@ -158,6 +158,9 @@ impl Error for TextError {}
 impl<'a, E: Error + 'a> From<E> for Box<dyn Error + 'a> { fn from(x: E) -> Box<dyn Error + 'a> { Box::new(x) } }
 impl<'a> From<String> for Box<dyn Error + 'a> { fn from(x: String) -> Box<dyn Error + 'a> { Box::new(TextError(x)) } }
 impl<'a> From<&str> for Box<dyn Error + 'a> { fn from(x: &str) -> Box<dyn Error + 'a> { Box::new(TextError(x.to_string())) } }
+impl<'a, E: Error + Send + Sync + 'a> From<E> for Box<dyn Error + Send + Sync + 'a> { fn from(x: E) -> Box<dyn Error + Send + Sync + 'a> { Box::new(x) } }
+impl<'a> From<String> for Box<dyn Error + Send + Sync + 'a> { fn from(x: String) -> Box<dyn Error + Send + Sync + 'a> { Box::new(TextError(x)) } }
+impl<'a> From<&str> for Box<dyn Error + Send + Sync + 'a> { fn from(x: &str) -> Box<dyn Error + Send + Sync + 'a> { Box::new(TextError(x.to_string())) } }
 impl Error for Utf8Error {}
 impl Error for FromUtf8Error {}
 
@@ -2288,6 +2291,40 @@ impl<T: ?Sized> Drop for Box<T> { fn drop(&mut self) { emptied(&*self); free(sel
 impl<T> Box<T> {
     pub fn new(x: T) -> Box<T> { let at = lib::fresh(step::<T>()); write(at, x); let b: Box<T> = read(address(&at)); b }
 }
+/// The list `v`, which owns nothing afterwards: where it is, how much it has room for and how long it is.
+fn parts_of<T>(v: Vec<T>) -> [usize; 3] { let mut all = [0usize; 3]; write(address(&mut all), v); all }
+impl<T> Vec<T> {
+    pub fn into_boxed_slice(self) -> Box<[T]> {
+        let all = parts_of(self);
+        let mut two = [all[0], all[2]];
+        // One that has no memory of its own yet.
+        if all[1] == 0 && all[2] != 0 { two[0] = lib::fresh(all[2] * step::<T>() + 1); memcpy(two[0], all[0], all[2] * step::<T>()); }
+        read(address(&two))
+    }
+}
+impl<T> Box<[T]> {
+    pub fn into_vec(self) -> Vec<T> { let mut two = [0usize; 2]; write(address(&mut two), self); let all = [two[0], two[1], two[1]]; read(address(&all)) }
+}
+impl String { pub fn into_boxed_str(self) -> Box<str> { let of = self.into_bytes().into_boxed_slice(); let mut two = [0usize; 2]; write(address(&mut two), of); read(address(&two)) } }
+impl Box<str> {
+    pub fn into_string(self) -> String { let mut all = [0usize; 3]; write(address(&mut all), self.into_boxed_bytes().into_vec()); read(address(&all)) }
+    pub fn into_boxed_bytes(self) -> Box<[u8]> { let mut two = [0usize; 2]; write(address(&mut two), self); read(address(&two)) }
+}
+impl<T: Clone> Clone for Box<[T]> { fn clone(&self) -> Box<[T]> { (**self).to_vec().into_boxed_slice() } }
+impl Clone for Box<str> { fn clone(&self) -> Box<str> { (**self).to_string().into_boxed_str() } }
+impl<T> Default for Box<[T]> { fn default() -> Box<[T]> { Vec::new().into_boxed_slice() } }
+impl Default for Box<str> { fn default() -> Box<str> { String::new().into_boxed_str() } }
+impl<T> From<Vec<T>> for Box<[T]> { fn from(x: Vec<T>) -> Box<[T]> { x.into_boxed_slice() } }
+impl<T: Clone> From<&[T]> for Box<[T]> { fn from(x: &[T]) -> Box<[T]> { x.to_vec().into_boxed_slice() } }
+impl<T, const N: usize> From<[T; N]> for Box<[T]> { fn from(x: [T; N]) -> Box<[T]> { Vec::from(x).into_boxed_slice() } }
+impl From<&str> for Box<str> { fn from(x: &str) -> Box<str> { x.to_string().into_boxed_str() } }
+impl From<String> for Box<str> { fn from(x: String) -> Box<str> { x.into_boxed_str() } }
+impl<T> From<Box<[T]>> for Vec<T> { fn from(x: Box<[T]>) -> Vec<T> { x.into_vec() } }
+impl From<Box<str>> for String { fn from(x: Box<str>) -> String { x.into_string() } }
+impl<T> FromIterator<T> for Box<[T]> { fn from_iter<I: IntoIterator<Item = T>>(from: I) -> Box<[T]> { let all: Vec<T> = from.into_iter().collect(); all.into_boxed_slice() } }
+impl<T> IntoIterator for Box<[T]> { type Item = T; type IntoIter = IntoIter<T>; fn into_iter(self) -> IntoIter<T> { self.into_vec().into_iter() } }
+impl<'a, T> IntoIterator for &'a Box<[T]> { type Item = &'a T; type IntoIter = Iter<'a, T>; fn into_iter(self) -> Iter<'a, T> { (**self).iter() } }
+impl<'a, T> IntoIterator for &'a mut Box<[T]> { type Item = &'a mut T; type IntoIter = IterMut<'a, T>; fn into_iter(self) -> IterMut<'a, T> { (**self).iter_mut() } }
 impl<T: ?Sized> Box<T> {
     pub fn as_ref(&self) -> &T { &**self }
     pub fn as_mut(&mut self) -> &mut T { &mut **self }

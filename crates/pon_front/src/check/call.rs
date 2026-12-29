@@ -114,11 +114,14 @@ impl<'p, 's> Checker<'_, 'p, 's> {
             }
             m
         };
-        self.report("missing-trait", w.at, m, None);
+        // What only Pon's library has a trait for, or has no `impl` for yet.
+        let ours = is_std(w.is.of) && self.sigs.name(w.is.of) == "List" && self.tt.as_struct(self.res(w.is.args[0])).is_some_and(|s| is_std(s.sym)) || self.tt.owner(self.res(w.is.args[0])).is_some_and(|o| self.sigs.name(o.0) == "Rc") && self.sigs.name(w.is.of) == "From";
+        self.report(if ours { "unsupported" } else { "missing-trait" }, w.at, m, None);
     }
     /// All types that can be known are: numbers get the usual ones, and what is still wanted is told.
     pub(super) fn settle_wants(&mut self) {
         self.select();
+        if !self.cast_wants.is_empty() { self.tt.wants.append(&mut self.cast_wants) }
         if self.tt.wants.is_empty() && self.open.is_empty() { return }
         for i in 0..self.tt.vars.0.len() {
             let t = match self.tt.vars.0[i].get() { INT => I32, FLOAT => F64, _ => continue };
@@ -138,7 +141,12 @@ impl<'p, 's> Checker<'_, 'p, 's> {
             self.look_again(true);
             self.select();
         }
-        if let Some(w) = std::mem::take(&mut self.tt.wants).first() {
+        // A diverging expression whose type was never otherwise fixed falls
+        // back to never, which satisfies both auto traits.
+        if let Some(w) = std::mem::take(&mut self.tt.wants).into_iter().find(|w| {
+            let t = self.res(w.is.args[0]);
+            !is_var(t) || self.tt.vars.state(t) != ANY_NEVER || self.tt.auto_trait(w.is.of) == 0
+        }) {
             let m = format!("cannot tell the types here: `{}` must have the trait `{}`; write them", self.show(w.is.args[0]), self.tt.show_trait(&w.is));
             self.report("unknown-type", w.at, m, None);
         }
@@ -257,10 +265,16 @@ impl<'p, 's> Checker<'_, 'p, 's> {
     pub(super) fn signature(&mut self, c: &Callee<'s>, at: (u32, u32)) -> (Vec<Tv>, Tv) {
         if c.f.body.is_none() { return (c.f.params.iter().map(|p| self.declared(p)).collect(), self.declared(&c.f.ret)) }
         self.tt.at = at;
+        // Within the defining function, a recursive call promises the
+        // declared bounds. Its inferred return type is still being checked.
+        let recursive = !self.tt.hiding.is_empty() && self.tt.copying.is_none()
+            && self.tt.checked.as_ref().is_some_and(|(of, _)| *of == c.sym);
+        let owner = if recursive { self.tt.checked.take() } else { None };
         let r = self.tt.inside(c.sym, c.env.clone(), |tt| {
             let params: Result<Vec<Tv>, Trouble> = c.f.params.iter().map(|p| tt.resolve(p, "", At::Fn)).collect();
             Ok((params?, tt.resolve(&c.f.ret, "", At::Fn)?))
         });
+        if recursive { self.tt.checked = owner }
         r.unwrap_or_else(|e| { self.trouble(at, e); (vec![ERR; c.f.params.len()], ERR) })
     }
 
@@ -612,9 +626,36 @@ impl<'p, 's> Checker<'_, 'p, 's> {
         let (params, ret) = self.signature(c, at);
         self.pointers = crate::instance::std_item("ptr_eq").is_some_and(|p| p.0 == c.sym);
         self.pass_types(id, n, (&params[skip.min(params.len())..], ret), at, exp);
+        // rustc lints method syntax and the two free fences, but not UFCS.
+        if n.c == 1 { self.check_order(c.sym, n); }
         self.c.calls.push(Called { node: id, key: self.key_of(id), sym: c.sym, env: c.env.clone(), stars: 0, borrow: None });
         self.say(id, c.says.clone());
         ret
+    }
+    /// Like invalid_atomic_ordering, check a written variant. A variable,
+    /// even one whose value is obvious, is checked by the library instead.
+    fn check_order(&mut self, sym: SymId, n: Node) {
+        if !is_std(sym) || n.c == 0 { return }
+        let name = self.sigs.name(sym);
+        if !matches!(name.as_bytes().first(), Some(b'A' | b'f' | b'c')) { return }
+        let method = match name.split_once("::") {
+            Some((owner, method)) if instance::is_atomic(owner) => method,
+            None if matches!(name, "fence" | "compiler_fence") => name,
+            _ => return,
+        };
+        let update = matches!(method, "fetch_update" | "try_update" | "update");
+        if n.c <= update as u32 { return }
+        let id = self.p.extra[(n.b + n.c - 1 - update as u32) as usize];
+        let order = self.node(id);
+        if order.kind != K::Variant { return }
+        let why = match (method, order.c) {
+            ("load", 1 | 3) => "atomic loads cannot have `Release` or `AcqRel` ordering",
+            ("store", 2 | 3) => "atomic stores cannot have `Acquire` or `AcqRel` ordering",
+            ("fence" | "compiler_fence", 0) => "memory fences cannot have `Relaxed` ordering",
+            (_, 1 | 3) if update || matches!(method, "compare_exchange" | "compare_exchange_weak") => "failure ordering cannot be `Release` or `AcqRel`",
+            _ => return,
+        };
+        self.report("invalid-atomic-ordering", self.span(id), why.into(), None);
     }
     /// The same for these types of parameters and result.
     pub(super) fn pass_types(&mut self, id: u32, n: Node, (params, ret): (&[Tv], Tv), at: (u32, u32), exp: Exp) {
@@ -665,9 +706,14 @@ impl<'p, 's> Checker<'_, 'p, 's> {
                 } else {
                     let hint = hints.get(i).copied().flatten().map(|h| self.res(h));
                     let object = hint.filter(|h| self.tt.is_object(*h));
-                    let t = self.expr(a, object.map_or(Exp::Has(hint.unwrap_or(want)), |o| self.about(a, o)));
+                    let t = self.expr(a, match hint.map(|h| (h, self.tt.get(h))) {
+                        Some((_, Some(d))) if d.kind == Kind::Slice => Exp::Elem(d.elem),
+                        _ => object.map_or(Exp::Has(hint.unwrap_or(want)), |o| self.about(a, o)),
+                    });
                     // Where a `dyn` is wanted, it becomes one before anything else is known of it.
-                    let goal = hint.filter(|h| self.tt.boxed(*h).or(self.pointee(*h).map(|p| p.1)).is_some_and(|o| self.tt.is_object(o)));
+                    let of = |c: &Self, t: Tv| c.tt.owner(t).map(|o| o.1).or(c.pointee(t).map(|p| p.1));
+                    let list = self.tt.owner(self.res(t)).is_some_and(|x| self.tt.kind(x.1) == Some(Kind::Array));
+                    let goal = hint.filter(|h| of(self, *h).is_some_and(|o| self.tt.is_object(o) || list && self.tt.kind(o) == Some(Kind::Slice)));
                     self.coerce(a, t, goal.unwrap_or(want));
                     if let Some(g) = goal { self.unify(want, g); }
                     let m = self.node(a);
@@ -817,6 +863,7 @@ impl<'p, 's> Checker<'_, 'p, 's> {
         (node.kind, node.op, node.b, node.c) = (K::Call, 0, b, n.c + 1);
         let rest = Node { b: b + 1, ..n };
         self.pass_types(id, rest, (&params[1..], ret), at, exp);
+        self.check_order(callee.sym, rest);
         self.c.calls.push(Called { node: id, key: self.key_of(id), sym: callee.sym, env: callee.env, stars: pick.stars, borrow: pick.borrow });
         self.say(id, callee.says);
         ret

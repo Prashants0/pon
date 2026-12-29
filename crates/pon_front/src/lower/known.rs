@@ -444,7 +444,9 @@ impl Lower<'_, '_, '_> {
                 let t = self.ty(arg(self, 0));
                 let p = self.place(arg(self, 0), false);
                 let p = self.stable(p, CF);
-                if let Some(to) = self.tt.boxed(t) { self.drop_boxed(p, to) }
+                // The words of a `Box`, or of a reference.
+                let of = self.tt.boxed(t).or_else(|| self.tt.get(t).filter(|_| self.tt.is_ref(t)).map(|d| self.c.vars.settle(d.elem)));
+                if let Some(of) = of { self.drop_boxed(p, of) }
                 self.finish(NO_VALUE, unit(to))
             }
             special::ARRAY_LENGTH => {

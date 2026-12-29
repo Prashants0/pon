@@ -422,7 +422,7 @@ impl Walk<'_> {
             let Node { mut op, ty } = self.f.nodes[v.0 as usize];
             match op {
                 Op::Const(c) => { self.rep[v.0 as usize] = self.constant(ty, c, Some(v)); continue }
-                Op::Call { .. } | Op::CallAt { .. } | Op::CallC { .. } => {
+                Op::Call { .. } | Op::CallAt { .. } | Op::Atomic { .. } | Op::CallC { .. } => {
                     let mut pool = std::mem::take(&mut self.f.pool);
                     map_operands(&mut op, &mut pool, |x| self.arg(x));
                     self.f.pool = pool;
@@ -1132,7 +1132,7 @@ impl Walk<'_> {
             Err((addr, off)) => {
                 // The linker replaces aligned address words in constant tables.
                 // Only bytes outside those words have their final values here.
-                if let Op::TableAddr(n) = self.op(addr) && off >= 0 {
+                if let Op::TableAddr(n) = self.op(addr) && off >= 0 && self.f.tables[n as usize].writable.is_empty() {
                     let table = &self.f.tables[n as usize];
                     let start = off as usize;
                     let end = start + ty.size() as usize;

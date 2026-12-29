@@ -7,7 +7,7 @@ type-mismatch | fn f(p: &[i32; 1]) { if let [a, .., b] = p { } }
 use-after-move | fn f(v: &mut [i32]) { v[0] = 1; v; v[0] = 2; }
 use-after-move | fn f(v: &mut i32) { (v); *v = 2; }
 use-after-move | fn f(v: &mut i32) { { v }; *v = 2; }
-rust unsupported | fn f(v: &mut i32) { _ = v; *v = 2; }
+ok | fn f(v: &mut i32) { _ = v; *v = 2; }
 use-after-move | fn f(v: String) { v; drop(v); }
 use-after-move | struct P { f: String } fn f(v: P) { v.f; drop(v.f); }
 use-after-move | fn f(b: Box<String>) { *b; drop(*b); }
@@ -24,3 +24,86 @@ type-mismatch | fn main() { let b = Box::new([1, 2]); let a: &[i32] = &b; }
 ok | fn show(v: &[i32]) { println!("{v:?}"); } fn main() { let a = &mut [1, 2]; show(a); show(&*a); show(&&vec![1, 2]); println!("{}", (&a).len()); }
 ok | fn main() { let a = &mut [1, 2]; let b: &mut [i32] = a; b[1] += 1; println!("{a:?}"); }
 ok | trait A { fn n(&self) -> i32; } impl A for i32 { fn n(&self) -> i32 { *self } } fn main() { let x: &dyn A = &3; println!("{}", x.n()); }
+ok | struct D(i32); impl Drop for D { fn drop(&mut self) { println!("{}", self.0); } } fn main() { let a = D(1); _ = a; _ = &D(2); println!("x"); drop(a); }
+ok | fn main() { let a = Box::new(String::from("ok")); _ = *a; println!("{a}"); }
+use-after-move | fn f(v: String) { _ = { v }; drop(v); }
+// Bad struct updates in an array must not leave field offsets in the array's list of nodes.
+syntax | struct S { x: i32 } fn main() { let s = [S { x: 1, .. b: 2 }]; }
+syntax | struct S { x: i32 } fn main() { let s = [S { x: 1, .. b, }]; }
+// Supertraits and written bounds must agree about the same associated type.
+type-mismatch | trait A: Iterator<Item=i32> {} trait B: A<Item=u8> {}
+type-mismatch | trait A: Iterator<Item=i32> {} fn f<T: A<Item=u8>>() {}
+type-mismatch | trait Z { type Out; } trait X: Z<Out=i32> {} trait Y: X<Out=u8> {}
+type-mismatch | trait A: Iterator<Item=i32> {} trait B: Iterator<Item=u8> + A {}
+ok | trait A: Iterator<Item=i32> {} trait B: A<Item=i32> {}
+ok | trait A: Iterator<Item=i32> {} fn f<T: A, U: Iterator<Item=u8>>() {}
+// Early returns during vec! construction drop the initialized elements as temporaries.
+ok | struct D(i32); impl Drop for D { fn drop(&mut self) { println!("{}", self.0); } } fn main() { let v = vec![(D(1), D(2)).1, return]; }
+ok | struct D(i32); impl Drop for D { fn drop(&mut self) { println!("{}", self.0); } } fn main() { let v = vec![D(1), D(2), return]; }
+ok | struct D(i32); impl Drop for D { fn drop(&mut self) { println!("{}", self.0); } } fn main() { let v = vec![D(1), D(2), if false { return } else { D(3) }]; }
+// An initially unknown local may not become unsized. Diverging array elements default separately.
+unsized-value | fn f(_: &mut [i32]) {} fn main() { let mut v = return; f(&mut v); }
+unknown-type | fn main() { assert_eq!([1], [return; 1]); }
+unknown-type | fn main() { let _ = [return] == [1]; }
+ok | fn main() { let _ = [1i32] == [return; 1]; }
+// Unused imports in a block still need a valid path.
+unknown-path | enum E { A } fn main() { use U::A; let A = E::A; }
+unknown-path | fn f() { use E::*; }
+unknown-path | enum E { A } fn main() { use E::B; }
+unknown-path | struct P; fn main() { use P::*; }
+ok | enum E { A } fn main() { use E::A; let A = E::A; }
+ok | enum E { A } fn main() { use E::*; let A = E::A; }
+// Wildcard assignments are unit expressions with their own temporary scope.
+ok | fn main() { _ = 5 }
+ok | fn f() -> i32 { println!("f"); 5 } fn main() { if true { _ = f() } }
+ok | fn f() -> i32 { println!("f"); 5 } fn main() { match 2 { 2 => _ = f(), _ => {} } }
+ok | fn main() { let f = |k: String| _ = k; f(String::from("hi")); }
+ok | fn main() { _ = _ = 3 }
+ok | struct D(i32); impl Drop for D { fn drop(&mut self) { println!("{}", self.0); } } fn f(_: (), n: i32) { println!("{n}"); } fn main() { f(_ = D(1), { println!("arg"); 5 }); f(_ = &D(2), 3); }
+type-mismatch | fn main() { let a: i32 = _ = 3; }
+// All exits of an inferred loop agree, including a bare break.
+type-mismatch | fn main() { let a = loop { if true { break true } break }; }
+type-mismatch | fn main() { let a = loop { if true { break } break true }; }
+type-mismatch | fn main() { let a = 'a: loop { if true { break 'a 1 } loop { break 'a } }; }
+ok | fn main() { let a = loop { if false { break () } break }; println!("{a:?}"); }
+ok | fn main() { let a = loop { if false { break 1 } break 2 }; println!("{a}"); }
+// Nested references passed to comparison methods need a stable address.
+ok | fn main() { let x = String::from("a"); let y = String::from("b"); let (a, b) = (&x, &&y); println!("{:?}", b.cmp(&&a)); }
+ok | fn f(x: &&i32) { println!("{}", **x); } fn main() { let a = &1; f(&&a); }
+ok | fn f(x: &&i32) { println!("{}", **x); } fn main() { let a = (&1, 2); f(&&a.0); }
+ok | fn f(x: &&str) { println!("{}", *x); } fn main() { let a = "a"; f(&&a); }
+// Rust can turn function addresses into integers.
+rust unsupported | fn say(x: i32) -> i32 { x } fn main() { let a = say as i64; }
+rust unsupported | fn f() {} fn main() { let x = f; let a = x as usize; }
+rust unsupported | fn f(x: fn()) -> usize { x as usize }
+bad-cast | fn f() {} fn main() { let a = f as f32; }
+bad-cast | fn main() { let a = (|| 42) as usize; }
+// Even after a failed parameter pattern a panic expression needs a real node.
+unsupported | fn f(i32:: : i32) { panic!() }
+unsupported | fn f(i32:: : i32) { todo!("later") }
+// Named format arguments may be keywords.
+ok | fn main() { println!("{}", loop = 0); }
+ok | fn main() { println!("{loop} {if}", loop = 7, if = true); }
+ok | fn main() { println!("{}", if true { 1 } else { 0 }); }
+// Casts to trait objects do not use impl selection to infer literal types.
+missing-trait | trait T {} impl T for u8 {} fn main() { let x = &1 as &dyn T; }
+missing-trait | trait T {} impl T for u8 {} fn main() { let x = Box::new(1) as Box<dyn T>; }
+missing-trait | trait T {} impl T for f32 {} fn main() { let x = &1.0 as &dyn T; }
+missing-trait | trait T {} impl T for Option<u8> {} fn main() { let x = &Some(1) as &dyn T; }
+ok | trait T {} impl T for u8 {} fn main() { let x: &dyn T = &1; let y: Box<dyn T> = Box::new(1); }
+ok | trait T {} impl T for u8 {} fn main() { let n = 1; let r = &n as &dyn T; let a: u8 = n; }
+// A keyword after a character literal without a space is a suffix.
+syntax | fn main() { let n = '0'as usize; }
+syntax | fn main() { let n = b'0'as usize; }
+ok | fn main() { println!("{}", '0' as usize + b'0' as usize); }
+// An early return also determines a closure's inferred result.
+ok | fn main() { ||println!("{}", return); }
+ok | fn main() { let f = |b: bool| { if b { return } println!("ran"); }; f(false); }
+missing-return-value | fn f() -> u32 { return; }
+// Keep control flow separate from the result type of a reference cast.
+ok | fn main() { let x = (return) as &i32; }
+ok | fn main() { let x = (return) as &[i32]; }
+ok | fn main() { let x = (return) as &mut i32; }
+ok | fn main() { loop { let x = (break) as &i32; } }
+ok | fn main() { let x = panic!("stop") as &i32; }
+type-mismatch | fn main() { let x: i32 = (return) as &i32; }
