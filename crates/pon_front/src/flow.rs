@@ -238,11 +238,22 @@ fn divides(p: &Parser, n: &Node) -> Option<u32> {
     }
 }
 /// Does an `impl` do what its trait asks for with the lifetimes that it has? `tt` knows its type parameters.
-pub fn fits(tt: &mut Types, sym: SymId, s: &ImplSig, at: (u32, u32)) -> bool {
+/// Or else what is not supported about it, if that is the reason.
+pub fn fits(tt: &mut Types, sym: SymId, s: &ImplSig, at: (u32, u32)) -> Result<(), Option<String>> {
     let (p, c) = (Parser::new("", None), Checked::default());
     let mut f = start(&p, &c, tt, (sym, ERR), NONE, 0, true, None);
     f.dead = false;
-    f.fits_trait(&s.around, &s.of, &s.assoc, at)
+    if f.fits_trait(&s.around, &s.of, &s.assoc, at) { return Ok(()) }
+    Err(f.diags.into_iter().find(|d| d.code == "unsupported").map(|d| d.message))
+}
+
+/// The same for the fields of a type: does it say itself what they ask to last for ever?
+pub fn lasts(tt: &mut Types, sym: SymId, s: &StructSig, g: &Generics, at: (u32, u32)) -> Result<(), Option<String>> {
+    let (p, c) = (Parser::new("", None), Checked::default());
+    let mut f = start(&p, &c, tt, (sym, ERR), NONE, 0, true, None);
+    f.dead = false;
+    if f.fields_last(s, g, at) { return Ok(()) }
+    Err(f.diags.into_iter().find(|d| d.code == "unsupported").map(|d| d.message))
 }
 
 fn walk<'p, 'a, 's>(p: &'p Parser<'a>, c: &'p Checked, tt: &'p mut Types<'s>, head: Head, body: u32, first_line: u32, full: bool, within: Option<Within>) -> Flow<'p, 'a, 's> {
@@ -324,9 +335,9 @@ impl Flow<'_, '_, '_> {
         }
         let env = self.tt.frame.env.clone();
         let types: Vec<Vec<u32>> = env.iter().map(|t| if is_param(*t) { vec![self.rigid[(*t - PARAM) as usize]] } else { vec![] }).collect();
-        let names = Names { of: self.sym, env: &env, named: &named, types: &types, calls: false, anon: Anon::New, sound: true, at, hidden: None };
+        let names = Names { of: self.sym, env: &env, named: &named, types: &types, calls: false, own: false, anon: Anon::New, sound: true, at, hidden: None };
         self.outlive(sig.generics.as_deref(), names);
-        self.promised(at);
+        self.promised();
         let mut result = ALWAYS;
         let elided = self.tt.elided(sig).ok();
         for (i, p) in sig.params.iter().enumerate() {
@@ -354,7 +365,7 @@ impl Flow<'_, '_, '_> {
             self.held.push(v);
         }
     }
-    fn life(&self, l: Lt, named: &[u32]) -> u32 { if l < crate::written::FIRST { ALWAYS } else { named[(l - crate::written::FIRST) as usize] } }
+    fn life(&self, l: Lt, named: &[u32]) -> u32 { if !(crate::written::FIRST..crate::written::LINK).contains(&l) { ALWAYS } else { named[(l - crate::written::FIRST) as usize] } }
 
     /// Give the variable or value `to` the value `from`.
     fn hand_over(&mut self, from: Val, to: Val, t: Tv, at: (u32, u32)) {
@@ -433,7 +444,7 @@ impl Flow<'_, '_, '_> {
             let val = self.value(e);
             self.borrows.push(Borrow::value(val, want, self.span(e)));
         }
-        let more = if n.op == REST { self.other_fields(n, t) } else { vec![] };
+        let more = if n.op & REST != 0 { self.other_fields(n, t) } else { vec![] };
         let r = if self.dead { NO } else { self.fresh(t, NONE) };
         self.defines(r);
         if self.full { self.use_from(base, at) }
@@ -445,7 +456,7 @@ impl Flow<'_, '_, '_> {
             }
             if let Some(sym) = self.tt.as_struct(t).filter(|s| s.closure.is_none()).map(|s| s.sym) {
                 let (named, types) = self.arguments_in(t, r);
-                self.lasting(sym, &named, &types, at);
+                self.lasting(sym, &named, &types, |f| f.tt.as_struct(t).map_or(vec![], |s| s.args.clone()), at);
             }
         }
         self.borrows.truncate(base);
@@ -516,7 +527,7 @@ impl Flow<'_, '_, '_> {
                 for i in if n.kind == K::Part { [n.b, n.c] } else { [n.b, NONE] } { if i != NONE { self.value(i); } }
                 self.release(base, NO, (n.start, n.end));
                 // Even `let _ = a[0];` looks at `a`.
-                if !early { self.need(&p, self.span(n.a)) }
+                if !early { self.need(&p, self.span(n.a)); self.touch(&p, self.span(n.a)) }
                 self.into_element(&mut p);
                 p
             }
@@ -542,6 +553,8 @@ impl Flow<'_, '_, '_> {
     fn hold(&mut self, p: &Place, n: Node, change: bool) {
         let simple = |i: u32| i == NONE || matches!(self.node(i).kind, K::Lit | K::Const | K::Number | K::Path);
         let simple = simple(n.b) && (n.kind != K::Part || simple(n.c));
+        // The quick walk does not see the reference in `(&a)[i]`.
+        self.clash |= !self.full && !simple && (p.frozen || p.exclusive);
         if p.called.is_none() && !p.steps.contains(&INDEX) { return }
         let kind = if p.called.is_some() && (change || p.exclusive) { Kind::Mut } else { Kind::Shared };
         let at = self.span(n.a);
@@ -730,10 +743,12 @@ impl Flow<'_, '_, '_> {
         let v = self.shorter(id, v);
         if !self.full || self.dead || self.node(id).kind == K::Call || self.says_of(id).is_empty() || self.constant(id).is_some() { return v }
         let (t, at) = (self.c.ty(id), self.span(id));
-        let v = self.said(id, t, v, at);
+        let is = self.said(id, t, v, at);
         // What is done with it later may ask less of it: `Some::<&'static str>("x").unwrap_or(&s)`.
         let new = self.fresh(t, NONE);
-        self.relate(v, new, t, false, at);
+        self.defines(new);
+        self.uses(v, at);
+        self.relate(is, new, t, false, at);
         new
     }
     /// The constant of an `impl` or trait that this node names, if that has lifetimes.
@@ -753,7 +768,7 @@ impl Flow<'_, '_, '_> {
                 _ if node < says::PATTERN && self.node(node).kind == K::Call => continue,
                 k => if let Some(a) = self.tt.as_struct(t).map(|s| s.args.get(k as usize).map(|a| self.tt.vars.settle(*a))) {
                     let (_, runs) = self.arguments_in(t, v);
-                    let (Some(a), Some(run)) = (a, runs.get(k as usize)) else { continue };
+                    let (Some(a), Some(run)) = (a, runs.get(k as usize)) else { self.unknown(at); continue };
                     (a, self.pooled(run))
                 } else { (self.part_type(t, k), self.part_val(t, k, v)) },
             };
@@ -804,7 +819,16 @@ impl Flow<'_, '_, '_> {
             K::Is => {}
             K::Str | K::Const | K::Table | K::Long if self.full && let Some((sym, env)) = self.constant(id) => return self.called(id, sym, &env, self.borrows.len(), at),
             K::Str | K::Const if self.full && self.c.ty(id) == REF_STR => return EVER,
-            K::Table if self.full => { let all = vec![loans::ALWAYS; self.slots(self.c.ty(id))]; return self.pooled(&all) }
+            // `T::NAME`, whose value is not known yet.
+            K::Long if self.full && !self.dead && let Some(i) = self.calls.get(&id) && let c = &self.c.calls[*i] && self.tt.sigs.function(c.sym).is_some_and(|f| f.is_constant()) => {
+                let (sym, env) = (c.sym, c.env.clone());
+                return self.called(id, sym, &env, self.borrows.len(), at);
+            }
+            K::Table | K::Const | K::Number if self.full => {
+                let t = self.tt.vars.settle(self.c.ty(id));
+                let all = if is_param(t) { self.rigid_run(t) } else { vec![loans::ALWAYS; self.slots(t)] };
+                return self.pooled(&all);
+            }
             K::Table => {}
             K::Nothing => return self.fresh(self.c.ty(id), NONE),
             K::Err | K::Done | K::Unit | K::Lit | K::Float | K::Bool | K::Char | K::Str | K::Const | K::Number | K::Long => {}
@@ -839,6 +863,9 @@ impl Flow<'_, '_, '_> {
                 if n.op >= CMP && self.is_ref(n.a) { self.look_at(&[n.a, n.b], at); return NO }
                 let mut l = self.value(left);
                 for m in spine.into_iter().rev() {
+                    // The quick walk does not see that the left side stays borrowed.
+                    let [a, b] = [self.node(m).a, self.node(m).b];
+                    self.clash |= !self.full && self.is_ref(a) && !self.is_quiet(b);
                     let r = self.value(self.node(m).b);
                     self.uses(std::mem::replace(&mut l, NO), at);
                     self.uses(r, at);
@@ -905,6 +932,13 @@ impl Flow<'_, '_, '_> {
                 let place = self.find(n.a, true);
                 self.borrow(place, Kind::Waiting, self.span(n.a));
                 self.look_on(&[n.b]);
+                self.release(base, NO, at);
+            }
+            K::AssignOp if n.c != 0 => {
+                let base = self.borrows.len();
+                let place = self.find(n.a, true);
+                self.borrow(place, Kind::Waiting, self.span(n.a));
+                if self.tt.is_ref(self.c.ty(n.b)) { self.look_on(&[n.b]) } else { let r = self.value(n.b); self.uses(r, at) }
                 self.release(base, NO, at);
             }
             K::AssignOp => {
@@ -1246,6 +1280,13 @@ impl Flow<'_, '_, '_> {
         }
     }
 
+    /// Surely changes nothing.
+    fn is_quiet(&self, mut id: u32) -> bool {
+        loop {
+            let n = self.node(id);
+            match n.kind { K::Ref | K::Deref | K::Field | K::Not | K::Neg => id = n.a, k => return matches!(k, K::Path | K::Lit | K::Float) }
+        }
+    }
     fn borrow(&mut self, place: Place, kind: Kind, at: (u32, u32)) {
         let look = kind == Kind::Shared;
         let kind = match kind { Kind::Waiting if place.called.is_some() => Kind::Mut, Kind::Shared if place.exclusive && !self.full => Kind::Mut, k => k };
@@ -1383,11 +1424,11 @@ impl Flow<'_, '_, '_> {
 
     /// The arguments from `base` on become the parameters of a function. Gives its result.
     fn called(&mut self, id: u32, sym: SymId, env: &[Tv], base: usize, at: (u32, u32)) -> Val {
-        let Some(Sig::Fn(f)) = self.tt.sigs.signature(sym) else { return NO };
+        let Some(Sig::Fn(f)) = self.tt.sigs.signature(sym) else { self.unknown(at); return NO };
         let g = f.generics.as_deref();
         let named: Vec<u32> = (0..g.map_or(0, |g| g.lives.len())).map(|_| self.l.region(NONE)).collect();
         let types: Vec<Vec<u32>> = env.iter().map(|t| self.new_run(*t)).collect();
-        let names = Names { of: sym, env, named: &named, types: &types, calls: false, anon: Anon::New, sound: true, at, hidden: None };
+        let names = Names { of: sym, env, named: &named, types: &types, calls: false, own: false, anon: Anon::New, sound: true, at, hidden: None };
         self.outlive(g, names);
         if !self.says.is_empty() {
             for (part, i) in self.says_of(id) {
@@ -1410,6 +1451,7 @@ impl Flow<'_, '_, '_> {
         let elided = self.tt.inside(sym, vec![], |tt| tt.elided(f)).ok();
         let hides = g.is_some_and(|g| !g.opaque.is_empty());
         let mut result = ALWAYS;
+        let mut taken = vec![];
         let outer = std::mem::replace(&mut self.left_out, hides.then(Vec::new));
         for (i, p) in f.params.iter().enumerate() {
             let mut out = vec![];
@@ -1418,6 +1460,7 @@ impl Flow<'_, '_, '_> {
                 if l == ANON { let r = self.l.region(NONE); anon = Anon::Is(r); result = r } else { result = self.life(l, &named) }
             }
             self.annotate(p, ERR, Names { anon, ..names }, &mut out);
+            taken.extend(&out);
             let to = self.pooled(&out);
             if let Some(b) = self.borrows.get(base + i) {
                 let (val, ty, by, at) = (b.val, b.ty, b.by, b.at);
@@ -1427,12 +1470,13 @@ impl Flow<'_, '_, '_> {
         let (mut out, left_out) = (vec![], std::mem::replace(&mut self.left_out, outer).unwrap_or_default());
         if hides && left_out.len() != self.tt.inside(sym, env.to_vec(), |tt| tt.left_out(&f.params)) { self.unknown(at); return NO }
         self.annotate(&f.ret, ERR, Names { anon: Anon::Is(result), hidden: Some(&left_out), ..names }, &mut out);
+        if self.within.is_some() { self.itself(id, taken.iter().chain(&out).copied().collect(), at) }
         let out = self.pooled(&out);
         self.said(id, self.c.ty(id), out, at)
     }
     fn become_param(&mut self, val: Val, ty: Tv, by: Option<bool>, to: Val, at: (u32, u32)) {
         let Some(mutable) = by else { return self.relate(val, to, ty, false, at) };
-        let (Some(&a), Some(&b)) = (self.regions_of(val).first(), self.regions_of(to).first()) else { return };
+        let (Some(&a), Some(&b)) = (self.regions_of(val).first(), self.regions_of(to).first()) else { return self.involved(at) };
         self.l.flow(a, b, at);
         self.relate(val.inner(), to.inner(), ty, mutable, at);
     }
@@ -1458,8 +1502,9 @@ impl Flow<'_, '_, '_> {
         let base = self.scope.len();
         let outer = std::mem::take(&mut self.lasting);
         if n.flags & WILD != 0 {
-            // `_` takes nothing, so a place is not even looked at.
-            if n.op == NO_TY && self.is_place(n.b) { self.find(n.b, false); } else {
+            // `_` takes nothing, so a place is only named: it may have been moved, but what
+            // its variable has borrowed must still be there.
+            if n.op == NO_TY && self.is_place(n.b) { let p = self.find(n.b, false); self.touch(&p, self.span(n.b)); } else {
                 let v = self.value(n.b);
                 if n.op == BIG_TY { self.typed(self.p.extra[n.a as usize + 3], self.c.ty(n.b), v, self.span(n.b)); }
             }
@@ -1487,16 +1532,16 @@ impl Flow<'_, '_, '_> {
         let (p, mut out) = (self.p, vec![]);
         self.written_in(&p.types[i as usize].0, t, Anon::New, true, at, &mut out);
         let to = self.pooled(&out);
-        self.relate(v, to, t, both, at);
+        if v != NO { self.relate(v, to, t, both, at) }
         to
     }
     /// The regions of a type that is written in the body. `loose`: a `&dyn` does not say how long what is behind it
     /// lasts, as for a parameter of a closure.
     fn written_in(&mut self, w: &Type, t: Tv, anon: Anon, loose: bool, at: (u32, u32), out: &mut Vec<u32>) {
         let (named, env) = (self.lives.clone(), self.tt.frame.env.clone());
-        let types: Vec<Vec<u32>> = env.iter().map(|t| if is_param(*t) { self.rigid.get((*t - PARAM) as usize).copied().into_iter().collect() } else { vec![] }).collect();
+        let types: Vec<Vec<u32>> = env.iter().map(|t| if is_param(*t) { self.rigid_run(*t) } else { vec![] }).collect();
         let outer = std::mem::replace(&mut self.in_body, loose);
-        self.annotate(w, t, Names { of: self.sym, env: &env, named: &named, types: &types, calls: false, anon, sound: matches!(anon, Anon::New), at, hidden: None }, out);
+        self.annotate(w, t, Names { of: self.sym, env: &env, named: &named, types: &types, calls: false, own: false, anon, sound: matches!(anon, Anon::New), at, hidden: None }, out);
         self.in_body = outer;
     }
     /// End a `let`: its temporary values go away, but for those that last.

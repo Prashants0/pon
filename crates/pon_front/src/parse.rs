@@ -1733,7 +1733,7 @@ impl<'a> Parser<'a> {
     }
     /// The `..value` of a struct literal, and those of its `count` fields that come from it.
     pub fn rest_of(&self, n: Node, count: u32) -> Option<(u32, Vec<u32>)> {
-        if n.op != REST { return None }
+        if n.op & REST == 0 { return None }
         let first = n.a as usize + NAME;
         let given = |k: &u32| (0..n.b as usize).any(|i| self.extra[first + i * 4 + 2] == *k);
         Some((self.extra[first + n.b as usize * 4], (0..count).filter(|k| !given(k)).collect()))

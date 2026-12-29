@@ -2314,7 +2314,7 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
             let v = self.expr(value, want);
             if let Exp::Has(w) = want { self.coerce(value, v, w); }
         }
-        if n.op == REST {
+        if n.op & REST != 0 {
             let rest = self.p.extra[first as usize + n.b as usize * 4];
             let v = self.expr(rest, Exp::Has(t));
             if way != NONE { self.report("wrong-variant", at, "only the fields of a struct can come from `..`, not those of a variant; write every field".into(), None) }
@@ -3400,9 +3400,9 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
     fn compound(&mut self, id: u32, n: Node, ty: Tv, t: Tv) -> Option<Tv> {
             let r = self.res(t);
             if (ty >= STRUCT || r >= STRUCT) && ty != STRING && self.overloaded(id, n.op, true, (n.a, ty), (n.b, r)).is_some() { return Some(UNIT) }
-            // The template called an assignment trait. Even if its instance uses
-            // scalar arithmetic, the receiver is evaluated before the argument.
-            if self.plan.is_some() && self.planned(id).is_some() { self.p.nodes[id as usize].c = 1 }
+            // The template called an assignment trait, or a number gets a reference, for which Rust calls
+            // one too. Even if this is scalar arithmetic, the receiver comes before the argument.
+            if ty != STRING { self.p.nodes[id as usize].c = (self.plan.is_some() && self.planned(id).is_some() || self.is_reference(r)) as u32 }
             let b = self.node(n.b);
             // Rust then evaluates the left side first, as nobody expects.
             if b.kind == K::Ref && t != ERR && ty < STRUCT {

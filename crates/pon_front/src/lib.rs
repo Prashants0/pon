@@ -781,6 +781,10 @@ fn lowered(text: &str, item: &Item, sigs: &Sigs) -> Result<Lowered, Vec<Diag>> {
                         let mut say = |at: (u32, u32), m: Option<String>| if let Some(m) = m && p.diags.is_empty() { p.diags.push(diag("missing-trait", at.0, at.1, m)) };
                         say(name, tt.ill_formed_bounds(tt.bounds_of(sym)));
                         if tt.is_strict() { for (f, at) in tt.as_struct(t).map_or(vec![], |s| tt.fields_of(s).iter().map(|f| f.ty).collect()).into_iter().zip(&at) { say(at.ty, tt.ill_formed(f)) } }
+                        // Only for what a field asks to last for ever: the rest follows by itself.
+                        if p.diags.is_empty() && let Some(Sig::Struct(s)) = sigs.signature(sym) && let Some(g) = &s.generics && let Err(why) = flow::lasts(&mut tt, sym, s, g, name) {
+                            p.diags.push(diag(if why.is_some() { "unsupported" } else { "wrong-lifetime" }, name.0, name.1, why.unwrap_or_else(|| "a field needs something that lasts for ever; say that here too, as in `T: 'static`".into())));
+                        }
                     }
                 }
             }

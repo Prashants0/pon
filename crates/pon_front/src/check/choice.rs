@@ -4,7 +4,7 @@ use crate::Form;
 
 /// A variant of a type: its number, how it is written, and the range of its parts.
 #[derive(Clone, Copy)]
-pub(super) struct Way { pub ty: Tv, pub way: u32, form: Form, first: u32, count: u32 }
+pub(super) struct Way { pub ty: Tv, pub way: u32, pub form: Form, pub first: u32, pub count: u32 }
 
 /// What is known of a pattern.
 #[derive(Clone, Copy)]
