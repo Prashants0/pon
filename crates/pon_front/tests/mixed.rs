@@ -33,9 +33,9 @@ fn pipelines() {
             }
             let Some(ours) = hunt.check(src, e.as_deref()) else { continue };
             match (ours, e) {
-                (Ok(p), None) => match attempt(|| run(&p, "main", 300_000)) {
-                    Ok(a) if a.1 != End::GaveUp => runs.push((src.clone(), a)),
-                    _ => hunt.note("broken", src),
+                (Ok(p), None) => if let Some(a) = hunt.interpret(&p, 300_000) {
+                    assert_ne!(a.1, End::GaveUp);
+                    runs.push((src.clone(), a));
                 },
                 (Ok(_), Some(e)) => hunt.accepted(&e, src),
                 (Err(d), None) => hunt.note(&format!("refused {}", d[0].code), src),

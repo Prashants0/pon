@@ -53,3 +53,11 @@ unknown-path | enum E { A } fn main() { use E::B; }
 unknown-path | struct P; fn main() { use P::*; }
 ok | enum E { A } fn main() { use E::A; let A = E::A; }
 ok | enum E { A } fn main() { use E::*; let A = E::A; }
+// Wildcard assignments are unit expressions with their own temporary scope.
+ok | fn main() { _ = 5 }
+ok | fn f() -> i32 { println!("f"); 5 } fn main() { if true { _ = f() } }
+ok | fn f() -> i32 { println!("f"); 5 } fn main() { match 2 { 2 => _ = f(), _ => {} } }
+ok | fn main() { let f = |k: String| _ = k; f(String::from("hi")); }
+ok | fn main() { _ = _ = 3 }
+ok | struct D(i32); impl Drop for D { fn drop(&mut self) { println!("{}", self.0); } } fn f(_: (), n: i32) { println!("{n}"); } fn main() { f(_ = D(1), { println!("arg"); 5 }); f(_ = &D(2), 3); }
+type-mismatch | fn main() { let a: i32 = _ = 3; }

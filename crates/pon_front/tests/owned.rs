@@ -493,9 +493,8 @@ fn random_programs_agree_with_rustc() {
             match (ours_p, theirs) {
                 (Ok(p), None) => {
                     both += 1;
-                    let end = attempt(|| run_all(&p, "main", 300_000));
-                    let Ok(end) = end else { wrong += 1; hunt.note("broken", src); continue };
-                    if end.2 != End::GaveUp { ended += 1; srcs.push(src.clone()); ours.push(end) }
+                    let Some(end) = hunt.interpret(&p, 300_000) else { wrong += 1; continue };
+                    if end.1 != End::GaveUp { ended += 1; srcs.push(src.clone()); ours.push(end) }
                 }
                 (Ok(_), Some(e)) => { wrong += 1; hunt.accepted(&e, src) }
                 (Err(d), Some(e)) => { neither += 1; if std::env::var("PON_FUZZ_WHY").is_ok() { eprintln!("!! {} {} // {e}", d[0].code, d[0].message) } }
@@ -512,7 +511,7 @@ fn random_programs_agree_with_rustc() {
         }
         for ((src, a), b) in srcs.iter().zip(&ours).zip(hunt.runs(&srcs, &dir)) {
             if b.1 == End::GaveUp { continue }
-            if a.0 != b.0 || !same_end(&a.2, &b.1) { wrong += 1; hunt.note("differs", src) }
+            if a.0 != b.0 || !same_end(&a.1, &b.1) { wrong += 1; hunt.note("differs", src) }
         }
     }
     eprintln!("seed {seed}: {both} accepted by both, of which {ended} ran, {neither} by neither, {refused} only by rustc, {wrong} wrong");

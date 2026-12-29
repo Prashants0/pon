@@ -621,25 +621,6 @@ impl<'a> Parser<'a> {
     fn plain_stmt(&mut self) -> (u32, bool) {
         match self.lx.tok {
             T::Let => return (self.let_stmt(), false),
-            T::Underscore => {
-                let mut next = self.lx.clone();
-                next.next();
-                if next.tok == T::Eq {
-                    // Like `let _ = place;`, but the assignment does not extend
-                    // the lifetime of temporaries in its right hand side.
-                    let start = self.lx.start;
-                    self.lx.next();
-                    self.lx.next();
-                    let init = self.expr(0);
-                    let end = self.lx.prev_end;
-                    self.semi();
-                    let mut up = Up { flags: WILD | SEMI, depth: 0 };
-                    self.join(&mut up, init);
-                    let name = self.extra.len() as u32;
-                    self.extra.extend([start, start + 1, 0, 0]);
-                    return (self.mk(K::Let, NO_TY, start, end, [name, init, NONE], up), false);
-                }
-            }
             T::Fn => return (self.stop_unsupported("a function inside another must stand in its braces, and without a comment before it in its line"), false),
             T::ItemKw | T::Struct | T::Impl | T::Const | T::Pub => return (self.stop_unsupported("an item inside a function must stand in its braces, and without a comment before it in its line"), false),
             _ => {}
@@ -793,10 +774,33 @@ impl<'a> Parser<'a> {
         self.nest += 1;
         // A generated grouping delimiter and its operand each take a frame.
         if self.nest > MAX_NEST && (self.origins.is_none() || self.nest > MAX_NEST + 6) { return self.too_deep(self.lx.start) }
-        let lhs = self.prefix();
-        let e = self.climb(lhs, min);
+        let e = if self.lx.tok == T::Underscore && min <= 1 {
+            self.discard()
+        } else {
+            let lhs = self.prefix();
+            self.climb(lhs, min)
+        };
         self.nest -= 1;
         e
+    }
+
+    /// Wildcard assignment evaluates to unit. Its right hand side has its
+    /// own temporary scope and, unlike a let binding, extends no lifetimes.
+    #[cold]
+    fn discard(&mut self) -> u32 {
+        let start = self.lx.start;
+        let mut next = self.lx.clone();
+        next.next();
+        if next.tok != T::Eq { return self.primary() }
+        self.lx.next();
+        self.lx.next();
+        let init = self.expr(1);
+        let end = self.nodes[init as usize].end;
+        let a = self.extra.len() as u32;
+        self.extra.extend([start, start + 1, 0, 0]);
+        let stmt = self.mk(K::Let, NO_TY, start, end, [a, init, NONE], self.up(WILD | SEMI, &[init]));
+        self.extra.push(stmt);
+        self.mk(K::Block, 0, start, end, [a + 4, 1, NONE], self.up(0, &[stmt]))
     }
 
     /// Extend `lhs` with binary operators, casts and assignments.

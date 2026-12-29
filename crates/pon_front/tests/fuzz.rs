@@ -425,10 +425,7 @@ fn random_programs_agree_with_rustc() {
         for (src, their) in srcs.iter().zip(&theirs) {
             let Some(ours_p) = hunt.check(src, their.as_deref()) else { continue };
             match (ours_p, their) {
-                (Ok(p), None) => match attempt(|| run(&p, "main", 3_000_000)) {
-                    Ok(end) => shared.push((src.clone(), end)),
-                    Err(_) => hunt.note("broken", src),
-                },
+                (Ok(p), None) => if let Some(end) = hunt.interpret(&p, 3_000_000) { shared.push((src.clone(), end)) },
                 (Err(d), Some(e)) => {
                     if std::env::var("PON_FUZZ_SHOW").is_ok_and(|c| c == d[0].code) { eprintln!("== {d:?}\n== {e}\n{src}") } neither += 1; *codes.entry(d[0].code).or_insert(0) += 1 }
                 (Ok(_), Some(e)) => { bad += 1; hunt.accepted(e, src) }
@@ -535,10 +532,7 @@ fn accepted_edits_agree_with_rustc() {
         for (s, e) in srcs.iter().zip(&theirs) { if let Some(e) = e { hunt.record(e, "accepted"); hunt.accepted(e, s) } }
         let wrong = theirs.iter().flatten().count();
         let mut ran: Vec<_> = srcs.iter().zip(&theirs).filter(|(_, e)| e.is_none())
-            .filter_map(|(s, _)| match attempt(|| run(&compile(s).ok().unwrap(), "main", 300_000)) {
-                Ok(end) => Some((s.clone(), end)),
-                Err(_) => { hunt.note("broken", s); None }
-            }).collect();
+            .filter_map(|(s, _)| hunt.interpret(&compile(s).ok()?, 300_000).map(|end| (s.clone(), end))).collect();
         ran.retain(|(_, (_, end))| *end != End::GaveUp);
         let list: Vec<String> = ran.iter().map(|s| s.0.clone()).collect();
         let mut differ = 0;

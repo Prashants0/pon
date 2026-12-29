@@ -101,7 +101,7 @@ fn changed_programs_agree_with_rustc() {
             match (ours, theirs) {
                 (Ok(p), None) => {
                     counts[0] += 1;
-                    let Ok(end) = attempt(|| run(&p, "main", 2_000_000)) else { wrong += 1; hunt.note("broken", src); continue };
+                    let Some(end) = hunt.interpret(&p, 2_000_000) else { wrong += 1; continue };
                     if end.1 != End::GaveUp { runs.push((src.clone(), end)) }
                 }
                 (Err(_), Some(_)) => counts[1] += 1,
@@ -137,4 +137,14 @@ fn reducer_keeps_the_same_error() {
     let src = "fn unused() {} fn main() { let a = 1; let mut x = true; }";
     let reduced = reduce(src, |s| s.contains("fn main") && s.contains("x = true") && compile(s).is_ok());
     assert!(reduced.contains("x = true") && !reduced.contains("unused") && !reduced.contains("mut") && !reduced.contains("a = 1"), "{reduced}");
+}
+
+#[test]
+fn syntax_errors_do_not_hide_later_programs() {
+    if !have_rustc() { return }
+    let srcs = ["fn main() {", "fn main() {}", "fn main() { let x: i32 = false; }"].repeat(6).into_iter().map(String::from).collect::<Vec<_>>();
+    for (i, e) in rustc_rejects(&srcs, &temp_dir("syntax_batches")).iter().enumerate() {
+        assert_eq!(e.is_none(), i % 3 == 1);
+        if i % 3 == 2 { assert!(e.as_deref().unwrap().contains("E0308")) }
+    }
 }

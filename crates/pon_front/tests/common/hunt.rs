@@ -24,7 +24,6 @@ pub fn attempt<T>(f: impl FnOnce() -> T + UnwindSafe) -> Result<T, String> {
     result.map_err(|_| at)
 }
 
-
 /// The tokens of a program: words with their `'` or `!`, literals, and single signs. Without what is between them.
 pub fn tokens(src: &str) -> Vec<(usize, usize)> {
     let (s, mut at, mut out) = (src.as_bytes(), 0, vec![]);
@@ -90,7 +89,7 @@ pub struct Hunt {
 }
 
 fn number(e: &str) -> &str {
-    e.strip_prefix('[').and_then(|s| s.split_once(']')).map_or("syntax", |p| p.0)
+    e.strip_prefix('[').and_then(|s| s.split_once(']')).map_or("unnumbered", |p| p.0)
 }
 
 impl Hunt {
@@ -111,6 +110,13 @@ impl Hunt {
         }
     }
 
+    pub fn interpret(&mut self, p: &Program, fuel: u64) -> Option<(String, End)> {
+        match attempt(|| run(p, "main", fuel)) {
+            Ok(end) => Some(end),
+            Err(site) => { self.note(&format!("broken {site}"), &p.src); None }
+        }
+    }
+
     pub fn probe(&mut self, src: &str, f: fn(&str)) {
         self.tried += 1;
         if let Err(site) = attempt(|| f(src)) {
@@ -127,7 +133,8 @@ impl Hunt {
     }
     pub fn accepted(&mut self, e: &str, src: &str) {
         let why = e.split(": ").nth(1).unwrap_or(e);
-        self.note(&format!("accepted {} {}", number(e), why.split('`').next().unwrap().trim()), src);
+        let reason = why.split('`').next().unwrap().trim();
+        self.note(&format!("accepted {} {reason}", number(e)), src);
     }
 
     // One program can break the combined build or terminate the process.
@@ -159,10 +166,11 @@ impl Hunt {
                 let Ok(p) = ours else { return false };
                 if let Some(e) = key.strip_prefix("accepted ") {
                     let (code, why) = e.split_once(' ').unwrap();
-                    return rustc_accepts(s, dir, 0).is_err_and(|m| m.contains(why) && (code == "syntax" || m.contains(&format!("error[{code}]"))))
+                    return rustc_accepts(s, dir, 0).is_err_and(|m| m.contains(why) && (code == "unnumbered" || m.contains(&format!("error[{code}]"))))
                 }
+                if p.sigs.lookup("main").is_none() { return false }
                 let a = attempt(|| run(&p, "main", 300_000));
-                if key == "broken" { return a.is_err() }
+                if let Some(at) = key.strip_prefix("broken ") { return a.is_err_and(|site| site == at) }
                 let Ok(a) = a else { return false };
                 if a.1 == End::GaveUp { return false }
                 let Ok(b) = attempt(|| rustc_run_all(&[s.to_owned()], dir)) else { return false };

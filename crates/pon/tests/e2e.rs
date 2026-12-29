@@ -1705,7 +1705,7 @@ fn mixed_pipelines_in_both_modes() {
         assert!(made.status.success(), "{}", String::from_utf8_lossy(&made.stderr));
         let theirs = Command::new(e.path("mixed")).output().unwrap();
         assert!(theirs.status.success());
-        let ours = e.pon(&format!("run mixed.pon {mode}"));
+        let ours = e.pon(format!("run mixed.pon {mode}").trim_end());
         assert_eq!(ours.code, Some(0), "{}", ours.err);
         assert_eq!(ours.out.as_bytes(), theirs.stdout, "{src}");
     }

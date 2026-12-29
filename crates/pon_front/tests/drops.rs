@@ -219,8 +219,8 @@ fn everything_goes_away_when_rustc_says() {
             match (ours_p, theirs) {
                 (Ok(p), None) => {
                     both += 1;
-                    let Ok(end) = attempt(|| run_all(&p, "main", 1_000_000)) else { wrong += 1; hunt.note("broken", src); continue };
-                    if end.2 != End::GaveUp { srcs.push(src.clone()); ours.push(end) }
+                    let Some(end) = hunt.interpret(&p, 1_000_000) else { wrong += 1; continue };
+                    if end.1 != End::GaveUp { srcs.push(src.clone()); ours.push(end) }
                 }
                 (Ok(_), Some(e)) => { wrong += 1; hunt.accepted(&e, src) }
                 (Err(_), Some(_)) => neither += 1,
@@ -232,7 +232,7 @@ fn everything_goes_away_when_rustc_says() {
         }
         for ((src, a), b) in srcs.iter().zip(&ours).zip(hunt.runs(&srcs, &dir)) {
             if b.1 == End::GaveUp { continue }
-            if a.0 != b.0 || !same_end(&a.2, &b.1) { wrong += 1; hunt.note("differs", src) }
+            if a.0 != b.0 || !same_end(&a.1, &b.1) { wrong += 1; hunt.note("differs", src) }
             if let Ok(to) = std::env::var("PON_SAVE") { std::fs::write(format!("{to}/d{saved}.pon"), src).unwrap(); saved += 1 }
         }
     }

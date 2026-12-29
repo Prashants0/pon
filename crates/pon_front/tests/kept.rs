@@ -50,7 +50,7 @@ fn random_borrows_agree_with_rustc() {
                 (Ok(_), None) if !runs => both += 1,
                 (Ok(p), None) => {
                     both += 1;
-                    let Ok(end) = attempt(|| run(&p, "main", 300_000)) else { wrong += 1; hunt.note("broken", &src); continue };
+                    let Some(end) = hunt.interpret(&p, 300_000) else { wrong += 1; continue };
                     if end.1 != End::GaveUp { srcs.push(src); ours.push(end); good.push(n) }
                 }
                 (Ok(_), Some(e)) => { wrong += 1; hunt.accepted(e, &src) }
