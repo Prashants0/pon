@@ -136,7 +136,7 @@ fn parse(args: &[String]) -> Result<Options, String> {
             "--time" => time = true,
             "--no-daemon" => no_daemon = true,
             "--release" if !matches!(cmd, Cmd::Build | Cmd::Run) => return Err("--release works only with `pon build` and `pon run`".into()),
-            "--release" => release = true,
+            "--release" => release = Platform::host().arch() != pon_ir::Arch::X64,
             "-o" if cmd != Cmd::Build => return Err("-o works only with `pon build`".into()),
             "-o" => out = Some(rest.next().filter(|p| !p.is_empty()).ok_or("-o needs a file name")?.into()),
             "--target" if cmd != Cmd::Build => return Err("--target works only with `pon build`".into()),

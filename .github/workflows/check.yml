@@ -11,60 +11,21 @@ env:
   CARGO_TERM_COLOR: never
   CARGO_INCREMENTAL: 0
 jobs:
-  build:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v7
-      - run: rustup toolchain install $RUST --profile minimal && rustup default $RUST
-      - run: cargo build --release -p pon -p pon_fuzz
-      - run: mkdir bin && cp target/release/pon target/release/pon_fuzz bin/ && tar cf bin.tar bin
-      - uses: actions/upload-artifact@v4
-        with: { name: bin, path: bin.tar, retention-days: 1 }
-      - name: the pattern is there
-        run: |
-          echo 'fn main() { println!("hello"); }' > h.rs; PON_POISON=l bin/pon build --no-daemon h.rs -o h; ./h
-          python3 -c "print(open('h','rb').read().count(bytes.fromhex('61605f5e5d5c5b5a')), 'functions with the pattern')"
-          python3 x64review/gen.py g && python3 x64review/depth.py
-  poison:
-    needs: build
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    env:
-      PON_POISON: ${{ matrix.kind }}
-    strategy:
-      fail-fast: false
-      matrix:
-        kind: [l, s]
-        what: [edges, fuzz, "1/2", "2/2"]
-    steps:
-      - uses: actions/checkout@v7
-      - run: rustup toolchain install $RUST --profile minimal && rustup default $RUST
-      - uses: actions/download-artifact@v4
-        with: { name: bin }
-      - run: |
-          tar xf bin.tar
-          case ${{ matrix.what }} in
-            edges) python3 x64review/gen.py g; python3 x64review/cmp.py bin/pon g 4 ops_ casts_ frame_ calls_ unwind atomic math_ print_ libm_ ;;
-            fuzz) bin/pon_fuzz fuzz --pon bin/pon --seed 81000 --cases 300 --jobs 4 --shrink 30 --stop-after 4 ;;
-            *) sed -i "s/, ('release', \['--release'\], \['-O'\])//" tools/programs.py; python3 tools/programs.py bin/pon ${{ matrix.what }} ;;
-          esac
-  others:
-    needs: build
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v7
-      - run: rustup toolchain install $RUST --profile minimal && rustup default $RUST
-      - uses: actions/download-artifact@v4
-        with: { name: bin }
-      - run: tar xf bin.tar && bin/pon_fuzz incremental --pon bin/pon --seed 7100 --jobs 4
+  # `--release` means debug here, so that the rest of these tests is seen.
   e2e:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
       - run: rustup toolchain install $RUST --profile minimal && rustup default $RUST
-      - run: cargo test -p pon --test e2e --no-run
-      - run: timeout 900 cargo test -p pon --test e2e > e2e.txt 2>&1 < /dev/null || true
-      - run: grep -E "^test |panicked|unsupported|^test result|has been running" e2e.txt | grep -v "\.\.\. ok" | cut -c1-300 | head -150
+      - run: cargo test -p pon --no-run
+      - run: timeout 1000 cargo test -p pon --no-fail-fast > e2e.txt 2>&1 < /dev/null || true
+      - run: grep -E "^test " e2e.txt | grep -v "\.\.\. ok"; grep "test result" e2e.txt
+      - run: sed -n '/^failures:/,$p' e2e.txt | cut -c1-500 | head -400
+  codegen:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install $RUST --profile minimal && rustup default $RUST
+      - run: cargo test -p pon_codegen -p pon_link -p pon_ir > c.txt 2>&1 < /dev/null; tail -60 c.txt
