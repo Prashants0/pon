@@ -11,6 +11,7 @@ env:
   RUST: 1.100.1
   CARGO_TERM_COLOR: never
   CARGO_INCREMENTAL: 0
+# Two versions of macOS, because each has waiting jobs and computers of its own.
 jobs:
   tests:
     # All tests on main; elsewhere those that need a Mac, as the others run on Linux below.
@@ -27,7 +28,7 @@ jobs:
       - run: python3 tools/suites.py ${{ matrix.part }} 2 ${{ github.ref != 'refs/heads/main' && '-p pon -p pon_codegen -p pon_emit -p pon_link -p pon_fuzz' || '' }}
   programs:
     name: programs ${{ matrix.part }}
-    runs-on: macos-26
+    runs-on: macos-15
     timeout-minutes: 90
     strategy:
       fail-fast: false
@@ -40,7 +41,7 @@ jobs:
       - run: python3 tools/programs.py target/release/pon ${{ matrix.part }}
   random:
     name: random programs
-    runs-on: macos-26
+    runs-on: macos-15
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v7
