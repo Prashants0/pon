@@ -359,7 +359,7 @@ impl Platform {
         }
     }
     pub const fn is_supported(self) -> bool {
-        matches!(self, Platform::MacArm64 | Platform::LinuxArm64)
+        matches!(self, Platform::MacArm64 | Platform::LinuxArm64 | Platform::LinuxX64)
     }
 
     pub fn parse(s: &str) -> Result<Platform, String> {
@@ -384,13 +384,17 @@ impl Platform {
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Import {
     Printf, Dprintf, Exit, Setvbuf, Snprintf, Strtod, Fmod,
+    Floor, Ceil, Trunc, Round, FmaF,
     C(CFn),
 }
 impl Import {
-    pub const COUNT: usize = 7 + CFn::ALL.len();
+    pub const COUNT: usize = 12 + CFn::ALL.len();
     pub const ALL: [Import; Import::COUNT] = {
         let mut all = [Import::Printf; Import::COUNT];
-        let own = [Import::Printf, Import::Dprintf, Import::Exit, Import::Setvbuf, Import::Snprintf, Import::Strtod, Import::Fmod];
+        let own = [
+            Import::Printf, Import::Dprintf, Import::Exit, Import::Setvbuf, Import::Snprintf, Import::Strtod, Import::Fmod,
+            Import::Floor, Import::Ceil, Import::Trunc, Import::Round, Import::FmaF,
+        ];
         let mut i = 0;
         while i < Import::COUNT {
             all[i] = if i < own.len() { own[i] } else { Import::C(CFn::ALL[i - own.len()]) };
@@ -403,7 +407,8 @@ impl Import {
         match self {
             Import::Printf => 0, Import::Dprintf => 1, Import::Exit => 2, Import::Setvbuf => 3,
             Import::Snprintf => 4, Import::Strtod => 5, Import::Fmod => 6,
-            Import::C(f) => 7 + f as usize,
+            Import::Floor => 7, Import::Ceil => 8, Import::Trunc => 9, Import::Round => 10, Import::FmaF => 11,
+            Import::C(f) => 12 + f as usize,
         }
     }
     /// Mach-O symbol name for macOS ARM64.
@@ -418,6 +423,7 @@ impl Import {
                 Import::Printf => "_printf", Import::Dprintf => "_dprintf", Import::Exit => "_exit",
                 Import::Setvbuf => "_setvbuf",
                 Import::Snprintf => "_snprintf", Import::Strtod => "_strtod", Import::Fmod => "_fmod",
+                Import::Floor => "_floor", Import::Ceil => "_ceil", Import::Trunc => "_trunc", Import::Round => "_round", Import::FmaF => "_fmaf",
                 Import::C(f) => match f {
                     CFn::Stdin => "___stdinp", CFn::GetLine => "_fgetln", CFn::Ferror => "_ferror", CFn::Flush => "_fflush",
                     CFn::Errno => "___error", CFn::Stdout => "___stdoutp", CFn::Fwrite => "_fwrite", CFn::Signal => "_signal", CFn::Strerror => "_strerror",
@@ -493,6 +499,7 @@ impl Import {
                 Import::Printf => "printf", Import::Dprintf => "dprintf", Import::Exit => "exit",
                 Import::Setvbuf => "setvbuf",
                 Import::Snprintf => "snprintf", Import::Strtod => "strtod", Import::Fmod => "fmod",
+                Import::Floor => "floor", Import::Ceil => "ceil", Import::Trunc => "trunc", Import::Round => "round", Import::FmaF => "fmaf",
                 Import::C(f) => match f {
                     CFn::Stdin => "stdin", CFn::GetLine => "", CFn::Ferror => "ferror", CFn::Flush => "fflush",
                     CFn::Errno => "__errno_location", CFn::Stdout => "stdout", CFn::Fwrite => "fwrite", CFn::Signal => "signal", CFn::Strerror => "strerror",
@@ -539,6 +546,7 @@ impl Import {
                 Import::Printf => "printf", Import::Dprintf => "", Import::Exit => "exit",
                 Import::Setvbuf => "setvbuf",
                 Import::Snprintf => "snprintf", Import::Strtod => "strtod", Import::Fmod => "fmod",
+                Import::Floor => "floor", Import::Ceil => "ceil", Import::Trunc => "trunc", Import::Round => "round", Import::FmaF => "fmaf",
                 Import::C(f) => match f {
                     CFn::Stdin => "__acrt_iob_func", CFn::GetLine => "", CFn::Ferror => "ferror", CFn::Flush => "fflush",
                     CFn::Errno => "_errno", CFn::Stdout => "__acrt_iob_func", CFn::Fwrite => "fwrite", CFn::Signal => "signal", CFn::Strerror => "strerror",
@@ -565,7 +573,7 @@ impl Import {
 
     /// True if this symbol lives in `libm.so.6` on Linux.
     pub fn is_math(self) -> bool {
-        matches!(self, Import::Fmod | Import::C(
+        matches!(self, Import::Fmod | Import::Floor | Import::Ceil | Import::Trunc | Import::Round | Import::FmaF | Import::C(
             CFn::Pow | CFn::Sin | CFn::Cos | CFn::Tan | CFn::Atan2 | CFn::Exp | CFn::Ln | CFn::Log2 | CFn::Log10
             | CFn::Asin | CFn::Acos | CFn::Atan | CFn::Sinh | CFn::Cosh | CFn::Tanh
             | CFn::Exp2 | CFn::ExpM1 | CFn::Ln1p | CFn::Cbrt | CFn::Hypot | CFn::Fma

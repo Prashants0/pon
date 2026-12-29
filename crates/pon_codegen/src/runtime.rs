@@ -736,7 +736,7 @@ const POW10_MASK: [u8; 80] = [
     0x00, 0x00, 0x40, 0x16, 0xcc, 0xf4, 0x04, 0x00, 0x06, 0x00, 0x01, 0xe0, 0x42, 0x20, 0x7c, 0x00,
 ];
 
-fn pow10_table() -> Vec<u8> {
+pub(crate) fn pow10_table() -> Vec<u8> {
     let mut out = Vec::with_capacity(672);
     for (c0, c1) in POW10_COARSE {
         out.extend_from_slice(&c0.to_le_bytes());

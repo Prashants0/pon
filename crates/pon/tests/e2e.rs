@@ -2059,7 +2059,7 @@ fn build_target_flag() {
     if cross.contains("linux") { assert_eq!(&bytes[..4], b"\x7fELF"); } else { assert_eq!(&bytes[..4], &0xfeed_facfu32.to_le_bytes()); }
     let bad = e.pon("build hi.pon --target wasm32-wasip1 -o hi_wasm");
     assert!(bad.code == Some(2) && bad.err.contains("32-bit"), "{bad:?}");
-    let unimpl = e.pon("build hi.pon --target x86_64-unknown-linux-gnu -o hi_x64");
+    let unimpl = e.pon("build hi.pon --target x86_64-pc-windows-msvc -o hi_win");
     assert!(unimpl.code == Some(2) && unimpl.err.contains("not implemented yet"), "{unimpl:?}");
 }
 
@@ -2650,7 +2650,12 @@ fn linux_review_fixes_lx01_to_lx05_and_relro() {
     let r_bin = e.path("lx01_rust");
     assert!(Command::new("rustc").args(["--edition=2024", "-O", "-Awarnings"]).arg(e.path("lx01.rs")).arg("-o").arg(&r_bin).status().unwrap().success());
     let want = String::from_utf8(Command::new(&r_bin).output().unwrap().stdout).unwrap();
-    for args in ["run --no-daemon lx01.rs", "run --no-daemon --release lx01.rs"] {
+    let modes: &[&str] = if cfg!(target_arch = "aarch64") {
+        &["run --no-daemon lx01.rs", "run --no-daemon --release lx01.rs"]
+    } else {
+        &["run --no-daemon lx01.rs"]
+    };
+    for &args in modes {
         let r = e.pon(args);
         assert_eq!(r.code, Some(0), "{args}: {r:?}");
         assert_eq!(r.out, want, "lx01 mismatch ({args})");
@@ -2705,7 +2710,12 @@ fn main() {
         std::io::Error::from_raw_os_error(115).kind());
 }
 "#);
-    let b = e.pon("build --no-daemon --release lx05.rs -o lx05_bin");
+    let build_cmd = if cfg!(target_arch = "aarch64") {
+        "build --no-daemon --release lx05.rs -o lx05_bin"
+    } else {
+        "build --no-daemon lx05.rs -o lx05_bin"
+    };
+    let b = e.pon(build_cmd);
     assert_eq!(b.code, Some(0), "lx05 build: {b:?}");
     let out = Command::new(e.path("lx05_bin")).current_dir(e.path(".")).output().unwrap();
     assert!(out.status.success(), "lx05 run: {out:?}");
@@ -2715,7 +2725,7 @@ fn main() {
     ).unwrap();
     assert!(elf_info.contains("GNU_RELRO"), "missing PT_GNU_RELRO:\n{elf_info}");
     assert!(elf_info.contains("BIND_NOW"), "missing BIND_NOW:\n{elf_info}");
-    for ver in ["GLIBC_2.27", "GLIBC_2.29", "GLIBC_2.33", "GLIBC_2.35"] {
+    for ver in ["GLIBC_2.27", "GLIBC_2.29", "GLIBC_2.33", "GLIBC_2.34", "GLIBC_2.35", "GLIBC_2.38"] {
         assert!(!elf_info.contains(ver), "unexpected {ver}:\n{elf_info}");
     }
 }

@@ -34,7 +34,7 @@ mod scan;
 mod traits;
 mod types;
 mod written;
-pub use instance::set_target_os;
+pub use instance::set_target;
 use instance::is_std;
 pub use modules::{path as item_path, short as item_short};
 use list::List;

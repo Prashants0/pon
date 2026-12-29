@@ -278,10 +278,11 @@ fn sys_write(fd: i32, buf: &[u8]) -> IoResult<usize> {
 fn sys_status(status: i32) -> IoResult<()> {
     if status < 0 { Err(IoError::last_os_error()) } else { Ok(()) }
 }
-// Linux AArch64 `struct stat` (asm-generic/stat.h) is 128 bytes:
-//   st_mode (u32) at 16, st_size (i64) at 48, st_mtim { tv_sec, tv_nsec } at 88/96.
-// Use `syscall(SYS_newfstatat=79 / SYS_fstat=80)` so binaries need only GLIBC_2.17
-// instead of glibc >= 2.33 `stat`/`lstat`/`fstat`.
+// Linux `struct stat` (128 bytes on AArch64, 144 bytes on x86-64):
+//   st_mode (u32) at sys_stat_mode_off() (16 on AArch64, 24 on x86-64),
+//   st_size (i64) at 48, st_mtim { tv_sec, tv_nsec } at 88/96 on both.
+// Use `syscall(SYS_newfstatat / SYS_fstat)` so binaries do not require glibc >= 2.33
+// `stat`/`lstat`/`fstat` symbols.
 fn sys_stat(name: Option<&Path>, fd: i32, follow: bool) -> IoResult<Metadata> {
     let mut data = [0u64; 18];
     let at = address(&mut data);
@@ -289,11 +290,11 @@ fn sys_stat(name: Option<&Path>, fd: i32, follow: bool) -> IoResult<Metadata> {
         let c = sys_path(path)?;
         let p = address(&c[..]);
         let flags = if follow { 0usize } else { 256usize }; // AT_SYMLINK_NOFOLLOW = 0x100
-        sys_status(c_syscall(79, (-100i64) as usize, p, at, flags) as i32)?;
+        sys_status(c_syscall(sys_nr_newfstatat(), (-100i64) as usize, p, at, flags) as i32)?;
     } else {
-        sys_status(c_syscall(80, fd as usize, at, 0, 0) as i32)?;
+        sys_status(c_syscall(sys_nr_fstat(), fd as usize, at, 0, 0) as i32)?;
     }
-    let mode = load_i32(at + 16);
+    let mode = load_i32(at + sys_stat_mode_off());
     // S_IFMT, S_IFDIR, S_IFREG and S_IFLNK.
     let tag = mode & 61440;
     let kind = FileType { directory: tag == 16384, regular: tag == 32768, link: tag == 40960 };
@@ -886,13 +887,13 @@ fn sys_stderr(buf: &[u8]) -> IoResult<usize> {
 }
 
 // Linux AT_FDCWD is -100, AT_REMOVEDIR is 0x200 (512), ELOOP is 40.
-// On Linux AArch64: O_CLOEXEC (0x80000) | O_NOFOLLOW (0x8000) | O_DIRECTORY (0x4000) = 0x8c000.
+// O_CLOEXEC | O_NOFOLLOW | O_DIRECTORY: 0x8c000 on AArch64, 0xb0000 on x86-64.
 fn sys_remove_tree(parent: i32, path: &Path) -> IoResult<()> {
     let c = sys_path(path)?;
     let p = address(&c[..]);
     let mut fd = -1;
     loop {
-        fd = c_openat(parent, p, 0x8c000);
+        fd = c_openat(parent, p, sys_o_dir_nofollow());
         if fd >= 0 { break; }
         let code = sys_errno();
         if code == 4 { continue; }

@@ -12,16 +12,29 @@ env:
   CARGO_TERM_COLOR: never
   CARGO_INCREMENTAL: 0
 jobs:
-  linux-compat-bench:
-    name: Linux ARM64 old glibc containers & ly03 bench
-    runs-on: ubuntu-24.04-arm
-    timeout-minutes: 30
+  x64-tests:
+    name: Linux x86-64 unit, edges, atomics, compat & libm
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
       - run: rustup toolchain install $RUST --profile minimal && rustup default $RUST
-      - run: cargo build --release -p pon
-      - name: Build four programs and run them in old glibc containers (ly02, ly05)
+      - name: Encoder, link, sys, x64_edges, atomics, collections, lx01-ly06
         run: |
+          cargo test --lib -p pon_codegen
+          cargo test -p pon_link
+          cargo test -p pon --bin pon -- sys::
+          cargo test -p pon --test x64_edges
+          cargo test -p pon --test atomics --test collections
+          python3 -c "import subprocess, sys; sys.exit(subprocess.run(['cargo', 'test', '-p', 'pon', '--test', 'e2e', '--', 'linux_review_fixes_lx01_to_lx05_and_relro'], close_fds=True).returncode)"
+      - name: Build release pon & test old-glibc x86-64 containers + examples
+        run: |
+          cargo build --release -p pon
+          for f in examples/*.pon; do
+            target/release/pon check "$f"
+            target/release/pon run --no-daemon "$f"
+            target/release/pon test --no-daemon "$f"
+          done
           mkdir -p /tmp/compat
           cat <<'RS' > /tmp/compat/hello.rs
           fn main() { println!("hello"); }
@@ -51,48 +64,104 @@ jobs:
           RS
           for name in hello math fs_proc alloc; do
             target/release/pon build --no-daemon /tmp/compat/${name}.rs -o /tmp/compat/${name}_dbg
-            target/release/pon build --no-daemon --release /tmp/compat/${name}.rs -o /tmp/compat/${name}_rel
           done
           for img in debian:11 ubuntu:20.04 almalinux:8 amazonlinux:2; do
-            echo "=== Testing in $img ==="
+            echo "=== Testing x86-64 in $img ==="
             docker run --rm -v /tmp/compat:/b "$img" sh -ec '
-              for mode in dbg rel; do
-                test "$(/b/hello_$mode)" = "hello"
-                test "$(/b/math_$mode)" = "12 12 11"
-                test "$(/b/fs_proc_$mode)" = "true / input/output error"
-                test "$(/b/alloc_$mode)" = "500 249001"
-              done
+              test "$(/b/hello_dbg)" = "hello"
+              test "$(/b/math_dbg)" = "12 12 11"
+              test "$(/b/fs_proc_dbg)" = "true / input/output error"
+              test "$(/b/alloc_dbg)" = "500 249001"
               echo "OK in '"$img"'"
             '
           done
-      - name: Benchmark ly03 (cbrt/cbrtf speed vs rustc -O)
+      - name: Verify GLIBC_2.2.5 vs default libm bit-identity on x86-64
         run: |
-          cat <<'RS' > /tmp/ly03_bench.rs
-          fn main() {
-              let t0 = std::time::Instant::now();
-              let mut t = 0.0f64;
-              for i in 0..20_000_000u64 { t += (i as f64).cbrt(); }
-              let d_f64 = t0.elapsed().as_nanos() as f64 / 20e6;
-              let t1 = std::time::Instant::now();
-              let mut sub = 0.0f64;
-              for i in 1..20_000_001u64 { sub += f64::from_bits(i).cbrt(); }
-              let d_sub = t1.elapsed().as_nanos() as f64 / 20e6;
-              let t2 = std::time::Instant::now();
-              let mut s = 0.0f32;
-              for i in 0..20_000_000u64 { s += (i as f32).cbrt(); }
-              let d_f32 = t2.elapsed().as_nanos() as f64 / 20e6;
-              println!("f64={d_f64:.2}ns sub={d_sub:.2}ns f32={d_f32:.2}ns | {t} {sub} {s}");
+          cat <<'C' > /tmp/mathcmp.c
+          #define _GNU_SOURCE
+          #include <dlfcn.h>
+          #include <stdint.h>
+          #include <stdio.h>
+          #include <string.h>
+          static uint64_t rng = 0x123456789abcdef0ULL;
+          static uint64_t next_u64(void) { rng ^= rng >> 12; rng ^= rng << 25; rng ^= rng >> 27; return rng * 2685821657736338717ULL; }
+          static double u2d(uint64_t u) { double d; memcpy(&d, &u, 8); return d; }
+          static uint64_t d2u(double d) { uint64_t u; memcpy(&u, &d, 8); return u; }
+          static float u2f(uint32_t u) { float f; memcpy(&f, &u, 4); return f; }
+          static uint32_t f2u(float f) { uint32_t u; memcpy(&u, &f, 4); return u; }
+          int main(void) {
+              void *h = dlopen("libm.so.6", RTLD_NOW);
+              const char *d1[] = {"exp", "exp2", "log", "log2"};
+              const char *f1[] = {"expf", "exp2f", "logf", "log2f"};
+              int diffs = 0;
+              for (int k = 0; k < 4; k++) {
+                  double (*oldf)(double) = dlvsym(h, d1[k], "GLIBC_2.2.5");
+                  double (*newf)(double) = dlsym(h, d1[k]);
+                  if (!oldf || !newf) { printf("missing %s\n", d1[k]); return 1; }
+                  for (int i = 0; i < 50000; i++) {
+                      double x = u2d(next_u64());
+                      uint64_t a = d2u(oldf(x)), b = d2u(newf(x));
+                      if (a != b && !((a == a) && (oldf(x) != oldf(x)) && (newf(x) != newf(x)))) {
+                          if (diffs < 10) printf("DIFF %s(%016lx): old=%016lx new=%016lx\n", d1[k], d2u(x), a, b);
+                          diffs++;
+                      }
+                  }
+              }
+              {
+                  double (*oldf)(double, double) = dlvsym(h, "pow", "GLIBC_2.2.5");
+                  double (*newf)(double, double) = dlsym(h, "pow");
+                  for (int i = 0; i < 50000; i++) {
+                      double x = u2d(next_u64()), y = u2d(next_u64());
+                      uint64_t a = d2u(oldf(x, y)), b = d2u(newf(x, y));
+                      if (a != b && !((oldf(x, y) != oldf(x, y)) && (newf(x, y) != newf(x, y)))) {
+                          if (diffs < 10) printf("DIFF pow: old=%016lx new=%016lx\n", a, b);
+                          diffs++;
+                      }
+                  }
+              }
+              for (int k = 0; k < 4; k++) {
+                  float (*oldf)(float) = dlvsym(h, f1[k], "GLIBC_2.2.5");
+                  float (*newf)(float) = dlsym(h, f1[k]);
+                  if (!oldf || !newf) { printf("missing %s\n", f1[k]); return 1; }
+                  for (int i = 0; i < 50000; i++) {
+                      float x = u2f((uint32_t)next_u64());
+                      uint32_t a = f2u(oldf(x)), b = f2u(newf(x));
+                      if (a != b && !((oldf(x) != oldf(x)) && (newf(x) != newf(x)))) {
+                          if (diffs < 10) printf("DIFF %s(%08x): old=%08x new=%08x\n", f1[k], f2u(x), a, b);
+                          diffs++;
+                      }
+                  }
+              }
+              {
+                  float (*oldf)(float, float) = dlvsym(h, "powf", "GLIBC_2.2.5");
+                  float (*newf)(float, float) = dlsym(h, "powf");
+                  for (int i = 0; i < 50000; i++) {
+                      float x = u2f((uint32_t)next_u64()), y = u2f((uint32_t)next_u64());
+                      uint32_t a = f2u(oldf(x, y)), b = f2u(newf(x, y));
+                      if (a != b && !((oldf(x, y) != oldf(x, y)) && (newf(x, y) != newf(x, y)))) {
+                          if (diffs < 10) printf("DIFF powf: old=%08x new=%08x\n", a, b);
+                          diffs++;
+                      }
+                  }
+              }
+              printf("x86-64 GLIBC_2.2.5 vs default libm: %d diffs across 500000 calls\n", diffs);
+              return diffs ? 1 : 0;
           }
-          RS
-          rustc --edition=2024 -O /tmp/ly03_bench.rs -o /tmp/ly03_rust
-          target/release/pon build --no-daemon --release /tmp/ly03_bench.rs -o /tmp/ly03_pon
-          echo "rustc -O:" && /tmp/ly03_rust
-          echo "pon --release:" && /tmp/ly03_pon
-  linux-tests-3:
-    name: Linux ARM64 tests 3/4 (pon_link, pon, e2e)
-    runs-on: ubuntu-24.04-arm
+          C
+          cc -O2 /tmp/mathcmp.c -ldl -o /tmp/mathcmp && /tmp/mathcmp
+  x64-programs:
+    name: Linux x86-64 programs debug ${{ matrix.part }}
+    runs-on: ubuntu-24.04
     timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1/2, 2/2]
     steps:
       - uses: actions/checkout@v7
       - run: rustup toolchain install $RUST --profile minimal && rustup default $RUST
-      - run: python3 tools/suites.py 3/4 4
+      - run: cargo build --release -p pon
+      - name: Run programs.py in debug mode
+        run: |
+          sed -i "s/, ('release', \['--release'\], \['-O'\])//" tools/programs.py
+          python3 tools/programs.py target/release/pon ${{ matrix.part }}

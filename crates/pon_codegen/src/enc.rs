@@ -342,6 +342,7 @@ mod tests {
     use std::process::Command;
 
     /// Assembles `text` and returns the instruction words.
+    #[cfg(target_arch = "aarch64")]
     fn assemble(text: &str) -> Vec<u32> {
         let dir = std::env::temp_dir().join(format!("pon-enc-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -374,6 +375,7 @@ mod tests {
         words
     }
 
+    #[cfg(target_arch = "aarch64")]
     #[test]
     fn matches_the_system_assembler() {
         let mut cases: Vec<(u32, String)> = vec![];

@@ -1,7 +1,11 @@
 //! Runs whole programs both ways, as a file and from memory, and checks both
 //! against the system's own tools. Single-threaded: see Cargo.toml.
-mod common;
-use common::*;
+#[cfg(not(target_arch = "aarch64"))]
+fn main() {}
+
+#[cfg(target_arch = "aarch64")]
+mod arm64_tests {
+use super::common::*;
 use pon_ir::*;
 use pon_link::{link, wait, Exit, Image, Stdio};
 #[cfg(target_os = "macos")]
@@ -677,7 +681,7 @@ fn glibc_symbol_versioning() {
     }
 }
 
-fn main() {
+pub fn main() {
     if std::env::var_os("PENDING_OUTPUT").is_some() {
         return pending_output_process();
     }
@@ -721,4 +725,13 @@ fn main() {
     );
     println!("{failed} failed");
     std::process::exit((failed > 0) as i32);
+}
+}
+
+#[cfg(target_arch = "aarch64")]
+mod common;
+
+#[cfg(target_arch = "aarch64")]
+fn main() {
+    arm64_tests::main();
 }
