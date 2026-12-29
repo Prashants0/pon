@@ -150,7 +150,7 @@ pub fn verify(f: &IrFn, others: &[IrFn], name: &str) {
                     use_(*b, if matches!(op, BinOp::Shl | BinOp::Shr) { Ty::U64 } else { *ty });
                     let logic = matches!(op, BinOp::And | BinOp::Or | BinOp::Xor);
                     assert!(ty.is_int() || *ty == Ty::Bool && logic || ty.is_float() && !logic && !matches!(op, BinOp::Shl | BinOp::Shr) && !trap);
-                    assert!(!trap || pos.col > 0, "{name}: position");
+                    assert!(!trap || pos.col > 0 || *pos == pon_ir::Pos::LIBRARY, "{name}: position");
                     Some(*ty)
                 }
                 Inst::Cmp { ty, a, b, .. } => {

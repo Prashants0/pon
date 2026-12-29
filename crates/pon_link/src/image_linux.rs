@@ -184,30 +184,74 @@ impl Image {
     pub fn load(p: &Program) -> Result<Image, String> {
         let l = Layout::new_for(p, 0, Platform::host())?;
         let imports = imports()?;
-        let len = l.total + l.heap;
+        Self::map(l.start, l.got, l.writable, l.total, l.heap, l.links(), |buf| {
+            l.emit(buf)?;
+            for (slot, i) in buf[l.got..l.tables()].chunks_exact_mut(8).zip(&l.imports) {
+                slot.copy_from_slice(&imports[i.index()].to_le_bytes());
+            }
+            Ok(())
+        })
+    }
+
+    /// As for standby, send offsets, then fix them up after mapping. The client
+    /// resolves its own imports, so no daemon addresses cross the socket.
+    pub fn pack(p: &Program) -> Result<Vec<u8>, String> {
+        let l = Layout::new_for(p, 0, Platform::host())?;
+        let mut buf = vec![0; l.total];
+        l.emit(&mut buf)?;
+        for (slot, i) in buf[l.got..l.tables()].chunks_exact_mut(8).zip(&l.imports) {
+            slot.copy_from_slice(&i.index().to_le_bytes());
+        }
+        for at in l.links() { buf.extend(at.to_le_bytes()); }
+        for n in [l.start, l.got, l.tables(), l.writable, l.total, l.heap] { buf.extend(n.to_le_bytes()); }
+        Ok(buf)
+    }
+
+    pub fn unpack(data: &[u8]) -> Result<Image, String> {
+        let bad = "invalid program image";
+        let page = Platform::host().page_size();
+        let (bytes, trailer) = data.split_last_chunk::<48>().ok_or(bad)?;
+        let [start, got, tables, writable, total, heap] = std::array::from_fn(|i| {
+            usize::from_le_bytes(trailer[i * 8..][..8].try_into().unwrap())
+        });
+        if start >= got || got > tables || tables > writable || writable > total || writable % page != 0 || total > bytes.len()
+            || got % page != 0 || total % page != 0 || tables % 8 != 0 || bytes.len() % 4 != 0
+            || (heap != 0 && heap != HEAP_SIZE) { return Err(bad.into()); }
+        let imports = imports()?;
+        let links = bytes[total..].chunks_exact(4).map(|b| u32::from_le_bytes(b.try_into().unwrap()));
+        Self::map(start, got, writable, total, heap, links, |buf| {
+            buf[..total].copy_from_slice(&bytes[..total]);
+            for slot in buf[got..tables].chunks_exact_mut(8) {
+                let index = usize::from_le_bytes((&*slot).try_into().unwrap());
+                slot.copy_from_slice(&imports.get(index).ok_or(bad)?.to_le_bytes());
+            }
+            Ok(())
+        })
+    }
+
+    fn map(start: usize, got: usize, writable: usize, total: usize, heap: usize, links: impl IntoIterator<Item = u32>,
+           emit: impl FnOnce(&mut [u8]) -> Result<(), String>) -> Result<Image, String> {
+        let len = total.checked_add(heap).ok_or("program too large")?;
         let base = unsafe { mmap(null_mut(), len, PROT_READ | PROT_WRITE, MAP_PRIVATE_ANON, -1, 0) };
         if base as isize == -1 {
             return Err(os_error("mmap"));
         }
-        let image = Image { base, len, start: l.start, process: vec![] };
+        let image = Image { base, len, start, process: vec![] };
         let buf = unsafe { std::slice::from_raw_parts_mut(base as *mut u8, len) };
-        l.emit(buf)?;
-        for (slot, i) in buf[l.got..l.got + l.imports.len() * 8].chunks_exact_mut(8).zip(&l.imports) {
-            slot.copy_from_slice(&imports[i.index()].to_le_bytes());
-        }
-        for at in l.links() {
-            let word = &mut buf[at as usize..][..8];
+        emit(buf)?;
+        for at in links {
+            let word = buf.get_mut(at as usize..at as usize + 8).ok_or("invalid image relocation")?;
             let offset = u64::from_le_bytes((&*word).try_into().unwrap());
-            word.copy_from_slice(&(base as u64 + offset).to_le_bytes());
+            word.copy_from_slice(&((base as u64).wrapping_add(offset)).to_le_bytes());
         }
         unsafe {
-            // l.got and l.writable are aligned to 64 KB, a multiple of every Linux page size (4K/16K/64K).
-            if mprotect(base, l.got, PROT_READ | PROT_EXEC) != 0
-                || mprotect(base.byte_add(l.got), l.writable - l.got, PROT_READ) != 0
+            // `got` and `writable` are aligned to 64 KB, a multiple of every Linux page size (4K/16K/64K).
+            if mprotect(base, got, PROT_READ | PROT_EXEC) != 0
+                || mprotect(base.byte_add(got), writable - got, PROT_READ) != 0
             {
                 return Err(os_error("cannot make memory executable"));
             }
-            icache_invalidate(base, l.got);
+            icache_invalidate(base, got);
         }
         Ok(image)
     }
