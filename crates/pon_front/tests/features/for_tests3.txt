@@ -48,3 +48,11 @@ private | mod k { #[cfg(test)] pub mod a { pub fn h() -> i32 { 1 } } } fn main()
 ok | mod k { #[cfg(test)] pub mod a { pub fn h() -> i32 { 1 } } } fn main() { let a = 1; println!("{}", a); }
 ok | #[cfg(test)] fn g() {} fn main() { let g = 3; println!("{g}"); }
 unsupported | #[cfg(test)] mod a { pub struct S; } mod b { pub(in crate::a) fn f() {} } fn main() { }
+// #[repr(transparent)] checks the resolved type rather than the short name PhantomData (zb05).
+unsupported | struct PhantomData<T>(T); #[repr(transparent)] struct S(i32, PhantomData<i32>); fn main() {}
+unsupported | struct PhantomData<T>(T); #[repr(transparent)] enum E { A(i32, PhantomData<i32>) } fn main() {}
+unsupported | type PhantomData<T> = T; #[repr(transparent)] struct S(i32, PhantomData<i32>); fn main() {}
+unsupported | mod m { pub struct PhantomData<T>(pub T); } #[repr(transparent)] struct S(i32, m::PhantomData<i32>); fn main() {}
+unsupported | fn main() { struct PhantomData<T>(T); #[repr(transparent)] struct S(i32, PhantomData<i32>); }
+ok | use std::marker::PhantomData as PD; #[repr(transparent)] struct S<T>(i32, PD<T>); fn main() { println!("{}", S::<u8>(3, PD).0); }
+ok | type PD<T> = std::marker::PhantomData<T>; #[repr(transparent)] struct S<T>(i32, PD<T>); fn main() { println!("{}", S::<u8>(3, std::marker::PhantomData).0); }

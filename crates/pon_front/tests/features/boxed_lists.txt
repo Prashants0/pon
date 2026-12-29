@@ -82,3 +82,6 @@ move-out-of-array | fn main() { let mut b: Box<[String]> = vec!["a".to_string(),
 ok | fn main() { let b: Box<[String]> = vec!["a".to_string(), "b".into()].into(); let v: Vec<String> = b.into_iter().rev().collect(); println!("{v:?}"); let n: Vec<usize> = v.iter().map(|s| s.len()).collect(); println!("{n:?}"); }
 ok | fn f(x: &mut [i32]) { x[0] = 4 } fn g(x: &[i32]) -> i32 { x[0] } fn main() { let mut b: Box<[i32]> = Box::new([1, 2]); f(&mut b); println!("{}", g(&b)); f(&mut *b); f(b.as_mut()); println!("{}", g(b.as_ref())); }
 ok | fn main() { let b: Box<[i32]> = [1, 2, 3].into_iter().filter(|x| x % 2 == 1).collect(); let c: Box<[i32]> = b.iter().map(|x| x * 2).collect(); println!("{b:?} {c:?} {}", b < c); let r: Result<Box<[i32]>, String> = vec![Ok(1), Err("e".to_string())].into_iter().collect(); println!("{r:?}"); }
+// Unsupported &mut str from Box<str>::as_mut and Option<Box<str>>::as_deref_mut (zb09).
+rust unsupported | fn main() { let mut b: Box<str> = Box::from("hello"); let r = b.as_mut(); println!("{}", r.len()); }
+rust unsupported | fn main() { let mut o: Option<Box<str>> = Some(Box::from("world")); println!("{}", o.as_deref_mut().unwrap().len()); }

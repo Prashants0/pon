@@ -76,7 +76,8 @@ or that a `use` is missing.
 | `mod name;` for another file, `pub(in path)`, `#[cfg(..)]` on anything but `mod` | `mod name { .. }`, `pub(super)` |
 | one name for a type and something else, or a `pub fn` with a private type in it | two names; `pub` for the type |
 | `macro_rules!` | a function, a generic function or a trait; or the code itself |
-| `static mut`, `unsafe fn`, `unsafe impl`, threads | functions; `&mut` for what changes |
+| `static mut`, `unsafe trait`, an `unsafe fn` in a trait or as a value, threads | functions; `&mut` for what changes; a closure with an `unsafe` block |
+| `size_of` of an enum with fields, or of a type with an `impl Drop`; `transmute`; raw pointers to slices | the size as a number; `to_bits` or a cast of a pointer; an address and a length |
 | `std::time`, `std::fs` and other files, own `impl Read` or `Write` | input through `stdin()` and arguments, output through `print!` |
 | `Cow` | `String`, `Vec<T>` |
 | `ne`, `lt`, `max` or `nth`, `count` in an `impl` of `PartialEq`, `PartialOrd`, `Ord`, `Iterator` | only `eq`, `partial_cmp`, `cmp`, `next` and `size_hint` |
@@ -108,6 +109,11 @@ Pointers support equality, order, `Hash`, `Default` (null), casts to and from ev
 reference to an array can become a pointer to its first element. `{:p}` and `{:?}` print the address;
 `{:p}` also takes a reference to a sized value, a `Box` or an `Rc`. Use `std::ptr::null` or `null_mut` for a
 null pointer. Casting a pointer does not grant permission to write through it.
+
+`std::ptr` and the methods of pointers have `add`, `sub`, `offset`, `offset_from`, `read`, `write`, `copy`, `swap`,
+`replace`, `drop_in_place`, `as_ref` and `as_mut`, and there are `NonNull`, `ManuallyDrop`, `MaybeUninit`, `mem::forget`,
+`Box::into_raw`, `Box::from_raw`, `Box::leak`, `slice::from_raw_parts`, `Vec::set_len` and `Vec::from_raw_parts`.
+Your own `unsafe fn` and `unsafe impl Send` or `Sync` work as in Rust.
 
 `std::cell::UnsafeCell<T>::get` returns a mutable raw pointer through a shared reference. You
 must still prevent data races and conflicting references. With exclusive access, use `get_mut`

@@ -267,9 +267,8 @@ impl<'a> Lexer<'a> {
                 return self.character(start, end);
             }
             b'"' | b'#' | b'\'' => return self.fail(start, p + 1, "unsupported", match s {
-                b"r" => "raw identifiers are not supported",
-                b"cr" => "C strings are not supported",
-                b"c" => "C strings are not supported",
+                b"r" => "raw identifiers are not supported; choose a name that is not a keyword, such as `type_`",
+                b"cr" | b"c" => "C strings are not supported; use a byte string like `b\"..\\0\"` or a normal `&str` instead",
                 _ => "Rust reserves this prefix; put a space after the name",
             }),
             0x80.. => return self.non_ascii(start, p),
@@ -286,7 +285,7 @@ impl<'a> Lexer<'a> {
     #[cold]
     fn non_ascii(&mut self, start: usize, mut p: usize) {
         while p < self.src.len() && (self.src[p] >= 0x80 || is_ident(self.src[p])) { p += 1 }
-        self.fail(start, p, "unsupported", "non-ASCII characters are only supported in strings and comments");
+        self.fail(start, p, "unsupported", "non-ASCII characters are only supported in strings and comments; use ASCII letters and digits for names");
     }
 
     fn number(&mut self, start: usize) {

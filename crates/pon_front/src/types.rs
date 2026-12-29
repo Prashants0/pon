@@ -459,6 +459,8 @@ pub struct Types<'s> {
     too_deep: bool,
     /// The copy of a generic type for some arguments was too big, which nothing says at its declaration.
     huge: bool,
+    /// A `&mut str` or `&mut ?T` was constructed and must be checked after inference.
+    pub mut_str_maybe: bool,
 }
 
 impl<'s> Types<'s> {
@@ -466,7 +468,7 @@ impl<'s> Types<'s> {
         Types {
             sigs, params: Vec::new(), frame: Frame::default(), givens: Vec::new(), equal: Vec::new(), clash: None, found: Vec::new(), wants: Vec::new(), at: (0, 0), closures: Vec::new(), copied: Vec::new(), in_copy: false, no_lives: false, pointed: Vec::new(), hiding: Vec::new(), hides: false, customs: false, home: 0, copying: None, checked: None, declaring: None, vars: Vars::default(), changes: Cell::new(0), unsized_vars: Cell::new(false), defs: Vec::new(), numbers: RefCell::default(), parts: Vec::new(), structs: Vec::new(), has_cells: false, fields: Vec::new(), variants: Vec::new(), consts: Vec::new(), texts: Vec::new(), trees: Vec::new(), uses: Vec::new(), tests: true, indirect_uses: RefCell::default(),
             later: Vec::new(), open: Vec::new(), in_vec: 0,
-            blocked: false, cycle: None, chain: 0, too_deep: false, huge: false,
+            blocked: false, cycle: None, chain: 0, too_deep: false, huge: false, mut_str_maybe: false,
         }
     }
 
@@ -476,6 +478,7 @@ impl<'s> Types<'s> {
         for (i, d) in self.defs.iter().enumerate().rev().take(4) {
             if d.kind == kind && d.elem == elem && d.len == len { return DEF + i as u32 }
         }
+        if kind == Kind::RefMut { self.mut_str_maybe = true }
         self.defs.push(Def { kind, elem, len });
         DEF + self.defs.len() as u32 - 1
     }
@@ -655,8 +658,72 @@ impl<'s> Types<'s> {
         let t = vars.settle(t);
         self.iterator_kind(t) | if self.is_weightless(vars, t) { 8 } else { 0 } | if self.flattens(vars, t) { 16 } else { 0 } | if self.holds_cell(vars, t) { 32 } else { 0 }
     }
+    /// Are the size and alignment of this type the same with rustc?
+    pub fn laid_as_in_rust(&self, t: Tv) -> bool {
+        let l = self.layout(&self.vars, t);
+        self.size_in_rust(t, 0) == Some((l.size, l.align as u64))
+    }
+    /// These, if that is certain.
+    fn size_in_rust(&self, t: Tv, depth: u32) -> Option<(u64, u64)> {
+        if depth > 20 { return None }
+        let t = self.vars.settle(t);
+        let words = |t: Tv| Some((8 + 8 * self.is_unsized(self.vars.settle(t)) as u64, 8));
+        // The fields one after another, or in the order that needs the least room.
+        let all = |parts: &[Tv], ordered: bool| {
+            let (mut end, mut sum, mut align) = (0u64, 0u64, 1);
+            for p in parts {
+                let (s, a) = self.size_in_rust(*p, depth + 1)?;
+                (end, sum, align) = (end.next_multiple_of(a) + s, sum + s, align.max(a));
+            }
+            Some((if ordered { end } else { sum }.next_multiple_of(align), align))
+        };
+        if let Some(s) = self.as_struct(t) {
+            if s.object || s.closure.is_some() || s.marked() { return None }
+            if is_std(s.sym) {
+                let name = self.sigs.name(s.sym);
+                return match name {
+                    "Box" | "Rc" | "Arc" => words(s.args[0]),
+                    "RawConst" | "RawMut" | "NonNull" => Some((8, 8)),
+                    "Cell" | "UnsafeCell" | "MaybeUninit" | "ManuallyDrop" | "Reverse" => self.size_in_rust(s.args[0], depth + 1),
+                    "PhantomData" => Some((0, 1)),
+                    "FnPointer" => Some((8, 8)),
+                    "Ordering" => Some((1, 1)),
+                    _ if name.starts_with("Atomic") && name != "AtomicOrdering" => { let l = self.layout(&self.vars, t); Some((l.size, l.align as u64)) }
+                    _ => None,
+                }
+            }
+            let Some(Sig::Struct(sig)) = self.sigs.signature(s.sym) else { return None };
+            let fields: Vec<Tv> = self.fields_of(s).iter().map(|f| f.ty).collect();
+            let Some(variants) = &sig.variants else { return if sig.laid & 8 != 0 { None } else { all(&fields, sig.laid & crate::item::C != 0) } };
+            let plain = fields.is_empty() && variants.iter().all(|v| v.number.is_none()) && (2..=256).contains(&variants.len());
+            return match sig.laid { 0 if plain => Some((1, 1)), 16 if plain => { let ty = machine(sig.numbers as Tv); Some((ty.size() as u64, ty.size() as u64)) } _ => None }
+        }
+        let Some(d) = self.get(t) else {
+            if is_param(t) || is_var(t) || t >= PRIMS { return None }
+            let l = self.layout(&self.vars, t);
+            return Some((l.size, l.align as u64))
+        };
+        match d.kind {
+            Kind::Vec | Kind::String => Some((24, 8)),
+            Kind::RefStr => Some((16, 8)),
+            Kind::Ref | Kind::RefMut => words(d.elem),
+            Kind::Array => { let (s, a) = self.size_in_rust(d.elem, depth + 1)?; Some((s.checked_mul(d.len)?, a)) }
+            Kind::Tuple => all(self.parts_of(d), false),
+            Kind::Option => {
+                let of = self.vars.settle(self.parts_of(d)[0]);
+                // Whatever has a value that it cannot have holds the `None` too.
+                let full = |t: Tv| t < PRIMS && t != BOOL && t != CHAR && t != UNIT || self.raw_pointer(t).is_some();
+                let inner = match self.get(of) { Some(d) if d.kind == Kind::Array && d.len > 0 => self.vars.settle(d.elem), _ => of };
+                if !full(inner) { return None }
+                let (s, a) = self.size_in_rust(of, depth + 1)?;
+                Some((s + a, a))
+            }
+            _ => None,
+        }
+    }
     /// Only what says that a value with a `drop` is still there takes room in it.
-    fn is_weightless(&self, vars: &Vars, t: Tv) -> bool {
+    pub fn is_weightless(&self, vars: &Vars, t: Tv) -> bool {
+        if self.is_unsized(t) { return false }
         if self.layout(vars, t).size == 0 { return true }
         if let Some(s) = self.as_struct(t) { return !s.object && s.variants.is_none_or(|(from, to)| to - from < 2) && self.fields_of(s).iter().all(|f| self.is_weightless(vars, vars.settle(f.ty))) }
         self.get(t).is_some_and(|d| match d.kind { Kind::Array => self.is_weightless(vars, vars.settle(d.elem)), Kind::Tuple => self.parts_of(d).iter().all(|p| self.is_weightless(vars, vars.settle(*p))), _ => false })
@@ -767,9 +834,11 @@ impl<'s> Types<'s> {
                 _ => return self.parts_of(d).iter().any(|p| self.owns(vars, *p)),
             }
         }
-        self.as_struct(t).map_or(is_param(t), |s| s.owns || s.custom & Known::Drop.bit() != 0 || (s.closure.is_some() || !s.args.is_empty()) && self.fields_of(s).iter().any(|f| self.owns(vars, f.ty)))
+        self.as_struct(t).map_or(is_param(t), |s| !self.never_drops(s) && (s.owns || s.custom & Known::Drop.bit() != 0 || (s.closure.is_some() || !s.args.is_empty()) && self.fields_of(s).iter().any(|f| self.owns(vars, f.ty))))
     }
 
+    /// Does what is in it stay when it goes away?
+    fn never_drops(&self, s: &Struct) -> bool { is_std(s.sym) && matches!(self.sigs.name(s.sym), "ManuallyDrop" | "MaybeUninit") }
     /// Can it be seen when a value of this type goes away? There is a `drop` of the program in it, or there may be, or
     /// something of the library that others count or wait for.
     pub fn is_loud(&self, vars: &Vars, t: Tv) -> bool { self.customs && self.loud_in(vars, t, &mut vec![]) }
@@ -782,7 +851,7 @@ impl<'s> Types<'s> {
         let t = vars.settle(t);
         if t < STRUCT || seen.contains(&t) { return false }
         seen.push(t);
-        if let Some(s) = self.as_struct(t) { return s.object || s.marked() || is_std(s.sym) && matches!(self.sigs.name(s.sym), "Rc" | "Weak" | "Ref" | "RefMut" | "BufWriter" | "LineWriter" | "File" | "Child" | "ReadDir" | "SysActions" | "SysAttrs" | "CopyState" | "PeekMut" | "Gap" | "HashGap" | "Hole" | "Later" | "Mend" | "Keep" | "Rest" | "StdinLock" | "StdoutLock" | "StderrLock") || s.args.iter().any(|a| self.loud_in(vars, *a, seen)) || self.fields_of(s).iter().any(|f| self.loud_in(vars, f.ty, seen)) }
+        if let Some(s) = self.as_struct(t) { return !self.never_drops(s) && (s.object || s.marked() || is_std(s.sym) && matches!(self.sigs.name(s.sym), "Rc" | "Weak" | "Ref" | "RefMut" | "BufWriter" | "LineWriter" | "File" | "Child" | "ReadDir" | "SysActions" | "SysAttrs" | "CopyState" | "PeekMut" | "Gap" | "HashGap" | "Hole" | "Later" | "Mend" | "Keep" | "Rest" | "StdinLock" | "StdoutLock" | "StderrLock") || s.args.iter().any(|a| self.loud_in(vars, *a, seen)) || self.fields_of(s).iter().any(|f| self.loud_in(vars, f.ty, seen))) }
         let Some(d) = self.get(t).filter(|_| !self.is_ref(t)) else { return false };
         if d.kind.is_compound() { self.parts_of(d).iter().any(|p| self.loud_in(vars, *p, seen)) } else { self.loud_in(vars, d.elem, seen) }
     }
@@ -1156,6 +1225,8 @@ impl<'s> Types<'s> {
                 };
                 self.in_vec -= 1;
                 let to = to?;
+                let is_str = to == STR || is_var(to) && ((to - VAR) as usize) < self.vars.0.len() && self.vars.find(to) == STR;
+                if matches!(t, Type::RefMut(..)) && is_str { return unsupported("`&mut str` is not supported; use `&mut String`") }
                 Ok(self.def(if matches!(t, Type::Ref(..)) { Kind::Ref } else { Kind::RefMut }, to, 0))
             }
         }
@@ -1855,7 +1926,7 @@ impl<'s> Types<'s> {
                     return Some(d);
                 }
                 // Rust knows the numbers of an enum before all of them are.
-                if let (Trouble::Cycle(_), Some(at)) = (&t, at.get(i)) { return Some(diag("unsupported", at.ty.0, at.ty.1, "a number that depends on the enum itself is not supported".into())) }
+                if let (Trouble::Cycle(_), Some(at)) = (&t, at.get(i)) { return Some(diag("unsupported", at.ty.0, at.ty.1, "a number that depends on the enum itself is not supported; write the numeric value directly or use a separate `const`".into())) }
                 (i, t)
             }
         };
@@ -2181,7 +2252,7 @@ fn constant_type(t: &Type) -> Option<Tv> {
 }
 
 pub const TOO_DEEP: &str = "this is built from too many levels of other declarations";
-pub const TOO_BIG: &str = "values of more than 1 GB are not supported";
+pub const TOO_BIG: &str = "values of more than 1 GB are not supported; allocate large buffers on the heap with `Vec` instead";
 
 pub const SEND: u8 = 1;
 pub const SYNC: u8 = 2;
@@ -2254,6 +2325,12 @@ impl Types<'_> {
                 continue;
             }
             if s.state != State::Done { return Wait }
+            // Once there is an `impl` for a type, what is in it does not matter.
+            if s.closure.is_none() && let Some(found) = self.marked(t, need) {
+                let Some(more) = found else { return No };
+                pending.extend(more);
+                continue;
+            }
             if let Some(i) = s.closure {
                 // Rechecked by flow after recording the actual captures.
                 if self.closures[i as usize].kind.is_none() { stable = false }
@@ -2270,6 +2347,8 @@ impl Types<'_> {
                     "SystemTimeError" | "Instant" | "TryFromFloatSecsError" | "FloatSecsKind" |
                     "Command" | "Child" | "ChildStdin" | "ChildStdout" | "ChildStderr" |
                     "ExitCode" | "ExitStatus" | "Stdio" | "Output" => {}
+                    "ManuallyDrop" | "MaybeUninit" | "SeekFrom" | "FnPointer" | "PrefixComponent" | "Component" | "Components" | "PathIter" | "StripPrefixError" | "Ancestors"
+                    | "HashIterMut" | "HashIntoIter" => {}
                     "Cell" | "RefCell" | "UnsafeCell" if need == SEND => {}
                     "PhantomData" | "Box" => { pending.push((s.args[0], need)); continue }
                     // Library storage often uses integers in place of Rust's

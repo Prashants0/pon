@@ -128,6 +128,12 @@ impl<'s> Block<'_, 's> {
         let Some(t) = self.tt.trait_sig(is.of) else { return Ok(()) };
         if instance::calls(is.of).is_some() { return Err(Trouble::Report("unsupported", format!("`{trait_}` cannot be implemented; use a method, or a closure"), None)) }
         self.may_implement(&is)?;
+        let marker = self.tt.auto_trait(is.of) != 0;
+        if s.danger != marker {
+            let m = if marker { format!("`{trait_}` promises something that the compiler cannot check, so this must be an `unsafe impl`") } else { format!("`{trait_}` is not an unsafe trait, so this is just an `impl`") };
+            self.say("unsafe-impl", m);
+        }
+        if marker && !is_std(sym) && !self.is_own(this) { self.say("foreign-impl", format!("`{trait_}` can only be implemented for a struct or enum of this file")) }
         // What copies, compares or prints a value looks only at its type.
         let lives = instance::lifetimes_named(self.tt.sigs, is_std(sym), &s.around.this);
         let special = lives.iter().enumerate().any(|(i, l)| *l == STATIC || *l != ANON && lives[..i].contains(l)) || !s.around.gen_.outlives.is_empty() || !s.around.gen_.lasting.is_empty();
@@ -266,9 +272,6 @@ impl<'s> Block<'_, 's> {
     /// Either the trait or the type must be of this file, so that no two files can say it.
     fn may_implement(&mut self, is: &Trait) -> Result<(), Trouble> {
         if !is_std(is.of) || self.tt.frame.std { return Ok(()) }
-        if self.tt.auto_trait(is.of) != 0 {
-            return Err(Trouble::Report("unsupported", "implementing Send or Sync requires an unsafe impl".into(), None));
-        }
         for a in &is.args {
             let mut t = self.tt.find(*a);
             loop {

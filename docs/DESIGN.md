@@ -70,7 +70,7 @@ instantly after an edit.
   `assert_eq!` tells both values on stderr as rustc does (`left: ..`, `right: ..`).
 - `std::process::exit(code)` and `std::process::abort()`.
 - `enum`, `match`, `Option`, `Result`, `?`, tuples: see "Choices".
-- Left out: modules in files of their own, `static mut`, `unsafe fn`, `unsafe impl`, `f16`/`f128`, const generics of 128-bit
+- Left out: modules in files of their own, `static mut`, `unsafe trait`, `f16`/`f128`, const generics of 128-bit
   integers, `LowerExp`/`UpperExp` as bounds or own impls, and the library beyond
   text, collections, iterators, numbers, formatting and `std::mem`. Unsupported syntax gets the code `unsupported` and names the feature.
 - `rust_names.txt` lists what the library of Rust has. A name that is there but not in Pon gives `unsupported`, and never a similar

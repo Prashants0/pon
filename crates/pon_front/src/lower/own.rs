@@ -15,6 +15,19 @@ pub(super) enum What {
     /// What a `for` has not yet taken out of a vector, of which address, capacity and
     /// length are in locals from the first on, and the next index in the second.
     Rest(u32, Local, Tv),
+    /// A value at `Place` whose drop order was split by a pattern moving out of an array.
+    Plan(Place, u32),
+}
+/// Custom drop order for a value containing a partially moved array.
+#[derive(Clone)]
+pub(super) enum Plan {
+    Value(Place, Tv),
+    /// Array pieces in drop order (reverse index order), each `(start, len, plan)`.
+    Array(Vec<(u32, u32, Plan)>),
+    /// Struct or tuple fields in drop order (forward field order), each `(field, plan)`.
+    Fields(Vec<(u32, Plan)>),
+    /// Enum `(place, type)` with custom plans for specific variants `(way, plan)`.
+    Enum(Place, Tv, Vec<(u32, Plan)>),
 }
 pub(super) struct Owned {
     what: What,
@@ -29,6 +42,8 @@ pub(super) struct Owned {
     flight: bool,
     /// That is a whole expression with temporary values of its own, so they and its parts go away in turn.
     top: bool,
+    /// The plan by which it goes away on a panic. As in rustc, that is still the one from before it got a new value.
+    apart: Option<u32>,
 }
 
 impl Lower<'_, '_, '_> {
@@ -45,12 +60,13 @@ impl Lower<'_, '_, '_> {
             pon_ir::Cleanup::All { .. } => true,
             pon_ir::Cleanup::Observable { .. } => match what {
                 What::Allocation(_) | What::Buffer(_) => false,
+                What::Plan(..) => true,
                 What::CopyBack(..) => true, // A destructor can read the new vector header.
                 What::Value(_, t) | What::Fields(_, t) | What::Tail(_, _, _, t) | What::Made(_, _, t) | What::Rest(_, _, t) =>
                     self.tt.observable_drop(&self.c.vars, t),
             },
         };
-        self.drops.push(Owned { what, on_panic, exits: vec![], gone: NONE, lasts: false, flight: false, top: false });
+        self.drops.push(Owned { what, on_panic, exits: vec![], gone: NONE, lasts: false, flight: false, top: false, apart: None });
     }
     /// The same for a part of something that is not complete yet, until `disown`.
     pub(super) fn own_part(&mut self, p: Place, t: Tv) {
@@ -76,13 +92,13 @@ impl Lower<'_, '_, '_> {
     pub(super) fn scope(&mut self) -> (usize, usize) { let base = self.drops.len(); (base, std::mem::replace(&mut self.floor, base)) }
     /// What was added since `drops` had the length `from` goes away just before what is at `p`.
     pub(super) fn own_after(&mut self, p: Place, from: usize) {
-        let Some(i) = self.drops[..from].iter().rposition(|o| matches!(o.what, What::Value(q, _) if q == p)) else { return };
+        let Some(i) = self.drops[..from].iter().rposition(|o| matches!(o.what, What::Value(q, _) | What::Plan(q, _) if q == p)) else { return };
         for o in &mut self.drops[i + 1..] { o.exits.clear() }
         self.drops[i + 1..].rotate_left(from - i - 1);
     }
     /// The value there now belongs to something else.
     pub(super) fn disown(&mut self, p: Place) {
-        let Some(i) = self.drops.iter().rposition(|o| matches!(o.what, What::Value(q, _) if q == p)) else { return };
+        let Some(i) = self.drops.iter().rposition(|o| matches!(o.what, What::Value(q, _) | What::Plan(q, _) if q == p)) else { return };
         self.drops.remove(i);
         for o in &mut self.drops[i..] { o.exits.clear() }
     }
@@ -156,7 +172,8 @@ impl Lower<'_, '_, '_> {
             self.expect(next);
             self.expect(label);
             self.drops[i].exits.push((to, label));
-            let what = self.drops[i].what;
+            let mut what = self.drops[i].what;
+            if Some(to) == self.resume && let (What::Value(p, _), Some(plan)) = (what, self.drops[i].apart) { what = What::Plan(p, plan) }
             if Some(to) == self.resume { self.delay(label, Rest::Cleanup(what, next), 0) }
             else { self.delay(label, Rest::Free(what, next), i) }
             next = label;
@@ -185,7 +202,100 @@ impl Lower<'_, '_, '_> {
                 self.drops.truncate(base);
                 self.free_buffer(Place::Locals(vec));
             }
+            What::Plan(_, idx) => {
+                let plan = self.plans.as_ref().unwrap()[idx as usize].clone();
+                self.free_plan(&plan);
+            }
         }
+    }
+    /// Drop a place before overwriting it; if it had a split drop plan, follow it and reset to whole.
+    #[inline]
+    pub(super) fn drop_place(&mut self, p: Place, t: Tv) {
+        if self.plans.is_some() && self.drop_planned(p, t) { return }
+        self.drop_value(p, t);
+    }
+    #[cold]
+    fn drop_planned(&mut self, p: Place, t: Tv) -> bool {
+        let Some(i) = self.drops.iter().rposition(|o| matches!(o.what, What::Plan(q, _) if q == p)) else { return false };
+        let What::Plan(_, idx) = self.drops[i].what else { return false };
+        let plan = self.plans.as_ref().unwrap()[idx as usize].clone();
+        // If that panics, the new value is there already.
+        (self.drops[i].what, self.drops[i].apart) = (What::Value(p, t), Some(idx));
+        for o in &mut self.drops[i..] { o.exits.clear() }
+        self.free_plan(&plan);
+        true
+    }
+    #[cold]
+    #[inline(never)]
+    fn free_plan(&mut self, plan: &Plan) {
+        match plan {
+            Plan::Value(p, t) => self.drop_value(*p, *t),
+            Plan::Array(items) => self.free_plans(items.iter().map(|i| &i.2)),
+            Plan::Fields(items) => self.free_plans(items.iter().map(|i| &i.1)),
+            Plan::Enum(p, t, custom) => {
+                let shape = self.shape(*t);
+                if shape.tag == Ty::Unit {
+                    if let Some((_, sub)) = custom.first() { self.free_plan(sub) } else { self.drop_fields(*p, *t) }
+                    return;
+                }
+                let done = self.label();
+                let mut cases = vec![];
+                let mut ways = vec![];
+                for (i, &(first, count)) in shape.ways.iter().enumerate() {
+                    let has = shape.parts[first as usize..][..count as usize].iter().any(|part| self.tt.owns(&self.c.vars, part.ty));
+                    let to = if has { let to = self.label(); ways.push((to, i as u32, (first, count))); to } else { done };
+                    cases.push((i as i128, i as i128, to));
+                }
+                if ways.is_empty() { return }
+                cases.push((shape.ways.len() as i128, i128::MAX, done));
+                let tag = self.load(*p, shape.tag);
+                self.branch_on(tag, shape.tag, cases);
+                for (label, way, (first, count)) in ways {
+                    self.place_label(label);
+                    if let Some((_, sub)) = custom.iter().find(|(w, _)| *w == way) {
+                        self.free_plan(sub);
+                    } else {
+                        let all: Vec<_> = (first..first + count).map(|i| { let (p, t) = self.field(*p, *t, i); Plan::Value(p, t) }).collect();
+                        self.free_plans(all.iter());
+                    }
+                    self.jump(done);
+                }
+                self.place_label(done);
+            }
+        }
+    }
+    /// These go away in this order, also if one of them panics.
+    fn free_plans<'p>(&mut self, all: impl DoubleEndedIterator<Item = &'p Plan>) {
+        if !self.cleanup || self.cleaning { for p in all { self.free_plan(p) } return }
+        let base = self.drops.len();
+        for p in all.rev() {
+            if let Plan::Value(p, t) = p { self.own(*p, *t); continue }
+            let plans = self.plans.get_or_insert_default();
+            plans.push(p.clone());
+            let i = plans.len() as u32 - 1;
+            self.own_what(What::Plan(Place::Zero, i));
+        }
+        self.unwind(base);
+    }
+    /// Find the drop entry for `p`, returning its index and current plan.
+    pub(super) fn find_plan(&self, p: Place) -> Option<(usize, Plan)> {
+        let i = self.drops.iter().rposition(|o| matches!(o.what, What::Value(q, _) | What::Plan(q, _) if q == p))?;
+        let plan = match self.drops[i].what {
+            What::Value(q, t) => Plan::Value(q, t),
+            What::Plan(_, idx) => self.plans.as_ref()?[idx as usize].clone(),
+            _ => return None,
+        };
+        Some((i, plan))
+    }
+    /// Replace the drop entry at `i` with a split drop plan.
+    pub(super) fn set_plan(&mut self, i: usize, p: Place, plan: Plan) {
+        let plans = self.plans.get_or_insert_with(|| Box::new(Vec::new()));
+        let idx = match self.drops[i].what {
+            What::Plan(_, idx) => { plans[idx as usize] = plan; idx }
+            _ => { let idx = plans.len() as u32; plans.push(plan); idx }
+        };
+        self.drops[i].what = What::Plan(p, idx);
+        for o in &mut self.drops[i..] { o.exits.clear() }
     }
     /// Free what the value at `p`, which outlasts this block, owns.
     pub(super) fn drop_value(&mut self, p: Place, t: Tv) {
@@ -433,7 +543,7 @@ impl Lower<'_, '_, '_> {
     }
     /// The variable there has a value again.
     pub(super) fn alive(&mut self, p: Place) {
-        for o in &mut self.drops { if matches!(o.what, What::Value(q, _) if q == p) { o.gone = NONE } }
+        for o in &mut self.drops { if matches!(o.what, What::Value(q, _) | What::Plan(q, _) if q == p) { o.gone = NONE } }
     }
 
     // -------------------------------------------- Loops

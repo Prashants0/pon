@@ -410,7 +410,7 @@ ok | const fn f(){}
 ok | static X: i32 = 5; fn f(){}
 ok | impl S { } struct S;
 ok | mod m { pub fn g(){} } fn f(){}
-rust unsupported | unsafe fn f(){}
+ok | unsafe fn f(){}
 rust unsupported | extern "C" fn f(){}
 rust unsupported | async fn f(){}
 ok | pub(crate) fn f(){}

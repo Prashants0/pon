@@ -64,7 +64,7 @@ impl Checked {
             let (n, takes) = (self.closure_at(p, k), made.params.len());
             let sym = tt.sigs.make(instance::Made::Closure(made));
             tt.structs[(i.ty - STRUCT) as usize].sym = sym;
-            if takes > 7 { p.diags.push(crate::diag("unsupported", n.0, n.0 + 1, "closures with more than 7 parameters are not supported".into())) }
+            if takes > 7 { p.diags.push(crate::diag("unsupported", n.0, n.0 + 1, "closures with more than 7 parameters are not supported; group some parameters in a struct or tuple".into())) }
         }
         for c in std::mem::take(&mut self.calls) {
             let n = p.nodes[c.node as usize];
@@ -872,6 +872,7 @@ impl<'p, 's> Checker<'_, 'p, 's> {
     fn call_method(&mut self, id: u32, n: Node, name: [u32; NAME], pick: Pick<'s>, whole: bool, exp: Exp) -> Tv {
         let at = (name[2], name[3]);
         let callee = if whole { pick.callee } else { self.fresh(pick.callee.sym, pick.callee.f, pick.callee.env, [name[0], name[1]], at) };
+        if !whole { self.careful(id, n, callee.f, at) }
         let (params, ret) = self.signature(&callee, at);
         if !whole && self.tt.is_object(self.res(callee.env.first().copied().unwrap_or(ERR))) { self.on_object(&callee, at) }
         for _ in 0..pick.stars { self.star(n.a) }

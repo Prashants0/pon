@@ -189,6 +189,58 @@ fn unsupported_features_are_named() {
 }
 
 #[test]
+fn unsupported_refusals_give_help() {
+    for (src, help) in [
+        ("async fn f() -> i32 { 1 }", "synchronous functions"),
+        ("extern \"C\" fn f() -> i32 { 1 }", "no FFI or C ABI"),
+        ("#![allow(unused)]\nfn f() {}", "put `#[allow(..)]` on each item"),
+        ("#[deny(unused)] fn f() {}", "other attributes have no replacement"),
+        ("fn f(#[allow(unused)] x: i32) {}", "move `#[allow(..)]` to the enclosing function"),
+        ("struct S { #[inline] a: i32 }", "other attributes have no replacement"),
+        ("#[derive(Serialize)] struct S(i32);", "write an `impl` by hand"),
+        ("use std::sync::Arc; fn f() { let _ = Arc::new(1); }", "use `std::rc::Rc` instead"),
+        ("use std::sync::Mutex; fn f() { let _ = Mutex::new(1); }", "use `std::cell::RefCell`"),
+        ("fn f() { let _ = std::thread::spawn(|| 1); }", "run the work sequentially instead"),
+        ("use std::borrow::Cow; fn f(c: Cow<str>) { let _ = c; }", "use an owned `String`"),
+        ("fn f() -> u32 { unsafe { std::mem::transmute(1.0f32) } }", "`to_bits`"),
+        ("use std::net::Ipv4Addr; fn f() { let _ = Ipv4Addr::LOCALHOST; }", "no replacement"),
+        ("use std::pin::Pin; fn f() {}", "Pon has no `Pin`"),
+        ("use std::any::Any; fn f(x: &dyn Any) { let _ = x; }", "use an `enum` or a `dyn` trait instead"),
+        ("use std::collections::LinkedList; fn f() { let _: LinkedList<i32> = LinkedList::new(); }", "use `std::collections::VecDeque`"),
+        ("fn f() { let _ = std::char::from_u32(65); }", "call `char::from_u32(..)` instead"),
+        ("fn f<T: std::fmt::LowerExp>(x: T) { println!(\"{x:e}\"); }", "use a concrete type instead"),
+        ("fn f() { debug_assert_eq!(1, 1); }", "no debug-only check"),
+        ("fn f() { let _ = format_args!(\"{}\", 1); }", "use `format!`, `write!` or `writeln!` instead"),
+        ("fn f() { let _ = include_str!(\"a.txt\"); }", "use a string literal or `std::fs::read_to_string` instead"),
+        ("fn f() { let _ = cfg!(test); }", "no expression replacement"),
+        ("fn f() { let _ = const { 1 + 2 }; }", "declare a `const NAME: T = ..;` item"),
+        ("fn f() -> ! { panic!() }", "return `()` or the expected type"),
+        ("fn f(v: &[i32]) -> impl Iterator<Item = impl Copy> { v.iter().copied() }", "use a concrete type"),
+        ("fn f() { println!(\"{:x?}\", 1); }", "use `{:?}`"),
+        ("use std::collections::HashMap; fn f(m: &HashMap<i32, i32>) -> usize { m.capacity() }", "leave it out"),
+        ("fn f() { let _: Vec<i32> = Vec::from_iter([1]); }", "collect::<Vec<_>>()"),
+        ("fn f() { let _ = Option::<i32>::None; }", "write `None` directly"),
+        ("use std::ops::Deref; struct W(Vec<i32>); impl Deref for W { type Target = Vec<i32>; fn deref(&self) -> &Vec<i32> { &self.0 } } fn f(w: W) -> usize { w.len() }", "import `std::ops::Deref` or `DerefMut` and call `.deref().len(..)` or `.deref_mut().len(..)` instead"),
+        ("enum E {}", "no direct replacement"),
+        ("fn f(mut o: Option<i32>) { let _ = o.as_mut_slice(); }", "use `match` on the `Option` instead"),
+        ("fn f(v: &mut Vec<i32>) { let _ = v.try_reserve(4); }", "fallible reservation is not supported"),
+        ("struct P<T = i32>(T);", "remove `= ..` and write the type arguments"),
+        ("trait T { type Item<X>; }", "put the parameter on the trait or method instead"),
+        ("mod a { pub(in crate::a) fn f() {} }", "use `pub`, `pub(crate)`, `pub(super)`, or leave it private"),
+        ("fn f(a:i32,b:i32,c:i32,d:i32,e:i32,g:i32,h:i32,i:i32,j:i32) {}", "group some parameters in a struct or tuple"),
+        ("struct S<T>(T); impl S<i32> { fn f(&self) {} } impl S<u64> { fn f(&self) {} }", "give them different names or define a trait"),
+        ("trait X { fn y(&self); } impl X for fn(i32) -> i32 { fn y(&self) {} }", "wrap the function pointer in a tuple struct"),
+        ("const A: [i32; 2] = [1, 2]; fn f(x: [i32; 2]) { match x { A => {}, _ => {} } }", "bind a variable and compare in a guard"),
+    ] {
+        let d = compile(src).err().unwrap_or_else(|| panic!("accepted {src}"));
+        assert!(
+            d.iter().any(|d| d.code == "unsupported" && d.message.contains(help) && !d.message.contains('\n')),
+            "{src}: expected `{help}` in {d:?}",
+        );
+    }
+}
+
+#[test]
 fn scanning_continues_after_errors() {
     check("type S = i32;\nfn ok() {}\nfn f(a: *«i32») {}\nstatic «mut» X: i32 = { 1 };\nfn ok2() {}\nfn «ok»() {}",
         &["syntax", "unsupported", "duplicate-name"], "");

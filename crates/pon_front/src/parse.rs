@@ -194,6 +194,11 @@ pub mod special {
     pub const ORDER: u8 = 200; pub const TOTAL: u8 = 201; pub const DEFAULT: u8 = 202; pub const CLONED: u8 = 203;
     /// The size of a type, but at least 1, so that addresses can count what has none.
     pub const STEP: u8 = 204;
+    /// The size and alignment of a type, where both are as in Rust.
+    pub const SIZE: u8 = 242;
+    pub const ALIGN: u8 = 243;
+    /// A value of a type that has no bytes in Rust. All that it says here is that it is there.
+    pub const THERE: u8 = 244;
     /// The address that a reference holds.
     pub const ADDRESS: u8 = 205;
     /// The other word of a wide reference, or 0.
@@ -222,7 +227,7 @@ pub mod special {
     pub const EMPTIED: u8 = 217;
     /// Fixed array width for flattened iterators, usize::MAX - 1 for an `Option` or `Result`, or usize::MAX for a variable width.
     pub const ARRAY_LENGTH: u8 = 219;
-    pub const PTR_CAST: u8 = 234;
+    pub const PTR_CAST: u8 = 241;
     pub const PTR_REF: u8 = 235;
     pub const PTR_EQ: u8 = 236;
     /// `Types::iterator_kind`.
@@ -236,6 +241,7 @@ pub mod special {
     pub const CAREFUL: u8 = 239;
     /// Does Rust collect the items of an iterator into the memory they came from? For `(I, T)`.
     pub const IN_PLACE: u8 = 240;
+    /// This and the next 13 numbers are `ATOMICS`.
     pub const ATOMIC: u8 = 221;
     pub const ATOMICS: &[(&[u8], pon_ir::AtomicOp)] = {
         use pon_ir::AtomicOp::*;
@@ -511,7 +517,7 @@ impl<'a> Parser<'a> {
         let (mut items, mut hidden) = (false, None);
         loop {
             if self.lx.tok == T::Hash && self.skip_allow() { continue }
-            if self.in_function && matches!(self.lx.tok, T::OuterDoc | T::Hash | T::Fn | T::Struct | T::Const | T::Impl | T::Pub | T::ItemKw) && self.skip_item(start) { items = true; continue }
+            if self.in_function && matches!(self.lx.tok, T::OuterDoc | T::Hash | T::Fn | T::Struct | T::Const | T::Impl | T::Pub | T::ItemKw | T::OtherKw) && self.skip_item(start) { items = true; continue }
             match self.lx.tok {
                 T::RBrace => break,
                 T::Semi => { self.lx.next(); continue }
@@ -570,6 +576,7 @@ impl<'a> Parser<'a> {
             if self.lx.tok == T::Hash { self.lx.next(); crate::item::skip_group(&mut self.lx) } else { self.lx.next() }
         }
         if self.lx.tok == T::Pub { self.lx.next(); if self.lx.tok == T::LParen { crate::item::skip_group(&mut self.lx) } }
+        if self.lx.tok == T::OtherKw { self.lx.next() }
         if matches!(self.lx.tok, T::Fn | T::Const | T::Struct) || text(&self.lx) == b"static" {
             // The word before the name may be another one, as in `const fn`.
             let mut lx = self.lx.clone();
@@ -577,7 +584,7 @@ impl<'a> Parser<'a> {
             self.inner.push([block, 0, lx.start, lx.end]);
         }
         // A `const fn` ends with its body.
-        let to_semi = matches!(text(&self.lx), b"type" | b"static") || self.lx.tok == T::Const && { self.lx.next(); self.lx.tok != T::Fn };
+        let to_semi = matches!(text(&self.lx), b"type" | b"static") || self.lx.tok == T::Const && { self.lx.next(); if self.lx.tok == T::OtherKw { self.lx.next() } self.lx.tok != T::Fn };
         loop {
             match self.lx.tok {
                 T::Semi => { self.lx.next(); return true }
@@ -849,6 +856,24 @@ impl<'a> Parser<'a> {
         self.mk(K::Block, 0, start, end, [a + 4, 1, NONE], self.up(0, &[stmt]))
     }
 
+    /// Does a path-qualified type after `as` end in `Box`, `Rc`, or `Weak`?
+    #[cold]
+    #[inline(never)]
+    fn leads_qualified_cast(&self) -> bool {
+        let (s, mut i, mut last) = (self.lx.src, self.lx.start as usize, &b""[..]);
+        loop {
+            while i < s.len() && s[i].is_ascii_whitespace() { i += 1 }
+            if s.get(i..i + 2) == Some(b"::") { i += 2; continue }
+            let start = i;
+            while i < s.len() && crate::lex::is_ident(s[i]) { i += 1 }
+            if i == start { break }
+            last = &s[start..i];
+            while i < s.len() && s[i].is_ascii_whitespace() { i += 1 }
+            if s.get(i..i + 2) == Some(b"::") { i += 2 } else { break }
+        }
+        matches!(last, b"Box" | b"Rc" | b"Weak")
+    }
+
     /// Extend `lhs` with binary operators, casts and assignments.
     fn climb(&mut self, mut lhs: u32, min: u8) -> u32 {
         loop {
@@ -859,7 +884,10 @@ impl<'a> Parser<'a> {
                     // `as` binds tighter than every other operator here.
                     self.lx.next();
                     // After these, `<` is no comparison.
-                    let leads = matches!(self.lx.tok, T::And | T::Star) || self.lx.tok == T::Ident && matches!(self.src(self.lx.start, self.lx.end), b"Box" | b"Rc" | b"Weak");
+                    let leads = matches!(self.lx.tok, T::And | T::Star)
+                        || self.lx.tok == T::Ident && (matches!(self.src(self.lx.start, self.lx.end), b"Box" | b"Rc" | b"Weak")
+                            || self.lx.src.get(self.lx.end as usize..self.lx.end as usize + 2) == Some(b"::") && self.leads_qualified_cast())
+                        || self.lx.tok == T::PathSep && self.leads_qualified_cast();
                     let mut ty = if self.lx.tok == T::Underscore { self.lx.next(); NO_TY } else { self.ty(leads) };
                     let end = self.lx.prev_end;
                     if ty == BIG_TY && !self.types.last().is_some_and(|t| t.0.is_cast()) {
@@ -1420,9 +1448,15 @@ impl<'a> Parser<'a> {
                 }
             }
             T::Match => self.match_expr(),
-            T::Const => self.stop_unsupported("`const` blocks are not supported"),
+            T::Const => self.stop_unsupported("`const` blocks are not supported; declare a `const NAME: T = ..;` item or write the expression directly"),
             T::OtherKw => {
-                let m = format!("`{}` is not supported", String::from_utf8_lossy(text(&self.lx)));
+                let w = text(&self.lx);
+                let m: std::borrow::Cow<'static, str> = match w {
+                    b"unsafe" => "`unsafe` is only supported for blocks".into(),
+                    b"async" | b"await" => "`async` is not supported; Pon has no async runtime, so write ordinary synchronous functions instead".into(),
+                    b"extern" => "`extern` is not supported; Pon has no FFI or C ABI, so there is no replacement".into(),
+                    _ => format!("`{}` is not supported", String::from_utf8_lossy(w)).into(),
+                };
                 self.stop_unsupported(&m)
             }
             T::Underscore => {
@@ -1505,7 +1539,7 @@ impl<'a> Parser<'a> {
                     let x = String::from_utf8_lossy(suffix);
                     let known = matches!(suffix, b"f16" | b"f128");
                     let code = if known { "unsupported" } else { "bad-literal" };
-                    let m = if known { format!("type `{x}` is not supported") } else { format!("`{x}` is not a number suffix") };
+                    let m = if known { format!("type `{x}` is not supported; use f32 or f64") } else { format!("`{x}` is not a number suffix") };
                     self.soft(code, start, end, m, None);
                     return self.err(start, end);
                 }
@@ -1845,7 +1879,19 @@ impl<'a> Parser<'a> {
                 let bang = self.lx.end;
                 self.lx.next();
                 skip_group(&mut self.lx);
-                let m = format!("macro `{}!` is not supported", String::from_utf8_lossy(name));
+                let m = match name {
+                    b"debug_assert" => "macro `debug_assert!` is not supported; there is no debug-only check (`assert!` also runs in `--release`)".into(),
+                    b"debug_assert_eq" => "macro `debug_assert_eq!` is not supported; there is no debug-only check (`assert_eq!` also runs in `--release`)".into(),
+                    b"debug_assert_ne" => "macro `debug_assert_ne!` is not supported; there is no debug-only check (`assert_ne!` also runs in `--release`)".into(),
+                    b"format_args" => "macro `format_args!` is not supported; use `format!`, `write!` or `writeln!` instead".into(),
+                    b"include_str" => "macro `include_str!` is not supported; use a string literal or `std::fs::read_to_string` instead".into(),
+                    b"include_bytes" => "macro `include_bytes!` is not supported; use a byte string literal `b\"..\"` or `std::fs::read` instead".into(),
+                    b"cfg" => "macro `cfg!` is not supported; only `#[cfg(test)]` on items is supported, so there is no expression replacement".into(),
+                    b"env" | b"option_env" => format!("macro `{}!` is not supported; read environment variables at run time with `std::env::var` instead", String::from_utf8_lossy(name)),
+                    b"thread_local" => "macro `thread_local!` is not supported; Pon is single-threaded, so pass `&mut` or use a local variable instead".into(),
+                    b"compile_error" => "macro `compile_error!` is not supported; there is no replacement".into(),
+                    _ => format!("macro `{}!` is not supported", String::from_utf8_lossy(name)),
+                };
                 self.soft("unsupported", start, bang, m, None);
                 return self.err(start, self.lx.prev_end);
             }
@@ -2143,7 +2189,7 @@ impl<'a> Parser<'a> {
             b'\\' => match unescape(&s[at..]) {
                 Ok((c, n)) => {
                     let bad = match c {
-                        Some('\0') => "NUL characters are not supported in strings",
+                        Some('\0') => "NUL characters are not supported in strings; use a byte string `b\"..\\0\"` or `Vec<u8>` instead",
                         Some('{' | '}') if format => "write braces as `{{` and `}}`, not as escapes",
                         _ => "",
                     };
@@ -2318,7 +2364,7 @@ fn spec(s: &str, at: u32) -> Result<Hole, &'static str> {
         (None, _) => {}
         (Some('?'), None) => f.debug = true,
         (Some(c @ ('x' | 'X' | 'o' | 'b' | 'e' | 'E' | 'p')), None) => f.radix = c as u8,
-        (Some('x' | 'X'), Some('?')) => return Err("`{:x?}` is not supported"),
+        (Some('x' | 'X'), Some('?')) => return Err("`{:x?}` is not supported; use `{:?}`, or format each number with `{:x}`"),
         _ => return Err("this format is not known; there are `{}`, `{:?}`, `{:#?}`, `{:>8}`, `{:08.3}`, `{:#x}`, `{:>width$}` and their combinations"),
     }
     h.spec = f;

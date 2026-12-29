@@ -22,7 +22,7 @@ unknown-method | use std::collections::BTreeMap; fn main() { let mut m: BTreeMap
 ok | fn main() { let s = std::env::args().count(); println!("{}", s > 0); }
 ok | use std::io::{self, BufRead}; fn main() { for l in io::stdin().lock().lines() { println!("{}", l.unwrap()); } }
 ok | use std::io::Write; fn main() { std::io::stdout().flush().unwrap(); }
-rust unsupported | fn main() { println!("{}", std::mem::size_of::<i32>()); }
+ok | fn main() { println!("{}", std::mem::size_of::<i32>()); }
 ok | struct S<T> { a: std::marker::PhantomData<T> } fn main() { let s: S<i32> = S { a: std::marker::PhantomData }; println!("{}", 1); }
 rust unsupported | use std::sync::Mutex; static M: Mutex<i32> = Mutex::new(1); fn main() { println!("{}", M.lock().unwrap()); }
 unknown-path | use std::nothing::Foo; fn main() { println!("1"); }
@@ -33,8 +33,8 @@ unsupported | #[derive(Debug, Clone, Copy)] struct P(i32); impl std::hash::Build
 rust unsupported | fn main() { let a = [1, 2, 3]; println!("{:?}", a.each_ref()); let b = Some(4); println!("{:?}", b.as_slice()); let c: Result<i32, i32> = Ok(1); println!("{:?}", c.iter().count()); }
 unknown-method | struct I(i32); impl Iterator for I { type Item = i32; fn next(&mut self) -> Option<i32> { None } } fn main() { println!("{}", I(1).is_sorted()); println!("{}", I(1).cmp_by(I(2), |a, b| a.cmp(&b)) as i32); }
 ok | struct A; impl Drop for A { fn drop(&mut self) { println!("x"); } } fn main() { let a = A; }
-rust unsupported | use std::mem::size_of; fn main() { println!("{}", size_of::<i32>()); }
-rust unsupported | fn main() { println!("{}", size_of::<i32>()); }
+ok | use std::mem::size_of; fn main() { println!("{}", size_of::<i32>()); }
+ok | fn main() { println!("{}", size_of::<i32>()); }
 unknown-method | use std::collections::HashMap; fn main() { let m: HashMap<i32, i32> = HashMap::new(); println!("{}", m.length()); }
 unknown-method | use std::collections::BTreeMap; fn main() { let mut m: BTreeMap<i32, i32> = BTreeMap::new(); m.shrink_to_fit(); m.reserve(1); let c = m.lower_bound(4); }
 unsupported | use std::collections::HashMap; fn main() { let m: HashMap<i32, i32> = HashMap::with_capacity_and_hasher(1, 2); }

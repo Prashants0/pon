@@ -52,7 +52,7 @@ impl Checker<'_, '_, '_> {
         if !instance::is_std(s.sym) { return None }
         match self.sigs.name(s.sym) {
             "Cow" => Some(STR),
-            "Rc" | "Ref" | "RefMut" | "PeekMut" => s.args.first().map(|t| self.res(*t)),
+            "Rc" | "Ref" | "RefMut" | "PeekMut" | "ManuallyDrop" => s.args.first().map(|t| self.res(*t)),
             _ => None,
         }
     }

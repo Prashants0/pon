@@ -37,7 +37,7 @@ pub(crate) use wide::guarded_std_int;
 use choose::Goal;
 use object::Holds;
 pub use object::through_table;
-use own::{Owned, What};
+use own::{Owned, Plan, What};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -210,6 +210,8 @@ struct Lower<'l, 'a, 's> {
     sites: Vec<(u32, Label)>,
     /// What must be freed when the scope is left that it belongs to, oldest first.
     drops: Vec<Owned>,
+    /// Custom drop plans for values with partially moved arrays.
+    plans: Option<Box<Vec<Plan>>>,
     /// Where the innermost scope of temporary values begins in `drops`.
     floor: usize,
     /// Where the function returns after freeing something, and the local with the result.
@@ -468,6 +470,7 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
             }
             let p = self.param(t, whole >> i & 1 != 0);
             if i == 0 { first = p }
+            self.raw_access |= self.tt.raw_pointer(t).is_some() || self.tt.as_struct(t).is_some_and(|s| crate::is_std(s.sym) && self.tt.sigs.name(s.sym) == "NonNull");
             if d != NONE { self.homes[d as usize] = p }
         }
         let count = self.locals.len() as u32;
@@ -483,6 +486,7 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
                 let p = Place::Ptr(at, 0);
                 if d != NONE { self.homes[d as usize] = p }
                 if i == 0 { first = p }
+            self.raw_access |= self.tt.raw_pointer(t).is_some() || self.tt.as_struct(t).is_some_and(|s| crate::is_std(s.sym) && self.tt.sigs.name(s.sym) == "NonNull");
             }
         }
         if self.outcome.is_some() { self.ret_to = self.new_place(ret, false) }
@@ -527,7 +531,7 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
             labels: List::with_room(n / 6 + 4),
             slots: Vec::new(),
             dead: false, start: 0, depth: 0, block_depth: 0,
-            loops: List::with_room(4), rest: Vec::new(), resume: None, raw_access: false, cleanup: pon_ir::cleanup(), cleaning: false, ends: NONE, top: false, sites: vec![], drops: Vec::new(), floor: 0, held: Vec::new(), fail: None, spine: List::with_room(8), lent: Vec::new(), texts: Vec::new(), tables: Vec::new(), params: 0,
+            loops: List::with_room(4), rest: Vec::new(), resume: None, raw_access: false, cleanup: pon_ir::cleanup(), cleaning: false, ends: NONE, top: false, sites: vec![], drops: Vec::new(), plans: None, floor: 0, held: Vec::new(), fail: None, spine: List::with_room(8), lent: Vec::new(), texts: Vec::new(), tables: Vec::new(), params: 0,
             fn_line, col, ret_to: Place::Zero, outcome: None, returned: UNIT, shapes: RefCell::default(), ret_label: None, ret: Ty::Unit, too_many: false, skipped: false,
             ret_ref: None, refs: c.keeps, lasting: NONE, vary: vec![],
             sigs: tt.sigs, p, c, tt,
@@ -838,7 +842,6 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
         self.expr(id, to)
     }
     fn expr(&mut self, id: u32, to: To) -> Value {
-        if !self.cleanup { return self.expr_in(id, to) }
         let ends = std::mem::replace(&mut self.ends, NONE) == id;
         let outer = std::mem::replace(&mut self.top, ends);
         let v = self.expr_in(id, to);
@@ -1746,7 +1749,7 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
                 self.disown(temp);
                 self.own_what(What::CopyBack(temp, to, t));
             }
-            self.drop_value(to, t);
+            self.drop_place(to, t);
             if self.cleanup { self.drops.pop(); }
             self.copy(temp, to, t);
             if flight && !self.cleanup { self.disown(temp) }
@@ -2445,7 +2448,8 @@ fn tracks(name: &str) -> bool {
         "String::remove" | "String::truncate" | "String::split_off" | "String::replace_range" |
         "String::drain" => true,
         _ => matches!(name.rsplit("::").next(), Some("index" | "index_mut" | "ends" | "cut"))
-            || name.starts_with("<RefCell<") && name.ends_with(" as Clone>::clone")
+            || name.starts_with("<RefCell<")
+                && (name.ends_with(" as Clone>::clone") || name.ends_with(" as Clone>::clone_from"))
             || name.starts_with("<Duration as Div<")
             || name.starts_with("<Duration as DivAssign<")
             || (name.starts_with("<Instant as ") || name.starts_with("<SystemTime as "))

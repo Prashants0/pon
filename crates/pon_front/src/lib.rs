@@ -61,6 +61,8 @@ pub enum Sig {
 #[derive(Clone, PartialEq, Eq, Hash, Debug, Default)]
 pub struct FnSig {
     pub params: Vec<Type>, pub ret: Type, pub has_self: bool,
+    /// It is an `unsafe fn`.
+    pub danger: bool,
     pub generics: Option<Arc<Generics>>,
     /// Who uses a function with type parameters makes a copy of it, and needs its text.
     pub body: Option<Arc<Body>>,
@@ -88,6 +90,8 @@ pub struct StructSig {
     pub derives: u16,
     /// Of which type the numbers of the variants are.
     pub numbers: Prim,
+    /// What `#[repr(..)]` says of how it is laid out: `item::C` and the like.
+    pub laid: u8,
     pub generics: Option<Arc<Generics>>,
     /// Relative `(lines_above, col)` of `Clone` inside `#[derive(Clone)]`, or `(0, 0)`.
     pub clone_at: (u32, u32),
@@ -123,7 +127,7 @@ pub struct AssocSig { pub name: Box<str>, pub bounds: Vec<TraitRef>, /** It may 
 pub struct MethodSig { pub name: Box<str>, pub sig: FnSig, pub default: bool }
 /// `impl Trait for Type`, whose functions are items of their own.
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
-pub struct ImplSig { pub around: Arc<Around>, pub of: TraitRef, pub assoc: Vec<(Box<str>, Type)>, pub methods: Vec<Box<str>> }
+pub struct ImplSig { pub around: Arc<Around>, pub of: TraitRef, pub danger: bool, pub assoc: Vec<(Box<str>, Type)>, pub methods: Vec<Box<str>> }
 /// `type Name<T> = ..;`
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
 pub struct AliasSig { pub generics: Option<Arc<Generics>>, pub ty: Type }
@@ -705,16 +709,25 @@ pub fn origin_line(sym: SymId, sigs: &Sigs) -> Option<(SymId, u32)> {
 pub fn unmade(sym: SymId, sigs: &Sigs) -> (Option<&str>, Diag) {
     let of = origin(sym, sigs);
     let name = of.map(|s| sigs.name(s));
-    if let Some(name) = name && let Some(made) = sigs.made_from(sym) && let instance::Made::Copy { of, args } = &*made
-        && let Some(Err(found)) = copied(sym, *of, args, sigs) && let Some(mut d) = found.into_iter().next()
-        && matches!(d.code, "constant-overflow" | "recursive-constant" | "unsupported") {
-        let mut tt = types::Types::new(sigs);
-        let with: Vec<String> = args.iter().map(|a| { let t = tt.known(a); format!("`{}`", tt.show(&types::Vars::default(), t)) }).collect();
-        d.message += &format!(" (in `{name}` with {})", with.join(", "));
-        return (Some(name), d);
+    if let Some(mut d) = copy_fails(sym, sigs) {
+        if let Some(name) = name && let Some(made) = sigs.made_from(sym) && let instance::Made::Copy { args, .. } = &*made {
+            let mut tt = types::Types::new(sigs);
+            let with: Vec<String> = args.iter().map(|a| { let t = tt.known(a); format!("`{}`", tt.show(&types::Vars::default(), t)) }).collect();
+            d.message += &format!(" (in `{name}` with {})", with.join(", "));
+        }
+        return (name, d);
     }
     let m = format!("`{}` needs itself again for ever larger types; let it call itself with the types that it has, or use an enum or a `Vec` for what grows", name.unwrap_or("a function of the library"));
     (name, diag("endless-types", 0, 0, m))
+}
+
+/// The error that there is only in a copy for certain types.
+#[cold]
+pub(crate) fn copy_fails(sym: SymId, sigs: &Sigs) -> Option<Diag> {
+    let made = sigs.made_from(sym)?;
+    let instance::Made::Copy { of, args } = &*made else { return None };
+    let d = copied(sym, *of, args, sigs)?.err()?.into_iter().next()?;
+    matches!(d.code, "constant-overflow" | "recursive-constant" | "unsupported").then_some(d)
 }
 
 /// What profilers and debuggers show for a function: its name, without the types that it is made for.
@@ -823,6 +836,21 @@ fn lowered(text: &str, item: &Item, sigs: &Sigs) -> Result<Lowered, Vec<Diag>> {
                 match tt.declare(sym, args) {
                     Err(fault) => p.diags.extend(tt.explain(fault, name, attrs.derive, &at, text.as_bytes())),
                     Ok(t) => {
+                        if attrs.repr.is_transparent() && let Some((s, e)) = attrs.repr.at && let Some(st) = tt.as_struct(t) {
+                            let is_nothing = |ty: types::Tv| {
+                                let ty = tt.vars.settle(ty);
+                                ty == types::UNIT
+                                    || tt.get(ty).is_some_and(|d| d.kind == types::Kind::Array && d.len == 0 && matches!(tt.vars.settle(d.elem), types::UNIT | types::BOOL | types::I8 | types::U8))
+                                    || tt.as_struct(ty).is_some_and(|s| is_std(s.sym) && sigs.name(s.sym) == "PhantomData")
+                            };
+                            let fields = tt.fields_of(st);
+                            let bad = if let Some(variants) = sig.as_ref().and_then(|s| s.variants.as_ref()) {
+                                variants.len() > 1 || tt.variants_of(st).iter().any(|v| fields[v.first as usize..][..v.count as usize].iter().filter(|f| !is_nothing(f.ty)).count() >= 2)
+                            } else {
+                                fields.iter().filter(|f| !is_nothing(f.ty)).count() >= 2
+                            };
+                            if bad { p.diags.push(diag("unsupported", s, e, item::ONE_FIELD.into())) }
+                        }
                         let mut say = |at: (u32, u32), m: Option<String>| if let Some(m) = m && p.diags.is_empty() { p.diags.push(diag("missing-trait", at.0, at.1, m)) };
                         say(name, tt.ill_formed_bounds(tt.bounds_of(sym)));
                         if tt.is_strict() { for (f, at) in tt.as_struct(t).map_or(vec![], |s| tt.fields_of(s).iter().map(|f| f.ty).collect()).into_iter().zip(&at) { say(at.ty, tt.ill_formed(f)) } }
@@ -870,7 +898,9 @@ fn begin<'t>(text: &'t str, name: &'t str, sig: &Sig, sigs: &'t Sigs) -> (parse:
     while matches!(p.lx.tok, lex::T::Hash | lex::T::OuterDoc) {
         if p.lx.tok == lex::T::OuterDoc { p.lx.next() } else if !item::attribute(&mut p.lx, &mut p.diags, &mut attrs) { return (p, None, attrs, 0) }
     }
-    let start = item::item_start(&mut p.lx, &mut p.diags, &mut attrs.open, &mut line, owner.is_some());
+    let start = item::item_start(&mut p.lx, &mut p.diags, &mut attrs, &mut line, owner.is_some());
+    // As in Rust, that is only worth a warning there.
+    if attrs.danger { p.unsafe_blocks.push((0, u32::MAX)) }
     (p, if start == Some(item::Start::ConstFn) { Some(item::Start::Fn) } else { start }, attrs, line)
 }
 /// The code of a `const fn` or constant without type parameters, from its text.

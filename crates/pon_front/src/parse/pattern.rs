@@ -349,7 +349,7 @@ impl<'a> Parser<'a> {
         let base = self.tmp.len();
         let mut up = self.up(CF, &[of]);
         while self.lx.tok != T::RBrace && !self.fatal {
-            if self.lx.tok == T::Hash { self.stop_unsupported("attributes are not supported here"); }
+            if self.lx.tok == T::Hash { self.stop_unsupported("attributes are not supported here; move `#[allow(..)]` to the enclosing function (other attributes have no replacement)"); }
             while self.lx.tok == T::OuterDoc { self.lx.next() }
             let p = self.pattern(true);
             let mut guard = NONE;

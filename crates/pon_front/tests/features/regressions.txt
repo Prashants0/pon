@@ -63,7 +63,7 @@ ok | fn same(a:&[i32],b:&[i32])->bool{a==b} fn main(){let a=[7;15];let b=[a,a];l
 ok | fn same(a:&[i32],b:&[i32])->bool{a==b} fn main(){let a=[7;16];let b=[a,a];let i=1usize;let c=||same(&b[i],&a);println!("{:?} {} {} {}",&b[i],a==b[0],&a==&b[i],c());}
 ok | fn same(a:&[i32],b:&[i32])->bool{a==b} fn main(){let a=[7;17];let b=[a,a];let i=1usize;let c=||same(&b[i],&a);println!("{:?} {} {} {}",&b[i],a==b[0],&a==&b[i],c());}
 rust unsupported | use std::ops::Deref; struct W(Vec<i32>); impl Deref for W { type Target = Vec<i32>; fn deref(&self) -> &Vec<i32> { &self.0 } } fn main() { println!("{}", W(vec![1]).len()); }
-rust unsupported | fn main() { println!("{}", std::mem::size_of::<u32>()); }
+ok | fn main() { println!("{}", std::mem::size_of::<u32>()); }
 ok | fn main() {     let mut h = std::collections::BinaryHeap::from([1, 5]);     *h.peek_mut().unwrap() = 0;     println!("{:?}", h.into_sorted_vec()); }
 ok | fn main() { println!("{:?}", 5i32.overflowing_rem(2)); }
 borrowed-too-short | trait Give<X> { fn get(&self) -> X; } struct Hold<'a>(&'a str); impl<'a> Give<&'a str> for Hold<'a> { fn get(&self) -> &'a str { self.0 } } fn main() { let out: &str; { let local = String::from("gone"); let h = Hold(&local); let d: &dyn Give<&str> = &h; out = d.get(); } println!("{out}"); }

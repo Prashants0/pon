@@ -136,7 +136,7 @@ impl<'s> Checker<'_, '_, 's> {
         // They cannot be named in a program, so a match still needs a catch-all.
         if !self.tt.frame.std && crate::is_std(sym) && self.sigs.name(sym) == "ErrorKind"
             && matches!(name, b"InputOutputError" | b"TooManyOpenFiles" | b"InProgress" | b"FilesystemLoop" | b"Uncategorized") {
-            self.report("unsupported", (s, e), "this ErrorKind variant is unstable in Rust".into(), None);
+            self.report("unsupported", (s, e), "this ErrorKind variant is unstable in Rust; match it with `_` instead".into(), None);
             return Some(Way { ty: ERR, way: 0, form: Form::Plain, first: 0, count: 0 });
         }
         let form = sig.variants.as_ref()?[way].form;
@@ -181,6 +181,8 @@ impl<'s> Checker<'_, '_, 's> {
     }
     /// A variable cannot have the name of a tuple struct or variant. That of one without fields is no variable
     /// but a pattern for it, which fits if the value is of that type. Is it a variable?
+    #[cold]
+    #[inline(never)]
     pub(super) fn is_variable(&mut self, name: (u32, u32), hash: u32, ty: Tv, mutable: bool) -> bool {
         let text = self.p.src(name.0, name.1);
         if text == b"self" || !text.iter().all(|c| crate::lex::is_ident(*c)) { return true }
@@ -188,7 +190,16 @@ impl<'s> Checker<'_, '_, 's> {
         // `function_value` calls its parameters like the function, with numbers in place of the hash.
         if crate::lex::hash(text) != hash { return true }
         if w.form == Form::Tuple || mutable { self.no_variable(name); return true }
-        if self.unify(ty, w.ty) { return false }
+        if self.unify(ty, w.ty) {
+            if w.way != NONE
+                && (self.tt.kind(w.ty) == Some(Kind::Option)
+                    || self.tt.as_struct(w.ty).is_some_and(|s| self.tt.variants_of(s).len() > 1))
+            {
+                let m = format!("`{}` does not cover every variant of `{}`; use `if let`, `match`, or `let .. else {{ .. }}`", self.text(name), self.show(w.ty));
+                self.report("refutable-pattern", name, m, None);
+            }
+            return false;
+        }
         self.pattern_mismatch(name, w.ty, ty);
         true
     }
@@ -353,7 +364,7 @@ impl<'s> Checker<'_, '_, 's> {
             // Only a constant with a name, or a text, is compared as what it is.
             let refs = if named || have == REF_STR { 0 } else { self.look_through(&mut t, &mut mode) };
             if have != ERR && t != ERR && !matches!(self.node(value).kind, K::Const | K::Str | K::Lit | K::Float | K::Char | K::Bool | K::Neg) {
-                self.report("unsupported", at, "only a constant can stand here".into(), None);
+                self.report("unsupported", at, "only a constant can stand here; bind a variable and compare in a guard, as in `x if x == VALUE`".into(), None);
             } else if !self.unify(have, t) { self.pattern_mismatch(at, have, t) }
             if self.node(value).kind == K::Const && (have == F64 && f64::from_bits(self.bits(value)).is_nan() || have == F32 && f32::from_bits(self.bits(value) as u32).is_nan()) {
                 self.report("bad-pattern", at, "NaN is not equal to anything, so this never fits; use `.is_nan()`".into(), None);
@@ -380,7 +391,7 @@ impl<'s> Checker<'_, '_, 's> {
                         return self.no_pattern(id);
                     }
                     if !matches!(self.node(e).kind, K::Const | K::Lit | K::Float | K::Char | K::Neg) {
-                        self.report("unsupported", self.span(e), "only a constant can stand here".into(), None);
+                        self.report("unsupported", self.span(e), "only a constant can stand here; bind a variable and compare in a guard, as in `x if x == VALUE`".into(), None);
                         return self.no_pattern(id);
                     }
                     if !self.unify(have, t) { self.pattern_mismatch(self.span(e), have, t); return self.no_pattern(id) }
@@ -831,7 +842,9 @@ impl<'s> Checker<'_, '_, 's> {
         let names = self.scope.split_off(base);
         let outer = std::mem::replace(&mut self.diverges, false);
         let r = self.expr(n.c, Exp::Has(NEVER));
-        if !self.diverges && self.res(r) != ERR {
+        let r = self.res(r);
+        let diverges = self.diverges || r == NEVER || is_var(r) && self.tt.vars.state(r) == ANY_NEVER && self.unify(r, NEVER);
+        if !diverges && r != ERR {
             let end = self.node(n.c).end;
             self.report("missing-return", (end - 1, end), "this `else` must not go on: end it with `return`, `break`, `continue` or a panic".into(), None);
         }
@@ -877,7 +890,7 @@ impl<'s> Checker<'_, '_, 's> {
         (self.heavy, self.c.needs_flow, self.p.nodes[id as usize].b) = (true, true, NONE);
         if t == ERR { return ERR }
         if t == NEVER || self.is_unknown(t) { self.unknown_type(n.a); return ERR }
-        if self.is_const { self.report("unsupported", (n.start, n.end), "`?` is not supported in constants".into(), None); return ERR }
+        if self.is_const { self.report("unsupported", (n.start, n.end), "`?` is not supported in constants; use `match` instead".into(), None); return ERR }
         let (some, ok) = (self.tt.parts(t, Kind::Option).first().copied(), self.tt.parts(t, Kind::Result).to_vec());
         let Some(value) = some.or(ok.first().copied()) else {
             self.report("bad-operator", (n.start, n.end), format!("`?` needs an `Option` or a `Result`, but this is a `{}`", self.show(t)), None);

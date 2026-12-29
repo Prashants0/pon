@@ -660,13 +660,33 @@ impl<'s> Types<'s> {
             let own = env.split_off(is.args.len());
             let why = match self.ask(&is, 0) { Answer::Yes(why) => why, _ => return None };
             while let Some(w) = self.wants.pop() { if let Answer::No = self.satisfy(&w, 0) { return None } }
-            if let Reason::Impl(sym, around) = why && let Some((f, _)) = self.sigs.look(&format!("{}{}::{method}", if is_std(sym) { "::" } else { "" }, self.sigs.name(sym)), false) {
-                if !self.sigs.fits(sym) { self.blocked = true; return None }
-                (of, env) = (f, around);
-            } else if method == "clamp" && is.of == instance::known_sym(Known::Ord as usize)
-                && let t = self.find(is.args[0]) && (crate::types::is_int_ty(t) || t == CHAR)
-                && let Some((f, _)) = instance::std_item(&format!("{}::clamp", crate::item::prim_name(t))) {
-                (of, env) = (f, vec![]);
+            match why {
+                Reason::Impl(sym, around) => {
+                    if let Some((f, _)) = self.sigs.look(&format!("{}{}::{method}", if is_std(sym) { "::" } else { "" }, self.sigs.name(sym)), false) {
+                        if !self.sigs.fits(sym) { self.blocked = true; return None }
+                        (of, env) = (f, around);
+                    }
+                }
+                Reason::Built if is_std(of) && self.sigs.name(of) == "Clone::clone_from" => {
+                    let this = self.find(is.args[0]);
+                    let helper = match self.get(this) {
+                        Some(d) if d.kind == Kind::Vec => Some(("vec_clone_from", vec![d.elem])),
+                        Some(d) if d.kind == Kind::String => Some(("string_clone_from", vec![])),
+                        Some(d) if d.kind == Kind::Option => Some(("option_clone_from", self.parts_of(d).to_vec())),
+                        Some(d) if d.kind == Kind::Result => Some(("result_clone_from", self.parts_of(d).to_vec())),
+                        Some(d) if d.kind == Kind::Array => Some(("array_clone_from", vec![d.elem, self.len_type(d.len)])),
+                        _ => None,
+                    };
+                    if let Some((name, args)) = helper && let Some((f, _)) = self.sigs.look(&format!("::{name}"), true) {
+                        (of, env) = (f, args);
+                    }
+                }
+                _ if method == "clamp" && is.of == instance::known_sym(Known::Ord as usize)
+                    && let t = self.find(is.args[0]) && (crate::types::is_int_ty(t) || t == CHAR)
+                    && let Some((f, _)) = instance::std_item(&format!("{}::clamp", crate::item::prim_name(t))) => {
+                    (of, env) = (f, vec![]);
+                }
+                _ => {}
             }
             env.extend(own);
         }
@@ -744,6 +764,30 @@ impl<'s> Types<'s> {
     }
     /// Is there an `impl` of `k` for just this type? What is not sure is not taken for granted.
     pub fn written(&self, vars: &Vars, t: Tv, k: Known) -> bool { self.has_impl(vars, instance::known_sym(k as usize), t, 0) }
+    /// Is there an `unsafe impl` of `Send` or `Sync` for such a type? Then what that asks for, if it is for this one.
+    pub(crate) fn marked(&self, t: Tv, need: u8) -> Option<Option<Vec<(Tv, u8)>>> {
+        let of = instance::std_item(if need == SEND { "Send" } else { "Sync" })?.0;
+        let mut any = false;
+        for i in self.sigs.impls_for(of, self.tests, self.impl_owner(t)) {
+            let Some(sig) = self.impl_sig(i) else { continue };
+            let this = instance::expand_alias(self.sigs, is_std(i), &sig.around.this);
+            let name = match this.as_ref() { Type::Named(n) => &**n, Type::Of(o) => &*o.name, _ => continue };
+            if self.sigs.look(name, is_std(i)).map(|f| f.0) != self.as_struct(t).map(|s| s.sym) { continue }
+            any = true;
+            let g = &sig.around.gen_;
+            let mut env = vec![None; g.types.len()];
+            if !self.is_like(&self.vars, this.as_ref(), t, is_std(i), &mut env) { continue }
+            let mut more = vec![];
+            let fits = g.bounds.iter().all(|b| {
+                let (Type::Param(p), true, Some(of)) = (&b.ty, b.of.args.is_empty() && b.of.assoc.is_empty(), self.look_trait(&b.of.name, is_std(i))) else { return false };
+                let Some(t) = env[*p as usize] else { return false };
+                let bit = self.auto_trait(of);
+                if bit != 0 { more.push((t, bit)); true } else { self.meets(&self.vars, of, t, 1) }
+            });
+            if fits { return Some(Some(more)) }
+        }
+        any.then_some(None)
+    }
     fn meets(&self, vars: &Vars, of: SymId, t: Tv, depth: u32) -> bool {
         let t = vars.find(t);
         if self.givens.iter().any(|g| g.of == of && g.args.iter().all(|a| self.same(*a, t))) { return true }

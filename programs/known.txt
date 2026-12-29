@@ -24,14 +24,10 @@ found/kb13 names in modules, being repaired
 found/kb14 names in modules, being repaired
 found/kb22 names in modules, being repaired
 found/lc01 how often the library calls a function of the program, being repaired
-found/lc04 how often the library calls a function of the program, being repaired
-found/lc05 how often the library calls a function of the program, being repaired
-found/lc06 how often the library calls a function of the program, being repaired
 found/lc07 how often the library calls a function of the program, being repaired
 found/lc08 how often the library calls a function of the program, being repaired
 found/lc09 how often the library calls a function of the program, being repaired
 found/lc11 how often the library calls a function of the program, being repaired
-found/lc13 how often the library calls a function of the program, being repaired
 found/md01 names in modules, being repaired
 found/md02 names in modules, being repaired
 found/md03 names in modules, being repaired
@@ -41,10 +37,6 @@ found/md06 names in modules, being repaired
 found/md07 names in modules, being repaired
 found/md08 names in modules, being repaired
 found/hv05 names in modules, being repaired
-found/zb01 elements without a size in a boxed list, being repaired
-found/zb03 order of drops, being repaired
-found/zb04 patterns that may not match, being repaired
-found/zb05 names of the library, being repaired
 found/zb07 lifetimes, being repaired
 found/zb08 associated types of two traits, being repaired
 found/kg05 lifetimes, being repaired
@@ -79,7 +71,6 @@ found/ue21 cleanup on panics, being repaired
 found/lt01 limits of deep types, being repaired
 found/lt02 crash on deep types, being repaired
 found/lt03 crash on deep types, being repaired
-found/yi04 VecDeque iterators, being repaired
 found/kt01 `ref` patterns on values that last for ever, being repaired
 found/kt02 methods on values that last for ever, being repaired
 found/yg02 how much a reader reads ahead, being repaired
@@ -88,4 +79,3 @@ found/yg05 an own `Deref` for a reference, being repaired
 found/yg06 the order in which a derived `==` compares, being repaired
 found/yg07 lifetimes of traits left out, being repaired
 found/yd04 refused with an internal error, being repaired
-found/zb06 refused with an internal error, being repaired

@@ -641,7 +641,7 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
                 if self.is_open_var(to) { if clean { self.unknown_type(id) } continue }
                 let to = if self.is_int_var(to) { I32 } else if is_var(to) { F64 } else { to };
                 if to >= PRIMS {
-                    self.report("unsupported", (n.start, n.end), format!("`as _` is only supported where it makes a number; this makes `{}`", self.show(to)), None);
+                    self.report("unsupported", (n.start, n.end), format!("`as _` is only supported where it makes a number; this makes `{}`, so write the target type explicitly", self.show(to)), None);
                     continue;
                 }
                 n.op = to as u8;
@@ -731,6 +731,7 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
                 break;
             }
         }
+        if self.p.diags.is_empty() && self.tt.mut_str_maybe { self.check_mut_str() }
         if self.p.diags.is_empty() { self.cover() }
         if self.p.diags.is_empty() && self.plan.is_none() && !self.tt.frame.std && self.tt.is_strict() { self.well_formed() }
         if self.is_template || self.tt.custom_object() || !self.c.keeps && self.may_demand() { (self.c.keeps, self.c.needs_flow) = (true, true) }
@@ -786,6 +787,22 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
             t = self.res(part);
         }
         t
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn check_mut_str(&mut self) {
+        let mut_str = |c: &Self, t: Tv| {
+            if is_var(t) && ((t - VAR) as usize) >= c.tt.vars.0.len() { return false }
+            c.res(t) == STR
+        };
+        if !self.tt.defs.iter().any(|d| d.kind == Kind::RefMut && mut_str(self, d.elem)) { return }
+        let has_mut_str = |c: &Self, t: Tv| c.tt.any(&c.tt.vars, t, &|u| c.tt.get(u).is_some_and(|d| d.kind == Kind::RefMut && mut_str(c, d.elem)));
+        let at = (0..self.c.tys.len()).find(|&i| has_mut_str(self, self.c.tys[i])).map(|i| self.span(i as u32))
+            .or_else(|| self.c.decls.iter().find(|d| has_mut_str(self, d.ty)).map(|d| (d.start, d.end)));
+        if let Some(at) = at {
+            self.report("unsupported", at, "`&mut str` is not supported; use `&mut String`".into(), None);
+        }
     }
 
     #[cold]
@@ -1283,7 +1300,7 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
 
     #[cold]
     fn small_letter(&mut self, at: (u32, u32)) {
-        self.report("unsupported", at, format!("the type `{}` needs a name that begins with a capital letter", self.text(at)), None);
+        self.report("unsupported", at, format!("the type `{}` needs a name that begins with a capital letter; rename it to start with an uppercase letter", self.text(at)), None);
     }
     #[cold]
     #[inline(never)]
@@ -1473,7 +1490,17 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
         let owner = self.show(t);
         let what = if constant { "constant" } else { "function" };
         let shown = self.text(at);
-        if self.in_rust(t, &shown) { return self.report("unsupported", at, format!("{what} `{shown}` is not supported on `{owner}`"), None) }
+        if self.in_rust(t, &shown) {
+            let m = if owner.starts_with("Option<") && matches!(&*shown, "None" | "Some")
+                || owner.starts_with("Result<") && matches!(&*shown, "Ok" | "Err")
+            {
+                let call = if shown == "None" { "" } else { "(..)" };
+                format!("{what} `{shown}` is not supported on `{owner}`; write `{shown}` directly and give the type on a `let` binding, as in `let x: {owner} = {shown}{call}`")
+            } else {
+                format!("{what} `{shown}` is not supported on `{owner}`")
+            };
+            return self.report("unsupported", at, m, None);
+        }
         if let Some(of) = self.only_for(t, self.p.src(at.0, at.1)) {
             return self.report(if constant { "unknown-constant" } else { "unknown-function" }, at, format!("`{owner}` has no {what} `{shown}`; that is only there for `{of}`"), None);
         }
@@ -1698,7 +1725,7 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
         let err = Err(if op >= CMP { BOOL } else { ERR });
         if lt == ERR || rt == ERR { return err }
         // rustc takes a right side that never finishes if only one type could stand there.
-        if rt == NEVER {
+        if rt == NEVER || is_var(rt) && self.tt.vars.state(rt) == ANY_NEVER {
             let kind = match op {
                 0 if lt == STRING => K::Concat,
                 _ if op <= CMP + 1 && op >= CMP && self.tt.as_struct(lt).is_some() && self.tt.is_eq(&self.tt.vars, lt) => K::Same,
@@ -2095,7 +2122,7 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
         }
         let n = self.node(id);
         if is_int_ty(to) && (self.tt.is_pointer(from) || self.c.inner.iter().any(|c| c.named && c.ty == from)) {
-            return self.report("unsupported", (n.start, n.end), "casting a function address to an integer is not supported".into(), None);
+            return self.report("unsupported", (n.start, n.end), "casting a function address to an integer is not supported; there is no replacement".into(), None);
         }
         if let Some(star) = self.star_fix(n.a, from) {
             let m = format!("`{}` cannot be converted to `{}` with `as`", self.show(from), self.show(to));
@@ -2198,7 +2225,7 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
         if t == STRING { return STR }
         if let Some(Def { kind: Kind::Vec, elem, .. }) = self.tt.get(t) { return self.tt.def(Kind::Slice, elem, 0) }
         if self.custom_deref(t) {
-            self.report("unsupported", (n.start, n.end), format!("dereferencing `{}` with a custom `Deref` implementation is not supported", self.show(t)), None);
+            self.report("unsupported", (n.start, n.end), format!("dereferencing `{}` with a custom `Deref` implementation is not supported; import `std::ops::Deref` or `DerefMut` and call `.deref()` or `.deref_mut()` instead", self.show(t)), None);
             return ERR;
         }
         if t != ERR {
@@ -2943,9 +2970,15 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
             if name == b"clone" {
                 return self.report("unknown-method", at, format!("`{owner}` has no method `clone`; add `#[derive(Clone)]` to it"), None);
             }
-            if self.in_rust(t, &shown) { return self.report("unsupported", at, format!("method `{shown}` is not supported on `{owner}`"), None) }
+            if self.in_rust(t, &shown) {
+                let m = match crate::rust_names::method_help(&owner, &shown) {
+                    Some(help) => format!("method `{shown}` is not supported on `{owner}`; {help}"),
+                    None => format!("method `{shown}` is not supported on `{owner}`"),
+                };
+                return self.report("unsupported", at, m, None);
+            }
             if self.custom_deref(t) {
-                return self.report("unsupported", at, format!("looking up `{shown}` through the `Deref` implementation of `{owner}` is not supported"), None);
+                return self.report("unsupported", at, format!("looking up `{shown}` through the `Deref` implementation of `{owner}` is not supported; import `std::ops::Deref` or `DerefMut` and call `.deref().{shown}(..)` or `.deref_mut().{shown}(..)` instead"), None);
             }
             let near = self.near_member(t, name, false);
             if near.as_ref() == Some(&shown) { return self.private(t, at) }
@@ -2953,10 +2986,10 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
         }
         let groups = self.groups(t);
         let real = self.in_rust(t, &shown);
+        if real && let Some(help) = crate::rust_names::method_help(&owner, &shown) {
+            return self.report("unsupported", at, format!("method `{shown}` is not supported on `{owner}`; {help}"), None);
+        }
         if t >= STRUCT {
-            if real && matches!(&*shown, "capacity" | "leak") {
-                return self.report("unsupported", at, format!("`{shown}` is not supported, because it is about how memory is managed; leave it out"), None);
-            }
             if !real && groups & (SLICE | builtin::HOLDER) != 0 && crate::rust_names::method("Iterator", &shown) {
                 let m = format!("`{owner}` has no method `{shown}`, but iterators have; write `.iter().{shown}(..)`");
                 return self.report("unknown-method", at, m, Some(insert(at.0, "iter().", "go over what is in it")));
@@ -3006,7 +3039,17 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
         self.report(if float { "ambiguous-float" } else { "ambiguous-integer" }, at, msg, fix);
     }
 
+    /// Calls of an `unsafe fn` belong into an `unsafe` block.
+    pub(super) fn careful(&mut self, id: u32, n: Node, f: &FnSig, at: (u32, u32)) {
+        if !f.danger || self.tt.frame.std { return }
+        if self.exact.1 == id && id != 0 {
+            return self.report("unsupported", at, "an `unsafe fn` as a value is not supported; write a closure with an `unsafe` block".into(), None);
+        }
+        if self.p.unsafe_blocks.iter().any(|&(a, b)| a <= n.start && n.end <= b) { return }
+        self.report("unsafe-operation", at, format!("`{}` is an `unsafe fn`, so calling it requires an unsafe block", self.text(at)), None);
+    }
     fn user_method(&mut self, id: u32, n: Node, t: Tv, (sym, f): (SymId, &'s FnSig)) -> Tv {
+        self.careful(id, n, f, (n.start, n.end));
         let op = match f.params[0] { crate::Type::Ref(..) => BY_REF, crate::Type::RefMut(..) => BY_MUT, _ => BY_VALUE };
         if op != BY_VALUE {
             if self.tt.kept_by(f) & 1 != 0 { self.fix_address(n.a) } else { self.needs_address(n.a) }
@@ -3055,7 +3098,7 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
         }
         let op = match name {
             b"order" => special::ORDER, b"total" => special::TOTAL, b"default_of" => special::DEFAULT, b"cloned" => special::CLONED,
-            b"array_length" => special::ARRAY_LENGTH, b"kind_of" => special::KIND_OF, b"loud" => special::LOUD, b"unwinds" => special::UNWINDS, b"careful" => special::CAREFUL, b"in_place" => special::IN_PLACE, b"step" => special::STEP, b"address" => special::ADDRESS, b"extent" => special::EXTENT, b"refer" => special::REFER, b"read" => special::READ, b"write" => special::WRITE, b"blank" => special::BLANK, b"zeroed" => special::ZEROED, b"copy" => special::COPY, b"ordering" => special::ORDERING, b"shown" => special::SHOWN, b"shown_debug" => special::SHOWN_DEBUG, b"hashed" => special::HASHED, b"dropped" => special::DROPPED, b"emptied" => special::EMPTIED,
+            b"array_length" => special::ARRAY_LENGTH, b"kind_of" => special::KIND_OF, b"loud" => special::LOUD, b"unwinds" => special::UNWINDS, b"careful" => special::CAREFUL, b"in_place" => special::IN_PLACE, b"step" => special::STEP, b"size_in_rust" => special::SIZE, b"align_in_rust" | b"align" => special::ALIGN, b"address" => special::ADDRESS, b"extent" => special::EXTENT, b"refer" => special::REFER, b"read" => special::READ, b"write" => special::WRITE, b"blank" => special::BLANK, b"zeroed" => special::ZEROED, b"there" => special::THERE, b"copy" => special::COPY, b"ordering" => special::ORDERING, b"shown" => special::SHOWN, b"shown_debug" => special::SHOWN_DEBUG, b"hashed" => special::HASHED, b"dropped" => special::DROPPED, b"emptied" => special::EMPTIED,
             _ => return None,
         };
         let mut of = self.ret;
@@ -3067,14 +3110,17 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
             special::ORDER => I32,
             special::TOTAL | special::SHOWN | special::SHOWN_DEBUG => self.ret,
             special::ORDERING => self.tt.named("Ordering").unwrap_or(ERR),
-            special::ARRAY_LENGTH | special::KIND_OF | special::LOUD..=special::IN_PLACE | special::STEP | special::BLANK | special::ZEROED | special::COPY | special::DROPPED => {
+            special::ARRAY_LENGTH | special::KIND_OF | special::LOUD..=special::IN_PLACE | special::STEP | special::SIZE | special::ALIGN | special::BLANK | special::ZEROED | special::THERE | special::COPY | special::DROPPED => {
                 let at = (n.b + n.c) as usize;
                 let of = if n.op == TYPED { self.written(BIG_TY, self.p.extra[at]) } else { None };
+                if matches!(name, b"size_in_rust" | b"align_in_rust") && let Some(t) = of && !self.tt.any(&self.tt.vars, t, &|v| is_var(v) || is_param(v)) && !self.tt.laid_as_in_rust(t) {
+                    self.report("unsupported", (n.start, n.end), format!("the size of `{}` may be another one in Rust, so asking for it is not supported", self.show(t)), None);
+                }
                 // Lowering finds the type there.
                 self.p.nodes[id as usize].a = self.c.tys.len() as u32;
                 self.p.nodes.push(Node { kind: K::Err, ..n });
                 self.c.tys.push(of.unwrap_or(if op == special::UNWINDS { UNIT } else { ERR }));
-                match op { special::ARRAY_LENGTH | special::KIND_OF | special::STEP => USIZE, special::LOUD..=special::IN_PLACE => BOOL, special::COPY | special::DROPPED => UNIT, _ => of.unwrap_or(ERR) }
+                match op { special::ARRAY_LENGTH | special::KIND_OF | special::STEP | special::SIZE | special::ALIGN => USIZE, special::LOUD..=special::IN_PLACE => BOOL, special::COPY | special::DROPPED => UNIT, _ => of.unwrap_or(ERR) }
             }
             special::ADDRESS | special::EXTENT => USIZE,
             special::REFER | special::READ => { self.made.push(id); self.new_var(ANY) }
@@ -3133,11 +3179,18 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
             (b"std::process", b"exit") => (0, 1),
             (b"std::process", b"abort") => (0, 0),
             // The library has more of them.
+            (b"Vec" | b"String", b"clone_from") => return None,
             (b"Vec" | b"String", _) if crate::instance::std_item(&format!("{}::{}", String::from_utf8_lossy(q), String::from_utf8_lossy(name))).is_some() => return None,
             (b"Vec" | b"String", _) => {
                 let known = crate::rust_names::method(&String::from_utf8_lossy(q), &String::from_utf8_lossy(name));
                 let near = if known { None } else { suggest(name, [&b"new"[..], b"with_capacity", b"from"].into_iter()) };
-                let m = format!("`{}::{}` is not supported; there are `new`, `with_capacity` and `from`", String::from_utf8_lossy(q), self.text((s, e)));
+                let m = match (q, name) {
+                    (b"Vec", b"default") => "`Vec::default` is not supported; use `Vec::new()` instead".into(),
+                    (b"String", b"default") => "`String::default` is not supported; use `String::new()` instead".into(),
+                    (b"Vec", b"from_iter") => "`Vec::from_iter` is not supported; use `iter.into_iter().collect::<Vec<_>>()` instead".into(),
+                    (b"String", b"from_iter") => "`String::from_iter` is not supported; use `iter.into_iter().collect::<String>()` instead".into(),
+                    _ => format!("`{}::{}` is not supported; there are `new`, `with_capacity` and `from`", String::from_utf8_lossy(q), self.text((s, e))),
+                };
                 self.report("unsupported", (s, e), m, near.map(|n| use_instead((s, e), n)));
                 for i in 0..n.c { self.any(self.p.extra[(n.b + i) as usize], Exp::None); }
                 return Some(ERR);
@@ -3145,7 +3198,7 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
             _ => return None,
         };
         if self.is_const {
-            self.report("unsupported", (n.start, n.end), "a `Vec` or `String` in a constant is not supported".into(), None);
+            self.report("unsupported", (n.start, n.end), "a `Vec` or `String` in a constant is not supported; use `&[T]` or `&str`, or build it in a function".into(), None);
             return Some(ERR);
         }
         if n.c != args {
@@ -3235,6 +3288,7 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
             self.report("not-a-function", (n.start, name[3]), format!("`{}` is a constant, not a function", self.text((n.start, name[3]))), None);
             return ERR;
         }
+        self.careful(id, n, callee.f, (name[2], name[3]));
         if callee.f.body.is_some() || crate::is_std(callee.sym) { return self.pass(id, n, &callee, 0, name, exp) }
         let (sym, f) = (callee.sym, callee.f);
         if self.c.callees.add(sym) {
@@ -3468,6 +3522,17 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
                 self.c.tys[id as usize] = want;
                 return true
             }
+            let is_super = self.tt.object_traits(x).iter().skip(1).any(|tr| {
+                let to = self.tt.as_struct(o).unwrap();
+                tr.of == to.sym && tr.args.len() == 1 + to.args.len()
+                    && tr.args[1..].iter().zip(&to.args).all(|(&a, &b)| self.tt.same(a, b))
+            });
+            let to = self.tt.as_struct(o).unwrap();
+            if is_super && to.markers & !available == 0 {
+                let m = format!("upcasting `{}` to `{}` is not supported", self.show(x), self.show(o));
+                self.report("unsupported", at, m, None);
+                return false;
+            }
             let m = format!("a `{}` does not turn into a `{}` here; write a function that takes the one it is", self.show(x), self.show(o));
             self.report("type-mismatch", at, m, None);
             return false;
@@ -3571,7 +3636,7 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
             }
             None if self.is_behind(n.a) => self.c.needs_flow = true,
             None if ty != ERR => {
-                self.report("unsupported", (target.start, target.end), "assigning to a part of a temporary value is not supported".into(), None);
+                self.report("unsupported", (target.start, target.end), "assigning to a part of a temporary value is not supported; bind it with `let mut` first".into(), None);
             }
             None => {}
         }
@@ -4081,7 +4146,7 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
     fn return_expr(&mut self, n: Node) -> Tv {
         let ret = self.ret;
         if self.is_const {
-            self.report("unsupported", (n.start, n.end), "`return` is not supported in constants".into(), None);
+            self.report("unsupported", (n.start, n.end), "`return` is not supported in constants; use `if`/`else` or move it into a `const fn`".into(), None);
         } else if n.a != NONE {
             let t = self.expr(n.a, Exp::Has(ret));
             self.coerce(n.a, t, ret);

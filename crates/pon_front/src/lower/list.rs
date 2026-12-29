@@ -949,7 +949,7 @@ impl Lower<'_, '_, '_> {
             self.set_word(p, 0, at);
             return self.hand(p, ty, to, true)
         }
-        if (special::ORDER..special::ATOMIC).contains(&n.op) { return self.own_raw(id, n, to) }
+        if !(special::ATOMIC..special::ATOMIC + special::ATOMICS.len() as u8).contains(&n.op) && n.op >= special::ORDER { return self.own_raw(id, n, to) }
         let mut args = Vec::with_capacity(n.c as usize);
         let mut later = 0;
         for i in (0..n.c).rev() {

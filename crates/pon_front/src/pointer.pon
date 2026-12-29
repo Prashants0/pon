@@ -14,15 +14,66 @@ impl<T> Eq for RawMut<T> {}
 impl<T> RawConst<T> {
     pub fn is_null(self) -> bool { self.at == 0 }
     pub fn addr(self) -> usize { self.at }
-    pub fn cast_mut(self) -> RawMut<T> { RawMut { at: self.at, marker: PhantomData } }
-    pub fn cast<U>(self) -> RawConst<U> { RawConst { at: self.at, marker: PhantomData } }
+    pub fn expose_provenance(self) -> usize { self.at }
+    pub fn is_aligned(self) -> bool { self.at % align::<T>() == 0 }
+    pub const fn cast_mut(self) -> RawMut<T> { RawMut { at: self.at, marker: PhantomData } }
+    pub const fn cast<U>(self) -> RawConst<U> { RawConst { at: self.at, marker: PhantomData } }
+    fn moved(self, by: usize) -> Self { RawConst { at: self.at.wrapping_add(by.wrapping_mul(weight::<T>())), marker: PhantomData } }
+    pub fn wrapping_add(self, n: usize) -> Self { self.moved(n) }
+    pub fn wrapping_sub(self, n: usize) -> Self { self.moved(0usize.wrapping_sub(n)) }
+    pub fn wrapping_offset(self, n: isize) -> Self { self.moved(n as usize) }
+    pub unsafe fn add(self, n: usize) -> Self { self.moved(n) }
+    pub unsafe fn sub(self, n: usize) -> Self { self.moved(0usize.wrapping_sub(n)) }
+    pub unsafe fn offset(self, n: isize) -> Self { self.moved(n as usize) }
+    pub unsafe fn byte_add(self, n: usize) -> Self { RawConst { at: self.at.wrapping_add(n), marker: PhantomData } }
+    pub unsafe fn byte_sub(self, n: usize) -> Self { RawConst { at: self.at.wrapping_sub(n), marker: PhantomData } }
+    pub unsafe fn byte_offset(self, n: isize) -> Self { RawConst { at: self.at.wrapping_add(n as usize), marker: PhantomData } }
+    pub unsafe fn offset_from(self, from: RawConst<T>) -> isize { between::<T>(self.at, from.at) }
+    pub unsafe fn read(self) -> T { fetch(self.at) }
+    pub unsafe fn read_unaligned(self) -> T { fetch(self.at) }
+    pub unsafe fn read_volatile(self) -> T { fetch(self.at) }
+    pub unsafe fn copy_to(self, to: RawMut<T>, n: usize) { memmove(to.at, self.at, n * weight::<T>()) }
+    pub unsafe fn copy_to_nonoverlapping(self, to: RawMut<T>, n: usize) { memcpy(to.at, self.at, n * weight::<T>()) }
+    pub unsafe fn as_ref<'a>(self) -> Option<&'a T> { if self.at == 0 { None } else { Some(refer(self.at)) } }
 }
 impl<T> RawMut<T> {
     pub fn is_null(self) -> bool { self.at == 0 }
     pub fn addr(self) -> usize { self.at }
-    pub fn cast_const(self) -> RawConst<T> { RawConst { at: self.at, marker: PhantomData } }
-    pub fn cast<U>(self) -> RawMut<U> { RawMut { at: self.at, marker: PhantomData } }
+    pub fn expose_provenance(self) -> usize { self.at }
+    pub fn is_aligned(self) -> bool { self.at % align::<T>() == 0 }
+    pub const fn cast_const(self) -> RawConst<T> { RawConst { at: self.at, marker: PhantomData } }
+    pub const fn cast<U>(self) -> RawMut<U> { RawMut { at: self.at, marker: PhantomData } }
+    fn moved(self, by: usize) -> Self { RawMut { at: self.at.wrapping_add(by.wrapping_mul(weight::<T>())), marker: PhantomData } }
+    pub fn wrapping_add(self, n: usize) -> Self { self.moved(n) }
+    pub fn wrapping_sub(self, n: usize) -> Self { self.moved(0usize.wrapping_sub(n)) }
+    pub fn wrapping_offset(self, n: isize) -> Self { self.moved(n as usize) }
+    pub unsafe fn add(self, n: usize) -> Self { self.moved(n) }
+    pub unsafe fn sub(self, n: usize) -> Self { self.moved(0usize.wrapping_sub(n)) }
+    pub unsafe fn offset(self, n: isize) -> Self { self.moved(n as usize) }
+    pub unsafe fn byte_add(self, n: usize) -> Self { RawMut { at: self.at.wrapping_add(n), marker: PhantomData } }
+    pub unsafe fn byte_sub(self, n: usize) -> Self { RawMut { at: self.at.wrapping_sub(n), marker: PhantomData } }
+    pub unsafe fn byte_offset(self, n: isize) -> Self { RawMut { at: self.at.wrapping_add(n as usize), marker: PhantomData } }
+    pub unsafe fn offset_from(self, from: RawConst<T>) -> isize { between::<T>(self.at, from.at) }
+    pub unsafe fn read(self) -> T { fetch(self.at) }
+    pub unsafe fn read_unaligned(self) -> T { fetch(self.at) }
+    pub unsafe fn read_volatile(self) -> T { fetch(self.at) }
+    pub unsafe fn copy_to(self, to: RawMut<T>, n: usize) { memmove(to.at, self.at, n * weight::<T>()) }
+    pub unsafe fn copy_to_nonoverlapping(self, to: RawMut<T>, n: usize) { memcpy(to.at, self.at, n * weight::<T>()) }
+    pub unsafe fn as_ref<'a>(self) -> Option<&'a T> { if self.at == 0 { None } else { Some(refer(self.at)) } }
+    pub unsafe fn as_mut<'a>(self) -> Option<&'a mut T> { if self.at == 0 { None } else { Some(refer(self.at)) } }
+    pub unsafe fn write(self, x: T) { put(self.at, x) }
+    pub unsafe fn write_unaligned(self, x: T) { put(self.at, x) }
+    pub unsafe fn write_volatile(self, x: T) { put(self.at, x) }
+    pub unsafe fn write_bytes(self, byte: u8, n: usize) { memset(self.at, byte as i32, n * weight::<T>()) }
+    pub unsafe fn replace(self, x: T) -> T { let old: T = fetch(self.at); put(self.at, x); old }
+    pub unsafe fn swap(self, with: RawMut<T>) { ptr_swap(self, with) }
+    pub unsafe fn copy_from(self, from: RawConst<T>, n: usize) { memmove(self.at, from.at, n * weight::<T>()) }
+    pub unsafe fn copy_from_nonoverlapping(self, from: RawConst<T>, n: usize) { memcpy(self.at, from.at, n * weight::<T>()) }
+    pub unsafe fn drop_in_place(self) { let_go::<T>(self.at) }
 }
+fn fetch<T>(at: usize) -> T { if weight::<T>() == 0 { there::<T>() } else { read(at) } }
+fn put<T>(at: usize, x: T) { if weight::<T>() == 0 { forget(x) } else { write(at, x) } }
+fn let_go<T>(at: usize) { if weight::<T>() == 0 { drop(there::<T>()) } else { dropped::<T>(at, 1) } }
 pub const fn null<T>() -> RawConst<T> { RawConst { at: 0, marker: PhantomData } }
 pub const fn null_mut<T>() -> RawMut<T> { RawMut { at: 0, marker: PhantomData } }
 fn pointer_at<T>(at: usize) -> RawMut<T> { RawMut { at, marker: PhantomData } }
@@ -53,3 +104,144 @@ fn fmt_pointer(at: usize, f: &mut Formatter<'_>) -> FmtResult {
 }
 impl<T> Default for RawConst<T> { fn default() -> Self { null() } }
 impl<T> Default for RawMut<T> { fn default() -> Self { null_mut() } }
+
+fn between<T>(a: usize, b: usize) -> isize {
+    let size = weight::<T>();
+    assert!(size != 0, "assertion failed: 0 < pointee_size && pointee_size <= isize::MAX as usize");
+    (a.wrapping_sub(b) as isize) / size as isize
+}
+pub unsafe fn ptr_read<T>(from: RawConst<T>) -> T { fetch(from.at) }
+pub unsafe fn read_unaligned<T>(from: RawConst<T>) -> T { fetch(from.at) }
+pub unsafe fn read_volatile<T>(from: RawConst<T>) -> T { fetch(from.at) }
+pub unsafe fn ptr_write<T>(to: RawMut<T>, x: T) { put(to.at, x) }
+pub unsafe fn write_unaligned<T>(to: RawMut<T>, x: T) { put(to.at, x) }
+pub unsafe fn write_volatile<T>(to: RawMut<T>, x: T) { put(to.at, x) }
+pub unsafe fn write_bytes<T>(to: RawMut<T>, byte: u8, n: usize) { memset(to.at, byte as i32, n * weight::<T>()) }
+pub unsafe fn ptr_copy<T>(from: RawConst<T>, to: RawMut<T>, n: usize) { memmove(to.at, from.at, n * weight::<T>()) }
+pub unsafe fn ptr_copy_apart<T>(from: RawConst<T>, to: RawMut<T>, n: usize) { memcpy(to.at, from.at, n * weight::<T>()) }
+pub unsafe fn ptr_swap<T>(a: RawMut<T>, b: RawMut<T>) { let x: T = fetch(a.at); let y: T = fetch(b.at); put(a.at, y); put(b.at, x) }
+pub unsafe fn ptr_replace<T>(to: RawMut<T>, x: T) -> T { let old: T = fetch(to.at); put(to.at, x); old }
+pub unsafe fn drop_in_place<T>(at: RawMut<T>) { let_go::<T>(at.at) }
+pub fn addr_eq<T, U>(a: RawConst<T>, b: RawConst<U>) -> bool { a.at == b.at }
+pub fn ptr_from_ref<T>(x: &T) -> RawConst<T> { RawConst { at: address(x), marker: PhantomData } }
+pub fn ptr_from_mut<T>(x: &mut T) -> RawMut<T> { RawMut { at: address(x), marker: PhantomData } }
+pub const fn dangling<T>() -> RawConst<T> { RawConst { at: align::<T>(), marker: PhantomData } }
+pub const fn dangling_mut<T>() -> RawMut<T> { RawMut { at: align::<T>(), marker: PhantomData } }
+
+/// A pointer that is never null.
+pub struct NonNull<T> { ptr: RawConst<T> }
+impl<T> Copy for NonNull<T> {}
+impl<T> Clone for NonNull<T> { fn clone(&self) -> Self { *self } }
+impl<T> PartialEq for NonNull<T> { fn eq(&self, other: &Self) -> bool { self.ptr.at == other.ptr.at } }
+impl<T> Eq for NonNull<T> {}
+impl<T> PartialOrd for NonNull<T> { fn partial_cmp(&self, other: &Self) -> Option<Ordering> { self.ptr.at.partial_cmp(&other.ptr.at) } }
+impl<T> Ord for NonNull<T> { fn cmp(&self, other: &Self) -> Ordering { self.ptr.at.cmp(&other.ptr.at) } }
+impl<T> Hash for NonNull<T> { fn hash<H: Hasher>(&self, state: &mut H) { self.ptr.at.hash(state) } }
+impl<T> Debug for NonNull<T> { fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { fmt_pointer(self.ptr.at, f) } }
+impl<T> From<&T> for NonNull<T> { fn from(x: &T) -> Self { NonNull { ptr: ptr_from_ref(x) } } }
+impl<T> From<&mut T> for NonNull<T> { fn from(x: &mut T) -> Self { NonNull { ptr: ptr_from_ref(x) } } }
+impl<T> NonNull<T> {
+    pub fn new(ptr: RawMut<T>) -> Option<Self> { if ptr.at == 0 { None } else { Some(NonNull { ptr: ptr.cast_const() }) } }
+    pub const unsafe fn new_unchecked(ptr: RawMut<T>) -> Self { NonNull { ptr: ptr.cast_const() } }
+    pub fn from_ref(x: &T) -> Self { NonNull { ptr: ptr_from_ref(x) } }
+    pub fn from_mut(x: &mut T) -> Self { NonNull { ptr: ptr_from_ref(x) } }
+    pub const fn dangling() -> Self { NonNull { ptr: dangling() } }
+    pub const fn as_ptr(self) -> RawMut<T> { self.ptr.cast_mut() }
+    pub const fn cast<U>(self) -> NonNull<U> { NonNull { ptr: self.ptr.cast() } }
+    pub unsafe fn as_ref<'a>(&self) -> &'a T { refer(self.ptr.at) }
+    pub unsafe fn as_mut<'a>(&mut self) -> &'a mut T { refer(self.ptr.at) }
+    pub unsafe fn add(self, n: usize) -> Self { NonNull { ptr: self.ptr.moved(n) } }
+    pub unsafe fn sub(self, n: usize) -> Self { NonNull { ptr: self.ptr.wrapping_sub(n) } }
+    pub unsafe fn offset(self, n: isize) -> Self { NonNull { ptr: self.ptr.moved(n as usize) } }
+    pub unsafe fn offset_from(self, from: NonNull<T>) -> isize { between::<T>(self.ptr.at, from.ptr.at) }
+    pub unsafe fn read(self) -> T { fetch(self.ptr.at) }
+    pub unsafe fn write(self, x: T) { put(self.ptr.at, x) }
+    pub unsafe fn replace(self, x: T) -> T { ptr_replace(self.as_ptr(), x) }
+    pub unsafe fn swap(self, with: NonNull<T>) { ptr_swap(self.as_ptr(), with.as_ptr()) }
+    pub unsafe fn drop_in_place(self) { let_go::<T>(self.ptr.at) }
+}
+
+impl<T> Box<T> {
+    // What has no size has no memory in Rust, so any address will do there.
+    pub fn into_raw(this: Box<T>) -> RawMut<T> {
+        let mut at = 0usize;
+        write(address(&mut at), this);
+        if weight::<T>() == 0 { free(at); at = align::<T>() }
+        RawMut { at, marker: PhantomData }
+    }
+    pub unsafe fn from_raw(ptr: RawMut<T>) -> Box<T> { if weight::<T>() == 0 { Box::new(there::<T>()) } else { read(address(&ptr)) } }
+    pub fn leak<'a>(this: Box<T>) -> &'a mut T { let mut at = 0usize; write(address(&mut at), this); refer(at) }
+}
+// An empty list has no memory, but its address is never null.
+fn start_of<T>(at: usize) -> usize { if at == 0 { align::<T>() } else { at } }
+impl<T> [T] {
+    pub fn as_ptr(&self) -> RawConst<T> { RawConst { at: start_of::<T>(address(self)), marker: PhantomData } }
+    pub fn as_mut_ptr(&mut self) -> RawMut<T> { RawMut { at: start_of::<T>(address(self)), marker: PhantomData } }
+    pub unsafe fn get_unchecked(&self, i: usize) -> &T { refer(address(self).wrapping_add(i * weight::<T>())) }
+    pub unsafe fn get_unchecked_mut(&mut self, i: usize) -> &mut T { refer(address(self).wrapping_add(i * weight::<T>())) }
+}
+impl str { pub fn as_ptr(&self) -> RawConst<u8> { self.as_bytes().as_ptr() } }
+impl<T> Vec<T> {
+    pub unsafe fn set_len(&mut self, n: usize) {
+        if weight::<T>() == 0 { while self.len() < n { self.push(there::<T>()) } }
+        store_usize(address(self) + 16, n)
+    }
+    pub unsafe fn from_raw_parts(ptr: RawMut<T>, len: usize, room: usize) -> Vec<T> {
+        if weight::<T>() == 0 { let mut all = Vec::new(); all.set_len(len); return all }
+        let all = [ptr.at, room, len];
+        read(address(&all))
+    }
+    pub fn leak<'a>(self) -> &'a mut [T] { let all = parts_of(self); refer(all[0], all[2]) }
+}
+pub unsafe fn from_raw_parts<'a, T>(ptr: RawConst<T>, n: usize) -> &'a [T] { refer(ptr.at, n) }
+pub unsafe fn from_raw_parts_mut<'a, T>(ptr: RawMut<T>, n: usize) -> &'a mut [T] { refer(ptr.at, n) }
+pub fn slice_from_ref<T>(x: &T) -> &[T] { refer(address(x), 1) }
+pub fn slice_from_mut<T>(x: &mut T) -> &mut [T] { refer(address(x), 1) }
+pub unsafe fn from_utf8_unchecked<'a>(v: &'a [u8]) -> &'a str { refer(address(v), v.len()) }
+impl String { pub unsafe fn from_utf8_unchecked(bytes: Vec<u8>) -> String { let all = parts_of(bytes); read(address(&all)) } }
+impl<T> Option<T> { pub unsafe fn unwrap_unchecked(self) -> T { self.unwrap() } }
+impl<T, E> Result<T, E> { pub unsafe fn unwrap_unchecked(self) -> T { match self { Ok(x) => x, Err(_) => panic!("unwrap_unchecked on an `Err` value") } } }
+pub fn black_box<T>(x: T) -> T { x }
+pub fn spin_loop() {}
+
+/// What is in these two never goes away by itself: see `Types::never_drops`.
+pub struct ManuallyDrop<T> { own: T }
+impl<T> ManuallyDrop<T> {
+    pub const fn new(value: T) -> Self { ManuallyDrop { own: value } }
+    pub fn into_inner(this: Self) -> T { fetch(address(&this)) }
+    pub unsafe fn take(this: &mut Self) -> T { fetch(address(this)) }
+    pub unsafe fn drop(this: &mut Self) { dropped::<T>(address(this), 1) }
+}
+impl<T> Deref for ManuallyDrop<T> { type Target = T; fn deref(&self) -> &T { &self.own } }
+impl<T> DerefMut for ManuallyDrop<T> { fn deref_mut(&mut self) -> &mut T { &mut self.own } }
+impl<T: Copy> Copy for ManuallyDrop<T> {}
+impl<T: Clone> Clone for ManuallyDrop<T> { fn clone(&self) -> Self { ManuallyDrop { own: self.own.clone() } } }
+impl<T: Debug> Debug for ManuallyDrop<T> { fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { f.debug_struct("ManuallyDrop").field("value", &self.own).finish() } }
+impl<T: PartialEq> PartialEq for ManuallyDrop<T> { fn eq(&self, other: &Self) -> bool { self.own == other.own } }
+impl<T: Eq> Eq for ManuallyDrop<T> {}
+impl<T: Default> Default for ManuallyDrop<T> { fn default() -> Self { ManuallyDrop { own: T::default() } } }
+
+pub struct MaybeUninit<T> { value: T }
+impl<T: Copy> Copy for MaybeUninit<T> {}
+impl<T: Copy> Clone for MaybeUninit<T> { fn clone(&self) -> Self { *self } }
+impl<T> MaybeUninit<T> {
+    pub fn new(value: T) -> Self { MaybeUninit { value } }
+    pub fn uninit() -> Self { MaybeUninit { value: blank::<T>() } }
+    pub fn zeroed() -> Self { MaybeUninit { value: zeroed::<T>() } }
+    pub fn write(&mut self, x: T) -> &mut T { write(address(self), x); refer(address(self)) }
+    pub fn as_ptr(&self) -> RawConst<T> { RawConst { at: address(self), marker: PhantomData } }
+    pub fn as_mut_ptr(&mut self) -> RawMut<T> { RawMut { at: address(self), marker: PhantomData } }
+    pub unsafe fn assume_init(self) -> T { fetch(address(&self)) }
+    pub unsafe fn assume_init_read(&self) -> T { fetch(address(self)) }
+    pub unsafe fn assume_init_ref(&self) -> &T { refer(address(self)) }
+    pub unsafe fn assume_init_mut(&mut self) -> &mut T { refer(address(self)) }
+    pub unsafe fn assume_init_drop(&mut self) { dropped::<T>(address(self), 1) }
+}
+impl<T> Debug for MaybeUninit<T> { fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { f.pad(&format!("MaybeUninit<{}>", type_text::<T>())) } }
+
+pub fn forget<T>(x: T) { let _kept = ManuallyDrop { own: x }; }
+pub unsafe fn mem_zeroed<T>() -> T { zeroed::<T>() }
+pub const fn size_of<T>() -> usize { size_in_rust::<T>() }
+pub const fn align_of<T>() -> usize { align_in_rust::<T>() }
+pub fn size_of_val<T>(_x: &T) -> usize { size_in_rust::<T>() }
+pub fn align_of_val<T>(_x: &T) -> usize { align_in_rust::<T>() }

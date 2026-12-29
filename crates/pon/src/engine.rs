@@ -768,12 +768,27 @@ impl<S: Stages> Engine<S> {
         if out.is_empty() && let Some(f) = self.fns[self.items.len()..].iter().find(|f| !f.done) {
             if let Some(why) = self.stages.lost(&self.sigs) { return internal(&why) }
             let (name, mut d) = self.stages.unmade(f.sym, &self.sigs);
-            let at = self.items.iter().find(|i| Some(&*i.name) == name).map_or((0, 0), |i| (i.start, i.end));
+            // Of a function of the library, the item that leads to it says more.
+            let at = self.items.iter().find(|i| Some(&*i.name) == name).or_else(|| { d.end = 0; d.start = 0; self.leading_to(f.sym) }).map_or((0, 0), |i| (i.start, i.end));
             (d.start, d.end, d.fix) = (at.0 + d.start, if d.end == 0 { at.1 } else { at.0 + d.end }, None);
             out.push(d);
         }
         out.sort_by_key(|d| (d.start, d.end));
         out
+    }
+
+    /// The first item that needs a function, itself or through what is made for it.
+    fn leading_to(&self, sym: SymId) -> Option<&Item> {
+        let (mut all, mut i) = (vec![sym], 0);
+        while i < all.len() {
+            let of = all[i];
+            for (k, f) in self.fns.iter().enumerate().filter(|(_, f)| f.callees.contains(&of) || f.uses.contains(&of)) {
+                if let Some(item) = self.items.get(k) { return Some(item) }
+                if !all.contains(&f.sym) { all.push(f.sym) }
+            }
+            i += 1;
+        }
+        None
     }
 
     /// Items inside a function are known only there, and those for tests only to tests.

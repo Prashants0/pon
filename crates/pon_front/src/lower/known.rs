@@ -477,6 +477,14 @@ impl Lower<'_, '_, '_> {
                 let v = self.constant(Ty::Usize, self.tt.kind_of(&self.c.vars, self.c.ty(n.a)));
                 self.finish(v, to)
             }
+            special::SIZE | special::ALIGN => {
+                let t = self.c.ty(n.a);
+                let l = self.layout(t);
+                // What says that a value is there has an alignment only here.
+                let bare = l.size > 0 && self.tt.is_weightless(&self.c.vars, t);
+                let v = self.constant(Ty::Usize, if n.op == special::SIZE { l.size } else if bare { 1 } else { l.align as u64 });
+                self.finish(v, to)
+            }
             special::STEP => {
                 let size = self.layout(self.c.ty(n.a)).size.max(1);
                 let v = self.constant(Ty::Usize, size);
@@ -490,18 +498,21 @@ impl Lower<'_, '_, '_> {
                 self.copy(Place::Val(from, 0), Place::Val(at, 0), t);
                 self.finish(NO_VALUE, unit(to))
             }
-            special::BLANK | special::ZEROED => {
+            special::BLANK | special::ZEROED | special::THERE => {
                 let t = self.c.ty(id);
+                // Of a number, there is nothing to say.
+                if n.op == special::THERE && is_single(t) { let v = if t == UNIT { NO_VALUE } else { self.constant(machine(t), 0) }; return self.finish(v, if t == UNIT { unit(to) } else { to }) }
                 let p = self.target(to, t);
-                if n.op == special::ZEROED && !matches!(p, Place::Locals(_) | Place::Zero) {
+                let fill = (n.op == special::THERE) as u64;
+                if n.op != special::BLANK && !matches!(p, Place::Locals(_) | Place::Zero) {
                     let p = self.stable(p, 0);
-                    let zero = self.constant(Ty::I32, 0);
-                    self.memset(p, zero, self.layout(t).size);
+                    let byte = self.constant(Ty::I32, fill);
+                    self.memset(p, byte, self.layout(t).size);
                 }
                 if let Place::Locals(_) = p {
-                    for (i, (ty, off)) in self.scalars(t).into_iter().enumerate() { let zero = self.constant(ty, 0); self.store(Self::part(p, off, i as u32), ty, zero) }
+                    for (i, (ty, off)) in self.scalars(t).into_iter().enumerate() { let v = self.constant(ty, fill); self.store(Self::part(p, off, i as u32), ty, v) }
                 }
-                self.forget_parts(p, t);
+                if n.op != special::THERE { self.forget_parts(p, t); }
                 self.landed(p, t, to);
                 NO_VALUE
             }

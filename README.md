@@ -102,7 +102,7 @@ An error with the code `unsupported` means that Rust has it but Pon does not yet
 | Works | Not yet |
 |---|---|
 | structs, enums, `match`, generics, traits, `dyn`, closures, iterators | macros of your own (`macro_rules!`) |
-| ownership, borrowing and lifetimes, checked as in Rust | threads, `async`, `unsafe` |
+| ownership, borrowing and lifetimes, checked as in Rust; raw pointers and `unsafe` | threads, `async` |
 | `Vec`, `String`, `HashMap`, `BTreeMap`, `VecDeque`, `BinaryHeap`, `Rc`, `RefCell` | several files, packages |
 | all number types, formatting, `Result` and `?`, constants, modules in the file | `std::fs`, `std::time` |
 | arguments, standard input and output, tests | Linux, Windows, Intel, the web |

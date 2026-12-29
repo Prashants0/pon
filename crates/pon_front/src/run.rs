@@ -101,7 +101,11 @@ impl<'s> Machine<'s> {
                 _ => return cannot("a function that is no `const fn` is called"),
             }
         };
-        let Some(low) = low else { return Err(Stop::Blocked) };
+        let Some(low) = low else {
+            // Something in it is not possible with these types only, which nobody else says.
+            let why = crate::copy_fails(sym, self.sigs).filter(|d| d.code == "unsupported" && is_provided(sym, self.sigs));
+            return Err(why.map_or(Stop::Blocked, |d| Stop::Cannot(d.message)));
+        };
         if !is_made(sym) { self.uses.push(sym) }
         self.uses.extend(low.uses);
         let f = Rc::new(low.ir);
@@ -191,6 +195,8 @@ impl<'s> Machine<'s> {
         if tt.is_object(t) || tt.owns(vars, t) { return odd() }
         let Some(d) = tt.get(t) else {
             let Some(s) = tt.as_struct(t).filter(|s| s.closure.is_none()) else { return odd() };
+            // Where something stands while compiling is not where it stands in the program.
+            if tt.raw_pointer(t).is_some() && self.load(at, Ty::Usize)? >= FRAMES { return cannot("a pointer to a value cannot be kept in a constant") }
             return self.parts(tt, vars, &*tt.shape_of(vars, s), at);
         };
         match d.kind {

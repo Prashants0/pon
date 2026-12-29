@@ -38,19 +38,20 @@ const MODULES: &[(&str, &str)] = &[
     ("std::io", "stdin stdout stderr Stderr StderrLock empty=io_empty Empty=IoEmpty repeat=io_repeat Repeat=IoRepeat copy=io_copy sink=io_sink Sink Bytes=IoBytes Split=IoSplit Take=IoTake Chain=IoChain Stdin Stdout StdinLock StdoutLock Lines=IoLines Read BufRead Write=IoWrite BufWriter BufReader Cursor Seek SeekFrom IntoInnerError ErrorKind Error=IoError Result=IoResult read_to_string"),
     ("std::iter", "Iterator IntoIterator DoubleEndedIterator ExactSizeIterator Extend FromIterator Sum Product Map Filter FilterMap Inspect Enumerate Zip Chain Rev Take Skip StepBy TakeWhile SkipWhile MapWhile Scan FlatMap Flatten Peekable Fuse Cycle Copied Cloned Once Empty Repeat RepeatWith RepeatN OnceWith FromFn Successors repeat_n once_with once empty repeat repeat_with from_fn successors zip"),
     ("std::marker", "Copy Sized Send Sync PhantomData"),
-    ("std::mem", "drop swap=mem_swap replace=mem_replace take=mem_take"),
+    ("std::mem", "drop swap=mem_swap replace=mem_replace take=mem_take forget size_of size_of_val align_of align_of_val zeroed=mem_zeroed ManuallyDrop MaybeUninit"),
     ("std::num", "TryFromIntError ParseIntError ParseFloatError"),
     ("std::option", "Option!"),
     ("std::ops", "Add Sub Mul Div Rem BitAnd BitOr BitXor Shl Shr Neg Not AddAssign SubAssign MulAssign DivAssign RemAssign BitAndAssign BitOrAssign BitXorAssign ShlAssign ShrAssign Fn FnMut FnOnce Range RangeInclusive RangeFrom RangeTo RangeToInclusive RangeFull RangeBounds Bound Index IndexMut Deref DerefMut Drop"),
     ("std::process", "exit! abort! ExitCode ExitStatus Command Stdio Output Child ChildStdin ChildStdout ChildStderr id=process_id"),
-    ("std::ptr", "eq=ptr_eq null null_mut"),
+    ("std::ptr", "eq=ptr_eq null null_mut NonNull read=ptr_read write=ptr_write copy=ptr_copy copy_nonoverlapping=ptr_copy_apart swap=ptr_swap replace=ptr_replace drop_in_place read_unaligned write_unaligned read_volatile write_volatile write_bytes addr_eq from_ref=ptr_from_ref from_mut=ptr_from_mut dangling dangling_mut"),
     ("std::rc", "Rc Weak"),
     ("std::cell", "Cell RefCell UnsafeCell Ref RefMut BorrowError BorrowMutError"),
     ("std::result", "Result!"),
-    ("std::slice", "Iter IterMut Windows Chunks ChunksMut RChunks ChunkBy"),
-    ("std::str", "FromStr from_utf8 Utf8Error ParseBoolError Chars CharIndices Bytes Lines Split SplitN SplitWhitespace MatchIndices Matches"),
+    ("std::slice", "from_raw_parts from_raw_parts_mut from_ref=slice_from_ref from_mut=slice_from_mut Iter IterMut Windows Chunks ChunksMut RChunks ChunkBy"),
+    ("std::str", "FromStr from_utf8 from_utf8_unchecked Utf8Error ParseBoolError Chars CharIndices Bytes Lines Split SplitN SplitWhitespace MatchIndices Matches"),
     ("std::string", "String! FromUtf8Error ToString Drain=DrainText"),
     ("std::vec", "Vec! IntoIter Drain"),
+    ("std::hint", "black_box spin_loop"),
     ("std::sync::atomic", "Ordering=AtomicOrdering AtomicPtr AtomicBool AtomicU8 AtomicU16 AtomicU32 AtomicU64 AtomicUsize AtomicI8 AtomicI16 AtomicI32 AtomicI64 AtomicIsize fence compiler_fence"),
 ];
 /// The types whose names mean themselves everywhere, with their modules.
@@ -67,7 +68,7 @@ macro_rules! prelude {
         pub fn is_prelude(name: &str) -> bool { matches!(name, $($name)|*) }
     };
 }
-prelude!("Box", "Clone", "Copy", "Sized", "Send", "Sync", "PartialEq", "Eq", "PartialOrd", "Ord", "Default", "Fn", "FnMut", "FnOnce", "ToString", "Iterator", "IntoIterator", "DoubleEndedIterator", "ExactSizeIterator", "Extend", "FromIterator", "From", "Into", "AsRef", "TryFrom", "TryInto", "Drop", "drop");
+prelude!("size_of", "size_of_val", "align_of", "align_of_val", "Box", "Clone", "Copy", "Sized", "Send", "Sync", "PartialEq", "Eq", "PartialOrd", "Ord", "Default", "Fn", "FnMut", "FnOnce", "ToString", "Iterator", "IntoIterator", "DoubleEndedIterator", "ExactSizeIterator", "Extend", "FromIterator", "From", "Into", "AsRef", "TryFrom", "TryInto", "Drop", "drop");
 
 fn all() -> impl Iterator<Item = (&'static str, &'static str, &'static str)> { MODULES.iter().flat_map(of_module) }
 fn of_module((module, names): &'static (&'static str, &'static str)) -> impl Iterator<Item = (&'static str, &'static str, &'static str)> {
