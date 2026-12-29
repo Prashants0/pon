@@ -1,27 +1,29 @@
-//! Writes a dynamic PIE ELF64 executable for Linux ARM64 directly: no linker.
+//! Writes a dynamic PIE ELF64 executable for Linux (ARM64 or x86-64) directly: no linker.
 //!
 //! ```text
-//! PT_LOAD 0 (RX, 64 KB aligned)  ELF header, program headers, .interp, _start, code, stubs, rodata
-//! PT_LOAD 1 (RW, 64 KB aligned)  [got..writable] RELRO (GOT + __libc_start_main slot + RO tables),
-//!                                [writable..total] RW statics + argv, then .bss heap (rounded to 64 KB)
-//! PT_LOAD 2 (RO, 64 KB aligned)  .dynsym, .hash, .gnu.version*, .rela.dyn, .dynstr, .dynamic
+//! PT_LOAD 0 (RX, page aligned)  ELF header, program headers, .interp, _start, code, stubs, rodata
+//! PT_LOAD 1 (RW, page aligned)  [got..writable] RELRO (GOT + __libc_start_main slot + RO tables),
+//!                               [writable..total] RW statics + argv, then .bss heap (page-aligned)
+//! PT_LOAD 2 (RO, page aligned)  .dynsym, .hash, .gnu.version*, .rela.dyn, .dynstr, .dynamic
 //! ```
-//! All `PT_LOAD` segments align to 64 KB (`0x10000`) so the same binary runs on 4 KB, 16 KB, and 64 KB kernels.
+//! ARM64 aligns `PT_LOAD` segments to 64 KB (`0x10000`) for 4K/16K/64K kernels; x86-64 aligns to 4 KB (`0x1000`).
 //! `PT_GNU_RELRO` + `DF_BIND_NOW` make the entire GOT and constant-table region read-only after loading.
 use crate::layout::{Layout, patch};
-use pon_ir::{CFn, Import, Platform, Program, RelocKind};
+use pon_ir::{Arch, CFn, Import, Platform, Program, RelocKind};
 
-const PAGE: usize = 65536;
 const EHDR_SIZE: usize = 64;
 const PHDR_SIZE: usize = 56;
 const PHDR_COUNT: usize = 8;
-const INTERP: &[u8] = b"/lib/ld-linux-aarch64.so.1\0";
+const INTERP_ARM64: &[u8] = b"/lib/ld-linux-aarch64.so.1\0";
+const INTERP_X64: &[u8] = b"/lib/ld-linux-x86-64.so.2\0";
 const INTERP_OFF: usize = EHDR_SIZE + PHDR_SIZE * PHDR_COUNT;
-const ENTRY_START: usize = (INTERP_OFF + INTERP.len()).next_multiple_of(16);
+const ENTRY_START: usize = (INTERP_OFF + 32).next_multiple_of(16);
 const TEXT_START: usize = ENTRY_START + 64;
 
 const R_AARCH64_GLOB_DAT: u64 = 1025;
 const R_AARCH64_RELATIVE: u64 = 1027;
+const R_X86_64_GLOB_DAT: u64 = 6;
+const R_X86_64_RELATIVE: u64 = 8;
 
 struct Out(Vec<u8>);
 impl Out {
@@ -42,32 +44,55 @@ fn elf_hash(s: &[u8]) -> u32 {
     h
 }
 
-/// Which glibc symbol version a Linux AArch64 import should bind to so linked
+/// Which glibc symbol version a Linux import should bind to so linked
 /// executables match `rustc` and `dlsym` bit-for-bit.
-fn linux_symbol_version(sym: &str) -> &'static str {
-    match sym {
-        "exp" | "exp2" | "log" | "log2" | "pow" | "posix_spawn_file_actions_addchdir_np" => "GLIBC_2.29",
-        "expf" | "exp2f" | "logf" | "log2f" | "powf" => "GLIBC_2.27",
-        _ => "GLIBC_2.17",
+fn linux_symbol_version(arch: Arch, sym: &str) -> &'static str {
+    match arch {
+        Arch::Arm64 => match sym {
+            "exp" | "exp2" | "log" | "log2" | "pow" | "posix_spawn_file_actions_addchdir_np" => "GLIBC_2.29",
+            "expf" | "exp2f" | "logf" | "log2f" | "powf" => "GLIBC_2.27",
+            _ => "GLIBC_2.17",
+        },
+        Arch::X64 => match sym {
+            "exp" | "exp2" | "log" | "log2" | "pow" | "posix_spawn_file_actions_addchdir_np" => "GLIBC_2.29",
+            "expf" | "exp2f" | "logf" | "log2f" | "powf" => "GLIBC_2.27",
+            "clock_gettime" => "GLIBC_2.17",
+            "posix_spawnp" => "GLIBC_2.15",
+            "memcpy" => "GLIBC_2.14",
+            "fdopendir" | "openat" | "unlinkat" => "GLIBC_2.4",
+            _ => "GLIBC_2.2.5",
+        },
     }
 }
 
 /// A complete dynamic PIE ELF64 executable for `aarch64-unknown-linux-gnu`.
 /// The same program always produces the same bytes.
 pub fn elf_arm64(p: &Program) -> Result<Vec<u8>, String> {
-    elf_arm64_inner(p, true)
+    elf_inner(p, Platform::LinuxArm64, true)
+}
+
+/// A complete dynamic PIE ELF64 executable for `x86_64-unknown-linux-gnu`.
+pub fn elf_x64(p: &Program) -> Result<Vec<u8>, String> {
+    elf_inner(p, Platform::LinuxX64, true)
 }
 
 /// Internal entry point allowing tests to compare versioned vs unversioned ELF bindings.
 #[doc(hidden)]
 pub fn elf_arm64_unversioned(p: &Program) -> Result<Vec<u8>, String> {
-    elf_arm64_inner(p, false)
+    elf_inner(p, Platform::LinuxArm64, false)
 }
 
-fn elf_arm64_inner(p: &Program, versioned: bool) -> Result<Vec<u8>, String> {
-    let l = Layout::new_for(p, TEXT_START, Platform::LinuxArm64)?;
+fn elf_inner(p: &Program, platform: Platform, versioned: bool) -> Result<Vec<u8>, String> {
+    let arch = platform.arch();
+    let page = platform.page_size();
+    let interp = if arch == Arch::X64 { INTERP_X64 } else { INTERP_ARM64 };
+    let r_glob_dat = if arch == Arch::X64 { R_X86_64_GLOB_DAT } else { R_AARCH64_GLOB_DAT };
+    let r_relative = if arch == Arch::X64 { R_X86_64_RELATIVE } else { R_AARCH64_RELATIVE };
+    let e_machine: u16 = if arch == Arch::X64 { 62 } else { 183 };
+
+    let l = Layout::new_for(p, TEXT_START, platform)?;
     let links = l.links();
-    let heap_aligned = l.heap.next_multiple_of(PAGE);
+    let heap_aligned = l.heap.next_multiple_of(page);
     let meta_file_off = l.total;
     let meta_vaddr = l.total + heap_aligned;
     // Place __libc_start_main's GOT slot inside [l.got..l.writable] so PT_GNU_RELRO protects it too.
@@ -88,13 +113,14 @@ fn elf_arm64_inner(p: &Program, versioned: bool) -> Result<Vec<u8>, String> {
     // (dynstr_off, st_info, got_vaddr, is_math, version_str)
     let mut syms: Vec<(u32, u8, u64, bool, &'static str)> = Vec::with_capacity(l.imports.len() + 1);
     for (k, &imp) in l.imports.iter().enumerate() {
-        let name = imp.symbol_for(Platform::LinuxArm64);
+        let name = imp.symbol_for(platform);
         if name.is_empty() { continue; }
         let st_info = if matches!(imp, Import::C(CFn::Stdin | CFn::Stdout | CFn::Environ)) { 0x11 } else { 0x12 };
-        syms.push((add_str(name), st_info, (l.got + k * 8) as u64, imp.is_math(), linux_symbol_version(name)));
+        syms.push((add_str(name), st_info, (l.got + k * 8) as u64, imp.is_math(), linux_symbol_version(arch, name)));
     }
     let start_sym_idx = syms.len() + 1;
-    syms.push((add_str("__libc_start_main"), 0x12, start_got_vaddr as u64, false, "GLIBC_2.17"));
+    let start_ver = linux_symbol_version(arch, "__libc_start_main");
+    syms.push((add_str("__libc_start_main"), 0x12, start_got_vaddr as u64, false, start_ver));
     let nsyms = syms.len() + 1; // +1 for STN_UNDEF
 
     // Collect distinct version requirements per library (libc, then optional libm).
@@ -229,46 +255,74 @@ fn elf_arm64_inner(p: &Program, versioned: bool) -> Result<Vec<u8>, String> {
     };
     for &at in &links {
         let target = u64::from_le_bytes(file[at as usize..at as usize + 8].try_into().unwrap());
-        write_rela(&mut meta.0, &mut rpos, at as u64, R_AARCH64_RELATIVE, target as i64);
+        write_rela(&mut meta.0, &mut rpos, at as u64, r_relative, target as i64);
     }
     for (i, &(_, _, got_vaddr, ..)) in syms.iter().enumerate() {
         let sym_idx = (i + 1) as u64;
-        write_rela(&mut meta.0, &mut rpos, got_vaddr, (sym_idx << 32) | R_AARCH64_GLOB_DAT, 0);
+        write_rela(&mut meta.0, &mut rpos, got_vaddr, (sym_idx << 32) | r_glob_dat, 0);
     }
     debug_assert_eq!(rpos, rela_off + rela_size);
     debug_assert_eq!(start_sym_idx, syms.len());
     file[meta_file_off..].copy_from_slice(&meta.0);
 
     // Write .interp.
-    file[INTERP_OFF..INTERP_OFF + INTERP.len()].copy_from_slice(INTERP);
+    file[INTERP_OFF..INTERP_OFF + interp.len()].copy_from_slice(interp);
 
     // Write _start entry trampoline calling __libc_start_main(Start, argc, argv, 0, 0, rtld_fini, stack_end).
-    let entry_words: [u32; 14] = [
-        0xd280_001d, // mov x29, #0
-        0xd280_001e, // mov x30, #0
-        0xaa00_03e5, // mov x5, x0 (rtld_fini)
-        0xf940_03e1, // ldr x1, [sp] (argc)
-        0x9100_23e2, // add x2, sp, #8 (argv)
-        0xd280_0003, // mov x3, #0 (init)
-        0xd280_0004, // mov x4, #0 (fini)
-        0x9100_03e6, // mov x6, sp (stack_end)
-        patch(0x9000_0000, RelocKind::Page21, ENTRY_START + 32, l.start)?,
-        patch(0x9100_0000, RelocKind::PageOff12, ENTRY_START + 36, l.start)?,
-        patch(0x9000_0010, RelocKind::Page21, ENTRY_START + 40, start_got_vaddr)?,
-        0xf940_0210 | ((start_got_vaddr % 4096 / 8) as u32) << 10, // ldr x16, [x16, :lo12:start_got]
-        0xd63f_0200, // blr x16
-        0xd420_0020, // brk #1
-    ];
-    for (i, w) in entry_words.iter().enumerate() {
-        file[ENTRY_START + i * 4..ENTRY_START + i * 4 + 4].copy_from_slice(&w.to_le_bytes());
+    if arch == Arch::X64 {
+        let mut e = Vec::with_capacity(64);
+        e.extend_from_slice(&[
+            0x31, 0xED,             // xor ebp, ebp
+            0x49, 0x89, 0xD1,       // mov r9, rdx (rtld_fini)
+            0x5E,                   // pop rsi (argc)
+            0x48, 0x89, 0xE2,       // mov rdx, rsp (argv)
+            0x48, 0x83, 0xE4, 0xF0, // and rsp, -16
+            0x50,                   // push rax (pad for 16B alignment)
+            0x54,                   // push rsp (stack_end)
+            0x31, 0xC9,             // xor ecx, ecx (init)
+            0x45, 0x31, 0xC0,       // xor r8d, r8d (fini)
+        ]);
+        // lea rdi, [rip + disp32(l.start)]
+        e.extend_from_slice(&[0x48, 0x8D, 0x3D]);
+        let lea_disp_at = ENTRY_START + e.len();
+        let d_start = (l.start as i64 - (lea_disp_at as i64 + 4)) as i32;
+        e.extend_from_slice(&d_start.to_le_bytes());
+        // call qword ptr [rip + disp32(start_got_vaddr)]
+        e.extend_from_slice(&[0xFF, 0x15]);
+        let call_disp_at = ENTRY_START + e.len();
+        let d_got = (start_got_vaddr as i64 - (call_disp_at as i64 + 4)) as i32;
+        e.extend_from_slice(&d_got.to_le_bytes());
+        e.extend_from_slice(&[0x0F, 0x0B]); // ud2
+        debug_assert!(e.len() <= 64);
+        file[ENTRY_START..ENTRY_START + e.len()].copy_from_slice(&e);
+    } else {
+        let entry_words: [u32; 14] = [
+            0xd280_001d, // mov x29, #0
+            0xd280_001e, // mov x30, #0
+            0xaa00_03e5, // mov x5, x0 (rtld_fini)
+            0xf940_03e1, // ldr x1, [sp] (argc)
+            0x9100_23e2, // add x2, sp, #8 (argv)
+            0xd280_0003, // mov x3, #0 (init)
+            0xd280_0004, // mov x4, #0 (fini)
+            0x9100_03e6, // mov x6, sp (stack_end)
+            patch(0x9000_0000, RelocKind::Page21, ENTRY_START + 32, l.start)?,
+            patch(0x9100_0000, RelocKind::PageOff12, ENTRY_START + 36, l.start)?,
+            patch(0x9000_0010, RelocKind::Page21, ENTRY_START + 40, start_got_vaddr)?,
+            0xf940_0210 | ((start_got_vaddr % 4096 / 8) as u32) << 10, // ldr x16, [x16, :lo12:start_got]
+            0xd63f_0200, // blr x16
+            0xd420_0020, // brk #1
+        ];
+        for (i, w) in entry_words.iter().enumerate() {
+            file[ENTRY_START + i * 4..ENTRY_START + i * 4 + 4].copy_from_slice(&w.to_le_bytes());
+        }
     }
 
-    // Write ELF64 header and 7 program headers.
+    // Write ELF64 header and 8 program headers.
     let mut hdr = Out(Vec::with_capacity(INTERP_OFF));
     hdr.0.extend_from_slice(&[0x7f, b'E', b'L', b'F', 2, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
-    hdr.u16(3);   // ET_DYN (PIE)
-    hdr.u16(183); // EM_AARCH64
-    hdr.u32(1);   // EV_CURRENT
+    hdr.u16(3);         // ET_DYN (PIE)
+    hdr.u16(e_machine); // EM_AARCH64 (183) or EM_X86_64 (62)
+    hdr.u32(1);         // EV_CURRENT
     hdr.u64(ENTRY_START as u64);
     hdr.u64(EHDR_SIZE as u64); // e_phoff
     hdr.u64(0);   // e_shoff
@@ -293,10 +347,10 @@ fn elf_arm64_inner(p: &Program, versioned: bool) -> Result<Vec<u8>, String> {
     };
     let phdrs_size = PHDR_SIZE * PHDR_COUNT;
     phdr(&mut hdr, 6, 4, EHDR_SIZE, EHDR_SIZE, phdrs_size, phdrs_size, 8); // PT_PHDR
-    phdr(&mut hdr, 3, 4, INTERP_OFF, INTERP_OFF, INTERP.len(), INTERP.len(), 1); // PT_INTERP
-    phdr(&mut hdr, 1, 5, 0, 0, l.got, l.got, PAGE); // PT_LOAD RX
-    phdr(&mut hdr, 1, 6, l.got, l.got, l.total - l.got, (l.total - l.got) + heap_aligned, PAGE); // PT_LOAD RW + BSS heap
-    phdr(&mut hdr, 1, 4, meta_file_off, meta_vaddr, meta_len, meta_len, PAGE); // PT_LOAD RO dynamic metadata
+    phdr(&mut hdr, 3, 4, INTERP_OFF, INTERP_OFF, interp.len(), interp.len(), 1); // PT_INTERP
+    phdr(&mut hdr, 1, 5, 0, 0, l.got, l.got, page); // PT_LOAD RX
+    phdr(&mut hdr, 1, 6, l.got, l.got, l.total - l.got, (l.total - l.got) + heap_aligned, page); // PT_LOAD RW + BSS heap
+    phdr(&mut hdr, 1, 4, meta_file_off, meta_vaddr, meta_len, meta_len, page); // PT_LOAD RO dynamic metadata
     phdr(&mut hdr, 2, 4, meta_file_off + dyn_off, meta_vaddr + dyn_off, dyn_size, dyn_size, 8); // PT_DYNAMIC
     phdr(&mut hdr, 0x6474_e552, 4, l.got, l.got, l.writable - l.got, l.writable - l.got, 1); // PT_GNU_RELRO
     phdr(&mut hdr, 0x6474_e551, 6, 0, 0, 0, 0, 16); // PT_GNU_STACK (RW, non-executable)

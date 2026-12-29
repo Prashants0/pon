@@ -218,6 +218,7 @@ pub fn compile_fn(f: &IrFn) -> CompiledFn {
 pub fn compile_fn_for(f: &IrFn, platform: Platform) -> CompiledFn {
     match platform {
         Platform::MacArm64 | Platform::LinuxArm64 => r#gen::compile(f, platform),
+        Platform::LinuxX64 | Platform::MacX64 => x64::r#gen::compile(f, platform),
         other => unimplemented!("pon_codegen does not support target {} yet", other.triple()),
     }
 }
@@ -245,6 +246,7 @@ fn runtime_with(platform: Platform, report: Option<u32>) -> Vec<(Runtime, Compil
             all.extend(heap::all_for(platform));
             all
         }
+        Platform::LinuxX64 | Platform::MacX64 => x64::runtime::all_for(platform, report),
         other => unimplemented!("pon_codegen runtime does not support target {} yet", other.triple()),
     }
 }

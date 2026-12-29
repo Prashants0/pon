@@ -5,7 +5,7 @@ use crate::consts::Tree;
 use crate::run::{Machine, Stop};
 use crate::{Body, FnSig, Helper, Known, Item, Lowered, Sig, Sigs, Type, scan};
 use crate::written::{ANON, FIRST, LINK, Lt};
-use pon_ir::{Os, Platform, SymId};
+use pon_ir::{Platform, SymId};
 use std::collections::HashMap;
 use std::sync::{Arc, MutexGuard, OnceLock, atomic::{AtomicU8, AtomicUsize, Ordering::Relaxed}};
 
@@ -261,35 +261,43 @@ pub(crate) fn build_std_from(files: &[(&'static str, &str)]) -> Result<(Std, Vec
     let pointer_sym = sigs.lookup("FnPointer").map_or(SymId(0), |(s, _)| SymId(s.0 | STD));
     Ok((Std { sigs, known, calls, operators, sized, box_sym, pointer_sym, impls: OnceLock::new() }, origins))
 }
-static TARGET_OS: AtomicU8 = AtomicU8::new(Platform::host().os() as u8);
-pub fn set_target_os(os: Os) { TARGET_OS.store(os as u8, Relaxed); }
+static TARGET_PLATFORM: AtomicU8 = AtomicU8::new(Platform::host() as u8);
+pub fn set_target(platform: Platform) { TARGET_PLATFORM.store(platform as u8, Relaxed); }
 #[inline]
-pub(crate) fn target_os() -> Os {
-    match TARGET_OS.load(Relaxed) {
-        0 => Os::MacOs,
-        1 => Os::Linux,
-        2 => Os::Windows,
-        _ => Platform::host().os(),
+pub(crate) fn target_platform() -> Platform {
+    match TARGET_PLATFORM.load(Relaxed) {
+        0 => Platform::MacArm64,
+        1 => Platform::MacX64,
+        2 => Platform::LinuxArm64,
+        3 => Platform::LinuxX64,
+        4 => Platform::WinX64,
+        _ => Platform::host(),
     }
 }
 #[inline]
-pub(crate) fn is_host_os() -> bool { TARGET_OS.load(Relaxed) == Platform::host().os() as u8 }
+pub(crate) fn is_host_platform() -> bool { TARGET_PLATFORM.load(Relaxed) == Platform::host() as u8 }
 #[cfg(test)]
 pub(crate) fn build_std_live() -> Std {
     build_std_from(STD_FILES).unwrap_or_else(|e| panic!("library scan failed:\n{}", e.join("\n"))).0
 }
 fn std() -> &'static Std {
-    match target_os() {
-        Os::MacOs | Os::Windows => {
+    match target_platform() {
+        Platform::MacArm64 | Platform::MacX64 | Platform::WinX64 => {
             static ALL: OnceLock<Std> = OnceLock::new();
             ALL.get_or_init(|| build_std_from(STD_FILES_DARWIN).unwrap_or_else(|e| panic!("library scan failed:\n{}", e.join("\n"))).0)
         }
-        Os::Linux => {
+        Platform::LinuxArm64 => {
             static ALL: OnceLock<Std> = OnceLock::new();
-            ALL.get_or_init(|| build_std_from(STD_FILES_LINUX).unwrap_or_else(|e| panic!("library scan failed:\n{}", e.join("\n"))).0)
+            ALL.get_or_init(|| build_std_from(STD_FILES_LINUX_ARM64).unwrap_or_else(|e| panic!("library scan failed:\n{}", e.join("\n"))).0)
+        }
+        Platform::LinuxX64 => {
+            static ALL: OnceLock<Std> = OnceLock::new();
+            ALL.get_or_init(|| build_std_from(STD_FILES_LINUX_X64).unwrap_or_else(|e| panic!("library scan failed:\n{}", e.join("\n"))).0)
         }
     }
 }
+const LINUX_ARCH_ARM64: &str = "const SYS_STAT_MODE_OFF: usize = 16;\nconst SYS_O_DIR_NOFOLLOW: i32 = 0x8c000;\nconst SYS_NEWFSTATAT: i64 = 79;\nconst SYS_FSTAT: i64 = 80;\n";
+const LINUX_ARCH_X64: &str = "const SYS_STAT_MODE_OFF: usize = 24;\nconst SYS_O_DIR_NOFOLLOW: i32 = 0xb0000;\nconst SYS_NEWFSTATAT: i64 = 262;\nconst SYS_FSTAT: i64 = 5;\n";
 const STD_FILES_DARWIN: &[(&str, &str)] = &[
     ("crates/pon_front/src/std.pon", include_str!("std.pon")),
     ("crates/pon_front/src/collections.pon", include_str!("collections.pon")),
@@ -302,11 +310,25 @@ const STD_FILES_DARWIN: &[(&str, &str)] = &[
     ("crates/pon_front/src/shared.pon", include_str!("shared.pon")),
     ("crates/pon_front/src/atomic.pon", include_str!("atomic.pon")),
 ];
-const STD_FILES_LINUX: &[(&str, &str)] = &[
+const STD_FILES_LINUX_ARM64: &[(&str, &str)] = &[
     ("crates/pon_front/src/std.pon", include_str!("std.pon")),
     ("crates/pon_front/src/collections.pon", include_str!("collections.pon")),
     ("crates/pon_front/src/process.pon", include_str!("process.pon")),
     ("crates/pon_front/src/sys_linux.pon", include_str!("sys_linux.pon")),
+    ("crates/pon_front/src/sys_linux_arm64.pon", LINUX_ARCH_ARM64),
+    ("crates/pon_front/src/fs.pon", include_str!("fs.pon")),
+    ("crates/pon_front/src/time.pon", include_str!("time.pon")),
+    ("crates/pon_front/src/io.pon", include_str!("io.pon")),
+    ("crates/pon_front/src/extras.pon", include_str!("extras.pon")),
+    ("crates/pon_front/src/shared.pon", include_str!("shared.pon")),
+    ("crates/pon_front/src/atomic.pon", include_str!("atomic.pon")),
+];
+const STD_FILES_LINUX_X64: &[(&str, &str)] = &[
+    ("crates/pon_front/src/std.pon", include_str!("std.pon")),
+    ("crates/pon_front/src/collections.pon", include_str!("collections.pon")),
+    ("crates/pon_front/src/process.pon", include_str!("process.pon")),
+    ("crates/pon_front/src/sys_linux.pon", include_str!("sys_linux.pon")),
+    ("crates/pon_front/src/sys_linux_x64.pon", LINUX_ARCH_X64),
     ("crates/pon_front/src/fs.pon", include_str!("fs.pon")),
     ("crates/pon_front/src/time.pon", include_str!("time.pon")),
     ("crates/pon_front/src/io.pon", include_str!("io.pon")),
@@ -316,8 +338,10 @@ const STD_FILES_LINUX: &[(&str, &str)] = &[
 ];
 #[cfg(not(target_os = "linux"))]
 pub(crate) const STD_FILES: &[(&str, &str)] = STD_FILES_DARWIN;
-#[cfg(target_os = "linux")]
-pub(crate) const STD_FILES: &[(&str, &str)] = STD_FILES_LINUX;
+#[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+pub(crate) const STD_FILES: &[(&str, &str)] = STD_FILES_LINUX_ARM64;
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+pub(crate) const STD_FILES: &[(&str, &str)] = STD_FILES_LINUX_X64;
 #[cfg(not(target_os = "linux"))]
 pub(crate) const STD_TEXT: &str = concat!(
     include_str!("std.pon"),
@@ -331,12 +355,27 @@ pub(crate) const STD_TEXT: &str = concat!(
     include_str!("shared.pon"),
     include_str!("atomic.pon"),
 );
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", target_arch = "aarch64"))]
 pub(crate) const STD_TEXT: &str = concat!(
     include_str!("std.pon"),
     include_str!("collections.pon"),
     include_str!("process.pon"),
     include_str!("sys_linux.pon"),
+    "const SYS_STAT_MODE_OFF: usize = 16;\nconst SYS_O_DIR_NOFOLLOW: i32 = 0x8c000;\nconst SYS_NEWFSTATAT: i64 = 79;\nconst SYS_FSTAT: i64 = 80;\n",
+    include_str!("fs.pon"),
+    include_str!("time.pon"),
+    include_str!("io.pon"),
+    include_str!("extras.pon"),
+    include_str!("shared.pon"),
+    include_str!("atomic.pon"),
+);
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+pub(crate) const STD_TEXT: &str = concat!(
+    include_str!("std.pon"),
+    include_str!("collections.pon"),
+    include_str!("process.pon"),
+    include_str!("sys_linux.pon"),
+    "const SYS_STAT_MODE_OFF: usize = 24;\nconst SYS_O_DIR_NOFOLLOW: i32 = 0xb0000;\nconst SYS_NEWFSTATAT: i64 = 262;\nconst SYS_FSTAT: i64 = 5;\n",
     include_str!("fs.pon"),
     include_str!("time.pon"),
     include_str!("io.pon"),
@@ -944,13 +983,15 @@ mod tests {
 
     #[test]
     fn linux_stdlib_scans_and_checks_cleanly() {
-        let (st, _) = build_std_from(STD_FILES_LINUX).expect("sys_linux.pon scans cleanly");
-        assert!(st.sigs.lookup("sys_kind").is_some());
-        assert!(st.sigs.lookup("sys_open").is_some());
-        assert!(st.sigs.lookup("sys_stat").is_some());
-        assert!(st.sigs.lookup("sys_spawn").is_some());
-        assert!(st.sigs.lookup("current_exe").is_some());
-        assert!(st.sigs.lookup("temp_dir").is_some());
+        for files in [STD_FILES_LINUX_ARM64, STD_FILES_LINUX_X64] {
+            let (st, _) = build_std_from(files).expect("sys_linux.pon scans cleanly");
+            assert!(st.sigs.lookup("sys_kind").is_some());
+            assert!(st.sigs.lookup("sys_open").is_some());
+            assert!(st.sigs.lookup("sys_stat").is_some());
+            assert!(st.sigs.lookup("sys_spawn").is_some());
+            assert!(st.sigs.lookup("current_exe").is_some());
+            assert!(st.sigs.lookup("temp_dir").is_some());
+        }
     }
 
     #[test]

@@ -1,5 +1,6 @@
 //! Every operation on edge values, folded pairs of operations, and
 //! hand-written functions for conventions and limits.
+#![cfg(target_arch = "aarch64")]
 mod common;
 use common::load::{CLOBBER1, CLOBBER8, CLOBBER_F, CLOBBER_MIX, Image, Ran};
 use common::random::Rng;

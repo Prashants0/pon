@@ -1,5 +1,6 @@
 //! The heap of release builds against a model. The system behind it is made here, as unfriendly as it may
 //! be: it puts its blocks between the units of the heap, fills them with nonsense and refuses when told to.
+#![cfg(target_arch = "aarch64")]
 use pon_codegen::enc::*;
 use pon_ir::*;
 use std::collections::BTreeMap;
