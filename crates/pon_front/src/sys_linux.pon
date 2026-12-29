@@ -1076,29 +1076,36 @@ impl f64 {
     // Zero-division Estrin polynomial for m^(-2/3) + single series step + FMA residual check,
     // falling back to exact 192-bit midpoint comparison only when rounding is in doubt.
     pub fn cbrt(self) -> f64 {
-        let bits = self.to_bits();
+        let bits = load_u64(address(&self));
         let sign = bits & 0x8000_0000_0000_0000;
         let mut abs = bits & 0x7fff_ffff_ffff_ffff;
         let mut exp = (abs >> 52) as i32;
         if exp == 0 || exp == 2047 {
             if abs == 0 || exp == 2047 { return self + self; }
-            let scaled = f64::from_bits(abs) * 18014398509481984.0;
-            abs = scaled.to_bits();
+            let ax: f64 = read(address(&abs));
+            let scaled = ax * 18014398509481984.0;
+            abs = load_u64(address(&scaled));
             exp = ((abs >> 52) as i32) - 54;
         }
         let e = exp - 1023;
-        let q_exp = (((e + 1080) as u32) / 3) as i32 - 360;
-        let r = (e - 3 * q_exp) as u64;
+        let q_exp = (((e + 1080) as u64 * 0x5555_5556) >> 32) as i32 - 360;
+        let r = e - 3 * q_exp;
         let mant = abs & 0x000f_ffff_ffff_ffff;
-        let m12 = f64::from_bits(0x3ff0_0000_0000_0000 | mant);
+        let m12_bits = 0x3ff0_0000_0000_0000 | mant;
+        let m12: f64 = read(address(&m12_bits));
         let m2 = m12 * m12;
         let m4 = m2 * m2;
         let z0 = (2.84762086567345785 - 3.98066600739227239 * m12)
             + m2 * (3.43602194071334788 - 1.70523599763337308 * m12)
             + m4 * (0.451882214526268089 - 0.0496454734668386119 * m12);
-        let sr = if r == 0 { 1.0 } else if r == 1 { 0.629960524947436595 } else { 0.396850262992049896 };
+        let (sr, m) = if r == 0 {
+            (1.0, m12)
+        } else if r == 1 {
+            (0.629960524947436595, m12 * 2.0)
+        } else {
+            (0.396850262992049896, m12 * 4.0)
+        };
         let z_inv23 = z0 * sr;
-        let m = f64::from_bits(((1023 + r) << 52) | mant);
         let t0 = m * z_inv23;
         let err = 1.0 - (t0 * t0) * z_inv23;
         let t = t0 + t0 * (err * (0.333333333333333333 + err * (0.222222222222222222 + err * 0.172839506172839506)));
@@ -1112,7 +1119,9 @@ impl f64 {
         let rem = (t - z) + dt;
         let half = 1.1102230246251565e-16;
         if z > 1.0 && z < 2.0 && (half - rem.abs()) > 1e-19 {
-            return f64::from_bits(sign | (((q_exp + 1023) as u64) << 52) | (z.to_bits() & 0x000f_ffff_ffff_ffff));
+            let sc_bits = sign | (((q_exp + 1023) as u64) << 52);
+            let sc: f64 = read(address(&sc_bits));
+            return z * sc;
         }
         cbrt_f64_slow(m, z, q_exp, sign)
     }
@@ -1120,21 +1129,23 @@ impl f64 {
 impl f32 {
     // Dedicated f64-precision zero-division cube root (exact on all 2^32 f32 inputs).
     pub fn cbrt(self) -> f32 {
-        let bits = self.to_bits();
-        let sign = bits & 0x8000_0000;
+        let bits = load_u32(address(&self));
+        let sign64 = ((bits & 0x8000_0000) as u64) << 32;
         let mut abs = bits & 0x7fff_ffff;
         let mut exp = (abs >> 23) as i32;
         if exp == 0 || exp == 255 {
             if abs == 0 || exp == 255 { return self + self; }
-            let scaled = f32::from_bits(abs) * 16777216.0;
-            abs = scaled.to_bits();
+            let ax: f32 = read(address(&abs));
+            let scaled = ax * 16777216.0;
+            abs = load_u32(address(&scaled));
             exp = ((abs >> 23) as i32) - 24;
         }
         let e = exp - 127;
-        let q_exp = (((e + 150) as u32) / 3) as i32 - 50;
-        let r = (e - 3 * q_exp) as u64;
+        let q_exp = (((e + 150) as u64 * 0x5555_5556) >> 32) as i32 - 50;
+        let r = e - 3 * q_exp;
         let mant = (abs & 0x007f_ffff) as u64;
-        let m12 = f64::from_bits(0x3ff0_0000_0000_0000 | (mant << 29));
+        let m12_bits = 0x3ff0_0000_0000_0000 | (mant << 29);
+        let m12: f64 = read(address(&m12_bits));
         let m2 = m12 * m12;
         let z0 = (2.51220634970123102 - 2.80158096660581313 * m12)
             + m2 * (1.80328682528636897 - 0.591580901848495988 * m12)
@@ -1149,9 +1160,9 @@ impl f32 {
         } else {
             0x3ff9_65fe_a53d_6e3d
         };
-        let scale = f64::from_bits((c_bits as i64 + ((q_exp as i64) << 52)) as u64);
-        let res = (y * scale) as f32;
-        f32::from_bits(sign | res.to_bits())
+        let sc_bits = sign64 | ((c_bits as i64 + ((q_exp as i64) << 52)) as u64);
+        let scale: f64 = read(address(&sc_bits));
+        (y * scale) as f32
     }
 }
 

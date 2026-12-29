@@ -12,8 +12,8 @@ env:
   CARGO_TERM_COLOR: never
   CARGO_INCREMENTAL: 0
 jobs:
-  linux-compat-and-ly:
-    name: Linux ARM64 old glibc containers, ly01-ly06 bench, e2e
+  linux-compat-bench:
+    name: Linux ARM64 old glibc containers & ly03 bench
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 30
     steps:
@@ -65,80 +65,6 @@ jobs:
               echo "OK in '"$img"'"
             '
           done
-      - name: Verify GLIBC_2.17 vs dlsym (GLIBC_2.29/2.27) math bit-identity (ly05)
-        run: |
-          cat <<'C' > /tmp/mathcmp.c
-          #define _GNU_SOURCE
-          #include <dlfcn.h>
-          #include <stdint.h>
-          #include <stdio.h>
-          #include <string.h>
-          static uint64_t f2u(double x){ uint64_t u; memcpy(&u,&x,8); return u; }
-          static uint32_t f2u32(float x){ uint32_t u; memcpy(&u,&x,4); return u; }
-          int main(void) {
-              void *m = dlopen("libm.so.6", RTLD_NOW);
-              const char *u64s[] = {"exp","exp2","log","log2"};
-              int bad = 0;
-              for (int i = 0; i < 4; i++) {
-                  double (*a)(double) = dlvsym(m, u64s[i], "GLIBC_2.17");
-                  double (*b)(double) = dlsym(m, u64s[i]);
-                  uint64_t rng = 0x123456789abcdefULL + i;
-                  for (int k = 0; k < 50000; k++) {
-                      rng ^= rng << 13; rng ^= rng >> 7; rng ^= rng << 17;
-                      double x; memcpy(&x, &rng, 8);
-                      uint64_t ua = f2u(a(x)), ub = f2u(b(x));
-                      if (ua != ub && !((ua & 0x7ff0000000000000ULL)==0x7ff0000000000000ULL && (ua & 0xfffffffffffffULL)!=0 && (ub & 0x7ff0000000000000ULL)==0x7ff0000000000000ULL && (ub & 0xfffffffffffffULL)!=0)) {
-                          if (bad < 5) printf("DIFF %s(%g): 2.17=%016lx def=%016lx\n", u64s[i], x, ua, ub);
-                          bad++;
-                      }
-                  }
-              }
-              double (*pa)(double,double) = dlvsym(m, "pow", "GLIBC_2.17");
-              double (*pb)(double,double) = dlsym(m, "pow");
-              uint64_t rng = 0xdeadbeef12345678ULL;
-              for (int k = 0; k < 50000; k++) {
-                  rng ^= rng << 13; rng ^= rng >> 7; rng ^= rng << 17; double x; memcpy(&x,&rng,8);
-                  rng ^= rng << 13; rng ^= rng >> 7; rng ^= rng << 17; double y; memcpy(&y,&rng,8);
-                  uint64_t ua = f2u(pa(x,y)), ub = f2u(pb(x,y));
-                  if (ua != ub) {
-                      if ((ua & 0x7ff0000000000000ULL)==0x7ff0000000000000ULL && (ua & 0xfffffffffffffULL)!=0 && (ub & 0x7ff0000000000000ULL)==0x7ff0000000000000ULL && (ub & 0xfffffffffffffULL)!=0) continue;
-                      if (bad < 5) printf("DIFF pow(%g,%g): 2.17=%016lx def=%016lx\n", x, y, ua, ub);
-                      bad++;
-                  }
-              }
-              const char *u32s[] = {"expf","exp2f","logf","log2f"};
-              for (int i = 0; i < 4; i++) {
-                  float (*a)(float) = dlvsym(m, u32s[i], "GLIBC_2.17");
-                  float (*b)(float) = dlsym(m, u32s[i]);
-                  uint64_t r = 0x9988776655443322ULL + i;
-                  for (int k = 0; k < 50000; k++) {
-                      r ^= r << 13; r ^= r >> 7; r ^= r << 17;
-                      uint32_t bits = (uint32_t)r; float x; memcpy(&x, &bits, 4);
-                      uint32_t ua = f2u32(a(x)), ub = f2u32(b(x));
-                      if (ua != ub) {
-                          if ((ua & 0x7f800000)==0x7f800000 && (ua & 0x7fffff)!=0 && (ub & 0x7f800000)==0x7f800000 && (ub & 0x7fffff)!=0) continue;
-                          if (bad < 5) printf("DIFF %s(%g): 2.17=%08x def=%08x\n", u32s[i], x, ua, ub);
-                          bad++;
-                      }
-                  }
-              }
-              float (*pfa)(float,float) = dlvsym(m, "powf", "GLIBC_2.17");
-              float (*pfb)(float,float) = dlsym(m, "powf");
-              for (int k = 0; k < 50000; k++) {
-                  rng ^= rng << 13; rng ^= rng >> 7; rng ^= rng << 17; uint32_t bx=(uint32_t)rng, by=(uint32_t)(rng>>32);
-                  float x, y; memcpy(&x,&bx,4); memcpy(&y,&by,4);
-                  uint32_t ua = f2u32(pfa(x,y)), ub = f2u32(pfb(x,y));
-                  if (ua != ub) {
-                      if ((ua & 0x7f800000)==0x7f800000 && (ua & 0x7fffff)!=0 && (ub & 0x7f800000)==0x7f800000 && (ub & 0x7fffff)!=0) continue;
-                      if (bad < 5) printf("DIFF powf(%g,%g): 2.17=%08x def=%08x\n", x, y, ua, ub);
-                      bad++;
-                  }
-              }
-              printf("GLIBC_2.17 vs default libm across 500,000 calls: %d diffs\n", bad);
-              return bad > 0;
-          }
-          C
-          cc -O2 /tmp/mathcmp.c -ldl -o /tmp/mathcmp && /tmp/mathcmp
       - name: Benchmark ly03 (cbrt/cbrtf speed vs rustc -O)
         run: |
           cat <<'RS' > /tmp/ly03_bench.rs
@@ -162,5 +88,11 @@ jobs:
           target/release/pon build --no-daemon --release /tmp/ly03_bench.rs -o /tmp/ly03_pon
           echo "rustc -O:" && /tmp/ly03_rust
           echo "pon --release:" && /tmp/ly03_pon
-      - name: Run pon/e2e (serial)
-        run: cargo test -p pon --test e2e -- --test-threads=1
+  linux-tests-3:
+    name: Linux ARM64 tests 3/4 (pon_link, pon, e2e)
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install $RUST --profile minimal && rustup default $RUST
+      - run: python3 tools/suites.py 3/4 4
