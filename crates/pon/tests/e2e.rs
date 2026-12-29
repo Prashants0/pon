@@ -1666,3 +1666,17 @@ fn main() { println!(\"{}\", a(200_000)); }
     let r = e.pon("run circle.pon --release --no-daemon");
     assert!(r.code == Some(0) && r.out.trim().parse::<u64>().is_ok(), "{r:?}");
 }
+
+#[test]
+fn build_target_flag() {
+    let e = Env::new();
+    e.write("hi.pon", HELLO);
+    let r = e.pon("build hi.pon --target aarch64-apple-darwin -o hi_arm64");
+    assert_eq!(r.code, Some(0), "{r:?}");
+    let out = Command::new(e.path("hi_arm64")).output().unwrap();
+    assert_eq!((out.status.code(), &out.stdout[..]), (Some(0), b"hello\n".as_slice()));
+    let bad = e.pon("build hi.pon --target wasm32-wasip1 -o hi_wasm");
+    assert!(bad.code == Some(2) && bad.err.contains("32-bit"), "{bad:?}");
+    let unimpl = e.pon("build hi.pon --target x86_64-unknown-linux-gnu -o hi_lin");
+    assert!(unimpl.code == Some(2) && unimpl.err.contains("not implemented yet"), "{unimpl:?}");
+}

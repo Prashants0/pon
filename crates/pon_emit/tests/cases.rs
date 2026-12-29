@@ -570,6 +570,7 @@ fn both_tiers_together() {
 fn early_exit_has_no_frame() {
     let k = common::kernels::all().into_iter().find(|k| k.name == "fib").unwrap();
     let code = common::compile(&k.funcs[0]).code;
+    let code = code.arm64();
     let ret = code.iter().position(|&w| w == pon_codegen::enc::RET).unwrap();
     assert!(code[..ret.min(3)].iter().all(|w| w & 0xFFC0_0000 != 0xA980_0000), "{}", common::disassemble(&common::compile(&k.funcs[0])));
 }
@@ -1091,6 +1092,7 @@ fn big_frames_touch_every_page() {
             b.ret(v);
             if size < 1 << 20 { check(&[b.f.clone()], &[(0, vec![0, 5]), (0, vec![size as u64 / 4 * 4 - 4, 6])]); }
             let code = common::compile(&b.f).code;
+            let code = code.arm64();
             // The caller may have left 4096 bytes of its own untouched.
             let (mut sp, mut touched, mut x16, mut pc, mut low) = (0i64, 4096i64, 0u64, 0usize, 0i64);
             loop {
@@ -1260,6 +1262,7 @@ fn neighbour_accesses_pair_only_outside_loops() {
         b.at(exit);
         b.ret(y);
         let code = common::compile(&b.f).code;
+        let code = code.arm64();
         for pair in [0xa9400000, 0xa9000000] {
             assert_eq!(code.iter().any(|w| w & 0xffc00000 == pair), !looping, "{code:x?}");
         }
@@ -1280,6 +1283,7 @@ fn carry_add_sub() {
         let hi = b.bin(Add, hi0, cu, false);
         b.ret(hi);
         let code = common::compile(&b.f).code;
+        let code = code.arm64();
         assert!(code.iter().any(|w| w & 0xFFE0_FC00 == 0x9A00_0000), "expected adc in {code:x?}");
         funcs.push(b.f);
     }
@@ -1292,6 +1296,7 @@ fn carry_add_sub() {
         let hi = b.bin(Sub, hi0, bru, false);
         b.ret(hi);
         let code = common::compile(&b.f).code;
+        let code = code.arm64();
         assert!(code.iter().any(|w| w & 0xFFE0_FC00 == 0xDA00_0000), "expected sbc in {code:x?}");
         funcs.push(b.f);
     }

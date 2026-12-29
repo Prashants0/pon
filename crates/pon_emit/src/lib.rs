@@ -19,7 +19,7 @@ mod isel;
 mod out;
 mod ra;
 
-use pon_ir::CompiledFn;
+use pon_ir::{CompiledFn, Platform};
 use pon_ssa::Func;
 use std::cell::Cell;
 
@@ -60,6 +60,14 @@ pub fn emit(f: &Func) -> CompiledFn {
     let c = e.run(f);
     EMITTER.set(Some(e));
     c
+}
+
+/// Emit optimized SSA `f` for `platform`.
+pub fn emit_for(f: &Func, platform: Platform) -> CompiledFn {
+    match platform {
+        Platform::MacArm64 => emit(f),
+        other => unimplemented!("pon_emit does not support target {} yet", other.triple()),
+    }
 }
 
 /// `emit`, followed by a proof that every instruction finds its operands in

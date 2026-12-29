@@ -229,7 +229,7 @@ fn widening_sums() {
             assert_eq!(common::expected(&all, f.sym, &args, 50_000).unwrap().0, want, "{args:?}");
             assert_eq!(common::native(&image, f, &args).0, want, "{args:?}");
         }
-        assert!(code.code.contains(&0x6ea06bfe));
+        assert!(code.code.arm64().contains(&0x6ea06bfe));
     }
 }
 
