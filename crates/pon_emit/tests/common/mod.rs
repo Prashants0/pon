@@ -83,7 +83,7 @@ impl Builder {
     pub fn call(&mut self, callee: u32, args: &[Value], ret: Ty) -> Value {
         let start = self.f.pool.len() as u32;
         self.f.pool.extend(args);
-        self.push(Op::Call { callee: SymId(callee), args: Args { start, len: args.len() as u32 } }, ret)
+        self.push(Op::Call { caller: pon_ssa::Loc { func: pon_ir::SymId(0), pos: Default::default() }, callee: SymId(callee), args: Args { start, len: args.len() as u32 } }, ret)
     }
     pub fn float(&mut self, v: f64) -> Value { self.push(Op::Const(v.to_bits()), Ty::F64) }
     pub fn slot(&mut self, size: u32, align: u32) -> Value {
@@ -241,8 +241,14 @@ pub fn disassemble(c: &CompiledFn) -> String {
     std::fs::create_dir_all(&dir).unwrap();
     let (src, obj) = (dir.join("t.s"), dir.join("t.o"));
     std::fs::write(&src, c.code.arm64().iter().map(|w| format!(".long {w:#x}\n")).collect::<String>()).unwrap();
-    let _ = Command::new("as").args(["-arch", "arm64", "-o"]).arg(&obj).arg(&src).output();
-    let dump = Command::new("otool").args(["-tv", "-X"]).arg(&obj).output().unwrap();
+    let mut cmd = Command::new("as");
+    if cfg!(target_os = "macos") { cmd.args(["-arch", "arm64"]); }
+    let _ = cmd.arg("-o").arg(&obj).arg(&src).output();
+    let dump = if cfg!(target_os = "macos") {
+        Command::new("otool").args(["-tv", "-X"]).arg(&obj).output().unwrap()
+    } else {
+        Command::new("objdump").args(["-d"]).arg(&obj).output().unwrap()
+    };
     let _ = std::fs::remove_dir_all(&dir);
     let mut text = String::new();
     for (n, line) in String::from_utf8_lossy(&dump.stdout).lines().enumerate() {

@@ -26,7 +26,7 @@ pub fn through_table(sym: SymId, k: u32, mut tt: Types) -> Option<Lowered> {
         list.push(data);
         l.pass_on(&mut list, &params[1..], whole >> 1);
         list.push(l.emit(Inst::Load { ty: Ty::Usize, addr: table, off: 8 * (k as i32 + 1) }));
-        let v = l.emit(Inst::CallAt { args: list, ret: l.ret });
+        let v = l.emit(Inst::CallAt { args: list.into(), ret: l.ret });
         l.give_back(v);
         let count = l.params;
         l.finished(sym, count, vec![])
@@ -91,7 +91,7 @@ impl Lower<'_, '_, '_> {
             list.extend(data);
             l.pass_on(&mut list, params, whole >> 1);
             list.push(at);
-            Some(l.emit(Inst::CallAt { args: list, ret: l.ret }))
+            Some(l.emit(Inst::CallAt { args: list.into(), ret: l.ret }))
         };
         // An object, by address and table.
         let object = |l: &mut Self| {
@@ -162,13 +162,13 @@ impl Lower<'_, '_, '_> {
         let t = self.ty(n.a);
         View { at: self.in_memory(p, t), len: Length::Val(self.functions(t, o)) }
     }
-    /// The `Box` `n.a` in that way, which goes to `p`.
+    /// The `Box`, `Rc` or `Weak` `n.a` in that way, or one of an array that becomes one of a slice, which goes to `p`.
     pub(super) fn object_box(&mut self, n: Node, p: Place, t: Tv) {
         let from = self.c.ty(n.a);
         self.expr_into(n.a, p, from);
-        let (Some(x), Some(o)) = (self.tt.boxed(from), self.tt.boxed(t)) else { return };
-        let table = self.functions(x, o);
-        self.set_word(p, 1, table);
+        let (Some((_, x)), Some((_, o))) = (self.tt.owner(from), self.tt.owner(t)) else { return };
+        let word = if self.tt.is_object(o) { self.functions(x, o) } else { let len = self.tt.get(x).map_or(0, |d| d.len); self.constant(Ty::Usize, len) };
+        self.set_word(p, 1, word);
     }
     /// Something at a place that has both words of what leads to a `dyn`.
     pub(super) fn object_place(&mut self, id: u32, later: u8) -> Place {
@@ -183,6 +183,14 @@ impl Lower<'_, '_, '_> {
     }
     /// Free what a `Box` at `p`, which outlasts this block, holds, but not its memory.
     pub(super) fn drop_boxed(&mut self, p: Place, to: Tv) {
+        if let Some(elem) = self.tt.get(to).filter(|d| d.kind == Kind::Slice).map(|d| self.c.vars.settle(d.elem)) {
+            if !self.tt.owns(&self.c.vars, elem) { return }
+            let v = self.words_at(p);
+            let v = self.steady(v, CF);
+            let len = self.held(v.len);
+            return self.drop_elements(v.at, Held::Num(0), len, elem);
+        }
+        if to == STR { return }
         if !self.tt.is_object(to) {
             let p = Place::Val(self.word(p, 0), 0);
             let p = self.stable(p, CF);
@@ -197,7 +205,7 @@ impl Lower<'_, '_, '_> {
         self.end(Term::Branch { cond, then: some, els: none });
         self.place_label(some);
         let args = vec![self.word(p, 0), self.emit(Inst::Get(f))];
-        self.emit(Inst::CallAt { args, ret: Ty::Unit });
+        self.emit(Inst::CallAt { args: args.into(), ret: Ty::Unit });
         self.jump(none);
         self.place_label(none);
     }

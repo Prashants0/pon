@@ -49,7 +49,7 @@ pub struct Header<'a> {
 
 /// What the attributes before an item say.
 #[derive(Default, Clone, Copy)]
-pub struct Attrs { pub test: bool, pub inline: bool, pub derive: Option<(u32, u32)>, pub traits: u16, pub open: Open, pub testing: bool, pub repr: Repr,
+pub struct Attrs { pub test: bool, pub inline: bool, pub derive: Option<(u32, u32)>, pub clone_at: Option<(u32, u32)>, pub traits: u16, pub open: Open, pub testing: bool, pub repr: Repr,
     /// `#[ignore]`: a test that runs only when asked for.
     pub ignored: bool,
     /// `#[should_panic]`, and the text that the message must have in it, or an empty place.
@@ -148,10 +148,16 @@ pub fn attribute(lx: &mut Lexer, diags: &mut Vec<Diag>, attrs: &mut Attrs) -> bo
     } else if harmless(lx, diags, attrs) {
         ok = true;
     } else if name == b"cfg" {
-        // A macro writes blanks between them.
-        for wanted in [&b"("[..], b"test", b")"] { lx.next(); ok = text(lx) == wanted; if !ok { break } }
-        if ok { lx.next() }
-        attrs.testing |= ok;
+        lx.next();
+        msg = "in `#[cfg(..)]`, only `test` is supported, for what is there only for tests";
+        if lx.tok == T::LParen {
+            lx.next();
+            match condition(lx, 0).filter(|_| lx.tok == T::RParen) {
+                Some([program, true]) => { lx.next(); (ok, attrs.testing) = (true, attrs.testing | !program) }
+                Some(_) => msg = "what is there only without tests is not supported; leave out `#[cfg(not(test))]`, and give what is only for tests another name",
+                None => {}
+            }
+        }
     } else if name == b"repr" {
         match representation(lx, &mut attrs.repr) { Ok(()) => ok = true, Err(m) => msg = m }
         attrs.repr.at.get_or_insert((start, lx.end));
@@ -166,6 +172,10 @@ pub fn attribute(lx: &mut Lexer, diags: &mut Vec<Diag>, attrs: &mut Attrs) -> bo
                 msg = "only `Clone`, `Copy`, `Debug`, `Default`, `PartialEq`, `Eq`, `PartialOrd`, `Ord` and `Hash` can be derived";
             } else if attrs.traits & bit != 0 {
                 diags.push(diag("duplicate-name", lx.start, lx.end, format!("`{}` is derived twice", shown(text(lx)))));
+            } else if bit == Known::Clone.bit() {
+                let line_start = lx.src[..lx.start as usize].iter().rposition(|&b| b == b'\n').map_or(0, |i| i + 1);
+                let col = crate::columns::count(&lx.src[line_start..lx.start as usize]) + 1;
+                attrs.clone_at = Some((lx.nl, col));
             }
             attrs.traits |= bit;
             if ok { lx.next() }
@@ -420,7 +430,7 @@ pub fn struct_decl<'a>(lx: &mut Lexer, diags: &mut Vec<Diag>, choice: bool, attr
         T::LBrace => Form::Named,
         _ => { diags.push(unexpected(lx, "`{`")); return None }
     };
-    let mut sig = StructSig { fields: vec![], variants: None, form, derives: attrs.traits, numbers: attrs.repr.number.unwrap_or(Prim::Isize), generics: None };
+    let mut sig = StructSig { fields: vec![], variants: None, form, derives: attrs.traits, numbers: attrs.repr.number.unwrap_or(Prim::Isize), generics: None, clone_at: (0, 0) };
     if let (Some((s, e)), Err(m)) = (attrs.repr.at, attrs.repr.fits(choice)) { diags.push(diag("bad-attribute", s, e, m.into())) }
     if !choice {
         if form != Form::Plain { sig.fields = fields(lx, diags, &mut scope, if form == Form::Tuple { T::RParen } else { T::RBrace }, at)? }
@@ -487,8 +497,35 @@ pub fn struct_decl<'a>(lx: &mut Lexer, diags: &mut Vec<Diag>, choice: bool, attr
     Some(sig)
 }
 
-const ONE_FIELD: &str = "with `#[repr(transparent)]`, only a type with at most one field besides `()` is supported";
-fn one_field(fields: &[FieldSig]) -> bool { fields.iter().filter(|f| f.ty != Type::Prim(Prim::Unit)).count() < 2 }
+const ONE_FIELD: &str = "with `#[repr(transparent)]`, only a type with at most one field besides `()`, `[u8; 0]` and `PhantomData` is supported";
+fn one_field(fields: &[FieldSig]) -> bool {
+    let is_nothing = |t: &Type| match t {
+        Type::Prim(p) => *p == Prim::Unit,
+        Type::Array(a) => a.1 == crate::written::Len::Value(0) && matches!(a.0, Type::Prim(Prim::Unit | Prim::Bool | Prim::I8 | Prim::U8)),
+        Type::Of(of) => crate::modules::short(&of.name) == "PhantomData",
+        _ => false,
+    };
+    fields.iter().filter(|f| !is_nothing(&f.ty)).count() < 2
+}
+/// Read a condition of `#[cfg(..)]` and say whether it holds in a program and among its tests, if it asks for nothing else.
+fn condition(lx: &mut Lexer, depth: u32) -> Option<[bool; 2]> {
+    let of = text(lx);
+    lx.next();
+    if of == b"test" { return Some([false, true]) }
+    if !matches!(of, b"not" | b"all" | b"any") || lx.tok != T::LParen || depth > 20 { return None }
+    lx.next();
+    let mut parts = vec![];
+    while lx.tok != T::RParen {
+        parts.push(condition(lx, depth + 1)?);
+        if lx.tok == T::Comma { lx.next() } else if lx.tok != T::RParen { return None }
+    }
+    lx.next();
+    match of {
+        b"not" => <[_; 1]>::try_from(parts).ok().map(|[p]| p.map(|b| !b)),
+        b"all" => Some([0, 1].map(|i| parts.iter().all(|p| p[i]))),
+        _ => Some([0, 1].map(|i| parts.iter().any(|p| p[i]))),
+    }
+}
 
 fn text_word<'a>(lx: &Lexer<'a>) -> &'a [u8] { if lx.tok == T::Ident { text(lx) } else { b"" } }
 /// The place of the text in `= "text"`, which must be a valid one.
@@ -579,7 +616,7 @@ fn representation(lx: &mut Lexer, repr: &mut Repr) -> Result<(), &'static str> {
     while lx.tok != T::RParen {
         let hint = text(lx);
         if hint == b"packed" { return Err("`#[repr(packed)]` is not supported") }
-        if matches!(hint, b"u128" | b"i128") { return Err("whole numbers of 128 bits are not supported") }
+        if matches!(hint, b"u128" | b"i128") { return Err("`#[repr(i128)]` and `#[repr(u128)]` are not supported") }
         let number = prim(hint).filter(|p| is_int_ty(*p as Tv));
         let bit = HINTS.iter().position(|h| *h == hint).map_or(0, |i| 1 << i);
         if number.is_none() && bit == 0 { return Err(FORM) }
