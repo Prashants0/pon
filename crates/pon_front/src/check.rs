@@ -497,6 +497,7 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
 
     /// `params` are the types in `h`.
     pub fn function(&mut self, h: &Header, params: &[Tv], body: u32) {
+        if !self.p.uses.is_empty() && self.tt.modules().is_none() && !self.tt.frame.std { self.check_imports() }
         for (p, &ty) in h.params.iter().zip(params) {
             let i = self.declare(p.name, p.hash, ty, p.mutable, true);
             self.c.decls[i as usize].fixed = p.ty.is_literal();
@@ -774,6 +775,26 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
                 // What the compiler itself knows is a function or constant if it is written like one.
                 has(of, last.as_bytes()) || path.starts_with("std::") && !crate::names::is_module(&path) && (last.starts_with(|c: char| c.is_ascii_lowercase()) || !last.contains(|c: char| c.is_ascii_lowercase()))
             })
+    }
+
+    /// Block imports must resolve even if no expression mentions them.
+    /// Files with modules already do this in Parser::brought.
+    #[cold]
+    fn check_imports(&mut self) {
+        for u in &self.p.uses {
+            let i = &u.is;
+            let path = self.tt.real(&i.path);
+            if path.starts_with("std::") && crate::names::exists(&path) { continue }
+            let (of, part) = path.split_once("::").map_or((&*path, None), |(a, b)| (a, Some(b)));
+            if let Some((sym, sig)) = self.tt.look(of) {
+                self.tt.used(sym);
+                if part.is_none() && !i.name.is_empty() { continue }
+                if let Sig::Struct(s) = sig && let Some(v) = &s.variants
+                    && part.is_none_or(|p| v.iter().any(|a| &*a.name == p)) { continue }
+            } else if matches!(of, "Option" | "Result") && part.is_none_or(|p| matches!((of, p),
+                ("Option", "Some" | "None") | ("Result", "Ok" | "Err"))) { continue }
+            self.p.diags.push(crate::diag("unknown-path", i.at.0, i.at.1, format!("there is no `{path}` to import here")));
+        }
     }
 
     fn block(&mut self, b: Node, exp: Exp) -> Tv {

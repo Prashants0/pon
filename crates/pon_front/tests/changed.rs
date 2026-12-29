@@ -14,26 +14,6 @@ use kept::Rng;
 const TRAITS: [&str; 16] = ["Copy", "Clone", "Debug", "Display", "PartialEq", "Eq", "PartialOrd", "Ord", "Hash", "Default", "Iterator", "Fn", "FnMut", "FnOnce", "Sized", "ToString"];
 const PRIMS: [&str; 8] = ["i32", "u8", "i64", "usize", "f64", "bool", "char", "String"];
 
-/// The tokens of a program: words with their `'` or `!`, literals, and single signs. Without what is between them.
-fn tokens(src: &str) -> Vec<(usize, usize)> {
-    let (s, mut at, mut out) = (src.as_bytes(), 0, vec![]);
-    let word = |c: u8| c == b'_' || c.is_ascii_alphanumeric();
-    while at < s.len() {
-        let from = at;
-        at += 1;
-        match s[from] {
-            c if c.is_ascii_whitespace() => continue,
-            b'/' if s.get(at) == Some(&b'/') => { while at < s.len() && s[at] != b'\n' { at += 1 } continue }
-            b'"' => { while at < s.len() && s[at] != b'"' { at += 1 + (s[at] == b'\\') as usize } at += 1 }
-            b'\'' if s.get(at) == Some(&b'\\') || s.get(at + 1) == Some(&b'\'') => { at += 1; while at < s.len() && s[at] != b'\'' { at += 1 } at += 1 }
-            c if word(c) || c == b'\'' => while at < s.len() && word(s[at]) { at += 1 },
-            _ => while !src.is_char_boundary(at) { at += 1 },
-        }
-        out.push((from, at.min(s.len())));
-    }
-    out
-}
-
 /// The program with one change, if that finds a place.
 fn change(r: &mut Rng, src: &str) -> Option<String> {
     let t = tokens(src);
@@ -98,6 +78,7 @@ fn change(r: &mut Rng, src: &str) -> Option<String> {
 #[test]
 fn changed_programs_agree_with_rustc() {
     if !have_rustc() { return }
+    let mut hunt = Hunt::default();
     let var = |n: &str| std::env::var(n).ok().and_then(|s| s.parse().ok());
     let (seed, rounds, why) = (var("PON_FUZZ_SEED").unwrap_or(1), var("PON_FUZZ_ROUNDS").unwrap_or(2), std::env::var("PON_FUZZ_WHY").is_ok());
     let mut all = vec![];
@@ -116,16 +97,16 @@ fn changed_programs_agree_with_rustc() {
         let mut runs = vec![];
         for (src, theirs) in srcs.iter().zip(rustc_rejects(&srcs, &dir)) {
             // An error can be given at a wrong place, in the file of another program.
-            let Ok(ours) = std::panic::catch_unwind(|| compile(src)) else { wrong += 1; eprintln!("== CRASH, rustc: {theirs:?}\n{src}"); continue };
+            let Some(ours) = hunt.check(src, theirs.as_deref()) else { continue };
             match (ours, theirs) {
                 (Ok(p), None) => {
                     counts[0] += 1;
-                    let Ok(end) = std::panic::catch_unwind(|| run(&p, "main", 2_000_000)) else { wrong += 1; eprintln!("== BROKEN\n{src}"); continue };
+                    let Ok(end) = attempt(|| run(&p, "main", 2_000_000)) else { wrong += 1; hunt.note("broken", src); continue };
                     if end.1 != End::GaveUp { runs.push((src.clone(), end)) }
                 }
                 (Err(_), Some(_)) => counts[1] += 1,
                 (Ok(_), Some(_)) if rustc_accepts(src, &dir, 0).is_ok() => counts[0] += 1,
-                (Ok(_), Some(e)) => { wrong += 1; eprintln!("== accepted, but rustc says {e}\n{src}") }
+                (Ok(_), Some(e)) => { wrong += 1; hunt.accepted(&e, src) }
                 (Err(d), None) => {
                     counts[2] += 1;
                     if why { eprintln!("-- only here {}: {}\n{src}", d[0].code, d[0].message) }
@@ -133,18 +114,27 @@ fn changed_programs_agree_with_rustc() {
                 }
             }
         }
-        let theirs = rustc_run_all(&runs.iter().map(|r| r.0.clone()).collect::<Vec<_>>(), &dir);
+        let theirs = hunt.runs(&runs.iter().map(|r| r.0.clone()).collect::<Vec<_>>(), &dir);
         for ((src, ours), theirs) in runs.iter().zip(&theirs) {
+            if theirs.1 == End::GaveUp { continue }
             // What fails in an `index` of a program itself, rustc reports where that is called.
             if let (true, (a, End::Panic(.., m)), (b, End::Panic(.., n))) = (src.contains("Index<"), ours, theirs) && a == b && m == n { continue }
             // A panic runs no `drop` here, see the guide; in Rust, what that prints comes after the message.
             if let (true, (a, End::Panic(.., m)), (b, End::Panic(.., n))) = (src.contains("Drop for"), ours, theirs) && a == b && n.starts_with(&**m) { continue }
             // The order of a `HashMap` is another one each time.
             let shown = |s: &str| { let mut s: Vec<char> = s.chars().collect(); if src.contains("Hash") { s.sort() } s };
-            if shown(&ours.0) != shown(&theirs.0) || !same_end(&ours.1, &theirs.1) { wrong += 1; eprintln!("== differs: {ours:?}\n   rustc: {theirs:?}\n{src}") }
+            if shown(&ours.0) != shown(&theirs.0) || !same_end(&ours.1, &theirs.1) { wrong += 1; hunt.note("differs", src) }
         }
     }
     eprintln!("both accept {}, both refuse {}, only we refuse {}: {refused:?}", counts[0], counts[1], counts[2]);
+    hunt.finish(&temp_dir("reduce_changed"));
     assert_eq!(wrong, 0);
     assert!(counts[0] > 100 && counts[1] > 100, "the changes say too little");
+}
+
+#[test]
+fn reducer_keeps_the_same_error() {
+    let src = "fn unused() {} fn main() { let a = 1; let mut x = true; }";
+    let reduced = reduce(src, |s| s.contains("fn main") && s.contains("x = true") && compile(s).is_ok());
+    assert!(reduced.contains("x = true") && !reduced.contains("unused") && !reduced.contains("mut") && !reduced.contains("a = 1"), "{reduced}");
 }

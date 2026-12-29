@@ -321,6 +321,7 @@ pub fn rustc_rejects(srcs: &[String], dir: &std::path::Path) -> Vec<Option<Strin
     for (i, s) in srcs.iter().enumerate() { std::fs::write(dir.join(format!("m{i}.rs")), s.replace("crate::", &format!("crate::m{i}::"))).unwrap() }
     // Later phases only run once earlier ones pass, so drop what failed and repeat.
     for _ in 0..30 {
+        if errors.iter().all(Option::is_some) { return errors }
         let mut text = String::from("#![allow(warnings, arithmetic_overflow, unconditional_panic)]\nfn main() {}\n");
         for i in (0..srcs.len()).filter(|&i| errors[i].is_none()) { text += &format!("mod m{i};\n") }
         let file = dir.join("check.rs");
@@ -344,6 +345,7 @@ pub fn rustc_rejects(srcs: &[String], dir: &std::path::Path) -> Vec<Option<Strin
 /// Rust's library.
 pub fn rustc_run_all(srcs: &[String], dir: &PathBuf) -> Vec<(String, End)> {
     use std::fmt::Write;
+    if srcs.is_empty() { return vec![] }
     let mut text = String::from("#![allow(warnings, arithmetic_overflow, unconditional_panic)]\n");
     let mut firsts = Vec::new();
     for (i, s) in srcs.iter().enumerate() {
@@ -365,7 +367,9 @@ pub fn rustc_run_all(srcs: &[String], dir: &PathBuf) -> Vec<(String, End)> {
     std::fs::write(&file, text).unwrap();
     let out = rustc(Command::new("rustc").args(["--edition", "2024", "-Cdebuginfo=0", "-o"]).arg(&exe).arg(&file), dir);
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
-    let out = Command::new(&exe).output().unwrap();
+    let out = if cfg!(target_os = "linux") && std::env::var_os("PON_FUZZ_SEED").is_some() {
+        Command::new("timeout").arg("10").arg(&exe).output().unwrap()
+    } else { Command::new(&exe).output().unwrap() };
     let text = String::from_utf8(out.stdout).unwrap();
     let runs: Vec<&str> = text.split_terminator('\u{3}').collect();
     assert_eq!(runs.len(), srcs.len(), "rustc build stopped early: {}", String::from_utf8_lossy(&out.stderr));
@@ -380,3 +384,7 @@ pub fn rustc_run_all(srcs: &[String], dir: &PathBuf) -> Vec<(String, End)> {
         }
     }).collect()
 }
+
+mod hunt;
+#[allow(unused_imports)]
+pub use hunt::*;

@@ -57,19 +57,22 @@ impl Clock {
 
 #[test]
 fn truncated_programs() {
+    let mut hunt = Hunt::default();
     for p in programs() {
         for i in (0..p.len()).filter(|&i| p.is_char_boundary(i)) {
-            survive(&p[..i]);
-            survive(&p[i..]);
-            survive_unscanned(&p[..i]);
+            hunt.probe(&p[..i], |s| { let _ = compile(s); });
+            hunt.probe(&p[i..], |s| { let _ = compile(s); });
+            hunt.probe(&p[..i], survive_unscanned);
             // Closed again, so that `lower_fn` sees it too.
-            survive(&format!("{}}}", &p[..i]));
+            hunt.probe(&format!("{}}}", &p[..i]), |s| { let _ = compile(s); });
         }
     }
+    hunt.finish(&temp_dir("truncated_programs"));
 }
 
 #[test]
 fn mutated_programs() {
+    let mut hunt = Hunt::default();
     let words = [
         "{", "}", "(", ")", "[", "]", "<", ">", ";", ":", ",", ".", "..", "::", "=", "==", "<-", "->", "=>", "+", "-", "!", "&", "|",
         "&&", "||", "<<", ">>=", "as", "as u8", "if", "else", "while", "loop", "break", "continue", "return", "let", "mut", "fn", "x",
@@ -93,24 +96,27 @@ fn mutated_programs() {
                 _ => { let t = s[a.min(b)..a.max(b)].to_string(); if t.len() < 60 { s.insert_str(a, &t) } }
             }
         }
-        survive(&s);
-        survive_unscanned(&s);
+        hunt.probe(&s, |s| { let _ = compile(s); });
+        hunt.probe(&s, survive_unscanned);
     }
+    hunt.finish(&temp_dir("mutated_programs"));
 }
 
 #[test]
 fn random_words() {
+    let mut hunt = Hunt::default();
     let words = [
         "{ ", "} ", "( ", ") ", "; ", "x ", "x ", "1 ", "+ ", "- ", "= ", "== ", "&& ", "if ", "else ", "while ", "loop ", "break ", "return ",
         "let ", "mut ", ": ", "i32 ", "bool ", ", ", "f(", "println!(", "\"{}\"", "\"{x}\"", ".wrapping_add(", "as ", "! ", "true ", "assert!(", "+= ",
         "for ", "in ", ".. ", "..= ", "[ ", "] ", "& ", "&mut ", ". ", "len() ", "clone() ", "1.5 ", "sqrt() ", "S ", "{ x: ", "f64 ", "const N: i32 = ", "fn g() ", "* ", ":: ", "MAX ",
     ];
-    let mut r = Rng(2);
+    let mut r = Rng(std::env::var("PON_FUZZ_SEED").ok().and_then(|s| s.parse().ok()).unwrap_or(2));
     for _ in 0..60_000 {
         let n = r.below(30);
         let body: String = (0..n).map(|_| words[r.below(words.len())]).collect();
-        survive_unscanned(&format!("fn f(x: i32) {{ {body} }}"));
+        hunt.probe(&format!("fn f(x: i32) {{ {body} }}"), survive_unscanned);
     }
+    hunt.finish(&temp_dir("random_words"));
 }
 
 #[test]
@@ -217,12 +223,14 @@ fn long_chains_of_declarations_and_huge_types() {
 
 #[test]
 fn patterns_on_unrelated_types() {
+    let mut hunt = Hunt::default();
     let items = "struct P { n: i32 } struct T(i32); enum E { A, B(i32), C { n: i32 } }";
     for ty in ["P", "T", "E", "Option<i32>", "Result<i32, bool>", "(i32,)", "[i32; 1]", "&[i32]", "i32", "bool", "&str", "String", "Box<i32>", "Vec<i32>", "()"] {
         for by in ["", "&", "&mut ", "&&"] {
             for pat in ["_", "q", "ref q", "q @ 1", "0..=2", "true", "1 | 2", "&q", "&mut q", "()", "(q,)", "[q, ..]", "[.., q]", "P { n: q }", "T(q)", "E::A", "E::B(q)", "E::C { n: q }", "None", "Some(q)", "Ok(q)", "Err(q)", "Some(Err(q))"] {
-                survive(&format!("{items} fn f(p: {by}{ty}) {{ if let {pat} = p {{ }} }} fn main() {{}}"));
+                hunt.probe(&format!("{items} fn f(p: {by}{ty}) {{ if let {pat} = p {{ }} }} fn main() {{}}"), |s| { let _ = compile(s); });
             }
         }
     }
+    hunt.finish(&temp_dir("patterns_on_unrelated_types"));
 }
