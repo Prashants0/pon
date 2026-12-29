@@ -312,7 +312,7 @@ impl Ra {
     pub fn run_for<R: RegFile>(&mut self, f: &Func, cfg: &Cfg, is: &Isel, frame: Option<u32>) {
         self.liveness(f, cfg, is);
         self.make_ranges::<R>(f, cfg, is);
-        self.make_bundles(is);
+        self.make_bundles(cfg, is);
         self.allocate::<R>(cfg, is, frame);
         self.assign_slots::<R>(is);
         self.find_pieces(is);
@@ -550,7 +550,7 @@ impl Ra {
 
     // ------------------------------------------------------------ Bundles
 
-    fn make_bundles(&mut self, is: &Isel) {
+    fn make_bundles(&mut self, cfg: &Cfg, is: &Isel) {
         self.ranges.clear();
         self.bundles.clear();
         for v in 0..is.vregs.len() as u32 {
@@ -595,6 +595,36 @@ impl Ra {
             def.free = def.cost <= w * 1e-3;
         }
         self.edges = edges;
+        if std::env::var_os("PON_RA").is_some_and(|v| v == "5" || v == "6") { self.count_loops(cfg); } // LOCAL ONLY
+    }
+
+    fn count_loops(&mut self, cfg: &Cfg) {
+        let mut by: Vec<(u32, u32)> = (0..self.edges.len()).map(|e| (self.edges[e].2, e as u32)).collect();
+        for x in &mut by { x.0 = self.find(x.0); }
+        by.sort_unstable();
+        let mut loops: Vec<u32> = vec![];
+        for group in by.chunk_by(|a, b| a.0 == b.0) {
+            loops.clear();
+            for i in self.slice(group[0].0) {
+                for k in self.accesses(self.ranges[i]) {
+                    if self.acc[k].free { continue; }
+                    let mut l = cfg.blocks[self.block_of[(self.acc[k].at / 2) as usize] as usize].lp;
+                    while l != NONE && !loops.contains(&l) { loops.push(l); l = cfg.loops[l as usize].parent; }
+                }
+            }
+            if loops.is_empty() { continue; }
+            for &(_, e) in group {
+                let (w, _, p, _, found) = self.edges[e as usize];
+                let k = self.acc_of[found as usize] as usize;
+                let def = self.acc_at[p as usize] as usize;
+                if self.acc[k].edge != e { continue; }
+                let l = cfg.blocks[self.block_of[(self.acc[def].at / 2) as usize] as usize].lp;
+                if l == NONE || !loops.contains(&l) { continue; }
+                self.acc[k].cost = self.acc[k].saved;
+                self.acc[k].edge = NONE;
+                self.acc[def].cost += w * STORE;
+            }
+        }
     }
 
     fn first_point(&self, v: u32) -> u32 { let h = self.head[v as usize]; if h == NONE { 0 } else { self.lists[h as usize].0 } }
