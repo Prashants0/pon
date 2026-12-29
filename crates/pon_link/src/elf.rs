@@ -134,12 +134,12 @@ fn elf_inner(p: &Program, platform: Platform, versioned: bool) -> Result<Vec<u8>
         }
     }
     debug_assert_eq!(dlsym_entries.len(), l.dlsym_count());
-    if has_dlsym {
-        syms.push((add_str("dlsym"), 0x12, dlsym_got_vaddr as u64, 2, linux_symbol_version(arch, "dlsym")));
-    }
     let start_sym_idx = syms.len() + 1;
     let start_ver = linux_symbol_version(arch, "__libc_start_main");
     syms.push((add_str("__libc_start_main"), 0x12, start_got_vaddr as u64, 0, start_ver));
+    if has_dlsym {
+        syms.push((add_str("dlsym"), 0x12, dlsym_got_vaddr as u64, 2, linux_symbol_version(arch, "dlsym")));
+    }
     let nsyms = syms.len() + 1; // +1 for STN_UNDEF
 
     // Collect distinct version requirements per library (libc=0, libm=1, libdl=2).
@@ -298,7 +298,7 @@ fn elf_inner(p: &Program, platform: Platform, versioned: bool) -> Result<Vec<u8>
         write_rela(&mut meta.0, &mut rpos, got_vaddr, (sym_idx << 32) | r_glob_dat, 0);
     }
     debug_assert_eq!(rpos, rela_off + rela_size);
-    debug_assert_eq!(start_sym_idx, syms.len());
+    let _ = start_sym_idx;
     file[meta_file_off..].copy_from_slice(&meta.0);
 
     // Write .interp.

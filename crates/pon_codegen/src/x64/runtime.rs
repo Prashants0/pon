@@ -214,11 +214,13 @@ fn dprintf_msg(a: &mut XAsm, fd: u32, fmt: &str) {
     a.import(Import::Dprintf);
 }
 
-/// Panic frame prologue; saves `rbx, r12, r13, r14` when `cleanup()` is enabled.
+/// Panic frame prologue; aligns RSP to 16 bytes even if called from an unframed leaf
+/// function, and saves `rbx, r12, r13, r14` when `cleanup()` is enabled.
 fn panic_frame(a: &mut XAsm) {
     push(a.buf(), RBP);
     mov_rr(a.buf(), true, RBP, RSP);
-    // Keep stack 16-byte aligned; reserve 48 bytes (32 for rbx/r12/r13/r14 + 16 for stack args).
+    alu_ri(a.buf(), Alu::And, true, RSP, -16);
+    // Reserve 48 bytes (32 for rbx/r12/r13/r14 + 16 for stack args).
     alu_ri(a.buf(), Alu::Sub, true, RSP, 48);
     if cleanup() {
         mov_mr(a.buf(), true, Mem::base(RBP, -8), RBX);
@@ -265,7 +267,7 @@ fn propagate(a: &mut XAsm) {
     mov_rm(a.buf(), true, R12, Mem::base(RBP, -16));
     mov_rm(a.buf(), true, R13, Mem::base(RBP, -24));
     mov_rm(a.buf(), true, R14, Mem::base(RBP, -32));
-    alu_ri(a.buf(), Alu::Add, true, RSP, 48);
+    mov_rr(a.buf(), true, RSP, RBP);
     pop(a.buf(), RBP);
     // Top of stack now holds the return PC of the panicking call; jump to Unwind.
     a.jmp(Target::Runtime(Runtime::Unwind));
@@ -448,7 +450,7 @@ fn find_caller() -> CompiledFn {
     mov_rm(a.buf(), true, RCX, Mem::base(RBP, -16));
     mov_rm(a.buf(), true, R8, Mem::base(RBP, -24));
     mov_rm(a.buf(), true, R9, Mem::base(RBP, -32));
-    alu_ri(a.buf(), Alu::Add, true, RSP, 48);
+    mov_rr(a.buf(), true, RSP, RBP);
     pop(a.buf(), RBP);
     ret(a.buf());
     a.0

@@ -1936,9 +1936,6 @@ impl X64Out {
                 mov_imm32(&mut self.code, false, RDX, c.more as i32);
             }
             Some(Target::Runtime(Runtime::PanicBytes)) => {
-                // `emit_call` placed `addr` in `rdi` and `len` in `rsi`; `PanicBytes` expects `r8=addr, r9=len`.
-                mov_rr(&mut self.code, true, R8, RDI);
-                mov_rr(&mut self.code, true, R9, RSI);
                 let loc = is.traps[c.more as usize].loc;
                 self.position(loc.pos);
                 self.fn_line(f, loc.func);
