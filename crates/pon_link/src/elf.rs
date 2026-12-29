@@ -109,11 +109,11 @@ fn elf_arm64_inner(p: &Program, versioned: bool) -> Result<Vec<u8>, String> {
         }
     }
     debug_assert_eq!(dlsym_entries.len(), l.dlsym_count());
+    let start_sym_idx = syms.len() + 1;
+    syms.push((add_str("__libc_start_main"), 0x12, start_got_vaddr as u64, 0, "GLIBC_2.17"));
     if has_dlsym {
         syms.push((add_str("dlsym"), 0x12, dlsym_got_vaddr as u64, 2, "GLIBC_2.17"));
     }
-    let start_sym_idx = syms.len() + 1;
-    syms.push((add_str("__libc_start_main"), 0x12, start_got_vaddr as u64, 0, "GLIBC_2.17"));
     let nsyms = syms.len() + 1; // +1 for STN_UNDEF
 
     // Collect distinct version requirements per library (libc=0, libm=1, libdl=2).
@@ -272,7 +272,7 @@ fn elf_arm64_inner(p: &Program, versioned: bool) -> Result<Vec<u8>, String> {
         write_rela(&mut meta.0, &mut rpos, got_vaddr, (sym_idx << 32) | R_AARCH64_GLOB_DAT, 0);
     }
     debug_assert_eq!(rpos, rela_off + rela_size);
-    debug_assert_eq!(start_sym_idx, syms.len());
+    let _ = start_sym_idx;
     file[meta_file_off..].copy_from_slice(&meta.0);
 
     // Write .interp.

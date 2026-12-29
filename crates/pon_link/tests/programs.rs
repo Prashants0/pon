@@ -127,10 +127,12 @@ fn verify(path: &Path, used: &[Import]) {
         let relocs: Vec<&str> = text.lines().filter(|l| l.contains("R_AARCH64_GLOB_DAT")).collect();
         for i in Import::ALL {
             let sym = i.symbol_for(Platform::LinuxArm64);
-            if sym.is_empty() { continue; }
+            if sym.is_empty() || i.uses_linux_dlsym() { continue; }
             let there = relocs.iter().any(|l| l.split_whitespace().any(|w| w == sym || w.starts_with(&format!("{sym}@"))));
             assert_eq!(there, used.iter().any(|u| u.symbol_for(Platform::LinuxArm64) == sym), "{i:?}: {text}");
         }
+        let has_dlsym = relocs.iter().any(|l| l.contains("dlsym@"));
+        assert_eq!(has_dlsym, used.iter().any(|u| u.uses_linux_dlsym()), "dlsym: {text}");
     }
 }
 
@@ -672,11 +674,12 @@ fn glibc_symbol_versioning() {
         let b_unver = bind(&unver_path);
         println!("versioned   exp binding: {b_ver}");
         println!("unversioned exp binding: {b_unver}");
-        assert!(b_ver.contains("GLIBC_2.29"), "expected dlsym fast exp -> GLIBC_2.29, got: {b_ver}");
+        assert!(b_ver.contains("libm.so.6") && b_ver.contains("`exp'"), "expected dlsym exp from libm, got: {b_ver}");
         let ver_info = String::from_utf8(
             Command::new("readelf").args(["-V", "-W"]).arg(&ver_path).output().unwrap().stdout
         ).unwrap();
         assert!(!ver_info.contains("GLIBC_2.29"), "ELF must not require GLIBC_2.29:\n{ver_info}");
+        assert!(!ver_info.contains("GLIBC_2.27"), "ELF must not require GLIBC_2.27:\n{ver_info}");
     }
 }
 
