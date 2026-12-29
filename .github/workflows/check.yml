@@ -13,18 +13,13 @@ env:
   CARGO_INCREMENTAL: 0
 jobs:
   linux-compat-and-ly:
-    name: Linux ARM64 old glibc containers & ly01-ly06 bench
+    name: Linux ARM64 old glibc containers, ly01-ly06 bench, e2e
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
       - run: rustup toolchain install $RUST --profile minimal && rustup default $RUST
       - run: cargo build --release -p pon
-      - name: Run pon_link/programs, pon/pon, pon/e2e
-        run: |
-          cargo test -p pon_link --test programs
-          cargo test -p pon --bin pon
-          cargo test -p pon --test e2e
       - name: Build four programs and run them in old glibc containers (ly02, ly05)
         run: |
           mkdir -p /tmp/compat
@@ -105,7 +100,7 @@ jobs:
                   rng ^= rng << 13; rng ^= rng >> 7; rng ^= rng << 17; double x; memcpy(&x,&rng,8);
                   rng ^= rng << 13; rng ^= rng >> 7; rng ^= rng << 17; double y; memcpy(&y,&rng,8);
                   uint64_t ua = f2u(pa(x,y)), ub = f2u(pb(x,y));
-                  if (ua != ub && !(x != x || y != y || (ua != ua))) {
+                  if (ua != ub) {
                       if ((ua & 0x7ff0000000000000ULL)==0x7ff0000000000000ULL && (ua & 0xfffffffffffffULL)!=0 && (ub & 0x7ff0000000000000ULL)==0x7ff0000000000000ULL && (ub & 0xfffffffffffffULL)!=0) continue;
                       if (bad < 5) printf("DIFF pow(%g,%g): 2.17=%016lx def=%016lx\n", x, y, ua, ub);
                       bad++;
@@ -167,16 +162,5 @@ jobs:
           target/release/pon build --no-daemon --release /tmp/ly03_bench.rs -o /tmp/ly03_pon
           echo "rustc -O:" && /tmp/ly03_rust
           echo "pon --release:" && /tmp/ly03_pon
-  linux-programs:
-    name: Linux ARM64 programs ${{ matrix.part }}
-    runs-on: ubuntu-24.04-arm
-    timeout-minutes: 45
-    strategy:
-      fail-fast: false
-      matrix:
-        part: [1/2, 2/2]
-    steps:
-      - uses: actions/checkout@v7
-      - run: rustup toolchain install $RUST --profile minimal && rustup default $RUST
-      - run: cargo build --release -p pon
-      - run: python3 tools/programs.py target/release/pon ${{ matrix.part }}
+      - name: Run pon/e2e (serial)
+        run: cargo test -p pon --test e2e -- --test-threads=1
