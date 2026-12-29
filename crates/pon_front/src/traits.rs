@@ -57,7 +57,7 @@ impl<'s> Types<'s> {
         let (v, other) = if a_first { (a, b) } else { (b, a) };
         if !is_var(v) {
             let all = |a: &[Tv], b: &[Tv]| a.len() == b.len() && a.iter().zip(b).all(|(p, q)| self.unify(*p, *q));
-            if let (Some(a), Some(b)) = (self.as_struct(a), self.as_struct(b)) { return a.sym == b.sym && !a.args.is_empty() && all(&a.args, &b.args) }
+            if let (Some(a), Some(b)) = (self.as_struct(a), self.as_struct(b)) { return a.sym == b.sym && a.markers == b.markers && !a.args.is_empty() && all(&a.args, &b.args) }
             if let Some((a, b)) = self.hide_alike(a, b) { return all(a, b) }
             let (Some(a), Some(b)) = (self.get(a), self.get(b)) else { return self.same(a, b) };
             // A `&T` can turn out to be a `&str`.
@@ -80,7 +80,7 @@ impl<'s> Types<'s> {
         let (a, b) = (self.find(a), self.find(b));
         if a == b { return true }
         let all = |a: &[Tv], b: &[Tv]| a.len() == b.len() && a.iter().zip(b).all(|(p, q)| self.same(*p, *q));
-        if let (Some(a), Some(b)) = (self.as_struct(a), self.as_struct(b)) { return a.sym == b.sym && !a.args.is_empty() && all(&a.args, &b.args) }
+        if let (Some(a), Some(b)) = (self.as_struct(a), self.as_struct(b)) { return a.sym == b.sym && a.markers == b.markers && !a.args.is_empty() && all(&a.args, &b.args) }
         if let Some((a, b)) = self.hide_alike(a, b) { return all(a, b) }
         let (Some(a), Some(b)) = (self.get(a), self.get(b)) else { return is_param(a) && is_param(b) && self.follow_alike(a, b) };
         a.kind == b.kind && a.len == b.len && if a.kind.is_compound() { all(self.parts_of(a), self.parts_of(b)) } else { self.same(a.elem, b.elem) }
@@ -114,7 +114,8 @@ impl<'s> Types<'s> {
                 // The last one of `dyn Fn(A) -> B` is not a type.
                 if s.closure.is_some() { args.pop(); names = vec!["Output".into()] }
                 let assoc = names.into_iter().zip(args.split_off(args.len() - names_len(s, self))).collect();
-                return Type::Dyn(Box::new((TraitRef { name, lives: vec![], args, assoc }, 0)));
+                let markers = [(SEND, "::Send"), (SYNC, "::Sync")].into_iter().filter(|(bit, _)| s.markers & bit != 0).map(|(_, n)| n.into()).collect();
+                return Type::Dyn(Box::new((TraitRef { name, lives: vec![], args, assoc }, 0, markers)));
             }
             return if s.args.is_empty() { Type::Named(name) } else { Type::Of(Box::new(crate::Of { name, lives: vec![], args: list(&s.args) })) };
         }
@@ -145,9 +146,9 @@ impl<'s> Types<'s> {
         if is_var(t) { return None }
         if let Some(s) = self.as_struct(t) {
             if s.args.is_empty() { return Some(t) }
-            let (sym, old) = (s.sym, s.args.clone());
+            let (sym, old, markers) = (s.sym, s.args.clone(), s.markers);
             let args = old.iter().map(|a| self.frozen(*a)).collect::<Option<Vec<Tv>>>()?;
-            return if args == old { Some(t) } else { self.with(sym, args).ok() };
+            return if args == old { Some(t) } else if markers != 0 { Some(self.object_of(sym, args, markers)) } else { self.with(sym, args).ok() };
         }
         let Some(d) = self.get(t).filter(|_| t < STR) else { return Some(t) };
         if d.kind.is_compound() {
@@ -415,6 +416,8 @@ impl<'s> Types<'s> {
         if self.is_object(this) && let Some(have) = self.object_traits(this).into_iter().find(|t| t.of == is.of) {
             return if have.args.iter().zip(&is.args).all(|(a, b)| self.unify(*a, *b)) { Answer::Yes(Reason::Built) } else { Answer::No };
         }
+        let marker = self.auto_trait(is.of);
+        if marker != 0 { return self.auto_answer(this, marker) }
         if instance::is_sized(is.of) { return if self.is_unsized(this) { Answer::No } else { Answer::Yes(Reason::Built) } }
         let fitting: Vec<Trait> = self.givens.iter().filter(|g| g.of == is.of && self.same(g.args[0], this)).cloned().collect();
         let fitting: Vec<Trait> = fitting.into_iter().filter(|g| self.attempt(|tt| g.args.iter().zip(&is.args).all(|(a, b)| tt.unify(*a, *b)))).collect();
@@ -517,7 +520,7 @@ impl<'s> Types<'s> {
                 Type::Prim(p) => *p as Tv == v,
                 Type::Named(n) => named(n, v),
                 Type::Of(o) => named(&o.name, v),
-                Type::Dyn(of) => self.as_struct(v).is_some_and(|s| s.object && self.look_trait(&of.0.name, is_std(sym)) == Some(s.sym)),
+                Type::Dyn(of) => self.as_struct(v).is_some_and(|s| s.object && Some(s.markers) == self.marker_bits(&of.2, is_std(sym)) && self.look_trait(&of.0.name, is_std(sym)) == Some(s.sym)),
                 Type::Ref(_, t) if **t == Type::Str => v == REF_STR,
                 Type::Ref(_, t) if v == REF_STR => matches!(**t, Type::Param(_)),
                 t => self.kind(v) == Some(match t {
@@ -556,7 +559,8 @@ impl<'s> Types<'s> {
     pub fn satisfy(&mut self, want: &Want, depth: u32) -> Answer {
         let answer = self.ask(&want.is, depth);
         if let Answer::Yes(why) = &answer {
-            if let Some(k @ (Known::Clone | Known::Copy)) = instance::known(want.is.of) && !self.closures.is_empty() && self.has_new_closure(want.is.args[0]) { self.copied.push((want.is.args[0], k, want.at)) }
+            if !self.closures.is_empty() && (matches!(instance::known(want.is.of), Some(Known::Clone | Known::Copy)) || self.auto_trait(want.is.of) != 0)
+                && self.has_new_closure(want.is.args[0]) { self.copied.push((want.is.args[0], want.is.of, want.at)) }
             for (name, t) in &want.assoc {
                 let Some(is) = self.declares(&want.is, name) else { return Answer::No };
                 let found = if is.of == want.is.of { self.projected(&is, name, why) } else { self.project(is, name) };
@@ -673,6 +677,8 @@ impl<'s> Types<'s> {
         let t = vars.find(t);
         if self.givens.iter().any(|g| g.of == of && g.args.iter().all(|a| self.same(*a, t))) { return true }
         if let Some(k) = instance::known(of) && self.as_struct(t).is_none_or(|s| self.derives(s, k)) { return self.has(vars, t, k) }
+        let marker = self.auto_trait(of);
+        if marker != 0 { return matches!(self.auto_answer(t, marker), Answer::Yes(_)) }
         self.has_impl(vars, of, t, depth)
     }
     fn has_impl(&self, vars: &Vars, of: SymId, t: Tv, depth: u32) -> bool {
@@ -712,7 +718,7 @@ impl<'s> Types<'s> {
             Type::Ref(_, t2) if **t2 == Type::Str => return t == REF_STR,
             Type::Named(n) => return self.as_struct(t).is_some_and(|s| self.sigs.look(n, std).map(|f| f.0) == Some(s.sym)),
             Type::Of(o) => (self.as_struct(t).is_some_and(|s| self.sigs.look(&o.name, std).map(|f| f.0) == Some(s.sym)), o.args.iter().collect()),
-            Type::Dyn(of) => (self.as_struct(t).is_some_and(|s| s.object && s.closure.is_none() && self.look_trait(&of.0.name, std) == Some(s.sym)), self.object_parts(&of.0)),
+            Type::Dyn(of) => (self.as_struct(t).is_some_and(|s| s.object && Some(s.markers) == self.marker_bits(&of.2, std) && s.closure.is_none() && self.look_trait(&of.0.name, std) == Some(s.sym)), self.object_parts(&of.0)),
             Type::Vec(t) => (kind == Some(Kind::Vec), vec![t]),
             Type::Option(t) => (kind == Some(Kind::Option), vec![t]),
             Type::Ref(_, t) => (kind == Some(Kind::Ref), vec![t]),

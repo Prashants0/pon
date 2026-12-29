@@ -419,6 +419,17 @@ from a constant, while the Rust and C files start from the number of arguments);
 than replacing code inside a running program, because most runs are short. Replacing it
 in a running program comes later, by swapping entries of a table that calls go through.
 
+## Atomic operations
+Both generators consume `Atomic { op: AtomicOp, ty: Ty, args }` (`Inst` has a vector, SSA `Op` a pool range).
+The operands are a naturally aligned Usize address, then zero (Load), one (Store, Swap, Add, Sub,
+And, Nand, Or, Xor, Max, Min) or two (CompareExchange: expected, desired) integers of type `ty`.
+The last operand is the order as U8 (Relaxed 0, Acquire 1, Release 2, AcqRel 3, SeqCst 4).
+CompareExchange has one more U8 for failure. It is strong, which also implements weak.
+Fence and CompilerFence take only the order and have Unit type. Stores and fences return Unit,
+everything else the old value. Arithmetic wraps. Min and Max use the signedness of `ty`.
+All are effects and memory barriers to the optimizer. A target can strengthen a dynamic order to SeqCst.
+CompilerFence alone needs no machine instruction.
+
 ## Heap of release programs
 `pon_codegen/heap.rs`, written in machine code and linked only into programs that allocate. Debug programs use the system's.
 

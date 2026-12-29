@@ -1083,11 +1083,11 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
     /// Replace a node by the value of a constant.
     fn named_constant(&mut self, id: u32, sym: SymId) -> Tv {
         let v = self.tt.constant(sym);
-        if let (Ok((t, i)), Some(Sig::Const(c))) = (&v, self.sigs.signature(sym)) && c.place { return self.place_of(id, *t, *i) }
+        if let (Ok((t, i)), Some(Sig::Const(c))) = (&v, self.sigs.signature(sym)) && c.place { return self.place_of(id, *t, *i, sym) }
         self.constant_is(id, v)
     }
     /// A `static` of type `t` is what a reference to it leads to, so all rules for places behind a `&` hold.
-    fn place_of(&mut self, id: u32, t: Tv, v: u64) -> Tv {
+    fn place_of(&mut self, id: u32, t: Tv, v: u64, sym: SymId) -> Tv {
         let value = match t {
             REF_STR => Tree::Text(self.tt.texts[v as usize].clone()).into(),
             UNIT => Tree::Parts(NONE, vec![]).into(),
@@ -1097,6 +1097,7 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
         self.p.trees.push(Tree::Link(value).into());
         let n = &mut self.p.nodes[id as usize];
         (n.kind, n.op, n.a, n.c) = (K::Table, 0, self.p.trees.len() as u32 - 1, NONE);
+        if self.tt.holds_cell(&self.tt.vars, t) { n.op = 1; n.b = sym.0; }
         (self.heavy, self.c.needs_flow) = (true, true);
         self.c.tys[id as usize] = self.tt.def(Kind::Ref, t, 0);
         self.wrap(id, K::Deref, t);
@@ -2278,7 +2279,7 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
         self.report("not-clone", at, m, None);
     }
     /// What a closure keeps is known later.
-    fn kept_too(&mut self, at: (u32, u32), t: Tv, k: Known) { if !self.tt.closures.is_empty() && self.tt.has_new_closure(t) { self.tt.copied.push((t, k, at)) } }
+    fn kept_too(&mut self, at: (u32, u32), t: Tv, k: Known) { if !self.tt.closures.is_empty() && self.tt.has_new_closure(t) { self.tt.copied.push((t, instance::known_sym(k as usize), at)) } }
     fn copied(&mut self, at: (u32, u32), t: Tv) {
         if self.is_open(t) { return self.waits.push((Wait::Copy, at, t)) }
         if self.tt.is_copy(&self.tt.vars, t) { return self.kept_too(at, t, Known::Copy) }
@@ -2726,6 +2727,18 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
             self.p.strs.push(text.into());
             return Some(REF_STR);
         }
+        if let Some(name) = name.strip_prefix(b"atomic_") {
+            let i = special::ATOMICS.iter().position(|a| a.0 == name)?;
+            let op = special::ATOMICS[i].1;
+            let t = if op.inputs() == 0 { UNIT } else { self.written(BIG_TY, self.p.extra[(n.b + n.c) as usize])? };
+            for j in 0..n.c {
+                let want = if j as usize >= op.inputs() { U8 } else if j == 0 { USIZE } else { t };
+                self.argument(self.p.extra[(n.b + j) as usize], want);
+            }
+            self.p.nodes[id as usize] = Node { kind: K::Raw, op: special::ATOMIC + i as u8, a: t, ..n };
+            (self.heavy, self.c.keeps) = (true, true);
+            return Some(if op.ret(crate::types::machine(t)) == pon_ir::Ty::Unit { UNIT } else { t });
+        }
         let op = match name {
             b"order" => special::ORDER, b"total" => special::TOTAL, b"default_of" => special::DEFAULT, b"cloned" => special::CLONED,
             b"array_length" => special::ARRAY_LENGTH, b"step" => special::STEP, b"address" => special::ADDRESS, b"extent" => special::EXTENT, b"refer" => special::REFER, b"read" => special::READ, b"write" => special::WRITE, b"blank" => special::BLANK, b"zeroed" => special::ZEROED, b"copy" => special::COPY, b"ordering" => special::ORDERING, b"shown" => special::SHOWN, b"shown_debug" => special::SHOWN_DEBUG, b"hashed" => special::HASHED, b"dropped" => special::DROPPED, b"emptied" => special::EMPTIED,
@@ -3104,11 +3117,28 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
         let at = self.span(id);
         if self.tt.is_object(x) {
             if self.unify(x, o) { return true }
+            let from = self.tt.as_struct(x).unwrap();
+            let to = self.tt.as_struct(o).unwrap();
+            let target = self.tt.auto_trait(to.sym);
+            let available = self.tt.asked_for(from.sym).into_iter().fold(from.markers, |bits, sym| bits | self.tt.auto_trait(sym));
+            if (target != 0 || from.sym == to.sym && from.args.len() == to.args.len()
+                && from.args.iter().zip(&to.args).all(|(&a, &b)| self.tt.same(a, b)))
+                && (target | to.markers) & !available == 0 {
+                self.c.tys[id as usize] = want;
+                return true
+            }
             let m = format!("a `{}` does not turn into a `{}` here; write a function that takes the one it is", self.show(x), self.show(o));
             self.report("type-mismatch", at, m, None);
             return false;
         }
         let Some(is) = self.tt.object_traits(o).into_iter().next() else { return false };
+        let markers = self.tt.as_struct(o).unwrap().markers;
+        for (bit, name) in [(crate::types::SEND, "Send"), (crate::types::SYNC, "Sync")] {
+            if markers & bit != 0 {
+                let of = instance::std_item(name).unwrap().0;
+                self.tt.wants.push(Want { is: Trait { of, args: vec![x] }, assoc: vec![], at, by: None });
+            }
+        }
         // It must last until the reference is gone, and have an address.
         if let Node { kind: K::Ref, a, .. } = self.node(id) { if self.is_reference(x) { self.keep_place(a) } else { self.fix_address(a) } }
         let assoc = self.tt.object_names(&is).into_iter().filter_map(|n| self.tt.object_assoc(&is, &n).map(|t| (n, t))).collect();

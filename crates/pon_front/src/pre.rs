@@ -14,7 +14,7 @@ use crate::{
     Type, VariantSig,
 };
 use pon_ir::{
-    BinOp, BitOp, Block, BlockId, CFn, CmpOp, FloatOp, Inst, IrFn, Local, Pos, Promise, Slot, SlotId,
+    AtomicOp, BinOp, BitOp, Block, BlockId, CFn, CmpOp, FloatOp, Inst, IrFn, Local, Pos, Promise, Slot, SlotId,
     SymId, Table, Term, Ty, Value,
 };
 use std::collections::HashMap;
@@ -293,6 +293,7 @@ codec_unit!(Ty: Unit, Bool, I32, U32, I64, U64, Usize, I8, U8, I16, U16, F32, F6
 codec_unit!(BinOp: Add, Sub, Mul, Div, Rem, And, Or, Xor, Shl, Shr);
 codec_unit!(CmpOp: Eq, Ne, Lt, Le, Gt, Ge);
 codec_unit!(FloatOp: Sqrt, Abs, Floor, Ceil, Trunc, Round);
+codec_unit!(AtomicOp: Load, Store, Swap, CompareExchange, Add, Sub, And, Nand, Or, Xor, Min, Max, Fence, CompilerFence);
 codec_unit!(BitOp: LeadingZeros, TrailingZeros, CountOnes, SwapBytes, ReverseBits);
 
 codec_enum!(Len { Value(v), Text(t), Param(p), Open });
@@ -312,7 +313,7 @@ codec_enum!(Inst {
     Cmp { op, ty, a, b }, Not { ty, a }, Neg { ty, a, trap, pos }, Cast { from, to, a },
     Float { op, ty, a }, Bit { op, ty, a }, Rotate { left, ty, a, b }, MulHi { ty, a, b },
     Call { callee, args, ret }, FnAddr(a), CallAt { args, ret },
-    CallC { f, args }, SlotAddr(a), StrAddr(a), TableAddr(a), Load { ty, addr, off },
+    CallC { f, args }, Atomic { op, ty, args }, SlotAddr(a), StrAddr(a), TableAddr(a), Load { ty, addr, off },
     Store { ty, addr, off, a }, Copy { to, from, size, align }, Bounds { index, len, pos },
     PrintStr(a), PrintVal { ty, a }, PrintFixed { a, digits }, PrintBytes { addr, len },
     Format { ty, a, debug, buf }, FormatFixed { a, digits, buf }, PanicBytes { addr, len, pos },
@@ -343,7 +344,7 @@ codec_struct!(Pos { line, col });
 codec_struct!(Slot { size, align });
 codec_struct!(Promise { param, size, unique, out });
 codec_struct!(Block { start, end, term, loop_depth });
-codec_struct!(Table { bytes, links, funcs });
+codec_struct!(Table { writable, bytes, links, funcs });
 codec_struct!(IrFn { sym, locals, param_count, ret, insts, blocks, slots, promises, strs, tables });
 codec_struct!(Lowered { ir, callees, uses });
 
@@ -754,7 +755,7 @@ mod tests {
             Type::Slice(Box::new(Type::Prim(Prim::I32))), Type::Ref(2, Box::new(Type::Str)), Type::RefMut(1, Box::new(Type::String)),
             Type::Vec(Box::new(Type::Prim(Prim::Bool))), Type::String, Type::Str, Type::Tuple(vec![Type::Prim(Prim::I8), Type::Prim(Prim::U8)].into_boxed_slice()),
             Type::Option(Box::new(Type::Prim(Prim::Char))), Type::Result(Box::new((Type::Prim(Prim::Unit), Type::Fault(2)))), Type::Fault(1),
-            Type::Open, Type::Closure(u32::MAX), Type::Pointer(Box::new(tr.clone())), Type::Dyn(Box::new((tr.clone(), 127))), Type::Number(Box::new(Len::Param(2))),
+            Type::Open, Type::Closure(u32::MAX), Type::Pointer(Box::new(tr.clone())), Type::Dyn(Box::new((tr.clone(), 127, vec!["Send".into()]))), Type::Number(Box::new(Len::Param(2))),
         ] { roundtrip(&ty); }
         roundtrip(&Body { text: STD_TEXT[..64.min(STD_TEXT.len())].into(), col: 4 });
         roundtrip(&Body { text: "fn synthetic_inline() { 1 }".into(), col: 0 });
@@ -800,7 +801,7 @@ mod tests {
                 sym: SymId(7), locals: vec![Ty::Usize, Ty::I32], param_count: 1, ret: Ty::I32, insts,
                 blocks: terms.into_iter().enumerate().map(|(i, term)| Block { start: 0, end: 0, term, loop_depth: i as u32 }).collect(),
                 slots: vec![Slot { size: 32, align: 8 }], promises: vec![Promise { param: 0, size: 8, unique: true, out: false }],
-                strs: vec!["hello".into()], tables: vec![Arc::new(Table { bytes: vec![1, 2, 3, 4], links: vec![0], funcs: vec![(8, SymId(2))] })],
+                strs: vec!["hello".into()], tables: vec![Arc::new(Table { writable: None, bytes: vec![1, 2, 3, 4], links: vec![0], funcs: vec![(8, SymId(2))] })],
             },
             callees: vec![SymId(5), SymId(6)], uses: vec![SymId(1)],
         });

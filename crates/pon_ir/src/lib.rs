@@ -2,6 +2,24 @@
 //! Data only: no crate-specific logic belongs here.
 use std::sync::Arc;
 
+/// Address, values, order, then failure order for CompareExchange. Fences
+/// take only an order. Orders are U8: relaxed, acquire, release, both, seq-cst.
+/// Even unused loads and failed exchanges are observable.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum AtomicOp { Load, Store, Swap, CompareExchange, Add, Sub, And, Nand, Or, Xor, Min, Max, Fence, CompilerFence }
+impl AtomicOp {
+    pub fn ret(self, ty: Ty) -> Ty { if matches!(self, Self::Store | Self::Fence | Self::CompilerFence) { Ty::Unit } else { ty } }
+    pub fn inputs(self) -> usize {
+        match self { Self::Fence | Self::CompilerFence => 0, Self::Load => 1, Self::CompareExchange => 3, _ => 2 }
+    }
+    pub fn valid(self, ty: Ty, args: &[Ty]) -> bool {
+        let n = self.inputs();
+        if n == 0 { return ty == Ty::Unit && args == [Ty::U8] }
+        ty.is_int() && args.len() == n + 1 + (self == Self::CompareExchange) as usize &&
+            args[0] == Ty::Usize && args[1..n].iter().all(|&v| v == ty) && args[n..].iter().all(|&v| v == Ty::U8)
+    }
+}
+
 /// Stable for the life of a process. Assigned by `pon_front::Sigs`.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, PartialOrd, Ord)]
 pub struct SymId(pub u32);
@@ -130,6 +148,8 @@ pub enum Inst {
     CallAt { args: Vec<Value>, ret: Ty },
     /// Call a libSystem function, with the types of `CFn::sig`.
     CallC { f: CFn, args: Vec<Value> },
+    /// See AtomicOp for the operand and ordering contract.
+    Atomic { op: AtomicOp, ty: Ty, args: Vec<Value> },
     /// Address of a slot.
     SlotAddr(SlotId),
     /// Address of the bytes of `IrFn::strs[n]`, which must not be written.
@@ -217,6 +237,9 @@ pub struct IrFn {
 /// Constant data.
 #[derive(Clone, PartialEq, Eq, Hash, Debug, Default)]
 pub struct Table {
+    /// A static with interior mutability. References in different functions
+    /// share one writable instance, even when another has the same bytes.
+    pub writable: Option<SymId>,
     pub bytes: Vec<u8>,
     /// Where an address in the table itself stands, in ascending order, all multiples of 8.
     /// `bytes` has its distance from the start of the table there, in 8 bytes.

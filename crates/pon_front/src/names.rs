@@ -9,6 +9,7 @@ use std::borrow::Cow;
 /// place, so what has the name of something else gets another there, which stands after a `=`.
 /// `!`: something that the compiler itself recognises by its path.
 const MODULES: &[(&str, &str)] = &[
+    ("std::sync::atomic", "Ordering=AtomicOrdering AtomicBool AtomicU8 AtomicU16 AtomicU32 AtomicU64 AtomicUsize AtomicI8 AtomicI16 AtomicI32 AtomicI64 AtomicIsize fence compiler_fence"),
     ("std::clone", "Clone"),
     ("std::cmp", "Ordering Reverse PartialEq Eq PartialOrd Ord max min max_by min_by max_by_key min_by_key"),
     ("std::default", "Default"),
@@ -32,7 +33,7 @@ const MODULES: &[(&str, &str)] = &[
     ("std::hash", "Hash Hasher DefaultHasher"),
     ("std::io", "stdin stdout Stdin Stdout StdinLock StdoutLock Lines=IoLines Read BufRead Write=IoWrite BufWriter Error=IoError Result=IoResult read_to_string"),
     ("std::iter", "Iterator IntoIterator DoubleEndedIterator ExactSizeIterator Extend FromIterator Sum Product Map Filter FilterMap Inspect Enumerate Zip Chain Rev Take Skip StepBy TakeWhile SkipWhile MapWhile Scan FlatMap Flatten Peekable Fuse Cycle Copied Cloned Once Empty Repeat RepeatWith RepeatN OnceWith FromFn Successors repeat_n once_with once empty repeat repeat_with from_fn successors zip"),
-    ("std::marker", "Copy Sized PhantomData"),
+    ("std::marker", "Copy Sized Send Sync PhantomData"),
     ("std::mem", "drop swap=mem_swap replace=mem_replace take=mem_take"),
     ("std::num", "TryFromIntError ParseIntError ParseFloatError"),
     ("std::option", "Option!"),
@@ -55,7 +56,7 @@ pub fn plain(path: &str) -> &str {
     PLAIN.iter().find(is).map_or(path, |p| &path[p.rfind("::").map_or(0, |i| i + 2)..])
 }
 /// What can be named without its module.
-const PRELUDE: &[&str] = &["Box", "Clone", "Copy", "Sized", "PartialEq", "Eq", "PartialOrd", "Ord", "Default", "Fn", "FnMut", "FnOnce", "ToString", "Iterator", "IntoIterator", "DoubleEndedIterator", "ExactSizeIterator", "Extend", "FromIterator", "From", "Into", "AsRef", "TryFrom", "TryInto", "Drop", "drop"];
+const PRELUDE: &[&str] = &["Box", "Clone", "Copy", "Sized", "Send", "Sync", "PartialEq", "Eq", "PartialOrd", "Ord", "Default", "Fn", "FnMut", "FnOnce", "ToString", "Iterator", "IntoIterator", "DoubleEndedIterator", "ExactSizeIterator", "Extend", "FromIterator", "From", "Into", "AsRef", "TryFrom", "TryInto", "Drop", "drop"];
 
 fn all() -> impl Iterator<Item = (&'static str, &'static str, &'static str)> { MODULES.iter().flat_map(of_module) }
 fn of_module((module, names): &'static (&'static str, &'static str)) -> impl Iterator<Item = (&'static str, &'static str, &'static str)> {

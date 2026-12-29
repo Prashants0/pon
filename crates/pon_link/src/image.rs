@@ -24,7 +24,7 @@ struct Control4 { hdr: CmsgHdr, fds: [c_int; 4] }
 
 #[repr(C)]
 #[derive(Clone, Copy)]
-struct LaunchMsg { start: usize, got: usize, lines: usize, total: usize, links: usize, process: usize }
+struct LaunchMsg { writable: usize, start: usize, got: usize, lines: usize, total: usize, links: usize, process: usize }
 
 #[repr(C)]
 struct RLimit { cur: u64, max: u64 }
@@ -176,7 +176,7 @@ impl Image {
         // SAFETY: both ranges are whole pages of the mapping; `buf` is not used again.
         unsafe {
             if mprotect(base, l.got, PROT_READ | PROT_EXEC) != 0
-                || mprotect(base.byte_add(l.got), l.total - l.got, PROT_READ) != 0
+                || mprotect(base.byte_add(l.got), l.writable - l.got, PROT_READ) != 0
             {
                 return Err(os_error("cannot make memory executable"));
             }
@@ -433,7 +433,7 @@ impl Standby {
         for (to, at) in buf[l.total..].chunks_exact_mut(4).zip(&links) { to.copy_from_slice(&at.to_le_bytes()) }
         buf[payload..].copy_from_slice(process);
         let link_time = t.elapsed();
-        let mut launch = LaunchMsg { start: l.start, got: l.got, lines: l.lines, total: l.total, links: links.len(), process: process.len() };
+        let mut launch = LaunchMsg { writable: l.writable, start: l.start, got: l.got, lines: l.lines, total: l.total, links: links.len(), process: process.len() };
         let c_len = (size_of::<CmsgHdr>() + 4 * 4) as u32;
         let mut ctrl = Control4 {
             hdr: CmsgHdr { len: c_len, level: SOL_SOCKET, kind: SCM_RIGHTS },
@@ -537,7 +537,7 @@ pub fn standby_main() -> ! {
         install_process(&process);
         munmap(src, STANDBY_CAP);
         if mprotect(code, launch.got, PROT_READ | PROT_EXEC) != 0
-            || mprotect((code as *mut u8).add(launch.got).cast(), total - launch.got, PROT_READ) != 0
+            || mprotect((code as *mut u8).add(launch.got).cast(), launch.writable - launch.got, PROT_READ) != 0
         {
             _exit(126);
         }

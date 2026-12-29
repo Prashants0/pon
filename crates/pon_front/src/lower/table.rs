@@ -3,11 +3,12 @@ use super::*;
 use crate::consts;
 
 impl Lower<'_, '_, '_> {
-    /// Where the constant at a Table node lies, which nothing may change.
+    /// Where the value at a Table node lies.
     #[inline(never)]
     pub(super) fn table(&mut self, id: u32) -> Place {
         let tree = self.p.trees[self.p.nodes[id as usize].a as usize].clone();
-        self.table_of(self.c.ty(id), tree)
+        let n = self.p.nodes[id as usize];
+        self.table_of(self.c.ty(id), tree, (n.op == 1).then_some(SymId(n.b)))
     }
     /// The same for an expression whose value lasts for ever if a reference to it is needed, as `flow`
     /// finds it. A number is only read if it need not have an address.
@@ -19,7 +20,7 @@ impl Lower<'_, '_, '_> {
         // Something may be moved out of one that could own memory, and that writes there.
         if self.tt.owns(&self.c.vars, t) && !self.is_referred(id) { return None }
         if self.lasting == id { self.lasting = NONE }
-        Some(self.table_of(t, tree))
+        Some(self.table_of(t, tree, None))
     }
     /// Does a `&` stand before this, or before a part of it?
     fn is_referred(&self, id: u32) -> bool {
@@ -29,9 +30,9 @@ impl Lower<'_, '_, '_> {
             of == id
         })
     }
-    fn table_of(&mut self, t: Tv, tree: Arc<Tree>) -> Place {
-        let i = self.tables.iter().position(|o| o.0 == t && matches!(&o.1, Holds::Constant(c) if *c == tree)).unwrap_or_else(|| {
-            let mut table = Table::default();
+    fn table_of(&mut self, t: Tv, tree: Arc<Tree>, writable: Option<SymId>) -> Place {
+        let i = self.tables.iter().position(|o| o.0 == t && o.2.writable == writable && matches!(&o.1, Holds::Constant(c) if *c == tree)).unwrap_or_else(|| {
+            let mut table = Table { writable, ..Table::default() };
             table.bytes.resize(self.layout(t).size as usize, 0);
             self.fill_table(&mut table, 0, t, &tree);
             table.links.sort_unstable();

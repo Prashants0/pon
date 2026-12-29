@@ -61,6 +61,7 @@ impl<'a> Interp<'a> {
                         let to = called(args.pop())?;
                         self.call(to, &args)?
                     }
+                    Inst::Atomic { op, ty, args } => s.atomic(*op, *ty, &args.iter().map(v).collect::<Vec<_>>())?,
                     Inst::CallC { f, args } => s.c(*f, &args.iter().map(v).collect::<Vec<_>>())?,
                     Inst::SlotAddr(n) => slots[n.0 as usize],
                     Inst::StrAddr(n) => s.str_addr(f.sym, *n, &f.strs[*n as usize])?,

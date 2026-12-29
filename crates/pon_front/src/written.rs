@@ -45,7 +45,7 @@ pub enum Type {
     /// `fn(A) -> B`, as the bound `Fn(A) -> B`.
     Pointer(Box<TraitRef>),
     /// `dyn Trait + 'a`. It has no size, so it stands behind a reference or in a `Box`.
-    Dyn(Box<(TraitRef, Lt)>),
+    Dyn(Box<(TraitRef, Lt, Vec<Box<str>>)>),
     /// Not a type, but the number given for a parameter that is one.
     Number(Box<Len>),
 }
@@ -215,7 +215,7 @@ impl Type {
             Type::Open => *out += "_",
             Type::Closure(i) => { let _ = write!(out, "closure {i}"); }
             Type::Pointer(of) => { *out += "fn "; list(out, "", &of.args, " -> "); of.assoc.iter().for_each(|a| a.1.write_named(out, params)) }
-            Type::Dyn(of) => { *out += "dyn "; *out += &life(of.1); of.0.write_named(out, params); for (n, t) in &of.0.assoc { *out += ", "; *out += n; *out += " = "; t.write_named(out, params) } }
+            Type::Dyn(of) => { *out += "dyn "; *out += &life(of.1); of.0.write_named(out, params); for name in &of.2 { *out += " + "; *out += name; } for (n, t) in &of.0.assoc { *out += ", "; *out += n; *out += " = "; t.write_named(out, params) } }
         }
     }
     /// Can `as` make this of something? It may turn into a pointer to a function, or into a `dyn Trait`.
@@ -551,7 +551,7 @@ pub fn ty(lx: &mut Lexer, diags: &mut Vec<Diag>, generic: bool, scope: &mut Scop
 /// `dyn Trait + 'a`, with `dyn` as the current token.
 fn object(lx: &mut Lexer, diags: &mut Vec<Diag>, scope: &mut Scope, nest: u32, link: Link) -> Option<Type> {
     let start = lx.start;
-    let (mut found, mut life) = (None, None);
+    let (mut found, mut life, mut markers) = (None, None, vec![]);
     loop {
         lx.next();
         if lx.tok == T::Lifetime {
@@ -566,21 +566,30 @@ fn object(lx: &mut Lexer, diags: &mut Vec<Diag>, scope: &mut Scope, nest: u32, l
             let of = trait_ref(lx, diags, scope, nest + 1)?;
             scope.bound.truncate(mark);
             if group { if lx.tok != T::RParen { diags.push(unexpected(lx, "`)`")); return None } lx.next() }
-            if matches!(last(&of.name), "Send" | "Sync" | "Unpin") {
-                diags.push(diag("unsupported", at.0, at.1, format!("`{}` is not supported, because there are no threads; leave it out", last(&of.name))));
+            if last(&of.name) == "Unpin" {
+                diags.push(diag("unsupported", at.0, at.1, "`Unpin` is not supported".into()));
                 return None;
             }
-            if found.is_some() {
-                diags.push(diag("wrong-count", at.0, at.1, "a `dyn` can only be of one trait; declare one that asks for both, as in `trait Both: A + B {}`".into()));
-                return None;
-            }
-            found = Some(of);
+            // Resolve names later. An import may rename an auto trait, and
+            // the file may declare a trait of its own called Send.
+            if let Some(first) = &mut found {
+                let first: &mut TraitRef = first;
+                let mut extra = of;
+                if matches!(last(&first.name), "Send" | "Sync") || !extra.args.is_empty() || !extra.assoc.is_empty() {
+                    std::mem::swap(first, &mut extra);
+                }
+                if !extra.args.is_empty() || !extra.assoc.is_empty() || !extra.lives.is_empty() {
+                    diags.push(diag("wrong-count", at.0, at.1, "a `dyn` can only have one non-auto trait".into()));
+                    return None;
+                }
+                markers.push(extra.name);
+            } else { found = Some(of) }
         }
         if lx.tok != T::Plus || link == Link::Near { break }
     }
     let Some(of) = found else { diags.push(diag("syntax", start, lx.prev_end, "`dyn` needs the name of a trait".into())); return None };
     // In a body the compiler finds out how long what is in a `Box` lasts.
-    Some(Type::Dyn(Box::new((of, life.unwrap_or(if link == Link::No && lx.open && !scope.signature { ANON } else { LINK })))))
+    Some(Type::Dyn(Box::new((of, life.unwrap_or(if link == Link::No && lx.open && !scope.signature { ANON } else { LINK }), markers))))
 }
 
 impl Scope<'_> {

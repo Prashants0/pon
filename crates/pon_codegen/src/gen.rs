@@ -291,7 +291,7 @@ fn is_print(i: &Inst) -> bool {
 /// Whether the instruction is, or may be, implemented by a call.
 fn is_call(i: &Inst) -> bool {
     match i {
-        Inst::Call { .. } | Inst::CallAt { .. } | Inst::CallC { .. } | Inst::Format { .. } | Inst::FormatFixed { .. } => true,
+        Inst::Call { .. } | Inst::CallAt { .. } | Inst::Atomic { .. } | Inst::CallC { .. } | Inst::Format { .. } | Inst::FormatFixed { .. } => true,
         Inst::Bin { op: BinOp::Rem, ty, .. } if ty.is_float() => true,
         Inst::Copy { size, .. } => *size > MAX_INLINE_COPY,
         i => is_print(i),
@@ -523,6 +523,10 @@ impl Gen {
                     }
                     Inst::Call { ref args, ret, .. } | Inst::CallAt { ref args, ret } => {
                         self.set_type(i, ret);
+                        self.scan_args(f, args, last_call, weight);
+                    }
+                    Inst::Atomic { op, ty, ref args } => {
+                        self.set_type(i, op.ret(ty));
                         self.scan_args(f, args, last_call, weight);
                     }
                     Inst::CallC { f: c, ref args } => {
@@ -1455,6 +1459,15 @@ impl Gen {
                     self.returned(i, ret);
                 }
                 Inst::FnAddr(s) => self.define(i, Kind::Func, s.0 as u64),
+                Inst::Atomic { op, ty, ref args } => {
+                    let order = |i: usize| match args.get(i).map(|v| &f.insts[v.0 as usize]) {
+                        Some(Inst::Const { bits, .. }) => *bits, _ => 4,
+                    };
+                    self.save_flags();
+                    self.arguments(0, args);
+                    crate::atomic::emit(&mut self.code, op, ty, order(op.inputs()), order(op.inputs() + 1));
+                    self.returned(i, op.ret(ty));
+                }
                 Inst::CallC { f: c, ref args } => self.call(i, Target::Import(Import::C(c)), args, c.sig().1),
                 Inst::Float { op, ty, a } => self.float_op(f, i, op, ty, a),
                 Inst::Bit { op, ty, a } => self.bit_op(f, i, op, ty, a),

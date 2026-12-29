@@ -1205,6 +1205,7 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
             K::Path => match self.homes[n.c as usize] { p @ Place::Ptr(_, 0) => p, p => self.led(p, self.c.ty(id)) },
             K::Ref => self.raw_place(n.a, mem),
             K::Deref | K::Field | K::Index => { let p = self.raw_place(id, mem); self.led(p, self.c.ty(id)) }
+            K::Table if n.op == 1 => { let p = self.table(id); self.led(p, self.c.ty(id)) }
             _ if let Some(p) = self.constant_place(id, mem) => self.led(p, self.c.ty(id)),
             _ => {
                 let t = self.c.ty(id);

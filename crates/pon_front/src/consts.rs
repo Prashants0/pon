@@ -194,6 +194,7 @@ fn tree(p: &Parser, c: Typed, id: u32) -> Result<Arc<Tree>, Bad> {
     if part != NONE && is_lost(p, c, part) { return Err(no()) }
     Ok(match n.kind {
         K::Str => Tree::Text(p.strs[n.a as usize].clone()).into(),
+        K::Table if n.op == 1 => return Err(no()),
         K::Table => p.trees[n.a as usize].clone(),
         K::Number => Tree::Bits(n.a as u64 | (n.b as u64) << 32).into(),
         K::Ref if n.op & PASS_MUT != 0 => return Err(no()),

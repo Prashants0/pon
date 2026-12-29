@@ -612,9 +612,35 @@ impl<'p, 's> Checker<'_, 'p, 's> {
         let (params, ret) = self.signature(c, at);
         self.pointers = crate::instance::std_item("ptr_eq").is_some_and(|p| p.0 == c.sym);
         self.pass_types(id, n, (&params[skip.min(params.len())..], ret), at, exp);
+        // rustc lints method syntax and the two free fences, but not UFCS.
+        if n.c == 1 { self.check_order(c.sym, n); }
         self.c.calls.push(Called { node: id, key: self.key_of(id), sym: c.sym, env: c.env.clone(), stars: 0, borrow: None });
         self.say(id, c.says.clone());
         ret
+    }
+    /// Like invalid_atomic_ordering, check a written variant. A variable,
+    /// even one whose value is obvious, is checked by the library instead.
+    fn check_order(&mut self, sym: SymId, n: Node) {
+        if !is_std(sym) || n.c == 0 { return }
+        let name = self.sigs.name(sym);
+        let method = match name.split_once("::") {
+            Some((owner, method)) if instance::is_atomic(owner) => method,
+            None if matches!(name, "fence" | "compiler_fence") => name,
+            _ => return,
+        };
+        let update = matches!(method, "fetch_update" | "try_update" | "update");
+        if n.c <= update as u32 { return }
+        let id = self.p.extra[(n.b + n.c - 1 - update as u32) as usize];
+        let order = self.node(id);
+        if order.kind != K::Variant { return }
+        let why = match (method, order.c) {
+            ("load", 1 | 3) => "atomic loads cannot have `Release` or `AcqRel` ordering",
+            ("store", 2 | 3) => "atomic stores cannot have `Acquire` or `AcqRel` ordering",
+            ("fence" | "compiler_fence", 0) => "memory fences cannot have `Relaxed` ordering",
+            (_, 1 | 3) if update || matches!(method, "compare_exchange" | "compare_exchange_weak") => "failure ordering cannot be `Release` or `AcqRel`",
+            _ => return,
+        };
+        self.report("invalid-atomic-ordering", self.span(id), why.into(), None);
     }
     /// The same for these types of parameters and result.
     pub(super) fn pass_types(&mut self, id: u32, n: Node, (params, ret): (&[Tv], Tv), at: (u32, u32), exp: Exp) {
@@ -817,6 +843,7 @@ impl<'p, 's> Checker<'_, 'p, 's> {
         (node.kind, node.op, node.b, node.c) = (K::Call, 0, b, n.c + 1);
         let rest = Node { b: b + 1, ..n };
         self.pass_types(id, rest, (&params[1..], ret), at, exp);
+        self.check_order(callee.sym, rest);
         self.c.calls.push(Called { node: id, key: self.key_of(id), sym: callee.sym, env: callee.env, stars: pick.stars, borrow: pick.borrow });
         self.say(id, callee.says);
         ret

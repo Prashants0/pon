@@ -46,7 +46,7 @@ impl Asm {
         self.address(reg, Target::Str(self.0.strs.len() as u32 - 1));
     }
     fn table(&mut self, reg: u32, bytes: Vec<u8>) {
-        self.0.tables.push(Arc::new(Table { bytes, links: vec![], funcs: vec![] }));
+        self.0.tables.push(Arc::new(Table { writable: None, bytes, links: vec![], funcs: vec![] }));
         self.address(reg, Target::Table(self.0.tables.len() as u32 - 1));
     }
     /// A branch forward; `land` says where to.

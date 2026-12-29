@@ -258,6 +258,9 @@ impl<'s> Block<'_, 's> {
     /// Either the trait or the type must be of this file, so that no two files can say it.
     fn may_implement(&mut self, is: &Trait) -> Result<(), Trouble> {
         if !is_std(is.of) || self.tt.frame.std { return Ok(()) }
+        if self.tt.auto_trait(is.of) != 0 {
+            return Err(Trouble::Report("unsupported", "implementing Send or Sync requires an unsafe impl".into(), None));
+        }
         // These library traits expose only the operations on standard streams.
         // Their required methods in Rust also include byte-oriented operations.
         if matches!(self.tt.sigs.name(is.of), "Read" | "BufRead" | "IoWrite") {
@@ -573,6 +576,8 @@ fn bounds_can_hold<'s>(tt: &mut Types<'s>, bounds: &[Trait], depth: u32) -> bool
     if instance::is_sized(b.of) {
         return !tt.is_unsized(this) && bounds_can_hold(tt, &rest, depth);
     }
+    // An auto trait can hold without a written implementation.
+    if tt.auto_trait(b.of) != 0 { return bounds_can_hold(tt, &rest, depth + 1) }
     if tt.is_object(this) && let Some(have) = tt.object_traits(this).into_iter().find(|t| t.of == b.of) {
         let ok = tt.attempt(|tt| {
             have.args.iter().zip(&b.args).all(|(x, y)| tt.unify(*x, *y)) && bounds_can_hold(tt, &rest, depth + 1)

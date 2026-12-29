@@ -139,7 +139,7 @@ fn chain(count: u32, gap: u32, text: &str) -> Table {
     for &l in &links { bytes[l as usize..][..8].copy_from_slice(&(l as u64 + gap as u64).to_le_bytes()) }
     bytes.extend_from_slice(text.as_bytes());
     bytes.push(0);
-    Table { bytes, links, funcs: vec![] }
+    Table { writable: None, bytes, links, funcs: vec![] }
 }
 
 fn addresses_in_tables() {
@@ -167,7 +167,7 @@ fn functions_in_tables() {
     let mut bytes = vec![0; 40];
     bytes[16..24].copy_from_slice(&32u64.to_le_bytes());
     bytes[32..].copy_from_slice(b"three\n\0\0");
-    let table = Table { bytes, links: vec![16], funcs: vec![(0, SymId(1)), (8, SymId(2)), (24, SymId(1))] };
+    let table = Table { writable: None, bytes, links: vec![16], funcs: vec![(0, SymId(1)), (8, SymId(2)), (24, SymId(1))] };
     let mut main = Asm::new().op(FRAME);
     for at in [0, 1, 3] { main = main.table(9, table.clone()).op(load(9, 9, at * 8)).op(blr(9)) }
     main = main.table(9, table).op(load(0, 9, 16)).bl(Target::Import(Import::Printf)).op(UNFRAME).op(RET);
@@ -342,7 +342,7 @@ fn mistakes_are_errors() {
 fn unused_runtime_and_tables_are_omitted() {
     let marker = b"PON_FLOAT_TABLE_MARKER_7331".to_vec();
     let mut rt_with_table = Asm::new().addr(0, Target::Table(0)).op(RET).done();
-    rt_with_table.tables.push(std::sync::Arc::new(Table { bytes: marker.clone(), links: vec![], funcs: vec![] }));
+    rt_with_table.tables.push(std::sync::Arc::new(Table { writable: None, bytes: marker.clone(), links: vec![], funcs: vec![] }));
     let mut p_unused = Owned::new(start(), vec![Asm::new().op(RET).done()]);
     p_unused.runtime.push((Runtime::FormatF64, rt_with_table.clone()));
     let bin_unused = macho(&p_unused.program()).unwrap();
