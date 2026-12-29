@@ -24,9 +24,20 @@ jobs:
       fail-fast: false
       max-parallel: 12
       matrix:
-        test: [columns]
-        part: [1]
+        test: [changed, fuzz, robustness]
+        part: [1, 2]
     steps:
       - uses: actions/checkout@v7
       - run: rustup toolchain install $RUST --profile minimal && rustup default $RUST
-      - run: python3 tools/columns.py
+      # Each run and part has a range of seeds of its own.
+      - run: |
+          export PON_FUZZ_SEED=$(( (${{ github.run_number }} * 10 + ${{ matrix.part }}) * 1000 )) PON_FUZZ_ROUNDS=$ROUNDS
+          echo "seed $PON_FUZZ_SEED, $ROUNDS rounds"
+          log="$RUNNER_TEMP/hunt.log"
+          status=0
+          cargo test -p pon_front --test ${{ matrix.test }} -- --nocapture >"$log" 2>&1 || status=$?
+          tail -c 200000 "$log"
+          awk '/^hunt summary:/ { programs += $3; faults += $5; groups += $8; count++ }
+               END { if (count) print "hunt total:", programs, "programs,", faults, "faults in", groups, "groups" }' "$log"
+          exit "$status"
+        shell: bash -eo pipefail {0}
