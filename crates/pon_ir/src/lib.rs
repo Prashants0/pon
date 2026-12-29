@@ -480,7 +480,8 @@ impl Import {
                     CFn::AttrDefault => "_posix_spawnattr_setsigdefault",
                     CFn::AttrDrop => "_posix_spawnattr_destroy",
                     CFn::AttrInit => "_posix_spawnattr_init",
-                    CFn::PosixGetline | CFn::Fsync | CFn::Readlink | CFn::Syscall => "",
+                    CFn::PosixGetline | CFn::Fsync | CFn::Readlink | CFn::Syscall
+                    | CFn::PosixSpawn | CFn::Fork | CFn::Dup2 | CFn::Execve | CFn::RawExit => "",
                     CFn::Strtof => "_strtof",
                     CFn::PowF => "_powf", CFn::SinF => "_sinf", CFn::CosF => "_cosf", CFn::TanF => "_tanf", CFn::Atan2F => "_atan2f",
                     CFn::ExpF => "_expf", CFn::LnF => "_logf", CFn::Log2F => "_log2f", CFn::Log10F => "_log10f",
@@ -514,11 +515,13 @@ impl Import {
                     CFn::ClockGetTime => "clock_gettime", CFn::Nanosleep => "nanosleep",
                     CFn::Environ => "environ", CFn::Getcwd => "getcwd", CFn::Chdir => "chdir",
                     CFn::Spawn => "posix_spawnp",
+                    CFn::PosixSpawn => "posix_spawn",
+                    CFn::Fork => "fork", CFn::Dup2 => "dup2", CFn::Execve => "execve", CFn::RawExit => "_exit",
                     CFn::ActionsInit => "posix_spawn_file_actions_init",
                     CFn::ActionsDrop => "posix_spawn_file_actions_destroy",
                     CFn::ActionsDup => "posix_spawn_file_actions_adddup2",
                     CFn::ActionsClose => "posix_spawn_file_actions_addclose",
-                    CFn::ActionsCwd => "posix_spawn_file_actions_addchdir_np",
+                    CFn::ActionsCwd => "",
                     CFn::Wait => "waitpid", CFn::Pipe => "pipe", CFn::Poll => "poll", CFn::Kill => "kill", CFn::Getpid => "getpid",
                     CFn::Openat => "openat", CFn::Unlinkat => "unlinkat", CFn::Fdopendir => "fdopendir",
                     CFn::AttrInit => "posix_spawnattr_init", CFn::AttrDrop => "posix_spawnattr_destroy",
@@ -649,9 +652,19 @@ pub enum CFn { Pow, Sin, Cos, Tan, Atan2, Exp, Ln, Log2, Log10, Malloc, Realloc,
     Readlink,
     /// Linux `syscall(long number, ...)` (avoids glibc >= 2.33 `stat`/`lstat`/`fstat` symbols).
     Syscall,
+    /// POSIX `posix_spawn(pid, path, actions, attr, argv, envp) -> int` (Linux, no PATH search).
+    PosixSpawn,
+    /// POSIX `fork() -> pid_t` (Linux `Command::current_dir` fallback without glibc 2.29 `addchdir_np`).
+    Fork,
+    /// POSIX `dup2(oldfd, newfd) -> int` (Linux).
+    Dup2,
+    /// POSIX `execve(path, argv, envp) -> int` (Linux).
+    Execve,
+    /// POSIX `_exit(status)` (Linux child failure exit without flushing C stdio).
+    RawExit,
 }
 impl CFn {
-    pub const ALL: [CFn; 119] = [
+    pub const ALL: [CFn; 124] = [
         CFn::Pow, CFn::Sin, CFn::Cos, CFn::Tan, CFn::Atan2, CFn::Exp, CFn::Ln, CFn::Log2, CFn::Log10,
         CFn::Malloc, CFn::Realloc, CFn::Free, CFn::Memcpy, CFn::Memmove, CFn::Memset, CFn::Memcmp,
         CFn::Calloc, CFn::Write, CFn::Exit, CFn::Strtod,
@@ -660,6 +673,7 @@ impl CFn {
         CFn::PowF, CFn::SinF, CFn::CosF, CFn::TanF, CFn::Atan2F, CFn::ExpF, CFn::LnF, CFn::Log2F, CFn::Log10F,
         CFn::AsinF, CFn::AcosF, CFn::AtanF, CFn::SinhF, CFn::CoshF, CFn::TanhF, CFn::Exp2F, CFn::ExpM1F, CFn::Ln1pF, CFn::CbrtF, CFn::HypotF,
         CFn::PosixGetline, CFn::Fsync, CFn::Readlink, CFn::Syscall,
+        CFn::PosixSpawn, CFn::Fork, CFn::Dup2, CFn::Execve, CFn::RawExit,
     ];
     /// Parameter types and result. The results of Memcpy, Memmove and Memset
     /// repeat the first argument and are dropped. Only the sign of Memcmp's counts.
@@ -745,6 +759,11 @@ impl CFn {
             CFn::Fsync => (&[I32], I32),
             CFn::Readlink => (&[Usize, Usize, Usize], I64),
             CFn::Syscall => (&[I64, Usize, Usize, Usize, Usize], I64),
+            CFn::PosixSpawn => (&[Usize, Usize, Usize, Usize, Usize, Usize], I32),
+            CFn::Fork => (&[], I32),
+            CFn::Dup2 => (&[I32, I32], I32),
+            CFn::Execve => (&[Usize, Usize, Usize], I32),
+            CFn::RawExit => (&[I32], Unit),
         }
     }
     /// The result depends on the arguments alone and nothing else happens.

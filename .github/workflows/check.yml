@@ -6,12 +6,12 @@ env: { RUST: 1.100.1, CARGO_TERM_COLOR: never, CARGO_INCREMENTAL: 0 }
 jobs:
   linux:
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 60
+    timeout-minutes: 75
     strategy:
       fail-fast: false
-      matrix: { what: ["bash lx/lyfix.sh target/release/pon", "bash lx/lysh.sh target/release/pon"] }
+      matrix: { what: ["bash lx/lzfork.sh target/release/pon", "bash lx/lzmath.sh target/release/pon", "bash lx/ly.sh target/release/pon", "bash lx/lysh.sh target/release/pon", "bash lx/lycbrt.sh target/release/pon", "bash lx/lyfix.sh target/release/pon", "python3 lx/same.py target/release/pon", "bash lx/lyold.sh almalinux:8", "bash lx/lyold.sh amazonlinux:2", "bash lx/guard.sh target/release/pon", "bash lx/random.sh 91", "python3 tools/suites.py 1/4 4", "python3 tools/suites.py 2/4 4", "python3 tools/suites.py 4/4 4", "python3 tools/programs.py target/release/pon 1/2", "python3 tools/programs.py target/release/pon 2/2"] }
     steps:
       - uses: actions/checkout@v7
       - run: rustup toolchain install $RUST --profile minimal && rustup default $RUST
       - run: cargo build --release -p pon
-      - run: timeout 1700 ${{ matrix.what }} 2>&1
+      - run: timeout 3000 ${{ matrix.what }} 2>&1

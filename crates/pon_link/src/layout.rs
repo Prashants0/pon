@@ -277,7 +277,9 @@ impl<'a> Layout<'a> {
             unwind.next_multiple_of(4) + 8 + sites.len() * (if cleanup { 8 } else { 4 }) + positions * 8
         };
         let got = end.next_multiple_of(page);
-        let extra_got = if platform.os() == Os::Linux && base != 0 { 8 } else { 0 };
+        // Reserve 8 bytes for __libc_start_main's GOT slot + 288 bytes (18 Elf64_Dyn entries) for .dynamic
+        // inside [got..writable], so .dynamic is RW for glibc < 2.35 ld.so and read-only after PT_GNU_RELRO.
+        let extra_got = if platform.os() == Os::Linux && base != 0 { 8 + 18 * 16 } else { 0 };
         let writable = (got + imports.len() * 8 + extra_got + table_bytes).next_multiple_of(page);
         let (argv, writable_len) = if platform.os() == Os::Linux {
             let slot = len.next_multiple_of(8);

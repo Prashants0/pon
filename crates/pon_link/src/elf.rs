@@ -2,12 +2,13 @@
 //!
 //! ```text
 //! PT_LOAD 0 (RX, 64 KB aligned)  ELF header, program headers, .interp, _start, code, stubs, rodata
-//! PT_LOAD 1 (RW, 64 KB aligned)  [got..writable] RELRO (GOT + __libc_start_main slot + RO tables),
+//! PT_LOAD 1 (RW, 64 KB aligned)  [got..writable] RELRO (GOT + __libc_start_main slot + .dynamic + RO tables),
 //!                                [writable..total] RW statics + argv, then .bss heap (rounded to 64 KB)
-//! PT_LOAD 2 (RO, 64 KB aligned)  .dynsym, .hash, .gnu.version*, .rela.dyn, .dynstr, .dynamic
+//! PT_LOAD 2 (RO, 64 KB aligned)  .dynsym, .hash, .gnu.version*, .rela.dyn, .dynstr
 //! ```
 //! All `PT_LOAD` segments align to 64 KB (`0x10000`) so the same binary runs on 4 KB, 16 KB, and 64 KB kernels.
-//! `PT_GNU_RELRO` + `DF_BIND_NOW` make the entire GOT and constant-table region read-only after loading.
+//! `.dynamic` lives inside the writable RELRO prefix of `PT_LOAD 1` so older `ld.so` (< 2.35) can relocate
+//! its entries in place before `PT_GNU_RELRO` + `DF_BIND_NOW` make GOT, `.dynamic`, and RO tables read-only.
 use crate::layout::{Layout, patch};
 use pon_ir::{CFn, Import, Platform, Program, RelocKind};
 
@@ -42,14 +43,11 @@ fn elf_hash(s: &[u8]) -> u32 {
     h
 }
 
-/// Which glibc symbol version a Linux AArch64 import should bind to so linked
-/// executables match `rustc` and `dlsym` bit-for-bit.
-fn linux_symbol_version(sym: &str) -> &'static str {
-    match sym {
-        "exp" | "exp2" | "log" | "log2" | "pow" | "posix_spawn_file_actions_addchdir_np" => "GLIBC_2.29",
-        "expf" | "exp2f" | "logf" | "log2f" | "powf" => "GLIBC_2.27",
-        _ => "GLIBC_2.17",
-    }
+/// Which glibc symbol version a Linux AArch64 import should bind to.
+/// Pinning to `GLIBC_2.17` lets built executables run on glibc >= 2.17 (including
+/// Amazon Linux 2 glibc 2.26 and AlmaLinux 8 glibc 2.28) while matching modern libm results.
+fn linux_symbol_version(_sym: &str) -> &'static str {
+    "GLIBC_2.17"
 }
 
 /// A complete dynamic PIE ELF64 executable for `aarch64-unknown-linux-gnu`.
@@ -70,8 +68,10 @@ fn elf_arm64_inner(p: &Program, versioned: bool) -> Result<Vec<u8>, String> {
     let heap_aligned = l.heap.next_multiple_of(PAGE);
     let meta_file_off = l.total;
     let meta_vaddr = l.total + heap_aligned;
-    // Place __libc_start_main's GOT slot inside [l.got..l.writable] so PT_GNU_RELRO protects it too.
+    // Place __libc_start_main's GOT slot and .dynamic inside [l.got..l.writable]
+    // so .dynamic is writable during ld.so startup (< 2.35) and protected by PT_GNU_RELRO afterwards.
     let start_got_vaddr = l.got + l.imports.len() * 8;
+    let dyn_vaddr = start_got_vaddr + 8;
 
     // Collect external symbols: every reachable import with a non-empty Linux name, plus __libc_start_main.
     let mut dynstr = vec![0u8];
@@ -185,11 +185,11 @@ fn elf_arm64_inner(p: &Program, versioned: bool) -> Result<Vec<u8>, String> {
     // .dynstr
     let dynstr_off = meta.0.len();
     meta.0.extend_from_slice(&dynstr);
-
-    // .dynamic
     meta.align(8);
-    let dyn_off = meta.0.len();
-    let mut push_dyn = |tag: u64, val: u64| { meta.u64(tag); meta.u64(val); };
+
+    // .dynamic (placed in PT_LOAD 1 at `dyn_vaddr`, inside the PT_GNU_RELRO window)
+    let mut dyn_sec = Out(Vec::with_capacity(18 * 16));
+    let mut push_dyn = |tag: u64, val: u64| { dyn_sec.u64(tag); dyn_sec.u64(val); };
     push_dyn(1, libc_name as u64); // DT_NEEDED libc.so.6
     if let Some(m) = libm_name { push_dyn(1, m as u64); } // DT_NEEDED libm.so.6
     push_dyn(4, (meta_vaddr + hash_off) as u64); // DT_HASH
@@ -209,8 +209,8 @@ fn elf_arm64_inner(p: &Program, versioned: bool) -> Result<Vec<u8>, String> {
         push_dyn(0x6fff_ffff, verneed_num); // DT_VERNEEDNUM
     }
     push_dyn(0, 0); // DT_NULL
-    let dyn_size = meta.0.len() - dyn_off;
-    meta.align(8);
+    let dyn_size = dyn_sec.0.len();
+    assert!(dyn_size <= 18 * 16, ".dynamic overflowed reserved RELRO slot ({dyn_size} bytes)");
 
     let meta_len = meta.0.len();
     let file_size = meta_file_off + meta_len;
@@ -218,6 +218,7 @@ fn elf_arm64_inner(p: &Program, versioned: bool) -> Result<Vec<u8>, String> {
 
     // Emit code, stubs, strings, and constant tables.
     l.emit(&mut file[..l.total])?;
+    file[dyn_vaddr..dyn_vaddr + dyn_size].copy_from_slice(&dyn_sec.0);
 
     // Fill .rela.dyn now that `l.emit` has written table link offsets into `file`.
     let mut rpos = rela_off;
@@ -297,7 +298,7 @@ fn elf_arm64_inner(p: &Program, versioned: bool) -> Result<Vec<u8>, String> {
     phdr(&mut hdr, 1, 5, 0, 0, l.got, l.got, PAGE); // PT_LOAD RX
     phdr(&mut hdr, 1, 6, l.got, l.got, l.total - l.got, (l.total - l.got) + heap_aligned, PAGE); // PT_LOAD RW + BSS heap
     phdr(&mut hdr, 1, 4, meta_file_off, meta_vaddr, meta_len, meta_len, PAGE); // PT_LOAD RO dynamic metadata
-    phdr(&mut hdr, 2, 4, meta_file_off + dyn_off, meta_vaddr + dyn_off, dyn_size, dyn_size, 8); // PT_DYNAMIC
+    phdr(&mut hdr, 2, 6, dyn_vaddr, dyn_vaddr, dyn_size, dyn_size, 8); // PT_DYNAMIC (RW inside RELRO)
     phdr(&mut hdr, 0x6474_e552, 4, l.got, l.got, l.writable - l.got, l.writable - l.got, 1); // PT_GNU_RELRO
     phdr(&mut hdr, 0x6474_e551, 6, 0, 0, 0, 0, 16); // PT_GNU_STACK (RW, non-executable)
     assert_eq!(hdr.0.len(), INTERP_OFF);

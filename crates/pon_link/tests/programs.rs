@@ -672,7 +672,8 @@ fn glibc_symbol_versioning() {
         let b_unver = bind(&unver_path);
         println!("versioned   exp binding: {b_ver}");
         println!("unversioned exp binding: {b_unver}");
-        assert!(b_ver.contains("GLIBC_2.29"), "expected versioned exp -> GLIBC_2.29, got: {b_ver}");
+        assert!(b_ver.contains("GLIBC_2.17"), "expected versioned exp -> GLIBC_2.17, got: {b_ver}");
+        assert!(!b_ver.contains("GLIBC_2.29"), "unexpected GLIBC_2.29 binding: {b_ver}");
     }
 }
 
