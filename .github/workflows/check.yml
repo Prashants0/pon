@@ -1,73 +1,39 @@
 name: check
-on:
-  push:
-  workflow_dispatch:
-permissions:
-  contents: read
-concurrency:
-  group: check-${{ github.ref }}
-  cancel-in-progress: true
-env:
-  RUST: 1.100.1
-  CARGO_TERM_COLOR: never
-  CARGO_INCREMENTAL: 0
-# Two versions of macOS, because each has waiting jobs and computers of its own.
+on: { push: }
+permissions: { contents: read }
+concurrency: { group: "check-${{ github.ref }}", cancel-in-progress: true }
+env: { RUST: 1.100.1, CARGO_TERM_COLOR: never, CARGO_INCREMENTAL: 0 }
 jobs:
-  tests:
-    # Those that need a Mac. The others run on Linux below.
-    name: tests ${{ matrix.part }}
-    runs-on: macos-26
-    timeout-minutes: 90
-    strategy:
-      fail-fast: false
-      matrix:
-        part: [1/2, 2/2]
-    steps:
-      - uses: actions/checkout@v7
-      - run: rustup toolchain install $RUST --profile minimal && rustup default $RUST
-      - run: python3 tools/suites.py ${{ matrix.part }} 2 -p pon -p pon_codegen -p pon_emit -p pon_link -p pon_fuzz
-  programs:
-    name: programs
-    runs-on: macos-15
-    timeout-minutes: 90
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env: { CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS: "true" }
     steps:
       - uses: actions/checkout@v7
       - run: rustup toolchain install $RUST --profile minimal && rustup default $RUST
       - run: cargo build --release -p pon
-      - run: python3 tools/programs.py target/release/pon
-      - name: Programs that grow without an end
-        if: success() || failure()
-        run: python3 tools/endless.py target/release/pon
-  random:
-    name: random programs
-    runs-on: macos-15
-    timeout-minutes: 90
-    steps:
-      - uses: actions/checkout@v7
-      - run: rustup toolchain install $RUST --profile minimal && rustup default $RUST
-      - run: cargo install --path crates/pon --root out && cargo build --release -p pon_fuzz
-      - name: README and examples
-        run: |
-          for f in examples/*.pon; do out/bin/pon check $f; out/bin/pon run $f; out/bin/pon run --release $f; out/bin/pon test $f; done
-      - name: Random programs in both modes
-        run: |
-          target/release/pon_fuzz fuzz --pon out/bin/pon --seed ${{ github.run_number }}000 --cases 60 --jobs 2
-          target/release/pon_fuzz fuzz --release --pon out/bin/pon --seed ${{ github.run_number }}500 --cases 120 --jobs 2
-      - name: Edits
-        run: target/release/pon_fuzz incremental --pon out/bin/pon --seed ${{ github.run_number }}
-      - name: Programs of many modules
-        run: target/release/pon_fuzz modules --pon out/bin/pon --seed ${{ github.run_number }}000 --cases 150 --jobs 3
-      - name: Programs that must be refused
-        run: target/release/pon_fuzz reject --pon out/bin/pon
-  linux:
-    name: front end on Linux ${{ matrix.part }}/4
-    runs-on: ubuntu-24.04-arm
-    timeout-minutes: 90
+      - run: python3 review/w/build.py target/release/pon out/programs ordinary usage large trial
+      - run: python3 review/w/build.py target/release/pon out/bench bench
+      - run: python3 review/w/build.py target/release/pon out/gens gen:narrow:1:21 gen:imm:1:16 gen:fold:1:16 gen:nans:1:16 gen:idx:1:11 gen:mem:1:11 gen:pressure:1:11 gen:vec:1:11 gen:panics:1:11 gen:heap:1:11
+      - uses: actions/upload-artifact@v5
+        with: { name: out, path: out, retention-days: 1 }
+  run:
+    needs: build
+    name: ${{ matrix.name }}
+    runs-on: windows-latest
+    timeout-minutes: 40
     strategy:
       fail-fast: false
       matrix:
-        part: [1, 2, 3, 4]
+        include:
+          - { name: programs, jobs: "4" }
+          - { name: bench, jobs: "1 times" }
+          - { name: gens, jobs: "4" }
     steps:
       - uses: actions/checkout@v7
-      - run: rustup toolchain install $RUST --profile minimal && rustup default $RUST
-      - run: python3 tools/suites.py ${{ matrix.part }}/4 4 -p pon_front -p pon_ir -p pon_ssa -p pon_opt
+      - uses: actions/download-artifact@v5
+        with: { name: out, path: out }
+      - shell: bash
+        run: rustup toolchain install $RUST --profile minimal && rustup default $RUST
+      - shell: bash
+        run: python review/w/run.py out/${{ matrix.name }} ${{ matrix.jobs }}

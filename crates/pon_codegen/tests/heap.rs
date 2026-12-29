@@ -1,6 +1,10 @@
 //! The heap of release builds against a model. The system behind it is made here, as unfriendly as it may
 //! be: it puts its blocks between the units of the heap, fills them with nonsense and refuses when told to.
+#![cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
+#[cfg(target_arch = "aarch64")]
 use pon_codegen::enc::*;
+#[cfg(target_arch = "x86_64")]
+use pon_codegen::x64::enc::*;
 use pon_ir::*;
 use std::collections::BTreeMap;
 use std::ffi::{c_int, c_void};
@@ -10,7 +14,27 @@ unsafe extern "C" {
     fn mmap(addr: *mut c_void, len: usize, prot: c_int, flags: c_int, fd: c_int, offset: i64) -> *mut c_void;
     fn munmap(addr: *mut c_void, len: usize) -> c_int;
     fn mprotect(addr: *mut c_void, len: usize, prot: c_int) -> c_int;
+    #[cfg(target_os = "macos")]
     fn sys_icache_invalidate(start: *mut c_void, len: usize);
+}
+
+#[cfg(target_arch = "aarch64")]
+unsafe fn icache_invalidate(start: *mut c_void, len: usize) {
+    #[cfg(target_os = "macos")]
+    unsafe { sys_icache_invalidate(start, len); }
+    #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+    unsafe {
+        let mut ctr: u64;
+        std::arch::asm!("mrs {}, ctr_el0", out(reg) ctr, options(nomem, nostack, preserves_flags));
+        let (dline, iline) = (4usize << ((ctr >> 16) & 0xf), 4usize << (ctr & 0xf));
+        let (s, e) = (start as usize, start as usize + len);
+        let mut a = s & !(dline - 1);
+        while a < e { std::arch::asm!("dc cvau, {}", in(reg) a, options(nostack, preserves_flags)); a += dline; }
+        std::arch::asm!("dsb ish", options(nostack, preserves_flags));
+        let mut a = s & !(iline - 1);
+        while a < e { std::arch::asm!("ic ivau, {}", in(reg) a, options(nostack, preserves_flags)); a += iline; }
+        std::arch::asm!("dsb ish", "isb", options(nostack, preserves_flags));
+    }
 }
 
 const PIECE: usize = 128 << 20;
@@ -91,63 +115,154 @@ impl Heap {
     fn new(pieces: usize, watched: bool) -> Heap {
         let one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
         SYSTEM_OF.clear_poison();
-        let window = unsafe { mmap(std::ptr::null_mut(), SYSTEM_AT + SYSTEM, 3, 0x1042, -1, 0) } as usize;
+        let noreserve = if cfg!(target_os = "linux") { 0x4022 } else { 0x1042 };
+        let window = unsafe { mmap(std::ptr::null_mut(), SYSTEM_AT + SYSTEM, 3, noreserve, -1, 0) } as usize;
         assert_ne!(window, usize::MAX);
         *system() = System { window, pieces, watched, ..System::default() };
 
         let all = pon_codegen::runtime();
-        let mut words: Vec<u32> = vec![];
-        let mut code_at = [0; 4];
-        for (k, r) in ROUTINES.iter().enumerate() {
-            code_at[k] = words.len() * 4;
-            words.extend(all.iter().find(|x| x.0 == *r).unwrap().1.code.arm64());
-        }
-        // call(function, x0, x1, registers): with a pattern in the others, which are stored afterwards.
-        let call = words.len() * 4;
-        words.extend([stp_pre(FP, LR, SP, -112), add_imm(true, FP, SP, 0)]);
-        for r in 0..5 { words.push(stp(19 + r * 2, 20 + r * 2, SP, 16 + r as i32 * 16)) }
-        words.extend([str_x(3, SP, 12), mov(16, 0), mov(0, 1), mov(1, 2), mov(17, 3)]);
-        words.extend((2..16).chain(19..29).map(|r| ldr_x(r, 17, r)));
-        words.extend([BLR | 16 << 5, ldr_x(17, SP, 12)]);
-        words.extend((0..16).chain(19..29).map(|r| str_x(r, 17, r)));
-        for r in 0..5 { words.push(ldp(19 + r * 2, 20 + r * 2, SP, 16 + r as i32 * 16)) }
-        words.extend([ldp_post(FP, LR, SP, 112), RET]);
-        if words.len() % 2 == 1 { words.push(0) }
-        let imports = [("_malloc", sys_malloc as *const () as usize), ("_free", sys_free as *const () as usize), ("_realloc", sys_realloc as *const () as usize), ("_getenv", sys_getenv as *const () as usize), ("_mmap", sys_mmap as *const () as usize)];
-        let import_at = words.len() * 4;
-        for (_, to) in imports { words.extend([0x5800_0050, 0xD61F_0200, to as u32, (to as u64 >> 32) as u32]) } // ldr x16, .+8; br x16
-        let text_at = words.len() * 4;
-        words.extend(b"PON_SYSTEM_MALLOC\0\0\0".chunks(4).map(|c| u32::from_le_bytes(c.try_into().unwrap())));
-
-        // The state first, then the code.
-        let len = HEAP_SIZE + 16384;
-        let map = unsafe { mmap(std::ptr::null_mut(), len, 3, 0x1002, -1, 0) } as usize;
+        let code_page = Platform::host().page_size();
+        let len = HEAP_SIZE + code_page;
+        let anon = if cfg!(target_os = "linux") { 0x22 } else { 0x1002 };
+        let map = unsafe { mmap(std::ptr::null_mut(), len, 3, anon, -1, 0) } as usize;
         assert_ne!(map, usize::MAX);
-        for (k, r) in ROUTINES.iter().enumerate() {
-            for r in &all.iter().find(|x| x.0 == *r).unwrap().1.relocs {
-                let to = match r.target {
-                    Target::Runtime(r) => HEAP_SIZE + code_at[ROUTINES.iter().position(|x| *x == r).unwrap()],
-                    Target::Import(i) => HEAP_SIZE + import_at + imports.iter().position(|x| x.0 == i.symbol()).unwrap() * 16,
-                    Target::Str(0) => HEAP_SIZE + text_at,
-                    Target::Heap => 0,
-                    t => panic!("{t:?}"),
-                };
-                let from = HEAP_SIZE + code_at[k] + r.at as usize * 4;
-                let pages = ((map + to) >> 12) as i64 - ((map + from) >> 12) as i64;
-                words[code_at[k] / 4 + r.at as usize] |= match r.kind {
-                    RelocKind::Branch26 => (to as i64 - from as i64 >> 2) as u32 & 0x3FF_FFFF,
-                    RelocKind::Page21 => (pages as u32 & 3) << 29 | (pages as u32 >> 2 & 0x7FFFF) << 5,
-                    RelocKind::PageOff12 => (to as u32 & 0xFFF) << 10,
-                    RelocKind::Disp32 | RelocKind::RipRel32 => unreachable!("x86-64 reloc in ARM64 heap test"),
-                };
+
+        #[cfg(target_arch = "aarch64")]
+        let (call, code_at) = {
+            let mut words: Vec<u32> = vec![];
+            let mut code_at = [0; 4];
+            for (k, r) in ROUTINES.iter().enumerate() {
+                code_at[k] = words.len() * 4;
+                words.extend(all.iter().find(|x| x.0 == *r).unwrap().1.code.arm64());
             }
-        }
-        unsafe {
-            let code = (map + HEAP_SIZE) as *mut u32;
-            std::ptr::copy_nonoverlapping(words.as_ptr(), code, words.len());
-            assert_eq!(mprotect(code.cast(), 16384, 5), 0);
-            sys_icache_invalidate(code.cast(), 16384);
-        }
+            // call(function, x0, x1, registers): with a pattern in the others, which are stored afterwards.
+            let call = words.len() * 4;
+            words.extend([stp_pre(FP, LR, SP, -112), add_imm(true, FP, SP, 0)]);
+            for r in 0..5 { words.push(stp(19 + r * 2, 20 + r * 2, SP, 16 + r as i32 * 16)) }
+            words.extend([str_x(3, SP, 12), mov(16, 0), mov(0, 1), mov(1, 2), mov(17, 3)]);
+            words.extend((2..16).chain(19..29).map(|r| ldr_x(r, 17, r)));
+            words.extend([BLR | 16 << 5, ldr_x(17, SP, 12)]);
+            words.extend((0..16).chain(19..29).map(|r| str_x(r, 17, r)));
+            for r in 0..5 { words.push(ldp(19 + r * 2, 20 + r * 2, SP, 16 + r as i32 * 16)) }
+            words.extend([ldp_post(FP, LR, SP, 112), RET]);
+            if words.len() % 2 == 1 { words.push(0) }
+            let imports = [("_malloc", sys_malloc as *const () as usize), ("_free", sys_free as *const () as usize), ("_realloc", sys_realloc as *const () as usize), ("_getenv", sys_getenv as *const () as usize), ("_mmap", sys_mmap as *const () as usize)];
+            let import_at = words.len() * 4;
+            for (_, to) in imports { words.extend([0x5800_0050, 0xD61F_0200, to as u32, (to as u64 >> 32) as u32]) } // ldr x16, .+8; br x16
+            let text_at = words.len() * 4;
+            words.extend(b"PON_SYSTEM_MALLOC\0\0\0".chunks(4).map(|c| u32::from_le_bytes(c.try_into().unwrap())));
+
+            for (k, r) in ROUTINES.iter().enumerate() {
+                for r in &all.iter().find(|x| x.0 == *r).unwrap().1.relocs {
+                    let to = match r.target {
+                        Target::Runtime(r) => HEAP_SIZE + code_at[ROUTINES.iter().position(|x| *x == r).unwrap()],
+                        Target::Import(i) => HEAP_SIZE + import_at + imports.iter().position(|x| x.0 == i.symbol()).unwrap() * 16,
+                        Target::Str(0) => HEAP_SIZE + text_at,
+                        Target::Heap => 0,
+                        t => panic!("{t:?}"),
+                    };
+                    let from = HEAP_SIZE + code_at[k] + r.at as usize * 4;
+                    let pages = ((map + to) >> 12) as i64 - ((map + from) >> 12) as i64;
+                    words[code_at[k] / 4 + r.at as usize] |= match r.kind {
+                        RelocKind::Branch26 => (to as i64 - from as i64 >> 2) as u32 & 0x3FF_FFFF,
+                        RelocKind::Page21 => (pages as u32 & 3) << 29 | (pages as u32 >> 2 & 0x7FFFF) << 5,
+                        RelocKind::PageOff12 => (to as u32 & 0xFFF) << 10,
+                        RelocKind::Disp32 | RelocKind::RipRel32 => unreachable!("x86-64 reloc in ARM64 heap test"),
+                    };
+                }
+            }
+            unsafe {
+                let code = (map + HEAP_SIZE) as *mut u32;
+                std::ptr::copy_nonoverlapping(words.as_ptr(), code, words.len());
+                assert_eq!(mprotect(code.cast(), code_page, 5), 0);
+                icache_invalidate(code.cast(), code_page);
+            }
+            (call, code_at)
+        };
+
+        #[cfg(target_arch = "x86_64")]
+        let (call, code_at) = {
+            let mut bytes: Vec<u8> = vec![];
+            let mut code_at = [0; 4];
+            for (k, r) in ROUTINES.iter().enumerate() {
+                while bytes.len() % 16 != 0 { bytes.push(0x90); }
+                code_at[k] = bytes.len();
+                bytes.extend_from_slice(all.iter().find(|x| x.0 == *r).unwrap().1.code.x64());
+            }
+            while bytes.len() % 16 != 0 { bytes.push(0x90); }
+            // call(function=rdi, a=rsi, b=rdx, regs=rcx): loads pattern into preserved GPRs,
+            // invokes function(a, b), stores all checked GPRs + rax back into regs[0..16].
+            let call = bytes.len();
+            let checked: [u8; 9] = [RCX, RDX, RBX, R8, R9, R12, R13, R14, R15];
+            push(&mut bytes, RBP);
+            mov_rr(&mut bytes, true, RBP, RSP);
+            alu_ri(&mut bytes, Alu::Sub, true, RSP, 48);
+            for (i, &r) in [RBX, R12, R13, R14, R15].iter().enumerate() {
+                mov_mr(&mut bytes, true, Mem::base(RBP, -((i as i32 + 1) * 8)), r);
+            }
+            mov_mr(&mut bytes, true, Mem::base(RBP, -48), RCX);
+            mov_rr(&mut bytes, true, R10, RDI);
+            mov_rr(&mut bytes, true, RDI, RSI);
+            mov_rr(&mut bytes, true, RSI, RDX);
+            mov_rr(&mut bytes, true, R11, RCX);
+            for &r in &checked {
+                mov_rm(&mut bytes, true, r, Mem::base(R11, r as i32 * 8));
+            }
+            mov_rm(&mut bytes, true, RAX, Mem::base(R11, 0));
+            call_reg(&mut bytes, R10);
+            mov_rm(&mut bytes, true, R11, Mem::base(RBP, -48));
+            mov_mr(&mut bytes, true, Mem::base(R11, 0), RAX);
+            for &r in &checked {
+                mov_mr(&mut bytes, true, Mem::base(R11, r as i32 * 8), r);
+            }
+            for (i, &r) in [RBX, R12, R13, R14, R15].iter().enumerate() {
+                mov_rm(&mut bytes, true, r, Mem::base(RBP, -((i as i32 + 1) * 8)));
+            }
+            alu_ri(&mut bytes, Alu::Add, true, RSP, 48);
+            pop(&mut bytes, RBP);
+            ret(&mut bytes);
+
+            while bytes.len() % 16 != 0 { bytes.push(0x90); }
+            let imports = [
+                (CFn::Malloc, sys_malloc as *const () as usize),
+                (CFn::Free, sys_free as *const () as usize),
+                (CFn::Realloc, sys_realloc as *const () as usize),
+                (CFn::Getenv, sys_getenv as *const () as usize),
+                (CFn::Mmap, sys_mmap as *const () as usize),
+            ];
+            let import_at = bytes.len();
+            for (_, to) in imports {
+                mov_imm64(&mut bytes, R11, to as u64);
+                jmp_reg(&mut bytes, R11);
+                while (bytes.len() - import_at) % 16 != 0 { bytes.push(0x90); }
+            }
+            let text_at = bytes.len();
+            bytes.extend_from_slice(b"PON_SYSTEM_MALLOC\0");
+            assert!(bytes.len() <= code_page);
+
+            for (k, r) in ROUTINES.iter().enumerate() {
+                for rel in &all.iter().find(|x| x.0 == *r).unwrap().1.relocs {
+                    let to = match rel.target {
+                        Target::Runtime(r) => HEAP_SIZE + code_at[ROUTINES.iter().position(|x| *x == r).unwrap()],
+                        Target::Import(Import::C(c)) => HEAP_SIZE + import_at + imports.iter().position(|x| x.0 == c).unwrap() * 16,
+                        Target::Str(0) => HEAP_SIZE + text_at,
+                        Target::Heap => 0,
+                        t => panic!("{t:?}"),
+                    };
+                    let from = HEAP_SIZE + code_at[k] + rel.at as usize;
+                    let disp = i32::try_from(to as i64 - (from as i64 + 4)).unwrap();
+                    let at = code_at[k] + rel.at as usize;
+                    bytes[at..at + 4].copy_from_slice(&disp.to_le_bytes());
+                }
+            }
+            unsafe {
+                let code = (map + HEAP_SIZE) as *mut u8;
+                std::ptr::copy_nonoverlapping(bytes.as_ptr(), code, bytes.len());
+                assert_eq!(mprotect(code.cast(), code_page, 5), 0);
+            }
+            (call, code_at)
+        };
+
         Heap { map, len, call: map + HEAP_SIZE + call, at: code_at.map(|a| map + HEAP_SIZE + a), _one: one }
     }
 
@@ -155,7 +270,10 @@ impl Heap {
         let mut regs: [u64; 29] = std::array::from_fn(pattern);
         let f: extern "C" fn(usize, usize, usize, *mut u64) = unsafe { std::mem::transmute(self.call) };
         f(self.at[which], a, b, regs.as_mut_ptr());
+        #[cfg(target_arch = "aarch64")]
         for r in (2..16).chain(19..29) { assert_eq!(regs[r], pattern(r), "{:?}({a:#x}, {b:#x}) changed x{r}", ROUTINES[which]) }
+        #[cfg(target_arch = "x86_64")]
+        for r in [1usize, 2, 3, 8, 9, 12, 13, 14, 15] { assert_eq!(regs[r], pattern(r), "{:?}({a:#x}, {b:#x}) changed r{r}", ROUTINES[which]) }
         regs[0] as usize
     }
     fn malloc(&self, n: usize) -> usize { self.call(0, n, 0) }

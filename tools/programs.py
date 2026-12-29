@@ -13,6 +13,9 @@ PON = os.path.abspath(sys.argv[1])
 part, of = map(int, sys.argv[2].split('/')) if len(sys.argv) > 2 else (1, 1)
 workers = int(sys.argv[3]) if len(sys.argv) > 3 else max(2, (os.cpu_count() or 2) - 1)
 MODES = [('debug', [], []), ('release', ['--release'], ['-O'])]
+if os.environ.get('PON_MODES'):
+    wanted = set(os.environ['PON_MODES'].split(','))
+    MODES = [m for m in MODES if m[0] in wanted]
 
 def run(seconds, *command, stdin=b''):
     p = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
