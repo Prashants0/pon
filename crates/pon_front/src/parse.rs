@@ -85,7 +85,8 @@ pub enum K {
     Invoke,
     /// `Name { field: value, .. }`: `a` is a `Name` in `extra`, followed by `b` times
     /// the field's start, end and hash, and the value. The checker replaces the
-    /// hash by the field's number, and sets `c` to that of the variant, if it is one.
+    /// hash by the field's number, and sets `c` to that of the variant, if it is one. Before, `extra[c]` is the
+    /// first of the type arguments in `types` and `extra[c+1]` how many there are, or `c` is NONE.
     Struct,
     /// Elements `extra[a..a+b]`. `op` is `VEC` for `vec![..]`.
     Array,
@@ -217,9 +218,11 @@ pub mod special {
     pub const DROPPED: u8 = 216;
     /// Free what is in a `Box`, but not its memory.
     pub const EMPTIED: u8 = 217;
-    /// Fixed array width for flattened iterators, or usize::MAX for a variable width.
+    /// Fixed array width for flattened iterators, usize::MAX - 1 for an `Option` or `Result`, or usize::MAX for a variable width.
     pub const ARRAY_LENGTH: u8 = 219;
-    pub const ATOMIC: u8 = 220;
+    /// `Types::iterator_kind`.
+    pub const KIND_OF: u8 = 220;
+    pub const ATOMIC: u8 = 221;
     pub const ATOMICS: &[(&[u8], pon_ir::AtomicOp)] = {
         use pon_ir::AtomicOp::*;
         &[(b"load", Load), (b"store", Store), (b"cas", CompareExchange), (b"swap", Swap),
@@ -243,8 +246,11 @@ pub const BLOCK: u8 = 2;
 pub const VEC: u8 = 1;
 /// For Struct: the other fields come from the value that follows those given.
 pub const REST: u8 = 1;
-/// Or one with types, as in `Name::<i32> { .. }`: where they are, and how many, comes last.
-pub const WITH_TYPES: u8 = 2;
+/// What an expression takes a part of, or follows a reference from.
+pub fn whole_of(p: &Parser, mut id: u32) -> u32 {
+    while let K::Field | K::Index | K::Part | K::Deref = p.nodes[id as usize].kind { id = p.nodes[id as usize].a }
+    id
+}
 /// Flags of the variables of a For, beyond those of the node: the first is `_`, or
 /// `mut`; the second has a `&` before it.
 pub const FIRST_WILD: u32 = 1;
@@ -1677,7 +1683,7 @@ impl<'a> Parser<'a> {
         n > 0 && rest.first() == Some(&b':') && rest.get(1) != Some(&b':')
     }
 
-    /// `Name { a: 1, b }` from its `{`.
+    /// `Name { a: 1, b }` from its `{`. `typed`: the type arguments before that.
     fn struct_literal(&mut self, start: u32, name: [u32; NAME], typed: [u32; 2]) -> u32 {
         self.lx.next();
         let base = self.tmp.len();
@@ -1722,8 +1728,8 @@ impl<'a> Parser<'a> {
         self.extra.extend(name);
         self.extra.extend(self.tmp.drain(base..));
         if rest != NONE { self.extra.push(rest) }
-        if typed[1] > 0 { self.extra.extend(typed) }
-        self.mk(K::Struct, if rest != NONE { REST } else { 0 } | if typed[1] > 0 { WITH_TYPES } else { 0 }, start, self.lx.prev_end, [a, n, NONE], up)
+        let args = if typed[1] > 0 { self.extra.extend(typed); self.extra.len() as u32 - 2 } else { NONE };
+        self.mk(K::Struct, if rest != NONE { REST } else { 0 }, start, self.lx.prev_end, [a, n, args], up)
     }
     /// The `..value` of a struct literal, and those of its `count` fields that come from it.
     pub fn rest_of(&self, n: Node, count: u32) -> Option<(u32, Vec<u32>)> {

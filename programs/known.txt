@@ -1,31 +1,11 @@
 found/g04 on purpose: rustc has a lint for what surely overflows, Pon has none
-found/ra01 lifetimes, being repaired
-found/ra02 lifetimes, being repaired
-found/ra03 lifetimes, being repaired
-found/ra04 lifetimes, being repaired
-found/ra06 lifetimes, being repaired
-found/ra07 lifetimes, being repaired
-found/ra08 lifetimes, being repaired
 found/sa04 on purpose, as g04
 found/sa05 on purpose, as g04
 found/sa06 on purpose, as g04
 found/z05 on purpose: a panic runs no drops
-found/n07 constants, being repaired
-found/n08 constants, being repaired
-found/n09 items, being repaired
 found/wa05 endless types, being repaired
 found/wa08 endless types, being repaired
-found/ua01 `extend` asks a user's iterator for its size hint, being repaired
-found/ra12 lifetimes, being repaired
-found/na01 constants, being repaired
-found/ua02 large programs, being repaired
 found/va03 an error inside `write!` to a stream, being repaired
-found/na04 constants, being repaired
-found/na05 constants, being repaired
-found/na07 lifetimes, being repaired
-found/na09 lifetimes, being repaired
-found/na10 lifetimes, being repaired
-found/na11 an array larger than any computer, being repaired
 found/nf01 lifetimes, being repaired
 found/sa08 on purpose: Rust promises no exact last digit of this function, and `rustc -O` calculates it in another way than its debug build
 found/sa09 on purpose, as sa08

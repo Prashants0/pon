@@ -197,7 +197,7 @@ pub struct Checker<'p, 'a, 's> {
     is_const: bool,
     c: Checked,
     /// The variables of what is around it, if this is a constant in the middle of something.
-    outer: (Vars, Vec<crate::traits::Want>),
+    outer: (Vars, Vec<crate::traits::Want>, usize),
     /// Declarations in scope, innermost last.
     scope: List<u32>,
     loops: List<Loop>,
@@ -269,7 +269,7 @@ pub struct Checker<'p, 'a, 's> {
 impl<'p, 'a, 's> Checker<'p, 'a, 's> {
     pub fn new(p: &'p mut Parser<'a>, tt: &'p mut Types<'s>, ret: Tv) -> Self {
         let n = p.nodes.len();
-        let outer = (std::mem::replace(&mut tt.vars, Vars(List::with_room(16), vec![], Default::default())), std::mem::take(&mut tt.wants));
+        let outer = (std::mem::replace(&mut tt.vars, Vars(List::with_room(16), vec![], Default::default())), std::mem::take(&mut tt.wants), tt.later.len());
         let pats = vec![Taken { ty: ERR, refs: 0 }; p.pats.len()];
         Checker {
             sigs: tt.sigs, p, tt, ret, is_const: false,
@@ -289,6 +289,7 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
     }
 
     pub fn done(mut self) -> Checked {
+        self.tt.forget_open(self.outer.2);
         self.c.vars = std::mem::replace(&mut self.tt.vars, self.outer.0);
         self.tt.wants = self.outer.1;
         self.c
@@ -525,6 +526,7 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
         }
         if h.constant { self.extend(body, FOREVER) }
         self.finish();
+        if h.constant { self.lent_for_ever() }
     }
 
     /// No name may be there twice in the parameters, whose patterns end before `body`.
@@ -548,6 +550,15 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
         self.coerce(e, t, ty);
         self.extend(e, FOREVER);
         self.finish();
+        self.lent_for_ever();
+    }
+    /// In a constant, a reference to a value that is made here may be kept for ever, for which `flow` must look.
+    fn lent_for_ever(&mut self) {
+        let odd = |n: &Node| n.kind == K::Ref && {
+            let of = whole_of(self.p, n.a);
+            !matches!(self.node(of).kind, K::Path | K::Str) && (n.op & FOREVER == 0 || self.tt.holds_cell(&self.tt.vars, self.res(self.c.tys[of as usize])))
+        };
+        if self.p.nodes.iter().any(odd) { (self.c.keeps, self.c.needs_flow) = (true, true) }
     }
 
     /// The body ends without the value it must return.
@@ -2075,7 +2086,7 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
         let to = if t == REF_STR { STR } else { to };
         // `*&x`, if that keeps no temporary value.
         let mut of = n.a;
-        while n.kind == K::Ref && let K::Field | K::Index | K::Deref = self.node(of).kind { of = self.node(of).a }
+        while n.kind == K::Ref && let Node { kind: K::Field | K::Index | K::Deref, a, .. } | Node { kind: K::Ref, op: 0, a, .. } = self.node(of) { of = a }
         if n.kind == K::Ref && n.op & PASS_MUT == 0 && self.node(of).kind == K::Path && (to == REF_STR || self.tt.kind(to) == Some(Kind::Ref)) {
             self.p.nodes[id as usize] = self.node(n.a);
             self.renumber(n.a, id);
@@ -2267,11 +2278,9 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
         let name = self.name_before(n.a + NAME as u32);
         let at = (name[2], name[3]);
         let (t, way, from, count) = self.braces_of(name, exp);
-        if n.op & WITH_TYPES != 0 {
-            let last = (n.a as usize + NAME) + n.b as usize * 4 + (n.op & REST != 0) as usize;
-            let is_alias = way == NONE && matches!(self.tt.look(&String::from_utf8_lossy(&self.real(name).1)), Some((_, Sig::Alias(_))));
-            if is_alias { self.report("unsupported", at, format!("types for the alias `{}` are not supported here; write the name of the type itself", self.text(at)), None) }
-            else { self.typed_way(id, &choice::Way { ty: t, way, form: crate::Form::Named, first: from, count }, [self.p.extra[last], self.p.extra[last + 1]], at) }
+        if n.c != NONE {
+            let args = [0, 1].map(|i| self.p.extra[n.c as usize + i]);
+            if way == NONE && matches!(self.global(name), Some((_, Sig::Alias(_)))) { self.report("unsupported", at, "type arguments of a `type` name are not supported before braces; name the struct itself".into(), None) } else { self.typed_way(id, t, args, at) }
         }
         self.type_bounds(t, at);
         self.say_type(id, name, way == NONE, t);
@@ -2395,7 +2404,7 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
         let n = self.node(id);
         if n.kind == K::Lit && n.op == NO_TY {
             self.c.tys[id as usize] = USIZE;
-            return Some(n.a as u64 | (n.b as u64) << 32);
+            return Some((n.a as u64 | (n.b as u64) << 32).min(MOST_LEN));
         }
         if n.kind == K::Path && self.find(n.a, n.b, n.c).is_none() && let Some(t) = self.parameter(id, n) {
             self.c.tys[id as usize] = t;
@@ -2425,11 +2434,11 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
         }
         if self.c.tys[id as usize] == ERR { return None }
         match consts::eval(self.p, self.typed(), id) {
-            Ok(v) => Some(v),
+            Ok(v) => Some(v.min(MOST_LEN)),
             Err((code, ..)) if code == "unsupported" && !self.is_template => {
                 let owner = self.p.scope.owner.unwrap_or("");
                 match consts::ran(self.tt, &self.text((n.start, n.end)), USIZE, (owner, crate::instance::NOBODY)) {
-                    Ok(v) => Some(v),
+                    Ok(v) => Some(v.min(MOST_LEN)),
                     Err((diags, t)) => {
                         for d in diags { self.report(d.code, (n.start + d.start, n.start + d.end), d.message, None) }
                         self.trouble((n.start, n.end), t);
@@ -2464,6 +2473,12 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
         if t == ERR {
             for i in 0..n.c { self.any(self.p.extra[(n.b + i) as usize], Exp::None); }
             return ERR;
+        }
+        // Rust looks through all that a `Box` or `Rc` leads to for a method, so that must be known.
+        if self.tt.owner(self.behind(t)).is_some() && !self.tt.frame.std {
+            let last = |c: &Self| { let mut t = t; while let Some(to) = c.pointee(t).map(|p| p.1).or_else(|| c.tt.owner(t).filter(|o| c.tt.sigs.name(o.0) != "Weak").map(|o| o.1)) { t = c.res(to) } t };
+            if self.is_unknown(last(self)) { self.select() }
+            if self.is_unknown(last(self)) { self.unknown_type(n.a); return ERR }
         }
         if self.is_generic(id, t, name) && let Some(t) = self.found_method(id, n, exp) { return t }
         // Most are of plain numbers, where there is not much to look for.
@@ -2845,7 +2860,7 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
         }
         let op = match name {
             b"order" => special::ORDER, b"total" => special::TOTAL, b"default_of" => special::DEFAULT, b"cloned" => special::CLONED,
-            b"array_length" => special::ARRAY_LENGTH, b"step" => special::STEP, b"address" => special::ADDRESS, b"extent" => special::EXTENT, b"refer" => special::REFER, b"read" => special::READ, b"write" => special::WRITE, b"blank" => special::BLANK, b"zeroed" => special::ZEROED, b"copy" => special::COPY, b"ordering" => special::ORDERING, b"shown" => special::SHOWN, b"shown_debug" => special::SHOWN_DEBUG, b"hashed" => special::HASHED, b"dropped" => special::DROPPED, b"emptied" => special::EMPTIED,
+            b"array_length" => special::ARRAY_LENGTH, b"kind_of" => special::KIND_OF, b"step" => special::STEP, b"address" => special::ADDRESS, b"extent" => special::EXTENT, b"refer" => special::REFER, b"read" => special::READ, b"write" => special::WRITE, b"blank" => special::BLANK, b"zeroed" => special::ZEROED, b"copy" => special::COPY, b"ordering" => special::ORDERING, b"shown" => special::SHOWN, b"shown_debug" => special::SHOWN_DEBUG, b"hashed" => special::HASHED, b"dropped" => special::DROPPED, b"emptied" => special::EMPTIED,
             _ => return None,
         };
         let mut of = self.ret;
@@ -2857,14 +2872,14 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
             special::ORDER => I32,
             special::TOTAL | special::SHOWN | special::SHOWN_DEBUG => self.ret,
             special::ORDERING => self.tt.named("Ordering").unwrap_or(ERR),
-            special::ARRAY_LENGTH | special::STEP | special::BLANK | special::ZEROED | special::COPY | special::DROPPED => {
+            special::ARRAY_LENGTH | special::KIND_OF | special::STEP | special::BLANK | special::ZEROED | special::COPY | special::DROPPED => {
                 let at = (n.b + n.c) as usize;
                 let of = if n.op == TYPED { self.written(BIG_TY, self.p.extra[at]) } else { None };
                 // Lowering finds the type there.
                 self.p.nodes[id as usize].a = self.c.tys.len() as u32;
                 self.p.nodes.push(Node { kind: K::Err, ..n });
                 self.c.tys.push(of.unwrap_or(ERR));
-                match op { special::ARRAY_LENGTH | special::STEP => USIZE, special::COPY | special::DROPPED => UNIT, _ => of.unwrap_or(ERR) }
+                match op { special::ARRAY_LENGTH | special::KIND_OF | special::STEP => USIZE, special::COPY | special::DROPPED => UNIT, _ => of.unwrap_or(ERR) }
             }
             special::ADDRESS | special::EXTENT => USIZE,
             special::REFER | special::READ => { self.made.push(id); self.new_var(ANY) }
@@ -3137,6 +3152,7 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
     /// it is passed on. `call`: to a call that only looks at it.
     fn refer(&mut self, a: u32, mut t: Tv, want: Tv, call: bool) -> bool {
         let Some((target, to)) = self.pointee(want) else { return false };
+        let first = t;
         if self.is_exact(a) && !self.unify(t, want) { self.mismatch(a, t, want, false); return false }
         let original = t;
         // For a `dyn`, rustc takes nothing away: it is a reference to it, or to something that has its trait.
@@ -3156,6 +3172,8 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
             self.wrap(a, K::Ref, t);
             if target == Kind::RefMut { self.p.nodes[a as usize].op = PASS_MUT; self.will_change(self.node(a).a) }
         }
+        // An array behind more than one reference or in a box does not turn into a slice as well.
+        if t != first && self.tt.kind(to) == Some(Kind::Slice) && self.tt.kind(self.behind(t)) == Some(Kind::Array) { self.mismatch(a, first, want, false); return false }
         // What is not known yet becomes this very type.
         let mut t = if self.is_unknown(t) && self.unify(t, want) { self.res(t) } else { t };
         // A `&mut` that is part of something is not moved out of it, but borrowed again.
@@ -3826,6 +3844,8 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
         if l.kind == LoopKind::Loop {
             // The first break decides the type when nothing around the loop does.
             let want = l.want.or(if ty == NEVER { None } else { Some(ty) });
+            // Until the end of this, the node stands for the value that is left out.
+            if n.a == NONE { self.c.tys[id as usize] = UNIT }
             let (node, t) = if n.a == NONE { (id, UNIT) } else { (n.a, self.expr(n.a, want.map_or(Exp::None, Exp::Has))) };
             // The value may itself contain a break: `break break 1`.
             ty = self.loops[at].ty;
@@ -3866,7 +3886,12 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
         let counts: Vec<u32> = pieces.iter().map(|p| self.p.specs[(p >> SPEC) as usize]).flat_map(|f| [f.wide, f.exact]).collect();
         for i in args {
             let a = self.p.extra[i as usize];
-            if counts.contains(&(i - n.a + 1)) { let t = self.expr(a, Exp::Has(USIZE)); self.coerce(a, t, USIZE); } else {
+            if counts.contains(&(i - n.a + 1)) {
+                let t = self.expr(a, Exp::Has(USIZE));
+                let mut t = self.res(t);
+                while self.tt.is_ref(t) { self.star(a); t = self.behind(t) }
+                self.coerce(a, t, USIZE);
+            } else {
                 let t = self.operand(a);
                 let t = self.res(t);
                 if t >= STRUCT && self.tt.is_unsized(t) { self.unsized_value(a, t, Exp::None); }

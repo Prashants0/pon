@@ -725,6 +725,16 @@ impl Sigs {
     pub(crate) fn has_ref_impl(&self, k: Known, tests: bool) -> bool {
         self.has_impls() && (self.own_impls(tests).ref_written >> k as usize & 1 != 0)
     }
+    /// Does the file implement this trait for a `dyn` that lasts for ever, as `dyn T` in an `impl` does?
+    #[cold]
+    pub(crate) fn only_for_ever(&self, k: Known, tests: bool) -> bool {
+        let Some((of, _)) = std_item(Known::NAMES[k as usize]) else { return false };
+        self.impls_of(of, tests).filter(|i| !is_std(*i)).any(|i| {
+            let mut fixed = false;
+            if let Some(Sig::Impl(s)) = self.signature(i) { s.around.this.walk(&mut |t| fixed |= matches!(t, Type::Dyn(d) if matches!(d.1, crate::written::LINK | crate::written::STATIC))) }
+            fixed
+        })
+    }
     /// Which of the known traits the file itself implements for `sym`.
     pub(crate) fn written_by_program(&self, sym: SymId, tests: bool) -> u16 { if self.has_impls() { self.own_impls(tests).written.get(&sym).map_or(0, |w| w.custom) } else { 0 } }
     /// Indexed known-trait implementations targeting `sym`, merging file impls then std impls.

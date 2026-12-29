@@ -5,10 +5,10 @@ use crate::check::{Checker, scalar};
 use crate::parse::*;
 use crate::types::*;
 use crate::diag;
-use crate::instance::NOBODY;
+use crate::instance::{NOBODY, is_cell};
 use crate::modules::NOWHERE;
 use crate::run::Stop;
-use pon_ir::{Diag, SymId, Ty};
+use pon_ir::{BinOp, Diag, SymId, Ty};
 use std::cmp::Ordering;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -253,30 +253,61 @@ fn tree(p: &Parser, c: Typed, id: u32) -> Result<Arc<Tree>, Bad> {
 /// The value that rustc makes last for ever if a reference to this checked expression is needed.
 #[inline(never)]
 pub fn promoted(p: &Parser, c: Typed, id: u32) -> Option<Arc<Tree>> {
-    fn may(p: &Parser, c: Typed, id: u32) -> bool {
-        let n = p.nodes[id as usize];
-        // Each use of a const with interior mutability needs its own place.
-        if matches!(n.kind, K::Table | K::Struct | K::Variant) && c.tt.holds_cell(c.vars, c.ty(id)) { return false }
-        // Something must be left that goes away.
-        if matches!(n.kind, K::Struct | K::Variant) && c.tt.as_struct(c.ty(id)).is_some_and(|s| s.marked()) { return false }
-        let all = |a: u32, count: u32| (a..a + count).all(|i| may(p, c, p.extra[i as usize]));
-        match n.kind {
-            K::Lit | K::Float | K::Bool | K::Char | K::Str | K::Const | K::Table | K::Number | K::Nothing | K::Unit | K::Long => true,
-            K::Tuple | K::Variant => all(n.a, n.b),
-            K::Array => n.op != VEC && all(n.a, n.b),
-            K::Repeat => n.op != VEC && may(p, c, n.a),
-            K::Struct => n.op & REST == 0 && (0..n.b).all(|i| may(p, c, p.extra[(n.a + NAME as u32 + i * 4 + 3) as usize])),
-            K::Neg | K::Not | K::Cast => may(p, c, n.a),
-            K::Ref => n.op & PASS_MUT == 0 && may(p, c, n.a),
-            K::Bin => {
-                let mut left = id;
-                while p.nodes[left as usize].kind == K::Bin { if !may(p, c, p.nodes[left as usize].b) { return false } left = p.nodes[left as usize].a }
-                may(p, c, left)
+    if may_last(p, c, id, false) { tree(p, c, id).ok().filter(|t| !has_cell(c.tt, c.vars, c.ty(id), t)) } else { None }
+}
+/// The same for the value of a constant, without that value. `calls`: this runs in any case, so that calls are possible too.
+pub fn lasts_in_constant(p: &Parser, c: Typed, id: u32, calls: bool) -> bool { promoted(p, c, id).is_some() || calls && may_last(p, c, id, true) }
+/// `calls`: may there be calls in it, all of a `const fn`?
+fn may_last(p: &Parser, c: Typed, id: u32, calls: bool) -> bool {
+    let n = p.nodes[id as usize];
+    let may = |id: u32| may_last(p, c, id, calls);
+    // Something must be left that goes away.
+    if matches!(n.kind, K::Struct | K::Variant) && c.tt.as_struct(c.ty(id)).is_some_and(|s| s.marked()) { return false }
+    let all = |a: u32, count: u32| (a..a + count).all(|i| may(p.extra[i as usize]));
+    match n.kind {
+        // Whether there is a cell in one of these depends on its value.
+        K::Table if calls => !c.tt.holds_cell(c.vars, c.ty(id)),
+        K::Lit | K::Float | K::Bool | K::Char | K::Str | K::Const | K::Table | K::Number | K::Nothing | K::Unit | K::Long => true,
+        K::Tuple | K::Variant => all(n.a, n.b),
+        K::Array => n.op != VEC && all(n.a, n.b),
+        K::Repeat => n.op != VEC && may(n.a),
+        K::Struct => n.op != REST && (0..n.b).all(|i| may(p.extra[(n.a + NAME as u32 + i * 4 + 3) as usize])),
+        K::Neg | K::Not | K::Cast => may(n.a),
+        K::Ref => n.op & PASS_MUT == 0 && may(n.a),
+        K::Bin => {
+            let mut left = id;
+            while p.nodes[left as usize].kind == K::Bin {
+                let m = p.nodes[left as usize];
+                // A division must be sure not to fail.
+                let divides = calls && [BinOp::Div as u8, BinOp::Rem as u8].contains(&m.op) && !is_float_ty(c.ty(left));
+                if !may(m.b) || divides && !eval(p, c, m.b).is_ok_and(|v| v != 0 && v != mask(c.ty(m.b), u64::MAX)) { return false }
+                left = m.a;
             }
-            _ => false,
+            may(left)
         }
+        K::Block if calls => n.b == 0 && n.c != NONE && may(n.c),
+        K::Call | K::Method if calls => {
+            let t = c.ty(id);
+            !c.tt.owns(c.vars, t) && !c.tt.holds_cell(c.vars, t) && (n.kind == K::Call || may(n.a)) && all(n.b, n.c)
+        }
+        _ => false,
     }
-    if may(p, c, id) { tree(p, c, id).ok() } else { None }
+}
+/// Is there a cell in this value of type `t`, so that it can change?
+pub fn has_cell(tt: &Types, vars: &Vars, t: Tv, tree: &Tree) -> bool {
+    let t = vars.settle(t);
+    if !tt.holds_cell(vars, t) { return false }
+    let any = |v: &[Arc<Tree>], types: &mut dyn Iterator<Item = Tv>| v.iter().zip(types).any(|(v, t)| has_cell(tt, vars, t, v));
+    match (tree, tt.get(t)) {
+        (Tree::Parts(way, v), _) if let Some(s) = tt.as_struct(t) && !is_cell(s.sym, tt.sigs) => {
+            let first = if *way == NONE { 0 } else { tt.variants_of(s)[*way as usize].first };
+            any(v, &mut tt.fields_of(s)[first as usize..].iter().map(|f| f.ty))
+        }
+        (Tree::Parts(way, v), Some(d)) if d.kind.is_compound() => any(v, &mut tt.parts_of(d)[if d.kind == Kind::Result { *way as usize } else { 0 }..].iter().copied()),
+        (Tree::List(v), Some(d)) => v.iter().any(|v| has_cell(tt, vars, d.elem, v)),
+        (Tree::Repeat(v, n), Some(d)) => *n > 0 && has_cell(tt, vars, d.elem, v),
+        _ => true,
+    }
 }
 fn part_of(p: &Parser, c: Typed, id: u32, runs: bool) -> Result<Arc<Tree>, Bad> { tree(p, c, id).map_err(|bad| never_runs(bad, runs)) }
 

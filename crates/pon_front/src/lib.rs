@@ -11,6 +11,7 @@ use std::sync::Arc;
 mod block;
 mod builtin;
 mod check;
+mod columns;
 mod consts;
 mod flow;
 mod formed;

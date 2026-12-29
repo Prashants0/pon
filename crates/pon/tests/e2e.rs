@@ -1669,6 +1669,44 @@ fn main() { println!(\"{}\", a(200_000)); }
     assert!(r.code == Some(0) && r.out.trim().parse::<u64>().is_ok(), "{r:?}");
 }
 
+/// More items of no size than a number can count.
+#[test]
+fn reserving_too_many_items_without_size_panics() {
+    let e = Env::new();
+    e.write("many.pon", "fn main() { let mut x = vec![(); 2]; x.reserve(usize::MAX - 2); println!(\"{}\", x.len()); x.reserve(usize::MAX - 1); }");
+    for mode in ["", " --release"] {
+        let r = e.pon(&format!("run many.pon --no-daemon{mode}"));
+        assert!(r.code == Some(101) && r.out == "2\n" && r.err.contains("capacity overflow"), "{r:?}");
+    }
+}
+
+/// The address of a place in the frame is never 0, so a cell and what `borrow` gives need no place there.
+#[test]
+fn cells_in_recursion_need_little_stack() {
+    let e = Env::new();
+    e.write("cells.pon", "
+use std::cell::RefCell;
+fn rec(n: usize) -> usize {
+    if n == 0 { return 7; }
+    let v = RefCell::new([n; 16]);
+    let g = v.borrow();
+    let x = rec(n - 1);
+    x ^ g[0]
+}
+fn two(n: usize) -> usize {
+    if n == 0 { return 7; }
+    let v = RefCell::new([n; 16]);
+    let x = two(n - 1);
+    v.borrow_mut()[3] += x;
+    let g = v.borrow();
+    g[3] & 1023
+}
+fn main() { println!(\"{} {}\", rec(100_000), two(100_000)); }
+");
+    let r = e.pon("run cells.pon --release --no-daemon");
+    assert!(r.code == Some(0) && r.out == "100007 343\n", "{r:?}");
+}
+
 #[test]
 fn build_target_flag() {
     let e = Env::new();

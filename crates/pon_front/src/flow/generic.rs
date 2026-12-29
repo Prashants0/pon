@@ -295,6 +295,9 @@ impl<'s> Flow<'_, '_, 's> {
             self.climb(&is, runs.clone(), None, &of, &mut all, 0);
             let Some((runs, _)) = all.pop() else { return self.unknown(n.at) };
             let (t, found) = self.projected(of, &runs, name, n.at, depth);
+            // If it is of another type, that is reported at the `impl`.
+            let other = self.in_place(written, n);
+            if self.slots(other) != self.slots(t) { self.tt.blocked = true; return }
             let mut want = vec![];
             self.annotate(written, t, n, &mut want);
             self.equate(&found, &want, n.at);

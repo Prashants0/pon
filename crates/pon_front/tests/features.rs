@@ -4,7 +4,7 @@
 mod common;
 use common::*;
 
-const FILES: [(&str, &str); 109] = [
+const FILES: [(&str, &str); 124] = [
     ("fail_closed", include_str!("features/fail_closed.txt")),
     ("named_places", include_str!("features/named_places.txt")),
     ("borrowed_operands", include_str!("features/borrowed_operands.txt")),
@@ -106,6 +106,21 @@ const FILES: [(&str, &str); 109] = [
     ("drop_order", include_str!("features/drop_order.txt")),
     ("constants_lives", include_str!("features/constants_lives.txt")),
     ("promised", include_str!("features/promised.txt")),
+    ("const_references", include_str!("features/const_references.txt")),
+    ("const_temporaries", include_str!("features/const_temporaries.txt")),
+    ("const_bodies", include_str!("features/const_bodies.txt")),
+    ("twice", include_str!("features/twice.txt")),
+    ("written_types", include_str!("features/written_types.txt")),
+    ("open_receivers", include_str!("features/open_receivers.txt")),
+    ("through_references", include_str!("features/through_references.txt")),
+    ("empty_lists", include_str!("features/empty_lists.txt")),
+    ("const_operators", include_str!("features/const_operators.txt")),
+    ("cloned_iterators", include_str!("features/cloned_iterators.txt")),
+    ("too_big", include_str!("features/too_big.txt")),
+    ("supertraits", include_str!("features/supertraits.txt")),
+    ("breaks", include_str!("features/breaks.txt")),
+    ("cells_in_constants", include_str!("features/cells_in_constants.txt")),
+    ("compared_dyn", include_str!("features/compared_dyn.txt")),
 ];
 
 #[test]

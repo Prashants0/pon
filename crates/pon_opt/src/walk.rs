@@ -148,6 +148,8 @@ fn transfer(op: Op, ty: Ty, r: impl Fn(Value) -> Range, op_of: impl Fn(Value) ->
             }
             x
         }
+        // Never 0, and the places after it do not wrap around: no system gives programs addresses this high.
+        Op::SlotAddr(_) | Op::StrAddr(_) | Op::TableAddr(_) | Op::FnAddr(_) => Range { lo: 1, hi: 1 << 56 },
         Op::MulHi { a, b } => match exact(BinOp::Mul, r(a), r(b)) { Some(x) => Range { lo: x.lo >> bits, hi: x.hi >> bits }, None => all },
         Op::Bit { op: BitOp::LeadingZeros | BitOp::TrailingZeros | BitOp::CountOnes, .. } => Range { lo: 0, hi: 64 },
         _ => all,
