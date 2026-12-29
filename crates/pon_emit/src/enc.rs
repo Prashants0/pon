@@ -196,6 +196,7 @@ mod tests {
     use super::*;
     use std::process::Command;
 
+    #[cfg(target_arch = "aarch64")]
     fn assemble(text: &str) -> Vec<u32> {
         let dir = std::env::temp_dir().join(format!("pon-emit-enc-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
