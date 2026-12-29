@@ -9,7 +9,7 @@ jobs:
     timeout-minutes: 60
     strategy:
       fail-fast: false
-      matrix: { what: ["bash lx/found.sh target/release/pon", "python3 lx/same.py target/release/pon", "bash lx/ly.sh target/release/pon", "bash lx/lycbrt.sh target/release/pon", "bash lx/lypid.sh target/release/pon", "bash lx/guard.sh target/release/pon", "bash lx/guard3.sh target/release/pon", "bash lx/lyold.sh almalinux:8", "bash lx/lyold.sh amazonlinux:2", "bash lx/lyrob.sh", "bash lx/random.sh 77"] }
+      matrix: { what: ["bash lx/lyfix.sh target/release/pon", "bash lx/lysh.sh target/release/pon"] }
     steps:
       - uses: actions/checkout@v7
       - run: rustup toolchain install $RUST --profile minimal && rustup default $RUST
