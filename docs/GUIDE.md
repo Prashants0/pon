@@ -41,13 +41,21 @@ appear after a fix. A program is one file.
 - Labels: `'outer: loop`, `break 'outer value`, `continue 'outer`, `'found: { .. break 'found x; .. }`.
 - `impl Drop`, for own types: values go away where and in the order they do in Rust, also those that the library keeps. Two things differ:
   a panic runs no `drop`, as in Rust with `panic = "abort"`, and a `HashMap` drops its entries in an order of its own.
-- Errors: `?` with `From`, `Box<dyn std::error::Error>`, `map_err`, `ok_or`; `fn main() -> Result<(), ..>`, `std::process::exit`.
+- Errors: `?` with `From`, `Box<dyn std::error::Error>`, `map_err`, `ok_or`; `main` returning `ExitCode`, `Result<(), E>` or `Result<ExitCode, E>`, and `std::process::exit`.
 - Arithmetic that surely overflows, divides by zero or reads past the end is an error only where Rust needs a constant (constants, lengths of arrays,
   patterns). Elsewhere rustc has a lint for it; Pon has no lints, and the program panics when it gets there.
 - `println!`, `print!`, `eprintln!`, `format!`, `write!`, `panic!`, `assert!`, `assert_eq!`, `unreachable!`, `todo!` with `{name}`, `{:>8.2}`,
   `{:>width$}`, `{:?}`, `{:#?}`, `{:08b}`, `{:e}`, `{:E}` (`LowerExp`/`UpperExp` as trait bounds or own impls are not supported).
-- Input and output: `std::env::args()`, `env::var`, `io::stdin()` with `read_line`, `lines()`, `read_to_string`, `io::stdout()` with `lock`, `flush`,
-  `BufWriter`, `writeln!`, `io::Result` with `?`. Arguments: `pon run FILE.pon -- ARG ..`.
+- Implement `std::io::{Read, Write, BufRead}` or use them through generic parameters and trait objects.
+  Use `stdin`, `stdout`, `Cursor`, `BufWriter`, `BufReader` and `io::Result` with `?`.
+- Open files with `File` or `OpenOptions`. Use `std::fs` to read, write, copy, rename, inspect and remove files and directories.
+  Paths use `Path`, `PathBuf`, `OsStr` and `OsString`.
+- Measure elapsed time with `Instant`, read the clock with `SystemTime`, or pass a `Duration` to `std::thread::sleep`.
+- Pass arguments with `pon run FILE.pon -- ARG ..`. Use `std::env` for arguments, variables and the working directory.
+  Use `args_os` to preserve non-UTF-8 arguments. During `pon run`, `current_exe()` identifies the Pon runner.
+  Build an executable when a program needs to start another copy of itself.
+  Launch child processes with `Command`, redirect their streams with `Stdio` and check their `ExitStatus`.
+  Programs that can launch children run in the client's terminal session even when the daemon compiles them.
 - `Rc`, `Weak`, `Cell`, `RefCell` (`Rc<RefCell<Node>>`), `PhantomData`, `i64::from_str_radix`.
 - `std::mem::{take, replace, swap}`, `std::cmp::{max, min, Ordering, Reverse}`, `sort_by`, `sort_by_key`, `sort_unstable`, `f64::total_cmp`.
 
@@ -73,7 +81,6 @@ or that a `use` is missing.
 | a `struct`, `enum`, `trait` or `impl` that a macro puts into a function, used more than once | the item outside of the function |
 | `#[derive]` macros and attributes of your own | the code itself, or a `macro_rules!` |
 | `static mut`, `unsafe`, threads | functions; `&mut` for what changes |
-| `std::time`, `std::fs` and other files, own `impl Read` or `Write` | input through `stdin()` and arguments, output through `print!` |
 | `Cow` | `String`, `Vec<T>` |
 | `ne`, `lt`, `max` or `nth`, `count` in an `impl` of `PartialEq`, `PartialOrd`, `Ord`, `Iterator` | only `eq`, `partial_cmp`, `cmp`, `next` and `size_hint` |
 | a function whose parameters need more than 8 registers (a `&str`, slice, `i128` or `u128` needs 2) | a struct for some of them |

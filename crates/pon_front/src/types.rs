@@ -602,7 +602,7 @@ impl<'s> Types<'s> {
     /// A reference to anything but text.
     pub fn is_ref(&self, t: Tv) -> bool { matches!(self.kind(t), Some(Kind::Ref | Kind::RefMut)) }
     /// Without a size, so only something behind a reference.
-    pub fn is_unsized(&self, t: Tv) -> bool { if is_param(t) { self.param(t).loose } else { matches!(self.kind(t), Some(Kind::Slice | Kind::Str)) || self.is_object(t) } }
+    pub fn is_unsized(&self, t: Tv) -> bool { if is_param(t) { self.param(t).loose } else { matches!(self.kind(t), Some(Kind::Slice | Kind::Str)) || self.as_struct(t).is_some_and(|s| s.object || is_std(s.sym) && matches!(self.sigs.name(s.sym), "Path" | "OsStr")) } }
     /// What a `Box` holds. That is the field `BOXED` of it, which is not in the `Box` itself, but at the
     /// address there. Everything else treats it as any other field.
     pub fn boxed(&self, t: Tv) -> Option<Tv> { self.as_struct(t).filter(|s| is_box(s.sym)).map(|s| self.vars.find(s.args[0])) }
@@ -1033,12 +1033,7 @@ impl<'s> Types<'s> {
         let unsupported = |m: &str| Err(Report("unsupported", m.into(), None));
         match t {
             Type::Prim(p) => Ok(*p as Tv),
-            Type::Named(_) | Type::Of(_) => {
-                let t = self.any_size(t, owner, at)?;
-                if self.is_object(t) { return Err(self.no_size(t)) }
-                Ok(t)
-            }
-            Type::Param(_) | Type::Assoc(_) => {
+            Type::Named(_) | Type::Of(_) | Type::Param(_) | Type::Assoc(_) => {
                 let t = self.any_size(t, owner, at)?;
                 let is = self.vars.find(t);
                 if is >= STRUCT && self.is_unsized(is) { return Err(Report("unsized-value", format!("`{}` may have no fixed size, so it can only stand behind a reference here", self.show(&self.vars, is)), None)) }
@@ -1156,6 +1151,11 @@ impl<'s> Types<'s> {
             let name = self.sigs.name(sym);
             if instance::is_std(sym) && matches!(name, "Cell" | "RefCell" | "Ref" | "RefMut") { return Err(Report("unsupported", format!("`{name}` with something in it that has no fixed size is not supported; put that in a `Box`"), None)) }
             return Err(self.no_size(t));
+        }
+        let is_box = is_box(sym);
+        if (is_box || is_std(sym) && self.sigs.name(sym) == "Rc") && let Some(&arg) = args.first()
+            && let Some(s) = self.as_struct(self.vars.find(arg)) && is_std(s.sym) && matches!(self.sigs.name(s.sym), "Path" | "OsStr") {
+            return Err(Report("unsupported", format!("the unsized target in `{}<{}>` is not supported", self.sigs.name(sym), self.sigs.name(s.sym)), None));
         }
         self.with(sym, args)
     }
@@ -1821,7 +1821,7 @@ impl<'s> Types<'s> {
                     if known == Known::PartialEq && s.variants.is_none() && tt.boxed(ty).is_some_and(|t| tt.is_object(t)) {
                         return fault("bad-derive", format!("`PartialEq` cannot be derived for a field of type `{}`; write an `impl` that compares `*self.{1} == *other.{1}`", tt.show(&vars, ty), f.name));
                     }
-                    if tt.custom_object() && tt.any(&vars, ty, &|t| tt.as_struct(t).is_some_and(|s| tt.by_program(s, known.bit()) && (s.object || s.args.iter().any(|a| tt.is_object(*a))))) && f.ty.lifetimes().iter().any(|l| *l != crate::written::STATIC) {
+                    if tt.custom_object() && tt.any(&vars, ty, &|t| tt.as_struct(t).is_some_and(|s| tt.by_program(s, known.bit()) && (s.object || s.args.iter().any(|a| tt.is_object(*a))))) && f.ty.lifetimes().iter().any(|l| *l != crate::written::STATIC) && sigs.only_for_ever(known, tt.tests) {
                         return fault("bad-derive", format!("`{trait_}` cannot be derived for a `dyn` with this lifetime; write an `impl` for the type instead"));
                     }
                     if known == Known::Default && tt.is_default(&vars, ty) || known != Known::Default && (tt.has(&vars, ty, known) || tt.finds(ty, known)) { continue }
@@ -2155,6 +2155,15 @@ impl Types<'_> {
                 match self.sigs.name(s.sym) {
                     "Empty" => continue,
                     "StdinLock" if need == SYNC => continue,
+                    // These handles own their descriptors or wrap owned data.
+                    // Args and Vars deliberately remain non-Send and non-Sync.
+                    "OffsetError" | "ErrorKind" | "BufReader" | "Cursor" | "IntoInnerError" | "IoBytes" |
+                    "IoChain" | "IoEmpty" | "IoRepeat" | "IoSplit" | "IoTake" | "Sink" | "Stderr" |
+                    "DirEntry" | "File" | "FileType" | "Metadata" | "OpenOptions" | "OsStr" |
+                    "Path" | "PathBuf" | "PathDisplay" | "ReadDir" | "Duration" | "SystemTime" |
+                    "SystemTimeError" | "Instant" | "TryFromFloatSecsError" | "FloatSecsKind" |
+                    "Command" | "Child" | "ChildStdin" | "ChildStdout" | "ChildStderr" |
+                    "ExitCode" | "ExitStatus" | "Stdio" | "Output" => {}
                     "Cell" | "RefCell" if need == SEND => {}
                     "PhantomData" | "Box" => { pending.push((s.args[0], need)); continue }
                     // Library storage often uses integers in place of Rust's

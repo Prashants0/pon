@@ -541,7 +541,7 @@ impl<'a> Lines<'a> {
         let start = self.starts[line as usize];
         // Tokens mostly come in their order, so a long line is read once.
         let (from, col) = if start <= self.last.0 && self.last.0 <= at { (self.last.0, self.last.2) } else { (start, 1) };
-        let col = col + self.src[from as usize..at as usize].chars().count() as u32;
+        let col = col + crate::columns::count(&self.src.as_bytes()[from as usize..at as usize]);
         self.last = (at, line, col);
         (line, col)
     }
@@ -689,12 +689,13 @@ impl Map {
         let line = item.line.saturating_sub(1);
         let update = |pos: &mut Pos| {
             let Some(&start) = self.lines.get((line + pos.line) as usize) else { return };
-            let rest = &src[start as usize..];
-            let at = start + rest.char_indices().nth(pos.col.saturating_sub(1) as usize).map_or(rest.len(), |x| x.0) as u32;
+            // `Lower::pos` counts characters from the beginning of the line, or of the item in its first one.
+            let (from, n) = if start < item.start { (item.start, pos.col.saturating_sub(item.col)) } else { (start, pos.col) };
+            let rest = &src[from as usize..];
+            let at = from + rest.char_indices().nth(n.saturating_sub(1) as usize).map_or(rest.len(), |x| x.0) as u32;
             let Some(s) = self.spot(at) else { return };
-            if !s.after { (pos.line, pos.col) = (s.line - line, s.col) }
-            // Characters are not bytes.
-            else if start <= s.at { pos.col = s.col + src[s.at as usize..at as usize].chars().count() as u32 }
+            let (from, col) = if start <= s.at { (s.at, s.col) } else { (start, 1) };
+            if s.after { pos.col = col + crate::columns::count(&src.as_bytes()[from as usize..at as usize]) } else { (pos.line, pos.col) = (s.line - line, s.col) }
         };
         for inst in &mut ir.insts {
             if let Inst::Bin { pos, .. } | Inst::Neg { pos, .. } | Inst::Bounds { pos, .. } | Inst::PanicBytes { pos, .. } = inst { update(pos) }

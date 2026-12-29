@@ -308,3 +308,84 @@ ok | macro_rules! a { ($e:expr) => { match 10 { x => $e + x } } } macro_rules! s
 syntax | macro_rules! a { ($e:expr) => { match 10 { x => $e + x } } } macro_rules! s { ($e:expr) => {{ let y = 3; $e + y }} } macro_rules! t { ($e:expr) => {{ $e; 5 }} } macro_rules! u { ($e:expr) => {{ $e - 1 }} } macro_rules! v { ($e:expr) => { match 1 { 1 => $e, _ => 0 } } } macro_rules! w { ($e:expr) => { match 1 { 1 => $e.pow(2), _ => 0 } } } macro_rules! z { ($e:expr) => { match 1 { 1 => $e _ => 0 } } } macro_rules! p { ($e:expr) => {{ $e.pow(2) }} } macro_rules! q { ($e:expr) => {{ $e println!("k"); 5 }} } macro_rules! r { ($e:expr) => { $e + 1 } } macro_rules! c { ($e:expr) => { (|x: i32| $e + x)(1) } } macro_rules! i { ($e:expr) => {{ $e as i64 }} } macro_rules! n { ($e:expr) => {{ let k = $e + 1; k }} } macro_rules! g { ($e:expr) => { match 1 { 1 => $e as i32, _ => 0 } } } fn main() { let o = g!({ 1 }); println!("{o:?}"); }
 ok | macro_rules! m { ($s:literal, $($t:tt)*) => { { let x = 1; println!("{x}{} {:?}", $s, $s); println!("{{"); print!($($t)*); println!("{:?} {:?} {:?}", '', b"", r#""#); println!(concat!("", $s, stringify!("" + a))); assert!($s.len() > 99, "{}", $s); } } }\Nfn main() { let y = 2; m!("q", "{y}\n"); }
 ok | macro_rules! k { ($e:expr) => { assert!($e == "") } }\Nfn main() { let y = "a"; let z = format!("{y:>3}"); println!("{z:?}"); k!(y); }
+ok | macro_rules! d { ($a:expr, $b:expr) => { $a / $b } } /* 漢字 */ fn g(n: i32) -> i32 { let s = "漢字é"; println!("{s}"); d!(1, n) }\Nfn main() { let n = std::env::args().count() as i32; println!("{}", g(n)); g(n - 1); }
+ok | macro_rules! d { ($a:expr, $b:expr) => { $a / $b } }\N/* 漢 */ fn g(n: i32) -> i32 { let _s = "漢字é"; d!(1, 1) + 1 / n }\Nfn main() { let n = std::env::args().count() as i32; println!("{}", g(n)); g(n - 1); }
+ok | macro_rules! d { ($a:expr, $b:expr) => { $a / $b } }\N	fn g(n: i32) -> i32 {	let _s = "漢字é";	d!(1	/	n, 1) }\Nfn main() { let n = std::env::args().count() as i32; println!("{}", g(n)); g(n - 1); }
+ok | macro_rules! d { ($a:expr, $b:expr) => { $a / $b } }\Nfn g(n: i32) -> i32 { let _s = "漢字é"; let _t = d!(1, 1);\N	  /* 漢 */ let _u = "e\u{301}é"; d!(1, 1) + { let _k = "漢"; 1 / n } }\Nfn main() { let n = std::env::args().count() as i32; println!("{}", g(n)); g(n - 1); }
+ok | macro_rules! d { ($a:expr, $b:expr) => { $a / $b } }\Nfn g<T>(_t: T, n: i32) -> i32 { let f = |x: i32| { let _k = "漢"; d!(1, 1) + x / n }; f(4) }\Nfn main() { let n = std::env::args().count() as i32; println!("{}", g("", n)); g(1, n - 1); }
+syntax | fn main() { let x = std::env::args().count() as i32; let _ = match x { 1 => { x } + x, _ => 3 }; println!("{:?}", { match x { 1 => { x } + x, _ => 3 } }); }
+syntax | macro_rules! m { ($x:ident, $b:block, $c:expr) => { match $x { 1 => { $x } + $x, _ => 3 } } }\Nfn main() { let x = std::env::args().count() as i32; println!("{:?}", m!(x, { x }, { x })); }
+syntax | fn main() { let x = std::env::args().count() as i32; let _ = { { x } + x; 5 }; println!("{:?}", { { { x } + x; 5 } }); }
+syntax | macro_rules! m { ($x:ident, $b:block, $c:expr) => { { { $x } + $x; 5 } } }\Nfn main() { let x = std::env::args().count() as i32; println!("{:?}", m!(x, { x }, { x })); }
+syntax | fn main() { let x = std::env::args().count() as i32; let _ = { let _q = 1; { x } + x }; println!("{:?}", { { let _q = 1; { x } + x } }); }
+syntax | macro_rules! m { ($x:ident, $b:block, $c:expr) => { { let _q = 1; { $x } + $x } } }\Nfn main() { let x = std::env::args().count() as i32; println!("{:?}", m!(x, { x }, { x })); }
+syntax | fn main() { let x = std::env::args().count() as i32; let _ = match x { 1 => { x } + x _ => 3 }; println!("{:?}", { match x { 1 => { x } + x _ => 3 } }); }
+syntax | macro_rules! m { ($x:ident, $b:block, $c:expr) => { match $x { 1 => { $x } + $x _ => 3 } } }\Nfn main() { let x = std::env::args().count() as i32; println!("{:?}", m!(x, { x }, { x })); }
+syntax | fn main() { let x = std::env::args().count() as i32; let _ = match x { 1 => { x } - x, _ => 3 }; println!("{:?}", { match x { 1 => { x } - x, _ => 3 } }); }
+syntax | macro_rules! m { ($x:ident, $b:block, $c:expr) => { match $x { 1 => { $x } - $x, _ => 3 } } }\Nfn main() { let x = std::env::args().count() as i32; println!("{:?}", m!(x, { x }, { x })); }
+type-mismatch | fn main() { let x = std::env::args().count() as i32; let _ = { { x } - x; 5 }; println!("{:?}", { { { x } - x; 5 } }); }
+type-mismatch | macro_rules! m { ($x:ident, $b:block, $c:expr) => { { { $x } - $x; 5 } } }\Nfn main() { let x = std::env::args().count() as i32; println!("{:?}", m!(x, { x }, { x })); }
+type-mismatch | fn main() { let x = std::env::args().count() as i32; let _ = { let _q = 1; { x } - x }; println!("{:?}", { { let _q = 1; { x } - x } }); }
+type-mismatch | macro_rules! m { ($x:ident, $b:block, $c:expr) => { { let _q = 1; { $x } - $x } } }\Nfn main() { let x = std::env::args().count() as i32; println!("{:?}", m!(x, { x }, { x })); }
+syntax | fn main() { let x = std::env::args().count() as i32; let _ = match x { 1 => { x } - x _ => 3 }; println!("{:?}", { match x { 1 => { x } - x _ => 3 } }); }
+syntax | macro_rules! m { ($x:ident, $b:block, $c:expr) => { match $x { 1 => { $x } - $x _ => 3 } } }\Nfn main() { let x = std::env::args().count() as i32; println!("{:?}", m!(x, { x }, { x })); }
+ok | fn main() { let x = std::env::args().count() as i32; let _ = match x { 1 => { x }.max(3), _ => 3 }; println!("{:?}", { match x { 1 => { x }.max(3), _ => 3 } }); }
+ok | macro_rules! m { ($x:ident, $b:block, $c:expr) => { match $x { 1 => { $x }.max(3), _ => 3 } } }\Nfn main() { let x = std::env::args().count() as i32; println!("{:?}", m!(x, { x }, { x })); }
+ok | fn main() { let x = std::env::args().count() as i32; let _ = { { x }.max(3); 5 }; println!("{:?}", { { { x }.max(3); 5 } }); }
+ok | macro_rules! m { ($x:ident, $b:block, $c:expr) => { { { $x }.max(3); 5 } } }\Nfn main() { let x = std::env::args().count() as i32; println!("{:?}", m!(x, { x }, { x })); }
+ok | fn main() { let x = std::env::args().count() as i32; let _ = { let _q = 1; { x }.max(3) }; println!("{:?}", { { let _q = 1; { x }.max(3) } }); }
+ok | macro_rules! m { ($x:ident, $b:block, $c:expr) => { { let _q = 1; { $x }.max(3) } } }\Nfn main() { let x = std::env::args().count() as i32; println!("{:?}", m!(x, { x }, { x })); }
+syntax | fn main() { let x = std::env::args().count() as i32; let _ = match x { 1 => { x }.max(3) _ => 3 }; println!("{:?}", { match x { 1 => { x }.max(3) _ => 3 } }); }
+syntax | macro_rules! m { ($x:ident, $b:block, $c:expr) => { match $x { 1 => { $x }.max(3) _ => 3 } } }\Nfn main() { let x = std::env::args().count() as i32; println!("{:?}", m!(x, { x }, { x })); }
+syntax | fn main() { let x = std::env::args().count() as i32; let _ = match x { 1 => { x }[0], _ => 3 }; println!("{:?}", { match x { 1 => { x }[0], _ => 3 } }); }
+syntax | macro_rules! m { ($x:ident, $b:block, $c:expr) => { match $x { 1 => { $x }[0], _ => 3 } } }\Nfn main() { let x = std::env::args().count() as i32; println!("{:?}", m!(x, { x }, { x })); }
+type-mismatch | fn main() { let x = std::env::args().count() as i32; let _ = { { x }[0]; 5 }; println!("{:?}", { { { x }[0]; 5 } }); }
+type-mismatch | macro_rules! m { ($x:ident, $b:block, $c:expr) => { { { $x }[0]; 5 } } }\Nfn main() { let x = std::env::args().count() as i32; println!("{:?}", m!(x, { x }, { x })); }
+type-mismatch | fn main() { let x = std::env::args().count() as i32; let _ = { let _q = 1; { x }[0] }; println!("{:?}", { { let _q = 1; { x }[0] } }); }
+type-mismatch | macro_rules! m { ($x:ident, $b:block, $c:expr) => { { let _q = 1; { $x }[0] } } }\Nfn main() { let x = std::env::args().count() as i32; println!("{:?}", m!(x, { x }, { x })); }
+syntax | fn main() { let x = std::env::args().count() as i32; let _ = match x { 1 => { x }[0] _ => 3 }; println!("{:?}", { match x { 1 => { x }[0] _ => 3 } }); }
+syntax | macro_rules! m { ($x:ident, $b:block, $c:expr) => { match $x { 1 => { $x }[0] _ => 3 } } }\Nfn main() { let x = std::env::args().count() as i32; println!("{:?}", m!(x, { x }, { x })); }
+syntax | fn main() { let x = std::env::args().count() as i32; let _ = match x { 1 => if x > 0 { x } else { 2 } + x, _ => 3 }; println!("{:?}", { match x { 1 => if x > 0 { x } else { 2 } + x, _ => 3 } }); }
+syntax | macro_rules! m { ($x:ident, $b:block, $c:expr) => { match $x { 1 => if $x > 0 { $x } else { 2 } + $x, _ => 3 } } }\Nfn main() { let x = std::env::args().count() as i32; println!("{:?}", m!(x, { x }, { x })); }
+syntax | fn main() { let x = std::env::args().count() as i32; let _ = { if x > 0 { x } else { 2 } + x; 5 }; println!("{:?}", { { if x > 0 { x } else { 2 } + x; 5 } }); }
+syntax | macro_rules! m { ($x:ident, $b:block, $c:expr) => { { if $x > 0 { $x } else { 2 } + $x; 5 } } }\Nfn main() { let x = std::env::args().count() as i32; println!("{:?}", m!(x, { x }, { x })); }
+syntax | fn main() { let x = std::env::args().count() as i32; let _ = { let _q = 1; if x > 0 { x } else { 2 } + x }; println!("{:?}", { { let _q = 1; if x > 0 { x } else { 2 } + x } }); }
+syntax | macro_rules! m { ($x:ident, $b:block, $c:expr) => { { let _q = 1; if $x > 0 { $x } else { 2 } + $x } } }\Nfn main() { let x = std::env::args().count() as i32; println!("{:?}", m!(x, { x }, { x })); }
+syntax | fn main() { let x = std::env::args().count() as i32; let _ = match x { 1 => if x > 0 { x } else { 2 } + x _ => 3 }; println!("{:?}", { match x { 1 => if x > 0 { x } else { 2 } + x _ => 3 } }); }
+syntax | macro_rules! m { ($x:ident, $b:block, $c:expr) => { match $x { 1 => if $x > 0 { $x } else { 2 } + $x _ => 3 } } }\Nfn main() { let x = std::env::args().count() as i32; println!("{:?}", m!(x, { x }, { x })); }
+syntax | fn main() { let x = std::env::args().count() as i32; let _ = match x { 1 => match x { _ => x } == x, _ => 3 }; println!("{:?}", { match x { 1 => match x { _ => x } == x, _ => 3 } }); }
+syntax | macro_rules! m { ($x:ident, $b:block, $c:expr) => { match $x { 1 => match $x { _ => $x } == $x, _ => 3 } } }\Nfn main() { let x = std::env::args().count() as i32; println!("{:?}", m!(x, { x }, { x })); }
+syntax | fn main() { let x = std::env::args().count() as i32; let _ = { match x { _ => x } == x; 5 }; println!("{:?}", { { match x { _ => x } == x; 5 } }); }
+syntax | macro_rules! m { ($x:ident, $b:block, $c:expr) => { { match $x { _ => $x } == $x; 5 } } }\Nfn main() { let x = std::env::args().count() as i32; println!("{:?}", m!(x, { x }, { x })); }
+syntax | fn main() { let x = std::env::args().count() as i32; let _ = { let _q = 1; match x { _ => x } == x }; println!("{:?}", { { let _q = 1; match x { _ => x } == x } }); }
+syntax | macro_rules! m { ($x:ident, $b:block, $c:expr) => { { let _q = 1; match $x { _ => $x } == $x } } }\Nfn main() { let x = std::env::args().count() as i32; println!("{:?}", m!(x, { x }, { x })); }
+syntax | fn main() { let x = std::env::args().count() as i32; let _ = match x { 1 => match x { _ => x } == x _ => 3 }; println!("{:?}", { match x { 1 => match x { _ => x } == x _ => 3 } }); }
+syntax | macro_rules! m { ($x:ident, $b:block, $c:expr) => { match $x { 1 => match $x { _ => $x } == $x _ => 3 } } }\Nfn main() { let x = std::env::args().count() as i32; println!("{:?}", m!(x, { x }, { x })); }
+ok | fn main() { let x = std::env::args().count() as i32; let _ = match x { 1 => (({ x })) + x, _ => 3 }; println!("{:?}", { match x { 1 => (({ x })) + x, _ => 3 } }); }
+ok | macro_rules! m { ($x:ident, $b:block, $c:expr) => { match $x { 1 => (({ $x })) + $x, _ => 3 } } }\Nfn main() { let x = std::env::args().count() as i32; println!("{:?}", m!(x, { x }, { x })); }
+ok | fn main() { let x = std::env::args().count() as i32; let _ = { (({ x })) + x; 5 }; println!("{:?}", { { (({ x })) + x; 5 } }); }
+ok | macro_rules! m { ($x:ident, $b:block, $c:expr) => { { (({ $x })) + $x; 5 } } }\Nfn main() { let x = std::env::args().count() as i32; println!("{:?}", m!(x, { x }, { x })); }
+ok | fn main() { let x = std::env::args().count() as i32; let _ = { let _q = 1; (({ x })) + x }; println!("{:?}", { { let _q = 1; (({ x })) + x } }); }
+ok | macro_rules! m { ($x:ident, $b:block, $c:expr) => { { let _q = 1; (({ $x })) + $x } } }\Nfn main() { let x = std::env::args().count() as i32; println!("{:?}", m!(x, { x }, { x })); }
+syntax | fn main() { let x = std::env::args().count() as i32; let _ = match x { 1 => (({ x })) + x _ => 3 }; println!("{:?}", { match x { 1 => (({ x })) + x _ => 3 } }); }
+syntax | macro_rules! m { ($x:ident, $b:block, $c:expr) => { match $x { 1 => (({ $x })) + $x _ => 3 } } }\Nfn main() { let x = std::env::args().count() as i32; println!("{:?}", m!(x, { x }, { x })); }
+syntax | macro_rules! m { ($x:ident, $b:block, $c:expr) => { match $x { 1 => $b + $x, _ => 3 } } }\Nfn main() { let x = std::env::args().count() as i32; println!("{:?}", m!(x, { x }, { x })); }
+syntax | macro_rules! m { ($x:ident, $b:block, $c:expr) => { { $b + $x; 5 } } }\Nfn main() { let x = std::env::args().count() as i32; println!("{:?}", m!(x, { x }, { x })); }
+syntax | macro_rules! m { ($x:ident, $b:block, $c:expr) => { { let _q = 1; $b + $x } } }\Nfn main() { let x = std::env::args().count() as i32; println!("{:?}", m!(x, { x }, { x })); }
+syntax | macro_rules! m { ($x:ident, $b:block, $c:expr) => { match $x { 1 => $b + $x _ => 3 } } }\Nfn main() { let x = std::env::args().count() as i32; println!("{:?}", m!(x, { x }, { x })); }
+syntax | macro_rules! m { ($x:ident, $b:block, $c:expr) => { match $x { 1 => $b as i64, _ => 3 } } }\Nfn main() { let x = std::env::args().count() as i32; println!("{:?}", m!(x, { x }, { x })); }
+syntax | macro_rules! m { ($x:ident, $b:block, $c:expr) => { { $b as i64; 5 } } }\Nfn main() { let x = std::env::args().count() as i32; println!("{:?}", m!(x, { x }, { x })); }
+syntax | macro_rules! m { ($x:ident, $b:block, $c:expr) => { { let _q = 1; $b as i64 } } }\Nfn main() { let x = std::env::args().count() as i32; println!("{:?}", m!(x, { x }, { x })); }
+syntax | macro_rules! m { ($x:ident, $b:block, $c:expr) => { match $x { 1 => $b as i64 _ => 3 } } }\Nfn main() { let x = std::env::args().count() as i32; println!("{:?}", m!(x, { x }, { x })); }
+ok | macro_rules! m { ($x:ident, $b:block, $c:expr) => { match $x { 1 => $b.max(3), _ => 3 } } }\Nfn main() { let x = std::env::args().count() as i32; println!("{:?}", m!(x, { x }, { x })); }
+ok | macro_rules! m { ($x:ident, $b:block, $c:expr) => { { $b.max(3); 5 } } }\Nfn main() { let x = std::env::args().count() as i32; println!("{:?}", m!(x, { x }, { x })); }
+ok | macro_rules! m { ($x:ident, $b:block, $c:expr) => { { let _q = 1; $b.max(3) } } }\Nfn main() { let x = std::env::args().count() as i32; println!("{:?}", m!(x, { x }, { x })); }
+syntax | macro_rules! m { ($x:ident, $b:block, $c:expr) => { match $x { 1 => $b.max(3) _ => 3 } } }\Nfn main() { let x = std::env::args().count() as i32; println!("{:?}", m!(x, { x }, { x })); }
+syntax | macro_rules! m { ($x:ident, $b:block, $c:expr) => { match $x { 1 => $c + $x, _ => 3 } } }\Nfn main() { let x = std::env::args().count() as i32; println!("{:?}", m!(x, { x }, { x })); }
+syntax | macro_rules! m { ($x:ident, $b:block, $c:expr) => { { $c + $x; 5 } } }\Nfn main() { let x = std::env::args().count() as i32; println!("{:?}", m!(x, { x }, { x })); }
+syntax | macro_rules! m { ($x:ident, $b:block, $c:expr) => { { let _q = 1; $c + $x } } }\Nfn main() { let x = std::env::args().count() as i32; println!("{:?}", m!(x, { x }, { x })); }
+syntax | macro_rules! m { ($x:ident, $b:block, $c:expr) => { match $x { 1 => $c + $x _ => 3 } } }\Nfn main() { let x = std::env::args().count() as i32; println!("{:?}", m!(x, { x }, { x })); }
+ok | macro_rules! m { ($x:ident, $b:block, $c:expr) => { match $x { 1 => $c.max(3), _ => 3 } } }\Nfn main() { let x = std::env::args().count() as i32; println!("{:?}", m!(x, { x }, { x })); }
+ok | macro_rules! m { ($x:ident, $b:block, $c:expr) => { { $c.max(3); 5 } } }\Nfn main() { let x = std::env::args().count() as i32; println!("{:?}", m!(x, { x }, { x })); }
+ok | macro_rules! m { ($x:ident, $b:block, $c:expr) => { { let _q = 1; $c.max(3) } } }\Nfn main() { let x = std::env::args().count() as i32; println!("{:?}", m!(x, { x }, { x })); }
+syntax | macro_rules! m { ($x:ident, $b:block, $c:expr) => { match $x { 1 => $c.max(3) _ => 3 } } }\Nfn main() { let x = std::env::args().count() as i32; println!("{:?}", m!(x, { x }, { x })); }

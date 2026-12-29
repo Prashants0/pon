@@ -1140,7 +1140,11 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
     }
     /// Replace a node by the value of a constant.
     fn named_constant(&mut self, id: u32, sym: SymId) -> Tv {
+        // Resolve the library constant's field names in its own scope.
+        let outer = self.tt.frame.std;
+        self.tt.frame.std = crate::is_std(sym);
         let v = self.tt.constant(sym);
+        self.tt.frame.std = outer;
         if let (Ok((t, i)), Some(Sig::Const(c))) = (&v, self.sigs.signature(sym)) && c.place { return self.place_of(id, *t, *i, sym) }
         self.constant_is(id, v)
     }
@@ -1335,6 +1339,10 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
             self.set_constant128(id, bits);
             return t as Tv;
         }
+        if qualifier == b"std::time" && name == b"UNIX_EPOCH"
+            && let Some((sym, Sig::Const(_))) = instance::std_item("UNIX_EPOCH") {
+            return self.named_constant(id, sym);
+        }
         if qualifier == b"std::f64::consts" {
             if let Some(v) = consts::of_f64(name) {
                 self.set_constant(id, v.to_bits());
@@ -1384,6 +1392,9 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
         full.extend_from_slice(self.sigs.name(s.sym).as_bytes());
         full.extend_from_slice(b"::");
         full.extend_from_slice(name);
+        if crate::is_std(s.sym) {
+            return instance::std_item(std::str::from_utf8(&full).ok()?).filter(|(_, sig)| matches!(sig, Sig::Const(_)));
+        }
         self.sigs.lookup_hashed(&full, crate::lex::hash(&full)).filter(|f| !self.tt.is_hidden(f.0))
     }
     /// What a name alone means that is no variable.
@@ -2180,7 +2191,7 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
         // Already found to be what is in a `Box`.
         if n.c == NONE { return self.res(self.c.tys[id as usize]) }
         let name = self.p.src(n.b, n.c);
-        if !(self.tt.frame.std && matches!(name, b"at" | b"data")) { self.unbox(n.a); }
+        if !(self.tt.frame.std && matches!(name, b"at" | b"data" | b"own" | b"text")) { self.unbox(n.a); }
         let t = self.single(n.a);
         if t == ERR { return ERR }
         if t == NEVER || self.is_unknown(t) { self.unknown_type(n.a); return ERR }
@@ -2306,7 +2317,7 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
             let v = self.expr(value, want);
             if let Exp::Has(w) = want { self.coerce(value, v, w); }
         }
-        if n.op == REST {
+        if n.op & REST != 0 {
             let rest = self.p.extra[first as usize + n.b as usize * 4];
             let v = self.expr(rest, Exp::Has(t));
             if way != NONE { self.report("wrong-variant", at, "only the fields of a struct can come from `..`, not those of a variant; write every field".into(), None) }
@@ -2491,7 +2502,10 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
             if typed > 0 { self.no_types(self.name_before(n.b)) }
             return self.builtin_call(id, n, t, op, at);
         }
-        if let Some(inner) = self.unbox(n.a) { t = inner }
+        // Cow has its own methods and Clone, which precede str in method lookup.
+        let on_cow = matches!(name, b"whole" | b"into_owned" | b"clone" | b"to_owned" | b"as_ref" | b"deref")
+            && self.tt.as_struct(self.base_of(t)).is_some_and(|s| instance::is_std(s.sym) && self.sigs.name(s.sym) == "Cow");
+        if !on_cow && let Some(inner) = self.unbox(n.a) { t = inner }
         // What these compare is the reference itself, if there is one behind it.
         let compares = matches!(name, b"eq" | b"ne" | b"lt" | b"le" | b"gt" | b"ge" | b"cmp" | b"partial_cmp") && self.is_reference(self.behind(t));
         if compares && self.tt.kind(t) == Some(Kind::RefMut) && let Some(t) = self.found_method(id, n, exp) { return t }
@@ -2940,6 +2954,7 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
             (b"String", b"from") => (make::TEXT, 1),
             (b"char", _) if let Some(t) = self.char_function(id, n, name, (s, e)) => return Some(t),
             (b"std::process", b"exit") => (0, 1),
+            (b"std::process", b"abort") => (0, 0),
             // The library has more of them.
             (b"Vec" | b"String", _) if crate::instance::std_item(&format!("{}::{}", String::from_utf8_lossy(q), String::from_utf8_lossy(name))).is_some() => return None,
             (b"Vec" | b"String", _) => {
@@ -2964,8 +2979,10 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
         self.heavy = true;
         let kind = if q == b"std::process" { K::Exit } else { K::Make };
         let result = if kind == K::Exit {
-            let t = self.expr(first, Exp::Has(I32));
-            self.coerce(first, t, I32);
+            if first != NONE {
+                let t = self.expr(first, Exp::Has(I32));
+                self.coerce(first, t, I32);
+            }
             NEVER
         } else if op == make::TEXT {
             self.c.needs_flow = true;
@@ -3221,6 +3238,18 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
             let want = self.tt.def(target, to, 0);
             return self.become_object(a, want, have, to);
         }
+        // Use the library Deref implementation to produce the byte slice and
+        // its length. The owner itself is a single-word reference.
+        if target == Kind::Ref && have != to && let (Some(h), Some(w)) = (self.tt.as_struct(have), self.tt.as_struct(to))
+            && instance::is_std(h.sym) && instance::is_std(w.sym)
+            && matches!((self.sigs.name(h.sym), self.sigs.name(w.sym)), ("PathBuf", "Path") | ("OsString", "OsStr")) {
+            if n.kind == K::Ref { self.fix_address(n.a); }
+            self.star(a);
+            self.wrap(a, K::Deref, to);
+            self.shared_deref(a, self.node(a).a, have, to);
+            self.wrap(a, K::Ref, want);
+            return true;
+        }
         // Array unsizing applies directly to a reference. Deref coercion
         // may reach a slice (e.g. through Vec), but cannot also unsize.
         if t != original && self.tt.kind(have) == Some(Kind::Array) && self.tt.kind(to) == Some(Kind::Slice)
@@ -3375,9 +3404,9 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
     fn compound(&mut self, id: u32, n: Node, ty: Tv, t: Tv) -> Option<Tv> {
             let r = self.res(t);
             if (ty >= STRUCT || r >= STRUCT) && ty != STRING && self.overloaded(id, n.op, true, (n.a, ty), (n.b, r)).is_some() { return Some(UNIT) }
-            // The template called an assignment trait. Even if its instance uses
-            // scalar arithmetic, the receiver is evaluated before the argument.
-            if self.plan.is_some() && self.planned(id).is_some() { self.p.nodes[id as usize].c = 1 }
+            // The template called an assignment trait, or a number gets a reference, for which Rust calls
+            // one too. Even if this is scalar arithmetic, the receiver comes before the argument.
+            if ty != STRING { self.p.nodes[id as usize].c = (self.plan.is_some() && self.planned(id).is_some() || self.is_reference(r)) as u32 }
             let b = self.node(n.b);
             // Rust then evaluates the left side first, as nobody expects.
             if b.kind == K::Ref && t != ERR && ty < STRUCT {

@@ -81,5 +81,5 @@ missing-trait | struct P<T: Clone> { a: T } struct D; fn main() { let p = P::<D>
 ok | struct P<'a, T> { a: &'a T } fn main() { let x = 1; let p = P::<i32> { a: &x }; println!("{}", p.a); }
 rust unsupported | struct P<'a, T> { a: &'a T } fn main() { let x = 1; let p = P::<'_, i32> { a: &x }; println!("{}", p.a); }
 rust unsupported | type A<T> = P<T, u8>; struct P<X, Y> { a: X, b: Y } fn main() { let p = A::<i32> { a: 1, b: 200 }; println!("{}", p.b.wrapping_add(100)); }
-wrong-count | type A<T> = P<T, u8>; struct P<X, Y>(X, Y); fn main() { let p = A::<i32>(1, 200); println!("{}", p.1.wrapping_add(100)); }
+not-a-function | type A<T> = P<T, u8>; struct P<X, Y>(X, Y); fn main() { let p = A::<i32>(1, 200); println!("{}", p.1.wrapping_add(100)); }
 rust unsupported | type A<X, Y> = P<Y, X>; struct P<X, Y> { a: X, b: Y } fn main() { let p = A::<u8, i32> { a: 300, b: 200 }; println!("{}", p.b); }

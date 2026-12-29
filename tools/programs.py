@@ -2,7 +2,7 @@
 
 found/  small programs that showed a fault of Pon once; it may refuse them, but not treat them differently
 rules/  small programs about one rule each (rules.txt)
-usage/, trial/, large/  ordinary programs, which must work
+usage/, trial/, large/, ordinary/  ordinary programs, which must work
 What is known to be wrong is in programs/known.txt with the reason. Anything else that is wrong fails.
 With PON_RUSTC_ANSWERS=FOLDER what rustc said, and what its programs printed, is kept there for the next time."""
 import glob, hashlib, json, os, signal, subprocess, sys, tempfile, time
@@ -75,7 +75,7 @@ with ThreadPoolExecutor(workers) as pool: results = list(pool.map(look, jobs[par
 count, bad = {}, 0
 for name, what, why in results:
     count[what] = count.get(what, 0) + 1
-    wrong = what not in ('same', 'both refuse', 'refused') or what == 'refused' and name.split('/')[0] in ('usage', 'trial', 'large')
+    wrong = what not in ('same', 'both refuse', 'refused') or what == 'refused' and name.split('/')[0] in ('usage', 'trial', 'large', 'ordinary')
     if wrong and name in known: print('known   ', name, what, '|', known[name])
     elif wrong: bad += 1; print('WRONG   ', name, what, '|', why)
     elif name in known: print('repaired', name, '- take it out of known.txt')

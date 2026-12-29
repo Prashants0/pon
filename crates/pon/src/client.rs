@@ -36,7 +36,7 @@ pub fn run(o: Options, began: Instant) -> i32 {
         else if req.target != pon_ir::Platform::host() { Err("cross-target".into()) }
         else if !meta.is_file() { Err("not a regular file".into()) }
         else { ask(req, &file) };
-    let done = match answer {
+    let mut done = match answer {
         Ok(d) => d,
         Err(why) => {
             mode = format!("no background process: {why}");
@@ -56,6 +56,12 @@ pub fn run(o: Options, began: Instant) -> i32 {
             return fail(req.json, "cannot-write", &format!("cannot write {}: {e}", target.display()), Some(&req.file));
         }
         if !req.json { print(2, format!("built {}\n", target.display()).as_bytes()); }
+    }
+    if req.cmd == Cmd::Run && let Some(binary) = &done.binary {
+        let run = exec::run_packed(req, binary);
+        print(1, run.out.as_bytes());
+        done.err += &run.err;
+        done.code = run.code;
     }
     print(2, done.err.as_bytes());
     if req.time { print(2, format!("time: total {:.2} ms ({mode})\n", began.elapsed().as_secs_f64() * 1e3).as_bytes()); }

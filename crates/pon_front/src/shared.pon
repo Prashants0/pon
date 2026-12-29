@@ -123,9 +123,13 @@ impl<T> Default for Rc<[T]> { fn default() -> Self { shared_list::<T>(0, 0) } }
 impl Default for Rc<str> { fn default() -> Self { "".into() } }
 impl<T: Debug + ?Sized> Debug for Rc<T> { fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { Debug::fmt(self.data, f) } }
 impl<T: Display + ?Sized> Display for Rc<T> { fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { Display::fmt(self.data, f) } }
-impl<T: PartialEq + ?Sized> PartialEq for Rc<T> { fn eq(&self, other: &Self) -> bool { *self.data == *other.data } }
+impl<T: PartialEq + ?Sized> PartialEq for Rc<T> { fn eq(&self, other: &Self) -> bool { *self.data == *other.data } fn ne(&self, other: &Self) -> bool { *self.data != *other.data } }
 impl<T: Eq + ?Sized> Eq for Rc<T> {}
-impl<T: PartialOrd + ?Sized> PartialOrd for Rc<T> { fn partial_cmp(&self, other: &Self) -> Option<Ordering> { self.data.partial_cmp(other.data) } }
+impl<T: PartialOrd + ?Sized> PartialOrd for Rc<T> { fn partial_cmp(&self, other: &Self) -> Option<Ordering> { self.data.partial_cmp(other.data) }
+    fn lt(&self, other: &Self) -> bool { *self.data < *other.data }
+    fn le(&self, other: &Self) -> bool { *self.data <= *other.data }
+    fn gt(&self, other: &Self) -> bool { *self.data > *other.data }
+    fn ge(&self, other: &Self) -> bool { *self.data >= *other.data } }
 impl<T: Ord + ?Sized> Ord for Rc<T> { fn cmp(&self, other: &Self) -> Ordering { self.data.cmp(other.data) } }
 
 /// Where nothing stands: a `Weak` that never had anything leads there.

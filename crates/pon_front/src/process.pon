@@ -1,9 +1,22 @@
-
-// Process and environment types; OS-specific implementations live in `sys_*.pon`.
-
-#[derive(Debug)]
+pub struct Args { front: usize, end: usize }
+pub struct ArgsOs { inner: Args }
+pub fn args_os() -> ArgsOs { ArgsOs { inner: args() } }
+impl Iterator for ArgsOs {
+    type Item = OsString;
+    fn next(&mut self) -> Option<OsString> { self.inner.next_os() }
+    fn size_hint(&self) -> (usize, Option<usize>) { self.inner.size_hint() }
+}
+impl ExactSizeIterator for ArgsOs {}
+impl DoubleEndedIterator for ArgsOs {
+    fn next_back(&mut self) -> Option<OsString> { self.inner.next_back_os() }
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum VarError { NotPresent, NotUnicode(OsString) }
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 pub struct OsString { bytes: Vec<u8> }
+pub fn var<K: AsRef<OsStr>>(key: K) -> Result<String, VarError> {
+    var_os(key).ok_or(VarError::NotPresent)?.into_string().map_err(VarError::NotUnicode)
+}
 impl Error for VarError {}
 impl Display for VarError {
     fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult {
@@ -31,5 +44,247 @@ impl Debug for OsString {
             }
         }
         f.write_str("\"")
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+pub struct ExitCode(u8);
+impl ExitCode {
+    pub const SUCCESS: ExitCode = ExitCode(0);
+    pub const FAILURE: ExitCode = ExitCode(1);
+}
+impl From<u8> for ExitCode { fn from(code: u8) -> Self { ExitCode(code) } }
+struct SysExitCodeDebug(u8);
+impl Debug for SysExitCodeDebug {
+    fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { f.debug_tuple("unix_exit_status").field(&self.0).finish() }
+}
+impl Debug for ExitCode {
+    fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { f.debug_tuple("ExitCode").field(&SysExitCodeDebug(self.0)).finish() }
+}
+
+pub fn current_dir() -> IoResult<PathBuf> { sys_cwd() }
+pub fn set_current_dir<P: AsRef<Path>>(dir: P) -> IoResult<()> { sys_chdir(dir.as_ref()) }
+pub fn process_id() -> u32 { sys_pid() }
+pub fn var_os<K: AsRef<OsStr>>(key: K) -> Option<OsString> { sys_var(key.as_ref()) }
+pub struct VarsOs { pairs: ArrayEnv }
+type ArrayEnv = VecDeque<(OsString, OsString)>;
+pub struct Vars { inner: VarsOs }
+pub fn vars_os() -> VarsOs { VarsOs { pairs: sys_environment() } }
+pub fn vars() -> Vars { Vars { inner: vars_os() } }
+impl Iterator for VarsOs {
+    type Item = (OsString, OsString);
+    fn next(&mut self) -> Option<Self::Item> { self.pairs.pop_front() }
+    fn size_hint(&self) -> (usize, Option<usize>) { (self.pairs.len(), Some(self.pairs.len())) }
+}
+impl Iterator for Vars {
+    type Item = (String, String);
+    fn next(&mut self) -> Option<Self::Item> {
+        let (k, v) = self.inner.next()?;
+        Some((k.into_string().unwrap(), v.into_string().unwrap()))
+    }
+    fn size_hint(&self) -> (usize, Option<usize>) { self.inner.size_hint() }
+}
+
+pub struct Stdio { how: u8, file: Option<File> }
+impl Stdio {
+    pub fn inherit() -> Self { Stdio { how: 0, file: None } }
+    pub fn null() -> Self { Stdio { how: 1, file: None } }
+    pub fn piped() -> Self { Stdio { how: 2, file: None } }
+}
+impl From<File> for Stdio { fn from(f: File) -> Self { Stdio { how: 3, file: Some(f) } } }
+
+pub struct Command {
+    program: OsString,
+    arguments: Vec<OsString>,
+    changes: Vec<(OsString, Option<OsString>)>,
+    clear: bool,
+    cwd: Option<PathBuf>,
+    input: Option<Stdio>,
+    output: Option<Stdio>,
+    errors: Option<Stdio>,
+}
+impl Command {
+    pub fn new<S: AsRef<OsStr>>(program: S) -> Self {
+        Command { program: program.as_ref().to_os_string(), arguments: Vec::new(), changes: Vec::new(),
+            clear: false, cwd: None, input: None, output: None, errors: None }
+    }
+    pub fn arg<S: AsRef<OsStr>>(&mut self, s: S) -> &mut Self {
+        self.arguments.push(s.as_ref().to_os_string());
+        self
+    }
+    pub fn args<I: IntoIterator<Item=S>, S: AsRef<OsStr>>(&mut self, args: I) -> &mut Self {
+        for arg in args { self.arg(arg); }
+        self
+    }
+    fn change(&mut self, key: OsString, val: Option<OsString>) {
+        let mut i = 0;
+        while i < self.changes.len() && self.changes[i].0.bytes < key.bytes { i += 1; }
+        if i < self.changes.len() && self.changes[i].0 == key { self.changes.remove(i); }
+        if val.is_some() || !self.clear { self.changes.insert(i, (key, val)); }
+    }
+    pub fn env<K: AsRef<OsStr>, V: AsRef<OsStr>>(&mut self, key: K, value: V) -> &mut Self {
+        self.change(key.as_ref().to_os_string(), Some(value.as_ref().to_os_string()));
+        self
+    }
+    pub fn envs<I: IntoIterator<Item=(K, V)>, K: AsRef<OsStr>, V: AsRef<OsStr>>(&mut self, vars: I) -> &mut Self {
+        for (key, value) in vars { self.env(key, value); }
+        self
+    }
+    pub fn env_remove<K: AsRef<OsStr>>(&mut self, key: K) -> &mut Self {
+        self.change(key.as_ref().to_os_string(), None);
+        self
+    }
+    pub fn env_clear(&mut self) -> &mut Self {
+        self.clear = true;
+        self.changes.clear();
+        self
+    }
+    pub fn current_dir<P: AsRef<Path>>(&mut self, path: P) -> &mut Self {
+        self.cwd = Some(path.as_ref().to_path_buf());
+        self
+    }
+    pub fn get_current_dir(&self) -> Option<&Path> {
+        match &self.cwd { Some(p) => Some(p.as_path()), None => None }
+    }
+    pub fn get_program(&self) -> &OsStr { self.program.as_os_str() }
+    pub fn stdin<T: Into<Stdio>>(&mut self, io: T) -> &mut Self { self.input = Some(io.into()); self }
+    pub fn stdout<T: Into<Stdio>>(&mut self, io: T) -> &mut Self { self.output = Some(io.into()); self }
+    pub fn stderr<T: Into<Stdio>>(&mut self, io: T) -> &mut Self { self.errors = Some(io.into()); self }
+    pub fn spawn(&mut self) -> IoResult<Child> { sys_spawn(self, false) }
+    pub fn status(&mut self) -> IoResult<ExitStatus> { self.spawn()?.wait() }
+    pub fn output(&mut self) -> IoResult<Output> { sys_spawn(self, true)?.wait_with_output() }
+}
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+pub struct ExitStatus { status: i32 }
+impl ExitStatus {
+    pub fn success(&self) -> bool { self.status == 0 }
+    pub fn code(&self) -> Option<i32> { sys_code(self.status) }
+}
+impl Display for ExitStatus {
+    fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { sys_status_text(self.status, f) }
+}
+struct SysExitStatusDebug(i32);
+impl Debug for SysExitStatusDebug {
+    fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { f.debug_tuple("unix_wait_status").field(&self.0).finish() }
+}
+impl Debug for ExitStatus {
+    fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { f.debug_tuple("ExitStatus").field(&SysExitStatusDebug(self.status)).finish() }
+}
+#[derive(Clone, PartialEq, Eq)]
+pub struct Output { pub status: ExitStatus, pub stdout: Vec<u8>, pub stderr: Vec<u8> }
+struct OutputBytes<'a>(&'a [u8]);
+impl<'a> Debug for OutputBytes<'a> {
+    fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult {
+        match from_utf8(self.0) { Ok(s) => Debug::fmt(&s, f), Err(_) => Debug::fmt(&self.0, f) }
+    }
+}
+impl Debug for Output {
+    fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult {
+        f.debug_struct("Output").field("status", &self.status)
+            .field("stdout", &OutputBytes(&self.stdout)).field("stderr", &OutputBytes(&self.stderr)).finish()
+    }
+}
+pub struct ChildStdin { file: File }
+pub struct ChildStdout { file: File }
+pub struct ChildStderr { file: File }
+impl From<ChildStdin> for Stdio { fn from(stream: ChildStdin) -> Self { Stdio::from(stream.file) } }
+impl From<ChildStdout> for Stdio { fn from(stream: ChildStdout) -> Self { Stdio::from(stream.file) } }
+impl From<ChildStderr> for Stdio { fn from(stream: ChildStderr) -> Self { Stdio::from(stream.file) } }
+impl IoWrite for ChildStdin {
+    fn write(&mut self, buf: &[u8]) -> IoResult<usize> { self.file.write(buf) }
+    fn flush(&mut self) -> IoResult<()> { Ok(()) }
+}
+impl Read for ChildStdout { fn read(&mut self, buf: &mut [u8]) -> IoResult<usize> { self.file.read(buf) } }
+impl Read for ChildStderr { fn read(&mut self, buf: &mut [u8]) -> IoResult<usize> { self.file.read(buf) } }
+pub struct Child {
+    pid: i32, status: Option<ExitStatus>,
+    pub stdin: Option<ChildStdin>, pub stdout: Option<ChildStdout>, pub stderr: Option<ChildStderr>
+}
+impl Child {
+    pub fn id(&self) -> u32 { self.pid as u32 }
+    pub fn kill(&mut self) -> IoResult<()> { if self.status.is_some() { Ok(()) } else { sys_kill(self.pid) } }
+    pub fn wait(&mut self) -> IoResult<ExitStatus> {
+        drop(self.stdin.take());
+        if let Some(status) = self.status { return Ok(status); }
+        let status = sys_wait(self.pid, false)?.unwrap();
+        self.status = Some(status);
+        Ok(status)
+    }
+    pub fn try_wait(&mut self) -> IoResult<Option<ExitStatus>> {
+        if self.status.is_none() { self.status = sys_wait(self.pid, true)?; }
+        Ok(self.status)
+    }
+    pub fn wait_with_output(mut self) -> IoResult<Output> {
+        drop(self.stdin.take());
+        let mut stdout = Vec::new();
+        let mut stderr = Vec::new();
+        let streams = sys_drain(&self, &mut stdout, &mut stderr);
+        drop(self.stdout.take());
+        drop(self.stderr.take());
+        let status = self.wait()?;
+        streams?;
+        Ok(Output { status, stdout, stderr })
+    }
+}
+struct CommandEnvDebug<'a>(&'a Command);
+struct CommandVarsDebug<'a>(&'a Command);
+impl<'a> Debug for CommandVarsDebug<'a> {
+    fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult {
+        let mut map = f.debug_map();
+        for (key, val) in &self.0.changes { map.entry(key, val); }
+        map.finish()
+    }
+}
+impl<'a> Debug for CommandEnvDebug<'a> {
+    fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult {
+        f.debug_struct("CommandEnv").field("clear", &self.0.clear).field("vars", &CommandVarsDebug(self.0)).finish()
+    }
+}
+struct FileDescDebug(i32);
+struct OwnedFdDebug(i32);
+impl Debug for OwnedFdDebug {
+    fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { f.debug_struct("OwnedFd").field("fd", &self.0).finish() }
+}
+impl Debug for FileDescDebug {
+    fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { f.debug_tuple("FileDesc").field(&OwnedFdDebug(self.0)).finish() }
+}
+struct CommandIoDebug<'a>(&'a Stdio);
+impl<'a> Debug for CommandIoDebug<'a> {
+    fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult {
+        match self.0.how {
+            0 => f.write_str("Inherit"), 1 => f.write_str("Null"), 2 => f.write_str("MakePipe"),
+            _ => f.debug_tuple("Fd").field(&FileDescDebug(self.0.file.as_ref().unwrap().fd)).finish()
+        }
+    }
+}
+impl Debug for Command {
+    fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult {
+        if f.alternate() {
+            let mut args = vec![self.program.clone()];
+            args.extend_from_slice(&self.arguments);
+            let mut d = f.debug_struct("Command");
+            d.field("program", &self.program).field("args", &args);
+            if self.clear || !self.changes.is_empty() { d.field("env", &CommandEnvDebug(self)); }
+            if self.cwd.is_some() { d.field("cwd", &self.cwd); }
+            if let Some(io) = &self.input { d.field("stdin", &Some(CommandIoDebug(io))); }
+            if let Some(io) = &self.output { d.field("stdout", &Some(CommandIoDebug(io))); }
+            if let Some(io) = &self.errors { d.field("stderr", &Some(CommandIoDebug(io))); }
+            return d.finish();
+        }
+        if let Some(dir) = &self.cwd { write!(f, "cd {:?} && ", dir)?; }
+        if self.clear { f.write_str("env -i ")?; }
+        let mut unset = false;
+        for (key, value) in &self.changes {
+            if value.is_none() {
+                if !unset { f.write_str("env ")?; unset = true; }
+                write!(f, "-u {} ", key.to_string_lossy())?;
+            }
+        }
+        for (key, value) in &self.changes {
+            if let Some(v) = value { write!(f, "{}={:?} ", key.to_string_lossy(), v)?; }
+        }
+        write!(f, "{:?}", self.program)?;
+        for arg in &self.arguments { write!(f, " {:?}", arg)?; }
+        Ok(())
     }
 }

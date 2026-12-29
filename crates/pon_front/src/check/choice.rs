@@ -4,7 +4,7 @@ use crate::Form;
 
 /// A variant of a type: its number, how it is written, and the range of its parts.
 #[derive(Clone, Copy)]
-pub(super) struct Way { pub ty: Tv, pub way: u32, form: Form, first: u32, count: u32 }
+pub(super) struct Way { pub ty: Tv, pub way: u32, pub form: Form, pub first: u32, pub count: u32 }
 
 /// What is known of a pattern.
 #[derive(Clone, Copy)]
@@ -129,6 +129,13 @@ impl<'s> Checker<'_, '_, 's> {
         while let Sig::Alias(a) = found { (sym, found) = self.tt.look(type_name(&a.ty)?)? }
         let Sig::Struct(sig) = found else { return None };
         let way = sig.variants.as_ref()?.iter().position(|v| v.name.as_bytes() == name)?;
+        // Keep non-stable kinds in the representation for OS error reporting.
+        // They cannot be named in a program, so a match still needs a catch-all.
+        if !self.tt.frame.std && crate::is_std(sym) && self.sigs.name(sym) == "ErrorKind"
+            && matches!(name, b"InputOutputError" | b"TooManyOpenFiles" | b"InProgress" | b"FilesystemLoop" | b"Uncategorized") {
+            self.report("unsupported", (s, e), "this ErrorKind variant is unstable in Rust".into(), None);
+            return Some(Way { ty: ERR, way: 0, form: Form::Plain, first: 0, count: 0 });
+        }
         let form = sig.variants.as_ref()?[way].form;
         // What the context wants tells the arguments.
         let wanted = match exp { Exp::Has(t) if sig.generics.is_some() => Some(self.res(t)).filter(|t| self.tt.as_struct(*t).is_some_and(|s| s.sym == sym && !s.args.is_empty())), _ => None };
@@ -146,6 +153,9 @@ impl<'s> Checker<'_, '_, 's> {
         let text = String::from_utf8_lossy(name);
         let of = if name == b"Self" { self.p.scope.this.as_ref().and_then(type_name).or(self.p.scope.owner)?.into() } else { text };
         let (mut sym, mut found) = self.tt.look(&of)?;
+        // `Self` names the constructor in an impl. An ordinary type
+        // alias does not introduce a name in the value namespace.
+        if name != b"Self" && matches!(found, Sig::Alias(_)) { return None }
         while let Sig::Alias(a) = found { (sym, found) = self.tt.look(type_name(&a.ty)?)? }
         let Sig::Struct(sig) = found else { return None };
         if sig.variants.is_some() || sig.form == Form::Named || sig.fields.iter().any(|f| !f.public) && !self.tt.sees_all(sym) { return None }
