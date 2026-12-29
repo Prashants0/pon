@@ -692,16 +692,18 @@ impl Out {
             }
             Count(op) => {
                 let r = self.read(is, ra, m.b, i, X16);
-                self.push(0x4e040c1f | r << 5);
+                let log = lane.size().ilog2();
+                self.push(dup_lane(log, false, 31, r));
+                let size = (wide as u32) << 22;
                 let unsigned = (!lane.is_signed() as u32) << 29;
                 self.push(match op {
                     CmpOp::Eq | CmpOp::Ne => 0x6ebf8fde,
                     CmpOp::Gt | CmpOp::Le => 0x4ebf37de | unsigned,
                     CmpOp::Ge | CmpOp::Lt => 0x4ebf3fde | unsigned,
-                });
+                } | size);
                 if matches!(op, CmpOp::Ne | CmpOp::Le | CmpOp::Lt) { self.push(0x6e205bde) }
-                self.push(0x6ea0bbde); // negate masks to ones
-                self.push(0x4eb1bbde); // addv
+                self.push(0x6ea0bbde | size); // negate masks to ones
+                self.push(sum_lanes(log, false, 30, 30));
             }
         }
         if kind.stores() {

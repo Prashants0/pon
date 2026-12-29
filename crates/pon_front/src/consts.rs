@@ -85,7 +85,9 @@ fn value_here(tt: &mut Types, text: &str, ty: Tv, (owner, of): (&str, SymId)) ->
     let checked = checked.map_err(|t| (vec![], t))?;
     if let Some(at) = tt.cycle.take() { return Err((p.diags, Trouble::Cycle(at))) }
     if blocked || !p.diags.is_empty() { return Err((p.diags, Trouble::Blocked)) }
-    let (typed, bad) = (Typed { tys: &checked.tys, vars: &checked.vars, tt }, |(code, at, msg): Bad| (vec![diag(code, at.0, at.1, msg)], Trouble::Blocked));
+    let typed = Typed { tys: &checked.tys, vars: &checked.vars, tt };
+    let bad = |(code, at, msg): Bad| (vec![diag(code, at.0, at.1, msg)], Trouble::Blocked);
+    if of != NOBODY && typed.tt.holds_cell(typed.vars, ty) { typed.tt.sigs.keep_cell(of, shows_cell(&p, typed, e)) }
     let found = if is_single(ty) { eval(&p, typed, e).map(|b| Tree::Bits(b).into()) } else { tree(&p, typed, e) };
     match found {
         Ok(v) => Ok(tt.keep_tree(ty, &v)),
@@ -199,7 +201,6 @@ fn tree(p: &Parser, c: Typed, id: u32) -> Result<Arc<Tree>, Bad> {
         K::Str => Tree::Text(p.strs[n.a as usize].clone()).into(),
         K::Table if n.op == 1 => return Err(no()),
         K::Table => p.trees[n.a as usize].clone(),
-        K::Number => Tree::Bits(n.a as u64 | (n.b as u64) << 32).into(),
         K::Ref if n.op & PASS_MUT != 0 => return Err(no()),
         // Keep the identity of shared statics. More complex borrows are
         // checked when reading the result of the constant interpreter.
@@ -212,8 +213,7 @@ fn tree(p: &Parser, c: Typed, id: u32) -> Result<Arc<Tree>, Bad> {
         }
         K::Ref => Tree::Link(tree(p, c, n.a)?).into(),
         K::Deref => match &*tree(p, c, n.a)? { Tree::Link(t) => t.clone(), _ => return Err(no()) },
-        // For a constant of a type parameter, only `flow` asks, and just whether there is a value.
-        K::Unit | K::Long => Tree::Parts(NONE, vec![]).into(),
+        K::Unit => Tree::Parts(NONE, vec![]).into(),
         K::Nothing => Tree::Parts(0, vec![]).into(),
         K::Tuple => Tree::Parts(NONE, list(n.a, n.b)?).into(),
         K::Variant => Tree::Parts(n.c, list(n.a, n.b)?).into(),
@@ -255,44 +255,94 @@ fn tree(p: &Parser, c: Typed, id: u32) -> Result<Arc<Tree>, Bad> {
 /// The value that rustc makes last for ever if a reference to this checked expression is needed.
 #[inline(never)]
 pub fn promoted(p: &Parser, c: Typed, id: u32) -> Option<Arc<Tree>> {
-    if may_last(p, c, id, false) { tree(p, c, id).ok().filter(|t| !has_cell(c.tt, c.vars, c.ty(id), t)) } else { None }
+    if may_last(p, c, id, 0) && !shows_cell(p, c, id) { tree(p, c, id).ok() } else { None }
 }
-/// The same for the value of a constant, without that value. `calls`: this runs in any case, so that calls are possible too.
-pub fn lasts_in_constant(p: &Parser, c: Typed, id: u32, calls: bool) -> bool { promoted(p, c, id).is_some() || calls && may_last(p, c, id, true) }
-/// `calls`: may there be calls in it, all of a `const fn`?
-fn may_last(p: &Parser, c: Typed, id: u32, calls: bool) -> bool {
+/// The same without that value, which a type parameter may leave open. In a constant, what stands before `sure` runs in
+/// any case.
+pub fn lasts(p: &Parser, c: Typed, id: u32, sure: u32) -> bool {
     let n = p.nodes[id as usize];
-    let may = |id: u32| may_last(p, c, id, calls);
+    let is_open = |m: &Node| (m.kind == K::Long || m.kind == K::Number && m.op == 1) && m.start >= n.start && m.end <= n.end;
+    may_last(p, c, id, sure) && !shows_cell(p, c, id) && (sure > 0 || tree(p, c, id).is_ok() || p.nodes.iter().any(is_open))
+}
+/// `sure` is 0 outside of a constant. Before it there may be calls, all of a `const fn`, and other statements.
+fn may_last(p: &Parser, c: Typed, id: u32, sure: u32) -> bool {
+    let n = p.nodes[id as usize];
+    let may = |id: u32| may_last(p, c, id, sure);
     // Something must be left that goes away.
     if matches!(n.kind, K::Struct | K::Variant) && c.tt.as_struct(c.ty(id)).is_some_and(|s| s.marked()) { return false }
     let all = |a: u32, count: u32| (a..a + count).all(|i| may(p.extra[i as usize]));
     match n.kind {
-        // Whether there is a cell in one of these depends on its value.
-        K::Table if calls => !c.tt.holds_cell(c.vars, c.ty(id)),
-        K::Lit | K::Float | K::Bool | K::Char | K::Str | K::Const | K::Table | K::Number | K::Nothing | K::Unit | K::Long => true,
+        K::Table | K::Long | K::Lit | K::Float | K::Bool | K::Char | K::Str | K::Const | K::Number | K::Nothing | K::Unit => true,
         K::Tuple | K::Variant => all(n.a, n.b),
         K::Array => n.op != VEC && all(n.a, n.b),
         K::Repeat => n.op != VEC && may(n.a),
-        K::Struct => n.op != REST && (0..n.b).all(|i| may(p.extra[(n.a + NAME as u32 + i * 4 + 3) as usize])),
+        K::Struct => p.rest_of(n, 0).is_none_or(|r| may(r.0)) && (0..n.b).all(|i| may(p.extra[(n.a + NAME as u32 + i * 4 + 3) as usize])),
         K::Neg | K::Not | K::Cast => may(n.a),
-        K::Ref => n.op & PASS_MUT == 0 && may(n.a),
+        K::Field => !c.tt.is_ref(c.ty(n.a)) && may(n.a),
+        K::Index => c.tt.get(c.ty(n.a)).is_some_and(|d| d.kind == Kind::Array) && matches!(p.nodes[n.b as usize].kind, K::Lit | K::Const) && may(n.a),
+        K::Ref => n.op & PASS_MUT == 0 && may(n.a) && !shows_cell(p, c, n.a),
         K::Bin => {
             let mut left = id;
             while p.nodes[left as usize].kind == K::Bin {
                 let m = p.nodes[left as usize];
-                // A division must be sure not to fail.
-                let divides = calls && [BinOp::Div as u8, BinOp::Rem as u8].contains(&m.op) && !is_float_ty(c.ty(left));
-                if !may(m.b) || divides && !eval(p, c, m.b).is_ok_and(|v| v != 0 && v != mask(c.ty(m.b), u64::MAX)) { return false }
+                let divides = [BinOp::Div as u8, BinOp::Rem as u8].contains(&m.op) && !is_float_ty(c.ty(left));
+                if !may(m.b) || divides && !is_safe(p, c, m) { return false }
                 left = m.a;
             }
             may(left)
         }
-        K::Block if calls => n.b == 0 && n.c != NONE && may(n.c),
-        K::Call | K::Method if calls => {
+        K::Block => (sure > 0 || n.b == 0) && n.c != NONE && may(n.c),
+        K::Call | K::Method if n.start < sure => {
             let t = c.ty(id);
             !c.tt.owns(c.vars, t) && !c.tt.holds_cell(c.vars, t) && (n.kind == K::Call || may(n.a)) && all(n.b, n.c)
         }
         _ => false,
+    }
+}
+/// Is it sure that this division does not fail? For that, rustc wants to see the numbers themselves, and does not calculate.
+fn is_safe(p: &Parser, c: Typed, n: Node) -> bool {
+    let t = c.ty(n.a);
+    // That of a reference is a function that is called.
+    if !is_int_ty(t) { return false }
+    let number = |id: u32| {
+        let n = p.nodes[id as usize];
+        let is = matches!(n.kind, K::Lit | K::Const) || n.kind == K::Neg && p.nodes[n.a as usize].kind == K::Lit;
+        if is { eval128(p, c, id).ok() } else { None }
+    };
+    let (most, signed) = limit128(t);
+    // Of the numbers below 0 only -1 can fail, with the least of all.
+    number(n.b).is_some_and(|v| v != 0 && (!signed || v != most * 2 + 1 || number(n.a).is_some_and(|v| v != most + 1)))
+}
+/// Could there be a cell in this value? rustc does not look at what a call gives, only at its type, and the same for the
+/// constants of traits.
+pub fn shows_cell(p: &Parser, c: Typed, id: u32) -> bool {
+    if !c.tt.may_hold_cell(c.vars, c.ty(id)) { return false }
+    let n = p.nodes[id as usize];
+    let in_any = |a: u32, count: u32| (a..a + count).any(|i| shows_cell(p, c, p.extra[i as usize]));
+    match n.kind {
+        K::Nothing => false,
+        K::Table if n.op == 0 => c.tt.sigs.shows_cell(SymId(n.c)),
+        K::Long => c.tt.sigs.shows_cell(SymId(n.c)),
+        K::Tuple | K::Variant => in_any(n.a, n.b),
+        K::Array if n.op != VEC => in_any(n.a, n.b),
+        K::Repeat if n.op != VEC => c.len(id) > 0 && shows_cell(p, c, n.a),
+        K::Struct => p.rest_of(n, 0).is_some_and(|r| shows_cell(p, c, r.0)) || (0..n.b).any(|i| shows_cell(p, c, p.extra[(n.a + NAME as u32 + i * 4 + 3) as usize])),
+        K::Field => shows_cell(p, c, n.a),
+        K::Block if n.c != NONE => shows_cell(p, c, n.c),
+        K::If if n.c != NONE => shows_cell(p, c, n.b) || shows_cell(p, c, n.c),
+        K::Match => (0..n.c).any(|i| shows_cell(p, c, p.extra[(n.b + i * 3 + 2) as usize])),
+        // The values that a variable gets, if all are seen.
+        K::Path => {
+            let is = |id: u32| { let of = p.nodes[whole_of(p, id) as usize]; of.kind == K::Path && of.c == n.c };
+            let shows = |m: &Node| match m.kind {
+                K::Let if m.c == n.c && m.b != NONE => shows_cell(p, c, m.b),
+                K::Assign if is(m.a) => shows_cell(p, c, m.b),
+                K::Ref => m.op & PASS_MUT != 0 && is(m.a),
+                _ => false,
+            };
+            !p.nodes.iter().any(|l| l.kind == K::Let && l.c == n.c) || p.nodes.iter().any(shows)
+        }
+        _ => true,
     }
 }
 /// Is there a cell in this value of type `t`, so that it can change?
@@ -333,6 +383,7 @@ pub fn eval128(p: &Parser, c: Typed, id: u32) -> Result<u128, Bad> {
             let v = p.lit_value(n);
             if is_128_ty(t) { v } else { mask(t, v as u64) as u128 }
         }
+        K::Number if n.op == 0 => (n.a as u64 | (n.b as u64) << 32) as u128,
         K::Float | K::Const => p.lit_value(n),
         K::Bool | K::Char => n.a as u128,
         K::Not => {

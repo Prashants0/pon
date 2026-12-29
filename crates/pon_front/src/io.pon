@@ -731,3 +731,70 @@ impl<W: IoWrite + ?Sized> FmtWrite for IoFormat<'_, W> {
         }
     }
 }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SeekFrom { Start(u64), End(i64), Current(i64) }
+pub trait Seek {
+    fn seek(&mut self, pos: SeekFrom) -> IoResult<u64>;
+    fn rewind(&mut self) -> IoResult<()> { self.seek(SeekFrom::Start(0))?; Ok(()) }
+    fn stream_position(&mut self) -> IoResult<u64> { self.seek(SeekFrom::Current(0)) }
+    fn seek_relative(&mut self, offset: i64) -> IoResult<()> { self.seek(SeekFrom::Current(offset))?; Ok(()) }
+}
+impl<S: Seek + ?Sized> Seek for &mut S {
+    fn seek(&mut self, pos: SeekFrom) -> IoResult<u64> { (**self).seek(pos) }
+    fn stream_position(&mut self) -> IoResult<u64> { (**self).stream_position() }
+    fn seek_relative(&mut self, offset: i64) -> IoResult<()> { (**self).seek_relative(offset) }
+}
+impl<T: AsRef<[u8]>> Seek for Cursor<T> {
+    fn seek(&mut self, pos: SeekFrom) -> IoResult<u64> {
+        let (base, offset) = match pos {
+            SeekFrom::Start(n) => { self.pos = n; return Ok(n); }
+            SeekFrom::End(n) => { let bytes: &[u8] = self.inner.as_ref(); (bytes.len() as u64, n) }
+            SeekFrom::Current(n) => (self.pos, n),
+        };
+        let next = if offset < 0 { base.checked_sub(offset.unsigned_abs()) } else { base.checked_add(offset as u64) };
+        match next {
+            Some(n) => { self.pos = n; Ok(n) }
+            None => Err(io_message(ErrorKind::InvalidInput, "invalid seek to a negative or overflowing position")),
+        }
+    }
+    fn stream_position(&mut self) -> IoResult<u64> { Ok(self.pos) }
+}
+impl<W: IoWrite + Seek> Seek for BufWriter<W> {
+    fn seek(&mut self, pos: SeekFrom) -> IoResult<u64> {
+        self.drain_buffer()?;
+        self.writer.seek(pos)
+    }
+}
+impl<R: Seek> Seek for BufReader<R> {
+    fn seek(&mut self, pos: SeekFrom) -> IoResult<u64> {
+        let target = match pos {
+            SeekFrom::Current(n) => {
+                let unread = (self.end - self.pos) as i64;
+                match n.checked_sub(unread) {
+                    Some(by) => SeekFrom::Current(by),
+                    None => {
+                        self.inner.seek(SeekFrom::Current(-unread))?;
+                        self.pos = 0;
+                        self.end = 0;
+                        SeekFrom::Current(n)
+                    }
+                }
+            }
+            other => other,
+        };
+        let next = self.inner.seek(target)?;
+        self.pos = 0;
+        self.end = 0;
+        Ok(next)
+    }
+    fn stream_position(&mut self) -> IoResult<u64> {
+        Ok(self.inner.stream_position()?.checked_sub((self.end - self.pos) as u64).expect("overflow when subtracting remaining buffer size from inner stream position"))
+    }
+    fn seek_relative(&mut self, offset: i64) -> IoResult<()> {
+        if offset >= -(self.pos as i64) && offset <= (self.end - self.pos) as i64 {
+            self.pos = (self.pos as i64 + offset) as usize;
+        } else { self.seek(SeekFrom::Current(offset))?; }
+        Ok(())
+    }
+}

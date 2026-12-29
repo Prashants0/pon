@@ -29,6 +29,8 @@ pub trait Stages: Sync {
     fn closure_in(&self, sym: SymId, sigs: &Self::Sigs) -> Option<SymId> { let _ = (sym, sigs); None }
     /// The item that a copy of a generic function, or a closure, was written in.
     fn origin(&self, sym: SymId, sigs: &Self::Sigs) -> Option<SymId> { let _ = (sym, sigs); None }
+    /// The item that a provided function counts lines from, and how many lines above it starts.
+    fn origin_line(&self, sym: SymId, sigs: &Self::Sigs) -> Option<(SymId, u32)> { self.origin(sym, sigs).map(|s| (s, 0)) }
     /// Why a function of a program without errors could not be provided, and which one of the program is at fault.
     /// If a function could not be made and that is a fault of the compiler: which.
     fn lost(&self, sigs: &Self::Sigs) -> Option<String> { let _ = sigs; None }
@@ -98,6 +100,7 @@ impl Stages for Real {
     }
     fn label(&self, sym: SymId, sigs: &Self::Sigs) -> String { pon_front::label(sym, sigs) }
     fn origin(&self, sym: SymId, sigs: &Self::Sigs) -> Option<SymId> { pon_front::origin(sym, sigs) }
+    fn origin_line(&self, sym: SymId, sigs: &Self::Sigs) -> Option<(SymId, u32)> { pon_front::origin_line(sym, sigs) }
     fn optimize<'a>(&self, f: &'a IrFn, body: &dyn Fn(SymId) -> Option<&'a IrFn>, uses: &dyn Fn(SymId) -> Use) -> (CompiledFn, Vec<SymId>) {
         let o = pon_opt::optimize_in_program_for(f, body, uses, pon_opt::Options { overflow_checks: false, ..Default::default() }, self.platform);
         (pon_emit::emit_for(&o.func, self.platform), o.consulted)
@@ -317,7 +320,14 @@ impl<S: Stages> Engine<S> {
         };
         let changed_old: Vec<usize> = (0..old_items.len()).filter(|&o| was_changed[o]).collect();
         let mut extra_syms: Vec<SymId> = vec![];
-        let mut redo_all = pon_front::reaches_impls(&old_items, &changed_old);
+        let by_name: HashMap<&str, &Item> = if same_order || old_items.is_empty() { HashMap::new() } else { old_items.iter().map(|i| (&*i.name, i)).collect() };
+        let changed_new: Vec<usize> = if old_items.is_empty() { vec![] } else if same_order { changed_old.clone() } else {
+            (0..items.len()).filter(|&i| by_name.get(&*items[i].name).is_none_or(|o| differs(o, &items[i]))).collect()
+        };
+        let renamed = if old_items.is_empty() { Some(vec![]) } else { pon_front::renamed((&old_items, &changed_old), (&items, &changed_new)) };
+        let mut redo_all = renamed.is_none();
+        let renamed = renamed.unwrap_or_default();
+        redo_all |= pon_front::reaches_impls(&old_items, &changed_old, &renamed);
         let mut old_words: Vec<Word> = vec![];
         for &o in &changed_old { redo_all |= self.stages.affects(&self.sigs, &old_items[o], &mut old_words, &mut extra_syms); }
         let old_words: Vec<(String, Option<(SymId, String)>)> = old_words.into_iter().map(|(w, of)| (w.into(), of.map(|(s, n)| (s, n.into())))).collect();
@@ -325,7 +335,6 @@ impl<S: Stages> Engine<S> {
         // Update signatures, noting every name that was added, removed or changed.
         self.stages.origins(&mut self.sigs, self.expansion.as_ref().map(|(_, m)| m), &items);
         let mut changed_sigs: HashSet<SymId, Fast> = HashSet::default();
-        let mut changed_new: Vec<usize> = vec![];
         let mut redo = vec![];
         let (mut fns, old_extras) = if old_items.is_empty() {
             // Fresh build: every item is new, so skip name matching and change tracking.
@@ -353,7 +362,6 @@ impl<S: Stages> Engine<S> {
                     self.stages.set(&mut self.sigs, state.sym, Some(item.sig.clone()));
                     self.stages.set_marks(&mut self.sigs, state.sym, item);
                     changed_sigs.insert(state.sym);
-                    changed_new.push(i);
                 }
                 if !state.done || marks(old) != marks(item) || old.col != item.col || old_src[old.start as usize..old.end as usize] != src[item.start as usize..item.end as usize] {
                     redo.push(i);
@@ -375,7 +383,6 @@ impl<S: Stages> Engine<S> {
                             self.stages.set(&mut self.sigs, state.sym, Some(item.sig.clone()));
                             self.stages.set_marks(&mut self.sigs, state.sym, item);
                             changed_sigs.insert(state.sym);
-                            changed_new.push(i);
                         }
                         if !state.done || marks(old) != marks(item) || old.col != item.col || (o != i && matches!(item.sig, Sig::Impl(_))) || old_src[old.start as usize..old.end as usize] != *text { redo.push(i); }
                         fns.push(state);
@@ -386,7 +393,6 @@ impl<S: Stages> Engine<S> {
                         self.stages.set_marks(&mut self.sigs, sym, item);
                         self.stages.set_order(&mut self.sigs, sym, i as u32);
                         changed_sigs.insert(sym);
-                        changed_new.push(i);
                         redo.push(i);
                         fns.push(FnState {
                             sym, done: false, code: None, ir: None, version: 0, optimized: None, callees: vec![], uses: vec![], diags: vec![],
@@ -402,15 +408,16 @@ impl<S: Stages> Engine<S> {
             (fns, old_extras)
         };
         let mut words: Vec<Word> = old_words.iter().map(|(w, of)| (&**w, of.as_ref().map(|(s, n)| (*s, &**n)))).collect();
-        redo_all |= pon_front::reaches_impls(&items, &changed_new);
+        redo_all |= pon_front::reaches_impls(&items, &changed_new, &renamed);
         for &i in &changed_new { redo_all |= self.stages.affects(&self.sigs, &items[i], &mut words, &mut extra_syms); }
         changed_sigs.extend(extra_syms);
+        words.extend(renamed.iter().map(|w| (&**w, None)));
         words.sort_unstable();
         words.dedup();
         if redo_all {
             redo = (0..fns.len()).collect();
         } else {
-            let mut look = !changed_sigs.is_empty() || !words.is_empty();
+            let (mut look, mut hidden) = (!changed_sigs.is_empty() || !words.is_empty(), !renamed.is_empty());
             loop {
                 // What a result hides may be another type now, without a change of the declaration.
                 for &i in &redo { if items[i].hides() { look |= changed_sigs.insert(fns[i].sym) } }
@@ -426,6 +433,11 @@ impl<S: Stages> Engine<S> {
                 };
                 redo = (0..fns.len()).filter(|&i| listed.next_if_eq(&i).is_some() || stale(i)).collect();
                 words.clear();
+                // Where a name means something else, so does a declaration with it, though that is the same text.
+                if !std::mem::take(&mut hidden) { continue }
+                for &i in &redo {
+                    if pon_front::shows(&items[i], &src[items[i].start as usize..items[i].end as usize], &renamed) { look |= changed_sigs.insert(fns[i].sym) }
+                }
             }
         }
 
@@ -847,10 +859,12 @@ impl<S: Stages> Engine<S> {
 
     /// The line where function `i` begins, from which its panics count. One of the library has no place in the file.
     fn line(&self, i: usize) -> u32 {
-        let item = if i < self.items.len() { Some(i) } else {
-            self.stages.origin(self.fns[i].sym, &self.sigs).and_then(|s| self.index.get(&s)).map(|&i| i as usize)
+        let (item, above) = if i < self.items.len() { (Some(i), 0) } else {
+            self.stages.origin_line(self.fns[i].sym, &self.sigs)
+                .and_then(|(s, above)| self.index.get(&s).map(|&i| (Some(i as usize), above)))
+                .unwrap_or((None, 0))
         };
-        item.and_then(|i| self.items.get(i)).map_or(1, |it| it.line)
+        item.and_then(|i| self.items.get(i)).map_or(1, |it| it.line.saturating_sub(above))
     }
 
     /// The compiled program as it is now, unaffected by later updates.

@@ -152,6 +152,7 @@ impl<'a> Parser<'a> {
                 self.binding(start, BY_REFERENCE | mutable as u8 * MUTABLE)
             }
             T::Ident | T::SelfType | T::Up | T::SelfValue => self.named_pattern(),
+            T::Lt | T::Shl => { self.limit(); self.pat_node(P::Err, start, [0; 2], 0) }
             T::Int | T::Float | T::Str | T::Char | T::True | T::False | T::Minus => { let v = self.limit(); self.ranged(start, v) }
             T::DotDot => {
                 let next = self.lx.src[self.lx.pos..].trim_ascii_start().first().copied().unwrap_or(b')');
@@ -208,15 +209,16 @@ impl<'a> Parser<'a> {
                 let up = self.up(0, &[e]);
                 self.mk(K::Neg, 0, start, self.lx.prev_end, [e, 0, 0], up)
             }
-            T::Ident | T::SelfType => match self.path() {
-                Some(name) if name[1] != 0 => {
+            T::Ident | T::SelfType => match (self.lx.start, self.path()) {
+                (start, Some(name)) if name[1] != 0 => {
                     let a = self.extra.len() as u32;
                     self.extra.extend(name);
-                    self.mk(K::Long, 0, name[0], name[3], [a, 0, 0], Up { flags: 0, depth: 0 })
+                    self.mk(K::Long, 0, start, name[3], [a, 0, 0], Up { flags: 0, depth: 0 })
                 }
-                Some([.., s, e, hash]) => self.mk(K::Path, 0, s, e, [s, e, hash], Up { flags: 0, depth: 0 }),
-                None => self.err(self.lx.start, self.lx.end),
+                (_, Some([.., s, e, hash])) => self.mk(K::Path, 0, s, e, [s, e, hash], Up { flags: 0, depth: 0 }),
+                (_, None) => self.err(self.lx.start, self.lx.end),
             },
+            T::Lt | T::Shl => self.stop_unsupported("a path that begins with `<` is not supported in a pattern"),
             _ => self.unexpected("a constant"),
         }
     }
@@ -225,7 +227,7 @@ impl<'a> Parser<'a> {
         if self.lx.tok != T::DotDot { return self.pat_node(P::Value, start, [from, 0], 0) }
         let closed = match text(&self.lx) { b".." => 0, b"..=" => CLOSED, _ => { self.unexpected("`..` or `..=`"); 0 } };
         self.lx.next();
-        let open = !matches!(self.lx.tok, T::Int | T::Float | T::Str | T::Char | T::True | T::False | T::Minus | T::Ident | T::SelfType);
+        let open = !matches!(self.lx.tok, T::Int | T::Float | T::Str | T::Char | T::True | T::False | T::Minus | T::Ident | T::SelfType | T::Lt | T::Shl);
         if open && (closed != 0 || from == NONE) { self.unexpected("the end of the range"); }
         let to = if open { NONE } else { self.limit() };
         self.pat_node(P::Range, start, [from, to], closed)
@@ -234,15 +236,24 @@ impl<'a> Parser<'a> {
     /// `Name` or `Type::Name`: as in `extra`. None after an error.
     fn path(&mut self) -> Option<[u32; NAME]> {
         let (start, mut end, mut hash) = (self.lx.start, self.lx.end, self.lx.hash);
+        let first = self.lx.tok;
         self.lx.next();
         let mut name = [0, 0, start, end, hash];
+        let param = self.scope.gen_.types.iter().position(|t| t.as_bytes() == self.src(start, end));
+        let mut of = if first == T::SelfType { self.scope.this.clone() } else { param.map(|i| Type::Param(i as u8)) };
         while self.lx.tok == T::PathSep {
             self.lx.next();
             if self.lx.tok != T::Ident && !crate::written::goes_up(&self.lx, &crate::written::path(self.src(start, end))) { self.stop_unsupported("this kind of path is not supported"); return None }
+            if name[1] != 0 && let Some(t) = of.take() { of = Some(self.type_in(t, (start, name[2], end))?) }
             name[1] = end;
             (end, hash) = (self.lx.end, self.lx.hash);
             name = [start, name[1], self.lx.start, end, hash];
             self.lx.next();
+        }
+        // `Self::T::NAME`, of which the checker cannot read the type from the text.
+        if let Some(t) = of.filter(|t| matches!(t, Type::Assoc(_))) {
+            self.types.push((t, (start, name[1])));
+            name = [self.types.len() as u32 - 1, IN_TYPES, name[2], end, hash];
         }
         Some(name)
     }
@@ -536,7 +547,7 @@ impl<'a> Parser<'a> {
                 self.extra.extend(&parts);
                 pat(self.extra.len() as u32 - n.b, n.b, if n.kind == K::Tuple { P::Tuple } else { P::List })
             }
-            K::Path | K::Field | K::Index | K::Deref => {
+            K::Path | K::Field | K::Index | K::Part | K::Deref => {
                 *count += 1;
                 let name = [start, end, *count];
                 let v = self.mk(K::Path, 0, start, end, name, Up { flags: 0, depth: 0 });

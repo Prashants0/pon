@@ -167,7 +167,7 @@ impl<'s> Types<'s> {
             return Some(if parts == old { t } else { self.compound(d.kind, &parts) });
         }
         let elem = self.frozen(d.elem)?;
-        if d.kind == Kind::Array && d.len >= OPEN_LEN && is_var(d.len as Tv) { return None }
+        if d.kind == Kind::Array && is_open(d.len) && is_var(d.len as Tv) { return None }
         Some(if elem == d.elem { t } else { self.def(d.kind, elem, d.len) })
     }
 
@@ -201,13 +201,26 @@ impl<'s> Types<'s> {
         while !left.is_empty() {
             let (count, mut wrong) = (left.len(), None);
             left.retain(|&i| match self.bound(&g.bounds[i].ty, &g.bounds[i].of) { Ok(()) => false, Err(e) => { wrong.get_or_insert(e); true } });
+            // One that contradicts another is noted all the same, so a second try would find nothing.
+            if let Some(clash) = self.contradiction() { return Err(clash) }
             if left.len() == count { return wrong.map_or(Ok(()), Err) }
+        }
+        // What a trait says of its own types is looked at when something asks for them.
+        if let Some(t) = self.trait_sig(sym) && !is_std(sym) {
+            for a in t.assoc.iter().filter(|a| a.bounds.len() > 1) {
+                let is = Trait { of: sym, args: self.frame.env.clone() };
+                self.project(is, &a.name)?;
+                if let Some(clash) = self.contradiction() { return Err(clash) }
+            }
         }
         Ok(())
     }
     fn bound(&mut self, ty: &Type, of: &TraitRef) -> Result<(), Trouble> {
         let this = self.resolve_unsized(ty)?;
         let (is, assoc) = self.trait_ref(this, of)?;
+        if of.lives.is_empty() && !of.is_call() && let Some(n) = self.trait_sig(is.of).map(|t| t.around.gen_.lives.len()).filter(|n| *n > 0) {
+            return Err(Trouble::Report("missing-lifetime", format!("`{}` has {n} lifetime parameter{}, which must be given here", of.name, if n == 1 { "" } else { "s" }), None));
+        }
         self.promise(is, assoc)
     }
     /// Take it that something has a trait, and that its associated types are these.
@@ -221,10 +234,12 @@ impl<'s> Types<'s> {
             })) { self.clash = Some((name.clone(), old, t)) }
             self.equal.push((is, name, t));
         }
-        match self.clash.take() {
-            Some((name, a, b)) => Err(Trouble::Report("type-mismatch", format!("`{name}` cannot be both `{}`, as a trait asks for here, and `{}`", self.show(&self.vars, a), self.show(&self.vars, b)), None)),
-            None => Ok(()),
-        }
+        self.contradiction().map_or(Ok(()), Err)
+    }
+    /// Two traits say of the same associated type that it is something else.
+    fn contradiction(&self) -> Option<Trouble> {
+        let (name, a, b) = self.clash.as_ref()?;
+        Some(Trouble::Report("type-mismatch", format!("`{name}` cannot be both `{}`, as a trait asks for here, and `{}`", self.show(&self.vars, *a), self.show(&self.vars, *b)), None))
     }
     fn told(&self, is: &Trait, name: &str) -> Option<Tv> { self.equal.iter().find(|e| *e.1 == *name && self.all_same(&e.0, is)).map(|e| e.2) }
     /// Note that something has a trait, and with it those that the trait asks for.
@@ -292,6 +307,10 @@ impl<'s> Types<'s> {
         self.in_vec -= 1;
         args.extend(more?);
         if let Some(t) = self.too_loose(&sig.around.gen_, &args[1..].iter().fold(vec![ERR], |mut all, t| { all.push(*t); all })) { return Err(self.no_size(t)) }
+        let (lives, given) = (sig.around.gen_.lives.len(), t.lives.len());
+        if given != lives && given > 0 && !t.is_call() {
+            return Err(Trouble::Report("wrong-count", format!("`{}` has {lives} lifetime parameter{}, but this gives {given}", t.name, if lives == 1 { "" } else { "s" }), None));
+        }
         let wants = sig.around.gen_.types.len();
         // In `Add` and the like, what is not written is the type itself.
         while is_std(of) && args.len() < wants { args.push(this) }
@@ -391,6 +410,8 @@ impl<'s> Types<'s> {
                 if let Some(i) = old { return Ok(PARAM + i as u32) }
                 let shown = format!("<{} as {}>::{name}", self.show(&self.vars, is.args[0]), self.show_trait(is));
                 let assoc = self.trait_sig(is.of).and_then(|s| s.assoc.iter().find(|a| &*a.name == name));
+                // It is kept for longer than the variables that led to it.
+                let is = &Trait { of: is.of, args: is.args.iter().map(|a| self.frozen(*a).unwrap_or(*a)).collect() };
                 let bulk = self.bulk_of(&is.args).unwrap_or_else(|| { self.goes_on(Over::Type); Bulk::ONE });
                 self.params.push(Param { name: shown, number: NO_NUMBER, known: 0, of: Some((is.clone(), name.into())), hidden: None, lives: 0, number_type: None, loose: assoc.is_some_and(|a| a.loose), bulk });
                 let t = PARAM + self.params.len() as u32 - 1;
@@ -678,6 +699,10 @@ impl<'s> Types<'s> {
             if let Reason::Impl(sym, around) = why && let Some((f, _)) = self.sigs.look(&format!("{}{}::{method}", if is_std(sym) { "::" } else { "" }, self.sigs.name(sym)), false) {
                 if !self.sigs.fits(sym) { self.blocked = true; return None }
                 (of, env) = (f, around);
+            } else if method == "clamp" && is.of == instance::known_sym(Known::Ord as usize)
+                && let t = self.find(is.args[0]) && crate::types::is_int_ty(t)
+                && let Some((f, _)) = instance::std_item(&format!("{}::clamp", crate::item::prim_name(t))) {
+                (of, env) = (f, vec![]);
             }
             env.extend(own);
         }

@@ -36,6 +36,7 @@ jobs:
       - run: cargo build --release -p pon
       - run: python3 tools/programs.py target/release/pon
       - name: Programs that grow without an end
+        if: success() || failure()
         run: python3 tools/endless.py target/release/pon
   random:
     name: random programs

@@ -768,3 +768,13 @@ pub fn temp_dir() -> PathBuf {
     }
     PathBuf::from("/tmp")
 }
+
+fn sys_seek(fd: i32, pos: SeekFrom) -> IoResult<u64> {
+    let (offset, whence) = match pos {
+        SeekFrom::Start(n) => (n as i64, 0),
+        SeekFrom::Current(n) => (n, 1),
+        SeekFrom::End(n) => (n, 2),
+    };
+    let n = c_lseek(fd, offset, whence);
+    if n < 0 { Err(IoError::last_os_error()) } else { Ok(n as u64) }
+}

@@ -468,7 +468,10 @@ impl<'a> Scanner<'a> {
                 }
                 Start::Struct | Start::Enum => {
                     let (mut name, mods) = ((0, 0), self.at());
-                    item::struct_decl(&mut self.lx, &mut self.diags, kind == Start::Enum, &attrs, mods, &mut name, &mut vec![]).map(|s| (name, 0, Sig::Struct(s)))
+                    item::struct_decl(&mut self.lx, &mut self.diags, kind == Start::Enum, &attrs, mods, &mut name, &mut vec![]).map(|mut s| {
+                        if let Some((nl, col)) = attrs.clone_at { s.clone_at = (line.saturating_sub(nl + 1), col) }
+                        (name, 0, Sig::Struct(s))
+                    })
                 }
                 // With type parameters around it, its value may be another one for each type, and with lifetimes its type. And others than `B<f64>` do
                 // not have what stands in `impl B<f64>`.
@@ -596,11 +599,12 @@ impl<'a> Scanner<'a> {
             self.nest += 1;
             let fits = self.nest <= 60;
             if !fits { self.diags.push(diag("too-deep", place.0, place.0 + 1, "these functions are nested too deeply".into())) }
-            for (lx, _) in starts.into_iter().take_while(|_| fits) {
+            let blocks = if fits { blocks_around(self.src.as_bytes(), open as usize, starts.iter().map(|s| s.0.start)) } else { vec![] };
+            for ((lx, _), block) in starts.into_iter().zip(blocks) {
                 // The keyword may stand on a line after its attributes.
                 if lx.start < done { continue }
                 // In a block of its own, it is known only in that.
-                self.within = Some(block_around(self.src.as_bytes(), open as usize, lx.start as usize).unwrap_or(place));
+                self.within = Some(block.unwrap_or(place));
                 self.lx = lx;
                 self.items(None, true);
                 done = self.lx.prev_end;
@@ -810,9 +814,9 @@ impl<'a> Scanner<'a> {
             return true;
         };
         let mut name = format!("{before}<");
-        this.write(&mut name);
+        this.write_whole(&mut name);
         name += " as ";
-        of.write(&mut name);
+        of.write_whole(&mut name);
         name += ">";
         let around = Arc::new(Around { gen_: scope.gen_, this, of: Some(of.clone()) });
         let sig = ImplSig { around: around.clone(), of, assoc: vec![], methods: vec![] };
@@ -1022,20 +1026,32 @@ pub(crate) fn inner_item(lx: &Lexer) -> Option<bool> {
     }
 }
 
-/// The braces around `at` in the function whose body begins at `open`, if there are others than those.
-fn block_around(s: &[u8], open: usize, at: usize) -> Option<(u32, u32)> {
-    let (mut around, mut pos) = (vec![open], open + 1);
-    while pos < at {
-        match s[pos] {
-            b'{' => around.push(pos),
-            b'}' => { around.pop(); }
-            b'"' | b'\'' | b'/' => if let Some((p, _)) = skip_special(s, pos) { pos = p; continue },
-            _ => {}
+/// The braces around each of these places, which come in their order, in the function whose body begins at `open`; none
+/// where there are no others than those. One way through the text for all of them.
+fn blocks_around(s: &[u8], open: usize, places: impl Iterator<Item = u32>) -> Vec<Option<(u32, u32)>> {
+    let (mut around, mut pos) = (vec![(open, 0)], open + 1);
+    let mut found = vec![];
+    // Where each block of the way ends that is closed already, by where it begins.
+    let mut ends = std::collections::HashMap::new();
+    let mut waiting = 0;
+    let mut go = |to: usize, all: bool, around: &mut Vec<(usize, u32)>, waiting: &mut u32| {
+        while pos < to && (!all || *waiting > 0) {
+            match s[pos] {
+                b'{' => around.push((pos, 0)),
+                b'}' => if let Some((from, asked)) = around.pop() && asked > 0 { *waiting -= asked; ends.insert(from as u32, pos as u32 + 1); },
+                b'"' | b'\'' | b'/' => if let Some((p, _)) = skip_special(s, pos) { pos = p; continue },
+                _ => {}
+            }
+            pos += 1;
         }
-        pos += 1;
+    };
+    for at in places {
+        go(at as usize, false, &mut around, &mut waiting);
+        let inside = around.len() > 1;
+        if inside && let Some(last) = around.last_mut() { last.1 += 1; waiting += 1; found.push(Some(last.0 as u32)) } else { found.push(None) }
     }
-    let from = around.pop().filter(|_| !around.is_empty())?;
-    Some((from as u32, skip_body(s, from + 1, &mut vec![]).0? as u32))
+    go(s.len(), true, &mut around, &mut waiting);
+    found.into_iter().map(|from| from.and_then(|from| Some((from, *ends.get(&from)?)))).collect()
 }
 
 /// The text of the function that stands for an `impl` block without any.

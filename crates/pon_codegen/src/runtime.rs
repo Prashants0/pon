@@ -132,6 +132,7 @@ fn panic_frame(a: &mut Asm) {
     a.address(3, Target::FileName);
     let done = a.skip(B);
     a.land(library);
+    a.put(&[movz(false, 1, 1, 0)]);
     a.text(3, "library/pon");
     a.land(done);
     a.put(&[str_x(3, SP, 0), str_x(1, SP, 1), str_x(2, SP, 2)]);

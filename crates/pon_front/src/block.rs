@@ -396,6 +396,7 @@ impl<'s> Block<'_, 's> {
         let mut there = View { sig: s, in_trait: true, lives: b.lives.len(), types: b.types.len(), std: is_std(of), last: HERE, behind: vec![], exact: false, alias: None };
         let more = |g: &Generics, around: &Generics| g.outlives.len() > around.outlives.len() || g.lasting.len() > around.lasting.len();
         if more(g, a) != more(h, b) { return self.say("wrong-signature", format!("`{name}` must say here what lasts longer than something else just as it does in the trait")) }
+        if let Some(what) = self.asks_more(s, (f, g), h, t) { return self.say("wrong-signature", format!("`{name}` asks for `{what}` here, which does not follow from what the trait says")) }
         // One that only the result or a bound names is a parameter of the function itself; the others are new for each call.
         let early = |f: &FnSig, g: &Generics, around: &Generics| (around.lives.len()..g.lives.len()).filter(|i| {
             let l = FIRST + *i as Lt;
@@ -438,6 +439,44 @@ impl<'s> Block<'_, 's> {
             }
         }
         if !fine { self.say("wrong-signature", format!("the lifetimes of `{name}` are not those that it has in the trait; write them as they are there")) } else if !same { self.unclear(name) }
+    }
+    /// What a function of an `impl` says of lifetimes, but its trait does not.
+    fn asks_more(&self, s: &ImplSig, (f, g): (&FnSig, &Generics), h: &Generics, t: &TraitSig) -> Option<String> {
+        let (a, b) = (&s.around.gen_, &t.around.gen_);
+        let (outlives, lasting) = (&g.outlives[a.outlives.len()..], &g.lasting[a.lasting.len()..]);
+        if outlives.is_empty() && lasting.is_empty() { return None }
+        // What the names in the trait stand for here.
+        let lives: Vec<Lt> = (0..b.lives.len()).map(|i| s.of.lives.get(i).copied().unwrap_or(ANON)).chain((0..h.lives.len() - b.lives.len()).map(|i| FIRST + (a.lives.len() + i) as Lt)).collect();
+        let types: Vec<Type> = (0..b.types.len()).map(|i| i.checked_sub(1).and_then(|i| s.of.args.get(i)).unwrap_or(&s.around.this).clone()).chain((0..h.types.len() - b.types.len()).map(|i| Type::Param((a.types.len() + i) as u8))).collect();
+        let there = |l: Lt| if l < FIRST { l } else { lives[(l - FIRST) as usize] };
+        let std = self.tt.frame.std;
+        let parts = |t: &Type| { let (mut lives, mut types) = (vec![], vec![]); instance::components(self.tt.sigs, std, t, &mut lives, &mut types); (lives, types) };
+        let mut known: Vec<(Lt, Lt)> = a.outlives.iter().copied().chain(h.outlives.iter().map(|o| (there(o.0), there(o.1)))).collect();
+        let mut last: Vec<(Type, Lt)> = vec![];
+        let mut learn = |t: &Type, l: Lt| { let (lives, types) = parts(t); known.extend(lives.into_iter().map(|x| (x, l))); last.extend(types.into_iter().map(|t| (t, l))) };
+        for (t, l) in &a.lasting { learn(t, *l) }
+        for (t, l) in &h.lasting { learn(&instance::subst_type(t, &lives, &types), there(*l)) }
+        for t in f.params.iter().chain([&f.ret, &s.around.this]).chain(&s.of.args) { t.walk(&mut |t| if let Type::Ref(l, t) | Type::RefMut(l, t) = t { learn(t, *l) }) }
+        let longer = |a: Lt, b: Lt| {
+            let mut met = vec![a, STATIC];
+            if a == ANON || b == ANON { return false }
+            if a != STATIC { met.pop(); }
+            let mut i = 0;
+            while i < met.len() { if met[i] == b || met[i] == STATIC { return true } for k in &known { if k.0 == met[i] && k.1 != ANON && !met.contains(&k.1) { met.push(k.1) } } i += 1 }
+            false
+        };
+        let shown = |l: Lt| if l == STATIC { "'static".to_string() } else { g.lives.get((l.max(FIRST) - FIRST) as usize).map_or("'_".into(), |n| n.to_string()) };
+        if let Some((a, b)) = outlives.iter().find(|o| !longer(o.0, o.1)) { return Some(format!("{}: {}", shown(*a), shown(*b))) }
+        let (t, l) = lasting.iter().find(|(t, l)| {
+            let (lives, types) = parts(t);
+            let is_known = |t: &Type| last.iter().any(|k| k.0 == *t && longer(k.1, *l));
+            // An associated type lasts as long as all that it follows from.
+            let follows = |t: &Type| if let Type::Assoc(a) = t { [&a.0].into_iter().chain(a.1.iter().flat_map(|of| &of.args)).all(|t| { let (lives, types) = parts(t); lives.iter().all(|x| longer(*x, *l)) && types.iter().all(is_known) }) } else { false };
+            !matches!(t, Type::Opaque(_)) && (lives.iter().any(|x| !longer(*x, *l)) || types.iter().any(|t| !is_known(t) && !follows(t)))
+        })?;
+        let mut out = String::new();
+        t.write_named(&mut out, &g.types);
+        Some(format!("{out}: {}", shown(*l)))
     }
     fn unclear(&mut self, name: &str) { self.say("unsupported", format!("the lifetimes in the types of `{name}` are too involved; write the types as they are in the trait")) }
 
@@ -592,6 +631,16 @@ fn overlaps_ref_blanket<'s>(tt: &mut Types<'s>, sym: SymId, s: &'s ImplSig, k: K
     bounds_can_hold(tt, &bounds, 0)
 }
 
+/// Could another crate that uses this one implement it for a type of its own? Rust asks this of every program. A trait of
+/// this file for `&X` is such a one, as `&` and `Box` count as the type in them, and `Tr<X> for u8` too, but not for `Vec<X>`.
+fn is_for_others(tt: &Types, is: &Trait) -> bool {
+    is.args.iter().any(|a| {
+        let mut t = tt.find(*a);
+        while let Some(to) = tt.get(t).filter(|d| matches!(d.kind, Kind::Ref | Kind::RefMut)).map(|d| d.elem).or_else(|| tt.boxed(t)) { t = tt.find(to) }
+        is_var(t)
+    })
+}
+
 /// Can all `bounds` hold simultaneously for some instantiation of open variables,
 /// under Rust's open-world coherence rules?
 fn bounds_can_hold<'s>(tt: &mut Types<'s>, bounds: &[Trait], depth: u32) -> bool {
@@ -599,11 +648,10 @@ fn bounds_can_hold<'s>(tt: &mut Types<'s>, bounds: &[Trait], depth: u32) -> bool
     if bounds.is_empty() || tt.is_over() { return true }
     // To look for implementations takes much longer than to look at a type.
     if depth > MAX_DEPTH || tt.is_enough(1 << 10) { tt.goes_on(Over::Trait); return true }
-    // Pick a settled bound whose self type is not an unconstrained variable.
+    // Pick one of which it is known that nobody else can say that it holds.
     let pick = bounds.iter().position(|b| {
-        let this = tt.find(b.args[0]);
-        if instance::is_sized(b.of) { return !is_var(this) }
-        !is_var(this) && (!is_std(b.of) || b.args.iter().any(|&a| is_own_head(tt, a)))
+        if instance::is_sized(b.of) { return !is_var(tt.find(b.args[0])) }
+        !is_for_others(tt, b) && (!is_std(b.of) || instance::calls(b.of).is_some() || b.args.iter().any(|&a| is_own_head(tt, a)))
     });
     let Some(idx) = pick else { return true };
     let b = &bounds[idx];

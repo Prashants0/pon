@@ -119,9 +119,10 @@ impl Generics {
 }
 
 impl Len {
-    fn write_named(&self, out: &mut String, params: &[Box<str>]) {
+    fn write_as(&self, out: &mut String, params: &[Box<str>], whole: bool) {
         match self {
             Len::Value(n) => { let _ = write!(out, "{n}"); }
+            Len::Text(t) if whole => *out += &t.replace("::", SEP.encode_utf8(&mut [0; 4])),
             Len::Text(t) => *out += t,
             Len::Param(i) => match params.get(*i as usize).filter(|n| !n.is_empty()) {
                 Some(n) => *out += n,
@@ -169,20 +170,23 @@ impl Type {
     /// Is there `'static` in it?
     pub fn has_static(&self) -> bool { self.lifetimes().contains(&STATIC) }
     /// Write it so that equal types are equal texts. Of a path, only the last name counts.
-    pub fn write(&self, out: &mut String) { self.write_named(out, &[]) }
+    pub fn write(&self, out: &mut String) { self.write_as(out, &[], false) }
+    /// The same, but with whole paths, so that `io::Error` is not `fmt::Error`.
+    pub fn write_whole(&self, out: &mut String) { self.write_as(out, &[], true) }
     /// Like `write`, using parameter names from `params` when present (for diagnostics).
-    pub(crate) fn write_named(&self, out: &mut String, params: &[Box<str>]) {
+    pub(crate) fn write_named(&self, out: &mut String, params: &[Box<str>]) { self.write_as(out, params, false) }
+    fn write_as(&self, out: &mut String, params: &[Box<str>], whole: bool) {
         let list = |out: &mut String, before: &str, parts: &[Type], after: &str| {
             *out += before;
-            for (i, p) in parts.iter().enumerate() { if i > 0 { *out += ", " } p.write_named(out, params) }
+            for (i, p) in parts.iter().enumerate() { if i > 0 { *out += ", " } p.write_as(out, params, whole) }
             *out += after;
         };
         let life = |l: Lt| if l == ANON { String::new() } else { format!("'{l} ") };
         match self {
             Type::Prim(p) => *out += crate::item::prim_name(*p as Tv),
-            Type::Named(n) => *out += last(n),
+            Type::Named(n) => write_path(out, n, whole),
             Type::Of(of) => {
-                *out += last(&of.name);
+                write_path(out, &of.name, whole);
                 *out += "<";
                 for l in &of.lives { *out += &life(*l) }
                 list(out, "", &of.args, ">");
@@ -193,29 +197,29 @@ impl Type {
             },
             Type::Assoc(a) => {
                 *out += "<";
-                a.0.write_named(out, params);
-                if let Some(t) = &a.1 { *out += " as "; t.write_named(out, params) }
+                a.0.write_as(out, params, whole);
+                if let Some(t) = &a.1 { *out += " as "; t.write_as(out, params, whole) }
                 *out += ">.";
                 *out += &a.2;
             }
             Type::Opaque(i) => { let _ = write!(out, "impl {i}"); }
             Type::Hidden(h) => { let _ = write!(out, "impl {} of {}", h.2, h.0.0); list(out, "<", &h.1, ">") }
-            Type::Array(a) => { *out += "["; a.0.write_named(out, params); *out += "; "; a.1.write_named(out, params); *out += "]" }
-            Type::Number(n) => n.write_named(out, params),
+            Type::Array(a) => { *out += "["; a.0.write_as(out, params, whole); *out += "; "; a.1.write_as(out, params, whole); *out += "]" }
+            Type::Number(n) => n.write_as(out, params, whole),
             Type::Slice(t) => list(out, "[", std::slice::from_ref(t), "]"),
             Type::Ref(l, t) => list(out, &format!("&{}", life(*l)), std::slice::from_ref(t), ""),
             Type::RefMut(l, t) => list(out, &format!("&{}mut ", life(*l)), std::slice::from_ref(t), ""),
             Type::Vec(t) => list(out, "Vec<", std::slice::from_ref(t), ">"),
             Type::Option(t) => list(out, "Option<", std::slice::from_ref(t), ">"),
-            Type::Result(b) => { *out += "Result<"; b.0.write_named(out, params); list(out, ", ", std::slice::from_ref(&b.1), ">") }
+            Type::Result(b) => { *out += "Result<"; b.0.write_as(out, params, whole); list(out, ", ", std::slice::from_ref(&b.1), ">") }
             Type::Tuple(parts) => list(out, "(", parts, if parts.len() == 1 { ",)" } else { ")" }),
             Type::String => *out += "String",
             Type::Str => *out += "str",
-            Type::Fault(i) => *out += last(FAULTS[*i as usize]),
+            Type::Fault(i) => write_path(out, FAULTS[*i as usize], whole),
             Type::Open => *out += "_",
             Type::Closure(i) => { let _ = write!(out, "closure {i}"); }
-            Type::Pointer(of) => { *out += "fn "; list(out, "", &of.args, " -> "); of.assoc.iter().for_each(|a| a.1.write_named(out, params)) }
-            Type::Dyn(of) => { *out += "dyn "; *out += &life(of.1); of.0.write_named(out, params); for name in &of.2 { *out += " + "; *out += name; } for (n, t) in &of.0.assoc { *out += ", "; *out += n; *out += " = "; t.write_named(out, params) } }
+            Type::Pointer(of) => { *out += "fn "; list(out, "", &of.args, " -> "); of.assoc.iter().for_each(|a| a.1.write_as(out, params, whole)) }
+            Type::Dyn(of) => { *out += "dyn "; *out += &life(of.1); of.0.write_as(out, params, whole); for name in &of.2 { *out += " + "; *out += name; } for (n, t) in &of.0.assoc { *out += ", "; *out += n; *out += " = "; t.write_as(out, params, whole) } }
         }
     }
     /// Can `as` make this of something? It may turn into a pointer to a function, a `dyn Trait` or a slice.
@@ -241,6 +245,11 @@ impl Type {
 
 /// A path as it is written in types, without spaces.
 pub fn path(s: &[u8]) -> Box<str> { shown(s).chars().filter(|c| !c.is_whitespace()).collect::<String>().into() }
+/// Write a path or only its last name. In the name of an item, `::` stands before its own name, and `SEP` between modules.
+fn write_path(out: &mut String, path: &str, whole: bool) {
+    if !whole { return *out += last(path) }
+    for (i, part) in path.split("::").enumerate() { if i > 0 { out.push(SEP) } *out += part }
+}
 /// The last name of a path.
 pub fn last(path: &str) -> &str { path.rfind("::").map_or(path, |i| &path[i + 2..]) }
 impl TraitRef {
@@ -248,12 +257,12 @@ impl TraitRef {
     pub fn parts(&self) -> impl Iterator<Item = &Type> { self.args.iter().chain(self.assoc.iter().map(|a| &a.1)) }
     /// Is it `Fn(..)` or the like?
     pub fn is_call(&self) -> bool { matches!(last(&self.name), "Fn" | "FnMut" | "FnOnce") }
-    pub fn write(&self, out: &mut String) { self.write_named(out, &[]) }
-    pub(crate) fn write_named(&self, out: &mut String, params: &[Box<str>]) {
-        *out += last(&self.name);
+    pub fn write_whole(&self, out: &mut String) { self.write_as(out, &[], true) }
+    fn write_as(&self, out: &mut String, params: &[Box<str>], whole: bool) {
+        write_path(out, &self.name, whole);
         if self.args.is_empty() { return }
         *out += "<";
-        for (i, a) in self.args.iter().enumerate() { if i > 0 { *out += ", " } a.write_named(out, params) }
+        for (i, a) in self.args.iter().enumerate() { if i > 0 { *out += ", " } a.write_as(out, params, whole) }
         *out += ">";
     }
 }
@@ -609,7 +618,13 @@ fn associated(lx: &mut Lexer, diags: &mut Vec<Diag>, t: Type, of: Option<TraitRe
     let name = shown(text(lx)).into();
     lx.next();
     let t = Type::Assoc(Box::new((t, of, name)));
-    if lx.tok == T::PathSep { return associated(lx, diags, t, None) }
+    if lx.tok == T::PathSep {
+        // Rust looks for a name only in the trait around, or in what the bounds of a parameter say.
+        lx.next();
+        let name = if lx.tok == T::Ident { shown(text(lx)) } else { "Name".into() };
+        diags.push(diag("ambiguous-type", lx.start, lx.end, format!("Rust wants to know here which trait has the type `{name}`; write it, as in `<Type as Trait>::{name}`")));
+        return None;
+    }
     Some(t)
 }
 
@@ -761,8 +776,11 @@ impl Generics {
     pub fn number(&self, name: &[u8]) -> Option<u8> { self.numbers.iter().map(|n| n.0).find(|i| self.types[*i as usize].as_bytes() == name) }
     /// The type of a parameter that is a number.
     pub fn type_of(&self, i: usize) -> Option<Prim> { self.numbers.iter().find(|n| n.0 as usize == i).map(|n| n.1) }
-    /// Does a bound say something of certain lifetimes?
-    pub fn binds(&self) -> bool { self.bounds.iter().any(|b| !b.of.lives.is_empty() || !b.ty.lifetimes().is_empty() || !b.of.is_call() && b.of.parts().any(|t| !t.lifetimes().is_empty())) }
+    /// Is nothing said of certain lifetimes, or of how long something lasts?
+    pub fn is_quiet(&self) -> bool {
+        self.outlives.is_empty() && self.lasting.is_empty()
+            && !self.bounds.iter().any(|b| !b.of.lives.is_empty() || !b.ty.lifetimes().is_empty() || !b.of.is_call() && b.of.parts().any(|t| !t.lifetimes().is_empty()))
+    }
     pub fn is_loose(&self, i: usize) -> bool { self.loose.contains(&Type::Param(i as u8)) }
     pub fn is_number(&self, i: usize) -> bool { self.numbers.iter().any(|n| n.0 as usize == i) }
 }

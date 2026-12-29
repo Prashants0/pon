@@ -864,3 +864,32 @@ rust unsupported | trait H { type O; } struct Z; struct S; impl H for Z { type O
 ok | trait H { type O; } struct Z; struct S; impl H for Z { type O = S; } type A = S; impl Drop for A { fn drop(&mut self) {} } fn main() { let _s = S; }
 ok | trait H { type O; } struct Z; struct S; impl H for Z { type O = S; } trait M { fn m(&self) -> u8; } impl M for <Z as H>::O { fn m(&self) -> u8 { 1 } } fn main() { let _s = S.m(); }
 ok | trait H { type O; } struct Z; struct S; impl H for Z { type O = u8; } impl PartialEq<<Z as H>::O> for S { fn eq(&self, _: &u8) -> bool { true } } fn main() { let _s = S == 1u8; }
+// Types of the library with the same last name stay different.
+ok | enum E { A(std::io::Error), B(std::fmt::Error) } impl From<std::io::Error> for E { fn from(e: std::io::Error) -> E { E::A(e) } } impl From<std::fmt::Error> for E { fn from(e: std::fmt::Error) -> E { E::B(e) } } fn main() { let _e = E::from(std::fmt::Error); }
+conflicting-impls | struct E; impl From<std::io::Error> for E { fn from(_: std::io::Error) -> E { E } } impl From<std::io::Error> for E { fn from(_: std::io::Error) -> E { E } } fn main() {}
+// As many lifetimes as the trait declares.
+wrong-count | fn f<'a, T: Clone<'a>>(_t: T) {} fn main() { f(1); }
+wrong-count | fn f<'a>(_t: &dyn std::fmt::Display<'a>) {} fn main() { f(&1); }
+missing-lifetime | trait P<'a> { fn p(&self) -> &'a u8; } fn f<T: P>(_t: T) {} fn main() {}
+// The argument does not meet what the declaration asks for.
+missing-trait | trait I { type O; } struct S<T>(T); struct H<X: I> { s: S<X::O> } fn main() { let _h: H<i64> = H { s: S(1) }; }
+// Two traits that say of an associated type that it is something else.
+type-mismatch | trait A: Iterator<Item = i32> {} trait B: Iterator<Item = u8> {} fn f<T: A + B>(_t: T) {} fn main() {}
+ok | trait A: Iterator<Item = i32> {} trait B: Iterator<Item = i32> {} fn f<T: A + B>(_t: T) {} fn main() {}
+ok | struct B { a: [u8; 3] } fn main() { let v = vec![1, 2, 3]; let _ = &v[0..2]; let b = B { a: [1; 3] }; let _ = &b.a[1..]; }
+// Whether two implementations may meet: another crate could say of `&X`, `Box<X>` or `Tr<X>` for its own `X` that it has a trait of this one.
+conflicting-impls | trait T {} trait L {} impl<X> T for &X {} impl<X: L> T for X {} fn main() {}
+conflicting-impls | trait T {} trait L {} impl L for u8 {} impl<X> T for &mut X {} impl<X: L> T for X {} fn main() {}
+conflicting-impls | trait T {} trait L {} impl<X> T for Box<X> {} impl<X: L> T for X {} fn main() {}
+conflicting-impls | trait T<Q> {} trait L<Q> {} impl<Y> T<Y> for u8 {} impl<X: L<Y>, Y> T<Y> for X {} fn main() {}
+conflicting-impls | trait T {} impl T for Vec<u8> {} impl<X: std::fmt::Display> T for X {} fn main() {}
+ok | trait T {} trait L {} impl<X> T for Vec<X> {} impl<X: L> T for X {} fn main() {}
+ok | trait T {} trait L {} impl T for &u8 {} impl<X: L> T for X {} fn main() {}
+ok | trait T {} trait L {} struct O; impl T for Box<O> {} impl<X: L> T for X {} fn main() { let _o = O; }
+ok | trait T {} impl T for u8 {} impl<X> T for Vec<X> {} impl<F: Fn()> T for F {} fn main() {}
+rust conflicting-impls | trait T {} trait H { type O; } struct A; impl H for A { type O = String; } impl T for A {} impl<Z: H<O = u8>> T for Z {} fn main() { let _a = A; }
+missing-trait | trait I { type O; } struct H<X: I>(X::O); struct G { h: Vec<H<u8>> } fn main() { let _g: Option<G> = None; }
+missing-trait | trait I { type O; } struct H<X: I>(X::O); struct J<T>(Vec<H<T>>); fn main() { let _j: Option<J<u8>> = None; }
+// The division of references is a call, and what that gives does not last.
+ok | fn main() { let v = [4, 6]; let s: Vec<i32> = v.iter().map(|x| *&(x / 2) + 1).collect(); println!("{s:?}"); }
+returns-local-reference | fn f(x: &'static i32) -> &'static i32 { &(x / 2) } fn main() { f(&1); }

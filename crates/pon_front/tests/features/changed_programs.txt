@@ -1,0 +1,66 @@
+// Small faults that the search among changed programs found.
+not-a-function | struct X(i32); type T = X; fn main() { println!("{}", T(1).0) }
+not-a-value | struct X(i32); type T = X; fn main() { let v: Vec<X> = vec![1].into_iter().map(T).collect(); println!("{}", v.len()) }
+not-a-value | struct X; type T = X; fn main() { let _x = T; }
+unknown-variant | struct X(i32); type T = X; fn main() { let T(a) = X(1); println!("{a}"); }
+rust syntax | struct X(i32); type T = X; fn main() { let T { 0: a } = X(1); println!("{a}"); }
+ok | struct X { a: i32 } type T = X; fn main() { let T { a } = T { a: 1 }; println!("{a}"); }
+not-a-function | struct X<A>(A); type T = X<i32>; fn main() { println!("{}", T(1).0) }
+ok | enum X { A(i32) } type T = X; fn main() { let T::A(b) = T::A(1); println!("{b}") }
+missing-trait | trait A{type Out; } trait S<X>:A<Out=X>{} struct H<'a>(&'a str);  impl<'a> S<& str> for H<>{} fn r<X,T:S<X>>(t:&T)->X{} fn main(){ let s=String::from("safe"); println!("{}",r(&H(&s))) }
+borrowed-too-short | struct P<'a> { s: &'a str } impl<'a> P<'a> { const E: Option<& P<'a>> = None; } fn main() {  }
+borrowed-too-short | struct P<'a> { s: &'a str } impl<'a> P<'a> { const E: Option<&'static P<'a>> = None; } fn main() {  }
+ok | struct P<'a> { s: &'a str } impl<'a> P<'a> { const E: Option<&'a P<'a>> = None; } fn main() {  }
+ok | struct P<'a> { s: &'a str } impl<'a> P<'a> { const E: Option<&'static str> = None; } fn main() {  }
+ok | struct P<'a> { s: &'a str } trait Q { const E: i32; } impl<'a> Q for P<'a> { const E: i32 = 1; } fn main() {  }
+borrowed-too-short | struct P<'a> { s: &'a str } trait Q<'a> { const E: Option<&'static P<'a>>; } fn main() {  }
+borrowed-too-short | struct P<T> { s: T } impl<T> P<T> { const E: Option<&'static T> = None; } fn main() {  }
+ok | struct P<T> { s: T } impl<T: 'static> P<T> { const E: Option<&'static T> = None; } fn main() {  }
+borrowed-too-short | struct P<'a> { s: &'a str } impl<'a> P<'a> { const E: Option<&'a &'static P<'a>> = None; } fn main() {  }
+borrowed-too-short | struct P<'a> { s: &'a str } impl<'a> P<'a> { const E: Option<&'static fn(&'a str)> = None; } fn main() {  }
+missing-trait | struct W<I: Iterator> { i: I, p: Option<I::Item> }  #[derive()] struct Q { w: W<std::ops::Range<bool>> } fn main() {}
+missing-trait | struct W<I: Iterator> { i: I, p: Option<I::Item> } struct Q { w: W<bool> } fn main() {}
+missing-trait | struct W<I: Iterator> { i: I, p: Option<I::Item> } fn f(w: W<std::ops::Range<bool>>) {} fn main() {}
+missing-trait | struct W<I: Iterator> { i: I, p: Option<I::Item> } fn main() { let w: Option<W<std::ops::Range<f64>>> = None; }
+missing-trait | struct W<I: Iterator> { i: I, p: Option<I::Item> } enum Q { A(W<std::ops::Range<bool>>) } fn main() { }
+ok | struct W<I: Iterator> { i: I, p: Option<I::Item> } struct Q { w: W<std::ops::Range<u8>> } fn main() { let q = Q { w: W { i: 0..3, p: None } }; println!("{}", q.w.i.len()); }
+rust unsupported | struct P<'a, 'b> { s: &'a &'b str } impl<'a, 'b> P<'a, 'b> { const E: Option<&'a &'b str> = None; } fn main() {  }
+unsupported | struct P<'a, 'b> { s: &'a str, t: &'b str } impl<'a, 'b> P<'a, 'b> { const E: Option<&'a &'b str> = None; } fn main() {  }
+ok | struct P<'a, 'b> { s: &'a str, t: &'b str } impl<'a, 'b: 'a> P<'a, 'b> { const E: Option<&'a &'b str> = None; } fn main() {  }
+ok | struct P<'a, 'b, 'c> { s: &'a str, t: &'b str, u: &'c str } impl<'a, 'c: 'b, 'b: 'a> P<'a, 'b, 'c> { const E: Option<&'a &'c str> = None; } fn main() {  }
+borrowed-too-short | struct P<T> { s: T } impl<T: Iterator> P<T> { const E: Option<&'static T::Item> = None; } fn main() {  }
+ok | struct P<T> { s: T } impl<T: Iterator> P<T> where T::Item: 'static { const E: Option<&'static T::Item> = None; } fn main() {  }
+ok | struct P<T> { s: T } impl<T: Iterator + 'static> P<T> { const E: Option<&'static T::Item> = None; } fn main() {  }
+ok | struct P; impl P { const E: &'static [Self] = &[P, P]; } fn main() { println!("{}", P::E.len()) }
+borrowed-too-short | struct P<'a>(&'a str); impl<'a> P<'a> { const E: &'static [Self] = &[P("a")]; } fn main() { println!("{}", P::E.len()) }
+ok | struct P<'a>(&'a str); impl<'a> P<'a> { const E: &'a [Self] = &[P("a")]; } fn main() { println!("{}", P::E.len()) }
+ok | struct P<'a>(&'a str); impl P<'static> { const E: &'static [Self] = &[P("a")]; } fn main() { println!("{}", P::E.len()) }
+ok | struct P<'a>(&'a str); impl P<'_> { const E: &'static [P<'static>] = &[P("a")]; } fn main() { println!("{}", P::E.len()) }
+borrowed-too-short | trait Q { const E: Option<&'static Self>; } fn main() { }
+ok | trait Q: 'static { const E: Option<&'static Self>; } fn main() { }
+borrowed-too-short | trait Q { const E: Option<&'static Self>; } impl Q for i32 { const E: Option<&'static i32> = Some(&1); } fn main() { println!("{:?}", i32::E) }
+ok | trait Q { const E: &'static [&'static str]; } struct P<'a>(&'a str); impl<'a> Q for P<'a> { const E: &'static [&'static str] = &["a"]; } fn main() { println!("{:?}", P::E) }
+borrowed-too-short | struct P<'a>(&'a str); impl<'a> P<'a> { const E: Option<&'static dyn Fn(&'a str)> = None; } fn main() { }
+ok | struct P<'a>(&'a str); impl<'a> P<'a> { const E: Option<&'static dyn Fn(&str)> = None; } fn main() { println!("{}", P::E.is_none()) }
+ok | struct P<'a>(&'a str); impl<'a> P<'a> { const E: Option<&'static for<'b> fn(&'b str) -> &'b str> = None; } fn main() { println!("{}", P::E.is_none()) }
+borrowed-too-short | struct P<'a>(&'a str); impl<'a> P<'a> { const E: Option<&'static (dyn std::fmt::Debug + 'a)> = None; } fn main() { }
+ok | struct P<const N: usize>; impl<const N: usize> P<N> { const E: &'static [usize; N] = &[1; N]; } fn main() { println!("{:?}", P::<2>::E) }
+missing-trait | trait A{type Out; } trait S<X>:A<Out=X>{} struct H<'a>(&'a str);  impl<'a> S<& str> for H<>{} fn main(){ }
+missing-trait | trait A{type Out; } trait S<X>:A<Out=X>{} struct H<'a>(&'a str);  impl<'a> S<&'a str> for H<'a>{} fn main(){ }
+missing-trait | trait A{type Out; } trait S<X>:A<Out=X>{} struct H<'a>(&'a str);  impl<'a> S<&'a str> for H<'a>{} fn r<X,T:S<X>>(t:&T)->X{ loop {} } fn main(){ let s=String::from("safe"); println!("{}",r(&H(&s))) }
+type-mismatch | trait A{type Out; } trait S<X>:A<Out=X>{} struct H<'a>(&'a str); impl<'a> A for H<'a> { type Out = i32; } impl<'a> S<&'a str> for H<'a>{} fn r<X,T:S<X>>(t:&T)->X{ loop {} } fn main(){ let s=String::from("safe"); println!("{}",r(&H(&s))) }
+ok | trait A{type Out; } trait S<X>:A<Out=X>{} struct H<'a>(&'a str); impl<'a> A for H<'a> { type Out = &'a str; } impl<'a> S<&'a str> for H<'a>{} fn r<X,T:S<X>>(t:&T)->X{ loop {} } fn main(){ let s=String::from("safe"); let f = || r(&H(&s)); println!("{}", 1) }
+missing-trait | trait A{type Out; } trait S:A{} struct H<'a>(&'a str); impl<'a> S for H<'a>{} fn r<T:S>(t:&T)->Option<T::Out>{ None } fn main(){ let s=String::from("safe"); println!("{}",r(&H(&s)).is_none()) }
+missing-trait | trait A{ fn a(&self) -> i32; } trait S:A{} struct H<'a>(&'a str); impl<'a> S for H<'a>{} fn r<T:S>(t:&T)->i32{ t.a() } fn main(){ let s=String::from("safe"); println!("{}",r(&H(&s))) }
+missing-trait | trait A{type Out; } trait S<X>:A<Out=X>{} struct H<'a>(&'a str);  impl<'a> S<&'a str> for H<'a>{} fn r<X,T:S<X>>(t:&T)->Option<X>{ None } fn g(h: &H) { r(h); } fn main(){ }
+ok | struct P<'a>(&'a str); impl P<'static> { fn f() -> i32 { 1 } } fn main() { println!("{}", P::f()) }
+ok | struct P<'a>(&'a str); impl P<'static> { const E: i32 = 1; } fn main() { println!("{}", P::E) }
+ok | struct P<'a>(&'a str); impl P<'static> { const E: &'static [Self] = &[]; } fn main() { }
+ok | struct P<'a>(&'a str); impl P<'static> { const E: Option<Self> = None; } fn main() { }
+ok | struct P<'a>(&'a str); impl P<'static> { const E: Self = P("a"); } fn main() { println!("{}", P::E.0) }
+ok | struct P<'a>(&'a str); impl<'a> P<'a> { const E: Self = P("a"); } fn main() { println!("{}", P::E.0) }
+ok | struct P<'a>(&'a str); impl P<'static> { fn e() -> Self { P("a") } } fn main() { println!("{}", P::e().0) }
+ok | struct P<'a>(&'a str); impl P<'static> { const E: Self = P("a"); fn f(&self) -> &'static str { self.0 } } fn main() { println!("{}", P::E.f()) }
+ok | struct P<'a>(&'a str); impl P<'static> { const E: [Self; 2] = [P("a"), Self("b")]; } fn main() { println!("{}", P::E[1].0) }
+ok | struct P<T>(T); impl P<i32> { const E: Self = P(2); const F: [Self; 2] = [Self(1), Self::E]; } fn main() { println!("{}", P::<i32>::F[1].0) }
+ok | trait Q { const E: Self; } struct P<'a>(&'a str); impl Q for P<'static> { const E: Self = P("x"); } fn main() { println!("{}", P::E.0) }
