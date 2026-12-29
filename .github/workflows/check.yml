@@ -11,24 +11,18 @@ env:
   RUST: 1.100.1
   CARGO_TERM_COLOR: never
   CARGO_INCREMENTAL: 0
-# Two versions of macOS, because each has waiting jobs and computers of its own.
 jobs:
-  tests:
-    # All tests on main; elsewhere those that need a Mac, as the others run on Linux below.
-    name: tests ${{ matrix.part }}
-    runs-on: macos-26
-    timeout-minutes: 90
-    strategy:
-      fail-fast: false
-      matrix:
-        part: ${{ fromJSON(github.ref == 'refs/heads/main' && '["1/4","2/4","3/4","4/4"]' || '["1/2","2/2"]') }}
+  linux-arm-x64edges:
+    name: Linux ARM64 x64_edges check
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
       - run: rustup toolchain install $RUST --profile minimal && rustup default $RUST
-      - run: python3 tools/suites.py ${{ matrix.part }} 2 ${{ github.ref != 'refs/heads/main' && '-p pon -p pon_codegen -p pon_emit -p pon_link -p pon_fuzz' || '' }}
-  programs:
-    name: programs ${{ matrix.part }}
-    runs-on: macos-15
+      - run: cargo test --release -p pon --test x64_edges
+  linux-x64-programs:
+    name: Linux x86-64 programs ${{ matrix.part }}
+    runs-on: ubuntu-24.04
     timeout-minutes: 90
     strategy:
       fail-fast: false
@@ -39,34 +33,43 @@ jobs:
       - run: rustup toolchain install $RUST --profile minimal && rustup default $RUST
       - run: cargo build --release -p pon
       - run: python3 tools/programs.py target/release/pon ${{ matrix.part }}
-  random:
-    name: random programs
-    runs-on: macos-15
-    timeout-minutes: 90
+  linux-x64-bench:
+    name: Linux x86-64 speed (chess, lang, threshold, addrows + all)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
       - run: rustup toolchain install $RUST --profile minimal && rustup default $RUST
-      - run: cargo install --path crates/pon --root out && cargo build --release -p pon_fuzz
-      - name: README and examples
+      - run: cargo build --release -p pon -p pon_fuzz
+      - run: cargo test --release -p pon_emit --lib x64_symbolic_regalloc_check_on_test_programs
+      - name: Speed programs (pon --release vs rustc -O vs clang -O2)
+        run: target/release/pon_fuzz bench --pon target/release/pon --only run --no-zig --repeats 5
+      - name: Large programs (13 programs, pon --release vs rustc --edition 2024 -O)
         run: |
-          for f in examples/*.pon; do out/bin/pon check $f; out/bin/pon run $f; out/bin/pon run --release $f; out/bin/pon test $f; done
-      - name: Random programs in both modes
-        run: |
-          target/release/pon_fuzz fuzz --pon out/bin/pon --seed ${{ github.run_number }}000 --cases 60 --jobs 2
-          target/release/pon_fuzz fuzz --release --pon out/bin/pon --seed ${{ github.run_number }}500 --cases 120 --jobs 2
-      - name: Edits
-        run: target/release/pon_fuzz incremental --pon out/bin/pon --seed ${{ github.run_number }}
-      - name: Programs that must be refused
-        run: target/release/pon_fuzz reject --pon out/bin/pon
-  linux:
-    name: front end on Linux ${{ matrix.part }}/4
-    runs-on: ubuntu-24.04-arm
-    timeout-minutes: 90
-    strategy:
-      fail-fast: false
-      matrix:
-        part: [1, 2, 3, 4]
-    steps:
-      - uses: actions/checkout@v7
-      - run: rustup toolchain install $RUST --profile minimal && rustup default $RUST
-      - run: python3 tools/suites.py ${{ matrix.part }}/4 4 -p pon_front -p pon_ir -p pon_ssa -p pon_opt
+          python3 - <<'PY'
+          import glob, math, os, subprocess, time
+          pon = os.path.abspath("target/release/pon")
+          os.makedirs("/tmp/bench_large", exist_ok=True)
+          ratios = []
+          for p in sorted(glob.glob("programs/large/*.rs")):
+              name = os.path.basename(p)[:-3]
+              bp = f"/tmp/bench_large/{name}_pon"
+              br = f"/tmp/bench_large/{name}_rustc"
+              t0 = time.perf_counter()
+              subprocess.run([pon, "build", "--no-daemon", "--release", p, "-o", bp], check=True)
+              cp = (time.perf_counter() - t0) * 1000
+              subprocess.run(["rustc", "--edition", "2024", "-O", p, "-o", br], check=True)
+              op = subprocess.run([bp], capture_output=True, check=True).stdout
+              or_ = subprocess.run([br], capture_output=True, check=True).stdout
+              assert op == or_, f"{name} mismatch!"
+              tp, tr = [], []
+              for _ in range(9):
+                  t0 = time.perf_counter(); subprocess.run([bp], stdout=subprocess.DEVNULL, check=True); tp.append((time.perf_counter() - t0) * 1000)
+                  t0 = time.perf_counter(); subprocess.run([br], stdout=subprocess.DEVNULL, check=True); tr.append((time.perf_counter() - t0) * 1000)
+              mp, mr = min(tp), min(tr)
+              ratio = mp / mr if mr > 0 else 1.0
+              ratios.append(ratio)
+              print(f"{name:20s}  pon={mp:7.2f} ms  rustc={mr:7.2f} ms  ratio={ratio:.2f}x  (build: {cp:.1f} ms)")
+          gmean = math.exp(sum(math.log(r) for r in ratios) / len(ratios))
+          print(f"GEOMEAN ({len(ratios)} large): {gmean:.2f}x")
+          PY

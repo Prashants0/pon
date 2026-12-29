@@ -1,0 +1,63 @@
+// What several references turn into.
+ok | fn main() { let x = String::from("a"); let y = String::from("b"); let (a, b) = (&&x, &&y); println!("{:?}", b.cmp(&&a)); }
+type-mismatch | fn show(v: &[i32]) { println!("{}", v.len()); } fn main() { let a = [1, 2, 3]; show(&&a); }
+type-mismatch | fn show(v: &[i32]) { println!("{}", v.len()); } fn main() { let a = [1, 2, 3]; show(&&&a); }
+type-mismatch | fn show(v: &mut [i32]) { println!("{}", v.len()); } fn main() { let mut a = &mut [1, 2, 3]; show(&mut a); }
+ok | fn show(v: &mut [i32]) { println!("{}", v.len()); } fn main() { let a = &mut [1, 2, 3]; show(a); }
+type-mismatch | fn show(v: &[i32]) { println!("{}", v.len()); } fn main() { let mut a = &mut [1, 2, 3]; show(&a); }
+ok | fn show(v: &[i32]) { println!("{}", v.len()); } fn main() { let a = &mut [1, 2, 3]; show(a); }
+type-mismatch | fn show(v: &[i32]) { println!("{}", v.len()); } fn main() { let a = Box::new([1, 2, 3]); show(&a); }
+ok | fn show(v: &[i32]) { println!("{}", v.len()); } fn main() { let a = Box::new([1, 2, 3]); show(&*a); }
+type-mismatch | fn show(v: &[i32]) { println!("{}", v.len()); } fn main() { let a = std::rc::Rc::new([1, 2, 3]); show(&a); }
+ok | fn show(v: &[i32]) { println!("{}", v.len()); } fn main() { let a = vec![1, 2, 3]; show(&&a); }
+ok | fn show(v: &[i32]) { println!("{}", v.len()); } fn main() { let a = &[1, 2, 3][..]; show(&&a); }
+type-mismatch | fn main() { let a = [1, 2, 3]; let r: &[i32] = &&a; println!("{}", r.len()); }
+type-mismatch | struct S<'a> { r: &'a [i32] } fn main() { let a = [1, 2, 3]; let s = S { r: &&a }; println!("{}", s.r.len()); }
+type-mismatch | fn f(a: &&[i32; 2]) -> i32 { let r: &[i32] = a; r[0] } fn main() { println!("{}", f(&&[1, 2])); }
+type-mismatch | fn f<'a>(a: &'a &'a [i32; 2]) -> &'a [i32] { a } fn main() { println!("{}", f(&&[1, 2])[0]); }
+missing-trait | trait T { fn m(&self) -> i32; } impl T for i32 { fn m(&self) -> i32 { *self } } fn f(x: &dyn T) -> i32 { x.m() } fn main() { println!("{}", f(&&3)); }
+missing-trait | trait T { fn m(&self) -> i32; } impl T for i32 { fn m(&self) -> i32 { *self } } fn f(x: &dyn T) -> i32 { x.m() } fn main() { println!("{}", f(&Box::new(3))); }
+missing-trait | trait T { fn m(&self) -> i32; } impl T for i32 { fn m(&self) -> i32 { *self } } fn f(x: &dyn T) -> i32 { x.m() } fn main() { let b: Box<dyn T> = Box::new(3); println!("{}", f(&b)); }
+missing-trait | trait T { fn m(&self) -> i32; } impl T for i32 { fn m(&self) -> i32 { *self } } fn f(x: &mut dyn T) -> i32 { x.m() } fn main() { let mut a = &mut 3; println!("{}", f(&mut a)); }
+ok | fn main() { let x = 1; let y = 2; let (a, b) = (&&x, &&y); println!("{} {}", a, b); println!("{:?}", a.cmp(b)); }
+ok | fn main() { let x = String::from("a"); let (a, b) = (&&x, 1); println!("{} {}", a, b); }
+ok | fn main() { let x = String::from("a"); let y = String::from("b"); let (a, b) = (&&x, &&y); println!("{}", a.len() + b.len()); println!("{}", a == b); }
+ok | fn main() { let x = String::from("a"); let y = String::from("b"); let b = &&y; let a = &&x; println!("{:?}", b.cmp(&&a)); }
+ok | fn main() { let x = String::from("a"); let y = String::from("b"); let b = &y; let a = &x; println!("{:?}", b.cmp(&&a)); }
+ok | fn main() { let x = String::from("a"); let y = String::from("b"); let b = &y; let a = &&x; println!("{:?} {:?}", b.cmp(&&a), b.cmp(&&&&a)); }
+missing-trait | fn main() { let x = String::from("a"); let y = String::from("b"); let b = &y; let a = &&&x; println!("{:?} {:?}", y.cmp(&&a), y.eq(&&a)); }
+ok | fn main() { let x = String::from("a"); let a = &&x; let s: &str = &&a; let t: &String = &&&a; println!("{s}{t}"); }
+ok | fn main() { let x = String::from("a"); let a = &x; let s: &str = &&a; println!("{s}"); }
+ok | fn main() { let x = String::from("a"); let a = &x; println!("{}", x.starts_with(&&a[..])); }
+ok | struct S<'a> { r: &'a mut [i32; 3] } fn f(x: &mut [i32]) { x[0] += 1 } fn main() { let mut a = [1, 2, 3]; let s = S { r: &mut a }; f(s.r); println!("{}", a[0]); }
+ok | struct S<'a> { r: &'a mut [i32; 3] } fn f(x: &[i32]) { println!("{}", x[0]) } fn main() { let mut a = [1, 2, 3]; let s = S { r: &mut a }; f(s.r); f(&*s.r); println!("{}", a[0]); }
+type-mismatch | fn f(x: &[i32]) { println!("{}", x[0]) } fn main() { let a = [1, 2, 3]; for x in [&a, &a] { f(x) } for x in &[&a, &a] { f(x) } }
+ok | fn f(x: &[i32]) { println!("{}", x[0]) } fn main() { let a = [[1, 2, 3], [4, 5, 6]]; a.iter().for_each(|x| f(x)); for x in &a { f(x) } }
+type-mismatch | fn f(x: &[i32]) { println!("{}", x[0]) } fn main() { let a = [[1, 2, 3], [4, 5, 6]]; a.iter().filter(|x| x.len() > 1).for_each(|x| f(x)); println!("{}", a.iter().filter(|x| { f(x); true }).count()); }
+ok | fn f(x: &[i32]) { println!("{}", x[0]) } fn main() { let a = vec![vec![1, 2, 3], vec![4, 5, 6]]; println!("{}", a.iter().filter(|x| { f(x); true }).count()); }
+type-mismatch | fn f(x: &[&str]) { println!("{}", x[0]) } fn main() { let a = &["a", "b"]; f(a); f(&*a); f(&a[..]); f(&a); }
+ok | fn main() { let a = [1, 2]; let b = &&a; println!("{} {}", b.len(), b.iter().sum::<i32>()); let c: &[i32] = &**b; println!("{}", c.len()); }
+type-mismatch | fn f(a: &[i32], b: &[i32]) -> bool { a == b } fn main() { let a = [1, 2]; println!("{}", f(&a, &&a)); }
+type-mismatch | fn main() { let a = &&[1, 2, 3]; let v: Vec<&[i32]> = vec![a]; println!("{}", v.len()); }
+type-mismatch | fn main() { let a = [1, 2]; let f = |x: &[i32]| x.len(); println!("{}", f(&a)); println!("{}", f(&&a)); }
+type-mismatch | fn main() { let a = [1, 2]; println!("{}", a.starts_with(&&[1])); }
+type-mismatch | fn main() { let a = [1, 2]; let mut v = vec![1]; v.extend_from_slice(&&a); println!("{}", v.len()); }
+ok | fn main() { let x = String::from("a"); let a = &&x; let b = &&x; println!("{:?}", b.cmp(&a)); }
+ok | fn main() { let x = String::from("a"); let a = &&x; let b = &&x; println!("{:?}", b.cmp(a)); }
+ok | fn main() { let x = String::from("a"); let a = &&x; let b = &&x; println!("{:?}", b.cmp(&&&a)); }
+ok | fn main() { let x = String::from("a"); let a = &&&x; let b = &&&x; println!("{:?}", b.cmp(&&&a)); }
+type-mismatch | fn main() { let x = 5; let a = &&x; let b = &&x; println!("{:?} {:?}", b.cmp(&&a), b.partial_cmp(&&a)); }
+ok | fn main() { let x = [5]; let a = &&x; let b = &&x; println!("{:?} {:?} {}", b.cmp(&&a), b.partial_cmp(&&a), b.lt(&&a)); }
+missing-trait | #[derive(PartialEq, Eq, PartialOrd, Ord)] struct S(i32); fn main() { let x = S(5); let a = &&x; let b = &&x; println!("{:?} {:?} {}", b.cmp(&&a), b.partial_cmp(&&a), b.eq(&&a)); }
+ok | fn f<T: Ord>(a: &T, b: &T) -> bool { a > b } fn main() { let x = String::from("a"); let a = &&x; println!("{}", f(a, &&a)); }
+ok | fn f(a: &&String) -> usize { a.len() } fn main() { let x = String::from("a"); let a = &&x; println!("{} {} {}", f(&&a), f(&a), f(a)); }
+ok | fn f(a: &&i32) -> i32 { **a } fn main() { let x = 5; let a = &&x; println!("{} {} {}", f(&&a), f(&a), f(a)); }
+ok | fn f<'a>(a: &'a &'a String) -> &'a &'a String { a } fn main() { let x = String::from("a"); let a = &&x; let r = f(&&a); println!("{r}"); }
+ok | struct S<'a> { r: &'a &'a i32 } fn main() { let x = 5; let a = &&x; let s = S { r: &&a }; println!("{}", s.r); let t: &&i32 = &&a; println!("{t}"); }
+ok | fn f(a: &&&str) -> usize { a.len() } fn main() { let x = "abc"; let a = &&x; println!("{} {} {}", f(&&a), f(&a), f(a)); }
+ok | fn f(a: &&str) -> usize { a.len() } fn main() { let x = "abc"; let a = &&x; println!("{} {} {}", f(&&a), f(&a), f(a)); }
+ok | fn f(a: &&&i32) -> i32 { ***a } fn main() { let x = 5; let a = &&x; println!("{} {}", f(&&&a), f(&&&&a)); let mut c = 1; let r = &mut c; println!("{}", g(&&r)); } fn g(a: &i32) -> i32 { *a }
+borrowed-too-short | fn f<'a>(a: &'a &'a i32) -> &'a i32 { *a } fn main() { let r; let x = 5; { let a = &&x; r = f(&&a); } println!("{r}"); }
+borrowed-too-short | fn f<'a>(a: &'a &'a i32) -> &'a i32 { *a } fn main() { let r; let x = 5; { let a = &x; r = f(&&a); } println!("{r}"); }
+borrowed-too-short | fn f<'a>(a: &'a &'a i32) -> &'a &'a i32 { a } fn main() { let r; let x = 5; { let a = &x; r = f(&&a); } println!("{r}"); }
+ok | struct S<'a> { a: &'a &'a i32 } fn main() { let x = 5; let s = S { a: &&x }; let t = S { a: &&s.a }; println!("{} {:?}", t.a, s.a.cmp(&&&s.a)); let v = [&&x]; println!("{:?}", v[0].cmp(&&&v[0])); }
