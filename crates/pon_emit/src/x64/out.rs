@@ -699,19 +699,19 @@ impl X64Out {
                 XOp::BranchCmpMem { op, ty, at } => {
                     let mem = self.mem_at(is, ra, mi, i, at);
                     let r = self.read_gpr(is, ra, mi.a, i, SCRATCH_G1);
-                    match ty.bits() {
-                        8 => alu8_rm(&mut self.code, Alu::Cmp, r, mem),
-                        16 => alu16_rm(&mut self.code, Alu::Cmp, r, mem),
-                        n => alu_rm(&mut self.code, Alu::Cmp, n == 64, r, mem),
+                    match ty.size() {
+                        1 => alu8_rm(&mut self.code, Alu::Cmp, r, mem),
+                        2 => alu16_rm(&mut self.code, Alu::Cmp, r, mem),
+                        n => alu_rm(&mut self.code, Alu::Cmp, n == 8, r, mem),
                     }
                     BrCond::Single(cc_for(op, ty.is_signed()))
                 }
                 XOp::BranchCmpMemImm { op, ty, imm, at } => {
                     let mem = self.mem_at(is, ra, mi, i, at);
-                    match ty.bits() {
-                        8 => alu8_mi(&mut self.code, Alu::Cmp, mem, imm as i8),
-                        16 => alu16_mi8(&mut self.code, Alu::Cmp, mem, imm as i8),
-                        n => alu_mi(&mut self.code, Alu::Cmp, n == 64, mem, imm),
+                    match ty.size() {
+                        1 => alu8_mi(&mut self.code, Alu::Cmp, mem, imm as i8),
+                        2 => alu16_mi8(&mut self.code, Alu::Cmp, mem, imm as i8),
+                        n => alu_mi(&mut self.code, Alu::Cmp, n == 8, mem, imm),
                     }
                     BrCond::Single(cc_for(op, ty.is_signed()))
                 }
