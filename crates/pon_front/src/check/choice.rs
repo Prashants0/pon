@@ -869,7 +869,7 @@ impl<'s> Checker<'_, '_, 's> {
             self.diverges = false;
             let b = self.expr(body, branch_exp);
             all &= self.diverges;
-            ty = self.branch(body, b, ty, want);
+            ty = self.branch(id, body, b, ty, want);
             self.scope.truncate(base);
         }
         self.covers.push((id, t));
@@ -888,7 +888,12 @@ impl<'s> Checker<'_, '_, 's> {
         if self.is_const { self.report("unsupported", (n.start, n.end), "`?` is not supported in constants; use `match` instead".into(), None); return ERR }
         let (some, ok) = (self.tt.parts(t, Kind::Option).first().copied(), self.tt.parts(t, Kind::Result).to_vec());
         let Some(value) = some.or(ok.first().copied()) else {
-            self.report("bad-operator", (n.start, n.end), format!("`?` needs an `Option` or a `Result`, but this is a `{}`", self.show(t)), None);
+            let is_cf = self.tt.as_struct(t).is_some_and(|s| crate::is_std(s.sym) && self.sigs.name(s.sym) == "ControlFlow");
+            if is_cf {
+                self.report("unsupported", (n.start, n.end), "`?` on `ControlFlow` is not supported; use `match` instead".into(), None);
+            } else {
+                self.report("bad-operator", (n.start, n.end), format!("`?` needs an `Option` or a `Result`, but this is a `{}`", self.show(t)), None);
+            }
             return ERR;
         };
         let mut ret = self.res(self.ret);

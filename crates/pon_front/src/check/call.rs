@@ -64,11 +64,16 @@ impl Checked {
             let (n, takes) = (self.closure_at(p, k), made.params.len());
             let sym = tt.sigs.make(instance::Made::Closure(made));
             tt.structs[(i.ty - STRUCT) as usize].sym = sym;
+            tt.renamed((i.ty - STRUCT) as usize);
             if takes > 7 { p.diags.push(crate::diag("unsupported", n.0, n.0 + 1, "closures with more than 7 parameters are not supported; group some parameters in a struct or tuple".into())) }
         }
         for c in std::mem::take(&mut self.calls) {
             let n = p.nodes[c.node as usize];
-            let Some(sym) = tt.chosen(c.sym, &c.env) else { if !tt.blocked { p.diags.push(crate::diag("unknown-type", n.start, n.end, "the types here are too large, or not known".into())) } continue };
+            let Some(sym) = tt.chosen(c.sym, &c.env) else {
+                if !tt.is_over() && tt.is_deep(c.sym, &c.env) { tt.goes_on(crate::types::Over::Type) }
+                if !tt.blocked && !tt.is_over() { p.diags.push(crate::diag("unknown-type", n.start, n.end, "the types here are too large, or not known".into())) }
+                continue;
+            };
             p.nodes[c.node as usize].a = sym.0;
             self.callees.add(sym);
         }
@@ -127,7 +132,7 @@ impl<'p, 's> Checker<'_, 'p, 's> {
             let t = match self.tt.vars.0[i].get() { INT => I32, FLOAT => F64, _ => continue };
             // What nothing is asked of keeps its state, as before.
             let v = VAR + i as u32;
-            if self.tt.wants.iter().any(|w| w.is.args.iter().any(|a| self.tt.any(&self.tt.vars, *a, &|t| t == v))) { self.tt.vars.0[i].set(t) }
+            if self.tt.wants.iter().any(|w| w.is.args.iter().any(|a| self.tt.any(&self.tt.vars, *a, &|t| t == v))) { self.tt.vars.set(VAR + i as u32, t) }
         }
         for i in 0..self.open.len() {
             let n = self.node(self.open[i].0);
@@ -473,7 +478,9 @@ impl<'p, 's> Checker<'_, 'p, 's> {
                     Trait { of: trait_, args }
                 }
                 Some((this, of)) => {
-                    let this = self.tt.resolve(this, "", At::Fn).map_err(|e| self.trouble(self.before(name), e)).ok()?;
+                    let open = this.open() + of.args.iter().map(Type::open).sum::<usize>();
+                    self.tt.open = (0..open).map(|_| self.new_var(ANY)).collect();
+                    let this = self.tt.resolve_unsized(this).map_err(|e| self.trouble(self.before(name), e)).ok()?;
                     self.tt.trait_ref(this, of).map_err(|e| self.trouble(self.before(name), e)).ok()?.0
                 }
                 None => Trait { of: trait_, args: sig.around.gen_.types.iter().map(|_| self.tt.new_var()).collect() },
@@ -691,7 +698,19 @@ impl<'p, 's> Checker<'_, 'p, 's> {
         self.pointers = crate::instance::std_item("ptr_eq").is_some_and(|p| p.0 == c.sym);
         self.pass_types(id, n, (&params[skip.min(params.len())..], ret), at, exp);
         // rustc lints method syntax and the two free fences, but not UFCS.
-        if n.c == 1 { self.check_order(c.sym, n); }
+        if n.c == 1 {
+            self.check_order(c.sym, n);
+            if self.plan.is_none() && is_std(c.sym) && self.sigs.name(c.sym) == "discriminant" && let Some(&arg_t) = c.env.first() {
+                let t = self.res(arg_t);
+                if t != ERR && !is_param(t) && !self.is_open_var(t)
+                    && !matches!(self.tt.kind(t), Some(Kind::Option | Kind::Result))
+                    && !self.tt.as_struct(t).is_some_and(|s| s.variants.is_some())
+                {
+                    let m = format!("the return value of `mem::discriminant` is unspecified when called with a non-enum type `{}`", self.show(t));
+                    self.report("bad-call", (n.start, n.end), m, None);
+                }
+            }
+        }
         self.c.calls.push(Called { node: id, key: self.key_of(id), sym: c.sym, env: c.env.clone(), stars: 0, borrow: None });
         if crate::lower::guarded_std_int(self.sigs, c.sym).is_some() { self.heavy = true; }
         self.say(id, c.says.clone());

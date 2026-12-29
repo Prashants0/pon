@@ -383,23 +383,27 @@ pub fn touches(f: &Func, s: &Slots, lent: &[Lent], op: &Op, ty: Ty, range: impl 
                 CFn::Confstr => at(1, count(a[2]), false, true),
                 CFn::ClockGetTime => at(1, None, false, true),
                 CFn::Nanosleep => { at(0, None, true, false); at(1, None, false, true) }
-                CFn::Getcwd | CFn::Pipe | CFn::ActionsInit | CFn::AttrInit => at(0, None, false, true),
+                CFn::Getcwd | CFn::Pipe | CFn::Pipe2 | CFn::ActionsInit | CFn::AttrInit => at(0, None, false, true),
                 CFn::Chdir => at(0, None, true, false),
                 CFn::AttrDrop | CFn::AttrFlags | CFn::ActionsDup | CFn::ActionsDrop | CFn::ActionsClose | CFn::Poll => at(0, None, true, true),
                 CFn::ActionsCwd | CFn::AttrDefault => { at(0, None, true, true); at(1, None, true, false) }
                 CFn::Wait => at(1, None, false, true),
                 CFn::CloneFile => at(2, None, true, false),
-                CFn::CopyFile | CFn::CopyGet | CFn::CopyFree | CFn::Spawn => out(Write::All, true, true),
+                CFn::CopyFile | CFn::CopyGet | CFn::CopyFree | CFn::Spawn | CFn::PosixSpawn
+                | CFn::Fork | CFn::Dup2 | CFn::Execve | CFn::RawExit | CFn::Syscall => out(Write::All, true, true),
                 CFn::Read => at(1, count(a[2]), false, true),
-                CFn::Stat | CFn::Lstat => { at(0, None, true, false); at(1, None, false, true) }
+                CFn::Stat | CFn::Lstat | CFn::Realpath => { at(0, None, true, false); at(1, None, false, true) }
+                CFn::Readlink => { at(0, None, true, false); at(1, count(a[2]), false, true) }
                 CFn::Fstat => at(1, None, false, true),
                 CFn::Rename => { at(0, None, true, false); at(1, None, true, false) }
+                CFn::Linkat => { at(1, None, true, false); at(3, None, true, false) }
                 CFn::Openat | CFn::Unlinkat => at(1, None, true, false),
-                CFn::Open | CFn::Mkdir | CFn::Unlink | CFn::Rmdir | CFn::Opendir => at(0, None, true, false),
+                CFn::Open | CFn::Mkdir | CFn::Unlink | CFn::Rmdir | CFn::Opendir | CFn::Chmod => at(0, None, true, false),
                 CFn::Write => at(1, count(a[2]), true, false),
                 CFn::Fgetc => at(0, None, true, true),
                 CFn::Ungetc => at(1, None, true, true),
                 CFn::GetLine => { at(0, None, true, true); at(1, Some(8), false, true) }
+                CFn::PosixGetline => { at(0, Some(8), true, true); at(1, Some(8), true, true); at(2, None, true, true) }
                 CFn::Getenv => at(0, None, true, false),
                 CFn::Strtod | CFn::Strtof => at(0, None, true, false),
                 // Freed memory may be written by whoever gets it next.

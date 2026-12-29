@@ -318,12 +318,15 @@ impl State {
             CFn::Signal | CFn::Strerror => return Ok(0),
             CFn::Stdout => {
                 // The interpreter prints immediately. Equal current and base
-                // pointers in the Darwin FILE indicate no pending bytes.
-                let file = self.mem.constant(&[0; 32]).ok_or(Stop::Limit)?;
+                // pointers in the FILE struct (Darwin + Linux glibc) indicate no pending bytes.
+                let file = self.mem.constant(&[0; 64]).ok_or(Stop::Limit)?;
                 return self.mem.constant(&file.to_le_bytes()).ok_or(Stop::Limit);
             }
+            CFn::PosixGetline => return Ok(u64::MAX), // Its -1: the end.
             CFn::Errno | CFn::Stdin => return self.mem.constant(&[0; 8]).ok_or(Stop::Limit),
-            CFn::Getenv | CFn::GetLine | CFn::Flush | CFn::Ferror => return Ok(0),
+            CFn::Getenv | CFn::GetLine | CFn::Fsync | CFn::Readlink | CFn::Syscall
+            | CFn::PosixSpawn | CFn::Fork | CFn::Dup2 | CFn::Execve | CFn::RawExit
+            | CFn::ActionsCwdPtr | CFn::Pipe2 | CFn::Flush | CFn::Ferror | CFn::Isatty => return Ok(0),
             CFn::Malloc => return self.mem.malloc(a[0]).ok_or(Stop::Limit),
             CFn::Calloc => {
                 let n = a[0].checked_mul(a[1]).ok_or(Stop::Limit)?;
