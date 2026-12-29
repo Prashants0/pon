@@ -47,9 +47,11 @@ impl Clock {
     fn elapsed(&self) -> Duration { self.0.elapsed().min(Clock::processor() - self.1) }
     /// Of this whole process.
     fn processor() -> Duration {
-        unsafe extern "C" { fn clock_gettime_nsec_np(clock: u32) -> u64; }
-        const PROCESS_CPUTIME: u32 = 12;
-        Duration::from_nanos(unsafe { clock_gettime_nsec_np(PROCESS_CPUTIME) })
+        unsafe extern "C" { fn clock_gettime(clock: i32, time: *mut [i64; 2]) -> i32; }
+        const PROCESS_CPUTIME: i32 = if cfg!(target_os = "macos") { 12 } else { 2 };
+        let mut time = [0; 2];
+        assert_eq!(unsafe { clock_gettime(PROCESS_CPUTIME, &mut time) }, 0);
+        Duration::new(time[0] as u64, time[1] as u32)
     }
 }
 

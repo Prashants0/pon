@@ -13,7 +13,7 @@ workers = int(args[1]) if len(args) > 1 else max(2, (os.cpu_count() or 2) // 2)
 known = {n: int(s) for n, s in (l.split() for l in open(ROOT + '/tools/suites.txt'))}
 USUAL = 20
 
-build = subprocess.run(['cargo', 'test', '--no-run', '--message-format=json', *(crates or ['--workspace'])], cwd=ROOT, stdout=subprocess.PIPE, text=True)
+build = subprocess.run(['cargo', 'test', '--no-run', '--message-format=json-render-diagnostics', *(crates or ['--workspace'])], cwd=ROOT, stdout=subprocess.PIPE, text=True)
 if build.returncode: sys.exit('the tests do not build')
 jobs = []
 for line in build.stdout.splitlines():
