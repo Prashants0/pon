@@ -203,7 +203,6 @@ fn unsupported_refusals_give_help() {
         ("use std::sync::Arc; fn f() { let _ = Arc::new(1); }", "use `std::rc::Rc` instead"),
         ("use std::sync::Mutex; fn f() { let _ = Mutex::new(1); }", "use `std::cell::RefCell`"),
         ("fn f() { let _ = std::thread::spawn(|| 1); }", "run the work sequentially instead"),
-        ("use std::borrow::Cow; fn f(c: Cow<str>) { let _ = c; }", "use an owned `String`"),
         ("fn f() -> usize { std::mem::size_of::<i32>() }", "there is no replacement"),
         ("use std::net::Ipv4Addr; fn f() { let _ = Ipv4Addr::LOCALHOST; }", "no replacement"),
         ("use std::pin::Pin; fn f() {}", "Pon has no `Pin`"),

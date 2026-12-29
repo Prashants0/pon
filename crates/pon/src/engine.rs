@@ -34,6 +34,8 @@ pub trait Stages: Sync {
     /// Why a function of a program without errors could not be provided, and which one of the program is at fault.
     /// If a function could not be made and that is a fault of the compiler: which.
     fn lost(&self, sigs: &Self::Sigs) -> Option<String> { let _ = sigs; None }
+    /// What to say of an item that failed though nothing was reported.
+    fn left(&self, sym: SymId, sigs: &Self::Sigs) -> Option<Diag> { let _ = (sym, sigs); None }
     fn unmade<'s>(&self, sym: SymId, sigs: &'s Self::Sigs) -> (Option<&'s str>, Diag) { let _ = (sym, sigs); (None, Diag { code: "", message: String::new(), start: 0, end: 0, fix: None }) }
     /// What other items can change meaning when `item` is added, removed, or changes signature.
     /// Returns `true` when every item and provided function must be checked again.
@@ -96,6 +98,7 @@ impl Stages for Real {
     }
     fn closure_in(&self, sym: SymId, sigs: &Self::Sigs) -> Option<SymId> { pon_front::closure_in(sym, sigs) }
     fn lost(&self, sigs: &Self::Sigs) -> Option<String> { sigs.lost() }
+    fn left(&self, sym: SymId, sigs: &Self::Sigs) -> Option<Diag> { sigs.left(sym) }
     fn unmade<'s>(&self, sym: SymId, sigs: &'s Self::Sigs) -> (Option<&'s str>, Diag) { pon_front::unmade(sym, sigs) }
     fn affects<'a>(&self, sigs: &'a Self::Sigs, item: &'a Item, words: &mut Vec<Word<'a>>, syms: &mut Vec<SymId>) -> bool {
         sigs.affects(item, words, syms)
@@ -113,6 +116,8 @@ impl Stages for Real {
 /// Less source than this is compiled on the calling thread, because starting
 /// threads would take longer than the work.
 const PARALLEL_BYTES: usize = 32 * 1024;
+/// Only when a program needs so many functions that are not its own does anyone ask whether they come to an end.
+const MANY_MADE: usize = 1 << 14;
 /// About as much source as this makes for the work of a provided function.
 const PROVIDED_BYTES: usize = 300;
 /// So many instructions of functions to optimize are worth one more thread.
@@ -334,12 +339,13 @@ impl<S: Stages> Engine<S> {
         let of_table = old_words.len();
         // Declarations with code in them mean something else too then. All others say what they mean in full.
         let open = |items: &[Item], src: &str, more: &[Word], changed: &mut Vec<usize>, all: &mut Vec<usize>| {
-            if renamed.names.is_empty() && renamed.moved.is_empty() { return }
+            let hidden = pon_front::Names::new(if old_items.is_empty() { &[][..] } else { &changed[..] }.iter().filter_map(|&i| pon_front::hides_built_in(&items[i])));
+            if renamed.names.is_empty() && renamed.moved.is_empty() && hidden.is_empty() { return }
             let names = pon_front::Names::new(renamed.names.iter().map(|n| &**n).chain(more.iter().map(|w| w.0)));
             let hit = |i: &Item| renamed.moved.iter().any(|m| i.is_in(m)) || names.stand_in(&src[i.start as usize..i.end as usize]);
             for (i, item) in items.iter().enumerate() {
                 if renamed.moved.iter().any(|m| item.is_in(m)) { all.push(i) }
-                if item.has_open_names() && hit(item) { changed.push(i) }
+                if item.has_open_names() && hit(item) || !hidden.is_empty() && pon_front::shows(item, &src[item.start as usize..item.end as usize], &hidden) { changed.push(i) }
             }
             changed.sort_unstable();
             changed.dedup();
@@ -551,7 +557,11 @@ impl<S: Stages> Engine<S> {
         let is_new = |f: SymId| redone.contains(&f) || self.stages.is_provided(f, &self.sigs) && !old.contains_key(&f);
         let around_new: Vec<SymId> = old.keys().copied().filter(|&s| self.stages.closure_in(s, &self.sigs).is_some_and(is_new)).collect();
         again.extend(around_new.iter().filter_map(|s| old.remove_entry(s)));
-        let mut from = 0;
+        let (mut from, mut enough) = (0, MANY_MADE);
+        let blank = |sym: SymId, version: u64| FnState {
+            sym, done: false, code: None, ir: None, version, optimized: None, callees: vec![], uses: vec![], diags: vec![],
+            affected: 0, passed: 0,
+        };
         while from < fns.len() {
             let mut wanted = vec![];
             for f in &fns[from..] {
@@ -563,6 +573,15 @@ impl<S: Stages> Engine<S> {
                 }
             }
             from = fns.len();
+            if from + wanted.len() > enough {
+                enough *= 2;
+                if let Some(sym) = self.endless(wanted.iter().map(|w| w.0)) {
+                    fns.push(blank(sym, self.generation));
+                    fns.extend(wanted.iter().filter(|w| w.0 != sym).map(|w| blank(w.0, self.generation)));
+                    self.index.extend(fns.iter().enumerate().skip(from).map(|(i, f)| (f.sym, i as u32)));
+                    return;
+                }
+            }
             let made = fan_out(wanted.len(), wanted.len() >= 256, |i| {
                 if wanted[i].1.is_some() { return None }
                 let p = self.stages.provide(wanted[i].0, &self.sigs)?;
@@ -580,15 +599,26 @@ impl<S: Stages> Engine<S> {
                 });
                 fns.push(old.unwrap_or_else(|| {
                     self.pending.push(sym);
-                    let mut f = FnState {
-                        sym, done: false, code: None, ir: None, version: self.generation, optimized: None, callees: vec![], uses: vec![], diags: vec![],
-                        affected: 0, passed: 0,
-                    };
+                    let mut f = blank(sym, self.generation);
                     if let Some((code, p)) = new { (f.done, f.code, f.ir, f.callees, f.uses) = (true, code, Some(p.ir), p.callees, p.uses) }
                     f
                 }));
             }
         }
+    }
+
+    /// Functions that need each other for ever larger types come to an end where the types are too large. If each needs
+    /// several, there are too many before that, all of them shallow. So go to the bottom from a few, one after the other.
+    /// Gives one that cannot be made.
+    fn endless(&self, wanted: impl Iterator<Item = SymId>) -> Option<SymId> {
+        let (mut left, mut seen): (Vec<SymId>, HashSet<SymId, Fast>) = (wanted.collect(), HashSet::default());
+        while let Some(sym) = left.pop() {
+            if seen.len() == MANY_MADE / 4 { break }
+            if !seen.insert(sym) { continue }
+            let Some(p) = self.stages.provide(sym, &self.sigs) else { return Some(sym) };
+            left.extend(p.callees.into_iter().filter(|c| self.stages.is_provided(*c, &self.sigs) && !self.index.contains_key(c)));
+        }
+        None
     }
 
     /// How each function is called in what `main` can reach, or None where it cannot get. Recursion comes from
@@ -780,6 +810,10 @@ impl<S: Stages> Engine<S> {
         }
         if self.items.iter().any(|i| i.within.is_some() || i.testing) { self.not_for_all(&mut out); }
         // An item without errors of its own can fail because of another's.
+        if out.is_empty() && let Some((item, mut d)) = self.items.iter().zip(&self.fns).filter(|(_, f)| !f.done).find_map(|(i, f)| Some((i, self.stages.left(f.sym, &self.sigs)?))) {
+            (d.start, d.end) = (item.start + d.start, if d.end == 0 { item.end } else { item.start + d.end });
+            return vec![d];
+        }
         if out.is_empty() && let Some((item, _)) = self.items.iter().zip(&self.fns).find(|(_, f)| !f.done) { return internal(&format!("`{}` failed without an error{}", item.name, self.stages.lost(&self.sigs).map_or(String::new(), |w| format!(": {w}")))); }
         if out.is_empty() && let Some(f) = self.fns[self.items.len()..].iter().find(|f| !f.done) {
             if let Some(why) = self.stages.lost(&self.sigs) { return internal(&why) }

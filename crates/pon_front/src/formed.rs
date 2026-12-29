@@ -2,11 +2,73 @@
 //! `struct A<T: Copy>`, nobody may say `A<String>`, not even where no value of it is made.
 use crate::traits::{Answer, Trait, Want};
 use crate::types::*;
-use crate::written::{ANON, BOUND, Bound, FIRST, Generics, STATIC, TraitRef};
-use crate::{Sig, Type};
+use crate::written::{ANON, Around, BOUND, Bound, FIRST, Generics, STATIC, TraitRef};
+use crate::instance::is_std;
+use crate::{AliasSig, FnSig, Sig, StructSig, TraitSig, Type};
 use pon_ir::SymId;
 
 impl Types<'_> {
+    /// May this type demand something of the lifetimes and type parameters in it, as `&'a T` does? Most do not, and need no
+    /// closer look. `std`: names are those of the library.
+    pub fn demands(&self, t: &Type, std: bool) -> bool {
+        let mut any = false;
+        t.walk_if(&mut |t| {
+            if any { return false }
+            any = match t {
+                Type::Ref(l, t) | Type::RefMut(l, t) => *l < BOUND && { let mut open = false; t.walk(&mut |t| open |= matches!(t, Type::Param(_) | Type::Assoc(_))); open || t.lifetimes().iter().any(|l| *l != STATIC) },
+                Type::Of(of) => match self.sigs.look(&of.name, std) {
+                    Some((_, Sig::Struct(StructSig { generics: Some(g), .. }))) => !g.bounds.is_empty() || !g.outlives.is_empty() || !g.lasting.is_empty() || of.lives.iter().filter(|l| **l < BOUND).count() + of.args.len() > 1,
+                    Some((_, Sig::Alias(AliasSig { generics: Some(_), .. }))) => true,
+                    _ => false,
+                },
+                Type::Dyn(of) => self.demands_itself(&of.0, std),
+                Type::Assoc(a) => a.1.as_ref().is_some_and(|of| self.demands_itself(of, std)),
+                _ => false,
+            };
+            !any
+        });
+        any
+    }
+    /// The same for one in a body that names no lifetime.
+    pub fn demands_ever(&self, t: &Type) -> bool {
+        let (mut open, mut any) = (false, false);
+        t.walk(&mut |t| match t {
+            Type::Param(_) | Type::Assoc(_) => open = true,
+            Type::Of(_) | Type::Dyn(_) => any = true,
+            _ => {}
+        });
+        open && any && self.demands(t, self.frame.std)
+    }
+    /// The same for the types that a trait is given, and the trait.
+    pub fn demands_by(&self, of: &TraitRef, std: bool) -> bool { self.demands_itself(of, std) || of.parts().any(|t| self.demands(t, std)) }
+    fn demands_itself(&self, of: &TraitRef, std: bool) -> bool {
+        matches!(self.sigs.look(&of.name, std), Some((s, Sig::Trait(t))) if !is_std(s) && (t.around.gen_.bounds.len() > 1 || !t.around.gen_.outlives.is_empty() || !t.around.gen_.lasting.is_empty()))
+    }
+    pub fn demanded(&self, bounds: &[Bound]) -> bool { bounds.iter().any(|b| self.demands_by(&b.of, self.frame.std) || self.demands(&b.ty, self.frame.std)) }
+    /// Must `flow::formed` look at what these declarations say?
+    pub fn block_demands(&self, a: &Around) -> bool { self.demanded(&a.gen_.bounds) || self.is_bounded(&a.this) }
+    /// Does it name a type or trait whose declaration asks for traits? Nobody who has such a value has seen to that.
+    pub fn is_bounded(&self, t: &Type) -> bool { !matches!(t, Type::Prim(_)) && self.is_strict() && self.bounded(t, self.frame.std, 8) }
+    fn bounded(&self, t: &Type, std: bool, depth: u32) -> bool {
+        let mut any = false;
+        t.walk(&mut |t| any = any || match t {
+            Type::Of(_) | Type::Named(_) => match self.sigs.look(match t { Type::Of(of) => &of.name, Type::Named(n) => n, _ => "" }, std) {
+                Some((_, Sig::Struct(StructSig { generics: Some(g), .. }))) => !g.bounds.is_empty(),
+                Some((s, Sig::Alias(a))) => depth == 0 || self.bounded(&a.ty, is_std(s), depth - 1),
+                _ => false,
+            },
+            _ => false,
+        });
+        any
+    }
+    pub fn trait_demands(&self, t: &TraitSig) -> bool {
+        self.demanded(&t.around.gen_.bounds[1..]) || t.supers.iter().chain(t.assoc.iter().flat_map(|a| &a.bounds)).any(|b| self.demands_by(b, self.frame.std))
+    }
+    pub fn function_demands(&self, f: &FnSig, constant: bool) -> bool {
+        !f.is_plain() && (constant && self.demands(&f.ret, self.frame.std) || f.params.iter().chain([&f.ret]).any(|t| self.is_bounded(t)) || f.generics.as_ref().is_some_and(|g| {
+            self.demanded(&g.bounds[g.around.as_ref().map_or(0, |a| a.gen_.bounds.len())..])
+        }))
+    }
     /// Has any type seen so far a declaration with bounds? Most programs have none, and need no look at all.
     pub fn is_strict(&self) -> bool { self.structs.iter().any(|s| !s.args.is_empty() && !self.bounds_of(s.sym).is_empty()) }
 
@@ -79,14 +141,21 @@ impl Types<'_> {
         let calls = self.look(&of.name).is_some_and(|t| crate::instance::calls(t.0).is_some());
         for t in of.args.iter().chain(of.assoc.iter().map(|a| &a.1)).filter(|_| !calls).chain([ty]) { self.lifetimes(t, &mut all) }
         if all.contains(&ANON) { return Some("a type here has a lifetime, which must be declared, as in `Name<'a>`".into()) }
-        for t in of.args.iter().chain([ty]) { t.walk(&mut |t| open |= matches!(t, Type::Param(_) | Type::Opaque(_) | Type::Hidden(_))); open |= t.lifetimes().iter().any(|l| *l != STATIC) }
-        if !open && let Ok(this) = self.resolve_unsized(ty) && let Ok((is, _)) = self.trait_ref(this, of) {
+        let is_open = |t: &Type| { let mut open = t.lifetimes().iter().any(|l| *l != STATIC); t.walk(&mut |t| open |= matches!(t, Type::Param(_) | Type::Opaque(_) | Type::Hidden(_))); open };
+        for t in of.args.iter().chain([ty]) { open |= is_open(t) }
+        if !open && let Ok(this) = self.resolve_unsized(ty) && let Ok((is, mut assoc)) = self.trait_ref(this, of) {
             let count = self.wants.len();
             // Here it is not given.
-            let given = std::mem::take(&mut self.givens);
-            let answer = self.ask(&is, 0);
-            (self.givens, _) = (given, self.wants.truncate(count));
-            if let Answer::No = answer { return Some(self.lacks(&is)) }
+            let (given, equal) = (std::mem::take(&mut self.givens), std::mem::take(&mut self.equal));
+            let mut answer = self.ask(&is, 0);
+            let mut wrong = None;
+            if of.assoc.iter().any(|a| is_open(&a.1)) { assoc.clear() }
+            if let Answer::Yes(_) = answer && !assoc.is_empty() {
+                wrong = Some(format!("the associated types of `{}` for `{}` are not these", self.show_trait(&is), self.show(&self.vars, this)));
+                answer = self.satisfy(&Want { is: is.clone(), assoc, at: self.at, by: None }, 0);
+            }
+            (self.givens, self.equal, _) = (given, equal, self.wants.truncate(count));
+            if let Answer::No = answer { return Some(wrong.unwrap_or_else(|| self.lacks(&is))) }
         }
         if of.args.is_empty() && of.assoc.is_empty() && !matches!(ty, Type::Of(_)) && self.look(&of.name).is_none_or(|t| !matches!(t.1, Sig::Trait(t) if t.around.gen_.bounds.len() > 1)) { return None }
         let this = self.resolve_unsized(ty).ok()?;

@@ -740,14 +740,33 @@ fn fields(lx: &mut Lexer, diags: &mut Vec<Diag>, scope: &mut Scope, close: T, at
         }
         let start = lx.start;
         let before = diags.len();
-        let ty = ty(lx, diags, true, scope, 0);
+        let ty = ty(lx, diags, true, scope, 0).unwrap_or_default();
+        let plain_prim = is_eq_first_type(&ty, lx.src.get(start as usize..lx.prev_end as usize).unwrap_or_default());
         if close == T::RParen { field = (start, lx.prev_end) }
         at.push(FieldAt { name: field, ty: (start, lx.prev_end) });
-        fields.push(FieldSig { name: s.into(), ty: ty.unwrap_or_default(), public });
+        fields.push(FieldSig { name: s.into(), ty, public, plain_prim });
         if !separated(lx, diags, before, "fields", close) { return None }
     }
     lx.next();
     Some(fields)
+}
+
+/// Does `#[derive(PartialEq)]` in rustc compare a field written with this type before
+/// non-primitive fields? Rustc matches unparenthesized `bool`, `char`, fixed-width integers
+/// (`i8..i128`, `u8..u128`), `f32`, `f64`, and `&`/`&mut` references to them — not `usize`,
+/// `isize`, or parenthesized types like `(i32)`.
+fn is_eq_first_type(mut ty: &Type, src: &[u8]) -> bool {
+    while let Type::Ref(_, inner) | Type::RefMut(_, inner) = ty { ty = inner }
+    if !matches!(ty, Type::Prim(p) if !matches!(p, Prim::Unit | Prim::Usize | Prim::Isize)) { return false }
+    if !src.contains(&b'(') { return true }
+    let Ok(s) = std::str::from_utf8(src) else { return false };
+    let mut lx = Lexer::new(s, false);
+    lx.next();
+    while lx.tok != T::Eof {
+        if lx.tok == T::LParen { return false }
+        lx.next();
+    }
+    true
 }
 
 #[derive(Default)]

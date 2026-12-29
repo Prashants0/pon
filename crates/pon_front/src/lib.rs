@@ -71,6 +71,8 @@ pub struct FnSig {
 impl FnSig {
     /// Is it a constant of a trait or `impl`?
     pub fn is_constant(&self) -> bool { self.fixed.as_ref().is_some_and(|f| f.constant) }
+    /// Has it only simple types, and no parameters for lifetimes or types? Then nothing in it can be kept or demanded.
+    pub fn is_plain(&self) -> bool { self.generics.is_none() && self.params.iter().chain([&self.ret]).all(|t| matches!(t, Type::Prim(_))) }
 }
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
 pub struct Fixed { pub text: Box<str>, pub constant: bool }
@@ -139,7 +141,7 @@ pub struct VariantSig { pub name: Box<str>, pub form: Form, pub fields: Vec<Fiel
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Form { Plain, Tuple, Named }
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
-pub struct FieldSig { pub name: Box<str>, pub ty: Type, pub public: bool }
+pub struct FieldSig { pub name: Box<str>, pub ty: Type, pub public: bool, pub plain_prim: bool }
 
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
 pub struct ConstSig {
@@ -190,7 +192,7 @@ impl Item {
     pub fn tests_only(&self, user: &Item, text: &str) -> Option<Diag> {
         if !self.testing || user.testing { return None }
         let full = self.name.rsplit_once("::").map_or(&*self.name, |(of, name)| if self.name.starts_with('<') { of } else { name });
-        let name = modules::short(full);
+        let name = if self.name.starts_with('<') { full } else { modules::short(full) };
         let whole = |i: usize| ![text[..i].chars().next_back(), text[i + name.len()..].chars().next()].into_iter().flatten().any(|c| c == '_' || c.is_alphanumeric());
         let (start, end) = text.match_indices(name).find(|m| whole(m.0)).map_or((0, 1), |m| (m.0, m.0 + name.len()));
         let what = if name.starts_with('<') { format!("`impl {} for {}`", full.rsplit_once(" as ").map_or("", |(_, t)| t.trim_end_matches('>')), full.rsplit_once(" as ").map_or("", |(t, _)| t.trim_start_matches('<'))) } else { format!("`{name}`") };
@@ -628,6 +630,16 @@ impl<'w> Names<'w> {
     }
     pub fn stand_in(&self, text: &str) -> bool { self.find(text, |_| true) }
 }
+/// The name of an item if the compiler or the prelude has that too. As long as the item is there it hides the other one, so
+/// declarations with this name mean something else without it, though they look the same; see `shows`.
+pub fn hides_built_in(item: &Item) -> Option<&str> {
+    let name = modules::short(&item.name);
+    (matches!(item.sig, Sig::Alias(_) | Sig::Struct(_) | Sig::Trait(_) | Sig::Use(_)) && (names::is_prelude(name) || modules::is_built_in(name))).then_some(name)
+}
+/// Is one of these names in what others see of this item? `text`: its own.
+pub fn shows(item: &Item, text: &str, names: &Names) -> bool {
+    if item.is_fn() { names.stand_in(&text[..text.find('{').unwrap_or(text.len())]) || names.stand_in(&format!("{:?}", item.sig)) } else { names.stand_in(text) }
+}
 /// The table of modules, which is the last of the items if there is one.
 pub fn table(items: &[Item]) -> Option<&modules::Modules> { match &items.last()?.sig { Sig::Modules(m) => Some(m), _ => None } }
 /// The items whose declaration means something else because it reaches one of those that `changed`: any mixture of `use`,
@@ -687,12 +699,12 @@ impl Sig {
             Sig::Fn(f) => quiet(&f.generics) && !f.params.iter().any(Type::has_static),
             Sig::Struct(s) => quiet(&s.generics),
             Sig::Alias(a) => quiet(&a.generics) && !a.ty.has_static(),
-            Sig::Trait(t) => t.around.gen_.is_quiet(),
+            Sig::Trait(t) => t.around.gen_.is_quiet() && t.supers.iter().all(|s| s.is_quiet()) && t.assoc.iter().all(|a| a.lives.is_empty() && a.bounds.iter().all(|b| b.is_quiet())),
             // A `static` may be a place to put something.
             Sig::Const(c) => !c.place || matches!(c.ty, Type::Prim(_)) || c.ty.lifetimes().is_empty(),
             // What they lead to has a name of its own.
             Sig::Use(_) | Sig::Modules(_) => true,
-            Sig::Impl(_) => false,
+            Sig::Impl(i) => i.around.gen_.is_quiet() && i.of.lives.is_empty() && !i.of.parts().chain([&i.around.this]).chain(i.assoc.iter().map(|a| &a.1)).any(Type::has_static),
         }
     }
 }
@@ -782,9 +794,9 @@ pub fn unmade(sym: SymId, sigs: &Sigs) -> (Option<&str>, Diag) {
     let name = of.map(|s| sigs.name(s));
     if let Some(made) = sigs.made_from(sym) && let instance::Made::Copy { of, args } = &*made
         && let Some(Err(found)) = copied(sym, *of, args, sigs) && let Some(mut d) = found.into_iter().next()
-        && matches!(d.code, "constant-overflow" | "recursive-constant" | "unsupported") {
+        && matches!(d.code, "constant-overflow" | "recursive-constant" | "unsupported" | "too-deep")
+        && let mut tt = types::Types::new(sigs) && !(d.code == "too-deep" && args.iter().any(|a| { let t = tt.known(a); tt.is_large(t) })) {
         if let Some(name) = name {
-            let mut tt = types::Types::new(sigs);
             let with: Vec<String> = args.iter().map(|a| { let t = tt.known(a); format!("`{}`", tt.show(&types::Vars::default(), t)) }).collect();
             d.message += &format!(" (in `{name}` with {})", with.join(", "));
         }
@@ -829,6 +841,7 @@ pub fn complete(funcs: &mut Vec<IrFn>, sigs: &Sigs) -> Option<SymId> {
 pub fn lower_fn(text: &str, item: &Item, sigs: &Sigs) -> Result<Lowered, Vec<Diag>> {
     let Some(names) = sigs.modules else { return lowered(text, item, sigs) };
     if let Sig::Modules(_) = item.sig { return Ok(empty(names, vec![])) }
+    // Every name goes through the modules; `Modules::renamed` tells which of them mean something else after an edit.
     lowered(text, item, sigs).map_err(modules::explain)
 }
 fn lowered(text: &str, item: &Item, sigs: &Sigs) -> Result<Lowered, Vec<Diag>> {
@@ -849,7 +862,9 @@ fn lowered(text: &str, item: &Item, sigs: &Sigs) -> Result<Lowered, Vec<Diag>> {
             let mut low = function(p, tt, what, sym, line - 1, Mode::Plain)?.0;
             let mut tt = types::Types::new(sigs);
             tt.tests = sigs.sees_tests(sym);
-            if let Err(t) = tt.value_of(sym, &[]) {
+            let r = tt.value_of(sym, &[]);
+            if tt.is_over() { return Err(given_up(&tt, None, text.as_bytes())) }
+            if let Err(t) = r {
                 let (mut p, ..) = begin(text, &item.name, &item.sig, sigs);
                 item::const_header(&mut p.lx, &mut p.diags, &mut item::Header::default());
                 let at = (p.lx.end + text[p.lx.end as usize..].len() as u32 - text[p.lx.end as usize..].trim_start().len() as u32, text.len() as u32 - 1);
@@ -889,7 +904,7 @@ fn lowered(text: &str, item: &Item, sigs: &Sigs) -> Result<Lowered, Vec<Diag>> {
         Some(item::Start::Struct | item::Start::Enum) => {
             let (mut name, mut at) = Default::default();
             let sig = item::struct_decl(&mut p.lx, &mut p.diags, start == Some(item::Start::Enum), &attrs, p.scope.mods, &mut name, &mut at);
-            tt.declaring = Some(sym);
+            (tt.declaring, tt.at) = (Some(sym), name);
             if p.diags.is_empty() && let Some(StructSig { derives, .. }) = sig && let Err(t) = tt.enter(sym, derives) { tt.report(t, name, text.as_bytes(), &mut p.diags) }
             let args = tt.frame.env.clone();
             if p.diags.is_empty() {
@@ -915,13 +930,11 @@ fn lowered(text: &str, item: &Item, sigs: &Sigs) -> Result<Lowered, Vec<Diag>> {
                         say(name, tt.ill_formed_bounds(tt.bounds_of(sym)));
                         if tt.is_strict() { for (f, at) in tt.as_struct(t).map_or(vec![], |s| tt.fields_of(s).iter().map(|f| f.ty).collect()).into_iter().zip(&at) { say(at.ty, tt.ill_formed(f)) } }
                         // Only for what a field asks to last for ever: the rest follows by itself.
-                        if p.diags.is_empty() && let Some(Sig::Struct(s)) = sigs.signature(sym) && let Some(g) = &s.generics && let Err(why) = flow::lasts(&mut tt, sym, s, g, name) {
-                            p.diags.push(diag(if why.is_some() { "unsupported" } else { "wrong-lifetime" }, name.0, name.1, why.unwrap_or_else(|| "a field needs something that lasts for ever; say that here too, as in `T: 'static`".into())));
-                        }
+                        if p.diags.is_empty() && let Some(Sig::Struct(s)) = sigs.signature(sym) && let Some(g) = &s.generics && let Err((code, m)) = flow::formed(&mut tt, sym, flow::Header::Fields(s, g), name) { p.diags.push(diag(code, name.0, name.1, m)) }
                     }
                 }
             }
-            declared(p, tt, sym)
+            declared(p, &tt, sym)
         }
         Some(item::Start::Const | item::Start::Static) => {
             let mut at = item::ConstAt::default();
@@ -932,11 +945,11 @@ fn lowered(text: &str, item: &Item, sigs: &Sigs) -> Result<Lowered, Vec<Diag>> {
                 p.diags.extend(tt.declare_const(sym, &sig, &at, text));
                 if p.diags.is_empty() && let Ok(t) = tt.resolve(&sig.ty, "", types::At::Fn) && tt.is_strict() && let Some(m) = tt.ill_formed(t) { p.diags.push(diag("missing-trait", at.ty.0, at.ty.1, m)) }
             }
-            declared(p, tt, sym)
+            declared(p, &tt, sym)
         }
-        Some(item::Start::Use) => declared(p, tt, sym),
+        Some(item::Start::Use) => declared(p, &tt, sym),
         // The rest was read by `scan`, which leaves to this what needs other declarations.
-        Some(_) => { block::check(&mut p, &mut tt, sym, text); declared(p, tt, sym) }
+        Some(_) => { block::check(&mut p, &mut tt, sym, text); declared(p, &tt, sym) }
         None => Err(finish(p.diags)),
     }
 }
@@ -970,7 +983,9 @@ fn of_text(sym: SymId, text: &str, sigs: &Sigs) -> Option<Lowered> {
     function(p, types::Types::new(sigs), what, sym, line - 1, Mode::Plain).ok().map(|l| l.0)
 }
 /// The function `of` for these types. None if there is something wrong with it, which it reports itself.
-fn copy(sym: SymId, of: SymId, args: &[Type], sigs: &Sigs) -> Option<Lowered> { copied(sym, of, args, sigs)?.ok() }
+fn copy(sym: SymId, of: SymId, args: &[Type], sigs: &Sigs) -> Option<Lowered> {
+    copied(sym, of, args, sigs)?.map_err(|why| if let Some(d) = why.first() { instance::not_made(sym, d) }).ok()
+}
 fn copied(sym: SymId, of: SymId, args: &[Type], sigs: &Sigs) -> Option<Result<Lowered, Vec<Diag>>> {
     let sig = sigs.signature(of)?;
     let Sig::Fn(FnSig { body: Some(body), .. }) = sig else { return None };
@@ -994,7 +1009,8 @@ fn copied(sym: SymId, of: SymId, args: &[Type], sigs: &Sigs) -> Option<Result<Lo
 }
 
 /// The result for an item that has no code.
-fn declared(p: parse::Parser, tt: types::Types, sym: SymId) -> Result<Lowered, Vec<Diag>> {
+fn declared(p: parse::Parser, tt: &types::Types, sym: SymId) -> Result<Lowered, Vec<Diag>> {
+    if tt.is_over() { let text = p.lx.src; return Err(given_up(tt, Some(p.diags), text)) }
     if !p.diags.is_empty() || tt.blocked { return Err(finish(p.diags)) }
     Ok(empty(sym, tt.all_uses()))
 }
@@ -1019,7 +1035,21 @@ enum Mode<'m> {
 }
 
 /// A function, of which attributes and `fn` have been read.
-fn function(mut p: parse::Parser, mut tt: types::Types, item: Source, sym: SymId, line: u32, mode: Mode) -> Result<(Lowered, check::Plan), Vec<Diag>> {
+fn function(p: parse::Parser, mut tt: types::Types, item: Source, sym: SymId, line: u32, mode: Mode) -> Result<(Lowered, check::Plan), Vec<Diag>> {
+    let text = p.lx.src;
+    let r = function_in(p, &mut tt, item, sym, line, mode);
+    if tt.is_over() { Err(given_up(&tt, r.err(), text)) } else { r }
+}
+/// The only error of an item for which something has no end: what was found from there on means nothing.
+#[cold]
+fn given_up(tt: &types::Types, found: Option<Vec<Diag>>, text: &[u8]) -> Vec<Diag> {
+    let Some((what, at)) = tt.over() else { return found.unwrap_or_default() };
+    if let Some(d) = found.into_iter().flatten().find(|d| d.code == "too-deep") { return vec![d] }
+    let line = text.iter().position(|c| matches!(c, b'{' | b';' | b'\n')).unwrap_or(text.len()) as u32;
+    let (start, end) = if at.0 < at.1 && at.1 as usize <= text.len() { at } else { (0, line) };
+    vec![diag(what.code(), start, end, what.message().into())]
+}
+fn function_in(mut p: parse::Parser, tt: &mut types::Types, item: Source, sym: SymId, line: u32, mode: Mode) -> Result<(Lowered, check::Plan), Vec<Diag>> {
     tt.home = p.scope.mods.map_or(0, |m| m.1);
     let mut h = item::Header { scope: std::mem::take(&mut p.scope), may_end: matches!(mode, Mode::Template), ..Default::default() };
     // Which it is stands before the name.
@@ -1027,6 +1057,7 @@ fn function(mut p: parse::Parser, mut tt: types::Types, item: Source, sym: SymId
     if known == Some(true) { item::const_header(&mut p.lx, &mut p.diags, &mut h) } else { item::header(&mut p.lx, &mut p.diags, &mut h) }
     if !p.diags.is_empty() { return Err(finish(p.diags)) }
     let sig = h.sig();
+    tt.at = h.name;
     p.scope = written::Scope { declare: 0, ..std::mem::take(&mut h.scope) };
     if let Mode::Template = mode && let Err(t) = tt.enter(sym, 0) { tt.report(t, h.name, p.lx.src, &mut p.diags) }
     let bare = p.lx.tok == lex::T::Semi;
@@ -1080,6 +1111,13 @@ fn function(mut p: parse::Parser, mut tt: types::Types, item: Source, sym: SymId
         }
         let wrong = wrong.or_else(|| Some((h.name, tt.ill_formed_header(sig.generics.as_deref()?)?)));
         if let Some((at, m)) = wrong { p.diags.push(diag("missing-trait", at.0, at.1, m)) }
+        if p.diags.is_empty() {
+            let block = sig.generics.as_ref().and_then(|g| g.around.as_ref()).filter(|a| a.of.is_none() && a.this != Type::Param(0) && tt.block_demands(a));
+            let own = tt.function_demands(&sig, h.constant);
+            for of in block.map(|a| flow::Header::Block(a)).into_iter().chain(own.then_some(flow::Header::Function(&sig))) {
+                if p.diags.is_empty() && let Err((code, m)) = flow::formed(tt, sym, of, h.name) { p.diags.push(diag(code, h.name.0, h.name.1, m)) }
+            }
+        }
     }
     if p.diags.is_empty() && let Err(n) = tt.elided(&sig) {
         let mut all = vec![];
@@ -1092,11 +1130,8 @@ fn function(mut p: parse::Parser, mut tt: types::Types, item: Source, sym: SymId
         }
         if all.contains(&written::ANON) { p.diags.push(item::no_lifetime(n, h.ret_at)) }
     }
-    if h.constant && p.diags.is_empty() && !matches!(mode, Mode::Copy(_)) && let Some(g) = sig.generics.as_deref() && let Err(why) = flow::constant_lasts(&mut tt, sym, &sig.ret, g, h.ret_at) {
-        let m = "a reference in a constant lasts for ever if nothing else is written, but what is behind this one does not; give it the same lifetime, or a bound such as `T: 'static`";
-        p.diags.push(diag(if why.is_some() { "unsupported" } else { "borrowed-too-short" }, h.ret_at.0, h.ret_at.1, why.unwrap_or_else(|| m.into())));
-    }
-    if p.diags.is_empty() && lower::by_address(&tt, &types::Vars::default(), &params, ret).is_none() {
+    if p.diags.is_empty() && !tt.frame.std && !matches!(mode, Mode::Copy(_)) && let Some(t) = if h.constant { tt.leaves(&sig.ret, false) } else { tt.result_leaves(&sig) } { tt.report(t, h.ret_at, p.lx.src, &mut p.diags) }
+    if p.diags.is_empty() && lower::by_address(tt, &types::Vars::default(), &params, ret).is_none() {
         let m = "the parameters of this function need more than 8 registers; put some of them together in a struct".into();
         p.diags.push(diag("unsupported", h.name.0, h.name.1, m));
     }
@@ -1116,38 +1151,40 @@ fn function(mut p: parse::Parser, mut tt: types::Types, item: Source, sym: SymId
     }
     if bare { return declared(p, tt, sym).map(|l| (l, check::Plan::default())) }
     if let Mode::Copy(plan) = mode { tt.copying = Some(types::Copying { plan: plan.clone(), within: sym, made: vec![] }) }
-    let mut c = check::Checker::new(&mut p, &mut tt, ret);
+    let mut c = check::Checker::new(&mut p, tt, ret);
     if hidden > 0 { ret = c.hide(of, &h.ret, h.ret_at) }
     (c.is_template, c.plan) = (matches!(mode, Mode::Template), if let Mode::Copy(plan) = mode { Some(&**plan) } else { None });
     c.function(&h, &params, body);
     let mut checked = c.done();
     tt.vars = checked.vars.clone();
     tt.wants.clear();
+    tt.weigh();
+    if tt.is_over() { return Err(finish(p.diags)) }
     if h.constant && !matches!(mode, Mode::Copy(_)) && tt.may_hold_cell(&tt.vars, ret) && p.diags.is_empty() && !tt.blocked {
-        tt.sigs.keep_cell(sym, consts::shows_cell(&p, consts::Typed { tys: &checked.tys, vars: &tt.vars, tt: &tt, wraps: None }, body));
+        tt.sigs.keep_cell(sym, consts::shows_cell(&p, consts::Typed { tys: &checked.tys, vars: &tt.vars, tt, wraps: None }, body));
     }
-    if known.is_some() && !matches!(mode, Mode::Copy(_)) && p.diags.is_empty() && !tt.blocked { p.diags.extend(fixed::wrong(&p, &checked, &tt, h.constant)) }
+    if known.is_some() && !matches!(mode, Mode::Copy(_)) && p.diags.is_empty() && !tt.blocked { p.diags.extend(fixed::wrong(&p, &checked, tt, h.constant)) }
     let plan = if let Mode::Copy(plan) = mode { Some(&**plan) } else { None };
     if checked.needs_flow && !tt.blocked && (plan.is_none() || !checked.inner.is_empty()) {
         // An unscanned item can start on line one even with leading attributes.
-        flow::check(&mut p, &mut checked, &mut tt, (sym, &sig, ret), body, item.line.saturating_sub(line), plan)
+        flow::check(&mut p, &mut checked, tt, (sym, &sig, ret), body, item.line.saturating_sub(line), plan)
     }
     if !p.diags.is_empty() || tt.blocked { return Err(finish(p.diags)) }
     if let Mode::Template = mode {
-        let plan = checked.plan(&tt);
+        let plan = checked.plan(tt);
         tt.uses.extend(checked.callees.all);
         for c in &checked.calls { tt.used(c.sym) }
         return declared(p, tt, sym).map(|l| (l, plan));
     }
     if tt.hides {
-        let plan = check::Plan { again: true, ..checked.plan(&tt) };
+        let plan = check::Plan { again: true, ..checked.plan(tt) };
         return declared(p, tt, sym).map(|l| (l, plan));
     }
     let hides: Vec<Type> = tt.hiding.iter().map(|t| tt.write(*t)).collect();
-    if !checked.calls.is_empty() || !checked.inner.is_empty() { checked.settle(&mut p, &mut tt, sym) }
-    if !p.diags.is_empty() || tt.blocked { return Err(finish(p.diags)) }
+    if !checked.calls.is_empty() || !checked.inner.is_empty() { checked.settle(&mut p, tt, sym) }
+    if !p.diags.is_empty() || tt.blocked || tt.is_over() { return Err(finish(p.diags)) }
     let sigs = tt.sigs;
-    let low = lower::lower(&mut p, &mut checked, &mut tt, &params, ret, body, sym, (line, item.col)).ok_or_else(|| finish(p.diags))?;
+    let low = lower::lower(&mut p, &mut checked, tt, &params, ret, body, sym, (line, item.col)).ok_or_else(|| finish(p.diags))?;
     if tt.blocked { return Err(vec![]) }
     if hidden > 0 { sigs.keep_hidden(sym, hides) }
     Ok((low, check::Plan::default()))
@@ -1155,25 +1192,29 @@ fn function(mut p: parse::Parser, mut tt: types::Types, item: Source, sym: SymId
 
 /// The code of a function that gives the value of a constant expression of type `ty`.
 fn of_value(text: &str, ty: types::Tv, owner: &str, outer: &types::Types) -> Result<Lowered, Vec<Diag>> {
+    let mut tt = types::Types::new(outer.sigs);
+    let r = of_value_in(text, ty, owner, outer, &mut tt);
+    if tt.is_over() { Err(given_up(&tt, r.err(), text.as_bytes())) } else { r }
+}
+fn of_value_in<'s>(text: &str, ty: types::Tv, owner: &str, outer: &types::Types<'s>, tt: &mut types::Types<'s>) -> Result<Lowered, Vec<Diag>> {
     let mut p = parse::Parser::new(text, Some(owner).filter(|o| !o.is_empty()));
     p.scope.mods = outer.modules();
     let e = p.only_expr();
     if p.fatal { return Err(finish(p.diags)) }
-    let mut tt = types::Types::new(outer.sigs);
     tt.home = outer.home;
     let ty = tt.known(&outer.write(ty));
-    let mut c = check::Checker::new(&mut p, &mut tt, ty);
+    let mut c = check::Checker::new(&mut p, tt, ty);
     c.constant(e, ty);
     let mut checked = c.done();
     tt.vars = checked.vars.clone();
     tt.wants.clear();
-    if p.diags.is_empty() && !tt.blocked { p.diags.extend(fixed::wrong(&p, &checked, &tt, true)) }
+    if p.diags.is_empty() && !tt.blocked { p.diags.extend(fixed::wrong(&p, &checked, tt, true)) }
     let sym = instance::NOBODY;
-    if checked.needs_flow && !tt.blocked && p.diags.is_empty() { flow::check(&mut p, &mut checked, &mut tt, (sym, &FnSig::default(), ty), e, 0, None) }
+    if checked.needs_flow && !tt.blocked && p.diags.is_empty() { flow::check(&mut p, &mut checked, tt, (sym, &FnSig::default(), ty), e, 0, None) }
     if !p.diags.is_empty() || tt.blocked { return Err(finish(p.diags)) }
-    checked.settle(&mut p, &mut tt, sym);
+    checked.settle(&mut p, tt, sym);
     if !p.diags.is_empty() || tt.blocked { return Err(finish(p.diags)) }
-    lower::lower(&mut p, &mut checked, &mut tt, &[], ty, e, sym, (0, 0)).ok_or_else(|| finish(p.diags))
+    lower::lower(&mut p, &mut checked, tt, &[], ty, e, sym, (0, 0)).ok_or_else(|| finish(p.diags))
 }
 
 /// Is it a constant of a trait or `impl`, or (false) a `const fn`? None for everything else.

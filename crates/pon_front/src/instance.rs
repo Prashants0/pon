@@ -48,29 +48,88 @@ pub struct Closure {
 pub enum Calls { Shared, Changing, Once }
 
 #[derive(Default)]
-pub struct Table { list: Vec<Arc<Made>>, numbers: HashMap<Arc<Made>, u32>, code: HashMap<u32, Lowered>, plans: HashMap<SymId, Arc<Plan>>, hidden: HashMap<SymId, Arc<Vec<Type>>>, fits: HashMap<SymId, bool>, values: HashMap<SymId, Arc<Worth>>, cells: HashMap<SymId, bool>, lost: Option<String> }
+pub struct Table { list: Vec<Arc<Made>>, levels: Vec<u8>, numbers: HashMap<Arc<Made>, u32>, code: HashMap<u32, Lowered>, plans: HashMap<SymId, Arc<Plan>>, hidden: HashMap<SymId, Arc<Vec<Type>>>, fits: HashMap<SymId, bool>, values: HashMap<SymId, Arc<Worth>>, cells: HashMap<SymId, bool>, lost: Option<String>, left: HashMap<SymId, (u32, u32)> }
 /// The value of a constant that had to be run for, and what that depends on.
-pub struct Worth { pub is: Arc<Tree>, pub uses: Vec<SymId> }
+/// How many levels of declarations and of other values it is built from says whether it can be used where that is one of many.
+pub struct Worth { pub is: Arc<Tree>, pub uses: Vec<SymId>, pub levels: u32, pub values: usize }
 thread_local! { static BUSY: std::cell::RefCell<Vec<SymId>> = const { std::cell::RefCell::new(vec![]) }; static CYCLE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// Those of which `shows_cell` is asked.
     static CELLS: std::cell::RefCell<Vec<SymId>> = const { std::cell::RefCell::new(vec![]) };
+    /// The most that were busy since somebody asked.
+    static MOST_BUSY: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// The last copy that could not be made, and why.
+    static UNMADE: std::cell::RefCell<Option<(SymId, &'static str, String)>> = const { std::cell::RefCell::new(None) };
     /// Why there is no value for one that others need, where it does not say that itself: they only see that something is wrong.
     static WHY: std::cell::RefCell<Option<Stop>> = const { std::cell::RefCell::new(None) }; }
-/// How many values may need each other in a row, and how much of the stack all that may take: threads have 8 MB.
+#[cold]
+pub(crate) fn not_made(sym: SymId, why: &pon_ir::Diag) { UNMADE.set(Some((sym, why.code, why.message.clone()))) }
+pub(crate) fn why_unmade(sym: SymId) -> Option<(&'static str, String)> { UNMADE.take().filter(|u| u.0 == sym).map(|u| (u.1, u.2)) }
+/// How many values may need each other in a row.
 const MOST_VALUES: usize = 64;
-const MOST_STACK: usize = 4 << 20;
-/// Is there no room to look at one more, from inside of those that are busy?
-fn is_full() -> bool {
-    thread_local! { static START: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
+/// Is there no room to look at one more, from inside of those that are busy? They may take three fifths of the stack that
+/// this thread has. One alone needs far less than the rest, however deep its text is nested.
+pub(crate) fn is_full() -> bool {
+    thread_local! { static LOWEST: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
     let mark = 0u8;
     let here = &raw const mark as usize;
-    if BUSY.with_borrow(Vec::is_empty) && CELLS.with_borrow(Vec::is_empty) { START.set(here) }
-    START.get().abs_diff(here) > MOST_STACK
+    if LOWEST.get() == 0 {
+        let (low, size) = stack().unwrap_or((here.saturating_sub(1 << 20), 1 << 20));
+        LOWEST.set(low + size / 5 * 2);
+    }
+    here < LOWEST.get()
 }
+/// Do something, and say how many values it needs in a row.
+pub(crate) fn values_of<T>(f: impl FnOnce() -> T) -> (T, usize) {
+    let busy = BUSY.with_borrow(Vec::len);
+    let outer = MOST_BUSY.replace(busy);
+    let r = f();
+    let most = MOST_BUSY.get();
+    MOST_BUSY.set(most.max(outer));
+    (r, most.saturating_sub(busy))
+}
+/// Where the stack of this thread ends, and its size.
+#[cfg(target_os = "macos")]
+fn stack() -> Option<(usize, usize)> {
+    unsafe extern "C" {
+        fn pthread_self() -> usize;
+        fn pthread_get_stackaddr_np(thread: usize) -> usize;
+        fn pthread_get_stacksize_np(thread: usize) -> usize;
+    }
+    // SAFETY: these only read what is known of the running thread. The address is that of the upper end.
+    let (top, size) = unsafe { (pthread_get_stackaddr_np(pthread_self()), pthread_get_stacksize_np(pthread_self())) };
+    Some((top.checked_sub(size)?, size))
+}
+#[cfg(target_os = "linux")]
+fn stack() -> Option<(usize, usize)> {
+    unsafe extern "C" {
+        fn pthread_self() -> usize;
+        fn pthread_getattr_np(thread: usize, attr: *mut [u64; 16]) -> i32;
+        fn pthread_attr_getstack(attr: *const [u64; 16], low: *mut usize, size: *mut usize) -> i32;
+        fn pthread_attr_destroy(attr: *mut [u64; 16]) -> i32;
+    }
+    // `pthread_attr_t` has 56 or 64 bytes.
+    let (mut attr, mut low, mut size) = ([0; 16], 0, 0);
+    // SAFETY: all of these are places of this function, and `attr` is only read and given back after it was filled.
+    let fine = unsafe { pthread_getattr_np(pthread_self(), &mut attr) == 0 && { let fine = pthread_attr_getstack(&attr, &mut low, &mut size) == 0; pthread_attr_destroy(&mut attr); fine } };
+    fine.then_some((low, size))
+}
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+fn stack() -> Option<(usize, usize)> { None }
 /// Was the last answer of `revealed` None because a function hides something that depends on itself?
 pub(crate) fn was_cycle() -> bool { CYCLE.get() }
 
-impl Table { fn forget(&mut self) { self.plans.clear(); self.hidden.clear(); self.fits.clear(); self.values.clear(); self.cells.clear(); self.lost = None } }
+impl Table {
+    fn level(&self, sym: u32) -> u8 { if is_made(SymId(sym)) { self.levels.get((sym - MADE) as usize).copied().unwrap_or(0) } else { 0 } }
+    fn levels_of(&self, made: &Made) -> u8 {
+        let mut most = 0;
+        let mut all = |list: &[Type]| for t in list { t.walk(&mut |t| if let Type::Closure(c) = t { most = most.max(self.level(*c)) }) };
+        match made {
+            Made::Copy { args, .. } => { all(args); most }
+            Made::Helper { of, .. } => { all(std::slice::from_ref(of)); most }
+            Made::Closure(c) => { all(&c.fields); most.max(self.level(c.within.0)).saturating_add(1) }
+        }
+    }
+    fn forget(&mut self) { self.plans.clear(); self.hidden.clear(); self.fits.clear(); self.values.clear(); self.cells.clear(); self.lost = None } }
 
 impl Sigs {
     fn table(&self) -> MutexGuard<'_, Table> { self.made.lock().unwrap_or_else(|e| e.into_inner()) }
@@ -79,10 +138,14 @@ impl Sigs {
         let mut t = self.table();
         if let Some(i) = t.numbers.get(&from) { return SymId(MADE | i) }
         let (from, i) = (Arc::new(from), t.list.len() as u32);
+        let levels = t.levels_of(&from);
+        t.levels.push(levels);
         t.list.push(from.clone());
         t.numbers.insert(from, i);
         SymId(MADE | i)
     }
+    /// How many closures were made in functions for closures that were made, and so on, until this one was.
+    pub(crate) fn levels(&self, sym: SymId) -> u8 { self.table().level(sym.0) }
     pub(crate) fn made_from(&self, sym: SymId) -> Option<Arc<Made>> {
         if !is_made(sym) { return None }
         self.table().list.get((sym.0 - MADE) as usize).cloned()
@@ -90,6 +153,13 @@ impl Sigs {
     /// The compiler itself is at fault: some function cannot be made because of this.
     #[cold]
     pub(crate) fn lose(&self, why: String) { self.table().lost.get_or_insert(why); }
+    /// Something is wrong at `at` in this item, which another report should say.
+    pub(crate) fn leave(&self, sym: SymId, at: (u32, u32)) { self.table().left.insert(sym, at); }
+    /// What to say of an item with something wrong in it if nothing was reported anywhere.
+    pub fn left(&self, sym: SymId) -> Option<pon_ir::Diag> {
+        let at = *self.table().left.get(&sym)?;
+        Some(crate::diag("unsupported", at.0, at.1, "the types here are too involved to see what they ask of their lifetimes; write them out, or leave a bound out that is not needed".into()))
+    }
     /// Why a function of a program without errors could not be made, if that is a fault of the compiler.
     pub fn lost(&self) -> Option<String> { self.table().lost.clone() }
     /// The code of a closure, which is made together with the function around it.
@@ -114,20 +184,23 @@ impl Sigs {
         }
         BUSY.with_borrow_mut(|b| b.push(sym));
         let _checking = Checking;
+        // Whoever asks why must not hear of another one.
+        why_unmade(sym);
         crate::copy(sym, of, &args, self)?;
         self.table().hidden.get(&sym).cloned()
     }
     /// The value of the constant `of`, which `find` finds if nobody has asked before.
     /// `NOBODY` is a value without a name, such as the length of an array.
     pub(crate) fn worth(&self, of: SymId, find: impl FnOnce(&mut Machine) -> Result<Arc<Tree>, Stop>) -> Result<Arc<Worth>, Stop> {
-        if let Some(w) = self.known_worth(of) { return Ok(w) }
         if BUSY.with_borrow(Vec::is_empty) { WHY.take(); }
         let stop = |why: Stop| { WHY.set(Some(why.clone())); Err(why) };
+        let too_many = || Stop::Cannot("it is built from too many levels of other declarations".into());
+        if let Some(w) = self.known_worth(of) { return if self.has_room_for(&w) { Ok(w) } else { stop(too_many()) } }
         if of != NOBODY && BUSY.with_borrow(|b| b.contains(&of)) { return stop(Stop::Cycle) }
-        if is_full() || BUSY.with_borrow(|b| b.len() >= MOST_VALUES) { return stop(Stop::Cannot("it is built from too many levels of other declarations".into())) }
+        if is_full() || BUSY.with_borrow(|b| b.len() >= MOST_VALUES) { return stop(too_many()) }
         BUSY.with_borrow_mut(|b| b.push(of));
         let mut m = Machine::new(self);
-        let mut is = find(&mut m);
+        let (mut is, values) = values_of(|| find(&mut m));
         BUSY.with_borrow_mut(|b| b.pop());
         match &is {
             Err(Stop::Blocked) => if let Some(why) = WHY.with_borrow(Clone::clone) { is = Err(why) },
@@ -135,9 +208,17 @@ impl Sigs {
             Err(why) if is_made(of) => WHY.set(Some(why.clone())),
             _ => {}
         }
-        let w = Arc::new(Worth { is: is?, uses: m.uses });
+        m.uses.sort_unstable_by_key(|s| s.0);
+        m.uses.dedup();
+        let w = Arc::new(Worth { is: is?, uses: m.uses, levels: 0, values: values + 1 });
         if of != NOBODY { self.table().values.insert(of, w.clone()); }
         Ok(w)
+    }
+    /// Would it have been found here too, if nobody had looked before?
+    pub(crate) fn has_room_for(&self, w: &Worth) -> bool {
+        let all = BUSY.with_borrow(Vec::len) + w.values;
+        MOST_BUSY.set(MOST_BUSY.get().max(all));
+        all <= MOST_VALUES
     }
     pub(crate) fn keep_worth(&self, of: SymId, worth: Worth) { self.table().values.insert(of, Arc::new(worth)); }
     pub(crate) fn known_worth(&self, of: SymId) -> Option<Arc<Worth>> { self.table().values.get(&of).cloned() }
@@ -437,6 +518,8 @@ pub fn std_members(owner: &str) -> impl Iterator<Item = &'static str> {
         name.strip_prefix(&*owner)
     })
 }
+/// The names in the library that stand for another type.
+pub const ALIASES: [&str; 7] = ["ArrayEnv", "IoResult", "FmtResult", "ParseIntError", "ParseFloatError", "ParseBoolError", "ParseCharError"];
 pub fn std_name(sym: SymId) -> &'static str {
     if let Some(p) = crate::pre::get() { return p.name_at((sym.0 - STD) as usize) }
     std().sigs.name_at((sym.0 - STD) as usize)
@@ -612,6 +695,8 @@ pub(crate) fn expand_alias<'a>(sigs: &Sigs, std: bool, t: &'a Type) -> std::borr
     cur
 }
 
+/// Is a type with these lifetimes only one of those that differ in them?
+pub(crate) fn is_for_some(lives: &[Lt]) -> bool { lives.iter().enumerate().any(|(i, l)| *l == crate::written::STATIC || *l != ANON && lives[..i].contains(l)) }
 /// The lifetimes that a type names, also those in aliases.
 pub(crate) fn lifetimes_named(sigs: &Sigs, std: bool, t: &Type) -> Vec<Lt> {
     let t = expand_alias(sigs, std, t);
@@ -682,7 +767,7 @@ fn record_written(sigs: &Sigs, std: bool, k: usize, trait_sym: SymId, imp: SymId
     let simple = args.iter().enumerate().all(|(idx, a)| {
         matches!(a, Type::Param(p) if sig.around.gen_.is_loose(*p as usize) || !any_size(idx)) && !args[..idx].contains(a)
     }) && sig.around.gen_.bounds.iter().all(asks);
-    if !simple || entry.custom >> k & 1 != 0 { entry.special |= 1 << k }
+    if !simple || entry.custom >> k & 1 != 0 || !sig.around.gen_.is_quiet() || is_for_some(&lifetimes_named(sigs, std, &sig.around.this)) { entry.special |= 1 << k }
     entry.custom |= 1 << k;
     entry.needs[k] = 0;
     for (a, t) in args.iter().enumerate() {
@@ -876,6 +961,21 @@ mod tests {
             let want = format!("{:?}", std::io::Error::from_raw_os_error(code).kind());
             assert_eq!(got, want, "errno {code}");
         }
+    }
+
+    #[test]
+    fn heads_of_the_library_are_known_by_name() {
+        let std = &std().sigs;
+        for (i, s) in std.syms.iter().enumerate() {
+            match &s.sig {
+                Some(Sig::Alias(_)) => assert!(ALIASES.contains(&std.name_at(i)), "`{}` belongs in `ALIASES`", std.name_at(i)),
+                Some(Sig::Impl(im)) => for t in [&im.around.this].into_iter().chain(&im.of.args) {
+                    if let Type::Named(n) = t { assert!(!n.contains("::"), "{n}") } else if let Type::Of(o) = t { assert!(!o.name.contains("::"), "{}", o.name) }
+                },
+                _ => {}
+            }
+        }
+        for a in ALIASES { assert!(matches!(std_item(a), Some((_, Sig::Alias(_)))), "{a}") }
     }
 
     #[test]

@@ -384,6 +384,7 @@ impl Lower<'_, '_, '_> {
         // A panic is reported where the name of the method stands.
         let at = self.p.extra[n.b as usize - NAME + 2];
         match n.op {
+            method::AS_STR | method::AS_SLICE if to == To::Nowhere => { self.view(n.a); NO_VALUE }
             _ if self.tt.is_compound(t) && n.op != method::CLONE => return self.holder_method(id, n, to),
             _ if Self::gives_holder(n.op) => return self.search(id, n, to),
             method::CHECKED_ADD..=method::MAX => return self.int_method(id, n, to),

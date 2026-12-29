@@ -132,6 +132,8 @@ struct Loop {
 #[derive(Default)]
 pub struct Checked {
     pub tys: List<Tv>,
+    /// Nodes from here on were added by the checker. Those of an expression lie between its own before that.
+    pub parsed: u32,
     pub vars: Vars,
     pub decls: List<Decl>,
     /// What is known of each pattern.
@@ -160,6 +162,8 @@ pub struct Checked {
     pub says: Vec<(u32, u32, u32)>,
     /// Some reference is kept, so `flow` has to find out how long each one lasts.
     pub keeps: bool,
+    /// Some pattern takes an array apart.
+    pub splits: bool,
     /// Values of type `&mut dyn ..` that stay what they are, as nothing said which type is wanted.
     pub stay: Vec<u32>,
 }
@@ -275,8 +279,8 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
         Checker {
             sigs: tt.sigs, p, tt, ret, is_const: false,
             c: Checked {
-                tys: List::filled(ERR, n), vars: Vars::default(), decls: List::with_room(16), pats, callees: Distinct::default(),
-                heads: Vec::new(), passes_mut: false, turned: NONE, needs_flow: false, changed: Vec::new(), keeps: false, named: Vec::new(), calls: Vec::new(), inner: Vec::new(), asserts: Vec::new(), says: Vec::new(), stay: Vec::new(),
+                tys: List::filled(ERR, n), parsed: n as u32, vars: Vars::default(), decls: List::with_room(16), pats, callees: Distinct::default(),
+                heads: Vec::new(), passes_mut: false, turned: NONE, needs_flow: false, changed: Vec::new(), keeps: false, splits: false, named: Vec::new(), calls: Vec::new(), inner: Vec::new(), asserts: Vec::new(), says: Vec::new(), stay: Vec::new(),
             },
             outer,
             scope: List::with_room(16),
@@ -479,7 +483,7 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
         } else if self.is_float(want) && self.is_int_var(found) && self.plain_number(n) {
             Some(insert(n.end, ".0", "write it as a decimal number"))
         } else if let Some(Def { kind: Kind::Option | Kind::Result, .. }) = wanted && !matches!(kind, Some(Kind::Option | Kind::Result))
-            && let part = self.tt.parts_of(wanted.unwrap_or(Def { kind: Kind::Str, elem: 0, len: 0 }))[0] && self.unify(found, part) {
+            && let part = self.tt.parts_of(wanted.unwrap_or(Def { kind: Kind::Str, bulk: Bulk::ONE, elem: 0, len: 0 }))[0] && self.unify(found, part) {
             let name = if self.tt.kind(want) == Some(Kind::Option) { "Some" } else { "Ok" };
             Some(Fix { description: format!("make a `{name}` of it"), start: n.start, end: n.end, replacement: format!("{name}({})", self.text((n.start, n.end))) })
         } else {
@@ -666,6 +670,8 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
             let t = self.res(self.c.tys[id as usize]);
             if self.is_open(t) {
                 self.report("unknown-type", self.span(id), "cannot tell the type of the elements; write it, as in `let v: Vec<i32> = ..;`".into(), None);
+            } else if self.has_loose_part(t) {
+                self.loose_part(id, t);
             } else if Types::too_big(self.tt.layout(&self.tt.vars, t)) {
                 self.report("unsupported", self.span(id), TOO_BIG.into(), None);
             }
@@ -676,6 +682,8 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
             if self.is_open(t) {
                 let m = format!("cannot tell the whole type of this, only `{}`; write it, as in `let x: Option<i32> = None;`", self.show(t));
                 self.report("unknown-type", self.span(id), m, None);
+            } else if self.has_loose_part(t) {
+                self.loose_part(id, t);
             } else if Types::too_big(self.tt.layout(&self.tt.vars, t)) { self.report("unsupported", self.span(id), TOO_BIG.into(), None) }
         }
         let told = !self.p.diags.is_empty();
@@ -700,7 +708,7 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
         if self.p.diags.is_empty() && self.tt.mut_str_maybe { self.check_mut_str() }
         if self.p.diags.is_empty() { self.cover() }
         if self.p.diags.is_empty() && self.plan.is_none() && !self.tt.frame.std && self.tt.is_strict() { self.well_formed() }
-        if self.is_template || self.tt.custom_object() || !self.c.keeps && self.may_demand() { (self.c.keeps, self.c.needs_flow) = (true, true) }
+        if self.is_template || self.tt.custom_for_some() || !self.c.keeps && self.may_demand() { (self.c.keeps, self.c.needs_flow) = (true, true) }
     }
 
     /// May something that is named here demand more of a lifetime than that it lasts for a call? All that a function depends on
@@ -853,6 +861,8 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
     fn block(&mut self, b: Node, exp: Exp) -> Tv {
         let base = self.scope.len();
         for i in b.a..b.a + b.b {
+            // Nothing else is said of the function then.
+            if self.tt.is_over() { break }
             let s = self.p.extra[i as usize];
             let n = self.node(s);
             if n.kind == K::Let {
@@ -925,7 +935,19 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
                 self.stays(n.b, self.res(t));
                 ty = if t == NEVER { self.new_var(ANY_NEVER) } else { t };
             }
-            if ty >= STRUCT && n.flags & SEMI == 0 && self.tt.holds(&self.tt.vars, self.res(ty)) { self.extend(n.b, LASTS) }
+            if ty >= STRUCT && n.flags & SEMI == 0 && self.tt.holds(&self.tt.vars, self.res(ty)) {
+                self.extend(n.b, LASTS);
+                if n.flags & WILD != 0 {
+                    let all: Vec<Node> = self.p.nodes.iter().filter(|r| r.kind == K::Ref && n.start <= r.start && r.end <= n.end).copied().collect();
+                    if let Some(r) = all.iter().find(|r| r.op & SOMETIMES != 0) { self.report("unsupported", (r.start, r.end), crate::flow::ONLY_SOMETIMES.into(), None) }
+                    else if all.iter().any(|r| r.op & LASTS != 0) {
+                        // It is made as for a variable, so that what it makes stays.
+                        (self.c.keeps, self.c.needs_flow) = (true, true);
+                        self.p.nodes[id as usize].flags |= HELD;
+                        for r in all { self.fix_address(r.a) }
+                    }
+                }
+            }
         } else {
             self.c.needs_flow = true;
             if ann.is_none() { ty = self.new_var(ANY) }
@@ -1211,7 +1233,7 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
         if has(self, is_var) { self.report("unsupported", at, "the types here must be known; write them, as in `<Vec<i32> as Trait>::NAME`".into(), None); return ERR }
         if !self.tt.any(&self.tt.vars, t, &is_param) && self.tt.owns(&self.tt.vars, t) { self.report("unsupported", at, format!("a constant of type `{}`, which owns something, is not supported; use a function", self.show(t)), None); return ERR }
         // The lifetimes in it are those that a function without parameters would give.
-        if self.plan.is_none() && self.tt.holds(&self.tt.vars, t) {
+        if self.plan.is_none() && (!c.says.is_empty() || !self.sigs.is_quiet(c.sym) || self.tt.holds(&self.tt.vars, t)) {
             self.c.named.push((id, c.sym, c.env.clone()));
             (self.c.keeps, self.c.needs_flow) = (true, true);
             self.say(id, c.says.clone());
@@ -1406,6 +1428,14 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
                 return F32;
             }
             self.report("unsupported", (n.start, n.end), "there is no such constant".into(), None);
+            return ERR;
+        }
+        // Only what the trait has can be meant by `<T as Trait>::NAME`.
+        if qe == IN_TYPES && let Some((crate::Type::Assoc(a), _)) = self.p.types.get(qs as usize) && a.2.is_empty() && let Some(of) = a.1.clone() {
+            match self.tt.trait_named(&of.name) {
+                Err(e) => { self.trouble(self.before(path), e); }
+                Ok(_) => self.report("unknown-constant", (s, e), format!("the trait `{}` has no constant `{}`", crate::names::shown(&of.name), self.text((s, e))), None),
+            }
             return ERR;
         }
         let Some(t) = self.qualified(path) else { return ERR };
@@ -1760,6 +1790,14 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
         self.tt.get(t).filter(|d| matches!(d.kind, Kind::Ref | Kind::RefMut)).map(|d| (d.kind, self.res(d.elem)))
     }
 
+    /// True if `t` is a reference whose deref chain reaches `str` or `String` (for `&str < &String`/`&Cow`).
+    fn derefs_to_str(&self, mut t: Tv) -> bool {
+        if self.pointee(t).is_none() { return false }
+        while let Some((_, next)) = self.pointee(t) { t = next }
+        while let Some(inner) = self.tt.boxed(t).or_else(|| self.shared_target(t)) { t = inner }
+        matches!(t, STR | STRING)
+    }
+
     /// `==` and the like on what are not two plain values. Ok(types) if they are
     /// numbers behind references.
     fn comparison(&mut self, id: u32, op: u8, whole: (u32, u32), mut l: (u32, Tv), mut r: (u32, Tv)) -> Result<(Tv, Tv), ()> {
@@ -1769,6 +1807,21 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
         if self.plan.is_none() && self.tt.boxed(self.res(b)).is_some_and(|t| self.tt.is_object(t)) && matches!(self.node(r.0).kind, K::Path | K::Field | K::Index | K::Deref | K::Part) {
             let m = format!("comparing would move the right `{}` out of its place; compare what is in them, as in `*a {} *b`", self.show(b), OPS[op as usize]);
             self.report("moved-value", whole, m, None);
+            return Err(());
+        }
+        // Ordering `&str` with a reference that deref-coerces to `&str` (such as `&String` or `&Cow<str>`).
+        if order && l.1 == REF_STR && r.1 != REF_STR && self.derefs_to_str(r.1) {
+            if !self.refer(r.0, r.1, REF_STR, true) { return Err(()) }
+            let tail_ty = self.res(self.c.tys[self.tail(r.0) as usize]);
+            let mut cur = r.0;
+            while self.node(cur).kind == K::Block && self.node(cur).c != NONE {
+                self.c.tys[cur as usize] = tail_ty;
+                cur = self.node(cur).c;
+            }
+            r.1 = self.res(self.c.tys[r.0 as usize]);
+            self.p.nodes[id as usize].kind = K::Same;
+            self.compares(l, r);
+            self.heavy = true;
             return Err(());
         }
         while let (Some((x, s)), Some((y, t))) = (self.pointee(a), self.pointee(b)) {
@@ -2584,8 +2637,8 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
             if typed > 0 { self.no_types(self.name_before(n.b)) }
             return self.builtin_call(id, n, t, op, at);
         }
-        // Cow has its own methods and Clone, which precede str in method lookup.
-        let on_cow = matches!(name, b"whole" | b"into_owned" | b"clone" | b"to_owned" | b"as_ref" | b"deref")
+        // Cow has its own methods and Clone/ToOwned, which precede its target in method lookup.
+        let on_cow = matches!(name, b"to_mut" | b"into_owned" | b"clone" | b"to_owned" | b"as_ref" | b"deref" | b"borrow")
             && self.tt.as_struct(self.base_of(t)).is_some_and(|s| instance::is_std(s.sym) && self.sigs.name(s.sym) == "Cow");
         if !on_cow && let Some(inner) = self.unbox(n.a) { t = inner }
         // What these compare is the reference itself, if there is one behind it.
@@ -3249,7 +3302,7 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
         if let crate::Type::Prim(p) = t { return *p as Tv }
         self.tt.resolve(t, "", At::Fn).unwrap_or_else(|e| {
             self.tt.blocked = true;
-            if let Trouble::Cycle(at) = e { self.tt.cycle = Some(at) }
+            if let Trouble::Cycle(at) = e && !self.tt.is_alias(at) { self.tt.cycle = Some(at) }
             ERR
         })
     }

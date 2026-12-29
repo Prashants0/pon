@@ -15,9 +15,9 @@ const MODULES: &[(&str, &str)] = &[
     ("std::default", "Default"),
     ("std::f64::consts", "PI! TAU! E! SQRT_2! LN_2! LN_10! LOG2_E! LOG2_10! LOG10_E! LOG10_2! FRAC_PI_2! FRAC_PI_3! FRAC_PI_4! FRAC_PI_6! FRAC_PI_8! FRAC_1_PI! FRAC_2_PI! FRAC_1_SQRT_2! FRAC_2_SQRT_PI!"),
     ("std::f32::consts", "PI! TAU! E! SQRT_2! LN_2! LN_10! LOG2_E! LOG2_10! LOG10_E! LOG10_2! FRAC_PI_2! FRAC_PI_3! FRAC_PI_4! FRAC_PI_6! FRAC_PI_8! FRAC_1_PI! FRAC_2_PI! FRAC_1_SQRT_2! FRAC_2_SQRT_PI!"),
-    ("std::char", "ToUppercase ToLowercase CharTryFromError TryFromCharError ParseCharError"),
+    ("std::char", "ToUppercase ToLowercase EscapeDebug=CharEscapeDebug EscapeDefault=CharEscapeDefault EscapeUnicode=CharEscapeUnicode CharTryFromError TryFromCharError ParseCharError"),
     ("std::array", "IntoIter=ArrayIter from_fn=from_fn_array TryFromSliceError"),
-    ("std::borrow", "Borrow"),
+    ("std::borrow", "Borrow Cow ToOwned"),
     ("std::collections", "BTreeMap BTreeSet HashMap HashSet BinaryHeap VecDeque"),
     ("std::boxed", "Box"),
     ("std::collections::vec_deque", "VecDeque Iter=DequeIter IterMut=DequeIterMut IntoIter=DequeIntoIter Drain=DequeDrain"),
@@ -48,10 +48,10 @@ const MODULES: &[(&str, &str)] = &[
     ("std::rc", "Rc Weak"),
     ("std::cell", "Cell RefCell Ref RefMut BorrowError BorrowMutError"),
     ("std::result", "Result!"),
-    ("std::slice", "Iter IterMut Windows Chunks ChunksMut RChunks ChunkBy"),
-    ("std::str", "FromStr from_utf8 Utf8Error ParseBoolError Chars CharIndices Bytes Lines Split SplitN SplitWhitespace MatchIndices Matches"),
+    ("std::slice", "Iter IterMut Windows Chunks ChunksMut ChunksExact ChunksExactMut RChunks RChunksMut RChunksExact RChunksExactMut ChunkBy Split=SliceSplit SplitMut=SliceSplitMut SplitInclusive=SliceSplitInclusive SplitInclusiveMut=SliceSplitInclusiveMut RSplit=SliceRSplit RSplitMut=SliceRSplitMut SplitN=SliceSplitN SplitNMut=SliceSplitNMut RSplitN=SliceRSplitN RSplitNMut=SliceRSplitNMut EscapeAscii"),
+    ("std::str", "FromStr from_utf8 Utf8Error ParseBoolError Chars CharIndices Bytes Lines Split SplitN SplitWhitespace SplitAsciiWhitespace RSplitTerminator MatchIndices Matches RMatchIndices RMatches EscapeDebug=StrEscapeDebug EscapeDefault=StrEscapeDefault EscapeUnicode=StrEscapeUnicode"),
     ("std::string", "String! FromUtf8Error ToString Drain=DrainText"),
-    ("std::vec", "Vec! IntoIter Drain"),
+    ("std::vec", "Vec! IntoIter Drain Splice ExtractIf"),
     ("std::sync::atomic", "Ordering=AtomicOrdering AtomicBool AtomicU8 AtomicU16 AtomicU32 AtomicU64 AtomicUsize AtomicI8 AtomicI16 AtomicI32 AtomicI64 AtomicIsize fence compiler_fence"),
 ];
 /// The types whose names mean themselves everywhere, with their modules.
@@ -75,7 +75,7 @@ macro_rules! prelude {
         pub fn is_prelude(name: &str) -> bool { matches!(name, $($name)|*) }
     };
 }
-prelude!("Box", "Clone", "Copy", "Sized", "Send", "Sync", "PartialEq", "Eq", "PartialOrd", "Ord", "Default", "Fn", "FnMut", "FnOnce", "ToString", "Iterator", "IntoIterator", "DoubleEndedIterator", "ExactSizeIterator", "Extend", "FromIterator", "From", "Into", "AsRef", "TryFrom", "TryInto", "Drop", "drop");
+prelude!("Box", "Clone", "Copy", "Sized", "Send", "Sync", "PartialEq", "Eq", "PartialOrd", "Ord", "Default", "Fn", "FnMut", "FnOnce", "ToString", "ToOwned", "Iterator", "IntoIterator", "DoubleEndedIterator", "ExactSizeIterator", "Extend", "FromIterator", "From", "Into", "AsRef", "TryFrom", "TryInto", "Drop", "drop");
 
 fn all() -> impl Iterator<Item = (&'static str, &'static str, &'static str)> { MODULES.iter().flat_map(of_module) }
 /// How many names the library has.
@@ -221,21 +221,23 @@ pub struct Import { pub name: Box<str>, pub at: (u32, u32), pub path: Box<str>, 
 /// Read what follows `use`, up to the `;`. Gives None after an error.
 pub fn import(lx: &mut Lexer, diags: &mut Vec<Diag>) -> Option<Vec<Import>> {
     let mut found = vec![];
-    if lx.tok == T::PathSep {
-        lx.next();
-        // It names a crate, whatever else has that name.
-        let word = &lx.src[lx.start as usize..lx.end as usize];
-        if !matches!(word, b"std" | b"core" | b"alloc") {
-            diags.push(if lx.tok == T::Ident { diag("unknown-path", lx.start, lx.end, format!("there is no crate `{}`; a path that begins with `::` names one", String::from_utf8_lossy(word))) } else { unexpected(lx, "the name of a crate") });
-            return None;
-        }
-    }
+    // `::name` is only the name of a crate, and the library is the only one.
+    let of_crate = lx.tok == T::PathSep;
+    if of_crate { lx.next() }
     tree(lx, diags, "", &mut found, 0)?;
     if lx.tok != T::Semi { diags.push(unexpected(lx, "`;`")); return None }
     lx.next();
     let mut list = vec![];
     for i in found {
-        let Some(path) = i.path.strip_prefix("std").filter(|r| r.is_empty() || r.starts_with("::")).map(|_| &*i.path) else { list.push(i); continue };
+        let Some(path) = i.path.strip_prefix("std").filter(|r| r.is_empty() || r.starts_with("::")).map(|_| &*i.path) else {
+            if of_crate {
+                let name = i.path.split("::").next().filter(|n| !n.is_empty()).unwrap_or("*");
+                diags.push(diag("unknown-path", i.at.0, i.at.1, format!("after `::` must stand the name of a crate, and `{name}` is none")));
+                return None;
+            }
+            list.push(i);
+            continue;
+        };
         if i.name.is_empty() {
             let before = list.len();
             list.extend(inside(path).into_iter().map(|n| Import { name: n.into(), at: i.at, path: format!("{path}::{n}").into(), itself: false }));

@@ -1253,6 +1253,47 @@ fn random_edits_of_names_in_headers() { random_places(1, 13, 100) }
 fn random_edits_of_names_in_modules() { random_places(2, 13, 60) }
 #[test]
 fn random_edits_of_names_of_values_and_for_tests() { random_places(3, 13, 300) }
+#[test]
+fn random_edits_of_names_that_hide_others() { random_places(4, 13, 150) }
+
+/// A new name in a file with modules: only what uses it is looked at again, also when it hides one of the library.
+#[test]
+fn a_new_name_reaches_only_what_uses_it() {
+    let base = "
+mod m { pub type A = i32; pub fn f() -> i32 { 5 } }
+struct S { v: Vec<i32> }
+trait T { fn t(&self) -> i32; }
+impl T for i32 { fn t(&self) -> i32 { *self } }
+fn boxed() -> i32 { let b = Box::new(7); *b }
+fn made() -> S { S { v: vec![1, 2] } }
+fn plain() -> i32 { made().v.len() as i32 }
+fn main() { println!(\"{} {} {}\", boxed(), plain().t(), m::f()); }
+";
+    there_and_back(base, &[("struct S", "type Zz = i32;\nstruct S"), ("struct S", "type Box<T> = std::rc::Rc<T>;\nstruct S"), ("struct S", "use std::rc::Rc as Box;\nstruct S"), ("pub type A", "type Own = i32; pub type A")]);
+    // Declarations with a name that the compiler knows look the same when the program has another one of that name.
+    let known = "
+struct S;
+trait Of { fn of(&self) -> i32; }
+impl Of for Vec<i32> { fn of(&self) -> i32 { 1 } }
+fn list(v: Vec<i32>) -> i32 { let _ = v; 1 }
+fn may() -> Result<(), String> { Ok(()) }
+fn show(f: &mut std::fmt::Formatter) -> Result<(), std::fmt::Error> { write!(f, \"x\") }
+fn calls() { let _ = (list(vec![1]), may().is_ok(), vec![1].of(), show); }
+fn main() { calls() }
+";
+    there_and_back(known, &[("struct S;", "struct S;\nstruct Vec<T>(T);"), ("struct S;", "struct S;\ntype Vec<T> = Option<T>;"), ("struct S;", "struct S;\nuse std::collections::VecDeque as Vec;"), ("struct S;", "struct S;\nuse std::fmt::Result;"),
+        ("struct S;", "struct S;\ntype Result<T, E> = std::result::Result<E, T>;"), ("struct S;", "struct S;\nstruct String;"), ("struct S;", "struct S;\nmod m { pub struct Vec<T>(T); }\nuse m::Vec;"), ("struct S;", "struct S;\nmod m { pub struct Vec<T>(T); }")]);
+    let f = Front::default();
+    let mut e = Engine::new(&f);
+    let mut step = |text: &str| real_step(&mut e, &f, text);
+    step(base);
+    assert_eq!(step(&format!("{base}type Zz = i32;\n")), "Zz");
+    step(base);
+    // An `impl` that stands at another place among the items is always looked at again.
+    assert_eq!(step(&base.replace("struct S", "type Zz = i32;\nstruct S")), "<i32 as T> Zz");
+    step(base);
+    assert_eq!(step(&format!("{base}type Box<T> = std::rc::Rc<T>;\n")), "Box boxed");
+}
 
 /// Random trees of modules, and random edits of them. (seed, how many items at first, edits)
 fn random_modules(mut seed: u64, size: usize, steps: usize) {

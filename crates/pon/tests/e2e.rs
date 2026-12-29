@@ -2448,6 +2448,7 @@ fn generic_cases<T>(v: &[T], k: usize, zero: i32, max_i: i32) {
 }
 
 fn gclamp<T: Ord>(x: T, a: T, b: T) -> T { x.clamp(a, b) }
+fn run_fn<F: Fn(&Grid, (usize, usize)) -> &i32>(f: F, g: &Grid) -> i32 { *f(g, (9, 0)) }
 #[derive(Clone)] struct OptCell { r: Option<RefCell<i32>> }
 #[derive(Clone)] struct VecCell { r: Vec<RefCell<i32>> }
 #[derive(Clone)] struct TupCell { r: (RefCell<i32>,) }
@@ -2498,6 +2499,9 @@ fn main() {
         49 => { let a = VecCell { r: vec![RefCell::new(1)] }; let _g = a.r[0].borrow_mut(); let _ = a.clone(); }
         50 => { let a = TupCell { r: (RefCell::new(1),) }; let _g = a.r.0.borrow_mut(); let _ = a.clone(); }
         51 => { let a = ArrCell { r: [RefCell::new(1)] }; let _g = a.r[0].borrow_mut(); let _ = a.clone(); }
+        52 => { let f = <Grid as Index<(usize, usize)>>::index; let _ = f(&grid, (9, 0)); }
+        53 => { let f = Option::unwrap; let _ = f(None::<i32>); }
+        54 => { let _ = run_fn(<Grid as Index<(usize, usize)>>::index, &grid); }
         _ => {}
     }
 }
@@ -2523,7 +2527,7 @@ fn main() {
         assert!(build.status.success(), "{build:?}");
         let pb = e.pon(pflags);
         assert_eq!(pb.code, Some(0), "{pb:?}");
-        for k in 0..52 {
+        for k in 0..55 {
             let ro = Command::new(e.path(rbin)).arg(k.to_string()).output().unwrap();
             let po = Command::new(e.path(pbin)).arg(k.to_string()).output().unwrap();
             assert_eq!(po.status.code(), ro.status.code(), "k={k} release={release}");

@@ -3,16 +3,20 @@
 //!
 //! A type parameter stands for a type with regions of its own, the same ones wherever it is
 //! mentioned. Where a bound or an `impl` makes types equal, their regions are the same too.
-use super::loans::EACH;
+use super::loans::{EACH, NOBODY};
 use super::*;
 use crate::instance::{self, is_std};
 use crate::traits::{Answer, Reason, Trait};
 use crate::types::Kind as T;
-use crate::written::{ANON, Around, FIRST, Lt, LINK, Bound, TraitRef};
+use crate::written::{ANON, Lt, LINK, Bound, TraitRef};
 
 /// How deeply implementations are followed that need others. What is deeper is refused. More than what `traits` allows,
 /// so that this says nothing new.
-const MAX_DEPTH: u32 = 32;
+const MAX_DEPTH: u32 = 66;
+
+/// The traits, with their regions, that were gone through on the way to others. Several may ask for the same one, and that
+/// again and again, so without this the ways would double with each level.
+type Seen = Vec<(Trait, Vec<Vec<u32>>)>;
 
 #[derive(PartialEq, Eq, Hash)]
 pub(super) struct Bounds {
@@ -37,22 +41,44 @@ struct Given<'s> {
 }
 /// What names mean where a bound stands, as in `Names`.
 #[derive(Clone)]
-struct Scope { of: SymId, env: Vec<Tv>, named: Vec<u32>, types: Vec<Vec<u32>>, anon: Anon, hidden: Option<Vec<u32>> }
+pub(super) struct Scope { pub of: SymId, pub env: Vec<Tv>, pub named: Vec<u32>, pub types: Vec<Vec<u32>>, pub anon: Anon, pub hidden: Option<Vec<u32>> }
 impl Scope {
-    fn names(&self, at: (u32, u32)) -> Names<'_> { Names { of: self.of, env: &self.env, named: &self.named, types: &self.types, calls: false, own: false, anon: self.anon, sound: false, at, hidden: self.hidden.as_deref() } }
+    pub(super) fn names(&self, at: (u32, u32)) -> Names<'_> { Names { of: self.of, env: &self.env, named: &self.named, types: &self.types, calls: false, own: false, anon: self.anon, sound: false, at, hidden: self.hidden.as_deref() } }
 }
 
 impl<'s> Flow<'_, '_, 's> {
     /// Which lifetimes last longer than others, by the header of a declaration.
     pub(super) fn outlive(&mut self, g: Option<&Generics>, n: Names) {
         let Some(g) = g else { return };
-        for (a, b) in &g.outlives { let [a, b] = [*a, *b].map(|l| self.life(l, n.named)); self.l.flow(a, b, n.at) }
-        for (t, l) in g.lasting.iter().filter(|l| !matches!(l.0, Type::Opaque(_))) {
-            let (mut run, l) = (vec![], self.life(*l, n.named));
-            self.annotate(t, ERR, Names { sound: false, ..n }, &mut run);
-            if !run.is_empty() { let t = if let Type::Param(i) = t { n.env.get(*i as usize).copied().unwrap_or(ERR) } else { self.in_place(t, n) }; run = self.kept_in(t, &run) }
-            for r in run { self.l.flow(r, l, n.at) }
+        for o in &g.outlives { self.longer(o, n) }
+        for l in g.lasting.iter().filter(|l| !matches!(l.0, Type::Opaque(_))) { self.lasts_as_long(l, n) }
+    }
+    /// The same where the header may be relied on.
+    pub(super) fn relies(&mut self, g: Option<&Generics>, n: Names) {
+        let Some(g) = g else { return };
+        for o in &g.outlives { self.longer(o, n) }
+        for l in g.lasting.iter().filter(|l| !matches!(l.0, Type::Opaque(_))) { self.relies_on(l, n) }
+    }
+    /// Each part of the type lasts that long. Of an associated type that says nothing of what it follows from, and what it leads to
+    /// is not looked into: from `<S as Tr>::A: 'static` nothing follows for the `'a` in it.
+    pub(super) fn relies_on(&mut self, (t, l): &(Type, Lt), n: Names) {
+        let (mut lives, mut types) = (vec![], vec![]);
+        instance::components(self.tt.sigs, is_std(n.of), t, &mut lives, &mut types);
+        for a in lives.into_iter().filter(|a| *a != ANON) { self.longer(&(a, *l), n) }
+        for t in types {
+            if let Type::Param(_) = t { self.lasts_as_long(&(t, *l), n); continue }
+            let (this, l) = (self.in_place(&t, n), self.life(*l, n.named));
+            if is_param(this) && let Some(r) = self.rigid_run(this).first() { self.l.flow(*r, l, n.at) }
         }
+    }
+    /// `'a: 'b`.
+    pub(super) fn longer(&mut self, (a, b): &(Lt, Lt), n: Names) { let [a, b] = [*a, *b].map(|l| self.life(l, n.named)); self.l.flow(a, b, n.at) }
+    /// `T: 'a`.
+    pub(super) fn lasts_as_long(&mut self, (t, l): &(Type, Lt), n: Names) {
+        let (mut run, l) = (vec![], self.life(*l, n.named));
+        self.annotate(t, ERR, Names { sound: false, ..n }, &mut run);
+        if !run.is_empty() { let t = if let Type::Param(i) = t { n.env.get(*i as usize).copied().unwrap_or(ERR) } else { self.in_place(t, n) }; run = self.kept_in(t, &run) }
+        if !run.contains(&NOBODY) { for r in run { self.l.flow(r, l, n.at) } }
     }
     /// What must last as long as a type does, of its regions: all but what a closure or function takes and gives.
     pub(super) fn kept_in(&mut self, t: Tv, run: &[u32]) -> Vec<u32> {
@@ -65,11 +91,8 @@ impl<'s> Flow<'_, '_, 's> {
         out
     }
     /// What the traits in the header say of how long something lasts, as `trait A: 'static` and `type B: 'static` do.
-    pub(super) fn promised(&mut self) {
-        let env = self.tt.frame.env.clone();
-        let types = env.iter().map(|t| if is_param(*t) { self.rigid_run(*t) } else { vec![] }).collect();
-        let n = Scope { of: self.sym, env, named: self.lives.clone(), types, anon: Anon::New, hidden: None };
-        for b in self.tt.frame.bounds { self.promised_by(&b.ty, &b.of, &n) }
+    pub(super) fn promised(&mut self, bounds: &'s [Bound]) {
+        for (list, n) in std::iter::once((bounds, self.scope_here())).chain(self.promises.clone()) { for b in list { self.promised_by(&b.ty, &b.of, &n) } }
         for i in 0..self.rigid.len() {
             let Some((by, own)) = self.tt.params[i].of.clone().filter(|_| !self.tt.is_opaque(PARAM + i as u32)) else { continue };
             // It lasts as long as all that it follows from.
@@ -86,6 +109,14 @@ impl<'s> Flow<'_, '_, 's> {
             }
         }
     }
+    /// What names mean in the header of this declaration.
+    fn scope_here(&mut self) -> Scope {
+        let env = self.tt.frame.env.clone();
+        let types = env.iter().map(|t| if is_param(*t) { self.rigid_run(*t) } else { vec![] }).collect();
+        Scope { of: self.sym, env, named: self.lives.clone(), types, anon: Anon::New, hidden: None }
+    }
+    /// The bounds that can be relied on here, and what names mean in them.
+    fn relied_on(&mut self) -> Vec<(&'s [Bound], Scope)> { std::iter::once((self.tt.frame.bounds, self.scope_here())).chain(self.promises.clone()).collect() }
     fn promised_by(&mut self, ty: &Type, by: &'s TraitRef, n: &Scope) {
         if self.tt.look_trait(&by.name, is_std(n.of)).is_none_or(is_std) { return }
         let found = self.tt.inside(n.of, n.env.clone(), |tt| { let this = tt.resolve_unsized(ty).ok()?; tt.trait_ref(this, by).ok() });
@@ -94,11 +125,19 @@ impl<'s> Flow<'_, '_, 's> {
         let mut run = vec![];
         if matches!(ty, Type::Assoc(_)) { run = self.rigid_run(is.args[0]) } else { self.annotate(ty, is.args[0], n.names((0, 0)), &mut run) }
         let runs = self.runs_of(run, Some(by), &is, n.names((0, 0)));
-        self.lasts_by(&is, runs, 0);
+        self.lasts_by(&is, runs, 0, &mut vec![]);
         self.declared_here = outer;
     }
-    fn lasts_by(&mut self, is: &Trait, mut runs: Vec<Vec<u32>>, depth: u32) {
+    /// Was the trait gone through before, with these regions? If not, it is now. The first cannot come again.
+    fn again(&self, is: &Trait, runs: &[Vec<u32>], depth: u32, seen: &mut Seen) -> bool {
+        if depth == 0 { return false }
+        if seen.iter().any(|(s, r)| s.of == is.of && r == runs && s.args.iter().zip(&is.args).all(|(a, b)| self.tt.same(*a, *b))) { return true }
+        seen.push((is.clone(), runs.to_vec()));
+        false
+    }
+    fn lasts_by(&mut self, is: &Trait, mut runs: Vec<Vec<u32>>, depth: u32, seen: &mut Seen) {
         let Some(sig) = self.tt.trait_sig(is.of).filter(|_| depth < MAX_DEPTH) else { return };
+        if !sig.supers.is_empty() && self.again(is, &runs, depth, seen) { return }
         let named = runs.split_off(is.args.len()).concat();
         for (_, l) in sig.around.gen_.lasting.iter().filter(|l| l.0 == Type::Param(0)) {
             let l = self.life(*l, &named);
@@ -110,78 +149,8 @@ impl<'s> Flow<'_, '_, 's> {
         for s in &sig.supers {
             let Ok((up, _)) = self.tt.inside(is.of, is.args.clone(), |tt| tt.trait_ref(is.args[0], s)) else { continue };
             let next = self.runs_of(runs[0].clone(), Some(s), &up, n);
-            self.lasts_by(&up, next, depth + 1);
+            self.lasts_by(&up, next, depth + 1, seen);
         }
-    }
-    /// See `fits`.
-    pub(super) fn fits_trait(&mut self, around: &Around, of: &TraitRef, assoc: &[(Box<str>, Type)], at: (u32, u32)) -> bool {
-        self.l.region(NONE);
-        self.l.pool.push(ALWAYS);
-        let g = &around.gen_;
-        if g.lives.len() + self.tt.params.len() > super::loans::MAX_LIVES {
-            self.diags.push(diag("unsupported", at.0, at.1, "an `impl` with so many lifetimes and types is not supported".into()));
-            return false;
-        }
-        for _ in 0..g.lives.len() { let r = self.l.outer(NONE); self.lives.push(r) }
-        for _ in 0..self.tt.params.len() { let r = self.l.outer(NONE); self.rigid.push(r) }
-        let (named, env) = (self.lives.clone(), self.tt.frame.env.clone());
-        let types: Vec<Vec<u32>> = env.iter().map(|t| if is_param(*t) { self.rigid_run(*t) } else { vec![] }).collect();
-        // The types in the header are well formed for whoever uses it.
-        let n = Names { of: self.sym, env: &env, named: &named, types: &types, calls: false, own: false, anon: Anon::New, sound: true, at: (0, 0), hidden: None };
-        self.outlive(Some(g), n);
-        self.promised();
-        let (this, mut run) = (self.in_place(&around.this, n), vec![]);
-        self.annotate(&around.this, this, n, &mut run);
-        let Ok((is, _)) = self.tt.inside(self.sym, env.clone(), |tt| tt.trait_ref(this, of)) else { self.tt.blocked = true; return true };
-        let runs = self.runs_of(run, Some(of), &is, n);
-        self.l.allow();
-        let Some(t) = self.tt.trait_sig(is.of) else { self.unknown(at); return false };
-        let theirs = Names { of: is.of, env: &is.args, named: &runs[is.args.len()], types: &runs, sound: false, at, ..n };
-        self.outlive(Some(&t.around.gen_), theirs);
-        for s in &t.supers { self.holds(&Type::Param(0), s, theirs, 0) }
-        for b in t.around.gen_.bounds.iter().skip(1) { self.bound(b, theirs, 0) }
-        for (name, ty) in assoc {
-            let mut run = vec![];
-            self.annotate(ty, ERR, Names { at, ..n }, &mut run);
-            let this = Type::Assoc(Box::new((Type::Param(0), None, name.clone())));
-            for a in t.assoc.iter().filter(|a| a.name == *name) {
-                for b in &a.bounds { self.holds(&this, b, theirs, 0) }
-                for l in &a.lives { let l = self.life(*l, theirs.named); for r in &run { self.l.flow(*r, l, at) } }
-            }
-        }
-        self.diags.is_empty() && self.l.all_allowed()
-    }
-    /// See `lasts` and `constant_lasts`: `this` is what the `impl` with the constant is for.
-    pub(super) fn fields_last(&mut self, parts: &[&Type], this: Option<&Type>, is_struct: bool, g: &Generics, at: (u32, u32)) -> bool {
-        self.l.region(NONE);
-        self.l.pool.push(ALWAYS);
-        let facts = if is_struct { self.facts(self.sym) } else { Default::default() };
-        let last = |l: &Lt| *l < FIRST;
-        if is_struct && !facts.lasting.iter().any(|l| last(&l.1)) && !facts.longer.iter().any(|l| last(&l.1)) { return true }
-        if g.lives.len() + self.tt.params.len() > super::loans::MAX_LIVES {
-            self.diags.push(diag("unsupported", at.0, at.1, "a type with so many lifetimes and types is not supported".into()));
-            return false;
-        }
-        for _ in 0..g.lives.len() { let r = self.l.outer(NONE); self.lives.push(r) }
-        for _ in 0..self.tt.params.len() { let r = self.l.outer(NONE); self.rigid.push(r) }
-        let env: Vec<Tv> = self.tt.frame.env.clone();
-        let types: Vec<Vec<u32>> = env.iter().map(|t| if is_param(*t) { self.rigid_run(*t) } else { vec![] }).collect();
-        let named = self.lives.clone();
-        let n = Names { of: self.sym, env: &env, named: &named, types: &types, calls: false, own: false, anon: Anon::New, sound: true, at, hidden: None };
-        self.outlive(Some(g), n);
-        self.promised();
-        for (a, b) in facts.longer.iter().filter(|l| !last(&l.1)) { let [a, b] = [*a, *b].map(|l| self.life(l, &named)); self.l.flow(a, b, at) }
-        for (t, l) in facts.lasting.iter().filter(|l| !last(&l.1)) {
-            let (l, mut run) = (self.life(*l, &named), vec![]);
-            self.annotate(t, ERR, Names { sound: false, ..n }, &mut run);
-            for r in run { self.l.flow(r, l, at) }
-        }
-        if let Some(this) = this { self.annotate(this, ERR, n, &mut vec![]) }
-        self.l.allow();
-        // What is not written in a constant lasts for ever.
-        let n = if is_struct { n } else { Names { anon: Anon::Is(ALWAYS), ..n } };
-        for t in parts { self.annotate(t, ERR, n, &mut vec![]) }
-        self.diags.is_empty() && self.l.all_allowed()
     }
     /// What the bounds of a function say of the types that it is called with.
     pub(super) fn call_bounds(&mut self, sym: SymId, g: Option<&Generics>, n: Names) {
@@ -217,6 +186,20 @@ impl<'s> Flow<'_, '_, 's> {
         } }
         let Some(d) = self.tt.get(t).filter(|_| !self.tt.is_ref(t)) else { return false };
         if d.kind.is_compound() { self.tt.parts_of(d).iter().any(|p| self.uses_late(*p, seen)) } else { self.uses_late(d.elem, seen) }
+    }
+    /// The regions `run` of a type have what its type parameters stand for, also where no value says so.
+    pub(super) fn tie(&mut self, t: Tv, run: &[u32], at: (u32, u32)) {
+        if run.is_empty() || self.rigid.is_empty() { return }
+        let t = self.tt.vars.settle(t);
+        if is_param(t) { if !self.tt.is_opaque(t) && let Some(r) = self.rigid.get((t - PARAM) as usize) { self.l.flow(*r, run[0], at) } return }
+        let (parts, from): (Vec<Tv>, usize) = if let Some(s) = self.tt.as_struct(t) {
+            if s.closure.is_some() { return }
+            (s.args.clone(), if s.object { 1 } else { s.lives as usize })
+        } else if let Some(d) = self.tt.get(t) {
+            if d.kind.is_compound() { (self.tt.parts_of(d).to_vec(), 0) } else { (vec![d.elem], self.tt.is_ref(t) as usize) }
+        } else { return };
+        let runs = self.split(&parts, run.get(from..).unwrap_or(&[]));
+        for (p, run) in parts.iter().zip(&runs) { self.tie(*p, run, at) }
     }
     /// What a type demands of the lifetimes in it, which are `run`.
     fn well_formed(&mut self, t: Tv, run: &[u32], at: (u32, u32)) {
@@ -267,20 +250,26 @@ impl<'s> Flow<'_, '_, 's> {
         if !self.p.diags.is_empty() || self.tt.blocked { return }
         self.diags.push(diag("unsupported", at.0, at.1, "the lifetimes in these types are too involved".into()));
     }
+    /// Something is wrong here that is reported elsewhere. Should nobody do so, this place is named.
+    #[cold]
+    pub(super) fn told_elsewhere(&mut self, at: (u32, u32)) {
+        self.tt.blocked = true;
+        self.tt.sigs.leave(self.sym, at);
+    }
     pub(super) fn in_place(&mut self, t: &Type, n: Names) -> Tv {
         self.tt.inside(n.of, n.env.to_vec(), |tt| tt.resolve_unsized(t)).unwrap_or_else(|_| {
             // That is reported where the type stands.
-            self.tt.blocked = true;
+            self.told_elsewhere(n.at);
             ERR
         })
     }
     pub(super) fn new_run(&mut self, t: Tv) -> Vec<u32> { (0..self.slots(t)).map(|_| self.l.region(NONE)).collect() }
 
     /// The bound `b` holds, where names mean what `n` says.
-    fn bound(&mut self, b: &Bound, n: Names, depth: u32) {
+    pub(super) fn bound(&mut self, b: &Bound, n: Names, depth: u32) {
         self.holds(&b.ty, &b.of, Names { sound: false, anon: Anon::New, ..n }, depth);
     }
-    fn holds(&mut self, ty: &Type, by: &TraitRef, n: Names, depth: u32) {
+    pub(super) fn holds(&mut self, ty: &Type, by: &TraitRef, n: Names, depth: u32) {
         let outer = self.declared_here.replace((true, vec![]));
         self.holds_here(ty, by, n, depth);
         self.declared_here = outer;
@@ -291,7 +280,7 @@ impl<'s> Flow<'_, '_, 's> {
         self.annotate(ty, this, n, &mut run);
         let Ok((is, assoc)) = self.tt.inside(n.of, n.env.to_vec(), |tt| tt.trait_ref(this, by)) else {
             // That is reported where the bound stands.
-            self.tt.blocked = true;
+            self.told_elsewhere(n.at);
             return;
         };
         if instance::calls(is.of).is_some() { return self.fits_call(this, &run, by, n) }
@@ -303,23 +292,23 @@ impl<'s> Flow<'_, '_, 's> {
         for ((name, _), (_, written)) in assoc.iter().zip(&by.assoc) {
             let Some(of) = self.tt.declares(&is, name) else {
                 // This too is reported where the bound stands.
-                self.tt.blocked = true;
+                self.told_elsewhere(n.at);
                 return;
             };
             let mut all = vec![];
-            self.climb(&is, runs.clone(), None, &of, &mut all, 0);
+            self.climb(&is, runs.clone(), None, &of, &mut all, 0, &mut vec![]);
             let Some((runs, _)) = all.pop() else { return self.unknown(n.at) };
             let (t, found) = self.projected(of, &runs, name, n.at, depth);
             // If it is of another type, that is reported at the `impl`.
             let other = self.in_place(written, n);
-            if self.slots(other) != self.slots(t) { self.tt.blocked = true; return }
+            if self.slots(other) != self.slots(t) { return self.told_elsewhere(n.at) }
             let mut want = vec![];
             self.annotate(written, t, n, &mut want);
             self.equate(&found, &want, n.at);
         }
     }
     /// The regions of the arguments of a trait, and at the end those of its lifetimes. The first is `this`, and the others are written in `of`.
-    fn runs_of(&mut self, this: Vec<u32>, of: Option<&TraitRef>, is: &Trait, n: Names) -> Vec<Vec<u32>> {
+    pub(super) fn runs_of(&mut self, this: Vec<u32>, of: Option<&TraitRef>, is: &Trait, n: Names) -> Vec<Vec<u32>> {
         let mut runs = vec![this];
         for i in 1..is.args.len() {
             let mut run = vec![];
@@ -340,25 +329,35 @@ impl<'s> Flow<'_, '_, 's> {
     /// If something has the trait `is` with the regions `runs`, those of `to`, which is that or one that it asks for.
     /// `by`: the bound that says so, if it is not the first one.
     #[allow(clippy::type_complexity)]
-    fn climb(&mut self, is: &Trait, runs: Vec<Vec<u32>>, by: Option<(&'s TraitRef, Scope)>, to: &Trait, out: &mut Vec<(Vec<Vec<u32>>, Option<(&'s TraitRef, Scope)>)>, depth: u32) {
+    fn climb(&mut self, is: &Trait, runs: Vec<Vec<u32>>, by: Option<(&'s TraitRef, Scope)>, to: &Trait, out: &mut Vec<(Vec<Vec<u32>>, Option<(&'s TraitRef, Scope)>)>, depth: u32, seen: &mut Seen) {
         if is.of == to.of && is.args.iter().zip(&to.args).all(|(a, b)| self.tt.same(*a, *b)) {
             let by = by.filter(|b| !b.0.assoc.is_empty());
             if by.is_some() || !out.iter().any(|o| o.0 == runs) { out.push((runs, by)) }
             return;
         }
-        let Some(sig) = self.tt.trait_sig(is.of).filter(|_| depth < MAX_DEPTH) else { return };
+        let Some(sig) = self.tt.trait_sig(is.of).filter(|s| depth < MAX_DEPTH && !s.supers.is_empty()) else { return };
+        if self.again(is, &runs, depth, seen) { return }
         for s in &sig.supers {
             let Ok((up, _)) = self.tt.inside(is.of, is.args.clone(), |tt| tt.trait_ref(is.args[0], s)) else { continue };
             let (types, lives) = runs.split_at(is.args.len());
             let n = Names { of: is.of, env: &is.args, named: lives.first().map_or(&[], |l| l), types, calls: false, own: false, anon: Anon::New, sound: false, at: (0, 0), hidden: None };
             let next = self.runs_of(runs[0].clone(), Some(s), &up, n);
             let by = Scope { of: is.of, env: is.args.clone(), named: lives.first().cloned().unwrap_or_default(), types: types.to_vec(), anon: Anon::New, hidden: None };
-            self.climb(&up, next, Some((s, by)), to, out, depth + 1);
+            self.climb(&up, next, Some((s, by)), to, out, depth + 1, seen);
         }
     }
     /// Is the trait `to` this one, or one that it asks for?
-    fn leads(&mut self, is: &Trait, to: &Trait, depth: u32) -> bool {
-        is.of == to.of && is.args.iter().zip(&to.args).all(|(a, b)| self.tt.same(*a, *b)) || depth < MAX_DEPTH && self.tt.supers(is).iter().any(|s| self.leads(s, to, depth + 1))
+    fn leads(&mut self, is: &Trait, to: &Trait) -> bool {
+        let same = |f: &Self, a: &Trait, b: &Trait| a.of == b.of && a.args.iter().zip(&b.args).all(|(a, b)| f.tt.same(*a, *b));
+        if same(self, is, to) { return true }
+        let mut all = self.tt.supers(is);
+        let mut next = 0;
+        while let Some(s) = all.get(next).cloned() {
+            if same(self, &s, to) { return true }
+            next += 1;
+            for more in self.tt.supers(&s) { if !all.iter().any(|a| same(self, a, &more)) { all.push(more) } }
+        }
+        false
     }
     /// What a function was called with, if `t` is what its result hides, as the regions of that say it: which of
     /// those that it hides, and what names mean in its header.
@@ -407,10 +406,7 @@ impl<'s> Flow<'_, '_, 's> {
             for b in list.into_iter().flatten() { self.given_by(&Type::Opaque(k), b, is, &n, &mut all) }
             return all;
         }
-        let env = self.tt.frame.env.clone();
-        let types = env.iter().map(|t| if is_param(*t) { self.rigid_run(*t) } else { vec![] }).collect();
-        let n = Scope { of: self.sym, env, named: self.lives.clone(), types, anon: Anon::New, hidden: None };
-        for b in self.tt.frame.bounds { self.given_by(&b.ty, &b.of, is, &n, &mut all) }
+        for (list, n) in self.relied_on() { for b in list { self.given_by(&b.ty, &b.of, is, &n, &mut all) } }
         // Or the trait that has the type as an associated one does.
         if is_param(this) && let Some((by, own)) = self.tt.params[(this - PARAM) as usize].of.clone() && let Some(sig) = self.tt.trait_sig(by.of) && depth < MAX_DEPTH {
             let ty = Type::Assoc(Box::new((Type::Param(0), None, own.clone())));
@@ -428,7 +424,7 @@ impl<'s> Flow<'_, '_, 's> {
     /// The same for the bound `ty: by`, where names mean what `n` says.
     fn given_by(&mut self, ty: &Type, by: &'s TraitRef, is: &Trait, n: &Scope, all: &mut Vec<Given<'s>>) {
         let found = self.tt.inside(n.of, n.env.clone(), |tt| { let this = tt.resolve_unsized(ty).ok()?; tt.trait_ref(this, by).ok() });
-        let Some((has, _)) = found.filter(|f| instance::calls(f.0.of).is_none() && self.leads(&f.0, is, 0)) else { return };
+        let Some((has, _)) = found.filter(|f| instance::calls(f.0.of).is_none() && self.leads(&f.0, is)) else { return };
         let outer = self.declared_here.replace((false, vec![]));
         let mut run = vec![];
         if let Type::Assoc(a) = ty {
@@ -444,7 +440,7 @@ impl<'s> Flow<'_, '_, 's> {
         let runs = self.runs_of(run, Some(by), &has, n.names((0, 0)));
         let each = std::mem::replace(&mut self.declared_here, outer).map_or(vec![], |d| d.1);
         let mut found = vec![];
-        self.climb(&has, runs, None, is, &mut found, 0);
+        self.climb(&has, runs, None, is, &mut found, 0, &mut vec![]);
         for (runs, up) in found {
             if let Some((by, n)) = up { all.push(Given { runs: runs.clone(), by, n, each: each.clone() }) }
             all.push(Given { runs, by, n: n.clone(), each: each.clone() })
@@ -468,7 +464,7 @@ impl<'s> Flow<'_, '_, 's> {
         let base = self.in_place(&a.0, n);
         let mut run = vec![];
         self.annotate(&a.0, base, n, &mut run);
-        let Ok((is, by)) = self.tt.inside(n.of, n.env.to_vec(), |tt| tt.meant(base, &a.0, a.1.as_ref(), &a.2)) else { self.unknown(n.at); return vec![] };
+        let Ok((is, by)) = self.tt.inside(n.of, n.env.to_vec(), |tt| tt.meant(base, &a.0, a.1.as_ref(), &a.2)) else { self.told_elsewhere(n.at); return vec![] };
         if instance::calls(is.of).is_some() { return self.signature_of(base, &run).map_or(vec![], |s| s.ret) }
         // If it is from a trait that this one asks for, the arguments are not those that are written.
         let same = by.as_ref().is_some_and(|b| b.args.len() < is.args.len() && self.tt.inside(n.of, vec![], |tt| tt.look(&b.name).map(|t| t.0)) == Some(is.of));
@@ -546,7 +542,7 @@ impl<'s> Flow<'_, '_, 's> {
         }
         stored.push(vec![]);
         let mut paths = vec![];
-        self.climb(&root, stored, None, is, &mut paths, 0);
+        self.climb(&root, stored, None, is, &mut paths, 0, &mut vec![]);
         if paths.is_empty() { return self.unknown(at) }
         for (path, _) in paths {
             for (a, b) in path.iter().zip(runs).skip(1) { self.equate(a, b, at) }
@@ -598,9 +594,18 @@ impl<'s> Flow<'_, '_, 's> {
                 self.equate(&out, run, at);
             }
         }
+        let asks = !is_std(is.of) && self.tt.trait_sig(is.of).is_some_and(|t| !t.supers.is_empty());
+        // In e.g. Filter, both I: Iterator and FnMut(&I::Item) require the
+        // same bounds on I, and several traits may ask for the same one. Repeat only if we can now follow them further.
+        if !g.bounds.is_empty() || asks {
+            let key = Bounds { sym, env: env.iter().map(|t| self.tt.vars.settle(*t)).collect(), named: named.clone(), types: types.clone(), at };
+            let seen = self.checked_bounds.entry(key).or_insert(MAX_DEPTH + 1);
+            if *seen <= depth { return Some((sym, env, named, types)) }
+            *seen = depth;
+        }
         // Each parent has its own impl. Its lifetimes must agree with what
         // the child promises, both at object creation and in generic calls.
-        if !is_std(is.of) && let Some(t) = self.tt.trait_sig(is.of) && !t.supers.is_empty() {
+        if asks && let Some(t) = self.tt.trait_sig(is.of) {
             if depth == MAX_DEPTH {
                 self.diags.push(diag("unsupported", at.0, at.1, "too many nested trait bounds to verify the supertrait lifetimes".into()));
                 return None;
@@ -613,14 +618,6 @@ impl<'s> Flow<'_, '_, 's> {
             return None;
         }
         {
-            // In e.g. Filter, both I: Iterator and FnMut(&I::Item) require the
-            // same bounds on I. Repeat only if we can now follow them further.
-            if !g.bounds.is_empty() {
-                let key = Bounds { sym, env: env.iter().map(|t| self.tt.vars.settle(*t)).collect(), named: named.clone(), types: types.clone(), at };
-                let seen = self.checked_bounds.entry(key).or_insert(MAX_DEPTH);
-                if *seen <= depth { return Some((sym, env, named, types)) }
-                *seen = depth;
-            }
             let n = Names { of: sym, env: &env, named: &named, types: &types, calls: false, own: false, anon: Anon::New, sound: false, at, hidden: None };
             self.outlive(Some(g), n);
             for b in &g.bounds { self.bound(b, n, depth + 1) }
@@ -757,13 +754,10 @@ impl<'s> Flow<'_, '_, 's> {
             let by = self.tt.generics_of(n.of)?.opaque[k as usize].iter().find(|b| self.tt.look(&b.name).is_some_and(|f| instance::calls(f.0).is_some()))?;
             return Some(self.written_call(by, n.names((0, 0))));
         }
-        let (env, lives) = (self.tt.frame.env.clone(), self.lives.clone());
-        let types: Vec<Vec<u32>> = env.iter().map(|t| if is_param(*t) { vec![self.rigid[(*t - PARAM) as usize]] } else { vec![] }).collect();
-        for b in self.tt.frame.bounds {
-            let Ok(this) = self.tt.resolve(&b.ty, "", At::Fn) else { continue };
-            if !self.tt.same(this, t) || !self.tt.look(&b.of.name).is_some_and(|f| instance::calls(f.0).is_some()) { continue }
-            return Some(self.written_call(&b.of, Names { of: self.sym, env: &env, named: &lives, types: &types, calls: true, own: false, anon: Anon::New, sound: false, at: (0, 0), hidden: None }));
-        }
+        for (list, n) in self.relied_on() { for b in list {
+            let Some((this, true)) = self.tt.inside(n.of, n.env.clone(), |tt| Some((tt.resolve(&b.ty, "", At::Fn).ok()?, tt.look(&b.of.name).is_some_and(|f| instance::calls(f.0).is_some())))) else { continue };
+            if self.tt.same(this, t) { return Some(self.written_call(&b.of, n.names((0, 0)))) }
+        } }
         None
     }
     /// The same for `Fn(A) -> B`, where names mean what `n` says.
@@ -842,7 +836,8 @@ impl<'s> Flow<'_, '_, 's> {
     /// What has the first signature is used as if it had the second. It is given what the second says, so what it takes
     /// goes the other way: `want` to `has` for the parameters, and `has` to `want` for the result.
     fn agrees(&mut self, has: Signature, want: Signature, same: bool, at: (u32, u32)) {
-        if has.params.len() != want.params.len() || has.ret.len() != want.ret.len() { return self.unknown(at) }
+        // Of a function of an `impl` this is asked before its types are compared with those in the trait.
+        if has.params.len() != want.params.len() || has.ret.len() != want.ret.len() { return self.involved(at) }
         let ways = [self.ways_in(has.types.0), self.ways_in(has.types.1)].concat();
         // A lifetime that is new for each call can be any for `has`: here it is one that fits. Those of `want` are
         // unknown, so nothing else can be the same.

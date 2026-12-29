@@ -232,28 +232,37 @@ impl Flow<'_, '_, '_> {
                     }
                     _ => self.annotate(inner, part(self, 0), n, out),
                 }
-                if n.sound { for i in from + 1..out.len() { self.l.flow(out[i], r, n.at) } }
+                // Nothing is asked of what mentions a lifetime that a function type declares.
+                if n.sound && !self.only_ever && !out[from..].contains(&NOBODY) { for i in from + 1..out.len() { self.l.flow(out[i], r, n.at) } }
             }
             Type::Slice(t) | Type::Vec(t) | Type::Option(t) => self.annotate(t, part(self, 0), n, out),
             Type::Array(a) => self.annotate(&a.0, part(self, 0), n, out),
             Type::Tuple(parts) => for (i, p) in parts.iter().enumerate() { self.annotate(p, part(self, i), n, out) },
             Type::Result(both) => { self.annotate(&both.0, part(self, 0), n, out); self.annotate(&both.1, part(self, 1), n, out) }
-            Type::Named(name) => self.declared(name, &[], &[], vec![], n, out),
+            Type::Named(name) => self.declared(name, &[], (&[], &[]), vec![], n, out),
             Type::Of(of) => {
                 // Those of an alias are somewhere in what it stands for.
                 let mut are: Vec<Tv> = (0..of.args.len()).map(|i| part(self, i)).collect();
-                if of.args.iter().any(|a| a.open() > 0) && let Some((sym, Sig::Alias(a))) = self.tt.sigs.look(&of.name, is_std(n.of)) { are.fill(ERR); self.stand_for(&a.ty, as_, is_std(sym), &mut are) }
-                let args = of.args.iter().zip(are).map(|(a, is)| { let mut run = vec![]; self.annotate(a, is, n, &mut run); run }).collect();
-                self.declared(&of.name, &of.lives, &of.args, args, n, out)
+                if let Some((sym, Sig::Alias(a))) = self.tt.sigs.look(&of.name, is_std(n.of)) { are.fill(ERR); if of.args.iter().any(|a| a.open() > 0) { self.stand_for(&a.ty, as_, is_std(sym), &mut are) } }
+                let args = of.args.iter().zip(are.iter().copied()).map(|(a, is)| { let mut run = vec![]; self.annotate(a, is, n, &mut run); run }).collect();
+                self.declared(&of.name, &of.lives, (&of.args, &are), args, n, out)
             }
             Type::Param(i) => out.extend(n.types.get(*i as usize).into_iter().flatten()),
             Type::Pointer(of) => {
                 let from = out.len();
                 for (i, p) in of.parts().enumerate() { self.annotate(p, part(self, i), Names { calls: false, own: true, ..n }, out) }
-                if !n.own { nobodys(&mut out[from..]) }
+                nobodys(&mut out[from..])
             }
             Type::Dyn(of) => { let r = self.named(of.1, n); self.object_run(&of.0, r, as_, n, out) }
-            Type::Assoc(a) => { let run = self.projection(a, n); out.extend(run) }
+            Type::Assoc(a) => {
+                if self.strict && n.sound {
+                    let (this, mut run) = (self.in_place(&a.0, n), vec![]);
+                    self.annotate(&a.0, this, n, &mut run);
+                    if let Some(of) = &a.1 { self.trait_formed(this, run, of, n) }
+                }
+                let run = self.projection(a, n);
+                out.extend(run)
+            }
             Type::Opaque(k) => if let Some(anon) = n.hidden { self.hidden_run(*k, anon, n, out) } else { out.extend(self.hides.get(*k as usize).into_iter().flatten()) },
             Type::Open if as_ != ERR => for _ in 0..self.slots(as_) { out.push(self.l.region(NONE)) },
             _ => {}
@@ -290,45 +299,52 @@ impl Flow<'_, '_, '_> {
     /// The same for `dyn of`, whose own lifetime is `r`.
     fn object_run(&mut self, of: &TraitRef, r: u32, as_: Tv, n: Names, out: &mut Vec<u32>) {
         out.push(r);
-        let (outer, from) = (n.own, out.len());
+        let from = out.len();
         let n = if of.is_call() { Names { calls: false, own: true, ..n } } else { n };
         for (i, p) in self.tt.object_parts(of).into_iter().enumerate() {
             let is = self.tt.as_struct(self.tt.vars.settle(as_)).and_then(|s| s.args.get(i).copied()).unwrap_or(ERR);
             self.annotate(p, is, n, out)
         }
-        if n.own && !outer { nobodys(&mut out[from..]) }
+        if of.is_call() { nobodys(&mut out[from..]) }
     }
-    /// The same for the name of a declared type, whose arguments have the regions `args`.
-    fn declared(&mut self, name: &str, given: &[Lt], written: &[Type], args: Vec<Vec<u32>>, n: Names, out: &mut Vec<u32>) {
+    /// The same for the name of a declared type, whose arguments have the regions `args`, and are `are` as far as that is known.
+    fn declared(&mut self, name: &str, given: &[Lt], (written, are): (&[Type], &[Tv]), args: Vec<Vec<u32>>, n: Names, out: &mut Vec<u32>) {
         let (sym, count) = match self.tt.sigs.look(name, is_std(n.of)) {
             Some((sym, Sig::Struct(StructSig { generics: Some(g), .. }) | Sig::Alias(AliasSig { generics: Some(g), .. }))) => (sym, g.lives.len()),
             Some((sym, Sig::Alias(_))) => (sym, 0),
             _ => return,
         };
+        let types = |f: &mut Self| written.iter().zip(are).map(|(a, is)| if *is == ERR { f.in_place(a, n) } else { *is }).collect::<Vec<Tv>>();
         let named: Vec<u32> = (0..count).map(|i| self.named(given.get(i).copied().unwrap_or(ANON), n)).collect();
         if let Some(Sig::Alias(a)) = self.tt.sigs.signature(sym) {
-            let env = vec![ERR; args.len()];
+            let env: Vec<Tv> = if n.sound && a.generics.as_ref().is_some_and(|g| !g.types.is_empty()) { types(self) } else { vec![ERR; args.len()] };
             return self.annotate(&a.ty, ERR, Names { of: sym, env: &env, named: &named, types: &args, ..n }, out);
         }
-        if n.sound { self.lasting(sym, &named, &args, |f| written.iter().map(|a| f.in_place(a, n)).collect(), n.at) }
+        if n.sound { self.lasting(sym, &named, &args, types, n.at) }
         out.extend(named);
         out.extend(args.into_iter().flatten());
     }
     /// What a declared type demands of its arguments.
-    pub(super) fn lasting(&mut self, sym: SymId, named: &[u32], args: &[Vec<u32>], are: impl FnOnce(&mut Self) -> Vec<Tv>, at: (u32, u32)) {
+    pub(super) fn lasting(&mut self, sym: SymId, named: &[u32], args: &[Vec<u32>], are: impl Fn(&mut Self) -> Vec<Tv>, at: (u32, u32)) {
         if named.is_empty() && args.iter().all(Vec::is_empty) { return }
         let facts = self.facts(sym);
-        for &(a, b) in &facts.longer { let [a, b] = [a, b].map(|l| self.life(l, named)); self.l.flow(a, b, at) }
+        for &(a, b) in facts.longer.iter().filter(|l| !self.only_ever || l.1 == STATIC).collect::<Vec<_>>() { let [a, b] = [a, b].map(|l| self.life(l, named)); self.l.flow(a, b, at) }
         let env = if facts.lasting.iter().any(|l| if let Type::Param(t) = l.0 { args.get(t as usize).is_some_and(|a| !a.is_empty()) } else { true }) { are(self) } else { vec![] };
-        for (t, l) in &facts.lasting {
+        for (t, l) in facts.lasting.iter().filter(|l| !self.only_ever || l.1 == STATIC).collect::<Vec<_>>() {
             let (l, mut run) = (self.life(*l, named), vec![]);
             if let Type::Param(t) = t {
                 if let Some(a) = args.get(*t as usize).filter(|a| !a.is_empty()) { run = env.get(*t as usize).map_or(a.clone(), |t| self.kept_in(*t, a)) }
             } else {
                 self.annotate(t, ERR, Names { of: sym, env: &env, named, types: args, calls: false, own: false, anon: Anon::New, sound: false, at, hidden: None }, &mut run);
             }
-            for r in run { self.l.flow(r, l, at) }
+            if !run.contains(&NOBODY) { for r in run { self.l.flow(r, l, at) } }
         }
+        // Whoever uses a function sees to how long its types last, but not to which traits they have.
+        let bounds = self.tt.bounds_of(sym);
+        if bounds.is_empty() || at == (0, 0) || self.only_ever { return }
+        let env = are(self);
+        let n = Names { of: sym, env: &env, named, types: args, calls: false, own: false, anon: Anon::New, sound: false, at, hidden: None };
+        for b in bounds { self.bound(b, n, 0) }
     }
     pub(super) fn named(&mut self, l: Lt, n: Names) -> u32 {
         match l {
@@ -449,8 +465,8 @@ impl Flow<'_, '_, '_> {
         let m = &METHODS[n.op as usize];
         let (val, t) = (self.borrows[base].val, self.borrows[base].ty);
         let (by, inside) = if self.borrows[base].by.is_some() { (self.regions_of(val).first().copied(), val.inner()) } else { (None, val) };
-        let known: &[Known] = match m.needs { Needs::Clone => &[Known::Clone], Needs::Equal => &[Known::PartialEq], Needs::Default => &[Known::Default], Needs::Show | Needs::ShowError => &[Known::Debug], _ => &[] };
-        if !known.is_empty() && self.tt.custom_object() { let run = self.regions_of(inside).to_vec(); self.by_hand(t, &mut &run[..], known, self.borrows[base].at) }
+        let known: &[Known] = match m.needs { Needs::Clone => &[Known::Clone], Needs::Equal => &[Known::PartialEq], Needs::Order => &[Known::Ord], Needs::Default => &[Known::Default], Needs::Show | Needs::ShowError => &[Known::Debug], _ => &[] };
+        if !known.is_empty() && self.tt.custom_for_some() { let run = self.regions_of(inside).to_vec(); self.by_hand(t, &mut &run[..], known, self.borrows[base].at) }
         let compound = self.tt.is_compound(t);
         // The elements, or the value.
         let elem = if compound { self.part_val(t, 0, inside) } else { inside };
