@@ -23,8 +23,12 @@ const IN: i32 = 24;
 const OUT: i32 = IN + STREAM;
 const STREAM: i32 = 88;
 const BUFFER: i32 = OUT + STREAM;
-const ROOM: i32 = WIN_STATE as i32 - BUFFER;
+const ROOM: i32 = 4096;
+const INPUT: i32 = BUFFER + ROOM;
+const INPUT_ROOM: i32 = WIN_STATE as i32 - INPUT;
 // Fields of a stream.
+const AT: i32 = 8;
+const STOP: i32 = 16;
 const BEGIN: i32 = 32;
 const NEXT: i32 = 40;
 const FIRST: i32 = 56;
@@ -58,6 +62,7 @@ fn same(i: Import) -> Option<(&'static str, &'static [Ty])> {
         Import::C(c) => {
             let name = match c {
                 CFn::Getenv => "getenv", CFn::Errno => "_errno", CFn::Strerror => "strerror", CFn::Getpid => "_getpid",
+                CFn::Getcwd => "_getcwd", CFn::Chdir => "_chdir",
                 CFn::Malloc => "malloc", CFn::Calloc => "calloc", CFn::Realloc => "realloc", CFn::Free => "free",
                 CFn::Memcpy => "memcpy", CFn::Memmove => "memmove", CFn::Memset => "memset", CFn::Memcmp => "memcmp",
                 CFn::Strtod => "strtod", CFn::Strtof => "strtof",
@@ -99,6 +104,12 @@ fn shim(i: Import) -> Option<CompiledFn> {
             CFn::Flush => flush(),
             CFn::Ferror => ferror(),
             CFn::Write => write(),
+            CFn::Fgetc => fgetc(),
+            CFn::Ungetc => ungetc(),
+            CFn::PosixGetline => getline(),
+            CFn::Environ => environ(),
+            CFn::ClockGetTime => clock_gettime(),
+            CFn::Nanosleep => nanosleep(),
             CFn::Mmap => mmap(),
             CFn::Abort => abort(),
             _ => return None,
@@ -308,6 +319,204 @@ fn fwrite() -> CompiledFn {
     a.land(written);
     a.land(failed);
     alu_ri(a.buf(), Alu::Add, true, RSP, 8);
+    ret(a.buf());
+    a.0
+}
+
+/// fgetc(stdin): a byte, or -1 at the end of the input and on errors.
+fn fgetc() -> CompiledFn {
+    let mut a = XAsm::default();
+    push(a.buf(), RBX);
+    alu_ri(a.buf(), Alu::Sub, true, RSP, 32);
+    a.addr(RBX, Target::Argv);
+    mov_rm(a.buf(), true, RAX, Mem::base(RBX, IN + AT));
+    alu_rm(a.buf(), Alu::Cmp, true, RAX, Mem::base(RBX, IN + STOP));
+    let there = a.skip_jcc(Cc::NE);
+    alu_rr(a.buf(), Alu::Xor, false, RCX, RCX);
+    lea(a.buf(), true, RDX, Mem::base(RBX, INPUT));
+    mov_imm32(a.buf(), false, R8, INPUT_ROOM);
+    call(&mut a, ucrt("_read"));
+    movsxd_rr(a.buf(), RCX, RAX);
+    lea(a.buf(), true, RAX, Mem::base(RBX, INPUT));
+    test_rr(a.buf(), true, RCX, RCX);
+    let end = a.skip_jcc(Cc::LE);
+    alu_rr(a.buf(), Alu::Add, true, RCX, RAX);
+    mov_mr(a.buf(), true, Mem::base(RBX, IN + STOP), RCX);
+    a.land(there);
+    lea(a.buf(), true, RCX, Mem::base(RAX, 1));
+    mov_mr(a.buf(), true, Mem::base(RBX, IN + AT), RCX);
+    movzx_rm8(a.buf(), RAX, Mem::base(RAX, 0));
+    let out = a.here();
+    alu_ri(a.buf(), Alu::Add, true, RSP, 32);
+    pop(a.buf(), RBX);
+    ret(a.buf());
+    a.land(end);
+    shift_imm(a.buf(), Shift::Shr, true, RCX, 63);
+    mov_mr(a.buf(), false, Mem::base(RBX, IN + FAILED), RCX);
+    mov_imm32(a.buf(), false, RAX, -1);
+    a.back_jmp(out);
+    a.0
+}
+
+/// ungetc(edi, stdin) of the byte that `fgetc` has just given.
+fn ungetc() -> CompiledFn {
+    let mut a = XAsm::default();
+    a.addr(RAX, Target::Argv);
+    alu_mi(a.buf(), Alu::Sub, true, Mem::base(RAX, IN + AT), 1);
+    mov_rr(a.buf(), false, RAX, RDI);
+    ret(a.buf());
+    a.0
+}
+
+/// getline(rdi: &mut block, rsi: &mut its size, stdin): the length, or -1.
+fn getline() -> CompiledFn {
+    const STREAM: u8 = R13;
+    const LEN: u8 = R14;
+    const PART: u8 = R15;
+    let mut a = XAsm::default();
+    for r in [RBX, R12, R13, R14, R15] { push(a.buf(), r); }
+    alu_ri(a.buf(), Alu::Sub, true, RSP, 16);
+    mov_rr(a.buf(), true, RBX, RDI);
+    mov_rr(a.buf(), true, R12, RSI);
+    a.addr(STREAM, Target::Argv);
+    lea(a.buf(), true, STREAM, Mem::base(STREAM, IN));
+    alu_rr(a.buf(), Alu::Xor, false, LEN, LEN);
+    let again = a.here();
+    mov_rm(a.buf(), true, RCX, Mem::base(STREAM, AT));
+    alu_rm(a.buf(), Alu::Cmp, true, RCX, Mem::base(STREAM, STOP));
+    let there = a.skip_jcc(Cc::NE);
+    a.import(Import::C(CFn::Fgetc));
+    test_rr(a.buf(), false, RAX, RAX);
+    let end = a.skip_jcc(Cc::S);
+    alu_mi(a.buf(), Alu::Sub, true, Mem::base(STREAM, AT), 1);
+    mov_rm(a.buf(), true, RCX, Mem::base(STREAM, AT));
+    a.land(there);
+    // PART = bytes up to the line feed, or all; [rsp] = 1 if there is one
+    mov_rm(a.buf(), true, RDX, Mem::base(STREAM, STOP));
+    mov_mi(a.buf(), true, Mem::base(RSP, 0), 0);
+    mov_rr(a.buf(), true, PART, RCX);
+    let scan = a.here();
+    alu_ri(a.buf(), Alu::Add, true, PART, 1);
+    alu8_mi(a.buf(), Alu::Cmp, Mem::base(PART, -1), 10);
+    let line = a.skip_jcc(Cc::E);
+    alu_rr(a.buf(), Alu::Cmp, true, PART, RDX);
+    a.back_jcc(Cc::NE, scan);
+    let whole = a.skip_jmp();
+    a.land(line);
+    mov_mi(a.buf(), true, Mem::base(RSP, 0), 1);
+    a.land(whole);
+    alu_rr(a.buf(), Alu::Sub, true, PART, RCX);
+    lea(a.buf(), true, RAX, Mem::index(LEN, PART, 0, 1));
+    alu_rm(a.buf(), Alu::Cmp, true, RAX, Mem::base(R12, 0));
+    let room = a.skip_jcc(Cc::BE);
+    lea(a.buf(), true, RSI, Mem::index(RAX, RAX, 0, 128));
+    mov_mr(a.buf(), true, Mem::base(RSP, 8), RSI);
+    mov_rm(a.buf(), true, RDI, Mem::base(RBX, 0));
+    a.import(Import::C(CFn::Realloc));
+    test_rr(a.buf(), true, RAX, RAX);
+    let none = a.skip_jcc(Cc::E);
+    mov_mr(a.buf(), true, Mem::base(RBX, 0), RAX);
+    mov_rm(a.buf(), true, RSI, Mem::base(RSP, 8));
+    mov_mr(a.buf(), true, Mem::base(R12, 0), RSI);
+    a.land(room);
+    mov_rm(a.buf(), true, RDI, Mem::base(RBX, 0));
+    alu_rr(a.buf(), Alu::Add, true, RDI, LEN);
+    mov_rm(a.buf(), true, RSI, Mem::base(STREAM, AT));
+    mov_rr(a.buf(), true, RDX, PART);
+    a.import(Import::C(CFn::Memcpy));
+    alu_mr(a.buf(), Alu::Add, true, Mem::base(STREAM, AT), PART);
+    alu_rr(a.buf(), Alu::Add, true, LEN, PART);
+    alu_mi(a.buf(), Alu::Cmp, true, Mem::base(RSP, 0), 0);
+    a.back_jcc(Cc::E, again);
+    let finish = a.here();
+    mov_rm(a.buf(), true, RCX, Mem::base(RBX, 0));
+    mov_mi8(a.buf(), Mem::index(RCX, LEN, 0, 0), 0);
+    let out = a.here();
+    mov_rr(a.buf(), true, RAX, LEN);
+    alu_ri(a.buf(), Alu::Add, true, RSP, 16);
+    for r in [R15, R14, R13, R12, RBX] { pop(a.buf(), r); }
+    ret(a.buf());
+    // The last line may lack its line feed.
+    a.land(end);
+    alu_mi(a.buf(), Alu::Cmp, false, Mem::base(STREAM, FAILED), 0);
+    let failed = a.skip_jcc(Cc::NE);
+    test_rr(a.buf(), true, LEN, LEN);
+    a.back_jcc(Cc::NE, finish);
+    a.land(failed);
+    a.land(none);
+    mov_imm32(a.buf(), true, LEN, -1);
+    a.back_jmp(out);
+    a.0
+}
+
+/// The address of the variable `environ`.
+fn environ() -> CompiledFn {
+    let mut a = XAsm::default();
+    alu_ri(a.buf(), Alu::Sub, true, RSP, 40);
+    call(&mut a, ucrt("_initialize_narrow_environment"));
+    call(&mut a, ucrt("__p__environ"));
+    alu_ri(a.buf(), Alu::Add, true, RSP, 40);
+    ret(a.buf());
+    a.0
+}
+
+/// clock_gettime(edi, rsi): 0 is the time of the day, everything else a clock that never goes back.
+fn clock_gettime() -> CompiledFn {
+    let mut a = XAsm::default();
+    push(a.buf(), RBX);
+    alu_ri(a.buf(), Alu::Sub, true, RSP, 48);
+    mov_rr(a.buf(), true, RBX, RSI);
+    lea(a.buf(), true, RCX, Mem::base(RSP, 32));
+    test_rr(a.buf(), false, RDI, RDI);
+    let steady = a.skip_jcc(Cc::NE);
+    call(&mut a, kernel("GetSystemTimePreciseAsFileTime"));
+    mov_rm(a.buf(), true, RAX, Mem::base(RSP, 32));
+    // From 1601 to 1970 in steps of 100 ns
+    mov_imm64(a.buf(), RCX, 116_444_736_000_000_000);
+    alu_rr(a.buf(), Alu::Sub, true, RAX, RCX);
+    mov_imm32(a.buf(), false, RCX, 10_000_000);
+    let split = a.skip_jmp();
+    a.land(steady);
+    call(&mut a, kernel("QueryPerformanceCounter"));
+    lea(a.buf(), true, RCX, Mem::base(RSP, 40));
+    call(&mut a, kernel("QueryPerformanceFrequency"));
+    mov_rm(a.buf(), true, RAX, Mem::base(RSP, 32));
+    mov_rm(a.buf(), true, RCX, Mem::base(RSP, 40));
+    a.land(split);
+    // rax counts from 0 on, rcx is the number of steps in a second
+    alu_rr(a.buf(), Alu::Xor, false, RDX, RDX);
+    div(a.buf(), true, RCX);
+    mov_mr(a.buf(), true, Mem::base(RBX, 0), RAX);
+    imul_rri(a.buf(), true, RAX, RDX, 1_000_000_000);
+    alu_rr(a.buf(), Alu::Xor, false, RDX, RDX);
+    div(a.buf(), true, RCX);
+    mov_mr(a.buf(), true, Mem::base(RBX, 8), RAX);
+    alu_rr(a.buf(), Alu::Xor, false, RAX, RAX);
+    alu_ri(a.buf(), Alu::Add, true, RSP, 48);
+    pop(a.buf(), RBX);
+    ret(a.buf());
+    a.0
+}
+
+/// nanosleep(rdi, _), in whole milliseconds and never too short.
+fn nanosleep() -> CompiledFn {
+    let mut a = XAsm::default();
+    alu_ri(a.buf(), Alu::Sub, true, RSP, 40);
+    mov_rm(a.buf(), true, RAX, Mem::base(RDI, 8));
+    alu_ri(a.buf(), Alu::Add, true, RAX, 999_999);
+    alu_rr(a.buf(), Alu::Xor, false, RDX, RDX);
+    mov_imm32(a.buf(), false, RCX, 1_000_000);
+    div(a.buf(), true, RCX);
+    mov_rm(a.buf(), true, RCX, Mem::base(RDI, 0));
+    // Longer than 24 days is that long.
+    mov_imm32(a.buf(), false, RDX, 2_000_000);
+    alu_rr(a.buf(), Alu::Cmp, true, RCX, RDX);
+    cmovcc(a.buf(), Cc::A, true, RCX, RDX);
+    imul_rri(a.buf(), true, RCX, RCX, 1000);
+    alu_rr(a.buf(), Alu::Add, true, RCX, RAX);
+    call(&mut a, kernel("Sleep"));
+    alu_rr(a.buf(), Alu::Xor, false, RAX, RAX);
+    alu_ri(a.buf(), Alu::Add, true, RSP, 40);
     ret(a.buf());
     a.0
 }

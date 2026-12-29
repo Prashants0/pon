@@ -875,7 +875,7 @@ pub enum Target {
     Win(WinFn),
 }
 /// See `pon_codegen::shims_for`.
-pub const WIN_STATE: usize = 4096 + 200;
+pub const WIN_STATE: usize = 200 + 4096 + 8192;
 /// A function that Windows has in kernel32.dll or, for C, in ucrtbase.dll.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
 pub struct WinFn { pub kernel: bool, pub name: &'static str }
