@@ -1,0 +1,87 @@
+// `Box<[T]>` and `Box<str>`.
+ok | fn main() { let b: Box<[i32]> = vec![1, 2, 3].into_boxed_slice(); println!("{} {} {:?}", b.len(), b[1], b); }
+ok | fn main() { let mut b: Box<[i32]> = vec![1, 2, 3].into_boxed_slice(); b[1] = 5; b[2] += 1; for x in b.iter_mut() { *x *= 2 } println!("{b:?} {}", b.iter().sum::<i32>()); }
+ok | fn main() { let b = vec![0u8; 5].into_boxed_slice(); let c = b.clone(); println!("{:?} {}", c, b == c); }
+ok | fn main() { let b: Box<str> = "héllo".into(); println!("{b} {:?} {} {}", b, b.len(), &b[1..3]); }
+ok | fn main() { let b: Box<str> = Box::from("abc"); let s: String = b.into_string(); println!("{s}"); }
+ok | fn main() { let b = String::from("abc").into_boxed_str(); let s = String::from(b.clone()); println!("{s} {}", b.to_uppercase()); }
+ok | fn main() { let b: Box<[String]> = vec!["a".to_string(), "b".to_string()].into_boxed_slice(); let v = b.into_vec(); println!("{v:?}"); }
+ok | fn main() { let b: Box<[String]> = Box::new(["a".to_string(), "b".to_string()]); println!("{b:?} {}", b[0]); }
+ok | struct D(i32); impl Drop for D { fn drop(&mut self) { println!("d{}", self.0); } } fn main() { let b = vec![D(1), D(2)].into_boxed_slice(); println!("x {}", b.len()); drop(b); println!("y"); let c: Box<[D]> = Box::new([D(3)]); println!("{}", c[0].0); }
+ok | struct S { mem: Box<[u8]>, n: usize } impl S { fn new() -> S { S { mem: vec![0; 16].into_boxed_slice(), n: 0 } } fn put(&mut self, x: u8) { self.mem[self.n] = x; self.n += 1; } } fn main() { let mut s = S::new(); s.put(3); s.put(4); println!("{:?} {}", &s.mem[..3], s.mem.len()); }
+ok | fn sum(x: &[i32]) -> i32 { x.iter().sum() } fn main() { let b: Box<[i32]> = vec![1, 2].into_boxed_slice(); println!("{} {}", sum(&b), sum(&*b)); }
+ok | fn f(s: &str) -> usize { s.len() } fn main() { let b: Box<str> = "abc".into(); println!("{} {} {}", f(&b), &*b == "abc", b.as_ref() == "abc"); }
+ok | fn main() { let b: Box<[i32]> = (1..5).collect(); println!("{b:?}"); }
+ok | fn main() { let b: Box<[i32]> = vec![1, 2, 3].into(); for x in b.iter() { print!("{x} "); } for x in &b { print!("{x} "); } for x in b { print!("{x} "); } println!(); }
+ok | fn main() { let b: Box<[i32]> = Box::new([]); println!("{} {b:?}", b.is_empty()); }
+ok | fn main() { let b: Box<[(i32, String)]> = vec![(1, "a".into())].into(); let (n, s) = &b[0]; println!("{n} {s}"); }
+ok | #[derive(Debug, Clone, PartialEq)] enum E { A(Box<str>), B(Box<[E]>) } fn main() { let e = E::B(vec![E::A("x".into()), E::B(Box::new([]))].into()); println!("{e:?} {}", e.clone() == e); }
+ok | fn main() { let mut b: Box<[i32]> = vec![3, 1, 2].into(); b.sort(); println!("{b:?} {:?} {:?}", b.first(), b.binary_search(&2)); b.swap(0, 2); println!("{b:?}"); }
+ok | fn main() { let b: Box<[i32]> = vec![3, 1, 2].into(); match &*b { [a, .., c] => println!("{a} {c}"), _ => {} } if let [x, y, z] = *b { println!("{x}{y}{z}"); } }
+ok | use std::collections::HashMap; fn main() { let mut m: HashMap<Box<str>, i32> = HashMap::new(); m.insert("a".into(), 3); println!("{:?} {:?}", m.get("a"), m.get("b")); }
+ok | fn main() { let v: Vec<Box<str>> = "a b c".split(' ').map(|s| s.into()).collect(); println!("{v:?} {}", v.iter().map(|s| s.len()).sum::<usize>()); }
+ok | fn main() { let v: Vec<Box<str>> = "a b c".split(' ').map(Box::from).collect(); println!("{v:?}"); }
+ok | fn main() { let a: Box<str> = "a".into(); let b: Box<str> = "b".into(); println!("{} {:?} {}", a < b, a.cmp(&b), a == b); }
+use-after-move | fn main() { let b: Box<[i32]> = vec![1, 2].into(); let c = b; println!("{:?}", b); }
+missing-mut | fn main() { let b: Box<[i32]> = vec![1, 2].into(); b[0] = 1; }
+returns-local-reference | fn f() -> &'static [i32] { let b: Box<[i32]> = vec![1, 2].into(); &b } fn main() { f(); }
+borrowed-too-short | fn main() { let r; { let b: Box<[i32]> = vec![1, 2].into(); r = &b[0]; } println!("{r}"); }
+assign-while-borrowed | fn main() { let mut b: Box<[i32]> = vec![1, 2].into(); let r = &b[0]; b[1] = 3; println!("{r}"); }
+ok | fn main() { let mut b: Box<[i32]> = vec![1, 2].into(); let (x, y) = b.split_at_mut(1); x[0] = y[0]; println!("{b:?}"); }
+move-out-of-array | fn main() { let b: Box<[String]> = vec!["a".into()].into(); let s = b[0]; }
+ok | fn main() { let b: Box<[i32]> = vec![1, 2].into(); println!("{}", b[2]); }
+ok | fn main() { let b: Box<[i32; 3]> = Box::new([1, 2, 3]); let c: Box<[i32]> = b; println!("{c:?}"); }
+ok | fn main() { let mut b: Box<[Box<[i32]>]> = vec![vec![0; 2].into_boxed_slice(); 2].into_boxed_slice(); b[1][0] = 3; println!("{b:?}"); }
+ok | fn main() { let b: Option<Box<str>> = Some("a".into()); println!("{:?} {}", b.as_deref(), b.is_some()); }
+ok | fn f(x: i32) -> Result<i32, Box<str>> { if x > 1 { Err("big".into()) } else { Ok(x) } } fn main() { println!("{:?} {:?}", f(1), f(2)); }
+ok | #[derive(Default, Debug)] struct S { a: Box<str>, b: Box<[i32]> } fn main() { println!("{:?}", S::default()); }
+rust unsupported | fn main() { let mut b: Box<str> = "abc".into(); b.make_ascii_uppercase(); println!("{b}"); }
+ok | fn f<T: ?Sized + std::fmt::Debug>(b: Box<T>) { println!("{b:?}"); } fn main() { f(Box::<str>::from("a")); f::<[i32]>(vec![1].into()); f(Box::new(3)); }
+ok | trait T { fn n(&self) -> usize; } impl T for [i32] { fn n(&self) -> usize { self.len() } } impl T for str { fn n(&self) -> usize { self.len() } } impl<X: T + ?Sized> T for Box<X> { fn n(&self) -> usize { (**self).n() + 10 } } fn main() { let a: Box<[i32]> = vec![1].into(); let b: Box<str> = "abc".into(); println!("{} {} {} {}", a.n(), b.n(), T::n(&a), T::n(&b)); }
+ok | fn main() { let b: Box<[f64]> = Box::from([1.0, 2.5]); let c: Box<[f64]> = Box::from(&b[1..]); println!("{b:?} {c:?} {}", b[..] == [1.0, 2.5]); }
+ok | fn main() { let b: Box<[i32]> = Box::from(vec![1, 2]); let v: Vec<i32> = Vec::from(b); println!("{v:?}"); let v2: Vec<i32> = v.into_boxed_slice().into(); println!("{v2:?}"); }
+ok | fn main() { let b: Box<[i32]> = vec![1, 2].into(); let f = move || b.len(); println!("{}", f()); }
+ok | fn main() { let b: Box<[u8]> = b"abc".to_vec().into(); println!("{}", String::from_utf8_lossy(&b)); println!("{:?}", std::str::from_utf8(&b)); }
+ok | struct D(i32); impl Drop for D { fn drop(&mut self) { println!("d{}", self.0) } } struct Z; impl Drop for Z { fn drop(&mut self) { println!("z") } } fn main() { let a: Box<[Z]> = vec![Z, Z].into_boxed_slice(); println!("{}", a.len()); let v = a.into_vec(); println!("{}", v.len()); drop(v); let b: Box<[D]> = Box::new([D(1), D(2)]); let mut it = b.into_iter(); let x = it.next(); println!("x"); drop(it); println!("y"); drop(x); let e: Box<[D]> = Box::new([]); drop(e); let c: Box<[Z]> = Box::new([Z, Z, Z]); println!("{}", c.len()); }
+ok | fn f(b: Box<[i32]>) -> i32 { b.iter().sum() } fn g<T>(b: Box<[T]>) -> usize { b.len() } fn h<T: Clone>(b: &Box<[T]>, n: usize) -> T { b[n].clone() } fn main() { println!("{} {} {}", f(Box::new([1, 2, 3])), g(Box::new([1u8, 2])), g::<String>(Box::new([]))); println!("{}", h(&vec!["a".to_string()].into(), 0)); }
+ok | fn f<T>(b: Box<[T]>) -> usize { b.len() } fn main() { let a = Box::new([1, 2, 3]); println!("{}", f(a)); }
+ok | trait T { fn n(&self) -> i32; } struct A; struct B; impl T for A { fn n(&self) -> i32 { 1 } } impl T for B { fn n(&self) -> i32 { 2 } } fn main() { let b: Box<[Box<dyn T>]> = Box::new([Box::new(A), Box::new(B)]); println!("{}", b.iter().map(|x| x.n()).sum::<i32>()); }
+ok | trait T { fn n(&self) -> i32; } struct A; struct B; impl T for A { fn n(&self) -> i32 { 1 } } impl T for B { fn n(&self) -> i32 { 2 } } fn main() { let b: Box<[Box<dyn T>]> = vec![Box::new(A) as Box<dyn T>, Box::new(B)].into(); println!("{}", b.iter().map(|x| x.n()).sum::<i32>()); }
+ok | fn main() { let mut b: Box<[i32]> = vec![3, 1, 2].into_boxed_slice(); b.sort(); b[0] = 9; b.reverse(); b.swap(0, 1); println!("{:?} {} {:?} {:?}", b, b.len(), b.first(), b.iter().max()); for x in b.iter_mut() { *x += 1 } for x in &mut b { *x += 1 } for x in &b { print!("{x} ") } for x in b { print!("{x}, ") } println!(); }
+ok | fn main() { let b = Box::new([1, 2]) as Box<[i32]>; let c: Option<Box<[i32]>> = Some(Box::new([1])); println!("{b:?} {c:?}"); }
+ok | fn mk(n: usize) -> Box<[u64]> { if n == 0 { return Box::new([]) } (0..n as u64).collect() } fn main() { println!("{:?} {:?}", mk(0), mk(4)); let v: Vec<Box<[u64]>> = (0..3).map(mk).collect(); println!("{v:?}"); }
+ok | fn main() { let b: Box<[[i32; 2]]> = Box::new([[1, 2], [3, 4]]); println!("{:?} {}", b, b[1][0]); let [x, y] = b[0]; println!("{x}{y}"); }
+ok | fn main() { let s: Box<str> = "héllo".into(); println!("{} {} {:?} {:?}", s.len(), s.chars().count(), s, &s[..1]); match &*s { "héllo" => println!("yes"), _ => println!("no") } let t: String = s.clone().into(); let u = s.into_string(); println!("{}", t == u); }
+ok | fn f(s: &str) -> usize { s.len() } fn main() { let s: Box<str> = Box::from("abc"); println!("{} {}", f(&s), s.to_uppercase()); let r: &str = &s; println!("{r}"); let q: &str = s.as_ref(); println!("{}", q == r); println!("{}", &*s == "abc"); println!("{}", *s == *"abc"); }
+ok | use std::collections::{HashSet, BTreeMap}; fn main() { let mut h: HashSet<Box<str>> = HashSet::new(); h.insert("x".into()); println!("{} {}", h.contains("x"), h.contains("y")); let mut b: BTreeMap<Box<str>, i32> = BTreeMap::new(); b.insert("k".into(), 1); *b.entry("k".into()).or_insert(0) += 4; println!("{:?} {b:?}", b.get("k")); let mut v: Vec<Box<str>> = vec!["b".into(), "a".into()]; v.sort(); println!("{v:?}"); }
+ok | use std::collections::HashMap; fn main() { let mut h: HashMap<Box<[u8]>, i32> = HashMap::new(); h.insert(vec![1, 2].into(), 5); println!("{:?} {:?}", h.get(&[1u8, 2][..]), h.get(&[1u8][..])); }
+ok | fn main() { let mut b: Box<[i32]> = Box::new([1, 2]); let c = std::mem::take(&mut b); println!("{b:?} {c:?}"); let d = std::mem::replace(&mut b, Box::new([7])); println!("{b:?} {d:?}"); let mut s: Box<str> = "q".into(); let t = std::mem::take(&mut s); println!("{s:?} {t:?}"); }
+use-after-move | fn main() { let b: Box<[i32]> = Box::new([1]); let c = b; println!("{:?}", b); }
+borrowed-too-short | fn main() { let r: Box<[&str]>; { let s = String::from("x"); r = Box::new([&s[..]]); } println!("{:?}", r); }
+wrong-lifetime | fn f<'a>(x: &'a str) -> Box<[&'static str]> { Box::new([x]) } fn main() { println!("{:?}", f("a")); }
+borrow-conflict | fn main() { let b: Box<[i32]> = Box::new([1, 2]); let r = &b[0]; drop(b); println!("{r}"); }
+ok | use std::cell::Cell; fn main() { let b: Box<[Cell<i32>]> = Box::new([Cell::new(1), Cell::new(2)]); b[0].set(5); println!("{}", b.iter().map(|c| c.get()).sum::<i32>()); }
+ok | #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Default)] struct S { n: Box<str>, l: Box<[u16]> } fn main() { let a = S { n: "a".into(), l: Box::new([1, 2]) }; let b = S { n: "a".into(), l: vec![1, 3].into() }; println!("{:?} {} {:?} {:?} {}", a, a == b, a.cmp(&b), S::default(), a.clone() == a); }
+ok | fn main() { let mut v = Vec::with_capacity(100); v.push(1); v.push(2); let b: Box<[i32]> = v.into_boxed_slice(); let mut w = b.into_vec(); w.push(3); println!("{w:?}"); let mut w = Vec::from(Box::new([1u8, 2]) as Box<[u8]>); w.extend([4]); println!("{w:?}"); }
+ok | fn main() { let b: Box<[i32]> = Box::new([1, 2, 3]); println!("{}", b[3]); }
+ok | fn main() { let b: Box<[i32]> = Box::new([1, 2, 3]); println!("{:?} {:?}", &b[1..], b.iter().rev().collect::<Vec<_>>()); let (x, y) = b.split_at(1); println!("{x:?}{y:?}"); if let [a, .., c] = &*b { println!("{a}{c}") } if let [a, rest @ ..] = &b[..] { println!("{a}{rest:?}") } }
+ok | fn main() { let mut g: Box<[Box<[char]>]> = vec![vec!['.'; 3].into_boxed_slice(); 2].into_boxed_slice(); g[1][2] = '#'; for r in g.iter() { println!("{}", r.iter().collect::<String>()) } }
+ok | fn main() { let b: Box<[i32; 3]> = Box::new([1, 2, 3]); let c: Box<[i32; 3]> = b.clone(); println!("{}", c.len() + b.iter().count()); let d: Box<[i32]> = b; println!("{}", d == Box::new([1, 2, 3]) as Box<[i32]>); }
+type-mismatch | fn main() { let b: Box<[i32]> = Box::new([1, 2, 3]); let c: Box<[i32; 3]> = b; println!("{c:?}"); }
+type-mismatch | fn main() { let b: Box<[u8]> = Box::new([1, 2, 3]); let c: Box<[i32]> = b; println!("{c:?}"); }
+type-mismatch | fn main() { let b: Box<[i32]> = Box::new(vec![1, 2, 3]); println!("{b:?}"); }
+type-mismatch | fn main() { let b: Box<str> = Box::new("abc"); println!("{b:?}"); }
+unsized-value | fn main() { let b = Box::new([1, 2, 3][..]); println!("{b:?}"); }
+ok | struct W<T: ?Sized> { n: i32, b: Box<T> } fn main() { let w: W<[i32]> = W { n: 1, b: Box::new([4, 5]) }; println!("{} {:?}", w.n, w.b); let w: W<str> = W { n: 2, b: "x".into() }; println!("{} {:?}", w.n, w.b); }
+ok | use std::fmt::Debug; fn p<T: Debug + ?Sized>(x: Box<T>) { println!("{:?}", x) } fn main() { p::<[i32]>(Box::new([1, 2])); p::<str>("a".into()); p(Box::new(4)); p::<dyn Debug>(Box::new(5)); let b: Box<[i32]> = vec![8].into(); p(b); }
+ok | fn main() { let f: Box<dyn Fn(Box<[i32]>) -> Box<str>> = Box::new(|b| format!("{b:?}").into()); println!("{}", f(Box::new([1, 2]))); let l = |b: Box<[i32]>| b.len(); println!("{}", l(Box::new([1]))); }
+ok | fn main() { let b: Box<str> = "a b c".into(); let v: Vec<&str> = b.split(' ').collect(); println!("{v:?} {}", b.replace(' ', "")); let c: Box<[&str]> = b.split(' ').collect(); println!("{c:?}"); let p = b.parse::<i32>().is_err(); println!("{p}"); }
+ok | fn main() { let b: Box<str> = "abc".into(); let y: Box<[u8]> = b.into_boxed_bytes(); println!("{y:?}"); let s: Box<str> = 'c'.to_string().into_boxed_str(); println!("{s:>4}|{s:<3}|"); let s: Box<str> = String::new().into(); println!("{}", s.is_empty()); }
+ok | use std::cell::RefCell; struct D<'a>(&'a RefCell<Vec<i32>>, i32); impl Drop for D<'_> { fn drop(&mut self) { self.0.borrow_mut().push(self.1) } } fn main() { let l = RefCell::new(vec![]); { let b: Box<[D]> = (0..4).map(|i| D(&l, i)).collect(); let mut b = b; b[2] = D(&l, 9); println!("{:?}", l.borrow()); } println!("{:?}", l.borrow()); }
+move-out-of-array | fn main() { let mut b: Box<[String]> = vec!["a".to_string(), "b".into()].into(); b[0].push('x'); let s = std::mem::take(&mut b[1]); println!("{b:?} {s}"); let t = b[0]; }
+ok | fn main() { let b: Box<[String]> = vec!["a".to_string(), "b".into()].into(); let v: Vec<String> = b.into_iter().rev().collect(); println!("{v:?}"); let n: Vec<usize> = v.iter().map(|s| s.len()).collect(); println!("{n:?}"); }
+ok | fn f(x: &mut [i32]) { x[0] = 4 } fn g(x: &[i32]) -> i32 { x[0] } fn main() { let mut b: Box<[i32]> = Box::new([1, 2]); f(&mut b); println!("{}", g(&b)); f(&mut *b); f(b.as_mut()); println!("{}", g(b.as_ref())); }
+ok | fn main() { let b: Box<[i32]> = [1, 2, 3].into_iter().filter(|x| x % 2 == 1).collect(); let c: Box<[i32]> = b.iter().map(|x| x * 2).collect(); println!("{b:?} {c:?} {}", b < c); let r: Result<Box<[i32]>, String> = vec![Ok(1), Err("e".to_string())].into_iter().collect(); println!("{r:?}"); }
+// Unsupported &mut str from Box<str>::as_mut and Option<Box<str>>::as_deref_mut (zb09).
+rust unsupported | fn main() { let mut b: Box<str> = Box::from("hello"); let r = b.as_mut(); println!("{}", r.len()); }
+rust unsupported | fn main() { let mut o: Option<Box<str>> = Some(Box::from("world")); println!("{}", o.as_deref_mut().unwrap().len()); }

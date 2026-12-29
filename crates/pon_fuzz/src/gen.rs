@@ -689,7 +689,7 @@ impl Gen<'_> {
                 let y = match self.r.below(20) {
                     0..9 => num(self.r.below(ty.bits() as usize) as u128, by),
                     9..18 => bin(Op::And, self.expr(by, d1), num(ty.bits() as u128 - 1, by)),
-                    18 => num(ty.bits() as u128 - 1 + self.r.below(3) as u128, by),
+                    18 => num((ty.bits() as u128 - 1 + self.r.below(3) as u128).min(by.max_u128()), by),
                     _ => self.expr(by, d1),
                 };
                 bin(op, x, y)

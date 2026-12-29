@@ -156,6 +156,9 @@ impl Bench<'_> {
         let mut c = Command::new("clang");
         // Without this clang joins `a * b + c` into one rounding, and prints other digits.
         c.arg(level).arg("-ffp-contract=off").arg(src).arg("-o").arg(bin);
+        if cfg!(target_os = "linux") {
+            c.arg("-lm");
+        }
         c
     }
     fn pon_build(&self, src: &Path, bin: &Path) -> Command {
@@ -397,6 +400,9 @@ impl Bench<'_> {
 fn machine(t: &Tools) -> (f64, Option<f64>) {
     let mut l = [0.0; 3];
     unsafe { getloadavg(l.as_mut_ptr(), 3) };
+    if !cfg!(target_os = "macos") {
+        return (l[0], None);
+    }
     let o = t.exec(Command::new("top").args(["-l", "2", "-n", "0", "-s", "1"]), 20);
     let text = o.out_text();
     let idle = text.lines().rfind(|l| l.starts_with("CPU usage")).and_then(|l| l.split(", ").last()?.split('%').next()?.trim().parse().ok());

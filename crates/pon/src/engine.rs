@@ -27,9 +27,15 @@ pub trait Stages: Sync {
     fn compile_provided(&self, f: &IrFn) -> Arc<CompiledFn> { Arc::new(self.compile(f)) }
     /// For a closure, the function that it stands in, with which it is lowered.
     fn closure_in(&self, sym: SymId, sigs: &Self::Sigs) -> Option<SymId> { let _ = (sym, sigs); None }
+    /// The item that a copy of a generic function, or a closure, was written in.
+    fn origin(&self, sym: SymId, sigs: &Self::Sigs) -> Option<SymId> { let _ = (sym, sigs); None }
+    /// The item that a provided function counts lines from, and how many lines above it starts.
+    fn origin_line(&self, sym: SymId, sigs: &Self::Sigs) -> Option<(SymId, u32)> { self.origin(sym, sigs).map(|s| (s, 0)) }
     /// Why a function of a program without errors could not be provided, and which one of the program is at fault.
     /// If a function could not be made and that is a fault of the compiler: which.
     fn lost(&self, sigs: &Self::Sigs) -> Option<String> { let _ = sigs; None }
+    /// What to say of an item that failed though nothing was reported.
+    fn left(&self, sym: SymId, sigs: &Self::Sigs) -> Option<Diag> { let _ = (sym, sigs); None }
     fn unmade<'s>(&self, sym: SymId, sigs: &'s Self::Sigs) -> (Option<&'s str>, Diag) { let _ = (sym, sigs); (None, Diag { code: "", message: String::new(), start: 0, end: 0, fix: None }) }
     /// What other items can change meaning when `item` is added, removed, or changes signature.
     /// Returns `true` when every item and provided function must be checked again.
@@ -64,7 +70,11 @@ impl Real {
 }
 impl Stages for Real {
     type Sigs = pon_front::Sigs;
-    fn new_sigs(&self) -> Self::Sigs { crate::install_pre(); pon_front::Sigs::new() }
+    fn new_sigs(&self) -> Self::Sigs {
+        crate::install_pre();
+        pon_front::set_target(self.platform);
+        pon_front::Sigs::new()
+    }
     fn intern(&self, sigs: &mut Self::Sigs, name: &str) -> SymId { sigs.intern(name) }
     fn set(&self, sigs: &mut Self::Sigs, sym: SymId, sig: Option<Sig>) { sigs.set(sym, sig) }
     fn origins(&self, sigs: &mut Self::Sigs, map: Option<&pon_front::macros::Map>, items: &[Item]) { sigs.set_origins(map, items) }
@@ -77,9 +87,10 @@ impl Stages for Real {
     fn compile(&self, f: &IrFn) -> CompiledFn { pon_codegen::compile_fn_for(f, self.platform) }
     fn is_provided(&self, sym: SymId, sigs: &Self::Sigs) -> bool { pon_front::is_provided(sym, sigs) }
     fn provide(&self, sym: SymId, sigs: &Self::Sigs) -> Option<Provided> {
+        let make = || pon_front::provide(sym, sigs).map(|low| Provided { ir: Arc::new(low.ir), callees: low.callees, uses: low.uses });
+        if self.platform != Platform::host() { return make(); }
         // The library is the same for every program, so this and its code are made once per process.
         static LIBRARY: [OnceLock<Option<Provided>>; pon_front::LIBRARY as usize] = [const { OnceLock::new() }; pon_front::LIBRARY as usize];
-        let make = || pon_front::provide(sym, sigs).map(|low| Provided { ir: Arc::new(low.ir), callees: low.callees, uses: low.uses });
         match LIBRARY.get(sym.0 as usize) { Some(slot) => slot.get_or_init(make).clone(), None => make() }
     }
     fn compile_provided(&self, f: &IrFn) -> Arc<CompiledFn> {
@@ -90,11 +101,14 @@ impl Stages for Real {
     }
     fn closure_in(&self, sym: SymId, sigs: &Self::Sigs) -> Option<SymId> { pon_front::closure_in(sym, sigs) }
     fn lost(&self, sigs: &Self::Sigs) -> Option<String> { sigs.lost() }
+    fn left(&self, sym: SymId, sigs: &Self::Sigs) -> Option<Diag> { sigs.left(sym) }
     fn unmade<'s>(&self, sym: SymId, sigs: &'s Self::Sigs) -> (Option<&'s str>, Diag) { pon_front::unmade(sym, sigs) }
     fn affects<'a>(&self, sigs: &'a Self::Sigs, item: &'a Item, words: &mut Vec<Word<'a>>, syms: &mut Vec<SymId>) -> bool {
         sigs.affects(item, words, syms)
     }
     fn label(&self, sym: SymId, sigs: &Self::Sigs) -> String { pon_front::label(sym, sigs) }
+    fn origin(&self, sym: SymId, sigs: &Self::Sigs) -> Option<SymId> { pon_front::origin(sym, sigs) }
+    fn origin_line(&self, sym: SymId, sigs: &Self::Sigs) -> Option<(SymId, u32)> { pon_front::origin_line(sym, sigs) }
     fn optimize<'a>(&self, f: &'a IrFn, body: &dyn Fn(SymId) -> Option<&'a IrFn>, uses: &dyn Fn(SymId) -> Use) -> (CompiledFn, Vec<SymId>) {
         let o = pon_opt::optimize_in_program_for(f, body, uses, pon_opt::Options { overflow_checks: false, ..Default::default() }, self.platform);
         (pon_emit::emit_for(&o.func, self.platform), o.consulted)
@@ -104,6 +118,8 @@ impl Stages for Real {
 /// Less source than this is compiled on the calling thread, because starting
 /// threads would take longer than the work.
 const PARALLEL_BYTES: usize = 32 * 1024;
+/// Only when a program needs so many functions that are not its own does anyone ask whether they come to an end.
+const MANY_MADE: usize = 1 << 14;
 /// About as much source as this makes for the work of a provided function.
 const PROVIDED_BYTES: usize = 300;
 /// So many instructions of functions to optimize are worth one more thread.
@@ -189,6 +205,7 @@ fn called(code: &CompiledFn) -> impl Iterator<Item = SymId> {
 /// Those of which only the line is needed, for panics in what was inlined.
 fn located(code: &CompiledFn) -> impl Iterator<Item = SymId> {
     code.relocs.iter().filter_map(|r| if let pon_ir::Target::FnLineOf(s) = r.target { Some(s) } else { None })
+        .chain(code.callers.iter().map(|c| c.func))
 }
 
 pub struct Engine<S: Stages> {
@@ -229,6 +246,14 @@ fn contains_word(text: &str, word: &str) -> bool {
         from = i + 1;
     }
     false
+}
+
+impl Engine<Real> {
+    pub fn one_shot_check(stages: Real) -> Self {
+        let mut engine = Self::new(stages);
+        engine.sigs.omit_call_sites();
+        engine
+    }
 }
 
 impl<S: Stages> Engine<S> {
@@ -303,7 +328,14 @@ impl<S: Stages> Engine<S> {
         };
         let changed_old: Vec<usize> = (0..old_items.len()).filter(|&o| was_changed[o]).collect();
         let mut extra_syms: Vec<SymId> = vec![];
-        let mut redo_all = pon_front::reaches_impls(&old_items, &changed_old);
+        let by_name: HashMap<&str, &Item> = if same_order || old_items.is_empty() { HashMap::new() } else { old_items.iter().map(|i| (&*i.name, i)).collect() };
+        let changed_new: Vec<usize> = if old_items.is_empty() { vec![] } else if same_order { changed_old.clone() } else {
+            (0..items.len()).filter(|&i| by_name.get(&*items[i].name).is_none_or(|o| differs(o, &items[i]))).collect()
+        };
+        let renamed = if old_items.is_empty() { Some(vec![]) } else { pon_front::renamed((&old_items, &changed_old), (&items, &changed_new)) };
+        let mut redo_all = renamed.is_none();
+        let renamed = renamed.unwrap_or_default();
+        redo_all |= pon_front::reaches_impls(&old_items, &changed_old, &renamed);
         let mut old_words: Vec<Word> = vec![];
         for &o in &changed_old { redo_all |= self.stages.affects(&self.sigs, &old_items[o], &mut old_words, &mut extra_syms); }
         let old_words: Vec<(String, Option<(SymId, String)>)> = old_words.into_iter().map(|(w, of)| (w.into(), of.map(|(s, n)| (s, n.into())))).collect();
@@ -311,7 +343,6 @@ impl<S: Stages> Engine<S> {
         // Update signatures, noting every name that was added, removed or changed.
         self.stages.origins(&mut self.sigs, self.expansion.as_ref().map(|(_, m)| m), &items);
         let mut changed_sigs: HashSet<SymId, Fast> = HashSet::default();
-        let mut changed_new: Vec<usize> = vec![];
         let mut redo = vec![];
         let (mut fns, old_extras) = if old_items.is_empty() {
             // Fresh build: every item is new, so skip name matching and change tracking.
@@ -339,7 +370,6 @@ impl<S: Stages> Engine<S> {
                     self.stages.set(&mut self.sigs, state.sym, Some(item.sig.clone()));
                     self.stages.set_marks(&mut self.sigs, state.sym, item);
                     changed_sigs.insert(state.sym);
-                    changed_new.push(i);
                 }
                 if !state.done || marks(old) != marks(item) || old.col != item.col || old_src[old.start as usize..old.end as usize] != src[item.start as usize..item.end as usize] {
                     redo.push(i);
@@ -361,7 +391,6 @@ impl<S: Stages> Engine<S> {
                             self.stages.set(&mut self.sigs, state.sym, Some(item.sig.clone()));
                             self.stages.set_marks(&mut self.sigs, state.sym, item);
                             changed_sigs.insert(state.sym);
-                            changed_new.push(i);
                         }
                         if !state.done || marks(old) != marks(item) || old.col != item.col || (o != i && matches!(item.sig, Sig::Impl(_))) || old_src[old.start as usize..old.end as usize] != *text { redo.push(i); }
                         fns.push(state);
@@ -372,7 +401,6 @@ impl<S: Stages> Engine<S> {
                         self.stages.set_marks(&mut self.sigs, sym, item);
                         self.stages.set_order(&mut self.sigs, sym, i as u32);
                         changed_sigs.insert(sym);
-                        changed_new.push(i);
                         redo.push(i);
                         fns.push(FnState {
                             sym, done: false, code: None, ir: None, version: 0, optimized: None, callees: vec![], uses: vec![], diags: vec![],
@@ -388,15 +416,16 @@ impl<S: Stages> Engine<S> {
             (fns, old_extras)
         };
         let mut words: Vec<Word> = old_words.iter().map(|(w, of)| (&**w, of.as_ref().map(|(s, n)| (*s, &**n)))).collect();
-        redo_all |= pon_front::reaches_impls(&items, &changed_new);
+        redo_all |= pon_front::reaches_impls(&items, &changed_new, &renamed);
         for &i in &changed_new { redo_all |= self.stages.affects(&self.sigs, &items[i], &mut words, &mut extra_syms); }
         changed_sigs.extend(extra_syms);
+        words.extend(renamed.iter().map(|w| (&**w, None)));
         words.sort_unstable();
         words.dedup();
         if redo_all {
             redo = (0..fns.len()).collect();
         } else {
-            let mut look = !changed_sigs.is_empty() || !words.is_empty();
+            let (mut look, mut hidden) = (!changed_sigs.is_empty() || !words.is_empty(), !renamed.is_empty());
             loop {
                 // What a result hides may be another type now, without a change of the declaration.
                 for &i in &redo { if items[i].hides() { look |= changed_sigs.insert(fns[i].sym) } }
@@ -412,6 +441,11 @@ impl<S: Stages> Engine<S> {
                 };
                 redo = (0..fns.len()).filter(|&i| listed.next_if_eq(&i).is_some() || stale(i)).collect();
                 words.clear();
+                // Where a name means something else, so does a declaration with it, though that is the same text.
+                if !std::mem::take(&mut hidden) { continue }
+                for &i in &redo {
+                    if pon_front::shows(&items[i], &src[items[i].start as usize..items[i].end as usize], &renamed) { look |= changed_sigs.insert(fns[i].sym) }
+                }
             }
         }
 
@@ -498,7 +532,11 @@ impl<S: Stages> Engine<S> {
         let is_new = |f: SymId| redone.contains(&f) || self.stages.is_provided(f, &self.sigs) && !old.contains_key(&f);
         let around_new: Vec<SymId> = old.keys().copied().filter(|&s| self.stages.closure_in(s, &self.sigs).is_some_and(is_new)).collect();
         again.extend(around_new.iter().filter_map(|s| old.remove_entry(s)));
-        let mut from = 0;
+        let (mut from, mut enough) = (0, MANY_MADE);
+        let blank = |sym: SymId, version: u64| FnState {
+            sym, done: false, code: None, ir: None, version, optimized: None, callees: vec![], uses: vec![], diags: vec![],
+            affected: 0, passed: 0,
+        };
         while from < fns.len() {
             let mut wanted = vec![];
             for f in &fns[from..] {
@@ -510,6 +548,15 @@ impl<S: Stages> Engine<S> {
                 }
             }
             from = fns.len();
+            if from + wanted.len() > enough {
+                enough *= 2;
+                if let Some(sym) = self.endless(wanted.iter().map(|w| w.0)) {
+                    fns.push(blank(sym, self.generation));
+                    fns.extend(wanted.iter().filter(|w| w.0 != sym).map(|w| blank(w.0, self.generation)));
+                    self.index.extend(fns.iter().enumerate().skip(from).map(|(i, f)| (f.sym, i as u32)));
+                    return;
+                }
+            }
             let made = fan_out(wanted.len(), wanted.len() >= 256, |i| {
                 if wanted[i].1.is_some() { return None }
                 let p = self.stages.provide(wanted[i].0, &self.sigs)?;
@@ -527,15 +574,26 @@ impl<S: Stages> Engine<S> {
                 });
                 fns.push(old.unwrap_or_else(|| {
                     self.pending.push(sym);
-                    let mut f = FnState {
-                        sym, done: false, code: None, ir: None, version: self.generation, optimized: None, callees: vec![], uses: vec![], diags: vec![],
-                        affected: 0, passed: 0,
-                    };
+                    let mut f = blank(sym, self.generation);
                     if let Some((code, p)) = new { (f.done, f.code, f.ir, f.callees, f.uses) = (true, code, Some(p.ir), p.callees, p.uses) }
                     f
                 }));
             }
         }
+    }
+
+    /// Functions that need each other for ever larger types come to an end where the types are too large. If each needs
+    /// several, there are too many before that, all of them shallow. So go to the bottom from a few, one after the other.
+    /// Gives one that cannot be made.
+    fn endless(&self, wanted: impl Iterator<Item = SymId>) -> Option<SymId> {
+        let (mut left, mut seen): (Vec<SymId>, HashSet<SymId, Fast>) = (wanted.collect(), HashSet::default());
+        while let Some(sym) = left.pop() {
+            if seen.len() == MANY_MADE / 4 { break }
+            if !seen.insert(sym) { continue }
+            let Some(p) = self.stages.provide(sym, &self.sigs) else { return Some(sym) };
+            left.extend(p.callees.into_iter().filter(|c| self.stages.is_provided(*c, &self.sigs) && !self.index.contains_key(c)));
+        }
+        None
     }
 
     /// How each function is called in what `main` can reach, or None where it cannot get. Recursion comes from
@@ -727,6 +785,10 @@ impl<S: Stages> Engine<S> {
         }
         if self.items.iter().any(|i| i.within.is_some() || i.testing) { self.not_for_all(&mut out); }
         // An item without errors of its own can fail because of another's.
+        if out.is_empty() && let Some((item, mut d)) = self.items.iter().zip(&self.fns).filter(|(_, f)| !f.done).find_map(|(i, f)| Some((i, self.stages.left(f.sym, &self.sigs)?))) {
+            (d.start, d.end) = (item.start + d.start, if d.end == 0 { item.end } else { item.start + d.end });
+            return vec![d];
+        }
         if out.is_empty() && let Some((item, _)) = self.items.iter().zip(&self.fns).find(|(_, f)| !f.done) { return internal(&format!("`{}` failed without an error{}", item.name, self.stages.lost(&self.sigs).map_or(String::new(), |w| format!(": {w}")))); }
         if out.is_empty() && let Some(f) = self.fns[self.items.len()..].iter().find(|f| !f.done) {
             if let Some(why) = self.stages.lost(&self.sigs) { return internal(&why) }
@@ -807,6 +869,16 @@ impl<S: Stages> Engine<S> {
         }
     }
 
+    /// The line where function `i` begins, from which its panics count. One of the library has no place in the file.
+    fn line(&self, i: usize) -> u32 {
+        let (item, above) = if i < self.items.len() { (Some(i), 0) } else {
+            self.stages.origin_line(self.fns[i].sym, &self.sigs)
+                .and_then(|(s, above)| self.index.get(&s).map(|&i| (Some(i as usize), above)))
+                .unwrap_or((None, 0))
+        };
+        item.and_then(|i| self.items.get(i)).map_or(1, |it| it.line.saturating_sub(above))
+    }
+
     /// The compiled program as it is now, unaffected by later updates.
     /// Call only when there are no errors. For `release`, call `optimize` first;
     /// functions that `main` cannot reach then still have their quick code.
@@ -815,9 +887,7 @@ impl<S: Stages> Engine<S> {
             Some(o) if release => o.code.clone(),
             _ => f.code.clone().unwrap_or_default(),
         };
-        // A panic in a provided function has no place in the file.
-        let lines = self.items.iter().map(|i| i.line).chain(std::iter::repeat(1));
-        let funcs = self.fns.iter().zip(lines).map(|(f, line)| (f.sym, line, code(f))).collect();
+        let funcs = self.fns.iter().enumerate().map(|(i, f)| (f.sym, self.line(i), code(f))).collect();
         let (mut ends, mut calls) = (Vec::with_capacity(self.fns.len()), vec![]);
         for f in &self.fns {
             calls.extend(f.callees.iter().filter_map(|c| self.index.get(c).copied()));
@@ -833,7 +903,7 @@ impl<S: Stages> Engine<S> {
         &self, main: SymId, release: bool, file_name: &str, runtime: &[(Runtime, CompiledFn)],
         f: impl FnOnce(&Program, &[u32]) -> R,
     ) -> R {
-        static EMPTY: CompiledFn = CompiledFn { code: Code::Arm64(vec![]), relocs: vec![], strs: vec![], tables: vec![] };
+        static EMPTY: CompiledFn = CompiledFn { callers: vec![], unwind: vec![], code: Code::Arm64(vec![]), relocs: vec![], strs: vec![], tables: vec![] };
         static NEVER_ARM64: LazyLock<CompiledFn> = LazyLock::new(|| CompiledFn { code: Code::Arm64(vec![0xd4200000]), ..CompiledFn::default() }); // brk
         static NEVER_X64: LazyLock<CompiledFn> = LazyLock::new(|| CompiledFn { code: Code::X64(vec![0x0f, 0x0b]), ..CompiledFn::default() }); // ud2
         let never: &CompiledFn = if runtime.first().is_some_and(|(_, c)| c.code.arch() == pon_ir::Arch::X64) { &NEVER_X64 } else { &NEVER_ARM64 };
@@ -863,8 +933,7 @@ impl<S: Stages> Engine<S> {
                 Some(o) if release => &o.code,
                 _ => st.code.as_deref().unwrap_or(&EMPTY),
             };
-            let line = self.items.get(i).map_or(1, |it| it.line);
-            funcs.push(ProgramFn { sym: st.sym, line, code });
+            funcs.push(ProgramFn { sym: st.sym, line: self.line(i), code });
             sym_nums.push(i as u32);
         }
         let prog = Program { file_name, funcs, runtime, main };
