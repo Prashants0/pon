@@ -279,7 +279,7 @@ fn sys_status(status: i32) -> IoResult<()> {
     if status < 0 { Err(IoError::last_os_error()) } else { Ok(()) }
 }
 // Linux `struct stat` (128 bytes on AArch64, 144 bytes on x86-64):
-//   st_mode (u32) at SYS_STAT_MODE_OFF (16 on AArch64, 24 on x86-64),
+//   st_mode (u32) at sys_stat_mode_off() (16 on AArch64, 24 on x86-64),
 //   st_size (i64) at 48, st_mtim { tv_sec, tv_nsec } at 88/96 on both.
 // Use `syscall(SYS_newfstatat / SYS_fstat)` so binaries do not require glibc >= 2.33
 // `stat`/`lstat`/`fstat` symbols.
@@ -290,11 +290,11 @@ fn sys_stat(name: Option<&Path>, fd: i32, follow: bool) -> IoResult<Metadata> {
         let c = sys_path(path)?;
         let p = address(&c[..]);
         let flags = if follow { 0usize } else { 256usize }; // AT_SYMLINK_NOFOLLOW = 0x100
-        sys_status(c_syscall(SYS_NEWFSTATAT, (-100i64) as usize, p, at, flags) as i32)?;
+        sys_status(c_syscall(sys_nr_newfstatat(), (-100i64) as usize, p, at, flags) as i32)?;
     } else {
-        sys_status(c_syscall(SYS_FSTAT, fd as usize, at, 0, 0) as i32)?;
+        sys_status(c_syscall(sys_nr_fstat(), fd as usize, at, 0, 0) as i32)?;
     }
-    let mode = load_i32(at + SYS_STAT_MODE_OFF);
+    let mode = load_i32(at + sys_stat_mode_off());
     // S_IFMT, S_IFDIR, S_IFREG and S_IFLNK.
     let tag = mode & 61440;
     let kind = FileType { directory: tag == 16384, regular: tag == 32768, link: tag == 40960 };
@@ -720,7 +720,7 @@ fn sys_remove_tree(parent: i32, path: &Path) -> IoResult<()> {
     let p = address(&c[..]);
     let mut fd = -1;
     loop {
-        fd = c_openat(parent, p, SYS_O_DIR_NOFOLLOW);
+        fd = c_openat(parent, p, sys_o_dir_nofollow());
         if fd >= 0 { break; }
         let code = sys_errno();
         if code == 4 { continue; }

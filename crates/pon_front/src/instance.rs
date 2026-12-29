@@ -296,8 +296,8 @@ fn std() -> &'static Std {
         }
     }
 }
-const LINUX_ARCH_ARM64: &str = "const SYS_STAT_MODE_OFF: usize = 16;\nconst SYS_O_DIR_NOFOLLOW: i32 = 0x8c000;\nconst SYS_NEWFSTATAT: i64 = 79;\nconst SYS_FSTAT: i64 = 80;\n";
-const LINUX_ARCH_X64: &str = "const SYS_STAT_MODE_OFF: usize = 24;\nconst SYS_O_DIR_NOFOLLOW: i32 = 0xb0000;\nconst SYS_NEWFSTATAT: i64 = 262;\nconst SYS_FSTAT: i64 = 5;\n";
+const LINUX_ARCH_ARM64: &str = "fn sys_stat_mode_off() -> usize { 16 }\nfn sys_o_dir_nofollow() -> i32 { 0x8c000 }\nfn sys_nr_newfstatat() -> i64 { 79 }\nfn sys_nr_fstat() -> i64 { 80 }\n";
+const LINUX_ARCH_X64: &str = "fn sys_stat_mode_off() -> usize { 24 }\nfn sys_o_dir_nofollow() -> i32 { 0xb0000 }\nfn sys_nr_newfstatat() -> i64 { 262 }\nfn sys_nr_fstat() -> i64 { 5 }\n";
 const STD_FILES_DARWIN: &[(&str, &str)] = &[
     ("crates/pon_front/src/std.pon", include_str!("std.pon")),
     ("crates/pon_front/src/collections.pon", include_str!("collections.pon")),
@@ -361,7 +361,7 @@ pub(crate) const STD_TEXT: &str = concat!(
     include_str!("collections.pon"),
     include_str!("process.pon"),
     include_str!("sys_linux.pon"),
-    "const SYS_STAT_MODE_OFF: usize = 16;\nconst SYS_O_DIR_NOFOLLOW: i32 = 0x8c000;\nconst SYS_NEWFSTATAT: i64 = 79;\nconst SYS_FSTAT: i64 = 80;\n",
+    "fn sys_stat_mode_off() -> usize { 16 }\nfn sys_o_dir_nofollow() -> i32 { 0x8c000 }\nfn sys_nr_newfstatat() -> i64 { 79 }\nfn sys_nr_fstat() -> i64 { 80 }\n",
     include_str!("fs.pon"),
     include_str!("time.pon"),
     include_str!("io.pon"),
@@ -375,7 +375,7 @@ pub(crate) const STD_TEXT: &str = concat!(
     include_str!("collections.pon"),
     include_str!("process.pon"),
     include_str!("sys_linux.pon"),
-    "const SYS_STAT_MODE_OFF: usize = 24;\nconst SYS_O_DIR_NOFOLLOW: i32 = 0xb0000;\nconst SYS_NEWFSTATAT: i64 = 262;\nconst SYS_FSTAT: i64 = 5;\n",
+    "fn sys_stat_mode_off() -> usize { 24 }\nfn sys_o_dir_nofollow() -> i32 { 0xb0000 }\nfn sys_nr_newfstatat() -> i64 { 262 }\nfn sys_nr_fstat() -> i64 { 5 }\n",
     include_str!("fs.pon"),
     include_str!("time.pon"),
     include_str!("io.pon"),
@@ -991,6 +991,8 @@ mod tests {
             assert!(st.sigs.lookup("sys_spawn").is_some());
             assert!(st.sigs.lookup("current_exe").is_some());
             assert!(st.sigs.lookup("temp_dir").is_some());
+            assert!(st.sigs.lookup("sys_stat_mode_off").is_some());
+            assert!(st.sigs.lookup("sys_nr_newfstatat").is_some());
         }
     }
 
