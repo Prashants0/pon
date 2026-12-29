@@ -75,7 +75,7 @@ fn slots_leave(ir: &IrFn) -> bool {
             Inst::Bin { op: BinOp::Add | BinOp::Sub, a, b, .. } => of[i] = of_(a) || of_(b),
             Inst::Set(_, a) | Inst::Store { a, .. } | Inst::Not { a, .. } | Inst::Cast { a, .. } | Inst::Bit { a, .. } => leave |= of_(a),
             Inst::Bin { a, b, .. } | Inst::Cmp { a, b, .. } | Inst::Rotate { a, b, .. } | Inst::MulHi { a, b, .. } => leave |= of_(a) || of_(b),
-            Inst::Call { args, .. } | Inst::CallAt { args, .. } | Inst::CallC { args, .. } => leave |= args.iter().any(of_),
+            Inst::Call { args, .. } | Inst::CallAt { args, .. } | Inst::Atomic { args, .. } | Inst::CallC { args, .. } => leave |= args.iter().any(of_),
             _ => {}
         }
     }
@@ -523,12 +523,18 @@ impl<'a> Build<'a, '_> {
                         (Op::Call { callee, args: Args { start, len: args.len() as u32 } }, *ret)
                     }
                     Inst::FnAddr(sym) => (Op::FnAddr(*sym), Ty::Usize),
+                    Inst::Atomic { op, ty, args } => {
+                        let start = self.pool.len() as u32;
+                        self.pool.extend(args.iter().map(v));
+                        (Op::Atomic { op: *op, ty: *ty, args: Args { start, len: args.len() as u32 } }, op.ret(*ty))
+                    }
                     Inst::CallC { f, args } => {
                         let start = self.pool.len() as u32;
                         self.pool.extend(args.iter().map(v));
                         (Op::CallC { f: *f, args: Args { start, len: args.len() as u32 } }, f.sig().1)
                     }
                     Inst::Float { op, ty, a } => (Op::Float { op: *op, a: v(a) }, *ty),
+                    Inst::Fma { ty, a, b, c } => (Op::Fma { a: v(a), b: v(b), c: v(c) }, *ty),
                     Inst::Bit { op, ty, a } => (Op::Bit { op: *op, a: v(a) }, match op {
                         BitOp::LeadingZeros | BitOp::TrailingZeros | BitOp::CountOnes => Ty::U32,
                         BitOp::SwapBytes | BitOp::ReverseBits => *ty,

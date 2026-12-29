@@ -85,7 +85,8 @@ pub enum K {
     Invoke,
     /// `Name { field: value, .. }`: `a` is a `Name` in `extra`, followed by `b` times
     /// the field's start, end and hash, and the value. The checker replaces the
-    /// hash by the field's number, and sets `c` to that of the variant, if it is one.
+    /// hash by the field's number, and sets `c` to that of the variant, if it is one. Before, `extra[c]` is the
+    /// first of the type arguments in `types` and `extra[c+1]` how many there are, or `c` is NONE.
     Struct,
     /// Elements `extra[a..a+b]`. `op` is `VEC` for `vec![..]`.
     Array,
@@ -155,7 +156,7 @@ pub enum K {
     AssertCmp,
     /// `c` message.
     Panic,
-    /// `std::process::exit(a)`. Only the checker makes these.
+    /// `std::process::exit(a)` or `abort()` with a = NONE. Only the checker makes these.
     Exit,
     /// An operation on memory, for the library only: `op` is an index into
     /// `library::RAW`, and `extra[b..b+c]` are the arguments.
@@ -217,8 +218,17 @@ pub mod special {
     pub const DROPPED: u8 = 216;
     /// Free what is in a `Box`, but not its memory.
     pub const EMPTIED: u8 = 217;
-    /// Fixed array width for flattened iterators, or usize::MAX for a variable width.
+    /// Fixed array width for flattened iterators, usize::MAX - 1 for an `Option` or `Result`, or usize::MAX for a variable width.
     pub const ARRAY_LENGTH: u8 = 219;
+    /// `Types::iterator_kind`.
+    pub const KIND_OF: u8 = 220;
+    pub const ATOMIC: u8 = 221;
+    pub const ATOMICS: &[(&[u8], pon_ir::AtomicOp)] = {
+        use pon_ir::AtomicOp::*;
+        &[(b"load", Load), (b"store", Store), (b"cas", CompareExchange), (b"swap", Swap),
+          (b"add", Add), (b"sub", Sub), (b"and", And), (b"or", Or), (b"xor", Xor),
+          (b"nand", Nand), (b"min", Min), (b"max", Max), (b"fence", Fence), (b"compiler_fence", CompilerFence)]
+    };
 }
 pub mod range { pub const OPEN: u8 = 0; pub const CLOSED: u8 = 1; pub const OTHER: u8 = 2; }
 /// What it means for a Print: where the text goes.
@@ -236,6 +246,11 @@ pub const BLOCK: u8 = 2;
 pub const VEC: u8 = 1;
 /// For Struct: the other fields come from the value that follows those given.
 pub const REST: u8 = 1;
+/// What an expression takes a part of, or follows a reference from.
+pub fn whole_of(p: &Parser, mut id: u32) -> u32 {
+    while let K::Field | K::Index | K::Part | K::Deref = p.nodes[id as usize].kind { id = p.nodes[id as usize].a }
+    id
+}
 /// Flags of the variables of a For, beyond those of the node: the first is `_`, or
 /// `mut`; the second has a `&` before it.
 pub const FIRST_WILD: u32 = 1;
@@ -774,10 +789,51 @@ impl<'a> Parser<'a> {
         self.nest += 1;
         // A generated grouping delimiter and its operand each take a frame.
         if self.nest > MAX_NEST && (self.origins.is_none() || self.nest > MAX_NEST + 6) { return self.too_deep(self.lx.start) }
-        let lhs = self.prefix();
-        let e = self.climb(lhs, min);
+        let e = if self.lx.tok == T::Underscore && min <= 1 {
+            self.discard()
+        } else {
+            let lhs = self.prefix();
+            self.climb(lhs, min)
+        };
         self.nest -= 1;
         e
+    }
+
+    /// Wildcard assignment evaluates to unit. Its right hand side has its
+    /// own temporary scope and, unlike a let binding, extends no lifetimes.
+    #[cold]
+    fn discard(&mut self) -> u32 {
+        let start = self.lx.start;
+        let mut next = self.lx.clone();
+        next.next();
+        if next.tok != T::Eq { return self.primary() }
+        self.lx.next();
+        self.lx.next();
+        let init = self.expr(1);
+        let end = self.nodes[init as usize].end;
+        let a = self.extra.len() as u32;
+        self.extra.extend([start, start + 1, 0, 0]);
+        let stmt = self.mk(K::Let, NO_TY, start, end, [a, init, NONE], self.up(WILD | SEMI, &[init]));
+        self.extra.push(stmt);
+        self.mk(K::Block, 0, start, end, [a + 4, 1, NONE], self.up(0, &[stmt]))
+    }
+
+    /// Does a path-qualified type after `as` end in `Box`, `Rc`, or `Weak`?
+    #[cold]
+    #[inline(never)]
+    fn leads_qualified_cast(&self) -> bool {
+        let (s, mut i, mut last) = (self.lx.src, self.lx.start as usize, &b""[..]);
+        loop {
+            while i < s.len() && s[i].is_ascii_whitespace() { i += 1 }
+            if s.get(i..i + 2) == Some(b"::") { i += 2; continue }
+            let start = i;
+            while i < s.len() && crate::lex::is_ident(s[i]) { i += 1 }
+            if i == start { break }
+            last = &s[start..i];
+            while i < s.len() && s[i].is_ascii_whitespace() { i += 1 }
+            if s.get(i..i + 2) == Some(b"::") { i += 2 } else { break }
+        }
+        matches!(last, b"Box" | b"Rc" | b"Weak")
     }
 
     /// Extend `lhs` with binary operators, casts and assignments.
@@ -790,7 +846,10 @@ impl<'a> Parser<'a> {
                     // `as` binds tighter than every other operator here.
                     self.lx.next();
                     // After these, `<` is no comparison.
-                    let leads = self.lx.tok == T::And || self.lx.tok == T::Ident && self.src(self.lx.start, self.lx.end) == b"Box";
+                    let leads = self.lx.tok == T::And
+                        || self.lx.tok == T::Ident && (matches!(self.src(self.lx.start, self.lx.end), b"Box" | b"Rc" | b"Weak")
+                            || self.lx.src.get(self.lx.end as usize..self.lx.end as usize + 2) == Some(b"::") && self.leads_qualified_cast())
+                        || self.lx.tok == T::PathSep && self.leads_qualified_cast();
                     let mut ty = if self.lx.tok == T::Underscore { self.lx.next(); NO_TY } else { self.ty(leads) };
                     let end = self.lx.prev_end;
                     if ty == BIG_TY && !self.types.last().is_some_and(|t| t.0.is_cast()) {
@@ -1182,14 +1241,21 @@ impl<'a> Parser<'a> {
     fn args(&mut self) -> usize {
         let base = self.tmp.len();
         let cond = std::mem::replace(&mut self.in_cond, false);
+        let format = self.lx.tok == T::Comma;
         self.lx.next();
-        self.arg_list();
+        self.arg_list(format);
         self.in_cond = cond;
         base
     }
     /// The rest of it, up to and with the `)`.
-    fn arg_list(&mut self) {
+    fn arg_list(&mut self, format: bool) {
         while self.lx.tok != T::RParen && !self.fatal {
+            // A format argument can be named by a keyword, as in `loop = 0`.
+            if format && (self.lx.tok == T::Up || (T::As..=T::OtherKw).contains(&self.lx.tok)) {
+                let mut next = self.lx.clone();
+                next.next();
+                if next.tok == T::Eq { self.lx.tok = T::Ident }
+            }
             let e = self.expr(0);
             self.tmp.push(e);
             if self.lx.tok == T::Comma {
@@ -1238,7 +1304,7 @@ impl<'a> Parser<'a> {
                     self.tmp.push(e);
                     let base = self.tmp.len() - 1;
                     let cond = std::mem::replace(&mut self.in_cond, false);
-                    self.arg_list();
+                    self.arg_list(false);
                     self.in_cond = cond;
                     let mut up = leaf;
                     for i in base..self.tmp.len() { self.join(&mut up, self.tmp[i]) }
@@ -1612,7 +1678,7 @@ impl<'a> Parser<'a> {
                 self.mk(K::Call, if typed[1] > 0 { TYPED } else { 0 }, start, self.lx.prev_end, [start, a, n], up)
             }
             T::Not if first == T::Ident => self.macro_call(start, end),
-            T::LBrace if !self.in_cond && (long || first != T::SelfValue) => self.struct_literal(start, name),
+            T::LBrace if !self.in_cond && (long || first != T::SelfValue) => self.struct_literal(start, name, typed),
             T::LBrace if (long || first != T::SelfValue) && self.looks_like_fields(start) => {
                 let d = diag("syntax", start, end, "a struct literal in a condition needs parentheses around it".into());
                 self.stop(d)
@@ -1623,7 +1689,6 @@ impl<'a> Parser<'a> {
                 self.extra.extend(typed);
                 self.mk(K::Long, if typed[1] > 0 { TYPED } else { 0 }, start, end, [a, 0, 0], Up { flags: 0, depth: 0 })
             }
-            _ if first == T::SelfType => self.unexpected("`::` or `{`"),
             _ if first == T::Up => self.unexpected("`::`"),
             _ => self.mk(K::Path, 0, start, end, [start, end, hash], Up { flags: 0, depth: 0 }),
         }
@@ -1639,8 +1704,8 @@ impl<'a> Parser<'a> {
         n > 0 && rest.first() == Some(&b':') && rest.get(1) != Some(&b':')
     }
 
-    /// `Name { a: 1, b }` from its `{`.
-    fn struct_literal(&mut self, start: u32, name: [u32; NAME]) -> u32 {
+    /// `Name { a: 1, b }` from its `{`. `typed`: the type arguments before that.
+    fn struct_literal(&mut self, start: u32, name: [u32; NAME], typed: [u32; 2]) -> u32 {
         self.lx.next();
         let base = self.tmp.len();
         let mut up = Up { flags: 0, depth: 0 };
@@ -1650,8 +1715,11 @@ impl<'a> Parser<'a> {
                 self.lx.next();
                 rest = self.expr(0);
                 self.join(&mut up, rest);
-                if self.lx.tok == T::Comma { return self.unexpected("`}`, since nothing may follow what gives the other fields") }
-                if self.lx.tok != T::RBrace { return self.unexpected("`}`") }
+                if self.lx.tok != T::RBrace {
+                    // The enclosing list must never see field offsets as node ids.
+                    self.tmp.truncate(base);
+                    return self.unexpected(if self.lx.tok == T::Comma { "`}`, since nothing may follow what gives the other fields" } else { "`}`" });
+                }
                 break;
             }
             if self.lx.tok != T::Ident {
@@ -1681,11 +1749,12 @@ impl<'a> Parser<'a> {
         self.extra.extend(name);
         self.extra.extend(self.tmp.drain(base..));
         if rest != NONE { self.extra.push(rest) }
-        self.mk(K::Struct, if rest != NONE { REST } else { 0 }, start, self.lx.prev_end, [a, n, NONE], up)
+        let args = if typed[1] > 0 { self.extra.extend(typed); self.extra.len() as u32 - 2 } else { NONE };
+        self.mk(K::Struct, if rest != NONE { REST } else { 0 }, start, self.lx.prev_end, [a, n, args], up)
     }
     /// The `..value` of a struct literal, and those of its `count` fields that come from it.
     pub fn rest_of(&self, n: Node, count: u32) -> Option<(u32, Vec<u32>)> {
-        if n.op != REST { return None }
+        if n.op & REST == 0 { return None }
         let first = n.a as usize + NAME;
         let given = |k: &u32| (0..n.b as usize).any(|i| self.extra[first + i * 4 + 2] == *k);
         Some((self.extra[first + n.b as usize * 4], (0..count).filter(|k| !given(k)).collect()))
@@ -1739,7 +1808,7 @@ impl<'a> Parser<'a> {
             Macro::Print(op, newline) => self.print(start, op, newline),
             Macro::Panic(whole, before) => {
                 let (id, msg) = self.message(start, whole, before);
-                if self.fatal || id != NONE { return id }
+                if id != NONE { return id }
                 self.mk(K::Panic, 0, start, self.lx.prev_end, [0, 0, msg], Up { flags: CF, depth: 0 })
             }
             Macro::Assert => {

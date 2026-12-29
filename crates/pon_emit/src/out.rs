@@ -16,6 +16,7 @@ const X15: u32 = 15;
 /// Scratch registers for F64, d30 and d31, and for copies.
 const V30: u32 = 30;
 const V31: u32 = 31;
+const D29: Loc = FLOAT + 29;
 const D30: Loc = FLOAT + V30;
 const D31: Loc = FLOAT + V31;
 const PAGE: u64 = 16384;
@@ -37,6 +38,7 @@ struct Tail { at: u32, func: SymId, bounds: bool }
 
 #[derive(Default)]
 pub struct Out {
+    pub(super) lse: bool,
     code: Vec<u32>,
     relocs: Vec<Reloc>,
     strs: Vec<Vec<u8>>,
@@ -85,7 +87,17 @@ impl Out {
             assert!(self.far < 2, "function exceeds 128 MB of code");
             self.far += 1;
         }
-        CompiledFn { code: Code::Arm64(self.code.clone()), relocs: self.relocs.clone(), strs: std::mem::take(&mut self.strs), tables: f.tables.clone() }
+        let mut unwind = vec![];
+        if cleanup() {
+            let pop = self.here();
+            self.epilogue_at = NONE;
+            self.epilogue();
+            self.code.pop();
+            self.relocs.push(Reloc { at: self.here(), kind: RelocKind::Branch26, target: Target::Runtime(Runtime::Unwind) });
+            self.push(B);
+            unwind = Platform::host().unwind_sites(&self.code, pop);
+        }
+        CompiledFn { unwind, code: Code::Arm64(self.code.clone()), relocs: self.relocs.clone(), strs: std::mem::take(&mut self.strs), tables: f.tables.clone() }
     }
 
     fn emit(&mut self, f: &Func, cfg: &Cfg, is: &Isel, ra: &Ra, frame: Option<u32>) -> bool {
@@ -125,9 +137,9 @@ impl Out {
         // block's K::Frame, or at the start of a block.
         let calls = !ra.calls.is_empty();
         self.out_words = is.prints.iter().map(|p| p.tys.len() as u32).max().unwrap_or(0);
-        self.plan_frame(f, is, ra, calls);
+        self.plan_frame(f, is, ra, calls || cleanup());
         let home = if self.saved == 0 && self.body == 0 { None }
-            else if is.slot_used.contains(&true) { Some(0) }
+            else if cleanup() || is.slot_used.contains(&true) { Some(0) }
             else if calls { Some(frame.filter(|&s| ra.frame_ok(cfg, is, s)).unwrap_or(0)) }
             else { Some(frame_block(cfg, |b| ra.touched[b as usize]).unwrap_or(0)) };
         let framed = |b: u32| home.is_some_and(|h| cfg.dominates(h, b));
@@ -204,7 +216,7 @@ impl Out {
                     }
                     K::Call => self.call(f, is, ra, mi, i),
                     K::Print => self.print(is, ra, mi, i),
-                    K::Frame => if calls && home == Some(b) { self.prologue(); },
+                    K::Frame => if !cleanup() && calls && home == Some(b) { self.prologue(); },
                     K::Jump => {
                         self.edge(ra, b, 0);
                         self.to_edge(x.succ[0], Some((b, 0)));
@@ -754,7 +766,7 @@ impl Out {
                         None => {
                             let free = &mut free[float as usize];
                             let r = self.read(is, ra, v, i, *free);
-                            if r == *free % FLOAT { *free = if float { D30 } else { X17 }; }
+                            if r == *free % FLOAT { *free = if float { if *free == D31 { D30 } else { D29 } } else { X17 }; }
                             r
                         }
                     };
@@ -854,6 +866,13 @@ impl Out {
         }
         match c.target {
             Some(t) => self.branch_link(t),
+            None if c.more != 0 => {
+                let pon_ssa::Op::Atomic { op, ty, args } = f.node(pon_ssa::Value(c.more - 1)).op else { unreachable!() };
+                let order = |i| match f.args(args).get(i).map(|&v| f.node(v).op) {
+                    Some(pon_ssa::Op::Const(bits)) => bits, _ => 4,
+                };
+                pon_codegen::atomic::emit(&mut self.code, self.lse, op, ty, order(op.inputs()), order(op.inputs() + 1));
+            }
             None => { let mut at = 0; c.args(&is.pool, |_, r| if r < FLOAT { at = r }); self.push(BLR | at << 5) }
         }
         self.note(if c.is_light() { Ev::ClobberLight } else { Ev::Clobber });

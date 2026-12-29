@@ -479,6 +479,7 @@ impl Gen {
 #[test]
 fn random_programs_agree_with_rustc() {
     if !have_rustc() { return }
+    let mut hunt = Hunt::default();
     let var = |n: &str| std::env::var(n).ok().and_then(|s| s.parse().ok());
     let (seed, rounds) = (var("PON_FUZZ_SEED").unwrap_or(1), var("PON_FUZZ_ROUNDS").unwrap_or(2));
     let (mut both, mut neither, mut wrong, mut refused, mut ended) = (0, 0, 0, 0, 0);
@@ -488,15 +489,14 @@ fn random_programs_agree_with_rustc() {
         let dir = temp_dir("owned");
         let (mut srcs, mut ours) = (vec![], vec![]);
         for (src, theirs) in programs.iter().zip(rustc_rejects(&programs, &dir)) {
-            let body = &src[DECLS.len()..];
-            match (compile(src), theirs) {
+            let Some(ours_p) = hunt.check(src, theirs.as_deref()) else { continue };
+            match (ours_p, theirs) {
                 (Ok(p), None) => {
                     both += 1;
-                    let end = std::panic::catch_unwind(|| run_all(&p, "main", 300_000));
-                    let Ok(end) = end else { wrong += 1; eprintln!("== BROKEN\n{body}"); continue };
-                    if end.2 != End::GaveUp { ended += 1; srcs.push(src.clone()); ours.push(end) }
+                    let Some(end) = hunt.interpret(&p, 300_000) else { wrong += 1; continue };
+                    if end.1 != End::GaveUp { ended += 1; srcs.push(src.clone()); ours.push(end) }
                 }
-                (Ok(_), Some(e)) => { wrong += 1; eprintln!("== accepted, but rustc says {e}\n{body}") }
+                (Ok(_), Some(e)) => { wrong += 1; hunt.accepted(&e, src) }
                 (Err(d), Some(e)) => { neither += 1; if std::env::var("PON_FUZZ_WHY").is_ok() { eprintln!("!! {} {} // {e}", d[0].code, d[0].message) } }
                 (Err(d), None) => {
                     let d = &d[0];
@@ -505,15 +505,17 @@ fn random_programs_agree_with_rustc() {
                     if !known { wrong += 1 }
                     refused += 1;
                     eprintln!("== only here {}: {} `{}`\n", d.code, d.message, &src[d.start as usize..d.end as usize]);
-                    if !known { eprintln!("{body}") }
+                    if !known { hunt.note(&format!("refused {}", d.code), src) }
                 }
             }
         }
-        for ((src, a), b) in srcs.iter().zip(&ours).zip(rustc_run_all(&srcs, &dir)) {
-            if a.0 != b.0 || !same_end(&a.2, &b.1) { wrong += 1; eprintln!("== differs: {:?} {:?}\n   rustc: {:?} {:?}\n{}", a.0, a.2, b.0, b.1, &src[DECLS.len()..]) }
+        for ((src, a), b) in srcs.iter().zip(&ours).zip(hunt.runs(&srcs, &dir)) {
+            if b.1 == End::GaveUp { continue }
+            if a.0 != b.0 || !same_end(&a.1, &b.1) { wrong += 1; hunt.note("differs", src) }
         }
     }
     eprintln!("seed {seed}: {both} accepted by both, of which {ended} ran, {neither} by neither, {refused} only by rustc, {wrong} wrong");
+    hunt.finish(&temp_dir("reduce_owned"));
     assert_eq!(wrong, 0);
     assert!(both > 40 * rounds && neither > 40 * rounds && refused * 50 < both);
 }

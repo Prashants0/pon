@@ -1,0 +1,133 @@
+//! Compare both native generators with rustc. A weak CAS is only required to
+//! fail on a mismatch. Its success path is tested by the retrying updates.
+use std::{fs, process::Command};
+
+fn compare(name: &str, src: &str, panics: usize) {
+    let dir = std::env::temp_dir().join(format!("pon-atomic-{name}-{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("main.rs"), src).unwrap();
+    let mut expected = vec![];
+    for mode in ["rustc", "debug", "release"] {
+        let mut cmd = if mode == "rustc" {
+            let mut c = Command::new("rustc");
+            c.args(["--edition=2024", "-Awarnings", "-O"]);
+            c
+        } else {
+            let mut c = Command::new(env!("CARGO_BIN_EXE_pon"));
+            c.args(["build", "--no-daemon"]);
+            if mode == "release" { c.arg("--release"); }
+            c
+        };
+        let build = cmd.current_dir(&dir).args(["main.rs", "-o", mode]).output().unwrap();
+        assert!(build.status.success(), "{mode}: {}", String::from_utf8_lossy(&build.stderr));
+        for i in 0..panics.max(1) {
+            let out = Command::new(dir.join(mode)).arg(i.to_string()).output().unwrap();
+            let err = String::from_utf8_lossy(&out.stderr);
+            assert_eq!(out.status.success(), panics == 0, "{mode} {i}: {err}");
+            if panics > 0 { assert_eq!(out.status.code(), Some(101), "{mode} {i}"); }
+            let result = if panics == 0 { String::from_utf8(out.stdout).unwrap() }
+                else { err.lines().find(|s| s.starts_with("there is no such thing")).unwrap_or_else(|| panic!("{err}")).to_owned() };
+            if mode == "rustc" { expected.push(result) } else { assert_eq!(result, expected[i], "{mode} {i}") }
+        }
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn widths() {
+    let mut src = String::from("use std::sync::atomic::{*, Ordering::*};\n");
+    let mut main = String::from("fn main() {\n");
+    for sign in ["I", "U"] {
+        for size in ["8", "16", "32", "64", "size"] {
+            let ty = format!("{sign}{size}");
+            src.push_str(&r#"
+fn testTYPE() {
+    let v = [AtomicTYPE::new(17), AtomicTYPE::new(-3i64 as NUM), AtomicTYPE::new(42)];
+    let x = &v[1];
+    println!("{} {}", x.fetch_min(2, Relaxed), x.load(Acquire));
+    x.store(2, Relaxed);
+    println!("{} {}", x.fetch_max(-3i64 as NUM, Release), x.load(SeqCst));
+    x.store(NUM::MAX, Release);
+    println!("{} {}", x.fetch_add(1, SeqCst), x.fetch_sub(1, Acquire));
+    println!("{} {}", x.fetch_and(13, AcqRel), x.fetch_or(16, Relaxed));
+    println!("{} {}", x.fetch_xor(3, Release), x.fetch_nand(10, SeqCst));
+    println!("{}", x.swap(-1i64 as NUM, Acquire));
+    println!("{:?}", x.compare_exchange(-1i64 as NUM, 5, Release, Relaxed));
+    println!("{:?}", x.compare_exchange(5, 7, Relaxed, Acquire));
+    println!("{:?}", x.compare_exchange_weak(5, 9, AcqRel, Relaxed));
+    println!("{} {} {}", v[0].load(Relaxed), x.load(Relaxed), v[2].load(Relaxed));
+}
+"#.replace("TYPE", &ty).replace("NUM", &ty.to_lowercase()));
+            main.push_str(&format!("test{ty}();\n"));
+        }
+    }
+    compare("widths", &(src + &main + "}"), 0);
+}
+
+#[test]
+fn statics_and_updates() {
+    compare("statics", r#"
+use std::sync::atomic::{*, Ordering::*};
+static A: AtomicUsize = AtomicUsize::new(12);
+static B: AtomicUsize = AtomicUsize::new(12);
+fn inc() { A.fetch_add(3, Release); }
+fn read() -> usize { A.load(Acquire) }
+fn main() {
+    println!("{} {}", Acquire as u8, Release as u8);
+    inc();
+    fence(Acquire);
+    compiler_fence(Release);
+    println!("{} {} {:?}", read(), B.load(Relaxed), A);
+    println!("{:?}", A.try_update(AcqRel, Acquire, |v| Some(v + 1)));
+    println!("{}", A.update(SeqCst, SeqCst, |v| v + 1));
+    println!("{:?}", A.fetch_update(Relaxed, Relaxed, |_| None));
+    let mut b = AtomicBool::default();
+    *b.get_mut() = true;
+    println!("{} {}", b.fetch_nand(true, Relaxed), b.fetch_nand(false, Release));
+    println!("{} {}", b.fetch_not(SeqCst), b.into_inner());
+}
+"#, 0);
+}
+
+#[test]
+fn dynamic_order_checks() {
+    compare("panics", r#"
+use std::sync::atomic::*;
+fn main() {
+    let v = AtomicU8::new(1);
+    let n = std::env::args().nth(1).unwrap().parse::<usize>().unwrap();
+    let o = [Ordering::Release, Ordering::AcqRel, Ordering::Acquire, Ordering::AcqRel,
+             Ordering::Release, Ordering::AcqRel, Ordering::Relaxed, Ordering::Relaxed, Ordering::Release][n];
+    match n {
+        0 | 1 => { v.load(o); },
+        2 | 3 => v.store(2, o),
+        4 | 5 => { let _ = v.compare_exchange(1, 2, Ordering::SeqCst, o); },
+        6 => fence(o),
+        7 => compiler_fence(o),
+        _ => { AtomicU8::load(&v, Ordering::Release); },
+    }
+}
+"#, 9);
+}
+
+#[test]
+fn constants_and_static_aliases() {
+    compare("alias", r#"
+use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
+const C: AtomicU32 = AtomicU32::new(5);
+static A: AtomicU32 = AtomicU32::new(5);
+static B: &AtomicU32 = &A;
+static P: (&AtomicU32, &AtomicU32) = (&A, &A);
+fn inc() { B.fetch_add(2, Relaxed); }
+fn main() {
+    println!("{} {}", C.fetch_add(1, Relaxed), C.load(Relaxed));
+    let r = &C;
+    r.store(9, Relaxed);
+    println!("{} {}", r.load(Relaxed), C.load(Relaxed));
+    inc();
+    println!("{} {}", A.load(Relaxed), B.load(Relaxed));
+    P.0.fetch_add(1, Relaxed);
+    println!("{} {} {}", A.load(Relaxed), P.0.load(Relaxed), P.1.load(Relaxed));
+}
+"#, 0);
+}
