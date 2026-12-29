@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 /// With `report`, a panic also writes its message, and a line feed, to that descriptor.
 pub fn all(report: Option<u32>) -> Vec<(Runtime, CompiledFn)> {
-    vec![
+    let mut all = vec![
         (Runtime::Start, start()),
         (Runtime::Panic, panic(report)),
         (Runtime::PanicBounds, panic_bounds(report)),
@@ -18,7 +18,9 @@ pub fn all(report: Option<u32>) -> Vec<(Runtime, CompiledFn)> {
         (Runtime::PanicBytes, panic_bytes(report)),
         (Runtime::FormatF64, format()),
         (Runtime::FormatInt, format_int()),
-    ]
+    ];
+    if cleanup() { all.push((Runtime::FindSite, find_site())); all.push((Runtime::Unwind, unwind())) }
+    all
 }
 
 #[derive(Default)]
@@ -83,6 +85,9 @@ fn start() -> CompiledFn {
 /// Room for four arguments of dprintf; the position goes to the first three.
 fn panic_frame(a: &mut Asm) {
     a.put(&[stp_pre(FP, LR, SP, -16), add_imm(true, FP, SP, 0), sub_imm(true, SP, SP, 48)]);
+    if cleanup() {
+        a.put(&[sub_imm(true, SP, SP, 32), stp(19, 20, SP, 48), stp(21, 22, SP, 64)]);
+    }
     a.put(&[ldr_w(3, 3, 0), add_reg(false, 1, 1, 3)]);
     a.address(3, Target::FileName);
     a.put(&[str_x(3, SP, 0), str_x(1, SP, 1), str_x(2, SP, 2)]);
@@ -93,15 +98,80 @@ fn print(a: &mut Asm, fd: u32, format: &str) {
     a.put(&[movz(false, 0, fd, 0)]);
     a.import(Import::Dprintf);
 }
-fn panic_exit(a: &mut Asm, format: &str) {
-    print(a, 2, format);
-    exit(a);
-}
 
 fn exit(a: &mut Asm) {
     a.put(&[movz(false, 0, 101, 0)]);
     a.import(Import::Exit);
     a.put(&[brk(1)]);
+}
+
+// Input x12 is a return PC. Output x10 is the image base, w13 the
+// landing offset (0x7fffffff when absent), w14:w15 the line:column
+// (both zero when absent). Only x9..x15 are touched. See Layout::new.
+fn find_site() -> CompiledFn {
+    let mut a = Asm::default();
+    a.address(9, Target::UnwindTable);
+    a.put(&[ldr_w(10, 9, 0), ldr_w(11, 9, 1), shifted(SUB, true, 10, 9, 10, LSL, 0),
+        shifted(SUB, true, 12, 12, 10, LSL, 0), mov(14, ZR), mov(15, ZR),
+        movn(false, 13, 0x8000, 1), add_imm(true, 9, 9, 8)]);
+    let again = a.here();
+    let empty = a.skip(cbz(false, 11));
+    a.put(&[ldr_w(14, 9, 0), shifted(SUBS, true, ZR, 14, 12, LSL, 0)]);
+    let found = a.skip(b_cond(EQ));
+    let past = a.skip(b_cond(HI));
+    if cleanup() {
+        a.put(&[ldr_w(14, 9, 1), add_imm(true, 9, 9, 8), shift_imm(LSR, false, 14, 14, 31),
+            shifted(ADD, true, 9, 9, 14, LSL, 3)]);
+    } else { a.put(&[add_imm(true, 9, 9, 12)]) }
+    a.put(&[sub_imm(false, 11, 11, 1)]);
+    a.back(B, again);
+    a.land(empty);
+    a.land(past);
+    a.put(&[mov(14, ZR), RET]);
+    a.land(found);
+    if cleanup() {
+        a.put(&[ldr_w(14, 9, 1), shifted(AND, false, 13, 14, 13, LSL, 0), shift_imm(LSR, false, 14, 14, 31)]);
+        let none = a.skip(cbz(false, 14));
+        a.put(&[ldr_w(14, 9, 2), ldr_w(15, 9, 3)]);
+        a.land(none);
+    } else { a.put(&[ldr_w(14, 9, 1), ldr_w(15, 9, 2)]) }
+    a.put(&[RET]);
+    a.0
+}
+
+// LR names the call whose frame is now exposed. A cold epilogue restores
+// that frame's saved registers and branches back here with the next LR.
+fn unwind() -> CompiledFn {
+    let mut a = Asm::default();
+    a.put(&[mov(17, LR), mov(12, LR)]);
+    a.call(Target::Runtime(Runtime::FindSite));
+    a.put(&[mov(LR, 17), movn(false, 11, 0x8000, 1), shifted(SUBS, false, ZR, 13, 11, LSL, 0)]);
+    let found = a.skip(b_cond(NE));
+    print(&mut a, 2, "panic cleanup failed: unknown return address\n");
+    a.import(Import::C(CFn::Abort));
+    a.land(found);
+    let main = a.skip(cbz(true, 13));
+    a.put(&[add_reg(true, 13, 10, 13), 0xd61f0000 | 13 << 5]); // br x13
+    a.land(main);
+    exit(&mut a);
+    a.0
+}
+
+fn propagate(a: &mut Asm) {
+    if !cleanup() { return exit(a) }
+    start_unwind(a);
+    a.put(&[ldp(19, 20, SP, 48), ldp(21, 22, SP, 64), add_imm(true, SP, SP, 80), ldp_post(FP, LR, SP, 16)]);
+    a.branch(Target::Runtime(Runtime::Unwind));
+}
+
+fn start_unwind(a: &mut Asm) {
+    a.address(9, Target::Panicking);
+    a.put(&[ldr_x(10, 9, 0)]);
+    let first = a.skip(cbz(true, 10));
+    print(a, 2, "panic in a destructor during cleanup\nthread caused non-unwinding panic. aborting.\n");
+    a.import(Import::C(CFn::Abort));
+    a.land(first);
+    a.put(&[movz(true, 10, 1, 0), str_x(10, 9, 0)]);
 }
 
 fn panic(report: Option<u32>) -> CompiledFn {
@@ -120,7 +190,7 @@ fn panic(report: Option<u32>) -> CompiledFn {
         a.put(&[str_x(19, SP, 0)]);
         print(&mut a, fd, "%s\n");
     }
-    exit(&mut a);
+    propagate(&mut a);
     a.0
 }
 
@@ -133,7 +203,7 @@ fn panic_bounds(report: Option<u32>) -> CompiledFn {
         a.put(&[str_x(19, SP, 0), str_x(20, SP, 1)]);
         print(&mut a, fd, "index out of bounds: the len is %llu but the index is %llu\n");
     }
-    exit(&mut a);
+    propagate(&mut a);
     a.0
 }
 
@@ -143,7 +213,7 @@ fn panic_bytes(report: Option<u32>) -> CompiledFn {
     a.put(&[mov(19, 4), mov(20, 5)]);
     print(&mut a, 2, "panicked at %s:%u:%u:\n");
     for fd in [Some(2), report].into_iter().flatten() { write_line(&mut a, fd) }
-    exit(&mut a);
+    propagate(&mut a);
     a.0
 }
 /// Write the x20 bytes at x19 and a line feed.
@@ -182,8 +252,14 @@ fn print_bytes() -> CompiledFn {
     a.put(&[ldr_x(2, SP, 2), shifted(SUBS, true, ZR, 0, 2, 0, 0)]);
     let ok = a.skip(b_cond(EQ));
     a.call(Target::Runtime(Runtime::PrintError));
+    let pc = a.here();
     a.land(ok);
     a.put(&[ldp_post(FP, LR, SP, 32), RET]);
+    if cleanup() {
+        a.0.unwind.push((pc * 4, a.here() * 4));
+        a.put(&[ldp_post(FP, LR, SP, 32)]);
+        a.branch(Target::Runtime(Runtime::Unwind));
+    }
     a.0
 }
 
@@ -196,7 +272,12 @@ fn print_error() -> CompiledFn {
     a.put(&[sub_imm(true, SP, SP, 16), str_x(0, SP, 1)]);
     a.import(Import::C(CFn::Strerror));
     a.put(&[str_x(0, SP, 0)]);
-    panic_exit(&mut a, "failed printing to stdout: %s (os error %d)\n");
+    print(&mut a, 2, "failed printing to stdout: %s (os error %d)\n");
+    if cleanup() {
+        start_unwind(&mut a);
+        a.put(&[add_imm(true, SP, SP, 16), ldp_post(FP, LR, SP, 16)]);
+        a.branch(Target::Runtime(Runtime::Unwind));
+    } else { exit(&mut a) }
     a.land(closed);
     a.put(&[ldp_post(FP, LR, SP, 16), RET]);
     a.0
@@ -209,7 +290,13 @@ fn print_float(mode: u32) -> CompiledFn {
     a.call(Target::Runtime(Runtime::FormatF64));
     a.put(&[mov(2, 0), add_imm(true, 1, SP, 0)]);
     a.call(Target::Runtime(Runtime::PrintBytes));
+    let pc = a.here();
     a.put(&[add_imm(true, SP, SP, FORMAT_ROOM), ldp_post(FP, LR, SP, 16), RET]);
+    if cleanup() {
+        a.0.unwind.push((pc * 4, a.here() * 4));
+        a.put(&[add_imm(true, SP, SP, FORMAT_ROOM), ldp_post(FP, LR, SP, 16)]);
+        a.branch(Target::Runtime(Runtime::Unwind));
+    }
     a.0
 }
 

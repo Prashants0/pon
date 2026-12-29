@@ -448,6 +448,33 @@ panic report under the stderr lock.
 
 ### Panic cleanup
 
+`PON_TEST_UNWIND=1` selects the experimental main-thread implementation. It uses a private
+compiler process so a cached body cannot cross policies. A missing switch keeps the previous
+panic behavior. Neither mode starts a thread.
+
+Lowering adds a branch after each protected operation. Its condition is the compiler intrinsic
+`Landing`. This is an exceptional edge for liveness and register allocation. Neither generator
+emits a test of the condition. The return PC selects the exceptional successor, and the ordinary
+path goes to the continuation. Cold code restores the allocator's reloads and constants and
+performs that edge's moves before entering a drop chain. `Resume` goes to the frame's cold
+epilogue. The allocator treats protected traps as clobbering calls. Separate stubs preserve
+the different live sets of traps at the same source position.
+
+`PON_TEST_UNWIND=auto` compares a second policy. It looks at the methods of the file's expanded
+impls for a destructor and conservatively checks the expanded source for BufWriter, spawn and
+catch_unwind. The latter names can also occur in comments or unrelated identifiers. The policy
+is experimental and does not claim to compute reachability. The ordinary `check` command skips
+cleanup in both modes.
+
+A protected function can inline non-panicking callees. Inlining a protected body would need to
+redirect each resume to the caller's cleanup chain. For now such bodies stay out of line. Treat
+the landing edge as a possible read of everything, which constrains loop carry and dead stores.
+Do not hoist an operation that can trap. Control transformations that duplicate tests or move
+a call away from its edge (threading, rotation, peeling and tail recursion) stay off in functions
+with cleanup edges. The linker checks all call PCs against the generated map before removing
+entries for imports and infallible runtime routines. The panic flag uses zero-fill memory after
+the file image.
+
 Both generators and the in-memory runner use one cleanup policy, chosen before lowering and included
 in the compilation cache key. During development compare forced cleanup with the current abort mode.
 Abort mode emits no exceptional edges, cleanup blocks or tables. Measure check and both builds, image

@@ -484,6 +484,13 @@ impl Running {
 /// Do everything in this process, without the background process.
 pub fn direct(req: &Request, source: Vec<u8>, read_time: Duration) -> Done {
     let mut engine = Engine::new(Real::for_platform(req.target));
+    if req.cmd != Cmd::Check {
+        match std::env::var("PON_TEST_UNWIND").as_deref() {
+            Ok("1") => pon_ir::enable_cleanup(req.release),
+            Ok("auto") => engine.cleanup_if_observable = Some(req.release),
+            _ => {}
+        }
+    }
     match execute(&mut engine, req, source, read_time, None) {
         Step::Done(d) => {
             // The process is about to exit; skip freeing thousands of IR/code Vecs.

@@ -2,6 +2,14 @@
 //! Data only: no crate-specific logic belongs here.
 use std::sync::Arc;
 
+/// Experimental cleanup policy. Set once at process startup, before any
+/// source or prepared library is read. The driver uses a private compilation.
+static CLEANUP: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+pub fn enable_cleanup(release: bool) { CLEANUP.set(release).expect("cleanup policy already chosen") }
+#[inline]
+pub fn cleanup() -> bool { CLEANUP.get().is_some() }
+pub fn checked_cleanup() -> bool { CLEANUP.get() == Some(&false) }
+
 /// Address, values, order, then failure order for CompareExchange. Fences
 /// take only an order. Orders are U8: relaxed, acquire, release, both, seq-cst.
 /// Even unused loads and failed exchanges are observable.
@@ -330,6 +338,15 @@ impl Platform {
     }
 
     /// Whether code generation and linking for this target are implemented.
+    pub fn unwind_sites(self, words: &[u32], pop: u32) -> Vec<(u32, u32)> {
+        match self {
+            Platform::MacArm64 | Platform::LinuxArm64 => words.iter().enumerate().filter_map(|(i, w)| {
+                // BL or BLR. Only direct and indirect calls have return PCs.
+                (w >> 26 == 0b100101 || w & 0xffff_fc1f == 0xd63f_0000).then_some(((i as u32 + 1) * 4, pop * 4))
+            }).collect(),
+            _ => unimplemented!("cleanup for {}", self.triple()),
+        }
+    }
     pub const fn is_supported(self) -> bool {
         matches!(self, Platform::MacArm64)
     }
@@ -401,7 +418,8 @@ impl Import {
                     CFn::Calloc => "_calloc", CFn::Write => "_write", CFn::Exit => "_exit", CFn::Strtod => "_strtod",
                     CFn::Asin => "_asin", CFn::Acos => "_acos", CFn::Atan => "_atan", CFn::Sinh => "_sinh", CFn::Cosh => "_cosh", CFn::Tanh => "_tanh",
                     CFn::Exp2 => "_exp2", CFn::ExpM1 => "_expm1", CFn::Ln1p => "_log1p", CFn::Cbrt => "_cbrt", CFn::Hypot => "_hypot", CFn::Fma => "_fma",
-                    CFn::Mmap => "_mmap",
+                    CFn::Landing | CFn::Resume => unreachable!(),
+                    CFn::Mmap => "_mmap", CFn::Abort => "_abort",
                 },
             },
             Os::Linux => match self {
@@ -419,7 +437,8 @@ impl Import {
                     CFn::Calloc => "calloc", CFn::Write => "write", CFn::Exit => "exit", CFn::Strtod => "strtod",
                     CFn::Asin => "asin", CFn::Acos => "acos", CFn::Atan => "atan", CFn::Sinh => "sinh", CFn::Cosh => "cosh", CFn::Tanh => "tanh",
                     CFn::Exp2 => "exp2", CFn::ExpM1 => "expm1", CFn::Ln1p => "log1p", CFn::Cbrt => "cbrt", CFn::Hypot => "hypot", CFn::Fma => "fma",
-                    CFn::Mmap => "mmap",
+                    CFn::Landing | CFn::Resume => unreachable!(),
+                    CFn::Mmap => "mmap", CFn::Abort => "abort",
                 },
             },
             Os::Windows => match self {
@@ -437,7 +456,8 @@ impl Import {
                     CFn::Calloc => "calloc", CFn::Write => "_write", CFn::Exit => "exit", CFn::Strtod => "strtod",
                     CFn::Asin => "asin", CFn::Acos => "acos", CFn::Atan => "atan", CFn::Sinh => "sinh", CFn::Cosh => "cosh", CFn::Tanh => "tanh",
                     CFn::Exp2 => "exp2", CFn::ExpM1 => "expm1", CFn::Ln1p => "log1p", CFn::Cbrt => "cbrt", CFn::Hypot => "hypot", CFn::Fma => "fma",
-                    CFn::Mmap => "VirtualAlloc",
+                    CFn::Landing | CFn::Resume => unreachable!(),
+                    CFn::Mmap => "VirtualAlloc", CFn::Abort => "abort",
                 },
             },
         }
@@ -458,14 +478,17 @@ pub enum CFn { Pow, Sin, Cos, Tan, Atan2, Exp, Ln, Log2, Log10, Malloc, Realloc,
     /// The stub returns the address of the stdout variable and changes only x0.
     Stdout, Fwrite, Signal, Strerror,
     /// Only for the runtime.
-    Mmap,
+    Mmap, Abort,
+    /// Compiler intrinsics, never imported. Landing branches only on a panic
+    /// from the preceding instruction. Resume propagates it out of this frame.
+    Landing, Resume,
 }
 impl CFn {
-    pub const ALL: [CFn; 44] = [
+    pub const ALL: [CFn; 45] = [
         CFn::Pow, CFn::Sin, CFn::Cos, CFn::Tan, CFn::Atan2, CFn::Exp, CFn::Ln, CFn::Log2, CFn::Log10,
         CFn::Malloc, CFn::Realloc, CFn::Free, CFn::Memcpy, CFn::Memmove, CFn::Memset, CFn::Memcmp,
         CFn::Calloc, CFn::Write, CFn::Exit, CFn::Strtod,
-        CFn::Asin, CFn::Acos, CFn::Atan, CFn::Sinh, CFn::Cosh, CFn::Tanh, CFn::Exp2, CFn::ExpM1, CFn::Ln1p, CFn::Cbrt, CFn::Hypot, CFn::Fma, CFn::Argv, CFn::Getenv, CFn::Stdin, CFn::GetLine, CFn::Ferror, CFn::Flush, CFn::Errno, CFn::Stdout, CFn::Fwrite, CFn::Signal, CFn::Strerror, CFn::Mmap,
+        CFn::Asin, CFn::Acos, CFn::Atan, CFn::Sinh, CFn::Cosh, CFn::Tanh, CFn::Exp2, CFn::ExpM1, CFn::Ln1p, CFn::Cbrt, CFn::Hypot, CFn::Fma, CFn::Argv, CFn::Getenv, CFn::Stdin, CFn::GetLine, CFn::Ferror, CFn::Flush, CFn::Errno, CFn::Stdout, CFn::Fwrite, CFn::Signal, CFn::Strerror, CFn::Mmap, CFn::Abort,
     ];
     /// Parameter types and result. The results of Memcpy, Memmove and Memset
     /// repeat the first argument and are dropped. Only the sign of Memcmp's counts.
@@ -492,6 +515,8 @@ impl CFn {
             CFn::Write => (&[I32, Usize, Usize], I64),
             CFn::Exit => (&[I32], Unit),
             CFn::Strtod => (&[Usize, Usize], F64),
+            CFn::Abort | CFn::Resume => (&[], Unit),
+            CFn::Landing => (&[], Bool),
             CFn::Mmap => (&[Usize, Usize, I32, I32, I32, I64], Usize),
         }
     }
@@ -505,6 +530,10 @@ pub enum Runtime {
     /// C-ABI program entry: makes stdout write out every finished line, like
     /// Rust's, calls `Target::Main`, returns 0.
     Start,
+    /// Look up a return PC without touching the stack. See pon_codegen.
+    FindSite,
+    /// Resume at the landing pad for the return PC in LR.
+    Unwind,
     /// Internal; see pon_codegen. Prints to stderr
     /// `panicked at FILE:LINE:COL:\nMESSAGE\n`, then calls exit(101).
     Panic,
@@ -554,6 +583,8 @@ pub enum Target {
     FileName,
     /// Address of `HEAP_SIZE` bytes that may be written, all 0 at the start. Only in programs with `Runtime::Malloc`.
     Heap,
+    UnwindTable,
+    Panicking,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -611,9 +642,18 @@ impl Code {
     }
 }
 
+/// The instruction after a tracked call, in bytes from the function entry.
+/// After inlining, the original caller still supplies the source line.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Caller { pub at: u32, pub func: SymId, pub pos: Pos }
+
 /// Position-independent machine code for one function. Immediates covered by a relocation are zero.
 #[derive(Clone, PartialEq, Eq, Debug, Default)]
-pub struct CompiledFn { pub code: Code, pub relocs: Vec<Reloc>, pub strs: Vec<Vec<u8>>, pub tables: Vec<Arc<Table>> }
+pub struct CompiledFn {
+    /// Byte offsets from function entry. Return PC and its cold continuation.
+    pub unwind: Vec<(u32, u32)>,
+    pub callers: Vec<Caller>,
+    pub code: Code, pub relocs: Vec<Reloc>, pub strs: Vec<Vec<u8>>, pub tables: Vec<Arc<Table>> }
 
 /// Everything needed to lay out a program, in order.
 pub struct Program<'a> {

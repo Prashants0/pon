@@ -172,6 +172,7 @@ fn parse(args: &[String]) -> Result<Options, String> {
         }
         process.extend(split.to_le_bytes());
     }
+    no_daemon |= matches!(std::env::var("PON_TEST_UNWIND").as_deref(), Ok("1" | "auto"));
     Ok(Options { req: Request { process, cmd, json, time, release, target, limit, file }, out, no_daemon })
 }
 

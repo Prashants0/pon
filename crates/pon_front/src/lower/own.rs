@@ -5,6 +5,11 @@ use super::*;
 #[derive(Clone, Copy)]
 pub(super) enum What {
     Value(Place, Tv),
+    Fields(Place, Tv),
+    Buffer(Place),
+    CopyBack(Place, Place, Tv),
+    Allocation(Local),
+    Tail(Place, Local, Held, Tv),
     /// What a `for` has not yet taken out of a vector, of which address, capacity and
     /// length are in locals from the first on, and the next index in the second.
     Rest(u32, Local, Tv),
@@ -78,8 +83,27 @@ impl Lower<'_, '_, '_> {
     }
     /// Free the same, and give what that was, which other ways may still have to free.
     pub(super) fn free_from(&mut self, base: usize) -> Vec<Owned> {
+        if pon_ir::cleanup() {
+            let leaving = self.drops.split_off(base);
+            for o in &leaving { self.own_what(o.what) }
+            for o in leaving.iter().rev() { self.drops.pop(); self.free(o.what) }
+            return leaving;
+        }
         for i in (base..self.drops.len()).rev() { self.free(self.drops[i].what) }
         self.drops.split_off(base)
+    }
+    pub(super) fn delay(&mut self, label: Label, rest: Rest, count: usize) {
+        let live = if pon_ir::cleanup() && !self.cleaning { self.drops[..count].iter().map(|o| o.what).collect() } else { vec![] };
+        self.rest.push((label, self.depth, rest, live))
+    }
+    pub(super) fn pad(&mut self) -> Label {
+        let resume = self.resume.unwrap_or_else(|| {
+            let label = self.label();
+            self.resume = Some(label);
+            self.delay(label, Rest::Resume, 0);
+            label
+        });
+        self.way_out(0, resume)
     }
     /// Go to `to`, freeing the same on the way.
     pub(super) fn leave(&mut self, base: usize, to: Label) {
@@ -98,7 +122,9 @@ impl Lower<'_, '_, '_> {
             self.expect(next);
             self.expect(label);
             self.drops[i].exits.push((to, label));
-            self.later(label, Rest::Free(self.drops[i].what, next));
+            let what = self.drops[i].what;
+            if Some(to) == self.resume { self.delay(label, Rest::Cleanup(what, next), 0) }
+            else { self.delay(label, Rest::Free(what, next), i) }
             next = label;
         }
         next
@@ -109,8 +135,19 @@ impl Lower<'_, '_, '_> {
     pub(super) fn free(&mut self, what: What) {
         match what {
             What::Value(p, t) => self.drop_value(p, t),
+            What::Fields(p, t) => self.drop_fields(p, t),
+            What::Buffer(p) => self.free_buffer(p),
+            What::CopyBack(slot, home, t) => self.copy(slot, home, t),
+            What::Allocation(l) => {
+                let v = self.emit(Inst::Get(l));
+                self.emit(Inst::CallC { f: CFn::Free, args: vec![v] });
+            }
+            What::Tail(at, next, end, elem) => self.drop_elements(at, Held::Local(next), end, elem),
             What::Rest(vec, next, elem) => {
+                let base = self.drops.len();
+                if pon_ir::cleanup() && !self.cleaning { self.own_what(What::Buffer(Place::Locals(vec))) }
                 self.drop_elements(Place::Ptr(Local(vec), 0), Held::Local(next), Held::Local(Local(vec + 2)), elem);
+                self.drops.truncate(base);
                 self.free_buffer(Place::Locals(vec));
             }
         }
@@ -120,6 +157,14 @@ impl Lower<'_, '_, '_> {
         let t = self.c.vars.settle(t);
         if self.dead || !self.tt.owns(&self.c.vars, t) { return }
         match self.tt.get(t) {
+            Some(d) if d.kind == Kind::Array && pon_ir::cleanup() && !self.cleaning => {
+                if !matches!(p, Place::Locals(_)) { return self.drop_elements(p, Held::Num(0), Held::Num(d.len), d.elem) }
+                let base = self.drops.len();
+                let e = self.layout(d.elem);
+                let elem = self.c.vars.settle(d.elem);
+                for i in (0..d.len).rev() { self.own(Self::element(p, e, i), elem) }
+                self.unwind(base);
+            }
             Some(d) if d.kind == Kind::Array => self.every(p, d, |l, p| l.drop_value(p, d.elem)),
             Some(d) if d.kind.is_compound() => self.drop_fields(p, t),
             Some(d) => {
@@ -129,7 +174,10 @@ impl Lower<'_, '_, '_> {
                 let v = self.view_at(p, t);
                 let v = self.steady(v, CF);
                 let len = self.held(v.len);
+                let base = self.drops.len();
+                if pon_ir::cleanup() && !self.cleaning { self.own_what(What::Buffer(p)) }
                 self.drop_elements(v.at, Held::Num(0), len, d.elem);
+                self.drops.truncate(base);
                 self.free_words(p);
                 self.jump(none);
                 self.place_label(none);
@@ -162,6 +210,14 @@ impl Lower<'_, '_, '_> {
     }
     pub(super) fn drop_fields(&mut self, p: Place, t: Tv) {
         self.for_ways(p, t, |l, ty| l.tt.owns(&l.c.vars, ty), |l, (first, count)| {
+            if pon_ir::cleanup() && !l.cleaning {
+                let base = l.drops.len();
+                for i in (first..first + count).rev() {
+                    let (p, t) = l.field(p, t, i);
+                    l.own(p, t);
+                }
+                return l.unwind(base);
+            }
             for i in first..first + count {
                 let (p, t) = l.field(p, t, i);
                 l.drop_value(p, t);
@@ -253,7 +309,16 @@ impl Lower<'_, '_, '_> {
         }
         self.each(from, to, |l, i| {
             let p = l.at_index(at, i, e);
+            let base = l.drops.len();
+            if pon_ir::cleanup() && !l.cleaning {
+                let next = l.new_local(Ty::Usize);
+                let v = l.emit(Inst::Get(i));
+                l.emit(Inst::Set(next, v));
+                l.step(next);
+                l.own_what(What::Tail(at, next, to, elem));
+            }
             l.drop_value(p, elem);
+            l.drops.truncate(base);
         });
     }
     /// A String or a vector whose elements own nothing.

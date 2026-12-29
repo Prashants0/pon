@@ -55,7 +55,7 @@ impl Lower<'_, '_, '_> {
         self.set_words(p, at, count, e);
         let p = self.stable(p, CF);
         // If an element leaves the function or loop, those before it are freed.
-        let jumps = (n.a..n.a + n.b).any(|i| self.flags(self.p.extra[i as usize]) & JUMP != 0);
+        let jumps = pon_ir::cleanup() || (n.a..n.a + n.b).any(|i| self.flags(self.p.extra[i as usize]) & JUMP != 0);
         let mut flags = 0;
         for i in n.a..n.a + n.b { flags |= self.flags(self.p.extra[i as usize]) }
         // Until the vector is complete, each element is a separate part. A

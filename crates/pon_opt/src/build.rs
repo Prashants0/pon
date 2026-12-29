@@ -458,6 +458,7 @@ impl<'a> Build<'a, '_> {
             }
             let bl = &ir.blocks[fr.from[b as usize] as usize];
             let loc = |pos| Loc { func: ir.sym, pos };
+            let mut inlined = false;
             let tail = fr.tails.iter().find(|t| t.block == fr.from[b as usize]).map(|t| (t.call, t.more));
             for i in bl.start as usize..tail.map_or(bl.end, |t| t.0) as usize {
                 let v = |v: &pon_ir::Value| vals[v.0 as usize];
@@ -512,6 +513,7 @@ impl<'a> Build<'a, '_> {
                             self.inl.stack.pop();
                             self.inl.sometimes = sometimes;
                             cur = next;
+                            inlined = true;
                             vals[i] = r.unwrap_or(NO);
                             continue;
                         }
@@ -528,6 +530,9 @@ impl<'a> Build<'a, '_> {
                         self.pool.extend(args.iter().map(v));
                         (Op::Atomic { op: *op, ty: *ty, args: Args { start, len: args.len() as u32 } }, op.ret(*ty))
                     }
+                    // In a protected block only a non-panicking callee
+                    // could be inlined, so the exceptional edge is dead.
+                    Inst::CallC { f: CFn::Landing, .. } if inlined => (Op::Const(0), Ty::Bool),
                     Inst::CallC { f, args } => {
                         let start = self.pool.len() as u32;
                         self.pool.extend(args.iter().map(v));
@@ -566,7 +571,7 @@ impl<'a> Build<'a, '_> {
                 vals[i] = self.node(op, ty);
                 self.blocks[cur as usize].nodes.push(vals[i]);
                 // Nothing runs after these.
-                if matches!(op, Op::PanicBytes { .. } | Op::CallC { f: CFn::Exit, .. }) || matches!(op, Op::Call { callee, .. } if self.inl.no_return(callee)) {
+                if !pon_ir::cleanup() && (matches!(op, Op::PanicBytes { .. } | Op::CallC { f: CFn::Exit, .. }) || matches!(op, Op::Call { callee, .. } if self.inl.no_return(callee))) {
                     fr.end[b as usize] = cur;
                     self.changed_cfg = true;
                     self.blocks[cur as usize].term = Term::Unreachable;

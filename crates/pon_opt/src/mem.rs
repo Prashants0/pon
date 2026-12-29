@@ -375,6 +375,9 @@ pub fn touches(f: &Func, s: &Slots, lent: &[Lent], op: &Op, ty: Ty, range: impl 
             let a = f.args(args);
             let mut at = |i: usize, n: Option<i64>, reads, writes| out(Write::At(some(f, s, a[i], n)), reads, writes);
             match c {
+                // Unwinding observes the complete state at this point.
+                // Carry must not postpone a store across this edge.
+                CFn::Landing => out(Write::All, true, false),
                 CFn::Memcpy | CFn::Memmove => { at(0, count(a[2]), false, true); at(1, count(a[2]), true, false) }
                 CFn::Memset => at(0, count(a[2]), false, true),
                 CFn::Memcmp => { at(0, count(a[2]), true, false); at(1, count(a[2]), true, false) }

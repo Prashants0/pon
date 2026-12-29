@@ -510,7 +510,7 @@ pub fn standby_main() -> ! {
         close(4);
         if src as isize == -1 { _exit(126); }
         // The heap's state comes after the program, on pages that nothing was written to.
-        let code = mmap(null_mut(), STANDBY_CAP + HEAP_SIZE, PROT_READ | PROT_WRITE, MAP_PRIVATE_ANON, -1, 0);
+        let code = mmap(null_mut(), STANDBY_CAP + HEAP_SIZE + PAGE, PROT_READ | PROT_WRITE, MAP_PRIVATE_ANON, -1, 0);
         if code as isize == -1 { _exit(126); }
         // Pre-fault the first 512 KB off the hot path so copying code takes ~15 us.
         let mut off = 0usize;

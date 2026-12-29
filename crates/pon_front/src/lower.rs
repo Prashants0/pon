@@ -29,6 +29,7 @@ mod known;
 mod list;
 mod object;
 mod own;
+mod unwind;
 mod table;
 mod text;
 mod wide;
@@ -149,6 +150,8 @@ enum Rest {
     Panic(u32, Pos),
     /// Free this, then go on there.
     Free(What, Label),
+    Cleanup(What, Label),
+    Resume,
     /// Panic with what this function makes of the arguments.
     Message(SymId, Vec<Held>, Pos),
     /// Panic because "`what` index (is `i`) should be `than` len (is `n`)".
@@ -190,7 +193,10 @@ struct Lower<'l, 'a, 's> {
     block_depth: u32,
     loops: List<LoopTo>,
     /// Blocks to place at the end, and the `depth` they have.
-    rest: Vec<(Label, u32, Rest)>,
+    rest: Vec<(Label, u32, Rest, Vec<What>)>,
+    resume: Option<Label>,
+    cleaning: bool,
+    sites: Vec<(u32, Label)>,
     /// What must be freed when the scope is left that it belongs to, oldest first.
     drops: Vec<Owned>,
     /// Where the innermost scope of temporary values begins in `drops`.
@@ -372,7 +378,13 @@ fn help(mut l: Lower, sym: SymId, t: Tv, which: Helper) -> Option<Lowered> {
             None => l.drop_fields(a, t),
             Some((off, scalar)) => {
                 let at = Lower::part(a, off, scalar);
-                l.if_set(at, |l| { l.ask_trait(Known::Drop, "drop", t, &[a], None); l.drop_fields(a, t) });
+                l.if_set(at, |l| {
+                    let base = l.drops.len();
+                    if pon_ir::cleanup() { l.own_what(What::Fields(a, t)) }
+                    l.ask_trait(Known::Drop, "drop", t, &[a], None);
+                    l.drops.truncate(base);
+                    l.drop_fields(a, t)
+                });
             }
         },
         Helper::Clone => l.clone_fields(b, a, t),
@@ -481,7 +493,7 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
             labels: List::with_room(n / 6 + 4),
             slots: Vec::new(),
             dead: false, start: 0, depth: 0, block_depth: 0,
-            loops: List::with_room(4), rest: Vec::new(), drops: Vec::new(), floor: 0, held: Vec::new(), fail: None, spine: List::with_room(8), lent: Vec::new(), texts: Vec::new(), tables: Vec::new(), params: 0,
+            loops: List::with_room(4), rest: Vec::new(), resume: None, cleaning: false, sites: vec![], drops: Vec::new(), floor: 0, held: Vec::new(), fail: None, spine: List::with_room(8), lent: Vec::new(), texts: Vec::new(), tables: Vec::new(), params: 0,
             fn_line, col, ret_to: Place::Zero, outcome: None, returned: UNIT, shapes: RefCell::default(), ret_label: None, ret: Ty::Unit, too_many: false,
             ret_ref: None, refs: c.keeps, lasting: NONE, vary: vec![],
             sigs: tt.sigs, p, c, tt,
@@ -492,7 +504,12 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
         if let Some(t) = self.outcome { self.tell_outcome(t) }
         let mut i = 0;
         while i < self.rest.len() {
-            let (label, depth, rest) = std::mem::replace(&mut self.rest[i], (BlockId(0), 0, Rest::Panic(0, Pos::default())));
+            let (label, depth, rest, live) = std::mem::replace(&mut self.rest[i], (BlockId(0), 0, Rest::Panic(0, Pos::default()), vec![]));
+            if pon_ir::cleanup() {
+                self.drops.clear();
+                self.cleaning = matches!(rest, Rest::Cleanup(..) | Rest::Resume);
+                for what in live { self.own_what(what) }
+            }
             i += 1;
             self.depth = depth;
             self.place_label(label);
@@ -516,10 +533,11 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
         }
         if self.too_many { return None }
         if self.c.vars.2.get() { self.sigs.lose("a type in it is not known".into()); return None }
-        let ir = IrFn {
+        let mut ir = IrFn {
             sym, locals: self.locals, param_count, ret: self.ret, insts: self.insts.exact(), blocks: self.blocks.exact(), slots: self.slots, promises,
             strs: std::mem::take(&mut self.p.strs), tables: self.tables.into_iter().map(|t| t.2).collect(),
         };
+        if !self.sites.is_empty() { unwind::split(&mut ir, &self.sites, &self.labels) }
         let callees = std::mem::take(&mut self.c.callees).all;
         Some(Lowered { ir, callees, uses: self.tt.all_uses() })
     }
@@ -549,7 +567,11 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
     fn remaining(&mut self, rest: Rest) {
         match rest {
             Rest::Panic(msg, pos) => self.end(Term::Panic { msg, pos }),
-            Rest::Free(what, next) => { self.free(what); self.jump(next) }
+            Rest::Resume => {
+                self.emit(Inst::CallC { f: CFn::Resume, args: vec![] });
+                self.end(Term::Unreachable);
+            }
+            Rest::Cleanup(what, next) | Rest::Free(what, next) => { self.free(what); self.jump(next) }
             Rest::Message(f, args, pos) => {
                 let out = self.new_slot(STRING);
                 let mut list = vec![self.address(out)];
@@ -593,12 +615,16 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
             }
         }
     }
-    fn later(&mut self, label: Label, rest: Rest) { self.rest.push((label, self.depth, rest)) }
+    fn later(&mut self, label: Label, rest: Rest) { self.delay(label, rest, self.drops.len()) }
 
     // -------------------------------------------- Emitting
 
     fn emit(&mut self, i: Inst) -> Value {
         if self.dead { return NO_VALUE }
+        if pon_ir::cleanup() && !self.cleaning && !self.drops.is_empty() && unwind::can_panic(&i) {
+            let pad = self.pad();
+            self.sites.push((self.insts.len() as u32, pad));
+        }
         self.insts.push(i);
         Value(self.insts.len() as u32 - 1)
     }
@@ -621,6 +647,12 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
     /// End the current block.
     fn end(&mut self, term: Term) {
         if self.dead { return }
+        if pon_ir::cleanup() && !self.cleaning && !self.drops.is_empty() && let Term::Panic { msg, pos } = term {
+            let addr = self.emit(Inst::StrAddr(msg));
+            let len = self.constant(Ty::Usize, self.p.strs[msg as usize].len() as u64);
+            self.emit(Inst::PanicBytes { addr, len, pos });
+            return self.end(Term::Unreachable);
+        }
         let mut jump = |t: &Label| {
             let l = &mut self.labels[t.0 as usize];
             if *l == UNUSED { *l = UNPLACED }
@@ -1425,6 +1457,7 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
     /// A value that is about to be given away, evaluated before expressions with the
     /// flags `later`. `mem`: it needs an address, and the taker may change it.
     fn given(&mut self, id: u32, t: Tv, later: u8, mem: bool) -> Gift {
+        let later = if pon_ir::cleanup() { later | JUMP } else { later };
         let (owns, mut from) = (self.tt.owns(&self.c.vars, t), None);
         // Where a `&mut` leads is not where it is itself. What a later expression may leave behind is taken out now.
         if self.is_place(id) && later & ASG == 0 && !(owns && later & JUMP != 0) && !self.tt.is_ref(t) && (t != REF_STR || self.c.ty(id) == t) && (!mem || !self.tt.is_copy(&self.c.vars, t)) {
@@ -1449,10 +1482,10 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
         if to == To::Nowhere && self.tt.owns(&self.c.vars, t) { self.place(id, false); return }
         // If a later part leaves the function or loop, the earlier ones are freed. A value
         // that it takes along may go where this one should.
-        let (jumps, mut parts) = (self.flags(id) & JUMP != 0, vec![]);
+        let (jumps, mut parts) = (pon_ir::cleanup() || self.flags(id) & JUMP != 0, vec![]);
         let aside = jumps && self.tt.owns(&self.c.vars, t);
         let p = if to == To::Nowhere { Place::Zero } else if aside { self.new_place(t, false) } else { self.target(to, t) };
-        let p = self.stable(p, n.flags | self.assume);
+        let p = self.stable(p, n.flags | self.assume | if jumps { CF } else { 0 });
         match n.kind {
             K::Struct | K::Tuple | K::Variant | K::Nothing | K::Closure => {
                 let shape = self.shape(t);
@@ -1622,13 +1655,20 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
             // What was there is freed once the new value is complete.
             let temp = self.new_place(t, false);
             self.expr_into(n.b, temp, t);
-            let flight = self.flags(n.a) & JUMP != 0;
+            let flight = pon_ir::cleanup() || self.flags(n.a) & JUMP != 0;
             if flight { self.own_part(temp, t) }
             let to = self.place(n.a, false);
             let to = self.stable(to, CF);
+            // If dropping the old value panics, Rust installs the replacement
+            // before outer cleanup observes the destination.
+            if pon_ir::cleanup() {
+                self.disown(temp);
+                self.own_what(What::CopyBack(temp, to, t));
+            }
             self.drop_value(to, t);
+            if pon_ir::cleanup() { self.drops.pop(); }
             self.copy(temp, to, t);
-            if flight { self.disown(temp) }
+            if flight && !pon_ir::cleanup() { self.disown(temp) }
             return self.alive(to);
         }
         // The right side runs first, and may read what is assigned to.
@@ -1842,12 +1882,31 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
             let at = list.remove(several as usize + table as usize);
             list.push(if table { self.emit(Inst::Load { ty: Ty::Usize, addr: at, off: 8 }) } else { at });
         }
+        if pon_ir::cleanup() {
+            for &a in args {
+                if let Arg::Scalars(g) | Arg::Whole(g) = a { self.taken(g) }
+            }
+        }
+        // On a panic, a temporary used as a mutable reference contains
+        // the current owner. Write it back before destroying the original.
+        let base = self.drops.len();
+        if pon_ir::cleanup() && !self.cleaning {
+            for &a in args {
+                if let Arg::Lent(slot, home, t) = a { self.own_what(What::CopyBack(slot, home, t)) }
+            }
+            if boxed && let Some(at) = data {
+                let l = self.new_local(Ty::Usize);
+                self.emit(Inst::Set(l, at));
+                self.own_what(What::Allocation(l));
+            }
+        }
         let v = self.emit(match callee { Some(callee) => Inst::Call { callee, args: list, ret: ty }, None => Inst::CallAt { args: list, ret: ty } });
+        self.drops.truncate(base);
         // What it held was used up.
         if boxed && let Some(at) = data { self.emit(Inst::CallC { f: CFn::Free, args: vec![at] }); }
         for &a in args {
             match a {
-                Arg::Scalars(g) | Arg::Whole(g) => self.taken(g),
+                Arg::Scalars(g) | Arg::Whole(g) if !pon_ir::cleanup() => self.taken(g),
                 Arg::Lent(slot, home, t) => self.copy(slot, home, t),
                 _ => {}
             }

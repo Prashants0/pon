@@ -189,9 +189,13 @@ fn called(code: &CompiledFn) -> impl Iterator<Item = SymId> {
 /// Those of which only the line is needed, for panics in what was inlined.
 fn located(code: &CompiledFn) -> impl Iterator<Item = SymId> {
     code.relocs.iter().filter_map(|r| if let pon_ir::Target::FnLineOf(s) = r.target { Some(s) } else { None })
+        .chain(code.callers.iter().map(|c| c.func))
 }
 
 pub struct Engine<S: Stages> {
+    /// Only a one-shot compiler process may select the experimental
+    /// policy after macro expansion. The bool selects wrapping arithmetic.
+    pub cleanup_if_observable: Option<bool>,
     stages: S,
     sigs: S::Sigs,
     /// The last source that scanned without errors. `items` points into it and
@@ -235,6 +239,7 @@ impl<S: Stages> Engine<S> {
     pub fn new(stages: S) -> Self {
         let sigs = stages.new_sigs();
         Engine {
+            cleanup_if_observable: None,
             stages, sigs, src: None, expansion: None, items: vec![], fns: vec![], index: HashMap::default(),
             broken: None, generation: 0, pending: vec![],
         }
@@ -282,6 +287,15 @@ impl<S: Stages> Engine<S> {
                 return Stats { scan_ns, ..Stats::default() };
             }
         };
+        if let Some(release) = self.cleanup_if_observable.take() {
+            // Inspect the expanded impls. A user alias for Drop must also
+            // define drop. Buffered output may be flushed by a library Drop.
+            let custom = items.iter().any(|item| matches!(&item.sig, pon_front::Sig::Impl(s)
+                if s.methods.iter().any(|name| &**name == "drop")));
+            if custom || src.contains("BufWriter") || src.contains("catch_unwind") || src.contains("spawn") {
+                pon_ir::enable_cleanup(release);
+            }
+        }
         self.broken = None;
         // Unique in this process, so a result from a dropped engine for the same
         // file is always older than anything in its replacement.
@@ -833,7 +847,7 @@ impl<S: Stages> Engine<S> {
         &self, main: SymId, release: bool, file_name: &str, runtime: &[(Runtime, CompiledFn)],
         f: impl FnOnce(&Program, &[u32]) -> R,
     ) -> R {
-        static EMPTY: CompiledFn = CompiledFn { code: Code::Arm64(vec![]), relocs: vec![], strs: vec![], tables: vec![] };
+        static EMPTY: CompiledFn = CompiledFn { callers: vec![], unwind: vec![], code: Code::Arm64(vec![]), relocs: vec![], strs: vec![], tables: vec![] };
         static NEVER_ARM64: LazyLock<CompiledFn> = LazyLock::new(|| CompiledFn { code: Code::Arm64(vec![0xd4200000]), ..CompiledFn::default() }); // brk
         static NEVER_X64: LazyLock<CompiledFn> = LazyLock::new(|| CompiledFn { code: Code::X64(vec![0x0f, 0x0b]), ..CompiledFn::default() }); // ud2
         let never: &CompiledFn = if runtime.first().is_some_and(|(_, c)| c.code.arch() == pon_ir::Arch::X64) { &NEVER_X64 } else { &NEVER_ARM64 };

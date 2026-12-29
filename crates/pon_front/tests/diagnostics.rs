@@ -190,11 +190,11 @@ fn unsupported_features_are_named() {
 
 #[test]
 fn scanning_continues_after_errors() {
-    check("type S = i32;\nfn ok() {}\nfn f(a: «*i32») {}\nstatic «mut» X: i32 = { 1 };\nfn ok2() {}\nfn «ok»() {}",
-        &["unsupported", "unsupported", "duplicate-name"], "");
-    check("fn a() «{» if true {\nfn b(x: «*i8») {}\nfn c() {}", &["unclosed-brace", "unsupported"], "");
-    check("fn a() { println!(«\"»a); }\nfn b(x: «*i8») { println!(\"b\"); }", &["unclosed-string", "unsupported"], "");
-    check("fn a() {} «}»\nfn b(x: «*i8») {}", &["unexpected-close-brace", "unsupported"], "");
+    check("type S = i32;\nfn ok() {}\nfn f(a: *«i32») {}\nstatic «mut» X: i32 = { 1 };\nfn ok2() {}\nfn «ok»() {}",
+        &["syntax", "unsupported", "duplicate-name"], "");
+    check("fn a() «{» if true {\nfn b(x: *«i8») {}\nfn c() {}", &["unclosed-brace", "syntax"], "");
+    check("fn a() { println!(«\"»a); }\nfn b(x: *«i8») { println!(\"b\"); }", &["unclosed-string", "syntax"], "");
+    check("fn a() {} «}»\nfn b(x: *«i8») {}", &["unexpected-close-brace", "syntax"], "");
 }
 
 #[test]

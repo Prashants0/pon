@@ -17,6 +17,37 @@ pub const STUB_SIZE: usize = STUB_WORDS * 4;
 /// Offsets are kept in 32 bits, and this is far below the 4 GB reach of `adrp`.
 const MAX_SIZE: usize = 1 << 31;
 
+// One sorted record per return address. In cleanup mode the top bit of a
+// landing offset indicates a following line/column pair (images are < 2 GiB).
+// In abort mode every entry has a position and there is no landing offset.
+struct Site { pc: u32, pad: u32, caller: Option<pon_ir::Caller> }
+const NO_PAD: u32 = 0x7fff_ffff;
+
+/// Check the generator's complete return-PC map against the actual calls
+/// before dropping entries for imports and infallible runtime routines.
+/// Indirect calls are always potentially unwinding. The generators append
+/// relocations in code order, including after their cold blocks.
+fn required_sites(code: &CompiledFn, mut emit: impl FnMut(u32, u32)) -> Result<(), String> {
+    let mut calls = code.relocs.iter().filter(|r| r.kind == RelocKind::Branch26).peekable();
+    let mut pads = code.unwind.iter();
+    for (i, &word) in code.code.arm64().iter().enumerate() {
+        let indirect = word & 0xffff_fc1f == 0xd63f_0000;
+        if !indirect && word >> 26 != 0b100101 { continue }
+        let pc = (i as u32 + 1) * 4;
+        let Some(&(at, pad)) = pads.next() else { return Err("call without a cleanup entry".into()) };
+        if pc != at || pad as usize >= code.code.byte_len() || pad % 4 != 0 { return Err("invalid cleanup entry".into()) }
+        if !indirect {
+            while calls.peek().is_some_and(|r| r.at < i as u32) { calls.next(); }
+            let Some(r) = calls.next().filter(|r| r.at == i as u32) else { return Err("call without a target".into()) };
+            if matches!(r.target, Target::Import(_) | Target::Runtime(Runtime::Malloc | Runtime::Realloc
+                | Runtime::Free | Runtime::Refill | Runtime::FormatF64 | Runtime::FormatInt)) { continue }
+        }
+        emit(pc, pad);
+    }
+    if pads.next().is_some() { return Err("cleanup entry without a call".into()) }
+    Ok(())
+}
+
 pub struct Layout<'a> {
     p: &'a Program<'a>,
     /// Start of the code; also the first runtime routine.
@@ -33,6 +64,8 @@ pub struct Layout<'a> {
     line_index: OnceLock<BySym>,
     file_name: usize,
     strings: usize,
+    unwind: usize,
+    sites: Vec<Site>,
     /// End of the constants.
     pub end: usize,
     pub got: usize,
@@ -48,7 +81,7 @@ pub struct Layout<'a> {
     pub writable: usize,
     statics: std::collections::BTreeMap<SymId, usize>,
     writable_tables: std::collections::BTreeMap<usize, usize>,
-    /// Bytes for the heap's state after that, or 0.
+    /// Zero-filled bytes after the file image for the heap and panic state.
     pub heap: usize,
 }
 
@@ -202,15 +235,61 @@ impl<'a> Layout<'a> {
         let lines = stubs + STUB_SIZE * imports.len();
         let file_name = lines + p.funcs.len() * 4;
         let strings = file_name + p.file_name.len() + 1;
-        let end = strings + string_bytes;
+        let unwind = strings + string_bytes;
+        let cleanup = pon_ir::cleanup();
+        let mut sites = Vec::new();
+        if cleanup {
+            let entry = routines[Runtime::Start as usize].ok_or("missing start")?;
+            let main = entry.relocs.iter().find(|r| r.target == Target::Main).ok_or("missing main boundary")?;
+            let pc = runtime[Runtime::Start as usize].unwrap() + (main.at + 1) * 4;
+            sites.push(Site { pc, pad: 0, caller: None });
+            // A failing write can also unwind through runtime print helpers.
+            for (r, code) in p.runtime {
+                let Some(base) = runtime[*r as usize] else { continue };
+                for &(pc, pad) in &code.unwind {
+                    let len = code.code.byte_len();
+                    if pc == 0 || pc as usize > len || pad as usize >= len { return Err("invalid runtime unwind entry".into()) }
+                    sites.push(Site { pc: base + pc, pad: base + pad, caller: None });
+                }
+            }
+            sites.sort_unstable_by_key(|s| s.pc);
+            if sites.windows(2).any(|w| w[0].pc == w[1].pc) { return Err("duplicate runtime return PC".into()) }
+        }
+        let mut positions = 0;
+        for f in &p.funcs {
+            if f.code.callers.is_empty() && !cleanup { continue }
+            let base = funcs.get(f.sym).unwrap() as u32;
+            let len = f.code.code.byte_len();
+            let first = sites.len();
+            if cleanup {
+                required_sites(f.code, |pc, pad| sites.push(Site { pc: base + pc, pad: base + pad, caller: None }))?;
+            }
+            sites[first..].sort_unstable_by_key(|s| s.pc);
+            let pads = sites.len();
+            for &caller in &f.code.callers {
+                if caller.at == 0 || caller.at as usize > len { return Err("invalid caller entry".into()) }
+                let pc = base + caller.at;
+                if let Ok(i) = sites[first..pads].binary_search_by_key(&pc, |s| s.pc) {
+                    if sites[first+i].caller.replace(caller).is_some() { return Err("duplicate caller entry".into()) }
+                } else { sites.push(Site { pc, pad: NO_PAD, caller: Some(caller) }); }
+                positions += 1;
+            }
+            sites[first..].sort_unstable_by_key(|s| s.pc);
+            if sites[first..].windows(2).any(|w| w[0].pc == w[1].pc) { return Err("duplicate return PC".into()) }
+        }
+        let end = if sites.is_empty() { unwind } else {
+            unwind.next_multiple_of(4) + 8 + sites.len() * (if cleanup { 8 } else { 4 }) + positions * 8
+        };
         let got = end.next_multiple_of(PAGE);
         let writable = (got + imports.len() * 8 + table_bytes).next_multiple_of(PAGE);
         let total = writable + len.next_multiple_of(PAGE);
         if total > MAX_SIZE {
             return Err(too_big());
         }
-        let heap = if heap { HEAP_SIZE } else { 0 };
-        let l = Layout { p, base, funcs, runtime, start, stubs, lines, line_index: OnceLock::new(), file_name, strings, end, got, imports, import_at, total, heap, writable, statics, writable_tables };
+        // Keep the panic flag out of the file. Even a single writable
+        // word would otherwise cost a full page in a small executable.
+        let heap = (if heap { HEAP_SIZE } else { 0 }) + if cleanup { PAGE } else { 0 };
+        let l = Layout { p, base, funcs, runtime, start, stubs, lines, line_index: OnceLock::new(), file_name, strings, unwind, sites, end, got, imports, import_at, total, heap, writable, statics, writable_tables };
         l.func(p.main).ok_or_else(|| format!("main, function {}, is not defined", p.main.0))?;
         Ok(l)
     }
@@ -260,7 +339,25 @@ impl<'a> Layout<'a> {
             self.emit_fn(buf, Owner::Func(f.sym), at, f.code, Some(line), &mut string, &mut table, &mut offsets)?;
             at += f.code.code.byte_len();
         }
-        debug_assert_eq!((at, string), (self.stubs, self.end));
+        debug_assert_eq!((at, string), (self.stubs, self.unwind));
+        if !self.sites.is_empty() {
+            let back = self.unwind.next_multiple_of(4);
+            let mut words = buf[back..self.end].chunks_exact_mut(4);
+            let mut push = |v: u32| words.next().unwrap().copy_from_slice(&v.to_le_bytes());
+            push(back as u32);
+            push(self.sites.len() as u32);
+            for site in &self.sites {
+                push(site.pc);
+                if pon_ir::cleanup() { push(site.pad | ((site.caller.is_some() as u32) << 31)); }
+                if let Some(c) = site.caller {
+                    let line = self.line_of(c.func).ok_or("missing caller line")?;
+                    let first = self.p.funcs[(line - self.lines) / 4].line;
+                    push(first.checked_add(c.pos.line).ok_or("caller line overflow")?);
+                    push(c.pos.col);
+                }
+            }
+            debug_assert!(words.next().is_none());
+        }
         let name = self.p.file_name.as_bytes();
         buf[self.file_name..self.file_name + name.len()].copy_from_slice(name);
 
@@ -371,7 +468,7 @@ impl<'a> Layout<'a> {
     fn resolve(&self, r: &Reloc, line: Option<usize>, strings: &[usize], tables: (usize, &CompiledFn)) -> Result<usize, String> {
         let is_code = match r.target {
             Target::Func(_) | Target::Main | Target::Import(_) | Target::Runtime(_) => true,
-            Target::Str(_) | Target::Table(_) | Target::FnLine | Target::FnLineOf(_) | Target::FileName | Target::Heap => false,
+            Target::UnwindTable | Target::Panicking | Target::Str(_) | Target::Table(_) | Target::FnLine | Target::FnLineOf(_) | Target::FileName | Target::Heap => false,
         };
         if matches!(r.kind, RelocKind::Branch26 | RelocKind::Disp32) && !is_code {
             return Err("branch to data".into());
@@ -393,8 +490,11 @@ impl<'a> Layout<'a> {
             Target::FnLine => line.ok_or_else(|| "a runtime routine has no source line".into()),
             Target::FnLineOf(s) => self.line_of(s).ok_or_else(|| format!("function {} is not defined", s.0)),
             Target::FileName => Ok(self.file_name),
-            Target::Heap if self.heap == 0 => Err("the program has no heap".into()),
+            Target::Heap if self.heap < HEAP_SIZE => Err("the program has no heap".into()),
             Target::Heap => Ok(self.total),
+            Target::UnwindTable => Ok(self.unwind.next_multiple_of(4)),
+            Target::Panicking if pon_ir::cleanup() => Ok(self.total + self.heap - PAGE),
+            Target::Panicking => Err("the program has no panic state".into()),
         }
     }
 }
@@ -507,5 +607,33 @@ mod tests {
         assert!(patch(0x9400_0001, Branch26, 0, 4).is_err()); // immediate not empty
         assert!(patch(0x1000_0000, Page21, 0, 4).is_err()); // adr
         assert!(patch(0x1100_0000, PageOff12, 0, 4).is_err()); // 32-bit add
+    }
+}
+
+#[cfg(test)]
+mod cleanup_tests {
+    use super::*;
+
+    #[test]
+    fn check_every_call_before_filtering_infallible_targets() {
+        let mut code = CompiledFn {
+            code: Code::Arm64(vec![0x94000000, 0xd63f0000, 0x94000000, 0xd65f03c0]),
+            relocs: vec![
+                Reloc { at: 0, kind: RelocKind::Branch26, target: Target::Runtime(Runtime::Free) },
+                Reloc { at: 2, kind: RelocKind::Branch26, target: Target::Runtime(Runtime::Panic) },
+            ],
+            unwind: vec![(4, 12), (8, 12), (12, 12)],
+            ..CompiledFn::default()
+        };
+        let mut sites = vec![];
+        required_sites(&code, |pc, pad| sites.push((pc, pad))).unwrap();
+        assert_eq!(sites, [(8, 12), (12, 12)]);
+        code.unwind.remove(1);
+        assert!(required_sites(&code, |_, _| {}).is_err());
+        code.unwind.insert(1, (8, 15));
+        assert!(required_sites(&code, |_, _| {}).is_err());
+        code.unwind[1].1 = 12;
+        code.unwind.push((16, 0));
+        assert!(required_sites(&code, |_, _| {}).is_err());
     }
 }
