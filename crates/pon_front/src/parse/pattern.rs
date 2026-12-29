@@ -533,7 +533,7 @@ impl<'a> Parser<'a> {
                 self.extra.extend(&parts);
                 pat(self.extra.len() as u32 - n.b, n.b, if n.kind == K::Tuple { P::Tuple } else { P::List })
             }
-            K::Path | K::Field | K::Index | K::Deref => {
+            K::Path | K::Field | K::Index | K::Part | K::Deref => {
                 *count += 1;
                 let name = [start, end, *count];
                 let v = self.mk(K::Path, 0, start, end, name, Up { flags: 0, depth: 0 });
@@ -583,7 +583,9 @@ impl<'a> Parser<'a> {
         let mut n = self.nodes[head as usize];
         while n.kind == K::Method {
             let name = self.src(self.extra[n.b as usize - 3], self.extra[n.b as usize - 2]);
-            pair |= matches!(name, b"enumerate" | b"char_indices");
+            pair = matches!(name, b"enumerate" | b"char_indices");
+            // Other methods may give other items.
+            if pair || !matches!(name, b"rev" | b"step_by" | b"skip" | b"take" | b"filter" | b"skip_while" | b"take_while" | b"inspect" | b"chain" | b"fuse") { break }
             n = self.nodes[n.a as usize];
         }
         let mut list = vec![];
