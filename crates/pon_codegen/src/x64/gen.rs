@@ -240,14 +240,14 @@ impl XGen {
         let mut max_out_stack = 0i32;
 
         // Pass 1: map each instruction to its defining block, count local uses, track potentially
-        // unset reads, compute block-local `last_use` vs cross-block `Value`s, and find outgoing stack space.
+        // unset reads, compute block-local `last_use` (asserting IR single-block value rule),
+        // and find outgoing stack space.
         let mut def_block = vec![u32::MAX; f.insts.len()];
         for (bi, b) in f.blocks.iter().enumerate() {
             for i in b.start..b.end {
                 def_block[i as usize] = bi as u32;
             }
         }
-        let mut cross_block = vec![false; f.insts.len()];
         self.last_use.resize(f.insts.len(), u32::MAX);
         for (bi, b) in f.blocks.iter().enumerate() {
             for i in b.start..b.end {
@@ -295,9 +295,8 @@ impl XGen {
                 }
                 visit_inst_uses(inst, |v| {
                     let idx = v.0 as usize;
-                    if def_block[idx] != bi as u32 {
-                        cross_block[idx] = true;
-                    } else if self.last_use[idx] == u32::MAX || i > self.last_use[idx] {
+                    debug_assert_eq!(def_block[idx], bi as u32, "values left over after block {}", def_block[idx]);
+                    if self.last_use[idx] == u32::MAX || i > self.last_use[idx] {
                         self.last_use[idx] = i;
                     }
                 });
@@ -309,9 +308,8 @@ impl XGen {
             };
             if let Some(v) = term_val {
                 let idx = v.0 as usize;
-                if def_block[idx] != bi as u32 {
-                    cross_block[idx] = true;
-                } else if self.last_use[idx] == u32::MAX || b.end > self.last_use[idx] {
+                debug_assert_eq!(def_block[idx], bi as u32, "values left over after block {}", def_block[idx]);
+                if self.last_use[idx] == u32::MAX || b.end > self.last_use[idx] {
                     self.last_use[idx] = b.end;
                 }
             }
@@ -366,16 +364,8 @@ impl XGen {
             off -= 8 - rem8;
         }
 
-        // Values live across basic blocks get permanent stack slots above the per-block scratch area.
-        self.val_slot.resize(f.insts.len(), 0);
-        for (idx, &cross) in cross_block.iter().enumerate() {
-            if cross && self.inst_ty(f, &f.insts[idx]) != Ty::Unit {
-                off -= 8;
-                self.val_slot[idx] = off;
-            }
-        }
-
         // Assign reusable 8-byte temp slots to block-local Values (freed once after last_use).
+        self.val_slot.resize(f.insts.len(), 0);
         let mut freed = vec![false; f.insts.len()];
         self.next_temp_off = off;
         self.min_temp_off = off;
@@ -388,8 +378,7 @@ impl XGen {
                 // Release inputs AFTER assigning `i`'s output so an instruction's output slot
                 // never aliases its input slot, and free each Value at most once even if `inst`
                 // references the same Value multiple times.
-                let produces = self.inst_ty(f, inst) != Ty::Unit;
-                if produces && !cross_block[i as usize] {
+                if self.inst_ty(f, inst) != Ty::Unit {
                     let slot = if let Some(s) = self.free_temps.pop() {
                         s
                     } else {
@@ -401,7 +390,7 @@ impl XGen {
                 }
                 visit_inst_uses(inst, |v| {
                     let idx = v.0 as usize;
-                    if !cross_block[idx] && self.last_use[idx] == i && !freed[idx] && self.val_slot[idx] != 0 {
+                    if self.last_use[idx] == i && !freed[idx] && self.val_slot[idx] != 0 {
                         freed[idx] = true;
                         self.free_temps.push(self.val_slot[idx]);
                     }

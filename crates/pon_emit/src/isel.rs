@@ -63,10 +63,6 @@ pub const COMPARES: u8 = 2;
 pub const READS_FLAGS: u8 = 4;
 /// Register c is in bits 0-4: the value of a store.
 pub const STORES: u8 = 8;
-/// x86-64: instruction clobbers fixed GPRs listed in `Isel::clobbers`.
-pub const CLOBBERS: u8 = 16;
-/// x86-64: two-address instruction preferring `d == a`.
-pub const TIED: u8 = 32;
 
 /// Operands are virtual registers or NONE.
 #[derive(Clone, Copy, Debug, Default)]
@@ -103,41 +99,14 @@ impl Call {
     pub fn is_light(&self) -> bool { matches!(self.target, Some(Target::Runtime(Runtime::Malloc | Runtime::Realloc | Runtime::Free))) }
     /// Calls `g` with the arguments and the registers they go to: x0-x7 and,
     /// counted by themselves, `FLOAT` + d0-d7.
-    pub fn args(&self, pool: &[Arg], g: impl FnMut(Arg, u32)) {
-        self.args_for(false, pool, g);
-    }
-    /// Target-aware argument register assignment. On x86-64, integer args 0..5 go to
-    /// System V GPRs, 6..7 and `CallAt`'s trailing function pointer yield `NONE`, and
-    /// floats go to `FLOAT + 0..7`.
-    pub fn args_for(&self, x64: bool, pool: &[Arg], mut g: impl FnMut(Arg, u32)) {
-        let slice = &pool[self.at as usize..(self.at + self.len) as usize];
-        if !x64 {
-            // The other arguments of these are filled in later.
-            let mut x = match self.target { Some(Target::Runtime(Runtime::PrintBytes)) => 1, Some(Target::Runtime(Runtime::PanicBytes)) => 4, _ => 0 };
-            let mut d = FLOAT;
-            for a in slice {
-                let n = if a.float { &mut d } else { &mut x };
-                g(*a, *n);
-                *n += 1;
-            }
-            return;
-        }
-        let is_call_at = self.target.is_none() && self.more == 0;
-        let call_len = if is_call_at { slice.len() - 1 } else { slice.len() };
-        let mut x = match self.target { Some(Target::Runtime(Runtime::PanicBytes)) => 4, _ => 0 };
+    pub fn args(&self, pool: &[Arg], mut g: impl FnMut(Arg, u32)) {
+        // The other arguments of these are filled in later.
+        let mut x = match self.target { Some(Target::Runtime(Runtime::PrintBytes)) => 1, Some(Target::Runtime(Runtime::PanicBytes)) => 4, _ => 0 };
         let mut d = FLOAT;
-        for a in &slice[..call_len] {
-            if a.float {
-                g(*a, d);
-                d += 1;
-            } else {
-                let reg = if x < 6 { crate::x64::INT_ARG_REGS[x] } else { NONE };
-                g(*a, reg);
-                x += 1;
-            }
-        }
-        if is_call_at {
-            g(slice[call_len], NONE);
+        for a in &pool[self.at as usize..(self.at + self.len) as usize] {
+            let n = if a.float { &mut d } else { &mut x };
+            g(*a, *n);
+            *n += 1;
         }
     }
 }
@@ -225,10 +194,6 @@ pub struct Isel {
     pub params: Vec<(u32, u32)>,
     /// Virtual register of each value, or NONE.
     pub vreg_of: Vec<u32>,
-    /// x86-64: sorted `(inst_index, gpr_clobber_mask)` for non-call instructions (empty on ARM64).
-    pub clobbers: Vec<(u32, u32)>,
-    /// x86-64: operation descriptors indexed by `Mi::enc` for `K::Op` (empty on ARM64).
-    pub x64_ops: Vec<crate::x64::XOp>,
 
     uses: Vec<u32>,
     def_block: Vec<u32>,
@@ -339,8 +304,6 @@ impl Isel {
         self.extra.clear();
         self.edge_moves.clear();
         self.params.clear();
-        self.clobbers.clear();
-        self.x64_ops.clear();
         self.rev.clear();
         self.consts.clear();
         self.inserts.clear();

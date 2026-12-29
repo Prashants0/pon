@@ -311,7 +311,14 @@ fn panics_report_file_and_line() {
         .op(FRAME).text(4, "unused").text(0, "attempt to add with overflow").addr(1, Target::FnLine)
         .op(movz(2, 3, 0)).op(movz(3, 9, 0)).bl(Target::Runtime(Runtime::Panic)).op(BRK).done();
     let want = "panicked at dir/test.pon:24:9:\nattempt to add with overflow\n";
-    both("panic", &Owned::new(start(), vec![main, other, fails]), outcome(Exit::Code(101), "before\n", want));
+    let mut p = Owned::new(start(), vec![main, other, fails]);
+    both("panic", &p, outcome(Exit::Code(101), "before\n", want));
+    // Function 2 stands in the last of three files.
+    p.files = ["main.rs", "", "a/mod.rs"].map(String::from).into();
+    both("panic", &p, outcome(Exit::Code(101), "before\n", &want.replace("dir/test.pon", "a/mod.rs")));
+    let mut program = p.program();
+    program.funcs[2].file = 3;
+    assert!(link(&program, None, Platform::host()).unwrap_err().contains("function 2 is in file 3 of 3"));
 }
 
 fn crashes_report_the_signal() {
@@ -320,7 +327,7 @@ fn crashes_report_the_signal() {
     let null = Asm::new().op(movz(1, 0, 0)).op(store(1, 1, 0)).op(RET).done();
     both("null", &Owned::new(start(), vec![null]), outcome(Exit::Signal(11), "", ""));
     // Code and constants are not writable.
-    let write = Asm::new().addr(1, Target::FileName).op(add_imm(1, 1, 0)).op(store(1, 1, 0)).op(RET).done();
+    let write = Asm::new().addr(1, Target::FnLine).op(add_imm(1, 1, 0)).op(store(1, 1, 0)).op(RET).done();
     let p = Owned::new(start(), vec![write]);
     let Exit::Signal(s) = run_image(&Image::load(&p.program()).unwrap(), Path::new("/"), "").exit else { panic!() };
     assert!(s == 10 || s == 11);
@@ -397,7 +404,7 @@ fn mistakes_are_errors() {
     has(error(|p| p.runtime.push((Runtime::Panic, panic()))), "defined twice");
     has(error(|p| p.funcs[0] = CompiledFn::default()), "no code");
     has(error(|p| p.funcs[0] = Asm::new().addr(0, Target::Str(0)).done()), "only 0 strings");
-    has(error(|p| p.funcs[0] = Asm::new().bl(Target::FileName).done()), "branch to data");
+    has(error(|p| p.funcs[0] = Asm::new().bl(Target::FnLine).done()), "branch to data");
     has(error(|p| p.funcs[0].relocs.push(Reloc { at: 9, kind: RelocKind::Branch26, target: Target::Main })), "past the end");
     has(error(|p| p.funcs[0].relocs.push(Reloc { at: 0, kind: RelocKind::Page21, target: Target::Main })), "not adrp");
     has(error(|p| p.runtime[1].1 = Asm::new().addr(0, Target::FnLine).done()), "no source line");
@@ -410,7 +417,7 @@ fn mistakes_are_errors() {
     let nop = Asm::new().op(RET).done();
     let p = Owned::new(start(), vec![nop]);
     let mut program = p.program();
-    program.funcs.push(ProgramFn { sym: SymId(0), line: 1, code: &p.funcs[0] });
+    program.funcs.push(ProgramFn { sym: SymId(0), file: 0, line: 1, code: &p.funcs[0] });
     has(link(&program, None, Platform::host()).unwrap_err(), "function 0 is defined twice");
 }
 

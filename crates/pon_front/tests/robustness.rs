@@ -221,6 +221,25 @@ fn long_chains_of_declarations_and_huge_types() {
     }).unwrap().join().unwrap();
 }
 
+/// The value of one that was looked at before is kept, but it counts with all that it is built from.
+#[test]
+fn the_order_of_constants_does_not_matter() {
+    std::thread::Builder::new().stack_size(8 << 20).spawn(|| {
+        for (ty, value) in [("i32", "C# + 1"), ("usize", "[0; C#].len()"), ("[usize; 2]", "[C#[0] + 1, 2]")] {
+            let first = if ty.starts_with('[') { "[1, 2]" } else { "1" };
+            let mut most = [0; 2];
+            for n in 40..90 {
+                let one = |i: usize| format!("const C{i}: {ty} = {};\n", value.replace('#', &(i - 1).to_string()));
+                let (up, down) = ((1..n).map(one).collect::<String>(), (1..n).rev().map(one).collect::<String>());
+                for (most, all) in most.iter_mut().zip([up, down]) {
+                    if compile(&format!("const C0: {ty} = {first};\n{all}fn f() -> {ty} {{ C{} }}", n - 1)).is_ok() { *most = n }
+                }
+            }
+            assert!(most[0] == most[1] && (40..89).contains(&most[0]), "{value}: {most:?}");
+        }
+    }).unwrap().join().unwrap();
+}
+
 #[test]
 fn unscanned_leading_lines() {
     survive_unscanned("#[inline]\n\nfn f() { let x = 1; let y = &x; }");

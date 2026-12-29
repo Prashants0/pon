@@ -55,6 +55,8 @@ pub fn clobbers() -> Vec<IrFn> {
 }
 
 pub fn fn_line(sym: SymId) -> u32 { sym.0 * 1000 + 17 }
+/// What `Target::FnLine` is the address of, and the name of the file right behind it.
+fn fn_place(sym: SymId) -> Vec<u8> { [&fn_line(sym).to_le_bytes()[..], &8u32.to_le_bytes(), b"dir/test file.pon\0"].concat() }
 
 unsafe extern "C" {
     fn mmap(addr: *mut c_void, len: usize, prot: c_int, flags: c_int, fd: c_int, off: i64) -> *mut c_void;
@@ -1051,8 +1053,6 @@ impl Image {
         let bytes_at = hook(Runtime::PanicBytes, pon_test_panic_bytes);
         let clobbers = [(CLOBBER1, pon_test_clobber1 as *const ()), (CLOBBER8, pon_test_clobber8 as *const ()), (CLOBBER16, pon_test_clobber16 as *const ())]
             .map(|(sym, to)| (SymId(sym), veneer(JUMP, to as usize)));
-        let file_name = image.len();
-        image.extend(b"dir/test file.pon\0");
 
         let mut by_sym: HashMap<SymId, usize> = funcs.iter().zip(&code_at).map(|((s, _), &a)| (*s, a)).collect();
         by_sym.extend(clobbers);
@@ -1061,7 +1061,7 @@ impl Image {
         for ((c, sym), &code) in all.iter().zip(&code_at) {
             let line = image.len().next_multiple_of(4);
             image.resize(line, 0);
-            image.extend(fn_line(*sym).to_le_bytes());
+            image.extend(fn_place(*sym));
             let strs: Vec<usize> = c
                 .strs
                 .iter()
@@ -1097,8 +1097,9 @@ impl Image {
                     Target::Table(n) => tables[n as usize],
                     Target::FnLine => line,
                     Target::FnLineOf(_) => unreachable!("only the optimizer uses this"),
-                    Target::UnwindTable | Target::Panicking => unreachable!("test loader uses abort mode"),
-                    Target::FileName => file_name,
+                    // The code of panics names it, but only looks there for a place that a caller has.
+                    Target::UnwindTable => line,
+                    Target::Panicking => unreachable!("test loader uses abort mode"),
                     // It stands before the image (RW mapping).
                     Target::Heap => 0usize.wrapping_sub(HEAP_SIZE),
                     Target::Argv => 0usize.wrapping_sub(8),

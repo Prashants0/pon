@@ -8,8 +8,7 @@
 //! the instructions.
 use crate::cfg::Cfg;
 use crate::isel::{Con, FLOAT, Isel};
-use crate::ra::{Loc, REMAT, SLOT, survives_calls, survives_calls_for, survives_light_calls};
-use crate::x64::X64Regs;
+use crate::ra::{Loc, REMAT, SLOT, survives_calls, survives_light_calls};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 #[derive(Clone, Copy, Debug)]
@@ -53,10 +52,6 @@ enum Sym { V(u32), C(Con) }
 type State = BTreeMap<Loc, BTreeSet<Sym>>;
 
 pub fn check(t: &Trace, cfg: &Cfg, is: &Isel) -> Result<(), String> {
-    check_for(false, t, cfg, is)
-}
-
-pub fn check_for(x64: bool, t: &Trace, cfg: &Cfg, is: &Isel) -> Result<(), String> {
     let index: BTreeMap<Id, usize> = t.blocks.iter().enumerate().map(|(i, b)| (b.0, i)).collect();
     if index.len() != t.blocks.len() { return Err("a block was emitted twice".into()); }
     let mut states: Vec<Option<State>> = vec![None; t.blocks.len()];
@@ -98,8 +93,8 @@ pub fn check_for(x64: bool, t: &Trace, cfg: &Cfg, is: &Isel) -> Result<(), Strin
                     s.insert(d, new);
                 }
                 Ev::Kill(l) => { s.remove(&l); }
-                Ev::Clobber => s.retain(|&l, _| if x64 { survives_calls_for::<X64Regs>(l) } else { survives_calls(l) }),
-                Ev::ClobberLight => s.retain(|&l, _| if x64 { survives_calls_for::<X64Regs>(l) } else { survives_light_calls(l) }),
+                Ev::Clobber => s.retain(|&l, _| survives_calls(l)),
+                Ev::ClobberLight => s.retain(|&l, _| survives_light_calls(l)),
                 Ev::Rename(b, k) => rename(&mut s, (b, k)),
                 Ev::Side(b, k) => out.push(((b, k), s.clone())),
                 Ev::Edge(to, r) => {

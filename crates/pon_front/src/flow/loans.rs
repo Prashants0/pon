@@ -95,7 +95,8 @@ impl Loans {
     pub fn any_life(&mut self, at: (u32, u32)) -> Option<u32> {
         if self.outer.len() > MAX_LIVES { return None }
         let r = self.outer(NONE);
-        if let Some(o) = self.outer.last_mut() { o.allowed = self.marks[r as usize] }
+        let ever = self.outer.first().filter(|o| o.region == ALWAYS).map_or(0, |o| o.allowed);
+        if let Some(o) = self.outer.last_mut() { o.allowed = self.marks[r as usize] | ever }
         self.any.push((r, at));
         Some(r)
     }
@@ -104,7 +105,8 @@ impl Loans {
         self.outer.insert(0, Outer { region: ALWAYS, param: NONE, allowed: 0 });
         let marks = self.marks.clone();
         self.close(&mut Table::new(self.marks.len(), 0));
-        for o in &mut self.outer { o.allowed = self.marks[o.region as usize] }
+        // What lasts for ever lasts as long as anything.
+        for o in &mut self.outer { o.allowed = self.marks[o.region as usize] | self.marks[ALWAYS as usize] }
         self.marks = marks;
     }
     /// Does nothing lead where it must not?
@@ -114,7 +116,9 @@ impl Loans {
     }
     /// Every use of a place, in order.
     pub fn accesses(&self) -> impl Iterator<Item = (u32, &[u32], How, (u32, u32))> { self.accesses.iter().map(|a| (a.root, self.steps(a.steps), a.how, a.at)) }
-    fn is_outer(&self, r: u32) -> bool { self.hidden.contains(&r) || self.outer.iter().any(|o| o.region == r) }
+    /// Is still being said which of them last longer?
+    pub fn is_open(&self) -> bool { self.outer.first().is_none_or(|o| o.region != ALWAYS) }
+    pub fn is_outer(&self, r: u32) -> bool { r == ALWAYS || self.hidden.contains(&r) || self.outer.iter().any(|o| o.region == r) }
     /// The parameter that a region of the header is for.
     pub fn param_with(&self, region: u32) -> u32 { self.outer.iter().find(|o| o.region == region).map_or(NONE, |o| o.param) }
     /// What gets from one region of the header to another although nothing says that it may, and where.
@@ -130,6 +134,20 @@ impl Loans {
     }
     pub fn owned_by(&mut self, r: u32, owner: u32) { self.owner[r as usize] = owner }
     pub fn flow(&mut self, from: u32, to: u32, at: (u32, u32)) { if from != to && from != NOBODY && to != NOBODY { self.edges.push((from, to, at)) } }
+    /// How much has been asked for so far.
+    pub fn asked(&self) -> usize { self.edges.len() }
+    /// Of what was asked for since then, keep only which of these must last for ever.
+    pub fn only_ever(&mut self, from: usize, lives: &[u32]) {
+        let new = self.edges.split_off(from);
+        for l in lives {
+            let (mut all, mut i) = (vec![*l], 0);
+            while let Some(&r) = all.get(i) {
+                i += 1;
+                for e in &new { if e.0 == r && !all.contains(&e.1) { all.push(e.1) } }
+            }
+            if all.contains(&ALWAYS) { self.edges.push((*l, ALWAYS, new[0].2)) }
+        }
+    }
     /// Find out what is in each region, going round until nothing changes.
     fn close(&mut self, sets: &mut Table) {
         let mut change = true;
@@ -393,6 +411,16 @@ impl Flow<'_, '_, '_> {
         all
     }
 
+    /// The regions whose loans get into this one.
+    pub(super) fn sources(&self, to: u32) -> Vec<u32> {
+        let (mut all, mut i) = (vec![to], 0);
+        while let Some(&r) = all.get(i) {
+            i += 1;
+            for e in &self.l.edges { if e.1 == r && !all.contains(&e.0) { all.push(e.0) } }
+        }
+        all
+    }
+
     /// Check what gets a lifetime of the header, for which a loan of this function's own is not
     /// good enough, nor another lifetime that may be shorter.
     fn check_outer(&mut self) {
@@ -508,7 +536,7 @@ impl Flow<'_, '_, '_> {
                 (Some(p), _) => ("borrowed-too-short", borrow, format!("`{p}` does not live long enough: it goes away at the end of the block it is declared in, but is borrowed here {later}; {}", if next.is_some() || returned { "declare it further out" } else { "use a new variable instead of the parameter" })),
                 // In Rust it lasts.
                 (None, _) if self.p.nodes.iter().any(|n| n.kind == K::Ref && (n.start, n.end) == borrow && n.op & SOMETIMES != 0) =>
-                    ("unsupported", borrow, "a temporary value that is only made in some cases cannot be kept by a reference; put it into a variable first, with `let`".into()),
+                    ("unsupported", borrow, super::ONLY_SOMETIMES.into()),
                 (None, _) => ("borrowed-too-short", borrow, format!("this value is temporary and goes away at the end of the statement, but is borrowed {later}; put it into a variable first, with `let`")),
             };
             self.diags.push(diag(code, at.0, at.1, m));

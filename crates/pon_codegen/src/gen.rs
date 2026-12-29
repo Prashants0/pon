@@ -1350,7 +1350,7 @@ impl Gen {
             }
             Term::Unreachable => self.push(brk(1)),
         }
-        if std::env::var("PON_IRCHECK").is_err() { debug_assert_eq!(self.occupied, 0, "values left over after block {from}"); }
+        debug_assert_eq!(self.occupied, 0, "values left over after block {from}");
         self.occupied = 0;
     }
 

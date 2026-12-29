@@ -1065,12 +1065,6 @@ pub fn fp_rm(out: &mut Vec<u8>, op: FpOp, single: bool, dst: u8, mem: Mem) {
     sse_rm(out, if single { 0xF3 } else { 0xF2 }, false, op as u8, dst, mem);
 }
 
-/// Packed SSE/SSE2 FP ops (`single = false` for 2xf64 `pd`, `true` for 4xf32 `ps`).
-#[inline]
-pub fn fp_vec_rr(out: &mut Vec<u8>, op: FpOp, single: bool, dst: u8, src: u8) {
-    sse_rr(out, if single { 0 } else { 0x66 }, false, op as u8, dst, src);
-}
-
 #[inline]
 pub fn ucomisd(out: &mut Vec<u8>, a: u8, b: u8) { sse_rr(out, 0x66, false, 0x2E, a, b); }
 #[inline]
@@ -1279,49 +1273,6 @@ pub fn psrlq_imm(out: &mut Vec<u8>, dst: u8, bits: u8) {
 pub fn psllq_imm(out: &mut Vec<u8>, dst: u8, bits: u8) {
     sse_rr(out, 0x66, false, 0x73, 6, dst);
     out.push(bits);
-}
-
-#[inline]
-pub fn psrlw_imm(out: &mut Vec<u8>, dst: u8, bits: u8) {
-    sse_rr(out, 0x66, false, 0x71, 2, dst);
-    out.push(bits);
-}
-
-#[inline]
-pub fn psllw_imm(out: &mut Vec<u8>, dst: u8, bits: u8) {
-    sse_rr(out, 0x66, false, 0x71, 6, dst);
-    out.push(bits);
-}
-
-#[inline]
-pub fn psraw_imm(out: &mut Vec<u8>, dst: u8, bits: u8) {
-    sse_rr(out, 0x66, false, 0x71, 4, dst);
-    out.push(bits);
-}
-
-#[inline]
-pub fn pmullw(out: &mut Vec<u8>, dst: u8, src: u8) { sse_rr(out, 0x66, false, 0xD5, dst, src); }
-#[inline]
-pub fn pmuludq(out: &mut Vec<u8>, dst: u8, src: u8) { sse_rr(out, 0x66, false, 0xF4, dst, src); }
-#[inline]
-pub fn pminub(out: &mut Vec<u8>, dst: u8, src: u8) { sse_rr(out, 0x66, false, 0xDA, dst, src); }
-#[inline]
-pub fn pmaxub(out: &mut Vec<u8>, dst: u8, src: u8) { sse_rr(out, 0x66, false, 0xDE, dst, src); }
-#[inline]
-pub fn pminsw(out: &mut Vec<u8>, dst: u8, src: u8) { sse_rr(out, 0x66, false, 0xEA, dst, src); }
-#[inline]
-pub fn pmaxsw(out: &mut Vec<u8>, dst: u8, src: u8) { sse_rr(out, 0x66, false, 0xEE, dst, src); }
-
-#[inline]
-pub fn pshuflw(out: &mut Vec<u8>, dst: u8, src: u8, imm: u8) {
-    sse_rr(out, 0xF2, false, 0x70, dst, src);
-    out.push(imm);
-}
-
-#[inline]
-pub fn shufps(out: &mut Vec<u8>, dst: u8, src: u8, imm: u8) {
-    sse_rr(out, 0, false, 0xC6, dst, src);
-    out.push(imm);
 }
 
 #[cfg(test)]
@@ -1774,25 +1725,6 @@ mod tests {
         c.add("pslld xmm15, 3".into(), |o| pslld_imm(o, XMM15, 3));
         c.add("psrlq xmm14, 32".into(), |o| psrlq_imm(o, XMM14, 32));
         c.add("psllq xmm3, 1".into(), |o| psllq_imm(o, XMM3, 1));
-        c.add("psrlw xmm14, 8".into(), |o| psrlw_imm(o, XMM14, 8));
-        c.add("psllw xmm3, 4".into(), |o| psllw_imm(o, XMM3, 4));
-        c.add("psraw xmm9, 15".into(), |o| psraw_imm(o, XMM9, 15));
-        c.add("pmullw xmm12, xmm13".into(), |o| pmullw(o, XMM12, XMM13));
-        c.add("pmuludq xmm7, xmm15".into(), |o| pmuludq(o, XMM7, XMM15));
-        c.add("pminub xmm8, xmm9".into(), |o| pminub(o, XMM8, XMM9));
-        c.add("pmaxub xmm10, xmm11".into(), |o| pmaxub(o, XMM10, XMM11));
-        c.add("pminsw xmm1, xmm12".into(), |o| pminsw(o, XMM1, XMM12));
-        c.add("pmaxsw xmm13, xmm2".into(), |o| pmaxsw(o, XMM13, XMM2));
-        c.add("pshuflw xmm10, xmm7, 0".into(), |o| pshuflw(o, XMM10, XMM7, 0));
-        c.add("shufps xmm12, xmm13, 0x88".into(), |o| shufps(o, XMM12, XMM13, 0x88));
-        c.add("addps xmm12, xmm13".into(), |o| fp_vec_rr(o, FpOp::Add, true, XMM12, XMM13));
-        c.add("subps xmm1, xmm14".into(), |o| fp_vec_rr(o, FpOp::Sub, true, XMM1, XMM14));
-        c.add("mulps xmm15, xmm2".into(), |o| fp_vec_rr(o, FpOp::Mul, true, XMM15, XMM2));
-        c.add("divps xmm3, xmm7".into(), |o| fp_vec_rr(o, FpOp::Div, true, XMM3, XMM7));
-        c.add("addpd xmm12, xmm13".into(), |o| fp_vec_rr(o, FpOp::Add, false, XMM12, XMM13));
-        c.add("subpd xmm1, xmm14".into(), |o| fp_vec_rr(o, FpOp::Sub, false, XMM1, XMM14));
-        c.add("mulpd xmm15, xmm2".into(), |o| fp_vec_rr(o, FpOp::Mul, false, XMM15, XMM2));
-        c.add("divpd xmm3, xmm7".into(), |o| fp_vec_rr(o, FpOp::Div, false, XMM3, XMM7));
 
         c.verify();
     }

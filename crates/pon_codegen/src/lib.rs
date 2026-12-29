@@ -31,7 +31,7 @@
 //! | x0 | Below 16: a `T_*` trap number, an index into [`TRAP_MESSAGES`]. Otherwise the address of a NUL-terminated message, which may contain `%`. All 64 bits count. |
 //! | w1 | `Pos::line`, relative to the `fn` line |
 //! | w2 | `Pos::col` |
-//! | x3 | Address of the u32 line of the `fn` keyword: `Target::FnLine`, or `Target::FnLineOf` for inlined code |
+//! | x3 | Address of the line of the `fn` keyword and of the way to the name of its file: `Target::FnLine`, or `Target::FnLineOf` for inlined code |
 //!
 //! It prints line `*x3 + w1` and clobbers everything. Messages come from
 //! `CompiledFn::strs` through `Target::Str`. This crate gives each trap a cold
@@ -216,7 +216,6 @@ pub fn compile_fn(f: &IrFn) -> CompiledFn {
 
 /// Compile `f` for `platform`.
 pub fn compile_fn_for(f: &IrFn, platform: Platform) -> CompiledFn {
-    ir_check(f);
     match platform {
         Platform::MacArm64 | Platform::LinuxArm64 => r#gen::compile(f, platform),
         Platform::LinuxX64 | Platform::MacX64 => x64::r#gen::compile(f, platform),
@@ -250,26 +249,4 @@ fn runtime_with(platform: Platform, report: Option<u32>) -> Vec<(Runtime, Compil
         Platform::LinuxX64 | Platform::MacX64 => x64::runtime::all_for(platform, report),
         other => unimplemented!("pon_codegen runtime does not support target {} yet", other.triple()),
     }
-}
-
-/// Every value stays in the block that makes it. PON_IRCHECK=FILE: write what does not to FILE; PON_IRDUMP=1: the whole function too.
-fn ir_check(f: &IrFn) {
-    let Ok(to) = std::env::var("PON_IRCHECK") else { return };
-    let mut home = vec![u32::MAX; f.insts.len()];
-    for (b, k) in f.blocks.iter().enumerate() { for i in k.start..k.end { home[i as usize] = b as u32; } }
-    let mut bad = String::new();
-    let uses = |t: String| -> Vec<usize> { t.split("Value(").skip(1).filter_map(|x| x.split(')').next().unwrap().parse().ok()).collect() };
-    for (b, k) in f.blocks.iter().enumerate() {
-        let mut look = |at: usize, t: String| for v in uses(t.clone()) {
-            if v >= home.len() || home[v] != b as u32 || v >= at { bad += &format!("block {b}: {at}: {t} uses {v} of block {}\n", home.get(v).copied().unwrap_or(9999)); }
-        };
-        for i in k.start..k.end { look(i as usize, format!("{:?}", f.insts[i as usize])); }
-        look(usize::MAX, format!("{:?}", k.term));
-    }
-    if bad.is_empty() { return }
-    if std::env::var("PON_IRDUMP").is_ok() {
-        for (b, k) in f.blocks.iter().enumerate() { bad += &format!("B{b}:\n"); for i in k.start..k.end { bad += &format!("  {i} {:?}\n", f.insts[i as usize]); } bad += &format!("  {:?}\n", k.term); }
-    }
-    use std::io::Write;
-    let _ = std::fs::OpenOptions::new().create(true).append(true).open(to).unwrap().write_all(format!("fn {} {:?}\n{bad}", f.sym.0, f.strs.first()).as_bytes());
 }

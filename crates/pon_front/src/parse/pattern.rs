@@ -341,6 +341,8 @@ impl<'a> Parser<'a> {
     /// `match x { p if c => e, .. }` from the `match`.
     pub(super) fn match_expr(&mut self) -> u32 {
         let start = self.lx.start;
+        self.nest += 1;
+        if self.nest > MAX_NEST { return self.too_deep(start) }
         self.lx.next();
         let of = self.cond();
         if self.lx.tok != T::LBrace { return self.unexpected("`{`") }
@@ -349,7 +351,7 @@ impl<'a> Parser<'a> {
         let base = self.tmp.len();
         let mut up = self.up(CF, &[of]);
         while self.lx.tok != T::RBrace && !self.fatal {
-            if self.lx.tok == T::Hash { self.stop_unsupported("attributes are not supported here"); }
+            if self.lx.tok == T::Hash { self.stop_unsupported("attributes are not supported here; move `#[allow(..)]` to the enclosing function (other attributes have no replacement)"); }
             while self.lx.tok == T::OuterDoc { self.lx.next() }
             let p = self.pattern(true);
             let mut guard = NONE;
@@ -375,6 +377,7 @@ impl<'a> Parser<'a> {
             }
         }
         self.lx.next();
+        self.nest -= 1;
         self.in_cond = cond;
         let [a, n] = self.moved(base);
         self.mk(K::Match, 0, start, self.lx.prev_end, [of, a, n / 3], up)

@@ -12,14 +12,15 @@ pub fn wrong(p: &Parser, c: &Checked, tt: &Types, constant: bool) -> Option<Diag
     let f = Look { p, c, tt };
     let what = if constant { "a constant" } else { "a `const fn`" };
     // What a closure does is no business of the function that makes it.
-    let closure = p.nodes.iter().position(|n| n.kind == K::Closure).map(|i| (i as u32, Reason::NotHere("a closure or a function as a value".into())));
+    let closure = p.nodes.iter().position(|n| n.kind == K::Closure).map(|i| (i as u32, Reason::NotHere("a closure or a function as a value".into(), Some("call the function directly or build it in a regular `fn`"))));
     let found = closure.or_else(|| (0..p.nodes.len() as u32).find_map(|id| f.node(id, constant).map(|r| (id, r)))).or_else(|| f.kept());
     found.map(|(id, r)| {
         let n = p.nodes[id as usize];
         match r {
             Reason::Never(m) => diag("not-constant", n.start, n.end, format!("{m}, which is not possible in {what}")),
             Reason::Call(f) => diag("not-constant", n.start, n.end, format!("`{f}` is not a `const fn`, so {what} cannot call it")),
-            Reason::NotHere(m) => diag("unsupported", n.start, n.end, format!("{m} is not supported in {what}")),
+            Reason::NotHere(m, Some(help)) => diag("unsupported", n.start, n.end, format!("{m} is not supported in {what}; {help}")),
+            Reason::NotHere(m, None) => diag("unsupported", n.start, n.end, format!("{m} is not supported in {what}")),
         }
     })
 }
@@ -27,7 +28,7 @@ pub fn wrong(p: &Parser, c: &Checked, tt: &Types, constant: bool) -> Option<Diag
 const OF_REF: &str = "this calculates with a reference, by a function of a trait; write a `*` before it";
 
 /// Rust does not allow it either, or only Pon does not.
-enum Reason { Never(String), NotHere(String), /** This function is not a `const fn`. */ Call(String) }
+enum Reason { Never(String), NotHere(String, Option<&'static str>), /** This function is not a `const fn`. */ Call(String) }
 
 struct Look<'l, 'a, 's> { p: &'l Parser<'a>, c: &'l Checked, tt: &'l Types<'s> }
 
@@ -42,7 +43,7 @@ impl Look<'_, '_, '_> {
     fn node(&self, id: u32, constant: bool) -> Option<Reason> {
         let n = self.p.nodes[id as usize];
         let never = |m: &str| Some(Reason::Never(m.into()));
-        let here = |m: &str| Some(Reason::NotHere(m.into()));
+        let here = |m: &str| Some(Reason::NotHere(m.into(), None));
         match n.kind {
             K::For => never("this is a `for`; write it as a `while`"),
             K::Try => never("this uses `?`; write it as a `match`"),
@@ -95,7 +96,7 @@ impl Look<'_, '_, '_> {
         // Of the functions of the integers, `clamp` belongs to a trait (`Ord`).
         if is_std(sym) && (STD.contains(&name) || name.split_once("::").is_some_and(|(t, f)| number(t) && f != "clamp")) { return None }
         if self.tt.sigs.function(sym).is_some_and(|f| f.fixed.is_some()) { return None }
-        if name == "range" { return Some(Reason::NotHere("a range".into())) }
+        if name == "range" { return Some(Reason::NotHere("a range".into(), Some("use a `while` loop with an index instead"))) }
         Some(Reason::Call(name.into()))
     }
 
@@ -110,7 +111,7 @@ impl Look<'_, '_, '_> {
             K::Assign => owns(self.ty(nodes[id as usize].a)),
             _ => !passed[id as usize] && !self.is_place(id) && owns(self.ty(id)),
         };
-        if let Some(id) = (0..nodes.len() as u32).find(|id| gone(*id)) { return Some((id, Reason::NotHere("letting go of a value that may own something".into()))) }
+        if let Some(id) = (0..nodes.len() as u32).find(|id| gone(*id)) { return Some((id, Reason::NotHere("letting go of a value that may own something".into(), Some("avoid dropping owned values such as `Vec` or `String` in constants")))) }
         // rustc takes it that something can still go away in a variable once there was a reference to it.
         let lent: Vec<u32> = nodes.iter().filter_map(|n| match n.kind {
             K::Ref | K::Match | K::Same => Some(n.a),
@@ -125,7 +126,7 @@ impl Look<'_, '_, '_> {
             });
             if lent.contains(&(d as u32)) || !nodes.iter().enumerate().any(|(i, n)| n.kind == K::Path && n.c as usize == d && passed[i] && is_sure(n.start)) {
                 let at = nodes.iter().position(|n| (n.start..n.end).contains(&v.start)).unwrap_or(nodes.len() - 1);
-                return Some((at as u32, Reason::NotHere("a variable that may own something and is not moved for sure".into())));
+                return Some((at as u32, Reason::NotHere("a variable that may own something and is not moved for sure".into(), Some("move the value unconditionally or use a `Copy` type"))));
             }
         }
         None

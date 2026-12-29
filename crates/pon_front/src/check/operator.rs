@@ -51,8 +51,7 @@ impl Checker<'_, '_, '_> {
         let s = self.tt.as_struct(t)?;
         if !instance::is_std(s.sym) { return None }
         match self.sigs.name(s.sym) {
-            "Cow" => Some(STR),
-            "Rc" | "Ref" | "RefMut" => s.args.first().map(|t| self.res(*t)),
+            "Cow" | "Rc" | "Ref" | "RefMut" => s.args.first().map(|t| self.res(*t)),
             _ => None,
         }
     }

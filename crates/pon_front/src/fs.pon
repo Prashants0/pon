@@ -11,7 +11,7 @@ impl OsStr {
     pub fn new<S: AsRef<OsStr> + ?Sized>(s: &S) -> &OsStr { s.as_ref() }
     pub fn as_encoded_bytes(&self) -> &[u8] { refer(address(self), extent(self)) }
     pub fn to_str(&self) -> Option<&str> { from_utf8(self.as_encoded_bytes()).ok() }
-    pub fn to_string_lossy(&self) -> Cow<'_> { String::from_utf8_lossy(self.as_encoded_bytes()) }
+    pub fn to_string_lossy(&self) -> Cow<'_, str> { String::from_utf8_lossy(self.as_encoded_bytes()) }
     pub fn to_os_string(&self) -> OsString { OsString { bytes: self.as_encoded_bytes().to_vec() } }
     pub fn len(&self) -> usize { extent(self) }
     pub fn is_empty(&self) -> bool { self.len() == 0 }
@@ -53,7 +53,7 @@ impl Path {
     fn bytes(&self) -> &[u8] { refer(address(self), extent(self)) }
     pub fn as_os_str(&self) -> &OsStr { os_bytes(self.bytes()) }
     pub fn to_str(&self) -> Option<&str> { self.as_os_str().to_str() }
-    pub fn to_string_lossy(&self) -> Cow<'_> { self.as_os_str().to_string_lossy() }
+    pub fn to_string_lossy(&self) -> Cow<'_, str> { self.as_os_str().to_string_lossy() }
     pub fn display(&self) -> PathDisplay<'_> { PathDisplay { path: self } }
     pub fn to_path_buf(&self) -> PathBuf { PathBuf { inner: self.as_os_str().to_os_string() } }
     pub fn is_absolute(&self) -> bool { self.bytes().first() == Some(&47) }
@@ -313,7 +313,7 @@ fn create_parents(path: &Path) -> IoResult<()> {
 impl PathBuf {
     pub fn as_os_str(&self) -> &OsStr { self.as_path().as_os_str() }
     pub fn to_str(&self) -> Option<&str> { self.as_path().to_str() }
-    pub fn to_string_lossy(&self) -> Cow<'_> { self.as_path().to_string_lossy() }
+    pub fn to_string_lossy(&self) -> Cow<'_, str> { self.as_path().to_string_lossy() }
     pub fn display(&self) -> PathDisplay<'_> { self.as_path().display() }
     pub fn to_path_buf(&self) -> PathBuf { self.as_path().to_path_buf() }
     pub fn is_absolute(&self) -> bool { self.as_path().is_absolute() }
@@ -340,7 +340,7 @@ impl PathBuf {
 impl OsString {
     pub fn as_encoded_bytes(&self) -> &[u8] { self.as_os_str().as_encoded_bytes() }
     pub fn to_str(&self) -> Option<&str> { self.as_os_str().to_str() }
-    pub fn to_string_lossy(&self) -> Cow<'_> { self.as_os_str().to_string_lossy() }
+    pub fn to_string_lossy(&self) -> Cow<'_, str> { self.as_os_str().to_string_lossy() }
     pub fn to_os_string(&self) -> OsString { self.as_os_str().to_os_string() }
     pub fn len(&self) -> usize { self.as_os_str().len() }
     pub fn is_empty(&self) -> bool { self.as_os_str().is_empty() }
@@ -415,6 +415,28 @@ impl Ord for OsStr { fn cmp(&self, other: &Self) -> Ordering { self.as_encoded_b
 
 impl Borrow<Path> for PathBuf { fn borrow(&self) -> &Path { self.as_path() } }
 impl Borrow<OsStr> for OsString { fn borrow(&self) -> &OsStr { self.as_os_str() } }
+impl ToOwned for Path { type Owned = PathBuf; fn to_owned(&self) -> PathBuf { self.to_path_buf() } }
+impl ToOwned for OsStr { type Owned = OsString; fn to_owned(&self) -> OsString { self.to_os_string() } }
+impl<'a> From<&'a Path> for Cow<'a, Path> { fn from(p: &'a Path) -> Self { Cow::Borrowed(p) } }
+impl<'a> From<PathBuf> for Cow<'a, Path> { fn from(p: PathBuf) -> Self { Cow::Owned(p) } }
+impl<'a> From<&'a PathBuf> for Cow<'a, Path> { fn from(p: &'a PathBuf) -> Self { Cow::Borrowed(p.as_path()) } }
+impl From<Cow<'_, Path>> for PathBuf { fn from(p: Cow<'_, Path>) -> PathBuf { p.into_owned() } }
+impl<'a> From<&'a OsStr> for Cow<'a, OsStr> { fn from(s: &'a OsStr) -> Self { Cow::Borrowed(s) } }
+impl<'a> From<OsString> for Cow<'a, OsStr> { fn from(s: OsString) -> Self { Cow::Owned(s) } }
+impl<'a> From<&'a OsString> for Cow<'a, OsStr> { fn from(s: &'a OsString) -> Self { Cow::Borrowed(s.as_os_str()) } }
+impl From<Cow<'_, OsStr>> for OsString { fn from(s: Cow<'_, OsStr>) -> OsString { s.into_owned() } }
+impl PartialEq<Path> for Cow<'_, Path> { fn eq(&self, other: &Path) -> bool { **self == *other } }
+impl PartialEq<Cow<'_, Path>> for Path { fn eq(&self, other: &Cow<'_, Path>) -> bool { *self == **other } }
+impl PartialEq<&Path> for Cow<'_, Path> { fn eq(&self, other: &&Path) -> bool { **self == **other } }
+impl PartialEq<Cow<'_, Path>> for &Path { fn eq(&self, other: &Cow<'_, Path>) -> bool { **self == **other } }
+impl PartialEq<PathBuf> for Cow<'_, Path> { fn eq(&self, other: &PathBuf) -> bool { **self == *other.as_path() } }
+impl PartialEq<Cow<'_, Path>> for PathBuf { fn eq(&self, other: &Cow<'_, Path>) -> bool { *self.as_path() == **other } }
+impl PartialEq<OsStr> for Cow<'_, OsStr> { fn eq(&self, other: &OsStr) -> bool { **self == *other } }
+impl PartialEq<Cow<'_, OsStr>> for OsStr { fn eq(&self, other: &Cow<'_, OsStr>) -> bool { *self == **other } }
+impl PartialEq<&OsStr> for Cow<'_, OsStr> { fn eq(&self, other: &&OsStr) -> bool { **self == **other } }
+impl PartialEq<Cow<'_, OsStr>> for &OsStr { fn eq(&self, other: &Cow<'_, OsStr>) -> bool { **self == **other } }
+impl PartialEq<OsString> for Cow<'_, OsStr> { fn eq(&self, other: &OsString) -> bool { **self == *other.as_os_str() } }
+impl PartialEq<Cow<'_, OsStr>> for OsString { fn eq(&self, other: &Cow<'_, OsStr>) -> bool { *self.as_os_str() == **other } }
 impl<P: AsRef<Path>> Extend<P> for PathBuf {
     fn extend<I: IntoIterator<Item = P>>(&mut self, iter: I) {
         for part in iter { self.push(part); }

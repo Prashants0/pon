@@ -1,18 +1,13 @@
-// Kind: wrong result (wrong drop order in both debug and --release)
-// Severity: high (wrong drop order when destructuring temporary or local arrays with wildcards)
-// rustc --edition 2024 (debug and -O): drops remaining unmoved sub-slices in reverse order:
-//   let3: d3, d1, got 2, d2
-//   let5: d4, d5, d1, d2, got 3, d3
-//   match: got 2, d2, d3, d1
-//   local: got 2, d2, d3, d1
-// pon55 (debug and --release): drops remaining elements in forward order (d1 then d3; d1, d2, d4, d5).
-// Source: crates/pon_front/src/lower/choose.rs (`prepare`/`choose`/`unpack`) and
-// crates/pon_front/src/lower/own.rs (`drop_value` for `Kind::Array` iterates forward with `every`).
+// zb03: drop order of remaining array elements after destructuring with wildcards.
 struct D(i32);
 impl Drop for D {
     fn drop(&mut self) {
         println!("d{}", self.0);
     }
+}
+enum E {
+    A(i32, [D; 3]),
+    B(D),
 }
 
 fn main() {
@@ -37,5 +32,24 @@ fn main() {
         let a = [D(1), D(2), D(3)];
         let [_, b, _] = a;
         println!("got {}", b.0);
+    }
+    println!("nested:");
+    {
+        let [[_, b], [c, _], [_, _]] = [[D(1), D(2)], [D(3), D(4)], [D(5), D(6)]];
+        println!("got {}{}", b.0, c.0);
+    }
+    println!("cond_miss:");
+    {
+        let a = [(0, D(1)), (0, D(2)), (2, D(3)), (0, D(4)), (0, D(5))];
+        if let [_, _, (1, _b), _, _] = a {
+            println!("hit");
+        }
+    }
+    println!("enum:");
+    {
+        let e = E::A(1, [D(1), D(2), D(3)]);
+        if let E::A(1, [_, _b, _]) = e {
+            println!("hit");
+        }
     }
 }

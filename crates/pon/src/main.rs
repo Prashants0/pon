@@ -3,6 +3,8 @@ mod client;
 mod daemon;
 mod engine;
 mod exec;
+#[allow(dead_code)] // Until programs can have several files.
+mod files;
 mod place;
 mod proto;
 mod report;

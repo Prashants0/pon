@@ -214,13 +214,11 @@ fn dprintf_msg(a: &mut XAsm, fd: u32, fmt: &str) {
     a.import(Import::Dprintf);
 }
 
-/// Panic frame prologue; aligns RSP to 16 bytes even if called from an unframed leaf
-/// function, and saves `rbx, r12, r13, r14` when `cleanup()` is enabled.
+/// Panic frame prologue; saves `rbx, r12, r13, r14` when `cleanup()` is enabled.
 fn panic_frame(a: &mut XAsm) {
     push(a.buf(), RBP);
     mov_rr(a.buf(), true, RBP, RSP);
-    alu_ri(a.buf(), Alu::And, true, RSP, -16);
-    // Reserve 48 bytes (32 for rbx/r12/r13/r14 + 16 for stack args).
+    // Keep stack 16-byte aligned; reserve 48 bytes (32 for rbx/r12/r13/r14 + 16 for stack args).
     alu_ri(a.buf(), Alu::Sub, true, RSP, 48);
     if cleanup() {
         mov_mr(a.buf(), true, Mem::base(RBP, -8), RBX);
@@ -230,18 +228,25 @@ fn panic_frame(a: &mut XAsm) {
     }
 }
 
-/// From `esi=line`, `edx=col`, `rcx=&fn_line`, writes:
+/// From `rsi = line | (place_off << 32)`, `edx = col`, `rcx = &fn_line`, writes:
 /// `rdx = file_name`, `ecx = line`, `r8d = col` without touching `rdi`, `r9`, `rbx`, `r12..r15`.
 fn panic_loc(a: &mut XAsm) {
-    // Save `r8`? Callers save `r8` into callee-saved regs before calling `panic_loc`.
     mov_rr(a.buf(), false, R8, RDX); // r8d = col
     test_rr(a.buf(), false, R8, R8);
     let library = a.skip_jcc(Cc::E);
-    let absolute = a.skip_jcc(Cc::S); // bit 31 set => absolute line
-    alu_rm(a.buf(), Alu::Add, false, RSI, Mem::base(RCX, 0));
-    a.land(absolute);
+    let own = a.skip_jcc(Cc::NS); // bit 31 clear => rcx already holds &fn_line
+    // `find_caller` found it: upper 32 bits of `rsi` hold the place offset from image base.
+    a.addr(RCX, Target::UnwindTable);
+    mov_rm(a.buf(), false, R10, Mem::base(RCX, 0));
+    alu_rr(a.buf(), Alu::Sub, true, RCX, R10);
+    mov_rr(a.buf(), true, R10, RSI);
+    shift_imm(a.buf(), Shift::Shr, true, R10, 32);
+    alu_rr(a.buf(), Alu::Add, true, RCX, R10);
     alu_ri(a.buf(), Alu::And, false, R8, 0x7FFF_FFFF);
-    a.addr(RDX, Target::FileName);
+    a.land(own);
+    mov_rm(a.buf(), false, RDX, Mem::base(RCX, 4));
+    alu_rr(a.buf(), Alu::Add, true, RDX, RCX);
+    alu_rm(a.buf(), Alu::Add, false, RSI, Mem::base(RCX, 0));
     let done = a.skip_jmp();
     a.land(library);
     mov_imm32(a.buf(), false, RSI, 1);
@@ -267,7 +272,7 @@ fn propagate(a: &mut XAsm) {
     mov_rm(a.buf(), true, R12, Mem::base(RBP, -16));
     mov_rm(a.buf(), true, R13, Mem::base(RBP, -24));
     mov_rm(a.buf(), true, R14, Mem::base(RBP, -32));
-    mov_rr(a.buf(), true, RSP, RBP);
+    alu_ri(a.buf(), Alu::Add, true, RSP, 48);
     pop(a.buf(), RBP);
     // Top of stack now holds the return PC of the panicking call; jump to Unwind.
     a.jmp(Target::Runtime(Runtime::Unwind));
@@ -386,9 +391,10 @@ fn find_site() -> CompiledFn {
         mov_rm(a.buf(), false, RAX, Mem::base(RCX, 4));
         alu_ri(a.buf(), Alu::Add, true, RCX, 8);
         shift_imm(a.buf(), Shift::Shr, false, RAX, 31);
-        lea(a.buf(), true, RCX, Mem::index(RCX, RAX, 3, 0));
+        lea(a.buf(), true, RAX, Mem::index(RAX, RAX, 1, 0)); // 0 or 3
+        lea(a.buf(), true, RCX, Mem::index(RCX, RAX, 2, 0)); // +0 or +12
     } else {
-        alu_ri(a.buf(), Alu::Add, true, RCX, 12);
+        alu_ri(a.buf(), Alu::Add, true, RCX, 16);
     }
     alu_ri(a.buf(), Alu::Sub, false, R9, 1);
     a.back_jmp(again);
@@ -407,17 +413,19 @@ fn find_site() -> CompiledFn {
         let none = a.skip_jcc(Cc::E);
         mov_rm(a.buf(), false, RAX, Mem::base(RCX, 8));
         mov_rm(a.buf(), false, RDX, Mem::base(RCX, 12));
+        mov_rm(a.buf(), false, R9, Mem::base(RCX, 16));
         a.land(none);
     } else {
         mov_rm(a.buf(), false, RAX, Mem::base(RCX, 4));
         mov_rm(a.buf(), false, RDX, Mem::base(RCX, 8));
+        mov_rm(a.buf(), false, R9, Mem::base(RCX, 12));
     }
     ret(a.buf());
     a.0
 }
 
 /// Inputs: `r10` = return PC, `r11` = caller's `rbp` frame pointer.
-/// Outputs: `esi` = line, `edx` = col (bit 31 set if nonzero).
+/// Outputs: `rsi` = `line | (place_off << 32)`, `edx` = col (bit 31 set if nonzero).
 /// Preserves `rdi, rcx, r8, r9` (panic arguments).
 fn find_caller() -> CompiledFn {
     let mut a = XAsm::default();
@@ -441,16 +449,18 @@ fn find_caller() -> CompiledFn {
     a.back_jmp(again);
 
     a.land(found);
-    mov_rr(a.buf(), false, RSI, RAX); // line
+    shift_imm(a.buf(), Shift::Shl, true, R9, 32);
+    mov_rr(a.buf(), false, RSI, RAX); // line (zero-extended)
+    alu_rr(a.buf(), Alu::Or, true, RSI, R9);
     test_rr(a.buf(), false, RDX, RDX);
     let missing = a.skip_jcc(Cc::E);
-    alu_ri(a.buf(), Alu::Or, false, RDX, i32::MIN); // bit 31 = absolute line
+    alu_ri(a.buf(), Alu::Or, false, RDX, i32::MIN); // bit 31 = came from FindCaller
     a.land(missing);
     mov_rm(a.buf(), true, RDI, Mem::base(RBP, -8));
     mov_rm(a.buf(), true, RCX, Mem::base(RBP, -16));
     mov_rm(a.buf(), true, R8, Mem::base(RBP, -24));
     mov_rm(a.buf(), true, R9, Mem::base(RBP, -32));
-    mov_rr(a.buf(), true, RSP, RBP);
+    alu_ri(a.buf(), Alu::Add, true, RSP, 48);
     pop(a.buf(), RBP);
     ret(a.buf());
     a.0

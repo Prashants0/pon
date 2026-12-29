@@ -235,9 +235,10 @@ impl Lower<'_, '_, '_> {
     }
     pub(super) fn order_fields(&mut self, a: Place, b: Place, t: Tv, total: bool, out: Local, done: Label) {
         let tag = self.shape(t).tag;
-        // Deriving both traits makes partial_cmp delegate to cmp.
+        // Deriving both traits makes partial_cmp delegate to cmp only when there are no type parameters.
         let total = total || self.tt.as_struct(t).is_some_and(|s| matches!(self.sigs.signature(s.sym),
-            Some(Sig::Struct(d)) if d.derives & Known::Ord.bit() != 0 && d.derives & Known::PartialOrd.bit() != 0));
+            Some(Sig::Struct(d)) if d.derives & Known::Ord.bit() != 0 && d.derives & Known::PartialOrd.bit() != 0
+                && d.generics.as_ref().is_none_or(|g| g.types.len() == g.numbers.len())));
         if tag != Ty::Unit {
             // Only non-monotone discriminants need the conversion, which may branch.
             let of = self.tt.as_struct(t).map_or(Ty::I64, |s| if machine(self.tt.numbers_of(s)).is_signed() { Ty::I64 } else { Ty::U64 });

@@ -858,14 +858,12 @@ pub enum Target {
     Str(u32),
     /// `CompiledFn::tables[n]` of the function holding the relocation.
     Table(u32),
-    /// Address of a u32 holding the 1-based source line of the `fn` keyword of
-    /// the function holding the relocation.
+    /// Address of two u32: the 1-based source line of the `fn` keyword of the function holding
+    /// the relocation, and how far behind this address the NUL-terminated name of its file stands.
     FnLine,
     /// The same for another function, which must be part of the program. Used
     /// for panics in inlined code.
     FnLineOf(SymId),
-    /// Address of the NUL-terminated source file name.
-    FileName,
     /// Address of `HEAP_SIZE` bytes that may be written, all 0 at the start. Only in programs with `Runtime::Malloc`.
     Heap,
     /// Address of an 8-byte writable slot holding `argv` (Linux, initialized by `Runtime::Start`).
@@ -944,13 +942,15 @@ pub struct CompiledFn {
 
 /// Everything needed to lay out a program, in order.
 pub struct Program<'a> {
-    pub file_name: &'a str,
+    /// The names of the source files as panics show them, that of the program first.
+    pub files: Vec<&'a str>,
     pub funcs: Vec<ProgramFn<'a>>,
     pub runtime: &'a [(Runtime, CompiledFn)],
     /// Function that `Target::Main` refers to.
     pub main: SymId,
 }
-pub struct ProgramFn<'a> { pub sym: SymId, pub line: u32, pub code: &'a CompiledFn }
+/// `file`: a position in `Program::files`.
+pub struct ProgramFn<'a> { pub sym: SymId, pub file: u32, pub line: u32, pub code: &'a CompiledFn }
 
 // ---------------------------------------------------------------- Diagnostics
 

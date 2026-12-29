@@ -190,7 +190,7 @@ impl Lower<'_, '_, '_> {
         let p = if jumps { self.new_place(STRING, false) } else { self.target(to, STRING) };
         let p = self.stable(p, CF);
         self.expr_into(left, p, STRING);
-        if jumps { self.own_part(p, STRING) }
+        if jumps { if id == self.tail { self.own(p, STRING) } else { self.own_part(p, STRING) } }
         while self.spine.len() > base {
             let Some(m) = self.spine.pop() else { break };
             self.append_expr(p, self.p.nodes[m as usize].b);
@@ -384,6 +384,7 @@ impl Lower<'_, '_, '_> {
         // A panic is reported where the name of the method stands.
         let at = self.p.extra[n.b as usize - NAME + 2];
         match n.op {
+            method::AS_STR | method::AS_SLICE if to == To::Nowhere => { self.view(n.a); NO_VALUE }
             _ if self.tt.is_compound(t) && n.op != method::CLONE => return self.holder_method(id, n, to),
             _ if Self::gives_holder(n.op) => return self.search(id, n, to),
             method::CHECKED_ADD..=method::MAX => return self.int_method(id, n, to),

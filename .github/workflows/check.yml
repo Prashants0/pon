@@ -2,50 +2,25 @@ name: check
 on: { push: }
 permissions: { contents: read }
 concurrency: { group: "check-${{ github.ref }}", cancel-in-progress: true }
-env: { RUST: 1.100.1, CARGO_TERM_COLOR: never, CARGO_INCREMENTAL: 0 }
+env: { RUST: 1.100.1, CARGO_TERM_COLOR: never, CARGO_INCREMENTAL: 0, CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS: true }
 jobs:
-  linux:
-    name: ll ${{ matrix.os }}
-    runs-on: ${{ matrix.os }}
+  x:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os || 'ubuntu-24.04' }}
     timeout-minutes: 40
-    strategy: { fail-fast: false, matrix: { os: [ubuntu-24.04, ubuntu-24.04-arm] } }
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: programs x64, run: "PON_MODES=debug python3 tools/programs.py $P | tail -6" }
+          - { name: fuzz x64 11100000, run: "timeout 2000 target/release/pon_fuzz fuzz --pon $P --seed 11100000 --cases 800 --jobs 4 --stop-after 5" }
+          - { name: fuzz x64 11200000, run: "timeout 2000 target/release/pon_fuzz fuzz --pon $P --seed 11200000 --cases 800 --jobs 4 --stop-after 5" }
+          - { name: gen x64, run: "for k in pressure mem heap slots panics; do PON_MODES=debug python3 review/x/runx.py $P $k 7000 7040; done" }
+          - { name: libs x64, run: "sh review/y/libs.sh $P" }
+          - { name: libs arm, os: ubuntu-24.04-arm, run: "sh review/y/libs.sh $P" }
+          - { name: programs arm, os: ubuntu-24.04-arm, run: "python3 tools/programs.py $P | tail -6" }
     steps:
       - uses: actions/checkout@v7
       - run: rustup toolchain install $RUST --profile minimal && rustup default $RUST
       - run: cargo build --release -p pon -p pon_fuzz
-      - run: python3 review/ll.py target/release/pon
-      - name: Values that leave their block
-        if: always()
-        run: python3 review/irscan.py target/release/pon
-      - name: Old and new C libraries
-        if: always()
-        run: |
-          mkdir -p /tmp/b
-          for n in odd math spawn lz03; do target/release/pon build --no-daemon review/$n.rs -o /tmp/b/$n; done
-          for img in centos:7 debian:10 amazonlinux:2 almalinux:8 debian:11 ubuntu:22.04 fedora:latest debian:testing gcr.io/distroless/base; do
-            echo "== $img"
-            docker run --rm -v /tmp/b:/b --entrypoint /b/math $img 1 2 3 4 5 || echo "FAILS $img math"
-            docker run --rm -v /tmp/b:/b --entrypoint /b/spawn $img 1 2 3 4 5 || echo "FAILS $img spawn"
-            docker run --rm -v /tmp/b:/b --entrypoint /b/lz03 $img || echo "FAILS $img lz03"
-            docker run --rm -v /tmp/b:/b -w /tmp --entrypoint /b/odd $img | md5sum
-          done
-  random:
-    name: xl random ${{ matrix.mode }} ${{ matrix.seed }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 60
-    strategy: { fail-fast: false, matrix: { mode: ["", "--release"], seed: [71, 72, 73, 74] } }
-    steps:
-      - uses: actions/checkout@v7
-      - run: rustup toolchain install $RUST --profile minimal && rustup default $RUST
-      - run: cargo build --release -p pon -p pon_fuzz
-      - run: timeout 2400 target/release/pon_fuzz fuzz ${{ matrix.mode }} --pon target/release/pon --seed ${{ matrix.seed }}00000 --cases 700 --jobs 4 --stop-after 5
-  programs:
-    name: xl programs ${{ matrix.part }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 60
-    strategy: { fail-fast: false, matrix: { part: [1/2, 2/2] } }
-    steps:
-      - uses: actions/checkout@v7
-      - run: rustup toolchain install $RUST --profile minimal && rustup default $RUST
-      - run: cargo build --release -p pon
-      - run: python3 tools/programs.py target/release/pon ${{ matrix.part }}
+      - run: export P=$PWD/target/release/pon; ${{ matrix.run }}

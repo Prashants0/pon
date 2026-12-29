@@ -1,7 +1,7 @@
 //! The values of constants and array lengths. Everything in an expression is
 //! evaluated, also what would never run, so an error anywhere refuses it.
 use crate::builtin as method;
-use crate::check::{Checker, scalar};
+use crate::check::{Checked, Checker, scalar};
 use crate::parse::*;
 use crate::types::*;
 use crate::diag;
@@ -59,17 +59,18 @@ type Bad = (&'static str, (u32, u32), String);
 pub fn value(tt: &mut Types, text: &str, ty: Tv, of: (&str, SymId)) -> Result<u64, (Vec<Diag>, Trouble)> { value_in(tt, text, ty, of, false) }
 fn value_in(tt: &mut Types, text: &str, ty: Tv, (owner, of): (&str, SymId), length: bool) -> Result<u64, (Vec<Diag>, Trouble)> {
     if of != NOBODY && let Some(w) = tt.sigs.known_worth(of) {
-        for u in &w.uses { tt.used(*u) }
+        if tt.is_too_deep_with(w.levels) || !tt.sigs.has_room_for(&w) { return Err((vec![], Trouble::Blocked)) }
+        tt.used_too(&w.uses);
         return Ok(tt.keep_tree(ty, &w.is));
     }
     // The names in the length of an array begin at the root of the file.
-    let home = tt.sigs.modules().map_or(0, |m| if length { NOWHERE } else { m.home_of(if of == NOBODY { owner } else { tt.sigs.name(of) }) });
+    let home = tt.sigs.modules().map_or(0, |m| if length { NOWHERE } else { m.stands(if of == NOBODY { owner } else { tt.sigs.name(of) }) });
     let home = std::mem::replace(&mut tt.home, home);
     let r = if of == NOBODY { value_here(tt, text, ty, (owner, of)) } else {
         // It is kept for all others that need it, with everything that it depends on.
-        let (r, uses) = tt.apart(|tt| value_here(tt, text, ty, (owner, of)));
-        for u in &uses { tt.used(*u) }
-        r.map(|is| { tt.sigs.keep_worth(of, Worth { is: is.clone(), uses }); is })
+        let (((r, uses), levels), values) = crate::instance::values_of(|| tt.levels_of(|tt| tt.apart(|tt| value_here(tt, text, ty, (owner, of)))));
+        tt.used_too(&uses);
+        r.map(|is| { tt.sigs.keep_worth(of, Worth { is: is.clone(), uses, levels, values }); is })
     };
     tt.home = home;
     r.map(|v| tt.keep_tree(ty, &v))
@@ -82,20 +83,27 @@ fn value_here(tt: &mut Types, text: &str, ty: Tv, (owner, of): (&str, SymId)) ->
     let outer = std::mem::replace(&mut tt.blocked, false);
     let in_vec = std::mem::replace(&mut tt.in_vec, 0);
     let depth = p.nodes[e as usize].depth;
+    let (at, was) = (tt.at, tt.is_over());
     let checked = tt.deeper(depth, |tt| {
         let mut c = Checker::new(&mut p, tt, UNIT);
         c.constant(e, ty);
         c.done()
     });
-    tt.in_vec = in_vec;
+    (tt.in_vec, tt.at) = (in_vec, at);
+    tt.moved(was);
     let blocked = std::mem::replace(&mut tt.blocked, outer);
     let checked = checked.map_err(|t| (vec![], t))?;
     if let Some(at) = tt.cycle.take() { return Err((p.diags, Trouble::Cycle(at))) }
     if blocked || !p.diags.is_empty() { return Err((p.diags, Trouble::Blocked)) }
+    found(tt, &p, &checked, (e, ty), text, (owner, of))
+}
+/// The value of what was checked. Apart, because checking one constant leads to others.
+#[cfg_attr(debug_assertions, inline(never))]
+fn found(tt: &mut Types, p: &Parser, checked: &Checked, (e, ty): (u32, Tv), text: &str, (owner, of): (&str, SymId)) -> Result<Arc<Tree>, (Vec<Diag>, Trouble)> {
     let typed = Typed { tys: &checked.tys, vars: &checked.vars, tt, wraps: None };
     let bad = |(code, at, msg): Bad| (vec![diag(code, at.0, at.1, msg)], Trouble::Blocked);
-    if of != NOBODY && typed.tt.holds_cell(typed.vars, ty) { typed.tt.sigs.keep_cell(of, shows_cell(&p, typed, e)) }
-    let found = if is_single(ty) { eval(&p, typed, e).map(|b| Tree::Bits(b).into()) } else { tree(&p, typed, e) };
+    if of != NOBODY && typed.tt.holds_cell(typed.vars, ty) { typed.tt.sigs.keep_cell(of, shows_cell(p, typed, e)) }
+    let found = eval_or_tree(p, typed, e, ty);
     match found {
         Ok(v) => Ok(v),
         // It takes more than looking at it.
@@ -116,7 +124,7 @@ pub fn ran(tt: &mut Types, text: &str, ty: Tv, (owner, of): (&str, SymId)) -> Re
         Trouble::Report(code, m, _) => (vec![diag(code, 0, text.len() as u32, m)], Trouble::Blocked),
         t => (diags, t),
     })?;
-    for u in &v.uses { tt.used(*u) }
+    tt.used_too(&v.uses);
     Ok(v.is.clone())
 }
 
@@ -187,12 +195,19 @@ pub fn wide(ty: Ty, v: u64) -> i128 {
     if ty.is_signed() { ((v << up) as i64 >> up) as i128 } else { v as i128 }
 }
 
-/// Evaluate a checked expression of any type.
 /// Is this made here, only to take a part of it, and must the rest be freed? Whether that can be is not seen here.
 fn is_lost(p: &Parser, c: Typed, mut id: u32) -> bool {
     while p.nodes[id as usize].kind == K::Ref { id = p.nodes[id as usize].a }
     !matches!(p.nodes[id as usize].kind, K::Table | K::Nothing | K::Field | K::Index | K::Deref | K::Path) && { let t = c.ty(id); t >= STRUCT && c.tt.owns(c.vars, t) }
 }
+#[inline(never)]
+fn eval_or_tree(p: &Parser, c: Typed, e: u32, ty: Tv) -> Result<Arc<Tree>, Bad> {
+    if let Some(&n) = p.nodes.iter().find(|n| n.kind == K::Ref && n.op & FOREVER == 0 && is_lost(p, c, whole_of(p, n.a))) {
+        return Err(unfit(n));
+    }
+    if is_single(ty) { eval(p, c, e).map(|b| Tree::Bits(b).into()) } else { tree(p, c, e) }
+}
+/// Evaluate a checked expression of any type.
 fn tree(p: &Parser, c: Typed, id: u32) -> Result<Arc<Tree>, Bad> {
     let n = p.nodes[id as usize];
     let part = match n.kind { K::Field | K::Index => n.a, K::Struct => p.rest_of(n, 0).map_or(NONE, |r| r.0), _ => NONE };
@@ -213,7 +228,7 @@ fn tree(p: &Parser, c: Typed, id: u32) -> Result<Arc<Tree>, Bad> {
     }
 }
 #[cold]
-fn unfit(n: Node) -> Bad { ("unsupported", (n.start, n.end), "this is not supported in constants".to_string()) }
+fn unfit(n: Node) -> Bad { ("unsupported", (n.start, n.end), NOT_IN_CONST.to_string()) }
 #[inline(never)]
 fn trees(p: &Parser, c: Typed, n: Node) -> Result<Vec<Arc<Tree>>, Bad> {
     let mut out = Vec::with_capacity(n.b as usize);
@@ -482,7 +497,7 @@ pub fn eval128(p: &Parser, c: Typed, id: u32) -> Result<u128, Bad> {
         K::And => { let v = eval128(p, c, n.a)?; v & part(p, c, n.b, v != 0)? }
         K::Or => { let v = eval128(p, c, n.a)?; v | part(p, c, n.b, v == 0)? }
         K::Cast => if let Some(s) = c.tt.as_struct(c.ty(n.a)) && s.variants.is_some() && s.count == 0 {
-            let Tree::Parts(way, _) = &*tree(p, c, n.a)? else { return Err(("unsupported", at, "this is not supported in constants".into())) };
+            let Tree::Parts(way, _) = &*tree(p, c, n.a)? else { return Err(("unsupported", at, NOT_IN_CONST.into())) };
             let num = c.tt.variants_of(s)[*way as usize].number;
             if is_128_ty(t) {
                 if machine(c.tt.numbers_of(s)).is_signed() { num as i64 as i128 as u128 } else { num as u128 }
@@ -507,11 +522,13 @@ pub fn eval128(p: &Parser, c: Typed, id: u32) -> Result<u128, Bad> {
         K::Field | K::Index | K::Deref | K::Table => match &*tree(p, c, id)? {
             Tree::Bits(b) => *b as u128,
             Tree::Bits128(b) => *b,
-            _ => return Err(("unsupported", at, "this is not supported in constants".into())),
+            _ => return Err(("unsupported", at, NOT_IN_CONST.into())),
         },
-        _ => return Err(("unsupported", at, "this is not supported in constants".into())),
+        _ => return Err(("unsupported", at, NOT_IN_CONST.into())),
     })
 }
+
+const NOT_IN_CONST: &str = "this is not supported in constants; compute it in a function at run time instead";
 
 /// Evaluate a part that Rust evaluates only if `runs`. rustc has checks of its
 /// own for the other parts, which differ between kinds of constants.
@@ -524,7 +541,7 @@ fn never_runs(bad: Bad, runs: bool) -> Bad { if runs { bad } else { ("unsupporte
 fn binary(p: &Parser, c: Typed, id: u32, l: u128) -> Result<u128, Bad> {
     let n = p.nodes[id as usize];
     let t = c.ty(n.a);
-    if t >= STRUCT { return Err(("unsupported", (n.start, n.end), "this is not supported in constants".into())) }
+    if t >= STRUCT { return Err(("unsupported", (n.start, n.end), NOT_IN_CONST.into())) }
     let r = eval128(p, c, n.b)?;
     let bad = |m: String| Err(("constant-overflow", (n.start, n.end), m));
     if t == F64 {

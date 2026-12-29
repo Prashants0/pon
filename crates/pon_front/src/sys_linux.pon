@@ -689,7 +689,7 @@ fn sys_fork_spawn(
             t += 1;
         }
         c_signal(13, 0); // SIGPIPE -> SIG_DFL
-        if c_chdir(address(&dir_c[..])) < 0 { sys_fork_fail(err_w, sys_errno()); }
+        if !dir_c.is_empty() && c_chdir(address(&dir_c[..])) < 0 { sys_fork_fail(err_w, sys_errno()); }
         let mut code = 2i32;
         let mut eacces = false;
         let mut ci = 0usize;
@@ -745,14 +745,15 @@ fn sys_spawn(cmd: &Command, capture: bool) -> IoResult<Child> {
     let table = sys_table(&mut environment)?;
     let env = if inherit { load_usize(c__NSGetEnviron()) } else { address(&table[..]) };
     let mut cwd_c: Option<Vec<u8>> = None;
-    let mut addchdir = 0usize;
     if let Some(dir) = &cmd.cwd {
-        let dir_c = sys_cwd_path(dir.as_path())?;
-        addchdir = c_actions_cwd_ptr();
-        if addchdir == 0 {
-            return sys_fork_spawn(cmd, &dir_c, &args, env, &environment, capture);
-        }
-        cwd_c = Some(dir_c);
+        cwd_c = Some(sys_cwd_path(dir.as_path())?);
+    }
+    let addchdir = c_actions_cwd_ptr();
+    // glibc < 2.24 `posix_spawn` exits 127 instead of reporting exec errors; `addchdir_np`
+    // appeared in glibc 2.29, so fall back to `sys_fork_spawn` whenever it is absent (ll01).
+    if addchdir == 0 {
+        let dir_slice = match &cwd_c { Some(v) => &v[..], None => &[] };
+        return sys_fork_spawn(cmd, dir_slice, &args, env, &environment, capture);
     }
     let mut holder = SysActions { init: false, raw: [0u64; 10] };
     let actions = address(&mut holder.raw);
