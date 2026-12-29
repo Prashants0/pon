@@ -227,6 +227,7 @@ fn sys_open_mode(p: &Path, o: &OpenOptions, mode: i32) -> IoResult<File> {
 }
 // POSIX descriptors are closed exactly once, including on early return.
 fn sys_close(fd: i32) { c_close(fd); }
+fn sys_is_terminal(fd: i32) -> bool { c_isatty(fd) != 0 }
 // read and write may return fewer bytes than requested.
 fn sys_read(fd: i32, buf: &mut [u8]) -> IoResult<usize> {
     let n = c_read(fd, address(buf), buf.len().min(i32::MAX as usize));

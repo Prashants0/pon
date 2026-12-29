@@ -45,6 +45,7 @@ macro_rules! memory {
             Raw { name: "c_ungetc", args: &[I32, USIZE], ret: I32, what: Do::C(CFn::Ungetc) },
             Raw { name: "c___open", args: &[USIZE, I32, I32], ret: I32, what: Do::C(CFn::Open) },
             Raw { name: "c_close", args: &[I32], ret: I32, what: Do::C(CFn::Close) },
+            Raw { name: "c_isatty", args: &[I32], ret: I32, what: Do::C(CFn::Isatty) },
             Raw { name: "c_read", args: &[I32, USIZE, USIZE], ret: I64, what: Do::C(CFn::Read) },
             Raw { name: "c_stat", args: &[USIZE, USIZE], ret: I32, what: Do::C(CFn::Stat) },
             Raw { name: "c_fstat", args: &[I32, USIZE], ret: I32, what: Do::C(CFn::Fstat) },

@@ -2366,8 +2366,7 @@ fn tracks(name: &str) -> bool {
         "[]::windows" | "[]::chunks" | "[]::chunks_mut" | "[]::chunks_exact" | "[]::chunks_exact_mut" |
         "[]::rchunks" | "[]::rchunks_mut" | "[]::rchunks_exact" | "[]::rchunks_exact_mut" |
         "[]::split_at" | "[]::split_at_mut" | "[]::copy_within" | "[]::swap" | "[]::swap_with_slice" |
-        "[]::select_nth_unstable" | "[]::select_nth_unstable_by" | "[]::select_nth_unstable_by_key" |
-        "Vec::split_off" | "Vec::insert" | "Vec::remove" | "Vec::extend_from_within" | "Vec::splice" | "Vec::extract_if" | "String::insert" |
+        "Vec::split_off" | "Vec::insert" | "Vec::remove" | "String::insert" |
         "String::remove" | "String::truncate" | "String::split_off" | "String::replace_range" |
         "String::drain" => true,
         _ => matches!(name.rsplit("::").next(), Some("index" | "index_mut" | "ends" | "cut"))

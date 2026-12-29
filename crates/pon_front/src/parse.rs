@@ -224,7 +224,11 @@ pub mod special {
     pub const ARRAY_LENGTH: u8 = 219;
     /// `Types::iterator_kind`.
     pub const KIND_OF: u8 = 220;
-    pub const ATOMIC: u8 = 221;
+    /// Consume a value without running its destructor.
+    pub const FORGET: u8 = 221;
+    /// Read the discriminant value of an enum reference, or 0 for non-enums.
+    pub const DISCRIM: u8 = 222;
+    pub const ATOMIC: u8 = 223;
     pub const ATOMICS: &[(&[u8], pon_ir::AtomicOp)] = {
         use pon_ir::AtomicOp::*;
         &[(b"load", Load), (b"store", Store), (b"cas", CompareExchange), (b"swap", Swap),

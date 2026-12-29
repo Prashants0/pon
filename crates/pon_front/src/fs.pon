@@ -682,3 +682,6 @@ impl Seek for File {
 impl Seek for &File {
     fn seek(&mut self, pos: SeekFrom) -> IoResult<u64> { sys_seek(self.fd, pos) }
 }
+impl IsTerminal for File {
+    fn is_terminal(&self) -> bool { sys_is_terminal(self.fd) }
+}

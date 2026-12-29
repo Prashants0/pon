@@ -397,7 +397,7 @@ fn with_ints_mapped(text: &str, base_line: u32) -> (String, Vec<u32>) {
             let (signed, size) = (t.starts_with('i'), &t[1..]);
             if match kind { "small" => i >= 4, "int64" => size == "128", "int128" => size != "128", "signed" => !signed, "unsigned" => signed, _ => false } { continue }
             let with = |c: char| format!("{c}{size}");
-            let mut expanded = part.replace("AtomicINT", &format!("Atomic{}{size}", if signed { "I" } else { "U" })).replace("UINT", &with('u')).replace("INT", t).replace("OTHER", &with(if signed { 'u' } else { 'i' })).replace("BITS", if size == "size" { "64" } else { size });
+            let mut expanded = part.replace("AtomicINT", &format!("Atomic{}{size}", if signed { "I" } else { "U" })).replace("NonZeroINT", &format!("NonZero{}{size}", if signed { "I" } else { "U" })).replace("NonZeroUINT", &format!("NonZeroU{size}")).replace("UINT", &with('u')).replace("INT", t).replace("OTHER", &with(if signed { 'u' } else { 'i' })).replace("BITS", if size == "size" { "64" } else { size });
             expanded.push('\n');
             push_lines(&mut out, &mut map, &expanded, orig);
         }

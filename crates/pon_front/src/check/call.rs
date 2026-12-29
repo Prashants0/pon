@@ -640,7 +640,19 @@ impl<'p, 's> Checker<'_, 'p, 's> {
         self.pointers = crate::instance::std_item("ptr_eq").is_some_and(|p| p.0 == c.sym);
         self.pass_types(id, n, (&params[skip.min(params.len())..], ret), at, exp);
         // rustc lints method syntax and the two free fences, but not UFCS.
-        if n.c == 1 { self.check_order(c.sym, n); }
+        if n.c == 1 {
+            self.check_order(c.sym, n);
+            if self.plan.is_none() && is_std(c.sym) && self.sigs.name(c.sym) == "discriminant" && let Some(&arg_t) = c.env.first() {
+                let t = self.res(arg_t);
+                if t != ERR && !is_param(t) && !is_var(t)
+                    && !matches!(self.tt.kind(t), Some(Kind::Option | Kind::Result))
+                    && !self.tt.as_struct(t).is_some_and(|s| s.variants.is_some())
+                {
+                    let m = format!("the return value of `mem::discriminant` is unspecified when called with a non-enum type `{}`", self.show(t));
+                    self.report("bad-call", (n.start, n.end), m, None);
+                }
+            }
+        }
         self.c.calls.push(Called { node: id, key: self.key_of(id), sym: c.sym, env: c.env.clone(), stars: 0, borrow: None });
         if crate::lower::guarded_std_int(self.sigs, c.sym).is_some() { self.heavy = true; }
         self.say(id, c.says.clone());

@@ -38,7 +38,7 @@ fn lacking_help(path: &str) -> Option<&'static str> {
         "std::mem::size_of" | "std::mem::size_of_val" | "std::mem::align_of" | "std::mem::align_of_val" => {
             "type sizes and alignments are not exposed, so there is no replacement"
         }
-        "std::mem::forget" | "std::mem::ManuallyDrop" | "std::mem::MaybeUninit" | "std::mem::transmute" | "std::mem::transmute_copy" | "std::mem::zeroed" | "std::cell::UnsafeCell" => {
+        "std::mem::ManuallyDrop" | "std::mem::MaybeUninit" | "std::mem::transmute" | "std::mem::transmute_copy" | "std::mem::zeroed" | "std::cell::UnsafeCell" => {
             "low-level memory operations are not supported, so there is no replacement"
         }
         p if p.starts_with("std::ptr::") => {

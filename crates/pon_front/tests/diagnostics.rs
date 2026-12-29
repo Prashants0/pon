@@ -208,7 +208,7 @@ fn unsupported_refusals_give_help() {
         ("use std::pin::Pin; fn f() {}", "Pon has no `Pin`"),
         ("use std::any::Any; fn f(x: &dyn Any) { let _ = x; }", "use an `enum` or a `dyn` trait instead"),
         ("use std::collections::LinkedList; fn f() { let _: LinkedList<i32> = LinkedList::new(); }", "use `std::collections::VecDeque`"),
-        ("fn f() { std::mem::forget(vec![1]); }", "there is no replacement"),
+        ("fn f() -> i32 { std::mem::zeroed() }", "there is no replacement"),
         ("fn f() { let _ = std::char::from_u32(65); }", "call `char::from_u32(..)` instead"),
         ("fn f<T: std::fmt::LowerExp>(x: T) { println!(\"{x:e}\"); }", "use a concrete type instead"),
         ("fn f() { debug_assert_eq!(1, 1); }", "no debug-only check"),

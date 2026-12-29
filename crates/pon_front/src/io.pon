@@ -203,6 +203,60 @@ fn io_count(n: usize, available: usize) -> usize {
     if n > available { panic!("range start index {} out of range for slice of length {}", n, available); }
     n
 }
+/// `read_to_end` without a way of its own. `read_to_string` comes here directly, as in Rust: a reader's own
+/// `read_to_end` could make the text shorter.
+fn read_all<R: Read + ?Sized>(from: &mut R, buf: &mut Vec<u8>) -> IoResult<usize> {
+    let start = buf.len();
+    let start_cap = load_usize(address(buf) + 8);
+    let mut max_read_size: usize = 8192;
+    loop {
+        let len = buf.len();
+        let cap = load_usize(address(buf) + 8);
+        let spare = cap - len;
+        if spare < 32 && cap == start_cap {
+            let mut probe = [0u8; 32];
+            match from.read(&mut probe) {
+                Ok(0) => return Ok(len - start),
+                Ok(n) => {
+                    let n = io_count(n, 32);
+                    buf.extend_from_slice(&probe[..n]);
+                    continue;
+                }
+                Err(e) => if e.kind() != ErrorKind::Interrupted { return Err(e); } else { continue; }
+            }
+        }
+        if spare < 32 {
+            buf.reserve(32);
+        }
+        let ptr = load_usize(address(buf));
+        let cap = load_usize(address(buf) + 8);
+        let mut len = buf.len();
+        let spare = cap - len;
+        let capped = spare > max_read_size;
+        let buf_len = if capped { max_read_size } else { spare };
+        let end = len + buf_len;
+        memset(ptr + len, 0, buf_len);
+        loop {
+            let rem = end - len;
+            let dst: &mut [u8] = refer(ptr + len, rem);
+            match from.read(dst) {
+                Ok(0) => return Ok(len - start),
+                Ok(n) => {
+                    let n = io_count(n, rem);
+                    len += n;
+                    store_usize(address(buf) + 16, len);
+                    if n == max_read_size {
+                        max_read_size = max_read_size.saturating_mul(2);
+                        break;
+                    }
+                    let left = end - len;
+                    if left < 32 || (capped && left == 32) { break; }
+                }
+                Err(e) => if e.kind() != ErrorKind::Interrupted { return Err(e); }
+            }
+        }
+    }
+}
 pub trait Read {
     fn by_ref(&mut self) -> &mut Self where Self: Sized { self }
     fn bytes(self) -> IoBytes<Self> where Self: Sized { IoBytes { reader: self } }
@@ -220,62 +274,11 @@ pub trait Read {
         }
         Ok(())
     }
-    fn read_to_end(&mut self, buf: &mut Vec<u8>) -> IoResult<usize> {
-        let start = buf.len();
-        let start_cap = load_usize(address(buf) + 8);
-        let mut max_read_size: usize = 8192;
-        loop {
-            let len = buf.len();
-            let cap = load_usize(address(buf) + 8);
-            let spare = cap - len;
-            if spare < 32 && cap == start_cap {
-                let mut probe = [0u8; 32];
-                match self.read(&mut probe) {
-                    Ok(0) => return Ok(len - start),
-                    Ok(n) => {
-                        let n = io_count(n, 32);
-                        buf.extend_from_slice(&probe[..n]);
-                        continue;
-                    }
-                    Err(e) => if e.kind() != ErrorKind::Interrupted { return Err(e); } else { continue; }
-                }
-            }
-            if spare < 32 {
-                buf.reserve(32);
-            }
-            let ptr = load_usize(address(buf));
-            let cap = load_usize(address(buf) + 8);
-            let mut len = buf.len();
-            let spare = cap - len;
-            let capped = spare > max_read_size;
-            let buf_len = if capped { max_read_size } else { spare };
-            let end = len + buf_len;
-            memset(ptr + len, 0, buf_len);
-            loop {
-                let rem = end - len;
-                let dst: &mut [u8] = refer(ptr + len, rem);
-                match self.read(dst) {
-                    Ok(0) => return Ok(len - start),
-                    Ok(n) => {
-                        let n = io_count(n, rem);
-                        len += n;
-                        store_usize(address(buf) + 16, len);
-                        if n == max_read_size {
-                            max_read_size = max_read_size.saturating_mul(2);
-                            break;
-                        }
-                        let left = end - len;
-                        if left < 32 || (capped && left == 32) { break; }
-                    }
-                    Err(e) => if e.kind() != ErrorKind::Interrupted { return Err(e); }
-                }
-            }
-        }
-    }
+    fn read_to_end(&mut self, buf: &mut Vec<u8>) -> IoResult<usize> { read_all(self, buf) }
     fn read_to_string(&mut self, buf: &mut String) -> IoResult<usize> {
         let start = buf.len();
         let bytes: &mut Vec<u8> = refer(address(buf));
-        let result = self.read_to_end(bytes);
+        let result = read_all(self, bytes);
         let added_len = buf.len() - start;
         if added_len == 0 { return result; }
         let added: &[u8] = refer(load_usize(address(buf)) + start, added_len);
@@ -344,28 +347,29 @@ pub fn read_to_string<R: Read>(mut reader: R) -> IoResult<String> {
     reader.read_to_string(&mut s)?;
     Ok(s)
 }
+fn read_until_byte<R: BufRead + ?Sized>(from: &mut R, byte: u8, buf: &mut Vec<u8>) -> IoResult<usize> {
+    let start = buf.len();
+    loop {
+        let src = match from.fill_buf() {
+            Ok(s) => s,
+            Err(e) => if e.kind() == ErrorKind::Interrupted { continue; } else { return Err(e); }
+        };
+        let mut n = 0;
+        while n < src.len() && src[n] != byte { n += 1; }
+        let done = n < src.len();
+        if done { n += 1; }
+        buf.extend_from_slice(&src[..n]);
+        from.consume(n);
+        if done || n == 0 { return Ok(buf.len() - start); }
+    }
+}
 pub trait BufRead: Read {
     fn fill_buf(&mut self) -> IoResult<&[u8]>;
     fn consume(&mut self, amt: usize);
-    fn read_until(&mut self, byte: u8, buf: &mut Vec<u8>) -> IoResult<usize> {
-        let start = buf.len();
-        loop {
-            let src = match self.fill_buf() {
-                Ok(s) => s,
-                Err(e) => if e.kind() == ErrorKind::Interrupted { continue; } else { return Err(e); }
-            };
-            let mut n = 0;
-            while n < src.len() && src[n] != byte { n += 1; }
-            let done = n < src.len();
-            if done { n += 1; }
-            buf.extend_from_slice(&src[..n]);
-            self.consume(n);
-            if done || n == 0 { return Ok(buf.len() - start); }
-        }
-    }
+    fn read_until(&mut self, byte: u8, buf: &mut Vec<u8>) -> IoResult<usize> { read_until_byte(self, byte, buf) }
     fn read_line(&mut self, buf: &mut String) -> IoResult<usize> {
         let mut bytes = Vec::new();
-        let result = self.read_until(10, &mut bytes);
+        let result = read_until_byte(self, 10, &mut bytes);
         append_utf8(buf, &bytes, result)
     }
     fn split(self, byte: u8) -> IoSplit<Self> where Self: Sized { IoSplit { reader: self, delim: byte } }
@@ -374,6 +378,24 @@ pub trait BufRead: Read {
 impl BufRead for &[u8] {
     fn fill_buf(&mut self) -> IoResult<&[u8]> { Ok(*self) }
     fn consume(&mut self, amt: usize) { *self = &self[amt..]; }
+}
+impl Read for VecDeque<u8> {
+    fn read(&mut self, buf: &mut [u8]) -> IoResult<usize> {
+        let n = copy_input(self.as_slices().0, buf);
+        self.consume(n);
+        Ok(n)
+    }
+}
+impl BufRead for VecDeque<u8> {
+    fn fill_buf(&mut self) -> IoResult<&[u8]> { Ok(self.as_slices().0) }
+    fn consume(&mut self, amt: usize) { drop(self.drain(..amt)); }
+}
+impl IoWrite for VecDeque<u8> {
+    fn write(&mut self, buf: &[u8]) -> IoResult<usize> {
+        self.extend(buf.iter().copied());
+        Ok(buf.len())
+    }
+    fn flush(&mut self) -> IoResult<()> { Ok(()) }
 }
 impl BufRead for StdinLock<'_> {
     fn fill_buf(&mut self) -> IoResult<&[u8]> { sys_stdin_fill() }
@@ -498,6 +520,76 @@ impl<W: IoWrite> Drop for BufWriter<W> {
     }
 }
 
+pub struct LineWriter<W: IoWrite> { inner: BufWriter<W> }
+impl<W: IoWrite> LineWriter<W> {
+    pub fn new(inner: W) -> Self { Self::with_capacity(1024, inner) }
+    pub fn with_capacity(capacity: usize, inner: W) -> Self { LineWriter { inner: BufWriter::with_capacity(capacity, inner) } }
+    pub fn get_ref(&self) -> &W { self.inner.get_ref() }
+    pub fn get_mut(&mut self) -> &mut W { self.inner.get_mut() }
+    pub fn into_inner(self) -> Result<W, IntoInnerError<Self>> {
+        match self.inner.into_inner() {
+            Ok(w) => Ok(w),
+            Err(e) => Err(IntoInnerError { error: e.error, writer: LineWriter { inner: e.writer } }),
+        }
+    }
+}
+impl<W: IoWrite + Debug> Debug for LineWriter<W> {
+    fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult {
+        write!(f, "LineWriter {{ writer: {:?}, buffer: {}/{}, .. }}", self.inner.writer, self.inner.pending.len(), self.inner.capacity)
+    }
+}
+fn last_newline(buf: &[u8]) -> Option<usize> {
+    let mut i = buf.len();
+    while i > 0 {
+        i -= 1;
+        if buf[i] == 10 { return Some(i + 1); }
+    }
+    None
+}
+impl<W: IoWrite> IoWrite for LineWriter<W> {
+    fn write(&mut self, buf: &[u8]) -> IoResult<usize> {
+        let Some(split) = last_newline(buf) else {
+            if self.inner.pending.last() == Some(&10) { self.inner.drain_buffer()?; }
+            return self.inner.write(buf);
+        };
+        if !self.inner.pending.is_empty() { self.inner.drain_buffer()?; }
+        let n = io_count(self.inner.writer.write(&buf[..split])?, split);
+        if n == 0 { return Ok(0); }
+        let rest = if n < split { &buf[n..split] } else { &buf[split..] };
+        let fits = if n < split { rest.len() <= self.inner.capacity } else { rest.len() < self.inner.capacity };
+        if fits {
+            self.inner.pending.extend_from_slice(rest);
+            return Ok(n + rest.len());
+        }
+        Ok(n)
+    }
+    fn write_all(&mut self, buf: &[u8]) -> IoResult<()> {
+        let Some(split) = last_newline(buf) else {
+            if self.inner.pending.last() == Some(&10) { self.inner.drain_buffer()?; }
+            return self.inner.write_all(buf);
+        };
+        let spare = self.inner.capacity - self.inner.pending.len();
+        if !self.inner.pending.is_empty() && split <= spare {
+            self.inner.pending.extend_from_slice(&buf[..split]);
+            self.inner.drain_buffer()?;
+        } else {
+            if !self.inner.pending.is_empty() { self.inner.drain_buffer()?; }
+            self.inner.writer.write_all(&buf[..split])?;
+        }
+        if split < buf.len() { self.inner.write_all(&buf[split..])?; }
+        Ok(())
+    }
+    fn flush(&mut self) -> IoResult<()> { self.inner.flush() }
+}
+
+pub trait IsTerminal { fn is_terminal(&self) -> bool; }
+impl IsTerminal for Stdin { fn is_terminal(&self) -> bool { sys_is_terminal(0) } }
+impl IsTerminal for StdinLock<'_> { fn is_terminal(&self) -> bool { sys_is_terminal(0) } }
+impl IsTerminal for Stdout { fn is_terminal(&self) -> bool { sys_is_terminal(1) } }
+impl IsTerminal for StdoutLock<'_> { fn is_terminal(&self) -> bool { sys_is_terminal(1) } }
+impl IsTerminal for Stderr { fn is_terminal(&self) -> bool { sys_is_terminal(2) } }
+impl IsTerminal for StderrLock<'_> { fn is_terminal(&self) -> bool { sys_is_terminal(2) } }
+
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
 pub struct Cursor<T> { inner: T, pos: u64 }
 impl<T> Cursor<T> {
@@ -617,6 +709,11 @@ impl<R: Read> Read for BufReader<R> {
     fn read_to_string(&mut self, buf: &mut String) -> IoResult<usize> {
         let mut bytes = Vec::new();
         let r = self.read_to_end(&mut bytes);
+        // Text that was there already stays alone after an error, as in Rust.
+        if !buf.is_empty() {
+            if r.is_err() { return r; }
+            return append_utf8(buf, &bytes, Ok(bytes.len()));
+        }
         append_utf8(buf, &bytes, r)
     }
     fn read(&mut self, buf: &mut [u8]) -> IoResult<usize> {
@@ -715,7 +812,8 @@ impl<R: Read> Read for IoTake<R> {
         if self.left == 0 { return Ok(0); }
         let max = self.left.min(buf.len() as u64) as usize;
         let n = self.inner.read(&mut buf[..max])?;
-        self.left -= io_count(n, max) as u64;
+        assert!(n as u64 <= self.left, "number of read bytes exceeds limit");
+        self.left -= n as u64;
         Ok(n)
     }
 }
@@ -782,6 +880,14 @@ impl<A: Read, B: Read> Read for IoChain<A, B> {
         }
         self.second.read(buf)
     }
+    fn read_to_end(&mut self, buf: &mut Vec<u8>) -> IoResult<usize> {
+        let mut n = 0;
+        if !self.done {
+            n = self.first.read_to_end(buf)?;
+            self.done = true;
+        }
+        Ok(n + self.second.read_to_end(buf)?)
+    }
 }
 impl<A: BufRead, B: BufRead> BufRead for IoChain<A, B> {
     fn fill_buf(&mut self) -> IoResult<&[u8]> {
@@ -809,7 +915,8 @@ fn bufwriter_fmt<W: IoWrite>(bw: &mut BufWriter<W>, val: usize, method: usize, s
     let mut adapter = IoFormat { writer: bw, error };
     let mut buf = FormatBuffer { text: String::new(), sink: &mut adapter };
     let s: &Formatter<'_> = refer(spec);
-    let mut f = Formatter { out: address(&mut buf), flags: s.flags | 256,
+    let stream = if s.flags & 4 == 0 { 256 } else { 0 };
+    let mut f = Formatter { out: address(&mut buf), flags: s.flags | stream,
         fill: s.fill, wide: s.wide, exact: s.exact, of: [] };
     let call: fn(usize, &mut Formatter<'_>) -> FmtResult = read(address(&method));
     let r = call(val, &mut f);

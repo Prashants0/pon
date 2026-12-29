@@ -1725,6 +1725,22 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
     fn text_operand(&mut self, node: u32, mut t: Tv) {
         while let Some((_, to)) = self.pointee(t) && self.is_reference(to) { self.star(node); t = to }
         if self.is_text(t) && t != STRING && t != STR { return }
+        let mut inner = t;
+        let has_ref = self.pointee(inner).is_some();
+        while let Some((_, next)) = self.pointee(inner) { inner = next }
+        let mut stepped = false;
+        while let Some(next) = self.tt.boxed(inner).or_else(|| self.shared_target(inner)) { inner = next; stepped = true }
+        if has_ref && stepped && (matches!(inner, STR | STRING) || self.is_open_var(inner)) {
+            if self.refer(node, t, REF_STR, true) {
+                let tail_ty = self.res(self.c.tys[self.tail(node) as usize]);
+                let mut cur = node;
+                while self.node(cur).kind == K::Block && self.node(cur).c != NONE {
+                    self.c.tys[cur as usize] = tail_ty;
+                    cur = self.node(cur).c;
+                }
+            }
+            return;
+        }
         let n = self.node(node);
         let msg = format!("expected `&str`, found `{}`", self.show(t));
         let fix = match t {
@@ -2954,7 +2970,7 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
         }
         let op = match name {
             b"order" => special::ORDER, b"total" => special::TOTAL, b"default_of" => special::DEFAULT, b"cloned" => special::CLONED,
-            b"array_length" => special::ARRAY_LENGTH, b"kind_of" => special::KIND_OF, b"step" => special::STEP, b"address" => special::ADDRESS, b"extent" => special::EXTENT, b"refer" => special::REFER, b"read" => special::READ, b"write" => special::WRITE, b"blank" => special::BLANK, b"zeroed" => special::ZEROED, b"copy" => special::COPY, b"ordering" => special::ORDERING, b"shown" => special::SHOWN, b"shown_debug" => special::SHOWN_DEBUG, b"hashed" => special::HASHED, b"dropped" => special::DROPPED, b"emptied" => special::EMPTIED,
+            b"array_length" => special::ARRAY_LENGTH, b"kind_of" => special::KIND_OF, b"step" => special::STEP, b"address" => special::ADDRESS, b"extent" => special::EXTENT, b"refer" => special::REFER, b"read" => special::READ, b"write" => special::WRITE, b"blank" => special::BLANK, b"zeroed" => special::ZEROED, b"copy" => special::COPY, b"ordering" => special::ORDERING, b"shown" => special::SHOWN, b"shown_debug" => special::SHOWN_DEBUG, b"hashed" => special::HASHED, b"dropped" => special::DROPPED, b"emptied" => special::EMPTIED, b"forget_val" => special::FORGET, b"discrim_of" => special::DISCRIM,
             _ => return None,
         };
         let mut of = self.ret;
@@ -2964,11 +2980,12 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
         (self.heavy, self.c.keeps) = (true, true);
         Some(match op {
             special::ORDER => I32,
+            special::DISCRIM => Prim::I64 as Tv,
             special::TOTAL | special::SHOWN | special::SHOWN_DEBUG => self.ret,
             special::ORDERING => self.tt.named("Ordering").unwrap_or(ERR),
             special::ARRAY_LENGTH | special::KIND_OF | special::STEP | special::BLANK | special::ZEROED | special::COPY | special::DROPPED => {
                 let at = (n.b + n.c) as usize;
-                let of = if n.op == TYPED { self.written(BIG_TY, self.p.extra[at]) } else { None };
+                let of = if n.op == TYPED { self.written_as(BIG_TY, self.p.extra[at], None, op == special::KIND_OF) } else { None };
                 // Lowering finds the type there.
                 self.p.nodes[id as usize].a = self.c.tys.len() as u32;
                 self.p.nodes.push(Node { kind: K::Err, ..n });
@@ -2977,7 +2994,7 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
             }
             special::ADDRESS | special::EXTENT => USIZE,
             special::REFER | special::READ => { self.made.push(id); self.new_var(ANY) }
-            special::WRITE | special::HASHED | special::EMPTIED => UNIT,
+            special::WRITE | special::HASHED | special::EMPTIED | special::FORGET => UNIT,
             _ => of,
         })
     }
