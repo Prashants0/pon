@@ -46,8 +46,10 @@ impl Emitter {
         out::frame_block(&self.cfg, calls).filter(|&b| b != 0)
     }
 
-    fn run(&mut self, f: &Func) -> CompiledFn {
+    fn run(&mut self, f: &Func, linux: bool) -> CompiledFn {
         let frame = self.graph(f);
+        self.isel.linux = linux;
+        self.out.linux = linux;
         self.isel.run(f, &self.cfg, frame);
         self.ra.run(f, &self.cfg, &self.isel, frame);
         self.out.run(f, &self.cfg, &self.isel, &self.ra, frame)
@@ -56,8 +58,13 @@ impl Emitter {
 
 /// Pure, deterministic and thread-safe.
 pub fn emit(f: &Func) -> CompiledFn {
+    emit_for(f, Platform::host())
+}
+
+fn arm64(f: &Func, platform: Platform) -> CompiledFn {
     let mut e = EMITTER.take().unwrap_or_default();
-    let c = e.run(f);
+    e.out.lse = platform.has_lse();
+    let c = e.run(f, platform.os() == pon_ir::Os::Linux);
     EMITTER.set(Some(e));
     c
 }
@@ -65,7 +72,7 @@ pub fn emit(f: &Func) -> CompiledFn {
 /// Emit optimized SSA `f` for `platform`.
 pub fn emit_for(f: &Func, platform: Platform) -> CompiledFn {
     match platform {
-        Platform::MacArm64 => emit(f),
+        Platform::MacArm64 | Platform::LinuxArm64 => arm64(f, platform),
         other => unimplemented!("pon_emit does not support target {} yet", other.triple()),
     }
 }
@@ -80,9 +87,10 @@ pub fn emit_checked(f: &Func) -> Result<CompiledFn, String> { emit_limited(f, 0)
 #[doc(hidden)]
 pub fn emit_limited(f: &Func, force: u32) -> Result<CompiledFn, String> {
     let mut e = Emitter::default();
+    e.out.lse = Platform::host().has_lse();
     e.ra.force = force;
     e.out.trace = Some(check::Trace::default());
-    let c = e.run(f);
+    let c = e.run(f, Platform::host().os() == pon_ir::Os::Linux);
     let t = e.out.trace.as_ref().unwrap();
     check::check(t, &e.cfg, &e.isel).map_err(|m| format!("{m}\n{}", check::dump(t, &e.cfg, &e.isel)))?;
     Ok(c)
@@ -96,6 +104,8 @@ pub fn timings(f: &Func) -> [f64; 4] {
     let t0 = now();
     let frame = e.graph(f);
     let t1 = now();
+    e.isel.linux = Platform::host().os() == pon_ir::Os::Linux;
+    e.out.linux = e.isel.linux;
     e.isel.run(f, &e.cfg, frame);
     let t2 = now();
     e.ra.run(f, &e.cfg, &e.isel, frame);

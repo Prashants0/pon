@@ -1,0 +1,19 @@
+// What an impl promises about the types of the traits above its own.
+type-mismatch | trait A{type Out; } trait S<X>:A<Out=String>{} struct H<'a>(&'a str); impl<'a> A for H<'a>{type Out=&'a str; } impl<'a> S<& str> for H<'a>{} fn r<X,T:S<X>>(t:&T)->X{ loop {} } fn main(){ let s=String::from("safe"); println!("{}",r(&H(&s))) }
+ok | trait A{type Out; } trait S<X>:A<Out=String>{} struct H<'a>(&'a str); impl<'a> A for H<'a>{type Out=String; } impl<'a> S<& str> for H<'a>{} fn r<X,T:S<X>>(t:&T)->X{ loop {} } fn main(){ let s=String::from("safe"); if s.len() > 5 { println!("{}",r(&H(&s))) } }
+ok | trait A{type Out; } trait S<X>:A<Out=X>{} struct H<'a>(&'a str); impl<'a> A for H<'a>{type Out=&'a str; } impl<'a> S<&'a str> for H<'a>{} fn r<X,T:S<X>>(t:&T)->X{ loop {} } fn main(){ let s=String::from("safe"); if s.len() > 5 { println!("{}",r(&H(&s))) } }
+wrong-lifetime | trait A{type Out; } trait S<X>:A<Out=X>{} struct H<'a>(&'a str); impl<'a> A for H<'a>{type Out=&'a str; } impl<'a> S<&str> for H<'a>{} fn r<X,T:S<X>>(t:&T)->X{ loop {} } fn main(){ let s=String::from("safe"); if s.len() > 5 { println!("{}",r(&H(&s))) } }
+missing-lifetime | trait A{type Out; } trait S<X>:A<Out=X>{} struct H<'a>(&'a str); impl<'a> A for H<'a>{type Out=&'a str; } impl<'a> S<& str> for H<>{} fn r<X,T:S<X>>(t:&T)->X{} fn main(){ let s=String::from("safe"); println!("{}",r(&H(&s))) }
+type-mismatch | trait A{type Out; } trait S:A<Out=String>{} impl A for i32 {type Out=i32; } impl S for i32 {}
+type-mismatch | trait A{type Out; } trait S<X>:A<Out=String>{} impl A for i32 {type Out=i32; } impl S<u8> for i32 {}
+type-mismatch | trait A{type Out; } trait S<X>:A<Out=X>{} impl A for i32 {type Out=i32; } impl S<u8> for i32 {}
+ok | trait A{type Out; } trait S<X>:A<Out=X>{} impl A for i32 {type Out=i32; } impl S<i32> for i32 {}
+type-mismatch | trait A{type Out; } trait S:A<Out=String>{} struct H<'a>(&'a str); impl<'a> A for H<'a> {type Out=&'a str; } impl<'a> S for H<'a> {}
+type-mismatch | trait A{type Out; } trait S:A<Out=String>{} struct H<'a>(&'a str); impl<'a> A for H<'a> {type Out=&'a str; } impl S for H<'_> {}
+wrong-lifetime | trait A{type Out; } trait S:A<Out=&'static str>{} struct H<'a>(&'a str); impl<'a> A for H<'a> {type Out=&'a str; } impl<'a> S for H<'a> {}
+type-mismatch | trait A{type Out; } trait S:A<Out=String>{} struct H<T>(T); impl<T> A for H<T> {type Out=T; } impl<T> S for H<T> {}
+ok | trait A{type Out; } trait S:A<Out=String>{} struct H<T>(T); impl<T> A for H<T> {type Out=T; } impl S for H<String> {}
+type-mismatch | trait A{type Out; } trait S:A<Out=String>{} struct H<T>(T); impl<T> A for H<T> {type Out=T; } impl S for H<i32> {}
+missing-trait | fn f<I: Iterator<Item = String>>(i: I) {} fn main() { f([1].iter()); }
+missing-trait | fn f<I: Iterator<Item = String>>(i: I) {} fn g<'a>(s: &'a [&'a str]) { f(s.iter()); }
+borrowed-too-short | fn f<I: Iterator<Item = &'static str>>(i: I) {} fn g<'a>(s: &'a [&'a str]) { f(s.iter().copied()); }

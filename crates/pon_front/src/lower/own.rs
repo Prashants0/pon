@@ -1,5 +1,6 @@
 //! Values that own memory: freeing, moving away, copying and comparing them.
 use super::*;
+use super::choose::{Cut, merge_cut};
 
 /// Something to be freed.
 #[derive(Clone, Copy)]
@@ -9,6 +10,35 @@ pub(super) enum What {
     /// length are in locals from the first on, and the next index in the second.
     Rest(u32, Local, Tv),
 }
+/// Which values patterns may have moved something out of, that is or was part of an array. This belongs
+/// to a point of the program: where ways meet, it is what any of them brings.
+#[derive(Default)]
+pub(super) struct Cuts {
+    now: Split,
+    /// The same at labels that something jumps to, by their numbers. With `true`, the code there frees one
+    /// value on the way out, and only that matters.
+    at: Vec<Option<(bool, Split)>>,
+}
+/// Values that go away in pieces. Most of them are the same in many places.
+type Split = Rc<Vec<Rc<Piece>>>;
+/// One of them, by place and type: the first field of a struct is where the struct is.
+struct Piece {
+    at: Place,
+    ty: Tv,
+    cut: Cut,
+    /// Where it was in `drops` when it was last looked for.
+    seen: Cell<u32>,
+}
+/// The order in which such a value goes away.
+pub(super) enum Plan {
+    Value(Place, Tv),
+    /// The pieces of an array, the last first.
+    Array(Vec<Plan>),
+    /// The fields of a struct or tuple, in their order.
+    Fields(Vec<Plan>),
+    /// Enum `(place, type)` with custom plans for specific variants `(way, plan)`.
+    Enum(Place, Tv, Vec<(u32, Plan)>),
+}
 pub(super) struct Owned {
     what: What,
     /// Code that frees this and all before it on the way to a label, if there is some.
@@ -17,6 +47,8 @@ pub(super) struct Owned {
     gone: u32,
     /// It lasts as long as the variable that is being declared.
     pub lasts: bool,
+    /// It is an argument or part of what is being put together, and goes with that.
+    flight: bool,
 }
 
 impl Lower<'_, '_, '_> {
@@ -28,8 +60,31 @@ impl Lower<'_, '_, '_> {
     }
     pub(super) fn own_what(&mut self, what: What) {
         debug_assert!(self.dead || !matches!(what, What::Value(Place::Val(..), _)), "this place is gone after the block");
-        self.drops.push(Owned { what, exits: vec![], gone: NONE, lasts: false });
+        if self.cuts.is_some() { self.whole_again(what) }
+        self.drops.push(Owned { what, exits: vec![], gone: NONE, lasts: false, flight: false });
     }
+    /// The same for a part of something that is not complete yet, until `disown`.
+    pub(super) fn own_part(&mut self, p: Place, t: Tv) {
+        let before = self.drops.len();
+        self.own(p, t);
+        if let Some(o) = self.drops.get_mut(before) { o.flight = true }
+    }
+    /// The same for a temporary value, which stays until the end of the statement, or with `lasts` as long as
+    /// the variable. If that is left before, all that is not complete there goes away first.
+    pub(super) fn own_temporary(&mut self, p: Place, t: Tv, lasts: bool) {
+        let before = self.drops.len();
+        self.own(p, t);
+        if self.drops.len() == before { return }
+        self.drops[before].lasts = lasts;
+        let floor = self.floor.min(before);
+        let at = floor + self.drops[floor..before].iter().rposition(|o| !o.flight && (o.lasts || !lasts)).map_or(0, |i| i + 1);
+        if at == before { return }
+        for o in &mut self.drops[at..] { o.exits.clear() }
+        self.drops[at..].rotate_right(1);
+    }
+    /// Begin a scope of its own for temporary values. Gives where it begins in `drops`, and what to set `floor` to
+    /// at its end.
+    pub(super) fn scope(&mut self) -> (usize, usize) { let base = self.drops.len(); (base, std::mem::replace(&mut self.floor, base)) }
     /// What was added since `drops` had the length `from` goes away just before what is at `p`.
     pub(super) fn own_after(&mut self, p: Place, from: usize) {
         let Some(i) = self.drops[..from].iter().rposition(|o| matches!(o.what, What::Value(q, _) if q == p)) else { return };
@@ -49,6 +104,7 @@ impl Lower<'_, '_, '_> {
             let Some(o) = self.drops.pop() else { break };
             if o.lasts { kept.push(Owned { exits: vec![], ..o }); continue }
             if !self.dead && o.gone != self.blocks.len() as u32 { self.free(o.what) }
+            if self.cuts.is_some() { self.whole_again(o.what) }
         }
         self.drops.extend(kept.into_iter().rev());
     }
@@ -77,17 +133,181 @@ impl Lower<'_, '_, '_> {
             self.later(label, Rest::Free(self.drops[i].what, next));
             next = label;
         }
+        if self.cuts.is_some() && next != to { self.carry_out(base, to, next) }
         next
     }
+    /// All ways to `to` share the code that frees something on the way there, so there it goes away in
+    /// pieces if it does for one of them. What stays is known at `to` itself.
+    #[cold]
+    #[inline(never)]
+    fn carry_out(&mut self, base: usize, to: Label, next: Label) {
+        let Some(cuts) = &mut self.cuts else { return };
+        let now = Rc::clone(&cuts.now);
+        cuts.label(next).0 = true;
+        let mut stay = vec![];
+        for piece in now.iter() {
+            let Some(i) = self.where_is(piece) else { continue };
+            if i < base { stay.push(Rc::clone(piece)); continue }
+            let Some(&(_, exit)) = self.drops[i].exits.iter().rev().find(|e| e.0 == to) else { continue };
+            let Some(cuts) = &mut self.cuts else { return };
+            let l = cuts.label(exit);
+            l.0 = true;
+            join(&mut l.1, std::slice::from_ref(piece));
+        }
+        if stay.is_empty() || self.is_placed(to) { return }
+        if let Some(cuts) = &mut self.cuts { join(&mut cuts.label(to).1, &stay) }
+    }
+    /// Which entry of `drops` it is.
+    fn where_is(&self, piece: &Piece) -> Option<usize> {
+        let there = |o: &Owned| matches!(o.what, What::Value(p, t) if p == piece.at && self.c.vars.settle(t) == piece.ty);
+        let seen = piece.seen.get() as usize;
+        if self.drops.get(seen).is_some_and(there) { return Some(seen) }
+        let i = self.drops.iter().rposition(there)?;
+        piece.seen.set(i as u32);
+        Some(i)
+    }
+    fn is_placed(&self, label: Label) -> bool { self.labels[label.0 as usize] < UNUSED }
+    /// Something goes from here to `to`.
+    #[cold]
+    #[inline(never)]
+    pub(super) fn carry(&mut self, to: Label) {
+        if self.is_placed(to) { return }
+        let Some(cuts) = &mut self.cuts else { return };
+        if cuts.now.is_empty() { return }
+        let now = Rc::clone(&cuts.now);
+        let l = cuts.label(to);
+        if l.0 { return }
+        if l.1.is_empty() { l.1 = now } else if !Rc::ptr_eq(&l.1, &now) { join(&mut l.1, &now) }
+    }
+    /// On the way to `to` goes also what is cut like this.
+    pub(super) fn carry_cut(&mut self, to: Label, p: Place, t: Tv, cut: Cut) {
+        let piece = Rc::new(Piece { at: p, ty: self.c.vars.settle(t), cut, seen: Cell::new(0) });
+        join(&mut self.cuts.get_or_insert_default().label(to).1, &[piece]);
+    }
+    /// The code of `label` begins.
+    #[cold]
+    #[inline(never)]
+    pub(super) fn arrive(&mut self, label: Label) {
+        let Some(cuts) = &mut self.cuts else { return };
+        cuts.now = cuts.at.get_mut(label.0 as usize).and_then(Option::take).map_or_else(Split::default, |l| l.1);
+    }
+    /// From here on, the value at `p` goes away in these pieces too.
+    pub(super) fn set_cut(&mut self, p: Place, t: Tv, cut: Cut) {
+        let piece = Rc::new(Piece { at: p, ty: self.c.vars.settle(t), cut, seen: Cell::new(0) });
+        join(&mut self.cuts.get_or_insert_default().now, &[piece]);
+    }
+    /// What goes away here, or begins, is in one piece from here on.
+    #[cold]
+    #[inline(never)]
+    fn whole_again(&mut self, what: What) {
+        let (Some(cuts), What::Value(p, t)) = (&mut self.cuts, what) else { return };
+        let t = self.c.vars.settle(t);
+        if let Some(i) = cuts.now.iter().rposition(|c| c.at == p && c.ty == t) { Rc::make_mut(&mut cuts.now).remove(i); }
+    }
+    /// After the code that frees something on the way out.
+    pub(super) fn forget_cuts(&mut self) { if let Some(cuts) = &mut self.cuts { cuts.now = Split::default() } }
 
     // -------------------------------------------- Freeing and moving
 
     pub(super) fn free(&mut self, what: What) {
         match what {
-            What::Value(p, t) => self.drop_value(p, t),
+            What::Value(p, t) => if self.cuts.is_none() || !self.drop_cut(p, t) { self.drop_value(p, t) },
             What::Rest(vec, next, elem) => {
                 self.drop_elements(Place::Ptr(Local(vec), 0), Held::Local(next), Held::Local(Local(vec + 2)), elem);
                 self.free_buffer(Place::Locals(vec));
+            }
+        }
+    }
+    /// Free what is at a place that is written next. Then it is whole again.
+    #[inline]
+    pub(super) fn drop_place(&mut self, p: Place, t: Tv) {
+        if self.cuts.is_some() && self.drop_part(p, t) { return }
+        self.drop_value(p, t);
+    }
+    /// Free a value in pieces, if it goes away like that here.
+    #[cold]
+    #[inline(never)]
+    fn drop_cut(&mut self, p: Place, t: Tv) -> bool {
+        let t = self.c.vars.settle(t);
+        let Some(piece) = self.cuts.as_ref().and_then(|c| c.now.iter().rfind(|c| c.at == p && c.ty == t)).cloned() else { return false };
+        let plan = self.plan_of(p, t, &piece.cut);
+        self.free_plan(&plan);
+        true
+    }
+    /// The same for a value or a part of one that is written next.
+    #[cold]
+    #[inline(never)]
+    fn drop_part(&mut self, p: Place, t: Tv) -> bool {
+        let t = self.c.vars.settle(t);
+        let Some(now) = self.cuts.as_ref().map(|c| Rc::clone(&c.now)) else { return false };
+        let mut found = None;
+        for (i, piece) in now.iter().enumerate() {
+            let same = piece.at == p && piece.ty == t;
+            if !same && !matches!(piece.cut, Cut::Fields(_)) || self.where_is(piece).is_none() { continue }
+            let mut rest = piece.cut.clone();
+            if same { found = Some(piece.cut.clone()) } else {
+                found = self.take_cut(piece.at, piece.ty, &mut rest, (p, t));
+                if found.is_none() { continue }
+            }
+            let Some(cuts) = &mut self.cuts else { break };
+            let list = Rc::make_mut(&mut cuts.now);
+            if same { list.remove(i); } else { list[i] = Rc::new(Piece { cut: rest, seen: piece.seen.clone(), ..**piece }) }
+            break;
+        }
+        let Some(cut) = found else { return false };
+        let plan = self.plan_of(p, t, &cut);
+        self.free_plan(&plan);
+        true
+    }
+    /// Take the part `of` out of what is cut in the value at `p`.
+    fn take_cut(&mut self, p: Place, t: Tv, cut: &mut Cut, of: (Place, Tv)) -> Option<Cut> {
+        let Cut::Fields(list) = cut else { return None };
+        for i in 0..list.len() {
+            let (p, t) = self.field(p, t, list[i].0);
+            let t = self.c.vars.settle(t);
+            if (p, t) == of { return Some(list.remove(i).1) }
+            let found = self.take_cut(p, t, &mut list[i].1, of);
+            if found.is_some() { return found }
+        }
+        None
+    }
+    #[cold]
+    #[inline(never)]
+    fn free_plan(&mut self, plan: &Plan) {
+        match plan {
+            Plan::Value(p, t) => self.drop_value(*p, *t),
+            Plan::Array(items) | Plan::Fields(items) => for sub in items { self.free_plan(sub) },
+            Plan::Enum(p, t, custom) => {
+                let shape = self.shape(*t);
+                if shape.tag == Ty::Unit {
+                    if let Some((_, sub)) = custom.first() { self.free_plan(sub) } else { self.drop_fields(*p, *t) }
+                    return;
+                }
+                let done = self.label();
+                let mut cases = vec![];
+                let mut ways = vec![];
+                for (i, &(first, count)) in shape.ways.iter().enumerate() {
+                    let has = shape.parts[first as usize..][..count as usize].iter().any(|part| self.tt.owns(&self.c.vars, part.ty));
+                    let to = if has { let to = self.label(); ways.push((to, i as u32, (first, count))); to } else { done };
+                    cases.push((i as i128, i as i128, to));
+                }
+                if ways.is_empty() { return }
+                cases.push((shape.ways.len() as i128, i128::MAX, done));
+                let tag = self.load(*p, shape.tag);
+                self.branch_on(tag, shape.tag, cases);
+                for (label, way, (first, count)) in ways {
+                    self.place_label(label);
+                    if let Some((_, sub)) = custom.iter().find(|(w, _)| *w == way) {
+                        self.free_plan(sub);
+                    } else {
+                        for i in first..first + count {
+                            let (fp, ft) = self.field(*p, *t, i);
+                            self.drop_value(fp, ft);
+                        }
+                    }
+                    self.jump(done);
+                }
+                self.place_label(done);
             }
         }
     }
@@ -362,6 +582,7 @@ impl Lower<'_, '_, '_> {
         if self.has_own(t, Known::Clone) { let (p, t) = self.ask_trait(Known::Clone, "clone", t, &[from], None); return self.copy(p, to, t) }
         match self.tt.get(t) {
             Some(d) if d.kind == Kind::Array => {
+                let old = self.clone_pos.replace(Pos::LIBRARY);
                 let e = self.layout(d.elem);
                 if matches!((from, to), (Place::Locals(_), _) | (_, Place::Locals(_))) || d.len <= 4 {
                     for i in 0..d.len { self.clone_value(Self::element(from, e, i), Self::element(to, e, i), d.elem) }
@@ -371,16 +592,37 @@ impl Lower<'_, '_, '_> {
                         l.clone_value(from, to, d.elem);
                     });
                 }
+                self.clone_pos = old;
             }
-            Some(d) if d.kind.is_compound() => self.clone_fields(from, to, t),
-            Some(d) => { let v = self.view_at(from, t); self.clone_list(v, to, d.elem) }
-            None if matches!((from, to), (Place::Locals(_), _) | (_, Place::Locals(_))) => self.clone_fields(from, to, t),
+            Some(d) if d.kind.is_compound() => {
+                let old = self.clone_pos.replace(Pos::LIBRARY);
+                self.clone_fields(from, to, t);
+                self.clone_pos = old;
+            }
+            Some(d) => {
+                let old = self.clone_pos.replace(Pos::LIBRARY);
+                let v = self.view_at(from, t);
+                self.clone_list(v, to, d.elem);
+                self.clone_pos = old;
+            }
+            None if matches!((from, to), (Place::Locals(_), _) | (_, Place::Locals(_)))
+                && !self.derived_custom_clone(t) => self.clone_fields(from, to, t),
             None => {
+                let from = self.in_memory(from, t);
+                let out = if matches!(to, Place::Locals(_)) { self.new_slot(t) } else { to };
                 let callee = self.helper_of(t, Helper::Clone);
-                let args = vec![self.address(to), self.address(from)];
+                let args = vec![self.address(out), self.address(from)];
                 self.run(callee, args, Ty::Unit);
+                if out != to { self.copy(out, to, t) }
             }
         }
+    }
+    /// Does `t` derive `Clone` over a field with a custom `Clone` impl (such as `RefCell`)?
+    fn derived_custom_clone(&self, t: Tv) -> bool {
+        !self.sigs.check_only
+            && self.tt.custom(&self.c.vars, t, Known::Clone)
+            && self.tt.as_struct(t).is_some_and(|s| !is_std(s.sym)
+                && matches!(self.sigs.signature(s.sym), Some(Sig::Struct(d)) if d.clone_at.1 > 0))
     }
     /// Is `clone` of it nothing but a copy?
     pub(super) fn copies(&self, t: Tv) -> bool { !self.tt.owns(&self.c.vars, t) && !self.tt.custom(&self.c.vars, t, Known::Clone) }
@@ -419,10 +661,12 @@ impl Lower<'_, '_, '_> {
         let new = Place::Ptr(self.new_local(Ty::Usize), 0);
         let at = self.word(to, 0);
         if let Place::Ptr(l, _) = new { self.emit(Inst::Set(l, at)); }
+        let prev_clone = self.clone_pos.take();
         self.each(Held::Num(0), self.held(v.len), |l, i| {
             let (from, to) = (l.at_index(v.at, i, e), l.at_index(new, i, e));
             l.clone_value(from, to, elem);
         });
+        self.clone_pos = prev_clone;
     }
     /// The words of a vector with memory for as many elements as it has.
     pub(super) fn set_words(&mut self, to: Place, at: Value, len: Value, e: Layout) {
@@ -550,6 +794,7 @@ impl Lower<'_, '_, '_> {
         if self.tt.is_ref(s) || self.tt.is_ref(t) {
             let inner = |l: &Self, t: Tv| l.tt.get(t).map_or(UNIT, |d| l.c.vars.settle(d.elem));
             let (x, y) = (inner(self, s), inner(self, t));
+            if self.behind_words(s) != s { return self.ask_equal(a, b, x, no, ne) }
             if self.is_wide(s) || self.is_wide(t) || self.tt.is_ref(s) != self.tt.is_ref(t) {
                 // The other can lead to a `Vec` or an array.
                 let view = |l: &mut Self, at: Place, t: Tv, to: Tv| {
@@ -576,15 +821,7 @@ impl Lower<'_, '_, '_> {
                 let (v, w) = (self.view_at(a, s), self.view_at(b, t));
                 self.compare_lists(v, self.c.vars.settle(d.elem), w, self.c.vars.settle(e.elem), no);
             }
-            _ if self.has_own(s, Known::PartialEq) => {
-                // A tuple forwards != to its fields. Derived types and assert_ne! negate eq.
-                let ne = ne && self.forwards_operator(s, Known::PartialEq);
-                let method = if ne { "ne" } else { "eq" };
-                let (p, _) = self.ask_trait(Known::PartialEq, method, s, &[a, b], None);
-                let cond = self.load(p, Ty::Bool);
-                let cond = if ne { self.emit(Inst::Not { ty: Ty::Bool, a: cond }) } else { cond };
-                self.or_else(cond, no);
-            }
+            _ if self.has_own(s, Known::PartialEq) => self.ask_equal(a, b, s, no, ne),
             _ if matches!((a, b), (Place::Locals(_), _) | (_, Place::Locals(_))) || self.is_flat(s) => self.compare_fields(a, b, (s, t), no, false),
             _ => {
                 let callee = self.helper_of(s, Helper::Eq);
@@ -594,6 +831,15 @@ impl Lower<'_, '_, '_> {
             }
         }
     }
+    /// The same for a type with an `eq` of its own. That of a `dyn` is at the two words that lead to it.
+    fn ask_equal(&mut self, a: Place, b: Place, t: Tv, no: Label, ne: bool) {
+        // A tuple forwards != to its fields. Derived types and assert_ne! negate eq.
+        let ne = ne && self.forwards_operator(t, Known::PartialEq);
+        let (p, _) = self.ask_trait(Known::PartialEq, if ne { "ne" } else { "eq" }, t, &[a, b], None);
+        let cond = self.load(p, Ty::Bool);
+        let cond = if ne { self.emit(Inst::Not { ty: Ty::Bool, a: cond }) } else { cond };
+        self.or_else(cond, no);
+    }
     pub(super) fn compare_fields(&mut self, a: Place, b: Place, (s, t): (Tv, Tv), no: Label, ne: bool) {
         let tag = self.shape(s).tag;
         if tag != Ty::Unit {
@@ -601,7 +847,29 @@ impl Lower<'_, '_, '_> {
             let cond = self.emit(Inst::Cmp { op: CmpOp::Eq, ty: tag, a, b });
             self.or_else(cond, no);
         }
+        // `#[derive(PartialEq)]` in rustc compares fields whose written type is a
+        // primitive number, `bool`, `char`, or a reference to one before the rest.
+        let written: Option<Vec<bool>> = self.tt.as_struct(s).and_then(|st| match self.sigs.signature(st.sym) {
+            Some(Sig::Struct(d)) => Some(match &d.variants {
+                Some(vs) => vs.iter().flat_map(|v| v.fields.iter()).map(|f| f.plain_prim).collect(),
+                None => d.fields.iter().map(|f| f.plain_prim).collect(),
+            }),
+            _ => None,
+        });
         self.for_ways(a, s, |l, ty| l.layout(ty).scalars > 0 || l.tt.custom(&l.c.vars, ty, Known::PartialEq), |l, (first, count)| {
+            if let Some(flags) = &written && count > 1
+                && (first..first + count).any(|i| flags.get(i as usize) == Some(&true))
+                && (first..first + count).any(|i| flags.get(i as usize) != Some(&true))
+            {
+                for want in [true, false] {
+                    for i in first..first + count {
+                        if (flags.get(i as usize) == Some(&true)) != want { continue }
+                        let ((x, f), (y, g)) = (l.field(a, s, i), l.field(b, t, i));
+                        l.compare(x, y, (f, g), no, ne);
+                    }
+                }
+                return;
+            }
             for i in first..first + count {
                 let ((x, f), (y, g)) = (l.field(a, s, i), l.field(b, t, i));
                 l.compare(x, y, (f, g), no, ne);
@@ -646,5 +914,27 @@ impl Lower<'_, '_, '_> {
             return match d.kind { Kind::Array => Some(self.dense(d.elem)? * d.len), Kind::Fault => Some(1), _ => None };
         }
         (!is_float_ty(t)).then(|| self.layout(t).size)
+    }
+}
+
+impl Cuts {
+    fn label(&mut self, l: Label) -> &mut (bool, Split) {
+        let i = l.0 as usize;
+        if self.at.len() <= i { self.at.resize_with(i + 1, || None) }
+        self.at[i].get_or_insert_default()
+    }
+}
+/// Where ways meet, a value goes away in the pieces of both.
+fn join(list: &mut Split, more: &[Rc<Piece>]) {
+    for (i, new) in more.iter().enumerate() {
+        if list.get(i).is_some_and(|old| Rc::ptr_eq(old, new)) { continue }
+        match list.iter().rposition(|old| old.at == new.at && old.ty == new.ty) {
+            Some(i) if Rc::ptr_eq(&list[i], new) => {}
+            Some(i) => {
+                let cut = merge_cut(list[i].cut.clone(), new.cut.clone());
+                Rc::make_mut(list)[i] = Rc::new(Piece { cut, seen: new.seen.clone(), ..**new });
+            }
+            None => Rc::make_mut(list).push(Rc::clone(new)),
+        }
     }
 }

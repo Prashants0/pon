@@ -97,7 +97,7 @@ fn main() {
         let fresh: Vec<_> = (0..20)
             .map(|i| {
                 let mut p = if base == 1 { Owned::new(start(), vec![Asm::new().op(RET).done()]) } else { large(base, 85) };
-                p.file_name = format!("{salt}-{i}.pon");
+                p.files = vec![format!("{salt}-{i}.pon")];
                 write(format!("{name}-{i}"), &macho(&p.program()).unwrap())
             })
             .collect();

@@ -1,8 +1,8 @@
 // Bounds and traits that are about certain lifetimes, or about all with for<'a>.
-not-printable | use std::fmt::Debug; fn f<'a, T>(x: &'_ T) where &'a T: Debug { println!("{:?}", x) } fn main() { f(&1) }
+wrong-lifetime | use std::fmt::Debug; fn f<'a, T>(x: &'_ T) where &'a T: Debug { println!("{:?}", x) } fn main() { f(&1) }
 rust not-printable | use std::fmt::Debug; fn f<'a, T>(x: &'a T) where &'a T: Debug { println!("{:?}", x) } fn main() { f(&1) }
 rust not-printable | use std::fmt::Debug; fn f<'a, T: 'a>(x: &'a T) where &'a T: Debug { let y = x; println!("{:?} {:?}", x, &*y) } fn main() { f(&1) }
-bad-operator | fn f<'a, T>(x: &'_ T, y: &'_ T) -> bool where &'a T: PartialEq { x == y } fn main() { println!("{}", f(&1, &1)); }
+wrong-lifetime | fn f<'a, T>(x: &'_ T, y: &'_ T) -> bool where &'a T: PartialEq { x == y } fn main() { println!("{}", f(&1, &1)); }
 rust bad-operator | fn f<'a, T>(x: &'a T, y: &'a T) -> bool where &'a T: PartialEq { x == y } fn main() { println!("{}", f(&1, &1)); }
 rust bad-operator | fn f<'a, T>(x: &'a T, y: &'a T) -> bool where &'a T: PartialEq { let z: &T = &*x; z == y } fn main() { println!("{}", f(&1, &1)); }
 wrong-lifetime | fn f<'a, T>(x: &'_ T) where &'a T: Clone { let y = x.clone(); } fn main() { f(&1); }

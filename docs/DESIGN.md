@@ -68,7 +68,7 @@ instantly after an edit.
   `{:?}`, `{name}` with width, fill, alignment, `0`, `+`, precision, `x X b o`, `#`; not width or precision from arguments.
   `{:?}` works for scalars, text, arrays, slices, vectors and structs that derive Debug, `{:#?}` need not.
   `assert_eq!` tells both values on stderr as rustc does (`left: ..`, `right: ..`).
-- `std::process::exit(code)`.
+- `std::process::exit(code)` and `std::process::abort()`.
 - `enum`, `match`, `Option`, `Result`, `?`, tuples: see "Choices".
 - Left out: modules in files of their own, `static mut`, `unsafe`, `f16`/`f128`, const generics of 128-bit
   integers, `LowerExp`/`UpperExp` as bounds or own impls, and the library beyond
@@ -180,10 +180,30 @@ instantly after an edit.
 - **Modules** (`modules.rs`) are gone after the file is read. Every item gets its whole name, `shapes›Circle::area`, with a character that no
   program can write; what stands at the root keeps its plain name. A file with a `mod` is read twice: first for all names and `use`s,
   from which `Draft::build` makes a table of what each short name means in each module and from where it is seen, then with
-  the table, so that every type in a declaration is whole at once. Bodies look their names up in the same table. A name
+  the table, so that every type in a declaration is whole at once. Bodies look their names up in the same table.
+  Its key is module, name and **space**: Rust keeps the names of types (also modules, traits, aliases) apart from those of values (functions,
+  constants, what makes a `struct S(..)` or `struct S;`), and whoever looks something up says which one is meant. The constructor of a struct
+  is seen only where all its fields are, so whoever imports the struct from elsewhere gets the type alone.
+  A **block** with items or a `use` in it is a module without a name in this table, as in rustc: what is not found there is looked up in what
+  stands around it, up to the module. The parser finds the blocks of a function by how far behind its beginning they begin
+  (`Modules::blocks_in`), so nothing in a body depends on the order of its `use`s and items. A name
   that means nothing becomes one that nothing has (`?private›x`), so no other code needs to know of modules, and `explain` makes the message
-  from it. The table is an item, `#modules`, on which all others depend: an edit that changes what any name means redoes all, any
-  other edit only what it touches. A file without `mod` has no table and is read once.
+  from it. A file without `mod` has no table and is read once, unless one
+  name is that of a type and of something else (`Scanner::splits`), or a function has both a `use` and items: then it gets one too.
+  Explicit `use`s settle before `*`, which they hide. A name for which two `*` bring different things is `vague`: nobody can write it, and
+  `unclear` lists what may be behind it, because rustc still lets methods of one such trait be called, with a warning, and
+  which one depends on its order of work; Pon says `ambiguous` there.
+  What a `use` *begins* with is checked more strictly, as in rustc: something that a `*` brought, or that has a `#[derive(..)]` (for rustc it
+  comes out of a macro), must not hide another thing of that name further out, in the same `*` or in what is known everywhere (`E0659`).
+  `P::{self}` and `P::{}` look only at types, and only at what can hold names (`Import::itself`).
+  `Draft::build` goes over all `use`s until nothing changes, but looks one up again only after a change that it can see (`told`, `moved`),
+  and once for all blocks of a module that have the same `use` (`shared`): agents write `use` into functions, so that has to cost nothing.
+  `names::INDEX`, which finds a name of the library, is made when the compiler is built.
+- **The table after an edit** is an item, `#modules`, but nobody depends on it as a whole. `Modules::renamed` compares the old one and the new
+  one by path and says which names mean something else in any module (`names`), what they mean on either side (`means`) and which items now
+  stand elsewhere (`moved`). A body is redone if it has such a name in its text, or, if a trait is among `means`, the name of one of its
+  functions; that is enough, since a path is looked up word by word. A block is known by its function and its number there. Declarations with code in them (array lengths, constants) count as
+  changed then, and from there on `reached` goes as for any other change. A new private function in one of 100 modules redoes one function.
 - **Labels** are gone after parsing: a `break` or `continue` says how many loops outwards it goes, and a block with a label is a
   loop that never comes back.
 - Work that is too long to repeat at every use is done by functions: a struct that needs it
@@ -277,7 +297,7 @@ hold traits, iterators, the methods of `Option`, `Result`, slices and text that 
 sets, the heap, the deque, `std::env`, `std::io`, `Rc` and `RefCell`, in ordinary generic Pon, plus
 the operations on memory that `library.pon` also uses. Its names are found after those of the file;
 those outside of Rust's prelude need their `use`, or their path. What a `Cell` or `RefCell` holds lies in it,
-as in Rust, and changes behind `&`; so a function promises the optimizer nothing about a `&T` with one in it (`Types::holds_cell`). `BTreeMap` is a B-tree. `HashMap`
+as in Rust, and changes behind `&`; so a function promises the optimizer nothing about a `&T` with one in it (`Types::holds_cell`). `BTreeMap` is a B-tree, which halves the keys of a node to find one; Rust goes through them, so a `cmp` that prints or counts shows a difference (Rust promises nothing about it). `HashMap`
 keeps its entries in the order of insertion and an index beside them; the order Rust gives is not
 specified, and this one is the same on every run.
 
@@ -345,8 +365,9 @@ What is redone and gives the same IR keeps its code and version, so nothing that
 A function whose result has an `impl Trait` counts as changed whenever it is redone, since its users know what is hidden.
 A new method `Type::name` redoes only the functions with `name` in them that met `Type` the last time, written or not
 (`uses`), or have its name in the text; `Sigs::owner_of` says why that is enough.
-If the header of an `impl` or a trait reaches a changed `use` or constant by name (`reaches_impls`), or an alias or the
-table of modules changes, everything is redone: who has which trait may be different for any type then.
+If the header of an `impl` or a trait reaches a changed `use`, alias or constant by name, it counts as changed itself (`reached`), on
+the side before the edit and on that after it. Everything is redone if the first `mod`
+of a file appears or the last one goes, and for a few kinds of `impl` (`affected_by`).
 What a removed or changed item affects is asked for with the signatures from before the edit.
 Quick code of library functions is made only for debug builds that run or are written, not by `check` or `--release`.
 While lowering, lists take the memory of earlier ones on the same thread (`list.rs`); they are always emptied first.
@@ -419,6 +440,66 @@ from a constant, while the Rust and C files start from the number of arguments);
 than replacing code inside a running program, because most runs are short. Replacing it
 in a running program comes later, by swapping entries of a table that calls go through.
 
+## Atomic operations
+Both generators consume `Atomic { op: AtomicOp, ty: Ty, args }` (`Inst` has a vector, SSA `Op` a pool range).
+The operands are a naturally aligned Usize address, then zero (Load), one (Store, Swap, Add, Sub,
+And, Nand, Or, Xor, Max, Min) or two (CompareExchange: expected, desired) integers of type `ty`.
+The last operand is the order as U8 (Relaxed 0, Acquire 1, Release 2, AcqRel 3, SeqCst 4).
+CompareExchange has one more U8 for failure. It is strong, which also implements weak.
+Fence and CompilerFence take only the order and have Unit type. Stores and fences return Unit,
+everything else the old value. Arithmetic wraps. Min and Max use the signedness of `ty`.
+All are effects and memory barriers to the optimizer. A target can strengthen a dynamic order to SeqCst.
+CompilerFence alone needs no machine instruction. AtomicBool uses Ty::U8, one byte containing 0 or 1.
+Results use the ordinary register convention: u8, u16 and u32 are zero extended and i8 and i16 are
+sign extended to 32 bits. On ARM64, Platform::has_lse() permits the single-instruction read-modify-write
+forms. Baseline Linux ARM64 uses load-exclusive/store-exclusive retry loops. NAND needs a loop on both.
+
+## Threaded programs (design)
+
+The linker chooses one allocator for the whole image from the reachable routines, including indirect
+callees. If thread creation is reachable, every allocation, reallocation and free uses the system heap.
+Release heap entry points wrap the system calls to preserve the register contract of optimized callers.
+No thread may return a block to a different heap. Without threads, keep the existing release allocator
+and its entry points byte for byte. Debug already uses system allocation. A change of reachability must
+invalidate the linked image. A daemon with multiple threads may only fork to exec.
+Start a standby process while the daemon is single-threaded, or use posix_spawn for a fresh runner.
+Before enabling threads, use strerror_r with caller-owned storage. StdinLock and StdoutLock take the
+corresponding FILE lock for their lifetime, including direct buffer access. Serialize each complete
+panic report under the stderr lock.
+
+### Panic cleanup
+
+Both generators and the in-memory runner use one cleanup policy, chosen before lowering and included
+in the compilation cache key. During development compare forced cleanup with the current abort mode.
+Abort mode emits no exceptional edges, cleanup blocks or tables. Measure check and both builds, image
+size and execution time before choosing the default. The main thread must have consistent drop
+semantics even if a dependency adds a reference to spawn. Scoped threads require cleanup on main.
+
+Record an exceptional successor at each potentially unwinding instruction. Bounds, checked arithmetic,
+division, remainder and PanicBytes can each trap between changes to the live set in a single block.
+A cleanup edge reads memory. Loop carry must write back before that point. Dead-store elimination,
+hoisting and promotion must preserve the same observable values. Keep values needed for cleanup in
+saved registers or stack slots. Share cold pads only for identical cleanup states. Verify before
+linking that every emitted call or trap requiring cleanup has an entry, including runtime helpers.
+Calls proved unable to panic need none. Never unwind through a foreign callback boundary.
+
+Lowering tracks moves, partial initialization, temporary scopes and return places, and drops in
+Rust order. During normal destruction of a collection advance the cursor before invoking each
+destructor. If it panics, the pad destroys just the remaining elements and frees the buffer. A
+second panic during cleanup aborts. Apply the same rule to partly built arrays and vectors.
+
+Platform describes frame layouts and tables keyed by return PC. Encode addresses as image-relative
+offsets in both files and memory images. The normal path needs no status test. On ARM64 capture x30
+at panic entry for a frameless leaf. Each frame description gives the caller stack pointer, return
+address and locations of saved x19–x28 and d8–d15. Restore them even when skipping a frame without
+a pad. Mark thread boundaries explicitly. Abort with a diagnostic on an unknown PC.
+
+Run the hook once per panic with thread name and position. Keep unwinding state and the owned payload
+local to that thread. Guard drops poison locks. A scope joins all children before destroying any
+borrowed parent data, even on a main-thread panic. After cleanup main exits with status 101. At a
+worker boundary publish Err and signal completion. The joiner takes ownership of the payload. If
+the handle was detached, the last owner of the completion record frees it, whichever finished first.
+
 ## Heap of release programs
 `pon_codegen/heap.rs`, written in machine code and linked only into programs that allocate. Debug programs use the system's.
 
@@ -449,6 +530,42 @@ It requires rustc for the differential tests. It runs diagnostics, verdicts,
 literal results, math and regression programs, then samples both code generators'
 comparisons and the optimizer's divisions (including negative divisors).
 Run `cargo test --workspace` for the full matrices and the other suites.
+
+## Programs of several files (being built)
+
+A file is a module, so after reading only `Item::file` is new. Every file is read alone, with positions from its own start, and what was
+read of it is kept until its text or its place changes. Two readings, as for a file with `mod` today:
+
+```rust
+/// Where a file stands. Only this and the text decide what the first reading finds.
+struct Place { shown: String /* as in panics */, module: Vec<Box<str>>, testing: bool }
+
+/// Macros: from a text to the text without them. The one part that others write (`macros.rs`).
+fn expand_file(text: &str, shown: &str, own: bool, before: &Macros) -> Result<Expanded, Vec<Diag>>;
+struct Expanded {
+    text: Option<(String, Map)>,    // None: nothing to do, the text is as it was
+    at_mods: Vec<(u32, Macros)>,    // for each `mod name;`: where it stands in the new text, and what can be called there
+    after: Macros,                  // what can be called at the end: for `#[macro_use] mod name;`
+}
+
+/// The first reading: names, `use`, and the files that this one asks for. It opens no file.
+fn read_file(text: &str, place: &Place, before: &Macros) -> Result<FileRead, Vec<Diag>>;
+struct FileRead { draft: Draft, asks: Vec<Ask>, expanded: Expanded }
+struct Ask { at: (u32, u32), name: Box<str>, testing: bool, inside: Vec<Box<str>> /* the inline modules around it */ }
+
+/// The second: the items, when `Modules` is made from the drafts of all files.
+fn read_items(text: &str, draft: &FileRead, mods: &Modules, home: u16) -> Result<Vec<Item>, Vec<Diag>>;
+```
+
+What `Macros` must keep: it is cheap to clone and compares by content (a list of `Arc`s of definitions, the last one of a name counts), and
+empty by default. A definition carries its own text, `shown` and positions, so that `Map` can name a place in another file. If `before` is
+equal to that of the last time and the text too, nothing is read again; so a changed macro reads those files again that can call it, no others.
+A file without `!`-calls of own macros and without `macro_rules` costs no more than the search for these words. Until macros cross files, all
+callers pass `Macros::default()` and a `mod name;` after which a macro of this file could be called in the other one is `unsupported`.
+Paths to macros (`crate::m!`, `#[macro_export]`) come last, with the packages.
+
+The linker already has a file for each function: `ProgramFn::file` counts in `Program::files`, and `Target::FnLine` leads to the line and to
+the name of the file.
 
 ## Declarative macros
 
