@@ -205,3 +205,12 @@ fn pattern_shapes() {
     }
     hunt.finish(&dir);
 }
+
+#[test]
+fn crate_paths_in_batches() {
+    if !have_rustc() { return }
+    let dir = temp_dir("crate_paths");
+    let srcs = [r#"const N: i32 = 3; fn main() { println!("crate::N {}", crate  ::N); }"#.to_owned()];
+    assert_eq!(rustc_rejects(&srcs, &dir), [None]);
+    assert_eq!(rustc_run_all(&srcs, &dir), [("crate::N 3\n".into(), End::Done)]);
+}

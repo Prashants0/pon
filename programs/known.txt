@@ -27,3 +27,8 @@ found/ra12 lifetimes, being repaired
 found/na01 constants, being repaired
 found/ua02 large programs, being repaired
 found/va03 an error inside `write!` to a stream, being repaired
+found/na04 constants, being repaired
+found/na05 constants, being repaired
+found/na07 lifetimes, being repaired
+found/na09 lifetimes, being repaired
+found/na10 lifetimes, being repaired

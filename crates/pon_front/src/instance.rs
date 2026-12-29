@@ -226,6 +226,7 @@ pub(crate) const STD_FILES: &[(&str, &str)] = &[
     ("crates/pon_front/src/io.pon", include_str!("io.pon")),
     ("crates/pon_front/src/extras.pon", include_str!("extras.pon")),
     ("crates/pon_front/src/shared.pon", include_str!("shared.pon")),
+    ("crates/pon_front/src/atomic.pon", include_str!("atomic.pon")),
 ];
 pub(crate) const STD_TEXT: &str = concat!(
     include_str!("std.pon"),
@@ -235,6 +236,7 @@ pub(crate) const STD_TEXT: &str = concat!(
     include_str!("io.pon"),
     include_str!("extras.pon"),
     include_str!("shared.pon"),
+    include_str!("atomic.pon"),
 );
 /// Format a diagnostic inside `text` at byte `start` against a `.pon` file.
 pub(crate) fn format_pon_diag(file: &str, line: u32, col_off: u32, text: &str, d: &pon_ir::Diag) -> String {
@@ -352,7 +354,7 @@ fn with_ints_mapped(text: &str, base_line: u32) -> (String, Vec<u32>) {
             let (signed, size) = (t.starts_with('i'), &t[1..]);
             if match kind { "small" => i >= 4, "int64" => size == "128", "int128" => size != "128", "signed" => !signed, "unsigned" => signed, _ => false } { continue }
             let with = |c: char| format!("{c}{size}");
-            let mut expanded = part.replace("UINT", &with('u')).replace("INT", t).replace("OTHER", &with(if signed { 'u' } else { 'i' })).replace("BITS", if size == "size" { "64" } else { size });
+            let mut expanded = part.replace("AtomicINT", &format!("Atomic{}{size}", if signed { "I" } else { "U" })).replace("UINT", &with('u')).replace("INT", t).replace("OTHER", &with(if signed { 'u' } else { 'i' })).replace("BITS", if size == "size" { "64" } else { size });
             expanded.push('\n');
             push_lines(&mut out, &mut map, &expanded, orig);
         }
@@ -375,7 +377,8 @@ pub fn is_box(sym: SymId) -> bool {
     *BOX.get_or_init(|| std_item("Box").map_or(0, |i| i.0.0)) == sym.0
 }
 /// The library's types whose contents change behind a `&`.
-pub fn is_cell(sym: SymId, sigs: &Sigs) -> bool { is_std(sym) && matches!(sigs.name(sym), "Cell" | "RefCell") }
+pub fn is_atomic(name: &str) -> bool { name.starts_with("Atomic") && name != "AtomicOrdering" }
+pub fn is_cell(sym: SymId, sigs: &Sigs) -> bool { is_std(sym) && { let name = sigs.name(sym); matches!(name, "Cell" | "RefCell") || is_atomic(name) } }
 /// The type of pointers to functions.
 pub fn pointer_sym() -> SymId {
     if let Some(p) = crate::pre::get() { return p.pointer_sym }
@@ -427,8 +430,8 @@ pub fn built(name: &str) -> &'static str {
 /// The trait of the library that this is, if the compiler knows it.
 pub fn known(sym: SymId) -> Option<Known> {
     if !is_std(sym) { return None }
-    let list = if let Some(p) = crate::pre::get() { &p.known[..] } else { &std().known[..] };
-    list.iter().position(|k| *k == sym).map(|i| Known::ALL[i])
+    if let Some(p) = crate::pre::get() { return p.by_sym.get((sym.0 - STD) as usize).copied().flatten() }
+    std().known.iter().position(|k| *k == sym).map(|i| Known::ALL[i])
 }
 pub fn known_sym(k: usize) -> SymId {
     if let Some(p) = crate::pre::get() { return p.known[k] }
@@ -519,7 +522,7 @@ fn subst_type(t: &Type, args: &[Type]) -> Type {
             lives: of.0.lives.clone(),
             args: of.0.args.iter().map(|a| subst_type(a, args)).collect(),
             assoc: of.0.assoc.iter().map(|(n, u)| (n.clone(), subst_type(u, args))).collect(),
-        }, of.1))),
+        }, of.1, of.2.clone()))),
         Type::Number(n) => match **n {
             crate::Len::Param(i) => args.get(i as usize).cloned().unwrap_or_else(|| t.clone()),
             _ => t.clone(),
@@ -665,10 +668,13 @@ impl Sigs {
     pub(crate) fn own_traits_with(&self, name: &str, tests: bool) -> bool { self.own_impls(tests).methods.contains_key(name) }
     /// Those of the file first.
     pub(crate) fn impls_of(&self, of: SymId, tests: bool) -> impl Iterator<Item = SymId> + 'static {
+        self.impls_for(of, tests, None)
+    }
+    pub(crate) fn impls_for(&self, of: SymId, tests: bool, owner: Option<SymId>) -> impl Iterator<Item = SymId> + 'static {
         let own = if self.has_impls() { self.own_impls(tests).of.get(&of).cloned() } else { None };
         let (pre_it, live_it) = if is_std(of) {
             match crate::pre::get() {
-                Some(p) => (Some(p.impls_of(of)), None),
+                Some(p) => (Some(p.impls_of(of, owner)), None),
                 None => (None, Some(std_impls().of.get(&of).map_or(&[][..], |v| &v[..]).iter().copied())),
             }
         } else { (None, None) };

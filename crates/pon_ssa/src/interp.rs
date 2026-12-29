@@ -16,7 +16,7 @@ pub enum Stop {
 }
 
 /// What running code can change, for this interpreter and the one in `ir`.
-pub struct State { pub stdout: String, pub stderr: String, pub steps: u64, pub mem: Memory, depth: u32, strs: HashMap<(SymId, u32), u64>, tables: HashMap<Arc<Table>, u64> }
+pub struct State { pub stdout: String, pub stderr: String, pub steps: u64, pub mem: Memory, depth: u32, strs: HashMap<(SymId, u32), u64>, statics: HashMap<SymId, u64>, tables: HashMap<Arc<Table>, u64> }
 
 pub struct Interp<'a> { pub funcs: &'a HashMap<SymId, Func>, pub state: State }
 
@@ -190,7 +190,7 @@ pub fn bin(op: BinOp, ty: Ty, a: u64, b: u64, trap: bool) -> Result<u64, &'stati
 }
 
 impl State {
-    pub fn new(steps: u64) -> State { State { stdout: String::new(), stderr: String::new(), steps, mem: Memory::default(), depth: 0, strs: HashMap::new(), tables: HashMap::new() } }
+    pub fn new(steps: u64) -> State { State { stdout: String::new(), stderr: String::new(), steps, mem: Memory::default(), depth: 0, strs: HashMap::new(), statics: HashMap::new(), tables: HashMap::new() } }
 
     /// Begin a call: addresses of its slots.
     pub fn enter(&mut self, slots: &[Slot]) -> Result<Vec<u64>, Stop> {
@@ -222,15 +222,20 @@ impl State {
     /// `Inst::TableAddr`.
     pub fn table_addr(&mut self, t: &Arc<Table>) -> Result<u64, Stop> {
         if let Some(&at) = self.tables.get(t) { return Ok(at) }
-        let at = self.mem.constant(&t.bytes).ok_or(Stop::Limit)?;
+        let at = if !t.writable.is_empty() { self.mem.alloc(t.bytes.len()) } else { self.mem.constant(&t.bytes) }.ok_or(Stop::Limit)?;
         let mut bytes = t.bytes.clone();
         for &l in &t.links {
             let word = &mut bytes[l as usize..][..8];
             let offset = u64::from_le_bytes((&*word).try_into().unwrap());
             word.copy_from_slice(&(at + offset).to_le_bytes());
         }
+        for &(l, sym, _) in &t.writable {
+            let word = &mut bytes[l as usize..][..8];
+            let canonical = self.statics.entry(sym).or_insert(u64::from_le_bytes((&*word).try_into().unwrap()));
+            word.copy_from_slice(&canonical.to_le_bytes());
+        }
         for &(l, f) in &t.funcs { bytes[l as usize..][..8].copy_from_slice(&fn_addr(f).to_le_bytes()) }
-        self.mem.fill_constant(at, &bytes);
+        if !t.writable.is_empty() { self.mem.write(at, &bytes).map_err(Stop::Broken)? } else { self.mem.fill_constant(at, &bytes) }
         self.tables.insert(t.clone(), at);
         Ok(at)
     }
@@ -252,6 +257,26 @@ impl State {
         Ok(())
     }
 
+    /// The interpreters run one thread. A strong exchange may implement a weak one.
+    pub fn atomic(&mut self, op: pon_ir::AtomicOp, ty: Ty, a: &[u64]) -> Result<u64, Stop> {
+        use pon_ir::AtomicOp::*;
+        if op.inputs() == 0 { return Ok(0) }
+        if op == Store { self.mem.store(ty, a[0], a[1]).map_err(Stop::Broken)?; return Ok(0) }
+        let old = self.mem.load_any(ty, a[0]).map_err(Stop::Broken)?.ok_or_else(|| Stop::Broken("uninitialized atomic".into()))?;
+        let x = a[1];
+        let new = match op {
+            Load => return Ok(old),
+            Swap => x,
+            CompareExchange if old != x => return Ok(old),
+            CompareExchange => a[2],
+            Add => old.wrapping_add(x), Sub => old.wrapping_sub(x),
+            And => old & x, Nand => !(old & x), Or => old | x, Xor => old ^ x,
+            Min | Max => if (wide(ty, old) < wide(ty, x)) == (op == Min) { old } else { x },
+            _ => unreachable!(),
+        };
+        self.mem.store(ty, a[0], new).map_err(Stop::Broken)?;
+        Ok(old)
+    }
     /// `Inst::CallC`.
     pub fn c(&mut self, f: CFn, a: &[u64]) -> Result<u64, Stop> {
         let broken = |e| Stop::Broken(format!("{f:?}: {e}"));
@@ -382,6 +407,7 @@ impl<'a> Interp<'a> {
                         let to = called(a.pop())?;
                         self.call(to, &a)?
                     }
+                    Op::Atomic { op, ty, args } => self.state.atomic(op, ty, &f.args(args).iter().map(|&x| g(x)).collect::<Vec<_>>())?,
                     Op::CallC { f: c, args } => {
                         let a: Vec<u64> = f.args(args).iter().map(|&x| g(x)).collect();
                         self.state.c(c, &a)?

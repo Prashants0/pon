@@ -196,6 +196,10 @@ pub fn verify(f: &IrFn, others: &[IrFn], name: &str) {
                     assert!(args.iter().filter(|a| !types[a.0 as usize].is_some_and(Ty::is_float)).count() <= 8, "{name}: too many arguments");
                     some(*ret)
                 }
+                Inst::Atomic { op, ty, args } => {
+                    assert!(op.valid(*ty, &args.iter().map(|a| types[a.0 as usize].unwrap()).collect::<Vec<_>>()));
+                    some(op.ret(*ty))
+                }
                 Inst::CallC { f, args } => {
                     let (want, ret) = f.sig();
                     assert_eq!(want.len(), args.len());
@@ -314,11 +318,29 @@ pub fn rustc_builds(src: &str, dir: &std::path::Path) -> bool {
     rustc(Command::new("rustc").args(["--edition", "2024", "-Cdebuginfo=0", "-Awarnings", "-o"]).arg(dir.join("built")).arg(&file), dir).status.success()
 }
 
+/// A batched program lives in its own module. Rewrite crate paths even
+/// when edits left whitespace before `::`, without changing string literals.
+fn in_module(src: &str, module: &str) -> String {
+    if !src.contains("crate") { return src.to_owned() }
+    let mut out = String::new();
+    let mut start = 0;
+    for pair in tokens(src).windows(2) {
+        let [(a, b), (c, _)] = [pair[0], pair[1]];
+        if &src[a..b] == "crate" && src[c..].starts_with("::") {
+            out.push_str(&src[start..c + 2]);
+            out.push_str(module);
+            start = c;
+        }
+    }
+    out.push_str(&src[start..]);
+    out
+}
+
 /// Which of the programs rustc rejects, with its first error for each.
 pub fn rustc_rejects(srcs: &[String], dir: &std::path::Path) -> Vec<Option<String>> {
     let mut errors: Vec<Option<String>> = vec![None; srcs.len()];
     // A file each, so that bad syntax in one does not hide the others.
-    for (i, s) in srcs.iter().enumerate() { std::fs::write(dir.join(format!("m{i}.rs")), s.replace("crate::", &format!("crate::m{i}::"))).unwrap() }
+    for (i, s) in srcs.iter().enumerate() { std::fs::write(dir.join(format!("m{i}.rs")), in_module(s, &format!("m{i}"))).unwrap() }
     // Later phases only run once earlier ones pass, so drop what failed and repeat.
     loop {
         if errors.iter().all(Option::is_some) { return errors }
@@ -361,7 +383,7 @@ pub fn rustc_run_all(srcs: &[String], dir: &PathBuf) -> Vec<(String, End)> {
         writeln!(text, "mod s{i} {{").unwrap();
         firsts.push(text.matches('\n').count() as u32);
         // As a module here, the program is no longer what `crate` means.
-        let s = s.replace("crate::", &format!("crate::s{i}::"));
+        let s = in_module(s, &format!("s{i}"));
         writeln!(text, "{s}\npub fn start__() {{ if format!(\"{{:?}}\", std::process::Termination::report(main())) != format!(\"{{:?}}\", std::process::ExitCode::SUCCESS) {{ print!(\"\\u{{4}}\") }} }}\n}}").unwrap();
     }
     text += "fn main() {\n std::panic::set_hook(Box::new(|i| {

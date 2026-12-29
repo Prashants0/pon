@@ -261,7 +261,7 @@ fn write_header(l: &Layout, at: &Linkedit, sign_at: usize, sign_size: usize) -> 
     section(&mut o, "__stubs", "__TEXT", l.stubs, stubs_end, 2, 0x8000_0408, 0, STUB_SIZE as u32);
     section(&mut o, "__const", "__TEXT", stubs_end, l.end, 2, 0, 0, 0);
     // 0x10: dyld makes the segment read-only once it has filled it in.
-    let (data, flags) = if l.heap == 0 { ("__DATA_CONST", 0x10) } else { ("__DATA", 0) };
+    let (data, flags) = if l.heap == 0 && l.writable == l.total { ("__DATA_CONST", 0x10) } else { ("__DATA", 0) };
     segment(&mut o, data, VM_BASE + l.got as u64, l.total - l.got + l.heap, l.got, l.total - l.got, 3, 2, flags);
     section(&mut o, "__got", data, l.got, l.tables(), 3, 6, imports as u32, 0);
     section(&mut o, "__const", data, l.tables(), l.total, 3, 0, 0, 0);
