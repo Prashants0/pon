@@ -672,8 +672,11 @@ fn glibc_symbol_versioning() {
         let b_unver = bind(&unver_path);
         println!("versioned   exp binding: {b_ver}");
         println!("unversioned exp binding: {b_unver}");
-        assert!(b_ver.contains("GLIBC_2.29"), "expected weak fast exp -> GLIBC_2.29, got: {b_ver}");
-        assert!(b_ver.contains("GLIBC_2.17"), "expected fallback exp -> GLIBC_2.17, got: {b_ver}");
+        assert!(b_ver.contains("GLIBC_2.29"), "expected dlsym fast exp -> GLIBC_2.29, got: {b_ver}");
+        let ver_info = String::from_utf8(
+            Command::new("readelf").args(["-V", "-W"]).arg(&ver_path).output().unwrap().stdout
+        ).unwrap();
+        assert!(!ver_info.contains("GLIBC_2.29"), "ELF must not require GLIBC_2.29:\n{ver_info}");
     }
 }
 

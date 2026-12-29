@@ -34,8 +34,6 @@ pub struct Layout<'a> {
     runtime: [Option<u32>; Runtime::COUNT],
     pub start: usize,
     pub stubs: usize,
-    stub_size: usize,
-    fallback_count: usize,
     /// End of the instructions, start of the constants.
     pub lines: usize,
     /// Position in `p.funcs` plus one, or 0. Built on first use.
@@ -51,6 +49,9 @@ pub struct Layout<'a> {
     extra_got: usize,
     /// Offset of the 8-byte `argv` slot on Linux (0 on macOS).
     pub argv: usize,
+    /// Start of RW 8-byte slots populated by `dlsym(RTLD_DEFAULT, name)` in Linux ELF startup.
+    dlsym_slots: usize,
+    dlsym_count: usize,
     /// The imports that something calls, in the order of `Import::ALL`. Each one in a file costs
     /// every start of the program 50,000 instructions.
     pub imports: Vec<Import>,
@@ -227,13 +228,12 @@ impl<'a> Layout<'a> {
         }
 
         let stubs = at;
-        let fallback_count = if platform.os() == Os::Linux && base != 0 {
-            imports.iter().filter(|i| i.linux_fast_version().is_some()).count()
+        let dlsym_count = if platform.os() == Os::Linux && base != 0 {
+            imports.iter().filter(|i| i.uses_linux_dlsym()).count()
         } else {
             0
         };
-        let stub_size = if fallback_count > 0 { 16 } else { STUB_SIZE };
-        let lines = stubs + stub_size * imports.len() + STUB_SIZE * fallback_count;
+        let lines = stubs + STUB_SIZE * imports.len();
         let file_name = lines + p.funcs.len() * 4;
         let strings = file_name + p.file_name.len() + 1;
         let unwind = strings + string_bytes;
@@ -285,22 +285,28 @@ impl<'a> Layout<'a> {
             unwind.next_multiple_of(4) + 8 + sites.len() * (if cleanup { 8 } else { 4 }) + positions * 8
         };
         let got = end.next_multiple_of(page);
-        // Reserve fallback math GOT slots + 8 bytes for __libc_start_main's GOT slot + 288 bytes (18 Elf64_Dyn entries)
-        // for .dynamic inside [got..writable], so .dynamic is RW for glibc < 2.35 ld.so and read-only after PT_GNU_RELRO.
-        let extra_got = if platform.os() == Os::Linux && base != 0 { fallback_count * 8 + 8 + 18 * 16 } else { 0 };
-        let writable = (got + imports.len() * 8 + extra_got + table_bytes).next_multiple_of(page);
-        let (argv, writable_len) = if platform.os() == Os::Linux {
-            let slot = len.next_multiple_of(8);
-            (writable + slot, slot + 8)
+        // Reserve GOT slots for `__libc_start_main` (+ `dlsym` when needed) and 19 Elf64_Dyn entries
+        // for `.dynamic` inside [got..writable], so `.dynamic` is RW for glibc < 2.35 ld.so and
+        // read-only after PT_GNU_RELRO.
+        let extra_got = if platform.os() == Os::Linux && base != 0 {
+            (if dlsym_count > 0 { 16 } else { 8 }) + 19 * 16
         } else {
-            (0, len)
+            0
+        };
+        let writable = (got + imports.len() * 8 + extra_got + table_bytes).next_multiple_of(page);
+        let (argv, dlsym_slots, writable_len) = if platform.os() == Os::Linux {
+            let slot = len.next_multiple_of(8);
+            let dyn_start = writable + slot + 8;
+            (writable + slot, dyn_start, slot + 8 + dlsym_count * 8)
+        } else {
+            (0, 0, len)
         };
         let total = writable + writable_len.next_multiple_of(page);
         if total > MAX_SIZE {
             return Err(too_big());
         }
         let heap = if heap { HEAP_SIZE } else { 0 };
-        let l = Layout { p, platform, base, funcs, runtime, start, stubs, stub_size, fallback_count, lines, line_index: OnceLock::new(), file_name, strings, unwind, sites, end, got, extra_got, argv, imports, import_at, total, writable, statics, writable_tables, heap };
+        let l = Layout { p, platform, base, funcs, runtime, start, stubs, lines, line_index: OnceLock::new(), file_name, strings, unwind, sites, end, got, extra_got, argv, dlsym_slots, dlsym_count, imports, import_at, total, writable, statics, writable_tables, heap };
         l.func(p.main).ok_or_else(|| format!("main, function {}, is not defined", p.main.0))?;
         Ok(l)
     }
@@ -320,9 +326,15 @@ impl<'a> Layout<'a> {
         index.get(sym).map(|i| self.lines + (i - 1) * 4)
     }
 
-    /// Number of baseline-version fallback GOT slots reserved for weak fast Linux math symbols.
-    pub fn fallback_count(&self) -> usize {
-        self.fallback_count
+    /// Number of Linux ELF imports resolved at startup via `dlsym(RTLD_DEFAULT, name)`.
+    pub fn dlsym_count(&self) -> usize {
+        self.dlsym_count
+    }
+
+    /// Virtual address of the `k`-th writable `dlsym`-populated pointer slot.
+    pub fn dlsym_slot(&self, k: usize) -> usize {
+        debug_assert!(k < self.dlsym_count);
+        self.dlsym_slots + k * 8
     }
 
     /// Where the tables of constants begin.
@@ -379,34 +391,17 @@ impl<'a> Layout<'a> {
         let name = self.p.file_name.as_bytes();
         buf[self.file_name..self.file_name + name.len()].copy_from_slice(name);
 
-        let mut fb_idx = 0usize;
-        let fallback_got_base = self.got + self.imports.len() * 8;
-        let fallback_stubs_base = self.stubs + self.imports.len() * self.stub_size;
+        let mut dyn_idx = 0usize;
         for (i, import) in self.imports.iter().enumerate() {
-            let (at, slot) = (self.stubs + i * self.stub_size, self.got + i * 8);
+            let at = self.stubs + i * STUB_SIZE;
+            let slot = if self.dlsym_count > 0 && import.uses_linux_dlsym() {
+                let s = self.dlsym_slots + dyn_idx * 8;
+                dyn_idx += 1;
+                s
+            } else {
+                self.got + i * 8
+            };
             let offset = ((slot % 4096 / 8) as u32) << 10;
-            if self.fallback_count > 0 && import.linux_fast_version().is_some() {
-                let fb_stub = fallback_stubs_base + fb_idx * STUB_SIZE;
-                let fb_slot = fallback_got_base + fb_idx * 8;
-                let fb_off = ((fb_slot % 4096 / 8) as u32) << 10;
-                let cbz_words = ((fb_stub - (at + 8)) / 4) as u32;
-                debug_assert!(cbz_words < (1 << 18));
-                let main_stub = [
-                    patch(0x9000_0010, RelocKind::Page21, at, slot)?, // adrp x16, fast_slot
-                    0xf940_0210 | offset,                             // ldr x16, [x16, fast_slot]
-                    0xb400_0010 | (cbz_words << 5),                   // cbz x16, fb_stub
-                    0xd61f_0200,                                      // br x16
-                ];
-                write_words(&mut buf[at..], &main_stub);
-                let cold_stub = [
-                    patch(0x9000_0010, RelocKind::Page21, fb_stub, fb_slot)?, // adrp x16, old_slot
-                    0xf940_0210 | fb_off,                                     // ldr x16, [x16, old_slot]
-                    0xd61f_0200,                                              // br x16
-                ];
-                write_words(&mut buf[fb_stub..], &cold_stub);
-                fb_idx += 1;
-                continue;
-            }
             let stub = if *import == Import::C(CFn::Argv) && self.platform.os() == Os::Linux {
                 // Linux has no _NSGetArgv; return the address of our 8-byte `argv` slot.
                 [
@@ -430,11 +425,8 @@ impl<'a> Layout<'a> {
                 ]
             };
             write_words(&mut buf[at..], &stub);
-            if self.stub_size == 16 {
-                write_words(&mut buf[at + 12..], &[0xd503_201f]); // nop
-            }
         }
-        debug_assert_eq!(fb_idx, self.fallback_count);
+        debug_assert_eq!(dyn_idx, self.dlsym_count);
         Ok(())
     }
 
@@ -532,7 +524,7 @@ impl<'a> Layout<'a> {
         match r.target {
             Target::Func(s) => self.func(s).ok_or_else(|| format!("function {} is not defined", s.0)),
             Target::Main => Ok(self.func(self.p.main).unwrap()),
-            Target::Import(i) => Ok(self.stubs + self.import_at[i.index()] as usize * self.stub_size),
+            Target::Import(i) => Ok(self.stubs + self.import_at[i.index()] as usize * STUB_SIZE),
             Target::Runtime(x) => self.runtime(x).ok_or_else(|| format!("runtime routine {x:?} is not defined")),
             Target::Str(n) => {
                 strings.get(n as usize).copied().ok_or_else(|| format!("only {} strings", strings.len()))

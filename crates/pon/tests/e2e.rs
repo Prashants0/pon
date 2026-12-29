@@ -2728,10 +2728,7 @@ fn main() {
     ).unwrap();
     assert!(elf_info.contains("GNU_RELRO"), "missing PT_GNU_RELRO:\n{elf_info}");
     assert!(elf_info.contains("BIND_NOW"), "missing BIND_NOW:\n{elf_info}");
-    for ver in ["GLIBC_2.33", "GLIBC_2.35"] {
+    for ver in ["GLIBC_2.27", "GLIBC_2.29", "GLIBC_2.33", "GLIBC_2.35"] {
         assert!(!elf_info.contains(ver), "unexpected {ver}:\n{elf_info}");
-    }
-    for line in elf_info.lines().filter(|l| l.contains("Name: GLIBC_2.27") || l.contains("Name: GLIBC_2.29")) {
-        assert!(line.contains("Flags: WEAK"), "expected WEAK version flag on:\n{line}\nfull:\n{elf_info}");
     }
 }

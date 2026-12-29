@@ -19,7 +19,8 @@ const PHDR_COUNT: usize = 8;
 const INTERP: &[u8] = b"/lib/ld-linux-aarch64.so.1\0";
 const INTERP_OFF: usize = EHDR_SIZE + PHDR_SIZE * PHDR_COUNT;
 const ENTRY_START: usize = (INTERP_OFF + INTERP.len()).next_multiple_of(16);
-const TEXT_START: usize = ENTRY_START + 64;
+const INIT_START: usize = ENTRY_START + 64;
+const TEXT_START: usize = INIT_START + 128;
 
 const R_AARCH64_GLOB_DAT: u64 = 1025;
 const R_AARCH64_RELATIVE: u64 = 1027;
@@ -68,13 +69,15 @@ fn elf_arm64_inner(p: &Program, versioned: bool) -> Result<Vec<u8>, String> {
     let heap_aligned = l.heap.next_multiple_of(PAGE);
     let meta_file_off = l.total;
     let meta_vaddr = l.total + heap_aligned;
-    // Place fallback math GOT slots, __libc_start_main's GOT slot, and .dynamic inside [l.got..l.writable]
+    // Place __libc_start_main's GOT slot (+ optional dlsym GOT slot) and .dynamic inside [l.got..l.writable]
     // so .dynamic is writable during ld.so startup (< 2.35) and protected by PT_GNU_RELRO afterwards.
-    let fallback_got_base = l.got + l.imports.len() * 8;
-    let start_got_vaddr = fallback_got_base + l.fallback_count() * 8;
-    let dyn_vaddr = start_got_vaddr + 8;
+    let has_dlsym = l.dlsym_count() > 0;
+    let start_got_vaddr = l.got + l.imports.len() * 8;
+    let dlsym_got_vaddr = start_got_vaddr + 8;
+    let dyn_vaddr = start_got_vaddr + if has_dlsym { 16 } else { 8 };
 
-    // Collect external symbols: every reachable import with a non-empty Linux name, plus __libc_start_main.
+    // Collect external symbols: every reachable import with a non-empty Linux name, plus __libc_start_main
+    // (and dlsym from libdl.so.2 when any import uses startup dlsym resolution).
     let mut dynstr = vec![0u8];
     let mut add_str = |s: &str| -> u32 {
         let off = dynstr.len() as u32;
@@ -85,48 +88,42 @@ fn elf_arm64_inner(p: &Program, versioned: bool) -> Result<Vec<u8>, String> {
     let libc_name = add_str("libc.so.6");
     let has_math = l.imports.iter().any(|i| i.is_math());
     let libm_name = if has_math { Some(add_str("libm.so.6")) } else { None };
+    let libdl_name = if has_dlsym { Some(add_str("libdl.so.2")) } else { None };
 
-    // (dynstr_off, st_info, got_vaddr, is_math, version_str, is_weak_ver)
-    let mut syms: Vec<(u32, u8, u64, bool, &'static str, bool)> = Vec::with_capacity(l.imports.len() + l.fallback_count() + 1);
-    let mut fb_idx = 0usize;
+    // Library tag: 0 = libc, 1 = libm, 2 = libdl.
+    // (dynstr_off, st_info, got_vaddr, lib_tag, version_str)
+    let mut syms: Vec<(u32, u8, u64, u8, &'static str)> = Vec::with_capacity(l.imports.len() + 2);
+    // (slot_vaddr, dynstr_off) resolved once at startup by `elf_init` via `dlsym(RTLD_DEFAULT, name)`.
+    let mut dlsym_entries: Vec<(usize, u32)> = Vec::with_capacity(l.dlsym_count());
     for (k, &imp) in l.imports.iter().enumerate() {
         let name = imp.symbol_for(Platform::LinuxArm64);
         if name.is_empty() { continue; }
         let name_off = add_str(name);
-        if imp.is_weak_linux() {
-            // Optional glibc 2.29 symbol (e.g. posix_spawn_file_actions_addchdir_np): resolves to 0 on glibc < 2.29.
-            syms.push((name_off, 0x22, (l.got + k * 8) as u64, imp.is_math(), "GLIBC_2.29", true));
-        } else if let Some(fast_ver) = imp.linux_fast_version().filter(|_| versioned) {
-            // Primary slot: weak fast GLIBC_2.29/2.27 libm symbol (0 on glibc < 2.29/2.27).
-            syms.push((name_off, 0x22, (l.got + k * 8) as u64, true, fast_ver, true));
-            // Fallback slot: strong baseline GLIBC_2.17 libm symbol.
-            syms.push((name_off, 0x12, (fallback_got_base + fb_idx * 8) as u64, true, linux_symbol_version(name), false));
-            fb_idx += 1;
+        if imp.uses_linux_dlsym() {
+            let slot_vaddr = l.dlsym_slot(dlsym_entries.len());
+            dlsym_entries.push((slot_vaddr, name_off));
         } else {
             let st_info = if matches!(imp, Import::C(CFn::Stdin | CFn::Stdout | CFn::Environ)) { 0x11 } else { 0x12 };
-            syms.push((name_off, st_info, (l.got + k * 8) as u64, imp.is_math(), linux_symbol_version(name), false));
-            if imp.linux_fast_version().is_some() {
-                syms.push((name_off, 0x12, (fallback_got_base + fb_idx * 8) as u64, true, linux_symbol_version(name), false));
-                fb_idx += 1;
-            }
+            let lib = if imp.is_math() { 1 } else { 0 };
+            syms.push((name_off, st_info, (l.got + k * 8) as u64, lib, linux_symbol_version(name)));
         }
     }
-    debug_assert_eq!(fb_idx, l.fallback_count());
+    debug_assert_eq!(dlsym_entries.len(), l.dlsym_count());
+    if has_dlsym {
+        syms.push((add_str("dlsym"), 0x12, dlsym_got_vaddr as u64, 2, "GLIBC_2.17"));
+    }
     let start_sym_idx = syms.len() + 1;
-    syms.push((add_str("__libc_start_main"), 0x12, start_got_vaddr as u64, false, "GLIBC_2.17", false));
+    syms.push((add_str("__libc_start_main"), 0x12, start_got_vaddr as u64, 0, "GLIBC_2.17"));
     let nsyms = syms.len() + 1; // +1 for STN_UNDEF
 
-    // Collect distinct version requirements per library (libc, then optional libm): (ver, str_off, idx, weak).
-    let mut libc_vers: Vec<(&'static str, u32, u16, bool)> = vec![];
-    let mut libm_vers: Vec<(&'static str, u32, u16, bool)> = vec![];
+    // Collect distinct version requirements per library (libc=0, libm=1, libdl=2).
+    let mut lib_vers: [Vec<(&'static str, u32, u16)>; 3] = [vec![], vec![], vec![]];
     let mut next_ver = 2u16;
     if versioned {
-        for &(_, _, _, is_math, ver, weak) in &syms {
-            let list = if is_math { &mut libm_vers } else { &mut libc_vers };
-            if let Some(existing) = list.iter_mut().find(|v| v.0 == ver) {
-                existing.3 &= weak;
-            } else {
-                list.push((ver, add_str(ver), next_ver, weak));
+        for &(_, _, _, lib, ver) in &syms {
+            let list = &mut lib_vers[lib as usize];
+            if !list.iter().any(|v| v.0 == ver) {
+                list.push((ver, add_str(ver), next_ver));
                 next_ver += 1;
             }
         }
@@ -161,34 +158,33 @@ fn elf_arm64_inner(p: &Program, versioned: bool) -> Result<Vec<u8>, String> {
         meta.align(2);
         let vs_off = meta.0.len();
         meta.u16(0); // STN_UNDEF
-        for &(_, _, _, is_math, ver, _) in &syms {
-            let list = if is_math { &libm_vers } else { &libc_vers };
-            let idx = list.iter().find(|v| v.0 == ver).unwrap().2;
+        for &(_, _, _, lib, ver) in &syms {
+            let idx = lib_vers[lib as usize].iter().find(|v| v.0 == ver).unwrap().2;
             meta.u16(idx);
         }
 
         meta.align(4);
         let vn_off = meta.0.len();
-        let has_libm_vers = !libm_vers.is_empty();
-        let vnum = if has_libm_vers { 2u64 } else { 1u64 };
-        let write_need = |meta: &mut Out, file_off: u32, vers: &[(&'static str, u32, u16, bool)], has_next: bool| {
+        let lib_names = [Some(libc_name), libm_name, libdl_name];
+        let groups: Vec<(u32, &[(&'static str, u32, u16)])> = (0..3)
+            .filter(|&i| !lib_vers[i].is_empty())
+            .map(|i| (lib_names[i].unwrap(), lib_vers[i].as_slice()))
+            .collect();
+        let vnum = groups.len() as u64;
+        for (gi, &(file_off, vers)) in groups.iter().enumerate() {
             let entry_bytes = 16 + vers.len() as u32 * 16;
             meta.u16(1); // vn_version
             meta.u16(vers.len() as u16); // vn_cnt
             meta.u32(file_off); // vn_file
             meta.u32(16); // vn_aux
-            meta.u32(if has_next { entry_bytes } else { 0 }); // vn_next
-            for (k, &(ver, str_off, idx, weak)) in vers.iter().enumerate() {
+            meta.u32(if gi + 1 < groups.len() { entry_bytes } else { 0 }); // vn_next
+            for (k, &(ver, str_off, idx)) in vers.iter().enumerate() {
                 meta.u32(elf_hash(ver.as_bytes())); // vna_hash
-                meta.u16(if weak { 2 } else { 0 }); // vna_flags (VER_FLG_WEAK = 2)
+                meta.u16(0); // vna_flags
                 meta.u16(idx); // vna_other
                 meta.u32(str_off); // vna_name
                 meta.u32(if k + 1 < vers.len() { 16 } else { 0 }); // vna_next
             }
-        };
-        write_need(&mut meta, libc_name, &libc_vers, has_libm_vers);
-        if has_libm_vers {
-            write_need(&mut meta, libm_name.unwrap(), &libm_vers, false);
         }
         (Some(vs_off), Some(vn_off), vnum)
     } else {
@@ -206,13 +202,31 @@ fn elf_arm64_inner(p: &Program, versioned: bool) -> Result<Vec<u8>, String> {
     // .dynstr
     let dynstr_off = meta.0.len();
     meta.0.extend_from_slice(&dynstr);
+
+    // Optional dlsym table of (slot_delta: i32, name_delta: i32) pairs terminated by (0, 0).
+    let dlsym_table_vaddr = if has_dlsym {
+        meta.align(4);
+        let tbl_vaddr = meta_vaddr + meta.0.len();
+        for &(slot_vaddr, name_off) in &dlsym_entries {
+            let entry_vaddr = meta_vaddr + meta.0.len();
+            let name_vaddr = meta_vaddr + dynstr_off + name_off as usize;
+            meta.u32(((slot_vaddr as i64 - entry_vaddr as i64) as i32) as u32);
+            meta.u32(((name_vaddr as i64 - entry_vaddr as i64) as i32) as u32);
+        }
+        meta.u32(0);
+        meta.u32(0);
+        tbl_vaddr
+    } else {
+        0
+    };
     meta.align(8);
 
     // .dynamic (placed in PT_LOAD 1 at `dyn_vaddr`, inside the PT_GNU_RELRO window)
-    let mut dyn_sec = Out(Vec::with_capacity(18 * 16));
+    let mut dyn_sec = Out(Vec::with_capacity(19 * 16));
     let mut push_dyn = |tag: u64, val: u64| { dyn_sec.u64(tag); dyn_sec.u64(val); };
     push_dyn(1, libc_name as u64); // DT_NEEDED libc.so.6
     if let Some(m) = libm_name { push_dyn(1, m as u64); } // DT_NEEDED libm.so.6
+    if let Some(dl) = libdl_name { push_dyn(1, dl as u64); } // DT_NEEDED libdl.so.2
     push_dyn(4, (meta_vaddr + hash_off) as u64); // DT_HASH
     push_dyn(5, (meta_vaddr + dynstr_off) as u64); // DT_STRTAB
     push_dyn(6, (meta_vaddr + dynsym_off) as u64); // DT_SYMTAB
@@ -231,7 +245,7 @@ fn elf_arm64_inner(p: &Program, versioned: bool) -> Result<Vec<u8>, String> {
     }
     push_dyn(0, 0); // DT_NULL
     let dyn_size = dyn_sec.0.len();
-    assert!(dyn_size <= 18 * 16, ".dynamic overflowed reserved RELRO slot ({dyn_size} bytes)");
+    assert!(dyn_size <= 19 * 16, ".dynamic overflowed reserved RELRO slot ({dyn_size} bytes)");
 
     let meta_len = meta.0.len();
     let file_size = meta_file_off + meta_len;
@@ -264,7 +278,8 @@ fn elf_arm64_inner(p: &Program, versioned: bool) -> Result<Vec<u8>, String> {
     // Write .interp.
     file[INTERP_OFF..INTERP_OFF + INTERP.len()].copy_from_slice(INTERP);
 
-    // Write _start entry trampoline calling __libc_start_main(Start, argc, argv, 0, 0, rtld_fini, stack_end).
+    // Write _start entry trampoline calling __libc_start_main(main_entry, argc, argv, 0, 0, rtld_fini, stack_end).
+    let main_entry = if has_dlsym { INIT_START } else { l.start };
     let entry_words: [u32; 14] = [
         0xd280_001d, // mov x29, #0
         0xd280_001e, // mov x30, #0
@@ -274,8 +289,8 @@ fn elf_arm64_inner(p: &Program, versioned: bool) -> Result<Vec<u8>, String> {
         0xd280_0003, // mov x3, #0 (init)
         0xd280_0004, // mov x4, #0 (fini)
         0x9100_03e6, // mov x6, sp (stack_end)
-        patch(0x9000_0000, RelocKind::Page21, ENTRY_START + 32, l.start)?,
-        patch(0x9100_0000, RelocKind::PageOff12, ENTRY_START + 36, l.start)?,
+        patch(0x9000_0000, RelocKind::Page21, ENTRY_START + 32, main_entry)?,
+        patch(0x9100_0000, RelocKind::PageOff12, ENTRY_START + 36, main_entry)?,
         patch(0x9000_0010, RelocKind::Page21, ENTRY_START + 40, start_got_vaddr)?,
         0xf940_0210 | ((start_got_vaddr % 4096 / 8) as u32) << 10, // ldr x16, [x16, :lo12:start_got]
         0xd63f_0200, // blr x16
@@ -283,6 +298,43 @@ fn elf_arm64_inner(p: &Program, versioned: bool) -> Result<Vec<u8>, String> {
     ];
     for (i, w) in entry_words.iter().enumerate() {
         file[ENTRY_START + i * 4..ENTRY_START + i * 4 + 4].copy_from_slice(&w.to_le_bytes());
+    }
+    if has_dlsym {
+        let init_words: [u32; 28] = [
+            0xa9bc_7bfd, // stp x29, x30, [sp, #-64]!
+            0x9100_03fd, // mov x29, sp
+            0xa901_53f3, // stp x19, x20, [sp, #16]
+            0xa902_5bf5, // stp x21, x22, [sp, #32]
+            0xa903_63f7, // stp x23, x24, [sp, #48]
+            0xaa00_03f3, // mov x19, x0 (argc)
+            0xaa01_03f4, // mov x20, x1 (argv)
+            patch(0x9000_0015, RelocKind::Page21, INIT_START + 28, dlsym_table_vaddr)?,
+            patch(0x9100_02b5, RelocKind::PageOff12, INIT_START + 32, dlsym_table_vaddr)?,
+            patch(0x9000_0016, RelocKind::Page21, INIT_START + 36, dlsym_got_vaddr)?,
+            0xf940_02d6 | ((dlsym_got_vaddr % 4096 / 8) as u32) << 10, // ldr x22, [x22, :lo12:dlsym_got]
+            // loop (word 11):
+            0xb980_02b7, // ldrsw x23, [x21, #0]
+            0xb400_0137, // cbz x23, done (+9 words -> word 21)
+            0x8b17_02b7, // add x23, x21, x23
+            0xb980_06a1, // ldrsw x1, [x21, #4]
+            0x8b01_02a1, // add x1, x21, x1
+            0xd280_0000, // mov x0, #0 (RTLD_DEFAULT)
+            0xd63f_02c0, // blr x22 (dlsym)
+            0xf900_02e0, // str x0, [x23]
+            0x9100_22b5, // add x21, x21, #8
+            0x17ff_fff7, // b loop (-9 words -> word 11)
+            // done (word 21):
+            0xaa13_03e0, // mov x0, x19
+            0xaa14_03e1, // mov x1, x20
+            0xa943_63f7, // ldp x23, x24, [sp, #48]
+            0xa942_5bf5, // ldp x21, x22, [sp, #32]
+            0xa941_53f3, // ldp x19, x20, [sp, #16]
+            0xa8c4_7bfd, // ldp x29, x30, [sp], #64
+            patch(0x1400_0000, RelocKind::Branch26, INIT_START + 27 * 4, l.start)?, // b l.start
+        ];
+        for (i, w) in init_words.iter().enumerate() {
+            file[INIT_START + i * 4..INIT_START + i * 4 + 4].copy_from_slice(&w.to_le_bytes());
+        }
     }
 
     // Write ELF64 header and 7 program headers.

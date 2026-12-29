@@ -577,20 +577,21 @@ impl Import {
         ))
     }
 
-    /// True if this Linux symbol is optional (bound weakly via `STB_WEAK` + `VER_FLG_WEAK`
-    /// in ELF and allowed to resolve to 0 via `dlsym` in memory).
+    /// True if this Linux import is optional and allowed to resolve to 0 via `dlsym`.
     pub fn is_weak_linux(self) -> bool {
         matches!(self, Import::C(CFn::ActionsCwdPtr))
     }
 
-    /// Newer glibc libm symbol version that avoids slow errno-checking wrappers while keeping
-    /// the same bit results. ELF binds this weakly and falls back to the baseline version on older glibc.
-    pub fn linux_fast_version(self) -> Option<&'static str> {
-        match self {
-            Import::C(CFn::Exp | CFn::Exp2 | CFn::Ln | CFn::Log2 | CFn::Pow) => Some("GLIBC_2.29"),
-            Import::C(CFn::ExpF | CFn::Exp2F | CFn::LnF | CFn::Log2F | CFn::PowF) => Some("GLIBC_2.27"),
-            _ => None,
-        }
+    /// True if Linux ELF executables resolve this import once at startup via `dlsym(RTLD_DEFAULT, name)`
+    /// (from `libdl.so.2` at baseline version) instead of a versioned `.dynsym` entry, so built
+    /// binaries get fast GLIBC_2.27/2.29 libm and optional GLIBC_2.29 `addchdir_np` while only
+    /// requiring baseline glibc symbols (zero warnings and full compatibility on glibc >= 2.17).
+    pub fn uses_linux_dlsym(self) -> bool {
+        matches!(self, Import::C(
+            CFn::ActionsCwdPtr
+            | CFn::Exp | CFn::Exp2 | CFn::Ln | CFn::Log2 | CFn::Pow
+            | CFn::ExpF | CFn::Exp2F | CFn::LnF | CFn::Log2F | CFn::PowF
+        ))
     }
 }
 
