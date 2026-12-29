@@ -318,7 +318,9 @@ pub fn eval128(p: &Parser, c: Typed, id: u32) -> Result<u128, Bad> {
         K::Cast => if let Some(s) = c.tt.as_struct(c.ty(n.a)) && s.variants.is_some() && s.count == 0 {
             let Tree::Parts(way, _) = &*tree(p, c, n.a)? else { return Err(("unsupported", at, "this is not supported in constants".into())) };
             let num = c.tt.variants_of(s)[*way as usize].number;
-            if is_128_ty(t) { num as i64 as i128 as u128 } else { mask(t, num) as u128 }
+            if is_128_ty(t) {
+                if machine(c.tt.numbers_of(s)).is_signed() { num as i64 as i128 as u128 } else { num as u128 }
+            } else { mask(t, num) as u128 }
         } else { cast128(c.ty(n.a), t, eval128(p, c, n.a)?) },
         K::If if n.c != NONE => {
             let cond = eval128(p, c, n.a)? != 0;

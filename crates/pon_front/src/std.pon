@@ -622,8 +622,8 @@ impl f64 {
     }
     pub fn rem_euclid(self, by: f64) -> f64 { let r = self % by; if r < 0.0 { r + by.abs() } else { r } }
     pub fn div_euclid(self, by: f64) -> f64 { let q = (self / by).trunc(); if self % by < 0.0 { if by > 0.0 { q - 1.0 } else { q + 1.0 } } else { q } }
-    pub fn to_radians(self) -> f64 { self * (std::f64::consts::PI / 180.0) }
-    pub fn to_degrees(self) -> f64 { self * (180.0 / std::f64::consts::PI) }
+    pub fn to_radians(self) -> f64 { self * 0.0174532925199432957692369076848861271_f64 }
+    pub fn to_degrees(self) -> f64 { self * 57.2957795130823208767981548141051703_f64 }
     pub fn log(self, base: f64) -> f64 { self.ln() / base.ln() }
     pub fn sin_cos(self) -> (f64, f64) { (self.sin(), self.cos()) }
     pub fn asin(self) -> f64 { c_asin(self) }
@@ -637,7 +637,7 @@ impl f64 {
     pub fn ln_1p(self) -> f64 { c_log1p(self) }
     pub fn cbrt(self) -> f64 { c_cbrt(self) }
     pub fn hypot(self, other: f64) -> f64 { c_hypot(self, other) }
-    pub fn mul_add(self, by: f64, add: f64) -> f64 { c_fma(self, by, add) }
+    pub fn mul_add(self, by: f64, add: f64) -> f64 { fma_f64(self, by, add) }
 }
 impl f32 {
     pub fn is_nan(self) -> bool { self != self }
@@ -692,22 +692,22 @@ impl f32 {
     }
     pub fn rem_euclid(self, by: f32) -> f32 { let r = self % by; if r < 0.0 { r + by.abs() } else { r } }
     pub fn div_euclid(self, by: f32) -> f32 { let q = (self / by).trunc(); if self % by < 0.0 { if by > 0.0 { q - 1.0 } else { q + 1.0 } } else { q } }
-    pub fn to_radians(self) -> f32 { self * (std::f32::consts::PI / 180.0) }
-    pub fn to_degrees(self) -> f32 { self * (180.0 / std::f32::consts::PI) }
+    pub fn to_radians(self) -> f32 { self * 0.0174532925199432957692369076848861271_f32 }
+    pub fn to_degrees(self) -> f32 { self * 57.2957795130823208767981548141051703_f32 }
     pub fn log(self, base: f32) -> f32 { self.ln() / base.ln() }
     pub fn sin_cos(self) -> (f32, f32) { (self.sin(), self.cos()) }
-    pub fn asin(self) -> f32 { c_asin(self as f64) as f32 }
-    pub fn acos(self) -> f32 { c_acos(self as f64) as f32 }
-    pub fn atan(self) -> f32 { c_atan(self as f64) as f32 }
-    pub fn sinh(self) -> f32 { c_sinh(self as f64) as f32 }
-    pub fn cosh(self) -> f32 { c_cosh(self as f64) as f32 }
-    pub fn tanh(self) -> f32 { c_tanh(self as f64) as f32 }
-    pub fn exp2(self) -> f32 { c_exp2(self as f64) as f32 }
-    pub fn exp_m1(self) -> f32 { c_expm1(self as f64) as f32 }
-    pub fn ln_1p(self) -> f32 { c_log1p(self as f64) as f32 }
-    pub fn cbrt(self) -> f32 { c_cbrt(self as f64) as f32 }
-    pub fn hypot(self, other: f32) -> f32 { c_hypot(self as f64, other as f64) as f32 }
-    pub fn mul_add(self, by: f32, add: f32) -> f32 { c_fma(self as f64, by as f64, add as f64) as f32 }
+    pub fn asin(self) -> f32 { c_asinf(self) }
+    pub fn acos(self) -> f32 { c_acosf(self) }
+    pub fn atan(self) -> f32 { c_atanf(self) }
+    pub fn sinh(self) -> f32 { c_sinhf(self) }
+    pub fn cosh(self) -> f32 { c_coshf(self) }
+    pub fn tanh(self) -> f32 { c_tanhf(self) }
+    pub fn exp2(self) -> f32 { c_exp2f(self) }
+    pub fn exp_m1(self) -> f32 { c_expm1f(self) }
+    pub fn ln_1p(self) -> f32 { c_log1pf(self) }
+    pub fn cbrt(self) -> f32 { c_cbrtf(self) }
+    pub fn hypot(self, other: f32) -> f32 { c_hypotf(self, other) }
+    pub fn mul_add(self, by: f32, add: f32) -> f32 { fma_f32(self, by, add) }
 }
 
 pub fn drop<T>(_x: T) {}

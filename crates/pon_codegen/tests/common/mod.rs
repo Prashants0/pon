@@ -164,6 +164,7 @@ impl Builder {
                     Inst::CallAt { args, ret } => Inst::CallAt { args: args.into_iter().map(v).collect(), ret },
                     Inst::CallC { f, args } => Inst::CallC { f, args: args.into_iter().map(v).collect() },
                     Inst::Float { op, ty, a } => Inst::Float { op, ty, a: v(a) },
+                    Inst::Fma { ty, a, b, c } => Inst::Fma { ty, a: v(a), b: v(b), c: v(c) },
                     Inst::Bit { op, ty, a } => Inst::Bit { op, ty, a: v(a) },
                     Inst::Rotate { left, ty, a, b } => Inst::Rotate { left, ty, a: v(a), b: v(b) },
                     Inst::MulHi { ty, a, b } => Inst::MulHi { ty, a: v(a), b: v(b) },

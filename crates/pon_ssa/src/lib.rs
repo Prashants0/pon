@@ -96,6 +96,8 @@ pub enum Op {
     DivUnchecked { a: Value, b: Value },
     RemUnchecked { a: Value, b: Value },
     Float { op: FloatOp, a: Value },
+    /// Fused multiply-add: `a * b + c` with a single rounding (`F32` or `F64`).
+    Fma { a: Value, b: Value, c: Value },
     /// Unary integer bit operation. LeadingZeros/TrailingZeros/CountOnes have node
     /// type U32; SwapBytes/ReverseBits have the same type as `a`.
     Bit { op: BitOp, a: Value },
@@ -214,6 +216,7 @@ impl Op {
             Op::PrintBytes { addr, len } | Op::PanicBytes { addr, len, .. } => { f(addr); f(len) }
             Op::Format { a, buf, .. } | Op::FormatFixed { a, buf, .. } => { f(a); f(buf) }
             Op::Select { cond, a, b } => { f(cond); f(a); f(b) }
+            Op::Fma { a, b, c } => { f(a); f(b); f(c) }
             Op::Call { args, .. } | Op::CallAt { args } | Op::CallC { args, .. } => pool[args.start as usize..(args.start + args.len) as usize].iter().for_each(|v| f(*v)),
         }
     }
@@ -240,7 +243,7 @@ impl Op {
             Op::Vector { store, .. } => *store,
             Op::Packet { kind, .. } => kind.stores(),
             Op::Call { .. } | Op::CallAt { .. } | Op::Store { .. } | Op::Copy { .. } | Op::Format { .. } | Op::FormatFixed { .. } => true,
-            Op::CallC { f, .. } => !f.is_pure() && !matches!(f, CFn::Memcmp | CFn::Write | CFn::Strtod),
+            Op::CallC { f, .. } => !f.is_pure() && !matches!(f, CFn::Memcmp | CFn::Write | CFn::Strtod | CFn::Strtof),
             _ => false,
         }
     }

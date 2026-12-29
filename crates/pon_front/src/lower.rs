@@ -32,6 +32,7 @@ mod own;
 mod table;
 mod text;
 mod wide;
+pub(crate) use wide::guarded_std_int;
 use choose::Goal;
 use object::Holds;
 pub use object::through_table;
@@ -1749,13 +1750,14 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
 
     #[cold]
     fn call_c_float(&mut self, f: CFn, ty: Ty, args: Vec<Value>) -> Value {
-        if ty == Ty::F32 {
-            let args = args.into_iter().map(|a| self.emit(Inst::Cast { from: Ty::F32, to: Ty::F64, a })).collect();
-            let r = self.emit(Inst::CallC { f, args });
-            self.emit(Inst::Cast { from: Ty::F64, to: Ty::F32, a: r })
-        } else {
-            self.emit(Inst::CallC { f, args })
-        }
+        let f = if ty == Ty::F32 {
+            match f {
+                CFn::Pow => CFn::PowF, CFn::Sin => CFn::SinF, CFn::Cos => CFn::CosF, CFn::Tan => CFn::TanF,
+                CFn::Atan2 => CFn::Atan2F, CFn::Exp => CFn::ExpF, CFn::Ln => CFn::LnF, CFn::Log2 => CFn::Log2F,
+                CFn::Log10 => CFn::Log10F, _ => unreachable!(),
+            }
+        } else { f };
+        self.emit(Inst::CallC { f, args })
     }
 
     /// The function that a declared type brings along.
@@ -1811,10 +1813,13 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
                 t => self.argument(id, t, later[i], whole >> i & 1 != 0, kept >> i & 1 != 0),
             };
         }
-        self.finish_call(callee, ret, boxed, table, &args[..count], to)
+        let at = if n.kind == K::Method || n.kind == K::Call && n.b as usize >= NAME && self.p.extra[n.b as usize - NAME + 1] == 0 {
+            self.p.extra[n.b as usize - NAME + 2]
+        } else { n.start };
+        self.finish_call(callee, types[0], ret, boxed, table, &args[..count], at, to)
     }
     #[inline(never)]
-    fn finish_call(&mut self, callee: Option<SymId>, ret: Tv, boxed: bool, table: bool, args: &[Arg], to: To) -> Value {
+    fn finish_call(&mut self, callee: Option<SymId>, first_ty: Tv, ret: Tv, boxed: bool, table: bool, args: &[Arg], at: u32, to: To) -> Value {
         let several = !is_single(ret) && self.layout(ret).scalars > 1;
         let mut list = Vec::with_capacity(args.len() + 1);
         let mut result = Place::Zero;
@@ -1834,6 +1839,7 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
                 Arg::Slice(v) => list.extend(self.both(v)),
             }
         }
+        if let Some(callee) = callee { self.guard_std_int_call(callee, first_ty, several, &mut list, at); }
         let ty = if is_single(ret) { machine(ret) } else if several || self.layout(ret).scalars == 0 { Ty::Unit } else { self.one_scalar(ret) };
         let data = list.get(several as usize).copied();
         if callee.is_none() {

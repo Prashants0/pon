@@ -309,6 +309,8 @@ impl<'s> Machine<'s> {
                 let x = float(a);
                 match op { FloatOp::Sqrt => x.sqrt(), FloatOp::Abs => x.abs(), FloatOp::Floor => x.floor(), FloatOp::Ceil => x.ceil(), FloatOp::Trunc => x.trunc(), FloatOp::Round => x.round() }.to_bits()
             }
+            Inst::Fma { ty: Ty::F32, a, b, c } => f32::from_bits(v(a) as u32).mul_add(f32::from_bits(v(b) as u32), f32::from_bits(v(c) as u32)).to_bits() as u64,
+            Inst::Fma { a, b, c, .. } => float(a).mul_add(float(b), float(c)).to_bits(),
             Inst::Bit { op, ty, a } => bits_of(*op, *ty, v(a)),
             Inst::Rotate { left, ty, a, b } => {
                 let (x, n) = (v(a), ty.bits());

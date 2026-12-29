@@ -529,6 +529,7 @@ impl<'a> Build<'a, '_> {
                         (Op::CallC { f: *f, args: Args { start, len: args.len() as u32 } }, f.sig().1)
                     }
                     Inst::Float { op, ty, a } => (Op::Float { op: *op, a: v(a) }, *ty),
+                    Inst::Fma { ty, a, b, c } => (Op::Fma { a: v(a), b: v(b), c: v(c) }, *ty),
                     Inst::Bit { op, ty, a } => (Op::Bit { op: *op, a: v(a) }, match op {
                         BitOp::LeadingZeros | BitOp::TrailingZeros | BitOp::CountOnes => Ty::U32,
                         BitOp::SwapBytes | BitOp::ReverseBits => *ty,

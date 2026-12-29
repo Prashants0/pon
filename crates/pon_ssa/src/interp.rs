@@ -129,8 +129,26 @@ pub fn mul_hi(ty: Ty, a: u64, b: u64) -> u64 {
         else { ((a as u128 * b as u128) >> ty.bits()) as u64 };
     mask(ty, hi)
 }
+pub fn fma(ty: Ty, a: u64, b: u64, c: u64) -> u64 {
+    if ty == Ty::F32 {
+        f32::from_bits(a as u32).mul_add(f32::from_bits(b as u32), f32::from_bits(c as u32)).to_bits() as u64
+    } else {
+        f64::from_bits(a).mul_add(f64::from_bits(b), f64::from_bits(c)).to_bits()
+    }
+}
 /// A pure C function, or None for the others.
 pub fn pure(f: CFn, a: &[u64]) -> Option<u64> {
+    if f.sig().1 == Ty::F32 {
+        let x = f32::from_bits(*a.first()? as u32);
+        let y = f32::from_bits(*a.get(1).unwrap_or(&0) as u32);
+        return Some(match f {
+            CFn::PowF => x.powf(y), CFn::Atan2F => x.atan2(y), CFn::SinF => x.sin(), CFn::CosF => x.cos(), CFn::TanF => x.tan(),
+            CFn::ExpF => x.exp(), CFn::LnF => x.ln(), CFn::Log2F => x.log2(), CFn::Log10F => x.log10(),
+            CFn::AsinF => x.asin(), CFn::AcosF => x.acos(), CFn::AtanF => x.atan(), CFn::SinhF => x.sinh(), CFn::CoshF => x.cosh(), CFn::TanhF => x.tanh(),
+            CFn::Exp2F => x.exp2(), CFn::ExpM1F => x.exp_m1(), CFn::Ln1pF => x.ln_1p(), CFn::CbrtF => x.cbrt(), CFn::HypotF => x.hypot(y),
+            _ => return None,
+        }.to_bits() as u64);
+    }
     let x = f64::from_bits(*a.first()?);
     let y = f64::from_bits(*a.get(1).unwrap_or(&0));
     Some(match f {
@@ -299,6 +317,13 @@ impl State {
                 }
                 return text.parse::<f64>().map(f64::to_bits).map_err(|e| broken(e.to_string()));
             }
+            CFn::Strtof => {
+                let mut text = String::new();
+                loop {
+                    match self.mem.read(a[0] + text.len() as u64, 1).map_err(broken)?[0] { 0 => break, b => text.push(b as char) }
+                }
+                return text.parse::<f32>().map(|x| x.to_bits() as u64).map_err(|e| broken(e.to_string()));
+            }
             _ => return pure(f, a).ok_or_else(|| Stop::Broken(format!("{f:?} without arguments"))),
         }.map_err(broken)?;
         Ok(0)
@@ -368,6 +393,7 @@ impl<'a> Interp<'a> {
                     }
                     Op::Cast(a) => cast(f.ty(a), node.ty, g(a)),
                     Op::Float { op, a } => float(op, node.ty, g(a)),
+                    Op::Fma { a, b, c } => fma(node.ty, g(a), g(b), g(c)),
                     Op::Bit { op, a } => bit(op, f.ty(a), g(a)),
                     Op::Rotate { left, a, b } => rotate(left, node.ty, g(a), g(b)),
                     Op::Select { cond, a, b } => if g(cond) != 0 { g(a) } else { g(b) },

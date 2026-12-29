@@ -1,6 +1,6 @@
 //! The meaning of `pon_ir`, as a slow and simple interpreter for tests.
 use crate::Loc;
-use crate::interp::{State, Stop, bin, bit, called, cast, cmp, float, fn_addr, mask, mul_hi, rotate};
+use crate::interp::{State, Stop, bin, bit, called, cast, cmp, float, fma, fn_addr, mask, mul_hi, rotate};
 use crate::mem::{debug_text, text};
 use pon_ir::*;
 
@@ -48,6 +48,7 @@ impl<'a> Interp<'a> {
                     }
                     Inst::Cast { from, to, a } => cast(*from, *to, v(a)),
                     Inst::Float { op, ty, a } => float(*op, *ty, v(a)),
+                    Inst::Fma { ty, a, b, c } => fma(*ty, v(a), v(b), v(c)),
                     Inst::Bit { op, ty, a } => bit(*op, *ty, v(a)),
                     Inst::Rotate { left, ty, a, b } => rotate(*left, *ty, v(a), v(b)),
                     Inst::MulHi { ty, a, b } => mul_hi(*ty, v(a), v(b)),

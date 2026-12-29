@@ -64,6 +64,7 @@ pub fn map_operands(op: &mut Op, pool: &mut [Value], mut f: impl FnMut(Value) ->
         Op::Format { a, buf, .. } | Op::FormatFixed { a, buf, .. } => { *a = f(*a); *buf = f(*buf) }
         Op::PrintBytes { addr, len } | Op::PanicBytes { addr, len, .. } => { *addr = f(*addr); *len = f(*len) }
         Op::Select { cond, a, b } => { *cond = f(*cond); *a = f(*a); *b = f(*b) }
+        Op::Fma { a, b, c } => { *a = f(*a); *b = f(*b); *c = f(*c) }
         Op::Call { args, .. } | Op::CallAt { args } | Op::CallC { args, .. } => pool[args.start as usize..(args.start + args.len) as usize].iter_mut().for_each(|v| *v = f(*v)),
     }
 }

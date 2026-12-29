@@ -1354,6 +1354,13 @@ fn bit_operations() {
             all_pairs([ty, ty], ty, |b, x, y| b.push(Inst::MulHi { ty, a: x, b: y }));
         }
     }
+    for ty in [Ty::F32, Ty::F64] {
+        all_pairs([ty, ty], ty, |b, x, y| {
+            let bits = if ty == Ty::F32 { (-1e-30f32).to_bits() as u64 } else { (-1e-300f64).to_bits() };
+            let c = b.push(Inst::Const { ty, bits });
+            b.push(Inst::Fma { ty, a: x, b: y, c })
+        });
+    }
 }
 
 #[test]

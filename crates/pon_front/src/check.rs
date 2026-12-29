@@ -1798,7 +1798,10 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
         let of = self.node(n.a);
         if of.kind == K::Variant && is_int_ty(to) && let Some(s) = self.tt.as_struct(from) && self.tt.has_numbers(s)
             && s.custom & Known::Drop.bit() == 0 && let Some(v) = self.tt.variants_of(s).get(of.c as usize) {
-            if is_128_ty(to) { self.set_constant128(id, v.number as i64 as i128 as u128) } else { self.set_constant(id, mask(to, v.number)) }
+            if is_128_ty(to) {
+                let bits = if machine(self.tt.numbers_of(s)).is_signed() { v.number as i64 as i128 as u128 } else { v.number as u128 };
+                self.set_constant128(id, bits);
+            } else { self.set_constant(id, mask(to, v.number)) }
             return to;
         }
         // The numbers of an enum may need a choice.
@@ -2707,6 +2710,7 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
         self.p.nodes[id as usize].op = op;
         self.p.extra[n.b as usize - 1] = sym.0;
         self.callee(sym);
+        if crate::lower::guarded_std_int(self.sigs, sym).is_some() { self.heavy = true; }
         self.arguments(n, f, 1, self.name_before(n.b))
     }
 

@@ -168,6 +168,7 @@ pub fn verify(f: &IrFn, others: &[IrFn], name: &str) {
                     Some(*to)
                 }
                 Inst::Float { ty, a, .. } => { use_(*a, *ty); Some(*ty) }
+                Inst::Fma { ty, a, b, c } => { assert!(ty.is_float()); use_(*a, *ty); use_(*b, *ty); use_(*c, *ty); Some(*ty) }
                 Inst::Bit { op, ty, a } => {
                     assert!(ty.is_int());
                     use_(*a, *ty);
