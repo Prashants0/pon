@@ -1314,7 +1314,20 @@ fn carry_add_sub() {
 
 /// Seconds of processor time of this thread, so that a busy computer does not make a test fail.
 fn work() -> f64 {
-    unsafe extern "C" { fn clock_gettime_nsec_np(clock: u32) -> u64; }
-    const THREAD_CPUTIME: u32 = 16;
-    unsafe { clock_gettime_nsec_np(THREAD_CPUTIME) as f64 / 1e9 }
+    #[cfg(target_os = "macos")]
+    {
+        unsafe extern "C" { fn clock_gettime_nsec_np(clock: u32) -> u64; }
+        const THREAD_CPUTIME: u32 = 16;
+        unsafe { clock_gettime_nsec_np(THREAD_CPUTIME) as f64 / 1e9 }
+    }
+    #[cfg(target_os = "linux")]
+    {
+        #[repr(C)]
+        struct Timespec { tv_sec: i64, tv_nsec: i64 }
+        unsafe extern "C" { fn clock_gettime(clock: i32, tp: *mut Timespec) -> i32; }
+        const CLOCK_THREAD_CPUTIME_ID: i32 = 3;
+        let mut ts = Timespec { tv_sec: 0, tv_nsec: 0 };
+        unsafe { clock_gettime(CLOCK_THREAD_CPUTIME_ID, &mut ts); }
+        ts.tv_sec as f64 + ts.tv_nsec as f64 / 1e9
+    }
 }
