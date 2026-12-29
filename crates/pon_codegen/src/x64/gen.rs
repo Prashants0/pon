@@ -161,6 +161,23 @@ impl XGen {
 
         // Move incoming parameters from System V registers / caller stack into their local homes.
         self.store_params(f);
+        // Review only: what if memory and registers hold something at the start?
+        let poison = std::env::var("PON_POISON").unwrap_or_default();
+        if poison.contains('l') {
+            mov_imm64(&mut self.code, RAX, 0x5a5b_5c5d_5e5f_6061);
+            for l in f.param_count as usize..f.locals.len() {
+                match self.local_homes[l] {
+                    LocalHome::Reg(r) => mov_rr(&mut self.code, true, r, RAX),
+                    LocalHome::Stack(off) => mov_mr(&mut self.code, true, Mem::base(RBP, off), RAX),
+                }
+            }
+        }
+        if poison.contains('s') {
+            mov_imm64(&mut self.code, RAX, 0x5a5b_5c5d_5e5f_6061);
+            for (s, slot) in f.slots.iter().enumerate() {
+                for k in 0..(slot.size / 8).min(200) as i32 { mov_mr(&mut self.code, true, Mem::base(RBP, self.slot_offs[s] + k * 8), RAX); }
+            }
+        }
 
         // Emit all basic blocks in order.
         self.block_off.resize(f.blocks.len(), 0);

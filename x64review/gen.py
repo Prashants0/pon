@@ -287,3 +287,12 @@ fn main() {{
     for (i, &a) in v.iter().enumerate() {{ for &b in v[..{len(sp)}].iter() {{ if i < 200 {{ s("pow", a.powf(b)); s("atan2", a.atan2(b)); s("hypot", a.hypot(b)); s("rem", a % b); s("powi", a.powi(3)); println!(); }} }} }}
 }}
 """)
+
+# how deep may a function call itself? One process per depth and kind.
+w('depth', """struct D(String); impl Drop for D { fn drop(&mut self) { if self.0.len() > 100 { println!("x"); } } }
+fn plain(n: u64) -> u64 { if n == 0 { 0 } else { plain(n - 1) + 1 } }
+fn text(n: u64) -> usize { if n == 0 { return 0 } let d = D(format!("{n}")); text(n - 1) + d.0.len() }
+fn tree(n: u64, v: &mut Vec<u64>) -> u64 { if n == 0 { return v.len() as u64 } v.push(n); let mut s = 0; for (i, x) in v.iter().enumerate().take(3) { s += x * i as u64; } match n % 3 { 0 => { let a = s + 1; let b = a * 2; s = b - a; } 1 => { let c = s ^ 5; s = c & 0xffff; } _ => { let e = [s, 1, 2]; s = e[1] + e[2]; } } let r = tree(n - 1, v); r + s % 7 }
+fn list(n: u64) -> Option<Box<u64>> { if n == 0 { return Some(Box::new(1)) } let mut words = vec![n, n + 1]; words.sort(); if words.contains(&7) { words.clear(); } let r = list(n - 1)?; let t = words.iter().map(|x| x % 5).sum::<u64>(); Some(Box::new(*r + t)) }
+fn main() { let a: Vec<String> = std::env::args().collect(); let n: u64 = a[2].parse().unwrap(); match a[1].as_str() { "plain" => println!("{}", plain(n)), "text" => println!("{}", text(n)), "tree" => println!("{}", tree(n, &mut vec![])), _ => println!("{:?}", list(n)) } }
+""")

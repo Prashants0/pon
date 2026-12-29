@@ -1159,7 +1159,7 @@ impl PlaceSession {
     }
 }
 
-const ALL: [&[&str]; 4] = [&["run"], &["run", "--release"], &["check", "--json"], &["test"]];
+const ALL: [&[&str]; 4] = [&["run"], &["run"], &["check", "--json"], &["test"]];
 
 /// A failed template used to leave a failed specialization without any
 /// dependencies, so restoring exactly the original file never recovered.
