@@ -500,6 +500,8 @@ impl Flow<'_, '_, '_> {
             let (code, at, m) = match (place, goal) {
                 // Rust gives some of those a place that lasts.
                 (None, _) if constant => ("unsupported", borrow, "in a constant, `&` of a temporary value is only supported where the reference is itself a part of the value".into()),
+                (None, _) if self.p.nodes.iter().any(|n| n.kind == K::Ref && (n.start, n.end) == borrow && n.op & PASS_MUT == 0 && self.lasts_anyway(whole_of(self.p, n.a), 1)) =>
+                    ("unsupported", borrow, "Rust keeps this value for ever, but Pon does not where a block in it has statements; put them before the `&`, as in `f(); &2` instead of `&{ f(); 2 }`".into()),
                 (Some(p), Some(g)) if returned => ("returns-local-reference", g, format!("this returns a reference to `{p}`, which is gone when the function ends; return the value itself")),
                 (None, Some(g)) if returned => ("returns-local-reference", g, "this returns a reference to a temporary value, which is gone when the function ends; return the value itself".into()),
                 (Some(p), _) if next.is_none() && reached.contains(&ALWAYS) => ("borrowed-too-short", borrow, format!("`{p}` does not live long enough: it goes away at the end of the block it is declared in, but a `'static` reference to it is needed here, which lasts for ever, as a literal does")),

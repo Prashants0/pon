@@ -356,7 +356,18 @@ impl<'p, 's> Checker<'_, 'p, 's> {
     /// The built-in method that `Type::name` means, and the type.
     pub(super) fn static_method(&mut self, name: [u32; NAME]) -> Option<(Tv, u8)> {
         if name[1] == 0 { return None }
+        let other = |s: &Self| if name[1] == IN_TYPES { matches!(&s.p.types[name[0] as usize].0, Type::Assoc(a) if !a.2.is_empty()) }
+            else { matches!(s.tt.look(&String::from_utf8_lossy(&s.real(name).0)), Some((_, Sig::Alias(_)))) };
         let known = match name[1] {
+            // Another name for a type.
+            _ if other(self) => {
+                let before = self.p.diags.len();
+                let t = self.qualified(name);
+                // Who asks next says what is wrong.
+                self.p.diags.truncate(before);
+                let t = self.res(t?);
+                t < PRIMS || t == STRING || t == STR || matches!(self.tt.kind(t), Some(Kind::Vec | Kind::Option | Kind::Result | Kind::Slice))
+            }
             IN_TYPES => matches!(self.p.types[name[0] as usize].0, Type::Prim(_) | Type::Vec(_) | Type::Option(_) | Type::Result(_) | Type::String | Type::Str | Type::Slice(_)),
             _ => { let q = self.real(name).0; crate::item::prim(&q).is_some() || matches!(&*q, b"String" | b"str" | b"Vec" | b"Option" | b"Result") }
         };
@@ -386,7 +397,9 @@ impl<'p, 's> Checker<'_, 'p, 's> {
             builtin::Takes::Change | builtin::Takes::ChangeSlice => self.tt.def(Kind::RefMut, t, 0),
         };
         if want == t { let v = self.expr(this, Exp::Has(t)); self.coerce(this, v, t); } else { self.argument(this, want) }
-        self.p.extra.extend(name);
+        let mut call_name = name;
+        call_name[2] = n.start;
+        self.p.extra.extend(call_name);
         let b = self.p.extra.len() as u32;
         for i in 1..n.c { let a = self.p.extra[(n.b + i) as usize]; self.p.extra.push(a) }
         let node = Node { kind: K::Method, op, a: this, b, c: n.c - 1, ..n };

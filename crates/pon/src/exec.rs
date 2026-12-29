@@ -521,7 +521,8 @@ impl Running {
 
 /// Do everything in this process, without the background process.
 pub fn direct(req: &Request, source: Vec<u8>, read_time: Duration) -> Done {
-    let mut engine = Engine::new(Real::for_platform(req.target));
+    let stages = Real::for_platform(req.target);
+    let mut engine = if req.cmd == Cmd::Check { Engine::one_shot_check(stages) } else { Engine::new(stages) };
     match execute(&mut engine, req, source, read_time, None) {
         Step::Done(d) => {
             // The process is about to exit; skip freeing thousands of IR/code Vecs.

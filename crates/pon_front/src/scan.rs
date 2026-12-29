@@ -472,7 +472,10 @@ impl<'a> Scanner<'a> {
                 }
                 Start::Struct | Start::Enum => {
                     let (mut name, mods) = ((0, 0), self.at());
-                    item::struct_decl(&mut self.lx, &mut self.diags, kind == Start::Enum, &attrs, mods, &mut name, &mut vec![]).map(|s| (name, 0, Sig::Struct(s)))
+                    item::struct_decl(&mut self.lx, &mut self.diags, kind == Start::Enum, &attrs, mods, &mut name, &mut vec![]).map(|mut s| {
+                        if let Some((nl, col)) = attrs.clone_at { s.clone_at = (line.saturating_sub(nl + 1), col) }
+                        (name, 0, Sig::Struct(s))
+                    })
                 }
                 // With type parameters around it, its value may be another one for each type, and with lifetimes its type. And others than `B<f64>` do
                 // not have what stands in `impl B<f64>`.

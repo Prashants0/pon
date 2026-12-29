@@ -1721,7 +1721,7 @@ fn main() -> io::Result<()> {
 fn native_files() {
     let e = Env::new();
     e.write("files.rs", r#"use std::fs::{self, File, OpenOptions};
-use std::io::{self, Read, Write, BufWriter};
+use std::io::{self, Read, Write, BufWriter, Seek, SeekFrom};
 use std::path::Path;
 fn early() -> io::Result<()> {
     let mut b = BufWriter::new(File::create("early")?);
@@ -1731,6 +1731,11 @@ fn early() -> io::Result<()> {
 }
 fn main() -> io::Result<()> {
     println!("{:?}",early());
+    let mut writer = BufWriter::new(File::create("positions")?);
+    writer.write_all(b"abc")?;
+    writer.seek(SeekFrom::End(-2))?;
+    writer.write_all(b"!")?;
+    println!("{} {:?}", writer.stream_position()?, fs::read("positions")?);
     for i in 0..64 {
         let result = OpenOptions::new().read(i&1!=0).write(i&2!=0).append(i&4!=0)
             .create(i&8!=0).create_new(i&16!=0).truncate(i&32!=0).open("missing/sub");
@@ -2229,6 +2234,211 @@ fn panics_name_the_line_in_the_file() {
                 let r = e.pon(args);
                 assert_eq!(r.code, Some(101), "{n} {args}: {r:?}");
                 assert!(r.err.contains(&format!("panicked at places.pon:{line}:")), "{n} {args}, line {line}: {}", r.err);
+            }
+        }
+    }
+}
+
+/// Every closure and function value has a type of its own, however many there are.
+#[test]
+fn thousands_of_function_values() {
+    let e = Env::new();
+    let list = "f, |x| x + 1, ".repeat(1100);
+    e.write("many.pon", &format!("fn f(x: u64) -> u64 {{ x * 2 }}\nfn main() {{\n    let v: Vec<fn(u64) -> u64> = vec![{list}];\n    println!(\"{{}} {{}}\", v.len(), v.iter().fold(0, |a, f| f(a) % 1000));\n    println!(\"{{:?}}\", std::fs::read_to_string(\"nothing here\").is_err());\n}}\n"));
+    for args in ["run many.pon --no-daemon", "run many.pon --release --no-daemon"] {
+        let r = e.pon(args);
+        assert_eq!((r.code, r.out.as_str()), (Some(0), "2200 375\ntrue\n"), "{args}: {}", r.err);
+    }
+}
+
+#[test]
+fn library_panic_call_sites() {
+    let e = Env::new();
+    let source = r#"use std::cell::RefCell;
+use std::collections::HashMap;
+fn fail(i: usize) {
+    let c = RefCell::new(0);
+    let _guard = c.borrow_mut();
+    let m: HashMap<i32, i32> = HashMap::new();
+    match i {
+        0 => {	let _ = "界"; c.borrow_mut(); }
+        1 => {	let _ = "界"; let _ = m /* [ */ [&4]; }
+        2 => {	let _ = "界"; let _ = [1].chunks(0); }
+        3 => {	let _ = "界"; let _ = [1,2].split_at(4); }
+        4 => {	let _ = "界"; [1,2].copy_within(1..8,0); }
+        5 => {	let _ = "界"; c.replace_with(|_| 3); }
+        _ => {	let _ = "界"; [1,2].rotate_left(7); }
+    }
+}
+fn main() { fail(std::env::args().nth(1).unwrap().parse().unwrap()); }
+"#;
+    for prefix in ["", "\n\n"] {
+        e.write("sites.rs", &format!("{prefix}{source}"));
+        let build = Command::new("rustc").current_dir(e.path("."))
+            .args(["--edition=2024", "-Awarnings", "sites.rs", "-o", "reference"]).output().unwrap();
+        assert!(build.status.success(), "{build:?}");
+        for i in 0..7 {
+            let reference = Command::new(e.path("reference")).arg(i.to_string()).output().unwrap();
+            assert_eq!(reference.status.code(), Some(101));
+            let err = String::from_utf8(reference.stderr).unwrap();
+            let at = err.split_once("panicked at ").unwrap().1.lines().next().unwrap();
+            for mode in ["", " --release", " --no-daemon", " --release --no-daemon"] {
+                let got = e.pon(&format!("run sites.rs{mode} -- {i}"));
+                assert_eq!(got.code, Some(101), "{i} {mode} {got:?}");
+                let expected = if i == 6 { "library/" } else { at };
+                assert!(got.err.contains(&format!("panicked at {expected}")), "{i} {mode} {at} {got:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn panic_places_match_rustc() {
+    let e = Env::new();
+    let source = r#"use std::cell::RefCell;
+use std::collections::HashMap;
+use std::ops::{Index, IndexMut};
+use std::time::Duration;
+
+#[derive(Clone)]
+struct Node {
+    a: RefCell<i32>,
+}
+
+#[derive(Clone)]
+struct GenNode<T> {
+    a: RefCell<T>,
+}
+
+struct Grid(Vec<i32>, usize);
+fn grid_helper() -> i32 {
+    panic!("from helper")
+}
+impl Index<(usize, usize)> for Grid {
+    type Output = i32;
+    fn index(&self, p: (usize, usize)) -> &i32 {
+        let f = || -> usize { panic!("cl in index") };
+        if p.0 == 99 { let _ = grid_helper(); }
+        if p.0 == 98 { let _ = f(); }
+        if p.0 == 97 { let o: Option<i32> = None; let _ = o.unwrap(); }
+        &self.0[p.0 * self.1 + p.1]
+    }
+}
+impl IndexMut<(usize, usize)> for Grid {
+    fn index_mut(&mut self, p: (usize, usize)) -> &mut i32 {
+        &mut self.0[p.0 * self.1 + p.1]
+    }
+}
+
+fn generic_cases<T>(v: &[T], k: usize, zero: i32, max_i: i32) {
+    let a = 1;
+    let b = 9;
+    let arr = [10, 20];
+    let c = RefCell::new(4);
+    let _g = c.borrow_mut();
+    let m: HashMap<i32, i32> = HashMap::new();
+    let none: Option<i32> = None;
+    let err: Result<i32, &str> = Err("nope");
+    let cl = || {
+        match k {
+            0 => { let _ = c.borrow(); }
+            1 => { let _ = m[&8]; }
+            2 => { let _ = v.chunks(0); }
+            3 => { let _ = &v[(a..b)]; }
+            4 => { let r = a..b; let _ = &v[r]; }
+            5 => { let _ = none.unwrap(); }
+            6 => { let _ = err.expect("bad"); }
+            7 => { let _ = max_i + 1; }
+            8 => { let _ = 10 / zero; }
+            9 => { let _ = arr[b]; }
+            _ => {}
+        }
+    };
+    if k <= 9 { cl(); return; }
+    match k {
+        10 => { let _ = c.borrow_mut(); }
+        11 => { let _ = m[&8]; }
+        12 => { let _ = v.chunks(0); }
+        13 => { let _ = &v[a..b]; }
+        14 => { let _ = none.expect("gen"); }
+        15 => { let _ = max_i + 1; }
+        16 => { let _ = 10 / zero; }
+        17 => { let _ = arr[b]; }
+        _ => {}
+    }
+}
+
+fn gclamp<T: Ord>(x: T, a: T, b: T) -> T { x.clamp(a, b) }
+
+fn main() {
+    let k: usize = std::env::args().nth(1).unwrap().parse().unwrap();
+    let zero = (std::env::args().count() as i32) - 2;
+    let max_i = i32::MAX - zero;
+    let v = vec![1, 2];
+    if k <= 17 {
+        generic_cases(&v, k, zero, max_i);
+        return;
+    }
+    let mut grid = Grid(vec![1, 2, 3, 4], 2);
+    match k {
+        18 => { let _ = grid[(9, 0)]; }
+        19 => { grid[(9, 0)] = 5; }
+        20 => { let _ = grid[(97, 0)]; }
+        21 => { let _ = grid[(98, 0)]; }
+        22 => { let _ = grid[(99, 0)]; }
+        23 => { let _ = Grid::index(&grid, (9, 0)); }
+        24 => { let mut u = vec![1, 2]; u.reserve(usize::MAX); }
+        25 => { let c = RefCell::new(1); let _g = c.borrow_mut(); let _d = c.clone(); }
+        26 => { let n = Node { a: RefCell::new(1) }; let _g = n.a.borrow_mut(); let _m = n.clone(); }
+        27 => { let n = GenNode { a: RefCell::new(1i32) }; let _g = n.a.borrow_mut(); let _m = n.clone(); }
+        28 => { let mut d = Duration::from_secs(1); d /= zero as u32; println!("{d:?}"); }
+        29 => { let mut u = vec![1]; let _ = Vec::remove(&mut u, 3); }
+        30 => { let mut u = vec![1]; let _ = u.swap_remove(5); }
+        31 => { let _ = 'a'.to_digit(37); }
+        32 => { let _ = (2i32 + zero).pow(31); }
+        33 => { let _ = (i32::MIN + zero).abs(); }
+        34 => { let _ = (usize::MAX - zero as usize).next_power_of_two(); }
+        35 => { let _ = (usize::MAX - zero as usize).next_multiple_of(2); }
+        36 => { let _ = String::from("b").clamp(String::from("c"), String::from("a")); }
+        37 => { let _ = 5i32.clamp(10, 2); }
+        38 => { let _ = gclamp(5i32, 10, 2); }
+        39 => { let _ = i32::from_str_radix("10", 37); }
+        40 => { let mut s = String::from("hé"); let _ = s.split_off(2); }
+        41 => { let mut s = String::from("hé"); let _ = s.drain(1..2); }
+        42 => { let mut s = String::from("hé"); let _ = s.drain(2..3); }
+        _ => {}
+    }
+}
+"#;
+    let parse = |stderr: &str| -> (String, String) {
+        let rest = stderr.split_once("panicked at ").expect(stderr).1;
+        let mut lines = rest.lines();
+        let loc = lines.next().unwrap();
+        let msg = lines.next().unwrap_or("").to_string();
+        let norm = if loc.starts_with("library/") || loc.contains("/rustc/") {
+            "library/".to_string()
+        } else {
+            loc.to_string()
+        };
+        (norm, msg)
+    };
+    e.write("places.rs", source);
+    for (release, rflags, pflags, rbin, pbin) in [
+        (false, vec!["--edition=2024", "-Awarnings", "places.rs", "-o", "ref_d"], "build --no-daemon places.rs -o pon_d", "ref_d", "pon_d"),
+        (true, vec!["--edition=2024", "-O", "-Awarnings", "places.rs", "-o", "ref_r"], "build --no-daemon --release places.rs -o pon_r", "ref_r", "pon_r"),
+    ] {
+        let build = Command::new("rustc").current_dir(e.path(".")).args(&rflags).output().unwrap();
+        assert!(build.status.success(), "{build:?}");
+        let pb = e.pon(pflags);
+        assert_eq!(pb.code, Some(0), "{pb:?}");
+        for k in 0..43 {
+            let ro = Command::new(e.path(rbin)).arg(k.to_string()).output().unwrap();
+            let po = Command::new(e.path(pbin)).arg(k.to_string()).output().unwrap();
+            assert_eq!(po.status.code(), ro.status.code(), "k={k} release={release}");
+            if ro.status.code() == Some(101) {
+                let rp = parse(&String::from_utf8(ro.stderr).unwrap());
+                let pp = parse(&String::from_utf8(po.stderr).unwrap());
+                assert_eq!(pp, rp, "k={k} release={release}");
             }
         }
     }

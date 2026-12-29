@@ -277,7 +277,7 @@ hold traits, iterators, the methods of `Option`, `Result`, slices and text that 
 sets, the heap, the deque, `std::env`, `std::io`, `Rc` and `RefCell`, in ordinary generic Pon, plus
 the operations on memory that `library.pon` also uses. Its names are found after those of the file;
 those outside of Rust's prelude need their `use`, or their path. What a `Cell` or `RefCell` holds lies in it,
-as in Rust, and changes behind `&`; so a function promises the optimizer nothing about a `&T` with one in it (`Types::holds_cell`). `BTreeMap` is a B-tree. `HashMap`
+as in Rust, and changes behind `&`; so a function promises the optimizer nothing about a `&T` with one in it (`Types::holds_cell`). `BTreeMap` is a B-tree, which halves the keys of a node to find one; Rust goes through them, so a `cmp` that prints or counts shows a difference (Rust promises nothing about it). `HashMap`
 keeps its entries in the order of insertion and an index beside them; the order Rust gives is not
 specified, and this one is the same on every run.
 

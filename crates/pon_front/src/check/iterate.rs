@@ -103,7 +103,13 @@ impl Checker<'_, '_, '_> {
         // The variables of the loop.
         let mut item = if n.flags & WILD != 0 { self.add_pattern(wild) } else { bind(self, (s, e, hash), if n.flags & MUT != 0 { MUTABLE } else { 0 }) };
         if more & BY_COPY != 0 { item = self.add_pattern(Pat { a: item, kind: P::Ref, ..wild }) }
-        if fs != NONE {
+        // The parser goes by the names of methods: what has one of them may give other items than pairs.
+        if fs == s {
+            let body = self.node(n.c);
+            if n.flags & WILD == 0 && body.kind == K::Block && let bind = self.node(self.p.extra[body.a as usize]) && let both = self.node(bind.b) && both.kind == K::Tuple {
+                self.p.nodes[bind.b as usize] = self.node(self.p.extra[both.a as usize + 1]);
+            }
+        } else if fs != NONE {
             let first = if more & FIRST_WILD != 0 { self.add_pattern(Pat { start: fs, end: fe, ..wild }) } else { bind(self, (fs, fe, fhash), if more & FIRST_MUT != 0 { MUTABLE } else { 0 }) };
             let a = self.p.extra.len() as u32;
             self.p.extra.extend([first, item]);

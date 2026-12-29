@@ -121,7 +121,7 @@ impl Lower<'_, '_, '_> {
             self.jump(failed);
             self.place_label(ok);
         }
-        self.if_jumped(failed, REFUSED, self.site(n.start, n.end));
+        self.if_jumped(failed, REFUSED, self.p.place(n.start, n.end));
         match n.op {
             print::PANIC => { let pos = self.pos_of(n); self.panic_with(out, pos); return NO_VALUE }
             print::STRING => {

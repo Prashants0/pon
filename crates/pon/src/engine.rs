@@ -31,6 +31,8 @@ pub trait Stages: Sync {
     fn closure_in(&self, sym: SymId, sigs: &Self::Sigs) -> Option<SymId> { let _ = (sym, sigs); None }
     /// The item that a copy of a generic function, or a closure, was written in.
     fn origin(&self, sym: SymId, sigs: &Self::Sigs) -> Option<SymId> { let _ = (sym, sigs); None }
+    /// The item that a provided function counts lines from, and how many lines above it starts.
+    fn origin_line(&self, sym: SymId, sigs: &Self::Sigs) -> Option<(SymId, u32)> { self.origin(sym, sigs).map(|s| (s, 0)) }
     /// Why a function of a program without errors could not be provided, and which one of the program is at fault.
     /// If a function could not be made and that is a fault of the compiler: which.
     fn lost(&self, sigs: &Self::Sigs) -> Option<String> { let _ = sigs; None }
@@ -100,6 +102,7 @@ impl Stages for Real {
     }
     fn label(&self, sym: SymId, sigs: &Self::Sigs) -> String { pon_front::label(sym, sigs) }
     fn origin(&self, sym: SymId, sigs: &Self::Sigs) -> Option<SymId> { pon_front::origin(sym, sigs) }
+    fn origin_line(&self, sym: SymId, sigs: &Self::Sigs) -> Option<(SymId, u32)> { pon_front::origin_line(sym, sigs) }
     fn optimize<'a>(&self, f: &'a IrFn, body: &dyn Fn(SymId) -> Option<&'a IrFn>, uses: &dyn Fn(SymId) -> Use) -> (CompiledFn, Vec<SymId>) {
         let o = pon_opt::optimize_in_program_for(f, body, uses, pon_opt::Options { overflow_checks: false, ..Default::default() }, self.platform);
         (pon_emit::emit_for(&o.func, self.platform), o.consulted)
@@ -194,6 +197,7 @@ fn called(code: &CompiledFn) -> impl Iterator<Item = SymId> {
 /// Those of which only the line is needed, for panics in what was inlined.
 fn located(code: &CompiledFn) -> impl Iterator<Item = SymId> {
     code.relocs.iter().filter_map(|r| if let pon_ir::Target::FnLineOf(s) = r.target { Some(s) } else { None })
+        .chain(code.callers.iter().map(|c| c.func))
 }
 
 pub struct Engine<S: Stages> {
@@ -236,6 +240,14 @@ fn contains_word(text: &str, word: &str) -> bool {
         from = i + 1;
     }
     false
+}
+
+impl Engine<Real> {
+    pub fn one_shot_check(stages: Real) -> Self {
+        let mut engine = Self::new(stages);
+        engine.sigs.omit_call_sites();
+        engine
+    }
 }
 
 impl<S: Stages> Engine<S> {
@@ -505,7 +517,7 @@ impl<S: Stages> Engine<S> {
             known.partition(|(_, f)| all || f.uses.iter().chain(&f.callees).any(|s| changed.contains(s)));
         // With macros the places in the same text can be others.
         if macros {
-            let moved: Vec<SymId> = old.keys().copied().filter(|&s| self.stages.origin(s, &self.sigs).is_some_and(|o| redone.contains(&o))).collect();
+            let moved: Vec<SymId> = old.keys().copied().filter(|&s| self.stages.origin_line(s, &self.sigs).is_some_and(|o| redone.contains(&o.0))).collect();
             again.extend(moved.iter().filter_map(|s| old.remove_entry(s)));
         }
         // A closure keeps its number when the function around it is lowered again, but may have other code then.
@@ -527,8 +539,9 @@ impl<S: Stages> Engine<S> {
             let made = fan_out(wanted.len(), wanted.len() >= 256, |i| {
                 if wanted[i].1.is_some() { return None }
                 let mut p = self.stages.provide(wanted[i].0, &self.sigs)?;
-                if let Some((src, map)) = &self.expansion && let Some(of) = self.stages.origin(wanted[i].0, &self.sigs) && let Some(item) = self.index.get(&of).and_then(|&i| self.items.get(i as usize)) {
-                    map.positions(self.src.as_deref().unwrap_or(src), item, Arc::make_mut(&mut p.ir));
+                if let Some((src, map)) = &self.expansion && let Some((of, above)) = self.stages.origin_line(wanted[i].0, &self.sigs) && let Some(item) = self.index.get(&of).and_then(|&i| self.items.get(i as usize)) {
+                    let (src, ir) = (self.src.as_deref().unwrap_or(src), Arc::make_mut(&mut p.ir));
+                    if self.stages.origin(wanted[i].0, &self.sigs).is_some() { map.positions(src, item, ir) } else { map.derived_positions(src, item, above, ir) }
                 }
                 let has_code = again.get(&wanted[i].0).is_some_and(|f| f.has_code(&p.ir));
                 Some(((compile_debug && !has_code).then(|| self.stages.compile_provided(&p.ir)), p))
@@ -826,10 +839,12 @@ impl<S: Stages> Engine<S> {
 
     /// The line where function `i` begins, from which its panics count. One of the library has no place in the file.
     fn line(&self, i: usize) -> u32 {
-        let item = if i < self.items.len() { Some(i) } else {
-            self.stages.origin(self.fns[i].sym, &self.sigs).and_then(|s| self.index.get(&s)).map(|&i| i as usize)
+        let (item, above) = if i < self.items.len() { (Some(i), 0) } else {
+            self.stages.origin_line(self.fns[i].sym, &self.sigs)
+                .and_then(|(s, above)| self.index.get(&s).map(|&i| (Some(i as usize), above)))
+                .unwrap_or((None, 0))
         };
-        item.and_then(|i| self.items.get(i)).map_or(1, |it| it.line)
+        item.and_then(|i| self.items.get(i)).map_or(1, |it| it.line.saturating_sub(above))
     }
 
     /// The compiled program as it is now, unaffected by later updates.
@@ -856,7 +871,7 @@ impl<S: Stages> Engine<S> {
         &self, main: SymId, release: bool, file_name: &str, runtime: &[(Runtime, CompiledFn)],
         f: impl FnOnce(&Program, &[u32]) -> R,
     ) -> R {
-        static EMPTY: CompiledFn = CompiledFn { unwind: vec![], code: Code::Arm64(vec![]), relocs: vec![], strs: vec![], tables: vec![] };
+        static EMPTY: CompiledFn = CompiledFn { callers: vec![], unwind: vec![], code: Code::Arm64(vec![]), relocs: vec![], strs: vec![], tables: vec![] };
         static NEVER_ARM64: LazyLock<CompiledFn> = LazyLock::new(|| CompiledFn { code: Code::Arm64(vec![0xd4200000]), ..CompiledFn::default() }); // brk
         static NEVER_X64: LazyLock<CompiledFn> = LazyLock::new(|| CompiledFn { code: Code::X64(vec![0x0f, 0x0b]), ..CompiledFn::default() }); // ud2
         let never: &CompiledFn = if runtime.first().is_some_and(|(_, c)| c.code.arch() == pon_ir::Arch::X64) { &NEVER_X64 } else { &NEVER_ARM64 };

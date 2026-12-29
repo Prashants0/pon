@@ -40,14 +40,15 @@ pub enum K {
     Str,
     /// Bits of a named constant in `a` and `b`. Only the checker makes these.
     Const,
-    /// The value `trees[a]`, for constants of other types, and for `b".."`, which has `b` bytes.
+    /// The value `trees[a]`, for constants of other types, and for `b".."`, which has `b` bytes. `op` is 1 for a
+    /// reference to a `static` that can change. For a constant, `c` is its SymId.
     Table,
-    /// The value of a parameter such as `const N: usize`, and as for Const.
+    /// The value of a parameter such as `const N: usize`, and as for Const. `op` is 1 if it is not known yet.
     Number,
     /// Name at `a..b` with hash `c`. The checker sets `c` to the declaration,
     /// and `op` to `PASS` flags for an argument that is itself a reference.
     Path,
-    /// `Type::NAME`; `a` is a `Name` in `extra`.
+    /// `Type::NAME`; `a` is a `Name` in `extra`. The checker sets `c` to the SymId.
     Long,
     Not,
     Neg,
@@ -112,6 +113,7 @@ pub enum K {
     Part,
     /// `a..b`, as in Part.
     Range,
+    /// `*a`. With LENT, `a` is the generated Deref call and `b` its implicit borrow.
     Deref,
     /// `&a`; `op` is `PASS_MUT` for `&mut`. The checker adds other `PASS` flags.
     Ref,
@@ -387,6 +389,18 @@ struct Up { flags: u8, depth: u8 }
 enum Macro { Print(u8, bool), Panic(&'static str, &'static str), Assert, AssertCmp(u8), Vec, Matches }
 
 impl<'a> Parser<'a> {
+    /// Where the `[` of an index stands: rustc reports it there when it is a call of `Index`.
+    pub fn bracket(&self, n: Node) -> u32 {
+        let text = self.raw(self.nodes[n.a as usize].end, n.end);
+        let mut p = 0;
+        while p < text.len() && text[p] != b'[' {
+            let close: &[u8] = match &text[p..] { [b'/', b'/', ..] => b"\n", [b'/', b'*', ..] => b"*/", _ => { p += 1; continue } };
+            p += text[p..].windows(close.len()).position(|w| w == close).unwrap_or(0) + close.len();
+        }
+        n.end - (text.len() - p) as u32
+    }
+
+
     pub fn new(src: &'a str, owner: Option<&'a str>) -> Self {
         let n = src.len();
         Parser {
@@ -840,8 +854,9 @@ impl<'a> Parser<'a> {
             let prec = match t {
                 T::As => {
                     // `as` binds tighter than every other operator here.
-                    let start = self.start_of(lhs);
+                    let (start, left, word) = (self.start_of(lhs), self.left(lhs), self.lx.start);
                     self.lx.next();
+                    let to = self.lx.start;
                     // After these, `<` is no comparison.
                     let leads = self.lx.tok == T::And || self.lx.tok == T::Ident && matches!(self.src(self.lx.start, self.lx.end), b"Box" | b"Rc" | b"Weak");
                     let mut ty = if self.lx.tok == T::Underscore { self.lx.next(); NO_TY } else { self.ty(leads) };
@@ -853,6 +868,7 @@ impl<'a> Parser<'a> {
                         }
                     }
                     let up = self.up(0, &[lhs]);
+                    self.joins(start, end, &[left, word, to]);
                     lhs = self.mk(K::Cast, ty, start, end, [lhs, (self.types.len() as u32).wrapping_sub(1), 0], up);
                     if matches!(self.lx.tok, T::Lt | T::Shl) && !self.fatal && !matches!(self.lx.src[end as usize - 1], b')' | marks::CLOSE) { self.cast_before_less(start, end) }
                     continue;
@@ -878,7 +894,7 @@ impl<'a> Parser<'a> {
                 _ => return lhs,
             };
             if prec < min { return lhs }
-            let start = self.start_of(lhs);
+            let (start, left) = (self.start_of(lhs), self.left(lhs));
             let op_start = self.lx.start;
             if matches!(t, T::Plus | T::Minus) && self.step_operator(lhs, t) {
                 lhs = self.err(start, self.lx.prev_end);
@@ -888,8 +904,9 @@ impl<'a> Parser<'a> {
             if prec == 1 {
                 let rhs = self.expr(1);
                 let end = self.nodes[rhs as usize].end;
+                self.joins(start, end, &[left, op_start, self.right(rhs)]);
                 if t == T::Eq && matches!(self.nodes[lhs as usize].kind, K::Tuple | K::Array) { lhs = self.assign_parts(lhs, rhs); continue }
-                if !matches!(self.nodes[lhs as usize].kind, K::Path | K::Field | K::Index | K::Deref) {
+                if !matches!(self.nodes[lhs as usize].kind, K::Path | K::Field | K::Index | K::Part | K::Deref) {
                     if self.nodes[lhs as usize].kind != K::Err {
                         let e = self.nodes[lhs as usize].end;
                         self.soft("invalid-assignment", start, e, "only a variable, a field or an element can be assigned to".into(), None);
@@ -904,6 +921,7 @@ impl<'a> Parser<'a> {
             }
             let rhs = self.expr(prec + 1);
             let end = self.nodes[rhs as usize].end;
+            self.joins(start, end, &[left, op_start, self.right(rhs)]);
             if prec == 5 {
                 let l = &self.nodes[lhs as usize];
                 if l.kind == K::Bin && l.op >= CMP && l.flags & PAREN == 0 {
@@ -970,6 +988,7 @@ impl<'a> Parser<'a> {
                 let e = self.prefix();
                 self.nest -= 1;
                 let end = self.nodes[e as usize].end;
+                self.joins(start, end, &[start, self.right(e)]);
                 if t == T::Minus && self.nodes[e as usize].kind == K::Lit { self.nodes[e as usize].flags |= NEGLIT }
                 let up = self.up(if mutable { ASG } else { 0 }, &[e]);
                 let kind = match t { T::Minus => K::Neg, T::Not => K::Not, T::Star => K::Deref, _ => K::Ref };
@@ -1042,12 +1061,12 @@ impl<'a> Parser<'a> {
         loop {
             match self.lx.tok {
                 T::Dot => {
-                    let start = self.start_of(e);
+                    let (start, left) = (self.start_of(e), self.left(e));
                     self.lx.next();
                     let (s, end, hash) = (self.lx.start, self.lx.end, self.lx.hash);
                     match self.lx.tok {
                         T::Ident => {}
-                        T::Int | T::Float => { e = self.parts(e, start); continue }
+                        T::Int | T::Float => { e = self.parts(e, start, left); continue }
                         _ => return self.unexpected("a field or method name"),
                     }
                     self.lx.next();
@@ -1059,6 +1078,7 @@ impl<'a> Parser<'a> {
                     }
                     if self.lx.tok != T::LParen {
                         let up = self.up(0, &[e]);
+                        self.joins_end(start, end, left);
                         e = self.mk(K::Field, 0, start, end, [e, s, end], up);
                         continue;
                     }
@@ -1066,16 +1086,18 @@ impl<'a> Parser<'a> {
                     // The method may change its receiver.
                     let mut up = self.up(ASG, &[e]);
                     let (args, n) = self.named([written[0], written[1], s, end, hash], base, &mut up);
+                    self.joins_end(start, self.lx.prev_end, left);
                     e = self.mk(K::Method, 0, start, self.lx.prev_end, [e, args, n], up);
                 }
                 T::Question => {
-                    let start = self.start_of(e);
+                    let (start, left) = (self.start_of(e), self.left(e));
                     self.lx.next();
                     let up = self.up(CF | JUMP, &[e]);
+                    self.joins_end(start, self.lx.prev_end, left);
                     e = self.mk(K::Try, 0, start, self.lx.prev_end, [e, 0, 0], up);
                 }
                 T::LParen => {
-                    let start = self.start_of(e);
+                    let (start, left) = (self.start_of(e), self.left(e));
                     if self.nodes[e as usize].kind == K::Err {
                         // Already reported.
                         let base = self.args();
@@ -1088,17 +1110,19 @@ impl<'a> Parser<'a> {
                     let mut up = self.up(ASG, &[e]);
                     for i in base..self.tmp.len() { self.join(&mut up, self.tmp[i]) }
                     let [a, n] = self.listed(base);
+                    self.joins_end(start, self.lx.prev_end, left);
                     e = self.mk(K::Invoke, 0, start, self.lx.prev_end, [e, a, n], up);
                 }
                 T::LBracket => {
-                    let start = self.start_of(e);
+                    let (start, left) = (self.start_of(e), self.left(e));
                     let cond = std::mem::replace(&mut self.in_cond, false);
                     self.lx.next();
                     let i = self.expr(0);
                     self.in_cond = cond;
                     self.expect(T::RBracket, "`]`");
+                    self.joins_end(start, self.lx.prev_end, left);
                     let r = self.nodes[i as usize];
-                    e = if r.kind == K::Range && r.flags & PAREN == 0 {
+                    e = if r.kind == K::Range {
                         // Checking the ends branches.
                         let up = self.up(CF, &[e, i]);
                         self.mk(K::Part, r.op, start, self.lx.prev_end, [e, r.a, r.b], up)
@@ -1113,7 +1137,7 @@ impl<'a> Parser<'a> {
     }
 
     /// The `0` of `t.0`, or the `0.1` of `t.0.1`, which looks like one number.
-    fn parts(&mut self, mut e: u32, start: u32) -> u32 {
+    fn parts(&mut self, mut e: u32, start: u32, left: u32) -> u32 {
         let (mut s, end) = (self.lx.start, self.lx.end);
         let digits = self.src(s, end);
         if !digits.iter().all(|c| c.is_ascii_digit() || *c == b'.') { return self.unexpected("the number of a part") }
@@ -1122,6 +1146,7 @@ impl<'a> Parser<'a> {
             // `t.0.` may go on with a method.
             if !part.is_empty() {
                 let up = self.up(0, &[e]);
+                self.joins_end(start, to, left);
                 e = self.mk(K::Field, 0, start, to, [e, s, to], up);
             } else { self.lx.pos = s as usize - 1; self.lx.end = s - 1; break }
             s = to + 1;
@@ -1314,12 +1339,12 @@ impl<'a> Parser<'a> {
                 }
                 self.expect(T::RParen, "`)`");
                 let n = &mut self.nodes[e as usize];
+                n.flags |= PAREN;
                 // A panic in a macro is located at the macro, not its parentheses.
-                if !matches!(n.kind, K::Panic | K::Assert | K::AssertCmp) {
+                if self.lx.marked { self.in_parentheses(start, e) } else if !matches!(n.kind, K::Panic | K::Assert | K::AssertCmp) {
                     n.start = start;
                     n.end = self.lx.prev_end;
                 }
-                n.flags |= PAREN;
                 e
             }
             // A loop that ends in a `break` with the value of the block.
@@ -1423,10 +1448,19 @@ impl<'a> Parser<'a> {
                 let at = (start, self.lx.prev_end);
                 if self.lx.tok != T::PathSep { return self.unexpected("`::`") }
                 self.lx.next();
-                let (s, e, hash) = (self.lx.start, self.lx.end, self.lx.hash);
+                let (mut s, mut e, mut hash) = (self.lx.start, self.lx.end, self.lx.hash);
                 if self.lx.tok != T::Ident { return self.unexpected("a name") }
                 self.lx.next();
-                let typed = if self.lx.tok == T::PathSep { self.lx.next(); self.angles() } else { [0; 2] };
+                let (mut t, mut of, mut at, mut typed) = (t, of, at, [0; 2]);
+                while self.lx.tok == T::PathSep && typed[1] == 0 {
+                    self.lx.next();
+                    if self.lx.tok != T::Ident { typed = self.angles(); if self.fatal { return self.err(start, e) } continue }
+                    let name = String::from_utf8_lossy(self.src(s, e)).into();
+                    t = if of.is_some() { Type::Assoc(Box::new((t, of.take(), name))) } else if let Some(t) = self.type_in(t, (start, s, e)) { t } else { return self.err(start, e) };
+                    at.1 = e;
+                    (s, e, hash) = (self.lx.start, self.lx.end, self.lx.hash);
+                    self.lx.next();
+                }
                 // The trait is the name of an associated type that is empty.
                 let t = if let Some(of) = of { Type::Assoc(Box::new((t, Some(of), "".into()))) } else { t };
                 self.types.push((t, at));
@@ -1649,6 +1683,8 @@ impl<'a> Parser<'a> {
             // A path from a type that is more than a name.
             let param = self.scope.gen_.types.iter().position(|t| t.as_bytes() == self.src(start, end));
             let mut of = if first == T::SelfType { self.scope.this.clone() } else { param.map(|i| Type::Param(i as u8)) };
+            // Is the last part of the path a name that stands after `of`?
+            let mut inner = false;
             while self.lx.tok == T::PathSep {
                 let before = name[1];
                 name[1] = end;
@@ -1661,8 +1697,14 @@ impl<'a> Parser<'a> {
                     let args: Vec<Type> = self.types.drain(list[0] as usize..).map(|t| t.0).collect();
                     of = self.holder((start, end), args);
                     if of.is_none() { return self.err(start, end) }
+                    inner = false;
                     continue;
                 }
+                if inner && let Some(t) = of.take() {
+                    let Some(t) = self.type_in(t, (start, name[2], end)) else { return self.err(start, end) };
+                    of = Some(t);
+                }
+                inner = true;
                 if self.lx.tok != T::Ident && !crate::written::goes_up(&self.lx, &crate::written::path(&self.piece(start, end))) { return self.stop_unsupported("this kind of path is not supported") }
                 (end, hash) = (self.lx.end, self.lx.hash);
                 name[2] = self.lx.start;
@@ -1704,6 +1746,19 @@ impl<'a> Parser<'a> {
             _ if first == T::Up => self.unexpected("`::`"),
             _ => self.mk(K::Path, 0, start, end, [start, end, hash], Up { flags: 0, depth: 0 }),
         }
+    }
+
+    /// `Self::T` or `X::T` before another `::`, where the first part is `t`: the type that a trait calls `T`.
+    /// `at`: where all of it begins, and where the name does and ends.
+    fn type_in(&mut self, t: Type, (start, from, to): (u32, u32, u32)) -> Option<Type> {
+        let own = self.scope.this.as_ref() == Some(&t) && self.raw(start, from).starts_with(b"Self");
+        // Rust looks for it only in the trait around, or in what the bounds of a parameter say.
+        if !matches!(t, Type::Param(_)) && !(own && self.scope.of.is_some()) {
+            let name = String::from_utf8_lossy(self.src(from, to));
+            self.stop(diag("ambiguous-type", start, to, format!("Rust wants to know here which trait has the type `{name}`; write it, as in `<Name as Trait>::{name}`")));
+            return None;
+        }
+        Some(Type::Assoc(Box::new((t, self.scope.of.clone().filter(|_| own), String::from_utf8_lossy(self.src(from, to)).into()))))
     }
 
     /// Does `Name { a: ` stand here, with the `{` as the current token?

@@ -5,7 +5,9 @@
 //! * `CONTEXT` and digits: the context of the name, label or text that follows.
 //!   Without one, it was written in the file, or in no local's sight.
 //! * `OPEN`, a digit for the `Group`, tokens, `CLOSE`: a group without brackets.
-//! * `FILE`, before and after a token in what a macro made: it was written in the file.
+//! * `FILE`, before and after a token in what a macro made: it was written in the file. Digits after the first one say
+//!   where, if the tokens of the file have another order there. A single digit, and nothing after the token: that is what
+//!   a `$x:ident` was, which stands in the macro for an expression that begins there.
 //! * `DEFINED`, pairs of contexts, `;`: in a function, where a macro was defined. A name
 //!   with the first context of a pair that nothing after this binds means what one
 //!   with the second context means here.
@@ -54,9 +56,14 @@ pub enum Group {
 }
 const GROUPS: [Group; 10] = [Group::Expr, Group::Literal, Group::Type, Group::Path, Group::Pattern, Group::Block, Group::Statement, Group::Call, Group::Calls, Group::Braces];
 
+/// Added to the last three for a call that stands in the file, not in what another one became.
+const OUTER: u8 = 3;
+
 /// The group that a token `Open` begins.
-pub fn group(token: &[u8]) -> Group { token.get(1).and_then(|c| GROUPS.get((c & 15) as usize)).copied().unwrap_or(Group::Call) }
+pub fn group(token: &[u8]) -> Group { token.get(1).and_then(|c| { let c = c & 15; GROUPS.get(if c < GROUPS.len() as u8 { c } else { c - OUTER } as usize) }).copied().unwrap_or(Group::Call) }
+pub fn is_outer(token: &[u8]) -> bool { token.get(1).is_some_and(|c| c & 15 >= GROUPS.len() as u8) }
 pub fn open(out: &mut String, g: Group) { out.push(OPEN as char); out.push((DIGITS + g as u8) as char) }
+pub fn open_outer(out: &mut String, g: Group) { out.push(OPEN as char); out.push((DIGITS + g as u8 + OUTER) as char) }
 pub fn close(out: &mut String) { out.push(CLOSE as char) }
 
 /// Add a token as it is written. A blank keeps it apart from the one before, but not in `a::b`, which some look up as it stands.
@@ -74,6 +81,8 @@ fn number(out: &mut String, n: u32) {
 /// Say that what comes next has this context.
 pub fn context(out: &mut String, n: u32) { if n != 0 { out.push(CONTEXT as char); number(out, n) } }
 pub fn file(out: &mut String) { out.push(FILE as char) }
+pub fn file_at(out: &mut String, at: u32) { file(out); number(out, at + 16) }
+pub fn name_of_file(out: &mut String) { file(out); out.push(DIGITS as char) }
 pub fn defined(out: &mut String, pairs: &[(u32, u32)]) {
     out.push(DEFINED as char);
     for p in pairs { for n in [p.0, p.1] { number(out, n); out.push(CONTEXT as char) } }
@@ -101,8 +110,23 @@ fn read_back(s: &[u8], at: usize) -> u32 {
     s[at - n..at].iter().fold(0, |n, c| n << 4 | (c & 15) as u32)
 }
 
-/// Does something from `start` to `end` begin with a token of the file and end with one that a macro made?
-pub fn is_mixed(s: &[u8], start: u32, end: u32) -> bool { start > 0 && s[start as usize - 1] == FILE && s.get(end as usize) != Some(&FILE) }
+/// Was the token at `at`, in what a macro made, written in the file?
+pub fn in_file(s: &[u8], at: u32) -> bool { matches!(origin(s, at), Some((0 | 2.., _))) }
+/// The same for a name on its own, which a `$x:ident` can be.
+pub fn name_in_file(s: &[u8], at: u32) -> bool { origin(s, at).is_some() }
+/// If it was a `$x:ident`: the mark before it, which stands for the `$x`.
+pub fn variable(s: &[u8], at: u32) -> Option<u32> { matches!(origin(s, at), Some((1, _))).then(|| at - 2) }
+/// Where it was, to compare it with others.
+pub fn order(s: &[u8], at: u32) -> u32 { origin(s, at).map_or(0, |o| o.1) }
+/// The digits after the `FILE` before it.
+fn origin(s: &[u8], at: u32) -> Option<(usize, u32)> {
+    let before = &s[..at as usize];
+    let n = before.iter().rev().take_while(|c| is_digit(**c)).count();
+    let (rest, digits) = before.split_at(before.len() - n);
+    (rest.last() == Some(&FILE)).then(|| (n, digits.iter().fold(0, |n, c| n << 4 | (c & 15) as u32)))
+}
+/// The same for the token that ends at `end`.
+pub fn ends_in_file(s: &[u8], end: u32) -> bool { s.get(end as usize) == Some(&FILE) }
 
 /// The next token in a text that begins with a mark, as `Lexer::ahead` gives it.
 #[cold]
@@ -110,7 +134,7 @@ pub fn skip(s: &[u8]) -> &[u8] {
     match s[0] {
         CONTEXT => { let n = s[1..].iter().take_while(|c| is_digit(**c)).count(); &s[1 + n..] }
         CLOSE => b")",
-        FILE => match s.get(1) { Some(c) if *c < b' ' => skip(&s[1..]), _ => s[1..].trim_ascii_start() },
+        FILE => { let s = &s[1 + s[1..].iter().take_while(|c| is_digit(**c)).count()..]; match s.first() { Some(c) if *c < b' ' => skip(s), _ => s.trim_ascii_start() } }
         _ => s,
     }
 }

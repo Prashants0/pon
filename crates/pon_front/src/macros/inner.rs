@@ -50,23 +50,25 @@ pub(super) fn number(src: &str, edits: &mut [Edit]) {
         let before = format!("{name}{MARK}");
         let twice = twice || all[..a].iter().any(|b| edits[b.0].pieces[b.1].text.starts_with(&before));
         if !twice { continue }
-        let Some(uses) = uses(&edits[k].pieces, at, block, &name) else { continue };
+        let Some((uses, fields)) = uses(&edits[k].pieces, at, block, &name) else { continue };
         let n = count.entry(name.clone()).or_default();
         *n += 1;
         let new: Rc<str> = format!("{name}{MARK}{n}").into();
         for i in uses { edits[k].pieces[i].text = new.clone() }
+        for i in fields { edits[k].pieces[i].text = format!("{name}: {new}").into() }
     }
 }
 
-/// Where the block means what is declared at `at`, or None if that is not sure.
-fn uses(ps: &[Piece], at: usize, block: std::ops::Range<usize>, name: &str) -> Option<Vec<usize>> {
+/// Where the block means what is declared at `at`, first alone and then as `NAME` for `NAME: NAME` in a struct. None if
+/// that is not sure.
+fn uses(ps: &[Piece], at: usize, block: std::ops::Range<usize>, name: &str) -> Option<(Vec<usize>, Vec<usize>)> {
     let text = |i: usize| ps.get(i).map_or("", token);
     // Only what stands directly in the block: not what is in a `mod`, `impl` or `trait` there.
     let mut from = block.start;
     while from > 0 && !matches!(text(from - 1), ";" | "{" | "}") { from -= 1 }
     if (from..block.start).any(|i| matches!(text(i), "impl" | "trait" | "mod")) { return None }
     let function = text(at - 1) == "fn";
-    let mut found = vec![at];
+    let (mut found, mut fields) = (vec![at], vec![]);
     // The brackets around a place, each with what comes before it.
     let mut around: Vec<usize> = vec![];
     for i in block {
@@ -78,19 +80,31 @@ fn uses(ps: &[Piece], at: usize, block: std::ops::Range<usize>, name: &str) -> O
         while matches!(ps[before].what, What::Open(..) | What::Close(_)) && before > 0 { before -= 1 }
         while ps.get(after).is_some_and(|p| matches!(p.what, What::Open(..) | What::Close(_))) { after += 1 }
         let (before, after) = (text(before), text(after));
-        if matches!(before, "." | "::") { continue }
+        // The last is a field with its value, pattern or type.
+        if matches!(before, "." | "::") || after == ":" && matches!(before, "{" | ",") && around.last().is_some_and(|b| text(*b) == "{") { continue }
         if matches!(before, "fn" | "const" | "static" | "let" | "mut" | "ref" | "for" | "struct" | "enum" | "type" | "'") || matches!(after, ":" | "@" | "!" | "in") { return None }
         if function && after != "(" { return None }
         // `S { NAME }` has a field of that name.
         if let Some(b) = around.last() && text(*b) == "{" && *b > 0 && matches!(before, "{" | ",") && matches!(after, "," | "}") {
-            let b = text(*b - 1);
-            if b == ">" || b == "Self" || b.starts_with(|c: char| c.is_ascii_uppercase()) { return None }
+            // It is a block after `if x`, though.
+            let word = text(*b - 1);
+            let from = (0..*b).rev().find(|j| matches!(text(*j), ";" | "{" | "}" | "," | "=>")).unwrap_or(0);
+            let condition = (from..*b).any(|j| matches!(text(j), "if" | "while" | "match" | "in" | "->"));
+            let named = word == ">" || word.starts_with(|c: char| c == '_' || c.is_alphabetic()) && !matches!(word, "else" | "loop" | "unsafe" | "const" | "move" | "async" | "return" | "break");
+            if named && condition && (word == ">" || word == "Self" || word.starts_with(|c: char| c.is_ascii_uppercase())) { return None }
+            if named && !condition {
+                // A pattern would bind the name.
+                if (from..*b).any(|j| text(j) == "let") && !(from..*b).any(|j| text(j) == "=") { return None }
+                if matches!(ps[i + 1].what, What::Open(..) | What::Close(_)) || matches!(ps[i - 1].what, What::Open(..) | What::Close(_)) { return None }
+                fields.push(i);
+                continue;
+            }
         }
         // This shows its condition.
         if around.iter().any(|b| text(*b) == "(" && *b > 1 && text(*b - 1) == "!" && matches!(text(*b - 2), "assert" | "debug_assert")) { return None }
         found.push(i);
     }
-    Some(found)
+    Some((found, fields))
 }
 /// May this text have `{name}` in it?
 fn names(s: &str, name: &str) -> bool {

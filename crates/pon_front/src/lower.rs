@@ -166,6 +166,10 @@ struct Lower<'l, 'a, 's> {
     c: &'l mut Checked,
     tt: &'l mut Types<'s>,
     sigs: &'s Sigs,
+    /// A one-shot check does not need panic positions. A tracked library function forwards its caller.
+    fixed_pos: Option<Pos>,
+    /// Caller position for tracked `Clone::clone` calls (`c.clone()` and `#[derive(Clone)]`).
+    clone_pos: Option<Pos>,
     /// Where each declaration is. For a reference, what it refers to; the length of a
     /// slice is in the local after its address.
     homes: List<Place>,
@@ -228,6 +232,8 @@ struct Lower<'l, 'a, 's> {
     /// could not see.
     assume: u8,
     /// A function that is called cannot be, which its declaration reports.
+    /// Something never runs, and what it calls need not be there.
+    skipped: bool,
     too_many: bool,
 }
 
@@ -315,6 +321,7 @@ fn closure(p: &mut Parser, c: &mut Checked, tt: &mut Types, k: usize, at: (u32, 
     let (strs, callees) = (p.strs.clone(), std::mem::take(&mut c.callees));
     let sigs = tt.sigs;
     let mut l = Lower::new(p, c, tt, at);
+    l.fixed_pos = if l.sigs.check_only { Some(Pos::default()) } else if l.tt.frame.std { Some(Pos::LIBRARY) } else { None };
     let (count, promises, from) = l.enter(&params, ret, whole);
     for (i, d) in keeps.iter().map(|k| k.decl).enumerate() {
         let (from, t) = l.field(from, t, i as u32);
@@ -376,7 +383,13 @@ fn help(mut l: Lower, sym: SymId, t: Tv, which: Helper) -> Option<Lowered> {
                 l.if_set(at, |l| { l.ask_trait(Known::Drop, "drop", t, &[a], None); l.drop_fields(a, t) });
             }
         },
-        Helper::Clone => l.clone_fields(b, a, t),
+        Helper::Clone => {
+            if let Some(s) = l.tt.as_struct(t) && !is_std(s.sym)
+                && let Some(Sig::Struct(d)) = l.sigs.signature(s.sym) && d.clone_at.1 > 0 {
+                l.clone_pos = Some(Pos { line: 0, col: d.clone_at.1 });
+            }
+            l.clone_fields(b, a, t);
+        }
         Helper::Eq => {
             l.ret = Ty::Bool;
             let no = l.label();
@@ -456,7 +469,7 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
         let info = self.c.decls[d as usize];
         let home = self.homes[d as usize];
         // Move one that needs an address to where it has one.
-        if info.mem && let from @ Place::Locals(_) = self.own_place(home, t) {
+        if (info.mem || t >= STRUCT && self.tt.holds_cell(&self.c.vars, t)) && let from @ Place::Locals(_) = self.own_place(home, t) {
             self.homes[d as usize] = self.new_slot(t);
             self.copy(from, self.homes[d as usize], t);
         }
@@ -473,8 +486,16 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
     fn new(p: &'l mut Parser<'a>, c: &'l mut Checked, tt: &'l mut Types<'s>, (fn_line, col): (u32, u32)) -> Self {
         let n = p.nodes.len();
         c.vars.2.set(false);
+        let fixed_pos = if tt.sigs.check_only { Some(Pos::default()) } else {
+            tt.frame.of.and_then(|s| {
+                if tracks_sym(tt.sigs, s) { Some(Pos::CALLER) }
+                else if is_std(s) { Some(Pos::LIBRARY) }
+                else { None }
+            })
+        };
         Lower {
-            ascii: p.lx.src.is_ascii() && !p.lx.src.contains(&b'\t'), assume: if c.passes_mut { ASG } else { 0 },
+            ascii: fixed_pos.is_none() && p.lx.src.is_ascii() && !p.lx.src.contains(&b'\t'), assume: if c.passes_mut { ASG } else { 0 } | if c.vars.3.get() { CF } else { 0 },
+            fixed_pos, clone_pos: None,
             homes: List::filled(Place::Zero, c.decls.len()),
             insts: List::with_room(n + n / 4 + 4),
             blocks: List::with_room(n / 6 + 4),
@@ -483,7 +504,7 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
             slots: Vec::new(),
             dead: false, start: 0, depth: 0, block_depth: 0,
             loops: List::with_room(4), rest: Vec::new(), drops: Vec::new(), floor: 0, held: Vec::new(), fail: None, spine: List::with_room(8), lent: Vec::new(), texts: Vec::new(), tables: Vec::new(), params: 0,
-            fn_line, col, ret_to: Place::Zero, outcome: None, returned: UNIT, shapes: RefCell::default(), ret_label: None, ret: Ty::Unit, too_many: false,
+            fn_line, col, ret_to: Place::Zero, outcome: None, returned: UNIT, shapes: RefCell::default(), ret_label: None, ret: Ty::Unit, too_many: false, skipped: false,
             ret_ref: None, refs: c.keeps, lasting: NONE, vary: vec![],
             sigs: tt.sigs, p, c, tt,
         }
@@ -521,7 +542,12 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
             sym, locals: self.locals, param_count, ret: self.ret, insts: self.insts.exact(), blocks: self.blocks.exact(), slots: self.slots, promises,
             strs: std::mem::take(&mut self.p.strs), tables: self.tables.into_iter().map(|t| t.2).collect(),
         };
-        let callees = std::mem::take(&mut self.c.callees).all;
+        let mut callees = std::mem::take(&mut self.c.callees).all;
+        if self.skipped {
+            let mut called: Vec<SymId> = ir.insts.iter().filter_map(|i| match i { Inst::Call { callee, .. } | Inst::FnAddr(callee) => Some(*callee), _ => None }).collect();
+            called.extend(ir.tables.iter().flat_map(|t| t.funcs.iter().map(|f| f.1)));
+            callees.retain(|c| called.contains(c));
+        }
         Some(Lowered { ir, callees, uses: self.tt.all_uses() })
     }
     /// Report the outcome of a main function or test after dropping its locals.
@@ -662,14 +688,11 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
         self.dead = false;
     }
 
-    /// Where something is that begins at `start`: in the call if it begins with a token of the file and ends
-    /// with one of a macro, as in `$a + 1`.
-    #[inline]
-    fn site(&self, start: u32, end: u32) -> u32 { if self.p.lx.marked && crate::marks::is_mixed(self.p.lx.src, start, end) { end - 1 } else { start } }
-    fn pos_of(&self, n: Node) -> Pos { self.pos(self.site(n.start, n.end)) }
+    fn pos_of(&self, n: Node) -> Pos { self.pos(self.p.place(n.start, n.end)) }
     /// The place of a method: from its name on.
-    fn name_site(&self, n: Node) -> u32 { self.site(self.p.extra[n.b as usize - NAME + 2], n.end) }
+    fn name_site(&self, n: Node) -> u32 { self.p.name_place(self.p.extra[n.b as usize - NAME + 2], n.end) }
     fn pos(&self, at: u32) -> Pos {
+        if let Some(pos) = self.fixed_pos { return pos }
         let lines = &self.p.lx.lines;
         let i = lines.partition_point(|&l| l <= at);
         let start = if i == 0 { 0 } else { lines[i - 1] };
@@ -912,7 +935,7 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
         let ty = self.scalar(n.a);
         let a = self.load(place, ty);
         let b = self.take(b);
-        let v = self.arith(n.op, n.a, a, b, self.site(n.start, n.end));
+        let v = self.arith(n.op, n.a, a, b, self.p.place(n.start, n.end));
         self.store(place, ty, v);
     }
     #[inline(never)]
@@ -1003,7 +1026,10 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
         while n.kind == K::Deref { n = self.p.nodes[n.a as usize] }
         if n.kind != K::Ref || n.op & LASTS == 0 { return }
         let mut of = n.a;
-        while let K::Field | K::Index | K::Part | K::Deref | K::Ref = self.p.nodes[of as usize].kind { of = self.p.nodes[of as usize].a }
+        while let K::Field | K::Index | K::Part | K::Deref | K::Ref = self.p.nodes[of as usize].kind {
+            let node = self.p.nodes[of as usize];
+            of = if node.kind == K::Deref && node.op == LENT { node.b } else { node.a };
+        }
         self.lasting = of;
     }
     /// The place of a variable as that of its own value, not of what it refers to.
@@ -1091,7 +1117,8 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
         if is_single(t) && !mem { return if t == UNIT { Place::Zero } else { Place::Locals(self.new_local(machine(t)).0) } }
         match self.layout(t).scalars {
             0 => Place::Zero,
-            n if n <= SHORT && !mem && !(n > BY_SCALARS && self.is_loose(t)) => self.new_locals(t),
+            // What changes behind a `&` is lent by its address, never as a copy.
+            n if n <= SHORT && !mem && !(n > BY_SCALARS && self.is_loose(t)) && !self.tt.holds_cell(&self.c.vars, t) => self.new_locals(t),
             _ => self.new_slot(t),
         }
     }
@@ -1114,7 +1141,9 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
                 if self.is_wide(t) { self.new_local(Ty::Usize); }
                 p
             }
-            _ => self.new_place(t, false),
+            // It comes in registers. `settle_in` moves it if it needs an address.
+            _ if self.layout(t).scalars == 0 => Place::Zero,
+            _ => self.new_locals(t),
         }
     }
 
@@ -1241,11 +1270,18 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
             _ => {
                 let t = self.c.ty(id);
                 if self.tt.is_ref(t) {
+                    // A call returning a slice or a trait object needs both
+                    // words even if only its address will be used. Requesting
+                    // one word here makes reference() ask for this place again.
+                    if self.is_wide(t) { return self.view(id).at }
                     let l = self.new_local(Ty::Usize);
                     self.expr(id, To::Ref(Place::Locals(l.0), false));
                     return Place::Ptr(l, 0);
                 }
-                let lasts = std::mem::replace(&mut self.lasting, NONE) == id;
+                // A generated Deref call may need its own temporary before
+                // evaluating the owner whose lifetime the borrow extends.
+                let lasts = self.lasting == id;
+                if lasts { self.lasting = NONE }
                 let p = self.new_place(t, mem);
                 self.expr_into(id, p, t);
                 self.own_temporary(p, t, lasts);
@@ -1297,24 +1333,13 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
         if let Some(i) = known && d.kind == Kind::Array && i < d.len { return Self::element(list.at, e, i) }
         let index = match (known, first) { (Some(i), _) => self.constant(Ty::Usize, i), (_, Some(v)) => v, _ => self.expr(n.b, To::Value) };
         let len = self.length(list.len);
-        let pos = self.pos(self.site(if direct { n.start } else { self.bracket(n) }, n.end));
+        let pos = self.pos(if direct { self.p.place(n.start, n.end) } else { self.p.name_place(self.p.bracket(n), n.end) });
         self.emit(Inst::Bounds { index, len, pos });
         if known.is_some() && d.kind == Kind::Array {
             self.end(Term::Unreachable);
             return Place::Zero;
         }
         self.scaled(list.at, index, e)
-    }
-
-    /// Where the `[` of an index stands: rustc reports it there when it is a call of `Index`.
-    fn bracket(&self, n: Node) -> u32 {
-        let text = self.p.raw(self.p.nodes[n.a as usize].end, n.end);
-        let mut p = 0;
-        while p < text.len() && text[p] != b'[' {
-            let close: &[u8] = match &text[p..] { [b'/', b'/', ..] => b"\n", [b'/', b'*', ..] => b"*/", _ => { p += 1; continue } };
-            p += text[p..].windows(close.len()).position(|w| w == close).unwrap_or(0) + close.len();
-        }
-        n.end - (text.len() - p) as u32
     }
 
     /// The elements of a list, or bytes of a text, or what a reference to one leads to.
@@ -1559,6 +1584,7 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
             // Copy the first element to the others.
             let first = Self::element(p, e, 0);
             self.expr_into(id, first, elem);
+            if e.size == 0 { return }
             if d.len * e.scalars <= SHORT {
                 for i in 1..d.len { self.copy(first, Self::element(p, e, i), elem) }
             } else {
@@ -1741,7 +1767,7 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
             let node = self.p.nodes[m as usize];
             let b = self.right(node.op, node.b);
             let a = self.take(held);
-            let v = self.arith(node.op, node.a, a, b, self.site(node.start, node.end));
+            let v = self.arith(node.op, node.a, a, b, self.p.place(node.start, node.end));
             if self.spine.len() == base { return v }
             held = self.keep(v, m, next_flags(self));
         }
@@ -1800,7 +1826,7 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
     fn run(&mut self, callee: SymId, args: Vec<Value>, ret: Ty) -> Value {
         if self.dead { return NO_VALUE }
         self.c.callees.add(callee);
-        self.emit(Inst::Call { callee, args, ret })
+        self.emit(Inst::Call { callee, args: args.into(), ret, caller: Pos::default() })
     }
 
     /// Call a function with the arguments of `n`, before which comes `this` for a method.
@@ -1836,7 +1862,8 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
             args[i] = match types[i] {
                 t if i == 0 && t < DEF && this.is_some_and(|t| !t.1) => {
                     let at = self.place(id, false);
-                    Arg::Scalars(Gift { at: self.stable(at, later[i]), t, forget: false, flight: false })
+                    let at = self.stable(at, later[i]);
+                    if whole & 1 != 0 { Arg::Address(self.in_memory(at, t)) } else { Arg::Scalars(Gift { at, t, forget: false, flight: false }) }
                 }
                 UNIT => { self.expr(id, To::Nowhere); Arg::None }
                 t if is_single(t) => Arg::Scalar(self.hold(id, later[i])),
@@ -1844,14 +1871,14 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
             };
         }
         let at = if n.kind == K::Method || n.kind == K::Call && n.b as usize >= NAME && self.p.extra[n.b as usize - NAME + 1] == 0 {
-            self.p.extra[n.b as usize - NAME + 2]
-        } else { n.start };
+            self.name_site(n)
+        } else { self.p.place(n.start, n.end) };
         self.finish_call(callee, types[0], ret, boxed, table, &args[..count], at, to)
     }
     #[inline(never)]
     fn finish_call(&mut self, callee: Option<SymId>, first_ty: Tv, ret: Tv, boxed: bool, table: bool, args: &[Arg], at: u32, to: To) -> Value {
         let several = !is_single(ret) && self.layout(ret).scalars > 1;
-        let mut list = Vec::with_capacity(args.len() + 1);
+        let mut list = Vec::with_capacity(args.len() + several as usize);
         let mut result = Place::Zero;
         if several {
             result = self.target(to, ret);
@@ -1876,7 +1903,8 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
             let at = list.remove(several as usize + table as usize);
             list.push(if table { self.emit(Inst::Load { ty: Ty::Usize, addr: at, off: 8 }) } else { at });
         }
-        let v = self.emit(match callee { Some(callee) => Inst::Call { callee, args: list, ret: ty }, None => Inst::CallAt { args: list, ret: ty } });
+        let caller = if !self.sigs.check_only && callee.is_some_and(|s| self.tracks_call(s)) { self.pos(at) } else { Pos::default() };
+        let v = self.emit(match callee { Some(callee) => Inst::Call { callee, args: list.into(), ret: ty, caller }, None => Inst::CallAt { args: list.into(), ret: ty } });
         // What it held was used up.
         if boxed && let Some(at) = data { self.emit(Inst::CallC { f: CFn::Free, args: vec![at] }); }
         for &a in args {
@@ -1898,6 +1926,10 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
         if several { self.copy(result, p, ret) } else { self.store(p, ty, v) }
         self.landed(p, ret, to);
         NO_VALUE
+    }
+
+    pub(super) fn tracks_call(&self, callee: SymId) -> bool {
+        tracks_sym(self.sigs, callee)
     }
 
     /// The types of the parameters and the result of a function that is called, which the checker has
@@ -2084,9 +2116,22 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
                 let cond = self.expr(id, To::Value);
                 let cond = self.close(temps, cond, id, To::Value);
                 self.floor = floor;
+                // What never runs calls nothing either.
+                if self.tt.frame.std && let Some(c) = self.decided(cond) { self.skipped = true; return if c { self.jump(yes) } else { self.leave(base, no) } }
                 let no = self.way_out(base, no);
                 self.end(Term::Branch { cond, then: yes, els: no });
             }
+        }
+    }
+    /// Is a condition the same in every run? The library asks about types like that.
+    fn decided(&self, cond: Value) -> Option<bool> {
+        let inst = |v: Value| self.insts.get(v.0 as usize);
+        let bits = |v: Value| match inst(v)? { Inst::Const { ty, bits } if !ty.is_float() => Some(*bits), _ => None };
+        let masked = |v: Value| match inst(v)? { Inst::Bin { op: BinOp::And, a, b, .. } => Some(bits(*a)? & bits(*b)?), _ => bits(v) };
+        match inst(cond)? {
+            Inst::Cmp { op: CmpOp::Eq, a, b, .. } => Some(masked(*a)? == bits(*b)?),
+            Inst::Cmp { op: CmpOp::Ne, a, b, .. } => Some(masked(*a)? != bits(*b)?),
+            _ => bits(cond).map(|b| b != 0),
         }
     }
     /// Free on the way from `label`, which begins here, to `to`.
@@ -2256,3 +2301,41 @@ fn known_index(n: Node) -> Option<u64> { matches!(n.kind, K::Lit | K::Const | K:
 
 /// Where to put `()`: like `to`, but it is never stored.
 fn unit(to: To) -> To { if to == To::Return { To::Return } else { To::Nowhere } }
+
+fn tracks_sym(sigs: &Sigs, callee: SymId) -> bool {
+    let sym = match sigs.made_from(callee).as_deref() {
+        Some(Made::Copy { of, .. }) => *of,
+        _ => callee,
+    };
+    if is_std(sym) { return tracks(sigs.name(sym)) }
+    // User implementations of `std::ops::Index` and `IndexMut` inherit `#[track_caller]`.
+    let name = sigs.name(sym);
+    let Some((owner, method)) = name.rsplit_once("::") else { return false };
+    let want = match method { "index" => "Index", "index_mut" => "IndexMut", _ => return false };
+    let Some((_, Sig::Impl(imp))) = sigs.look(owner, false) else { return false };
+    let Some((std_trait, _)) = crate::instance::std_item(want) else { return false };
+    sigs.look(&imp.of.name, false).is_some_and(|(t, _)| t == std_trait)
+}
+
+// These operations report a panic at the call site in Rust 1.100.
+// Include the private helpers that implement their range checks. Methods
+// with the same name on other types need not have the same contract.
+fn tracks(name: &str) -> bool {
+    match name {
+        "bounds_ends" | "RefCell::borrow" | "RefCell::borrow_mut" |
+        "RefCell::replace" | "RefCell::replace_with" |
+        "i8::clamp" | "i16::clamp" | "i32::clamp" | "i64::clamp" | "i128::clamp" | "isize::clamp" |
+        "u8::clamp" | "u16::clamp" | "u32::clamp" | "u64::clamp" | "u128::clamp" | "usize::clamp" |
+        "[]::windows" | "[]::chunks" | "[]::chunks_mut" | "[]::chunks_exact" | "[]::rchunks" |
+        "[]::split_at" | "[]::split_at_mut" | "[]::copy_within" | "[]::swap" |
+        "Vec::split_off" | "Vec::insert" | "Vec::remove" | "String::insert" |
+        "String::remove" | "String::truncate" | "String::split_off" | "String::replace_range" |
+        "String::drain" => true,
+        _ => matches!(name.rsplit("::").next(), Some("index" | "index_mut" | "ends" | "cut"))
+            || name.starts_with("<RefCell<") && name.ends_with(" as Clone>::clone")
+            || name.starts_with("<Duration as Div<")
+            || name.starts_with("<Duration as DivAssign<")
+            || (name.starts_with("<Instant as ") || name.starts_with("<SystemTime as "))
+                && (name.ends_with("::add") || name.ends_with("::sub")),
+    }
+}

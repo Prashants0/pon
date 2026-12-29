@@ -48,16 +48,18 @@ pub struct Closure {
 pub enum Calls { Shared, Changing, Once }
 
 #[derive(Default)]
-pub struct Table { list: Vec<Arc<Made>>, numbers: HashMap<Arc<Made>, u32>, code: HashMap<u32, Lowered>, plans: HashMap<SymId, Arc<Plan>>, hidden: HashMap<SymId, Arc<Vec<Type>>>, fits: HashMap<SymId, bool>, values: HashMap<SymId, Arc<Worth>>, lost: Option<String> }
+pub struct Table { list: Vec<Arc<Made>>, numbers: HashMap<Arc<Made>, u32>, code: HashMap<u32, Lowered>, plans: HashMap<SymId, Arc<Plan>>, hidden: HashMap<SymId, Arc<Vec<Type>>>, fits: HashMap<SymId, bool>, values: HashMap<SymId, Arc<Worth>>, cells: HashMap<SymId, bool>, lost: Option<String> }
 /// The value of a constant that had to be run for, and what that depends on.
 pub struct Worth { pub is: Arc<Tree>, pub uses: Vec<SymId> }
 thread_local! { static BUSY: std::cell::RefCell<Vec<SymId>> = const { std::cell::RefCell::new(vec![]) }; static CYCLE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Those of which `shows_cell` is asked.
+    static CELLS: std::cell::RefCell<Vec<SymId>> = const { std::cell::RefCell::new(vec![]) };
     /// A value was found to depend on itself. Those between the two only see that what they need is wrong.
     static LOOPS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
 /// Was the last answer of `revealed` None because a function hides something that depends on itself?
 pub(crate) fn was_cycle() -> bool { CYCLE.get() }
 
-impl Table { fn forget(&mut self) { self.plans.clear(); self.hidden.clear(); self.fits.clear(); self.values.clear(); self.lost = None } }
+impl Table { fn forget(&mut self) { self.plans.clear(); self.hidden.clear(); self.fits.clear(); self.values.clear(); self.cells.clear(); self.lost = None } }
 
 impl Sigs {
     fn table(&self) -> MutexGuard<'_, Table> { self.made.lock().unwrap_or_else(|e| e.into_inner()) }
@@ -121,6 +123,24 @@ impl Sigs {
         Ok(w)
     }
     pub(crate) fn known_worth(&self, of: SymId) -> Option<Arc<Worth>> { self.table().values.get(&of).cloned() }
+    /// Could there be a cell in the constant `of`, whose type allows one? For one of a trait, rustc looks only at the type,
+    /// and for others at the expression that gives the value, which `consts::shows_cell` has done.
+    pub(crate) fn shows_cell(&self, of: SymId) -> bool {
+        let name = self.name(of);
+        if name.starts_with('<') || matches!(self.look(crate::owner(name), is_std(of)), Some((_, Sig::Trait(_)))) { return true }
+        let known = |s: &Self| s.table().cells.get(&of).copied();
+        if let Some(is) = known(self) { return is }
+        // It may stand for itself by way of others.
+        if CELLS.with_borrow(|b| b.contains(&of) || b.len() > 16) { return true }
+        CELLS.with_borrow_mut(|b| b.push(of));
+        match self.function(of).and_then(|f| f.fixed.as_ref()) {
+            Some(f) if self.function(of).is_some_and(|f| f.body.is_none()) => { crate::of_text(of, &f.text, self); }
+            _ => { self.plan(of); }
+        }
+        CELLS.with_borrow_mut(|b| b.pop());
+        known(self).unwrap_or(true)
+    }
+    pub(crate) fn keep_cell(&self, of: SymId, shows: bool) { self.table().cells.insert(of, shows); }
     pub(crate) fn keep_hidden(&self, of: SymId, hidden: Vec<Type>) { self.table().hidden.insert(of, Arc::new(hidden)); }
     /// Is what an `impl` says as its trait wants it? Its own item reports what is not, and nothing else may rely on it.
     pub(crate) fn fits(&self, of: SymId) -> bool {

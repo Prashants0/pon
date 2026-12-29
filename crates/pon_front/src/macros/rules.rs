@@ -346,6 +346,8 @@ impl<'t> Arguments<'t> {
         }
         let Some(t) = self.tree(i) else { return Err(unknown()) };
         let after = self.all[i].after;
+        if k == Kind::Block && t.kind == T::Lifetime { return Err("expected a block, found a `lifetime` fragment".into()) }
+        if whole(t) && let Some(f) = t.frag && !is_whole(k, f) { return Err(format!("expected `{}`, found a `{}` fragment", k.name(), f.name())) }
         match k {
             Kind::Tree | Kind::Ident | Kind::Lifetime => return Ok(after),
             Kind::Literal => {
@@ -480,25 +482,42 @@ pub(super) fn call_at(ts: &[Tree], from: usize) -> Option<(usize, Group)> {
     Some((i + 1 - from, kind))
 }
 
+/// Can a fragment of the kind `k` begin with the whole one `t`, which a macro passes on? If not, the rule does not fit.
+/// As `Parser::nonterminal_may_begin_with` in rustc.
+fn begins_whole(k: Kind, f: Kind, t: &Tree) -> bool {
+    use Kind::*;
+    match k {
+        Tree | Item | Statement | Visibility => true,
+        Ident | Lifetime => false,
+        Expr | OldExpr => matches!(f, Block | Expr | OldExpr | Literal | Path),
+        Type => matches!(f, Type | Path),
+        Literal => f == Literal || matches!(f, Expr | OldExpr) && is_literal(t),
+        Block => matches!(f, Block | Statement | Expr | OldExpr | Literal),
+        Path | Meta => matches!(f, Statement | Pattern | OnePattern | Expr | OldExpr | Type | Literal | Meta | Path),
+        Pattern | OnePattern => matches!(f, Expr | OldExpr | Literal | Meta | Pattern | OnePattern | Path | Type),
+    }
+}
+/// And is it one then? If not, that is an error, and no other rule is tried.
+fn is_whole(k: Kind, f: Kind) -> bool {
+    use Kind::*;
+    match k {
+        Item => matches!(f, Item | Visibility),
+        Statement => matches!(f, Statement | Item | Visibility | Block | Expr | OldExpr | Literal | Path),
+        Block => f == Block,
+        // The type may be a path.
+        Path => matches!(f, Path | Type),
+        Meta => matches!(f, Meta | Path | Type),
+        // Any expression is one here; only its use says that it must be a literal.
+        Pattern | OnePattern => !matches!(f, Meta | Type),
+        _ => true,
+    }
+}
 /// Can a fragment begin with this? If not, the rule does not fit; if so and it is none, it is an error.
 fn begins(k: Kind, t: Option<&Flat>) -> bool {
     // Even a `vis`, which can be nothing, does not fit where nothing follows.
     let Some(t) = t.and_then(|t| t.tree) else { return false };
     if t.kind == T::Open {
-        let Some(f) = t.frag else { return true };
-        // Could it be a name only?
-        let name = matches!(f, Kind::Statement | Kind::Pattern | Kind::OnePattern | Kind::Expr | Kind::OldExpr | Kind::Type | Kind::Literal | Kind::Meta | Kind::Path);
-        return match k {
-            Kind::Tree | Kind::Item | Kind::Statement => true,
-            Kind::Ident | Kind::Lifetime => false,
-            Kind::Expr | Kind::OldExpr => matches!(f, Kind::Block | Kind::Expr | Kind::OldExpr | Kind::Literal | Kind::Path),
-            Kind::Type => matches!(f, Kind::Type | Kind::Path),
-            Kind::Literal => f == Kind::Literal || matches!(f, Kind::Expr | Kind::OldExpr) && is_literal(t),
-            Kind::Block => matches!(f, Kind::Block | Kind::Statement | Kind::Expr | Kind::OldExpr | Kind::Literal),
-            Kind::Path | Kind::Meta => name,
-            Kind::Pattern | Kind::OnePattern => matches!(f, Kind::Literal | Kind::Pattern | Kind::OnePattern | Kind::Path) || matches!(f, Kind::Expr | Kind::OldExpr) && is_literal(t),
-            Kind::Visibility => true,
-        };
+        return t.frag.is_none_or(|f| begins_whole(k, f, t));
     }
     let s = &*t.text;
     match k {
@@ -510,7 +529,8 @@ fn begins(k: Kind, t: Option<&Flat>) -> bool {
         Kind::Lifetime => t.kind == T::Lifetime,
         Kind::Literal => s == "-" || plain_literal(t),
         Kind::Visibility => s == "," || word(t) || t.kind == T::Underscore || begins_type(t),
-        Kind::Block => t.kind == T::LBrace,
+        // One from a `$x:lifetime` too, which is an error then.
+        Kind::Block => t.kind == T::LBrace || t.kind == T::Lifetime && t.from == From::Name,
         Kind::Path | Kind::Meta => s == "::" || word(t) || t.kind == T::Underscore,
         Kind::Pattern | Kind::OnePattern => word(t) || plain_literal(t) || matches!(s, "_" | "(" | "[" | "&" | "-" | "&&" | ".." | "..." | "::" | "<" | "<<") || s == "|" && k == Kind::Pattern,
     }
@@ -552,11 +572,17 @@ impl Rule {
     pub(super) fn fits(&self, args: &Arguments) -> Res<Option<Found>> {
         let mut now = vec![Way { step: 0, found: Rc::new(vec![None; self.names.len()]) }];
         let mut at = 0;
+        // How many ways came through each step for this token. Two at the same step go on alike, so that they fail or are
+        // ambiguous, and more of them change nothing.
+        let mut seen = vec![0u8; self.steps.len()];
         loop {
+            seen.fill(0);
             let token = args.all.get(at);
             let is = |t: &Tree| token.and_then(|f| f.tree).is_some_and(|x| x.kind != T::Open && x.text == t.text && x.kind == t.kind && (x.from == From::Dollar) == (t.from == From::Dollar));
             let (mut next, mut wants, mut ends) = (vec![], vec![], vec![]);
             while let Some(mut w) = now.pop() {
+                if seen[w.step] == 2 { continue }
+                seen[w.step] += 1;
                 match &self.steps[w.step] {
                     Step::Token(t) => if is(t) { w.step += 1; next.push(w) },
                     Step::Close(c) => if token.is_some_and(|f| f.tree.is_none() && f.shut == *c) { w.step += 1; next.push(w) },
@@ -658,13 +684,14 @@ impl Give<'_> {
                         ts => out.extend_from_slice(ts),
                     }
                 }
-                Part::Repeat(body, separator, _) => {
+                Part::Repeat(body, separator, how) => {
                     let mut count = None;
                     for name in variables(body) {
                         let Some(Match::Many(l)) = self.look(name, at) else { continue };
                         if *count.get_or_insert(l.len()) != l.len() { return Err("the variables in this repetition are repeated a different number of times".into()) }
                     }
                     let Some(n) = count else { return Err("this repetition has no variable that says how often".into()) };
+                    if n == 0 && *how == '+' { return Err("this must repeat at least once".into()) }
                     for i in 0..n {
                         if i > 0 && let Some(s) = separator { out.push(Tree { at: self.at.0, end: self.at.1, call: self.call, joint: false, context: (self.mark)(s.context), ..s.clone() }) }
                         at.push(i);

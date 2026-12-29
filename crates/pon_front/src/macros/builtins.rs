@@ -28,7 +28,7 @@ impl Expander<'_> {
             "column" => (T::Int, format!("{column}u32")),
             "file" => (T::Str, format!("{:?}", self.file)),
             "stringify" => (T::Str, format!("{:?}", stringify(args)?)),
-            _ => (T::Str, format!("{:?}", self.concat(args, 0)?)),
+            _ => (T::Str, format!("{:?}", self.concat(args)?)),
         };
         Ok(vec![Tree { kids: Rc::from([]), ..Tree { kind, text: text.into(), frag: None, ..site.clone() } }])
     }
@@ -39,14 +39,21 @@ impl Expander<'_> {
     }
 
     /// The literals between commas as one text. Calls among them are expanded first.
-    fn concat(&mut self, ts: &[Tree], depth: u32) -> Res<String> {
-        if depth > 128 { return Err("unsupported: macros in macros are nested too deeply".into()) }
+    fn concat(&mut self, ts: &[Tree]) -> Res<String> {
+        // One of them may lead back to here.
+        if self.deep > 128 { return Err("unsupported: macros in macros are nested too deeply".into()) }
+        self.deep += 1;
+        let text = self.literals(ts);
+        self.deep -= 1;
+        text
+    }
+    fn literals(&mut self, ts: &[Tree]) -> Res<String> {
         let mut out = String::new();
         let mut args: Vec<&[Tree]> = ts.split(|t| t.kind == T::Comma).collect();
         if args.last().is_some_and(|a| a.is_empty()) { args.pop(); }
         for a in args {
             match a {
-                [t] if t.kind == T::Open => out += &self.concat(&t.kids, depth + 1)?,
+                [t] if t.kind == T::Open => out += &self.concat(&t.kids)?,
                 [t] => out += &literal(t)?,
                 [minus, t] if minus.kind == T::Minus && matches!(t.kind, T::Int | T::Float) => { out.push('-'); out += &literal(t)? }
                 _ if let Some((n, _)) = call_at(a, 0) && n == a.len() && self.is_ours(a, 0, n) => {
@@ -55,7 +62,7 @@ impl Expander<'_> {
                     let before = self.expansions.len() as u32;
                     let body = self.expand(a, 0, n, &site)?;
                     if self.expansions.len() as u32 > before { self.within = before }
-                    let text = self.concat(&body, depth + 1);
+                    let text = self.concat(&body);
                     self.within = known;
                     if body.iter().any(|t| t.kind == T::Comma) { return Err("expected a literal".into()) }
                     out += &text?;

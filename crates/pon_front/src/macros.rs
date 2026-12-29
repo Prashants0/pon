@@ -104,7 +104,9 @@ fn trees(l: &mut Lexer, open: u32, until: &str, depth: u32, all: bool) -> Result
         // Often a few definitions stand first and nothing calls them after that.
         if depth == 0 && !all && kind == T::LBrace && out.len() == 4 && text(&out, 0) == "macro_rules" {
             let rest = std::str::from_utf8(&l.src[l.pos..]).unwrap_or("!");
-            if !may_define(rest) && !rest.match_indices('!').any(|(at, _)| rest[..at].trim_end().ends_with(text(&out, 2))) { return Ok(out) }
+            let name = text(&out, 2);
+            let renamed = || rest.match_indices(name).any(|(at, _)| rest[at + name.len()..].trim_start().starts_with("as"));
+            if !may_define(rest) && !renamed() && !rest.match_indices('!').any(|(at, _)| rest[..at].trim_end().ends_with(name)) { return Ok(out) }
         }
     }
 }
@@ -112,7 +114,7 @@ fn trees(l: &mut Lexer, open: u32, until: &str, depth: u32, all: bool) -> Result
 // ------------------------------------------------ What comes out
 
 enum What { Token(T), /** The flag here and in `Close`: does the file have this place, for what begins or ends here? */ Open(Group, bool), Close(bool), /** Where the macro of this number was defined. */ Defined(u32), /** An item begins that is compiled on its own. */ Item }
-struct Piece { what: What, text: Rc<str>, context: u32, at: u32, end: u32, call: u32 }
+struct Piece { what: What, text: Rc<str>, from: From, context: u32, at: u32, end: u32, call: u32 }
 /// Tokens in place of a part of the file.
 struct Edit { start: u32, end: u32, pieces: Vec<Piece>, /** Which item it is in. */ item: u32 }
 
@@ -153,6 +155,10 @@ struct Expander<'a> {
     attribute: bool,
     /// Can what is read now, if it is a single text, be the format string of a macro?
     first: bool,
+    /// In the body of a function or the like.
+    body: bool,
+    /// How many `concat!` are in each other.
+    deep: u32,
 }
 
 /// The macros that every Rust program knows.
@@ -202,7 +208,7 @@ impl Expander<'_> {
         if t.call != 0 { let outer = &self.calls[t.call as usize - 1].name; if **outer != *name { m = format!("in `{outer}!`: {m}") } }
         diag(code, t.at, end, m)
     }
-    fn push(&mut self, what: What, t: &Tree) { self.out.push(Piece { what, text: t.text.clone(), context: t.context, at: t.at, end: t.end, call: t.call }) }
+    fn push(&mut self, what: What, t: &Tree) { self.out.push(Piece { what, text: t.text.clone(), from: t.from, context: t.context, at: t.at, end: t.end, call: t.call }) }
     /// Put what was made since the last time in place of this part of the file.
     fn edit(&mut self, start: u32, end: u32) { let pieces = std::mem::take(&mut self.out); self.edits.push(Edit { start, end, pieces, item: self.item }) }
 
@@ -268,7 +274,8 @@ impl Expander<'_> {
             fresh = false;
             if item.is_empty() && matches!(&*t.text, "fn" | "struct" | "enum" | "union" | "impl" | "trait" | "mod" | "use" | "const" | "static" | "type") && t.kind != T::Str {
                 item = &t.text;
-                if place == Place::Items && matches!(item, "fn" | "const" | "static") { self.item += 1; if made > 0 { self.push(What::Item, t) } }
+                // What is in a body is a part of what the body belongs to.
+                if place == Place::Items && !self.body && matches!(item, "fn" | "const" | "static") { self.item += 1; if made > 0 { self.push(What::Item, t) } }
             }
             if (&*t.text == "assert" || &*t.text == "debug_assert") && text(ts, i + 1) == "!" && self.defs.iter().all(|d| d.name != t.text) && let Some(g) = ts.get(i + 2) && let Some(m) = self.asserted(&g.kids, made) {
                 let m = m.map_err(|m| self.wrong(t, g.end, &t.text, &m))?;
@@ -284,8 +291,10 @@ impl Expander<'_> {
             let first = std::mem::replace(&mut self.first, first);
             let attribute = self.attribute;
             self.attribute |= item == "use";
+            let body = self.body;
+            self.body |= inside == Place::Statements;
             self.token(t, inside, made, nest)?;
-            (self.first, self.attribute) = (first, attribute);
+            (self.first, self.attribute, self.body) = (first, attribute, body);
             if module { self.module.pop(); }
             // What is defined in a block is not known after it.
             let used = || ts[..i - 2].iter().rev().take_while(|x| matches!(x.kind, T::Pub | T::LParen | T::LBracket | T::Hash | T::OuterDoc)).any(|a| a.kind == T::LBracket && text(&a.kids, 0) == "macro_use");
@@ -593,19 +602,35 @@ impl Expander<'_> {
             text.push_str(&self.src[prev..e.start as usize]);
             if e.item != item || segment == 0 { segment += 1; item = e.item }
             let mut open = vec![];
+            // Does what was written in the file stand in another order here?
+            let mut last = 0;
+            let moved = e.pieces.iter().filter(|p| p.call == 0 && matches!(p.what, What::Token(_))).any(|p| std::mem::replace(&mut last, p.at) > p.at);
             for (i, p) in e.pieces.iter().enumerate() {
                 let map = &numbers[segment - 1];
                 let mut at = text.len() as u32;
                 // Paths stay in one piece.
                 let path = |i: usize| e.pieces.get(i).is_some_and(|p| matches!(p.what, What::Token(T::PathSep)));
                 let (starts, stops) = match p.what { What::Token(_) => (p.call == 0 && !path(i) && !path(i.wrapping_sub(1)), p.call == 0 && !path(i) && !path(i + 1)), What::Open(_, f) => (f, false), What::Close(f) => (false, f), _ => (false, false) };
-                if starts && open.iter().any(|c| *c) { marks::file(&mut text) }
+                let name = p.from == From::Name;
+                // The mark after a token must not look like one before this.
+                if !starts && text.ends_with(marks::FILE as char) { text.push(' ') }
+                if starts && let Some(&call) = open.iter().rev().find(|c| **c != 0) {
+                    // So that it is not taken for the mark after another token.
+                    if !text.ends_with(|c: char| c == ' ' || c == marks::FILE as char && !name) { text.push(' ') }
+                    if name {
+                        let c = &self.calls[call as usize - 1];
+                        let (line, col) = lines.of(c.at);
+                        spots.push(Spot { at: text.len() as u32, from: c.at, to: c.end, call, line, col, after: false });
+                        marks::name_of_file(&mut text)
+                    } else if moved { marks::file_at(&mut text, p.at - e.start) } else { marks::file(&mut text) }
+                    at = text.len() as u32;
+                }
                 match p.what {
                     What::Item => { segment += 1; continue }
                     What::Close(_) => {
                         marks::close(&mut text);
                         open.pop();
-                        if stops && open.iter().any(|c| *c) { marks::file(&mut text) }
+                        if stops && open.iter().any(|c| *c != 0) { marks::file(&mut text) }
                         continue;
                     }
                     What::Defined(def) => {
@@ -614,7 +639,10 @@ impl Expander<'_> {
                         if !pairs.is_empty() { marks::defined(&mut text, &pairs) }
                         continue;
                     }
-                    What::Open(g, _) => { marks::open(&mut text, g); open.push(is_call(g)) }
+                    What::Open(g, _) => {
+                        if is_call(g) && open.is_empty() { marks::open_outer(&mut text, g) } else { marks::open(&mut text, g) }
+                        open.push(if is_call(g) { p.call } else { 0 });
+                    }
                     What::Token(kind) => {
                         if has_context(&e.pieces, i) { if !text.ends_with(|c: char| c.is_ascii_control() || c == ' ') { text.push(' ') } marks::context(&mut text, map[&p.context].0) }
                         // One line for all of it, so that the lines after it stay as they are.
@@ -622,7 +650,7 @@ impl Expander<'_> {
                         let shown = if long { builtins::one_line(kind, &p.text).map_err(|m| diag("unsupported", p.at, p.end, m))? } else { p.text.to_string() };
                         marks::token(&mut text, &shown);
                         at = (text.len() - shown.len()) as u32;
-                        if stops && open.iter().any(|c| *c) { marks::file(&mut text) }
+                        if stops && !name && open.iter().any(|c| *c != 0) { marks::file(&mut text) }
                     }
                 }
                 let (line, col) = lines.of(p.at);
@@ -680,17 +708,28 @@ impl Map {
     }
 
     /// Replace the places in the code of an item by those in the file.
-    pub fn positions(&self, src: &str, item: &crate::Item, ir: &mut pon_ir::IrFn) {
+    pub fn positions(&self, src: &str, item: &crate::Item, ir: &mut pon_ir::IrFn) { self.move_places(src, item.line.saturating_sub(1), (item.start, item.col), item.end, ir) }
+
+    /// The same for the code of a `#[derive(..)]` that begins `above` lines before its item. It counts columns from the
+    /// beginning of that line.
+    pub fn derived_positions(&self, src: &str, item: &crate::Item, above: u32, ir: &mut pon_ir::IrFn) {
+        let line = item.line.saturating_sub(1 + above);
+        self.move_places(src, line, (0, 1), item.end, ir)
+    }
+
+    /// `line`: the first one, from 0. `begin`: where something starts in it, and at which column.
+    fn move_places(&self, src: &str, line: u32, begin: (u32, u32), end: u32, ir: &mut pon_ir::IrFn) {
         use pon_ir::{Inst, Pos, Term};
-        let first = self.lines.get(item.line.saturating_sub(1) as usize).copied().unwrap_or(0);
+        let first = self.lines.get(line as usize).copied().unwrap_or(0);
         // No place in it moves unless an edit is in one of its lines.
         let next = self.spots.partition_point(|s| s.at < first);
-        if self.spots.get(next).is_none_or(|s| s.at >= item.end) { return }
-        let line = item.line.saturating_sub(1);
+        if self.spots.get(next).is_none_or(|s| s.at >= end) { return }
         let update = |pos: &mut Pos| {
+            // Not a place: `Pos::CALLER`, `Pos::LIBRARY` and none at all.
+            if matches!(pos.col, 0 | u32::MAX) { return }
             let Some(&start) = self.lines.get((line + pos.line) as usize) else { return };
             // `Lower::pos` counts characters from the beginning of the line, or of the item in its first one.
-            let (from, n) = if start < item.start { (item.start, pos.col.saturating_sub(item.col)) } else { (start, pos.col) };
+            let (from, n) = if start < begin.0 { (begin.0, pos.col.saturating_sub(begin.1)) } else { (start, pos.col) };
             let rest = &src[from as usize..];
             let at = from + rest.char_indices().nth(n.saturating_sub(1) as usize).map_or(rest.len(), |x| x.0) as u32;
             let Some(s) = self.spot(at) else { return };
@@ -698,7 +737,7 @@ impl Map {
             if s.after { pos.col = col + crate::columns::count(&src.as_bytes()[from as usize..at as usize]) } else { (pos.line, pos.col) = (s.line - line, s.col) }
         };
         for inst in &mut ir.insts {
-            if let Inst::Bin { pos, .. } | Inst::Neg { pos, .. } | Inst::Bounds { pos, .. } | Inst::PanicBytes { pos, .. } = inst { update(pos) }
+            if let Inst::Bin { pos, .. } | Inst::Neg { pos, .. } | Inst::Bounds { pos, .. } | Inst::PanicBytes { pos, .. } | Inst::Call { caller: pos, .. } = inst { update(pos) }
         }
         for block in &mut ir.blocks { if let Term::Panic { pos, .. } = &mut block.term { update(pos) } }
     }
@@ -741,19 +780,36 @@ fn may_define(src: &str) -> bool {
             return false;
         }
         let i = hit as usize - bytes.as_ptr() as usize;
+        start = i + 1;
+        // What stands before most bangs answers at once: `(!x`, `a && !b`, `println!`.
+        match &bytes[i.saturating_sub(2)..i] {
+            [.., b'(' | b'!' | b'&' | b'|' | b'{' | b'[' | b',' | b'=' | b'*'] => continue,
+            [b'l', b'n'] | [b'e', b'c'] | [b'e', b'q'] | [b'r', b't'] => continue,
+            [a, b' '] if !a.is_ascii_whitespace() && *a != b'/' && !a.is_ascii_alphanumeric() && a.is_ascii() => continue,
+            _ => {}
+        }
         let before = src[..i].trim_end();
         // After a comment: `*/`, or one that ends with its line. The bang of
         // `//!` and those inside of a comment cannot be the one of a call.
         if before.ends_with("*/")
             || src[before.len()..i].contains('\n')
                 && before
-                    .rsplit_once('\n')
-                    .is_some_and(|(_, s)| s.contains("//"))
+                    .rsplit('\n')
+                    .next()
+                    .is_some_and(|s| s.contains("//"))
             || builtins::NAMES.iter().any(|n| before.ends_with(n))
         {
+            // A line that begins with `//` is a comment, or in a text or a
+            // comment from before, up to where one of those could end.
+            let line = src[..i].rfind('\n').map_or(0, |n| n + 1);
+            let sure = src[line..].find(['\n', '"']).map_or(src.len(), |n| line + n);
+            let sure = src[line..sure].find("*/").map_or(sure, |n| line + n);
+            if i < sure && src[line..i].trim_start().starts_with("//") {
+                start = sure;
+                continue;
+            }
             return true;
         }
-        start = i + 1;
     }
     false
 }
@@ -777,7 +833,7 @@ pub fn expand_file(src: &str, file: &str) -> Result<Option<(String, Map)>, Vec<D
     let ts = trees(&mut lexer, 0, "", 0, all).map_err(|d| vec![d])?;
     let mut e = Expander {
         src, file, defs: vec![], paths: HashMap::new(), count: 0, module: vec![], testing: false, calls: vec![], contexts: vec![(0, 0)], numbers: HashMap::new(),
-        expansions: vec![(0, 0)], within: 0, left: 250_000, out: vec![], edits: vec![], item: 0, attribute: false, first: true,
+        expansions: vec![(0, 0)], within: 0, left: 250_000, out: vec![], edits: vec![], item: 0, attribute: false, first: true, body: false, deep: 0,
     };
     e.scope(&ts, Place::Items, 0, 0, false).map_err(|d| vec![d])?;
     if e.edits.is_empty() { return Ok(None) }
