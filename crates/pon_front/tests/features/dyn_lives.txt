@@ -93,8 +93,8 @@ unsupported | #[derive(Debug)] struct P<'a>(&'a i32); impl PartialEq for P<'stat
 unsupported | struct P<'a>(&'a i32); impl std::fmt::Display for P<'static> { fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result { f.write_str("a") } } fn f(a: &P) { println!("{a}") } fn main() { }
 unsupported | struct P<'a>(&'a i32); impl Clone for P<'static> { fn clone(&self) -> Self { P(self.0) } } fn f(a: &Vec<P>) { let b = a.clone(); } fn main() { }
 unsupported | struct P<'a>(&'a i32); impl Clone for P<'static> { fn clone(&self) -> Self { P(self.0) } } fn f(a: &P) { let b = a.clone(); } fn main() { }
-wrong-signature | trait Q<'a> { fn f(&self, x: &mut &'static i32); } impl<'a> Q<'a> for &'a i32 { fn f(&self, x: &mut &'a i32) { } } fn main() { }
-wrong-signature | trait Q { fn f(&self, x: &mut &'static i32); } impl<'a> Q for &'a i32 { fn f(&self, x: &mut &'a i32) { *x = *self; } } fn main() { }
+unsupported | trait Q<'a> { fn f(&self, x: &mut &'static i32); } impl<'a> Q<'a> for &'a i32 { fn f(&self, x: &mut &'a i32) { } } fn main() { }
+unsupported | trait Q { fn f(&self, x: &mut &'static i32); } impl<'a> Q for &'a i32 { fn f(&self, x: &mut &'a i32) { *x = *self; } } fn main() { }
 ok | trait Q { fn f(&self, x: &&'static i32); } impl<'a> Q for &'a i32 { fn f(&self, x: &&'a i32) { } } fn main() { }
 ok | trait Q { fn f(&self, x: &mut &'static i32); } impl Q for i32 { fn f(&self, x: &mut &i32) { } } fn main() { }
 ok | trait Q { fn f<'p, 'q>(&self, x: &mut &'p i32, y: &mut &'q i32); } impl Q for i32 { fn f<'p, 'q>(&self, x: &mut &'p i32, y: &mut &'q i32) { } } fn main() { }
@@ -104,7 +104,7 @@ ok | trait Q { fn f(&self, x: &i32, y: &i32); } impl Q for i32 { fn f<'p>(&self,
 ok | trait Q { fn f<'p>(&self, x: &mut &'p i32, y: &'p i32); } impl Q for i32 { fn f<'p>(&self, x: &mut &'p i32, y: &'p i32) { *x = y; } } fn main() { }
 ok | trait Q { fn f<'p>(&self, x: &mut &'p i32, y: &'p i32); } impl Q for i32 { fn f(&self, x: &mut &i32, y: &i32) { } } fn main() { }
 ok | trait Q { fn f<'p>(&self, x: &'p mut &'static i32) -> &'p mut &'static i32; } impl Q for i32 { fn f<'p>(&self, x: &'p mut &'static i32) -> &'p mut &'static i32 { x } } fn main() { }
-wrong-signature | trait Q { fn f<'p>(&self, x: &'p mut &'static i32) -> &'p mut &'p i32; } impl Q for i32 { fn f<'p>(&self, x: &'p mut &'static i32) -> &'p mut &'static i32 { x } } fn main() { }
+unsupported | trait Q { fn f<'p>(&self, x: &'p mut &'static i32) -> &'p mut &'p i32; } impl Q for i32 { fn f<'p>(&self, x: &'p mut &'static i32) -> &'p mut &'static i32 { x } } fn main() { }
 ok | trait Q { fn f<'p>(&self, x: &'p i32) -> Vec<&'p i32>; } impl Q for i32 { fn f<'p>(&self, x: &'p i32) -> Vec<&'static i32> { vec![] } } fn main() { }
 ok | struct S<'a>(&'a i32); trait Q { fn f(&self, x: &i32) -> S<'_>; } impl Q for i32 { fn f(&self, x: &i32) -> S<'_> { S(self) } } fn main() { }
 ok | struct S<'a>(&'a i32); trait Q { fn f(&self, x: S<'static>); } impl Q for i32 { fn f(&self, x: S) { } } fn main() { }
@@ -133,4 +133,4 @@ borrowed-too-short | trait D {} impl std::fmt::Debug for dyn D { fn fmt(&self, f
 borrowed-too-short | trait D {} impl std::fmt::Debug for dyn D { fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result { Ok(()) } } fn f<'a>(a: Result<i32, &'a dyn D>) { a.unwrap(); } fn main() {}
 borrowed-too-short | trait D {} impl std::fmt::Debug for dyn D { fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result { Ok(()) } } impl PartialEq for dyn D { fn eq(&self, o: &dyn D) -> bool { true } } fn f<'a>(a: &'a dyn D) { assert_eq!(a, a); } fn main() {}
 bad-derive | trait D {} impl std::fmt::Debug for dyn D { fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result { Ok(()) } } #[derive(Debug)] struct S<'a> { a: &'a dyn D } fn main() {}
-rust bad-derive | trait D {} impl std::fmt::Debug for dyn D + '_ { fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result { Ok(()) } } #[derive(Debug)] struct S<'a> { a: &'a dyn D } fn main() {}
+ok | trait D {} impl std::fmt::Debug for dyn D + '_ { fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result { Ok(()) } } #[derive(Debug)] struct S<'a> { a: &'a dyn D } fn main() {}

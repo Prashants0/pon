@@ -155,6 +155,60 @@ fn only_what_changed_is_compiled_again() {
     assert_eq!(e.pon("run a.pon").out, "hello\n");
 }
 
+/// Constants of constants, of traits, through names, in lengths, patterns and statics.
+const CONSTANTS: &str = "\
+mod low { pub const BASE: i32 = 3; pub const fn twice(a: i32) -> i32 { a * 2 } }
+use low::BASE as FIRST;
+const A: i32 = FIRST + 1;
+const B: i32 = low::twice(A) + 1;
+const C: i32 = B * 10;
+const LEN: usize = 2 + B as usize;
+struct Pair { a: i32, b: i32 }
+const P: Pair = Pair { a: C, b: A };
+const LIST: [i32; 3] = [P.a, P.b, 7];
+const SUM: i32 = { let mut i = 0; let mut s = 0; while i < 3 { s += LIST[i]; i += 1 } s };
+trait Has { const N: i32; const M: i32 = Self::N + SUM; }
+struct S;
+impl Has for S { const N: i32 = B; }
+impl S { const OWN: i32 = <S as Has>::M + 1; }
+static TEXTS: [&str; 2] = [\"x\", NAME];
+const NAME: &str = \"first\";
+fn one() -> i32 { C + SUM }
+fn two() -> i32 { SUM + C }
+fn three() -> usize { let a = [0u8; LEN]; a.len() }
+fn four() -> i32 { S::OWN }
+fn five() -> i32 { let r: &'static [i32; 3] = &LIST; r[0] + r[1] }
+fn six(x: i32) -> i32 { match x { A => 1, B => 2, _ => 3 } }
+fn main() { println!(\"{} {} {} {} {} {} {}\", one(), two(), three(), four(), five(), six(4), TEXTS[1]); }
+";
+
+#[test]
+fn a_changed_constant_reaches_all_that_use_it() {
+    let e = Env::new();
+    let run = |src: &str| {
+        e.write("a.pon", src);
+        let r = e.pon("run a.pon");
+        assert_eq!((r.code, r.out, r.err), { let r = e.pon("run a.pon --no-daemon"); (r.code, r.out, r.err) }, "{src}");
+        e.pon("run a.pon").out
+    };
+    let first = run(CONSTANTS);
+    assert_eq!(first, "191 191 11 111 94 1 first\n");
+    for (old, new, out) in [
+        ("BASE: i32 = 3", "BASE: i32 = 4", "232 232 13 134 115 3 first\n"),
+        ("a * 2", "a * 3", "271 271 15 155 134 1 first\n"),
+        ("a: C, b: A", "a: A, b: C", "191 191 11 111 94 1 first\n"),
+        ("i < 3", "i < 2", "184 184 11 104 94 1 first\n"),
+        ("for S { const N: i32 = B", "for S { const N: i32 = C", "191 191 11 192 94 1 first\n"),
+        ("use low::BASE as FIRST", "const FIRST: i32 = 9", "437 437 23 249 220 3 first\n"),
+        ("\"first\"", "\"second\"", "191 191 11 111 94 1 second\n"),
+        ("B * 10", "B / 0", ""),
+        ("A: i32 = FIRST + 1", "A: i32 = B", ""),
+    ] {
+        assert_eq!(run(&CONSTANTS.replacen(old, new, 1)), out, "{old} -> {new}");
+        assert_eq!(run(CONSTANTS), first, "{new} -> {old}");
+    }
+}
+
 const ACCOUNTS: &str = "\
 const LIMIT: i64 = 500;
 
@@ -777,6 +831,8 @@ fn fail(r: Result<i32, String>) -> i32 { r.unwrap() }
 #[test] #[should_panic(expected = "x\n")] fn failed_line() { panic!("x"); }
 #[test] #[should_panic] fn failed_exit() { std::process::exit(101); }
 #[test] #[should_panic(expected = "a")] fn failed_fake() { eprintln!("panicked at x:1:1:\na"); }
+#[test] #[should_panic(expected = "boom")] fn failed_fake_exit() { eprintln!("panicked at x:1:1:\nboom"); std::process::exit(101); }
+#[test] #[should_panic(expected = "hello")] fn ok_quoting() { panic!("hello\npanicked at x.rs:1:1:\nworld"); }
 #[test] #[should_panic(expected = "first")] fn ok_long() { panic!("first {}", "-".repeat(50_000)); }
 #[test] #[should_panic(expected = "`Result::unwrap()` on an `Err` value: \"why\"")] fn ok_unwrap() { fail(Err("why".into())); }
 #[test] #[should_panic(expected = "left == right")] fn ok_equal() { assert_eq!(1, 2); }
@@ -799,14 +855,14 @@ fn tests_that_should_panic() {
         assert!(l.contains(&format!("\"status\":\"{}\"", ["passed", "failed", "ignored"][i])), "{l}");
         seen[i] += 1;
     }
-    assert_eq!(seen, [12, 9, 2]);
-    assert!(r.out.ends_with("{\"type\":\"summary\",\"passed\":12,\"failed\":9,\"skipped\":0,\"ignored\":2}\n"), "{}", r.out);
+    assert_eq!(seen, [13, 10, 2]);
+    assert!(r.out.ends_with("{\"type\":\"summary\",\"passed\":13,\"failed\":10,\"skipped\":0,\"ignored\":2}\n"), "{}", r.out);
     // What passed before is asked again when only what is expected of it is another.
     e.write("a.pon", &PANICS.replace("#[test] #[should_panic] fn ok_any", "#[test] fn ok_any").replace("\"left == right\"", "\"left != right\"").replace("#[ignore] ", ""));
     let r = e.pon("test a.pon");
-    assert!(r.out.contains("FAILED ok_any at a.pon:3: panicked\n") && r.out.contains("FAILED ok_equal at a.pon:20: panicked, but without \"left != right\" in the message\n"), "{}", r.out);
+    assert!(r.out.contains("FAILED ok_any at a.pon:3: panicked\n") && r.out.contains("FAILED ok_equal at a.pon:22: panicked, but without \"left != right\" in the message\n"), "{}", r.out);
     assert!(r.out.contains("FAILED ignored_plain ") && r.out.contains("FAILED failed_none at a.pon:4: it did not panic, as `#[should_panic]` wants\n"), "{}", r.out);
-    assert!(r.out.ends_with("FAILED: 0 passed, 12 failed, 1 ignored, 10 skipped (passed before, nothing they use changed)\n"), "{}", r.out);
+    assert!(r.out.ends_with("FAILED: 0 passed, 13 failed, 1 ignored, 11 skipped (passed before, nothing they use changed)\n"), "{}", r.out);
 }
 
 #[test]
@@ -1667,16 +1723,1025 @@ fn main() { println!(\"{}\", a(200_000)); }
     assert!(r.code == Some(0) && r.out.trim().parse::<u64>().is_ok(), "{r:?}");
 }
 
+/// More items of no size than a number can count.
+#[test]
+fn reserving_too_many_items_without_size_panics() {
+    let e = Env::new();
+    e.write("many.pon", "fn main() { let mut x = vec![(); 2]; x.reserve(usize::MAX - 2); println!(\"{}\", x.len()); x.reserve(usize::MAX - 1); }");
+    for mode in ["", " --release"] {
+        let r = e.pon(&format!("run many.pon --no-daemon{mode}"));
+        assert!(r.code == Some(101) && r.out == "2\n" && r.err.contains("capacity overflow"), "{r:?}");
+    }
+}
+
+/// The address of a place in the frame is never 0, so a cell and what `borrow` gives need no place there.
+#[test]
+fn cells_in_recursion_need_little_stack() {
+    let e = Env::new();
+    e.write("cells.pon", "
+use std::cell::RefCell;
+fn rec(n: usize) -> usize {
+    if n == 0 { return 7; }
+    let v = RefCell::new([n; 16]);
+    let g = v.borrow();
+    let x = rec(n - 1);
+    x ^ g[0]
+}
+fn two(n: usize) -> usize {
+    if n == 0 { return 7; }
+    let v = RefCell::new([n; 16]);
+    let x = two(n - 1);
+    v.borrow_mut()[3] += x;
+    let g = v.borrow();
+    g[3] & 1023
+}
+fn main() { println!(\"{} {}\", rec(100_000), two(100_000)); }
+");
+    let r = e.pon("run cells.pon --release --no-daemon");
+    assert!(r.code == Some(0) && r.out == "100007 343\n", "{r:?}");
+}
+
+#[test]
+fn stdin_bytes_and_errors() {
+    let e = Env::new();
+    e.write("bytes.rs", r#"use std::io::{self, Read, BufRead};
+fn main() -> io::Result<()> {
+    let mut input = io::stdin().lock();
+    let mut first = [0u8; 2];
+    input.read_exact(&mut first)?;
+    let mut bytes = Vec::new();
+    input.read_until(10, &mut bytes)?;
+    let mut rest = String::new();
+    input.read_to_string(&mut rest)?;
+    println!("{first:?} {bytes:?} {rest:?}");
+    for code in [0, 2, 13, 21, 999] {
+        let e = io::Error::from_raw_os_error(code);
+        println!("{} {:?} {:?}", e, e, e.raw_os_error());
+    }
+    Ok(())
+}"#);
+    let rust = Command::new("rustc").current_dir(e.path(".")).args(["--edition=2024", "bytes.rs", "-o", "reference"]).output().unwrap();
+    assert!(rust.status.success(), "{rust:?}");
+    for mode in ["", " --release"] {
+        let build = e.pon(&format!("build --no-daemon{mode} bytes.rs -o bytes"));
+        assert_eq!(build.code, Some(0), "{build:?}");
+        for data in [b"\x00\xffab\nend".as_slice(), b"", b"ab\n\xff"] {
+            let run = |name| {
+                let mut p = Command::new(e.path(name)).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+                p.stdin.take().unwrap().write_all(data).unwrap();
+                finish(p)
+            };
+            assert_eq!(run("bytes"), run("reference"));
+        }
+    }
+}
+
+#[test]
+fn native_files() {
+    let e = Env::new();
+    e.write("files.rs", r#"use std::fs::{self, File, OpenOptions};
+use std::io::{self, Read, Write, BufWriter, Seek, SeekFrom};
+use std::path::Path;
+fn early() -> io::Result<()> {
+    let mut b = BufWriter::new(File::create("early")?);
+    b.write_all(b"before")?;
+    File::open("missing")?;
+    Ok(())
+}
+fn main() -> io::Result<()> {
+    println!("{:?}",early());
+    let mut writer = BufWriter::new(File::create("positions")?);
+    writer.write_all(b"abc")?;
+    writer.seek(SeekFrom::End(-2))?;
+    writer.write_all(b"!")?;
+    println!("{} {:?}", writer.stream_position()?, fs::read("positions")?);
+    for i in 0..64 {
+        let result = OpenOptions::new().read(i&1!=0).write(i&2!=0).append(i&4!=0)
+            .create(i&8!=0).create_new(i&16!=0).truncate(i&32!=0).open("missing/sub");
+        println!("{:?}", result.unwrap_err());
+    }
+    println!("{:?}", Path::new("early/child").try_exists());
+    println!("{:?}", fs::copy(".", "ignored"));
+    for _ in 0..512 { File::open("early")?; }
+
+    let p = Path::new("sub").join("deep");
+    fs::create_dir_all(&p)?;
+    fs::create_dir_all(&p)?;
+    let file = p.join("data.bin");
+    fs::write(&file, b"")?;
+    println!("{} {} {}",file.is_file(),p.is_dir(),file.metadata()?.len());
+    let mut out = OpenOptions::new().append(true).open(&file)?;
+    let too_long = out.set_len(u64::MAX).unwrap_err();
+    println!("{too_long:?} {too_long}");
+    let mut input = File::open(&file)?;
+    let mut buf = [0u8; 4];
+    println!("{}",input.read(&mut buf)?);
+    out.write_all(&[0,255])?;
+    println!("{} {buf:?}",input.read(&mut buf)?);
+    println!("{:?}",fs::read_to_string(&file));
+    out.write_all(&vec![42u8; 65539])?;
+    println!("{} {}",input.metadata()?.len(),input.metadata()?.modified().is_ok());
+    println!("{}",fs::copy(&file, "copy")?);
+    fs::rename("copy","saved")?;
+    println!("{:?}",fs::read("missing"));
+    println!("{:?}",fs::read("sub"));
+    let mut bad = "bad".to_string(); bad.push(0u8 as char); println!("{:?}",fs::read(bad));
+    for item in fs::read_dir(&p)? {
+        let ent = item?;
+        println!("{:?} {:?} {}",ent.file_name(),ent.path(),ent.file_type()?.is_file());
+    }
+    fs::remove_file(&file)?;
+    fs::remove_dir(&p)?;
+    fs::create_dir_all("sub/a/b")?;
+    fs::write("sub/a/b/drop", "gone")?;
+    fs::remove_dir_all("sub")?;
+    Ok(())
+}"#);
+    let rust = Command::new("rustc").current_dir(e.path(".")).args(["--edition=2024", "files.rs", "-o", "reference"]).output().unwrap();
+    assert!(rust.status.success(), "{rust:?}");
+    let run = |name: &str, dir: &str| {
+        let cwd = e.path(dir);
+        fs::create_dir(&cwd).unwrap();
+        let out = Command::new(e.path(name)).current_dir(&cwd).output().unwrap();
+        assert!(out.status.success(), "{:?} {}",out.status,String::from_utf8_lossy(&out.stderr));
+        let mut files: Vec<_> = fs::read_dir(&cwd).unwrap().map(|f| {
+            let f = f.unwrap();
+            (f.file_name(),fs::read(f.path()).unwrap())
+        }).collect();
+        files.sort();
+        (out.stdout,out.stderr,files)
+    };
+    let want = run("reference", "rust");
+    for (dir, mode) in [("debug",""),("fast"," --release")] {
+        let build = e.pon(&format!("build --no-daemon{mode} files.rs -o files"));
+        assert_eq!(build.code, Some(0), "{build:?}");
+        let got = run("files",dir);
+        assert_eq!(String::from_utf8_lossy(&got.0),String::from_utf8_lossy(&want.0));
+        assert_eq!(got.1,want.1);
+        assert!(got.2 == want.2);
+    }
+}
+
+#[test]
+fn native_clocks() {
+    let e = Env::new();
+    e.write("clock.rs",r#"use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+fn main() {
+    let t = Instant::now();
+    let a = std::time::Instant::now();
+    let delay = Duration::from_millis(1);
+    std::thread::sleep(std::time::Duration::from_millis(1));
+    assert!(t.elapsed().as_secs() <= 5);
+    assert!(a.elapsed() >= delay);
+    assert_eq!((a + delay) - a, delay);
+    assert_eq!(a.checked_duration_since(a + delay), None);
+    assert!(SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs() > 1600000000);
+    assert!(std::fs::metadata("clock.rs").unwrap().modified().unwrap() > UNIX_EPOCH);
+}"#);
+    for mode in ["", " --release"] {
+        let r = e.pon(&format!("run --no-daemon{mode} clock.rs"));
+        assert_eq!(r.code,Some(0),"{r:?}");
+    }
+}
+
+#[test]
+fn io_contract_panics() {
+    let e = Env::new();
+    for (src, message) in [
+        (r#"use std::io::Write; use std::fmt; struct BadFmt; impl fmt::Display for BadFmt { fn fmt(&self, _: &mut fmt::Formatter<'_>) -> fmt::Result { Err(fmt::Error) } } fn main() { let mut v: Vec<u8> = Vec::new(); let r = write!(&mut v, "a{}b", BadFmt); println!("res={:?} v={:?}", r, v); }"#, "a formatting trait implementation returned an error when the underlying stream did not"),
+        (r#"use std::io::{self, Read}; struct BadRead; impl Read for BadRead { fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> { Ok(buf.len() + 1) } } fn main() { let mut b = [0u8; 4]; println!("{:?}", BadRead.read_exact(&mut b)); }"#, "range start index 5 out of range for slice of length 4"),
+        (r#"use std::io::{self, Write}; struct BadWrite; impl Write for BadWrite { fn write(&mut self, buf: &[u8]) -> io::Result<usize> { Ok(buf.len() + 1) } fn flush(&mut self) -> io::Result<()> { Ok(()) } } fn main() { println!("{:?}", BadWrite.write_all(b"abcd")); }"#, "range start index 5 out of range for slice of length 4"),
+        (r#"use std::io::{Write, Cursor}; fn main() { let mut c = Cursor::new(vec![1u8, 2]); c.set_position(u64::MAX); let r = c.write(b"a"); println!("{:?} pos={} len={}", r.err().map(|e| e.kind()), c.position(), c.get_ref().len()); }"#, "capacity overflow"),
+    ] {
+        e.write("io.rs", src);
+        let r = e.pon("run --no-daemon io.rs");
+        assert_eq!(r.code, Some(101), "{}", r.err);
+        assert!(r.err.contains(message), "{}", r.err);
+    }
+}
+
+#[test]
+fn stdout_discards_failed_line() {
+    let e = Env::new();
+    e.write("io.rs", r#"use std::io::{self, Write}; fn main() {
+        let mut out = io::stdout();
+        assert_eq!(out.write_all(b"hello\n").unwrap_err().kind(), io::ErrorKind::BrokenPipe);
+        out.flush().unwrap();
+        out.write_all(b"no_nl").unwrap();
+        assert!(out.flush().is_err());
+        assert!(out.write_all(b"second\n").is_err());
+        assert!(out.flush().is_err());
+        assert!(out.write_all(b"tail").is_err());
+    }"#);
+    let r = e.pon("build --no-daemon io.rs -o io");
+    assert_eq!(r.code, Some(0), "{}", r.err);
+    let (reader, writer) = std::io::pipe().unwrap();
+    drop(reader);
+    assert!(Command::new(e.path("io")).stdout(writer).status().unwrap().success());
+}
+
+#[test]
+fn native_commands_and_exit_codes() {
+    let e = Env::new();
+    for src in [
+        r#"use std::process::{Command,Stdio,ExitCode};
+use std::io::Write;
+use std::env;
+fn main()->ExitCode{
+ println!("{}",Command::new("/bin/sh").args(["-c","kill -PIPE $$"]).status().unwrap());
+ println!("{:?}",Command::new("/usr/bin/env").env_clear().env("Z","1").env("A","2").output().unwrap());
+ println!("{:?}",Command::new("").status().unwrap_err().kind());
+ println!("{:?}",env::var("CHECK_ME=x"));
+ println!("{:#?} {:#?} {:>30?}",std::time::UNIX_EPOCH,std::process::ExitStatus::default(),ExitCode::from(3));
+ println!("{:#?}",Command::new("echo").arg("hi").env("X","y").env_remove("PATH").current_dir(".").stdin(Stdio::null()).stdout(Stdio::inherit()).stderr(Stdio::piped()));
+ let mut producer=Command::new("/bin/sh").envs([("VAR","done"),("A","abc")]).args(["-c","echo $VAR"]).stdout(Stdio::piped()).spawn().unwrap();
+ let piped=Command::new("/bin/cat").stdin(producer.stdout.take().unwrap()).output().unwrap();
+ println!("{:?} {:?}",piped,producer.wait());
+ let dir=env::current_dir().unwrap();
+ env::set_current_dir(&dir).unwrap();
+ println!("{:?} {:?} {}",env::var("CHECK_ME"),env::var_os("CHECK_ME"),env::vars().any(|(k,v)|k=="CHECK_ME" && v=="123"));
+ let out=Command::new("sh").args(["-c","printf '%s' \"$X\"; echo err >&2; exit 7"]).env_clear().env("X","a b").current_dir(&dir).output().unwrap();
+ println!("{:?} {} {:?}",out,out.status,out.status.code());
+ let mut c=Command::new("/bin/cat").stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+ c.stdin.take().unwrap().write_all(b"hello").unwrap();
+ println!("{:?}",c.wait_with_output().unwrap());
+ let x=Command::new("/bin/sh").args(["-c","dd if=/dev/zero bs=65536 count=5 >&2 2>/dev/null; printf ok"]).output().unwrap();
+ println!("{:?} {}",x.stdout,x.stderr.len());
+ println!("{:?}",Command::new("absent_pon_3412").status());
+
+ let mut c=Command::new("echo");c.arg("one").arg("a b"); println!("{:?}",c);
+ c.env("K","X").env("A","3").env_remove("X").current_dir(".");println!("{:?}",c);
+ c.env_clear().env("K","X");println!("{:?}",c);
+ println!("{:?}",Command::new("echo").env("PATH","/pon-missing").output());
+ println!("{:?}",Command::new("sh").current_dir("/pon-no-333").output());
+
+ let output = std::fs::File::create("log").unwrap();
+ assert!(Command::new("/bin/echo").arg("saved").stdout(output).status().unwrap().success());
+ assert_eq!(std::fs::read_to_string("log").unwrap(), "saved\n");
+ ExitCode::from(7)
+}
+"#,
+        r#"use std::process::ExitCode;
+fn main()->Result<ExitCode,std::io::Error>{if std::env::var(String::from("CHECK_ME")).is_ok(){Ok(ExitCode::from(41))}else{std::fs::read("NO_PON_FILE_342")?;Ok(ExitCode::SUCCESS)}}
+"#,
+    ] {
+        e.write("child.rs", src);
+        let rust = Command::new("rustc").current_dir(e.path("."))
+            .args(["--edition=2024", "child.rs", "-o", "reference"]).output().unwrap();
+        assert!(rust.status.success(), "{rust:?}");
+        for mode in ["", " --release"] {
+            let build = e.pon(&format!("build --no-daemon{mode} child.rs -o child"));
+            assert_eq!(build.code, Some(0), "{build:?}");
+            for present in [false, true] {
+                let run = |name| {
+                    let mut cmd = Command::new(e.path(name));
+                    cmd.current_dir(e.path(".")).env_remove("CHECK_ME");
+                    if present { cmd.env("CHECK_ME", "123"); }
+                    cmd.output().unwrap()
+                };
+                assert_eq!(run("child"), run("reference"));
+            }
+        }
+    }
+}
+
+#[test]
+fn removal_stays_in_the_open_directory() {
+    let e = Env::new();
+    e.write("remove.rs", r#"use std::{fs,path::Path};
+fn main() {
+    fs::remove_dir_all("tree").unwrap();
+    assert!(Path::new("../outside/keep").exists());
+    fs::remove_dir_all("link").unwrap();
+    assert!(Path::new("../outside/keep").exists());
+    for path in ["a/.", "a/./", "a/inner/..", "."] {
+        fs::create_dir_all("a/inner").unwrap();
+        fs::write("a/keep", "abc").unwrap();
+        let entry = fs::read_dir("a").unwrap().next().unwrap().unwrap();
+        println!("{:?} {} {} {:?}", fs::remove_dir_all(path), Path::new("a").exists(),
+                 Path::new("a/keep").exists(), entry.file_type().map(|t| t.is_file() || t.is_dir()));
+    }
+}"#);
+    fs::create_dir(e.path("outside")).unwrap();
+    e.write("outside/keep", "keep");
+    let run = |name: &str| {
+        let cwd = e.path(&format!("{name}-tmp"));
+        fs::create_dir_all(cwd.join("tree/sub")).unwrap();
+        std::os::unix::fs::symlink(e.path("outside"), cwd.join("tree/sub/link")).unwrap();
+        std::os::unix::fs::symlink(e.path("outside"), cwd.join("link")).unwrap();
+        let out = Command::new(e.path(name)).current_dir(&cwd).output().unwrap();
+        assert!(out.status.success() && cwd.is_dir(), "{out:?}");
+        out.stdout
+    };
+    assert!(Command::new("rustc").current_dir(e.path("."))
+        .args(["--edition=2024", "remove.rs", "-o", "reference"]).status().unwrap().success());
+    let want = run("reference");
+    for (name, mode) in [("debug", ""), ("fast", " --release")] {
+        let r = e.pon(&format!("build --no-daemon{mode} remove.rs -o {name}"));
+        assert_eq!(r.code, Some(0), "{r:?}");
+        assert_eq!(run(name), want);
+    }
+}
+
 #[test]
 fn build_target_flag() {
     let e = Env::new();
     e.write("hi.pon", HELLO);
-    let r = e.pon("build hi.pon --target aarch64-apple-darwin -o hi_arm64");
+    let host = pon_ir::Platform::host().triple();
+    let r = e.pon(&format!("build hi.pon --target {host} -o hi_host"));
     assert_eq!(r.code, Some(0), "{r:?}");
-    let out = Command::new(e.path("hi_arm64")).output().unwrap();
+    let out = Command::new(e.path("hi_host")).output().unwrap();
     assert_eq!((out.status.code(), &out.stdout[..]), (Some(0), b"hello\n".as_slice()));
+    let cross = if host == "aarch64-apple-darwin" { "aarch64-unknown-linux-gnu" } else { "aarch64-apple-darwin" };
+    let cr = e.pon(&format!("build hi.pon --target {cross} -o hi_cross"));
+    assert_eq!(cr.code, Some(0), "{cr:?}");
+    let bytes = fs::read(e.path("hi_cross")).unwrap();
+    if cross.contains("linux") { assert_eq!(&bytes[..4], b"\x7fELF"); } else { assert_eq!(&bytes[..4], &0xfeed_facfu32.to_le_bytes()); }
     let bad = e.pon("build hi.pon --target wasm32-wasip1 -o hi_wasm");
     assert!(bad.code == Some(2) && bad.err.contains("32-bit"), "{bad:?}");
-    let unimpl = e.pon("build hi.pon --target x86_64-unknown-linux-gnu -o hi_lin");
+    let unimpl = e.pon("build hi.pon --target x86_64-pc-windows-msvc -o hi_win");
     assert!(unimpl.code == Some(2) && unimpl.err.contains("not implemented yet"), "{unimpl:?}");
+}
+
+#[test]
+fn run_inherits_client_group_and_mask() {
+    use std::os::unix::{fs::PermissionsExt, process::CommandExt};
+    unsafe extern "C" { fn umask(mask: u16) -> u16; fn getpgrp() -> i32; }
+    let e = Env::new();
+    e.write("file.rs", r#"fn main(){std::fs::write("mask-test", "ok").unwrap();}"#);
+    e.write("group.rs", r#"use std::sync::atomic::{AtomicU32, Ordering};
+static N: AtomicU32 = AtomicU32::new(7);
+static SHELL: &str = "/bin/sh";
+fn main(){
+    assert_eq!(N.fetch_add(1, Ordering::SeqCst), 7);
+        let status = std::process::Command::new(SHELL).args(["-c","ps -o pgid= -p $$"]).status().unwrap();
+        assert!(status.success());
+        println!("{:?}", std::env::args().collect::<Vec<_>>());
+    }"#);
+    assert_eq!(e.pon("check file.rs").code, Some(0));
+    let mut cmd = e.cmd("run file.rs");
+    // SAFETY: only an async-signal-safe system call in the forked child.
+    unsafe { cmd.pre_exec(|| { umask(0o027); Ok(()) }); }
+    assert!(cmd.status().unwrap().success());
+    assert_eq!(fs::metadata(e.path("mask-test")).unwrap().permissions().mode() & 0o777, 0o640);
+    for mode in ["", " --release"] {
+        let out = e.cmd(&format!("run{mode} group.rs --")).args(["", "a b"]).output().unwrap();
+        assert!(out.status.success(), "{out:?}");
+        // SAFETY: getpgrp has no preconditions.
+        let group = unsafe { getpgrp() };
+        assert_eq!(String::from_utf8(out.stdout).unwrap().trim(), format!("{group}\n[\"group.rs\", \"\", \"a b\"]"));
+    }
+    e.daemon();
+}
+
+#[test]
+fn daemon_runs_observe_client_limits() {
+    use std::os::unix::process::CommandExt;
+    unsafe extern "C" { fn setrlimit(resource: i32, pair: *const [u64; 2]) -> i32; }
+    let e = Env::new();
+    e.write("limit.rs", r#"fn main(){
+        let mut open = Vec::new();
+        for _ in 0..220 {
+            if let Ok(f) = std::fs::File::open("/dev/null") { open.push(f); } else { break; }
+        }
+        println!("{}", open.len());
+    }"#);
+    let limited = |args: &str, max| {
+        let mut cmd = e.cmd(args);
+        // SAFETY: RLIMIT_NOFILE takes two u64 values (7 on Linux, 8 on Darwin).
+        // The child has its own limits and no pointer escapes the pre-exec callback.
+        unsafe { cmd.pre_exec(move || {
+            const RLIMIT_NOFILE: i32 = if cfg!(target_os = "linux") { 7 } else { 8 };
+            if setrlimit(RLIMIT_NOFILE, &[max, max]) != 0 { return Err(std::io::Error::last_os_error()); }
+            Ok(())
+        }); }
+        let output = cmd.output().unwrap();
+        assert!(output.status.success(), "{output:?}");
+        String::from_utf8(output.stdout).unwrap()
+    };
+    limited("check limit.rs", 128);
+    let direct = |n| limited("run --no-daemon limit.rs", n);
+    assert_ne!(direct(32), direct(128));
+    assert_eq!(limited("run limit.rs", 32), direct(32));
+    // This hard limit exceeds the daemon's. Only the client can supply it.
+    assert_eq!(limited("run limit.rs", 256), direct(256));
+    assert_eq!(limited("run limit.rs", 128), direct(128));
+    e.daemon();
+}
+
+#[test]
+fn closed_stdout_is_not_reused_by_files() {
+    use std::os::unix::process::CommandExt;
+    unsafe extern "C" { fn close(fd: i32) -> i32; }
+    let e = Env::new();
+    e.write("closed.rs", r#"use std::io::Write;
+fn main() {
+    let mut f = std::fs::File::create("data").unwrap();
+    println!("should not enter the file");
+    f.write_all(b"saved").unwrap();
+}"#);
+    for mode in ["", " --release"] {
+        let built = e.pon(&format!("build{mode} --no-daemon closed.rs -o closed"));
+        assert_eq!(built.code, Some(0), "{built:?}");
+        let mut cmd = Command::new(e.path("closed"));
+        cmd.current_dir(e.path("."));
+        // SAFETY: close is async-signal-safe and only affects the child.
+        unsafe { cmd.pre_exec(|| { close(1); Ok(()) }); }
+        assert!(cmd.status().unwrap().success());
+        assert_eq!(fs::read(e.path("data")).unwrap(), b"saved");
+    }
+}
+
+#[test]
+fn edits_to_supertraits_invalidate_object_bounds() {
+    let e = Env::new();
+    for command in ["check a.pon --json", "build a.pon -o x --json", "build --release a.pon -o x --json"] {
+        for (bound, code) in [(": Send", 0), ("", 1), (": Send", 0)] {
+            e.write("a.pon", &format!("trait A{bound} {{}}
+                trait B: A {{}}
+                trait C: B {{}}
+                fn send<T: Send>(_: T) {{}}
+                fn f(x: Box<dyn C>) {{ send(x) }}
+                fn g(x: Box<dyn C>) -> Box<dyn C + Send> {{ x }}
+                fn main() {{}}"));
+            let warm = e.pon(command);
+            assert_eq!(warm.code, Some(code), "{warm:?}");
+            assert_eq!(warm, e.pon(&format!("{command} --no-daemon")));
+        }
+    }
+}
+
+#[test]
+fn stdin_read_ahead_before_child() {
+    let e = Env::new();
+    e.write("read.rs", r#"use std::process::{Command, Stdio};
+fn main() {
+    let mut line = String::new();
+    std::io::stdin().read_line(&mut line).unwrap();
+    let out = Command::new("/bin/cat").stdin(Stdio::inherit()).output().unwrap();
+    println!("{}", out.stdout.len());
+}"#);
+    e.write("lines", &"x\n".repeat(5000));
+    for mode in ["", " --no-daemon", " --release"] {
+        let out = e.cmd(&format!("run{mode} read.rs")).stdin(fs::File::open(e.path("lines")).unwrap()).output().unwrap();
+        assert!(out.status.success(), "{out:?}");
+        assert_eq!(out.stdout, b"1808\n");
+    }
+}
+
+#[test]
+fn opaque_result_changes_capture() {
+    let e = Env::new();
+    for (value, code) in [("Box::new(2)", 0), ("std::rc::Rc::new(2)", 1), ("Box::new(2)", 0)] {
+        e.write("a.pon", &format!("fn send<T: Send>(_: T) {{}}
+            fn get() -> impl Fn() -> i32 {{ let n = {value}; move || *n }}
+            fn main() {{ send(get()); }}"));
+        let warm = e.pon("check a.pon --json");
+        assert_eq!(warm.code, Some(code), "{warm:?}");
+        assert_eq!(warm, e.pon("check a.pon --json --no-daemon"));
+    }
+}
+
+#[path = "../../pon_front/tests/common/mixed.rs"]
+#[allow(dead_code)]
+mod mixed;
+
+#[test]
+fn mixed_pipelines_in_both_modes() {
+    let e = Env::new();
+    let mut r = kept::Rng(std::env::var("PON_FUZZ_SEED").ok().and_then(|s| s.parse().ok()).unwrap_or(1));
+    let mut src = mixed::ITEMS.to_owned();
+    let mut calls = String::new();
+    for n in 0..19 {
+        src += &format!("fn test{n}() {{ {} }}\n", mixed::body(&mut r));
+        calls += &format!("test{n}(); ");
+    }
+    src += &format!("fn main() {{ {calls} }}\n");
+    e.write("mixed.rs", &src);
+    e.write("mixed.pon", &src);
+    for (flag, mode) in [("-Copt-level=0", ""), ("-O", "--release")] {
+        let made = Command::new("rustc").args(["--edition", "2024", flag, "-Awarnings", "-o"]).arg(e.path("mixed")).arg(e.path("mixed.rs")).output().unwrap();
+        assert!(made.status.success(), "{}", String::from_utf8_lossy(&made.stderr));
+        let theirs = Command::new(e.path("mixed")).output().unwrap();
+        assert!(theirs.status.success());
+        let ours = e.pon(format!("run mixed.pon {mode}").trim_end());
+        assert_eq!(ours.code, Some(0), "{}", ours.err);
+        assert_eq!(ours.out.as_bytes(), theirs.stdout, "{src}");
+    }
+}
+
+#[test]
+fn native_argument_bytes_and_environment_paths() {
+    use std::os::unix::ffi::OsStrExt;
+    let e = Env::new();
+    e.write("os.rs", r#"fn main(){
+        let mut args = std::env::args_os();
+        assert_eq!(args.len(), 2);
+        assert_eq!(args.next_back().unwrap().as_encoded_bytes(), &[255, 99]);
+        assert!(std::env::current_exe().unwrap().is_absolute());
+        println!("{:?}", std::env::temp_dir());
+    }"#);
+    for mode in ["", " --release", " --no-daemon"] {
+        let out = e.cmd(&format!("run{mode} os.rs --")).arg(std::ffi::OsStr::from_bytes(&[255,99]))
+            .env("TMPDIR", "a b").output().unwrap();
+        assert!(out.status.success(), "{out:?}");
+        assert_eq!(out.stdout, b"\"a b\"\n");
+    }
+}
+
+/// Which panics must name the line with `at N`, in generic functions, methods of traits and closures.
+const PLACES: &str = r#"use std::fmt::{self, Display};
+struct W<T> { v: Vec<T> }
+impl<T: Clone> W<T> {
+    fn at(&self, i: usize) -> T {
+
+        self.v[i].clone() // at 0
+    }
+    #[inline(always)]
+    fn small(&self, i: usize) -> &T { &self.v[i] } // at 1
+}
+trait Area {
+    fn area(&self) -> i32;
+    fn part(&self, by: i32) -> i32 {
+        self.area() / by // at 2
+    }
+}
+struct Sq(i32);
+impl Area for Sq { fn area(&self) -> i32 { self.0 * self.0 } }
+fn pick<T: Copy>(
+    v: &[T],
+    i: usize,
+) -> T {
+    let f = |i: usize| {
+        v[i] // at 3
+    };
+    f(i)
+}
+impl<T: Display> Display for W<T> {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        if self.v.len() == 1 {
+            panic!("only one"); // at 4
+        }
+        write!(f, "{}", self.v[0])
+    }
+}
+fn plain(k: i32) -> i32 {
+    let g = |z: i32| {
+        100 / (z - k) // at 5
+    };
+    g(k)
+}
+fn main() {
+    let which = 0;
+    let w = W { v: vec![1, 2] };
+    match which {
+        0 => { w.at(7); }
+        1 => { w.small(8); }
+        2 => { println!("{}", Sq(3).part(w.v.len() as i32 - 2)); }
+        3 => { pick(&["a"], 9); }
+        4 => { println!("{}", W { v: vec!['c'] }); }
+        5 => { plain(4); }
+        _ => { let v: Vec<i32> = (0..3).map(|i| {
+            10 / (i - 1) // at 6
+        }).collect(); println!("{v:?}"); }
+    }
+}
+"#;
+
+#[test]
+fn panics_name_the_line_in_the_file() {
+    let e = Env::new();
+    for n in 0..7 {
+        for before in ["", "\n\n// moved down\n"] {
+            let text = format!("{before}{}", PLACES.replace("which = 0", &format!("which = {n}")));
+            e.write("places.pon", &text);
+            let line = 1 + text.lines().position(|l| l.ends_with(&format!("// at {n}"))).unwrap();
+            for args in ["run places.pon", "run places.pon --release", "run places.pon --no-daemon", "run places.pon --release --no-daemon"] {
+                let r = e.pon(args);
+                assert_eq!(r.code, Some(101), "{n} {args}: {r:?}");
+                assert!(r.err.contains(&format!("panicked at places.pon:{line}:")), "{n} {args}, line {line}: {}", r.err);
+            }
+        }
+    }
+}
+
+/// Every closure and function value has a type of its own, however many there are.
+#[test]
+fn thousands_of_function_values() {
+    let e = Env::new();
+    let list = "f, |x| x + 1, ".repeat(1100);
+    e.write("many.pon", &format!("fn f(x: u64) -> u64 {{ x * 2 }}\nfn main() {{\n    let v: Vec<fn(u64) -> u64> = vec![{list}];\n    println!(\"{{}} {{}}\", v.len(), v.iter().fold(0, |a, f| f(a) % 1000));\n    println!(\"{{:?}}\", std::fs::read_to_string(\"nothing here\").is_err());\n}}\n"));
+    for args in ["run many.pon --no-daemon", "run many.pon --release --no-daemon"] {
+        let r = e.pon(args);
+        assert_eq!((r.code, r.out.as_str()), (Some(0), "2200 375\ntrue\n"), "{args}: {}", r.err);
+    }
+}
+
+#[test]
+fn library_panic_call_sites() {
+    let e = Env::new();
+    let source = r#"use std::cell::RefCell;
+use std::collections::HashMap;
+fn fail(i: usize) {
+    let c = RefCell::new(0);
+    let _guard = c.borrow_mut();
+    let m: HashMap<i32, i32> = HashMap::new();
+    match i {
+        0 => {	let _ = "界"; c.borrow_mut(); }
+        1 => {	let _ = "界"; let _ = m /* [ */ [&4]; }
+        2 => {	let _ = "界"; let _ = [1].chunks(0); }
+        3 => {	let _ = "界"; let _ = [1,2].split_at(4); }
+        4 => {	let _ = "界"; [1,2].copy_within(1..8,0); }
+        5 => {	let _ = "界"; c.replace_with(|_| 3); }
+        _ => {	let _ = "界"; [1,2].rotate_left(7); }
+    }
+}
+fn main() { fail(std::env::args().nth(1).unwrap().parse().unwrap()); }
+"#;
+    for prefix in ["", "\n\n"] {
+        e.write("sites.rs", &format!("{prefix}{source}"));
+        let build = Command::new("rustc").current_dir(e.path("."))
+            .args(["--edition=2024", "-Awarnings", "sites.rs", "-o", "reference"]).output().unwrap();
+        assert!(build.status.success(), "{build:?}");
+        for i in 0..7 {
+            let reference = Command::new(e.path("reference")).arg(i.to_string()).output().unwrap();
+            assert_eq!(reference.status.code(), Some(101));
+            let err = String::from_utf8(reference.stderr).unwrap();
+            let at = err.split_once("panicked at ").unwrap().1.lines().next().unwrap();
+            for mode in ["", " --release", " --no-daemon", " --release --no-daemon"] {
+                let got = e.pon(&format!("run sites.rs{mode} -- {i}"));
+                assert_eq!(got.code, Some(101), "{i} {mode} {got:?}");
+                let expected = if i == 6 { "library/" } else { at };
+                assert!(got.err.contains(&format!("panicked at {expected}")), "{i} {mode} {at} {got:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn panic_places_match_rustc() {
+    let e = Env::new();
+    let source = r#"use std::cell::RefCell;
+use std::collections::HashMap;
+use std::ops::{Index, IndexMut};
+use std::time::Duration;
+
+#[derive(Clone)]
+struct Node {
+    a: RefCell<i32>,
+}
+
+#[derive(Clone)]
+struct GenNode<T> {
+    a: RefCell<T>,
+}
+
+struct Grid(Vec<i32>, usize);
+fn grid_helper() -> i32 {
+    panic!("from helper")
+}
+impl Index<(usize, usize)> for Grid {
+    type Output = i32;
+    fn index(&self, p: (usize, usize)) -> &i32 {
+        let f = || -> usize { panic!("cl in index") };
+        if p.0 == 99 { let _ = grid_helper(); }
+        if p.0 == 98 { let _ = f(); }
+        if p.0 == 97 { let o: Option<i32> = None; let _ = o.unwrap(); }
+        &self.0[p.0 * self.1 + p.1]
+    }
+}
+impl IndexMut<(usize, usize)> for Grid {
+    fn index_mut(&mut self, p: (usize, usize)) -> &mut i32 {
+        &mut self.0[p.0 * self.1 + p.1]
+    }
+}
+
+fn generic_cases<T>(v: &[T], k: usize, zero: i32, max_i: i32) {
+    let a = 1;
+    let b = 9;
+    let arr = [10, 20];
+    let c = RefCell::new(4);
+    let _g = c.borrow_mut();
+    let m: HashMap<i32, i32> = HashMap::new();
+    let none: Option<i32> = None;
+    let err: Result<i32, &str> = Err("nope");
+    let cl = || {
+        match k {
+            0 => { let _ = c.borrow(); }
+            1 => { let _ = m[&8]; }
+            2 => { let _ = v.chunks(0); }
+            3 => { let _ = &v[(a..b)]; }
+            4 => { let r = a..b; let _ = &v[r]; }
+            5 => { let _ = none.unwrap(); }
+            6 => { let _ = err.expect("bad"); }
+            7 => { let _ = max_i + 1; }
+            8 => { let _ = 10 / zero; }
+            9 => { let _ = arr[b]; }
+            _ => {}
+        }
+    };
+    if k <= 9 { cl(); return; }
+    match k {
+        10 => { let _ = c.borrow_mut(); }
+        11 => { let _ = m[&8]; }
+        12 => { let _ = v.chunks(0); }
+        13 => { let _ = &v[a..b]; }
+        14 => { let _ = none.expect("gen"); }
+        15 => { let _ = max_i + 1; }
+        16 => { let _ = 10 / zero; }
+        17 => { let _ = arr[b]; }
+        _ => {}
+    }
+}
+
+fn gclamp<T: Ord>(x: T, a: T, b: T) -> T { x.clamp(a, b) }
+#[derive(Clone)] struct OptCell { r: Option<RefCell<i32>> }
+#[derive(Clone)] struct VecCell { r: Vec<RefCell<i32>> }
+#[derive(Clone)] struct TupCell { r: (RefCell<i32>,) }
+#[derive(Clone)] struct ArrCell { r: [RefCell<i32>; 1] }
+
+fn main() {
+    let k: usize = std::env::args().nth(1).unwrap().parse().unwrap();
+    let zero = (std::env::args().count() as i32) - 2;
+    let max_i = i32::MAX - zero;
+    let v = vec![1, 2];
+    if k <= 17 {
+        generic_cases(&v, k, zero, max_i);
+        return;
+    }
+    let mut grid = Grid(vec![1, 2, 3, 4], 2);
+    match k {
+        18 => { let _ = grid[(9, 0)]; }
+        19 => { grid[(9, 0)] = 5; }
+        20 => { let _ = grid[(97, 0)]; }
+        21 => { let _ = grid[(98, 0)]; }
+        22 => { let _ = grid[(99, 0)]; }
+        23 => { let _ = Grid::index(&grid, (9, 0)); }
+        24 => { let mut u = vec![1, 2]; u.reserve(usize::MAX); }
+        25 => { let c = RefCell::new(1); let _g = c.borrow_mut(); let _d = c.clone(); }
+        26 => { let n = Node { a: RefCell::new(1) }; let _g = n.a.borrow_mut(); let _m = n.clone(); }
+        27 => { let n = GenNode { a: RefCell::new(1i32) }; let _g = n.a.borrow_mut(); let _m = n.clone(); }
+        28 => { let mut d = Duration::from_secs(1); d /= zero as u32; println!("{d:?}"); }
+        29 => { let mut u = vec![1]; let _ = Vec::remove(&mut u, 3); }
+        30 => { let mut u = vec![1]; let _ = u.swap_remove(5); }
+        31 => { let _ = 'a'.to_digit(37); }
+        32 => { let _ = (2i32 + zero).pow(31); }
+        33 => { let _ = (i32::MIN + zero).abs(); }
+        34 => { let _ = (usize::MAX - zero as usize).next_power_of_two(); }
+        35 => { let _ = (usize::MAX - zero as usize).next_multiple_of(2); }
+        36 => { let _ = String::from("b").clamp(String::from("c"), String::from("a")); }
+        37 => { let _ = 5i32.clamp(10, 2); }
+        38 => { let _ = gclamp(5i32, 10, 2); }
+        39 => { let _ = i32::from_str_radix("10", 37); }
+        40 => { let mut s = String::from("hé"); let _ = s.split_off(2); }
+        41 => { let mut s = String::from("hé"); let _ = s.drain(1..2); }
+        42 => { let mut s = String::from("hé"); let _ = s.drain(2..3); }
+        43 => { let _ = 'x'.clamp('z', 'b'); }
+        44 => { let _ = std::cmp::Ord::clamp('x', 'z', 'b'); }
+        45 => { let _ = gclamp('x', 'z', 'b'); }
+        46 => { let f: fn(Option<i32>) -> i32 = Option::unwrap; let _ = f(None); }
+        47 => { let _ = vec![None::<i32>].into_iter().map(Option::unwrap).next(); }
+        48 => { let a = OptCell { r: Some(RefCell::new(1)) }; let _g = a.r.as_ref().unwrap().borrow_mut(); let _ = a.clone(); }
+        49 => { let a = VecCell { r: vec![RefCell::new(1)] }; let _g = a.r[0].borrow_mut(); let _ = a.clone(); }
+        50 => { let a = TupCell { r: (RefCell::new(1),) }; let _g = a.r.0.borrow_mut(); let _ = a.clone(); }
+        51 => { let a = ArrCell { r: [RefCell::new(1)] }; let _g = a.r[0].borrow_mut(); let _ = a.clone(); }
+        _ => {}
+    }
+}
+"#;
+    let parse = |stderr: &str| -> (String, String) {
+        let rest = stderr.split_once("panicked at ").expect(stderr).1;
+        let mut lines = rest.lines();
+        let loc = lines.next().unwrap();
+        let msg = lines.next().unwrap_or("").to_string();
+        let norm = if loc.starts_with("library/") || loc.contains("/rustc/") {
+            "library/".to_string()
+        } else {
+            loc.to_string()
+        };
+        (norm, msg)
+    };
+    e.write("places.rs", source);
+    for (release, rflags, pflags, rbin, pbin) in [
+        (false, vec!["--edition=2024", "-Awarnings", "places.rs", "-o", "ref_d"], "build --no-daemon places.rs -o pon_d", "ref_d", "pon_d"),
+        (true, vec!["--edition=2024", "-O", "-Awarnings", "places.rs", "-o", "ref_r"], "build --no-daemon --release places.rs -o pon_r", "ref_r", "pon_r"),
+    ] {
+        let build = Command::new("rustc").current_dir(e.path(".")).args(&rflags).output().unwrap();
+        assert!(build.status.success(), "{build:?}");
+        let pb = e.pon(pflags);
+        assert_eq!(pb.code, Some(0), "{pb:?}");
+        for k in 0..52 {
+            let ro = Command::new(e.path(rbin)).arg(k.to_string()).output().unwrap();
+            let po = Command::new(e.path(pbin)).arg(k.to_string()).output().unwrap();
+            assert_eq!(po.status.code(), ro.status.code(), "k={k} release={release}");
+            if ro.status.code() == Some(101) {
+                let rp = parse(&String::from_utf8(ro.stderr).unwrap());
+                let pp = parse(&String::from_utf8(po.stderr).unwrap());
+                assert_eq!(pp, rp, "k={k} release={release}");
+            }
+        }
+    }
+}
+
+#[test]
+fn run_preserves_tty_extra_fds_and_abort_drops_unflushed_line() {
+    let e = Env::new();
+    // yc03: std::process::abort() must not flush an unfinished print! line.
+    e.write("yc03.rs", "fn main() {\n    println!(\"line\");\n    print!(\"lost?\");\n    std::process::abort();\n}\n");
+    for args in ["run yc03.rs --no-daemon", "run yc03.rs --release --no-daemon", "run yc03.rs", "run yc03.rs --release"] {
+        let r = e.pon(args);
+        assert_eq!(r.code, Some(134), "{args}: {r:?}");
+        assert_eq!(r.out, "line\n", "{args}: {r:?}");
+    }
+    for (args, bin) in [("build --no-daemon yc03.rs -o p_d", "p_d"), ("build --no-daemon --release yc03.rs -o p_r", "p_r")] {
+        let b = e.pon(args);
+        assert_eq!(b.code, Some(0), "{args}: {b:?}");
+        let out = Command::new(e.path(bin)).output().unwrap();
+        assert_eq!(out.stdout, b"line\n", "{args}: {out:?}");
+        assert_eq!(std::os::unix::process::ExitStatusExt::signal(&out.status), Some(6), "{args}: {out:?}");
+    }
+
+    // yc02: pon run keeps caller-inherited descriptors > 2 (such as shell <(..) and 5<file).
+    e.write("yc02.rs", "fn main() {\n    for a in std::env::args().skip(1) {\n        println!(\"{:?}\", std::fs::read_to_string(&a).map_err(|e| e.to_string()));\n    }\n}\n");
+    for flag in ["--no-daemon", ""] {
+        let cmd = format!("\"{}\" run {flag} yc02.rs -- <(echo sub)", e.exe.display());
+        let out = Command::new("bash").args(["-c", &cmd]).current_dir(e.path("."))
+            .env("PON_SOCKET_DIR", &e.sockets).env("PON_IDLE_MS", e.idle_ms.to_string()).output().unwrap();
+        assert!(out.status.success(), "{flag}: {out:?}");
+        assert_eq!(String::from_utf8_lossy(&out.stdout), "Ok(\"sub\\n\")\n", "{flag}: {out:?}");
+    }
+    // 5<file passed through to a child process under pon run.
+    e.write("five.txt", "from5\n");
+    e.write("fd5.rs", "use std::process::Command;\nfn main() {\n    let o = Command::new(\"sh\").args([\"-c\", \"cat <&5\"]).output().unwrap();\n    print!(\"{}\", String::from_utf8(o.stdout).unwrap());\n}\n");
+    for flag in ["--no-daemon", ""] {
+        let cmd = format!("\"{}\" run {flag} fd5.rs 5<five.txt", e.exe.display());
+        let out = Command::new("bash").args(["-c", &cmd]).current_dir(e.path("."))
+            .env("PON_SOCKET_DIR", &e.sockets).env("PON_IDLE_MS", e.idle_ms.to_string()).output().unwrap();
+        assert!(out.status.success(), "5<: {flag}: {out:?}");
+        assert_eq!(String::from_utf8_lossy(&out.stdout), "from5\n", "5<: {flag}: {out:?}");
+    }
+
+    // yc01: under the daemon, pon run opens /dev/tty when run in a terminal session.
+    e.write("yc01.rs", "fn main() {\n    println!(\"{:?}\", std::fs::File::open(\"/dev/tty\").map(|_| ()).map_err(|e| e.to_string()));\n}\n");
+    let py = r#"import fcntl, os, pty, subprocess, sys, termios
+m, s = pty.openpty()
+def setup():
+    os.setsid()
+    fcntl.ioctl(s, termios.TIOCSCTTY, 0)
+env = dict(os.environ, PON_SOCKET_DIR=sys.argv[2], PON_IDLE_MS='60000')
+p = subprocess.Popen([sys.argv[1], 'run', 'yc01.rs'], stdin=s, stdout=subprocess.PIPE, stderr=subprocess.PIPE, preexec_fn=setup, env=env)
+os.close(s)
+out, err = p.communicate(timeout=15)
+os.close(m)
+sys.stdout.buffer.write(out)
+sys.stderr.buffer.write(err)
+sys.exit(p.returncode)
+"#;
+    let out = Command::new("python3").args(["-c", py, &e.exe.display().to_string(), &e.sockets.display().to_string()])
+        .current_dir(e.path(".")).output().unwrap();
+    assert!(out.status.success(), "yc01: {out:?}");
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "Ok(())\n", "yc01: {out:?}");
+}
+
+#[test]
+fn file_try_clone_shares_offset() {
+    let e = Env::new();
+    e.write("clone.rs", r#"use std::fs::{File, OpenOptions};
+use std::io::{Read, Seek, SeekFrom, Write};
+fn main() {
+    let mut f = OpenOptions::new().read(true).write(true).create(true).truncate(true).open("f.txt").unwrap();
+    f.write_all(b"abcdef").unwrap();
+    let mut g = f.try_clone().unwrap();
+    f.seek(SeekFrom::Start(2)).unwrap();
+    drop(f);
+    let mut s = String::new();
+    g.read_to_string(&mut s).unwrap();
+    println!("{s}");
+}
+"#);
+    for args in ["run --no-daemon clone.rs", "run --no-daemon --release clone.rs"] {
+        let r = e.pon(args);
+        assert_eq!(r.code, Some(0), "{args}: {r:?}");
+        assert_eq!(r.out, "cdef\n", "{args}: {r:?}");
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn linux_review_fixes_lx01_to_lx05_and_relro() {
+    let e = Env::new();
+    // lx01: cbrt/cbrtf match rustc bit-for-bit in both debug and release.
+    e.write("lx01.rs", r#"fn main() {
+    println!("{} {}", 0.1f64.cbrt(), 5.0f64.cbrt());
+    let x = 0.4117825686931014f64;
+    println!("{:x}", x.cbrt().to_bits());
+    let mut rng = 0x9e3779b97f4a7c15u64;
+    let mut h = 0u64;
+    for _ in 0..4000 {
+        rng ^= rng << 13; rng ^= rng >> 7; rng ^= rng << 17;
+        let f = f64::from_bits(rng);
+        if f.is_finite() { h = h.wrapping_mul(31).wrapping_add(f.cbrt().to_bits()); }
+        let f32v = f32::from_bits(rng as u32);
+        if f32v.is_finite() { h = h.wrapping_mul(31).wrapping_add(f32v.cbrt().to_bits() as u64); }
+    }
+    println!("{h:x}");
+}
+"#);
+    let r_bin = e.path("lx01_rust");
+    assert!(Command::new("rustc").args(["--edition=2024", "-O", "-Awarnings"]).arg(e.path("lx01.rs")).arg("-o").arg(&r_bin).status().unwrap().success());
+    let want = String::from_utf8(Command::new(&r_bin).output().unwrap().stdout).unwrap();
+    let modes: &[&str] = if cfg!(target_arch = "aarch64") {
+        &["run --no-daemon lx01.rs", "run --no-daemon --release lx01.rs"]
+    } else {
+        &["run --no-daemon lx01.rs"]
+    };
+    for &args in modes {
+        let r = e.pon(args);
+        assert_eq!(r.code, Some(0), "{args}: {r:?}");
+        assert_eq!(r.out, want, "lx01 mismatch ({args})");
+    }
+
+    // lx02: signal 29 (SIGIO) and 30 (SIGPWR) names.
+    e.write("lx02.rs", r#"fn main() {
+    for s in [29, 30] {
+        println!("{}", std::process::Command::new("sh").arg("-c").arg(format!("kill -{s} $$")).status().unwrap());
+    }
+}
+"#);
+    let r = e.pon("run --no-daemon lx02.rs");
+    assert_eq!(r.code, Some(0), "lx02: {r:?}");
+    assert_eq!(r.out, "signal: 29 (SIGIO)\nsignal: 30 (SIGPWR)\n");
+
+    // lx03 + ly01 + ly04: ENOEXEC /bin/sh fallback ONLY when program has no `/` and PATH changed;
+    // empty PATH entry passes bare name (`scr`), not `./scr`.
+    e.write("lx03.rs", r##"use std::process::Command;
+fn main() {
+    std::fs::write("lx03-script", "echo from script $1\n").unwrap();
+    Command::new("chmod").arg("755").arg("lx03-script").status().unwrap();
+    std::fs::write("lx03-shebang", "#!/bin/sh\necho $0\n").unwrap();
+    Command::new("chmod").arg("755").arg("lx03-shebang").status().unwrap();
+    println!("{:?}", Command::new("./lx03-script").arg("ok").status().map(|s| s.code()).map_err(|e| e.raw_os_error()));
+    println!("{:?}", Command::new("./lx03-script").arg("ok").env("OTHER", "1").status().map(|s| s.code()).map_err(|e| e.raw_os_error()));
+    println!("{:?}", Command::new("lx03-script").arg("via_path").env("PATH", ".").output().map(|o| String::from_utf8(o.stdout).unwrap()).map_err(|e| e.kind()));
+    println!("{:?}", Command::new("lx03-shebang").env("PATH", "").output().map(|o| String::from_utf8(o.stdout).unwrap()).map_err(|e| e.kind()));
+}
+"##);
+    let r = e.pon("run --no-daemon lx03.rs");
+    assert_eq!(r.code, Some(0), "lx03/ly01/ly04: {r:?}");
+    assert_eq!(r.out, "Err(Some(8))\nErr(Some(8))\nOk(\"from script via_path\\n\")\nOk(\"lx03-shebang\\n\")\n");
+
+    // lx04: empty TMPDIR returns empty PathBuf, matching rustc.
+    e.write("lx04.rs", "fn main() { println!(\"{:?}\", std::env::temp_dir()); }\n");
+    let b = e.pon("build --no-daemon lx04.rs -o lx04_bin");
+    assert_eq!(b.code, Some(0), "lx04 build: {b:?}");
+    let out = Command::new(e.path("lx04_bin")).env("TMPDIR", "").output().unwrap();
+    assert!(out.status.success());
+    assert_eq!(String::from_utf8(out.stdout).unwrap(), "\"\"\n");
+
+    // lx05 + ly02 + ly05 + ly06 + lz01 + lz02 + lz03 + lz05 + RELRO: metadata + hypot + pow + current_dir
+    // + ErrorKind texts + ENOTDIR/NUL propagation, requiring only GLIBC_2.17 (2.27/2.29 WEAK only),
+    // with PT_GNU_RELRO + BIND_NOW and RW PT_DYNAMIC inside RELRO.
+    e.write("lx05.rs", r#"use std::process::Command;
+fn main() {
+    let m = std::fs::metadata("lx05.rs").unwrap();
+    let st = Command::new("pwd").current_dir("/").output().unwrap();
+    let e1 = Command::new("/etc/passwd/x").status().map_err(|e| e.raw_os_error()).err();
+    let e2 = Command::new("/etc/passwd/x").current_dir("/").status().map_err(|e| e.raw_os_error()).err();
+    let e3 = Command::new("passwd/x").current_dir("/etc").status().map_err(|e| e.raw_os_error()).err();
+    let e4 = Command::new("nothing").env("PATH", "/bin:/etc/passwd").status().map_err(|e| e.raw_os_error()).err();
+    let e5 = Command::new("nothing").env("PATH", "/bin:/etc/passwd").current_dir("/").status().map_err(|e| e.raw_os_error()).err();
+    let nul = String::from_utf8(vec![97, 0, 98]).unwrap();
+    let e6 = Command::new("true").current_dir(nul).status().unwrap_err().to_string();
+    println!("{} {} {} {} {} {} {}",
+        m.is_file(), m.len() > 0, 3.0f64.hypot(4.0), 2.0f64.powf(3.0),
+        String::from_utf8(st.stdout).unwrap().trim(),
+        std::io::Error::from_raw_os_error(5).kind(),
+        std::io::Error::from_raw_os_error(115).kind());
+    println!("{e1:?} {e2:?} {e3:?} {e4:?} {e5:?} | {e6}");
+}
+"#);
+    let build_cmd = if cfg!(target_arch = "aarch64") {
+        "build --no-daemon --release lx05.rs -o lx05_bin"
+    } else {
+        "build --no-daemon lx05.rs -o lx05_bin"
+    };
+    let b = e.pon(build_cmd);
+    assert_eq!(b.code, Some(0), "lx05 build: {b:?}");
+    let out = Command::new(e.path("lx05_bin")).current_dir(e.path(".")).output().unwrap();
+    assert!(out.status.success(), "lx05 run: {out:?}");
+    assert_eq!(
+        String::from_utf8(out.stdout).unwrap(),
+        "true true 5 8 / input/output error in progress\nSome(Some(20)) Some(Some(20)) Some(Some(20)) Some(Some(20)) Some(Some(20)) | nul byte found in provided data\n"
+    );
+    let elf_info = String::from_utf8(
+        Command::new("readelf").args(["-l", "-d", "-V", "-W"]).arg(e.path("lx05_bin")).output().unwrap().stdout
+    ).unwrap();
+    assert!(elf_info.contains("GNU_RELRO"), "missing PT_GNU_RELRO:\n{elf_info}");
+    assert!(elf_info.contains("BIND_NOW"), "missing BIND_NOW:\n{elf_info}");
+    for ver in ["GLIBC_2.33", "GLIBC_2.34", "GLIBC_2.35", "GLIBC_2.38"] {
+        assert!(!elf_info.contains(ver), "unexpected {ver}:\n{elf_info}");
+    }
+    for line in elf_info.lines().filter(|l| l.contains("Name: GLIBC_2.27") || l.contains("Name: GLIBC_2.29")) {
+        assert!(line.contains("Flags: WEAK"), "expected WEAK version flag on:\n{line}\nfull:\n{elf_info}");
+    }
 }
