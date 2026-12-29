@@ -237,6 +237,8 @@ fn types_as_deep_as_in_rust() {
     std::thread::Builder::new().stack_size(8 << 20).spawn(move || {
         for src in made(120) { if let Err(d) = compile(&src) { panic!("{:.90}: {:?}", src, d[0]) } }
         for src in made(400) { survive(&src) }
+        // The first that is too much is told from a type that nobody knows.
+        for n in 127..=130 { let d = compile(&made(n)[0]); assert_eq!(d.as_ref().err().map(|d| d[0].code), Some("too-deep"), "{n}") }
     }).unwrap().join().unwrap();
 }
 

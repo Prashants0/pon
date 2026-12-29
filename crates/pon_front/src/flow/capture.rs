@@ -274,17 +274,10 @@ impl Flow<'_, '_, '_> {
         // Those of a variant or a tuple struct are of its type.
         if n.kind != K::Call { return all(self, false) }
         let made = self.calls.get(&body).map(|i| &self.c.calls[*i]).map(|c| (c.sym, c.env.clone()));
-        let (sym, env) = self.of_trait(made.unwrap_or((SymId(n.a), vec![])));
+        let (sym, env) = self.tt.of_trait(made.unwrap_or((SymId(n.a), vec![])));
         let Some(f) = self.tt.sigs.function(sym) else { return all(self, false) };
         let g = f.generics.as_deref();
-        let around = g.and_then(|g| g.around.as_ref()).map_or(0, |a| a.gen_.lives.len());
-        let bound = |i: usize| g.is_some_and(|g| {
-            let l = crate::written::FIRST + i as Lt;
-            let mut met = g.outlives.iter().any(|o| o.0 == l || o.1 == l) || g.lasting.iter().any(|t| t.1 == l);
-            for b in &g.bounds { for t in [&b.ty].into_iter().chain(b.of.parts()) { met |= t.lifetimes().contains(&l) } }
-            met
-        });
-        let named: Vec<u32> = (0..g.map_or(0, |g| g.lives.len())).map(|i| if i < around || bound(i) { ALWAYS } else { EACH }).collect();
+        let named: Vec<u32> = (0..g.map_or(0, |g| g.lives.len())).map(|i| if g.is_some_and(|g| g.is_early(i)) { ALWAYS } else { EACH }).collect();
         let runs: Vec<Vec<u32>> = env.iter().map(|t| vec![ALWAYS; self.slots(*t)]).collect();
         let mut out = vec![];
         for (p, t) in f.params.iter().zip(&types) {
@@ -294,19 +287,6 @@ impl Flow<'_, '_, '_> {
             out.extend(run.iter().map(|r| *r >= EACH));
         }
         out
-    }
-    /// If a function stands in the `impl` of a trait: that of the trait itself, with its types, because
-    /// that is what its name means.
-    fn of_trait(&mut self, (sym, env): (SymId, Vec<Tv>)) -> (SymId, Vec<Tv>) {
-        let (sigs, std) = (self.tt.sigs, crate::is_std(sym));
-        let name = sigs.name(sym);
-        let Some(i) = name.rfind("::").filter(|_| name.starts_with('<')) else { return (sym, env) };
-        let Some((by, sig)) = sigs.look(&name[..i], std).and_then(|f| Some((f.0, self.tt.impl_sig(f.0)?))) else { return (sym, env) };
-        let own = env[sig.around.gen_.types.len().min(env.len())..].to_vec();
-        let is = self.tt.inside(by, env.clone(), |tt| { let this = tt.resolve_unsized(&sig.around.this).unwrap_or(ERR); tt.trait_ref(this, &sig.of) });
-        let Ok((is, _)) = is else { return (sym, env) };
-        let Some((f, _)) = sigs.look(&format!("{}{}", sigs.name(is.of), &name[i..]), crate::is_std(is.of)) else { return (sym, env) };
-        (f, is.args.into_iter().chain(own).collect())
     }
     /// The same as far as the bound says it, or what is written.
     fn asked(&mut self, k: usize) -> Vec<u32> {
@@ -325,6 +305,11 @@ impl Flow<'_, '_, '_> {
             self.annotate(&of.args[0], params, n, &mut all);
             let given = of.assoc.first().map(|a| a.1.clone()).unwrap_or_default();
             if all.len() == self.slots(params) { self.annotate(&given, ret, n, &mut all) }
+        } else if i.named {
+            // It is what the function declares, if anybody can say that.
+            let made = self.calls.get(&i.body).map(|k| &self.c.calls[*k]).map(|c| (c.sym, c.env.clone()));
+            let bits = self.tt.own_lives(self.p, i, made).unwrap_or(0);
+            return (0..self.slots(params) + self.slots(ret)).map(|k| if k < 16 { (bits >> (4 * k)) as u32 & 15 } else { 0 }).collect();
         } else {
             let (count, at) = (i.count, i.params as usize);
             let types = self.tt.parts(self.tt.vars.settle(params), T::Tuple).to_vec();

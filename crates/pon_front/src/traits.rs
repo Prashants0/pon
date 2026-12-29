@@ -191,23 +191,25 @@ impl<'s> Types<'s> {
     }
 
     /// The same type without variables, if everything in it is known.
-    pub fn frozen(&mut self, t: Tv) -> Option<Tv> {
+    pub fn frozen(&mut self, t: Tv) -> Option<Tv> { self.rebuilt(t, false) }
+    /// The same, but with `open` it may still have variables in it, which stay.
+    pub fn rebuilt(&mut self, t: Tv, open: bool) -> Option<Tv> {
         let t = self.find(t);
-        if is_var(t) { return None }
+        if is_var(t) { return open.then_some(t) }
         if let Some(s) = self.as_struct(t) {
             if s.args.is_empty() { return Some(t) }
             let (sym, old, markers) = (s.sym, s.args.clone(), s.markers);
-            let args = old.iter().map(|a| self.frozen(*a)).collect::<Option<Vec<Tv>>>()?;
+            let args = old.iter().map(|a| self.rebuilt(*a, open)).collect::<Option<Vec<Tv>>>()?;
             return if args == old { Some(t) } else if markers != 0 { Some(self.object_of(sym, args, markers)) } else { self.with(sym, args).ok() };
         }
         let Some(d) = self.get(t).filter(|_| t < STR) else { return Some(t) };
         if d.kind.is_compound() {
             let old = self.parts_of(d).to_vec();
-            let parts = old.iter().map(|p| self.frozen(*p)).collect::<Option<Vec<Tv>>>()?;
+            let parts = old.iter().map(|p| self.rebuilt(*p, open)).collect::<Option<Vec<Tv>>>()?;
             return Some(if parts == old { t } else { self.compound(d.kind, &parts) });
         }
-        let elem = self.frozen(d.elem)?;
-        if d.kind == Kind::Array && is_open(d.len) && is_var(d.len as Tv) { return None }
+        let elem = self.rebuilt(d.elem, open)?;
+        if !open && d.kind == Kind::Array && is_open(d.len) && is_var(d.len as Tv) { return None }
         Some(if elem == d.elem { t } else { self.def(d.kind, elem, d.len) })
     }
 
@@ -549,7 +551,7 @@ impl<'s> Types<'s> {
         if let Some(k) = known && (is.args.len() == 1 || self.same(this, is.args[1])) {
             if self.is_open(this) { return Answer::Wait }
             if k == Known::Default && this < STRUCT { return Answer::Yes(Reason::Built) }
-            let derived = self.as_struct(this).map_or(!self.is_ref(this) || !self.sigs.has_ref_impl(k, self.tests) || !self.written(&self.vars, this, k), |s| self.derives(s, k));
+            let derived = self.as_struct(this).map_or(!self.is_ref(this) || !self.sigs.has_ref_impl(k, self.tests) || !self.written(&self.vars, this, k), |s| self.derives(s, k) || matches!(k, Known::Copy | Known::Clone) && self.is_pointer(this));
             if derived { return if if k == Known::Default { self.is_default(&self.vars, this) } else { self.has(&self.vars, this, k) } { Answer::Yes(Reason::Built) } else { Answer::No } }
         }
         if let Some(Known::PartialEq | Known::PartialOrd) = known && self.as_struct(this).is_none() && self.compares(this, is.args[1]) {
@@ -747,6 +749,9 @@ impl<'s> Types<'s> {
         // Those that are not deep cannot have many.
         (levels <= MAX_DEPTH && (levels < 8 || env.iter().all(|t| self.slots(&self.vars, *t) <= MAX_SLOTS))).then_some(made)
     }
+    /// Do so many types stand in each other in those that this is asked for, that this can be why there is no such function?
+    #[cold]
+    pub fn is_deep(&self, of: SymId, env: &[Tv]) -> bool { self.sigs.make_deep(Made::Copy { of, args: env.iter().map(|t| self.write(*t)).collect() }).1 >= MAX_DEPTH }
     /// If this is a function of a trait, what it is called for, and its name.
     pub fn trait_of(&self, of: SymId, env: &[Tv]) -> Option<(Trait, &'s str)> {
         let name = self.sigs.name(of);

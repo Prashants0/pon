@@ -69,7 +69,11 @@ impl Checked {
         }
         for c in std::mem::take(&mut self.calls) {
             let n = p.nodes[c.node as usize];
-            let Some(sym) = tt.chosen(c.sym, &c.env) else { if !tt.blocked { p.diags.push(crate::diag("unknown-type", n.start, n.end, "the types here are too large, or not known".into())) } continue };
+            let Some(sym) = tt.chosen(c.sym, &c.env) else {
+                let (code, why) = if tt.too_deep || tt.is_deep(c.sym, &c.env) { (tt.deep_code(), tt.why_deep()) } else { ("unknown-type", "the types here are too large, or not known") };
+                if !tt.blocked { p.diags.push(crate::diag(code, n.start, n.end, why.into())) }
+                continue;
+            };
             p.nodes[c.node as usize].a = sym.0;
             self.callees.add(sym);
         }
@@ -157,9 +161,18 @@ impl<'p, 's> Checker<'_, 'p, 's> {
     /// is a `&str`.
     #[cold]
     pub(super) fn sizes(&mut self) {
-        for t in 0..self.c.tys.len() { self.c.tys[t] = self.tt.frozen(self.c.tys[t]).unwrap_or(self.c.tys[t]) }
-        for d in 0..self.c.decls.len() { self.c.decls[d].ty = self.tt.frozen(self.c.decls[d].ty).unwrap_or(self.c.decls[d].ty) }
-        for d in 0..self.c.pats.len() { self.c.pats[d].ty = self.tt.frozen(self.c.pats[d].ty).unwrap_or(self.c.pats[d].ty) }
+        // What stands behind a `&` is only known now, and `&str` is a type of its own.
+        let now = |c: &mut Self, t: Tv| c.tt.rebuilt(t, true).unwrap_or(t);
+        for t in 0..self.c.tys.len() { self.c.tys[t] = now(self, self.c.tys[t]) }
+        for d in 0..self.c.decls.len() { self.c.decls[d].ty = now(self, self.c.decls[d].ty) }
+        for d in 0..self.c.pats.len() { self.c.pats[d].ty = now(self, self.c.pats[d].ty) }
+        // Those of other functions have variables of their own.
+        for k in 0..self.c.inner.len() {
+            let Some(i) = self.tt.as_struct(self.c.inner[k].ty).and_then(|s| s.closure).map(|i| i as usize) else { continue };
+            let (params, ret) = (self.tt.closures[i].params, self.tt.closures[i].ret);
+            let (params, ret) = (now(self, params), now(self, ret));
+            (self.tt.closures[i].params, self.tt.closures[i].ret) = (params, ret);
+        }
         if self.plan.is_some() || !self.p.diags.is_empty() { return }
         for i in 0..self.c.calls.len() {
             let c = &self.c.calls[i];

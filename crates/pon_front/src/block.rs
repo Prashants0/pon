@@ -111,7 +111,7 @@ impl<'s> Block<'_, 's> {
     fn say(&mut self, code: &'static str, m: String) { self.wrong.push((code, m)) }
 
     fn is_alias(&mut self, sym: SymId, a: &AliasSig) -> Result<(), Trouble> {
-        if a.ty == Type::Str || matches!(a.ty, Type::Slice(_) | Type::Dyn(_)) { self.tt.resolve_unsized(&a.ty)?; } else { self.tt.resolve(&a.ty, "", At::Field)?; }
+        self.tt.resolve_unsized(&a.ty)?;
         // Whoever uses the name is one level further away.
         let env = self.tt.frame.env.clone();
         self.tt.with(sym, env)?;

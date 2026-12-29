@@ -112,6 +112,13 @@ pub struct Around {
     pub of: Option<TraitRef>,
 }
 impl Generics {
+    /// Is this one of its lifetimes the same one for every call through a value? That is so if it belongs to the `impl`, or
+    /// if a bound is about it.
+    pub fn is_early(&self, i: usize) -> bool {
+        let l = FIRST + i as Lt;
+        i < self.around.as_ref().map_or(0, |a| a.gen_.lives.len()) || self.outlives.iter().any(|o| o.0 == l || o.1 == l) || self.lasting.iter().any(|t| t.1 == l)
+            || self.bounds.iter().any(|b| std::iter::once(&b.ty).chain(b.of.parts()).any(|t| t.lifetimes().contains(&l)))
+    }
     pub fn is_empty(&self) -> bool {
         let Generics { lives, types, numbers, bounds, loose, outlives, lasting, opaque, around } = self;
         lives.is_empty() && types.is_empty() && numbers.is_empty() && bounds.is_empty() && loose.is_empty() && outlives.is_empty() && lasting.is_empty() && opaque.is_empty() && around.is_none()

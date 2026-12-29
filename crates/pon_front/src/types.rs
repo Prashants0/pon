@@ -5,7 +5,8 @@
 //! Every function starts from nothing here and looks only at declarations, so
 //! the recorded list is complete, and what one function learns cannot differ
 //! from what another does.
-use crate::written::{Bound, Generics, ANON, FIRST, LINK, Lt, Of, each_life};
+use crate::written::{Bound, Generics, ANON, FIRST, LINK, Lt, Of, STATIC, each_life};
+use crate::parse::{K, Parser};
 use crate::check::{Hold, Plan};
 use crate::instance::{self, Calls, Made, is_box};
 use crate::consts::Tree;
@@ -1337,7 +1338,7 @@ impl<'s> Types<'s> {
         self.used(sym);
         self.chain += 1;
         if self.deep(self.chain) { self.chain -= 1; return Err(Trouble::Cycle(sym)) }
-        let t = self.inside(sym, args, |tt| if matches!(a.ty, Type::Dyn(_)) { tt.resolve_unsized(&a.ty) } else { tt.resolve(&a.ty, "", At::Fn) });
+        let t = self.inside(sym, args, |tt| tt.resolve_unsized(&a.ty));
         self.chain -= 1;
         if self.complete() { t } else { t.and(Err(Trouble::Blocked)) }
     }
@@ -1538,6 +1539,10 @@ impl<'s> Types<'s> {
         let types: Vec<Vec<Lt>> = self.frame.env.iter().map(|t| vec![crate::written::STATIC; self.slots(&self.vars, *t)]).collect();
         let mut clear = of.args.iter().fold(true, |c, p| self.lives_in(p, &types, &mut all) && c);
         clear &= of.assoc.iter().fold(true, |c, a| self.lives_in(&a.1, &types, &mut all) && c);
+        Self::bound_lives(&all, clear)
+    }
+    /// The same for the lifetime of each slot. `clear`: all of them could be told.
+    fn bound_lives(all: &[Lt], clear: bool) -> Result<u64, Trouble> {
         let mut met: Vec<Lt> = vec![];
         let mut bits = 0;
         for (i, l) in all.iter().enumerate().filter(|l| *l.1 >= crate::written::BOUND) {
@@ -1546,6 +1551,100 @@ impl<'s> Types<'s> {
             bits |= (n as u64 + 1) << (4 * i);
         }
         Ok(bits)
+    }
+    /// The same for a function or closure whose type nothing says, of which it is a value: what its declaration binds.
+    /// `made`: what the body of a function's name calls, if that depends on types.
+    pub fn own_lives(&mut self, p: &Parser, i: &crate::check::Inner, made: Option<(SymId, Vec<Tv>)>) -> Result<u64, Trouble> {
+        if self.in_copy { return Ok(0) }
+        let count = |tt: &Self, t: Tv| tt.slots(&tt.vars, t);
+        let Some((params, ret)) = self.called_as(i.ty) else { return Ok(0) };
+        let params = self.parts(self.vars.settle(params), Kind::Tuple).to_vec();
+        let mut next = Lt::MAX;
+        let mut fresh = || { next -= 1; next + 1 };
+        let n = p.nodes[i.body as usize];
+        if !i.named || n.kind == K::Method && n.op < crate::builtin::BY_VALUE {
+            let types: Vec<Vec<Lt>> = self.frame.env.iter().map(|t| vec![STATIC; count(self, *t)]).collect();
+            let (mut all, mut clear) = (vec![], true);
+            for (q, t) in params.iter().enumerate() {
+                let (at, from, here) = (i.params as usize + q * crate::parse::CLOSED_PARAM, all.len(), count(self, *t));
+                if i.named {
+                    // What a built-in method borrows can be any reference to its type.
+                    let m = &crate::builtin::METHODS[n.op as usize];
+                    use crate::builtin::{Arg, Takes};
+                    let by_ref = if q == 0 { m.takes != Takes::Value } else { m.args.get(q - 1).is_some_and(|a| matches!(a, Arg::ElemRef | Arg::Text | Arg::Slice | Arg::Vec)) };
+                    if by_ref && here > 0 { all.push(fresh()) }
+                } else if p.extra[at + 3] == crate::parse::BIG_TY as u32 {
+                    let mut t = p.types[p.extra[at + 4] as usize].0.clone();
+                    each_life(&mut t, &|name| self.lives_of(name), &mut |l| *l = if *l == ANON { fresh() } else { STATIC });
+                    clear &= self.lives_in(&t, &types, &mut all) && all.len() == from + here;
+                }
+                all.resize(from + here, STATIC);
+            }
+            if i.named {
+                // It gives a value, or a part of what is borrowed.
+                use crate::builtin::{Gives as G, Takes};
+                let m = &crate::builtin::METHODS[n.op as usize];
+                let part = matches!(m.gives, G::Text | G::Slice | G::Bytes | G::ElemMut | G::SomePart | G::SomePartMut | G::SomeText);
+                if part && m.takes != Takes::Value && !all.is_empty() { let from = all.len(); all.push(all[0]); all.resize(from + count(self, ret), STATIC) } else { clear &= count(self, ret) == 0 }
+            }
+            return Self::bound_lives(&all, clear);
+        }
+        // Those of a variant or a tuple struct are of its type.
+        if n.kind != K::Call { return Ok(0) }
+        let (sym, env) = self.of_trait(made.unwrap_or((SymId(n.a), vec![])));
+        let Some(f) = self.sigs.function(sym) else { return Ok(0) };
+        // What an associated type is does not depend on the call.
+        let mut whole = f.params.clone();
+        whole.push(f.ret.clone());
+        let env = self.inside(sym, env, |tt| { for t in &mut whole { tt.without_assoc(t) } std::mem::take(&mut tt.frame.env) });
+        let gives = whole.pop().unwrap_or_default();
+        let mut written = vec![];
+        for p in &f.params { self.lifetimes(p, &mut written) }
+        let late = |l: Lt| if !(FIRST..crate::written::BOUND).contains(&l) { l } else if f.generics.as_ref().is_some_and(|g| g.is_early((l - FIRST) as usize)) || !written.contains(&l) { STATIC } else { crate::written::BOUND + (l - FIRST) };
+        let this = f.generics.as_ref().and_then(|g| g.around.as_ref()).map(|a| &a.this);
+        let (mut all, mut first) = (whole, vec![STATIC; f.params.len()]);
+        for (p, first) in all.iter_mut().zip(&mut first) {
+            let mut name = |l: &mut Lt| if *l == ANON { *l = fresh(); if *first == STATIC { *first = *l } } else { *l = late(*l) };
+            // Nobody sees those that are left out in `Self`.
+            let own = if let Type::Ref(l, t) | Type::RefMut(l, t) = &mut *p && Some(&**t) == this { name(l); Some(&mut **t) } else if Some(&*p) == this { Some(&mut *p) } else { None };
+            match own {
+                Some(t) => each_life(t, &|name| self.lives_of(name), &mut |l| *l = if *l == ANON { STATIC } else { late(*l) }),
+                None => each_life(p, &|name| self.lives_of(name), &mut name),
+            }
+        }
+        let link = match self.elided(f) { Ok((i, ANON)) => first[i], Ok((_, l)) => late(l), Err(_) => STATIC };
+        let mut gives = gives;
+        each_life(&mut gives, &|name| self.lives_of(name), &mut |l| *l = if *l == ANON { link } else { late(*l) });
+        let of = crate::TraitRef { name: "Fn".into(), lives: vec![], args: vec![Type::Tuple(all.into())], assoc: vec![("Output".into(), gives)] };
+        self.inside(sym, env, |tt| tt.new_lives(&of))
+    }
+    /// Associated types without a lifetime become further parameters.
+    fn without_assoc(&mut self, t: &mut Type) {
+        match t {
+            Type::Ref(_, t) | Type::RefMut(_, t) | Type::Slice(t) | Type::Vec(t) | Type::Option(t) => self.without_assoc(t),
+            Type::Array(a) => self.without_assoc(&mut a.0),
+            Type::Tuple(parts) => for p in parts { self.without_assoc(p) },
+            Type::Result(both) => { self.without_assoc(&mut both.0); self.without_assoc(&mut both.1) }
+            Type::Of(of) => for p in &mut of.args { self.without_assoc(p) },
+            Type::Assoc(_) if t.lifetimes().is_empty() && self.frame.env.len() < 255 => if let Ok(is) = self.resolve_unsized(t) {
+                self.frame.env.push(is);
+                *t = Type::Param(self.frame.env.len() as u8 - 1);
+            },
+            _ => {}
+        }
+    }
+    /// If a function stands in the `impl` of a trait: that of the trait itself, with its types, because
+    /// that is what its name means.
+    pub fn of_trait(&mut self, (sym, env): (SymId, Vec<Tv>)) -> (SymId, Vec<Tv>) {
+        let (sigs, std) = (self.sigs, is_std(sym));
+        let name = sigs.name(sym);
+        let Some(i) = name.rfind("::").filter(|_| name.starts_with('<')) else { return (sym, env) };
+        let Some((by, sig)) = sigs.look(&name[..i], std).and_then(|f| Some((f.0, self.impl_sig(f.0)?))) else { return (sym, env) };
+        let own = env[sig.around.gen_.types.len().min(env.len())..].to_vec();
+        let is = self.inside(by, env.clone(), |tt| { let this = tt.resolve_unsized(&sig.around.this).unwrap_or(ERR); tt.trait_ref(this, &sig.of) });
+        let Ok((is, _)) = is else { return (sym, env) };
+        let Some((f, _)) = sigs.look(&format!("{}{}", sigs.name(is.of), &name[i..]), is_std(is.of)) else { return (sym, env) };
+        (f, is.args.into_iter().chain(own).collect())
     }
     /// The lifetimes in a written type for each of its slots, if `types` has those of its parameters. False
     /// if it has some that cannot be told.
