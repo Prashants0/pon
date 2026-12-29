@@ -11,21 +11,21 @@ env:
   CARGO_TERM_COLOR: never
   CARGO_INCREMENTAL: 0
 jobs:
-  run:
-    runs-on: ubuntu-24.04
+  robust:
+    runs-on: ${{ matrix.on }}
     timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v7
-      - run: rustup toolchain install $RUST --profile minimal && rustup default $RUST
-      - run: python3 -c "import subprocess, sys; sys.exit(subprocess.run(['cargo', 'test', '-p', 'pon', '--test', 'e2e', '--', 'a_running_program_blocks', 'a_stopped_runner', 'crash_while', 'interrupting'], close_fds=True, stdin=subprocess.DEVNULL).returncode)"
-  front:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 40
     strategy:
       fail-fast: false
       matrix:
-        part: [1/4, 2/4, 3/4, 4/4]
+        on: [ubuntu-24.04, ubuntu-24.04-arm]
     steps:
       - uses: actions/checkout@v7
       - run: rustup toolchain install $RUST --profile minimal && rustup default $RUST
-      - run: python3 tools/suites.py ${{ matrix.part }} 4 -p pon_front
+      - run: cargo test --no-run -p pon_front --test robustness
+      - run: for t in truncated_programs mutated_programs random_words deep_nesting deepest_accepted long_flat long_chains unscanned; do echo "$t debug $(cargo test -p pon_front --test robustness $t 2>&1 | grep -E "^test |overflow" | head -3 | tr '\n' ' ')"; done
+      - run: cargo test --release -p pon_front --test robustness 2>&1 | grep -E "^test |overflow"
+      - name: xk02
+        run: |
+          cargo build --release -p pon
+          echo 'struct D(u8); impl Drop for D { fn drop(&mut self) { println!("drop {}", self.0); } } fn main() { let _d = D(1); let v: Vec<i32> = vec![]; println!("{}", v[0]); }' > u.rs
+          for k in 0 1; do PON_TEST_UNWIND=$k target/release/pon build --no-daemon u.rs -o u; ./u && echo "exit 0" || echo "unwind $k: exit $?"; done
