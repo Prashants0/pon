@@ -33,7 +33,7 @@ pub fn print(f: &Func) -> String {
                 Op::DivUnchecked { a, b } => format!("DivUnchecked {}, {}", val(a), val(b)),
                 Op::RemUnchecked { a, b } => format!("RemUnchecked {}, {}", val(a), val(b)),
                 Op::CallAt { args } => format!("CallAt({})", list(f.args(args))),
-                Op::Call { callee, args } => format!("Call f{}({})", callee.0, list(f.args(args))),
+                Op::Call { callee, args, .. } => format!("Call f{}({})", callee.0, list(f.args(args))),
                 Op::Load { addr, off } => format!("Load {} + {off}", val(addr)),
                 Op::Store { addr, off, a } => format!("Store {:?} {} + {off}, {}", f.ty(a), val(addr), val(a)),
                 Op::Copy { to, from, size, .. } => format!("Copy {}, {}, {size}", val(to), val(from)),

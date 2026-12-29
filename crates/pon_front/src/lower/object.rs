@@ -26,7 +26,7 @@ pub fn through_table(sym: SymId, k: u32, mut tt: Types) -> Option<Lowered> {
         list.push(data);
         l.pass_on(&mut list, &params[1..], whole >> 1);
         list.push(l.emit(Inst::Load { ty: Ty::Usize, addr: table, off: 8 * (k as i32 + 1) }));
-        let v = l.emit(Inst::CallAt { args: list, ret: l.ret });
+        let v = l.emit(Inst::CallAt { args: list.into(), ret: l.ret });
         l.give_back(v);
         let count = l.params;
         l.finished(sym, count, vec![])
@@ -91,7 +91,7 @@ impl Lower<'_, '_, '_> {
             list.extend(data);
             l.pass_on(&mut list, params, whole >> 1);
             list.push(at);
-            Some(l.emit(Inst::CallAt { args: list, ret: l.ret }))
+            Some(l.emit(Inst::CallAt { args: list.into(), ret: l.ret }))
         };
         // An object, by address and table.
         let object = |l: &mut Self| {
@@ -205,7 +205,7 @@ impl Lower<'_, '_, '_> {
         self.end(Term::Branch { cond, then: some, els: none });
         self.place_label(some);
         let args = vec![self.word(p, 0), self.emit(Inst::Get(f))];
-        self.emit(Inst::CallAt { args, ret: Ty::Unit });
+        self.emit(Inst::CallAt { args: args.into(), ret: Ty::Unit });
         self.jump(none);
         self.place_label(none);
     }

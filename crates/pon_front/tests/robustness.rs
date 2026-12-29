@@ -221,6 +221,25 @@ fn long_chains_of_declarations_and_huge_types() {
     }).unwrap().join().unwrap();
 }
 
+/// Types, impls, closures and iterators may stand 128 in each other, as in Rust, and there is room for that on the stack that
+/// the compiler gives its threads. What is deeper ends with a message.
+#[test]
+fn types_as_deep_as_in_rust() {
+    let each = |n: usize, f: &dyn Fn(usize) -> String| (1..=n).map(f).collect::<String>();
+    let made = move |n: usize| [
+        format!("fn main() {{ let v = vec![1].into_iter(){}.collect::<Vec<i32>>(); }}", ".map(|x| x + 1)".repeat(n)),
+        format!("fn main() {{ let v = vec![1].into_iter(){}.collect::<Vec<i32>>(); }}", ".filter(|x| *x != 2)".repeat(n / 2)),
+        format!("struct S0(i32);\n{}fn main() {{ let x: Vec<S{n}> = vec![]; }}", each(n, &|i| format!("struct S{i}(S{});\n", i - 1))),
+        format!("type T0 = i32;\n{}fn main() {{ let x: T{n} = None; }}", each(n, &|i| format!("type T{i} = Option<T{}>;\n", i - 1))),
+        format!("fn main() {{ let f0 = || 1;\n{} let x = f{n}(); }}", each(n, &|i| format!("let f{i} = move || f{}() + 1;\n", i - 1))),
+        format!("struct G<T>(T); trait V {{ fn v(&self) -> i32; }} impl V for i32 {{ fn v(&self) -> i32 {{ *self }} }} impl<T: V> V for G<T> {{ fn v(&self) -> i32 {{ self.0.v() + 1 }} }}\nfn main() {{ let x0 = 1;\n{} x{n}.v(); }}", each(n, &|i| format!("let x{i} = G(x{});\n", i - 1))),
+    ];
+    std::thread::Builder::new().stack_size(8 << 20).spawn(move || {
+        for src in made(120) { if let Err(d) = compile(&src) { panic!("{:.90}: {:?}", src, d[0]) } }
+        for src in made(400) { survive(&src) }
+    }).unwrap().join().unwrap();
+}
+
 #[test]
 fn unscanned_leading_lines() {
     survive_unscanned("#[inline]\n\nfn f() { let x = 1; let y = &x; }");

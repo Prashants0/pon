@@ -256,6 +256,7 @@ struct Gen {
     code: Vec<u32>,
     head: Vec<u32>,
     relocs: Vec<Reloc>,
+    callers: Vec<Caller>,
     strs: Vec<Vec<u8>>,
     fixes: Vec<Fix>,
     stubs: Vec<Stub>,
@@ -1163,6 +1164,7 @@ impl Gen {
     fn emit(&mut self, f: &IrFn) {
         self.code.clear();
         self.relocs.clear();
+        self.callers.clear();
         self.strs.clear();
         self.fixes.clear();
         self.stubs.clear();
@@ -1457,7 +1459,15 @@ impl Gen {
                 Inst::Not { ty, a } => self.not(f, i, ty, a),
                 Inst::Neg { ty, a, trap, pos } => self.neg(f, i, ty, a, trap, pos),
                 Inst::Cast { from, to, a } => self.cast(f, i, from, to, a),
-                Inst::Call { callee, ref args, ret } => self.call(i, Target::Func(callee), args, ret),
+                Inst::Call { callee, ref args, ret, caller } => {
+                    self.save_flags();
+                    self.arguments(0, args);
+                    self.branch_link(Target::Func(callee));
+                    if caller != Pos::default() && caller != Pos::LIBRARY {
+                        self.callers.push(Caller { at: self.here() * 4, func: f.sym, pos: caller });
+                    }
+                    self.returned(i, ret);
+                }
                 Inst::CallAt { ref args, ret } => {
                     self.save_flags();
                     self.arguments(0, args);
@@ -1476,7 +1486,10 @@ impl Gen {
                     crate::atomic::emit(&mut self.code, self.lse, op, ty, order(op.inputs()), order(op.inputs() + 1));
                     self.returned(i, op.ret(ty));
                 }
-                Inst::CallC { f: c, ref args } => self.call(i, Target::Import(Import::C(c)), args, c.sig().1),
+                Inst::CallC { f: c, ref args } => {
+                    let target = if c == CFn::Abort { Target::Runtime(Runtime::Abort) } else { Target::Import(Import::C(c)) };
+                    self.call(i, target, args, c.sig().1);
+                }
                 Inst::Float { op, ty, a } => self.float_op(f, i, op, ty, a),
                 Inst::Fma { ty, a, b, c } => self.fma_op(f, i, ty, a, b, c),
                 Inst::Bit { op, ty, a } => self.bit_op(f, i, op, ty, a),
@@ -1499,8 +1512,7 @@ impl Gen {
                 Inst::PanicBytes { addr, len, pos } => {
                     self.save_flags();
                     self.arguments(4, &[addr, len]);
-                    mov_imm(&mut self.code, 1, pos.line as u64);
-                    mov_imm(&mut self.code, 2, pos.col as u64);
+                    self.position(pos);
                     self.load_target(3, Target::FnLine);
                     self.branch_link(Target::Runtime(Runtime::PanicBytes));
                 }
@@ -2986,9 +2998,23 @@ impl Gen {
 
     /// Loads the location and joins the shared tail; the other registers of
     /// the panic routine are already set.
+    fn position(&mut self, pos: Pos) {
+        if pos == Pos::CALLER {
+            if cleanup() || !self.calls.is_empty() {
+                self.push(ldr_x(12, FP, 1));
+                self.push(ldr_x(8, FP, 0));
+            } else {
+                self.push(mov(12, LR));
+                self.push(mov(8, FP));
+            }
+            self.branch_link(Target::Runtime(Runtime::FindCaller));
+        } else {
+            mov_imm(&mut self.code, 1, pos.line as u64);
+            mov_imm(&mut self.code, 2, pos.col as u64);
+        }
+    }
     fn panic_at(&mut self, pos: Pos) {
-        mov_imm(&mut self.code, 1, pos.line as u64);
-        mov_imm(&mut self.code, 2, pos.col as u64);
+        self.position(pos);
         self.panics.push(self.here());
         self.push(B);
     }
@@ -3149,7 +3175,7 @@ impl Gen {
         let shift = head.len() as u32;
         self.head = head;
         Some(CompiledFn {
-            unwind,
+            callers: self.callers.iter().map(|c| Caller { at: c.at + 4 * shift, ..*c }).collect(), unwind,
             code: Code::Arm64(code),
             relocs: self.relocs.iter().map(|r| Reloc { at: r.at + shift, ..*r }).collect(),
             strs: std::mem::take(&mut self.strs),

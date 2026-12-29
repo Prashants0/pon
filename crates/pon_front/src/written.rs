@@ -132,6 +132,8 @@ impl Len {
     }
 }
 
+/// The larger ones of what `Type::levels` gives.
+pub fn deeper(a: [u32; 2], b: [u32; 2]) -> [u32; 2] { [a[0].max(b[0]), a[1].max(b[1])] }
 impl Type {
     /// Go through the type and all that it is made of, but not into bounds.
     pub fn walk(&self, f: &mut impl FnMut(&Type)) { self.walk_if(&mut |t| { f(t); true }) }
@@ -225,11 +227,12 @@ impl Type {
     }
     /// Of how many types is it made?
     pub fn nodes(&self) -> usize { let mut n = 0; self.walk(&mut |_| n += 1); n }
-    /// Do more than `left` types stand in each other in it?
-    pub fn is_deeper(&self, left: usize) -> bool {
-        let mut any = false;
-        self.walk_if(&mut |t| std::ptr::eq(t, self) || { any |= left == 0 || t.is_deeper(left - 1); false });
-        any
+    /// How many types stand in each other in it, and how many closures? `made` says the latter of a closure.
+    pub fn levels(&self, made: &impl Fn(pon_ir::SymId) -> u32) -> [u32; 2] {
+        if let Type::Closure(i) = self { return [made(pon_ir::SymId(*i)); 2] }
+        let mut most = [0; 2];
+        self.walk_if(&mut |t| std::ptr::eq(t, self) || { most = deeper(most, t.levels(made)); false });
+        [most[0] + 1, most[1]]
     }
     /// How many parts of it are left open?
     pub fn open(&self) -> usize { let mut n = 0; self.walk(&mut |t| n += (*t == Type::Open || matches!(t, Type::Array(a) if a.1 == Len::Open)) as usize); n }
@@ -367,8 +370,7 @@ fn absolute(s: &str, (mods, home): (&Modules, u16)) -> String {
 #[derive(Clone, Copy, PartialEq, Default)]
 pub enum Link { #[default] No, Near, Apart }
 
-/// Deepest nesting of a written type.
-const MAX_NEST: u32 = 24;
+use crate::MAX_LEVELS as MAX_NEST;
 
 fn shown(s: &[u8]) -> std::borrow::Cow<'_, str> { String::from_utf8_lossy(s) }
 
@@ -609,7 +611,13 @@ fn associated(lx: &mut Lexer, diags: &mut Vec<Diag>, t: Type, of: Option<TraitRe
     let name = shown(text(lx)).into();
     lx.next();
     let t = Type::Assoc(Box::new((t, of, name)));
-    if lx.tok == T::PathSep { return associated(lx, diags, t, None) }
+    if lx.tok == T::PathSep {
+        // Rust looks for a name only in the trait around, or in what the bounds of a parameter say.
+        lx.next();
+        let name = if lx.tok == T::Ident { shown(text(lx)) } else { "Name".into() };
+        diags.push(diag("ambiguous-type", lx.start, lx.end, format!("Rust wants to know here which trait has the type `{name}`; write it, as in `<Type as Trait>::{name}`")));
+        return None;
+    }
     Some(t)
 }
 
@@ -761,8 +769,11 @@ impl Generics {
     pub fn number(&self, name: &[u8]) -> Option<u8> { self.numbers.iter().map(|n| n.0).find(|i| self.types[*i as usize].as_bytes() == name) }
     /// The type of a parameter that is a number.
     pub fn type_of(&self, i: usize) -> Option<Prim> { self.numbers.iter().find(|n| n.0 as usize == i).map(|n| n.1) }
-    /// Does a bound say something of certain lifetimes?
-    pub fn binds(&self) -> bool { self.bounds.iter().any(|b| !b.of.lives.is_empty() || !b.ty.lifetimes().is_empty() || !b.of.is_call() && b.of.parts().any(|t| !t.lifetimes().is_empty())) }
+    /// Is nothing said of certain lifetimes, or of how long something lasts?
+    pub fn is_quiet(&self) -> bool {
+        self.outlives.is_empty() && self.lasting.is_empty()
+            && !self.bounds.iter().any(|b| !b.of.lives.is_empty() || !b.ty.lifetimes().is_empty() || !b.of.is_call() && b.of.parts().any(|t| !t.lifetimes().is_empty()))
+    }
     pub fn is_loose(&self, i: usize) -> bool { self.loose.contains(&Type::Param(i as u8)) }
     pub fn is_number(&self, i: usize) -> bool { self.numbers.iter().any(|n| n.0 as usize == i) }
 }

@@ -126,7 +126,7 @@ impl Lower<'_, '_, '_> {
                     let b = get(self, 1);
                     let z = self.constant(ty, 0);
                     let ok = self.emit(Inst::Cmp { op: CmpOp::Ne, ty, a: b, b: z });
-                    self.check_text(ok, "attempt to calculate the remainder with a divisor of zero", pos);
+                    self.check_text(ok, "attempt to calculate the remainder with a divisor of zero", Pos::LIBRARY);
                     self.guard_checked(|l| {
                         let (a, b) = (get(l, 0), get(l, 1));
                         let r = l.plain(BinOp::Rem, ty, a, b);
@@ -136,14 +136,14 @@ impl Lower<'_, '_, '_> {
                         let sum = l.plain(BinOp::Add, ty, a, step);
                         let fits = l.emit(Inst::Cmp { op: CmpOp::Ge, ty, a: sum, b: a });
                         l.plain(BinOp::Or, Ty::Bool, r0, fits)
-                    }, "attempt to add with overflow", pos);
+                    }, "attempt to add with overflow", Pos::LIBRARY);
                 }
                 "next_power_of_two" => {
                     self.guard_checked(|l| {
                         let a = get(l, 0);
                         let top = l.constant(ty, 1u64 << (ty.bits() - 1));
                         l.emit(Inst::Cmp { op: CmpOp::Le, ty, a, b: top })
-                    }, "attempt to add with overflow", pos);
+                    }, "attempt to add with overflow", Pos::LIBRARY);
                 }
                 "isqrt" => {
                     let a = get(self, 0);
@@ -203,24 +203,24 @@ impl Lower<'_, '_, '_> {
                     let b = get128(self, 1);
                     let z = self.const128(0);
                     let ok = self.cmp128(CmpOp::Ne, false, b, z);
-                    self.check_text(ok, "attempt to calculate the remainder with a divisor of zero", pos);
+                    self.check_text(ok, "attempt to calculate the remainder with a divisor of zero", Pos::LIBRARY);
                     self.guard_checked(|l| {
                         let (a, b) = (get128(l, 0), get128(l, 1));
-                        let r = l.divrem128(false, false, a, b, pos);
+                        let r = l.divrem128(false, false, a, b, Pos::LIBRARY);
                         let (a, b) = (get128(l, 0), get128(l, 1));
                         let z = l.const128(0);
                         let r0 = l.cmp128(CmpOp::Eq, false, r, z);
                         let step = l.sub128_wrap(b, r);
                         let (_, fits) = l.exact128(BinOp::Add, false, a, step);
                         l.plain(BinOp::Or, Ty::Bool, r0, fits)
-                    }, "attempt to add with overflow", pos);
+                    }, "attempt to add with overflow", Pos::LIBRARY);
                 }
                 "next_power_of_two" => {
                     self.guard_checked(|l| {
                         let a = get128(l, 0);
                         let top = l.const128(1u128 << 127);
                         l.cmp128(CmpOp::Le, false, a, top)
-                    }, "attempt to add with overflow", pos);
+                    }, "attempt to add with overflow", Pos::LIBRARY);
                 }
                 "isqrt" => {
                     let a = get128(self, 0);
@@ -836,7 +836,7 @@ impl Lower<'_, '_, '_> {
                         let e = l.take(exp);
                         let s = l.constant(Ty::Bool, signed as u64);
                         l.run(f::u128_pow_fits, vec![al, ah, e, s], Ty::Bool)
-                    }, "attempt to exponentiate with overflow", pos);
+                    }, "attempt to exponentiate with overflow", Pos::LIBRARY);
                 }
                 let out = self.new_slot(t);
                 let (al, ah) = self.load128(ap);
@@ -900,7 +900,7 @@ impl Lower<'_, '_, '_> {
                     let e2 = l.emit(Inst::Cmp { op: CmpOp::Eq, ty: Ty::U64, a: hi, b: min_hi });
                     let is_min = l.plain(BinOp::And, Ty::Bool, e1, e2);
                     l.emit(Inst::Not { ty: Ty::Bool, a: is_min })
-                }, "attempt to negate with overflow", pos);
+                }, "attempt to negate with overflow", Pos::LIBRARY);
                 let (lo, hi) = (self.emit(Inst::Get(r_lo)), self.emit(Inst::Get(r_hi)));
                 let z = self.constant(Ty::U64, 0);
                 let (nlo, nhi) = self.sub128_wrap((z, z), (lo, hi));

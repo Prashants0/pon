@@ -208,8 +208,8 @@ impl Lower<'_, '_, '_> {
             _ => (0, self.shape(t).ways.len() as i128 - 1),
         }
     }
-    fn bits(&self, e: u32) -> u64 { consts::eval(&self.p, consts::Typed { tys: &self.c.tys, vars: &self.c.vars, tt: &self.tt }, e).unwrap_or(0) }
-    fn bits128(&self, e: u32) -> u128 { consts::eval128(&self.p, consts::Typed { tys: &self.c.tys, vars: &self.c.vars, tt: &self.tt }, e).unwrap_or(0) }
+    fn bits(&self, e: u32) -> u64 { consts::eval(&self.p, consts::Typed { tys: &self.c.tys, vars: &self.c.vars, tt: &self.tt, wraps: None }, e).unwrap_or(0) }
+    fn bits128(&self, e: u32) -> u128 { consts::eval128(&self.p, consts::Typed { tys: &self.c.tys, vars: &self.c.vars, tt: &self.tt, wraps: None }, e).unwrap_or(0) }
     fn number_in(&self, e: u32) -> i128 { consts::wide(machine(self.c.ty(e)), self.bits(e)) }
 
     // -------------------------------------------- The plan
@@ -461,7 +461,9 @@ impl Lower<'_, '_, '_> {
                     let row = &m.rows[*row as usize];
                     let (count, left) = &arms[row.arm as usize];
                     let guard = m.guards[row.arm as usize];
-                    self.names(m, row);
+                    // What the condition changes behind a `&` is changed in the value itself.
+                    let lent = if guard == NONE { vec![] } else { self.lend_names(m, row) };
+                    self.names(m, row, &lent);
                     if guard != NONE {
                         // Until it is clear that the arm is the right one, everything stays there.
                         let whole = self.place_of(m, 0);
@@ -470,6 +472,10 @@ impl Lower<'_, '_, '_> {
                         let inner = self.drops.len();
                         self.condition(guard, yes, labels[*other as usize], inner);
                         self.place_label(yes);
+                        for (d, from, home) in lent {
+                            self.homes[d as usize] = home;
+                            self.copy(from, home, self.c.vars.settle(self.c.decls[d as usize].ty));
+                        }
                         if m.temp { self.disown(whole) }
                         go.push(*other);
                     }
@@ -513,9 +519,23 @@ impl Lower<'_, '_, '_> {
         }
         false
     }
-    /// Give the names of a row their values, which stay where they are too.
-    fn names(&mut self, m: &Choice, row: &Row) {
+    /// Names of parts with a `Cell` in them stand for these themselves until the condition of the arm holds.
+    fn lend_names(&mut self, m: &Choice, row: &Row) -> Vec<(u32, Place, Place)> {
+        let mut lent = vec![];
         for &(d, spot, by_ref) in &row.names {
+            if by_ref || !self.tt.holds_cell(&self.c.vars, self.c.decls[d as usize].ty) { continue }
+            let from = self.place_of(m, spot);
+            let from = self.stable(from, CF);
+            let home = self.variable(d);
+            self.homes[d as usize] = from;
+            lent.push((d, from, home));
+        }
+        lent
+    }
+    /// Give the names of a row their values, which stay where they are too, but for those in `lent`.
+    fn names(&mut self, m: &Choice, row: &Row, lent: &[(u32, Place, Place)]) {
+        for &(d, spot, by_ref) in &row.names {
+            if lent.iter().any(|l| l.0 == d) { continue }
             let from = self.place_of(m, spot);
             let home = self.variable(d);
             if !by_ref {

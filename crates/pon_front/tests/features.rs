@@ -4,10 +4,13 @@
 mod common;
 use common::*;
 
-const FILES: [(&str, &str); 124] = [
+// Not a counted array, so that two branches can add tables without a conflict.
+const FILES: &[(&str, &str)] = &[
+    ("demands", include_str!("features/demands.txt")),
     ("fail_closed", include_str!("features/fail_closed.txt")),
     ("named_places", include_str!("features/named_places.txt")),
     ("borrowed_operands", include_str!("features/borrowed_operands.txt")),
+    ("kept_static", include_str!("features/kept_static.txt")),
     ("callbacks", include_str!("features/callbacks.txt")),
     ("dyn_loops", include_str!("features/dyn_loops.txt")),
     ("variance", include_str!("features/variance.txt")),
@@ -121,6 +124,13 @@ const FILES: [(&str, &str); 124] = [
     ("breaks", include_str!("features/breaks.txt")),
     ("cells_in_constants", include_str!("features/cells_in_constants.txt")),
     ("compared_dyn", include_str!("features/compared_dyn.txt")),
+    ("long_paths", include_str!("features/long_paths.txt")),
+    ("lasting_constants", include_str!("features/lasting_constants.txt")),
+    ("clone_bounds", include_str!("features/clone_bounds.txt")),
+    ("used_up_by_loops", include_str!("features/used_up_by_loops.txt")),
+    ("changed_programs", include_str!("features/changed_programs.txt")),
+    ("sizes_in_headers", include_str!("features/sizes_in_headers.txt")),
+    ("kept_for_ever", include_str!("features/kept_for_ever.txt")),
 ];
 
 #[test]
@@ -136,6 +146,8 @@ fn quick_math() {
     assert_eq!(disagreements("math", include_str!("features/math.txt")), 0);
 }
 
+/// As much as the compiler gives its threads.
+const STACK: usize = 8 << 20;
 #[test]
 fn features_agree_with_rustc() {
     let next = std::sync::atomic::AtomicUsize::new(0);
@@ -144,7 +156,7 @@ fn features_agree_with_rustc() {
         while let Some((name, text)) = FILES.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)) { wrong += disagreements(name, text) }
         wrong
     };
-    let wrong: u32 = std::thread::scope(|s| [s.spawn(some), s.spawn(some), s.spawn(some)].map(|t| t.join().unwrap()).iter().sum());
+    let wrong: u32 = std::thread::scope(|s| [(); 3].map(|_| std::thread::Builder::new().stack_size(STACK).spawn_scoped(s, some).unwrap()).map(|t| t.join().unwrap()).iter().sum());
     assert_eq!(wrong, 0);
 }
 fn disagreements(name: &str, text: &str) -> u32 {

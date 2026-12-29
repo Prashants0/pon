@@ -12,6 +12,8 @@ instantly after an edit.
    Pon may reject Rust it does not support, with a clear message, but must never
    run it differently.
    As with Rust’s `panic = "abort"`, a panic skips drops, so a `BufWriter` may lose buffered output.
+   One order is not the same: where an iterator passes over several items at once (`skip`, `nth`, `step_by`, also from the
+   back), those whose `drop` can be seen may go in another order among themselves.
 2. **Targets on an Apple M4:** under 10 ms from a one-function edit to a result,
    and under 100 ms for a full build of 3,000 functions (27,000 lines).
 3. **No LLVM and no third-party crates.** `std` only; declare libc functions by hand.
@@ -277,7 +279,7 @@ hold traits, iterators, the methods of `Option`, `Result`, slices and text that 
 sets, the heap, the deque, `std::env`, `std::io`, `Rc` and `RefCell`, in ordinary generic Pon, plus
 the operations on memory that `library.pon` also uses. Its names are found after those of the file;
 those outside of Rust's prelude need their `use`, or their path. What a `Cell` or `RefCell` holds lies in it,
-as in Rust, and changes behind `&`; so a function promises the optimizer nothing about a `&T` with one in it (`Types::holds_cell`). `BTreeMap` is a B-tree. `HashMap`
+as in Rust, and changes behind `&`; so a function promises the optimizer nothing about a `&T` with one in it (`Types::holds_cell`). `BTreeMap` is a B-tree, which halves the keys of a node to find one; Rust goes through them, so a `cmp` that prints or counts shows a difference (Rust promises nothing about it). `HashMap`
 keeps its entries in the order of insertion and an index beside them; the order Rust gives is not
 specified, and this one is the same on every run.
 

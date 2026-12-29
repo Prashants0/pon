@@ -28,6 +28,8 @@ pub(super) struct Within {
     /// The nodes in it that name a variable, and the variables that it has to do with, in order.
     nodes: Vec<u32>, pub decls: Vec<u32>,
     pub room: Room,
+    /// Something that cannot be moved, which only the first look at it shows.
+    pub(super) stuck: Option<Diag>,
 }
 /// `Flow::path_of` and `Flow::held` with nothing in them, which the next closure can use again.
 type Room = (Vec<u32>, Vec<Val>);
@@ -38,7 +40,7 @@ impl Within {
         let mut decls: Vec<u32> = named.filter(|d| !(i.decls.0..i.decls.1).contains(d)).chain(i.keeps.iter().map(|k| k.decl)).chain(i.decls.0..i.decls.1).collect();
         decls.sort_unstable();
         decls.dedup();
-        Within { number, record, nodes: nodes.to_vec(), decls, room: std::mem::take(room), env: NONE, own: (NONE, 0), slots: vec![], bound: vec![], implied: vec![], flows: vec![] } }
+        Within { number, record, nodes: nodes.to_vec(), decls, room: std::mem::take(room), env: NONE, own: (NONE, 0), slots: vec![], bound: vec![], implied: vec![], flows: vec![], stuck: None } }
 }
 
 /// Find out what each closure of a function keeps, or take that from the plan. Then check their bodies.
@@ -59,6 +61,8 @@ pub fn closures(p: &mut Parser, c: &mut Checked, tt: &mut Types, head: Head, pla
                 let binds = f.binds(k);
                 f.give_back(&mut room);
                 f.tt.closures[i].binds = binds;
+                let stuck = f.within.take().and_then(|w| w.stuck);
+                p.diags.extend(stuck);
                 if let Some((s, e)) = vague {
                     let m = "this closure takes only a part of a variable here, and the rest of that has a `drop` that must run elsewhere; take the part out before the closure, or name it as in `value.field`";
                     p.diags.push(diag("unsupported", s, e, m.into()));

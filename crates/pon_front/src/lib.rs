@@ -89,6 +89,8 @@ pub struct StructSig {
     /// Of which type the numbers of the variants are.
     pub numbers: Prim,
     pub generics: Option<Arc<Generics>>,
+    /// Relative `(lines_above, col)` of `Clone` inside `#[derive(Clone)]`, or `(0, 0)`.
+    pub clone_at: (u32, u32),
 }
 
 /// Traits that the compiler itself knows, in the order of their bits.
@@ -310,6 +312,7 @@ pub struct Sigs {
     imports: Vec<SymId>,
     /// These are the library's own, whose functions may use memory directly.
     library: bool,
+    check_only: bool,
     made: std::sync::Mutex<instance::Table>,
     modules: Option<SymId>,
     known_impls: std::sync::OnceLock<instance::Impls>,
@@ -318,7 +321,7 @@ pub struct Sigs {
     /// How many traits and `impl` blocks are there only for tests.
     for_tests: u32,
 }
-struct Sym { start: u32, end: u32, hash: u32, order: u32, sig: Option<Sig>, is_test: bool, /** Is it known only to tests, or only in a function? */ testing: bool, inner: bool, helpers: Helpers }
+struct Sym { start: u32, end: u32, hash: u32, order: u32, sig: Option<Sig>, is_test: bool, /** Is it known only to tests, or only in a function? */ testing: bool, inner: bool, helpers: Helpers, /** See `Sig::is_quiet`. */ quiet: bool }
 
 /// Functions that a struct or enum brings along, in this order. Those that few need are made like
 /// copies.
@@ -350,12 +353,12 @@ impl Sigs {
     pub fn new() -> Self {
         let mut s = Sigs::for_library();
         s.library = false;
-        let none = || Sym { start: 0, end: 0, hash: 0, order: 0, sig: None, is_test: false, testing: false, inner: false, helpers: Helpers::None };
+        let none = || Sym { start: 0, end: 0, hash: 0, order: 0, sig: None, is_test: false, testing: false, inner: false, helpers: Helpers::None, quiet: false };
         s.syms.resize_with(LIBRARY as usize, none);
         s
     }
     /// An empty table in which the numbers start at 0.
-    fn for_library() -> Self { Sigs { origins: None, syms: vec![], text: String::new(), slots: vec![], consts: 0, values: 0, impls: 0, imports: vec![], library: true, modules: None, made: Default::default(), known_impls: Default::default(), known_impls_without: Default::default(), for_tests: 0 } }
+    fn for_library() -> Self { Sigs { origins: None, syms: vec![], text: String::new(), slots: vec![], consts: 0, values: 0, impls: 0, imports: vec![], library: true, check_only: false, modules: None, made: Default::default(), known_impls: Default::default(), known_impls_without: Default::default(), for_tests: 0 } }
 
     /// Id for `name`, allocated on first use.
     pub fn intern(&mut self, name: &str) -> SymId {
@@ -376,7 +379,7 @@ impl Sigs {
         let start = self.text.len() as u32;
         self.text.push_str(name);
         let order = self.syms.len() as u32;
-        self.syms.push(Sym { start, end: self.text.len() as u32, hash, order, sig: None, is_test: false, testing: false, inner: false, helpers });
+        self.syms.push(Sym { start, end: self.text.len() as u32, hash, order, sig: None, is_test: false, testing: false, inner: false, helpers, quiet: false });
         order
     }
 
@@ -417,8 +420,11 @@ impl Sigs {
         self.for_tests -= (s.testing && matches!(s.sig, Some(Sig::Impl(_) | Sig::Trait(_)))) as u32;
         self.for_tests += (s.testing && matches!(sig, Some(Sig::Impl(_) | Sig::Trait(_)))) as u32;
         if sig.is_none() { (s.is_test, s.testing, s.inner) = (false, false, false) }
+        s.quiet = sig.as_ref().is_some_and(Sig::is_quiet);
         s.sig = sig;
     }
+    /// May a function that names this be looked at without its loans? See `Sig::is_quiet`.
+    pub(crate) fn is_quiet(&self, sym: SymId) -> bool { if is_std(sym) { self.signature(sym).is_none_or(Sig::is_quiet) } else { sym.0 < LIBRARY || self.syms.get(sym.0 as usize).is_some_and(|s| s.quiet) } }
 
     fn forget_impls(&mut self) { self.known_impls.take(); self.known_impls_without.take(); }
 
@@ -502,6 +508,9 @@ impl Sigs {
     /// Is it called when the program or a test begins?
     pub(crate) fn starts(&self, id: SymId) -> bool { !instance::is_made(id) && !is_std(id) && self.name(id) == "main" || !self.library && self.is_test(id) }
 
+    /// For a one-shot check whose lowered functions will never be emitted.
+    /// A daemon keeps its functions for later builds and needs their positions.
+    pub fn omit_call_sites(&mut self) { self.check_only = true }
     pub(crate) fn is_library(&self) -> bool { self.library }
 
     fn any_consts(&self) -> bool { self.consts > 0 }
@@ -594,6 +603,24 @@ pub fn reaches_impls(items: &[Item], changed: &[usize]) -> bool {
     while let Some(k) = others.iter().position(|o| o.1.iter().any(|w| names.contains(w))) { names.push(others.swap_remove(k).0) }
     heads().any(|i| words(i).iter().any(|w| names.contains(w)))
 }
+impl Sig {
+    /// Does this demand nothing of lifetimes, beyond what each reference in a call does? If all that a function names is like
+    /// that and it keeps no references, no loan in it can last too long. What is not listed here is taken to demand something.
+    pub(crate) fn is_quiet(&self) -> bool {
+        let quiet = |g: &Option<Arc<Generics>>| g.as_ref().is_none_or(|g| g.is_quiet());
+        match self {
+            Sig::Fn(f) => quiet(&f.generics) && !f.params.iter().any(Type::has_static),
+            Sig::Struct(s) => quiet(&s.generics),
+            Sig::Alias(a) => quiet(&a.generics) && !a.ty.has_static(),
+            Sig::Trait(t) => t.around.gen_.is_quiet(),
+            // A `static` may be a place to put something.
+            Sig::Const(c) => !c.place || matches!(c.ty, Type::Prim(_)) || c.ty.lifetimes().is_empty(),
+            // What they lead to has a name of its own.
+            Sig::Use(_) | Sig::Modules(_) => true,
+            Sig::Impl(_) => false,
+        }
+    }
+}
 impl TraitSig {
     fn words<'a>(&'a self, out: &mut Vec<&'a str>) {
         out.extend(self.methods.iter().map(|m| &*m.name).chain(self.assoc.iter().map(|a| &*a.name)).filter(|w| !w.is_empty()))
@@ -651,6 +678,24 @@ pub fn origin(sym: SymId, sigs: &Sigs) -> Option<SymId> {
         instance::Made::Closure(c) => if instance::is_made(c.within) { origin(c.within, sigs) } else { Some(c.within) },
         instance::Made::Helper { .. } => None,
     }
+}
+
+/// The item that a provided function counts its line numbers from, and how many lines above
+/// that item's own line it starts (for `#[derive(Clone)]`).
+pub fn origin_line(sym: SymId, sigs: &Sigs) -> Option<(SymId, u32)> {
+    if let Some(s) = origin(sym, sigs) { return Some((s, 0)) }
+    let owner = if let Some(made) = sigs.made_from(sym) {
+        let instance::Made::Helper { of, which: Helper::Clone } = &*made else { return None };
+        let name = match of { Type::Named(n) => &**n, Type::Of(o) => &*o.name, _ => return None };
+        sigs.look(name, false).filter(|(s, _)| !is_std(*s)).map(|(s, _)| s)?
+    } else {
+        let Some(Sym { helpers: Helpers::Of(of), .. }) = sigs.syms.get(sym.0 as usize) else { return None };
+        let Helpers::First(first) = sigs.syms[*of as usize].helpers else { return None };
+        if is_std(SymId(*of)) || HELPERS.get((sym.0 - first) as usize).is_none_or(|h| h.0 != Helper::Clone) { return None }
+        SymId(*of)
+    };
+    let above = match sigs.signature(owner) { Some(Sig::Struct(s)) => s.clone_at.0, _ => 0 };
+    Some((owner, above))
 }
 
 /// Why a function of a program without errors could not be provided: because a constant has no value with these types, or
@@ -793,7 +838,9 @@ fn lowered(text: &str, item: &Item, sigs: &Sigs) -> Result<Lowered, Vec<Diag>> {
         Some(item::Start::Const | item::Start::Static) => {
             let mut at = item::ConstAt::default();
             let sig = item::const_decl(&mut p.lx, &mut p.diags, &mut p.scope, &mut at, start == Some(item::Start::Static));
-            if let Some(sig) = sig && p.diags.is_empty() {
+            if let Some(mut sig) = sig && p.diags.is_empty() {
+                // Here `Self` has lost what the header of the block gives it, as in `impl P<'static>`.
+                if let Some(Sig::Const(known)) = tt.sigs.signature(sym) { sig.ty = known.ty.clone() }
                 p.diags.extend(tt.declare_const(sym, &sig, &at, text));
                 if p.diags.is_empty() && let Ok(t) = tt.resolve(&sig.ty, "", types::At::Fn) && tt.is_strict() && let Some(m) = tt.ill_formed(t) { p.diags.push(diag("missing-trait", at.ty.0, at.ty.1, m)) }
             }
@@ -894,8 +941,6 @@ fn function(mut p: parse::Parser, mut tt: types::Types, item: Source, sym: SymId
     p.scope = written::Scope { declare: 0, ..std::mem::take(&mut h.scope) };
     if let Mode::Template = mode && let Err(t) = tt.enter(sym, 0) { tt.report(t, h.name, p.lx.src, &mut p.diags) }
     let bare = p.lx.tok == lex::T::Semi;
-    // Only where there is a body must its values have a size.
-    if bare { for q in &mut tt.params { q.loose = false } }
     if bare && let Some(q) = h.params.iter().find(|q| q.apart || q.mutable) {
         p.diags.push(diag("syntax", q.name.0, q.name.1, "a function without a body can only name its parameters; write a name, without `mut` or a pattern".into()));
     }
@@ -923,8 +968,10 @@ fn function(mut p: parse::Parser, mut tt: types::Types, item: Source, sym: SymId
     if tt.frame.of.is_none() { tt.frame.of = Some(sym) }
     let of = tt.frame.of.unwrap_or(sym);
     (tt.checked, tt.hiding) = (Some((of, tt.frame.env.clone())), vec![types::UNIT; hidden]);
-    for q in &h.params { params.push(tt.in_header(&q.ty, owner, q.ty_at, p.lx.src, &mut p.diags)) }
-    let mut ret = tt.in_header(&h.ret, owner, h.ret_at, p.lx.src, &mut p.diags);
+    // Only where there is a body must its values have a size, but always what is a part of them.
+    let mut in_header = |t: &Type, at| if bare && matches!(t, Type::Param(_) | Type::Assoc(_)) && let Ok(t) = tt.resolve_unsized(t) { t } else { tt.in_header(t, owner, at, p.lx.src, &mut p.diags) };
+    for q in &h.params { params.push(in_header(&q.ty, q.ty_at)) }
+    let mut ret = in_header(&h.ret, h.ret_at);
     if !tt.vars.0.is_empty() { for t in params.iter_mut().chain([&mut ret]) { *t = tt.closed(*t) } }
     if p.diags.is_empty() && !matches!(mode, Mode::Copy(_)) && !tt.frame.std {
         // What is hidden has only what is said of it.
@@ -956,6 +1003,10 @@ fn function(mut p: parse::Parser, mut tt: types::Types, item: Source, sym: SymId
         }
         if all.contains(&written::ANON) { p.diags.push(item::no_lifetime(n, h.ret_at)) }
     }
+    if h.constant && p.diags.is_empty() && !matches!(mode, Mode::Copy(_)) && let Some(g) = sig.generics.as_deref() && let Err(why) = flow::constant_lasts(&mut tt, sym, &sig.ret, g, h.ret_at) {
+        let m = "a reference in a constant lasts for ever if nothing else is written, but what is behind this one does not; give it the same lifetime, or a bound such as `T: 'static`";
+        p.diags.push(diag(if why.is_some() { "unsupported" } else { "borrowed-too-short" }, h.ret_at.0, h.ret_at.1, why.unwrap_or_else(|| m.into())));
+    }
     if p.diags.is_empty() && lower::by_address(&tt, &types::Vars::default(), &params, ret).is_none() {
         let m = "the parameters of this function need more than 8 registers; put some of them together in a struct".into();
         p.diags.push(diag("unsupported", h.name.0, h.name.1, m));
@@ -983,6 +1034,9 @@ fn function(mut p: parse::Parser, mut tt: types::Types, item: Source, sym: SymId
     let mut checked = c.done();
     tt.vars = checked.vars.clone();
     tt.wants.clear();
+    if h.constant && !matches!(mode, Mode::Copy(_)) && tt.may_hold_cell(&tt.vars, ret) && p.diags.is_empty() && !tt.blocked {
+        tt.sigs.keep_cell(sym, consts::shows_cell(&p, consts::Typed { tys: &checked.tys, vars: &tt.vars, tt: &tt, wraps: None }, body));
+    }
     if known.is_some() && !matches!(mode, Mode::Copy(_)) && p.diags.is_empty() && !tt.blocked { p.diags.extend(fixed::wrong(&p, &checked, &tt, h.constant)) }
     let plan = if let Mode::Copy(plan) = mode { Some(&**plan) } else { None };
     if checked.needs_flow && !tt.blocked && (plan.is_none() || !checked.inner.is_empty()) {
@@ -1038,6 +1092,9 @@ fn sigs_fixed(sigs: &Sigs, sym: SymId) -> Option<bool> { sigs.function(sym)?.fix
 
 /// Reports beyond this many are dropped.
 const MAX_DIAGS: usize = 50;
+/// How many types, declarations or implementations may stand in each other, the same as in Rust. `robustness.rs` sees
+/// that a thread has room for that.
+pub(crate) const MAX_LEVELS: u32 = 128;
 
 fn finish(mut diags: Vec<Diag>) -> Vec<Diag> {
     diags.sort_by_key(|d| (d.start, d.end));

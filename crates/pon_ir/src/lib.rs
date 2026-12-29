@@ -69,6 +69,12 @@ pub struct BlockId(pub u32);
 /// `col` is 1-based and counts characters, as rustc does.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
 pub struct Pos { pub line: u32, pub col: u32 }
+impl Pos {
+    /// The caller of the current function supplies this position.
+    pub const CALLER: Self = Self { line: 0, col: u32::MAX };
+    /// No user source position for an untracked library panic.
+    pub const LIBRARY: Self = Self { line: 1, col: 0 };
+}
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum BinOp { Add, Sub, Mul, Div, Rem, And, Or, Xor, Shl, Shr }
@@ -147,14 +153,15 @@ pub enum Inst {
     /// Upper half of the double-width product of `a` and `b` (signed or unsigned by `ty`; 32 or 64 bits).
     MulHi { ty: Ty, a: Value, b: Value },
     /// At most 8 arguments that are not F64, and at most 8 F64, in any order.
+    /// Boxed arguments keep instructions at 32 bytes even with a caller position.
     /// No usable value when `ret` is Unit.
-    Call { callee: SymId, args: Vec<Value>, ret: Ty },
+    Call { callee: SymId, args: Box<[Value]>, ret: Ty, caller: Pos },
     /// Address of a function, a Usize, for `CallAt` only. It counts as a call of it for what the
     /// program consists of.
     FnAddr(SymId),
     /// Call the function whose address is the last of `args`, with the others: at most 7 that
     /// are not F64. Their types and `ret` are those of the function.
-    CallAt { args: Vec<Value>, ret: Ty },
+    CallAt { args: Box<[Value]>, ret: Ty },
     /// Call a libSystem function, with the types of `CFn::sig`.
     CallC { f: CFn, args: Vec<Value> },
     /// See AtomicOp for the operand and ordering contract.
@@ -200,6 +207,9 @@ pub enum Inst {
     /// block ends in `Term::Unreachable`.
     PanicBytes { addr: Value, len: Value, pos: Pos },
 }
+
+// An extra word here is paid by every instruction in every lowered function.
+const _: () = assert!(std::mem::size_of::<Inst>() <= 32);
 
 pub const FORMAT_ROOM: u32 = 352;
 
@@ -444,6 +454,7 @@ impl Import {
                     CFn::Nanosleep => "_nanosleep",
                     CFn::ClockGetTime => "_clock_gettime",
                     CFn::Fcntl => "___fcntl",
+                    CFn::Lseek => "_lseek",
                     CFn::Ftruncate => "_ftruncate",
                     CFn::Fchmod => "_fchmod",
                     CFn::Closedir => "_closedir",
@@ -559,6 +570,7 @@ pub enum CFn { Pow, Sin, Cos, Tan, Atan2, Exp, Ln, Log2, Log10, Malloc, Realloc,
     Readdir,
     Closedir,
     Fchmod,
+    Lseek,
     Ftruncate,
     Fcntl,
     ClockGetTime,
@@ -599,11 +611,11 @@ pub enum CFn { Pow, Sin, Cos, Tan, Atan2, Exp, Ln, Log2, Log10, Malloc, Realloc,
     AsinF, AcosF, AtanF, SinhF, CoshF, TanhF, Exp2F, ExpM1F, Ln1pF, CbrtF, HypotF,
 }
 impl CFn {
-    pub const ALL: [CFn; 114] = [
+    pub const ALL: [CFn; 115] = [
         CFn::Pow, CFn::Sin, CFn::Cos, CFn::Tan, CFn::Atan2, CFn::Exp, CFn::Ln, CFn::Log2, CFn::Log10,
         CFn::Malloc, CFn::Realloc, CFn::Free, CFn::Memcpy, CFn::Memmove, CFn::Memset, CFn::Memcmp,
         CFn::Calloc, CFn::Write, CFn::Exit, CFn::Strtod,
-        CFn::Asin, CFn::Acos, CFn::Atan, CFn::Sinh, CFn::Cosh, CFn::Tanh, CFn::Exp2, CFn::ExpM1, CFn::Ln1p, CFn::Cbrt, CFn::Hypot, CFn::Fma, CFn::Argv, CFn::Getenv, CFn::Stdin, CFn::GetLine, CFn::Ferror, CFn::Flush, CFn::Errno, CFn::Stdout, CFn::Fwrite, CFn::Signal, CFn::Strerror, CFn::Fgetc, CFn::Ungetc, CFn::Open, CFn::Close, CFn::Read, CFn::Stat, CFn::Fstat, CFn::Lstat, CFn::Mkdir, CFn::Unlink, CFn::Rmdir, CFn::Rename, CFn::Opendir, CFn::Readdir, CFn::Closedir, CFn::Fchmod, CFn::Ftruncate, CFn::Fcntl, CFn::ClockGetTime, CFn::Nanosleep, CFn::Environ, CFn::Getcwd, CFn::Chdir, CFn::Spawn, CFn::ActionsInit, CFn::ActionsDrop, CFn::ActionsDup, CFn::ActionsClose, CFn::ActionsCwd, CFn::Wait, CFn::Pipe, CFn::Poll, CFn::Kill, CFn::Getpid, CFn::Openat, CFn::Unlinkat, CFn::Fdopendir, CFn::CloneFile, CFn::CopyFile, CFn::CopyAlloc, CFn::CopyFree, CFn::CopyGet, CFn::AttrInit, CFn::AttrDrop, CFn::AttrDefault, CFn::AttrFlags, CFn::ExePath, CFn::Confstr, CFn::Abort, CFn::Mmap,
+        CFn::Asin, CFn::Acos, CFn::Atan, CFn::Sinh, CFn::Cosh, CFn::Tanh, CFn::Exp2, CFn::ExpM1, CFn::Ln1p, CFn::Cbrt, CFn::Hypot, CFn::Fma, CFn::Argv, CFn::Getenv, CFn::Stdin, CFn::GetLine, CFn::Ferror, CFn::Flush, CFn::Errno, CFn::Stdout, CFn::Fwrite, CFn::Signal, CFn::Strerror, CFn::Fgetc, CFn::Ungetc, CFn::Open, CFn::Close, CFn::Read, CFn::Stat, CFn::Fstat, CFn::Lstat, CFn::Mkdir, CFn::Unlink, CFn::Rmdir, CFn::Rename, CFn::Opendir, CFn::Readdir, CFn::Closedir, CFn::Fchmod, CFn::Lseek, CFn::Ftruncate, CFn::Fcntl, CFn::ClockGetTime, CFn::Nanosleep, CFn::Environ, CFn::Getcwd, CFn::Chdir, CFn::Spawn, CFn::ActionsInit, CFn::ActionsDrop, CFn::ActionsDup, CFn::ActionsClose, CFn::ActionsCwd, CFn::Wait, CFn::Pipe, CFn::Poll, CFn::Kill, CFn::Getpid, CFn::Openat, CFn::Unlinkat, CFn::Fdopendir, CFn::CloneFile, CFn::CopyFile, CFn::CopyAlloc, CFn::CopyFree, CFn::CopyGet, CFn::AttrInit, CFn::AttrDrop, CFn::AttrDefault, CFn::AttrFlags, CFn::ExePath, CFn::Confstr, CFn::Abort, CFn::Mmap,
         CFn::Strtof,
         CFn::PowF, CFn::SinF, CFn::CosF, CFn::TanF, CFn::Atan2F, CFn::ExpF, CFn::LnF, CFn::Log2F, CFn::Log10F,
         CFn::AsinF, CFn::AcosF, CFn::AtanF, CFn::SinhF, CFn::CoshF, CFn::TanhF, CFn::Exp2F, CFn::ExpM1F, CFn::Ln1pF, CFn::CbrtF, CFn::HypotF,
@@ -652,6 +664,7 @@ impl CFn {
             CFn::Readdir => (&[Usize], Usize),
             CFn::Closedir => (&[Usize], I32),
             CFn::Fchmod => (&[I32, I32], I32),
+            CFn::Lseek => (&[I32, I64, I32], I64),
             CFn::Ftruncate => (&[I32, I64], I32),
             CFn::Fcntl => (&[I32, I32, Usize], I32),
             CFn::ClockGetTime => (&[I32, Usize], I32),
@@ -701,6 +714,9 @@ pub enum Runtime {
     Start,
     /// Standalone program entry when user code can allocate descriptors.
     StartIo,
+    /// Look up a return PC without touching the stack. See pon_codegen.
+    FindSite,
+    FindCaller,
     /// Resume at the landing pad for the return PC in LR.
     Unwind,
     /// Internal; see pon_codegen. Prints to stderr
@@ -722,6 +738,8 @@ pub enum Runtime {
     PrintBytes,
     /// Report a failed print, unless the descriptor is closed.
     PrintError,
+    /// Terminate with SIGABRT without flushing C stdio buffers.
+    Abort,
     /// `CFn::Malloc`, `Realloc` and `Free` of release builds; see `pon_codegen::heap`.
     Malloc, Realloc, Free,
     /// Internal; a part of `Malloc`. It stays the last one, see `COUNT`.
@@ -811,11 +829,17 @@ impl Code {
     }
 }
 
+/// The instruction after a tracked call, in bytes from the function entry.
+/// After inlining, the original caller still supplies the source line.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Caller { pub at: u32, pub func: SymId, pub pos: Pos }
+
 /// Position-independent machine code for one function. Immediates covered by a relocation are zero.
 #[derive(Clone, PartialEq, Eq, Debug, Default)]
 pub struct CompiledFn {
     /// Byte offsets from function entry. Return PC and its cold continuation.
     pub unwind: Vec<(u32, u32)>,
+    pub callers: Vec<Caller>,
     pub code: Code, pub relocs: Vec<Reloc>, pub strs: Vec<Vec<u8>>, pub tables: Vec<Arc<Table>> }
 
 /// Everything needed to lay out a program, in order.

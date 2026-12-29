@@ -320,7 +320,7 @@ impl Lower<'_, '_, '_> {
         let from = if n.b == NONE { Held::Num(0) } else { self.number(n.b, if n.c == NONE { 0 } else { self.flags(n.c) }) };
         let len = self.held(v.len);
         let to = if n.c == NONE { len } else { self.number(n.c, 0) };
-        let (closed, pos) = (n.op == range::CLOSED, self.pos(self.bracket(n)));
+        let (closed, pos) = (n.op == range::CLOSED, self.pos(self.p.bracket(n)));
         let flag = |l: &mut Self, b: bool| { let v = l.constant(Ty::Bool, b as u64); l.keep_as(v, Ty::Bool) };
         if self.is_text(t) {
             let [at, count] = self.both(v);
@@ -416,7 +416,10 @@ impl Lower<'_, '_, '_> {
                 let from = self.stable(from, CF);
                 let p = self.target(to, t);
                 let p = self.stable(p, CF);
+                let prev_clone = self.clone_pos;
+                if self.has_own(t, Known::Clone) { self.clone_pos = Some(self.pos(at)); }
                 self.clone_value(from, p, t);
+                self.clone_pos = prev_clone;
                 self.landed(p, t, to);
                 NO_VALUE
             }
@@ -512,7 +515,7 @@ impl Lower<'_, '_, '_> {
                 let item = self.item(args[1], elem, CF);
                 let len = self.kept_length(p);
                 let cond = self.compare_words(CmpOp::Le, i, len);
-                self.index_check(cond, "insertion", i, "<=", len, at);
+                self.index_check(cond, "insertion", i, "<=", len, self.pos(at));
                 if e.size > 0 { self.ensure(p, Held::Num(1), e.size) }
                 let list = self.contents(p, 0);
                 let gap = self.index_place(list, i, e);
@@ -524,7 +527,8 @@ impl Lower<'_, '_, '_> {
                 let i = self.number(args[0], 0);
                 let len = self.kept_length(p);
                 let cond = self.compare_words(CmpOp::Lt, i, len);
-                self.index_check(cond, if op == method::REMOVE { "removal" } else { "swap_remove" }, i, "<", len, at);
+                let pos = if op == method::REMOVE { self.pos(at) } else { Pos::LIBRARY };
+                self.index_check(cond, if op == method::REMOVE { "removal" } else { "swap_remove" }, i, "<", len, pos);
                 let list = self.contents(p, 0);
                 let from = self.index_place(list, i, e);
                 let (mut v, mut result) = (NO_VALUE, Place::Zero);
@@ -590,10 +594,9 @@ impl Lower<'_, '_, '_> {
         let len = self.word(p, 2);
         self.keep_as(len, Ty::Usize)
     }
-    fn index_check(&mut self, cond: Value, what: &'static str, i: Held, than: &'static str, len: Held, at: u32) {
+    fn index_check(&mut self, cond: Value, what: &'static str, i: Held, than: &'static str, len: Held, pos: Pos) {
         let (ok, bad) = (self.label(), self.label());
         self.end(Term::Branch { cond, then: ok, els: bad });
-        let pos = self.pos(at);
         self.later(bad, Rest::Index(Box::new((what, i, than, len)), pos));
         self.place_label(ok);
     }
@@ -933,7 +936,7 @@ impl Lower<'_, '_, '_> {
             }
             Do::Stop => {
                 let [addr, len] = text(self, 0);
-                self.emit(Inst::PanicBytes { addr, len, pos: Pos { line: 0, col: 1 } });
+                self.emit(Inst::PanicBytes { addr, len, pos: Pos::LIBRARY });
                 self.end(Term::Unreachable);
                 return NO_VALUE;
             }

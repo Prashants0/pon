@@ -38,14 +38,15 @@ pub enum K {
     Str,
     /// Bits of a named constant in `a` and `b`. Only the checker makes these.
     Const,
-    /// The value `trees[a]`, for constants of other types, and for `b".."`, which has `b` bytes.
+    /// The value `trees[a]`, for constants of other types, and for `b".."`, which has `b` bytes. `op` is 1 for a
+    /// reference to a `static` that can change. For a constant, `c` is its SymId.
     Table,
-    /// The value of a parameter such as `const N: usize`, and as for Const.
+    /// The value of a parameter such as `const N: usize`, and as for Const. `op` is 1 if it is not known yet.
     Number,
     /// Name at `a..b` with hash `c`. The checker sets `c` to the declaration,
     /// and `op` to `PASS` flags for an argument that is itself a reference.
     Path,
-    /// `Type::NAME`; `a` is a `Name` in `extra`.
+    /// `Type::NAME`; `a` is a `Name` in `extra`. The checker sets `c` to the SymId.
     Long,
     Not,
     Neg,
@@ -110,6 +111,7 @@ pub enum K {
     Part,
     /// `a..b`, as in Part.
     Range,
+    /// `*a`. With LENT, `a` is the generated Deref call and `b` its implicit borrow.
     Deref,
     /// `&a`; `op` is `PASS_MUT` for `&mut`. The checker adds other `PASS` flags.
     Ref,
@@ -384,6 +386,18 @@ struct Up { flags: u8, depth: u8 }
 enum Macro { Print(u8, bool), Panic(&'static str, &'static str), Assert, AssertCmp(u8), Vec, Matches }
 
 impl<'a> Parser<'a> {
+    /// Where the `[` of an index stands: rustc reports it there when it is a call of `Index`.
+    pub fn bracket(&self, n: Node) -> u32 {
+        let text = self.src(self.nodes[n.a as usize].end, n.end);
+        let mut p = 0;
+        while p < text.len() && text[p] != b'[' {
+            let close: &[u8] = match &text[p..] { [b'/', b'/', ..] => b"\n", [b'/', b'*', ..] => b"*/", _ => { p += 1; continue } };
+            p += text[p..].windows(close.len()).position(|w| w == close).unwrap_or(0) + close.len();
+        }
+        n.end - (text.len() - p) as u32
+    }
+
+
     pub fn new(src: &'a str, owner: Option<&'a str>) -> Self {
         let n = src.len();
         Parser {
@@ -612,6 +626,7 @@ impl<'a> Parser<'a> {
         if self.lx.tok != T::OuterDoc { return self.plain_stmt() }
         let (s, e) = (self.lx.start, self.lx.end);
         while self.lx.tok == T::OuterDoc { self.lx.next() }
+        let discards = self.lx.tok == T::Underscore;
         let (id, tail) = match self.lx.tok {
             T::RBrace | T::Semi => (self.err(s, e), false),
             _ => self.plain_stmt(),
@@ -623,7 +638,7 @@ impl<'a> Parser<'a> {
             n.kind,
             K::Let | K::Bind | K::Path | K::Call | K::If | K::Match | K::While | K::For | K::Loop | K::Block | K::Print | K::Assert | K::AssertCmp | K::Panic
         );
-        if !unit || n.flags & PAREN != 0 {
+        if !unit || discards || n.flags & PAREN != 0 {
             let msg = "a doc comment is not allowed here; use a plain comment".into();
             let fix = self.src(s, e).starts_with(b"//").then(|| Fix {
                 description: "use a plain comment".into(), start: s, end: s + 3, replacement: "//".into(),
@@ -873,7 +888,7 @@ impl<'a> Parser<'a> {
                 let rhs = self.expr(1);
                 let end = self.nodes[rhs as usize].end;
                 if t == T::Eq && matches!(self.nodes[lhs as usize].kind, K::Tuple | K::Array) { lhs = self.assign_parts(lhs, rhs); continue }
-                if !matches!(self.nodes[lhs as usize].kind, K::Path | K::Field | K::Index | K::Deref) {
+                if !matches!(self.nodes[lhs as usize].kind, K::Path | K::Field | K::Index | K::Part | K::Deref) {
                     if self.nodes[lhs as usize].kind != K::Err {
                         let e = self.nodes[lhs as usize].end;
                         self.soft("invalid-assignment", start, e, "only a variable, a field or an element can be assigned to".into(), None);
@@ -1078,7 +1093,7 @@ impl<'a> Parser<'a> {
                     self.in_cond = cond;
                     self.expect(T::RBracket, "`]`");
                     let r = self.nodes[i as usize];
-                    e = if r.kind == K::Range && r.flags & PAREN == 0 {
+                    e = if r.kind == K::Range {
                         // Checking the ends branches.
                         let up = self.up(CF, &[e, i]);
                         self.mk(K::Part, r.op, start, self.lx.prev_end, [e, r.a, r.b], up)
@@ -1395,10 +1410,19 @@ impl<'a> Parser<'a> {
                 let at = (start, self.lx.prev_end);
                 if self.lx.tok != T::PathSep { return self.unexpected("`::`") }
                 self.lx.next();
-                let (s, e, hash) = (self.lx.start, self.lx.end, self.lx.hash);
+                let (mut s, mut e, mut hash) = (self.lx.start, self.lx.end, self.lx.hash);
                 if self.lx.tok != T::Ident { return self.unexpected("a name") }
                 self.lx.next();
-                let typed = if self.lx.tok == T::PathSep { self.lx.next(); self.angles() } else { [0; 2] };
+                let (mut t, mut of, mut at, mut typed) = (t, of, at, [0; 2]);
+                while self.lx.tok == T::PathSep && typed[1] == 0 {
+                    self.lx.next();
+                    if self.lx.tok != T::Ident { typed = self.angles(); if self.fatal { return self.err(start, end) } continue }
+                    let name = String::from_utf8_lossy(self.src(s, e)).into();
+                    t = if of.is_some() { Type::Assoc(Box::new((t, of.take(), name))) } else if let Some(t) = self.type_in(t, (start, s, e)) { t } else { return self.err(start, end) };
+                    at.1 = e;
+                    (s, e, hash) = (self.lx.start, self.lx.end, self.lx.hash);
+                    self.lx.next();
+                }
                 // The trait is the name of an associated type that is empty.
                 let t = if let Some(of) = of { Type::Assoc(Box::new((t, Some(of), "".into()))) } else { t };
                 self.types.push((t, at));
@@ -1622,6 +1646,8 @@ impl<'a> Parser<'a> {
             // A path from a type that is more than a name.
             let param = self.scope.gen_.types.iter().position(|t| t.as_bytes() == self.src(start, end));
             let mut of = if first == T::SelfType { self.scope.this.clone() } else { param.map(|i| Type::Param(i as u8)) };
+            // Is the last part of the path a name that stands after `of`?
+            let mut inner = false;
             while self.lx.tok == T::PathSep {
                 let before = name[1];
                 name[1] = end;
@@ -1634,8 +1660,14 @@ impl<'a> Parser<'a> {
                     let args: Vec<Type> = self.types.drain(list[0] as usize..).map(|t| t.0).collect();
                     of = self.holder((start, end), args);
                     if of.is_none() { return self.err(start, end) }
+                    inner = false;
                     continue;
                 }
+                if inner && let Some(t) = of.take() {
+                    let Some(t) = self.type_in(t, (start, name[2], end)) else { return self.err(start, end) };
+                    of = Some(t);
+                }
+                inner = true;
                 if self.lx.tok != T::Ident && !crate::written::goes_up(&self.lx, &crate::written::path(self.src(start, end))) { return self.stop_unsupported("this kind of path is not supported") }
                 (end, hash) = (self.lx.end, self.lx.hash);
                 name[2] = self.lx.start;
@@ -1671,6 +1703,19 @@ impl<'a> Parser<'a> {
             _ if first == T::Up => self.unexpected("`::`"),
             _ => self.mk(K::Path, 0, start, end, [start, end, hash], Up { flags: 0, depth: 0 }),
         }
+    }
+
+    /// `Self::T` or `X::T` before another `::`, where the first part is `t`: the type that a trait calls `T`.
+    /// `at`: where all of it begins, and where the name does and ends.
+    fn type_in(&mut self, t: Type, (start, from, to): (u32, u32, u32)) -> Option<Type> {
+        let own = self.scope.this.as_ref() == Some(&t) && self.src(start, from).starts_with(b"Self");
+        // Rust looks for it only in the trait around, or in what the bounds of a parameter say.
+        if !matches!(t, Type::Param(_)) && !(own && self.scope.of.is_some()) {
+            let name = String::from_utf8_lossy(self.src(from, to));
+            self.stop(diag("ambiguous-type", start, to, format!("Rust wants to know here which trait has the type `{name}`; write it, as in `<Name as Trait>::{name}`")));
+            return None;
+        }
+        Some(Type::Assoc(Box::new((t, self.scope.of.clone().filter(|_| own), String::from_utf8_lossy(self.src(from, to)).into()))))
     }
 
     /// Does `Name { a: ` stand here, with the `{` as the current token?

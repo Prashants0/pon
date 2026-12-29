@@ -57,6 +57,7 @@ macro_rules! memory {
             Raw { name: "c_readdir", args: &[USIZE], ret: USIZE, what: Do::C(CFn::Readdir) },
             Raw { name: "c_closedir", args: &[USIZE], ret: I32, what: Do::C(CFn::Closedir) },
             Raw { name: "c_fchmod", args: &[I32, I32], ret: I32, what: Do::C(CFn::Fchmod) },
+            Raw { name: "c_lseek", args: &[I32, I64, I32], ret: I64, what: Do::C(CFn::Lseek) },
             Raw { name: "c_ftruncate", args: &[I32, I64], ret: I32, what: Do::C(CFn::Ftruncate) },
             Raw { name: "c___fcntl", args: &[I32, I32, USIZE], ret: I32, what: Do::C(CFn::Fcntl) },
             Raw { name: "c_clock_gettime", args: &[I32, USIZE], ret: I32, what: Do::C(CFn::ClockGetTime) },
@@ -223,7 +224,7 @@ macro_rules! functions {
 }
 // In the order of the source.
 functions! {
-    grown grown_bytes doubled resize lengthen overflow no_memory reserve widen widen_exactly fresh copy_of free_all forget copy_all
+    grown grown_bytes grown_large doubled resize lengthen overflow no_memory reserve widen widen_exactly fresh copy_of free_all forget copy_all
     char_len encode encode_long decode before to_upper to_lower
     is_ascii is_digit is_upper is_lower is_letter is_letter_or_digit is_hex is_ascii_white is_punctuation is_graphic is_control
     is_white is_alphabetic is_numeric is_alphanumeric entry in_table

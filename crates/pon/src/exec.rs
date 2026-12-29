@@ -152,10 +152,16 @@ pub fn execute(
             let main = engine.main().expect("`main` was checked above");
             let launched = engine.with_program(main, req.release, &req.file, runtime(req.target), |prog, _| -> Result<_, String> {
                 // A detached runner lacks the caller's controlling terminal, process
-                // group and limits. Return a linked program when it can start children.
-                let spawn = pon_ir::Target::Import(pon_ir::Import::C(pon_ir::CFn::Spawn));
+                // group, inherited descriptors and limits. Return a linked program when
+                // it can start children or open files (such as `/dev/tty` or `/dev/fd/N`).
+                let needs_client = |t: pon_ir::Target| matches!(
+                    t,
+                    pon_ir::Target::Import(pon_ir::Import::C(
+                        pon_ir::CFn::Spawn | pon_ir::CFn::Open | pon_ir::CFn::Openat
+                    ))
+                );
                 if run_target.as_ref().is_some_and(|rt| rt.client ||
-                    prog.funcs.iter().any(|f| f.code.relocs.iter().any(|r| r.target == spawn))) {
+                    prog.funcs.iter().any(|f| f.code.relocs.iter().any(|r| needs_client(r.target)))) {
                     let t = Instant::now();
                     let binary = Image::pack(prog)?;
                     return Ok((LaunchKind::Client(binary), t.elapsed()));
@@ -201,7 +207,7 @@ fn spawn(image: &Image, io: [RawFd; 3], cwd: Option<RawFd>) -> Result<i32, Strin
     let stdio = stdio(io);
     match cwd {
         Some(fd) => image.spawn_at(stdio, fd),
-        None => image.spawn(stdio, Path::new(".")),
+        None => image.spawn_local(stdio, Path::new(".")),
     }
 }
 
@@ -521,7 +527,8 @@ impl Running {
 
 /// Do everything in this process, without the background process.
 pub fn direct(req: &Request, source: Vec<u8>, read_time: Duration) -> Done {
-    let mut engine = Engine::new(Real::for_platform(req.target));
+    let stages = Real::for_platform(req.target);
+    let mut engine = if req.cmd == Cmd::Check { Engine::one_shot_check(stages) } else { Engine::new(stages) };
     match execute(&mut engine, req, source, read_time, None) {
         Step::Done(d) => {
             // The process is about to exit; skip freeing thousands of IR/code Vecs.
