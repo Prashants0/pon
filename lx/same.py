@@ -25,11 +25,13 @@ def go(cmd, stdin=b'', close=(), out=None, env=None, limits=(), ign=False, shut=
     try:
         so = subprocess.PIPE if out is None else open(out, 'wb')
         if shut: r, w = os.pipe(); os.close(r); so = w
-        kw = {'input': stdin} if isinstance(stdin, bytes) else {'stdin': open(stdin, 'rb')}
+        kw = {'input': stdin} if isinstance(stdin, bytes) else {'stdin': os.open(stdin, os.O_RDONLY)}
         p = subprocess.run(cmd, stdout=so, stderr=subprocess.PIPE, cwd=d, preexec_fn=pre(close, limits, ign), env=env, timeout=90, close_fds=True, **kw)
         r = (p.returncode, (p.stdout or b'').decode('utf8', 'backslashreplace'), norm(p.stderr), tree(d))
     except subprocess.TimeoutExpired as e: r = ('NO END', (e.stdout or b'').decode('utf8', 'replace')[-300:], norm(e.stderr or b'')[-300:], [])
     if shut: os.close(so)
+    if 'stdin' in kw: os.close(kw['stdin'])
+    r = (r[0], re.sub(r'/tmp\w{8}\b', '/DIR', r[1]), re.sub(r'/tmp\w{8}\b', '/DIR', r[2]), r[3])
     subprocess.run(['chmod', '-R', 'u+rwx', d]); shutil.rmtree(d, ignore_errors=True)
     return r
 def diff(a, b, name):
@@ -53,18 +55,25 @@ cases = [('fs1', [], {}), ('fs1', [], {'ign': True}), ('fs2', [], {}), ('fs2', [
 cases += [('crash', [str(i)], {}) for i in range(20)] + [('crash', [str(i)], {'limits': STACK}) for i in (0, 1, 2, 3)] + [('crash_exit', [x], {}) for x in ('1', 'z', '2')]
 big = b'some words in a line\n' * 40000
 open(W + '/big', 'wb').write(big)
+cases += [('cmd', [], {'close': c, **({'stdin': '/dev/null'})}) for c in [(), (0,), (1,), (2,), (0, 1), (0, 1, 2)]] + [('fsize', [], {}), ('fsize', [], {'limits': [(resource.RLIMIT_FSIZE, 5000)]})]
 for i in range(20):
     inputs = {0: [b'', b'a', b'a\nb\n', b'\xff\n'], 1: [b'', big], 2: [b'', big, b'\xff', b'\0a'], 8: [big, b'a\r\nb\r\n\n', b'a\n\xff\nb\n', b'x' * 300000], 15: [b'1\n2\n3', big[:4000]], 16: [b'', b'0123456789abcdefg'], 18: [b'one\ntwo\nthree\n', W + '/big']}.get(i, [b''])
     for s in inputs: cases.append(('io1', [str(i)], {'stdin': s}))
     for c in [(0,), (1,), (2,), (0, 1), (0, 1, 2), (1, 2)]: cases.append(('io1', [str(i)], {'close': c, **({'stdin': '/dev/null'})}))
     cases += [('io1', [str(i)], {'out': '/dev/full', 'stdin': '/dev/null'}), ('io1', [str(i)], {'shut': True, 'stdin': '/dev/null'}), ('io1', [str(i)], {'shut': True, 'ign': True, 'stdin': '/dev/null'}), ('io1', [str(i)], {'stdin': '/'}), ('io1', [str(i)], {'stdin': '/dev/null', 'limits': [(resource.RLIMIT_FSIZE, 5000)], 'out': W + '/limited'})]
-for n in sorted({c[0] for c in cases}):
+for n in sorted({c[0] for c in cases} | {'eof', 'math'}):
     for m, a, b in (('debug', [], []), ('release', ['--release'], ['-O'])):
         p = subprocess.run(['rustc', '--edition', '2024', '-Awarnings', *b, f'{T}/{n}.rs', '-o', f'{W}/{n}.{m}.r'], capture_output=True, text=True)
         if p.returncode: print('RUSTC REFUSES', n, p.stderr[:1500])
         p = subprocess.run([PON, 'build', '--no-daemon', *a, f'{T}/{n}.rs', '-o', f'{W}/{n}.{m}.p'], capture_output=True, text=True)
         if p.returncode: print('PON REFUSES', n, p.stdout[:1500], p.stderr[:1500])
 bad = total = 0
+for m, o in (('debug', []), ('release', [])):
+    for e in 'rp':
+        with open(f'{W}/grow', 'w') as f: f.write('first\n')
+        p = subprocess.run([f'{W}/eof.{m}.{e}', W + '/grow'], stdin=open(W + '/grow'), capture_output=True, text=True); print('growing file', m, e, p.stdout.split('\n'), p.stderr)
+        subprocess.run([f'{W}/math.{m}.{e}', '4000'], stdout=open(f'{W}/m{e}', 'w'))
+    print('math', m, flush=True); subprocess.run([sys.executable, os.path.dirname(T) + '/m.py', W + '/mr', W + '/mp'])
 for n, args, kw in cases:
     for m in ('debug', 'release'):
         name = f'{n} {m} {[a[:30] for a in args]} { {k: v if not isinstance(v, bytes) else v[:20] for k, v in kw.items()} }'
@@ -75,12 +84,13 @@ for n, args, kw in cases:
             if n == 'time1': shutil.copy('/tmp/lx-seeds', f'/tmp/lx-seeds-{m}-{e}')
         total += 1; bad += diff(*r, name)
     # through the background process, where the surroundings are handed over
-    if n in ('fs1', 'proc1', 'env1', 'env2', 'io1', 'crash', 'crash_exit') and 'limits' not in kw and os.path.exists(f'{W}/{n}.debug.r'):
+    if n in ('fs1', 'proc1', 'env1', 'env2', 'io1', 'crash', 'crash_exit', 'cmd', 'fsize') and 'limits' not in kw and os.path.exists(f'{W}/{n}.debug.r'):
         env = kw.get('env'); k2 = {**kw}
         if env is not None: k2['env'] = {**env, b'PON_SOCKET_DIR': (W + '/s').encode()}
         else: k2['env'] = {**os.environb, b'PON_SOCKET_DIR': (W + '/s').encode()}
         os.makedirs(W + '/s', 0o700, exist_ok=True)
         x = go([f'{W}/{n}.debug.r', *args], **k2); y = go([PON, 'run', f'{T}/{n}.rs', '--', *args], **k2)
+        y = (y[0], y[1], '\n'.join(l for l in y[2].split('\n') if not l.startswith('pon: the program was killed')).strip('\n'), y[3])
         if x[0] != y[0] and isinstance(x[0], int) and x[0] < 0 and y[0] == 128 - x[0]: y = (x[0], *y[1:])
         total += 1; bad += diff(x, y, 'run ' + name)
 print(f'{total} compared, {bad} different'); subprocess.run([PON, 'stop'], env={**os.environb, b'PON_SOCKET_DIR': (W + '/s').encode()})

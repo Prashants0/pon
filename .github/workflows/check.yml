@@ -7,11 +7,9 @@ jobs:
   linux:
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 60
+    strategy: { fail-fast: false, matrix: { what: ["python3 -u lx/same.py", "bash lx/guard2.sh"] } }
     steps:
       - uses: actions/checkout@v7
       - run: rustup toolchain install $RUST --profile minimal && rustup default $RUST
       - run: cargo build --release -p pon
-      - if: always()
-        run: timeout 1500 python3 -u lx/same.py target/release/pon
-      - if: always()
-        run: timeout 1500 bash lx/guard.sh target/release/pon 2>&1
+      - run: timeout 1500 ${{ matrix.what }} target/release/pon 2>&1
