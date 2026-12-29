@@ -176,10 +176,10 @@ fn write_linkedit(out: &mut Out, l: &Layout, p: &Program, fn_names: Option<&[Str
         local_symbols += 1;
     };
     for (r, name) in [
-        (Runtime::Start, "_pon_start"), (Runtime::Panic, "_pon_panic"),
+        (Runtime::Start, "_pon_start"), (Runtime::Unwind, "_pon_unwind"), (Runtime::FindSite, "_pon_find_site"), (Runtime::FindCaller, "_pon_find_caller"), (Runtime::Panic, "_pon_panic"),
         (Runtime::PanicBounds, "_pon_panic_bounds"), (Runtime::PrintF64, "_pon_print_f64"),
         (Runtime::PrintF32, "_pon_print_f32"),
-        (Runtime::PrintBytes, "_pon_print_bytes"), (Runtime::PrintError, "_pon_print_error"),
+        (Runtime::PrintBytes, "_pon_print_bytes"), (Runtime::PrintError, "_pon_print_error"), (Runtime::Abort, "_pon_abort"),
         (Runtime::PanicBytes, "_pon_panic_bytes"), (Runtime::FormatF64, "_pon_format_f64"),
         (Runtime::FormatInt, "_pon_format_int"),
         (Runtime::Malloc, "_pon_malloc"), (Runtime::Realloc, "_pon_realloc"), (Runtime::Free, "_pon_free"), (Runtime::Refill, "_pon_refill"),
@@ -261,7 +261,7 @@ fn write_header(l: &Layout, at: &Linkedit, sign_at: usize, sign_size: usize) -> 
     section(&mut o, "__stubs", "__TEXT", l.stubs, stubs_end, 2, 0x8000_0408, 0, STUB_SIZE as u32);
     section(&mut o, "__const", "__TEXT", stubs_end, l.end, 2, 0, 0, 0);
     // 0x10: dyld makes the segment read-only once it has filled it in.
-    let (data, flags) = if l.heap == 0 { ("__DATA_CONST", 0x10) } else { ("__DATA", 0) };
+    let (data, flags) = if l.heap == 0 && l.writable == l.total { ("__DATA_CONST", 0x10) } else { ("__DATA", 0) };
     segment(&mut o, data, VM_BASE + l.got as u64, l.total - l.got + l.heap, l.got, l.total - l.got, 3, 2, flags);
     section(&mut o, "__got", data, l.got, l.tables(), 3, 6, imports as u32, 0);
     section(&mut o, "__const", data, l.tables(), l.total, 3, 0, 0, 0);

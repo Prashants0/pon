@@ -64,7 +64,7 @@ impl Stages for &Fake {
             at = end + 1;
         }
         if !diags.is_empty() { return Err(diags); }
-        let insts: Vec<_> = callees.iter().map(|&callee| pon_ir::Inst::Call { callee, args: vec![], ret: Ty::Unit }).collect();
+        let insts: Vec<_> = callees.iter().map(|&callee| pon_ir::Inst::Call { caller: Default::default(), callee, args: vec![].into(), ret: Ty::Unit }).collect();
         let blocks = vec![pon_ir::Block { start: 0, end: insts.len() as u32, term: pon_ir::Term::Return(None), loop_depth: 0 }];
         let ir = IrFn { sym: SymId(0), locals: vec![], param_count: 0, ret: Ty::Unit, insts, blocks, slots: vec![], promises: vec![], strs, tables: vec![] };
         Ok(Lowered { ir, callees, uses: vec![] })
@@ -692,7 +692,7 @@ fn built(e: &mut Engine<Real>, release: bool) -> Result<Vec<u8>, Vec<Diag>> {
     if !d.is_empty() { return Err(d) }
     let Some(main) = e.main() else { return Ok(vec![]) };
     if release { e.optimize(main); } else { e.ensure_debug_code() }
-    Ok(e.with_program(main, release, "x.pon", &pon_codegen::runtime(), |p, nums| pon_link::macho_with_names(p, &e.labels(nums))).unwrap())
+    Ok(e.with_program(main, release, "x.pon", &pon_codegen::runtime(), |p, nums| pon_link::link(p, Some(&e.labels(nums)), pon_ir::Platform::host())).unwrap())
 }
 /// How many functions of the library were made again for this text, whose program must be that of a build from nothing.
 fn closure_step(e: &mut Engine<Real>, src: &str) -> usize {
@@ -1249,6 +1249,8 @@ fn random_edits_of_uses_and_hidden_types() { random_places(0, 11, 120) }
 fn random_edits_of_names_in_headers() { random_places(1, 13, 100) }
 #[test]
 fn random_edits_of_names_in_modules() { random_places(2, 13, 60) }
+#[test]
+fn random_edits_of_names_of_values_and_for_tests() { random_places(3, 13, 300) }
 
 /// What the header of an `impl` reaches through names, in any mixture, and all of it in one edit (j01 to j03).
 #[test]

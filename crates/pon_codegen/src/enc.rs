@@ -245,6 +245,8 @@ pub const FSUB: u32 = 0x1E60_3800;
 pub const FMUL: u32 = 0x1E60_0800;
 pub const FDIV: u32 = 0x1E60_1800;
 pub const fn fp3(op: u32, d: u32, n: u32, m: u32) -> u32 { op | m << 16 | n << 5 | d }
+/// Fused multiply-add: `d = n * m + a` (double; pass through `fp_s` for single).
+pub const fn fmadd(d: u32, n: u32, m: u32, a: u32) -> u32 { 0x1F40_0000 | m << 16 | a << 10 | n << 5 | d }
 // Opcodes for `fp2`: d = op n.
 pub const FMOV: u32 = 0x1E60_4000;
 pub const FABS: u32 = 0x1E60_C000;
@@ -345,14 +347,30 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let (src, obj) = (dir.join("t.s"), dir.join("t.o"));
         std::fs::write(&src, text).unwrap();
-        let out = Command::new("as").args(["-arch", "arm64", "-o"]).arg(&obj).arg(&src).output().unwrap();
+        let mut cmd = Command::new("as");
+        if cfg!(target_os = "macos") { cmd.args(["-arch", "arm64"]); }
+        let out = cmd.arg("-o").arg(&obj).arg(&src).output().unwrap();
         assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
-        let dump = Command::new("otool").args(["-t", "-X"]).arg(&obj).output().unwrap();
-        std::fs::remove_dir_all(&dir).unwrap();
         let mut words = vec![];
-        for line in String::from_utf8(dump.stdout).unwrap().lines() {
-            words.extend(line.split_whitespace().skip(1).map(|w| u32::from_str_radix(w, 16).unwrap()));
+        if cfg!(target_os = "macos") {
+            let dump = Command::new("otool").args(["-t", "-X"]).arg(&obj).output().unwrap();
+            for line in String::from_utf8(dump.stdout).unwrap().lines() {
+                words.extend(line.split_whitespace().skip(1).map(|w| u32::from_str_radix(w, 16).unwrap()));
+            }
+        } else {
+            let dump = Command::new("objdump").args(["-d"]).arg(&obj).output().unwrap();
+            for line in String::from_utf8(dump.stdout).unwrap().lines() {
+                let mut parts = line.split_whitespace();
+                if parts.next().is_some_and(|a| a.ends_with(':'))
+                    && let Some(hex) = parts.next()
+                    && hex.len() == 8
+                    && let Ok(w) = u32::from_str_radix(hex, 16)
+                {
+                    words.push(w);
+                }
+            }
         }
+        std::fs::remove_dir_all(&dir).unwrap();
         words
     }
 
@@ -492,8 +510,8 @@ mod tests {
         add(fmov_xd(1, 20), "fmov x1, d20");
         add(fmov_sw(1, 20), "fmov s1, w20");
         add(fmov_ws(1, 20), "fmov w1, s20");
-        add(cnt_8b(1, 20), "cnt.8b v1, v20");
-        add(addv_8b(1, 20), "addv.8b b1, v20");
+        add(cnt_8b(1, 20), "cnt v1.8b, v20.8b");
+        add(addv_8b(1, 20), "addv b1, v20.8b");
         add(fcvt_d_s(1, 20), "fcvt d1, s20");
         add(fcvt_s_d(1, 20), "fcvt s1, d20");
         add(fp_s(fp3(FADD, 1, 2, 3), true), "fadd s1, s2, s3");

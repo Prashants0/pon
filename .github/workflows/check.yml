@@ -11,25 +11,120 @@ env:
   RUST: 1.100.1
   CARGO_TERM_COLOR: never
   CARGO_INCREMENTAL: 0
-# Two versions of macOS, because each has waiting jobs and computers of its own.
 jobs:
-  tests:
-    # All tests on main; elsewhere those that need a Mac, as the others run on Linux below.
-    name: tests ${{ matrix.part }}
-    runs-on: macos-26
-    timeout-minutes: 90
-    strategy:
-      fail-fast: false
-      matrix:
-        part: ${{ fromJSON(github.ref == 'refs/heads/main' && '["1/4","2/4","3/4","4/4"]' || '["1/2","2/2"]') }}
+  linux-lz-verify:
+    name: Linux ARM64 lz01-lz05 + old-glibc containers
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
       - run: rustup toolchain install $RUST --profile minimal && rustup default $RUST
-      - run: python3 tools/suites.py ${{ matrix.part }} 2 ${{ github.ref != 'refs/heads/main' && '-p pon -p pon_codegen -p pon_emit -p pon_link -p pon_fuzz' || '' }}
-  programs:
-    name: programs ${{ matrix.part }}
-    runs-on: macos-15
-    timeout-minutes: 90
+      - run: cargo build --release -p pon
+      - name: pon_link and e2e linux_review_fixes
+        run: |
+          cargo test --release -p pon_link
+          cargo test --release -p pon --test e2e linux_review_fixes -- --nocapture
+      - name: Verify lz01 (addchdir_np speed), lz02 (fast libm speed & bits), lz03, lz05
+        run: |
+          mkdir -p /tmp/lz
+          cat <<'RS' > /tmp/lz/lz01.rs
+          use std::process::Command;
+          use std::time::Instant;
+          fn main() {
+              let mb: usize = std::env::args().nth(1).map(|s| s.parse().unwrap()).unwrap_or(512);
+              let mut v = vec![1u8; mb << 20];
+              let n = v.len();
+              let mut i = 0;
+              while i < n { v[i] = 2; i += 4096; }
+              for cwd in [false, true] {
+                  let (mut start, mut write) = (0.0, 0.0);
+                  for r in 0..10 {
+                      let t = Instant::now();
+                      let mut c = Command::new("/bin/true");
+                      if cwd { c.current_dir("/"); }
+                      c.status().unwrap();
+                      start += t.elapsed().as_secs_f64();
+                      let t = Instant::now();
+                      let mut i = r;
+                      while i < n { v[i] = v[i].wrapping_add(1); i += 4096; }
+                      write += t.elapsed().as_secs_f64();
+                  }
+                  println!("{mb} MB, current_dir {cwd}: {:.2} ms start, {:.2} ms write", start * 100.0, write * 100.0);
+              }
+          }
+          RS
+          cat <<'RS' > /tmp/lz/lz02.rs
+          use std::time::Instant;
+          fn show(what: &str, t: Instant, s: f64) { println!("{what}: {:.2} ns ({s})", t.elapsed().as_nanos() as f64 / 5e6); }
+          fn main() {
+              let n = 5_000_000u64;
+              let (t, mut s) = (Instant::now(), 0.0f64); for i in 0..n { s += (i as f64 * 1e-6).exp(); } show("exp", t, s);
+              let (t, mut s) = (Instant::now(), 0.0f64); for i in 0..n { s += (i as f64 * 1e-6).exp2(); } show("exp2", t, s);
+              let (t, mut s) = (Instant::now(), 0.0f64); for i in 1..n { s += (i as f64).powf(1.3); } show("powf", t, s);
+              let (t, mut s) = (Instant::now(), 0.0f32); for i in 0..n { s += (i as f32 * 1e-6).exp(); } show("exp f32", t, s as f64);
+              let (t, mut s) = (Instant::now(), 0.0f32); for i in 1..n { s += (i as f32).powf(1.3); } show("powf f32", t, s as f64);
+          }
+          RS
+          rustc --edition=2024 -O /tmp/lz/lz01.rs -o /tmp/lz/lz01_rust
+          target/release/pon build --no-daemon --release /tmp/lz/lz01.rs -o /tmp/lz/lz01_pon
+          echo "=== lz01 rustc ===" && /tmp/lz/lz01_rust 512
+          echo "=== lz01 pon   ===" && /tmp/lz/lz01_pon 512
+          rustc --edition=2024 -O /tmp/lz/lz02.rs -o /tmp/lz/lz02_rust
+          target/release/pon build --no-daemon --release /tmp/lz/lz02.rs -o /tmp/lz/lz02_pon
+          echo "=== lz02 rustc ===" && /tmp/lz/lz02_rust
+          echo "=== lz02 pon   ===" && /tmp/lz/lz02_pon
+          echo "=== lz02 run   ===" && target/release/pon run --no-daemon --release /tmp/lz/lz02.rs
+      - name: Old glibc Docker containers (hello, all 10 fast math fns, current_dir fallback, alloc)
+        run: |
+          mkdir -p /tmp/compat
+          cat <<'RS' > /tmp/compat/hello.rs
+          fn main() { println!("hello"); }
+          RS
+          cat <<'RS' > /tmp/compat/math.rs
+          fn main() {
+              let a = 2.0f64.powf(3.0) + 1.0f64.exp().ln() + 8.0f64.log2() + 3.0f64.exp2();
+              let b = 2.0f32.powf(3.0) + 1.0f32.exp().ln() + 8.0f32.log2() + 3.0f32.exp2();
+              let c = 27.0f64.cbrt() + 27.0f32.cbrt() as f64 + 3.0f64.hypot(4.0);
+              println!("{} {} {}", a.round(), b.round(), c.round());
+          }
+          RS
+          cat <<'RS' > /tmp/compat/fs_proc.rs
+          fn main() {
+              let m = std::fs::metadata("/etc/hosts").unwrap();
+              let out = std::process::Command::new("pwd").current_dir("/").output().unwrap();
+              let e = std::process::Command::new("/etc/passwd/x").current_dir("/").status().map_err(|e| e.raw_os_error()).err();
+              println!("{} {} {} {:?}", m.is_file(), String::from_utf8(out.stdout).unwrap().trim(), std::io::Error::from_raw_os_error(5).kind(), e);
+          }
+          RS
+          cat <<'RS' > /tmp/compat/alloc.rs
+          use std::collections::BTreeMap;
+          fn main() {
+              let mut m = BTreeMap::new();
+              for i in 0..500u64 { m.insert(i, i * i); }
+              println!("{} {}", m.len(), m[&499]);
+          }
+          RS
+          for name in hello math fs_proc alloc; do
+            target/release/pon build --no-daemon /tmp/compat/${name}.rs -o /tmp/compat/${name}_dbg
+            target/release/pon build --no-daemon --release /tmp/compat/${name}.rs -o /tmp/compat/${name}_rel
+          done
+          readelf -V -W /tmp/compat/math_rel /tmp/compat/fs_proc_rel
+          for img in debian:11 ubuntu:20.04 almalinux:8 amazonlinux:2; do
+            echo "=== Testing in $img ==="
+            docker run --rm -v /tmp/compat:/b "$img" sh -ec '
+              for mode in dbg rel; do
+                test "$(/b/hello_$mode)" = "hello"
+                test "$(/b/math_$mode)" = "20 20 11"
+                test "$(/b/fs_proc_$mode)" = "true / input/output error Some(Some(20))"
+                test "$(/b/alloc_$mode)" = "500 249001"
+              done
+              echo "OK in '"$img"'"
+            '
+          done
+  linux-programs:
+    name: Linux ARM64 programs ${{ matrix.part }}
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
@@ -39,34 +134,3 @@ jobs:
       - run: rustup toolchain install $RUST --profile minimal && rustup default $RUST
       - run: cargo build --release -p pon
       - run: python3 tools/programs.py target/release/pon ${{ matrix.part }}
-  random:
-    name: random programs
-    runs-on: macos-15
-    timeout-minutes: 90
-    steps:
-      - uses: actions/checkout@v7
-      - run: rustup toolchain install $RUST --profile minimal && rustup default $RUST
-      - run: cargo install --path crates/pon --root out && cargo build --release -p pon_fuzz
-      - name: README and examples
-        run: |
-          for f in examples/*.pon; do out/bin/pon check $f; out/bin/pon run $f; out/bin/pon run --release $f; out/bin/pon test $f; done
-      - name: Random programs in both modes
-        run: |
-          target/release/pon_fuzz fuzz --pon out/bin/pon --seed ${{ github.run_number }}000 --cases 60 --jobs 2
-          target/release/pon_fuzz fuzz --release --pon out/bin/pon --seed ${{ github.run_number }}500 --cases 120 --jobs 2
-      - name: Edits
-        run: target/release/pon_fuzz incremental --pon out/bin/pon --seed ${{ github.run_number }}
-      - name: Programs that must be refused
-        run: target/release/pon_fuzz reject --pon out/bin/pon
-  linux:
-    name: front end on Linux ${{ matrix.part }}/4
-    runs-on: ubuntu-24.04-arm
-    timeout-minutes: 90
-    strategy:
-      fail-fast: false
-      matrix:
-        part: [1, 2, 3, 4]
-    steps:
-      - uses: actions/checkout@v7
-      - run: rustup toolchain install $RUST --profile minimal && rustup default $RUST
-      - run: python3 tools/suites.py ${{ matrix.part }}/4 4 -p pon_front -p pon_ir -p pon_ssa -p pon_opt

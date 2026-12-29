@@ -205,8 +205,8 @@ impl Lower<'_, '_, '_> {
             _ => (0, self.shape(t).ways.len() as i128 - 1),
         }
     }
-    fn bits(&self, e: u32) -> u64 { consts::eval(&self.p, consts::Typed { tys: &self.c.tys, vars: &self.c.vars, tt: &self.tt }, e).unwrap_or(0) }
-    fn bits128(&self, e: u32) -> u128 { consts::eval128(&self.p, consts::Typed { tys: &self.c.tys, vars: &self.c.vars, tt: &self.tt }, e).unwrap_or(0) }
+    fn bits(&self, e: u32) -> u64 { consts::eval(&self.p, consts::Typed { tys: &self.c.tys, vars: &self.c.vars, tt: &self.tt, wraps: None }, e).unwrap_or(0) }
+    fn bits128(&self, e: u32) -> u128 { consts::eval128(&self.p, consts::Typed { tys: &self.c.tys, vars: &self.c.vars, tt: &self.tt, wraps: None }, e).unwrap_or(0) }
     fn number_in(&self, e: u32) -> i128 { consts::wide(machine(self.c.ty(e)), self.bits(e)) }
 
     // -------------------------------------------- The plan
@@ -363,7 +363,7 @@ impl Lower<'_, '_, '_> {
             // If that can be seen, what is left of it goes away when Rust says, all at once.
             let owns = self.tt.owns(&self.c.vars, t);
             m.loud = owns && self.tt.is_loud(&self.c.vars, t);
-            if m.loud { self.own(p, t) }
+            if m.loud { self.own_temporary(p, t, false) }
             (m.whole, m.temp) = (Some(p), owns && !m.loud);
         }
         m
@@ -400,7 +400,7 @@ impl Lower<'_, '_, '_> {
     /// value, then its names. It ends the block, and leaves `drops` as it was before.
     fn choose(&mut self, m: &Choice, mut body: impl FnMut(&mut Self, u32, usize)) {
         let (steps, lefts) = self.plan(m);
-        let base = self.drops.len();
+        let (base, floor) = self.scope();
         // What is left of the value where each arm begins, if it is the same everywhere.
         let mut arms: Vec<(u32, Vec<(u32, u32)>)> = m.guards.iter().map(|_| (0, vec![])).collect();
         let known = if m.temp { self.known_ways(m, &steps, &lefts) } else { vec![] };
@@ -441,7 +441,9 @@ impl Lower<'_, '_, '_> {
                     let row = &m.rows[*row as usize];
                     let (count, left) = &arms[row.arm as usize];
                     let guard = m.guards[row.arm as usize];
-                    self.names(m, row);
+                    // What the condition changes behind a `&` is changed in the value itself.
+                    let lent = if guard == NONE { vec![] } else { self.lend_names(m, row) };
+                    self.names(m, row, &lent);
                     if guard != NONE {
                         // Until it is clear that the arm is the right one, everything stays there.
                         let whole = self.place_of(m, 0);
@@ -450,6 +452,10 @@ impl Lower<'_, '_, '_> {
                         let inner = self.drops.len();
                         self.condition(guard, yes, labels[*other as usize], inner);
                         self.place_label(yes);
+                        for (d, from, home) in lent {
+                            self.homes[d as usize] = home;
+                            self.copy(from, home, self.c.vars.settle(self.c.decls[d as usize].ty));
+                        }
                         if m.temp { self.disown(whole) }
                         go.push(*other);
                     }
@@ -483,6 +489,7 @@ impl Lower<'_, '_, '_> {
             self.drops.append(&mut list);
             body(self, arm, left);
         }
+        self.floor = floor;
     }
     fn has_let(&self, mut e: u32) -> bool {
         while e != NONE {
@@ -492,9 +499,23 @@ impl Lower<'_, '_, '_> {
         }
         false
     }
-    /// Give the names of a row their values, which stay where they are too.
-    fn names(&mut self, m: &Choice, row: &Row) {
+    /// Names of parts with a `Cell` in them stand for these themselves until the condition of the arm holds.
+    fn lend_names(&mut self, m: &Choice, row: &Row) -> Vec<(u32, Place, Place)> {
+        let mut lent = vec![];
         for &(d, spot, by_ref) in &row.names {
+            if by_ref || !self.tt.holds_cell(&self.c.vars, self.c.decls[d as usize].ty) { continue }
+            let from = self.place_of(m, spot);
+            let from = self.stable(from, CF);
+            let home = self.variable(d);
+            self.homes[d as usize] = from;
+            lent.push((d, from, home));
+        }
+        lent
+    }
+    /// Give the names of a row their values, which stay where they are too, but for those in `lent`.
+    fn names(&mut self, m: &Choice, row: &Row, lent: &[(u32, Place, Place)]) {
+        for &(d, spot, by_ref) in &row.names {
+            if lent.iter().any(|l| l.0 == d) { continue }
             let from = self.place_of(m, spot);
             let home = self.variable(d);
             if !by_ref {
@@ -639,7 +660,8 @@ impl Lower<'_, '_, '_> {
     pub(super) fn choose_between(&mut self, n: Node, goal: Goal) {
         let word = |l: &Self, arm: u32, k: u32| l.p.extra[(n.b + 3 * arm + k) as usize];
         let arms: Vec<(u32, u32)> = (0..n.c).map(|i| (word(self, i, 0), word(self, i, 1))).collect();
-        let before = self.drops.len();
+        // As a condition, it ends all that is in it.
+        let (before, floor) = if let Goal::To(_) = goal { (self.drops.len(), self.floor) } else { self.scope() };
         let m = self.prepare(n.a, &arms);
         // References to what is left of the value may be in the result.
         let base = self.drops.len();
@@ -661,6 +683,7 @@ impl Lower<'_, '_, '_> {
             }
         });
         match goal { Goal::To(_) => self.place_label(join), Goal::Fork(..) => self.drops.truncate(before) }
+        self.floor = floor;
     }
     /// `let p = x` as a condition.
     pub(super) fn fits(&mut self, n: Node, yes: Label, no: Label, all: usize) {
@@ -742,13 +765,13 @@ impl Lower<'_, '_, '_> {
         let v = self.load(p, tag);
         self.variant_number(v, t, to)
     }
-    /// The same as an `i64`, for casts of a unit enum to `i128`/`u128`.
-    pub(super) fn number_of_variant_i64(&mut self, n: Node) -> Value {
+    /// The same as `to` (`Ty::I64` or `Ty::U64`), for casts of a unit enum to `i128`/`u128`.
+    pub(super) fn number_of_variant_as(&mut self, n: Node, to: Ty) -> Value {
         let t = self.ty(n.a);
         let p = self.place(n.a, false);
         let tag = self.shape(t).tag;
         let v = self.load(p, tag);
-        self.variant_number(v, t, Ty::I64)
+        self.variant_number(v, t, to)
     }
     /// The number that the declaration gives a variant, of which this is the place in the list.
     pub(super) fn variant_number(&mut self, mut v: Value, t: Tv, to: Ty) -> Value {

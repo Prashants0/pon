@@ -42,7 +42,7 @@ impl Types<'_> {
         if d.kind.is_compound() { self.parts_of(d).to_vec().into_iter().find_map(|p| self.ill_formed(p)) } else if self.find(d.elem) < STRUCT { None } else { self.ill_formed(d.elem) }
     }
     /// The first of these bounds of `sym` that does not hold for the arguments `env`.
-    fn unmet(&mut self, sym: SymId, bounds: &[Bound], env: &[Tv]) -> Option<String> {
+    pub(crate) fn unmet(&mut self, sym: SymId, bounds: &[Bound], env: &[Tv]) -> Option<String> {
         if bounds.is_empty() { return None }
         let count = self.wants.len();
         let wrong = self.inside(sym, env.to_vec(), |tt| bounds.iter().find_map(|b| {

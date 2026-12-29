@@ -819,7 +819,7 @@ fn constant_table_loads() {
     }
     for (links, funcs) in [(vec![0], vec![]), (vec![], vec![(0, SymId(0))])] {
         let mut b = Fun::new(0, &[], Ty::Usize);
-        b.f.tables.push(Table { bytes: vec![0; 8], links, funcs }.into());
+        b.f.tables.push(Table { writable: vec![], bytes: vec![0; 8], links, funcs }.into());
         let addr = b.i(Inst::TableAddr(0));
         let x = b.load(Ty::Usize, addr, 0);
         assert_eq!(count(&best(&[b.ret(Some(x))], false), false, load), 1);
@@ -852,4 +852,67 @@ fn mutual_recursion_limits_the_whole_frame_before_inlining() {
     let fns = [helper, b.ret(Some(r)), a];
     let f = best(&fns, false);
     assert_eq!(f.slots.iter().map(|s| s.size).sum::<u32>(), 48);
+}
+
+#[test]
+fn atomics_are_observable_and_invalidate_shared_loads() {
+    use AtomicOp::*;
+    for op in [Load, Store, Swap, CompareExchange, Add, Sub, And, Or, Xor, Nand, Min, Max, Fence, CompilerFence] {
+        let mut b = Fun::new(0, &[Ty::Usize, Ty::Usize], Ty::Usize);
+        let (shared, addr, x, order) = (b.arg(0), b.arg(1), b.u(5), b.c(Ty::U8, 4));
+        let a = b.load(Ty::Usize, shared, 0);
+        let ty = if op.inputs() == 0 { Ty::Unit } else { Ty::Usize };
+        let mut args = [addr, x, x][..op.inputs()].to_vec();
+        args.push(order);
+        if op == CompareExchange { args.push(order) }
+        for _ in 0..2 { b.i(Inst::Atomic { op, ty, args: args.clone() }); }
+        let z = b.load(Ty::Usize, shared, 0);
+        let v = b.bin(BinOp::Xor, Ty::Usize, a, z);
+        let f = best(&[b.ret(Some(v))], false);
+        let events: Vec<_> = f.blocks.iter().flat_map(|b| &b.nodes).filter_map(|&v| match f.node(v).op {
+            Op::Load { .. } => Some(None),
+            Op::Atomic { op, .. } => Some(Some(op)),
+            _ => None,
+        }).collect();
+        assert_eq!(events, [None, Some(op), Some(op), None]);
+    }
+}
+
+#[test]
+fn atomic_updates_through_each_pass() {
+    use AtomicOp::*;
+    for ty in [Ty::I8, Ty::U8, Ty::I16, Ty::U16, Ty::I32, Ty::U32, Ty::I64, Ty::U64, Ty::Usize] {
+        let mut b = Fun::new(0, &[ty, ty], ty);
+        let slot = b.slot(8, 8);
+        let (addr, a, x, order) = (b.at(slot), b.arg(0), b.arg(1), b.c(Ty::U8, 4));
+        b.store(ty, addr, 0, a);
+        for op in [Min, Max, Nand, Add, Sub, Xor] { b.i(Inst::Atomic { op, ty, args: vec![addr, x, order] }); }
+        b.i(Inst::Atomic { op: CompareExchange, ty, args: vec![addr, a, x, order, order] });
+        let v = b.i(Inst::Atomic { op: Load, ty, args: vec![addr, order] });
+        check(&[b.ret(Some(v))]);
+    }
+}
+
+#[test]
+fn atomic_and_shared_load_stay_in_loop() {
+    let mut b = Fun::new(0, &[Ty::Usize, Ty::Usize, Ty::Usize], Ty::Usize);
+    let (i, sum, zero) = (b.local(Ty::Usize), b.local(Ty::Usize), b.u(0));
+    b.set(i, zero);
+    b.set(sum, zero);
+    b.jump(0, 1);
+    b.head(i, |b| b.arg(2), 2, 3);
+    let (p, q, order) = (b.arg(0), b.arg(1), b.c(Ty::U8, 1));
+    b.i(Inst::Atomic { op: AtomicOp::Load, ty: Ty::Usize, args: vec![p, order] });
+    let (x, y) = (b.get(sum), b.load(Ty::Usize, q, 0));
+    let z = b.bin(BinOp::Xor, Ty::Usize, x, y);
+    b.set(sum, z);
+    b.next(i, 1);
+    let result = b.get(sum);
+    let mut f = best(&[b.ret(Some(result))], false);
+    assert_eq!(count(&f, true, load), 1);
+    assert_eq!(count(&f, true, |o| matches!(o, Op::Atomic { .. })), 1);
+    for node in &mut f.nodes {
+        if let Op::Atomic { args, .. } = &mut node.op { args.len -= 1; }
+    }
+    assert!(pon_ssa::verify::verify(&f).is_err());
 }
