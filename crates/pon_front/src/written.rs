@@ -609,7 +609,13 @@ fn associated(lx: &mut Lexer, diags: &mut Vec<Diag>, t: Type, of: Option<TraitRe
     let name = shown(text(lx)).into();
     lx.next();
     let t = Type::Assoc(Box::new((t, of, name)));
-    if lx.tok == T::PathSep { return associated(lx, diags, t, None) }
+    if lx.tok == T::PathSep {
+        // Rust looks for a name only in the trait around, or in what the bounds of a parameter say.
+        lx.next();
+        let name = if lx.tok == T::Ident { shown(text(lx)) } else { "Name".into() };
+        diags.push(diag("ambiguous-type", lx.start, lx.end, format!("Rust wants to know here which trait has the type `{name}`; write it, as in `<Type as Trait>::{name}`")));
+        return None;
+    }
     Some(t)
 }
 
@@ -761,8 +767,11 @@ impl Generics {
     pub fn number(&self, name: &[u8]) -> Option<u8> { self.numbers.iter().map(|n| n.0).find(|i| self.types[*i as usize].as_bytes() == name) }
     /// The type of a parameter that is a number.
     pub fn type_of(&self, i: usize) -> Option<Prim> { self.numbers.iter().find(|n| n.0 as usize == i).map(|n| n.1) }
-    /// Does a bound say something of certain lifetimes?
-    pub fn binds(&self) -> bool { self.bounds.iter().any(|b| !b.of.lives.is_empty() || !b.ty.lifetimes().is_empty() || !b.of.is_call() && b.of.parts().any(|t| !t.lifetimes().is_empty())) }
+    /// Is nothing said of certain lifetimes, or of how long something lasts?
+    pub fn is_quiet(&self) -> bool {
+        self.outlives.is_empty() && self.lasting.is_empty()
+            && !self.bounds.iter().any(|b| !b.of.lives.is_empty() || !b.ty.lifetimes().is_empty() || !b.of.is_call() && b.of.parts().any(|t| !t.lifetimes().is_empty()))
+    }
     pub fn is_loose(&self, i: usize) -> bool { self.loose.contains(&Type::Param(i as u8)) }
     pub fn is_number(&self, i: usize) -> bool { self.numbers.iter().any(|n| n.0 as usize == i) }
 }

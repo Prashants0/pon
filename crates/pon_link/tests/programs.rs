@@ -123,6 +123,7 @@ fn verify(path: &Path, used: &[Import]) {
     {
         let text = tool(&["readelf", "-h", "-l", "-d", "-D", "-W", "-r"], path);
         assert!(text.contains("AArch64") && text.contains("DYN") && text.contains("libc.so.6"), "{text}");
+        assert!(text.contains("GNU_RELRO") && text.contains("BIND_NOW"), "missing full RELRO: {text}");
         let relocs: Vec<&str> = text.lines().filter(|l| l.contains("R_AARCH64_GLOB_DAT")).collect();
         for i in Import::ALL {
             let sym = i.symbol_for(Platform::LinuxArm64);

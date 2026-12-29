@@ -54,6 +54,7 @@ unsafe extern "C" {
     fn epoll_wait(epfd: c_int, events: *mut EpollEvent, maxevents: c_int, timeout: c_int) -> c_int;
     fn signalfd(fd: c_int, mask: *const SigSet, flags: c_int) -> c_int;
     fn sigprocmask(how: c_int, set: *const SigSet, old: *mut SigSet) -> c_int;
+    fn waitid(idtype: c_uint, id: c_uint, infop: *mut c_void, options: c_int) -> c_int;
     fn syscall(num: c_long, ...) -> c_long;
     fn sendmsg(s: c_int, m: *const MsgHdr, flags: c_int) -> isize;
     fn recvmsg(s: c_int, m: *mut MsgHdr, flags: c_int) -> isize;
@@ -99,6 +100,13 @@ const EPOLLHUP: u32 = 0x010;
 const SFD_NONBLOCK: c_int = 0x800;
 const SFD_CLOEXEC: c_int = 0x80000;
 const SIG_BLOCK: c_int = 0;
+const ESRCH: i32 = 3;
+const EINTR: i32 = 4;
+const ECHILD: i32 = 10;
+const P_PID: c_uint = 1;
+const WNOHANG: c_int = 1;
+const WEXITED: c_int = 4;
+const WNOWAIT: c_int = 0x0100_0000;
 const SYS_PIDFD_OPEN: c_long = 434;
 const SYS_CLOSE_RANGE: c_long = 436;
 
@@ -273,8 +281,30 @@ struct QueueState {
     fds: HashMap<RawFd, u8>,
     /// Active pidfds owned by this queue.
     pidfds: HashMap<i32, OwnedFd>,
+    /// Child pids watched via `SIGCHLD` + `waitid(WNOWAIT)` when `pidfd_open` is unavailable.
+    fallback_pids: Vec<i32>,
     sigfd: Option<OwnedFd>,
+    /// Signals requested by the caller via `watch_signal`.
+    user_sigmask: SigSet,
+    /// All signals routed to `sigfd` (`user_sigmask` plus `SIGCHLD` when fallback is active).
     sigmask: SigSet,
+}
+
+/// Non-blocking, non-reaping check whether child `pid` has already exited.
+fn pid_has_exited(pid: i32) -> bool {
+    loop {
+        let mut info = [0u8; 128];
+        let rc = unsafe { waitid(P_PID, pid as c_uint, info.as_mut_ptr().cast(), WEXITED | WNOHANG | WNOWAIT) };
+        if rc == 0 {
+            // `siginfo_t::si_signo` is at offset 0 on all architectures; nonzero means exited.
+            return u32::from_ne_bytes([info[0], info[1], info[2], info[3]]) != 0;
+        }
+        match io::Error::last_os_error().raw_os_error() {
+            Some(EINTR) => continue,
+            Some(ECHILD) => return true,
+            _ => return false,
+        }
+    }
 }
 
 pub struct Queue {
@@ -290,7 +320,9 @@ impl Queue {
             st: RefCell::new(QueueState {
                 fds: HashMap::new(),
                 pidfds: HashMap::new(),
+                fallback_pids: Vec::new(),
                 sigfd: None,
+                user_sigmask: SigSet { bits: [0; 16] },
                 sigmask: SigSet { bits: [0; 16] },
             }),
         })
@@ -324,22 +356,11 @@ impl Queue {
     pub fn watch_read(&self, fd: RawFd) -> io::Result<()> { self.set_fd(fd, WANT_READ) }
     pub fn watch_write(&self, fd: RawFd) -> io::Result<()> { self.set_fd(fd, WANT_WRITE) }
 
-    pub fn watch_exit(&self, pid: i32) -> bool {
-        let pfd = unsafe { syscall(SYS_PIDFD_OPEN, pid as c_int, 0 as c_uint) } as c_int;
-        if pfd < 0 { return false; }
-        let owned = unsafe { own(pfd) };
-        let mut ev = EpollEvent { events: EPOLLIN, data: (KIND_PID << 32) | (pid as u32 as u64) };
-        if unsafe { epoll_ctl(self.ep.as_raw_fd(), EPOLL_CTL_ADD, owned.as_raw_fd(), &mut ev) } < 0 {
-            return false;
-        }
-        self.st.borrow_mut().pidfds.insert(pid, owned);
-        true
-    }
-
-    pub fn watch_signal(&self, sig: i32) {
+    fn ensure_sig(&self, st: &mut QueueState, sig: i32) {
         if !(1..=64).contains(&sig) { return; }
-        let mut st = self.st.borrow_mut();
-        st.sigmask.bits[0] |= 1u64 << (sig - 1);
+        let bit = 1u64 << (sig - 1);
+        if st.sigmask.bits[0] & bit != 0 && st.sigfd.is_some() { return; }
+        st.sigmask.bits[0] |= bit;
         let mask = st.sigmask;
         unsafe { sigprocmask(SIG_BLOCK, &mask, null_mut()); }
         match &st.sigfd {
@@ -359,9 +380,49 @@ impl Queue {
         }
     }
 
+    fn watch_exit_fallback(&self, pid: i32) -> bool {
+        let mut st = self.st.borrow_mut();
+        // Arm SIGCHLD before probing `waitid` so an exit cannot slip between the two.
+        self.ensure_sig(&mut st, SIGCHLD);
+        if pid_has_exited(pid) { return false; }
+        if !st.fallback_pids.contains(&pid) {
+            st.fallback_pids.push(pid);
+        }
+        true
+    }
+
+    pub fn watch_exit(&self, pid: i32) -> bool {
+        let pfd = unsafe { syscall(SYS_PIDFD_OPEN, pid as c_int, 0 as c_uint) } as c_int;
+        if pfd >= 0 {
+            let owned = unsafe { own(pfd) };
+            let mut ev = EpollEvent { events: EPOLLIN, data: (KIND_PID << 32) | (pid as u32 as u64) };
+            if unsafe { epoll_ctl(self.ep.as_raw_fd(), EPOLL_CTL_ADD, owned.as_raw_fd(), &mut ev) } == 0 {
+                self.st.borrow_mut().pidfds.insert(pid, owned);
+                return true;
+            }
+        } else if io::Error::last_os_error().raw_os_error() == Some(ESRCH) {
+            return false;
+        }
+        self.watch_exit_fallback(pid)
+    }
+
+    pub fn watch_signal(&self, sig: i32) {
+        if !(1..=64).contains(&sig) { return; }
+        let mut st = self.st.borrow_mut();
+        st.user_sigmask.bits[0] |= 1u64 << (sig - 1);
+        self.ensure_sig(&mut st, sig);
+    }
+
     pub fn wait(&self, limit: Option<Duration>) -> Vec<Event> {
         let mut out = [EpollEvent { events: 0, data: 0 }; 64];
-        let ms = limit.map_or(-1, |d| d.as_millis().min(i32::MAX as u128) as c_int);
+        let cap_ms = {
+            let st = self.st.borrow();
+            if !st.fallback_pids.is_empty() && st.sigfd.is_none() { Some(10) } else { None }
+        };
+        let mut ms = limit.map_or(-1, |d| d.as_millis().min(i32::MAX as u128) as c_int);
+        if let Some(cap) = cap_ms {
+            ms = if ms < 0 { cap } else { ms.min(cap) };
+        }
         let n = unsafe { epoll_wait(self.ep.as_raw_fd(), out.as_mut_ptr(), 64, ms) };
         let mut res = Vec::new();
         let mut st = self.st.borrow_mut();
@@ -405,11 +466,25 @@ impl Queue {
                         let mut info = [0u8; 128]; // struct signalfd_siginfo; ssi_signo is at offset 0
                         while unsafe { read(sfd.as_raw_fd(), info.as_mut_ptr().cast(), info.len()) } == 128 {
                             let signo = u32::from_ne_bytes([info[0], info[1], info[2], info[3]]) as i32;
-                            res.push(Event::Signal(signo));
+                            if (1..=64).contains(&signo) && st.user_sigmask.bits[0] & (1u64 << (signo - 1)) != 0 {
+                                res.push(Event::Signal(signo));
+                            }
                         }
                     }
                 }
                 _ => {}
+            }
+        }
+        if !st.fallback_pids.is_empty() {
+            let mut i = 0;
+            while i < st.fallback_pids.len() {
+                let pid = st.fallback_pids[i];
+                if pid_has_exited(pid) {
+                    st.fallback_pids.swap_remove(i);
+                    res.push(Event::Exited(pid));
+                } else {
+                    i += 1;
+                }
             }
         }
         res
@@ -507,4 +582,52 @@ fn transferred_pipe_has_one_independent_owner() {
         assert_eq!(read_fd(read.as_raw_fd(), &mut buf).unwrap(), 0);
         assert!(recv_with_fds(-1, &mut buf, &mut vec![]).is_err());
     }
+}
+
+#[test]
+fn sigchld_fallback_drains_large_pipe_without_blocking() {
+    use std::process::{Command, Stdio};
+    let q = Queue::new().unwrap();
+    // Spawn a child that writes 128 KB (> Linux 64 KB pipe buffer) so blocking in waitpid would deadlock.
+    let mut child = Command::new("sh")
+        .args(["-c", "dd if=/dev/zero bs=1024 count=128 2>/dev/null"])
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let pid = child.id() as i32;
+    let stdout = child.stdout.take().unwrap();
+    let out_fd: OwnedFd = stdout.into();
+    set_nonblocking(&out_fd);
+    q.watch_read(out_fd.as_raw_fd()).unwrap();
+    assert!(q.watch_exit_fallback(pid), "running child must not be reported as already exited");
+    let mut total = 0usize;
+    let mut exited = false;
+    let mut buf = [0u8; 8192];
+    while !exited {
+        for ev in q.wait(Some(Duration::from_secs(10))) {
+            match ev {
+                Event::Readable(fd) if fd == out_fd.as_raw_fd() => loop {
+                    match read_fd(fd, &mut buf) {
+                        Ok(0) => break,
+                        Ok(n) => total += n,
+                        Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
+                        Err(e) => panic!("read: {e}"),
+                    }
+                },
+                Event::Exited(p) if p == pid => exited = true,
+                _ => {}
+            }
+        }
+    }
+    loop {
+        match read_fd(out_fd.as_raw_fd(), &mut buf) {
+            Ok(0) => break,
+            Ok(n) => total += n,
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
+            Err(e) => panic!("read: {e}"),
+        }
+    }
+    let status = child.wait().unwrap();
+    assert!(status.success());
+    assert_eq!(total, 128 * 1024);
 }

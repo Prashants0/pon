@@ -92,7 +92,8 @@ impl Look<'_, '_, '_> {
     fn call(&self, sym: SymId) -> Option<Reason> {
         let name = self.tt.sigs.name(sym);
         let number = |t: &str| matches!(t, "u8" | "u16" | "u32" | "u64" | "u128" | "usize" | "i8" | "i16" | "i32" | "i64" | "i128" | "isize");
-        if is_std(sym) && (STD.contains(&name) || name.split_once("::").is_some_and(|(t, _)| number(t))) { return None }
+        // Of the functions of the integers, `clamp` belongs to a trait (`Ord`).
+        if is_std(sym) && (STD.contains(&name) || name.split_once("::").is_some_and(|(t, f)| number(t) && f != "clamp")) { return None }
         if self.tt.sigs.function(sym).is_some_and(|f| f.fixed.is_some()) { return None }
         if name == "range" { return Some(Reason::NotHere("a range".into())) }
         Some(Reason::Call(name.into()))

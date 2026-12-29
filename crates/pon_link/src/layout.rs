@@ -45,6 +45,8 @@ pub struct Layout<'a> {
     /// End of the constants.
     pub end: usize,
     pub got: usize,
+    /// Extra 8-byte GOT slot reserved for ELF `__libc_start_main` (0 on macOS / in-memory).
+    extra_got: usize,
     /// Offset of the 8-byte `argv` slot on Linux (0 on macOS).
     pub argv: usize,
     /// The imports that something calls, in the order of `Import::ALL`. Each one in a file costs
@@ -275,7 +277,8 @@ impl<'a> Layout<'a> {
             unwind.next_multiple_of(4) + 8 + sites.len() * (if cleanup { 8 } else { 4 }) + positions * 8
         };
         let got = end.next_multiple_of(page);
-        let writable = (got + imports.len() * 8 + table_bytes).next_multiple_of(page);
+        let extra_got = if platform.os() == Os::Linux && base != 0 { 8 } else { 0 };
+        let writable = (got + imports.len() * 8 + extra_got + table_bytes).next_multiple_of(page);
         let (argv, writable_len) = if platform.os() == Os::Linux {
             let slot = len.next_multiple_of(8);
             (writable + slot, slot + 8)
@@ -287,7 +290,7 @@ impl<'a> Layout<'a> {
             return Err(too_big());
         }
         let heap = if heap { HEAP_SIZE } else { 0 };
-        let l = Layout { p, platform, base, funcs, runtime, start, stubs, lines, line_index: OnceLock::new(), file_name, strings, unwind, sites, end, got, argv, imports, import_at, total, writable, statics, writable_tables, heap };
+        let l = Layout { p, platform, base, funcs, runtime, start, stubs, lines, line_index: OnceLock::new(), file_name, strings, unwind, sites, end, got, extra_got, argv, imports, import_at, total, writable, statics, writable_tables, heap };
         l.func(p.main).ok_or_else(|| format!("main, function {}, is not defined", p.main.0))?;
         Ok(l)
     }
@@ -309,7 +312,7 @@ impl<'a> Layout<'a> {
 
     /// Where the tables of constants begin.
     pub fn tables(&self) -> usize {
-        self.got + self.imports.len() * 8
+        self.got + self.imports.len() * 8 + self.extra_got
     }
 
     pub fn runtime(&self, r: Runtime) -> Option<usize> {

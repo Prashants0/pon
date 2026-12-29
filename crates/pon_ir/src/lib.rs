@@ -454,6 +454,7 @@ impl Import {
                     CFn::Nanosleep => "_nanosleep",
                     CFn::ClockGetTime => "_clock_gettime",
                     CFn::Fcntl => "___fcntl",
+                    CFn::Lseek => "_lseek",
                     CFn::Ftruncate => "_ftruncate",
                     CFn::Fchmod => "_fchmod",
                     CFn::Closedir => "_closedir",
@@ -479,7 +480,7 @@ impl Import {
                     CFn::AttrDefault => "_posix_spawnattr_setsigdefault",
                     CFn::AttrDrop => "_posix_spawnattr_destroy",
                     CFn::AttrInit => "_posix_spawnattr_init",
-                    CFn::PosixGetline | CFn::Fsync | CFn::Readlink => "",
+                    CFn::PosixGetline | CFn::Fsync | CFn::Readlink | CFn::Syscall => "",
                     CFn::Strtof => "_strtof",
                     CFn::PowF => "_powf", CFn::SinF => "_sinf", CFn::CosF => "_cosf", CFn::TanF => "_tanf", CFn::Atan2F => "_atan2f",
                     CFn::ExpF => "_expf", CFn::LnF => "_logf", CFn::Log2F => "_log2f", CFn::Log10F => "_log10f",
@@ -503,13 +504,13 @@ impl Import {
                     CFn::Asin => "asin", CFn::Acos => "acos", CFn::Atan => "atan", CFn::Sinh => "sinh", CFn::Cosh => "cosh", CFn::Tanh => "tanh",
                     CFn::Exp2 => "exp2", CFn::ExpM1 => "expm1", CFn::Ln1p => "log1p", CFn::Cbrt => "cbrt", CFn::Hypot => "hypot", CFn::Fma => "fma",
                     CFn::Mmap => "mmap", CFn::PosixGetline => "getline",
-                    CFn::Fsync => "fsync", CFn::Readlink => "readlink",
+                    CFn::Fsync => "fsync", CFn::Readlink => "readlink", CFn::Syscall => "syscall",
                     CFn::Fgetc => "fgetc", CFn::Ungetc => "ungetc",
                     CFn::Open => "open", CFn::Close => "close", CFn::Read => "read",
-                    CFn::Stat => "stat", CFn::Fstat => "fstat", CFn::Lstat => "lstat",
+                    CFn::Stat | CFn::Fstat | CFn::Lstat => "",
                     CFn::Mkdir => "mkdir", CFn::Unlink => "unlink", CFn::Rmdir => "rmdir", CFn::Rename => "rename",
                     CFn::Opendir => "opendir", CFn::Readdir => "readdir", CFn::Closedir => "closedir",
-                    CFn::Fchmod => "fchmod", CFn::Ftruncate => "ftruncate", CFn::Fcntl => "fcntl",
+                    CFn::Fchmod => "fchmod", CFn::Lseek => "lseek", CFn::Ftruncate => "ftruncate", CFn::Fcntl => "fcntl",
                     CFn::ClockGetTime => "clock_gettime", CFn::Nanosleep => "nanosleep",
                     CFn::Environ => "environ", CFn::Getcwd => "getcwd", CFn::Chdir => "chdir",
                     CFn::Spawn => "posix_spawnp",
@@ -601,6 +602,7 @@ pub enum CFn { Pow, Sin, Cos, Tan, Atan2, Exp, Ln, Log2, Log10, Malloc, Realloc,
     Readdir,
     Closedir,
     Fchmod,
+    Lseek,
     Ftruncate,
     Fcntl,
     ClockGetTime,
@@ -645,17 +647,19 @@ pub enum CFn { Pow, Sin, Cos, Tan, Atan2, Exp, Ln, Log2, Log10, Malloc, Realloc,
     Fsync,
     /// POSIX `readlink(const char *path, char *buf, size_t bufsiz) -> ssize_t` (Linux).
     Readlink,
+    /// Linux `syscall(long number, ...)` (avoids glibc >= 2.33 `stat`/`lstat`/`fstat` symbols).
+    Syscall,
 }
 impl CFn {
-    pub const ALL: [CFn; 117] = [
+    pub const ALL: [CFn; 119] = [
         CFn::Pow, CFn::Sin, CFn::Cos, CFn::Tan, CFn::Atan2, CFn::Exp, CFn::Ln, CFn::Log2, CFn::Log10,
         CFn::Malloc, CFn::Realloc, CFn::Free, CFn::Memcpy, CFn::Memmove, CFn::Memset, CFn::Memcmp,
         CFn::Calloc, CFn::Write, CFn::Exit, CFn::Strtod,
-        CFn::Asin, CFn::Acos, CFn::Atan, CFn::Sinh, CFn::Cosh, CFn::Tanh, CFn::Exp2, CFn::ExpM1, CFn::Ln1p, CFn::Cbrt, CFn::Hypot, CFn::Fma, CFn::Argv, CFn::Getenv, CFn::Stdin, CFn::GetLine, CFn::Ferror, CFn::Flush, CFn::Errno, CFn::Stdout, CFn::Fwrite, CFn::Signal, CFn::Strerror, CFn::Fgetc, CFn::Ungetc, CFn::Open, CFn::Close, CFn::Read, CFn::Stat, CFn::Fstat, CFn::Lstat, CFn::Mkdir, CFn::Unlink, CFn::Rmdir, CFn::Rename, CFn::Opendir, CFn::Readdir, CFn::Closedir, CFn::Fchmod, CFn::Ftruncate, CFn::Fcntl, CFn::ClockGetTime, CFn::Nanosleep, CFn::Environ, CFn::Getcwd, CFn::Chdir, CFn::Spawn, CFn::ActionsInit, CFn::ActionsDrop, CFn::ActionsDup, CFn::ActionsClose, CFn::ActionsCwd, CFn::Wait, CFn::Pipe, CFn::Poll, CFn::Kill, CFn::Getpid, CFn::Openat, CFn::Unlinkat, CFn::Fdopendir, CFn::CloneFile, CFn::CopyFile, CFn::CopyAlloc, CFn::CopyFree, CFn::CopyGet, CFn::AttrInit, CFn::AttrDrop, CFn::AttrDefault, CFn::AttrFlags, CFn::ExePath, CFn::Confstr, CFn::Abort, CFn::Mmap,
+        CFn::Asin, CFn::Acos, CFn::Atan, CFn::Sinh, CFn::Cosh, CFn::Tanh, CFn::Exp2, CFn::ExpM1, CFn::Ln1p, CFn::Cbrt, CFn::Hypot, CFn::Fma, CFn::Argv, CFn::Getenv, CFn::Stdin, CFn::GetLine, CFn::Ferror, CFn::Flush, CFn::Errno, CFn::Stdout, CFn::Fwrite, CFn::Signal, CFn::Strerror, CFn::Fgetc, CFn::Ungetc, CFn::Open, CFn::Close, CFn::Read, CFn::Stat, CFn::Fstat, CFn::Lstat, CFn::Mkdir, CFn::Unlink, CFn::Rmdir, CFn::Rename, CFn::Opendir, CFn::Readdir, CFn::Closedir, CFn::Fchmod, CFn::Lseek, CFn::Ftruncate, CFn::Fcntl, CFn::ClockGetTime, CFn::Nanosleep, CFn::Environ, CFn::Getcwd, CFn::Chdir, CFn::Spawn, CFn::ActionsInit, CFn::ActionsDrop, CFn::ActionsDup, CFn::ActionsClose, CFn::ActionsCwd, CFn::Wait, CFn::Pipe, CFn::Poll, CFn::Kill, CFn::Getpid, CFn::Openat, CFn::Unlinkat, CFn::Fdopendir, CFn::CloneFile, CFn::CopyFile, CFn::CopyAlloc, CFn::CopyFree, CFn::CopyGet, CFn::AttrInit, CFn::AttrDrop, CFn::AttrDefault, CFn::AttrFlags, CFn::ExePath, CFn::Confstr, CFn::Abort, CFn::Mmap,
         CFn::Strtof,
         CFn::PowF, CFn::SinF, CFn::CosF, CFn::TanF, CFn::Atan2F, CFn::ExpF, CFn::LnF, CFn::Log2F, CFn::Log10F,
         CFn::AsinF, CFn::AcosF, CFn::AtanF, CFn::SinhF, CFn::CoshF, CFn::TanhF, CFn::Exp2F, CFn::ExpM1F, CFn::Ln1pF, CFn::CbrtF, CFn::HypotF,
-        CFn::PosixGetline, CFn::Fsync, CFn::Readlink,
+        CFn::PosixGetline, CFn::Fsync, CFn::Readlink, CFn::Syscall,
     ];
     /// Parameter types and result. The results of Memcpy, Memmove and Memset
     /// repeat the first argument and are dropped. Only the sign of Memcmp's counts.
@@ -701,6 +705,7 @@ impl CFn {
             CFn::Readdir => (&[Usize], Usize),
             CFn::Closedir => (&[Usize], I32),
             CFn::Fchmod => (&[I32, I32], I32),
+            CFn::Lseek => (&[I32, I64, I32], I64),
             CFn::Ftruncate => (&[I32, I64], I32),
             CFn::Fcntl => (&[I32, I32, Usize], I32),
             CFn::ClockGetTime => (&[I32, Usize], I32),
@@ -739,6 +744,7 @@ impl CFn {
             CFn::PosixGetline => (&[Usize, Usize, Usize], I64),
             CFn::Fsync => (&[I32], I32),
             CFn::Readlink => (&[Usize, Usize, Usize], I64),
+            CFn::Syscall => (&[I64, Usize, Usize, Usize, Usize], I64),
         }
     }
     /// The result depends on the arguments alone and nothing else happens.
@@ -777,6 +783,8 @@ pub enum Runtime {
     PrintBytes,
     /// Report a failed print, unless the descriptor is closed.
     PrintError,
+    /// Terminate with SIGABRT without flushing C stdio buffers.
+    Abort,
     /// `CFn::Malloc`, `Realloc` and `Free` of release builds; see `pon_codegen::heap`.
     Malloc, Realloc, Free,
     /// Internal; a part of `Malloc`. It stays the last one, see `COUNT`.

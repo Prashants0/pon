@@ -5,6 +5,7 @@ members = ["crates/pon_ir", "crates/pon_front", "crates/pon_codegen", "crates/po
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
+license = "Apache-2.0"
 
 [profile.release]
 opt-level = 3

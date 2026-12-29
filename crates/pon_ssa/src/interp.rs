@@ -323,7 +323,7 @@ impl State {
                 return self.mem.constant(&file.to_le_bytes()).ok_or(Stop::Limit);
             }
             CFn::Errno | CFn::Stdin => return self.mem.constant(&[0; 8]).ok_or(Stop::Limit),
-            CFn::Getenv | CFn::GetLine | CFn::PosixGetline | CFn::Fsync | CFn::Readlink | CFn::Flush | CFn::Ferror => return Ok(0),
+            CFn::Getenv | CFn::GetLine | CFn::PosixGetline | CFn::Fsync | CFn::Readlink | CFn::Syscall | CFn::Flush | CFn::Ferror => return Ok(0),
             CFn::Malloc => return self.mem.malloc(a[0]).ok_or(Stop::Limit),
             CFn::Calloc => {
                 let n = a[0].checked_mul(a[1]).ok_or(Stop::Limit)?;

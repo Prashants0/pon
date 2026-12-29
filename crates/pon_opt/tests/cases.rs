@@ -436,3 +436,59 @@ fn conditional_add() {
     check("fn f(x: u64, y: u64, c: u64) -> u64 { if c > 2 { x.wrapping_add(y) } else { x } }");
     check("fn f(x: i32, y: i32, c: i32) -> i32 { if c < 5 { x } else { y + x } }");
 }
+
+#[test]
+fn checked_row_and_scalar_fallback() {
+    let src = "fn f(base: usize, n: usize) -> u32 { let mut a = [1u32; 12]; let mut s = 0; for i in 0..n % 16 { a[base+i] += i as u32; s ^= a[base+i]; } s }";
+    check(src);
+    let f = best(src, release());
+    assert!(f.blocks.iter().any(|b| b.loop_depth > 0 && b.nodes.iter().any(|&v| matches!(f.node(v).op, Op::Store { .. }))
+        && !b.nodes.iter().any(|&v| matches!(f.node(v).op, Op::Bounds { .. }))), "{}", pon_opt::print(&f));
+    check("fn f(base: usize, n: usize) -> u32 { let mut a = [1u32; 10]; for i in 0..n % 13 { a[base+i] += a[i]; } a[3] }");
+}
+
+#[test]
+fn reverse_tuple_comparison() {
+    let src = "use std::cmp::Reverse; fn f(x: i64, y: u32, a: i64, b: u32, i: usize) -> usize { if Reverse((x,y)) <= Reverse((a,b)) { i+1 } else { i } }";
+    check(src);
+    let f = best(src, release());
+    assert_eq!(count(&f, |op| matches!(op, Op::Bin { op: BinOp::Sub, .. })), 0, "{}", pon_opt::print(&f));
+}
+
+#[test]
+fn packets_on_guarded_rows() {
+    for ty in ["f64", "f32", "i32", "u32", "i64", "u8"] {
+        let src = format!("fn f(a: &mut [{ty}], b: &[{ty}], start: usize, n: usize) {{ for i in 0..n {{ a[start+i] += b[start+i]; }} }}");
+        let f = best(&src, release());
+        assert!(count(&f, |op| matches!(op, Op::Vector { .. })) > 0, "{ty}\n{}", pon_opt::print(&f));
+    }
+    let src = "fn f(n: usize, d: usize) -> u32 { let mut a = [1u32; 24]; a[0] = 3; for i in 0..n % 19 { a[d+i] += a[i]; } a[12] }";
+    let fs = front(src);
+    let cases: Vec<_> = (0..=17).flat_map(|n| (0..=n).map(move |d| vec![n, d])).collect();
+    compare(&fs, fs[0].sym, &cases, release(), 5000).unwrap();
+}
+
+#[test]
+fn grouped_loop_after_first_element() {
+    let src = "fn f(n: usize) -> u32 { let mut a = [1u32; 20]; for i in 1..n { a[i] += i as u32; } a[0] + a[2] + a[8] + a[16] }";
+    let fs = front(src);
+    compare(&fs, fs[0].sym, &(0..=21).map(|n| vec![n]).collect::<Vec<_>>(), release(), 5000).unwrap();
+    let src = "fn f(a: &mut [f64], b: &[f64], x: f64, n: usize) { for i in 1..n { a[i] += x * b[i]; } }";
+    let f = best(src, release());
+    assert!(count(&f, |op| matches!(op, Op::Vector { .. })) > 0, "{}", pon_opt::print(&f));
+}
+
+#[test]
+fn row_packets_preserve_scalar_order_and_float_bits() {
+    let src = "fn f(n: usize, d: usize, x: f64) -> u64 { let mut a = [0.0f64; 40]; a[0] = x; a[1] = -0.0; for i in 0..n { a[i+d] = a[i] * 2.0 + a[i+d]; } let mut r = 0u64; for i in 0..40 { r ^= a[i].to_bits(); } r }";
+    let fs = front(src);
+    let mut cases = vec![];
+    for n in 0..=17 {
+        for d in 0..=n {
+            for x in [0.0f64, -0.0, f64::NAN, f64::INFINITY, 1.25] {
+                cases.push(vec![n, d, x.to_bits()]);
+            }
+        }
+    }
+    compare(&fs, fs[0].sym, &cases, release(), 10000).unwrap();
+}

@@ -66,7 +66,9 @@ impl Checker<'_, '_, '_> {
         self.c.tys[call as usize] = to;
         self.gives(call, to);
         let node = &mut self.p.nodes[id as usize];
-        (node.kind, node.a, node.b, node.c, node.flags) = (K::Deref, call, NONE, NONE, node.flags | CF);
+        // Keep the implicit borrow so a surrounding `let r = &*value`
+        // extends the lifetime of value through this generated call.
+        (node.kind, node.op, node.a, node.b, node.c, node.flags) = (K::Deref, LENT, call, base, NONE, node.flags | CF);
     }
 
     /// `a[i]`, or `a[i..j]` with a range `i`, where a trait says what that is: it becomes `*index(&a, i)`.

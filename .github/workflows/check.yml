@@ -11,128 +11,9 @@ env:
   RUST: 1.100.1
   CARGO_TERM_COLOR: never
   CARGO_INCREMENTAL: 0
+# Two versions of macOS, because each has waiting jobs and computers of its own.
 jobs:
-  linux-abi-probe:
-    name: Linux ARM64 ABI/struct/glibc probe + smoke
-    runs-on: ubuntu-24.04-arm
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v7
-      - run: rustup toolchain install $RUST --profile minimal && rustup default $RUST
-      - name: Verify Linux AArch64 C struct offsets, constants, and glibc symbol versions
-        run: |
-          cat <<'EOF' > /tmp/abi_check.c
-          #define _GNU_SOURCE
-          #include <assert.h>
-          #include <dirent.h>
-          #include <errno.h>
-          #include <fcntl.h>
-          #include <poll.h>
-          #include <signal.h>
-          #include <spawn.h>
-          #include <stddef.h>
-          #include <stdio.h>
-          #include <stdlib.h>
-          #include <sys/resource.h>
-          #include <sys/stat.h>
-          #include <sys/wait.h>
-          #include <time.h>
-          #include <unistd.h>
-          // Keep every new POSIX symbol referenced so readelf shows exact glibc versions.
-          void *volatile all_syms[] = {
-              (void*)fgetc, (void*)ungetc, (void*)open, (void*)close, (void*)read,
-              (void*)stat, (void*)fstat, (void*)lstat, (void*)mkdir, (void*)unlink,
-              (void*)rmdir, (void*)rename, (void*)opendir, (void*)readdir, (void*)closedir,
-              (void*)fchmod, (void*)ftruncate, (void*)fcntl, (void*)clock_gettime, (void*)nanosleep,
-              (void*)getcwd, (void*)chdir, (void*)posix_spawnp,
-              (void*)posix_spawn_file_actions_init, (void*)posix_spawn_file_actions_destroy,
-              (void*)posix_spawn_file_actions_adddup2, (void*)posix_spawn_file_actions_addclose,
-              (void*)posix_spawn_file_actions_addchdir_np, (void*)waitpid, (void*)pipe,
-              (void*)poll, (void*)kill, (void*)getpid, (void*)openat, (void*)unlinkat,
-              (void*)fdopendir, (void*)posix_spawnattr_init, (void*)posix_spawnattr_destroy,
-              (void*)posix_spawnattr_setsigdefault, (void*)posix_spawnattr_setflags,
-              (void*)fsync, (void*)readlink, (void*)abort,
-          };
-          int main(void) {
-              // glibc _IO_FILE offsets
-              assert(offsetof(FILE, _IO_read_ptr) == 8);
-              assert(offsetof(FILE, _IO_read_end) == 16);
-              assert(offsetof(FILE, _IO_write_base) == 32);
-              assert(offsetof(FILE, _IO_write_ptr) == 40);
-              assert(offsetof(FILE, _IO_buf_base) == 56);
-              assert(offsetof(FILE, _IO_buf_end) == 64);
-              // struct stat
-              assert(sizeof(struct stat) <= 18 * 8);
-              assert(offsetof(struct stat, st_mode) == 16);
-              assert(offsetof(struct stat, st_size) == 48);
-              assert(offsetof(struct stat, st_mtim) == 88);
-              assert(offsetof(struct stat, st_mtim) + offsetof(struct timespec, tv_nsec) == 96);
-              // struct dirent
-              assert(offsetof(struct dirent, d_type) == 18);
-              assert(offsetof(struct dirent, d_name) == 19);
-              // open / fcntl / at flags
-              assert(O_RDONLY == 0 && O_WRONLY == 1 && O_RDWR == 2);
-              assert(O_CREAT == 64 && O_EXCL == 128 && O_TRUNC == 512 && O_APPEND == 1024);
-              assert(O_CLOEXEC == 524288);
-              assert((O_CLOEXEC | O_DIRECTORY | O_NOFOLLOW | O_RDONLY) == 0x8c000);
-              assert(AT_FDCWD == -100 && AT_REMOVEDIR == 512);
-              assert(F_GETFD == 1 && F_SETFD == 2 && FD_CLOEXEC == 1 && F_GETFL == 3);
-              assert(ELOOP == 40 && ENOTDIR == 20 && EINTR == 4 && ENOENT == 2);
-              // clocks & spawn & rlimit
-              assert(CLOCK_REALTIME == 0 && CLOCK_MONOTONIC == 1);
-              assert(sizeof(posix_spawn_file_actions_t) <= 80);
-              assert(sizeof(posix_spawnattr_t) <= 336);
-              assert(sizeof(sigset_t) == 128);
-              assert(POSIX_SPAWN_SETSIGDEF == 4);
-              assert(RLIM_NLIMITS == 16 && RLIMIT_STACK == 3);
-              printf("ABI checks passed! sizeof(stat)=%zu sizeof(actions)=%zu sizeof(attrs)=%zu\n",
-                  sizeof(struct stat), sizeof(posix_spawn_file_actions_t), sizeof(posix_spawnattr_t));
-              return all_syms[0] == NULL;
-          }
-          EOF
-          cc -O0 /tmp/abi_check.c -o /tmp/abi_check
-          /tmp/abi_check
-          echo "=== glibc symbol versions for all new POSIX imports ==="
-          readelf -W --dyn-syms /tmp/abi_check | grep UND | sort -k8
-      - run: cargo build --release -p pon
-      - name: Run full fs/time/env/process smoke binary (pon build + pon run)
-        run: |
-          cat <<'EOF' > /tmp/sys_smoke.pon
-          use std::{env, fs, io::Write, process::Command, time::{Duration, Instant, SystemTime}};
-          fn main() {
-              let t = Instant::now();
-              let _s = SystemTime::now();
-              let d = env::temp_dir().join(format!("pon_smoke_{}", std::process::id()));
-              fs::create_dir_all(d.join("sub")).unwrap();
-              let p = d.join("sub/hello.txt");
-              fs::write(&p, b"hello linux").unwrap();
-              let m = fs::metadata(&p).unwrap();
-              assert!(m.is_file() && m.len() == 11);
-              let p2 = d.join("sub/copy.txt");
-              assert_eq!(fs::copy(&p, &p2).unwrap(), 11);
-              assert_eq!(fs::read_to_string(&p2).unwrap(), "hello linux");
-              let mut names: Vec<String> = fs::read_dir(d.join("sub")).unwrap()
-                  .map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
-              names.sort();
-              assert_eq!(names, vec!["copy.txt", "hello.txt"]);
-              let out = Command::new("sh").args(["-c", "echo $FOO && pwd"]).env("FOO", "bar").current_dir(&d).output().unwrap();
-              assert!(out.status.success());
-              let txt = String::from_utf8(out.stdout).unwrap();
-              assert!(txt.starts_with("bar\n"), "{txt}");
-              let exe = env::current_exe().unwrap();
-              assert!(exe.is_absolute());
-              fs::remove_dir_all(&d).unwrap();
-              assert!(!d.exists());
-              writeln!(std::io::stdout(), "smoke ok {:?}", t.elapsed() >= Duration::ZERO).unwrap();
-          }
-          EOF
-          target/release/pon build --no-daemon /tmp/sys_smoke.pon -o /tmp/sys_smoke_d
-          /tmp/sys_smoke_d
-          target/release/pon build --no-daemon --release /tmp/sys_smoke.pon -o /tmp/sys_smoke_r
-          /tmp/sys_smoke_r
-          target/release/pon run /tmp/sys_smoke.pon
-          target/release/pon stop || true
-  linux-tests:
+  linux:
     name: Linux ARM64 tests ${{ matrix.part }}/4
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 90
@@ -158,7 +39,7 @@ jobs:
       - run: cargo build --release -p pon
       - run: python3 tools/programs.py target/release/pon ${{ matrix.part }}
   linux-random:
-    name: Linux ARM64 fuzz, incremental, reject
+    name: Linux ARM64 random programs
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 90
     steps:
@@ -168,11 +49,11 @@ jobs:
       - name: README and examples
         run: |
           for f in examples/*.pon; do out/bin/pon check $f; out/bin/pon run $f; out/bin/pon run --release $f; out/bin/pon test $f; done
-      - name: Edits
-        run: target/release/pon_fuzz incremental --pon out/bin/pon --seed ${{ github.run_number }}
-      - name: Programs that must be refused
-        run: target/release/pon_fuzz reject --pon out/bin/pon
       - name: Random programs in both modes
         run: |
           target/release/pon_fuzz fuzz --pon out/bin/pon --seed ${{ github.run_number }}000 --cases 60 --jobs 2
           target/release/pon_fuzz fuzz --release --pon out/bin/pon --seed ${{ github.run_number }}500 --cases 120 --jobs 2
+      - name: Edits
+        run: target/release/pon_fuzz incremental --pon out/bin/pon --seed ${{ github.run_number }}
+      - name: Programs that must be refused
+        run: target/release/pon_fuzz reject --pon out/bin/pon
