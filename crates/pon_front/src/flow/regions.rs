@@ -1,0 +1,506 @@
+//! The regions in types: one for each lifetime that a value has, in the order of
+//! `Types::slots`, and what follows for them when a value becomes another.
+use super::loans::ALWAYS;
+use super::*;
+use crate::builtin::{Arg, Gives, HOLDER, Needs};
+use crate::types::Kind as T;
+use crate::instance::is_std;
+use crate::written::{ANON, BOUND, FIRST, LINK, Lt, STATIC, TraitRef};
+use std::rc::Rc;
+
+/// The regions of a value: `n` of them in `Loans::pool`, from `at` on.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(super) struct Val { pub at: u32, pub n: u32 }
+/// Of something without lifetimes, or that nothing reaches.
+pub(super) const NO: Val = Val { at: 0, n: 0 };
+/// Of a text that lasts for ever.
+pub(super) const EVER: Val = Val { at: 0, n: 1 };
+impl Val {
+    pub fn sub(self, from: usize, n: usize) -> Val { if n == 0 || self.n == 0 { NO } else { Val { at: self.at + from as u32, n: n as u32 } } }
+    /// All but the first, which for a reference are those of what it leads to.
+    pub fn inner(self) -> Val { self.sub(1, self.n.saturating_sub(1) as usize) }
+}
+
+/// How a lifetime in a type may change when a value becomes one of the same type with others.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(super) enum Way {
+    /// It may get shorter.
+    Along,
+    /// It may get longer: that of something that a function is given.
+    Against,
+    /// It stays the same.
+    Both,
+}
+impl Way { fn turned(self) -> Way { match self { Way::Along => Way::Against, Way::Against => Way::Along, w => w } } }
+
+/// What the declaration of a struct or enum says about its lifetimes and type parameters.
+#[derive(Default, PartialEq)]
+pub(super) struct Facts {
+    /// Those that must stay the same, because something can be written with them, as bits.
+    fixed: u64,
+    fixed_types: u64,
+    /// The first of these lasts at least as long as the second.
+    pub longer: Vec<(Lt, Lt)>,
+    /// The same for all that is in a type.
+    pub lasting: Vec<(u8, Lt)>,
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum Anon {
+    /// A new one for each.
+    New,
+    Is(u32),
+    /// Each is one of the header, for this parameter.
+    Outer(u32),
+    /// A new one for each call.
+    Each,
+}
+/// What lifetimes and type parameters stand for where a type is written.
+#[derive(Clone, Copy)]
+pub(super) struct Names<'n> {
+    /// The declaration that it is written in, and the types of its parameters.
+    pub of: SymId,
+    pub env: &'n [Tv],
+    pub named: &'n [u32],
+    /// The regions in each of those types.
+    pub types: &'n [Vec<u32>],
+    /// The lifetimes that a bound declares for itself are new ones for each call.
+    pub calls: bool,
+    /// For those that are not written.
+    pub anon: Anon,
+    /// References last no longer than what they lead to: note that.
+    pub sound: bool,
+    pub at: (u32, u32),
+    /// The lifetimes that the parameters of a function leave out which is called, for what it hides in its result.
+    /// None: the function is this one.
+    pub hidden: Option<&'n [u32]>,
+}
+
+impl Flow<'_, '_, '_> {
+    /// New regions for a value of type `t`.
+    pub(super) fn fresh(&mut self, t: Tv, owner: u32) -> Val {
+        if !self.full || t < STRUCT { return NO }
+        let n = self.tt.slots(&self.tt.vars, t);
+        self.regions_for(n, owner)
+    }
+    pub(super) fn regions_for(&mut self, n: usize, owner: u32) -> Val {
+        if n == 0 { return NO }
+        let at = self.l.pool.len() as u32;
+        for _ in 0..n { let r = self.l.region(owner); self.l.pool.push(r) }
+        Val { at, n: n as u32 }
+    }
+    pub(super) fn pooled(&mut self, regions: &[u32]) -> Val {
+        if regions.is_empty() { return NO }
+        self.l.pool.extend_from_slice(regions);
+        Val { at: (self.l.pool.len() - regions.len()) as u32, n: regions.len() as u32 }
+    }
+    pub(super) fn regions_of(&self, v: Val) -> &[u32] { &self.l.pool[v.at as usize..][..v.n as usize] }
+    pub(super) fn slots(&self, t: Tv) -> usize { self.tt.slots(&self.tt.vars, t) }
+
+    pub(super) fn uses(&mut self, v: Val, at: (u32, u32)) { for i in 0..v.n { self.event(Event::Use(self.l.pool[(v.at + i) as usize], at)) } }
+    /// The value gets regions that are its own.
+    pub(super) fn defines(&mut self, v: Val) { for i in 0..v.n { self.event(Event::Def(self.l.pool[(v.at + i) as usize])) } }
+
+    /// A value of type `t` with the regions `from` can be one with those in `to`.
+    /// `both`: and the other way round, because something can be written there.
+    pub(super) fn relate(&mut self, from: Val, to: Val, t: Tv, both: bool, at: (u32, u32)) {
+        if from.n == 0 || to.n == 0 || self.dead { return }
+        let edge = |f: &mut Self, i: usize, way: Way| {
+            let Some((a, b)) = f.regions_of(from).get(i).copied().zip(f.regions_of(to).get(i).copied()) else { return };
+            if way != Way::Against { f.l.flow(a, b, at) }
+            if way != Way::Along { f.l.flow(b, a, at) }
+        };
+        self.each_slot(t, &mut 0, if both { Way::Both } else { Way::Along }, &mut |f, i, way| edge(f, i, way));
+    }
+    /// How long the value of a `dyn` lasts may be said shorter even behind a `&mut`, as nobody can put another one there.
+    /// That happens to the value `v` of a node where its type is known before.
+    pub(super) fn shorter(&mut self, id: u32, v: Val) -> Val {
+        if !self.full || self.dead || v.n < 2 { return v }
+        let (t, at) = (self.c.ty(id), self.span(id));
+        if self.tt.kind(t) != Some(T::RefMut) || !self.tt.is_object(self.behind_type(t)) || self.c.stay.contains(&id) { return v }
+        let new = self.fresh(t, NONE);
+        self.defines(new);
+        self.uses(v, at);
+        self.relate(v.sub(0, 1), new.sub(0, 1), t, false, at);
+        let [from, to] = [v, new].map(|v| self.regions_of(v)[1]);
+        self.l.flow(from, to, at);
+        self.relate(v.sub(2, v.n as usize - 2), new.sub(2, v.n as usize - 2), t, true, at);
+        new
+    }
+    /// Go through the lifetimes in a type, with the way in which each may change.
+    pub(super) fn each_slot(&mut self, t: Tv, i: &mut usize, mut way: Way, f: &mut impl FnMut(&mut Self, usize, Way)) {
+        let mut t = self.tt.vars.settle(t);
+        while let Some(d) = self.tt.get(t) {
+            match d.kind {
+                T::RefStr => { f(self, *i, way); *i += 1; return }
+                T::Str | T::String | T::Fault => return,
+                T::Ref | T::RefMut => { f(self, *i, way); *i += 1; if d.kind == T::RefMut { way = Way::Both } }
+                k if k.is_compound() => {
+                    for p in self.tt.parts_of(d).to_vec() { self.each_slot(p, i, way, f) }
+                    return;
+                }
+                _ => {}
+            }
+            t = self.tt.vars.settle(d.elem);
+        }
+        if is_param(t) {
+            // Nothing is known of how others change.
+            let n = self.slots(t);
+            for _ in 0..n { f(self, *i, if n > 1 || self.tt.is_opaque(t) { Way::Both } else { way }); *i += 1 }
+            return;
+        }
+        let Some(s) = self.tt.as_struct(t) else { return };
+        let (sym, lives, args) = (s.sym, s.lives, s.args.clone());
+        if s.object {
+            // Of what it is about nothing can be another.
+            let all = s.closure.map_or(args, |c| { let c = &self.tt.closures[c as usize]; vec![c.params, c.ret] });
+            f(self, *i, way);
+            *i += 1;
+            for t in all { self.each_slot(t, i, Way::Both, f) }
+            return;
+        }
+        if let Some(c) = s.closure {
+            // What it is given goes the other way.
+            let c = &self.tt.closures[c as usize];
+            let all: Vec<Tv> = self.tt.fields_of(s).iter().map(|f| f.ty).chain([c.params, c.ret]).collect();
+            for (k, t) in all.iter().enumerate() { self.each_slot(*t, i, if k == all.len() - 2 { way.turned() } else { way }, f) }
+            return;
+        }
+        if lives == 0 && args.is_empty() { return }
+        let facts = self.facts(sym);
+        let of = |fixed: u64, k: usize| if fixed >> k & 1 != 0 { Way::Both } else { way };
+        for k in 0..lives { f(self, *i, of(facts.fixed, k as usize)); *i += 1 }
+        for (k, a) in args.iter().enumerate() { self.each_slot(*a, i, of(facts.fixed_types, k), f) }
+    }
+
+    /// The regions in a type as it is written. `as_`: the type that it is, if a part of it may be
+    /// left open.
+    pub(super) fn annotate(&mut self, t: &Type, as_: Tv, n: Names, out: &mut Vec<u32>) {
+        let part = |f: &Self, i: usize| {
+            let t = f.tt.vars.settle(as_);
+            if let Some(s) = f.tt.as_struct(t) { return s.args.get(i).copied().unwrap_or(ERR) }
+            f.tt.get(t).map_or(ERR, |d| if d.kind.is_compound() { f.tt.parts_of(d).get(i).copied().unwrap_or(ERR) } else { d.elem })
+        };
+        match t {
+            Type::Ref(l, inner) | Type::RefMut(l, inner) => {
+                let r = self.named(*l, n);
+                let from = out.len();
+                out.push(r);
+                match &**inner {
+                    Type::Dyn(of) if of.1 == LINK => {
+                        // In a body, what is not written is not said to be the same.
+                        let r = if self.in_body && *l == ANON { self.l.region(NONE) } else { r };
+                        self.object_run(&of.0, r, part(self, 0), n, out)
+                    }
+                    _ => self.annotate(inner, part(self, 0), n, out),
+                }
+                if n.sound { for i in from + 1..out.len() { self.l.flow(out[i], r, n.at) } }
+            }
+            Type::Slice(t) | Type::Vec(t) | Type::Option(t) => self.annotate(t, part(self, 0), n, out),
+            Type::Array(a) => self.annotate(&a.0, part(self, 0), n, out),
+            Type::Tuple(parts) => for (i, p) in parts.iter().enumerate() { self.annotate(p, part(self, i), n, out) },
+            Type::Result(both) => { self.annotate(&both.0, part(self, 0), n, out); self.annotate(&both.1, part(self, 1), n, out) }
+            Type::Named(name) => self.declared(name, &[], vec![], n, out),
+            Type::Of(of) => {
+                let args = of.args.iter().enumerate().map(|(i, a)| { let mut run = vec![]; self.annotate(a, part(self, i), n, &mut run); run }).collect();
+                self.declared(&of.name, &of.lives, args, n, out)
+            }
+            Type::Param(i) => out.extend(n.types.get(*i as usize).into_iter().flatten()),
+            // Nobody looks at those that are new for each call.
+            Type::Pointer(of) => {
+                let outer = self.declared_here.take();
+                for (i, p) in of.parts().enumerate() { self.annotate(p, part(self, i), Names { calls: false, sound: false, ..n }, out) }
+                self.declared_here = outer;
+            }
+            Type::Dyn(of) => { let r = self.named(of.1, n); self.object_run(&of.0, r, as_, n, out) }
+            Type::Assoc(a) => { let run = self.projection(a, n); out.extend(run) }
+            Type::Opaque(k) => if let Some(anon) = n.hidden { self.hidden_run(*k, anon, n, out) } else { out.extend(self.hides.get(*k as usize).into_iter().flatten()) },
+            Type::Open if as_ != ERR => for _ in 0..self.slots(as_) { out.push(self.l.region(NONE)) },
+            _ => {}
+        }
+    }
+    /// The same for what a function hides that is called: `anon` are the lifetimes that its parameters leave out.
+    fn hidden_run(&mut self, k: u8, anon: &[u32], n: Names, out: &mut Vec<u32>) {
+        let Ok(is) = self.tt.inside(n.of, n.env.to_vec(), |tt| tt.resolve(&Type::Opaque(k), "", At::Fn)) else { return };
+        let all = anon.iter().chain(n.named).chain(n.types.iter().flatten()).copied();
+        if !self.tt.params.get(is.wrapping_sub(PARAM) as usize).is_some_and(|p| p.hidden.is_some()) {
+            // The function calls itself. What of all this is where is not known.
+            let all: Vec<u32> = all.collect();
+            for _ in 0..self.slots(is) {
+                let r = self.l.region(NONE);
+                for a in &all { self.l.flow(*a, r, n.at); self.l.flow(r, *a, n.at) }
+                out.push(r);
+            }
+            return;
+        }
+        let Some(g) = self.tt.generics_of(n.of) else { return };
+        let Some((_, l)) = g.lasting.iter().find(|l| l.0 == Type::Opaque(k)) else { return out.extend(all) };
+        // The bounds say how long it lasts, so nothing in it lasts for less, but for what they mention.
+        let (last, mut met, mut types, mut nested) = (self.named(*l, n), vec![], 0u64, false);
+        for t in g.opaque.get(k as usize).into_iter().flatten().flat_map(TraitRef::parts) {
+            self.tt.inside(n.of, n.env.to_vec(), |tt| tt.lifetimes(t, &mut met));
+            t.walk(&mut |t| match t { Type::Param(i) => types |= 1 << i, Type::Opaque(_) => nested = true, _ => {} });
+        }
+        for b in g.opaque.get(k as usize).into_iter().flatten() { met.extend(&b.lives) }
+        let mut add = |f: &mut Self, r: u32, is_met: bool| out.push(if is_met || nested { r } else { let new = f.l.region(NONE); f.l.flow(last, new, n.at); new });
+        for r in anon { add(self, *r, met.contains(&ANON)) }
+        for (i, r) in n.named.iter().enumerate() { add(self, *r, met.contains(&(FIRST + i as Lt))) }
+        for (i, run) in n.types.iter().enumerate() { for r in run { add(self, *r, types >> i & 1 != 0) } }
+    }
+    /// The same for `dyn of`, whose own lifetime is `r`.
+    fn object_run(&mut self, of: &TraitRef, r: u32, as_: Tv, n: Names, out: &mut Vec<u32>) {
+        out.push(r);
+        let n = if of.is_call() { Names { calls: false, sound: false, ..n } } else { n };
+        let outer = if of.is_call() { self.declared_here.take() } else { None };
+        for (i, p) in self.tt.object_parts(of).into_iter().enumerate() {
+            let is = self.tt.as_struct(self.tt.vars.settle(as_)).and_then(|s| s.args.get(i).copied()).unwrap_or(ERR);
+            self.annotate(p, is, n, out)
+        }
+        if outer.is_some() { self.declared_here = outer }
+    }
+    /// The same for the name of a declared type, whose arguments have the regions `args`.
+    fn declared(&mut self, name: &str, given: &[Lt], args: Vec<Vec<u32>>, n: Names, out: &mut Vec<u32>) {
+        let (sym, count) = match self.tt.sigs.look(name, is_std(n.of)) {
+            Some((sym, Sig::Struct(StructSig { generics: Some(g), .. }) | Sig::Alias(AliasSig { generics: Some(g), .. }))) => (sym, g.lives.len()),
+            Some((sym, Sig::Alias(_))) => (sym, 0),
+            _ => return,
+        };
+        let named: Vec<u32> = (0..count).map(|i| self.named(given.get(i).copied().unwrap_or(ANON), n)).collect();
+        if let Some(Sig::Alias(a)) = self.tt.sigs.signature(sym) {
+            let env = vec![ERR; args.len()];
+            return self.annotate(&a.ty, ERR, Names { of: sym, env: &env, named: &named, types: &args, ..n }, out);
+        }
+        if n.sound { self.lasting(sym, &named, &args, n.at) }
+        out.extend(named);
+        out.extend(args.into_iter().flatten());
+    }
+    /// What a declared type demands of its arguments.
+    pub(super) fn lasting(&mut self, sym: SymId, named: &[u32], args: &[Vec<u32>], at: (u32, u32)) {
+        if named.is_empty() { return }
+        let facts = self.facts(sym);
+        for &(a, b) in &facts.longer { let [a, b] = [a, b].map(|l| self.life(l, named)); self.l.flow(a, b, at) }
+        for &(t, l) in &facts.lasting { let l = self.life(l, named); for &r in args.get(t as usize).into_iter().flatten() { self.l.flow(r, l, at) } }
+    }
+    pub(super) fn named(&mut self, l: Lt, n: Names) -> u32 {
+        match l {
+            ANON => {
+                let r = match n.anon { Anon::New => self.l.region(NONE), Anon::Is(r) => r, Anon::Outer(p) => self.l.outer(p), Anon::Each => { self.each += 1; EACH + self.each - 1 } };
+                if let Some(all) = &mut self.left_out { all.push(r) }
+                r
+            }
+            STATIC => ALWAYS,
+            l if l >= BOUND && n.calls => EACH + (l - BOUND) as u32,
+            l if l >= BOUND => self.declared_by_bound(l, n.at),
+            l => n.named.get((l - FIRST) as usize).copied().unwrap_or(ALWAYS),
+        }
+    }
+
+    /// The region of a lifetime that a bound declares for itself, as in `for<'a> &'a T: Trait`.
+    fn declared_by_bound(&mut self, l: Lt, at: (u32, u32)) -> u32 {
+        let Some((all, known)) = &self.declared_here else { return ALWAYS };
+        if let Some(r) = known.iter().find(|k| k.0 == l) { return r.1 }
+        let all = *all;
+        let r = if !all { self.l.region(NONE) } else if let Some(r) = self.l.any_life(at) { r } else {
+            self.diags.push(diag("unsupported", at.0, at.1, "this needs too many lifetimes; use a function of its own for a part of it".into()));
+            ALWAYS
+        };
+        if let Some(d) = &mut self.declared_here { d.1.push((l, r)) }
+        r
+    }
+
+    /// What is known of the lifetimes of a declared type. Types may refer to each other, so
+    /// this goes on until nothing changes.
+    pub(super) fn facts(&mut self, sym: SymId) -> Rc<Facts> {
+        if let Some(f) = self.known.iter().find(|f| f.0 == sym) { return f.1.clone() }
+        let from = self.known.len();
+        self.known.push((sym, Rc::default()));
+        let mut change = true;
+        while change {
+            change = false;
+            let mut i = from;
+            while i < self.known.len() {
+                let sym = self.known[i].0;
+                let Some(Sig::Struct(s)) = self.tt.sigs.signature(sym) else { i += 1; continue };
+                let mut new = Facts::default();
+                // Shared access permits writing T through either cell.
+                if is_std(sym) && matches!(self.tt.sigs.name(sym), "Cell" | "RefCell") { new.fixed_types = 1 }
+                if let Some(g) = &s.generics {
+                    for l in g.outlives.iter().filter(|l| l.0 >= FIRST && l.1 >= FIRST) { add(&mut new.longer, *l) }
+                    for (t, l) in &g.lasting { if let Type::Param(t) = t { add(&mut new.lasting, (*t, *l)) } }
+                }
+                for f in s.fields.iter().chain(s.variants.iter().flatten().flat_map(|v| &v.fields)) { self.learn(&f.ty, false, is_std(sym), &mut new) }
+                if *self.known[i].1 != new { self.known[i].1 = Rc::new(new); change = true }
+                i += 1;
+            }
+        }
+        self.known[from].1.clone()
+    }
+    /// What one field adds to that.
+    fn learn(&mut self, t: &Type, both: bool, std: bool, new: &mut Facts) {
+        // Those of what a function is given are none of the type.
+        let own = |l: Lt| (FIRST..LINK).contains(&l);
+        let mark = |new: &mut Facts, l: Lt, both: bool| if both && own(l) { new.fixed |= 1 << (l - FIRST) };
+        // Everything in `t` lasts at least as long as `l`.
+        let lasts = |new: &mut Facts, t: &Type, l: Lt| {
+            if l >= LINK { return }
+            for longer in t.lifetimes() { if own(longer) && l >= FIRST && longer != l { add(&mut new.longer, (longer, l)) } }
+            t.walk(&mut |t| if let Type::Param(i) = t { add(&mut new.lasting, (*i, l)) });
+        };
+        match t {
+            Type::Ref(l, inner) | Type::RefMut(l, inner) => {
+                mark(new, *l, both || matches!((t, &**inner), (Type::RefMut(..), Type::Dyn(of)) if of.1 == LINK));
+                lasts(new, inner, *l);
+                self.learn(inner, both || matches!(t, Type::RefMut(..)), std, new);
+            }
+            Type::Slice(t) | Type::Vec(t) | Type::Option(t) => self.learn(t, both, std, new),
+            Type::Array(a) => self.learn(&a.0, both, std, new),
+            Type::Tuple(parts) => for p in parts { self.learn(p, both, std, new) },
+            Type::Result(b) => { self.learn(&b.0, both, std, new); self.learn(&b.1, both, std, new) }
+            Type::Param(i) => new.fixed_types |= (both as u64) << i,
+            // What follows from a type says nothing of how that changes, and what a function is given goes the
+            // other way.
+            Type::Assoc(_) | Type::Pointer(_) => {
+                t.walk(&mut |t| if let Type::Param(i) = t { new.fixed_types |= 1 << i });
+                for l in t.lifetimes() { mark(new, l, true) }
+            }
+            Type::Dyn(of) => {
+                for p in of.0.parts() { self.learn(p, true, std, new); p.walk(&mut |t| if let Type::Param(i) = t { new.fixed_types |= 1 << i }) }
+                if of.1 != LINK { mark(new, of.1, both) }
+                for l in of.0.parts().flat_map(Type::lifetimes) { mark(new, l, true) }
+            }
+            Type::Of(of) => {
+                let Some((sym, sig)) = self.tt.sigs.look(&of.name, std) else { return };
+                let is_struct = matches!(sig, Sig::Struct(_));
+                if is_struct && !self.known.iter().any(|k| k.0 == sym) { self.known.push((sym, Rc::default())) }
+                let known = self.known.iter().find(|k| k.0 == sym).map(|k| k.1.clone()).unwrap_or_default();
+                for (i, l) in of.lives.iter().enumerate() { mark(new, *l, both || !is_struct || known.fixed >> i & 1 != 0) }
+                for (a, b) in &known.longer {
+                    if let (Some(&a), Some(&b)) = (of.lives.get((a - FIRST) as usize), of.lives.get((b - FIRST) as usize)) && a >= FIRST && b >= FIRST && a != b { add(&mut new.longer, (a, b)) }
+                }
+                for (t, l) in &known.lasting { if let (Some(t), Some(&l)) = (of.args.get(*t as usize), if *l < FIRST { Some(l) } else { of.lives.get((l - FIRST) as usize) }) { lasts(new, t, l) } }
+                for (i, a) in of.args.iter().enumerate() { self.learn(a, both || !is_struct || known.fixed_types >> i & 1 != 0, std, new) }
+            }
+            _ => {}
+        }
+    }
+
+    /// What a built-in method makes of its receiver and arguments, which are the borrows from
+    /// `base` on. What the arguments put into the receiver is in it from then on.
+    pub(super) fn built_in(&mut self, n: Node, base: usize) -> Val {
+        let m = &METHODS[n.op as usize];
+        let (val, t) = (self.borrows[base].val, self.borrows[base].ty);
+        let (by, inside) = if self.borrows[base].by.is_some() { (self.regions_of(val).first().copied(), val.inner()) } else { (None, val) };
+        let known: &[Known] = match m.needs { Needs::Clone => &[Known::Clone], Needs::Equal => &[Known::PartialEq], Needs::Default => &[Known::Default], Needs::Show | Needs::ShowError => &[Known::Debug], _ => &[] };
+        if !known.is_empty() && self.tt.custom_object() { let run = self.regions_of(inside).to_vec(); self.by_hand(t, &mut &run[..], known, self.borrows[base].at) }
+        let compound = self.tt.is_compound(t);
+        // The elements, or the value.
+        let elem = if compound { self.part_val(t, 0, inside) } else { inside };
+        let elem_t = if compound { self.part_type(t, 0) } else { self.tt.get(t).map_or(ERR, |d| self.tt.vars.settle(d.elem)) };
+        for (k, a) in m.args.iter().enumerate() {
+            let Some((from, by, at)) = self.borrows.get(base + 1 + k).map(|b| (b.val, b.by, b.at)) else { break };
+            match a {
+                Arg::Elem => self.relate(from, elem, elem_t, false, at),
+                Arg::Same if m.on & HOLDER != 0 => self.relate(from, inside, t, false, at),
+                Arg::Vec => self.relate(from.inner(), elem, elem_t, true, at),
+                Arg::Slice if m.takes != Takes::Look => { let from = if by.is_some() { from.inner() } else { from.sub(1, elem.n as usize) }; self.relate(from, elem, elem_t, false, at) }
+                _ => {}
+            }
+            // `Err(x)` has the type of what `ok_or` is given, and `and` gives that itself.
+            if m.gives == Gives::Given { return from }
+            if m.gives == Gives::OrError {
+                let mut all = self.regions_of(inside).to_vec();
+                all.extend(self.regions_of(if by.is_some() { from.inner() } else { from }));
+                return self.pooled(&all);
+            }
+        }
+        let refer = |f: &mut Self, what: &[Val]| {
+            let mut all = vec![];
+            for v in what { all.extend(by); all.extend(f.regions_of(*v)) }
+            f.pooled(&all)
+        };
+        match m.gives {
+            Gives::Text | Gives::Bytes | Gives::SomeText => refer(self, &[NO]),
+            Gives::SomePair => refer(self, &[NO, NO]),
+            Gives::Slice | Gives::SomePart | Gives::SomePartMut | Gives::ElemMut => refer(self, &[elem]),
+            Gives::Refs => { let parts: Vec<Val> = (0..self.tt.get(t).map_or(0, |d| d.len as u32)).map(|i| self.part_val(t, i, inside)).collect(); refer(self, &parts) }
+            Gives::Derefs => refer(self, &[elem]),
+            Gives::Elem | Gives::SomeElem => elem,
+            Gives::Error | Gives::SomeError => self.part_val(t, 1, inside),
+            Gives::Same | Gives::Vec | Gives::SomeSame => inside,
+            // Without the reference.
+            Gives::Owned => inside.inner(),
+            Gives::Unit | Gives::Usize | Gives::Bool | Gives::String | Gives::SomeUsize | Gives::SomeU32 | Gives::SomeChar | Gives::Found | Gives::Parsed | Gives::Flagged | Gives::Given | Gives::OrError => NO,
+        }
+    }
+
+    // -------------------------------------------- Steps into a value
+
+    /// Step to a field or part.
+    pub(super) fn into_part(&mut self, p: &mut Place, i: u32) {
+        let t = self.part_type(p.ty, i);
+        if self.tt.as_struct(p.ty).is_some_and(|s| s.marked()) && !p.steps.contains(&DEREF) { p.within = Some((p.ty, p.steps.len() as u32)) }
+        if self.full {
+            let n = if t < STRUCT { 0 } else { self.slots(t) };
+            p.val = if n == 0 { NO } else if let Some(d) = self.tt.get(p.ty) {
+                let before = self.tt.parts_of(d)[..i as usize].iter().map(|p| self.slots(*p)).sum();
+                p.val.sub(before, n)
+            } else { self.field_val(p.ty, i, p.val) };
+        }
+        p.ty = t;
+        p.steps.push(i);
+    }
+    /// The regions of a field of a struct that has the regions `v`.
+    pub(super) fn field_val(&mut self, t: Tv, i: u32, v: Val) -> Val {
+        // One without lifetimes can have references that last for ever.
+        let Some(s) = self.tt.as_struct(t).filter(|_| self.slots(t) == v.n as usize) else { return NO };
+        if s.closure.is_some() {
+            let fields: Vec<usize> = self.tt.fields_of(s)[..=i as usize].iter().map(|f| self.slots(f.ty)).collect();
+            return v.sub(fields[..i as usize].iter().sum(), fields[i as usize]);
+        }
+        let (sym, env) = (s.sym, s.args.clone());
+        let (named, types) = self.arguments_in(t, v);
+        let Some(Sig::Struct(s)) = self.tt.sigs.signature(sym) else { return NO };
+        let Some(f) = s.fields.iter().chain(s.variants.iter().flatten().flat_map(|v| &v.fields)).nth(i as usize) else { return NO };
+        let mut out = vec![];
+        self.annotate(&f.ty, ERR, Names { of: sym, env: &env, named: &named, types: &types, calls: false, anon: Anon::New, sound: false, at: (0, 0), hidden: None }, &mut out);
+        self.pooled(&out)
+    }
+    /// What the lifetimes and type parameters of a declared type stand for in a value of it.
+    pub(super) fn arguments_in(&self, t: Tv, v: Val) -> (Vec<u32>, Vec<Vec<u32>>) {
+        let (all, Some(s)) = (self.regions_of(v), self.tt.as_struct(t)) else { return Default::default() };
+        let (named, mut rest) = all.split_at((s.lives as usize).min(all.len()));
+        let types = s.args.iter().map(|a| { let (this, more) = rest.split_at(self.slots(*a).min(rest.len())); rest = more; this.to_vec() }).collect();
+        (named.to_vec(), types)
+    }
+    /// The regions of a part of a tuple or the like, or of a field.
+    pub(super) fn part_val(&mut self, t: Tv, i: u32, v: Val) -> Val {
+        let mut p = Place { val: v, ty: t, ..Place::new(NONE, vec![]) };
+        self.into_part(&mut p, i);
+        p.val
+    }
+    /// Step to a part of a list that a pattern is for.
+    pub(super) fn into_list(&mut self, p: &mut Place, i: u32) {
+        p.ty = self.part_type(p.ty, i);
+        p.steps.push(i);
+    }
+    /// Step to an element.
+    pub(super) fn into_element(&mut self, p: &mut Place) {
+        p.ty = self.tt.get(p.ty).map_or(ERR, |d| self.tt.vars.settle(d.elem));
+        p.steps.push(INDEX);
+    }
+    /// Step to what a reference leads to.
+    pub(super) fn into_target(&mut self, p: &mut Place) {
+        let shared = self.tt.kind(p.ty) != Some(T::RefMut);
+        if !shared && p.via.is_empty() { p.via.extend(self.keeper(p.root)) }
+        if let Some(&r) = self.regions_of(p.val).first() {
+            // What is behind a `&` lasts as long as that says.
+            if shared { p.via.clear() }
+            p.via.push(r);
+        } else if shared { p.via.clear() }
+        p.shared |= shared;
+        p.val = p.val.inner();
+        p.ty = if p.ty == REF_STR { STR } else { self.behind_type(p.ty) };
+        p.steps.push(DEREF);
+    }
+}
+fn add<T: PartialEq>(list: &mut Vec<T>, x: T) { if !list.contains(&x) { list.push(x) } }

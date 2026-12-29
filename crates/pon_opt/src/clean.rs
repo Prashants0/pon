@@ -12,7 +12,16 @@ struct DeadScratch {
     of: Vec<u32>,
 }
 
+#[derive(Default)]
+struct ControlScratch {
+    uses: Vec<u32>,
+    count: Vec<u32>,
+    loops: Vec<bool>,
+    empty: Vec<bool>,
+}
+
 thread_local! {
+    static CONTROL: Cell<Option<Box<ControlScratch>>> = const { Cell::new(None) };
     static DEAD: Cell<Option<Box<DeadScratch>>> = const { Cell::new(None) };
 }
 
@@ -113,22 +122,31 @@ pub fn overwritten(f: &mut Func, lent: &[Lent]) {
 pub fn control(f: &mut Func) {
     let n = f.blocks.len();
     if n == 1 { return }
-    // How often each value is used, and by the terminator of its own block.
-    let mut uses = vec![0u32; f.nodes.len()];
-    for bl in &f.blocks {
-        for &v in &bl.nodes { f.node(v).op.operands(&f.pool, |u| uses[u.0 as usize] += 1) }
-        for_term(&bl.term, |u| uses[u.0 as usize] += 1);
-    }
-    let mut count = vec![0u32; n];
-    let mut loops = vec![false; n];
+    let mut scratch = CONTROL.take().unwrap_or_default();
+    let ControlScratch { uses, count, loops, empty } = &mut *scratch;
+    count.clear();
+    count.resize(n, 0);
+    loops.clear();
+    loops.resize(n, false);
+    empty.clear();
+    empty.resize(n, false);
+    uses.clear();
     for (b, bl) in f.blocks.iter().enumerate() {
         for e in bl.term.edges() { count[e.to.0 as usize] += 1; loops[e.to.0 as usize] |= e.to.0 as usize <= b }
     }
     // Blocks whose parameters are used nowhere else can be passed by.
-    let mut empty = vec![false; n];
     for b in 1..n {
         let bl = &f.blocks[b];
         if !bl.nodes.is_empty() || !matches!(bl.term, Term::Jump(_) | Term::Branch { .. }) { continue }
+        if bl.params.is_empty() { empty[b] = true; continue }
+        // Only empty blocks with parameters need whole-function use counts.
+        if uses.is_empty() {
+            uses.resize(f.nodes.len(), 0);
+            for block in &f.blocks {
+                for &v in &block.nodes { f.node(v).op.operands(&f.pool, |u| uses[u.0 as usize] += 1) }
+                for_term(&block.term, |u| uses[u.0 as usize] += 1);
+            }
+        }
         for_term(&bl.term, |u| uses[u.0 as usize] -= 1);
         empty[b] = bl.params.iter().all(|p| uses[p.0 as usize] == 0);
         for_term(&bl.term, |u| uses[u.0 as usize] += 1);
@@ -170,8 +188,13 @@ pub fn control(f: &mut Func) {
         }
         f.blocks[b].term = term;
     }
-    if forwarded || count[1..].contains(&0) { reorder(f); }
-    join(f);
+    if forwarded || count[1..].contains(&0) {
+        reorder(f);
+        join(f);
+    } else {
+        join_counted(f, count);
+    }
+    CONTROL.set(Some(scratch));
     if dead_code { dead(f) }
 }
 
@@ -181,13 +204,18 @@ pub fn join(f: &mut Func) {
     if n <= 1 { return }
     let mut count = vec![0u32; n];
     for bl in &f.blocks { for e in bl.term.edges() { count[e.to.0 as usize] += 1 } }
+    join_counted(f, &mut count);
+}
+
+fn join_counted(f: &mut Func, count: &mut [u32]) {
+    let n = f.blocks.len();
     let mut rep = vec![];
     // Not the same as `rep` being empty: a function may have no values at all.
     let mut joined = false;
     for b in 0..n {
         while let Term::Jump(e) = &f.blocks[b].term && count[e.to.0 as usize] == 1 && e.to.0 as usize != b {
             if !joined { rep = identity(f.nodes.len()); joined = true }
-            let e = e.clone();
+            let Term::Jump(e) = std::mem::replace(&mut f.blocks[b].term, Term::Unreachable) else { unreachable!() };
             let to = &mut f.blocks[e.to.0 as usize];
             let mut nodes = std::mem::take(&mut to.nodes);
             for (p, a) in std::mem::take(&mut to.params).into_iter().zip(e.args) { rep[p.0 as usize] = a }
@@ -201,4 +229,5 @@ pub fn join(f: &mut Func) {
     if !joined { return }
     reorder(f);
     rewrite(f, &rep);
+    recycle(rep);
 }

@@ -8,7 +8,7 @@
 //! the instructions.
 use crate::cfg::Cfg;
 use crate::isel::{Con, FLOAT, Isel};
-use crate::ra::{Loc, REMAT, SLOT, survives_calls};
+use crate::ra::{Loc, REMAT, SLOT, survives_calls, survives_light_calls};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 #[derive(Clone, Copy, Debug)]
@@ -24,6 +24,8 @@ pub enum Ev {
     Kill(Loc),
     /// A call.
     Clobber,
+    /// The same for `Call::is_light`.
+    ClobberLight,
     /// Control may go to a block; with the parameters of that edge given their values.
     Edge(u32, Option<(u32, u32)>),
     /// Control may go to the separate code of an edge.
@@ -92,6 +94,7 @@ pub fn check(t: &Trace, cfg: &Cfg, is: &Isel) -> Result<(), String> {
                 }
                 Ev::Kill(l) => { s.remove(&l); }
                 Ev::Clobber => s.retain(|&l, _| survives_calls(l)),
+                Ev::ClobberLight => s.retain(|&l, _| survives_light_calls(l)),
                 Ev::Rename(b, k) => rename(&mut s, (b, k)),
                 Ev::Side(b, k) => out.push(((b, k), s.clone())),
                 Ev::Edge(to, r) => {

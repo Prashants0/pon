@@ -15,12 +15,13 @@
 //! - Tail recursion: `return f(..)` in `f` itself becomes a jump to the start.
 //!   So does `return x + f(..)` when the addition wraps (or a multiplication),
 //!   with the sum so far in an extra local.
-use crate::cfg::{Defs, Joins, NONE, edges_mut, identity, map_operands, map_term, resolve};
+use crate::cfg::{Defs, Joins, NONE, identity, rewrite};
 use crate::inline::{CALL, Inliner, weight};
 use crate::mem::Lent;
-use pon_ir::{BinOp, CFn, Inst, IrFn, Slot, SlotId, SymId, Ty};
+use pon_ir::{BinOp, BitOp, CFn, Inst, IrFn, Slot, SlotId, SymId, Table, Ty};
 use pon_ssa::{Args, Block, BlockId, Edge, Func, Loc, Node, Op, Term, Value};
 use std::cell::RefCell;
+use std::sync::Arc;
 
 const PLAN_CAP: usize = 65536;
 
@@ -42,6 +43,8 @@ struct PlanBuf {
     end: Vec<u32>,
     defs_buf: Vec<Value>,
     vals: Vec<Value>,
+    open: Vec<(u32, u32, Value)>,
+    args: Vec<(u32, Value)>,
 }
 
 thread_local! {
@@ -70,9 +73,9 @@ fn slots_leave(ir: &IrFn) -> bool {
         match inst {
             Inst::SlotAddr(_) => of[i] = true,
             Inst::Bin { op: BinOp::Add | BinOp::Sub, a, b, .. } => of[i] = of_(a) || of_(b),
-            Inst::Set(_, a) | Inst::Store { a, .. } | Inst::Not { a, .. } | Inst::Cast { a, .. } => leave |= of_(a),
-            Inst::Bin { a, b, .. } | Inst::Cmp { a, b, .. } => leave |= of_(a) || of_(b),
-            Inst::Call { args, .. } | Inst::CallC { args, .. } => leave |= args.iter().any(of_),
+            Inst::Set(_, a) | Inst::Store { a, .. } | Inst::Not { a, .. } | Inst::Cast { a, .. } | Inst::Bit { a, .. } => leave |= of_(a),
+            Inst::Bin { a, b, .. } | Inst::Cmp { a, b, .. } | Inst::Rotate { a, b, .. } | Inst::MulHi { a, b, .. } => leave |= of_(a) || of_(b),
+            Inst::Call { args, .. } | Inst::CallAt { args, .. } | Inst::CallC { args, .. } => leave |= args.iter().any(of_),
             _ => {}
         }
     }
@@ -91,7 +94,7 @@ pub fn tails(ir: &IrFn, checks: bool) -> Vec<Tail> {
         if last == bl.start || !is_call(last - 1) || v.is_none_or(|v| v.0 != last) { continue }
         let Inst::Bin { op: op @ (BinOp::Add | BinOp::Mul), ty, a, b: c, trap, .. } = ir.insts[last as usize] else { continue };
         // Sums of decimals depend on the order.
-        if ty == Ty::F64 || trap && checks || (a.0 == last - 1) == (c.0 == last - 1) { continue }
+        if ty.is_float() || trap && checks || (a.0 == last - 1) == (c.0 == last - 1) { continue }
         if out.iter().any(|t| t.more.is_some_and(|m| m.0 != op)) { continue }
         out.push(Tail { block: b as u32, call: last - 1, more: Some((op, if a.0 == last - 1 { c } else { a })) });
     }
@@ -107,11 +110,12 @@ struct Build<'a, 'b> {
     nodes: Vec<Node>,
     pool: Vec<Value>,
     blocks: Vec<Block>,
-    /// Blocks in the order they were begun, which puts dominators first.
-    order: Vec<u32>,
+    /// Inlining or cutting off a block can invalidate the plan's reverse postorder.
+    changed_cfg: bool,
     joins: Joins,
     slots: Vec<Slot>,
     strs: Vec<String>,
+    tables: Vec<Arc<Table>>,
     /// Per function: its strings' numbers in `strs`.
     str_maps: Vec<(SymId, Vec<u32>)>,
     /// Constants standing for locals that are read before they are set, which
@@ -278,19 +282,18 @@ fn rotatable(ir: &IrFn, b: u32, tails: &[Tail]) -> bool {
     true
 }
 
-pub fn build<'a>(f: &'a IrFn, body: &dyn Fn(SymId) -> Option<&'a IrFn>, checks: bool, inline: bool, rotate: bool, tail: bool) -> (Func, Vec<SymId>, Vec<Lent>) {
+pub fn build<'a>(f: &'a IrFn, body: &dyn Fn(SymId) -> Option<&'a IrFn>, uses: Option<&dyn Fn(SymId) -> crate::Use>, checks: bool, inline: bool, rotate: bool, tail: bool) -> (Func, Vec<SymId>, Vec<Lent>) {
     let size = f.insts.len();
     let mut b = Build {
-        inl: Inliner::new(f, body, inline, tail.then_some(checks)), checks, rotate, tail,
+        inl: Inliner::new(f, body, uses, inline, tail.then_some(checks)), checks, rotate, tail,
         nodes: Vec::with_capacity(size + size / 2), pool: vec![],
-        blocks: Vec::with_capacity(f.blocks.len() + 4), order: Vec::with_capacity(f.blocks.len() + 4),
-        joins: Joins::default(), slots: vec![], strs: vec![], str_maps: vec![], undefined: vec![],
+        blocks: Vec::with_capacity(f.blocks.len() + 4), changed_cfg: false,
+        joins: Joins::take(), slots: vec![], strs: vec![], tables: vec![], str_maps: vec![], undefined: vec![],
     };
     let entry = b.block();
-    b.order.push(entry);
     let params: Vec<Value> = f.locals[..f.param_count as usize].iter().map(|&ty| b.node(Op::Param, ty)).collect();
-    b.blocks[0].params = params.clone();
     b.frame(f, &params, entry, 0);
+    b.blocks[0].params = params;
     b.finish(f)
 }
 
@@ -335,7 +338,7 @@ impl<'a> Build<'a, '_> {
                 from: std::mem::take(&mut pb.from), succ: std::mem::take(&mut pb.succ),
                 pred_start: std::mem::take(&mut pb.pred_start), preds: std::mem::take(&mut pb.preds),
                 header: std::mem::take(&mut pb.header), begin: std::mem::take(&mut pb.begin),
-                end: std::mem::take(&mut pb.end), skip: None, open: vec![],
+                end: std::mem::take(&mut pb.end), skip: None, open: std::mem::take(&mut pb.open),
             };
             return (fr, pb);
         }
@@ -356,12 +359,13 @@ impl<'a> Build<'a, '_> {
         search(&pb.raw_succ, entry, &mut pb.back, &mut pb.state, &mut pb.rpo, &mut pb.stack);
         if self.rotate {
             let count = pb.raw_succ.len();
-            let mut copy = vec![];
+            let copy = &mut pb.place;
+            copy.clear();
             for b in 0..count {
                 for side in 0..2 {
                     if !pb.back[b][side] { continue }
                     let h = pb.raw_succ[b][side];
-                    if copy.is_empty() { copy = vec![NONE; count] }
+                    if copy.is_empty() { copy.resize(count, NONE) }
                     if copy[h as usize] == NONE && rotatable(ir, h, &tails) {
                         copy[h as usize] = pb.raw_from.len() as u32;
                         pb.raw_from.push(h);
@@ -417,7 +421,7 @@ impl<'a> Build<'a, '_> {
             from: std::mem::take(&mut pb.from), succ: std::mem::take(&mut pb.succ),
             pred_start: std::mem::take(&mut pb.pred_start), preds: std::mem::take(&mut pb.preds),
             header: std::mem::take(&mut pb.header), begin: std::mem::take(&mut pb.begin),
-            end: std::mem::take(&mut pb.end), skip, open: vec![],
+            end: std::mem::take(&mut pb.end), skip, open: std::mem::take(&mut pb.open),
         };
         (fr, pb)
     }
@@ -446,7 +450,6 @@ impl<'a> Build<'a, '_> {
         let mut returns: Vec<(u32, Option<Value>)> = vec![];
         'blocks: for b in 0..fr.from.len() as u32 {
             let mut cur = fr.begin[b as usize];
-            if b > 0 { self.order.push(cur) }
             let to = |fr: &Frame, side: usize| Edge { to: BlockId(fr.begin[fr.succ[b as usize][side] as usize]), args: vec![] };
             if fr.from[b as usize] == NONE {
                 fr.end[b as usize] = cur;
@@ -468,7 +471,7 @@ impl<'a> Build<'a, '_> {
                     }
                     Inst::Bin { op, ty, a, b, trap, pos } => {
                         let trap = match op {
-                            BinOp::Div | BinOp::Rem => *ty != Ty::F64,
+                            BinOp::Div | BinOp::Rem => !ty.is_float(),
                             BinOp::And | BinOp::Or | BinOp::Xor => false,
                             _ => *trap && self.checks,
                         };
@@ -480,34 +483,66 @@ impl<'a> Build<'a, '_> {
                     Inst::Cast { to, a, .. } => (Op::Cast(v(a)), *to),
                     Inst::PrintStr(s) => (Op::PrintStr(self.string(ir, *s)), Ty::Unit),
                     Inst::PrintVal { a, .. } => (Op::PrintVal(v(a)), Ty::Unit),
-                    Inst::Call { callee, args, ret } => {
+                    Inst::Call { args, ret, .. } | Inst::CallAt { args, ret } => {
                         let op = |a: &pon_ir::Value| self.nodes[vals[a.0 as usize].0 as usize].op;
+                        let (callee, args) = match (&ir.insts[i], args.split_last()) {
+                            (Inst::Call { callee, .. }, _) => (Some(*callee), &args[..]),
+                            // Which function it is may be known here.
+                            (_, Some((at, rest))) if let Op::FnAddr(callee) = op(at) => (Some(callee), rest),
+                            _ => (None, &args[..]),
+                        };
+                        let Some(callee) = callee else {
+                            let start = self.pool.len() as u32;
+                            self.pool.extend(args.iter().map(v));
+                            vals[i] = self.node(Op::CallAt { args: Args { start, len: args.len() as u32 } }, *ret);
+                            self.blocks[cur as usize].nodes.push(vals[i]);
+                            continue
+                        };
                         let consts = args.iter().filter(|a| matches!(op(a), Op::Const(_))).count();
                         // Not every address of a slot looks like one, but most do.
                         let slot = args.iter().any(|a| match op(a) { Op::SlotAddr(_) => true, Op::Bin { op: BinOp::Add, a, .. } => matches!(self.nodes[a.0 as usize].op, Op::SlotAddr(_)), _ => false });
-                        if let Some(inner) = self.inl.choose(*callee, consts as u32, slot, depth + bl.loop_depth) {
+                        // In a callee, only its first block runs whenever it is called.
+                        let sometimes = self.inl.sometimes;
+                        self.inl.sometimes |= self.inl.stack.len() > 1 && fr.from[b as usize] != 0;
+                        if let Some(inner) = self.inl.choose(callee, consts as u32, slot, depth + bl.loop_depth) {
                             let args: Vec<Value> = args.iter().map(v).collect();
-                            self.inl.stack.push(*callee);
+                            self.changed_cfg = true;
+                            self.inl.stack.push(callee);
                             let (next, r) = self.frame(inner, &args, cur, depth + bl.loop_depth);
                             self.inl.stack.pop();
+                            self.inl.sometimes = sometimes;
                             cur = next;
                             vals[i] = r.unwrap_or(NO);
                             continue;
                         }
+                        self.inl.sometimes = sometimes;
                         // Constants and other numbers lead nowhere.
-                        if args.iter().any(|a| { let n = self.nodes[vals[a.0 as usize].0 as usize]; n.ty == Ty::Usize && !matches!(n.op, Op::Const(_)) }) { self.inl.lend(*callee, 1); }
+                        if args.iter().any(|a| { let n = self.nodes[vals[a.0 as usize].0 as usize]; n.ty == Ty::Usize && !matches!(n.op, Op::Const(_)) }) { self.inl.lend(callee, 1); }
                         let start = self.pool.len() as u32;
                         self.pool.extend(args.iter().map(v));
-                        (Op::Call { callee: *callee, args: Args { start, len: args.len() as u32 } }, *ret)
+                        (Op::Call { callee, args: Args { start, len: args.len() as u32 } }, *ret)
                     }
+                    Inst::FnAddr(sym) => (Op::FnAddr(*sym), Ty::Usize),
                     Inst::CallC { f, args } => {
                         let start = self.pool.len() as u32;
                         self.pool.extend(args.iter().map(v));
                         (Op::CallC { f: *f, args: Args { start, len: args.len() as u32 } }, f.sig().1)
                     }
-                    Inst::Float { op, a } => (Op::Float { op: *op, a: v(a) }, Ty::F64),
+                    Inst::Float { op, ty, a } => (Op::Float { op: *op, a: v(a) }, *ty),
+                    Inst::Bit { op, ty, a } => (Op::Bit { op: *op, a: v(a) }, match op {
+                        BitOp::LeadingZeros | BitOp::TrailingZeros | BitOp::CountOnes => Ty::U32,
+                        BitOp::SwapBytes | BitOp::ReverseBits => *ty,
+                    }),
+                    Inst::Rotate { left, ty, a, b } => (Op::Rotate { left: *left, a: v(a), b: v(b) }, *ty),
+                    Inst::MulHi { ty, a, b } => (Op::MulHi { a: v(a), b: v(b) }, *ty),
                     Inst::SlotAddr(s) => (Op::SlotAddr(SlotId(base + s.0)), Ty::Usize),
                     Inst::StrAddr(s) => (Op::StrAddr(self.string(ir, *s)), Ty::Usize),
+                    Inst::TableAddr(n) => {
+                        let t = &ir.tables[*n as usize];
+                        let i = self.tables.iter().position(|o| Arc::ptr_eq(o, t)).unwrap_or(self.tables.len());
+                        if i == self.tables.len() { self.tables.push(t.clone()) }
+                        (Op::TableAddr(i as u32), Ty::Usize)
+                    }
                     Inst::Load { ty, addr, off } => (Op::Load { addr: v(addr), off: *off }, *ty),
                     Inst::Store { ty, addr, off, a } => {
                         let mut a = v(a);
@@ -528,6 +563,7 @@ impl<'a> Build<'a, '_> {
                 // Nothing runs after these.
                 if matches!(op, Op::PanicBytes { .. } | Op::CallC { f: CFn::Exit, .. }) || matches!(op, Op::Call { callee, .. } if self.inl.no_return(callee)) {
                     fr.end[b as usize] = cur;
+                    self.changed_cfg = true;
                     self.blocks[cur as usize].term = Term::Unreachable;
                     continue 'blocks;
                 }
@@ -553,7 +589,7 @@ impl<'a> Build<'a, '_> {
                 pon_ir::Term::Return(v) => {
                     let mut v = v.map(|v| vals[v.0 as usize]);
                     if let (Some(op), Some(x)) = (rest, v) { v = Some(add(self, &mut fr, op, x)) }
-                    returns.push((cur, v));
+                    if self.inl.stack.len() > 1 { returns.push((cur, v)) }
                     Term::Return(v)
                 }
                 pon_ir::Term::Panic { msg, pos } => Term::Panic { msg: self.string(ir, *msg), loc: loc(*pos) },
@@ -562,14 +598,16 @@ impl<'a> Build<'a, '_> {
         }
         // Reading a local for one parameter may open others.
         while let Some((b, l, v)) = fr.open.pop() {
-            let mut list = vec![];
+            let list = &mut pb.args;
+            list.clear();
             for p in fr.preds_of(b) {
                 let (p, side) = fr.preds[p];
                 let a = self.read(&mut fr, p, l, 0);
                 list.push((fr.end[p as usize] * 2 + side, a));
             }
-            self.joins.add(v, fr.begin[b as usize], &list);
+            self.joins.add(v, fr.begin[b as usize], list);
         }
+        if fr.open.capacity() <= PLAN_CAP { pb.open = fr.open; }
         pb.from = fr.from;
         pb.succ = fr.succ;
         pb.pred_start = fr.pred_start;
@@ -586,7 +624,6 @@ impl<'a> Build<'a, '_> {
         if self.inl.stack.len() == 1 { return (cur, None) }
         if let [(end, v)] = returns[..] { return (end, v) }
         let next = self.block();
-        self.order.push(next);
         for &(b, _) in &returns { self.blocks[b as usize].term = Term::Jump(Edge { to: BlockId(next), args: vec![] }) }
         if ir.ret == Ty::Unit { return (next, None) }
         if returns.is_empty() {
@@ -626,15 +663,21 @@ impl<'a> Build<'a, '_> {
                 break v;
             }
             if ps.len() == 1 { b = fr.preds[ps.start].0; continue }
-            let mut list = Vec::with_capacity(ps.len());
-            for p in ps {
+            // The usual two incoming edges fit on the stack.
+            let mut pair = [(0, NO); 2];
+            let mut many;
+            let list = if ps.len() == 2 { &mut pair[..] } else {
+                many = vec![(0, NO); ps.len()];
+                &mut many[..]
+            };
+            for (item, p) in list.iter_mut().zip(ps) {
                 let (p, side) = fr.preds[p];
                 let a = self.read(fr, p, l, nest + 1);
-                list.push((fr.end[p as usize] * 2 + side, a));
+                *item = (fr.end[p as usize] * 2 + side, a);
             }
             let v = if list.iter().all(|a| a.1 == list[0].1) { list[0].1 } else {
                 let v = self.node(Op::Param, ty);
-                self.joins.add(v, fr.begin[b as usize], &list);
+                self.joins.add(v, fr.begin[b as usize], list);
                 v
             };
             fr.defs.set(b, l, v);
@@ -658,33 +701,11 @@ impl<'a> Build<'a, '_> {
         if !self.undefined.is_empty() {
             self.blocks[0].nodes.splice(0..0, self.undefined);
         }
-        let in_order = self.order.len() == self.blocks.len()
-            && self.order.iter().enumerate().all(|(i, &b)| i as u32 == b);
-        let mut blocks = if in_order {
-            if any {
-                for b in &mut self.blocks {
-                    for &v in &b.nodes { map_operands(&mut self.nodes[v.0 as usize].op, &mut self.pool, |v| resolve(&rep, v)) }
-                    map_term(&mut b.term, |v| resolve(&rep, v));
-                }
-            }
-            self.blocks
-        } else {
-            let mut place = vec![NONE; self.blocks.len()];
-            for (i, &b) in self.order.iter().enumerate() { place[b as usize] = i as u32 }
-            let mut blocks: Vec<Block> = Vec::with_capacity(self.order.len());
-            for &b in &self.order {
-                let mut b = std::mem::replace(&mut self.blocks[b as usize], Block { params: vec![], nodes: vec![], term: Term::Unreachable, loop_depth: 0 });
-                for e in edges_mut(&mut b.term) { e.to = BlockId(place[e.to.0 as usize]) }
-                if any {
-                    for &v in &b.nodes { map_operands(&mut self.nodes[v.0 as usize].op, &mut self.pool, |v| resolve(&rep, v)) }
-                    map_term(&mut b.term, |v| resolve(&rep, v));
-                }
-                blocks.push(b);
-            }
-            blocks
-        };
-        let mut out = Func { sym: f.sym, ret: f.ret, nodes: self.nodes, pool: self.pool, blocks: std::mem::take(&mut blocks), slots: self.slots, promises: f.promises.clone(), strs: self.strs };
-        if out.blocks.len() > 1 { crate::cfg::reorder(&mut out); }
+        let mut out = Func { sym: f.sym, ret: f.ret, nodes: self.nodes, pool: self.pool, blocks: self.blocks, slots: self.slots, promises: f.promises.clone(), strs: self.strs, tables: self.tables };
+        self.joins.recycle();
+        if any { rewrite(&mut out, &rep) }
+        if !rep.is_empty() { crate::cfg::recycle(rep) }
+        if self.changed_cfg { crate::cfg::reorder(&mut out); }
         (out, self.inl.consulted, self.inl.lent)
     }
 }

@@ -49,7 +49,7 @@ impl Builder {
                 blocks: vec![],
                 slots: vec![],
                 promises: vec![],
-                strs: vec![],
+                strs: vec![], tables: vec![],
             },
             blocks: vec![],
             layout: vec![],
@@ -116,6 +116,12 @@ impl Builder {
     pub fn call(&mut self, callee: u32, args: Vec<Value>, ret: Ty) -> Value {
         self.push(Inst::Call { callee: SymId(callee), args, ret })
     }
+    /// The same through the address of the function, `off` bytes further, which is 0.
+    pub fn call_at(&mut self, callee: u32, mut args: Vec<Value>, ret: Ty, off: Option<Value>) -> Value {
+        let at = self.push(Inst::FnAddr(SymId(callee)));
+        args.push(match off { Some(off) => self.bin(BinOp::Add, Ty::Usize, at, off, false), None => at });
+        self.push(Inst::CallAt { args, ret })
+    }
     pub fn ret(&mut self, v: Value) { self.end(Term::Return(Some(v))); }
     pub fn branch(&mut self, cond: Value, then: BlockId, els: BlockId) { self.end(Term::Branch { cond, then, els }); }
     /// Reorders blocks other than the entry.
@@ -155,8 +161,12 @@ impl Builder {
                     Inst::Call { callee, args, ret } => {
                         Inst::Call { callee, args: args.into_iter().map(v).collect(), ret }
                     }
+                    Inst::CallAt { args, ret } => Inst::CallAt { args: args.into_iter().map(v).collect(), ret },
                     Inst::CallC { f, args } => Inst::CallC { f, args: args.into_iter().map(v).collect() },
-                    Inst::Float { op, a } => Inst::Float { op, a: v(a) },
+                    Inst::Float { op, ty, a } => Inst::Float { op, ty, a: v(a) },
+                    Inst::Bit { op, ty, a } => Inst::Bit { op, ty, a: v(a) },
+                    Inst::Rotate { left, ty, a, b } => Inst::Rotate { left, ty, a: v(a), b: v(b) },
+                    Inst::MulHi { ty, a, b } => Inst::MulHi { ty, a: v(a), b: v(b) },
                     Inst::Load { ty, addr, off } => Inst::Load { ty, addr: v(addr), off },
                     Inst::Store { ty, addr, off, a } => Inst::Store { ty, addr: v(addr), off, a: v(a) },
                     Inst::Copy { to, from, size, align } => Inst::Copy { to: v(to), from: v(from), size, align },
@@ -167,7 +177,7 @@ impl Builder {
                     Inst::Format { ty, a, debug, buf } => Inst::Format { ty, a: v(a), debug, buf: v(buf) },
                     Inst::FormatFixed { a, digits, buf } => Inst::FormatFixed { a: v(a), digits, buf: v(buf) },
                     Inst::PanicBytes { addr, len, pos } => Inst::PanicBytes { addr: v(addr), len: v(len), pos },
-                    Inst::Const { .. } | Inst::Checked | Inst::Get(_) | Inst::SlotAddr(_) | Inst::StrAddr(_) | Inst::PrintStr(_) => inst,
+                    Inst::Const { .. } | Inst::Checked | Inst::Get(_) | Inst::SlotAddr(_) | Inst::StrAddr(_) | Inst::TableAddr(_) | Inst::FnAddr(_) | Inst::PrintStr(_) => inst,
                 });
             }
             let block = |x: BlockId| BlockId(place[x.0 as usize]);
@@ -190,7 +200,7 @@ pub fn disassemble(c: &CompiledFn) -> String {
     let dir = std::env::temp_dir().join(format!("pon-dis-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let (src, obj) = (dir.join("t.s"), dir.join("t.o"));
-    std::fs::write(&src, c.code.iter().map(|w| format!(".long {w:#x}\n")).collect::<String>()).unwrap();
+    std::fs::write(&src, c.code.arm64().iter().map(|w| format!(".long {w:#x}\n")).collect::<String>()).unwrap();
     let _ = Command::new("as").args(["-arch", "arm64", "-o"]).arg(&obj).arg(&src).output();
     let dump = Command::new("otool").args(["-tv", "-X"]).arg(&obj).output().unwrap();
     let _ = std::fs::remove_dir_all(&dir);

@@ -9,7 +9,7 @@ pub enum P {
     Err,
     /// `_`
     Wild,
-    /// `..` in a tuple or variant.
+    /// `..` in a tuple, variant or list.
     Rest,
     /// A name: `extra[a..a+4]` is its start, end and hash, and the pattern after `@` or NONE.
     /// `flags` say how it is bound. The checker sets `b` to the declaration.
@@ -24,6 +24,8 @@ pub enum P {
     Or,
     /// `(..)` of `extra[a..a+b]`.
     Tuple,
+    /// `[..]` of `extra[a..a+b]`, for an array or a slice.
+    List,
     /// `Name(..)` of `extra[a..a+b]`, before which a `Name` stands. The checker sets `c` to the
     /// number of the variant.
     Variant,
@@ -44,10 +46,16 @@ pub const CLOSED: u8 = 4;
 pub const OPEN: u8 = 8;
 /// The checker's: this name is bound as a `&` or `&mut` though it does not say so.
 pub const IMPLICIT: u8 = 16;
+/// It is no pattern of the program: `c` is the variant from the beginning.
+pub const BUILT: u8 = 32;
+/// This name stands before `@ ..` in a list.
+pub const SPREAD: u8 = 64;
 
 /// Set on a Bind by the checker: its variables refer to the value, which is no place, so that
 /// lasts as long as they do.
 pub const HELD: u8 = 16;
+/// Set on a Bind that takes a parameter apart: its variables come right after that and before the next one.
+pub const APART: u8 = 32;
 
 /// Hashes of variables without a name, which stand for a whole pattern. No name is written at
 /// the place that they are named after.
@@ -92,6 +100,9 @@ impl<'a> Parser<'a> {
 
     fn one_pattern(&mut self) -> u32 {
         let start = self.lx.start;
+        if self.lx.tok == T::LParen && self.interpolated(start) == Some(false) {
+            self.soft("macro",start,self.lx.end,"an expression fragment cannot bind a pattern".into(),None);
+        }
         match self.lx.tok {
             T::Underscore => { self.lx.next(); self.pat_node(P::Wild, start, [0; 2], 0) }
             T::And | T::AndAnd => {
@@ -122,6 +133,17 @@ impl<'a> Parser<'a> {
                 let list = self.moved(base);
                 self.pat_node(P::Tuple, start, list, 0)
             }
+            T::LBracket => {
+                self.lx.next();
+                let base = self.tmp.len();
+                self.patterns(T::RBracket);
+                for i in base..self.tmp.len() {
+                    let q = self.tmp[i] as usize;
+                    if self.pats[q].kind == P::Bind && let sub = self.extra[self.pats[q].a as usize + 3] && sub != NONE && self.pats[sub as usize].kind == P::Rest { self.pats[q].flags |= SPREAD }
+                }
+                let list = self.moved(base);
+                self.pat_node(P::List, start, list, 0)
+            }
             T::Mut => { self.lx.next(); self.binding(start, MUTABLE) }
             T::OtherKw if text(&self.lx) == b"ref" => {
                 self.lx.next();
@@ -129,17 +151,16 @@ impl<'a> Parser<'a> {
                 if mutable { self.lx.next() }
                 self.binding(start, BY_REFERENCE | mutable as u8 * MUTABLE)
             }
-            T::Ident | T::SelfType => self.named_pattern(),
+            T::Ident | T::SelfType | T::Up | T::SelfValue => self.named_pattern(),
             T::Int | T::Float | T::Str | T::Char | T::True | T::False | T::Minus => { let v = self.limit(); self.ranged(start, v) }
             T::DotDot => {
                 let next = self.lx.src[self.lx.pos..].trim_ascii_start().first().copied().unwrap_or(b')');
-                if text(&self.lx) == b".." && matches!(next, b')' | b',' | b'}' | b'|' | b'=') {
+                if text(&self.lx) == b".." && matches!(next, b')' | b',' | b'}' | b']' | b'|' | b'=') {
                     self.lx.next();
                     return self.pat_node(P::Rest, start, [0; 2], 0);
                 }
                 self.ranged(start, NONE)
             }
-            T::LBracket => self.bad_pattern("patterns for arrays and slices are not supported; look at the elements with `.first()` or `.get(i)`"),
             T::Const => self.bad_pattern("`const` blocks are not supported"),
             _ => { self.unexpected("a pattern"); self.pat_node(P::Err, start, [0; 2], 0) }
         }
@@ -151,7 +172,7 @@ impl<'a> Parser<'a> {
         while self.lx.tok != close && !self.fatal {
             let p = self.pattern(true);
             self.tmp.push(p);
-            if self.lx.tok == T::Comma { self.lx.next(); commas = true } else if self.lx.tok != close { self.unexpected("`,` or `)`"); }
+            if self.lx.tok == T::Comma { self.lx.next(); commas = true } else if self.lx.tok != close { self.unexpected(if close == T::RBracket { "`,` or `]`" } else { "`,` or `)`" }); }
         }
         self.lx.next();
         commas
@@ -217,7 +238,7 @@ impl<'a> Parser<'a> {
         let mut name = [0, 0, start, end, hash];
         while self.lx.tok == T::PathSep {
             self.lx.next();
-            if self.lx.tok != T::Ident { self.stop_unsupported("this kind of path is not supported"); return None }
+            if self.lx.tok != T::Ident && !crate::written::goes_up(&self.lx, &crate::written::path(self.src(start, end))) { self.stop_unsupported("this kind of path is not supported"); return None }
             name[1] = end;
             (end, hash) = (self.lx.end, self.lx.hash);
             name = [start, name[1], self.lx.start, end, hash];
@@ -229,6 +250,10 @@ impl<'a> Parser<'a> {
     fn named_pattern(&mut self) -> u32 {
         let start = self.lx.start;
         let before = self.lx.tok;
+        if matches!(before, T::Up | T::SelfValue) && !self.lx.src[self.lx.pos..].trim_ascii_start().starts_with(b"::") {
+            self.unexpected("a pattern");
+            return self.pat_node(P::Err, start, [0; 2], 0);
+        }
         let Some(name) = self.path() else { return self.pat_node(P::Err, start, [0; 2], 0) };
         let long = name[1] != 0;
         let special = !long && matches!(self.src(name[2], name[3]), b"None" | b"Some" | b"Ok" | b"Err");
@@ -294,6 +319,8 @@ impl<'a> Parser<'a> {
 
     // -------------------------------------------- Where patterns stand
 
+    /// Is it `..`, or `name @ ..` in a list?
+    pub fn is_rest(&self, p: u32) -> bool { let p = self.pats[p as usize]; p.kind == P::Rest || p.flags & SPREAD != 0 }
     /// Is it only a name or `_`, which a plain `let` binds?
     fn is_name(&self, p: u32) -> bool {
         let p = self.pats[p as usize];
@@ -321,7 +348,7 @@ impl<'a> Parser<'a> {
                 self.join(&mut up, guard);
             }
             self.expect(T::FatArrow, "`=>`");
-            let blocky = matches!(self.lx.tok, T::LBrace | T::If | T::While | T::For | T::Loop | T::Match);
+            let blocky = matches!(self.lx.tok, T::LBrace | T::If | T::While | T::For | T::Loop | T::Match | T::Lifetime);
             // As at the start of a statement, `{ .. } - 1` does not go on after the `}`.
             let body = if blocky {
                 let e = self.primary();
@@ -394,12 +421,14 @@ impl<'a> Parser<'a> {
         let count = std::mem::replace(&mut self.lets, 0);
         if count == 0 || self.fatal { return }
         let mut found = 0;
-        while allowed {
-            let n = self.nodes[e as usize];
-            let is = |id: u32| (self.nodes[id as usize].kind == K::Is && self.nodes[id as usize].flags & PAREN == 0) as u32;
-            if n.kind != K::And || n.flags & PAREN != 0 { found += is(e); break }
-            found += is(n.b);
-            e = n.a;
+        if allowed {
+            loop {
+                let n = self.nodes[e as usize];
+                let is = |id: u32| (self.nodes[id as usize].kind == K::Is && self.nodes[id as usize].flags & PAREN == 0) as u32;
+                if n.kind != K::And || n.flags & PAREN != 0 { found += is(e); break }
+                found += is(n.b);
+                e = n.a;
+            }
         }
         if found == count { return }
         let bad = self.nodes.iter().rposition(|n| n.kind == K::Is).unwrap_or(0);
@@ -475,7 +504,7 @@ impl<'a> Parser<'a> {
         self.mk(K::Bind, ann, start, end, [a + 4, init, other], up)
     }
 
-    /// `(a, b) = v`, as a block that first gives the parts to variables without a name.
+    /// `(a, b) = v` or `[a, b] = v`, as a block that first gives the parts to variables without a name.
     pub(super) fn assign_parts(&mut self, tuple: u32, v: u32) -> u32 {
         let (mut list, mut count) = (vec![], HIDDEN);
         let p = self.assigned(tuple, &mut list, &mut count);
@@ -499,10 +528,10 @@ impl<'a> Parser<'a> {
         let (start, end) = (n.start, n.end);
         let pat = |a, b, kind| Pat { start, end, a, b, c: NONE, kind, flags: 0 };
         let p = match n.kind {
-            K::Tuple => {
+            K::Tuple | K::Array => {
                 let parts: Vec<u32> = (n.a..n.a + n.b).map(|i| self.assigned(self.extra[i as usize], list, count)).collect();
                 self.extra.extend(&parts);
-                pat(self.extra.len() as u32 - n.b, n.b, P::Tuple)
+                pat(self.extra.len() as u32 - n.b, n.b, if n.kind == K::Tuple { P::Tuple } else { P::List })
             }
             K::Path | K::Field | K::Index | K::Deref => {
                 *count += 1;
@@ -538,7 +567,7 @@ impl<'a> Parser<'a> {
     pub(crate) fn before(&mut self, list: &[u32], body: u32) -> u32 {
         if list.is_empty() || self.fatal { return body }
         let mut up = self.up(0, &[body]);
-        for &s in list { self.join(&mut up, s) }
+        for &s in list { self.join(&mut up, s); self.nodes[s as usize].flags |= APART }
         let a = self.extra.len() as u32;
         self.extra.extend(list);
         let n = self.nodes[body as usize];
@@ -589,7 +618,7 @@ impl<'a> Parser<'a> {
         (var, first, flags, list)
     }
     /// One variable of a loop: its name and flags, and whether a `&` before it copies.
-    fn loop_variable(&mut self, p: u32, last: bool, list: &mut Vec<u32>) -> ([u32; 3], u8, bool) {
+    pub(super) fn loop_variable(&mut self, p: u32, last: bool, list: &mut Vec<u32>) -> ([u32; 3], u8, bool) {
         let mut pat = self.pats[p as usize];
         let copy = last && pat.kind == P::Ref && pat.flags & MUTABLE == 0 && self.is_name(pat.a) && self.pats[pat.a as usize].kind == P::Bind;
         if copy { pat = self.pats[pat.a as usize] } else if !self.is_name(p) {

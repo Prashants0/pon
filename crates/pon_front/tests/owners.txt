@@ -222,11 +222,11 @@ ok | assert_eq!(mk().trim(), "a");
 ok | assert_eq!(mkv()[0], 1);
 ok | assert_eq!(&mkv()[0], &1);
 ok | assert_eq!(vec![mk()], ["a"]);
-rust unsupported | let v: Vec<String> = vec![]; assert_eq!(v, Vec::<String>::new());
+ok | let v: Vec<String> = vec![]; assert_eq!(v, Vec::<String>::new());
 ok | let v: Vec<i32> = vec![]; assert_eq!(v, vec![]);
 unknown-type | let v: Vec<String> = vec![]; assert!(v == vec![]);
 ok | let v: Vec<i32> = vec![]; let w = Vec::new(); if v == w {}
-rust unsupported | let q = mkv() < mkv();
+ok | let q = mkv() < mkv();
 ok | let q = 'a' < 'b';
 ok | let q = 1 as char;
 ok | let q = 97u8 as char;
@@ -241,10 +241,10 @@ ok | let q = b'a' + 1;
 bad-operator | let q = !'a';
 type-mismatch | let s=mk(); let n=1i32; let q = &s[n..];
 ok | let s=mk(); let q = &s[1..2]; look(q);
-rust unsupported | let s=mk(); look(&s[..=2]); look(&s[..]); look(&s); look(&&s); look(&"a"); look(&&"a"); look(s.trim()); look(&s.trim()); look(s.as_str());
+ok | let s=mk(); look(&s[..=2]); look(&s[..]); look(&s); look(&&s); look(&"a"); look(&&"a"); look(s.trim()); look(&s.trim()); look(s.as_str());
 type-mismatch | let s=mk(); look(s);
 ok | let mut s=mk(); look(&mut s);
-rust unsupported | let mut v=mkv(); lookv(&mut v); lookv(&&v); lookv(&v[..]); lookv(v.as_slice()); sm(&mut v); sm(&mut v[1..]);
+ok | let mut v=mkv(); lookv(&mut v); lookv(&&v); lookv(&v[..]); lookv(v.as_slice()); sm(&mut v); sm(&mut v[1..]);
 type-mismatch | let mut v=mkv(); lookv(v);
 type-mismatch | let mut v=mkv(); sm(&v);
 ok | let w = "a b"; for x in w.split(" ") { let y: String = x.to_owned(); let z: String = x.to_string(); let q: &str = x; }
@@ -267,7 +267,7 @@ type-mismatch | let s=mk(); let t = s + 'a';
 bad-operator | let s=mk(); let t = "a" + &s;
 bad-operator | let s=mk(); let t = &s + "a";
 type-mismatch | let mut s=mk(); s += "a"; s += &mk(); s += 'a';
-rust unsupported | let mut s=mk(); s += &'a'.to_string(); s += &&mk();
+ok | let mut s=mk(); s += &'a'.to_string(); s += &&mk();
 type-mismatch | let mut s=mk(); s += mk();
 ok | let v=vec![mk()]; v.join(","); v.concat(); v.join(&mk()[..]);
 ok | let v=vec![mk()]; v.join(&mk());
@@ -299,7 +299,7 @@ ok | let mut v = Vec::new(); v.push(1); let n = v[0].to_string();
 ok | let mut v = Vec::new(); v.push(1); let y: i64 = v[0];
 ambiguous-integer | let mut v = Vec::new(); v.push(1); let y = v[0].wrapping_add(2);
 ok | let v = vec![3,1]; let mut w = v.to_vec(); w.sort(); let y: u8 = w[0];
-unsupported | let mut w = vec![1.5]; w.sort();
+missing-trait | let mut w = vec![1.5]; w.sort();
 ok | let b = b'a'; let c = b.is_ascii_digit(); let d = 'a'.is_ascii_digit(); let e = b.to_ascii_uppercase();
 ambiguous-integer | let c = 97.is_ascii_digit();
 ok | let s = "a".to_string() + 'a'.to_string().as_str();
@@ -322,9 +322,9 @@ ok | for i in 0..mk().len() {}
 ok | fn ff(v: &mut Vec<i32>) { for x in v.iter() { let y = *x; } for x in &*v { } for x in &mut *v {} v.push(1); }
 ok | fn ff(v: &mut Vec<i32>) { for x in v { *x = 1; } }
 ok | fn ff(v: &[i32]) { for x in v { } for x in v { } for x in v.iter() {} }
-rust type-mismatch | let x = 5u8; match x { _ => {} } let s = String::from('a'); let t: String = String::from("a"); let u = String::from(&t); let w = String::from(t);
-rust unsupported | let v = Vec::from([1,2]); let w: Vec<i32> = Vec::from(&[1,2]);
-rust unsupported | let v = Vec::from("ab");
+ok | let x = 5u8; match x { _ => {} } let s = String::from('a'); let t: String = String::from("a"); let u = String::from(&t); let w = String::from(t);
+ok | let v = Vec::from([1,2]); let w: Vec<i32> = Vec::from(&[1,2]);
+ok | let v = Vec::from("ab");
 ok | let s: &str = &mk();
 ok | let s: String = mk().trim().to_string();
 ok | let mut s = mk(); s += "a"; s += &mk(); s += &s.clone(); s.push_str(&'c'.to_string());
@@ -333,7 +333,7 @@ ok | let mut v = vec![1]; v.resize(5, 0); v.extend_from_slice(&[1,2]); v.extend_
 ok | println!("{:}<5}", 1);
 ok | println!("{:0}", 1); println!("{:05}", "a"); println!("{:+}", "a"); println!("{:#}", "a"); println!("{:x}", -1i8); println!("{:?}", ());
 unsupported | println!("{:.0}", 1); println!("{:-}", 1); println!("{:x}", 1.5);
-rust unsupported | println!("{:.0$}", 1);
+ok | println!("{:.0$}", 1);
 rust unsupported | println!("{:.}", 1.5);
 ok | println!("{:>+#08.3}", 1.5);
 unclosed-string | let s = "a\
@@ -459,7 +459,7 @@ ok | (&mut mk()).push('a');
 ok | mk().push('a');
 immutable-reference | (&mkv()).sort();
 ok | mkv().sort();
-rust unsupported | let n=(&mkv()).len(); let m=(&&mkv()).len();
+ok | let n=(&mkv()).len(); let m=(&&mkv()).len();
 immutable-reference | let v=mkv(); v.as_slice().sort();
 immutable-reference | let mut v=mkv(); (&mut (&v)[..]).sort();
 ok | let mut v=mkv(); (&mut (&mut v)[..]).sort();
@@ -572,14 +572,14 @@ type-mismatch | fn f(x: i32, y: f64, b: bool) { let mut v = vec![]; look(&v.conc
 not-clone | fn f(x: i32, y: f64, b: bool) { let mut v = vec![]; let w = v.clone(); v.push(M { a: mk() }); }
 ok | fn f(x: i32, y: f64, b: bool) { let mut v = vec![]; let w = v.clone(); v.push(mk()); }
 ok | fn f(x: i32, y: f64, b: bool) { let mut v = vec![]; let w = v.contains(&1); v.push(1u8); }
-rust unsupported | fn f(x: i32, y: f64, b: bool) { let mut v = vec![]; v.dedup(); v.push(1u8); }
+ok | fn f(x: i32, y: f64, b: bool) { let mut v = vec![]; v.dedup(); v.push(1u8); }
 ok | fn f(x: i32, y: f64, b: bool) { let mut v = vec![]; v.resize(3, 1); v.push(1u8); }
 ok | fn f(x: i32, y: f64, b: bool) { let mut v = vec![]; v.extend_from_slice(&[]); v.push(1u8); }
 ok | fn f(x: i32, y: f64, b: bool) { let mut v = vec![]; let w = v.to_vec(); v.push(1u8); }
 ok | fn f(x: i32, y: f64, b: bool) { let mut v = vec![]; let w = v == v; v.push(1u8); }
 ok | fn f(x: i32, y: f64, b: bool) { let mut v = vec![]; println!("{:?}", v); v.push(1u8); }
 ok | fn f(x: i32, y: f64, b: bool) { let mut v = vec![]; let w = vec![v; 2]; let q: Vec<u8> = w[0].clone(); }
-rust unsupported | fn f(x: i32, y: f64, b: bool) { let mut v = vec![]; v.reverse(); let i = v.iter().min(); v.push(1u8); }
+rust wrong-argument-count | fn f(x: i32, y: f64, b: bool) { let mut v = vec![]; v.reverse(); let i = v.iter().min(); v.push(1u8); }
 ok | fn f(x: i32, y: f64, b: bool) { let mut v = vec![]; v[..].sort(); v.push(1u8); }
 ok | fn f(x: i32, y: f64, b: bool) { let mut v = vec![]; v.fill(1); v.push(1u8); }
 type-mismatch | fn f(x: i32, y: f64, b: bool) { let mut v = vec![]; v.fill(x); v.push(1u8); }
@@ -595,7 +595,7 @@ ok | fn f(x: i32) { { } & panic!(); }
 type-mismatch | fn f() { &panic!() }
 ok | fn f() -> i32 { &panic!(); }
 type-mismatch | fn f() -> i32 { &panic!() }
-rust unsupported | fn f() { &&panic!(); }
+ok | fn f() { &&panic!(); }
 type-mismatch | fn f() { look(&panic!()); }
 type-mismatch | fn f() { lookv(&panic!()); }
 type-mismatch | fn f() { looks(&panic!()); }
@@ -672,7 +672,7 @@ no-value | fn f(x: bool) { let z = x && x & panic!(); }
 no-value | fn f(x: i32) { let z: i32 = 5; let q = z & if true { panic!() } else { loop {} }; }
 no-value | fn f(x: i32) { let y = panic!(); let z = x & y; }
 rust no-value | fn f(x: i32) { let y = panic!(); let z = x & y; let w: i32 = y; }
-unsupported | fn f(x: u8) { let z = x & unreachable!(); }
+no-value | fn f(x: u8) { let z = x & unreachable!(); }
 no-value | fn f(x: usize) { let v = [1, 2]; let z = v[x & panic!()]; }
 no-value | fn f(x: usize) { let v = [1, 2]; let z = v[panic!()]; }
 bad-operator | fn f() { let mut v = vec![]; let w = v == v; v.push(M { a: mk() }); }
@@ -692,7 +692,7 @@ not-clone | fn f() { let mut v = vec![]; let e: Vec<M> = vec![]; v.push(e); let 
 not-clone | fn f() { let mut v = vec![]; v.extend_from_slice(&v.clone()); v.push(M { a: mk() }); }
 not-clone | fn f() { let mut v = vec![]; let mut w = vec![]; v.push(w); let q = v.clone(); let r: &Vec<M> = &v[0]; }
 not-clone | fn f() { let mut v = vec![]; let w = [v, vec![]]; let q = w.clone(); let r: &Vec<M> = &w[0]; }
-rust unsupported | fn f() { let mut v = vec![]; v.copy_within(0..1, 0); v.push(1u8); }
+ok | fn f() { let mut v = vec![]; v.copy_within(0..1, 0); v.push(1u8); }
 borrow-conflict | fn f() { let mut v = vec![]; v.fill(v[0]); v.push(1u8); }
 borrow-conflict | fn f() { let mut v = vec![]; v.fill(v[0]); v.push(mk()); }
 ok | fn f() { let mut v = vec![]; for x in v.iter() { let y = *x; } v.push(1u8); }
@@ -746,7 +746,7 @@ ok | fn f() { let mut v = vec![]; v.sort(); v.push(1); }
 unsupported | fn f() { let mut v = vec![]; v.join(","); v.push(1); }
 unsupported | fn f() { let mut v = vec![]; let s = v.join(","); v.push(M { a: mk() }); }
 not-clone | fn f() { let mut v = vec![]; let w = [v, vec![]].clone(); let q: Vec<Vec<M>> = vec![w[0]]; }
-rust unsupported | fn f() { let mut v = vec![]; v.push(vec![]); v.sort(); v[0].push(1); }
+ok | fn f() { let mut v = vec![]; v.push(vec![]); v.sort(); v[0].push(1); }
 bad-operator | fn f() { let mut v = vec![]; v.push(vec![]); let q = v == v; v[0].push(M { a: mk() }); }
 ok | fn f() { let mut v = vec![]; v.push(vec![]); println!("{:?}", v); v[0].push(S::new()); }
 ok | fn f(x: S) { let z = x == panic!(); }
@@ -771,14 +771,14 @@ type-mismatch | fn f(x: bool) { if x { 1 } else { 2 } & panic!(); }
 ok | fn f(x: bool) { if x { } & panic!(); }
 ok | fn f(x: bool) -> i32 { if x { } & return 1; }
 type-mismatch | fn f(x: bool) -> i32 { if x { } &return 1 }
-rust unsupported | fn f(x: bool) { &x; &mk(); &vec![mk()]; &1; &"a"; &[1, 2][..]; &mkv()[0..]; &&1; }
+ok | fn f(x: bool) { &x; &mk(); &vec![mk()]; &1; &"a"; &[1, 2][..]; &mkv()[0..]; &&1; }
 ok | fn f(x: String) { &x; &x; let y = x; }
 use-after-move | fn f(x: String) { let y = x; &x; }
 missing-mut | fn f(x: String) { &mut x; }
 ok | fn f(mut x: String) { &mut x; }
 ok | fn f(mut x: String) { &mut x.len(); &mut mk(); }
 ok | fn f(x: &str) { &x; &*x; &x[1..]; &x.trim(); }
-rust unsupported | fn f(x: &mut S) { &x; &mut x.a; &mut *x; &x.v[0]; &mut x.v[..]; }
+ok | fn f(x: &mut S) { &x; &mut x.a; &mut *x; &x.v[0]; &mut x.v[..]; }
 type-mismatch | fn f() { look(if c() { &panic!() } else { "a" }); }
 ok | fn f() { let mut t = "a"; t2(t, { t = "b"; 1 }); }
 assign-while-borrowed | fn f() { let mut t = "a"; let q = t == { t = "b"; "a" }; }
@@ -796,5 +796,5 @@ ok | fn f() { let mut t = "a"; for c in "xa".split(t) { t = "b"; } }
 ok | fn f(a: String, b: String, c: String, d: String, e: String, f: String, g: String, h: String) {}
 ok | fn f(a: String, b: String, c: String, d: String, e: String, g: &str) -> String { mk() } fn g() { f(mk(), mk(), mk(), mk(), mk(), ""); }
 rust unsupported | fn f(a: String, b: String, c: String, d: String, e: String, f: String, g: String, h: String) -> String { mk() }
-rust unsupported | fn f(a: &str, b: &str, c: &str, d: &str, e: &str) { f(a, b, c, d, e); }
-rust unsupported | fn f(a: &'static str, b: &'static str, c: &'static str, d: &'static str, e: &'static str) {}
+ok | fn f(a: &str, b: &str, c: &str, d: &str, e: &str) { f(a, b, c, d, e); }
+ok | fn f(a: &'static str, b: &'static str, c: &'static str, d: &'static str, e: &'static str) {}

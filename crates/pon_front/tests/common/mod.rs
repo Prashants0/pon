@@ -31,22 +31,35 @@ fn wide(x: i32) -> [i32; 10] { [x; 10] }
 fn shrink(mut v: [i32; 10]) -> i32 { v[9] = 0; v[0] += 1; let mut t = 0; for i in 0..10 { t += v[i]; } t }
 ";
 
-pub struct Program { pub items: Vec<Item>, pub fns: Vec<IrFn>, pub sigs: Sigs }
+pub struct Program { pub src: String, pub items: Vec<Item>, pub fns: Vec<IrFn>, pub sigs: Sigs }
 
 /// Diagnostics come back with byte offsets into the whole file.
 pub fn compile(src: &str) -> Result<Program, Vec<Diag>> {
+    if let Some((text, map)) = pon_front::macros::expand(src)? {
+        return compile_expanded(&text, Some(&map)).map_err(|mut ds| { map.report(&mut ds); ds });
+    }
+    compile_expanded(src, None)
+}
+
+fn compile_expanded(src: &str, map: Option<&pon_front::macros::Map>) -> Result<Program, Vec<Diag>> {
     let items = scan(src)?;
     let mut sigs = Sigs::new();
+    sigs.set_origins(map, &items);
     for i in &items {
         let s = sigs.intern(&i.name);
         sigs.set(s, Some(i.sig.clone()));
-        sigs.set_test(s, i.is_test);
+        sigs.set_marks(s, i);
     }
     let (mut fns, mut diags, mut blocked) = (Vec::new(), Vec::new(), false);
     for i in &items {
         let lowered = std::panic::catch_unwind(|| lower_fn(&src[i.start as usize..i.end as usize], i, &sigs));
         match lowered.unwrap_or_else(|_| panic!("the front end crashed on `{}` of\n{src}", i.name)) {
-            Ok(l) => fns.push(l.ir),
+            Ok(l) => {
+                let text = &src[i.start as usize..i.end as usize];
+                let used = l.callees.iter().chain(&l.uses).filter_map(|&s| items.iter().find(|i| (i.within.is_some() || i.testing) && sigs.lookup(&i.name).is_some_and(|f| f.0 == s)));
+                diags.extend(used.filter_map(|u| u.unknown_to(i, text).or_else(|| u.tests_only(i, text))).next());
+                fns.push(l.ir)
+            }
             Err(d) => {
                 blocked |= d.is_empty();
                 diags.extend(d.into_iter().map(|mut d| {
@@ -63,9 +76,14 @@ pub fn compile(src: &str) -> Result<Program, Vec<Diag>> {
     assert!(!blocked || !diags.is_empty(), "an error must come with a diagnostic somewhere: {src}");
     if diags.is_empty() {
         // And what these functions need from the library and their structs.
-        pon_front::complete(&mut fns, &sigs);
+        if let Some(sym) = pon_front::complete(&mut fns, &sigs) {
+            assert!(sigs.lost().is_none(), "{:?}: {src}", sigs.lost());
+            let (name, d) = pon_front::unmade(sym, &sigs);
+            let at = items.iter().find(|i| Some(&*i.name) == name).map_or((0, 0), |i| (i.start, i.end));
+            return Err(vec![Diag { start: at.0 + d.start, end: if d.end == 0 { at.1 } else { at.0 + d.end }, ..d }])
+        }
         for f in &fns[items.len()..] { verify(f, &fns, sigs.name(f.sym)) }
-        Ok(Program { items, fns, sigs })
+        Ok(Program { src: src.into(), items, fns, sigs })
     } else { Err(diags) }
 }
 
@@ -131,7 +149,7 @@ pub fn verify(f: &IrFn, others: &[IrFn], name: &str) {
                     use_(*a, *ty);
                     use_(*b, if matches!(op, BinOp::Shl | BinOp::Shr) { Ty::U64 } else { *ty });
                     let logic = matches!(op, BinOp::And | BinOp::Or | BinOp::Xor);
-                    assert!(ty.is_int() || *ty == Ty::Bool && logic || *ty == Ty::F64 && !logic && !matches!(op, BinOp::Shl | BinOp::Shr) && !trap);
+                    assert!(ty.is_int() || *ty == Ty::Bool && logic || ty.is_float() && !logic && !matches!(op, BinOp::Shl | BinOp::Shr) && !trap);
                     assert!(!trap || pos.col > 0, "{name}: position");
                     Some(*ty)
                 }
@@ -142,23 +160,40 @@ pub fn verify(f: &IrFn, others: &[IrFn], name: &str) {
                     Some(Ty::Bool)
                 }
                 Inst::Not { ty, a } => { assert!(ty.is_int() || *ty == Ty::Bool); use_(*a, *ty); Some(*ty) }
-                Inst::Neg { ty, a, trap, .. } => { assert!(ty.is_signed() || *ty == Ty::F64 && !trap); use_(*a, *ty); Some(*ty) }
+                Inst::Neg { ty, a, trap, .. } => { assert!(ty.is_signed() || ty.is_float() && !trap); use_(*a, *ty); Some(*ty) }
                 Inst::Cast { from, to, a } => {
                     use_(*a, *from);
-                    let ok = to.is_int() && *from != Ty::Unit || *to == Ty::F64 && from.is_int();
+                    let ok = to.is_int() && *from != Ty::Unit || to.is_float() && (from.is_int() || from.is_float());
                     assert!(ok, "{name}: cast {from:?} to {to:?}");
                     Some(*to)
                 }
-                Inst::Float { a, .. } => { use_(*a, Ty::F64); Some(Ty::F64) }
+                Inst::Float { ty, a, .. } => { use_(*a, *ty); Some(*ty) }
+                Inst::Bit { op, ty, a } => {
+                    assert!(ty.is_int());
+                    use_(*a, *ty);
+                    Some(match op {
+                        BitOp::LeadingZeros | BitOp::TrailingZeros | BitOp::CountOnes => Ty::U32,
+                        BitOp::SwapBytes | BitOp::ReverseBits => *ty,
+                    })
+                }
+                Inst::Rotate { ty, a, b, .. } => { assert!(ty.is_int()); use_(*a, *ty); use_(*b, Ty::U32); Some(*ty) }
+                Inst::MulHi { ty, a, b } => { assert!(ty.is_int() && ty.bits() >= 32); use_(*a, *ty); use_(*b, *ty); Some(*ty) }
                 Inst::Call { callee, args, ret } => {
                     for a in args { use_(*a, types[a.0 as usize].expect("an argument with a value")) }
-                    let floats = args.iter().filter(|a| types[a.0 as usize] == Some(Ty::F64)).count();
+                    let floats = args.iter().filter(|a| types[a.0 as usize].is_some_and(Ty::is_float)).count();
                     assert!(floats <= 8 && args.len() - floats <= 8, "{name}: too many arguments");
                     if let Some(g) = others.iter().find(|g| g.sym == *callee) {
                         assert_eq!(g.param_count as usize, args.len(), "{name}: argument count");
                         for (a, t) in args.iter().zip(&g.locals) { use_(*a, *t) }
                         assert_eq!(*ret, g.ret);
                     }
+                    some(*ret)
+                }
+                Inst::FnAddr(_) => Some(Ty::Usize),
+                Inst::CallAt { args, ret } => {
+                    for a in args { use_(*a, types[a.0 as usize].expect("an argument with a value")) }
+                    use_(*args.last().expect("the address"), Ty::Usize);
+                    assert!(args.iter().filter(|a| !types[a.0 as usize].is_some_and(Ty::is_float)).count() <= 8, "{name}: too many arguments");
                     some(*ret)
                 }
                 Inst::CallC { f, args } => {
@@ -169,6 +204,7 @@ pub fn verify(f: &IrFn, others: &[IrFn], name: &str) {
                 }
                 Inst::SlotAddr(s) => { assert!((s.0 as usize) < f.slots.len()); Some(Ty::Usize) }
                 Inst::StrAddr(s) => { str_ok(*s); Some(Ty::Usize) }
+                Inst::TableAddr(n) => { assert!((*n as usize) < f.tables.len()); Some(Ty::Usize) }
                 Inst::Load { ty, addr, off } => { assert!(*off >= 0 && *ty != Ty::Unit); use_(*addr, Ty::Usize); Some(*ty) }
                 Inst::Store { ty, addr, off, a } => { assert!(*off >= 0); use_(*addr, Ty::Usize); use_(*a, *ty); None }
                 Inst::Copy { to, from, .. } => { use_(*to, Ty::Usize); use_(*from, Ty::Usize); None }
@@ -208,7 +244,7 @@ pub fn run_all(p: &Program, main: &str, fuel: u64) -> (String, String, End) {
     let mut m = Interp::new(&p.fns, true, fuel);
     let end = match m.call(p.sigs.lookup(main).expect("no main").0, &[]) {
         Ok(_) => {
-            assert_eq!(m.state.mem.leaks(), 0, "memory was not freed");
+            assert_eq!(m.state.mem.leaks(), 0, "memory was not freed in\n{}", p.src);
             End::Done
         }
         Err(Stop::Panic(m, at)) => match p.items.get(p.fns.iter().position(|f| f.sym == at.func).unwrap()) {
@@ -218,7 +254,7 @@ pub fn run_all(p: &Program, main: &str, fuel: u64) -> (String, String, End) {
         },
         Err(Stop::Limit) => End::GaveUp,
         Err(Stop::Exit(code)) => End::Exit(code),
-        Err(Stop::Broken(why)) => panic!("wrong IR: {why}"),
+        Err(Stop::Broken(why)) => panic!("wrong IR: {why} in\n{}", p.src),
     };
     (m.state.stdout, m.state.stderr, end)
 }
@@ -252,42 +288,65 @@ pub fn temp_dir(name: &str) -> PathBuf {
     d
 }
 
+/// Run rustc. For a very long type it leaves a file with the whole name next to its output,
+/// and those can fill the disk: they are removed.
+pub fn rustc(c: &mut Command, dir: &std::path::Path) -> std::process::Output {
+    let out = c.output().unwrap();
+    for f in std::fs::read_dir(dir).unwrap().flatten().filter(|f| f.file_name().to_string_lossy().contains(".long-type-")) { let _ = std::fs::remove_file(f.path()); }
+    out
+}
+
 /// Does rustc accept this program? Returns its errors if not.
 pub fn rustc_accepts(src: &str, dir: &PathBuf, id: usize) -> Result<(), String> {
     let file = dir.join(format!("s{id}.rs"));
     std::fs::write(&file, src).unwrap();
-    let out = Command::new("rustc")
+    let out = rustc(Command::new("rustc")
         .args(["--edition", "2024", "--emit=metadata", "-Awarnings", "-Aarithmetic_overflow", "-Aunconditional_panic", "-o"])
         .arg(dir.join(format!("s{id}.rmeta")))
-        .arg(&file)
-        .output()
-        .unwrap();
+        .arg(&file), dir);
     if out.status.success() { Ok(()) } else { Err(String::from_utf8_lossy(&out.stderr).into_owned()) }
+}
+
+/// Does rustc build this program?
+pub fn rustc_builds(src: &str, dir: &std::path::Path) -> bool {
+    let file = dir.join("built.rs");
+    std::fs::write(&file, src).unwrap();
+    rustc(Command::new("rustc").args(["--edition", "2024", "-Cdebuginfo=0", "-Awarnings", "-o"]).arg(dir.join("built")).arg(&file), dir).status.success()
 }
 
 /// Which of the programs rustc rejects, with its first error for each.
 pub fn rustc_rejects(srcs: &[String], dir: &std::path::Path) -> Vec<Option<String>> {
     let mut errors: Vec<Option<String>> = vec![None; srcs.len()];
     // A file each, so that bad syntax in one does not hide the others.
-    for (i, s) in srcs.iter().enumerate() { std::fs::write(dir.join(format!("m{i}.rs")), s).unwrap() }
+    for (i, s) in srcs.iter().enumerate() { std::fs::write(dir.join(format!("m{i}.rs")), s.replace("crate::", &format!("crate::m{i}::"))).unwrap() }
     // Later phases only run once earlier ones pass, so drop what failed and repeat.
-    for _ in 0..30 {
+    loop {
+        if errors.iter().all(Option::is_some) { return errors }
         let mut text = String::from("#![allow(warnings, arithmetic_overflow, unconditional_panic)]\nfn main() {}\n");
         for i in (0..srcs.len()).filter(|&i| errors[i].is_none()) { text += &format!("mod m{i};\n") }
         let file = dir.join("check.rs");
         std::fs::write(&file, text).unwrap();
-        let out = Command::new("rustc").args(["--edition", "2024", "--emit=metadata", "--error-format=short", "-o"])
-            .arg(dir.join("check.rmeta")).arg(&file).output().unwrap();
+        let out = rustc(Command::new("rustc").args(["--edition", "2024", "--emit=metadata", "--error-format=short", "-o"])
+            .arg(dir.join("check.rmeta")).arg(&file), dir);
         if out.status.success() { return errors }
-        let mut news = false;
+        let mut news = 0;
         for l in String::from_utf8_lossy(&out.stderr).lines() {
             let Some((at, e)) = l.split_once(": error") else { continue };
-            let Some(i) = at.rsplit("/m").next().and_then(|m| m.split_once(".rs:")?.0.parse::<usize>().ok()) else { panic!("{l}") };
-            if errors[i].is_none() { errors[i] = Some(e.to_string()); news = true }
+            let Some(i) = at.rsplit("/m").next().and_then(|m| m.split_once(".rs:")?.0.parse::<usize>().ok()) else { continue };
+            if errors[i].is_none() { errors[i] = Some(e.to_string()); news += 1 }
         }
-        assert!(news, "{}", String::from_utf8_lossy(&out.stderr));
+        assert!(news > 0, "{}", String::from_utf8_lossy(&out.stderr));
+        // Some parse errors stop rustc after one file. Bound the work of
+        // reading the remaining modules again by halving a slow batch.
+        if news == 1 && srcs.len() > 16 {
+            let left: Vec<_> = (0..srcs.len()).filter(|&i| errors[i].is_none()).collect();
+            for chunk in left.chunks(srcs.len() / 2) {
+                let group = chunk.iter().map(|&i| srcs[i].clone()).collect::<Vec<_>>();
+                for (&i, e) in chunk.iter().zip(rustc_rejects(&group, dir)) { errors[i] = e }
+            }
+            return errors;
+        }
     }
-    panic!("rustc never accepted the rest");
 }
 
 /// Run many programs, each with its own `main`, in one rustc debug build.
@@ -295,12 +354,15 @@ pub fn rustc_rejects(srcs: &[String], dir: &std::path::Path) -> Vec<Option<Strin
 /// Rust's library.
 pub fn rustc_run_all(srcs: &[String], dir: &PathBuf) -> Vec<(String, End)> {
     use std::fmt::Write;
+    if srcs.is_empty() { return vec![] }
     let mut text = String::from("#![allow(warnings, arithmetic_overflow, unconditional_panic)]\n");
     let mut firsts = Vec::new();
     for (i, s) in srcs.iter().enumerate() {
         writeln!(text, "mod s{i} {{").unwrap();
         firsts.push(text.matches('\n').count() as u32);
-        writeln!(text, "{s}\npub fn start__() {{ main() }}\n}}").unwrap();
+        // As a module here, the program is no longer what `crate` means.
+        let s = s.replace("crate::", &format!("crate::s{i}::"));
+        writeln!(text, "{s}\npub fn start__() {{ if format!(\"{{:?}}\", std::process::Termination::report(main())) != format!(\"{{:?}}\", std::process::ExitCode::SUCCESS) {{ print!(\"\\u{{4}}\") }} }}\n}}").unwrap();
     }
     text += "fn main() {\n std::panic::set_hook(Box::new(|i| {
         let l = i.location().unwrap();
@@ -312,14 +374,17 @@ pub fn rustc_run_all(srcs: &[String], dir: &PathBuf) -> Vec<(String, End)> {
     text += "}\n";
     let (file, exe) = (dir.join("all.rs"), dir.join("all"));
     std::fs::write(&file, text).unwrap();
-    let out = Command::new("rustc").args(["--edition", "2024", "-Cdebuginfo=0", "-o"]).arg(&exe).arg(&file).output().unwrap();
+    let out = rustc(Command::new("rustc").args(["--edition", "2024", "-Cdebuginfo=0", "-o"]).arg(&exe).arg(&file), dir);
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
-    let out = Command::new(&exe).output().unwrap();
+    let out = if cfg!(target_os = "linux") && std::env::var_os("PON_FUZZ_SEED").is_some() {
+        Command::new("timeout").arg("10").arg(&exe).output().unwrap()
+    } else { Command::new(&exe).output().unwrap() };
     let text = String::from_utf8(out.stdout).unwrap();
     let runs: Vec<&str> = text.split_terminator('\u{3}').collect();
     assert_eq!(runs.len(), srcs.len(), "rustc build stopped early: {}", String::from_utf8_lossy(&out.stderr));
-    runs.iter().zip(firsts).map(|(r, first)| match r.split_once('\u{1}') {
-        None => (r.to_string(), End::Done),
+    runs.iter().zip(firsts).map(|(r, first)| match r.split_once('\u{1}').filter(|x| x.1.contains('\u{2}')) {
+        // `main` gave an error.
+        None => match r.strip_suffix('\u{4}') { Some(out) => (out.to_string(), End::Exit(1)), None => (r.to_string(), End::Done) },
         Some((out, p)) => {
             let mut f = p.splitn(3, '\u{2}');
             let mut num = || f.next().unwrap().parse::<u32>().unwrap();
@@ -328,3 +393,7 @@ pub fn rustc_run_all(srcs: &[String], dir: &PathBuf) -> Vec<(String, End)> {
         }
     }).collect()
 }
+
+mod hunt;
+#[allow(unused_imports)]
+pub use hunt::*;

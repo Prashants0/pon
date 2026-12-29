@@ -1,0 +1,69 @@
+// Macros that make items: attributes, tests, modules, and who can see what they make.
+ok | macro_rules! e { ($n:ident, $r:ident) => { #[repr($r)] #[derive(Clone, Copy, Debug)] enum $n { A = 200, B } } } e!(E, u8); fn main() { println!("{:?} {}", E::B, E::B as i8); }
+ok | macro_rules! e { ($n:ident, $r:ty) => { #[repr($r)] #[derive(Clone, Copy, Debug)] enum $n { A = 200, B } } } e!(E, u8); fn main() { println!("{:?} {}", E::B, E::B as i8); }
+ok | macro_rules! e { ($(#[$m:meta])* $n:ident { $($v:ident = $x:expr),* }) => { $(#[$m])* enum $n { $($v = $x),* } } } e!(#[repr(u16)] #[derive(Clone, Copy, PartialEq)] E { A = 3 + 4, B = 65535 }); fn main() { println!("{} {}", E::A as u16, E::B as i16); }
+ok | macro_rules! e { ($(#[$m:meta])* $n:ident) => { $(#[$m])* struct $n(i32); } } e!(#[must_use = "x"] #[allow(dead_code, reason = "y")] #[derive(Debug)] S); fn main() { println!("{:?}", S(3)); }
+ok | macro_rules! t { ($n:ident, $e:expr) => { #[test] #[should_panic(expected = $e)] fn $n() { panic!("abc") } } } t!(a, "b"); fn main() { println!("m"); }
+ok | macro_rules! t { ($n:ident, $e:literal) => { #[test] #[should_panic(expected = $e)] fn $n() { panic!("abc") } } } t!(a, "b"); t!(b, "x"); fn main() { println!("m"); }
+ok | macro_rules! t { ($n:ident) => { #[test] #[should_panic] fn $n() { panic!("abc") } } } t!(a); fn main() { println!("m"); }
+ok | macro_rules! t { ($n:ident) => { #[test] #[ignore] fn $n() { panic!("abc") } } } t!(a); fn main() { println!("m"); }
+ok | macro_rules! t { ($($n:ident: $a:expr => $b:expr,)*) => { $(#[test] fn $n() { assert_eq!($a, $b); })* } } t! { one: 1 + 1 => 2, two: 2 * 2 => 5, } fn main() { println!("m"); }
+ok | macro_rules! t { ($($n:ident: $a:expr => $b:expr,)*) => { #[cfg(test)] mod tests { use super::*; $(#[test] fn $n() { assert_eq!(f($a), $b); })* } } } fn f(x: i32) -> i32 { x + 1 } t! { one: 1 => 2, two: 2 => 5, } fn main() { println!("{}", f(1)); }
+ok | fn f(x: i32) -> i32 { x + 1 } #[cfg(test)] mod tests { use super::*; macro_rules! t { ($($n:ident: $a:expr => $b:expr,)*) => { $(#[test] fn $n() { assert_eq!(f($a), $b); })* } } t! { one: 1 => 2, two: 2 => 5, } } fn main() { println!("{}", f(1)); }
+ok | fn f(x: i32) -> i32 { x + 1 } #[cfg(test)] mod tests { macro_rules! t { ($n:ident: $a:expr) => { #[test] fn $n() { let r = super::f($a); assert!(r > 2, "got {r}"); } } } t!(one: 1); t!(two: 2); } fn main() { println!("{}", f(1)); }
+ok | macro_rules! check { ($a:expr) => { assert!($a > 1, "bad {}", $a) } } #[cfg(test)] mod tests { #[test] fn t() { check!(3); } #[test] #[should_panic(expected = "bad 0")] fn u() { check!(0); } } fn main() { println!("m"); }
+ok | #[cfg(test)] macro_rules! check { ($a:expr) => { assert!($a > 1) } } #[test] fn t() { check!(3); } fn main() { println!("m"); }
+unsupported | #[cfg(test)] macro_rules! check { ($a:expr) => { assert!($a > 1) } } fn main() { check!(3); println!("m"); }
+ok | macro_rules! c { ($($i:item)*) => { $(#[cfg(test)] $i)* } } c! { fn a() -> i32 { 3 } struct S(i32); } #[test] fn t() { assert_eq!(a(), S(3).0); } fn main() { println!("m"); }
+only-for-tests | macro_rules! c { ($($i:item)*) => { $(#[cfg(test)] $i)* } } c! { fn a() -> i32 { 3 } } fn main() { println!("{}", a()); }
+ok | macro_rules! c { ($n:ident) => { #[cfg(test)] fn $n() -> i32 { 3 } #[cfg(test)] mod m { #[test] fn t() { assert_eq!(super::$n(), 3); } } } } c!(q); fn main() { println!("m"); }
+ok | macro_rules! m { ($n:ident) => { mod $n { pub fn f() -> i32 { 3 } pub mod inner { pub fn g() -> i32 { super::f() + 1 } } } } } m!(a); m!(b); fn main() { println!("{} {}", a::f(), b::inner::g()); }
+ok | macro_rules! p { () => { panic!("in macro") } } mod m { pub fn f(x: i32) -> i32 { if x > 2 { p!() } else { x } } } #[test] #[should_panic(expected = "in macro")] fn t() { m::f(3); } fn main() { println!("{}", m::f(1)); }
+ok | macro_rules! f { ($($n:ident: $t:ty),*) => { struct S { $(#[allow(dead_code)] $n: $t),* } } } f!(a: i32, b: String); fn main() { let s = S { a: 1, b: "x".into() }; println!("{} {}", s.a, s.b); }
+ok | macro_rules! f { ($(#[$m:meta] $n:ident),*) => { #[derive(Default, Debug)] enum E { $(#[$m] $n),* } } } f!(#[default] A, #[allow(unused)] B); fn main() { println!("{:?}", E::default()); }
+ok | macro_rules! d { ($(#[doc = $d:expr])* $n:ident) => { $(#[doc = $d])* fn $n() -> i32 { 3 } } } d!(#[doc = "a"] f); fn main() { println!("{}", f()); }
+ok | macro_rules! d { ($(#[$d:meta])* $n:ident) => { $(#[$d])* fn $n() -> i32 { 3 } } } d!(/** hello */ f); fn main() { println!("{}", f()); }
+ok | macro_rules! d { ($(#[$d:meta])* $n:ident) => { $(#[$d])* fn $n() -> i32 { 3 } } } d! { /// hello\N /// there\N f } fn main() { println!("{}", f()); }
+ok | macro_rules! d { ($t:tt) => { #[inline$t] fn f() -> i32 { 3 } } } d!((always)); fn main() { println!("{}", f()); }
+ok | macro_rules! d { ($i:item) => { #[allow(dead_code)] $i } } d!(#[derive(Debug)] #[repr(i8)] enum E { A = -3 }); fn main() { println!("{:?} {}", E::A, E::A as i32); }
+ok | macro_rules! d { ($a:literal) => { #[repr(align($a))] struct S(i32); } } d!(16); fn main() { println!("{}", S(3).0); }
+rust unsupported | macro_rules! d { ($a:expr) => { #[repr(align($a))] struct S(i32); } } d!(16); fn main() { println!("{}", S(3).0); }
+ok | macro_rules! t { ($n:ident) => { struct $n; impl Drop for $n { fn drop(&mut self) { println!(stringify!($n)); } } } } t!(A); t!(B); fn main() { let _a = A; let _b = B; }
+ok | macro_rules! t { ($n:ident) => { #[cfg(test)] impl T for $n { fn f(&self) -> i32 { 3 } } } } trait T { fn f(&self) -> i32; } struct A; t!(A); #[test] fn u() { assert_eq!(A.f(), 3); } fn main() { println!("m"); }
+unknown-method | macro_rules! t { ($n:ident) => { #[cfg(test)] impl T for $n { fn f(&self) -> i32 { 3 } } } } trait T { fn f(&self) -> i32; } struct A; t!(A); fn main() { println!("{}", A.f()); }
+ok | macro_rules! v { ($($x:expr),*) => {{ let mut v = Vec::new(); $(v.push($x);)* v }} } mod m { pub fn f() -> Vec<i32> { v![1, 2, 3] } } fn main() { println!("{:?}", m::f()); }
+ok | macro_rules! l { ($x:expr) => { 'a: loop { if $x { break 'a 3 } } } } fn main() { println!("{}", l!(true)); }
+ok | macro_rules! l { ($l:lifetime, $x:expr) => { $l: loop { loop { if $x { break $l } } } } } fn main() { l!('q, true); println!("x"); }
+ok | macro_rules! k { ($n:ident = $e:expr) => { impl S { const $n: i32 = $e; } } } struct S; k!(A = 3); k!(B = S::A * 2); fn main() { println!("{} {}", S::A, S::B); }
+ok | macro_rules! k { ($e:expr) => { [$e; 1] } } fn main() { let s = String::from("a"); println!("{:?}", k!(s)); }
+ok | macro_rules! k { ($n:ident) => { fn $n() -> i32 { fn inner() -> i32 { 3 } inner() } } } k!(a); fn main() { println!("{}", a()); }
+rust unsupported | fn main() { macro_rules! k { ($n:ident) => { fn $n() -> i32 { 3 } } } k!(a); println!("{}", a()); }
+ok | mod m { macro_rules! k { ($n:ident) => { pub fn $n() -> i32 { 3 } } } k!(a); k!(b); } fn main() { println!("{}", m::a() + m::b()); }
+ok | #[macro_use] mod m { macro_rules! k { () => { 3 } } } fn main() { println!("{}", k!()); }
+rust unsupported | mod m { macro_rules! k { () => { 3 } } pub(crate) use k; } fn main() { println!("{}", m::k!()); }
+ok | macro_rules! k { ($s:ident . $f:ident) => { $s.$f } } mod m { pub struct S { pub a: i32 } } fn main() { let s = m::S { a: 3 }; println!("{}", k!(s.a)); }
+ok | macro_rules! k { ($p:path) => { $p(3) } } mod m { pub fn f(x: i32) -> i32 { x } } fn main() { println!("{}", k!(m::f)); }
+ok | macro_rules! k { ($v:vis fn $n:ident) => { $v fn $n() -> i32 { 3 } } } mod m { k!(pub fn a); k!(fn b); pub fn c() -> i32 { b() } } fn main() { println!("{}", m::a() + m::c()); }
+private | macro_rules! k { ($v:vis fn $n:ident) => { $v fn $n() -> i32 { 3 } } } mod m { k!(pub fn a); k!(fn b); } fn main() { println!("{}", m::a() + m::b()); }
+ok | #[test] fn t() { macro_rules! k { ($x:expr) => { assert_eq!($x, 3) } } k!(3); } #[test] #[should_panic(expected = "left: 4")] fn u() { macro_rules! k { ($x:expr) => { assert_eq!($x, 3) } } k!(4); } fn main() { println!("m"); }
+ok | #[test] #[should_panic(expected = "not yet implemented: later")] fn t() { todo!("later") } #[test] #[should_panic(expected = "internal error: entered unreachable code: no 3")] fn u() { unreachable!("no {}", 3) } fn main() { println!("m"); }
+rust unsupported | mod m { macro_rules! k { () => { 3 } } pub(crate) use {k as q}; } fn main() { println!("{}", m::q!()); }
+ok | macro_rules! k { () => { 3 } } use std::collections::HashMap; use std::fmt::{self, Display}; fn main() { let m: HashMap<i32, i32> = HashMap::new(); println!("{} {}", k!(), m.len()); }
+ok | macro_rules! c { ($($i:item)*) => { $(#[cfg(test)] $i)* } } c! { use std::collections::HashMap; fn a() -> HashMap<i32, i32> { HashMap::new() } } #[test] fn t() { assert!(a().is_empty()); } fn main() { println!("m"); }
+ok | macro_rules! c { ($n:ident) => { #[cfg(test)] mod $n { fn a() -> i32 { 3 } #[test] fn t() { assert_eq!(a(), 3); } } } } c!(x); c!(y); fn main() { println!("m"); }
+private | macro_rules! c { ($n:ident) => { #[cfg(test)] mod $n { pub fn a() -> i32 { 3 } } } } c!(x); fn main() { println!("{}", x::a()); }
+unsupported | macro_rules! c { ($n:ident) => { #[cfg(test)] use std::collections::$n; } } c!(HashMap); fn f(m: HashMap<i32, i32>) {} fn main() { println!("m"); }
+ok | # [cfg (test)] fn a() -> i32 { 3 } # [ test ] # [ should_panic ( expected = "x" ) ] fn t() { a(); panic!("x"); } fn main() { println!("m"); }
+rust unsupported | macro_rules! c { ($n:ident) => { fn $n() -> i32 { #[allow(unused)] let x = 3; #[inline(never)] fn g() -> i32 { 4 } x + g() } } } c!(x); fn main() { println!("{}", x()); }
+unclosed-brace | mod a { //! About a\Nfn main() {}
+unclosed-brace | macro_rules! m { () => { 3 } } fn main() { m!();
+syntax | macro_rules! m { () => { 3 } } fn main() { m!(; }
+unclosed-brace | macro_rules! m { () => { 3 } fn main() { m!(); }
+unexpected-close-brace | macro_rules! m { () => { 3 } } fn main() { m!(); } }
+syntax | macro_rules! m { () => { 3 } } fn main() { let x = (1, 2]; m!(); }
+syntax | macro_rules! m { () => { 3 } } fn main() { let x = [1, 2); }
+syntax | macro_rules! m { (() => { 3 } } fn main() { }
+syntax | macro_rules! m { () => { 3 ) } fn main() { }
+syntax | fn main() { println!("a" }
+unclosed-string | macro_rules! m { () => { "unclosed } } fn main() { m!(); }
+unsupported | macro_rules! m { () => { 3 } } #[test fn main() { }

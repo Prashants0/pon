@@ -3,9 +3,9 @@ use crate::{FnSig, Prim, Sig, Sigs, Type, lex, scan, suggest};
 #[test]
 fn fast_body_skipping_agrees_with_the_simple_loop() {
     // Random text rich in the bytes that matter, at every alignment.
-    let words: [&[u8]; 20] = [
+    let words: [&[u8]; 24] = [
         b"{", b"}", b"{", b"}", b"\n", b"\"", b"'", b"/", b"//", b"/*", b"*/", b"\\", b"r#\"", b"\"#", b"abc", b"    ",
-        b"'a", b"'{'", b"\xC3\xA9", b"x + y; ",
+        b"\n fn ", b"use ", b"\n#[", b"\r\n\t\timpl<", b"'a", b"'{'", b"\xC3\xA9", b"x + y; ",
     ];
     let mut seed = 1u64;
     for round in 0..20_000 {
@@ -14,7 +14,8 @@ fn fast_body_skipping_agrees_with_the_simple_loop() {
             seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
             s.extend_from_slice(words[(seed >> 33) as usize % words.len()]);
         }
-        assert_eq!(scan::skip_body(&s, 0), scan::skip_scalar(&s, 0, 1, 0), "{:?}", String::from_utf8_lossy(&s));
+        let (mut a, mut b) = (vec![], vec![]);
+        assert_eq!((scan::skip_body(&s, 0, &mut a), &a), (scan::skip_scalar(&s, 0, (1, 0), true, &mut b), &b), "{:?}", String::from_utf8_lossy(&s));
     }
 }
 
@@ -24,9 +25,9 @@ fn body_skipping_ignores_braces_in_text() {
         "a } b", "{} } b", "\"}\" } b", "\"\\\"}\" } b", "'}' } b", "'\\'' } b", "// }\n } b", "/* } /* } */ } */ } b",
         "r\"}\\\" } b", "r#\"}\"}\"# } b", "'a: loop {} } b", "a / b } b", "\"\\\\\" } b", "br#\"\"}\"# } b", "xr\"\\\"}\" } b",
     ] {
-        assert_eq!(scan::skip_body(s.as_bytes(), 0).0, Some(s.len() - 2), "{s}");
+        assert_eq!(scan::skip_body(s.as_bytes(), 0, &mut vec![]).0, Some(s.len() - 2), "{s}");
     }
-    assert_eq!(scan::skip_body(b"\n\n\"\n\"/*\n*/ '\n", 0), (None, 5));
+    assert_eq!(scan::skip_body(b"\n\n\"\n\"/*\n*/ '\n", 0, &mut vec![]), (None, 5));
 }
 
 #[test]
@@ -36,8 +37,9 @@ fn integers() {
     assert_eq!(ok("0xFFi32"), Ok((255, "i32".into())));
     assert_eq!(ok("0b_1_u32"), Ok((1, "u32".into())));
     assert_eq!(ok("0o17usize"), Ok((15, "usize".into())));
-    assert_eq!(ok("18446744073709551615"), Ok((u64::MAX, "".into())));
-    assert_eq!(ok("18446744073709551616").unwrap_err().0, "literal-out-of-range");
+    assert_eq!(ok("18446744073709551615"), Ok((u64::MAX as u128, "".into())));
+    assert_eq!(ok("340282366920938463463374607431768211455"), Ok((u128::MAX, "".into())));
+    assert_eq!(ok("340282366920938463463374607431768211456").unwrap_err().0, "literal-out-of-range");
     assert_eq!(ok("0x").unwrap_err().0, "bad-literal");
     assert_eq!(ok("0b12").unwrap_err().0, "bad-literal");
 }
@@ -52,7 +54,7 @@ fn signature_table() {
         assert_eq!(s.name(id), format!("name_{i}"));
         assert!(s.lookup(&format!("name_{i}")).is_none(), "no signature yet");
     }
-    let sig = Sig::Fn(FnSig { params: vec![Type::Prim(Prim::I32)], ret: Type::Prim(Prim::Bool), has_self: false, from: 0, each: vec![] });
+    let sig = Sig::Fn(FnSig { params: vec![Type::Prim(Prim::I32)], ret: Type::Prim(Prim::Bool), has_self: false, generics: None, body: None, fixed: None });
     s.set(ids[7], Some(sig.clone()));
     assert_eq!(s.lookup("name_7"), Some((ids[7], &sig)));
     s.set(ids[7], None);

@@ -433,7 +433,10 @@ impl Gen<'_> {
                         self.b.push(Inst::PrintStr(s));
                     } else if self.r.one_in(8) {
                         let s = self.b.str("some bytes %s");
-                        let addr = self.b.push(Inst::StrAddr(s));
+                        let addr = if self.r.below(2) == 0 { self.b.push(Inst::StrAddr(s)) } else {
+                            self.b.f.tables.push(Table { bytes: self.b.f.strs[s as usize].clone().into_bytes(), ..Table::default() }.into());
+                            self.b.push(Inst::TableAddr(self.b.f.tables.len() as u32 - 1))
+                        };
                         let len = self.expr(Ty::Usize, 1);
                         let n = self.usize(14);
                         let len = self.b.bin(BinOp::Rem, Ty::Usize, len, n, false);
@@ -588,7 +591,7 @@ impl Gen<'_> {
                     };
                     self.address(base)
                 }).collect();
-                let v = self.b.call(k as u32, args, ty);
+                let v = self.reach(k as u32, args, ty);
                 return self.keep(ty, v);
             }
             if ty == Ty::F64 && self.r.one_in(2) {
@@ -606,7 +609,7 @@ impl Gen<'_> {
             if ty == Ty::U64 {
                 let v = if self.r.one_in(2) {
                     let a = self.expr(ty, depth);
-                    self.b.call(CLOBBER1, vec![a], ty)
+                    self.reach(CLOBBER1, vec![a], ty)
                 } else {
                     let args = (0..8).map(|_| self.expr(ty, 1)).collect();
                     self.b.call(CLOBBER8, args, ty)
@@ -615,6 +618,18 @@ impl Gen<'_> {
             }
         }
         self.expr(ty, 1)
+    }
+
+    /// Call a function, now and then through its address.
+    fn reach(&mut self, callee: u32, args: Vec<Value>, ret: Ty) -> Value {
+        if args.len() > 7 || !self.r.one_in(4) { return self.b.call(callee, args, ret) }
+        let off = self.r.one_in(2).then(|| {
+            // This is 0: a square is 0 or 1 modulo 4.
+            let x = self.expr(Ty::Usize, 1);
+            let (x, two) = (self.b.bin(BinOp::Mul, Ty::Usize, x, x, false), self.b.konst(Ty::Usize, 2));
+            self.b.bin(BinOp::And, Ty::Usize, x, two, false)
+        });
+        self.b.call_at(callee, args, ret, off)
     }
 
     fn expr(&mut self, ty: Ty, depth: usize) -> Value {
@@ -679,7 +694,7 @@ impl Gen<'_> {
                 use FloatOp::*;
                 let op = self.r.pick(&[Sqrt, Abs, Floor, Ceil, Trunc, Round]);
                 let a = self.expr(ty, d);
-                self.b.push(Inst::Float { op, a })
+                self.b.push(Inst::Float { op, ty, a })
             }
             3 if ty == Ty::F64 => {
                 let a = self.expr(ty, d);

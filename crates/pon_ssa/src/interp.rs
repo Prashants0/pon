@@ -16,9 +16,20 @@ pub enum Stop {
 }
 
 /// What running code can change, for this interpreter and the one in `ir`.
-pub struct State { pub stdout: String, pub stderr: String, pub steps: u64, pub mem: Memory, depth: u32, strs: HashMap<(SymId, u32), u64> }
+pub struct State { pub stdout: String, pub stderr: String, pub steps: u64, pub mem: Memory, depth: u32, strs: HashMap<(SymId, u32), u64>, tables: HashMap<Arc<Table>, u64> }
 
 pub struct Interp<'a> { pub funcs: &'a HashMap<SymId, Func>, pub state: State }
+
+/// What stands for the address of a function: no memory is there.
+const FUNCTIONS: u64 = 1 << 56;
+pub fn fn_addr(sym: SymId) -> u64 { FUNCTIONS + 16 * sym.0 as u64 }
+/// The function at the address that a `CallAt` got.
+pub fn called(addr: Option<u64>) -> Result<SymId, Stop> {
+    match addr {
+        Some(a) if a >= FUNCTIONS && a % 16 == 0 && (a - FUNCTIONS) / 16 <= u32::MAX as u64 => Ok(SymId(((a - FUNCTIONS) / 16) as u32)),
+        _ => Err(Stop::Broken(format!("call of the address {addr:?}"))),
+    }
+}
 
 pub fn mask(ty: Ty, v: u64) -> u64 { if ty.bits() >= 64 { v } else { v & ((1 << ty.bits()) - 1) } }
 /// The mathematical value of `bits` in `ty`.
@@ -29,10 +40,20 @@ pub fn wide(ty: Ty, bits: u64) -> i128 {
     }
 }
 /// The same bits for every NaN, whose sign and payload nothing in Pon can see.
-pub fn same(ty: Ty, bits: u64) -> u64 { if ty == Ty::F64 && f64::from_bits(bits).is_nan() { f64::NAN.to_bits() } else { bits } }
+pub fn same(ty: Ty, bits: u64) -> u64 {
+    match ty {
+        Ty::F64 if f64::from_bits(bits).is_nan() => f64::NAN.to_bits(),
+        Ty::F32 if f32::from_bits(bits as u32).is_nan() => f32::NAN.to_bits() as u64,
+        _ => bits,
+    }
+}
 /// Is it true that `a op b`?
 pub fn cmp(op: CmpOp, ty: Ty, a: u64, b: u64) -> bool {
-    let o = if ty == Ty::F64 { f64::from_bits(a).partial_cmp(&f64::from_bits(b)) } else { Some(wide(ty, a).cmp(&wide(ty, b))) };
+    let o = match ty {
+        Ty::F64 => f64::from_bits(a).partial_cmp(&f64::from_bits(b)),
+        Ty::F32 => f32::from_bits(a as u32).partial_cmp(&f32::from_bits(b as u32)),
+        _ => Some(wide(ty, a).cmp(&wide(ty, b))),
+    };
     match (op, o) {
         (CmpOp::Ne, None) => true,
         (_, None) => false,
@@ -43,14 +64,22 @@ pub fn cmp(op: CmpOp, ty: Ty, a: u64, b: u64) -> bool {
 /// Rust `as`.
 pub fn cast(from: Ty, to: Ty, a: u64) -> u64 {
     match (from, to) {
-        (Ty::F64, Ty::F64) => a,
+        (Ty::F64, Ty::F64) | (Ty::F32, Ty::F32) => a,
+        (Ty::F32, Ty::F64) => (f32::from_bits(a as u32) as f64).to_bits(),
+        (Ty::F64, Ty::F32) => (f64::from_bits(a) as f32).to_bits() as u64,
         (Ty::F64, _) => {
             // Saturates at limits beyond those of every type, then again.
             let x = f64::from_bits(a) as i128;
             let (min, max) = limits(to);
             mask(to, x.clamp(min, max) as u64)
         }
+        (Ty::F32, _) => {
+            let x = f32::from_bits(a as u32) as i128;
+            let (min, max) = limits(to);
+            mask(to, x.clamp(min, max) as u64)
+        }
         (_, Ty::F64) => (wide(from, a) as f64).to_bits(),
+        (_, Ty::F32) => (wide(from, a) as f32).to_bits() as u64,
         _ => mask(to, wide(from, a) as u64),
     }
 }
@@ -58,12 +87,47 @@ pub fn cast(from: Ty, to: Ty, a: u64) -> u64 {
 pub fn limits(ty: Ty) -> (i128, i128) {
     if ty.is_signed() { (-(1i128 << (ty.bits() - 1)), (1i128 << (ty.bits() - 1)) - 1) } else { (0, (1i128 << ty.bits()) - 1) }
 }
-pub fn float(op: FloatOp, a: u64) -> u64 {
+pub fn float(op: FloatOp, ty: Ty, a: u64) -> u64 {
+    if ty == Ty::F32 {
+        let x = f32::from_bits(a as u32);
+        return match op {
+            FloatOp::Sqrt => x.sqrt(), FloatOp::Abs => x.abs(), FloatOp::Floor => x.floor(),
+            FloatOp::Ceil => x.ceil(), FloatOp::Trunc => x.trunc(), FloatOp::Round => x.round(),
+        }.to_bits() as u64;
+    }
     let x = f64::from_bits(a);
     match op {
         FloatOp::Sqrt => x.sqrt(), FloatOp::Abs => x.abs(), FloatOp::Floor => x.floor(),
         FloatOp::Ceil => x.ceil(), FloatOp::Trunc => x.trunc(), FloatOp::Round => x.round(),
     }.to_bits()
+}
+pub fn bit(op: BitOp, ty: Ty, a: u64) -> u64 {
+    let bits = ty.bits();
+    let x = mask(ty, a);
+    match op {
+        BitOp::LeadingZeros => (x.leading_zeros() - (64 - bits)) as u64,
+        BitOp::TrailingZeros => if x == 0 { bits as u64 } else { x.trailing_zeros() as u64 },
+        BitOp::CountOnes => x.count_ones() as u64,
+        BitOp::SwapBytes => match bits {
+            8 => x,
+            16 => (x as u16).swap_bytes() as u64,
+            32 => (x as u32).swap_bytes() as u64,
+            _ => x.swap_bytes(),
+        },
+        BitOp::ReverseBits => x.reverse_bits() >> (64 - bits),
+    }
+}
+pub fn rotate(left: bool, ty: Ty, a: u64, b: u64) -> u64 {
+    let bits = ty.bits();
+    let x = mask(ty, a);
+    let n = (b as u32) & (bits - 1);
+    if n == 0 { return x; }
+    mask(ty, if left { (x << n) | (x >> (bits - n)) } else { (x >> n) | (x << (bits - n)) })
+}
+pub fn mul_hi(ty: Ty, a: u64, b: u64) -> u64 {
+    let hi = if ty.is_signed() { ((wide(ty, a) * wide(ty, b)) >> ty.bits()) as u64 }
+        else { ((a as u128 * b as u128) >> ty.bits()) as u64 };
+    mask(ty, hi)
 }
 /// A pure C function, or None for the others.
 pub fn pure(f: CFn, a: &[u64]) -> Option<u64> {
@@ -72,6 +136,9 @@ pub fn pure(f: CFn, a: &[u64]) -> Option<u64> {
     Some(match f {
         CFn::Pow => x.powf(y), CFn::Atan2 => x.atan2(y), CFn::Sin => x.sin(), CFn::Cos => x.cos(), CFn::Tan => x.tan(),
         CFn::Exp => x.exp(), CFn::Ln => x.ln(), CFn::Log2 => x.log2(), CFn::Log10 => x.log10(),
+        CFn::Asin => x.asin(), CFn::Acos => x.acos(), CFn::Atan => x.atan(), CFn::Sinh => x.sinh(), CFn::Cosh => x.cosh(), CFn::Tanh => x.tanh(),
+        CFn::Exp2 => x.exp2(), CFn::ExpM1 => x.exp_m1(), CFn::Ln1p => x.ln_1p(), CFn::Cbrt => x.cbrt(), CFn::Hypot => x.hypot(y),
+        CFn::Fma => x.mul_add(y, f64::from_bits(*a.get(2)?)),
         _ => return None,
     }.to_bits())
 }
@@ -84,6 +151,13 @@ pub fn bin(op: BinOp, ty: Ty, a: u64, b: u64, trap: bool) -> Result<u64, &'stati
             BinOp::Add => x + y, BinOp::Sub => x - y, BinOp::Mul => x * y, BinOp::Div => x / y, BinOp::Rem => x % y,
             _ => unreachable!("{op:?} of F64"),
         }.to_bits());
+    }
+    if ty == Ty::F32 {
+        let (x, y) = (f32::from_bits(a as u32), f32::from_bits(b as u32));
+        return Ok(match op {
+            BinOp::Add => x + y, BinOp::Sub => x - y, BinOp::Mul => x * y, BinOp::Div => x / y, BinOp::Rem => x % y,
+            _ => unreachable!("{op:?} of F32"),
+        }.to_bits() as u64);
     }
     let (x, y) = (wide(ty, a), wide(ty, b));
     let (min, max) = limits(ty);
@@ -116,7 +190,7 @@ pub fn bin(op: BinOp, ty: Ty, a: u64, b: u64, trap: bool) -> Result<u64, &'stati
 }
 
 impl State {
-    pub fn new(steps: u64) -> State { State { stdout: String::new(), stderr: String::new(), steps, mem: Memory::default(), depth: 0, strs: HashMap::new() } }
+    pub fn new(steps: u64) -> State { State { stdout: String::new(), stderr: String::new(), steps, mem: Memory::default(), depth: 0, strs: HashMap::new(), tables: HashMap::new() } }
 
     /// Begin a call: addresses of its slots.
     pub fn enter(&mut self, slots: &[Slot]) -> Result<Vec<u64>, Stop> {
@@ -145,6 +219,22 @@ impl State {
         Ok(at)
     }
 
+    /// `Inst::TableAddr`.
+    pub fn table_addr(&mut self, t: &Arc<Table>) -> Result<u64, Stop> {
+        if let Some(&at) = self.tables.get(t) { return Ok(at) }
+        let at = self.mem.constant(&t.bytes).ok_or(Stop::Limit)?;
+        let mut bytes = t.bytes.clone();
+        for &l in &t.links {
+            let word = &mut bytes[l as usize..][..8];
+            let offset = u64::from_le_bytes((&*word).try_into().unwrap());
+            word.copy_from_slice(&(at + offset).to_le_bytes());
+        }
+        for &(l, f) in &t.funcs { bytes[l as usize..][..8].copy_from_slice(&fn_addr(f).to_le_bytes()) }
+        self.mem.fill_constant(at, &bytes);
+        self.tables.insert(t.clone(), at);
+        Ok(at)
+    }
+
     /// `Inst::Format` and `Inst::FormatFixed`.
     pub fn format(&mut self, text: &str, buf: u64) -> Result<u64, Stop> {
         self.mem.write(buf, text.as_bytes()).map_err(Stop::Broken)?;
@@ -166,6 +256,19 @@ impl State {
     pub fn c(&mut self, f: CFn, a: &[u64]) -> Result<u64, Stop> {
         let broken = |e| Stop::Broken(format!("{f:?}: {e}"));
         match f {
+            // The interpreter runs as a program called "pon" with no arguments,
+            // an empty environment and an empty input stream.
+            CFn::Argv => {
+                let name = self.mem.constant(b"pon\0").ok_or(Stop::Limit)?;
+                let mut table = [0; 16];
+                table[..8].copy_from_slice(&name.to_le_bytes());
+                let argv = self.mem.constant(&table).ok_or(Stop::Limit)?;
+                return self.mem.constant(&argv.to_le_bytes()).ok_or(Stop::Limit);
+            }
+            CFn::Fwrite => { self.print_bytes(a[0], a[1] * a[2])?; return Ok(a[2]) }
+            CFn::Signal | CFn::Strerror => return Ok(0),
+            CFn::Stdout | CFn::Errno | CFn::Stdin => return self.mem.constant(&[0; 8]).ok_or(Stop::Limit),
+            CFn::Getenv | CFn::GetLine | CFn::Flush | CFn::Ferror => return Ok(0),
             CFn::Malloc => return self.mem.malloc(a[0]).ok_or(Stop::Limit),
             CFn::Calloc => {
                 let n = a[0].checked_mul(a[1]).ok_or(Stop::Limit)?;
@@ -216,7 +319,8 @@ impl<'a> Interp<'a> {
     fn run(&mut self, f: &Func, args: &[u64], slots: &[u64]) -> Result<u64, Stop> {
         let mut val = vec![0u64; f.nodes.len()];
         // Values read from bytes that were never written. The optimizer may
-        // move them (Load, Store, block parameters), but nothing may use them.
+        // move them (Load, Store, block parameters) and calculate with them, but no effect, address
+        // or decision may depend on them.
         let mut undefined = vec![false; f.nodes.len()];
         let (mut b, mut incoming) = (0usize, args.iter().map(|&a| (a, false)).collect::<Vec<_>>());
         loop {
@@ -240,6 +344,11 @@ impl<'a> Interp<'a> {
                 }
                 let mut bad = None;
                 node.op.operands(&f.pool, |x| if undefined[x.0 as usize] { bad = Some(x) });
+                // Sums and the like may be hoisted above the check that makes them pointless.
+                if bad.is_some() && !node.op.has_effect(node.ty) && !matches!(node.op, Op::Load { .. } | Op::CallC { .. }) {
+                    undefined[v.0 as usize] = true;
+                    continue
+                }
                 if let Some(x) = bad { return Err(Stop::Broken(format!("{v:?} uses {x:?}, which was read from memory never written"))) }
                 let r = match node.op {
                     Op::Param => return Err(Stop::Broken("parameter in a body".into())),
@@ -252,22 +361,26 @@ impl<'a> Interp<'a> {
                     }
                     Op::Not(a) => mask(node.ty, !g(a)),
                     Op::Neg { a, .. } if node.ty == Ty::F64 => g(a) ^ 1 << 63,
+                    Op::Neg { a, .. } if node.ty == Ty::F32 => g(a) ^ 1 << 31,
                     Op::Neg { a, trap, loc } => {
                         if trap && g(a) == 1 << (node.ty.bits() - 1) { return Err(Stop::Panic("attempt to negate with overflow".into(), loc)); }
                         mask(node.ty, g(a).wrapping_neg())
                     }
                     Op::Cast(a) => cast(f.ty(a), node.ty, g(a)),
-                    Op::Float { op, a } => float(op, g(a)),
+                    Op::Float { op, a } => float(op, node.ty, g(a)),
+                    Op::Bit { op, a } => bit(op, f.ty(a), g(a)),
+                    Op::Rotate { left, a, b } => rotate(left, node.ty, g(a), g(b)),
                     Op::Select { cond, a, b } => if g(cond) != 0 { g(a) } else { g(b) },
-                    Op::MulHi { a, b } => {
-                        let (x, y) = (g(a), g(b));
-                        let hi = if node.ty.is_signed() { ((wide(node.ty, x) * wide(node.ty, y)) >> node.ty.bits()) as u64 }
-                            else { ((x as u128 * y as u128) >> node.ty.bits()) as u64 };
-                        mask(node.ty, hi)
-                    }
+                    Op::MulHi { a, b } => mul_hi(node.ty, g(a), g(b)),
                     Op::Call { callee, args } => {
                         let a: Vec<u64> = f.args(args).iter().map(|&x| g(x)).collect();
                         self.call(callee, &a)?
+                    }
+                    Op::FnAddr(sym) => fn_addr(sym),
+                    Op::CallAt { args } => {
+                        let mut a: Vec<u64> = f.args(args).iter().map(|&x| g(x)).collect();
+                        let to = called(a.pop())?;
+                        self.call(to, &a)?
                     }
                     Op::CallC { f: c, args } => {
                         let a: Vec<u64> = f.args(args).iter().map(|&x| g(x)).collect();
@@ -275,13 +388,52 @@ impl<'a> Interp<'a> {
                     }
                     Op::SlotAddr(s) => slots[s.0 as usize],
                     Op::StrAddr(s) => self.state.str_addr(f.sym, s, &f.strs[s as usize])?,
+                    Op::TableAddr(n) => self.state.table_addr(&f.tables[n as usize])?,
                     Op::Load { addr, off } => {
                         let r = self.state.mem.load_any(node.ty, g(addr).wrapping_add_signed(off as i64)).map_err(Stop::Broken)?;
                         undefined[v.0 as usize] = r.is_none();
                         r.unwrap_or(0)
                     }
                     Op::Store { addr, off, a } => { self.state.mem.store(f.ty(a), g(addr).wrapping_add_signed(off as i64), g(a)).map_err(Stop::Broken)?; 0 }
-                    Op::Packet { kind, lane, a, b, c } => {
+                    Op::Vector { bytes, e, store, lane, a, b, c } => {
+                        use Lane::*;
+                        let size = lane.size() as u64;
+                        let mut sum = 0u64;
+                        let width = u64::from(bytes.min(16)) / size;
+                        for packet in 0..u64::from(bytes).div_ceil(16) {
+                            let mut values = [0; 16];
+                            for i in 0..width {
+                                let n = packet * width + i;
+                                let load = |v, j: u64| self.state.mem.load(lane, g(v).wrapping_add(j * size)).map_err(Stop::Broken);
+                                let mut stack = [0; 4];
+                                let mut top = 0;
+                                for token in e.0 {
+                                    let x = match token {
+                                        End => break,
+                                        A => load(a, n)?, Next => load(a, n + 1)?, Skip => load(a, n + 2)?,
+                                        B => load(b, n)?, C => load(c, n)?,
+                                        ScalarB => g(b), ScalarC => g(c),
+                                        Index => g(c).wrapping_add(n),
+                                        _ => {
+                                            top -= 2;
+                                            bin(token.binary().unwrap(), lane, stack[top], stack[top + 1], false).map_err(|e| Stop::Broken(e.into()))?
+                                        }
+                                    };
+                                    stack[top] = x;
+                                    top += 1;
+                                }
+                                values[i as usize] = stack[0];
+                            }
+                            for i in 0..width {
+                                let value = values[i as usize];
+                                if store {
+                                    self.state.mem.store(lane, g(a).wrapping_add(packet * 16 + i * size), value).map_err(Stop::Broken)?;
+                                } else { sum = mask(lane, sum.wrapping_add(value)); }
+                            }
+                        }
+                        sum
+                    }
+                    Op::Packet { kind, lane, a, b } => {
                         let mut lanes = [None; 16];
                         let mut r = 0u64;
                         let size = lane.size() as u64;
@@ -296,7 +448,6 @@ impl<'a> Interp<'a> {
                                 }
                                 Packet::Fill => *x = Some(g(b.unwrap())),
                                 Packet::Copy => *x = self.state.mem.load_any(lane, g(b.unwrap()).wrapping_add(i as u64 * size)).map_err(Stop::Broken)?,
-                                Packet::Zip(op) => *x = Some(bin(op, lane, load(b.unwrap())?, load(c.unwrap())?, false).map_err(|e| Stop::Broken(e.into()))?),
                             }
                         }
                         if kind.stores() {

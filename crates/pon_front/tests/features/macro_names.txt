@@ -1,0 +1,36 @@
+// Which macro a name means, and variables of macros that a macro defines.
+macro | macro_rules! make { () => { macro_rules! inner { () => { 4 } } } } fn main() { make!(); make!(); println!("{}", inner!()); }
+ok | macro_rules! make { ($e:expr) => { macro_rules! inner { () => { $e } } } } fn main() { make!(1); println!("{}", inner!()); }
+macro | macro_rules! make { ($e:expr) => { macro_rules! inner { () => { $e } } } } fn main() { make!(1); println!("{}", inner!()); make!(2); println!("{}", inner!()); }
+macro | macro_rules! make { ($e:expr) => { macro_rules! inner { () => { $e } } } } fn main() { make!(1); { make!(2); println!("{}", inner!()); } }
+ok | macro_rules! make { ($e:expr) => { macro_rules! inner { () => { $e } } } } fn main() { { make!(1); } { make!(2); println!("{}", inner!()); } }
+macro | macro_rules! inner { () => { 0 } } macro_rules! make { ($e:expr) => { macro_rules! inner { () => { $e } } } } fn main() { make!(1); println!("{}", inner!()); }
+ok | macro_rules! make { ($e:expr) => { macro_rules! inner { () => { $e } } } } fn main() { make!(1); macro_rules! inner { () => { 7 } } println!("{}", inner!()); }
+ok | macro_rules! make { ($e:expr) => { macro_rules! inner { () => { $e } } macro_rules! inner { () => { $e + 1 } } } } fn main() { make!(1); println!("{}", inner!()); }
+ok | macro_rules! make { ($e:expr) => {{ macro_rules! inner { () => { $e } } macro_rules! inner { () => { $e + 1 } } inner!() }} } fn main() { println!("{}", make!(1)); }
+ok | macro_rules! inner { () => { 0 } } macro_rules! make { ($e:expr) => {{ macro_rules! inner { () => { $e } } inner!() }} } fn main() { println!("{} {}", make!(1), inner!()); }
+ok | macro_rules! make { ($e:expr) => {{ macro_rules! inner { () => { $e } } inner!() }} } fn main() { println!("{} {}", make!(1), make!(2)); }
+macro | macro_rules! make { ($e:expr) => { macro_rules! inner { () => { $e } } } } macro_rules! both { () => { make!(1); make!(2); } } fn main() { both!(); println!("{}", inner!()); }
+macro | macro_rules! make { ($e:expr) => { macro_rules! inner { () => { $e } } } } macro_rules! outer { () => { macro_rules! inner { () => { 5 } } make!(1); } } fn main() { outer!(); println!("{}", inner!()); }
+ok | macro_rules! make { ($e:expr) => { macro_rules! inner { () => { $e } } } } macro_rules! outer { () => { make!(1); macro_rules! inner { () => { 5 } } } } fn main() { outer!(); println!("{}", inner!()); }
+macro | macro_rules! make { () => { macro_rules! assert { ($e:expr) => { println!("mine") } } } } fn main() { make!(); assert!(false); }
+ok | macro_rules! assert { ($e:expr) => { println!("mine") } } fn main() { assert!(false); }
+macro | macro_rules! make { () => { macro_rules! vec { ($e:expr) => { $e } } } } make!(); fn main() { println!("{}", vec!(3)); }
+macro | macro_rules! make { ($e:expr) => { macro_rules! inner { () => { $e } } } } make!(1); make!(2); fn main() { println!("{}", inner!()); }
+ok | macro_rules! make { ($e:expr) => { macro_rules! inner { () => { $e } } } } make!(1); make!(2); fn main() { println!("m"); }
+macro | macro_rules! inner { () => { 0 } } macro_rules! make { ($n:ident) => { macro_rules! $n { () => { 3 } } } } make!(inner); fn main() { println!("{}", inner!()); }
+ok | macro_rules! inner { () => { 0 } } macro_rules! make { ($n:ident, $x:expr) => { macro_rules! $n { () => { 3 } } println!("{}", $x); } } fn main() { make!(inner, inner!()); }
+ok | macro_rules! inner { () => { 0 } } macro_rules! inner { () => { 1 } } fn main() { println!("{}", inner!()); }
+macro | macro_rules! inner { () => { 0 } } macro_rules! id { ($($t:tt)*) => { $($t)* } } fn main() { id! { macro_rules! inner { () => { 1 } } } println!("{}", inner!()); }
+ok | macro_rules! inner { () => { 0 } } macro_rules! id { ($($t:tt)*) => { $($t)* } } fn main() { id! { macro_rules! inner { () => { 1 } } println!("{}", inner!()); } }
+ok | macro_rules! make { () => { macro_rules! inner { () => { 4 } } } } fn main() { make!(); make!(); }
+ok | macro_rules! make { () => { macro_rules! inner { ($e:expr) => { 4 } } } } macro_rules! id { ($e:expr) => { $e } } fn main() { make!(); println!("{}", id!(inner!(id!(3)))); }
+macro | macro_rules! make { ($n:ident) => { macro_rules! $n { ($e:expr, $n:ident) => { $e + $n } } } } make!(q); fn main() { let q = 3; println!("{}", q!(4, q)); }
+macro | macro_rules! make { ($n:ident) => { macro_rules! $n { ($($e:expr),*) => { 0 $(+ $e)* } } } } make!(q); fn main() { println!("{}", q!(4, 5)); }
+ok | macro_rules! m { () => { $x } } fn main() { println!("m"); }
+syntax | macro_rules! m { () => { $x } } fn main() { println!("{}", m!()); }
+syntax | macro_rules! m { ($a:expr) => { $a + $b } } fn main() { let b = 3; println!("{}", m!(2)); }
+ok | macro_rules! make { ($n:ident, $v:expr) => { macro_rules! $n { ($e:expr) => { $e * $v } } } } make!(q, 1 + 2); make!(r, 3); fn main() { println!("{} {}", q!(2), r!(1 + 1)); }
+macro | macro_rules! make { () => { macro_rules! println { ($e:expr) => { std::println!("x{}", $e) } } } } fn main() { make!(); println!(3); }
+ok | macro_rules! make { ($t:ty) => { macro_rules! z { ($n:ident) => { struct $n($t); } } } } make!(i32); z!(A); z!(B); fn main() { println!("{}", A(3).0 + B(4).0); }
+ok | macro_rules! tbl { ($($n:ident = $v:expr;)*) => { macro_rules! each { ($m:ident) => { $($m!($n, $v);)* } } } } tbl! { a = 1; b = 2; } macro_rules! show { ($n:ident, $v:expr) => { println!("{} {}", stringify!($n), $v); } } fn main() { each!(show); }

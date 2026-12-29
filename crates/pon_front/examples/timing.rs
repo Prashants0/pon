@@ -1,12 +1,12 @@
 //! Time to scan a file of about 3,000 functions and to lower each of them.
-//! `cargo run --release -p pon_front --example timing`
+//! `cargo run --release -p pon_front --example timing [FILE]`
 use pon_front::{Sigs, lower_fn, scan};
 use std::fmt::Write;
 use std::hint::black_box;
 use std::time::{Duration, Instant};
 
 fn main() {
-    let src = generate(3000);
+    let src = std::env::args().nth(1).map_or_else(|| generate(3000), |f| std::fs::read_to_string(f).expect("a file"));
     let lines = src.matches('\n').count();
     println!("{} KB, {lines} lines", src.len() / 1000);
     let items = scan(&src).unwrap_or_else(|d| panic!("{d:#?}"));

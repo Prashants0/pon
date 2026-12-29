@@ -1,6 +1,6 @@
 //! Chosen cases: known traps for optimizers, and simplifications that must happen.
 mod common;
-use common::{compare, random::{INTS, Rng, value}, stages};
+use common::{build, compare, random::{INTS, Rng, value}, stages};
 use pon_ir::*;
 use pon_opt::{Options, optimize, pass};
 use pon_ssa::{Func, Op, Term as T};
@@ -140,13 +140,23 @@ fn casts() {
 }
 
 #[test]
-fn divisions() {
+fn divisions() { check_divisions(false) }
+
+#[test]
+#[ignore = "subset for quick.sh"]
+fn quick_divisions() { check_divisions(true) }
+
+fn check_divisions(sample: bool) {
     let mut r = Rng(5);
     for ty in INTS {
         let mut ds: Vec<u64> = (1..=40).chain([49, 60, 64, 100, 125, 127, 128, 129, 255, 641, 1000, 1024, 3600, 10_000, 65_535, 65_537, 1_000_000_007]).collect();
         ds.extend((1..=20).map(|d: u64| d.wrapping_neg()));
         for k in 0..ty.bits() { ds.extend([1u64 << k, (1u64 << k).wrapping_sub(1), (1u64 << k).wrapping_add(1), (1u64 << k).wrapping_neg()]) }
         ds.extend((0..60).map(|_| value(&mut r, ty)));
+        if sample {
+            ds.truncate(8);
+            ds.extend((1..=8).map(|d: u64| d.wrapping_neg()));
+        }
         for d in ds {
             let d = d & common::mask(ty);
             // x / d, x % d, x % d == 0 in one function, printing each.
@@ -157,7 +167,7 @@ fn divisions() {
                 // With `known`, the dividend is limited, which picks other formulas.
                 let limit = if known { common::mask(ty) >> r.below(ty.bits() as usize) } else { common::mask(ty) };
                 let f = IrFn {
-                    sym: SymId(0), locals: vec![ty], param_count: 1, ret: Ty::Unit, slots: vec![], promises: vec![], strs: vec![" ".into()],
+                    sym: SymId(0), locals: vec![ty], param_count: 1, ret: Ty::Unit, slots: vec![], promises: vec![], strs: vec![" ".into()], tables: vec![],
                     insts: vec![
                         c(Inst::Get(Local(0))), Inst::Const { ty, bits: limit }, bin(BinOp::And, 0, 1), Inst::Const { ty, bits: d },
                         bin(BinOp::Div, 2, 3), Inst::PrintVal { ty, a: Value(4) }, Inst::PrintStr(0),
@@ -291,6 +301,29 @@ fn odd(x: u32) -> bool { if x == 0 { false } else { print!(\"o\"); even(x - 1) }
     let r = optimize(&fns[0], &|_| None, Options::default());
     assert_eq!(count(&r.func, |o| matches!(o, Op::Call { .. })), 3);
 
+    // An address that turns out to be that of one function: a direct call, which is inlined. If it may be two, not.
+    let at = |one: u32, two: Option<u32>| {
+        let mut f = build::Fun::new(9, &[Ty::Bool, Ty::U32], Ty::U32);
+        let at = f.local(Ty::Usize);
+        let (c, a) = (f.arg(0), f.i(Inst::FnAddr(SymId(one))));
+        f.set(at, a);
+        if let Some(two) = two {
+            f.branch(0, c, 1, 2);
+            let b = f.i(Inst::FnAddr(SymId(two)));
+            f.set(at, b);
+            f.jump(0, 2);
+        }
+        let (x, at) = (f.arg(1), f.get(at));
+        let r = f.i(Inst::CallAt { args: vec![x, at], ret: Ty::U32 });
+        f.ret(Some(r))
+    };
+    let g = fns[2].sym.0;
+    for (f, left) in &[(at(g, None), 0), (at(g, Some(fns[3].sym.0)), 1)] {
+        let r = optimize(f, &body, Options::default());
+        let calls = |is: fn(&Op) -> bool| count(&r.func, is);
+        assert_eq!((calls(|o| matches!(o, Op::CallAt { .. })), calls(|o| matches!(o, Op::Call { .. }))), (*left, 0), "{}", pon_opt::print(&r.func));
+    }
+
     // Growth is limited: each level calls the next four times.
     let deep: String = (0..12).map(|i| format!("fn f{i}(x: u64) -> u64 {{ f{0}(x) ^ f{0}(x + 1) ^ f{0}(x + 2) ^ f{0}(x + 3) }}\n", i + 1)).collect::<String>() + "fn f12(x: u64) -> u64 { x * 3 }";
     let fns = front(&deep);
@@ -325,7 +358,7 @@ fn irreducible_loops() {
     let l = Local(0);
     let branch = |c, t, e| Term::Branch { cond: Value(c), then: BlockId(t), els: BlockId(e) };
     let f = IrFn {
-        sym: SymId(0), locals: vec![Ty::U32, Ty::Bool], param_count: 2, ret: Ty::U32, slots: vec![], promises: vec![], strs: vec![],
+        sym: SymId(0), locals: vec![Ty::U32, Ty::Bool], param_count: 2, ret: Ty::U32, slots: vec![], promises: vec![], strs: vec![], tables: vec![],
         insts: vec![
             Inst::Get(Local(1)),
             Inst::Get(l), int(3), add(1, 2), Inst::Set(l, Value(3)), int(50), lt(3, 5),
@@ -359,4 +392,47 @@ fn kernels() {
             compare(&fns, main, &[vec![]], Options { overflow_checks, passes: u32::MAX }, 3_000_000).unwrap_or_else(|e| panic!("{e}"));
         }
     }
+}
+
+#[test]
+fn comparison_signs() {
+    // Keep the two fields independent, including opposite signedness.
+    let src = "fn f(x: i64, y: i64, p: u32, q: u32) -> bool {
+        let a = (y < x) as i32 - (x < y) as i32;
+        let c = if a == 0 { (q < p) as i32 - (p < q) as i32 } else { a };
+        if c < 1 { print!(\"less or equal\"); true } else { false }
+    }";
+    let f = front(src);
+    let mut r = Rng(37);
+    let args: Vec<_> = (0..512).map(|i| {
+        let x = r.next();
+        let y = if i % 2 == 0 { x } else { r.next() };
+        vec![x, y, r.next() & 255, r.next() & 255]
+    }).collect();
+    compare(&f, f[0].sym, &args, release(), 1000).unwrap();
+    assert_eq!(count(&best(src, release()), |o| matches!(o, Op::Bin { op: BinOp::Sub, .. })), 0);
+    check("fn f(x: f64, y: f64) -> bool { (y < x) as i32 - (x < y) as i32 == 0 }");
+}
+
+#[test]
+fn nonzero_residues() {
+    let mut rng = Rng(99);
+    for ty in ["u8", "u16", "u32", "u64", "usize"] {
+        for (d, r) in [(3, 2), (5, 1), (7, 6), (255, 254)] {
+            let src = format!("fn f(x: {ty}) -> bool {{ x % {d} == {r} }}");
+            let f = front(&src);
+            let mask = common::mask(f[0].locals[0]);
+            let mut args: Vec<_> = (0..256).map(|_| vec![rng.next() & mask]).collect();
+            args.extend((0..256).map(|i| vec![mask - i]));
+            compare(&f, f[0].sym, &args, release(), 1000).unwrap();
+        }
+    }
+    check("fn f(x: u64) -> bool { x % 7 != 6 && x % 7 != 3 }");
+    check("fn f(x: i32) -> bool { x % 3 == 0 || x % 3 == 1 }");
+}
+
+#[test]
+fn conditional_add() {
+    check("fn f(x: u64, y: u64, c: u64) -> u64 { if c > 2 { x.wrapping_add(y) } else { x } }");
+    check("fn f(x: i32, y: i32, c: i32) -> i32 { if c < 5 { x } else { y + x } }");
 }

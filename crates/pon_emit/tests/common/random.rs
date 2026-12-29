@@ -488,8 +488,24 @@ impl Gen<'_> {
             if fits.is_empty() { return; }
             args.push(self.r.pick(&fits));
         }
+        // Now and then through its address.
+        let through = args.len() < 8 && self.r.one_in(4);
+        if through {
+            let mut at = self.hidden(Op::FnAddr(SymId(sig.sym)), Ty::Usize);
+            if self.r.one_in(2) {
+                // This adds 0: a square is 0 or 1 modulo 4.
+                let x = self.operand(Ty::Usize, 1);
+                let loc = self.loc();
+                let x = self.push(Op::Bin { op: BinOp::Mul, a: x, b: x, trap: false, loc }, Ty::Usize);
+                let two = self.push(Op::Const(2), Ty::Usize);
+                let off = self.push(Op::Bin { op: BinOp::And, a: x, b: two, trap: false, loc }, Ty::Usize);
+                at = self.hidden(Op::Bin { op: BinOp::Add, a: at, b: off, trap: false, loc }, Ty::Usize);
+            }
+            args.push(at);
+        }
         let start = self.f.pool.len() as u32;
         self.f.pool.extend(&args);
+        if through { self.push(Op::CallAt { args: Args { start, len: args.len() as u32 } }, sig.ret); return }
         self.push(Op::Call { callee: SymId(sig.sym), args: Args { start, len: args.len() as u32 } }, sig.ret);
     }
 }
@@ -553,7 +569,7 @@ pub fn function(r: &mut Rng, sym: u32, sigs: &[Signature], layouts: &[Layout], r
     let pressure = r.one_in(3);
     let (many, width) = (r.one_in(5), r.pick(&[2, 5, 12]));
     let mut g = Gen {
-        f: Func { sym: SymId(sym), ret, nodes: vec![], pool: vec![], blocks: vec![], slots: vec![], promises: vec![], strs: STRS.map(String::from).to_vec() },
+        f: Func { sym: SymId(sym), ret, nodes: vec![], pool: vec![], blocks: vec![], slots: vec![], promises: vec![], strs: STRS.map(String::from).to_vec(), tables: vec![] },
         sigs, layouts, memory: vec![], scope: vec![], cur: 0, trappy: r.one_in(3), calls: !r.one_in(3), pressure, floaty, line: 0, r,
     };
     for b in 0..succ.len() {

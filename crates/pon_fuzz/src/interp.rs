@@ -13,6 +13,7 @@ use std::rc::Rc;
 pub enum Val {
     I(Ty, i128),
     F(f64),
+    F32(f32),
     B(bool),
     U,
     /// Fields in the order of the declaration.
@@ -538,7 +539,8 @@ impl<'a> Interp<'a> {
             s.insert(e);
         }
         Ok(match e {
-            Expr::Lit { v, ty: Ty::F64, .. } => Val::F(f64::from_bits(*v)),
+            Expr::Lit { v, ty: Ty::F64, .. } => Val::F(f64::from_bits(*v as u64)),
+            Expr::Lit { v, ty: Ty::F32, .. } => Val::F32(f32::from_bits(*v as u32)),
             Expr::Lit { v, ty, .. } => Val::I(*ty, *v as i128),
             Expr::Bool(b) => Val::B(*b),
             Expr::Unit => Val::U,
@@ -640,14 +642,15 @@ impl<'a> Interp<'a> {
             Expr::Neg(a) => {
                 // `-2147483648` is one constant, not an overflow.
                 if let Expr::Lit { v, ty, .. } = &**a
-                    && *ty != Ty::F64
+                    && !ty.is_float()
                 {
-                    return Ok(Val::I(*ty, -(*v as i128)));
+                    return Ok(Val::I(*ty, 0u128.wrapping_sub(*v) as i128));
                 }
                 match self.eval(a, env)? {
                     Val::I(t, x) if x == t.min() => return Err(Flow::Panic("negate")),
                     Val::I(t, x) => Val::I(t, -x),
                     Val::F(x) => Val::F(-x),
+                    Val::F32(x) => Val::F32(-x),
                     _ => return bad("neg"),
                 }
             }
@@ -681,8 +684,8 @@ impl<'a> Interp<'a> {
                     (Val::I(t, x), Val::I(u, y)) if t == u => Val::I(
                         t,
                         t.wrap(match op {
-                            Op::Add => x + y,
-                            Op::Sub => x - y,
+                            Op::Add => x.wrapping_add(y),
+                            Op::Sub => x.wrapping_sub(y),
                             // Low bits only: the full product of two u64 needs all 128 bits.
                             _ => x.wrapping_mul(y),
                         }),
@@ -700,9 +703,15 @@ impl<'a> Interp<'a> {
             }
             Expr::Cast(a, t) => match self.eval(a, env)? {
                 Val::I(_, x) if t.is_int() => Val::I(*t, t.wrap(x)),
-                Val::I(_, x) if *t == Ty::F64 => Val::F(x as f64),
+                Val::I(from, x) if *t == Ty::F64 => Val::F(if from == Ty::U128 { (x as u128) as f64 } else { x as f64 }),
+                Val::I(from, x) if *t == Ty::F32 => Val::F32(if from == Ty::U128 { (x as u128) as f32 } else { x as f32 }),
                 // Rounds toward zero, NaN becomes 0, and i128 is wide enough to saturate later.
+                Val::F(x) if *t == Ty::U128 => Val::I(Ty::U128, (x as u128) as i128),
                 Val::F(x) if t.is_int() => Val::I(*t, (x as i128).clamp(t.min(), t.max())),
+                Val::F(x) if *t == Ty::F32 => Val::F32(x as f32),
+                Val::F32(x) if *t == Ty::U128 => Val::I(Ty::U128, (x as u128) as i128),
+                Val::F32(x) if t.is_int() => Val::I(*t, (x as i128).clamp(t.min(), t.max())),
+                Val::F32(x) if *t == Ty::F64 => Val::F(x as f64),
                 Val::B(b) if t.is_int() => Val::I(*t, b as i128),
                 Val::C(c) if t.is_int() => Val::I(*t, t.wrap(c as i128)),
                 Val::I(Ty::U8, x) if *t == Ty::Char => Val::C(x as u8 as char),
@@ -889,9 +898,24 @@ impl<'a> Interp<'a> {
                 if t != u {
                     return bad("range");
                 }
-                let all = x..y + r.closed as i128;
-                let item = move |x| (None, Val::I(t, x));
-                if r.rev { Box::new(all.rev().step_by(step).map(item)) } else { Box::new(all.step_by(step).map(item)) }
+                let item = move |x: i128| (None, Val::I(t, x));
+                if t == Ty::U128 {
+                    let (a, b) = (x as u128, y as u128);
+                    let item_u = move |v: u128| (None, Val::I(t, v as i128));
+                    if r.closed {
+                        if r.rev { Box::new((a..=b).rev().step_by(step).map(item_u)) } else { Box::new((a..=b).step_by(step).map(item_u)) }
+                    } else if r.rev {
+                        Box::new((a..b).rev().step_by(step).map(item_u))
+                    } else {
+                        Box::new((a..b).step_by(step).map(item_u))
+                    }
+                } else if r.closed {
+                    if r.rev { Box::new((x..=y).rev().step_by(step).map(item)) } else { Box::new((x..=y).step_by(step).map(item)) }
+                } else if r.rev {
+                    Box::new((x..y).rev().step_by(step).map(item))
+                } else {
+                    Box::new((x..y).step_by(step).map(item))
+                }
             }
             Iter::Each(x) => match self.eval(x, env)? {
                 Val::A(t, v) if self.p.copy(t) => Box::new(v.into_iter().map(|v| (None, v))),
@@ -1020,6 +1044,7 @@ pub fn type_of(v: &Val) -> Ty {
     match v {
         Val::I(t, _) => *t,
         Val::F(_) => Ty::F64,
+        Val::F32(_) => Ty::F32,
         Val::B(_) => Ty::Bool,
         Val::U => Ty::Unit,
         Val::S(s, _) => Ty::S(*s),
@@ -1038,8 +1063,18 @@ pub fn type_of(v: &Val) -> Ty {
 
 fn known(t: Ty, k: u8) -> R {
     use std::f64::consts::{E, PI};
+    if t == Ty::U128 {
+        return Ok(Val::I(t, if k == 0 { u128::MAX as i128 } else { 0 }));
+    }
     if t.is_int() {
         return Ok(Val::I(t, if k == 0 { t.max() } else { t.min() }));
+    }
+    if t == Ty::F32 {
+        use std::f32::consts::{E as E32, PI as PI32};
+        return match [f32::MAX, f32::MIN, f32::INFINITY, f32::NEG_INFINITY, f32::NAN, f32::EPSILON, PI32, E32].get(k as usize) {
+            Some(v) => Ok(Val::F32(*v)),
+            _ => bad("constant"),
+        };
     }
     match [f64::MAX, f64::MIN, f64::INFINITY, f64::NEG_INFINITY, f64::NAN, f64::EPSILON, PI, E].get(k as usize) {
         Some(v) if t == Ty::F64 => Ok(Val::F(*v)),
@@ -1048,6 +1083,26 @@ fn known(t: Ty, k: u8) -> R {
 }
 
 fn math(m: u8, x: Val, y: Val) -> R {
+    if let (Val::F32(x), Val::U, false) = (&x, &y, m >= 13) {
+        return Ok(Val::F32(match MATH[m as usize] {
+            "sqrt" => x.sqrt(),
+            "abs" => x.abs(),
+            "floor" => x.floor(),
+            "ceil" => x.ceil(),
+            "trunc" => x.trunc(),
+            "round" => x.round(),
+            "sin" => x.sin(),
+            "cos" => x.cos(),
+            "tan" => x.tan(),
+            "exp" => x.exp(),
+            "ln" => x.ln(),
+            "log2" => x.log2(),
+            _ => x.log10(),
+        }));
+    }
+    if let (Val::F32(x), Val::F32(y), true) = (&x, &y, m >= 13) {
+        return Ok(Val::F32(if MATH[m as usize] == "powf" { x.powf(*y) } else { x.atan2(*y) }));
+    }
     let (x, y) = match (x, y, m >= 13) {
         (Val::F(x), Val::U, false) => (x, 0.0),
         (Val::F(x), Val::F(y), true) => (x, y),
@@ -1086,21 +1141,49 @@ fn binary(op: Op, l: Val, r: Val) -> R {
     match (l, r) {
         (Val::I(t, x), Val::I(u, y)) => {
             if let Shl | Shr = op {
-                if y < 0 || y >= t.bits() as i128 {
+                let bad_sh = if u == Ty::U128 { (y as u128) >= t.bits() as u128 } else { y < 0 || y >= t.bits() as i128 };
+                if bad_sh {
                     return Err(Flow::Panic("shift"));
                 }
-                return Ok(Val::I(t, if op == Shl { t.wrap(x << y) } else { x >> y }));
+                let s = y as u32;
+                let res = if t == Ty::U128 {
+                    if op == Shl { ((x as u128) << s) as i128 } else { ((x as u128) >> s) as i128 }
+                } else if op == Shl {
+                    t.wrap(x.wrapping_shl(s))
+                } else {
+                    x >> s
+                };
+                return Ok(Val::I(t, res));
             }
             if t != u {
                 return bad("operand types");
+            }
+            if t == Ty::U128 {
+                let (a, b) = (x as u128, y as u128);
+                if let Some(c) = cmp(a.cmp(&b)) {
+                    return Ok(Val::B(c));
+                }
+                let v = match op {
+                    Add => a.checked_add(b).ok_or(Flow::Panic("overflow"))?,
+                    Sub => a.checked_sub(b).ok_or(Flow::Panic("overflow"))?,
+                    Mul => a.checked_mul(b).ok_or(Flow::Panic("overflow"))?,
+                    Div | Rem if b == 0 => return Err(Flow::Panic("divide by zero")),
+                    Div => a / b,
+                    Rem => a % b,
+                    And => a & b,
+                    Or => a | b,
+                    Xor => a ^ b,
+                    _ => return bad("operator"),
+                };
+                return Ok(Val::I(t, v as i128));
             }
             if let Some(b) = cmp(x.cmp(&y)) {
                 return Ok(Val::B(b));
             }
             let v = match op {
-                Add => x + y,
-                Sub => x - y,
-                Mul => x.checked_mul(y).unwrap_or(i128::MAX),
+                Add => x.checked_add(y).ok_or(Flow::Panic("overflow"))?,
+                Sub => x.checked_sub(y).ok_or(Flow::Panic("overflow"))?,
+                Mul => x.checked_mul(y).ok_or(Flow::Panic("overflow"))?,
                 Div | Rem if y == 0 => return Err(Flow::Panic("divide by zero")),
                 Div | Rem if x == t.min() && y == -1 && t.signed() => return Err(Flow::Panic("divide overflow")),
                 Div => x / y,
@@ -1121,6 +1204,20 @@ fn binary(op: Op, l: Val, r: Val) -> R {
             Mul => Val::F(x * y),
             Div => Val::F(x / y),
             Rem => Val::F(x % y),
+            Eq => Val::B(x == y),
+            Ne => Val::B(x != y),
+            Lt => Val::B(x < y),
+            Le => Val::B(x <= y),
+            Gt => Val::B(x > y),
+            Ge => Val::B(x >= y),
+            _ => return bad("operator"),
+        }),
+        (Val::F32(x), Val::F32(y)) => Ok(match op {
+            Add => Val::F32(x + y),
+            Sub => Val::F32(x - y),
+            Mul => Val::F32(x * y),
+            Div => Val::F32(x / y),
+            Rem => Val::F32(x % y),
             Eq => Val::B(x == y),
             Ne => Val::B(x != y),
             Lt => Val::B(x < y),

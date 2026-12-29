@@ -11,8 +11,12 @@ enum Q {
     Never,
     /// All parts of a tuple or struct, or of the variant with this number.
     Parts(u32, Vec<Q>),
+    /// So many elements at the beginning and, with a `..` between them, at the end of a list.
+    List(Vec<Q>, Option<Vec<Q>>),
     /// From the first to the last.
     Numbers(i128, i128),
+    /// The same for 128-bit integers, mapped into `u128` order.
+    Wide(u128, u128),
     Or(Vec<Q>),
 }
 /// Beyond every number of any type: `usize::MAX..` is not empty for rustc.
@@ -32,6 +36,18 @@ impl Checker<'_, '_, '_> {
     pub(super) fn cover(&mut self) {
         for i in 0..self.ranges.len() {
             let p = self.p.pats[self.ranges[i] as usize];
+            let rt = if p.a != NONE { self.typed().ty(p.a) } else if p.b != NONE { self.typed().ty(p.b) } else { UNIT };
+            if rt == U128 {
+                let a = (p.a != NONE).then(|| consts::eval128(self.p, self.typed(), p.a).unwrap_or(0));
+                let b = (p.b != NONE).then(|| consts::eval128(self.p, self.typed(), p.b).unwrap_or(0));
+                let what = match (a, b) {
+                    (Some(a), Some(b)) if a > b || a == b && p.flags & CLOSED == 0 => "this range is empty; its first number must be the smaller one",
+                    (None, Some(0)) if p.flags & CLOSED == 0 => "this range is empty; there is nothing below its end",
+                    _ => continue,
+                };
+                self.report("bad-pattern", (p.start, p.end), what.into(), None);
+                continue;
+            }
             let [a, b] = [p.a, p.b].map(|e| if e == NONE { None } else { Some(self.number_of(e)) });
             let what = match (a, b) {
                 (Some(None), _) | (_, Some(None)) => "NaN cannot be the end of a range",
@@ -66,9 +82,9 @@ impl Checker<'_, '_, '_> {
     /// In `x @ p`, names in `p` must not need what `x` takes or borrows.
     fn twice(&mut self, p: Pat) {
         let how = |c: &Self, p: Pat| {
-            let t = c.c.vars.settle(c.c.decls.get(p.b as usize).map_or(ERR, |d| d.ty));
+            let t = c.tt.vars.settle(c.c.decls.get(p.b as usize).map_or(ERR, |d| d.ty));
             let by_ref = p.flags & (BY_REFERENCE | IMPLICIT) != 0;
-            if !by_ref { return if c.tt.is_copy(&c.c.vars, t) { None } else { Some(Mode::Move) } }
+            if !by_ref { return if c.tt.is_copy(&c.tt.vars, t) { None } else { Some(Mode::Move) } }
             Some(if c.tt.kind(t) == Some(Kind::RefMut) { Mode::RefMut } else { Mode::Ref })
         };
         let Some(outer) = how(self, p) else { return };
@@ -89,9 +105,10 @@ impl Checker<'_, '_, '_> {
     /// How many patterns without a `|` do the same as those of a `match`, a condition or a `let`?
     fn cases(&self, n: Node) -> usize {
         fn count(q: &Q) -> usize {
-            let single = |q: &Q| match q { Q::Numbers(..) => true, Q::Parts(_, list) => list.is_empty(), _ => false };
+            let single = |q: &Q| match q { Q::Numbers(..) | Q::Wide(..) => true, Q::Parts(_, list) => list.is_empty(), _ => false };
             match q {
                 Q::Parts(_, list) => list.iter().map(count).fold(1, usize::saturating_mul),
+                Q::List(a, b) => a.iter().chain(b.iter().flatten()).map(count).fold(1, usize::saturating_mul),
                 Q::Or(list) if !list.iter().all(single) => list.iter().map(count).fold(0, usize::saturating_add),
                 _ => 1,
             }
@@ -129,20 +146,38 @@ impl Checker<'_, '_, '_> {
 
     /// The value of a constant in a pattern, in the order of its type. For NaN, None.
     pub(super) fn number_of(&self, e: u32) -> Option<i128> {
-        let v = consts::eval(self.p, &self.c, e).unwrap_or(0);
-        let t = self.c.ty(e);
-        if t != F64 { return Some(consts::wide(scalar(t), v)) }
-        let x = f64::from_bits(v);
-        // Decimals in their order, with both zeros being one.
-        if x.is_nan() { return None }
-        let bits = (x.abs().to_bits()) as i128;
-        Some(if x < 0.0 { -bits } else { bits })
+        let t = self.typed().ty(e);
+        if t == I128 { return Some(consts::eval128(self.p, self.typed(), e).unwrap_or(0) as i128) }
+        if t == U128 { return None }
+        let v = consts::eval(self.p, self.typed(), e).unwrap_or(0);
+        if t == F64 {
+            let x = f64::from_bits(v);
+            // Decimals in their order, with both zeros being one.
+            if x.is_nan() { return None }
+            let bits = (x.abs().to_bits()) as i128;
+            return Some(if x < 0.0 { -bits } else { bits });
+        }
+        if t == F32 {
+            let x = f32::from_bits(v as u32);
+            if x.is_nan() { return None }
+            let bits = (x.abs().to_bits()) as i128;
+            return Some(if x < 0.0 { -bits } else { bits });
+        }
+        Some(consts::wide(scalar(t), v))
     }
     /// The smallest value of the type of a constant.
     fn least(&self, e: u32) -> Option<i128> {
-        let t = self.c.ty(e);
-        if t == F64 { return None }
+        let t = self.typed().ty(e);
+        if is_float_ty(t) { return None }
+        if t == I128 { return Some(i128::MIN) }
+        if t == U128 { return Some(0) }
         Some(if is_int_ty(t) && limit(t).1 { -(limit(t).0 as i128) - 1 } else { 0 })
+    }
+
+    fn wide_of(&self, e: u32) -> u128 {
+        let t = self.typed().ty(e);
+        let v = consts::eval128(self.p, self.typed(), e).unwrap_or(0);
+        if t == I128 { v ^ (1u128 << 127) } else { v }
     }
 
     fn simple(&self, id: u32) -> Q {
@@ -151,9 +186,18 @@ impl Checker<'_, '_, '_> {
         match p.kind {
             P::Err | P::Wild | P::Rest | P::Path => Q::Any,
             P::Bind => match self.p.extra[p.a as usize + 3] { NONE => Q::Any, sub => self.simple(sub) },
-            P::Value if self.c.ty(p.a) >= STRUCT || self.c.ty(p.a) == F64 => Q::Never,
+            P::Value if self.typed().ty(p.a) >= STRUCT || is_float_ty(self.typed().ty(p.a)) => Q::Never,
+            P::Value if is_128_ty(self.typed().ty(p.a)) => { let v = self.wide_of(p.a); Q::Wide(v, v) }
             P::Value => self.number_of(p.a).map_or(Q::Never, |v| Q::Numbers(v, v)),
-            P::Range if self.c.vars.settle(t) == F64 => Q::Never,
+            P::Range if is_float_ty(self.tt.vars.settle(t)) => Q::Never,
+            P::Range if is_128_ty(self.tt.vars.settle(t)) => {
+                let lo = if p.a == NONE { 0 } else { self.wide_of(p.a) };
+                let hi = if p.b == NONE { u128::MAX } else {
+                    let b = self.wide_of(p.b);
+                    if p.flags & CLOSED != 0 { b } else { b.saturating_sub(1) }
+                };
+                Q::Wide(lo, hi)
+            }
             P::Range => {
                 let end = |e: u32, open| if e == NONE { open } else { self.number_of(e).unwrap_or(0) };
                 Q::Numbers(end(p.a, -BEYOND), end(p.b, BEYOND) - (p.b != NONE && p.flags & CLOSED == 0) as i128)
@@ -170,6 +214,14 @@ impl Checker<'_, '_, '_> {
                     debug_assert!(i < list.len());
                 }
                 Q::Parts(if p.kind == P::Tuple { 0 } else { p.c }, parts)
+            }
+            P::List => {
+                let list = &self.p.extra[p.a as usize..(p.a + p.b) as usize];
+                let all = |list: &[u32]| list.iter().map(|q| self.simple(*q)).collect::<Vec<_>>();
+                match list.iter().position(|q| self.p.is_rest(*q)) {
+                    Some(i) => Q::List(all(&list[..i]), Some(all(&list[i + 1..]))),
+                    None => Q::List(all(list), None),
+                }
             }
             P::Struct => {
                 let count = self.count_parts(t, p.c);
@@ -232,8 +284,8 @@ impl Checker<'_, '_, '_> {
         if *steps > LIMIT { return vec![] }
         let Some(&t) = types.first() else { return if rows.is_empty() { vec![vec![]] } else { vec![] } };
         if rows.is_empty() { return vec![types.iter().map(|_| "_".to_string()).collect()] }
-        let mut t = self.c.vars.settle(t);
-        while self.tt.is_ref(t) { t = self.c.vars.settle(self.behind(t)) }
+        let mut t = self.tt.vars.settle(t);
+        while self.tt.is_ref(t) { t = self.tt.vars.settle(self.behind(t)) }
         if rows.iter().any(|r| matches!(r[0], Q::Or(_))) {
             let mut all = vec![];
             for r in rows { spread(r, &mut all) }
@@ -244,6 +296,49 @@ impl Checker<'_, '_, '_> {
         let others = || rows.iter().filter(|r| matches!(r[0], Q::Any)).map(|r| r[1..].to_vec()).collect::<Vec<_>>();
         let with = |text: String, found: Missing| found.into_iter().map(move |m| std::iter::once(text.clone()).chain(m).collect());
         let mut out: Missing = vec![];
+        if rows.iter().any(|r| matches!(r[0], Q::List(..))) {
+            // Lists of each length that some pattern is for, and all that are longer.
+            let (mut front, mut back, mut exact) = (0, 0, 0);
+            for r in rows {
+                match r[0] { Q::List(a, None) => exact = exact.max(a.len() + 1), Q::List(a, Some(b)) => (front, back) = (front.max(a.len()), back.max(b.len())), _ => {} }
+            }
+            let most = exact.max(front + back);
+            let (elem, len) = self.tt.get(t).map_or((ERR, 0), |d| (d.elem, if d.kind == Kind::Array { Some(d.len as usize) } else { None }.map_or(usize::MAX, |n| n)));
+            let lengths = if len == usize::MAX { 0..=most } else { len.min(most)..=len.min(most) };
+            for n in lengths {
+                if out.len() >= SHOWN { break }
+                // The rows with their patterns for the first and the last of the elements.
+                let more = n == most && len != n;
+                let tail = if more { back } else { 0 };
+                let fitting: Vec<Vec<&Q>> = rows.iter().filter_map(|r| {
+                    let mut new = vec![&Q::Any; n];
+                    match r[0] {
+                        Q::Any => {}
+                        Q::List(a, None) if a.len() == n && !more => new = a.iter().collect(),
+                        Q::List(a, Some(b)) if a.len() + b.len() <= n => {
+                            for (to, q) in new.iter_mut().zip(a) { *to = q }
+                            for (to, q) in new[n - b.len()..].iter_mut().zip(b) { *to = q }
+                        }
+                        _ => return None,
+                    }
+                    new.extend(&r[1..]);
+                    Some(new)
+                }).collect();
+                let mut inner = vec![elem; n];
+                inner.extend(rest);
+                for m in self.missing(&inner, &fitting, steps) {
+                    let (parts, after) = m.split_at(n);
+                    let (a, b) = parts.split_at(n - tail);
+                    let mut all = a.to_vec();
+                    if more { all.push("..".into()) }
+                    all.extend_from_slice(b);
+                    let mut m = vec![format!("[{}]", all.join(", "))];
+                    m.extend_from_slice(after);
+                    out.push(m);
+                }
+            }
+            return out;
+        }
         let ways = self.count_ways(t);
         if ways.is_some() || rows.iter().any(|r| matches!(r[0], Q::Parts(..))) {
             let mut used = vec![false; ways.unwrap_or(1) as usize];
@@ -277,6 +372,27 @@ impl Checker<'_, '_, '_> {
                     m.extend_from_slice(after);
                     out.push(m);
                 }
+            }
+            return out;
+        }
+        if rows.iter().any(|r| matches!(r[0], Q::Wide(..))) {
+            let mut cuts = vec![0u128];
+            for r in rows {
+                if let Q::Wide(a, b) = r[0] {
+                    cuts.push(*a);
+                    if let Some(next) = b.checked_add(1) { cuts.push(next) }
+                }
+            }
+            cuts.sort_unstable();
+            cuts.dedup();
+            for i in 0..cuts.len() {
+                if out.len() >= SHOWN { return out }
+                let a = cuts[i];
+                let b = cuts.get(i + 1).map_or(u128::MAX, |&n| n - 1);
+                let fits = |q: &Q| match q { Q::Any => true, Q::Wide(x, y) => *x <= a && b <= *y, _ => false };
+                let fitting: Vec<Vec<&Q>> = rows.iter().filter(|r| fits(r[0])).map(|r| r[1..].to_vec()).collect();
+                let found = self.missing(rest, &fitting, steps);
+                if !found.is_empty() { out.extend(with(wide_text(t, a, b), found)) }
             }
             return out;
         }
@@ -322,6 +438,24 @@ fn domain(t: Tv) -> Vec<(i128, i128)> {
         ISIZE => vec![(-BEYOND, BEYOND)],
         t if is_int_ty(t) => { let (max, signed) = limit(t); vec![(if signed { -(max as i128) - 1 } else { 0 }, max as i128)] }
         _ => vec![(-BEYOND, BEYOND)],
+    }
+}
+fn wide_text(t: Tv, a: u128, b: u128) -> String {
+    let signed = t == I128;
+    let name = crate::item::prim_name(t);
+    let one = |v: u128| {
+        if v == u128::MAX { return format!("{name}::MAX") }
+        if signed {
+            let s = (v ^ (1u128 << 127)) as i128;
+            if s == i128::MIN { format!("{name}::MIN") } else { s.to_string() }
+        } else { v.to_string() }
+    };
+    if a == b { return one(a) }
+    match (a == 0, b == u128::MAX) {
+        (true, true) => "_".into(),
+        (true, false) => format!("..={}", one(b)),
+        (false, true) => format!("{}..", one(a)),
+        (false, false) => format!("{}..={}", one(a), one(b)),
     }
 }
 fn numbers_text(t: Tv, a: i128, b: i128) -> String {

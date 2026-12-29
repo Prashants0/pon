@@ -18,9 +18,9 @@ fn value(t: Ty) -> Ty {
 
 /// What `parse::<T>` answers.
 pub fn parsed(name: &str) -> Ty {
-    let t = INTS.iter().chain(&[Ty::F64, Ty::Bool]).find(|t| name[8..].starts_with(t.name()) && name.len() == t.name().len() + 9);
+    let t = INTS.iter().chain(&[Ty::F32, Ty::F64, Ty::Bool]).find(|t| name[8..].starts_with(t.name()) && name.len() == t.name().len() + 9);
     let t = *t.expect("a type that has a name");
-    result(t, Ty::Fail(if t == Ty::F64 { 1 } else if t == Ty::Bool { 2 } else { 0 }))
+    result(t, Ty::Fail(if t.is_float() { 1 } else if t == Ty::Bool { 2 } else { 0 }))
 }
 
 /// What the declarations say: all that one body needs to know about the others.
@@ -339,8 +339,9 @@ impl Infer<'_> {
                 self.expect(&args[1], Ty::U32);
                 option(self, Ty::U32)
             }
-            ("abs", _) => of,
-            ("pow", _) => {
+            ("abs" | "swap_bytes" | "reverse_bits", _) => of,
+            ("leading_zeros" | "trailing_zeros" | "count_ones" | "count_zeros" | "leading_ones" | "trailing_ones", _) => self.of(Ty::U32),
+            ("pow" | "rotate_left" | "rotate_right", _) => {
                 self.expect(&args[1], Ty::U32);
                 of
             }
@@ -612,11 +613,11 @@ impl Infer<'_> {
                 x
             }
             Expr::Math(_, a, b) => {
-                self.receiver(a);
-                if let Some(b) = b {
-                    self.expect(b, Ty::F64);
+                let t = self.receiver(a);
+                if let (Some(b), Some(t)) = (b.as_ref().and_then(|b| self.expr(b)), t) {
+                    self.join(t, b);
                 }
-                Some(self.of(Ty::F64))
+                t
             }
             Expr::Cast(a, t) => {
                 let from = self.lits.len();
@@ -624,10 +625,10 @@ impl Infer<'_> {
                     self.need_kind(x);
                 }
                 // rustc uses the target type as a hint for a bare literal: `5 as u64` is a u64.
-                if t.is_int() || *t == Ty::Char {
+                if t.is_int() || *t == Ty::Char || t.is_float() {
                     let mut hinted = 0;
                     hint(a, &mut hinted, &mut |i, want| {
-                        if want != *t && want != Ty::F64 && self.force.is_none() {
+                        if want != *t && (t.is_float() || !want.is_float()) && self.force.is_none() {
                             self.force = Some(from + i);
                         }
                     });

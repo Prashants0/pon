@@ -36,6 +36,8 @@ pub const REMAT: Loc = NONE - 1;
 
 /// Registers that calls overwrite, per class: x0-x15; d0-d7 and d16-d29.
 const CALLER: [u32; 2] = [0xFFFF, 0x3FFF_00FF];
+/// The same for `Call::is_light`.
+const LIGHT: [u32; 2] = [0b11, CALLER[1]];
 /// Those they keep: x19-x28; d8-d15.
 pub const CALLEE: [u32; 2] = [0x1FF8_0000, 0xFF00];
 /// Preference among equally good registers. x8-x15 and d16-d29 are never arguments.
@@ -85,6 +87,8 @@ fn pick_no_hint(class: usize, free: u32, used: u32, cost: f32, price: f32) -> Op
 
 /// Does the contents of a register or slot outlive a call?
 pub fn survives_calls(l: Loc) -> bool { l >= SLOT || CALLEE[(l / FLOAT) as usize] >> (l % FLOAT) & 1 != 0 }
+/// Those of `Call::is_light`?
+pub fn survives_light_calls(l: Loc) -> bool { l >= SLOT || (LIGHT[(l / FLOAT) as usize] | 7 << 16) >> (l % FLOAT) & 1 == 0 }
 
 /// Roughly how many simple instructions make a constant.
 fn con_len(c: Con, float: bool) -> f32 {
@@ -93,7 +97,7 @@ fn con_len(c: Con, float: bool) -> f32 {
         Con::Num(c) if float => if fmov_imm(c).is_some() { 1.0 } else { mov_len(c) as f32 + 2.0 },
         Con::Num(c) => mov_len(c) as f32,
         Con::Slot(..) => 1.0,
-        Con::Str(_) => 2.0,
+        Con::Str(_) | Con::Table(_) | Con::Func(_) => 2.0,
     }
 }
 
@@ -142,6 +146,8 @@ struct Bundle {
     /// How it may still be split.
     stage: u8,
     crosses: bool,
+    /// Registers that calls in between overwrite.
+    lost: u32,
     /// Has evicted others to save a move. Once is enough, or two bundles
     /// that each want to be where the other is would never settle.
     wished: bool,
@@ -192,6 +198,8 @@ pub struct Ra {
     place: Vec<u32>,
     block_of: Vec<u32>,
     pub(crate) calls: Vec<u32>,
+    /// How many of `calls`, up to and with each one, are not light.
+    heavy: Vec<u32>,
 
     // Bundles.
     ranges: Vec<Range>,
@@ -413,6 +421,13 @@ impl Ra {
             }
         }
         self.calls.reverse();
+        self.heavy.clear();
+        let mut count = 0;
+        for &c in &self.calls {
+            let m = &is.code[c as usize];
+            count += !(m.k == K::Call && is.calls[m.n as usize].is_light()) as u32;
+            self.heavy.push(count);
+        }
         // Accesses by register, in order of position: they were found backwards
         // and each list is filled from its end.
         reset(&mut self.acc_at, n + 1, 0);
@@ -466,7 +481,7 @@ impl Ra {
             let mut h = self.head[v as usize];
             while h != NONE { let (from, to, next) = self.lists[h as usize]; self.ranges.push(Range { from, to, v }); h = next; }
             self.bundles.push(Bundle {
-                at, len: self.ranges.len() as u32 - at, cost: 0.0, weight: 0.0, size: 0, ctx: NONE, set: v, class: is.vregs[v as usize].float as u8, reg: UNSET, stage: 0, crosses: false, wished: false,
+                at, len: self.ranges.len() as u32 - at, cost: 0.0, weight: 0.0, size: 0, ctx: NONE, set: v, class: is.vregs[v as usize].float as u8, reg: UNSET, stage: 0, crosses: false, lost: 0, wished: false,
             });
         }
         if self.edges.is_empty() { return; }
@@ -543,7 +558,7 @@ impl Ra {
     }
 
     fn measure(&mut self, b: u32) {
-        let (mut cost, mut size, mut crosses) = (0.0, 0, false);
+        let (mut cost, mut size, mut crosses, mut light) = (0.0, 0, false, false);
         let has_calls = !self.calls.is_empty();
         for i in self.slice(b) {
             let r = self.ranges[i];
@@ -551,11 +566,17 @@ impl Ra {
             for a in self.accesses(r) { cost += self.acc[a].cost; }
             if !crosses && has_calls {
                 let c = self.calls.partition_point(|&c| c * 2 + 1 < r.from);
-                crosses = self.calls.get(c).is_some_and(|&c| c * 2 + 1 < r.to);
+                if self.calls.get(c).is_some_and(|&c| c * 2 + 1 < r.to) {
+                    let end = c + self.calls[c..].partition_point(|&c| c * 2 + 1 < r.to);
+                    crosses = self.heavy[end - 1] != if c == 0 { 0 } else { self.heavy[c - 1] };
+                    light = true;
+                }
             }
         }
         let x = &mut self.bundles[b as usize];
-        (x.cost, x.size, x.crosses) = (cost, size, crosses);
+        let class = x.class as usize;
+        (x.cost, x.size, x.crosses) = (cost, size, crosses || light && LIGHT[class] == CALLER[class]);
+        x.lost = if x.crosses { CALLER[class] } else if light { LIGHT[class] } else { 0 };
         x.weight = cost / (size as f32 * 0.5 + 6.0);
     }
 
@@ -581,9 +602,11 @@ impl Ra {
         let globals = if self.simple { self.globals.len() } else { 0 };
         self.far_slots = is.vregs.len() + globals + 8 > 4000;
         self.allowed = [CALLER[0] | CALLEE[0], CALLER[1] | CALLEE[1]];
+        if is.expressions { self.allowed[1] &= 0x007f_ffff; }
         if self.far_slots { self.allowed[0] &= !(1 << 15); }
         for i in 0..self.calls.len() {
-            for (k, lost) in CALLER.into_iter().enumerate().take(classes) {
+            let heavy = self.heavy[i] != if i == 0 { 0 } else { self.heavy[i - 1] };
+            for (k, lost) in if heavy { CALLER } else { LIGHT }.into_iter().enumerate().take(classes) {
                 let p = self.calls[i] as usize * 2 + 1 + self.points as usize * k;
                 self.occ[p] = lost;
                 self.summary[p / CHUNK as usize] |= lost;
@@ -609,7 +632,7 @@ impl Ra {
         let b = self.bundles.len() as u32;
         let Bundle { set, class, .. } = self.bundles[like as usize];
         self.bundles.push(Bundle {
-            at: at as u32, len: (self.ranges.len() - at) as u32, cost: 0.0, weight: 0.0, size: 0, ctx, set, class, reg: UNSET, stage, crosses: false, wished: false,
+            at: at as u32, len: (self.ranges.len() - at) as u32, cost: 0.0, weight: 0.0, size: 0, ctx, set, class, reg: UNSET, stage, crosses: false, lost: 0, wished: false,
         });
         self.measure(b);
         b
@@ -783,7 +806,7 @@ impl Ra {
                 m &= m - 1;
                 if score[r] > top { (want, top) = (r, score[r]); }
             }
-            if want < 32 && free >> want & 1 == 0 && self.allowed[class] >> want & 1 != 0 && !(x.crosses && CALLER[class] >> want & 1 != 0)
+            if want < 32 && free >> want & 1 == 0 && self.allowed[class] >> want & 1 != 0 && x.lost >> want & 1 == 0
                 && best.is_some() && self.take_wish(b, want as u8, top - have)
             {
                 self.bundles[b as usize].wished = true;
@@ -829,7 +852,7 @@ impl Ra {
         let mut best: Option<(f32, f32, u8)> = None;
         let class = x.class as usize;
         for &r in ORDER[class] {
-            if self.allowed[class] >> r & 1 == 0 || x.crosses && CALLER[class] >> r & 1 != 0 { continue; }
+            if self.allowed[class] >> r & 1 == 0 || x.lost >> r & 1 != 0 { continue; }
             let i = r as usize;
             if heaviest[i] >= x.weight || total[i] == 0.0 && self.count[class][i] == 0 { continue; }
             if best.is_none_or(|b| (heaviest[i], total[i]) < (b.0, b.1)) { best = Some((heaviest[i], total[i], r)); }

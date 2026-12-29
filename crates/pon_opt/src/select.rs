@@ -27,8 +27,8 @@ fn cost(f: &Func, v: Value) -> Option<u32> {
         Op::Const(_) => 0,
         // These may take longer than a branch that is predicted wrong.
         Op::CallC { .. } | Op::Float { op: FloatOp::Sqrt, .. } => return None,
-        Op::Bin { op, .. } if n.ty == Ty::F64 => if matches!(op, BinOp::Div | BinOp::Rem) { return None } else { 4 },
-        Op::Float { .. } | Op::Neg { .. } if n.ty == Ty::F64 => 4,
+        Op::Bin { op, .. } if n.ty.is_float() => if matches!(op, BinOp::Div | BinOp::Rem) { return None } else { 4 },
+        Op::Float { .. } | Op::Neg { .. } if n.ty.is_float() => 4,
         // Valid only where it is.
         Op::Load { .. } => return None,
         Op::Bin { op: BinOp::Mul, b, .. } => if power(b) { 3 } else { 6 },
@@ -136,7 +136,10 @@ fn store(f: &mut Func, b: usize, count: &mut [u32], rep: &[Value], slots: &mut O
 pub fn select(f: &mut Func, lent: &[Lent], range: &[Range]) -> bool {
     if !f.blocks.iter().any(|b| matches!(b.term, Term::Branch { .. })) { return false }
     let n = f.blocks.len();
-    let mut count = vec![0u32; n];
+    thread_local! { static COUNT: std::cell::Cell<Vec<u32>> = const { std::cell::Cell::new(Vec::new()) }; }
+    let mut count = COUNT.take();
+    count.clear();
+    count.resize(n, 0);
     for bl in &f.blocks { for e in bl.term.edges() { count[e.to.0 as usize] += 1 } }
     let mut rep = identity(f.nodes.len());
     let mut changed = false;
@@ -151,7 +154,7 @@ pub fn select(f: &mut Func, lent: &[Lent], range: &[Range]) -> bool {
         while let Term::Branch { cond, then, els } = &f.blocks[b].term {
             let cond = *cond;
             // Where a side ends up, with what, after doing how much.
-            let side = |e: &Edge, other: &Edge| -> Option<(Edge, u32, bool)> {
+            let side = |e: &Edge, other: &Edge| -> Option<(&Edge, u32, bool)> {
                 let t = e.to.0 as usize;
                 let bl = &f.blocks[t];
                 if count[t] != 1 || !bl.params.is_empty() || t == b || e.to == other.to { return None }
@@ -162,45 +165,48 @@ pub fn select(f: &mut Func, lent: &[Lent], range: &[Range]) -> bool {
                     work += cost(f, v)?;
                     if work > MAX_WORK { return None }
                 }
-                Some((next.clone(), work, true))
+                Some((next, work, true))
             };
             let (t, e) = (side(then, els), side(els, then));
             let (t, e) = match (t, e) {
                 (Some(t), Some(e)) if t.0.to == e.0.to => (t, e),
-                (Some(t), _) if t.0.to == els.to => (t, (els.clone(), 0, false)),
-                (_, Some(e)) if e.0.to == then.to => ((then.clone(), 0, false), e),
-                _ if then.to == els.to => ((then.clone(), 0, false), (els.clone(), 0, false)),
-                _ if both(f, b, &mut count, &rep) || store(f, b, &mut count, &rep, &mut slots, lent, range) => {
+                (Some(t), _) if t.0.to == els.to => (t, (els, 0, false)),
+                (_, Some(e)) if e.0.to == then.to => ((then, 0, false), e),
+                _ if then.to == els.to => ((then, 0, false), (els, 0, false)),
+                _ => {
+                    if !both(f, b, &mut count, &rep) && !store(f, b, &mut count, &rep, &mut slots, lent, range) { break }
                     while rep.len() < f.nodes.len() { rep.push(Value(rep.len() as u32)) }
                     changed = true;
                     continue;
                 }
-                _ => break,
             };
             let pairs = |t: &Edge, e: &Edge| t.args.iter().zip(&e.args).filter(|(a, b)| resolve(&rep, **a) != resolve(&rep, **b)).count();
-            if t.1 + e.1 > MAX_WORK || pairs(&t.0, &e.0) > MAX_SELECTS { break }
+            if t.1 + e.1 > MAX_WORK || pairs(t.0, e.0) > MAX_SELECTS { break }
             changed = true;
             let (tb, eb) = (then.to.0 as usize, els.to.0 as usize);
             let to = t.0.to.0 as usize;
-            for (taken, from) in [(t.2, tb), (e.2, eb)] {
+            let taken = [(t.2, tb), (e.2, eb)];
+            let Term::Branch { then, els, .. } = std::mem::replace(&mut f.blocks[b].term, Term::Unreachable) else { unreachable!() };
+            let mut ends = [then, els];
+            for ((taken, from), end) in taken.into_iter().zip(&mut ends) {
                 if !taken { continue }
                 let mut nodes = std::mem::take(&mut f.blocks[from].nodes);
                 f.blocks[b].nodes.append(&mut nodes);
-                f.blocks[from].term = Term::Unreachable;
+                let Term::Jump(next) = std::mem::replace(&mut f.blocks[from].term, Term::Unreachable) else { unreachable!() };
+                *end = next;
                 count[from] = 0;
             }
             count[to] -= 1;
-            let args = t.0.args.iter().zip(&e.0.args).map(|(&x, &y)| {
-                let (x, y) = (resolve(&rep, x), resolve(&rep, y));
-                if x == y { return x }
-                let ty = f.ty(x);
-                choose(f, b, cond, x, y, ty)
-            }).collect();
+            let [mut left, right] = ends;
+            for (x, y) in left.args.iter_mut().zip(right.args) {
+                let (a, b2) = (resolve(&rep, *x), resolve(&rep, y));
+                *x = if a == b2 { a } else { choose(f, b, cond, a, b2, f.ty(a)) };
+            }
             while rep.len() < f.nodes.len() { rep.push(Value(rep.len() as u32)) }
-            if count[to] > 1 || to == b { f.blocks[b].term = Term::Jump(Edge { to: t.0.to, args }); break }
+            if count[to] > 1 || to == b { f.blocks[b].term = Term::Jump(left); break }
             // The place where the sides met follows directly.
             let at = &mut f.blocks[to];
-            for (p, a) in std::mem::take(&mut at.params).into_iter().zip::<Vec<Value>>(args) { rep[p.0 as usize] = a }
+            for (p, a) in std::mem::take(&mut at.params).into_iter().zip(left.args) { rep[p.0 as usize] = a }
             let mut nodes = std::mem::take(&mut at.nodes);
             let term = std::mem::replace(&mut at.term, Term::Unreachable);
             count[to] = 0;
@@ -214,6 +220,8 @@ pub fn select(f: &mut Func, lent: &[Lent], range: &[Range]) -> bool {
         // Selects that went into others.
         crate::clean::dead(f);
     }
+    if count.capacity() <= 65536 { COUNT.set(count); }
+    recycle(rep);
     changed
 }
 
@@ -226,7 +234,7 @@ fn add(f: &mut Func, b: usize, op: Op, ty: Ty) -> Value {
 
 fn not(f: &mut Func, b: usize, v: Value) -> Value {
     let op = match f.node(v).op {
-        Op::Cmp { op, a, b } if f.ty(a) != Ty::F64 || matches!(op, CmpOp::Eq | CmpOp::Ne) => Op::Cmp { op: invert(op), a, b },
+        Op::Cmp { op, a, b } if !f.ty(a).is_float() || matches!(op, CmpOp::Eq | CmpOp::Ne) => Op::Cmp { op: invert(op), a, b },
         _ => Op::Not(v),
     };
     add(f, b, op, Ty::Bool)
@@ -234,6 +242,20 @@ fn not(f: &mut Func, b: usize, v: Value) -> Value {
 
 /// `if cond { x } else { y }` at the end of block `b`.
 fn choose(f: &mut Func, b: usize, cond: Value, x: Value, y: Value, ty: Ty) -> Value {
+    // A filtered sum only waits on the add if we select the term first.
+    if ty.is_int() {
+        for (sum, old, yes) in [(x, y, true), (y, x, false)] {
+            if let Op::Bin { op: BinOp::Add, a, b: rhs, trap: false, .. } = f.node(sum).op
+                && (a == old || rhs == old) && f.node(old).op == Op::Param {
+                let term = if a == old { rhs } else { a };
+                if matches!(f.node(term).op, Op::Const(_)) { break }
+                let zero = add(f, b, Op::Const(0), ty);
+                let (a, other) = if yes { (term, zero) } else { (zero, term) };
+                let part = add(f, b, Op::Select { cond, a, b: other }, ty);
+                return add(f, b, plain(BinOp::Add, old, part), ty)
+            }
+        }
+    }
     let op = match (f.node(x).op, f.node(y).op) {
         (Op::Const(1), Op::Const(0)) if ty == Ty::Bool => return cond,
         (Op::Const(1), Op::Const(0)) if ty.is_int() => Op::Cast(cond),

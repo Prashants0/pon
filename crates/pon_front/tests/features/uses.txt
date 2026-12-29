@@ -1,0 +1,40 @@
+// The same name brought in twice, and what hides what.
+ok | fn main() {\N if true { use std::fmt::Write; let mut s = String::new(); write!(s, "a").unwrap(); println!("{s}"); }\N if true { use std::fmt::Write; let mut s = String::new(); write!(s, "a").unwrap(); println!("{s}"); }\N}
+ok | fn main() {\N if true {\N use std::fmt::Write;\N let mut s = String::new(); write!(s, "a").unwrap(); println!("{s}"); }\N if true {\N use std::fmt::Write;\N let mut s = String::new(); write!(s, "a").unwrap(); println!("{s}"); }\N}
+duplicate-name | fn main() {\N use std::fmt::Write;\N use std::fmt::Write;\N let mut s = String::new(); write!(s, "a").unwrap(); println!("{s}"); \N}
+ok | fn main() {\N use std::fmt::Write;\N if true { use std::fmt::Write; let mut s = String::new(); write!(s, "a").unwrap(); println!("{s}"); } \N}
+duplicate-name | fn main() {\N const A: i32 = 1;\N const A: i32 = 1;\N}
+ok | fn main() {\N const A: i32 = 1;\N if true { const A: i32 = 1; println!("{A}"); }\N}
+ok | fn main() {\N if true { const A: i32 = 1; println!("{A}"); } const A: i32 = 1;\N}
+duplicate-name | fn main() {\N if true { const A: i32 = 1; const A: i32 = 1; println!("{A}"); }\N}
+ok | use std::ops::Bound; use std::ops::Bound::*; use std::ops::*; fn main() { let r: Bound<i32> = Unbounded; println!("{r:?}"); }
+ok | use std::ops::Bound::*; use std::ops::Bound::Unbounded; fn main() { let r: std::ops::Bound<i32> = Unbounded; println!("{r:?}"); }
+ok | use std::ops::Bound::Unbounded; use std::ops::Bound::*; fn main() { let r: std::ops::Bound<i32> = Unbounded; println!("{r:?}"); }
+duplicate-name | fn main() { use std::fmt::{Write, Write}; }
+ok | fn main() { use std::ops::Bound::*; use std::ops::Bound::*; println!("{:?}", Included(1)); }
+ok | fn main() { use std::ops::Bound::*; use std::ops::Bound::Included; println!("{:?}", Included(1)); }
+ok | fn main() { use std::fmt::Write; { use std::fmt::Write; let mut s = String::new(); s.write_char('a').unwrap(); println!("{s}"); } }
+type-mismatch | struct S<const N: usize>; impl<const N: u8> S<N> { fn a() {} } fn main() { }
+type-mismatch | struct S<const N: usize>; impl<const N: u8> S<N> { fn a(&self) {} } fn main() { }
+type-mismatch | struct S<const N: usize>; impl<const N: u8> S<N> { fn a() -> Self { S } } fn main() { }
+ok | struct S<const N: usize>; impl S<3> { fn a(&self) {} } fn main() { S::<3>.a(); }
+type-mismatch | struct S<const N: u8>; const K: usize = 3; impl S<K> { fn a(&self) {} } fn main() { }
+literal-out-of-range | struct S<const N: u8>; impl S<300> { fn a(&self) {} } fn main() { }
+type-mismatch | struct S<const N: usize>; trait T { fn a(&self) {} } impl<const N: u8> T for S<N> { } fn main() { }
+ok | enum E { None, Some(i32), Ok(i32), Err(i32) } use E::*; fn main() { for v in [None, Some(1), Ok(2), Err(3)] { match v { None => println!("empty"), Some(i) | Ok(i) | Err(i) => println!("{i}") } } }
+ok | enum E { None } fn main() { use E::*; let _: E = None; let _: Option<i32> = Option::None; }
+type-mismatch | enum E { None } use E::*; fn main() { let _: Option<i32> = None; }
+ok | use std::env; fn main() { assert!(env::args().len() > 0); assert!(env::var("PON_NOT_SET=B").is_err()); }
+ok | use std::io::{self, Write}; fn main() -> Result<(), Box<dyn std::error::Error>> { writeln!(io::stdout(), "done")?; io::stdout().flush()?; Ok(()) }
+unknown-method | fn main() { std::io::stdout().flush().unwrap(); }
+unknown-method | fn main() { std::io::stdin().read_to_string(&mut String::new()).unwrap(); }
+ok | use std::marker::PhantomData; struct Id<T>(u64, PhantomData<T>); fn main() { let x: Id<String> = Id(42, PhantomData); println!("{}", x.0); }
+wrong-count | enum E { Some(i32) } use E::*; fn main() { let x: E = Some::<i32>(3); }
+ok | enum E<T> { Some(T), None } use E::*; fn main() { let x = Some::<i32>(3); let y = (None::<i32>); if let Some(n) = x { println!("{n}"); } }
+ok | use std::io::Result; fn main() -> Result<()> { println!("ok"); Ok(()) }
+ok | type Done = Result<(), String>; fn main() -> Done { Ok(()) }
+bad-main | type Done = Result<i32, String>; fn main() -> Done { Ok(3) }
+ok | enum E<A, B> { None, Ok(A), Err(B) } use E::*; fn main() { let a = None::<i32, bool>; let b = Ok::<i32, bool>(1); if let (None, Ok(x)) = (a, b) { println!("{x}"); } }
+ok | enum E<T> { Ok(T), None } use E::*; fn main() { let f = Ok::<i32>; if let Ok(n) = f(5) { println!("{n}"); } }
+wrong-count | fn main() { let a = Ok::<i32>(1); }
+ok | struct None; fn main() { let x = None; let _: None = x; println!("ok"); }

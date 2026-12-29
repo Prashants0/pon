@@ -21,7 +21,7 @@ const TOKENS: &[&str] = &[
     "fn", "let", "mut", "if", "else", "while", "loop", "break", "continue", "return", "as", "true", "false", "pub", "i32", "u32", "i64", "u64", "usize", "bool", "()",
     "(", ")", "{", "}", "[", "]", ",", ";", ":", "::", "->", "=>", "=", "==", "!=", "<", "<=", "<<", "<<=", ">", ">=", ">>", ">>=", "+", "+=", "-", "-=", "*", "/", "%",
     "&", "&&", "&=", "|", "||", "|=", "^", "!", "?", ".", "..", "#", "$", "@", "'a", "'", "\"", "0", "1u64", "-1", "0x", "main", "struct", "println!", "\"{}\"", "_", "x",
-    "impl", "self", "Self", "&mut", "&self", "for", "in", "..=", "const", "f64", "u8", "i8", "i16", "u16", "isize", "1.5", "2.", "1e3", "#[derive(Clone, Copy)]", "Debug", ".len()", ".clone()", "[0]",
+    "impl", "self", "Self", "&mut", "&self", "for", "in", "..=", "const", "f32", "f64", "u8", "i8", "i16", "u16", "isize", "1.5", "2.", "1e3", "#[derive(Clone, Copy)]", "Debug", ".len()", ".clone()", "[0]",
     "0.1.2", "'a'", "1..2", "String", "Vec", "char", "str", "&str", "&'static str", "Vec<i32>", "vec![]", "vec![1, 2]", "String::new()", "format!(\"{}\", 1)", ".push(1)", ".push('a')", ".remove(0)", ".chars()", ".iter()",
     ".iter_mut()", ".enumerate()", ".to_string()", ".as_str()", "[1..]", "[..1]", "&", "\"é\"", "'é'", "{:?}", "{:>5}", "{:.2}", "{:#x}", ".rev()", ".step_by(2)", ".trim()", "b'a'",
 ];
@@ -83,7 +83,7 @@ fn nudge(r: &mut Rng, t: &mut Vec<String>) {
         4 | 5 => {
             // Replace by something of the same sort: a type by a type, a name by a name.
             let sort = |s: &str| match s {
-                "i8" | "u8" | "i16" | "u16" | "i32" | "u32" | "i64" | "u64" | "isize" | "usize" | "f64" | "bool" => 0,
+                "i8" | "u8" | "i16" | "u16" | "i32" | "u32" | "i64" | "u64" | "isize" | "usize" | "f32" | "f64" | "bool" => 0,
                 "break" | "continue" | "return" | "loop" | "while" | "if" => 1,
                 _ if s.starts_with(|c: char| c.is_ascii_digit()) => 2,
                 _ if s.starts_with(|c: char| c.is_alphabetic() || c == '_') => 3,

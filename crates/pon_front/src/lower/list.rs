@@ -7,7 +7,7 @@ use crate::check::{By, Over};
 #[derive(Clone, Copy)]
 pub(super) enum Item { Scalar(Held), Big(Gift) }
 
-impl Lower<'_, '_> {
+impl Lower<'_, '_, '_> {
     // -------------------------------------------- Making them
 
     /// `Vec::new()` and the like.
@@ -58,14 +58,24 @@ impl Lower<'_, '_> {
         let jumps = (n.a..n.a + n.b).any(|i| self.flags(self.p.extra[i as usize]) & JUMP != 0);
         let mut flags = 0;
         for i in n.a..n.a + n.b { flags |= self.flags(self.p.extra[i as usize]) }
-        if jumps { self.own(p, t) }
+        // Until the vector is complete, each element is a separate part. A
+        // jump drops them in reverse order before statement temporaries.
+        if jumps {
+            let zero = self.constant(Ty::Usize, 0);
+            self.set_word(p, 2, zero);
+            self.own_part(p, t);
+        }
         let at = self.word(p, 0);
-        let list = self.stable(Place::Val(at, 0), flags);
+        let list = self.stable(Place::Val(at, 0), if jumps { flags | CF } else { flags });
         for i in 0..n.b {
-            if jumps { let done = self.constant(Ty::Usize, i as u64); self.set_word(p, 2, done) }
-            self.expr_into(self.p.extra[(n.a + i) as usize], Self::element(list, e, i as u64), elem);
+            let part = Self::element(list, e, i as u64);
+            self.expr_into(self.p.extra[(n.a + i) as usize], part, elem);
+            if jumps { self.own_part(part, elem) }
         }
         if jumps {
+            if self.tt.owns(&self.c.vars, elem) {
+                for i in (0..n.b).rev() { self.disown(Self::element(list, e, i as u64)) }
+            }
             let all = self.constant(Ty::Usize, n.b as u64);
             self.set_word(p, 2, all);
             self.disown(p);
@@ -74,7 +84,7 @@ impl Lower<'_, '_> {
     fn repeat_vector(&mut self, n: Node, p: Place, elem: Tv) {
         let (e, p) = (self.layout(elem), self.stable(p, CF));
         let zero = self.is_zero(n.a);
-        let value = if elem < STRUCT { Item::Scalar(self.hold(n.a, self.flags(n.b) | CF)) } else {
+        let value = if is_single(elem) { Item::Scalar(self.hold(n.a, self.flags(n.b) | CF)) } else {
             let at = self.new_place(elem, false);
             self.expr_into(n.a, at, elem);
             self.own(at, elem);
@@ -84,8 +94,8 @@ impl Lower<'_, '_> {
         let size = self.constant(Ty::Usize, e.size);
         let at = self.run(f::reserve, vec![count, size], Ty::Usize);
         self.set_words(p, at, count, e);
-        if e.scalars == 0 { return }
-        if zero || elem < STRUCT && e.size == 1 {
+        if e.scalars == 0 && self.copies(elem) { return }
+        if zero || is_single(elem) && e.size == 1 {
             // All bytes are the same.
             let byte = match value {
                 Item::Scalar(h) if !zero => { let a = self.take(h); self.emit(Inst::Cast { from: machine(elem), to: Ty::I32, a }) }
@@ -97,10 +107,44 @@ impl Lower<'_, '_> {
         }
         let v = self.view_at(p, self.vec_of(elem));
         let v = self.steady(v, CF);
-        self.each(Held::Num(0), self.held(v.len), |l, i| {
-            let to = l.at_index(v.at, i, e);
-            l.put_copy(value, to, elem);
+        self.put_copies(value, v.at, Held::Num(0), self.held(v.len), (e, elem), false);
+    }
+    /// Put copies of a value in the elements `from..n` of a list. The last of them gets the value itself.
+    fn put_copies(&mut self, value: Item, list: Place, from: Held, n: Held, (e, elem): (Layout, Tv), full: bool) {
+        let whole = match value { Item::Big(g) if !self.copies(elem) => { self.disown(g.at); Some(g.at) } _ => None };
+        self.each(from, n, |l, i| {
+            let to = l.at_index(list, i, e);
+            if full && whole.is_none() { l.drop_value(to, elem) }
+            let Some(at) = whole else { return l.put_copy(value, to, elem) };
+            let (more, last, done) = (l.label(), l.label(), l.label());
+            let (a, one) = (l.emit(Inst::Get(i)), l.constant(Ty::Usize, 1));
+            let (a, b) = (l.plain(BinOp::Add, Ty::Usize, a, one), l.take(n));
+            let cond = l.emit(Inst::Cmp { op: CmpOp::Lt, ty: Ty::Usize, a, b });
+            l.end(Term::Branch { cond, then: more, els: last });
+            l.place_label(more);
+            if full {
+                // The old value goes away when the new one is there.
+                let new = l.new_place(elem, false);
+                l.clone_value(at, new, elem);
+                l.drop_value(to, elem);
+                l.copy(new, to, elem);
+            } else { l.clone_value(at, to, elem) }
+            l.jump(done);
+            l.place_label(last);
+            if full { l.drop_value(to, elem) }
+            l.copy(at, to, elem);
+            l.jump(done);
+            l.place_label(done);
         });
+        let Some(at) = whole.filter(|_| self.tt.owns(&self.c.vars, elem)) else { return };
+        let (none, done) = (self.label(), self.label());
+        let (a, b) = (self.take(from), self.take(n));
+        let cond = self.emit(Inst::Cmp { op: CmpOp::Lt, ty: Ty::Usize, a, b });
+        self.end(Term::Branch { cond, then: done, els: none });
+        self.place_label(none);
+        self.drop_value(at, elem);
+        self.jump(done);
+        self.place_label(done);
     }
     /// Any type with the same words as a vector.
     fn vec_of(&self, _: Tv) -> Tv { STRING }
@@ -125,7 +169,7 @@ impl Lower<'_, '_> {
             return NO_VALUE;
         }
         let what = self.shown(id, 0);
-        self.new_string(to, |l, out| l.show(out, what, t, Spec::default()))
+        self.new_string(to, |l, out| l.show(out, what, t, How::plain(false)))
     }
     /// A String that `write` appends to.
     fn new_string(&mut self, to: To, write: impl FnOnce(&mut Self, Place)) -> Value {
@@ -144,11 +188,10 @@ impl Lower<'_, '_> {
         let p = if jumps { self.new_place(STRING, false) } else { self.target(to, STRING) };
         let p = self.stable(p, CF);
         self.expr_into(left, p, STRING);
-        if jumps { self.own(p, STRING) }
+        if jumps { self.own_part(p, STRING) }
         while self.spine.len() > base {
             let Some(m) = self.spine.pop() else { break };
-            let v = self.view(self.p.nodes[m as usize].b);
-            self.append(p, v);
+            self.append_expr(p, self.p.nodes[m as usize].b);
         }
         if jumps { self.disown(p); return self.deliver(p, STRING, to, false) }
         self.landed(p, STRING, to);
@@ -183,6 +226,24 @@ impl Lower<'_, '_> {
         self.copy_elements(v.at, to, more, e);
         self.add_length(p, more);
     }
+    /// Evaluate the operand before writing. When all we borrow is a scalar's
+    /// temporary String, format it directly into the existing buffer.
+    pub(super) fn append_expr(&mut self, p: Place, id: u32) {
+        let arg = self.p.nodes[id as usize];
+        if arg.kind == K::Ref && let call = self.p.nodes[arg.a as usize]
+            && call.kind == K::Method && call.op == method::TO_STRING && is_single(self.ty(call.a)) {
+            let what = self.shown(call.a, 0);
+            let t = self.ty(call.a);
+            if !matches!(p, Place::Locals(_)) { return self.show(p, what, t, How::plain(false)) }
+            // The formatter takes the address of the String header.
+            let out = self.new_slot(STRING);
+            self.copy(p, out, STRING);
+            self.show(out, what, t, How::plain(false));
+            return self.copy(out, p, STRING);
+        }
+        let v = self.view(id);
+        self.append(p, v)
+    }
     pub(super) fn append(&mut self, p: Place, v: View) { self.append_plain(p, v, self.layout(U8)) }
     fn add_length(&mut self, p: Place, more: Held) {
         let (len, more) = (self.word(p, 2), self.take(more));
@@ -209,7 +270,7 @@ impl Lower<'_, '_> {
     fn item(&mut self, id: u32, t: Tv, later: u8) -> Item {
         // It may be a copy of an element, which moves when the vector grows.
         let later = if self.tt.is_copy(&self.c.vars, t) { later | ASG } else { later };
-        if t < PRIMS { Item::Scalar(self.hold(id, later)) } else { Item::Big(self.given(id, t, later, false)) }
+        if is_single(t) { Item::Scalar(self.hold(id, later)) } else { Item::Big(self.given(id, t, later, false)) }
     }
     /// Put an item where it stays.
     fn put_item(&mut self, item: Item, to: Place, t: Tv) {
@@ -344,10 +405,12 @@ impl Lower<'_, '_> {
                 self.finish(v, to)
             }
             method::CLONE => {
-                if t < STRUCT || !self.is_place(n.a) && !self.tt.is_ref(self.c.ty(n.a)) { return self.expr(n.a, to) }
+                // One that is written in the program may do anything.
+                let written = self.tt.custom(&self.c.vars, t, Known::Clone);
+                if t < STRUCT || !written && !self.is_place(n.a) && !self.tt.is_ref(self.c.ty(n.a)) { return self.expr(n.a, to) }
                 let from = self.place(n.a, false);
-                if to == To::Nowhere { return NO_VALUE }
-                if !self.tt.owns(&self.c.vars, t) { return self.deliver(from, t, to, false) }
+                if to == To::Nowhere && !written { return NO_VALUE }
+                if self.copies(t) { return self.deliver(from, t, to, false) }
                 let from = self.stable(from, CF);
                 let p = self.target(to, t);
                 let p = self.stable(p, CF);
@@ -422,7 +485,7 @@ impl Lower<'_, '_> {
             method::TRUNCATE => { let n = self.number(args[0], 0); self.truncate(p, n, elem) }
             method::RESIZE => {
                 let n = self.number(args[0], flags[1]);
-                let value = if elem < PRIMS { Item::Scalar(self.hold(args[1], CF)) } else {
+                let value = if is_single(elem) { Item::Scalar(self.hold(args[1], CF)) } else {
                     let at = self.new_place(elem, false);
                     self.expr_into(args[1], at, elem);
                     self.own(at, elem);
@@ -433,12 +496,12 @@ impl Lower<'_, '_> {
                 let (a, b) = (self.take(n), self.word(p, 2));
                 let more = self.plain(BinOp::Sub, Ty::Usize, a, b);
                 let more = self.keep_as(more, Ty::Usize);
-                if e.size > 0 {
-                    self.ensure_any(p, more, true, e.size);
+                if e.size > 0 || !self.copies(elem) {
+                    if e.size > 0 { self.ensure_any(p, more, true, e.size) }
                     let from = self.word(p, 2);
                     let from = self.keep_as(from, Ty::Usize);
                     let list = self.contents(p, CF);
-                    self.each(from, n, |l, i| { let to = l.at_index(list, i, e); l.put_copy(value, to, elem) });
+                    self.put_copies(value, list, from, n, (e, elem), false);
                 }
                 self.add_length(p, more);
             }
@@ -463,7 +526,7 @@ impl Lower<'_, '_> {
                 let list = self.contents(p, 0);
                 let from = self.index_place(list, i, e);
                 let (mut v, mut result) = (NO_VALUE, Place::Zero);
-                if elem < PRIMS { v = self.load(from, machine(elem)) } else if to != To::Nowhere || self.tt.owns(&self.c.vars, elem) {
+                if is_single(elem) { v = self.load(from, machine(elem)) } else if to != To::Nowhere || self.tt.owns(&self.c.vars, elem) {
                     result = self.target(to, elem);
                     self.copy(from, result, elem);
                 }
@@ -478,7 +541,7 @@ impl Lower<'_, '_> {
                     self.copy(end, from, elem);
                 }
                 self.set_word(p, 2, last);
-                if elem < PRIMS { return self.finish(v, to) }
+                if is_single(elem) { return self.finish(v, to) }
                 if to != To::Nowhere || result != Place::Zero { self.landed(result, elem, to) }
                 return NO_VALUE;
             }
@@ -492,10 +555,10 @@ impl Lower<'_, '_> {
             }
             _ => {
                 let v = self.view(args[0]);
-                if !self.tt.owns(&self.c.vars, elem) { self.append_plain(p, v, e); return self.finish(NO_VALUE, unit(to)) }
+                if self.copies(elem) { self.append_plain(p, v, e); return self.finish(NO_VALUE, unit(to)) }
                 let v = self.steady(v, CF);
                 let more = self.held(v.len);
-                self.ensure(p, more, e.size);
+                if e.size > 0 { self.ensure(p, more, e.size) }
                 let end = self.end_place(p, e);
                 let end = self.stable(end, CF);
                 self.each(zero, more, |l, i| {
@@ -507,7 +570,7 @@ impl Lower<'_, '_> {
         }
         self.finish(NO_VALUE, unit(to))
     }
-    fn index_place(&mut self, list: Place, i: Held, e: Layout) -> Place {
+    pub(super) fn index_place(&mut self, list: Place, i: Held, e: Layout) -> Place {
         let i = self.take(i);
         self.scaled(list, i, e)
     }
@@ -569,7 +632,7 @@ impl Lower<'_, '_> {
         let pos = self.pos(at);
         match op {
             method::CLEAR => { let none = self.constant(Ty::Usize, 0); self.set_word(p, 2, none) }
-            method::PUSH_STR => { let v = self.view(args[0]); self.append(p, v) }
+            method::PUSH_STR => self.append_expr(p, args[0]),
             method::PUSH_CHAR => {
                 if self.p.nodes[args[0] as usize].kind == K::Char { let v = self.pattern(args[0]); return self.append(p, v) }
                 let c = self.hold(args[0], CF);
@@ -652,22 +715,19 @@ impl Lower<'_, '_> {
             method::SORT | method::SORT_UNSTABLE => {
                 let mut list = self.both(v).to_vec();
                 if elem >= STRUCT { list.push(self.constant(Ty::Usize, e.size)) }
-                self.run(if elem >= STRUCT { f::sort_texts } else { crate::library::sort(machine(elem)) }, list, Ty::Unit);
+                let callee = if elem == I128 { f::sort_i128 } else if elem == U128 { f::sort_u128 } else if elem >= STRUCT { f::sort_texts } else { crate::library::sort(machine(elem)) };
+                self.run(callee, list, Ty::Unit);
                 NO_VALUE
             }
             method::FILL => {
-                let value = if elem < PRIMS { Item::Scalar(self.hold(args[0], CF)) } else {
+                let value = if is_single(elem) { Item::Scalar(self.hold(args[0], CF)) } else {
                     let at = self.new_place(elem, false);
                     self.expr_into(args[0], at, elem);
                     self.own(at, elem);
                     Item::Big(Gift { at, t: elem, forget: false, flight: false })
                 };
-                if e.size == 0 { return NO_VALUE }
-                self.each(Held::Num(0), len, |l, i| {
-                    let to = l.at_index(v.at, i, e);
-                    l.drop_value(to, elem);
-                    l.put_copy(value, to, elem);
-                });
+                if e.size == 0 && self.copies(elem) { return NO_VALUE }
+                self.put_copies(value, v.at, Held::Num(0), len, (e, elem), true);
                 NO_VALUE
             }
             method::COPY_FROM => {
@@ -693,7 +753,7 @@ impl Lower<'_, '_> {
                             let cond = l.emit(Inst::Cmp { op: CmpOp::Eq, ty: machine(elem), a, b });
                             l.or_else(cond, differ);
                         }
-                        Item::Big(g) => l.compare(p, g.at, (elem, elem), differ),
+                        Item::Big(g) => l.compare(p, g.at, (elem, elem), differ, false),
                     }
                     l.jump(found);
                     l.place_label(differ);
@@ -734,7 +794,7 @@ impl Lower<'_, '_> {
     }
     /// An element that a reference leads to, for use in several blocks.
     pub(super) fn sought(&mut self, id: u32, elem: Tv) -> Item {
-        if elem < PRIMS {
+        if is_single(elem) {
             let v = self.expr(id, To::Value);
             return Item::Scalar(if elem == UNIT { Held::Now(v) } else { self.keep_as(v, machine(elem)) });
         }
@@ -825,7 +885,8 @@ impl Lower<'_, '_> {
 
     // -------------------------------------------- Operations of the library
 
-    pub(super) fn raw(&mut self, n: Node, to: To) -> Value {
+    pub(super) fn raw(&mut self, id: u32, n: Node, to: To) -> Value {
+        if n.op >= special::ORDER { return self.own_raw(id, n, to) }
         let mut args = Vec::with_capacity(n.c as usize);
         let mut later = 0;
         for i in (0..n.c).rev() {
@@ -871,9 +932,25 @@ impl Lower<'_, '_> {
                 self.p.strs.push(TABLES.lines().nth(i).unwrap_or("").into());
                 self.emit(Inst::StrAddr(self.p.strs.len() as u32 - 1))
             }
-            Do::Format(debug) => {
+            Do::Format(ty, debug) => {
                 let (a, buf) = (self.take(held[0]), self.take(held[1]));
-                self.emit(Inst::Format { ty: Ty::F64, a, debug, buf })
+                self.emit(Inst::Format { ty, a, debug, buf })
+            }
+            Do::Fixed(digits) => {
+                let (a, buf) = (self.take(held[0]), self.take(held[1]));
+                self.emit(Inst::FormatFixed { a, digits, buf })
+            }
+            Do::Bit(op, ty) => {
+                let a = self.take(held[0]);
+                self.emit(Inst::Bit { op, ty, a })
+            }
+            Do::Rotate(left, ty) => {
+                let (a, b) = (self.take(held[0]), self.take(held[1]));
+                self.emit(Inst::Rotate { left, ty, a, b })
+            }
+            Do::MulHi(ty) => {
+                let (a, b) = (self.take(held[0]), self.take(held[1]));
+                self.emit(Inst::MulHi { ty, a, b })
             }
         };
         self.finish(v, if v == NO_VALUE { unit(to) } else { to })
@@ -889,7 +966,7 @@ impl Lower<'_, '_> {
         let (first, by_copy) = (first.map(|d| (d, self.variable(d))), self.p.extra[at + 7] & BY_COPY != 0);
         match h.over {
             Over::Range => self.for_steps(n, h, decl, first),
-            Over::Elements(By::Value) if self.tt.kind(self.c.ty(h.of)) == Some(Kind::Vec) || !self.tt.is_copy(&self.c.vars, self.c.ty(h.of)) => self.for_taken(n, h, decl, first),
+            Over::Elements(By::Value) if self.tt.kind(self.c.ty(h.of)) == Some(Kind::Vec) || !self.tt.is_copy(&self.c.vars, self.c.ty(h.of)) => self.for_taken(n, h, decl, first, by_copy),
             Over::Elements(by) => self.for_elements(n, h, decl, first, by == By::Value || by_copy),
             Over::Bytes => self.for_elements(n, h, decl, first, true),
             _ => self.for_text(n, h, decl, first),
@@ -902,7 +979,7 @@ impl Lower<'_, '_> {
         if known != Place::Zero { return known }
         let info = self.c.decls[d as usize];
         let t = self.c.vars.settle(info.ty);
-        let p = if self.tt.is_ref(t) {
+        let p = if self.tt.is_ref(t) && !info.mem {
             let l = self.new_local(Ty::Usize);
             if self.is_wide(t) { self.new_local(Ty::Usize); }
             Place::Ptr(l, 0)
@@ -918,7 +995,7 @@ impl Lower<'_, '_> {
         if t < DEF || t == REF_STR || !self.tt.holds(&self.c.vars, t) { return }
         if let Place::Locals(l) = self.own_place(home, t) { self.vary.extend(l..l + self.layout(t).scalars as u32) }
     }
-    fn set_number(&mut self, first: Option<(u32, Place)>, v: Value) {
+    pub(super) fn set_number(&mut self, first: Option<(u32, Place)>, v: Value) {
         if let Some((_, p)) = first { self.store(p, Ty::Usize, v) }
     }
 
@@ -935,13 +1012,23 @@ impl Lower<'_, '_> {
             v.at = copy;
         }
         let v = self.steady(v, CF | self.flags(n.c));
-        let var = decl.map(|d| self.variable(d));
+        // `&x` over references that are given by themselves.
+        let led = h.over == Over::Elements(By::Value) && self.p.extra[n.a as usize + 7] & BY_COPY != 0;
+        let var = decl.map(|d| { let p = self.variable(d); self.own_place(p, self.c.vars.settle(self.c.decls[d as usize].ty)) });
         self.items(n, h.reverse, self.held(v.len), first, |l, i| {
             let Some(var) = var else { return };
             let from = l.scaled(v.at, i, e);
+            if led { return l.copy_led(from, var, elem) }
             if copied { return l.copy(from, var, elem) }
-            if let Place::Ptr(p, _) = var { let at = l.address(from); l.emit(Inst::Set(p, at)); }
+            let at = l.address(from);
+            l.store(var, Ty::Usize, at);
         });
+    }
+    /// Copy what the reference of type `t` at `from` leads to.
+    fn copy_led(&mut self, from: Place, to: Place, t: Tv) {
+        let of = self.tt.get(t).map_or(UNIT, |d| self.c.vars.settle(d.elem));
+        let from = self.led(from, t);
+        self.copy(from, to, of)
     }
     /// A loop over `count` items, the variable for which `set` gives a value.
     fn items(&mut self, n: Node, reverse: bool, count: Held, first: Option<(u32, Place)>, set: impl FnOnce(&mut Self, Value)) {
@@ -971,7 +1058,7 @@ impl Lower<'_, '_> {
     }
 
     /// Over a vector or array, taking its elements out.
-    fn for_taken(&mut self, n: Node, h: Head, decl: Option<u32>, first: Option<(u32, Place)>) {
+    fn for_taken(&mut self, n: Node, h: Head, decl: Option<u32>, first: Option<(u32, Place)>, by_copy: bool) {
         let t = self.c.ty(h.of);
         let elem = self.elem(t);
         let e = self.layout(elem);
@@ -990,7 +1077,7 @@ impl Lower<'_, '_> {
         self.emit(Inst::Set(next, zero));
         self.own_what(What::Rest(words, next, elem));
         let var = match decl {
-            Some(d) => self.variable(d),
+            Some(d) => { let p = self.variable(d); self.own_place(p, self.c.vars.settle(self.c.decls[d as usize].ty)) }
             // One without a name is freed all the same.
             None if self.tt.owns(&self.c.vars, elem) => self.new_place(elem, false),
             None => Place::Zero,
@@ -1006,15 +1093,16 @@ impl Lower<'_, '_> {
         self.set_number(first, i);
         if var != Place::Zero {
             let from = self.scaled(Place::Ptr(Local(words), 0), i, e);
-            self.copy(from, var, elem);
+            if by_copy { self.copy_led(from, var, elem) } else { self.copy(from, var, elem) }
         }
         // From here on it belongs to the variable.
         self.step(next);
-        let base = self.drops.len();
+        let (base, floor) = self.scope();
         self.loops.push(LoopTo { exit, next: on, to: To::Nowhere, base });
-        self.own(var, elem);
+        if !by_copy { self.own(var, elem) }
         self.expr(n.c, To::Nowhere);
         self.unwind(base);
+        self.floor = floor;
         self.loops.pop();
         self.jump(on);
         self.place_label(on);
@@ -1026,6 +1114,7 @@ impl Lower<'_, '_> {
     /// Over a range backwards or in steps, or numbered.
     fn for_steps(&mut self, n: Node, h: Head, decl: Option<u32>, first: Option<(u32, Place)>) {
         let r = self.p.nodes[h.of as usize];
+        if is_128_ty(self.ty(r.a)) { return self.for_steps128(n, h, decl, first) }
         let ty = self.scalar(r.a);
         let steps = if h.step == NONE { 0 } else { self.flags(h.step) };
         let a = self.hold(r.a, self.flags(r.b) | steps | CF);
@@ -1089,7 +1178,7 @@ impl Lower<'_, '_> {
         self.place_label(exit);
     }
     /// Where the name of the `step_by` in the head of a loop is in `extra`.
-    fn step_name(&self, n: Node, h: Head) -> usize {
+    pub(super) fn step_name(&self, n: Node, h: Head) -> usize {
         let mut id = n.b;
         loop {
             let n = self.p.nodes[id as usize];

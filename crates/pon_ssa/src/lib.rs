@@ -5,7 +5,8 @@ pub mod ir;
 pub mod mem;
 pub mod verify;
 
-use pon_ir::{BinOp, CFn, CmpOp, FloatOp, Pos, Promise, Slot, SlotId, SymId, Ty};
+use pon_ir::{BinOp, BitOp, CFn, CmpOp, FloatOp, Pos, Promise, Slot, SlotId, SymId, Table, Ty};
+use std::sync::Arc;
 pub use pon_ir::BlockId;
 
 /// Index into `Func::nodes`. Usable wherever its definition dominates.
@@ -16,11 +17,59 @@ pub struct Value(pub u32);
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct Loc { pub func: SymId, pub pos: Pos }
 
+/// Postfix lane expression. A, B and C read consecutive lanes from the
+/// corresponding operand. Next and Skip read A shifted by one or two lanes.
+/// Index starts at C. Each operation covers up to four 16-byte packets, or eight for indexed sums.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-pub enum Packet { Sum, Count(CmpOp), Min, Max, Copy, Fill, Zip(BinOp) }
+pub enum Lane { End, A, B, C, Next, Skip, ScalarB, ScalarC, Index, Add, Sub, Mul, Div, And, Or, Xor }
+
+impl Lane {
+    pub fn binary(self) -> Option<BinOp> {
+        use Lane::*;
+        Some(match self {
+            Add => BinOp::Add, Sub => BinOp::Sub, Mul => BinOp::Mul, Div => BinOp::Div,
+            And => BinOp::And, Or => BinOp::Or, Xor => BinOp::Xor, _ => return None,
+        })
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct Expr(pub [Lane; 7]);
+
+impl Expr {
+    pub fn valid(self, lane: Ty, store: bool, b: Option<Ty>, c: Option<Ty>) -> bool {
+        use Lane::*;
+        let mut depth = 0;
+        let mut ended = false;
+        for x in self.0 {
+            if x == End { ended = true; continue }
+            if ended { return false }
+            if x.binary().is_some() {
+                if depth < 2 { return false }
+                depth -= 1;
+            } else {
+                depth += 1;
+            }
+            let ok = match x {
+                B => b == Some(Ty::Usize), C => c == Some(Ty::Usize),
+                ScalarB => b == Some(lane), ScalarC => c == Some(lane),
+                Index => lane == Ty::Usize && c == Some(lane) && !self.0.contains(&ScalarC),
+                Next | Skip => !store,
+                Div => lane.is_float(), Mul => lane.bits() <= 32 || lane == Ty::F64,
+                And | Or | Xor => lane.is_int(),
+                _ => true,
+            };
+            if !ok { return false }
+        }
+        depth == 1 && (lane.is_int() || store && lane.is_float())
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum Packet { Sum, Count(CmpOp), Min, Max, Copy, Fill }
 
 impl Packet {
-    pub fn stores(self) -> bool { matches!(self, Self::Copy | Self::Fill | Self::Zip(_)) }
+    pub fn stores(self) -> bool { matches!(self, Self::Copy | Self::Fill) }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -47,8 +96,15 @@ pub enum Op {
     DivUnchecked { a: Value, b: Value },
     RemUnchecked { a: Value, b: Value },
     Float { op: FloatOp, a: Value },
+    /// Unary integer bit operation. LeadingZeros/TrailingZeros/CountOnes have node
+    /// type U32; SwapBytes/ReverseBits have the same type as `a`.
+    Bit { op: BitOp, a: Value },
+    /// Wrapping bit rotation of `a` (any integer) by `b` (`U32`).
+    Rotate { left: bool, a: Value, b: Value },
     Call { callee: SymId, args: Args },
+    CallAt { args: Args },
     CallC { f: CFn, args: Args },
+    FnAddr(SymId),
     /// The memory operations mean what they do in `pon_ir::Inst`. The type of a
     /// Load node is what it reads; the type of `a` in Store is what it writes.
     /// A Load must stay below the branches and checks it stood below, unless
@@ -57,14 +113,17 @@ pub enum Op {
     /// as the value only goes to Stores and block parameters that do the same.
     SlotAddr(SlotId),
     StrAddr(u32),
+    TableAddr(u32),
     Load { addr: Value, off: i32 },
     Store { addr: Value, off: i32, a: Value },
+    /// Evaluate bytes in packets of at most 16 bytes, reading a packet before writing it. Unused
+    /// operands repeat a to keep Op compact. Without a store, sum the lanes.
+    Vector { bytes: u8, e: Expr, store: bool, lane: Ty, a: Value, b: Value, c: Value },
     /// One 16-byte group of contiguous elements of type lane. Read all
     /// inputs before writing. Sum casts each lane to the result type before
     /// wrapping addition. Count compares each lane at a with the scalar b.
-    /// Copy, Fill and Zip write at a from b (a scalar for Fill) and, for
-    /// Zip, c. Same memory preconditions as the corresponding scalar ops.
-    Packet { kind: Packet, lane: Ty, a: Value, b: Option<Value>, c: Option<Value> },
+    /// Copy and Fill write at a from b (a scalar for Fill).
+    Packet { kind: Packet, lane: Ty, a: Value, b: Option<Value> },
     Copy { to: Value, from: Value, size: u32, align: u32 },
     Bounds { index: Value, len: Value, loc: Loc },
     PrintStr(u32),
@@ -130,6 +189,7 @@ pub struct Func {
     /// Those of the IR; `param` counts the parameters of block 0.
     pub promises: Vec<Promise>,
     pub strs: Vec<String>,
+    pub tables: Vec<Arc<Table>>,
 }
 impl Func {
     pub fn node(&self, v: Value) -> &Node { &self.nodes[v.0 as usize] }
@@ -141,19 +201,20 @@ impl Op {
     /// Call `f` on every operand.
     pub fn operands(&self, pool: &[Value], mut f: impl FnMut(Value)) {
         match *self {
-            Op::Param | Op::Const(_) | Op::PrintStr(_) | Op::SlotAddr(_) | Op::StrAddr(_) => {}
+            Op::Param | Op::Const(_) | Op::PrintStr(_) | Op::SlotAddr(_) | Op::StrAddr(_) | Op::TableAddr(_) | Op::FnAddr(_) => {}
             Op::Bin { a, b, .. } | Op::Cmp { a, b, .. } | Op::MulHi { a, b }
-            | Op::DivUnchecked { a, b } | Op::RemUnchecked { a, b } => { f(a); f(b) }
+            | Op::Rotate { a, b, .. } | Op::DivUnchecked { a, b } | Op::RemUnchecked { a, b } => { f(a); f(b) }
             Op::Not(a) | Op::Neg { a, .. } | Op::Cast(a) | Op::PrintVal(a) | Op::PrintFixed { a, .. }
-            | Op::Float { a, .. } | Op::Load { addr: a, .. } => f(a),
+            | Op::Float { a, .. } | Op::Bit { a, .. } | Op::Load { addr: a, .. } => f(a),
             Op::Store { addr, a, .. } => { f(addr); f(a) }
-            Op::Packet { a, b, c, .. } => { f(a); if let Some(x) = b { f(x) } if let Some(x) = c { f(x) } }
+            Op::Vector { a, b, c, .. } => { f(a); f(b); f(c) }
+            Op::Packet { a, b, .. } => { f(a); if let Some(x) = b { f(x) } }
             Op::Copy { to, from, .. } => { f(to); f(from) }
             Op::Bounds { index, len, .. } => { f(index); f(len) }
             Op::PrintBytes { addr, len } | Op::PanicBytes { addr, len, .. } => { f(addr); f(len) }
             Op::Format { a, buf, .. } | Op::FormatFixed { a, buf, .. } => { f(a); f(buf) }
             Op::Select { cond, a, b } => { f(cond); f(a); f(b) }
-            Op::Call { args, .. } | Op::CallC { args, .. } => pool[args.start as usize..(args.start + args.len) as usize].iter().for_each(|v| f(*v)),
+            Op::Call { args, .. } | Op::CallAt { args } | Op::CallC { args, .. } => pool[args.start as usize..(args.start + args.len) as usize].iter().for_each(|v| f(*v)),
         }
     }
     /// Can panic, print, write memory or call: must neither be removed, duplicated
@@ -162,11 +223,12 @@ impl Op {
     /// reads depends on the writes before it.
     pub fn has_effect(&self, ty: Ty) -> bool {
         match self {
-            Op::Bin { op: BinOp::Div | BinOp::Rem, .. } => ty != Ty::F64,
+            Op::Bin { op: BinOp::Div | BinOp::Rem, .. } => !ty.is_float(),
             Op::Bin { trap, .. } | Op::Neg { trap, .. } => *trap,
             Op::CallC { f, .. } => !f.is_pure(),
+            Op::Vector { store, .. } => *store,
             Op::Packet { kind, .. } => kind.stores(),
-            Op::Call { .. } | Op::Store { .. } | Op::Copy { .. } | Op::Bounds { .. }
+            Op::Call { .. } | Op::CallAt { .. } | Op::Store { .. } | Op::Copy { .. } | Op::Bounds { .. }
             | Op::PrintStr(_) | Op::PrintVal(_) | Op::PrintFixed { .. } | Op::PrintBytes { .. }
             | Op::Format { .. } | Op::FormatFixed { .. } | Op::PanicBytes { .. } => true,
             _ => false,
@@ -175,8 +237,9 @@ impl Op {
     /// Can write memory that a Load may read.
     pub fn writes(&self) -> bool {
         match self {
+            Op::Vector { store, .. } => *store,
             Op::Packet { kind, .. } => kind.stores(),
-            Op::Call { .. } | Op::Store { .. } | Op::Copy { .. } | Op::Format { .. } | Op::FormatFixed { .. } => true,
+            Op::Call { .. } | Op::CallAt { .. } | Op::Store { .. } | Op::Copy { .. } | Op::Format { .. } | Op::FormatFixed { .. } => true,
             Op::CallC { f, .. } => !f.is_pure() && !matches!(f, CFn::Memcmp | CFn::Write | CFn::Strtod),
             _ => false,
         }

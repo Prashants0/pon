@@ -1,0 +1,99 @@
+// Iterators and what gives them, ranges as values, and `Option` and `Result` with closures.
+ok | fn main() { let v = vec![3, 1, 2]; println!("{}", v.iter().map(|x| x * 2).sum::<i32>()); }
+ok | fn main() { let v = vec![3, 1, 2]; println!("{:?} {:?}", v.iter().max(), v.iter().min()); }
+ok | fn main() { let v = vec![3, 1, 2]; for (i, x) in v.iter().enumerate().skip(1) { println!("{i} {x}"); } }
+ok | fn main() { let v = vec![3, 1, 2]; let w: Vec<(usize, &i32)> = v.iter().enumerate().collect(); println!("{w:?}"); }
+ok | fn main() { let v = vec!["a".to_string(), "b".to_string()]; let w: Vec<String> = v.into_iter().map(|s| s + "!").collect(); println!("{w:?}"); }
+ok | fn main() { let v = vec!["a".to_string(), "b".to_string(), "c".to_string()]; let mut i = v.into_iter(); println!("{:?}", i.next()); println!("{:?}", i.next_back()); drop(i); }
+ok | fn main() { let mut v = vec![3, 1, 2]; for x in v.iter_mut().rev() { *x += 1; } v.iter_mut().for_each(|x| *x *= 2); println!("{v:?}"); }
+ok | fn main() { let v = vec![1, 2, 3, 4, 5]; println!("{:?}", v.iter().zip(v.iter().skip(1)).map(|(a, b)| a * b).collect::<Vec<i32>>()); }
+ok | fn main() { let v = vec![1, 2, 3, 4, 5]; println!("{:?}", v.windows(2).map(|w| w[0] + w[1]).collect::<Vec<_>>()); }
+ok | fn main() { let v = vec![1, 2, 3, 4, 5]; println!("{:?}", v.chunks(2).map(|w| w.len()).collect::<Vec<_>>()); for c in v.chunks(3) { println!("{c:?}"); } }
+ok | fn main() { let v = vec![1, 2, 3, 4, 5]; println!("{} {}", v.iter().any(|x| *x > 4), v.iter().all(|&x| x > 1)); }
+ok | fn main() { let v = vec![1, 2, 3, 4, 5]; println!("{:?} {:?}", v.iter().position(|&x| x == 3), v.iter().find(|x| **x > 9)); }
+ok | fn main() { let v = vec![1, 2, 3, 4, 5]; let (a, b): (Vec<i32>, Vec<i32>) = v.iter().partition(|x| *x % 2 == 0); println!("{a:?} {b:?}"); }
+ok | fn main() { let v = vec![1, 2, 3, 4, 5]; println!("{}", v.iter().rev().take(2).copied().map(|x| x as f64).sum::<f64>()); }
+ok | fn main() { let v = vec![(1, 'a'), (2, 'b')]; let (a, b): (Vec<i32>, Vec<char>) = v.into_iter().unzip(); println!("{a:?} {b:?}"); }
+ok | fn main() { let v: Vec<Vec<i32>> = vec![vec![1, 2], vec![], vec![3]]; println!("{:?}", v.iter().flatten().collect::<Vec<_>>()); println!("{:?}", v.into_iter().flat_map(|x| x).collect::<Vec<_>>()); }
+ok | fn main() { let v = vec![1, 2, 3, 4, 5]; let mut p = v.iter().peekable(); while let Some(x) = p.next() { if let Some(y) = p.peek() { print!("{x}<{y} "); } else { println!("{x}"); } } }
+ok | fn main() { let r: Result<Vec<i32>, String> = vec![Ok(1), Err("bad".to_string()), Ok(3)].into_iter().collect(); println!("{r:?}"); }
+ok | fn main() { let r: Option<Vec<i32>> = vec![Some(1), Some(3)].into_iter().collect(); println!("{r:?}"); }
+ok | fn main() { let v = vec![1.5, 0.5, 2.5]; println!("{}", v.iter().cloned().fold(f64::MIN, f64::max)); println!("{:?}", v.iter().max_by(|a, b| a.partial_cmp(b).unwrap())); }
+ok | fn main() { let v = vec!["bb", "a", "ccc"]; println!("{:?} {:?}", v.iter().max_by_key(|s| s.len()), v.iter().min_by_key(|s| s.len())); }
+ok | fn main() { let v = vec![1, 2, 3, 4, 5]; println!("{:?}", v.iter().step_by(2).collect::<Vec<_>>()); println!("{:?}", v.iter().skip_while(|x| **x < 3).take_while(|x| **x < 5).collect::<Vec<_>>()); }
+ok | fn main() { let v = vec![1, 2, 3, 4, 5]; println!("{:?}", v.iter().scan(0, |s, x| { *s += x; Some(*s) }).collect::<Vec<_>>()); }
+ok | fn main() { let v = vec![1, 2, 3]; let w = vec![4, 5]; println!("{:?}", v.iter().chain(w.iter()).collect::<Vec<_>>()); println!("{:?}", v.iter().chain(&w).rev().collect::<Vec<_>>()); }
+ok | fn main() { let v = vec![1, 2, 3]; println!("{:?}", v.iter().cycle().take(7).collect::<Vec<_>>()); }
+ok | fn main() { let v = vec![1, 2, 3]; println!("{:?} {:?}", v.iter().last(), v.iter().nth(1)); println!("{}", v.iter().count()); }
+ok | fn main() { let v = vec![1, 2, 3]; let mut w = vec![0]; w.extend(v.iter()); w.extend(v); w.extend([7, 8].iter().copied()); println!("{w:?}"); }
+ok | fn main() { let v: Vec<u64> = std::iter::successors(Some(1u64), |x| if *x < 100 { Some(x * 3) } else { None }).collect(); println!("{v:?}"); }
+ok | fn main() { let mut n = 0; let v: Vec<i32> = std::iter::from_fn(|| { n += 1; if n < 4 { Some(n) } else { None } }).collect(); println!("{v:?}"); }
+ok | fn main() { let v: Vec<i32> = std::iter::repeat(5).take(3).collect(); println!("{v:?}"); let v: Vec<i32> = std::iter::once(5).chain(std::iter::empty()).collect(); println!("{v:?}"); }
+ok | fn main() { let mut v = vec![5, 3, 8, 1]; v.retain(|x| x % 2 == 1); println!("{v:?}"); let mut v = vec![1, 1, 2, 2, 2, 3, 1]; v.dedup(); println!("{v:?}"); }
+ok | fn main() { let mut v = vec!["a".to_string(), "bb".to_string(), "cc".to_string()]; v.retain(|x| x.len() > 1); println!("{v:?}"); v.dedup_by_key(|s| s.len()); println!("{v:?}"); let w = v.split_off(0); println!("{v:?} {w:?}"); }
+ok | fn main() { let v = vec![1, 3, 5, 7]; println!("{:?} {:?}", v.binary_search_by(|x| x.cmp(&5)), v.binary_search_by_key(&4, |x| *x)); println!("{}", v.partition_point(|x| *x < 4)); }
+ok | fn main() { let v = vec![1, 3, 5, 7]; let (a, b) = v.split_at(1); println!("{a:?} {b:?}"); if let Some((h, t)) = v.split_first() { println!("{h} {t:?}"); } println!("{:?}", v.split_last()); }
+ok | fn main() { let mut v = vec![1, 3, 5, 7]; { let (a, b) = v.split_at_mut(2); a[0] = b[1]; b[0] = 9; } println!("{v:?}"); v.rotate_left(1); println!("{v:?}"); v.rotate_right(2); println!("{v:?}"); }
+ok | fn main() { let o = Some(3); println!("{:?} {:?} {:?}", o.map(|x| x + 1), o.and_then(|x| if x > 5 { Some(x) } else { None }), o.filter(|x| *x == 3)); println!("{}", o.map_or(0, |x| x * 2)); }
+ok | fn main() { let o: Option<i32> = None; println!("{} {:?} {:?}", o.unwrap_or_else(|| 7), o.ok_or_else(|| "no".to_string()), o.or_else(|| Some(1))); }
+unknown-method | fn main() { let r: Result<i32, String> = Err("x".into_boxed());  }
+ok | fn main() { let r: Result<i32, String> = "12".parse::<i32>().map_err(|e| e.to_string()); println!("{r:?} {:?}", r.clone().map(|x| x + 1)); println!("{:?}", r.and_then(|x| if x > 20 { Ok(x) } else { Err(format!("small {x}")) })); }
+ok | fn main() { let r: Result<i32, String> = Err("abc".to_string()); println!("{}", r.unwrap_or_else(|e| e.len() as i32)); }
+ok | fn main() { let v = vec!["1", "2", "x"]; let r: Result<Vec<i32>, _> = v.iter().map(|s| s.parse::<i32>()).collect(); println!("{}", r.is_err()); let n: Vec<i32> = v.iter().filter_map(|s| s.parse().ok()).collect(); println!("{n:?}"); }
+ok | fn main() { let v = vec![1, 2, 3]; let t: i32 = v.iter().map(|x| x * x).filter(|x| x % 2 == 1).sum(); println!("{t}"); let p: i32 = v.iter().product(); println!("{p}"); }
+ok | fn main() { let v: Vec<i32> = vec![]; println!("{:?} {} {}", v.iter().max(), v.iter().sum::<i32>(), v.iter().map(|x| *x as f64).sum::<f64>()); }
+ok | fn main() { let v = vec![1, 2, 3]; println!("{}", v.iter().try_fold(0i32, |a, x| a.checked_add(*x)).unwrap()); println!("{:?}", v.iter().map(|x| if *x < 3 { Ok(*x) } else { Err("big") }).sum::<Result<i32, &str>>()); }
+ok | fn main() { let v = vec![1, 2, 3]; println!("{} {}", v.iter().eq([1, 2, 3].iter()), v.iter().rev().eq(v.iter())); println!("{:?}", v.iter().cmp([1, 3].iter())); println!("{}", v.iter().is_sorted()); }
+ok | fn main() { let v = vec![1, 2, 3]; println!("{:?}", v.iter().reduce(|a, b| if a > b { a } else { b })); println!("{:?}", v.iter().copied().reduce(|a, b| a * 10 + b)); }
+ok | fn main() { let mut o = Some(3); if let Some(x) = o.as_mut() { *x += 1; } println!("{:?}", o.get_or_insert_with(|| 5)); let mut n = None; *n.get_or_insert_with(|| 5) += 1; println!("{n:?}"); println!("{:?} {:?}", n.zip(Some('a')), n.xor(None)); }
+ok | fn main() { let v = vec![Some(1), None, Some(3)]; println!("{:?}", v.iter().flatten().sum::<i32>()); println!("{}", v.iter().filter(|x| x.is_some()).count()); println!("{:?}", v.into_iter().flatten().collect::<Vec<i32>>()); }
+ok | fn main() { let mut i = vec![1, 2, 3, 4].into_iter(); let a: Vec<i32> = i.by_ref().take(2).collect(); let b: Vec<i32> = i.collect(); println!("{a:?} {b:?}"); }
+ok | fn main() { let v = [1, 2, 3]; let s: i32 = v.iter().sum(); println!("{s}"); println!("{:?}", v.map(|x| x + 1)); }
+ok | fn main() { let v = [1, 2, 3]; println!("{:?}", v.into_iter().map(|x| x + 1).collect::<Vec<_>>()); }
+ok | fn main() { let v: Vec<i32> = (0..5).map(|x| x * x).collect(); println!("{v:?}"); println!("{}", (1..=5).sum::<i32>()); println!("{:?}", (0..10).rev().step_by(3).collect::<Vec<_>>()); }
+ok | fn main() { let v: Vec<i32> = (1..).take(3).collect(); println!("{v:?}"); println!("{}", (1..=3).any(|x| x == 2)); println!("{:?}", ('a'..='d').collect::<Vec<char>>()); }
+ok | fn main() { let v = vec![2, 1]; println!("{}", unreachable_if(v.len() > 5)); } fn unreachable_if(b: bool) -> i32 { if b { unreachable!() } else { unreachable!("why {b}") } }
+ok | fn main() { let v: Vec<u8> = (250u8..=255).collect(); println!("{v:?}"); let v: Vec<i8> = (-128i8..=127).step_by(50).collect(); println!("{v:?}"); println!("{:?}", (0..0).max()); println!("{:?}", (5..3).next()); }
+ok | fn main() { let mut r = 0..10; println!("{:?}", r.next()); println!("{:?}", r.next_back()); println!("{} {}", r.start, r.end); println!("{}", r.len()); println!("{:?}", r.nth(3)); println!("{:?}", r.nth(30)); println!("{:?}", r.next()); }
+ok | fn main() { let mut r = 1..=4; println!("{:?} {:?} {:?} {:?} {:?}", r.next(), r.next_back(), r.next(), r.next_back(), r.next()); println!("{}", r.is_empty()); println!("{} {}", (1..=4).contains(&4), (1..4).contains(&4)); }
+ok | fn main() { let x = 5.5; println!("{}", (0.0..10.0).contains(&x)); println!("{}", (..3).contains(&2)); println!("{}", (4..).contains(&2)); }
+ok | fn main() { println!("{:?}", (0..100).step_by(30).collect::<Vec<_>>()); println!("{:?}", (0..100).rev().step_by(30).collect::<Vec<_>>()); println!("{:?}", (0..=100).rev().step_by(50).collect::<Vec<u64>>()); }
+ok | fn main() { let n: usize = 10; println!("{}", (0..n).map(|i| i * i).sum::<usize>()); let f = |r: std::ops::Range<usize>| r.end - r.start; println!("{}", f(3..9)); }
+ok | fn main() { println!("{:?}", ('a'..'e').rev().collect::<String>()); }
+ok | fn main() { println!("{:?}", ('\u{D7FE}'..='\u{E001}').map(|c| c as u32).collect::<Vec<_>>()); println!("{}", ('\u{D7FE}'..='\u{E001}').count()); println!("{:?}", ('\u{D7FE}'..='\u{E001}').nth(2).map(|c| c as u32)); println!("{:?}", ('\0'..='z').rev().nth(3)); }
+ok | fn main() { println!("{:?}", (1..).zip(vec!['a', 'b']).collect::<Vec<_>>()); for (i, c) in (1..).zip("xyz".chars()) { println!("{i}{c}"); } }
+ok | fn main() { let mut n = 0u32; for x in (250u8..).take(6) { n += x as u32; } println!("{n}"); }
+ok | fn main() { let mut n = 0u32; for x in (250u8..).take(5) { n += x as u32; } println!("{n}"); }
+unknown-method | fn main() { println!("{}", (0u64..5).len()); }
+ok | fn main() { println!("{}", (0u32..5).len()); }
+unknown-method | fn main() { println!("{}", (0i32..=5).len()); }
+ok | fn main() { println!("{:?}", (0..5).map(|x| x as f64 / 2.0).collect::<Vec<f64>>()); let t: f64 = (1..=3).map(|x| x as f64).product(); println!("{t}"); }
+ok | fn main() { println!("{:?}", (0..3).flat_map(|x| (0..x).map(move |y| (x, y))).collect::<Vec<_>>()); }
+returns-local-reference | fn main() { println!("{:?}", (0..3).flat_map(|x| (0..x).map(|y| (x, y))).collect::<Vec<_>>()); }
+ok | fn main() { let r = 0..3; for i in r.clone() { print!("{i}"); } for i in r { print!("{i}"); } println!(); }
+use-after-move | fn main() { let r = 0..3; for i in r { print!("{i}"); } for i in r { print!("{i}"); } println!(); }
+ok | fn main() { let r = (0..3, 4); println!("{}", r.0.sum::<i32>() + r.1); println!("{}", (0..3) == (0..3)); }
+ok | fn main() { println!("{:?}", (0..20).filter(|n| n % 3 == 0).rev().skip(1).map(|n| n * n).collect::<Vec<i32>>()); println!("{:?}", (0..5).min_by_key(|x| (x - 3i32).abs())); }
+ok | fn f(n: u32) -> bool { n > 1 && (2..).take_while(|d| d * d <= n).all(|d| n % d != 0) } fn main() { println!("{:?}", (0..40).filter(|&n| f(n)).collect::<Vec<_>>()); }
+ok | fn two<T, F: FnMut(&mut T, &mut T) -> bool>(v: &mut Vec<T>, mut f: F) { let (a, b) = v.split_at_mut(1); f(&mut a[0], &mut b[0]); } fn key<T, K: PartialEq, F: FnMut(&mut T) -> K>(v: &mut Vec<T>, mut key: F) { two(v, |a, b| key(a) == key(b)); } fn main() { let mut v = vec![1, 2]; key(&mut v, |x| { *x += 1; *x }); println!("{v:?}"); }
+ok | fn two<T, F: FnMut(&mut T) -> bool>(v: &mut T, mut f: F) { f(v); } fn key<T, K: PartialEq, F: FnMut(&mut T) -> K>(v: &mut T, mut key: F) { two(v, |a| key(a) == key(a)); } fn main() { let mut v = 1; key(&mut v, |x| { *x += 1; *x }); println!("{v:?}"); }
+ok | fn two<T, F: FnMut(&mut T) -> bool>(v: &mut T, mut f: F) { f(v); } fn key<T, F: FnMut(&mut T) -> bool>(v: &mut T, mut key: F) { two(v, |a| key(a)); } fn main() { let mut v = 1; key(&mut v, |x| { *x += 1; *x == 1 }); println!("{v:?}"); }
+ok | struct V { v: Vec<i32> } impl V { fn put(&mut self, n: usize) { self.v.push(n as i32) } fn len(&self) -> usize { self.v.len() } fn both(&mut self) { self.put(self.len()) } } fn main() { let mut v = V { v: vec![] }; v.put(v.len()); v.both(); println!("{:?}", v.v); }
+ok | struct V<T> { v: Vec<T> } impl<T> V<T> { fn put(&mut self, x: T, n: usize) { if n < 5 { self.v.push(x) } } fn len(&self) -> usize { self.v.len() } fn both(&mut self, x: T) { self.put(x, self.len()) } } fn main() { let mut v = V { v: vec![] }; v.put(1, v.len()); v.both(2); println!("{:?}", v.v); }
+borrow-conflict | struct V<T> { v: Vec<T> } impl<T> V<T> { fn put(&mut self, x: &T) { } } fn main() { let mut v = V { v: vec![1] }; v.put(&v.v[0]); println!("{:?}", v.v); }
+borrow-conflict | fn main() { let mut v = vec![1, 2, 3]; v.rotate_left(v.len() - 1); println!("{v:?}"); }
+ok | fn main() { let mut a = [1, 2, 3]; let v = &mut a[..]; v.rotate_left(v.len() - 1); println!("{v:?}"); }
+borrow-conflict | fn main() { let mut a = [1, 2, 3]; a.rotate_left(a.len() - 1); println!("{a:?}"); }
+ok | struct A { n: i32 } impl std::ops::AddAssign<i32> for A { fn add_assign(&mut self, o: i32) { self.n += o } } fn main() { let mut a = A { n: 2 }; a += a.n; println!("{}", a.n); }
+ok | trait P { fn put(&mut self, n: i32); fn get(&self) -> i32; } impl P for i32 { fn put(&mut self, n: i32) { *self += n } fn get(&self) -> i32 { *self } } fn f<T: P>(t: &mut T) { t.put(t.get()); } fn main() { let mut x = 4; x.put(x.get()); f(&mut x); println!("{x}"); }
+unknown-method | fn main() { println!("{}", 1.add(2)); }
+ok | use std::ops::Add; fn main() { println!("{}", 1.add(2)); }
+ok | use std::ops::*; fn main() { println!("{}", 1.add(2)); }
+ok | fn main() { use std::ops::Mul; println!("{}", 3.mul(2)); }
+ok | fn two<T, F: FnMut(&T) -> bool>(v: &T, mut f: F) { f(v); } fn key<T, F: FnMut(&T) -> bool>(v: &T, mut key: F) { two(v, |a| key(a)); } fn main() { key(&1, |x| { *x == 1 }); }
+ok | fn two<T, F: FnMut(&mut T) -> bool>(v: &mut T, mut f: F) { f(v); } fn key<T, F: FnMut(&mut T) -> bool>(v: &mut T, mut key: F) { two(v, |a: &mut T| key(a)); } fn main() { let mut v = 1; key(&mut v, |x| { *x += 1; *x == 1 }); println!("{v:?}"); }
+ok | fn two<T, F: FnMut(&mut T) -> bool>(v: &mut T, mut f: F) { f(v); } fn k<T>(v: &mut T) -> bool { true } fn key<T, F: FnMut(&mut T) -> bool>(v: &mut T, key: F) { two(v, |a| k(a)); } fn main() { let mut v = 1; key(&mut v, |x| { *x += 1; *x == 1 }); println!("{v:?}"); }
+ok | fn two<T, F: FnMut(&mut T) -> bool>(v: &mut T, mut f: F) { f(v); } fn key<T, F: FnMut(&mut T) -> bool>(v: &mut T, key: F) { two(v, key); } fn main() { let mut v = 1; key(&mut v, |x| { *x += 1; *x == 1 }); println!("{v:?}"); }
+ok | fn two<F: FnMut(&mut i32) -> bool>(v: &mut i32, mut f: F) { f(v); } fn key<F: FnMut(&mut i32) -> bool>(v: &mut i32, mut key: F) { two(v, |a| key(a)); } fn main() { let mut v = 1; key(&mut v, |x| { *x += 1; *x == 1 }); println!("{v:?}"); }
+ok | fn two<T, F: FnMut(T) -> bool>(v: T, mut f: F) { f(v); } fn key<T, F: FnMut(T) -> bool>(v: T, mut key: F) { two(v, |a| key(a)); } fn main() { let mut v = 1; key(&mut v, |x| { *x += 1; *x == 1 }); println!("{v:?}"); }
+ok | fn main() { let a = [1, 1, 2, 2, 3]; let mut groups = a.chunk_by(|a,b| a == b); println!("{:?} {:?} {:?}", groups.next_back(), groups.next(), groups.next()); assert_eq!(a[..0].chunk_by(|_,_| true).next(), None); }

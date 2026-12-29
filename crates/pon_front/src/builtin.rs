@@ -101,7 +101,7 @@ macro_rules! methods {
         enum Number { $($id),* }
         $(#[allow(dead_code)] pub const $id: u8 = Number::$id as u8;)*
         /// `Node::op` of a Method is an index into this.
-        pub static METHODS: &[Method] = &[$(Method {
+        pub const METHODS: &[Method] = &[$(Method {
             name: $name, on: $on, takes: Takes::$takes, args: &[$(Arg::$arg),*], gives: Gives::$gives, needs: Needs::$needs,
         }),*];
     };
@@ -205,7 +205,7 @@ methods! {
     // Functions of `char`.
     FROM_DIGIT "from_digit" 0, Value [U32] SomeChar Nothing
     FROM_U32 "from_u32" 0, Value [] SomeChar Nothing
-    LEN_UTF8 "len_utf8" CHAR, Look [] Usize Nothing
+    LEN_UTF8 "len_utf8" CHAR, Value [] Usize Nothing
     // In the order of the functions in the library, from its `is_ascii` on.
     IS_ASCII "is_ascii" CHAR | BYTE, Look [] Bool Nothing
     IS_ASCII_DIGIT "is_ascii_digit" CHAR | BYTE, Look [] Bool Nothing
@@ -218,10 +218,10 @@ methods! {
     IS_ASCII_PUNCTUATION "is_ascii_punctuation" CHAR | BYTE, Look [] Bool Nothing
     IS_ASCII_GRAPHIC "is_ascii_graphic" CHAR | BYTE, Look [] Bool Nothing
     IS_ASCII_CONTROL "is_ascii_control" CHAR | BYTE, Look [] Bool Nothing
-    IS_WHITESPACE "is_whitespace" CHAR, Look [] Bool Nothing
-    IS_ALPHABETIC "is_alphabetic" CHAR, Look [] Bool Nothing
-    IS_NUMERIC "is_numeric" CHAR, Look [] Bool Nothing
-    IS_ALPHANUMERIC "is_alphanumeric" CHAR, Look [] Bool Nothing
+    IS_WHITESPACE "is_whitespace" CHAR, Value [] Bool Nothing
+    IS_ALPHABETIC "is_alphabetic" CHAR, Value [] Bool Nothing
+    IS_NUMERIC "is_numeric" CHAR, Value [] Bool Nothing
+    IS_ALPHANUMERIC "is_alphanumeric" CHAR, Value [] Bool Nothing
 
     CHECKED_ADD "checked_add" INT, Value [Same] SomeSame Nothing
     CHECKED_SUB "checked_sub" INT, Value [Same] SomeSame Nothing
@@ -279,30 +279,34 @@ pub const BY_MUT: u8 = 255;
 
 /// The number of a method that a value in these groups has.
 pub fn find(name: &[u8], groups: u16) -> Option<u8> {
-    METHODS.iter().position(|m| m.on & groups != 0 && m.name.as_bytes() == name).map(|i| i as u8)
+    let mut i = CHAINS.0[slot(name)];
+    while i != END {
+        let m = &METHODS[i as usize];
+        if m.on & groups != 0 && m.name.as_bytes() == name { return Some(i) }
+        i = CHAINS.1[i as usize];
+    }
+    None
+}
+/// Methods with equal `slot` follow each other: the first one, and the next one of each.
+static CHAINS: ([u8; 256], [u8; METHODS.len()]) = {
+    let mut all = ([END; 256], [END; METHODS.len()]);
+    let mut i = METHODS.len();
+    while i > 0 {
+        i -= 1;
+        let at = slot(METHODS[i].name.as_bytes());
+        all.1[i] = all.0[at];
+        all.0[at] = i as u8;
+    }
+    all
+};
+const END: u8 = 255;
+const fn slot(name: &[u8]) -> usize {
+    let n = name.len();
+    if n == 0 { return 0 }
+    (name[0] as usize ^ name[n - 1] as usize * 8 ^ name[n / 2] as usize * 2 ^ n * 32) & 255
 }
 
 /// Methods that only the head of a `for` can have.
 pub const LOOPED: [&str; 12] = [
     "iter", "iter_mut", "into_iter", "chars", "char_indices", "bytes", "split", "split_whitespace", "lines", "enumerate", "rev", "step_by",
 ];
-
-/// Methods that Rust has and Pon has not, and what to do about it.
-pub fn missing(name: &str, groups: u16) -> Option<&'static str> {
-    if groups & HOLDER != 0 {
-        return Some(match name {
-            "map" | "map_err" | "and_then" | "or_else" | "unwrap_or_else" | "map_or" | "map_or_else" | "ok_or_else" | "filter" | "is_some_and" | "is_ok_and"
-            | "is_none_or" | "inspect" | "get_or_insert_with" | "take_if" => "takes a closure, which is not supported yet; use `match` or `if let`",
-            "iter" | "iter_mut" | "into_iter" | "flatten" | "transpose" | "zip" | "unzip" | "get_or_insert" | "as_deref_mut" | "and" | "or" | "is_none" => "is not supported here; use `match`",
-            _ => return None,
-        });
-    }
-    Some(match name {
-        "map" | "filter" | "fold" | "sum" | "product" | "collect" | "zip" | "any" | "all" | "count" | "min" | "max" | "for_each" | "take" | "skip" | "next" | "position"
-        | "min_by" | "max_by" | "windows" | "chunks" | "sort_by" | "sort_by_key" | "retain" | "extend" | "drain" | "dedup" | "split_first" | "split_last" | "split_at"
-        | "binary_search_by" | "binary_search_by_key" => "is not supported; write a loop",
-        "capacity" | "reserve" | "shrink_to_fit" | "as_ptr" | "leak" => "is not supported, because it is about how memory is managed; leave it out",
-        "to_uppercase" | "to_lowercase" => "is not supported; use the `to_ascii_` form",
-        _ => return None,
-    })
-}

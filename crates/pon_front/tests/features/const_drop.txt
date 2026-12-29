@@ -1,0 +1,187 @@
+// What a constant or static may hold and do: `&mut`, `Cell`, what has a `drop`, calls. And what a function may lend for ever.
+mutable-constant | const X: &&str = &mut "k"; fn main() { println!("{:?}", X); }
+mutable-constant | static X: &&str = &mut "k"; fn main() { println!("{:?}", X); }
+mutable-constant | const X: (&&str, i32) = (&mut "k", 1); fn main() { println!("{:?}", X); }
+mutable-constant | const X: Option<&&str> = Some(&mut "k"); fn main() { println!("{:?}", X); }
+type-mismatch | const X: &&&str = &&mut "k"; fn main() { println!("{:?}", X); }
+mutable-constant | const X: &&i32 = &mut &5; fn main() { println!("{:?}", X); }
+ok | const X: &&i32 = &&5; fn main() { println!("{:?}", X); }
+mutable-constant | const X: &&&i32 = &mut &&5; fn main() { println!("{:?}", X); }
+mutable-constant | const X: &&str = { &mut "k" }; fn main() { println!("{:?}", X); }
+type-mismatch | const X: &&str = &(&mut "k"); fn main() { println!("{:?}", X); }
+ok | const X: &str = &*&*"k"; fn main() { println!("{:?}", X); }
+unsupported | const X: &str = &mut *"k"; fn main() { println!("{:?}", X); }
+unsupported | const X: &str = &mut "k"[..]; fn main() { println!("{:?}", X); }
+ok | const X: &str = *&mut "k"; fn main() { println!("{:?}", X); }
+ok | const X: &str = *&"k"; fn main() { println!("{:?}", X); }
+ok | const X: usize = (&mut "k").len(); fn main() { println!("{:?}", X); }
+mutable-constant | const X: &&str = if 1 > 0 { &mut "k" } else { &"b" }; fn main() { println!("{:?}", X); }
+mutable-constant | const X: &&str = &mut ("k"); fn main() { println!("{:?}", X); }
+mutable-constant | const X: &bool = &mut true; fn main() { println!("{:?}", X); }
+mutable-constant | const X: &char = &mut 'a'; fn main() { println!("{:?}", X); }
+mutable-constant | const X: &f64 = &mut 1.0; fn main() { println!("{:?}", X); }
+mutable-constant | const X: &() = &mut (); fn main() { println!("{:?}", X); }
+mutable-constant | const X: &[&str] = &mut ["a"]; fn main() { println!("{:?}", X); }
+mutable-constant | const X: &Option<i32> = &mut None; fn main() { println!("{:?}", X); }
+mutable-constant | const K: &str = "k"; const X: &&str = &mut K; fn main() { println!("{:?}", X); }
+ok | const K: &str = "k"; const X: &&str = &K; fn main() { println!("{:?}", X); }
+unsupported | const K: &str = "k"; const X: &str = &mut *K; fn main() { println!("{:?}", X); }
+ok | static K: i32 = 1; const X: &i32 = &K; fn main() { println!("{:?}", X); }
+ok | static K: i32 = 1; static X: &i32 = &K; fn main() { println!("{:?}", X); }
+mutable-constant | static K: i32 = 1; static X: &i32 = &mut K; fn main() { println!("{:?}", X); }
+ok | static K: i32 = 1; static X: i32 = K; fn main() { println!("{:?}", X); }
+ok | static K: i32 = 1; const X: i32 = K; fn main() { println!("{:?}", X); }
+mutable-constant | const X: &(i32,) = &mut (1,); fn main() { println!("{:?}", X); }
+unsupported | struct D(i32); impl Drop for D { fn drop(&mut self) { println!("d"); } } const X: i32 = D(1).0; fn main() { println!("{:?}", X); }
+ok | #[derive(Clone, Copy)] struct D(i32); const X: i32 = D(1).0; fn main() { println!("{:?}", X); }
+unsupported | struct D(i32); impl Drop for D { fn drop(&mut self) { println!("d"); } } const X: i32 = [D(1)][0].0; fn main() { println!("{:?}", X); }
+ok | #[derive(Clone, Copy)] struct D(i32); const X: i32 = [D(1)][0].0; fn main() { println!("{:?}", X); }
+unsupported | struct D(i32); impl Drop for D { fn drop(&mut self) { println!("d"); } } const X: i32 = (D(1), 2).1; fn main() { println!("{:?}", X); }
+ok | #[derive(Clone, Copy)] struct D(i32); const X: i32 = (D(1), 2).1; fn main() { println!("{:?}", X); }
+unsupported | struct D(i32); impl Drop for D { fn drop(&mut self) { println!("d"); } } const X: usize = [D(1)].len(); fn main() { println!("{:?}", X); }
+ok | #[derive(Clone, Copy)] struct D(i32); const X: usize = [D(1)].len(); fn main() { println!("{:?}", X); }
+unsupported | struct D(i32); impl Drop for D { fn drop(&mut self) { println!("d"); } } const X: i32 = (&D(1)).0; fn main() { println!("{:?}", X); }
+ok | #[derive(Clone, Copy)] struct D(i32); const X: i32 = (&D(1)).0; fn main() { println!("{:?}", X); }
+rust unsupported | struct D(i32); impl Drop for D { fn drop(&mut self) { println!("d"); } } const X: &i32 = &D(1).0; fn main() { println!("{:?}", X); }
+ok | #[derive(Clone, Copy)] struct D(i32); const X: &i32 = &D(1).0; fn main() { println!("{:?}", X); }
+unsupported | struct D(i32); impl Drop for D { fn drop(&mut self) { println!("d"); } } const Y: D = D(2); const X: i32 = Y.0; fn main() { println!("{:?}", X); }
+ok | #[derive(Clone, Copy)] struct D(i32); const Y: D = D(2); const X: i32 = Y.0; fn main() { println!("{:?}", X); }
+unsupported | struct D(i32); impl Drop for D { fn drop(&mut self) { println!("d"); } } const X: i32 = match D(1) { D(x) => x }; fn main() { println!("{:?}", X); }
+ok | #[derive(Clone, Copy)] struct D(i32); const X: i32 = match D(1) { D(x) => x }; fn main() { println!("{:?}", X); }
+unsupported | struct D(i32); impl Drop for D { fn drop(&mut self) { println!("d"); } } const X: i32 = if D(1).0 > 0 { 1 } else { 2 }; fn main() { println!("{:?}", X); }
+ok | #[derive(Clone, Copy)] struct D(i32); const X: i32 = if D(1).0 > 0 { 1 } else { 2 }; fn main() { println!("{:?}", X); }
+unsupported | struct D(i32); impl Drop for D { fn drop(&mut self) { println!("d"); } } const X: i32 = 1 + D(1).0; fn main() { println!("{:?}", X); }
+ok | #[derive(Clone, Copy)] struct D(i32); const X: i32 = 1 + D(1).0; fn main() { println!("{:?}", X); }
+unsupported | struct D(i32); impl Drop for D { fn drop(&mut self) { println!("d"); } } const X: bool = D(1).0 == 1; fn main() { println!("{:?}", X); }
+ok | #[derive(Clone, Copy)] struct D(i32); const X: bool = D(1).0 == 1; fn main() { println!("{:?}", X); }
+unsupported | struct D(i32); impl Drop for D { fn drop(&mut self) { println!("d"); } } const X: [i32; 2] = [D(1).0; 2]; fn main() { println!("{:?}", X); }
+ok | #[derive(Clone, Copy)] struct D(i32); const X: [i32; 2] = [D(1).0; 2]; fn main() { println!("{:?}", X); }
+unsupported | struct D(i32); impl Drop for D { fn drop(&mut self) { println!("d"); } } const X: Option<i32> = Some(D(1).0); fn main() { println!("{:?}", X); }
+ok | #[derive(Clone, Copy)] struct D(i32); const X: Option<i32> = Some(D(1).0); fn main() { println!("{:?}", X); }
+unsupported | struct D(i32); impl Drop for D { fn drop(&mut self) { println!("d"); } } const X: i32 = { let D(x) = &D(4); *x }; fn main() { println!("{:?}", X); }
+ok | #[derive(Clone, Copy)] struct D(i32); const X: i32 = { let D(x) = &D(4); *x }; fn main() { println!("{:?}", X); }
+unsupported | struct D(i32); impl Drop for D { fn drop(&mut self) { println!("d"); } } const fn f() -> i32 { D(1).0 } const X: i32 = f(); fn main() { println!("{:?}", X); }
+ok | #[derive(Clone, Copy)] struct D(i32); const fn f() -> i32 { D(1).0 } const X: i32 = f(); fn main() { println!("{:?}", X); }
+unsupported | struct D(i32); impl Drop for D { fn drop(&mut self) { println!("d"); } } const fn f(d: D) -> i32 { d.0 } const X: i32 = f(D(1)); fn main() { println!("{:?}", X); }
+ok | #[derive(Clone, Copy)] struct D(i32); const fn f(d: D) -> i32 { d.0 } const X: i32 = f(D(1)); fn main() { println!("{:?}", X); }
+unsupported | struct D(i32); impl Drop for D { fn drop(&mut self) { println!("d"); } } const fn f(d: &D) -> i32 { d.0 } const X: i32 = f(&D(1)); fn main() { println!("{:?}", X); }
+ok | #[derive(Clone, Copy)] struct D(i32); const fn f(d: &D) -> i32 { d.0 } const X: i32 = f(&D(1)); fn main() { println!("{:?}", X); }
+ok | struct D(i32); impl Drop for D { fn drop(&mut self) { println!("d"); } } const fn f(d: D) -> D { d } const X: i32 = 1; fn main() { println!("{:?}", X); }
+ok | #[derive(Clone, Copy)] struct D(i32); const fn f(d: D) -> D { d } const X: i32 = 1; fn main() { println!("{:?}", X); }
+unsupported | struct D(i32); impl Drop for D { fn drop(&mut self) { println!("d"); } } const fn f() -> D { D(3) } const X: i32 = f().0; fn main() { println!("{:?}", X); }
+ok | #[derive(Clone, Copy)] struct D(i32); const fn f() -> D { D(3) } const X: i32 = f().0; fn main() { println!("{:?}", X); }
+rust unsupported | struct D(i32); impl Drop for D { fn drop(&mut self) { println!("d"); } } const X: usize = std::mem::size_of::<D>(); fn main() { println!("{:?}", X); }
+rust unsupported | #[derive(Clone, Copy)] struct D(i32); const X: usize = std::mem::size_of::<D>(); fn main() { println!("{:?}", X); }
+unsupported | struct D(i32); impl Drop for D { fn drop(&mut self) { println!("d"); } } const X: [u8; D(3).0 as usize] = [0; 3]; fn main() { println!("{:?}", X); }
+ok | #[derive(Clone, Copy)] struct D(i32); const X: [u8; D(3).0 as usize] = [0; 3]; fn main() { println!("{:?}", X); }
+unsupported | struct D(i32); impl Drop for D { fn drop(&mut self) { println!("d"); } } const X: i32 = D(-1).0.abs(); fn main() { println!("{:?}", X); }
+ok | #[derive(Clone, Copy)] struct D(i32); const X: i32 = D(-1).0.abs(); fn main() { println!("{:?}", X); }
+unsupported | struct D(i32); impl Drop for D { fn drop(&mut self) { println!("d"); } } const X: i32 = { D(1).0 }; fn main() { println!("{:?}", X); }
+ok | #[derive(Clone, Copy)] struct D(i32); const X: i32 = { D(1).0 }; fn main() { println!("{:?}", X); }
+unsupported | struct D(i32); impl Drop for D { fn drop(&mut self) { println!("d"); } } const X: (i32, i32) = (D(1).0, 2); fn main() { println!("{:?}", X); }
+ok | #[derive(Clone, Copy)] struct D(i32); const X: (i32, i32) = (D(1).0, 2); fn main() { println!("{:?}", X); }
+rust unsupported | struct D(i32); impl Drop for D { fn drop(&mut self) { println!("d"); } } static Y: D = D(2); const X: i32 = 4; fn main() { println!("{:?}", X); }
+ok | #[derive(Clone, Copy)] struct D(i32); static Y: D = D(2); const X: i32 = 4; fn main() { println!("{:?}", X); }
+rust unsupported | struct D(i32); impl Drop for D { fn drop(&mut self) { println!("d"); } } static Y: D = D(2); static X: i32 = Y.0; fn main() { println!("{:?}", X); }
+ok | #[derive(Clone, Copy)] struct D(i32); static Y: D = D(2); static X: i32 = Y.0; fn main() { println!("{:?}", X); }
+unsupported | struct D(i32); impl Drop for D { fn drop(&mut self) { println!("d"); } } const X: bool = Some(D(1)).is_some(); fn main() { println!("{:?}", X); }
+ok | #[derive(Clone, Copy)] struct D(i32); const X: bool = Some(D(1)).is_some(); fn main() { println!("{:?}", X); }
+unsupported | struct D(i32); impl Drop for D { fn drop(&mut self) { println!("d"); } } const X: bool = matches!(Some(D(1)), Some(_)); fn main() { println!("{:?}", X); }
+ok | #[derive(Clone, Copy)] struct D(i32); const X: bool = matches!(Some(D(1)), Some(_)); fn main() { println!("{:?}", X); }
+rust unsupported | #[derive(Debug)] struct D { a: i32, s: Option<String> } const X: i32 = D { a: 1, s: None }.a; fn main() { println!("{:?}", X); }
+unsupported | #[derive(Debug)] struct D { a: i32, s: Option<String> } const X: i32 = D { a: 1, s: Some(String::new()) }.a; fn main() { println!("{:?}", X); }
+rust unsupported | #[derive(Debug)] struct D { a: i32, s: Option<String> } const Y: D = D { a: 1, s: None }; const X: i32 = Y.a; fn main() { println!("{:?}", X); }
+rust unsupported | #[derive(Debug)] struct D { a: i32, s: Option<String> } const Y: D = D { a: 1, s: None }; const X: i32 = D { a: 3, ..Y }.a; fn main() { println!("{:?}", X); }
+rust unsupported | #[derive(Debug)] struct D { a: i32, s: Option<String> } const Y: D = D { a: 1, s: None }; const X: D = D { a: 3, ..Y }; fn main() { println!("{:?}", X); }
+rust unsupported | #[derive(Debug)] struct D { a: i32, s: Option<String> } const X: bool = D { a: 1, s: None }.s.is_none(); fn main() { println!("{:?}", X); }
+rust unsupported | #[derive(Debug)] struct D { a: i32, s: Option<String> } const X: i32 = (None::<String>, 3).1; fn main() { println!("{:?}", X); }
+rust unsupported | #[derive(Debug)] struct D { a: i32, s: Option<String> } const X: usize = [None::<String>, None].len(); fn main() { println!("{:?}", X); }
+rust unsupported | #[derive(Debug)] struct D { a: i32, s: Option<String> } const X: bool = None::<String>.is_none(); fn main() { println!("{:?}", X); }
+bad-cast | enum E { A = 3, B } impl Drop for E { fn drop(&mut self) {} } const X: i32 = E::A as i32; fn main() { println!("{X}"); }
+ok | enum E { A = 3, B } const X: i32 = E::A as i32; fn main() { println!("{X}"); }
+unsupported | struct D(i32); impl Drop for D { fn drop(&mut self) {} } fn main() { let a = [0; D(3).0 as usize]; println!("{a:?}"); }
+ok | struct D(usize); fn main() { let a = [0; D(3).0]; println!("{a:?}"); }
+unsupported | struct D(usize); impl Drop for D { fn drop(&mut self) {} } struct A([i32; D(3).0]); fn main() { println!("{:?}", A([1, 2, 3]).0); }
+unsupported | trait T { const K: i32; } struct D(i32); impl Drop for D { fn drop(&mut self) {} } impl T for D { const K: i32 = D(1).0; } fn main() { println!("{:?}", D::K); }
+ok | struct G<T>(T); impl<T> G<T> { const K: i32 = (G(1), 2).1; } struct D; impl Drop for D { fn drop(&mut self) {} } fn main() { println!("{:?}", G::<D>::K); }
+bad-cast | #[derive(PartialEq)] enum E { A = 3, B } impl Drop for E { fn drop(&mut self) {} } fn main() { let e = E::B; println!("{}", e as u8); }
+bad-cast | #[derive(PartialEq)] enum E { A = 3, B } impl Drop for E { fn drop(&mut self) {} } fn main() { println!("{}", E::B as u8); }
+ok | #[derive(Clone, Copy)] enum E { A = 3, B } fn main() { let e = E::B; println!("{} {}", e as u8, E::A as i64); }
+unsupported | struct D(i32); impl Drop for D { fn drop(&mut self) {} } fn main() { let a = [0; [D(3)].len()]; println!("{a:?}"); }
+unsupported | struct D(i32); impl Drop for D { fn drop(&mut self) {} } fn main() { let a = [0; { const K: D = D(3); K.0 as usize }]; println!("{a:?}"); }
+unsupported | struct D(i32); impl Drop for D { fn drop(&mut self) {} } const K: D = D(3); fn main() { let a = [0; K.0 as usize]; println!("{a:?}"); }
+rust unsupported | struct D(i32); impl Drop for D { fn drop(&mut self) {} } static K: D = D(3); static J: i32 = K.0; fn main() { println!("{}", J); }
+unsupported | struct D(i32); impl Drop for D { fn drop(&mut self) {} } const K: [D; 2] = [D(3), D(4)]; const J: i32 = K[1].0; const L: usize = K.len(); fn main() { println!("{J} {L}"); }
+ok | struct D(i32); impl Drop for D { fn drop(&mut self) {} } const K: &[D] = &[D(3), D(4)]; const J: i32 = K[1].0; const L: usize = K.len(); fn main() { println!("{J} {L}"); }
+rust unsupported | struct D(i32); impl Drop for D { fn drop(&mut self) {} } const K: D = D(3); fn main() { println!("{} {}", K.0, { let d = K; d.0 }); }
+mutable-constant | const X: &&str = &mut "k"; fn main() { println!("{:?}", X); }
+mutable-constant | const X: &mut i32 = &mut 5; fn main() { println!("{:?}", X); }
+mutable-constant | const X: &[i32] = &mut []; fn main() { println!("{:?}", X.len()); }
+mutable-constant | const X: &(i32, &i32) = &(1, &mut 2); fn main() { println!("{:?}", X); }
+ok | const X: &i32 = { let x = &mut 5; &7 }; fn main() { println!("{:?}", X); }
+type-mismatch | static X: &&i32 = &&mut 5; fn main() { println!("{:?}", X); }
+ok | static X: i32 = *&mut 5; fn main() { println!("{:?}", X); }
+missing-trait | use std::cell::*;  static X: Cell<i32> = Cell::new(1); fn main() { println!("{:?}", X.get()); }
+missing-trait | use std::cell::*;  static X: RefCell<i32> = RefCell::new(1); fn main() { println!("{:?}", X.borrow()); }
+missing-trait | use std::cell::*;  static X: Option<Cell<i32>> = None; fn main() { println!("{:?}", X.is_none()); }
+missing-trait | use std::cell::*;  static X: &Option<Cell<i32>> = &Some(Cell::new(1)); fn main() { println!("{:?}", X.is_none()); }
+ok | use std::cell::*;  static X: i32 = Cell::new(4).get(); fn main() { println!("{:?}", X); }
+not-constant | use std::cell::*;  static X: i32 = { let c = Cell::new(4); c.set(5); c.get() }; fn main() { println!("{:?}", X); }
+ok | struct D(i32); impl Drop for D { fn drop(&mut self) { println!("d"); } }  static X: &D = &D(1); fn main() { println!("{:?}", X.0); }
+unsupported | struct D(i32); impl Drop for D { fn drop(&mut self) { println!("d"); } }  static X: i32 = { let d = D(1); d.0 }; fn main() { println!("{:?}", X); }
+ok | struct D(i32); impl Drop for D { fn drop(&mut self) { println!("d"); } }  static X: &Option<D> = &None; fn main() { println!("{:?}", X.is_none()); }
+rust unsupported | struct D(i32); impl Drop for D { fn drop(&mut self) { println!("d"); } }  static X: i32 = { let _x: Option<D> = None; 2 }; fn main() { println!("{:?}", X); }
+ok | struct D(i32); impl Drop for D { fn drop(&mut self) { println!("d"); } }  static X: &[D] = &[D(1), D(2)]; fn main() { println!("{:?}", X.len()); }
+rust unsupported | static X: &Vec<i32> = &Vec::new(); fn main() { println!("{:?}", X.len()); }
+rust unsupported | static X: Vec<i32> = vec![]; fn main() { println!("{:?}", X.len()); }
+rust unsupported | static X: &String = &String::new(); fn main() { println!("{:?}", X.len()); }
+unsupported | static X: String = String::from("a"); fn main() { println!("{:?}", X.len()); }
+unsupported | static X: usize = String::new().len(); fn main() { println!("{:?}", X); }
+not-constant | static X: usize = vec![1].len(); fn main() { println!("{:?}", X); }
+rust unsupported | static X: Option<Box<i32>> = None; fn main() { println!("{:?}", X); }
+rust unsupported | static X: Option<String> = Some(String::new()); fn main() { println!("{:?}", X); }
+not-constant | fn f() -> i32 { 1 } const fn g() -> i32 { 2 } const fn r(a: &i32) -> &i32 { a } const fn m(a: &mut i32) -> i32 { *a += 1; *a }  static X: i32 = f(); fn main() { println!("{:?}", X); }
+ok | fn f() -> i32 { 1 } const fn g() -> i32 { 2 } const fn r(a: &i32) -> &i32 { a } const fn m(a: &mut i32) -> i32 { *a += 1; *a }  static X: &i32 = &g(); fn main() { println!("{:?}", X); }
+ok | fn f() -> i32 { 1 } const fn g() -> i32 { 2 } const fn r(a: &i32) -> &i32 { a } const fn m(a: &mut i32) -> i32 { *a += 1; *a }  static X: &i32 = r(&5); fn main() { println!("{:?}", X); }
+ok | fn f() -> i32 { 1 } const fn g() -> i32 { 2 } const fn r(a: &i32) -> &i32 { a } const fn m(a: &mut i32) -> i32 { *a += 1; *a }  static X: i32 = { let mut z = 3; m(&mut z) }; fn main() { println!("{:?}", X); }
+unsupported | fn f() -> i32 { 1 } const fn g() -> i32 { 2 } const fn r(a: &i32) -> &i32 { a } const fn m(a: &mut i32) -> i32 { *a += 1; *a }  static X: i32 = (f as fn() -> i32)(); fn main() { println!("{:?}", X); }
+ok | static X: f64 = (-2.0f64).abs(); fn main() { println!("{:?}", X); }
+ok | static X: f64 = 2.5f64.floor(); fn main() { println!("{:?}", X); }
+ok | static X: f64 = 2.0f64.mul_add(1.0, 2.0); fn main() { println!("{:?}", X); }
+not-constant | static X: i32 = 3.max(4); fn main() { println!("{:?}", X); }
+ok | static X: usize = "abc".len(); fn main() { println!("{:?}", X); }
+ok | static X: bool = "a".is_empty(); fn main() { println!("{:?}", X); }
+not-constant | static X: bool = (1, 2) == (1, 2); fn main() { println!("{:?}", X); }
+ok | static X: bool = Some(1).is_some(); fn main() { println!("{:?}", X); }
+not-constant | static X: i32 = Some(1).unwrap_or(2); fn main() { println!("{:?}", X); }
+ok | static X: i32 = [1, 2, 3][1]; fn main() { println!("{:?}", X); }
+ok | static X: i32 = { let mut s = 0; while s < 5 { s += 2; } s }; fn main() { println!("{:?}", X); }
+unsupported | static X: i32 = (|| 1)(); fn main() { println!("{:?}", X); }
+not-constant | static X: i32 = Default::default(); fn main() { println!("{:?}", X); }
+ok | static X: &str = concat!("a", 1); fn main() { println!("{:?}", X.len()); }
+not-constant | static X: &str = "ab".trim(); fn main() { println!("{:?}", X); }
+ok | static X: bool = 'a'.is_ascii_digit(); fn main() { println!("{:?}", X); }
+ok | static X: Option<i32> = 1i32.checked_add(2); fn main() { println!("{:?}", X); }
+not-constant | static X: i32 = i32::from(3u8); fn main() { println!("{:?}", X); }
+unsupported | static X: Option<i32> = Some(1).map(|x| x + 1); fn main() { println!("{:?}", X); }
+ok | static X: i32 = { assert!(true); 1 }; fn main() { println!("{:?}", X); }
+unsupported | static X: &[i32] = &[1, 2, 3][1..]; fn main() { println!("{:?}", X); }
+ok | static X: Option<i32> = { let a = [1, 2]; a.first().copied() }; fn main() { println!("{:?}", X); }
+unsupported | static X: Box<dyn Fn() -> i32> = Box::new(|| 1); fn main() { println!("{:?}", X()); }
+unsupported | static X: std::collections::HashMap<i32, i32> = std::collections::HashMap::new(); fn main() { println!("{:?}", X.len()); }
+rust unsupported | static X: std::collections::VecDeque<i32> = std::collections::VecDeque::new(); fn main() { println!("{:?}", X.len()); }
+unsupported | static X: Option<std::rc::Rc<i32>> = None; fn main() { println!("{:?}", X); }
+ok | fn main() { let r: &'static i32 = &-5; println!("{:?}", r); }
+borrowed-too-short | fn main() { let r: &'static [i32] = &mut [1]; println!("{:?}", r); }
+ok | fn main() { let r: &'static i32 = &(5u8 as i32); println!("{:?}", r); }
+borrowed-too-short | fn main() { let r: &'static String = &String::new(); println!("{:?}", r); }
+borrowed-too-short | use std::cell::Cell;  fn main() { let r: &'static Cell<i32> = &Cell::new(1); println!("{:?}", r); }
+borrowed-too-short | fn main() { let r: &'static i32 = &if true { 1 } else { 2 }; println!("{:?}", r); }
+ok | #[derive(Debug)] struct P { a: i32 } const Q: P = P { a: 3 };  fn main() { let r: &'static P = &P { a: 1 }; println!("{:?}", r); }
+borrowed-too-short | fn main() { let r: &'static usize = &"abc".len(); println!("{:?}", r); }
+borrowed-too-short | fn main() { let r: &'static bool = &(1 < 2 && 2 < 3); println!("{:?}", r); }
+ok | #[derive(Debug)] enum E { A, B(i32) }  fn main() { let r: &'static E = &E::A; println!("{:?}", r); }
+borrowed-too-short | fn main() { let r: &'static Option<&mut i32> = &Some(&mut 3); println!("{:?}", r); }
+ok | fn main() { let r: &'static i32 = &(1 % 2); println!("{:?}", r); }
+borrowed-too-short | #[derive(Debug)] struct D(i32); impl Drop for D { fn drop(&mut self) {} }  fn main() { let r: &'static D = &D(1); println!("{:?}", r); }
+borrowed-too-short | fn main() { let r: &'static i32 = &Box::new(5); println!("{:?}", r); }

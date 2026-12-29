@@ -64,8 +64,20 @@ fn both(name: &str, p: &Owned, want: Outcome) {
     let p = p.program();
     let image = Image::load(&p).unwrap();
     assert_eq!(run_image(&image, Path::new("/"), ""), want, "from memory");
+    // What Start and the functions reach, each step over the routines found in the one before.
+    let mut code: Vec<&CompiledFn> = p.funcs.iter().map(|f| f.code).chain(p.runtime.iter().filter(|(r, _)| *r == Runtime::Start).map(|(_, c)| c)).collect();
+    let mut k = 0;
+    while k < code.len() {
+        for r in &code[k].relocs {
+            let next = p.runtime.iter().find(|(n, _)| r.target == Target::Runtime(*n)).map(|(_, c)| c);
+            code.extend(next.filter(|c| !code.iter().any(|d| std::ptr::eq(*c, *d))));
+        }
+        k += 1;
+    }
+    let relocs = code.iter().flat_map(|c| &c.relocs);
+    let used: Vec<Import> = relocs.filter_map(|r| match r.target { Target::Import(i) => Some(i), _ => None }).chain([Import::Setvbuf]).collect();
     let path = write_executable(name, &macho(&p).unwrap());
-    verify(&path);
+    verify(&path, &used);
     assert_eq!(run_file(&path), want, "from a file");
 }
 
@@ -77,10 +89,11 @@ fn tool(args: &[&str], path: &Path) -> String {
     text
 }
 
-fn verify(path: &Path) {
+fn verify(path: &Path, used: &[Import]) {
     tool(&["codesign", "--verify", "--strict"], path);
     for args in [&["otool", "-l"][..], &["xcrun", "llvm-objdump", "--macho", "--all-headers"], &["nm"]] {
-        let text = tool(args, path);
+        // These symbols are not tool diagnostics.
+        let text = tool(args, path).replace("_ferror", "").replace("___error", "").replace("_strerror", "").replace("_pon_print_error", "");
         for bad in ["malformed", "past end", "warning", "error", "invalid"] {
             assert!(!text.to_lowercase().contains(bad), "{args:?}: {text}");
         }
@@ -89,7 +102,8 @@ fn verify(path: &Path) {
     assert!(!fixups.contains("rror"), "{fixups}");
     let fixups = tool(&["dyld_info", "-fixups"], path);
     for i in Import::ALL {
-        assert!(fixups.contains(&format!("libSystem/{}", i.symbol())), "{fixups}");
+        let there = fixups.lines().any(|l| l.ends_with(&format!("libSystem/{}", i.symbol())));
+        assert_eq!(there, used.iter().any(|u| u.symbol() == i.symbol()), "{i:?}: {fixups}");
     }
 }
 
@@ -118,6 +132,48 @@ fn hello_with_printf_arguments() {
     both("hello", &Owned::new(start(), vec![main]), outcome(Exit::Code(0), "hello 42 né\n", ""));
 }
 
+/// A table of `count` addresses, each of the next one, and the last of a text after them.
+fn chain(count: u32, gap: u32, text: &str) -> Table {
+    let links: Vec<u32> = (0..count).map(|i| i * gap).collect();
+    let mut bytes = vec![7; (count * gap) as usize];
+    for &l in &links { bytes[l as usize..][..8].copy_from_slice(&(l as u64 + gap as u64).to_le_bytes()) }
+    bytes.extend_from_slice(text.as_bytes());
+    bytes.push(0);
+    Table { bytes, links, funcs: vec![] }
+}
+
+fn addresses_in_tables() {
+    let chains = [(1, 8, "a\n"), (5000, 8, "b\n"), (3, 40_000, "c\n"), (9, 16_376, "d\n"), (0, 8, "e\n"), (700, 24, "f\n")];
+    // One function with several, and one with one, after which come others.
+    for split in [6, 1, 3] {
+        let mut funcs = vec![];
+        for (k, part) in [&chains[..split], &chains[split..]].into_iter().enumerate() {
+            let mut a = Asm::new().op(FRAME);
+            for &(count, gap, text) in part {
+                a = a.table(0, chain(count, gap, text));
+                for _ in 0..count { a = a.op(load(0, 0, 0)) }
+                a = a.bl(Target::Import(Import::Printf));
+            }
+            if k == 0 { a = a.bl(func(1)) }
+            funcs.push(a.op(UNFRAME).op(RET).done());
+        }
+        both("tables", &Owned::new(start(), funcs), outcome(Exit::Code(0), "a\nb\nc\nd\ne\nf\n", ""));
+    }
+}
+
+/// Functions called by the addresses in a table that has an address of its own as well.
+fn functions_in_tables() {
+    let say = |text: &str| Asm::new().op(FRAME).text(0, text).bl(Target::Import(Import::Printf)).op(UNFRAME).op(RET).done();
+    let mut bytes = vec![0; 40];
+    bytes[16..24].copy_from_slice(&32u64.to_le_bytes());
+    bytes[32..].copy_from_slice(b"three\n\0\0");
+    let table = Table { bytes, links: vec![16], funcs: vec![(0, SymId(1)), (8, SymId(2)), (24, SymId(1))] };
+    let mut main = Asm::new().op(FRAME);
+    for at in [0, 1, 3] { main = main.table(9, table.clone()).op(load(9, 9, at * 8)).op(blr(9)) }
+    main = main.table(9, table).op(load(0, 9, 16)).bl(Target::Import(Import::Printf)).op(UNFRAME).op(RET);
+    both("functions", &Owned::new(start(), vec![main.done(), say("one\n"), say("two\n")]), outcome(Exit::Code(0), "one\ntwo\none\nthree\n", ""));
+}
+
 /// Calls every import that the tests below do not through its stub, in a way
 /// that tells them apart.
 fn every_import_reaches_its_function() {
@@ -142,8 +198,8 @@ fn every_import_reaches_its_function() {
     a = a.op(add_imm(0, SP, 40)).op(movz(1, 40, 0)).text(2, "<%s>\n").op(add_imm(8, SP, 16)).op(store(8, SP, 0));
     a = a.bl(Target::Import(Import::Snprintf));
     // The stub for stdout must leave x1 and x2 alone.
-    a = a.op(add_imm(1, SP, 40)).op(movz(2, 11, 0)).bl(Target::Import(Import::Stdout)).op(load(3, 0, 0));
-    a = a.op(mov(0, 1)).op(movz(1, 1, 0)).bl(Target::Import(Import::Fwrite));
+    a = a.op(add_imm(1, SP, 40)).op(movz(2, 11, 0)).bl(Target::Import(Import::C(CFn::Stdout))).op(load(3, 0, 0));
+    a = a.op(mov(0, 1)).op(movz(1, 1, 0)).bl(Target::Import(Import::C(CFn::Fwrite)));
     // calloc gives eight zeros, seen as an empty string; write goes past stdio.
     a = a.op(movz(0, 2, 0)).op(movz(1, 4, 0)).bl(c(Calloc)).op(load(0, 0, 0));
     a = show(a);
@@ -270,6 +326,11 @@ fn mistakes_are_errors() {
     has(error(|p| p.funcs[0].relocs.push(Reloc { at: 9, kind: RelocKind::Branch26, target: Target::Main })), "past the end");
     has(error(|p| p.funcs[0].relocs.push(Reloc { at: 0, kind: RelocKind::Page21, target: Target::Main })), "not adrp");
     has(error(|p| p.runtime[1].1 = Asm::new().addr(0, Target::FnLine).done()), "no source line");
+    has(error(|p| {
+        p.funcs[1] = Asm::new().bl(Target::Runtime(Runtime::Malloc)).bl(Target::Import(Import::C(CFn::Free))).done();
+        p.runtime.push((Runtime::Malloc, Asm::new().addr(0, Target::Heap).op(RET).done()));
+    }), "both tiers");
+    has(error(|p| p.funcs[1] = Asm::new().bl(Target::Runtime(Runtime::Malloc)).done()), "Malloc is not defined");
 
     let nop = Asm::new().op(RET).done();
     let p = Owned::new(start(), vec![nop]);
@@ -278,10 +339,43 @@ fn mistakes_are_errors() {
     has(macho(&program).unwrap_err(), "function 0 is defined twice");
 }
 
+fn unused_runtime_and_tables_are_omitted() {
+    let marker = b"PON_FLOAT_TABLE_MARKER_7331".to_vec();
+    let mut rt_with_table = Asm::new().addr(0, Target::Table(0)).op(RET).done();
+    rt_with_table.tables.push(std::sync::Arc::new(Table { bytes: marker.clone(), links: vec![], funcs: vec![] }));
+    let mut p_unused = Owned::new(start(), vec![Asm::new().op(RET).done()]);
+    p_unused.runtime.push((Runtime::FormatF64, rt_with_table.clone()));
+    let bin_unused = macho(&p_unused.program()).unwrap();
+    assert!(!bin_unused.windows(marker.len()).any(|w| w == marker.as_slice()), "unused runtime table leaked into Mach-O");
+
+    let mut p_used = Owned::new(start(), vec![Asm::new().op(FRAME).bl(Target::Runtime(Runtime::FormatF64)).op(UNFRAME).op(RET).done()]);
+    p_used.runtime.push((Runtime::FormatF64, rt_with_table));
+    let bin_used = macho(&p_used.program()).unwrap();
+    assert!(bin_used.windows(marker.len()).any(|w| w == marker.as_slice()), "used runtime table missing from Mach-O");
+}
+
+/// The front end counts what it makes by itself from 2^31.
+fn functions_with_high_numbers() {
+    const MADE: u32 = 1 << 31;
+    let main = Asm::new().op(FRAME).bl(func(MADE | 5)).op(UNFRAME).op(RET).done();
+    let made = Asm::new().op(FRAME).bl(func(MADE)).op(add_imm(0, 0, 2)).op(UNFRAME).op(RET).done();
+    let last = Asm::new().addr(1, Target::FnLineOf(SymId(MADE | 5))).op(load32(0, 1)).op(RET).done();
+    let p = Owned::new(start_with_result(), vec![main, made, last]);
+    let mut program = p.program();
+    (program.funcs[1].sym, program.funcs[1].line, program.funcs[2].sym) = (SymId(MADE | 5), 40, SymId(MADE));
+    let want = outcome(Exit::Code(42), "", "");
+    assert_eq!(run_file(&write_executable("high", &macho(&program).unwrap())), want);
+    assert_eq!(run_image(&Image::load(&program).unwrap(), Path::new("/"), ""), want);
+    program.funcs[2].sym = SymId(MADE | 1);
+    assert!(macho(&program).unwrap_err().contains("function 2147483648 is not defined"));
+    program.funcs[2].sym = SymId(MADE | 5);
+    assert!(macho(&program).unwrap_err().contains("function 2147483653 is defined twice"));
+}
+
 fn branches_out_of_range_are_errors() {
     // 130 MB of code between main and the function it calls.
     let main = Asm::new().op(FRAME).bl(func(2)).op(UNFRAME).op(RET).done();
-    let far = CompiledFn { code: vec![NOP; 130 << 18], ..Default::default() };
+    let far = CompiledFn { code: Code::Arm64(vec![NOP; 130 << 18]), ..Default::default() };
     let p = Owned::new(start(), vec![main, far, Asm::new().op(RET).done()]);
     let e = Image::load(&p.program()).err().unwrap();
     assert!(e.contains("out of range"), "{e}");
@@ -449,6 +543,8 @@ fn main() {
     run!(
         encodings_match_the_system_assembler
         hello_with_printf_arguments
+        addresses_in_tables
+        functions_in_tables
         every_import_reaches_its_function
         calls_and_exit_codes
         main_need_not_be_first
@@ -459,6 +555,8 @@ fn main() {
         files_are_deterministic_and_named
         a_changed_byte_breaks_the_signature
         mistakes_are_errors
+        unused_runtime_and_tables_are_omitted
+        functions_with_high_numbers
         branches_out_of_range_are_errors
         child_state
         stdio_may_be_shared_or_swapped

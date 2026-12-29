@@ -42,7 +42,7 @@ pub struct Builder { pub f: Func, pub cur: usize, line: u32 }
 
 impl Builder {
     pub fn new(sym: u32, params: &[Ty], ret: Ty) -> (Builder, Vec<Value>) {
-        let mut b = Builder { f: Func { sym: SymId(sym), ret, nodes: vec![], pool: vec![], blocks: vec![], slots: vec![], promises: vec![], strs: vec![] }, cur: 0, line: 0 };
+        let mut b = Builder { f: Func { sym: SymId(sym), ret, nodes: vec![], pool: vec![], blocks: vec![], slots: vec![], promises: vec![], strs: vec![], tables: vec![] }, cur: 0, line: 0 };
         let (_, p) = b.block(params, 0);
         (b, p)
     }
@@ -175,6 +175,7 @@ pub fn native_of(image: &Image, sym: SymId, params: &[Ty], ret: Ty, args: &[u64]
     for (&a, &t) in args.iter().zip(params) {
         match t {
             Ty::F64 => floats.push(a),
+            Ty::F32 => floats.push(a | 0xBAD0_BAD0 << 32),
             Ty::I8 | Ty::I16 | Ty::I32 => ints.push(wide(t, a) as u32 as u64 | 0xA5A5_1234_0000_0000),
             _ => ints.push(a),
         }
@@ -183,6 +184,7 @@ pub fn native_of(image: &Image, sym: SymId, params: &[Ty], ret: Ty, args: &[u64]
     let ran = match (ran, ret) {
         (Ran::Value(_), Ty::Unit) => Ran::Value(0),
         (Ran::Value(_), Ty::F64) => Ran::Value(same(Ty::F64, d0)),
+        (Ran::Value(_), Ty::F32) => Ran::Value(same(Ty::F32, d0 & 0xFFFF_FFFF)),
         // Must be extended to 32 bits.
         (Ran::Value(v), t @ (Ty::I8 | Ty::I16 | Ty::I32)) if v as u32 == wide(t, v) as u32 => Ran::Value(mask(t, v)),
         (r, _) => r,
@@ -238,7 +240,7 @@ pub fn disassemble(c: &CompiledFn) -> String {
     let dir = std::env::temp_dir().join(format!("pon-emit-dis-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let (src, obj) = (dir.join("t.s"), dir.join("t.o"));
-    std::fs::write(&src, c.code.iter().map(|w| format!(".long {w:#x}\n")).collect::<String>()).unwrap();
+    std::fs::write(&src, c.code.arm64().iter().map(|w| format!(".long {w:#x}\n")).collect::<String>()).unwrap();
     let _ = Command::new("as").args(["-arch", "arm64", "-o"]).arg(&obj).arg(&src).output();
     let dump = Command::new("otool").args(["-tv", "-X"]).arg(&obj).output().unwrap();
     let _ = std::fs::remove_dir_all(&dir);

@@ -54,12 +54,24 @@
 //!
 //! # `Runtime::FormatF64`
 //!
-//! An ordinary C-ABI function that does `Inst::Format` for every type, and
+//! An ordinary C-ABI function that does `Inst::Format` for `f64` and `f32`, and
 //! `Inst::FormatFixed`. x0 is the address of the buffer and w2 says what to
-//! write: one of the `FORMAT_*` numbers below, see [`format_mode`]. The value
-//! is in x1, or in d0 for F64, extended like any argument. The result is the length.
-//! It uses only the room the instruction promises, but may leave anything
-//! behind the text.
+//! write: one of `FORMAT_F64`, `FORMAT_DEBUG`, `FORMAT_F32`, `FORMAT_F32_DEBUG`,
+//! or `FORMAT_FIXED + digits` (see [`format_mode`]). The value is in d0 (`f64`
+//! or `FormatFixed`) or s0 (`f32`). The result is the length. It uses only the
+//! room the instruction promises, but may leave anything behind the text.
+//!
+//! # `Runtime::FormatInt`
+//!
+//! An ordinary C-ABI function that does `Inst::Format` for integers and `bool`,
+//! kept separate from `FormatF64` so integer-only binaries omit float tables.
+//! x0 is the buffer, x1 is the value (extended like any argument), and w2 is
+//! one of `FORMAT_UNSIGNED`, `FORMAT_I32`, `FORMAT_I64`, or `FORMAT_BOOL`.
+//! Returns the length written.
+//!
+//! # `Runtime::Malloc`, `Realloc`, `Free`
+//!
+//! As the C functions, but they overwrite less: see `heap`.
 //!
 //! # Printing
 //!
@@ -69,10 +81,11 @@
 //! passed as the address of "true" or "false". `PrintFixed` is a `%.Nf`, but C
 //! writes a NaN in its own way, so for that one the format is exchanged for
 //! another with `%s` in its place. `PrintVal` of an F64 ends the run and calls
-//! `Runtime::PrintF64`, `PrintBytes` ends it and calls `fwrite`. All of them
+//! `Runtime::PrintF64`, `PrintBytes` ends it and calls `Runtime::PrintBytes`. All of them
 //! write through the same `stdout`, which keeps them in order.
 pub mod enc;
 mod r#gen;
+mod heap;
 mod runtime;
 
 use enc::B;
@@ -104,25 +117,31 @@ pub const T_SHL: u32 = 7;
 pub const T_SHR: u32 = 8;
 pub const T_NEG: u32 = 9;
 
-// What `Runtime::FormatF64` writes.
+// What `Runtime::FormatF64` / `Runtime::FormatInt` write.
 /// `{}` of an F64.
 pub const FORMAT_F64: u32 = 0;
 /// `{:?}` of an F64.
 pub const FORMAT_DEBUG: u32 = 1;
+/// `{}` of an F32.
+pub const FORMAT_F32: u32 = 2;
+/// `{:?}` of an F32.
+pub const FORMAT_F32_DEBUG: u32 = 3;
 /// u8 to u64 and usize.
-pub const FORMAT_UNSIGNED: u32 = 2;
-pub const FORMAT_I64: u32 = 3;
+pub const FORMAT_UNSIGNED: u32 = 4;
+pub const FORMAT_I64: u32 = 5;
 /// i8 to i32.
-pub const FORMAT_I32: u32 = 4;
-pub const FORMAT_BOOL: u32 = 5;
+pub const FORMAT_I32: u32 = 6;
+pub const FORMAT_BOOL: u32 = 7;
 /// An F64 with n digits after the point is `FORMAT_FIXED + n`.
-pub const FORMAT_FIXED: u32 = 6;
+pub const FORMAT_FIXED: u32 = 8;
 
 /// The number for `Inst::Format`.
 pub fn format_mode(ty: Ty, debug: bool) -> u32 {
     match ty {
         Ty::F64 if debug => FORMAT_DEBUG,
         Ty::F64 => FORMAT_F64,
+        Ty::F32 if debug => FORMAT_F32_DEBUG,
+        Ty::F32 => FORMAT_F32,
         Ty::Bool => FORMAT_BOOL,
         Ty::I64 => FORMAT_I64,
         Ty::I8 | Ty::I16 | Ty::I32 => FORMAT_I32,
@@ -148,6 +167,7 @@ pub fn format_const(fmt: &mut Vec<u8>, ty: Ty, bits: u64) {
     match ty {
         Ty::Bool => write!(fmt, "{}", bits != 0),
         Ty::F64 => write!(fmt, "{}", f64::from_bits(bits)),
+        Ty::F32 => write!(fmt, "{}", f32::from_bits(bits as u32)),
         Ty::I8 => write!(fmt, "{}", bits as i8),
         Ty::I16 => write!(fmt, "{}", bits as i16),
         Ty::I32 => write!(fmt, "{}", bits as i32),
@@ -192,6 +212,30 @@ pub fn compile_fn(f: &IrFn) -> CompiledFn {
     r#gen::compile(f)
 }
 
-pub fn runtime() -> Vec<(Runtime, CompiledFn)> {
-    runtime::all()
+/// Compile `f` for `platform`.
+pub fn compile_fn_for(f: &IrFn, platform: Platform) -> CompiledFn {
+    match platform {
+        Platform::MacArm64 => compile_fn(f),
+        other => unimplemented!("pon_codegen does not support target {} yet", other.triple()),
+    }
+}
+
+/// The linker leaves those of the heap out if nothing calls them: this crate calls the system's malloc,
+/// `pon_emit` ours.
+pub fn runtime() -> Vec<(Runtime, CompiledFn)> { runtime_with(None) }
+/// The same for tests: a panic also writes its message, and a line feed, to the descriptor `fd`. So
+/// it differs from anything that a program can print and from any code that it can exit with.
+pub fn runtime_reporting(fd: u32) -> Vec<(Runtime, CompiledFn)> { runtime_with(Some(fd)) }
+fn runtime_with(report: Option<u32>) -> Vec<(Runtime, CompiledFn)> {
+    let mut all = runtime::all(report);
+    all.extend(heap::all());
+    all
+}
+
+/// Runtime routines for `platform`.
+pub fn runtime_for(platform: Platform) -> Vec<(Runtime, CompiledFn)> {
+    match platform {
+        Platform::MacArm64 => runtime(),
+        other => unimplemented!("pon_codegen runtime does not support target {} yet", other.triple()),
+    }
 }

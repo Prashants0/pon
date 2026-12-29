@@ -1,0 +1,404 @@
+use X as T;
+//|
+use Y as T;
+//|
+type T = X;
+//|
+type T = Y;
+//|
+type T = Vec<X>;
+//@
+use std::collections::HashMap as M;
+//|
+use std::collections::BTreeMap as M;
+//@
+use std::fmt::Write;
+const K: usize = 1;
+//|
+use std::fmt::Write;
+const K: usize = 2;
+//@
+#[derive(Clone, Debug, PartialEq)]
+struct X(i32);
+//|
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct X(i32);
+//|
+#[derive(Clone, PartialEq, PartialOrd, Debug)]
+struct X(i32);
+//@
+struct Y { v: Vec<X> }
+fn y() -> Y { Y { v: vec![X(1), X(2)] } }
+//@
+trait Tr { fn one(&self) -> i32; fn two(&self) -> i32 { 1 } }
+//|
+trait Tr { fn one(&self) -> i32; fn two(&self) -> i32 { self.one() } }
+//|
+trait Tr { fn one(&self) -> i32; fn two(&self) -> i32; }
+//@
+trait Other { fn oth(&self) -> i32; fn len(&self) -> usize { 5 } }
+//@
+trait Items { fn items(&self) -> Vec<i32>; }
+impl Items for X { fn items(&self) -> Vec<i32> { vec![self.0, 7] } }
+//@
+fn g() -> Vec<i32> { vec![1, 2] }
+//|
+fn g() -> [i32; 2] { [1, 2] }
+//|
+fn g() -> Option<i32> { Some(9) }
+//|
+fn g() -> std::collections::BTreeSet<i32> { [4, 2].into() }
+//@
+fn h() -> impl Iterator<Item = i32> { g().into_iter() }
+//|
+fn h() -> impl Iterator<Item = i32> { g().into_iter().map(|x| x + 1) }
+//|
+fn h() -> impl Iterator<Item = i32> { X(4).items().into_iter() }
+//@
+fn h2() -> impl Iterator<Item = i32> { h().chain(h()) }
+fn add() -> impl Fn(i32) -> i32 { let all = g(); move |x| x + all.clone().into_iter().sum::<i32>() }
+//@
+impl Tr for X { fn one(&self) -> i32 { 10 } }
+//|
+impl Tr for X { fn one(&self) -> i32 { 10 } fn two(&self) -> i32 { 20 } }
+//|
+impl Tr for X { fn one(&self) -> i32 { 11 } }
+//@
+//|
+impl X { fn one(&self) -> i32 { 500 } }
+//|
+impl X { fn two(&self) -> i32 { 600 } }
+//|
+impl X { fn items(&self) -> [i32; 3] { [5, 6, 7] } }
+//@
+//|
+struct Far;
+impl Far { fn one(&self) -> i32 { 1 } fn items(&self) -> i32 { 2 } fn oth(&self) -> i32 { 3 } }
+//@
+//|
+impl Other for T { fn oth(&self) -> i32 { 70 } }
+//|
+impl Other for T { fn oth(&self) -> i32 { 71 } fn len(&self) -> usize { 72 } }
+//@
+//|
+impl<A: Tr> Other for Vec<A> { fn oth(&self) -> i32 { 80 } }
+//|
+impl<A> Other for [A] { fn oth(&self) -> i32 { 81 } }
+//@
+impl Other for &Y { fn oth(&self) -> i32 { 90 } }
+//|
+impl Other for Y { fn oth(&self) -> i32 { 91 } }
+//|
+//@
+//|
+impl std::ops::Deref for Y { type Target = Vec<X>; fn deref(&self) -> &Vec<X> { &self.v } }
+//@
+//|
+impl Other for M<i32, i32> { fn oth(&self) -> i32 { 60 } }
+//@
+impl std::ops::Add for X { type Output = i32; fn add(self, o: X) -> i32 { self.0 + o.0 } }
+//|
+impl std::ops::Add for X { type Output = X; fn add(self, o: X) -> X { X(self.0 + o.0) } }
+//@
+struct Out(String);
+impl Write for Out { fn write_str(&mut self, s: &str) -> std::fmt::Result { self.0.push_str(s); Ok(()) } }
+//@
+//|
+impl Out { fn write_fmt(&mut self, _: std::fmt::Arguments<'_>) -> std::fmt::Result { self.0.push('!'); Ok(()) } }
+//@
+fn f1() { println!("{}", y().v[0].0); }
+//|
+fn f1() { println!("{}", y().oth()); }
+//@
+fn f2() { println!("{} {} {}", X(3).one(), X(3).two(), y().v.iter().map(|x| x.one()).sum::<i32>()); }
+//@
+fn f3() { println!("{}", y().v.len()); }
+//|
+fn f3() { println!("{}", y().v.oth()); }
+//@
+fn f4() { println!("{:?} {}", h().collect::<Vec<_>>(), h2().sum::<i32>()); }
+//|
+fn f4() { for x in h2() { println!("{x} {}", add()(x)); } }
+//@
+fn f5() { let r = X(1) + X(5); let _ = r; let b = y().v; println!("{} {}", b[0] == b[1].clone(), [7; K].len()); }
+//@
+fn f6() { let m: M<i32, i32> = [(1, 2)].into_iter().collect(); println!("{}", m.len()); }
+//@
+fn f7<A: Tr>(a: &A) -> i32 { a.one() + a.two() }
+fn f8() { let b: Vec<Box<dyn Tr>> = vec![Box::new(X(2))]; for x in &b { println!("{}", x.two() + f7(&X(1))); } }
+//@
+fn f9() { let mut o = Out(String::new()); write!(o, "a{}", 1).unwrap(); writeln!(o, "b").unwrap(); println!("{}", o.0); }
+//@
+fn main() { f1(); f2(); f3(); f4(); f5(); f6(); f8(); f9(); }
+//|
+fn main() { f4(); f9(); }
+//#
+#[derive(Clone)]
+struct X(i32);
+#[derive(Clone)]
+struct Y(i32);
+struct G<B>(B);
+//@
+use Y as T;
+//|
+use X as T;
+//|
+type T = Y;
+//|
+type T = X;
+//@
+type A = T;
+//|
+type A = Y;
+//|
+type A = X;
+//|
+use T as A;
+//@
+type L<B> = Vec<B>;
+//|
+type L<B> = Option<B>;
+//|
+type L<B> = Vec<Vec<B>>;
+//@
+const J: usize = 2;
+//|
+const J: usize = 3;
+//@
+const K: usize = J;
+//|
+const K: usize = 2;
+//@
+use One as Q;
+//|
+use Two as Q;
+//@
+//|
+impl Drop for A { fn drop(&mut self) { println!("drop {}", self.0); } }
+//|
+impl Drop for T { fn drop(&mut self) { println!("gone {}", self.0); } }
+//|
+impl Copy for A {}
+//|
+impl Copy for T {}
+//@
+trait Tr { fn m(&self) -> i32; }
+trait Low { fn m(&self) -> i32; }
+impl<B> Low for &B { fn m(&self) -> i32 { 1 } }
+//@
+impl Tr for A { fn m(&self) -> i32 { 2 } }
+//|
+impl Tr for G<A> { fn m(&self) -> i32 { 3 } }
+//|
+impl Tr for L<T> { fn m(&self) -> i32 { 4 } }
+//|
+impl Tr for [T; K] { fn m(&self) -> i32 { 5 } }
+//|
+impl<B: Q> Tr for G<B> { fn m(&self) -> i32 { self.0.of() } }
+//|
+//@
+trait One { fn of(&self) -> i32; }
+trait Two { fn of(&self) -> i32; }
+impl One for X { fn of(&self) -> i32 { 10 } }
+impl Two for X { fn of(&self) -> i32 { 20 } }
+//@
+trait Sub: Q { fn sub(&self) -> i32 { self.of() + 1 } }
+impl Sub for X {}
+//|
+trait Sub: Q { fn sub(&self) -> i32 { 30 } }
+impl Sub for X {}
+//@
+fn mk() -> G<X> { G(X(1)) }
+fn f1() { println!("{}", (&X(2)).m()); }
+fn f2() { let g = mk(); println!("{}", (&g).m()); }
+fn f3() { let v = vec![X(3)]; println!("{}", (&v).m()); }
+fn f4() { let a = [X(4), X(5)]; println!("{}", (&a).m()); }
+//@
+fn f5<B: Q>(b: &B) -> i32 { b.of() }
+fn f6() { println!("{} {}", f5(&X(6)), X(7).sub()); }
+//@
+fn f7() { let x = X(8); let y = Y(9); println!("{} {}", x.0, y.0); }
+//|
+fn f7() { let x = X(8); let a = x; let b = x; println!("{} {}", a.0, b.0); }
+//|
+fn f7() { let y = mk().0.clone(); let a = y; println!("{}", a.0); }
+//@
+fn main() { f1(); f2(); f3(); f4(); f6(); f7(); }
+//|
+fn main() { f1(); f7(); }
+//#
+#[derive(Clone)]
+struct X(i32);
+#[derive(Clone)]
+struct Y(i32);
+struct G<B>(B);
+//@
+mod m { pub type T = super::Y; pub type R<B> = Vec<B>; }
+//|
+mod m { pub type T = super::X; pub type R<B> = Vec<B>; }
+//|
+mod m { pub(crate) use super::X as T; pub type R<B> = Option<B>; }
+//|
+macro_rules! named { ($n:ident, $t:ty) => { pub type $n = $t; } }
+mod m { named!(T, super::X); pub type R<B> = Vec<B>; }
+//|
+macro_rules! named { ($n:ident, $t:ty) => { pub type $n = $t; } }
+mod m { named!(T, super::Y); pub type R<B> = Vec<B>; }
+//@
+mod n { pub use super::m::T as U; }
+use n::U as T;
+//|
+mod n { pub type U = crate::m::T; }
+use n::U as T;
+//|
+mod n { pub type U = super::Y; }
+use m::T;
+//|
+mod n { pub type U = super::X; }
+use n::*;
+type T = U;
+//@
+type A = T;
+//|
+type A = n::U;
+//|
+use m::T as A;
+//@
+use m::R as L;
+//|
+type L<B> = m::R<B>;
+//@
+mod c { pub const J: usize = 2; }
+const K: usize = c::J;
+//|
+mod c { pub const J: usize = 3; }
+const K: usize = c::J;
+//|
+mod c { pub const J: usize = 3; }
+const K: usize = 2;
+//@
+use One as Q;
+//|
+use Two as Q;
+//@
+//|
+impl Drop for A { fn drop(&mut self) { println!("drop {}", self.0); } }
+//|
+impl Drop for T { fn drop(&mut self) { println!("gone {}", self.0); } }
+//|
+impl Copy for A {}
+//|
+impl Copy for T {}
+//@
+trait Tr { fn m(&self) -> i32; }
+trait Low { fn m(&self) -> i32; }
+impl<B> Low for &B { fn m(&self) -> i32 { 1 } }
+//@
+impl Tr for A { fn m(&self) -> i32 { 2 } }
+//|
+impl Tr for G<A> { fn m(&self) -> i32 { 3 } }
+//|
+impl Tr for L<T> { fn m(&self) -> i32 { 4 } }
+//|
+impl Tr for [T; K] { fn m(&self) -> i32 { 5 } }
+//|
+impl<B: Q> Tr for G<B> { fn m(&self) -> i32 { self.0.of() } }
+//|
+//@
+trait One { fn of(&self) -> i32; }
+trait Two { fn of(&self) -> i32; }
+impl One for X { fn of(&self) -> i32 { 10 } }
+impl Two for X { fn of(&self) -> i32 { 20 } }
+//@
+trait Sub: Q { fn sub(&self) -> i32 { self.of() + 1 } }
+impl Sub for X {}
+//|
+trait Sub: Q { fn sub(&self) -> i32 { 30 } }
+impl Sub for X {}
+//@
+fn mk() -> G<X> { G(X(1)) }
+fn f1() { println!("{}", (&X(2)).m()); }
+fn f2() { let g = mk(); println!("{}", (&g).m()); }
+fn f3() { let v = vec![X(3)]; println!("{}", (&v).m()); }
+fn f4() { let a = [X(4), X(5)]; println!("{}", (&a).m()); }
+//@
+fn f5<B: Q>(b: &B) -> i32 { b.of() }
+fn f6() { println!("{} {}", f5(&X(6)), X(7).sub()); }
+//@
+fn f7() { let x = X(8); let y = Y(9); println!("{} {}", x.0, y.0); }
+//|
+fn f7() { let x = X(8); let a = x; let b = x; println!("{} {}", a.0, b.0); }
+//|
+fn f7() { let y = mk().0.clone(); let a = y; println!("{}", a.0); }
+//@
+fn main() { f1(); f2(); f3(); f4(); f6(); f7(); }
+//|
+fn main() { f1(); f7(); }
+//#
+struct S;
+//|
+struct S(i32);
+//|
+struct S { a: i32 }
+//|
+#[cfg(test)]
+struct S;
+//|
+enum S { A }
+//|
+type S = i32;
+//|
+const S: i32 = 3;
+//@
+//|
+#[cfg(test)]
+impl Drop for S { fn drop(&mut self) {} }
+//|
+#[cfg(test)]
+mod t { impl Drop for super::S { fn drop(&mut self) {} } }
+//|
+#[cfg(test)]
+mod t { use super::A as K; impl Drop for K { fn drop(&mut self) {} } }
+//|
+impl Drop for S { fn drop(&mut self) {} }
+//@
+//|
+impl S {}
+//|
+impl S { fn new() -> i32 { 1 } }
+//|
+#[cfg(test)]
+impl S { fn new() -> i32 { 1 } }
+//|
+impl S { const K: i32 = 1; }
+//@
+type A = i32;
+//|
+type A = S;
+//|
+#[cfg(test)]
+type A = S;
+//|
+enum N { V(i32), W }
+use N::V as A;
+//|
+enum N { V(i32), W }
+use N::W as A;
+//|
+struct A;
+//@
+fn f() -> i32 { let S = 3; 4 }
+//|
+fn f() -> i32 { let S = S; 4 }
+//|
+fn f(S: i32) -> i32 { 4 }
+//|
+fn f() -> i32 { let g = |A: i32| 4; g(3) }
+//|
+fn f() -> i32 { let mut n = 0; for A in 0..3 { n += 1; } n }
+//|
+fn f() -> i32 { match Some(3) { Some(A) => 4, _ => 5 } }
+//|
+fn f() -> i32 { 4 }
+//@
+fn main() {}

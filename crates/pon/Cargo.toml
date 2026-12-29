@@ -10,3 +10,6 @@ pon_codegen = { path = "../pon_codegen" }
 pon_link = { path = "../pon_link" }
 pon_opt = { path = "../pon_opt" }
 pon_emit = { path = "../pon_emit" }
+
+[build-dependencies]
+pon_front = { path = "../pon_front" }

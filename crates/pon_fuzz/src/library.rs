@@ -45,6 +45,7 @@ fn stop<T>(why: &'static str) -> Result<T, Flow> {
 
 pub fn compare(a: &Val, b: &Val) -> Option<Ordering> {
     Some(match (a, b) {
+        (Val::I(Ty::U128, a), Val::I(Ty::U128, b)) => (*a as u128).cmp(&(*b as u128)),
         (Val::I(t, a), Val::I(u, b)) if t == u => a.cmp(b),
         (Val::B(a), Val::B(b)) => a.cmp(b),
         (Val::C(a), Val::C(b)) => a.cmp(b),
@@ -85,6 +86,7 @@ fn either(t: (Ty, Ty), v: Result<Val, Val>) -> Val {
 fn default(t: Ty) -> Option<Val> {
     Some(match t {
         Ty::F64 => Val::F(0.0),
+        Ty::F32 => Val::F32(0.0),
         Ty::Bool => Val::B(false),
         Ty::Unit => Val::U,
         Ty::Char => Val::C('\0'),
@@ -100,17 +102,69 @@ fn default(t: Ty) -> Option<Val> {
 
 /// The methods of numbers with an answer for what does not fit.
 fn integer(name: &str, t: Ty, x: i128, a: Option<&Val>) -> R {
-    let fits = |v: i128| v >= t.min() && v <= t.max();
+    let bits = t.bits();
+    let mask = !0u128 >> (128 - bits);
+    let raw = (x as u128) & mask;
+    match (name, a) {
+        ("leading_zeros", None) => return Ok(Val::I(Ty::U32, (raw.leading_zeros() - (128 - bits)) as i128)),
+        ("trailing_zeros", None) => return Ok(Val::I(Ty::U32, if raw == 0 { bits as i128 } else { raw.trailing_zeros() as i128 })),
+        ("count_ones", None) => return Ok(Val::I(Ty::U32, raw.count_ones() as i128)),
+        ("count_zeros", None) => return Ok(Val::I(Ty::U32, (bits - raw.count_ones()) as i128)),
+        ("leading_ones", None) => return Ok(Val::I(Ty::U32, ((!raw & mask).leading_zeros() - (128 - bits)) as i128)),
+        ("trailing_ones", None) => {
+            let inv = !raw & mask;
+            return Ok(Val::I(Ty::U32, if inv == 0 { bits as i128 } else { inv.trailing_zeros() as i128 }));
+        }
+        ("swap_bytes", None) => {
+            let v = match bits {
+                8 => raw,
+                16 => (raw as u16).swap_bytes() as u128,
+                32 => (raw as u32).swap_bytes() as u128,
+                64 => (raw as u64).swap_bytes() as u128,
+                _ => raw.swap_bytes(),
+            };
+            return Ok(Val::I(t, t.wrap(v as i128)));
+        }
+        ("reverse_bits", None) => return Ok(Val::I(t, t.wrap((raw.reverse_bits() >> (128 - bits)) as i128))),
+        ("rotate_left" | "rotate_right", Some(Val::I(Ty::U32, y))) => {
+            let n = (*y as u32) & (bits - 1);
+            let v = if n == 0 { raw } else if name == "rotate_left" { (raw << n) | (raw >> (bits - n)) } else { (raw >> n) | (raw << (bits - n)) };
+            return Ok(Val::I(t, t.wrap((v & mask) as i128)));
+        }
+        _ => {}
+    }
     let y = match (name, a) {
         ("abs", None) => 0,
         ("pow", Some(Val::I(Ty::U32, y))) => *y,
         (_, Some(Val::I(u, y))) if *u == t && name != "pow" => *y,
         _ => return bad(format!("integer.{name}")),
     };
-    // Low bits are right even where the whole product needs more than 128.
+    if t == Ty::U128 {
+        let (a, b) = (x as u128, y as u128);
+        return Ok(match name {
+            "min" => Val::I(t, a.min(b) as i128),
+            "max" => Val::I(t, a.max(b) as i128),
+            "pow" => return a.checked_pow(y as u32).map_or(stop("overflow"), |v| Ok(Val::I(t, v as i128))),
+            "rem_euclid" if b == 0 => return stop("divide by zero"),
+            "rem_euclid" => Val::I(t, a.rem_euclid(b) as i128),
+            "checked_add" => some(t, a.checked_add(b).map(|v| Val::I(t, v as i128))),
+            "checked_sub" => some(t, a.checked_sub(b).map(|v| Val::I(t, v as i128))),
+            "checked_mul" => some(t, a.checked_mul(b).map(|v| Val::I(t, v as i128))),
+            "checked_div" => some(t, a.checked_div(b).map(|v| Val::I(t, v as i128))),
+            "checked_rem" => some(t, a.checked_rem(b).map(|v| Val::I(t, v as i128))),
+            "overflowing_add" => { let (v, o) = a.overflowing_add(b); Val::Tu(vec![Val::I(t, v as i128), Val::B(o)]) }
+            "overflowing_sub" => { let (v, o) = a.overflowing_sub(b); Val::Tu(vec![Val::I(t, v as i128), Val::B(o)]) }
+            "overflowing_mul" => { let (v, o) = a.overflowing_mul(b); Val::Tu(vec![Val::I(t, v as i128), Val::B(o)]) }
+            "saturating_add" => Val::I(t, a.saturating_add(b) as i128),
+            "saturating_sub" => Val::I(t, a.saturating_sub(b) as i128),
+            "saturating_mul" => Val::I(t, a.saturating_mul(b) as i128),
+            _ => return bad(format!("integer.{name}")),
+        });
+    }
+    let fits = |v: i128| v >= t.min() && v <= t.max();
     let (value, low) = match name.rsplit('_').next().unwrap() {
-        "add" => (Some(x + y), x + y),
-        "sub" => (Some(x - y), x - y),
+        "add" => (x.checked_add(y), x.wrapping_add(y)),
+        "sub" => (x.checked_sub(y), x.wrapping_sub(y)),
         "mul" => (x.checked_mul(y), x.wrapping_mul(y)),
         "div" | "rem" | "euclid" if y == 0 => (None, 0),
         "div" | "rem" | "euclid" if x == t.min() && y == -1 && t.signed() => (None, 0),
@@ -122,23 +176,21 @@ fn integer(name: &str, t: Ty, x: i128, a: Option<&Val>) -> R {
     Ok(match name {
         "min" => Val::I(t, x.min(y)),
         "max" => Val::I(t, x.max(y)),
-        "abs" if fits(x.abs()) => Val::I(t, x.abs()),
+        "abs" => match x.checked_abs().filter(|v| fits(*v)) { Some(v) => Val::I(t, v), None => return stop("overflow") },
         "pow" => {
             let mut v = Some(1i128);
-            // More steps change nothing for 0 and 1, and are too many for all others.
-            for _ in 0..if x.abs() < 2 { y.min(2 + y % 2) } else { y.min(70) } {
+            for _ in 0..if x.unsigned_abs() < 2 { y.min(2 + y % 2) } else { y.min(130) } {
                 v = v.and_then(|v| v.checked_mul(x)).filter(|v| fits(*v));
             }
             return v.map_or(stop("overflow"), |v| Ok(Val::I(t, v)));
         }
-        "abs" => return stop("overflow"),
         "rem_euclid" if y == 0 => return stop("divide by zero"),
         "rem_euclid" if x == t.min() && y == -1 && t.signed() => return stop("divide overflow"),
         "rem_euclid" => Val::I(t, x.rem_euclid(y)),
         n if n.starts_with("checked_") => some(t, sure.map(|v| Val::I(t, v))),
         n if n.starts_with("overflowing_") => Val::Tu(vec![Val::I(t, t.wrap(low)), Val::B(sure.is_none())]),
         n if n.starts_with("saturating_") => {
-            let far = value.unwrap_or(if (x < 0) != (y < 0) { i128::MIN } else { i128::MAX });
+            let far = value.unwrap_or(if name.ends_with("mul") { if (x < 0) != (y < 0) { i128::MIN } else { i128::MAX } } else if name.ends_with("sub") { if y < 0 { i128::MAX } else { i128::MIN } } else if y < 0 { i128::MIN } else { i128::MAX });
             Val::I(t, far.clamp(t.min(), t.max()))
         }
         _ => return bad(format!("integer.{name}")),
@@ -155,12 +207,13 @@ fn parse(name: &str, s: &str) -> R {
             match name {
                 $(concat!("parse::<", stringify!($t), ">") => answer(Ty::$ty, 0, s.parse::<$t>(), |v| Val::I(Ty::$ty, v as i128)),)*
                 "parse::<f64>" => answer(Ty::F64, 1, s.parse(), Val::F),
+                "parse::<f32>" => answer(Ty::F32, 1, s.parse(), Val::F32),
                 "parse::<bool>" => answer(Ty::Bool, 2, s.parse(), Val::B),
                 _ => bad(name),
             }
         };
     }
-    integers!(i8 I8, u8 U8, i16 I16, u16 U16, i32 I32, u32 U32, i64 I64, u64 U64, isize Isize, usize Usize)
+    integers!(i8 I8, u8 U8, i16 I16, u16 U16, i32 I32, u32 U32, i64 I64, u64 U64, i128 I128, u128 U128, isize Isize, usize Usize)
 }
 
 /// Methods of `Option` and `Result`.
@@ -211,7 +264,7 @@ fn choice(name: &str, ty: Ty, id: u32, x: &[Val], a: Option<&Val>) -> R {
 pub fn ask(name: &str, v: &Val, args: &[Val]) -> R {
     let count = |n: usize| Ok(Val::I(Ty::Usize, n as i128));
     let a = args.first();
-    if let ("to_string", Val::I(..) | Val::F(_) | Val::B(_) | Val::C(_)) = (name, v) {
+    if let ("to_string", Val::I(..) | Val::F(_) | Val::F32(_) | Val::B(_) | Val::C(_)) = (name, v) {
         let mut s = String::new();
         return if show(&Prog::empty(), v, Fmt::default(), &mut s) { Ok(Val::Str(s)) } else { bad("to_string") };
     }
@@ -465,7 +518,7 @@ pub fn show(p: &Prog, v: &Val, f: Fmt, out: &mut String) -> bool {
         Val::I(t, x) => {
             let (minus, start, digits) = match f.kind {
                 Conv::Radix(c) => {
-                    let bits = x & ((1 << t.bits()) - 1);
+                    let bits = if t.bits() == 128 { *x as u128 } else { (*x as u128) & ((1u128 << t.bits()) - 1) };
                     match c {
                         'x' => (false, "0x", format!("{bits:x}")),
                         'X' => (false, "0x", format!("{bits:X}")),
@@ -473,12 +526,22 @@ pub fn show(p: &Prog, v: &Val, f: Fmt, out: &mut String) -> bool {
                         _ => (false, "0o", format!("{bits:o}")),
                     }
                 }
-                _ => (*x < 0, "", x.abs().to_string()),
+                _ if *t == Ty::U128 => (false, "", (*x as u128).to_string()),
+                _ => (*x < 0, "", x.unsigned_abs().to_string()),
             };
             let start = if f.alt { start } else { "" };
             signed(f, minus, start, &digits, out);
         }
         Val::F(x) if !matches!(f.kind, Conv::Radix(_)) => {
+            let a = x.abs();
+            let digits = match (f.digits, debug) {
+                (Some(n), _) => format!("{a:.*}", n as usize),
+                (_, true) => format!("{a:?}"),
+                _ => format!("{a}"),
+            };
+            signed(Fmt { plus: f.plus && !x.is_nan(), ..f }, x.is_sign_negative() && !x.is_nan(), "", &digits, out);
+        }
+        Val::F32(x) if !matches!(f.kind, Conv::Radix(_)) => {
             let a = x.abs();
             let digits = match (f.digits, debug) {
                 (Some(n), _) => format!("{a:.*}", n as usize),

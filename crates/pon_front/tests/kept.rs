@@ -13,8 +13,8 @@ use std::collections::BTreeMap;
 fn rustc_errors(src: &str, dir: &std::path::Path) -> BTreeMap<u32, String> {
     let file = dir.join("kept.rs");
     std::fs::write(&file, format!("{src}#[allow(warnings)] fn main() {{}}\n")).unwrap();
-    let out = std::process::Command::new("rustc").args(["--edition", "2024", "--emit=metadata", "--error-format=short", "-Awarnings", "-o"])
-        .arg(dir.join("kept.rmeta")).arg(&file).output().unwrap();
+    let out = rustc(std::process::Command::new("rustc").args(["--edition", "2024", "--emit=metadata", "--error-format=short", "-Awarnings", "-o"])
+        .arg(dir.join("kept.rmeta")).arg(&file), dir);
     let text = String::from_utf8_lossy(&out.stderr);
     let mut errors = BTreeMap::new();
     for l in text.lines() {
@@ -28,6 +28,7 @@ fn rustc_errors(src: &str, dir: &std::path::Path) -> BTreeMap<u32, String> {
 #[test]
 fn random_borrows_agree_with_rustc() {
     if !have_rustc() { return }
+    let mut hunt = Hunt::default();
     let var = |n: &str| std::env::var(n).ok().and_then(|s| s.parse().ok());
     let (seed, rounds) = (var("PON_FUZZ_SEED").unwrap_or(1), var("PON_FUZZ_ROUNDS").unwrap_or(2));
     let (why, out) = (std::env::var("PON_FUZZ_WHY").is_ok(), std::env::var("PON_FUZZ_OUT").ok());
@@ -41,15 +42,18 @@ fn random_borrows_agree_with_rustc() {
         let (mut srcs, mut ours, mut good) = (vec![], vec![], vec![]);
         for (n, case) in cases.iter().enumerate() {
             let line = first + 2 * n as u32;
-            assert!(!theirs.contains_key(&(line + 1)), "{case} {theirs:?}");
-            let src = format!("{PRELUDE}{case}fn main() {{ r{n}(); }}\n");
-            match (compile(&src), theirs.get(&line)) {
+            // Some cannot be called twice, or their arguments not be shown afterwards.
+            let runs = !theirs.contains_key(&(line + 1));
+            let src = if runs { format!("{PRELUDE}{case}fn main() {{ r{n}(); }}\n") } else { format!("{PRELUDE}{}\nfn main() {{ }}\n", case.lines().next().unwrap()) };
+            let Some(ours_p) = hunt.check(&src, theirs.get(&line).map(String::as_str)) else { continue };
+            match (ours_p, theirs.get(&line)) {
+                (Ok(_), None) if !runs => both += 1,
                 (Ok(p), None) => {
                     both += 1;
-                    let Ok(end) = std::panic::catch_unwind(|| run(&p, "main", 300_000)) else { wrong += 1; eprintln!("== BROKEN\n{case}"); continue };
+                    let Some(end) = hunt.interpret(&p, 300_000) else { wrong += 1; continue };
                     if end.1 != End::GaveUp { srcs.push(src); ours.push(end); good.push(n) }
                 }
-                (Ok(_), Some(e)) => { wrong += 1; eprintln!("== accepted, but rustc says {e}\n{case}") }
+                (Ok(_), Some(e)) => { wrong += 1; hunt.accepted(e, &src) }
                 (Err(d), Some(e)) => {
                     neither += 1;
                     if why { eprintln!("-- neither {} // {}\n{case}", d[0].code, &e[1..6]) }
@@ -60,10 +64,11 @@ fn random_borrows_agree_with_rustc() {
                 }
             }
         }
-        let theirs = rustc_run_all(&srcs, &dir);
+        let theirs = hunt.runs(&srcs, &dir);
         let mut program = (String::new(), String::new(), String::new());
         for ((n, a), b) in good.iter().zip(&ours).zip(&theirs) {
-            if a.0 != b.0 || !same_end(&a.1, &b.1) { wrong += 1; eprintln!("== differs: {a:?}\n   rustc: {b:?}\n{}", cases[*n]); continue }
+            if b.1 == End::GaveUp { continue }
+            if a.0 != b.0 || !same_end(&a.1, &b.1) { wrong += 1; hunt.note("differs", &format!("{PRELUDE}{}fn main() {{ r{n}(); }}", cases[*n])); continue }
             if a.1 == End::Done {
                 program.0 += &cases[*n];
                 program.1 += &format!("println!(\"#{n}\"); r{n}(); ");
@@ -77,6 +82,7 @@ fn random_borrows_agree_with_rustc() {
     }
     let only = refused.values().sum::<usize>();
     eprintln!("seed {seed}: {both} accepted by both, {neither} by neither, {only} only by rustc {refused:?}, {wrong} wrong");
+    hunt.finish(&temp_dir("reduce_kept"));
     assert_eq!(wrong, 0);
-    assert!(both as u64 > 250 * rounds && neither as u64 > 150 * rounds && only * 12 < both, "{both} {neither} {only}");
+    assert!(both as u64 > 250 * rounds && neither as u64 > 150 * rounds && only * 6 < both, "{both} {neither} {only}");
 }

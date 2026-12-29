@@ -318,11 +318,11 @@ impl Tools {
         self.guard.as_mut().unwrap().1 = n;
         [file, bin].iter().for_each(|f| drop(fs::remove_file(f)));
     }
-    /// Run with every use of memory watched: the result, and the blocks still in use at the end.
+    /// Run with every use of memory watched, for which release builds must leave it to the system: the result, and the blocks still in use at the end.
     fn blocks(&self, bin: &Path) -> (Out, Option<u64>) {
         let (lib, base) = self.guard.as_ref().unwrap();
         let note = self.fresh("guard");
-        let o = self.exec(Command::new(bin).env("DYLD_INSERT_LIBRARIES", lib).env("PON_GUARD", &note), 30);
+        let o = self.exec(Command::new(bin).env("DYLD_INSERT_LIBRARIES", lib).env("PON_GUARD", &note).env("PON_SYSTEM_MALLOC", "1"), 30);
         let n = fs::read_to_string(&note).ok().and_then(|t| t.split(' ').next()?.parse::<u64>().ok());
         let _ = fs::remove_file(&note);
         (o, n.map(|n| n.saturating_sub(*base)))

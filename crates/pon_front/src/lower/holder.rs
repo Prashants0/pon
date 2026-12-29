@@ -3,7 +3,7 @@ use super::*;
 use crate::builtin::{Gives, METHODS};
 use list::Item;
 
-impl Lower<'_, '_> {
+impl Lower<'_, '_, '_> {
     /// Evaluate a value of type `t` into a place of its own.
     fn aside(&mut self, id: u32, t: Tv) -> Place {
         let p = self.new_place(t, false);
@@ -88,14 +88,14 @@ impl Lower<'_, '_> {
     fn use_up(&mut self, id: u32, n: Node, (t, result): (Tv, Tv), arg: u32, to: To) -> Value {
         let later = CF | if arg == NONE { 0 } else { self.flags(arg) };
         let is_ref = self.tt.is_ref(self.c.ty(n.a));
-        // It may stay where it is if nothing changes it before it is looked at.
-        let there = is_ref || self.is_place(n.a) && later & ASG == 0;
+        // It may stay where it is if nothing changes it or leaves it behind before it is looked at.
+        let there = is_ref || self.is_place(n.a) && later & ASG == 0 && (later & JUMP == 0 || !self.tt.owns(&self.c.vars, t));
         let p = if there { self.place(n.a, false) } else { self.aside(n.a, t) };
         let mut p = self.stable(p, later);
         if is_ref && later & ASG != 0 { let q = self.new_place(t, false); self.copy(p, q, t); p = q }
         let moved = there && !is_ref;
         let flight = !moved && later & JUMP != 0;
-        if flight { self.own(p, t) }
+        if flight { self.own_part(p, t) }
         let message = METHODS[n.op as usize].args.first() == Some(&method::Arg::Text);
         let (mut with, mut text, mut given) = (Place::Zero, None, UNIT);
         if message {
@@ -116,11 +116,11 @@ impl Lower<'_, '_> {
         let none = |l: &mut Self| l.wrap(result, 0, Place::Zero, UNIT, false, used);
         for (label, there) in [(value, true), (other, false)] {
             self.place_label(label);
-            let base = self.drops.len();
+            let (base, floor) = self.scope();
             // What of the two is not part of the result is freed first.
             let part = if there { 0 } else { error };
             let gone = match n.op {
-                method::UNWRAP_OR | method::UNWRAP_OR_DEFAULT | method::OK => !there,
+                method::UNWRAP_OR | method::OK => !there,
                 method::AND | method::ERR => there,
                 _ => false,
             };
@@ -134,7 +134,8 @@ impl Lower<'_, '_> {
                 (method::UNWRAP | method::EXPECT | method::UNWRAP_ERR | method::EXPECT_ERR, _) => self.disappoint(n, (p, t, part), arg, text),
                 (method::UNWRAP_OR_DEFAULT, _) => {
                     let q = self.new_place(result, false);
-                    for (i, (ty, off)) in self.scalars(result).into_iter().enumerate() { let zero = self.constant(ty, 0); self.store(Self::part(q, off, i as u32), ty, zero) }
+                    self.default_value(q, result);
+                    if !option { self.lose(p, t, part, moved) }
                     self.hand(q, result, used, false);
                 }
                 (method::OK_OR, true) => { let (from, ty) = self.field(p, t, 0); self.wrap(result, 0, from, ty, moved, used) }
@@ -169,6 +170,7 @@ impl Lower<'_, '_> {
                 _ => { self.hand(with, given, used, false); }
             }
             self.unwind(base);
+            self.floor = floor;
             self.jump(join);
         }
         self.place_label(join);
@@ -227,7 +229,7 @@ impl Lower<'_, '_> {
 
     /// Give a variant of `result` as `cond` says: `Some` or `None`. `fill` writes the value, which
     /// nobody looks at if there is none.
-    fn perhaps(&mut self, result: Tv, cond: Value, to: To, fill: impl FnOnce(&mut Self, Place)) -> Value {
+    pub(super) fn perhaps(&mut self, result: Tv, cond: Value, to: To, fill: impl FnOnce(&mut Self, Place)) -> Value {
         let out = self.target(to, result);
         let way = self.emit(Inst::Cast { from: Ty::Bool, to: Ty::U8, a: cond });
         self.store(out, Ty::U8, way);
@@ -237,10 +239,10 @@ impl Lower<'_, '_> {
         NO_VALUE
     }
     /// The same with a block for each. `fill` gives the place of a value and its type.
-    fn if_so(&mut self, result: Tv, cond: Value, to: To, fill: impl FnOnce(&mut Self) -> (Place, Tv)) -> Value {
+    pub(super) fn if_so(&mut self, result: Tv, cond: Value, to: To, fill: impl FnOnce(&mut Self) -> (Place, Tv)) -> Value {
         let (yes, no, join) = (self.label(), self.label(), self.label());
         self.end(Term::Branch { cond, then: yes, els: no });
-        let base = self.drops.len();
+        let (base, floor) = self.scope();
         self.place_label(yes);
         let (from, t) = fill(self);
         self.wrap(result, 1, from, t, false, to);
@@ -249,6 +251,7 @@ impl Lower<'_, '_> {
         self.place_label(no);
         self.wrap(result, 0, Place::Zero, UNIT, false, to);
         self.unwind(base);
+        self.floor = floor;
         self.jump(join);
         self.place_label(join);
         NO_VALUE
@@ -342,6 +345,10 @@ impl Lower<'_, '_> {
             let p = l.scaled(v.at, i, e);
             match x {
                 Item::Scalar(h) => { let (a, b) = (l.load(p, machine(elem)), l.take(h)); l.emit(Inst::Cmp { op, ty: machine(elem), a, b }) }
+                Item::Big(g) if is_128_ty(elem) => {
+                    let (a, b) = (l.load128(p), l.load128(g.at));
+                    l.cmp128(op, elem == I128, a, b)
+                }
                 Item::Big(g) => {
                     let (a, b) = (l.view_at(p, elem), l.view_at(g.at, elem));
                     let args = l.both(a).into_iter().chain(l.both(b)).collect();
@@ -467,9 +474,33 @@ impl Lower<'_, '_> {
 
     /// `text.parse::<of>()`
     fn parse(&mut self, v: View, (of, result): (Tv, Tv), to: To) -> Value {
+        if is_128_ty(of) {
+            let mut args = self.both(v).to_vec();
+            args.push(self.constant(Ty::Bool, (of == I128) as u64));
+            let slot = self.new_slot(of);
+            let wrong = self.new_slot(U32);
+            args.extend([self.address(slot), self.address(wrong)]);
+            self.run(f::parse_u128, args, Ty::Unit);
+            let kind = self.new_local(Ty::U8);
+            let (cond, one) = (self.load(wrong, Ty::U32), self.constant(Ty::U32, 1));
+            let k = self.plain(BinOp::Sub, Ty::U32, cond, one);
+            let k = self.emit(Inst::Cast { from: Ty::U32, to: Ty::U8, a: k });
+            self.emit(Inst::Set(kind, k));
+            let zero = self.constant(Ty::U32, 0);
+            let cond = self.emit(Inst::Cmp { op: CmpOp::Ne, ty: Ty::U32, a: cond, b: zero });
+            let (bad, good, join) = (self.label(), self.label(), self.label());
+            self.end(Term::Branch { cond, then: bad, els: good });
+            for (label, way, from, t) in [(bad, 1, Place::Locals(kind.0), U8), (good, 0, slot, of)] {
+                self.place_label(label);
+                self.wrap(result, way, from, t, false, to);
+                self.jump(join);
+            }
+            self.place_label(join);
+            return NO_VALUE;
+        }
         let ty = machine(of);
         let mut args = self.both(v).to_vec();
-        let (f, gives) = match of { BOOL => (f::parse_bool, Ty::Bool), CHAR => (f::parse_char, Ty::U32), F64 => (f::parse_f64, Ty::F64), _ => (f::parse_int, Ty::U64) };
+        let (f, gives) = match of { BOOL => (f::parse_bool, Ty::Bool), CHAR => (f::parse_char, Ty::U32), F64 => (f::parse_f64, Ty::F64), F32 => (f::parse_f32, Ty::F32), _ => (f::parse_int, Ty::U64) };
         if f == f::parse_int {
             let (most, signed) = limit(of);
             args.extend([self.constant(Ty::U64, most), self.constant(Ty::Bool, signed as u64)]);
@@ -583,6 +614,7 @@ impl Lower<'_, '_> {
 
     pub(super) fn int_method(&mut self, id: u32, n: Node, to: To) -> Value {
         let (t, result) = (self.ty(n.a), self.c.ty(id));
+        if is_128_ty(t) { return self.int_method128(id, n, to) }
         let ty = machine(t);
         let arg = if n.c > 0 { self.p.extra[n.b as usize] } else { NONE };
         let pos = self.pos(self.p.extra[n.b as usize - NAME + 2]);
@@ -703,6 +735,12 @@ impl Lower<'_, '_> {
             _ => {
                 if ty == Ty::F64 {
                     let v = self.run(if n.op == method::MIN { f::smaller } else { f::larger }, vec![a, b], ty);
+                    return self.finish(v, to);
+                }
+                if ty == Ty::F32 {
+                    let (a, b) = (self.emit(Inst::Cast { from: Ty::F32, to: Ty::F64, a }), self.emit(Inst::Cast { from: Ty::F32, to: Ty::F64, a: b }));
+                    let v = self.run(if n.op == method::MIN { f::smaller } else { f::larger }, vec![a, b], Ty::F64);
+                    let v = self.emit(Inst::Cast { from: Ty::F64, to: Ty::F32, a: v });
                     return self.finish(v, to);
                 }
                 let cond = self.emit(Inst::Cmp { op: if n.op == method::MIN { CmpOp::Le } else { CmpOp::Ge }, ty, a, b });

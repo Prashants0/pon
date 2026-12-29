@@ -93,11 +93,11 @@ fn memory_shapes(n: usize) -> Vec<(&'static str, IrFn)> {
 
 #[test]
 fn time_is_near_linear() {
-    let time = |f: &IrFn| {
+    let time = |f: &IrFn, options: Options| {
         (0..3).map(|_| {
-            let t = Instant::now();
-            let r = optimize(f, &|_| None, Options::default());
-            let t = t.elapsed().as_secs_f64();
+            let t = work();
+            let r = optimize(f, &|_| None, options);
+            let t = work() - t;
             pon_ssa::verify::verify(&r.func).unwrap();
             t
         }).fold(f64::MAX, f64::min)
@@ -106,15 +106,27 @@ fn time_is_near_linear() {
     std::thread::Builder::new().stack_size(64 << 20).spawn(move || {
         let all = |n| shapes(n).into_iter().map(|(name, s)| (name, lower(&s))).chain(memory_shapes(n)).collect::<Vec<_>>();
         for ((name, a), (_, b)) in all(small).into_iter().zip(all(large)) {
-            let (ta, tb) = (time(&a), time(&b));
-            let growth = (tb / b.insts.len() as f64) / (ta / a.insts.len() as f64);
-            eprintln!("{name:<9} {:>6} instructions {:>8.0} µs, {:>6} instructions {:>8.0} µs: {:.2} times the time per instruction", a.insts.len(), ta * 1e6, b.insts.len(), tb * 1e6, growth);
-            if growth > 2.0 {
-                let mut last = Instant::now();
-                pon_opt::optimize_traced(&b, &|_| None, Options::default(), &mut |pass, _| { eprint!("  {pass} {} µs", last.elapsed().as_micros()); last = Instant::now() });
-                eprintln!();
+            for overflow_checks in [true, false] {
+                let options = Options { overflow_checks, ..Options::default() };
+                let (ta, tb) = (time(&a, options), time(&b, options));
+                let growth = (tb / b.insts.len() as f64) / (ta / a.insts.len() as f64);
+                eprintln!("{name:<9} {:>6} instructions {:>8.0} µs, {:>6} instructions {:>8.0} µs: {:.2} times the time per instruction", a.insts.len(), ta * 1e6, b.insts.len(), tb * 1e6, growth);
+                if growth > 2.0 {
+                    let mut last = Instant::now();
+                    pon_opt::optimize_traced(&b, &|_| None, options, &mut |pass, _| { eprint!("  {pass} {} µs", last.elapsed().as_micros()); last = Instant::now() });
+                    eprintln!();
+                }
+                assert!(cfg!(debug_assertions) || growth < 4.0, "{name} grows too fast");
             }
-            assert!(cfg!(debug_assertions) || growth < 4.0, "{name} grows too fast");
         }
     }).unwrap().join().unwrap();
+}
+
+/// Seconds of processor time of this thread, so that a busy computer does not make a test fail.
+fn work() -> f64 {
+    unsafe extern "C" { fn clock_gettime(clock: i32, time: *mut [i64; 2]) -> i32; }
+    const THREAD_CPUTIME: i32 = if cfg!(target_os = "macos") { 16 } else { 3 };
+    let mut time = [0; 2];
+    assert_eq!(unsafe { clock_gettime(THREAD_CPUTIME, &mut time) }, 0);
+    time[0] as f64 + time[1] as f64 / 1e9
 }

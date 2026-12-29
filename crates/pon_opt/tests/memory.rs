@@ -803,3 +803,53 @@ fn text_in_parts_of_any_size() {
         }
     }
 }
+
+#[test]
+fn constant_table_loads() {
+    for i in [0, 1, 2, 3, 4, u64::MAX] {
+        let mut b = Fun::new(0, &[], Ty::U16);
+        b.f.tables.push(Table { bytes: (1..=8).collect(), ..Table::default() }.into());
+        let base = b.i(Inst::TableAddr(0));
+        let (index, len) = (b.u(i), b.u(4));
+        let addr = b.element(base, index, len, 2);
+        let x = b.load(Ty::U16, addr, 0);
+        let fns = [b.ret(Some(x))];
+        check(&fns);
+        if i < 4 { assert_eq!(count(&best(&fns, false), false, load), 0); }
+    }
+    for (links, funcs) in [(vec![0], vec![]), (vec![], vec![(0, SymId(0))])] {
+        let mut b = Fun::new(0, &[], Ty::Usize);
+        b.f.tables.push(Table { bytes: vec![0; 8], links, funcs }.into());
+        let addr = b.i(Inst::TableAddr(0));
+        let x = b.load(Ty::Usize, addr, 0);
+        assert_eq!(count(&best(&[b.ret(Some(x))], false), false, load), 1);
+    }
+}
+
+#[test]
+fn mutual_recursion_limits_the_whole_frame_before_inlining() {
+    let mut helper = Fun::new(0, &[Ty::Usize], Ty::U8);
+    let slot = helper.slot(48, 8);
+    let p = helper.at(slot);
+    let zero = helper.c(Ty::I32, 0);
+    let i = helper.arg(0);
+    let len = helper.u(48);
+    helper.i(Inst::CallC { f: CFn::Memset, args: vec![p, zero, len] });
+    let addr = helper.element(p, i, len, 1);
+    let v = helper.load(Ty::U8, addr, 0);
+    let helper = helper.ret(Some(v));
+    let mut a = Fun::new(1, &[Ty::Usize], Ty::U8);
+    let n = a.arg(0);
+    for _ in 0..4 {
+        let v = a.call(0, &[n], Ty::U8);
+        a.i(Inst::PrintVal { ty: Ty::U8, a: v });
+    }
+    let r = a.call(2, &[n], Ty::U8);
+    let a = a.ret(Some(r));
+    let mut b = Fun::new(2, &[Ty::Usize], Ty::U8);
+    let n = b.arg(0);
+    let r = b.call(1, &[n], Ty::U8);
+    let fns = [helper, b.ret(Some(r)), a];
+    let f = best(&fns, false);
+    assert_eq!(f.slots.iter().map(|s| s.size).sum::<u32>(), 48);
+}

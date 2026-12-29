@@ -123,10 +123,11 @@ fn run() {
 fn packets_and_tails() {
     let mut rng = shapes::Rng(17329);
     let mut cases = vec![];
-    for ty in ["i32", "u32", "u64", "f64"] {
+    for ty in ["i32", "u32", "u64", "f32", "f64"] {
         let mut exprs = vec!["x".to_string(), "a[i]".to_string()];
         for op in ["+", "-", "*", "/", "&", "|", "^"] {
-            if (op == "*" && ty == "u64") || (op == "/" && ty != "f64") || ("&|^".contains(op) && ty == "f64") { continue }
+            let flt = matches!(ty, "f32" | "f64");
+            if (op == "*" && ty == "u64") || (op == "/" && !flt) || ("&|^".contains(op) && flt) { continue }
             exprs.push(format!("a[i] {op} b[i]"));
         }
         for expr in exprs {
@@ -158,14 +159,36 @@ fn packets_and_tails() {
             }}"));
         }
     }
+    for ty in ["u8", "i8", "u16", "i16", "u32", "i32", "i64", "u64", "usize", "f32", "f64"] {
+        let expr = if matches!(ty, "f32" | "f64") { "(a[i] + x) * (a[i] - x)" } else { "(a[i] + x) ^ (a[i] - x)" };
+        cases.push(format!("fn f(seed: u64, n: usize) -> {ty} {{
+            let x = seed as {ty};
+            let mut a = [0 as {ty}; 81];
+            for i in 0..81 {{ a[i] = (i + 1) as {ty}; }}
+            for i in 0..n {{ a[i] = {expr}; }}
+            let mut s = 0 as {ty};
+            for i in 0..81 {{ s = s * (3 as {ty}) + a[i]; }}
+            s
+        }}"));
+    }
+    for body in ["for i in 0..n { s += (a[i] + i) ^ (a[i] + seed); }",
+                 "for w in a.windows(3) { s += (w[0] + w[2]) ^ (w[1] + seed); }"] {
+        cases.push(format!("fn f(seed: usize, n: usize) -> usize {{
+            let mut a = [0usize; 84];
+            for i in 0..84 {{ a[i] = i * seed; }}
+            let mut s = seed;
+            {body}
+            s
+        }}"));
+    }
     for src in cases {
         let s = common::source::lower(&src);
         let fs = s.optimized(false);
         let f = &fs[0];
-        assert!(f.nodes.iter().any(|n| matches!(n.op, pon_ssa::Op::Packet { .. })), "{src}\n{}", pon_opt::print(f));
+        assert!(f.nodes.iter().any(|n| matches!(n.op, pon_ssa::Op::Packet { .. } | pon_ssa::Op::Vector { .. })), "{src}\n{}", pon_opt::print(f));
         let image = Image::new(&[(f.sym, common::compile(f))], false);
         let all = common::with_helpers(&fs);
-        for n in 0..36 {
+        for n in (0..=40).chain([64, 65, 79, 80, 81, 82]) {
             let args = [rng.next(), n];
             let mut ir = Interp::new(&s.ir, false, 50_000);
             let want = match ir.call(f.sym, &args) {
@@ -206,7 +229,7 @@ fn widening_sums() {
             assert_eq!(common::expected(&all, f.sym, &args, 50_000).unwrap().0, want, "{args:?}");
             assert_eq!(common::native(&image, f, &args).0, want, "{args:?}");
         }
-        assert!(code.code.contains(&0x6ea06bfe));
+        assert!(code.code.arm64().contains(&0x6ea06bfe));
     }
 }
 
@@ -239,5 +262,74 @@ fn byte_counts() {
             assert_eq!(common::expected(&all, f.sym, &args, 50_000).unwrap().0, want, "{args:?}");
             assert_eq!(common::native(&image, f, &args).0, want, "{args:?}");
         }
+    }
+}
+
+#[test]
+fn vector_expressions() {
+    use pon_ssa::Lane::*;
+    let check = |src: String, token| {
+        let s = common::source::lower(&src);
+        let fs = s.optimized(false);
+        let f = &fs[0];
+        assert!(f.nodes.iter().any(|n| matches!(n.op, pon_ssa::Op::Vector { e, .. } if e.0.contains(&token))), "{src}\n{}", pon_opt::print(f));
+        let image = Image::new(&[(f.sym, common::compile(f))], false);
+        let all = common::with_helpers(&fs);
+        for n in [0, 7, 8, 9, 15, 16, 17, 23, 31, 32, 33, 65, 70] {
+            let args = [177, n];
+            let v = Interp::new(&s.ir, false, 50_000).call(f.sym, &args).unwrap();
+            let want = Ran::Value(same(f.ret, v));
+            assert_eq!(common::expected(&all, f.sym, &args, 50_000).unwrap().0, want, "{src} {n}");
+            assert_eq!(common::native(&image, f, &args).0, want, "{src} {n}");
+        }
+    };
+    for t in ["u8", "i8", "u16", "i16", "u32", "i32", "u64", "i64", "usize", "f32", "f64"] {
+        for (op, token) in [("+", Add), ("-", Sub), ("*", Mul), ("/", Div), ("&", And), ("|", Or), ("^", Xor)] {
+            let flt = matches!(t, "f32" | "f64");
+            if token == Mul && matches!(t, "u64" | "i64" | "usize") { continue }
+            if token == Div && !flt || matches!(token, And | Or | Xor) && flt { continue }
+            check(format!("fn f(seed: u64, n: usize) -> {t} {{
+                let x = seed as {t};
+                let y = (seed / 7 + 1) as {t};
+                let mut a = [0 as {t}; 70];
+                for i in 0..70 {{ a[i] = (i * 37 + 19) as {t}; }}
+                for i in 0..n {{ a[i] = (a[i] {op} x) + y; }}
+                let mut s = 0 as {t};
+                for i in 0..70 {{ s = s * (3 as {t}) + a[i]; }}
+                s
+            }}"), token);
+        }
+    }
+    check("fn f(seed: u64, n: usize) -> u64 {
+        let mut a = [0u64; 70]; let mut b = a; let mut c = a;
+        for i in 0..70 { a[i] = seed + i as u64; b[i] = i as u64 * 7; c[i] = i as u64 * 11; }
+        let mut s = seed;
+        for i in 0..n { s += (a[i] ^ b[i]) + c[i]; }
+        s
+    }".into(), C);
+    // Keep more than 23 distinct doubles live across a packet loop.
+    let mut src = String::from("fn f(seed: u64, n: usize) -> f64 {
+        let mut a = [0.0; 70];
+        for i in 0..70 { a[i] = (seed + i as u64) as f64; }");
+    for i in 0..30 { src += &format!("let x{i} = a[{i}];"); }
+    src += "for i in 0..n { a[i] = (a[i] + x0) * x1; } let mut s = a[0];";
+    for i in 0..30 { src += &format!("s += x{i};"); }
+    src += "s }";
+    check(src, ScalarC);
+    // Float sums must not be reassociated into vector reductions.
+    for t in ["f32", "f64"] {
+        let s = common::source::lower(&format!("fn f(n: usize) -> {t} {{
+            let mut a = [0.0 as {t}; 64];
+            for i in 0..64 {{ a[i] = if i % 2 == 0 {{ 1e20 as {t} }} else {{ -(1e20 as {t}) + (i as {t}) * 0.25 }}; }}
+            let mut s = 0.0 as {t};
+            for i in 0..n {{ s += a[i]; }}
+            s
+        }}"));
+        let fs = s.optimized(false);
+        let f = &fs[0];
+        assert!(!f.nodes.iter().any(|n| matches!(n.op, pon_ssa::Op::Vector { store: false, .. } | pon_ssa::Op::Packet { kind: pon_ssa::Packet::Sum, .. })), "{}", pon_opt::print(f));
+        let image = Image::new(&[(f.sym, common::compile(f))], false);
+        let want = Ran::Value(same(f.ret, Interp::new(&s.ir, false, 50_000).call(f.sym, &[64]).unwrap()));
+        assert_eq!(common::native(&image, f, &[64]).0, want);
     }
 }

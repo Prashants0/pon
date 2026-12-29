@@ -77,6 +77,10 @@ pub enum Con {
     Slot(u32, i32),
     /// Address of `Func::strs[n]`.
     Str(u32),
+    /// Address of `Func::tables[n]`.
+    Table(u32),
+    /// Address of a function.
+    Func(u32),
 }
 impl Default for Con { fn default() -> Con { Con::Num(0) } }
 
@@ -86,15 +90,17 @@ impl Default for Con { fn default() -> Con { Con::Num(0) } }
 pub struct Arg { pub v: u32, pub float: bool, pub c: Con }
 
 /// `more` is the third argument of `FormatF64`, or says which of `traps` has
-/// the location for `PanicBytes`.
+/// the location for `PanicBytes`. Without a target, the last argument is the address to call.
 #[derive(Clone, Copy, Debug)]
-pub struct Call { pub target: Target, pub at: u32, pub len: u32, pub more: u32 }
+pub struct Call { pub target: Option<Target>, pub at: u32, pub len: u32, pub more: u32 }
 impl Call {
+    /// The calls of the heap overwrite, but for d registers, only their arguments and result, x0 and x1.
+    pub fn is_light(&self) -> bool { matches!(self.target, Some(Target::Runtime(Runtime::Malloc | Runtime::Realloc | Runtime::Free))) }
     /// Calls `g` with the arguments and the registers they go to: x0-x7 and,
     /// counted by themselves, `FLOAT` + d0-d7.
     pub fn args(&self, pool: &[Arg], mut g: impl FnMut(Arg, u32)) {
         // The other arguments of these are filled in later.
-        let mut x = match self.target { Target::Import(Import::Fwrite) => 1, Target::Runtime(Runtime::PanicBytes) => 4, _ => 0 };
+        let mut x = match self.target { Some(Target::Runtime(Runtime::PrintBytes)) => 1, Some(Target::Runtime(Runtime::PanicBytes)) => 4, _ => 0 };
         let mut d = FLOAT;
         for a in &pool[self.at as usize..(self.at + self.len) as usize] {
             let n = if a.float { &mut d } else { &mut x };
@@ -163,6 +169,7 @@ enum Cond {
 
 #[derive(Default)]
 pub struct Isel {
+    pub expressions: bool,
     /// Final code, in layout order.
     pub code: Vec<Mi>,
     /// Per block.
@@ -225,9 +232,9 @@ fn canon(ty: Ty, c: u64) -> u64 {
 pub fn is_call(f: &Func, v: Value) -> bool {
     let n = f.node(v);
     match n.op {
-        Op::Call { .. } | Op::CallC { .. } | Op::PrintStr(_) | Op::PrintVal(_) | Op::PrintFixed { .. } | Op::PrintBytes { .. }
+        Op::Call { .. } | Op::CallAt { .. } | Op::CallC { .. } | Op::PrintStr(_) | Op::PrintVal(_) | Op::PrintFixed { .. } | Op::PrintBytes { .. }
         | Op::Format { .. } | Op::FormatFixed { .. } | Op::PanicBytes { .. } => true,
-        Op::Bin { op: BinOp::Rem, .. } => n.ty == Ty::F64,
+        Op::Bin { op: BinOp::Rem, .. } => n.ty.is_float(),
         Op::Copy { size, .. } => size > MAX_INLINE_COPY,
         _ => false,
     }
@@ -268,12 +275,13 @@ fn flip(op: u32) -> u32 { op ^ 0x4000_0000 }
 impl Isel {
     pub fn run(&mut self, f: &Func, cfg: &Cfg, frame: Option<u32>) {
         self.start(f, cfg);
+        self.expressions = false;
         for b in (0..cfg.blocks.len() as u32).rev() {
             if cfg.blocks[b as usize].rpo != NONE { self.block(f, cfg, b); }
         }
         let mut next = [0, FLOAT];
         for p in &f.blocks[0].params {
-            let n = &mut next[(f.ty(*p) == Ty::F64) as usize];
+            let n = &mut next[f.ty(*p).is_float() as usize];
             self.params.push((self.vreg_of[p.0 as usize], *n));
             *n += 1;
         }
@@ -388,7 +396,7 @@ impl Isel {
         if own {
             for i in (0..f.blocks[b as usize].nodes.len()).rev() {
                 let v = f.blocks[b as usize].nodes[i];
-                if self.vreg_of[v.0 as usize] == NONE && pure(f, v) || matches!(f.node(v).op, Op::Const(_) | Op::SlotAddr(_) | Op::StrAddr(_)) { continue; }
+                if self.vreg_of[v.0 as usize] == NONE && pure(f, v) || matches!(f.node(v).op, Op::Const(_) | Op::SlotAddr(_) | Op::StrAddr(_) | Op::TableAddr(_) | Op::FnAddr(_)) { continue; }
                 self.node(f, v, i);
                 self.flush(cfg);
             }
@@ -453,10 +461,14 @@ impl Isel {
         self.vregs.push(Vreg { con: Con::Num(0), is_const: false, float: false });
         self.vregs.len() as u32 - 1
     }
+    fn new_float_vreg(&mut self) -> u32 {
+        self.vregs.push(Vreg { con: Con::Num(0), is_const: false, float: true });
+        self.vregs.len() as u32 - 1
+    }
     fn vreg(&mut self, f: &Func, v: Value) -> u32 {
         if self.vreg_of[v.0 as usize] == NONE {
             let r = self.new_vreg();
-            self.vregs[r as usize].float = f.ty(v) == Ty::F64;
+            self.vregs[r as usize].float = f.ty(v).is_float();
             self.vreg_of[v.0 as usize] = r;
         }
         self.vreg_of[v.0 as usize]
@@ -481,8 +493,7 @@ impl Isel {
         if matches!(f.ty(v), Ty::I8 | Ty::I16 | Ty::I32) { return self.strip_w(f, v); }
         while let Op::Cast(a) = f.node(v).op {
             let same = match (f.ty(a), f.ty(v)) {
-                (Ty::F64, to) => to == Ty::F64,
-                (_, Ty::F64) => false,
+                (from, to) if from.is_float() || to.is_float() => from == to,
                 (from, to) if to.bits() < 32 => same_low_half(from, to),
                 (Ty::Bool | Ty::U8 | Ty::U16 | Ty::U32, _) => true,
                 (_, to) if to.bits() == 64 && let Some(l) = wide_source(f, v) => return l,
@@ -514,8 +525,12 @@ impl Isel {
         let v = self.look(f, x, v);
         match f.node(v).op { Op::Const(c) => Some(canon(f.ty(v), c) & width_mask(x)), _ => None }
     }
-    /// An F64 that is zero of either sign.
-    fn float_zero(&self, f: &Func, v: Value) -> bool { matches!(f.node(self.strip(f, v)).op, Op::Const(c) if c << 1 == 0) }
+    /// An F32/F64 that is zero of either sign.
+    fn float_zero(&self, f: &Func, v: Value) -> bool {
+        let s = self.strip(f, v);
+        let ty = f.ty(s);
+        matches!(f.node(s).op, Op::Const(c) if c & !(1u64 << (ty.bits() - 1)) == 0)
+    }
 
     /// The register holding `v`, for an instruction of width `x`.
     fn reg(&mut self, f: &Func, x: bool, v: Value) -> u32 {
@@ -532,7 +547,7 @@ impl Isel {
         // A smaller type has to be extended first.
         while f.ty(v).bits() >= bits {
             v = match f.node(v).op {
-                Op::Cast(a) if f.ty(a) != Ty::F64 && f.ty(a).bits() >= bits => a,
+                Op::Cast(a) if !f.ty(a).is_float() && f.ty(a).bits() >= bits => a,
                 Op::Bin { op: BinOp::And, a, b, .. } if self.once(v) && self.konst(f, false, b).is_some_and(|c| low_ones(c).is_some_and(|n| n >= bits)) => a,
                 _ => break,
             }
@@ -582,7 +597,7 @@ impl Isel {
     /// An operand that may be a constant.
     fn arg(&mut self, f: &Func, v: Value) -> Arg {
         let v = self.strip(f, v);
-        let float = f.ty(v) == Ty::F64;
+        let float = f.ty(v).is_float();
         match con(f, v) {
             Some(c) => { if let Con::Slot(s, _) = c { self.slot_used[s as usize] = true; } Arg { v: NONE, float, c } }
             None => Arg { v: self.whole(f, v), float, c: Con::Num(0) },
@@ -621,19 +636,21 @@ fn con(f: &Func, v: Value) -> Option<Con> {
         Op::Const(c) => Some(Con::Num(canon(f.ty(v), c))),
         Op::SlotAddr(s) => Some(Con::Slot(s.0, 0)),
         Op::StrAddr(s) => Some(Con::Str(s)),
+        Op::TableAddr(n) => Some(Con::Table(n)),
+        Op::FnAddr(s) => Some(Con::Func(s.0)),
         _ => None,
     }
 }
 /// Do the registers of a value and of the value cast agree in the low 32 bits?
 fn same_low_half(from: Ty, to: Ty) -> bool {
-    if from == Ty::F64 || to == Ty::F64 { return from == to; }
+    if from.is_float() || to.is_float() { return from == to; }
     // The value has to survive a cast to a smaller type.
     to.bits() >= 32 || from == to || from.bits() < to.bits() && (!from.is_signed() || to.is_signed())
 }
 /// The load that gives `v`, a cast to 64 bits, if it extends the sign itself.
 fn wide_source(f: &Func, v: Value) -> Option<Value> {
     let Op::Cast(mut a) = f.node(v).op else { return None };
-    if f.ty(v).bits() != 64 || f.ty(v) == Ty::F64 { return None; }
+    if f.ty(v).bits() != 64 || f.ty(v).is_float() { return None; }
     loop {
         let ty = f.ty(a);
         if !ty.is_signed() || ty.bits() == 64 { return None; }
@@ -675,7 +692,7 @@ impl Isel {
     fn sxtw(&self, f: &Func, v: Value) -> Option<Value> {
         let v = self.strip(f, v);
         match f.node(v).op {
-            Op::Cast(a) if f.ty(a).is_signed() && f.ty(a).bits() < 64 && f.ty(v).bits() == 64 && f.ty(v) != Ty::F64 && self.once(v) => Some(a),
+            Op::Cast(a) if f.ty(a).is_signed() && f.ty(a).bits() < 64 && f.ty(v).bits() == 64 && !f.ty(v).is_float() && self.once(v) => Some(a),
             _ => None,
         }
     }
@@ -723,10 +740,11 @@ impl Isel {
     /// Sets the flags for a comparison and returns the condition code.
     fn cmp_flags(&mut self, f: &Func, mut op: CmpOp, mut a: Value, mut b: Value) -> u32 {
         let ty = f.ty(a);
-        if ty == Ty::F64 {
+        if ty.is_float() {
+            let single = ty == Ty::F32;
             if self.float_zero(f, a) && !self.float_zero(f, b) { (a, b, op) = (b, a, swap(op)); }
             let n = self.reg(f, true, a);
-            let (enc, m) = if self.float_zero(f, b) { (FCMP_ZERO, NONE) } else { (FCMP, self.reg(f, true, b)) };
+            let (enc, m) = if self.float_zero(f, b) { (fp_s(FCMP_ZERO, single), NONE) } else { (fp_s(FCMP, single), self.reg(f, true, b)) };
             self.op_fl(SETS_FLAGS | COMPARES, enc, NONE, n, m, NONE);
             return float_code(op);
         }
@@ -805,7 +823,7 @@ impl Isel {
         if !self.near(v) { return None; }
         if let Op::Cmp { op, a, b } = f.node(v).op {
             let ty = f.ty(a);
-            if ty == Ty::F64 { return Some(Cond::Flags(self.cmp_flags(f, op, a, b) ^ neg as u32)); }
+            if ty.is_float() { return Some(Cond::Flags(self.cmp_flags(f, op, a, b) ^ neg as u32)); }
             let x = ty.bits() == 64;
             let (op, a, b) = if self.konst(f, x, a).is_some() { (swap(op), b, a) } else { (op, a, b) };
             if !flags && self.konst(f, x, b) == Some(0) {
@@ -859,7 +877,7 @@ impl Isel {
     }
     fn fits_ccmp(&self, f: &Func, v: Value) -> bool {
         let Some((_, a, b, _)) = self.compare_of(f, v) else { return true };
-        if f.ty(a) == Ty::F64 { return !self.float_zero(f, a) && !self.float_zero(f, b); }
+        if f.ty(a).is_float() { return !self.float_zero(f, a) && !self.float_zero(f, b); }
         let x = f.ty(a).bits() == 64;
         match self.konst(f, x, b).or(self.konst(f, x, a)) { Some(c) => (-31..32).contains(&sext(x, c)), None => true }
     }
@@ -872,10 +890,10 @@ impl Isel {
             return NE;
         };
         let ty = f.ty(a);
-        if ty == Ty::F64 {
+        if ty.is_float() {
             let want = float_code(op) ^ neg as u32;
             let (n, m) = (self.reg(f, true, a), self.reg(f, true, b));
-            self.op_fl(SETS_FLAGS, fccmp(nzcv_for(if other { want } else { want ^ 1 }), cc), NONE, n, m, NONE);
+            self.op_fl(SETS_FLAGS, fp_s(fccmp(nzcv_for(if other { want } else { want ^ 1 }), cc), ty == Ty::F32), NONE, n, m, NONE);
             return want;
         }
         let x = ty.bits() == 64;
@@ -940,15 +958,41 @@ impl Isel {
         let ty = node.ty;
         let x = ty.bits() == 64;
         match node.op {
-            Op::Param | Op::Const(_) | Op::SlotAddr(_) | Op::StrAddr(_) => {}
+            Op::Param | Op::Const(_) | Op::SlotAddr(_) | Op::StrAddr(_) | Op::TableAddr(_) | Op::FnAddr(_) => {}
             Op::Call { callee, args } => self.call(f, v, Target::Func(callee), f.args(args)),
-            Op::CallC { f: c, args } => self.call(f, v, Target::Import(Import::C(c)), f.args(args)),
+            Op::CallAt { args } => self.call_to(f, v, None, f.args(args)),
+            Op::CallC { f: c, args } => {
+                let target = match c {
+                    CFn::Malloc => Target::Runtime(Runtime::Malloc),
+                    CFn::Realloc => Target::Runtime(Runtime::Realloc),
+                    CFn::Free => Target::Runtime(Runtime::Free),
+                    c => Target::Import(Import::C(c)),
+                };
+                self.call(f, v, target, f.args(args))
+            }
             Op::Bin { op: BinOp::Rem, a, b, .. } if ty == Ty::F64 => self.call(f, v, Target::Import(Import::Fmod), &[a, b]),
-            Op::PrintVal(a) if f.ty(a) == Ty::F64 && con(f, self.strip(f, a)).is_none() => self.call(f, v, Target::Runtime(Runtime::PrintF64), &[a]),
+            Op::Bin { op: BinOp::Rem, a, b, .. } if ty == Ty::F32 => {
+                let (na, nb) = (self.reg(f, false, a), self.reg(f, false, b));
+                let (da, db, dr) = (self.new_float_vreg(), self.new_float_vreg(), self.new_float_vreg());
+                self.op(FCVT_DS, da, na, NONE);
+                self.op(FCVT_DS, db, nb, NONE);
+                let at = self.pool.len() as u32;
+                self.pool.push(Arg { v: da, float: true, c: Con::Num(0) });
+                self.pool.push(Arg { v: db, float: true, c: Con::Num(0) });
+                self.calls.push(Call { target: Some(Target::Import(Import::Fmod)), at, len: 2, more: 0 });
+                self.push(K::Call, 0, NONE, dr, self.calls.len() as u32 - 1);
+                let d = self.vreg(f, v);
+                self.op(FCVT_SD, d, dr, NONE);
+            }
+            Op::PrintVal(a) if f.ty(a).is_float() && con(f, self.strip(f, a)).is_none() => {
+                let rt = if f.ty(a) == Ty::F32 { Runtime::PrintF32 } else { Runtime::PrintF64 };
+                self.call(f, v, Target::Runtime(rt), &[a]);
+            }
             Op::PrintStr(_) | Op::PrintVal(_) | Op::PrintFixed { .. } => self.print(f, v, index),
-            Op::PrintBytes { addr, len } => self.call(f, v, Target::Import(Import::Fwrite), &[addr, len]),
+            Op::PrintBytes { addr, len } => self.call(f, v, Target::Runtime(Runtime::PrintBytes), &[addr, len]),
             Op::Format { a, debug, buf } => {
-                self.call(f, v, Target::Runtime(Runtime::FormatF64), &[buf, a]);
+                let rt = if f.ty(a).is_float() { Runtime::FormatF64 } else { Runtime::FormatInt };
+                self.call(f, v, Target::Runtime(rt), &[buf, a]);
                 self.calls.last_mut().unwrap().more = pon_codegen::format_mode(f.ty(a), debug);
             }
             Op::FormatFixed { a, digits, buf } => {
@@ -963,6 +1007,7 @@ impl Isel {
             Op::Load { addr, off } => {
                 let op = match ty {
                     Ty::F64 => mem_op(3, true, 1),
+                    Ty::F32 => mem_op(2, true, 1),
                     _ if self.wide[v.0 as usize] => mem_op(ty.size().ilog2(), false, 2),
                     Ty::I8 | Ty::I16 => mem_op(ty.size().ilog2(), false, 3),
                     _ => mem_op(ty.size().ilog2(), false, 1),
@@ -973,13 +1018,13 @@ impl Isel {
             Op::Store { addr, off, a } => {
                 let ty = f.ty(a);
                 let log = ty.size().ilog2();
-                let (op, value) = if ty == Ty::F64 {
+                let (op, value) = if ty.is_float() {
                     let v = self.strip(f, a);
                     match f.node(v).op {
                         // Zero is there already, and other constants are cheaper to make in x registers.
-                        Op::Const(0) => (mem_op(3, false, 0), ZERO),
-                        Op::Const(c) if self.vreg_of[v.0 as usize] == NONE => (mem_op(3, false, 0), self.extra_const(Con::Num(c), false)),
-                        _ => (mem_op(3, true, 0), self.reg(f, true, v)),
+                        Op::Const(0) => (mem_op(log, false, 0), ZERO),
+                        Op::Const(c) if self.vreg_of[v.0 as usize] == NONE => (mem_op(log, false, 0), self.extra_const(Con::Num(c), false)),
+                        _ => (mem_op(log, true, 0), self.reg(f, true, v)),
                     }
                 } else if ty.bits() == 64 {
                     (mem_op(3, false, 0), self.regz(f, true, a))
@@ -988,19 +1033,26 @@ impl Isel {
                 };
                 self.access(f, op, addr, off, NONE, value);
             }
-            Op::Packet { a, b, c, .. } => {
+            Op::Vector { a, b, c, .. } => {
+                self.expressions = true;
+                let d = if ty == Ty::Unit { NONE } else { self.vreg(f, v) };
+                let a = self.reg(f, true, a);
+                let b = self.reg(f, f.ty(b).bits() == 64, b);
+                let c = self.reg(f, f.ty(c).bits() == 64, c);
+                self.t.push(Mi { k: K::Packet, a, b, c, d, n: v.0, ..Mi::default() });
+            }
+            Op::Packet { a, b, .. } => {
                 let d = if ty == Ty::Unit { NONE } else { self.vreg(f, v) };
                 let a = self.reg(f, true, a);
                 let b = b.map_or(NONE, |x| self.reg(f, f.ty(x).bits() == 64, x));
-                let c = c.map_or(NONE, |x| self.reg(f, true, x));
-                self.t.push(Mi { k: K::Packet, a, b, c, d, n: v.0, ..Mi::default() });
+                self.t.push(Mi { k: K::Packet, a, b, c: NONE, d, n: v.0, ..Mi::default() });
             }
             Op::Copy { size: 0, .. } => {}
             Op::Copy { to, from, size, .. } if size > MAX_INLINE_COPY => {
                 let at = self.pool.len() as u32;
                 for v in [to, from] { let a = self.arg(f, v); self.pool.push(a); }
                 self.pool.push(Arg { v: NONE, float: false, c: Con::Num(size as u64) });
-                self.calls.push(Call { target: Target::Import(Import::C(CFn::Memcpy)), at, len: 3, more: 0 });
+                self.calls.push(Call { target: Some(Target::Import(Import::C(CFn::Memcpy))), at, len: 3, more: 0 });
                 self.push(K::Call, 0, NONE, NONE, self.calls.len() as u32 - 1);
             }
             Op::Copy { to, from, size, .. } => {
@@ -1019,18 +1071,26 @@ impl Isel {
             _ => {
                 let d = self.vreg(f, v);
                 match node.op {
-                    Op::Bin { op, a, b, .. } if ty == Ty::F64 => {
+                    Op::Bin { op, a, b, .. } if ty.is_float() => {
                         let (n, m) = (self.reg(f, x, a), self.reg(f, x, b));
-                        self.op(match op { BinOp::Add => FADD, BinOp::Sub => FSUB, BinOp::Mul => FMUL, _ => FDIV }, d, n, m);
+                        let enc = match op { BinOp::Add => FADD, BinOp::Sub => FSUB, BinOp::Mul => FMUL, _ => FDIV };
+                        self.op(fp_s(enc, ty == Ty::F32), d, n, m);
                     }
-                    Op::Neg { a, .. } if ty == Ty::F64 => self.float_unary(f, FNEG, BinOp::Mul, FNMUL, d, a),
-                    Op::Float { op, a } => match op {
-                        FloatOp::Abs => self.float_unary(f, FABS, BinOp::Sub, FABD, d, a),
-                        _ => {
-                            let n = self.reg(f, x, a);
-                            self.op(match op { FloatOp::Sqrt => FSQRT, FloatOp::Floor => FRINTM, FloatOp::Ceil => FRINTP, FloatOp::Trunc => FRINTZ, _ => FRINTA }, d, n, NONE);
+                    Op::Neg { a, .. } if ty.is_float() => {
+                        let s = ty == Ty::F32;
+                        self.float_unary(f, fp_s(FNEG, s), BinOp::Mul, fp_s(FNMUL, s), d, a);
+                    }
+                    Op::Float { op, a } => {
+                        let s = ty == Ty::F32;
+                        match op {
+                            FloatOp::Abs => self.float_unary(f, fp_s(FABS, s), BinOp::Sub, fp_s(FABD, s), d, a),
+                            _ => {
+                                let n = self.reg(f, x, a);
+                                let enc = match op { FloatOp::Sqrt => FSQRT, FloatOp::Floor => FRINTM, FloatOp::Ceil => FRINTP, FloatOp::Trunc => FRINTZ, _ => FRINTA };
+                                self.op(fp_s(enc, s), d, n, NONE);
+                            }
                         }
-                    },
+                    }
                     Op::Bin { op: op @ (BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::And | BinOp::Or | BinOp::Xor | BinOp::Shl | BinOp::Shr), a, b, trap, loc } if small(ty) =>
                         self.small_bin(f, op, ty, self.clean[v.0 as usize], d, a, b, trap.then_some(loc)),
                     Op::Not(a) if small(ty) => {
@@ -1069,20 +1129,23 @@ impl Isel {
                         if trap { self.trap_if(b_cond(VS), NONE, T_NEG, loc); }
                     }
                     Op::Cast(a) => self.cast(f, ty, d, a),
-                    Op::Select { cond, a, b } if ty == Ty::F64 => {
+                    Op::Select { cond, a, b } if ty.is_float() => {
                         let cc = self.flags(f, cond, false, 0);
                         let (n, m) = (self.reg(f, x, a), self.reg(f, x, b));
-                        self.op_fl(READS_FLAGS, fcsel(cc), d, n, m, NONE);
+                        self.op_fl(READS_FLAGS, fp_s(fcsel(cc), ty == Ty::F32), d, n, m, NONE);
                     }
                     Op::Select { cond, a, b } => self.select(f, x, d, cond, a, b),
                     Op::MulHi { a, b } => self.mul_hi(f, ty, d, a, b, 0),
+                    Op::Bit { op, a } => self.bit_op(f, v, op, ty, d, a),
+                    Op::Rotate { left, a, b } => self.rotate_op(f, v, left, ty, d, a, b),
                     _ => unreachable!(),
                 }
             }
         }
     }
 
-    fn call(&mut self, f: &Func, v: Value, target: Target, args: &[Value]) {
+    fn call(&mut self, f: &Func, v: Value, target: Target, args: &[Value]) { self.call_to(f, v, Some(target), args) }
+    fn call_to(&mut self, f: &Func, v: Value, target: Option<Target>, args: &[Value]) {
         let at = self.pool.len() as u32;
         // `arg` may not push to the pool, so the range stays whole.
         for &a in args { let a = self.arg(f, a); self.pool.push(a); }
@@ -1104,7 +1167,7 @@ impl Isel {
         self.op(alone, d, n, NONE);
     }
 
-    fn float_to_int(&mut self, f: &Func, ty: Ty, d: u32, a: Value) {
+    fn float_to_int(&mut self, f: &Func, single: bool, ty: Ty, d: u32, a: Value) {
         let mut s = self.strip(f, a);
         let mut mode = TO_Z;
         if self.once(s) && let Op::Float { op, a } = f.node(s).op {
@@ -1113,11 +1176,11 @@ impl Isel {
         }
         let n = self.reg(f, true, s);
         let signed = ty.is_signed();
-        if !small(ty) { self.op(fcvt(mode, signed, ty.bits() == 64), d, n, NONE); return; }
+        if !small(ty) { self.op(fp_s(fcvt(mode, signed, ty.bits() == 64), single), d, n, NONE); return; }
         // The instruction saturates at the limits of 32 bits, so go on from there.
         let top = (1u64 << (ty.bits() - signed as u32)) - 1;
         let t = self.new_vreg();
-        self.op(fcvt(mode, signed, false), t, n, NONE);
+        self.op(fp_s(fcvt(mode, signed, false), single), t, n, NONE);
         let max = self.extra_const(Con::Num(top), false);
         let first = if signed { self.new_vreg() } else { d };
         match arith_imm(top) {
@@ -1135,11 +1198,16 @@ impl Isel {
     /// Only reached for casts that change the register.
     fn cast(&mut self, f: &Func, ty: Ty, d: u32, a: Value) {
         let from = f.ty(a);
-        if from == Ty::F64 { return self.float_to_int(f, ty, d, a); }
-        if ty == Ty::F64 {
+        if from.is_float() && ty.is_float() {
+            let n = self.reg(f, true, a);
+            self.op(if ty == Ty::F64 { FCVT_DS } else { FCVT_SD }, d, n, NONE);
+            return;
+        }
+        if from.is_float() { return self.float_to_int(f, from == Ty::F32, ty, d, a); }
+        if ty.is_float() {
             let (x, a) = match self.sxtw(f, a) { Some(w) if from.is_signed() => (false, w), _ => (from.bits() == 64, a) };
             let n = self.reg(f, x, a);
-            self.op(icvtf(from.is_signed(), x), d, n, NONE);
+            self.op(fp_s(icvtf(from.is_signed(), x), ty == Ty::F32), d, n, NONE);
         } else if small(ty) {
             let n = self.low(f, a, ty.bits());
             self.extend(ty, d, n);
@@ -1238,6 +1306,7 @@ impl Isel {
                 let konst = self.konst(f, x, a).or(self.konst(f, x, b)).and_then(|c| add_imm_of(c, x)).is_some();
                 if !konst {
                     if self.mul_add(f, MADD, x, d, Some(a), b) || self.mul_add(f, MADD, x, d, Some(b), a) { return; }
+                    if x && (self.add_carry(f, d, a, b) || self.add_carry(f, d, b, a)) { return; }
                     if self.add_bool(f, x, d, a, b) || self.add_bool(f, x, d, b, a) { return; }
                     if self.rotate(f, x, d, a, b) { return; }
                 }
@@ -1245,6 +1314,7 @@ impl Isel {
             }
             BinOp::Sub => {
                 if self.mul_add(f, MSUB, x, d, Some(a), b) { return; }
+                if x && self.sub_borrow(f, d, a, b) { return; }
                 self.add_sub(f, SUB, x, d, a, b);
             }
             BinOp::Mul => self.mul(f, ty, d, a, b, trap, loc),
@@ -1359,6 +1429,40 @@ impl Isel {
         let cc = self.flags(f, s, false, 0);
         let n = self.regz(f, x, a);
         self.csel(CSINC, x, cc ^ 1, d, n, n);
+        true
+    }
+
+    /// `(a_hi + b_hi) + ((a_lo + b_lo) < a_lo) as u64` -> `adds xzr, a_lo, b_lo; adc d, a_hi, b_hi`.
+    fn add_carry(&mut self, f: &Func, d: u32, sum: Value, carry: Value) -> bool {
+        let sum = self.look(f, true, sum);
+        if !self.once(sum) { return false; }
+        let Op::Bin { op: BinOp::Add, a: a_hi, b: b_hi, trap: false, .. } = f.node(sum).op else { return false };
+        let mut c = carry;
+        while let Op::Cast(inner) = f.node(c).op { if !self.once(c) { return false; } c = inner; }
+        if !self.once(c) { return false; }
+        let Op::Cmp { op: CmpOp::Lt, a: lo, b: side } = f.node(c).op else { return false };
+        if f.ty(lo) != Ty::U64 { return false; }
+        let Op::Bin { op: BinOp::Add, a: a_lo, b: b_lo, trap: false, .. } = f.node(lo).op else { return false };
+        if side != a_lo && side != b_lo { return false; }
+        let (nh, mh) = (self.regz(f, true, a_hi), self.regz(f, true, b_hi));
+        self.add_either(f, ADDS, true, NONE, a_lo, b_lo);
+        self.op_fl(READS_FLAGS, ADC_X, d, nh, mh, NONE);
+        true
+    }
+
+    /// `(a_hi - b_hi) - (a_lo < b_lo) as u64` -> `subs xzr, a_lo, b_lo; sbc d, a_hi, b_hi`.
+    fn sub_borrow(&mut self, f: &Func, d: u32, diff: Value, borrow: Value) -> bool {
+        let diff = self.look(f, true, diff);
+        if !self.once(diff) { return false; }
+        let Op::Bin { op: BinOp::Sub, a: a_hi, b: b_hi, trap: false, .. } = f.node(diff).op else { return false };
+        let mut c = borrow;
+        while let Op::Cast(inner) = f.node(c).op { if !self.once(c) { return false; } c = inner; }
+        if !self.once(c) { return false; }
+        let Op::Cmp { op: CmpOp::Lt, a: a_lo, b: b_lo } = f.node(c).op else { return false };
+        if f.ty(a_lo) != Ty::U64 { return false; }
+        let (nh, mh) = (self.regz(f, true, a_hi), self.regz(f, true, b_hi));
+        self.add_sub(f, SUBS, true, NONE, a_lo, b_lo);
+        self.op_fl(READS_FLAGS, SBC_X, d, nh, mh, NONE);
         true
     }
 
@@ -1595,7 +1699,7 @@ impl Isel {
     fn index(&mut self, f: &Func, v: Value) -> (u32, u32) {
         let v = self.strip(f, v);
         if self.vreg_of[v.0 as usize] == NONE && self.near(v) && let Op::Cast(a) = f.node(v).op {
-            if f.ty(v) == Ty::U32 && f.ty(a) != Ty::F64 { return (self.reg(f, false, v), UXTW); }
+            if f.ty(v) == Ty::U32 && !f.ty(a).is_float() { return (self.reg(f, false, v), UXTW); }
             if f.ty(a).is_signed() && f.ty(a).bits() < 64 && f.ty(v).bits() == 64 { return (self.reg(f, false, a), SXTW_INDEX); }
         }
         (self.reg(f, true, v), UXTX)
@@ -1707,6 +1811,126 @@ impl Isel {
         }
     }
 
+    fn bit_op(&mut self, f: &Func, v: Value, op: BitOp, ty: Ty, d: u32, a: Value) {
+        let src_ty = f.ty(a);
+        let bits = src_ty.bits();
+        let x = bits == 64;
+        match op {
+            BitOp::LeadingZeros => {
+                if bits >= 32 {
+                    let n = self.reg(f, x, a);
+                    self.op(clz(x, 0, 0), d, n, NONE);
+                } else {
+                    let n = self.reg(f, false, a);
+                    let t = self.new_vreg();
+                    self.op(clz(false, 0, 0), t, n, NONE);
+                    self.op(arith_i(SUB, false, 32 - bits), d, t, NONE);
+                }
+            }
+            BitOp::TrailingZeros => {
+                if bits >= 32 {
+                    let n = self.reg(f, x, a);
+                    let t = self.new_vreg();
+                    self.op(rbit(x, 0, 0), t, n, NONE);
+                    self.op(clz(x, 0, 0), d, t, NONE);
+                } else {
+                    let n = self.low(f, a, bits);
+                    let t1 = self.new_vreg();
+                    let t2 = self.new_vreg();
+                    self.op(logic_imm(ORR, false, 0, 0, bitmask(1 << bits, false).unwrap()), t1, n, NONE);
+                    self.op(rbit(false, 0, 0), t2, t1, NONE);
+                    self.op(clz(false, 0, 0), d, t2, NONE);
+                }
+            }
+            BitOp::CountOnes => {
+                let n = self.reg(f, x, a);
+                let f1 = self.new_float_vreg();
+                let f2 = self.new_float_vreg();
+                self.op(if x { FMOV_DX } else { FMOV_SW }, f1, n, NONE);
+                self.op(CNT_8B, f2, f1, NONE);
+                if bits == 8 {
+                    self.op(FMOV_WS, d, f2, NONE);
+                } else {
+                    let f3 = self.new_float_vreg();
+                    self.op(ADDV_8B, f3, f2, NONE);
+                    self.op(FMOV_WS, d, f3, NONE);
+                }
+            }
+            BitOp::SwapBytes => match bits {
+                8 => {
+                    let n = if self.clean[v.0 as usize] { self.reg(f, false, a) } else { self.low(f, a, 8) };
+                    self.op(sh(ORR, false, LSL, 0), d, ZERO, n);
+                }
+                16 => {
+                    let n = self.low(f, a, 16);
+                    let t = if self.clean[v.0 as usize] { self.new_vreg() } else { d };
+                    self.op(rev16(false, 0, 0), t, n, NONE);
+                    if t != d { self.extend(ty, d, t); }
+                }
+                _ => {
+                    let n = self.reg(f, x, a);
+                    self.op(rev(x, 0, 0), d, n, NONE);
+                }
+            },
+            BitOp::ReverseBits => {
+                if bits >= 32 {
+                    let n = self.reg(f, x, a);
+                    self.op(rbit(x, 0, 0), d, n, NONE);
+                } else {
+                    let n = self.low(f, a, bits);
+                    let t = self.new_vreg();
+                    self.op(rbit(false, 0, 0), t, n, NONE);
+                    self.op(shift_imm(LSR, false, 0, 0, 32 - bits), d, t, NONE);
+                }
+            }
+        }
+    }
+
+    fn rotate_op(&mut self, f: &Func, v: Value, left: bool, ty: Ty, d: u32, a: Value, b: Value) {
+        let bits = ty.bits();
+        let x = bits == 64;
+        let dup_small = |s: &mut Self, a: Value| {
+            let n = s.reg(f, false, a);
+            let dup = s.new_vreg();
+            s.op(sh(ORR, false, LSL, bits), dup, n, n);
+            dup
+        };
+        if let Some(c) = self.konst(f, false, b) {
+            let k = (c as u32) & (bits - 1);
+            let r = if left { (bits - k) & (bits - 1) } else { k };
+            if r == 0 {
+                let n = if small(ty) && !self.clean[v.0 as usize] { self.low(f, a, bits) } else { self.reg(f, x, a) };
+                self.op(sh(ORR, x, LSL, 0), d, ZERO, n);
+                return;
+            }
+            if bits >= 32 {
+                let n = self.reg(f, x, a);
+                self.op(extr(x, r), d, n, n);
+            } else {
+                let dup = dup_small(self, a);
+                self.op(bfx(false, false, r, bits), d, dup, NONE);
+            }
+            return;
+        }
+        let mut m = self.reg(f, false, b);
+        if left {
+            let neg = self.new_vreg();
+            self.op(SUB, neg, ZERO, m);
+            m = neg;
+        }
+        if bits >= 32 {
+            let n = self.reg(f, x, a);
+            self.op(shift_reg(ROR, x, 0, 0, 0), d, n, m);
+        } else {
+            let dup = dup_small(self, a);
+            let amt = self.new_vreg();
+            self.op(logic_imm(AND, false, 0, 0, bitmask((bits - 1) as u64, false).unwrap()), amt, m, NONE);
+            let t = if self.clean[v.0 as usize] { self.new_vreg() } else { d };
+            self.op(shift_reg(LSR, false, 0, 0, 0), t, dup, amt);
+            if t != d { self.extend(ty, d, t); }
+        }
+    }
+
     /// Upper half of a product, shifted right by `by`.
     fn mul_hi(&mut self, f: &Func, ty: Ty, d: u32, a: Value, b: Value, by: u32) {
         let (x, signed) = (ty.bits() == 64, ty.is_signed());
@@ -1804,9 +2028,9 @@ impl Isel {
             match f.node(v).op {
                 Op::PrintStr(_) => {}
                 Op::PrintVal(a) | Op::PrintFixed { a, .. } => if self.known(f, a).is_none() {
-                    // F64 has a routine of its own, except with a fixed number
+                    // F32/F64 have a routine of their own, except with a fixed number
                     // of digits, but then NaN needs a second format.
-                    if f.ty(a) == Ty::F64 {
+                    if f.ty(a).is_float() {
                         if floats == 1 || matches!(f.node(v).op, Op::PrintVal(_)) { break; }
                         floats = 1;
                     }
@@ -1832,7 +2056,7 @@ impl Isel {
                         (None, op) => {
                             let v = if ty.bits() == 64 { self.strip(f, a) } else { self.strip_w(f, a) };
                             let v = self.whole(f, v);
-                            self.pool.push(Arg { v, float: ty == Ty::F64, c: Con::Num(0) });
+                            self.pool.push(Arg { v, float: ty.is_float(), c: Con::Num(0) });
                             tys.push(ty);
                             match op {
                                 Op::PrintFixed { digits, .. } => {
@@ -1861,7 +2085,7 @@ impl Isel {
     /// The bits of a printed value, if known.
     fn known(&self, f: &Func, a: Value) -> Option<u64> {
         let ty = f.ty(a);
-        if ty == Ty::F64 { return match f.node(self.strip(f, a)).op { Op::Const(c) => Some(c), _ => None }; }
+        if ty.is_float() { return match f.node(self.strip(f, a)).op { Op::Const(c) => Some(c), _ => None }; }
         self.konst(f, ty.bits() == 64, a)
     }
 }

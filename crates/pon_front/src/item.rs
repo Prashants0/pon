@@ -1,31 +1,30 @@
 //! The parts of items that are not code: attributes, signatures, fields and
 //! variants, constants and written types. `scan` and `lower_fn` share them.
 use crate::lex::{self, Lexer, T};
-use crate::types::{BOOL, FAULTS, ISIZE, Tv, is_int_ty, limit};
-use crate::{ConstSig, ConstValue, FieldSig, FnSig, Form, Len, Prim, StructSig, Type, VariantSig, diag, diag_fix};
+use crate::modules::{Modules, SEP};
+use crate::types::{BOOL, Tv, is_int_ty, limit};
+use crate::written::{ANON, FIRST, Of, Scope, generics, ty, where_clauses};
+use crate::{AliasSig, ConstSig, ConstValue, FieldSig, FnSig, Form, Known, Prim, StructSig, Type, VariantSig, diag, diag_fix};
 use pon_ir::{Diag, Fix};
+use std::sync::Arc;
 
-/// Deepest nesting of a written type.
-const MAX_TYPE_NEST: u32 = 24;
-
-const PRIMS: [(&str, Prim); 14] = [
+const PRIMS: [(&str, Prim); 17] = [
     ("()", Prim::Unit), ("bool", Prim::Bool), ("i32", Prim::I32), ("u32", Prim::U32), ("i64", Prim::I64), ("u64", Prim::U64),
     ("usize", Prim::Usize), ("i8", Prim::I8), ("u8", Prim::U8), ("i16", Prim::I16), ("u16", Prim::U16), ("f64", Prim::F64),
-    ("isize", Prim::Isize), ("char", Prim::Char),
+    ("isize", Prim::Isize), ("char", Prim::Char), ("f32", Prim::F32), ("i128", Prim::I128), ("u128", Prim::U128),
 ];
 /// Name of a primitive type given its number.
 pub fn prim_name(t: Tv) -> &'static str { PRIMS[t as usize].0 }
+pub fn prim_of(t: Tv) -> Option<Prim> { PRIMS.get(t as usize).map(|p| p.1) }
 
 pub fn prim(s: &[u8]) -> Option<Prim> {
     Some(match s {
         b"i32" => Prim::I32, b"u32" => Prim::U32, b"i64" => Prim::I64, b"u64" => Prim::U64, b"usize" => Prim::Usize,
-        b"bool" => Prim::Bool, b"f64" => Prim::F64, b"u8" => Prim::U8, b"i8" => Prim::I8, b"i16" => Prim::I16, b"u16" => Prim::U16,
-        b"isize" => Prim::Isize, b"char" => Prim::Char, _ => return None,
+        b"bool" => Prim::Bool, b"f64" => Prim::F64, b"f32" => Prim::F32, b"u8" => Prim::U8, b"i8" => Prim::I8, b"i16" => Prim::I16, b"u16" => Prim::U16,
+        b"isize" => Prim::Isize, b"char" => Prim::Char, b"i128" => Prim::I128, b"u128" => Prim::U128, _ => return None,
     })
 }
 
-/// Types of Rust that Pon knows of but does not have.
-pub const OTHER_TYPES: [&str; 8] = ["i128", "u128", "f32", "f16", "f128", "Box", "HashMap", "HashSet"];
 
 pub struct Param {
     pub name: (u32, u32),
@@ -38,37 +37,42 @@ pub struct Param {
     pub apart: bool,
 }
 #[derive(Default)]
-pub struct Header {
+pub struct Header<'a> {
     pub name: (u32, u32), pub hash: u32, pub params: Vec<Param>, pub ret: Type, pub ret_at: (u32, u32), pub has_self: bool,
-    /// The lifetimes declared in `<..>`.
-    pub lifetimes: Vec<Life>,
-    /// Parameters from which the result borrows, as bits.
-    pub from: u8,
-    /// The same for each lifetime in the result, in the order they are written. Empty if that
-    /// is the same for all.
-    pub each: Vec<u8>,
-    /// For each parameter, those whose references have the same lifetime.
-    pub same: [u8; 8],
-    /// Parameters with references of several lifetimes in them, as bits.
-    pub mixed: u8,
+    /// The lifetimes and type parameters, to begin with those of what is around it.
+    pub scope: Scope<'a>,
+    /// It is in a trait, where a `;` can stand instead of the body.
+    pub may_end: bool,
+    /// It is a constant of a trait or `impl`, which has a value instead of parameters and a body.
+    pub constant: bool,
 }
-
-/// The lifetime of a reference in a signature, and where it stands.
-#[derive(Clone, Copy)]
-pub struct Life { pub hash: u32, pub at: (u32, u32) }
-/// It is not written.
-const ELIDED: u32 = 0;
-fn life(lx: &Lexer) -> Life { Life { hash: if text(lx) == b"'_" { ELIDED } else { lex::hash(text(lx)) }, at: (lx.start, lx.end) } }
-fn is_static(l: Life) -> bool { l.hash == lex::hash(b"'static") }
 
 /// What the attributes before an item say.
 #[derive(Default, Clone, Copy)]
-pub struct Attrs { pub test: bool, pub inline: bool, pub derive: Option<(u32, u32)>, pub traits: u8 }
-pub const CLONE: u8 = 1;
-pub const COPY: u8 = 2;
-pub const DEBUG: u8 = 4;
-pub const EQ: u8 = 8;
-pub const TOTAL: u8 = 16;
+pub struct Attrs { pub test: bool, pub inline: bool, pub derive: Option<(u32, u32)>, pub traits: u16, pub open: Open, pub testing: bool, pub repr: Repr,
+    /// `#[ignore]`: a test that runs only when asked for.
+    pub ignored: bool,
+    /// `#[should_panic]`, and the text that the message must have in it, or an empty place.
+    pub panics: Option<(u32, u32)>,
+    pub deprecated: bool,
+    /// The place of `#[non_exhaustive]`.
+    pub unfinished: Option<(u32, u32)>,
+}
+impl Attrs {
+    /// Do they say nothing but what matters to warnings, tools and readers?
+    pub fn harmless(&self) -> bool { !self.test && !self.inline && !self.testing && !self.ignored && self.derive.is_none() && self.repr.at.is_none() && self.panics.is_none() && self.unfinished.is_none() }
+}
+/// What `#[repr(..)]` says of a type. Only the type of the numbers of an enum changes what a program does.
+#[derive(Default, Clone, Copy)]
+pub struct Repr { pub at: Option<(u32, u32)>, number: Option<Prim>, hints: u8 }
+/// The hints of `Repr`: `C`, `Rust`, `transparent` and `align(..)`.
+const HINTS: [&[u8]; 4] = [b"C", b"Rust", b"transparent", b"align"];
+const C: u8 = 1;
+const RUST: u8 = 2;
+const CLEAR: u8 = 4;
+/// From where something can be seen: only its own module, everywhere, everywhere in the file, or the module around.
+#[derive(Clone, Copy, PartialEq, Default, Debug)]
+pub enum Open { #[default] No, All, File, Above }
 
 pub fn text<'a>(lx: &Lexer<'a>) -> &'a [u8] { &lx.src[lx.start as usize..lx.end as usize] }
 fn shown(s: &[u8]) -> std::borrow::Cow<'_, str> { String::from_utf8_lossy(s) }
@@ -86,7 +90,7 @@ pub fn unexpected(lx: &Lexer, wanted: &str) -> Diag {
             });
             diag_fix("doc-comment", s, e, d, fix)
         }
-        T::Hash => diag("unsupported", s, e, "attributes are only supported on functions, structs and enums".into()),
+        T::Hash => diag("unsupported", s, e, "attributes are only supported before items and `let`".into()),
         t => {
             let reserved = t >= T::As && t <= T::OtherKw && wanted.ends_with("name");
             let word = if reserved { "the reserved word " } else { "" };
@@ -113,7 +117,7 @@ pub fn attribute(lx: &mut Lexer, diags: &mut Vec<Diag>, attrs: &mut Attrs) -> bo
     lx.next();
     let name = text(lx);
     let mut ok = false;
-    let mut msg = "only `#[test]`, `#[inline]`, `#[inline(never)]`, `#[inline(always)]`, `#[allow(..)]` and `#[derive(..)]` are supported";
+    let mut msg = "only `#[test]`, `#[inline]`, `#[inline(never)]`, `#[inline(always)]`, `#[allow(..)]`, `#[derive(..)]`, `#[repr(..)]`, `#[cfg(test)]`, `#[should_panic]`, `#[ignore]` and those for warnings and documentation, such as `#[must_use]`, are supported";
     if matches!(name, b"test" | b"inline") {
         lx.next();
         ok = true;
@@ -126,24 +130,46 @@ pub fn attribute(lx: &mut Lexer, diags: &mut Vec<Diag>, attrs: &mut Attrs) -> bo
             lx.next();
         }
         if name == b"test" { attrs.test = true } else { attrs.inline = true }
-    } else if name == b"allow" {
-        // It is about warnings, of which there are none.
+    } else if name == b"should_panic" {
         lx.next();
-        ok = lx.tok == T::LParen;
-        while ok && lx.tok != T::RParen {
+        let mut text = Some((0, 0));
+        if lx.tok == T::LParen {
             lx.next();
-            ok = matches!(lx.tok, T::Ident | T::PathSep | T::Comma | T::RParen);
-        }
+            ok = text_word(lx) == b"expected";
+            lx.next();
+            if ok { text = given(lx, diags) }
+            if lx.tok == T::Comma { lx.next() }
+            ok &= lx.tok == T::RParen;
+            lx.next();
+        } else if lx.tok == T::Eq { (ok, text) = (true, given(lx, diags)) } else { ok = true }
+        ok &= text.is_some() && attrs.panics.is_none();
+        attrs.panics = text;
+        msg = "expected `#[should_panic]` or `#[should_panic(expected = \"part of the message\")]`, once";
+    } else if harmless(lx, diags, attrs) {
+        ok = true;
+    } else if name == b"cfg" {
         lx.next();
+        msg = "in `#[cfg(..)]`, only `test` is supported, for what is there only for tests";
+        if lx.tok == T::LParen {
+            lx.next();
+            match condition(lx, 0).filter(|_| lx.tok == T::RParen) {
+                Some([program, true]) => { lx.next(); (ok, attrs.testing) = (true, attrs.testing | !program) }
+                Some(_) => msg = "what is there only without tests is not supported; leave out `#[cfg(not(test))]`, and give what is only for tests another name",
+                None => {}
+            }
+        }
+    } else if name == b"repr" {
+        match representation(lx, &mut attrs.repr) { Ok(()) => ok = true, Err(m) => msg = m }
+        attrs.repr.at.get_or_insert((start, lx.end));
     } else if name == b"derive" {
         lx.next();
         ok = lx.tok == T::LParen;
         if ok { lx.next() }
         while ok && lx.tok != T::RParen {
-            let bit = match text(lx) { b"Clone" => CLONE, b"Copy" => COPY, b"Debug" => DEBUG, b"PartialEq" => EQ, b"Eq" => TOTAL, _ => 0 };
+            let bit = Known::NAMES[..Known::Display as usize].iter().position(|n| n.as_bytes() == text(lx)).map_or(0, |i| 1 << i);
             if bit == 0 {
                 ok = false;
-                msg = "only `Clone`, `Copy`, `Debug`, `PartialEq` and `Eq` can be derived";
+                msg = "only `Clone`, `Copy`, `Debug`, `Default`, `PartialEq`, `Eq`, `PartialOrd`, `Ord` and `Hash` can be derived";
             } else if attrs.traits & bit != 0 {
                 diags.push(diag("duplicate-name", lx.start, lx.end, format!("`{}` is derived twice", shown(text(lx)))));
             }
@@ -186,41 +212,39 @@ pub fn skip_group(lx: &mut Lexer) {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Start { Fn, Struct, Enum, Const, Impl }
+pub enum Start { Fn, ConstFn, Struct, Enum, Const, Static, Impl, Trait, Type, Use, Mod }
 
 /// `[pub]` and the keyword of an item, leaving the lexer after it and `line`
 /// set to its 1-based line. On failure, reports it and leaves the offending
 /// token current. `inside`: in an `impl` block.
-pub fn item_start(lx: &mut Lexer, diags: &mut Vec<Diag>, line: &mut u32, inside: bool) -> Option<Start> {
+pub fn item_start(lx: &mut Lexer, diags: &mut Vec<Diag>, open: &mut Open, line: &mut u32, inside: bool) -> Option<Start> {
     if lx.tok == T::Pub {
         let at = (lx.start, lx.end);
         lx.next();
-        restricted(lx, diags);
+        *open = restricted(lx, diags);
         if lx.tok == T::Impl { diags.push(diag("syntax", at.0, at.1, "`impl` cannot be `pub`".into())) }
     }
     let found = match lx.tok {
         T::Fn => Some(Start::Fn),
         T::Const => Some(Start::Const),
+        T::ItemKw if !inside && text(lx) == b"static" => Some(Start::Static),
         T::Struct if !inside => Some(Start::Struct),
-        T::ItemKw if !inside && text(lx) == b"enum" => Some(Start::Enum),
+        T::ItemKw => match text(lx) { b"enum" if !inside => Some(Start::Enum), b"trait" if !inside => Some(Start::Trait), b"type" => Some(Start::Type), b"use" if !inside => Some(Start::Use), b"mod" if !inside => Some(Start::Mod), _ => None },
         T::Impl if !inside => Some(Start::Impl),
         _ => None,
     };
     if found.is_some() {
         *line = lx.nl + 1;
         lx.next();
-        if found == Some(Start::Const) && lx.tok == T::Fn {
-            diags.push(diag("unsupported", lx.prev_end - 5, lx.end, "`const fn` is not supported; write a plain `fn`".into()));
-            return None;
-        }
+        if found == Some(Start::Const) && lx.tok == T::Fn { lx.next(); return Some(Start::ConstFn) }
         return found;
     }
     let word = shown(text(lx)).into_owned();
     let (s, e) = (lx.start, lx.end);
-    let wanted = if inside { "a function or constant" } else { "a function, struct, enum, impl or constant" };
+    let wanted = if inside { "a function or constant" } else { "a function, struct, enum, trait, impl, constant or static" };
     diags.push(match lx.tok {
         T::ItemKw | T::OtherKw | T::Struct | T::Impl if inside => diag("unsupported", s, e, format!("`{word}` is not supported inside `impl`")),
-        T::ItemKw | T::OtherKw => diag("unsupported", s, e, format!("`{word}` items are not supported; only functions, structs, enums, impl blocks and constants are")),
+        T::ItemKw | T::OtherKw => diag("unsupported", s, e, format!("`{word}` items are not supported; only functions, structs, enums, traits, impl blocks, types, constants, statics, `use` and `mod` are")),
         T::Ident if word == "macro_rules" => diag("unsupported", s, e, "macro definitions are not supported".into()),
         T::RBrace => diag("unexpected-close-brace", s, e, "this `}` closes nothing".into()),
         T::Bad | T::Eof | T::OuterDoc | T::InnerDoc => unexpected(lx, wanted),
@@ -230,46 +254,51 @@ pub fn item_start(lx: &mut Lexer, diags: &mut Vec<Diag>, line: &mut u32, inside:
 }
 
 /// After `pub`: reports and skips `(crate)` and the like.
-fn restricted(lx: &mut Lexer, diags: &mut Vec<Diag>) {
-    if lx.tok != T::LParen { return }
-    diags.push(diag("unsupported", lx.start, lx.end, "restricted visibility such as `pub(crate)` is not supported".into()));
-    skip_group(lx);
+fn restricted(lx: &mut Lexer, diags: &mut Vec<Diag>) -> Open {
+    if lx.tok != T::LParen { return Open::All }
+    let (before, start) = (lx.clone(), lx.start);
+    lx.next();
+    let open = match text(lx) { b"crate" => Open::File, b"super" => Open::Above, b"self" => Open::No, b"in" => { diags.push(diag("unsupported", start, lx.end, "`pub(in ..)` is not supported".into())); *lx = before; skip_group(lx); return Open::No } _ => { *lx = before; return Open::All } };
+    lx.next();
+    // The type of a field can begin with a parenthesis too.
+    if lx.tok != T::RParen { *lx = before; return Open::All }
+    lx.next();
+    open
 }
 
-/// Everything from the function's name up to, but not including, `{`. `owner`
-/// is the type of the `impl` block around it. Stops at the first syntax error;
-/// types that cannot be read are reported and passed over.
-pub fn header(lx: &mut Lexer, diags: &mut Vec<Diag>, h: &mut Header, owner: Option<&str>) {
+/// Everything from the function's name up to, but not including, `{`. Stops at the first
+/// syntax error; types that cannot be read are reported and passed over.
+pub fn header(lx: &mut Lexer, diags: &mut Vec<Diag>, h: &mut Header) {
     let before = diags.len();
     if lx.tok != T::Ident { return diags.push(unexpected(lx, "a function name")) }
     h.name = (lx.start, lx.end);
     h.hash = lx.hash;
     lx.next();
-    if lx.tok == T::Lt && !generics(lx, diags, h) { return }
+    h.scope.declare = h.name.1;
+    if lx.tok == T::Lt && !generics(lx, diags, &mut h.scope) { return }
     if lx.tok != T::LParen { return diags.push(unexpected(lx, "`(`")) }
     lx.next();
-    let mut lives: Vec<Vec<Life>> = vec![];
+    h.scope.hidden = 1;
     while lx.tok != T::RParen {
         let mut p = Param { name: (0, 0), hash: 0, ty: Type::default(), ty_at: (0, 0), mutable: false, wild: false, apart: false };
         let start = lx.start;
         // `&self` and `&mut self`
         let by_ref = lx.tok == T::And;
-        let mut own = vec![];
+        let mut lt = ANON;
         if by_ref {
-            own.push(Life { hash: ELIDED, at: (lx.start, lx.end) });
             lx.next();
-            if lx.tok == T::Lifetime { own[0] = life(lx); lx.next() }
+            if lx.tok == T::Lifetime { lt = h.scope.life(lx, diags); lx.next() }
         }
         if lx.tok == T::Mut { p.mutable = true; lx.next() }
         p.name = (lx.start, lx.end);
         p.hash = lx.hash;
         if lx.tok == T::SelfValue {
-            let Some(owner) = owner else {
+            let Some(this) = h.scope.self_type() else {
                 return diags.push(diag("syntax", lx.start, lx.end, "`self` is only allowed in functions inside `impl`".into()));
             };
             if !h.params.is_empty() { return diags.push(diag("syntax", lx.start, lx.end, "`self` must be the first parameter".into())) }
-            let this = Box::new(Type::Named(owner.into()));
-            p.ty = if !by_ref { *this } else if p.mutable { Type::RefMut(this) } else { Type::Ref(this) };
+            let this = Box::new(this);
+            p.ty = if !by_ref { *this } else if p.mutable { Type::RefMut(lt, this) } else { Type::Ref(lt, this) };
             p.mutable &= !by_ref;
             p.ty_at = (start, lx.end);
             h.has_self = true;
@@ -278,7 +307,6 @@ pub fn header(lx: &mut Lexer, diags: &mut Vec<Diag>, h: &mut Header, owner: Opti
                 return diags.push(diag("unsupported", lx.start, lx.end, "a type for `self` is not supported; write `self`, `&self` or `&mut self`".into()));
             }
         } else {
-            own.clear();
             let next = lx.src[lx.pos..].trim_ascii_start();
             let word = matches!(lx.tok, T::Ident | T::Underscore) && next.starts_with(b":") && !next.starts_with(b"::");
             if by_ref || !word && (matches!(lx.tok, T::LParen | T::LBracket | T::Ident | T::SelfType) || lx.tok == T::OtherKw && text(lx) == b"ref") {
@@ -302,7 +330,7 @@ pub fn header(lx: &mut Lexer, diags: &mut Vec<Diag>, h: &mut Header, owner: Opti
             if lx.tok != T::Colon { return diags.push(unexpected(lx, "`:` and a type")) }
             lx.next();
             let start = lx.start;
-            if let Some(t) = ty(lx, diags, true, owner, 0, Some(&mut own)) { p.ty = t }
+            if let Some(t) = ty(lx, diags, true, &mut h.scope, 0) { p.ty = t }
             p.ty_at = (start, lx.prev_end);
         }
         if h.params.len() >= 8 {
@@ -312,7 +340,7 @@ pub fn header(lx: &mut Lexer, diags: &mut Vec<Diag>, h: &mut Header, owner: Opti
         if !p.wild && !p.apart && h.params.iter().any(|q| !q.wild && !q.apart && q.hash == p.hash && name(q) == name(&p)) {
             diags.push(diag("duplicate-name", p.name.0, p.name.1, format!("parameter `{}` is declared twice", shown(name(&p)))));
         }
-        if h.params.len() < 8 { h.params.push(p); lives.push(own) }
+        if h.params.len() < 8 { h.params.push(p) }
         if lx.tok == T::Comma {
             lx.next();
         } else if lx.tok != T::RParen {
@@ -321,101 +349,46 @@ pub fn header(lx: &mut Lexer, diags: &mut Vec<Diag>, h: &mut Header, owner: Opti
         }
     }
     lx.next();
-    let mut result = vec![];
     if lx.tok == T::Arrow {
         lx.next();
         let start = lx.start;
-        if let Some(t) = ty(lx, diags, true, owner, 0, Some(&mut result)) { h.ret = t }
+        h.scope.hidden = 2;
+        if let Some(t) = ty(lx, diags, true, &mut h.scope, 0) { h.ret = t }
         h.ret_at = (start, lx.prev_end);
     }
-    lifetimes(lx, diags, h, &lives, &result);
-    if lx.tok == T::OtherKw && text(lx) == b"where" {
-        diags.push(diag("unsupported", lx.start, lx.end, "`where` clauses are not supported".into()));
-    } else if lx.tok != T::LBrace && diags.len() == before {
+    h.scope.hidden = 0;
+    if diags.len() == before { missing_lifetime(diags, h) }
+    if !where_clauses(lx, diags, &mut h.scope) { return }
+    if lx.tok != T::LBrace && !(h.may_end && lx.tok == T::Semi) && diags.len() == before {
         diags.push(unexpected(lx, "`{`"));
     }
 }
 
-impl Header {
-    pub fn into_sig(self) -> FnSig {
-        FnSig { params: self.params.into_iter().map(|p| p.ty).collect(), ret: self.ret, has_self: self.has_self, from: self.from, each: self.each }
+impl Header<'_> {
+    pub fn sig(&self) -> FnSig {
+        let generics = if self.scope.gen_.is_empty() { None } else { Some(Arc::new(self.scope.gen_.clone())) };
+        FnSig { params: self.params.iter().map(|p| p.ty.clone()).collect(), ret: self.ret.clone(), has_self: self.has_self, generics, body: None, fixed: None }
     }
 }
 
-/// `<'a, 'b>` after the name of a function. False after an error.
-fn generics(lx: &mut Lexer, diags: &mut Vec<Diag>, h: &mut Header) -> bool {
-    lx.next();
-    while lx.tok == T::Lifetime {
-        let l = life(lx);
-        if l.hash == ELIDED || is_static(l) {
-            diags.push(diag("reserved-name", l.at.0, l.at.1, format!("`{}` cannot be declared; choose another name", shown(text(lx)))));
-        } else if h.lifetimes.iter().any(|o| o.hash == l.hash) {
-            diags.push(diag("duplicate-name", l.at.0, l.at.1, format!("lifetime `{}` is declared twice", shown(text(lx)))));
-        }
-        h.lifetimes.push(l);
-        lx.next();
-        if lx.tok == T::Colon {
-            diags.push(diag("unsupported", l.at.0, lx.end, "bounds on lifetimes are not supported; give both references the same lifetime".into()));
-            return false;
-        }
-        if lx.tok == T::Comma { lx.next() } else { break }
-    }
-    if lx.close_angle() { return true }
-    let known = lx.tok == T::Ident || lx.tok == T::Const;
-    diags.push(if known { diag("unsupported", lx.start, lx.end, "generic functions are not supported, except for lifetimes".into()) } else { unexpected(lx, "`>`") });
-    false
+/// A lifetime that the result leaves out must be that of `self`, if that is a reference, or else the
+/// only one in the parameters. Those of declared types show only when they are looked up, in
+/// `Types::elided`.
+fn missing_lifetime(diags: &mut Vec<Diag>, h: &Header) {
+    if !h.ret.lifetimes().contains(&ANON) || h.has_self && matches!(h.params[0].ty, Type::Ref(..) | Type::RefMut(..)) { return }
+    if h.params.iter().any(|p| p.ty.may_hide() || h.scope.this.as_ref() == Some(&p.ty)) { return }
+    let sources = h.params.iter().map(|p| crate::written::sources(&p.ty.lifetimes())).sum();
+    if sources != 1 { diags.push(no_lifetime(sources, h.ret_at)) }
 }
-
-/// Work out what the result borrows from, given the lifetimes in each parameter and in the
-/// result. Where none is written, Rust takes that of `self` if it is a reference, and
-/// otherwise the only one there is.
-fn lifetimes(lx: &Lexer, diags: &mut Vec<Diag>, h: &mut Header, params: &[Vec<Life>], result: &[Life]) {
-    if params.iter().all(Vec::is_empty) && result.is_empty() { return }
-    for l in params.iter().flatten().chain(result) {
-        if l.hash == ELIDED || is_static(*l) || h.lifetimes.iter().any(|o| o.hash == l.hash) { continue }
-        let name = shown(&lx.src[l.at.0 as usize..l.at.1 as usize]);
-        let fix = h.lifetimes.is_empty().then(|| Fix { description: "declare it".into(), start: h.name.1, end: h.name.1, replacement: format!("<{name}>") });
-        diags.push(diag_fix("unknown-lifetime", l.at.0, l.at.1, format!("lifetime `{name}` is not declared; declare it after the name of the function"), fix));
-    }
-    let class = |i: usize| params[i].iter().copied().find(|l| !is_static(*l));
-    for i in 0..params.len() {
-        let Some(l) = class(i) else { continue };
-        let all = || params[i].iter().filter(|l| !is_static(**l));
-        h.mixed |= (all().count() > 1 && all().any(|o| o.hash == ELIDED || o.hash != l.hash)) as u8 * 1 << i;
-        h.same[i] = 1 << i;
-        if l.hash != ELIDED { for j in 0..params.len() { h.same[i] |= (class(j).is_some_and(|o| o.hash == l.hash) as u8) << j } }
-    }
-    for l in result {
-        h.each.push(0);
-        let n = h.each.len() - 1;
-        if is_static(*l) { continue }
-        if l.hash != ELIDED {
-            for i in 0..params.len() { h.each[n] |= (params[i].iter().any(|o| o.hash == l.hash) as u8) << i }
-            h.from |= h.each[n];
-            if h.from & h.mixed != 0 {
-                let m = "the result borrows from a parameter in which there are references of several lifetimes, which is not supported; give them all the same one";
-                return diags.push(diag("unsupported", l.at.0, l.at.1, m.into()));
-            }
-            continue;
-        }
-        let mut all = params.iter().enumerate().flat_map(|(i, p)| p.iter().map(move |l| (i, *l)));
-        let first = all.next();
-        let i = match first {
-            Some((0, l)) if h.has_self && matches!(h.params[0].ty, Type::Ref(_) | Type::RefMut(_)) => (0, l),
-            Some(only) if all.next().is_none() => only,
-            _ => {
-                let m = if first.is_none() {
-                    "this result is a reference, but there is no parameter that it could borrow from; return the value itself, such as a `String`"
-                } else {
-                    "this result is a reference, and nothing says which parameter it borrows from; name the lifetime, as in `fn f<'a>(a: &'a str, b: &str) -> &'a str`"
-                };
-                return diags.push(diag("missing-lifetime", l.at.0, l.at.1, m.into()));
-            }
-        };
-        if !is_static(i.1) { h.each[n] = 1 << i.0 }
-        h.from |= h.each[n];
-    }
-    if h.each.iter().all(|e| *e == h.from) { h.each.clear() }
+/// The report that the result has a lifetime which nothing says.
+#[cold]
+pub fn no_lifetime(sources: usize, at: (u32, u32)) -> Diag {
+    let m = if sources == 0 {
+        "this result is a reference, but there is no parameter that it could borrow from; return the value itself, such as a `String`"
+    } else {
+        "this result is a reference, and nothing says which parameter it borrows from; name the lifetime, as in `fn f<'a>(a: &'a str, b: &str) -> &'a str`"
+    };
+    diag("missing-lifetime", at.0, at.1, m.into())
 }
 
 /// Names that Rust resolves to enum variants, and so cannot be bound.
@@ -427,224 +400,66 @@ pub fn check_binding(lx: &Lexer, diags: &mut Vec<Diag>) {
     }
 }
 
-/// A type. Unsupported ones are reported, skipped, and give None.
-/// `generic`: a `<` after the name belongs to the type.
-/// The lifetimes of the references in it go into `lives`, or if that is None cannot
-/// have names.
-pub fn ty(lx: &mut Lexer, diags: &mut Vec<Diag>, generic: bool, owner: Option<&str>, nest: u32, mut lives: Option<&mut Vec<Life>>) -> Option<Type> {
-    let (start, end) = (lx.start, lx.end);
-    if nest > MAX_TYPE_NEST {
-        diags.push(diag("too-deep", start, end, "this type is nested too deeply".into()));
-        skip_type(lx);
-        return None;
-    }
-    let what = match lx.tok {
-        T::Ident => {
-            let s = text(lx);
-            lx.next();
-            if (s == b"Option" || s == b"Result") && lx.tok == T::Lt {
-                let mut parts = vec![];
-                let count = if s == b"Option" { 1 } else { 2 };
-                while parts.len() < count {
-                    if parts.len() == 1 && lx.tok != T::Comma {
-                        diags.push(diag("missing-type", start, lx.end, "`Result` needs the types of its value and its error, as in `Result<i32, String>`".into()));
-                        break;
-                    }
-                    lx.next();
-                    let Some(t) = ty(lx, diags, true, owner, nest + 1, lives.as_deref_mut()) else { break };
-                    parts.push(t);
-                }
-                if parts.len() < count { skip_type(lx); if lx.tok == T::Gt { lx.next() } return None }
-                if lx.tok == T::Comma { lx.next() }
-                if !lx.close_angle() { diags.push(unexpected(lx, "`>`")); return None }
-                let last = parts.pop()?;
-                return Some(match parts.pop() { Some(t) => Type::Result(Box::new((t, last))), None => Type::Option(Box::new(last)) });
-            }
-            if s == b"Vec" && lx.tok == T::Lt {
-                lx.next();
-                let elem = ty(lx, diags, true, owner, nest + 1, lives);
-                if elem.is_some() && lx.close_angle() { return Some(Type::Vec(Box::new(elem?))) }
-                if elem.is_some() { diags.push(unexpected(lx, "`>`")) } else { skip_type(lx); if lx.tok == T::Gt { lx.next() } }
-                return None;
-            }
-            if lx.tok != T::PathSep && !(generic && lx.tok == T::Lt) {
-                return match s {
-                    b"Option" | b"Result" => {
-                        let m = if s == b"Option" { "`Option` needs the type of its value, as in `Option<i32>`" } else { "`Result` needs the types of its value and its error, as in `Result<i32, String>`" };
-                        diags.push(diag("missing-type", start, end, m.into()));
-                        None
-                    }
-                    b"String" => Some(Type::String),
-                    b"str" => Some(Type::Str),
-                    b"Vec" => {
-                        diags.push(diag("missing-type", start, end, "`Vec` needs the type of its elements, as in `Vec<i32>`".into()));
-                        None
-                    }
-                    _ => Some(prim(s).map_or_else(|| Type::Named(shown(s).into()), Type::Prim)),
-                };
-            }
-            while lx.tok == T::PathSep { lx.next(); if lx.tok == T::Ident { lx.next() } }
-            let name = shown(&lx.src[start as usize..lx.prev_end as usize]);
-            if let Some(i) = FAULTS.iter().position(|f| *f == name) { return Some(Type::Fault(i as u8)) }
-            skip_type(lx);
-            let name = shown(&lx.src[start as usize..lx.prev_end as usize]);
-            diags.push(diag("unsupported", start, lx.prev_end, format!("type `{name}` is not supported")));
-            return None;
-        }
-        T::SelfType => {
-            lx.next();
-            if owner.is_none() { diags.push(diag("unknown-type", start, end, "`Self` is only allowed inside `impl`".into())) }
-            return owner.map(|o| Type::Named(o.into()));
-        }
-        T::Underscore if lx.open => { lx.next(); return Some(Type::Open) }
-        T::LParen => {
-            lx.next();
-            if lx.tok == T::RParen { lx.next(); return Some(Type::Prim(Prim::Unit)) }
-            let (mut parts, mut commas) = (vec![], 0);
-            loop {
-                parts.push(ty(lx, diags, true, owner, nest + 1, lives.as_deref_mut())?);
-                if lx.tok == T::Comma { lx.next(); commas += 1 } else if lx.tok != T::RParen { diags.push(unexpected(lx, "`,` or `)`")); return None }
-                if lx.tok == T::RParen { break }
-            }
-            lx.next();
-            // `(i32)` is only an `i32`.
-            if commas == 0 { return parts.pop() }
-            return Some(Type::Tuple(parts.into()));
-        }
-        T::And => {
-            let mut l = Life { hash: ELIDED, at: (start, end) };
-            lx.next();
-            if lx.tok == T::Lifetime {
-                l = life(lx);
-                if is_static(l) {
-                    lx.next();
-                    if let Some(lives) = lives { lives.push(l) }
-                    if lx.tok == T::Ident && text(lx) == b"str" { lx.next(); return Some(Type::StaticStr) }
-                    diags.push(diag("unsupported", start, lx.end, "of the types with `'static`, only `&'static str` is supported".into()));
-                    skip_type(lx);
-                    return None;
-                }
-                if lives.is_none() {
-                    diags.push(diag("unsupported", lx.start, lx.end, "lifetimes are only supported in the signature of a function; leave it out".into()));
-                    skip_type(lx);
-                    return None;
-                }
-                lx.next();
-            }
-            if let Some(lives) = &mut lives { lives.push(l) }
-            let mutable = lx.tok == T::Mut;
-            if mutable { lx.next() }
-            let inner = Box::new(ty(lx, diags, generic, owner, nest + 1, lives)?);
-            return Some(if mutable { Type::RefMut(inner) } else { Type::Ref(inner) });
-        }
-        T::LBracket => {
-            lx.next();
-            let elem = ty(lx, diags, true, owner, nest + 1, lives);
-            if elem.is_some() && lx.tok == T::RBracket {
-                lx.next();
-                return Some(Type::Slice(Box::new(elem?)));
-            }
-            if lx.tok != T::Semi {
-                if elem.is_some() { diags.push(unexpected(lx, "`;` or `]`")) }
-                while !matches!(lx.tok, T::Eof | T::Bad | T::RBracket | T::LBrace | T::RBrace) { lx.next() }
-                if lx.tok == T::RBracket { lx.next() }
-                return None;
-            }
-            lx.next();
-            let from = lx.start;
-            let mut depth = 0;
-            while !matches!(lx.tok, T::Eof | T::Bad) && !(lx.tok == T::RBracket && depth == 0) {
-                match lx.tok {
-                    T::LParen | T::LBracket | T::LBrace => depth += 1,
-                    T::RParen | T::RBracket | T::RBrace => depth -= 1,
-                    _ => {}
-                }
-                if depth < 0 { break }
-                lx.next();
-            }
-            let to = lx.prev_end;
-            if lx.tok != T::RBracket || to <= from {
-                if elem.is_some() { diags.push(unexpected(lx, if to <= from { "a length" } else { "`]`" })) }
-                return None;
-            }
-            lx.next();
-            let len = &lx.src[from as usize..to as usize];
-            let len = match simple_const(Prim::Usize as Tv, len) { Some(n) => Len::Value(n), None => Len::Text(shown(len).into()) };
-            return Some(Type::Array(Box::new((elem?, len))));
-        }
-        T::AndAnd => "references to references are not supported",
-        T::Star => "raw pointers are not supported",
-        T::Not => "the type `!` is not supported",
-        T::Underscore => "the type `_` is not supported; leave the type out",
-        T::Fn | T::OtherKw | T::ItemKw | T::Impl | T::For => "this kind of type is not supported",
-        _ => { diags.push(unexpected(lx, "a type")); return None }
-    };
-    lx.next();
-    skip_type(lx);
-    diags.push(diag("unsupported", start, lx.prev_end.max(end), what.into()));
-    None
-}
-
-/// Skip the rest of a type we do not support: up to `,` `)` `=` `;` `{` outside brackets.
-fn skip_type(lx: &mut Lexer) {
-    let mut depth = 0i32;
-    loop {
-        match lx.tok {
-            T::Eof | T::Bad | T::LBrace | T::RBrace => return,
-            T::Comma | T::Eq | T::RParen | T::RBracket if depth <= 0 => return,
-            T::Semi if depth <= 0 => return,
-            T::LParen | T::LBracket | T::Lt => depth += 1,
-            T::RParen | T::RBracket | T::Gt => depth -= 1,
-            T::Shr => depth -= 2,
-            _ => {}
-        }
-        lx.next();
-    }
-}
-
 /// Where a field stands, or a variant and its number.
 pub struct FieldAt { pub name: (u32, u32), pub ty: (u32, u32) }
 
 /// The rest of a struct or enum after the keyword, which ends just after its `}`.
 /// None after an error that left the lexer somewhere inside. The name's place
 /// goes into `name`, and those of the fields and variants into `at`.
-pub fn struct_decl(lx: &mut Lexer, diags: &mut Vec<Diag>, choice: bool, traits: u8, name: &mut (u32, u32), at: &mut Vec<FieldAt>) -> Option<StructSig> {
-    let kind = if choice { "enum" } else { "struct" };
+pub fn struct_decl<'a>(lx: &mut Lexer, diags: &mut Vec<Diag>, choice: bool, attrs: &Attrs, mods: Option<(&'a Modules, u16)>, name: &mut (u32, u32), at: &mut Vec<FieldAt>) -> Option<StructSig> {
     if lx.tok != T::Ident { diags.push(unexpected(lx, if choice { "an enum name" } else { "a struct name" })); return None }
     *name = (lx.start, lx.end);
     if prim(text(lx)).is_some() || matches!(text(lx), b"str" | b"String" | b"Vec" | b"Option" | b"Result" | b"std" | b"core") {
         diags.push(diag("reserved-name", lx.start, lx.end, format!("`{}` is the name of a built-in type", shown(text(lx)))));
     }
-    let own = shown(text(lx));
+    let own = in_module(mods, &shown(text(lx)));
+    let mut scope = Scope { mods, owner: Some(&own), strict: true, declare: lx.end, ..Scope::default() };
     lx.next();
-    let what = match lx.tok {
-        T::LBrace => String::new(),
-        T::Lt => format!("generic {kind}s are not supported"),
-        T::LParen if !choice => "structs without field names are not supported; write `struct Name { field: Type }`".into(),
-        T::Semi if !choice => "structs without braces are not supported; write `struct Name {}`".into(),
-        T::OtherKw => "`where` clauses are not supported".into(),
+    if lx.tok == T::Lt {
+        if !generics(lx, diags, &mut scope) { return None }
+        scope.this = Some(itself(&own, &scope));
+    }
+    if !where_clauses(lx, diags, &mut scope) { return None }
+    let form = match lx.tok {
+        T::LParen if !choice => Form::Tuple,
+        T::Semi if !choice => Form::Plain,
+        T::LBrace => Form::Named,
         _ => { diags.push(unexpected(lx, "`{`")); return None }
     };
-    if !what.is_empty() { diags.push(diag("unsupported", lx.start, lx.end, what)); return None }
-    let mut sig = StructSig {
-        fields: vec![], variants: None, clone: traits & CLONE != 0, copy: traits & COPY != 0, debug: traits & DEBUG != 0, eq: traits & EQ != 0,
-        total: traits & TOTAL != 0,
-    };
-    if !choice { sig.fields = fields(lx, diags, &own, T::RBrace, at)?; return Some(sig) }
+    let mut sig = StructSig { fields: vec![], variants: None, form, derives: attrs.traits, numbers: attrs.repr.number.unwrap_or(Prim::Isize), generics: None };
+    if let (Some((s, e)), Err(m)) = (attrs.repr.at, attrs.repr.fits(choice)) { diags.push(diag("bad-attribute", s, e, m.into())) }
+    if !choice {
+        if form != Form::Plain { sig.fields = fields(lx, diags, &mut scope, if form == Form::Tuple { T::RParen } else { T::RBrace }, at)? }
+        if attrs.repr.hints & CLEAR != 0 && !one_field(&sig.fields) && let Some((s, e)) = attrs.repr.at { diags.push(diag("unsupported", s, e, ONE_FIELD.into())) }
+        if form == Form::Tuple && !where_clauses(lx, diags, &mut scope) { return None }
+        if form != Form::Named { if lx.tok != T::Semi { diags.push(unexpected(lx, "`;`")); return None } lx.next() }
+        if !scope.gen_.is_empty() { sig.generics = Some(Arc::new(scope.gen_)) }
+        return Some(sig);
+    }
     lx.next();
-    let mut variants = vec![];
-    while documented(lx, diags, "variant", T::RBrace)? {
+    let mut variants: Vec<VariantSig> = vec![];
+    let mut places = vec![];
+    let mut mark = None;
+    while documented(lx, diags, "variant", T::RBrace, &mut mark)? {
+        let mark = mark.take();
+        let usual = mark.is_some();
+        if let Some((from, end)) = mark {
+            if attrs.traits & Known::Default.bit() == 0 { diags.push(diag("bad-attribute", from, end, "`#[default]` needs `#[derive(Default)]` before the enum".into())) }
+            if variants.iter().any(|v| v.usual) { diags.push(diag("bad-attribute", from, end, "only one variant can be the default".into())) }
+        }
         if lx.tok != T::Ident { diags.push(unexpected(lx, "the name of a variant")); return None }
         let (name, start) = (shown(text(lx)), (lx.start, lx.end));
         lx.next();
         at.push(FieldAt { name: start, ty: start });
         let place = at.len() - 1;
+        places.push(place);
         let before = diags.len();
         let (form, fields) = match lx.tok {
-            T::LParen => (Form::Tuple, values(lx, diags, &own, T::RParen, at)?),
-            T::LBrace => (Form::Named, values(lx, diags, &own, T::RBrace, at)?),
+            T::LParen => (Form::Tuple, values(lx, diags, &mut scope, T::RParen, at)?),
+            T::LBrace => (Form::Named, values(lx, diags, &mut scope, T::RBrace, at)?),
             _ => (Form::Plain, vec![]),
         };
+        if usual && form != Form::Plain { diags.push(diag("bad-attribute", start.0, start.1, "a variant with `#[default]` cannot have fields".into())) }
         let mut number = None;
         if lx.tok == T::Eq {
             lx.next();
@@ -657,21 +472,204 @@ pub fn struct_decl(lx: &mut Lexer, diags: &mut Vec<Diag>, choice: bool, traits: 
             if lx.prev_end <= from { diags.push(unexpected(lx, "a number")); return None }
             at[place].ty = (from, lx.prev_end);
             let expr = &lx.src[from as usize..lx.prev_end as usize];
-            number = Some(simple_const(ISIZE, expr).map_or_else(|| ConstValue::Text(shown(expr).into()), ConstValue::Bits));
+            number = Some(simple_const(sig.numbers as Tv, expr).map_or_else(|| ConstValue::Text(shown(expr).into()), ConstValue::Bits));
         }
-        variants.push(VariantSig { name: name.into(), form, fields, number });
+        variants.push(VariantSig { name: name.into(), form, fields, number, usual });
         if !separated(lx, diags, before, "variants", T::RBrace) { return None }
+    }
+    let bare = |v: &VariantSig| v.form == Form::Plain;
+    if let Some((s, e)) = attrs.repr.at {
+        if attrs.repr.hints & CLEAR != 0 && (variants.len() > 1 || variants.iter().any(|v| !one_field(&v.fields))) { diags.push(diag("unsupported", s, e, ONE_FIELD.into())) }
+        if attrs.repr.hints & C != 0 && attrs.repr.number.is_some() && variants.iter().all(bare) { diags.push(diag("bad-attribute", s, e, "for an enum without values in it, `C` and the type of its numbers exclude each other".into())) }
+    }
+    if attrs.repr.number.is_none() && !variants.iter().all(bare) && let Some(i) = variants.iter().position(|v| v.number.is_some()) {
+        let (s, e) = at[places[i]].ty;
+        diags.push(diag("bad-attribute", s, e, "an enum with values in it can give numbers to its variants only if `#[repr(..)]` says of which type they are, as in `#[repr(u8)]`".into()));
     }
     if variants.is_empty() { diags.push(diag("unsupported", name.0, name.1, "an enum without variants is not supported, since it can have no value".into())) }
     lx.next();
     sig.variants = Some(variants);
+    if !scope.gen_.is_empty() { sig.generics = Some(Arc::new(scope.gen_)) }
     Some(sig)
 }
 
+const ONE_FIELD: &str = "with `#[repr(transparent)]`, only a type with at most one field besides `()`, `[u8; 0]` and `PhantomData` is supported";
+fn one_field(fields: &[FieldSig]) -> bool {
+    let is_nothing = |t: &Type| match t {
+        Type::Prim(p) => *p == Prim::Unit,
+        Type::Array(a) => a.1 == crate::written::Len::Value(0) && matches!(a.0, Type::Prim(Prim::Unit | Prim::Bool | Prim::I8 | Prim::U8)),
+        Type::Of(of) => crate::modules::short(&of.name) == "PhantomData",
+        _ => false,
+    };
+    fields.iter().filter(|f| !is_nothing(&f.ty)).count() < 2
+}
+/// Read a condition of `#[cfg(..)]` and say whether it holds in a program and among its tests, if it asks for nothing else.
+fn condition(lx: &mut Lexer, depth: u32) -> Option<[bool; 2]> {
+    let of = text(lx);
+    lx.next();
+    if of == b"test" { return Some([false, true]) }
+    if !matches!(of, b"not" | b"all" | b"any") || lx.tok != T::LParen || depth > 20 { return None }
+    lx.next();
+    let mut parts = vec![];
+    while lx.tok != T::RParen {
+        parts.push(condition(lx, depth + 1)?);
+        if lx.tok == T::Comma { lx.next() } else if lx.tok != T::RParen { return None }
+    }
+    lx.next();
+    match of {
+        b"not" => <[_; 1]>::try_from(parts).ok().map(|[p]| p.map(|b| !b)),
+        b"all" => Some([0, 1].map(|i| parts.iter().all(|p| p[i]))),
+        _ => Some([0, 1].map(|i| parts.iter().any(|p| p[i]))),
+    }
+}
+
+fn text_word<'a>(lx: &Lexer<'a>) -> &'a [u8] { if lx.tok == T::Ident { text(lx) } else { b"" } }
+/// The place of the text in `= "text"`, which must be a valid one.
+fn given(lx: &mut Lexer, diags: &mut Vec<Diag>) -> Option<(u32, u32)> {
+    if lx.tok != T::Eq { return None }
+    lx.next();
+    let at = (lx.start, lx.end);
+    if lx.tok != T::Str || lx.src[at.0 as usize] == b'b' { return None }
+    if let Err(mut found) = crate::parse::unquoted(lx.src, at) { diags.append(&mut found) }
+    lx.next();
+    Some(at)
+}
+/// Pass over the name and what follows of an attribute that is about warnings, of which there are none, or for tools and
+/// readers, up to the closing bracket. False if it is another one, or not written as Rust wants it.
+#[cold]
+fn harmless(lx: &mut Lexer, diags: &mut Vec<Diag>, attrs: &mut Attrs) -> bool {
+    const TOOLS: [&[u8]; 7] = [b"clippy", b"rustfmt", b"rustdoc", b"rustc", b"miri", b"rust_analyzer", b"diagnostic"];
+    let (name, at) = (text(lx), (lx.start, lx.end));
+    let known = [&b"allow"[..], b"warn", b"expect", b"must_use", b"ignore", b"doc", b"deprecated", b"cold", b"automatically_derived", b"non_exhaustive", b"clippy", b"rustfmt"];
+    if !known.contains(&name) { return false }
+    lx.next();
+    match name {
+        b"allow" | b"warn" | b"expect" => {
+            if lx.tok != T::LParen { return false }
+            lx.next();
+            while lx.tok != T::RParen {
+                let first = text_word(lx);
+                if first.is_empty() { return false }
+                lx.next();
+                if first == b"reason" && lx.tok == T::Eq {
+                    if given(lx, diags).is_none() { return false }
+                    if lx.tok == T::Comma { lx.next() }
+                    if lx.tok != T::RParen { return false }
+                    break;
+                }
+                if lx.tok == T::PathSep && !TOOLS.contains(&first) { return false }
+                while lx.tok == T::PathSep { lx.next(); if text_word(lx).is_empty() { return false } lx.next() }
+                if lx.tok == T::Comma { lx.next() } else if lx.tok != T::RParen { return false }
+            }
+            lx.next();
+        }
+        b"must_use" | b"ignore" => {
+            if name == b"ignore" { attrs.ignored = true }
+            if lx.tok != T::RBracket && given(lx, diags).is_none() { return false }
+        }
+        b"doc" if lx.tok == T::LParen => {
+            lx.next();
+            if !matches!(text(lx), b"hidden" | b"inline") { return false }
+            lx.next();
+            if lx.tok == T::Comma { lx.next() }
+            if lx.tok != T::RParen { return false }
+            lx.next();
+        }
+        b"doc" => if given(lx, diags).is_none() { return false },
+        b"deprecated" => {
+            if std::mem::replace(&mut attrs.deprecated, true) { return false }
+            if lx.tok == T::LParen {
+                lx.next();
+                let mut seen: Vec<&[u8]> = vec![];
+                while lx.tok != T::RParen {
+                    let what = text(lx);
+                    if !matches!(what, b"since" | b"note") || seen.contains(&what) { return false }
+                    seen.push(what);
+                    lx.next();
+                    if given(lx, diags).is_none() { return false }
+                    if lx.tok == T::Comma { lx.next() } else if lx.tok != T::RParen { return false }
+                }
+                lx.next();
+            } else if lx.tok != T::RBracket && given(lx, diags).is_none() { return false }
+        }
+        b"clippy" | b"rustfmt" => {
+            if lx.tok != T::PathSep { return false }
+            while lx.tok == T::PathSep { lx.next(); if text_word(lx).is_empty() { return false } lx.next() }
+            if lx.tok != T::RBracket && given(lx, diags).is_none() { return false }
+        }
+        _ => if name == b"non_exhaustive" { attrs.unfinished = Some(at) },
+    }
+    lx.tok == T::RBracket
+}
+
+/// Read what is in the brackets of `#[repr(..)]`, up to the closing one, on top of what another says.
+#[cold]
+fn representation(lx: &mut Lexer, repr: &mut Repr) -> Result<(), &'static str> {
+    const FORM: &str = "expected `#[repr(..)]` with `C`, `Rust`, `transparent`, `align(8)` or a type of whole numbers, such as `u8`";
+    lx.next();
+    if lx.tok != T::LParen { return Err(FORM) }
+    lx.next();
+    while lx.tok != T::RParen {
+        let hint = text(lx);
+        if hint == b"packed" { return Err("`#[repr(packed)]` is not supported") }
+        if matches!(hint, b"u128" | b"i128") { return Err("`#[repr(i128)]` and `#[repr(u128)]` are not supported") }
+        let number = prim(hint).filter(|p| is_int_ty(*p as Tv));
+        let bit = HINTS.iter().position(|h| *h == hint).map_or(0, |i| 1 << i);
+        if number.is_none() && bit == 0 { return Err(FORM) }
+        let before = repr.hints;
+        repr.hints |= bit;
+        let numbers = repr.number.is_some() as u8 + number.is_some() as u8;
+        if repr.hints & CLEAR != 0 && (before != 0 || numbers > 0) || numbers > 1 || repr.hints & RUST != 0 && (repr.hints & C != 0 || numbers > 0) {
+            return Err("these representations exclude each other");
+        }
+        repr.number = repr.number.or(number);
+        lx.next();
+        if hint == b"align" {
+            if lx.tok != T::LParen { return Err(FORM) }
+            lx.next();
+            if lx.tok != T::Int { return Err(FORM) }
+            let Some(v) = simple_const(Prim::Usize as Tv, text(lx)) else { return Err(FORM) };
+            if !v.is_power_of_two() || v > 1 << 29 { return Err("an alignment must be a power of two, and at most 2^29") }
+            lx.next();
+            if lx.tok == T::Comma { lx.next() }
+            if lx.tok != T::RParen { return Err(FORM) }
+            lx.next();
+        }
+        if lx.tok == T::Comma { lx.next() } else if lx.tok != T::RParen { return Err(FORM) }
+    }
+    lx.next();
+    Ok(())
+}
+impl Repr {
+    fn fits(&self, choice: bool) -> Result<(), &'static str> {
+        if self.number.is_some() && !choice { return Err("only an enum has numbers, whose type this says") }
+        Ok(())
+    }
+}
+
+/// Pass over `#[default]` before a variant, if it is that and not another attribute.
+fn default_mark(lx: &mut Lexer) -> bool {
+    lx.next();
+    if lx.tok != T::LBracket { return false }
+    lx.next();
+    if text(lx) != b"default" { return false }
+    lx.next();
+    if lx.tok != T::RBracket { return false }
+    lx.next();
+    true
+}
+
+/// A declared type with its own parameters as arguments, which is what `Self` means in it.
+fn itself(name: &str, scope: &Scope) -> Type {
+    let g = &scope.gen_;
+    let lives = (0..g.lives.len() as u8).map(|i| FIRST + i).collect();
+    Type::Of(Box::new(Of { name: name.into(), lives, args: (0..g.types.len() as u8).map(Type::Param).collect() }))
+}
+
 /// The fields of a variant, which cannot say that they are public.
-fn values(lx: &mut Lexer, diags: &mut Vec<Diag>, own: &str, close: T, at: &mut Vec<FieldAt>) -> Option<Vec<FieldSig>> {
+fn values(lx: &mut Lexer, diags: &mut Vec<Diag>, scope: &mut Scope, close: T, at: &mut Vec<FieldAt>) -> Option<Vec<FieldSig>> {
     let from = at.len();
-    let list = fields(lx, diags, own, close, at)?;
+    let list = fields(lx, diags, scope, close, at)?;
     for (_, at) in list.iter().zip(&at[from..]).filter(|f| f.0.public) {
         let m = format!("everything in an enum is as public as the enum itself; leave out the `pub` before `{}`", shown(&lx.src[at.name.0 as usize..at.name.1 as usize]));
         diags.push(diag("syntax", at.name.0, at.name.1, m));
@@ -690,26 +688,44 @@ fn separated(lx: &mut Lexer, diags: &mut Vec<Diag>, before: usize, what: &str, c
     }
     false
 }
-/// Pass over doc comments. Is there another field or variant after them? None after an error.
-fn documented(lx: &mut Lexer, diags: &mut Vec<Diag>, what: &str, close: T) -> Option<bool> {
-    let mut doc = None;
-    while lx.tok == T::OuterDoc { doc = Some((lx.start, lx.end)); lx.next() }
-    if lx.tok == T::Hash {
-        diags.push(diag("unsupported", lx.start, lx.end, format!("attributes on {what}s are not supported")));
-        return None;
+/// Pass over doc comments and attributes, of which the place of `#[default]` goes into `mark`. Is there another field or
+/// variant after them? None after an error.
+fn documented(lx: &mut Lexer, diags: &mut Vec<Diag>, what: &str, close: T, mark: &mut Option<(u32, u32)>) -> Option<bool> {
+    let mut last = None;
+    while matches!(lx.tok, T::OuterDoc | T::Hash) {
+        let from = lx.start;
+        if lx.tok == T::OuterDoc { lx.next() } else if let mut rest = lx.clone() && default_mark(&mut rest) {
+            if mark.is_some() || what != "variant" { diags.push(diag("bad-attribute", from, rest.prev_end, "`#[default]` marks one variant of an enum, once".into())) }
+            *lx = rest;
+            *mark = Some((from, lx.prev_end));
+        } else {
+            let mut attrs = Attrs::default();
+            if !attribute(lx, diags, &mut attrs) { return None }
+            if !attrs.harmless() { diags.push(diag("unsupported", from, lx.prev_end, format!("this attribute on a {what} is not supported"))) }
+        }
+        last = Some((from, lx.prev_end));
     }
     if lx.tok != close { return Some(true) }
-    if let Some((s, e)) = doc { diags.push(diag("doc-comment", s, e, format!("this doc comment has no {what} after it"))) }
+    if let Some((s, e)) = last { diags.push(diag("doc-comment", s, e, format!("there is no {what} after this"))) }
     Some(false)
 }
 
 /// The fields in `{ x: i32 }` or `(i32)`, up to just after what closes them.
-fn fields(lx: &mut Lexer, diags: &mut Vec<Diag>, own: &str, close: T, at: &mut Vec<FieldAt>) -> Option<Vec<FieldSig>> {
+/// The name of an item with the modules around it.
+pub fn in_module(mods: Option<(&Modules, u16)>, name: &str) -> String {
+    match mods { Some((m, at)) if at != 0 => format!("{}{SEP}{name}", m.list[at as usize].path), _ => name.into() }
+}
+fn fields(lx: &mut Lexer, diags: &mut Vec<Diag>, scope: &mut Scope, close: T, at: &mut Vec<FieldAt>) -> Option<Vec<FieldSig>> {
     lx.next();
     let mut fields: Vec<FieldSig> = Vec::new();
-    while documented(lx, diags, "field", close)? {
+    while documented(lx, diags, "field", close, &mut None)? {
         let public = lx.tok == T::Pub;
-        if public { lx.next(); restricted(lx, diags) }
+        let mut public = public;
+        if public {
+            let start = lx.start;
+            lx.next();
+            match restricted(lx, diags) { Open::No => public = false, Open::Above => diags.push(diag("unsupported", start, lx.prev_end, "`pub(super)` is not supported for a field; write `pub(crate)`".into())), _ => {} }
+        }
         let mut field = (lx.start, lx.end);
         let mut s = std::borrow::Cow::from(fields.len().to_string());
         if close == T::RBrace {
@@ -721,7 +737,7 @@ fn fields(lx: &mut Lexer, diags: &mut Vec<Diag>, own: &str, close: T, at: &mut V
         }
         let start = lx.start;
         let before = diags.len();
-        let ty = ty(lx, diags, true, Some(own), 0, None);
+        let ty = ty(lx, diags, true, scope, 0);
         if close == T::RParen { field = (start, lx.prev_end) }
         at.push(FieldAt { name: field, ty: (start, lx.prev_end) });
         fields.push(FieldSig { name: s.into(), ty: ty.unwrap_or_default(), public });
@@ -734,16 +750,54 @@ fn fields(lx: &mut Lexer, diags: &mut Vec<Diag>, own: &str, close: T, at: &mut V
 #[derive(Default)]
 pub struct ConstAt { pub name: (u32, u32), pub hash: u32, pub ty: (u32, u32), pub expr: (u32, u32) }
 
-/// The rest of a constant after `const`, which ends just after its `;`.
-pub fn const_decl(lx: &mut Lexer, diags: &mut Vec<Diag>, owner: Option<&str>, at: &mut ConstAt) -> Option<ConstSig> {
+/// The name and type of a constant in a trait or `impl`, up to its `=` or `;`.
+pub fn const_header(lx: &mut Lexer, diags: &mut Vec<Diag>, h: &mut Header) {
     let before = diags.len();
-    if lx.tok == T::Underscore {
-        diags.push(diag("unsupported", lx.start, lx.end, "constants without a name are not supported".into()));
-        return None;
-    }
-    if lx.tok != T::Ident { diags.push(unexpected(lx, "a constant name")); return None }
-    (at.name, at.hash) = ((lx.start, lx.end), lx.hash);
+    if lx.tok != T::Ident { return diags.push(unexpected(lx, "a constant name")) }
+    (h.name, h.hash, h.constant) = ((lx.start, lx.end), lx.hash, true);
     check_binding(lx, diags);
+    lx.next();
+    if lx.tok != T::Colon { return diags.push(diag("missing-type", h.name.0, h.name.1, "a constant needs its type, as in `const N: usize = 3;`".into())) }
+    lx.next();
+    h.ret_at.0 = lx.start;
+    let Some(mut t) = ty(lx, diags, true, &mut h.scope, 0) else { return };
+    h.ret_at.1 = lx.prev_end;
+    // Nothing could be borrowed for less.
+    crate::written::each_life(&mut t, &|_| 0, &mut |l| if *l == ANON { *l = crate::written::STATIC });
+    h.ret = t;
+    if lx.tok != T::Eq && !(h.may_end && lx.tok == T::Semi) && diags.len() == before { diags.push(unexpected(lx, "`=`")) }
+}
+
+/// The value of a constant from after its `=`, to just after its `;`. Gives where it stands.
+pub fn const_value(lx: &mut Lexer, diags: &mut Vec<Diag>) -> Option<(u32, u32)> {
+    let start = lx.start;
+    let mut depth = 0;
+    loop {
+        match lx.tok {
+            T::Semi if depth == 0 => break,
+            T::LParen | T::LBracket | T::LBrace => depth += 1,
+            T::RParen | T::RBracket | T::RBrace if depth > 0 => depth -= 1,
+            T::Fn if depth > 0 => { diags.push(diag("unsupported", lx.start, lx.end, "a function in the value of a constant is not supported; put it before the constant".into())); return None }
+            T::Eof | T::Bad | T::RBrace | T::Fn => { diags.push(unexpected(lx, "`;`")); return None }
+            _ => {}
+        }
+        lx.next();
+    }
+    let at = (start, lx.prev_end);
+    if at.1 <= at.0 { diags.push(unexpected(lx, "a value")); return None }
+    lx.next();
+    Some(at)
+}
+
+/// The rest of a constant after `const`, or of a `static`, which ends just after its `;`.
+pub fn const_decl(lx: &mut Lexer, diags: &mut Vec<Diag>, scope: &mut Scope, at: &mut ConstAt, place: bool) -> Option<ConstSig> {
+    if place && lx.tok == T::Mut { diags.push(diag("unsupported", lx.start, lx.end, "`static mut` is not supported; hand a `&mut` to the functions that change it".into())); return None }
+    let before = diags.len();
+    // `const _: () = assert!(..);` is there for its value alone.
+    let nameless = lx.tok == T::Underscore && scope.owner.is_none() && !place;
+    if lx.tok != T::Ident && !nameless { diags.push(unexpected(lx, "a constant name")); return None }
+    (at.name, at.hash) = ((lx.start, lx.end), if nameless { 0 } else { lx.hash });
+    if !nameless { check_binding(lx, diags) }
     lx.next();
     if lx.tok == T::Eq {
         diags.push(diag("missing-type", at.name.0, at.name.1, "a constant needs its type, as in `const N: usize = 3;`".into()));
@@ -752,45 +806,57 @@ pub fn const_decl(lx: &mut Lexer, diags: &mut Vec<Diag>, owner: Option<&str>, at
     if lx.tok != T::Colon { diags.push(unexpected(lx, "`:` and a type")); return None }
     lx.next();
     at.ty.0 = lx.start;
-    let ty = ty(lx, diags, true, owner, 0, None);
+    let ty = ty(lx, diags, true, scope, 0);
     at.ty.1 = lx.prev_end;
     if lx.tok != T::Eq { if diags.len() == before { diags.push(unexpected(lx, "`=`")) } return None }
     lx.next();
-    at.expr.0 = lx.start;
-    let mut depth = 0;
-    loop {
-        match lx.tok {
-            T::Semi if depth == 0 => break,
-            T::LParen | T::LBracket | T::LBrace => depth += 1,
-            T::RParen | T::RBracket | T::RBrace if depth > 0 => depth -= 1,
-            T::Eof | T::Bad | T::RBrace | T::Fn => { diags.push(unexpected(lx, "`;`")); return None }
-            _ => {}
-        }
-        lx.next();
-    }
-    at.expr.1 = lx.prev_end;
-    if at.expr.1 <= at.expr.0 { diags.push(unexpected(lx, "a value")); return None }
-    lx.next();
+    at.expr = const_value(lx, diags)?;
     let ty = ty?;
     let expr = &lx.src[at.expr.0 as usize..at.expr.1 as usize];
     let known = match ty { Type::Prim(p) => simple_const(p as Tv, expr), _ => None };
-    Some(ConstSig { ty, value: known.map_or_else(|| ConstValue::Text(shown(expr).into()), ConstValue::Bits) })
+    Some(ConstSig { ty, value: known.map_or_else(|| ConstValue::Text(shown(expr).into()), ConstValue::Bits), place })
+}
+
+/// The rest of `type Name<T> = ..;` after `type`, which ends just after its `;`.
+pub fn alias(lx: &mut Lexer, diags: &mut Vec<Diag>, scope: &mut Scope, name: &mut (u32, u32), at: &mut (u32, u32)) -> Option<AliasSig> {
+    if lx.tok != T::Ident { diags.push(unexpected(lx, "the name of the type")); return None }
+    *name = (lx.start, lx.end);
+    if prim(text(lx)).is_some() || matches!(text(lx), b"str" | b"String" | b"std" | b"core") {
+        diags.push(diag("reserved-name", lx.start, lx.end, format!("`{}` is the name of a built-in type", shown(text(lx)))));
+    }
+    lx.next();
+    if lx.tok == T::Lt && !generics(lx, diags, scope) { return None }
+    if lx.tok != T::Eq { diags.push(unexpected(lx, "`=` and a type")); return None }
+    lx.next();
+    at.0 = lx.start;
+    let ty = ty(lx, diags, true, scope, 0)?;
+    at.1 = lx.prev_end;
+    if lx.tok != T::Semi { diags.push(unexpected(lx, "`;`")); return None }
+    lx.next();
+    let gen_ = std::mem::take(&mut scope.gen_);
+    Some(AliasSig { generics: (!gen_.is_empty()).then(|| Arc::new(gen_)), ty })
 }
 
 /// The value of an expression that is only a literal that fits its type, which
 /// most constants and lengths are.
-fn simple_const(ty: Tv, s: &[u8]) -> Option<u64> {
+pub fn simple_const(ty: Tv, s: &[u8]) -> Option<u64> {
     let (neg, digits) = match s { [b'-', rest @ ..] => (true, rest), _ => (false, s) };
     if ty == BOOL { return match s { b"true" => Some(1), b"false" => Some(0), _ => None } }
     if !digits.first()?.is_ascii_digit() { return None }
     if ty == Prim::F64 as Tv {
         if !digits.iter().all(|c| c.is_ascii_digit() || *c == b'.') || !digits.contains(&b'.') { return None }
-        let v = lex::parse_float(digits).ok()?;
-        return Some(if neg { -v } else { v }.to_bits());
+        let (bits, _) = lex::parse_float(digits).ok()?;
+        return Some(if neg { bits ^ 1 << 63 } else { bits });
     }
-    if !is_int_ty(ty) { return None }
+    if ty == Prim::F32 as Tv {
+        if !digits.iter().all(|c| c.is_ascii_digit() || *c == b'.') || !digits.contains(&b'.') { return None }
+        let bits = lex::parse_f32(digits).ok()? as u64;
+        return Some(if neg { bits ^ 1 << 31 } else { bits });
+    }
+    if !is_int_ty(ty) || crate::types::is_128_ty(ty) { return None }
     let (v, suffix) = lex::parse_int(digits).ok()?;
     let (max, signed) = limit(ty);
-    if !suffix.is_empty() || neg && !signed || v > max + neg as u64 { return None }
+    if !suffix.is_empty() || neg && !signed || v > (max as u128) + neg as u128 { return None }
+    let v = v as u64;
     Some(crate::types::mask(ty, if neg { v.wrapping_neg() } else { v }))
 }

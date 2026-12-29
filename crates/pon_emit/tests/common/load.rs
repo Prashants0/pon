@@ -255,7 +255,7 @@ _pon_emit_test_printf:
     add x1, sp, #16
     ldr x2, [sp]
     bl _pon_emit_test_format
-    movn x0, #10
+    mov x0, #0
     fmov d0, x0
     CLOBBER_ALL
     ldp x29, x30, [sp], #16
@@ -286,7 +286,6 @@ _pon_emit_test_fwrite:
     stp x29, x30, [sp, #-16]!
     mov x29, sp
     bl _pon_emit_test_bytes
-    movn x0, #10
     fmov d0, x0
     CLOBBER_ALL
     ldp x29, x30, [sp], #16
@@ -455,7 +454,7 @@ unsafe extern "C" { static __stdoutp: *mut c_void; }
 
 /// The real function.
 fn import(i: Import) -> usize {
-    if i == Import::Stdout { return pon_emit_test_stdout as *const () as usize; }
+    if i == Import::C(CFn::Stdout) { return pon_emit_test_stdout as *const () as usize; }
     let name = std::ffi::CString::new(&i.symbol()[1..]).unwrap();
     // -2 is RTLD_DEFAULT.
     let at = unsafe { dlsym(-2isize as *mut c_void, name.as_ptr()) };
@@ -464,7 +463,7 @@ fn import(i: Import) -> usize {
 }
 
 impl Drop for Image {
-    fn drop(&mut self) { unsafe { munmap(self.base.cast(), self.len) }; }
+    fn drop(&mut self) { unsafe { munmap(self.base.sub(HEAP_SIZE).cast(), self.len) }; }
 }
 
 impl Image {
@@ -481,7 +480,7 @@ impl Image {
         let mut at = 0;
         for (c, _) in &all {
             code_at.push(at);
-            at += c.code.len() * 4;
+            at += c.code.byte_len();
         }
         let mut image = vec![0u8; at.next_multiple_of(16)];
         let mut veneer = |hook: unsafe extern "C" fn(), to: usize| {
@@ -498,8 +497,9 @@ impl Image {
         // Looked up once, as tests make many images.
         static REAL: std::sync::LazyLock<Vec<usize>> = std::sync::LazyLock::new(|| Import::ALL.iter().map(|&i| import(i)).collect());
         let import_at: Vec<usize> = Import::ALL.iter().map(|&i| match i {
+            Import::C(CFn::Stdout) => veneer(pon_emit_test_stdout, 0),
             Import::Printf if !real => veneer(pon_emit_test_printf, 0),
-            Import::Fwrite if !real => veneer(pon_emit_test_fwrite, 0),
+            Import::C(CFn::Fwrite) if !real => veneer(pon_emit_test_fwrite, 0),
             Import::C(CFn::Exit) if !real => veneer(pon_emit_test_exit, 0),
             Import::C(CFn::Write) if !real => veneer(pon_emit_test_write, 0),
             Import::Fmod | Import::C(_) if !real => veneer(pon_emit_test_c, REAL[i.index()]),
@@ -547,17 +547,35 @@ impl Image {
                     at
                 })
                 .collect();
-            let mut words = c.code.clone();
+            let tables: Vec<usize> = c
+                .tables
+                .iter()
+                .map(|t| {
+                    assert!(t.links.is_empty() && t.funcs.is_empty(), "the tests of the linker and of the front end have these");
+                    let at = image.len().next_multiple_of(8);
+                    image.resize(at, 0);
+                    image.extend_from_slice(&t.bytes);
+                    at
+                })
+                .collect();
+            let mut words = c.code.arm64().to_vec();
             for r in &c.relocs {
                 let to = match r.target {
                     Target::Func(s) => by_sym[&s],
                     Target::Main => code_at[0],
+                    // Some programs here have code of both tiers: they share one heap.
+                    Target::Import(Import::C(CFn::Malloc)) if code < code_at[funcs.len()] => runtime_at(Runtime::Malloc),
+                    Target::Import(Import::C(CFn::Realloc)) if code < code_at[funcs.len()] => runtime_at(Runtime::Realloc),
+                    Target::Import(Import::C(CFn::Free)) if code < code_at[funcs.len()] => runtime_at(Runtime::Free),
                     Target::Import(i) => import_at[i.index()],
                     Target::Runtime(r) => runtime_at(r),
                     Target::Str(n) => strs[n as usize],
+                    Target::Table(n) => tables[n as usize],
                     Target::FnLine => line,
                     Target::FnLineOf(s) => lines[&s],
                     Target::FileName => file_name,
+                    // It stands before the image.
+                    Target::Heap => 0usize.wrapping_sub(HEAP_SIZE),
                 } as i64;
                 let from = code as i64 + r.at as i64 * 4;
                 let w = &mut words[r.at as usize];
@@ -575,6 +593,7 @@ impl Image {
                         assert_eq!(*w & 0xFFFF_FC00, 0x9100_0000);
                         *w |= (to as u32 & 0xFFF) << 10;
                     }
+                    RelocKind::Disp32 | RelocKind::RipRel32 => unreachable!("x86-64 reloc in ARM64 loader"),
                 }
             }
             writes.push((code, words));
@@ -586,12 +605,13 @@ impl Image {
         }
         let len = image.len().next_multiple_of(16384);
         unsafe {
-            let base = mmap(std::ptr::null_mut(), len, 3, 0x1002, -1, 0);
+            let base = mmap(std::ptr::null_mut(), HEAP_SIZE + len, 3, 0x1002, -1, 0);
             assert!(base as isize != -1, "mmap failed");
+            let base = base.byte_add(HEAP_SIZE);
             std::ptr::copy_nonoverlapping(image.as_ptr(), base.cast::<u8>(), image.len());
             assert_eq!(mprotect(base, len, 5), 0, "mprotect failed");
             sys_icache_invalidate(base, len);
-            Image { base: base.cast(), len, funcs: by_sym, start: runtime_at(Runtime::Start), _lock: lock }
+            Image { base: base.cast(), len: HEAP_SIZE + len, funcs: by_sym, start: runtime_at(Runtime::Start), _lock: lock }
         }
     }
 

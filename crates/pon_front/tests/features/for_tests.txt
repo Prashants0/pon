@@ -1,0 +1,109 @@
+// Items that are there only for tests, because of `#[cfg(test)]` before them or around them.
+ok | #[cfg(test)] fn h() -> i32 { 3 } #[test] fn t() { assert_eq!(h(), 3); } fn main() { println!("m"); }
+only-for-tests | #[cfg(test)] fn h() -> i32 { 3 } fn main() { println!("{}", h()); }
+ok | #[cfg(test)] #[test] fn t() { assert_eq!(1, 1); } fn main() { println!("m"); }
+ok | struct S(i32); impl S { #[cfg(test)] fn all() -> i32 { 7 } fn b(&self) -> i32 { self.0 } } #[test] fn t() { assert_eq!(S::all(), 7); } fn main() { println!("{}", S(2).b()); }
+only-for-tests | struct S(i32); impl S { #[cfg(test)] fn all(&self) -> i32 { 7 } fn b(&self) -> i32 { self.all() } } fn main() { println!("{}", S(2).b()); }
+ok | #[cfg(test)] struct S(i32); #[cfg(test)] impl S { fn a(&self) -> i32 { self.0 } } #[test] fn t() { assert_eq!(S(1).a(), 1); } fn main() { println!("m"); }
+only-for-tests | #[cfg(test)] struct S(i32); impl S { fn a(&self) -> i32 { self.0 } } fn main() { println!("m"); }
+only-for-tests | #[cfg(test)] struct S(i32); fn f(s: S) {} fn main() { println!("m"); }
+ok | #[cfg(test)] const N: usize = 3; #[test] fn t() { assert_eq!([0; N].len(), 3); } fn main() { println!("m"); }
+only-for-tests | #[cfg(test)] const N: usize = 3; const M: usize = N + 1; fn main() { println!("m"); }
+only-for-tests | #[cfg(test)] const N: usize = 3; struct Q { a: [i32; N] } fn main() { println!("m"); }
+ok | #[cfg(test)] static N: i32 = 3; #[test] fn t() { assert_eq!(N, 3); } fn main() { println!("m"); }
+only-for-tests | #[cfg(test)] static N: i32 = 3; fn main() { println!("{}", N); }
+ok | trait T { fn t(&self) -> i32; } #[cfg(test)] impl T for i32 { fn t(&self) -> i32 { 1 } } #[test] fn t() { assert_eq!(5.t(), 1); } fn main() { println!("m"); }
+unknown-method | trait T { fn t(&self) -> i32; } #[cfg(test)] impl T for i32 { fn t(&self) -> i32 { 1 } } fn main() { println!("{}", 5.t()); }
+missing-trait | trait T { fn t(&self) -> i32 { 4 } } #[cfg(test)] impl T for i32 {} fn g<A: T>(a: A) -> i32 { a.t() } fn main() { println!("{}", g(5)); }
+missing-trait | trait T { fn t(&self) -> i32 { 4 } } #[cfg(test)] impl T for i32 {} fn main() { let b: Box<dyn T> = Box::new(5); println!("{}", b.t()); }
+missing-trait | trait T { fn t(&self) -> i32 { 4 } } mod x { #[cfg(test)] mod y { impl crate::T for i32 {} } } fn g<A: T>(a: A) {} fn main() { g(5); println!("m"); }
+ok | trait T { fn t(&self) -> i32 { 4 } } #[cfg(test)] mod y { impl crate::T for i32 {} #[test] fn q() { use super::T; assert_eq!(3.t(), 4); } } fn main() { println!("m"); }
+missing-trait | trait T {} struct S<A: T>(A); #[cfg(test)] impl T for i32 {} fn main() { let s = S(3); println!("m"); }
+missing-trait | trait T {} struct S<A: T>(A); #[cfg(test)] impl T for i32 {} fn f(s: S<i32>) {} fn main() { println!("m"); }
+missing-trait | trait T { type A; } #[cfg(test)] impl T for i32 { type A = u8; } fn f(x: <i32 as T>::A) {} fn main() { println!("m"); }
+rust unsupported | struct S; #[cfg(test)] impl Drop for S { fn drop(&mut self) { println!("d"); } } fn main() { let s = S; println!("m"); }
+unknown-method | struct S; #[cfg(test)] impl Clone for S { fn clone(&self) -> S { S } } fn main() { let s = S; let t = s.clone(); println!("m"); }
+ok | #[derive(Debug)] struct S; #[cfg(test)] impl PartialEq for S { fn eq(&self, o: &S) -> bool { true } } #[test] fn t() { assert_eq!(S, S); } fn main() { println!("{:?}", S); }
+bad-operator | struct S; #[cfg(test)] impl PartialEq for S { fn eq(&self, o: &S) -> bool { true } } fn main() { println!("{}", S == S); }
+not-printable | struct S; #[cfg(test)] impl std::fmt::Display for S { fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { write!(f, "s") } } fn main() { println!("{}", S); }
+bad-operator | struct S; #[cfg(test)] impl std::ops::Add for S { type Output = i32; fn add(self, o: S) -> i32 { 3 } } fn main() { println!("{}", S + S); }
+missing-trait | struct S; #[cfg(test)] impl From<i32> for S { fn from(i: i32) -> S { S } } fn main() { let s: S = 3.into(); println!("m"); }
+bad-derive | #[derive(Clone, Copy)] struct S; #[cfg(test)] impl Default for S { fn default() -> S { S } } #[derive(Default)] struct D { s: S } fn main() { println!("m"); }
+ok | #[cfg(test)] use std::collections::HashMap; #[test] fn t() { let mut m = HashMap::new(); m.insert(1, 2); assert_eq!(m[&1], 2); } fn main() { println!("m"); }
+unsupported | #[cfg(test)] use std::collections::HashMap; fn main() { let mut m = HashMap::new(); m.insert(1, 2); println!("m"); }
+only-for-tests | #[cfg(test)] type I = i32; fn f(x: I) {} fn main() { println!("m"); }
+ok | #[cfg(test)] type I = i32; #[test] fn t() { let x: I = 3; assert_eq!(x, 3); } fn main() { println!("m"); }
+ok | #[cfg(test)] trait T { fn t(&self) -> i32 { 4 } } #[cfg(test)] impl T for i32 {} #[test] fn t() { assert_eq!(3.t(), 4); } fn main() { println!("m"); }
+only-for-tests | #[cfg(test)] trait T { fn t(&self) -> i32 { 4 } } impl T for i32 {} fn main() { println!("m"); }
+unsupported | #[cfg(test)] fn main() { println!("m"); }
+ok | #[cfg(test)] fn a() -> i32 { b() } #[cfg(test)] fn b() -> i32 { 2 } #[test] fn t() { assert_eq!(a(), 2); } fn main() { println!("m"); }
+only-for-tests | #[cfg(test)] enum E { A, B } fn f() { let e = E::A; } fn main() { println!("m"); }
+ok | struct S; impl S { #[cfg(test)] const K: i32 = 3; fn f() -> i32 { 1 } } #[test] fn t() { assert_eq!(S::K, 3); } fn main() { println!("{}", S::f()); }
+only-for-tests | struct S; impl S { #[cfg(test)] const K: i32 = 3; } fn main() { println!("{}", S::K); }
+rust unsupported | trait T { #[cfg(test)] fn t(&self) -> i32 { 4 } } impl T for i32 {} fn main() { println!("m"); }
+only-for-tests | #[cfg(test)] fn f<T: Clone>(t: &T) -> T { t.clone() } fn main() { println!("{}", f(&3)); }
+only-for-tests | #[cfg(test)] fn f() -> i32 { 1 } fn g() -> fn() -> i32 { f } fn main() { println!("{}", g()()); }
+ok | mod a { #[cfg(test)] pub fn f() -> i32 { 1 } #[test] fn t() { assert_eq!(f(), 1); } } fn main() { println!("m"); }
+only-for-tests | mod a { #[cfg(test)] pub fn f() -> i32 { 1 } } fn main() { println!("{}", a::f()); }
+only-for-tests | mod a { #[cfg(test)] pub fn f() -> i32 { 1 } } use a::f; fn main() { println!("m"); }
+ok | #[cfg(test)] mod a { pub fn f() -> i32 { 1 } } #[cfg(test)] use a::f; #[test] fn t() { assert_eq!(f(), 1); } fn main() { println!("m"); }
+rust unsupported | #[cfg(not(test))] fn f() -> i32 { 1 } fn main() { println!("{}", f()); }
+ok | #[cfg(any(test))] fn f() -> i32 { 1 } fn main() { println!("m"); }
+rust duplicate-name | fn f() -> i32 { 1 } #[cfg(test)] fn f() -> i32 { 2 } fn main() { println!("{}", f()); }
+ok | fn main() { #[cfg(test)] fn f() -> i32 { 1 } println!("m"); }
+rust unsupported | fn main() { #[cfg(test)] println!("t"); println!("m"); }
+rust unsupported | struct S { #[cfg(test)] a: i32, b: i32 } fn main() { println!("{}", S { b: 1 }.b); }
+rust only-for-tests | trait T { fn show(&self) -> i32 { 1 } } struct S; impl T for S {} impl S { #[cfg(test)] fn show(&self) -> i32 { 2 } } fn main() { println!("{}", S.show()); }
+ok | #[test] fn t() {} #[cfg(test)] fn h() { t() } #[test] fn u() { h() } fn main() { println!("m"); }
+ok | #[cfg(test)] #[derive(Debug, Clone, PartialEq)] struct S { a: i32 } #[test] fn t() { assert_eq!(S { a: 1 }.clone(), S { a: 1 }); } fn main() { println!("m"); }
+ok | trait T { fn n(&self) -> i32; } impl<A: std::fmt::Debug> T for Vec<A> { fn n(&self) -> i32 { 1 } } #[cfg(test)] impl T for i32 { fn n(&self) -> i32 { 2 } } fn main() { println!("{}", vec![1].n()); }
+bad-loop | struct S; #[cfg(test)] impl Iterator for S { type Item = i32; fn next(&mut self) -> Option<i32> { None } } fn main() { for i in S {} println!("m"); }
+ok | #[derive(Debug, PartialEq)] struct S; #[cfg(test)] impl S { fn new() -> S { S } } #[test] fn t() { assert_eq!(S::new(), S); } fn main() { println!("{:?}", S); }
+rust unsupported | struct D; #[cfg(test)] impl Drop for D { fn drop(&mut self) { print!("d"); } } fn main() { let _d = D; println!("x"); } #[test] fn t() {}
+rust unsupported | struct D; #[cfg(test)] mod tests { use super::*; impl Drop for D { fn drop(&mut self) { print!("d"); } } #[test] fn t() {} } fn main() { let _d = D; println!("x"); }
+ok | #[cfg(test)] mod tests { struct D; impl Drop for D { fn drop(&mut self) { print!("d"); } } #[test] fn t() { let _d = D; } } fn main() { println!("x"); }
+ok | #[cfg(test)] pub mod util { pub fn h() -> i32 { 3 } } #[cfg(test)] mod tests { use crate::util::h; #[test] fn t() { assert_eq!(h(), 3); assert_eq!(super::util::h(), 3); } } fn main() { println!("x"); }
+missing-trait | trait M {} fn need<T: M>(_: T) {} #[cfg(test)] impl M for i32 {} fn main() { need(1); }
+unknown-method | trait M { fn m(&self) -> i32 { 1 } } #[cfg(test)] impl M for i32 {} fn main() { println!("{}", 1.m()); }
+not-printable | struct X; #[cfg(test)] impl std::fmt::Debug for X { fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result { write!(f, "X") } } fn main() { println!("{:?}", X); }
+ok | struct X; #[cfg(test)] impl std::fmt::Debug for X { fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result { write!(f, "X") } } fn main() { println!("x"); } #[test] fn t() { assert_eq!(format!("{X:?}"), "X"); }
+only-for-tests | #[cfg(test)] type A = i32; fn f() -> A { 1 } fn main() { println!("{}", f()); }
+only-for-tests | #[cfg(test)] type A = i32; struct S { a: A } fn main() {}
+only-for-tests | #[cfg(test)] struct A; struct S { a: Option<A> } fn main() {}
+only-for-tests | #[cfg(test)] const A: usize = 3; const B: usize = A + 1; fn main() { println!("{}", B); }
+only-for-tests | #[cfg(test)] const A: usize = 3; fn main() { let x = [0; A]; }
+only-for-tests | #[cfg(test)] const A: usize = 3; struct S { x: [i32; A] } fn main() { }
+only-for-tests | #[cfg(test)] static A: usize = 3; fn main() { println!("{A}"); }
+unknown-method | #[cfg(test)] trait T { fn t(&self) {} } #[cfg(test)] impl T for i32 {} fn main() { 1.t(); }
+only-for-tests | #[cfg(test)] trait T { fn t(&self) {} } fn f<X: T>(x: X) {} fn main() { }
+only-for-tests | #[cfg(test)] enum E { A } fn main() { let e = E::A; }
+only-for-tests | mod a { #[cfg(test)] pub fn h() -> i32 { 1 } pub fn k() -> i32 { 2 } } use a::h; fn main() { println!("{}", a::k()); }
+ok | mod a { #[cfg(test)] pub fn h() -> i32 { 1 } pub fn k() -> i32 { 2 } } #[cfg(test)] use a::h; fn main() { println!("{}", a::k()); } #[test] fn t() { assert_eq!(h(), 1); }
+ok | mod a { #[cfg(test)] pub fn h() -> i32 { 1 } pub fn k() -> i32 { 2 } } use a::*; fn main() { println!("{}", k()); } #[test] fn t() { assert_eq!(h(), 1); }
+only-for-tests | mod a { #[cfg(test)] pub fn h() -> i32 { 1 } pub fn k() -> i32 { 2 } } use a::*; fn main() { println!("{}", h()); }
+only-for-tests | mod a { #[cfg(test)] pub fn h() -> i32 { 1 } pub fn k() -> i32 { 2 } } fn main() { println!("{}", a::h()); }
+unsupported | mod a { #[cfg(test)] pub use super::b::h; } mod b { pub fn h() -> i32 { 1 } } fn main() { println!("{}", a::h()); }
+unsupported | #[cfg(test)] use std::collections::HashMap; fn main() { let m: HashMap<i32, i32> = HashMap::new(); }
+ok | #[cfg(test)] use std::collections::HashMap; fn main() { println!("x"); } #[test] fn t() { let mut m = HashMap::new(); m.insert(1, 2); assert_eq!(m[&1], 2); }
+only-for-tests | #[cfg(test)] fn h() -> i32 { 1 } fn g() -> i32 { h() } fn main() { println!("{}", g()); }
+ok | #[cfg(test)] fn h() -> i32 { 1 } #[cfg(test)] fn g() -> i32 { h() } fn main() { println!("x"); } #[test] fn t() { assert_eq!(g(), 1); }
+ok | struct S { v: i32 } impl S { #[cfg(test)] fn peek(&self) -> i32 { self.v } fn show(&self) { println!("{}", self.v); } } fn main() { S { v: 4 }.show(); } #[test] fn t() { assert_eq!(S { v: 5 }.peek(), 5); }
+only-for-tests | struct S { v: i32 } impl S { #[cfg(test)] fn peek(&self) -> i32 { self.v } } fn main() { println!("{}", S { v: 4 }.peek()); }
+ok | struct S { v: i32 } #[cfg(test)] impl S { fn peek(&self) -> i32 { self.v } } fn main() { println!("{}", S { v: 4 }.v); } #[test] fn t() { assert_eq!(S { v: 5 }.peek(), 5); }
+ok | #[test] fn a() {} #[cfg(test)] mod tests { fn h() { super::a(); } #[test] fn b() { h(); } } fn main() { println!("x"); }
+ok | fn main() { #[cfg(test)] fn h() {} println!("x"); } #[test] fn t() {}
+only-for-tests | fn main() { #[cfg(test)] fn h() {} h(); }
+rust unsupported | fn main() { #[cfg(test)] { println!("t"); } println!("x"); } #[test] fn t() { main(); }
+ok | #[test] fn t() { fn h() -> i32 { 2 } assert_eq!(h(), 2); } fn main() { println!("x"); }
+ok | #[test] #[cfg(test)] fn t() { } fn main() { println!("x"); }
+ok | #[cfg(test)] #[test] fn t() { panic!(); } fn main() { println!("x"); }
+ok | #[cfg(test)] #[derive(Debug, PartialEq)] struct P { x: i32 } fn main() { println!("x"); } #[test] fn t() { assert_eq!(P { x: 1 }, P { x: 1 }); }
+unknown-name | fn a() { fn g<T>(t: T) {} g(1); } fn main() { g(1); }
+ok | #[cfg(test)] trait Ext { fn len(&self) -> usize { 9 } } #[cfg(test)] impl Ext for i32 {} trait E2 { fn len(&self) -> usize { 2 } } impl E2 for i32 {} fn main() { println!("{}", 5i32.len()); }
+ok | trait T { fn t(&self) -> i32; } struct S; impl T for S { fn t(&self) -> i32 { 1 } } #[cfg(test)] impl T for i32 { fn t(&self) -> i32 { 2 } } fn all(x: &dyn T) -> i32 { x.t() } fn main() { println!("{}", all(&S)); } #[test] fn t() { assert_eq!(all(&3) + all(&S), 3); }
+ok | #[derive(Clone)] struct S(i32); #[cfg(test)] impl PartialEq for S { fn eq(&self, o: &S) -> bool { self.0 == o.0 } } fn main() { let a = S(1); let b = a.clone(); println!("{}", b.0); } #[test] fn t() { assert!(S(1) == S(1)); assert!(vec![S(1)] == vec![S(1)]); }
+bad-operator | #[derive(Clone)] struct S(i32); #[cfg(test)] impl PartialEq for S { fn eq(&self, o: &S) -> bool { self.0 == o.0 } } fn main() { let a = S(1); let b = a.clone(); println!("{}", a == b); }
+bad-operator | #[derive(Clone)] struct S(i32); #[cfg(test)] impl PartialEq for S { fn eq(&self, o: &S) -> bool { self.0 == o.0 } } fn main() { println!("{}", vec![S(1)] == vec![S(1)]); }
+ok | trait Shape { fn a(&self) -> i32; } #[cfg(test)] struct Mock; #[cfg(test)] impl Shape for Mock { fn a(&self) -> i32 { 7 } } fn sum(v: &[Box<dyn Shape>]) -> i32 { v.iter().map(|s| s.a()).sum() } fn main() { println!("{}", sum(&[])); } #[test] fn t() { assert_eq!(sum(&[Box::new(Mock), Box::new(Mock)]), 14); }
+bad-loop | struct V(Vec<i32>); #[cfg(test)] impl IntoIterator for V { type Item = i32; type IntoIter = std::vec::IntoIter<i32>; fn into_iter(self) -> Self::IntoIter { self.0.into_iter() } } fn main() { for x in V(vec![1]) { println!("{x}"); } }
+bad-operator | use std::ops::Add; #[derive(Clone, Copy)] struct V(i32); #[cfg(test)] impl Add for V { type Output = V; fn add(self, o: V) -> V { V(self.0 + o.0) } } fn main() { println!("{}", (V(1) + V(2)).0); }

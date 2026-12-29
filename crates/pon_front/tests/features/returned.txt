@@ -1,0 +1,29 @@
+// Closures that a function returns or gets, called at once and later.
+ok | fn f(n: i32) -> impl FnMut() -> i32 { move || n } fn main() { println!("{}", f(3)()); }
+ok | fn f(n: i32) -> impl FnMut() -> i32 { let mut k = n; move || { k += 1; k } } fn main() { println!("{}", f(3)()); let mut g = f(5); println!("{} {}", g(), g()); }
+ok | fn f(n: i32) -> impl FnOnce() -> i32 { move || n } fn main() { println!("{}", f(3)()); }
+ok | fn f(n: String) -> impl FnOnce() -> String { move || n } fn main() { println!("{}", f("ab".to_string())()); }
+ok | fn f(n: i32) -> impl Fn() -> i32 { move || n } fn main() { println!("{}", f(3)()); }
+ok | fn f(n: String) -> impl Fn(i32) -> usize { move |k| n.len() + k as usize } fn main() { println!("{}", f("ab".to_string())(4)); }
+ok | fn f(n: String) -> impl FnMut(i32) -> usize { let mut n = n; move |k| { n.push('a'); n.len() + k as usize } } fn main() { println!("{}", f("ab".to_string())(4)); }
+ok | fn f(n: String) -> impl FnMut(i32) -> usize { let mut n = n; move |k| { n.push('a'); n.len() + k as usize } } fn main() { println!("{}", { f("ab".to_string()) }(4)); }
+ok | fn f(n: i32) -> impl FnMut(i32) -> i32 { let mut n = n; move |k| { n += k; n } } fn main() { println!("{}", (if n() > 1 { f(3) } else { f(4) })(4)); } fn n() -> i32 { 2 }
+ok | fn f(n: i32) -> impl FnMut(i32) -> i32 { let mut n = n; move |k| { n += k; n } } fn main() { let x = (if n() > 1 { f(3) } else { f(4) })(4); println!("{x}"); } fn n() -> i32 { 2 }
+ok | fn main() { let mut t = 0; println!("{}", (|| { t += 1; t })()); println!("{t}"); (|| t += 5)(); println!("{t}"); }
+ok | fn main() { let s = String::from("x"); println!("{}", (move || s)()); println!("{}", (|a: i32, b: i32| a * b)(3, 4)); }
+ok | fn main() { let mut t = vec![1]; println!("{}", { let r = &mut t; move |x| { r.push(x); r.len() } }(4)); println!("{t:?}"); }
+ok | struct S; impl S { fn make(&self, n: i32) -> impl FnMut() -> i32 { let mut k = n; move || { k += 1; k } } } fn main() { println!("{}", S.make(4)()); println!("{}", (S.make(4))()); }
+ok | fn f(n: i32) -> impl Fn(i32) -> i32 { move |x| x + n } fn g(n: i32) -> impl FnMut(i32) -> i32 { let mut h = f(n); move |x| h(h(x)) } fn main() { println!("{}", g(3)(1)); }
+ok | struct D(i32); impl std::fmt::Display for D { fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result { write!(f, "D{}", self.0) } } fn f(n: i32) -> impl FnMut() -> i32 { let v = vec![D(n), D(2)]; let mut k = 0; move || { k += 1; println!("{} {k}", v[1]); v[0].0 } } fn main() { println!("{}", f(3)()); for i in 0..3 { println!("{}", f(i)()); } }
+ok | fn f(n: i32) -> impl FnMut() -> i32 { let mut k = n; move || { k += 1; k } } fn main() { let v = [f(1)(), f(2)()]; println!("{v:?} {}", f(f(3)())()); while f(1)() < 2 { } let Some(x) = Some(f(8)()) else { return }; println!("{x}"); }
+ok | fn apply<F: FnMut() -> i32>(mut f: F) -> i32 { f() + f() } fn f(n: i32) -> impl FnMut() -> i32 { let mut k = n; move || { k += 1; k } } fn main() { println!("{}", apply(f(3))); println!("{}", apply(&mut f(3))); }
+ok | fn f(n: i32) -> impl FnMut() -> i32 { let mut k = n; move || { k += 1; k } } fn main() { let r = &mut f(3); println!("{} {}", r(), r()); println!("{}", (&mut f(9))()); }
+ok | fn f(n: i32) -> fn(i32) -> i32 { if n > 0 { |x| x + 1 } else { |x| x - 1 } } fn main() { println!("{} {}", f(3)(1), f(-3)(1)); }
+ok | fn f<F: FnMut() -> i32>(f: F) -> F { f } fn main() { let mut k = 1; println!("{}", f(|| { k += 1; k })()); println!("{k}"); }
+ok | struct S<F> { f: F } fn mk(n: i32) -> S<impl FnMut() -> i32> { let mut k = n; S { f: move || { k += 1; k } } } fn main() { println!("{}", (mk(4).f)()); }
+ok | fn f(n: i32) -> Option<impl FnMut() -> i32> { let mut k = n; Some(move || { k += 1; k }) } fn main() { println!("{}", f(3).unwrap()()); println!("{}", f(3).map(|mut g| g() + g()).unwrap()); }
+ok | fn f<T: Copy>(n: T) -> impl FnMut() -> T { move || n } fn main() { println!("{}", f(3)()); println!("{}", f(3.5)()); let mut g = f('c'); println!("{}{}", g(), g()); }
+ok | fn f<T: Clone>(n: T) -> impl FnOnce() -> T { move || n.clone() } fn main() { println!("{}", f(3)()); println!("{}", f(String::from("ab"))()); let g = f(vec![1]); println!("{:?}", g()); }
+ok | fn go<F: FnMut() -> i32>(mut f: F) -> i32 { f() + f() } fn f<T: Into<i32> + Copy>(n: T) -> i32 { let k = 4; go(move || n.into() + k) + go(|| n.into()) } fn main() { println!("{}", f(3)); println!("{}", f(3u8)); }
+ok | fn go<F: FnOnce() -> usize>(f: F) -> usize { f() } fn f<T: AsRef<str>>(n: T) -> usize { let k = 4; go(move || n.as_ref().len() + k) } fn main() { println!("{}", f("abc")); println!("{}", f(String::from("x"))); }
+ok | fn go<F: FnMut(usize) -> usize>(mut f: F) -> usize { f(1) + f(2) } fn f<T: AsRef<str>>(n: T, v: &mut Vec<usize>) -> usize { let a = go(|i| { v.push(i); v.len() }); a + go(move |i| n.as_ref().len() * i) } fn main() { let mut v = vec![]; println!("{}", f("abc", &mut v)); println!("{} {v:?}", f(String::from("xy"), &mut v)); }

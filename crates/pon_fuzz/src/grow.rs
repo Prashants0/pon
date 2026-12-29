@@ -41,7 +41,7 @@ pub fn bare(e: Expr) -> Expr {
     }
 }
 fn small(n: usize) -> Expr {
-    num(n as u64, Ty::Usize)
+    num(n as u128, Ty::Usize)
 }
 fn sorts(t: Ty) -> bool {
     t.is_int() || t.textual() || matches!(t, Ty::Bool | Ty::Char)
@@ -497,7 +497,7 @@ impl Gen<'_> {
                 let out = again && g.may_return(&loans);
                 g.scope.push(Local { v: x, ty, mutable: false, mode, loans, temp: false, out });
                 let mut body = g.block(Ty::Unit, d, 3);
-                if g.r.chance(if count.is_some() { 80 } else { 50 }) && (sorts(ty) || ty == Ty::F64) {
+                if g.r.chance(if count.is_some() { 80 } else { 50 }) && (sorts(ty) || ty.is_float()) {
                     // Without this few loops would look at what they are given.
                     let e = if matches!(mode, Mode::Ref | Mode::Mut) && g.r.chance(50) { Expr::Deref(b(Expr::Var(x))) } else { Expr::Var(x) };
                     let mut parts = vec![Part::Arg(e, g.format(ty)), Part::Text(" ".into())];
@@ -522,7 +522,7 @@ impl Gen<'_> {
         if matches!(ty, Ty::Fail(_)) && r.chance(60) {
             return PLAIN;
         }
-        if ty == Ty::F64 && r.chance(40) {
+        if ty.is_float() && r.chance(40) {
             f.digits = Some([0, 1, 2, 3, 6, 9, 17][r.below(7)]);
         }
         if ty.is_int() && r.chance(12) {
@@ -537,7 +537,7 @@ impl Gen<'_> {
             f.align = Some(*r.pick(&['<', '^', '>']));
             f.fill = r.chance(50).then(|| *r.pick(&['*', '-', '0', '.', ' ', 'é', '#', '<', '_']));
         }
-        if ty.is_int() || ty == Ty::F64 {
+        if ty.is_int() || ty.is_float() {
             f.plus = r.chance(25);
             f.zero = f.width.is_some() && r.chance(25);
         } else if r.chance(20) {

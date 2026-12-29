@@ -27,7 +27,7 @@ fn load(path: &str) -> Program {
 }
 
 fn count(f: &Func) -> usize {
-    f.blocks.iter().map(|b| b.nodes.iter().filter(|&&v| !matches!(f.node(v).op, pon_ssa::Op::Const(_) | pon_ssa::Op::SlotAddr(_) | pon_ssa::Op::StrAddr(_))).count()).sum()
+    f.blocks.iter().map(|b| b.nodes.iter().filter(|&&v| !matches!(f.node(v).op, pon_ssa::Op::Const(_) | pon_ssa::Op::SlotAddr(_) | pon_ssa::Op::StrAddr(_) | pon_ssa::Op::TableAddr(_))).count()).sum()
 }
 
 /// Instructions that a good code generator would need for a block, with a
@@ -67,7 +67,7 @@ fn cost(f: &Func, b: usize, uses: &[u32]) -> u64 {
             Op::Cast(a) => (f.ty(a) == Ty::I32 && n.ty.bits() == 64) as u64,
             // Compare and branch in one.
             Op::Cmp { op: pon_ir::CmpOp::Eq | pon_ir::CmpOp::Ne, b, .. } if once(v) && zero(b) && matches!(bl.term, Term::Branch { cond, .. } if cond == v) => 0,
-            Op::Call { args, .. } => 6 + args.len as u64,
+            Op::Call { args, .. } | Op::CallAt { args } => 6 + args.len as u64,
             Op::PrintStr(_) | Op::PrintVal(_) | Op::PrintFixed { .. } | Op::PrintBytes { .. } => 10,
             _ => 1,
         };

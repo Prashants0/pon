@@ -6,7 +6,7 @@ use pon_ssa::ir::Interp;
 fn run(insts: Vec<Inst>, slots: Vec<Slot>) -> (Result<u64, Stop>, String) {
     let end = insts.len() as u32;
     let f = IrFn {
-        sym: SymId(0), locals: vec![], param_count: 0, ret: Ty::Unit, insts, slots, promises: vec![], strs: vec!["héy".into()],
+        sym: SymId(0), locals: vec![], param_count: 0, ret: Ty::Unit, insts, slots, promises: vec![], strs: vec!["héy".into()], tables: vec![],
         blocks: vec![Block { start: 0, end, term: Term::Return(None), loop_depth: 0 }],
     };
     let fns = [f];
@@ -52,15 +52,28 @@ fn fill_copies_unwritten_lanes() {
     use pon_ssa::{Block, Func, Node, Op, Packet, Term, Value};
     let f = Func {
         sym: SymId(0), ret: Ty::Unit, slots: vec![Slot { size: 16, align: 4 }],
-        promises: vec![], strs: vec![], pool: vec![],
+        promises: vec![], strs: vec![], tables: vec![], pool: vec![],
         nodes: vec![
             Node { ty: Ty::Usize, op: Op::SlotAddr(SlotId(0)) },
             Node { ty: Ty::U32, op: Op::Load { addr: Value(0), off: 0 } },
-            Node { ty: Ty::Unit, op: Op::Packet { kind: Packet::Fill, lane: Ty::U32, a: Value(0), b: Some(Value(1)), c: None } },
+            Node { ty: Ty::Unit, op: Op::Packet { kind: Packet::Fill, lane: Ty::U32, a: Value(0), b: Some(Value(1)) } },
         ],
         blocks: vec![Block { params: vec![], nodes: vec![Value(0), Value(1), Value(2)], term: Term::Return(None), loop_depth: 0 }],
     };
     pon_ssa::verify::verify(&f).unwrap();
     let funcs = [(f.sym, f)].into_iter().collect();
     assert_eq!(pon_ssa::interp::Interp::new(&funcs, 100).call(SymId(0), &[]), Ok(0));
+}
+
+#[test]
+fn lane_expression_types_and_stack() {
+    use pon_ssa::{Expr, Lane::*};
+    let valid = |code, lane, store| Expr(code).valid(lane, store, Some(Ty::Usize), Some(Ty::Usize));
+    assert!(valid([A, Skip, Add, Next, ScalarB, Add, Xor], Ty::Usize, false));
+    assert!(!valid([A, Skip, Add, Next, ScalarB, Add, Xor], Ty::Usize, true));
+    assert!(!valid([A, Add, End, End, End, End, End], Ty::U32, false));
+    assert!(!valid([A, B, End, End, End, End, End], Ty::U32, true));
+    assert!(!valid([A, B, Add, End, End, End, End], Ty::F64, false));
+    assert!(!valid([A, B, Div, End, End, End, End], Ty::I32, true));
+    assert!(!valid([A, B, Mul, End, End, End, End], Ty::I64, true));
 }

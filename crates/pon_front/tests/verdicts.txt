@@ -92,7 +92,7 @@ reserved-name | fn f(){ let Some = 1; }
 ok | fn f(){ let i32 = 1; let y = i32 as i32; }
 ok | fn f(){ let drop = 1; }
 ok | fn f(x:i32,){}
-unsupported | fn f(){ f() ; f }
+type-mismatch | fn f(){ f() ; f }
 not-a-function | fn f(){} fn g(){ let f = 1; f(); }
 type-mismatch | fn f(c:bool)->i32{ if c {1} else {2} - 1 }
 ok | fn f(c:bool)->i32{ if c {return 1;} -1 }
@@ -162,7 +162,7 @@ ok | fn f(c:bool){ panic!("a{{b}}"); }
 format-string | fn f(c:bool){ panic!("a{{b}"); }
 ok | fn f(c:bool){ panic!("a", ); }
 ok | fn f(c:bool){ assert!(c,); assert_eq!(1,2,); }
-rust unsupported | fn f(c:bool){ assert_eq!((), ()); () == (); }
+ok | fn f(c:bool){ assert_eq!((), ()); () == (); }
 ok | fn f(c:u32){ assert_eq!(c, 4294967295); assert_eq!(4294967295, c); }
 ok | fn f(c:u32){ let x = 3; assert_eq!(c, x); x.wrapping_add(c); }
 ok | fn f(c:bool){ /// doc\N let x = 1; }
@@ -217,7 +217,7 @@ ok | fn f(x:i32){ return (); }
 missing-semicolon | fn f(x:i32){ let x = 5 let y = 6; }
 assignment-in-condition | fn f(x:i32){ if x = 5 {} }
 assignment-in-condition | fn f(x:bool){ if x = true {} }
-rust unsupported | fn f(x:bool){ let mut x=x; if (x = true) == () {} }
+ok | fn f(x:bool){ let mut x=x; if (x = true) == () {} }
 ok | fn f(x:bool){ let mut x=x; let y = x = true; }
 type-mismatch | fn f(x:bool){ let mut x=x; x = x = true; }
 ok | fn main()->(){}
@@ -229,7 +229,7 @@ ok | fn f(x:bool){ let mut y=x; y &= x; y |= true; y ^= false; y == x; y < x; !y
 bad-operator | fn f(x:bool){ let mut y=x; y += x; }
 syntax | fn f(x:bool){ let mut y=x; y &&= x; }
 type-mismatch | fn f(x:bool){ let y=x & 1; }
-rust unsupported | fn f(x:i32){ x; x+1; 5; f; }
+ok | fn f(x:i32){ x; x+1; 5; f; }
 type-mismatch | fn f(x:i32){ x + 1 }
 type-mismatch | fn f(x:i32)->u32{ x }
 missing-return | fn f(x:i32) -> u32 { let y: u32 = 5; y; }
@@ -277,7 +277,7 @@ ok | fn f(x:bool)->i32{ let (y) = 1; y }
 ok | fn f(x:bool)->i32{ let y:(i32) = 1; y }
 ok | fn f(x:bool)->(i32){ 1 }
 ok | fn f(x:bool)->i32{ let y = 1 else {return 1}; y }
-rust unsupported | fn f(x:bool)->i32{ _ = 5; 1 }
+ok | fn f(x:bool)->i32{ _ = 5; 1 }
 ok | fn f(x:bool)->i32{ if (x) {1} else {2} }
 ok | fn f(x:bool)->i32{ if {x} {1} else {2} }
 ok | fn f(x:bool)->i32{ if x & {x} {1} else {2} }
@@ -299,7 +299,7 @@ wrong-argument-count | fn f(x:i32)->i32{ x.wrapping_add(1,2) }
 unknown-field | fn f(x:i32)->i32{ x.wrapping_add }
 wrong-argument-count | fn f(x:i32)->i32{ f(x,1) }
 wrong-argument-count | fn f(x:i32)->i32{ f() }
-rust unsupported | fn f(x:i32)->i32{ (f)(1) }
+ok | fn f(x:i32)->i32{ (f)(1) }
 missing-return-value | fn f(x:i32)->i32{ return as i32 }
 ok | fn f(x:i32)->i32{ - x as i32 }
 bad-operator | fn f(x:u32)->u32{ - x }
@@ -329,15 +329,15 @@ ok | fn f(x:u32){;;;}
 missing-semicolon | fn f(x:u32){ let x = x; ; let y }
 ok | fn f(x:u32)->u32{ let y = {let z = 5; z}; y + x; y }
 rust unsupported | fn f(x:u32){ println! ("a"); println!["a"]; println!{"a"} println!{"a"}; }
-rust unsupported | fn f(x:u32){ println!("{x}", ); println!("{}", x = 1); }
-rust unsupported | fn f(x:u32){ println!("{y}", y = 1); }
-unsupported | fn f(x:u32){ println!("{f}"); }
+ok | fn f(x:u32){ println!("{x}", ); println!("{}", x = 1); }
+ok | fn f(x:u32){ println!("{y}", y = 1); }
+not-printable | fn f(x:u32){ println!("{f}"); }
 unknown-variable | fn f(x:u32){ println!("{type}"); }
 unsupported | fn f(x:u32){ println!("{_}"); }
 ok | fn f(x:u32){ println!("{x}{}{}{x}{{}}", 1, 2); }
 unsupported | fn f(x:u32){ let _x = 1; _x; _ }
 rust bad-test | #[test] fn t(a:i32){}
-call-to-test | #[test] fn t(){} fn g(){t()}
+only-for-tests | #[test] fn t(){} fn g(){t()}
 misplaced-let | fn f(x:bool)->bool{ x && let y = 1 }
 ok | fn f(x:i32)->i32{ x - 1 as i32 }
 ok | fn f(x:bool)->bool{ !x as i32 == 1 }
@@ -357,7 +357,7 @@ ok | fn f(x:u64)->u64{ let y = 5; if x > y { return y; } x }
 ok | fn f(x:u64)->u64{ let mut y = 5; while y < 10 { y += 1; } let z = y as u64; z }
 syntax | fn f(pub: u64){}
 syntax | fn f(mut mut x: u64){}
-rust unsupported | fn f(x: u64) where {}
+ok | fn f(x: u64) where {}
 ok | fn f(x: u64) -> () {}
 rust unsupported | fn f(r#x: u64) {}
 rust unsupported | fn f(x: u64) -> ! {loop{}}
@@ -369,8 +369,8 @@ ok | fn f(){ loop { let x = (continue) as i32; } }
 no-value | fn f(){ loop { let x = continue == 1; } }
 ok | fn f(){ loop { let x = continue && true; } }
 ok | fn f(){ loop { let x = continue || true; } }
-unsupported | fn f(){ loop { let x = break && true; } }
-unsupported | fn f(){ let x = return && true; }
+type-mismatch | fn f(){ loop { let x = break && true; } }
+type-mismatch | fn f(){ let x = return && true; }
 syntax | fn f(){ loop { continue true; } }
 no-value | fn f(){ loop { continue - 1; } }
 syntax | fn f(){ loop { continue.wrapping_add(1); } }
@@ -400,21 +400,21 @@ ok | fn f(c:bool)->i32{ c as i32 + 1 }
 ok | fn f(c:bool)->i32{ if c {} else {return 2}; 5 }
 ok | fn f(c:bool)->i32{ if c {} else if c {return 2} 5 }
 ok | fn f(c:bool)->i32{ if c {1;} else if c {return 2} else {{}} 5 }
-rust unsupported | struct S; fn f(){}
+ok | struct S; fn f(){}
 ok | struct S { a: i32 } fn f(){}
-rust unsupported | use std::fmt; fn f(){}
+ok | use std::fmt; fn f(){}
 ok | const X: i32 = 5; fn f(){}
-rust unsupported | const fn f(){}
-rust unsupported | static X: i32 = 5; fn f(){}
-rust unsupported | impl S { } struct S;
-rust unsupported | mod m { pub fn g(){} } fn f(){}
+ok | const fn f(){}
+ok | static X: i32 = 5; fn f(){}
+ok | impl S { } struct S;
+ok | mod m { pub fn g(){} } fn f(){}
 rust unsupported | unsafe fn f(){}
 rust unsupported | extern "C" fn f(){}
 rust unsupported | async fn f(){}
-rust unsupported | pub(crate) fn f(){}
-rust unsupported | type X = i32; fn f(x: X){}
-rust unsupported | macro_rules! m { () => {} } fn f(){}
-rust unsupported | fn f<T>(x: T){}
+ok | pub(crate) fn f(){}
+ok | type X = i32; fn f(x: X){}
+ok | macro_rules! m { () => {} } fn f(){}
+ok | fn f<T>(x: T){}
 ok | fn f(x: &i32){}
 ok | fn f(x: &mut i32){ *x = 1; }
 ok | fn f(x: [i32; 3])->i32{ x[0] }
@@ -437,33 +437,33 @@ expected-item | hello
 bad-main | fn main(x: i32){}
 bad-main | fn main()->i32{ 5 }
 rust bad-test | #[test] fn t()->i32{ 5 }
-rust unsupported | #[derive(Debug)] struct S;
+ok | #[derive(Debug)] struct S;
 ok | #[allow(unused)] fn f(){}
 rust unsupported | #![allow(unused)]\Nfn f(){}
 ok | fn f(){ for i in 0..10 { } }
 ok | fn f(){ match 5 { _ => {} } }
-rust unsupported | fn f(){ 'a: loop { break 'a; } }
-rust unsupported | fn f(){ let c = |x: i32| x; c(1); }
-rust unsupported | fn f(){ let c = || 1; c(); }
+ok | fn f(){ 'a: loop { break 'a; } }
+ok | fn f(){ let c = |x: i32| x; c(1); }
+ok | fn f(){ let c = || 1; c(); }
 ok | fn f(){ let s = "a"; }
 ok | fn f(){ let s = 'a'; }
-rust unsupported | fn f(){ let s = b'a'; let r = b"a"; }
+ok | fn f(){ let s = b'a'; let r = b"a"; }
 ok | fn f(){ let s = r"a"; let t = r#"a"#; }
 ok | fn f(){ let x = 1.5; let y = 2.; let z = 1e5; let w = 3f64; }
 ok | fn f(){ let x = &5; }
 ok | fn f(){ let x = 5u8; let y: u8 = 5; let z = 5 as u8; let w: f64 = 1.0; }
 ok | fn f(){ let x = i32::MAX; }
-rust unsupported | fn f(){ let x = i32::from(5); }
+ok | fn f(){ let x = i32::from(5); }
 ok | fn f(){ std::process::exit(1); }
 ok | fn f(){ eprintln!("a"); }
 ok | fn f(){ let v = vec![1, 2]; }
-rust unsupported | fn f(){ todo!() }
-rust unsupported | fn f(){ unreachable!(); }
+ok | fn f(){ todo!() }
+ok | fn f(){ unreachable!(); }
 ok | fn f(){ assert!(true, "message"); }
 ok | fn f(){ assert_eq!(1, 1, "message {}", 5); }
 ok | fn f(){ panic!("a {}", 5); }
 ok | fn f(x: i32){ panic!("a {x}"); }
-rust unsupported | fn f(){ println!("{0}", 5); }
+ok | fn f(){ println!("{0}", 5); }
 ok | fn f(){ println!("{:?}", 5); }
 ok | fn f(){ println!("{:>5}", 5); }
 ok | fn f(x: i32){ println!("{x:?}"); }
@@ -499,7 +499,7 @@ ok | fn f()->f64{ let x: f64 = 5.0; x.min(2.0) }
 ok | fn f(){ let x = 5i32; x.pow(2); }
 unknown-method | fn f(){ let x = 5i32; x.wraping_add(2); }
 not-a-function | fn f(){ let x = 5; x(); }
-unsupported | fn f(){ 5(); }
+not-a-function | fn f(){ 5(); }
 unknown-variable | fn f(){ let x = 5; { let y = 6; } y; }
 unknown-variable | fn f(){ let x = x; }
 ok | fn f(){ let x = 1; let x = x + 1; }
@@ -529,14 +529,14 @@ ok | fn f(a: i32)->i32{ let mut a = a; a =- 1; a }
 syntax | fn f(a: i32)->i32{ a ? 1 : 2 }
 ok | fn f(a: i32)->i32{ return a }
 ok | fn f(a: i32)->i32{ return a;; }
-rust unsupported | fn f(a: i32)->i32{ fn g(){} a }
-rust unsupported | fn f(a: i32)->i32{ const X: i32 = 1; a }
-rust unsupported | fn f(a: i32)->i32{ #[allow(unused)] let x = 1; a }
+ok | fn f(a: i32)->i32{ fn g(){} a }
+ok | fn f(a: i32)->i32{ const X: i32 = 1; a }
+ok | fn f(a: i32)->i32{ #[allow(unused)] let x = 1; a }
 rust unsupported | fn f(a: i32)->i32{ unsafe { a } }
 syntax | fn f(a: i32)->i32{ a.await }
 bad-operator | fn f(a: i32)->i32{ a? }
 unknown-variable | fn f(a: i32)->i32{ self.a }
-rust unsupported | fn f(a: i32)->i32{ 0..5; a }
+ok | fn f(a: i32)->i32{ 0..5; a }
 syntax | fn f(a: i32)->i32{ a @ 5 }
 syntax | fn f(a: i32)->i32{ a $ 5 }
 syntax | fn f(a: i32)->i32{ a ` 5 }
@@ -550,7 +550,7 @@ unclosed-comment | fn f(a: i32)->i32{ /* unclosed }
 unclosed-string | fn f(a: i32)->i32{ println!("unclosed); a }
 syntax | fn f(a: i32)->i32{ println!("a"x); a }
 unclosed-string | fn f(a: i32)->i32{ println!("a"b"); a }
-unsupported | fn f(a: i32)->i32{ 'x }
+syntax | fn f(a: i32)->i32{ 'x }
 bad-literal | fn f(a: i32)->i32{ 1i33 }
 ok | fn f(a: i32)->i32{ 1__i32 }
 ok | fn f(a: i32)->i32{ 1usize as i32 + 0x1usize as i32 + 0b1u64 as i32 }
@@ -575,7 +575,7 @@ ok | fn f(a: u32)->u32{ a - 1 - 1u32 - 1i32 as u32 }
 bad-operator | fn f(a: u32)->u32{ a.wrapping_add(5).wrapping_mul(-1) }
 type-mismatch | fn f(a: u32)->u32{ let x = 5; x + a; let y: i32 = x; a }
 type-mismatch | fn f(a: u32)->u64{ let x = 5; let y: u64 = x; let z: u32 = a + x; y }
-rust unsupported | fn f(a: u32)->u64{ a.into() }
+ok | fn f(a: u32)->u64{ a.into() }
 type-mismatch | fn f(a: usize, b: u64)->u64{ a + b }
 ok | fn f(a: usize, b: u64)->u64{ a as u64 + b }
 bad-operator | fn f(a: u32){ f(1); f(-1); }
@@ -705,12 +705,12 @@ rust doc-comment | fn f(x: i32){ /// a\N x.wrapping_add(1); }
 rust doc-comment | fn f(x: i32){ /// a\N return; }
 ok | fn f(x: i32){ /// a\N /// b\N let y = 1; }
 ok | fn f(){ for c in 'a'..='z' { let d: char = c; } for c in 'a'..'c' { } }
-rust unsupported | fn f(){ for c in ('a'..='z').rev() { } }
+ok | fn f(){ for c in ('a'..='z').rev() { } }
 bad-loop | fn f(){ for c in 1.0..2.0 { } }
 bad-loop | fn f(){ for c in "a".."b" { } }
 type-mismatch | fn f(){ for c in 'a'..=5 { } }
 wrong-count | fn t(){ let a = Ok::<i32>(1); }
-syntax | fn t(){ let a = None::<i32, u8>; }
+wrong-count | fn t(){ let a = None::<i32, u8>; }
 literal-out-of-range | fn t(){ let a = Some::<u8>(300); }
 type-mismatch | fn t(){ let a = Some::<String>("x"); }
 rust unsupported | fn ok() -> Option<i32> { None } fn t(){ if let None::<i32> = ok() { println!("none"); } }
@@ -719,11 +719,11 @@ missing-return | fn t(){ let x = 5 else { 6 }; }
 literal-out-of-range | fn t(){ let x = 5 else { let y: u8 = 300; return }; }
 use-after-move | fn t(){ let s = "a".to_string(); let t = s else { return }; println!("{s}"); }
 syntax | fn t(){ let x = if true { 1 } else { 2 } else { return }; }
-unsupported | #[derive(Clone, Copy, Debug)] struct N { r: i64, s: i64, t: i64, u: i64, v: i64 } fn n(r: i64) -> N { N { r, s: 0, t: 0, u: 0, v: 0 } } fn f(a: &mut N) -> &mut N { a.r += 1; println!("f {}", a.r); a } fn t(){ let mut a = n(1); *f(&mut a) = N { r: a.r, ..n2() }; println!("{:?}", a.r); }
+unknown-function | #[derive(Clone, Copy, Debug)] struct N { r: i64, s: i64, t: i64, u: i64, v: i64 } fn n(r: i64) -> N { N { r, s: 0, t: 0, u: 0, v: 0 } } fn f(a: &mut N) -> &mut N { a.r += 1; println!("f {}", a.r); a } fn t(){ let mut a = n(1); *f(&mut a) = N { r: a.r, ..n2() }; println!("{:?}", a.r); }
 unknown-type | fn t(){ let x = Err(1).unwrap_or_default(); println!("a"); }
-unsupported | fn t(){ if Ok(true) == Err(3).or_else_no() {} }
-rust unsupported | fn h() -> Result<i32, i64> { Err(1)?; Ok(2) } fn main() { println!("{:?}", h()); }
-rust unsupported | fn h() -> Result<i32, u8> { Err(1)?; Ok(2) } fn main() { println!("{:?}", h()); }
+unknown-method | fn t(){ if Ok(true) == Err(3).or_else_no() {} }
+ok | fn h() -> Result<i32, i64> { Err(1)?; Ok(2) } fn main() { println!("{:?}", h()); }
+ok | fn h() -> Result<i32, u8> { Err(1)?; Ok(2) } fn main() { println!("{:?}", h()); }
 borrowed-too-short | fn ff(a: &String) { println!("{a}"); } fn main() { let mut o = None; let r; { let s = "a".to_string(); r = o.unwrap_or(&s); ff(r); } let t = "b".to_string(); o = Some(&t); println!("{:?} {}", o, r); }
 syntax | fn t(){ match &5 { &1.. => {} _ => {} } }
 syntax | fn t(){ match &5 { &..=5 => {} _ => {} } }
@@ -734,8 +734,8 @@ immutable-reference | fn t(){ let v = Some(5); match &v { &Some(ref mut n) => *n
 immutable-reference | fn t(){ let v = Some(5); let r = &v; match r { &Some(ref mut n) => *n = 1, _ => {} } }
 immutable-reference | fn t(){ let v = vec![Some(5)]; match v.first() { Some(&Some(ref mut n)) => *n = 1, _ => {} } }
 immutable-reference | fn t(){ let mut v = 5; let mut w = Some(&mut v); match &w { &Some(&mut ref mut n) => *n = 1, _ => {} } }
-rust unsupported | fn t(){ let mut v = 5; let mut w = Some(&mut v); match &w { Some(n) => println!("{n}"), _ => {} } }
-unsupported | fn t(){ let mut v = 5; let mut w = Some(&mut v); match &w { Some(n) => **n = 6, _ => {} } }
+ok | fn t(){ let mut v = 5; let mut w = Some(&mut v); match &w { Some(n) => println!("{n}"), _ => {} } }
+immutable-reference | fn t(){ let mut v = 5; let mut w = Some(&mut v); match &w { Some(n) => **n = 6, _ => {} } }
 bad-pattern | fn c(n: i32) -> bool { n > 0 } fn t(){ let mut v = 5; match v { ref mut a @ b if c(1) => println!("{a} {b}"), _ => {} } }
 bad-pattern | fn c(n: i32) -> bool { n > 0 } fn t(){ let mut v = (1, 2); match v { ref mut a @ (_, b) if c(1) => println!("{a:?} {b}"), _ => {} } }
 bad-pattern | fn t(){ let mut v = (1, 2); match v { ref a @ (_, ref mut b) => println!("{a:?} {b}") } }
@@ -753,37 +753,37 @@ wrong-lifetime | fn f<'a>(a: &'a str, b: &str) -> Option<&'a str> { Some(b) } fn
 wrong-lifetime | fn f<'a>(a: &'a str, b: &str) -> (&'a str, i32) { let x = (b, 1); x } fn main() { }
 wrong-lifetime | fn f<'a>(a: &'a str, b: &str) -> (&'a str, &'a str) { (a, b) } fn main() { }
 ok | fn f<'a, 'b>(a: &'a str, b: &'b str) -> (&'a str, &'b str) { (a, b) } fn main() { }
-unsupported | fn f<'a, 'b>(a: &'a str, b: &'b str) -> (&'a str, &'b str) { (b, a) } fn main() { }
+wrong-lifetime | fn f<'a, 'b>(a: &'a str, b: &'b str) -> (&'a str, &'b str) { (b, a) } fn main() { }
 ok | fn f<'a, 'b>(a: &'a str, b: &'b str) -> (&'b str, &'a str) { (b, a) } fn main() { }
 ok | fn f<'a, 'b>(a: &'a str, b: &'b str) -> Result<&'a str, &'b str> { if a == "x" { Ok(a) } else { Err(b) } } fn main() { }
-unsupported | fn f<'a, 'b>(a: &'a str, b: &'b str) -> Result<&'a str, &'b str> { if a == "x" { Ok(b) } else { Err(a) } } fn main() { }
-rust unsupported | fn f<'a, 'b>(a: &'a str, b: &'b str) -> (&'a str, &'b str) { let r = (a, b); r } fn main() { let s = "a".to_string(); let x; { let t = "b".to_string(); x = f(&s, &t).0; } println!("{x}"); }
-unsupported | fn f(a: &str) -> (&'static str, &str) { (a, "x") } fn main() { }
+wrong-lifetime | fn f<'a, 'b>(a: &'a str, b: &'b str) -> Result<&'a str, &'b str> { if a == "x" { Ok(b) } else { Err(a) } } fn main() { }
+ok | fn f<'a, 'b>(a: &'a str, b: &'b str) -> (&'a str, &'b str) { let r = (a, b); r } fn main() { let s = "a".to_string(); let x; { let t = "b".to_string(); x = f(&s, &t).0; } println!("{x}"); }
+wrong-lifetime | fn f(a: &str) -> (&'static str, &str) { (a, "x") } fn main() { }
 ok | fn f(a: &str) -> (&'static str, &str) { ("x", a) } fn main() { let s = "a".to_string(); println!("{:?}", f(&s)); }
 ok | fn g(a: &str) -> Result<&str, &'static str> { if a.len() > 2 { Ok(a) } else { Err("short") } } fn f(a: &str) -> Result<i32, &'static str> { let x = g(a)?; println!("{x}"); Ok(x.len() as i32) } fn h(a: &str) -> Result<&str, &'static str> { let x = g(a)?; let y = g(x)?; if y == "abc" { return Err("abc"); } Ok(y) } fn main() { let s = "abcd".to_string(); println!("{:?} {:?} {:?} {:?}", f(&s), f("a"), h(&s), h("abc")); }
-unsupported | fn g(a: &str) -> Result<&str, &'static str> { if a.len() > 2 { Ok(a) } else { Err(a) } } fn main() { }
+wrong-lifetime | fn g(a: &str) -> Result<&str, &'static str> { if a.len() > 2 { Ok(a) } else { Err(a) } } fn main() { }
 ok | fn g(a: &str) -> Result<&'static str, &str> { let x = a.trim(); Err(x)?; Ok("a") } fn main() { println!("{:?}", g("a")); }
-unsupported | fn g(a: &str) -> Result<&str, &'static str> { let x = a.trim(); Err(x)?; Ok("a") } fn main() { println!("{:?}", g("a")); }
+wrong-lifetime | fn g(a: &str) -> Result<&str, &'static str> { let x = a.trim(); Err(x)?; Ok("a") } fn main() { println!("{:?}", g("a")); }
 ok | fn g(a: &str) -> Result<&str, &'static str> { Err("a") } fn f() -> Result<i32, &'static str> { let s = "q".to_string(); let x = g(&s)?; Ok(1) } fn main() { println!("{:?}", f()); }
 ok | fn g<'a, 'b>(a: &'a str, b: &'b str) -> Result<&'a str, &'b str> { Ok(a) } fn f(a: &str) -> Result<i32, &str> { let s = "q".to_string(); let x = g(&s, a)?; Ok(1) } fn main() { println!("{:?}", f("a")); }
 returns-local-reference | fn g<'a, 'b>(a: &'a str, b: &'b str) -> Result<&'a str, &'b str> { Ok(a) } fn f(a: &str) -> Result<i32, &str> { let s = "q".to_string(); let x = g(a, &s)?; Ok(1) } fn main() { println!("{:?}", f("a")); }
 ok | fn g<'a, 'b>(a: &'a str, b: &'b str) -> Result<&'a str, &'b str> { match a.len() { 1 => Ok(a), 2 => { let z = b.trim(); Err(z) } _ => return Err(b) } } fn main() { println!("{:?}", g("a", "b")); }
-unsupported | fn g<'a, 'b>(a: &'a str, b: &'b str) -> Result<&'a str, &'b str> { match a.len() { 1 => Ok(a), 2 => { let z = b.trim(); Ok(z) } _ => return Err(b) } } fn main() { println!("{:?}", g("a", "b")); }
-unsupported | fn g<'a, 'b>(a: &'a str, b: &'b str) -> Result<&'a str, &'b str> { match a.len() { 1 => Ok(a), _ => return Err(a) } } fn main() { println!("{:?}", g("a", "b")); }
+wrong-lifetime | fn g<'a, 'b>(a: &'a str, b: &'b str) -> Result<&'a str, &'b str> { match a.len() { 1 => Ok(a), 2 => { let z = b.trim(); Ok(z) } _ => return Err(b) } } fn main() { println!("{:?}", g("a", "b")); }
+wrong-lifetime | fn g<'a, 'b>(a: &'a str, b: &'b str) -> Result<&'a str, &'b str> { match a.len() { 1 => Ok(a), _ => return Err(a) } } fn main() { println!("{:?}", g("a", "b")); }
 ok | fn g<'a, 'b>(a: &'a str, b: &'b str) -> Option<(&'a str, (i32, &'b str))> { if a == "x" { return None; } Some((a, (1, b))) } fn main() { println!("{:?}", g("a", "b")); }
-unsupported | fn g<'a, 'b>(a: &'a str, b: &'b str) -> Option<(&'a str, (i32, &'b str))> { if a == "x" { return None; } Some((a, (1, a))) } fn main() { println!("{:?}", g("a", "b")); }
-unsupported | fn g<'a, 'b>(a: &'a str, b: &'b str) -> (&'a str, &'b str) { loop { if a == "x" { break (b, a); } } } fn main() { }
-rust unsupported | fn g<'a, 'b>(a: &'a str, b: &'b str) -> (&'a str, &'b str) { let mut r = (a, "k"); r.1 = b; r } fn main() { }
-unsupported | fn g<'a, 'b>(a: &'a str, b: &'b str) -> (&'a str, &'b str) { let mut r = (a, "k"); r.1 = a; r } fn main() { }
-unsupported | struct P { a: String } impl P { fn f<'a>(&'a self, d: &str) -> Result<&'a str, String> { if d == "x" { Ok(&self.a) } else { Err(d.to_string()) } } fn g(&self) -> Result<&str, &'static str> { Err(&self.a) } } fn main() { }
+wrong-lifetime | fn g<'a, 'b>(a: &'a str, b: &'b str) -> Option<(&'a str, (i32, &'b str))> { if a == "x" { return None; } Some((a, (1, a))) } fn main() { println!("{:?}", g("a", "b")); }
+wrong-lifetime | fn g<'a, 'b>(a: &'a str, b: &'b str) -> (&'a str, &'b str) { loop { if a == "x" { break (b, a); } } } fn main() { }
+ok | fn g<'a, 'b>(a: &'a str, b: &'b str) -> (&'a str, &'b str) { let mut r = (a, "k"); r.1 = b; r } fn main() { }
+wrong-lifetime | fn g<'a, 'b>(a: &'a str, b: &'b str) -> (&'a str, &'b str) { let mut r = (a, "k"); r.1 = a; r } fn main() { }
+wrong-lifetime | struct P { a: String } impl P { fn f<'a>(&'a self, d: &str) -> Result<&'a str, String> { if d == "x" { Ok(&self.a) } else { Err(d.to_string()) } } fn g(&self) -> Result<&str, &'static str> { Err(&self.a) } } fn main() { }
 ok | fn g(a: &str) -> Result<&str, &'static str> { Ok(a) } fn main() { let mut n = 0; let s = "abc".to_string(); for i in 0..3 { match g(&s) { Ok(x) => n += x.len(), Err(e) => { println!("{e}"); return; } } } println!("{n}"); }
-rust borrowed-too-short | fn g(a: &str) -> Result<&str, &'static str> { Err("no") } fn main() { let e; { let s = "abc".to_string(); e = g(&s).unwrap_err(); } println!("{e}"); }
+ok | fn g(a: &str) -> Result<&str, &'static str> { Err("no") } fn main() { let e; { let s = "abc".to_string(); e = g(&s).unwrap_err(); } println!("{e}"); }
 ok | fn g(a: &mut Vec<i32>) -> Result<&mut i32, &'static str> { match a.get_mut(0) { Some(x) => Ok(x), None => Err("empty") } } fn f(a: &mut Vec<i32>) -> Result<i32, &'static str> { let x = g(a)?; *x += 1; a.push(3); *g(a)? += 5; Ok(a[0]) } fn main() { println!("{:?} {:?}", f(&mut vec![1]), f(&mut vec![])); }
 ok | fn t() { let n = 10i32; println!("{}", n.pow(9)); println!("{}", n.pow(10)); }
 ok | fn t() { let mut n = 3u8; for i in 0..9 { println!("{}", n.pow(i)); } }
 ok | fn t() { let mut n = 3i64; for i in 30..60 { println!("{}", n.pow(i) + n.pow(3)); } }
 ok | fn t() { let mut n = &(); n = &(); println!("{:?}", n); }
-rust borrowed-too-short | #[derive(Debug, Clone, PartialEq)] struct P { a: i32, b: i32 } fn t() { let r; r = &P { a: 1, b: 2 }; println!("{:?}", r); }
+ok | #[derive(Debug, Clone, PartialEq)] struct P { a: i32, b: i32 } fn t() { let r; r = &P { a: 1, b: 2 }; println!("{:?}", r); }
 ok | fn t() { let r; r = &(1, "a"); println!("{:?}", r); }
 rust unsupported | fn t() { let c = 3; let r = if c > 2 { &String::from("yes") } else { &String::from("no") }; println!("{r}"); }
 rust unsupported | fn t() { let c = 3; let r = if c > 2 { &String::from("yes") } else { &String::from("no") }; println!("{c}"); }
@@ -791,25 +791,25 @@ ok | fn t() { let k = 2; println!("{}", 2i32.pow(30) + k); println!("{}", k.pow(
 ok | fn t() { let v = vec![Some("a")]; let mut o: Option<&'static str> = Some("q"); let r = &mut o; *r = Some("z"); println!("{:?}", r.take()); println!("{o:?}"); }
 ok | struct S { name: Option<&'static str> } impl S { fn name(&self) -> &Option<&'static str> { &self.name } fn set(&mut self) -> &mut Option<&'static str> { &mut self.name } } fn f<'a>(r: &'a Result<&'static str, u8>) -> &'a Result<&'static str, u8> { r } fn main() { let mut s = S { name: Some("a") }; println!("{:?}", s.name()); let r = Ok("b"); println!("{:?}", f(&r)); *s.set() = Some("k"); println!("{:?}", s.name().unwrap()); }
 ok | fn g(o: &mut Option<&'static str>) -> Option<&'static str> { let k = o.take(); *o = Some("new"); if let Some(x) = o { *x = "newer"; } k } fn main() { let mut a = Some("x"); println!("{:?}", g(&mut a)); println!("{:?}", a); let mut v = vec![Some("k")]; println!("{:?} {:?}", g(&mut v[0]), v); }
-unsupported | fn g(o: &mut Option<&'static str>, s: &str) { *o = Some(s); } fn main() { }
-rust unsupported | fn g(o: &mut Option<&str>) { *o = Some("k"); } fn main() { let s = "a".to_string(); let mut o = Some(&s[..]); g(&mut o); println!("{:?}", o); }
+wrong-lifetime | fn g(o: &mut Option<&'static str>, s: &str) { *o = Some(s); } fn main() { }
+ok | fn g(o: &mut Option<&str>) { *o = Some("k"); } fn main() { let s = "a".to_string(); let mut o = Some(&s[..]); g(&mut o); println!("{:?}", o); }
 ok | fn g(o: &mut (i32, &'static str)) { o.0 += 1; o.1 = "k"; } fn main() { let mut o = (1, "a"); g(&mut o); println!("{:?}", o); let s = "x".to_string(); let mut p = (1, &s[..]); println!("{:?}", p); }
-unsupported | fn g(o: &mut (i32, &'static str)) { o.0 += 1; o.1 = "k"; } fn main() { let s = "x".to_string(); let mut p = (1, &s[..]); g(&mut p); println!("{:?}", p); }
+borrowed-too-short | fn g(o: &mut (i32, &'static str)) { o.0 += 1; o.1 = "k"; } fn main() { let s = "x".to_string(); let mut p = (1, &s[..]); g(&mut p); println!("{:?}", p); }
 ok | fn g(o: &mut (i32, &'static str)) -> &'static str { o.1 } fn main() { let r; { let mut o = (1, "a"); r = g(&mut o); } println!("{r}"); }
 ok | fn g(o: &mut Vec<&'static str>, m: &mut [Option<&'static str>]) { o.push("a"); m[0] = Some("b"); } fn main() { let mut v = vec!["z"]; let mut w = vec![None]; g(&mut v, &mut w); println!("{:?} {:?}", v, w); }
 ok | fn t() { let mut a = Ok::<i32, String>(1); a = Err("x".to_string()); println!("{:?} {:?} {:?}", a, Err::<u8, _>(3), Some::<&str>("k")); let n = None::<u8>; println!("{:?}", n); }
 rust unsupported | fn t() { if let None::<i32> = Some(5) { println!("n"); } else if let Some::<i32>(x) = Some(3) { println!("{x}"); } }
-unsupported | fn g(o: &mut Option<&'static str>, s: &str) { if let Some(x) = o { *x = s; } } fn main() { }
-unsupported | fn g(o: &mut (i32, &'static str), s: &str) { o.1 = s; } fn main() { }
-unsupported | fn g(o: &mut (i32, &'static str), s: &str) { let r = &mut o.1; *r = s; } fn main() { }
-unsupported | fn g(o: &mut Option<&'static str>, s: &str) { o.replace(s); } fn main() { }
-unsupported | fn g(o: &mut Option<&'static str>, s: &str) { *o.insert("k") = s; } fn main() { }
-unsupported | fn g(o: &mut Option<&'static str>) { *o = Some("x"); } fn main() { let s = "k".to_string(); let mut o = Some("a"); { let r = &mut o; g(r); *r = Some(&s); } println!("{o:?}"); }
+wrong-lifetime | fn g(o: &mut Option<&'static str>, s: &str) { if let Some(x) = o { *x = s; } } fn main() { }
+wrong-lifetime | fn g(o: &mut (i32, &'static str), s: &str) { o.1 = s; } fn main() { }
+wrong-lifetime | fn g(o: &mut (i32, &'static str), s: &str) { let r = &mut o.1; *r = s; } fn main() { }
+wrong-lifetime | fn g(o: &mut Option<&'static str>, s: &str) { o.replace(s); } fn main() { }
+wrong-lifetime | fn g(o: &mut Option<&'static str>, s: &str) { *o.insert("k") = s; } fn main() { }
+borrowed-too-short | fn g(o: &mut Option<&'static str>) { *o = Some("x"); } fn main() { let s = "k".to_string(); let mut o = Some("a"); { let r = &mut o; g(r); *r = Some(&s); } println!("{o:?}"); }
 ok | fn g(o: &mut Option<&'static str>) { *o = Some("x"); } fn main() { let mut o = None; g(&mut o); let mut p = o; g(&mut p); println!("{o:?} {p:?}"); for x in &mut [Some("a"), None] { g(x); println!("{x:?}"); } }
-unsupported | struct S { o: Option<&'static str> } impl S { fn m(&mut self) -> &mut Option<&'static str> { &mut self.o } } fn f(s: &mut S, t: &str) { *s.m() = Some(t); } fn main() { }
-rust unsupported | fn main() { let s = "k".to_string(); let mut o = Some("a"); if let Some(x) = &mut o { *x = &s; } println!("{o:?}"); let mut p = (1, &s[..]); if let (a, b) = &mut p { *a += 1; *b = "z"; } println!("{p:?}"); }
+borrowed-too-short | struct S { o: Option<&'static str> } impl S { fn m(&mut self) -> &mut Option<&'static str> { &mut self.o } } fn f(s: &mut S, t: &str) { *s.m() = Some(t); } fn main() { }
+ok | fn main() { let s = "k".to_string(); let mut o = Some("a"); if let Some(x) = &mut o { *x = &s; } println!("{o:?}"); let mut p = (1, &s[..]); if let (a, b) = &mut p { *a += 1; *b = "z"; } println!("{p:?}"); }
 ok | fn main() { let mut a = [(1, "x"), (2, "y")]; let r = &mut a; r[0].1 = "z"; let t = &mut r[1]; t.1 = "w"; *t = (5, t.1); println!("{a:?}"); }
-rust unsupported | fn main() { let s = "k".to_string(); let mut a = (1, "x"); let r = &mut a; r.1 = if s == "k" { &s } else { "b" }; println!("{a:?}"); }
+ok | fn main() { let s = "k".to_string(); let mut a = (1, "x"); let r = &mut a; r.1 = if s == "k" { &s } else { "b" }; println!("{a:?}"); }
 borrow-conflict | fn f(){ let mut o = Some(1); let r = &o; if let Some(ref mut x) = o { *x = 2; } println!("{r:?}"); }
 borrow-conflict | fn f(){ let mut o = Some(1); let r = &mut o; if let Some(ref mut x) = o { *x = 2; } *r = None; }
 ok | fn f(){ let mut t = (1, 2); let r = &t.0; let (_, ref mut x) = t; *x = 2; println!("{r:?}"); }
@@ -832,3 +832,5 @@ borrow-conflict | fn f(){ let mut v = vec![1]; assert_eq!(v[0], 1, "{}", { v.pus
 borrow-conflict | fn f(){ let mut v = vec![1]; assert_eq!(v.first(), None, "{}", { v.push(2); 1 }); }
 ok | fn f(){ let mut v = vec![1]; assert_eq!(v.first().copied(), None, "{}", { v.push(2); 1 }); }
 ok | fn f(){ let v = vec![1]; assert_eq!(v, [1], "{v:?} {}", v.len()); }
+ok | trait A {} struct B; impl<T: Clone> A for T {} impl A for B {}
+ok | struct B; impl<T> std::ops::Add<T> for B { type Output = i32; fn add(self, o: T) -> i32 { 1 } }

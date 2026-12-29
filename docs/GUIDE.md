@@ -2,6 +2,7 @@
 
 Pon is a subset of Rust (edition 2024) with its own very fast compiler. **Write plain Rust.** What Pon accepts means exactly
 what it means in Rust, including overflow panics and borrow rules. What it does not support, it refuses with a clear error.
+As with Rust’s `panic = "abort"`, a panic skips drops, so a `BufWriter` may lose buffered output.
 
 ## Work loop
 
@@ -17,38 +18,60 @@ appear after a fix. A program is one file.
 
 ## Use freely
 
-- `fn`, `struct`, `enum`, tuples, `impl` with methods and associated functions, `const` for scalars and text,
-  `#[derive(Debug, Clone, Copy, PartialEq, Eq)]`, `#[test]`.
-- All integer types, `f64`, `bool`, `char`, `String`, `&str`, arrays, slices, `Vec<T>`, `Option<T>`, `Result<T, E>`.
-- `match` with guards, nested patterns, ranges, `|`, `@`; `if let`, `while let`, `let .. else`, `matches!`; `?` between equal error types.
-- `for` over ranges (`.rev()`, `.step_by(n)`), `&v`, `&mut v`, `v`, `.iter()`, `.iter().enumerate()`, `s.chars()`, `s.char_indices()`,
-  `s.bytes()`, `s.lines()`, `s.split(..)`, `s.split_whitespace()`.
-- References in variables, parameters and results, with elided or named lifetimes (`fn f<'a>(a: &'a str) -> &'a str`).
-- `println!`, `print!`, `eprintln!`, `format!`, `panic!`, `assert!`, `assert_eq!` with `{name}`, `{:>8.2}`, `{:?}`, `{:08b}`.
+- `fn`, `struct`, `enum`, `trait`, `impl`, `type`, `const` (tables too), `use std::..`, all of them also inside a `fn` or block; `#[test]`;
+  `#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]`.
+- Tests: `#[test]`, `#[should_panic]`, `#[should_panic(expected = "part of the message")]`, `#[ignore]`, and `#[cfg(test)]` before any item.
+  Ordinary code cannot use what is only for tests. One difference, on purpose: `run` and `build` also report errors inside such code, which rustc leaves out there.
+- `#[repr(u8)]` and other integers for the numbers of an enum, `#[repr(C)]`, `align`, `transparent`; not `packed`. `#[allow(..)]`, `#[must_use]`, `#[doc(hidden)]`,
+  `#[inline]`, `#[cold]`, `#[deprecated]` and the like are read, and change nothing.
+- Generics with bounds and `where`, `const N: usize`, `impl Trait` for parameters and results, associated types, operators
+  (`impl Add for ..`), `impl Display`, `impl Iterator for ..`, `impl From<..>`, `dyn Trait` behind `&`, `&mut` and `Box`.
+- Constants anywhere: `const N: usize = 4;`, tables, in traits and `impl` (`T::NAME`, `Self::MAX`), `static` for a table that is used in
+  many places, `const _: () = assert!(N > 0);`. Their values can call `const fn`, with `while`, `if`, `match`, recursion and arrays; no `for`,
+  `?`, closures or text that is made there, as in Rust. A constant can have no `String`, `Vec`, function or value with a `drop` in it.
+- Modules in the file: `mod shapes { .. }` with `pub`, `pub(crate)`, `pub(super)`, `use` of them with `*`, `as`, `crate::`, `self::`, `super::`, and
+  `#[cfg(test)] mod tests { use super::*; .. }`. What is private stays private, as in Rust.
+- Closures, `Fn`, `FnMut`, `FnOnce`, `Box<dyn Fn(i32) -> i32>`, function pointers.
+- All integer types (`i8..i128`, `u8..u128`, `isize`, `usize`), `f32`, `f64`, `bool`, `char`, `String`, `&str`, arrays, slices, tuples, `Vec`, `Option`, `Result`, `Box`,
+  references anywhere, also in fields (`struct P<'a> { text: &'a str }`).
+- `HashMap`, `HashSet`, `BTreeMap`, `BTreeSet`, `BinaryHeap` with `Reverse`, `VecDeque`: with `entry`, `range`, `retain` and the other usual methods.
+- Iterators with their usual methods: `map filter enumerate zip chain rev skip take windows chunks fold sum min_by_key collect ..`,
+  `collect` into every collection, into `String` and into `Result<Vec<_>, _>`.
+- `match` with guards, nested patterns, ranges, `|`, `@`, slice patterns; `if let` with `&&`, `while let`, `let .. else`, `matches!`.
+- Labels: `'outer: loop`, `break 'outer value`, `continue 'outer`, `'found: { .. break 'found x; .. }`.
+- `impl Drop`, for own types: values go away where and in the order they do in Rust, also those that the library keeps. Two things differ:
+  a panic runs no `drop`, as in Rust with `panic = "abort"`, and a `HashMap` drops its entries in an order of its own.
+- Errors: `?` with `From`, `Box<dyn std::error::Error>`, `map_err`, `ok_or`; `fn main() -> Result<(), ..>`, `std::process::exit`.
+- Arithmetic that surely overflows, divides by zero or reads past the end is an error only where Rust needs a constant (constants, lengths of arrays,
+  patterns). Elsewhere rustc has a lint for it; Pon has no lints, and the program panics when it gets there.
+- `println!`, `print!`, `eprintln!`, `format!`, `write!`, `panic!`, `assert!`, `assert_eq!`, `unreachable!`, `todo!` with `{name}`, `{:>8.2}`,
+  `{:>width$}`, `{:?}`, `{:#?}`, `{:08b}`, `{:e}`, `{:E}` (`LowerExp`/`UpperExp` as trait bounds or own impls are not supported).
+- Input and output: `std::env::args()`, `env::var`, `io::stdin()` with `read_line`, `lines()`, `read_to_string`, `io::stdout()` with `lock`, `flush`,
+  `BufWriter`, `writeln!`, `io::Result` with `?`. Arguments: `pon run FILE.pon -- ARG ..`.
+- `Rc`, `Weak`, `Cell`, `RefCell` (`Rc<RefCell<Node>>`), `PhantomData`, `i64::from_str_radix`.
+- `std::mem::{take, replace, swap}`, `std::cmp::{max, min, Ordering, Reverse}`, `sort_by`, `sort_by_key`, `sort_unstable`, `f64::total_cmp`.
 
-Methods that work, besides the obvious ones:
-- `Vec`, slices: `push pop insert remove swap_remove truncate resize append extend_from_slice swap reverse sort contains fill to_vec first last get
-  get_mut binary_search starts_with ends_with join concat`. `sort` takes integers, `bool`, `char` and text, not `f64`.
-- Text: `trim split_once strip_prefix strip_suffix find rfind replace repeat parse::<T>() starts_with ends_with push push_str insert
-  to_ascii_uppercase chars().next() chars().nth(n)`; `char`: `is_ascii_digit() is_whitespace() to_digit(10)` and others.
-- `Option`, `Result`: `is_some is_none unwrap expect unwrap_or unwrap_or_default take replace as_ref as_mut as_deref copied cloned ok_or ok err is_ok is_err`.
-- Integers: `pow abs min max checked_add wrapping_mul saturating_sub rem_euclid ..`; `f64`: `sqrt powf abs floor round min max ..`.
+### Macros
+
+`file!`, `line!`, `column!`, `concat!`, `stringify!`, `dbg!`, `vec!`, `matches!` and those for printing, asserting and
+stopping are there. Macros of your own (`macro_rules!`) are not, so far.
 
 ## Not there yet, and what to write instead
 
+A name that Rust has and Pon does not gives the error `unsupported`; `unknown-..` means that Rust does not have it either,
+or that a `use` is missing.
+
 | Instead of | Write |
 |---|---|
-| closures, `.map()`, `.filter()`, `.sum()`, `.collect()` | a `for` loop that pushes to a `Vec` or adds up |
-| `v.sort_by(..)`, `sort_by_key`, sorting `f64` | an insertion sort of your own, or sort numbers with `v.sort()` |
-| `HashMap`, `BTreeMap`, `HashSet`, `BinaryHeap`, `VecDeque` | a `Vec` of pairs and a small `find` function |
-| `Box<Node>` | an index into a `Vec<Node>`, or a `Vec<Node>` as the field |
-| generics, traits, `impl Display` | one function for each type; a method `fn text(&self) -> String` |
-| references in fields or in a `Vec` (except `&'static str`) | an owned `String`, or an index |
-| `use`, modules, nested functions | everything at the top level of the file |
-| `u64::from(x)`, `x.into()` | `x as u64` |
-| `std::mem::take(&mut v)` | `let old = v; v = Vec::new();`, or `.take()` on an `Option` |
-| `x.is_finite()`, `x.is_nan()` | `x.abs() <= f64::MAX`, `x != x` |
-| `(a, b) < (c, d)` on tuples | compare the parts |
-| slice patterns `[a, b]`, constant arrays | `.get(i)`, a function that returns the array |
-| `{:#?}`, `{:>width$}` | `{:?}`, a fixed width |
-| `unreachable!()` | `panic!("..")` |
+| a constant of a type with an `impl Drop`, a `String`, a `Vec` or a function in it | a function that makes the value, or a `match` that calls the functions |
+| in a `fn`: an item with the name of any other in the file, one after a comment in the same line, one in the value of a constant | a name of its own; the comment above it; the item before the constant |
+| a `move` closure that takes a part of a value with an `impl Drop` by a pattern | `let` before the closure |
+| `mod name;` for another file, `pub(in path)`, `#[cfg(..)]` on anything but `mod` | `mod name { .. }`, `pub(super)` |
+| one name for a type and something else, or a `pub fn` with a private type in it | two names; `pub` for the type |
+| `macro_rules!` | a function, a generic function or a trait; or the code itself |
+| `static mut`, `unsafe`, threads | functions; `&mut` for what changes |
+| `std::time`, `std::fs` and other files, own `impl Read` or `Write` | input through `stdin()` and arguments, output through `print!` |
+| `Cow` | `String`, `Vec<T>` |
+| `ne`, `lt`, `max` or `nth`, `count` in an `impl` of `PartialEq`, `PartialOrd`, `Ord`, `Iterator` | only `eq`, `partial_cmp`, `cmp`, `next` and `size_hint` |
+| a function whose parameters need more than 8 registers (a `&str`, slice, `i128` or `u128` needs 2) | a struct for some of them |
+| `capacity()`, `LowerExp`/`UpperExp` bounds or impls | nothing like it; leave it out |

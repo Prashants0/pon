@@ -1,23 +1,35 @@
 //! Finding items quickly: declarations are parsed, bodies are skipped 64 bytes at a time.
-use crate::item::{self, Attrs, ConstAt, Header, Start};
+use crate::item::{self, Attrs, ConstAt, Header, Open, Start};
 use crate::lex::{self, Lexer, T};
-use crate::{Item, Prim, Sig, Type, diag};
+use crate::names::{self, Import};
+use crate::written::{Around, Bound, FIRST, Scope, TraitRef, bounds, generics, trait_ref, ty, where_clauses};
+use crate::modules::{self, Draft, Modules, PUBLIC, SEP, explain};
+use crate::{AssocSig, Body, Fixed, FnSig, ImplSig, Item, MethodSig, Prim, Sig, TraitSig, Type, diag, diag_fix};
 use pon_ir::{Diag, Fix};
+use std::sync::Arc;
 
 /// Where a skipped body ended, and how many newlines it held.
 type Skipped = (Option<usize>, u32);
 
-/// Skip to just after the `}` matching an already consumed `{`.
-pub fn skip_body(s: &[u8], pos: usize) -> Skipped {
+/// Where an item seems to begin inside a function, and how many newlines come before it.
+pub(crate) type Inner = Vec<(usize, u32)>;
+
+/// Skip to just after the `}` matching an already consumed `{`. Items on the way are added to `inner`: what looks like
+/// one and comes first in a line, or after `{`, `}` or `;`.
+pub fn skip_body(s: &[u8], pos: usize, inner: &mut Inner) -> Skipped {
     #[cfg(target_arch = "aarch64")]
-    return neon::skip(s, pos);
+    return neon::skip(s, pos, inner);
     #[cfg(not(target_arch = "aarch64"))]
-    skip_scalar(s, pos, 1, 0)
+    skip_scalar(s, pos, (1, 0), true, inner)
 }
 
-pub(crate) fn skip_scalar(s: &[u8], mut pos: usize, mut depth: u32, mut lines: u32) -> Skipped {
+/// `fresh`: a statement can begin here.
+pub(crate) fn skip_scalar(s: &[u8], mut pos: usize, (mut depth, mut lines): (u32, u32), mut fresh: bool, inner: &mut Inner) -> Skipped {
     while pos < s.len() {
-        match s[pos] {
+        let c = s[pos];
+        if fresh && c > b' ' && begins_item(&s[pos..]) { inner.push((pos, lines)) }
+        fresh = matches!(c, b'\n' | b'{' | b'}' | b';') || fresh && c <= b' ';
+        match c {
             b'{' => depth += 1,
             b'}' => {
                 depth -= 1;
@@ -28,6 +40,7 @@ pub(crate) fn skip_scalar(s: &[u8], mut pos: usize, mut depth: u32, mut lines: u
                 if let Some((p, n)) = skip_special(s, pos) {
                     pos = p;
                     lines += n;
+                    fresh = false;
                     continue;
                 }
             }
@@ -36,6 +49,15 @@ pub(crate) fn skip_scalar(s: &[u8], mut pos: usize, mut depth: u32, mut lines: u
         pos += 1;
     }
     (None, lines)
+}
+
+/// Does this look like an item, or an attribute that may belong to one?
+#[inline]
+pub(crate) fn begins_item(s: &[u8]) -> bool {
+    // Two letters tell nearly every other statement apart.
+    let words: &[&[u8]] = match s { [b'f', b'n', ..] => &[b"fn"], [b's', b't', ..] => &[b"struct", b"static"], [b'c', b'o', ..] => &[b"const"], [b'e', b'n', ..] => &[b"enum"],
+        [b'i', b'm', ..] => &[b"impl"], [b't', b'r' | b'y', ..] => &[b"trait", b"type"], [b'u', b's', ..] => &[b"use"], [b'p', b'u', ..] => &[b"pub"], [b'#', b'[', ..] => return true, _ => return false };
+    words.iter().any(|w| s.starts_with(w) && s.get(w.len()).is_some_and(|&c| c <= b' ' || c == b'<' || c == b'('))
 }
 
 /// Skip a comment, string or character literal at `p`: the end and the newlines
@@ -103,40 +125,46 @@ fn skip_special(s: &[u8], p: usize) -> Option<(usize, u32)> {
 mod neon {
     use std::arch::aarch64::*;
 
-    /// Bit masks over 64 bytes: (one of `{}"'/`, newline).
+    /// Bit masks over 64 bytes: (one of `{}"'/`, newline, blank, one of `{};` or newline).
     #[inline(always)]
-    fn classify(b: &[u8; 64]) -> (u64, u64) {
+    fn classify(b: &[u8; 64]) -> (u64, u64, u64, u64) {
         // A byte's class is LOW[low nibble] & HIGH[high nibble]:
-        // 1 for `"` `'` `/`, 2 for braces, 4 for newline.
-        const LOW: [u8; 16] = [0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 4, 2, 0, 2, 0, 1];
-        const HIGH: [u8; 16] = [4, 0, 1, 0, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0];
+        // 1 for `"` `'` `/`, 2 for braces, 4 for newline, 8 for `;`.
+        const LOW: [u8; 16] = [0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 4, 10, 0, 2, 0, 1];
+        const HIGH: [u8; 16] = [4, 0, 1, 8, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0];
         const BITS: [u8; 16] = [1, 2, 4, 8, 16, 32, 64, 128, 1, 2, 4, 8, 16, 32, 64, 128];
         // SAFETY: NEON is always present on aarch64, and every load is within `b`.
         unsafe {
             let (low, high, bits) = (vld1q_u8(LOW.as_ptr()), vld1q_u8(HIGH.as_ptr()), vld1q_u8(BITS.as_ptr()));
+            let v = [0, 16, 32, 48].map(|i| vld1q_u8(b.as_ptr().add(i)));
             let class = |i: usize| {
-                let v = vld1q_u8(b.as_ptr().add(i));
+                let v = v[i];
                 vandq_u8(vqtbl1q_u8(low, vandq_u8(v, vdupq_n_u8(15))), vqtbl1q_u8(high, vshrq_n_u8::<4>(v)))
             };
-            let c = [class(0), class(16), class(32), class(48)];
-            let mask = |want: u8| {
-                let m = |i: usize| vandq_u8(vtstq_u8(c[i], vdupq_n_u8(want)), bits);
-                let a = vpaddq_u8(m(0), m(1));
-                let b = vpaddq_u8(m(2), m(3));
-                let c = vpaddq_u8(a, b);
+            let c = [class(0), class(1), class(2), class(3)];
+            let mask = |m: [uint8x16_t; 4]| {
+                let m = m.map(|m| vandq_u8(m, bits));
+                let c = vpaddq_u8(vpaddq_u8(m[0], m[1]), vpaddq_u8(m[2], m[3]));
                 vgetq_lane_u64::<0>(vreinterpretq_u64_u8(vpaddq_u8(c, c)))
             };
-            (mask(3), mask(4))
+            (mask(c.map(|c| vtstq_u8(c, vdupq_n_u8(3)))), mask(c.map(|c| vtstq_u8(c, vdupq_n_u8(4)))), mask(v.map(|v| vcleq_u8(v, vdupq_n_u8(b' ')))), mask(c.map(|c| vtstq_u8(c, vdupq_n_u8(14)))))
         }
     }
 
-    pub fn skip(s: &[u8], mut pos: usize) -> super::Skipped {
+    pub fn skip(s: &[u8], mut pos: usize, inner: &mut super::Inner) -> super::Skipped {
         let (mut depth, mut lines) = (1u32, 0u32);
+        // 1 if a statement can begin here.
+        let mut fresh = 1;
         'chunk: while let Some(b) = s.get(pos..).and_then(|r| r.first_chunk::<64>()) {
-            let (mut special, newlines) = classify(b);
+            let (special, newlines, blank, ends) = classify(b);
+            // The first byte after each end that is not blank: a carry runs over those that are.
+            let (sum, over) = (ends << 1 | fresh).overflowing_add(blank & !newlines);
+            let first = sum & !blank;
+            let mut special = special | first;
             while special != 0 {
                 let i = special.trailing_zeros() as usize;
                 special &= special - 1;
+                if first >> i & 1 != 0 && super::begins_item(&s[pos + i..]) { inner.push((pos + i, lines + (newlines & ((1 << i) - 1)).count_ones())) }
                 match b[i] {
                     b'{' => depth += 1,
                     b'}' => {
@@ -145,17 +173,20 @@ mod neon {
                             return (Some(pos + i + 1), lines + (newlines & ((1 << i) - 1)).count_ones());
                         }
                     }
-                    _ => if let Some((p, n)) = super::skip_special(s, pos + i) {
+                    b'"' | b'\'' | b'/' => if let Some((p, n)) = super::skip_special(s, pos + i) {
+                        fresh = 0;
                         lines += (newlines & ((1 << i) - 1)).count_ones() + n;
                         pos = p;
                         continue 'chunk;
                     },
+                    _ => {}
                 }
             }
             lines += newlines.count_ones();
+            fresh = over as u64 | ends >> 63;
             pos += 64;
         }
-        super::skip_scalar(s, pos, depth, lines)
+        super::skip_scalar(s, pos, (depth, lines), fresh != 0, inner)
     }
 }
 
@@ -195,15 +226,70 @@ impl Names {
 
 struct Scanner<'a> {
     src: &'a str,
+    /// Where the body of the last function begins.
+    body: u32,
     lx: Lexer<'a>,
     items: Vec<Item>,
     names: Names,
     diags: Vec<Diag>,
-    /// Types with an `impl` block, and where it names them.
-    impls: Vec<(u32, u32)>,
+    /// Which of them only hold if the types in the names of blocks are those of the file itself, not of its modules.
+    early: Vec<usize>,
+    /// Is this being read only for tests? Where all that is stands, and where the one that is being read begins.
+    testing: bool,
+    tested: Vec<(u32, u32)>,
+    tested_from: Option<u32>,
+    /// Names that only tests know: that of a module with its number, or one from a `use`.
+    only: Vec<((u32, u32), Option<u16>)>,
+    /// Types with an `impl` block: where it names them, how many lifetimes and types it gives, and `testing`.
+    impls: Vec<((u32, u32), [usize; 2], String, bool)>,
+    /// What the current block has besides items.
+    methods: Vec<MethodSig>,
+    assoc: Vec<(Box<str>, Associated)>,
+    /// What `use` asks for, with the place and line of the item, `within` and `testing`.
+    imports: Vec<(Import, (u32, u32), u32, Option<(u32, u32)>, bool)>,
+    /// The function whose inner items are being read.
+    within: Option<(u32, u32)>,
+    /// What may be items in the function that was read last.
+    inner: Inner,
+    /// Type parameters of functions with items in them, which hide the names of other types there.
+    hiding: Vec<(Box<str>, (u32, u32))>,
+    /// The library may add functions to any type.
+    library: bool,
+    /// The modules that were found so far, of which the first is the file, and the one that is being read.
+    draft: Draft,
+    home: u16,
+    /// What the names in the file mean, when that is known.
+    mods: Option<&'a Modules>,
+    /// From where each of the items can be seen, and from where the next one can.
+    seen: Vec<u16>,
+    open: u16,
+    homes: Vec<(Box<str>, u16)>,
+    hidden: Vec<(Box<str>, u16)>,
 }
+/// `type Name: Bounds;` or `type Name = Type;` in a block.
+enum Associated { Bounds(AssocSig), Is(Type) }
+#[derive(Clone, Copy, PartialEq)]
+enum Block { Own, Trait, Impl }
+/// The block that an item stands in, named as in the names of its items.
+#[derive(Clone, Copy)]
+struct Owner<'o> { name: &'o str, around: Option<&'o Arc<Around>>, block: Block }
 
-pub fn scan(src: &str) -> Result<Vec<Item>, Vec<Diag>> {
+pub fn scan(src: &str, library: bool) -> Result<Vec<Item>, Vec<Diag>> {
+    let mut s = read(src, library, None)?;
+    if s.draft.modules.len() < 2 { return Ok(s.items) }
+    let mut diags = vec![];
+    let mut mods = std::mem::take(&mut s.draft).build(&s.items, src, &mut diags);
+    if !diags.is_empty() { return Err(explain(diags)) }
+    let mut s = read(src, library, Some(&mods)).map_err(explain)?;
+    let (mut items, mut homes, mut hidden) = (std::mem::take(&mut s.items), std::mem::take(&mut s.homes), std::mem::take(&mut s.hidden));
+    homes.sort_unstable();
+    hidden.sort_unstable();
+    (mods.homes, mods.hidden) = (homes, hidden);
+    items.push(Item { name: modules::ITEM.into(), sig: Sig::Modules(Arc::new(mods)), start: 0, end: 0, line: 1, col: 0, is_test: false, expects: Default::default(), testing: false, within: None });
+    Ok(items)
+}
+/// Read the file. `mods`: what is known of its modules.
+fn read<'a>(src: &'a str, library: bool, mods: Option<&'a Modules>) -> Result<Scanner<'a>, Vec<Diag>> {
     if src.len() > i32::MAX as usize {
         return Err(vec![diag("file-too-large", 0, 0, "files over 2 GB are not supported".into())]);
     }
@@ -217,19 +303,90 @@ pub fn scan(src: &str) -> Result<Vec<Item>, Vec<Diag>> {
     lx.next();
     while lx.tok == T::InnerDoc { lx.next() }
     let n = src.len() / 256 + 4;
-    let mut s = Scanner { src, lx, items: Vec::with_capacity(n), names: Names::new(n), diags: vec![], impls: vec![] };
-    s.items(None);
+    let mut s = Scanner { src, body: 0, lx, items: Vec::with_capacity(n), names: Names::new(n), diags: vec![], early: vec![], testing: false, tested: vec![], tested_from: None, only: vec![], impls: vec![], methods: vec![], assoc: vec![], imports: vec![], within: None, inner: vec![], hiding: vec![], library, draft: Draft::default(), home: 0, mods, seen: vec![], open: PUBLIC, homes: vec![], hidden: vec![] };
+    s.draft.modules.push((String::new(), 0, PUBLIC, String::new()));
+    s.items(None, false);
+    // Each function has its own copy of the tables that it uses, so an address tells which function it is.
+    if let Some(i) = s.items.iter().find(|i| matches!(&i.sig, Sig::Const(c) if c.place)) && src.contains("ptr::eq") {
+        s.diags.push(diag("unsupported", i.start, i.start + 6, "a `static` is not supported in a program that compares addresses with `ptr::eq`".into()));
+    }
+    if !s.only.is_empty() && mods.is_none() { s.known_to_tests() }
+    if s.draft.modules.len() > 1 && mods.is_none() {
+        // The second reading finds out.
+        for i in s.early.drain(..).rev() { s.diags.remove(i); }
+        return if s.diags.is_empty() { Ok(s) } else { Err(explain(s.diags)) }
+    }
+    if s.diags.is_empty() && mods.is_none() { s.bring_in() }
     if s.diags.is_empty() { s.check_impls() }
-    if s.diags.is_empty() { Ok(s.items) } else { Err(s.diags) }
+    if s.diags.is_empty() {
+        let none = Modules { list: vec![Default::default()], ..Modules::default() };
+        let (names, items, seen) = (&s.names, &s.items, &s.seen);
+        s.diags = mods.unwrap_or(&none).exposed(items, seen, |n| names.find(items, n.as_bytes(), lex::hash(n.as_bytes())).map_or(PUBLIC, |i| seen[i]));
+    }
+    for (name, at) in std::mem::take(&mut s.hiding) {
+        if s.names.find(&s.items, name.as_bytes(), lex::hash(name.as_bytes())).is_ok() {
+            s.diags.push(diag("unsupported", at.0, at.0 + 1, format!("this function has items in it, and its type parameter `{name}` is also the name of something else; use different names")));
+        }
+    }
+    if s.diags.is_empty() { Ok(s) } else { Err(s.diags) }
 }
 
-impl Scanner<'_> {
+impl<'a> Scanner<'a> {
+    /// The modules, and the one that is being read.
+    fn at(&self) -> Option<(&'a Modules, u16)> { self.mods.map(|m| (m, self.home)) }
+    /// The whole name of an item of this module.
+    fn whole(&self, name: &str) -> String { if self.home == 0 { name.into() } else { format!("{}{SEP}{name}", self.draft.modules[self.home as usize].0) } }
+
+    /// The rest of `mod name { .. }`. False after an error.
+    fn module(&mut self, testing: bool) -> bool {
+        let lx = &mut self.lx;
+        if lx.tok != T::Ident { self.diags.push(item::unexpected(lx, "the name of the module")); return false }
+        let (at, name) = ((lx.start, lx.end), &self.src[lx.start as usize..lx.end as usize]);
+        lx.next();
+        if lx.tok == T::Semi { self.diags.push(diag("unsupported", at.0, at.1, "a module in a file of its own is not supported; put what is in it here, between `{` and `}`".into())); return false }
+        if lx.tok != T::LBrace { self.diags.push(item::unexpected(lx, "`{`")); return false }
+        let open = lx.start;
+        lx.next();
+        while self.lx.tok == T::InnerDoc { self.lx.next() }
+        let (path, up) = (self.whole(name), self.home);
+        if self.draft.modules.iter().any(|m| m.0 == path) { self.diags.push(diag("duplicate-name", at.0, at.1, format!("`{name}` is defined more than once"))) }
+        if matches!(name, "std" | "core" | "alloc") || item::prim(name.as_bytes()).is_some() || self.draft.modules.len() > 10_000 { self.diags.push(diag("reserved-name", at.0, at.1, "a module cannot have this name".into())) }
+        if self.home == 0 && self.mods.is_none() && self.draft.modules.len() == 1 {
+            // So far there was no need to keep the names.
+            for (i, seen) in self.items.iter().zip(&self.seen).filter(|(i, _)| !i.name.contains(':') && !i.name.starts_with('<')) {
+                let short = if i.name.starts_with("_#") { "_" } else { &i.name };
+                self.draft.items.push((0, short.into(), i.name.clone(), *seen));
+            }
+        }
+        self.home = self.draft.modules.len() as u16;
+        if testing { self.only.push((at, Some(self.home))) }
+        self.draft.modules.push((path, up, self.open, name.into()));
+        self.items(None, false);
+        if self.lx.tok == T::Eof { self.diags.push(why_unclosed(self.src.as_bytes(), open)) } else if self.lx.tok == T::RBrace { self.lx.next() }
+        self.home = up;
+        true
+    }
+
     /// Read items to the end of the file or, in the `impl` block of `owner`, to
-    /// its `}`. False if an error left the lexer outside of that block.
-    fn items(&mut self, owner: Option<&str>) -> bool {
+    /// its `}`; or just `one`. False if an error left the lexer outside of that block.
+    fn items(&mut self, owner: Option<Owner>, one: bool) -> bool {
+        let testing = self.testing;
+        let fine = self.items_in(owner, one, testing);
+        self.testing = testing;
+        self.after_test();
+        fine
+    }
+    /// Remember where an item for tests stood, if one was just read.
+    fn after_test(&mut self) { if !self.testing && let Some(from) = self.tested_from.take() { self.tested.push((from, self.lx.prev_end)) } }
+    /// `testing`: whether something around them is only for tests.
+    fn items_in(&mut self, owner: Option<Owner>, one: bool, testing: bool) -> bool {
         // A doc comment or attribute still waiting for its item.
         let mut waiting: Option<(u32, u32)> = None;
-        while self.diags.len() < crate::MAX_DIAGS {
+        let mut left = if one { 1 } else { usize::MAX };
+        while self.diags.len() < crate::MAX_DIAGS && left > 0 {
+            left -= 1;
+            self.testing = testing;
+            self.after_test();
             while self.lx.tok == T::OuterDoc {
                 waiting = Some((self.lx.start, self.lx.end));
                 self.lx.next();
@@ -242,40 +399,116 @@ impl Scanner<'_> {
                 if self.lx.tok == T::OuterDoc { self.lx.next(); continue }
                 bad_attr |= !item::attribute(&mut self.lx, &mut self.diags, &mut attrs);
             }
-            if self.lx.tok == T::Eof || owner.is_some() && self.lx.tok == T::RBrace {
+            if self.lx.tok == T::Eof || (owner.is_some() || self.home != 0) && self.lx.tok == T::RBrace {
                 if let (Some((s, e)), false) = (waiting, bad_attr) {
                     self.diags.push(diag("expected-item", s, e, "expected an item after this".into()));
                 }
                 return true;
             }
             waiting = None;
+            if self.lx.tok == T::Pub && owner.is_some_and(|o| o.block != Block::Own) {
+                let (start, end) = (self.lx.start, self.lx.end);
+                let fix = Fix { description: "remove it".into(), start, end, replacement: String::new() };
+                self.diags.push(diag_fix("syntax", start, end, "what a trait has is as public as the trait, so there is no `pub` here".into(), Some(fix)));
+            }
             let before = self.diags.len();
             let mut line = 0;
-            let Some(kind) = item::item_start(&mut self.lx, &mut self.diags, &mut line, owner.is_some()) else {
+            let Some(kind) = item::item_start(&mut self.lx, &mut self.diags, &mut attrs.open, &mut line, owner.is_some()) else {
                 if owner.is_some() { self.recover(); return false }
                 recover_item(&mut self.lx);
                 continue;
             };
-            if kind != Start::Fn && (attrs.test || attrs.inline) {
+            self.open = match attrs.open {
+                Open::No => self.home,
+                Open::All => PUBLIC,
+                Open::File => 0,
+                Open::Above => {
+                    if self.home == 0 { self.diags.push(diag("syntax", start, start + 3, "there is no module around this".into())) }
+                    self.draft.modules[self.home as usize].1
+                }
+            };
+            if (attrs.testing || attrs.test) && !testing {
+                (self.testing, self.tested_from) = (true, Some(start));
+                if owner.is_some_and(|o| o.block != Block::Own) { self.diags.push(diag("unsupported", start, start + 1, "`#[cfg(test)]` is not supported inside of traits and their `impl` blocks; put it before the whole block".into())) }
+            }
+            if !matches!(kind, Start::Fn | Start::ConstFn) && (attrs.test || attrs.inline) {
                 self.diags.push(diag("bad-attribute", start, start + 1, "`#[test]` and `#[inline]` belong on functions".into()));
             }
             if let (false, Some((s, e))) = (matches!(kind, Start::Struct | Start::Enum), attrs.derive) {
                 self.diags.push(diag("bad-attribute", s, e, "only structs and enums can derive traits".into()));
             }
+            if let (false, Some((s, e))) = (matches!(kind, Start::Struct | Start::Enum), attrs.repr.at) {
+                self.diags.push(diag("bad-attribute", s, e, "`#[repr(..)]` belongs on structs and enums".into()));
+            }
+            if let (false, Some((s, e))) = (matches!(kind, Start::Struct | Start::Enum), attrs.unfinished) {
+                self.diags.push(diag("bad-attribute", s, e, "`#[non_exhaustive]` belongs on structs and enums".into()));
+            }
+            if attrs.deprecated && (kind == Start::Impl || owner.is_some_and(|o| o.block == Block::Impl)) {
+                self.diags.push(diag("unsupported", start, start + 1, "`#[deprecated]` is not supported on `impl` blocks, nor on what is in one for a trait".into()));
+            }
             let found = match kind {
-                Start::Fn => self.function(owner, attrs, before),
+                Start::Fn | Start::ConstFn => {
+                    let Some((at, hash, mut sig, open)) = self.function(owner, attrs, before) else {
+                        self.recover();
+                        if owner.is_some() { return false }
+                        continue;
+                    };
+                    let text = &self.src[at.0 as usize..at.1 as usize];
+                    if kind == Start::ConstFn {
+                        if owner.is_some_and(|o| o.block != Block::Own) || attrs.test || text == "main" { self.diags.push(diag("syntax", at.0, at.1, "functions of traits, tests and `main` cannot be `const`".into())) }
+                        sig.fixed = Some(Arc::new(Fixed { text: self.src[start as usize..self.lx.prev_end as usize].into(), constant: false }));
+                    }
+                    if owner.is_some_and(|o| o.block != Block::Own) { self.methods.push(MethodSig { name: text.into(), sig: sig.clone(), default: open }) }
+                    Some((at, hash, Sig::Fn(sig)))
+                }
                 Start::Struct | Start::Enum => {
-                    let mut name = (0, 0);
-                    item::struct_decl(&mut self.lx, &mut self.diags, kind == Start::Enum, attrs.traits, &mut name, &mut vec![]).map(|s| (name, 0, Sig::Struct(s)))
+                    let (mut name, mods) = ((0, 0), self.at());
+                    item::struct_decl(&mut self.lx, &mut self.diags, kind == Start::Enum, &attrs, mods, &mut name, &mut vec![]).map(|s| (name, 0, Sig::Struct(s)))
                 }
-                Start::Const => {
+                // With type parameters around it, its value may be another one for each type, and with lifetimes its type. And others than `B<f64>` do
+                // not have what stands in `impl B<f64>`.
+                Start::Const if let Some(o) = owner && (o.block != Block::Own || o.around.is_some_and(|a| !a.gen_.types.is_empty() || !a.gen_.lives.is_empty() || matches!(&a.this, Type::Of(o) if !o.args.is_empty()))) => {
+                    let mut h = Header { scope: Scope { mods: self.at(), ..Scope::inside(Some(o.name), o.around.map(|a| &**a)) }, may_end: o.block == Block::Trait, ..Header::default() };
+                    h.scope.gen_.around = o.around.cloned();
+                    item::const_header(&mut self.lx, &mut self.diags, &mut h);
+                    if self.diags.len() > before { self.recover(); return false }
+                    let given = self.lx.tok == T::Eq;
+                    self.lx.next();
+                    if given && item::const_value(&mut self.lx, &mut self.diags).is_none() { self.recover(); return false }
+                    let mut sig = h.sig();
+                    sig.fixed = Some(Arc::new(Fixed { text: self.src[start as usize..self.lx.prev_end as usize].into(), constant: true }));
+                    if o.block != Block::Own { self.methods.push(MethodSig { name: self.src[h.name.0 as usize..h.name.1 as usize].into(), sig: sig.clone(), default: given }) }
+                    Some((h.name, h.hash, Sig::Fn(sig)))
+                }
+                Start::Const | Start::Static => {
                     let mut at = ConstAt::default();
-                    item::const_decl(&mut self.lx, &mut self.diags, owner, &mut at).map(|c| (at.name, at.hash, Sig::Const(c)))
+                    let mut scope = Scope { mods: self.at(), ..Scope::inside(owner.map(|o| o.name), owner.and_then(|o| o.around).map(|a| &**a)) };
+                    item::const_decl(&mut self.lx, &mut self.diags, &mut scope, &mut at, kind == Start::Static).map(|c| (at.name, at.hash, Sig::Const(c)))
                 }
-                Start::Impl => {
-                    if self.impl_block() { continue }
+                Start::Impl | Start::Trait => {
+                    let fine = if kind == Start::Impl { self.impl_block(start, line) } else { self.trait_block(start, line) };
+                    if fine { continue }
                     None
                 }
+                Start::Mod => { if !self.module(attrs.testing && !testing) { self.recover() } continue }
+                Start::Use => match names::import(&mut self.lx, &mut self.diags) {
+                    Some(list) => {
+                        if attrs.testing && !testing { for i in &list { self.only.push((i.at, None)) } }
+                        // Those of the library are never known by other names there.
+                        self.draft.imports.extend(list.iter().map(|i| modules::Brought { home: self.home, is: i.clone(), seen: self.open, testing: self.testing }));
+                        self.imports.extend(list.into_iter().map(|i| (i, (start, self.lx.prev_end), line, self.within, self.testing)));
+                        continue;
+                    }
+                    None => { recover(&mut self.lx); continue }
+                },
+                Start::Type => match owner {
+                    Some(o) => { if !self.associated(o) { self.recover(); return false } continue }
+                    None => {
+                        let mut name = (0, 0);
+                        let mut scope = Scope { mods: self.at(), strict: true, ..Scope::default() };
+                        item::alias(&mut self.lx, &mut self.diags, &mut scope, &mut name, &mut (0, 0)).map(|a| (name, 0, Sig::Alias(a)))
+                    }
+                },
             };
             let Some((name, hash, sig)) = found else {
                 self.recover();
@@ -283,7 +516,17 @@ impl Scanner<'_> {
                 continue;
             };
             if self.diags.len() == before && !bad_attr {
-                self.add(owner, name, hash, sig, (start, self.lx.prev_end), line, attrs.test);
+                let types = match &sig { Sig::Fn(f) if !self.inner.is_empty() => f.generics.as_ref().map_or(vec![], |g| g.types.clone()), _ => vec![] };
+                if let (true, Sig::Fn(f), Some(_)) = (attrs.test, &sig, attrs.panics) && f.ret != Type::Prim(Prim::Unit) {
+                    self.diags.push(diag("bad-test", name.0, name.1, "a test with `#[should_panic]` cannot have a result".into()));
+                }
+                self.add(owner.map(|o| o.name), owner.is_some_and(|o| o.block == Block::Own), name, hash, sig, (start, self.lx.prev_end), line, attrs.test);
+                if attrs.test && (attrs.ignored || attrs.panics.is_some()) && let Some(i) = self.items.last_mut() {
+                    // What is wrong in the text was reported where it was read.
+                    let panic = attrs.panics.map(|at| if at.1 == 0 { "".into() } else { crate::parse::unquoted(self.src.as_bytes(), at).unwrap_or_default().into() });
+                    i.expects = crate::Expects { ignored: attrs.ignored, panic };
+                }
+                if matches!(kind, Start::Fn | Start::ConstFn) && !self.inner.is_empty() { self.inside((start, self.lx.prev_end), types) }
             }
         }
         true
@@ -291,33 +534,114 @@ impl Scanner<'_> {
 
     fn recover(&mut self) { recover(&mut self.lx) }
 
-    /// The rest of a function. `before`: how many errors there were before it.
-    fn function(&mut self, owner: Option<&str>, attrs: Attrs, before: usize) -> Option<((u32, u32), u32, Sig)> {
+    /// What brings a name only for tests: nothing else may write that name. rustc would not know it there, or
+    /// it would mean something else. A module that others name as well is known only in itself.
+    #[cold]
+    fn known_to_tests(&mut self) {
+        let src = self.src;
+        self.tested.sort_unstable();
+        let tested = &self.tested;
+        let outside = |at: u32| tested.partition_point(|t| t.0 <= at).checked_sub(1).is_none_or(|i| tested[i].1 <= at);
+        let word = |c: Option<char>| c.is_some_and(|c| c == '_' || c.is_alphanumeric());
+        // Text has names in it, as in `"{NAME}"` or `"{:>NAME$}"`.
+        let printed = |name: &str, start: usize, text: &str| text.match_indices(name).any(|(i, _)| {
+            let (before, after) = (text[..i].chars().next_back(), text[i + name.len()..].trim_start());
+            outside((start + i) as u32) && !word(before) && (after.starts_with(['}', '$']) || after.starts_with(':') && text[..i].trim_end().ends_with('{'))
+        });
+        // One of a module matters only before or after `::`, and in a `use`.
+        let others = |name: &str, module: bool| src.contains(name) && {
+            let mut lx = Lexer::new(src, false);
+            let (mut before, mut in_use) = (T::Eof, false);
+            lx.next();
+            loop {
+                let (tok, start, end) = (lx.tok, lx.start as usize, lx.end as usize);
+                if matches!(tok, T::Eof | T::Bad) { break tok == T::Bad }
+                in_use = &src[start..end] == "use" || in_use && tok != T::Semi;
+                lx.next();
+                let is = |tok: T| if module { in_use || before == T::PathSep || lx.tok == T::PathSep } else { before != T::Dot && tok != T::Str };
+                if &src[start..end] == name && outside(start as u32) && is(tok) || !module && tok == T::Str && printed(name, start, &src[start..end]) { break true }
+                before = tok;
+            }
+        };
+        for (at, module) in std::mem::take(&mut self.only) {
+            let name = &self.src[at.0 as usize..at.1 as usize];
+            if let Some(m) = module { if others(name, true) { self.draft.modules[m as usize].2 = m } }
+            else if name == "*" { self.diags.push(diag("unsupported", at.0, at.1, "`#[cfg(test)]` is not supported before a `use` with `*`; put it into the module of the tests".into())) }
+            else if others(name, false) { self.diags.push(diag("unsupported", at.0, at.1, format!("`{name}` is brought in only for tests, and stands elsewhere too; put this `use` into the module of the tests"))) }
+        }
+    }
+
+    /// The items in a function, which stands at `place`. They are items like others, but known only
+    /// there; see `Item::within`.
+    fn inside(&mut self, place: (u32, u32), types: Vec<Box<str>>) {
+        let (found, open) = (std::mem::take(&mut self.inner), self.body);
+        let after = self.lx.clone();
+        let starts: Vec<(Lexer, bool)> = found.into_iter().filter_map(|(at, lines)| {
+            let mut lx = after.clone();
+            (lx.pos, lx.end, lx.nl) = (at, at as u32, lines);
+            lx.next();
+            inner_item(&lx).map(|is_use| (lx, is_use))
+        }).collect();
+        // The function itself deals with `use`, which matters here only where others may need it.
+        if starts.iter().any(|s| !s.1) {
+            let outer = (self.within, std::mem::take(&mut self.methods), std::mem::take(&mut self.assoc));
+            let types: Vec<_> = types.into_iter().map(|t| (self.whole(&t).into(), place)).collect();
+            self.hiding.extend(types);
+            let mut done = 0;
+            for (lx, _) in starts {
+                // The keyword may stand on a line after its attributes.
+                if lx.start < done { continue }
+                // In a block of its own, it is known only in that.
+                self.within = Some(block_around(self.src.as_bytes(), open as usize, lx.start as usize).unwrap_or(place));
+                self.lx = lx;
+                self.items(None, true);
+                done = self.lx.prev_end;
+            }
+            (self.within, self.methods, self.assoc) = outer;
+        }
+        self.lx = after;
+    }
+
+    /// The rest of a function, and whether it has a body. `before`: how many errors there were
+    /// before it.
+    fn function(&mut self, owner: Option<Owner>, attrs: Attrs, before: usize) -> Option<((u32, u32), u32, FnSig, bool)> {
+        let mods = self.at();
         let lx = &mut self.lx;
-        let mut h = Header::default();
-        item::header(lx, &mut self.diags, &mut h, owner);
+        let around = owner.and_then(|o| o.around);
+        let mut h = Header { scope: Scope { mods, ..Scope::inside(owner.map(|o| o.name), around.map(|a| &**a)) }, may_end: owner.is_some_and(|o| o.block == Block::Trait), ..Header::default() };
+        h.scope.gen_.around = around.cloned();
+        item::header(lx, &mut self.diags, &mut h);
         // After a header error, look for the body so that scanning can go on.
         while self.diags.len() > before && !matches!(lx.tok, T::LBrace | T::Semi | T::Eof | T::Fn | T::Bad) { lx.next() }
+        if lx.tok == T::Semi && h.may_end && self.diags.len() == before { lx.next(); return Some((h.name, h.hash, h.sig(), false)) }
         if lx.tok != T::LBrace { return None }
         let open = lx.start;
-        let (end, nl) = skip_body(lx.src, lx.end as usize);
+        self.inner.clear();
+        self.body = open;
+        let (end, nl) = skip_body(lx.src, lx.end as usize, &mut self.inner);
         let Some(end) = end else {
             self.diags.push(why_unclosed(lx.src, open));
             // Probably a missing `}`: carry on from the next item that starts a line.
             lx.pos = open as usize + 1;
             return None;
         };
+        for i in &mut self.inner { i.1 += lx.nl }
         lx.nl += nl;
         lx.pos = end;
         lx.end = end as u32;
         lx.next();
-        let bare = h.params.is_empty() && h.lifetimes.is_empty();
-        let unit = |t: &Type| *t == Type::Prim(Prim::Unit);
-        let plain = bare && (unit(&h.ret) || matches!(&h.ret, Type::Result(r) if unit(&r.0)));
+        let bare = h.params.is_empty() && h.scope.gen_.is_empty();
+        let plain = bare && matches!(&h.ret, Type::Prim(Prim::Unit) | Type::Named(_) | Type::Of(_) | Type::Result(_));
         let (name, at) = (&self.src[h.name.0 as usize..h.name.1 as usize], h.name);
         let mut bad = |code, m: &str| self.diags.push(diag(code, at.0, at.1, m.into()));
         if owner.is_some() {
             if attrs.test { bad("bad-test", "a test cannot be part of an `impl` block") }
+        } else if self.within.is_some() && (attrs.test || name == "main") {
+            bad("unsupported", "tests and `main` must stand outside of other functions");
+        } else if self.home != 0 && name == "main" {
+            // It is a function like others there.
+        } else if name == "main" && self.testing && !attrs.test {
+            bad("unsupported", "`main` cannot be there only for tests");
         } else if name == "main" && attrs.test {
             bad("bad-main", "`main` cannot be a test");
         } else if name == "main" && !plain {
@@ -325,69 +649,295 @@ impl Scanner<'_> {
         } else if attrs.test && !plain {
             bad("bad-test", "a test takes no parameters, and returns nothing or a `Result<(), E>`");
         }
-        Some((at, h.hash, Sig::Fn(h.into_sig())))
+        Some((at, h.hash, h.sig(), true))
     }
 
-    /// The rest of `impl Name { .. }`. False if it could not be read to its end.
-    fn impl_block(&mut self) -> bool {
-        let src = self.src;
-        let lx = &mut self.lx;
-        let at = (lx.start, lx.end);
-        if lx.tok == T::Lt {
-            self.diags.push(diag("unsupported", at.0, at.1, "generic `impl` blocks are not supported".into()));
-            return false;
-        }
-        if lx.tok != T::Ident { self.diags.push(item::unexpected(lx, "the name of a struct or enum")); return false }
+    /// `type Name ..;` in a block. False after an error.
+    fn associated(&mut self, owner: Owner) -> bool {
+        let mods = self.at();
+        let (lx, diags) = (&mut self.lx, &mut self.diags);
+        if lx.tok != T::Ident { diags.push(item::unexpected(lx, "the name of the type")); return false }
+        let (at, name) = ((lx.start, lx.end), &self.src[lx.start as usize..lx.end as usize]);
         lx.next();
-        if lx.tok != T::LBrace {
-            let traits = matches!(lx.tok, T::For | T::Lt | T::PathSep);
-            self.diags.push(if traits {
-                diag("unsupported", at.0, lx.end, "implementing traits is not supported; write `impl Name { .. }`".into())
-            } else {
-                item::unexpected(lx, "`{`")
-            });
-            return false;
-        }
-        let open = lx.start;
+        let mut scope = Scope { mods, strict: true, ..Scope::inside(Some(owner.name), owner.around.map(|a| &**a)) };
+        if owner.block == Block::Own { diags.push(diag("unsupported", at.0, at.1, "types inside `impl` are only for traits; declare it outside".into())); return false }
+        if lx.tok == T::Lt { diags.push(diag("unsupported", at.0, at.1, "associated types with parameters are not supported".into())); return false }
+        let what = if owner.block == Block::Impl {
+            if lx.tok != T::Eq { diags.push(item::unexpected(lx, "`=` and a type")); return false }
+            lx.next();
+            let Some(t) = ty(lx, diags, true, &mut scope, 0) else { return false };
+            Associated::Is(t)
+        } else {
+            let mut list = vec![];
+            scope.gen_.loose.clear();
+            scope.gen_.lasting.clear();
+            let this = Type::Assoc(Box::new((Type::Param(0), None, name.into())));
+            if lx.tok == T::Colon {
+                lx.next();
+                if bounds(lx, diags, &mut scope, 0, &mut list, Some(&this)).is_none() { return false }
+            }
+            if lx.tok == T::Eq { diags.push(diag("unsupported", lx.start, lx.end, "defaults for associated types are not supported".into())); return false }
+            Associated::Bounds(AssocSig { name: name.into(), bounds: list, loose: !scope.gen_.loose.is_empty(), lives: scope.gen_.lasting.iter().map(|l| l.1).collect() })
+        };
+        if lx.tok != T::Semi { diags.push(item::unexpected(lx, "`;`")); return false }
         lx.next();
-        self.impls.push(at);
-        if !self.items(Some(&src[at.0 as usize..at.1 as usize])) { return true }
-        if self.lx.tok == T::Eof {
-            self.diags.push(why_unclosed(src.as_bytes(), open));
-            return true;
-        }
-        if self.lx.tok == T::RBrace { self.lx.next() }
+        if self.assoc.iter().any(|a| &*a.0 == name) { diags.push(diag("duplicate-name", at.0, at.1, format!("type `{name}` is declared twice"))) }
+        self.assoc.push((name.into(), what));
         true
     }
 
-    fn add(&mut self, owner: Option<&str>, at: (u32, u32), hash: u32, sig: Sig, (start, end): (u32, u32), line: u32, is_test: bool) {
+    /// The rest of `trait Name { .. }`. False if it could not be read to its end.
+    fn trait_block(&mut self, start: u32, line: u32) -> bool {
+        let (src, mods) = (self.src, self.at());
+        let at = (self.lx.start, self.lx.end);
+        let name = &*self.whole(&src[at.0 as usize..at.1 as usize]);
+        let (lx, diags) = (&mut self.lx, &mut self.diags);
+        if lx.tok != T::Ident { diags.push(item::unexpected(lx, "the name of the trait")); return false }
+        let own = &src[at.0 as usize..at.1 as usize];
+        if own == "str" || item::prim(own.as_bytes()).is_some() { diags.push(diag("reserved-name", at.0, at.1, format!("`{own}` is the name of a built-in type"))) }
+        lx.next();
+        let mut scope = Scope { mods, this: Some(Type::Param(0)), ..Scope::default() };
+        scope.gen_.types.push("Self".into());
+        if lx.tok == T::Lt && !generics(lx, diags, &mut scope) { return false }
+        let mut supers = vec![];
+        if lx.tok == T::Colon {
+            lx.next();
+            scope.strict = true;
+            if bounds(lx, diags, &mut scope, 0, &mut supers, Some(&Type::Param(0))).is_none() { return false }
+            scope.strict = false;
+            if scope.gen_.loose.contains(&Type::Param(0)) { diags.push(diag("syntax", at.0, at.1, "`?Sized` says nothing here, where nothing asks for a size; leave it out".into())) }
+        }
+        if !where_clauses(lx, diags, &mut scope) { return false }
+        if lx.tok != T::LBrace { diags.push(item::unexpected(lx, "`{`")); return false }
+        // `where Self: Other` asks for it just as `trait Name: Other` does.
+        for b in std::mem::take(&mut scope.gen_.bounds) {
+            if b.ty != Type::Param(0) { scope.gen_.bounds.push(b) } else if !supers.contains(&b.of) { supers.push(b.of) }
+        }
+        // Whatever a function in it is called for has the trait.
+        let args = (1..scope.gen_.types.len() as u8).map(Type::Param).collect();
+        let lives = (0..scope.gen_.lives.len() as u8).map(|i| FIRST + i).collect();
+        scope.gen_.bounds.insert(0, Bound { ty: Type::Param(0), of: TraitRef { name: name.into(), lives, args, assoc: vec![] } });
+        let around = Arc::new(Around { gen_: scope.gen_, this: Type::Param(0), of: None });
+        let sig = TraitSig { around: around.clone(), supers, assoc: vec![], methods: vec![] };
+        self.add(None, false, at, 0, Sig::Trait(sig), (start, start), line, false);
+        let i = self.items.len() - 1;
+        self.block(Owner { name, around: Some(&around), block: Block::Trait }, i);
+        if let Sig::Trait(t) = &mut self.items[i].sig {
+            t.methods = std::mem::take(&mut self.methods);
+            for (_, a) in self.assoc.drain(..) { if let Associated::Bounds(a) = a { t.assoc.push(a) } }
+        }
+        true
+    }
+    /// The items of a block from its `{`, to just after its `}`. Item `i` stands for it.
+    fn block(&mut self, owner: Owner, i: usize) {
+        let open = self.lx.start;
+        self.lx.next();
+        (self.methods, self.assoc) = Default::default();
+        if self.items(Some(owner), false) {
+            if self.lx.tok == T::Eof { self.diags.push(why_unclosed(self.src.as_bytes(), open)) } else if self.lx.tok == T::RBrace { self.lx.next() }
+        }
+        if let Some(i) = self.items.get_mut(i) { i.end = self.lx.prev_end }
+    }
+
+    /// The rest of `impl Name { .. }` or `impl Trait for Type { .. }`. False if it could not be
+    /// read to its end.
+    fn impl_block(&mut self, start: u32, line: u32) -> bool {
+        let (src, mods, first) = (self.src, self.at(), self.mods.is_none() && self.draft.modules.len() > 1);
+        let (before, home) = (if first { self.whole("") } else { String::new() }, self.home);
+        let (lx, diags) = (&mut self.lx, &mut self.diags);
+        let mut scope = Scope { mods, counted: true, ..Scope::default() };
+        if lx.tok == T::Lt && !generics(lx, diags, &mut scope) { return false }
+        let mut at = (lx.start, lx.end);
+        // Is it `impl Trait for`?
+        let mut look = lx.clone();
+        let mut depth = 0;
+        while !matches!(look.tok, T::LBrace | T::Eof | T::Bad) && !(matches!(look.tok, T::For | T::Semi) && depth == 0) {
+            match look.tok { T::Lt | T::LParen => depth += 1, T::Gt | T::RParen => depth -= 1, T::Shl => depth += 2, T::Shr => depth -= 2, _ => {} }
+            look.next();
+        }
+        let of = if look.tok == T::For {
+            let Some(of) = trait_ref(lx, diags, &mut scope, 0) else { return false };
+            if lx.tok != T::For { diags.push(item::unexpected(lx, "`for`")); return false }
+            at.1 = lx.prev_end;
+            lx.next();
+            Some(of)
+        } else {
+            if !matches!(lx.tok, T::Ident | T::Up | T::SelfValue) && !self.library { diags.push(item::unexpected(lx, "the name of a struct or enum")); return false }
+            None
+        };
+        // The library adds to types that have no name, as in `impl<T> [T]`.
+        let named = (lx.start, lx.end);
+        let Some(this) = ty(lx, diags, true, &mut scope, 0) else { return false };
+        scope.counted = false;
+        if !where_clauses(lx, diags, &mut scope) { return false }
+        if lx.tok != T::LBrace { diags.push(item::unexpected(lx, "`{`")); return false }
+        let span = (at.0, lx.prev_end);
+        let unsettled = |g: &crate::written::Generics, this: &Type, of: Option<&TraitRef>, assoc: &[&Type]| crate::written::unsettled(g, this, of, assoc).first()
+            .map(|n| diag("unused-parameter", span.0, span.1, format!("nothing in this header says what `{n}` is; it must be in the type{}", if of.is_some() { " or in the trait" } else { "" })));
+        let Some(of) = of else {
+            diags.extend(unsettled(&scope.gen_, &this, None, &[]));
+            let named_as = match &this { Type::Named(n) => n.to_string(), Type::Of(o) => o.name.to_string(), _ => src[named.0 as usize..named.1 as usize].to_string() };
+            let simple = Type::Named((*named_as).into());
+            let name = if self.library { kind_name(&this) } else { format!("{before}{named_as}") };
+            if !self.library {
+                let given = match &this { Type::Of(of) => [of.lives.len(), of.args.len()], _ => [0; 2] };
+                if matches!(this, Type::Of(_) | Type::Named(_)) { self.impls.push((named, given, name.clone(), self.testing)) } else {
+                    diags.push(diag("unknown-type", named.0, named.1, "only a struct or enum of this file can have an `impl` block; use a function, or a trait".into()));
+                }
+            }
+            let count = self.items.len();
+            let around = (this != simple || !scope.gen_.is_empty()).then(|| Arc::new(Around { gen_: scope.gen_, this, of: None }));
+            self.block(Owner { name: &name, around: around.as_ref(), block: Block::Own }, usize::MAX);
+            let functions = self.items.get(count..).is_some_and(|l| l.iter().any(|i| matches!(i.sig, Sig::Fn(_))));
+            if let Some(around) = around && !functions && !self.library {
+                // The bounds are looked at with the functions, so here is one that nobody can call.
+                let mut lx = Lexer::new(NOTHING, false);
+                for _ in 0..2 { lx.next() }
+                let mut h = Header { scope: Scope { mods, ..Scope::inside(Some(&name), Some(&around)) }, ..Header::default() };
+                h.scope.gen_.around = Some(around);
+                item::header(&mut lx, &mut self.diags, &mut h);
+                self.put(format!("{name}::?{count}"), at, 0, Sig::Fn(h.sig()), at, line, false);
+            }
+            return true;
+        };
+        let mut name = format!("{before}<");
+        this.write(&mut name);
+        name += " as ";
+        of.write(&mut name);
+        name += ">";
+        let around = Arc::new(Around { gen_: scope.gen_, this, of: Some(of.clone()) });
+        let sig = ImplSig { around: around.clone(), of, assoc: vec![], methods: vec![] };
+        if home != 0 { self.homes.push((name[..].into(), home)) }
+        self.open = PUBLIC;
+        self.put(name.clone(), at, 0, Sig::Impl(sig), (start, start), line, false);
+        let i = self.items.len() - 1;
+        self.block(Owner { name: &name, around: Some(&around), block: Block::Impl }, i);
+        if let Sig::Impl(s) = &mut self.items[i].sig {
+            s.methods = self.methods.drain(..).map(|m| m.name).collect();
+            for (name, a) in self.assoc.drain(..) { if let Associated::Is(t) = a { s.assoc.push((name, t)) } }
+            let mut points = false;
+            for t in [&s.around.this].into_iter().chain(&s.of.args) { t.walk(&mut |t| points |= matches!(t, Type::Pointer(_))) }
+            if points { self.diags.push(diag("unsupported", at.0, at.1, "an `impl` for function pointers is not supported".into())) }
+            self.diags.extend(unsettled(&s.around.gen_, &s.around.this, Some(&s.of), &s.assoc.iter().map(|a| &a.1).collect::<Vec<_>>()));
+        }
+        true
+    }
+
+    fn add(&mut self, owner: Option<&str>, own: bool, at: (u32, u32), hash: u32, sig: Sig, place: (u32, u32), line: u32, is_test: bool) {
         let short = &self.src[at.0 as usize..at.1 as usize];
-        let name = match owner { Some(o) => format!("{o}::{short}"), None => short.to_string() };
+        // There may be any number of constants named `_`, and nothing refers to them.
+        let name = match owner { Some(o) => format!("{o}::{short}"), None if short == "_" => self.whole(&format!("_#{}", self.items.len())), None => self.whole(short) };
+        if let Some(o) = owner && !o.starts_with('<') && let Some(m) = self.mods {
+            // An `impl` may stand in another module than its type.
+            if m.home_of(o) != self.home { self.homes.push((name[..].into(), self.home)) }
+            if own && !matches!(self.open, 0 | PUBLIC) { self.hidden.push((name[..].into(), self.open)) }
+        }
+        if owner.is_none() && self.mods.is_none() && self.draft.modules.len() > 1 { self.draft.items.push((self.home, short.into(), name.clone(), self.open)) }
         // Only plain functions and constants come with the hash of their full name.
-        let hash = if owner.is_some() || hash == 0 { lex::hash(name.as_bytes()) } else { hash };
+        self.put(name, at, if owner.is_some() || self.home != 0 { 0 } else { hash }, sig, place, line, is_test);
+    }
+    /// Add an item. `at`: where its name stands. `hash`: that of the name, or 0.
+    fn put(&mut self, name: String, at: (u32, u32), hash: u32, mut sig: Sig, (start, end): (u32, u32), line: u32, is_test: bool) {
+        let hash = if hash == 0 { lex::hash(name.as_bytes()) } else { hash };
         if let Some(i) = self.names.insert(&self.items, name.as_bytes(), hash) {
+            let old = &mut self.items[i];
+            // The same thing may be declared in several functions.
+            let same = match (&old.sig, &sig) { (Sig::Const(a), Sig::Const(b)) => a == b && matches!((&a.ty, &a.value), (Type::Prim(_), crate::ConstValue::Bits(_))), (Sig::Use(a), Sig::Use(b)) => a == b, _ => false };
+            let twice = old.within.as_ref().is_some_and(|w| self.within.is_some_and(|at| w.contains(&at)));
+            if let (true, false, Some(at)) = (same, twice, self.within) { if let Some(w) = &mut old.within { w.push(at) } return }
+            if same && !twice && old.within.is_some() { old.within = None; return }
             // Rust keeps the names of types apart from others.
-            let is_struct = |s: &Sig| matches!(s, Sig::Struct(_));
-            self.diags.push(if is_struct(&self.items[i].sig) != is_struct(&sig) {
+            let is_type = |s: &Sig| matches!(s, Sig::Struct(_) | Sig::Trait(_) | Sig::Alias(_));
+            if self.mods.is_none() && (matches!(sig, Sig::Impl(_)) || name.contains("::")) { self.early.push(self.diags.len()) }
+            self.diags.push(if let Sig::Impl(_) = sig {
+                diag("conflicting-impls", at.0, at.1, "this trait is already implemented for this type".into())
+            } else if old.within != self.within.map(|w| Box::new(vec![w])) {
+                diag("unsupported", at.0, at.1, format!("`{name}` is declared elsewhere in this file too; what stands in a function needs a name of its own"))
+            } else if let (Sig::Fn(a), Sig::Fn(b)) = (&old.sig, &sig)
+                && let (Some(a), Some(b)) = (a.generics.as_ref().and_then(|g| g.around.as_ref()), b.generics.as_ref().and_then(|g| g.around.as_ref()))
+                && a.this != b.this
+            {
+                diag("unsupported", at.0, at.1, format!("methods named `{name}` for different type arguments are not supported"))
+            } else if is_type(&self.items[i].sig) != is_type(&sig) {
                 diag("unsupported", at.0, at.1, format!("`{name}` is both a type and something else; use different names"))
             } else {
                 diag("duplicate-name", at.0, at.1, format!("`{name}` is defined more than once"))
             });
         }
         // Counting from the item before keeps this fast when all stand on one line.
-        let (from, before) = self.items.last().map_or((0, 0), |i| (i.start, i.col));
+        let (from, before) = self.items.last().filter(|i| i.start <= start).map_or((0, 0), |i| (i.start, i.col));
         let gap = &self.src.as_bytes()[from as usize..start as usize];
         let (gap, before) = match gap.iter().rposition(|&c| c == b'\n') { Some(i) => (&gap[i + 1..], 0), None => (gap, before) };
         let col = before + gap.iter().filter(|&&c| c & 0xC0 != 0x80).count() as u32;
-        self.items.push(Item { name, sig, start, end, line, col, is_test });
+        if let Sig::Fn(f) = &mut sig && f.generics.as_ref().is_some_and(|g| !g.types.is_empty() || !g.opaque.is_empty()) {
+            f.body = Some(Arc::new(Body { text: self.src[start as usize..end as usize].into(), col }));
+        }
+        self.seen.push(self.open);
+        self.items.push(Item { name, sig, start, end, line, col, is_test, expects: Default::default(), testing: self.testing, within: self.within.map(|w| Box::new(vec![w])) });
+    }
+
+    /// Make items of what `use` names, which must exist.
+    fn bring_in(&mut self) {
+        let (mut list, src, mut own) = (std::mem::take(&mut self.imports), self.src, self.items.len());
+        for i in &mut list { names::at_root(std::slice::from_mut(&mut i.0), &mut self.diags) }
+        self.open = PUBLIC;
+        // What stands there itself hides what a `*` brings, so that comes last.
+        let starred = |i: &Import| src.as_bytes()[i.at.0 as usize] == b'*';
+        for (i, place, line, within, testing) in list.iter().filter(|l| !starred(&l.0)).chain(list.iter().filter(|l| starred(&l.0))) {
+            (self.within, self.testing) = (*within, *testing);
+            let star = starred(i);
+            if i.name.is_empty() || star && self.names.find(&self.items, i.name.as_bytes(), lex::hash(i.name.as_bytes())).is_ok_and(|k| k < own || matches!(&self.items[k].sig, Sig::Use(p) if *p == i.path)) { continue }
+            self.put(i.name.to_string(), i.at, 0, Sig::Use(i.path.clone()), *place, *line, false);
+            if !star { own = self.items.len() }
+        }
+        for (i, place, line, within, testing) in list {
+            (self.within, self.testing) = (within, testing);
+            let mut path = i.path.to_string();
+            for _ in 0..8 {
+                let (first, rest) = path.split_once("::").map_or((&*path, ""), |(a, b)| (a, b));
+                let found = self.names.find(&self.items, first.as_bytes(), lex::hash(first.as_bytes())).ok();
+                let Some(Sig::Use(to)) = found.map(|i| &self.items[i].sig).filter(|_| !rest.is_empty()) else { break };
+                path = format!("{to}::{rest}");
+            }
+            if path.starts_with("std") && names::exists(&path) { continue }
+            let (first, rest) = path.split_once("::").map_or((&*path, ""), |(a, b)| (a, b));
+            let found = self.names.find(&self.items, first.as_bytes(), lex::hash(first.as_bytes())).ok().map(|i| &self.items[i]);
+            if let Some(d) = found.filter(|f| f.testing && !testing).map(|f| modules::only_for_tests(f, i.at)) { self.diags.push(d) }
+            let found = found.map(|f| &f.sig);
+            let variants: Vec<Box<str>> = match found { Some(Sig::Struct(s)) => s.variants.iter().flatten().map(|v| v.name.clone()).collect(), _ => vec![] };
+            if i.name.is_empty() && !variants.is_empty() && rest.is_empty() {
+                for v in variants {
+                    // What has this name itself hides it.
+                    if self.names.find(&self.items, v.as_bytes(), lex::hash(v.as_bytes())).is_ok() { continue }
+                    self.put(v.to_string(), i.at, 0, Sig::Use(format!("{path}::{v}").into()), place, line, false);
+                }
+            } else if !(found.is_some_and(|f| !matches!(f, Sig::Use(_))) && (rest.is_empty() && !i.name.is_empty() || variants.iter().any(|v| **v == *rest))) {
+                self.diags.push(diag("unknown-path", i.at.0, i.at.1, format!("there is no `{path}` in this file")));
+            }
+        }
     }
 
     /// Every `impl` block must be for a struct or enum of this file.
     fn check_impls(&mut self) {
-        for (s, e) in std::mem::take(&mut self.impls) {
-            let name = &self.src[s as usize..e as usize];
+        for ((s, e), given, name, testing) in std::mem::take(&mut self.impls) {
+            let name = &*name;
             let found = self.names.find(&self.items, name.as_bytes(), lex::hash(name.as_bytes())).ok();
-            if found.is_some_and(|i| matches!(self.items[i].sig, Sig::Struct(_))) { continue }
+            if let Some((of, Sig::Struct(d))) = found.map(|i| (&self.items[i], &self.items[i].sig)).filter(|f| f.0.known_at(s, e)) {
+                if of.testing && !testing { self.diags.push(modules::only_for_tests(of, (s, e))) }
+                let has = d.generics.as_ref().map_or([0; 2], |g| [g.lives.len(), g.types.len()]);
+                for (k, what) in ["lifetime", "type"].into_iter().enumerate() {
+                    if given[k] == has[k] { continue }
+                    let fix = (given == [0; 2] && has[1] == 0).then(|| insert(e, &format!("<{}>", vec!["'_"; has[0]].join(", ")), "leave the lifetimes open"));
+                    let m = format!("`{name}` has {} {what} parameter{}, but this gives {}", has[k], if has[k] == 1 { "" } else { "s" }, given[k]);
+                    self.diags.push(crate::diag_fix(if given[k] == 0 { ["missing-lifetime", "missing-type"][k] } else { "wrong-count" }, s, e, m, fix));
+                }
+                continue;
+            }
+            if let Some(Sig::Alias(a)) = found.map(|i| &self.items[i].sig) {
+                let of = match &a.ty { Type::Named(n) => modules::shown(n).into_owned(), Type::Of(o) => modules::shown(&o.name).into_owned(), _ => "the type itself".into() };
+                self.diags.push(diag("unsupported", s, e, format!("an `impl` block for an alias is not supported; name what `{name}` stands for, {of}")));
+                continue;
+            }
             let structs = self.items.iter().filter(|i| matches!(i.sig, Sig::Struct(_))).map(|i| i.name.as_bytes());
             let fix = crate::suggest(name.as_bytes(), structs)
                 .map(|n| Fix { description: format!("use `{n}`"), start: s, end: e, replacement: n });
@@ -396,9 +946,18 @@ impl Scanner<'_> {
     }
 }
 
+/// How the methods of a type that is part of the language are named.
+fn kind_name(t: &Type) -> String {
+    match t {
+        Type::Slice(_) => "[]".into(), Type::Array(_) => "[;]".into(), Type::Vec(_) => "Vec".into(), Type::Option(_) => "Option".into(), Type::Result(_) => "Result".into(),
+        Type::Of(of) => of.name.to_string(),
+        t => { let mut s = String::new(); t.write(&mut s); s }
+    }
+}
+
 /// The body that starts at `open` runs to the end of the file. Say why.
 #[cold]
-fn why_unclosed(s: &[u8], open: u32) -> Diag {
+pub(crate) fn why_unclosed(s: &[u8], open: u32) -> Diag {
     let report = |code, at: usize, len: usize, msg: &str| diag(code, at as u32, (at + len) as u32, msg.into());
     // After a missing quote, text and code swap places, so the first string
     // that spans lines is the likely culprit.
@@ -428,13 +987,50 @@ fn recover(lx: &mut Lexer) {
         p += i + 1;
         lx.nl += 1;
         let line = &s[p..];
-        if [&b"fn "[..], b"pub ", b"#[", b"struct ", b"enum ", b"impl ", b"const "].iter().any(|w| line.starts_with(w)) {
+        if [&b"fn "[..], b"pub ", b"#[", b"struct ", b"enum ", b"impl ", b"impl<", b"const ", b"trait ", b"type ", b"use "].iter().any(|w| line.starts_with(w)) {
             lx.pos = p;
             return lx.next();
         }
     }
     lx.stop();
 }
+
+/// Is this an item inside a function that `scan` finds, and is it a `use`?
+pub(crate) fn inner_item(lx: &Lexer) -> Option<bool> {
+    let mut lx = lx.clone();
+    while matches!(lx.tok, T::Hash | T::OuterDoc) {
+        let attribute = lx.tok == T::Hash;
+        lx.next();
+        if attribute { if lx.tok == T::LBracket { item::skip_group(&mut lx) } else { return None } }
+    }
+    if lx.tok == T::Pub { lx.next(); if lx.tok == T::LParen { item::skip_group(&mut lx) } }
+    match lx.tok {
+        T::Fn | T::Struct | T::Impl => Some(false),
+        // `const { .. }` is a value.
+        T::Const => { lx.next(); (lx.tok != T::LBrace).then_some(false) }
+        T::ItemKw => match item::text(&lx) { b"use" => Some(true), b"enum" | b"trait" | b"type" | b"static" => Some(false), _ => None },
+        _ => None,
+    }
+}
+
+/// The braces around `at` in the function whose body begins at `open`, if there are others than those.
+fn block_around(s: &[u8], open: usize, at: usize) -> Option<(u32, u32)> {
+    let (mut around, mut pos) = (vec![open], open + 1);
+    while pos < at {
+        match s[pos] {
+            b'{' => around.push(pos),
+            b'}' => { around.pop(); }
+            b'"' | b'\'' | b'/' => if let Some((p, _)) = skip_special(s, pos) { pos = p; continue },
+            _ => {}
+        }
+        pos += 1;
+    }
+    let from = around.pop().filter(|_| !around.is_empty())?;
+    Some((from as u32, skip_body(s, from + 1, &mut vec![]).0? as u32))
+}
+
+/// The text of the function that stands for an `impl` block without any.
+pub const NOTHING: &str = "fn nothing() {}";
 
 /// Skip an unsupported item: to its `;`, or past its `{ .. }`.
 fn recover_item(lx: &mut Lexer) {
@@ -449,7 +1045,7 @@ fn recover_item(lx: &mut Lexer) {
             T::Fn => to_semi = false,
             T::Semi => return lx.next(),
             T::LBrace => {
-                let (end, nl) = skip_body(lx.src, lx.pos);
+                let (end, nl) = skip_body(lx.src, lx.pos, &mut vec![]);
                 let Some(end) = end else { return lx.stop() };
                 lx.nl += nl;
                 lx.pos = end;

@@ -1,6 +1,6 @@
 //! Runs a program straight from memory in a forked child.
-use crate::layout::{Layout, GOT_SIZE, PAGE};
-use pon_ir::{Import, Program};
+use crate::layout::{Layout, PAGE};
+use pon_ir::{HEAP_SIZE, Import, Program};
 use std::ffi::{c_char, c_int, c_uint, c_void, CString};
 use std::io::Error;
 use std::mem::size_of;
@@ -24,7 +24,7 @@ struct Control4 { hdr: CmsgHdr, fds: [c_int; 4] }
 
 #[repr(C)]
 #[derive(Clone, Copy)]
-struct LaunchMsg { start: usize, got: usize, lines: usize }
+struct LaunchMsg { start: usize, got: usize, lines: usize, total: usize, links: usize, process: usize }
 
 #[repr(C)]
 struct RLimit { cur: u64, max: u64 }
@@ -69,6 +69,7 @@ unsafe extern "C" {
     fn posix_spawnattr_setflags(attr: *mut *mut c_void, flags: i16) -> c_int;
     fn posix_spawnattr_setsigdefault(attr: *mut *mut c_void, sigdefault: *const u32) -> c_int;
     fn posix_spawnattr_setsigmask(attr: *mut *mut c_void, sigmask: *const u32) -> c_int;
+    fn _NSGetArgv() -> *mut *mut *mut c_char;
     fn _NSGetEnviron() -> *mut *mut *mut c_char;
     fn getrlimit(what: c_int, r: *mut RLimit) -> c_int;
 }
@@ -105,6 +106,7 @@ pub struct Image {
     base: *mut c_void,
     len: usize,
     start: usize,
+    process: Vec<u8>,
 }
 
 // SAFETY: the memory is private to the Image and never written after `load`.
@@ -116,6 +118,11 @@ pub struct Stdio {
     pub stdout: RawFd,
     pub stderr: RawFd,
 }
+/// The descriptor of the child at which `Image::spawn_reporting` puts one more file.
+pub const REPORT_FD: RawFd = 3;
+/// Copies of what the child needs have at least this number, so that no `dup2` to one of the
+/// above overwrites a descriptor that is still needed.
+const FREE_FD: c_int = 4;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Exit {
@@ -127,7 +134,17 @@ fn os_error(what: &str) -> String {
     format!("{what}: {}", Error::last_os_error())
 }
 
-/// Addresses of the imports, in the order of `Import::ALL`.
+fn dir_at(path: &std::path::Path) -> Result<Fd, String> {
+    let name = CString::new(path.as_os_str().as_bytes()).map_err(|_| "directory name contains a NUL byte")?;
+    // SAFETY: a plain system call; `Fd` owns the new descriptor.
+    Fd::new(unsafe { open(name.as_ptr(), O_SEARCH_CLOEXEC) }).ok_or_else(|| os_error(&format!("cannot enter directory {}", path.display())))
+}
+fn dir_of(fd: RawFd) -> Result<Fd, String> {
+    // SAFETY: F_DUPFD_CLOEXEC returns a fresh descriptor on success, transferred to Fd.
+    Fd::new(unsafe { fcntl(fd, F_DUPFD_CLOEXEC, FREE_FD) }).ok_or_else(|| os_error(&format!("cannot use descriptor {fd} as cwd")))
+}
+
+/// Addresses of all imports, in the order of `Import::ALL`.
 fn imports() -> Result<[u64; Import::ALL.len()], String> {
     static CACHE: OnceLock<Result<[u64; Import::ALL.len()], String>> = OnceLock::new();
     let find = || {
@@ -153,23 +170,28 @@ impl Image {
     pub fn load(p: &Program) -> Result<Image, String> {
         let l = Layout::new(p, 0)?;
         let imports = imports()?;
-        let len = l.got + PAGE;
+        let len = l.total + l.heap;
         // SAFETY: a fresh mapping; the result is checked.
         let base = unsafe { mmap(std::ptr::null_mut(), len, PROT_READ | PROT_WRITE, MAP_PRIVATE_ANON, -1, 0) };
         if base as isize == -1 {
             return Err(os_error("mmap"));
         }
-        let image = Image { base, len, start: l.start }; // from here on, Drop unmaps
+        let image = Image { base, len, start: l.start, process: vec![] }; // from here on, Drop unmaps
         // SAFETY: the mapping is writable, zeroed, `len` bytes long, and ours alone.
         let buf = unsafe { std::slice::from_raw_parts_mut(base as *mut u8, len) };
         l.emit(buf)?;
-        for (slot, address) in buf[l.got..l.got + GOT_SIZE].chunks_exact_mut(8).zip(imports) {
-            slot.copy_from_slice(&address.to_le_bytes());
+        for (slot, i) in buf[l.got..l.tables()].chunks_exact_mut(8).zip(&l.imports) {
+            slot.copy_from_slice(&imports[i.index()].to_le_bytes());
+        }
+        for at in l.links() {
+            let word = &mut buf[at as usize..][..8];
+            let offset = u64::from_le_bytes((&*word).try_into().unwrap());
+            word.copy_from_slice(&(base as u64 + offset).to_le_bytes());
         }
         // SAFETY: both ranges are whole pages of the mapping; `buf` is not used again.
         unsafe {
             if mprotect(base, l.got, PROT_READ | PROT_EXEC) != 0
-                || mprotect(base.byte_add(l.got), PAGE, PROT_READ) != 0
+                || mprotect(base.byte_add(l.got), l.total - l.got, PROT_READ) != 0
             {
                 return Err(os_error("cannot make memory executable"));
             }
@@ -178,6 +200,8 @@ impl Image {
         Ok(image)
     }
 
+    pub fn set_process(&mut self, data: &[u8]) { self.process = data.to_vec(); }
+
     /// Fork, connect stdio, change to `cwd`, run the program's Start routine
     /// and exit with its result through libc `exit`. Returns the child's pid.
     /// Call only while no other thread is running.
@@ -185,30 +209,26 @@ impl Image {
     /// Every successful call must be followed by one `wait`, or the child stays
     /// a zombie. The child keeps no other open files, handles every signal in
     /// the default way, and runs on the calling thread's stack.
-    pub fn spawn(&self, io: Stdio, cwd: &std::path::Path) -> Result<i32, String> {
-        let path = CString::new(cwd.as_os_str().as_bytes()).map_err(|_| "directory name contains a NUL byte")?;
-        // Everything that can fail is done here, where it can be reported.
-        // Copies numbered 3 and up also mean that no dup2 below can overwrite
-        // a descriptor that is still needed.
-        // SAFETY: plain system calls; `Fd` owns each new descriptor.
-        let dir = Fd::new(unsafe { open(path.as_ptr(), O_SEARCH_CLOEXEC) })
-            .ok_or_else(|| os_error(&format!("cannot enter directory {}", cwd.display())))?;
-        self.spawn_with_dir(io, &dir)
-    }
+    pub fn spawn(&self, io: Stdio, cwd: &std::path::Path) -> Result<i32, String> { self.spawn_with_dir(io, None, &dir_at(cwd)?) }
 
     /// Like `spawn`, using an already-open directory descriptor.
-    pub fn spawn_at(&self, io: Stdio, cwd_fd: RawFd) -> Result<i32, String> {
-        let dir = Fd::new(unsafe { fcntl(cwd_fd, F_DUPFD_CLOEXEC, 3 as c_int) })
-            .ok_or_else(|| os_error(&format!("cannot use descriptor {cwd_fd} as cwd")))?;
-        self.spawn_with_dir(io, &dir)
+    pub fn spawn_at(&self, io: Stdio, cwd_fd: RawFd) -> Result<i32, String> { self.spawn_with_dir(io, None, &dir_of(cwd_fd)?) }
+
+    /// Like both, in the current directory without `cwd_fd`. The child also has `report`, as `REPORT_FD`.
+    pub fn spawn_reporting(&self, io: Stdio, report: RawFd, cwd_fd: Option<RawFd>) -> Result<i32, String> {
+        let dir = cwd_fd.map_or_else(|| dir_at(".".as_ref()), dir_of)?;
+        self.spawn_with_dir(io, Some(report), &dir)
     }
 
-    fn spawn_with_dir(&self, io: Stdio, dir: &Fd) -> Result<i32, String> {
+    fn spawn_with_dir(&self, io: Stdio, report: Option<RawFd>, dir: &Fd) -> Result<i32, String> {
+        // Everything that can fail is done before the fork, where it can be reported.
         let copy = |fd: RawFd, name: &str| {
-            Fd::new(unsafe { fcntl(fd, F_DUPFD_CLOEXEC, 3 as c_int) })
+            // SAFETY: each successful duplication has its own owner, even for shared stdio.
+            Fd::new(unsafe { fcntl(fd, F_DUPFD_CLOEXEC, FREE_FD) })
                 .ok_or_else(|| os_error(&format!("cannot use descriptor {fd} as {name}")))
         };
-        let fds = [copy(io.stdin, "stdin")?, copy(io.stdout, "stdout")?, copy(io.stderr, "stderr")?];
+        let mut fds = vec![copy(io.stdin, "stdin")?, copy(io.stdout, "stdout")?, copy(io.stderr, "stderr")?];
+        if let Some(fd) = report { fds.push(copy(fd, "report")?) }
 
         // SAFETY: with no other thread running, the child is a full copy of
         // this process and may use all of libc. `start` is inside the
@@ -229,7 +249,7 @@ impl Image {
         }
     }
 
-    unsafe fn run_child(&self, dir: &Fd, fds: &[Fd; 3]) -> ! {
+    unsafe fn run_child(&self, dir: &Fd, fds: &[Fd]) -> ! {
         // SAFETY: see `spawn`.
         unsafe {
             for sig in 1..32 {
@@ -242,9 +262,10 @@ impl Image {
             if !ok {
                 _exit(126);
             }
-            close_from_3();
+            close_from(fds.len() as c_int);
             sigprocmask(SIG_SETMASK, &0, std::ptr::null_mut());
             let start: extern "C" fn() -> c_int = std::mem::transmute(self.base.byte_add(self.start));
+            install_process(&self.process);
             exit(start())
         }
     }
@@ -266,16 +287,21 @@ pub struct StandbyPool {
     cap: usize,
     written: usize,
 }
+// SAFETY: the mapping and descriptor are process-wide. Moving their sole owner
+// transfers access to both. Writing requires &mut and the launcher waits for the
+// previous reader to finish before reusing this mapping (see Standby::launch).
 unsafe impl Send for StandbyPool {}
 
 impl StandbyPool {
     pub fn new(exe: &std::path::Path, tmp_dir: &std::path::Path) -> Result<StandbyPool, String> {
         let mut lim = RLimit { cur: 0, max: 0 };
+        // SAFETY: lim is a writable Darwin rlimit and is inspected only on success.
         if unsafe { getrlimit(RLIMIT_FSIZE, &mut lim) } == 0 && lim.cur < STANDBY_CAP as u64 {
             return Err("file size limit too small for standby pool".into());
         }
         let _ = imports()?;
         let exe = CString::new(exe.as_os_str().as_bytes()).map_err(|_| "exe contains NUL")?;
+        // SAFETY: getpid takes no arguments. The path below is a live, terminated CString.
         let pid = unsafe { getpid() };
         let path = tmp_dir.join(format!("pon-shm-{pid}.bin"));
         let cpath = CString::new(path.as_os_str().as_bytes()).map_err(|_| "tmp path contains NUL")?;
@@ -284,6 +310,8 @@ impl StandbyPool {
         if raw_fd < 0 { return Err(os_error("open shm")); }
         unsafe { unlink(cpath.as_ptr()); }
         // Keep shm_fd >= 10 so dup2(3)/dup2(4) in posix_spawn never collides with it.
+        // SAFETY: the duplicate is separately owned. Close the original once, and
+        // either transfer the duplicate and its mapping to the pool or release them on error.
         let shm_fd = unsafe { fcntl(raw_fd, F_DUPFD_CLOEXEC, 10 as c_int) };
         unsafe { close(raw_fd); }
         if shm_fd < 0 { return Err(os_error("fcntl shm")); }
@@ -303,6 +331,8 @@ impl StandbyPool {
     /// Runs off the critical path and creates zero COW pages in the daemon.
     pub fn prepare(&self) -> Result<Standby, String> {
         let mut sv = [-1; 2];
+        // SAFETY: sv holds two descriptors. On success this function owns both
+        // until it closes them or gives the parent end to Standby.
         if unsafe { socketpair(AF_UNIX, SOCK_STREAM, 0, sv.as_mut_ptr()) } != 0 {
             return Err(os_error("socketpair"));
         }
@@ -319,6 +349,9 @@ impl StandbyPool {
         let mut attr: *mut c_void = null_mut();
         let arg1 = b"__standby\0";
         let argv: [*mut c_char; 3] = [self.exe.as_ptr() as *mut c_char, arg1.as_ptr() as *mut c_char, null_mut()];
+        // SAFETY: the daemon does not mutate its environment during spawn. argv is
+        // null-terminated, its strings stay live and each initialized action or attribute
+        // object is destroyed once, after its last use.
         let envp = unsafe { *_NSGetEnviron() };
         let mut pid: c_int = 0;
         let rc = unsafe {
@@ -366,6 +399,7 @@ impl StandbyPool {
 
 impl Drop for StandbyPool {
     fn drop(&mut self) {
+        // SAFETY: these are the original mapping and descriptor. Child mappings are independent.
         unsafe {
             munmap(self.base, self.cap);
             close(self.shm_fd);
@@ -378,17 +412,19 @@ pub struct Standby {
     pid: c_int,
     sock: c_int,
 }
-unsafe impl Send for Standby {}
 
 impl Standby {
     /// Emit `p` straight into `pool`'s shared buffer and wake this standby process.
     /// Must only be called when no previous standby child is still reading `pool`.
     pub fn launch(
-        mut self, pool: &mut StandbyPool, p: &Program, io: Stdio, cwd_fd: RawFd,
+        mut self, pool: &mut StandbyPool, p: &Program, io: Stdio, cwd_fd: RawFd, process: &[u8],
     ) -> Result<(i32, std::time::Duration), String> {
         let t = std::time::Instant::now();
         let l = Layout::new(p, 0)?;
-        let len = l.got + PAGE;
+        // After the program, the other process finds where addresses stand that it must fill in.
+        let links = l.links();
+        let payload = l.total + links.len() * 4;
+        let len = payload + process.len();
         if len > pool.cap {
             return Err("program exceeds standby capacity".into());
         }
@@ -400,11 +436,13 @@ impl Standby {
         if dirty > 0 { buf[..dirty].fill(0); }
         pool.written = pool.written.max(len);
         l.emit(buf)?;
-        for (slot, address) in buf[l.got..l.got + GOT_SIZE].chunks_exact_mut(8).zip(imports) {
-            slot.copy_from_slice(&address.to_le_bytes());
+        for (slot, i) in buf[l.got..l.tables()].chunks_exact_mut(8).zip(&l.imports) {
+            slot.copy_from_slice(&imports[i.index()].to_le_bytes());
         }
+        for (to, at) in buf[l.total..].chunks_exact_mut(4).zip(&links) { to.copy_from_slice(&at.to_le_bytes()) }
+        buf[payload..].copy_from_slice(process);
         let link_time = t.elapsed();
-        let mut launch = LaunchMsg { start: l.start, got: l.got, lines: l.lines };
+        let mut launch = LaunchMsg { start: l.start, got: l.got, lines: l.lines, total: l.total, links: links.len(), process: process.len() };
         let c_len = (size_of::<CmsgHdr>() + 4 * 4) as u32;
         let mut ctrl = Control4 {
             hdr: CmsgHdr { len: c_len, level: SOL_SOCKET, kind: SCM_RIGHTS },
@@ -416,6 +454,8 @@ impl Standby {
             control: (&raw mut ctrl).cast(), controllen: c_len, flags: 0,
         };
         loop {
+            // SAFETY: the launch record and four borrowed descriptors live through
+            // sendmsg. The last write to the mapping precedes this handoff.
             let n = unsafe { sendmsg(self.sock, &msg, 0) };
             if n == size_of::<LaunchMsg>() as isize { break; }
             if n < 0 && Error::last_os_error().raw_os_error() == Some(EINTR) { continue; }
@@ -426,8 +466,33 @@ impl Standby {
         self.pid = 0;
         self.sock = -1;
         // Should somebody have stopped it while it waited, it goes on now.
+        // SAFETY: ownership was taken out of self above. Drop cannot close or reap twice.
         unsafe { close(sock); kill(pid, SIGCONT); }
         Ok((pid, link_time))
+    }
+}
+
+/// Only in the single-threaded child. Both pointer tables and the bytes they
+/// reference must remain live through libc exit. Never change the daemon's environment.
+unsafe fn install_process(data: &[u8]) {
+    if data.is_empty() { return }
+    let Some((bytes, end)) = data.split_last_chunk::<4>() else { unsafe { _exit(126) } };
+    let split = u32::from_le_bytes(*end) as usize;
+    if split < 2 || split > bytes.len() || bytes[split-1] != 0 || bytes[split-2] != 0 || bytes.last() != Some(&0) {
+        unsafe { _exit(126) }
+    }
+    let table = |mut b: &[u8]| {
+        let mut pointers = vec![];
+        while let Some(i) = b.iter().position(|&c| c == 0) {
+            pointers.push(b.as_ptr().cast_mut().cast::<c_char>());
+            b = &b[i+1..];
+        }
+        pointers.push(null_mut());
+        pointers.leak().as_mut_ptr()
+    };
+    unsafe {
+        *_NSGetArgv() = table(&bytes[..split-1]);
+        *_NSGetEnviron() = table(&bytes[split..]);
     }
 }
 
@@ -436,11 +501,16 @@ impl Standby {
 /// copies the image into private RX memory, drops all daemon fds/mappings,
 /// resets signals, and runs `start()` through libc `exit`.
 pub fn standby_main() -> ! {
+    // SAFETY: the paired launcher passes its private control socket and shared file
+    // as 3 and 4. Layout supplies page boundaries, aligned in-image links and a C ABI
+    // entry point. After the message the parent leaves the bytes alone until exit.
+    // Copy to a separate mapping before patching, protecting and executing it.
     unsafe {
         let src = mmap(null_mut(), STANDBY_CAP, PROT_READ, MAP_SHARED, 4, 0);
         close(4);
         if src as isize == -1 { _exit(126); }
-        let code = mmap(null_mut(), STANDBY_CAP, PROT_READ | PROT_WRITE, MAP_PRIVATE_ANON, -1, 0);
+        // The heap's state comes after the program, on pages that nothing was written to.
+        let code = mmap(null_mut(), STANDBY_CAP + HEAP_SIZE, PROT_READ | PROT_WRITE, MAP_PRIVATE_ANON, -1, 0);
         if code as isize == -1 { _exit(126); }
         // Pre-fault the first 512 KB off the hot path so copying code takes ~15 us.
         let mut off = 0usize;
@@ -464,12 +534,19 @@ pub fn standby_main() -> ! {
         }
         close(3);
         if (msg.controllen as usize) < size_of::<CmsgHdr>() + 16 { _exit(126); }
-        let total = launch.got + PAGE;
-        if total > STANDBY_CAP { _exit(126); }
+        let total = launch.total;
+        let payload = total + launch.links * 4;
+        if payload + launch.process > STANDBY_CAP { _exit(126); }
         std::ptr::copy_nonoverlapping(src as *const u8, code as *mut u8, total);
+        for i in 0..launch.links {
+            let at = *(src as *const u8).add(total).cast::<u32>().add(i);
+            *(code as *mut u8).add(at as usize).cast::<u64>() += code as u64;
+        }
+        let process = std::slice::from_raw_parts(src.byte_add(payload).cast::<u8>(), launch.process).to_vec();
+        install_process(&process);
         munmap(src, STANDBY_CAP);
         if mprotect(code, launch.got, PROT_READ | PROT_EXEC) != 0
-            || mprotect((code as *mut u8).add(launch.got).cast(), PAGE, PROT_READ) != 0
+            || mprotect((code as *mut u8).add(launch.got).cast(), total - launch.got, PROT_READ) != 0
         {
             _exit(126);
         }
@@ -494,6 +571,7 @@ const SIGCONT: c_int = 19;
 
 impl Drop for Standby {
     fn drop(&mut self) {
+        // SAFETY: only an unconsumed standby still owns the socket and unreaped child.
         if self.sock >= 0 { unsafe { close(self.sock); } }
         // It runs nothing yet. Asking it to end is not enough: it may have been stopped.
         if self.pid > 0 {
@@ -503,9 +581,9 @@ impl Drop for Standby {
     }
 }
 
-/// Close every descriptor above 2, asking the kernel which are open:
+/// Close every descriptor from `first` on, asking the kernel which are open:
 /// the highest possible number can be in the millions.
-unsafe fn close_from_3() {
+unsafe fn close_from(first: c_int) {
     const PROC_PIDLISTFDS: c_int = 1;
     let mut list = [[0i32; 2]; 512]; // struct proc_fdinfo: number, type
     let size = std::mem::size_of_val(&list) as c_int;
@@ -514,14 +592,14 @@ unsafe fn close_from_3() {
         loop {
             let got = proc_pidinfo(getpid(), PROC_PIDLISTFDS, 0, list.as_mut_ptr().cast(), size);
             if got <= 0 {
-                (3..getdtablesize().min(65536)).for_each(|fd| {
+                (first..getdtablesize().min(65536)).for_each(|fd| {
                     close(fd);
                 });
                 return;
             }
             let mut closed = 0;
             for [fd, _] in &list[..got as usize / 8] {
-                closed += (*fd > 2 && close(*fd) == 0) as i32;
+                closed += (*fd >= first && close(*fd) == 0) as i32;
             }
             if got < size || closed == 0 {
                 return;

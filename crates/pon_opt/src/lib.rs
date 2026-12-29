@@ -9,10 +9,11 @@
 //!   are Eq, Ne, Lt or Ge, or for F64 any of the six.
 //! - Loops are in one piece, and blocks that only lead to a panic come last.
 //! - Values are numbered in the order they appear.
-use pon_ir::{IrFn, SymId};
+use pon_ir::{IrFn, Platform, SymId};
 use pon_ssa::Func;
 
 mod build;
+mod bytes;
 mod carry;
 mod cfg;
 mod clean;
@@ -69,11 +70,15 @@ pub mod pass {
     pub const GROUP: u32 = 32768;
     /// Put results together where they go.
     pub const SETTLE: u32 = 65536;
-    pub const ALL: [(u32, &str); 17] = [
+    /// Copy short counted loops before folding their tests and loads.
+    pub const UNROLL: u32 = 131072;
+    /// Read and write the bytes of a number at once.
+    pub const BYTES: u32 = 262144;
+    pub const ALL: [(u32, &str); 19] = [
         (INLINE, "inline"), (ROTATE, "rotate"), (SIMPLIFY, "simplify"), (RANGES, "ranges"), (CLEAN, "clean"),
         (SELECT, "select"), (HOIST, "hoist"), (DIVISION, "division"), (STRENGTH, "strength"), (TAIL, "tail"),
         (PROMOTE, "promote"), (MEMORY, "memory"), (CARRY, "carry"), (PEEL, "peel"),
-        (THREAD, "thread"), (GROUP, "group"), (SETTLE, "settle"),
+        (THREAD, "thread"), (GROUP, "group"), (SETTLE, "settle"), (UNROLL, "unroll"), (BYTES, "bytes"),
     ];
 }
 
@@ -85,6 +90,14 @@ pub struct Options {
     pub passes: u32,
 }
 impl Default for Options { fn default() -> Self { Options { overflow_checks: true, passes: u32::MAX } } }
+
+fn hoist_budget(platform: Platform) -> ([u32; 2], [u32; 2]) {
+    match platform {
+        Platform::MacArm64 | Platform::LinuxArm64 => ([20, 20], [8, 8]),
+        Platform::MacX64 | Platform::LinuxX64 => ([10, 14], [4, 0]),
+        Platform::WinX64 => ([10, 14], [6, 8]),
+    }
+}
 
 pub struct Optimized {
     pub func: Func,
@@ -98,6 +111,34 @@ pub fn optimize<'a>(f: &'a IrFn, body: &dyn Fn(SymId) -> Option<&'a IrFn>, o: Op
     optimize_traced(f, body, o, &mut |_, _| {})
 }
 
+/// What all calls in a program say about a function. Only the inliner decides with it.
+#[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
+pub struct Use {
+    /// There is only one call of it.
+    pub once: bool,
+    /// How deep in loops it is called, counting those of the functions around it, up to `HOT`.
+    pub heat: u8,
+    /// It may be called again before it returns.
+    pub recursive: bool,
+}
+/// Calls so deep in loops are worth more code.
+pub const HOT: u8 = 2;
+
+/// The same with what is known about the program. The result must be redone when `uses` changes for
+/// `f`, or `once` for one of `consulted`. Without it, every function is taken for one that runs often
+/// and has more calls, and recursion is looked for.
+pub fn optimize_in_program<'a>(f: &'a IrFn, body: &dyn Fn(SymId) -> Option<&'a IrFn>, uses: &dyn Fn(SymId) -> Use, o: Options) -> Optimized {
+    run(f, body, Some(uses), o, Platform::MacArm64, &mut |_, _| {})
+}
+/// Like `optimize_in_program`, tuned for `platform`'s register file.
+pub fn optimize_in_program_for<'a>(
+    f: &'a IrFn, body: &dyn Fn(SymId) -> Option<&'a IrFn>, uses: &dyn Fn(SymId) -> Use, o: Options, platform: Platform,
+) -> Optimized {
+    run(f, body, Some(uses), o, platform, &mut |_, _| {})
+}
+/// Functions with more instructions are never inlined.
+pub const MAX_INLINED: usize = inline::MAX_INSTS;
+
 /// Rounds of `thread`. Tests of a number by halves go through 256 in 8.
 const MAX_THREAD: usize = 8;
 /// Functions with more nodes than this are only simplified and cleaned.
@@ -107,8 +148,14 @@ const LARGE: usize = 100_000;
 pub fn optimize_traced<'a>(
     f: &'a IrFn, body: &dyn Fn(SymId) -> Option<&'a IrFn>, o: Options, trace: &mut dyn FnMut(&'static str, &Func),
 ) -> Optimized {
+    run(f, body, None, o, Platform::MacArm64, trace)
+}
+
+fn run<'a>(
+    f: &'a IrFn, body: &dyn Fn(SymId) -> Option<&'a IrFn>, uses: Option<&dyn Fn(SymId) -> Use>, o: Options, platform: Platform, trace: &mut dyn FnMut(&'static str, &Func),
+) -> Optimized {
     let mut passes = o.passes;
-    let (mut func, consulted, lent) = build::build(f, body, o.overflow_checks, passes & pass::INLINE != 0, passes & pass::ROTATE != 0, passes & pass::TAIL != 0);
+    let (mut func, consulted, lent) = build::build(f, body, uses, o.overflow_checks, passes & pass::INLINE != 0, passes & pass::ROTATE != 0, passes & pass::TAIL != 0);
     trace("build", &func);
     if func.nodes.len() > LARGE { passes &= pass::SIMPLIFY | pass::RANGES | pass::CLEAN }
     let on = |p: u32| passes & p != 0;
@@ -131,12 +178,32 @@ pub fn optimize_traced<'a>(
             trace("thread", &func);
             simplify(&mut func, &mut ranges, trace);
         }
+        if round == 0 && on(pass::UNROLL) && !o.overflow_checks && on(pass::SIMPLIFY) && on(pass::CLEAN) {
+            let mut left = peel::UNROLL_BUDGET;
+            for _ in 0..peel::UNROLL_ROUNDS {
+                if !peel::unroll(&mut func, &mut left) { break }
+                trace("unroll", &func);
+                simplify(&mut func, &mut ranges, trace);
+                if on(pass::PROMOTE) && promote::promote(&mut func) {
+                    trace("promote", &func);
+                    simplify(&mut func, &mut ranges, trace);
+                }
+            }
+        }
+        if round == 0 && on(pass::BYTES) && !o.overflow_checks && bytes::bytes(&mut func) {
+            trace("bytes", &func);
+            simplify(&mut func, &mut ranges, trace);
+        }
         if round == 0 && on(pass::CARRY) && on(pass::PROMOTE) && carry::carry(&mut func, &lent, &ranges) { trace("carry", &func) }
     }
     if on(pass::SELECT) && select::select(&mut func, &lent, &ranges) { trace("select", &func) }
+    // Reuse the graph for final block ordering until a pass changes edges.
+    let mut layout = None;
     let mut again = vec![];
-    if on(pass::HOIST) && hoist::hoist(&mut func, &lent, &ranges, &mut again) { trace("hoist", &func) }
+    let (hoist_room, hoist_calls) = hoist_budget(platform);
+    if on(pass::HOIST) && hoist::hoist(&mut func, &lent, &ranges, &mut again, &mut layout, hoist_room, hoist_calls) { trace("hoist", &func) }
     if on(pass::PEEL) && on(pass::SIMPLIFY) && on(pass::CLEAN) && on(pass::MEMORY) && peel::peel(&mut func, &again) {
+        layout = None;
         trace("peel", &func);
         simplify(&mut func, &mut ranges, trace);
         // Addresses found in the first turn are now the same all through the loop.
@@ -145,12 +212,12 @@ pub fn optimize_traced<'a>(
             if promote::promote(&mut func) { trace("promote", &func) }
             simplify(&mut func, &mut ranges, trace);
         }
-        if hoist::hoist(&mut func, &lent, &ranges, &mut again) { trace("hoist", &func) }
+        if hoist::hoist(&mut func, &lent, &ranges, &mut again, &mut layout, hoist_room, hoist_calls) { trace("hoist", &func) }
     }
     if (on(pass::DIVISION) || on(pass::STRENGTH)) && lower::lower(&mut func, &ranges, on(pass::DIVISION), on(pass::STRENGTH)) { trace("lower", &func) }
-    if on(pass::THREAD) && thread::tails(&mut func) { trace("tails", &func) }
-    if on(pass::GROUP) && !o.overflow_checks && group::group(&mut func) { trace("group", &func) }
-    cfg::finish(&mut func);
+    if on(pass::THREAD) && thread::tails(&mut func) { layout = None; trace("tails", &func) }
+    if on(pass::GROUP) && !o.overflow_checks && group::group(&mut func) { layout = None; trace("group", &func) }
+    cfg::finish(&mut func, layout);
     trace("finish", &func);
     Optimized { func, consulted }
 }

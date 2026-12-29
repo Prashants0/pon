@@ -1,0 +1,101 @@
+// `impl Trait` as a result.
+ok | fn a(v: &Vec<i32>) -> impl Fn(usize) -> i32 { |i| v[i] } fn main() { let v = vec![1, 2]; let f = a(&v); println!("{}", f(1)); }
+borrow-conflict | fn a(v: &Vec<i32>) -> impl Fn(usize) -> i32 + '_ { move |i| v[i] } fn main() { let mut v = vec![1, 2]; let f = a(&v); println!("{}", f(1)); v.push(1); }
+borrow-conflict | fn a(v: &Vec<i32>) -> impl Fn(usize) -> i32 + '_ { move |i| v[i] } fn main() { let mut v = vec![1, 2]; let f = a(&v); v.push(1); println!("{}", f(1)); }
+borrow-conflict | fn a(v: &Vec<i32>) -> impl Fn(usize) -> i32 { let n = v.len(); move |i| (i + n) as i32 } fn main() { let mut v = vec![1, 2]; let f = a(&v); v.push(1); println!("{}", f(1)); }
+ok | fn a(v: &Vec<i32>) -> impl Fn(usize) -> i32 + 'static { let n = v.len(); move |i| (i + n) as i32 } fn main() { let mut v = vec![1, 2]; let f = a(&v); v.push(1); println!("{}", f(1)); }
+borrowed-too-short | fn a(v: &Vec<i32>) -> impl Fn(usize) -> i32 + 'static { move |i| v[i] } fn main() { let v = vec![1, 2]; let f = a(&v); println!("{}", f(1)); }
+ok | fn a<'a>(v: &'a [i32], w: &[i32]) -> impl Fn(usize) -> i32 + 'a { let n = w[0]; move |i| v[i] + n } fn main() { let v = [1, 2]; let mut w = [3, 4]; let f = a(&v, &w); w[0] = 9; println!("{} {}", f(1), w[0]); }
+assign-while-borrowed | fn a<'a>(v: &'a [i32], w: &[i32]) -> impl Fn(usize) -> i32 { let n = w[0]; move |i| v[i] + n } fn main() { let v = [1, 2]; let mut w = [3, 4]; let f = a(&v, &w); w[0] = 9; println!("{} {}", f(1), w[0]); }
+wrong-lifetime | fn a<'a>(v: &'a [i32], w: &[i32]) -> impl Fn(usize) -> i32 + 'a { move |i| v[i] + w[i] } fn main() { let v = [1, 2]; let w = [3, 4]; let f = a(&v, &w); println!("{}", f(1)); }
+ok | fn a(v: &[i32], w: &[i32]) -> impl Fn(usize) -> i32 { move |i| v[i] + w[i] } fn main() { let v = [1, 2]; let w = [3, 4]; let f = a(&v, &w); println!("{}", f(1)); }
+returns-local-reference | fn a() -> impl Fn() -> usize { let s = String::from("abc"); || s.len() } fn main() { println!("{}", a()()); }
+ok | fn a() -> impl Fn() -> usize { let s = String::from("abc"); move || s.len() } fn main() { println!("{}", a()()); }
+ok | fn a() -> impl FnOnce() -> String { let s = String::from("abc"); move || s } fn main() { let f = a(); println!("{}", f()); }
+use-after-move | fn a() -> impl FnOnce() -> String { let s = String::from("abc"); move || s } fn main() { let f = a(); println!("{}", f()); f(); }
+wrong-closure | fn a() -> impl Fn() -> String { let s = String::from("abc"); move || s } fn main() { let f = a(); println!("{}", f()); }
+ok | fn a() -> impl FnMut() -> i32 { let mut n = 0; move || { n += 1; n } } fn main() { let mut f = a(); f(); println!("{}", f()); }
+missing-mut | fn a() -> impl FnMut() -> i32 { let mut n = 0; move || { n += 1; n } } fn main() { let f = a(); f(); println!("{}", f()); }
+wrong-closure | fn a() -> impl Fn() -> i32 { let mut n = 0; move || { n += 1; n } } fn main() { let f = a(); println!("{}", f()); }
+ok | fn a(k: i32) -> impl Fn(i32) -> i32 { move |x| x * k } fn main() { let f = a(2); let g = a(3); println!("{}", f(g(1))); }
+ok | fn a(k: i32) -> impl Fn(i32) -> i32 { move |x| x * k } fn b(k: i32) -> impl Fn(i32) -> i32 { let f = a(k); move |x| f(x) + 1 } fn main() { println!("{}", b(5)(6)); }
+ok | fn a(k: i32) -> impl Fn(i32) -> i32 { move |x| x * k } fn b(k: i32) -> impl Fn(i32) -> i32 { a(k + 1) } fn main() { println!("{}", b(5)(6)); }
+type-mismatch | fn a(k: i32) -> impl Fn(i32) -> i32 { if k > 0 { return move |x| x * k; } move |x| x + k } fn main() { println!("{}", a(5)(6)); }
+rust type-mismatch | fn a(k: bool) -> impl Fn(i32) -> i32 { if k { |x| x * 2 } else { |x| x + 1 } } fn main() { println!("{}", a(true)(6)); }
+ok | fn a(k: i32) -> impl Fn(i32) -> i32 { move |x| x * k } fn main() { let mut f = a(1); f = a(2); println!("{}", f(6)); }
+type-mismatch | fn a(k: i32) -> impl Fn(i32) -> i32 { move |x| x * k } fn b(k: i32) -> impl Fn(i32) -> i32 { move |x| x * k } fn main() { let mut f = a(1); f = b(2); println!("{}", f(6)); }
+ok | fn a(k: i32) -> impl Fn(i32) -> i32 { move |x| x * k } fn main() { let v = vec![a(1), a(2), a(3)]; for f in &v { println!("{}", f(6)); } }
+ok | fn a(k: i32) -> Option<impl Fn(i32) -> i32> { if k > 0 { Some(move |x| x * k) } else { None } } fn main() { if let Some(f) = a(3) { println!("{}", f(6)); } println!("{}", a(0).is_none()); }
+ok | fn a(k: i32) -> (impl Fn(i32) -> i32, i32) { (move |x| x * k, 7) } fn main() { let (f, n) = a(2); println!("{}", f(n)); }
+ok | fn a(k: i32) -> (impl Fn(i32) -> i32, impl Fn(i32) -> i32) { (move |x| x * k, move |x| x + k) } fn main() { let (f, g) = a(2); println!("{} {}", f(5), g(5)); }
+ok | fn a<T: Clone>(t: T) -> impl Fn() -> T { move || t.clone() } fn main() { let f = a(String::from("x")); let g = a(5); println!("{} {} {}", f(), f(), g() + 1); }
+borrow-conflict | fn a<T: Clone>(t: &T) -> impl Fn() -> T { move || t.clone() } fn main() { let s = String::from("x"); let f = a(&s); drop(s); println!("{}", f()); }
+borrow-conflict | fn a<T: Clone>(t: &T) -> impl Fn() -> T { move || t.clone() } fn main() { let s = String::from("x"); let f = a(&s); println!("{}", f()); drop(s); }
+ok | fn a<A, B, C>(f: impl Fn(A) -> B, g: impl Fn(B) -> C) -> impl Fn(A) -> C { move |x| g(f(x)) } fn main() { let h = a(|x: i32| x + 1, |y: i32| format!("<{y}>")); println!("{}", h(4)); }
+returns-local-reference | fn a<A, B, C>(f: impl Fn(A) -> B, g: impl Fn(B) -> C) -> impl Fn(A) -> C { |x| g(f(x)) } fn main() { let h = a(|x: i32| x + 1, |y: i32| format!("<{y}>")); println!("{}", h(4)); }
+ok | fn a() -> impl Clone { 5 } fn main() { let x = a(); let y = x.clone(); }
+bad-operator | fn a() -> impl Clone { 5 } fn main() { let x = a(); let y = x + 1; }
+type-mismatch | fn a() -> impl Clone { 5 } fn main() { let x: i32 = a(); }
+ok | fn a() -> impl Copy + PartialEq + std::fmt::Debug { 5 } fn main() { let x = a(); let y = x; println!("{:?} {}", x, x == y); }
+ok | fn a() -> impl PartialOrd { 5 } fn main() { println!("{}", a() < a()); }
+ok | fn a() -> impl std::fmt::Display { "text" } fn main() { println!("{} {:>6}", a(), a()); }
+missing-trait | fn a() -> impl Copy { String::new() } fn main() { a(); }
+missing-trait | struct P; fn a() -> impl Clone { P } fn main() { a(); }
+rust unknown-type | fn a() -> impl Clone { panic!() } fn main() { a(); }
+ok | fn a() -> impl Clone { let x = 1; } fn main() { a(); }
+ok | fn a() -> impl Copy {} fn main() { let x = a(); let y = x; }
+ok | fn a(n: u32) -> impl Copy { if n == 0 { return 5u8; } a(n - 1); 6 } fn main() { a(3); }
+rust unknown-type | fn a(n: u32) -> impl Copy { a(n - 1) } fn main() { a(3); }
+ok | fn a(n: u32) -> impl Copy { if n == 0 { 1 } else { a(n - 1) } } fn main() { a(3); }
+ok | trait T { fn n(&self) -> i32; } struct S(i32); impl T for S { fn n(&self) -> i32 { self.0 } } fn a() -> impl T { S(4) } fn main() { println!("{}", a().n()); }
+unknown-method | trait T { fn n(&self) -> i32; } struct S(i32); impl S { fn k(&self) -> i32 { 1 } } impl T for S { fn n(&self) -> i32 { self.0 } } fn a() -> impl T { S(4) } fn main() { println!("{}", a().k()); }
+unknown-field | trait T { fn n(&self) -> i32; } struct S(i32); impl T for S { fn n(&self) -> i32 { self.0 } } fn a() -> impl T { S(4) } fn main() { println!("{}", a().0); }
+assign-while-borrowed | trait T { fn n(&self) -> i32; } struct S<'a>(&'a i32); impl<'a> T for S<'a> { fn n(&self) -> i32 { *self.0 } } fn a(x: &i32) -> impl T { S(x) } fn main() { let mut k = 4; let s = a(&k); println!("{}", s.n()); k = 5; }
+ok | trait T { fn n(&self) -> i32; } struct S<'a>(&'a i32); impl<'a> T for S<'a> { fn n(&self) -> i32 { *self.0 } } fn a(x: &i32) -> impl T { S(x) } fn main() { let mut k = 4; { let s = a(&k); println!("{}", s.n()); } k = 5; println!("{k}"); }
+unsupported | trait T { fn n(&self) -> i32; } struct S<'a>(&'a i32); impl<'a> T for S<'a> { fn n(&self) -> i32 { *self.0 } } fn a(x: &i32) -> impl T + Copy + use<'_> { S(x) } fn main() {}
+ok | trait T { fn n(&self) -> i32; } struct S<'a>(&'a i32); impl<'a> T for S<'a> { fn n(&self) -> i32 { *self.0 } } fn a(x: &i32) -> impl T { S(x) } fn main() { let mut k = 4; let n = a(&k).n(); k = 5; println!("{k} {n}"); }
+assign-while-borrowed | trait T { fn n(&self) -> i32; } struct S<'a>(&'a i32); impl<'a> T for S<'a> { fn n(&self) -> i32 { *self.0 } } fn a(x: &i32) -> impl T { S(x) } fn main() { let mut k = 4; k = a(&k).n(); println!("{k}"); }
+ok | trait T { fn n(self) -> i32; } struct S<'a>(&'a i32); impl<'a> T for S<'a> { fn n(self) -> i32 { *self.0 } } fn a(x: &i32) -> impl T { S(x) } fn main() { let mut k = 4; let s = a(&k); let n = s.n(); k = 5; println!("{k} {n}"); }
+assign-while-borrowed | trait T { fn n(self) -> i32; } struct S<'a>(&'a i32); impl<'a> T for S<'a> { fn n(self) -> i32 { *self.0 } } fn a(x: &i32) -> impl T { S(x) } fn main() { let mut k = 4; let s = a(&k); if k > 3 { s.n(); } k = 5; println!("{k}"); }
+ok | trait T { type O; fn n(&self) -> Self::O; } struct S(String); impl T for S { type O = String; fn n(&self) -> String { self.0.clone() } } fn a() -> impl T<O = String> { S(String::from("q")) } fn main() { let s: String = a().n(); println!("{s}"); }
+missing-trait | trait T { type O; fn n(&self) -> Self::O; } struct S(String); impl T for S { type O = String; fn n(&self) -> String { self.0.clone() } } fn a() -> impl T<O = i32> { S(String::from("q")) } fn main() { a(); }
+type-mismatch | trait T { type O; fn n(&self) -> Self::O; } struct S(String); impl T for S { type O = String; fn n(&self) -> String { self.0.clone() } } fn a() -> impl T { S(String::from("q")) } fn main() { let s: String = a().n(); println!("{s}"); }
+ok | trait T { type O; fn n(&self) -> Self::O; } struct S<'a>(&'a str); impl<'a> T for S<'a> { type O = &'a str; fn n(&self) -> &'a str { self.0 } } fn a(s: &str) -> impl T<O = &str> { S(s) } fn main() { let t = String::from("abc"); let r = { let k = a(&t); k.n() }; println!("{r}"); }
+borrowed-too-short | trait T { type O; fn n(&self) -> Self::O; } struct S<'a>(&'a str); impl<'a> T for S<'a> { type O = &'a str; fn n(&self) -> &'a str { self.0 } } fn a(s: &str) -> impl T<O = &'static str> { S(s) } fn main() {}
+borrowed-too-short | trait T { type O; fn n(&self) -> Self::O; } struct S<'a>(&'a str); impl<'a> T for S<'a> { type O = &'a str; fn n(&self) -> &'a str { self.0 } } fn a(s: &str) -> impl T<O = &str> { S(s) } fn main() { let r = { let t = String::from("abc"); let k = a(&t); k.n() }; println!("{r}"); }
+ok | struct C { n: i32 } impl C { fn add(&self) -> impl Fn(i32) -> i32 { move |x| x + self.n } } fn main() { let c = C { n: 3 }; let f = c.add(); println!("{}", f(4)); }
+assign-while-borrowed | struct C { n: i32 } impl C { fn add(&self) -> impl Fn(i32) -> i32 { move |x| x + self.n } } fn main() { let mut c = C { n: 3 }; let f = c.add(); c.n = 4; println!("{}", f(4)); }
+rust unsupported | struct C { n: i32 } impl C { fn add(&self) -> impl Fn(i32) -> i32 + use<> { let n = self.n; move |x| x + n } } fn main() { let mut c = C { n: 3 }; let f = c.add(); c.n = 4; println!("{}", f(4)); }
+ok | struct C { n: Vec<i32> } impl C { fn inc(&mut self) -> impl FnMut(i32) + '_ { move |x| self.n.push(x) } } fn main() { let mut c = C { n: vec![] }; { let mut f = c.inc(); f(4); f(5); } println!("{:?}", c.n); }
+borrow-conflict | struct C { n: Vec<i32> } impl C { fn inc(&mut self) -> impl FnMut(i32) + '_ { move |x| self.n.push(x) } } fn main() { let mut c = C { n: vec![] }; let mut f = c.inc(); f(4); f(5); println!("{:?}", c.n); }
+ok | fn a(f: impl Fn(&str) -> bool) -> impl Fn(&str) -> bool { move |s| !f(s) } fn main() { let g = a(|s| s.len() > 2); println!("{} {}", g("a"), g("abc")); }
+ok | fn a(p: &str) -> impl Fn(&str) -> bool { move |s| s.starts_with(p) } fn main() { let k = String::from("ab"); let g = a(&k); println!("{} {}", g("a"), g(&String::from("abc"))); }
+ok | fn a() -> impl Fn(&str) -> &str { |s| &s[1..] } fn main() { println!("{}", a()("abc")); }
+borrowed-too-short | fn a() -> impl Fn(&str) -> &str { |s| s.trim() } fn main() { let f = a(); let r; { let t = String::from(" x "); r = f(&t); } println!("{r}"); }
+ok | fn a() -> impl for<'a> Fn(&'a str) -> &'a str { |s| s.trim() } fn main() { println!("{}", a()(" abc")); }
+ok | fn a(x: impl Copy) -> impl Copy { x } fn main() { let k = a(1); let j = k; let m = k; }
+type-mismatch | fn a(x: impl Copy) -> impl Copy { x } fn main() { let k: i32 = a(1); }
+ok | fn f() -> impl Fn() { || println!("hi") } fn main() { f()(); let g = f(); g(); g(); }
+unsupported | const F: i32 = 1; type R = impl Copy; fn main() {}
+unsupported | fn f(x: impl Fn() -> impl Copy) {} fn main() {}
+unsupported | fn main() { let x: impl Copy = 1; }
+unsupported | struct S { a: impl Copy } fn main() {}
+ok | fn a(v: Vec<i32>) -> impl FnOnce() -> Vec<i32> { move || v } fn b(v: Vec<i32>) -> Result<impl FnOnce() -> Vec<i32>, String> { if v.is_empty() { return Err("e".to_string()); } Ok(a(v)) } fn main() { match b(vec![1]) { Ok(f) => println!("{:?}", f()), Err(e) => println!("{e}") } println!("{}", b(vec![]).is_err()); }
+ok | fn a<'a>(x: &'a mut i32) -> impl FnMut() + 'a { move || *x += 1 } fn main() { let mut n = 0; let mut f = a(&mut n); f(); f(); drop(f); println!("{n}"); }
+borrow-conflict | fn a<'a>(x: &'a mut i32) -> impl FnMut() + 'a { move || *x += 1 } fn main() { let mut n = 0; let mut f = a(&mut n); f(); f(); println!("{n}"); }
+ok | fn a<'a>(x: &'a mut i32) -> impl FnMut() + 'a { move || *x += 1 } fn main() { let mut n = 0; { let mut v = vec![a(&mut n)]; for f in v.iter_mut() { f(); } } println!("{n}"); }
+ok | fn a<'a>(x: &'a mut i32) -> impl FnMut() + 'a { move || *x += 1 } fn main() { let mut n = 0; let v = vec![a(&mut n)]; for mut f in v { f(); } println!("{n}"); }
+borrow-conflict | fn a<'a>(x: &'a mut i32) -> impl FnMut() + 'a { move || *x += 1 } fn main() { let mut n = 0; let v = vec![a(&mut n)]; println!("{n}"); }
+borrow-conflict | fn a<'a>(x: &'a mut i32) -> impl FnMut() + 'a { move || *x += 1 } fn main() { let mut n = 0; let v = Some(a(&mut n)); println!("{n}"); }
+ok | fn a<'a>(x: &'a mut i32) -> impl FnMut() + 'a { move || *x += 1 } fn main() { let mut n = 0; { let mut f = a(&mut n); let mut g = || f(); g(); } println!("{n}"); }
+borrow-conflict | fn a<'a>(x: &'a mut i32) -> impl FnMut() + 'a { move || *x += 1 } fn main() { let mut n = 0; let mut f = a(&mut n); let mut g = move || f(); g(); println!("{n}"); }
+unknown-type | fn a() -> impl Fn() { b() } fn b() -> impl Fn() { a() } fn main() { a(); }
+unknown-type | fn a() -> impl Fn() { b() } fn b() -> impl Fn() { a() } fn main() { }
+rust unknown-type | fn a(n: i32) -> impl Fn() { let g = move || { if n > 0 { a(n - 1)(); } println!("{n}"); }; g } fn main() { a(2)(); }
+ok | fn a<T: Copy>(t: T, n: i32) -> impl Copy { if n > 0 { a(t, n - 1); a(1u8, 0); } t } fn main() { a("x", 2); }
+ok | fn a<T: Copy>(t: T, n: i32) -> impl Copy { if n > 0 { a(t, n - 1); } t } fn main() { a("x", 2); a(4, 1); }
+ok | fn a<'a>(x: &'a mut i32) -> impl FnMut() + 'a { move || *x += 1 } fn main() { let mut n = 0; for i in 0..3 { let mut f = a(&mut n); f(); if i == 1 { continue; } f(); drop(f); n += 10; } println!("{n}"); }
+borrow-conflict | fn a<'a>(x: &'a mut i32) -> impl FnMut() + 'a { move || *x += 1 } fn main() { let mut n = 0; let mut f; loop { f = a(&mut n); f(); break; } println!("{n}"); }
+ok | fn a<'a>(x: &'a mut i32) -> impl FnMut() + 'a { move || *x += 1 } fn main() { let mut n = 0; let mut f; loop { f = a(&mut n); f(); break; } drop(f); println!("{n}"); }
+ok | fn a<'a>(x: &'a mut i32) -> impl FnMut() + 'a { move || *x += 1 } fn main() { let mut n = 0; let f; if n > 0 { f = a(&mut n); drop(f); } println!("{n}"); }
+borrow-conflict | fn a<'a>(x: &'a mut i32) -> impl FnMut() + 'a { move || *x += 1 } fn main() { let mut n = 0; let mut f; if n > 0 { f = a(&mut n); f(); } println!("{n}"); }

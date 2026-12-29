@@ -167,9 +167,15 @@ fn folded_operations() {
 }
 
 #[test]
-fn every_comparison() {
-    for ty in TYPES {
-        for op in CMPS {
+fn every_comparison() { check_every_comparison(&TYPES, &CMPS) }
+
+#[test]
+#[ignore = "subset for quick.sh"]
+fn quick_every_comparison() { check_every_comparison(&[Ty::U32, Ty::F64], &[CmpOp::Ne, CmpOp::Ge]) }
+
+fn check_every_comparison(types: &[Ty], ops: &[CmpOp]) {
+    for &ty in types {
+        for &op in ops {
             all_pairs([ty, ty], Ty::Bool, |b, x, y| b.cmp(op, ty, x, y));
             // The negation, through a branch.
             all_pairs([ty, ty], Ty::I32, |b, x, y| {
@@ -226,7 +232,7 @@ fn every_unary_operation() {
         check(&funcs, &calls);
     };
     for op in [FloatOp::Sqrt, FloatOp::Abs, FloatOp::Floor, FloatOp::Ceil, FloatOp::Trunc, FloatOp::Round] {
-        one(Ty::F64, Ty::F64, &|b, a| b.push(Inst::Float { op, a }));
+        one(Ty::F64, Ty::F64, &|b, a| b.push(Inst::Float { op, ty: Ty::F64, a }));
     }
     for ty in TYPES {
         if ty != Ty::F64 {
@@ -922,7 +928,7 @@ fn huge_function() {
     let v = b.get(Local(0));
     b.ret(v);
     let f = b.finish();
-    assert!(pon_codegen::compile_fn(&f).code.len() * 4 > 1 << 20);
+    assert!(pon_codegen::compile_fn(&f).code.byte_len() > 1 << 20);
     check(&[f], &[(0, vec![1 << 40, 3]), (0, vec![!0 - 1, 3]), (0, vec![7, 0])]);
 }
 
@@ -1327,4 +1333,142 @@ fn real_overflow() {
         String::from_utf8(out.stderr).unwrap(),
         "panicked at dir/test file.pon:3017:1:\nattempt to multiply with overflow\n"
     );
+}
+
+#[test]
+fn bit_operations() {
+    let ops = [BitOp::LeadingZeros, BitOp::TrailingZeros, BitOp::CountOnes, BitOp::SwapBytes, BitOp::ReverseBits];
+    for ty in INTS {
+        if ty.is_signed() && ty.bits() < 32 { continue }
+        for op in ops {
+            let ret = match op {
+                BitOp::LeadingZeros | BitOp::TrailingZeros | BitOp::CountOnes => Ty::U32,
+                BitOp::SwapBytes | BitOp::ReverseBits => ty,
+            };
+            all_pairs([ty, Ty::U32], ret, |b, x, _| b.push(Inst::Bit { op, ty, a: x }));
+        }
+        for left in [false, true] {
+            all_pairs([ty, Ty::U32], ty, |b, x, y| b.push(Inst::Rotate { left, ty, a: x, b: y }));
+        }
+        if ty.bits() >= 32 {
+            all_pairs([ty, ty], ty, |b, x, y| b.push(Inst::MulHi { ty, a: x, b: y }));
+        }
+    }
+}
+
+#[test]
+fn reused_emitter() {
+    let t = Ty::U64;
+    let mut a = Builder::new(0, &[t], t);
+    let slot = a.slot(8, 8);
+    let addr = a.push(Inst::SlotAddr(slot));
+    let x = a.get(Local(0));
+    a.store(t, addr, 0, x);
+    let live: Vec<_> = (0..40).map(|_| a.load(t, addr, 0)).collect();
+    let mut sum = a.call(CLOBBER1, vec![x], t);
+    for v in live { sum = a.bin(BinOp::Add, t, sum, v, true); }
+    a.ret(sum);
+    a.f.tables.push(Table { bytes: vec![1; 8], ..Table::default() }.into());
+    let mut b = Builder::new(1, &[t], t);
+    let x = b.get(Local(0));
+    b.ret(x);
+    let mut c = Builder::new(2, &[], Ty::Unit);
+    let msg = c.str("panic after spills");
+    c.end(Term::Panic { msg, pos: Pos::default() });
+    let (a, b, c) = (a.finish(), b.finish(), c.finish());
+    for f in [&a, &b, &a, &c, &b, &c, &a] {
+        // The generator cache is thread-local. A new thread always starts empty.
+        let fresh = std::thread::scope(|s| s.spawn(|| pon_codegen::compile_fn(f)).join().unwrap());
+        assert_eq!(pon_codegen::compile_fn(f), fresh);
+    }
+}
+
+#[test]
+fn f32_operations() {
+    let f32_edges: Vec<u64> = [
+        0.0f32, -0.0, 1.0, -1.0, 0.5, -0.5, 1.5, -1.5, 2.5, -2.5, 0.1, 0.3,
+        127.0, 128.0, -128.0, -129.0, 255.0, 256.0, 32767.0, -32768.0, 65535.0,
+        16777215.0, 16777216.0, 16777218.0, 2147483648.0, -2147483648.0,
+        f32::MIN_POSITIVE, f32::from_bits(1), f32::MAX, -f32::MAX,
+        f32::INFINITY, f32::NEG_INFINITY, f32::NAN,
+    ].into_iter().map(|x| x.to_bits() as u64).collect();
+    // Binary ops + Rem + Cmp
+    let mut funcs = vec![];
+    let mut calls = vec![];
+    for op in [BinOp::Add, BinOp::Sub, BinOp::Mul, BinOp::Div, BinOp::Rem] {
+        let sym = funcs.len() as u32;
+        let mut b = Builder::new(sym, &[Ty::F32, Ty::F32], Ty::F32);
+        let (x, y) = (b.get(Local(0)), b.get(Local(1)));
+        let r = b.bin(op, Ty::F32, x, y, false);
+        b.ret(r);
+        funcs.push(b.finish());
+        for &a in &f32_edges {
+            for &c in &f32_edges[..12] { calls.push((sym, vec![a, c])); }
+        }
+    }
+    for op in [CmpOp::Eq, CmpOp::Ne, CmpOp::Lt, CmpOp::Le, CmpOp::Gt, CmpOp::Ge] {
+        let sym = funcs.len() as u32;
+        let mut b = Builder::new(sym, &[Ty::F32, Ty::F32], Ty::Bool);
+        let (x, y) = (b.get(Local(0)), b.get(Local(1)));
+        let r = b.push(Inst::Cmp { op, ty: Ty::F32, a: x, b: y });
+        b.ret(r);
+        funcs.push(b.finish());
+        for &a in &f32_edges[..16] {
+            for &c in &f32_edges[..16] { calls.push((sym, vec![a, c])); }
+        }
+    }
+    // Unary FloatOp + Neg
+    for op in [FloatOp::Sqrt, FloatOp::Abs, FloatOp::Floor, FloatOp::Ceil, FloatOp::Trunc, FloatOp::Round] {
+        let sym = funcs.len() as u32;
+        let mut b = Builder::new(sym, &[Ty::F32], Ty::F32);
+        let x = b.get(Local(0));
+        let r = b.push(Inst::Float { op, ty: Ty::F32, a: x });
+        b.ret(r);
+        funcs.push(b.finish());
+        for &a in &f32_edges { calls.push((sym, vec![a])); }
+    }
+    let sym = funcs.len() as u32;
+    let mut b = Builder::new(sym, &[Ty::F32], Ty::F32);
+    let (x, pos) = (b.get(Local(0)), b.pos());
+    let r = b.push(Inst::Neg { ty: Ty::F32, a: x, trap: false, pos });
+    b.ret(r);
+    funcs.push(b.finish());
+    for &a in &f32_edges { calls.push((sym, vec![a])); }
+    // Casts f32 <-> f64 and f32 <-> all ints
+    for to in INTS.into_iter().chain([Ty::F64, Ty::F32]) {
+        let sym = funcs.len() as u32;
+        let mut b = Builder::new(sym, &[Ty::F32], to);
+        let x = b.get(Local(0));
+        let r = b.push(Inst::Cast { from: Ty::F32, to, a: x });
+        b.ret(r);
+        funcs.push(b.finish());
+        for &a in &f32_edges { calls.push((sym, vec![a])); }
+    }
+    for from in INTS.into_iter().chain([Ty::F64]) {
+        let sym = funcs.len() as u32;
+        let mut b = Builder::new(sym, &[from], Ty::F32);
+        let x = b.get(Local(0));
+        let r = b.push(Inst::Cast { from, to: Ty::F32, a: x });
+        b.ret(r);
+        funcs.push(b.finish());
+        for v in edges(from) { calls.push((sym, vec![v])); }
+    }
+    // 8 f32 parameters in s0..s7 + memory load/store (4 bytes)
+    let sym = funcs.len() as u32;
+    let mut b = Builder::new(sym, &[Ty::F32; 8], Ty::F32);
+    let slot = b.slot(32, 4);
+    let addr = b.push(Inst::SlotAddr(slot));
+    for k in 0..8u32 {
+        let v = b.get(Local(k));
+        b.store(Ty::F32, addr, (k * 4) as i32, v);
+    }
+    let mut acc = b.load(Ty::F32, addr, 0);
+    for k in 1..8u32 {
+        let v = b.load(Ty::F32, addr, (k * 4) as i32);
+        acc = b.bin(BinOp::Add, Ty::F32, acc, v, false);
+    }
+    b.ret(acc);
+    funcs.push(b.finish());
+    calls.push((sym, [1.5f32, -2.25, 3.125, 0.5, 10.0, -4.0, 0.125, 100.0].map(|x| x.to_bits() as u64).to_vec()));
+    check(&funcs, &calls);
 }

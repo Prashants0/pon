@@ -19,6 +19,8 @@ impl Memory {
     /// A new object with undefined contents, or None beyond the limit.
     pub fn alloc(&mut self, size: usize) -> Option<u64> { self.object(size, false, false) }
 
+    /// Fill in what is known only now of a constant.
+    pub fn fill_constant(&mut self, at: u64, bytes: &[u8]) { self.bytes[(at - BASE) as usize..][..bytes.len()].copy_from_slice(bytes) }
     pub fn constant(&mut self, text: &[u8]) -> Option<u64> {
         let at = self.object(text.len(), true, false)?;
         let i = (at - BASE) as usize;
@@ -151,7 +153,13 @@ impl Memory {
 }
 
 /// The text of `{:?}`.
-pub fn debug_text(ty: Ty, bits: u64) -> String { if ty == Ty::F64 { format!("{:?}", f64::from_bits(bits)) } else { text(ty, bits) } }
+pub fn debug_text(ty: Ty, bits: u64) -> String {
+    match ty {
+        Ty::F64 => format!("{:?}", f64::from_bits(bits)),
+        Ty::F32 => format!("{:?}", f32::from_bits(bits as u32)),
+        _ => text(ty, bits),
+    }
+}
 
 /// The text `PrintVal` prints.
 pub fn text(ty: Ty, bits: u64) -> String {
@@ -159,6 +167,7 @@ pub fn text(ty: Ty, bits: u64) -> String {
         Ty::Unit => "()".into(),
         Ty::Bool => (bits != 0).to_string(),
         Ty::F64 => f64::from_bits(bits).to_string(),
+        Ty::F32 => f32::from_bits(bits as u32).to_string(),
         _ => crate::interp::wide(ty, bits).to_string(),
     }
 }

@@ -1,0 +1,46 @@
+// What a trait asks for: other traits, their associated types, and with which lifetimes.
+ok | trait G<X>{fn get(&self)->X;} trait S<X> where Self:G<X>{} struct H<'a>(&'a str); impl<'a> G<&'a str> for H<'a>{fn get(&self)->&'a str{self.0}} impl<'a> S<&'a str> for H<'a>{} fn r<X,T:S<X>>(t:&T)->X{t.get()} fn main(){ let s=String::from("safe"); println!("{}",r(&H(&s))); }
+borrowed-too-short | trait G<X>{fn get(&self)->X;} trait S<X> where Self:G<X>{} struct H<'a>(&'a str); impl<'a> G<&'a str> for H<'a>{fn get(&self)->&'a str{self.0}} impl<'a> S<&'a str> for H<'a>{} fn r<X,T:S<X>>(t:&T)->X{t.get()} fn main(){ let k; { let s=String::from("safe"); k=r(&H(&s)); } println!("{k}"); }
+ok | trait A{type Out; fn out(&self)->Self::Out;} trait S<X>:A<Out=X>{} struct H<'a>(&'a str); impl<'a> A for H<'a>{type Out=&'a str; fn out(&self)->&'a str{self.0}} impl<'a> S<&'a str> for H<'a>{} fn r<X,T:S<X>>(t:&T)->X{t.out()} fn main(){ let s=String::from("safe"); println!("{}",r(&H(&s))); }
+borrowed-too-short | trait A{type Out; fn out(&self)->Self::Out;} trait S<X>:A<Out=X>{} struct H<'a>(&'a str); impl<'a> A for H<'a>{type Out=&'a str; fn out(&self)->&'a str{self.0}} impl<'a> S<&'a str> for H<'a>{} fn r<X,T:S<X>>(t:&T)->X{t.out()} fn main(){ let k; { let s=String::from("safe"); k=r(&H(&s)); } println!("{k}"); }
+wrong-lifetime | trait A{type Out; fn out(&self)->Self::Out;} trait S<X>:A<Out=X>{} struct H<'a>(&'a str); impl<'a> A for H<'a>{type Out=&'a str; fn out(&self)->&'a str{self.0}} impl<'a> S<&'static str> for H<'a>{} fn r<X,T:S<X>>(t:&T)->X{t.out()} fn main(){ let k:&'static str; { let s=String::from("safe"); k=r(&H(&s)); } println!("{k}"); }
+type-mismatch | trait A{type Out; fn out(&self)->Self::Out;} trait S<X>:A<Out=X>{} struct H; impl A for H{type Out=i32; fn out(&self)->i32{1}} impl S<u8> for H{} fn main(){}
+ok | trait A{type Out; fn out(&self)->Self::Out;} trait S:A<Out=i32>{ fn two(&self)->i32{ self.out()*2 } } struct H; impl A for H{type Out=i32; fn out(&self)->i32{4}} impl S for H{} fn f<T:S>(t:T)->i32{ t.out()+t.two() } fn main(){ println!("{}",f(H)); }
+ok | trait A{type Out; fn out(&self)->Self::Out;} trait S where Self:A<Out=i32>{ fn two(&self)->i32{ self.out()*2 } } struct H; impl A for H{type Out=i32; fn out(&self)->i32{4}} impl S for H{} fn f<T:S>(t:T)->i32{ t.out()+t.two() } fn main(){ println!("{}",f(H)); }
+ok | trait N where Self:Iterator<Item=u8>+Sized{ fn total(self)->u32{ let mut n=0; for x in self{ n+=x as u32 } n } } impl<I:Iterator<Item=u8>> N for I{} fn main(){ println!("{}",vec![1u8,2].into_iter().total()); }
+ok | trait N:Iterator<Item=u8>{ fn total(&mut self)->u32{ let mut n=0; while let Some(x)=self.next(){ n+=x as u32 } n } } impl<I:Iterator<Item=u8>> N for I{} fn f<T:N>(mut t:T)->u32{ t.total() } fn g<T:N>(t:T)->Vec<u8>{ t.collect() } fn main(){ println!("{} {:?}",f(vec![1u8,2].into_iter()),g("ab".bytes())); }
+ok | trait Sh where Self:std::fmt::Debug{ fn p(&self){ println!("{self:?}") } } impl Sh for i32{} fn f(x:&dyn Sh){ x.p(); } fn main(){ f(&3); }
+ok | trait Sh where Self:Sized{ fn p(self)->Self{ self } } impl Sh for i32{} fn main(){ println!("{}",3.p()); }
+missing-trait | trait Sh where Self:Clone{ fn p(&self)->Self{ self.clone() } } struct Q; impl Sh for Q{} fn main(){}
+ok | trait B1<'a>{fn b(&self)->&'a str;} trait S<'a> where Self:B1<'a>{} struct H<'a>(&'a str); impl<'a> B1<'a> for H<'a>{fn b(&self)->&'a str{self.0}} impl<'a> S<'a> for H<'a>{} fn r<'a,T:S<'a>>(t:&T)->&'a str{t.b()} fn main(){ let k; { let s=String::from("x"); let h=H(&s); k=r(&h); println!("{k}"); } }
+borrowed-too-short | trait B1<'a>{fn b(&self)->&'a str;} trait S<'a> where Self:B1<'a>{} struct H<'a>(&'a str); impl<'a> B1<'a> for H<'a>{fn b(&self)->&'a str{self.0}} impl<'a> S<'a> for H<'a>{} fn r<'a,T:S<'a>>(t:&T)->&'a str{t.b()} fn main(){ let k; { let s=String::from("x"); let h=H(&s); k=r(&h); } println!("{k}"); }
+wrong-lifetime | trait A{type Out; fn out(&self)->Self::Out;} trait S:A<Out=&'static str>{} struct H<'a>(&'a str); impl<'a> A for H<'a>{type Out=&'a str; fn out(&self)->&'a str{self.0}} impl S for H<'_>{} fn main(){}
+ok | trait A{type Out; fn out(&self)->Self::Out;} trait S:A<Out=&'static str>{} struct H(i32); impl A for H{type Out=&'static str; fn out(&self)->&'static str{"k"}} impl S for H{} fn r<T:S>(t:&T)->&'static str{t.out()} fn main(){ println!("{}",r(&H(1))); }
+ok | trait W where Self:Copy{ } impl W for i32{} fn d<T:W>(t:T)->(T,T){(t,t)} fn main(){ println!("{:?}",d(3)); }
+ok | trait P1{fn a(&self)->i32;} trait P2 where Self:P1{fn b(&self)->i32{self.a()+1}} trait P3 where Self:P2{fn c(&self)->i32{self.b()+self.a()}} impl P1 for i32{fn a(&self)->i32{*self}} impl P2 for i32{} impl P3 for i32{} fn f<T:P3>(t:T)->i32{t.a()+t.b()+t.c()} fn main(){println!("{}",f(2)); let d:Box<dyn P3>=Box::new(4); println!("{}",d.c()+d.a());}
+recursive-type | trait P2 where Self:P2{} fn main(){}
+rust unsupported | use std::ptr; fn main(){ let mut a=1; let f=ptr::eq::<i32>; println!("{}",f(&mut a,&mut a)); }
+ok | fn main(){ let v=[1,2]; let f=|a:&i32,b:&i32| std::ptr::eq(a,b); println!("{}",f(&v[0],&v[0])); }
+unsupported | fn g(f:fn(&i32,&i32)->bool)->bool{f(&1,&2)} fn main(){ println!("{}",g(std::ptr::eq)); }
+wrong-lifetime | trait A<'x>{fn a(&self)->&'x str;} trait B:A<'static>{} struct H<'a>(&'a str); impl<'a> A<'a> for H<'a>{fn a(&self)->&'a str{self.0}} impl<'a> B for H<'a>{} fn main(){}
+wrong-lifetime | trait A{type O; fn a(&self)->Self::O;} struct H<'a,'b>(&'a str,&'b str); impl<'a,'b> A for H<'a,'b>{type O=&'a &'b str; fn a(&self)->&'a &'b str{panic!()}} fn main(){}
+ok | trait A{type O; fn a(&self)->Self::O;} struct H<'a,'b>(&'a &'b str); impl<'a,'b> A for H<'a,'b>{type O=&'a &'b str; fn a(&self)->&'a &'b str{self.0}} fn main(){ println!("{}",H(&"x").a()); }
+wrong-lifetime | trait G<X>{} trait A{type O:G<&'static str>;} struct K<'a>(&'a str); impl<'a> G<&'a str> for K<'a>{} struct H<'a>(&'a str); impl<'a> A for H<'a>{type O=K<'a>;} fn main(){}
+ok | trait G<X>{} trait A{type O:G<&'static str>;} struct K<'a>(&'a str); impl<'a> G<&'a str> for K<'a>{} struct H<'a>(&'a str); impl<'a> A for H<'a>{type O=K<'static>;} fn main(){}
+wrong-lifetime | trait T<'a,'b:'a>{} struct H<'a,'b>(&'a str,&'b str); impl<'a,'b> T<'a,'b> for H<'a,'b>{} fn main(){}
+ok | trait T<'a,'b:'a>{} struct H<'a,'b>(&'a str,&'b str); impl<'a,'b:'a> T<'a,'b> for H<'a,'b>{} fn main(){}
+ok | trait T<X> where X:Into<String>{fn go(x:X)->String{x.into()}} struct H; impl<'a> T<&'a str> for H{} fn main(){ println!("{}",H::go("k")); }
+wrong-lifetime | trait T:'static{} struct H<'a>(&'a str); impl<'a> T for H<'a>{} fn main(){}
+ok | trait T:'static{} struct H(i32); impl T for H{} impl T for &'static str{} fn main(){}
+ok | struct It<'a>{v:&'a [i32],i:usize} impl<'a> Iterator for It<'a>{type Item=&'a i32; fn next(&mut self)->Option<&'a i32>{ let r=self.v.get(self.i); self.i+=1; r }} fn main(){ for x in (It{v:&[1,2],i:0}){ println!("{x}"); } }
+ok | struct P<'a,T>(&'a T); impl<'a,T> Iterator for P<'a,T>{type Item=&'a T; fn next(&mut self)->Option<&'a T>{None}} fn main(){}
+wrong-lifetime | struct P<'a,T>(&'a str,T); impl<'a,T> Iterator for P<'a,T>{type Item=&'a T; fn next(&mut self)->Option<&'a T>{None}} fn main(){}
+wrong-lifetime | trait D<'d>:Sized{fn d(s:&'d str)->Self;} trait O:for<'d> D<'d>{} impl<'d> D<'d> for &'d str{fn d(s:&'d str)->&'d str{s}} impl<'a> O for &'a str{} fn main(){}
+unknown-type | trait A{type Out; fn out(&self)->Self::Out;} trait S<X>:Eq<Out=X>{} fn r<X,T:S<X>>(t:&T)->X{t.out()} fn main(){}
+unknown-type | trait Q{} trait R:Q<Out=i32>{} fn main(){}
+unknown-type | trait Q{} trait R where Self: Q<Out=i32>{} fn main(){}
+unknown-type | trait Q{} trait R {type A: Q<Out=i32>;} fn main(){}
+ok | trait Q{fn q(&self)->i32;} trait R: Fn(i32)->i32 {} trait I2: Iterator<Item=u8> {type A: Iterator<Item=Self::B>; type B;} trait S3: I2<Item=u8>{} fn main(){}
+unknown-type | trait Q{} struct S<T:Q<Out=i32>>(T); fn main(){}
+reserved-name | trait str {} fn f(x: &str) {} fn main() { f("a") }
+rust reserved-name | trait i32 {} fn main() {}

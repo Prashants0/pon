@@ -11,6 +11,7 @@ instantly after an edit.
    panicking on overflow, and nothing else changes.
    Pon may reject Rust it does not support, with a clear message, but must never
    run it differently.
+   As with Rust’s `panic = "abort"`, a panic skips drops, so a `BufWriter` may lose buffered output.
 2. **Targets on an Apple M4:** under 10 ms from a one-function edit to a result,
    and under 100 ms for a full build of 3,000 functions (27,000 lines).
 3. **No LLVM and no third-party crates.** `std` only; declare libc functions by hand.
@@ -27,7 +28,7 @@ instantly after an edit.
 - Items: `fn name(a: T, mut b: T) -> T { .. }`, optionally `pub`, with attributes
   `#[test]`, `#[inline]`, `#[inline(never)]`, `#[inline(always)]` (inline ones have no
   effect). `fn main()` takes and returns nothing. At most 8 parameters.
-- Types: `i8 u8 i16 u16 i32 u32 i64 u64 isize usize f64 bool ()`, structs and fixed
+- Types: `i8 u8 i16 u16 i32 u32 i64 u64 i128 u128 isize usize f32 f64 bool ()`, structs and fixed
   arrays `[T; N]` of these, nested as deep as wanted.
 - Items also include `struct Name { [pub] field: T, .. }` with
   `#[derive(Clone, Copy, Debug, PartialEq)]` in any combination, `impl Name { .. }` with
@@ -37,10 +38,16 @@ instantly after an edit.
   literals `[a, b]` and `[v; N]`, indexing with a usize, `.len()`, `==` and `!=` on structs that derive
   PartialEq and on arrays, `.clone()`.
 - `for i in a..b` and `for i in a..=b` over integers; `for x in array` when elements are Copy.
-- `f64`: arithmetic, comparisons, `as` to and from integers, literals like `1.0`, `1e-3`,
-  `2.`, `1_000.5f64`, methods `sqrt abs floor ceil trunc round powf sin cos tan atan2 exp ln log2
-  log10`, and the constants `f64::MAX MIN INFINITY NEG_INFINITY NAN EPSILON`, `std::f64::consts::PI`
-  and `E`. Integer types have `MAX` and `MIN`. The sign and payload of a NaN are unspecified.
+- `f32` and `f64`: arithmetic, comparisons, `as` to and from integers (saturating, NaN -> 0) and between
+  `f32`/`f64`, literals like `1.0`, `1.5f32`, `1e-3`, `2.`, `1_000.5f64`, methods `sqrt abs floor ceil trunc
+  round powf sin cos tan atan2 exp ln log2 log10 midpoint to_bits from_bits to/from_{le,be,ne}_bytes ..`,
+  shortest printing (`{}` and `{:?}`, each with its own limits), `{:.N}`, `{:e}`/`{:E}`, `parse`, and the
+  constants `MAX MIN INFINITY NEG_INFINITY NAN EPSILON MIN_POSITIVE`, `std::{f32,f64}::consts::*`. Integer
+  types have `MAX`, `MIN`, `BITS`, `checked_*`, `wrapping_*`, `overflowing_*`, `saturating_*`, `isqrt`,
+  `checked_isqrt`, `ilog`, `ilog2`, `ilog10`, `midpoint`, `to/from_{le,be,ne}_bytes`, and unsigned
+  `carrying_add`, `borrowing_sub`, `carrying_mul`, `carrying_mul_add`. `i128`/`u128` lower to two 64-bit
+  scalars in the front end (with `adds`/`adc`, `subs`/`sbc`, `MulHi`, and library helpers for division,
+  formatting, and parsing). The sign and payload of a NaN are unspecified.
 - Statements: `let [mut] x [: T] = e;`, shadowing, `=`, `+= -= *= /= %= &= |= ^= <<= >>=`,
   expression statements.
 - Expressions: integer literals (decimal, hex, octal, binary, `_`, type suffix), `true`,
@@ -63,12 +70,11 @@ instantly after an edit.
   `assert_eq!` tells both values on stderr as rustc does (`left: ..`, `right: ..`).
 - `std::process::exit(code)`.
 - `enum`, `match`, `Option`, `Result`, `?`, tuples: see "Choices".
-- Left out: iterators and closures beyond the `for` forms below, `f32`, 128-bit integers, generics (except the built-in types), traits, `Box`, modules,
-  labels, closures. Unsupported syntax gets the code `unsupported` and
-  names the feature.
-- Also left out for now: slice patterns, constants that are not scalars or text, `<` on tuples and arrays, references to references, `?` between
-  different error types, nested functions, `use`, `as _`, `Vec::<T>::new()`, `..base`, `unreachable!`, `drop`, `{:#?}`, returning a
-  reference to a constant (`&0`).
+- Left out: modules in files of their own, `static mut`, `unsafe`, `f16`/`f128`, const generics of 128-bit
+  integers, `LowerExp`/`UpperExp` as bounds or own impls, and the library beyond
+  text, collections, iterators, numbers, formatting and `std::mem`. Unsupported syntax gets the code `unsupported` and names the feature.
+- `rust_names.txt` lists what the library of Rust has. A name that is there but not in Pon gives `unsupported`, and never a similar
+  name as its fix: `rchunks` is no misspelling of `chunks`. `unknown-..` is for what Rust does not have either.
 - Checks Rust makes that Pon must make too: types, mutability, use of undeclared or
   uninitialised or moved names, borrow conflicts, private or missing fields, missing return values, `break` outside a loop, literals out of
   range. Constant expressions rustc denies by default (such as `255u32 / 0`) may be
@@ -76,16 +82,19 @@ instantly after an edit.
 
 ## References
 
-- `&T`, `&mut T`, `&[T]`, `&mut [T]`, `&str` may be the type of a parameter, a variable, a result, a part of a tuple,
-  and what an `Option` or `Result` holds. Not of a field of a struct or enum, nor of an element of an array or `Vec`.
+- `&T`, `&mut T`, `&[T]`, `&mut [T]`, `&str` may be the type of anything that has a type: a parameter, a variable, a result, a
+  field, an element, a part of a tuple, and what another reference leads to. A struct or enum with references names their lifetimes
+  (`struct Name<'a> { text: &'a str }`), and none that it does not use.
 - `&place` and `&mut place` are expressions like any other. A method call borrows its receiver by itself, as in Rust. A
   reference may be passed on (Rust reborrows it), read and written through (`r.x`, `r[i]`, `*r`), and compared by value
   where Rust allows it. `&T` is Copy, `&mut T` moves. A variable `mut r: &T` may be made to refer to something else.
   `&[T; N]` turns into `&[T]` where that is wanted.
 - **How long a borrow lasts** is decided as in rustc (NLL), within one function and never less strictly:
-  - Every variable whose type holds a reference has a set of loans: all the borrows that any assignment to it, anywhere
-    in the function, may put there, directly or through other variables. One set for each variable, whatever its type.
-  - A loan is active wherever a variable that has it may still be used later (liveness over the graph of `flow.rs`), and
+  - A value has a region for each lifetime in its type: one for each `&`, and the lifetime parameters of the structs in it, in the
+    order in which the type is written. A region is the set of all the loans that anything in the function may put there. When a value
+    of one type with regions becomes another, the sets of the first flow into those of the second, and back too where something could
+    be written there (behind a `&mut`, or in a lifetime of a struct that is used behind one).
+  - A loan is active wherever a variable with a region that has it may still be used later (liveness over the graph of `flow.rs`), and
     until the end of the statement or call for a value that is in no variable.
   - While a loan is active its place may only be read, or for `&mut` not be used at all; also not moved, overwritten, or
     left behind at the end of its scope. A temporary value ends with its statement, except where Rust extends it
@@ -93,9 +102,9 @@ instantly after an edit.
   - Where rustc is subtler (two-phase borrows, loans that end by assignment), Pon may refuse, never accept, what rustc refuses.
 - **Results.** A result with a reference borrows from the parameter Rust's elision rules name: `self` if it is a reference,
   otherwise the only parameter with a reference. Functions may also name lifetimes, `fn f<'a>(a: &'a str, b: &'a str) -> &'a str`,
-  without bounds. The caller sees only the signature: the result has the loans of every argument with that lifetime. The
-  body may return only what comes from those parameters, or is `'static`.
-- A parameter `&mut T` where `T` itself holds references is refused, since a call could then hide a loan in it.
+  with bounds (`'a: 'b`). The caller sees only the signature, for which each call has regions of its own: what an argument has flows
+  into those of its parameter, and what these have into those of the result. In the body, the lifetimes of the header are sets
+  that may only have in them what the header says lasts long enough, or is `'static`.
 - A parameter `r: &mut T` promises that nothing else refers to the place during the call.
 
 - Besides `&place`, these borrow a part and may be written where `&place` may: `&v[a..b]` (also `a..`, `..b`, `..`,
@@ -150,7 +159,33 @@ instantly after an edit.
   the capacity, so `push` is constant on average.
 - Values are freed when Rust would drop them: at the end of the scope or statement, when overwritten, when an owner is
   dropped; with a flag where a move happens on some paths only. A panic or `exit` frees nothing.
-  Since no `Drop` can be written, nobody sees the order, but every program that ends normally must have freed everything.
+  Every program that ends normally must have freed everything.
+- **Constants.** What a constant expression shows by itself (numbers, tables, other constants) is found by looking at its syntax tree
+  (`consts.rs`). All else is run: the expression is checked and lowered like the body of a function, and `run.rs` interprets the IR, with the
+  same limits as rustc (128 calls deep, 2,000,000 turns), so there is one meaning of the code and not two. `fixed.rs` says what a `const fn`
+  may do, which rustc has a list of too. A constant in a trait, or in an `impl` with type parameters, is a function without parameters to
+  everything that looks for implementations, defaults and bounds; its value is found for each choice of types when a copy of a generic
+  function needs it, and an `assert!` that fails there is an error of compilation. A `static` is read through a `&` that points to its table,
+  which gives it all the rules of a place that nobody may change. Each function has a table of its own, so a program with a `static` may not
+  compare addresses.
+- **`impl Drop`.** The order can be seen, so it is that of rustc: variables backwards, parts forwards, temporaries at the end of
+  their statement. A type with a `drop` of its own has one more word, its mark: 1 while the value is there, 0 once it moved
+  away. For the types of the library their first word says that already. The mark is in no type that a program without `impl Drop` has, which
+  therefore costs nothing. `Types::is_loud` says whether the `drop` of a program can be seen in a type (`dyn` always counts);
+  where it cannot, parts are still freed in the order that is cheapest. `tests/drops.rs` compares random programs with rustc.
+- **Items in functions** are items like others. `scan` notes on its fast way through a body what may begin one: a keyword that comes
+  first in a line or after `{`, `}` or `;`. The parser skips an item only where `scan::begins_item` says the same, so none goes unseen.
+  `Item::within` is the block around it; after lowering, `Item::unknown_to` refuses whoever uses it from elsewhere, or by a path. An
+  `impl` block without functions gets one that nobody can call, since bounds are checked with functions.
+- **Modules** (`modules.rs`) are gone after the file is read. Every item gets its whole name, `shapes›Circle::area`, with a character that no
+  program can write; what stands at the root keeps its plain name. A file with a `mod` is read twice: first for all names and `use`s,
+  from which `Draft::build` makes a table of what each short name means in each module and from where it is seen, then with
+  the table, so that every type in a declaration is whole at once. Bodies look their names up in the same table. A name
+  that means nothing becomes one that nothing has (`?private›x`), so no other code needs to know of modules, and `explain` makes the message
+  from it. The table is an item, `#modules`, on which all others depend: an edit that changes what any name means redoes all, any
+  other edit only what it touches. A file without `mod` has no table and is read once.
+- **Labels** are gone after parsing: a `break` or `continue` says how many loops outwards it goes, and a block with a label is a
+  loop that never comes back.
 - Work that is too long to repeat at every use is done by functions: a struct that needs it
   brings its own to drop, clone, compare and print itself, as code of its declaration; what is common to all programs (growing,
   comparing and searching text, padding, ..) is a small library, compiled once per process, of which a program contains
@@ -185,6 +220,94 @@ A type or constant is declared like a function: it has a name and a `SymId`, and
 declaration with the one before. A function depends on every declaration it mentions, directly or through
 others, so editing a struct redoes exactly the functions that use it.
 
+## Stage 4d: generics, traits, closures and the library in Pon
+
+This is the plan of the stage. What it replaces above is changed there when it is done.
+
+**One copy for each set of types.** A function with type parameters is checked once, against its bounds, as in rustc,
+and lowered for each set of types it is used with. So the unit of work and of the cache is a pair (function, types), called an
+*instance*. A function without type parameters is the instance with no types, and nothing about it changes.
+
+- `Generics` of a declaration: the lifetimes, the type parameters (those of the `impl` first; in a trait `Self` is number 0),
+  the bounds from `<..>`, `where` and `impl Trait` in a parameter (which is one more, unnamed, type parameter), and which lifetimes outlive which.
+  They are part of the signature, and with them, for functions that need instances, the text of the body, since who makes an instance needs it.
+- `Sigs::instance(function, types)` gives an instance a `SymId`, under a lock, because functions are lowered in parallel. The numbers
+  depend on the order in which that happens, so nothing visible may; the driver orders instances by who calls them.
+  A type in the key is written out with everything needed to lay it out. A closure is written as the instance it stands in, its number there,
+  and the types of what it captures, so a function that is given a closure depends on no body.
+- `provide` makes instances like the helpers of a struct: from the key and the declarations alone. Its `uses` lists the function it is an instance of,
+  the declarations of the types, and every trait whose implementations were looked through (adding an `impl` counts as a change of its trait).
+- Lowering a function also lowers its closures; `Lowered::inner` has them.
+
+**Types.** A `Tv` may also be: a declared type with arguments, a type parameter, a projection `<T as Trait>::Name` of a parameter that nothing more is
+known about, a closure of this function, or a function by name. Every instance first maps the types its body mentions to
+*concrete* ones, in which a declared type with arguments has its own entry in `Types::structs`, equal types are one number and nothing is open.
+From there on lowering knows nothing of generics.
+
+**Traits.** `traits.rs` answers `T: Trait<..>` from the bounds in scope and from the implementations, those of the file and of the library, by unification. As in rustc:
+bounds win over implementations; a question whose type is still open waits, and is asked again whenever the checker needs to know a type; if only one implementation fits, what it says is taken over;
+`<T as Trait>::Name` becomes a variable until the question is answered. A call of a trait's method names the trait's function and the types;
+which implementation that is, is looked up again when an instance is lowered, with concrete types, where there is always exactly one answer.
+Two implementations that overlap are refused, as is one for a type of the library of a trait of the library.
+
+**Methods** are found as in rustc: for the type of the receiver, then for what it leads to, each by value, by `&` and by `&mut`; what a type has itself before what traits give it.
+The methods in `builtin.rs` count as the type's own. The rest is ordinary code in `std.pon`.
+
+**Closures** are anonymous types with one body each, and calls of them are direct. What a closure captures are places (`self.x`, not `self`), by the strongest use
+in its body: by reference, by `&mut`, or by value, and with `move` always by value. The kind (`Fn`, `FnMut`, `FnOnce`) follows from that, and the types of its parameters from the bound
+on the parameter that it is given to. A closure's value is a struct of its captures. For the borrow checker making one is borrowing or moving them, and using it is using them. Its body is checked in its own graph.
+A function's name, or that of a variant, is a value of a type without size that can be called in the same way.
+
+**References anywhere.** Each type has as many *slots* as there are lifetimes in it: one for each reference, for each lifetime argument, and for each type parameter as long as it has no type. A variable has a region (a set of loans)
+for each slot. Where a value goes from one place to another, each slot's loans go along, and back as well where the type allows no other lifetime there (behind `&mut`, and in arguments that a
+declaration puts in such a place). A call connects the slots of its arguments and its result as the lifetimes in the signature say. So `Vec<&T>`,
+`&mut Vec<&T>`, `struct Parser<'a> { tokens: &'a [Token] }` and iterators are one case. The lifetimes of the function's own signature are regions that outlive its body, and what flows from one into another must be declared.
+
+Each slot has a way (`Way`): a lifetime may get shorter (`Along`), it may get longer where a function is given something (`Against`), or it stays
+the same (`Both`: behind `&mut`, in `Cell`, in the arguments of a `dyn`, in what `impl Trait` hides, and in projections). Everything that compares two types with
+lifetimes goes through `relate` with these ways, through `agrees` for what can be called, or through `equate`, which is for the arguments of traits.
+A type that is written in a body (`let`, `f::<&'static str>`, `Self::new`, an alias, a pattern, `as`) is noted in `Checked::says` and holds for the node that it stands at.
+It must be well formed: `&'a &'b T` needs `'b: 'a`. The header of an `impl` is checked in the same way (`flow::fits`). An expression whose value can have
+lifetimes must never give `NO` for its regions, or what it borrows is forgotten.
+
+A type that cannot be resolved again in lowering is an internal error with a message (`Sigs::lose`), and never `()`.
+
+**The library.** `std.pon`, `collections.pon`, `process.pon`, `io.pon`, `extras.pon` and `shared.pon`
+hold traits, iterators, the methods of `Option`, `Result`, slices and text that take closures, maps,
+sets, the heap, the deque, `std::env`, `std::io`, `Rc` and `RefCell`, in ordinary generic Pon, plus
+the operations on memory that `library.pon` also uses. Its names are found after those of the file;
+those outside of Rust's prelude need their `use`, or their path. What a `Cell` or `RefCell` holds lies in it,
+as in Rust, and changes behind `&`; so a function promises the optimizer nothing about a `&T` with one in it (`Types::holds_cell`). `BTreeMap` is a B-tree. `HashMap`
+keeps its entries in the order of insertion and an index beside them; the order Rust gives is not
+specified, and this one is the same on every run.
+
+**Prepared library.** When `pon` is built, `crates/pon/build.rs` runs
+`pon_front::pre::generate_checked` over all `.pon` library files (`std`, `collections`, `process`,
+`io`, `extras`, `shared`, `library`, `sort`) and embeds the resulting `pre_lib.bin` in the binary.
+Any scan, type, check or encoding fault in a `.pon` file stops `cargo build` with the diagnostic and
+its place in that `.pon` file. At run time `PreLib` borrows its symbol, hash, impl, method and
+`written_traits` tables directly from those bytes (zero-copy) and decodes each `Sig`, pre-checked
+`Plan` and `library.pon`/`sort.pon` `IrFn` lazily on first use, trusting the pre-checked plans
+instead of re-checking library bodies. Writer and reader share one set of macro definitions in
+`crates/pon_front/src/pre.rs`. Trust rests on `build.rs` checking every body at compile time plus
+tests: `library_is_right` and `all_of_it_compiles` check every library body live from source,
+`codec_writer_and_reader_match_all_variants` round-trips every encoded form, and
+`prepared_library_equals_live_source` compares prepared tables, plans, IR and diagnostics against
+source. Someone editing a `.pon` library file does nothing extra (`cargo build` regenerates
+`pre_lib.bin` automatically); someone adding a field or variant to `Sig`, `Type`, `Plan` or `IrFn`
+updates the corresponding macro entry in `pre.rs` (exhaustive matching makes omissions a compile
+error).
+
+**What stays fast.** `for` over ranges, elements and text is lowered as before when nothing else is done to the items. In release builds the inliner has to turn the rest into the same loops, for which `next` is small
+and has its state in one struct.
+
+**`dyn Trait`** stands behind `&`, `&mut` or `Box` and is two words: the address of the value and that of a table with the
+function that drops it (or 0) and those of the trait, one table for each pair of type and trait. A lifetime that is not written after `dyn` is
+filled in as in rustc. Calls through the table and through function pointers are the same instruction, `CallAt`; `FnAddr` gives an address.
+
+**An `impl` of a library trait has only what the library uses.** Operators and iterators of Pon do not always call the functions that
+such a trait has with a body (`ne`, `lt`, `max`, `nth`, `count`), so an `impl` that writes them is refused and not ignored.
+
 ## Pipeline
 
 `scan` (whole file) -> `lower_fn` per function -> `compile_fn` per function ->
@@ -214,6 +337,19 @@ A background process per user keeps, per file: item texts, signatures, callees a
 compiled code. After an edit it scans the file, redoes functions whose text or callee
 signatures changed, lays the program out again and runs it from memory. `--no-daemon`
 does the same work from nothing and must give identical results.
+An instance made for a closure does not depend on the text around it (its key says which function the closure stands
+in, and its number there), so it is kept through edits of that function as long as that number and the types it captures stay. The closure's own
+code is made again with the function, and release code that contains it is redone if it came out different.
+Every program has the names of its functions in its symbol table (`label`), so `sample PID`, `nm` and `otool -tv` show them.
+What is redone and gives the same IR keeps its code and version, so nothing that contains it is redone either.
+A function whose result has an `impl Trait` counts as changed whenever it is redone, since its users know what is hidden.
+A new method `Type::name` redoes only the functions with `name` in them that met `Type` the last time, written or not
+(`uses`), or have its name in the text; `Sigs::owner_of` says why that is enough.
+If the header of an `impl` or a trait reaches a changed `use` or constant by name (`reaches_impls`), or an alias or the
+table of modules changes, everything is redone: who has which trait may be different for any type then.
+What a removed or changed item affects is asked for with the signatures from before the edit.
+Quick code of library functions is made only for debug builds that run or are written, not by `check` or `--release`.
+While lowering, lists take the memory of earlier ones on the same thread (`list.rs`); they are always emptied first.
 The background process also keeps one process ready that has nothing to do yet: it gets the next
 program and starts it, which saves half of the time that starting a process takes.
 `test` reruns only tests that can reach a changed function.
@@ -242,6 +378,13 @@ from a constant, while the Rust and C files start from the number of arguments);
 - **Representation:** SSA over a control-flow graph with block parameters, in flat
   arrays (`pon_ssa`). No e-graphs and no Sea of Nodes: Cranelift's author measured
   about 0.1% from multi-value e-graphs, and V8 halved compile time by leaving Sea of Nodes.
+- **Which functions:** those that `main` still calls once small ones stand in their callers, found while optimizing
+  (`Engine::optimize`). `Use` is the one answer to how a function is called: from one place only, how deep in loops (`heat`,
+  those of its callers included), and whether it can come back to itself. The engine works it out for the whole program, never
+  from what is optimized already. The inliner is generous where a call runs often or the callee's own code goes away, and careful
+  elsewhere, because the growth of cold code costs compile time and gains nothing. Functions that call themselves have a small
+  limit for their frame, which every turn pays for, but not the lowest one for code: two of a circle in one frame save stack.
+  `Use` is part of what release code is kept by, so an edit optimizes again only what looks different from there.
 - **Passes, in order:** inline small functions bottom-up; build SSA with folding; one
   walk in dominator order for value numbering, simplification, facts from branches
   and value ranges (which remove overflow checks); dead code and control-flow cleanup
@@ -250,6 +393,8 @@ from a constant, while the Rust and C files start from the number of arguments);
 - **`settle`:** a value put together in a slot and then copied is put together where it goes
   right away, the place for a function's result (`Promise::out`) included, if no byte of the two is in
   use at the same time. Its work is limited, so that huge functions stay fast to compile.
+- **`bytes`**: a number put together from bytes in memory, or taken apart into them (`from_le_bytes`, or by hand), is one wide load or
+  store. Loops of a few turns that write into a slot are unrolled for it, as those that read are.
 - **`group`** runs last, with `--release` only: simple loops over arrays work on 16 bytes at a time
   (`Op::Packet`), sums of `u32` into 64 bits on 128 bytes, and sums of decimals are unrolled in their order, so that every bit stays the same.
 - **Back end:** instruction selection, then a register allocator with live-range
@@ -273,3 +418,64 @@ from a constant, while the Rust and C files start from the number of arguments);
 **Using it.** Optimized code is cached by function across runs, which should help more
 than replacing code inside a running program, because most runs are short. Replacing it
 in a running program comes later, by swapping entries of a table that calls go through.
+
+## Heap of release programs
+`pon_codegen/heap.rs`, written in machine code and linked only into programs that allocate. Debug programs use the system's.
+
+- Up to 2048 bytes: 128 sizes, 16 bytes apart, a list of free blocks for each, cut from units of 8 KB. Getting or freeing a
+  block is a few instructions without a frame. Larger blocks are the system's, whose `realloc` can grow in place or move pages.
+- No bytes count as one, so that they have an address too. That is decided where large sizes go, not on the short path.
+- Units lie in a window of 32 GB of addresses, mapped in pieces of 128 MB. The system may put its own blocks between them, so a
+  byte for each unit says whether it is ours, and its size. An address in the window alone proves nothing.
+- Units with only free blocks go to other sizes. They are searched for each time a quarter of the units in use, plus 16, were taken.
+- The state is zero-filled memory after the program, so there is nothing to set up, and each program under `pon run` has its own.
+- These calls overwrite only x0, x1, x16, x17, the flags and the float registers C may overwrite; `pon_emit` keeps values in the others.
+- With `PON_SYSTEM_MALLOC` in the environment, whatever its value, everything goes to the system. `pon_fuzz` sets it, so its guard
+  sees every block of a release build too, but sizes up to 2048 rounded up to 16 bytes: writing less than 16 bytes past the end
+  shows only in debug builds. The linker refuses a program that also calls the system's `realloc` or `free` directly.
+- With threads, each would need its own lists and units, with their state found through a thread register instead of at a fixed place.
+  A block freed by another thread would have to go back to its owner, for example over an atomic list for each unit that the owner empties.
+
+Tried and not kept: large growing blocks in their own addresses (no fewer cycles, up to 1.5 times as many from 256 KB to 3 MB);
+sizes up to 1024 or 4096 and units of 4, 16 or 32 KB; the size as an argument of `free` (no shorter); one mapping for the whole window
+(62 million instructions for 8 TB).
+
+Both kinds of programs import only the C functions they call: each import costs a start about 50,000 instructions.
+
+## Testing a change
+
+Run `./quick.sh` from the repository root for a warm check on Apple silicon.
+It requires rustc for the differential tests. It runs diagnostics, verdicts,
+literal results, math and regression programs, then samples both code generators'
+comparisons and the optimizer's divisions (including negative divisors).
+Run `cargo test --workspace` for the full matrices and the other suites.
+
+## Declarative macros
+
+Switched off for users: `macro_rules!` is `unsupported` unless the variable `PON_OWN_MACROS` is set. Two reviews found
+programs that ran differently from Rust without a sign, because expansion makes text that is read again. It comes back
+when expansion hands the parser tokens that know where they come from. What follows describes the version that is off.
+
+Before scanning items, look for a possible macro definition or a built-in
+that needs expansion. Skip top-level function bodies without a bang. Walk them in source order with a stack of visible definitions
+and expand outer calls first. Match arms in order. A fragment consumes a whole
+syntactic unit. Repetitions give captures one index per nesting level and use
+those same indices when emitting tokens. Keep expression operands grouped and
+mark their invisible delimiters so the parser can distinguish them from
+parentheses the author wrote. A side table records expansion origins for
+locals, labels and implicit format arguments. Substituted tokens retain their
+original context. Item names, fields and methods use their spelling alone.
+
+The engine keeps both the original source and the expansion with a map back to
+the caller. Diagnostics use original offsets. Runtime positions are relative
+to the original function. The ordinary item comparison sees expanded text, so
+changing a definition changes the items it generates and a change to one
+invocation leaves unrelated functions reusable. No expansion cache survives
+an edit independently of the source.
+
+Run `cargo test -p pon_front --test features -- --exact macros macro_helpers`
+for the tables. Run
+`cargo test -p pon_front --test macro_fragments -- --ignored --nocapture`
+to compare arm selection and refusals against rustc for every fragment kind.
+Use `cargo test -p pon --test e2e macro_oracle -- --ignored`
+for the separate debug and release comparisons with rustc.

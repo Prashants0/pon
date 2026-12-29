@@ -30,6 +30,8 @@ pub fn encode(key: u64, r: &Request) -> Vec<u8> {
     b.push(r.release as u8);
     b.extend_from_slice(&(r.limit.as_nanos().min(u64::MAX as u128) as u64).to_le_bytes());
     b.extend_from_slice(r.file.as_bytes());
+    b.push(0);
+    b.extend_from_slice(&r.process);
     let len = (b.len() - 4) as u32;
     b[..4].copy_from_slice(&len.to_le_bytes());
     b
@@ -40,9 +42,14 @@ pub fn decode(key: u64, body: &[u8]) -> Option<Request> {
     let rest = body.strip_prefix(b"PON DO  ")?.strip_prefix(&key.to_le_bytes())?;
     let (&[cmd, json, time, release], rest) = rest.split_first_chunk::<4>()?;
     let (limit, file) = rest.split_first_chunk::<8>()?;
+    let end = file.iter().position(|&b| b == 0)?;
+    let process = file[end + 1..].to_vec();
+    let file = &file[..end];
     Some(Request {
+        process,
         cmd: [Cmd::Check, Cmd::Build, Cmd::Run, Cmd::Test].into_iter().find(|&c| c as u8 == cmd)?,
         json: json != 0, time: time != 0, release: release != 0,
+        target: pon_ir::Platform::host(),
         limit: Duration::from_nanos(u64::from_le_bytes(*limit)),
         file: String::from_utf8(file.to_vec()).ok()?,
     })
@@ -69,7 +76,7 @@ mod tests {
     use super::*;
     #[test]
     fn round_trip() {
-        let r = Request { cmd: Cmd::Test, json: true, time: false, release: true, limit: Duration::from_millis(1500), file: "a é.pon".into() };
+        let r = Request { process: vec![0, 255], cmd: Cmd::Test, json: true, time: false, release: true, target: pon_ir::Platform::host(), limit: Duration::from_millis(1500), file: "a é.pon".into() };
         let b = encode(7, &r);
         assert_eq!(u32::from_le_bytes(b[..4].try_into().unwrap()) as usize, b.len() - 4);
         assert_eq!(decode(7, &b[4..]), Some(r));

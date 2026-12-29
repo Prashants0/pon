@@ -91,7 +91,9 @@ macro_rules! wrap {
     };
 }
 wrap!("fmod" "pow" "sin" "cos" "tan" "atan2" "exp" "log" "log2" "log10"
-    "malloc" "realloc" "free" "memcpy" "memmove" "memset" "memcmp" "calloc" "strtod");
+    "malloc" "realloc" "free" "memcpy" "memmove" "memset" "memcmp" "calloc" "strtod"
+    "asin" "acos" "atan" "sinh" "cosh" "tanh" "exp2" "expm1" "log1p" "cbrt" "hypot" "fma"
+    "mmap" "_NSGetArgv" "getenv" "fgetln" "ferror" "fflush" "__error" "signal" "strerror");
 
 /// Address of a wrapper made by `wrap`.
 fn wrapper(name: &str) -> usize {
@@ -104,7 +106,10 @@ fn wrapper(name: &str) -> usize {
     table!(fmod pon_test_c_fmod pow pon_test_c_pow sin pon_test_c_sin cos pon_test_c_cos tan pon_test_c_tan
         atan2 pon_test_c_atan2 exp pon_test_c_exp log pon_test_c_log log2 pon_test_c_log2 log10 pon_test_c_log10
         malloc pon_test_c_malloc realloc pon_test_c_realloc free pon_test_c_free memcpy pon_test_c_memcpy
-        memmove pon_test_c_memmove memset pon_test_c_memset memcmp pon_test_c_memcmp calloc pon_test_c_calloc strtod pon_test_c_strtod)
+        memmove pon_test_c_memmove memset pon_test_c_memset memcmp pon_test_c_memcmp calloc pon_test_c_calloc strtod pon_test_c_strtod
+        asin pon_test_c_asin acos pon_test_c_acos atan pon_test_c_atan sinh pon_test_c_sinh cosh pon_test_c_cosh tanh pon_test_c_tanh
+        exp2 pon_test_c_exp2 expm1 pon_test_c_expm1 log1p pon_test_c_log1p cbrt pon_test_c_cbrt hypot pon_test_c_hypot fma pon_test_c_fma
+        mmap pon_test_c_mmap _NSGetArgv pon_test_c__NSGetArgv getenv pon_test_c_getenv fgetln pon_test_c_fgetln ferror pon_test_c_ferror fflush pon_test_c_fflush __error pon_test_c___error signal pon_test_c_signal strerror pon_test_c_strerror)
 }
 
 #[unsafe(no_mangle)]
@@ -359,7 +364,7 @@ _pon_test_printf:
     add x1, sp, #16
     ldr x2, [sp]
     bl _pon_test_format
-    movn x0, #10
+    mov x0, #0
     fmov d0, x0
     CLOBBER
     ldp x29, x30, [sp], #16
@@ -370,7 +375,6 @@ _pon_test_fwrite:
     stp x29, x30, [sp, #-16]!
     mov x29, sp
     bl _pon_test_write
-    movn x0, #10
     fmov d0, x0
     CLOBBER
     ldp x29, x30, [sp], #16
@@ -524,7 +528,9 @@ pub struct Image {
     funcs: HashMap<SymId, usize>,
     start: usize,
     print_f64: usize,
+    print_f32: usize,
     format: usize,
+    format_int: usize,
     _lock: MutexGuard<'static, ()>,
 }
 
@@ -541,7 +547,7 @@ fn symbol(name: &str) -> usize {
 }
 
 impl Drop for Image {
-    fn drop(&mut self) { unsafe { munmap(self.base.cast(), self.len) }; }
+    fn drop(&mut self) { unsafe { munmap(self.base.sub(HEAP_SIZE).cast(), self.len) }; }
 }
 
 impl Image {
@@ -559,7 +565,7 @@ impl Image {
         let mut at = 0;
         for (c, _) in &all {
             code_at.push(at);
-            at += c.code.len() * 4;
+            at += c.code.byte_len();
         }
         let mut image = vec![0u8; at.next_multiple_of(16)];
         let mut veneer = |words: [u32; 2], to: usize| {
@@ -574,9 +580,10 @@ impl Image {
         let imports = Import::ALL.map(|i| {
             let name = &i.symbol()[1..];
             match i {
-                Import::Stdout => veneer(VALUE, &raw const __stdoutp as usize),
+                Import::C(CFn::Stdout) => veneer(VALUE, &raw const __stdoutp as usize),
+                Import::C(CFn::Stdin) => veneer(VALUE, symbol(name)),
                 Import::Printf if !real => veneer(JUMP, pon_test_printf as *const () as usize),
-                Import::Fwrite if !real => veneer(JUMP, pon_test_fwrite as *const () as usize),
+                Import::C(CFn::Fwrite) if !real => veneer(JUMP, pon_test_fwrite as *const () as usize),
                 Import::C(CFn::Exit) if !real => veneer(JUMP, pon_test_exit as *const () as usize),
                 Import::C(CFn::Write) if !real => veneer(JUMP, pon_test_write_error as *const () as usize),
                 Import::Fmod | Import::C(_) if !real => veneer(JUMP, wrapper(name)),
@@ -610,7 +617,18 @@ impl Image {
                     at
                 })
                 .collect();
-            let mut words = c.code.clone();
+            let tables: Vec<usize> = c
+                .tables
+                .iter()
+                .map(|t| {
+                    assert!(t.links.is_empty() && t.funcs.is_empty(), "the tests of the linker and of the front end have these");
+                    let at = image.len().next_multiple_of(8);
+                    image.resize(at, 0);
+                    image.extend_from_slice(&t.bytes);
+                    at
+                })
+                .collect();
+            let mut words = c.code.arm64().to_vec();
             for r in &c.relocs {
                 let to = match r.target {
                     Target::Func(s) => by_sym[&s],
@@ -621,9 +639,12 @@ impl Image {
                     Target::Runtime(Runtime::PanicBytes) => bytes_at,
                     Target::Runtime(r) => code_at[runtime_at(r)],
                     Target::Str(n) => strs[n as usize],
+                    Target::Table(n) => tables[n as usize],
                     Target::FnLine => line,
                     Target::FnLineOf(_) => unreachable!("only the optimizer uses this"),
                     Target::FileName => file_name,
+                    // It stands before the image.
+                    Target::Heap => 0usize.wrapping_sub(HEAP_SIZE),
                 } as i64;
                 let from = code as i64 + r.at as i64 * 4;
                 let w = &mut words[r.at as usize];
@@ -641,6 +662,7 @@ impl Image {
                         assert_eq!(*w & 0xFFFF_FC00, 0x9100_0000);
                         *w |= (to as u32 & 0xFFF) << 10;
                     }
+                    RelocKind::Disp32 | RelocKind::RipRel32 => unreachable!("x86-64 reloc in ARM64 loader"),
                 }
             }
             writes.push((code, words));
@@ -652,18 +674,21 @@ impl Image {
         }
         let len = image.len().next_multiple_of(16384);
         unsafe {
-            let base = mmap(std::ptr::null_mut(), len, 3, 0x1002, -1, 0);
+            let base = mmap(std::ptr::null_mut(), HEAP_SIZE + len, 3, 0x1002, -1, 0);
             assert!(base as isize != -1, "mmap failed");
+            let base = base.byte_add(HEAP_SIZE);
             std::ptr::copy_nonoverlapping(image.as_ptr(), base.cast::<u8>(), image.len());
             assert_eq!(mprotect(base, len, 5), 0, "mprotect failed");
             sys_icache_invalidate(base, len);
             Image {
                 base: base.cast(),
-                len,
+                len: HEAP_SIZE + len,
                 funcs: by_sym,
                 start: code_at[runtime_at(Runtime::Start)],
                 print_f64: code_at[runtime_at(Runtime::PrintF64)],
+                print_f32: code_at[runtime_at(Runtime::PrintF32)],
                 format: code_at[runtime_at(Runtime::FormatF64)],
+                format_int: code_at[runtime_at(Runtime::FormatInt)],
                 _lock: lock,
             }
         }
@@ -677,11 +702,12 @@ impl Image {
         let mut regs = [0xDEAD_BEEF_DEAD_BEEFu64; 16];
         let mut next = [0, 8];
         for (&ty, &a) in f.locals.iter().zip(args) {
-            let next = &mut next[(ty == Ty::F64) as usize];
+            let next = &mut next[ty.is_float() as usize];
             regs[*next] = match ty {
                 Ty::I8 => 0xBAD0_BAD0 << 32 | a as i8 as u32 as u64,
                 Ty::I16 => 0xBAD0_BAD0 << 32 | a as i16 as u32 as u64,
                 Ty::I32 => 0xBAD0_BAD0 << 32 | a,
+                Ty::F32 => 0xBAD0_BAD0 << 32 | a,
                 _ => a,
             };
             *next += 1;
@@ -694,6 +720,7 @@ impl Image {
                 0 => Ran::Value(match f.ret {
                     Ty::Unit => 0,
                     Ty::F64 => same(Ty::F64, PON_TEST_D0),
+                    Ty::F32 => same(Ty::F32, PON_TEST_D0 & 0xFFFF_FFFF),
                     // The convention says what the rest of the register holds.
                     Ty::I8 | Ty::I16 if r.value as u32 != wide(f.ret, r.value) as u32 => return (Ran::Broken, vec![]),
                     Ty::I8 | Ty::I16 | Ty::I32 => mask(f.ret, r.value),
@@ -738,6 +765,17 @@ impl Image {
         }
     }
 
+    /// What `Runtime::PrintF32` prints.
+    pub fn print_f32(&self, x: f32) -> &[u8] {
+        unsafe {
+            let out = &mut *(&raw mut OUTPUT);
+            out.clear();
+            let regs = [x.to_bits() as u64 | 0xBAD0_BAD0 << 32; 16];
+            assert_eq!(pon_test_enter(self.base.add(self.print_f32).cast(), regs.as_ptr()).status, 0);
+            out
+        }
+    }
+
     /// Calls `Runtime::FormatF64` with a buffer of just the promised size, at the
     /// given distance from where it is aligned.
     pub fn format<'a>(&self, mode: u32, bits: u64, room: &'a mut Vec<u8>) -> &'a str {
@@ -748,10 +786,22 @@ impl Image {
         let mut regs = [bits; 16];
         regs[0] = unsafe { room.as_ptr().add(GUARD) } as u64;
         regs[2] = 0xBAD << 32 | mode as u64;
-        let r = unsafe { pon_test_enter(self.base.add(self.format).cast(), regs.as_ptr()) };
+        let entry = if mode >= pon_codegen::FORMAT_UNSIGNED && mode <= pon_codegen::FORMAT_BOOL { self.format_int } else { self.format };
+        let r = unsafe { pon_test_enter(self.base.add(entry).cast(), regs.as_ptr()) };
         assert_eq!(r.status, 0);
         assert!(room[..GUARD].iter().chain(&room[GUARD + size..]).all(|&b| b == 0xEE), "wrote outside the buffer");
         std::str::from_utf8(&room[GUARD..GUARD + r.value as usize]).unwrap()
+    }
+
+    /// Calls `Runtime::FormatF64` into a caller-supplied buffer without per-call memset.
+    pub fn format_fast<'a>(&self, mode: u32, bits: u64, buf: &'a mut [u8; FORMAT_ROOM as usize]) -> &'a str {
+        let mut regs = [bits; 16];
+        regs[0] = buf.as_mut_ptr() as u64;
+        regs[2] = mode as u64;
+        let entry = if mode >= pon_codegen::FORMAT_UNSIGNED && mode <= pon_codegen::FORMAT_BOOL { self.format_int } else { self.format };
+        let r = unsafe { pon_test_enter(self.base.add(entry).cast(), regs.as_ptr()) };
+        assert_eq!(r.status, 0);
+        std::str::from_utf8(&buf[..r.value as usize]).unwrap()
     }
 
     /// Calls `Runtime::Start`.

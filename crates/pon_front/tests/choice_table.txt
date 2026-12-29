@@ -22,16 +22,16 @@ borrow-conflict | let mut a = p(); let r = &a.next; a.next.take(); println!("{:?
 assign-while-borrowed | let mut o = Some(s("a")); let r = o.insert(s("b")); o = None; r.push('c');
 ok | let mut o = Some(1); let old = o.replace(o.unwrap() + 1); println!("{:?} {:?}", old, o);
 borrow-conflict | let mut o = Some(1); let x = o.insert(2); println!("{}", o.unwrap() + *x);
-rust unsupported | let d = s("d"); let v: Vec<String> = vec![]; let r = v.first().unwrap_or(&d); println!("{r}"); drop(d);
-unsupported | let d = s("d"); let v: Vec<String> = vec![]; let r = v.first().unwrap_or(&d); drop(d); println!("{r}");
+ok | let d = s("d"); let v: Vec<String> = vec![]; let r = v.first().unwrap_or(&d); println!("{r}"); drop(d);
+borrow-conflict | let d = s("d"); let v: Vec<String> = vec![]; let r = v.first().unwrap_or(&d); drop(d); println!("{r}");
 borrowed-too-short | let v = vec![s("a")]; let r = v.first().unwrap_or(&s("tmp")); println!("{r}");
 ok | let v = vec![s("a")]; println!("{}", v.first().unwrap_or(&s("tmp")));
 ok | let a = p(); let n = a.next.unwrap(); println!("{} {}", a.name, n);
 use-after-move | let a = p(); let n = a.next.unwrap(); println!("{:?}", a);
 ok | let mut v = vec![1, 2]; let x = v.pop().unwrap() + v.pop().unwrap(); println!("{x} {:?}", v);
 borrow-conflict | let mut v = vec![s("a")]; let x = v.last_mut().unwrap(); let y = v.pop(); x.push('b');
-rust unsupported | let t = s("5"); let n: i32 = t.parse().unwrap(); drop(t); println!("{n}");
-unsupported | let t = s("ab"); let c = t.strip_prefix("a").unwrap_or(&t); drop(t); println!("{c}");
+ok | let t = s("5"); let n: i32 = t.parse().unwrap(); drop(t); println!("{n}");
+borrow-conflict | let t = s("ab"); let c = t.strip_prefix("a").unwrap_or(&t); drop(t); println!("{c}");
 ok | let mut a = p(); if let Some(x) = &mut a.next { x.push('1'); a.n = 2; x.push('2'); } println!("{:?}", a);
 assign-while-borrowed | let mut a = p(); if let Some(x) = &mut a.next { a.next = None; x.push('2'); }
 ok | let mut a = p(); while let Some(x) = a.next.take() { if x.len() < 4 { a.next = Some(x + "+"); } } println!("{:?}", a);
