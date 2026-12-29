@@ -799,7 +799,7 @@ impl Flow<'_, '_, '_> {
                 if n.op == make::ARRAY { self.uses(v, at); self.hand_over(from, r, t, at) } else { self.defines(r) }
                 return r;
             }
-            K::Exit => { self.value(n.a); self.end([NONE; 2]) }
+            K::Exit => { if n.a != NONE { self.value(n.a); } self.end([NONE; 2]) }
             K::Raw if matches!(n.op, crate::parse::special::ADDRESS | crate::parse::special::EXTENT) => self.look_at(&[self.p.extra[n.b as usize]], at),
             K::Raw => for i in n.b..n.b + n.c { self.value(self.p.extra[i as usize]); },
             K::Bin => {

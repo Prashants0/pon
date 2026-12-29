@@ -444,6 +444,9 @@ impl Import {
                     CFn::Ungetc => "_ungetc",
                     CFn::Fgetc => "_fgetc",
                     CFn::Mmap => "_mmap",
+                    CFn::Abort => "_abort",
+                    CFn::Confstr => "_confstr",
+                    CFn::ExePath => "__NSGetExecutablePath",
                     CFn::AttrFlags => "_posix_spawnattr_setflags",
                     CFn::AttrDefault => "_posix_spawnattr_setsigdefault",
                     CFn::AttrDrop => "_posix_spawnattr_destroy",
@@ -465,7 +468,7 @@ impl Import {
                     CFn::Calloc => "calloc", CFn::Write => "write", CFn::Exit => "exit", CFn::Strtod => "strtod",
                     CFn::Asin => "asin", CFn::Acos => "acos", CFn::Atan => "atan", CFn::Sinh => "sinh", CFn::Cosh => "cosh", CFn::Tanh => "tanh",
                     CFn::Exp2 => "exp2", CFn::ExpM1 => "expm1", CFn::Ln1p => "log1p", CFn::Cbrt => "cbrt", CFn::Hypot => "hypot", CFn::Fma => "fma",
-                    CFn::Mmap => "mmap",
+                    CFn::Mmap => "mmap", CFn::Abort => "abort",
                     _ => "", // Darwin-only helpers.
                 },
             },
@@ -484,7 +487,7 @@ impl Import {
                     CFn::Calloc => "calloc", CFn::Write => "_write", CFn::Exit => "exit", CFn::Strtod => "strtod",
                     CFn::Asin => "asin", CFn::Acos => "acos", CFn::Atan => "atan", CFn::Sinh => "sinh", CFn::Cosh => "cosh", CFn::Tanh => "tanh",
                     CFn::Exp2 => "exp2", CFn::ExpM1 => "expm1", CFn::Ln1p => "log1p", CFn::Cbrt => "cbrt", CFn::Hypot => "hypot", CFn::Fma => "fma",
-                    CFn::Mmap => "VirtualAlloc",
+                    CFn::Mmap => "VirtualAlloc", CFn::Abort => "abort",
                     _ => "", // Darwin-only helpers.
                 },
             },
@@ -551,14 +554,17 @@ pub enum CFn { Pow, Sin, Cos, Tan, Atan2, Exp, Ln, Log2, Log10, Malloc, Realloc,
     AttrDrop,
     AttrDefault,
     AttrFlags,
+    ExePath,
+    Confstr,
+    Abort,
     Mmap,
 }
 impl CFn {
-    pub const ALL: [CFn; 90] = [
+    pub const ALL: [CFn; 93] = [
         CFn::Pow, CFn::Sin, CFn::Cos, CFn::Tan, CFn::Atan2, CFn::Exp, CFn::Ln, CFn::Log2, CFn::Log10,
         CFn::Malloc, CFn::Realloc, CFn::Free, CFn::Memcpy, CFn::Memmove, CFn::Memset, CFn::Memcmp,
         CFn::Calloc, CFn::Write, CFn::Exit, CFn::Strtod,
-        CFn::Asin, CFn::Acos, CFn::Atan, CFn::Sinh, CFn::Cosh, CFn::Tanh, CFn::Exp2, CFn::ExpM1, CFn::Ln1p, CFn::Cbrt, CFn::Hypot, CFn::Fma, CFn::Argv, CFn::Getenv, CFn::Stdin, CFn::GetLine, CFn::Ferror, CFn::Flush, CFn::Errno, CFn::Stdout, CFn::Fwrite, CFn::Signal, CFn::Strerror, CFn::Fgetc, CFn::Ungetc, CFn::Open, CFn::Close, CFn::Read, CFn::Stat, CFn::Fstat, CFn::Lstat, CFn::Mkdir, CFn::Unlink, CFn::Rmdir, CFn::Rename, CFn::Opendir, CFn::Readdir, CFn::Closedir, CFn::Fchmod, CFn::Ftruncate, CFn::Fcntl, CFn::ClockGetTime, CFn::Nanosleep, CFn::Environ, CFn::Getcwd, CFn::Chdir, CFn::Spawn, CFn::ActionsInit, CFn::ActionsDrop, CFn::ActionsDup, CFn::ActionsClose, CFn::ActionsCwd, CFn::Wait, CFn::Pipe, CFn::Poll, CFn::Kill, CFn::Getpid, CFn::Openat, CFn::Unlinkat, CFn::Fdopendir, CFn::CloneFile, CFn::CopyFile, CFn::CopyAlloc, CFn::CopyFree, CFn::CopyGet, CFn::AttrInit, CFn::AttrDrop, CFn::AttrDefault, CFn::AttrFlags, CFn::Mmap,
+        CFn::Asin, CFn::Acos, CFn::Atan, CFn::Sinh, CFn::Cosh, CFn::Tanh, CFn::Exp2, CFn::ExpM1, CFn::Ln1p, CFn::Cbrt, CFn::Hypot, CFn::Fma, CFn::Argv, CFn::Getenv, CFn::Stdin, CFn::GetLine, CFn::Ferror, CFn::Flush, CFn::Errno, CFn::Stdout, CFn::Fwrite, CFn::Signal, CFn::Strerror, CFn::Fgetc, CFn::Ungetc, CFn::Open, CFn::Close, CFn::Read, CFn::Stat, CFn::Fstat, CFn::Lstat, CFn::Mkdir, CFn::Unlink, CFn::Rmdir, CFn::Rename, CFn::Opendir, CFn::Readdir, CFn::Closedir, CFn::Fchmod, CFn::Ftruncate, CFn::Fcntl, CFn::ClockGetTime, CFn::Nanosleep, CFn::Environ, CFn::Getcwd, CFn::Chdir, CFn::Spawn, CFn::ActionsInit, CFn::ActionsDrop, CFn::ActionsDup, CFn::ActionsClose, CFn::ActionsCwd, CFn::Wait, CFn::Pipe, CFn::Poll, CFn::Kill, CFn::Getpid, CFn::Openat, CFn::Unlinkat, CFn::Fdopendir, CFn::CloneFile, CFn::CopyFile, CFn::CopyAlloc, CFn::CopyFree, CFn::CopyGet, CFn::AttrInit, CFn::AttrDrop, CFn::AttrDefault, CFn::AttrFlags, CFn::ExePath, CFn::Confstr, CFn::Abort, CFn::Mmap,
     ];
     /// Parameter types and result. The results of Memcpy, Memmove and Memset
     /// repeat the first argument and are dropped. Only the sign of Memcmp's counts.
@@ -631,6 +637,9 @@ impl CFn {
             CFn::AttrDrop => (&[Usize], I32),
             CFn::AttrDefault => (&[Usize, Usize], I32),
             CFn::AttrFlags => (&[Usize, I32], I32),
+            CFn::ExePath => (&[Usize, Usize], I32),
+            CFn::Confstr => (&[I32, Usize, Usize], Usize),
+            CFn::Abort => (&[], Unit),
             CFn::Mmap => (&[Usize, Usize, I32, I32, I32, I64], Usize),
         }
     }

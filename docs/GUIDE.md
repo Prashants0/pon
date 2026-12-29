@@ -52,7 +52,10 @@ appear after a fix. A program is one file.
   Paths use `Path`, `PathBuf`, `OsStr` and `OsString`.
 - Measure elapsed time with `Instant`, read the clock with `SystemTime`, or pass a `Duration` to `std::thread::sleep`.
 - Pass arguments with `pon run FILE.pon -- ARG ..`. Use `std::env` for arguments, variables and the working directory.
+  Use `args_os` to preserve non-UTF-8 arguments. During `pon run`, `current_exe()` identifies the Pon runner.
+  Build an executable when a program needs to start another copy of itself.
   Launch child processes with `Command`, redirect their streams with `Stdio` and check their `ExitStatus`.
+  Programs that can launch children run in the client's terminal session even when the daemon compiles them.
 - `Rc`, `Weak`, `Cell`, `RefCell` (`Rc<RefCell<Node>>`), `PhantomData`, `i64::from_str_radix`.
 - `std::mem::{take, replace, swap}`, `std::cmp::{max, min, Ordering, Reverse}`, `sort_by`, `sort_by_key`, `sort_unstable`, `f64::total_cmp`.
 

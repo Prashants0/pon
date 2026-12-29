@@ -719,14 +719,22 @@ pub fn args() -> Args {
     while load_usize(end) != 0 { end += 8; }
     Args { front, end }
 }
-impl Iterator for Args {
-    type Item = String;
-    fn next(&mut self) -> Option<String> {
+impl Args {
+    fn next_os(&mut self) -> Option<OsString> {
         if self.front == self.end { return None; }
         let p = self.front;
         self.front += 8;
-        Some(OsString { bytes: sys_bytes(load_usize(p)).to_vec() }.into_string().unwrap())
+        Some(OsString { bytes: sys_bytes(load_usize(p)).to_vec() })
     }
+    fn next_back_os(&mut self) -> Option<OsString> {
+        if self.front == self.end { return None; }
+        self.end -= 8;
+        Some(OsString { bytes: sys_bytes(load_usize(self.end)).to_vec() })
+    }
+}
+impl Iterator for Args {
+    type Item = String;
+    fn next(&mut self) -> Option<String> { Some(self.next_os()?.into_string().unwrap()) }
     fn size_hint(&self) -> (usize, Option<usize>) {
         let n = (self.end - self.front) / 8;
         (n, Some(n))
@@ -734,9 +742,29 @@ impl Iterator for Args {
 }
 impl ExactSizeIterator for Args {}
 impl DoubleEndedIterator for Args {
-    fn next_back(&mut self) -> Option<String> {
-        if self.front == self.end { return None; }
-        self.end -= 8;
-        Some(OsString { bytes: sys_bytes(load_usize(self.end)).to_vec() }.into_string().unwrap())
+    fn next_back(&mut self) -> Option<String> { Some(self.next_back_os()?.into_string().unwrap()) }
+}
+
+// Darwin returns a size including the trailing NUL in both calls.
+pub fn current_exe() -> IoResult<PathBuf> {
+    let mut size = 0u32;
+    c__NSGetExecutablePath(0, address(&mut size));
+    if size == 0 { return Err(IoError::last_os_error()); }
+    let mut bytes = vec![0u8; size as usize];
+    if c__NSGetExecutablePath(address(&mut bytes[..]), address(&mut size)) != 0 { return Err(IoError::last_os_error()); }
+    bytes.pop();
+    Ok(PathBuf::from(OsString { bytes }))
+}
+pub fn temp_dir() -> PathBuf {
+    if let Some(dir) = var_os("TMPDIR") { return PathBuf::from(dir); }
+    let size = c_confstr(65537, 0, 0); // _CS_DARWIN_USER_TEMP_DIR
+    if size != 0 {
+        let mut bytes = vec![0u8; size];
+        let n = c_confstr(65537, address(&mut bytes[..]), size);
+        if n > 0 && n <= size {
+            bytes.truncate(n - 1);
+            return PathBuf::from(OsString { bytes });
+        }
     }
+    PathBuf::from("/tmp")
 }

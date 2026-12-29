@@ -313,6 +313,7 @@ impl State {
                 self.stderr.push_str(&String::from_utf8_lossy(b));
                 return Ok(a[2]);
             }
+            CFn::Abort => return Err(Stop::Exit(134)),
             CFn::Exit => return Err(Stop::Exit(a[0] as i32)),
             CFn::Realloc => return self.mem.realloc(a[0], a[1]).map_err(broken)?.ok_or(Stop::Limit),
             CFn::Free => self.mem.free(a[0]),

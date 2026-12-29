@@ -318,11 +318,29 @@ pub fn rustc_builds(src: &str, dir: &std::path::Path) -> bool {
     rustc(Command::new("rustc").args(["--edition", "2024", "-Cdebuginfo=0", "-Awarnings", "-o"]).arg(dir.join("built")).arg(&file), dir).status.success()
 }
 
+/// A batched program lives in its own module. Rewrite crate paths even
+/// when edits left whitespace before `::`, without changing string literals.
+fn in_module(src: &str, module: &str) -> String {
+    if !src.contains("crate") { return src.to_owned() }
+    let mut out = String::new();
+    let mut start = 0;
+    for pair in tokens(src).windows(2) {
+        let [(a, b), (c, _)] = [pair[0], pair[1]];
+        if &src[a..b] == "crate" && src[c..].starts_with("::") {
+            out.push_str(&src[start..c + 2]);
+            out.push_str(module);
+            start = c;
+        }
+    }
+    out.push_str(&src[start..]);
+    out
+}
+
 /// Which of the programs rustc rejects, with its first error for each.
 pub fn rustc_rejects(srcs: &[String], dir: &std::path::Path) -> Vec<Option<String>> {
     let mut errors: Vec<Option<String>> = vec![None; srcs.len()];
     // A file each, so that bad syntax in one does not hide the others.
-    for (i, s) in srcs.iter().enumerate() { std::fs::write(dir.join(format!("m{i}.rs")), s.replace("crate::", &format!("crate::m{i}::"))).unwrap() }
+    for (i, s) in srcs.iter().enumerate() { std::fs::write(dir.join(format!("m{i}.rs")), in_module(s, &format!("m{i}"))).unwrap() }
     // Later phases only run once earlier ones pass, so drop what failed and repeat.
     loop {
         if errors.iter().all(Option::is_some) { return errors }
@@ -365,16 +383,16 @@ pub fn rustc_run_all(srcs: &[String], dir: &PathBuf) -> Vec<(String, End)> {
         writeln!(text, "mod s{i} {{").unwrap();
         firsts.push(text.matches('\n').count() as u32);
         // As a module here, the program is no longer what `crate` means.
-        let s = s.replace("crate::", &format!("crate::s{i}::"));
-        writeln!(text, "{s}\npub fn start__() {{ if format!(\"{{:?}}\", std::process::Termination::report(main())) != format!(\"{{:?}}\", std::process::ExitCode::SUCCESS) {{ print!(\"\\u{{4}}\") }} }}\n}}").unwrap();
+        let s = in_module(s, &format!("s{i}"));
+        writeln!(text, "{s}\npub fn start__() {{ if format!(\"{{:?}}\", std::process::Termination::report(main())) != format!(\"{{:?}}\", std::process::ExitCode::SUCCESS) {{ print!(\"\\u{{4}}exit\\u{{4}}\") }} }}\n}}").unwrap();
     }
     text += "fn main() {\n std::panic::set_hook(Box::new(|i| {
         let l = i.location().unwrap();
         let m = i.payload().downcast_ref::<String>().cloned().or(i.payload().downcast_ref::<&str>().map(|s| s.to_string()));
         let line = if l.file().ends_with(\"all.rs\") { l.line() } else { 0 };
-        print!(\"\\u{1}{line}\\u{2}{}\\u{2}{}\", l.column(), m.unwrap());
+        print!(\"\\u{1}panic\\u{1}{line}\\u{2}{}\\u{2}{}\", l.column(), m.unwrap());
     }));\n";
-    for i in 0..srcs.len() { writeln!(text, " let _ = std::panic::catch_unwind(s{i}::start__); print!(\"\\u{{3}}\");").unwrap() }
+    for i in 0..srcs.len() { writeln!(text, " let _ = std::panic::catch_unwind(s{i}::start__); print!(\"\\u{{3}}end\\u{{3}}\");").unwrap() }
     text += "}\n";
     let (file, exe) = (dir.join("all.rs"), dir.join("all"));
     std::fs::write(&file, text).unwrap();
@@ -384,11 +402,11 @@ pub fn rustc_run_all(srcs: &[String], dir: &PathBuf) -> Vec<(String, End)> {
         Command::new("timeout").arg("10").arg(&exe).output().unwrap()
     } else { Command::new(&exe).output().unwrap() };
     let text = String::from_utf8(out.stdout).unwrap();
-    let runs: Vec<&str> = text.split_terminator('\u{3}').collect();
+    let runs: Vec<&str> = text.split_terminator("\u{3}end\u{3}").collect();
     assert_eq!(runs.len(), srcs.len(), "rustc build stopped early: {}", String::from_utf8_lossy(&out.stderr));
-    runs.iter().zip(firsts).map(|(r, first)| match r.split_once('\u{1}').filter(|x| x.1.contains('\u{2}')) {
+    runs.iter().zip(firsts).map(|(r, first)| match r.split_once("\u{1}panic\u{1}").filter(|x| x.1.contains('\u{2}')) {
         // `main` gave an error.
-        None => match r.strip_suffix('\u{4}') { Some(out) => (out.to_string(), End::Exit(1)), None => (r.to_string(), End::Done) },
+        None => match r.strip_suffix("\u{4}exit\u{4}") { Some(out) => (out.to_string(), End::Exit(1)), None => (r.to_string(), End::Done) },
         Some((out, p)) => {
             let mut f = p.splitn(3, '\u{2}');
             let mut num = || f.next().unwrap().parse::<u32>().unwrap();

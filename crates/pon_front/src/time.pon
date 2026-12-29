@@ -15,6 +15,14 @@ impl Duration {
         if secs > u64::MAX - extra { panic!("overflow in Duration::new"); }
         Duration { secs: secs + extra, nanos: nanos % 1000000000 }
     }
+    pub const fn from_mins(mins: u64) -> Self {
+        if mins > u64::MAX / 60 { panic!("overflow in Duration::from_mins"); }
+        Duration::from_secs(mins * 60)
+    }
+    pub const fn from_hours(hours: u64) -> Self {
+        if hours > u64::MAX / 3600 { panic!("overflow in Duration::from_hours"); }
+        Duration::from_secs(hours * 3600)
+    }
     pub const fn from_secs(secs: u64) -> Self { Duration { secs, nanos: 0 } }
     pub const fn from_millis(ms: u64) -> Self { Duration { secs: ms / 1000, nanos: (ms % 1000) as u32 * 1000000 } }
     pub const fn from_micros(us: u64) -> Self { Duration { secs: us / 1000000, nanos: (us % 1000000) as u32 * 1000 } }
@@ -64,6 +72,16 @@ impl Mul<u32> for Duration {
 impl Div<u32> for Duration {
     type Output = Duration;
     fn div(self, rhs: u32) -> Duration { self.checked_div(rhs).expect("divide by zero error when dividing duration by scalar") }
+}
+impl Mul<Duration> for u32 {
+    type Output = Duration;
+    fn mul(self, d: Duration) -> Duration { d * self }
+}
+impl Sum<Duration> for Duration {
+    fn sum<I: Iterator<Item = Duration>>(of: I) -> Duration { of.fold(Duration::ZERO, |a, b| a + b) }
+}
+impl<'a> Sum<&'a Duration> for Duration {
+    fn sum<I: Iterator<Item = &'a Duration>>(of: I) -> Duration { of.fold(Duration::ZERO, |a, b| a + *b) }
 }
 impl MulAssign<u32> for Duration { fn mul_assign(&mut self, n: u32) { *self = *self * n; } }
 impl DivAssign<u32> for Duration { fn div_assign(&mut self, n: u32) { *self = *self / n; } }

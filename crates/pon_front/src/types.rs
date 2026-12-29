@@ -2102,7 +2102,16 @@ impl Types<'_> {
             } else if is_std(s.sym) {
                 match self.sigs.name(s.sym) {
                     "Empty" => continue,
-                    "StdinLock" if need == SYNC => continue,
+                    "StdinLock" | "StdoutLock" | "StderrLock" if need == SYNC => continue,
+                    // These handles own their descriptors or wrap owned data.
+                    // Args and Vars deliberately remain non-Send and non-Sync.
+                    "OffsetError" | "ErrorKind" | "BufReader" | "Cursor" | "IntoInnerError" | "IoBytes" |
+                    "IoChain" | "IoEmpty" | "IoRepeat" | "IoSplit" | "IoTake" | "Sink" | "Stderr" |
+                    "DirEntry" | "File" | "FileType" | "Metadata" | "OpenOptions" | "OsStr" |
+                    "Path" | "PathBuf" | "PathDisplay" | "ReadDir" | "Duration" | "SystemTime" |
+                    "SystemTimeError" | "Instant" | "TryFromFloatSecsError" | "FloatSecsKind" |
+                    "Command" | "Child" | "ChildStdin" | "ChildStdout" | "ChildStderr" |
+                    "ExitCode" | "ExitStatus" | "Stdio" | "Output" => {}
                     "Cell" | "RefCell" if need == SEND => {}
                     "PhantomData" | "Box" => { pending.push((s.args[0], need)); continue }
                     // Library storage often uses integers in place of Rust's

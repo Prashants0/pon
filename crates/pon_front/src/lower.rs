@@ -856,8 +856,12 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
 
     #[inline(never)]
     fn exit_expr(&mut self, n: Node) -> Value {
-        let a = self.expr(n.a, To::Value);
-        self.emit(Inst::CallC { f: CFn::Exit, args: vec![a] });
+        if n.a == NONE {
+            self.emit(Inst::CallC { f: CFn::Abort, args: vec![] });
+        } else {
+            let a = self.expr(n.a, To::Value);
+            self.emit(Inst::CallC { f: CFn::Exit, args: vec![a] });
+        }
         self.end(Term::Unreachable);
         NO_VALUE
     }

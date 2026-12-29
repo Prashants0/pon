@@ -1855,6 +1855,9 @@ fn main()->ExitCode{
  println!("{:?}",env::var("CHECK_ME=x"));
  println!("{:#?} {:#?} {:>30?}",std::time::UNIX_EPOCH,std::process::ExitStatus::default(),ExitCode::from(3));
  println!("{:#?}",Command::new("echo").arg("hi").env("X","y").env_remove("PATH").current_dir(".").stdin(Stdio::null()).stdout(Stdio::inherit()).stderr(Stdio::piped()));
+ let mut producer=Command::new("/bin/sh").envs([("VAR","done"),("A","abc")]).args(["-c","echo $VAR"]).stdout(Stdio::piped()).spawn().unwrap();
+ let piped=Command::new("/bin/cat").stdin(producer.stdout.take().unwrap()).output().unwrap();
+ println!("{:?} {:?}",piped,producer.wait());
  let dir=env::current_dir().unwrap();
  env::set_current_dir(&dir).unwrap();
  println!("{:?} {:?} {}",env::var("CHECK_ME"),env::var_os("CHECK_ME"),env::vars().any(|(k,v)|k=="CHECK_ME" && v=="123"));
@@ -2118,5 +2121,24 @@ fn mixed_pipelines_in_both_modes() {
         let ours = e.pon(format!("run mixed.pon {mode}").trim_end());
         assert_eq!(ours.code, Some(0), "{}", ours.err);
         assert_eq!(ours.out.as_bytes(), theirs.stdout, "{src}");
+    }
+}
+
+#[test]
+fn native_argument_bytes_and_environment_paths() {
+    use std::os::unix::ffi::OsStrExt;
+    let e = Env::new();
+    e.write("os.rs", r#"fn main(){
+        let mut args = std::env::args_os();
+        assert_eq!(args.len(), 2);
+        assert_eq!(args.next_back().unwrap().as_encoded_bytes(), &[255, 99]);
+        assert!(std::env::current_exe().unwrap().is_absolute());
+        println!("{:?}", std::env::temp_dir());
+    }"#);
+    for mode in ["", " --release", " --no-daemon"] {
+        let out = e.cmd(&format!("run{mode} os.rs --")).arg(std::ffi::OsStr::from_bytes(&[255,99]))
+            .env("TMPDIR", "a b").output().unwrap();
+        assert!(out.status.success(), "{out:?}");
+        assert_eq!(out.stdout, b"\"a b\"\n");
     }
 }

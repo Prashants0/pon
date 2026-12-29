@@ -379,12 +379,14 @@ pub fn touches(f: &Func, s: &Slots, lent: &[Lent], op: &Op, ty: Ty, range: impl 
                 CFn::Memset => at(0, count(a[2]), false, true),
                 CFn::Memcmp => { at(0, count(a[2]), true, false); at(1, count(a[2]), true, false) }
                 CFn::Fcntl => at(2, None, true, true),
+                CFn::ExePath => { at(0, None, false, true); at(1, None, true, true) }
+                CFn::Confstr => at(1, count(a[2]), false, true),
                 CFn::ClockGetTime => at(1, None, false, true),
                 CFn::Nanosleep => { at(0, None, true, false); at(1, None, false, true) }
-                CFn::Getcwd | CFn::Pipe | CFn::ActionsInit => at(0, None, false, true),
+                CFn::Getcwd | CFn::Pipe | CFn::ActionsInit | CFn::AttrInit => at(0, None, false, true),
                 CFn::Chdir => at(0, None, true, false),
-                CFn::ActionsDup | CFn::ActionsDrop | CFn::ActionsClose | CFn::Poll => at(0, None, true, true),
-                CFn::ActionsCwd => { at(0, None, true, true); at(1, None, true, false) }
+                CFn::AttrDrop | CFn::AttrFlags | CFn::ActionsDup | CFn::ActionsDrop | CFn::ActionsClose | CFn::Poll => at(0, None, true, true),
+                CFn::ActionsCwd | CFn::AttrDefault => { at(0, None, true, true); at(1, None, true, false) }
                 CFn::Wait => at(1, None, false, true),
                 CFn::CloneFile => at(2, None, true, false),
                 CFn::CopyFile | CFn::CopyGet | CFn::CopyFree | CFn::Spawn => out(Write::All, true, true),

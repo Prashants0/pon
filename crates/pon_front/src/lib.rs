@@ -980,7 +980,10 @@ fn function(mut p: parse::Parser, mut tt: types::Types, item: Source, sym: SymId
     tt.wants.clear();
     if known.is_some() && !matches!(mode, Mode::Copy(_)) && p.diags.is_empty() && !tt.blocked { p.diags.extend(fixed::wrong(&p, &checked, &tt, h.constant)) }
     let plan = if let Mode::Copy(plan) = mode { Some(&**plan) } else { None };
-    if checked.needs_flow && !tt.blocked && (plan.is_none() || !checked.inner.is_empty()) { flow::check(&mut p, &mut checked, &mut tt, (sym, &sig, ret), body, item.line - line, plan) }
+    if checked.needs_flow && !tt.blocked && (plan.is_none() || !checked.inner.is_empty()) {
+        // An unscanned item can start on line one even with leading attributes.
+        flow::check(&mut p, &mut checked, &mut tt, (sym, &sig, ret), body, item.line.saturating_sub(line), plan)
+    }
     if !p.diags.is_empty() || tt.blocked { return Err(finish(p.diags)) }
     if let Mode::Template = mode {
         let plan = checked.plan(&tt);

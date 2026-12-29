@@ -164,6 +164,14 @@ impl Checker<'_, '_, '_> {
             t = if self.is_reference(to) { self.single(n.a) } else { to };
         }
         let t = self.tt.boxed(t).unwrap_or(t);
+        // A recursive call exposes its bounds, but invoking the result also
+        // needs the closure type when we make the concrete copy.
+        if is_param(t) && let Some((of, env, i)) = &self.tt.param(t).hidden
+            && let Some((this, own)) = &self.tt.checked && this == of
+            && env.iter().zip(own).all(|(a, b)| self.tt.same(*a, *b))
+            && self.tt.hiding.get(*i as usize).is_some_and(|v| self.is_unknown(self.res(*v))) {
+            self.unknown_type(n.a);
+        }
         let found = self.tt.called_as(t).map(|(p, r)| (self.tt.parts(p, Kind::Tuple).to_vec(), r)).or_else(|| self.given_call(t));
         let Some((params, ret)) = found else {
             if t == NEVER || self.is_unknown(t) { self.unknown_type(n.a) } else if t != ERR {

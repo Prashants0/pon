@@ -95,7 +95,7 @@ impl Display for ErrorKind {
         })
     }
 }
-pub struct IoError { code: Option<i32>, kind: ErrorKind, message: Option<String>, custom: Option<Box<dyn Error>> }
+pub struct IoError { code: Option<i32>, kind: ErrorKind, message: Option<String>, custom: Option<Box<dyn Error + Send + Sync>> }
 pub type IoResult<T> = Result<T, IoError>;
 impl IoError {
     pub fn kind(&self) -> ErrorKind { self.kind }
@@ -104,10 +104,10 @@ impl IoError {
     pub fn from_raw_os_error(code: i32) -> Self {
         IoError { code: Some(code), kind: sys_kind(code), message: None, custom: None }
     }
-    pub fn new<S: Into<Box<dyn Error>>>(kind: ErrorKind, msg: S) -> Self {
+    pub fn new<S: Into<Box<dyn Error + Send + Sync>>>(kind: ErrorKind, msg: S) -> Self {
         IoError { code: None, kind, message: None, custom: Some(msg.into()) }
     }
-    pub fn other<S: Into<Box<dyn Error>>>(msg: S) -> Self { Self::new(ErrorKind::Other, msg) }
+    pub fn other<S: Into<Box<dyn Error + Send + Sync>>>(msg: S) -> Self { Self::new(ErrorKind::Other, msg) }
 }
 impl From<ErrorKind> for IoError {
     fn from(kind: ErrorKind) -> Self { IoError { code: None, kind, message: None, custom: None } }

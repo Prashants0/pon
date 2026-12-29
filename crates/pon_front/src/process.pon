@@ -1,5 +1,16 @@
 pub struct Args { front: usize, end: usize }
-#[derive(Debug)]
+pub struct ArgsOs { inner: Args }
+pub fn args_os() -> ArgsOs { ArgsOs { inner: args() } }
+impl Iterator for ArgsOs {
+    type Item = OsString;
+    fn next(&mut self) -> Option<OsString> { self.inner.next_os() }
+    fn size_hint(&self) -> (usize, Option<usize>) { self.inner.size_hint() }
+}
+impl ExactSizeIterator for ArgsOs {}
+impl DoubleEndedIterator for ArgsOs {
+    fn next_back(&mut self) -> Option<OsString> { self.inner.next_back_os() }
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum VarError { NotPresent, NotUnicode(OsString) }
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 pub struct OsString { bytes: Vec<u8> }
@@ -36,7 +47,7 @@ impl Debug for OsString {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
 pub struct ExitCode(u8);
 impl ExitCode {
     pub const SUCCESS: ExitCode = ExitCode(0);
@@ -115,6 +126,10 @@ impl Command {
         self.change(key.as_ref().to_os_string(), Some(value.as_ref().to_os_string()));
         self
     }
+    pub fn envs<I: IntoIterator<Item=(K, V)>, K: AsRef<OsStr>, V: AsRef<OsStr>>(&mut self, vars: I) -> &mut Self {
+        for (key, value) in vars { self.env(key, value); }
+        self
+    }
     pub fn env_remove<K: AsRef<OsStr>>(&mut self, key: K) -> &mut Self {
         self.change(key.as_ref().to_os_string(), None);
         self
@@ -172,6 +187,9 @@ impl Debug for Output {
 pub struct ChildStdin { file: File }
 pub struct ChildStdout { file: File }
 pub struct ChildStderr { file: File }
+impl From<ChildStdin> for Stdio { fn from(stream: ChildStdin) -> Self { Stdio::from(stream.file) } }
+impl From<ChildStdout> for Stdio { fn from(stream: ChildStdout) -> Self { Stdio::from(stream.file) } }
+impl From<ChildStderr> for Stdio { fn from(stream: ChildStderr) -> Self { Stdio::from(stream.file) } }
 impl IoWrite for ChildStdin {
     fn write(&mut self, buf: &[u8]) -> IoResult<usize> { self.file.write(buf) }
     fn flush(&mut self) -> IoResult<()> { Ok(()) }

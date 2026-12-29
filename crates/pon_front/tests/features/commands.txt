@@ -4,3 +4,5 @@ ok | use std::process::{ExitCode,ExitStatus}; fn main(){let s=ExitStatus::defaul
 bad-main | fn main() -> Result<u8, String> { Ok(1) }
 unknown-method | fn main(){let _ = std::env::vars().len();}
 missing-trait | fn main(){let _ = std::env::vars_os().rev();}
+ok | fn main(){let e=std::env::VarError::NotPresent;println!("{:?} {}",std::process::ExitCode::default(),e.clone()==e);}
+ok | use std::process::abort;fn main(){let n = if false { abort() } else { 2 }; println!("{n}");}

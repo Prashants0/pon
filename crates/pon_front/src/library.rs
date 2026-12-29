@@ -85,6 +85,8 @@ macro_rules! memory {
             Raw { name: "c_posix_spawnattr_destroy", args: &[USIZE], ret: I32, what: Do::C(CFn::AttrDrop) },
             Raw { name: "c_posix_spawnattr_setsigdefault", args: &[USIZE, USIZE], ret: I32, what: Do::C(CFn::AttrDefault) },
             Raw { name: "c_posix_spawnattr_setflags", args: &[USIZE, I32], ret: I32, what: Do::C(CFn::AttrFlags) },
+            Raw { name: "c__NSGetExecutablePath", args: &[USIZE, USIZE], ret: I32, what: Do::C(CFn::ExePath) },
+            Raw { name: "c_confstr", args: &[I32, USIZE, USIZE], ret: USIZE, what: Do::C(CFn::Confstr) },
             Raw { name: "c_errno", args: &[], ret: USIZE, what: Do::C(CFn::Errno) },
             Raw { name: "c_strerror", args: &[I32], ret: USIZE, what: Do::C(CFn::Strerror) },
             Raw { name: "c_write", args: &[I32, USIZE, USIZE], ret: I64, what: Do::C(CFn::Write) },
