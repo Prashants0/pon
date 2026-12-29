@@ -9,7 +9,7 @@ jobs:
     timeout-minutes: 60
     strategy:
       fail-fast: false
-      matrix: { what: ["bash lx/guard3.sh target/release/pon", "bash lx/random.sh 71", "bash lx/random.sh 72"] }
+      matrix: { what: ["bash lx/found.sh target/release/pon"] }
     steps:
       - uses: actions/checkout@v7
       - run: rustup toolchain install $RUST --profile minimal && rustup default $RUST
