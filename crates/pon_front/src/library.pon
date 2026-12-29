@@ -734,9 +734,9 @@ fn digits_end(at: usize, n: usize, from: usize) -> usize {
     while i < n && load_u8(at + i) - 48 < 10 { i += 1; }
     i
 }
-fn parse_f64(at: usize, n: usize, wrong: usize) -> f64 {
+fn float_copy(at: usize, n: usize, wrong: usize) -> usize {
     store_u32(wrong, 0);
-    if n == 0 { store_u32(wrong, 1); return 0.0; }
+    if n == 0 { store_u32(wrong, 1); return 0; }
     let first = load_u8(at);
     let start = if first == 45 || first == 43 { 1 } else { 0 };
     // Digits, perhaps with a point before, in or after them, and perhaps an exponent.
@@ -754,16 +754,25 @@ fn parse_f64(at: usize, n: usize, wrong: usize) -> f64 {
         if end == i { count = 0; }
         i = end;
     }
-    if (count == 0 || i != n) && !is_named(at + start, n - start) { store_u32(wrong, 2); return 0.0; }
+    if (count == 0 || i != n) && !is_named(at + start, n - start) { store_u32(wrong, 2); return 0; }
     let copy = fresh(n + 1);
     memcpy(copy, at, n);
     store_u8(copy + n, 0);
+    copy
+}
+fn parse_f64(at: usize, n: usize, wrong: usize) -> f64 {
+    let copy = float_copy(at, n, wrong);
+    if copy == 0 { return 0.0; }
     let v = strtod(copy, 0);
     free(copy);
     v
 }
 fn parse_f32(at: usize, n: usize, wrong: usize) -> f32 {
-    parse_f64(at, n, wrong) as f32
+    let copy = float_copy(at, n, wrong);
+    if copy == 0 { return 0.0f32; }
+    let v = strtof(copy, 0);
+    free(copy);
+    v
 }
 // `inf`, `infinity` or `nan`
 fn is_named(at: usize, n: usize) -> bool {

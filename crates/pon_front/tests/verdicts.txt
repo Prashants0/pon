@@ -277,7 +277,7 @@ ok | fn f(x:bool)->i32{ let (y) = 1; y }
 ok | fn f(x:bool)->i32{ let y:(i32) = 1; y }
 ok | fn f(x:bool)->(i32){ 1 }
 ok | fn f(x:bool)->i32{ let y = 1 else {return 1}; y }
-rust unsupported | fn f(x:bool)->i32{ _ = 5; 1 }
+ok | fn f(x:bool)->i32{ _ = 5; 1 }
 ok | fn f(x:bool)->i32{ if (x) {1} else {2} }
 ok | fn f(x:bool)->i32{ if {x} {1} else {2} }
 ok | fn f(x:bool)->i32{ if x & {x} {1} else {2} }

@@ -169,7 +169,9 @@ impl Flow<'_, '_, '_> {
             return;
         }
         if let Some(c) = s.closure {
-            // What it is given goes the other way.
+            // The type of a closure or a function is that of one only. A pointer to a function can be used as
+            // one that takes more: what it is given goes the other way.
+            if args.is_empty() { way = Way::Both }
             let c = &self.tt.closures[c as usize];
             let all: Vec<Tv> = self.tt.fields_of(s).iter().map(|f| f.ty).chain([c.params, c.ret]).collect();
             for (k, t) in all.iter().enumerate() { self.each_slot(*t, i, if k == all.len() - 2 { way.turned() } else { way }, f) }
@@ -371,7 +373,8 @@ impl Flow<'_, '_, '_> {
         match t {
             Type::Ref(l, inner) | Type::RefMut(l, inner) => {
                 mark(new, *l, both || matches!((t, &**inner), (Type::RefMut(..), Type::Dyn(of)) if of.1 == LINK));
-                self.lasts(new, inner, *l, std);
+                // The library's own references for ever are pointers: `Rc` drops what they lead to.
+                if !std || *l != STATIC { self.lasts(new, inner, *l, std) }
                 self.learn(inner, both || matches!(t, Type::RefMut(..)), std, new);
             }
             Type::Slice(t) | Type::Vec(t) | Type::Option(t) => self.learn(t, both, std, new),
@@ -389,7 +392,7 @@ impl Flow<'_, '_, '_> {
             Type::Dyn(of) => {
                 for p in of.0.parts() { self.learn(p, true, std, new); p.walk(&mut |t| if let Type::Param(i) = t { new.fixed_types |= 1 << i }) }
                 if of.1 != LINK { mark(new, of.1, both) }
-                for l in of.0.parts().flat_map(Type::lifetimes) { if l < BOUND { mark(new, l, true) } }
+                for l in of.0.parts().flat_map(Type::lifetimes) { mark(new, l, true) }
             }
             Type::Of(of) => {
                 let Some((sym, sig)) = self.tt.sigs.look(&of.name, std) else { return };

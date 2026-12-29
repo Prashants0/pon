@@ -197,8 +197,9 @@ pub type Head<'h> = (SymId, &'h FnSig, Tv);
 
 /// Find out what closures keep, by the plan if there is one, and check the function if there is none.
 pub fn check(p: &mut Parser, c: &mut Checked, tt: &mut Types, head: Head, body: u32, first_line: u32, plan: Option<&Plan>) {
+    // Pattern projections depend on the checked shape of the scrutinee.
+    if !p.diags.is_empty() && (!p.pats.is_empty() || !c.inner.is_empty()) { return }
     if !c.inner.is_empty() {
-        if !p.diags.is_empty() { return }
         capture::closures(p, c, tt, head, plan, first_line);
     }
     if plan.is_some() { return }
@@ -505,7 +506,7 @@ impl Flow<'_, '_, '_> {
                 for i in if n.kind == K::Part { [n.b, n.c] } else { [n.b, NONE] } { if i != NONE { self.value(i); } }
                 self.release(base, NO, (n.start, n.end));
                 // Even `let _ = a[0];` looks at `a`.
-                if !early { self.need(&p, self.span(n.a)) }
+                if !early { self.need(&p, self.span(n.a)); self.touch(&p, self.span(n.a)) }
                 self.into_element(&mut p);
                 p
             }
@@ -531,6 +532,8 @@ impl Flow<'_, '_, '_> {
     fn hold(&mut self, p: &Place, n: Node, change: bool) {
         let simple = |i: u32| i == NONE || matches!(self.node(i).kind, K::Lit | K::Const | K::Number | K::Path);
         let simple = simple(n.b) && (n.kind != K::Part || simple(n.c));
+        // The quick walk does not see the reference in `(&a)[i]`.
+        self.clash |= !self.full && !simple && (p.frozen || p.exclusive);
         if p.called.is_none() && !p.steps.contains(&INDEX) { return }
         let kind = if p.called.is_some() && (change || p.exclusive) { Kind::Mut } else { Kind::Shared };
         let at = self.span(n.a);
@@ -717,14 +720,16 @@ impl Flow<'_, '_, '_> {
         if self.dead { return NO }
         let v = self.evaluate(id);
         let v = self.shorter(id, v);
-        if !self.full || self.dead || self.node(id).kind == K::Call || self.says_of(id).is_empty() { return v }
+        if !self.full || self.dead || self.node(id).kind == K::Call || self.says_of(id).is_empty() || self.constant(id).is_some() { return v }
         let (t, at) = (self.c.ty(id), self.span(id));
         self.said(id, t, v, at);
         // What is done with it later may ask less of it: `Some::<&'static str>("x").unwrap_or(&s)`.
         let new = self.fresh(t, NONE);
-        self.relate(v, new, t, false, at);
+        self.hand_over(v, new, t, at);
         new
     }
+    /// The constant of an `impl` or trait that this node names, if that has lifetimes.
+    fn constant(&self, id: u32) -> Option<(SymId, Vec<Tv>)> { self.c.named.iter().find(|n| n.0 == id).map(|n| (n.1, n.2.clone())) }
     /// The types that are written for this node or pattern.
     fn says_of(&self, node: u32) -> Vec<(u32, u32)> {
         if self.says.is_empty() { return vec![] }
@@ -781,6 +786,7 @@ impl Flow<'_, '_, '_> {
             }
             // Only as a condition.
             K::Is => {}
+            K::Str | K::Const | K::Table | K::Long if self.full && let Some((sym, env)) = self.constant(id) => return self.called(id, sym, &env, self.borrows.len(), at),
             K::Str | K::Const if self.full && self.c.ty(id) == REF_STR => return EVER,
             // `T::NAME`, whose value is not known yet.
             K::Long if self.full && !self.dead && let Some(i) = self.calls.get(&id) && let c = &self.c.calls[*i] && self.tt.sigs.function(c.sym).is_some_and(|f| f.is_constant()) => {
@@ -826,6 +832,9 @@ impl Flow<'_, '_, '_> {
                 if n.op >= CMP && self.is_ref(n.a) { self.look_at(&[n.a, n.b], at); return NO }
                 let mut l = self.value(left);
                 for m in spine.into_iter().rev() {
+                    // The quick walk does not see that the left side stays borrowed.
+                    let [a, b] = [self.node(m).a, self.node(m).b];
+                    self.clash |= !self.full && self.is_ref(a) && !self.is_quiet(b);
                     let r = self.value(self.node(m).b);
                     self.uses(std::mem::replace(&mut l, NO), at);
                     self.uses(r, at);
@@ -892,6 +901,13 @@ impl Flow<'_, '_, '_> {
                 let place = self.find(n.a, true);
                 self.borrow(place, Kind::Waiting, self.span(n.a));
                 self.look_on(&[n.b]);
+                self.release(base, NO, at);
+            }
+            K::AssignOp if n.c != 0 => {
+                let base = self.borrows.len();
+                let place = self.find(n.a, true);
+                self.borrow(place, Kind::Waiting, self.span(n.a));
+                if self.tt.is_ref(self.c.ty(n.b)) { self.look_on(&[n.b]) } else { let r = self.value(n.b); self.uses(r, at) }
                 self.release(base, NO, at);
             }
             K::AssignOp => {
@@ -1230,6 +1246,13 @@ impl Flow<'_, '_, '_> {
         }
     }
 
+    /// Surely changes nothing.
+    fn is_quiet(&self, mut id: u32) -> bool {
+        loop {
+            let n = self.node(id);
+            match n.kind { K::Ref | K::Deref | K::Field | K::Not | K::Neg => id = n.a, k => return matches!(k, K::Path | K::Lit | K::Float) }
+        }
+    }
     fn borrow(&mut self, place: Place, kind: Kind, at: (u32, u32)) {
         let look = kind == Kind::Shared;
         let kind = match kind { Kind::Waiting if place.called.is_some() => Kind::Mut, Kind::Shared if place.exclusive && !self.full => Kind::Mut, k => k };
@@ -1394,6 +1417,7 @@ impl Flow<'_, '_, '_> {
         let elided = self.tt.inside(sym, vec![], |tt| tt.elided(f)).ok();
         let hides = g.is_some_and(|g| !g.opaque.is_empty());
         let mut result = ALWAYS;
+        let mut taken = vec![];
         let outer = std::mem::replace(&mut self.left_out, hides.then(Vec::new));
         for (i, p) in f.params.iter().enumerate() {
             let mut out = vec![];
@@ -1402,6 +1426,7 @@ impl Flow<'_, '_, '_> {
                 if l == ANON { let r = self.l.region(NONE); anon = Anon::Is(r); result = r } else { result = self.life(l, &named) }
             }
             self.annotate(p, ERR, Names { anon, ..names }, &mut out);
+            taken.extend(&out);
             let to = self.pooled(&out);
             if let Some(b) = self.borrows.get(base + i) {
                 let (val, ty, by, at) = (b.val, b.ty, b.by, b.at);
@@ -1411,6 +1436,7 @@ impl Flow<'_, '_, '_> {
         let (mut out, left_out) = (vec![], std::mem::replace(&mut self.left_out, outer).unwrap_or_default());
         if hides && left_out.len() != self.tt.inside(sym, env.to_vec(), |tt| tt.left_out(&f.params)) { self.unknown(at); return NO }
         self.annotate(&f.ret, ERR, Names { anon: Anon::Is(result), hidden: Some(&left_out), ..names }, &mut out);
+        if self.within.is_some() { self.itself(id, taken.iter().chain(&out).copied().collect(), at) }
         let out = self.pooled(&out);
         self.said(id, self.c.ty(id), out, at);
         out
@@ -1443,8 +1469,9 @@ impl Flow<'_, '_, '_> {
         let base = self.scope.len();
         let outer = std::mem::take(&mut self.lasting);
         if n.flags & WILD != 0 {
-            // `_` takes nothing, so a place is not even looked at.
-            if n.op == NO_TY && self.is_place(n.b) { self.find(n.b, false); } else {
+            // `_` takes nothing, so a place is only named: it may have been moved, but what
+            // its variable has borrowed must still be there.
+            if n.op == NO_TY && self.is_place(n.b) { let p = self.find(n.b, false); self.touch(&p, self.span(n.b)); } else {
                 let v = self.value(n.b);
                 if n.op == BIG_TY { self.typed(self.p.extra[n.a as usize + 3], self.c.ty(n.b), v, self.span(n.b)); }
             }

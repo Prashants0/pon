@@ -64,11 +64,11 @@ impl<'s> Flow<'_, '_, 's> {
             // It lasts as long as all that it follows from.
             if by.args.iter().all(|a| self.slots(*a) == 0 || self.tt.same(*a, by.args[0])) && self.lives_of(by.of) == 0 && let &[r] = &self.rigid_run(by.args[0])[..] { self.l.flow(self.rigid[i], r, (0, 0)) }
             let Some(a) = self.tt.trait_sig(by.of).filter(|_| !is_std(by.of)).and_then(|s| s.assoc.iter().find(|a| *a.name == *own)) else { continue };
-            if a.lasts.is_empty() && a.bounds.is_empty() { continue }
+            if a.lives.is_empty() && a.bounds.is_empty() { continue }
             let run = self.rigid_run(by.args[0]);
             for mut runs in self.given(&by, &run, 0).into_iter().map(|g| g.runs) {
                 let named = runs.split_off(by.args.len()).concat();
-                for l in &a.lasts { let l = self.life(*l, &named); self.l.flow(self.rigid[i], l, (0, 0)) }
+                for l in &a.lives { let l = self.life(*l, &named); self.l.flow(self.rigid[i], l, (0, 0)) }
                 let n = Scope { of: by.of, env: by.args.clone(), named, types: runs, anon: Anon::New, hidden: None };
                 let ty = Type::Assoc(Box::new((Type::Param(0), None, own.clone())));
                 for b in &a.bounds { self.promised_by(&ty, b, &n) }
@@ -132,9 +132,11 @@ impl<'s> Flow<'_, '_, 's> {
         for (name, ty) in assoc {
             let mut run = vec![];
             self.annotate(ty, ERR, Names { at, ..n }, &mut run);
-            for l in t.assoc.iter().filter(|a| a.name == *name).flat_map(|a| &a.lasts) { let l = self.named(*l, theirs); for r in &run { self.l.flow(*r, l, at) } }
             let this = Type::Assoc(Box::new((Type::Param(0), None, name.clone())));
-            for b in t.assoc.iter().filter(|a| a.name == *name).flat_map(|a| &a.bounds) { self.holds(&this, b, theirs, 0) }
+            for a in t.assoc.iter().filter(|a| a.name == *name) {
+                for b in &a.bounds { self.holds(&this, b, theirs, 0) }
+                for l in &a.lives { let l = self.life(*l, theirs.named); for r in &run { self.l.flow(*r, l, at) } }
+            }
         }
         self.diags.is_empty() && self.l.all_allowed()
     }
@@ -693,7 +695,7 @@ impl<'s> Flow<'_, '_, 's> {
             }
             Type::Ref(l, inner) | Type::RefMut(l, inner) => {
                 life(self, *l, run);
-                if let Type::Dyn(of) = &**inner && of.1 == LINK { return self.meet(&Type::Dyn(Box::new((of.0.clone(), *l))), args[0], run, found) }
+                if let Type::Dyn(of) = &**inner && of.1 == LINK { return self.meet(&Type::Dyn(Box::new((of.0.clone(), *l, of.2.clone()))), args[0], run, found) }
                 vec![inner]
             }
             Type::Slice(t) | Type::Vec(t) | Type::Option(t) => vec![t],
@@ -767,23 +769,29 @@ impl<'s> Flow<'_, '_, 's> {
     fn fits_call(&mut self, this: Tv, run: &[u32], of: &TraitRef, n: Names) {
         let Some(has) = self.signature_of(this, run) else { return self.unknown(n.at) };
         let want = self.written_call(of, n);
-        self.agrees(has, want, n.at);
+        self.agrees(has, want, true, n.at);
     }
     /// The closure `n.a` with the regions `v` as a pointer to its function, which is the node `id`.
     pub(super) fn pointed(&mut self, id: u32, n: Node, v: Val) -> Val {
         let (from, t) = (self.c.ty(n.a), self.c.ty(id));
         let to = self.fresh(t, NONE);
+        self.defines(to);
+        self.uses(v, self.span(id));
         let runs = [v, to].map(|v| self.regions_of(v).to_vec());
         let (Some(has), Some(want)) = (self.signature_of(from, &runs[0]), self.signature_of(t, &runs[1])) else { self.involved(self.span(id)); return to };
-        self.agrees(has, want, self.span(id));
+        self.agrees(has, want, false, self.span(id));
         to
     }
     /// The reference or `Box` `n.a` with the regions `v` as one to a `dyn`, which is the node `id`.
     pub(super) fn objected(&mut self, id: u32, n: Node, v: Val) -> Val {
         let (from, t, at) = (self.c.ty(n.a), self.c.ty(id), self.span(id));
+        // An array that becomes a slice keeps all that is in it.
+        if self.tt.owner(t).is_some_and(|o| !self.tt.is_object(o.1)) { return v }
         let to = self.fresh(t, NONE);
+        self.defines(to);
+        self.uses(v, at);
         let [mut has, mut want] = [v, to].map(|v| self.regions_of(v).to_vec());
-        let inner = |f: &Self, t: Tv| f.tt.vars.settle(f.tt.boxed(t).unwrap_or_else(|| f.behind_type(t)));
+        let inner = |f: &Self, t: Tv| f.tt.vars.settle(f.tt.owner(t).map_or_else(|| f.behind_type(t), |o| o.1));
         let (x, o) = (inner(self, from), inner(self, t));
         if self.tt.is_ref(t) {
             self.l.flow(has[0], want[0], at);
@@ -794,7 +802,7 @@ impl<'s> Flow<'_, '_, 's> {
         for r in &has[..kept.unwrap_or(has.len()).min(has.len())] { self.l.flow(*r, want[0], at) }
         if self.tt.object_calls(o).is_some() {
             let (Some(has), Some(want)) = (self.signature_of(x, &has), self.signature_of(o, &want)) else { self.unknown(at); return to };
-            self.agrees(has, want, at);
+            self.agrees(has, want, true, at);
             return to;
         }
         let Some(mut is) = self.tt.object_traits(o).into_iter().next() else { self.unknown(at); return to };
@@ -816,7 +824,7 @@ impl<'s> Flow<'_, '_, 's> {
     }
     /// What has the first signature is used as if it had the second. It is given what the second says, so what it takes
     /// goes the other way: `want` to `has` for the parameters, and `has` to `want` for the result.
-    fn agrees(&mut self, has: Signature, want: Signature, at: (u32, u32)) {
+    fn agrees(&mut self, has: Signature, want: Signature, same: bool, at: (u32, u32)) {
         if has.params.len() != want.params.len() || has.ret.len() != want.ret.len() { return self.unknown(at) }
         let ways = [self.ways_in(has.types.0), self.ways_in(has.types.1)].concat();
         // A lifetime that is new for each call can be any for `has`: here it is one that fits. Those of `want` are
@@ -828,8 +836,8 @@ impl<'s> Flow<'_, '_, 's> {
         let mut all = vec![];
         for (i, (&h, &w)) in has.params.iter().zip(&want.params).chain(has.ret.iter().zip(&want.ret)).enumerate() {
             let (h, along) = (own(self, h), if i < has.params.len() { Way::Against } else { Way::Along });
-            if ways[i] == Way::Both || ways[i] != along { all.push((w, h)) }
-            if ways[i] == Way::Both || ways[i] == along { all.push((h, w)) }
+            if same || ways[i] == Way::Both || ways[i] != along { all.push((w, h)) }
+            if same || ways[i] == Way::Both || ways[i] == along { all.push((h, w)) }
         }
         let mut fine = true;
         for &(from, to) in &all {

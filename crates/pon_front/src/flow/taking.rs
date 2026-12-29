@@ -71,12 +71,14 @@ impl Flow<'_, '_, '_> {
 
     // -------------------------------------------- Patterns
 
-    /// The value that patterns are about. A place is not used by this alone.
+    /// The value that patterns are about. Nothing is read by this alone, but all that the
+    /// variable has borrowed must still be there.
     fn subject(&mut self, id: u32) -> Spot {
         let ty = self.c.ty(id);
         let place = self.find(id, false);
         // It must have got a value at some time.
         if self.c.decls.get(place.root as usize).is_some_and(|d| !d.init) { self.need(&place, self.span(id)) }
+        self.touch(&place, self.span(id));
         Spot { behind: !self.full && self.tt.is_ref(ty) && !self.is_place(id), place: Place { ty, ..place } }
     }
     /// What `refs` references lead to.
