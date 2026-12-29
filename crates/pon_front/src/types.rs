@@ -602,7 +602,7 @@ impl<'s> Types<'s> {
     /// A reference to anything but text.
     pub fn is_ref(&self, t: Tv) -> bool { matches!(self.kind(t), Some(Kind::Ref | Kind::RefMut)) }
     /// Without a size, so only something behind a reference.
-    pub fn is_unsized(&self, t: Tv) -> bool { if is_param(t) { self.param(t).loose } else { matches!(self.kind(t), Some(Kind::Slice | Kind::Str)) || self.is_object(t) } }
+    pub fn is_unsized(&self, t: Tv) -> bool { if is_param(t) { self.param(t).loose } else { matches!(self.kind(t), Some(Kind::Slice | Kind::Str)) || self.as_struct(t).is_some_and(|s| s.object || is_std(s.sym) && matches!(self.sigs.name(s.sym), "Path" | "OsStr")) } }
     /// What a `Box` holds. That is the field `BOXED` of it, which is not in the `Box` itself, but at the
     /// address there. Everything else treats it as any other field.
     pub fn boxed(&self, t: Tv) -> Option<Tv> { self.as_struct(t).filter(|s| is_box(s.sym)).map(|s| self.vars.find(s.args[0])) }
@@ -631,7 +631,25 @@ impl<'s> Types<'s> {
     /// What Rust's library knows of its own iterators. That decides when `size_hint` is called and what `zip` runs,
     /// which programs can see. 1: `size_hint` is right, so there is room for all from the start. 2: `zip` takes the
     /// items by number, so it knows of the end of one before it takes from the other. 4: the program makes the items.
-    pub fn iterator_kind(&self, t: Tv) -> u64 {
+    /// Of any type, 8: it has no bytes in Rust. 16: `next` lets go of one inner iterator before it makes the next one,
+    /// while `try_fold` and all that is made of it do so afterwards, and that can be seen.
+    pub fn kind_of(&self, vars: &Vars, t: Tv) -> u64 {
+        let t = vars.settle(t);
+        self.iterator_kind(t) | if self.is_weightless(vars, t) { 8 } else { 0 } | if self.flattens(vars, t) { 16 } else { 0 }
+    }
+    /// Only what says that a value with a `drop` is still there takes room in it.
+    fn is_weightless(&self, vars: &Vars, t: Tv) -> bool {
+        if self.layout(vars, t).size == 0 { return true }
+        if let Some(s) = self.as_struct(t) { return !s.object && s.variants.is_none_or(|(from, to)| to - from < 2) && self.fields_of(s).iter().all(|f| self.is_weightless(vars, vars.settle(f.ty))) }
+        self.get(t).is_some_and(|d| match d.kind { Kind::Array => self.is_weightless(vars, vars.settle(d.elem)), Kind::Tuple => self.parts_of(d).iter().all(|p| self.is_weightless(vars, vars.settle(*p))), _ => false })
+    }
+    /// Is there a `flat_map` or `flatten` in it, with something that can be seen going away?
+    fn flattens(&self, vars: &Vars, t: Tv) -> bool {
+        let t = vars.settle(t);
+        if let Some(d) = self.get(t).filter(|d| d.kind == Kind::RefMut) { return self.flattens(vars, d.elem) }
+        self.as_struct(t).is_some_and(|s| crate::is_std(s.sym) && (matches!(self.sigs.name(s.sym), "FlatMap" | "Flatten") && self.is_loud(vars, t) || s.args.iter().any(|a| self.flattens(vars, *a))))
+    }
+    fn iterator_kind(&self, t: Tv) -> u64 {
         let Some(s) = self.as_struct(t).filter(|s| crate::is_std(s.sym)) else {
             return self.get(t).filter(|d| d.kind == Kind::RefMut).map_or(0, |d| self.iterator_kind(d.elem) & 1);
         };
@@ -1033,12 +1051,7 @@ impl<'s> Types<'s> {
         let unsupported = |m: &str| Err(Report("unsupported", m.into(), None));
         match t {
             Type::Prim(p) => Ok(*p as Tv),
-            Type::Named(_) | Type::Of(_) => {
-                let t = self.any_size(t, owner, at)?;
-                if self.is_object(t) { return Err(self.no_size(t)) }
-                Ok(t)
-            }
-            Type::Param(_) | Type::Assoc(_) => {
+            Type::Named(_) | Type::Of(_) | Type::Param(_) | Type::Assoc(_) => {
                 let t = self.any_size(t, owner, at)?;
                 let is = self.vars.find(t);
                 if is >= STRUCT && self.is_unsized(is) { return Err(Report("unsized-value", format!("`{}` may have no fixed size, so it can only stand behind a reference here", self.show(&self.vars, is)), None)) }
@@ -1156,6 +1169,11 @@ impl<'s> Types<'s> {
             let name = self.sigs.name(sym);
             if instance::is_std(sym) && matches!(name, "Cell" | "RefCell" | "Ref" | "RefMut") { return Err(Report("unsupported", format!("`{name}` with something in it that has no fixed size is not supported; put that in a `Box`"), None)) }
             return Err(self.no_size(t));
+        }
+        let is_box = is_box(sym);
+        if (is_box || is_std(sym) && self.sigs.name(sym) == "Rc") && let Some(&arg) = args.first()
+            && let Some(s) = self.as_struct(self.vars.find(arg)) && is_std(s.sym) && matches!(self.sigs.name(s.sym), "Path" | "OsStr") {
+            return Err(Report("unsupported", format!("the unsized target in `{}<{}>` is not supported", self.sigs.name(sym), self.sigs.name(s.sym)), None));
         }
         self.with(sym, args)
     }
@@ -1289,7 +1307,10 @@ impl<'s> Types<'s> {
             }
             Trouble::Cycle(sym) => (self.blocked, self.cycle) = (true, Some(sym)),
             Trouble::Blocked if self.huge && diags.is_empty() => { self.blocked = true; diags.push(diag("unsupported", at.0, at.1, TOO_BIG.into())) }
-            Trouble::Blocked => self.blocked = true,
+            Trouble::Blocked => {
+                if self.too_deep && diags.is_empty() { diags.push(diag("too-deep", at.0, at.1, TOO_DEEP.into())) }
+                self.blocked = true;
+            }
         }
     }
 
@@ -1708,7 +1729,7 @@ impl<'s> Types<'s> {
         self.structs[i].state = State::Busy;
         self.chain += 1;
         let in_vec = std::mem::replace(&mut self.in_vec, 0);
-        let mut r = if self.deep(self.chain) || i > MAX_TYPES { self.too_deep = true; Err(Fault::Field(0, Trouble::Blocked)) } else {
+        let mut r = if self.deep(self.chain) || i > MAX_TYPES + self.closures.len() { self.too_deep = true; Err(Fault::Field(0, Trouble::Blocked)) } else {
             let args = self.structs[i].args.clone();
             self.inside(sym, args, |tt| tt.fill(i, sym))
         };
@@ -2155,6 +2176,15 @@ impl Types<'_> {
                 match self.sigs.name(s.sym) {
                     "Empty" => continue,
                     "StdinLock" if need == SYNC => continue,
+                    // These handles own their descriptors or wrap owned data.
+                    // Args and Vars deliberately remain non-Send and non-Sync.
+                    "OffsetError" | "ErrorKind" | "BufReader" | "Cursor" | "IntoInnerError" | "IoBytes" |
+                    "IoChain" | "IoEmpty" | "IoRepeat" | "IoSplit" | "IoTake" | "Sink" | "Stderr" |
+                    "DirEntry" | "File" | "FileType" | "Metadata" | "OpenOptions" | "OsStr" |
+                    "Path" | "PathBuf" | "PathDisplay" | "ReadDir" | "Duration" | "SystemTime" |
+                    "SystemTimeError" | "Instant" | "TryFromFloatSecsError" | "FloatSecsKind" |
+                    "Command" | "Child" | "ChildStdin" | "ChildStdout" | "ChildStderr" |
+                    "ExitCode" | "ExitStatus" | "Stdio" | "Output" => {}
                     "Cell" | "RefCell" if need == SEND => {}
                     "PhantomData" | "Box" => { pending.push((s.args[0], need)); continue }
                     // Library storage often uses integers in place of Rust's

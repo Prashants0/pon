@@ -45,7 +45,8 @@ fn elf_hash(s: &[u8]) -> u32 {
 fn linux_symbol_version(sym: &str) -> &'static str {
     match sym {
         "hypot" | "hypotf" => "GLIBC_2.35",
-        "exp" | "exp2" | "log" | "log2" | "pow" => "GLIBC_2.29",
+        "stat" | "fstat" | "lstat" => "GLIBC_2.33",
+        "exp" | "exp2" | "log" | "log2" | "pow" | "posix_spawn_file_actions_addchdir_np" => "GLIBC_2.29",
         "expf" | "exp2f" | "logf" | "log2f" | "powf" => "GLIBC_2.27",
         _ => "GLIBC_2.17",
     }
@@ -87,7 +88,7 @@ fn elf_arm64_inner(p: &Program, versioned: bool) -> Result<Vec<u8>, String> {
     for (k, &imp) in l.imports.iter().enumerate() {
         let name = imp.symbol_for(Platform::LinuxArm64);
         if name.is_empty() { continue; }
-        let st_info = if matches!(imp, Import::C(CFn::Stdin | CFn::Stdout)) { 0x11 } else { 0x12 };
+        let st_info = if matches!(imp, Import::C(CFn::Stdin | CFn::Stdout | CFn::Environ)) { 0x11 } else { 0x12 };
         syms.push((add_str(name), st_info, (l.got + k * 8) as u64, imp.is_math(), linux_symbol_version(name)));
     }
     let start_sym_idx = syms.len() + 1;

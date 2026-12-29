@@ -17,6 +17,12 @@ pub const STUB_SIZE: usize = STUB_WORDS * 4;
 /// Offsets are kept in 32 bits, and this is far below the 4 GB reach of `adrp`.
 const MAX_SIZE: usize = 1 << 31;
 
+// One sorted record per return address. In cleanup mode the top bit of a
+// landing offset indicates a following line/column pair (images are < 2 GiB).
+// In abort mode every entry has a position and there is no landing offset.
+struct Site { pc: u32, pad: u32, caller: Option<pon_ir::Caller> }
+const NO_PAD: u32 = 0x7fff_ffff;
+
 pub struct Layout<'a> {
     p: &'a Program<'a>,
     pub platform: Platform,
@@ -34,6 +40,8 @@ pub struct Layout<'a> {
     line_index: OnceLock<BySym>,
     file_name: usize,
     strings: usize,
+    unwind: usize,
+    sites: Vec<Site>,
     /// End of the constants.
     pub end: usize,
     pub got: usize,
@@ -139,10 +147,16 @@ impl<'a> Layout<'a> {
             }
         };
         for f in &p.funcs { reach(f.code, &mut todo, &mut used) }
+        // In-memory launches already inherit sanitized descriptors from Rust.
+        let sanitize = routines[Runtime::StartIo as usize].is_some()
+            && (used[Import::C(CFn::Stdin).index()] || base != 0 && [CFn::Open, CFn::Openat, CFn::Opendir, CFn::Spawn, CFn::Pipe]
+                .iter().any(|&f| used[Import::C(f).index()]));
+        if sanitize { todo.push(Runtime::StartIo); }
         let system = [CFn::Realloc, CFn::Free].iter().any(|&f| used[Import::C(f).index()]);
         while let Some(r) = todo.pop() {
             if let Some(code) = routines[r as usize] { reach(code, &mut todo, &mut used) }
         }
+        if sanitize { needed[Runtime::StartIo as usize] = true; }
         // The system cannot take back the blocks of ours.
         if heap && system { return Err("code of both tiers uses the heap".into()) }
 
@@ -152,7 +166,7 @@ impl<'a> Layout<'a> {
         let (mut string_bytes, mut table_bytes) = (0, 0);
         let mut statics = std::collections::BTreeMap::new();
         let mut writable_tables = std::collections::BTreeMap::new();
-        let mut len = 0usize;
+        let mut len = if pon_ir::cleanup() { 8usize } else { 0 };
         let mut tables_len = |code: &CompiledFn| {
             let mut bytes = 0;
             for t in &code.tables {
@@ -187,7 +201,8 @@ impl<'a> Layout<'a> {
         let imports: Vec<Import> = Import::ALL.into_iter().filter(|i| used[i.index()]).collect();
         let mut import_at = [0; Import::COUNT];
         for (k, i) in imports.iter().enumerate() { import_at[i.index()] = k as u8 }
-        let start = runtime[Runtime::Start as usize].ok_or("runtime routine Start is missing")? as usize;
+        let entry = if sanitize { Runtime::StartIo } else { Runtime::Start };
+        let start = runtime[entry as usize].ok_or("runtime routine Start is missing")? as usize;
 
         let mut funcs = BySym::new(p);
         for f in &p.funcs {
@@ -211,7 +226,54 @@ impl<'a> Layout<'a> {
         let lines = stubs + STUB_SIZE * imports.len();
         let file_name = lines + p.funcs.len() * 4;
         let strings = file_name + p.file_name.len() + 1;
-        let end = strings + string_bytes;
+        let unwind = strings + string_bytes;
+        let cleanup = pon_ir::cleanup();
+        let mut sites = Vec::new();
+        if cleanup {
+            let entry = routines[Runtime::Start as usize].ok_or("missing start")?;
+            let main = entry.relocs.iter().find(|r| r.target == Target::Main).ok_or("missing main boundary")?;
+            let pc = runtime[Runtime::Start as usize].unwrap() + (main.at + 1) * 4;
+            sites.push(Site { pc, pad: 0, caller: None });
+            // A failing write can also unwind through runtime print helpers.
+            for (r, code) in p.runtime {
+                let Some(base) = runtime[*r as usize] else { continue };
+                for &(pc, pad) in &code.unwind {
+                    let len = code.code.byte_len();
+                    if pc == 0 || pc as usize > len || pad as usize >= len { return Err("invalid runtime unwind entry".into()) }
+                    sites.push(Site { pc: base + pc, pad: base + pad, caller: None });
+                }
+            }
+            sites.sort_unstable_by_key(|s| s.pc);
+            if sites.windows(2).any(|w| w[0].pc == w[1].pc) { return Err("duplicate runtime return PC".into()) }
+        }
+        let mut positions = 0;
+        for f in &p.funcs {
+            if f.code.callers.is_empty() && !cleanup { continue }
+            let base = funcs.get(f.sym).unwrap() as u32;
+            let len = f.code.code.byte_len();
+            let first = sites.len();
+            if cleanup {
+                for &(pc, pad) in &f.code.unwind {
+                    if pc == 0 || pc as usize > len || pad as usize >= len { return Err("invalid unwind entry".into()) }
+                    sites.push(Site { pc: base + pc, pad: base + pad, caller: None });
+                }
+            }
+            sites[first..].sort_unstable_by_key(|s| s.pc);
+            let pads = sites.len();
+            for &caller in &f.code.callers {
+                if caller.at == 0 || caller.at as usize > len { return Err("invalid caller entry".into()) }
+                let pc = base + caller.at;
+                if let Ok(i) = sites[first..pads].binary_search_by_key(&pc, |s| s.pc) {
+                    if sites[first+i].caller.replace(caller).is_some() { return Err("duplicate caller entry".into()) }
+                } else { sites.push(Site { pc, pad: NO_PAD, caller: Some(caller) }); }
+                positions += 1;
+            }
+            sites[first..].sort_unstable_by_key(|s| s.pc);
+            if sites[first..].windows(2).any(|w| w[0].pc == w[1].pc) { return Err("duplicate return PC".into()) }
+        }
+        let end = if sites.is_empty() && runtime[Runtime::FindSite as usize].is_none() { unwind } else {
+            unwind.next_multiple_of(4) + 8 + sites.len() * (if cleanup { 8 } else { 4 }) + positions * 8
+        };
         let got = end.next_multiple_of(page);
         let writable = (got + imports.len() * 8 + table_bytes).next_multiple_of(page);
         let (argv, writable_len) = if platform.os() == Os::Linux {
@@ -225,7 +287,7 @@ impl<'a> Layout<'a> {
             return Err(too_big());
         }
         let heap = if heap { HEAP_SIZE } else { 0 };
-        let l = Layout { p, platform, base, funcs, runtime, start, stubs, lines, line_index: OnceLock::new(), file_name, strings, end, got, argv, imports, import_at, total, writable, statics, writable_tables, heap };
+        let l = Layout { p, platform, base, funcs, runtime, start, stubs, lines, line_index: OnceLock::new(), file_name, strings, unwind, sites, end, got, argv, imports, import_at, total, writable, statics, writable_tables, heap };
         l.func(p.main).ok_or_else(|| format!("main, function {}, is not defined", p.main.0))?;
         Ok(l)
     }
@@ -277,7 +339,25 @@ impl<'a> Layout<'a> {
             self.emit_fn(buf, Owner::Func(f.sym), at, f.code, Some(line), &mut string, &mut table, &mut offsets)?;
             at += f.code.code.byte_len();
         }
-        debug_assert_eq!((at, string), (self.stubs, self.end));
+        debug_assert_eq!((at, string), (self.stubs, self.unwind));
+        if self.end != self.unwind {
+            let back = self.unwind.next_multiple_of(4);
+            let mut words = buf[back..self.end].chunks_exact_mut(4);
+            let mut push = |v: u32| words.next().unwrap().copy_from_slice(&v.to_le_bytes());
+            push(back as u32);
+            push(self.sites.len() as u32);
+            for site in &self.sites {
+                push(site.pc);
+                if pon_ir::cleanup() { push(site.pad | ((site.caller.is_some() as u32) << 31)); }
+                if let Some(c) = site.caller {
+                    let line = self.line_of(c.func).ok_or("missing caller line")?;
+                    let first = self.p.funcs[(line - self.lines) / 4].line;
+                    push(first.checked_add(c.pos.line).ok_or("caller line overflow")?);
+                    push(c.pos.col);
+                }
+            }
+            debug_assert!(words.next().is_none());
+        }
         let name = self.p.file_name.as_bytes();
         buf[self.file_name..self.file_name + name.len()].copy_from_slice(name);
 
@@ -291,7 +371,9 @@ impl<'a> Layout<'a> {
                     patch(0x9100_0000, RelocKind::PageOff12, at + 4, self.argv)?, // add x0, x0, :lo12:argv
                     0xd65f_03c0,                                              // ret
                 ]
-            } else if matches!(*import, Import::C(CFn::Stdin | CFn::Stdout)) {
+            } else if matches!(*import, Import::C(CFn::Stdin | CFn::Stdout))
+                || (*import == Import::C(CFn::Environ) && self.platform.os() == Os::Linux)
+            {
                 [
                     patch(0x9000_0000, RelocKind::Page21, at, slot)?, // adrp x0, slot
                     0xf940_0000 | offset,                             // ldr x0, [x0, slot]
@@ -395,7 +477,7 @@ impl<'a> Layout<'a> {
     fn resolve(&self, r: &Reloc, line: Option<usize>, strings: &[usize], tables: (usize, &CompiledFn)) -> Result<usize, String> {
         let is_code = match r.target {
             Target::Func(_) | Target::Main | Target::Import(_) | Target::Runtime(_) => true,
-            Target::Str(_) | Target::Table(_) | Target::FnLine | Target::FnLineOf(_) | Target::FileName | Target::Heap | Target::Argv => false,
+            Target::UnwindTable | Target::Panicking | Target::Str(_) | Target::Table(_) | Target::FnLine | Target::FnLineOf(_) | Target::FileName | Target::Heap | Target::Argv => false,
         };
         if matches!(r.kind, RelocKind::Branch26 | RelocKind::Disp32) && !is_code {
             return Err("branch to data".into());
@@ -421,6 +503,8 @@ impl<'a> Layout<'a> {
             Target::Heap => Ok(self.total),
             Target::Argv if self.platform.os() != Os::Linux => Err("Target::Argv is only placed in Linux layout".into()),
             Target::Argv => Ok(self.argv),
+            Target::UnwindTable => Ok(self.unwind.next_multiple_of(4)),
+            Target::Panicking => Ok(self.writable),
         }
     }
 }

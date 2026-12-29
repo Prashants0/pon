@@ -156,7 +156,7 @@ pub enum K {
     AssertCmp,
     /// `c` message.
     Panic,
-    /// `std::process::exit(a)`. Only the checker makes these.
+    /// `std::process::exit(a)` or `abort()` with a = NONE. Only the checker makes these.
     Exit,
     /// An operation on memory, for the library only: `op` is an index into
     /// `library::RAW`, and `extra[b..b+c]` are the arguments.
@@ -384,6 +384,18 @@ struct Up { flags: u8, depth: u8 }
 enum Macro { Print(u8, bool), Panic(&'static str, &'static str), Assert, AssertCmp(u8), Vec, Matches }
 
 impl<'a> Parser<'a> {
+    /// Where the `[` of an index stands: rustc reports it there when it is a call of `Index`.
+    pub fn bracket(&self, n: Node) -> u32 {
+        let text = self.src(self.nodes[n.a as usize].end, n.end);
+        let mut p = 0;
+        while p < text.len() && text[p] != b'[' {
+            let close: &[u8] = match &text[p..] { [b'/', b'/', ..] => b"\n", [b'/', b'*', ..] => b"*/", _ => { p += 1; continue } };
+            p += text[p..].windows(close.len()).position(|w| w == close).unwrap_or(0) + close.len();
+        }
+        n.end - (text.len() - p) as u32
+    }
+
+
     pub fn new(src: &'a str, owner: Option<&'a str>) -> Self {
         let n = src.len();
         Parser {
@@ -1733,7 +1745,7 @@ impl<'a> Parser<'a> {
     }
     /// The `..value` of a struct literal, and those of its `count` fields that come from it.
     pub fn rest_of(&self, n: Node, count: u32) -> Option<(u32, Vec<u32>)> {
-        if n.op != REST { return None }
+        if n.op & REST == 0 { return None }
         let first = n.a as usize + NAME;
         let given = |k: &u32| (0..n.b as usize).any(|i| self.extra[first + i * 4 + 2] == *k);
         Some((self.extra[first + n.b as usize * 4], (0..count).filter(|k| !given(k)).collect()))

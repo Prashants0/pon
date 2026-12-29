@@ -314,7 +314,7 @@ fn odd(x: u32) -> bool { if x == 0 { false } else { print!(\"o\"); even(x - 1) }
             f.jump(0, 2);
         }
         let (x, at) = (f.arg(1), f.get(at));
-        let r = f.i(Inst::CallAt { args: vec![x, at], ret: Ty::U32 });
+        let r = f.i(Inst::CallAt { args: vec![x, at].into(), ret: Ty::U32 });
         f.ret(Some(r))
     };
     let g = fns[2].sym.0;

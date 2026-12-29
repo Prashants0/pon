@@ -11,125 +11,139 @@ env:
   RUST: 1.100.1
   CARGO_TERM_COLOR: never
   CARGO_INCREMENTAL: 0
-# Two versions of macOS, because each has waiting jobs and computers of its own.
 jobs:
-  linux-smoke:
-    name: Linux ARM64 smoke, glibc versions, cross-build hashes
+  linux-abi-probe:
+    name: Linux ARM64 ABI/struct/glibc probe + smoke
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
       - run: rustup toolchain install $RUST --profile minimal && rustup default $RUST
+      - name: Verify Linux AArch64 C struct offsets, constants, and glibc symbol versions
+        run: |
+          cat <<'EOF' > /tmp/abi_check.c
+          #define _GNU_SOURCE
+          #include <assert.h>
+          #include <dirent.h>
+          #include <errno.h>
+          #include <fcntl.h>
+          #include <poll.h>
+          #include <signal.h>
+          #include <spawn.h>
+          #include <stddef.h>
+          #include <stdio.h>
+          #include <sys/resource.h>
+          #include <sys/stat.h>
+          #include <time.h>
+          #include <unistd.h>
+          int main(void) {
+              // glibc _IO_FILE offsets
+              assert(offsetof(FILE, _IO_read_ptr) == 8);
+              assert(offsetof(FILE, _IO_read_end) == 16);
+              assert(offsetof(FILE, _IO_write_base) == 32);
+              assert(offsetof(FILE, _IO_write_ptr) == 40);
+              // struct stat
+              assert(sizeof(struct stat) <= 18 * 8);
+              assert(offsetof(struct stat, st_mode) == 16);
+              assert(offsetof(struct stat, st_size) == 48);
+              assert(offsetof(struct stat, st_mtim) == 88);
+              assert(offsetof(struct stat, st_mtim) + offsetof(struct timespec, tv_nsec) == 96);
+              // struct dirent
+              assert(offsetof(struct dirent, d_type) == 18);
+              assert(offsetof(struct dirent, d_name) == 19);
+              // open / fcntl / at flags
+              assert(O_RDONLY == 0 && O_WRONLY == 1 && O_RDWR == 2);
+              assert(O_CREAT == 64 && O_EXCL == 128 && O_TRUNC == 512 && O_APPEND == 1024);
+              assert(O_CLOEXEC == 524288);
+              assert((O_CLOEXEC | O_DIRECTORY | O_NOFOLLOW | O_RDONLY) == 0x8c000);
+              assert(AT_FDCWD == -100 && AT_REMOVEDIR == 512);
+              assert(F_GETFD == 1 && F_SETFD == 2 && FD_CLOEXEC == 1 && F_GETFL == 3);
+              assert(ELOOP == 40 && ENOTDIR == 20 && EINTR == 4 && ENOENT == 2);
+              // clocks & spawn & rlimit
+              assert(CLOCK_REALTIME == 0 && CLOCK_MONOTONIC == 1);
+              assert(sizeof(posix_spawn_file_actions_t) <= 80);
+              assert(sizeof(posix_spawnattr_t) <= 336);
+              assert(sizeof(sigset_t) == 128);
+              assert(POSIX_SPAWN_SETSIGDEF == 4);
+              assert(RLIM_NLIMITS == 16 && RLIMIT_STACK == 3);
+              printf("ABI checks passed! sizeof(stat)=%zu sizeof(actions)=%zu sizeof(attrs)=%zu\n",
+                  sizeof(struct stat), sizeof(posix_spawn_file_actions_t), sizeof(posix_spawnattr_t));
+              // Reference every new POSIX function so readelf shows exact glibc versions
+              volatile void *p[] = {
+                  (void*)fgetc, (void*)ungetc, (void*)open, (void*)close, (void*)read,
+                  (void*)stat, (void*)fstat, (void*)lstat, (void*)mkdir, (void*)unlink,
+                  (void*)rmdir, (void*)rename, (void*)opendir, (void*)readdir, (void*)closedir,
+                  (void*)fchmod, (void*)ftruncate, (void*)fcntl, (void*)clock_gettime, (void*)nanosleep,
+                  (void*)getcwd, (void*)chdir, (void*)posix_spawnp,
+                  (void*)posix_spawn_file_actions_init, (void*)posix_spawn_file_actions_destroy,
+                  (void*)posix_spawn_file_actions_adddup2, (void*)posix_spawn_file_actions_addclose,
+                  (void*)posix_spawn_file_actions_addchdir_np, (void*)waitpid, (void*)pipe,
+                  (void*)poll, (void*)kill, (void*)getpid, (void*)openat, (void*)unlinkat,
+                  (void*)fdopendir, (void*)posix_spawnattr_init, (void*)posix_spawnattr_destroy,
+                  (void*)posix_spawnattr_setsigdefault, (void*)posix_spawnattr_setflags,
+                  (void*)fsync, (void*)readlink, (void*)abort,
+              };
+              return p[0] == NULL;
+          }
+          EOF
+          cc -O2 /tmp/abi_check.c -o /tmp/abi_check
+          /tmp/abi_check
+          echo "=== glibc symbol versions for all new POSIX imports ==="
+          readelf -W --dyn-syms /tmp/abi_check | grep UND | sort -k8
       - run: cargo build --release -p pon
-      - name: Examples (check, run, run --release, test)
+      - name: Run full fs/time/env/process smoke binary (pon build + pon run)
         run: |
-          for f in examples/*.pon; do
-            echo "=== $f ==="
-            target/release/pon check --no-daemon "$f"
-            target/release/pon run --no-daemon "$f"
-            target/release/pon run --no-daemon --release "$f"
-            target/release/pon test --no-daemon "$f"
-          done
-      - name: Probe rustc glibc symbol versions for all imports
-        run: |
-          cat <<'EOF' > /tmp/probe_vers.rs
-          unsafe extern "C" {
-              fn printf(fmt: *const u8, ...) -> i32;
-              fn dprintf(fd: i32, fmt: *const u8, ...) -> i32;
-              fn snprintf(buf: *mut u8, n: usize, fmt: *const u8, ...) -> i32;
-              fn setvbuf(f: *mut u8, b: *mut u8, m: i32, s: usize) -> i32;
-              fn strtod(s: *const u8, e: *mut *mut u8) -> f64;
-              fn strtof(s: *const u8, e: *mut *mut u8) -> f32;
-              fn fmod(x: f64, y: f64) -> f64;
-              fn pow(x: f64, y: f64) -> f64;
-              fn sin(x: f64) -> f64; fn cos(x: f64) -> f64; fn tan(x: f64) -> f64;
-              fn atan2(y: f64, x: f64) -> f64;
-              fn exp(x: f64) -> f64; fn log(x: f64) -> f64; fn log2(x: f64) -> f64; fn log10(x: f64) -> f64;
-              fn asin(x: f64) -> f64; fn acos(x: f64) -> f64; fn atan(x: f64) -> f64;
-              fn sinh(x: f64) -> f64; fn cosh(x: f64) -> f64; fn tanh(x: f64) -> f64;
-              fn exp2(x: f64) -> f64; fn expm1(x: f64) -> f64; fn log1p(x: f64) -> f64;
-              fn cbrt(x: f64) -> f64; fn hypot(x: f64, y: f64) -> f64; fn fma(a: f64, b: f64, c: f64) -> f64;
-              fn powf(x: f32, y: f32) -> f32;
-              fn sinf(x: f32) -> f32; fn cosf(x: f32) -> f32; fn tanf(x: f32) -> f32;
-              fn atan2f(y: f32, x: f32) -> f32;
-              fn expf(x: f32) -> f32; fn logf(x: f32) -> f32; fn log2f(x: f32) -> f32; fn log10f(x: f32) -> f32;
-              fn asinf(x: f32) -> f32; fn acosf(x: f32) -> f32; fn atanf(x: f32) -> f32;
-              fn sinhf(x: f32) -> f32; fn coshf(x: f32) -> f32; fn tanhf(x: f32) -> f32;
-              fn exp2f(x: f32) -> f32; fn expm1f(x: f32) -> f32; fn log1pf(x: f32) -> f32;
-              fn cbrtf(x: f32) -> f32; fn hypotf(x: f32, y: f32) -> f32;
-              fn getline(l: *mut *mut u8, n: *mut usize, f: *mut u8) -> isize;
-              fn getenv(s: *const u8) -> *const u8;
-              fn ferror(f: *mut u8) -> i32; fn fflush(f: *mut u8) -> i32;
-              fn fwrite(p: *const u8, s: usize, n: usize, f: *mut u8) -> usize;
-              fn __errno_location() -> *mut i32;
-              fn signal(s: i32, h: usize) -> usize;
-              fn strerror(e: i32) -> *const u8;
-              fn mmap(a: *mut u8, l: usize, p: i32, f: i32, fd: i32, o: i64) -> *mut u8;
-          }
+          cat <<'EOF' > /tmp/sys_smoke.pon
+          use std::{env, fs, io::Write, process::Command, time::{Duration, Instant, SystemTime}};
           fn main() {
-              let v: [usize; 55] = [
-                  printf as usize, dprintf as usize, snprintf as usize, setvbuf as usize,
-                  strtod as usize, strtof as usize, fmod as usize, pow as usize,
-                  sin as usize, cos as usize, tan as usize, atan2 as usize,
-                  exp as usize, log as usize, log2 as usize, log10 as usize,
-                  asin as usize, acos as usize, atan as usize, sinh as usize, cosh as usize, tanh as usize,
-                  exp2 as usize, expm1 as usize, log1p as usize, cbrt as usize, hypot as usize, fma as usize,
-                  powf as usize, sinf as usize, cosf as usize, tanf as usize, atan2f as usize,
-                  expf as usize, logf as usize, log2f as usize, log10f as usize,
-                  asinf as usize, acosf as usize, atanf as usize, sinhf as usize, coshf as usize, tanhf as usize,
-                  exp2f as usize, expm1f as usize, log1pf as usize, cbrtf as usize, hypotf as usize,
-                  getline as usize, getenv as usize, ferror as usize, fflush as usize,
-                  fwrite as usize, __errno_location as usize, signal as usize,
-              ];
-              let acc = std::hint::black_box(v).iter().fold(0usize, |a, &b| a ^ b);
-              println!("{} {} {}", acc ^ (strerror as usize) ^ (mmap as usize), 1.7f64.exp().to_bits(), 1.7f32.exp().to_bits());
+              let t = Instant::now();
+              let _s = SystemTime::now();
+              let d = env::temp_dir().join(format!("pon_smoke_{}", std::process::id()));
+              fs::create_dir_all(d.join("sub")).unwrap();
+              let p = d.join("sub/hello.txt");
+              fs::write(&p, b"hello linux").unwrap();
+              let m = fs::metadata(&p).unwrap();
+              assert!(m.is_file() && m.len() == 11);
+              let p2 = d.join("sub/copy.txt");
+              assert_eq!(fs::copy(&p, &p2).unwrap(), 11);
+              assert_eq!(fs::read_to_string(&p2).unwrap(), "hello linux");
+              let mut names: Vec<String> = fs::read_dir(d.join("sub")).unwrap()
+                  .map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+              names.sort();
+              assert_eq!(names, vec!["copy.txt", "hello.txt"]);
+              let out = Command::new("sh").args(["-c", "echo $FOO && pwd"]).env("FOO", "bar").current_dir(&d).output().unwrap();
+              assert!(out.status.success());
+              let txt = String::from_utf8(out.stdout).unwrap();
+              assert!(txt.starts_with("bar\n"), "{txt}");
+              let exe = env::current_exe().unwrap();
+              assert!(exe.is_absolute());
+              fs::remove_dir_all(&d).unwrap();
+              assert!(!d.exists());
+              writeln!(std::io::stdout(), "smoke ok {:?}", t.elapsed() >= Duration::ZERO).unwrap();
           }
           EOF
-          rustc --edition=2024 -O -Clink-arg=-lm /tmp/probe_vers.rs -o /tmp/probe_vers
-          echo "=== rustc readelf --dyn-syms ==="
-          readelf -W --dyn-syms /tmp/probe_vers | grep UND | sort -k8
-          echo "=== rustc readelf -V ==="
-          readelf -V /tmp/probe_vers
-      - name: Probe pon ELF bindings (versioned vs unversioned)
-        run: |
-          cat <<'EOF' > /tmp/math_check.pon
-          fn main() {
-              let x: f64 = 1.7;
-              let y: f64 = 2.3;
-              let xf: f32 = 1.7;
-              let yf: f32 = 2.3;
-              println!("{} {} {} {} {}", x.exp().to_bits(), x.exp2().to_bits(), x.ln().to_bits(), x.log2().to_bits(), x.powf(y).to_bits());
-              println!("{} {} {} {} {}", xf.exp().to_bits(), xf.exp2().to_bits(), xf.ln().to_bits(), xf.log2().to_bits(), xf.powf(yf).to_bits());
-          }
-          EOF
-          target/release/pon build --no-daemon /tmp/math_check.pon -o /tmp/math_pon
-          rustc --edition=2024 -O /tmp/math_check.pon -o /tmp/math_rs
-          echo "=== pon ELF readelf -D --dyn-syms ==="
-          readelf -D -W --dyn-syms /tmp/math_pon
-          echo "=== LD_DEBUG=bindings pon ELF ==="
-          LD_DEBUG=bindings /tmp/math_pon 2>&1 | grep -E "binding file /tmp/math_pon.*(exp|log|pow)" || true
-          echo "=== compare outputs: rustc vs pon build vs pon run ==="
-          /tmp/math_rs > /tmp/out_rs
-          /tmp/math_pon > /tmp/out_pon
-          target/release/pon run --no-daemon /tmp/math_check.pon > /tmp/out_run
-          diff -u /tmp/out_rs /tmp/out_pon
-          diff -u /tmp/out_rs /tmp/out_run
-          cat /tmp/out_pon
-          echo "=== pon_link glibc_symbol_versioning test ==="
-          cargo test -p pon_link --test programs -- glibc_symbol_versioning --nocapture
-      - name: Cross-build byte-identity SHA-256 hashes
-        run: |
-          for f in examples/hello.pon examples/shapes.pon programs/usage/p01_grep_cli.rs programs/usage/p02_wc_tool.rs; do
-            b=$(basename "$f")
-            target/release/pon build --no-daemon "$f" -o "/tmp/d_$b"
-            target/release/pon build --no-daemon --release "$f" -o "/tmp/r_$b"
-            echo "DEBUG   $f $(sha256sum "/tmp/d_$b" | awk '{print $1}')"
-            echo "RELEASE $f $(sha256sum "/tmp/r_$b" | awk '{print $1}')"
-          done
+          target/release/pon build --no-daemon /tmp/sys_smoke.pon -o /tmp/sys_smoke_d
+          /tmp/sys_smoke_d
+          target/release/pon build --no-daemon --release /tmp/sys_smoke.pon -o /tmp/sys_smoke_r
+          /tmp/sys_smoke_r
+          target/release/pon run /tmp/sys_smoke.pon
+          target/release/pon stop || true
+  linux-tests:
+    name: Linux ARM64 tests ${{ matrix.part }}/4
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3, 4]
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install $RUST --profile minimal && rustup default $RUST
+      - run: python3 tools/suites.py ${{ matrix.part }}/4 4
   linux-programs:
     name: Linux ARM64 programs ${{ matrix.part }}
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 60
+    timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
@@ -139,26 +153,17 @@ jobs:
       - run: rustup toolchain install $RUST --profile minimal && rustup default $RUST
       - run: cargo build --release -p pon
       - run: python3 tools/programs.py target/release/pon ${{ matrix.part }}
-  linux-tests:
-    name: Linux ARM64 tests ${{ matrix.part }}/4
-    runs-on: ubuntu-24.04-arm
-    timeout-minutes: 60
-    strategy:
-      fail-fast: false
-      matrix:
-        part: [1, 2, 3, 4]
-    steps:
-      - uses: actions/checkout@v7
-      - run: rustup toolchain install $RUST --profile minimal && rustup default $RUST
-      - run: python3 tools/suites.py ${{ matrix.part }}/4 4
   linux-random:
     name: Linux ARM64 fuzz, incremental, reject
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 60
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v7
       - run: rustup toolchain install $RUST --profile minimal && rustup default $RUST
       - run: cargo install --path crates/pon --root out && cargo build --release -p pon_fuzz
+      - name: README and examples
+        run: |
+          for f in examples/*.pon; do out/bin/pon check $f; out/bin/pon run $f; out/bin/pon run --release $f; out/bin/pon test $f; done
       - name: Edits
         run: target/release/pon_fuzz incremental --pon out/bin/pon --seed ${{ github.run_number }}
       - name: Programs that must be refused

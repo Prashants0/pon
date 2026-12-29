@@ -961,7 +961,12 @@ impl Isel {
         let x = ty.bits() == 64;
         match node.op {
             Op::Param | Op::Const(_) | Op::SlotAddr(_) | Op::StrAddr(_) | Op::TableAddr(_) | Op::FnAddr(_) => {}
-            Op::Call { callee, args } => self.call(f, v, Target::Func(callee), f.args(args)),
+            Op::Call { callee, args, caller } => {
+                self.call(f, v, Target::Func(callee), f.args(args));
+                if caller.pos != pon_ir::Pos::default() && caller.pos != pon_ir::Pos::LIBRARY {
+                    self.calls.last_mut().unwrap().more = v.0 + 1;
+                }
+            }
             Op::Atomic { op, args, .. } => {
                 // Reserve the call registers but emit inline. For an indirect
                 // call more is zero, otherwise it identifies the atomic node.

@@ -4,7 +4,13 @@
 mod common;
 use common::*;
 
-const FILES: [(&str, &str); 119] = [
+const FILES: [(&str, &str); 125] = [
+    ("fail_closed", include_str!("features/fail_closed.txt")),
+    ("named_places", include_str!("features/named_places.txt")),
+    ("borrowed_operands", include_str!("features/borrowed_operands.txt")),
+    ("kept_static", include_str!("features/kept_static.txt")),
+    ("callbacks", include_str!("features/callbacks.txt")),
+    ("dyn_loops", include_str!("features/dyn_loops.txt")),
     ("variance", include_str!("features/variance.txt")),
     ("written_lives", include_str!("features/written_lives.txt")),
     ("hidden_lives", include_str!("features/hidden_lives.txt")),
@@ -187,6 +193,30 @@ fn macros() {
 fn macro_helpers() {
     assert!(have_rustc());
     assert_eq!(disagreements("macro_helpers", include_str!("features/macro_helpers.txt")), 0);
+}
+
+#[test]
+fn io_traits() {
+    assert!(have_rustc());
+    assert_eq!(disagreements("io_traits", include_str!("features/io_traits.txt")), 0);
+}
+
+#[test]
+fn paths() {
+    assert!(have_rustc());
+    assert_eq!(disagreements("paths", include_str!("features/paths.txt")), 0);
+}
+
+#[test]
+fn durations() {
+    assert!(have_rustc());
+    assert_eq!(disagreements("durations", include_str!("features/durations.txt")), 0);
+}
+
+#[test]
+fn commands() {
+    assert!(have_rustc());
+    assert_eq!(disagreements("commands", include_str!("features/commands.txt")), 0);
 }
 
 #[test]

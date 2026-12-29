@@ -311,6 +311,7 @@ pub struct Sigs {
     imports: Vec<SymId>,
     /// These are the library's own, whose functions may use memory directly.
     library: bool,
+    check_only: bool,
     made: std::sync::Mutex<instance::Table>,
     modules: Option<SymId>,
     known_impls: std::sync::OnceLock<instance::Impls>,
@@ -356,7 +357,7 @@ impl Sigs {
         s
     }
     /// An empty table in which the numbers start at 0.
-    fn for_library() -> Self { Sigs { origins: None, syms: vec![], text: String::new(), slots: vec![], consts: 0, values: 0, impls: 0, imports: vec![], library: true, modules: None, made: Default::default(), known_impls: Default::default(), known_impls_without: Default::default(), for_tests: 0 } }
+    fn for_library() -> Self { Sigs { origins: None, syms: vec![], text: String::new(), slots: vec![], consts: 0, values: 0, impls: 0, imports: vec![], library: true, check_only: false, modules: None, made: Default::default(), known_impls: Default::default(), known_impls_without: Default::default(), for_tests: 0 } }
 
     /// Id for `name`, allocated on first use.
     pub fn intern(&mut self, name: &str) -> SymId {
@@ -503,6 +504,9 @@ impl Sigs {
     /// Is it called when the program or a test begins?
     pub(crate) fn starts(&self, id: SymId) -> bool { !instance::is_made(id) && !is_std(id) && self.name(id) == "main" || !self.library && self.is_test(id) }
 
+    /// For a one-shot check whose lowered functions will never be emitted.
+    /// A daemon keeps its functions for later builds and needs their positions.
+    pub fn omit_call_sites(&mut self) { self.check_only = true }
     pub(crate) fn is_library(&self) -> bool { self.library }
 
     fn any_consts(&self) -> bool { self.consts > 0 }
@@ -782,6 +786,10 @@ fn lowered(text: &str, item: &Item, sigs: &Sigs) -> Result<Lowered, Vec<Diag>> {
                         let mut say = |at: (u32, u32), m: Option<String>| if let Some(m) = m && p.diags.is_empty() { p.diags.push(diag("missing-trait", at.0, at.1, m)) };
                         say(name, tt.ill_formed_bounds(tt.bounds_of(sym)));
                         if tt.is_strict() { for (f, at) in tt.as_struct(t).map_or(vec![], |s| tt.fields_of(s).iter().map(|f| f.ty).collect()).into_iter().zip(&at) { say(at.ty, tt.ill_formed(f)) } }
+                        // Only for what a field asks to last for ever: the rest follows by itself.
+                        if p.diags.is_empty() && let Some(Sig::Struct(s)) = sigs.signature(sym) && let Some(g) = &s.generics && let Err(why) = flow::lasts(&mut tt, sym, s, g, name) {
+                            p.diags.push(diag(if why.is_some() { "unsupported" } else { "wrong-lifetime" }, name.0, name.1, why.unwrap_or_else(|| "a field needs something that lasts for ever; say that here too, as in `T: 'static`".into())));
+                        }
                     }
                 }
             }
@@ -957,13 +965,19 @@ fn function(mut p: parse::Parser, mut tt: types::Types, item: Source, sym: SymId
         let m = "the parameters of this function need more than 8 registers; put some of them together in a struct".into();
         p.diags.push(diag("unsupported", h.name.0, h.name.1, m));
     }
-    if ret != types::UNIT && tt.sigs.starts(sym) && p.diags.is_empty()
-        && !matches!(tt.parts(ret, types::Kind::Result), &[types::UNIT, _]) {
-        p.diags.push(diag(if item.is_test { "bad-test" } else { "bad-main" }, h.ret_at.0, h.ret_at.1, "expected () or a Result<(), E>".into()));
-    }
-    if let &[_, error] = tt.parts(ret, types::Kind::Result) && tt.sigs.starts(sym) && !tt.is_debug(&types::Vars::default(), error) {
-        let m = format!("an error that leaves `{}` is printed, but `{}` does not derive `Debug`", item.name, tt.show(&types::Vars::default(), error));
-        p.diags.push(diag("not-printable", h.ret_at.0, h.ret_at.1, m));
+    if ret != types::UNIT && tt.sigs.starts(sym) && p.diags.is_empty() {
+        let mut success = ret;
+        while let &[ok, error] = tt.parts(success, types::Kind::Result) {
+            if !tt.is_debug(&types::Vars::default(), error) {
+                let m = format!("an error that leaves `{}` is printed, but `{}` does not derive `Debug`", item.name, tt.show(&types::Vars::default(), error));
+                p.diags.push(diag("not-printable", h.ret_at.0, h.ret_at.1, m));
+                break;
+            }
+            success = ok;
+        }
+        if success != types::UNIT && !tt.as_struct(success).is_some_and(|s| is_std(s.sym) && tt.sigs.name(s.sym) == "ExitCode") {
+            p.diags.push(diag(if item.is_test { "bad-test" } else { "bad-main" }, h.ret_at.0, h.ret_at.1, "expected (), ExitCode or a Result with one of those success types".into()));
+        }
     }
     if bare { return declared(p, tt, sym).map(|l| (l, check::Plan::default())) }
     if let Mode::Copy(plan) = mode { tt.copying = Some(types::Copying { plan: plan.clone(), within: sym, made: vec![] }) }

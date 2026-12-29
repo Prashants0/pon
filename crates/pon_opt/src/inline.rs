@@ -257,7 +257,8 @@ impl<'a, 'b> Inliner<'a, 'b> {
                     Inst::Bin { a, b, .. } | Inst::Rotate { a, b, .. } | Inst::MulHi { a, b, .. } => of(a) | of(b),
                     Inst::Not { a, .. } | Inst::Neg { a, .. } | Inst::Cast { a, .. } | Inst::Bit { a, .. } => of(a),
                     Inst::Store { a, .. } => { kept |= of(a); 0 }
-                    Inst::Atomic { args, .. } | Inst::CallAt { args, .. } => { for a in args { kept |= of(a) } 0 }
+                    Inst::Atomic { args, .. } => { for a in args { kept |= of(a) } 0 }
+                    Inst::CallAt { args, .. } => { for a in args { kept |= of(a) } 0 }
                     Inst::CallC { f: CFn::Realloc, args } => { kept |= of(&args[0]); 0 }
                     Inst::Call { callee, args, .. } => {
                         if args.iter().any(|a| of(a) != 0) {

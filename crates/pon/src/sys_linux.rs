@@ -66,6 +66,7 @@ unsafe extern "C" {
     fn getsockopt(s: c_int, level: c_int, name: c_int, val: *mut c_void, len: *mut c_uint) -> c_int;
     fn geteuid() -> c_uint;
     fn setsid() -> c_int;
+    fn umask(mask: c_uint) -> c_uint;
     fn signal(sig: c_int, handler: usize) -> usize;
     fn raise(sig: c_int) -> c_int;
     #[link_name = "kill"]
@@ -121,6 +122,14 @@ pub fn kill(pid: i32) { if pid > 0 { unsafe { c_kill(pid, SIGKILL); } } }
 pub fn alarm(secs: u32) { unsafe { c_alarm(secs); } }
 pub fn fchdir(fd: RawFd) -> io::Result<()> { check(unsafe { c_fchdir(fd) }).map(drop) }
 pub fn new_session() { unsafe { setsid(); } }
+/// Called while the client is single-threaded, before any files are created.
+pub fn current_umask() -> u16 {
+    unsafe {
+        let old = umask(0o777);
+        umask(old);
+        old as u16
+    }
+}
 pub fn ignore_signal(sig: i32) { unsafe { signal(sig, SIG_IGN); } }
 pub fn default_signal(sig: i32) { unsafe { signal(sig, SIG_DFL); } }
 

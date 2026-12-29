@@ -20,7 +20,7 @@ use pon_ir::{
 use std::collections::HashMap;
 use std::sync::{Arc, OnceLock};
 
-const MAGIC: u32 = 0x504F_4E33;
+const MAGIC: u32 = 0x504F_4E36;
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum PreErr { Eof, BadUtf8, BadTag, BadIndex, BadMagic, StaleSource }
@@ -312,7 +312,7 @@ codec_enum!(Inst {
     Const { ty, bits }, Checked, Get(a), Set(a, b), Bin { op, ty, a, b, trap, pos },
     Cmp { op, ty, a, b }, Not { ty, a }, Neg { ty, a, trap, pos }, Cast { from, to, a },
     Float { op, ty, a }, Fma { ty, a, b, c }, Bit { op, ty, a }, Rotate { left, ty, a, b }, MulHi { ty, a, b },
-    Call { callee, args, ret }, FnAddr(a), CallAt { args, ret },
+    Call { callee, args, ret, caller }, FnAddr(a), CallAt { args, ret },
     CallC { f, args }, Atomic { op, ty, args }, SlotAddr(a), StrAddr(a), TableAddr(a), Load { ty, addr, off },
     Store { ty, addr, off, a }, Copy { to, from, size, align }, Bounds { index, len, pos },
     PrintStr(a), PrintVal { ty, a }, PrintFixed { a, digits }, PrintBytes { addr, len },
@@ -462,17 +462,33 @@ pub(crate) fn get() -> Option<&'static PreLib> {
     LOADED.get_or_init(|| PreLib::load(bytes).ok()).as_ref()
 }
 
+// Allocate the lazy cells in small groups. Most programs use only a fraction
+// of the library, and many need no function plans at all during checking.
+struct Cells<T>(Vec<OnceLock<Box<[OnceLock<T>; 32]>>>);
+impl<T> Cells<T> {
+    fn new(len: usize) -> Self {
+        Self((0..len.div_ceil(32)).map(|_| OnceLock::new()).collect())
+    }
+}
+impl<T> std::ops::Index<usize> for Cells<T> {
+    type Output = OnceLock<T>;
+    #[inline]
+    fn index(&self, i: usize) -> &Self::Output {
+        &self.0[i / 32].get_or_init(|| Box::new([const { OnceLock::new() }; 32]))[i % 32]
+    }
+}
+
 pub(crate) struct PreLib {
     #[cfg(test)] source_hash_val: u64,
     text: &'static str, str_bytes: &'static [u8], str_ends: &'static [u8],
     slots: LeTable<'static, u32>, syms: LeTable<'static, PreSym>,
-    sigs: Vec<OnceLock<Box<Sig>>>, plans: Vec<OnceLock<Arc<Plan>>>,
+    sigs: Cells<Box<Sig>>, plans: Cells<Arc<Plan>>,
     pub(crate) known: Vec<SymId>, pub(crate) by_sym: Vec<Option<Known>>, pub(crate) calls: [SymId; 3], pub(crate) operators: Vec<SymId>,
     pub(crate) sized: SymId, pub(crate) box_sym: SymId, pub(crate) pointer_sym: SymId,
-    impls_of_idx: LeTable<'static, (u32, u32, u32)>, impl_syms: LeTable<'static, [u32; 2]>,
+    impls_of_idx: LeTable<'static, [u32; 4]>, impl_syms: LeTable<'static, SymId>,
     methods: LeTable<'static, (u32, u32, u32)>, method_traits: LeTable<'static, SymId>,
     written: LeTable<'static, PreWritten>, written_needs: LeTable<'static, [u32; Known::NAMES.len()]>,
-    pub(crate) lib_named_count: usize, lib_syms: LeTable<'static, PreLibFn>, lib_sigs: Vec<OnceLock<Box<Sig>>>,
+    pub(crate) lib_named_count: usize, lib_syms: LeTable<'static, PreLibFn>, lib_sigs: Cells<Box<Sig>>,
     sig_blob: &'static [u8], plan_blob: &'static [u8], lib_sig_blob: &'static [u8], lib_ir_blob: &'static [u8],
 }
 
@@ -487,8 +503,6 @@ impl PreLib {
         let text = std::str::from_utf8(f.sym_text.0).map_err(|_| PreErr::BadUtf8)?;
         if !f.str_ends.0.len().is_multiple_of(4) { return Err(PreErr::BadTag); }
         let (syms, lib_syms) = (LeTable::from_blob(f.syms.0)?, LeTable::from_blob(f.lib_syms.0)?);
-        const NO_SIG: OnceLock<Box<Sig>> = OnceLock::new();
-        const NO_PLAN: OnceLock<Arc<Plan>> = OnceLock::new();
         // Trait solving asks for the reverse mapping at every obligation.
         let mut by_sym = vec![None; syms.len()];
         for (&sym, k) in f.known.iter().zip(Known::ALL) {
@@ -499,12 +513,12 @@ impl PreLib {
             #[cfg(test)] source_hash_val: f.source_hash,
             text, str_bytes: f.str_bytes.0, str_ends: f.str_ends.0,
             slots: LeTable::from_blob(f.slots.0)?, syms,
-            sigs: vec![NO_SIG; syms.len()], plans: vec![NO_PLAN; syms.len()],
+            sigs: Cells::new(syms.len()), plans: Cells::new(syms.len()),
             known: f.known, calls: f.calls, operators: f.operators, sized: f.sized, box_sym: f.box_sym, pointer_sym: f.pointer_sym,
             impls_of_idx: LeTable::from_blob(f.impls_of_idx.0)?, impl_syms: LeTable::from_blob(f.impl_syms.0)?,
             methods: LeTable::from_blob(f.methods.0)?, method_traits: LeTable::from_blob(f.method_traits.0)?,
             written: LeTable::from_blob(f.written.0)?, written_needs: LeTable::from_blob(f.written_needs.0)?,
-            lib_named_count: f.lib_named_count as usize, lib_syms, lib_sigs: vec![NO_SIG; lib_syms.len()],
+            lib_named_count: f.lib_named_count as usize, lib_syms, lib_sigs: Cells::new(lib_syms.len()),
             sig_blob: f.sig_blob.0, plan_blob: f.plan_blob.0, lib_sig_blob: f.lib_sig_blob.0, lib_ir_blob: f.lib_ir_blob.0,
         })
     }
@@ -538,15 +552,22 @@ impl PreLib {
     }
     #[inline]
     pub(crate) fn impls_of(&self, trait_sym: SymId, owner: Option<SymId>) -> impl Iterator<Item = SymId> + 'static {
-        let (mut lo, mut hi, mut r) = (0, self.impls_of_idx.len(), (0, 0));
-        while lo < hi {
-            let mid = lo + (hi - lo) / 2;
-            let (k, s, l) = self.impls_of_idx.get(mid).unwrap();
-            match k.cmp(&trait_sym.0) { std::cmp::Ordering::Less => lo = mid + 1, std::cmp::Ordering::Greater => hi = mid, std::cmp::Ordering::Equal => { r = (s as usize, l as usize); break; } }
+        let mask = self.impls_of_idx.len() - 1;
+        let mut key = owner.map_or(u32::MAX, |s| s.0);
+        loop {
+            let mut i = impl_hash(trait_sym.0, key) & mask;
+            loop {
+                let [t, receiver, start, len] = self.impls_of_idx.get(i).unwrap();
+                if t == 0 { break; }
+                if t == trait_sym.0 && receiver == key {
+                    return self.impl_syms.range(start as usize, len as usize);
+                }
+                i = (i + 1) & mask;
+            }
+            // An unlisted receiver can only match the blanket implementations.
+            if key == 0 { return self.impl_syms.range(0, 0); }
+            key = 0;
         }
-        self.impl_syms.range(r.0, r.1).filter_map(move |[sym, of]| {
-            (of == 0 || owner.is_none_or(|s| s.0 == of)).then_some(SymId(sym))
-        })
     }
     #[inline]
     pub(crate) fn traits_with(&self, name: &str) -> impl Iterator<Item = SymId> + 'static {
@@ -578,6 +599,31 @@ impl PreLib {
 }
 
 // ------------------------------------------------------------ Build-time generator
+
+#[inline]
+fn impl_hash(tr: u32, tag: u32) -> usize {
+    (tr.wrapping_mul(0x9e3779b9) ^ tag.wrapping_mul(0x85ebca6b)) as usize
+}
+
+// Match Types::impl_owner. Aliases, parameters and associated types stay
+// candidates for every receiver. Both &str and &T can match a string slice.
+fn impl_tag(sigs: &Sigs, ty: &Type) -> u32 {
+    let named = |name: &str| match sigs.lookup(name.strip_prefix("::").unwrap_or(name)) {
+        Some((id, Sig::Struct(_))) => id.0 | STD,
+        _ => 0,
+    };
+    let kind = match ty {
+        Type::Prim(p) => return *p as u32 + 1,
+        Type::Named(n) => return named(n),
+        Type::Of(o) => return named(&o.name),
+        Type::Vec(_) => Kind::Vec, Type::Array(_) => Kind::Array, Type::Slice(_) => Kind::Slice,
+        Type::Ref(..) => Kind::Ref, Type::RefMut(..) => Kind::RefMut, Type::String => Kind::String,
+        Type::Str => Kind::Str, Type::Option(_) => Kind::Option, Type::Result(_) => Kind::Result,
+        Type::Fault(_) => Kind::Fault, Type::Tuple(_) => Kind::Tuple,
+        _ => return 0,
+    };
+    256 + kind as u32
+}
 
 fn sym_is_global(s: SymId) -> bool { is_std(s) || s.0 < crate::LIBRARY }
 
@@ -662,26 +708,36 @@ fn generate_from(std_files: &[(&'static str, &str)], lib_src: &'static str, sort
 
     let mut impl_pairs: Vec<(u32, Vec<SymId>)> = im.of.into_iter().map(|(k, v)| (k.0, v)).collect();
     impl_pairs.sort_by_key(|x| x.0);
-    let (mut impls_of_idx, mut impl_syms) = (Vec::with_capacity(impl_pairs.len()), vec![]);
+    // Form the lists here, in declaration order. Looking up one receiver in a
+    // running compiler must not visit the impls of every other library type.
+    let mut groups = vec![];
+    let mut impl_syms = vec![];
     for (k, v) in impl_pairs {
-        impls_of_idx.push((k, impl_syms.len() as u32, v.len() as u32));
-        for sym in v {
-            // Exclude unrelated concrete receivers before decoding signatures.
-            // Keep aliases, type parameters and blanket implementations in play.
-            let this = match st.sigs.own_at((sym.0 - STD) as usize) {
-                Some(Sig::Impl(i)) => match &i.around.this {
-                    Type::Named(n) => Some(&**n),
-                    Type::Of(o) => Some(&*o.name),
-                    _ => None,
-                },
-                _ => None,
-            };
-            let of = match this.and_then(|n| st.sigs.lookup(n.strip_prefix("::").unwrap_or(n))) {
-                Some((id, Sig::Struct(_))) => id.0 | STD,
+        let tagged: Vec<_> = v.iter().map(|&sym| {
+            let tag = match st.sigs.own_at((sym.0 - STD) as usize) {
+                Some(Sig::Impl(i)) => impl_tag(&st.sigs, &i.around.this),
                 _ => 0,
             };
-            impl_syms.push([sym.0, of]);
+            (sym, tag)
+        }).collect();
+        let mut keys: Vec<_> = tagged.iter().map(|&(_, tag)| tag).collect();
+        keys.push(u32::MAX);
+        keys.sort_unstable();
+        keys.dedup();
+        for key in keys {
+            let start = impl_syms.len();
+            for &(sym, tag) in &tagged {
+                if key == u32::MAX || tag == 0 || key == tag { impl_syms.push(sym); }
+            }
+            groups.push([k, key, start as u32, (impl_syms.len() - start) as u32]);
         }
+    }
+    let mut impls_of_idx = vec![[0u32; 4]; (groups.len() * 2).next_power_of_two()];
+    let mask = impls_of_idx.len() - 1;
+    for group in groups {
+        let mut i = impl_hash(group[0], group[1]) & mask;
+        while impls_of_idx[i][0] != 0 { i = (i + 1) & mask; }
+        impls_of_idx[i] = group;
     }
 
     let mut method_pairs: Vec<(Box<str>, Vec<SymId>)> = im.methods.into_iter().collect();
@@ -821,8 +877,8 @@ mod tests {
             Inst::Const { ty: Ty::I64, bits: 99 }, Inst::Checked, Inst::Get(Local(1)), Inst::Set(Local(1), v),
             Inst::Bin { op: BinOp::Add, ty: Ty::I32, a: v, b: v, trap: true, pos }, Inst::Cmp { op: CmpOp::Lt, ty: Ty::U64, a: v, b: v },
             Inst::Not { ty: Ty::Bool, a: v }, Inst::Neg { ty: Ty::I32, a: v, trap: false, pos }, Inst::Cast { from: Ty::I32, to: Ty::F64, a: v },
-            Inst::Float { op: FloatOp::Sqrt, ty: Ty::F64, a: v }, Inst::Call { callee: SymId(5), args: vec![v], ret: Ty::Unit }, Inst::FnAddr(SymId(6)),
-            Inst::CallAt { args: vec![v], ret: Ty::I32 }, Inst::CallC { f: CFn::Stdin, args: vec![] }, Inst::SlotAddr(SlotId(0)),
+            Inst::Float { op: FloatOp::Sqrt, ty: Ty::F64, a: v }, Inst::Call { caller: Pos::default(), callee: SymId(5), args: vec![v].into(), ret: Ty::Unit }, Inst::FnAddr(SymId(6)),
+            Inst::CallAt { args: vec![v].into(), ret: Ty::I32 }, Inst::CallC { f: CFn::Stdin, args: vec![] }, Inst::SlotAddr(SlotId(0)),
             Inst::StrAddr(0), Inst::TableAddr(0), Inst::Load { ty: Ty::U8, addr: v, off: -16 }, Inst::Store { ty: Ty::Usize, addr: v, off: 8, a: v },
             Inst::Copy { to: v, from: v, size: 16, align: 8 }, Inst::Bounds { index: v, len: v, pos }, Inst::PrintStr(0),
             Inst::PrintVal { ty: Ty::I32, a: v }, Inst::PrintFixed { a: v, digits: 2 }, Inst::PrintBytes { addr: v, len: v },
@@ -867,7 +923,18 @@ mod tests {
                 assert_eq!(*pre.plan(i).expect("plan"), user_sigs.template_live(sym).unwrap().unwrap(), "plan {name}");
             }
         }
-        for (&t, live) in &im.of { assert_eq!(pre.impls_of(t, None).collect::<Vec<_>>(), *live); }
+        for (&t, live) in &im.of {
+            assert_eq!(pre.impls_of(t, None).collect::<Vec<_>>(), *live);
+            let owners: Vec<_> = live.iter().map(|sym| {
+                let Some(Sig::Impl(i)) = pre.sig((sym.0 - STD) as usize) else { panic!("bad impl") };
+                impl_tag(&st.sigs, &i.around.this)
+            }).collect();
+            for &owner in owners.iter().chain([&0, &(STD - 1)]) {
+                let expected: Vec<_> = live.iter().zip(&owners)
+                    .filter_map(|(&sym, &tag)| (tag == 0 || tag == owner).then_some(sym)).collect();
+                assert_eq!(pre.impls_of(t, Some(SymId(owner))).collect::<Vec<_>>(), expected);
+            }
+        }
         for (m, live) in &im.methods { assert_eq!(pre.traits_with(m).collect::<Vec<_>>(), *live); }
 
         let lib = crate::library::library_live();

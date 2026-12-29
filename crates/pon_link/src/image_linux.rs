@@ -60,6 +60,8 @@ unsafe extern "C" {
     fn unlink(path: *const c_char) -> c_int;
     fn ftruncate(fd: c_int, length: i64) -> c_int;
     fn getrlimit(what: c_int, r: *mut RLimit) -> c_int;
+    fn setrlimit(what: c_int, r: *const RLimit) -> c_int;
+    fn umask(mask: c_uint) -> c_uint;
     fn syscall(num: c_long, ...) -> c_long;
     static mut environ: *mut *mut c_char;
 }
@@ -205,7 +207,7 @@ impl Image {
             {
                 return Err(os_error("cannot make memory executable"));
             }
-            icache_invalidate(base, l.lines);
+            icache_invalidate(base, l.got);
         }
         Ok(image)
     }
@@ -431,6 +433,55 @@ impl Standby {
     }
 }
 
+// Linux RLIM_NLIMITS. Each entry is a soft and hard limit. The final bit
+// mask is zero on direct runs, which already inherit the caller's limits.
+const LIMITS: usize = 16;
+const LIMIT_BYTES: usize = LIMITS * 16;
+
+fn limits() -> Option<[u8; LIMIT_BYTES]> {
+    let mut bytes = [0; LIMIT_BYTES];
+    for (n, pair) in bytes.chunks_exact_mut(16).enumerate() {
+        let mut r = RLimit { cur: 0, max: 0 };
+        if unsafe { getrlimit(n as i32, &mut r) } != 0 { return None; }
+        pair[..8].copy_from_slice(&r.cur.to_le_bytes());
+        pair[8..].copy_from_slice(&r.max.to_le_bytes());
+    }
+    Some(bytes)
+}
+
+pub fn append_limits(process: &mut Vec<u8>) {
+    process.extend(limits().unwrap_or([255; LIMIT_BYTES]));
+    process.extend(0u16.to_le_bytes());
+}
+
+fn limit(pair: &[u8]) -> RLimit {
+    RLimit {
+        cur: u64::from_le_bytes(pair[..8].try_into().unwrap()),
+        max: u64::from_le_bytes(pair[8..].try_into().unwrap()),
+    }
+}
+
+/// Called only by the daemon, after it has raised its descriptor limit.
+/// Mark differences for the runner. Avoid trying to raise a hard limit or
+/// resize the stack (RLIMIT_STACK = 3) of an already running process.
+pub fn prepare_limits(process: &mut [u8]) -> bool {
+    static OWN: OnceLock<Option<[u8; LIMIT_BYTES]>> = OnceLock::new();
+    let Some(own) = OWN.get_or_init(limits) else { return false };
+    let Some((payload, mask)) = process.split_last_chunk_mut::<2>() else { return false };
+    let Some((_, wanted)) = payload.split_last_chunk::<LIMIT_BYTES>() else { return false };
+    let mut changes = 0u16;
+    if wanted != own {
+        for (n, (a, b)) in own.chunks_exact(16).zip(wanted.chunks_exact(16)).enumerate() {
+            if a == b { continue; }
+            let (old, new) = (limit(a), limit(b));
+            if n == 3 || new.max > old.max || new.cur > old.cur { return false; }
+            changes |= 1 << n;
+        }
+    }
+    *mask = changes.to_le_bytes();
+    true
+}
+
 /// Only in the single-threaded child. Installs `environ` and returns `(argc, argv)`.
 unsafe fn install_process(data: &[u8]) -> (c_int, *mut *mut c_char) {
     if data.is_empty() {
@@ -438,7 +489,18 @@ unsafe fn install_process(data: &[u8]) -> (c_int, *mut *mut c_char) {
         let argv = vec![EMPTY.as_ptr().cast_mut().cast::<c_char>(), null_mut()];
         return (1, argv.leak().as_mut_ptr());
     }
+    let Some((data, changes)) = data.split_last_chunk::<2>() else { unsafe { _exit(126) } };
+    let Some((data, limits)) = data.split_last_chunk::<LIMIT_BYTES>() else { unsafe { _exit(126) } };
+    let mut changes = u16::from_le_bytes(*changes);
+    while changes != 0 {
+        let n = changes.trailing_zeros() as usize;
+        changes &= changes - 1;
+        if n >= LIMITS { unsafe { _exit(126) } }
+        let r = limit(&limits[n * 16..][..16]);
+        if unsafe { setrlimit(n as i32, &r) } != 0 { unsafe { _exit(126) } }
+    }
     let Some((bytes, end)) = data.split_last_chunk::<4>() else { unsafe { _exit(126) } };
+    let Some((bytes, mask)) = bytes.split_last_chunk::<2>() else { unsafe { _exit(126) } };
     let split = u32::from_le_bytes(*end) as usize;
     if split < 2 || split > bytes.len() || bytes[split - 1] != 0 || bytes[split - 2] != 0 || bytes.last() != Some(&0) {
         unsafe { _exit(126) }
@@ -455,7 +517,10 @@ unsafe fn install_process(data: &[u8]) -> (c_int, *mut *mut c_char) {
     };
     let (argc, argv) = table(&bytes[..split - 1]);
     let (_, envp) = table(&bytes[split..]);
-    unsafe { environ = envp; }
+    unsafe {
+        umask(u16::from_le_bytes(*mask) as c_uint);
+        environ = envp;
+    }
     (argc, argv)
 }
 
@@ -511,7 +576,7 @@ pub fn standby_main() -> ! {
         {
             _exit(126);
         }
-        icache_invalidate(code, launch.lines);
+        icache_invalidate(code, launch.got);
         let fds = ctrl.fds;
         let ok = fchdir(fds[3]) == 0
             && dup2(fds[0], 0) >= 0

@@ -33,7 +33,7 @@ pub fn lend(f: &mut Func, lent: &[Lent]) -> bool {
                 Op::Store { addr, a, .. } => { escape(a); used.push((of[addr.0 as usize], b as u32)) }
                 Op::Copy { to, from, .. } => used.extend([(of[to.0 as usize], b as u32), (of[from.0 as usize], b as u32)]),
                 Op::Bin { op: BinOp::Add, a, b, .. } if matches!(f.node(b).op, Op::Const(_)) => of[v.0 as usize] = of[a.0 as usize],
-                Op::Call { callee, args } => {
+                Op::Call { callee, args, .. } => {
                     let l = lent.iter().find(|l| l.sym == callee);
                     for (i, &a) in f.args(args).iter().enumerate() {
                         let s = of[a.0 as usize];

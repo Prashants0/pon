@@ -1,53 +1,89 @@
-// OS seam for Linux (aarch64-unknown-linux-gnu and x86_64-unknown-linux-gnu).
+// OS seam for Linux (aarch64-unknown-linux-gnu).
 //
-// Mirrors `sys_darwin.pon`: all Linux-specific errno tables, C struct layouts,
-// and raw c_* calls live here so `io.pon` and `process.pon` stay portable.
+// Mirrors `sys_darwin.pon`: all Linux-specific errno tables, O_* flags, C struct
+// layouts (glibc _IO_FILE, asm-generic stat, dirent, posix_spawn_*), signal numbers,
+// and raw c_* calls live here so `io.pon`, `fs.pon`, `time.pon`, and `process.pon`
+// stay OS-neutral.
 
-// Linux generic errno (`asm-generic/errno-base.h` & `errno.h`) to `io::ErrorKind` name.
-fn error_kind(code: i32) -> &'static str {
-    match code {
-        1 | 13 => "PermissionDenied",
-        2 => "NotFound",
-        4 => "Interrupted",
-        5 => "InputOutputError",
-        7 => "ArgumentListTooLong",
-        11 => "WouldBlock",
-        12 => "OutOfMemory",
-        16 => "ResourceBusy",
-        17 => "AlreadyExists",
-        18 => "CrossesDevices",
-        20 => "NotADirectory",
-        21 => "IsADirectory",
-        22 => "InvalidInput",
-        23 | 24 => "TooManyOpenFiles",
-        26 => "ExecutableFileBusy",
-        27 => "FileTooLarge",
-        28 => "StorageFull",
-        29 => "NotSeekable",
-        30 => "ReadOnlyFilesystem",
-        31 => "TooManyLinks",
-        32 => "BrokenPipe",
-        35 => "Deadlock",
-        36 => "InvalidFilename",
-        38 | 95 => "Unsupported",
-        39 => "DirectoryNotEmpty",
-        40 => "FilesystemLoop",
-        98 => "AddrInUse",
-        99 => "AddrNotAvailable",
-        100 => "NetworkDown",
-        101 => "NetworkUnreachable",
-        103 => "ConnectionAborted",
-        104 => "ConnectionReset",
-        107 => "NotConnected",
-        110 => "TimedOut",
-        111 => "ConnectionRefused",
-        113 => "HostUnreachable",
-        115 => "InProgress",
-        116 => "StaleNetworkFileHandle",
-        122 => "QuotaExceeded",
-        _ => "Uncategorized",
+// Linux glibc _IO_FILE owns the input buffer:
+//   _IO_read_ptr at offset 8, _IO_read_end at offset 16.
+// Reading and putting back the first byte fills it without consuming a byte
+// from the next Stdin handle.
+fn sys_stdin_fill() -> IoResult<&'static [u8]> {
+    let file = load_usize(c_stdin());
+    if file == 0 { return Ok(&[]); }
+    if load_usize(file + 8) >= load_usize(file + 16) {
+        let c = c_fgetc(file);
+        if c < 0 {
+            if c_ferror(file) != 0 { return Err(IoError::last_os_error()); }
+            return Ok(&[]);
+        }
+        if c_ungetc(c, file) < 0 { return Err(IoError::last_os_error()); }
+    }
+    let ptr = load_usize(file + 8);
+    let end = load_usize(file + 16);
+    Ok(refer(ptr, end.saturating_sub(ptr)))
+}
+fn sys_stdin_consume(n: usize) {
+    let file = load_usize(c_stdin());
+    if file != 0 {
+        let ptr = load_usize(file + 8);
+        let end = load_usize(file + 16);
+        let used = n.min(end.saturating_sub(ptr));
+        store_usize(file + 8, ptr + used);
     }
 }
+
+// Linux generic errno (`asm-generic/errno-base.h` & `errno.h`) to portable kind.
+fn sys_kind(code: i32) -> ErrorKind {
+    match code {
+        1 | 13 => ErrorKind::PermissionDenied,
+        2 => ErrorKind::NotFound,
+        4 => ErrorKind::Interrupted,
+        5 => ErrorKind::InputOutputError,
+        7 => ErrorKind::ArgumentListTooLong,
+        11 => ErrorKind::WouldBlock,
+        12 => ErrorKind::OutOfMemory,
+        16 => ErrorKind::ResourceBusy,
+        17 => ErrorKind::AlreadyExists,
+        18 => ErrorKind::CrossesDevices,
+        20 => ErrorKind::NotADirectory,
+        21 => ErrorKind::IsADirectory,
+        22 => ErrorKind::InvalidInput,
+        23 | 24 => ErrorKind::TooManyOpenFiles,
+        26 => ErrorKind::ExecutableFileBusy,
+        27 => ErrorKind::FileTooLarge,
+        28 => ErrorKind::StorageFull,
+        29 => ErrorKind::NotSeekable,
+        30 => ErrorKind::ReadOnlyFilesystem,
+        31 => ErrorKind::TooManyLinks,
+        32 => ErrorKind::BrokenPipe,
+        35 => ErrorKind::Deadlock,
+        36 => ErrorKind::InvalidFilename,
+        38 | 95 => ErrorKind::Unsupported,
+        39 => ErrorKind::DirectoryNotEmpty,
+        40 => ErrorKind::FilesystemLoop,
+        98 => ErrorKind::AddrInUse,
+        99 => ErrorKind::AddrNotAvailable,
+        100 => ErrorKind::NetworkDown,
+        101 => ErrorKind::NetworkUnreachable,
+        103 => ErrorKind::ConnectionAborted,
+        104 => ErrorKind::ConnectionReset,
+        107 => ErrorKind::NotConnected,
+        110 => ErrorKind::TimedOut,
+        111 => ErrorKind::ConnectionRefused,
+        113 => ErrorKind::HostUnreachable,
+        115 => ErrorKind::InProgress,
+        116 => ErrorKind::StaleNetworkFileHandle,
+        122 => ErrorKind::QuotaExceeded,
+        _ => ErrorKind::Uncategorized,
+    }
+}
+
+// errno belongs to this thread. Capture it before any other library call.
+fn sys_errno() -> i32 { load_i32(c_errno()) }
+// strerror returns a NUL-terminated string owned by libc.
+fn sys_error_text(code: i32) -> String { c_text(c_strerror(code)).unwrap() }
 
 // Linux standard stream operations using POSIX `getline`.
 fn input(buf: &mut String, one: bool) -> Result<usize, IoError> {
@@ -63,7 +99,7 @@ fn input(buf: &mut String, one: bool) -> Result<usize, IoError> {
                 let code = load_i32(c_errno());
                 if code != 9 {
                     if ptr != 0 { free(ptr); }
-                    return Err(IoError { code });
+                    return Err(IoError::from_raw_os_error(code));
                 }
             }
             break;
@@ -76,25 +112,618 @@ fn input(buf: &mut String, one: bool) -> Result<usize, IoError> {
         if one { break; }
     }
     if ptr != 0 { free(ptr); }
-    if invalid { Err(IoError { code: 0 }) } else { Ok(buf.len() - start) }
+    if invalid { Err(invalid_utf8()) } else { Ok(buf.len() - start) }
 }
 
+// Linux standard stream operations.
 fn output_flush() -> Result<(), IoError> {
     if c_flush(load_usize(c_stdout())) == 0 { return Ok(()); }
     let code = load_i32(c_errno());
-    if code == 9 { Ok(()) } else { Err(IoError { code }) }
+    if code == 9 { Ok(()) } else { Err(IoError::from_raw_os_error(code)) }
 }
-
-fn output(buf: &[u8]) -> Result<usize, IoError> {
+// Linux glibc _IO_FILE: _IO_write_base at +32, _IO_write_ptr at +40.
+// print! and all Stdout handles share that buffer. A failed flush keeps its
+// bytes, but a failed direct write has never entered the buffer.
+fn stdout_pending() -> usize {
+    let file = load_usize(c_stdout());
+    load_usize(file + 40) - load_usize(file + 32)
+}
+fn stdout_direct(buf: &[u8]) -> IoResult<usize> {
+    match sys_write(1, buf) {
+        Err(e) if e.raw_os_error() == Some(9) => Ok(buf.len()),
+        result => result
+    }
+}
+fn stdout_buffer(buf: &[u8]) -> IoResult<usize> {
     let file = load_usize(c_stdout());
     let n = c_fwrite(address(buf), 1, buf.len(), file);
     if n == buf.len() && c_ferror(file) == 0 { return Ok(n); }
-    let code = load_i32(c_errno());
-    if code == 9 { Ok(buf.len()) } else if n != 0 && c_ferror(file) == 0 { Ok(n) } else { Err(IoError { code }) }
+    let code = sys_errno();
+    if code == 9 { Ok(buf.len()) } else if n != 0 && c_ferror(file) == 0 { Ok(n) } else { Err(IoError::from_raw_os_error(code)) }
+}
+fn line_end(buf: &[u8]) -> usize {
+    let mut end = buf.len();
+    while end != 0 && buf[end-1] != 10 { end -= 1; }
+    end
+}
+fn stdout_tail(buf: &[u8]) -> IoResult<usize> {
+    let n = stdout_pending();
+    if n != 0 && (load_u8(load_usize(load_usize(c_stdout()) + 40) - 1) == 10 || buf.len() > 1024usize.saturating_sub(n)) {
+        output_flush()?;
+    }
+    if buf.len() >= 1024 { stdout_direct(buf) } else { stdout_buffer(buf) }
+}
+fn output(buf: &[u8]) -> IoResult<usize> {
+    let end = line_end(buf);
+    if end == 0 { return stdout_tail(buf); }
+    output_flush()?;
+    let n = stdout_direct(&buf[..end])?;
+    if n == 0 || n == end && buf.len() - n >= 1024 { return Ok(n); }
+    let stop = if n == end { buf.len() } else if end - n <= 1024 { end } else {
+        let last = line_end(&buf[n..n+1024]);
+        if last == 0 { n + 1024 } else { n + last }
+    };
+    Ok(n + stdout_buffer(&buf[n..stop])?)
+}
+fn output_all(buf: &[u8]) -> IoResult<()> {
+    let end = line_end(buf);
+    let mut at = 0;
+    if end > 0 {
+        if stdout_pending() != 0 && end < 1024 {
+            if end > 1024usize.saturating_sub(stdout_pending()) { output_flush()?; }
+            at = stdout_buffer(&buf[..end])?;
+            output_flush()?;
+        } else { output_flush()?; }
+    }
+    while at < buf.len() {
+        let r = if at < end { stdout_direct(&buf[at..end]) } else { stdout_tail(&buf[at..]) };
+        match r {
+            Ok(0) => return Err(short_write()),
+            Ok(n) => at += n,
+            Err(e) => if e.kind() != ErrorKind::Interrupted { return Err(e); }
+        }
+    }
+    Ok(())
 }
 
+// Linux paths are NUL-terminated byte sequences.
+fn sys_path(p: &Path) -> IoResult<Vec<u8>> {
+    let mut bytes = p.bytes().to_vec();
+    if bytes.contains(&0) { return Err(io_message(ErrorKind::InvalidInput, "file name contained an unexpected NUL byte")); }
+    bytes.push(0);
+    Ok(bytes)
+}
+// On Linux AAPCS64, `open(path, flags, mode)` passes `mode` in w2.
+fn sys_open(p: &Path, o: &OpenOptions) -> IoResult<File> { sys_open_mode(p, o, 438) }
+fn sys_open_mode(p: &Path, o: &OpenOptions, mode: i32) -> IoResult<File> {
+    let name = sys_path(p)?;
+    if !o.writing && !o.appending {
+        if o.creating || o.exclusive || o.truncating {
+            return Err(IoError::new(ErrorKind::InvalidInput, "creating or truncating a file requires write or append access"));
+        }
+        if !o.reading {
+            return Err(IoError::new(ErrorKind::InvalidInput, "must specify at least one of read, write, or append access"));
+        }
+    }
+    if o.appending && o.truncating && !o.exclusive {
+        return Err(IoError::new(ErrorKind::InvalidInput, "append and truncate cannot both be enabled"));
+    }
+    // O_RDONLY=0, O_WRONLY=1, O_RDWR=2 | O_CLOEXEC=0x80000; O_APPEND=0x400.
+    let mut flags = if o.reading { if o.writing || o.appending { 2 } else { 0 } } else { 1 };
+    flags |= 524288;
+    if o.appending { flags |= 1024; }
+    // O_CREAT=0x40, O_EXCL=0x80, O_TRUNC=0x200. O_EXCL implies creation and overrides truncation.
+    if o.exclusive { flags |= 64 | 128; }
+    else {
+        if o.creating { flags |= 64; }
+        if o.truncating { flags |= 512; }
+    }
+    loop {
+        let fd = c___open(address(&name[..]), flags, mode);
+        if fd >= 0 { return Ok(File { fd, live: 1 }); }
+        let err = IoError::last_os_error();
+        if err.kind() != ErrorKind::Interrupted { return Err(err); }
+    }
+}
+// POSIX descriptors are closed exactly once, including on early return.
+fn sys_close(fd: i32) { c_close(fd); }
+// read and write may return fewer bytes than requested.
+fn sys_read(fd: i32, buf: &mut [u8]) -> IoResult<usize> {
+    let n = c_read(fd, address(buf), buf.len().min(i32::MAX as usize));
+    if n < 0 { Err(IoError::last_os_error()) } else { Ok(n as usize) }
+}
+fn sys_write(fd: i32, buf: &[u8]) -> IoResult<usize> {
+    let n = c_write(fd, address(buf), buf.len().min(i32::MAX as usize));
+    if n < 0 { Err(IoError::last_os_error()) } else { Ok(n as usize) }
+}
+// libc reports failure as -1 and sets errno.
+fn sys_status(status: i32) -> IoResult<()> {
+    if status < 0 { Err(IoError::last_os_error()) } else { Ok(()) }
+}
+// Linux AArch64 `struct stat` (asm-generic/stat.h) is 128 bytes:
+//   st_mode (u32) at 16, st_size (i64) at 48, st_mtim { tv_sec, tv_nsec } at 88/96.
+fn sys_stat(name: Option<&Path>, fd: i32, follow: bool) -> IoResult<Metadata> {
+    let mut data = [0u64; 18];
+    let at = address(&mut data);
+    if let Some(path) = name {
+        let c = sys_path(path)?;
+        let p = address(&c[..]);
+        if follow { sys_status(c_stat(p, at))?; } else { sys_status(c_lstat(p, at))?; }
+    } else { sys_status(c_fstat(fd, at))?; }
+    let mode = load_i32(at + 16);
+    // S_IFMT, S_IFDIR, S_IFREG and S_IFLNK.
+    let tag = mode & 61440;
+    let kind = FileType { directory: tag == 16384, regular: tag == 32768, link: tag == 40960 };
+    let modified = SystemTime { seconds: load_usize(at + 88) as i64, nanos: load_usize(at + 96) as u32 };
+    Ok(Metadata { kind, length: load_usize(at + 48) as u64, modified, mode })
+}
+// mkdir applies the process umask to mode 0777.
+fn sys_mkdir(path: &Path) -> IoResult<()> {
+    let c = sys_path(path)?;
+    sys_status(c_mkdir(address(&c[..]), 511))
+}
+// unlink does not follow a final symlink. rmdir only removes empty directories.
+fn sys_remove(path: &Path, dir: bool) -> IoResult<()> {
+    let c = sys_path(path)?;
+    if dir { sys_status(c_rmdir(address(&c[..]))) } else { sys_status(c_unlink(address(&c[..]))) }
+}
+// Both paths must remain live during rename.
+fn sys_rename(old: &Path, new: &Path) -> IoResult<()> {
+    let a = sys_path(old)?;
+    let b = sys_path(new)?;
+    sys_status(c_rename(address(&a[..]), address(&b[..])))
+}
+// Copy the source permission bits to the open destination.
+fn sys_set_mode(fd: i32, mode: i32) -> IoResult<()> {
+    loop {
+        match sys_status(c_fchmod(fd, mode & 4095)) {
+            Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+            result => return result
+        }
+    }
+}
+// Synchronize file changes or set the length in bytes.
+fn sys_sync(fd: i32) -> IoResult<()> {
+    loop {
+        match sys_status(c_fsync(fd)) {
+            Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+            result => return result
+        }
+    }
+}
+fn sys_truncate(fd: i32, len: u64) -> IoResult<()> {
+    if len > i64::MAX as u64 { return Err(IoError::new(ErrorKind::InvalidInput, OffsetError(()))); }
+    loop {
+        match sys_status(c_ftruncate(fd, len as i64)) {
+            Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+            result => return result
+        }
+    }
+}
+// DIR owns its descriptor until closedir.
+fn sys_dir(path: &Path) -> IoResult<ReadDir> {
+    let c = sys_path(path)?;
+    let handle = c_opendir(address(&c[..]));
+    if handle == 0 { return Err(IoError::last_os_error()); }
+    Ok(ReadDir { handle, parent: path.to_path_buf() })
+}
+fn sys_dir_close(handle: usize) { c_closedir(handle); }
+// Linux `struct dirent` has d_type (u8) at 18 and NUL-terminated d_name at 19.
+// Copy before advancing the stream. A null result with errno zero means EOF.
+fn sys_next(handle: usize) -> IoResult<Option<(OsString, u8)>> {
+    loop {
+        store_i32(c_errno(), 0);
+        let p = c_readdir(handle);
+        if p == 0 {
+            let code = sys_errno();
+            if code != 0 { return Err(IoError::from_raw_os_error(code)); }
+            return Ok(None);
+        }
+        let bytes = sys_bytes(p + 19);
+        if bytes == b"." || bytes == b".." { continue; }
+        return Ok(Some((OsString { bytes: bytes.to_vec() }, load_u8(p + 18))));
+    }
+}
+// Linux resolves descriptor paths via /proc/self/fd/<fd> when /proc is mounted.
+// F_GETFL (= 3) returns access mode in the low two bits.
+fn sys_file_debug(fd: i32, f: &mut Formatter<'_>) -> FmtResult {
+    write!(f, "File {{ fd: {}", fd)?;
+    let mut link = format!("/proc/self/fd/{}", fd).into_bytes();
+    link.push(0);
+    let mut path = [0u8; 4096];
+    let n = c_readlink(address(&link[..]), address(&mut path), path.len());
+    if n > 0 {
+        write!(f, ", path: {:?}", os_bytes(&path[..n as usize]))?;
+    }
+    let flags = c___fcntl(fd, 3, 0);
+    if flags >= 0 {
+        let mode = flags & 3;
+        write!(f, ", read: {}, write: {}", mode != 1, mode != 0)?;
+    }
+    f.write_str(" }")
+}
+
+// CLOCK_MONOTONIC = 1, CLOCK_REALTIME = 0.
+fn sys_time(monotonic: bool) -> SystemTime {
+    let mut t = [0i64; 2];
+    let id = if monotonic { 1 } else { 0 };
+    sys_status(c_clock_gettime(id, address(&mut t))).unwrap();
+    SystemTime { seconds: t[0], nanos: t[1] as u32 }
+}
+// nanosleep uses a signed 64-bit seconds field. Resume the remaining interval on EINTR.
+fn sys_sleep(d: Duration) {
+    let mut left = d.as_secs();
+    let mut nanos = d.subsec_nanos();
+    while left > 0 || nanos > 0 {
+        let chunk = left.min(i64::MAX as u64);
+        let req = [chunk as i64, nanos as i64];
+        let mut rem = [0i64; 2];
+        left -= chunk;
+        nanos = 0;
+        if c_nanosleep(address(&req), address(&mut rem)) != 0 {
+            assert!(sys_kind(sys_errno()) == ErrorKind::Interrupted);
+            left += rem[0] as u64;
+            nanos = rem[1] as u32;
+        }
+    }
+}
+
+// glibc getcwd allocates its result if given a null pointer and size zero.
+fn sys_cwd() -> IoResult<PathBuf> {
+    let p = c_getcwd(0, 0);
+    if p == 0 { return Err(IoError::last_os_error()); }
+    let bytes = sys_bytes(p).to_vec();
+    free(p);
+    Ok(PathBuf::from(OsString { bytes }))
+}
+// chdir consumes a NUL-terminated path.
+fn sys_chdir(path: &Path) -> IoResult<()> {
+    let c = sys_path(path)?;
+    sys_status(c_chdir(address(&c[..])))
+}
+// The process ID is a positive pid_t.
+fn sys_pid() -> u32 { c_getpid() as u32 }
+// libc-owned C strings are borrowed only until the next system call.
+fn sys_bytes(p: usize) -> &'static [u8] {
+    let mut n = 0usize;
+    while load_u8(p+n) != 0 { n += 1; }
+    refer(p, n)
+}
+// getenv returns NULL for absent keys. Copy bytes before returning.
+fn sys_var(key: &OsStr) -> Option<OsString> {
+    let mut name = key.as_encoded_bytes().to_vec();
+    if name.is_empty() || name.contains(&0) { return None; }
+    name.push(0);
+    let p = c_getenv(address(&name[..]));
+    if p == 0 { None } else { Some(OsString { bytes: sys_bytes(p).to_vec() }) }
+}
+// On Linux, `c__NSGetEnviron()` resolves the GOT address of libc's `environ` (`char ***`).
+fn sys_environment() -> ArrayEnv {
+    let mut pairs = VecDeque::new();
+    let mut at = load_usize(c__NSGetEnviron());
+    if at == 0 { return pairs; }
+    while load_usize(at) != 0 {
+        let bytes = sys_bytes(load_usize(at));
+        at += 8;
+        let mut i = 1;
+        while i < bytes.len() && bytes[i] != 61 { i += 1; }
+        if i < bytes.len() {
+            pairs.push_back((OsString { bytes: bytes[..i].to_vec() }, OsString { bytes: bytes[i+1..].to_vec() }));
+        }
+    }
+    pairs
+}
+
+// POSIX spawn calls return the error code rather than setting errno.
+fn sys_spawn_check(code: i32) -> IoResult<()> {
+    if code == 0 { Ok(()) } else { Err(IoError::from_raw_os_error(code)) }
+}
+// Linux glibc posix_spawn_file_actions_t is 80 bytes (10 u64s).
+struct SysActions { init: bool, raw: [u64; 10] }
+impl Drop for SysActions {
+    fn drop(&mut self) { if self.init { c_posix_spawn_file_actions_destroy(address(&mut self.raw)); } }
+}
+// Linux glibc posix_spawnattr_t is 336 bytes (42 u64s).
+struct SysAttrs { init: bool, raw: [u64; 42] }
+impl Drop for SysAttrs {
+    fn drop(&mut self) { if self.init { c_posix_spawnattr_destroy(address(&mut self.raw)); } }
+}
+// File actions run in the child. Keep each source alive until posix_spawnp returns.
+fn sys_redirect(actions: usize, target: i32, config: &Option<Stdio>, capture: bool, keep: &mut Vec<File>) -> IoResult<Option<File>> {
+    let how = match config {
+        Some(s) => s.how,
+        None => if !capture { 0 } else if target == 0 { 1 } else { 2 }
+    };
+    if how == 0 { return Ok(None); }
+    let mut parent = None;
+    let source = if how == 1 {
+        let f = OpenOptions::new().read(target == 0).write(target != 0).open("/dev/null")?;
+        let fd = f.fd;
+        keep.push(f);
+        fd
+    } else if how == 2 {
+        let mut pair = [0i32; 2];
+        sys_status(c_pipe(address(&mut pair)))?;
+        let index = if target == 0 { 0usize } else { 1usize };
+        let fd = pair[index];
+        let other = pair[1-index];
+        keep.push(File { live: 1, fd });
+        parent = Some(File { live: 1, fd: other });
+        // F_SETFD=2, FD_CLOEXEC=1 keep a later command from inheriting the parent's pipe.
+        sys_status(c___fcntl(other, 2, 1))?;
+        sys_spawn_check(c_posix_spawn_file_actions_addclose(actions, other))?;
+        fd
+    } else {
+        config.as_ref().unwrap().file.as_ref().unwrap().fd
+    };
+    sys_spawn_check(c_posix_spawn_file_actions_adddup2(actions, source, target))?;
+    if source != target { sys_spawn_check(c_posix_spawn_file_actions_addclose(actions, source))?; }
+    Ok(parent)
+}
+// The pointer table borrows the individually terminated buffers in strings.
+fn sys_table(strings: &mut Vec<Vec<u8>>) -> IoResult<Vec<usize>> {
+    let mut table = Vec::new();
+    for s in strings.iter_mut() {
+        if s.contains(&0) { return Err(io_message(ErrorKind::InvalidInput, "nul byte found in provided data")); }
+        s.push(0);
+        table.push(address(&s[..]));
+    }
+    table.push(0);
+    Ok(table)
+}
+// Apply per-command changes to a snapshot, leaving the parent's environment alone.
+fn sys_env_strings(cmd: &Command) -> Vec<Vec<u8>> {
+    let mut pairs = if cmd.clear { VecDeque::new() } else { sys_environment() };
+    for (key, value) in &cmd.changes {
+        let mut i = 0;
+        while i < pairs.len() {
+            if &pairs[i].0 == key { pairs.remove(i); } else { i += 1; }
+        }
+        if let Some(v) = value { pairs.push_back((key.clone(), v.clone())); }
+    }
+    let mut ordered: Vec<_> = pairs.into_iter().collect();
+    ordered.sort_by(|a, b| a.0.cmp(&b.0));
+    let mut strings = Vec::new();
+    for (k, v) in ordered {
+        let mut item = k.into_encoded_bytes();
+        item.push(61);
+        item.extend_from_slice(&v.bytes);
+        strings.push(item);
+    }
+    strings
+}
+// posix_spawnp launches the executable directly, with no shell interpolation.
+fn sys_spawn(cmd: &Command, capture: bool) -> IoResult<Child> {
+    let mut strings = vec![cmd.program.bytes.clone()];
+    for arg in &cmd.arguments { strings.push(arg.bytes.clone()); }
+    let args = sys_table(&mut strings)?;
+    let inherit = !cmd.clear && cmd.changes.is_empty();
+    let mut environment = if inherit { Vec::new() } else { sys_env_strings(cmd) };
+    let table = sys_table(&mut environment)?;
+    let env = if inherit { load_usize(c__NSGetEnviron()) } else { address(&table[..]) };
+    let mut holder = SysActions { init: false, raw: [0u64; 10] };
+    let actions = address(&mut holder.raw);
+    sys_spawn_check(c_posix_spawn_file_actions_init(actions))?;
+    holder.init = true;
+    if let Some(dir) = &cmd.cwd {
+        let path = sys_path(dir.as_path())?;
+        sys_spawn_check(c_posix_spawn_file_actions_addchdir_np(actions, address(&path[..])))?;
+    }
+    let mut keep = Vec::new();
+    let input = sys_redirect(actions, 0, &cmd.input, capture, &mut keep)?;
+    let output = sys_redirect(actions, 1, &cmd.output, capture, &mut keep)?;
+    let errors = sys_redirect(actions, 2, &cmd.errors, capture, &mut keep)?;
+    let mut pid = 0i32;
+    // Undo the runtime's SIGPIPE ignore for the child, preserving the caller's signal mask.
+    let mut attrs = SysAttrs { init: false, raw: [0u64; 42] };
+    let attr = address(&mut attrs.raw);
+    sys_spawn_check(c_posix_spawnattr_init(attr))?;
+    attrs.init = true;
+    let mut defaults = [0u64; 16];
+    defaults[0] = 1u64 << (13 - 1);
+    sys_spawn_check(c_posix_spawnattr_setsigdefault(attr, address(&defaults)))?;
+    sys_spawn_check(c_posix_spawnattr_setflags(attr, 4))?; // POSIX_SPAWN_SETSIGDEF
+    sys_launch(address(&mut pid), cmd, &args, actions, attr, env, &environment)?;
+    let stdin = input.map(|file| ChildStdin { file });
+    let stdout = output.map(|file| ChildStdout { file });
+    let stderr = errors.map(|file| ChildStderr { file });
+    Ok(Child { pid, status: None, stdin, stdout, stderr })
+}
+// WNOHANG=1 leaves a running child untouched.
+fn sys_wait(pid: i32, nonblocking: bool) -> IoResult<Option<ExitStatus>> {
+    let mut status = 0i32;
+    loop {
+        let r = c_waitpid(pid, address(&mut status), if nonblocking { 1 } else { 0 });
+        if r == 0 { return Ok(None); }
+        if r > 0 { return Ok(Some(ExitStatus { status })); }
+        let e = IoError::last_os_error();
+        if e.kind() != ErrorKind::Interrupted { return Err(e); }
+    }
+}
+// SIGKILL=9 targets only the process ID returned by posix_spawnp.
+fn sys_kill(pid: i32) -> IoResult<()> { assert!(pid > 0); sys_status(c_kill(pid, 9)) }
+// The high byte is the exit code when no signal was reported.
+fn sys_code(status: i32) -> Option<i32> {
+    if status & 127 == 0 { Some((status >> 8) & 255) } else { None }
+}
+fn sys_status_text(status: i32, f: &mut Formatter<'_>) -> FmtResult {
+    if let Some(n) = sys_code(status) { return write!(f, "exit status: {}", n); }
+    let signal = status & 127;
+    let name = match signal {
+        1 => "SIGHUP", 2 => "SIGINT", 3 => "SIGQUIT", 4 => "SIGILL", 5 => "SIGTRAP",
+        6 => "SIGABRT", 7 => "SIGBUS", 8 => "SIGFPE", 9 => "SIGKILL", 10 => "SIGUSR1",
+        11 => "SIGSEGV", 12 => "SIGUSR2", 13 => "SIGPIPE", 14 => "SIGALRM", 15 => "SIGTERM",
+        16 => "SIGSTKFLT", 24 => "SIGXCPU", 25 => "SIGXFSZ", 26 => "SIGVTALRM", 27 => "SIGPROF",
+        31 => "SIGSYS", _ => ""
+    };
+    write!(f, "signal: {}", signal)?;
+    if !name.is_empty() { write!(f, " ({})", name)?; }
+    if status & 128 != 0 { f.write_str(" (core dumped)")?; }
+    Ok(())
+}
+// pollfd is { i32 fd, i16 events, i16 revents }. Drain both pipes concurrently
+// so a child filling stderr cannot block a parent waiting for stdout, or vice versa.
+fn sys_drain(child: &Child, out: &mut Vec<u8>, err: &mut Vec<u8>) -> IoResult<()> {
+    let a = match &child.stdout { Some(s) => s.file.fd, None => -1 };
+    let b = match &child.stderr { Some(s) => s.file.fd, None => -1 };
+    let mut poll = [a, 1, b, 1];
+    let mut buf = [0u8; 8192];
+    while poll[0] >= 0 || poll[2] >= 0 {
+        if c_poll(address(&mut poll), 2, -1) < 0 {
+            let e = IoError::last_os_error();
+            if e.kind() == ErrorKind::Interrupted { continue; }
+            return Err(e);
+        }
+        for i in [0usize, 2] {
+            if poll[i] < 0 || poll[i+1] >> 16 == 0 { continue; }
+            match sys_read(poll[i], &mut buf) {
+                Ok(0) => poll[i] = -1,
+                Ok(n) => if i == 0 { out.extend_from_slice(&buf[..n]); } else { err.extend_from_slice(&buf[..n]); },
+                Err(e) => if e.kind() != ErrorKind::Interrupted { return Err(e); }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn c_text(p: usize) -> Result<String, Utf8Error> {
+    let mut n = 0;
+    while load_u8(p + n) != 0 { n += 1; }
+    let bytes: &[u8] = refer(p, n);
+    Ok(from_utf8(bytes)?.to_string())
+}
+// glibc's posix_spawnp searches the parent's PATH. Supply explicit candidates
+// when the child has a different PATH, keeping argv[0] as the caller wrote it.
+fn sys_launch(pid: usize, cmd: &Command, args: &[usize], actions: usize, attr: usize, env: usize, vars: &[Vec<u8>]) -> IoResult<()> {
+    let program = &cmd.program;
+    let inherit = !cmd.clear && cmd.changes.is_empty();
+    if program.bytes.is_empty() { return Err(IoError::from_raw_os_error(2)); }
+    if inherit || program.bytes.contains(&47) {
+        return sys_spawn_check(c_posix_spawnp(pid, args[0], actions, attr, address(args), env));
+    }
+    let mut search = &b"/bin:/usr/bin"[..];
+    for entry in vars {
+        if entry.starts_with(b"PATH=") { search = &entry[5..entry.len()-1]; break; }
+    }
+    let mut code = 2;
+    let mut start = 0;
+    while start <= search.len() {
+        let mut end = start;
+        while end < search.len() && search[end] != 58 { end += 1; }
+        let dir = &search[start..end];
+        start = end + 1;
+        let mut path = dir.to_vec();
+        if path.is_empty() { path.push(46); }
+        path.push(47);
+        path.extend_from_slice(&program.bytes);
+        path.push(0);
+        match c_posix_spawnp(pid, address(&path[..]), actions, attr, address(args), env) {
+            0 => return Ok(()),
+            2 | 20 => {},
+            13 => code = 13,
+            err => return Err(IoError::from_raw_os_error(err))
+        }
+    }
+    Err(IoError::from_raw_os_error(code))
+}
+
+// Like stdout, an unavailable standard descriptor accepts and discards output.
+fn sys_stderr(buf: &[u8]) -> IoResult<usize> {
+    match sys_write(2, buf) {
+        Err(e) if e.raw_os_error() == Some(9) => Ok(buf.len()),
+        result => result
+    }
+}
+
+// Linux AT_FDCWD is -100, AT_REMOVEDIR is 0x200 (512), ELOOP is 40.
+// On Linux AArch64: O_CLOEXEC (0x80000) | O_NOFOLLOW (0x8000) | O_DIRECTORY (0x4000) = 0x8c000.
+fn sys_remove_tree(parent: i32, path: &Path) -> IoResult<()> {
+    let c = sys_path(path)?;
+    let p = address(&c[..]);
+    let mut fd = -1;
+    loop {
+        fd = c_openat(parent, p, 0x8c000);
+        if fd >= 0 { break; }
+        let code = sys_errno();
+        if code == 4 { continue; }
+        // A child of unknown type, or a directory replaced by a link.
+        // Never unlink an unexpected top-level argument here.
+        if parent != -100 && (code == 20 || code == 40) {
+            return sys_status(c_unlinkat(parent, p, 0));
+        }
+        return Err(IoError::from_raw_os_error(code));
+    }
+    let handle = c_fdopendir(fd);
+    if handle == 0 {
+        let err = IoError::last_os_error();
+        sys_close(fd);
+        return Err(err);
+    }
+    // fdopendir takes ownership only on success. ReadDir closes the stream
+    // on all paths, including an early return from a recursive call.
+    let mut dir = ReadDir { handle, parent: PathBuf::new() };
+    while let Some(entry) = dir.next() {
+        let child = entry?;
+        let name = Path::new(&child.name);
+        let result = if child.dtype == 0 || child.dtype == 4 {
+            sys_remove_tree(fd, name)
+        } else {
+            let bytes = sys_path(name)?;
+            sys_status(c_unlinkat(fd, address(&bytes[..]), 0))
+        };
+        if let Err(e) = result {
+            if e.raw_os_error() != Some(2) { return Err(e); }
+        }
+    }
+    // AT_REMOVEDIR = 0x200. A concurrent remover may have unlinked the directory.
+    match sys_status(c_unlinkat(parent, p, 512)) {
+        Err(e) if e.raw_os_error() == Some(2) => Ok(()),
+        result => result
+    }
+}
+fn sys_remove_all(p: &Path) -> IoResult<()> {
+    if p.symlink_metadata()?.is_symlink() { sys_remove(p, false) } else { sys_remove_tree(-100, p) }
+}
+fn sys_type(dtype: u8) -> FileType {
+    FileType { directory: dtype == 4, regular: dtype == 8, link: dtype == 10 }
+}
+
+// Copy data through an 8 KB buffer and preserve source permissions on regular files.
+fn sys_copy(src: &File, info: &Metadata, to: &Path) -> IoResult<u64> {
+    let mut options = OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    let dst = sys_open_mode(to, &options, info.mode & 4095)?;
+    if dst.metadata()?.is_file() { sys_set_mode(dst.fd, info.mode)?; }
+    let mut buf = [0u8; 8192];
+    let mut total = 0u64;
+    loop {
+        let n = match sys_read(src.fd, &mut buf) {
+            Ok(0) => return Ok(total),
+            Ok(n) => n,
+            Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        };
+        let mut at = 0usize;
+        while at < n {
+            match sys_write(dst.fd, &buf[at..n]) {
+                Ok(0) => return Err(short_write()),
+                Ok(w) => at += w,
+                Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+                Err(e) => return Err(e),
+            }
+        }
+        total += n as u64;
+    }
+}
+
+struct OffsetError(());
+impl Debug for OffsetError { fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { f.write_str("TryFromIntError(PosOverflow)") } }
+impl Display for OffsetError {
+    fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { f.write_str("number too large to fit in target type") }
+}
+impl Error for OffsetError {}
+
 // Linux argv is saved by `Runtime::Start` into the `Target::Argv` slot; no `/proc` needed.
-pub struct Args { front: usize, end: usize }
 pub fn args() -> Args {
     let front = load_usize(c_argv());
     let mut end = front;
@@ -103,20 +732,22 @@ pub fn args() -> Args {
     }
     Args { front, end }
 }
-fn c_text(p: usize) -> Result<String, Utf8Error> {
-    let mut n = 0;
-    while load_u8(p + n) != 0 { n += 1; }
-    let bytes: &[u8] = refer(p, n);
-    Ok(from_utf8(bytes)?.to_string())
-}
-impl Iterator for Args {
-    type Item = String;
-    fn next(&mut self) -> Option<String> {
+impl Args {
+    fn next_os(&mut self) -> Option<OsString> {
         if self.front == self.end { return None; }
         let p = self.front;
         self.front += 8;
-        Some(c_text(load_usize(p)).unwrap())
+        Some(OsString { bytes: sys_bytes(load_usize(p)).to_vec() })
     }
+    fn next_back_os(&mut self) -> Option<OsString> {
+        if self.front == self.end { return None; }
+        self.end -= 8;
+        Some(OsString { bytes: sys_bytes(load_usize(self.end)).to_vec() })
+    }
+}
+impl Iterator for Args {
+    type Item = String;
+    fn next(&mut self) -> Option<String> { Some(self.next_os()?.into_string().unwrap()) }
     fn size_hint(&self) -> (usize, Option<usize>) {
         let n = (self.end - self.front) / 8;
         (n, Some(n))
@@ -124,25 +755,28 @@ impl Iterator for Args {
 }
 impl ExactSizeIterator for Args {}
 impl DoubleEndedIterator for Args {
-    fn next_back(&mut self) -> Option<String> {
-        if self.front == self.end { return None; }
-        self.end -= 8;
-        Some(c_text(load_usize(self.end)).unwrap())
-    }
+    fn next_back(&mut self) -> Option<String> { Some(self.next_back_os()?.into_string().unwrap()) }
 }
 
-pub fn var(key: &str) -> Result<String, VarError> {
-    if key.is_empty() || key.contains('=') || key.contains('\0') { return Err(VarError::NotPresent); }
-    let mut name = key.to_string();
-    name.push('\0');
-    let p = c_getenv(address(name.as_bytes()));
-    if p == 0 { return Err(VarError::NotPresent); }
-    match c_text(p) {
-        Ok(s) => Ok(s),
-        Err(_) => {
-            let mut bytes = Vec::new();
-            while load_u8(p + bytes.len()) != 0 { bytes.push(load_u8(p + bytes.len())); }
-            Err(VarError::NotUnicode(OsString { bytes }))
+// Linux resolves the running executable via /proc/self/exe.
+pub fn current_exe() -> IoResult<PathBuf> {
+    let link = b"/proc/self/exe\0";
+    let mut cap = 256usize;
+    loop {
+        let mut bytes = vec![0u8; cap];
+        let n = c_readlink(address(link), address(&mut bytes[..]), cap);
+        if n < 0 { return Err(IoError::last_os_error()); }
+        let n = n as usize;
+        if n < cap {
+            bytes.truncate(n);
+            return Ok(PathBuf::from(OsString { bytes }));
         }
+        cap *= 2;
     }
+}
+pub fn temp_dir() -> PathBuf {
+    if let Some(dir) = var_os("TMPDIR") {
+        if !dir.is_empty() { return PathBuf::from(dir); }
+    }
+    PathBuf::from("/tmp")
 }
