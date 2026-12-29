@@ -95,8 +95,7 @@ fn value_here(tt: &mut Types, text: &str, ty: Tv, (owner, of): (&str, SymId)) ->
     let typed = Typed { tys: &checked.tys, vars: &checked.vars, tt, wraps: None };
     let bad = |(code, at, msg): Bad| (vec![diag(code, at.0, at.1, msg)], Trouble::Blocked);
     if of != NOBODY && typed.tt.holds_cell(typed.vars, ty) { typed.tt.sigs.keep_cell(of, shows_cell(&p, typed, e)) }
-    let dropped_ref = p.nodes.iter().find(|n| n.kind == K::Ref && n.op & FOREVER == 0 && is_lost(&p, typed, whole_of(&p, n.a)));
-    let found = if let Some(&n) = dropped_ref { Err(unfit(n)) } else if is_single(ty) { eval(&p, typed, e).map(|b| Tree::Bits(b).into()) } else { tree(&p, typed, e) };
+    let found = eval_or_tree(&p, typed, e, ty);
     match found {
         Ok(v) => Ok(v),
         // It takes more than looking at it.
@@ -193,6 +192,13 @@ pub fn wide(ty: Ty, v: u64) -> i128 {
 fn is_lost(p: &Parser, c: Typed, mut id: u32) -> bool {
     while p.nodes[id as usize].kind == K::Ref { id = p.nodes[id as usize].a }
     !matches!(p.nodes[id as usize].kind, K::Table | K::Nothing | K::Field | K::Index | K::Deref | K::Path) && { let t = c.ty(id); t >= STRUCT && c.tt.owns(c.vars, t) }
+}
+#[inline(never)]
+fn eval_or_tree(p: &Parser, c: Typed, e: u32, ty: Tv) -> Result<Arc<Tree>, Bad> {
+    if let Some(&n) = p.nodes.iter().find(|n| n.kind == K::Ref && n.op & FOREVER == 0 && is_lost(p, c, whole_of(p, n.a))) {
+        return Err(unfit(n));
+    }
+    if is_single(ty) { eval(p, c, e).map(|b| Tree::Bits(b).into()) } else { tree(p, c, e) }
 }
 fn tree(p: &Parser, c: Typed, id: u32) -> Result<Arc<Tree>, Bad> {
     let n = p.nodes[id as usize];
