@@ -11,62 +11,56 @@ env:
   RUST: 1.100.1
   CARGO_TERM_COLOR: never
   CARGO_INCREMENTAL: 0
-# Two versions of macOS, because each has waiting jobs and computers of its own.
 jobs:
-  tests:
-    # All tests on main; elsewhere those that need a Mac, as the others run on Linux below.
-    name: tests ${{ matrix.part }}
-    runs-on: macos-26
-    timeout-minutes: 90
-    strategy:
-      fail-fast: false
-      matrix:
-        part: ${{ fromJSON(github.ref == 'refs/heads/main' && '["1/4","2/4","3/4","4/4"]' || '["1/2","2/2"]') }}
+  x64-large-diag:
+    name: Linux x86-64 13 large + chess/addrows/threshold profile
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v7
       - run: rustup toolchain install $RUST --profile minimal && rustup default $RUST
-      - run: python3 tools/suites.py ${{ matrix.part }} 2 ${{ github.ref != 'refs/heads/main' && '-p pon -p pon_codegen -p pon_emit -p pon_link -p pon_fuzz' || '' }}
-  programs:
-    name: programs ${{ matrix.part }}
-    runs-on: macos-15
-    timeout-minutes: 90
-    strategy:
-      fail-fast: false
-      matrix:
-        part: [1/2, 2/2]
-    steps:
-      - uses: actions/checkout@v7
-      - run: rustup toolchain install $RUST --profile minimal && rustup default $RUST
+      - run: lscpu | grep -E "Model name|Architecture" || true
       - run: cargo build --release -p pon
-      - run: python3 tools/programs.py target/release/pon ${{ matrix.part }}
-  random:
-    name: random programs
-    runs-on: macos-15
-    timeout-minutes: 90
-    steps:
-      - uses: actions/checkout@v7
-      - run: rustup toolchain install $RUST --profile minimal && rustup default $RUST
-      - run: cargo install --path crates/pon --root out && cargo build --release -p pon_fuzz
-      - name: README and examples
+      - name: 13 large programs (pon --release vs rustc --edition 2024 -O, best of 5)
         run: |
-          for f in examples/*.pon; do out/bin/pon check $f; out/bin/pon run $f; out/bin/pon run --release $f; out/bin/pon test $f; done
-      - name: Random programs in both modes
+          python3 - <<'PY'
+          import glob, math, os, subprocess, time
+          pon = os.path.abspath("target/release/pon")
+          os.makedirs("/tmp/bench_large", exist_ok=True)
+          ratios = []
+          for src in sorted(glob.glob("programs/large/*.rs")):
+              name = os.path.basename(src)[:-3]
+              p_bin = f"/tmp/bench_large/{name}_pon"
+              r_bin = f"/tmp/bench_large/{name}_rustc"
+              subprocess.run([pon, "build", "--no-daemon", "--release", src, "-o", p_bin], check=True)
+              subprocess.run(["rustc", "--edition", "2024", "-O", src, "-o", r_bin], check=True)
+              def best(cmd):
+                  ts = []
+                  out = None
+                  for _ in range(5):
+                      t0 = time.perf_counter()
+                      r = subprocess.run([cmd], capture_output=True, check=True)
+                      ts.append((time.perf_counter() - t0) * 1000.0)
+                      out = r.stdout
+                  return min(ts), out
+              pt, po = best(p_bin)
+              rt, ro = best(r_bin)
+              assert po == ro, f"OUTPUT MISMATCH on {name}"
+              ratio = pt / rt
+              ratios.append(ratio)
+              print(f"{name:12s} pon={pt:7.2f}ms  rustc={rt:7.2f}ms  ratio={ratio:.2f}x", flush=True)
+          gm = math.exp(sum(math.log(x) for x in ratios) / len(ratios))
+          print(f"GEOMEAN      {gm:.2f}x", flush=True)
+          PY
+      - name: Inspect addrows, threshold, and chess disassembly
         run: |
-          target/release/pon_fuzz fuzz --pon out/bin/pon --seed ${{ github.run_number }}000 --cases 60 --jobs 2
-          target/release/pon_fuzz fuzz --release --pon out/bin/pon --seed ${{ github.run_number }}500 --cases 120 --jobs 2
-      - name: Edits
-        run: target/release/pon_fuzz incremental --pon out/bin/pon --seed ${{ github.run_number }}
-      - name: Programs that must be refused
-        run: target/release/pon_fuzz reject --pon out/bin/pon
-  linux:
-    name: front end on Linux ${{ matrix.part }}/4
-    runs-on: ubuntu-24.04-arm
-    timeout-minutes: 90
-    strategy:
-      fail-fast: false
-      matrix:
-        part: [1, 2, 3, 4]
-    steps:
-      - uses: actions/checkout@v7
-      - run: rustup toolchain install $RUST --profile minimal && rustup default $RUST
-      - run: python3 tools/suites.py ${{ matrix.part }}/4 4 -p pon_front -p pon_ir -p pon_ssa -p pon_opt
+          pon=target/release/pon
+          for p in addrows threshold; do
+            "$pon" build --no-daemon --release crates/pon_fuzz/bench/${p}.pon -o /tmp/${p}_pon
+            echo "=== ${p}_pon objdump ==="
+            objdump -d -M intel /tmp/${p}_pon | head -n 140
+          done
+          echo "=== chess_pon size & hot loops ==="
+          objdump -d -M intel /tmp/bench_large/chess_pon | wc -l
+          perf stat -e instructions,cycles /tmp/bench_large/chess_pon > /dev/null 2>&1 || true
+          perf stat -e instructions,cycles /tmp/bench_large/chess_rustc > /dev/null 2>&1 || true

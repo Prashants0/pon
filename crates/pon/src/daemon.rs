@@ -176,7 +176,7 @@ impl Daemon {
         let input = std::mem::take(&mut c.input);
         let fds: Result<[OwnedFd; proto::FDS], _> = std::mem::take(&mut c.fds).try_into();
         // Anything odd: hang up, and the caller does the work itself.
-        let (Some(req), Ok([stdin, stdout, stderr, cwd, file])) = (proto::decode(self.place.key, &input[4..]), fds) else {
+        let (Some(mut req), Ok([stdin, stdout, stderr, cwd, file])) = (proto::decode(self.place.key, &input[4..]), fds) else {
             c.gone = true;
             return;
         };
@@ -192,6 +192,7 @@ impl Daemon {
         };
         let io = [stdin.as_raw_fd(), stdout.as_raw_fd(), stderr.as_raw_fd()];
         let run_target = (req.cmd == exec::Cmd::Run).then(|| exec::RunTarget {
+            client: !pon_link::prepare_limits(&mut req.process),
             pool: &mut self.pool, standby: &mut self.standby, io, cwd: cwd.as_raw_fd(),
         });
         let step = exec::execute(engine, &req, source, t.elapsed(), run_target);

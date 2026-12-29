@@ -28,7 +28,7 @@ fn cost(f: &Func, v: Value) -> Option<u32> {
         // These may take longer than a branch that is predicted wrong.
         Op::CallC { .. } | Op::Float { op: FloatOp::Sqrt, .. } => return None,
         Op::Bin { op, .. } if n.ty.is_float() => if matches!(op, BinOp::Div | BinOp::Rem) { return None } else { 4 },
-        Op::Float { .. } | Op::Neg { .. } if n.ty.is_float() => 4,
+        Op::Float { .. } | Op::Fma { .. } | Op::Neg { .. } if n.ty.is_float() => 4,
         // Valid only where it is.
         Op::Load { .. } => return None,
         Op::Bin { op: BinOp::Mul, b, .. } => if power(b) { 3 } else { 6 },

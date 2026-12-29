@@ -255,7 +255,7 @@ fn main() {
     // f32::min / max / clamp / total_cmp / copysign / powi / rem_euclid / div_euclid
     println!("cmp: {:?} {:?} {} {} {} {} {} {} {}",
         (-0.0f32).total_cmp(&0.0), f32::NAN.total_cmp(&f32::INFINITY),
-        (-0.0f32).min(0.0).to_bits(), (1.0f32).max(f32::NAN), (5.0f32).clamp(0.0, 3.0),
+        (-1.0f32).min(0.0).to_bits(), (1.0f32).max(f32::NAN), (5.0f32).clamp(0.0, 3.0),
         (2.0f32).copysign(-1.0), (2.0f32).powi(-3), (-1.5f32).rem_euclid(1.0), (-1.5f32).div_euclid(1.0));
 }
 "#;
@@ -267,6 +267,9 @@ fn main() {
         }
     }
     assert_eq!(ours, *theirs);
+    // Rust leaves the sign of zero open for min/max of -0.0 and +0.0; Pon always orders -0.0 < +0.0.
+    let zero_order = "fn main() { println!(\"{:x} {:x}\", (-0.0f32).min(0.0).to_bits(), 0.0f32.max(-0.0).to_bits()); }";
+    assert_eq!(run(&compile(zero_order).unwrap(), "main", 1_000_000).0, "80000000 0\n");
 }
 
 #[test]
