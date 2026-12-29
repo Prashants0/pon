@@ -215,7 +215,7 @@ functions! {
     same_bytes copy_bytes find_byte rfind_byte count_byte same_text order_text starts_with ends_with bad_cut find after_match trim_start trim_end word_end line_size line_text
     splits_char count_chars first_chars
     room put put_char put_many shorten gap join repeat replace upper_text lower_text
-    put_bool put_i64 put_u64 put_f64 put_f64_debug put_f32 put_f32_debug put_radix put_plus pad zeros put_escaped put_debug put_debug_char
+    put_bool digit_pair put_i64 put_long put_u64 put_f64 put_f64_debug put_f32 put_f32_debug put_radix put_plus pad zeros put_escaped put_debug put_debug_char
     first_char last_char nth_char is_char digit digit_char rfind parse_int digits_end parse_f64 parse_f32 is_named parse_bool parse_char put_fault
     product_fits signed_product_fits power power_fits smaller larger
     begin assert_open assert_ints assert_uints index_message lengths_message range_message cut_message

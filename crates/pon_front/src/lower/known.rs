@@ -42,6 +42,14 @@ impl Lower<'_, '_, '_> {
         self.tt.chosen(f, types)
     }
 
+    /// A wide reference to a named type (including a trait object) already
+    /// holds the two words its methods take. Only str and slices are lists.
+    pub(super) fn wide_receiver(&self, t: Tv) -> Option<Tv> {
+        if !self.tt.is_ref(t) || !self.is_wide(t) { return None }
+        let inner = self.elem(t);
+        self.tt.as_struct(inner).map(|_| inner)
+    }
+
     // -------------------------------------------- Hashes
 
     /// Give a value, at a place that outlasts this block, to the `Hasher` of type `h` whose address is in `state`,
@@ -71,9 +79,15 @@ impl Lower<'_, '_, '_> {
             self.run(f, args, Ty::Unit);
             return;
         }
+        if let Some(inner) = self.wide_receiver(t) {
+            let Some(callee) = self.function_of("Hash", "hash", &[inner, h]) else { return };
+            let args = vec![self.word(p, 0), self.word(p, 1), self.emit(Inst::Get(state))];
+            self.run(callee, args, Ty::Unit);
+            return;
+        }
         match self.tt.get(t) {
             Some(d) if self.tt.is_ref(t) => {
-                if self.is_wide(t) { let elem = self.tt.get(self.c.vars.settle(d.elem)).map_or(UNIT, |d| d.elem); let v = self.words_at(p); return self.hash_list(v, elem, state, h) }
+                if self.is_wide(t) { let elem = self.elem(self.elem(t)); let v = self.words_at(p); return self.hash_list(v, elem, state, h) }
                 let p = self.led(p, t);
                 let p = self.stable(p, CF);
                 self.hash_value(p, d.elem, state, h, false);
@@ -151,6 +165,7 @@ impl Lower<'_, '_, '_> {
             let v = self.order_of(v, zero, Ty::I32);
             return self.unless_equal(v, out, done);
         }
+        let t = self.wide_receiver(t).unwrap_or(t);
         let Some(d) = self.tt.get(t).filter(|d| !d.kind.is_compound()) else {
             let k = if total { Known::Ord } else { Known::PartialOrd };
             if self.has_own(t, k) {
@@ -187,7 +202,7 @@ impl Lower<'_, '_, '_> {
             return self.order(a, b, elem, total, out, done);
         }
         if self.tt.is_ref(t) {
-            let elem = self.tt.get(elem).map_or(UNIT, |d| self.c.vars.settle(d.elem));
+            let elem = self.elem(elem);
             let (v, w) = (self.words_at(a), self.words_at(b));
             return self.order_elements(v, w, elem, total, out, done);
         }
@@ -294,6 +309,7 @@ impl Lower<'_, '_, '_> {
             let v = self.order_value(a, b, t, false);
             return self.is_ordered(op, v);
         }
+        let t = self.wide_receiver(t).unwrap_or(t);
         if self.has_own(t, Known::PartialOrd) {
             let method = ["lt", "le", "gt", "ge"][(op - CMP - 2) as usize];
             let (p, _) = self.ask_trait(Known::PartialOrd, method, t, &[a, b], None);

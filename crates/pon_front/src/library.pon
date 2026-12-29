@@ -558,7 +558,33 @@ fn lower_text(out: usize, at: usize, n: usize) {
 // -------------------------------------------------------------- Formatting
 
 fn put_bool(out: usize, v: bool) { if v { say(out, "true") } else { say(out, "false") } }
+// Two decimal digits, least significant byte first.
+fn digit_pair(v: u32) -> u16 { (12336 + v / 10 + (v % 10) * 256) as u16 }
 fn put_i64(out: usize, v: i64) {
+    // Short magnitudes need no length scan or backwards loop.
+    if v as u64 >= 10000 { return put_long(out, v); }
+    let x = v as u32;
+    room(out, 24);
+    let len = load_usize(out + 16);
+    let at = load_usize(out) + len;
+    if x < 100 {
+        if x < 10 { store_u8(at, (48 + x) as u8); store_usize(out + 16, len + 1); }
+        else { store_u16(at, digit_pair(x)); store_usize(out + 16, len + 2); }
+    } else {
+        let high = x / 100;
+        let low = digit_pair(x % 100);
+        if high < 10 {
+            store_u8(at, (48 + high) as u8);
+            store_u16(at + 1, low);
+            store_usize(out + 16, len + 3);
+        } else {
+            store_u16(at, digit_pair(high));
+            store_u16(at + 2, low);
+            store_usize(out + 16, len + 4);
+        }
+    }
+}
+fn put_long(out: usize, v: i64) {
     room(out, 24);
     let len = load_usize(out + 16);
     let mut at = load_usize(out) + len;

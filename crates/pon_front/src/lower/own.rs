@@ -571,6 +571,7 @@ impl Lower<'_, '_, '_> {
             let cond = self.same_values(CMP, Shown::List(v), s, Shown::List(w), t, false);
             return self.or_else(cond, no);
         }
+        let (s, t) = (self.wide_receiver(s).unwrap_or(s), self.wide_receiver(t).unwrap_or(t));
         if self.tt.is_ref(s) || self.tt.is_ref(t) {
             let inner = |l: &Self, t: Tv| l.tt.get(t).map_or(UNIT, |d| l.c.vars.settle(d.elem));
             let (x, y) = (inner(self, s), inner(self, t));

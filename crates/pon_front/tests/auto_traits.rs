@@ -32,6 +32,7 @@ fn transfers_and_sharing() {
         (true, "fn f() { sync(std::io::stdin().lock()); }"),
         (false, "fn f() { send(std::io::stdin().lock()); }"),
         (false, "fn f() { sync(std::io::stdout().lock()); }"),
+        (false, "fn f() { sync(std::io::stderr().lock()); }"),
         (true, "fn f() { send(std::sync::atomic::AtomicI32::new(1)); }"),
         (true, "fn f() { sync(std::collections::HashMap::<u32, String>::new()); }"),
         (true, "fn f(x: Box<dyn Send + Sync>) { let a: Box<dyn Sync> = x; }"),

@@ -2102,7 +2102,7 @@ impl Types<'_> {
             } else if is_std(s.sym) {
                 match self.sigs.name(s.sym) {
                     "Empty" => continue,
-                    "StdinLock" | "StdoutLock" | "StderrLock" if need == SYNC => continue,
+                    "StdinLock" if need == SYNC => continue,
                     // These handles own their descriptors or wrap owned data.
                     // Args and Vars deliberately remain non-Send and non-Sync.
                     "OffsetError" | "ErrorKind" | "BufReader" | "Cursor" | "IntoInnerError" | "IoBytes" |

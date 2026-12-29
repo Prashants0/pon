@@ -833,7 +833,7 @@ impl<S: Stages> Engine<S> {
         &self, main: SymId, release: bool, file_name: &str, runtime: &[(Runtime, CompiledFn)],
         f: impl FnOnce(&Program, &[u32]) -> R,
     ) -> R {
-        static EMPTY: CompiledFn = CompiledFn { code: Code::Arm64(vec![]), relocs: vec![], strs: vec![], tables: vec![] };
+        static EMPTY: CompiledFn = CompiledFn { unwind: vec![], code: Code::Arm64(vec![]), relocs: vec![], strs: vec![], tables: vec![] };
         static NEVER_ARM64: LazyLock<CompiledFn> = LazyLock::new(|| CompiledFn { code: Code::Arm64(vec![0xd4200000]), ..CompiledFn::default() }); // brk
         static NEVER_X64: LazyLock<CompiledFn> = LazyLock::new(|| CompiledFn { code: Code::X64(vec![0x0f, 0x0b]), ..CompiledFn::default() }); // ud2
         let never: &CompiledFn = if runtime.first().is_some_and(|(_, c)| c.code.arch() == pon_ir::Arch::X64) { &NEVER_X64 } else { &NEVER_ARM64 };

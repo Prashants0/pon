@@ -2,6 +2,13 @@
 //! Data only: no crate-specific logic belongs here.
 use std::sync::Arc;
 
+/// Experimental cleanup policy. Set once at process startup, before any
+/// source or prepared library is read. The driver uses a private compilation.
+static CLEANUP: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+pub fn enable_cleanup() { CLEANUP.set(true).expect("cleanup policy already chosen") }
+#[inline]
+pub fn cleanup() -> bool { CLEANUP.get().copied().unwrap_or(false) }
+
 /// Address, values, order, then failure order for CompareExchange. Fences
 /// take only an order. Orders are U8: relaxed, acquire, release, both, seq-cst.
 /// Even unused loads and failed exchanges are observable.
@@ -330,6 +337,15 @@ impl Platform {
     }
 
     /// Whether code generation and linking for this target are implemented.
+    pub fn unwind_sites(self, words: &[u32], pop: u32) -> Vec<(u32, u32)> {
+        match self {
+            Platform::MacArm64 | Platform::LinuxArm64 => words.iter().enumerate().filter_map(|(i, w)| {
+                // BL or BLR. Only direct and indirect calls have return PCs.
+                (w >> 26 == 0b100101 || w & 0xffff_fc1f == 0xd63f_0000).then_some(((i as u32 + 1) * 4, pop * 4))
+            }).collect(),
+            _ => unimplemented!("cleanup for {}", self.triple()),
+        }
+    }
     pub const fn is_supported(self) -> bool {
         matches!(self, Platform::MacArm64)
     }
@@ -655,6 +671,8 @@ pub enum Runtime {
     Start,
     /// Standalone program entry when user code can allocate descriptors.
     StartIo,
+    /// Resume at the landing pad for the return PC in LR.
+    Unwind,
     /// Internal; see pon_codegen. Prints to stderr
     /// `panicked at FILE:LINE:COL:\nMESSAGE\n`, then calls exit(101).
     Panic,
@@ -704,6 +722,8 @@ pub enum Target {
     FileName,
     /// Address of `HEAP_SIZE` bytes that may be written, all 0 at the start. Only in programs with `Runtime::Malloc`.
     Heap,
+    UnwindTable,
+    Panicking,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -763,7 +783,10 @@ impl Code {
 
 /// Position-independent machine code for one function. Immediates covered by a relocation are zero.
 #[derive(Clone, PartialEq, Eq, Debug, Default)]
-pub struct CompiledFn { pub code: Code, pub relocs: Vec<Reloc>, pub strs: Vec<Vec<u8>>, pub tables: Vec<Arc<Table>> }
+pub struct CompiledFn {
+    /// Byte offsets from function entry. Return PC and its cold continuation.
+    pub unwind: Vec<(u32, u32)>,
+    pub code: Code, pub relocs: Vec<Reloc>, pub strs: Vec<Vec<u8>>, pub tables: Vec<Arc<Table>> }
 
 /// Everything needed to lay out a program, in order.
 pub struct Program<'a> {

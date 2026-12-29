@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 /// With `report`, a panic also writes its message, and a line feed, to that descriptor.
 pub fn all(report: Option<u32>) -> Vec<(Runtime, CompiledFn)> {
-    vec![
+    let mut all = vec![
         (Runtime::Start, start()),
         (Runtime::StartIo, start_io()),
         (Runtime::Panic, panic(report)),
@@ -19,7 +19,9 @@ pub fn all(report: Option<u32>) -> Vec<(Runtime, CompiledFn)> {
         (Runtime::PanicBytes, panic_bytes(report)),
         (Runtime::FormatF64, format()),
         (Runtime::FormatInt, format_int()),
-    ]
+    ];
+    if cleanup() { all.push((Runtime::Unwind, unwind())) }
+    all
 }
 
 #[derive(Default)]
@@ -114,6 +116,9 @@ fn start() -> CompiledFn {
 /// Room for four arguments of dprintf; the position goes to the first three.
 fn panic_frame(a: &mut Asm) {
     a.put(&[stp_pre(FP, LR, SP, -16), add_imm(true, FP, SP, 0), sub_imm(true, SP, SP, 48)]);
+    if cleanup() {
+        a.put(&[sub_imm(true, SP, SP, 32), stp(19, 20, SP, 48), stp(21, 22, SP, 64)]);
+    }
     a.put(&[ldr_w(3, 3, 0), add_reg(false, 1, 1, 3)]);
     a.address(3, Target::FileName);
     a.put(&[str_x(3, SP, 0), str_x(1, SP, 1), str_x(2, SP, 2)]);
@@ -135,6 +140,42 @@ fn exit(a: &mut Asm) {
     a.put(&[brk(1)]);
 }
 
+// LR names the call whose frame is now exposed. A cold epilogue restores
+// that frame's saved registers and branches back here with the next LR.
+fn unwind() -> CompiledFn {
+    let mut a = Asm::default();
+    a.address(9, Target::UnwindTable);
+    a.put(&[ldr_w(10, 9, 0), ldr_w(11, 9, 1), shifted(SUB, true, 10, 9, 10, LSL, 0),
+        shifted(SUB, true, 12, LR, 10, LSL, 0)]);
+    let again = a.here();
+    a.put(&[add_imm(true, 9, 9, 8), ldr_w(13, 9, 0), shifted(SUBS, true, ZR, 13, 12, LSL, 0)]);
+    let found = a.skip(b_cond(EQ));
+    a.put(&[subs_imm(true, 11, 11, 1)]);
+    a.back(b_cond(NE), again);
+    print(&mut a, 2, "panic cleanup failed: unknown return address\n");
+    a.import(Import::C(CFn::Abort));
+    a.land(found);
+    a.put(&[ldr_w(13, 9, 1)]);
+    let main = a.skip(cbz(true, 13));
+    a.put(&[add_reg(true, 13, 10, 13), 0xd61f0000 | 13 << 5]); // br x13
+    a.land(main);
+    exit(&mut a);
+    a.0
+}
+
+fn propagate(a: &mut Asm) {
+    if !cleanup() { return exit(a) }
+    a.address(9, Target::Panicking);
+    a.put(&[ldr_x(10, 9, 0)]);
+    let first = a.skip(cbz(true, 10));
+    print(a, 2, "panic in a destructor during cleanup\nthread caused non-unwinding panic. aborting.\n");
+    a.import(Import::C(CFn::Abort));
+    a.land(first);
+    a.put(&[movz(true, 10, 1, 0), str_x(10, 9, 0), ldp(19, 20, SP, 48), ldp(21, 22, SP, 64),
+        add_imm(true, SP, SP, 80), ldp_post(FP, LR, SP, 16)]);
+    a.branch(Target::Runtime(Runtime::Unwind));
+}
+
 fn panic(report: Option<u32>) -> CompiledFn {
     let mut a = Asm::default();
     panic_frame(&mut a);
@@ -151,7 +192,7 @@ fn panic(report: Option<u32>) -> CompiledFn {
         a.put(&[str_x(19, SP, 0)]);
         print(&mut a, fd, "%s\n");
     }
-    exit(&mut a);
+    propagate(&mut a);
     a.0
 }
 
@@ -164,7 +205,7 @@ fn panic_bounds(report: Option<u32>) -> CompiledFn {
         a.put(&[str_x(19, SP, 0), str_x(20, SP, 1)]);
         print(&mut a, fd, "index out of bounds: the len is %llu but the index is %llu\n");
     }
-    exit(&mut a);
+    propagate(&mut a);
     a.0
 }
 
@@ -174,7 +215,7 @@ fn panic_bytes(report: Option<u32>) -> CompiledFn {
     a.put(&[mov(19, 4), mov(20, 5)]);
     print(&mut a, 2, "panicked at %s:%u:%u:\n");
     for fd in [Some(2), report].into_iter().flatten() { write_line(&mut a, fd) }
-    exit(&mut a);
+    propagate(&mut a);
     a.0
 }
 /// Write the x20 bytes at x19 and a line feed.

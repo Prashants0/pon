@@ -628,6 +628,7 @@ impl Image {
                     Target::Table(n) => tables[n as usize],
                     Target::FnLine => line,
                     Target::FnLineOf(_) => unreachable!("only the optimizer uses this"),
+                    Target::UnwindTable | Target::Panicking => unreachable!("test loader uses abort mode"),
                     Target::FileName => file_name,
                     // It stands before the image.
                     Target::Heap => 0usize.wrapping_sub(HEAP_SIZE),
