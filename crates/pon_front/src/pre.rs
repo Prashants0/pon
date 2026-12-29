@@ -20,7 +20,7 @@ use pon_ir::{
 use std::collections::HashMap;
 use std::sync::{Arc, OnceLock};
 
-const MAGIC: u32 = 0x504F_4E32;
+const MAGIC: u32 = 0x504F_4E33;
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum PreErr { Eof, BadUtf8, BadTag, BadIndex, BadMagic, StaleSource }
@@ -329,7 +329,7 @@ codec_struct!(VariantSig { name, form, fields, number, usual });
 codec_struct!(StructSig { fields, variants, form, derives, numbers, generics });
 codec_struct!(ConstSig { ty, value, place });
 codec_struct!(Fixed { text, constant });
-codec_struct!(AssocSig { name, bounds, loose });
+codec_struct!(AssocSig { name, bounds, loose, lives });
 codec_struct!(MethodSig { name, sig, default });
 codec_struct!(TraitSig { around, supers, assoc, methods });
 codec_struct!(ImplSig { around, of, assoc, methods });
@@ -407,8 +407,8 @@ impl<'a, T: FixedLe + 'a> LeTable<'a, T> {
     #[inline] fn range(&self, s: usize, l: usize) -> impl Iterator<Item = T> + 'a { self.bytes[s * T::SIZE..(s + l) * T::SIZE].chunks_exact(T::SIZE).map(T::read_le) }
 }
 
-#[derive(Clone, Copy)] struct PreSym { name_start: u32, name_end: u32, hash: u32, sig_off: u32, sig_len: u32, plan_off: u32, plan_len: u32 }
-fixed_le_struct!(PreSym { name_start: u32, name_end: u32, hash: u32, sig_off: u32, sig_len: u32, plan_off: u32, plan_len: u32 });
+#[derive(Clone, Copy)] struct PreSym { name_start: u32, name_end: u32, hash: u32, sig_off: u32, sig_len: u32, plan_off: u32, plan_len: u32, receiver: u32 }
+fixed_le_struct!(PreSym { name_start: u32, name_end: u32, hash: u32, sig_off: u32, sig_len: u32, plan_off: u32, plan_len: u32, receiver: u32 });
 #[derive(Clone, Copy)] struct PreWritten { custom: u16, special: u16, needs_idx: u16 }
 fixed_le_struct!(PreWritten { custom: u16, special: u16, needs_idx: u16 });
 #[derive(Clone, Copy)] struct PreLibFn { sig_off: u32, sig_len: u32, ir_off: u32, ir_len: u32 }
@@ -460,17 +460,33 @@ pub(crate) fn get() -> Option<&'static PreLib> {
     LOADED.get_or_init(|| PreLib::load(bytes).ok()).as_ref()
 }
 
+// Allocate the lazy cells in small groups. Most programs use only a fraction
+// of the library, and many need no function plans at all during checking.
+struct Cells<T>(Vec<OnceLock<Box<[OnceLock<T>; 32]>>>);
+impl<T> Cells<T> {
+    fn new(len: usize) -> Self {
+        Self((0..len.div_ceil(32)).map(|_| OnceLock::new()).collect())
+    }
+}
+impl<T> std::ops::Index<usize> for Cells<T> {
+    type Output = OnceLock<T>;
+    #[inline]
+    fn index(&self, i: usize) -> &Self::Output {
+        &self.0[i / 32].get_or_init(|| Box::new([const { OnceLock::new() }; 32]))[i % 32]
+    }
+}
+
 pub(crate) struct PreLib {
     #[cfg(test)] source_hash_val: u64,
     text: &'static str, str_bytes: &'static [u8], str_ends: &'static [u8],
     slots: LeTable<'static, u32>, syms: LeTable<'static, PreSym>,
-    sigs: Vec<OnceLock<Box<Sig>>>, plans: Vec<OnceLock<Arc<Plan>>>,
+    sigs: Cells<Box<Sig>>, plans: Cells<Arc<Plan>>,
     pub(crate) known: Vec<SymId>, pub(crate) calls: [SymId; 3], pub(crate) operators: Vec<SymId>,
     pub(crate) sized: SymId, pub(crate) box_sym: SymId, pub(crate) pointer_sym: SymId,
     impls_of_idx: LeTable<'static, (u32, u32, u32)>, impl_syms: LeTable<'static, SymId>,
     methods: LeTable<'static, (u32, u32, u32)>, method_traits: LeTable<'static, SymId>,
     written: LeTable<'static, PreWritten>, written_needs: LeTable<'static, [u32; Known::NAMES.len()]>,
-    pub(crate) lib_named_count: usize, lib_syms: LeTable<'static, PreLibFn>, lib_sigs: Vec<OnceLock<Box<Sig>>>,
+    pub(crate) lib_named_count: usize, lib_syms: LeTable<'static, PreLibFn>, lib_sigs: Cells<Box<Sig>>,
     sig_blob: &'static [u8], plan_blob: &'static [u8], lib_sig_blob: &'static [u8], lib_ir_blob: &'static [u8],
 }
 
@@ -485,18 +501,16 @@ impl PreLib {
         let text = std::str::from_utf8(f.sym_text.0).map_err(|_| PreErr::BadUtf8)?;
         if !f.str_ends.0.len().is_multiple_of(4) { return Err(PreErr::BadTag); }
         let (syms, lib_syms) = (LeTable::from_blob(f.syms.0)?, LeTable::from_blob(f.lib_syms.0)?);
-        const NO_SIG: OnceLock<Box<Sig>> = OnceLock::new();
-        const NO_PLAN: OnceLock<Arc<Plan>> = OnceLock::new();
         Ok(Self {
             #[cfg(test)] source_hash_val: f.source_hash,
             text, str_bytes: f.str_bytes.0, str_ends: f.str_ends.0,
             slots: LeTable::from_blob(f.slots.0)?, syms,
-            sigs: vec![NO_SIG; syms.len()], plans: vec![NO_PLAN; syms.len()],
+            sigs: Cells::new(syms.len()), plans: Cells::new(syms.len()),
             known: f.known, calls: f.calls, operators: f.operators, sized: f.sized, box_sym: f.box_sym, pointer_sym: f.pointer_sym,
             impls_of_idx: LeTable::from_blob(f.impls_of_idx.0)?, impl_syms: LeTable::from_blob(f.impl_syms.0)?,
             methods: LeTable::from_blob(f.methods.0)?, method_traits: LeTable::from_blob(f.method_traits.0)?,
             written: LeTable::from_blob(f.written.0)?, written_needs: LeTable::from_blob(f.written_needs.0)?,
-            lib_named_count: f.lib_named_count as usize, lib_syms, lib_sigs: vec![NO_SIG; lib_syms.len()],
+            lib_named_count: f.lib_named_count as usize, lib_syms, lib_sigs: Cells::new(lib_syms.len()),
             sig_blob: f.sig_blob.0, plan_blob: f.plan_blob.0, lib_sig_blob: f.lib_sig_blob.0, lib_ir_blob: f.lib_ir_blob.0,
         })
     }
@@ -518,6 +532,8 @@ impl PreLib {
     fn decode_at<T: for<'a> Codec<'a>>(&self, blob: &'static [u8], off: u32, len: u32) -> Result<T, PreErr> {
         T::dec(&mut Dec::new(&blob[off as usize..(off + len) as usize], self.str_bytes, self.str_ends))
     }
+    #[inline]
+    pub(crate) fn receiver(&self, sym: SymId) -> u32 { self.syms.get((sym.0 - STD) as usize).unwrap().receiver }
     #[inline]
     pub(crate) fn sig(&self, i: usize) -> Option<&Sig> {
         let s = self.syms.get(i).filter(|s| s.sig_len != 0)?;
@@ -647,7 +663,19 @@ fn generate_from(std_files: &[(&'static str, &str)], lib_src: &'static str, sort
                 Err(_) => { errors.push(format!("error[prepare]: compiler panicked checking `{name}`\n --> {}:{}", orig.0, orig.1)); (0, 0) }
             }
         } else { (0, 0) };
-        pre_syms.push(PreSym { name_start: ns, name_end: ne, hash, sig_off, sig_len, plan_off, plan_len });
+        // A known receiver rules out unrelated impls without decoding their
+        // signatures. Aliases and generic receivers still use full matching.
+        let receiver = match st.sigs.own_at(i) {
+            Some(Sig::Impl(imp)) => match &imp.around.this {
+                Type::Prim(p) => *p as u32,
+                t => match (match t { Type::Named(n) => Some(&**n), Type::Of(o) => Some(&*o.name), _ => None }).and_then(|n| st.sigs.lookup(n)) {
+                    Some((of, Sig::Struct(_))) => of.0 | STD,
+                    _ => u32::MAX,
+                },
+            },
+            _ => u32::MAX,
+        };
+        pre_syms.push(PreSym { name_start: ns, name_end: ne, hash, sig_off, sig_len, plan_off, plan_len, receiver });
     }
 
     let mut impl_pairs: Vec<(u32, Vec<SymId>)> = im.of.into_iter().map(|(k, v)| (k.0, v)).collect();
@@ -770,7 +798,7 @@ mod tests {
             Sig::Fn(fnsig.clone()),
             Sig::Struct(StructSig { fields: vec![FieldSig { name: "x".into(), ty: Type::Prim(Prim::I32), public: true }], variants: Some(vec![VariantSig { name: "A".into(), form: Form::Plain, fields: vec![], number: Some(ConstValue::Bits(1)), usual: true }]), form: Form::Named, derives: 5, numbers: Prim::U8, generics: Some(gen_.clone()) }),
             Sig::Const(ConstSig { ty: Type::Prim(Prim::Usize), value: ConstValue::Bits(7), place: true }),
-            Sig::Trait(TraitSig { around: around.clone(), supers: vec![tr.clone()], assoc: vec![AssocSig { name: "Item".into(), bounds: vec![tr.clone()], loose: true }], methods: vec![MethodSig { name: "next".into(), sig: fnsig, default: true }] }),
+            Sig::Trait(TraitSig { around: around.clone(), supers: vec![tr.clone()], assoc: vec![AssocSig { name: "Item".into(), bounds: vec![tr.clone()], loose: true, lives: vec![1] }], methods: vec![MethodSig { name: "next".into(), sig: fnsig, default: true }] }),
             Sig::Impl(ImplSig { around, of: tr, assoc: vec![("Item".into(), Type::Prim(Prim::I32))], methods: vec!["next".into()] }),
             Sig::Alias(AliasSig { generics: Some(gen_), ty: Type::Prim(Prim::U64) }),
             Sig::Use("std::collections::BTreeMap".into()),

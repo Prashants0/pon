@@ -1,38 +1,7 @@
-
-// Darwin argv is a null-terminated table. Decode on consumption, so len()
-// doesn't inspect the contents of any individual argument.
 pub struct Args { front: usize, end: usize }
-pub fn args() -> Args {
-    let front = sys_argv();
-    let mut end = front;
-    while load_usize(end) != 0 { end += 8; }
-    Args { front, end }
-}
-impl Iterator for Args {
-    type Item = String;
-    fn next(&mut self) -> Option<String> {
-        if self.front == self.end { return None; }
-        let p = self.front;
-        self.front += 8;
-        Some(c_text(load_usize(p)).unwrap())
-    }
-    fn size_hint(&self) -> (usize, Option<usize>) {
-        let n = (self.end - self.front) / 8;
-        (n, Some(n))
-    }
-}
-impl ExactSizeIterator for Args {}
-impl DoubleEndedIterator for Args {
-    fn next_back(&mut self) -> Option<String> {
-        if self.front == self.end { return None; }
-        self.end -= 8;
-        Some(c_text(load_usize(self.end)).unwrap())
-    }
-}
-
 #[derive(Debug)]
 pub enum VarError { NotPresent, NotUnicode(OsString) }
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 pub struct OsString { bytes: Vec<u8> }
 pub fn var<K: AsRef<OsStr>>(key: K) -> Result<String, VarError> {
     var_os(key).ok_or(VarError::NotPresent)?.into_string().map_err(VarError::NotUnicode)
@@ -92,8 +61,6 @@ impl Iterator for VarsOs {
     fn next(&mut self) -> Option<Self::Item> { self.pairs.pop_front() }
     fn size_hint(&self) -> (usize, Option<usize>) { (self.pairs.len(), Some(self.pairs.len())) }
 }
-impl ExactSizeIterator for VarsOs {}
-impl DoubleEndedIterator for VarsOs { fn next_back(&mut self) -> Option<Self::Item> { self.pairs.pop_back() } }
 impl Iterator for Vars {
     type Item = (String, String);
     fn next(&mut self) -> Option<Self::Item> {
@@ -101,13 +68,6 @@ impl Iterator for Vars {
         Some((k.into_string().unwrap(), v.into_string().unwrap()))
     }
     fn size_hint(&self) -> (usize, Option<usize>) { self.inner.size_hint() }
-}
-impl ExactSizeIterator for Vars {}
-impl DoubleEndedIterator for Vars {
-    fn next_back(&mut self) -> Option<Self::Item> {
-        let (k, v) = self.inner.next_back()?;
-        Some((k.into_string().unwrap(), v.into_string().unwrap()))
-    }
 }
 
 pub struct Stdio { how: u8, file: Option<File> }

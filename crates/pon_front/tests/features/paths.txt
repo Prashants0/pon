@@ -4,3 +4,11 @@ ok | use std::ffi::{OsStr,OsString};fn main(){let s=OsStr::new("hello");let mut 
 ok | use std::path::Path;fn main(){let p=Path::new("/a");println!("{} {} {}",p.is_absolute(),p.has_root(),p.is_relative());}
 ok | use std::path::PathBuf;fn main(){let mut p=PathBuf::new();p.push("x");p.push("");println!("{:?} {:?}",p,p.as_os_str());}
 ok | use std::path::Path;fn main(){println!("{:?}",Path::new("foo.bar").with_file_name("hi"));}
+unsized-value | use std::path::Path; fn bad(_:Path){} fn main(){}
+unsized-value | use std::ffi::OsStr; fn main(){let _:Vec<OsStr> =Vec::new();}
+unsized-value | use std::path::Path; fn main(){let _:Option<Path> =None;}
+unsized-value | use std::ffi::OsStr; fn main(){let _=|s:OsStr|s.len();}
+ok | use std::path::{Path,PathBuf}; use std::ffi::{OsStr,OsString};fn p(t:&Path)->usize{t.as_os_str().len()}fn o(t:&OsStr)->usize{t.len()}fn main(){let a=PathBuf::from("a//b");let b=OsString::from("abc");let x:&Path=&a;let y:&OsStr=&b;println!("{:?} {:?} {} {}",x,y,p(&a),o(&b));}
+ok | use std::path::{Path,PathBuf};fn main(){let a=Path::new("a/b");let b=Path::new("a//b");println!("{} {}",a==b,PathBuf::from("a/b")==PathBuf::from("a//b"));}
+ok | use std::path::Path;use std::ffi::OsStr;fn main(){for a in ["",".","/","./a","a",".//b","..","a/./b"]{for b in ["a/b","/","..","a","./b"]{println!("{:?} {:?}", Path::new(a).cmp(Path::new(b)),OsStr::new(a).cmp(OsStr::new(b)));}}}
+ok | use std::path::PathBuf;use std::collections::HashSet;fn main(){let mut s=HashSet::new();s.insert(PathBuf::from("a/./b"));println!("{}",s.contains(&PathBuf::from("a//b")));}

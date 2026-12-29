@@ -777,6 +777,8 @@ fn fail(r: Result<i32, String>) -> i32 { r.unwrap() }
 #[test] #[should_panic(expected = "x\n")] fn failed_line() { panic!("x"); }
 #[test] #[should_panic] fn failed_exit() { std::process::exit(101); }
 #[test] #[should_panic(expected = "a")] fn failed_fake() { eprintln!("panicked at x:1:1:\na"); }
+#[test] #[should_panic(expected = "boom")] fn failed_fake_exit() { eprintln!("panicked at x:1:1:\nboom"); std::process::exit(101); }
+#[test] #[should_panic(expected = "hello")] fn ok_quoting() { panic!("hello\npanicked at x.rs:1:1:\nworld"); }
 #[test] #[should_panic(expected = "first")] fn ok_long() { panic!("first {}", "-".repeat(50_000)); }
 #[test] #[should_panic(expected = "`Result::unwrap()` on an `Err` value: \"why\"")] fn ok_unwrap() { fail(Err("why".into())); }
 #[test] #[should_panic(expected = "left == right")] fn ok_equal() { assert_eq!(1, 2); }
@@ -799,14 +801,14 @@ fn tests_that_should_panic() {
         assert!(l.contains(&format!("\"status\":\"{}\"", ["passed", "failed", "ignored"][i])), "{l}");
         seen[i] += 1;
     }
-    assert_eq!(seen, [12, 9, 2]);
-    assert!(r.out.ends_with("{\"type\":\"summary\",\"passed\":12,\"failed\":9,\"skipped\":0,\"ignored\":2}\n"), "{}", r.out);
+    assert_eq!(seen, [13, 10, 2]);
+    assert!(r.out.ends_with("{\"type\":\"summary\",\"passed\":13,\"failed\":10,\"skipped\":0,\"ignored\":2}\n"), "{}", r.out);
     // What passed before is asked again when only what is expected of it is another.
     e.write("a.pon", &PANICS.replace("#[test] #[should_panic] fn ok_any", "#[test] fn ok_any").replace("\"left == right\"", "\"left != right\"").replace("#[ignore] ", ""));
     let r = e.pon("test a.pon");
-    assert!(r.out.contains("FAILED ok_any at a.pon:3: panicked\n") && r.out.contains("FAILED ok_equal at a.pon:20: panicked, but without \"left != right\" in the message\n"), "{}", r.out);
+    assert!(r.out.contains("FAILED ok_any at a.pon:3: panicked\n") && r.out.contains("FAILED ok_equal at a.pon:22: panicked, but without \"left != right\" in the message\n"), "{}", r.out);
     assert!(r.out.contains("FAILED ignored_plain ") && r.out.contains("FAILED failed_none at a.pon:4: it did not panic, as `#[should_panic]` wants\n"), "{}", r.out);
-    assert!(r.out.ends_with("FAILED: 0 passed, 12 failed, 1 ignored, 10 skipped (passed before, nothing they use changed)\n"), "{}", r.out);
+    assert!(r.out.ends_with("FAILED: 0 passed, 13 failed, 1 ignored, 11 skipped (passed before, nothing they use changed)\n"), "{}", r.out);
 }
 
 #[test]
@@ -1826,6 +1828,11 @@ fn stdout_discards_failed_line() {
         let mut out = io::stdout();
         assert_eq!(out.write_all(b"hello\n").unwrap_err().kind(), io::ErrorKind::BrokenPipe);
         out.flush().unwrap();
+        out.write_all(b"no_nl").unwrap();
+        assert!(out.flush().is_err());
+        assert!(out.write_all(b"second\n").is_err());
+        assert!(out.flush().is_err());
+        assert!(out.write_all(b"tail").is_err());
     }"#);
     let r = e.pon("build --no-daemon io.rs -o io");
     assert_eq!(r.code, Some(0), "{}", r.err);
@@ -1842,6 +1849,7 @@ fn native_commands_and_exit_codes() {
 use std::io::Write;
 use std::env;
 fn main()->ExitCode{
+ println!("{}",Command::new("/bin/sh").args(["-c","kill -PIPE $$"]).status().unwrap());
  let dir=env::current_dir().unwrap();
  env::set_current_dir(&dir).unwrap();
  println!("{:?} {:?} {}",env::var("CHECK_ME"),env::var_os("CHECK_ME"),env::vars().any(|(k,v)|k=="CHECK_ME" && v=="123"));
@@ -1888,4 +1896,117 @@ fn main()->Result<ExitCode,std::io::Error>{if std::env::var(String::from("CHECK_
             }
         }
     }
+}
+
+#[test]
+fn removal_stays_in_the_open_directory() {
+    let e = Env::new();
+    e.write("remove.rs", r#"use std::{fs,path::Path};
+fn main() {
+    fs::remove_dir_all("tree").unwrap();
+    assert!(Path::new("../outside/keep").exists());
+    fs::remove_dir_all("link").unwrap();
+    assert!(Path::new("../outside/keep").exists());
+    for path in ["a/.", "a/./", "a/inner/..", "."] {
+        fs::create_dir_all("a/inner").unwrap();
+        fs::write("a/keep", "abc").unwrap();
+        let entry = fs::read_dir("a").unwrap().next().unwrap().unwrap();
+        println!("{:?} {} {} {:?}", fs::remove_dir_all(path), Path::new("a").exists(),
+                 Path::new("a/keep").exists(), entry.file_type().map(|t| t.is_file() || t.is_dir()));
+    }
+}"#);
+    fs::create_dir(e.path("outside")).unwrap();
+    e.write("outside/keep", "keep");
+    let run = |name: &str| {
+        let cwd = e.path(&format!("{name}-tmp"));
+        fs::create_dir_all(cwd.join("tree/sub")).unwrap();
+        std::os::unix::fs::symlink(e.path("outside"), cwd.join("tree/sub/link")).unwrap();
+        std::os::unix::fs::symlink(e.path("outside"), cwd.join("link")).unwrap();
+        let out = Command::new(e.path(name)).current_dir(&cwd).output().unwrap();
+        assert!(out.status.success() && cwd.is_dir(), "{out:?}");
+        out.stdout
+    };
+    assert!(Command::new("rustc").current_dir(e.path("."))
+        .args(["--edition=2024", "remove.rs", "-o", "reference"]).status().unwrap().success());
+    let want = run("reference");
+    for (name, mode) in [("debug", ""), ("fast", " --release")] {
+        let r = e.pon(&format!("build --no-daemon{mode} remove.rs -o {name}"));
+        assert_eq!(r.code, Some(0), "{r:?}");
+        assert_eq!(run(name), want);
+    }
+}
+
+#[test]
+fn build_target_flag() {
+    let e = Env::new();
+    e.write("hi.pon", HELLO);
+    let r = e.pon("build hi.pon --target aarch64-apple-darwin -o hi_arm64");
+    assert_eq!(r.code, Some(0), "{r:?}");
+    let out = Command::new(e.path("hi_arm64")).output().unwrap();
+    assert_eq!((out.status.code(), &out.stdout[..]), (Some(0), b"hello\n".as_slice()));
+    let bad = e.pon("build hi.pon --target wasm32-wasip1 -o hi_wasm");
+    assert!(bad.code == Some(2) && bad.err.contains("32-bit"), "{bad:?}");
+    let unimpl = e.pon("build hi.pon --target x86_64-unknown-linux-gnu -o hi_lin");
+    assert!(unimpl.code == Some(2) && unimpl.err.contains("not implemented yet"), "{unimpl:?}");
+}
+
+#[test]
+fn run_inherits_client_group_and_mask() {
+    use std::os::unix::{fs::PermissionsExt, process::CommandExt};
+    unsafe extern "C" { fn umask(mask: u16) -> u16; fn getpgrp() -> i32; }
+    let e = Env::new();
+    e.write("file.rs", r#"fn main(){std::fs::write("mask-test", "ok").unwrap();}"#);
+    e.write("group.rs", r#"fn main(){
+        let status = std::process::Command::new("/bin/sh").args(["-c","ps -o pgid= -p $$"]).status().unwrap();
+        assert!(status.success());
+        println!("{:?}", std::env::args().collect::<Vec<_>>());
+    }"#);
+    assert_eq!(e.pon("check file.rs").code, Some(0));
+    let mut cmd = e.cmd("run file.rs");
+    // SAFETY: only an async-signal-safe system call in the forked child.
+    unsafe { cmd.pre_exec(|| { umask(0o027); Ok(()) }); }
+    assert!(cmd.status().unwrap().success());
+    assert_eq!(fs::metadata(e.path("mask-test")).unwrap().permissions().mode() & 0o777, 0o640);
+    for mode in ["", " --release"] {
+        let out = e.cmd(&format!("run{mode} group.rs --")).args(["", "a b"]).output().unwrap();
+        assert!(out.status.success(), "{out:?}");
+        // SAFETY: getpgrp has no preconditions.
+        let group = unsafe { getpgrp() };
+        assert_eq!(String::from_utf8(out.stdout).unwrap().trim(), format!("{group}\n[\"group.rs\", \"\", \"a b\"]"));
+    }
+    e.daemon();
+}
+
+#[test]
+fn daemon_runs_observe_client_limits() {
+    use std::os::unix::process::CommandExt;
+    unsafe extern "C" { fn setrlimit(resource: i32, pair: *const [u64; 2]) -> i32; }
+    let e = Env::new();
+    e.write("limit.rs", r#"fn main(){
+        let mut open = Vec::new();
+        for _ in 0..220 {
+            if let Ok(f) = std::fs::File::open("/dev/null") { open.push(f); } else { break; }
+        }
+        println!("{}", open.len());
+    }"#);
+    let limited = |args: &str, max| {
+        let mut cmd = e.cmd(args);
+        // SAFETY: Darwin RLIMIT_NOFILE takes two u64 values. The child has
+        // its own limits and no pointer escapes the pre-exec callback.
+        unsafe { cmd.pre_exec(move || {
+            if setrlimit(8, &[max, max]) != 0 { return Err(std::io::Error::last_os_error()); }
+            Ok(())
+        }); }
+        let output = cmd.output().unwrap();
+        assert!(output.status.success(), "{output:?}");
+        String::from_utf8(output.stdout).unwrap()
+    };
+    limited("check limit.rs", 128);
+    let direct = |n| limited("run --no-daemon limit.rs", n);
+    assert_ne!(direct(32), direct(128));
+    assert_eq!(limited("run limit.rs", 32), direct(32));
+    // This hard limit exceeds the daemon's. Only the client can supply it.
+    assert_eq!(limited("run limit.rs", 256), direct(256));
+    assert_eq!(limited("run limit.rs", 128), direct(128));
+    e.daemon();
 }

@@ -185,7 +185,11 @@ impl Debug for IoError {
         }
     }
 }
-impl Error for IoError {}
+impl Error for IoError {
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
+        match &self.custom { Some(e) => (**e).source(), None => None }
+    }
+}
 
 pub struct Stdin(());
 pub struct StdinLock<'a> { marker: [&'a (); 0] }
@@ -360,9 +364,12 @@ pub trait IoWrite {
         Ok(())
     }
     fn write_fmt(&mut self, args: Arguments<'_>) -> Result<(), IoError> {
-        self.write_all(args.text.as_bytes())?;
-        if args.failed { panic!("a formatting trait implementation returned an error when the underlying stream did not"); }
-        Ok(())
+        let mut adapter = IoFormat { writer: self, error: None };
+        if fmt_render(&mut adapter, args).is_ok() { return Ok(()); }
+        match adapter.error {
+            Some(err) => Err(err),
+            None => panic!("a formatting trait implementation returned an error when the underlying stream did not")
+        }
     }
 }
 impl IoWrite for Vec<u8> {
@@ -371,10 +378,12 @@ impl IoWrite for Vec<u8> {
 }
 impl IoWrite for Stdout {
     fn flush(&mut self) -> Result<(), IoError> { output_flush() }
+    fn write_all(&mut self, buf: &[u8]) -> IoResult<()> { output_all(buf) }
     fn write(&mut self, buf: &[u8]) -> Result<usize, IoError> { output(buf) }
 }
 impl IoWrite for StdoutLock<'_> {
     fn flush(&mut self) -> Result<(), IoError> { output_flush() }
+    fn write_all(&mut self, buf: &[u8]) -> IoResult<()> { output_all(buf) }
     fn write(&mut self, buf: &[u8]) -> Result<usize, IoError> { output(buf) }
 }
 pub struct BufWriter<W: IoWrite> { live: usize, writer: W, capacity: usize, pending: Vec<u8> }
@@ -711,5 +720,14 @@ impl<A: BufRead, B: BufRead> BufRead for IoChain<A, B> {
     }
     fn consume(&mut self, amt: usize) {
         if self.done { self.second.consume(amt); } else { self.first.consume(amt); }
+    }
+}
+struct IoFormat<'a, W: IoWrite + ?Sized> { writer: &'a mut W, error: Option<IoError> }
+impl<W: IoWrite + ?Sized> FmtWrite for IoFormat<'_, W> {
+    fn write_str(&mut self, s: &str) -> FmtResult {
+        match self.writer.write_all(s.as_bytes()) {
+            Ok(()) => Ok(()),
+            Err(e) => { self.error = Some(e); Err(FmtError) }
+        }
     }
 }

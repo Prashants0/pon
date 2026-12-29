@@ -480,7 +480,7 @@ impl Image {
         let mut at = 0;
         for (c, _) in &all {
             code_at.push(at);
-            at += c.code.len() * 4;
+            at += c.code.byte_len();
         }
         let mut image = vec![0u8; at.next_multiple_of(16)];
         let mut veneer = |hook: unsafe extern "C" fn(), to: usize| {
@@ -558,7 +558,7 @@ impl Image {
                     at
                 })
                 .collect();
-            let mut words = c.code.clone();
+            let mut words = c.code.arm64().to_vec();
             for r in &c.relocs {
                 let to = match r.target {
                     Target::Func(s) => by_sym[&s],
@@ -593,6 +593,7 @@ impl Image {
                         assert_eq!(*w & 0xFFFF_FC00, 0x9100_0000);
                         *w |= (to as u32 & 0xFFF) << 10;
                     }
+                    RelocKind::Disp32 | RelocKind::RipRel32 => unreachable!("x86-64 reloc in ARM64 loader"),
                 }
             }
             writes.push((code, words));

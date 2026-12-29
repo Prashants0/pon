@@ -1,3 +1,15 @@
+// OS seam for Darwin (macOS ARM64 and macOS x86-64).
+//
+// Contract for OS-dependent stdlib code (fs, io, time, process, env):
+// - All OS-specific constants (errno tables, EBADF, O_* flags, SEEK_*, S_IF*, CLOCK_*),
+//   C struct layouts/offsets (stat, timespec, dirent, waitpid status), and raw c_* calls
+//   live in this file (`sys_darwin.pon`; later mirrored by `sys_linux.pon` / `sys_windows.pon`).
+// - Portable stdlib files (`io.pon`, `process.pon`, `fs.pon`, `time.pon`) call OS-neutral
+//   helpers defined here and never hardcode OS errno numbers, open flags, or struct offsets.
+// - Architecture-specific Darwin symbol names (such as `$INODE64` variants on macOS x86-64)
+//   are mapped in `pon_ir::Import::symbol_for(Platform)` so this file stays shared across
+//   both macOS ARM64 and macOS x86-64.
+
 // Darwin stdio owns the input buffer. Reading and putting back the first
 // byte fills it without consuming a byte from the next Stdin handle.
 fn sys_stdin_fill() -> IoResult<&'static [u8]> {
@@ -107,13 +119,68 @@ fn output_flush() -> Result<(), IoError> {
     let code = load_i32(c_errno());
     if code == 9 { Ok(()) } else { Err(IoError::from_raw_os_error(code)) }
 }
-fn output(buf: &[u8]) -> Result<usize, IoError> {
+// Darwin FILE._p and _bf._base delimit the bytes still held by stdio.
+// print! and all Stdout handles share that buffer. A failed flush keeps its
+// bytes, but a failed direct write has never entered the buffer.
+fn stdout_pending() -> usize {
+    let file = load_usize(c_stdout());
+    load_usize(file) - load_usize(file + 24)
+}
+fn stdout_direct(buf: &[u8]) -> IoResult<usize> {
+    match sys_write(1, buf) {
+        Err(e) if e.raw_os_error() == Some(9) => Ok(buf.len()),
+        result => result
+    }
+}
+fn stdout_buffer(buf: &[u8]) -> IoResult<usize> {
     let n = c_fwrite(address(buf), 1, buf.len(), load_usize(c_stdout()));
     if n == buf.len() || n != 0 { return Ok(n); }
-    let code = load_i32(c_errno());
-    // Discard the failed line now so a later flush does not retry it.
-    c_fpurge(load_usize(c_stdout()));
+    let code = sys_errno();
     if code == 9 { Ok(buf.len()) } else { Err(IoError::from_raw_os_error(code)) }
+}
+fn line_end(buf: &[u8]) -> usize {
+    let mut end = buf.len();
+    while end != 0 && buf[end-1] != 10 { end -= 1; }
+    end
+}
+fn stdout_tail(buf: &[u8]) -> IoResult<usize> {
+    let n = stdout_pending();
+    if n != 0 && (load_u8(load_usize(load_usize(c_stdout())) - 1) == 10 || buf.len() > 1024usize.saturating_sub(n)) {
+        output_flush()?;
+    }
+    if buf.len() >= 1024 { stdout_direct(buf) } else { stdout_buffer(buf) }
+}
+fn output(buf: &[u8]) -> IoResult<usize> {
+    let end = line_end(buf);
+    if end == 0 { return stdout_tail(buf); }
+    output_flush()?;
+    let n = stdout_direct(&buf[..end])?;
+    if n == 0 || n == end && buf.len() - n >= 1024 { return Ok(n); }
+    let stop = if n == end { buf.len() } else if end - n <= 1024 { end } else {
+        let last = line_end(&buf[n..n+1024]);
+        if last == 0 { n + 1024 } else { n + last }
+    };
+    Ok(n + stdout_buffer(&buf[n..stop])?)
+}
+fn output_all(buf: &[u8]) -> IoResult<()> {
+    let end = line_end(buf);
+    let mut at = 0;
+    if end > 0 {
+        if stdout_pending() != 0 && end < 1024 {
+            if end > 1024usize.saturating_sub(stdout_pending()) { output_flush()?; }
+            at = stdout_buffer(&buf[..end])?;
+            output_flush()?;
+        } else { output_flush()?; }
+    }
+    while at < buf.len() {
+        let r = if at < end { stdout_direct(&buf[at..end]) } else { stdout_tail(&buf[at..]) };
+        match r {
+            Ok(0) => return Err(short_write()),
+            Ok(n) => at += n,
+            Err(e) => if e.kind() != ErrorKind::Interrupted { return Err(e); }
+        }
+    }
+    Ok(())
 }
 
 // Darwin paths are NUL-terminated byte sequences.
@@ -124,7 +191,8 @@ fn sys_path(p: &Path) -> IoResult<Vec<u8>> {
     Ok(bytes)
 }
 // The fixed-argument __open entry accepts mode in x2 on Apple arm64.
-fn sys_open(p: &Path, o: &OpenOptions) -> IoResult<File> {
+fn sys_open(p: &Path, o: &OpenOptions) -> IoResult<File> { sys_open_mode(p, o, 438) }
+fn sys_open_mode(p: &Path, o: &OpenOptions, mode: i32) -> IoResult<File> {
     let name = sys_path(p)?;
     if !o.writing && !o.appending {
         if o.creating || o.exclusive || o.truncating {
@@ -148,7 +216,7 @@ fn sys_open(p: &Path, o: &OpenOptions) -> IoResult<File> {
         if o.truncating { flags |= 1024; }
     }
     loop {
-        let fd = c___open(address(&name[..]), flags, 438);
+        let fd = c___open(address(&name[..]), flags, mode);
         if fd >= 0 { return Ok(File { fd, live: 1 }); }
         let err = IoError::last_os_error();
         if err.kind() != ErrorKind::Interrupted { return Err(err); }
@@ -158,11 +226,11 @@ fn sys_open(p: &Path, o: &OpenOptions) -> IoResult<File> {
 fn sys_close(fd: i32) { c_close(fd); }
 // read and write may return fewer bytes than requested.
 fn sys_read(fd: i32, buf: &mut [u8]) -> IoResult<usize> {
-    let n = c_read(fd, address(buf), buf.len());
+    let n = c_read(fd, address(buf), buf.len().min(i32::MAX as usize));
     if n < 0 { Err(IoError::last_os_error()) } else { Ok(n as usize) }
 }
 fn sys_write(fd: i32, buf: &[u8]) -> IoResult<usize> {
-    let n = c_write(fd, address(buf), buf.len());
+    let n = c_write(fd, address(buf), buf.len().min(i32::MAX as usize));
     if n < 0 { Err(IoError::last_os_error()) } else { Ok(n as usize) }
 }
 // libc reports failure as -1 and sets errno.
@@ -202,10 +270,33 @@ fn sys_rename(old: &Path, new: &Path) -> IoResult<()> {
     sys_status(c_rename(address(&a[..]), address(&b[..])))
 }
 // Copy the source permission bits to the open destination.
-fn sys_set_mode(fd: i32, mode: i32) -> IoResult<()> { sys_status(c_fchmod(fd, mode & 4095)) }
+fn sys_set_mode(fd: i32, mode: i32) -> IoResult<()> {
+    loop {
+        match sys_status(c_fchmod(fd, mode & 4095)) {
+            Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+            result => return result
+        }
+    }
+}
 // Synchronize file changes or set the length in bytes.
-fn sys_sync(fd: i32) -> IoResult<()> { sys_status(c_fsync(fd)) }
-fn sys_truncate(fd: i32, len: u64) -> IoResult<()> { sys_status(c_ftruncate(fd, len as i64)) }
+fn sys_sync(fd: i32) -> IoResult<()> {
+    // Both sync_all and sync_data request F_FULLFSYNC on Apple platforms.
+    loop {
+        match sys_status(c___fcntl(fd, 51, 0)) {
+            Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+            result => return result
+        }
+    }
+}
+fn sys_truncate(fd: i32, len: u64) -> IoResult<()> {
+    if len > i64::MAX as u64 { return Err(IoError::new(ErrorKind::InvalidInput, OffsetError(()))); }
+    loop {
+        match sys_status(c_ftruncate(fd, len as i64)) {
+            Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+            result => return result
+        }
+    }
+}
 // DIR owns its descriptor until closedir.
 fn sys_dir(path: &Path) -> IoResult<ReadDir> {
     let c = sys_path(path)?;
@@ -216,7 +307,7 @@ fn sys_dir(path: &Path) -> IoResult<ReadDir> {
 fn sys_dir_close(handle: usize) { c_closedir(handle); }
 // Darwin dirent has a 16-bit name length at 18 and name bytes at 21.
 // Copy before advancing the stream. A null result with errno zero means EOF.
-fn sys_next(handle: usize) -> IoResult<Option<OsString>> {
+fn sys_next(handle: usize) -> IoResult<Option<(OsString, u8)>> {
     loop {
         store_i32(c_errno(), 0);
         let p = c_readdir(handle);
@@ -227,13 +318,8 @@ fn sys_next(handle: usize) -> IoResult<Option<OsString>> {
         }
         let bytes: &[u8] = refer(p + 21, load_u16(p + 18) as usize);
         if bytes == b"." || bytes == b".." { continue; }
-        return Ok(Some(OsString { bytes: bytes.to_vec() }));
+        return Ok(Some((OsString { bytes: bytes.to_vec() }, load_u8(p + 20))));
     }
-}
-// REMOVEFILE_RECURSIVE walks the tree without following symbolic links.
-fn sys_remove_tree(path: &Path) -> IoResult<()> {
-    let c = sys_path(path)?;
-    sys_status(c_removefile(address(&c[..]), 0, 1))
 }
 // Darwin F_GETPATH fills PATH_MAX bytes. F_GETFL returns access mode in the low two bits.
 fn sys_file_debug(fd: i32, f: &mut Formatter<'_>) -> FmtResult {
@@ -331,6 +417,11 @@ struct SysActions { value: usize }
 impl Drop for SysActions {
     fn drop(&mut self) { if self.value != 0 { c_posix_spawn_file_actions_destroy(address(&mut self.value)); } }
 }
+// Darwin represents posix_spawnattr_t as a pointer, like the file actions.
+struct SysAttrs { value: usize }
+impl Drop for SysAttrs {
+    fn drop(&mut self) { if self.value != 0 { c_posix_spawnattr_destroy(address(&mut self.value)); } }
+}
 // File actions run in the child. Keep each source alive until posix_spawnp returns.
 fn sys_redirect(actions: usize, target: i32, config: &Option<Stdio>, capture: bool, keep: &mut Vec<File>) -> IoResult<Option<File>> {
     let how = match config {
@@ -412,7 +503,14 @@ fn sys_spawn(cmd: &Command, capture: bool) -> IoResult<Child> {
     let output = sys_redirect(actions, 1, &cmd.output, capture, &mut keep)?;
     let errors = sys_redirect(actions, 2, &cmd.errors, capture, &mut keep)?;
     let mut pid = 0i32;
-    sys_launch(address(&mut pid), &cmd.program, &args, actions, &env, &environment)?;
+    // Undo the runtime's SIGPIPE ignore for the child, preserving the caller's signal mask.
+    let mut attrs = SysAttrs { value: 0 };
+    let attr = address(&mut attrs.value);
+    sys_spawn_check(c_posix_spawnattr_init(attr))?;
+    let defaults = 1u32 << (13 - 1);
+    sys_spawn_check(c_posix_spawnattr_setsigdefault(attr, address(&defaults)))?;
+    sys_spawn_check(c_posix_spawnattr_setflags(attr, 4))?; // POSIX_SPAWN_SETSIGDEF
+    sys_launch(address(&mut pid), &cmd.program, &args, actions, attr, &env, &environment)?;
     let stdin = input.map(|file| ChildStdin { file });
     let stdout = output.map(|file| ChildStdout { file });
     let stderr = errors.map(|file| ChildStderr { file });
@@ -475,7 +573,6 @@ fn sys_drain(child: &Child, out: &mut Vec<u8>, err: &mut Vec<u8>) -> IoResult<()
     Ok(())
 }
 
-fn sys_argv() -> usize { load_usize(c_argv()) }
 fn c_text(p: usize) -> Result<String, Utf8Error> {
     let mut n = 0;
     while load_u8(p + n) != 0 { n += 1; }
@@ -484,9 +581,9 @@ fn c_text(p: usize) -> Result<String, Utf8Error> {
 }
 // Darwin's posix_spawnp searches the parent's PATH. Supply explicit candidates
 // when the child has a different PATH, keeping argv[0] as the caller wrote it.
-fn sys_launch(pid: usize, program: &OsString, args: &[usize], actions: usize, env: &[usize], vars: &[Vec<u8>]) -> IoResult<()> {
+fn sys_launch(pid: usize, program: &OsString, args: &[usize], actions: usize, attr: usize, env: &[usize], vars: &[Vec<u8>]) -> IoResult<()> {
     if program.bytes.contains(&47) {
-        return sys_spawn_check(c_posix_spawnp(pid, args[0], actions, 0, address(args), address(env)));
+        return sys_spawn_check(c_posix_spawnp(pid, args[0], actions, attr, address(args), address(env)));
     }
     let mut search = &b"/usr/bin:/bin:/usr/sbin:/sbin"[..];
     for entry in vars {
@@ -504,7 +601,7 @@ fn sys_launch(pid: usize, program: &OsString, args: &[usize], actions: usize, en
         path.push(47);
         path.extend_from_slice(&program.bytes);
         path.push(0);
-        match c_posix_spawnp(pid, address(&path[..]), actions, 0, address(args), address(env)) {
+        match c_posix_spawnp(pid, address(&path[..]), actions, attr, address(args), address(env)) {
             0 => return Ok(()),
             2 | 20 => {},
             13 => code = 13,
@@ -519,5 +616,120 @@ fn sys_stderr(buf: &[u8]) -> IoResult<usize> {
     match sys_write(2, buf) {
         Err(e) if e.raw_os_error() == Some(9) => Ok(buf.len()),
         result => result
+    }
+}
+
+// Darwin AT_FDCWD is -2. Names from readdir are single components, so each
+// lookup stays relative to the still-open parent, even across a rename.
+fn sys_remove_tree(parent: i32, path: &Path) -> IoResult<()> {
+    let c = sys_path(path)?;
+    let p = address(&c[..]);
+    let mut fd = -1;
+    loop {
+        // O_CLOEXEC | O_DIRECTORY | O_NOFOLLOW | O_RDONLY.
+        fd = c_openat(parent, p, 0x01100100);
+        if fd >= 0 { break; }
+        let code = sys_errno();
+        if code == 4 { continue; }
+        // A child of unknown type, or a directory replaced by a link.
+        // Never unlink an unexpected top-level argument here.
+        if parent != -2 && (code == 20 || code == 62) {
+            return sys_status(c_unlinkat(parent, p, 0));
+        }
+        return Err(IoError::from_raw_os_error(code));
+    }
+    let handle = c_fdopendir(fd);
+    if handle == 0 {
+        let err = IoError::last_os_error();
+        sys_close(fd);
+        return Err(err);
+    }
+    // fdopendir takes ownership only on success. ReadDir closes the stream
+    // on all paths, including an early return from a recursive call.
+    let mut dir = ReadDir { handle, parent: PathBuf::new() };
+    while let Some(entry) = dir.next() {
+        let child = entry?;
+        let name = Path::new(&child.name);
+        let result = if child.dtype == 0 || child.dtype == 4 {
+            sys_remove_tree(fd, name)
+        } else {
+            let bytes = sys_path(name)?;
+            sys_status(c_unlinkat(fd, address(&bytes[..]), 0))
+        };
+        if let Err(e) = result {
+            if e.raw_os_error() != Some(2) { return Err(e); }
+        }
+    }
+    // AT_REMOVEDIR. A concurrent remover may have unlinked the directory.
+    match sys_status(c_unlinkat(parent, p, 128)) {
+        Err(e) if e.raw_os_error() == Some(2) => Ok(()),
+        result => result
+    }
+}
+fn sys_remove_all(p: &Path) -> IoResult<()> {
+    if p.symlink_metadata()?.is_symlink() { sys_remove(p, false) } else { sys_remove_tree(-2, p) }
+}
+fn sys_type(dtype: u8) -> FileType {
+    FileType { directory: dtype == 4, regular: dtype == 8, link: dtype == 10 }
+}
+
+// Darwin first attempts an APFS clone, then uses fcopyfile to preserve metadata.
+struct CopyState(usize);
+impl Drop for CopyState {
+    fn drop(&mut self) { if self.0 != 0 { c_copyfile_state_free(self.0); } }
+}
+fn sys_copy(src: &File, info: &Metadata, to: &Path) -> IoResult<u64> {
+    let dest = sys_path(to)?;
+    if c_fclonefileat(src.fd, -2, address(&dest[..]), 0) == 0 { return Ok(info.len()); }
+    let err = sys_errno();
+    if err != 45 && err != 17 && err != 18 { return Err(IoError::from_raw_os_error(err)); }
+    let mut options = OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    let dst = sys_open_mode(to, &options, info.mode & 4095)?;
+    let regular = dst.metadata()?.is_file();
+    if regular { sys_set_mode(dst.fd, info.mode)?; }
+    let state = CopyState(c_copyfile_state_alloc());
+    if state.0 == 0 { return Err(IoError::last_os_error()); }
+    // COPYFILE_DATA plus ACL, STAT and XATTR for a regular destination.
+    sys_status(c_fcopyfile(src.fd, dst.fd, state.0, if regular { 15 } else { 8 }))?;
+    let mut count = 0u64;
+    sys_status(c_copyfile_state_get(state.0, 8, address(&mut count)))?;
+    Ok(count)
+}
+
+struct OffsetError(());
+impl Debug for OffsetError { fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { f.write_str("TryFromIntError(())") } }
+impl Display for OffsetError {
+    fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { f.write_str("out of range integral type conversion attempted") }
+}
+impl Error for OffsetError {}
+
+// Darwin argv is a null-terminated table. Decode on consumption, so len()
+// doesn't inspect the contents of any individual argument.
+pub fn args() -> Args {
+    let front = load_usize(c_argv());
+    let mut end = front;
+    while load_usize(end) != 0 { end += 8; }
+    Args { front, end }
+}
+impl Iterator for Args {
+    type Item = String;
+    fn next(&mut self) -> Option<String> {
+        if self.front == self.end { return None; }
+        let p = self.front;
+        self.front += 8;
+        Some(c_text(load_usize(p)).unwrap())
+    }
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        let n = (self.end - self.front) / 8;
+        (n, Some(n))
+    }
+}
+impl ExactSizeIterator for Args {}
+impl DoubleEndedIterator for Args {
+    fn next_back(&mut self) -> Option<String> {
+        if self.front == self.end { return None; }
+        self.end -= 8;
+        Some(c_text(load_usize(self.end)).unwrap())
     }
 }

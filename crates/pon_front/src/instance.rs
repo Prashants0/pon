@@ -766,7 +766,7 @@ mod tests {
     #[cfg(target_os = "macos")]
     fn io_error_kinds_match_rust() {
         let sigs = Sigs::default();
-        let of = std_item("error_kind").expect("error_kind in io.pon").0;
+        let of = std_item("error_kind").expect("error_kind in sys_darwin.pon").0;
         let sym = sigs.make(Made::Copy { of, args: vec![] });
         let lowered = crate::provide(sym, &sigs).expect("lower error_kind");
         let mut funcs = vec![lowered.ir];

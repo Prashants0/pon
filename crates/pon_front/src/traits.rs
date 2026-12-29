@@ -204,10 +204,18 @@ impl<'s> Types<'s> {
         self.give(is.clone(), 0);
         for (name, t) in assoc {
             let Some(is) = self.declares(&is, &name) else { return Err(no_assoc(self, is.of, &name)) };
+            // Two that are written may differ, for something that there cannot be. rustc refuses it if a trait says one.
+            if let Some(old) = self.told(&is, &name).filter(|o| !self.same(*o, t)) && self.givens.clone().iter().any(|g| self.asked_for_by(g).into_iter().any(|(s, assoc)| {
+                assoc.iter().any(|(n, u)| *n == name && self.same(*u, old)) && self.declares(&s, &name).is_some_and(|s| self.all_same(&s, &is))
+            })) { self.clash = Some((name.clone(), old, t)) }
             self.equal.push((is, name, t));
         }
-        Ok(())
+        match self.clash.take() {
+            Some((name, a, b)) => Err(Trouble::Report("type-mismatch", format!("`{name}` cannot be both `{}`, as a trait asks for here, and `{}`", self.show(&self.vars, a), self.show(&self.vars, b)), None)),
+            None => Ok(()),
+        }
     }
+    fn told(&self, is: &Trait, name: &str) -> Option<Tv> { self.equal.iter().find(|e| *e.1 == *name && self.all_same(&e.0, is)).map(|e| e.2) }
     /// Note that something has a trait, and with it those that the trait asks for.
     fn give(&mut self, is: Trait, depth: u32) {
         if self.givens.iter().any(|g| self.all_same(g, &is)) || depth > MAX_DEPTH { return }
@@ -217,7 +225,13 @@ impl<'s> Types<'s> {
         self.givens.push(is.clone());
         for (s, assoc) in self.asked_for_by(&is) {
             self.give(s.clone(), depth + 1);
-            for (name, t) in assoc { if let Some(s) = self.declares(&s, &name) && !self.equal.iter().any(|e| e.1 == name && self.all_same(&e.0, &s)) { self.equal.push((s, name, t)) } }
+            for (name, t) in assoc {
+                let Some(s) = self.declares(&s, &name) else { continue };
+                match self.told(&s, &name) {
+                    None => self.equal.push((s, name, t)),
+                    Some(old) => if !self.same(old, t) { self.clash = Some((name, old, t)) },
+                }
+            }
         }
     }
     fn all_same(&self, a: &Trait, b: &Trait) -> bool { a.of == b.of && a.args.iter().zip(&b.args).all(|(x, y)| self.same(*x, *y)) }
@@ -504,6 +518,15 @@ impl<'s> Types<'s> {
     }
     /// Could it be this one, going by the first name in its type?
     fn may_fit(&self, sym: SymId, is: &Trait) -> bool {
+        if is_std(sym) && let Some(pre) = crate::pre::get() {
+            let receiver = pre.receiver(sym);
+            if receiver != u32::MAX {
+                let this = self.find(is.args[0]);
+                if !is_var(this) && if receiver >= instance::STD {
+                    self.as_struct(this).is_none_or(|s| s.sym.0 != receiver)
+                } else { this != receiver as Tv } { return false }
+            }
+        }
         let Some(sig) = self.impl_sig(sym) else { return false };
         let named = |n: &str, v: Tv| match self.sigs.look(n, is_std(sym)) {
             Some((of, Sig::Struct(_))) => self.as_struct(v).is_some_and(|s| s.sym == of),
@@ -709,11 +732,13 @@ impl<'s> Types<'s> {
             },
             Type::Prim(p) => return *p as Tv == t,
             Type::String => return t == STRING,
+            Type::Str => return t == STR,
             Type::Ref(_, t2) if **t2 == Type::Str => return t == REF_STR,
             Type::Named(n) => return self.as_struct(t).is_some_and(|s| self.sigs.look(n, std).map(|f| f.0) == Some(s.sym)),
             Type::Of(o) => (self.as_struct(t).is_some_and(|s| self.sigs.look(&o.name, std).map(|f| f.0) == Some(s.sym)), o.args.iter().collect()),
             Type::Dyn(of) => (self.as_struct(t).is_some_and(|s| s.object && s.closure.is_none() && self.look_trait(&of.0.name, std) == Some(s.sym)), self.object_parts(&of.0)),
             Type::Vec(t) => (kind == Some(Kind::Vec), vec![t]),
+            Type::Slice(t) => (kind == Some(Kind::Slice), vec![t]),
             Type::Option(t) => (kind == Some(Kind::Option), vec![t]),
             Type::Ref(_, t) => (kind == Some(Kind::Ref), vec![t]),
             Type::RefMut(_, t) => (kind == Some(Kind::RefMut), vec![t]),

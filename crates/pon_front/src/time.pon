@@ -81,9 +81,25 @@ impl Debug for Duration {
         } else {
             while digits != 0 && n % 10 == 0 { n /= 10; digits -= 1; }
         }
-        if f.sign_plus() { f.write_str("+")?; }
         let factor = 10u128.pow(digits as u32);
-        write!(f, "{}", n / factor)?;
+        let whole = (n / factor).to_string();
+        let mut before = 0;
+        let mut after = 0;
+        if let Some(width) = f.width() {
+            let len = whole.len() + unit.chars().count() + f.sign_plus() as usize
+                + if digits + zeros > 0 { 1 + digits + zeros } else { 0 };
+            let pad = width.saturating_sub(len);
+            before = match f.align() {
+                Some(Alignment::Right) => pad, Some(Alignment::Center) => pad / 2, _ => 0
+            };
+            after = pad - before;
+        }
+        if before > 0 {
+            let fill = f.fill().to_string();
+            for _ in 0..before { f.write_str(&fill)?; }
+        }
+        if f.sign_plus() { f.write_str("+")?; }
+        f.write_str(&whole)?;
         if digits + zeros > 0 {
             f.write_str(".")?;
             if digits != 0 {
@@ -93,7 +109,12 @@ impl Debug for Duration {
             }
             for _ in 0..zeros { f.write_str("0")?; }
         }
-        f.write_str(unit)
+        f.write_str(unit)?;
+        if after > 0 {
+            let fill = f.fill().to_string();
+            for _ in 0..after { f.write_str(&fill)?; }
+        }
+        Ok(())
     }
 }
 
@@ -196,6 +217,6 @@ impl Duration {
     pub fn from_secs_f32(secs: f32) -> Self { Duration::from_secs_f64(secs as f64) }
     pub fn mul_f64(self, rhs: f64) -> Self { Duration::from_secs_f64(self.as_secs_f64() * rhs) }
     pub fn div_f64(self, rhs: f64) -> Self { Duration::from_secs_f64(self.as_secs_f64() / rhs) }
-    pub fn mul_f32(self, rhs: f32) -> Self { Duration::from_secs_f32(self.as_secs_f32() * rhs) }
-    pub fn div_f32(self, rhs: f32) -> Self { Duration::from_secs_f32(self.as_secs_f32() / rhs) }
+    pub fn mul_f32(self, rhs: f32) -> Self { self.mul_f64(rhs as f64) }
+    pub fn div_f32(self, rhs: f32) -> Self { self.div_f64(rhs as f64) }
 }

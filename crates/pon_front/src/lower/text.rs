@@ -147,12 +147,19 @@ impl Lower<'_, '_, '_> {
     }
     /// What `write!` hands on, for those who write it in their own way.
     fn arguments(&mut self, id: u32, n: Node, out: Place, base: usize, to: To) -> Value {
-        let failed = self.pieces_or(n, out, base);
         let t = self.c.ty(id);
         let p = self.target(to, t);
         let p = self.stable(p, CF);
         let ((text, _), (flag, _)) = (self.field(p, t, 0), self.field(p, t, 1));
-        self.copy(out, text, STRING);
+        let parts = self.new_slot(STRING);
+        self.empty(parts);
+        let failed = self.label();
+        let old = self.fail.replace(failed);
+        self.write_pieces(n, out, base, Some(parts));
+        self.fail = old;
+        let failed = self.was_reached(failed);
+        self.copy(parts, text, STRING);
+        self.drop_value(out, STRING);
         let v = self.flag(failed);
         self.store(flag, Ty::Bool, v);
         self.landed(p, t, to);
@@ -180,7 +187,7 @@ impl Lower<'_, '_, '_> {
         Some(flag)
     }
     fn flag(&mut self, l: Option<Local>) -> Value { match l { Some(l) => self.emit(Inst::Get(l)), None => self.constant(Ty::Bool, 0) } }
-    /// `write!` to a String or `Formatter` goes there at once. None if `n` is something else.
+    /// `write!` to a String goes there at once. None if `n` is something else.
     #[inline(never)]
     pub(super) fn write_at_once(&mut self, id: u32, n: Node, to: To) -> Option<Value> {
         if n.c != 2 { return None }
@@ -189,14 +196,13 @@ impl Lower<'_, '_, '_> {
         if what.kind != K::Print || what.op != print::ARGS { return None }
         let t = self.header(SymId(n.a))?.0[0];
         let t = self.tt.get(t).map_or(t, |d| self.c.vars.settle(d.elem));
-        let is_formatter = self.tt.as_struct(t).is_some_and(|s| Some(s.sym) == crate::instance::std_item("Formatter").map(|f| f.0));
-        if t != STRING && !is_formatter { return None }
+        if t != STRING { return None }
         let p = self.place(place, true);
         let p = self.stable(p, CF | what.flags | ASG);
         let base = self.operands(what, CF);
-        let out = if is_formatter { let at = self.word(p, 0); self.stable(Place::Val(at, 0), CF) } else { self.in_memory(p, STRING) };
+        let out = self.in_memory(p, STRING);
         let failed = self.pieces_or(what, out, base);
-        if out != p && !is_formatter { self.copy(out, p, STRING) }
+        if out != p { self.copy(out, p, STRING) }
         let v = self.flag(failed);
         Some(self.formatted(v, self.c.ty(id), to))
     }
@@ -277,7 +283,20 @@ impl Lower<'_, '_, '_> {
     }
 
     /// Append what a Print says to a text. Its operands are in `held` from `base` on.
-    fn pieces(&mut self, n: Node, out: Place, base: usize) {
+    fn pieces(&mut self, n: Node, out: Place, base: usize) { self.write_pieces(n, out, base, None) }
+    fn save_piece(&mut self, parts: Place, out: Place, custom: Option<(Place, SymId, Local)>) {
+        let mut args = vec![self.address(parts), self.address(out)];
+        if let Some((p, method, spec)) = custom {
+            self.c.callees.add(method);
+            args.extend([self.address(p), self.emit(Inst::FnAddr(method)), self.emit(Inst::Get(spec))]);
+        } else {
+            args.extend([self.constant(Ty::Usize, 0); 3]);
+        }
+        let of = crate::instance::std_item("fmt_push").unwrap().0;
+        let callee = self.sigs.make(Made::Copy { of, args: vec![] });
+        self.run(callee, args, Ty::Unit);
+    }
+    fn write_pieces(&mut self, n: Node, out: Place, base: usize, parts: Option<Place>) {
         let end = (n.a + n.b) as usize;
         let pos = self.pos(n.start);
         for i in end..end + n.c as usize {
@@ -295,7 +314,11 @@ impl Lower<'_, '_, '_> {
         }
         for i in end..end + n.c as usize {
             let p = self.p.extra[i];
-            if p & PIECE != 0 { self.say(out, p & !PIECE); continue }
+            if p & PIECE != 0 {
+                self.say(out, p & !PIECE);
+                if let Some(parts) = parts { self.save_piece(parts, out, None) }
+                continue
+            }
             let k = (p & ((1 << SPEC) - 1)) as usize;
             let arg = self.p.extra[n.a as usize + k];
             let spec = self.p.specs[(p >> SPEC) as usize];
@@ -314,7 +337,18 @@ impl Lower<'_, '_, '_> {
                 (self.held[base + k], self.ty(arg))
             };
             let [wide, exact] = [spec.wide, spec.exact].map(|k| match (k as usize).checked_sub(1).map(|i| self.held[base + i]) { Some(Shown::Scalar(h)) => Some(h), _ => None });
-            self.show(out, what, t, How { spec, wide, exact, by: None });
+            let how = How { spec, wide, exact, by: None };
+            let kind = if spec.debug { Known::Debug } else { Known::Display };
+            if let Some(parts) = parts && let Shown::Place(p) = what && !self.tt.is_unsized(t)
+                && self.has_own(t, kind) && let Some(method) = self.function_of(Known::NAMES[kind as usize], "fmt", &[t]) {
+                let p = self.in_memory(p, t);
+                let p = self.stable(p, CF);
+                let f = self.formatter(out, how);
+                self.save_piece(parts, out, Some((p, method, f)));
+                continue
+            }
+            self.show(out, what, t, how);
+            if let Some(parts) = parts { self.save_piece(parts, out, None) }
         }
         self.held.truncate(base);
     }
@@ -775,9 +809,10 @@ impl Lower<'_, '_, '_> {
         let (equal, pos) = (n.op == CMP, self.pos(n.start));
         if n.c == NONE { self.later(bad, Rest::Unequal(Box::new(sides), equal, pos)) } else {
             self.place_label(bad);
-            let base = self.drops.len();
+            let (base, floor) = self.scope();
             self.unequal(sides, equal, n.c, pos);
             self.drops.truncate(base);
+            self.floor = floor;
         }
         self.place_label(ok);
     }

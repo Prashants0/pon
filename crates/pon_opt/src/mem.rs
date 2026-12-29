@@ -384,12 +384,14 @@ pub fn touches(f: &Func, s: &Slots, lent: &[Lent], op: &Op, ty: Ty, range: impl 
                 CFn::ActionsDup | CFn::ActionsDrop | CFn::ActionsClose | CFn::Poll => at(0, None, true, true),
                 CFn::ActionsCwd => { at(0, None, true, true); at(1, None, true, false) }
                 CFn::Wait => at(1, None, false, true),
-                CFn::Spawn => out(Write::All, true, true),
+                CFn::CloneFile => at(2, None, true, false),
+                CFn::CopyFile | CFn::CopyGet | CFn::CopyFree | CFn::Spawn => out(Write::All, true, true),
                 CFn::Read => at(1, count(a[2]), false, true),
                 CFn::Stat | CFn::Lstat => { at(0, None, true, false); at(1, None, false, true) }
                 CFn::Fstat => at(1, None, false, true),
                 CFn::Rename => { at(0, None, true, false); at(1, None, true, false) }
-                CFn::Removefile | CFn::Open | CFn::Mkdir | CFn::Unlink | CFn::Rmdir | CFn::Opendir => at(0, None, true, false),
+                CFn::Openat | CFn::Unlinkat => at(1, None, true, false),
+                CFn::Open | CFn::Mkdir | CFn::Unlink | CFn::Rmdir | CFn::Opendir => at(0, None, true, false),
                 CFn::Write => at(1, count(a[2]), true, false),
                 CFn::Fgetc => at(0, None, true, true),
                 CFn::Ungetc => at(1, None, true, true),

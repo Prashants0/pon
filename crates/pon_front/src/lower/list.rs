@@ -58,7 +58,7 @@ impl Lower<'_, '_, '_> {
         let jumps = (n.a..n.a + n.b).any(|i| self.flags(self.p.extra[i as usize]) & JUMP != 0);
         let mut flags = 0;
         for i in n.a..n.a + n.b { flags |= self.flags(self.p.extra[i as usize]) }
-        if jumps { self.own(p, t) }
+        if jumps { self.own_part(p, t) }
         let at = self.word(p, 0);
         let list = self.stable(Place::Val(at, 0), flags);
         for i in 0..n.b {
@@ -178,7 +178,7 @@ impl Lower<'_, '_, '_> {
         let p = if jumps { self.new_place(STRING, false) } else { self.target(to, STRING) };
         let p = self.stable(p, CF);
         self.expr_into(left, p, STRING);
-        if jumps { self.own(p, STRING) }
+        if jumps { self.own_part(p, STRING) }
         while self.spine.len() > base {
             let Some(m) = self.spine.pop() else { break };
             self.append_expr(p, self.p.nodes[m as usize].b);
@@ -1087,11 +1087,12 @@ impl Lower<'_, '_, '_> {
         }
         // From here on it belongs to the variable.
         self.step(next);
-        let base = self.drops.len();
+        let (base, floor) = self.scope();
         self.loops.push(LoopTo { exit, next: on, to: To::Nowhere, base });
         if !by_copy { self.own(var, elem) }
         self.expr(n.c, To::Nowhere);
         self.unwind(base);
+        self.floor = floor;
         self.loops.pop();
         self.jump(on);
         self.place_label(on);

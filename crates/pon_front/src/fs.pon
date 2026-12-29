@@ -91,6 +91,7 @@ impl File {
     pub fn create<P: AsRef<Path>>(path: P) -> IoResult<File> { OpenOptions::new().write(true).create(true).truncate(true).open(path) }
     pub fn create_new<P: AsRef<Path>>(path: P) -> IoResult<File> { OpenOptions::new().read(true).write(true).create_new(true).open(path) }
     pub fn metadata(&self) -> IoResult<Metadata> { sys_stat(None, self.fd, true) }
+    pub fn sync_data(&self) -> IoResult<()> { sys_sync(self.fd) }
     pub fn sync_all(&self) -> IoResult<()> { sys_sync(self.fd) }
     pub fn set_len(&self, len: u64) -> IoResult<()> { sys_truncate(self.fd, len) }
 }
@@ -142,20 +143,10 @@ pub fn remove_file<P: AsRef<Path>>(path: P) -> IoResult<()> { sys_remove(path.as
 pub fn remove_dir<P: AsRef<Path>>(path: P) -> IoResult<()> { sys_remove(path.as_ref(), true) }
 pub fn rename<P: AsRef<Path>, Q: AsRef<Path>>(from: P, to: Q) -> IoResult<()> { sys_rename(from.as_ref(), to.as_ref()) }
 pub fn fs_copy<P: AsRef<Path>, Q: AsRef<Path>>(from: P, to: Q) -> IoResult<u64> {
-    let mut src = File::open(from)?;
+    let src = File::open(from)?;
     let info = src.metadata()?;
     if !info.is_file() { return Err(io_message(ErrorKind::InvalidInput, "the source path is neither a regular file nor a symlink to a regular file")); }
-    let mut dst = File::create(to)?;
-    sys_set_mode(dst.fd, info.mode)?;
-    let mut buf = [0u8; 8192];
-    let mut count = 0;
-    loop {
-        match src.read(&mut buf) {
-            Ok(0) => return Ok(count),
-            Ok(n) => { dst.write_all(&buf[..n])?; count += n as u64; }
-            Err(e) => if e.kind() != ErrorKind::Interrupted { return Err(e); }
-        }
-    }
+    sys_copy(&src, &info, to.as_ref())
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -178,7 +169,7 @@ impl Metadata {
 pub fn metadata<P: AsRef<Path>>(p: P) -> IoResult<Metadata> { sys_stat(Some(p.as_ref()), 0, true) }
 pub fn symlink_metadata<P: AsRef<Path>>(p: P) -> IoResult<Metadata> { sys_stat(Some(p.as_ref()), 0, false) }
 pub struct ReadDir { handle: usize, parent: PathBuf }
-pub struct DirEntry { parent: PathBuf, name: OsString }
+pub struct DirEntry { parent: PathBuf, name: OsString, dtype: u8 }
 impl Drop for ReadDir {
     fn drop(&mut self) {
         if self.handle != 0 {
@@ -194,7 +185,7 @@ impl Iterator for ReadDir {
         match sys_next(self.handle) {
             Err(e) => Some(Err(e)),
             Ok(None) => None,
-            Ok(Some(name)) => Some(Ok(DirEntry { parent: self.parent.clone(), name }))
+            Ok(Some((name, dtype))) => Some(Ok(DirEntry { parent: self.parent.clone(), name, dtype }))
         }
     }
 }
@@ -202,7 +193,9 @@ impl DirEntry {
     pub fn file_name(&self) -> OsString { self.name.clone() }
     pub fn path(&self) -> PathBuf { self.parent.as_path().join(&self.name) }
     pub fn metadata(&self) -> IoResult<Metadata> { symlink_metadata(self.path()) }
-    pub fn file_type(&self) -> IoResult<FileType> { Ok(self.metadata()?.file_type()) }
+    pub fn file_type(&self) -> IoResult<FileType> {
+        if self.dtype == 0 { Ok(self.metadata()?.file_type()) } else { Ok(sys_type(self.dtype)) }
+    }
 }
 
 // Ignore trailing separators and non-leading "." components when looking
@@ -310,13 +303,6 @@ fn create_parents(path: &Path) -> IoResult<()> {
     create_parents(path.parent().unwrap())?;
     match sys_mkdir(path) { Ok(()) => Ok(()), Err(e) => if path.is_dir() { Ok(()) } else { Err(e) } }
 }
-pub fn remove_dir_all<P: AsRef<Path>>(path: P) -> IoResult<()> {
-    let p = path.as_ref();
-    let info = p.symlink_metadata()?;
-    if info.is_symlink() { return sys_remove(p, false); }
-    if !info.is_dir() { return sys_remove(p, true); }
-    sys_remove_tree(p)
-}
 
 // Forward borrowed methods until method lookup follows library Deref impls.
 impl PathBuf {
@@ -362,3 +348,62 @@ impl Debug for FileType {
         write!(f, "FileType {{ is_file: {}, is_dir: {}, is_symlink: {}, .. }}", self.regular, self.directory, self.link)
     }
 }
+
+pub fn remove_dir_all<P: AsRef<Path>>(path: P) -> IoResult<()> { sys_remove_all(path.as_ref()) }
+
+// Unix component order is root, leading dot, parent, then ordinary names.
+// Only a leading dot is significant. Repeated separators are ignored.
+fn path_part<'a>(bytes: &'a [u8], pos: &mut usize) -> Option<(u8, &'a [u8])> {
+    while *pos < bytes.len() {
+        let start = *pos;
+        if bytes[start] == 47 {
+            *pos += 1;
+            if start == 0 { return Some((0, &bytes[..1])); }
+            continue;
+        }
+        while *pos < bytes.len() && bytes[*pos] != 47 { *pos += 1; }
+        let name = &bytes[start..*pos];
+        if name == b"." {
+            if start == 0 { return Some((1, name)); }
+            continue;
+        }
+        return Some((if name == b".." { 2 } else { 3 }, name));
+    }
+    None
+}
+fn path_cmp(a: &Path, b: &Path) -> Ordering {
+    let mut i = 0;
+    let mut j = 0;
+    loop {
+        let left = path_part(a.bytes(), &mut i);
+        let right = path_part(b.bytes(), &mut j);
+        let order = left.cmp(&right);
+        if order != Ordering::Equal || left.is_none() { return order; }
+    }
+}
+impl Hash for Path {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        let mut pos = 0;
+        let mut lengths = 0usize;
+        while let Some((tag, name)) = path_part(self.bytes(), &mut pos) {
+            if tag == 0 { continue; }
+            state.write(name);
+            lengths = lengths.wrapping_add(name.len()).rotate_right(2);
+        }
+        state.write_usize(lengths);
+    }
+}
+impl Hash for PathBuf { fn hash<H: Hasher>(&self, state: &mut H) { self.as_path().hash(state); } }
+impl Hash for OsStr { fn hash<H: Hasher>(&self, state: &mut H) { self.as_encoded_bytes().hash(state); } }
+impl PartialEq for Path { fn eq(&self, other: &Self) -> bool { path_cmp(self, other) == Ordering::Equal } }
+impl Eq for Path {}
+impl PartialOrd for Path { fn partial_cmp(&self, other: &Self) -> Option<Ordering> { Some(path_cmp(self, other)) } }
+impl Ord for Path { fn cmp(&self, other: &Self) -> Ordering { path_cmp(self, other) } }
+impl PartialEq for PathBuf { fn eq(&self, other: &Self) -> bool { path_cmp(self.as_path(), other.as_path()) == Ordering::Equal } }
+impl Eq for PathBuf {}
+impl PartialOrd for PathBuf { fn partial_cmp(&self, other: &Self) -> Option<Ordering> { Some(path_cmp(self.as_path(), other.as_path())) } }
+impl Ord for PathBuf { fn cmp(&self, other: &Self) -> Ordering { path_cmp(self.as_path(), other.as_path()) } }
+impl PartialEq for OsStr { fn eq(&self, other: &Self) -> bool { self.as_encoded_bytes().cmp(other.as_encoded_bytes()) == Ordering::Equal } }
+impl Eq for OsStr {}
+impl PartialOrd for OsStr { fn partial_cmp(&self, other: &Self) -> Option<Ordering> { Some(self.as_encoded_bytes().cmp(other.as_encoded_bytes())) } }
+impl Ord for OsStr { fn cmp(&self, other: &Self) -> Ordering { self.as_encoded_bytes().cmp(other.as_encoded_bytes()) } }

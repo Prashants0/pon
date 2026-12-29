@@ -374,6 +374,8 @@ pub struct Types<'s> {
     pub givens: Vec<Trait>,
     /// And of the associated types in them.
     pub equal: Vec<(Trait, Box<str>, Tv)>,
+    /// An associated type that cannot be both of these, which `promise` reports.
+    pub clash: Option<(Box<str>, Tv, Tv)>,
     /// The implementations found for types without variables.
     pub found: Vec<(Trait, Reason)>,
     /// What is still to be shown, and what needs it.
@@ -444,7 +446,7 @@ pub struct Types<'s> {
 impl<'s> Types<'s> {
     pub fn new(sigs: &'s Sigs) -> Self {
         Types {
-            sigs, params: Vec::new(), frame: Frame::default(), givens: Vec::new(), equal: Vec::new(), found: Vec::new(), wants: Vec::new(), at: (0, 0), closures: Vec::new(), copied: Vec::new(), in_copy: false, no_lives: false, pointed: Vec::new(), hiding: Vec::new(), hides: false, customs: false, home: 0, copying: None, checked: None, declaring: None, vars: Vars::default(), changes: Cell::new(0), unsized_vars: Cell::new(false), defs: Vec::new(), numbers: RefCell::default(), parts: Vec::new(), structs: Vec::new(), fields: Vec::new(), variants: Vec::new(), consts: Vec::new(), texts: Vec::new(), trees: Vec::new(), uses: Vec::new(), tests: true, aliases: RefCell::default(),
+            sigs, params: Vec::new(), frame: Frame::default(), givens: Vec::new(), equal: Vec::new(), clash: None, found: Vec::new(), wants: Vec::new(), at: (0, 0), closures: Vec::new(), copied: Vec::new(), in_copy: false, no_lives: false, pointed: Vec::new(), hiding: Vec::new(), hides: false, customs: false, home: 0, copying: None, checked: None, declaring: None, vars: Vars::default(), changes: Cell::new(0), unsized_vars: Cell::new(false), defs: Vec::new(), numbers: RefCell::default(), parts: Vec::new(), structs: Vec::new(), fields: Vec::new(), variants: Vec::new(), consts: Vec::new(), texts: Vec::new(), trees: Vec::new(), uses: Vec::new(), tests: true, aliases: RefCell::default(),
             later: Vec::new(), open: Vec::new(), in_vec: 0,
             blocked: false, cycle: None, chain: 0, too_deep: false,
         }
@@ -594,6 +596,13 @@ impl<'s> Types<'s> {
     /// What a `Box` holds. That is the field `BOXED` of it, which is not in the `Box` itself, but at the
     /// address there. Everything else treats it as any other field.
     pub fn boxed(&self, t: Tv) -> Option<Tv> { self.as_struct(t).filter(|s| is_box(s.sym)).map(|s| self.vars.find(s.args[0])) }
+    /// What such a `Box`, `Rc` or `Weak` leads to, and which of them it is.
+    pub fn owner(&self, t: Tv) -> Option<(SymId, Tv)> {
+        let s = self.as_struct(t).filter(|s| is_std(s.sym) && (is_box(s.sym) || matches!(self.sigs.name(s.sym), "Rc" | "Weak")))?;
+        Some((s.sym, self.vars.find(s.args[0])))
+    }
+    /// Is it text with an owner, or a reference to text? All of them consist of an address and the length at the end.
+    pub fn holds_text(&self, t: Tv) -> bool { matches!(t, STRING | REF_STR) || self.owner(t).is_some_and(|o| o.1 == STR && self.sigs.name(o.0) != "Weak") }
     /// The number of the field with this name.
     pub fn field_named(&self, s: &Struct, name: &[u8]) -> Option<usize> {
         self.fields_of(s).iter().position(|f| f.name.as_bytes() == name && (!f.private || self.frame.std))
@@ -784,8 +793,8 @@ impl<'s> Types<'s> {
         let times = |n: u64| n.saturating_mul(len).min(u64::MAX / 4);
         Layout { size: times(e.size), align: e.align, scalars: times(e.scalars) }
     }
-    /// What a `Box` of this type is made of: an address, and for a `dyn` that of its table.
-    fn box_words(&self, vars: &Vars, of: Tv) -> Vec<Tv> { vec![USIZE; 1 + self.is_object(vars.find(of)) as usize] }
+    /// What a `Box` of this type is made of: an address, and for a `dyn` that of its table, for a slice or text its length.
+    fn box_words(&self, vars: &Vars, of: Tv) -> Vec<Tv> { vec![USIZE; 1 + self.is_unsized(vars.find(of)) as usize] }
     pub fn too_big(l: Layout) -> bool { l.size > MAX_SIZE }
 
     /// The shape of a struct or enum.
@@ -976,9 +985,7 @@ impl<'s> Types<'s> {
         let unsupported = |m: &str| Err(Report("unsupported", m.into(), None));
         match t {
             Type::Prim(p) => Ok(*p as Tv),
-            Type::Named(name) => self.declared(name, None, at),
-            Type::Of(of) => self.declared(&of.name, Some(of), at),
-            Type::Param(_) | Type::Assoc(_) => {
+            Type::Named(_) | Type::Of(_) | Type::Param(_) | Type::Assoc(_) => {
                 let t = self.any_size(t, owner, at)?;
                 let is = self.vars.find(t);
                 if is >= STRUCT && self.is_unsized(is) { return Err(Report("unsized-value", format!("`{}` may have no fixed size, so it can only stand behind a reference here", self.show(&self.vars, is)), None)) }
@@ -1093,12 +1100,14 @@ impl<'s> Types<'s> {
         for (i, a) in of.iter().flat_map(|o| &o.args).enumerate() { match self.loose_argument(a, numbers.iter().find(|n| n.0 as usize == i).map(|n| n.1), "", at) { Ok(t) => args.push(t), Err(e) => { self.in_vec -= 1; return Err(e) } } }
         self.in_vec -= 1;
         if let Some(t) = self.generics_of(sym).and_then(|g| self.too_loose(g, &args)) {
-            if instance::is_std(sym) && self.sigs.name(sym) == "Rc" { return Err(Report("unsupported", "Rc with an unsized target is not supported".into(), None)) }
+            let name = self.sigs.name(sym);
+            if instance::is_std(sym) && matches!(name, "Cell" | "RefCell" | "Ref" | "RefMut") { return Err(Report("unsupported", format!("`{name}` with something in it that has no fixed size is not supported; put that in a `Box`"), None)) }
             return Err(self.no_size(t));
         }
         let is_box = is_box(sym);
-        if let Some(t) = args.iter().map(|a| self.vars.find(*a)).find(|a| is_box && matches!(self.kind(*a), Some(Kind::Str | Kind::Slice))) {
-            return Err(Report("unsupported", format!("`Box<{}>` is not supported; use {}", self.show(&self.vars, t), if t == STR { "a `String`" } else { "a `Vec`" }), None));
+        if (is_box || is_std(sym) && self.sigs.name(sym) == "Rc") && let Some(&arg) = args.first()
+            && let Some(s) = self.as_struct(self.vars.find(arg)) && is_std(s.sym) && matches!(self.sigs.name(s.sym), "Path" | "OsStr") {
+            return Err(Report("unsupported", format!("the unsized target in `{}<{}>` is not supported", self.sigs.name(sym), self.sigs.name(s.sym)), None));
         }
         self.with(sym, args)
     }
@@ -1501,6 +1510,8 @@ impl<'s> Types<'s> {
     pub fn resolve_unsized(&mut self, t: &Type) -> Result<Tv, Trouble> { self.any_size(t, "", At::Fn) }
     fn any_size(&mut self, t: &Type, owner: &str, at: At) -> Result<Tv, Trouble> {
         match t {
+            Type::Named(name) => self.declared(name, None, at),
+            Type::Of(of) => self.declared(&of.name, Some(of), at),
             Type::Str => Ok(STR),
             Type::Slice(e) => { let e = self.resolve(e, owner, at)?; Ok(self.def(Kind::Slice, e, 0)) }
             Type::Dyn(of) => {
@@ -1755,7 +1766,15 @@ impl<'s> Types<'s> {
                     let why = if matches!(known, Known::Eq | Known::Ord | Known::Hash) && tt.any(&vars, ty, &is_float_ty) { "a float can be NaN, which is not equal to itself".into() } else {
                         format!("`{}` does not have it", tt.show(&vars, ty))
                     };
-                    return fault("bad-derive", format!("`{trait_}` cannot be derived here, because {why}"));
+                    // It may be that only Pon's library has no such `impl`.
+                    let not_yet = |s: &Struct| is_std(s.sym) && !s.object && s.known & known.bit() == 0 && !match crate::instance::std_name(s.sym) {
+                        "HashMap" | "HashSet" => matches!(known, Known::PartialOrd | Known::Ord | Known::Hash),
+                        "Cell" | "RefCell" => known == Known::Hash,
+                        "BinaryHeap" => matches!(known, Known::PartialEq | Known::Eq | Known::PartialOrd | Known::Ord | Known::Hash),
+                        _ => false,
+                    };
+                    let code = if tt.any(&vars, ty, &|t| tt.as_struct(t).is_some_and(not_yet)) { "unsupported" } else { "bad-derive" };
+                    return fault(code, format!("`{trait_}` cannot be derived here, because {why}"));
                 }
                 fields.push(Field { name: &f.name, ty, private: s.variants.is_none() && !f.public && !open });
                 if own && Self::too_big(tt.layout(&vars, ty)) { return fault("unsupported", TOO_BIG.into()) }

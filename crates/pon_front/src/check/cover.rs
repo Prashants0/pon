@@ -128,7 +128,9 @@ impl Checker<'_, '_, '_> {
             return self.report("refutable-pattern", (p.start, p.end), m, None);
         }
         let of = self.span(n.a);
-        let m = format!("this `match` does not cover {list}; every value needs an arm");
+        let m = if self.tt.as_struct(self.res(self.c.tys[n.a as usize])).is_some_and(|s| crate::is_std(s.sym) && self.sigs.name(s.sym) == "ErrorKind") {
+            "`ErrorKind` is non-exhaustive, so this match needs a wildcard arm (`_`)".into()
+        } else { format!("this `match` does not cover {list}; every value needs an arm") };
         // Behind the last arm, in a line of its own if that one has one.
         let what = if missing.len() > names.len() || names.iter().any(|n| n.contains(['\'', '='])) { "_".to_string() } else { names.join(" | ") };
         let arm = format!("{what} => panic!(\"not handled\")");

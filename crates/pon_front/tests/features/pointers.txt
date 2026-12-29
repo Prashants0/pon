@@ -68,7 +68,7 @@ ok | fn get(op: &str) -> Option<fn(i64, i64) -> i64> { match op { "+" => Some(|a
 ok | fn get(op: char) -> Result<fn(i64, i64) -> i64, String> { let f: fn(i64, i64) -> i64 = match op { '+' => |a, b| a + b, '-' => |a, b| a - b, c => return Err(format!("bad {c}")) }; Ok(f) }\Nfn main() { println!("{}", get('+').unwrap()(1, 2)); println!("{:?}", get('?').map(|f| f(1, 1))); }
 rust type-mismatch | fn a() {}\Nfn b() {}\Nfn main() { let c = std::env::args().count() > 5; let f = if c { a } else { b }; f(); println!("x"); }
 rust type-mismatch | fn a() {}\Nfn main() { let f: fn() = a; println!("{:?}", f == a); }
-rust bad-derive | #[derive(Debug, Clone)]\Nstruct S { f: fn() }\Nfn main() {}
+rust unsupported | #[derive(Debug, Clone)]\Nstruct S { f: fn() }\Nfn main() {}
 ok | #[derive(Clone)]\Nstruct S { n: i32, f: fn(i32) -> i32 }\Nfn main() { let s = S { n: 1, f: |x| x }; let t = s.clone(); println!("{}", (t.f)(t.n) + (s.f)(1)); }
 unknown-method | struct S { f: fn(i32) -> i32 }\Nfn main() { let s = S { f: |x| x }; println!("{}", s.f(1)); }
 rust unsupported | fn main() { let f: fn(i32, i32, i32, i32, i32, i32, i32) -> i32 = |a, b, c, d, e, f, g| a + b + c + d + e + f + g; println!("{}", f(1, 2, 3, 4, 5, 6, 7)); }

@@ -100,7 +100,7 @@ impl Heap {
         let mut code_at = [0; 4];
         for (k, r) in ROUTINES.iter().enumerate() {
             code_at[k] = words.len() * 4;
-            words.extend(&all.iter().find(|x| x.0 == *r).unwrap().1.code);
+            words.extend(all.iter().find(|x| x.0 == *r).unwrap().1.code.arm64());
         }
         // call(function, x0, x1, registers): with a pattern in the others, which are stored afterwards.
         let call = words.len() * 4;
@@ -138,6 +138,7 @@ impl Heap {
                     RelocKind::Branch26 => (to as i64 - from as i64 >> 2) as u32 & 0x3FF_FFFF,
                     RelocKind::Page21 => (pages as u32 & 3) << 29 | (pages as u32 >> 2 & 0x7FFFF) << 5,
                     RelocKind::PageOff12 => (to as u32 & 0xFFF) << 10,
+                    RelocKind::Disp32 | RelocKind::RipRel32 => unreachable!("x86-64 reloc in ARM64 heap test"),
                 };
             }
         }

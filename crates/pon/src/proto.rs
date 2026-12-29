@@ -49,6 +49,7 @@ pub fn decode(key: u64, body: &[u8]) -> Option<Request> {
         process,
         cmd: [Cmd::Check, Cmd::Build, Cmd::Run, Cmd::Test].into_iter().find(|&c| c as u8 == cmd)?,
         json: json != 0, time: time != 0, release: release != 0,
+        target: pon_ir::Platform::host(),
         limit: Duration::from_nanos(u64::from_le_bytes(*limit)),
         file: String::from_utf8(file.to_vec()).ok()?,
     })
@@ -75,7 +76,7 @@ mod tests {
     use super::*;
     #[test]
     fn round_trip() {
-        let r = Request { process: vec![0, 255], cmd: Cmd::Test, json: true, time: false, release: true, limit: Duration::from_millis(1500), file: "a é.pon".into() };
+        let r = Request { process: vec![0, 255], cmd: Cmd::Test, json: true, time: false, release: true, target: pon_ir::Platform::host(), limit: Duration::from_millis(1500), file: "a é.pon".into() };
         let b = encode(7, &r);
         assert_eq!(u32::from_le_bytes(b[..4].try_into().unwrap()) as usize, b.len() - 4);
         assert_eq!(decode(7, &b[4..]), Some(r));

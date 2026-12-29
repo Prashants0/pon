@@ -75,7 +75,7 @@ or that a `use` is missing.
 | one name for a type and something else, or a `pub fn` with a private type in it | two names; `pub` for the type |
 | `macro_rules!` | a function, a generic function or a trait; or the code itself |
 | `static mut`, `unsafe`, threads | functions; `&mut` for what changes |
-| `Box<str>`, `Box<[T]>`, `Cow` | `String`, `Vec<T>` |
+| `Cow` | `String`, `Vec<T>` |
 | `ne`, `lt`, `max` or `nth`, `count` in an `impl` of `PartialEq`, `PartialOrd`, `Ord`, `Iterator` | only `eq`, `partial_cmp`, `cmp`, `next` and `size_hint` |
 | a function whose parameters need more than 8 registers (a `&str`, slice, `i128` or `u128` needs 2) | a struct for some of them |
 | `capacity()`, `LowerExp`/`UpperExp` bounds or impls | nothing like it; leave it out |
