@@ -1742,3 +1742,79 @@ fn mixed_pipelines_in_both_modes() {
         assert_eq!(ours.out.as_bytes(), theirs.stdout, "{src}");
     }
 }
+
+/// Which panics must name the line with `at N`, in generic functions, methods of traits and closures.
+const PLACES: &str = r#"use std::fmt::{self, Display};
+struct W<T> { v: Vec<T> }
+impl<T: Clone> W<T> {
+    fn at(&self, i: usize) -> T {
+
+        self.v[i].clone() // at 0
+    }
+    #[inline(always)]
+    fn small(&self, i: usize) -> &T { &self.v[i] } // at 1
+}
+trait Area {
+    fn area(&self) -> i32;
+    fn part(&self, by: i32) -> i32 {
+        self.area() / by // at 2
+    }
+}
+struct Sq(i32);
+impl Area for Sq { fn area(&self) -> i32 { self.0 * self.0 } }
+fn pick<T: Copy>(
+    v: &[T],
+    i: usize,
+) -> T {
+    let f = |i: usize| {
+        v[i] // at 3
+    };
+    f(i)
+}
+impl<T: Display> Display for W<T> {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        if self.v.len() == 1 {
+            panic!("only one"); // at 4
+        }
+        write!(f, "{}", self.v[0])
+    }
+}
+fn plain(k: i32) -> i32 {
+    let g = |z: i32| {
+        100 / (z - k) // at 5
+    };
+    g(k)
+}
+fn main() {
+    let which = 0;
+    let w = W { v: vec![1, 2] };
+    match which {
+        0 => { w.at(7); }
+        1 => { w.small(8); }
+        2 => { println!("{}", Sq(3).part(w.v.len() as i32 - 2)); }
+        3 => { pick(&["a"], 9); }
+        4 => { println!("{}", W { v: vec!['c'] }); }
+        5 => { plain(4); }
+        _ => { let v: Vec<i32> = (0..3).map(|i| {
+            10 / (i - 1) // at 6
+        }).collect(); println!("{v:?}"); }
+    }
+}
+"#;
+
+#[test]
+fn panics_name_the_line_in_the_file() {
+    let e = Env::new();
+    for n in 0..7 {
+        for before in ["", "\n\n// moved down\n"] {
+            let text = format!("{before}{}", PLACES.replace("which = 0", &format!("which = {n}")));
+            e.write("places.pon", &text);
+            let line = 1 + text.lines().position(|l| l.ends_with(&format!("// at {n}"))).unwrap();
+            for args in ["run places.pon", "run places.pon --release", "run places.pon --no-daemon", "run places.pon --release --no-daemon"] {
+                let r = e.pon(args);
+                assert_eq!(r.code, Some(101), "{n} {args}: {r:?}");
+                assert!(r.err.contains(&format!("panicked at places.pon:{line}:")), "{n} {args}, line {line}: {}", r.err);
+            }
+        }
+    }
+}
