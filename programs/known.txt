@@ -80,3 +80,5 @@ found/yg05 an own `Deref` for a reference, being repaired
 found/yg06 the order in which a derived `==` compares, being repaired
 found/yg07 lifetimes of traits left out, being repaired
 found/yd04 refused with an internal error, being repaired
+found/wc03 arrays go away in the pieces of all patterns of a function, being repaired
+found/wc04 the same for an array in a Box, being repaired

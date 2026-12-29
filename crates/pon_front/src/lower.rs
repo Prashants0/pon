@@ -36,7 +36,7 @@ pub(crate) use wide::guarded_std_int;
 use choose::Goal;
 use object::Holds;
 pub use object::through_table;
-use own::{Owned, Plan, What};
+use own::{Cuts, Owned, Plan, What};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -198,14 +198,18 @@ struct Lower<'l, 'a, 's> {
     rest: Vec<(Label, u32, Rest)>,
     /// What must be freed when the scope is left that it belongs to, oldest first.
     drops: Vec<Owned>,
-    /// Custom drop plans for values with partially moved arrays.
-    plans: Option<Box<Vec<Plan>>>,
+    /// The values that go away in pieces, if there was one.
+    cuts: Option<Box<Cuts>>,
     /// Where the innermost scope of temporary values begins in `drops`.
     floor: usize,
     /// Current block tail / condition expression when it contains a jump (for edition 2024 drop order).
     tail: u32,
     /// Where the function returns after freeing something, and the local with the result.
     ret_label: Option<(Label, Option<Local>)>,
+    /// The same for the end of the function, where that frees something differently than a `return`.
+    end_label: Option<(Label, Option<Local>)>,
+    /// What is evaluated now is returned before the end.
+    early: bool,
     /// The type returned.
     ret: Ty,
     /// A reference is returned; with a length if the flag is set.
@@ -508,8 +512,8 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
             labels: List::with_room(n / 6 + 4),
             slots: Vec::new(),
             dead: false, start: 0, depth: 0, block_depth: 0,
-            loops: List::with_room(4), rest: Vec::new(), drops: Vec::new(), plans: None, floor: 0, tail: NONE, held: Vec::new(), fail: None, spine: List::with_room(8), lent: Vec::new(), texts: Vec::new(), tables: Vec::new(), params: 0,
-            fn_line, col, ret_to: Place::Zero, outcome: None, returned: UNIT, shapes: RefCell::default(), ret_label: None, ret: Ty::Unit, too_many: false, skipped: false,
+            loops: List::with_room(4), rest: Vec::new(), drops: Vec::new(), cuts: None, floor: 0, tail: NONE, held: Vec::new(), fail: None, spine: List::with_room(8), lent: Vec::new(), texts: Vec::new(), tables: Vec::new(), params: 0,
+            fn_line, col, ret_to: Place::Zero, outcome: None, returned: UNIT, shapes: RefCell::default(), ret_label: None, end_label: None, early: false, ret: Ty::Unit, too_many: false, skipped: false,
             ret_ref: None, refs: c.keeps, lasting: NONE, vary: vec![],
             sigs: tt.sigs, p, c, tt,
         }
@@ -526,7 +530,7 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
             self.remaining(rest);
         }
         self.depth = 0;
-        if let Some((label, local)) = self.ret_label {
+        for (label, local) in [self.ret_label, self.end_label].into_iter().flatten() {
             self.place_label(label);
             let v = local.map(|l| self.emit(Inst::Get(l)));
             self.end(Term::Return(v));
@@ -676,6 +680,13 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
             Term::Branch { then, els, .. } => { jump(then); jump(els) }
             _ => {}
         }
+        if self.cuts.is_some() {
+            match term {
+                Term::Jump(t) => self.carry(t),
+                Term::Branch { then, els, .. } => { self.carry(then); self.carry(els) }
+                _ => {}
+            }
+        }
         self.blocks.push(Block { start: self.start, end: self.insts.len() as u32, term, loop_depth: self.block_depth });
         self.dead = true;
     }
@@ -691,6 +702,7 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
         self.start = self.insts.len() as u32;
         self.block_depth = self.depth;
         self.dead = false;
+        if self.cuts.is_some() { self.arrive(label) }
     }
 
     fn pos(&self, at: u32) -> Pos {
@@ -728,12 +740,13 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
     /// Return a scalar, or NO_VALUE if there is none.
     fn ret(&mut self, v: Value) {
         if self.drops.is_empty() && self.outcome.is_none() || self.dead { return self.end(Term::Return((v != NO_VALUE).then_some(v))) }
-        let (label, local) = match self.ret_label {
+        let end = self.c.splits && !self.early && self.outcome.is_none();
+        let (label, local) = match if end { self.end_label } else { self.ret_label } {
             Some(r) => r,
             None => {
                 let local = if self.ret == Ty::Unit { None } else { Some(self.new_local(self.ret)) };
                 let label = self.label();
-                *self.ret_label.insert((label, local))
+                *if end { &mut self.end_label } else { &mut self.ret_label }.insert((label, local))
             }
         };
         if let Some(l) = local { self.emit(Inst::Set(l, v)); }
@@ -878,7 +891,9 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
                 return NO_VALUE;
             }
             K::Return => {
+                let early = std::mem::replace(&mut self.early, true);
                 if n.a != NONE { self.expr(n.a, To::Return); } else { self.ret(NO_VALUE) }
+                self.early = early;
                 return NO_VALUE;
             }
             K::Print => return self.print(id, n, to),
@@ -1714,8 +1729,17 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
         // The value is put together in its place only if nothing in it can read what is there:
         // not by name, and not through a reference, which may have been made long before.
         // Everything on the right side comes after the left side.
-        let free = |l: &Self| l.p.nodes[n.a as usize + 1..=n.b as usize].iter()
-            .all(|m| m.kind != K::Path || m.c != root && !l.tt.holds(&l.c.vars, l.c.vars.settle(l.c.decls[m.c as usize].ty)));
+        let free = |l: &Self| {
+            let (of, right) = (&l.p.nodes[n.a as usize + 1..=n.b as usize], l.p.nodes[n.b as usize]);
+            let deaf = |m: &Node| m.kind != K::Path || m.c != root && !l.tt.holds(&l.c.vars, l.c.vars.settle(l.c.decls[m.c as usize].ty));
+            // Where the checker put something around an expression, that expression has moved to the end.
+            let (first, all) = (l.c.parsed, l.p.nodes.len() as u32);
+            let moved = |x: u32| (first..all).contains(&x);
+            of.iter().all(deaf) && (!of.iter().any(|m| moved(m.a) || moved(m.b) || moved(m.c)) || {
+                let (start, end) = (right.start, right.end);
+                l.p.nodes[first as usize..].iter().filter(|m| m.start >= start && m.end <= end).all(deaf)
+            })
+        };
         if fixed && self.flags(n.b) & JUMP == 0 && free(self) {
             let to = self.place(n.a, false);
             return self.expr_into(n.b, to, t);

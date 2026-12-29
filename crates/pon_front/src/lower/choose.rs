@@ -53,6 +53,8 @@ struct Row {
 /// The value that patterns are about, and the patterns.
 #[derive(Default)]
 pub(super) struct Choice {
+    /// The value, as it is written.
+    of: u32,
     spots: Vec<Spot>,
     rows: Vec<Row>,
     /// The condition of each arm, or NONE.
@@ -330,7 +332,7 @@ impl Lower<'_, '_, '_> {
     /// the pattern of what happens if no other fits.
     fn prepare(&mut self, of: u32, arms: &[(u32, u32)]) -> Choice {
         let t = self.c.ty(of);
-        let mut m = Choice { spots: vec![Spot { up: NONE, part: 0, ty: t }], ..Choice::default() };
+        let mut m = Choice { of, spots: vec![Spot { up: NONE, part: 0, ty: t }], ..Choice::default() };
         for (i, &(p, guard)) in arms.iter().enumerate() {
             m.guards.push(guard);
             let row = vec![Row { arm: i as u32, ..Row::default() }];
@@ -413,6 +415,8 @@ impl Lower<'_, '_, '_> {
             if arm.0 > 0 && arm.1 != left { left = vec![(0, NONE)] }
             *arm = (arm.0 + 1, left);
         }
+        // What is moved out of an array decides in which order the rest goes away.
+        let cuts = m.spots.len() > 1 && m.whole.is_some() && m.spots.iter().any(|s| self.tt.kind(s.ty) == Some(Kind::Array)) && self.tt.is_loud(&self.c.vars, m.spots[0].ty);
         let labels: Vec<Label> = steps.iter().map(|_| self.label()).collect();
         // Arms that several steps lead to, and what is in `drops` there.
         let mut shared: Vec<(u32, Label, Vec<Owned>, usize)> = vec![];
@@ -468,6 +472,7 @@ impl Lower<'_, '_, '_> {
                     let left = self.drops.len() - base;
                     self.drops.extend(guards);
                     self.take_names(m, row, left > 0);
+                    if cuts && !self.dead { self.split_choice(m, row) }
                     // Variables of the condition are elsewhere each time.
                     if *count == 1 || self.has_let(guard) { body(self, row.arm, left) } else {
                         let list = self.drops.split_off(base);
@@ -663,7 +668,6 @@ impl Lower<'_, '_, '_> {
         // As a condition, it ends all that is in it.
         let (before, floor) = if let Goal::To(_) = goal { (self.drops.len(), self.floor) } else { self.scope() };
         let m = self.prepare(n.a, &arms);
-        self.split_choice(n.a, &m);
         // References to what is left of the value may be in the result.
         let base = self.drops.len();
         let join = self.label();
@@ -689,7 +693,6 @@ impl Lower<'_, '_, '_> {
     /// `let p = x` as a condition.
     pub(super) fn fits(&mut self, n: Node, yes: Label, no: Label, all: usize) {
         let m = self.prepare(n.b, &[(n.a, NONE), (NONE, NONE)]);
-        self.split_choice(n.b, &m);
         let base = self.drops.len();
         let mut kept = vec![];
         self.choose(&m, |l, arm, _| {
@@ -702,9 +705,10 @@ impl Lower<'_, '_, '_> {
         let mut arms = vec![(self.p.extra[n.a as usize], NONE)];
         if n.c != NONE { arms.push((NONE, NONE)) }
         let m = self.prepare(n.b, &arms);
-        if n.c == NONE || !m.loud { self.split_choice(n.b, &m) }
         let base = self.drops.len();
         let (fits, mut names) = (self.label(), vec![]);
+        // Without an `else`, the other variants can have no value.
+        let tested = n.c != NONE || m.rows.iter().any(|r| !r.tests.is_empty());
         let mut rest = vec![];
         self.choose(&m, |l, arm, left| {
             if arm == 1 {
@@ -718,12 +722,9 @@ impl Lower<'_, '_, '_> {
             }
             names = l.drops.split_off(base + left);
             rest = l.drops.split_off(base);
-            if n.c != NONE { l.jump(fits) }
+            if tested { l.jump(fits) }
         });
-        if n.c != NONE {
-            self.place_label(fits);
-            if m.loud { self.split_choice(n.b, &m) }
-        }
+        if tested { self.place_label(fits) }
         for o in &mut rest { o.lasts = n.flags & HELD != 0 }
         self.drops.append(&mut rest);
         if n.flags & HELD != 0 && m.loud { self.drops[base - 1].lasts = true }
@@ -732,44 +733,37 @@ impl Lower<'_, '_, '_> {
         self.drops.append(&mut names);
     }
 
-    /// Split the drop plan of a value when patterns move out of an array in it:
-    /// rustc drops remaining contiguous array runs in reverse index order (forward within each run).
+    /// The names of a row have taken parts of an array: rustc frees what is left of it in pieces between
+    /// these, the last first, each from its beginning on.
     #[cold]
     #[inline(never)]
-    fn split_choice(&mut self, of: u32, m: &Choice) {
-        if m.spots.len() <= 1 { return }
+    fn split_choice(&mut self, m: &Choice, row: &Row) {
         let Some(whole) = m.whole else { return };
-        if !m.spots.iter().any(|s| self.tt.kind(s.ty) == Some(Kind::Array)) { return }
-        if !self.tt.is_loud(&self.c.vars, m.spots[0].ty) { return }
         let mut cut: Option<Cut> = None;
-        for row in &m.rows {
-            for &(_, spot, by_ref) in &row.names {
-                if by_ref || !self.tt.owns(&self.c.vars, m.spots[spot as usize].ty) { continue }
-                let mut steps = vec![];
-                let (mut cur, mut has_arr, mut ok) = (spot, false, true);
-                while cur != 0 {
-                    let s = &m.spots[cur as usize];
-                    if s.part == BEHIND || s.part == LENGTH { ok = false; break }
-                    let up_ty = m.spots[s.up as usize].ty;
-                    if self.tt.kind(up_ty) == Some(Kind::Array) { has_arr = true }
-                    steps.push((s.up, s.part));
-                    cur = s.up;
-                }
-                if !ok || !has_arr { continue }
-                steps.reverse();
-                let sub = self.cut_from_steps(m, &steps);
-                cut = Some(match cut { Some(old) => merge_cut(old, sub), None => sub });
+        for &(_, spot, by_ref) in &row.names {
+            if by_ref || !self.tt.owns(&self.c.vars, m.spots[spot as usize].ty) { continue }
+            let mut steps = vec![];
+            let (mut cur, mut has_arr, mut ok) = (spot, false, true);
+            while cur != 0 {
+                let s = &m.spots[cur as usize];
+                if s.part == BEHIND || s.part == LENGTH { ok = false; break }
+                let up_ty = m.spots[s.up as usize].ty;
+                if self.tt.kind(up_ty) == Some(Kind::Array) { has_arr = true }
+                steps.push((s.up, s.part));
+                cur = s.up;
             }
+            if !ok || !has_arr { continue }
+            steps.reverse();
+            let sub = self.cut_from_steps(m, &steps);
+            cut = Some(match cut { Some(old) => merge_cut(old, sub), None => sub });
         }
         let Some(mut cut) = cut else { return };
-        let root_p = if m.loud {
-            whole
-        } else {
-            let (mut cur, mut fields) = (of, vec![]);
+        let (root, t) = if m.loud { (whole, m.spots[0].ty) } else {
+            let (mut cur, mut fields) = (m.of, vec![]);
             let root = loop {
                 let n = self.p.nodes[cur as usize];
                 match n.kind {
-                    K::Path => break self.own_place(self.homes[n.c as usize], self.c.ty(cur)),
+                    K::Path => { let t = self.c.ty(cur); break (self.own_place(self.homes[n.c as usize], t), t) }
                     K::Field => {
                         let t = self.ty(n.a);
                         if n.b == BOXED && self.tt.boxed(t).is_some() { return }
@@ -782,9 +776,7 @@ impl Lower<'_, '_, '_> {
             for f in fields { cut = Cut::Fields(vec![(f, cut)]) }
             root
         };
-        let Some((idx, plan)) = self.find_plan(root_p) else { return };
-        let plan = self.apply_cut(plan, &cut);
-        self.set_plan(idx, root_p, plan);
+        self.set_cut(root, t, cut);
     }
     fn cut_from_steps(&self, m: &Choice, steps: &[(u32, u32)]) -> Cut {
         let Some(&(up, part)) = steps.first() else { return Cut::All };
@@ -809,125 +801,41 @@ impl Lower<'_, '_, '_> {
         }
         Cut::Fields(vec![(part, sub)])
     }
-    fn apply_cut(&mut self, plan: Plan, cut: &Cut) -> Plan {
-        match (plan, cut) {
-            (plan, Cut::All) => plan,
-            (Plan::Value(p, t), Cut::Array(slots)) => {
+    /// The pieces of the value at `p`, and their order.
+    pub(super) fn plan_of(&mut self, p: Place, t: Tv, cut: &Cut) -> Plan {
+        let t = self.c.vars.settle(t);
+        match cut {
+            Cut::All => Plan::Value(p, t),
+            Cut::Array(slots) => {
                 let Some(d) = self.tt.get(t).filter(|d| d.kind == Kind::Array && d.len as usize == slots.len()) else { return Plan::Value(p, t) };
-                if !slots.iter().any(Option::is_some) { return Plan::Value(p, t) }
                 let (elem, e) = (self.c.vars.settle(d.elem), self.layout(d.elem));
-                let mut pieces: Vec<(u32, u32, Option<&Cut>)> = vec![];
-                let mut i = 0usize;
+                let (mut out, mut i) = (vec![], 0);
                 while i < slots.len() {
+                    let at = Self::element(p, e, i as u64);
                     if let Some(sub) = &slots[i] {
-                        pieces.push((i as u32, 1, Some(sub)));
+                        out.push(self.plan_of(at, elem, sub));
                         i += 1;
-                    } else {
-                        let start = i;
-                        while i < slots.len() && slots[i].is_none() { i += 1 }
-                        pieces.push((start as u32, (i - start) as u32, None));
+                        continue;
                     }
+                    let len = slots[i..].iter().take_while(|s| s.is_none()).count();
+                    out.push(Plan::Value(at, if len == 1 { elem } else { self.tt.def(Kind::Array, elem, len as u64) }));
+                    i += len;
                 }
-                let mut out = Vec::with_capacity(pieces.len());
-                for (start, len, sub) in pieces.into_iter().rev() {
-                    let sp = Self::element(p, e, start as u64);
-                    let p_sub = match sub {
-                        Some(c) => self.apply_cut(Plan::Value(sp, elem), c),
-                        None => {
-                            let st = if len == 1 { elem } else { self.tt.def(Kind::Array, elem, len as u64) };
-                            Plan::Value(sp, st)
-                        }
-                    };
-                    out.push((start, len, p_sub));
-                }
+                out.reverse();
                 Plan::Array(out)
             }
-            (Plan::Array(items), Cut::Array(slots)) => {
-                let mut out = vec![];
-                for (start, len, sub) in items {
-                    let slice = &slots[start as usize..(start + len) as usize];
-                    if !slice.iter().any(Option::is_some) {
-                        out.push((start, len, sub));
-                    } else if len == 1 {
-                        let sub = match &slice[0] { Some(c) => self.apply_cut(sub, c), None => sub };
-                        out.push((start, 1, sub));
-                    } else {
-                        match self.apply_cut(sub, &Cut::Array(slice.to_vec())) {
-                            Plan::Array(more) => for (s, l, p) in more { out.push((start + s, l, p)) },
-                            other => out.push((start, len, other)),
-                        }
-                    }
-                }
-                Plan::Array(out)
-            }
-            (Plan::Value(p, t), Cut::Fields(fcuts)) => {
+            Cut::Fields(cuts) => { let n = self.shape(t).parts.len() as u32; self.plan_fields(p, t, (0, n), cuts) }
+            Cut::Enum(ways) => {
                 let shape = self.shape(t);
-                let mut out = vec![];
-                for i in 0..shape.parts.len() as u32 {
-                    let (fp, ft) = self.field(p, t, i);
-                    if !self.tt.owns(&self.c.vars, ft) { continue }
-                    let sub = match fcuts.iter().find(|(f, _)| *f == i) {
-                        Some((_, c)) => self.apply_cut(Plan::Value(fp, ft), c),
-                        None => Plan::Value(fp, ft),
-                    };
-                    out.push((i, sub));
-                }
-                Plan::Fields(out)
+                Plan::Enum(p, t, ways.iter().map(|(w, cuts)| (*w, self.plan_fields(p, t, shape.ways[*w as usize], cuts))).collect())
             }
-            (Plan::Fields(items), Cut::Fields(fcuts)) => {
-                let out = items.into_iter().map(|(i, sub)| {
-                    let sub = match fcuts.iter().find(|(f, _)| *f == i) {
-                        Some((_, c)) => self.apply_cut(sub, c),
-                        None => sub,
-                    };
-                    (i, sub)
-                }).collect();
-                Plan::Fields(out)
-            }
-            (Plan::Value(p, t), Cut::Enum(wcuts)) => {
-                let shape = self.shape(t);
-                let mut built = vec![];
-                for (w, fcuts) in wcuts {
-                    let &(first, count) = shape.ways.get(*w as usize).unwrap_or(&(0, 0));
-                    let mut fields = vec![];
-                    for i in first..first + count {
-                        let (fp, ft) = self.field(p, t, i);
-                        if !self.tt.owns(&self.c.vars, ft) { continue }
-                        let sub = match fcuts.iter().find(|(f, _)| *f == i) {
-                            Some((_, c)) => self.apply_cut(Plan::Value(fp, ft), c),
-                            None => Plan::Value(fp, ft),
-                        };
-                        fields.push((i, sub));
-                    }
-                    built.push((*w, Plan::Fields(fields)));
-                }
-                Plan::Enum(p, t, built)
-            }
-            (Plan::Enum(p, t, mut ways), Cut::Enum(wcuts)) => {
-                let shape = self.shape(t);
-                for (w, fcuts) in wcuts {
-                    if let Some((_, existing)) = ways.iter_mut().find(|(ew, _)| ew == w) {
-                        let old = std::mem::replace(existing, Plan::Value(Place::Zero, UNIT));
-                        *existing = self.apply_cut(old, &Cut::Fields(fcuts.clone()));
-                    } else {
-                        let &(first, count) = shape.ways.get(*w as usize).unwrap_or(&(0, 0));
-                        let mut fields = vec![];
-                        for i in first..first + count {
-                            let (fp, ft) = self.field(p, t, i);
-                            if !self.tt.owns(&self.c.vars, ft) { continue }
-                            let sub = match fcuts.iter().find(|(f, _)| *f == i) {
-                                Some((_, c)) => self.apply_cut(Plan::Value(fp, ft), c),
-                                None => Plan::Value(fp, ft),
-                            };
-                            fields.push((i, sub));
-                        }
-                        ways.push((*w, Plan::Fields(fields)));
-                    }
-                }
-                Plan::Enum(p, t, ways)
-            }
-            (plan, _) => plan,
         }
+    }
+    fn plan_fields(&mut self, p: Place, t: Tv, (first, count): (u32, u32), cuts: &[(u32, Cut)]) -> Plan {
+        Plan::Fields((first..first + count).map(|i| {
+            let (p, t) = self.field(p, t, i);
+            match cuts.iter().find(|c| c.0 == i) { Some((_, cut)) => self.plan_of(p, t, cut), None => Plan::Value(p, t) }
+        }).collect())
     }
 
     /// `x?`
@@ -956,7 +864,9 @@ impl Lower<'_, '_, '_> {
                 if is_place { self.forget(from, e) }
             }
         }
+        let early = std::mem::replace(&mut self.early, true);
         self.landed(out, ret, To::Return);
+        self.early = early;
         self.place_label(some);
         if self.tt.parts(t, if option { Kind::Option } else { Kind::Result }).first().is_some_and(|v| self.c.vars.find(*v) == NEVER) {
             self.end(Term::Unreachable);
@@ -1051,13 +961,13 @@ fn pick<'m>(m: &'m Choice, left: &Left, row: u32, tests: &[u32]) -> (u32, &'m Te
 }
 
 #[derive(Clone)]
-enum Cut {
+pub(super) enum Cut {
     All,
     Array(Vec<Option<Cut>>),
     Fields(Vec<(u32, Cut)>),
     Enum(Vec<(u32, Vec<(u32, Cut)>)>),
 }
-fn merge_cut(a: Cut, b: Cut) -> Cut {
+pub(super) fn merge_cut(a: Cut, b: Cut) -> Cut {
     match (a, b) {
         (Cut::All, other) | (other, Cut::All) => other,
         (Cut::Array(mut x), Cut::Array(y)) => {

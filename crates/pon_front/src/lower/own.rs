@@ -1,5 +1,6 @@
 //! Values that own memory: freeing, moving away, copying and comparing them.
 use super::*;
+use super::choose::{Cut, merge_cut};
 
 /// Something to be freed.
 #[derive(Clone, Copy)]
@@ -8,17 +9,24 @@ pub(super) enum What {
     /// What a `for` has not yet taken out of a vector, of which address, capacity and
     /// length are in locals from the first on, and the next index in the second.
     Rest(u32, Local, Tv),
-    /// A value at `Place` whose drop order was split by a pattern moving out of an array.
-    Plan(Place, u32),
 }
-/// Custom drop order for a value containing a partially moved array.
-#[derive(Clone)]
+/// Which values patterns may have moved something out of, that is or was part of an array. This belongs
+/// to a point of the program: where ways meet, it is what any of them brings.
+#[derive(Default)]
+pub(super) struct Cuts {
+    now: Split,
+    /// The same at labels that something jumps to.
+    at: Vec<(Label, Split)>,
+}
+/// Values that go away in pieces, by place and type: the first field of a struct is where the struct is.
+type Split = Vec<(Place, Tv, Cut)>;
+/// The order in which such a value goes away.
 pub(super) enum Plan {
     Value(Place, Tv),
-    /// Array pieces in drop order (reverse index order), each `(start, len, plan)`.
-    Array(Vec<(u32, u32, Plan)>),
-    /// Struct or tuple fields in drop order (forward field order), each `(field, plan)`.
-    Fields(Vec<(u32, Plan)>),
+    /// The pieces of an array, the last first.
+    Array(Vec<Plan>),
+    /// The fields of a struct or tuple, in their order.
+    Fields(Vec<Plan>),
     /// Enum `(place, type)` with custom plans for specific variants `(way, plan)`.
     Enum(Place, Tv, Vec<(u32, Plan)>),
 }
@@ -43,6 +51,7 @@ impl Lower<'_, '_, '_> {
     }
     pub(super) fn own_what(&mut self, what: What) {
         debug_assert!(self.dead || !matches!(what, What::Value(Place::Val(..), _)), "this place is gone after the block");
+        if let (Some(cuts), What::Value(p, t)) = (&mut self.cuts, what) { let t = self.c.vars.settle(t); cuts.now.retain(|c| (c.0, c.1) != (p, t)) }
         self.drops.push(Owned { what, exits: vec![], gone: NONE, lasts: false, flight: false });
     }
     /// The same for a part of something that is not complete yet, until `disown`.
@@ -69,13 +78,13 @@ impl Lower<'_, '_, '_> {
     pub(super) fn scope(&mut self) -> (usize, usize) { let base = self.drops.len(); (base, std::mem::replace(&mut self.floor, base)) }
     /// What was added since `drops` had the length `from` goes away just before what is at `p`.
     pub(super) fn own_after(&mut self, p: Place, from: usize) {
-        let Some(i) = self.drops[..from].iter().rposition(|o| matches!(o.what, What::Value(q, _) | What::Plan(q, _) if q == p)) else { return };
+        let Some(i) = self.drops[..from].iter().rposition(|o| matches!(o.what, What::Value(q, _) if q == p)) else { return };
         for o in &mut self.drops[i + 1..] { o.exits.clear() }
         self.drops[i + 1..].rotate_left(from - i - 1);
     }
     /// The value there now belongs to something else.
     pub(super) fn disown(&mut self, p: Place) {
-        let Some(i) = self.drops.iter().rposition(|o| matches!(o.what, What::Value(q, _) | What::Plan(q, _) if q == p)) else { return };
+        let Some(i) = self.drops.iter().rposition(|o| matches!(o.what, What::Value(q, _) if q == p)) else { return };
         self.drops.remove(i);
         for o in &mut self.drops[i..] { o.exits.clear() }
     }
@@ -114,47 +123,107 @@ impl Lower<'_, '_, '_> {
             self.later(label, Rest::Free(self.drops[i].what, next));
             next = label;
         }
+        if self.cuts.is_some() { self.carry_out(base, to) }
         next
+    }
+    /// All ways to `to` share the code that frees something on the way there, so there it goes away in
+    /// pieces if it does for one of them.
+    #[cold]
+    #[inline(never)]
+    fn carry_out(&mut self, base: usize, to: Label) {
+        self.carry(to);
+        for i in base..self.drops.len() {
+            let Some(&(_, exit)) = self.drops[i].exits.iter().find(|e| e.0 == to) else { continue };
+            self.carry(exit);
+        }
+    }
+    /// Something goes from here to `to`.
+    #[cold]
+    #[inline(never)]
+    pub(super) fn carry(&mut self, to: Label) {
+        let Some(cuts) = &mut self.cuts else { return };
+        if cuts.now.is_empty() { return }
+        let i = cuts.at.iter().position(|a| a.0 == to).unwrap_or_else(|| { cuts.at.push((to, vec![])); cuts.at.len() - 1 });
+        for (p, t, cut) in &cuts.now { add_cut(&mut cuts.at[i].1, *p, *t, cut.clone()) }
+    }
+    /// The code of `label` begins.
+    #[cold]
+    #[inline(never)]
+    pub(super) fn arrive(&mut self, label: Label) {
+        let Some(cuts) = &mut self.cuts else { return };
+        cuts.now = cuts.at.iter().find(|a| a.0 == label).map_or(vec![], |a| a.1.clone());
+    }
+    /// From here on, the value at `p` goes away in these pieces too.
+    pub(super) fn set_cut(&mut self, p: Place, t: Tv, cut: Cut) {
+        let t = self.c.vars.settle(t);
+        add_cut(&mut self.cuts.get_or_insert_default().now, p, t, cut);
     }
 
     // -------------------------------------------- Freeing and moving
 
     pub(super) fn free(&mut self, what: What) {
         match what {
-            What::Value(p, t) => self.drop_value(p, t),
+            What::Value(p, t) => if self.cuts.is_none() || !self.drop_cut(p, t) { self.drop_value(p, t) },
             What::Rest(vec, next, elem) => {
                 self.drop_elements(Place::Ptr(Local(vec), 0), Held::Local(next), Held::Local(Local(vec + 2)), elem);
                 self.free_buffer(Place::Locals(vec));
             }
-            What::Plan(_, idx) => {
-                let plan = self.plans.as_ref().unwrap()[idx as usize].clone();
-                self.free_plan(&plan);
-            }
         }
     }
-    /// Drop a place before overwriting it; if it had a split drop plan, follow it and reset to whole.
+    /// Free what is at a place that is written next. Then it is whole again.
     #[inline]
     pub(super) fn drop_place(&mut self, p: Place, t: Tv) {
-        if self.plans.is_some() && self.drop_planned(p, t) { return }
+        if self.cuts.is_some() && self.drop_part(p, t) { return }
         self.drop_value(p, t);
     }
+    /// Free a value in pieces, if it goes away like that here.
     #[cold]
-    fn drop_planned(&mut self, p: Place, t: Tv) -> bool {
-        let Some(i) = self.drops.iter().rposition(|o| matches!(o.what, What::Plan(q, _) if q == p)) else { return false };
-        let What::Plan(_, idx) = self.drops[i].what else { return false };
-        let plan = self.plans.as_ref().unwrap()[idx as usize].clone();
+    #[inline(never)]
+    fn drop_cut(&mut self, p: Place, t: Tv) -> bool {
+        let t = self.c.vars.settle(t);
+        let Some(cut) = self.cuts.as_ref().and_then(|c| c.now.iter().find(|c| (c.0, c.1) == (p, t))).map(|c| c.2.clone()) else { return false };
+        let plan = self.plan_of(p, t, &cut);
         self.free_plan(&plan);
-        self.drops[i].what = What::Value(p, t);
-        for o in &mut self.drops[i..] { o.exits.clear() }
         true
+    }
+    /// The same for a value or a part of one that is written next.
+    #[cold]
+    #[inline(never)]
+    fn drop_part(&mut self, p: Place, t: Tv) -> bool {
+        let t = self.c.vars.settle(t);
+        let mut now = std::mem::take(&mut self.cuts.get_or_insert_default().now);
+        let mut found = None;
+        for i in 0..now.len() {
+            let (q, whole) = (now[i].0, now[i].1);
+            let there = |o: &Owned| matches!(o.what, What::Value(p, t) if p == q && self.c.vars.settle(t) == whole);
+            if !self.drops.iter().any(there) { continue }
+            if (q, whole) == (p, t) { found = Some(now.remove(i).2) } else { found = self.take_cut(q, whole, &mut now[i].2, (p, t)) }
+            if found.is_some() { break }
+        }
+        if let Some(cuts) = &mut self.cuts { cuts.now = now }
+        let Some(cut) = found else { return false };
+        let plan = self.plan_of(p, t, &cut);
+        self.free_plan(&plan);
+        true
+    }
+    /// Take the part `of` out of what is cut in the value at `p`.
+    fn take_cut(&mut self, p: Place, t: Tv, cut: &mut Cut, of: (Place, Tv)) -> Option<Cut> {
+        let Cut::Fields(list) = cut else { return None };
+        for i in 0..list.len() {
+            let (p, t) = self.field(p, t, list[i].0);
+            let t = self.c.vars.settle(t);
+            if (p, t) == of { return Some(list.remove(i).1) }
+            let found = self.take_cut(p, t, &mut list[i].1, of);
+            if found.is_some() { return found }
+        }
+        None
     }
     #[cold]
     #[inline(never)]
     fn free_plan(&mut self, plan: &Plan) {
         match plan {
             Plan::Value(p, t) => self.drop_value(*p, *t),
-            Plan::Array(items) => for (_, _, sub) in items { self.free_plan(sub) },
-            Plan::Fields(items) => for (_, sub) in items { self.free_plan(sub) },
+            Plan::Array(items) | Plan::Fields(items) => for sub in items { self.free_plan(sub) },
             Plan::Enum(p, t, custom) => {
                 let shape = self.shape(*t);
                 if shape.tag == Ty::Unit {
@@ -188,26 +257,6 @@ impl Lower<'_, '_, '_> {
                 self.place_label(done);
             }
         }
-    }
-    /// Find the drop entry for `p`, returning its index and current plan.
-    pub(super) fn find_plan(&self, p: Place) -> Option<(usize, Plan)> {
-        let i = self.drops.iter().rposition(|o| matches!(o.what, What::Value(q, _) | What::Plan(q, _) if q == p))?;
-        let plan = match self.drops[i].what {
-            What::Value(q, t) => Plan::Value(q, t),
-            What::Plan(_, idx) => self.plans.as_ref()?[idx as usize].clone(),
-            What::Rest(..) => return None,
-        };
-        Some((i, plan))
-    }
-    /// Replace the drop entry at `i` with a split drop plan.
-    pub(super) fn set_plan(&mut self, i: usize, p: Place, plan: Plan) {
-        let plans = self.plans.get_or_insert_with(|| Box::new(Vec::new()));
-        let idx = match self.drops[i].what {
-            What::Plan(_, idx) => { plans[idx as usize] = plan; idx }
-            _ => { let idx = plans.len() as u32; plans.push(plan); idx }
-        };
-        self.drops[i].what = What::Plan(p, idx);
-        for o in &mut self.drops[i..] { o.exits.clear() }
     }
     /// Free what the value at `p`, which outlasts this block, owns.
     pub(super) fn drop_value(&mut self, p: Place, t: Tv) {
@@ -420,7 +469,7 @@ impl Lower<'_, '_, '_> {
     }
     /// The variable there has a value again.
     pub(super) fn alive(&mut self, p: Place) {
-        for o in &mut self.drops { if matches!(o.what, What::Value(q, _) | What::Plan(q, _) if q == p) { o.gone = NONE } }
+        for o in &mut self.drops { if matches!(o.what, What::Value(q, _) if q == p) { o.gone = NONE } }
     }
 
     // -------------------------------------------- Loops
@@ -790,5 +839,12 @@ impl Lower<'_, '_, '_> {
             return match d.kind { Kind::Array => Some(self.dense(d.elem)? * d.len), Kind::Fault => Some(1), _ => None };
         }
         (!is_float_ty(t)).then(|| self.layout(t).size)
+    }
+}
+
+fn add_cut(list: &mut Split, p: Place, t: Tv, cut: Cut) {
+    match list.iter_mut().find(|c| (c.0, c.1) == (p, t)) {
+        Some(c) => { let old = std::mem::replace(&mut c.2, Cut::All); c.2 = merge_cut(old, cut) }
+        None => list.push((p, t, cut)),
     }
 }

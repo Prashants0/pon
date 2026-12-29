@@ -191,10 +191,7 @@ impl<'s> Checker<'_, '_, 's> {
         if crate::lex::hash(text) != hash { return true }
         if w.form == Form::Tuple || mutable { self.no_variable(name); return true }
         if self.unify(ty, w.ty) {
-            if w.way != NONE
-                && (self.tt.kind(w.ty) == Some(Kind::Option)
-                    || self.tt.as_struct(w.ty).is_some_and(|s| self.tt.variants_of(s).len() > 1))
-            {
+            if w.way != NONE && !self.is_only_way(w.ty, w.way) {
                 let m = format!("`{}` does not cover every variant of `{}`; use `if let`, `match`, or `let .. else {{ .. }}`", self.text(name), self.show(w.ty));
                 self.report("refutable-pattern", name, m, None);
             }
@@ -473,6 +470,7 @@ impl<'s> Checker<'_, '_, 's> {
                 t = self.list_of(at, t, &list);
                 self.c.pats[id as usize] = Taken { ty: t, refs };
                 let elem = self.tt.get(t).map_or(ERR, |d| d.elem);
+                self.c.splits |= self.tt.kind(t) == Some(Kind::Array);
                 for &q in &list {
                     if self.p.pats[q as usize].kind == P::Rest { continue }
                     let of = match self.tt.get(t) {

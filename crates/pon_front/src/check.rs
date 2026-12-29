@@ -131,6 +131,8 @@ struct Loop {
 #[derive(Default)]
 pub struct Checked {
     pub tys: List<Tv>,
+    /// Nodes from here on were added by the checker. Those of an expression lie between its own before that.
+    pub parsed: u32,
     pub vars: Vars,
     pub decls: List<Decl>,
     /// What is known of each pattern.
@@ -159,6 +161,8 @@ pub struct Checked {
     pub says: Vec<(u32, u32, u32)>,
     /// Some reference is kept, so `flow` has to find out how long each one lasts.
     pub keeps: bool,
+    /// Some pattern takes an array apart.
+    pub splits: bool,
     /// Values of type `&mut dyn ..` that stay what they are, as nothing said which type is wanted.
     pub stay: Vec<u32>,
 }
@@ -274,8 +278,8 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
         Checker {
             sigs: tt.sigs, p, tt, ret, is_const: false,
             c: Checked {
-                tys: List::filled(ERR, n), vars: Vars::default(), decls: List::with_room(16), pats, callees: Distinct::default(),
-                heads: Vec::new(), passes_mut: false, turned: NONE, needs_flow: false, changed: Vec::new(), keeps: false, named: Vec::new(), calls: Vec::new(), inner: Vec::new(), asserts: Vec::new(), says: Vec::new(), stay: Vec::new(),
+                tys: List::filled(ERR, n), parsed: n as u32, vars: Vars::default(), decls: List::with_room(16), pats, callees: Distinct::default(),
+                heads: Vec::new(), passes_mut: false, turned: NONE, needs_flow: false, changed: Vec::new(), keeps: false, splits: false, named: Vec::new(), calls: Vec::new(), inner: Vec::new(), asserts: Vec::new(), says: Vec::new(), stay: Vec::new(),
             },
             outer,
             scope: List::with_room(16),
