@@ -64,11 +64,16 @@ impl Checked {
             let (n, takes) = (self.closure_at(p, k), made.params.len());
             let sym = tt.sigs.make(instance::Made::Closure(made));
             tt.structs[(i.ty - STRUCT) as usize].sym = sym;
+            tt.renamed((i.ty - STRUCT) as usize);
             if takes > 7 { p.diags.push(crate::diag("unsupported", n.0, n.0 + 1, "closures with more than 7 parameters are not supported; group some parameters in a struct or tuple".into())) }
         }
         for c in std::mem::take(&mut self.calls) {
             let n = p.nodes[c.node as usize];
-            let Some(sym) = tt.chosen(c.sym, &c.env) else { if !tt.blocked { p.diags.push(crate::diag("unknown-type", n.start, n.end, "the types here are too large, or not known".into())) } continue };
+            let Some(sym) = tt.chosen(c.sym, &c.env) else {
+                if !tt.is_over() && tt.is_deep(c.sym, &c.env) { tt.goes_on(crate::types::Over::Type) }
+                if !tt.blocked && !tt.is_over() { p.diags.push(crate::diag("unknown-type", n.start, n.end, "the types here are too large, or not known".into())) }
+                continue;
+            };
             p.nodes[c.node as usize].a = sym.0;
             self.callees.add(sym);
         }
@@ -127,7 +132,7 @@ impl<'p, 's> Checker<'_, 'p, 's> {
             let t = match self.tt.vars.0[i].get() { INT => I32, FLOAT => F64, _ => continue };
             // What nothing is asked of keeps its state, as before.
             let v = VAR + i as u32;
-            if self.tt.wants.iter().any(|w| w.is.args.iter().any(|a| self.tt.any(&self.tt.vars, *a, &|t| t == v))) { self.tt.vars.0[i].set(t) }
+            if self.tt.wants.iter().any(|w| w.is.args.iter().any(|a| self.tt.any(&self.tt.vars, *a, &|t| t == v))) { self.tt.vars.set(VAR + i as u32, t) }
         }
         for i in 0..self.open.len() {
             let n = self.node(self.open[i].0);
@@ -473,7 +478,9 @@ impl<'p, 's> Checker<'_, 'p, 's> {
                     Trait { of: trait_, args }
                 }
                 Some((this, of)) => {
-                    let this = self.tt.resolve(this, "", At::Fn).map_err(|e| self.trouble(self.before(name), e)).ok()?;
+                    let open = this.open() + of.args.iter().map(Type::open).sum::<usize>();
+                    self.tt.open = (0..open).map(|_| self.new_var(ANY)).collect();
+                    let this = self.tt.resolve_unsized(this).map_err(|e| self.trouble(self.before(name), e)).ok()?;
                     self.tt.trait_ref(this, of).map_err(|e| self.trouble(self.before(name), e)).ok()?.0
                 }
                 None => Trait { of: trait_, args: sig.around.gen_.types.iter().map(|_| self.tt.new_var()).collect() },

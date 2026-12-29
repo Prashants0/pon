@@ -1,6 +1,16 @@
 //! Where compile time goes. cargo run --release -p pon_emit --example phases
+#[cfg(not(target_arch = "aarch64"))]
+fn main() {}
+
+#[cfg(target_arch = "aarch64")]
 #[path = "../tests/common/mod.rs"]
 mod common;
+#[cfg(target_arch = "aarch64")]
+fn main() { aarch64::main(); }
+
+#[cfg(target_arch = "aarch64")]
+mod aarch64 {
+use super::common;
 use common::Builder;
 use common::load::CLOBBER1;
 use pon_ir::*;
@@ -31,7 +41,7 @@ pub fn diamonds(blocks: usize, live: usize, call: bool) -> Func {
     b.f
 }
 
-fn main() {
+pub fn main() {
     println!("{:<34}{:>9}{:>9}{:>9}{:>9}{:>9}{:>10}", "us", "nodes", "cfg", "select", "allocate", "output", "ns/node");
     let show = |name: &str, f: &Func| {
         let rounds = (200_000 / f.nodes.len()).clamp(1, 1000);
@@ -48,4 +58,5 @@ fn main() {
     for (blocks, live, call) in [(300, 8, false), (5000, 8, false), (20_000, 8, false), (300, 30, true), (5000, 30, true), (20_000, 30, true), (300, 200, true), (5000, 200, true), (20_000, 200, true)] {
         show(&format!("{blocks} diamonds, {live} live, calls {call}"), &diamonds(blocks, live, call));
     }
+}
 }
