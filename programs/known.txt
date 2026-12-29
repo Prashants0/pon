@@ -89,6 +89,5 @@ found/yg04 destructors in constants, being repaired
 found/yg05 an own `Deref` for a reference, being repaired
 found/yg06 the order in which a derived `==` compares, being repaired
 found/yg07 lifetimes of traits left out, being repaired
-found/yg08 the place of a panic in an own `Index`, being repaired
 found/yd04 refused with an internal error, being repaired
 found/zb06 refused with an internal error, being repaired

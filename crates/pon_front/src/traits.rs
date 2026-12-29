@@ -467,10 +467,14 @@ impl<'s> Types<'s> {
         let known = instance::known(is.of);
         // Of a number whose type is open, rustc cannot tell yet with what it is compared.
         if known.is_some() && is.args.len() == 2 && is_var(this) && self.is_unknown(self.find(is.args[1])) { return Answer::Wait }
-        // Rust has more than one order for paths and the like, but these are only ordered with their own kind.
+        // Rust has more than one order for paths and the like, also behind references. All others are only ordered with their own kind.
         let several = this >= DEF && match known {
             Some(Known::PartialEq) => true,
-            Some(Known::PartialOrd) => !matches!(self.kind(this), Some(Kind::Tuple | Kind::Array | Kind::Slice | Kind::Vec | Kind::Option | Kind::Result)),
+            Some(Known::PartialOrd) => {
+                let mut t = this;
+                while self.is_ref(t) && let Some(d) = self.get(t) { t = self.find(d.elem) }
+                self.as_struct(t).is_some_and(|s| is_std(s.sym))
+            }
             _ => false,
         };
         // Most types are only compared with themselves.
@@ -569,29 +573,31 @@ impl<'s> Types<'s> {
     /// Could it be this one, going by the first name in its type?
     fn may_fit(&self, sym: SymId, is: &Trait) -> bool {
         let Some(sig) = self.impl_sig(sym) else { return false };
+        self.head_fits(sym, &sig.around.this, is.args[0]) && sig.of.args.iter().zip(&is.args[1..]).all(|(t, v)| self.head_fits(sym, t, *v))
+    }
+    /// Could it be this type? Behind a `&`, that counts for what it leads to.
+    fn head_fits(&self, sym: SymId, t: &Type, v: Tv) -> bool {
         let named = |n: &str, v: Tv| match self.sigs.look(n, is_std(sym)) {
             Some((of, Sig::Struct(_))) => self.as_struct(v).is_some_and(|s| s.sym == of),
             found => found.is_some(),
         };
-        let head = |t: &Type, v: Tv| {
-            let v = self.find(v);
-            if is_var(v) { return !self.is_int(v) && !self.is_float(v) || matches!(t, Type::Param(_) | Type::Prim(_)) }
-            match t {
-                Type::Param(_) | Type::Assoc(_) => true,
-                Type::Prim(p) => *p as Tv == v,
-                Type::Named(n) => named(n, v),
-                Type::Of(o) => named(&o.name, v),
-                Type::Dyn(of) => self.as_struct(v).is_some_and(|s| s.object && Some(s.markers) == self.marker_bits(&of.2, is_std(sym)) && self.look_trait(&of.0.name, is_std(sym)) == Some(s.sym)),
-                Type::Ref(_, t) if **t == Type::Str => v == REF_STR,
-                Type::Ref(_, t) if v == REF_STR => matches!(**t, Type::Param(_)),
-                t => self.kind(v) == Some(match t {
-                    Type::Vec(_) => Kind::Vec, Type::Array(_) => Kind::Array, Type::Slice(_) => Kind::Slice, Type::Ref(..) => Kind::Ref, Type::RefMut(..) => Kind::RefMut,
-                    Type::String => Kind::String, Type::Str => Kind::Str, Type::Option(_) => Kind::Option, Type::Result(_) => Kind::Result, Type::Fault(_) => Kind::Fault,
-                    _ => Kind::Tuple,
-                }),
-            }
-        };
-        head(&sig.around.this, is.args[0]) && sig.of.args.iter().zip(&is.args[1..]).all(|(t, v)| head(t, *v))
+        let v = self.find(v);
+        if is_var(v) { return !self.is_int(v) && !self.is_float(v) || matches!(t, Type::Param(_) | Type::Prim(_)) }
+        match t {
+            Type::Param(_) | Type::Assoc(_) => true,
+            Type::Prim(p) => *p as Tv == v,
+            Type::Named(n) => named(n, v),
+            Type::Of(o) => named(&o.name, v),
+            Type::Dyn(of) => self.as_struct(v).is_some_and(|s| s.object && Some(s.markers) == self.marker_bits(&of.2, is_std(sym)) && self.look_trait(&of.0.name, is_std(sym)) == Some(s.sym)),
+            Type::Ref(_, t) if **t == Type::Str => v == REF_STR,
+            Type::Ref(_, t) if v == REF_STR => matches!(**t, Type::Param(_)),
+            Type::Ref(_, t) if self.kind(v) == Some(Kind::Ref) => self.get(v).is_some_and(|d| self.head_fits(sym, t, d.elem)),
+            t => self.kind(v) == Some(match t {
+                Type::Vec(_) => Kind::Vec, Type::Array(_) => Kind::Array, Type::Slice(_) => Kind::Slice, Type::Ref(..) => Kind::Ref, Type::RefMut(..) => Kind::RefMut,
+                Type::String => Kind::String, Type::Str => Kind::Str, Type::Option(_) => Kind::Option, Type::Result(_) => Kind::Result, Type::Fault(_) => Kind::Fault,
+                _ => Kind::Tuple,
+            }),
+        }
     }
     /// Make an implementation and what is asked for equal, and see that the bounds hold. `keep`:
     /// those that nobody can tell yet are left to be asked again.
