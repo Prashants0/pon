@@ -93,6 +93,8 @@ pub struct X64Out {
     fixes: Vec<Fix>,
     sides: Vec<Side>,
     stubs: Vec<Stub>,
+    /// Divisions of 64 bits whose operands need them: (jump to it, where it goes on, divisor, signed).
+    divisions: Vec<(usize, usize, u8, bool)>,
     labels: Vec<usize>,
     fwd: Vec<u32>,
     edge_at: Vec<(u32, u32)>,
@@ -132,6 +134,7 @@ impl X64Out {
         self.fixes.clear();
         self.sides.clear();
         self.stubs.clear();
+        self.divisions.clear();
         self.panics.clear();
         self.labels.clear();
         self.labels.resize(cfg.blocks.len(), usize::MAX);
@@ -209,11 +212,17 @@ impl X64Out {
         let mut m = 0usize;
         let mut flushed = false;
         // The innermost loops that have not begun yet: they start at a multiple of 32, so that a short one
-        // lies in one line of the caches for code and decoded instructions.
+        // lies in one line of the caches for code and decoded instructions. Next to a call that is nothing.
         let mut inner = vec![true; cfg.loops.len()];
         for l in &cfg.loops {
             if l.parent != NONE {
                 inner[l.parent as usize] = false;
+            }
+        }
+        for &b in &cfg.order {
+            let (x, s) = (&cfg.blocks[b as usize], is.spans[b as usize]);
+            if x.lp != NONE && !x.cold && is.code[s.start as usize..s.end as usize].iter().any(|m| matches!(m.k, K::Call | K::Print)) {
+                inner[x.lp as usize] = false;
             }
         }
         for (n, &b) in cfg.order.iter().enumerate() {
@@ -313,6 +322,19 @@ impl X64Out {
         }
 
         self.side_blocks(cfg, ra);
+        for (at, back, by, signed) in std::mem::take(&mut self.divisions) {
+            let here = self.here();
+            patch_rel32(&mut self.code, at, here);
+            if signed {
+                cqo(&mut self.code);
+                idiv(&mut self.code, true, by);
+            } else {
+                alu_rr(&mut self.code, Alu::Xor, false, RDX, RDX);
+                div(&mut self.code, true, by);
+            }
+            let end = jmp_rel32(&mut self.code, 0);
+            patch_rel32(&mut self.code, end, back);
+        }
         self.trap_stubs(f, is);
 
         // Patch all block jumps.
@@ -1407,27 +1429,19 @@ impl X64Out {
                 }
                 // A division of 64 bits takes many times as long as one of 32 bits on older processors, and
                 // most numbers are small. (LLVM does the same.)
-                let small = x.then(|| {
-                    mov_rr(&mut self.code, true, RDX, RAX);
+                if x {
+                    if ra_r != RDX { mov_rr(&mut self.code, true, RDX, RAX); }
                     alu_rr(&mut self.code, Alu::Or, true, RDX, by);
                     shift_imm(&mut self.code, Shift::Shr, true, RDX, 32);
                     let large = jcc_rel32(&mut self.code, Cc::NE, 0);
                     div(&mut self.code, false, by); // edx is zero
-                    let done = jmp_rel32(&mut self.code, 0);
-                    let at = self.here();
-                    patch_rel32(&mut self.code, large, at);
-                    done
-                });
-                if ty.is_signed() {
-                    if x { cqo(&mut self.code); } else { cdq(&mut self.code); }
-                    idiv(&mut self.code, x, by);
+                    self.divisions.push((large, self.here(), by, ty.is_signed()));
+                } else if ty.is_signed() {
+                    cdq(&mut self.code);
+                    idiv(&mut self.code, false, by);
                 } else {
                     alu_rr(&mut self.code, Alu::Xor, false, RDX, RDX);
-                    div(&mut self.code, x, by);
-                }
-                if let Some(done) = small {
-                    let at = self.here();
-                    patch_rel32(&mut self.code, done, at);
+                    div(&mut self.code, false, by);
                 }
                 if ty.is_signed() {
                     let res = if is_rem { RDX } else { RAX };
