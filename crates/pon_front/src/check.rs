@@ -369,6 +369,17 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
         }
         if f >= DEF && is_var(w) { self.keep(node, f); self.stays(node, f) }
         if self.unify(f, w) { return true }
+        if let Some((elem, mutable)) = self.tt.raw_pointer(w) {
+            if self.tt.is_ref(f) && (!mutable || self.tt.kind(f) == Some(Kind::RefMut)) && self.unify(self.behind(f), elem) {
+                self.wrap(node, K::Raw, w);
+                self.p.nodes[node as usize] = self.pointer_op(self.node(node), special::PTR_CAST);
+                return true
+            }
+            if !mutable && let Some((a, true)) = self.tt.raw_pointer(f) && self.unify(a, elem) {
+                self.c.tys[node as usize] = w;
+                return true
+            }
+        }
         self.mismatch(node, f, w, false);
         false
     }
@@ -1837,6 +1848,14 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
         BOOL
     }
 
+    fn pointer_op(&mut self, n: Node, op: u8) -> Node {
+        let b = self.p.extra.len() as u32;
+        self.p.extra.push(n.a);
+        self.heavy = true;
+        self.c.needs_flow = true;
+        Node { kind: K::Raw, op, b, c: 1, ..n }
+    }
+
     fn cast(&mut self, id: u32, n: Node) -> Tv {
         if n.op == ERR_TY {
             self.expr(n.a, Exp::None);
@@ -1844,6 +1863,17 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
         }
         if n.op == BIG_TY {
             let to = self.written(BIG_TY, n.b).unwrap_or(ERR);
+            if let Some((elem, mutable)) = self.tt.raw_pointer(to) {
+                let t = self.expr(n.a, Exp::None);
+                let t = self.res(t);
+                let valid = if self.tt.is_ref(t) {
+                    let from = self.behind(t);
+                    (!mutable || self.tt.kind(t) == Some(Kind::RefMut)) && self.unify(from, elem)
+                } else { self.tt.raw_pointer(t).is_some() || t == USIZE };
+                if !valid { self.report("bad-cast", self.span(id), "expected a matching reference, a thin pointer or usize".into(), None); }
+                self.p.nodes[id as usize] = self.pointer_op(n, special::PTR_CAST);
+                return to;
+            }
             let plain = self.tt.owner(to).map(|o| o.1).or(self.pointee(to).map(|p| p.1)).is_some_and(|o| !self.tt.is_object(o));
             // Rust looks at this cast last, so it says nothing of what is there: `&[1] as &[u8]` is one of an `&[i32; 1]`.
             let t = self.expr(n.a, if plain { Exp::None } else { Exp::Has(to) });
@@ -1872,6 +1902,10 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
         let to = n.op as Tv;
         let from = self.expr(n.a, Exp::Cast(to));
         let from = self.res(from);
+        if to == USIZE && self.tt.raw_pointer(from).is_some() {
+            self.p.nodes[id as usize] = self.pointer_op(n, special::PTR_CAST);
+            return to;
+        }
         // Only a u8 becomes a char, and what a number is may show later.
         let wait = to == CHAR && self.is_int_var(from);
         let of = self.node(n.a);
@@ -1897,6 +1931,9 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
             return self.report("bad-cast", (n.start, n.end), format!("`{}` has a `drop`, so `as` cannot make a number of it", self.show(from)), None);
         }
         let n = self.node(id);
+        if is_int_ty(to) && (self.tt.is_pointer(from) || self.c.inner.iter().any(|c| c.named && c.ty == from)) {
+            return self.report("unsupported", (n.start, n.end), "casting a function address to an integer is not supported".into(), None);
+        }
         if let Some(star) = self.star_fix(n.a, from) {
             let m = format!("`{}` cannot be converted to `{}` with `as`", self.show(from), self.show(to));
             return self.report("bad-cast", (n.start, n.end), m, Some(star));
@@ -1968,6 +2005,16 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
     fn deref(&mut self, id: u32, n: Node) -> Tv {
         let t = self.any(n.a, Exp::None);
         let t = self.res(t);
+        if let Some((elem, mutable)) = self.tt.raw_pointer(t) {
+            if !self.p.unsafe_blocks.iter().any(|&(a, b)| a <= n.start && n.end <= b) {
+                self.report("unsafe-operation", self.span(id), "dereferencing a raw pointer requires an unsafe block".into(), None);
+            }
+            let raw = self.pointer_op(n, special::PTR_REF);
+            let child = self.add(raw);
+            self.c.tys[child as usize] = self.tt.def(if mutable { Kind::RefMut } else { Kind::Ref }, elem, 0);
+            self.p.nodes[id as usize].a = child;
+            return elem;
+        }
         if let Some(t) = self.tt.boxed(t) {
             self.p.nodes[id as usize] = Node { kind: K::Field, b: BOXED, c: NONE, ..n };
             self.c.needs_flow |= !self.tt.is_copy(&self.tt.vars, t);
@@ -2023,7 +2070,8 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
         }
         // What refers to a list or text leads straight to its memory, not to the variable.
         let direct = to.is_some_and(|w| if self.is_reference(t) { !self.is_reference(w) && !self.is_unknown(w) } else { self.tt.is_unsized(w) }) && !matches!(self.tt.kind(t), Some(Kind::Array));
-        if !direct { if self.tt.is_ref(t) { self.keep_place(n.a) } else if !brief { self.fix_address(n.a) } }
+        // An outer borrow may keep this reference even when the target needs fewer layers.
+        if self.is_reference(t) { self.keep_place(n.a) } else if !direct && !brief { self.fix_address(n.a) }
         self.tt.def(if n.op & PASS_MUT != 0 { Kind::RefMut } else { Kind::Ref }, t, 0)
     }
 
@@ -3472,14 +3520,15 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
             if !self.unify(f, w) { self.mismatch(node, f, w, false) }
         } else {
             // The value of a block has left its place before it turns into another reference.
-            if self.is_reference(w) && self.tt.kind(f) == Some(Kind::RefMut) && self.node(node).kind == K::Block {
+            // A bare break contributes unit, not the type of the break node.
+            let found = if self.is_reference(w) && self.tt.kind(f) == Some(Kind::RefMut) && self.node(node).kind == K::Block {
                 let to = self.behind(f);
                 self.star(node);
                 let t = self.tt.def(Kind::Ref, to, 0);
                 self.wrap(node, K::Ref, t);
-            }
-            let t = self.c.tys[node as usize];
-            self.coerce(node, t, so_far);
+                t
+            } else { t };
+            self.coerce(node, found, so_far);
         }
         if self.res(so_far) == ERR { t } else { so_far }
     }

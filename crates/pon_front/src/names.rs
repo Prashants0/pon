@@ -38,15 +38,15 @@ const MODULES: &[(&str, &str)] = &[
     ("std::option", "Option!"),
     ("std::ops", "Add Sub Mul Div Rem BitAnd BitOr BitXor Shl Shr Neg Not AddAssign SubAssign MulAssign DivAssign RemAssign BitAndAssign BitOrAssign BitXorAssign ShlAssign ShrAssign Fn FnMut FnOnce Range RangeInclusive RangeFrom RangeTo RangeToInclusive RangeFull RangeBounds Bound Index IndexMut Deref DerefMut Drop"),
     ("std::process", "exit!"),
-    ("std::ptr", "eq=ptr_eq"),
+    ("std::ptr", "eq=ptr_eq null null_mut"),
     ("std::rc", "Rc Weak"),
-    ("std::cell", "Cell RefCell Ref RefMut BorrowError BorrowMutError"),
+    ("std::cell", "Cell RefCell UnsafeCell Ref RefMut BorrowError BorrowMutError"),
     ("std::result", "Result!"),
     ("std::slice", "Iter IterMut Windows Chunks ChunksMut RChunks ChunkBy"),
     ("std::str", "FromStr from_utf8 Utf8Error ParseBoolError Chars CharIndices Bytes Lines Split SplitN SplitWhitespace MatchIndices Matches"),
     ("std::string", "String! FromUtf8Error ToString Drain=DrainText"),
     ("std::vec", "Vec! IntoIter Drain"),
-    ("std::sync::atomic", "Ordering=AtomicOrdering AtomicBool AtomicU8 AtomicU16 AtomicU32 AtomicU64 AtomicUsize AtomicI8 AtomicI16 AtomicI32 AtomicI64 AtomicIsize fence compiler_fence"),
+    ("std::sync::atomic", "Ordering=AtomicOrdering AtomicPtr AtomicBool AtomicU8 AtomicU16 AtomicU32 AtomicU64 AtomicUsize AtomicI8 AtomicI16 AtomicI32 AtomicI64 AtomicIsize fence compiler_fence"),
 ];
 /// The types whose names mean themselves everywhere, with their modules.
 const PLAIN: [&str; 4] = ["std::option::Option", "std::result::Result", "std::string::String", "std::vec::Vec"];

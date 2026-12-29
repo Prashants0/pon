@@ -532,7 +532,7 @@ ok | fn f(a: i32)->i32{ return a;; }
 ok | fn f(a: i32)->i32{ fn g(){} a }
 ok | fn f(a: i32)->i32{ const X: i32 = 1; a }
 ok | fn f(a: i32)->i32{ #[allow(unused)] let x = 1; a }
-rust unsupported | fn f(a: i32)->i32{ unsafe { a } }
+ok | fn f(a: i32)->i32{ unsafe { a } }
 syntax | fn f(a: i32)->i32{ a.await }
 bad-operator | fn f(a: i32)->i32{ a? }
 unknown-variable | fn f(a: i32)->i32{ self.a }

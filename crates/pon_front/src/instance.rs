@@ -227,6 +227,7 @@ pub(crate) const STD_FILES: &[(&str, &str)] = &[
     ("crates/pon_front/src/extras.pon", include_str!("extras.pon")),
     ("crates/pon_front/src/shared.pon", include_str!("shared.pon")),
     ("crates/pon_front/src/atomic.pon", include_str!("atomic.pon")),
+    ("crates/pon_front/src/pointer.pon", include_str!("pointer.pon")),
 ];
 pub(crate) const STD_TEXT: &str = concat!(
     include_str!("std.pon"),
@@ -237,6 +238,7 @@ pub(crate) const STD_TEXT: &str = concat!(
     include_str!("extras.pon"),
     include_str!("shared.pon"),
     include_str!("atomic.pon"),
+    include_str!("pointer.pon"),
 );
 /// Format a diagnostic inside `text` at byte `start` against a `.pon` file.
 pub(crate) fn format_pon_diag(file: &str, line: u32, col_off: u32, text: &str, d: &pon_ir::Diag) -> String {
@@ -378,7 +380,7 @@ pub fn is_box(sym: SymId) -> bool {
 }
 /// The library's types whose contents change behind a `&`.
 pub fn is_atomic(name: &str) -> bool { name.starts_with("Atomic") && name != "AtomicOrdering" }
-pub fn is_cell(sym: SymId, sigs: &Sigs) -> bool { is_std(sym) && { let name = sigs.name(sym); matches!(name, "Cell" | "RefCell") || is_atomic(name) } }
+pub fn is_cell(sym: SymId, sigs: &Sigs) -> bool { is_std(sym) && { let name = sigs.name(sym); matches!(name, "Cell" | "RefCell" | "UnsafeCell") || is_atomic(name) } }
 /// The type of pointers to functions.
 pub fn pointer_sym() -> SymId {
     if let Some(p) = crate::pre::get() { return p.pointer_sym }

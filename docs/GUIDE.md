@@ -69,9 +69,39 @@ or that a `use` is missing.
 | `mod name;` for another file, `pub(in path)`, `#[cfg(..)]` on anything but `mod` | `mod name { .. }`, `pub(super)` |
 | one name for a type and something else, or a `pub fn` with a private type in it | two names; `pub` for the type |
 | `macro_rules!` | a function, a generic function or a trait; or the code itself |
-| `static mut`, `unsafe`, threads | functions; `&mut` for what changes |
+| `static mut`, `unsafe fn`, `unsafe impl`, threads | functions; `&mut` for what changes |
 | `std::time`, `std::fs` and other files, own `impl Read` or `Write` | input through `stdin()` and arguments, output through `print!` |
 | `Cow` | `String`, `Vec<T>` |
 | `ne`, `lt`, `max` or `nth`, `count` in an `impl` of `PartialEq`, `PartialOrd`, `Ord`, `Iterator` | only `eq`, `partial_cmp`, `cmp`, `next` and `size_hint` |
 | a function whose parameters need more than 8 registers (a `&str`, slice, `i128` or `u128` needs 2) | a struct for some of them |
 | `capacity()`, `LowerExp`/`UpperExp` bounds or impls | nothing like it; leave it out |
+
+
+## Raw pointers
+
+Use `*const T` to read and `*mut T` to read or write a sized value. A matching reference can
+supply a pointer. Only a mutable reference can supply a mutable pointer.
+
+```rust
+let mut count = 0i32;
+let p: *mut i32 = &mut count;
+unsafe { *p += 1; }
+assert_eq!(count, 1);
+```
+
+Dereferencing requires an `unsafe { ... }` block. The caller must ensure the address is aligned,
+live and valid for the access, and respect existing references. A read by value requires `Copy`.
+Ordinary borrowing and type checks still apply inside the block.
+
+Pointers support equality, casts to and from `usize`, `addr`, `is_null`, `cast`, `cast_const` on
+mutable pointers and `cast_mut` on constant pointers. Use `std::ptr::null` or `null_mut` for a
+null pointer. Casting a pointer does not grant permission to write through it.
+
+`std::cell::UnsafeCell<T>::get` returns a mutable raw pointer through a shared reference. You
+must still prevent data races and conflicting references. With exclusive access, use `get_mut`
+or consume the cell with `into_inner`.
+
+`std::sync::atomic::AtomicPtr<T>` stores a `*mut T`. Loads, stores, swaps and compare-exchange
+operations synchronize access to the pointer. Dereferencing a pointer loaded from an atomic still
+requires `unsafe` and a live pointee. `fetch_ptr_add` and `fetch_ptr_sub` count elements.
+`fetch_byte_add` and `fetch_byte_sub` count bytes.

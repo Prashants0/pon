@@ -404,10 +404,10 @@ impl Gen {
 }
 
 /// rustc breaks long assertion texts into lines and adds some parentheses; we do not.
-fn squash((out, end): &(String, End)) -> (String, End) {
+fn squash(end: &End) -> End {
     let mut end = end.clone();
     if let End::Panic(_, _, m) = &mut end { m.retain(|c| !c.is_whitespace() && !matches!(c, '(' | ')' | ',')) }
-    (out.clone(), end)
+    end
 }
 
 #[test]
@@ -438,7 +438,7 @@ fn random_programs_agree_with_rustc() {
         both += shared.len();
         let list: Vec<String> = shared.iter().map(|s| s.0.clone()).collect();
         for ((src, ours), theirs) in shared.iter().zip(hunt.runs(&list, &dir)) {
-            if theirs.1 != End::GaveUp && squash(ours) != squash(&theirs) { bad += 1; hunt.note("differs", src) }
+            if theirs.1 != End::GaveUp && (ours.0 != theirs.0 || !same_end(&squash(&ours.1), &squash(&theirs.1))) { bad += 1; hunt.note("differs", src) }
         }
     }
     eprintln!("{both} accepted by both and run, {neither} rejected by both, {odd} not supported, {bad} disagreements; {codes:?}");
@@ -537,7 +537,7 @@ fn accepted_edits_agree_with_rustc() {
         let list: Vec<String> = ran.iter().map(|s| s.0.clone()).collect();
         let mut differ = 0;
         for ((src, ours), theirs) in ran.iter().zip(hunt.runs(&list, &dir)) {
-            if theirs.1 != End::GaveUp && squash(ours) != squash(&theirs) { differ += 1; hunt.note("differs", src) }
+            if theirs.1 != End::GaveUp && (ours.0 != theirs.0 || !same_end(&squash(&ours.1), &squash(&theirs.1))) { differ += 1; hunt.note("differs", src) }
         }
         eprintln!("{} edited programs run, {wrong} wrongly accepted, {differ} behave differently; {} refused, {false_errors} wrongly", ran.len(), refused.len());
     }

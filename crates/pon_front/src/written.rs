@@ -221,7 +221,7 @@ impl Type {
     /// Can `as` make this of something? It may turn into a pointer to a function, a `dyn Trait` or a slice.
     pub fn is_cast(&self) -> bool {
         let loose = |t: &Type| matches!(t, Type::Dyn(_) | Type::Slice(_) | Type::Str);
-        match self { Type::Pointer(_) | Type::Ref(..) | Type::RefMut(..) => true, Type::Of(of) => matches!(&of.args[..], [t] if loose(t)) && matches!(last(&of.name), "Box" | "Rc" | "Weak"), _ => false }
+        match self { Type::Pointer(_) | Type::Ref(..) | Type::RefMut(..) => true, Type::Of(of) => matches!(&*of.name, "::RawMut" | "::RawConst") || matches!(&of.args[..], [t] if loose(t)) && matches!(last(&of.name), "Box" | "Rc" | "Weak"), _ => false }
     }
     /// Of how many types is it made?
     pub fn nodes(&self) -> usize { let mut n = 0; self.walk(&mut |_| n += 1); n }
@@ -536,7 +536,16 @@ pub fn ty(lx: &mut Lexer, diags: &mut Vec<Diag>, generic: bool, scope: &mut Scop
             return Some(Type::Pointer(Box::new(of)));
         }
         T::Impl => "`impl Trait` is only supported as the type of a parameter or result",
-        T::Star => "raw pointers are not supported",
+        T::Star => {
+            lx.next();
+            let name = match lx.tok {
+                T::Const => "::RawConst", T::Mut => "::RawMut",
+                _ => { diags.push(unexpected(lx, "`const` or `mut`")); return None }
+            };
+            lx.next();
+            let elem = ty(lx, diags, generic, scope, nest + 1)?;
+            return Some(Type::Of(Box::new(Of { name: name.into(), lives: vec![], args: vec![elem] })));
+        }
         T::Not => "the type `!` is not supported",
         T::Underscore => "the type `_` is not supported; leave the type out",
         T::OtherKw if text(lx) == b"dyn" => return object(lx, diags, scope, nest, link),

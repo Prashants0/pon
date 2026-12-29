@@ -499,6 +499,12 @@ impl Flow<'_, '_, '_> {
                 self.into_element(&mut p);
                 p
             }
+            K::Raw if !self.full && n.op == crate::parse::special::PTR_REF => {
+                self.value(id);
+                let t = self.c.ty(id);
+                let frozen = self.tt.kind(t) == Some(crate::types::Kind::Ref);
+                Place { frozen, exclusive: !frozen, ty: t, ..Place::new(NONE, vec![]) }
+            }
             K::Ref if !self.full => {
                 let mutable = n.op & PASS_MUT != 0;
                 let mut p = self.find(n.a, mutable);

@@ -600,6 +600,12 @@ impl<'s> Types<'s> {
     pub fn is_unsized(&self, t: Tv) -> bool { if is_param(t) { self.param(t).loose } else { matches!(self.kind(t), Some(Kind::Slice | Kind::Str)) || self.is_object(t) } }
     /// What a `Box` holds. That is the field `BOXED` of it, which is not in the `Box` itself, but at the
     /// address there. Everything else treats it as any other field.
+    pub fn raw_pointer(&self, t: Tv) -> Option<(Tv, bool)> {
+        let s = self.as_struct(t)?;
+        if !is_std(s.sym) { return None }
+        let mutable = match self.sigs.name(s.sym) { "RawConst" => false, "RawMut" => true, _ => return None };
+        Some((self.vars.find(s.args[0]), mutable))
+    }
     pub fn boxed(&self, t: Tv) -> Option<Tv> { self.as_struct(t).filter(|s| is_box(s.sym)).map(|s| self.vars.find(s.args[0])) }
     /// What such a `Box`, `Rc` or `Weak` leads to, and which of them it is.
     pub fn owner(&self, t: Tv) -> Option<(SymId, Tv)> {
@@ -2101,9 +2107,9 @@ impl Types<'_> {
                 if self.closures[i as usize].kind.is_none() { stable = false }
             } else if is_std(s.sym) {
                 match self.sigs.name(s.sym) {
-                    "Empty" => continue,
+                    "Empty" | "AtomicPtr" => continue,
                     "StdinLock" if need == SYNC => continue,
-                    "Cell" | "RefCell" if need == SEND => {}
+                    "Cell" | "RefCell" | "UnsafeCell" if need == SEND => {}
                     "PhantomData" | "Box" => { pending.push((s.args[0], need)); continue }
                     // Library storage often uses integers in place of Rust's
                     // pointers. Only audited types may inherit from their fields.

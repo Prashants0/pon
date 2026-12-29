@@ -886,6 +886,24 @@ impl Lower<'_, '_, '_> {
     // -------------------------------------------- Operations of the library
 
     pub(super) fn raw(&mut self, id: u32, n: Node, to: To) -> Value {
+        if matches!(n.op, special::PTR_CAST | special::PTR_REF) {
+            let a = self.p.extra[n.b as usize];
+            let from = self.c.ty(a);
+            let at = if self.tt.is_ref(from) {
+                let place = self.place(a, true);
+                self.address(place)
+            } else if from == USIZE {
+                self.expr(a, To::Value)
+            } else {
+                let place = self.place(a, false);
+                self.word(place, 0)
+            };
+            let ty = self.c.ty(id);
+            if ty == USIZE { return self.finish(at, to) }
+            let p = self.new_place(ty, false);
+            self.set_word(p, 0, at);
+            return self.hand(p, ty, to, true)
+        }
         if (special::ORDER..special::ATOMIC).contains(&n.op) { return self.own_raw(id, n, to) }
         let mut args = Vec::with_capacity(n.c as usize);
         let mut later = 0;

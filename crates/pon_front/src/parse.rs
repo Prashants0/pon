@@ -219,6 +219,8 @@ pub mod special {
     pub const EMPTIED: u8 = 217;
     /// Fixed array width for flattened iterators, or usize::MAX for a variable width.
     pub const ARRAY_LENGTH: u8 = 219;
+    pub const PTR_CAST: u8 = 234;
+    pub const PTR_REF: u8 = 235;
     pub const ATOMIC: u8 = 220;
     pub const ATOMICS: &[(&[u8], pon_ir::AtomicOp)] = {
         use pon_ir::AtomicOp::*;
@@ -355,6 +357,7 @@ pub struct Parser<'a> {
     pub fatal: bool,
     tmp: List<u32>,
     nest: u32,
+    pub unsafe_blocks: Vec<(u32, u32)>,
     /// Directly inside a condition, where `{` starts the body.
     in_cond: bool,
     /// In the body of a function, whose items `scan` has found.
@@ -387,6 +390,7 @@ impl<'a> Parser<'a> {
             fatal: false,
             tmp: List::with_room(16),
             nest: 0,
+            unsafe_blocks: vec![],
             in_cond: false,
             in_function: false,
             lets: 0,
@@ -633,7 +637,7 @@ impl<'a> Parser<'a> {
             _ => {}
         }
         // A block-like expression that starts a statement ends it, unless `.` follows.
-        if matches!(self.lx.tok, T::LBrace | T::If | T::While | T::For | T::Loop | T::Match | T::Lifetime) {
+        if matches!(self.lx.tok, T::LBrace | T::If | T::While | T::For | T::Loop | T::Match | T::Lifetime) || self.lx.tok == T::OtherKw && text(&self.lx) == b"unsafe" {
             let mut e = self.primary();
             if !matches!(self.lx.tok, T::Dot | T::Question) {
                 match self.lx.tok {
@@ -820,7 +824,7 @@ impl<'a> Parser<'a> {
                     // `as` binds tighter than every other operator here.
                     self.lx.next();
                     // After these, `<` is no comparison.
-                    let leads = self.lx.tok == T::And || self.lx.tok == T::Ident && matches!(self.src(self.lx.start, self.lx.end), b"Box" | b"Rc" | b"Weak");
+                    let leads = matches!(self.lx.tok, T::And | T::Star) || self.lx.tok == T::Ident && matches!(self.src(self.lx.start, self.lx.end), b"Box" | b"Rc" | b"Weak");
                     let mut ty = if self.lx.tok == T::Underscore { self.lx.next(); NO_TY } else { self.ty(leads) };
                     let end = self.lx.prev_end;
                     if ty == BIG_TY && !self.types.last().is_some_and(|t| t.0.is_cast()) {
@@ -1243,6 +1247,12 @@ impl<'a> Parser<'a> {
             if !matches!(self.lx.tok, T::While | T::For | T::Loop | T::LBrace) { return self.unexpected("`loop`, `while`, `for` or `{` after the label") }
         }
         match self.lx.tok {
+            T::OtherKw if text(&self.lx) == b"unsafe" => {
+                self.lx.next();
+                let e = self.block(false);
+                self.unsafe_blocks.push((start, self.lx.prev_end));
+                e
+            }
             T::Ident | T::SelfValue | T::SelfType | T::Up => self.name(),
             T::Int => {
                 let s = self.src(start, end);
@@ -1771,7 +1781,7 @@ impl<'a> Parser<'a> {
             Macro::Print(op, newline) => self.print(start, op, newline),
             Macro::Panic(whole, before) => {
                 let (id, msg) = self.message(start, whole, before);
-                if self.fatal || id != NONE { return id }
+                if id != NONE { return id }
                 self.mk(K::Panic, 0, start, self.lx.prev_end, [0, 0, msg], Up { flags: CF, depth: 0 })
             }
             Macro::Assert => {

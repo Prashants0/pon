@@ -1,0 +1,28 @@
+
+// Only the type parser can name these two library types. The marker keeps T
+// in their type without making Copy depend on T.
+pub struct RawConst<T> { at: usize, marker: PhantomData<T> }
+pub struct RawMut<T> { at: usize, marker: PhantomData<T> }
+impl<T> Copy for RawConst<T> {}
+impl<T> Copy for RawMut<T> {}
+impl<T> Clone for RawConst<T> { fn clone(&self) -> Self { *self } }
+impl<T> Clone for RawMut<T> { fn clone(&self) -> Self { *self } }
+impl<T> PartialEq for RawConst<T> { fn eq(&self, other: &Self) -> bool { self.at == other.at } }
+impl<T> PartialEq for RawMut<T> { fn eq(&self, other: &Self) -> bool { self.at == other.at } }
+impl<T> Eq for RawConst<T> {}
+impl<T> Eq for RawMut<T> {}
+impl<T> RawConst<T> {
+    pub fn is_null(self) -> bool { self.at == 0 }
+    pub fn addr(self) -> usize { self.at }
+    pub fn cast_mut(self) -> RawMut<T> { RawMut { at: self.at, marker: PhantomData } }
+    pub fn cast<U>(self) -> RawConst<U> { RawConst { at: self.at, marker: PhantomData } }
+}
+impl<T> RawMut<T> {
+    pub fn is_null(self) -> bool { self.at == 0 }
+    pub fn addr(self) -> usize { self.at }
+    pub fn cast_const(self) -> RawConst<T> { RawConst { at: self.at, marker: PhantomData } }
+    pub fn cast<U>(self) -> RawMut<U> { RawMut { at: self.at, marker: PhantomData } }
+}
+pub const fn null<T>() -> RawConst<T> { RawConst { at: 0, marker: PhantomData } }
+pub const fn null_mut<T>() -> RawMut<T> { RawMut { at: 0, marker: PhantomData } }
+fn pointer_at<T>(at: usize) -> RawMut<T> { RawMut { at, marker: PhantomData } }

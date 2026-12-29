@@ -131,3 +131,74 @@ fn main() {
 }
 "#, 0);
 }
+
+#[test]
+fn raw_pointers() {
+    compare("pointers", r#"
+use std::ptr::{null, null_mut};
+fn add(p:*mut i32){unsafe { *p += 1; }}
+fn main(){
+    let mut x=41i32;
+    let p=&mut x as *mut _;
+    let q=p as *const i32;
+    add(p);
+    println!("{} {} {} {} {}",unsafe{*q},x,p.is_null(),q==p.cast_const(),p.addr()==p as usize);
+    add(&mut x);
+    let r: *const i32 = &x;
+    println!("{}", unsafe { *r });
+    let z:*mut i32=null_mut();
+    println!("{} {}",z.is_null(),null::<i32>().is_null());
+}
+"#, 0);
+}
+
+#[test]
+fn unsafe_cells() {
+    compare("unsafe-cell", r#"
+use std::cell::UnsafeCell;
+fn inc(a: &UnsafeCell<i32>, b: &UnsafeCell<i32>) -> i32 {
+    unsafe { *a.get() += 2; *b.get() }
+}
+fn main() {
+    let mut n = UnsafeCell::new(5);
+    println!("{}", inc(&n, &n));
+    println!("{}", UnsafeCell::raw_get(&n) == n.get());
+    *n.get_mut() += 1;
+    println!("{}", n.into_inner());
+    let text = UnsafeCell::new(String::from("hello"));
+    unsafe { (*text.get()).push_str("!"); }
+    println!("{}", text.into_inner());
+}
+"#, 0);
+}
+
+#[test]
+fn atomic_pointers() {
+    compare("atomic-ptr", r#"
+use std::sync::atomic::{AtomicPtr, Ordering::*};
+use std::ptr::null_mut;
+static A: AtomicPtr<i32> = AtomicPtr::new(null_mut());
+fn main() {
+    let mut n = 42i32;
+    let p: *mut i32 = &mut n;
+    println!("{}", A.load(Relaxed).is_null());
+    A.store(p, Release);
+    println!("{}", unsafe { *A.load(Acquire) });
+    println!("{}", A.compare_exchange(null_mut(), p, SeqCst, Acquire) == Err(p));
+    println!("{}", A.compare_exchange(p, null_mut(), SeqCst, Relaxed) == Ok(p));
+    println!("{}", A.swap(p, AcqRel).is_null());
+    println!("{}", A.fetch_ptr_add(2, Relaxed) == p);
+    println!("{}", A.fetch_ptr_sub(2, Relaxed).addr() - p.addr());
+    println!("{}", A.fetch_byte_add(1, Relaxed) == p);
+    println!("{}", A.fetch_byte_sub(1, Relaxed).addr() - p.addr());
+    A.fetch_or(1, Relaxed);
+    A.fetch_xor(1, Relaxed);
+    println!("{}", A.fetch_and(usize::MAX, Relaxed) == p);
+    println!("{}", A.fetch_update(SeqCst, Relaxed, |_| Some(null_mut())) == Ok(p));
+    let mut b = AtomicPtr::new(p);
+    println!("{}", unsafe { *b.as_ptr() } == p);
+    *b.get_mut() = null_mut();
+    println!("{}", b.into_inner().is_null());
+}
+"#, 0);
+}
