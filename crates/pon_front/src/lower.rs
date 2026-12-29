@@ -469,7 +469,7 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
         let info = self.c.decls[d as usize];
         let home = self.homes[d as usize];
         // Move one that needs an address to where it has one.
-        if info.mem && let from @ Place::Locals(_) = self.own_place(home, t) {
+        if (info.mem || t >= STRUCT && self.tt.holds_cell(&self.c.vars, t)) && let from @ Place::Locals(_) = self.own_place(home, t) {
             self.homes[d as usize] = self.new_slot(t);
             self.copy(from, self.homes[d as usize], t);
         }
@@ -1112,7 +1112,8 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
         if is_single(t) && !mem { return if t == UNIT { Place::Zero } else { Place::Locals(self.new_local(machine(t)).0) } }
         match self.layout(t).scalars {
             0 => Place::Zero,
-            n if n <= SHORT && !mem && !(n > BY_SCALARS && self.is_loose(t)) => self.new_locals(t),
+            // What changes behind a `&` is lent by its address, never as a copy.
+            n if n <= SHORT && !mem && !(n > BY_SCALARS && self.is_loose(t)) && !self.tt.holds_cell(&self.c.vars, t) => self.new_locals(t),
             _ => self.new_slot(t),
         }
     }
@@ -1135,7 +1136,9 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
                 if self.is_wide(t) { self.new_local(Ty::Usize); }
                 p
             }
-            _ => self.new_place(t, false),
+            // It comes in registers. `settle_in` moves it if it needs an address.
+            _ if self.layout(t).scalars == 0 => Place::Zero,
+            _ => self.new_locals(t),
         }
     }
 

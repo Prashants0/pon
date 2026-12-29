@@ -6,7 +6,6 @@
 // Place: crates/pon_front/src/lower/known.rs:29, `ask_trait`: `in_memory` (lower.rs:1381, "for looking at it only") copies a
 // variable from locals to memory for the call and never copies it back.
 // Possible repair: if `holds_cell` of the type, put the variable into memory in check.rs (`fix_address`) as for `&a`.
-// How to see it: pon run --no-daemon yi05.rs -- 0   (1, 2)
 // expected (rustc): 0: false 1   1: 3000   2: f 1
 // got: 0: false 0   1: debug: exit 134, release: 1000   2: f 0
 use std::cell::{Cell, RefCell};
@@ -26,8 +25,9 @@ impl PartialEq for L {
         self.0.borrow().len() == o.0.borrow().len()
     }
 }
-fn main() {
-    match std::env::args().nth(1).unwrap().as_str() {
+fn main() { for case in ["0", "1", "2"] { run(case) } }
+fn run(case: &str) {
+    match case {
         "0" => {
             let (a, b) = (F(1, Cell::new(0)), F(2, Cell::new(0)));
             let same = a == b;

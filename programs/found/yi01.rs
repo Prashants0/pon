@@ -6,13 +6,13 @@
 // (`copy::<T>(pivot, pick)`) and `less(.., refer(pivot))` runs the program's code on that copy. What it changes there is lost,
 // and what it frees there still stands in the original. Rust copies the pivot back for types that are not `Freeze`.
 // Possible repair: for a type with a Cell inside, do not use a copy (compare with the element at its place, or only merge).
-// How to see it: pon run --no-daemon yi01.rs -- 0   (1)
 // expected (rustc): 0: 300 elements, counted right: true   1: true
 // got: 0: counted right: false   1: killed by a signal (or false)
 use std::cell::{Cell, RefCell};
-fn main() {
+fn main() { for case in ["0", "1"] { run(case) } }
+fn run(case: &str) {
     let key = |i: usize| i * 7919 % 300;
-    if std::env::args().nth(1).unwrap() == "0" {
+    if case == "0" {
         let mut v: Vec<(usize, Cell<u32>)> = (0..300).map(|i| (key(i), Cell::new(0))).collect();
         let mut calls = 0;
         v.sort_by(|a, b| {

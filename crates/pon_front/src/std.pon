@@ -2146,7 +2146,8 @@ fn merge_sort<T, F: FnMut(&T, &T) -> bool>(v: &mut [T], mut less: F) {
     }
     if n <= 16 { return small_sort::<T, F>(base, n, &mut less) }
     let more = lib::fresh(n * size);
-    split_sort::<T, F>(base, more, n, 2 * n.ilog2(), &mut less);
+    // To split, elements are compared with a copy of one of them: what `less` changes in it would be lost.
+    split_sort::<T, F>(base, more, n, if kind_of::<T>() & 32 != 0 { 0 } else { 2 * n.ilog2() }, &mut less);
     free(more);
 }
 /// Insertion sort. By itself, so that `x`, which may be large, is not in every frame of `split_sort`.

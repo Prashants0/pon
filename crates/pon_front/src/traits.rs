@@ -279,6 +279,10 @@ impl<'s> Types<'s> {
             let m = format!("`{}` has {} type parameter{}, but this gives {}", t.name, wants - 1, if wants == 2 { "" } else { "s" }, args.len() - 1);
             return Err(Trouble::Report(if args.len() < wants { "missing-type" } else { "wrong-count" }, m, None));
         }
+        let (given, lives) = (t.lives.len(), sig.around.gen_.lives.len());
+        if given > 0 && given != lives {
+            return Err(Trouble::Report("wrong-count", format!("`{}` has {lives} lifetime parameter{}, but this gives {given}", t.name, if lives == 1 { "" } else { "s" }), None));
+        }
         Ok((Trait { of, args }, assoc?))
     }
     pub fn is_iterator(&mut self, t: Tv) -> bool {
