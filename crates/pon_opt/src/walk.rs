@@ -148,6 +148,8 @@ fn transfer(op: Op, ty: Ty, r: impl Fn(Value) -> Range, op_of: impl Fn(Value) ->
             }
             x
         }
+        // Never 0, and the places after it do not wrap around: no system gives programs addresses this high.
+        Op::SlotAddr(_) | Op::StrAddr(_) | Op::TableAddr(_) | Op::FnAddr(_) => Range { lo: 1, hi: 1 << 56 },
         Op::MulHi { a, b } => match exact(BinOp::Mul, r(a), r(b)) { Some(x) => Range { lo: x.lo >> bits, hi: x.hi >> bits }, None => all },
         Op::Bit { op: BitOp::LeadingZeros | BitOp::TrailingZeros | BitOp::CountOnes, .. } => Range { lo: 0, hi: 64 },
         _ => all,
@@ -420,7 +422,7 @@ impl Walk<'_> {
             let Node { mut op, ty } = self.f.nodes[v.0 as usize];
             match op {
                 Op::Const(c) => { self.rep[v.0 as usize] = self.constant(ty, c, Some(v)); continue }
-                Op::Call { .. } | Op::CallAt { .. } | Op::CallC { .. } => {
+                Op::Call { .. } | Op::CallAt { .. } | Op::Atomic { .. } | Op::CallC { .. } => {
                     let mut pool = std::mem::take(&mut self.f.pool);
                     map_operands(&mut op, &mut pool, |x| self.arg(x));
                     self.f.pool = pool;
@@ -918,6 +920,7 @@ impl Walk<'_> {
             Op::Select { cond, a, b } => key(33, a.0, b.0) ^ (cond.0 as u64) << 14,
             Op::MulHi { a, b } => key(34, a.0, b.0),
             Op::Float { op, a } => key(35, a.0, op as u32),
+            Op::Fma { a, b, c } => key(45, a.0, b.0) ^ (c.0 as u64) << 14,
             Op::Bit { op, a } => key(42, a.0, op as u32),
             Op::Rotate { left, a, b } => key(43 + left as u64, a.0, b.0),
             Op::SlotAddr(s) => key(36, s.0, 0),
@@ -1015,6 +1018,10 @@ impl Walk<'_> {
                     _ => Op::Float { op, a },
                 }
             }
+            Op::Fma { a, b, c } => match (self.op(a), self.op(b), self.op(c)) {
+                (Op::Const(x), Op::Const(y), Op::Const(z)) => return self.constant(ty, interp::fma(ty, x, y, z), None),
+                _ => Op::Fma { a, b, c },
+            },
             Op::Bit { op, a } => match (op, self.op(a)) {
                 (_, Op::Const(c)) => return self.constant(ty, interp::bit(op, self.ty(a), c), None),
                 (BitOp::SwapBytes, _) if ty.bits() == 8 => return a,
@@ -1037,7 +1044,7 @@ impl Walk<'_> {
                 }
             }
             // Which function it is has turned out.
-            Op::CallAt { args } if let Some(Op::FnAddr(callee)) = self.f.args(args).last().map(|&a| self.op(a)) => Op::Call { callee, args: Args { len: args.len - 1, ..args } },
+            Op::CallAt { args } if let Some(Op::FnAddr(callee)) = self.f.args(args).last().map(|&a| self.op(a)) => Op::Call { caller: pon_ssa::Loc { func: self.f.sym, pos: pon_ir::Pos::LIBRARY }, callee, args: Args { len: args.len - 1, ..args } },
             Op::CallC { f, args } if f.is_pure() => {
                 let consts: Option<Vec<u64>> = self.f.args(args).iter().map(|&a| if let Op::Const(c) = self.op(a) { Some(c) } else { None }).collect();
                 if let Some(r) = consts.and_then(|c| interp::pure(f, &c)) { return self.constant(ty, r, None) }
@@ -1047,7 +1054,7 @@ impl Walk<'_> {
         };
         let reusable = match op {
             Op::Bin { .. } | Op::Cmp { .. } | Op::Not(_) | Op::Neg { .. } | Op::Cast(_) | Op::Select { .. } | Op::MulHi { .. } | Op::DivUnchecked { .. }
-            | Op::RemUnchecked { .. } | Op::Float { .. } | Op::Bit { .. } | Op::Rotate { .. } | Op::SlotAddr(_) | Op::StrAddr(_) | Op::TableAddr(_) | Op::FnAddr(_) => true,
+            | Op::RemUnchecked { .. } | Op::Float { .. } | Op::Fma { .. } | Op::Bit { .. } | Op::Rotate { .. } | Op::SlotAddr(_) | Op::StrAddr(_) | Op::TableAddr(_) | Op::FnAddr(_) => true,
             Op::CallC { f, .. } => f.is_pure(),
             _ => false,
         };
@@ -1130,7 +1137,7 @@ impl Walk<'_> {
             Err((addr, off)) => {
                 // The linker replaces aligned address words in constant tables.
                 // Only bytes outside those words have their final values here.
-                if let Op::TableAddr(n) = self.op(addr) && off >= 0 {
+                if let Op::TableAddr(n) = self.op(addr) && off >= 0 && self.f.tables[n as usize].writable.is_empty() {
                     let table = &self.f.tables[n as usize];
                     let start = off as usize;
                     let end = start + ty.size() as usize;
