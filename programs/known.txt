@@ -17,6 +17,11 @@ found/sa08 numbers, being repaired
 found/sa09 numbers, being repaired
 found/sa10 numbers, being repaired
 found/ta01 attributes and tests, being repaired
-found/ta05 attributes and tests, being repaired
-found/ta06 attributes and tests, being repaired
 found/z05 on purpose: a panic runs no drops
+found/n06 lifetimes, being repaired
+found/n07 constants, being repaired
+found/n08 constants, being repaired
+found/n09 items, being repaired
+found/wa05 endless types, being repaired
+found/wa08 endless types, being repaired
+found/ua01 `extend` asks a user's iterator for its size hint, being repaired

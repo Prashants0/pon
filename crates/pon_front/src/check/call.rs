@@ -114,7 +114,9 @@ impl<'p, 's> Checker<'_, 'p, 's> {
             }
             m
         };
-        self.report("missing-trait", w.at, m, None);
+        // What only Pon's library has a trait for, or has no `impl` for yet.
+        let ours = is_std(w.is.of) && self.sigs.name(w.is.of) == "List" && self.tt.as_struct(self.res(w.is.args[0])).is_some_and(|s| is_std(s.sym)) || self.tt.owner(self.res(w.is.args[0])).is_some_and(|o| self.sigs.name(o.0) == "Rc") && self.sigs.name(w.is.of) == "From";
+        self.report(if ours { "unsupported" } else { "missing-trait" }, w.at, m, None);
     }
     /// All types that can be known are: numbers get the usual ones, and what is still wanted is told.
     pub(super) fn settle_wants(&mut self) {
@@ -665,9 +667,14 @@ impl<'p, 's> Checker<'_, 'p, 's> {
                 } else {
                     let hint = hints.get(i).copied().flatten().map(|h| self.res(h));
                     let object = hint.filter(|h| self.tt.is_object(*h));
-                    let t = self.expr(a, object.map_or(Exp::Has(hint.unwrap_or(want)), |o| self.about(a, o)));
+                    let t = self.expr(a, match hint.map(|h| (h, self.tt.get(h))) {
+                        Some((_, Some(d))) if d.kind == Kind::Slice => Exp::Elem(d.elem),
+                        _ => object.map_or(Exp::Has(hint.unwrap_or(want)), |o| self.about(a, o)),
+                    });
                     // Where a `dyn` is wanted, it becomes one before anything else is known of it.
-                    let goal = hint.filter(|h| self.tt.boxed(*h).or(self.pointee(*h).map(|p| p.1)).is_some_and(|o| self.tt.is_object(o)));
+                    let of = |c: &Self, t: Tv| c.tt.owner(t).map(|o| o.1).or(c.pointee(t).map(|p| p.1));
+                    let list = self.tt.owner(self.res(t)).is_some_and(|x| self.tt.kind(x.1) == Some(Kind::Array));
+                    let goal = hint.filter(|h| of(self, *h).is_some_and(|o| self.tt.is_object(o) || list && self.tt.kind(o) == Some(Kind::Slice)));
                     self.coerce(a, t, goal.unwrap_or(want));
                     if let Some(g) = goal { self.unify(want, g); }
                     let m = self.node(a);

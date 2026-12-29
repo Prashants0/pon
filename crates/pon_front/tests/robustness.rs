@@ -214,3 +214,15 @@ fn long_chains_of_declarations_and_huge_types() {
         survive("fn f() { let a = [0u64; 1 << 61]; let i = 3; println!(\"{}\", a[i]); }");
     }).unwrap().join().unwrap();
 }
+
+#[test]
+fn patterns_on_unrelated_types() {
+    let items = "struct P { n: i32 } struct T(i32); enum E { A, B(i32), C { n: i32 } }";
+    for ty in ["P", "T", "E", "Option<i32>", "Result<i32, bool>", "(i32,)", "[i32; 1]", "&[i32]", "i32", "bool", "&str", "String", "Box<i32>", "Vec<i32>", "()"] {
+        for by in ["", "&", "&mut ", "&&"] {
+            for pat in ["_", "q", "ref q", "q @ 1", "0..=2", "true", "1 | 2", "&q", "&mut q", "()", "(q,)", "[q, ..]", "[.., q]", "P { n: q }", "T(q)", "E::A", "E::B(q)", "E::C { n: q }", "None", "Some(q)", "Ok(q)", "Err(q)", "Some(Err(q))"] {
+                survive(&format!("{items} fn f(p: {by}{ty}) {{ if let {pat} = p {{ }} }} fn main() {{}}"));
+            }
+        }
+    }
+}

@@ -158,7 +158,7 @@ impl Checker<'_, '_, '_> {
         let at = self.span(n.a);
         let mut t = self.single(n.a);
         // What is called once is moved, and with it the `Box`.
-        while let Some(to) = self.tt.boxed(t).filter(|to| self.tt.object_calls(*to) != Some(Calls::Once)) {
+        while let Some(to) = self.tt.boxed(t).filter(|to| self.tt.object_calls(*to) != Some(Calls::Once)).or_else(|| self.shared_target(t)) {
             if self.is_reference(self.res(self.c.tys[n.a as usize])) { self.star(n.a) }
             self.star(n.a);
             t = if self.is_reference(to) { self.single(n.a) } else { to };

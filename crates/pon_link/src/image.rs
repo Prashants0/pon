@@ -118,6 +118,11 @@ pub struct Stdio {
     pub stdout: RawFd,
     pub stderr: RawFd,
 }
+/// The descriptor of the child at which `Image::spawn_reporting` puts one more file.
+pub const REPORT_FD: RawFd = 3;
+/// Copies of what the child needs have at least this number, so that no `dup2` to one of the
+/// above overwrites a descriptor that is still needed.
+const FREE_FD: c_int = 4;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Exit {
@@ -127,6 +132,16 @@ pub enum Exit {
 
 fn os_error(what: &str) -> String {
     format!("{what}: {}", Error::last_os_error())
+}
+
+fn dir_at(path: &std::path::Path) -> Result<Fd, String> {
+    let name = CString::new(path.as_os_str().as_bytes()).map_err(|_| "directory name contains a NUL byte")?;
+    // SAFETY: a plain system call; `Fd` owns the new descriptor.
+    Fd::new(unsafe { open(name.as_ptr(), O_SEARCH_CLOEXEC) }).ok_or_else(|| os_error(&format!("cannot enter directory {}", path.display())))
+}
+fn dir_of(fd: RawFd) -> Result<Fd, String> {
+    // SAFETY: F_DUPFD_CLOEXEC returns a fresh descriptor on success, transferred to Fd.
+    Fd::new(unsafe { fcntl(fd, F_DUPFD_CLOEXEC, FREE_FD) }).ok_or_else(|| os_error(&format!("cannot use descriptor {fd} as cwd")))
 }
 
 /// Addresses of all imports, in the order of `Import::ALL`.
@@ -194,32 +209,26 @@ impl Image {
     /// Every successful call must be followed by one `wait`, or the child stays
     /// a zombie. The child keeps no other open files, handles every signal in
     /// the default way, and runs on the calling thread's stack.
-    pub fn spawn(&self, io: Stdio, cwd: &std::path::Path) -> Result<i32, String> {
-        let path = CString::new(cwd.as_os_str().as_bytes()).map_err(|_| "directory name contains a NUL byte")?;
-        // Everything that can fail is done here, where it can be reported.
-        // Copies numbered 3 and up also mean that no dup2 below can overwrite
-        // a descriptor that is still needed.
-        // SAFETY: plain system calls; `Fd` owns each new descriptor.
-        let dir = Fd::new(unsafe { open(path.as_ptr(), O_SEARCH_CLOEXEC) })
-            .ok_or_else(|| os_error(&format!("cannot enter directory {}", cwd.display())))?;
-        self.spawn_with_dir(io, &dir)
-    }
+    pub fn spawn(&self, io: Stdio, cwd: &std::path::Path) -> Result<i32, String> { self.spawn_with_dir(io, None, &dir_at(cwd)?) }
 
     /// Like `spawn`, using an already-open directory descriptor.
-    pub fn spawn_at(&self, io: Stdio, cwd_fd: RawFd) -> Result<i32, String> {
-        // SAFETY: F_DUPFD_CLOEXEC returns a fresh descriptor on success, transferred to Fd.
-        let dir = Fd::new(unsafe { fcntl(cwd_fd, F_DUPFD_CLOEXEC, 3 as c_int) })
-            .ok_or_else(|| os_error(&format!("cannot use descriptor {cwd_fd} as cwd")))?;
-        self.spawn_with_dir(io, &dir)
+    pub fn spawn_at(&self, io: Stdio, cwd_fd: RawFd) -> Result<i32, String> { self.spawn_with_dir(io, None, &dir_of(cwd_fd)?) }
+
+    /// Like both, in the current directory without `cwd_fd`. The child also has `report`, as `REPORT_FD`.
+    pub fn spawn_reporting(&self, io: Stdio, report: RawFd, cwd_fd: Option<RawFd>) -> Result<i32, String> {
+        let dir = cwd_fd.map_or_else(|| dir_at(".".as_ref()), dir_of)?;
+        self.spawn_with_dir(io, Some(report), &dir)
     }
 
-    fn spawn_with_dir(&self, io: Stdio, dir: &Fd) -> Result<i32, String> {
+    fn spawn_with_dir(&self, io: Stdio, report: Option<RawFd>, dir: &Fd) -> Result<i32, String> {
+        // Everything that can fail is done before the fork, where it can be reported.
         let copy = |fd: RawFd, name: &str| {
             // SAFETY: each successful duplication has its own owner, even for shared stdio.
-            Fd::new(unsafe { fcntl(fd, F_DUPFD_CLOEXEC, 3 as c_int) })
+            Fd::new(unsafe { fcntl(fd, F_DUPFD_CLOEXEC, FREE_FD) })
                 .ok_or_else(|| os_error(&format!("cannot use descriptor {fd} as {name}")))
         };
-        let fds = [copy(io.stdin, "stdin")?, copy(io.stdout, "stdout")?, copy(io.stderr, "stderr")?];
+        let mut fds = vec![copy(io.stdin, "stdin")?, copy(io.stdout, "stdout")?, copy(io.stderr, "stderr")?];
+        if let Some(fd) = report { fds.push(copy(fd, "report")?) }
 
         // SAFETY: with no other thread running, the child is a full copy of
         // this process and may use all of libc. `start` is inside the
@@ -240,7 +249,7 @@ impl Image {
         }
     }
 
-    unsafe fn run_child(&self, dir: &Fd, fds: &[Fd; 3]) -> ! {
+    unsafe fn run_child(&self, dir: &Fd, fds: &[Fd]) -> ! {
         // SAFETY: see `spawn`.
         unsafe {
             for sig in 1..32 {
@@ -253,7 +262,7 @@ impl Image {
             if !ok {
                 _exit(126);
             }
-            close_from_3();
+            close_from(fds.len() as c_int);
             sigprocmask(SIG_SETMASK, &0, std::ptr::null_mut());
             let start: extern "C" fn() -> c_int = std::mem::transmute(self.base.byte_add(self.start));
             install_process(&self.process);
@@ -572,9 +581,9 @@ impl Drop for Standby {
     }
 }
 
-/// Close every descriptor above 2, asking the kernel which are open:
+/// Close every descriptor from `first` on, asking the kernel which are open:
 /// the highest possible number can be in the millions.
-unsafe fn close_from_3() {
+unsafe fn close_from(first: c_int) {
     const PROC_PIDLISTFDS: c_int = 1;
     let mut list = [[0i32; 2]; 512]; // struct proc_fdinfo: number, type
     let size = std::mem::size_of_val(&list) as c_int;
@@ -583,14 +592,14 @@ unsafe fn close_from_3() {
         loop {
             let got = proc_pidinfo(getpid(), PROC_PIDLISTFDS, 0, list.as_mut_ptr().cast(), size);
             if got <= 0 {
-                (3..getdtablesize().min(65536)).for_each(|fd| {
+                (first..getdtablesize().min(65536)).for_each(|fd| {
                     close(fd);
                 });
                 return;
             }
             let mut closed = 0;
             for [fd, _] in &list[..got as usize / 8] {
-                closed += (*fd > 2 && close(*fd) == 0) as i32;
+                closed += (*fd >= first && close(*fd) == 0) as i32;
             }
             if got < size || closed == 0 {
                 return;

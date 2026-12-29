@@ -17,6 +17,8 @@ pub(super) struct Owned {
     gone: u32,
     /// It lasts as long as the variable that is being declared.
     pub lasts: bool,
+    /// It is an argument or part of what is being put together, and goes with that.
+    flight: bool,
 }
 
 impl Lower<'_, '_, '_> {
@@ -28,8 +30,30 @@ impl Lower<'_, '_, '_> {
     }
     pub(super) fn own_what(&mut self, what: What) {
         debug_assert!(self.dead || !matches!(what, What::Value(Place::Val(..), _)), "this place is gone after the block");
-        self.drops.push(Owned { what, exits: vec![], gone: NONE, lasts: false });
+        self.drops.push(Owned { what, exits: vec![], gone: NONE, lasts: false, flight: false });
     }
+    /// The same for a part of something that is not complete yet, until `disown`.
+    pub(super) fn own_part(&mut self, p: Place, t: Tv) {
+        let before = self.drops.len();
+        self.own(p, t);
+        if let Some(o) = self.drops.get_mut(before) { o.flight = true }
+    }
+    /// The same for a temporary value, which stays until the end of the statement, or with `lasts` as long as
+    /// the variable. If that is left before, all that is not complete there goes away first.
+    pub(super) fn own_temporary(&mut self, p: Place, t: Tv, lasts: bool) {
+        let before = self.drops.len();
+        self.own(p, t);
+        if self.drops.len() == before { return }
+        self.drops[before].lasts = lasts;
+        let floor = self.floor.min(before);
+        let at = floor + self.drops[floor..before].iter().rposition(|o| !o.flight && (o.lasts || !lasts)).map_or(0, |i| i + 1);
+        if at == before { return }
+        for o in &mut self.drops[at..] { o.exits.clear() }
+        self.drops[at..].rotate_right(1);
+    }
+    /// Begin a scope of its own for temporary values. Gives where it begins in `drops`, and what to set `floor` to
+    /// at its end.
+    pub(super) fn scope(&mut self) -> (usize, usize) { let base = self.drops.len(); (base, std::mem::replace(&mut self.floor, base)) }
     /// What was added since `drops` had the length `from` goes away just before what is at `p`.
     pub(super) fn own_after(&mut self, p: Place, from: usize) {
         let Some(i) = self.drops[..from].iter().rposition(|o| matches!(o.what, What::Value(q, _) if q == p)) else { return };
