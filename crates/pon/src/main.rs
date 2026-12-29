@@ -8,6 +8,7 @@ mod files;
 mod place;
 mod proto;
 mod report;
+#[cfg_attr(target_os = "linux", path = "sys_linux.rs")]
 mod sys;
 
 use client::Options;
