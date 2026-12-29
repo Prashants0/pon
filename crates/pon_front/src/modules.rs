@@ -116,7 +116,7 @@ impl Modules {
             let m = at.unwrap_or(if home == NOWHERE { 0 } else { home });
             let wants = more.is_some() || module;
             let Some(found) = self.named(m, first, wants).or_else(|| self.named(m, first, !wants)) else {
-                if at.is_some() || !matches!(first, "std" | "core" | "alloc") { return Err(Wrong::Unknown) }
+                if at.is_some() || !matches!(first, "std" | "core") { return Err(Wrong::Unknown) }
                 return Ok(Is::Item(more.map_or("std".into(), |r| format!("std::{r}")).into()));
             };
             if !self.sees(home, found.seen) { return Err(Wrong::Private(first.into())) }

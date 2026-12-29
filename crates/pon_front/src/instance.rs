@@ -616,6 +616,8 @@ pub struct Impls {
     written: HashMap<SymId, WrittenTraits>,
     pub(crate) std_written: Vec<WrittenTraits>,
     ref_written: u16,
+    /// Those with `fn(A)` or `dyn Fn(A)` in their header.
+    pub(crate) by_call: Vec<SymId>,
 }
 
 /// `t` with these lifetimes and types for those that its declaration has as parameters.
@@ -779,10 +781,13 @@ fn record_written(sigs: &Sigs, std: bool, k: usize, trait_sym: SymId, imp: SymId
 /// `tests`: also what is there only for them.
 fn list_impls(sigs: &Sigs, std: bool, known: Option<&[SymId]>, tests: bool) -> Impls {
     let mut all = Impls::default();
+    let mut aliases = false;
     for (i, s) in sigs.syms.iter().enumerate().filter(|s| tests || !s.1.testing) {
         let sym = SymId(i as u32 | if std { STD } else { 0 });
         if let Some(Sig::Trait(t)) = &s.sig { for m in &t.methods { all.methods.entry(m.name.clone()).or_default().push(sym) } }
+        if let Some(Sig::Alias(a)) = &s.sig { aliases |= crate::block::has_call(&a.ty) }
         let Some(Sig::Impl(s)) = &s.sig else { continue };
+        if !std && crate::block::by_call(s, crate::block::has_call) { all.by_call.push(sym) }
         let Some((of, _)) = (if std {
             let n = s.of.name.strip_prefix("::").unwrap_or(&s.of.name);
             sigs.lookup(n).map(|(id, sig)| (SymId(id.0 | STD), sig))
@@ -792,6 +797,10 @@ fn list_impls(sigs: &Sigs, std: bool, known: Option<&[SymId]>, tests: bool) -> I
         all.of.entry(of).or_default().push(sym);
     }
     if !std {
+        if aliases {
+            let named = |i: &SymId| matches!(sigs.signature(*i), Some(Sig::Impl(s)) if crate::block::by_call(s, |t| crate::block::names_call(sigs, t, 0)));
+            all.by_call = all.of.values().flatten().copied().filter(named).collect();
+        }
         for v in all.methods.values_mut() { v.sort_by_key(|&s| sigs.order(s)); }
         for v in all.of.values_mut() { v.sort_by_key(|&s| sigs.order(s)); }
     }
@@ -823,6 +832,8 @@ fn std_impls() -> &'static Impls {
 }
 impl Sigs {
     fn own_impls(&self, tests: bool) -> &Impls { if tests { self.known_impls.get_or_init(|| list_impls(self, false, None, true)) } else { self.known_impls_without.get_or_init(|| list_impls(self, false, None, false)) } }
+    /// The implementations of the file for types such as `fn(A)` and `dyn Fn(A)`, or for what has one in it.
+    pub(crate) fn impls_by_call(&self) -> &[SymId] { &self.own_impls(true).by_call }
     /// The traits that have a function of this name.
     pub(crate) fn traits_with(&self, name: &str, tests: bool) -> impl Iterator<Item = SymId> + 'static {
         let own = if self.has_impls() { self.own_impls(tests).methods.get(name).cloned() } else { None };

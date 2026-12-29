@@ -70,7 +70,12 @@ impl Types<'_> {
         }))
     }
     /// Has any type seen so far a declaration with bounds? Most programs have none, and need no look at all.
-    pub fn is_strict(&self) -> bool { self.structs.iter().any(|s| !s.args.is_empty() && !self.bounds_of(s.sym).is_empty()) }
+    pub fn is_strict(&self) -> bool {
+        // Those before `plain` have none.
+        let n = self.structs[self.plain.get()..].iter().take_while(|s| s.args.is_empty() || self.bounds_of(s.sym).is_empty()).count();
+        self.plain.set(self.plain.get() + n);
+        self.plain.get() < self.structs.len()
+    }
 
     /// What is wrong with the arguments of the declared types in `t`, if anything.
     pub fn ill_formed(&mut self, t: Tv) -> Option<String> {
@@ -143,9 +148,12 @@ impl Types<'_> {
         if all.contains(&ANON) { return Some("a type here has a lifetime, which must be declared, as in `Name<'a>`".into()) }
         let is_open = |t: &Type| { let mut open = t.lifetimes().iter().any(|l| *l != STATIC); t.walk(&mut |t| open |= matches!(t, Type::Param(_) | Type::Opaque(_) | Type::Hidden(_))); open };
         for t in of.args.iter().chain([ty]) { open |= is_open(t) }
-        if !open && let Ok(this) = self.resolve_unsized(ty) && let Ok((is, mut assoc)) = self.trait_ref(this, of) {
+        // Here it is not given.
+        let (given, equal) = (std::mem::take(&mut self.givens), std::mem::take(&mut self.equal));
+        let means = if open { None } else { self.resolve_unsized(ty).ok().and_then(|this| Some((this, self.trait_ref(this, of).ok()?))) };
+        (self.givens, self.equal) = (given, equal);
+        if let Some((this, (is, mut assoc))) = means {
             let count = self.wants.len();
-            // Here it is not given.
             let (given, equal) = (std::mem::take(&mut self.givens), std::mem::take(&mut self.equal));
             let mut answer = self.ask(&is, 0);
             let mut wrong = None;

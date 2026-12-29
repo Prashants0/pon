@@ -1103,3 +1103,363 @@ unsized-value | struct P<T> { v: Vec<T> } fn main() { let p = P { v: vec![] }; l
 unsized-value | struct P<T>(Option<T>); fn main() { let p = P(None); let y: &str = p.0.as_ref().unwrap(); println!("{y}"); }
 ok | struct P<'a, T: ?Sized>(Option<&'a T>); fn main() { let p = P(None); let y: &str = p.0.unwrap(); println!("{y}"); }
 ok | fn f<T: ?Sized>(x: Option<Box<T>>) -> Vec<Box<T>> { let mut v = Vec::new(); v.extend(x); v } fn main() { println!("{}", f::<str>(None).len()); println!("{}", f::<[u8]>(Some(vec![1].into())).len()); }
+syntax | fn main() { let (x, y, b, a) = (1, 1, true, [1]); .. { x } * 2; }
+syntax | fn main() { let (x, y, b, a) = (1, 1, true, [1]); ..= { x } + 2; }
+syntax | fn main() { let (x, y, b, a) = (1, 1, true, [1]); x .. { x } * 2; }
+syntax | fn main() { let (x, y, b, a) = (1, 1, true, [1]); .. { x } as i64; }
+syntax | fn main() { let (x, y, b, a) = (1, 1, true, [1]); .. { x } < y; }
+syntax | fn main() { let (x, y, b, a) = (1, 1, true, [1]); .. { b } && b; }
+syntax | fn main() { let (x, y, b, a) = (1, 1, true, [1]); .. { a }[0]; }
+syntax | fn main() { let (x, y, b, a) = (1, 1, true, [1]); .. if b { x } else { 2 } * 2; }
+syntax | fn main() { let (x, y, b, a) = (1, 1, true, [1]); .. match x { _ => 2 } * 2; }
+syntax | fn main() { let (x, y, b, a) = (1, 1, true, [1]); .. 'l: { x } * 2; }
+syntax | fn main() { let (x, y, b, a) = (1, 1, true, [1]); .. .. { x } * 2; }
+syntax | fn main() { let (x, y, b, a) = (1, 1, true, [1]); .. for _ in 0..1 {} == (); }
+syntax | fn main() { let (x, y, b, a) = (1, 1, true, [1]); -{ a }[0]; }
+syntax | fn main() { let (x, y, b, a) = (1, 1, true, [1]); &{ a }[0]; }
+syntax | fn main() { let (x, y, b, a) = (1, 1, true, [1]); - -{ a }[0] * 2; }
+syntax | fn main() { let (x, y, b, a) = (1, 1, true, [1]); &match x { _ => a }[0]; }
+syntax | fn main() { let (x, y, b, a) = (1, 1, true, [1]); let _q = { .. { x } * 2 }; }
+syntax | fn main() { let (x, y, b, a) = (1, 1, true, [1]); match 1 { 1 => .. { x } * 2, _ => ..y }; }
+syntax | fn main() { let (x, y, b, a) = (1, 1, true, [1]); match 1 { 1 => -{ a }[0], _ => y }; }
+syntax | fn main() { let (x, y, b, a) = (1, 1, true, [1]); { x }.max(1) .. { x } * 2; }
+syntax | fn main() { let (x, y, b, a) = (1, 1, true, [1]); let _q = 1..2..; }
+syntax | fn main() { let (x, y, b, a) = (1, 1, true, [1]); let _q = x..{ x }.max(1)..; }
+ok | fn main() { let (x, y, b, a) = (1, 1, true, [1]); let _q = .. { x } * 2; }
+ok | fn main() { let (x, y, b, a) = (1, 1, true, [1]); (.. { x } * 2); }
+ok | fn main() { let (x, y, b, a) = (1, 1, true, [1]); .. { x }.max(1) * 2; }
+ok | fn main() { let (x, y, b, a) = (1, 1, true, [1]); .. ({ x }) * 2; }
+ok | fn main() { let (x, y, b, a) = (1, 1, true, [1]); .. -{ x } * 2; }
+ok | fn main() { let (x, y, b, a) = (1, 1, true, [1]); -{ x } * 2; }
+ok | fn main() { let (x, y, b, a) = (1, 1, true, [1]); !{ b } && b; }
+ok | fn main() { let (x, y, b, a) = (1, 1, true, [1]); .. x * { x } * 2; }
+ok | fn main() { let (x, y, b, a) = (1, 1, true, [1]); x + { a }[0]; }
+ok | fn main() { let (x, y, b, a) = (1, 1, true, [1]); &({ a })[0]; }
+ok | fn main() { let (x, y, b, a) = (1, 1, true, [1]); &{ a }.len(); }
+ok | fn main() { let (x, y, b, a) = (1, 1, true, [1]); .. a[{ a }[0] as usize]; }
+ok | fn main() { let (x, y, b, a) = (1, 1, true, [1]); let c = || .. { x } * 2; c(); }
+ok | fn main() { let (x, y, b, a) = (1, 1, true, [1]); match 1 { 1 => -{ x } * 2, _ => y }; }
+ok | fn main() { let (x, y, b, a) = (1, 1, true, [1]); .. matches!(x, 1) && b; }
+ok | trait J { type Item; } struct A; impl J for A { type Item = i32; } fn f<T: J>(t: T) where T::Item: {} fn main() { f(A); }
+ok | fn f<J: Iterator>(t: J) where J::Item: {} fn main() { f(0..1); }
+unknown-type | fn f<J>(t: J) where J::Item: {} fn main() { f(0..1); }
+unknown-type | fn f<J: Iterator>(t: J) where J::Itm: {} fn main() { f(0..1); }
+ok | fn f<J: Iterator>(t: J) where Vec<J::Item>: {} fn main() { f(0..1); }
+ok | fn f<J>(t: J) where J: {} fn main() { f(1); }
+ok | fn f<J>(t: J) where Vec<J>: {} fn main() { f(1); }
+unknown-type | fn f<J>(t: J) where Nope: {} fn main() { f(1); }
+unknown-type | fn f<J>(t: J) where Vec<Nope>: {} fn main() { f(1); }
+ok | fn f(t: i32) where i32: {} fn main() { f(1); }
+ok | fn f<J: Iterator>(t: J) where <J as Iterator>::Item: {} fn main() { f(0..1); }
+missing-trait | fn f<J>(t: J) where <J as Iterator>::Item: {} fn main() { f(0..1); }
+unknown-type | fn f<J: Iterator>(t: J) where <J as Clone>::Item: {} fn main() { f(0..1); }
+ok | struct S<J>(J) where J: Iterator, J::Item:; fn main() { let _s = S(0..1); }
+ok | struct S<J: Iterator>(J::Item) where J::Item:; fn main() { let _s: S<std::ops::Range<i32>> = S(0); }
+ok | trait T { type I; fn f(&self) where Self::I: {} } impl T for i32 { type I = u8; } fn main() { 1.f(); }
+ok | trait T { type I; } impl<A: Iterator> T for Vec<A> where A::Item: { type I = A; } fn main() {}
+ok | fn f<J: Iterator>(t: J) where J::Item:, J: Clone {} fn main() { f(0..1); }
+ok | fn f<J: Iterator>(t: J) where J::Item: , {} fn main() { f(0..1); }
+unsupported | fn f(t: &str) where Vec<str>: {} fn main() { f(""); }
+ok | fn f<'a>(t: &'a str) where 'a: {} fn main() { f(""); }
+missing-lifetime | fn f(t: &str) where &str: {} fn main() { f(""); }
+ok | fn f<J: Iterator>(t: J) where (J::Item, i32): {} fn main() { f(0..1); }
+ok | fn f<J: Iterator<Item: Iterator>>(t: J) where <J::Item as Iterator>::Item: {} fn main() { f(vec![0..1].into_iter()); }
+missing-trait | struct Q<T: Copy>(T); fn f<J>(t: J) where Q<J>: {} fn main() { f(1); }
+ok | struct Q<T: Copy>(T); fn f<J: Copy>(t: J) where Q<J>: {} fn main() { f(1); }
+missing-trait | struct Q<T: Copy>(T); fn f() where Q<String>: {} fn main() { f(); }
+ok | trait J { type I: ?Sized; } impl J for u8 { type I = str; } fn f<T: J>(t: &T::I) where T::I: {} fn main() { f::<u8>("a"); }
+unsized-value | trait J { type I: ?Sized; } fn f<T: J>(t: &T::I) where T::I: { let x = *t; } fn main() {}
+syntax | trait J { type I; } fn f<T: J>(t: T) where T::I: ?Sized {} fn main() {}
+syntax | fn f<T>(t: T) where Vec<T>: ?Sized {} fn main() {}
+syntax | fn f<T>(t: T) where Nope: ?Sized {} fn main() {}
+unsupported | trait J where Self::I: { type I; } impl J for u8 { type I = i8; } fn main() {}
+syntax | trait J { type I where Self::I: ; } impl J for u8 { type I = i8; } fn main() {}
+unknown-type | struct S<T: Iterator> where T::Itm: { t: Option<T::Item> } fn main() {}
+ok | enum S<T: Iterator> where T::Item: { A(T::Item), B } fn main() { let _s: S<std::ops::Range<u8>> = S::B; }
+unknown-type | struct S<T>(T); impl<T: Iterator> S<T> where T::Nope: { fn n(self) -> usize { self.0.count() } } fn main() {}
+ok | struct S<T>(T); impl<T: Iterator> Clone for S<T> where T::Item: { fn clone(&self) -> Self { loop {} } } fn main() { let _s = S(0..2); }
+ok | trait T1 {} struct S<T>(T); impl<T: Iterator> T1 for S<T> where T::Item: {} fn g(_: impl T1) {} fn main() { g(S(0..2)); }
+missing-trait | trait T1 {} struct S<T>(T); impl<T: Iterator> T1 for S<T> where T::Item: {} fn g(_: impl T1) {} fn main() { g(S(1)); }
+ok | fn f<T>() where Option<Option<T>>:, [T; 3]:, (T, u8): {} fn main() { f::<u8>(); }
+ok | fn f<T, const N: usize>() where [T; N]: {} fn main() { f::<u8, 3>(); }
+ok | fn f<T>() where i32:, String:, Box<T>: {} fn main() { f::<u8>(); }
+missing-trait | struct Q<T: Copy>(T); fn f<J: Iterator>(t: J) where Q<J::Item>: {} fn main() { f(0..1); }
+ok | struct Q<T: Copy>(T); fn f<J: Iterator>(t: J) where J::Item: Copy, Q<J::Item>: {} fn main() { f(0..1); }
+ok | struct Q<T: Copy>(T); fn f<J: Iterator>(t: J) where Q<J::Item>:, J::Item: Copy {} fn main() { f(0..1); }
+missing-trait | struct Q<T: Copy>(T); struct R<J: Iterator>(J) where Q<J::Item>:; fn main() {}
+missing-trait | struct Q<T: Copy>(T); struct S<J>(J); impl<J: Iterator> S<J> where Q<J::Item>: {} fn main() {}
+missing-trait | struct Q<T: Copy>(T); trait S { type I; fn f(&self) where Q<Self::I>: {} } fn main() {}
+missing-trait | struct Q<T: Copy>(T); trait S<I> where Q<I>: {} fn main() {}
+missing-type | fn f<T>() where Vec: {} fn main() { f::<u8>(); }
+wrong-count | fn f<T>() where Vec<T, T, T>: {} fn main() { f::<u8>(); }
+syntax | struct S<T>(T); impl<T> S<T> { fn f(&self) where T: ?Sized {} } fn main() {}
+syntax | trait S { fn f(&self) where Self: ?Sized {} } fn main() {}
+syntax | trait S where Self: ?Sized { fn f(&self) {} } fn main() {}
+ok | fn f<T>(t: &T) where T: ?Sized {} fn main() { f("a"); }
+ok | fn f<T>(t: &T) where T: ?Sized + Clone {} fn main() { f(&1); }
+syntax | trait J { type I; } fn f<T: J>(t: T) where T::I: Copy + ?Sized {} fn main() {}
+ok | struct S<T>(Box<T>) where T: ?Sized; fn main() {}
+ok | struct S<T: ?Sized>(Box<T>); impl<T> S<T> where T: ?Sized { fn f(&self) {} } fn main() {}
+missing-trait | fn f() where String: Copy {} fn main() {}
+unknown-type | fn f() where Nope: {} fn main() {}
+unknown-type | fn f() where Vec<Nope>: {} fn main() {}
+unknown-type | fn f() where Nope: Copy {} fn main() {}
+ok | struct Q<T: Copy>(T); fn f() where Q<u8>: {} fn main() { f(); }
+missing-trait | struct Q<T: Copy>(T); struct R where Q<String>: ; fn main() {}
+missing-trait | struct Q<T: Copy>(T); struct R; impl R where Q<String>: {} fn main() {}
+missing-trait | struct Q<T: Copy>(T); struct R; impl R { fn f() where Q<String>: {} } fn main() {}
+missing-trait | struct Q<T: Copy>(T); struct R; trait T {} impl T for R where Q<String>: {} fn main() {}
+missing-trait | struct Q<T: Copy>(T); trait T where Q<String>: {} fn main() {}
+missing-trait | struct Q<T: Copy>(T); trait T { fn f() where Q<String>: ; } fn main() {}
+missing-trait | struct Q<T: Copy>(T); struct R; impl<A> From<A> for R where Q<A>: { fn from(a: A) -> R { R } } fn main() {}
+ok | trait J where Self::I: Copy { type I; } fn main() {}
+unsupported | trait J where Vec<Self::I>: { type I; } fn main() {}
+ok | trait J where Self: { type I; } fn main() {}
+ok | trait J { type I; fn f(&self) where Self::I: {} } fn main() {}
+syntax | trait J<T> { fn f(&self) where T: ?Sized {} } fn main() {}
+ok | trait J<T> where T: ?Sized { fn f(&self) {} } impl J<str> for u8 {} fn main() {}
+syntax | struct S<T: ?Sized>(Box<T>); impl<T: ?Sized> S<T> { fn f(&self) where T: ?Sized {} } fn main() {}
+ok | fn f<T>(t: &T) where T: Clone, T: ?Sized {} fn main() { f(&1); }
+ok | trait K { type A; } trait J: K where Self::A: { } impl K for u8 { type A = u8; } impl J for u8 {} fn main() {}
+missing-trait | fn f() where u8: Nope {} fn main() {}
+unknown-type | fn f() where u8: From<Nope> {} fn main() {}
+unknown-type | fn f() where Vec<u8>: IntoIterator<Item = Nope> {} fn main() {}
+ok | fn f() where Vec<u8>: IntoIterator<Item = u8> {} fn main() { f(); }
+missing-trait | fn f() where Vec<u8>: IntoIterator<Item = u16> {} fn main() {}
+unknown-type | struct S; impl S { fn f() where Nope: Copy {} } fn main() {}
+unknown-type | struct S; impl S where Nope: Copy { fn f() {} } fn main() {}
+ok | struct S; impl S where u8: Copy { fn f() where i8: Copy {} } fn main() { S::f(); }
+ok | struct S<T>(T); impl S<u8> where u8: Copy { fn f(&self) {} } fn main() { S(1).f(); }
+ok | fn f(s: &str) where str: AsRef<str> {} fn main() { f(""); }
+ok | fn f(s: &str) where [u8]: AsRef<[u8]>, dyn std::fmt::Debug: std::fmt::Debug {} fn main() { f(""); }
+ok | fn f<'a>(s: &'a str) where for<'b> &'b str: PartialEq<&'a str> {} fn main() { f(""); }
+ok | trait T { fn f(&self) where u8: Copy; } impl T for u8 { fn f(&self) where u8: Copy {} } fn main() { 1u8.f(); }
+unknown-method | trait Tr { fn go(&self) -> i32; } impl Tr for fn(i32) -> i32 { fn go(&self) -> i32 { self(4) } } fn d(x: i32) -> i32 { x * 2 } fn main() { println!("{}", d.go()); }
+unknown-method | trait Tr { fn go(&self); } impl<A> Tr for fn(A) { fn go(&self) { println!("one"); } } fn d(x: &i32) {} fn main() { let f: fn(&i32) = d; f.go(); }
+conflicting-impls | trait Tr { fn go(&self); } impl Tr for fn(i32) { fn go(&self) {} } impl Tr for fn(i32) { fn go(&self) {} } fn main() {}
+ok | trait Tr { fn go(&self); } impl Tr for fn(i32) { fn go(&self) {} } impl Tr for fn(u32) { fn go(&self) {} } fn main() {}
+conflicting-impls | trait Tr { fn go(&self); } impl<A> Tr for fn(A) { fn go(&self) {} } impl Tr for fn(u32) { fn go(&self) {} } fn main() {}
+conflicting-impls | trait Tr { fn go(&self); } impl<F: Fn(i32)> Tr for F { fn go(&self) {} } impl Tr for fn(i32) { fn go(&self) {} } fn main() {}
+ok | trait Tr { fn go(&self); } impl<F: Fn(i32)> Tr for F { fn go(&self) {} } impl Tr for fn(u32) { fn go(&self) {} } fn main() {}
+conflicting-impls | trait Tr { fn go(&self); } impl<F: Clone> Tr for F { fn go(&self) {} } impl Tr for fn(u32) { fn go(&self) {} } fn main() {}
+conflicting-impls | trait Tr { fn go(&self); } impl<F> Tr for F { fn go(&self) {} } impl Tr for fn(u32) { fn go(&self) {} } fn main() {}
+ok | trait Tr { fn go(&self); } impl Tr for fn(&u8) { fn go(&self) {} } impl Tr for fn(u32) { fn go(&self) {} } fn main() {}
+rust unsupported | trait Tr { fn go(&self); } impl<'a> Tr for fn(&'a u8) { fn go(&self) {} } impl Tr for fn(&u8) { fn go(&self) {} } fn main() {}
+syntax | impl fn(i32) { fn go(&self) {} } fn main() {}
+foreign-impl | impl Clone for fn(i32) { fn clone(&self) -> Self { *self } } fn main() {}
+foreign-impl | use std::fmt; struct W(fn(i32)); impl fmt::Display for fn(i32) { fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result { Ok(()) } } fn main() {}
+missing-trait | trait Tr { fn go(self) -> i32; } impl Tr for fn(i32) -> i32 { fn go(self) -> i32 { self(4) } } fn d(x: i32) -> i32 { x * 2 } fn h<T: Tr>(t: T) -> i32 { t.go() } fn main() { println!("{}", h(d)); }
+unknown-method | type F9 = fn(i32) -> i32; trait Tr { fn go(&self) -> i32; } impl Tr for F9 { fn go(&self) -> i32 { self(4) } } fn d(x: i32) -> i32 { x * 2 } fn main() { println!("{}", d.go()); }
+conflicting-impls | type F9 = fn(i32); trait Tr { fn go(&self); } impl Tr for F9 { fn go(&self) {} } impl Tr for F9 { fn go(&self) {} } fn main() {}
+ok | type F9 = fn(i32); trait Tr { fn go(&self); } impl Tr for F9 { fn go(&self) {} } impl Tr for fn(u32) { fn go(&self) {} } fn main() {}
+conflicting-impls | type F9 = fn(i32); trait Tr { fn go(&self); } impl<F: Fn(i32)> Tr for F { fn go(&self) {} } impl Tr for F9 { fn go(&self) {} } fn main() {}
+ok | type F9 = fn(u32); trait Tr { fn go(&self); } impl<F: Fn(i32)> Tr for F { fn go(&self) {} } impl Tr for F9 { fn go(&self) {} } fn main() {}
+conflicting-impls | type F9 = fn(u32); trait Tr { fn go(&self); } impl<F: Clone> Tr for F { fn go(&self) {} } impl Tr for F9 { fn go(&self) {} } fn main() {}
+conflicting-impls | type F9 = fn(u32); trait Tr { fn go(&self); } impl<F> Tr for F { fn go(&self) {} } impl Tr for F9 { fn go(&self) {} } fn main() {}
+ok | type F9 = fn(&u8); trait Tr { fn go(&self); } impl Tr for F9 { fn go(&self) {} } impl Tr for fn(u32) { fn go(&self) {} } fn main() {}
+unknown-lifetime | type F9 = fn(&'a u8); trait Tr { fn go(&self); } impl<'a> Tr for F9 { fn go(&self) {} } impl Tr for fn(&u8) { fn go(&self) {} } fn main() {}
+missing-trait | type F9 = fn(i32) -> i32; trait Tr { fn go(self) -> i32; } impl Tr for F9 { fn go(self) -> i32 { self(4) } } fn d(x: i32) -> i32 { x * 2 } fn h<T: Tr>(t: T) -> i32 { t.go() } fn main() { println!("{}", h(d)); }
+rust unsupported | trait T { fn g(&self) {} } impl<A> T for fn(A) {} impl T for fn(&u8) {} fn main() {}
+rust unsupported | trait T { fn g(&self) {} } impl T for fn(&u8) {} impl<A> T for fn(A) {} fn main() {}
+rust unsupported | trait T { fn g(&self) {} } type F<'a> = fn(&'a u8); impl<'a> T for F<'a> {} impl T for fn(&u8) {} fn main() {}
+rust unsupported | trait T { fn g(&self) {} } type F<'a> = fn(&'a u8); type G = fn(&u8); impl<'a> T for F<'a> {} impl T for G {} fn main() {}
+rust unsupported | trait T { fn g(&self) {} } type G = fn(&u8); impl<A> T for fn(A) {} impl T for G {} fn main() {}
+rust unsupported | trait T { fn g(&self) {} } impl<A> T for Vec<fn(A)> {} impl T for Vec<fn(&u8)> {} fn main() {}
+rust unsupported | trait T<X> { fn g(&self) {} } impl<A> T<fn(A)> for u8 {} impl T<fn(&u8)> for u8 {} fn main() {}
+rust unsupported | trait T { fn g(&self) {} } impl<A> T for Box<dyn Fn(A)> {} impl T for Box<dyn Fn(&u8)> {} fn main() {}
+ok | trait T { fn g(&self) {} } impl T for Box<dyn Fn(u8)> {} impl T for Box<dyn Fn(&u8)> {} fn main() {}
+ok | trait T { fn g(&self) {} } impl<A> T for fn(A, u8) {} impl T for fn(&u8, u16) {} fn main() {}
+ok | trait T { fn g(&self) {} } impl<A> T for fn(A, u8) {} impl T for fn(&u8) {} fn main() {}
+rust unsupported | trait T { fn g(&self) {} } impl T for fn(&u8, &u8) {} impl T for for<'a> fn(&'a u8, &'a u8) {} fn main() {}
+ok | trait T { fn g(&self) {} } impl T for fn(&u8, &u8) -> u8 {} impl T for fn(&u8, &u8) {} fn main() {}
+conflicting-impls | trait T { fn g(&self) {} } impl T for for<'a, 'b> fn(&'a u8, &'b u8) {} impl T for for<'b, 'a> fn(&'a u8, &'b u8) {} fn main() {}
+unknown-method | trait T { fn g(&self) { println!("d"); } } impl T for fn(&u8) {} fn h(x: &'static u8) {} fn main() { (h as fn(&'static u8)).g(); }
+unknown-method | trait T { fn g(&self) { println!("d"); } } impl T for fn(&u8) {} fn h(x: u8) {} fn main() { (h as fn(u8)).g(); }
+unknown-method | trait T { fn g(&self) { println!("d"); } } impl T for fn(u8) {} fn h(x: u8, y: u8) {} fn main() { (h as fn(u8, u8)).g(); }
+missing-trait | struct W<T>(T); impl Clone for W<fn(i32)> { fn clone(&self) -> Self { W(self.0) } } fn p(x: u32) { println!("{x}"); } fn c<T: Clone>(t: &T) -> T { t.clone() } fn main() { let w = W(p as fn(u32)); let v = c(&w); (v.0)(3); }
+missing-trait | struct W<T>(T); impl Clone for W<fn(i32)> { fn clone(&self) -> Self { W(self.0) } } fn p(x: i32) -> u8 { 1 } fn c<T: Clone>(t: &T) -> T { t.clone() } fn main() { let w = W(p as fn(i32) -> u8); let v = c(&w); (v.0)(3); }
+not-clone | struct W<T>(T); impl<A: Copy> Clone for W<fn(A)> { fn clone(&self) -> Self { W(self.0) } } fn p(x: String) { println!("{x}"); } fn main() { let w = W(p as fn(String)); let v = vec![w].clone(); (v[0].0)(String::new()); }
+bad-drop | struct W<T>(T); impl<A> Drop for W<fn(A)> { fn drop(&mut self) {} } fn main() {}
+ok | trait T: Copy {} impl<A> T for fn(A) {} fn main() {}
+ok | trait T: Clone {} impl<A> T for fn(A) {} fn main() {}
+ok | trait T: Send {} impl<A> T for fn(A) {} fn main() {}
+ok | trait T: Copy {} impl T for fn(String) {} fn main() {}
+rust unsupported | trait T: Copy {} impl T for fn(&String) -> &str {} fn main() {}
+missing-trait | struct P; impl From<fn(i32)> for P { fn from(f: fn(i32)) -> P { f(5); P } } fn a(x: i32) { println!("{x}"); } fn main() { let q = P::from(a); }
+ok | trait T { fn g(&self); } impl T for fn(for<'a> fn(&'a u8)) { fn g(&self) {} } impl T for fn(fn(u8)) { fn g(&self) {} } fn main() {}
+rust unsupported | trait T { fn g(&self); } impl<A> T for fn(fn(A)) { fn g(&self) {} } impl T for fn(fn(&u8)) { fn g(&self) {} } fn main() {}
+ok | fn c<T: Copy>(t: T) -> (T, T) { (t, t) } fn a(x: i32) {} fn main() { c(a as fn(i32)); }
+ok | fn c<T: Clone>(t: T) -> T { t.clone() } fn a(x: i32) {} fn main() { c(a as fn(i32)); }
+ok | fn c<T: Copy>(t: T) -> (T, T) { (t, t) } fn a(x: i32) {} fn main() { c(a); }
+ok | fn c<T: Copy>(t: T) -> (T, T) { (t, t) } fn main() { c(|x: i32| x); }
+ok | fn c<T: Copy>(t: T) -> (T, T) { (t, t) } fn a() {} fn main() { c(a as fn()); }
+ok | fn c<T: Copy>(t: T) -> (T, T) { (t, t) } fn a() {} fn main() { let f: fn() = a; let g = c(f); (g.0)(); }
+ok | fn c<T: Copy>(t: T) -> (T, T) { (t, t) } fn a() {} fn main() { let f: Option<fn()> = Some(a); c(f); }
+ok | struct S<T: Copy>(T); fn a() {} fn main() { let f: S<fn()> = S(a); }
+ok | #[derive(Clone, Copy)] struct S<T>(T); fn a() {} fn main() { let f: S<fn()> = S(a); let g = f; let h = f; }
+ok | struct W<T>(T); impl Clone for W<u8> { fn clone(&self) -> Self { W(self.0) } } fn main() { let w = W(3u8); let v = vec![w].clone(); }
+ok | struct W<T>(T); impl Clone for W<Option<u8>> { fn clone(&self) -> Self { W(self.0) } } fn main() { let w = W(Some(3u8)); let v = vec![w].clone(); }
+ok | struct W<T>(T); type F = fn(u8); impl Clone for W<F> { fn clone(&self) -> Self { W(self.0) } } fn a(x: u8) {} fn main() { let w: W<F> = W(a); let v = vec![w].clone(); }
+conflicting-impls | type F0 = fn(i32); trait Tr { fn go(&self); } impl<X: Eq> Tr for X { fn go(&self) {} } impl Tr for fn(i32) { fn go(&self) {} } fn main() {}
+conflicting-impls | type F0 = fn(i32); trait Tr { fn go(&self); } impl<X: std::fmt::Debug> Tr for X { fn go(&self) {} } impl Tr for fn(i32) { fn go(&self) {} } fn main() {}
+conflicting-impls | type F0 = fn(i32); trait Tr { fn go(&self); } impl<X: Send> Tr for X { fn go(&self) {} } impl Tr for fn(i32) { fn go(&self) {} } fn main() {}
+unsupported | type F0 = fn(i32); trait Tr { fn go(&self); } impl<X: std::any::Any> Tr for X { fn go(&self) {} } impl Tr for fn(i32) { fn go(&self) {} } fn main() {}
+conflicting-impls | type F0 = fn(i32); trait Tr { fn go(&self); } impl<X: PartialEq<F0>> Tr for X { fn go(&self) {} } impl Tr for fn(i32) { fn go(&self) {} } fn main() {}
+conflicting-impls | type F0 = fn(i32); trait Tr { fn go(&self); } impl<X: IntoIterator> Tr for X { fn go(&self) {} } impl Tr for fn(i32) { fn go(&self) {} } fn main() {}
+ok | type F0 = fn(i32); trait Tr { fn go(&self); } impl<X: Fn(u32)> Tr for X { fn go(&self) {} } impl Tr for fn(i32) { fn go(&self) {} } fn main() {}
+conflicting-impls | type F0 = fn(i32); trait Tr { fn go(&self); } impl<X: 'static> Tr for X { fn go(&self) {} } impl Tr for fn(i32) { fn go(&self) {} } fn main() {}
+conflicting-impls | type F0 = fn(i32); trait Tr { fn go(&self); } impl<X: Drop> Tr for X { fn go(&self) {} } impl Tr for fn(i32) { fn go(&self) {} } fn main() {}
+conflicting-impls | type F0 = fn(i32); trait Tr { fn go(&self); } impl<X: Clone> Tr for X { fn go(&self) {} } impl Tr for F0 { fn go(&self) {} } fn main() {}
+conflicting-impls | type F0 = fn(i32); trait Tr { fn go(&self); } impl<X: Ord> Tr for X { fn go(&self) {} } impl Tr for F0 { fn go(&self) {} } fn main() {}
+conflicting-impls | type F0 = fn(i32); trait Tr { fn go(&self); } impl<X: std::fmt::Display> Tr for X { fn go(&self) {} } impl Tr for F0 { fn go(&self) {} } fn main() {}
+conflicting-impls | type F0 = fn(i32); trait Tr { fn go(&self); } impl<X: Sized> Tr for X { fn go(&self) {} } impl Tr for F0 { fn go(&self) {} } fn main() {}
+conflicting-impls | type F0 = fn(i32); trait Tr { fn go(&self); } impl<X: Into<u8>> Tr for X { fn go(&self) {} } impl Tr for F0 { fn go(&self) {} } fn main() {}
+conflicting-impls | type F0 = fn(i32); trait Tr { fn go(&self); } impl<X: AsRef<str>> Tr for X { fn go(&self) {} } impl Tr for F0 { fn go(&self) {} } fn main() {}
+conflicting-impls | type F0 = fn(i32); trait Tr { fn go(&self); } impl<X: FnMut(i32)> Tr for X { fn go(&self) {} } impl Tr for F0 { fn go(&self) {} } fn main() {}
+ok | type F0 = fn(i32); trait Tr { fn go(&self); } impl<X: Fn()> Tr for X { fn go(&self) {} } impl Tr for F0 { fn go(&self) {} } fn main() {}
+conflicting-impls | type F0 = fn(i32); trait Tr { fn go(&self); } impl<X: std::borrow::Borrow<F0>> Tr for X { fn go(&self) {} } impl Tr for F0 { fn go(&self) {} } fn main() {}
+conflicting-impls | type F0 = fn(i32); trait Tr { fn go(&self); } impl<X: std::io::Read> Tr for X { fn go(&self) {} } impl Tr for F0 { fn go(&self) {} } fn main() {}
+ok | type F = fn(i32); type G<T> = fn(T); struct H(fn(i32)); struct Self0; trait Tr { fn go(&self); } impl<A> Tr for fn(A) { fn go(&self) {} } impl<A, B> Tr for fn(A, B) { fn go(&self) {} } fn main() {}
+conflicting-impls | type F = fn(i32); type G<T> = fn(T); struct H(fn(i32)); struct Self0; trait Tr { fn go(&self); } impl<A> Tr for fn(A) -> A { fn go(&self) {} } impl Tr for fn(i32) -> i32 { fn go(&self) {} } fn main() {}
+ok | type F = fn(i32); type G<T> = fn(T); struct H(fn(i32)); struct Self0; trait Tr { fn go(&self); } impl<A> Tr for &fn(A) { fn go(&self) {} } impl Tr for fn(i32) { fn go(&self) {} } fn main() {}
+ok | type F = fn(i32); type G<T> = fn(T); struct H(fn(i32)); struct Self0; trait Tr { fn go(&self); } impl Tr for Box<dyn Fn(i32)> { fn go(&self) {} } impl Tr for fn(i32) { fn go(&self) {} } fn main() {}
+conflicting-impls | type F = fn(i32); type G<T> = fn(T); struct H(fn(i32)); struct Self0; trait Tr { fn go(&self); } impl Tr for G<i32> { fn go(&self) {} } impl<A> Tr for fn(A) { fn go(&self) {} } fn main() {}
+conflicting-impls | type F = fn(i32); type G<T> = fn(T); struct H(fn(i32)); struct Self0; trait Tr { fn go(&self); } impl<A> Tr for fn() -> A { fn go(&self) {} } impl<B> Tr for fn() -> fn() -> B { fn go(&self) {} } fn main() {}
+conflicting-impls | type F = fn(i32); type G<T> = fn(T); struct H(fn(i32)); struct Self0; trait Tr { fn go(&self); } impl Tr for [fn(); 2] { fn go(&self) {} } impl<A> Tr for [A; 2] { fn go(&self) {} } fn main() {}
+foreign-impl | impl From<u8> for fn(i32) { fn from(x: u8) -> Self { |_| {} } } fn main() {}
+ok | struct L; impl PartialEq<L> for fn(i32) { fn eq(&self, x: &L) -> bool { true } } fn main() {}
+foreign-impl | trait T {} impl Copy for fn(i32) {} fn main() {}
+unused-parameter | trait T {} impl<A> T for fn(i32) {} fn main() {}
+ok | struct Q<T: Copy>(T); trait T {} impl<A: Copy> T for fn(Q<A>) {} fn main() {}
+missing-trait | trait T: Default {} impl<A> T for fn(A) {} fn main() {}
+unsupported | trait T {} impl T for fn() -> impl Copy {} fn main() {}
+rust unsupported | trait M {} impl<A> M for fn(A) {} trait T { fn g(&self) { println!("1"); } } impl T for fn(&u8) {} impl<X: M> T for X {} fn main() {}
+rust unsupported | trait M {} impl<A> M for fn(A) {} trait T { fn g(&self) { println!("1"); } } impl<X: M> T for X {} impl T for fn(&u8) {} fn main() {}
+rust unsupported | trait M {} impl<A> M for fn(A) {} trait T { fn g(&self) { println!("1"); } } type G = fn(&u8); impl T for (G, u8) {} impl<X: M> T for (X, u8) {} fn main() {}
+missing-lifetime | struct W<'a>(&'a u8); struct O<T>(T); impl O<W> { fn a(&self) -> u8 { 1 } } fn main() {}
+missing-lifetime | struct W<'a>(&'a u8); struct O<T>(T); impl O<W> { } fn main() {}
+missing-lifetime | struct W<'a>(&'a u8); struct O<T>(T); impl O<W> { const K: u8 = 1; } fn main() {}
+missing-lifetime | struct W<'a>(&'a u8); struct O<T>(T); impl O<&W> { fn a(&self) -> u8 { 1 } fn b(&self) {} } fn main() {}
+missing-lifetime | struct W<'a>(&'a u8); struct O<T>(T); impl<T> O<(T, W)> { fn a(&self) -> u8 { 1 } } fn main() {}
+missing-lifetime | struct W<'a>(&'a u8); struct O<T>(T); impl O<Vec<W>> { fn a(&self) -> u8 { 1 } } fn main() {}
+missing-lifetime | struct W<'a>(&'a u8); struct O<T>(T); impl O<[W; 1]> { fn a(&self) -> u8 { 1 } } fn main() {}
+missing-lifetime | trait G<T> {} struct W<'a>(&'a u8); struct O<T>(T); impl O<Box<dyn G<W>>> { fn a(&self) -> u8 { 1 } } fn main() {}
+missing-lifetime | struct O<T>(T); impl O<std::cell::Ref<u8>> { fn a(&self) -> u8 { *self.0 } } fn main() { }
+ok | struct O<T>(T); impl O<std::cell::Ref<'_, u8>> { fn a(&self) -> u8 { *self.0 } } fn main() { }
+missing-lifetime | struct O<T>(T); impl O<std::str::Chars> { fn a(&self) -> u8 { 1 } } fn main() { }
+missing-lifetime | trait Tr<'a> { type A; } struct S; impl<'a> Tr<'a> for S { type A = &'a u8; } struct O<T>(T); impl O<<S as Tr>::A> { fn a(&self) {} } fn main() {}
+ok | trait Tr<'a> { type A; } struct S; impl<'a> Tr<'a> for S { type A = u8; } struct O<T>(T); impl O<<S as Tr<'_>>::A> { fn a(&self) {} } fn main() {}
+ok | struct W<'a>(&'a u8); struct O<T>(T); impl O<fn(W)> { fn a(&self) -> u8 { 1 } } fn main() {}
+ok | struct W<'a>(&'a u8); struct O<T>(T); impl O<Box<dyn Fn(W)>> { fn a(&self) -> u8 { 1 } } fn main() {}
+missing-lifetime | type R<'a> = &'a u8; struct O<T>(T); impl O<R> { fn a(&self) -> u8 { 1 } } fn main() {}
+missing-lifetime | struct W<'a>(&'a u8); enum E<'b, T> { A(T), B(&'b u8) } impl E<'_, W> { fn a(&self) -> u8 { 1 } } fn main() {}
+missing-trait | struct W<'a>(&'a u8); struct O<T>(T); impl<T> O<T> where O<W>: Sized { fn a(&self) -> u8 { 1 } } fn main() {}
+missing-lifetime | trait Tr<'a> { type A; } struct S; impl<'a> Tr<'a> for S { type A = &'a u8; } fn m() -> <S as Tr<'_>>::A { &3 } fn main() { println!("{}", m()); }
+missing-lifetime | trait Tr<'a> { type A; } struct S; impl<'a> Tr<'a> for S { type A = &'a u8; } fn m(x: &u8, y: &u8) -> <S as Tr<'_>>::A { &3 } fn main() { println!("{}", m(&3, &2)); }
+missing-lifetime | trait Tr<'a> { type A; } struct S; impl<'a> Tr<'a> for S { type A = &'a u8; } fn m(x: <S as Tr<'_>>::A, y: &u8) -> <S as Tr<'_>>::A { x } fn main() { println!("{}", m(&3, &2)); }
+missing-lifetime | trait Tr<'a> { type A; } struct S; impl<'a> Tr<'a> for S { type A = &'a u8; } impl S { fn m(self) -> <S as Tr<'_>>::A { &3 } } fn main() { println!("{}", S.m()); }
+missing-lifetime | trait Tr<'a> { type A; } struct S; impl<'a> Tr<'a> for S { type A = &'a u8; } fn m() -> Vec<<S as Tr<'_>>::A> { vec![] } fn main() { m(); }
+missing-lifetime | trait Tr<'a> { type A; } struct S; impl<'a> Tr<'a> for S { type A = &'a u8; } fn m() -> Option<(u8, <S as Tr<'_>>::A)> { None } fn main() { m(); }
+missing-lifetime | trait Tr<'a> { type A; } struct S; impl<'a> Tr<'a> for S { type A = &'a u8; } fn m() -> impl Fn() -> <S as Tr<'_>>::A { || &3 } fn main() { m(); }
+wrong-lifetime | trait Tr<'a> { type A; } struct S; impl<'a> Tr<'a> for S { type A = &'a u8; } fn m(f: impl Fn(<S as Tr<'_>>::A) -> <S as Tr<'_>>::A) { f(&3); } fn main() { m(|x| x); }
+missing-lifetime | trait Tr<'a> { type A; } struct S; impl<'a> Tr<'a> for S { type A = &'a u8; } fn m(f: impl Fn(<S as Tr<'_>>::A) -> &u8) { f(&3); } fn main() { m(|x| x); }
+missing-lifetime | trait Tr<'a> { type A; } struct S; impl<'a> Tr<'a> for S { type A = &'a u8; } fn m(f: fn(u8) -> <S as Tr<'_>>::A) { f(3); } fn main() { m(|x| &1); }
+rust unsupported | trait Tr<'a> { type A; } struct S; impl<'a> Tr<'a> for S { type A = &'a u8; } fn m(f: fn(&u8) -> <S as Tr<'_>>::A) { f(&3); } fn main() { m(|x| x); }
+missing-lifetime | trait Tr<'a> { type A; } struct S; impl<'a> Tr<'a> for S { type A = &'a u8; } fn m(f: fn(&u8, &u8) -> <S as Tr<'_>>::A) { f(&3, &1); } fn main() { m(|x, y| x); }
+unsupported | trait Tr<'a> { type A; } struct S; impl<'a> Tr<'a> for S { type A = &'a u8; } fn m(f: fn(&u8, <S as Tr<'_>>::A) -> &u8) { f(&3, &1); } fn main() { m(|x, y| x); }
+missing-lifetime | trait Tr<'a> { type A; } struct S; impl<'a> Tr<'a> for S { type A = &'a u8; } struct F { f: Box<dyn Fn() -> <S as Tr<'_>>::A> } fn main() { }
+rust unsupported | trait Tr<'a> { type A; } struct S; impl<'a> Tr<'a> for S { type A = &'a u8; } struct F { f: Box<dyn Fn(&u8) -> <S as Tr<'_>>::A> } fn main() { }
+missing-lifetime | trait Tr<'a> { type A; } struct S; impl<'a> Tr<'a> for S { type A = &'a u8; } trait Q { fn m() -> <S as Tr<'_>>::A; } fn main() { }
+ok | trait Tr<'a> { type A; } struct S; impl<'a> Tr<'a> for S { type A = &'a u8; } trait Q { fn m(&self) -> <S as Tr<'_>>::A; } fn main() { }
+rust unsupported | trait Tr<'a> { type A; } struct S; impl<'a> Tr<'a> for S { type A = &'a u8; } fn r(x: <S as Tr<'_>>::A) -> &u8 { x } fn main() { r(&2); }
+missing-lifetime | trait Tr<'a> { type A; } struct S; impl<'a> Tr<'a> for S { type A = &'a u8; } fn r(x: <S as Tr<'_>>::A, y: &u8) -> &u8 { y } fn main() { r(&2, &3); }
+ok | trait Tr<'a> { type A; } struct S; impl<'a> Tr<'a> for S { type A = &'a u8; } fn r<'a>(x: <S as Tr<'a>>::A) -> &'a u8 { x } fn main() { r(&2); }
+missing-lifetime | trait Tr<'a> { type A; } struct S; impl<'a> Tr<'a> for S { type A = &'a u8; } fn r<'a>(x: <S as Tr<'a>>::A, y: &'a u8) -> &u8 { x } fn main() { }
+missing-lifetime | trait Tr<'a> { fn g(&self) {} } struct S; impl<'a> Tr<'a> for S {} fn m() -> impl Tr<'_> { S } fn main() { m().g(); }
+ok | trait Tr<'a> { fn g(&self) {} } struct S; impl<'a> Tr<'a> for S {} fn m(x: &u8) -> impl Tr<'_> { S } fn main() { m(&1).g(); }
+unsupported | trait Tr<'a> { fn g(&self) {} } struct S; impl<'a> Tr<'a> for S {} fn m() -> Box<dyn Tr<'_>> { Box::new(S) } fn main() { m().g(); }
+unsupported | trait Tr<'a> { fn g(&self) {} } struct S; impl<'a> Tr<'a> for S {} fn m() -> Box<dyn Tr> { Box::new(S) } fn main() { m().g(); }
+rust unsupported | trait Tr<'a> { fn g(&self) {} } struct S; impl<'a> Tr<'a> for S {} fn m(x: &u8) -> Box<dyn Tr> { Box::new(S) } fn main() { m(&1).g(); }
+unsupported | trait Tr<'a> { fn g(&self) {} } struct S; impl<'a> Tr<'a> for S {} fn m(x: &u8, y: &u8) -> Box<dyn Tr<'_>> { Box::new(S) } fn main() { m(&1, &1).g(); }
+missing-lifetime | trait Tr<'a> { type A; } struct S; impl<'a> Tr<'a> for S { type A = &'a u8; } type Q = <S as Tr<'_>>::A; fn main() { }
+missing-lifetime | trait Tr<'a> { type A; } struct S; impl<'a> Tr<'a> for S { type A = u8; } struct Q { a: <S as Tr<'_>>::A } fn main() { }
+missing-lifetime | trait Tr<'a> { type A; } struct S; impl<'a> Tr<'a> for S { type A = u8; } fn f<T>() where <S as Tr<'_>>::A: Copy {} fn main() { }
+unsupported | trait Z<T> { const N: i32; fn f() -> i32 { 1 } fn s(&self) -> i32 { 4 } } struct A; impl Z<u8> for A { const N: i32 = 8; } impl Z<i8> for A { const N: i32 = 9; fn f() -> i32 { 2 } } fn main() { let v = <A as Z<_>>::N; }
+unsupported | trait Z<T> { const N: i32; fn f() -> i32 { 1 } fn s(&self) -> i32 { 4 } } struct A; impl Z<u8> for A { const N: i32 = 8; } impl Z<i8> for A { const N: i32 = 9; fn f() -> i32 { 2 } } fn main() { <A as Z<_>>::N; }
+unsupported | trait Z<T> { const N: i32; fn f() -> i32 { 1 } fn s(&self) -> i32 { 4 } } struct A; impl Z<u8> for A { const N: i32 = 8; } impl Z<i8> for A { const N: i32 = 9; fn f() -> i32 { 2 } } fn main() { let v: i32 = <A as Z<_>>::N; }
+unknown-type | trait Z<T> { const N: i32; fn f() -> i32 { 1 } fn s(&self) -> i32 { 4 } } struct A; impl Z<u8> for A { const N: i32 = 8; } impl Z<i8> for A { const N: i32 = 9; fn f() -> i32 { 2 } } fn main() { let v = <A as Z<_>>::f(); println!("{v}"); }
+unknown-type | trait Z<T> { const N: i32; fn f() -> i32 { 1 } fn s(&self) -> i32 { 4 } } struct A; impl Z<u8> for A { const N: i32 = 8; } impl Z<i8> for A { const N: i32 = 9; fn f() -> i32 { 2 } } fn main() { <A as Z<_>>::f(); }
+unsupported | trait Z<T> { const N: i32; fn f() -> i32 { 1 } fn s(&self) -> i32 { 4 } } struct A; impl Z<u8> for A { const N: i32 = 8; } impl Z<i8> for A { const N: i32 = 9; fn f() -> i32 { 2 } } fn main() { let v = <A>::N; }
+unknown-type | trait Z<T> { const N: i32; fn f() -> i32 { 1 } fn s(&self) -> i32 { 4 } } struct A; impl Z<u8> for A { const N: i32 = 8; } impl Z<i8> for A { const N: i32 = 9; fn f() -> i32 { 2 } } fn main() { let v = <A as Z<_>>::f; println!("{}", v()); }
+unknown-type | trait Z<T> { const N: i32; fn f() -> i32 { 1 } fn s(&self) -> i32 { 4 } } struct A; impl Z<u8> for A { const N: i32 = 8; } impl Z<i8> for A { const N: i32 = 9; fn f() -> i32 { 2 } } fn main() { let v = A::f(); }
+unknown-type | trait Z<T> { const N: i32; fn f() -> i32 { 1 } fn s(&self) -> i32 { 4 } } struct A; impl Z<u8> for A { const N: i32 = 8; } impl Z<i8> for A { const N: i32 = 9; fn f() -> i32 { 2 } } fn main() { let v = A.s(); }
+unknown-type | trait Z<T> { const N: i32; fn f() -> i32 { 1 } fn s(&self) -> i32 { 4 } } struct A; impl Z<u8> for A { const N: i32 = 8; } impl Z<i8> for A { const N: i32 = 9; fn f() -> i32 { 2 } } fn main() { let v = <A as Z<_>>::s(&A); }
+unknown-type | trait Z<T> { const N: i32; fn f() -> i32 { 1 } fn s(&self) -> i32 { 4 } } struct A; impl Z<u8> for A { const N: i32 = 8; } impl Z<i8> for A { const N: i32 = 9; fn f() -> i32 { 2 } } fn main() { let v = Z::s(&A); }
+unknown-type | trait Z<T> { const N: i32; fn f() -> i32 { 1 } fn s(&self) -> i32 { 4 } } struct A; impl Z<u8> for A { const N: i32 = 8; } impl Z<i8> for A { const N: i32 = 9; fn f() -> i32 { 2 } } fn main() { let v = Z::<_>::s(&A); }
+unsupported | trait Z<T> { const N: i32; fn f() -> i32 { 1 } fn s(&self) -> i32 { 4 } } struct A; impl Z<u8> for A { const N: i32 = 8; } impl Z<i8> for A { const N: i32 = 9; fn f() -> i32 { 2 } } fn main() { let v = A::N; }
+unknown-type | trait Z<T> { fn f() -> i32 { 1 } } struct A; impl<T> Z<T> for A { } fn main() { println!("{}", <A as Z<_>>::f()); }
+unsupported | trait Z<T> { const N: i32 = 3; } struct A; impl<T> Z<T> for A { } fn main() { println!("{}", <A as Z<_>>::N); }
+unsupported | const K: i32 = <A as Z<_>>::N; trait Z<T> { const N: i32 = 3; } struct A; impl Z<u8> for A { } impl Z<i8> for A {} fn main() { println!("{}", K); }
+ok | trait X { const N: i32 = 1; fn g() -> i32 { 5 } fn v(self) -> i32 where Self: Sized { 2 } fn r(&self) -> i32 { 6 } const M: i32 = <Self as X>::N + 1; } trait Y { const N: i32; } impl X for u8 {} impl X for str {} fn main() { }
+ok | trait X { const N: i32 = 1; fn g() -> i32 { 5 } fn v(self) -> i32 where Self: Sized { 2 } fn r(&self) -> i32 { 6 } fn f() -> i32 { <Self as X>::N } } trait Y { const N: i32; } impl X for u8 {} impl X for str {} fn main() { }
+ok | trait X { const N: i32 = 1; fn g() -> i32 { 5 } fn v(self) -> i32 where Self: Sized { 2 } fn r(&self) -> i32 { 6 } fn f() -> i32 { <Self as X>::g() } } trait Y { const N: i32; } impl X for u8 {} impl X for str {} fn main() { }
+ok | trait X { const N: i32 = 1; fn g() -> i32 { 5 } fn v(self) -> i32 where Self: Sized { 2 } fn r(&self) -> i32 { 6 } fn f(&self) -> i32 { <Self as X>::r(self) } } trait Y { const N: i32; } impl X for u8 {} impl X for str {} fn main() { }
+ok | trait X { const N: i32 = 1; fn g() -> i32 { 5 } fn v(self) -> i32 where Self: Sized { 2 } fn r(&self) -> i32 { 6 } fn f(self) -> i32 where Self: Sized { <Self as X>::v(self) } } trait Y { const N: i32; } impl X for u8 {} impl X for str {} fn main() { }
+ok | trait X { const N: i32 = 1; fn g() -> i32 { 5 } fn v(self) -> i32 where Self: Sized { 2 } fn r(&self) -> i32 { 6 } fn f(&self) -> i32 { let h = <Self as X>::g; h() } } trait Y { const N: i32; } impl X for u8 {} impl X for str {} fn main() { }
+ok | trait X { const N: i32 = 1; fn g() -> i32 { 5 } fn v(self) -> i32 where Self: Sized { 2 } fn r(&self) -> i32 { 6 } fn f(&self) -> i32 { let h = <Self as X>::r; h(self) } } trait Y { const N: i32; } impl X for u8 {} impl X for str {} fn main() { }
+unsized-value | trait X { const N: i32 = 1; fn g() -> i32 { 5 } fn v(self) -> i32 where Self: Sized { 2 } fn r(&self) -> i32 { 6 } fn f(self) -> i32 { <Self as X>::v(self) } } trait Y { const N: i32; } impl X for u8 {} impl X for str {} fn main() { }
+unknown-function | trait X { const N: i32 = 1; fn g() -> i32 { 5 } fn v(self) -> i32 where Self: Sized { 2 } fn r(&self) -> i32 { 6 } fn f(&self) -> i32 { <Self as X>::q() } } trait Y { const N: i32; } impl X for u8 {} impl X for str {} fn main() { }
+unknown-constant | trait X { const N: i32 = 1; fn g() -> i32 { 5 } fn v(self) -> i32 where Self: Sized { 2 } fn r(&self) -> i32 { 6 } fn f(&self) -> i32 { <Self as X>::Q } } trait Y { const N: i32; } impl X for u8 {} impl X for str {} fn main() { }
+missing-trait | trait X { const N: i32 = 1; fn g() -> i32 { 5 } fn v(self) -> i32 where Self: Sized { 2 } fn r(&self) -> i32 { 6 } fn f(&self) -> i32 { <Self as Y>::N } } trait Y { const N: i32; } impl X for u8 {} impl X for str {} fn main() { }
+missing-trait | trait X { const N: i32 = 1; fn g() -> i32 { 5 } fn v(self) -> i32 where Self: Sized { 2 } fn r(&self) -> i32 { 6 } } trait Y { const N2: i32 = <Self as X>::N; } fn main() { }
+missing-trait | trait X { const N: i32 = 1; fn g() -> i32 { 5 } fn v(self) -> i32 where Self: Sized { 2 } fn r(&self) -> i32 { 6 } } trait Y { fn f() { <Self as X>::g(); } } fn main() { }
+unsized-value | trait X { const N: i32 = 1; fn g() -> i32 { 5 } fn v(self) -> i32 where Self: Sized { 2 } fn r(&self) -> i32 { 6 } } impl X for str {} fn main() { <str as X>::v(*"a"); }
+unsized-value | trait X { fn g(self) -> Self; fn k() -> Self; } fn f<T: X + ?Sized>() { <T as X>::k(); } fn main() { }
+rust unsupported | trait Plain { type B; } impl Plain for u8 { type B = u8; } fn q<T>(_: T) where <u8 as Plain>::B: Plain { println!("a"); } fn main() { q(1); }
+missing-trait | trait Plain { type B; } impl Plain for u8 { type B = i8; } fn q<T>(_: T) where <u8 as Plain>::B: Plain { println!("a"); } fn main() { q(1); }
+ok | trait Plain { type B; } impl Plain for u8 { type B = u8; } struct S<T>(T) where <u8 as Plain>::B: Plain; fn main() { let s = S(1); }
+missing-trait | trait Z<T> { fn f(t: T) -> i32; } struct A; impl Z<u8> for A { fn f(t: u8) -> i32 { 1 } } impl Z<i8> for A { fn f(t: i8) -> i32 { 2 } } fn main() { println!("{}", <A as Z<_>>::f(3)); }
+unknown-type | trait Z { fn f() -> i32; } impl Z for Vec<u8> { fn f() -> i32 { 1 } } impl Z for Vec<i8> { fn f() -> i32 { 2 } } fn main() { println!("{}", <Vec<_> as Z>::f()); }
+missing-trait | trait Z { fn f(&self) -> i32; } impl Z for u8 { fn f(&self) -> i32 { 1 } } impl Z for i8 { fn f(&self) -> i32 { 2 } } fn main() { println!("{}", <_ as Z>::f(&1)); }
+unsupported | trait Z { const N: i32; } impl Z for Vec<u8> { const N: i32 = 5; } impl Z for Vec<i8> { const N: i32 = 5; } fn main() { println!("{}", <Vec<_> as Z>::N); }
+unknown-type | fn main() { let x = <_ as Default>::default(); }
+unknown-type | fn main() { let v = <Vec<_> as Default>::default(); }
+unknown-type | fn main() { let v = <Vec<_>>::new(); }
+unknown-type | fn main() { let f = <u64 as From<_>>::from; }
+unknown-path | use ::alloc::rc::Rc; fn main() { println!("{}", Rc::new(1)); }
+unknown-path | use alloc::rc::Rc; fn main() { println!("{}", Rc::new(1)); }
+unknown-type | fn main() { let v = alloc::vec::Vec::<u8>::new(); }
+syntax | fn main() { let v = ::alloc::vec::Vec::<u8>::new(); }
+unknown-type | fn f(x: alloc::rc::Rc<u8>) {} fn main() { }
+syntax | fn f(x: ::alloc::string::String) {} fn main() { }
+rust unsupported | extern crate alloc; use alloc::rc::Rc; fn main() { println!("{}", Rc::new(1)); }
+rust unsupported | extern crate alloc; fn main() { let v = alloc::vec::Vec::<u8>::new(); }
+rust unsupported | use ::core::cell::Cell; fn main() { println!("{}", core::mem::size_of::<Cell<u8>>()); }
+unknown-path | mod a { use alloc::rc::Rc; pub fn f() { println!("{}", Rc::new(1)); } } fn main() { a::f(); }
+unknown-type | mod a { pub fn f() { let v = alloc::vec::Vec::<u8>::new(); } } fn main() { a::f(); }
+unknown-type | mod a { pub fn f(x: alloc::rc::Rc<u8>) { } } fn main() { }
+rust unsupported | use std::alloc::Layout; fn main() { }
+unknown-path | use alloc; fn main() { }
+unknown-path | use alloc::*; fn main() { }
+unknown-path | use alloc::{rc::Rc, vec::Vec}; fn main() { }
+unknown-trait | impl alloc::fmt::Display for S { } struct S; fn main() { }
+unknown-trait | fn f<T: alloc::fmt::Debug>(t: T) {} fn main() { }
+unknown-type | fn main() { let v = nope::Vec::<u8>::new(); }
+unknown-type | fn main() { let v = nope::vec::Vec::<u8>::new(); }
+unknown-type | fn main() { let v: Vec<u8> = alloc::vec::Vec::new(); }
+unknown-type | fn main() { let v = nope::Option::<u8>::None; }
+unknown-type | fn main() { let v = nope::String::new(); }
+unknown-type | fn main() { let v = nope::option::Option::<u8>::Some(1); }
+rust unsupported | fn main() { let v = std::vec::Vec::<u8>::new(); let w = std::option::Option::<u8>::None; }
+unknown-type | fn main() { let v = std::nope::Vec::<u8>::new(); }
+unknown-type | fn main() { let v = std::Vec::<u8>::new(); }
+unknown-type | struct S<T>(T); impl<T> S<T> { fn n() {} } fn main() { nope::S::<u8>::n(); }
+ok | struct S<T>(T); impl<T> S<T> { fn n() {} } fn main() { crate::S::<u8>::n(); self::S::<u8>::n(); }
+ok | mod m { pub struct S<T>(pub T); impl<T> S<T> { pub fn n() {} } } fn main() { m::S::<u8>::n(); }
+unknown-type | mod m { pub struct S<T>(pub T); impl<T> S<T> { pub fn n() {} } } fn main() { m::nope::S::<u8>::n(); }
+unknown-type | fn main() { let v = nope::HashMap::<u8, u8>::new(); }
+ok | fn main() { let v = std::collections::HashMap::<u8, u8>::new(); }
+unknown-type | fn main() { let v = std::rc::Rc::<u8>::new(1); let w = nope::Rc::<u8>::new(1); }
+unknown-type | fn main() { let v = Vec::<u8>::with_capacity(nope::Vec::<u8>::new().len()); }
+unknown-type | fn main() { let v = std::string::Vec::<u8>::new(); }
+unknown-type | fn main() { let v = std::vec::Option::<u8>::None; }

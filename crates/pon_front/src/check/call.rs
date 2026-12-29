@@ -465,7 +465,9 @@ impl<'p, 's> Checker<'_, 'p, 's> {
                     Trait { of: trait_, args }
                 }
                 Some((this, of)) => {
-                    let this = self.tt.resolve(this, "", At::Fn).map_err(|e| self.trouble(self.before(name), e)).ok()?;
+                    let open = this.open() + of.args.iter().map(Type::open).sum::<usize>();
+                    self.tt.open = (0..open).map(|_| self.new_var(ANY)).collect();
+                    let this = self.tt.resolve_unsized(this).map_err(|e| self.trouble(self.before(name), e)).ok()?;
                     self.tt.trait_ref(this, of).map_err(|e| self.trouble(self.before(name), e)).ok()?.0
                 }
                 None => Trait { of: trait_, args: sig.around.gen_.types.iter().map(|_| self.tt.new_var()).collect() },

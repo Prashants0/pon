@@ -356,7 +356,7 @@ impl Flow<'_, '_, '_> {
         }
         let named = self.lives.clone();
         // `T::A` gets its number where it is first met.
-        for (t, _) in sig.generics.iter().flat_map(|g| &g.lasting).filter(|l| !matches!(l.0, Type::Param(_) | Type::Opaque(_))) { let _ = self.tt.resolve_unsized(t); }
+        for t in sig.generics.iter().flat_map(|g| g.lasting.iter().map(|l| &l.0).chain(&g.loose)).filter(|t| !matches!(t, Type::Param(_) | Type::Opaque(_))) { let _ = self.tt.resolve_unsized(t); }
         for i in 0..self.tt.params.len() {
             // The first parameter that has something of this type.
             let of = |p: &Type| { let mut has = false; p.walk(&mut |t| has |= matches!(t, Type::Param(k) if self.tt.frame.env.get(*k as usize) == Some(&(PARAM + i as u32)))); has };

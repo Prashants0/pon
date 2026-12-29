@@ -178,7 +178,7 @@ fn tree(lx: &mut Lexer, diags: &mut Vec<Diag>, before: &str, out: &mut Vec<Impor
         if matches!(&*word, "crate" | "super") && !(path.is_empty() || word == "super" && path.ends_with("super")) { diags.push(diag("syntax", at.0, at.1, format!("`{word}` can only stand at the beginning of a path"))); return None }
         if !itself && word != "self" {
             if !path.is_empty() { path += "::" }
-            path += if path.is_empty() && matches!(&*word, "core" | "alloc") { "std" } else { &word };
+            path += if path.is_empty() && word == "core" { "std" } else { &word };
         }
         if lx.tok == T::PathSep && !itself { lx.next(); continue }
         let (mut name, mut at) = (crate::written::last(&path).to_string(), at);
@@ -213,7 +213,7 @@ impl Sigs {
             let (first, rest) = path.split_once("::").map_or((&*path, None), |(a, b)| (a, Some(b)));
             let next = match (first, rest) {
                 ("crate" | "self", Some(rest)) => rest.to_string(),
-                ("core" | "alloc", Some(rest)) => format!("std::{rest}"),
+                ("core", Some(rest)) => format!("std::{rest}"),
                 ("std", _) => {
                     let short = plain(&path);
                     return if short.len() == path.len() { path } else { short.to_string().into() };

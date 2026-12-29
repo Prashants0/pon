@@ -335,6 +335,7 @@ impl<'s> Block<'_, 's> {
         let others: Vec<SymId> = self.tt.sigs.impls_of(is.of, true)
             .filter(|o| *o != sym && (is_std(*o) || self.tt.sigs.order(*o) < self.tt.sigs.order(sym)))
             .collect();
+        let calls = self.tt.sigs.impls_by_call();
         for o in others {
             let Some(other) = self.tt.impl_sig(o) else { continue };
             if self.tt.attempt(|tt| overlap(tt, (sym, s), (o, other))) {
@@ -342,6 +343,10 @@ impl<'s> Block<'_, 's> {
                 other.around.this.write_named(&mut n, &other.around.gen_.types);
                 let m = format!("{clash}, by `impl {} for {n}`", self.tt.sigs.name(is.of));
                 return self.say("conflicting-impls", m);
+            }
+            // Those that differ only in this are one type when code is made.
+            if !calls.is_empty() && [sym, o].iter().any(|i| calls.contains(i)) && self.tt.attempt(|tt| { tt.in_copy = true; let both = overlap(tt, (sym, s), (o, other)); tt.in_copy = false; both }) {
+                return self.say("unsupported", format!("`{trait_}` for `{this}` and another `impl` for function types that differ only in their lifetimes is not supported; wrap one of them in a struct"));
             }
         }
     }
@@ -723,11 +728,17 @@ fn overlap<'s>(tt: &mut Types<'s>, a: (SymId, &'s ImplSig), b: (SymId, &'s ImplS
     bounds_can_hold(tt, &bounds, 0)
 }
 
+/// Is there `fn(A)` or `dyn Fn(A)` in what the header names?
+pub(crate) fn by_call(s: &ImplSig, has: impl Fn(&Type) -> bool) -> bool { has(&s.around.this) || s.of.args.iter().any(has) }
+fn is_call(t: &Type) -> bool { match t { Type::Pointer(_) => true, Type::Dyn(of) => of.0.is_call(), _ => false } }
+pub(crate) fn has_call(t: &Type) -> bool { let mut any = false; t.walk(&mut |t| any |= is_call(t)); any }
+pub(crate) fn names_call(sigs: &Sigs, t: &Type, depth: u32) -> bool { names(sigs, t, depth, &is_call) }
 /// Is there an associated type in it, also by an alias?
-fn follows(sigs: &Sigs, t: &Type, depth: u32) -> bool {
+fn follows(sigs: &Sigs, t: &Type, depth: u32) -> bool { names(sigs, t, depth, &|t| matches!(t, Type::Assoc(_))) }
+fn names(sigs: &Sigs, t: &Type, depth: u32, is: &dyn Fn(&Type) -> bool) -> bool {
     let t = instance::expand_alias(sigs, false, t);
-    let mut any = matches!(*t, Type::Assoc(_));
+    let mut any = is(&t);
     // An alias without an end is reported where it stands.
-    if depth < 100 { t.walk_if(&mut |part| std::ptr::eq(part, &*t) || { any = any || follows(sigs, part, depth + 1); false }) }
+    if depth < 100 { t.walk_if(&mut |part| std::ptr::eq(part, &*t) || { any = any || names(sigs, part, depth + 1, is); false }) }
     any
 }
