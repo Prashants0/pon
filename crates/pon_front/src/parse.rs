@@ -2,7 +2,7 @@
 use crate::item::{check_binding, prim, skip_group, text, unexpected};
 use crate::lex::{self, Lexer, T};
 use crate::list::{List, reused};
-use crate::modules::Is;
+use crate::modules::Space;
 use crate::names::Import;
 use crate::scan::insert;
 use crate::{Prim, Type, diag, diag_fix};
@@ -156,7 +156,7 @@ pub enum K {
     AssertCmp,
     /// `c` message.
     Panic,
-    /// `std::process::exit(a)`. Only the checker makes these.
+    /// `std::process::exit(a)` or `abort()` with a = NONE. Only the checker makes these.
     Exit,
     /// An operation on memory, for the library only: `op` is an index into
     /// `library::RAW`, and `extra[b..b+c]` are the arguments.
@@ -357,8 +357,10 @@ pub struct Parser<'a> {
     pub diags: Vec<Diag>,
     /// What `use` brings into the blocks of the function.
     pub uses: Vec<Used>,
-    /// With what the path of each of them begins, and where that is.
-    begins: Vec<(Box<str>, (u32, u32))>,
+    /// The blocks of the function that the table of modules knows, by where they begin.
+    pub blocks: Vec<(u32, u16)>,
+    /// Those that were read, with where each begins and ends.
+    pub homes: Vec<(u32, u32, u16)>,
     /// The functions, constants and structs in it: where their block begins and ends, and their names.
     pub inner: Vec<[u32; 4]>,
     /// A syntax error ended parsing early.
@@ -393,7 +395,7 @@ impl<'a> Parser<'a> {
             nodes: List::with_room(n / 4 + 8),
             extra: List::with_room(n / 8 + 8),
             strs: Vec::new(), trees: Vec::new(), big: Vec::new(), types: Vec::new(), pats: Vec::new(), specs: Vec::new(), holes: Vec::new(), scope: crate::written::Scope { owner, ..Default::default() },
-            diags: Vec::new(), uses: Vec::new(), begins: Vec::new(), inner: Vec::new(),
+            diags: Vec::new(), uses: Vec::new(), blocks: Vec::new(), homes: Vec::new(), inner: Vec::new(),
             fatal: false,
             tmp: List::with_room(16),
             nest: 0,
@@ -481,6 +483,13 @@ impl<'a> Parser<'a> {
         let mut tail = NONE;
         let mut up = Up { flags: 0, depth: 0 };
         let (mut items, mut hidden) = (false, None);
+        // One that has items or a `use` in it is like a module.
+        let own = if self.blocks.is_empty() { None } else { self.blocks.iter().find(|b| b.0 == start).map(|b| b.1) };
+        let outer = own.map(|own| {
+            self.homes.push((start, 0, own));
+            let inside = self.scope.mods.map(|(m, _)| (m, own));
+            std::mem::replace(&mut self.scope.mods, inside)
+        });
         loop {
             if self.lx.tok == T::Hash && self.skip_allow() { continue }
             if self.in_function && matches!(self.lx.tok, T::OuterDoc | T::Hash | T::Fn | T::Struct | T::Const | T::Impl | T::Pub | T::ItemKw) && self.skip_item(start) { items = true; continue }
@@ -488,7 +497,7 @@ impl<'a> Parser<'a> {
                 T::RBrace => break,
                 T::Semi => { self.lx.next(); continue }
                 T::ItemKw if text(&self.lx) == b"use" => {
-                    if !self.begins_statement() { hidden = Some((self.lx.start, self.lx.end)) }
+                    if !self.begins_statement() || self.scope.mods.is_some() && own.is_none() { hidden = Some((self.lx.start, self.lx.end)) }
                     if !self.use_here(start, types) { break }
                     continue;
                 }
@@ -504,13 +513,16 @@ impl<'a> Parser<'a> {
             if is_tail { tail = id; break }
             self.tmp.push(id);
         }
-        if let (true, Some((s, e))) = (items, hidden) { self.diags.push(diag("unsupported", s, e, "no comment can stand before this in its line, because there are items in this function that may need it".into())) }
+        if let Some((s, e)) = hidden.filter(|_| items || self.scope.mods.is_some()) { self.diags.push(diag("unsupported", s, e, "a `use` can only stand here in the body of a function, and with no comment before it in its line".into())) }
         self.scope.known.truncate(known);
         self.nest -= 1;
         self.in_cond = cond;
         let end = self.lx.end;
         for u in &mut self.uses { if u.from == start { u.to = end } }
-        if !self.begins.is_empty() { self.unclear_begins(start) }
+        if let Some(home) = outer {
+            self.scope.mods = home;
+            for h in &mut self.homes { if h.0 == start { h.1 = end } }
+        }
         for i in &mut self.inner { if i[0] == start { i[1] = end } }
         self.lx.next();
         let a = self.extra.len() as u32;
@@ -567,63 +579,38 @@ impl<'a> Parser<'a> {
     fn use_here(&mut self, start: u32, types: usize) -> bool {
         self.lx.next();
         let list = crate::names::import(&mut self.lx, &mut self.diags);
-        if list.is_none() { self.fatal = true; self.lx.stop(); return false }
-        if self.scope.mods.is_some() { for i in list.iter().flatten() { let first = i.path.split("::").next().unwrap_or(""); if !matches!(first, "crate" | "self" | "super") { self.begins.push((first.into(), i.at)) } } }
-        for mut i in list.map(|l| self.brought(l)).into_iter().flatten() {
+        let Some(mut list) = list else { self.fatal = true; self.lx.stop(); return false };
+        // The table of modules knows what it brings.
+        if self.scope.mods.is_some() { return true }
+        crate::names::at_root(&mut list, &mut self.diags);
+        for mut i in list {
             // The path may begin with what another `use` brings in.
             let (first, rest) = i.path.split_at(i.path.find("::").unwrap_or(i.path.len()));
             if let Some(k) = self.scope.known.iter().rev().find(|k| *k.0 == *first) { i.path = format!("{}{rest}", k.1).into() }
             if i.name.is_empty() { self.uses.push(Used { from: start, to: 0, is: i }); continue }
-            if self.scope.mods.is_none() && !i.path.contains("::") && i.path != i.name { self.diags.push(diag("unsupported", i.at.0, i.at.1, format!("`{}` cannot have another name inside a function; put this `use` at the beginning of the file", i.path))) }
+            if !i.path.contains("::") && i.path != i.name { self.diags.push(diag("unsupported", i.at.0, i.at.1, format!("`{}` cannot have another name inside a function; put this `use` at the beginning of the file", i.path))) }
             let src = self.lx.src;
             let star = |at: (u32, u32)| src[at.0 as usize] == b'*';
             if self.uses.iter().any(|u| u.from == start && u.is.name == i.name && !star(u.is.at)) && !star(i.at) {
                 self.diags.push(diag("duplicate-name", i.at.0, i.at.1, format!("`{}` is defined more than once", i.name)));
             }
-            let mut before = String::new();
-            for t in &self.types[types..] { before.push(' '); t.0.write(&mut before) }
-            if before.split(|c: char| c != '_' && !c.is_alphanumeric()).any(|w| *w == *i.name) {
-                // What follows would only say that this type is another one.
-                self.stop(diag("unsupported", i.at.0, i.at.1, format!("this block uses the type `{}` before this; put the `use` first", i.name)));
-                return false;
+            // A function is no name of a type.
+            if !i.path.starts_with("std::") || crate::names::is_in(&i.path, Space::Type) {
+                let mut before = String::new();
+                for t in &self.types[types..] { before.push(' '); t.0.write(&mut before) }
+                if before.split(|c: char| c != '_' && !c.is_alphanumeric()).any(|w| *w == *i.name) {
+                    // What follows would only say that this type is another one.
+                    self.stop(diag("unsupported", i.at.0, i.at.1, format!("this block uses the type `{}` before this; put the `use` first", i.name)));
+                    return false;
+                }
+                // What a `*` brings gives way to what is written out, and two of them to nothing.
+                let same = || self.uses.iter().filter(|u| u.from == start && u.is.name == i.name);
+                if !star(i.at) || same().next().is_none() { self.scope.known.push((i.name.clone(), i.path.clone())) }
+                else if same().all(|u| star(u.is.at)) && same().any(|u| u.is.path != i.path) { self.scope.known.push((i.name.clone(), format!("?vague{}{}", crate::modules::SEP, i.name).into())) }
             }
-            // What a `*` brings gives way to what is written out, and two of them to nothing.
-            let real = |path: &str| self.scope.mods.map_or_else(|| path.to_string(), |(m, home)| m.real(home, path).into_owned());
-            let same = || self.uses.iter().filter(|u| u.from == start && u.is.name == i.name);
-            if !star(i.at) || same().next().is_none() { self.scope.known.push((i.name.clone(), i.path.clone())) }
-            else if same().all(|u| star(u.is.at)) && same().any(|u| real(&u.is.path) != real(&i.path)) { self.scope.known.push((i.name.clone(), format!("?vague{}{}", crate::modules::SEP, i.name).into())) }
             self.uses.push(Used { from: start, to: 0, is: i });
         }
         true
-    }
-    /// What a `use` begins with may not be brought by a `*` of the block from `start` on and be something else outside of that.
-    #[cold]
-    fn unclear_begins(&mut self, start: u32) {
-        let Some((m, home)) = self.scope.mods else { return };
-        let is_type = |is: &Is| match is { Is::Module(_) => true, Is::Item(i) => crate::modules::short(i).starts_with(|c: char| c.is_ascii_uppercase()) };
-        let (src, end) = (self.lx.src, self.lx.end);
-        let star = |u: &Used| src[u.is.at.0 as usize] == b'*';
-        for (name, at) in self.begins.iter().filter(|b| (start..end).contains(&b.1.0)) {
-            if self.uses.iter().any(|u| u.from >= start && !star(u) && u.is.name == *name && (u.from..u.to).contains(&at.0)) { continue }
-            let Ok(outside) = m.find(home, name, true) else { continue };
-            if self.uses.iter().any(|u| u.from == start && star(u) && u.is.name == *name && m.find(home, &u.is.path, true).is_ok_and(|is| is_type(&is) && is != outside)) {
-                self.diags.push(diag("ambiguous", at.0, at.1, format!("a `*` in this block brings another `{name}`; begin this path with `crate`, `self` or `super`")));
-            }
-        }
-    }
-    /// What a `use` in a function brings: a `*` after a module stands for all that is in that.
-    fn brought(&mut self, mut list: Vec<Import>) -> Vec<Import> {
-        let Some((m, home)) = self.scope.mods else { crate::names::at_root(&mut list, &mut self.diags); return list };
-        let mut all = vec![];
-        for i in list {
-            let known = self.scope.known.iter().any(|k| *k.0 == *i.path.split("::").next().unwrap_or(""));
-            match m.find(home, &i.path, i.name.is_empty()) {
-                Ok(Is::Module(of)) if i.name.is_empty() => all.extend(m.all(home, of).filter(|n| &*n.name != "_").map(|n| Import { name: (&*n.name).into(), at: i.at, path: format!("{}::{}", i.path, n.name).into() })),
-                Err(_) if !known => { let name = m.real(home, &i.path); self.diags.push(diag("unknown-path", i.at.0, i.at.1, format!("there is no `{}` here", if name.starts_with('?') { name } else { (&*i.path).into() }))) }
-                _ => all.push(i),
-            }
-        }
-        all
     }
 
     /// One statement, and whether it is the block's final value.
@@ -1752,7 +1739,7 @@ impl<'a> Parser<'a> {
     }
     /// The `..value` of a struct literal, and those of its `count` fields that come from it.
     pub fn rest_of(&self, n: Node, count: u32) -> Option<(u32, Vec<u32>)> {
-        if n.op != REST { return None }
+        if n.op & REST == 0 { return None }
         let first = n.a as usize + NAME;
         let given = |k: &u32| (0..n.b as usize).any(|i| self.extra[first + i * 4 + 2] == *k);
         Some((self.extra[first + n.b as usize * 4], (0..count).filter(|k| !given(k)).collect()))

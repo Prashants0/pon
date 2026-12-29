@@ -713,7 +713,7 @@ fn documented(lx: &mut Lexer, diags: &mut Vec<Diag>, what: &str, close: T, mark:
 /// The fields in `{ x: i32 }` or `(i32)`, up to just after what closes them.
 /// The name of an item with the modules around it.
 pub fn in_module(mods: Option<(&Modules, u16)>, name: &str) -> String {
-    match mods { Some((m, at)) if at != 0 => format!("{}{SEP}{name}", m.list[at as usize].path), _ => name.into() }
+    match mods { Some((m, at)) if m.module(at) != 0 => format!("{}{SEP}{name}", m.list[m.module(at) as usize].path), _ => name.into() }
 }
 fn fields(lx: &mut Lexer, diags: &mut Vec<Diag>, scope: &mut Scope, close: T, at: &mut Vec<FieldAt>) -> Option<Vec<FieldSig>> {
     lx.next();

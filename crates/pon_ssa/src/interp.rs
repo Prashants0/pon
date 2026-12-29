@@ -310,7 +310,13 @@ impl State {
             }
             CFn::Fwrite => { self.print_bytes(a[0], a[1] * a[2])?; return Ok(a[2]) }
             CFn::Signal | CFn::Strerror => return Ok(0),
-            CFn::Stdout | CFn::Errno | CFn::Stdin => return self.mem.constant(&[0; 8]).ok_or(Stop::Limit),
+            CFn::Stdout => {
+                // The interpreter prints immediately. Equal current and base
+                // pointers in the Darwin FILE indicate no pending bytes.
+                let file = self.mem.constant(&[0; 32]).ok_or(Stop::Limit)?;
+                return self.mem.constant(&file.to_le_bytes()).ok_or(Stop::Limit);
+            }
+            CFn::Errno | CFn::Stdin => return self.mem.constant(&[0; 8]).ok_or(Stop::Limit),
             CFn::Getenv | CFn::GetLine | CFn::Flush | CFn::Ferror => return Ok(0),
             CFn::Malloc => return self.mem.malloc(a[0]).ok_or(Stop::Limit),
             CFn::Calloc => {
@@ -319,11 +325,13 @@ impl State {
                 self.mem.write(at, &vec![0; n as usize]).map_err(broken)?;
                 return Ok(at);
             }
+            CFn::Write if a[0] == 1 => { self.print_bytes(a[1], a[2])?; return Ok(a[2]); }
             CFn::Write => {
                 let b = self.mem.read(a[1], a[2]).map_err(broken)?;
                 self.stderr.push_str(&String::from_utf8_lossy(b));
                 return Ok(a[2]);
             }
+            CFn::Abort => return Err(Stop::Exit(134)),
             CFn::Exit => return Err(Stop::Exit(a[0] as i32)),
             CFn::Realloc => return self.mem.realloc(a[0], a[1]).map_err(broken)?.ok_or(Stop::Limit),
             CFn::Free => self.mem.free(a[0]),

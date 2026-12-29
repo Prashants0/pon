@@ -3,8 +3,6 @@ ok | fn main() { let a = [1, 2]; println!("{}", std::ptr::eq(&a[0], &a[1])); }
 ok | use std::ptr; fn main() { let a = [1, 2]; println!("{}", ptr::eq(&a[0], &a[1])); }
 ok | use std::ptr::eq; fn main() { let a = [1, 2]; println!("{}", eq(&a[0], &a[1])); }
 unknown-type | fn main() { let a = [1, 2]; println!("{}", std::ptr::eqq(&a[0], &a[1])); }
-rust unsupported | use std::time::Instant; fn main() { let t = Instant::now(); println!("{}", t.elapsed().as_secs() > 5); }
-rust unsupported | fn main() { let t = std::time::Instant::now(); println!("{}", t.elapsed().as_secs() > 5); }
 ok | use std::rc::Rc; fn main() { let t = Rc::new(5); println!("{}", t); }
 ok | use std::cell::RefCell; struct S { a: RefCell<i32> } fn main() { let t = S { a: RefCell::new(5) }; println!("{}", t.a.borrow()); }
 ok | struct S { a: std::cell::RefCell<i32> } fn main() { let t = S { a: std::cell::RefCell::new(5) }; println!("{}", t.a.borrow()); }
@@ -21,7 +19,6 @@ unknown-method | fn main() { let c = 5i32.cheked_add(4); println!("{c:?}"); }
 rust unsupported | use std::collections::LinkedList; fn main() { let l: LinkedList<i32> = LinkedList::new(); println!("{}", l.len()); }
 unknown-method | use std::collections::HashMap; fn main() { let mut m: HashMap<i32, i32> = HashMap::new(); m.shrink_to_fit(); println!("{}", m.length()); }
 unknown-method | use std::collections::BTreeMap; fn main() { let mut m: BTreeMap<i32, i32> = BTreeMap::new(); m.insrt(4, 5); println!("{}", m.len()); }
-rust unsupported | fn main() { std::thread::sleep(std::time::Duration::from_millis(1)); }
 ok | fn main() { let s = std::env::args().count(); println!("{}", s > 0); }
 ok | use std::io::{self, BufRead}; fn main() { for l in io::stdin().lock().lines() { println!("{}", l.unwrap()); } }
 ok | use std::io::Write; fn main() { std::io::stdout().flush().unwrap(); }

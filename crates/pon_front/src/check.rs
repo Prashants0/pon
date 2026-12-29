@@ -10,6 +10,7 @@ use crate::builtin::{self, Arg, BY_MUT, BY_REF, BY_VALUE, CLONE, CONCAT, Gives, 
 use crate::instance::{self, BOXED};
 use crate::item::{Header, prim};
 use crate::list::{List, reused};
+use crate::modules::Space;
 use crate::parse::*;
 use crate::scan::insert;
 use crate::traits::{Trait, Want};
@@ -312,10 +313,18 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
     fn span(&self, n: u32) -> (u32, u32) { let n = &self.p.nodes[n as usize]; (n.start, n.end) }
     fn text(&self, (s, e): (u32, u32)) -> String { String::from_utf8_lossy(self.p.src(s, e)).into_owned() }
     /// A name that means nothing here, from which `modules::explain` sees why.
-    fn unknown(&self, [qs, qe, s, e, _]: [u32; NAME]) -> String {
-        let name = self.text((if qe == 0 || qe == IN_TYPES { s } else { qs }, e));
-        match self.tt.here(&name) { n if n.starts_with('?') => n.into_owned(), _ => name }
+    fn unknown(&self, name @ [qs, qe, s, e, _]: [u32; NAME]) -> String {
+        let (of, last) = self.real(name);
+        if of.first().or(last.first()) == Some(&b'?') { return String::from_utf8_lossy(&if of.is_empty() { last.into_owned() } else { [&*of, b"::", &*last].concat() }).into_owned() }
+        self.text((if qe == 0 || qe == IN_TYPES { s } else { qs }, e))
     }
+    /// The modules, and the one or the block that this place in the text is in.
+    fn home(&self, at: u32) -> Option<(&'s crate::modules::Modules, u16)> {
+        let (m, home) = self.tt.modules()?;
+        Some((m, self.p.homes.iter().filter(|h| (h.0..h.1).contains(&at)).max_by_key(|h| h.0).map_or(home, |h| h.2)))
+    }
+    /// What a path that is written at `at` means.
+    fn here<'n>(&self, path: &'n str, at: u32, space: Space) -> std::borrow::Cow<'n, str> { match self.home(at) { Some((m, home)) => m.real(home, path, space), None => self.tt.real(path) } }
     fn show(&self, t: Tv) -> String { self.tt.show(&self.tt.vars, t) }
 
     // -------------------------------------------- Types
@@ -773,7 +782,7 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
             let d = &self.c.decls[i as usize];
             d.hash == hash && self.p.src(d.start, d.end) == name && self.p.sees(start, d.start)
         })?;
-        if self.p.uses.is_empty() && self.p.inner.is_empty() || !self.is_hidden(self.c.decls[i as usize].start, (start, end)) { Some(i) } else { None }
+        if self.p.uses.is_empty() && self.p.inner.is_empty() && self.p.homes.is_empty() || !self.is_hidden(self.c.decls[i as usize].start, (start, end)) { Some(i) } else { None }
     }
     /// Does the name at `at` mean an item of a block around it, or what a `use` brings there, and not the variable
     /// that is declared at `decl`? Those hide a variable from outside of the block, wherever in it they stand.
@@ -782,10 +791,11 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
     fn is_hidden(&self, decl: u32, at: (u32, u32)) -> bool {
         let name = self.p.src(at.0, at.1);
         let between = |from, to| (from..to).contains(&at.0) && !(from..to).contains(&decl);
+        if let Some((m, _)) = self.tt.modules() { return std::str::from_utf8(name).is_ok_and(|name| self.p.homes.iter().any(|h| between(h.0, h.1) && m.named(h.2, name, Space::Value).is_some())) }
         let is_value = |s: &Sig| match s { Sig::Fn(_) | Sig::Const(_) => true, Sig::Struct(s) => s.variants.is_none() && s.form != crate::Form::Named, _ => false };
-        self.p.inner.iter().any(|i| between(i[0], i[1]) && self.p.src(i[2], i[3]) == name && self.known_as((i[2], i[3]), crate::lex::hash(name)).is_some_and(|k| is_value(k.1)))
+        self.p.inner.iter().any(|i| between(i[0], i[1]) && self.p.src(i[2], i[3]) == name && self.sigs.lookup_hashed(name, crate::lex::hash(name)).is_some_and(|k| is_value(k.1)))
             || self.p.uses.iter().filter(|u| between(u.from, u.to) && (u.is.name.is_empty() || u.is.name.as_bytes() == name)).any(|u| {
-                let path = self.tt.here(&u.is.path);
+                let path = self.tt.real(&u.is.path);
                 let has = |of: &str, v: &[u8]| matches!(self.tt.look(of), Some((_, Sig::Struct(s))) if s.variants.iter().flatten().any(|w| w.name.as_bytes() == v && w.form != crate::Form::Named));
                 // A `*` after a module has been written out.
                 if u.is.name.is_empty() { return has(&path, name) }
@@ -797,7 +807,7 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
     }
 
     /// Block imports must resolve even if no expression mentions them.
-    /// Files with modules already do this in Parser::brought.
+    /// In files with modules, the table has done this.
     #[cold]
     fn check_imports(&mut self) {
         for u in &self.p.uses {
@@ -1138,7 +1148,11 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
     }
     /// Replace a node by the value of a constant.
     fn named_constant(&mut self, id: u32, sym: SymId) -> Tv {
+        // Resolve the library constant's field names in its own scope.
+        let outer = self.tt.frame.std;
+        self.tt.frame.std = crate::is_std(sym);
         let v = self.tt.constant(sym);
+        self.tt.frame.std = outer;
         if let (Ok((t, i)), Some(Sig::Const(c))) = (&v, self.sigs.signature(sym)) && c.place { return self.place_of(id, *t, *i, sym) }
         self.constant_is(id, v)
     }
@@ -1231,7 +1245,7 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
         let name = self.p.src(at.0, at.1);
         let prelude = |c: &Self| std::str::from_utf8(name).ok().filter(|n| crate::names::is_prelude(n)).and_then(|n| c.sigs.look(n, false)).filter(|f| matches!(f.1, Sig::Fn(_)));
         match self.global(path).filter(|_| !self.tt.frame.std).or_else(|| prelude(self)) {
-            Some((_, s)) if self.is_only_a_type(s) => { self.only_a_type("not-a-value", at); return ERR }
+            Some((_, Sig::Alias(_))) => { self.only_a_type("not-a-value", at); return ERR }
             // A value is only made of a name with a capital letter.
             Some((_, Sig::Struct(s))) if s.variants.is_none() && s.form != crate::Form::Named => {
                 self.small_letter(at);
@@ -1316,14 +1330,15 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
         }
         let one = qualifier.strip_prefix(b"std::").unwrap_or(qualifier);
         // What a number type has itself comes before what a trait gives it.
-        let own = prim(one).is_some_and(|t| name == b"BITS" && is_int_ty(t as Tv) || consts::builtin128(t as Tv, name).is_some());
+        let one = self.number_type(one);
+        let own = one.is_some_and(|t| name == b"BITS" && is_int_ty(t as Tv) || consts::builtin128(t as Tv, name).is_some());
         match self.arity(path).filter(|_| !own) {
             Some((_, true)) => return if let Some(c) = self.named_callee(path, typed) { self.constant_of(id, &c, (s, e)) } else { ERR },
             Some((count, _)) => return self.function_value(id, n, path, typed, count, exp),
             None => {}
         }
         if typed[1] > 0 { self.no_types(path) }
-        if let Some(t) = prim(one) {
+        if let Some(t) = one {
             if name == b"BITS" && is_int_ty(t as Tv) { self.set_constant(id, bits_of(t as Tv) as u64); return U32 }
             let Some(bits) = consts::builtin128(t as Tv, name) else {
                 let m = format!("`{}` has no constant `{}` in Pon", self.text((qs, qe)), self.text((s, e)));
@@ -1332,6 +1347,10 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
             };
             self.set_constant128(id, bits);
             return t as Tv;
+        }
+        if qualifier == b"std::time" && name == b"UNIX_EPOCH"
+            && let Some((sym, Sig::Const(_))) = instance::std_item("UNIX_EPOCH") {
+            return self.named_constant(id, sym);
         }
         if qualifier == b"std::f64::consts" {
             if let Some(v) = consts::of_f64(name) {
@@ -1357,6 +1376,17 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
         }
     }
 
+    /// The type without a declaration that this names, itself or as an alias.
+    fn number_type(&self, name: &[u8]) -> Option<Prim> {
+        if let found @ Some(_) = prim(name) { return found }
+        let mut is = self.sigs.lookup_hashed(name, crate::lex::hash(name))?.1;
+        for _ in 0..8 {
+            let Sig::Alias(a) = is else { return None };
+            match &a.ty { crate::Type::Prim(p) => return Some(*p), t => is = self.sigs.lookup(crate::modules::name_in(t)?)?.1 }
+        }
+        None
+    }
+
     /// The item of the file that a path names, if it is not a part of another.
     fn global(&self, path: [u32; NAME]) -> Option<(SymId, &'s Sig)> {
         if path[1] == 0 && self.p.uses.is_empty() && !self.sigs.has_uses() { return self.sigs.lookup_hashed(self.p.src(path[2], path[3]), path[4]) }
@@ -1370,7 +1400,7 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
             ("Self", _) if let Some(t) = &self.p.scope.this => self.tt.resolve(t, "", At::Fn),
             ("Self", Some(owner)) => self.tt.named(owner),
             ("Self", None) => Err(Trouble::Report("unknown-type", "`Self` is only allowed inside `impl`".into(), None)),
-            (name, _) => { let name = self.tt.here(name); self.tt.named(&name) }
+            (name, _) => { let name = self.here(name, at.0, Space::Type); self.tt.named(&name) }
         };
         r.map_err(|t| self.trouble(at, t)).ok()
     }
@@ -1382,12 +1412,10 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
         full.extend_from_slice(self.sigs.name(s.sym).as_bytes());
         full.extend_from_slice(b"::");
         full.extend_from_slice(name);
+        if crate::is_std(s.sym) {
+            return instance::std_item(std::str::from_utf8(&full).ok()?).filter(|(_, sig)| matches!(sig, Sig::Const(_)));
+        }
         self.sigs.lookup_hashed(&full, crate::lex::hash(&full)).filter(|f| !self.tt.is_hidden(f.0))
-    }
-    /// What a name alone means that is no variable.
-    fn known_as(&self, (s, e): (u32, u32), hash: u32) -> Option<(SymId, &'s Sig)> {
-        if self.tt.modules().is_none() { return self.sigs.lookup_hashed(self.p.src(s, e), hash) }
-        self.sigs.lookup(&self.tt.here(&self.text((s, e))))
     }
 
     #[cold]
@@ -2178,7 +2206,7 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
         // Already found to be what is in a `Box`.
         if n.c == NONE { return self.res(self.c.tys[id as usize]) }
         let name = self.p.src(n.b, n.c);
-        if !(self.tt.frame.std && matches!(name, b"at" | b"data")) { self.unbox(n.a); }
+        if !(self.tt.frame.std && matches!(name, b"at" | b"data" | b"own" | b"text")) { self.unbox(n.a); }
         let t = self.single(n.a);
         if t == ERR { return ERR }
         if t == NEVER || self.is_unknown(t) { self.unknown_type(n.a); return ERR }
@@ -2304,7 +2332,7 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
             let v = self.expr(value, want);
             if let Exp::Has(w) = want { self.coerce(value, v, w); }
         }
-        if n.op == REST {
+        if n.op & REST != 0 {
             let rest = self.p.extra[first as usize + n.b as usize * 4];
             let v = self.expr(rest, Exp::Has(t));
             if way != NONE { self.report("wrong-variant", at, "only the fields of a struct can come from `..`, not those of a variant; write every field".into(), None) }
@@ -2488,7 +2516,10 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
             if typed > 0 { self.no_types(self.name_before(n.b)) }
             return self.builtin_call(id, n, t, op, at);
         }
-        if let Some(inner) = self.unbox(n.a) { t = inner }
+        // Cow has its own methods and Clone, which precede str in method lookup.
+        let on_cow = matches!(name, b"whole" | b"into_owned" | b"clone" | b"to_owned" | b"as_ref" | b"deref")
+            && self.tt.as_struct(self.base_of(t)).is_some_and(|s| instance::is_std(s.sym) && self.sigs.name(s.sym) == "Cow");
+        if !on_cow && let Some(inner) = self.unbox(n.a) { t = inner }
         // What these compare is the reference itself, if there is one behind it.
         let compares = matches!(name, b"eq" | b"ne" | b"lt" | b"le" | b"gt" | b"ge" | b"cmp" | b"partial_cmp") && self.is_reference(self.behind(t));
         if compares && self.tt.kind(t) == Some(Kind::RefMut) && let Some(t) = self.found_method(id, n, exp) { return t }
@@ -2937,6 +2968,7 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
             (b"String", b"from") => (make::TEXT, 1),
             (b"char", _) if let Some(t) = self.char_function(id, n, name, (s, e)) => return Some(t),
             (b"std::process", b"exit") => (0, 1),
+            (b"std::process", b"abort") => (0, 0),
             // The library has more of them.
             (b"Vec" | b"String", _) if crate::instance::std_item(&format!("{}::{}", String::from_utf8_lossy(q), String::from_utf8_lossy(name))).is_some() => return None,
             (b"Vec" | b"String", _) => {
@@ -2961,8 +2993,10 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
         self.heavy = true;
         let kind = if q == b"std::process" { K::Exit } else { K::Make };
         let result = if kind == K::Exit {
-            let t = self.expr(first, Exp::Has(I32));
-            self.coerce(first, t, I32);
+            if first != NONE {
+                let t = self.expr(first, Exp::Has(I32));
+                self.coerce(first, t, I32);
+            }
             NEVER
         } else if op == make::TEXT {
             self.c.needs_flow = true;
@@ -3051,21 +3085,10 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
         self.arguments(n, f, 0, name)
     }
 
-    /// Does its name mean a type and nothing else, and is it an alias, or could a `*` bring something else of that name?
-    #[cold]
-    pub(super) fn is_only_a_type(&self, sig: &Sig) -> bool {
-        matches!(sig, Sig::Alias(_)) || self.tt.modules().is_some_and(|m| m.0.any_star()) && match sig { Sig::Trait(_) => true, Sig::Struct(s) => s.variants.is_some() || s.form == crate::Form::Named, _ => false }
-    }
     /// Such a name is used as a function, value or pattern.
     #[cold]
     pub(super) fn only_a_type(&mut self, code: &'static str, at: (u32, u32)) {
-        let code = if self.tt.modules().is_some_and(|m| m.0.any_star()) { "unsupported" } else { code };
         self.report(code, at, format!("`{}` is a type here, and cannot be used like that; write the name of a struct or variant itself, or its whole path", self.text(at)), None);
-    }
-
-    #[cold]
-    pub(super) fn closed(&mut self, at: (u32, u32)) {
-        self.report("private", at, format!("`{}` has private fields, so only its module can make one or take it apart, and only by a name that it has there", self.text(at)), None);
     }
 
     /// The function a call names; None after reporting that there is none.
@@ -3079,9 +3102,8 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
         let found = if self.tt.frame.std { std::str::from_utf8(name).ok().and_then(|n| self.sigs.look(n, true)) } else { self.global(path) }.or_else(|| std::str::from_utf8(name).ok().filter(|n| crate::names::is_prelude(n)).and_then(|n| self.sigs.look(n, false)));
         match found {
             Some((sym, Sig::Fn(f))) => Some((sym, f)),
-            Some((_, s)) if self.is_only_a_type(s) => { self.only_a_type("not-a-function", at); None }
+            Some((_, Sig::Alias(_))) => { self.only_a_type("not-a-function", at); None }
             Some((_, Sig::Struct(s))) if s.variants.is_none() && s.form == crate::Form::Tuple && !name[0].is_ascii_uppercase() => { self.small_letter(at); None }
-            Some((_, Sig::Struct(s))) if s.is_closed() => { self.closed(at); None }
             Some(_) => { self.report("not-a-function", at, format!("`{}` is not a function", self.text(at)), None); None }
             None => { self.no_function(path); None }
         }
@@ -3095,7 +3117,7 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
             self.report("unknown-function", at, m, Some(insert(at.0, p, "say where it is")));
             return;
         }
-        if let Some(m) = crate::rust_names::lacking(&self.tt.here(&self.text(at))) { self.report("unsupported", at, m.into(), None); return }
+        if let Some(m) = crate::rust_names::lacking(&self.here(&self.text(at), at.0, Space::Value)) { self.report("unsupported", at, m.into(), None); return }
         if let Some(path) = crate::names::item_of(&self.text(at)) {
             let m = format!("there is no function `{}` in this file; for that of the library write `{path}`", self.text(at));
             self.report("unknown-function", at, m, Some(use_instead(at, path)));
@@ -3236,6 +3258,18 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
         if object && have != to {
             let want = self.tt.def(target, to, 0);
             return self.become_object(a, want, have, to);
+        }
+        // Use the library Deref implementation to produce the byte slice and
+        // its length. The owner itself is a single-word reference.
+        if target == Kind::Ref && have != to && let (Some(h), Some(w)) = (self.tt.as_struct(have), self.tt.as_struct(to))
+            && instance::is_std(h.sym) && instance::is_std(w.sym)
+            && matches!((self.sigs.name(h.sym), self.sigs.name(w.sym)), ("PathBuf", "Path") | ("OsString", "OsStr")) {
+            if n.kind == K::Ref { self.fix_address(n.a); }
+            self.star(a);
+            self.wrap(a, K::Deref, to);
+            self.shared_deref(a, self.node(a).a, have, to);
+            self.wrap(a, K::Ref, want);
+            return true;
         }
         // Array unsizing applies directly to a reference. Deref coercion
         // may reach a slice (e.g. through Vec), but cannot also unsize.
@@ -3391,9 +3425,9 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
     fn compound(&mut self, id: u32, n: Node, ty: Tv, t: Tv) -> Option<Tv> {
             let r = self.res(t);
             if (ty >= STRUCT || r >= STRUCT) && ty != STRING && self.overloaded(id, n.op, true, (n.a, ty), (n.b, r)).is_some() { return Some(UNIT) }
-            // The template called an assignment trait. Even if its instance uses
-            // scalar arithmetic, the receiver is evaluated before the argument.
-            if self.plan.is_some() && self.planned(id).is_some() { self.p.nodes[id as usize].c = 1 }
+            // The template called an assignment trait, or a number gets a reference, for which Rust calls
+            // one too. Even if this is scalar arithmetic, the receiver comes before the argument.
+            if ty != STRING { self.p.nodes[id as usize].c = (self.plan.is_some() && self.planned(id).is_some() || self.is_reference(r)) as u32 }
             let b = self.node(n.b);
             // Rust then evaluates the left side first, as nobody expects.
             if b.kind == K::Ref && t != ERR && ty < STRUCT {

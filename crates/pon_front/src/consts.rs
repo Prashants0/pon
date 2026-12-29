@@ -59,7 +59,7 @@ fn value_in(tt: &mut Types, text: &str, ty: Tv, (owner, of): (&str, SymId), leng
         return Ok(tt.keep_tree(ty, &w.is));
     }
     // The names in the length of an array begin at the root of the file.
-    let home = tt.sigs.modules().map_or(0, |m| if length { NOWHERE } else { m.home_of(if of == NOBODY { owner } else { tt.sigs.name(of) }) });
+    let home = tt.sigs.modules().map_or(0, |m| if length { NOWHERE } else { m.stands(if of == NOBODY { owner } else { tt.sigs.name(of) }) });
     let home = std::mem::replace(&mut tt.home, home);
     let r = value_here(tt, text, ty, (owner, of));
     tt.home = home;

@@ -531,7 +531,12 @@ impl<'s> Types<'s> {
     }
     /// None admits every candidate. A known non-struct cannot match a named struct.
     fn impl_owner(&self, t: Tv) -> Option<SymId> {
-        (!is_var(t)).then(|| self.as_struct(t).map_or(SymId(0), |s| s.sym))
+        let t = self.find(t);
+        if is_var(t) { return None; }
+        // Match the primitive tags in pre::impls_of. User symbols can have
+        // small numbers too, but cannot name a concrete library receiver.
+        if t < STRUCT { return Some(SymId(t + 1)); }
+        Some(self.as_struct(t).filter(|s| is_std(s.sym)).map_or(SymId(0), |s| s.sym))
     }
     /// Could it be this one, going by the first name in its type?
     fn may_fit(&self, sym: SymId, is: &Trait) -> bool {

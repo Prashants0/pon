@@ -18,8 +18,9 @@ pub struct Tree { mods: Vec<Mod>, main: String }
 const VIS: [&str; 6] = ["pub ", "pub ", "pub ", "", "pub(crate) ", "pub(super) "];
 fn names(k: Kind) -> &'static [&'static str] {
     match k {
-        Fn => &["f", "g", "h"], Generic => &["any", "f"], Fixed => &["fixed", "g"], Number => &["K", "J"], Size => &["N", "J"], Type => &["S", "T"], Alias => &["A", "T"],
-        Choice => &["E", "S"], Trait => &["P", "Q", "R"], Module => &["a", "b", "c", "d", "f"], Block | All => &[""],
+        // Many are names of types and of values, which are not the same thing.
+        Fn => &["f", "g", "h", "T", "P", "a"], Generic => &["any", "f", "Q"], Fixed => &["fixed", "g", "S"], Number => &["K", "J", "P", "T"], Size => &["N", "J", "Q"], Type => &["S", "T", "P"], Alias => &["A", "T", "K"],
+        Choice => &["E", "S"], Trait => &["P", "Q", "R", "S"], Module => &["a", "b", "c", "d", "f", "T"], Block | All => &[""],
     }
 }
 const KINDS: [Kind; 14] = [Fn, Fn, Generic, Fixed, Number, Size, Type, Type, Alias, Choice, Trait, Block, Block, Block];
@@ -204,7 +205,7 @@ impl Tree {
     fn term(&self, r: Rnd, m: usize) -> String { (0..6).find_map(|_| self.term_of(r, m)).unwrap_or_else(|| format!("n + {}", r(9))) }
     fn term_of(&self, r: Rnd, m: usize) -> Option<String> {
         let method = pick(r, &["p", "q"]);
-        Some(match r(16) {
+        Some(match r(21) {
             0 => format!("{}(n - 1)", self.path(r, m, Fn)?),
             1 => format!("{}('x', n - 1)", self.path(r, m, Generic)?),
             2 => self.fixed(r, m, None),
@@ -216,6 +217,14 @@ impl Tree {
             9 => format!("(|x: {}| x.{method}(n - 1))({}(1))", self.path(r, m, Alias)?, self.path(r, m, Type)?),
             10 => format!("[1i32; {}].{method}(n - 1)", self.path(r, m, Size)?),
             11 => format!("{}(5).0", self.path(r, m, Type)?),
+            // Items in a block hide what a `*` brings there, but only as what they are.
+            16 => { let (of, name) = (self.any(r), pick(r, names(Fn))); format!("{{ use {}*; fn {name}(n: i32) -> i32 {{ n + {} }} {name}(n - 1) }}", self.around(r, m, of), r(9)) }
+            17 => { let of = self.any(r); format!("{{ use {}*; const {}: i32 = {}; {}(4).{method}(n - 1) }}", self.around(r, m, of), pick(r, names(Trait)), r(9), self.path(r, m, Type)?) }
+            18 => {
+                let (of, name) = (self.any(r), pick(r, names(Type)));
+                format!("{{ let x = {name}(4).{method}(n - 1); use {}*; struct {name}(i32); impl {name} {{ fn {method}(&self, n: i32) -> i32 {{ self.0 + n + {} }} }} x }}", self.around(r, m, of), r(9))
+            }
+            19 => { let (path, name) = self.find(r, m, Trait)?; format!("{{ use {path}; fn {name}(n: i32) -> i32 {{ {}(4).{method}(n) }} {name}(n - 1) }}", self.path(r, m, Type)?) }
             _ => format!("{}::{}(n - 1)", self.path(r, m, Module)?, pick(r, names(Fn))),
         })
     }

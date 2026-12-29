@@ -68,7 +68,7 @@ instantly after an edit.
   `{:?}`, `{name}` with width, fill, alignment, `0`, `+`, precision, `x X b o`, `#`; not width or precision from arguments.
   `{:?}` works for scalars, text, arrays, slices, vectors and structs that derive Debug, `{:#?}` need not.
   `assert_eq!` tells both values on stderr as rustc does (`left: ..`, `right: ..`).
-- `std::process::exit(code)`.
+- `std::process::exit(code)` and `std::process::abort()`.
 - `enum`, `match`, `Option`, `Result`, `?`, tuples: see "Choices".
 - Left out: modules in files of their own, `static mut`, `unsafe`, `f16`/`f128`, const generics of 128-bit
   integers, `LowerExp`/`UpperExp` as bounds or own impls, and the library beyond
@@ -180,17 +180,23 @@ instantly after an edit.
 - **Modules** (`modules.rs`) are gone after the file is read. Every item gets its whole name, `shapes›Circle::area`, with a character that no
   program can write; what stands at the root keeps its plain name. A file with a `mod` is read twice: first for all names and `use`s,
   from which `Draft::build` makes a table of what each short name means in each module and from where it is seen, then with
-  the table, so that every type in a declaration is whole at once. Bodies look their names up in the same table. A name
+  the table, so that every type in a declaration is whole at once. Bodies look their names up in the same table.
+  Its key is module, name and **space**: Rust keeps the names of types (also modules, traits, aliases) apart from those of values (functions,
+  constants, what makes a `struct S(..)` or `struct S;`), and whoever looks something up says which one is meant. The constructor of a struct
+  is seen only where all its fields are, so whoever imports the struct from elsewhere gets the type alone.
+  A **block** with items or a `use` in it is a module without a name in this table, as in rustc: what is not found there is looked up in what
+  stands around it, up to the module. The parser finds the blocks of a function by how far behind its beginning they begin
+  (`Modules::blocks_in`), so nothing in a body depends on the order of its `use`s and items. A name
   that means nothing becomes one that nothing has (`?private›x`), so no other code needs to know of modules, and `explain` makes the message
-  from it. A file without `mod` has no table and is read once.
+  from it. A file without `mod` has no table and is read once, unless one
+  name is that of a type and of something else (`Scanner::splits`), or a function has both a `use` and items: then it gets one too.
   Explicit `use`s settle before `*`, which they hide. A name for which two `*` bring different things is `vague`: nobody can write it, and
   `unclear` lists what may be behind it, because rustc still lets methods of one such trait be called, with a warning, and
-  which one depends on its order of work; Pon says `ambiguous` there. A struct whose fields the module that passes it on does not
-  see comes without its constructor (`bare`).
+  which one depends on its order of work; Pon says `ambiguous` there.
 - **The table after an edit** is an item, `#modules`, but nobody depends on it as a whole. `Modules::renamed` compares the old one and the new
   one by path and says which names mean something else in any module (`names`), what they mean on either side (`means`) and which items now
   stand elsewhere (`moved`). A body is redone if it has such a name in its text, or, if a trait is among `means`, the name of one of its
-  functions; that is enough, since a path is looked up word by word. Declarations with code in them (array lengths, constants) count as
+  functions; that is enough, since a path is looked up word by word. A block is known by its function and its number there. Declarations with code in them (array lengths, constants) count as
   changed then, and from there on `reached` goes as for any other change. A new private function in one of 100 modules redoes one function.
 - **Labels** are gone after parsing: a `break` or `continue` says how many loops outwards it goes, and a block with a label is a
   loop that never comes back.

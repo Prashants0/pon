@@ -36,6 +36,7 @@ pub struct Layout<'a> {
     /// Where the name of each file stands.
     files: Vec<usize>,
     strings: usize,
+    unwind: usize,
     /// End of the constants.
     pub end: usize,
     pub got: usize,
@@ -133,10 +134,16 @@ impl<'a> Layout<'a> {
             }
         };
         for f in &p.funcs { reach(f.code, &mut todo, &mut used) }
+        // In-memory launches already inherit sanitized descriptors from Rust.
+        let sanitize = routines[Runtime::StartIo as usize].is_some()
+            && (used[Import::C(CFn::Stdin).index()] || base != 0 && [CFn::Open, CFn::Openat, CFn::Opendir, CFn::Spawn, CFn::Pipe]
+                .iter().any(|&f| used[Import::C(f).index()]));
+        if sanitize { todo.push(Runtime::StartIo); }
         let system = [CFn::Realloc, CFn::Free].iter().any(|&f| used[Import::C(f).index()]);
         while let Some(r) = todo.pop() {
             if let Some(code) = routines[r as usize] { reach(code, &mut todo, &mut used) }
         }
+        if sanitize { needed[Runtime::StartIo as usize] = true; }
         // The system cannot take back the blocks of ours.
         if heap && system { return Err("code of both tiers uses the heap".into()) }
 
@@ -146,7 +153,7 @@ impl<'a> Layout<'a> {
         let (mut string_bytes, mut table_bytes) = (0, 0);
         let mut statics = std::collections::BTreeMap::new();
         let mut writable_tables = std::collections::BTreeMap::new();
-        let mut len = 0usize;
+        let mut len = if pon_ir::cleanup() { 8usize } else { 0 };
         let mut tables_len = |code: &CompiledFn| {
             let mut bytes = 0;
             for t in &code.tables {
@@ -181,7 +188,8 @@ impl<'a> Layout<'a> {
         let imports: Vec<Import> = Import::ALL.into_iter().filter(|i| used[i.index()]).collect();
         let mut import_at = [0; Import::COUNT];
         for (k, i) in imports.iter().enumerate() { import_at[i.index()] = k as u8 }
-        let start = runtime[Runtime::Start as usize].ok_or("runtime routine Start is missing")? as usize;
+        let entry = if sanitize { Runtime::StartIo } else { Runtime::Start };
+        let start = runtime[entry as usize].ok_or("runtime routine Start is missing")? as usize;
 
         let mut funcs = BySym::new(p);
         for f in &p.funcs {
@@ -206,7 +214,11 @@ impl<'a> Layout<'a> {
         let mut strings = lines + p.funcs.len() * PLACE_SIZE;
         let files: Vec<usize> = p.files.iter().map(|f| { let at = strings; strings += f.len() + 1; at }).collect();
         if let Some(f) = p.funcs.iter().find(|f| f.file as usize >= files.len()) { return Err(format!("function {} is in file {} of {}", f.sym.0, f.file, files.len())) }
-        let end = strings + string_bytes;
+        let unwind = strings + string_bytes;
+        let end = if pon_ir::cleanup() {
+            let sites: usize = p.funcs.iter().map(|f| f.code.unwind.len()).sum();
+            unwind.next_multiple_of(4) + (sites + 2) * 8
+        } else { unwind };
         let got = end.next_multiple_of(PAGE);
         let writable = (got + imports.len() * 8 + table_bytes).next_multiple_of(PAGE);
         let total = writable + len.next_multiple_of(PAGE);
@@ -214,7 +226,7 @@ impl<'a> Layout<'a> {
             return Err(too_big());
         }
         let heap = if heap { HEAP_SIZE } else { 0 };
-        let l = Layout { p, base, funcs, runtime, start, stubs, lines, line_index: OnceLock::new(), files, strings, end, got, imports, import_at, total, heap, writable, statics, writable_tables };
+        let l = Layout { p, base, funcs, runtime, start, stubs, lines, line_index: OnceLock::new(), files, strings, unwind, end, got, imports, import_at, total, heap, writable, statics, writable_tables };
         l.func(p.main).ok_or_else(|| format!("main, function {}, is not defined", p.main.0))?;
         Ok(l)
     }
@@ -265,7 +277,28 @@ impl<'a> Layout<'a> {
             self.emit_fn(buf, Owner::Func(f.sym), at, f.code, Some(line), &mut string, &mut table, &mut offsets)?;
             at += f.code.code.byte_len();
         }
-        debug_assert_eq!((at, string), (self.stubs, self.end));
+        debug_assert_eq!((at, string), (self.stubs, self.unwind));
+        if pon_ir::cleanup() {
+            let mut cursor = self.unwind.next_multiple_of(4);
+            let back = cursor;
+            let mut pair = |a: usize, b: usize| {
+                buf[cursor..cursor + 4].copy_from_slice(&(a as u32).to_le_bytes());
+                buf[cursor + 4..cursor + 8].copy_from_slice(&(b as u32).to_le_bytes());
+                cursor += 8;
+            };
+            pair(back, (self.end - back) / 8 - 1);
+            let entry = self.routines().find(|r| r.0 == Runtime::Start).unwrap();
+            let main = entry.2.relocs.iter().find(|r| r.target == Target::Main).ok_or("missing main boundary")?;
+            pair(self.start + (main.at as usize + 1) * 4, 0);
+            for f in &self.p.funcs {
+                let base = self.func(f.sym).unwrap();
+                for &(pc, pad) in &f.code.unwind {
+                    if pc as usize > f.code.code.byte_len() || pad as usize >= f.code.code.byte_len() { return Err("invalid unwind entry".into()) }
+                    pair(base + pc as usize, base + pad as usize);
+                }
+            }
+            assert_eq!(cursor, self.end);
+        }
         for (at, name) in self.files.iter().zip(&self.p.files) { buf[*at..*at + name.len()].copy_from_slice(name.as_bytes()) }
 
         for (i, import) in self.imports.iter().enumerate() {
@@ -375,7 +408,7 @@ impl<'a> Layout<'a> {
     fn resolve(&self, r: &Reloc, line: Option<usize>, strings: &[usize], tables: (usize, &CompiledFn)) -> Result<usize, String> {
         let is_code = match r.target {
             Target::Func(_) | Target::Main | Target::Import(_) | Target::Runtime(_) => true,
-            Target::Str(_) | Target::Table(_) | Target::FnLine | Target::FnLineOf(_) | Target::Heap => false,
+            Target::UnwindTable | Target::Panicking | Target::Str(_) | Target::Table(_) | Target::FnLine | Target::FnLineOf(_) | Target::Heap => false,
         };
         if matches!(r.kind, RelocKind::Branch26 | RelocKind::Disp32) && !is_code {
             return Err("branch to data".into());
@@ -398,6 +431,8 @@ impl<'a> Layout<'a> {
             Target::FnLineOf(s) => self.line_of(s).ok_or_else(|| format!("function {} is not defined", s.0)),
             Target::Heap if self.heap == 0 => Err("the program has no heap".into()),
             Target::Heap => Ok(self.total),
+            Target::UnwindTable => Ok(self.unwind.next_multiple_of(4)),
+            Target::Panicking => Ok(self.writable),
         }
     }
 }

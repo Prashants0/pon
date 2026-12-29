@@ -52,7 +52,7 @@ impl Lower<'_, '_, '_> {
             return Shown::Scalar(if self.leaf(id) && later & ASG == 0 { Held::Later(id) } else { self.hold(id, later) });
         }
         match self.tt.kind(t) {
-            None if self.tt.is_object(t) => Shown::Place(self.object_place(id, later)),
+            None if self.tt.is_unsized(t) => Shown::Place(self.object_place(id, later)),
             None | Some(Kind::Array | Kind::Fault | Kind::Tuple | Kind::Option | Kind::Result) => { let p = self.place(id, false); Shown::Place(self.stable(p, later)) }
             _ => { let v = self.view(id); Shown::List(self.steady(v, later)) }
         }
@@ -147,12 +147,20 @@ impl Lower<'_, '_, '_> {
     }
     /// What `write!` hands on, for those who write it in their own way.
     fn arguments(&mut self, id: u32, n: Node, out: Place, base: usize, to: To) -> Value {
-        let failed = self.pieces_or(n, out, base);
         let t = self.c.ty(id);
         let p = self.target(to, t);
         let p = self.stable(p, CF);
         let ((text, _), (flag, _)) = (self.field(p, t, 0), self.field(p, t, 1));
-        self.copy(out, text, STRING);
+        let parts = self.new_slot(STRING);
+        self.empty(parts);
+        let failed = self.label();
+        let old = self.fail.replace(failed);
+        self.write_pieces(n, out, base, Some(parts));
+        self.held.truncate(base);
+        self.fail = old;
+        let failed = self.was_reached(failed);
+        self.copy(parts, text, STRING);
+        self.drop_value(out, STRING);
         let v = self.flag(failed);
         self.store(flag, Ty::Bool, v);
         self.landed(p, t, to);
@@ -162,7 +170,7 @@ impl Lower<'_, '_, '_> {
     fn pieces_or(&mut self, n: Node, out: Place, base: usize) -> Option<Local> {
         let failed = self.label();
         let old = self.fail.replace(failed);
-        self.pieces(n, out, base);
+        self.write_pieces(n, out, base, None);
         self.fail = old;
         self.was_reached(failed)
     }
@@ -180,23 +188,65 @@ impl Lower<'_, '_, '_> {
         Some(flag)
     }
     fn flag(&mut self, l: Option<Local>) -> Value { match l { Some(l) => self.emit(Inst::Get(l)), None => self.constant(Ty::Bool, 0) } }
-    /// `write!` to a String or `Formatter` goes there at once. None if `n` is something else.
+    /// `write!` to a String or a buffered Formatter goes there at once. None if `n` is something else.
     #[inline(never)]
     pub(super) fn write_at_once(&mut self, id: u32, n: Node, to: To) -> Option<Value> {
         if n.c != 2 { return None }
-        let [place, what] = [0, 1].map(|i| self.p.extra[(n.b + i) as usize]);
-        let what = self.p.nodes[what as usize];
+        let [place, arg] = [0, 1].map(|i| self.p.extra[(n.b + i) as usize]);
+        let what = self.p.nodes[arg as usize];
         if what.kind != K::Print || what.op != print::ARGS { return None }
         let t = self.header(SymId(n.a))?.0[0];
         let t = self.tt.get(t).map_or(t, |d| self.c.vars.settle(d.elem));
-        let is_formatter = self.tt.as_struct(t).is_some_and(|s| Some(s.sym) == crate::instance::std_item("Formatter").map(|f| f.0));
-        if t != STRING && !is_formatter { return None }
+        let formatter = self.tt.as_struct(t).is_some_and(|s| Some(s.sym) == crate::instance::std_item("Formatter").map(|f| f.0));
+        if t != STRING && !formatter { return None }
         let p = self.place(place, true);
         let p = self.stable(p, CF | what.flags | ASG);
         let base = self.operands(what, CF);
-        let out = if is_formatter { let at = self.word(p, 0); self.stable(Place::Val(at, 0), CF) } else { self.in_memory(p, STRING) };
+        if formatter {
+            // Only a formatter forwarding to an observable writer needs
+            // Arguments. Evaluate the receiver and operands once, before
+            // branching, so both paths use the same borrows and temporaries.
+            let (stream, direct, done) = (self.label(), self.label(), self.label());
+            let result = self.new_local(Ty::Bool);
+            let (flags, bit) = (self.word(p, 1), self.constant(Ty::Usize, 256));
+            let flags = self.plain(BinOp::And, Ty::Usize, flags, bit);
+            let cond = self.emit(Inst::Cmp { op: CmpOp::Eq, ty: Ty::Usize, a: flags, b: bit });
+            self.end(Term::Branch { cond, then: stream, els: direct });
+            self.place_label(direct);
+            let at = self.word(p, 0);
+            let out = self.stable(Place::Val(at, 0), CF);
+            let failed = self.pieces_or(what, out, base);
+            let v = self.flag(failed);
+            self.emit(Inst::Set(result, v));
+            self.jump(done);
+            self.place_label(stream);
+            let args = self.c.ty(arg);
+            let packet = self.new_slot(args);
+            let text = self.new_text();
+            self.arguments(arg, what, text, base, To::Place(packet));
+            let mut list = vec![self.address(p)];
+            // Same by-value Arguments ABI as call_with (four scalars today).
+            if self.layout(args).scalars > BY_SCALARS {
+                list.push(self.address(packet));
+            } else {
+                for (i, (ty, off)) in self.scalars(args).into_iter().enumerate() {
+                    list.push(self.load(Self::part(packet, off, i as u32), ty));
+                }
+            }
+            let tag = self.shape(self.c.ty(id)).tag;
+            let r = self.run(SymId(n.a), list, tag);
+            let zero = self.constant(tag, 0);
+            let v = self.emit(Inst::Cmp { op: CmpOp::Ne, ty: tag, a: r, b: zero });
+            self.emit(Inst::Set(result, v));
+            self.jump(done);
+            self.place_label(done);
+            let v = self.emit(Inst::Get(result));
+            return Some(self.formatted(v, self.c.ty(id), to));
+        }
+        let out = self.in_memory(p, STRING);
         let failed = self.pieces_or(what, out, base);
-        if out != p && !is_formatter { self.copy(out, p, STRING) }
+        self.held.truncate(base);
+        if out != p { self.copy(out, p, STRING) }
         let v = self.flag(failed);
         Some(self.formatted(v, self.c.ty(id), to))
     }
@@ -277,7 +327,21 @@ impl Lower<'_, '_, '_> {
     }
 
     /// Append what a Print says to a text. Its operands are in `held` from `base` on.
-    fn pieces(&mut self, n: Node, out: Place, base: usize) {
+    fn pieces(&mut self, n: Node, out: Place, base: usize) { self.write_pieces(n, out, base, None); self.held.truncate(base) }
+    fn save_piece(&mut self, parts: Place, out: Place, number: u64, custom: Option<(Place, SymId, Local)>) {
+        let mut args = vec![self.address(parts), self.address(out)];
+        if let Some((p, method, spec)) = custom {
+            self.c.callees.add(method);
+            args.extend([self.address(p), self.emit(Inst::FnAddr(method)), self.emit(Inst::Get(spec))]);
+        } else {
+            args.push(self.constant(Ty::Usize, number));
+            args.extend([self.constant(Ty::Usize, 0); 2]);
+        }
+        let of = crate::instance::std_item("fmt_push").unwrap().0;
+        let callee = self.sigs.make(Made::Copy { of, args: vec![] });
+        self.run(callee, args, Ty::Unit);
+    }
+    fn write_pieces(&mut self, n: Node, out: Place, base: usize, parts: Option<Place>) {
         let end = (n.a + n.b) as usize;
         let pos = self.pos(n.start);
         for i in end..end + n.c as usize {
@@ -293,12 +357,28 @@ impl Lower<'_, '_, '_> {
                 }
             }
         }
+        // rustc folds plain string and integer literals into adjacent
+        // literal text. A writer can fail on any individual write_str.
+        let mut pending = false;
         for i in end..end + n.c as usize {
             let p = self.p.extra[i];
-            if p & PIECE != 0 { self.say(out, p & !PIECE); continue }
+            if p & PIECE != 0 {
+                self.say(out, p & !PIECE);
+                pending = true;
+                continue
+            }
             let k = (p & ((1 << SPEC) - 1)) as usize;
             let arg = self.p.extra[n.a as usize + k];
             let spec = self.p.specs[(p >> SPEC) as usize];
+            if let Some(parts) = parts {
+                let node = self.p.nodes[arg as usize];
+                if spec.is_plain() && (node.kind == K::Str || node.kind == K::Lit && self.p.src(node.start, node.end).first() != Some(&b'b')) {
+                    self.show(out, self.held[base + k], self.ty(arg), How { spec, wide: None, exact: None, by: None });
+                    pending = true;
+                    continue
+                }
+                if pending { self.save_piece(parts, out, 0, None); pending = false }
+            }
             let (what, t) = if self.sigs.has_ref_impl(Known::Display, self.tt.tests) || self.sigs.has_ref_impl(Known::Debug, self.tt.tests) {
                 let raw = self.c.ty(arg);
                 let kind = if spec.debug { Known::Debug } else { Known::Display };
@@ -314,9 +394,26 @@ impl Lower<'_, '_, '_> {
                 (self.held[base + k], self.ty(arg))
             };
             let [wide, exact] = [spec.wide, spec.exact].map(|k| match (k as usize).checked_sub(1).map(|i| self.held[base + i]) { Some(Shown::Scalar(h)) => Some(h), _ => None });
-            self.show(out, what, t, How { spec, wide, exact, by: None });
+            let how = How { spec, wide, exact, by: None };
+            let kind = if spec.debug { Known::Debug } else { Known::Display };
+            if let Some(parts) = parts && let Shown::Place(p) = what && !self.tt.is_unsized(t)
+                && self.has_own(t, kind) && let Some(method) = self.function_of(Known::NAMES[kind as usize], "fmt", &[t]) {
+                let p = self.in_memory(p, t);
+                let p = self.stable(p, CF);
+                let f = self.formatter(out, how);
+                self.save_piece(parts, out, 0, Some((p, method, f)));
+                continue
+            }
+            self.show(out, what, t, how);
+            if let Some(parts) = parts {
+                let number = if spec.fill.is_some() { 0 }
+                    else if is_float_ty(t) { if exact.is_some() || spec.digits.is_some() { 3 } else { 2 } }
+                    else if is_int_ty(t) { 1 } else { 0 };
+                let zero_pad = if number != 0 && spec.zero { 4 } else { 0 };
+                self.save_piece(parts, out, number + zero_pad, None)
+            }
         }
-        self.held.truncate(base);
+        if pending && let Some(parts) = parts { self.save_piece(parts, out, 0, None) }
     }
     /// Append a string of `strs`.
     pub(super) fn say(&mut self, out: Place, s: u32) {
@@ -506,7 +603,7 @@ impl Lower<'_, '_, '_> {
                 if self.has_own(t, k) { return (Shown::Place(p), t) }
                 let inner = self.tt.get(t).map_or(UNIT, |d| self.c.vars.settle(d.elem));
                 if !self.is_wide(t) { let p = self.led(p, t); let p = self.stable(p, CF); return self.shown_at(p, inner, debug) }
-                if self.tt.is_object(inner) { return (Shown::Place(p), inner) }
+                if self.tt.as_struct(inner).is_some() { return (Shown::Place(p), inner) }
                 let v = self.words_at(p);
                 let v = Shown::List(self.steady(v, CF));
                 return (v, inner);

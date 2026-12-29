@@ -7,7 +7,7 @@
 use crate::check::{Hold, Keep, Kept, Plan, Planned};
 use crate::instance::{Calls, STD, STD_TEXT, WrittenTraits, is_std};
 use crate::types::{FEW, Kind};
-use crate::modules::{Is, Module, Modules, Name};
+use crate::modules::{Is, Module, Modules, Name, Space};
 use crate::{
     AliasSig, Around, AssocSig, Body, Bound, ConstSig, ConstValue, FieldSig, Fixed, FnSig, Form, Generics,
     ImplSig, Known, Len, Lowered, MethodSig, Of, Prim, Sig, Sigs, StructSig, TraitRef, TraitSig,
@@ -20,7 +20,7 @@ use pon_ir::{
 use std::collections::HashMap;
 use std::sync::{Arc, OnceLock};
 
-const MAGIC: u32 = 0x504F_4E33;
+const MAGIC: u32 = 0x504F_4E34;
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum PreErr { Eof, BadUtf8, BadTag, BadIndex, BadMagic, StaleSource }
@@ -309,9 +309,10 @@ codec_enum!(Type {
 });
 codec_enum!(Sig { Fn(a), Struct(a), Const(a), Trait(a), Impl(a), Alias(a), Use(a), Modules(a) });
 codec_enum!(Is { Item(a), Module(a) });
-codec_struct!(Name { name, is, seen, star, vague, bare });
-codec_struct!(Module { path, up, names });
-codec_struct!(Modules { list, homes, hidden, order, stars, unclear });
+codec_unit!(Space: Type, Value);
+codec_struct!(Name { name, space, is, seen, star, vague });
+codec_struct!(Module { path, up, at, names });
+codec_struct!(Modules { list, blocks, homes, inside, hidden, order, unclear });
 codec_enum!(Inst {
     Const { ty, bits }, Checked, Get(a), Set(a, b), Bin { op, ty, a, b, trap, pos },
     Cmp { op, ty, a, b }, Not { ty, a }, Neg { ty, a, trap, pos }, Cast { from, to, a },
@@ -465,17 +466,33 @@ pub(crate) fn get() -> Option<&'static PreLib> {
     LOADED.get_or_init(|| PreLib::load(bytes).ok()).as_ref()
 }
 
+// Allocate the lazy cells in small groups. Most programs use only a fraction
+// of the library, and many need no function plans at all during checking.
+struct Cells<T>(Vec<OnceLock<Box<[OnceLock<T>; 32]>>>);
+impl<T> Cells<T> {
+    fn new(len: usize) -> Self {
+        Self((0..len.div_ceil(32)).map(|_| OnceLock::new()).collect())
+    }
+}
+impl<T> std::ops::Index<usize> for Cells<T> {
+    type Output = OnceLock<T>;
+    #[inline]
+    fn index(&self, i: usize) -> &Self::Output {
+        &self.0[i / 32].get_or_init(|| Box::new([const { OnceLock::new() }; 32]))[i % 32]
+    }
+}
+
 pub(crate) struct PreLib {
     #[cfg(test)] source_hash_val: u64,
     text: &'static str, str_bytes: &'static [u8], str_ends: &'static [u8],
     slots: LeTable<'static, u32>, syms: LeTable<'static, PreSym>,
-    sigs: Vec<OnceLock<Box<Sig>>>, plans: Vec<OnceLock<Arc<Plan>>>,
+    sigs: Cells<Box<Sig>>, plans: Cells<Arc<Plan>>,
     pub(crate) known: Vec<SymId>, pub(crate) by_sym: Vec<Option<Known>>, pub(crate) calls: [SymId; 3], pub(crate) operators: Vec<SymId>,
     pub(crate) sized: SymId, pub(crate) box_sym: SymId, pub(crate) pointer_sym: SymId,
     impls_of_idx: LeTable<'static, (u32, u32, u32)>, impl_syms: LeTable<'static, [u32; 2]>,
     methods: LeTable<'static, (u32, u32, u32)>, method_traits: LeTable<'static, SymId>,
     written: LeTable<'static, PreWritten>, written_needs: LeTable<'static, [u32; Known::NAMES.len()]>,
-    pub(crate) lib_named_count: usize, lib_syms: LeTable<'static, PreLibFn>, lib_sigs: Vec<OnceLock<Box<Sig>>>,
+    pub(crate) lib_named_count: usize, lib_syms: LeTable<'static, PreLibFn>, lib_sigs: Cells<Box<Sig>>,
     sig_blob: &'static [u8], plan_blob: &'static [u8], lib_sig_blob: &'static [u8], lib_ir_blob: &'static [u8],
 }
 
@@ -490,8 +507,6 @@ impl PreLib {
         let text = std::str::from_utf8(f.sym_text.0).map_err(|_| PreErr::BadUtf8)?;
         if !f.str_ends.0.len().is_multiple_of(4) { return Err(PreErr::BadTag); }
         let (syms, lib_syms) = (LeTable::from_blob(f.syms.0)?, LeTable::from_blob(f.lib_syms.0)?);
-        const NO_SIG: OnceLock<Box<Sig>> = OnceLock::new();
-        const NO_PLAN: OnceLock<Arc<Plan>> = OnceLock::new();
         // Trait solving asks for the reverse mapping at every obligation.
         let mut by_sym = vec![None; syms.len()];
         for (&sym, k) in f.known.iter().zip(Known::ALL) {
@@ -502,12 +517,12 @@ impl PreLib {
             #[cfg(test)] source_hash_val: f.source_hash,
             text, str_bytes: f.str_bytes.0, str_ends: f.str_ends.0,
             slots: LeTable::from_blob(f.slots.0)?, syms,
-            sigs: vec![NO_SIG; syms.len()], plans: vec![NO_PLAN; syms.len()],
+            sigs: Cells::new(syms.len()), plans: Cells::new(syms.len()),
             known: f.known, calls: f.calls, operators: f.operators, sized: f.sized, box_sym: f.box_sym, pointer_sym: f.pointer_sym,
             impls_of_idx: LeTable::from_blob(f.impls_of_idx.0)?, impl_syms: LeTable::from_blob(f.impl_syms.0)?,
             methods: LeTable::from_blob(f.methods.0)?, method_traits: LeTable::from_blob(f.method_traits.0)?,
             written: LeTable::from_blob(f.written.0)?, written_needs: LeTable::from_blob(f.written_needs.0)?,
-            lib_named_count: f.lib_named_count as usize, lib_syms, lib_sigs: vec![NO_SIG; lib_syms.len()],
+            lib_named_count: f.lib_named_count as usize, lib_syms, lib_sigs: Cells::new(lib_syms.len()),
             sig_blob: f.sig_blob.0, plan_blob: f.plan_blob.0, lib_sig_blob: f.lib_sig_blob.0, lib_ir_blob: f.lib_ir_blob.0,
         })
     }
@@ -673,6 +688,11 @@ fn generate_from(std_files: &[(&'static str, &str)], lib_src: &'static str, sort
             // Keep aliases, type parameters and blanket implementations in play.
             let this = match st.sigs.own_at((sym.0 - STD) as usize) {
                 Some(Sig::Impl(i)) => match &i.around.this {
+                    Type::Prim(p) => {
+                        // Zero is a wildcard. Concrete library symbols start at STD.
+                        impl_syms.push([sym.0, *p as u32 + 1]);
+                        continue;
+                    }
                     Type::Named(n) => Some(&**n),
                     Type::Of(o) => Some(&*o.name),
                     _ => None,

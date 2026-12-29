@@ -73,6 +73,7 @@ unsafe extern "C" {
     fn pon_test_write_error();
     fn pon_test_printf();
     fn pon_test_fwrite();
+    fn pon_test_c();
     fn pon_test_clobber1();
     fn pon_test_clobber8();
     fn pon_test_clobber16();
@@ -81,44 +82,6 @@ unsafe extern "C" {
 /// status 0: returned. 1, 3 and 4: panicked, see TRAP. 5: called exit. 2: broke a callee-saved register or sp.
 #[repr(C)]
 struct Outcome { value: u64, status: u64 }
-
-/// C functions through code that then overwrites all registers it may.
-macro_rules! wrap {
-    ($($name:literal)*) => {
-        std::arch::global_asm!(
-            ".text", ".p2align 2",
-            $(concat!(".globl _pon_test_c_", $name, "\n_pon_test_c_", $name, ":\n",
-                "stp x29, x30, [sp, #-16]!\nbl _", $name, "\nbl _pon_test_clobber\nldp x29, x30, [sp], #16\nret\n"),)*
-        );
-    };
-}
-wrap!("fmod" "pow" "sin" "cos" "tan" "atan2" "exp" "log" "log2" "log10"
-    "malloc" "realloc" "free" "memcpy" "memmove" "memset" "memcmp" "calloc" "strtod" "strtof"
-    "asin" "acos" "atan" "sinh" "cosh" "tanh" "exp2" "expm1" "log1p" "cbrt" "hypot" "fma"
-    "powf" "sinf" "cosf" "tanf" "atan2f" "expf" "logf" "log2f" "log10f"
-    "asinf" "acosf" "atanf" "sinhf" "coshf" "tanhf" "exp2f" "expm1f" "log1pf" "cbrtf" "hypotf"
-    "mmap" "_NSGetArgv" "getenv" "fgetln" "ferror" "fflush" "__error" "signal" "strerror");
-
-/// Address of a wrapper made by `wrap`.
-fn wrapper(name: &str) -> usize {
-    macro_rules! table {
-        ($($name:ident $wrapped:ident)*) => {{
-            unsafe extern "C" { $(fn $wrapped();)* }
-            match name { $(stringify!($name) => $wrapped as *const () as usize,)* _ => panic!("no wrapper for {name}") }
-        }};
-    }
-    table!(fmod pon_test_c_fmod pow pon_test_c_pow sin pon_test_c_sin cos pon_test_c_cos tan pon_test_c_tan
-        atan2 pon_test_c_atan2 exp pon_test_c_exp log pon_test_c_log log2 pon_test_c_log2 log10 pon_test_c_log10
-        malloc pon_test_c_malloc realloc pon_test_c_realloc free pon_test_c_free memcpy pon_test_c_memcpy
-        memmove pon_test_c_memmove memset pon_test_c_memset memcmp pon_test_c_memcmp calloc pon_test_c_calloc strtod pon_test_c_strtod strtof pon_test_c_strtof
-        asin pon_test_c_asin acos pon_test_c_acos atan pon_test_c_atan sinh pon_test_c_sinh cosh pon_test_c_cosh tanh pon_test_c_tanh
-        exp2 pon_test_c_exp2 expm1 pon_test_c_expm1 log1p pon_test_c_log1p cbrt pon_test_c_cbrt hypot pon_test_c_hypot fma pon_test_c_fma
-        powf pon_test_c_powf sinf pon_test_c_sinf cosf pon_test_c_cosf tanf pon_test_c_tanf atan2f pon_test_c_atan2f
-        expf pon_test_c_expf logf pon_test_c_logf log2f pon_test_c_log2f log10f pon_test_c_log10f
-        asinf pon_test_c_asinf acosf pon_test_c_acosf atanf pon_test_c_atanf sinhf pon_test_c_sinhf coshf pon_test_c_coshf tanhf pon_test_c_tanhf
-        exp2f pon_test_c_exp2f expm1f pon_test_c_expm1f log1pf pon_test_c_log1pf cbrtf pon_test_c_cbrtf hypotf pon_test_c_hypotf
-        mmap pon_test_c_mmap _NSGetArgv pon_test_c__NSGetArgv getenv pon_test_c_getenv fgetln pon_test_c_fgetln ferror pon_test_c_ferror fflush pon_test_c_fflush __error pon_test_c___error signal pon_test_c_signal strerror pon_test_c_strerror)
-}
 
 #[unsafe(no_mangle)]
 static mut PON_TEST_SP: u64 = 0;
@@ -361,8 +324,13 @@ _pon_test_exit:
     cmp x1, x2
 .endm
 
-_pon_test_clobber:
+.globl _pon_test_c
+_pon_test_c:
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    blr x16
     CLOBBER
+    ldp x29, x30, [sp], #16
     ret
 
 .globl _pon_test_printf
@@ -578,11 +546,23 @@ impl Image {
         let mut image = vec![0u8; at.next_multiple_of(16)];
         let mut veneer = |words: [u32; 2], to: usize| {
             let at = image.len();
-            image.extend(words[0].to_le_bytes());
-            image.extend(words[1].to_le_bytes());
-            image.extend((to as u64).to_le_bytes());
+            if words == WRAP {
+                // Resolve the function like a real import, then run the
+                // register-clobbering hook. No second list of libc symbols.
+                image.extend(0x5800_0090u32.to_le_bytes()); // ldr x16, .+16
+                image.extend(0x5800_00b1u32.to_le_bytes()); // ldr x17, .+20
+                image.extend(0xd61f_0220u32.to_le_bytes()); // br x17
+                image.extend([0; 4]);
+                image.extend((to as u64).to_le_bytes());
+                image.extend((pon_test_c as *const () as u64).to_le_bytes());
+            } else {
+                image.extend(words[0].to_le_bytes());
+                image.extend(words[1].to_le_bytes());
+                image.extend((to as u64).to_le_bytes());
+            }
             at
         };
+        const WRAP: [u32; 2] = [0, 0];
         const JUMP: [u32; 2] = [0x5800_0050, 0xD61F_0200]; // ldr x16, .+8; br x16
         const VALUE: [u32; 2] = [0x5800_0040, 0xD65F_03C0]; // ldr x0, .+8; ret
         let imports = Import::ALL.map(|i| {
@@ -594,7 +574,7 @@ impl Image {
                 Import::C(CFn::Fwrite) if !real => veneer(JUMP, pon_test_fwrite as *const () as usize),
                 Import::C(CFn::Exit) if !real => veneer(JUMP, pon_test_exit as *const () as usize),
                 Import::C(CFn::Write) if !real => veneer(JUMP, pon_test_write_error as *const () as usize),
-                Import::Fmod | Import::C(_) if !real => veneer(JUMP, wrapper(name)),
+                Import::Fmod | Import::C(_) if !real => veneer(WRAP, symbol(name)),
                 _ => veneer(JUMP, symbol(name)),
             }
         });
@@ -648,6 +628,7 @@ impl Image {
                     Target::Table(n) => tables[n as usize],
                     Target::FnLine => line,
                     Target::FnLineOf(_) => unreachable!("only the optimizer uses this"),
+                    Target::UnwindTable | Target::Panicking => unreachable!("test loader uses abort mode"),
                     // It stands before the image.
                     Target::Heap => 0usize.wrapping_sub(HEAP_SIZE),
                 } as i64;

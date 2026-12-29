@@ -3,7 +3,7 @@
 use crate::item::{prim, text, unexpected};
 use crate::lex::{Lexer, T};
 use crate::types::{FAULTS, Tv};
-use crate::modules::{Is, Modules, SEP, Wrong};
+use crate::modules::{Is, Modules, SEP, Space, Wrong};
 use crate::{Prim, diag, diag_fix};
 use pon_ir::{Diag, Fix};
 use std::fmt::Write;
@@ -337,29 +337,49 @@ pub struct Scope<'a> {
 /// Is it the `super` in `super::super::name`?
 pub fn goes_up(lx: &Lexer, before: &str) -> bool { lx.tok == T::Up && text(lx) == b"super" && (before == "self" || before.ends_with("super")) }
 
+fn last_of(name: &str) -> &str { last(name) }
 /// A constant expression that can be read in any module: its names begin with `crate`.
 fn absolute(s: &str, (mods, home): (&Modules, u16)) -> Result<String, Wrong> {
     let (mut lx, mut out, mut done) = (Lexer::new(s, false), String::new(), 0);
     lx.next();
-    let mut dot = false;
+    // `last`: the item that the last path leads to, of which something may follow as in `<Name>::LEN` or `Name::<i32>::LEN`.
+    let (mut before, mut last, mut open) = (T::Eof, None::<std::sync::Arc<str>>, vec![]);
+    let hides = |is: &str| if mods.hides(home, is) { Err(Wrong::Private(last_of(is).into())) } else { Ok(()) };
     while !matches!(lx.tok, T::Eof | T::Bad) {
-        let start = lx.start as usize;
-        let names = matches!(lx.tok, T::Ident | T::Up | T::SelfValue) && !std::mem::replace(&mut dot, lx.tok == T::Dot);
+        let (start, tok, word) = (lx.start as usize, lx.tok, text(&lx));
+        let ahead = std::mem::replace(&mut before, if word == b"as" { T::Colon } else { tok });
         lx.next();
-        if !names { continue }
-        let mut end = lx.prev_end as usize;
-        while lx.tok == T::PathSep {
-            lx.next();
-            if !matches!(lx.tok, T::Ident | T::Up) { break }
-            end = lx.end as usize;
-            lx.next();
+        match tok {
+            T::Lt => open.push(last.take()),
+            T::Gt | T::Shr => for _ in 0..1 + (tok == T::Shr) as u8 { last = open.pop().flatten().or(last) },
+            T::PathSep => {}
+            T::Ident if ahead == T::PathSep => { if let Some(of) = &last { hides(&format!("{of}::{}", shown(word)))? } last = None }
+            T::Ident | T::Up | T::SelfValue if ahead != T::Dot => {
+                let mut end = lx.prev_end as usize;
+                while lx.tok == T::PathSep {
+                    let mut more = lx.clone();
+                    more.next();
+                    if !matches!(more.tok, T::Ident | T::Up) { break }
+                    end = more.end as usize;
+                    more.next();
+                    lx = more;
+                }
+                let name = path(&s.as_bytes()[start..end]);
+                // Nearly all of them are values, but there can be types in it too, as in `N as usize` or `size_of::<T>()`.
+                let spaces = if matches!(ahead, T::Colon | T::Lt) { [Space::Type, Space::Value] } else { [Space::Value, Space::Type] };
+                let is = mods.find(home, &name, spaces[0]).or_else(|e| mods.find(home, &name, spaces[1]).map_err(|_| e));
+                last = match is {
+                    Err(e @ (Wrong::Private(_) | Wrong::Vague(_))) => return Err(e),
+                    Ok(Is::Item(is)) => { hides(&is)?; Some(is) }
+                    _ => None,
+                };
+                out += &s[done..start];
+                done = end;
+                // The parts of a name stay in the table under what they are written as.
+                out += &match &last { Some(is) if !is.starts_with("std::") => mods.everywhere(is), _ => s[start..end].to_string() };
+            }
+            _ => last = None,
         }
-        let is = mods.find(home, &path(&s.as_bytes()[start..end]), false);
-        if let Err(e @ (Wrong::Private(_) | Wrong::Vague(_))) = is { return Err(e) }
-        out += &s[done..start];
-        done = end;
-        // The parts of a name stay in the table under what they are written as.
-        out += &match is { Ok(Is::Item(is)) if !is.starts_with("std::") => format!("crate::{}", is.replace(SEP, "::")), _ => s[start..end].to_string() };
     }
     Ok(out + &s[done..])
 }
@@ -381,7 +401,7 @@ impl Scope<'_> {
     /// The whole name of a type or trait, from what is written.
     pub fn real(&self, name: Box<str>) -> Box<str> {
         match self.mods {
-            Some((m, home)) => m.real(home, &name).into(),
+            Some((m, home)) => m.real(home, &name, Space::Type).into(),
             None if name.starts_with("crate::") || name.starts_with("self::") => name[name.find("::").map_or(0, |i| i + 2)..].into(),
             None => name,
         }
@@ -404,15 +424,19 @@ impl Scope<'_> {
     /// An array length or another number in a type. It may be read anywhere, so `Self` gets its name here.
     fn number(&self, s: &[u8], at: (u32, u32), diags: &mut Vec<Diag>) -> Len {
         if let Some(i) = self.gen_.number(s) { return Len::Param(i) }
-        let (text, mut out) = (shown(s), String::new());
-        for part in text.split_inclusive("Self") {
-            let before = part.strip_suffix("Self").filter(|b| !b.ends_with(|c: char| c == '_' || c.is_alphanumeric()));
-            match (before, self.owner) { (Some(b), Some(owner)) => { out += b; if owner.contains(SEP) { out += "crate::" } out += &owner.replace(SEP, "::") } _ => out += part }
-        }
+        let mut text = shown(s);
         if let Some(m) = self.mods {
             // `modules::explain` says why.
             let mut bad = |why: &str, name: String| diags.push(diag("unknown-name", at.0, at.1, format!("{why}{SEP}{name}")));
-            match absolute(&out, m) { Ok(o) => out = o, Err(Wrong::Private(n)) => bad("?private", n), Err(Wrong::Vague(n)) => bad("?vague", n), Err(Wrong::Unknown) => {} }
+            match absolute(&text, m) { Ok(o) => text = o.into(), Err(Wrong::Private(n)) => bad("?private", n), Err(Wrong::Vague(n)) => bad("?vague", n), Err(Wrong::Unknown) => {} }
+        }
+        let mut out = String::new();
+        for part in text.split_inclusive("Self") {
+            let before = part.strip_suffix("Self").filter(|b| !b.ends_with(|c: char| c == '_' || c.is_alphanumeric()));
+            match (before, self.owner) {
+                (Some(b), Some(owner)) => { out += b; out += &match self.mods { Some((m, _)) => m.everywhere(owner), None => owner.into() } }
+                _ => out += part,
+            }
         }
         Len::Text(out.into())
     }

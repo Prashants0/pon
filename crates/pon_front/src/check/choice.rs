@@ -4,7 +4,7 @@ use crate::Form;
 
 /// A variant of a type: its number, how it is written, and the range of its parts.
 #[derive(Clone, Copy)]
-pub(super) struct Way { pub ty: Tv, pub way: u32, form: Form, first: u32, count: u32 }
+pub(super) struct Way { pub ty: Tv, pub way: u32, pub form: Form, pub first: u32, pub count: u32 }
 
 /// What is known of a pattern.
 #[derive(Clone, Copy)]
@@ -101,8 +101,10 @@ impl<'s> Checker<'_, '_, 's> {
 
     /// The variant that a name stands for, or None if it is something else. After an error in its
     /// declaration, its type is ERR.
-    fn way(&mut self, [qs, qe, s, e, _]: [u32; NAME], exp: Exp) -> Option<Way> {
-        let (path, name) = self.real([qs, qe, s, e, 0]);
+    fn way(&mut self, name: [u32; NAME], exp: Exp) -> Option<Way> { self.way_in(name, exp, Space::Value) }
+    /// What stands before `{` is looked up like a type, whatever values have its name.
+    fn way_in(&mut self, [qs, qe, s, e, _]: [u32; NAME], exp: Exp, space: Space) -> Option<Way> {
+        let (path, name) = self.real_in([qs, qe, s, e, 0], space);
         let (path, name) = (&*path, &*name);
         if path.is_empty() && qe != IN_TYPES {
             if !matches!(name, b"None" | b"Some" | b"Ok" | b"Err") { return self.struct_way([qs, qe, s, e, 0], name, exp) }
@@ -128,21 +130,20 @@ impl<'s> Checker<'_, '_, 's> {
         let (sym, found) = self.tt.behind(self.tt.look(&of)?)?;
         let Sig::Struct(sig) = found else { return None };
         let way = sig.variants.as_ref()?.iter().position(|v| v.name.as_bytes() == name)?;
+        // Keep non-stable kinds in the representation for OS error reporting.
+        // They cannot be named in a program, so a match still needs a catch-all.
+        if !self.tt.frame.std && crate::is_std(sym) && self.sigs.name(sym) == "ErrorKind"
+            && matches!(name, b"InputOutputError" | b"TooManyOpenFiles" | b"InProgress" | b"FilesystemLoop" | b"Uncategorized") {
+            self.report("unsupported", (s, e), "this ErrorKind variant is unstable in Rust".into(), None);
+            return Some(Way { ty: ERR, way: 0, form: Form::Plain, first: 0, count: 0 });
+        }
         let form = sig.variants.as_ref()?[way].form;
         // What the context wants tells the arguments.
         let wanted = match exp { Exp::Has(t) if sig.generics.is_some() => Some(self.res(t)).filter(|t| self.tt.as_struct(*t).is_some_and(|s| s.sym == sym && !s.args.is_empty())), _ => None };
-        let ty = self.qualified([qs, qe, s, e, 0]).unwrap_or(ERR);
+        let ty = self.qualified_in([qs, qe, s, e, 0], space).unwrap_or(ERR);
         let ty = match wanted { Some(w) if self.unify(ty, w) => w, _ => ty };
         let (first, count) = self.tt.as_struct(ty).and_then(|s| self.tt.variants_of(s).get(way)).map_or((0, 0), |v| (v.first, v.count));
         Some(Way { ty, way: way as u32, form, first, count })
-    }
-    /// Does this path lead to a struct without its constructor?
-    #[cold]
-    fn is_bare(&self, [qs, qe, s, e, _]: [u32; NAME]) -> bool {
-        let Some((m, home)) = self.tt.modules() else { return false };
-        let written = String::from_utf8_lossy(self.p.src(if qe == 0 || qe == IN_TYPES { s } else { qs }, e)).into_owned();
-        let (first, rest) = written.split_at(written.find("::").unwrap_or(written.len()));
-        match self.p.uses.iter().rev().find(|u| (u.from..u.to).contains(&s) && *u.is.name == *first) { Some(u) => m.is_bare(home, &format!("{}{rest}", u.is.path)), None => m.is_bare(home, &written) }
     }
     /// The same for a struct that is written like a variant, as `Name(..)` or `Name`.
     fn struct_way(&mut self, full: [u32; NAME], name: &[u8], exp: Exp) -> Option<Way> {
@@ -156,7 +157,7 @@ impl<'s> Checker<'_, '_, 's> {
         let (sym, found) = self.tt.look(&of)?;
         let (sym, found) = if name == b"Self" { self.tt.behind((sym, found))? } else { (sym, found) };
         let Sig::Struct(sig) = found else { return None };
-        if sig.variants.is_some() || sig.form == Form::Named || sig.fields.iter().any(|f| !f.public) && (!self.tt.sees_all(sym) || name != b"Self" && self.is_bare(full)) { return None }
+        if sig.variants.is_some() || sig.form == Form::Named || sig.fields.iter().any(|f| !f.public) && !self.tt.sees_all(sym) { return None }
         let wanted = match exp { Exp::Has(t) => Some(self.res(t)).filter(|t| self.tt.as_struct(*t).is_some_and(|s| s.sym == sym && !s.args.is_empty())), _ => None };
         let at = (full[2], full[3]);
         let ty = if name == b"Self" { self.qualifier(at) } else { self.tt.named(&of).map_err(|t| self.trouble(at, t)).ok() }.unwrap_or(ERR);
@@ -278,14 +279,14 @@ impl<'s> Checker<'_, '_, 's> {
     /// The type that a literal or pattern with braces names, its variant or NONE, and the range
     /// of its fields.
     pub(super) fn braces_of(&mut self, name: [u32; NAME], exp: Exp) -> (Tv, u32, u32, u32) {
-        let path = self.real(name);
+        let path = self.real_in(name, Space::Type);
         let library = if path.0.starts_with(b"std::") { self.library_type(&path.0, &path.1) } else { None };
         // The name of an item in a module is a path only in the text, and `use` can give it another there.
         let item = path.0.is_empty() && name[1] != IN_TYPES && &*path.1 != b"Self";
         if (name[1] != 0 && !item || !path.0.is_empty()) && library.is_none() {
-            if let Some(w) = self.way(name, exp) { return (w.ty, w.way, w.first, w.count) }
+            if let Some(w) = self.way_in(name, exp, Space::Type) { return (w.ty, w.way, w.first, w.count) }
             let at = (self.before(name).0, name[3]);
-            if let Some(t) = self.qualified(name) { self.no_variant(t, (name[2], name[3]), at) }
+            if let Some(t) = self.qualified_in(name, Space::Type) { self.no_variant(t, (name[2], name[3]), at) }
             return (ERR, NONE, 0, 0);
         }
         let at = (name[2], name[3]);
@@ -467,11 +468,10 @@ impl<'s> Checker<'_, '_, 's> {
                 let name = self.name_before(p.a);
                 let Some(w) = self.way(name, Exp::Has(self.innermost(t))) else {
                     if name[1] == 0 && self.value_named((name[2], name[3]), name[4]).is_some() { self.small_letter((name[2], name[3])) }
-                    else if let Some((_, Sig::Struct(s))) = self.global(name) && s.is_closed() { self.closed((name[2], name[3])) }
                     else if name[1] != 0 { if let Some(t) = self.qualified(name) { self.no_variant(t, (name[2], name[3]), at) } }
-                    else if let Some((_, s)) = self.global(name) && self.is_only_a_type(s) { self.only_a_type("unknown-variant", (name[2], name[3])) }
+                    else if let Some((_, Sig::Alias(_))) = self.global(name) { self.only_a_type("unknown-variant", (name[2], name[3])) }
                     else {
-                        self.report("unknown-variant", (name[2], name[3]), format!("there is no variant `{}`; write `Type::{0}`", self.text((name[2], name[3]))), None);
+                        self.report("unknown-variant", (name[2], name[3]), format!("there is no variant `{}`; write `Type::{0}`", self.unknown(name)), None);
                     }
                     let list: Vec<u32> = self.p.extra[p.a as usize..(p.a + p.b) as usize].to_vec();
                     for q in list { self.pat(q, ERR, mode, names) }

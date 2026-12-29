@@ -278,8 +278,10 @@ impl<'p, 's> Checker<'_, 'p, 's> {
         r.unwrap_or_else(|e| { self.trouble(at, e); (vec![ERR; c.f.params.len()], ERR) })
     }
 
-    /// What stands before the last `::` of a name, and the last part, as they would be without `use`.
-    pub(super) fn real(&self, [qs, qe, s, e, _]: [u32; NAME]) -> (Cow<'p, [u8]>, Cow<'p, [u8]>) {
+    /// What stands before the last `::` of the name of a value, and the last part, as they would be without `use`.
+    pub(super) fn real(&self, name: [u32; NAME]) -> (Cow<'p, [u8]>, Cow<'p, [u8]>) { self.real_in(name, Space::Value) }
+    /// The same for a type or a value.
+    pub(super) fn real_in(&self, [qs, qe, s, e, _]: [u32; NAME], space: Space) -> (Cow<'p, [u8]>, Cow<'p, [u8]>) {
         let (q, name) = (if qe == IN_TYPES { &b""[..] } else { self.p.src(qs, qe) }, self.p.src(s, e));
         let simple = !self.sigs.has_uses() && self.p.uses.is_empty() && !q.contains(&b':') && !matches!(q, b"crate" | b"self" | b"super");
         if simple || self.tt.frame.std || qe == IN_TYPES { return (q.into(), name.into()) }
@@ -289,36 +291,41 @@ impl<'p, 's> Checker<'_, 'p, 's> {
         near.sort_by_key(|u| (std::cmp::Reverse(u.from), self.p.src(u.is.at.0, u.is.at.0 + 1) == b"*"));
         for (k, u) in near.iter().enumerate() {
             let (first, rest) = whole.split_once("::").map_or((&*whole, None), |(a, b)| (a, Some(b)));
+            let space = if rest.is_some() { Space::Type } else { space };
             let to = if u.is.name.is_empty() {
-                // `use` has looked up what a module has.
-                let is = |v: &crate::VariantSig| *v.name == *first;
+                let is = |v: &crate::VariantSig| *v.name == *first && (space == Space::Type || v.form != crate::Form::Named);
                 if !matches!(self.tt.look(&u.is.path), Some((_, Sig::Struct(s))) if s.variants.iter().flatten().any(is)) { continue }
                 format!("{}::{first}", u.is.path)
             } else if *u.is.name == *first {
+                let other = |o: &crate::parse::Used| o.is.path.starts_with("std::") && !crate::names::is_in(&o.is.path, space);
+                if other(u) { continue }
                 // Two that a `*` brings hide each other if they are not the same.
                 let star = |u: &crate::parse::Used| self.p.src(u.is.at.0, u.is.at.0 + 1) == b"*";
-                let twice = |o: &&crate::parse::Used| o.from == u.from && star(o) && o.is.name == u.is.name && self.tt.here(&o.is.path) != self.tt.here(&u.is.path);
+                let twice = |o: &&crate::parse::Used| o.from == u.from && star(o) && o.is.name == u.is.name && !other(o) && self.tt.real(&o.is.path) != self.tt.real(&u.is.path);
                 if star(u) && near[k + 1..].iter().any(twice) { return (b""[..].into(), format!("?vague{}{first}", crate::modules::SEP).into_bytes().into()) }
                 u.is.path.to_string()
             } else { continue };
             whole = rest.map_or(to.clone(), |r| format!("{to}::{r}"));
             break;
         }
-        let real = self.tt.here(&whole);
+        let real = self.here(&whole, s, space);
         let (q, name) = real.rsplit_once("::").unwrap_or(("", &real));
         (q.as_bytes().to_vec().into(), name.as_bytes().to_vec().into())
     }
     /// The type named before `::`, which may stand in `types`.
-    pub(super) fn qualified(&mut self, name: [u32; NAME]) -> Option<Tv> {
+    pub(super) fn qualified(&mut self, name: [u32; NAME]) -> Option<Tv> { self.qualified_in(name, Space::Value) }
+    pub(super) fn qualified_in(&mut self, name: [u32; NAME], space: Space) -> Option<Tv> {
         let [qs, qe, s, e, _] = name;
         if qe != IN_TYPES {
-            let (of, name) = self.real(name);
+            let (of, name) = self.real_in(name, space);
             let path = format!("{}::{}", String::from_utf8_lossy(&of), String::from_utf8_lossy(&name));
             if path.starts_with("std::") && let Some(m) = crate::rust_names::lacking(&path) { self.report("unsupported", (if qe == 0 { s } else { qs }, e), m.into(), None); return None }
         }
         if qe != IN_TYPES && (qe == 0 || !self.p.uses.is_empty() || self.tt.modules().is_some() || matches!(self.p.src(qs, qe), b"crate" | b"self")) {
-            let of = String::from_utf8_lossy(&self.real(name).0).into_owned();
-            if qe != 0 && self.tt.modules().is_some() && self.tt.here(of.trim_start_matches(['?', crate::modules::SEP])).starts_with("?module") {
+            let (of, last) = self.real_in(name, space);
+            if of.is_empty() && last.first() == Some(&b'?') { self.report("unknown-name", (if qe == 0 { s } else { qs }, e), format!("there is no `{}`", self.unknown(name)), None); return None }
+            let of = String::from_utf8_lossy(&of).into_owned();
+            if qe != 0 && self.tt.modules().is_some() && self.here(of.trim_start_matches(['?', crate::modules::SEP]), qs, Space::Type).starts_with("?module") {
                 self.report("unknown-path", (s, e), format!("the module `{}` has no `{}`", self.text((qs, qe)), self.text((s, e))), None);
                 return None;
             }
@@ -358,7 +365,7 @@ impl<'p, 's> Checker<'_, 'p, 's> {
         if name[1] == 0 { return None }
         let known = match name[1] {
             IN_TYPES => matches!(self.p.types[name[0] as usize].0, Type::Prim(_) | Type::Vec(_) | Type::Option(_) | Type::Result(_) | Type::String | Type::Str | Type::Slice(_)),
-            _ => { let q = self.real(name).0; crate::item::prim(&q).is_some() || matches!(&*q, b"String" | b"str" | b"Vec" | b"Option" | b"Result") }
+            _ => { let q = self.real(name).0; self.number_type(&q).is_some() || matches!(&*q, b"String" | b"str" | b"Vec" | b"Option" | b"Result") }
         };
         if !known { return None }
         let short = self.real(name).1;
@@ -560,29 +567,30 @@ impl<'p, 's> Checker<'_, 'p, 's> {
     /// The same, and whether that is sure: if several `*` bring a trait of this name, rustc takes one of them and warns.
     fn surely(&self, of: SymId, at: u32) -> Option<bool> {
         if self.tt.frame.std { return is_std(of).then_some(true) }
-        if !is_std(of) && self.tt.modules().is_none() { return Some(true) }
+        let home = self.home(at);
+        if !is_std(of) && home.is_none() { return Some(true) }
         let name = self.sigs.name(of);
         let is = |path: &str| if is_std(of) { crate::names::find(path) == Some(name) } else { *path == *name };
         // In its own `impl`, a trait is always there.
         if let Some(i) = self.p.scope.owner.filter(|o| o.starts_with('<')).and_then(|o| self.sigs.find(o.as_bytes(), crate::lex::hash(o.as_bytes()))) && let Some(i) = self.tt.impl_sig(i) && self.tt.look_trait(&i.of.name, false) == Some(of) { return Some(true) }
-        if is_std(of) && crate::names::is_prelude(name) || self.tt.uses_of(is) { return Some(true) }
-        let mut found = self.tt.modules().filter(|(m, home)| m.may_bring(*home, is)).map(|_| false);
-        for u in self.p.uses.iter().filter(|u| (u.from..u.to).contains(&at)) {
+        if is_std(of) && crate::names::is_prelude(name) { return Some(true) }
+        if let Some((m, home)) = home { return if m.brings(home, is) { Some(true) } else { m.may_bring(home, is).then_some(false) } }
+        if self.tt.uses_of(is) { return Some(true) }
+        let mut found = None;
+        for u in self.p.uses.iter().filter(|u| (u.from..u.to).contains(&at) && is(&u.is.path)) {
             let star = |u: &Used| self.p.src(u.is.at.0, u.is.at.0 + 1) == b"*";
-            let whole = |u: &Used| if self.tt.modules().is_some() { self.tt.here(&u.is.path).into_owned() } else { u.is.path.to_string() };
-            if !is(&whole(u)) { if self.tt.modules().is_some_and(|(m, home)| m.may_mean(home, &u.is.path, is)) { found = Some(false) } continue }
             if !star(u) { return Some(true) }
             // What the same block writes out hides what a `*` brings there.
-            let mut same = self.p.uses.iter().filter(|o| o.from == u.from && o.is.name == u.is.name);
-            if same.clone().any(|o| !star(o)) || self.p.inner.iter().any(|i| i[0] == u.from && self.p.src(i[2], i[3]) == u.is.name.as_bytes()) { continue }
-            if same.all(|o| { let w = whole(o); is(&w) || w.starts_with("?module") }) { return Some(true) }
+            let mut same = self.p.uses.iter().filter(|o| o.from == u.from && o.is.name == u.is.name && (!o.is.path.starts_with("std::") || crate::names::is_in(&o.is.path, Space::Type)));
+            if same.clone().any(|o| !star(o)) { continue }
+            if same.all(|o| is(&o.is.path)) { return Some(true) }
             found = Some(false);
         }
         found
     }
     /// A method of the trait `of` was found for `t`.
     fn must_be_sure(&mut self, of: SymId, t: Tv, name: &[u8], at: (u32, u32)) {
-        if self.tt.modules().is_none() || self.is_given(of, t) || self.surely(of, at.0) != Some(false) { return }
+        if self.tt.modules().is_none() && self.p.uses.is_empty() || self.is_given(of, t) || self.surely(of, at.0) != Some(false) { return }
         let m = format!("`{}` is a function of the trait `{1}`, and more than one `*` brings a trait of this name; rustc takes one of them with a warning, Pon wants a `use` that writes out which one is meant", String::from_utf8_lossy(name), self.sigs.name(of));
         self.report("ambiguous", at, m, None);
     }
@@ -593,7 +601,7 @@ impl<'p, 's> Checker<'_, 'p, 's> {
     fn traits_with(&self, name: &[u8], given: bool, at: u32) -> Vec<(SymId, SymId, &'s FnSig)> {
         let name = std::str::from_utf8(name).unwrap_or("");
         if matches!(name, "write" | "write_all" | "write_fmt" | "flush") && !self.tt.frame.std
-            && (self.tt.uses_of(|p| p == "std::io::Write") || self.p.uses.iter().any(|u| &*u.is.path == "std::io::Write")) { instance::std_item("IoWrite"); }
+            && (self.home(at).is_some_and(|(m, home)| m.brings(home, |p| p == "std::io::Write")) || self.tt.uses_of(|p| p == "std::io::Write") || self.p.uses.iter().any(|u| &*u.is.path == "std::io::Write")) { instance::std_item("IoWrite"); }
         self.sigs.traits_with(name, self.tt.tests).filter(|t| given && self.tt.givens.iter().any(|g| g.of == *t) || self.in_scope(*t, at)).filter_map(|t| self.trait_method(t, name.as_bytes()).map(|(s, f)| (t, s, f))).collect()
     }
 
@@ -616,7 +624,7 @@ impl<'p, 's> Checker<'_, 'p, 's> {
     /// The type `t` that stands before the last `::` of a name, or is it all if it is `alone`, if that names lifetimes.
     pub(super) fn named_type(&mut self, name: [u32; NAME], alone: bool, t: Tv) -> Option<u32> {
         if t < STRUCT || self.plan.is_some() || !self.tt.holds(&self.tt.vars, t) { return None }
-        if name[1] == IN_TYPES && !alone { return self.says(name[0]).then_some(name[0]) }
+        if name[1] == IN_TYPES { return self.says(name[0]).then_some(name[0]) }
         let (q, short) = self.real(name);
         let of = match (alone, q.is_empty()) { (false, _) => q, (true, true) => short, _ => [&*q, b"::", &*short].concat().into() };
         let at = (if name[1] == 0 || name[1] == IN_TYPES { name[2] } else { name[0] }, name[3]);

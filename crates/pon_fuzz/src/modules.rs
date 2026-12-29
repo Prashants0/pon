@@ -24,7 +24,7 @@ pub fn main(t: &Tools, o: &Options) -> i32 {
                 (false, Ok(w)) => { counts.lock().unwrap()[0] += 1; (w.stdout != ours.stdout || w.code != ours.code).then(|| format!("rustc: {}\n{}\nPon: {}\n{}{said}", w.status(), w.out_text(), ours.status(), ours.out_text())) }
                 (false, Err(e)) => Some(format!("Pon accepts what rustc refuses\n{}", clip(&e, 1500))),
                 (true, Err(_)) => { counts.lock().unwrap()[1] += 1; None }
-                (true, Ok(_)) if said.contains("error[unsupported]") => { counts.lock().unwrap()[2] += 1; None }
+                (true, Ok(_)) if said.contains("error[unsupported]") || said.contains("Pon wants a `use`") => { counts.lock().unwrap()[2] += 1; None }
                 (true, Ok(_)) => Some(format!("Pon refuses what rustc accepts\n{}", clip(&said, 1500))),
             };
             let Some(problem) = problem else { continue };

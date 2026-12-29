@@ -420,7 +420,7 @@ fn random_programs_agree_with_rustc() {
     let (mut bad, mut both, mut neither, mut odd) = (0, 0, 0, 0);
     for round in 0..rounds {
         let srcs: Vec<String> = (0..400).map(|i| Gen::program((seed + round) << 32 | i)).collect();
-        let theirs = rustc_rejects(&srcs, &dir);
+        let theirs = hunt_errors(&srcs, &dir);
         let mut shared = Vec::new();
         for (src, their) in srcs.iter().zip(&theirs) {
             let Some(ours_p) = hunt.check(src, their.as_deref()) else { continue };
@@ -512,9 +512,9 @@ fn accepted_edits_agree_with_rustc() {
             matches!(d.code, "syntax" | "missing-semicolon" | "bad-token" | "unclosed-string" | "bad-escape")
         }));
         let group: Vec<_> = semantic.iter().map(|(s, _)| s.clone()).collect();
-        for ((s, d), error) in semantic.iter().zip(rustc_rejects(&group, &dir)) {
+        for ((s, d), error) in semantic.iter().zip(hunt_errors(&group, &dir)) {
             if let Some(e) = error { hunt.record(&e, d[0].code) }
-            else if rustc_accepts(s, &dir, 0).is_ok() {
+            else if hunt_accepts(s, &dir, 0).is_ok() {
                 false_errors += 1;
                 hunt.note(&format!("refused {}", d[0].code), s);
             }
@@ -523,7 +523,7 @@ fn accepted_edits_agree_with_rustc() {
             let check = |n: usize| {
                 let (syntax, dir) = (&syntax, &dir);
                 move || syntax.iter().enumerate().skip(n).step_by(2).map(|(i, (s, _))| {
-                    let error = rustc_accepts(s, dir, i).err().map(|text| text.strip_prefix("error").unwrap_or(&text).lines().next().unwrap_or("").to_owned());
+                    let error = hunt_accepts(s, dir, i).err().map(|text| text.strip_prefix("error").unwrap_or(&text).lines().next().unwrap_or("").to_owned());
                     (i, error)
                 }).collect::<Vec<_>>()
             };
@@ -535,7 +535,7 @@ fn accepted_edits_agree_with_rustc() {
                 }
             }
         });
-        let theirs = rustc_rejects(&srcs, &dir);
+        let theirs = hunt_errors(&srcs, &dir);
         for (s, e) in srcs.iter().zip(&theirs) { if let Some(e) = e { hunt.record(e, "accepted"); hunt.accepted(e, s) } }
         let wrong = theirs.iter().flatten().count();
         let mut ran: Vec<_> = srcs.iter().zip(&theirs).filter(|(_, e)| e.is_none())

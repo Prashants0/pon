@@ -1,5 +1,6 @@
 //! Where the names of Rust's library are, and what `use` brings into a file or block.
 use crate::item::unexpected;
+use crate::modules::Space;
 use crate::lex::{Lexer, T};
 use crate::{Sig, Sigs, diag};
 use pon_ir::Diag;
@@ -26,18 +27,23 @@ const MODULES: &[(&str, &str)] = &[
     ("std::collections::hash_map", "HashMap DefaultHasher Entry=HashEntry VacantEntry=HashVacant OccupiedEntry=HashOccupied Iter=HashIter IterMut=HashIterMut IntoIter=HashIntoIter Keys=HashKeys Values=HashValues ValuesMut=HashValuesMut IntoKeys=HashIntoKeys IntoValues=HashIntoValues Drain=HashDrain"),
     ("std::collections::hash_set", "HashSet Iter=HashSetIter IntoIter=HashSetIntoIter Drain=HashSetDrain Union=HashUnion Intersection=HashIntersection Difference=HashDifference SymmetricDifference=HashSymmetricDifference"),
     ("std::convert", "AsRef From Into TryFrom TryInto Infallible identity"),
-    ("std::env", "args Args var VarError"),
+    ("std::env", "args Args args_os ArgsOs var VarError vars Vars vars_os VarsOs var_os current_dir set_current_dir current_exe temp_dir"),
     ("std::error", "Error"),
     ("std::fmt", "Debug Display Write=FmtWrite Formatter Arguments Result=FmtResult Error=FmtError Alignment DebugStruct DebugTuple DebugList DebugSet DebugMap"),
+    ("std::fs", "File OpenOptions Metadata FileType ReadDir DirEntry read=fs_read read_to_string=fs_string write=fs_write create_dir create_dir_all remove_file remove_dir remove_dir_all rename copy=fs_copy metadata symlink_metadata read_dir"),
+    ("std::path", "Path PathBuf Display=PathDisplay"),
+    ("std::ffi", "OsStr OsString"),
+    ("std::time", "Instant Duration SystemTime SystemTimeError TryFromFloatSecsError UNIX_EPOCH"),
+    ("std::thread", "sleep"),
     ("std::hash", "Hash Hasher DefaultHasher"),
-    ("std::io", "stdin stdout Stdin Stdout StdinLock StdoutLock Lines=IoLines Read BufRead Write=IoWrite BufWriter Error=IoError Result=IoResult read_to_string"),
+    ("std::io", "stdin stdout stderr Stderr StderrLock empty=io_empty Empty=IoEmpty repeat=io_repeat Repeat=IoRepeat copy=io_copy sink=io_sink Sink Bytes=IoBytes Split=IoSplit Take=IoTake Chain=IoChain Stdin Stdout StdinLock StdoutLock Lines=IoLines Read BufRead Write=IoWrite BufWriter BufReader Cursor IntoInnerError ErrorKind Error=IoError Result=IoResult read_to_string"),
     ("std::iter", "Iterator IntoIterator DoubleEndedIterator ExactSizeIterator Extend FromIterator Sum Product Map Filter FilterMap Inspect Enumerate Zip Chain Rev Take Skip StepBy TakeWhile SkipWhile MapWhile Scan FlatMap Flatten Peekable Fuse Cycle Copied Cloned Once Empty Repeat RepeatWith RepeatN OnceWith FromFn Successors repeat_n once_with once empty repeat repeat_with from_fn successors zip"),
     ("std::marker", "Copy Sized Send Sync PhantomData"),
     ("std::mem", "drop swap=mem_swap replace=mem_replace take=mem_take"),
     ("std::num", "TryFromIntError ParseIntError ParseFloatError"),
     ("std::option", "Option!"),
     ("std::ops", "Add Sub Mul Div Rem BitAnd BitOr BitXor Shl Shr Neg Not AddAssign SubAssign MulAssign DivAssign RemAssign BitAndAssign BitOrAssign BitXorAssign ShlAssign ShrAssign Fn FnMut FnOnce Range RangeInclusive RangeFrom RangeTo RangeToInclusive RangeFull RangeBounds Bound Index IndexMut Deref DerefMut Drop"),
-    ("std::process", "exit!"),
+    ("std::process", "exit! abort! ExitCode ExitStatus Command Stdio Output Child ChildStdin ChildStdout ChildStderr id=process_id"),
     ("std::ptr", "eq=ptr_eq"),
     ("std::rc", "Rc Weak"),
     ("std::cell", "Cell RefCell Ref RefMut BorrowError BorrowMutError"),
@@ -92,6 +98,25 @@ pub fn inside(path: &str) -> Vec<&'static str> {
 }
 /// Is there something in the library with this path?
 pub fn exists(path: &str) -> bool { is_module(path) || find(path).is_some() || path.rsplit_once("::").is_some_and(|(of, name)| inside(of).contains(&name)) }
+/// Is what has this path in the library known in this space? One that is not there counts as a type.
+pub fn is_in(path: &str, space: Space) -> bool {
+    let (is_type, name) = (space == Space::Type, crate::written::last(path));
+    if is_module(path) { return is_type }
+    let made = |form: crate::Form| is_type || form != crate::Form::Named;
+    match find(path) {
+        // Constants have no small letters, and functions no large ones.
+        Some("") => is_type == (name.contains(|c: char| c.is_ascii_lowercase()) && name.contains(|c: char| c.is_ascii_uppercase())),
+        Some(flat) => match crate::instance::std_item(flat) {
+            Some((_, Sig::Fn(_) | Sig::Const(_))) => !is_type,
+            Some((_, Sig::Struct(s))) if s.variants.is_none() => is_type || made(s.form) && !s.is_closed(),
+            _ => is_type,
+        },
+        None => match path.rsplit_once("::").and_then(|p| find(p.0)).and_then(crate::instance::std_item) {
+            Some((_, Sig::Struct(s))) if let Some(v) = s.variants.iter().flatten().find(|v| *v.name == *name) => made(v.form),
+            _ => is_type,
+        },
+    }
+}
 pub fn is_module(path: &str) -> bool { MODULES.iter().any(|(m, _)| m.strip_prefix(path).is_some_and(|r| r.is_empty() || r.starts_with("::"))) }
 /// The module of the library that has a path ending in this.
 pub fn module_of(name: &str) -> Option<&'static str> { MODULES.iter().map(|m| m.0).find(|m| m.strip_suffix(name).is_some_and(|r| r.ends_with("::"))) }
@@ -105,7 +130,15 @@ pub struct Import { pub name: Box<str>, pub at: (u32, u32), pub path: Box<str> }
 /// Read what follows `use`, up to the `;`. Gives None after an error.
 pub fn import(lx: &mut Lexer, diags: &mut Vec<Diag>) -> Option<Vec<Import>> {
     let mut found = vec![];
-    if lx.tok == T::PathSep { lx.next() }
+    if lx.tok == T::PathSep {
+        lx.next();
+        // It names a crate, whatever else has that name.
+        let word = &lx.src[lx.start as usize..lx.end as usize];
+        if !matches!(word, b"std" | b"core" | b"alloc") {
+            diags.push(if lx.tok == T::Ident { diag("unknown-path", lx.start, lx.end, format!("there is no crate `{}`; a path that begins with `::` names one", String::from_utf8_lossy(word))) } else { unexpected(lx, "the name of a crate") });
+            return None;
+        }
+    }
     tree(lx, diags, "", &mut found, 0)?;
     if lx.tok != T::Semi { diags.push(unexpected(lx, "`;`")); return None }
     lx.next();
@@ -128,7 +161,7 @@ pub fn import(lx: &mut Lexer, diags: &mut Vec<Diag>) -> Option<Vec<Import>> {
 /// The same in a file without modules, where all names stand together.
 pub fn at_root(list: &mut [Import], diags: &mut Vec<Diag>) {
     for i in list {
-        if let Some(rest) = i.path.strip_prefix("crate::") { i.path = rest.into() }
+        if let Some(rest) = i.path.strip_prefix("crate::").or_else(|| i.path.strip_prefix("self::")) { i.path = rest.into() }
         if i.path.starts_with("super") { diags.push(diag("unknown-path", i.at.0, i.at.1, "there is no module around this, so there is no `super`".into())) }
         if &*i.name == "_" { i.name = nameless(&i.path).into() }
     }
@@ -161,7 +194,8 @@ fn tree(lx: &mut Lexer, diags: &mut Vec<Diag>, before: &str, out: &mut Vec<Impor
         let itself = word == "self" && !path.is_empty();
         if path.is_empty() && matches!(&*word, "crate" | "self" | "super") && lx.tok != T::PathSep { diags.push(unexpected(lx, "`::`")); return None }
         if matches!(&*word, "crate" | "super") && !(path.is_empty() || word == "super" && path.ends_with("super")) { diags.push(diag("syntax", at.0, at.1, format!("`{word}` can only stand at the beginning of a path"))); return None }
-        if !itself && word != "self" {
+        // In a block, it matters whether a path begins in the module around that.
+        if !itself {
             if !path.is_empty() { path += "::" }
             path += if path.is_empty() && matches!(&*word, "core" | "alloc") { "std" } else { &word };
         }
@@ -190,9 +224,9 @@ impl Sigs {
         self.imports.iter().map(|&sym| match self.own(sym) { Some(Sig::Use(path)) => (sym, &**path), _ => unreachable!() })
     }
     /// A path with everything that `use` leaves out: it begins with `std` or something of the file. `used` is
-    /// told what is looked at.
+    /// told what is looked at. In a file with modules, all names that come here are whole already.
     pub(crate) fn real<'n>(&self, name: &'n str, mut used: impl FnMut(pon_ir::SymId)) -> Cow<'n, str> {
-        if let Some(m) = self.modules() { return m.real(0, name) }
+        if self.modules().is_some() { return plain(name).into() }
         let mut path = Cow::Borrowed(name);
         for _ in 0..8 {
             let (first, rest) = path.split_once("::").map_or((&*path, None), |(a, b)| (a, Some(b)));

@@ -573,6 +573,7 @@ impl Image {
                     Target::Table(n) => tables[n as usize],
                     Target::FnLine => line,
                     Target::FnLineOf(s) => lines[&s],
+                    Target::UnwindTable | Target::Panicking => unreachable!("test loader uses abort mode"),
                     // It stands before the image.
                     Target::Heap => 0usize.wrapping_sub(HEAP_SIZE),
                 } as i64;

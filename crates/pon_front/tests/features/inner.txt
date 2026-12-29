@@ -18,13 +18,13 @@ unknown-name | fn a() -> i32 {\N const N: i32 = 5;\N N }\Nfn b() -> i32 {\N cons
 ok | fn a() -> i32 {\N const N: i32 = 5;\N N }\Nconst N: i32 = 5;\Nfn main() { println!("{} {}", a(), N); }
 ok | const N: i32 = 5;\Nfn a() -> i32 {\N const N: i32 = 5;\N N }\Nfn main() { println!("{} {}", a(), N); }
 ok | fn main() {\N use std::collections::HashMap;\N struct S { m: HashMap<i32, i32> }\N let s = S { m: HashMap::new() }; println!("{}", s.m.len()); }
-unknown-name | fn main() {\N use std::collections::HashMap;\N struct S { m: HashMap<i32, i32> }\N let s = S { m: HashMap::new() }; println!("{}", s.m.len()); }\Nfn q() { let m: HashMap<i32, i32> = HashMap::new(); }
+unknown-type | fn main() {\N use std::collections::HashMap;\N struct S { m: HashMap<i32, i32> }\N let s = S { m: HashMap::new() }; println!("{}", s.m.len()); }\Nfn q() { let m: HashMap<i32, i32> = HashMap::new(); }
 ok | fn main() {\N use std::collections::HashMap;\N fn s() -> usize { 1 }\N let m: HashMap<i32, i32> = HashMap::new(); println!("{}", m.len() + s()); }\Nfn q() { use std::collections::HashMap; let m: HashMap<i32, i32> = HashMap::new(); }
 ok | fn main() {\N use std::fmt::Write;\N fn s() -> String { let mut s = String::new(); write!(s, "x").unwrap(); s }\N println!("{}", s()); }
-unknown-name | fn main() {\N use std::fmt::Write;\N fn s() -> String { let mut s = String::new(); write!(s, "x").unwrap(); s }\N println!("{}", s()); }\Nfn q() { let mut s = String::new(); write!(s, "x").unwrap(); }
-unknown-name | fn main() {\N use std::fmt::Write;\N fn s() -> String { let mut s = String::new(); s.write_str("x").unwrap(); s }\N println!("{}", s()); }\Nfn q() { let mut s = String::new(); s.write_str("x").unwrap(); }
+missing-trait | fn main() {\N use std::fmt::Write;\N fn s() -> String { let mut s = String::new(); write!(s, "x").unwrap(); s }\N println!("{}", s()); }\Nfn q() { let mut s = String::new(); write!(s, "x").unwrap(); }
+unknown-method | fn main() {\N use std::fmt::Write;\N fn s() -> String { let mut s = String::new(); s.write_str("x").unwrap(); s }\N println!("{}", s()); }\Nfn q() { let mut s = String::new(); s.write_str("x").unwrap(); }
 ok | enum C { R, G }\Nfn main() {\N use C::*;\N fn s(c: C) -> i32 { match c { R => 1, G => 2 } }\N println!("{}", s(R) + s(G)); }
-unknown-name | enum C { R, G }\Nfn main() {\N use C::*;\N fn s(c: C) -> i32 { match c { R => 1, G => 2 } }\N println!("{}", s(R) + s(G)); }\Nfn q() -> C { R }
+unknown-variable | enum C { R, G }\Nfn main() {\N use C::*;\N fn s(c: C) -> i32 { match c { R => 1, G => 2 } }\N println!("{}", s(R) + s(G)); }\Nfn q() -> C { R }
 ok | fn outer<T: Copy>(x: T) -> T {\N fn id<T>(x: T) -> T { x }\N id(x) }\Nfn main() { println!("{}", outer(3)); }
 unknown-type | fn outer<T: Copy>(x: T) -> T {\N fn id(x: T) -> T { x }\N id(x) }\Nfn main() { println!("{}", outer(3)); }
 unsupported | struct T;\Nfn outer<T: Copy>(x: T) -> T {\N fn id(x: T) -> T { x }\N x }\Nfn main() { println!("{}", outer(3)); }
