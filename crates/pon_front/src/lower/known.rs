@@ -24,20 +24,26 @@ impl Lower<'_, '_, '_> {
         let out = if several { self.new_slot(ret) } else { self.new_place(ret, false) };
         if several { list.push(self.address(out)) }
         for a in args {
-            // That of a `dyn` is where its two words are.
-            if self.tt.is_object(t) { list.extend([self.word(*a, 0), self.word(*a, 1)]); continue }
+            // Unsized receivers pass both the address and its metadata.
+            if self.tt.is_unsized(t) { list.extend([self.word(*a, 0), self.word(*a, 1)]); continue }
             let a = self.in_memory(*a, t);
             list.push(self.address(a))
         }
         if let Some(f) = more { list.push(self.emit(Inst::Get(f))) }
         let ty = if several || ret == UNIT || self.layout(ret).scalars == 0 { Ty::Unit } else { self.one_scalar(ret) };
-        let v = self.run(callee, list, ty);
+        let caller = if !self.sigs.check_only && k == Known::Clone && self.tracks_call(callee) { self.clone_pos.unwrap_or_default() } else { Pos::default() };
+        let v = if caller == Pos::default() {
+            self.run(callee, list, ty)
+        } else {
+            self.c.callees.add(callee);
+            self.emit(Inst::Call { callee, args: list.into(), ret: ty, caller })
+        };
         if ty != Ty::Unit { self.store(out, ty, v) }
         (out, ret)
     }
 
     /// What a function of a trait of the library is for these types.
-    fn function_of(&mut self, of: &str, name: &str, types: &[Tv]) -> Option<SymId> {
+    pub(super) fn function_of(&mut self, of: &str, name: &str, types: &[Tv]) -> Option<SymId> {
         let f = self.sigs.look(&format!("::{of}::{name}"), true)?.0;
         self.tt.chosen(f, types)
     }
@@ -73,18 +79,15 @@ impl Lower<'_, '_, '_> {
         }
         match self.tt.get(t) {
             Some(d) if self.tt.is_ref(t) => {
-                if self.is_wide(t) { let elem = self.tt.get(self.c.vars.settle(d.elem)).map_or(UNIT, |d| d.elem); let v = self.words_at(p); return self.hash_list(v, elem, state, h) }
+                let to = self.behind_words(t);
+                if to != t { return self.hash_asked(p, to, state, h) }
+                if self.is_wide(t) { let elem = self.elem(self.elem(t)); let v = self.words_at(p); return self.hash_list(v, elem, state, h) }
                 let p = self.led(p, t);
                 let p = self.stable(p, CF);
                 self.hash_value(p, d.elem, state, h, false);
             }
             Some(d) if !d.kind.is_compound() => { let v = self.view_at(p, t); self.hash_list(v, d.elem, state, h) }
-            None if !whole => {
-                let Some(callee) = self.function_of("Hash", "hash", &[t, h]) else { return };
-                let p = self.in_memory(p, t);
-                let args = vec![self.address(p), self.emit(Inst::Get(state))];
-                self.run(callee, args, Ty::Unit);
-            }
+            None if !whole => self.hash_asked(p, t, state, h),
             _ => {
                 let shape = self.shape(t);
                 if shape.ways.len() > 1 {
@@ -102,6 +105,17 @@ impl Lower<'_, '_, '_> {
                 });
             }
         }
+    }
+    fn hash_asked(&mut self, p: Place, t: Tv, state: Local, h: Tv) {
+        let Some(callee) = self.function_of("Hash", "hash", &[t, h]) else { return };
+        let mut args = if self.tt.is_unsized(t) { vec![self.word(p, 0), self.word(p, 1)] } else { let p = self.in_memory(p, t); vec![self.address(p)] };
+        args.push(self.emit(Inst::Get(state)));
+        self.run(callee, args, Ty::Unit);
+    }
+    /// A reference to an unsized named type already holds the address and
+    /// metadata its methods take. Only slices and str use list operations.
+    pub(super) fn behind_words(&self, t: Tv) -> Tv {
+        if self.tt.is_ref(t) && self.is_wide(t) && let to = self.elem(t) && self.tt.as_struct(to).is_some() { to } else { t }
     }
     fn is_std_type(&self, t: Tv, name: &str) -> bool { self.tt.as_struct(t).is_some_and(|s| is_std(s.sym) && self.sigs.name(s.sym) == name) }
     fn hash_scalar(&mut self, v: Value, t: Tv, state: Local, h: Tv) {
@@ -132,6 +146,7 @@ impl Lower<'_, '_, '_> {
     /// differ is put into `out`, and this goes to `done`.
     pub(super) fn order(&mut self, a: Place, b: Place, t: Tv, total: bool, out: Local, done: Label) {
         let t = self.c.vars.settle(t);
+        let t = self.behind_words(t);
         if self.dead || t == UNIT { return }
         if is_128_ty(t) {
             let (x, y) = (self.load128(a), self.load128(b));
@@ -187,7 +202,7 @@ impl Lower<'_, '_, '_> {
             return self.order(a, b, elem, total, out, done);
         }
         if self.tt.is_ref(t) {
-            let elem = self.tt.get(elem).map_or(UNIT, |d| self.c.vars.settle(d.elem));
+            let elem = self.elem(elem);
             let (v, w) = (self.words_at(a), self.words_at(b));
             return self.order_elements(v, w, elem, total, out, done);
         }
@@ -271,13 +286,13 @@ impl Lower<'_, '_, '_> {
         let cond = self.emit(Inst::Cmp { op: CmpOp::Eq, ty: Ty::I32, a: v, b: zero });
         self.or_else(cond, done);
     }
-    /// Box and Reverse forward comparisons to their contents. Keep the usual
+    /// Box, Rc and Reverse forward comparisons to their contents. Keep the usual
     /// comparison path when there is no user implementation to observe the operator.
     pub(super) fn forwards_operator(&self, t: Tv, k: Known) -> bool {
         let t = self.c.vars.settle(t);
         if let Some(s) = self.tt.as_struct(t) {
             if !is_std(s.sym) { return self.has_own(t, k) }
-            return (self.is_std_type(t, "Box") || self.is_std_type(t, "Reverse") && k == Known::PartialOrd)
+            return (self.is_std_type(t, "Box") || self.is_std_type(t, "Rc") || self.is_std_type(t, "Reverse") && k == Known::PartialOrd)
                 && s.args.first().is_some_and(|t| self.forwards_operator(*t, k));
         }
         if self.tt.is_ref(t) { return self.forwards_operator(self.elem(t), k) }
@@ -290,6 +305,7 @@ impl Lower<'_, '_, '_> {
     /// Earlier fields must use partial_cmp, including its unordered result.
     pub(super) fn order_test(&mut self, a: Place, b: Place, t: Tv, op: u8) -> Value {
         let t = self.c.vars.settle(t);
+        let t = self.behind_words(t);
         if !self.forwards_operator(t, Known::PartialOrd) {
             let v = self.order_value(a, b, t, false);
             return self.is_ordered(op, v);
@@ -444,14 +460,17 @@ impl Lower<'_, '_, '_> {
                 let t = self.ty(arg(self, 0));
                 let p = self.place(arg(self, 0), false);
                 let p = self.stable(p, CF);
-                if let Some(to) = self.tt.boxed(t) { self.drop_boxed(p, to) }
+                // The words of a `Box`, or of a reference.
+                let of = self.tt.boxed(t).or_else(|| self.tt.get(t).filter(|_| self.tt.is_ref(t)).map(|d| self.c.vars.settle(d.elem)));
+                if let Some(of) = of { self.drop_boxed(p, of) }
                 self.finish(NO_VALUE, unit(to))
             }
             special::ARRAY_LENGTH => {
-                let t = self.c.ty(n.a);
-                let t = if self.tt.is_ref(t) { self.elem(t) } else { t };
-                let width = self.tt.get(t).filter(|d| d.kind == Kind::Array).map_or(u64::MAX, |d| d.len);
-                let v = self.constant(Ty::Usize, width);
+                let v = self.constant(Ty::Usize, self.tt.width_of(self.c.ty(n.a)));
+                self.finish(v, to)
+            }
+            special::KIND_OF => {
+                let v = self.constant(Ty::Usize, self.tt.kind_of(&self.c.vars, self.c.ty(n.a)));
                 self.finish(v, to)
             }
             special::STEP => {

@@ -38,14 +38,15 @@ pub enum K {
     Str,
     /// Bits of a named constant in `a` and `b`. Only the checker makes these.
     Const,
-    /// The value `trees[a]`, for constants of other types, and for `b".."`, which has `b` bytes.
+    /// The value `trees[a]`, for constants of other types, and for `b".."`, which has `b` bytes. `op` is 1 for a
+    /// reference to a `static` that can change. For a constant, `c` is its SymId.
     Table,
-    /// The value of a parameter such as `const N: usize`, and as for Const.
+    /// The value of a parameter such as `const N: usize`, and as for Const. `op` is 1 if it is not known yet.
     Number,
     /// Name at `a..b` with hash `c`. The checker sets `c` to the declaration,
     /// and `op` to `PASS` flags for an argument that is itself a reference.
     Path,
-    /// `Type::NAME`; `a` is a `Name` in `extra`.
+    /// `Type::NAME`; `a` is a `Name` in `extra`. The checker sets `c` to the SymId.
     Long,
     Not,
     Neg,
@@ -85,7 +86,8 @@ pub enum K {
     Invoke,
     /// `Name { field: value, .. }`: `a` is a `Name` in `extra`, followed by `b` times
     /// the field's start, end and hash, and the value. The checker replaces the
-    /// hash by the field's number, and sets `c` to that of the variant, if it is one.
+    /// hash by the field's number, and sets `c` to that of the variant, if it is one. Before, `extra[c]` is the
+    /// first of the type arguments in `types` and `extra[c+1]` how many there are, or `c` is NONE.
     Struct,
     /// Elements `extra[a..a+b]`. `op` is `VEC` for `vec![..]`.
     Array,
@@ -109,6 +111,7 @@ pub enum K {
     Part,
     /// `a..b`, as in Part.
     Range,
+    /// `*a`. With LENT, `a` is the generated Deref call and `b` its implicit borrow.
     Deref,
     /// `&a`; `op` is `PASS_MUT` for `&mut`. The checker adds other `PASS` flags.
     Ref,
@@ -155,7 +158,7 @@ pub enum K {
     AssertCmp,
     /// `c` message.
     Panic,
-    /// `std::process::exit(a)`. Only the checker makes these.
+    /// `std::process::exit(a)` or `abort()` with a = NONE. Only the checker makes these.
     Exit,
     /// An operation on memory, for the library only: `op` is an index into
     /// `library::RAW`, and `extra[b..b+c]` are the arguments.
@@ -217,8 +220,17 @@ pub mod special {
     pub const DROPPED: u8 = 216;
     /// Free what is in a `Box`, but not its memory.
     pub const EMPTIED: u8 = 217;
-    /// Fixed array width for flattened iterators, or usize::MAX for a variable width.
+    /// Fixed array width for flattened iterators, usize::MAX - 1 for an `Option` or `Result`, or usize::MAX for a variable width.
     pub const ARRAY_LENGTH: u8 = 219;
+    /// `Types::iterator_kind`.
+    pub const KIND_OF: u8 = 220;
+    pub const ATOMIC: u8 = 221;
+    pub const ATOMICS: &[(&[u8], pon_ir::AtomicOp)] = {
+        use pon_ir::AtomicOp::*;
+        &[(b"load", Load), (b"store", Store), (b"cas", CompareExchange), (b"swap", Swap),
+          (b"add", Add), (b"sub", Sub), (b"and", And), (b"or", Or), (b"xor", Xor),
+          (b"nand", Nand), (b"min", Min), (b"max", Max), (b"fence", Fence), (b"compiler_fence", CompilerFence)]
+    };
 }
 pub mod range { pub const OPEN: u8 = 0; pub const CLOSED: u8 = 1; pub const OTHER: u8 = 2; }
 /// What it means for a Print: where the text goes.
@@ -236,6 +248,11 @@ pub const BLOCK: u8 = 2;
 pub const VEC: u8 = 1;
 /// For Struct: the other fields come from the value that follows those given.
 pub const REST: u8 = 1;
+/// What an expression takes a part of, or follows a reference from.
+pub fn whole_of(p: &Parser, mut id: u32) -> u32 {
+    while let K::Field | K::Index | K::Part | K::Deref = p.nodes[id as usize].kind { id = p.nodes[id as usize].a }
+    id
+}
 /// Flags of the variables of a For, beyond those of the node: the first is `_`, or
 /// `mut`; the second has a `&` before it.
 pub const FIRST_WILD: u32 = 1;
@@ -369,6 +386,18 @@ struct Up { flags: u8, depth: u8 }
 enum Macro { Print(u8, bool), Panic(&'static str, &'static str), Assert, AssertCmp(u8), Vec, Matches }
 
 impl<'a> Parser<'a> {
+    /// Where the `[` of an index stands: rustc reports it there when it is a call of `Index`.
+    pub fn bracket(&self, n: Node) -> u32 {
+        let text = self.src(self.nodes[n.a as usize].end, n.end);
+        let mut p = 0;
+        while p < text.len() && text[p] != b'[' {
+            let close: &[u8] = match &text[p..] { [b'/', b'/', ..] => b"\n", [b'/', b'*', ..] => b"*/", _ => { p += 1; continue } };
+            p += text[p..].windows(close.len()).position(|w| w == close).unwrap_or(0) + close.len();
+        }
+        n.end - (text.len() - p) as u32
+    }
+
+
     pub fn new(src: &'a str, owner: Option<&'a str>) -> Self {
         let n = src.len();
         Parser {
@@ -597,6 +626,7 @@ impl<'a> Parser<'a> {
         if self.lx.tok != T::OuterDoc { return self.plain_stmt() }
         let (s, e) = (self.lx.start, self.lx.end);
         while self.lx.tok == T::OuterDoc { self.lx.next() }
+        let discards = self.lx.tok == T::Underscore;
         let (id, tail) = match self.lx.tok {
             T::RBrace | T::Semi => (self.err(s, e), false),
             _ => self.plain_stmt(),
@@ -608,7 +638,7 @@ impl<'a> Parser<'a> {
             n.kind,
             K::Let | K::Bind | K::Path | K::Call | K::If | K::Match | K::While | K::For | K::Loop | K::Block | K::Print | K::Assert | K::AssertCmp | K::Panic
         );
-        if !unit || n.flags & PAREN != 0 {
+        if !unit || discards || n.flags & PAREN != 0 {
             let msg = "a doc comment is not allowed here; use a plain comment".into();
             let fix = self.src(s, e).starts_with(b"//").then(|| Fix {
                 description: "use a plain comment".into(), start: s, end: s + 3, replacement: "//".into(),
@@ -774,10 +804,33 @@ impl<'a> Parser<'a> {
         self.nest += 1;
         // A generated grouping delimiter and its operand each take a frame.
         if self.nest > MAX_NEST && (self.origins.is_none() || self.nest > MAX_NEST + 6) { return self.too_deep(self.lx.start) }
-        let lhs = self.prefix();
-        let e = self.climb(lhs, min);
+        let e = if self.lx.tok == T::Underscore && min <= 1 {
+            self.discard()
+        } else {
+            let lhs = self.prefix();
+            self.climb(lhs, min)
+        };
         self.nest -= 1;
         e
+    }
+
+    /// Wildcard assignment evaluates to unit. Its right hand side has its
+    /// own temporary scope and, unlike a let binding, extends no lifetimes.
+    #[cold]
+    fn discard(&mut self) -> u32 {
+        let start = self.lx.start;
+        let mut next = self.lx.clone();
+        next.next();
+        if next.tok != T::Eq { return self.primary() }
+        self.lx.next();
+        self.lx.next();
+        let init = self.expr(1);
+        let end = self.nodes[init as usize].end;
+        let a = self.extra.len() as u32;
+        self.extra.extend([start, start + 1, 0, 0]);
+        let stmt = self.mk(K::Let, NO_TY, start, end, [a, init, NONE], self.up(WILD | SEMI, &[init]));
+        self.extra.push(stmt);
+        self.mk(K::Block, 0, start, end, [a + 4, 1, NONE], self.up(0, &[stmt]))
     }
 
     /// Extend `lhs` with binary operators, casts and assignments.
@@ -790,7 +843,7 @@ impl<'a> Parser<'a> {
                     // `as` binds tighter than every other operator here.
                     self.lx.next();
                     // After these, `<` is no comparison.
-                    let leads = self.lx.tok == T::And || self.lx.tok == T::Ident && self.src(self.lx.start, self.lx.end) == b"Box";
+                    let leads = self.lx.tok == T::And || self.lx.tok == T::Ident && matches!(self.src(self.lx.start, self.lx.end), b"Box" | b"Rc" | b"Weak");
                     let mut ty = if self.lx.tok == T::Underscore { self.lx.next(); NO_TY } else { self.ty(leads) };
                     let end = self.lx.prev_end;
                     if ty == BIG_TY && !self.types.last().is_some_and(|t| t.0.is_cast()) {
@@ -835,7 +888,7 @@ impl<'a> Parser<'a> {
                 let rhs = self.expr(1);
                 let end = self.nodes[rhs as usize].end;
                 if t == T::Eq && matches!(self.nodes[lhs as usize].kind, K::Tuple | K::Array) { lhs = self.assign_parts(lhs, rhs); continue }
-                if !matches!(self.nodes[lhs as usize].kind, K::Path | K::Field | K::Index | K::Deref) {
+                if !matches!(self.nodes[lhs as usize].kind, K::Path | K::Field | K::Index | K::Part | K::Deref) {
                     if self.nodes[lhs as usize].kind != K::Err {
                         let e = self.nodes[lhs as usize].end;
                         self.soft("invalid-assignment", start, e, "only a variable, a field or an element can be assigned to".into(), None);
@@ -1040,7 +1093,7 @@ impl<'a> Parser<'a> {
                     self.in_cond = cond;
                     self.expect(T::RBracket, "`]`");
                     let r = self.nodes[i as usize];
-                    e = if r.kind == K::Range && r.flags & PAREN == 0 {
+                    e = if r.kind == K::Range {
                         // Checking the ends branches.
                         let up = self.up(CF, &[e, i]);
                         self.mk(K::Part, r.op, start, self.lx.prev_end, [e, r.a, r.b], up)
@@ -1182,14 +1235,21 @@ impl<'a> Parser<'a> {
     fn args(&mut self) -> usize {
         let base = self.tmp.len();
         let cond = std::mem::replace(&mut self.in_cond, false);
+        let format = self.lx.tok == T::Comma;
         self.lx.next();
-        self.arg_list();
+        self.arg_list(format);
         self.in_cond = cond;
         base
     }
     /// The rest of it, up to and with the `)`.
-    fn arg_list(&mut self) {
+    fn arg_list(&mut self, format: bool) {
         while self.lx.tok != T::RParen && !self.fatal {
+            // A format argument can be named by a keyword, as in `loop = 0`.
+            if format && (self.lx.tok == T::Up || (T::As..=T::OtherKw).contains(&self.lx.tok)) {
+                let mut next = self.lx.clone();
+                next.next();
+                if next.tok == T::Eq { self.lx.tok = T::Ident }
+            }
             let e = self.expr(0);
             self.tmp.push(e);
             if self.lx.tok == T::Comma {
@@ -1238,7 +1298,7 @@ impl<'a> Parser<'a> {
                     self.tmp.push(e);
                     let base = self.tmp.len() - 1;
                     let cond = std::mem::replace(&mut self.in_cond, false);
-                    self.arg_list();
+                    self.arg_list(false);
                     self.in_cond = cond;
                     let mut up = leaf;
                     for i in base..self.tmp.len() { self.join(&mut up, self.tmp[i]) }
@@ -1350,10 +1410,19 @@ impl<'a> Parser<'a> {
                 let at = (start, self.lx.prev_end);
                 if self.lx.tok != T::PathSep { return self.unexpected("`::`") }
                 self.lx.next();
-                let (s, e, hash) = (self.lx.start, self.lx.end, self.lx.hash);
+                let (mut s, mut e, mut hash) = (self.lx.start, self.lx.end, self.lx.hash);
                 if self.lx.tok != T::Ident { return self.unexpected("a name") }
                 self.lx.next();
-                let typed = if self.lx.tok == T::PathSep { self.lx.next(); self.angles() } else { [0; 2] };
+                let (mut t, mut of, mut at, mut typed) = (t, of, at, [0; 2]);
+                while self.lx.tok == T::PathSep && typed[1] == 0 {
+                    self.lx.next();
+                    if self.lx.tok != T::Ident { typed = self.angles(); if self.fatal { return self.err(start, end) } continue }
+                    let name = String::from_utf8_lossy(self.src(s, e)).into();
+                    t = if of.is_some() { Type::Assoc(Box::new((t, of.take(), name))) } else if let Some(t) = self.type_in(t, (start, s, e)) { t } else { return self.err(start, end) };
+                    at.1 = e;
+                    (s, e, hash) = (self.lx.start, self.lx.end, self.lx.hash);
+                    self.lx.next();
+                }
                 // The trait is the name of an associated type that is empty.
                 let t = if let Some(of) = of { Type::Assoc(Box::new((t, Some(of), "".into()))) } else { t };
                 self.types.push((t, at));
@@ -1577,6 +1646,8 @@ impl<'a> Parser<'a> {
             // A path from a type that is more than a name.
             let param = self.scope.gen_.types.iter().position(|t| t.as_bytes() == self.src(start, end));
             let mut of = if first == T::SelfType { self.scope.this.clone() } else { param.map(|i| Type::Param(i as u8)) };
+            // Is the last part of the path a name that stands after `of`?
+            let mut inner = false;
             while self.lx.tok == T::PathSep {
                 let before = name[1];
                 name[1] = end;
@@ -1589,8 +1660,14 @@ impl<'a> Parser<'a> {
                     let args: Vec<Type> = self.types.drain(list[0] as usize..).map(|t| t.0).collect();
                     of = self.holder((start, end), args);
                     if of.is_none() { return self.err(start, end) }
+                    inner = false;
                     continue;
                 }
+                if inner && let Some(t) = of.take() {
+                    let Some(t) = self.type_in(t, (start, name[2], end)) else { return self.err(start, end) };
+                    of = Some(t);
+                }
+                inner = true;
                 if self.lx.tok != T::Ident && !crate::written::goes_up(&self.lx, &crate::written::path(self.src(start, end))) { return self.stop_unsupported("this kind of path is not supported") }
                 (end, hash) = (self.lx.end, self.lx.hash);
                 name[2] = self.lx.start;
@@ -1612,7 +1689,7 @@ impl<'a> Parser<'a> {
                 self.mk(K::Call, if typed[1] > 0 { TYPED } else { 0 }, start, self.lx.prev_end, [start, a, n], up)
             }
             T::Not if first == T::Ident => self.macro_call(start, end),
-            T::LBrace if !self.in_cond && (long || first != T::SelfValue) => self.struct_literal(start, name),
+            T::LBrace if !self.in_cond && (long || first != T::SelfValue) => self.struct_literal(start, name, typed),
             T::LBrace if (long || first != T::SelfValue) && self.looks_like_fields(start) => {
                 let d = diag("syntax", start, end, "a struct literal in a condition needs parentheses around it".into());
                 self.stop(d)
@@ -1623,10 +1700,22 @@ impl<'a> Parser<'a> {
                 self.extra.extend(typed);
                 self.mk(K::Long, if typed[1] > 0 { TYPED } else { 0 }, start, end, [a, 0, 0], Up { flags: 0, depth: 0 })
             }
-            _ if first == T::SelfType => self.unexpected("`::` or `{`"),
             _ if first == T::Up => self.unexpected("`::`"),
             _ => self.mk(K::Path, 0, start, end, [start, end, hash], Up { flags: 0, depth: 0 }),
         }
+    }
+
+    /// `Self::T` or `X::T` before another `::`, where the first part is `t`: the type that a trait calls `T`.
+    /// `at`: where all of it begins, and where the name does and ends.
+    fn type_in(&mut self, t: Type, (start, from, to): (u32, u32, u32)) -> Option<Type> {
+        let own = self.scope.this.as_ref() == Some(&t) && self.src(start, from).starts_with(b"Self");
+        // Rust looks for it only in the trait around, or in what the bounds of a parameter say.
+        if !matches!(t, Type::Param(_)) && !(own && self.scope.of.is_some()) {
+            let name = String::from_utf8_lossy(self.src(from, to));
+            self.stop(diag("ambiguous-type", start, to, format!("Rust wants to know here which trait has the type `{name}`; write it, as in `<Name as Trait>::{name}`")));
+            return None;
+        }
+        Some(Type::Assoc(Box::new((t, self.scope.of.clone().filter(|_| own), String::from_utf8_lossy(self.src(from, to)).into()))))
     }
 
     /// Does `Name { a: ` stand here, with the `{` as the current token?
@@ -1639,8 +1728,8 @@ impl<'a> Parser<'a> {
         n > 0 && rest.first() == Some(&b':') && rest.get(1) != Some(&b':')
     }
 
-    /// `Name { a: 1, b }` from its `{`.
-    fn struct_literal(&mut self, start: u32, name: [u32; NAME]) -> u32 {
+    /// `Name { a: 1, b }` from its `{`. `typed`: the type arguments before that.
+    fn struct_literal(&mut self, start: u32, name: [u32; NAME], typed: [u32; 2]) -> u32 {
         self.lx.next();
         let base = self.tmp.len();
         let mut up = Up { flags: 0, depth: 0 };
@@ -1650,8 +1739,11 @@ impl<'a> Parser<'a> {
                 self.lx.next();
                 rest = self.expr(0);
                 self.join(&mut up, rest);
-                if self.lx.tok == T::Comma { return self.unexpected("`}`, since nothing may follow what gives the other fields") }
-                if self.lx.tok != T::RBrace { return self.unexpected("`}`") }
+                if self.lx.tok != T::RBrace {
+                    // The enclosing list must never see field offsets as node ids.
+                    self.tmp.truncate(base);
+                    return self.unexpected(if self.lx.tok == T::Comma { "`}`, since nothing may follow what gives the other fields" } else { "`}`" });
+                }
                 break;
             }
             if self.lx.tok != T::Ident {
@@ -1681,11 +1773,12 @@ impl<'a> Parser<'a> {
         self.extra.extend(name);
         self.extra.extend(self.tmp.drain(base..));
         if rest != NONE { self.extra.push(rest) }
-        self.mk(K::Struct, if rest != NONE { REST } else { 0 }, start, self.lx.prev_end, [a, n, NONE], up)
+        let args = if typed[1] > 0 { self.extra.extend(typed); self.extra.len() as u32 - 2 } else { NONE };
+        self.mk(K::Struct, if rest != NONE { REST } else { 0 }, start, self.lx.prev_end, [a, n, args], up)
     }
     /// The `..value` of a struct literal, and those of its `count` fields that come from it.
     pub fn rest_of(&self, n: Node, count: u32) -> Option<(u32, Vec<u32>)> {
-        if n.op != REST { return None }
+        if n.op & REST == 0 { return None }
         let first = n.a as usize + NAME;
         let given = |k: &u32| (0..n.b as usize).any(|i| self.extra[first + i * 4 + 2] == *k);
         Some((self.extra[first + n.b as usize * 4], (0..count).filter(|k| !given(k)).collect()))
@@ -1739,7 +1832,7 @@ impl<'a> Parser<'a> {
             Macro::Print(op, newline) => self.print(start, op, newline),
             Macro::Panic(whole, before) => {
                 let (id, msg) = self.message(start, whole, before);
-                if self.fatal || id != NONE { return id }
+                if id != NONE { return id }
                 self.mk(K::Panic, 0, start, self.lx.prev_end, [0, 0, msg], Up { flags: CF, depth: 0 })
             }
             Macro::Assert => {
