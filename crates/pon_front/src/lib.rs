@@ -306,7 +306,7 @@ pub struct Sigs {
     /// How many of the items are traits or `impl Trait for Type`.
     impls: u32,
     /// How many of them `use` brings in.
-    uses: u32,
+    imports: Vec<SymId>,
     /// These are the library's own, whose functions may use memory directly.
     library: bool,
     made: std::sync::Mutex<instance::Table>,
@@ -354,7 +354,7 @@ impl Sigs {
         s
     }
     /// An empty table in which the numbers start at 0.
-    fn for_library() -> Self { Sigs { origins: None, syms: vec![], text: String::new(), slots: vec![], consts: 0, values: 0, impls: 0, uses: 0, library: true, modules: None, made: Default::default(), known_impls: Default::default(), known_impls_without: Default::default(), for_tests: 0 } }
+    fn for_library() -> Self { Sigs { origins: None, syms: vec![], text: String::new(), slots: vec![], consts: 0, values: 0, impls: 0, imports: vec![], library: true, modules: None, made: Default::default(), known_impls: Default::default(), known_impls_without: Default::default(), for_tests: 0 } }
 
     /// Id for `name`, allocated on first use.
     pub fn intern(&mut self, name: &str) -> SymId {
@@ -399,8 +399,12 @@ impl Sigs {
         let s = &mut self.syms[sym.0 as usize];
         self.impls -= matches!(s.sig, Some(Sig::Impl(_) | Sig::Trait(_))) as u32;
         self.impls += matches!(sig, Some(Sig::Impl(_) | Sig::Trait(_))) as u32;
-        self.uses -= matches!(s.sig, Some(Sig::Use(_))) as u32;
-        self.uses += matches!(sig, Some(Sig::Use(_))) as u32;
+        // Keep import lookup in symbol order when the daemon replaces an item.
+        let import = matches!(sig, Some(Sig::Use(_)));
+        if import != matches!(s.sig, Some(Sig::Use(_))) {
+            let i = self.imports.partition_point(|id| id.0 < sym.0);
+            if import { self.imports.insert(i, sym) } else { self.imports.remove(i); }
+        }
         if matches!(sig, Some(Sig::Modules(_))) { self.modules = Some(sym) } else if self.modules == Some(sym) { self.modules = None }
         if plain {
             self.consts -= matches!(s.sig, Some(Sig::Const(_))) as u32;
@@ -504,7 +508,7 @@ impl Sigs {
     /// Is there a trait or an `impl Trait for Type`?
     fn has_impls(&self) -> bool { self.impls > 0 }
 
-    fn has_uses(&self) -> bool { self.uses > 0 || self.modules.is_some() }
+    fn has_uses(&self) -> bool { !self.imports.is_empty() || self.modules.is_some() }
     fn modules(&self) -> Option<&Modules> { match self.own(self.modules?) { Some(Sig::Modules(m)) => Some(m), _ => None } }
     /// The modules, and the one in which the item with this name stands.
     fn at(&self, name: &str) -> Option<(&Modules, u16)> { self.modules().map(|m| (m, m.home_of(name))) }
@@ -970,7 +974,10 @@ fn function(mut p: parse::Parser, mut tt: types::Types, item: Source, sym: SymId
     tt.wants.clear();
     if known.is_some() && !matches!(mode, Mode::Copy(_)) && p.diags.is_empty() && !tt.blocked { p.diags.extend(fixed::wrong(&p, &checked, &tt, h.constant)) }
     let plan = if let Mode::Copy(plan) = mode { Some(&**plan) } else { None };
-    if checked.needs_flow && !tt.blocked && (plan.is_none() || !checked.inner.is_empty()) { flow::check(&mut p, &mut checked, &mut tt, (sym, &sig, ret), body, item.line - line, plan) }
+    if checked.needs_flow && !tt.blocked && (plan.is_none() || !checked.inner.is_empty()) {
+        // An unscanned item can start on line one even with leading attributes.
+        flow::check(&mut p, &mut checked, &mut tt, (sym, &sig, ret), body, item.line.saturating_sub(line), plan)
+    }
     if !p.diags.is_empty() || tt.blocked { return Err(finish(p.diags)) }
     if let Mode::Template = mode {
         let plan = checked.plan(&tt);

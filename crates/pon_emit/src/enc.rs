@@ -82,6 +82,8 @@ pub const FMUL: u32 = 0x1E60_0800;
 pub const FDIV: u32 = 0x1E60_1800;
 /// d = -(n * m), rounded once
 pub const FNMUL: u32 = 0x1E60_8800;
+/// d = n * m + a, rounded once
+pub const FMADD: u32 = 0x1F40_0000;
 /// d = |n - m|, rounded once
 pub const FABD: u32 = 0x7EE0_D400;
 pub const FCMP: u32 = 0x1E60_2000;
@@ -298,6 +300,8 @@ mod tests {
             add(op | d | n | m, format!("{name} d1, d2, d3"));
             add(fp_s(op, true) | d | n | m, format!("{name} s1, s2, s3"));
         }
+        add(FMADD | d | n | m | a, "fmadd d1, d2, d3, d4".into());
+        add(fp_s(FMADD, true) | d | n | m | a, "fmadd s1, s2, s3, s4".into());
         for (op, name) in [
             (FMOV, "fmov"), (FABS, "fabs"), (FNEG, "fneg"), (FSQRT, "fsqrt"),
             (FRINTP, "frintp"), (FRINTM, "frintm"), (FRINTZ, "frintz"), (FRINTA, "frinta"),

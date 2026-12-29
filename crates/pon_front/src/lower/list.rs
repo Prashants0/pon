@@ -886,7 +886,7 @@ impl Lower<'_, '_, '_> {
     // -------------------------------------------- Operations of the library
 
     pub(super) fn raw(&mut self, id: u32, n: Node, to: To) -> Value {
-        if n.op >= special::ORDER { return self.own_raw(id, n, to) }
+        if (special::ORDER..special::ATOMIC).contains(&n.op) { return self.own_raw(id, n, to) }
         let mut args = Vec::with_capacity(n.c as usize);
         let mut later = 0;
         for i in (0..n.c).rev() {
@@ -898,6 +898,13 @@ impl Lower<'_, '_, '_> {
             let a = self.p.extra[(n.b + i) as usize];
             // A text is a literal.
             held.push(if self.c.ty(a) == REF_STR { Held::Num(self.p.nodes[a as usize].a as u64) } else { self.hold(a, args[(n.c - 1 - i) as usize]) });
+        }
+        if n.op >= special::ATOMIC {
+            let op = special::ATOMICS[(n.op - special::ATOMIC) as usize].1;
+            let ty = crate::types::machine(n.a);
+            let args = held.into_iter().map(|h| self.take(h)).collect();
+            let v = self.emit(Inst::Atomic { op, ty, args });
+            return if op.ret(ty) == Ty::Unit { self.finish(NO_VALUE, unit(to)) } else { self.finish(v, to) }
         }
         let text = |l: &mut Self, i: usize| {
             let s = match held[i] { Held::Num(s) => s as u32, _ => 0 };
@@ -951,6 +958,10 @@ impl Lower<'_, '_, '_> {
             Do::MulHi(ty) => {
                 let (a, b) = (self.take(held[0]), self.take(held[1]));
                 self.emit(Inst::MulHi { ty, a, b })
+            }
+            Do::Fma(ty) => {
+                let (a, b, c) = (self.take(held[0]), self.take(held[1]), self.take(held[2]));
+                self.emit(Inst::Fma { ty, a, b, c })
             }
         };
         self.finish(v, if v == NO_VALUE { unit(to) } else { to })

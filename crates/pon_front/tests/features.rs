@@ -4,7 +4,7 @@
 mod common;
 use common::*;
 
-const FILES: [(&str, &str); 112] = [
+const FILES: [(&str, &str); 118] = [
     ("variance", include_str!("features/variance.txt")),
     ("written_lives", include_str!("features/written_lives.txt")),
     ("hidden_lives", include_str!("features/hidden_lives.txt")),
@@ -109,6 +109,12 @@ const FILES: [(&str, &str); 112] = [
     ("open_receivers", include_str!("features/open_receivers.txt")),
     ("through_references", include_str!("features/through_references.txt")),
     ("empty_lists", include_str!("features/empty_lists.txt")),
+    ("const_operators", include_str!("features/const_operators.txt")),
+    ("cloned_iterators", include_str!("features/cloned_iterators.txt")),
+    ("too_big", include_str!("features/too_big.txt")),
+    ("supertraits", include_str!("features/supertraits.txt")),
+    ("breaks", include_str!("features/breaks.txt")),
+    ("cells_in_constants", include_str!("features/cells_in_constants.txt")),
 ];
 
 #[test]

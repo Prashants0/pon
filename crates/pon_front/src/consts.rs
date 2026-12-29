@@ -30,6 +30,7 @@ pub enum Tree {
     Text(String),
     /// What a reference leads to.
     Link(Arc<Tree>),
+    Static(SymId, Arc<Tree>),
     /// The fields of a struct, tuple or variant, whose number comes first; otherwise that is NONE.
     Parts(u32, Vec<Arc<Tree>>),
     List(Vec<Arc<Tree>>),
@@ -194,9 +195,19 @@ fn tree(p: &Parser, c: Typed, id: u32) -> Result<Arc<Tree>, Bad> {
     if part != NONE && is_lost(p, c, part) { return Err(no()) }
     Ok(match n.kind {
         K::Str => Tree::Text(p.strs[n.a as usize].clone()).into(),
+        K::Table if n.op == 1 => return Err(no()),
         K::Table => p.trees[n.a as usize].clone(),
         K::Number => Tree::Bits(n.a as u64 | (n.b as u64) << 32).into(),
         K::Ref if n.op & PASS_MUT != 0 => return Err(no()),
+        // Keep the identity of shared statics. More complex borrows are
+        // checked when reading the result of the constant interpreter.
+        K::Ref if c.tt.holds_cell(c.vars, c.ty(n.a)) => {
+            let place = p.nodes[n.a as usize];
+            if place.kind != K::Deref { return Err(no()) }
+            let target = p.nodes[place.a as usize];
+            if target.kind != K::Table || target.op != 1 { return Err(no()) }
+            p.trees[target.a as usize].clone()
+        }
         K::Ref => Tree::Link(tree(p, c, n.a)?).into(),
         K::Deref => match &*tree(p, c, n.a)? { Tree::Link(t) => t.clone(), _ => return Err(no()) },
         // For a constant of a type parameter, only `flow` asks, and just whether there is a value.
@@ -242,7 +253,7 @@ fn tree(p: &Parser, c: Typed, id: u32) -> Result<Arc<Tree>, Bad> {
 /// The value that rustc makes last for ever if a reference to this checked expression is needed.
 #[inline(never)]
 pub fn promoted(p: &Parser, c: Typed, id: u32) -> Option<Arc<Tree>> {
-    if may_last(p, c, id, false) { tree(p, c, id).ok().filter(|t| !has_cell(c, c.ty(id), t)) } else { None }
+    if may_last(p, c, id, false) { tree(p, c, id).ok().filter(|t| !has_cell(c.tt, c.vars, c.ty(id), t)) } else { None }
 }
 /// The same for the value of a constant, without that value. `calls`: this runs in any case, so that calls are possible too.
 pub fn lasts_in_constant(p: &Parser, c: Typed, id: u32, calls: bool) -> bool { promoted(p, c, id).is_some() || calls && may_last(p, c, id, true) }
@@ -283,18 +294,18 @@ fn may_last(p: &Parser, c: Typed, id: u32, calls: bool) -> bool {
     }
 }
 /// Is there a cell in this value of type `t`, so that it can change?
-fn has_cell(c: Typed, t: Tv, tree: &Tree) -> bool {
-    let t = c.vars.settle(t);
-    if !c.tt.holds_cell(c.vars, t) { return false }
-    let any = |v: &[Arc<Tree>], types: &mut dyn Iterator<Item = Tv>| v.iter().zip(types).any(|(v, t)| has_cell(c, t, v));
-    match (tree, c.tt.get(t)) {
-        (Tree::Parts(way, v), _) if let Some(s) = c.tt.as_struct(t) && !is_cell(s.sym, c.tt.sigs) => {
-            let first = if *way == NONE { 0 } else { c.tt.variants_of(s)[*way as usize].first };
-            any(v, &mut c.tt.fields_of(s)[first as usize..].iter().map(|f| f.ty))
+pub fn has_cell(tt: &Types, vars: &Vars, t: Tv, tree: &Tree) -> bool {
+    let t = vars.settle(t);
+    if !tt.holds_cell(vars, t) { return false }
+    let any = |v: &[Arc<Tree>], types: &mut dyn Iterator<Item = Tv>| v.iter().zip(types).any(|(v, t)| has_cell(tt, vars, t, v));
+    match (tree, tt.get(t)) {
+        (Tree::Parts(way, v), _) if let Some(s) = tt.as_struct(t) && !is_cell(s.sym, tt.sigs) => {
+            let first = if *way == NONE { 0 } else { tt.variants_of(s)[*way as usize].first };
+            any(v, &mut tt.fields_of(s)[first as usize..].iter().map(|f| f.ty))
         }
-        (Tree::Parts(way, v), Some(d)) if d.kind.is_compound() => any(v, &mut c.tt.parts_of(d)[if d.kind == Kind::Result { *way as usize } else { 0 }..].iter().copied()),
-        (Tree::List(v), Some(d)) => v.iter().any(|v| has_cell(c, d.elem, v)),
-        (Tree::Repeat(v, n), Some(d)) => *n > 0 && has_cell(c, d.elem, v),
+        (Tree::Parts(way, v), Some(d)) if d.kind.is_compound() => any(v, &mut tt.parts_of(d)[if d.kind == Kind::Result { *way as usize } else { 0 }..].iter().copied()),
+        (Tree::List(v), Some(d)) => v.iter().any(|v| has_cell(tt, vars, d.elem, v)),
+        (Tree::Repeat(v, n), Some(d)) => *n > 0 && has_cell(tt, vars, d.elem, v),
         _ => true,
     }
 }
@@ -351,7 +362,9 @@ pub fn eval128(p: &Parser, c: Typed, id: u32) -> Result<u128, Bad> {
         K::Cast => if let Some(s) = c.tt.as_struct(c.ty(n.a)) && s.variants.is_some() && s.count == 0 {
             let Tree::Parts(way, _) = &*tree(p, c, n.a)? else { return Err(("unsupported", at, "this is not supported in constants".into())) };
             let num = c.tt.variants_of(s)[*way as usize].number;
-            if is_128_ty(t) { num as i64 as i128 as u128 } else { mask(t, num) as u128 }
+            if is_128_ty(t) {
+                if machine(c.tt.numbers_of(s)).is_signed() { num as i64 as i128 as u128 } else { num as u128 }
+            } else { mask(t, num) as u128 }
         } else { cast128(c.ty(n.a), t, eval128(p, c, n.a)?) },
         K::If if n.c != NONE => {
             let cond = eval128(p, c, n.a)? != 0;

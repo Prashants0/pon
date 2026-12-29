@@ -91,8 +91,10 @@ macro_rules! wrap {
     };
 }
 wrap!("fmod" "pow" "sin" "cos" "tan" "atan2" "exp" "log" "log2" "log10"
-    "malloc" "realloc" "free" "memcpy" "memmove" "memset" "memcmp" "calloc" "strtod"
+    "malloc" "realloc" "free" "memcpy" "memmove" "memset" "memcmp" "calloc" "strtod" "strtof"
     "asin" "acos" "atan" "sinh" "cosh" "tanh" "exp2" "expm1" "log1p" "cbrt" "hypot" "fma"
+    "powf" "sinf" "cosf" "tanf" "atan2f" "expf" "logf" "log2f" "log10f"
+    "asinf" "acosf" "atanf" "sinhf" "coshf" "tanhf" "exp2f" "expm1f" "log1pf" "cbrtf" "hypotf"
     "mmap" "_NSGetArgv" "getenv" "fgetln" "ferror" "fflush" "__error" "signal" "strerror");
 
 /// Address of a wrapper made by `wrap`.
@@ -106,9 +108,13 @@ fn wrapper(name: &str) -> usize {
     table!(fmod pon_test_c_fmod pow pon_test_c_pow sin pon_test_c_sin cos pon_test_c_cos tan pon_test_c_tan
         atan2 pon_test_c_atan2 exp pon_test_c_exp log pon_test_c_log log2 pon_test_c_log2 log10 pon_test_c_log10
         malloc pon_test_c_malloc realloc pon_test_c_realloc free pon_test_c_free memcpy pon_test_c_memcpy
-        memmove pon_test_c_memmove memset pon_test_c_memset memcmp pon_test_c_memcmp calloc pon_test_c_calloc strtod pon_test_c_strtod
+        memmove pon_test_c_memmove memset pon_test_c_memset memcmp pon_test_c_memcmp calloc pon_test_c_calloc strtod pon_test_c_strtod strtof pon_test_c_strtof
         asin pon_test_c_asin acos pon_test_c_acos atan pon_test_c_atan sinh pon_test_c_sinh cosh pon_test_c_cosh tanh pon_test_c_tanh
         exp2 pon_test_c_exp2 expm1 pon_test_c_expm1 log1p pon_test_c_log1p cbrt pon_test_c_cbrt hypot pon_test_c_hypot fma pon_test_c_fma
+        powf pon_test_c_powf sinf pon_test_c_sinf cosf pon_test_c_cosf tanf pon_test_c_tanf atan2f pon_test_c_atan2f
+        expf pon_test_c_expf logf pon_test_c_logf log2f pon_test_c_log2f log10f pon_test_c_log10f
+        asinf pon_test_c_asinf acosf pon_test_c_acosf atanf pon_test_c_atanf sinhf pon_test_c_sinhf coshf pon_test_c_coshf tanhf pon_test_c_tanhf
+        exp2f pon_test_c_exp2f expm1f pon_test_c_expm1f log1pf pon_test_c_log1pf cbrtf pon_test_c_cbrtf hypotf pon_test_c_hypotf
         mmap pon_test_c_mmap _NSGetArgv pon_test_c__NSGetArgv getenv pon_test_c_getenv fgetln pon_test_c_fgetln ferror pon_test_c_ferror fflush pon_test_c_fflush __error pon_test_c___error signal pon_test_c_signal strerror pon_test_c_strerror)
 }
 

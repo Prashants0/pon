@@ -7,6 +7,9 @@
 #[path = "common/kept.rs"]
 #[allow(dead_code)]
 mod kept;
+#[path = "common/mixed.rs"]
+#[allow(dead_code)]
+mod mixed;
 mod common;
 use common::*;
 use kept::Rng;
@@ -75,6 +78,25 @@ fn change(r: &mut Rng, src: &str) -> Option<String> {
     }
 }
 
+/// Where dereference, unsizing and reborrowing meet. Each operator is
+/// independently optional, so the last step is not always a legal coercion.
+fn references(r: &mut Rng) -> String {
+    let mut value = r.pick(&["[2, 4]", "vec![2, 4]", "Box::new([2, 4])", "Box::new(vec![2, 4])",
+        "std::rc::Rc::new([2, 4])", "std::rc::Rc::new(vec![2, 4])"]).to_string();
+    for _ in 0..r.below(3) { value = format!("{}{value}", r.pick(&["&", "&mut "])) }
+    let arg = format!("{}{}a", r.pick(&["", "&", "&mut "]), r.pick(&["", "", "*", "**"]));
+    let by = r.pick(&["&", "&mut "]);
+    let ty = r.pick(&["[i32]", "[i32; 2]", "Vec<i32>"]);
+    let (head, test) = match r.below(5) {
+        0 => (format!("fn size<T>(a: {by}[T]) -> usize {{ a.len() }}"), format!("size({arg})")),
+        1 => (format!("fn size(a: {by}{ty}) -> usize {{ a.len() }}"), format!("size({arg})")),
+        2 => (String::new(), format!("{{ let b: {by}{ty} = {arg}; b.len() }}")),
+        3 => ("struct S<'a> { v: &'a [i32] }".into(), format!("S {{ v: {arg} }}.v.len()")),
+        _ => (String::new(), format!("({arg}).iter().count()")),
+    };
+    format!(r#"{head} fn main() {{ let mut a = {value}; let n = {test}; println!("{{n}}"); }}"#)
+}
+
 #[test]
 fn changed_programs_agree_with_rustc() {
     if !have_rustc() { return }
@@ -94,6 +116,14 @@ fn changed_programs_agree_with_rustc() {
         let (mut r, dir) = (Rng((seed + round) << 20), temp_dir(&format!("changed{seed}")));
         let mut srcs = vec![];
         while srcs.len() < 600 { let n = r.below(all.len()); srcs.extend(change(&mut r, &all[n]).filter(|s| *s != all[n])) }
+        // Keep the feature-table seed stream stable when adding families.
+        if std::env::var_os("PON_FUZZ_SEED").is_some() {
+            srcs.extend((0..100).map(|_| references(&mut r)));
+            while srcs.len() < 750 {
+                let src = format!("{}fn main() {{ {} }}", mixed::ITEMS, mixed::body(&mut r));
+                srcs.extend(change(&mut r, &src).filter(|s| *s != src));
+            }
+        }
         let mut runs = vec![];
         for (src, theirs) in srcs.iter().zip(rustc_rejects(&srcs, &dir)) {
             // An error can be given at a wrong place, in the file of another program.
@@ -147,4 +177,49 @@ fn syntax_errors_do_not_hide_later_programs() {
         assert_eq!(e.is_none(), i % 3 == 1);
         if i % 3 == 2 { assert!(e.as_deref().unwrap().contains("E0308")) }
     }
+}
+
+// Most pairs are deliberately unrelated. Only ask rustc about the ones
+// Pon accepts. Even while diagnosing a mismatch it must never project a
+// pattern field from the wrong kind of type.
+#[test]
+fn pattern_shapes() {
+    if !have_rustc() { return }
+    let dir = temp_dir("patterns");
+    let mut hunt = Hunt::default();
+    let mut accepted = vec![];
+    let items = "struct P { n: i32 } struct Q(i32); enum E { A, B(i32), C { n: i32 } }";
+    for ty in ["()", "bool", "i32", "char", "f64", "&str", "String", "P", "Q", "E", "(i32,)", "(i32, i32)", "Option<i32>",
+               "Result<i32, bool>", "[i32; 1]", "Vec<i32>", "&[i32]", "Box<i32>", "&dyn std::fmt::Debug"] {
+        for by in ["", "&", "&mut ", "&&", "&mut &"] {
+            for pat in ["_", "v", "ref v", "v @ 1", "&v", "&mut v", "()", "true", "0", "'a'", "\"x\"", "0..=2", "1 | 2",
+                        "P { n: v }", "Q(v)", "E::A", "E::B(v)", "E::C { n: v }", "(v,)", "(v, _)", "Some(v)", "None",
+                        "Ok(v)", "Err(v)", "[v, ..]", "[.., v]", "[v, _]", "v @ [..]", "Some(Ok(v))", "Some(Err(v))"] {
+                let src = format!("{items} fn f(x: {by}{ty}) {{ if let {pat} = x {{ }} }} fn main() {{}}");
+                if let Some(Ok(_)) = hunt.check(&src, None) { accepted.push(src) }
+            }
+        }
+    }
+    for (src, e) in accepted.iter().zip(rustc_rejects(&accepted, &dir)) {
+        if let Some(e) = e { hunt.record(&e, "accepted"); hunt.accepted(&e, src) }
+    }
+    hunt.finish(&dir);
+}
+
+#[test]
+fn crate_paths_in_batches() {
+    if !have_rustc() { return }
+    let dir = temp_dir("crate_paths");
+    let srcs = [r#"const N: i32 = 3; fn main() { println!("crate::N {}", crate  ::N); }"#.to_owned()];
+    assert_eq!(rustc_rejects(&srcs, &dir), [None]);
+    assert_eq!(rustc_run_all(&srcs, &dir), [("crate::N 3\n".into(), End::Done)]);
+}
+
+#[test]
+fn control_characters_in_batches() {
+    if !have_rustc() { return }
+    let srcs = [r#"fn main() { for n in 1u8..=4 { print!("{}", n as char); } }"#.to_owned(), "fn main() { panic!() }".to_owned()];
+    let runs = rustc_run_all(&srcs, &temp_dir("control_chars"));
+    assert_eq!(runs[0], ("\x01\x02\x03\x04".into(), End::Done));
+    assert!(matches!(runs[1].1, End::Panic(..)));
 }

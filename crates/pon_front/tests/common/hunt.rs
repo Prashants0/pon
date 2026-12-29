@@ -47,7 +47,12 @@ pub fn tokens(src: &str) -> Vec<(usize, usize)> {
 /// Try complete items and statements before individual tokens. Restart at the
 /// previous boundary after a deletion, since the next item has shifted left.
 pub fn reduce(src: &str, mut still: impl FnMut(&str) -> bool) -> String {
-    let mut s = src.to_owned();
+    // Most generated programs share a long prelude. Drop it in one
+    // attempt when the failing body is self-contained.
+    let mut s = match src.rfind("fn main") {
+        Some(i) if i > 0 && still(&src[i..]) => src[i..].to_owned(),
+        _ => src.to_owned(),
+    };
     for whole in [true, false] {
         let mut i = 0;
         let mut ts = tokens(&s);
@@ -142,7 +147,11 @@ impl Hunt {
     pub fn runs(&mut self, srcs: &[String], dir: &PathBuf) -> Vec<(String, End)> {
         if let Ok(runs) = attempt(|| rustc_run_all(srcs, dir)) { return runs }
         if srcs.len() == 1 {
-            self.note("rustc batch failed", &srcs[0]);
+            // Metadata alone can miss layout errors for enormous arrays.
+            let key = if !rustc_builds(&srcs[0], dir) && rustc_accepts(&srcs[0], dir, 0).is_ok() {
+                "rustc codegen failed"
+            } else { "rustc batch failed" };
+            self.note(key, &srcs[0]);
             return vec![(String::new(), End::GaveUp)]
         }
         let (a, b) = srcs.split_at(srcs.len() / 2);
@@ -169,6 +178,7 @@ impl Hunt {
                     return rustc_accepts(s, dir, 0).is_err_and(|m| m.contains(why) && (code == "unnumbered" || m.contains(&format!("error[{code}]"))))
                 }
                 if p.sigs.lookup("main").is_none() { return false }
+                if key == "rustc codegen failed" { return !rustc_builds(s, dir) && rustc_accepts(s, dir, 0).is_ok() }
                 let a = attempt(|| run(&p, "main", 300_000));
                 if let Some(at) = key.strip_prefix("broken ") { return a.is_err_and(|site| site == at) }
                 let Ok(a) = a else { return false };

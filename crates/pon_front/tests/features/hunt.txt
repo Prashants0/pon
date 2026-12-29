@@ -61,3 +61,49 @@ ok | fn main() { let f = |k: String| _ = k; f(String::from("hi")); }
 ok | fn main() { _ = _ = 3 }
 ok | struct D(i32); impl Drop for D { fn drop(&mut self) { println!("{}", self.0); } } fn f(_: (), n: i32) { println!("{n}"); } fn main() { f(_ = D(1), { println!("arg"); 5 }); f(_ = &D(2), 3); }
 type-mismatch | fn main() { let a: i32 = _ = 3; }
+// All exits of an inferred loop agree, including a bare break.
+type-mismatch | fn main() { let a = loop { if true { break true } break }; }
+type-mismatch | fn main() { let a = loop { if true { break } break true }; }
+type-mismatch | fn main() { let a = 'a: loop { if true { break 'a 1 } loop { break 'a } }; }
+ok | fn main() { let a = loop { if false { break () } break }; println!("{a:?}"); }
+ok | fn main() { let a = loop { if false { break 1 } break 2 }; println!("{a}"); }
+// Nested references passed to comparison methods need a stable address.
+ok | fn main() { let x = String::from("a"); let y = String::from("b"); let (a, b) = (&x, &&y); println!("{:?}", b.cmp(&&a)); }
+ok | fn f(x: &&i32) { println!("{}", **x); } fn main() { let a = &1; f(&&a); }
+ok | fn f(x: &&i32) { println!("{}", **x); } fn main() { let a = (&1, 2); f(&&a.0); }
+ok | fn f(x: &&str) { println!("{}", *x); } fn main() { let a = "a"; f(&&a); }
+// Rust can turn function addresses into integers.
+rust unsupported | fn say(x: i32) -> i32 { x } fn main() { let a = say as i64; }
+rust unsupported | fn f() {} fn main() { let x = f; let a = x as usize; }
+rust unsupported | fn f(x: fn()) -> usize { x as usize }
+bad-cast | fn f() {} fn main() { let a = f as f32; }
+bad-cast | fn main() { let a = (|| 42) as usize; }
+// Even after a failed parameter pattern a panic expression needs a real node.
+unsupported | fn f(i32:: : i32) { panic!() }
+unsupported | fn f(i32:: : i32) { todo!("later") }
+// Named format arguments may be keywords.
+ok | fn main() { println!("{}", loop = 0); }
+ok | fn main() { println!("{loop} {if}", loop = 7, if = true); }
+ok | fn main() { println!("{}", if true { 1 } else { 0 }); }
+// Casts to trait objects do not use impl selection to infer literal types.
+missing-trait | trait T {} impl T for u8 {} fn main() { let x = &1 as &dyn T; }
+missing-trait | trait T {} impl T for u8 {} fn main() { let x = Box::new(1) as Box<dyn T>; }
+missing-trait | trait T {} impl T for f32 {} fn main() { let x = &1.0 as &dyn T; }
+missing-trait | trait T {} impl T for Option<u8> {} fn main() { let x = &Some(1) as &dyn T; }
+ok | trait T {} impl T for u8 {} fn main() { let x: &dyn T = &1; let y: Box<dyn T> = Box::new(1); }
+ok | trait T {} impl T for u8 {} fn main() { let n = 1; let r = &n as &dyn T; let a: u8 = n; }
+// A keyword after a character literal without a space is a suffix.
+syntax | fn main() { let n = '0'as usize; }
+syntax | fn main() { let n = b'0'as usize; }
+ok | fn main() { println!("{}", '0' as usize + b'0' as usize); }
+// An early return also determines a closure's inferred result.
+ok | fn main() { ||println!("{}", return); }
+ok | fn main() { let f = |b: bool| { if b { return } println!("ran"); }; f(false); }
+missing-return-value | fn f() -> u32 { return; }
+// Keep control flow separate from the result type of a reference cast.
+ok | fn main() { let x = (return) as &i32; }
+ok | fn main() { let x = (return) as &[i32]; }
+ok | fn main() { let x = (return) as &mut i32; }
+ok | fn main() { loop { let x = (break) as &i32; } }
+ok | fn main() { let x = panic!("stop") as &i32; }
+type-mismatch | fn main() { let x: i32 = (return) as &i32; }

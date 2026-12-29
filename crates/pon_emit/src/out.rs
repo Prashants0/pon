@@ -16,6 +16,7 @@ const X15: u32 = 15;
 /// Scratch registers for F64, d30 and d31, and for copies.
 const V30: u32 = 30;
 const V31: u32 = 31;
+const D29: Loc = FLOAT + 29;
 const D30: Loc = FLOAT + V30;
 const D31: Loc = FLOAT + V31;
 const PAGE: u64 = 16384;
@@ -37,6 +38,7 @@ struct Tail { at: u32, func: SymId, bounds: bool }
 
 #[derive(Default)]
 pub struct Out {
+    pub(super) lse: bool,
     code: Vec<u32>,
     relocs: Vec<Reloc>,
     strs: Vec<Vec<u8>>,
@@ -754,7 +756,7 @@ impl Out {
                         None => {
                             let free = &mut free[float as usize];
                             let r = self.read(is, ra, v, i, *free);
-                            if r == *free % FLOAT { *free = if float { D30 } else { X17 }; }
+                            if r == *free % FLOAT { *free = if float { if *free == D31 { D30 } else { D29 } } else { X17 }; }
                             r
                         }
                     };
@@ -854,6 +856,13 @@ impl Out {
         }
         match c.target {
             Some(t) => self.branch_link(t),
+            None if c.more != 0 => {
+                let pon_ssa::Op::Atomic { op, ty, args } = f.node(pon_ssa::Value(c.more - 1)).op else { unreachable!() };
+                let order = |i| match f.args(args).get(i).map(|&v| f.node(v).op) {
+                    Some(pon_ssa::Op::Const(bits)) => bits, _ => 4,
+                };
+                pon_codegen::atomic::emit(&mut self.code, self.lse, op, ty, order(op.inputs()), order(op.inputs() + 1));
+            }
             None => { let mut at = 0; c.args(&is.pool, |_, r| if r < FLOAT { at = r }); self.push(BLR | at << 5) }
         }
         self.note(if c.is_light() { Ev::ClobberLight } else { Ev::Clobber });

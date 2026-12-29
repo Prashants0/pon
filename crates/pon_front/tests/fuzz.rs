@@ -404,10 +404,10 @@ impl Gen {
 }
 
 /// rustc breaks long assertion texts into lines and adds some parentheses; we do not.
-fn squash((out, end): &(String, End)) -> (String, End) {
+fn squash(end: &End) -> End {
     let mut end = end.clone();
     if let End::Panic(_, _, m) = &mut end { m.retain(|c| !c.is_whitespace() && !matches!(c, '(' | ')' | ',')) }
-    (out.clone(), end)
+    end
 }
 
 #[test]
@@ -438,7 +438,7 @@ fn random_programs_agree_with_rustc() {
         both += shared.len();
         let list: Vec<String> = shared.iter().map(|s| s.0.clone()).collect();
         for ((src, ours), theirs) in shared.iter().zip(hunt.runs(&list, &dir)) {
-            if theirs.1 != End::GaveUp && squash(ours) != squash(&theirs) { bad += 1; hunt.note("differs", src) }
+            if theirs.1 != End::GaveUp && (ours.0 != theirs.0 || !same_end(&squash(&ours.1), &squash(&theirs.1))) { bad += 1; hunt.note("differs", src) }
         }
     }
     eprintln!("{both} accepted by both and run, {neither} rejected by both, {odd} not supported, {bad} disagreements; {codes:?}");
@@ -522,10 +522,17 @@ fn accepted_edits_agree_with_rustc() {
         std::thread::scope(|t| {
             let check = |n: usize| {
                 let (syntax, dir) = (&syntax, &dir);
-                move || syntax.iter().enumerate().skip(n).step_by(2).filter(|(i, (s, _))| rustc_accepts(s, dir, *i).is_ok()).map(|r| r.0).collect::<Vec<_>>()
+                move || syntax.iter().enumerate().skip(n).step_by(2).map(|(i, (s, _))| {
+                    let error = rustc_accepts(s, dir, i).err().map(|text| text.strip_prefix("error").unwrap_or(&text).lines().next().unwrap_or("").to_owned());
+                    (i, error)
+                }).collect::<Vec<_>>()
             };
             for part in [0, 1].map(|n| t.spawn(check(n))) {
-                for i in part.join().unwrap() { false_errors += 1; hunt.note(&format!("refused {}", syntax[i].1[0].code), &syntax[i].0) }
+                for (i, error) in part.join().unwrap() {
+                    let (src, ds) = syntax[i];
+                    if let Some(e) = error { hunt.record(&e, ds[0].code) }
+                    else { false_errors += 1; hunt.note(&format!("refused {}", ds[0].code), src) }
+                }
             }
         });
         let theirs = rustc_rejects(&srcs, &dir);
@@ -537,7 +544,7 @@ fn accepted_edits_agree_with_rustc() {
         let list: Vec<String> = ran.iter().map(|s| s.0.clone()).collect();
         let mut differ = 0;
         for ((src, ours), theirs) in ran.iter().zip(hunt.runs(&list, &dir)) {
-            if theirs.1 != End::GaveUp && squash(ours) != squash(&theirs) { differ += 1; hunt.note("differs", src) }
+            if theirs.1 != End::GaveUp && (ours.0 != theirs.0 || !same_end(&squash(&ours.1), &squash(&theirs.1))) { differ += 1; hunt.note("differs", src) }
         }
         eprintln!("{} edited programs run, {wrong} wrongly accepted, {differ} behave differently; {} refused, {false_errors} wrongly", ran.len(), refused.len());
     }
