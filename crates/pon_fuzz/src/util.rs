@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 
 unsafe extern "C" {
     fn kill(pid: i32, sig: i32) -> i32;
+    #[cfg(target_os = "macos")]
     fn proc_pid_rusage(pid: i32, kind: i32, out: *mut u64) -> i32;
 }
 
@@ -103,9 +104,18 @@ const MAX_MEMORY: u64 = 3 << 30;
 
 /// Bytes of memory a process uses.
 fn memory(pid: i32) -> u64 {
-    // `rusage_info_v0`: 16 bytes of id, then 64-bit fields, of which the eighth is `ri_phys_footprint`.
-    let mut info = [0u64; 64];
-    if unsafe { proc_pid_rusage(pid, 0, info.as_mut_ptr()) } == 0 { info[2 + 7] } else { 0 }
+    #[cfg(target_os = "macos")]
+    {
+        // `rusage_info_v0`: 16 bytes of id, then 64-bit fields, of which the eighth is `ri_phys_footprint`.
+        let mut info = [0u64; 64];
+        if unsafe { proc_pid_rusage(pid, 0, info.as_mut_ptr()) } == 0 { info[2 + 7] } else { 0 }
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let Ok(s) = fs::read_to_string(format!("/proc/{pid}/statm")) else { return 0 };
+        let pages: u64 = s.split_whitespace().nth(1).and_then(|v| v.parse().ok()).unwrap_or(0);
+        pages.saturating_mul(4096)
+    }
 }
 
 /// Knows every program that runs now, and ends them when this process is gone, however it ended.
@@ -218,6 +228,21 @@ pub fn write(p: &Path, text: impl AsRef<[u8]>) {
     fs::write(p, text).unwrap_or_else(|e| die(&format!("cannot write {}: {e}", p.display())));
 }
 
+/// A program: the text of its first file, and path and text of the others.
+pub type Program = (String, Vec<(String, String)>);
+/// Write a program into the folder of `main`, in which nothing else stays.
+pub fn write_program(main: &Path, (root, files): &Program) {
+    let folder = main.parent().unwrap();
+    let mut old = vec![folder.to_path_buf()];
+    while let Some(d) = old.pop() {
+        for e in fs::read_dir(d).into_iter().flatten().flatten().map(|e| e.path()) {
+            if e.is_dir() { old.push(e) } else if e != main && !files.iter().any(|f| folder.join(&f.0) == e) { let _ = fs::remove_file(e); }
+        }
+    }
+    for (path, text) in files { write(&folder.join(path), text) }
+    write(main, root);
+}
+
 /// Call `f(0..n)` from `jobs` threads. `f` returns false to stop everything early.
 pub fn parallel(n: usize, jobs: usize, f: impl Fn(usize) -> bool + Sync) {
     let next = AtomicU64::new(0);
@@ -299,11 +324,18 @@ impl Tools {
     }
     /// Build the library that watches memory.
     pub fn build_guard(&mut self) {
-        let (src, lib) = (self.fresh("c"), self.tmp().join(format!("guard{}.dylib", std::process::id())));
+        let ext = if cfg!(target_os = "linux") { "so" } else { "dylib" };
+        let (src, lib) = (self.fresh("c"), self.tmp().join(format!("guard{}.{ext}", std::process::id())));
         write(&src, include_str!("guard.c"));
-        let o = self.exec(Command::new("clang").args(["-O2", "-dynamiclib", "-o"]).arg(&lib).arg(&src), 60);
+        let mut c = Command::new(if cfg!(target_os = "linux") { "cc" } else { "clang" });
+        if cfg!(target_os = "linux") {
+            c.args(["-O2", "-shared", "-fPIC", "-o"]).arg(&lib).arg(&src);
+        } else {
+            c.args(["-O2", "-dynamiclib", "-o"]).arg(&lib).arg(&src);
+        }
+        let o = self.exec(&mut c, 60);
         if !o.ok() {
-            die(&format!("cannot build guard.c with clang: {}", clip(&o.err_text(), 1000)));
+            die(&format!("cannot build guard.c: {}", clip(&o.err_text(), 1000)));
         }
         let _ = fs::remove_file(&src);
         self.guard = Some((lib, 0));
@@ -322,7 +354,8 @@ impl Tools {
     fn blocks(&self, bin: &Path) -> (Out, Option<u64>) {
         let (lib, base) = self.guard.as_ref().unwrap();
         let note = self.fresh("guard");
-        let o = self.exec(Command::new(bin).env("DYLD_INSERT_LIBRARIES", lib).env("PON_GUARD", &note).env("PON_SYSTEM_MALLOC", "1"), 30);
+        let preload = if cfg!(target_os = "linux") { "LD_PRELOAD" } else { "DYLD_INSERT_LIBRARIES" };
+        let o = self.exec(Command::new(bin).env(preload, lib).env("PON_GUARD", &note).env("PON_SYSTEM_MALLOC", "1"), 30);
         let n = fs::read_to_string(&note).ok().and_then(|t| t.split(' ').next()?.parse::<u64>().ok());
         let _ = fs::remove_file(&note);
         (o, n.map(|n| n.saturating_sub(*base)))
@@ -357,13 +390,15 @@ impl Tools {
     }
     /// Whether rustc without its optimizer gives this result. LLVM's changes the last digits
     /// of some functions, as when `2.0.powf(x)` becomes `exp2(x)`, and takes 2^64 rounds in one
-    /// step after a wrapped `0..n - 1`; that is no fault of Pon.
+    /// step after a wrapped `0..n - 1`; that is no fault of Pon. Nor is a recursion that is endless
+    /// after wrapping, which LLVM calculates: both must say then that their stack is full.
     pub fn plain_agrees(&self, src: &Path, got: &Out) -> bool {
         let bin = self.fresh("bin");
         let built = self.exec(Command::new(&self.rustc).args(JUDGE).args(["-Coverflow-checks=off", "--crate-name", "judge", "-o"]).arg(&bin).arg(src), 60);
         let o = built.ok().then(|| self.exec(&mut Command::new(&bin), if got.timed_out { 5 } else { 20 }));
         let _ = fs::remove_file(&bin);
-        o.is_some_and(|o| if got.timed_out { o.timed_out } else { o.code == got.code && o.stdout == got.stdout })
+        let full = |o: &Out| { let e = o.err_text(); e.contains("has overflowed its stack") || e.contains("usually a stack overflow") };
+        o.is_some_and(|o| if got.timed_out { o.timed_out } else { (o.code == got.code || full(&o) && full(got)) && o.stdout == got.stdout })
     }
     /// Only ask whether the judge accepts the program.
     pub fn judge_check(&self, src: &Path) -> Result<(), String> {

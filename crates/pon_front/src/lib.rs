@@ -13,6 +13,7 @@ mod builtin;
 mod check;
 mod columns;
 mod consts;
+pub mod files;
 mod flow;
 mod formed;
 mod instance;
@@ -34,6 +35,7 @@ mod scan;
 mod traits;
 mod types;
 mod written;
+pub use instance::set_target;
 use instance::is_std;
 pub use modules::{path as item_path, short as item_short};
 use list::List;
@@ -140,8 +142,11 @@ pub struct VariantSig { pub name: Box<str>, pub form: Form, pub fields: Vec<Fiel
 /// How a variant is written: `A`, `A(i32)` or `A { x: i32 }`.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Form { Plain, Tuple, Named }
+/// `open`: how many modules further out it is seen than its struct stands, or `OPEN`.
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
-pub struct FieldSig { pub name: Box<str>, pub ty: Type, pub public: bool, pub plain_prim: bool }
+pub struct FieldSig { pub name: Box<str>, pub ty: Type, pub open: u8, pub plain_prim: bool }
+/// Of a field that can be seen everywhere.
+pub const OPEN: u8 = u8::MAX;
 
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
 pub struct ConstSig {
@@ -603,8 +608,26 @@ impl Sigs {
 }
 /// A name, and the type that it is one of, if it is.
 pub type Word<'a> = (&'a str, Option<(SymId, &'a str)>);
+/// What a name can have in it.
+const WORD: [bool; 256] = { let (mut t, mut i) = ([false; 256], 0); while i < 256 { let c = i as u8; t[i] = c.is_ascii_alphanumeric() || c == b'_' || c >= 0x80; i += 1 } t };
+/// Hashes names quickly. Whoever writes a program to make it slow has a slow program.
+#[derive(Clone, Copy, Default)]
+pub struct Quick(u64);
+impl std::hash::Hasher for Quick {
+    fn write(&mut self, bytes: &[u8]) {
+        for part in bytes.chunks(8) { let mut n = [0; 8]; n[..part.len()].copy_from_slice(part); self.write_u64(u64::from_le_bytes(n)) }
+    }
+    fn write_u8(&mut self, n: u8) { self.write_u64(n as u64) }
+    fn write_u16(&mut self, n: u16) { self.write_u64(n as u64) }
+    fn write_u64(&mut self, n: u64) { self.0 = (self.0.rotate_left(5) ^ n).wrapping_mul(0x9E37_79B9_7F4A_7C15) }
+    fn write_usize(&mut self, n: usize) { self.write_u64(n as u64) }
+    // The upper bits are the good ones, and a table takes the lower.
+    fn finish(&self) -> u64 { self.0.rotate_left(26) }
+}
+pub type Map<K, V> = std::collections::HashMap<K, V, std::hash::BuildHasherDefault<Quick>>;
+pub type Set<K> = std::collections::HashSet<K, std::hash::BuildHasherDefault<Quick>>;
 /// A set of names, to look for in text.
-pub struct Names<'w> { all: std::collections::HashSet<&'w str>, first: [bool; 256] }
+pub struct Names<'w> { all: Set<&'w str>, first: [bool; 256] }
 impl<'w> Names<'w> {
     pub fn new(all: impl IntoIterator<Item = &'w str>) -> Self {
         let mut names = Names { all: Default::default(), first: [false; 256] };
@@ -614,9 +637,34 @@ impl<'w> Names<'w> {
     /// False if it is there.
     pub fn add(&mut self, n: &'w str) -> bool { if let Some(&c) = n.as_bytes().first() { self.first[c as usize] = true } !n.is_empty() && self.all.insert(n) }
     pub fn is_empty(&self) -> bool { self.all.is_empty() }
-    /// Those that stand in a text as whole words, until `is` says yes to one.
-    pub fn find(&self, text: &str, mut is: impl FnMut(&str) -> bool) -> bool {
-        const WORD: [bool; 256] = { let (mut t, mut i) = ([false; 256], 0); while i < 256 { let c = i as u8; t[i] = c.is_ascii_alphanumeric() || c == b'_' || c >= 0x80; i += 1 } t };
+    /// Where they stand in a text as whole words, in order.
+    pub fn places(&self, text: &str) -> Vec<(u32, &'w str)> {
+        let mut out = vec![];
+        // Looking for each of a few takes many bytes at a time, but the more they are the longer.
+        if self.all.len() > 8 { self.find(text, |i, w| { out.push((i as u32, w)); false }); return out }
+        const STEP: usize = 128;
+        let (b, mark) = (text.as_bytes(), "›".as_bytes());
+        for &w in &self.all {
+            let (first, last, far) = (w.as_bytes()[0], w.as_bytes()[w.len() - 1], w.len() - 1);
+            let mut look = |i: usize| {
+                let (before, after) = (&b[..i], &b[(i + w.len()).min(b.len())..]);
+                if b[i..].starts_with(w.as_bytes()) && (before.last().is_none_or(|c| !WORD[*c as usize]) || before.ends_with(mark)) && (after.first().is_none_or(|c| !WORD[*c as usize]) || after.starts_with(mark)) { out.push((i as u32, w)) }
+            };
+            let mut from = 0;
+            while let Some(part) = b.get(from..from + STEP + far) {
+                let (one, two): (&[u8; STEP], &[u8; STEP]) = (part[..STEP].try_into().unwrap(), part[far..].try_into().unwrap());
+                let mut least = u8::MAX;
+                for i in 0..STEP { least = least.min((one[i] ^ first) | (two[i] ^ last)) }
+                if least == 0 { for i in 0..STEP { if one[i] == first && two[i] == last { look(from + i) } } }
+                from += STEP;
+            }
+            for i in from..b.len() { if b[i] == first { look(i) } }
+        }
+        out.sort_unstable();
+        out
+    }
+    /// Those that stand in a text as whole words and where, until `is` says yes to one.
+    fn find(&self, text: &str, mut is: impl FnMut(usize, &'w str) -> bool) -> bool {
         // What stands between a module and a name has bytes like those of letters.
         let (b, mut i) = (text.as_bytes(), 0);
         let part = |i: usize| WORD[b[i] as usize] && (b[i] != 0xE2 || !b[i..].starts_with("›".as_bytes()));
@@ -624,11 +672,11 @@ impl<'w> Names<'w> {
             if !part(i) { i += if b[i] == 0xE2 { 3 } else { 1 }; continue }
             let start = i;
             while i < b.len() && part(i) { i += 1 }
-            if self.first[b[start] as usize] && let Some(w) = self.all.get(&text[start..i]) && is(w) { return true }
+            if self.first[b[start] as usize] && let Some(&w) = self.all.get(&text[start..i]) && is(start, w) { return true }
         }
         false
     }
-    pub fn stand_in(&self, text: &str) -> bool { self.find(text, |_| true) }
+    pub fn stand_in(&self, text: &str) -> bool { self.find(text, |_, _| true) }
 }
 /// The name of an item if the compiler or the prelude has that too. As long as the item is there it hides the other one, so
 /// declarations with this name mean something else without it, though they look the same; see `shows`.
@@ -686,7 +734,7 @@ impl Item {
 }
 impl StructSig {
     /// Is it written like `struct Name(..)`, with fields that only its module sees?
-    pub fn is_closed(&self) -> bool { self.variants.is_none() && self.form != Form::Named && self.fields.iter().any(|f| !f.public) }
+    pub fn is_closed(&self) -> bool { self.variants.is_none() && self.form != Form::Named && self.fields.iter().any(|f| f.open < OPEN) }
 }
 impl Sig {
     /// Is it something that has names in it as a module does, so that `path::{self}` can mean it? An alias has not.
@@ -717,6 +765,11 @@ impl TraitSig {
 /// Reports duplicate names, anything at top level that is not supported, and
 /// unbalanced braces.
 pub fn scan(src: &str) -> Result<Vec<Item>, Vec<Diag>> { scan::scan(src, false) }
+pub use scan::kept::Kept;
+/// The same for the text of several files, or one. `kept`: what is known since the last time.
+pub fn scan_files(src: &str, parts: &files::Parts, kept: &mut Kept) -> Result<Vec<Item>, Vec<Diag>> {
+    if parts.list.is_empty() { *kept = Kept::default(); scan(src) } else { scan::kept::scan(src, parts, kept) }
+}
 
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Lowered {
@@ -903,7 +956,7 @@ fn lowered(text: &str, item: &Item, sigs: &Sigs) -> Result<Lowered, Vec<Diag>> {
         }
         Some(item::Start::Struct | item::Start::Enum) => {
             let (mut name, mut at) = Default::default();
-            let sig = item::struct_decl(&mut p.lx, &mut p.diags, start == Some(item::Start::Enum), &attrs, p.scope.mods, &mut name, &mut at);
+            let sig = item::struct_decl(&mut p.lx, &mut p.diags, start == Some(item::Start::Enum), &attrs, p.scope.mods, None, &mut name, &mut at);
             (tt.declaring, tt.at) = (Some(sym), name);
             if p.diags.is_empty() && let Some(StructSig { derives, .. }) = sig && let Err(t) = tt.enter(sym, derives) { tt.report(t, name, text.as_bytes(), &mut p.diags) }
             let args = tt.frame.env.clone();
@@ -927,10 +980,10 @@ fn lowered(text: &str, item: &Item, sigs: &Sigs) -> Result<Lowered, Vec<Diag>> {
                             if bad { p.diags.push(diag("unsupported", s, e, item::ONE_FIELD.into())) }
                         }
                         let mut say = |at: (u32, u32), m: Option<String>| if let Some(m) = m && p.diags.is_empty() { p.diags.push(diag("missing-trait", at.0, at.1, m)) };
-                        say(name, tt.ill_formed_bounds(tt.bounds_of(sym)));
+                        say(name, tt.said_twice(tt.bounds_of(sym)).or_else(|| tt.ill_formed_bounds(tt.bounds_of(sym))));
                         if tt.is_strict() { for (f, at) in tt.as_struct(t).map_or(vec![], |s| tt.fields_of(s).iter().map(|f| f.ty).collect()).into_iter().zip(&at) { say(at.ty, tt.ill_formed(f)) } }
                         // Only for what a field asks to last for ever: the rest follows by itself.
-                        if p.diags.is_empty() && let Some(Sig::Struct(s)) = sigs.signature(sym) && let Some(g) = &s.generics && let Err((code, m)) = flow::formed(&mut tt, sym, flow::Header::Fields(s, g), name) { p.diags.push(diag(code, name.0, name.1, m)) }
+                        if p.diags.is_empty() && !tt.blocked && let Some(Sig::Struct(s)) = sigs.signature(sym) && let Some(g) = &s.generics && let Err((code, m)) = flow::formed(&mut tt, sym, flow::Header::Fields(s, g), name) { p.diags.push(diag(code, name.0, name.1, m)) }
                     }
                 }
             }
@@ -972,7 +1025,7 @@ fn begin<'t>(text: &'t str, name: &'t str, sig: &Sig, sigs: &'t Sigs) -> (parse:
     while matches!(p.lx.tok, lex::T::Hash | lex::T::OuterDoc) {
         if p.lx.tok == lex::T::OuterDoc { p.lx.next() } else if !item::attribute(&mut p.lx, &mut p.diags, &mut attrs) { return (p, None, attrs, 0) }
     }
-    let start = item::item_start(&mut p.lx, &mut p.diags, &mut attrs.open, &mut line, owner.is_some());
+    let start = item::item_start(&mut p.lx, &mut p.diags, &mut attrs.open, &mut line, owner.is_some(), None);
     (p, if start == Some(item::Start::ConstFn) { Some(item::Start::Fn) } else { start }, attrs, line)
 }
 /// The code of a `const fn` or constant without type parameters, from its text.
@@ -1060,6 +1113,11 @@ fn function_in(mut p: parse::Parser, tt: &mut types::Types, item: Source, sym: S
     tt.at = h.name;
     p.scope = written::Scope { declare: 0, ..std::mem::take(&mut h.scope) };
     if let Mode::Template = mode && let Err(t) = tt.enter(sym, 0) { tt.report(t, h.name, p.lx.src, &mut p.diags) }
+    if let Mode::Plain = mode {
+        let g = &p.scope.gen_;
+        let wrong = g.lasting.iter().find_map(|l| tt.resolve_unsized(&l.0).err()).or_else(|| g.bounds.iter().find_map(|b| tt.resolve_unsized(&b.ty).and_then(|t| tt.trait_ref(t, &b.of)).err()));
+        if let Some(t) = wrong { tt.report(t, h.name, p.lx.src, &mut p.diags) }
+    }
     let bare = p.lx.tok == lex::T::Semi;
     if bare && let Some(q) = h.params.iter().find(|q| q.apart || q.mutable) {
         p.diags.push(diag("syntax", q.name.0, q.name.1, "a function without a body can only name its parameters; write a name, without `mut` or a pattern".into()));
@@ -1111,15 +1169,18 @@ fn function_in(mut p: parse::Parser, tt: &mut types::Types, item: Source, sym: S
         }
         let wrong = wrong.or_else(|| Some((h.name, tt.ill_formed_header(sig.generics.as_deref()?)?)));
         if let Some((at, m)) = wrong { p.diags.push(diag("missing-trait", at.0, at.1, m)) }
+        if !matches!(mode, Mode::Template) && p.diags.is_empty() && let Some(g) = sig.generics.as_deref().filter(|g| !g.bounds.is_empty() || !g.loose.is_empty() || !g.lasting.is_empty()) && let Err(t) = tt.where_types(sym, g) {
+            tt.report(t, h.name, p.lx.src, &mut p.diags);
+        }
         if p.diags.is_empty() {
             let block = sig.generics.as_ref().and_then(|g| g.around.as_ref()).filter(|a| a.of.is_none() && a.this != Type::Param(0) && tt.block_demands(a));
             let own = tt.function_demands(&sig, h.constant);
             for of in block.map(|a| flow::Header::Block(a)).into_iter().chain(own.then_some(flow::Header::Function(&sig))) {
-                if p.diags.is_empty() && let Err((code, m)) = flow::formed(tt, sym, of, h.name) { p.diags.push(diag(code, h.name.0, h.name.1, m)) }
+                if p.diags.is_empty() && !tt.blocked && let Err((code, m)) = flow::formed(tt, sym, of, h.name) { p.diags.push(diag(code, h.name.0, h.name.1, m)) }
             }
         }
     }
-    if p.diags.is_empty() && let Err(n) = tt.elided(&sig) {
+    if p.diags.is_empty() && !matches!(mode, Mode::Copy(_)) {
         let mut all = vec![];
         tt.lifetimes(&sig.ret, &mut all);
         for g in sig.generics.iter().filter(|g| !g.opaque.is_empty()) {
@@ -1128,9 +1189,12 @@ fn function_in(mut p: parse::Parser, tt: &mut types::Types, item: Source, sym: S
                 for t in of.args.iter().chain(of.assoc.iter().map(|a| &a.1)) { tt.lifetimes(t, &mut all) }
             }
         }
-        if all.contains(&written::ANON) { p.diags.push(item::no_lifetime(n, h.ret_at)) }
+        if all.contains(&written::ANON) && let Err(n) = tt.elided(&sig) { p.diags.push(item::no_lifetime(n, h.ret_at)) }
     }
     if p.diags.is_empty() && !tt.frame.std && !matches!(mode, Mode::Copy(_)) && let Some(t) = if h.constant { tt.leaves(&sig.ret, false) } else { tt.result_leaves(&sig) } { tt.report(t, h.ret_at, p.lx.src, &mut p.diags) }
+    // The header of an `impl` for a trait is looked at by itself.
+    if p.diags.is_empty() && !tt.frame.std && !matches!(mode, Mode::Copy(_)) && let Some(a) = sig.generics.as_ref().and_then(|g| g.around.as_ref()) && a.of.is_none()
+        && let Type::Of(of) = &a.this && let Some(t) = of.args.iter().find_map(|t| tt.leaves(t, true)) { tt.report(t, h.name, p.lx.src, &mut p.diags) }
     if p.diags.is_empty() && lower::by_address(tt, &types::Vars::default(), &params, ret).is_none() {
         let m = "the parameters of this function need more than 8 registers; put some of them together in a struct".into();
         p.diags.push(diag("unsupported", h.name.0, h.name.1, m));
@@ -1222,6 +1286,9 @@ fn sigs_fixed(sigs: &Sigs, sym: SymId) -> Option<bool> { sigs.function(sym)?.fix
 
 /// Reports beyond this many are dropped.
 const MAX_DIAGS: usize = 50;
+/// How many types, declarations or implementations may stand in each other, the same as in Rust. `robustness.rs` sees
+/// that a thread has room for that.
+pub(crate) const MAX_LEVELS: u32 = 128;
 
 fn finish(mut diags: Vec<Diag>) -> Vec<Diag> {
     diags.sort_by_key(|d| (d.start, d.end));

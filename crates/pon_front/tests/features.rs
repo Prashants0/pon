@@ -6,6 +6,11 @@ use common::*;
 
 // Not a counted array, so that two branches can add tables without a conflict.
 const FILES: &[(&str, &str)] = &[
+    ("own_first", include_str!("features/own_first.txt")),
+    ("projections", include_str!("features/projections.txt")),
+    ("let_go", include_str!("features/let_go.txt")),
+    ("said_twice", include_str!("features/said_twice.txt")),
+    ("own_in_lists", include_str!("features/own_in_lists.txt")),
     ("well_formed", include_str!("features/well_formed.txt")),
     ("asks_more", include_str!("features/asks_more.txt")),
     ("discarded", include_str!("features/discarded.txt")),
@@ -135,6 +140,7 @@ const FILES: &[(&str, &str)] = &[
     ("changed_programs", include_str!("features/changed_programs.txt")),
     ("sizes_in_headers", include_str!("features/sizes_in_headers.txt")),
     ("kept_for_ever", include_str!("features/kept_for_ever.txt")),
+    ("functions_in_arms", include_str!("features/functions_in_arms.txt")),
 ];
 
 #[test]
@@ -150,6 +156,8 @@ fn quick_math() {
     assert_eq!(disagreements("math", include_str!("features/math.txt")), 0);
 }
 
+/// As much as the compiler gives its threads.
+const STACK: usize = 8 << 20;
 #[test]
 fn features_agree_with_rustc() {
     let next = std::sync::atomic::AtomicUsize::new(0);
@@ -162,7 +170,7 @@ fn features_agree_with_rustc() {
         }
         wrong
     };
-    let wrong: u32 = std::thread::scope(|s| [s.spawn(some), s.spawn(some), s.spawn(some)].map(|t| t.join().unwrap()).iter().sum());
+    let wrong: u32 = std::thread::scope(|s| [(); 3].map(|_| std::thread::Builder::new().stack_size(STACK).spawn_scoped(s, some).unwrap()).map(|t| t.join().unwrap()).iter().sum());
     assert_eq!(wrong, 0);
 }
 fn disagreements(name: &str, text: &str) -> u32 {

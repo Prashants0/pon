@@ -1,6 +1,7 @@
 //! The background process: one thread, one event loop. It must never have a
 //! second thread while a program is being started, because that forks.
 use crate::engine::{Engine, Real};
+use crate::files::{Disk, Place as Stands};
 use crate::exec::{self, Done, ProgramRun, Step, TestRun};
 use crate::place::{self, Place};
 use crate::proto;
@@ -34,13 +35,17 @@ enum Job {
 
 struct Conn { sock: OwnedFd, input: Vec<u8>, fds: Vec<OwnedFd>, out: Vec<u8>, sent: usize, job: Job, gone: bool }
 
+/// What is known of a program, and of its files.
+struct Kept { engine: Engine<Real>, disk: Disk }
+impl Default for Kept { fn default() -> Self { Kept { engine: Engine::new(Real::HOST), disk: Disk::default() } } }
+
 struct Daemon {
     place: Place,
     socket_id: (u64, u64),
     queue: Queue,
     conns: Vec<Conn>,
     /// Most recently used last.
-    files: Vec<(PathBuf, Engine<Real>)>,
+    files: Vec<(PathBuf, Kept)>,
     /// Killed processes that still have to be waited for.
     dying: Vec<i32>,
     pool: Option<pon_link::StandbyPool>,
@@ -186,19 +191,24 @@ impl Daemon {
         let mut source = vec![];
         if io::Read::read_to_end(&mut File::from(file), &mut source).is_err() { c.gone = true; sys::alarm(0); return; }
         let mut spare = None;
-        let engine = match &path {
-            Some(p) => engine_for(&mut self.files, p),
-            None => spare.insert(Engine::new(Real::HOST)),
+        let Kept { engine, disk } = match &path {
+            Some(p) => kept_for(&mut self.files, p),
+            None => spare.insert(Kept::default()),
         };
+        // Nothing is there if we cannot say where the caller is, who does the work then.
+        let base = sys::fd_path(cwd.as_raw_fd()).unwrap_or("/dev/null".into()).join(Path::new(&req.file).parent().unwrap_or(Path::new("")));
         let io = [stdin.as_raw_fd(), stdout.as_raw_fd(), stderr.as_raw_fd()];
         let run_target = (req.cmd == exec::Cmd::Run).then(|| exec::RunTarget {
             client: !pon_link::prepare_limits(&mut req.process),
             pool: &mut self.pool, standby: &mut self.standby, io, cwd: cwd.as_raw_fd(),
         });
-        let step = exec::execute(engine, &req, source, t.elapsed(), run_target);
+        disk.begin();
+        let step = exec::execute(engine, &req, source, &mut Stands { file: &req.file, base, files: disk, helps: true }, t.elapsed(), run_target);
+        disk.end();
         sys::alarm(0);
 
         match step {
+            Step::Leave => c.gone = true,
             Step::Done(d) => c.answer(d, &self.queue),
             Step::Test(run) => {
                 self.standby = None;
@@ -248,8 +258,8 @@ impl Daemon {
             run.start_more(&self.queue, Some(cwd.as_raw_fd()));
             if !run.is_done() { continue; }
             let Job::Tests { run, path, .. } = std::mem::replace(&mut c.job, Job::Answered) else { unreachable!() };
-            if let Some((_, engine)) = self.files.iter_mut().find(|(p, _)| Some(p) == path.as_ref()) {
-                for sym in run.passed() { engine.record_pass(sym, run.generation); }
+            if let Some((_, kept)) = self.files.iter_mut().find(|(p, _)| Some(p) == path.as_ref()) {
+                for sym in run.passed() { kept.engine.record_pass(sym, run.generation); }
             }
             c.answer(run.finish(), &self.queue);
         }
@@ -290,13 +300,13 @@ impl Daemon {
     }
 }
 
-/// The engine for `path`, dropping the least recently used one if there are too many.
-fn engine_for<'a>(files: &'a mut Vec<(PathBuf, Engine<Real>)>, path: &Path) -> &'a mut Engine<Real> {
+/// What is known of `path`, dropping the least recently used one if there are too many.
+fn kept_for<'a>(files: &'a mut Vec<(PathBuf, Kept)>, path: &Path) -> &'a mut Kept {
     match files.iter().position(|(p, _)| p == path) {
         Some(i) => { let f = files.remove(i); files.push(f); }
         None => {
             if files.len() >= MAX_FILES { files.remove(0); }
-            files.push((path.to_path_buf(), Engine::new(Real::HOST)));
+            files.push((path.to_path_buf(), Kept::default()));
         }
     }
     &mut files.last_mut().unwrap().1

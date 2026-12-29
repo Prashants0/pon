@@ -1,5 +1,5 @@
 //! `modules`: random programs of many modules, and what an edit makes of them. What Pon accepts rustc must
-//! accept too, and both programs must print the same. What only Pon refuses it must call unsupported.
+//! accept too, also when some of the modules stand in files of their own, and both programs must print the same. What only Pon refuses it must call unsupported.
 use crate::fuzz::{Options, case_seed};
 use crate::trees::Tree;
 use crate::util::*;
@@ -12,12 +12,14 @@ pub fn main(t: &Tools, o: &Options) -> i32 {
     parallel(o.cases, o.jobs, |i| {
         let seed = case_seed(o.seed, i);
         let mut r = Rng::new(seed);
-        let file = t.fresh("rs");
-        let tree = Tree::new(&mut |n| r.below(n), o.functions, &mut |text| { write(&file, text); t.pon(&["check", "--no-daemon"], &file, 20).ok() });
+        let folder = t.fresh("tree");
+        let file = folder.join("main.rs");
+        let mut tree = Tree::new(&mut |n| r.below(n), o.functions, &mut |text| { write(&file, text); t.pon(&["check", "--no-daemon"], &file, 20).ok() });
+        if r.chance(50) { tree.place(&mut |n| r.below(n), true) }
         for step in 0..5 {
             let (mut now, mut label) = (tree.clone(), String::from("as it is"));
             if step > 0 { label = (0..1 + r.below(2)).map(|_| now.edit(&mut |n| r.below(n))).collect() }
-            write(&file, now.text());
+            write_program(&file, &now.files());
             let ours = t.pon(&["run", "--no-daemon"], &file, 20);
             let said = ours.err_text();
             let problem = match (said.contains("error["), t.judge_run(&file)) {
@@ -28,14 +30,14 @@ pub fn main(t: &Tools, o: &Options) -> i32 {
                 (true, Ok(_)) => Some(format!("Pon refuses what rustc accepts\n{}", clip(&said, 1500))),
             };
             let Some(problem) = problem else { continue };
-            let path = t.failures.join(format!("modules_{seed}_{step}.rs"));
-            write(&path, now.text());
+            let path = t.failures.join(format!("modules_{seed}_{step}/main.rs"));
+            write_program(&path, &now.files());
             eprintln!("--- seed {seed}, {label}\n{}\n{problem}\n", path.display());
             let mut f = failures.lock().unwrap();
             f.push(format!("{}: {}", problem.lines().next().unwrap_or(""), path.display()));
             if f.len() >= o.stop_after { return false }
         }
-        let _ = std::fs::remove_file(&file);
+        let _ = std::fs::remove_dir_all(&folder);
         true
     });
     let (failures, c) = (failures.into_inner().unwrap(), counts.into_inner().unwrap());

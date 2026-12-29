@@ -7,11 +7,6 @@ found/sa08 on purpose: Rust promises no exact last digit of this function, and `
 found/sa09 on purpose, as sa08
 found/sb03 on purpose, as sa08
 found/sb04 on purpose, as sa08; x * x for `powf(x, 2.0)` is still to come, because it is faster
-found/lc01 how often the library calls a function of the program, being repaired
-found/lc07 how often the library calls a function of the program, being repaired
-found/lc08 how often the library calls a function of the program, being repaired
-found/lc09 how often the library calls a function of the program, being repaired
-found/lc11 how often the library calls a function of the program, being repaired
 found/ks04 on purpose: a lint of rustc about calculations that always fail
 found/ks05 on purpose: a lint of rustc about calculations that always fail
 found/ks06 on purpose: a lint of rustc about calculations that always fail
@@ -32,25 +27,26 @@ found/ue17 cleanup on panics, being repaired
 found/ue18 cleanup on panics, being repaired
 found/ue19 cleanup on panics, being repaired
 found/ue21 cleanup on panics, being repaired
-found/lt01 limits of deep types, being repaired
 found/kt01 `ref` patterns on values that last for ever, being repaired
 found/kt02 methods on values that last for ever, being repaired
 found/yg05 an own `Deref` for a reference, being repaired
-found/wc03 arrays go away in the pieces of all patterns of a function, being repaired
-found/wc04 the same for an array in a Box, being repaired
-found/we07 the same where the later pattern stands in a block, being repaired
-found/wf03 the same with more shapes, being repaired
-found/yd04 refused: too many types in one function, being repaired
+found/bx10 the order in which the pieces of an array go away, where an arm can never be reached, being repaired
 found/kg11 refused: `let _: T = x;` moves here, in Rust it does not
 found/kg12 refused: a change in the index of an array of arrays
 found/kg13 refused: a function pointer in an implementation that takes less than the one in the trait
-found/oh01 a statement that begins with `..` goes on after a block, being repaired
-found/wd01 a lifetime left out in the header of an `impl` without a trait, being repaired
-found/wd02 a lifetime left out in what a function gives back, being repaired
-found/wd03 the same as oh01, being repaired
-found/wd04 `::alloc` without `extern crate`, being repaired
-found/wd05 an internal error where a trait has two fitting implementations, being repaired
-found/ko01 what lifetimes demand, being repaired
-found/ko02 what lifetimes demand, being repaired
-found/ko03 what lifetimes demand, being repaired
-found/ko04 what lifetimes demand, being repaired
+found/xa10 small difference in the library, being repaired
+found/xa11 small difference in the library, being repaired
+found/xa12 small difference in the library, being repaired
+found/xa13 small difference in the library, being repaired
+found/xa14 small difference in the library, being repaired
+found/xa15 refused: a guard in `if let` in a loop, being repaired
+found/km01 a value that always fails, seen by rustc, being repaired
+found/km02 a value that always fails, seen by rustc, being repaired
+found/km03 a value that always fails, seen by rustc, being repaired
+found/by01 `as_mut` of a `Box` and of a trait of the program, being repaired
+found/by02 `as_ref` of a `Box` and of a trait of the program, being repaired
+found/by03 `as_ref` on a `Vec` with nothing that says into what, being repaired
+found/by04 refused: a `Weak` of a value that is used late, being repaired
+found/by05 refused: `as_mut` on a `&mut String`, being repaired
+found/by06 `clamp` of integers and of a trait of the program, being repaired
+found/by07 refused: `as_mut` on an array, being repaired

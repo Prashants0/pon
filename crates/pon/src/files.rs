@@ -4,6 +4,8 @@
 //! For each file and folder that was asked for, one `stat` in each round tells whether it is as it was. An unchanged time is only
 //! believed if the last change was long before we read: a second change in the same tick of the clock of a file system would not show.
 //! Otherwise the text is read again and compared.
+use pon_front::files::{Parts, asks};
+use pon_ir::Diag;
 use std::collections::HashMap;
 use std::ffi::OsString;
 use std::io::{self, ErrorKind, Read};
@@ -21,17 +23,99 @@ const TRIES: usize = 3;
 pub enum Problem {
     /// Not allowed for this process. Another one of the same user may be: macOS asks for each program.
     Denied,
-    /// Not UTF-8 from this byte on, and what stands before.
-    NotText(u32, Arc<str>),
+    /// Not UTF-8 from this byte on.
+    NotText(u32),
     Other(String),
 }
 
-/// Whoever knows what a path leads to.
+/// Who knows what a path leads to.
 pub trait Files {
     /// Is there anything at this path?
     fn has(&mut self, path: &Path) -> bool;
     /// The text of a file. As long as it stays the same, so does the `Arc`.
     fn text(&mut self, path: &Path) -> Result<Arc<str>, Problem>;
+}
+
+/// Where a program stands, and who can read there.
+pub struct Place<'a> {
+    /// Its first file as the user wrote it. The others are shown beside it, as rustc does.
+    pub file: &'a str,
+    /// The folder of that file.
+    pub base: PathBuf,
+    pub files: &'a mut dyn Files,
+    /// Is this process one that others ask? What it cannot find or read is then for them to say.
+    pub helps: bool,
+}
+
+/// The text of a program, see `Parts`.
+#[derive(Clone, PartialEq, Debug, Default)]
+pub struct Source { pub text: String, pub parts: Parts }
+/// The names of its files as they are shown, and whether one could not be found or read. Another process may have more luck.
+pub struct Shown { pub names: Vec<String>, pub lacks: bool }
+
+/// More than this around each other must be a link that leads back.
+const DEPTH: usize = 100;
+const MOST: usize = 10_000;
+
+/// Add the files that `text` asks for with `mod name;`, those that they ask for, and so on.
+pub fn gather(text: String, place: &mut Place) -> (Source, Shown) {
+    let (mut all, mut shown) = (Source { text, parts: Parts::default() }, Shown { names: vec![place.file.into()], lacks: false });
+    let mut wanted = asks(&all.text);
+    if wanted.is_empty() { return (all, shown) }
+    // For each file: its path from the base, where the modules in it are looked for, and how many are around it.
+    let mut files: Vec<(PathBuf, PathBuf, usize)> = vec![(Path::new(place.file).file_name().map(PathBuf::from).unwrap_or_default(), PathBuf::new(), 0)];
+    all.parts.list.push((0, all.text.len() as u32));
+    let above = Path::new(place.file).parent().unwrap_or(Path::new("")).to_path_buf();
+    let name = |p: &Path| above.join(p).to_string_lossy().into_owned();
+    let mut n = 0;
+    loop {
+        let start = all.parts.start(n);
+        for ask in std::mem::take(&mut wanted) {
+            let (own, folder, depth) = &files[n];
+            let (at, mut folder, depth) = ((start + ask.at.0, start + ask.at.1), folder.clone(), depth + 1);
+            folder.extend(ask.inside.iter().map(|m| &**m));
+            let mut may: Vec<PathBuf> = ["rs", "pon"].iter().flat_map(|e| [folder.join(format!("{}.{e}", ask.name)), folder.join(&*ask.name).join(format!("mod.{e}"))]).collect();
+            let circular = may.contains(own);
+            may.retain(|p| place.files.has(&place.base.join(p)));
+            let wrong = |code, message| Diag { code, message, start: at.0, end: at.1, fix: None };
+            let m = &ask.name;
+            let found = match &may[..] {
+                [] => {
+                    shown.lacks = true;
+                    let f = |p: PathBuf| name(&folder.join(p));
+                    Err(wrong("missing-file", format!("there is no file for the module `{m}`; create `{}` or `{}`, or write the module here: `mod {m} {{ .. }}`", f(format!("{m}.rs").into()), f(Path::new(&**m).join("mod.rs")))))
+                }
+                [_] if circular => Err(wrong("circular-module", format!("the file `{}` would be a module of itself", name(own)))),
+                [_] if depth > DEPTH || files.len() >= MOST => Err(wrong("too-deep", format!("the module `{m}` is one too many: there can be {DEPTH} files around each other, and {MOST} in all"))),
+                [path] => place.files.text(&place.base.join(path)).map_err(|p| {
+                    let f = name(path);
+                    if !matches!(p, Problem::NotText(_)) { shown.lacks = true }
+                    match p {
+                        Problem::Denied => wrong("cannot-read", format!("cannot read {f}: permission denied")),
+                        Problem::NotText(n) => wrong("invalid-utf8", format!("the file `{f}` is not valid UTF-8 at byte {n}")),
+                        Problem::Other(why) => wrong("cannot-read", format!("cannot read {f}: {why}")),
+                    }
+                }).and_then(|t| if all.text.len() + t.len() < i32::MAX as usize { Ok(t) } else { Err(wrong("file-too-large", "a program of more than 2 GB is not supported".into())) }),
+                [a, b, ..] => Err(wrong("ambiguous-file", format!("both `{}` and `{}` can be the module `{m}`; delete or rename one of them", name(a), name(b)))),
+            };
+            match found {
+                Err(d) => all.parts.wrong.push((at.0, d)),
+                Ok(text) => {
+                    // Also an unfinished last line ends here.
+                    all.text.push('\n');
+                    let from = all.text.len() as u32;
+                    all.text.push_str(&text);
+                    all.parts.mods.push((at.0, files.len() as u32));
+                    all.parts.list.push((from, all.text.len() as u32));
+                    shown.names.push(name(&may[0]));
+                    files.push((may.swap_remove(0), folder.join(&*ask.name), depth));
+                }
+            }
+        }
+        n += 1;
+        if n == files.len() { return (all, shown) }
+        wanted = asks(&all.text[all.parts.range(n, "")]);
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -107,10 +191,7 @@ impl Files for Disk {
         let old = self.files.remove(path).map(|k| k.text);
         let text = match old {
             Some(Ok(t)) if t.as_bytes() == bytes => Ok(t),
-            _ => String::from_utf8(bytes).map(Arc::from).map_err(|e| {
-                let at = e.utf8_error().valid_up_to();
-                Problem::NotText(at as u32, std::str::from_utf8(&e.as_bytes()[..at]).unwrap_or("").into())
-            }),
+            _ => String::from_utf8(bytes).map(Arc::from).map_err(|e| Problem::NotText(e.utf8_error().valid_up_to() as u32)),
         };
         self.files.insert(path.into(), Kept { stamp, sure, round, text: text.clone() });
         text
@@ -251,7 +332,7 @@ mod tests {
         assert!(matches!(d.text(&f.0.join("no.rs")), Err(Problem::Other(_))));
         let bad = f.0.join("bad.rs");
         fs::write(&bad, b"ab\xFFc").unwrap();
-        for _ in 0..2 { d.begin(); assert_eq!(d.text(&bad), Err(Problem::NotText(2, "ab".into()))) }
+        for _ in 0..2 { d.begin(); assert_eq!(d.text(&bad), Err(Problem::NotText(2))) }
         fs::write(&bad, "good").unwrap();
         d.begin();
         assert_eq!(&*d.text(&bad).unwrap(), "good");
@@ -259,6 +340,54 @@ mod tests {
         fs::set_permissions(&bad, fs::Permissions::from_mode(0)).unwrap();
         d.begin();
         assert_eq!(d.text(&bad), Err(Problem::Denied));
+    }
+
+    /// Files that are only in here.
+    #[derive(Default)]
+    struct Made(HashMap<PathBuf, Result<Arc<str>, Problem>>);
+    impl Files for Made {
+        fn has(&mut self, path: &Path) -> bool { self.0.contains_key(path) }
+        fn text(&mut self, path: &Path) -> Result<Arc<str>, Problem> { self.0[path].clone() }
+    }
+    fn gathered(file: &str, root: &str, files: &[(&str, &str)]) -> (Source, Shown) {
+        let mut made = Made(files.iter().map(|(p, t)| (Path::new("/b").join(p), if *t == "?" { Err(Problem::Denied) } else { Ok((*t).into()) })).collect());
+        gather(root.into(), &mut Place { file, base: "/b".into(), files: &mut made, helps: false })
+    }
+
+    #[test]
+    fn modules_stand_where_rustc_looks() {
+        let (s, shown) = gathered("src/main.rs", "mod a; mod b { mod c; } mod typ;", &[
+            ("a.rs", "mod x; mod y { mod z; }"), ("a/x/mod.rs", "mod w;"), ("a/x/w.pon", "w"), ("a/y/z.rs", "z"), ("b/c.rs", ""), ("typ.rs", "t"), ("x.rs", "no"),
+        ]);
+        assert_eq!(shown.names, ["src/main.rs", "src/a.rs", "src/b/c.rs", "src/typ.rs", "src/a/x/mod.rs", "src/a/y/z.rs", "src/a/x/w.pon"]);
+        assert!(!shown.lacks && s.parts.wrong.is_empty() && s.parts.mods.is_sorted());
+        let texts: Vec<&str> = (0..7).map(|n| &s.text[s.parts.range(n, "")]).collect();
+        assert_eq!(texts, ["mod a; mod b { mod c; } mod typ;", "mod x; mod y { mod z; }", "", "t", "mod w;", "z", "w"]);
+        for (file, want) in [("main.rs", "a.rs"), ("./main.rs", "./a.rs"), ("/x/../y/main.rs", "/x/../y/a.rs"), ("../m", "../a.rs")] {
+            assert_eq!(gathered(file, "mod a;", &[("a.rs", "")]).1.names[1], want);
+        }
+    }
+
+    #[test]
+    fn a_file_that_cannot_be_had() {
+        let say = |file: &str, root: &str, files: &[(&str, &str)]| {
+            let (s, shown) = gathered(file, root, files);
+            let all: Vec<String> = s.parts.wrong.iter().map(|(at, d)| format!("{}{} {} {}", if shown.lacks { "?" } else { "" }, d.code, &s.text[*at as usize..d.end as usize], d.message)).collect();
+            all.join("\n")
+        };
+        assert!(say("m.rs", "mod a;", &[]).starts_with("?missing-file a there is no file for the module `a`; create `a.rs` or `a/mod.rs`"));
+        assert!(say("s/m.rs", "mod a;", &[("a.rs", "mod b { mod c; }")]).contains("`s/a/b/c.rs` or `s/a/b/c/mod.rs`"));
+        assert!(say("m.rs", "mod a;", &[("a.rs", ""), ("a.pon", "")]).starts_with("ambiguous-file a both `a.rs` and `a.pon`"));
+        assert!(say("m.rs", "mod m;", &[("m.rs", "mod m;")]).starts_with("circular-module m the file `m.rs`"));
+        assert!(say("m.rs", "mod a;", &[("a.rs", "?")]).starts_with("?cannot-read a cannot read a.rs: permission denied"));
+        // A link that leads back.
+        struct Loop;
+        impl Files for Loop {
+            fn has(&mut self, path: &Path) -> bool { path.ends_with("a/mod.rs") }
+            fn text(&mut self, _: &Path) -> Result<Arc<str>, Problem> { Ok("mod a;".into()) }
+        }
+        let (s, shown) = gather("mod a;".into(), &mut Place { file: "m.rs", base: "/b".into(), files: &mut Loop, helps: false });
+        assert_eq!((shown.names.len(), s.parts.wrong.len(), s.parts.wrong[0].1.code), (DEPTH + 1, 1, "too-deep"));
     }
 
     /// While somebody writes, each text is a whole one.

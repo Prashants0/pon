@@ -10,6 +10,7 @@ use crate::types::*;
 use crate::written::{ANON, BOUND, FIRST, Generics, LINK, Lt, STATIC};
 use crate::{flow, AliasSig, FnSig, ImplSig, Known, Prim, Sig, Sigs, StructSig, TraitSig, Type, diag, lex};
 use pon_ir::SymId;
+use std::collections::HashMap;
 
 /// Check the item `sym`, whose header the lexer has reached.
 pub fn check(p: &mut Parser, tt: &mut Types, sym: SymId, text: &str) {
@@ -19,11 +20,39 @@ pub fn check(p: &mut Parser, tt: &mut Types, sym: SymId, text: &str) {
     let at = (start, p.lx.prev_end.max(start));
     let (wrong, r) = look(tt, sym, sig, at);
     if let Sig::Impl(_) = sig { tt.sigs.keep_fits(sym, wrong.is_empty() && r.is_ok() && !tt.blocked && !tt.is_over()) }
-    if let (Err(Trouble::Cycle(_)), Sig::Alias(_)) = (&r, sig) && tt.is_itself(sym) {
-        p.diags.push(diag("recursive-type", at.0, at.1, "an alias is only another name for a type, and this one stands for itself; let a struct or enum hold what repeats".into()));
+    match r {
+        Err(Trouble::Cycle(_)) if let Sig::Alias(a) = sig => {
+            tt.blocked = true;
+            // Of a circle that this only leads to, those in it tell.
+            match circle(tt, sym, a) {
+                Some(true) => p.diags.push(diag("recursive-type", at.0, at.1, format!("`{}` is only another name, so it cannot stand in its own type; declare a struct for that", tt.sigs.name(sym)))),
+                Some(false) => {}
+                None => tt.goes_on(Over::Chain),
+            }
+        }
+        Err(t) => tt.report(t, at, text.as_bytes(), &mut p.diags),
+        Ok(()) => {}
     }
-    if let Err(t) = r { tt.report(t, at, text.as_bytes(), &mut p.diags) }
     p.diags.extend(wrong.into_iter().map(|(code, m)| diag(code, at.0, at.1, m)));
+}
+/// Do the names of types in this one lead in a circle, and is it in that itself?
+fn circle<'s>(tt: &Types<'s>, sym: SymId, a: &'s AliasSig) -> Option<bool> {
+    let inside = |a: &'s AliasSig| {
+        let mut found = vec![];
+        a.ty.walk(&mut |t| {
+            let name = match t { Type::Named(n) => n, Type::Of(of) => &of.name, _ => return };
+            if let Some((sym, Sig::Alias(a))) = tt.look(name) { found.push((sym, a)) }
+        });
+        found
+    };
+    // The way to where it looks now, and whether it is done with one.
+    let (mut way, mut done, mut any) = (vec![(sym, inside(a))], HashMap::from([(sym, false)]), None);
+    while let Some((at, rest)) = way.last_mut() {
+        let Some((next, a)) = rest.pop() else { done.insert(*at, true); way.pop(); continue };
+        if next == sym { return Some(true) }
+        match done.get(&next) { Some(false) => any = Some(false), Some(true) => {} None => { done.insert(next, false); way.push((next, inside(a))) } }
+    }
+    any
 }
 /// See `Sigs::fits`.
 pub fn fits(sym: SymId, sigs: &Sigs) -> bool {
@@ -39,7 +68,7 @@ fn look<'s>(tt: &mut Types<'s>, sym: SymId, sig: &'s Sig, at: (u32, u32)) -> (Ve
     let r = match sig {
         Sig::Trait(t) => c.is_trait(sym, t),
         Sig::Impl(s) => c.is_impl(sym, s),
-        Sig::Alias(a) => c.is_alias(a),
+        Sig::Alias(a) => c.is_alias(sym, a),
         _ => Ok(()),
     };
     (c.wrong, r)
@@ -91,11 +120,14 @@ impl View<'_> {
 impl<'s> Block<'_, 's> {
     fn say(&mut self, code: &'static str, m: String) { self.wrong.push((code, m)) }
 
-    fn is_alias(&mut self, a: &AliasSig) -> Result<(), Trouble> {
+    fn is_alias(&mut self, sym: SymId, a: &AliasSig) -> Result<(), Trouble> {
+        // With arguments, it could grow until that is what is wrong.
+        if circle(self.tt, sym, a) == Some(true) { return Err(Trouble::Cycle(sym)) }
         if !self.tt.frame.std && let Some(t) = self.tt.leaves(&a.ty, false) { return Err(t) }
-        let is = if a.ty == Type::Str || matches!(a.ty, Type::Slice(_) | Type::Dyn(_)) { self.tt.resolve_unsized(&a.ty) } else { self.tt.resolve(&a.ty, "", At::Field) };
-        if let Err(Trouble::Cycle(_)) = is { self.say("recursive-type", "what this names leads back to it, or goes through too many others".into()); return Ok(()) }
-        is?;
+        self.tt.resolve_unsized(&a.ty)?;
+        // Whoever uses the name is one level further away.
+        let env = self.tt.frame.env.clone();
+        self.tt.with(sym, env)?;
         let Some(g) = &a.generics else { return Ok(()) };
         for (i, name) in g.types.iter().enumerate() {
             let mut used = g.is_number(i);
@@ -113,7 +145,7 @@ impl<'s> Block<'_, 's> {
             return Ok(());
         }
         for s in &t.supers { let (is, assoc) = self.tt.trait_ref(this, s)?; self.tt.gives_lives(s, true)?; self.tt.declares_all(&is, &assoc)?; }
-        self.formed(|tt| t.supers.iter().find_map(|s| tt.ill_formed_bound(&Type::Param(0), s)).or_else(|| tt.ill_formed_bounds(&t.around.gen_.bounds[1..])));
+        self.formed(|tt| t.supers.iter().find_map(|s| tt.ill_formed_bound(&Type::Param(0), s)).or_else(|| tt.ill_formed_bounds(&t.around.gen_.bounds[1..])).or_else(|| tt.said_twice(&t.around.gen_.bounds)));
         for a in &t.assoc { for b in &a.bounds {
             let (is, assoc) = self.tt.trait_ref(this, b)?;
             self.tt.gives_lives(b, true)?;
@@ -155,7 +187,7 @@ impl<'s> Block<'_, 's> {
         if special && instance::known(is.of).is_some_and(|k| k != Known::Default) {
             return Err(Trouble::Report("unsupported", format!("`{trait_}` can only be implemented for all lifetimes that the type can have, as in `impl<'a> {trait_} for Name<'a>`"), None));
         }
-        self.formed(|tt| tt.ill_formed_bounds(&s.around.gen_.bounds).or_else(|| is.args.iter().find_map(|t| tt.ill_formed(*t))));
+        self.formed(|tt| tt.said_twice(&s.around.gen_.bounds).or_else(|| tt.ill_formed_bounds(&s.around.gen_.bounds)).or_else(|| is.args.iter().find_map(|t| tt.ill_formed(*t))));
         self.is_only_one(sym, &is, s);
         // What it must have.
         let mut names: Vec<&str> = t.methods.iter().filter(|m| !m.default && !s.methods.contains(&m.name)).map(|m| &*m.name).collect();
@@ -334,9 +366,10 @@ impl<'s> Block<'_, 's> {
                 return self.say("conflicting-impls", clash);
             }
         }
-        let others: Vec<SymId> = self.tt.sigs.impls_of(is.of, true)
+        let others: Vec<SymId> = self.tt.sigs.impls_for(is.of, true, self.tt.only_owner(is), self.tt.heads(&is.args))
             .filter(|o| *o != sym && (is_std(*o) || self.tt.sigs.order(*o) < self.tt.sigs.order(sym)))
             .collect();
+        let calls = self.tt.sigs.impls_by_call();
         for o in others {
             let Some(other) = self.tt.impl_sig(o) else { continue };
             if self.tt.attempt(|tt| overlap(tt, (sym, s), (o, other))) {
@@ -344,6 +377,10 @@ impl<'s> Block<'_, 's> {
                 other.around.this.write_named(&mut n, &other.around.gen_.types);
                 let m = format!("{clash}, by `impl {} for {n}`", self.tt.sigs.name(is.of));
                 return self.say("conflicting-impls", m);
+            }
+            // Those that differ only in this are one type when code is made.
+            if !calls.is_empty() && [sym, o].iter().any(|i| calls.contains(i)) && self.tt.attempt(|tt| { tt.in_copy = true; let both = overlap(tt, (sym, s), (o, other)); tt.in_copy = false; both }) {
+                return self.say("unsupported", format!("`{trait_}` for `{this}` and another `impl` for function types that differ only in their lifetimes is not supported; wrap one of them in a struct"));
             }
         }
     }
@@ -432,7 +469,9 @@ impl<'s> Block<'_, 's> {
             pairs.extend(x.into_iter().zip(y));
         }
         known.append(&mut there.behind);
-        let longer = |a: Life, b: Life| a == b || a == STATIC as Life || known.contains(&(a, b));
+        // All that follows from what is known.
+        while let Some(new) = known.iter().flat_map(|a| known.iter().filter(|b| b.0 == a.1).map(|b| (a.0, b.1))).find(|n| !known.contains(n)) { known.push(new) }
+        let longer = |a: Life, b: Life| a == b || a == STATIC as Life || known.contains(&(a, STATIC as Life)) || known.contains(&(a, b));
         // Many types that are taken to need just the same are not that strict in Rust.
         let (mut fine, mut same) = (true, true);
         for ((x, exact), (y, _)) in pairs { if x >= OWN { given.push((x, y, exact)) } else { fine &= longer(y, x); same &= !exact || longer(x, y) } }
@@ -700,7 +739,7 @@ fn bounds_can_hold<'s>(tt: &mut Types<'s>, bounds: &[Trait], depth: u32) -> bool
         }
     }
     // With those only for tests: `pon test` has them all at once.
-    let impls: Vec<SymId> = tt.sigs.impls_of(b.of, true).collect();
+    let impls: Vec<SymId> = tt.sigs.impls_for(b.of, true, tt.only_owner(b), tt.heads(&b.args)).collect();
     for imp in impls {
         let Some(sig) = tt.impl_sig(imp) else { continue };
         let ok = tt.attempt(|tt| {
@@ -725,11 +764,17 @@ fn overlap<'s>(tt: &mut Types<'s>, a: (SymId, &'s ImplSig), b: (SymId, &'s ImplS
     bounds_can_hold(tt, &bounds, 0)
 }
 
+/// Is there `fn(A)` or `dyn Fn(A)` in what the header names?
+pub(crate) fn by_call(s: &ImplSig, has: impl Fn(&Type) -> bool) -> bool { has(&s.around.this) || s.of.args.iter().any(has) }
+fn is_call(t: &Type) -> bool { match t { Type::Pointer(_) => true, Type::Dyn(of) => of.0.is_call(), _ => false } }
+pub(crate) fn has_call(t: &Type) -> bool { let mut any = false; t.walk(&mut |t| any |= is_call(t)); any }
+pub(crate) fn names_call(sigs: &Sigs, t: &Type, depth: u32) -> bool { names(sigs, t, depth, &is_call) }
 /// Is there an associated type in it, also by an alias?
-fn follows(sigs: &Sigs, t: &Type, depth: u32) -> bool {
+fn follows(sigs: &Sigs, t: &Type, depth: u32) -> bool { names(sigs, t, depth, &|t| matches!(t, Type::Assoc(_))) }
+fn names(sigs: &Sigs, t: &Type, depth: u32, is: &dyn Fn(&Type) -> bool) -> bool {
     let t = instance::expand_alias(sigs, false, t);
-    let mut any = matches!(*t, Type::Assoc(_));
+    let mut any = is(&t);
     // An alias without an end is reported where it stands.
-    if depth < 100 { t.walk_if(&mut |part| std::ptr::eq(part, &*t) || { any = any || follows(sigs, part, depth + 1); false }) }
+    if depth < 100 { t.walk_if(&mut |part| std::ptr::eq(part, &*t) || { any = any || names(sigs, part, depth + 1, is); false }) }
     any
 }

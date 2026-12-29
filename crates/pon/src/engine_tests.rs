@@ -26,7 +26,7 @@ impl Stages for &Fake {
         SymId(i as u32)
     }
     fn set(&self, s: &mut FakeSigs, sym: SymId, sig: Option<Sig>) { s.sigs[sym.0 as usize] = sig; }
-    fn scan(&self, src: &str) -> Result<Vec<Item>, Vec<Diag>> {
+    fn scan(&self, src: &str, _: &Parts, _: &mut Kept) -> Result<Vec<Item>, Vec<Diag>> {
         self.scans.fetch_add(1, Relaxed);
         let (mut items, mut at, mut test_at) = (vec![], 0u32, None);
         for (n, line) in src.split('\n').enumerate() {
@@ -295,7 +295,7 @@ fn snapshot_has_only_what_main_reaches() {
     engine!(f, e, "fn unused 0 = a\nfn a 0 = b\nfn b 0 = a\nfn main 0 = a main\n#[test]\nfn t 0 = b");
     let s = e.snapshot(false);
     let main = e.main().unwrap();
-    let lines = |sym| s.program(sym, "f", &[]).funcs.iter().map(|f| f.line).collect::<Vec<_>>();
+    let lines = |sym| s.program(sym, &["f".into()], &[]).funcs.iter().map(|f| f.line).collect::<Vec<_>>();
     assert_eq!(lines(main), [2, 3, 4]);
     assert_eq!(lines(e.tests()[0].sym), [2, 3, 6]);
 }
@@ -372,7 +372,7 @@ impl Stages for &Front {
     fn intern(&self, sigs: &mut Self::Sigs, name: &str) -> SymId { Real::HOST.intern(sigs, name) }
     fn set(&self, sigs: &mut Self::Sigs, sym: SymId, sig: Option<Sig>) { Real::HOST.set(sigs, sym, sig) }
     fn set_order(&self, sigs: &mut Self::Sigs, sym: SymId, order: u32) { Real::HOST.set_order(sigs, sym, order) }
-    fn scan(&self, src: &str) -> Result<Vec<Item>, Vec<Diag>> { Real::HOST.scan(src) }
+    fn scan(&self, src: &str, parts: &Parts, kept: &mut Kept) -> Result<Vec<Item>, Vec<Diag>> { Real::HOST.scan(src, parts, kept) }
     fn lower(&self, text: &str, item: &Item, sigs: &Self::Sigs) -> Result<Lowered, Vec<Diag>> {
         self.redone.lock().unwrap().push(item.name.clone());
         let mut low = Real::HOST.lower(text, item, sigs)?;
@@ -482,7 +482,7 @@ fn a_wrong_declaration_is_reported_once_and_stays() {
     let mut e = Engine::new(&f);
     real_step(&mut e, &f, SHAPES);
     let bad = SHAPES.replace("b: Point }", "b: Pont }");
-    let found = |e: &Engine<&Front>| e.diags().iter().map(|d| format!("{} {}", d.code, &e.src.as_ref().unwrap()[d.start as usize..d.end as usize])).collect::<Vec<_>>();
+    let found = |e: &Engine<&Front>| e.diags().iter().map(|d| format!("{} {}", d.code, &e.src.as_ref().unwrap().text[d.start as usize..d.end as usize])).collect::<Vec<_>>();
     real_step(&mut e, &f, &bad);
     assert_eq!(found(&e), ["unknown-type Pont"]);
     real_step(&mut e, &f, &bad.replace("{ amount }", "{ amount + 2 }"));
@@ -694,13 +694,20 @@ fn built(e: &mut Engine<Real>, release: bool) -> Result<Vec<u8>, Vec<Diag>> {
     if !d.is_empty() { return Err(d) }
     let Some(main) = e.main() else { return Ok(vec![]) };
     if release { e.optimize(main); } else { e.ensure_debug_code() }
-    Ok(e.with_program(main, release, "x.pon", &pon_codegen::runtime(), |p, nums| pon_link::macho_with_names(p, &e.labels(nums))).unwrap())
+    Ok(e.with_program(main, release, &pon_codegen::runtime(), |p, nums| pon_link::link(p, Some(&e.labels(nums)), pon_ir::Platform::host())).unwrap())
+}
+/// Files that are only in here.
+#[derive(Default)]
+struct Made(HashMap<std::path::PathBuf, Arc<str>>);
+impl crate::files::Files for Made {
+    fn has(&mut self, path: &std::path::Path) -> bool { self.0.contains_key(path) }
+    fn text(&mut self, path: &std::path::Path) -> Result<Arc<str>, crate::files::Problem> { Ok(self.0[path].clone()) }
 }
 /// How many functions of the library were made again for this text, whose program must be that of a build from nothing.
-fn closure_step(e: &mut Engine<Real>, src: &str) -> usize {
-    e.update(src);
+fn closure_step(e: &mut Engine<Real>, src: &str) -> usize { program_step(e, src, &mut Made::default()) }
+fn program_step(e: &mut Engine<Real>, src: &str, files: &mut Made) -> usize {
     let mut fresh = Engine::new(Real::HOST);
-    fresh.update(src);
+    for e in [&mut *e, &mut fresh] { e.update_program(src.into(), true, &mut Place { file: "main.rs", base: "".into(), files, helps: false }); }
     for release in [false, true] { assert!(built(e, release) == built(&mut fresh, release), "release: {release}, after {src}") }
     let copy = |f: &&FnState| e.stages.is_provided(f.sym, &e.sigs) && e.stages.closure_in(f.sym, &e.sigs).is_none();
     e.fns[e.items.len()..].iter().filter(copy).filter(|f| f.version == e.generation).count()
@@ -982,7 +989,7 @@ fn macro_edits() {
     }
     for broken in [src.replace("a,1","a,true"),src.replace("a,1","a,")] {
         e.update(&broken);
-        assert_eq!(e.source(), broken);
+        assert_eq!(e.source().0, broken);
         let d = &e.diags()[0];
         assert!(d.message.contains("make!"), "{d:?}");
         assert!(broken[d.start as usize..d.end as usize].starts_with("make!"));
@@ -1308,6 +1315,29 @@ fn random_modules(mut seed: u64, size: usize, steps: usize) {
     }
     assert!(good > steps / 8, "only {good} of these were programs without errors");
 }
+/// The same with modules in files of their own, which must make no difference to all of it in one file.
+fn random_files(mut seed: u64, size: usize, steps: usize) {
+    let mut rnd = |n: usize| { seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407); (seed >> 33) as usize % n };
+    let mut tree = trees::Tree::new(&mut rnd, size, &mut |text| { let mut e = Engine::new(Real::HOST); e.update(text); e.diags().is_empty() });
+    tree.place(&mut rnd, true);
+    let (mut e, mut last, mut good) = (Engine::new(Real::HOST), tree.clone(), 0);
+    let said = |e: &Engine<Real>| { let (text, _) = e.source(); let mut d: Vec<_> = e.diags().iter().map(|d| (d.code, d.message.clone(), text[d.start as usize..d.end as usize].to_string())).collect(); d.sort(); d };
+    for step in 0..=steps {
+        let (root, files) = tree.files();
+        if std::env::var_os("SHOW").is_some() { println!("//### {step}\n{root}"); for (p, t) in &files { println!("//## {p}\n{t}") } }
+        program_step(&mut e, &root, &mut Made(files.into_iter().map(|(p, t)| (p.into(), t.into())).collect()));
+        if !tree.doubles() {
+            let mut one = Engine::new(Real::HOST);
+            one.update_owned(tree.text(), false);
+            let (split, whole) = (said(&e), said(&one));
+            // Where reading goes on after such an error depends on the lines.
+            if split.iter().chain(&whole).any(|d| d.0 == "syntax") { assert!(!split.is_empty() && !whole.is_empty()) } else { assert_eq!(split, whole, "{}", tree.text()) }
+        }
+        if e.diags().is_empty() { (last, good) = (tree.clone(), good + 1) } else if rnd(8) > 0 { tree = last.clone() }
+        if step < steps { for _ in 0..[1, 1, 2, 4][rnd(4)] { if rnd(5) == 0 { tree.place(&mut rnd, false) } else { tree.edit(&mut rnd); } } }
+    }
+    assert!(good > steps / 8, "only {good} of these were programs without errors");
+}
 /// What an edit in one module says to others that do not write what was edited. Each line has the text and what comes instead.
 #[test]
 fn what_a_name_means_in_a_module() {
@@ -1384,6 +1414,17 @@ fn random_edits_of_modules_more() {
     let (from, to) = seeds.split_once("..").unwrap();
     for seed in from.parse().unwrap()..to.parse().unwrap() { println!("seed {seed}"); random_modules(seed, 20 + seed as usize % 5 * 10, 60) }
 }
+#[test]
+#[ignore]
+fn random_edits_of_files_more() {
+    let seeds = std::env::var("SEEDS").unwrap_or("100..110".into());
+    let (from, to) = seeds.split_once("..").unwrap();
+    for seed in from.parse().unwrap()..to.parse().unwrap() { println!("seed {seed}"); random_files(seed, 20 + seed as usize % 5 * 10, 60) }
+}
+#[test]
+fn random_edits_of_files_1() { for seed in 0..5 { random_files(seed, 40, 60) } }
+#[test]
+fn random_edits_of_files_2() { for seed in 5..10 { random_files(seed, 25, 60) } }
 #[test]
 fn random_edits_of_modules_1() { for seed in 0..6 { random_modules(seed, 40, 60) } }
 #[test]

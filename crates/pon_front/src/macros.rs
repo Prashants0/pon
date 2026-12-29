@@ -1384,6 +1384,8 @@ impl Map {
             (e.end + (p - end), None)
         }
     }
+    /// The first call that was replaced: its place, and what it is called.
+    pub fn first(&self) -> (u32, u32, &str) { self.edits.first().map_or((0, 0, ""), |e| (e.start, e.end, &e.name)) }
     pub fn report(&self, ds: &mut [Diag]) {
         for d in ds {
             let (start, edit) = self.locate(d.start);

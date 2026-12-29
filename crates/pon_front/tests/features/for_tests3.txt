@@ -47,7 +47,7 @@ ok | #[cfg(test)] mod a { pub fn h() -> i32 { 1 } } struct S { a: i32 } fn main(
 private | mod k { #[cfg(test)] pub mod a { pub fn h() -> i32 { 1 } } } fn main() { k::a::h(); }
 ok | mod k { #[cfg(test)] pub mod a { pub fn h() -> i32 { 1 } } } fn main() { let a = 1; println!("{}", a); }
 ok | #[cfg(test)] fn g() {} fn main() { let g = 3; println!("{g}"); }
-unsupported | #[cfg(test)] mod a { pub struct S; } mod b { pub(in crate::a) fn f() {} } fn main() { }
+syntax | #[cfg(test)] mod a { pub struct S; } mod b { pub(in crate::a) fn f() {} } fn main() { }
 // #[repr(transparent)] checks the resolved type rather than the short name PhantomData (zb05).
 unsupported | struct PhantomData<T>(T); #[repr(transparent)] struct S(i32, PhantomData<i32>); fn main() {}
 unsupported | struct PhantomData<T>(T); #[repr(transparent)] enum E { A(i32, PhantomData<i32>) } fn main() {}

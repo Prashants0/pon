@@ -91,7 +91,7 @@ pub struct Generics {
     /// Those among them that are numbers, as in `const N: usize`, and of which type.
     pub numbers: Vec<(u8, Prim)>,
     pub bounds: Vec<Bound>,
-    /// Those that may have no size, like `str`: `T: ?Sized`.
+    /// Those that may have no size, like `str`: `T: ?Sized`. Also types that nothing is asked of, as in `where T::Item: {}`.
     pub loose: Vec<Type>,
     /// The first lives at least as long as the second.
     pub outlives: Vec<(Lt, Lt)>,
@@ -112,6 +112,13 @@ pub struct Around {
     pub of: Option<TraitRef>,
 }
 impl Generics {
+    /// Is this one of its lifetimes the same one for every call through a value? That is so if it belongs to the `impl`, or
+    /// if a bound is about it.
+    pub fn is_early(&self, i: usize) -> bool {
+        let l = FIRST + i as Lt;
+        i < self.around.as_ref().map_or(0, |a| a.gen_.lives.len()) || self.outlives.iter().any(|o| o.0 == l || o.1 == l) || self.lasting.iter().any(|t| t.1 == l)
+            || self.bounds.iter().any(|b| b.of.lives.contains(&l) || std::iter::once(&b.ty).chain(b.of.parts()).any(|t| t.lifetimes().contains(&l)))
+    }
     pub fn is_empty(&self) -> bool {
         let Generics { lives, types, numbers, bounds, loose, outlives, lasting, opaque, around } = self;
         lives.is_empty() && types.is_empty() && numbers.is_empty() && bounds.is_empty() && loose.is_empty() && outlives.is_empty() && lasting.is_empty() && opaque.is_empty() && around.is_none()
@@ -133,6 +140,8 @@ impl Len {
     }
 }
 
+/// The larger ones of what `Type::levels` gives.
+pub fn deeper(a: [u32; 2], b: [u32; 2]) -> [u32; 2] { [a[0].max(b[0]), a[1].max(b[1])] }
 impl Type {
     /// Go through the type and all that it is made of, but not into bounds.
     pub fn walk(&self, f: &mut impl FnMut(&Type)) { self.walk_if(&mut |t| { f(t); true }) }
@@ -152,18 +161,21 @@ impl Type {
         }
     }
     /// The lifetimes written in it, or missing.
-    pub fn lifetimes(&self) -> Vec<Lt> {
+    pub fn lifetimes(&self) -> Vec<Lt> { self.lifetimes_in(true) }
+    /// `every`: also what only says which associated type is meant.
+    fn lifetimes_in(&self, every: bool) -> Vec<Lt> {
         let mut all = vec![];
         self.walk_if(&mut |t| {
             match t {
                 Type::Ref(l, _) | Type::RefMut(l, _) => all.push(*l),
                 Type::Of(of) => all.extend(&of.lives),
+                Type::Assoc(a) if every => all.extend(a.1.iter().flat_map(|of| &of.lives)),
                 // Those that it declares itself are nobody else's.
                 Type::Pointer(of) => all.extend(of.parts().flat_map(Type::lifetimes).filter(|l| *l < BOUND)),
                 Type::Dyn(of) => { all.extend(Some(of.1).filter(|l| *l != LINK)); all.extend(of.0.parts().flat_map(Type::lifetimes).filter(|l| !of.0.is_call() || *l < BOUND)) }
                 _ => {}
             }
-            !matches!(t, Type::Pointer(_) | Type::Dyn(_))
+            !matches!(t, Type::Pointer(_) | Type::Dyn(_)) && (every || !matches!(t, Type::Assoc(_)))
         });
         all
     }
@@ -229,11 +241,12 @@ impl Type {
     }
     /// Of how many types is it made?
     pub fn nodes(&self) -> usize { let mut n = 0; self.walk(&mut |_| n += 1); n }
-    /// Do more than `left` types stand in each other in it?
-    pub fn is_deeper(&self, left: usize) -> bool {
-        let mut any = false;
-        self.walk_if(&mut |t| std::ptr::eq(t, self) || { any |= left == 0 || t.is_deeper(left - 1); false });
-        any
+    /// How many types stand in each other in it, and how many closures? `made` says the latter of a closure.
+    pub fn levels(&self, made: &impl Fn(pon_ir::SymId) -> u32) -> [u32; 2] {
+        if let Type::Closure(i) = self { return [made(pon_ir::SymId(*i)); 2] }
+        let mut most = [0; 2];
+        self.walk_if(&mut |t| std::ptr::eq(t, self) || { most = deeper(most, t.levels(made)); false });
+        [most[0] + 1, most[1]]
     }
     /// How many parts of it are left open?
     pub fn open(&self) -> usize { let mut n = 0; self.walk(&mut |t| n += (*t == Type::Open || matches!(t, Type::Array(a) if a.1 == Len::Open)) as usize); n }
@@ -284,6 +297,7 @@ pub fn unsettled<'g>(g: &'g Generics, this: &Type, of: Option<&TraitRef>, assoc:
             Type::Result(b) => { settles(&b.0, types, lives); settles(&b.1, types, lives) }
             Type::Of(o) => { for l in &o.lives { life(*l) } for a in &o.args { settles(a, types, lives) } }
             Type::Dyn(of) => { life(of.1); for a in of.0.parts() { settles(a, types, lives) } }
+            Type::Pointer(of) => for a in of.parts() { settles(a, types, lives) },
             _ => {}
         }
     }
@@ -425,8 +439,7 @@ fn absolute(s: &str, (mods, home): (&Modules, u16), this: Option<&str>, at: (u32
 #[derive(Clone, Copy, PartialEq, Default)]
 pub enum Link { #[default] No, Near, Apart }
 
-/// Deepest nesting of a written type.
-const MAX_NEST: u32 = 24;
+use crate::MAX_LEVELS as MAX_NEST;
 
 fn shown(s: &[u8]) -> std::borrow::Cow<'_, str> { String::from_utf8_lossy(s) }
 
@@ -446,7 +459,7 @@ impl Scope<'_> {
     /// The same for a type, of which those that the compiler knows have a short name.
     pub fn type_name(&self, name: Box<str>) -> Box<str> {
         let name = self.real(name);
-        if !(name.starts_with("std::") || name.starts_with("core::") || name.starts_with("alloc::")) { return name }
+        if !(name.starts_with("std::") || name.starts_with("core::")) { return name }
         let whole = name.split_once("::").map_or(String::new(), |(_, rest)| format!("std::{rest}"));
         let short = crate::names::plain(&whole);
         if short.len() < whole.len() { short.into() } else { name }
@@ -528,7 +541,7 @@ pub fn ty(lx: &mut Lexer, diags: &mut Vec<Diag>, generic: bool, scope: &mut Scop
             lx.next();
             let this = scope.self_type();
             if this.is_none() { diags.push(diag("unknown-type", start, end, "`Self` is only allowed inside `impl`".into())) }
-            return if lx.tok == T::PathSep { associated(lx, diags, this?, scope.of.clone()) } else { this };
+            return if lx.tok == T::PathSep { associated(lx, diags, this?, scope.of.as_ref().map(TraitRef::or_above)) } else { this };
         }
         T::Underscore if lx.open => { lx.next(); return Some(Type::Open) }
         T::LParen => {
@@ -838,6 +851,8 @@ pub fn number(lx: &mut Lexer, diags: &mut Vec<Diag>, scope: &Scope) -> Option<Op
     Some(Some(Type::Number(Box::new(scope.number(s, (from, lx.prev_end), diags)))))
 }
 impl TraitRef {
+    /// Before the name of an associated type: one that this trait asks for may have it too, which `<T as Trait>::Name` does not allow.
+    pub fn or_above(&self) -> TraitRef { let mut of = self.clone(); of.assoc.push(Default::default()); of }
     /// Does it say nothing of certain lifetimes? Those of `Fn(&str)` are new for each call.
     pub fn is_quiet(&self) -> bool { self.lives.is_empty() && !self.parts().any(|t| if self.is_call() { t.has_static() } else { !t.lifetimes().is_empty() }) }
 }
@@ -881,7 +896,7 @@ fn bound_trait(lx: &mut Lexer, diags: &mut Vec<Diag>, scope: &mut Scope, nest: u
                 diags.push(unexpected(lx, "a single bound per associated type"));
                 return None
             }
-            let ty = Type::Assoc(Box::new((t.clone(), Some(base.clone()), name.clone())));
+            let ty = Type::Assoc(Box::new((t.clone(), Some(base.or_above()), name.clone())));
             scope.gen_.bounds.extend(list.iter().map(|of| Bound { ty: ty.clone(), of: of.clone() }));
         }
     }
@@ -913,13 +928,15 @@ fn called(lx: &mut Lexer, diags: &mut Vec<Diag>, scope: &mut Scope, nest: u32, n
         result = ty(lx, diags, true, scope, nest + 1)?;
         // A reference in the result borrows from the only parameter that is one.
         let inner: Vec<Lt> = args.iter().flat_map(Type::lifetimes).collect();
-        if result.lifetimes().iter().any(|l| *l >= BOUND && !inner.contains(l)) {
-            diags.push(diag("unknown-lifetime", from, lx.prev_end, "a lifetime that `for<..>` declares must be in one of the parameters if it is in the result; if this lasts for ever, write `'static`".into()));
-        }
         let one = match inner[..] { [l] => l, _ => ANON };
         // Those of declared types show only when they are looked up, in `Types::filled`.
         let hides = args.iter().any(Type::may_hide);
         if !hides { each_life(&mut result, &|_| 0, &mut |l| if *l == ANON { *l = one }) }
+        // What an associated type follows from is not known by it.
+        let fixed: Vec<Lt> = args.iter().flat_map(|t| t.lifetimes_in(false)).collect();
+        if result.lifetimes().iter().any(|l| *l >= BOUND && !fixed.contains(l)) {
+            diags.push(diag("unknown-lifetime", from, lx.prev_end, "a lifetime that `for<..>` declares must be in one of the parameters if it is in the result; if this lasts for ever, write `'static`".into()));
+        }
         if !hides && result.lifetimes().contains(&ANON) { diags.push(diag("missing-lifetime", lx.prev_end - 1, lx.prev_end, "this result is a reference, and nothing says what it borrows from; name the lifetime, as in `for<'a> Fn(&'a str, &str) -> &'a str`".into())) }
     }
     scope.signature = signature;
@@ -946,6 +963,10 @@ pub fn each_life(t: &mut Type, count: &dyn Fn(&str) -> usize, f: &mut dyn FnMut(
             for p in &mut of.args { each_life(p, count, f) }
         }
         Type::Result(both) => { each_life(&mut both.0, count, f); each_life(&mut both.1, count, f) }
+        Type::Assoc(a) => {
+            each_life(&mut a.0, count, f);
+            if let Some(of) = &mut a.1 { for l in &mut of.lives { f(l) } for p in &mut of.args { each_life(p, count, f) } }
+        }
         Type::Dyn(of) => {
             if of.1 != LINK { f(&mut of.1) }
             if !of.0.is_call() { for p in of.0.args.iter_mut().chain(of.0.assoc.iter_mut().map(|a| &mut a.1)) { each_life(p, count, f) } }
@@ -1117,10 +1138,20 @@ fn clauses(lx: &mut Lexer, diags: &mut Vec<Diag>, scope: &mut Scope) -> bool {
             let mut list = vec![];
             let (before, says) = ((scope.gen_.lasting.len(), scope.gen_.loose.len()), (lx.start.saturating_sub(1), lx.start));
             if bounds(lx, diags, scope, 0, &mut list, Some(&t)).is_none() { return false }
-            // Nobody would look at such a type.
-            if list.is_empty() && before == (scope.gen_.lasting.len(), scope.gen_.loose.len()) && !matches!(t, Type::Param(_)) {
-                diags.push(diag("unsupported", says.0, says.1, "a type that nothing is asked of is not supported in a `where`; leave it out".into()));
+            let outer = scope.gen_.around.as_ref().map_or(0, |a| a.gen_.types.len());
+            if scope.gen_.loose.len() > before.1 && !matches!(t, Type::Param(i) if i as usize >= outer && &*scope.gen_.types[i as usize] != "Self") {
+                diags.push(diag("syntax", says.0, says.1, "`?Sized` can only be said of a type parameter, where that is declared".into()));
                 return false;
+            }
+            // `X: {}` only says that there is such a type, not even that it has a size: see `Types::enter`.
+            if list.is_empty() && before == (scope.gen_.lasting.len(), scope.gen_.loose.len()) && !matches!(t, Type::Param(_)) {
+                let mut plain = t.lifetimes().is_empty();
+                t.walk(&mut |t| plain &= !matches!(t, Type::Ref(..) | Type::RefMut(..) | Type::Str | Type::Slice(_) | Type::Dyn(_) | Type::Pointer(_)));
+                if !plain {
+                    diags.push(diag("unsupported", says.0, says.1, "a type that nothing is asked of is not supported in a `where` if it has references or no size; leave it out".into()));
+                    return false;
+                }
+                scope.gen_.loose.push(t.clone());
             }
             scope.gen_.bounds.extend(list.into_iter().map(|of| Bound { ty: t.clone(), of }));
             scope.bound.truncate(mark);

@@ -54,6 +54,8 @@ pub(super) enum Anon {
     Outer(u32),
     /// A new one for each call.
     Each,
+    /// One that the type of a function declares itself.
+    Own,
 }
 /// What lifetimes and type parameters stand for where a type is written.
 #[derive(Clone, Copy)]
@@ -155,7 +157,9 @@ impl Flow<'_, '_, '_> {
         if is_param(t) {
             // Nothing is known of how others change.
             let n = self.slots(t);
-            for _ in 0..n { f(self, *i, if n > 1 || self.tt.is_opaque(t) { Way::Both } else { way }); *i += 1 }
+            let hidden = self.tt.is_opaque(t);
+            // How long an associated type lasts, only its own region says.
+            for k in 0..n { if k == 0 || hidden || !self.only_kept { f(self, *i, if n > 1 || hidden { Way::Both } else { way }) } *i += 1 }
             return;
         }
         let Some(s) = self.tt.as_struct(t) else { return };
@@ -250,7 +254,7 @@ impl Flow<'_, '_, '_> {
             Type::Param(i) => out.extend(n.types.get(*i as usize).into_iter().flatten()),
             Type::Pointer(of) => {
                 let from = out.len();
-                for (i, p) in of.parts().enumerate() { self.annotate(p, part(self, i), Names { calls: false, own: true, ..n }, out) }
+                for (i, p) in of.parts().enumerate() { self.annotate(p, part(self, i), Names { calls: false, own: true, anon: Anon::Own, ..n }, out) }
                 nobodys(&mut out[from..])
             }
             Type::Dyn(of) => { let r = self.named(of.1, n); self.object_run(&of.0, r, as_, n, out) }
@@ -260,6 +264,8 @@ impl Flow<'_, '_, '_> {
                     self.annotate(&a.0, this, n, &mut run);
                     if let Some(of) = &a.1 { self.trait_formed(this, run, of, n) }
                 }
+                // It must have the trait for these very lifetimes.
+                if n.sound && (self.strict || !self.l.is_open()) && let Some(of) = &a.1 && self.tt.picks(&a.0, of, is_std(n.of)) { self.holds(&a.0, of, Names { sound: false, own: n.own && !matches!(n.anon, Anon::Own), ..n }, 0) }
                 let run = self.projection(a, n);
                 out.extend(run)
             }
@@ -300,7 +306,7 @@ impl Flow<'_, '_, '_> {
     fn object_run(&mut self, of: &TraitRef, r: u32, as_: Tv, n: Names, out: &mut Vec<u32>) {
         out.push(r);
         let from = out.len();
-        let n = if of.is_call() { Names { calls: false, own: true, ..n } } else { n };
+        let n = if of.is_call() { Names { calls: false, own: true, anon: Anon::Own, ..n } } else { n };
         for (i, p) in self.tt.object_parts(of).into_iter().enumerate() {
             let is = self.tt.as_struct(self.tt.vars.settle(as_)).and_then(|s| s.args.get(i).copied()).unwrap_or(ERR);
             self.annotate(p, is, n, out)
@@ -317,6 +323,8 @@ impl Flow<'_, '_, '_> {
         let types = |f: &mut Self| written.iter().zip(are).map(|(a, is)| if *is == ERR { f.in_place(a, n) } else { *is }).collect::<Vec<Tv>>();
         let named: Vec<u32> = (0..count).map(|i| self.named(given.get(i).copied().unwrap_or(ANON), n)).collect();
         if let Some(Sig::Alias(a)) = self.tt.sigs.signature(sym) {
+            // That is an error elsewhere.
+            if self.tt.is_itself(sym) { return }
             let env: Vec<Tv> = if n.sound && a.generics.as_ref().is_some_and(|g| !g.types.is_empty()) { types(self) } else { vec![ERR; args.len()] };
             return self.annotate(&a.ty, ERR, Names { of: sym, env: &env, named: &named, types: &args, ..n }, out);
         }
@@ -349,7 +357,7 @@ impl Flow<'_, '_, '_> {
     pub(super) fn named(&mut self, l: Lt, n: Names) -> u32 {
         match l {
             ANON => {
-                let r = match n.anon { Anon::New => self.l.region(NONE), Anon::Is(r) => r, Anon::Outer(p) => self.l.outer(p), Anon::Each => { self.each += 1; EACH + self.each - 1 } };
+                let r = match n.anon { Anon::Own if !n.own => self.l.any_life(n.at).unwrap_or(ALWAYS), Anon::New | Anon::Own => self.l.region(NONE), Anon::Is(r) => r, Anon::Outer(p) => self.l.outer(p), Anon::Each => { self.each += 1; EACH + self.each - 1 } };
                 if let Some(all) = &mut self.left_out { all.push(r) }
                 r
             }
@@ -465,8 +473,17 @@ impl Flow<'_, '_, '_> {
         let m = &METHODS[n.op as usize];
         let (val, t) = (self.borrows[base].val, self.borrows[base].ty);
         let (by, inside) = if self.borrows[base].by.is_some() { (self.regions_of(val).first().copied(), val.inner()) } else { (None, val) };
-        let known: &[Known] = match m.needs { Needs::Clone => &[Known::Clone], Needs::Equal => &[Known::PartialEq], Needs::Order => &[Known::Ord], Needs::Default => &[Known::Default], Needs::Show | Needs::ShowError => &[Known::Debug], _ => &[] };
-        if !known.is_empty() && self.tt.custom_for_some() { let run = self.regions_of(inside).to_vec(); self.by_hand(t, &mut &run[..], known, self.borrows[base].at) }
+        let known = match m.needs { Needs::Clone => Some(Known::Clone), Needs::Copy => Some(Known::Copy), Needs::Equal => Some(Known::PartialEq), Needs::Order => Some(Known::Ord), Needs::Default => Some(Known::Default), Needs::Show | Needs::ShowError => Some(Known::Debug), _ => None };
+        if let Some(k) = known && self.tt.custom_for_some() {
+            let (run, at) = (self.regions_of(inside).to_vec(), self.borrows[base].at);
+            let parts = self.tt.get(t).filter(|d| matches!(d.kind, T::Option | T::Result) && n.op != crate::builtin::CLONE).map_or(vec![], |d| self.tt.parts_of(d).to_vec());
+            // Of `Option` and `Result` it is the value, or for `unwrap` the error.
+            let part = if parts.is_empty() { Some((t, 0)) } else if m.needs == Needs::ShowError { parts.get(1).map(|e| (*e, self.slots(parts[0]))) } else { Some((parts[0], 0)) };
+            if let Some((mut t, mut from)) = part {
+                if matches!(n.op, crate::builtin::CLONED | crate::builtin::COPIED) { (t, from) = (self.behind_type(t), 1) }
+                self.by_hand(t, &mut run.get(from..).unwrap_or(&[]), &[k], at, 0);
+            }
+        }
         let compound = self.tt.is_compound(t);
         // The elements, or the value.
         let elem = if compound { self.part_val(t, 0, inside) } else { inside };

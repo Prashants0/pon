@@ -12,6 +12,8 @@ instantly after an edit.
    Pon may reject Rust it does not support, with a clear message, but must never
    run it differently.
    As with Rust’s `panic = "abort"`, a panic skips drops, so a `BufWriter` may lose buffered output.
+   One order is not the same: where an iterator passes over several items at once (`skip`, `nth`, `step_by`, also from the
+   back), those whose `drop` can be seen may go in another order among themselves.
 2. **Targets on an Apple M4:** under 10 ms from a one-function edit to a result,
    and under 100 ms for a full build of 3,000 functions (27,000 lines).
 3. **No LLVM and no third-party crates.** `std` only; declare libc functions by hand.
@@ -203,7 +205,8 @@ instantly after an edit.
   one by path and says which names mean something else in any module (`names`), what they mean on either side (`means`) and which items now
   stand elsewhere (`moved`). A body is redone if it has such a name in its text, or, if a trait is among `means`, the name of one of its
   functions; that is enough, since a path is looked up word by word. A block is known by its function and its number there. Declarations with code in them (array lengths, constants) count as
-  changed then, and from there on `reached` goes as for any other change. A new private function in one of 100 modules redoes one function.
+  changed then, and so do those with a name that the compiler knows too, if an item of that name comes or goes (`hides_built_in`): they look the same.
+  From there on `reached` goes as for any other change. A new private function in one of 100 modules redoes one function.
 - **Labels** are gone after parsing: a `break` or `continue` says how many loops outwards it goes, and a block with a label is a
   loop that never comes back.
 - Work that is too long to repeat at every use is done by functions: a struct that needs it
@@ -338,7 +341,7 @@ such a trait has with a body (`ne`, `lt`, `max`, `nth`, `count`), so an `impl` t
 | `pon_ir` | Shared data types only |
 | `pon_front` | Lexing, parsing, checking, lowering |
 | `pon_codegen` | IR to ARM64 |
-| `pon_link` | Mach-O files, code signatures, running from memory |
+| `pon_link` | Mach-O files with their signatures, ELF files, running from memory |
 | `pon` | Command line, background process, incremental cache |
 | `pon_fuzz` | Random programs compared against rustc; speed tests |
 | `pon_ssa` | The optimizer's representation, a verifier, and interpreters that define what both representations mean |
@@ -523,6 +526,13 @@ sizes up to 1024 or 4096 and units of 4, 16 or 32 KB; the size as an argument of
 
 Both kinds of programs import only the C functions they call: each import costs a start about 50,000 instructions.
 
+## Machines
+
+Macs with Apple chips, and Linux with glibc 2.17 or newer on ARM64 and x86-64 (there without `--release` for now). `pon build --target TRIPLE`
+writes programs for the others, without tools of theirs. Everything before the code generators is the same for all; the system calls stand in
+`sys_darwin.pon` and `sys_linux.pon`. A program gives the same output everywhere. One case where rustc itself differs between machines:
+`min` and `max` of `-0.0` and `0.0`. Pon takes `-0.0` as the smaller one on every machine.
+
 ## Testing a change
 
 Run `./quick.sh` from the repository root for a warm check on Apple silicon.
@@ -531,15 +541,29 @@ literal results, math and regression programs, then samples both code generators
 comparisons and the optimizer's divisions (including negative divisors).
 Run `cargo test --workspace` for the full matrices and the other suites.
 
-## Programs of several files (being built)
+## Programs of several files
 
-A file is a module, so after reading only `Item::file` is new. Every file is read alone, with positions from its own start, and what was
-read of it is kept until its text or its place changes. Two readings, as for a file with `mod` today:
+A file is a module, a program has one table of names, one `Sigs` and one engine, and nothing after the scanner knows of files except
+to say where something stands.
+
+- **Finding them** (`files.rs`, `crates/pon/src/files.rs`). `asks` lists the `mod name;` of a text. The driver reads those files, and those that they
+  ask for, and puts all texts one after another into one, with `Parts`: where each begins, and which file each `mod name;` means. So a position
+  tells the file, and the largest program has 2 GB. A file that is missing, there twice or no text is an error at the `mod`.
+- **Noticing changes** (`Disk`). The background process keeps the texts and asks for size, times and number of each file. It believes them only if the last change
+  was long enough before it read the file. A file that it cannot read is left to the client, which may be allowed more.
+- **Reading them** (`scan/kept.rs`). As in a file with `mod`, each is read twice: once to learn its names, and once more, with the table of all names, to
+  say what its declarations mean. Both are kept with positions and numbers of modules that count from the beginning of the file; modules around the file have
+  numbers of their own, by how deep they are. The first reading depends on the text and the path of the module. The table is made again if a first reading says
+  something new to it. The second depends on the table as well: a file is read again if a word in it means something else than before (`Modules::renamed`).
+  A whole program from nothing goes the same way with nothing kept, so the random tests that compare the two test the cache.
+- **What it costs.** With 100 files and 27,000 lines, another body reads one file twice and copies the items of the others, about a tenth of reading all. A new function
+  also makes the table again. Searching the text for names whose meaning changed (`Names::places`) takes many bytes at a time.
+- **From where something is seen.** `Item`s have the number of a module. A field has a count (`FieldSig::open`): so many modules further out than
+  its struct, which does not change when other modules come or go.
+
+Macros across files, for which these are only promised so far:
 
 ```rust
-/// Where a file stands. Only this and the text decide what the first reading finds.
-struct Place { shown: String /* as in panics */, module: Vec<Box<str>>, testing: bool }
-
 /// Macros: from a text to the text without them. The one part that others write (`macros.rs`).
 fn expand_file(text: &str, shown: &str, own: bool, before: &Macros) -> Result<Expanded, Vec<Diag>>;
 struct Expanded {
@@ -547,14 +571,6 @@ struct Expanded {
     at_mods: Vec<(u32, Macros)>,    // for each `mod name;`: where it stands in the new text, and what can be called there
     after: Macros,                  // what can be called at the end: for `#[macro_use] mod name;`
 }
-
-/// The first reading: names, `use`, and the files that this one asks for. It opens no file.
-fn read_file(text: &str, place: &Place, before: &Macros) -> Result<FileRead, Vec<Diag>>;
-struct FileRead { draft: Draft, asks: Vec<Ask>, expanded: Expanded }
-struct Ask { at: (u32, u32), name: Box<str>, testing: bool, inside: Vec<Box<str>> /* the inline modules around it */ }
-
-/// The second: the items, when `Modules` is made from the drafts of all files.
-fn read_items(text: &str, draft: &FileRead, mods: &Modules, home: u16) -> Result<Vec<Item>, Vec<Diag>>;
 ```
 
 What `Macros` must keep: it is cheap to clone and compares by content (a list of `Arc`s of definitions, the last one of a name counts), and
@@ -567,32 +583,3 @@ Paths to macros (`crate::m!`, `#[macro_export]`) come last, with the packages.
 The linker already has a file for each function: `ProgramFn::file` counts in `Program::files`, and `Target::FnLine` leads to the line and to
 the name of the file.
 
-## Declarative macros
-
-Switched off for users: `macro_rules!` is `unsupported` unless the variable `PON_OWN_MACROS` is set. Two reviews found
-programs that ran differently from Rust without a sign, because expansion makes text that is read again. It comes back
-when expansion hands the parser tokens that know where they come from. What follows describes the version that is off.
-
-Before scanning items, look for a possible macro definition or a built-in
-that needs expansion. Skip top-level function bodies without a bang. Walk them in source order with a stack of visible definitions
-and expand outer calls first. Match arms in order. A fragment consumes a whole
-syntactic unit. Repetitions give captures one index per nesting level and use
-those same indices when emitting tokens. Keep expression operands grouped and
-mark their invisible delimiters so the parser can distinguish them from
-parentheses the author wrote. A side table records expansion origins for
-locals, labels and implicit format arguments. Substituted tokens retain their
-original context. Item names, fields and methods use their spelling alone.
-
-The engine keeps both the original source and the expansion with a map back to
-the caller. Diagnostics use original offsets. Runtime positions are relative
-to the original function. The ordinary item comparison sees expanded text, so
-changing a definition changes the items it generates and a change to one
-invocation leaves unrelated functions reusable. No expansion cache survives
-an edit independently of the source.
-
-Run `cargo test -p pon_front --test features -- --exact macros macro_helpers`
-for the tables. Run
-`cargo test -p pon_front --test macro_fragments -- --ignored --nocapture`
-to compare arm selection and refusals against rustc for every fragment kind.
-Use `cargo test -p pon --test e2e macro_oracle -- --ignored`
-for the separate debug and release comparisons with rustc.

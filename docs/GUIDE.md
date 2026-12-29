@@ -14,7 +14,7 @@ As with Rust’s `panic = "abort"`, a panic skips drops, so a `BufWriter` may lo
 
 Every command takes milliseconds, so run it after each change. Add `--json` for errors as data. Many errors carry
 an exact replacement (`= fix:`): apply it. Errors come in stages (names and types first, then borrows), so new ones may
-appear after a fix. A program is one file.
+appear after a fix. A program is a file and those that it names with `mod name;`: give the first one to `pon`.
 
 ## Use freely
 
@@ -29,8 +29,10 @@ appear after a fix. A program is one file.
 - Constants anywhere: `const N: usize = 4;`, tables, in traits and `impl` (`T::NAME`, `Self::MAX`), `static` for a table that is used in
   many places, `const _: () = assert!(N > 0);`. Their values can call `const fn`, with `while`, `if`, `match`, recursion and arrays; no `for`,
   `?`, closures or text that is made there, as in Rust. A constant can have no `String`, `Vec`, function or value with a `drop` in it.
-- Modules in the file: `mod shapes { .. }` with `pub`, `pub(crate)`, `pub(super)`, `use` of them with `*`, `as`, `crate::`, `self::`, `super::`, and
-  `#[cfg(test)] mod tests { use super::*; .. }`. What is private stays private, as in Rust.
+- Modules: `mod shapes { .. }` with `pub`, `pub(crate)`, `pub(super)`, `pub(in crate::a)`, `use` of them with `*`, `as`, `crate::`, `self::`, `super::`,
+  and `#[cfg(test)] mod tests { use super::*; .. }`. What is private stays private, as in Rust.
+- Modules in files of their own: `mod shapes;` is the file `shapes.rs` or `shapes/mod.rs` beside the first one, and in `shapes.rs` `mod round;` is
+  `shapes/round.rs`, all as in Rust. The names can end in `.pon` too.
 - Closures, `Fn`, `FnMut`, `FnOnce`, `Box<dyn Fn(i32) -> i32>`, function pointers.
 - All integer types (`i8..i128`, `u8..u128`, `isize`, `usize`), `f32`, `f64`, `bool`, `char`, `String`, `&str`, arrays, slices, tuples, `Vec`, `Option`, `Result`, `Box`,
   references anywhere, also in fields (`struct P<'a> { text: &'a str }`).
@@ -74,7 +76,8 @@ or that a `use` is missing.
 | a constant of a type with an `impl Drop`, a `String`, a `Vec` or a function in it | a function that makes the value, or a `match` that calls the functions |
 | in a `fn`: an item with the name of any other in the file, one after a comment in the same line, one in the value of a constant; in a file with modules, a `use` in such a place too | a name of its own; the comment above it; the item before the constant |
 | a `move` closure that takes a part of a value with an `impl Drop` by a pattern | `let` before the closure |
-| `mod name;` for another file, `pub(in path)`, `#[cfg(..)]` on anything but `mod` | `mod name { .. }`, `pub(super)` |
+| `#[path = ".."]` before a `mod`; other crates (`Cargo.toml`) | the file where `mod name;` looks for it; their code in a module |
+| `#[cfg(..)]` with something else than `test` in it, `#[cfg(not(test))]` | one version of the code |
 | in one module, one name for a type and something else that both stand there (a `use` may bring one of them), or a `pub fn` with a private type in it | two names; `pub` for the type |
 | calling a method of a trait when two `*` bring different traits of that name (`use a::*; use b::*;`): the error is `ambiguous`, where rustc takes one of them and warns | a `use` that writes out which one is meant: `use a::Shape;` or `use a::Shape as _;` |
 | `use E::*` where another `E` stands further out or comes with a `*`, if this one was itself brought by a `*` or has `#[derive(..)]`: `ambiguous`, as in rustc | `use self::E::*` or `use crate::E::*` |
