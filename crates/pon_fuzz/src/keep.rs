@@ -154,6 +154,11 @@ impl Gen<'_> {
                     (e, g.locks.split_off(n))
                 };
                 let ((x, k), (y, l)) = self.either(arm, arm);
+                // What is returned through a `ref mut` stays borrowed on the other way too.
+                let meets = |a: &[(Path, bool)], b: &[(Path, bool)]| a.iter().any(|(p, m)| *m && b.iter().any(|(q, n)| !n && overlap(p, q)));
+                if matches!(self.ret, Ty::R(_)) && (meets(&k, &l) || meets(&l, &k)) {
+                    self.lost = true;
+                }
                 self.locks.extend(k.into_iter().chain(l));
                 return Expr::If(b(c), x, Some(b(Expr::Block(y))));
             }

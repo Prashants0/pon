@@ -144,6 +144,15 @@ const MAX_THREAD: usize = 8;
 /// Functions with more nodes than this are only simplified and cleaned.
 const LARGE: usize = 100_000;
 
+/// The function after one more walk, and the smallest and largest number that the walk takes each value for.
+/// For tests, which run it and look at every value.
+#[doc(hidden)]
+pub fn claims(f: &Func) -> (Func, Vec<(i128, i128)>) {
+    let mut f = f.clone();
+    let ranges = walk::walk(&mut f, &[], true, false);
+    (f, ranges.iter().map(|r| (r.lo, r.hi)).collect())
+}
+
 /// Like `optimize`, and shows the function after each pass.
 pub fn optimize_traced<'a>(
     f: &'a IrFn, body: &dyn Fn(SymId) -> Option<&'a IrFn>, o: Options, trace: &mut dyn FnMut(&'static str, &Func),
@@ -215,6 +224,7 @@ fn run<'a>(
         if hoist::hoist(&mut func, &lent, &ranges, &mut again, &mut layout, hoist_room, hoist_calls) { trace("hoist", &func) }
     }
     if (on(pass::DIVISION) || on(pass::STRENGTH)) && lower::lower(&mut func, &ranges, on(pass::DIVISION), on(pass::STRENGTH)) { trace("lower", &func) }
+    if on(pass::GROUP) && !o.overflow_checks && group::rows(&mut func) { layout = None; trace("rows", &func) }
     if on(pass::THREAD) && thread::tails(&mut func) { layout = None; trace("tails", &func) }
     if on(pass::GROUP) && !o.overflow_checks && group::group(&mut func) { layout = None; trace("group", &func) }
     cfg::finish(&mut func, layout);

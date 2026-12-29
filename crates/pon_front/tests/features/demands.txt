@@ -1,0 +1,55 @@
+// What a name that a function uses demands of lifetimes, also where the function keeps no reference: by an alias, a
+// `where`, a `static`; and what a function of an `impl` may ask for, which must follow from what its trait says.
+wrong-signature | trait Tr { fn put<'a, 'b>(&self, dst: &mut &'a str, src: &'b str) where 'a: 'b; }\Nstruct S;\Nimpl Tr for S { fn put<'a, 'b>(&self, dst: &mut &'a str, src: &'b str) where 'b: 'a { *dst = src; } }\Nfn call<'a, 'b, T: Tr>(t: &T, dst: &mut &'a str, src: &'b str) where 'a: 'b { t.put(dst, src); }\Nfn main() {\N    let mut r = "hi";\N    { let s = String::from("boom"); call(&S, &mut r, &s); }\N    println!("{}", r);\N}
+wrong-signature | trait Tr { fn f<'a, T>(&self, x: &'a str, t: T) where 'a: 'a, T: 'a; }\Nstruct S;\Nfn ever<T: 'static>(_: T) {}\Nimpl Tr for S { fn f<'a, T>(&self, _x: &'a str, t: T) where 'a: 'a, T: 'static { ever(t); } }\Nfn call<'a, T: 'a, U: Tr>(u: &U, x: &'a str, t: T) { u.f(x, t); }\Nfn main() { let s = String::from("hi"); call(&S, &s, s.as_str()); }
+borrowed-too-short | type S = &'static str;\Nfn take(s: S) -> usize { s.len() }\Nfn main() { let s = String::from("hi"); println!("{}", take(&s)); }
+borrowed-too-short | fn f<'a>(_a: &'a str) where 'a: 'static {}\Nfn main() { let s = String::from("hi"); f(&s); }
+ok | type StaticFirst<T> = (&'static str, T);\Nfn main() {\N    let x: StaticFirst<_> = ("ok", 1);\N    println!("{} {}", x.0, x.1);\N}
+ok | type P<T> = (&'static str, T); fn main() { let x: P<_> = ("ok", 1); println!("{} {}", x.0, x.1); }
+ok | type P<'a, T> = (&'a str, &'a T); fn main() { let s = String::from("k"); let n = 5; let x: P<'_, _> = (&s, &n); println!("{} {}", x.0, x.1); }
+assign-while-borrowed | type P<'a, T> = (&'a str, &'a T); fn main() { let s = String::from("k"); let mut n = 5; let x: P<_> = (&s, &n); let y = x.0; n += 1; println!("{} {}", y, n); }
+ok | type R<T> = Result<Vec<T>, String>; fn f<'a>(s: &'a str) -> R<&'a str> { Ok(vec![s]) } fn main() { let s = String::from("k"); let x: R<_> = f(&s); println!("{:?}", x); }
+borrow-conflict | type R<T> = Result<Vec<T>, String>; fn f<'a>(s: &'a str) -> R<&'a str> { Ok(vec![s]) } fn main() { let mut s = String::from("k"); let x: R<_> = f(&s); s.push('a'); println!("{:?}", x); }
+ok | type M<K, V> = std::collections::HashMap<K, V>; fn main() { let s = String::from("k"); let mut m: M<_, _> = M::new(); m.insert(s.as_str(), 1); println!("{:?}", m); }
+borrow-conflict | type M<K> = std::collections::HashMap<K, i32>; fn main() { let mut s = String::from("k"); let mut m: M<_> = M::new(); m.insert(s.as_str(), 1); s.clear(); println!("{:?}", m); }
+ok | type H<'a, T> = Box<dyn Fn(T) -> i32 + 'a>; fn main() { let k = 3; let h: H<'_, _> = Box::new(|x: i32| x + k); println!("{}", h(1)); }
+ok | type A<T> = Option<T>; type B<T> = (A<T>, i32); fn main() { let s = String::from("k"); let b: B<_> = (Some(&s), 1); println!("{:?}", b); }
+borrow-conflict | type A<T> = Option<T>; type B<T> = (A<T>, i32); fn main() { let mut s = String::from("k"); let b: B<_> = (Some(&s), 1); s.clear(); println!("{:?}", b); }
+ok | type P<T, U> = (U, T); fn main() { let s = String::from("k"); let x: P<_, _> = (1, &s); println!("{} {}", x.0, x.1); }
+borrow-conflict | type P<T, U> = (U, T); fn main() { let mut s = String::from("k"); let x: P<_, _> = (1, &s); s.clear(); println!("{} {}", x.0, x.1); }
+ok | trait Tr { fn f<'a, 'b>(&self, x: &'a str, y: &'b str) -> &'a str where 'b: 'a; } struct S; impl Tr for S { fn f<'x, 'y>(&self, x: &'x str, y: &'y str) -> &'x str where 'y: 'x { if x.len() > 1 { x } else { y } } } fn main() { println!("{}", S.f("a", "b")); }
+ok | trait Tr<'t> { fn f<'a>(&self, x: &'a str) -> &'a str where 't: 'a; } struct S<'s>(&'s str); impl<'s> Tr<'s> for S<'s> { fn f<'a>(&self, x: &'a str) -> &'a str where 's: 'a { if x.len() > 1 { x } else { self.0 } } } fn main() { println!("{}", S("q").f("a")); }
+wrong-signature | trait Tr<'t> { fn f<'a>(&self, x: &'a str) -> &'a str where 't: 'a; } struct S<'s>(&'s str); impl<'s> Tr<'s> for S<'s> { fn f<'a>(&self, x: &'a str) -> &'a str where 'a: 's { x } } fn main() { println!("{}", S("q").f("a")); }
+ok | trait Tr { fn f<'a, T: 'a>(&self, x: &'a str, t: T); } struct S; impl Tr for S { fn f<'a, U: 'a>(&self, x: &'a str, t: U) {} } fn main() { S.f("a", 1); println!("ok"); }
+ok | trait Tr { fn f<'a, T: 'static>(&self, x: &'a str, t: T); } struct S; impl Tr for S { fn f<'a, U: 'static>(&self, x: &'a str, t: U) {} } fn main() { S.f("a", 1); println!("ok"); }
+ok | trait Tr { fn f<T: 'static>(&self, t: T); } struct S; impl Tr for S { fn f<U>(&self, t: U) where U: 'static {} } fn main() { S.f(1); println!("ok"); }
+ok | trait Tr<X> { fn f<T>(&self, x: X, t: T) where X: 'static; } struct S; impl<Y> Tr<Vec<Y>> for S { fn f<U>(&self, x: Vec<Y>, t: U) where Y: 'static {} } fn main() { S.f(vec![1], 1); println!("ok"); }
+wrong-signature | trait Tr<X> { fn f<T>(&self, x: X, t: T) where T: 'static; } struct S; impl<Y> Tr<Vec<Y>> for S { fn f<U>(&self, x: Vec<Y>, t: U) where Y: 'static {} } fn main() { S.f(vec![1], 1); println!("ok"); }
+ok | trait Tr { fn f<'a, 'b, 'c>(&self, x: &'a str, y: &'b str, z: &'c str) where 'a: 'b, 'b: 'c; } struct S; impl Tr for S { fn f<'a, 'b, 'c>(&self, x: &'a str, y: &'b str, z: &'c str) where 'a: 'b, 'b: 'c, 'a: 'c {} } fn main() { S.f("a", "b", "c"); println!("ok"); }
+ok | trait Tr { fn f<'a, 'b>(&self, x: &'a &'b str) where 'a: 'a, 'b: 'b; } struct S; impl Tr for S { fn f<'a, 'b>(&self, x: &'a &'b str) where 'b: 'a, 'b: 'b {} } fn main() { S.f(&"a"); println!("ok"); }
+ok | trait Tr { fn f<'a, T>(&self, x: &'a T) where 'a: 'a, T: Clone; } struct S; impl Tr for S { fn f<'a, T>(&self, x: &'a T) where 'a: 'a, T: Clone + 'a {} } fn main() { S.f(&"a"); println!("ok"); }
+ok | trait Tr { type I; fn f<'a>(&self, x: &'a str) where Self::I: 'a; } struct S; impl Tr for S { type I = i32; fn f<'a>(&self, x: &'a str) where i32: 'a {} } fn main() { S.f("a"); println!("ok"); }
+ok | trait Tr { fn f<I: Iterator>(&self, i: I) where I::Item: 'static; } struct S; impl Tr for S { fn f<J: Iterator>(&self, i: J) where J::Item: 'static {} } fn main() { S.f(0..2); println!("ok"); }
+ok | trait Tr { fn f<I: Iterator>(&self, i: I) where I: 'static; } struct S; impl Tr for S { fn f<J: Iterator>(&self, i: J) where J::Item: 'static {} } fn main() { S.f(0..2); println!("ok"); }
+borrowed-too-short | struct S<'a>(&'a str); impl<'a> S<'a> { fn f(&self) where 'a: 'static {} } fn main() { let s = String::from("a"); S(&s).f(); }
+borrowed-too-short | struct S; impl S { fn f<'a>(&self, x: &'a str) where 'a: 'static {} } fn main() { let s = String::from("a"); S.f(&s); }
+borrowed-too-short | type K = &'static str; struct S; impl S { fn f(&self, x: K) {} } fn main() { let s = String::from("a"); S.f(&s); }
+borrowed-too-short | mod m { pub type K = &'static str; pub fn f(x: K) {} } fn main() { let s = String::from("a"); m::f(&s); }
+borrowed-too-short | type K = Option<&'static str>; fn f(x: K) {} fn main() { let s = String::from("a"); f(Some(&s)); }
+borrowed-too-short | type K = &'static str; struct S { k: K } fn main() { let s = String::from("a"); let x = S { k: &s }; }
+unsupported | type K = &'static str; static M: std::sync::Mutex<Vec<K>> = std::sync::Mutex::new(vec![]); fn main() { let s = String::from("a"); M.lock().unwrap().push(&s); }
+borrowed-too-short | type K = &'static [i32]; fn f(x: K) {} fn main() { let s = vec![1]; f(&s); }
+ok | type K = &'static [i32]; fn f(x: K) {} fn main() { f(&[1, 2]); println!("ok"); }
+borrowed-too-short | fn f<'a>(_a: &'a str) where &'a str: 'static {} fn main() { let s = String::from("hi"); f(&s); }
+borrowed-too-short | fn f<'a, 'b: 'a>(a: &mut &'a str, b: &'b str) { *a = b; } fn main() { let mut r = "a"; { let s = String::from("hi"); f(&mut r, &s); } println!("{r}"); }
+borrowed-too-short | type C = Box<dyn Fn()>; fn f(c: C) { c() } fn main() { let s = String::from("hi"); f(Box::new(|| println!("{}", s))); }
+ok | fn f<J: Iterator>(i: J) where J::Item: 'static {} fn main() { f(0..2); println!("ok"); }
+ok | fn f<J: Iterator>(i: J) where J: 'static {} fn main() { f(0..2); println!("ok"); }
+ok | trait T { type I; } impl T for i32 { type I = i32; } fn f<J: T>(i: J) where J::I: 'static {} fn main() { f(1); println!("ok"); }
+ok | trait T { type I; } impl T for i32 { type I = i32; } fn f<'a, J: T>(i: J, k: &'a str) where J::I: 'a {} fn main() { f(1, ""); println!("ok"); }
+borrowed-too-short | fn f<J: Iterator>(i: J) where J::Item: 'static {} fn main() { let s = String::new(); f([&s].into_iter()); println!("ok"); }
+ok | trait T { type I: 'static; } impl T for i32 { type I = i32; } fn g<X: 'static>(x: X) {} trait M { type V: T; fn v(&self) -> <Self::V as T>::I; } fn f<J: M>(i: J) where J::V: 'static { g(i.v()); } struct Q; impl M for Q { type V = i32; fn v(&self) -> i32 { 1 } } fn main() { f(Q); println!("ok"); }
+ok | fn g<X: 'static>(x: X) {} fn f<J: Iterator>(mut i: J) where J::Item: 'static { g(i.next()) } fn main() { f(0..2); println!("ok"); }
+borrowed-too-short | fn g<X: 'static>(x: X) {} fn f<J: Iterator>(mut i: J) { g(i.next()) } fn main() { f(0..2); println!("ok"); }
+ok | fn f<J: Iterator>(i: J) where Vec<J::Item>: 'static {} fn main() { f(0..2); println!("ok"); }
+ok | trait Tr { fn f<I: Iterator>(&self, i: I) where I: 'static; } struct S; impl Tr for S { fn f<J: Iterator>(&self, i: J) where J::Item: 'static, J: 'static {} } fn main() { S.f(0..2); println!("ok"); }

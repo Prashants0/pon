@@ -83,7 +83,7 @@ impl Builder {
     pub fn call(&mut self, callee: u32, args: &[Value], ret: Ty) -> Value {
         let start = self.f.pool.len() as u32;
         self.f.pool.extend(args);
-        self.push(Op::Call { callee: SymId(callee), args: Args { start, len: args.len() as u32 } }, ret)
+        self.push(Op::Call { caller: pon_ssa::Loc { func: pon_ir::SymId(0), pos: Default::default() }, callee: SymId(callee), args: Args { start, len: args.len() as u32 } }, ret)
     }
     pub fn float(&mut self, v: f64) -> Value { self.push(Op::Const(v.to_bits()), Ty::F64) }
     pub fn slot(&mut self, size: u32, align: u32) -> Value {
