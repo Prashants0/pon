@@ -1,0 +1,19 @@
+// A method of something whose type shows only later.
+unknown-type | use std::rc::Rc; fn main(){ let v; { let s=String::from("ab"); v=Rc::from(s.as_str()); } let w:Rc<str>=v.clone(); println!("{w:?}"); }
+unknown-type | use std::rc::Rc; fn main(){ let v = Rc::new(Default::default()); let w: Rc<i32> = v.clone(); println!("{w:?}"); }
+ok | use std::rc::Rc; fn main(){ let v = Rc::new(Default::default()); let w: Rc<i32> = Rc::clone(&v); println!("{w:?}"); }
+unknown-type | fn main(){ let v = Box::new(Default::default()); let w: Box<i32> = v.clone(); println!("{w:?}"); }
+ok | use std::rc::Rc; fn main(){ let v = Rc::new(1); let w: Rc<i64> = v.clone(); println!("{w:?}"); }
+ok | use std::rc::Rc; fn main(){ let v = Rc::new(Vec::new()); let w: Rc<Vec<i64>> = v.clone(); println!("{w:?}"); }
+ok | use std::rc::Rc; fn main(){ let v = Rc::new(None); let w: Rc<Option<i64>> = v.clone(); println!("{w:?}"); }
+unknown-type | fn main(){ let v = &Default::default(); let w: i32 = v.clone(); println!("{w:?}"); }
+ok | fn main(){ let v = Vec::new(); let w: Vec<i32> = v.clone(); println!("{w:?}"); }
+ok | fn main(){ let v = None; let w: Option<i32> = v.clone(); println!("{w:?}"); }
+ok | use std::rc::{Rc, Weak}; fn main(){ let v = Weak::new(); let w: Weak<i32> = v.clone(); println!("{}", w.upgrade().is_none()); }
+type-mismatch | use std::cell::RefCell; fn main(){ let v = RefCell::new(Default::default()); let w = v.borrow().clone(); let z: i32 = w; println!("{z}"); }
+ok | use std::cell::RefCell; fn main(){ let v = RefCell::new(Default::default()); let z: &RefCell<i32> = &v; let w = v.borrow().clone(); println!("{w}"); }
+ok | use std::cell::RefCell; use std::rc::Rc; fn main(){ let v = Rc::new(RefCell::new(Vec::new())); let w = v.clone(); w.borrow_mut().push(1u8); println!("{:?}", v); }
+unknown-type | use std::rc::Rc; fn main(){ let mut v = Rc::new(Default::default()); let c = Rc::strong_count(&v); let n = v.min(Rc::new(3)); println!("{c} {n}"); }
+ok | use std::rc::Rc; fn main(){ let v = Rc::new([]); let w: Rc<[i32; 0]> = v.clone(); println!("{w:?}"); }
+ok | fn main(){ let v = Box::new(Vec::new()); let n = v.len(); let w: Box<Vec<i32>> = v; println!("{w:?} {n}"); }
+unknown-type | fn main(){ let v = Box::new("a".parse().unwrap_or_default()); let s = v.to_string(); let w: Box<i32> = v; println!("{w:?} {s}"); }

@@ -64,7 +64,7 @@ impl Stages for &Fake {
             at = end + 1;
         }
         if !diags.is_empty() { return Err(diags); }
-        let insts: Vec<_> = callees.iter().map(|&callee| pon_ir::Inst::Call { callee, args: vec![], ret: Ty::Unit }).collect();
+        let insts: Vec<_> = callees.iter().map(|&callee| pon_ir::Inst::Call { caller: Default::default(), callee, args: vec![].into(), ret: Ty::Unit }).collect();
         let blocks = vec![pon_ir::Block { start: 0, end: insts.len() as u32, term: pon_ir::Term::Return(None), loop_depth: 0 }];
         let ir = IrFn { sym: SymId(0), locals: vec![], param_count: 0, ret: Ty::Unit, insts, blocks, slots: vec![], promises: vec![], strs, tables: vec![] };
         Ok(Lowered { ir, callees, uses: vec![] })
@@ -692,7 +692,7 @@ fn built(e: &mut Engine<Real>, release: bool) -> Result<Vec<u8>, Vec<Diag>> {
     if !d.is_empty() { return Err(d) }
     let Some(main) = e.main() else { return Ok(vec![]) };
     if release { e.optimize(main); } else { e.ensure_debug_code() }
-    Ok(e.with_program(main, release, "x.pon", &pon_codegen::runtime(), |p, nums| pon_link::macho_with_names(p, &e.labels(nums))).unwrap())
+    Ok(e.with_program(main, release, "x.pon", &pon_codegen::runtime(), |p, nums| pon_link::link(p, Some(&e.labels(nums)), pon_ir::Platform::host())).unwrap())
 }
 /// How many functions of the library were made again for this text, whose program must be that of a build from nothing.
 fn closure_step(e: &mut Engine<Real>, src: &str) -> usize {
@@ -1249,6 +1249,36 @@ fn random_edits_of_uses_and_hidden_types() { random_places(0, 11, 120) }
 fn random_edits_of_names_in_headers() { random_places(1, 13, 100) }
 #[test]
 fn random_edits_of_names_in_modules() { random_places(2, 13, 60) }
+#[test]
+fn random_edits_of_names_of_values_and_for_tests() { random_places(3, 13, 300) }
+#[test]
+fn random_edits_of_names_that_hide_others() { random_places(4, 13, 150) }
+
+/// A new name in a file with modules: only what uses it is looked at again, also when it hides one of the library.
+#[test]
+fn a_new_name_reaches_only_what_uses_it() {
+    let base = "
+mod m { pub type A = i32; pub fn f() -> i32 { 5 } }
+struct S { v: Vec<i32> }
+trait T { fn t(&self) -> i32; }
+impl T for i32 { fn t(&self) -> i32 { *self } }
+fn boxed() -> i32 { let b = Box::new(7); *b }
+fn made() -> S { S { v: vec![1, 2] } }
+fn plain() -> i32 { made().v.len() as i32 }
+fn main() { println!(\"{} {} {}\", boxed(), plain().t(), m::f()); }
+";
+    there_and_back(base, &[("struct S", "type Zz = i32;\nstruct S"), ("struct S", "type Box<T> = std::rc::Rc<T>;\nstruct S"), ("struct S", "use std::rc::Rc as Box;\nstruct S"), ("pub type A", "type Own = i32; pub type A")]);
+    let f = Front::default();
+    let mut e = Engine::new(&f);
+    let mut step = |text: &str| real_step(&mut e, &f, text);
+    step(base);
+    assert_eq!(step(&format!("{base}type Zz = i32;\n")), "Zz");
+    step(base);
+    // An `impl` that stands at another place among the items is always looked at again.
+    assert_eq!(step(&base.replace("struct S", "type Zz = i32;\nstruct S")), "<i32 as T> Zz");
+    step(base);
+    assert_eq!(step(&format!("{base}type Box<T> = std::rc::Rc<T>;\n")), "Box boxed");
+}
 
 /// What the header of an `impl` reaches through names, in any mixture, and all of it in one edit (j01 to j03).
 #[test]

@@ -62,3 +62,14 @@ ok | fn f(v: &mut Vec<i32>, c: bool) -> usize { let x = match c { true => &*v, _
 ok | fn f(v: &mut Vec<i32>, c: bool) -> usize { let x: &Vec<i32> = if c { &*v } else { v }; let n = x.len(); v.push(1); n + v.len() }\Nfn main() { println!("{}", f(&mut vec![1], false)); }
 ok | fn f(v: &mut (i32, i32), c: bool) -> i32 { let x = if c { &*v } else { { v } }; x.0 + x.1 }\Nfn main() { println!("{}", f(&mut (1, 4), false)); }
 move-out-of-reference | struct M<'a> { v: &'a mut Vec<i32> }\Nfn f(a: &mut M, c: bool) -> usize { let x = if c { &*a.v } else { a.v }; x.len() }\Nfn main() { println!("{}", f(&mut M { v: &mut vec![1] }, false)); }
+wrong-count | fn f<'a, T: PartialOrd<'a>>(t: &'a T) {} fn main() { f(&1); }
+wrong-count | trait S {} impl S for i32 {} fn f<'a, T: S<'a>>(t: &'a T) {} fn main() { f(&1); }
+wrong-count | trait S {} impl S for i32 {} fn f<'a>(t: &'a dyn S<'a>) {} fn main() { f(&1); }
+wrong-count | trait S {} impl<'a> S<'a> for &'a i32 {} fn main() { }
+wrong-count | fn f<'a>(t: impl Iterator<'a, Item = u8>) {} fn main() { }
+wrong-count | fn f<'a, F: Fn(&'a u8) -> u8 + Clone<'a>>(t: F) {} fn main() { }
+wrong-count | fn f<'a, T>(t: T) where T: std::fmt::Debug<'static> {} fn main() { }
+wrong-count | trait Q: Copy<'static> {} fn main() { }
+wrong-count | trait S<'a> {} fn f<'a, T: S<'a, 'a>>(t: &'a T) {} fn main() {}
+wrong-count | struct P<T>(T); trait S<'a> { type O; } fn f<'a, T>(t: &'a T) where T: S<'a, 'a, O = u8> {} fn main() {}
+ok | trait S<'a> { fn g(&self, x: &'a u8) -> &'a u8 { x } } impl<'a> S<'a> for u8 {} fn f<'a, T: S<'a>>(t: &T, x: &'a u8) -> &'a u8 { t.g(x) } fn h<T: for<'x> S<'x>>(t: T) -> u8 { *t.g(&4) } fn main() { println!("{} {}", f(&1u8, &2), h(3u8)); }

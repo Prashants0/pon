@@ -1,7 +1,17 @@
 //! Speed of the generated code against clang, and speed of compilation.
 //! cargo run --release -p pon_emit --example kernels [-- NAME] [--dump]
+#[cfg(not(target_arch = "aarch64"))]
+fn main() {}
+
+#[cfg(target_arch = "aarch64")]
 #[path = "../tests/common/mod.rs"]
 mod common;
+#[cfg(target_arch = "aarch64")]
+fn main() { aarch64::main(); }
+
+#[cfg(target_arch = "aarch64")]
+mod aarch64 {
+use super::common;
 use common::kernels::{self, Kernel};
 use common::load::{Image, Ran};
 use pon_ir::*;
@@ -37,7 +47,7 @@ fn clang(k: &Kernel, flags: &[&str], n: usize) -> Fun {
     }
 }
 
-fn main() {
+pub fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let dump = args.iter().any(|a| a == "--dump");
     let only = args.iter().find(|a| !a.starts_with("--"));
@@ -71,4 +81,5 @@ fn main() {
     }
     let n = 1.0 / kernels.len() as f64;
     println!("geometric mean {:>23} {:>7.2} {:>13} {:>7.2}", "", product[0].powf(n), "", product[1].powf(n));
+}
 }

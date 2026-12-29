@@ -17,6 +17,8 @@ impl Lower<'_, '_, '_> {
         match n.op {
             make::NEW => { let p = self.target(to, t); self.empty(p); self.landed(p, t, to) }
             make::CAPACITY => {
+                // For what has no bytes there is always room.
+                let e = if self.tt.kind_of(&self.c.vars, self.tt.get(t).map_or(t, |d| d.elem)) & 8 != 0 { Layout { size: 0, ..e } } else { e };
                 let (count, size) = (self.expr(n.a, To::Value), self.constant(Ty::Usize, e.size));
                 let at = self.run(f::reserve, vec![count, size], Ty::Usize);
                 let p = self.target(to, t);
@@ -58,14 +60,24 @@ impl Lower<'_, '_, '_> {
         let jumps = (n.a..n.a + n.b).any(|i| self.flags(self.p.extra[i as usize]) & JUMP != 0);
         let mut flags = 0;
         for i in n.a..n.a + n.b { flags |= self.flags(self.p.extra[i as usize]) }
-        if jumps { self.own(p, t) }
+        // Until the vector is complete, each element is a separate part. A
+        // jump drops them in reverse order before statement temporaries.
+        if jumps {
+            let zero = self.constant(Ty::Usize, 0);
+            self.set_word(p, 2, zero);
+            self.own_part(p, t);
+        }
         let at = self.word(p, 0);
-        let list = self.stable(Place::Val(at, 0), flags);
+        let list = self.stable(Place::Val(at, 0), if jumps { flags | CF } else { flags });
         for i in 0..n.b {
-            if jumps { let done = self.constant(Ty::Usize, i as u64); self.set_word(p, 2, done) }
-            self.expr_into(self.p.extra[(n.a + i) as usize], Self::element(list, e, i as u64), elem);
+            let part = Self::element(list, e, i as u64);
+            self.expr_into(self.p.extra[(n.a + i) as usize], part, elem);
+            if jumps { self.own_part(part, elem) }
         }
         if jumps {
+            if self.tt.owns(&self.c.vars, elem) {
+                for i in (0..n.b).rev() { self.disown(Self::element(list, e, i as u64)) }
+            }
             let all = self.constant(Ty::Usize, n.b as u64);
             self.set_word(p, 2, all);
             self.disown(p);
@@ -178,7 +190,7 @@ impl Lower<'_, '_, '_> {
         let p = if jumps { self.new_place(STRING, false) } else { self.target(to, STRING) };
         let p = self.stable(p, CF);
         self.expr_into(left, p, STRING);
-        if jumps { self.own(p, STRING) }
+        if jumps { if id == self.tail { self.own(p, STRING) } else { self.own_part(p, STRING) } }
         while self.spine.len() > base {
             let Some(m) = self.spine.pop() else { break };
             self.append_expr(p, self.p.nodes[m as usize].b);
@@ -308,7 +320,7 @@ impl Lower<'_, '_, '_> {
         let from = if n.b == NONE { Held::Num(0) } else { self.number(n.b, if n.c == NONE { 0 } else { self.flags(n.c) }) };
         let len = self.held(v.len);
         let to = if n.c == NONE { len } else { self.number(n.c, 0) };
-        let (closed, pos) = (n.op == range::CLOSED, self.pos(self.bracket(n)));
+        let (closed, pos) = (n.op == range::CLOSED, self.pos(self.p.bracket(n)));
         let flag = |l: &mut Self, b: bool| { let v = l.constant(Ty::Bool, b as u64); l.keep_as(v, Ty::Bool) };
         if self.is_text(t) {
             let [at, count] = self.both(v);
@@ -372,6 +384,7 @@ impl Lower<'_, '_, '_> {
         // A panic is reported where the name of the method stands.
         let at = self.p.extra[n.b as usize - NAME + 2];
         match n.op {
+            method::AS_STR | method::AS_SLICE if to == To::Nowhere => { self.view(n.a); NO_VALUE }
             _ if self.tt.is_compound(t) && n.op != method::CLONE => return self.holder_method(id, n, to),
             _ if Self::gives_holder(n.op) => return self.search(id, n, to),
             method::CHECKED_ADD..=method::MAX => return self.int_method(id, n, to),
@@ -404,7 +417,10 @@ impl Lower<'_, '_, '_> {
                 let from = self.stable(from, CF);
                 let p = self.target(to, t);
                 let p = self.stable(p, CF);
+                let prev_clone = self.clone_pos;
+                if self.has_own(t, Known::Clone) { self.clone_pos = Some(self.pos(at)); }
                 self.clone_value(from, p, t);
+                self.clone_pos = prev_clone;
                 self.landed(p, t, to);
                 NO_VALUE
             }
@@ -500,7 +516,7 @@ impl Lower<'_, '_, '_> {
                 let item = self.item(args[1], elem, CF);
                 let len = self.kept_length(p);
                 let cond = self.compare_words(CmpOp::Le, i, len);
-                self.index_check(cond, "insertion", i, "<=", len, at);
+                self.index_check(cond, "insertion", i, "<=", len, self.pos(at));
                 if e.size > 0 { self.ensure(p, Held::Num(1), e.size) }
                 let list = self.contents(p, 0);
                 let gap = self.index_place(list, i, e);
@@ -512,7 +528,8 @@ impl Lower<'_, '_, '_> {
                 let i = self.number(args[0], 0);
                 let len = self.kept_length(p);
                 let cond = self.compare_words(CmpOp::Lt, i, len);
-                self.index_check(cond, if op == method::REMOVE { "removal" } else { "swap_remove" }, i, "<", len, at);
+                let pos = if op == method::REMOVE { self.pos(at) } else { Pos::LIBRARY };
+                self.index_check(cond, if op == method::REMOVE { "removal" } else { "swap_remove" }, i, "<", len, pos);
                 let list = self.contents(p, 0);
                 let from = self.index_place(list, i, e);
                 let (mut v, mut result) = (NO_VALUE, Place::Zero);
@@ -578,10 +595,9 @@ impl Lower<'_, '_, '_> {
         let len = self.word(p, 2);
         self.keep_as(len, Ty::Usize)
     }
-    fn index_check(&mut self, cond: Value, what: &'static str, i: Held, than: &'static str, len: Held, at: u32) {
+    fn index_check(&mut self, cond: Value, what: &'static str, i: Held, than: &'static str, len: Held, pos: Pos) {
         let (ok, bad) = (self.label(), self.label());
         self.end(Term::Branch { cond, then: ok, els: bad });
-        let pos = self.pos(at);
         self.later(bad, Rest::Index(Box::new((what, i, than, len)), pos));
         self.place_label(ok);
     }
@@ -876,7 +892,7 @@ impl Lower<'_, '_, '_> {
     // -------------------------------------------- Operations of the library
 
     pub(super) fn raw(&mut self, id: u32, n: Node, to: To) -> Value {
-        if n.op >= special::ORDER { return self.own_raw(id, n, to) }
+        if (special::ORDER..special::ATOMIC).contains(&n.op) { return self.own_raw(id, n, to) }
         let mut args = Vec::with_capacity(n.c as usize);
         let mut later = 0;
         for i in (0..n.c).rev() {
@@ -888,6 +904,13 @@ impl Lower<'_, '_, '_> {
             let a = self.p.extra[(n.b + i) as usize];
             // A text is a literal.
             held.push(if self.c.ty(a) == REF_STR { Held::Num(self.p.nodes[a as usize].a as u64) } else { self.hold(a, args[(n.c - 1 - i) as usize]) });
+        }
+        if n.op >= special::ATOMIC {
+            let op = special::ATOMICS[(n.op - special::ATOMIC) as usize].1;
+            let ty = crate::types::machine(n.a);
+            let args = held.into_iter().map(|h| self.take(h)).collect();
+            let v = self.emit(Inst::Atomic { op, ty, args });
+            return if op.ret(ty) == Ty::Unit { self.finish(NO_VALUE, unit(to)) } else { self.finish(v, to) }
         }
         let text = |l: &mut Self, i: usize| {
             let s = match held[i] { Held::Num(s) => s as u32, _ => 0 };
@@ -914,7 +937,7 @@ impl Lower<'_, '_, '_> {
             }
             Do::Stop => {
                 let [addr, len] = text(self, 0);
-                self.emit(Inst::PanicBytes { addr, len, pos: Pos { line: 0, col: 1 } });
+                self.emit(Inst::PanicBytes { addr, len, pos: Pos::LIBRARY });
                 self.end(Term::Unreachable);
                 return NO_VALUE;
             }
@@ -941,6 +964,10 @@ impl Lower<'_, '_, '_> {
             Do::MulHi(ty) => {
                 let (a, b) = (self.take(held[0]), self.take(held[1]));
                 self.emit(Inst::MulHi { ty, a, b })
+            }
+            Do::Fma(ty) => {
+                let (a, b, c) = (self.take(held[0]), self.take(held[1]), self.take(held[2]));
+                self.emit(Inst::Fma { ty, a, b, c })
             }
         };
         self.finish(v, if v == NO_VALUE { unit(to) } else { to })
@@ -1087,11 +1114,12 @@ impl Lower<'_, '_, '_> {
         }
         // From here on it belongs to the variable.
         self.step(next);
-        let base = self.drops.len();
+        let (base, floor) = self.scope();
         self.loops.push(LoopTo { exit, next: on, to: To::Nowhere, base });
         if !by_copy { self.own(var, elem) }
         self.expr(n.c, To::Nowhere);
         self.unwind(base);
+        self.floor = floor;
         self.loops.pop();
         self.jump(on);
         self.place_label(on);

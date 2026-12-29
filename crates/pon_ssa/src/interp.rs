@@ -16,12 +16,18 @@ pub enum Stop {
 }
 
 /// What running code can change, for this interpreter and the one in `ir`.
-pub struct State { pub stdout: String, pub stderr: String, pub steps: u64, pub mem: Memory, depth: u32, strs: HashMap<(SymId, u32), u64>, tables: HashMap<Arc<Table>, u64> }
+pub struct State { pub stdout: String, pub stderr: String, pub steps: u64, pub mem: Memory, depth: u32, strs: HashMap<(SymId, u32), u64>, statics: HashMap<SymId, u64>, tables: HashMap<Arc<Table>, u64> }
 
-pub struct Interp<'a> { pub funcs: &'a HashMap<SymId, Func>, pub state: State }
+pub struct Interp<'a> {
+    pub funcs: &'a HashMap<SymId, Func>,
+    pub state: State,
+    /// Smallest and largest number that each value of a function is said to be, which is checked.
+    pub claims: Option<&'a HashMap<SymId, Vec<(i128, i128)>>>,
+}
 
-/// What stands for the address of a function: no memory is there.
-const FUNCTIONS: u64 = 1 << 56;
+/// What stands for the address of a function: no memory is there. All of them are below 1 << 56, as
+/// addresses in real programs are, which the optimizer relies on.
+const FUNCTIONS: u64 = 1 << 48;
 pub fn fn_addr(sym: SymId) -> u64 { FUNCTIONS + 16 * sym.0 as u64 }
 /// The function at the address that a `CallAt` got.
 pub fn called(addr: Option<u64>) -> Result<SymId, Stop> {
@@ -129,8 +135,26 @@ pub fn mul_hi(ty: Ty, a: u64, b: u64) -> u64 {
         else { ((a as u128 * b as u128) >> ty.bits()) as u64 };
     mask(ty, hi)
 }
+pub fn fma(ty: Ty, a: u64, b: u64, c: u64) -> u64 {
+    if ty == Ty::F32 {
+        f32::from_bits(a as u32).mul_add(f32::from_bits(b as u32), f32::from_bits(c as u32)).to_bits() as u64
+    } else {
+        f64::from_bits(a).mul_add(f64::from_bits(b), f64::from_bits(c)).to_bits()
+    }
+}
 /// A pure C function, or None for the others.
 pub fn pure(f: CFn, a: &[u64]) -> Option<u64> {
+    if f.sig().1 == Ty::F32 {
+        let x = f32::from_bits(*a.first()? as u32);
+        let y = f32::from_bits(*a.get(1).unwrap_or(&0) as u32);
+        return Some(match f {
+            CFn::PowF => x.powf(y), CFn::Atan2F => x.atan2(y), CFn::SinF => x.sin(), CFn::CosF => x.cos(), CFn::TanF => x.tan(),
+            CFn::ExpF => x.exp(), CFn::LnF => x.ln(), CFn::Log2F => x.log2(), CFn::Log10F => x.log10(),
+            CFn::AsinF => x.asin(), CFn::AcosF => x.acos(), CFn::AtanF => x.atan(), CFn::SinhF => x.sinh(), CFn::CoshF => x.cosh(), CFn::TanhF => x.tanh(),
+            CFn::Exp2F => x.exp2(), CFn::ExpM1F => x.exp_m1(), CFn::Ln1pF => x.ln_1p(), CFn::CbrtF => x.cbrt(), CFn::HypotF => x.hypot(y),
+            _ => return None,
+        }.to_bits() as u64);
+    }
     let x = f64::from_bits(*a.first()?);
     let y = f64::from_bits(*a.get(1).unwrap_or(&0));
     Some(match f {
@@ -190,7 +214,7 @@ pub fn bin(op: BinOp, ty: Ty, a: u64, b: u64, trap: bool) -> Result<u64, &'stati
 }
 
 impl State {
-    pub fn new(steps: u64) -> State { State { stdout: String::new(), stderr: String::new(), steps, mem: Memory::default(), depth: 0, strs: HashMap::new(), tables: HashMap::new() } }
+    pub fn new(steps: u64) -> State { State { stdout: String::new(), stderr: String::new(), steps, mem: Memory::default(), depth: 0, strs: HashMap::new(), statics: HashMap::new(), tables: HashMap::new() } }
 
     /// Begin a call: addresses of its slots.
     pub fn enter(&mut self, slots: &[Slot]) -> Result<Vec<u64>, Stop> {
@@ -222,15 +246,20 @@ impl State {
     /// `Inst::TableAddr`.
     pub fn table_addr(&mut self, t: &Arc<Table>) -> Result<u64, Stop> {
         if let Some(&at) = self.tables.get(t) { return Ok(at) }
-        let at = self.mem.constant(&t.bytes).ok_or(Stop::Limit)?;
+        let at = if !t.writable.is_empty() { self.mem.alloc(t.bytes.len()) } else { self.mem.constant(&t.bytes) }.ok_or(Stop::Limit)?;
         let mut bytes = t.bytes.clone();
         for &l in &t.links {
             let word = &mut bytes[l as usize..][..8];
             let offset = u64::from_le_bytes((&*word).try_into().unwrap());
             word.copy_from_slice(&(at + offset).to_le_bytes());
         }
+        for &(l, sym, _) in &t.writable {
+            let word = &mut bytes[l as usize..][..8];
+            let canonical = self.statics.entry(sym).or_insert(u64::from_le_bytes((&*word).try_into().unwrap()));
+            word.copy_from_slice(&canonical.to_le_bytes());
+        }
         for &(l, f) in &t.funcs { bytes[l as usize..][..8].copy_from_slice(&fn_addr(f).to_le_bytes()) }
-        self.mem.fill_constant(at, &bytes);
+        if !t.writable.is_empty() { self.mem.write(at, &bytes).map_err(Stop::Broken)? } else { self.mem.fill_constant(at, &bytes) }
         self.tables.insert(t.clone(), at);
         Ok(at)
     }
@@ -252,6 +281,26 @@ impl State {
         Ok(())
     }
 
+    /// The interpreters run one thread. A strong exchange may implement a weak one.
+    pub fn atomic(&mut self, op: pon_ir::AtomicOp, ty: Ty, a: &[u64]) -> Result<u64, Stop> {
+        use pon_ir::AtomicOp::*;
+        if op.inputs() == 0 { return Ok(0) }
+        if op == Store { self.mem.store(ty, a[0], a[1]).map_err(Stop::Broken)?; return Ok(0) }
+        let old = self.mem.load_any(ty, a[0]).map_err(Stop::Broken)?.ok_or_else(|| Stop::Broken("uninitialized atomic".into()))?;
+        let x = a[1];
+        let new = match op {
+            Load => return Ok(old),
+            Swap => x,
+            CompareExchange if old != x => return Ok(old),
+            CompareExchange => a[2],
+            Add => old.wrapping_add(x), Sub => old.wrapping_sub(x),
+            And => old & x, Nand => !(old & x), Or => old | x, Xor => old ^ x,
+            Min | Max => if (wide(ty, old) < wide(ty, x)) == (op == Min) { old } else { x },
+            _ => unreachable!(),
+        };
+        self.mem.store(ty, a[0], new).map_err(Stop::Broken)?;
+        Ok(old)
+    }
     /// `Inst::CallC`.
     pub fn c(&mut self, f: CFn, a: &[u64]) -> Result<u64, Stop> {
         let broken = |e| Stop::Broken(format!("{f:?}: {e}"));
@@ -267,8 +316,16 @@ impl State {
             }
             CFn::Fwrite => { self.print_bytes(a[0], a[1] * a[2])?; return Ok(a[2]) }
             CFn::Signal | CFn::Strerror => return Ok(0),
-            CFn::Stdout | CFn::Errno | CFn::Stdin => return self.mem.constant(&[0; 8]).ok_or(Stop::Limit),
-            CFn::Getenv | CFn::GetLine | CFn::Flush | CFn::Ferror => return Ok(0),
+            CFn::Stdout => {
+                // The interpreter prints immediately. Equal current and base
+                // pointers in the FILE struct (Darwin + Linux glibc) indicate no pending bytes.
+                let file = self.mem.constant(&[0; 64]).ok_or(Stop::Limit)?;
+                return self.mem.constant(&file.to_le_bytes()).ok_or(Stop::Limit);
+            }
+            CFn::Errno | CFn::Stdin => return self.mem.constant(&[0; 8]).ok_or(Stop::Limit),
+            CFn::Getenv | CFn::GetLine | CFn::PosixGetline | CFn::Fsync | CFn::Readlink | CFn::Syscall
+            | CFn::PosixSpawn | CFn::Fork | CFn::Dup2 | CFn::Execve | CFn::RawExit
+            | CFn::ActionsCwdPtr | CFn::Pipe2 | CFn::Flush | CFn::Ferror => return Ok(0),
             CFn::Malloc => return self.mem.malloc(a[0]).ok_or(Stop::Limit),
             CFn::Calloc => {
                 let n = a[0].checked_mul(a[1]).ok_or(Stop::Limit)?;
@@ -276,11 +333,13 @@ impl State {
                 self.mem.write(at, &vec![0; n as usize]).map_err(broken)?;
                 return Ok(at);
             }
+            CFn::Write if a[0] == 1 => { self.print_bytes(a[1], a[2])?; return Ok(a[2]); }
             CFn::Write => {
                 let b = self.mem.read(a[1], a[2]).map_err(broken)?;
                 self.stderr.push_str(&String::from_utf8_lossy(b));
                 return Ok(a[2]);
             }
+            CFn::Abort => return Err(Stop::Exit(134)),
             CFn::Exit => return Err(Stop::Exit(a[0] as i32)),
             CFn::Realloc => return self.mem.realloc(a[0], a[1]).map_err(broken)?.ok_or(Stop::Limit),
             CFn::Free => self.mem.free(a[0]),
@@ -299,6 +358,13 @@ impl State {
                 }
                 return text.parse::<f64>().map(f64::to_bits).map_err(|e| broken(e.to_string()));
             }
+            CFn::Strtof => {
+                let mut text = String::new();
+                loop {
+                    match self.mem.read(a[0] + text.len() as u64, 1).map_err(broken)?[0] { 0 => break, b => text.push(b as char) }
+                }
+                return text.parse::<f32>().map(|x| x.to_bits() as u64).map_err(|e| broken(e.to_string()));
+            }
             _ => return pure(f, a).ok_or_else(|| Stop::Broken(format!("{f:?} without arguments"))),
         }.map_err(broken)?;
         Ok(0)
@@ -306,7 +372,7 @@ impl State {
 }
 
 impl<'a> Interp<'a> {
-    pub fn new(funcs: &'a HashMap<SymId, Func>, steps: u64) -> Self { Interp { funcs, state: State::new(steps) } }
+    pub fn new(funcs: &'a HashMap<SymId, Func>, steps: u64) -> Self { Interp { funcs, state: State::new(steps), claims: None } }
 
     pub fn call(&mut self, sym: SymId, args: &[u64]) -> Result<u64, Stop> {
         let f = self.funcs.get(&sym).ok_or_else(|| Stop::Broken(format!("no body for {sym:?}")))?;
@@ -322,10 +388,20 @@ impl<'a> Interp<'a> {
         // move them (Load, Store, block parameters) and calculate with them, but no effect, address
         // or decision may depend on them.
         let mut undefined = vec![false; f.nodes.len()];
+        let claims = self.claims.and_then(|c| c.get(&f.sym));
+        let check = |v: Value, bits: u64| {
+            let (Some(c), ty) = (claims, f.ty(v)) else { return Ok(()) };
+            let ((lo, hi), x) = (c[v.0 as usize], wide(ty, bits));
+            if ty.is_float() || (lo..=hi).contains(&x) { return Ok(()) }
+            Err(Stop::Broken(format!("{v:?} = {:?} is {x}, which is not in {lo}..={hi}", f.node(v).op)))
+        };
         let (mut b, mut incoming) = (0usize, args.iter().map(|&a| (a, false)).collect::<Vec<_>>());
         loop {
             let bl = &f.blocks[b];
-            for (p, a) in bl.params.iter().zip(&incoming) { (val[p.0 as usize], undefined[p.0 as usize]) = *a; }
+            for (p, a) in bl.params.iter().zip(&incoming) {
+                (val[p.0 as usize], undefined[p.0 as usize]) = *a;
+                if !a.1 { check(*p, a.0)? }
+            }
             for &v in &bl.nodes {
                 self.state.step()?;
                 let node = f.node(v);
@@ -368,11 +444,12 @@ impl<'a> Interp<'a> {
                     }
                     Op::Cast(a) => cast(f.ty(a), node.ty, g(a)),
                     Op::Float { op, a } => float(op, node.ty, g(a)),
+                    Op::Fma { a, b, c } => fma(node.ty, g(a), g(b), g(c)),
                     Op::Bit { op, a } => bit(op, f.ty(a), g(a)),
                     Op::Rotate { left, a, b } => rotate(left, node.ty, g(a), g(b)),
                     Op::Select { cond, a, b } => if g(cond) != 0 { g(a) } else { g(b) },
                     Op::MulHi { a, b } => mul_hi(node.ty, g(a), g(b)),
-                    Op::Call { callee, args } => {
+                    Op::Call { callee, args, .. } => {
                         let a: Vec<u64> = f.args(args).iter().map(|&x| g(x)).collect();
                         self.call(callee, &a)?
                     }
@@ -382,6 +459,7 @@ impl<'a> Interp<'a> {
                         let to = called(a.pop())?;
                         self.call(to, &a)?
                     }
+                    Op::Atomic { op, ty, args } => self.state.atomic(op, ty, &f.args(args).iter().map(|&x| g(x)).collect::<Vec<_>>())?,
                     Op::CallC { f: c, args } => {
                         let a: Vec<u64> = f.args(args).iter().map(|&x| g(x)).collect();
                         self.state.c(c, &a)?
@@ -476,6 +554,7 @@ impl<'a> Interp<'a> {
                     Op::PrintVal(a) => { self.state.stdout.push_str(&text(f.ty(a), g(a))); 0 }
                 };
                 val[v.0 as usize] = r;
+                if !undefined[v.0 as usize] { check(v, r)? }
             }
             self.state.step()?;
             if let Term::Branch { cond: v, .. } | Term::Return(Some(v)) = &bl.term && undefined[v.0 as usize] {

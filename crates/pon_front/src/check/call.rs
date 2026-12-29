@@ -64,7 +64,7 @@ impl Checked {
             let (n, takes) = (self.closure_at(p, k), made.params.len());
             let sym = tt.sigs.make(instance::Made::Closure(made));
             tt.structs[(i.ty - STRUCT) as usize].sym = sym;
-            if takes > 7 { p.diags.push(crate::diag("unsupported", n.0, n.0 + 1, "closures with more than 7 parameters are not supported".into())) }
+            if takes > 7 { p.diags.push(crate::diag("unsupported", n.0, n.0 + 1, "closures with more than 7 parameters are not supported; group some parameters in a struct or tuple".into())) }
         }
         for c in std::mem::take(&mut self.calls) {
             let n = p.nodes[c.node as usize];
@@ -114,11 +114,14 @@ impl<'p, 's> Checker<'_, 'p, 's> {
             }
             m
         };
-        self.report("missing-trait", w.at, m, None);
+        // What only Pon's library has a trait for, or has no `impl` for yet.
+        let ours = is_std(w.is.of) && self.sigs.name(w.is.of) == "List" && self.tt.as_struct(self.res(w.is.args[0])).is_some_and(|s| is_std(s.sym)) || self.tt.owner(self.res(w.is.args[0])).is_some_and(|o| self.sigs.name(o.0) == "Rc") && self.sigs.name(w.is.of) == "From";
+        self.report(if ours { "unsupported" } else { "missing-trait" }, w.at, m, None);
     }
     /// All types that can be known are: numbers get the usual ones, and what is still wanted is told.
     pub(super) fn settle_wants(&mut self) {
         self.select();
+        if !self.cast_wants.is_empty() { self.tt.wants.append(&mut self.cast_wants) }
         if self.tt.wants.is_empty() && self.open.is_empty() { return }
         for i in 0..self.tt.vars.0.len() {
             let t = match self.tt.vars.0[i].get() { INT => I32, FLOAT => F64, _ => continue };
@@ -138,7 +141,12 @@ impl<'p, 's> Checker<'_, 'p, 's> {
             self.look_again(true);
             self.select();
         }
-        if let Some(w) = std::mem::take(&mut self.tt.wants).first() {
+        // A diverging expression whose type was never otherwise fixed falls
+        // back to never, which satisfies both auto traits.
+        if let Some(w) = std::mem::take(&mut self.tt.wants).into_iter().find(|w| {
+            let t = self.res(w.is.args[0]);
+            !is_var(t) || self.tt.vars.state(t) != ANY_NEVER || self.tt.auto_trait(w.is.of) == 0
+        }) {
             let m = format!("cannot tell the types here: `{}` must have the trait `{}`; write them", self.show(w.is.args[0]), self.tt.show_trait(&w.is));
             self.report("unknown-type", w.at, m, None);
         }
@@ -148,9 +156,18 @@ impl<'p, 's> Checker<'_, 'p, 's> {
     /// is a `&str`.
     #[cold]
     pub(super) fn sizes(&mut self) {
-        for t in 0..self.c.tys.len() { self.c.tys[t] = self.tt.frozen(self.c.tys[t]).unwrap_or(self.c.tys[t]) }
-        for d in 0..self.c.decls.len() { self.c.decls[d].ty = self.tt.frozen(self.c.decls[d].ty).unwrap_or(self.c.decls[d].ty) }
-        for d in 0..self.c.pats.len() { self.c.pats[d].ty = self.tt.frozen(self.c.pats[d].ty).unwrap_or(self.c.pats[d].ty) }
+        // What stands behind a `&` is only known now, and `&str` is a type of its own.
+        let now = |c: &mut Self, t: Tv| c.tt.rebuilt(t, true).unwrap_or(t);
+        for t in 0..self.c.tys.len() { self.c.tys[t] = now(self, self.c.tys[t]) }
+        for d in 0..self.c.decls.len() { self.c.decls[d].ty = now(self, self.c.decls[d].ty) }
+        for d in 0..self.c.pats.len() { self.c.pats[d].ty = now(self, self.c.pats[d].ty) }
+        // Those of other functions have variables of their own.
+        for k in 0..self.c.inner.len() {
+            let Some(i) = self.tt.as_struct(self.c.inner[k].ty).and_then(|s| s.closure).map(|i| i as usize) else { continue };
+            let (params, ret) = (self.tt.closures[i].params, self.tt.closures[i].ret);
+            let (params, ret) = (now(self, params), now(self, ret));
+            (self.tt.closures[i].params, self.tt.closures[i].ret) = (params, ret);
+        }
         if self.plan.is_some() || !self.p.diags.is_empty() { return }
         for i in 0..self.c.calls.len() {
             let c = &self.c.calls[i];
@@ -162,13 +179,23 @@ impl<'p, 's> Checker<'_, 'p, 's> {
             if let Some(t) = self.tt.too_loose(g, &env) { return self.trouble(self.span(self.c.calls[i].node), self.tt.no_size(t)) }
         }
         for i in 0..self.c.tys.len() {
-            let mut wrong = None;
-            self.tt.any(&self.tt.vars, self.c.tys[i], &|t| self.tt.as_struct(t).is_some_and(|s| s.closure.is_none() && self.tt.generics_of(s.sym).is_some_and(|g| self.tt.too_loose(g, &s.args).is_some()))).then(|| wrong = Some(self.c.tys[i]));
-            if let Some(t) = wrong {
-                let m = format!("`{}` has a part here that has no fixed size; it can only stand behind a reference", self.show(t));
-                return self.report("unsized-value", self.span(i as u32), m, None);
-            }
+            if self.has_loose_part(self.c.tys[i]) { return self.loose_part(i as u32, self.c.tys[i]) }
         }
+    }
+    /// Does something in this type have no size that must have one, as in `Vec<str>`?
+    pub(super) fn has_loose_part(&self, t: Tv) -> bool {
+        let tt = &*self.tt;
+        let loose = |t: &Tv| { let t = tt.vars.find(*t); t >= STRUCT && tt.is_unsized(t) };
+        tt.any(&tt.vars, t, &|t| match tt.get(t) {
+            Some(d) if d.kind.is_compound() => tt.parts_of(d).iter().any(loose),
+            Some(d) => matches!(d.kind, Kind::Array | Kind::Slice | Kind::Vec) && loose(&d.elem),
+            None => tt.as_struct(t).is_some_and(|s| s.closure.is_none() && tt.generics_of(s.sym).is_some_and(|g| tt.too_loose(g, &s.args).is_some())),
+        })
+    }
+    #[cold]
+    pub(super) fn loose_part(&mut self, id: u32, t: Tv) {
+        let m = format!("`{}` has a part here that has no fixed size; it can only stand behind a reference", self.show(t));
+        self.report("unsized-value", self.span(id), m, None);
     }
 
     /// The result hides these types from those who call the function, but for what `list` says of them.
@@ -257,10 +284,16 @@ impl<'p, 's> Checker<'_, 'p, 's> {
     pub(super) fn signature(&mut self, c: &Callee<'s>, at: (u32, u32)) -> (Vec<Tv>, Tv) {
         if c.f.body.is_none() { return (c.f.params.iter().map(|p| self.declared(p)).collect(), self.declared(&c.f.ret)) }
         self.tt.at = at;
+        // Within the defining function, a recursive call promises the
+        // declared bounds. Its inferred return type is still being checked.
+        let recursive = !self.tt.hiding.is_empty() && self.tt.copying.is_none()
+            && self.tt.checked.as_ref().is_some_and(|(of, _)| *of == c.sym);
+        let owner = if recursive { self.tt.checked.take() } else { None };
         let r = self.tt.inside(c.sym, c.env.clone(), |tt| {
             let params: Result<Vec<Tv>, Trouble> = c.f.params.iter().map(|p| tt.resolve(p, "", At::Fn)).collect();
             Ok((params?, tt.resolve(&c.f.ret, "", At::Fn)?))
         });
+        if recursive { self.tt.checked = owner }
         r.unwrap_or_else(|e| { self.trouble(at, e); (vec![ERR; c.f.params.len()], ERR) })
     }
 
@@ -342,7 +375,18 @@ impl<'p, 's> Checker<'_, 'p, 's> {
     /// The built-in method that `Type::name` means, and the type.
     pub(super) fn static_method(&mut self, name: [u32; NAME]) -> Option<(Tv, u8)> {
         if name[1] == 0 { return None }
+        let other = |s: &Self| if name[1] == IN_TYPES { matches!(&s.p.types[name[0] as usize].0, Type::Assoc(a) if !a.2.is_empty()) }
+            else { matches!(s.tt.look(&String::from_utf8_lossy(&s.real(name).0)), Some((_, Sig::Alias(_)))) };
         let known = match name[1] {
+            // Another name for a type.
+            _ if other(self) => {
+                let before = self.p.diags.len();
+                let t = self.qualified(name);
+                // Who asks next says what is wrong.
+                self.p.diags.truncate(before);
+                let t = self.res(t?);
+                t < PRIMS || t == STRING || t == STR || matches!(self.tt.kind(t), Some(Kind::Vec | Kind::Option | Kind::Result | Kind::Slice))
+            }
             IN_TYPES => matches!(self.p.types[name[0] as usize].0, Type::Prim(_) | Type::Vec(_) | Type::Option(_) | Type::Result(_) | Type::String | Type::Str | Type::Slice(_)),
             _ => { let q = self.real(name).0; crate::item::prim(&q).is_some() || matches!(&*q, b"String" | b"str" | b"Vec" | b"Option" | b"Result") }
         };
@@ -372,7 +416,9 @@ impl<'p, 's> Checker<'_, 'p, 's> {
             builtin::Takes::Change | builtin::Takes::ChangeSlice => self.tt.def(Kind::RefMut, t, 0),
         };
         if want == t { let v = self.expr(this, Exp::Has(t)); self.coerce(this, v, t); } else { self.argument(this, want) }
-        self.p.extra.extend(name);
+        let mut call_name = name;
+        call_name[2] = n.start;
+        self.p.extra.extend(call_name);
         let b = self.p.extra.len() as u32;
         for i in 1..n.c { let a = self.p.extra[(n.b + i) as usize]; self.p.extra.push(a) }
         let node = Node { kind: K::Method, op, a: this, b, c: n.c - 1, ..n };
@@ -436,7 +482,7 @@ impl<'p, 's> Checker<'_, 'p, 's> {
         let t = self.qualified(name)?;
         let t = self.res(t);
         if t == ERR { return None }
-        if let Some((sym, env)) = self.own_function(t, short) {
+        if t != REF_STR && let Some((sym, env)) = self.own_function(t, short) {
             let Some(Sig::Fn(f)) = self.sigs.signature(sym) else {
                 self.report("not-a-function", (self.before(name).0, name[3]), format!("`{}` is a constant, not a function", self.text((self.before(name).0, name[3]))), None);
                 return None;
@@ -447,7 +493,8 @@ impl<'p, 's> Checker<'_, 'p, 's> {
         }
         let mut all = self.of_traits(t, short);
         if let [a, b, ..] = &all[..] { self.ambiguous(short, a.0, b.0, at); return None }
-        if let Some((_, c)) = all.pop() {
+        if let Some((of, c)) = all.pop() {
+            if self.lacks(t, short, true) { self.lacking(t, short, of, at); return None }
             let mut c = self.fresh(c.sym, c.f, c.env, typed, at);
             c.says.extend(self.named_type(name, false, t).map(|i| (0, i)));
             return Some(c);
@@ -472,8 +519,8 @@ impl<'p, 's> Checker<'_, 'p, 's> {
     /// Has `t` a function of this name from a trait of the program, next to the built-in one from a trait?
     pub(super) fn has_two(&mut self, t: Tv, [_, _, s, e, _]: [u32; NAME]) -> bool {
         let name = self.p.src(s, e);
-        let of_trait = matches!(name, b"clone" | b"eq" | b"ne" | b"lt" | b"le" | b"gt" | b"ge" | b"cmp" | b"partial_cmp" | b"to_string" | b"to_owned") || !is_float_ty(t) && matches!(name, b"max" | b"min" | b"clamp");
-        if !of_trait || !self.sigs.has_impls() || !self.sigs.own_traits_with(std::str::from_utf8(name).unwrap_or(""), self.tt.tests) { return false }
+        let of_trait = std::str::from_utf8(name).is_ok_and(of_a_trait);
+        if !of_trait || is_float_ty(t) && matches!(name, b"max" | b"min" | b"clamp") || !self.sigs.has_impls() || !self.sigs.own_traits_with(std::str::from_utf8(name).unwrap_or(""), self.tt.tests) { return false }
         let Some((of, _)) = self.of_traits(t, name).into_iter().find(|a| !is_std(a.0)) else { return false };
         let m = format!("`{0}` is a function of the trait `{1}` and of one of the standard library, which this type both has; write which one, as in `{1}::{0}(..)`", String::from_utf8_lossy(name), self.sigs.name(of));
         self.report("ambiguous-method", (s, e), m, None);
@@ -583,7 +630,7 @@ impl<'p, 's> Checker<'_, 'p, 's> {
     /// The type `t` that stands before the last `::` of a name, or is it all if it is `alone`, if that names lifetimes.
     pub(super) fn named_type(&mut self, name: [u32; NAME], alone: bool, t: Tv) -> Option<u32> {
         if t < STRUCT || self.plan.is_some() || !self.tt.holds(&self.tt.vars, t) { return None }
-        if name[1] == IN_TYPES && !alone { return self.says(name[0]).then_some(name[0]) }
+        if name[1] == IN_TYPES { return self.says(name[0]).then_some(name[0]) }
         let (q, short) = self.real(name);
         let of = match (alone, q.is_empty()) { (false, _) => q, (true, true) => short, _ => [&*q, b"::", &*short].concat().into() };
         let at = (if name[1] == 0 || name[1] == IN_TYPES { name[2] } else { name[0] }, name[3]);
@@ -612,9 +659,37 @@ impl<'p, 's> Checker<'_, 'p, 's> {
         let (params, ret) = self.signature(c, at);
         self.pointers = crate::instance::std_item("ptr_eq").is_some_and(|p| p.0 == c.sym);
         self.pass_types(id, n, (&params[skip.min(params.len())..], ret), at, exp);
+        // rustc lints method syntax and the two free fences, but not UFCS.
+        if n.c == 1 { self.check_order(c.sym, n); }
         self.c.calls.push(Called { node: id, key: self.key_of(id), sym: c.sym, env: c.env.clone(), stars: 0, borrow: None });
+        if crate::lower::guarded_std_int(self.sigs, c.sym).is_some() { self.heavy = true; }
         self.say(id, c.says.clone());
         ret
+    }
+    /// Like invalid_atomic_ordering, check a written variant. A variable,
+    /// even one whose value is obvious, is checked by the library instead.
+    fn check_order(&mut self, sym: SymId, n: Node) {
+        if !is_std(sym) || n.c == 0 { return }
+        let name = self.sigs.name(sym);
+        if !matches!(name.as_bytes().first(), Some(b'A' | b'f' | b'c')) { return }
+        let method = match name.split_once("::") {
+            Some((owner, method)) if instance::is_atomic(owner) => method,
+            None if matches!(name, "fence" | "compiler_fence") => name,
+            _ => return,
+        };
+        let update = matches!(method, "fetch_update" | "try_update" | "update");
+        if n.c <= update as u32 { return }
+        let id = self.p.extra[(n.b + n.c - 1 - update as u32) as usize];
+        let order = self.node(id);
+        if order.kind != K::Variant { return }
+        let why = match (method, order.c) {
+            ("load", 1 | 3) => "atomic loads cannot have `Release` or `AcqRel` ordering",
+            ("store", 2 | 3) => "atomic stores cannot have `Acquire` or `AcqRel` ordering",
+            ("fence" | "compiler_fence", 0) => "memory fences cannot have `Relaxed` ordering",
+            (_, 1 | 3) if update || matches!(method, "compare_exchange" | "compare_exchange_weak") => "failure ordering cannot be `Release` or `AcqRel`",
+            _ => return,
+        };
+        self.report("invalid-atomic-ordering", self.span(id), why.into(), None);
     }
     /// The same for these types of parameters and result.
     pub(super) fn pass_types(&mut self, id: u32, n: Node, (params, ret): (&[Tv], Tv), at: (u32, u32), exp: Exp) {
@@ -665,9 +740,14 @@ impl<'p, 's> Checker<'_, 'p, 's> {
                 } else {
                     let hint = hints.get(i).copied().flatten().map(|h| self.res(h));
                     let object = hint.filter(|h| self.tt.is_object(*h));
-                    let t = self.expr(a, object.map_or(Exp::Has(hint.unwrap_or(want)), |o| self.about(a, o)));
+                    let t = self.expr(a, match hint.map(|h| (h, self.tt.get(h))) {
+                        Some((_, Some(d))) if d.kind == Kind::Slice => Exp::Elem(d.elem),
+                        _ => object.map_or(Exp::Has(hint.unwrap_or(want)), |o| self.about(a, o)),
+                    });
                     // Where a `dyn` is wanted, it becomes one before anything else is known of it.
-                    let goal = hint.filter(|h| self.tt.boxed(*h).or(self.pointee(*h).map(|p| p.1)).is_some_and(|o| self.tt.is_object(o)));
+                    let of = |c: &Self, t: Tv| c.tt.owner(t).map(|o| o.1).or(c.pointee(t).map(|p| p.1));
+                    let list = self.tt.owner(self.res(t)).is_some_and(|x| self.tt.kind(x.1) == Some(Kind::Array));
+                    let goal = hint.filter(|h| of(self, *h).is_some_and(|o| self.tt.is_object(o) || list && self.tt.kind(o) == Some(Kind::Slice)));
                     self.coerce(a, t, goal.unwrap_or(want));
                     if let Some(g) = goal { self.unify(want, g); }
                     let m = self.node(a);
@@ -699,12 +779,44 @@ impl<'p, 's> Checker<'_, 'p, 's> {
             _ => (borrow, t),
         };
         let Some(op) = builtin::find(name, self.groups(t)) else { return false };
-        if op == builtin::INT_ABS && !limit(t).1 { return false }
+        if op == builtin::INT_ABS && !limit(t).1 || !self.is_own_op(t, op) { return false }
         match builtin::METHODS[op as usize].takes {
             builtin::Takes::Value => kind.is_none(),
             builtin::Takes::Look => kind == Some(Kind::Ref),
             builtin::Takes::Change | builtin::Takes::ChangeSlice => kind == Some(Kind::RefMut),
         }
+    }
+    /// Has the list or text itself this, and not only the slice or `str` in it?
+    fn is_own_op(&self, t: Tv, op: u8) -> bool {
+        let m = &builtin::METHODS[op as usize];
+        let own = match self.tt.kind(t) { Some(Kind::String) => builtin::STRING, Some(Kind::Vec) => builtin::VEC, Some(Kind::Array) => 0, _ => return true };
+        m.on & own != 0 || matches!(op, builtin::LEN | builtin::IS_EMPTY | builtin::AS_BYTES) && own != 0 || of_a_trait(m.name)
+    }
+    /// Is this function not one of the list or text itself, but of the slice or `str` in it?
+    fn of_part(&self, t: Tv, f: SymId) -> bool {
+        let part = match self.tt.kind(t) { Some(Kind::Vec | Kind::Array) => "[]::", Some(Kind::String) => "str::", _ => return false };
+        self.sigs.name(f).trim_start_matches(':').starts_with(part)
+    }
+    /// Has the type itself a method of this name in Rust, which Pon does not have? It would go before that of a trait.
+    fn lacks(&self, t: Tv, name: &[u8], by_path: bool) -> bool {
+        if self.tt.frame.std { return false }
+        let Ok(name) = std::str::from_utf8(name) else { return false };
+        let has = |of: &str| crate::rust_names::method(of, name);
+        [Some(t), self.pointee(t).map(|p| p.1)].into_iter().flatten().any(|t| {
+            let is = match self.tt.kind(t) {
+                Some(Kind::Vec) => has("Vec") && (!has("[]") || matches!(name, "as_ptr" | "as_mut_ptr")),
+                Some(Kind::String) => has("String") && !has("str"),
+                // What a `Box` has is called by path.
+                _ => self.kind_names(t).first().is_some_and(|n| n.0.1 && (by_path || n.0.0 != "Box") && has(&n.0.0)),
+            };
+            is && !self.kind_names(t).iter().any(|((n, _), part)| !part && self.sigs.look(&format!("::{n}::{name}"), true).is_some())
+                && builtin::find(name.as_bytes(), self.groups(t)).is_none_or(|op| !self.is_own_op(t, op) || op == builtin::INT_ABS && !limit(t).1)
+        })
+    }
+    #[cold]
+    fn lacking(&mut self, t: Tv, name: &[u8], of: SymId, at: (u32, u32)) {
+        let m = format!("in Rust, `{}` has a method `{1}` of its own, which may go before the one of `{2}`, but Pon does not have it; write `{2}::{1}(..)`", self.show(t), String::from_utf8_lossy(name), self.sigs.name(of));
+        self.report("unsupported", at, m, None);
     }
 
     /// The method `name` that generic code or a trait gives for a receiver of type `t`, as rustc
@@ -712,18 +824,45 @@ impl<'p, 's> Checker<'_, 'p, 's> {
     fn probe(&mut self, t: Tv, name: &[u8], at: (u32, u32)) -> Option<Pick<'s>> {
         let traits = self.traits_with(name, true);
         let (mut u, mut stars, mut unbox) = (self.res(t), 0, false);
+        let ours = traits.iter().any(|t| !is_std(t.0));
+        // What the slice or `str` in a list or text has comes after what that itself has.
+        let mut later = None;
         loop {
             if self.is_unknown(u) { return None }
-            let own = self.own_function(u, name).and_then(|(sym, env)| match self.sigs.signature(sym) { Some(Sig::Fn(f)) if f.has_self => Some((sym, f, env)), _ => None });
+            let mut own = later.take().or_else(|| self.own_function(u, name).and_then(|(sym, env)| match self.sigs.signature(sym) { Some(Sig::Fn(f)) if f.has_self => Some((sym, f, env)), _ => None }));
+            let part = match self.tt.get(u) { Some(d) if matches!(d.kind, Kind::Vec | Kind::Array) => self.tt.def(Kind::Slice, d.elem, 0), Some(d) if d.kind == Kind::String => STR, _ => NONE };
+            if part != NONE && own.as_ref().is_some_and(|o| self.of_part(u, o.0)) { later = own.take() }
             // After dereferencing, let method() distinguish the built-in from
             // its library overload (e.g. an index versus a named range).
             if unbox && own.is_some() && builtin::find(name, self.groups(u)).is_some() { return None }
             let form = |f: &FnSig| match f.params[0] { Type::Ref(..) => Some(Kind::Ref), Type::RefMut(..) => Some(Kind::RefMut), _ => None };
             for borrow in [None, Some(Kind::Ref), Some(Kind::RefMut)] {
                 if let Some((sym, f, env)) = &own && form(f) == borrow { return Some(Pick { callee: Callee { sym: *sym, f, env: env.clone(), says: vec![] }, stars, borrow }) }
+                // A built-in one of the type itself goes before those of traits.
+                if ours && self.builtin_receiver(u, name, borrow) { return None }
+                // One of a `T` that takes a `&T` is also there for the `&T`.
+                if borrow.is_none() && !traits.is_empty() && let Some((kind, to)) = self.pointee(u)
+                    && let Some((sym, env)) = self.own_function(to, name)
+                    && let Some(f) = self.sigs.function(sym)
+                    && f.has_self && form(f) == Some(kind) && !self.of_part(to, sym)
+                {
+                    return Some(Pick { callee: Callee { sym, f, env, says: vec![] }, stars, borrow: None });
+                }
                 let mut found: Option<(Pick<'s>, SymId)> = None;
                 for &(trait_, sym, f) in &traits {
-                    if !f.has_self || borrow.is_none() && self.tt.is_unsized(u) && !matches!(form(f), Some(_)) { continue }
+                    if !f.has_self { continue }
+                    if borrow.is_none() && form(f).is_none() && self.tt.is_unsized(u) {
+                        // Rust takes this one, and then it has no size.
+                        if u < STRUCT || !self.tt.is_object(u) {
+                            let args = std::iter::once(u).chain((1..self.tt.trait_sig(trait_)?.around.gen_.types.len()).map(|_| self.tt.new_var())).collect();
+                            if self.in_scope(trait_) && matches!(self.tt.attempt(|tt| tt.ask(&Trait { of: trait_, args }, 0)), Answer::Yes(_)) {
+                                let m = format!("`{}` takes the value itself, but a `{}` has no fixed size; borrow it with `&`, in parentheses", String::from_utf8_lossy(name), self.show(u));
+                                self.report("unsized-value", at, m, None);
+                                return None;
+                            }
+                        }
+                        continue;
+                    }
                     // What `Self` is if the method takes a `u`, borrowed like this.
                     let this = match form(f) {
                         k if k == borrow => u,
@@ -732,21 +871,10 @@ impl<'p, 's> Checker<'_, 'p, 's> {
                         _ => continue,
                     };
                     if !self.is_given(trait_, this) && !self.in_scope(trait_) { continue }
-                    // An inherent built-in at this receiver step wins over a program trait.
-                    if !is_std(trait_) && self.builtin_receiver(u, name, borrow) { return None }
                     let count = self.tt.trait_sig(trait_)?.around.gen_.types.len();
                     let args: Vec<Tv> = std::iter::once(this).chain((1..count).map(|_| self.tt.new_var())).collect();
                     let is = Trait { of: trait_, args: args.clone() };
                     if let Answer::No = self.tt.attempt(|tt| tt.ask(&is, 0)) { continue }
-                    // An inherent &self method of T also matches the &T receiver
-                    // exactly. Only probe again if a trait would otherwise win.
-                    if borrow.is_none() && let Some((kind, to)) = self.pointee(u)
-                        && let Some((sym, env)) = self.own_function(to, name)
-                        && let Some(f) = self.sigs.function(sym)
-                        && f.has_self && form(f) == Some(kind)
-                    {
-                        return Some(Pick { callee: Callee { sym, f, env, says: vec![] }, stars, borrow: None });
-                    }
                     // What a bound says of a parameter goes first.
                     let given = self.is_given(trait_, this);
                     if let Some((_, other)) = &found && self.is_given(*other, this) == given {
@@ -755,26 +883,16 @@ impl<'p, 's> Checker<'_, 'p, 's> {
                     }
                     if found.is_none() || given { found = Some((Pick { callee: Callee { sym, f, env: args, says: vec![] }, stars, borrow }, trait_)) }
                 }
-                if let Some((pick, _)) = found { return Some(pick) }
+                if let Some((pick, of)) = found {
+                    if own.is_none() && !(is_std(of) && self.tt.as_struct(u).is_some()) && self.lacks(u, name, false) { self.lacking(u, name, of, at); return None }
+                    return Some(pick);
+                }
             }
+            if part != NONE { u = part; continue }
             match self.pointee(u) {
                 Some((_, to)) => (u, stars) = (to, stars + 1),
                 None => match self.tt.boxed(u).or_else(|| self.shared_target(u)) { Some(to) => (u, stars, unbox) = (self.res(to), stars + 1, true), None => break },
             }
-        }
-        self.probe_part(&traits, u, stars)
-    }
-
-    /// A trait that not the list or text itself has, but the slice or `str` in it.
-    fn probe_part(&mut self, traits: &[(SymId, SymId, &'s FnSig)], u: Tv, stars: u32) -> Option<Pick<'s>> {
-        let part = match self.tt.get(u)? { d if matches!(d.kind, Kind::Vec | Kind::Array) => self.tt.def(Kind::Slice, d.elem, 0), d if d.kind == Kind::String => STR, _ => return None };
-        for &(trait_, sym, f) in traits {
-            let kind = match f.params.first() { Some(Type::Ref(..)) if f.has_self => Kind::Ref, Some(Type::RefMut(..)) if f.has_self => Kind::RefMut, _ => continue };
-            let count = self.tt.trait_sig(trait_)?.around.gen_.types.len();
-            let args: Vec<Tv> = std::iter::once(part).chain((1..count).map(|_| self.tt.new_var())).collect();
-            let is = Trait { of: trait_, args: args.clone() };
-            if let Answer::No = self.tt.attempt(|tt| tt.ask(&is, 0)) { continue }
-            return Some(Pick { callee: Callee { sym, f, env: args, says: vec![] }, stars, borrow: Some(kind) });
         }
         None
     }
@@ -817,7 +935,9 @@ impl<'p, 's> Checker<'_, 'p, 's> {
         (node.kind, node.op, node.b, node.c) = (K::Call, 0, b, n.c + 1);
         let rest = Node { b: b + 1, ..n };
         self.pass_types(id, rest, (&params[1..], ret), at, exp);
+        self.check_order(callee.sym, rest);
         self.c.calls.push(Called { node: id, key: self.key_of(id), sym: callee.sym, env: callee.env, stars: pick.stars, borrow: pick.borrow });
+        if crate::lower::guarded_std_int(self.sigs, callee.sym).is_some() { self.heavy = true; }
         self.say(id, callee.says);
         ret
     }
@@ -830,3 +950,5 @@ impl<'p, 's> Checker<'_, 'p, 's> {
     /// What the check of the generic function has found for this node.
     pub(super) fn planned(&self, id: u32) -> Option<Planned> { let key = self.key_of(id); self.plan?.calls.iter().find(|p| p.key == key).cloned() }
 }
+/// Is this built-in method one of a trait in Rust?
+fn of_a_trait(name: &str) -> bool { matches!(name, "clone" | "eq" | "ne" | "lt" | "le" | "gt" | "ge" | "cmp" | "partial_cmp" | "to_string" | "to_owned" | "max" | "min" | "clamp") }

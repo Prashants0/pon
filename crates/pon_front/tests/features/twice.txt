@@ -1,0 +1,23 @@
+// The same name twice in a block.
+unsupported | const N: i32 = 5; fn a() -> i32 { const N: i32 = 5; const N: i32 = 5; N } fn main() { println!("{} {}", a(), N); }
+duplicate-name | fn a() -> i32 { const N: i32 = 5; const N: i32 = 5; N } fn main() { println!("{}", a()); }
+unsupported | fn g() -> i32 { 1 } fn a() -> i32 { fn g() -> i32 { 1 } fn g() -> i32 { 1 } g() } fn main() { println!("{} {}", a(), g()); }
+unsupported | struct S; fn a() -> i32 { struct S; struct S; let _ = S; 1 } fn main() { println!("{}", a()); let _ = S; }
+unsupported | struct S { a: i32 } fn a() -> i32 { struct S { a: i32 } struct S { a: i32 } S { a: 1 }.a } fn main() { println!("{} {}", a(), S { a: 2 }.a); }
+unsupported | enum E { A } fn a() -> i32 { enum E { A } enum E { A } let _ = E::A; 1 } fn main() { println!("{}", a()); let _ = E::A; }
+unsupported | type T = i32; fn a() -> i32 { type T = i32; type T = i32; let x: T = 1; x } fn main() { let y: T = 2; println!("{} {y}", a()); }
+unsupported | trait T { fn m(&self) -> i32 { 1 } } fn a() -> i32 { trait T { fn m(&self) -> i32 { 1 } } trait T { fn m(&self) -> i32 { 1 } } 1 } fn main() { println!("{}", a()); }
+duplicate-name | use std::rc::Rc; fn a() -> i32 { use std::rc::Rc; use std::rc::Rc; *Rc::new(1) } fn main() { println!("{} {}", a(), Rc::new(1)); }
+unsupported | static N: i32 = 5; fn a() -> i32 { static N: i32 = 5; static N: i32 = 5; N } fn main() { println!("{} {}", a(), N); }
+duplicate-name | const N: i32 = 5; const N: i32 = 5; fn main() { println!("{}", N); }
+syntax | const N: i32 = 5; fn a() -> i32 { const N: i32 = 5; { const N: i32 = 5; N } + N } fn main() { println!("{} {}", a(), N); }
+syntax | const N: i32 = 5; fn a() -> i32 { { const N: i32 = 5; N } + { const N: i32 = 5; N } } fn main() { println!("{} {}", a(), N); }
+ok | const N: i32 = 5; fn a() -> i32 { const N: i32 = 5; N } fn b() -> i32 { const N: i32 = 5; N } fn main() { println!("{} {} {}", a(), b(), N); }
+duplicate-name | mod m { pub const N: i32 = 5; pub const N: i32 = 5; } fn main() { println!("{}", m::N); }
+duplicate-name | mod m { pub fn a() -> i32 { const N: i32 = 5; const N: i32 = 5; N } } const N: i32 = 5; fn main() { println!("{} {}", m::a(), N); }
+unsupported | const N: i32 = 5; fn a() -> i32 { const N: i32 = 5; const N: i32 = 6; N } fn main() { println!("{} {}", a(), N); }
+unsupported | const N: i32 = 5; struct S; impl S { fn a() -> i32 { const N: i32 = 5; const N: i32 = 5; N } } fn main() { println!("{} {}", S::a(), N); }
+unsupported | struct S; fn a() -> i32 { struct S; impl S { fn m() -> i32 { 1 } } impl S { fn m() -> i32 { 1 } } S::m() } fn main() { println!("{}", a()); let _ = S; }
+unsupported | trait T { fn m(&self) -> i32; } struct S; fn a() -> i32 { struct S; impl T for S { fn m(&self) -> i32 { 1 } } impl T for S { fn m(&self) -> i32 { 1 } } S.m() } fn main() { println!("{}", a()); let _ = S; }
+duplicate-name | use std::rc::Rc; use std::rc::Rc; fn main() { println!("{}", Rc::new(1)); }
+unsupported | fn a() -> i32 { fn g() -> i32 { 1 } struct g; g() } fn main() { println!("{}", a()); }
