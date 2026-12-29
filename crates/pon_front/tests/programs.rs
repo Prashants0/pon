@@ -54,4 +54,7 @@ fn literal_results() {
     assert_eq!(p("println!(\"{}\", 1 + 2 * 3);"), ("7\n".into(), End::Done));
     assert_eq!(p("println!(\"{}\", -7 / 2 % 5);"), ("-3\n".into(), End::Done));
     assert_eq!(p("print!(\"a\"); let x = big() + 1;").1, End::Panic(1 + HELPERS.matches('\n').count() as u32, 34, "attempt to add with overflow".into()));
+    // Pon always orders -0.0 < +0.0 for float min/max on every architecture.
+    assert_eq!(p("println!(\"{:?} {:?} {:?} {:?}\", (-0.0f64).min(0.0), 0.0f64.min(-0.0), (-0.0f64).max(0.0), 0.0f64.max(-0.0));"), ("-0.0 -0.0 0.0 0.0\n".into(), End::Done));
+    assert_eq!(p("println!(\"{:?} {:?} {:?} {:?}\", (-0.0f32).min(0.0), 0.0f32.min(-0.0), (-0.0f32).max(0.0), 0.0f32.max(-0.0));"), ("-0.0 -0.0 0.0 0.0\n".into(), End::Done));
 }
