@@ -90,7 +90,8 @@ impl Default for Con { fn default() -> Con { Con::Num(0) } }
 pub struct Arg { pub v: u32, pub float: bool, pub c: Con }
 
 /// `more` is the third argument of `FormatF64`, or says which of `traps` has
-/// the location for `PanicBytes`. Without a target, the last argument is the address to call.
+/// the location for `PanicBytes`. Without a target, a nonzero `more` is an atomic node index plus one.
+/// Otherwise the last argument is the address to call.
 #[derive(Clone, Copy, Debug)]
 pub struct Call { pub target: Option<Target>, pub at: u32, pub len: u32, pub more: u32 }
 impl Call {
@@ -169,6 +170,7 @@ enum Cond {
 
 #[derive(Default)]
 pub struct Isel {
+    pub linux: bool,
     pub expressions: bool,
     /// Final code, in layout order.
     pub code: Vec<Mi>,
@@ -232,7 +234,7 @@ fn canon(ty: Ty, c: u64) -> u64 {
 pub fn is_call(f: &Func, v: Value) -> bool {
     let n = f.node(v);
     match n.op {
-        Op::Call { .. } | Op::CallAt { .. } | Op::CallC { .. } | Op::PrintStr(_) | Op::PrintVal(_) | Op::PrintFixed { .. } | Op::PrintBytes { .. }
+        Op::Call { .. } | Op::CallAt { .. } | Op::Atomic { .. } | Op::CallC { .. } | Op::PrintStr(_) | Op::PrintVal(_) | Op::PrintFixed { .. } | Op::PrintBytes { .. }
         | Op::Format { .. } | Op::FormatFixed { .. } | Op::PanicBytes { .. } => true,
         Op::Bin { op: BinOp::Rem, .. } => n.ty.is_float(),
         Op::Copy { size, .. } => size > MAX_INLINE_COPY,
@@ -959,7 +961,18 @@ impl Isel {
         let x = ty.bits() == 64;
         match node.op {
             Op::Param | Op::Const(_) | Op::SlotAddr(_) | Op::StrAddr(_) | Op::TableAddr(_) | Op::FnAddr(_) => {}
-            Op::Call { callee, args } => self.call(f, v, Target::Func(callee), f.args(args)),
+            Op::Call { callee, args, caller } => {
+                self.call(f, v, Target::Func(callee), f.args(args));
+                if caller.pos != pon_ir::Pos::default() && caller.pos != pon_ir::Pos::LIBRARY {
+                    self.calls.last_mut().unwrap().more = v.0 + 1;
+                }
+            }
+            Op::Atomic { op, args, .. } => {
+                // Reserve the call registers but emit inline. For an indirect
+                // call more is zero, otherwise it identifies the atomic node.
+                self.call_to(f, v, None, &f.args(args)[..op.inputs()]);
+                self.calls.last_mut().unwrap().more = v.0 + 1;
+            }
             Op::CallAt { args } => self.call_to(f, v, None, f.args(args)),
             Op::CallC { f: c, args } => {
                 let target = match c {
@@ -1090,6 +1103,10 @@ impl Isel {
                                 self.op(fp_s(enc, s), d, n, NONE);
                             }
                         }
+                    }
+                    Op::Fma { a, b, c } => {
+                        let (n, m, acc) = (self.reg(f, x, a), self.reg(f, x, b), self.reg(f, x, c));
+                        self.op3(fp_s(FMADD, ty == Ty::F32), d, n, m, acc);
                     }
                     Op::Bin { op: op @ (BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::And | BinOp::Or | BinOp::Xor | BinOp::Shl | BinOp::Shr), a, b, trap, loc } if small(ty) =>
                         self.small_bin(f, op, ty, self.clean[v.0 as usize], d, a, b, trap.then_some(loc)),
@@ -2060,8 +2077,8 @@ impl Isel {
                             tys.push(ty);
                             match op {
                                 Op::PrintFixed { digits, .. } => {
-                                    // Skips the argument.
-                                    nan.extend_from_slice(b"NaN%.0s");
+                                    // Skips the argument on Darwin (stack variadic); Linux passes float in d0.
+                                    nan.extend_from_slice(if self.linux { b"NaN" } else { b"NaN%.0s" });
                                     write!(fmt, "%.{digits}f").unwrap();
                                     continue;
                                 }

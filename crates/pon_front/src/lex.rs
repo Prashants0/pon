@@ -264,7 +264,7 @@ impl<'a> Lexer<'a> {
             b'"' if s == b"b" => return self.string(start, p),
             b'\'' if s == b"b" && char_literal_end(self.src, p).is_some() => {
                 let end = char_literal_end(self.src, p).unwrap_or(p);
-                return self.put(T::Char, start, end);
+                return self.character(start, end);
             }
             b'"' | b'#' | b'\'' => return self.fail(start, p + 1, "unsupported", match s {
                 b"r" => "raw identifiers are not supported",
@@ -409,9 +409,16 @@ impl<'a> Lexer<'a> {
         self.put(T::Str, start, p);
     }
 
+    fn character(&mut self, start: usize, end: usize) {
+        if self.at(end) >= 0x80 || is_ident(self.at(end)) {
+            return self.fail(start, end, "syntax", "a character cannot have a suffix");
+        }
+        self.put(T::Char, start, end);
+    }
+
     fn quote(&mut self, start: usize) {
         let end = char_literal_end(self.src, start);
-        if let Some(e) = end { return self.put(T::Char, start, e) }
+        if let Some(e) = end { return self.character(start, e) }
         let mut p = start + 1;
         while is_ident(self.at(p)) { p += 1 }
         if p == start + 1 {

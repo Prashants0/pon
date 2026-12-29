@@ -7,32 +7,15 @@
 #[path = "common/kept.rs"]
 #[allow(dead_code)]
 mod kept;
+#[path = "common/mixed.rs"]
+#[allow(dead_code)]
+mod mixed;
 mod common;
 use common::*;
 use kept::Rng;
 
 const TRAITS: [&str; 16] = ["Copy", "Clone", "Debug", "Display", "PartialEq", "Eq", "PartialOrd", "Ord", "Hash", "Default", "Iterator", "Fn", "FnMut", "FnOnce", "Sized", "ToString"];
 const PRIMS: [&str; 8] = ["i32", "u8", "i64", "usize", "f64", "bool", "char", "String"];
-
-/// The tokens of a program: words with their `'` or `!`, literals, and single signs. Without what is between them.
-fn tokens(src: &str) -> Vec<(usize, usize)> {
-    let (s, mut at, mut out) = (src.as_bytes(), 0, vec![]);
-    let word = |c: u8| c == b'_' || c.is_ascii_alphanumeric();
-    while at < s.len() {
-        let from = at;
-        at += 1;
-        match s[from] {
-            c if c.is_ascii_whitespace() => continue,
-            b'/' if s.get(at) == Some(&b'/') => { while at < s.len() && s[at] != b'\n' { at += 1 } continue }
-            b'"' => { while at < s.len() && s[at] != b'"' { at += 1 + (s[at] == b'\\') as usize } at += 1 }
-            b'\'' if s.get(at) == Some(&b'\\') || s.get(at + 1) == Some(&b'\'') => { at += 1; while at < s.len() && s[at] != b'\'' { at += 1 } at += 1 }
-            c if word(c) || c == b'\'' => while at < s.len() && word(s[at]) { at += 1 },
-            _ => while !src.is_char_boundary(at) { at += 1 },
-        }
-        out.push((from, at.min(s.len())));
-    }
-    out
-}
 
 /// The program with one change, if that finds a place.
 fn change(r: &mut Rng, src: &str) -> Option<String> {
@@ -95,9 +78,29 @@ fn change(r: &mut Rng, src: &str) -> Option<String> {
     }
 }
 
+/// Where dereference, unsizing and reborrowing meet. Each operator is
+/// independently optional, so the last step is not always a legal coercion.
+fn references(r: &mut Rng) -> String {
+    let mut value = r.pick(&["[2, 4]", "vec![2, 4]", "Box::new([2, 4])", "Box::new(vec![2, 4])",
+        "std::rc::Rc::new([2, 4])", "std::rc::Rc::new(vec![2, 4])"]).to_string();
+    for _ in 0..r.below(3) { value = format!("{}{value}", r.pick(&["&", "&mut "])) }
+    let arg = format!("{}{}a", r.pick(&["", "&", "&mut "]), r.pick(&["", "", "*", "**"]));
+    let by = r.pick(&["&", "&mut "]);
+    let ty = r.pick(&["[i32]", "[i32; 2]", "Vec<i32>"]);
+    let (head, test) = match r.below(5) {
+        0 => (format!("fn size<T>(a: {by}[T]) -> usize {{ a.len() }}"), format!("size({arg})")),
+        1 => (format!("fn size(a: {by}{ty}) -> usize {{ a.len() }}"), format!("size({arg})")),
+        2 => (String::new(), format!("{{ let b: {by}{ty} = {arg}; b.len() }}")),
+        3 => ("struct S<'a> { v: &'a [i32] }".into(), format!("S {{ v: {arg} }}.v.len()")),
+        _ => (String::new(), format!("({arg}).iter().count()")),
+    };
+    format!(r#"{head} fn main() {{ let mut a = {value}; let n = {test}; println!("{{n}}"); }}"#)
+}
+
 #[test]
 fn changed_programs_agree_with_rustc() {
     if !have_rustc() { return }
+    let mut hunt = Hunt::default();
     let var = |n: &str| std::env::var(n).ok().and_then(|s| s.parse().ok());
     let (seed, rounds, why) = (var("PON_FUZZ_SEED").unwrap_or(1), var("PON_FUZZ_ROUNDS").unwrap_or(2), std::env::var("PON_FUZZ_WHY").is_ok());
     let mut all = vec![];
@@ -113,19 +116,30 @@ fn changed_programs_agree_with_rustc() {
         let (mut r, dir) = (Rng((seed + round) << 20), temp_dir(&format!("changed{seed}")));
         let mut srcs = vec![];
         while srcs.len() < 600 { let n = r.below(all.len()); srcs.extend(change(&mut r, &all[n]).filter(|s| *s != all[n])) }
+        // Keep the feature-table seed stream stable when adding families.
+        if std::env::var_os("PON_FUZZ_SEED").is_some() {
+            srcs.extend((0..100).map(|_| references(&mut r)));
+            while srcs.len() < 750 {
+                let src = format!("{}fn main() {{ {} }}", mixed::ITEMS, mixed::body(&mut r));
+                srcs.extend(change(&mut r, &src).filter(|s| *s != src));
+            }
+        }
         let mut runs = vec![];
-        for (src, theirs) in srcs.iter().zip(rustc_rejects(&srcs, &dir)) {
+        for (src, theirs) in srcs.iter().zip(hunt_errors(&srcs, &dir)) {
             // An error can be given at a wrong place, in the file of another program.
-            let Ok(ours) = std::panic::catch_unwind(|| compile(src)) else { wrong += 1; eprintln!("== CRASH, rustc: {theirs:?}\n{src}"); continue };
+            let Some(ours) = hunt.check(src, None) else {
+                if let Some(e) = theirs { hunt.record(&e, "crash") }
+                continue
+            };
+            let theirs = if ours.is_ok() && theirs.is_some() { hunt_accepts(src, &dir, 0).err() } else { theirs };
             match (ours, theirs) {
                 (Ok(p), None) => {
                     counts[0] += 1;
-                    let Ok(end) = std::panic::catch_unwind(|| run(&p, "main", 2_000_000)) else { wrong += 1; eprintln!("== BROKEN\n{src}"); continue };
+                    let Some(end) = hunt.interpret(&p, 2_000_000) else { wrong += 1; continue };
                     if end.1 != End::GaveUp { runs.push((src.clone(), end)) }
                 }
-                (Err(_), Some(_)) => counts[1] += 1,
-                (Ok(_), Some(_)) if rustc_accepts(src, &dir, 0).is_ok() => counts[0] += 1,
-                (Ok(_), Some(e)) => { wrong += 1; eprintln!("== accepted, but rustc says {e}\n{src}") }
+                (Err(d), Some(e)) => { counts[1] += 1; hunt.record(&e, d[0].code) }
+                (Ok(_), Some(e)) => { wrong += 1; hunt.record(&e, "accepted"); hunt.accepted(&e, src) }
                 (Err(d), None) => {
                     counts[2] += 1;
                     if why { eprintln!("-- only here {}: {}\n{src}", d[0].code, d[0].message) }
@@ -133,18 +147,97 @@ fn changed_programs_agree_with_rustc() {
                 }
             }
         }
-        let theirs = rustc_run_all(&runs.iter().map(|r| r.0.clone()).collect::<Vec<_>>(), &dir);
+        let theirs = hunt.runs(&runs.iter().map(|r| r.0.clone()).collect::<Vec<_>>(), &dir);
         for ((src, ours), theirs) in runs.iter().zip(&theirs) {
+            if theirs.1 == End::GaveUp { continue }
             // What fails in an `index` of a program itself, rustc reports where that is called.
             if let (true, (a, End::Panic(.., m)), (b, End::Panic(.., n))) = (src.contains("Index<"), ours, theirs) && a == b && m == n { continue }
             // A panic runs no `drop` here, see the guide; in Rust, what that prints comes after the message.
             if let (true, (a, End::Panic(.., m)), (b, End::Panic(.., n))) = (src.contains("Drop for"), ours, theirs) && a == b && n.starts_with(&**m) { continue }
             // The order of a `HashMap` is another one each time.
             let shown = |s: &str| { let mut s: Vec<char> = s.chars().collect(); if src.contains("Hash") { s.sort() } s };
-            if shown(&ours.0) != shown(&theirs.0) || !same_end(&ours.1, &theirs.1) { wrong += 1; eprintln!("== differs: {ours:?}\n   rustc: {theirs:?}\n{src}") }
+            if shown(&ours.0) != shown(&theirs.0) || !same_end(&ours.1, &theirs.1) { wrong += 1; hunt.note("differs", src) }
         }
     }
     eprintln!("both accept {}, both refuse {}, only we refuse {}: {refused:?}", counts[0], counts[1], counts[2]);
+    hunt.finish(&temp_dir("reduce_changed"));
     assert_eq!(wrong, 0);
     assert!(counts[0] > 100 && counts[1] > 100, "the changes say too little");
+}
+
+#[test]
+fn reducer_keeps_the_same_error() {
+    let src = "fn unused() {} fn main() { let a = 1; let mut x = true; }";
+    let reduced = reduce(src, |s| s.contains("fn main") && s.contains("x = true") && compile(s).is_ok());
+    assert!(reduced.contains("x = true") && !reduced.contains("unused") && !reduced.contains("mut") && !reduced.contains("a = 1"), "{reduced}");
+}
+
+#[test]
+fn syntax_errors_do_not_hide_later_programs() {
+    if !have_rustc() { return }
+    let srcs = ["fn main() {", "fn main() {}", "fn main() { let x: i32 = false; }"].repeat(6).into_iter().map(String::from).collect::<Vec<_>>();
+    for (i, e) in rustc_rejects(&srcs, &temp_dir("syntax_batches")).iter().enumerate() {
+        assert_eq!(e.is_none(), i % 3 == 1);
+        if i % 3 == 2 { assert!(e.as_deref().unwrap().contains("E0308")) }
+    }
+}
+
+// Most pairs are deliberately unrelated. Only ask rustc about the ones
+// Pon accepts. Even while diagnosing a mismatch it must never project a
+// pattern field from the wrong kind of type.
+#[test]
+fn pattern_shapes() {
+    if !have_rustc() { return }
+    let dir = temp_dir("patterns");
+    let mut hunt = Hunt::default();
+    let mut accepted = vec![];
+    let items = "struct P { n: i32 } struct Q(i32); enum E { A, B(i32), C { n: i32 } }";
+    for ty in ["()", "bool", "i32", "char", "f64", "&str", "String", "P", "Q", "E", "(i32,)", "(i32, i32)", "Option<i32>",
+               "Result<i32, bool>", "[i32; 1]", "Vec<i32>", "&[i32]", "Box<i32>", "&dyn std::fmt::Debug"] {
+        for by in ["", "&", "&mut ", "&&", "&mut &"] {
+            for pat in ["_", "v", "ref v", "v @ 1", "&v", "&mut v", "()", "true", "0", "'a'", "\"x\"", "0..=2", "1 | 2",
+                        "P { n: v }", "Q(v)", "E::A", "E::B(v)", "E::C { n: v }", "(v,)", "(v, _)", "Some(v)", "None",
+                        "Ok(v)", "Err(v)", "[v, ..]", "[.., v]", "[v, _]", "v @ [..]", "Some(Ok(v))", "Some(Err(v))"] {
+                let src = format!("{items} fn f(x: {by}{ty}) {{ if let {pat} = x {{ }} }} fn main() {{}}");
+                if let Some(Ok(_)) = hunt.check(&src, None) { accepted.push(src) }
+            }
+        }
+    }
+    for (src, e) in accepted.iter().zip(rustc_rejects(&accepted, &dir)) {
+        if let Some(e) = e { hunt.record(&e, "accepted"); hunt.accepted(&e, src) }
+    }
+    hunt.finish(&dir);
+}
+
+#[test]
+fn crate_paths_in_batches() {
+    if !have_rustc() { return }
+    let dir = temp_dir("crate_paths");
+    let srcs = [r#"const N: i32 = 3; fn main() { println!("crate::N {}", crate  ::N); }"#.to_owned()];
+    assert_eq!(hunt_errors(&srcs, &dir), [None]);
+    assert_eq!(rustc_run_all(&srcs, &dir), [("crate::N 3\n".into(), End::Done)]);
+}
+
+#[test]
+fn control_characters_in_batches() {
+    if !have_rustc() { return }
+    let srcs = [r#"fn main() { for n in 1u8..=4 { print!("{}", n as char); } }"#.to_owned(), "fn main() { panic!() }".to_owned()];
+    let runs = rustc_run_all(&srcs, &temp_dir("control_chars"));
+    assert_eq!(runs[0], ("\x01\x02\x03\x04".into(), End::Done));
+    assert!(matches!(runs[1].1, End::Panic(..)));
+}
+
+#[test]
+fn errors_in_test_items() {
+    if !have_rustc() { return }
+    let dir = temp_dir("test_items");
+    let srcs = [
+        "fn main() {}".to_owned(),
+        "#[cfg(test)] mod tests { #[test] fn t() { missing(); } } fn main() {}".to_owned(),
+        "#[test] fn t() { assert_eq!(1, 1); } fn main() {}".to_owned(),
+    ];
+    let errors = hunt_errors(&srcs, &dir);
+    assert!(errors[0].is_none() && errors[2].is_none());
+    assert!(errors[1].as_deref().unwrap().contains("E0425"));
+    assert!(hunt_accepts(&srcs[1], &dir, 0).is_err());
 }

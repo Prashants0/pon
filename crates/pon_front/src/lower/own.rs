@@ -17,6 +17,8 @@ pub(super) struct Owned {
     gone: u32,
     /// It lasts as long as the variable that is being declared.
     pub lasts: bool,
+    /// It is an argument or part of what is being put together, and goes with that.
+    flight: bool,
 }
 
 impl Lower<'_, '_, '_> {
@@ -28,8 +30,30 @@ impl Lower<'_, '_, '_> {
     }
     pub(super) fn own_what(&mut self, what: What) {
         debug_assert!(self.dead || !matches!(what, What::Value(Place::Val(..), _)), "this place is gone after the block");
-        self.drops.push(Owned { what, exits: vec![], gone: NONE, lasts: false });
+        self.drops.push(Owned { what, exits: vec![], gone: NONE, lasts: false, flight: false });
     }
+    /// The same for a part of something that is not complete yet, until `disown`.
+    pub(super) fn own_part(&mut self, p: Place, t: Tv) {
+        let before = self.drops.len();
+        self.own(p, t);
+        if let Some(o) = self.drops.get_mut(before) { o.flight = true }
+    }
+    /// The same for a temporary value, which stays until the end of the statement, or with `lasts` as long as
+    /// the variable. If that is left before, all that is not complete there goes away first.
+    pub(super) fn own_temporary(&mut self, p: Place, t: Tv, lasts: bool) {
+        let before = self.drops.len();
+        self.own(p, t);
+        if self.drops.len() == before { return }
+        self.drops[before].lasts = lasts;
+        let floor = self.floor.min(before);
+        let at = floor + self.drops[floor..before].iter().rposition(|o| !o.flight && (o.lasts || !lasts)).map_or(0, |i| i + 1);
+        if at == before { return }
+        for o in &mut self.drops[at..] { o.exits.clear() }
+        self.drops[at..].rotate_right(1);
+    }
+    /// Begin a scope of its own for temporary values. Gives where it begins in `drops`, and what to set `floor` to
+    /// at its end.
+    pub(super) fn scope(&mut self) -> (usize, usize) { let base = self.drops.len(); (base, std::mem::replace(&mut self.floor, base)) }
     /// What was added since `drops` had the length `from` goes away just before what is at `p`.
     pub(super) fn own_after(&mut self, p: Place, from: usize) {
         let Some(i) = self.drops[..from].iter().rposition(|o| matches!(o.what, What::Value(q, _) if q == p)) else { return };
@@ -550,6 +574,7 @@ impl Lower<'_, '_, '_> {
         if self.tt.is_ref(s) || self.tt.is_ref(t) {
             let inner = |l: &Self, t: Tv| l.tt.get(t).map_or(UNIT, |d| l.c.vars.settle(d.elem));
             let (x, y) = (inner(self, s), inner(self, t));
+            if self.behind_words(s) != s { return self.ask_equal(a, b, x, no, ne) }
             if self.is_wide(s) || self.is_wide(t) || self.tt.is_ref(s) != self.tt.is_ref(t) {
                 // The other can lead to a `Vec` or an array.
                 let view = |l: &mut Self, at: Place, t: Tv, to: Tv| {
@@ -576,15 +601,7 @@ impl Lower<'_, '_, '_> {
                 let (v, w) = (self.view_at(a, s), self.view_at(b, t));
                 self.compare_lists(v, self.c.vars.settle(d.elem), w, self.c.vars.settle(e.elem), no);
             }
-            _ if self.has_own(s, Known::PartialEq) => {
-                // A tuple forwards != to its fields. Derived types and assert_ne! negate eq.
-                let ne = ne && self.forwards_operator(s, Known::PartialEq);
-                let method = if ne { "ne" } else { "eq" };
-                let (p, _) = self.ask_trait(Known::PartialEq, method, s, &[a, b], None);
-                let cond = self.load(p, Ty::Bool);
-                let cond = if ne { self.emit(Inst::Not { ty: Ty::Bool, a: cond }) } else { cond };
-                self.or_else(cond, no);
-            }
+            _ if self.has_own(s, Known::PartialEq) => self.ask_equal(a, b, s, no, ne),
             _ if matches!((a, b), (Place::Locals(_), _) | (_, Place::Locals(_))) || self.is_flat(s) => self.compare_fields(a, b, (s, t), no, false),
             _ => {
                 let callee = self.helper_of(s, Helper::Eq);
@@ -593,6 +610,15 @@ impl Lower<'_, '_, '_> {
                 self.or_else(cond, no);
             }
         }
+    }
+    /// The same for a type with an `eq` of its own. That of a `dyn` is at the two words that lead to it.
+    fn ask_equal(&mut self, a: Place, b: Place, t: Tv, no: Label, ne: bool) {
+        // A tuple forwards != to its fields. Derived types and assert_ne! negate eq.
+        let ne = ne && self.forwards_operator(t, Known::PartialEq);
+        let (p, _) = self.ask_trait(Known::PartialEq, if ne { "ne" } else { "eq" }, t, &[a, b], None);
+        let cond = self.load(p, Ty::Bool);
+        let cond = if ne { self.emit(Inst::Not { ty: Ty::Bool, a: cond }) } else { cond };
+        self.or_else(cond, no);
     }
     pub(super) fn compare_fields(&mut self, a: Place, b: Place, (s, t): (Tv, Tv), no: Label, ne: bool) {
         let tag = self.shape(s).tag;
