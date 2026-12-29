@@ -159,6 +159,9 @@ impl<'a, E: Error + 'a> From<E> for Box<dyn Error + 'a> { fn from(x: E) -> Box<d
 impl<'a> From<String> for Box<dyn Error + 'a> { fn from(x: String) -> Box<dyn Error + 'a> { Box::new(TextError(x)) } }
 impl<'a> From<Cow<'_>> for Box<dyn Error + 'a> { fn from(x: Cow<'_>) -> Box<dyn Error + 'a> { Box::new(TextError(x.into_owned())) } }
 impl<'a> From<&str> for Box<dyn Error + 'a> { fn from(x: &str) -> Box<dyn Error + 'a> { Box::new(TextError(x.to_string())) } }
+impl<'a, E: Error + Send + Sync + 'a> From<E> for Box<dyn Error + Send + Sync + 'a> { fn from(x: E) -> Box<dyn Error + Send + Sync + 'a> { Box::new(x) } }
+impl<'a> From<String> for Box<dyn Error + Send + Sync + 'a> { fn from(x: String) -> Box<dyn Error + Send + Sync + 'a> { Box::new(TextError(x)) } }
+impl<'a> From<&str> for Box<dyn Error + Send + Sync + 'a> { fn from(x: &str) -> Box<dyn Error + Send + Sync + 'a> { Box::new(TextError(x.to_string())) } }
 impl Error for Utf8Error {}
 impl Error for FromUtf8Error {}
 

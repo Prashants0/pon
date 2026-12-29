@@ -596,7 +596,7 @@ impl<'s> Flow<'_, '_, 's> {
             }
             Type::Ref(l, inner) | Type::RefMut(l, inner) => {
                 life(self, *l, run);
-                if let Type::Dyn(of) = &**inner && of.1 == LINK { return self.meet(&Type::Dyn(Box::new((of.0.clone(), *l))), args[0], run, found) }
+                if let Type::Dyn(of) = &**inner && of.1 == LINK { return self.meet(&Type::Dyn(Box::new((of.0.clone(), *l, of.2.clone()))), args[0], run, found) }
                 vec![inner]
             }
             Type::Slice(t) | Type::Vec(t) | Type::Option(t) => vec![t],

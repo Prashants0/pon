@@ -1850,6 +1850,11 @@ use std::io::Write;
 use std::env;
 fn main()->ExitCode{
  println!("{}",Command::new("/bin/sh").args(["-c","kill -PIPE $$"]).status().unwrap());
+ println!("{:?}",Command::new("/usr/bin/env").env_clear().env("Z","1").env("A","2").output().unwrap());
+ println!("{:?}",Command::new("").status().unwrap_err().kind());
+ println!("{:?}",env::var("CHECK_ME=x"));
+ println!("{:#?} {:#?} {:>30?}",std::time::UNIX_EPOCH,std::process::ExitStatus::default(),ExitCode::from(3));
+ println!("{:#?}",Command::new("echo").arg("hi").env("X","y").env_remove("PATH").current_dir(".").stdin(Stdio::null()).stdout(Stdio::inherit()).stderr(Stdio::piped()));
  let dir=env::current_dir().unwrap();
  env::set_current_dir(&dir).unwrap();
  println!("{:?} {:?} {}",env::var("CHECK_ME"),env::var_os("CHECK_ME"),env::vars().any(|(k,v)|k=="CHECK_ME" && v=="123"));
@@ -1956,8 +1961,12 @@ fn run_inherits_client_group_and_mask() {
     unsafe extern "C" { fn umask(mask: u16) -> u16; fn getpgrp() -> i32; }
     let e = Env::new();
     e.write("file.rs", r#"fn main(){std::fs::write("mask-test", "ok").unwrap();}"#);
-    e.write("group.rs", r#"fn main(){
-        let status = std::process::Command::new("/bin/sh").args(["-c","ps -o pgid= -p $$"]).status().unwrap();
+    e.write("group.rs", r#"use std::sync::atomic::{AtomicU32, Ordering};
+static N: AtomicU32 = AtomicU32::new(7);
+static SHELL: &str = "/bin/sh";
+fn main(){
+    assert_eq!(N.fetch_add(1, Ordering::SeqCst), 7);
+        let status = std::process::Command::new(SHELL).args(["-c","ps -o pgid= -p $$"]).status().unwrap();
         assert!(status.success());
         println!("{:?}", std::env::args().collect::<Vec<_>>());
     }"#);
@@ -2009,4 +2018,105 @@ fn daemon_runs_observe_client_limits() {
     assert_eq!(limited("run limit.rs", 256), direct(256));
     assert_eq!(limited("run limit.rs", 128), direct(128));
     e.daemon();
+}
+
+#[test]
+fn closed_stdout_is_not_reused_by_files() {
+    use std::os::unix::process::CommandExt;
+    unsafe extern "C" { fn close(fd: i32) -> i32; }
+    let e = Env::new();
+    e.write("closed.rs", r#"use std::io::Write;
+fn main() {
+    let mut f = std::fs::File::create("data").unwrap();
+    println!("should not enter the file");
+    f.write_all(b"saved").unwrap();
+}"#);
+    for mode in ["", " --release"] {
+        let built = e.pon(&format!("build{mode} --no-daemon closed.rs -o closed"));
+        assert_eq!(built.code, Some(0), "{built:?}");
+        let mut cmd = Command::new(e.path("closed"));
+        cmd.current_dir(e.path("."));
+        // SAFETY: close is async-signal-safe and only affects the child.
+        unsafe { cmd.pre_exec(|| { close(1); Ok(()) }); }
+        assert!(cmd.status().unwrap().success());
+        assert_eq!(fs::read(e.path("data")).unwrap(), b"saved");
+    }
+}
+
+#[test]
+fn edits_to_supertraits_invalidate_object_bounds() {
+    let e = Env::new();
+    for command in ["check a.pon --json", "build a.pon -o x --json", "build --release a.pon -o x --json"] {
+        for (bound, code) in [(": Send", 0), ("", 1), (": Send", 0)] {
+            e.write("a.pon", &format!("trait A{bound} {{}}
+                trait B: A {{}}
+                trait C: B {{}}
+                fn send<T: Send>(_: T) {{}}
+                fn f(x: Box<dyn C>) {{ send(x) }}
+                fn g(x: Box<dyn C>) -> Box<dyn C + Send> {{ x }}
+                fn main() {{}}"));
+            let warm = e.pon(command);
+            assert_eq!(warm.code, Some(code), "{warm:?}");
+            assert_eq!(warm, e.pon(&format!("{command} --no-daemon")));
+        }
+    }
+}
+
+#[test]
+fn stdin_read_ahead_before_child() {
+    let e = Env::new();
+    e.write("read.rs", r#"use std::process::{Command, Stdio};
+fn main() {
+    let mut line = String::new();
+    std::io::stdin().read_line(&mut line).unwrap();
+    let out = Command::new("/bin/cat").stdin(Stdio::inherit()).output().unwrap();
+    println!("{}", out.stdout.len());
+}"#);
+    e.write("lines", &"x\n".repeat(5000));
+    for mode in ["", " --no-daemon", " --release"] {
+        let out = e.cmd(&format!("run{mode} read.rs")).stdin(fs::File::open(e.path("lines")).unwrap()).output().unwrap();
+        assert!(out.status.success(), "{out:?}");
+        assert_eq!(out.stdout, b"1808\n");
+    }
+}
+
+#[test]
+fn opaque_result_changes_capture() {
+    let e = Env::new();
+    for (value, code) in [("Box::new(2)", 0), ("std::rc::Rc::new(2)", 1), ("Box::new(2)", 0)] {
+        e.write("a.pon", &format!("fn send<T: Send>(_: T) {{}}
+            fn get() -> impl Fn() -> i32 {{ let n = {value}; move || *n }}
+            fn main() {{ send(get()); }}"));
+        let warm = e.pon("check a.pon --json");
+        assert_eq!(warm.code, Some(code), "{warm:?}");
+        assert_eq!(warm, e.pon("check a.pon --json --no-daemon"));
+    }
+}
+
+#[path = "../../pon_front/tests/common/mixed.rs"]
+#[allow(dead_code)]
+mod mixed;
+
+#[test]
+fn mixed_pipelines_in_both_modes() {
+    let e = Env::new();
+    let mut r = kept::Rng(std::env::var("PON_FUZZ_SEED").ok().and_then(|s| s.parse().ok()).unwrap_or(1));
+    let mut src = mixed::ITEMS.to_owned();
+    let mut calls = String::new();
+    for n in 0..19 {
+        src += &format!("fn test{n}() {{ {} }}\n", mixed::body(&mut r));
+        calls += &format!("test{n}(); ");
+    }
+    src += &format!("fn main() {{ {calls} }}\n");
+    e.write("mixed.rs", &src);
+    e.write("mixed.pon", &src);
+    for (flag, mode) in [("-Copt-level=0", ""), ("-O", "--release")] {
+        let made = Command::new("rustc").args(["--edition", "2024", flag, "-Awarnings", "-o"]).arg(e.path("mixed")).arg(e.path("mixed.rs")).output().unwrap();
+        assert!(made.status.success(), "{}", String::from_utf8_lossy(&made.stderr));
+        let theirs = Command::new(e.path("mixed")).output().unwrap();
+        assert!(theirs.status.success());
+        let ours = e.pon(format!("run mixed.pon {mode}").trim_end());
+        assert_eq!(ours.code, Some(0), "{}", ours.err);
+        assert_eq!(ours.out.as_bytes(), theirs.stdout, "{src}");
+    }
 }

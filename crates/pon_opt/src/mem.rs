@@ -216,7 +216,8 @@ pub fn place(f: &Func, s: &Slots, addr: Value, off: i64, size: u64, range: impl 
     let id = of[at.0 as usize];
     p.base = match f.node(at).op {
         Op::SlotAddr(s) => Base::Slot(s.0),
-        Op::StrAddr(_) | Op::TableAddr(_) => Base::Text,
+        Op::StrAddr(_) => Base::Text,
+        Op::TableAddr(n) if f.tables[n as usize].writable.is_empty() => Base::Text,
         _ if id == NONE => Base::At(at),
         op => {
             if !matches!(op, Op::Param | Op::CallC { .. }) { p.index = Index::Other; span = None }
@@ -369,6 +370,7 @@ pub fn touches(f: &Func, s: &Slots, lent: &[Lent], op: &Op, ty: Ty, range: impl 
             out(Write::Shared, true, true);
             for &a in f.args(args) { let id = s.of[a.0 as usize]; if id != NONE { out(Write::Object(id), true, true) } }
         }
+        Op::Atomic { .. } => out(Write::All, true, true),
         Op::CallC { f: c, args } => {
             let a = f.args(args);
             let mut at = |i: usize, n: Option<i64>, reads, writes| out(Write::At(some(f, s, a[i], n)), reads, writes);
@@ -486,7 +488,7 @@ pub fn between(s: &Slots, preds: &Preds, dom: &Dom, own: &[Writes]) -> Vec<Write
 /// Does this take a call in machine code, which few registers survive?
 pub fn is_call(op: &Op, ty: Ty) -> bool {
     match op {
-        Op::Call { .. } | Op::CallAt { .. } | Op::CallC { .. } | Op::PrintStr(_) | Op::PrintVal(_) | Op::PrintFixed { .. } | Op::PrintBytes { .. }
+        Op::Call { .. } | Op::CallAt { .. } | Op::Atomic { .. } | Op::CallC { .. } | Op::PrintStr(_) | Op::PrintVal(_) | Op::PrintFixed { .. } | Op::PrintBytes { .. }
         | Op::Format { .. } | Op::FormatFixed { .. } | Op::PanicBytes { .. } => true,
         Op::Bin { op: BinOp::Rem, .. } => ty.is_float(),
         _ => false,

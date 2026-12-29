@@ -387,7 +387,7 @@ fn sys_bytes(p: usize) -> &'static [u8] {
 // getenv returns NULL for absent keys. Copy bytes before returning.
 fn sys_var(key: &OsStr) -> Option<OsString> {
     let mut name = key.as_encoded_bytes().to_vec();
-    if name.is_empty() || name.contains(&0) || name.contains(&61) { return None; }
+    if name.is_empty() || name.contains(&0) { return None; }
     name.push(0);
     let p = c_getenv(address(&name[..]));
     if p == 0 { None } else { Some(OsString { bytes: sys_bytes(p).to_vec() }) }
@@ -475,8 +475,10 @@ fn sys_env_strings(cmd: &Command) -> Vec<Vec<u8>> {
         }
         if let Some(v) = value { pairs.push_back((key.clone(), v.clone())); }
     }
+    let mut ordered: Vec<_> = pairs.into_iter().collect();
+    ordered.sort_by(|a, b| a.0.cmp(&b.0));
     let mut strings = Vec::new();
-    for (k, v) in pairs {
+    for (k, v) in ordered {
         let mut item = k.into_encoded_bytes();
         item.push(61);
         item.extend_from_slice(&v.bytes);
@@ -489,8 +491,10 @@ fn sys_spawn(cmd: &Command, capture: bool) -> IoResult<Child> {
     let mut strings = vec![cmd.program.bytes.clone()];
     for arg in &cmd.arguments { strings.push(arg.bytes.clone()); }
     let args = sys_table(&mut strings)?;
-    let mut environment = sys_env_strings(cmd);
-    let env = sys_table(&mut environment)?;
+    let inherit = !cmd.clear && cmd.changes.is_empty();
+    let mut environment = if inherit { Vec::new() } else { sys_env_strings(cmd) };
+    let table = sys_table(&mut environment)?;
+    let env = if inherit { load_usize(c__NSGetEnviron()) } else { address(&table[..]) };
     let mut holder = SysActions { value: 0 };
     let actions = address(&mut holder.value);
     sys_spawn_check(c_posix_spawn_file_actions_init(actions))?;
@@ -510,7 +514,7 @@ fn sys_spawn(cmd: &Command, capture: bool) -> IoResult<Child> {
     let defaults = 1u32 << (13 - 1);
     sys_spawn_check(c_posix_spawnattr_setsigdefault(attr, address(&defaults)))?;
     sys_spawn_check(c_posix_spawnattr_setflags(attr, 4))?; // POSIX_SPAWN_SETSIGDEF
-    sys_launch(address(&mut pid), &cmd.program, &args, actions, attr, &env, &environment)?;
+    sys_launch(address(&mut pid), cmd, &args, actions, attr, env, &environment)?;
     let stdin = input.map(|file| ChildStdin { file });
     let stdout = output.map(|file| ChildStdout { file });
     let stderr = errors.map(|file| ChildStderr { file });
@@ -581,9 +585,12 @@ fn c_text(p: usize) -> Result<String, Utf8Error> {
 }
 // Darwin's posix_spawnp searches the parent's PATH. Supply explicit candidates
 // when the child has a different PATH, keeping argv[0] as the caller wrote it.
-fn sys_launch(pid: usize, program: &OsString, args: &[usize], actions: usize, attr: usize, env: &[usize], vars: &[Vec<u8>]) -> IoResult<()> {
-    if program.bytes.contains(&47) {
-        return sys_spawn_check(c_posix_spawnp(pid, args[0], actions, attr, address(args), address(env)));
+fn sys_launch(pid: usize, cmd: &Command, args: &[usize], actions: usize, attr: usize, env: usize, vars: &[Vec<u8>]) -> IoResult<()> {
+    let program = &cmd.program;
+    let inherit = !cmd.clear && cmd.changes.is_empty();
+    if program.bytes.is_empty() { return Err(IoError::from_raw_os_error(2)); }
+    if inherit || program.bytes.contains(&47) {
+        return sys_spawn_check(c_posix_spawnp(pid, args[0], actions, attr, address(args), env));
     }
     let mut search = &b"/usr/bin:/bin:/usr/sbin:/sbin"[..];
     for entry in vars {
@@ -601,7 +608,7 @@ fn sys_launch(pid: usize, program: &OsString, args: &[usize], actions: usize, at
         path.push(47);
         path.extend_from_slice(&program.bytes);
         path.push(0);
-        match c_posix_spawnp(pid, address(&path[..]), actions, attr, address(args), address(env)) {
+        match c_posix_spawnp(pid, address(&path[..]), actions, attr, address(args), env) {
             0 => return Ok(()),
             2 | 20 => {},
             13 => code = 13,
@@ -718,7 +725,7 @@ impl Iterator for Args {
         if self.front == self.end { return None; }
         let p = self.front;
         self.front += 8;
-        Some(c_text(load_usize(p)).unwrap())
+        Some(OsString { bytes: sys_bytes(load_usize(p)).to_vec() }.into_string().unwrap())
     }
     fn size_hint(&self) -> (usize, Option<usize>) {
         let n = (self.end - self.front) / 8;
@@ -730,6 +737,6 @@ impl DoubleEndedIterator for Args {
     fn next_back(&mut self) -> Option<String> {
         if self.front == self.end { return None; }
         self.end -= 8;
-        Some(c_text(load_usize(self.end)).unwrap())
+        Some(OsString { bytes: sys_bytes(load_usize(self.end)).to_vec() }.into_string().unwrap())
     }
 }

@@ -60,7 +60,7 @@ pub fn verify(f: &Func) -> Result<(), String> {
                 let floats = f.args(args).iter().filter(|&&a| f.nodes.get(a.0 as usize).is_some_and(|n| n.ty.is_float())).count();
                 if floats > 8 || args.len as usize - floats > 8 { return Err(format!("{v:?}: too many arguments")); }
             }
-            if let Op::CallC { args, .. } = node.op && (args.start + args.len) as usize > f.pool.len() { return Err(format!("{v:?}: bad argument range")); }
+            if let Op::CallC { args, .. } | Op::Atomic { args, .. } = node.op && args.start as usize + args.len as usize > f.pool.len() { return Err(format!("{v:?}: bad argument range")); }
             let mut bad = None;
             node.op.operands(&f.pool, |u| if let Err(e) = usable(u, b, i) { bad.get_or_insert(e); });
             if let Some(e) = bad { return Err(e); }
@@ -92,6 +92,7 @@ pub fn verify(f: &Func) -> Result<(), String> {
                 Op::Call { .. } => true,
                 Op::CallAt { args } => f.args(args).last().is_some_and(|&a| t(a) == Ty::Usize),
                 Op::FnAddr(_) => node.ty == Ty::Usize,
+                Op::Atomic { op, ty, args } => op.ret(ty) == node.ty && op.valid(ty, &f.args(args).iter().map(|&v| t(v)).collect::<Vec<_>>()),
                 Op::CallC { f: c, args } => {
                     let (params, ret) = c.sig();
                     ret == node.ty && f.args(args).iter().map(|&a| t(a)).eq(params.iter().copied())

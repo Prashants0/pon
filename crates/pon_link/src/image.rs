@@ -24,7 +24,7 @@ struct Control4 { hdr: CmsgHdr, fds: [c_int; 4] }
 
 #[repr(C)]
 #[derive(Clone, Copy)]
-struct LaunchMsg { start: usize, got: usize, lines: usize, total: usize, links: usize, process: usize }
+struct LaunchMsg { writable: usize, start: usize, got: usize, lines: usize, total: usize, links: usize, process: usize }
 
 #[repr(C)]
 struct RLimit { cur: u64, max: u64 }
@@ -172,7 +172,7 @@ impl Image {
     pub fn load(p: &Program) -> Result<Image, String> {
         let l = Layout::new(p, 0)?;
         let imports = imports()?;
-        Self::map(l.start, l.got, l.total, l.heap, l.links(), |buf| {
+        Self::map(l.start, l.got, l.writable, l.total, l.heap, l.links(), |buf| {
             l.emit(buf)?;
             for (slot, i) in buf[l.got..l.tables()].chunks_exact_mut(8).zip(&l.imports) {
                 slot.copy_from_slice(&imports[i.index()].to_le_bytes());
@@ -191,22 +191,22 @@ impl Image {
             slot.copy_from_slice(&i.index().to_le_bytes());
         }
         for at in l.links() { buf.extend(at.to_le_bytes()); }
-        for n in [l.start, l.got, l.tables(), l.total, l.heap] { buf.extend(n.to_le_bytes()); }
+        for n in [l.start, l.got, l.tables(), l.writable, l.total, l.heap] { buf.extend(n.to_le_bytes()); }
         Ok(buf)
     }
 
     pub fn unpack(data: &[u8]) -> Result<Image, String> {
         let bad = "invalid program image";
-        let (bytes, trailer) = data.split_last_chunk::<40>().ok_or(bad)?;
-        let [start, got, tables, total, heap] = std::array::from_fn(|i| {
+        let (bytes, trailer) = data.split_last_chunk::<48>().ok_or(bad)?;
+        let [start, got, tables, writable, total, heap] = std::array::from_fn(|i| {
             usize::from_le_bytes(trailer[i*8..][..8].try_into().unwrap())
         });
-        if start >= got || got > tables || tables > total || total > bytes.len()
+        if start >= got || got > tables || tables > writable || writable > total || writable % PAGE != 0 || total > bytes.len()
             || got % PAGE != 0 || total % PAGE != 0 || tables % 8 != 0 || bytes.len() % 4 != 0
             || (heap != 0 && heap != HEAP_SIZE) { return Err(bad.into()); }
         let imports = imports()?;
         let links = bytes[total..].chunks_exact(4).map(|b| u32::from_le_bytes(b.try_into().unwrap()));
-        Self::map(start, got, total, heap, links, |buf| {
+        Self::map(start, got, writable, total, heap, links, |buf| {
             buf[..total].copy_from_slice(&bytes[..total]);
             for slot in buf[got..tables].chunks_exact_mut(8) {
                 let index = usize::from_le_bytes((&*slot).try_into().unwrap());
@@ -216,7 +216,7 @@ impl Image {
         })
     }
 
-    fn map(start: usize, got: usize, total: usize, heap: usize, links: impl IntoIterator<Item=u32>,
+    fn map(start: usize, got: usize, writable: usize, total: usize, heap: usize, links: impl IntoIterator<Item=u32>,
            emit: impl FnOnce(&mut [u8]) -> Result<(), String>) -> Result<Image, String> {
         let len = total.checked_add(heap).ok_or("program too large")?;
         // SAFETY: a fresh mapping; the result is checked.
@@ -236,7 +236,7 @@ impl Image {
         // SAFETY: both ranges are whole pages of the mapping; `buf` is not used again.
         unsafe {
             if mprotect(base, got, PROT_READ | PROT_EXEC) != 0
-                || mprotect(base.byte_add(got), total - got, PROT_READ) != 0
+                || mprotect(base.byte_add(got), writable - got, PROT_READ) != 0
             {
                 return Err(os_error("cannot make memory executable"));
             }
@@ -487,7 +487,7 @@ impl Standby {
         for (to, at) in buf[l.total..].chunks_exact_mut(4).zip(&links) { to.copy_from_slice(&at.to_le_bytes()) }
         buf[payload..].copy_from_slice(process);
         let link_time = t.elapsed();
-        let mut launch = LaunchMsg { start: l.start, got: l.got, lines: l.lines, total: l.total, links: links.len(), process: process.len() };
+        let mut launch = LaunchMsg { writable: l.writable, start: l.start, got: l.got, lines: l.lines, total: l.total, links: links.len(), process: process.len() };
         let c_len = (size_of::<CmsgHdr>() + 4 * 4) as u32;
         let mut ctrl = Control4 {
             hdr: CmsgHdr { len: c_len, level: SOL_SOCKET, kind: SCM_RIGHTS },
@@ -653,7 +653,7 @@ pub fn standby_main() -> ! {
         install_process(&process);
         munmap(src, STANDBY_CAP);
         if mprotect(code, launch.got, PROT_READ | PROT_EXEC) != 0
-            || mprotect((code as *mut u8).add(launch.got).cast(), total - launch.got, PROT_READ) != 0
+            || mprotect((code as *mut u8).add(launch.got).cast(), launch.writable - launch.got, PROT_READ) != 0
         {
             _exit(126);
         }

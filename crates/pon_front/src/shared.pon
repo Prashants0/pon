@@ -269,3 +269,8 @@ impl<T: Debug> Debug for RefCell<T> {
 impl<T: Copy + Debug> Debug for Cell<T> {
     fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { f.debug_struct("Cell").field("value", &self.get()).finish() }
 }
+
+
+// These follow from the fields of a type, including what a closure keeps.
+pub trait Send {}
+pub trait Sync {}

@@ -345,6 +345,11 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
     /// may turn into others, as in Rust.
     fn coerce(&mut self, node: u32, found: Tv, want: Tv) -> bool {
         let (f, w) = (self.res(found), self.res(want));
+        // Returning a recursive call does not constrain its own hidden type.
+        if is_param(f) && let Some((of, env, i)) = &self.tt.param(f).hidden
+            && let Some((this, own)) = &self.tt.checked && of == this
+            && env.iter().zip(own).all(|(a, b)| self.tt.same(*a, *b))
+            && self.tt.hiding.get(*i as usize).is_some_and(|&v| v == want || self.res(v) == w || !self.is_unknown(w) && self.tt.unify(v, w)) { return true }
         if self.tt.is_pointer(w) && self.tt.called_as(f).is_some() && (!self.tt.is_pointer(f) || !self.tt.same(f, w) && !self.is_exact(node)) { return self.point(node, f, w) }
         if f >= STRUCT && let (Some((b, x)), Some((c, o))) = (self.tt.owner(f), self.tt.owner(w)) && b == c && !self.is_unknown(x) && x != o {
             if self.tt.is_object(o) { return self.become_object(node, w, x, o) }
@@ -497,6 +502,7 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
 
     /// `params` are the types in `h`.
     pub fn function(&mut self, h: &Header, params: &[Tv], body: u32) {
+        if !self.p.uses.is_empty() && self.tt.modules().is_none() && !self.tt.frame.std { self.check_imports() }
         for (p, &ty) in h.params.iter().zip(params) {
             let i = self.declare(p.name, p.hash, ty, p.mutable, true);
             self.c.decls[i as usize].fixed = p.ty.is_literal();
@@ -653,7 +659,9 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
         for i in 0..self.c.decls.len() {
             let d = self.c.decls[i];
             let t = self.res(d.ty);
-            if is_var(t) && self.tt.vars.state(t) == ANY || !told && self.is_open(t) {
+            if t >= DEF && self.tt.is_unsized(t) {
+                self.report("unsized-value", (d.start, d.end), format!("a local variable cannot hold an unsized `{}`; use a reference", self.show(t)), None);
+            } else if is_var(t) && self.tt.vars.state(t) == ANY || !told && self.is_open(t) {
                 let msg = format!("cannot tell the type of `{}`; write it, as in `let {0}: i32;`", self.text((d.start, d.end)));
                 self.report("unknown-type", (d.start, d.end), msg, None);
             }
@@ -774,6 +782,26 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
             })
     }
 
+    /// Block imports must resolve even if no expression mentions them.
+    /// Files with modules already do this in Parser::brought.
+    #[cold]
+    fn check_imports(&mut self) {
+        for u in &self.p.uses {
+            let i = &u.is;
+            let path = self.tt.real(&i.path);
+            if path.starts_with("std::") && crate::names::exists(&path) { continue }
+            let (of, part) = path.split_once("::").map_or((&*path, None), |(a, b)| (a, Some(b)));
+            if let Some((sym, sig)) = self.tt.look(of) {
+                self.tt.used(sym);
+                if part.is_none() && !i.name.is_empty() { continue }
+                if let Sig::Struct(s) = sig && let Some(v) = &s.variants
+                    && part.is_none_or(|p| v.iter().any(|a| &*a.name == p)) { continue }
+            } else if matches!(of, "Option" | "Result") && part.is_none_or(|p| matches!((of, p),
+                ("Option", "Some" | "None") | ("Result", "Ok" | "Err"))) { continue }
+            self.p.diags.push(crate::diag("unknown-path", i.at.0, i.at.1, format!("there is no `{path}` to import here")));
+        }
+    }
+
     fn block(&mut self, b: Node, exp: Exp) -> Tv {
         let base = self.scope.len();
         for i in b.a..b.a + b.b {
@@ -849,7 +877,7 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
                 self.stays(n.b, self.res(t));
                 ty = if t == NEVER { self.new_var(ANY_NEVER) } else { t };
             }
-            if ty >= STRUCT && self.tt.holds(&self.tt.vars, self.res(ty)) { self.extend(n.b, LASTS) }
+            if ty >= STRUCT && n.flags & SEMI == 0 && self.tt.holds(&self.tt.vars, self.res(ty)) { self.extend(n.b, LASTS) }
         } else {
             self.c.needs_flow = true;
             if ann.is_none() { ty = self.new_var(ANY) }
@@ -1101,20 +1129,22 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
         self.tt.frame.std = crate::is_std(sym);
         let v = self.tt.constant(sym);
         self.tt.frame.std = outer;
-        if let (Ok((t, i)), Some(Sig::Const(c))) = (&v, self.sigs.signature(sym)) && c.place { return self.place_of(id, *t, *i) }
+        if let (Ok((t, i)), Some(Sig::Const(c))) = (&v, self.sigs.signature(sym)) && c.place { return self.place_of(id, *t, *i, sym) }
         self.constant_is(id, v)
     }
     /// A `static` of type `t` is what a reference to it leads to, so all rules for places behind a `&` hold.
-    fn place_of(&mut self, id: u32, t: Tv, v: u64) -> Tv {
+    fn place_of(&mut self, id: u32, t: Tv, v: u64, sym: SymId) -> Tv {
         let value = match t {
             REF_STR => Tree::Text(self.tt.texts[v as usize].clone()).into(),
             UNIT => Tree::Parts(NONE, vec![]).into(),
             _ if is_single(t) => Tree::Bits(v).into(),
             _ => self.tt.trees[v as usize].clone(),
         };
-        self.p.trees.push(Tree::Link(value).into());
+        let shared = self.tt.holds_cell(&self.tt.vars, t);
+        self.p.trees.push(if shared { Tree::Static(sym, value) } else { Tree::Link(value) }.into());
         let n = &mut self.p.nodes[id as usize];
         (n.kind, n.op, n.a, n.c) = (K::Table, 0, self.p.trees.len() as u32 - 1, NONE);
+        if shared { n.op = 1 }
         (self.heavy, self.c.needs_flow) = (true, true);
         self.c.tys[id as usize] = self.tt.def(Kind::Ref, t, 0);
         self.wrap(id, K::Deref, t);
@@ -1732,6 +1762,13 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
         let (a, b) = (self.res(a), self.res(b));
         if a == ERR || b == ERR { return true }
         let (Some(x), Some(y)) = (self.tt.get(a), self.tt.get(b)) else {
+            // In a list comparison neither an unconstrained number nor a
+            // diverging element fixes the other. Rust defaults them separately.
+            if is_var(a) && is_var(b) && matches!((self.tt.vars.state(a), self.tt.vars.state(b)),
+                (ANY_NEVER, INT | FLOAT) | (INT | FLOAT, ANY_NEVER)) {
+                self.unknown_type(node);
+                return false;
+            }
             // A number on the left settles what is on the right, because it can be compared
             // with nothing else.
             if self.is_unknown(a) && !self.is_unknown(b) || self.is_unknown(b) && a >= STRUCT && !self.is_unknown(a) {
@@ -1871,6 +1908,9 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
             return self.report("bad-cast", (n.start, n.end), format!("`{}` has a `drop`, so `as` cannot make a number of it", self.show(from)), None);
         }
         let n = self.node(id);
+        if is_int_ty(to) && (self.tt.is_pointer(from) || self.c.inner.iter().any(|c| c.named && c.ty == from)) {
+            return self.report("unsupported", (n.start, n.end), "casting a function address to an integer is not supported".into(), None);
+        }
         if let Some(star) = self.star_fix(n.a, from) {
             let m = format!("`{}` cannot be converted to `{}` with `as`", self.show(from), self.show(to));
             return self.report("bad-cast", (n.start, n.end), m, Some(star));
@@ -1997,7 +2037,8 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
         }
         // What refers to a list or text leads straight to its memory, not to the variable.
         let direct = to.is_some_and(|w| if self.is_reference(t) { !self.is_reference(w) && !self.is_unknown(w) } else { self.tt.is_unsized(w) }) && !matches!(self.tt.kind(t), Some(Kind::Array));
-        if !direct { if self.tt.is_ref(t) { self.keep_place(n.a) } else if !brief { self.fix_address(n.a) } }
+        // An outer borrow may keep this reference even when the target needs fewer layers.
+        if self.is_reference(t) { self.keep_place(n.a) } else if !direct && !brief { self.fix_address(n.a) }
         self.tt.def(if n.op & PASS_MUT != 0 { Kind::RefMut } else { Kind::Ref }, t, 0)
     }
 
@@ -2332,7 +2373,7 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
         self.report("not-clone", at, m, None);
     }
     /// What a closure keeps is known later.
-    fn kept_too(&mut self, at: (u32, u32), t: Tv, k: Known) { if !self.tt.closures.is_empty() && self.tt.has_new_closure(t) { self.tt.copied.push((t, k, at)) } }
+    fn kept_too(&mut self, at: (u32, u32), t: Tv, k: Known) { if !self.tt.closures.is_empty() && self.tt.has_new_closure(t) { self.tt.copied.push((t, instance::known_sym(k as usize), at)) } }
     fn copied(&mut self, at: (u32, u32), t: Tv) {
         if self.is_open(t) { return self.waits.push((Wait::Copy, at, t)) }
         if self.tt.is_copy(&self.tt.vars, t) { return self.kept_too(at, t, Known::Copy) }
@@ -2780,6 +2821,18 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
             self.p.strs.push(text.into());
             return Some(REF_STR);
         }
+        if let Some(name) = name.strip_prefix(b"atomic_") {
+            let i = special::ATOMICS.iter().position(|a| a.0 == name)?;
+            let op = special::ATOMICS[i].1;
+            let t = if op.inputs() == 0 { UNIT } else { self.written(BIG_TY, self.p.extra[(n.b + n.c) as usize])? };
+            for j in 0..n.c {
+                let want = if j as usize >= op.inputs() { U8 } else if j == 0 { USIZE } else { t };
+                self.argument(self.p.extra[(n.b + j) as usize], want);
+            }
+            self.p.nodes[id as usize] = Node { kind: K::Raw, op: special::ATOMIC + i as u8, a: t, ..n };
+            (self.heavy, self.c.keeps) = (true, true);
+            return Some(if op.ret(crate::types::machine(t)) == pon_ir::Ty::Unit { UNIT } else { t });
+        }
         let op = match name {
             b"order" => special::ORDER, b"total" => special::TOTAL, b"default_of" => special::DEFAULT, b"cloned" => special::CLONED,
             b"array_length" => special::ARRAY_LENGTH, b"step" => special::STEP, b"address" => special::ADDRESS, b"extent" => special::EXTENT, b"refer" => special::REFER, b"read" => special::READ, b"write" => special::WRITE, b"blank" => special::BLANK, b"zeroed" => special::ZEROED, b"copy" => special::COPY, b"ordering" => special::ORDERING, b"shown" => special::SHOWN, b"shown_debug" => special::SHOWN_DEBUG, b"hashed" => special::HASHED, b"dropped" => special::DROPPED, b"emptied" => special::EMPTIED,
@@ -3179,11 +3232,28 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
         let at = self.span(id);
         if self.tt.is_object(x) {
             if self.unify(x, o) { return true }
+            let from = self.tt.as_struct(x).unwrap();
+            let to = self.tt.as_struct(o).unwrap();
+            let target = self.tt.auto_trait(to.sym);
+            let available = self.tt.asked_for(from.sym).into_iter().fold(from.markers, |bits, sym| bits | self.tt.auto_trait(sym));
+            if (target != 0 || from.sym == to.sym && from.args.len() == to.args.len()
+                && from.args.iter().zip(&to.args).all(|(&a, &b)| self.tt.same(a, b)))
+                && (target | to.markers) & !available == 0 {
+                self.c.tys[id as usize] = want;
+                return true
+            }
             let m = format!("a `{}` does not turn into a `{}` here; write a function that takes the one it is", self.show(x), self.show(o));
             self.report("type-mismatch", at, m, None);
             return false;
         }
         let Some(is) = self.tt.object_traits(o).into_iter().next() else { return false };
+        let markers = self.tt.as_struct(o).unwrap().markers;
+        for (bit, name) in [(crate::types::SEND, "Send"), (crate::types::SYNC, "Sync")] {
+            if markers & bit != 0 {
+                let of = instance::std_item(name).unwrap().0;
+                self.tt.wants.push(Want { is: Trait { of, args: vec![x] }, assoc: vec![], at, by: None });
+            }
+        }
         // It must last until the reference is gone, and have an address.
         if let Node { kind: K::Ref, a, .. } = self.node(id) { if self.is_reference(x) { self.keep_place(a) } else { self.fix_address(a) } }
         let assoc = self.tt.object_names(&is).into_iter().filter_map(|n| self.tt.object_assoc(&is, &n).map(|t| (n, t))).collect();
@@ -3418,18 +3488,26 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
         if so_far == NEVER || t == NEVER { return if t == NEVER { so_far } else { t } }
         // Nothing says which type is wanted, so a `&mut` is not lent but moved.
         let (f, w) = (self.res(t), self.res(so_far));
+        // Earlier arms can forget auto traits without changing their vtable.
+        if let (Some(x), Some(y)) = (self.tt.boxed(w), self.tt.boxed(f))
+            && let (Some(a), Some(b)) = (self.tt.as_struct(x), self.tt.as_struct(y))
+            && a.object && b.object && a.sym == b.sym && a.markers != b.markers && b.markers & !a.markers == 0
+            && a.args.len() == b.args.len() && a.args.iter().zip(&b.args).all(|(&x, &y)| self.tt.same(x, y)) {
+            return f
+        }
         if self.tt.kind(w) == Some(Kind::RefMut) && self.tt.kind(f) == Some(Kind::RefMut) {
             if !self.unify(f, w) { self.mismatch(node, f, w, false) }
         } else {
             // The value of a block has left its place before it turns into another reference.
-            if self.is_reference(w) && self.tt.kind(f) == Some(Kind::RefMut) && self.node(node).kind == K::Block {
+            // A bare break contributes unit, not the type of the break node.
+            let found = if self.is_reference(w) && self.tt.kind(f) == Some(Kind::RefMut) && self.node(node).kind == K::Block {
                 let to = self.behind(f);
                 self.star(node);
                 let t = self.tt.def(Kind::Ref, to, 0);
                 self.wrap(node, K::Ref, t);
-            }
-            let t = self.c.tys[node as usize];
-            self.coerce(node, t, so_far);
+                t
+            } else { t };
+            self.coerce(node, found, so_far);
         }
         if self.res(so_far) == ERR { t } else { so_far }
     }

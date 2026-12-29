@@ -141,10 +141,10 @@ impl Display for SystemTimeError {
     fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { f.write_str("second time provided was later than self") }
 }
 impl Debug for SystemTime {
-    fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { write!(f, "SystemTime {{ tv_sec: {}, tv_nsec: {} }}", self.seconds, self.nanos) }
+    fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { f.debug_struct("SystemTime").field("tv_sec", &self.seconds).field("tv_nsec", &self.nanos).finish() }
 }
 impl Debug for Instant {
-    fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { write!(f, "Instant {{ tv_sec: {}, tv_nsec: {} }}", self.time.seconds, self.time.nanos) }
+    fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { f.debug_struct("Instant").field("tv_sec", &self.time.seconds).field("tv_nsec", &self.time.nanos).finish() }
 }
 impl Instant {
     pub fn checked_duration_since(&self, earlier: Instant) -> Option<Duration> { self.time.duration_since(earlier.time).ok() }
@@ -172,11 +172,11 @@ impl AddAssign<Duration> for SystemTime { fn add_assign(&mut self, d: Duration) 
 impl SubAssign<Duration> for SystemTime { fn sub_assign(&mut self, d: Duration) { *self = *self - d; } }
 impl Add<Duration> for SystemTime {
     type Output = SystemTime;
-    fn add(self, d: Duration) -> SystemTime { self.checked_add(d).expect("overflow when adding duration to instant") }
+    fn add(self, d: Duration) -> SystemTime { self.checked_add(d).expect("overflow when adding duration to `SystemTime`") }
 }
 impl Sub<Duration> for SystemTime {
     type Output = SystemTime;
-    fn sub(self, d: Duration) -> SystemTime { self.checked_sub(d).expect("overflow when subtracting duration from instant") }
+    fn sub(self, d: Duration) -> SystemTime { self.checked_sub(d).expect("overflow when subtracting duration from `SystemTime`") }
 }
 impl AddAssign<Duration> for Duration { fn add_assign(&mut self, d: Duration) { *self = *self + d; } }
 impl SubAssign<Duration> for Duration { fn sub_assign(&mut self, d: Duration) { *self = *self - d; } }

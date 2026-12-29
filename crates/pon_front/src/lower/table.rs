@@ -3,7 +3,7 @@ use super::*;
 use crate::consts;
 
 impl Lower<'_, '_, '_> {
-    /// Where the constant at a Table node lies, which nothing may change.
+    /// Where the value at a Table node lies.
     #[inline(never)]
     pub(super) fn table(&mut self, id: u32) -> Place {
         let tree = self.p.trees[self.p.nodes[id as usize].a as usize].clone();
@@ -49,7 +49,11 @@ impl Lower<'_, '_, '_> {
         let elem = self.tt.get(t).filter(|d| !d.kind.is_compound()).map(|d| self.c.vars.settle(d.elem));
         if t == REF_STR || self.tt.is_ref(t) {
             // The checker looks through references that are not needed.
-            let mut to = if let Tree::Link(to) = &**tree { to } else { tree };
+            let mut to = match &**tree {
+                Tree::Link(to) => to,
+                Tree::Static(_, to) => to,
+                _ => tree,
+            };
             let elem = elem.filter(|_| t != REF_STR).unwrap_or(STR);
             while !self.is_reference(elem) && let Tree::Link(i) = &**to { to = i }
             let (one, len) = match (self.tt.get(elem), &**to) {
@@ -59,6 +63,7 @@ impl Lower<'_, '_, '_> {
                 (Some(d), Tree::Bytes(b)) if d.kind == Kind::Slice => (self.layout(d.elem), Some(b.len() as u64)),
                 _ => (self.layout(elem), None),
             };
+            if let Tree::Static(sym, _) = &**tree { table.writable.push((at as u32, *sym, one.align)) }
             let place = table.bytes.len().next_multiple_of(one.align as usize);
             table.bytes.resize(place + one.size as usize * len.unwrap_or(1) as usize, 0);
             put(table, at, place as u64, 8);

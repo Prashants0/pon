@@ -100,8 +100,10 @@ pub fn closures(p: &mut Parser, c: &mut Checked, tt: &mut Types, head: Head, pla
         }
     }
     for (t, k, at) in std::mem::take(&mut tt.copied) {
-        if tt.has(&tt.vars, t, k) { continue }
-        let m = format!("this closure keeps something that is not `{0}`, so it is not `{0}` itself", crate::Known::NAMES[k as usize]);
+        if let Some(known) = crate::instance::known(k) {
+            if tt.has(&tt.vars, t, known) { continue }
+        } else if matches!(tt.auto_answer(t, tt.auto_trait(k)), crate::traits::Answer::Yes(_)) { continue }
+        let m = format!("this closure keeps something that is not `{0}`, so it is not `{0}` itself", tt.sigs.name(k));
         p.diags.push(diag("missing-trait", at.0, at.1, m));
     }
 }

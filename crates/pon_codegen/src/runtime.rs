@@ -9,6 +9,7 @@ use std::sync::Arc;
 pub fn all(report: Option<u32>) -> Vec<(Runtime, CompiledFn)> {
     vec![
         (Runtime::Start, start()),
+        (Runtime::StartIo, start_io()),
         (Runtime::Panic, panic(report)),
         (Runtime::PanicBounds, panic_bounds(report)),
         (Runtime::PrintBytes, print_bytes()),
@@ -47,7 +48,7 @@ impl Asm {
         self.address(reg, Target::Str(self.0.strs.len() as u32 - 1));
     }
     fn table(&mut self, reg: u32, bytes: Vec<u8>) {
-        self.0.tables.push(Arc::new(Table { bytes, links: vec![], funcs: vec![] }));
+        self.0.tables.push(Arc::new(Table { writable: vec![], bytes, links: vec![], funcs: vec![] }));
         self.address(reg, Target::Table(self.0.tables.len() as u32 - 1));
     }
     /// A branch forward; `land` says where to.
@@ -63,6 +64,36 @@ impl Asm {
         let at = self.skip(word);
         crate::patch(self.0.code.arm64_mut(), at, to);
     }
+}
+
+// A closed standard descriptor must not be reused for a user's file or pipe.
+// __fcntl and __open are Darwin's fixed-argument entries. Before main no
+// other thread can take the lowest free descriptor between the two calls.
+fn start_io() -> CompiledFn {
+    let mut a = Asm::default();
+    a.put(&[stp_pre(FP, LR, SP, -16), add_imm(true, FP, SP, 0)]);
+    for fd in 0..3 {
+        a.put(&[movz(false, 0, fd, 0), movz(false, 1, 1, 0), movz(true, 2, 0, 0)]); // F_GETFD
+        a.import(Import::C(CFn::Fcntl));
+        a.put(&[subs_imm(false, ZR, 0, 0)]);
+        let present = a.skip(b_cond(GE));
+        a.text(0, "/dev/null");
+        a.put(&[movz(false, 1, 2, 0), movz(false, 2, 0, 0)]); // O_RDWR
+        a.import(Import::C(CFn::Open));
+        a.put(&[subs_imm(false, ZR, 0, fd)]);
+        let filled = a.skip(b_cond(EQ));
+        a.put(&[movz(false, 0, 126, 0)]);
+        a.import(Import::Exit);
+        a.land(filled);
+        a.land(present);
+    }
+    // Match the amount Rust reads ahead before handing stdin to a child.
+    a.import(Import::C(CFn::Stdin));
+    a.put(&[ldr_x(0, 0, 0), movz(true, 1, 0, 0), movz(false, 2, 0, 0), movz(true, 3, 8192, 0)]);
+    a.import(Import::Setvbuf);
+    a.put(&[ldp_post(FP, LR, SP, 16)]);
+    a.branch(Target::Runtime(Runtime::Start));
+    a.0
 }
 
 fn start() -> CompiledFn {
