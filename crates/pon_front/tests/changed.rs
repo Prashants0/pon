@@ -178,3 +178,30 @@ fn syntax_errors_do_not_hide_later_programs() {
         if i % 3 == 2 { assert!(e.as_deref().unwrap().contains("E0308")) }
     }
 }
+
+// Most pairs are deliberately unrelated. Only ask rustc about the ones
+// Pon accepts. Even while diagnosing a mismatch it must never project a
+// pattern field from the wrong kind of type.
+#[test]
+fn pattern_shapes() {
+    if !have_rustc() { return }
+    let dir = temp_dir("patterns");
+    let mut hunt = Hunt::default();
+    let mut accepted = vec![];
+    let items = "struct P { n: i32 } struct Q(i32); enum E { A, B(i32), C { n: i32 } }";
+    for ty in ["()", "bool", "i32", "char", "f64", "&str", "String", "P", "Q", "E", "(i32, i32)", "Option<i32>",
+               "Result<i32, bool>", "[i32; 1]", "Vec<i32>", "&[i32]", "Box<i32>", "&dyn std::fmt::Debug"] {
+        for by in ["", "&", "&mut ", "&&", "&mut &"] {
+            for pat in ["_", "v", "ref v", "&v", "&mut v", "()", "true", "0", "'a'", "\"x\"", "0..=2", "1 | 2",
+                        "P { n: v }", "Q(v)", "E::A", "E::B(v)", "E::C { n: v }", "(v, _)", "Some(v)", "None",
+                        "Ok(v)", "Err(v)", "[v, ..]", "[v, _]", "v @ [..]", "Some(Ok(v))"] {
+                let src = format!("{items} fn f(x: {by}{ty}) {{ if let {pat} = x {{ }} }} fn main() {{}}");
+                if let Some(Ok(_)) = hunt.check(&src, None) { accepted.push(src) }
+            }
+        }
+    }
+    for (src, e) in accepted.iter().zip(rustc_rejects(&accepted, &dir)) {
+        if let Some(e) = e { hunt.record(&e, "accepted"); hunt.accepted(&e, src) }
+    }
+    hunt.finish(&dir);
+}
