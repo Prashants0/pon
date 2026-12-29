@@ -9,7 +9,7 @@ jobs:
     timeout-minutes: 60
     strategy:
       fail-fast: false
-      matrix: { what: ["bash lx/lzlast.sh target/release/pon"] }
+      matrix: { what: ["bash lx/lzrob.sh"] }
     steps:
       - uses: actions/checkout@v7
       - run: rustup toolchain install $RUST --profile minimal && rustup default $RUST
