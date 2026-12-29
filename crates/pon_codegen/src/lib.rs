@@ -222,8 +222,12 @@ pub fn compile_fn_for(f: &IrFn, platform: Platform) -> CompiledFn {
 
 /// The linker leaves those of the heap out if nothing calls them: this crate calls the system's malloc,
 /// `pon_emit` ours.
-pub fn runtime() -> Vec<(Runtime, CompiledFn)> {
-    let mut all = runtime::all();
+pub fn runtime() -> Vec<(Runtime, CompiledFn)> { runtime_with(None) }
+/// The same for tests: a panic also writes its message, and a line feed, to the descriptor `fd`. So
+/// it differs from anything that a program can print and from any code that it can exit with.
+pub fn runtime_reporting(fd: u32) -> Vec<(Runtime, CompiledFn)> { runtime_with(Some(fd)) }
+fn runtime_with(report: Option<u32>) -> Vec<(Runtime, CompiledFn)> {
+    let mut all = runtime::all(report);
     all.extend(heap::all());
     all
 }

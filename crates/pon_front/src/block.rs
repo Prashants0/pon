@@ -220,6 +220,8 @@ impl<'s> Block<'_, 's> {
             return Ok(());
         };
         let (of, args) = (of.sym, of.args.clone());
+        // What is not for tests goes away without it, and nobody names a `drop`, so nobody could be told.
+        if self.tt.sigs.is_testing(sym) && !self.tt.sigs.is_testing(of) { self.say("unsupported", "a `drop` only for tests is not supported for a type that is not only for them".into()) }
         if self.tt.is_copy(&self.tt.vars, this) { self.say("bad-drop", format!("`{shown}` is `Copy`, so it cannot have a `drop` of its own: that of a copy would run too")) }
         if args.iter().enumerate().any(|(i, a)| !is_param(*a) || args[..i].contains(a)) {
             self.say("bad-drop", format!("this is only for some values of this type, `{shown}`; a `drop` must be for all of them"));
@@ -398,8 +400,9 @@ impl<'s> Block<'_, 's> {
         }
         known.append(&mut there.behind);
         let longer = |a: Life, b: Life| a == b || a == STATIC as Life || known.contains(&(a, b));
-        let mut fine = true;
-        for ((x, exact), (y, _)) in pairs { if x >= OWN { given.push((x, y, exact)) } else { fine &= longer(y, x) && (!exact || longer(x, y)) } }
+        // Many types that are taken to need just the same are not that strict in Rust.
+        let (mut fine, mut same) = (true, true);
+        for ((x, exact), (y, _)) in pairs { if x >= OWN { given.push((x, y, exact)) } else { fine &= longer(y, x); same &= !exact || longer(x, y) } }
         // One that must be just that of the trait cannot be another too.
         for g in given.iter().filter(|g| g.2) { fine &= given.iter().all(|o| o.0 != g.0 || longer(o.1, g.1)) }
         let (mut x, mut y) = (vec![], vec![]);
@@ -407,12 +410,12 @@ impl<'s> Block<'_, 's> {
         self.lives(&w.ret, &mut there, first[1], &mut y);
         if x.len() != y.len() { return self.unclear(name) }
         for ((x, exact), (y, _)) in x.into_iter().zip(y) {
-            if x < OWN { fine &= longer(x, y) && (!exact || longer(y, x)) } else {
+            if x < OWN { fine &= longer(x, y); same &= !exact || longer(y, x) } else {
                 let mut from = given.iter().filter(|g| g.0 == x).peekable();
                 fine &= from.peek().is_some() && from.all(|g| longer(g.1, y) && (!exact || !g.2 || longer(y, g.1)));
             }
         }
-        if !fine { self.say("wrong-signature", format!("the lifetimes of `{name}` are not those that it has in the trait; write them as they are there")) }
+        if !fine { self.say("wrong-signature", format!("the lifetimes of `{name}` are not those that it has in the trait; write them as they are there")) } else if !same { self.unclear(name) }
     }
     fn unclear(&mut self, name: &str) { self.say("unsupported", format!("the lifetimes in the types of `{name}` are too involved; write the types as they are in the trait")) }
 

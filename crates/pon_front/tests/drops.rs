@@ -29,7 +29,7 @@ fn same(d: D) -> D { println!(\"s{}\", d.0); d }
 fn eat(d: D) -> i32 { println!(\"e{}\", d.0); d.0 }
 fn two(a: D, b: i32, c: D) -> D { println!(\"t{b}\"); if b % 2 == 0 { return a; } c }
 ";
-const TYPES: [&str; 17] = ["D", "D", "D", "P", "P", "Q", "E", "F", "(D, D)", "[D; 2]", "Option<D>", "Vec<D>", "Box<D>", "Rc<D>", "G<D>", "BTreeMap<i32, D>", "Box<dyn T>"];
+const TYPES: [&str; 20] = ["D", "D", "D", "P", "P", "Q", "E", "F", "(D, D)", "[D; 2]", "Option<D>", "Vec<D>", "Box<D>", "Rc<D>", "G<D>", "BTreeMap<i32, D>", "Box<dyn T>", "Box<[D]>", "Rc<[D]>", "Rc<dyn T>"];
 
 #[derive(Clone)]
 struct Var { name: String, ty: &'static str, mutable: bool, here: bool, loops: usize }
@@ -79,7 +79,7 @@ impl Gen {
     fn number(&mut self) -> String {
         if let Some(i) = self.var("D", false, false) && self.r.chance(35) { let v = &self.vars[i].name; return if self.r.chance(50) { format!("{v}.0") } else { format!("look(&{v})") } }
         if let Some(i) = self.var("Rc<D>", false, false) && self.r.chance(50) { return format!("count(&{})", self.vars[i].name) }
-        match self.r.below(11) {
+        match self.r.below(14) {
             0 => format!("{}.0", self.value("D", 1)),
             1 => format!("look(&{})", self.value("D", 1)),
             2 => format!("eat({})", self.value("D", 1)),
@@ -90,6 +90,9 @@ impl Gen {
             7 => format!("(match &{} {{ E::A(d) => d.0, E::B(d, n) => d.0 + n, E::C => 9 }})", self.value("E", 1)),
             8 => format!("{}.as_ref().map_or(3, |d| d.0)", self.value("Option<D>", 1)),
             9 => format!("{}.t()", self.value("Box<dyn T>", 1)),
+            10 => format!("{}.len() as i32", self.value("Box<[D]>", 1)),
+            11 => format!("{}.iter().map(|d| look(d)).sum::<i32>()", self.value("Rc<[D]>", 1)),
+            12 => format!("{}.t()", self.value("Rc<dyn T>", 1)),
             _ => self.n().to_string(),
         }
     }
@@ -113,7 +116,7 @@ impl Gen {
         }
         let n = self.n();
         match ty {
-            "D" => match self.r.below(if depth < 4 { 13 } else { 2 }) {
+            "D" => match self.r.below(if depth < 4 { 14 } else { 2 }) {
                 0..4 => format!("d({n})"),
                 4 => format!("same({})", self.value("D", depth + 1)),
                 5 => format!("{}.a", self.value("P", depth + 1)),
@@ -122,6 +125,7 @@ impl Gen {
                 8 => format!("{}.unwrap_or_else(|| d({n}))", self.value("Option<D>", depth + 1)),
                 9 => format!("{}.pop().unwrap_or(d({n}))", self.value("Vec<D>", depth + 1)),
                 10 => { let (a, b) = (self.value("D", depth + 1), self.value("D", depth + 1)); format!("two({a}, {n}, {b})") }
+                12 => format!("{}.into_vec().pop().unwrap_or(d({n}))", self.value("Box<[D]>", depth + 1)),
                 11 => format!("(match {} {{ F::A(_, x) => x, F::B(p) => p.b, F::C => d({n}) }})", self.value("F", depth + 1)),
                 _ => match self.var("P", false, true) { Some(i) => { self.vars[i].here = false; format!("{}.{}", self.vars[i].name, self.r.pick(&["a", "b"])) } None => format!("D({n})") },
             },
@@ -135,6 +139,9 @@ impl Gen {
             "Vec<D>" => match self.r.below(4) { 0 => { let (a, b) = (self.value("D", depth + 1), self.value("D", depth + 1)); format!("vec![{a}, {b}]") } 1 => format!("Vec::from({})", self.value("[D; 2]", depth + 1)), 2 => format!("{}.into_iter().collect::<Vec<D>>()", self.value("Option<D>", depth + 1)), _ => format!("(0..{}).map(|i| d({n} + i)).collect::<Vec<D>>()", self.r.below(4)) },
             "Box<D>" => format!("Box::new({})", self.value("D", depth + 1)),
             "Rc<D>" => match self.var("Rc<D>", false, false) { Some(i) => format!("Rc::clone(&{})", self.vars[i].name), None => format!("Rc::new({})", self.value("D", depth + 1)) },
+            "Box<[D]>" => match self.r.below(4) { 0 => format!("{}.into_boxed_slice()", self.value("Vec<D>", depth + 1)), 1 => format!("(Box::new({}) as Box<[D]>)", self.value("[D; 2]", depth + 1)), 2 => format!("{}.into_iter().collect::<Box<[D]>>()", self.value("Vec<D>", depth + 1)), _ => format!("Box::<[D]>::from({})", self.value("[D; 2]", depth + 1)) },
+            "Rc<[D]>" => match self.var("Rc<[D]>", false, false) { Some(i) => format!("Rc::clone(&{})", self.vars[i].name), None if self.r.chance(50) => format!("Rc::<[D]>::from({})", self.value("Vec<D>", depth + 1)), None => format!("(Rc::new({}) as Rc<[D]>)", self.value("[D; 2]", depth + 1)) },
+            "Rc<dyn T>" => match self.var("Rc<dyn T>", false, false) { Some(i) => format!("{}.clone()", self.vars[i].name), None if self.r.chance(50) => format!("(Rc::new({}) as Rc<dyn T>)", self.value("D", depth + 1)), None => format!("(Rc::new(q({n})) as Rc<dyn T>)") },
             "G<D>" => format!("G({}, {n})", self.value("D", depth + 1)),
             "BTreeMap<i32, D>" => { let (a, b) = (self.value("D", depth + 1), self.value("D", depth + 1)); format!("BTreeMap::from([({n}, {a}), ({}, {b})])", n + self.r.below(2) as i32) }
             _ => if self.r.chance(50) { format!("(Box::new({}) as Box<dyn T>)", self.value("D", depth + 1)) } else { format!("(Box::new(q({n})) as Box<dyn T>)") },

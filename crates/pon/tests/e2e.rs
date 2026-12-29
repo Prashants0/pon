@@ -777,6 +777,8 @@ fn fail(r: Result<i32, String>) -> i32 { r.unwrap() }
 #[test] #[should_panic(expected = "x\n")] fn failed_line() { panic!("x"); }
 #[test] #[should_panic] fn failed_exit() { std::process::exit(101); }
 #[test] #[should_panic(expected = "a")] fn failed_fake() { eprintln!("panicked at x:1:1:\na"); }
+#[test] #[should_panic(expected = "boom")] fn failed_fake_exit() { eprintln!("panicked at x:1:1:\nboom"); std::process::exit(101); }
+#[test] #[should_panic(expected = "hello")] fn ok_quoting() { panic!("hello\npanicked at x.rs:1:1:\nworld"); }
 #[test] #[should_panic(expected = "first")] fn ok_long() { panic!("first {}", "-".repeat(50_000)); }
 #[test] #[should_panic(expected = "`Result::unwrap()` on an `Err` value: \"why\"")] fn ok_unwrap() { fail(Err("why".into())); }
 #[test] #[should_panic(expected = "left == right")] fn ok_equal() { assert_eq!(1, 2); }
@@ -799,14 +801,14 @@ fn tests_that_should_panic() {
         assert!(l.contains(&format!("\"status\":\"{}\"", ["passed", "failed", "ignored"][i])), "{l}");
         seen[i] += 1;
     }
-    assert_eq!(seen, [12, 9, 2]);
-    assert!(r.out.ends_with("{\"type\":\"summary\",\"passed\":12,\"failed\":9,\"skipped\":0,\"ignored\":2}\n"), "{}", r.out);
+    assert_eq!(seen, [13, 10, 2]);
+    assert!(r.out.ends_with("{\"type\":\"summary\",\"passed\":13,\"failed\":10,\"skipped\":0,\"ignored\":2}\n"), "{}", r.out);
     // What passed before is asked again when only what is expected of it is another.
     e.write("a.pon", &PANICS.replace("#[test] #[should_panic] fn ok_any", "#[test] fn ok_any").replace("\"left == right\"", "\"left != right\"").replace("#[ignore] ", ""));
     let r = e.pon("test a.pon");
-    assert!(r.out.contains("FAILED ok_any at a.pon:3: panicked\n") && r.out.contains("FAILED ok_equal at a.pon:20: panicked, but without \"left != right\" in the message\n"), "{}", r.out);
+    assert!(r.out.contains("FAILED ok_any at a.pon:3: panicked\n") && r.out.contains("FAILED ok_equal at a.pon:22: panicked, but without \"left != right\" in the message\n"), "{}", r.out);
     assert!(r.out.contains("FAILED ignored_plain ") && r.out.contains("FAILED failed_none at a.pon:4: it did not panic, as `#[should_panic]` wants\n"), "{}", r.out);
-    assert!(r.out.ends_with("FAILED: 0 passed, 12 failed, 1 ignored, 10 skipped (passed before, nothing they use changed)\n"), "{}", r.out);
+    assert!(r.out.ends_with("FAILED: 0 passed, 13 failed, 1 ignored, 11 skipped (passed before, nothing they use changed)\n"), "{}", r.out);
 }
 
 #[test]

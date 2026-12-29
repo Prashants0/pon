@@ -309,6 +309,7 @@ impl Flow<'_, '_, '_> {
         let types: Vec<Vec<u32>> = env.iter().map(|t| if is_param(*t) { vec![self.rigid[(*t - PARAM) as usize]] } else { vec![] }).collect();
         let names = Names { of: self.sym, env: &env, named: &named, types: &types, calls: false, anon: Anon::New, sound: true, at, hidden: None };
         self.outlive(sig.generics.as_deref(), names);
+        self.promised(at);
         let mut result = ALWAYS;
         let elided = self.tt.elided(sig).ok();
         for (i, p) in sig.params.iter().enumerate() {
@@ -705,7 +706,7 @@ impl Flow<'_, '_, '_> {
         if self.dead { return NO }
         let v = self.evaluate(id);
         let v = self.shorter(id, v);
-        if !self.full || self.dead || self.node(id).kind == K::Call || self.says_of(id).is_empty() { return v }
+        if !self.full || self.dead || self.node(id).kind == K::Call || self.says_of(id).is_empty() || self.constant(id).is_some() { return v }
         let (t, at) = (self.c.ty(id), self.span(id));
         self.said(id, t, v, at);
         // What is done with it later may ask less of it: `Some::<&'static str>("x").unwrap_or(&s)`.
@@ -713,6 +714,8 @@ impl Flow<'_, '_, '_> {
         self.relate(v, new, t, false, at);
         new
     }
+    /// The constant of an `impl` or trait that this node names, if that has lifetimes.
+    fn constant(&self, id: u32) -> Option<(SymId, Vec<Tv>)> { self.c.named.iter().find(|n| n.0 == id).map(|n| (n.1, n.2.clone())) }
     /// The types that are written for this node or pattern.
     fn says_of(&self, node: u32) -> Vec<(u32, u32)> {
         if self.says.is_empty() { return vec![] }
@@ -769,6 +772,7 @@ impl Flow<'_, '_, '_> {
             }
             // Only as a condition.
             K::Is => {}
+            K::Str | K::Const | K::Table | K::Long if self.full && let Some((sym, env)) = self.constant(id) => return self.called(id, sym, &env, self.borrows.len(), at),
             K::Str | K::Const if self.full && self.c.ty(id) == REF_STR => return EVER,
             K::Table if self.full => { let all = vec![loans::ALWAYS; self.slots(self.c.ty(id))]; return self.pooled(&all) }
             K::Table => {}
