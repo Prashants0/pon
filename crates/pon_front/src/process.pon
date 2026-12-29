@@ -269,6 +269,7 @@ impl Debug for Command {
             if let Some(io) = &self.input { d.field("stdin", &Some(CommandIoDebug(io))); }
             if let Some(io) = &self.output { d.field("stdout", &Some(CommandIoDebug(io))); }
             if let Some(io) = &self.errors { d.field("stderr", &Some(CommandIoDebug(io))); }
+            if sys_command_has_pidfd() { d.field("create_pidfd", &false); }
             return d.finish();
         }
         if let Some(dir) = &self.cwd { write!(f, "cd {:?} && ", dir)?; }
