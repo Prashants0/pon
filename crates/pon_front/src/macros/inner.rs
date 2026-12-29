@@ -84,6 +84,11 @@ fn uses(ps: &[Piece], at: usize, block: std::ops::Range<usize>, name: &str) -> O
         if matches!(before, "." | "::") || after == ":" && matches!(before, "{" | ",") && around.last().is_some_and(|b| text(*b) == "{") { continue }
         if matches!(before, "fn" | "const" | "static" | "let" | "mut" | "ref" | "for" | "struct" | "enum" | "type" | "'") || matches!(after, ":" | "@" | "!" | "in") { return None }
         if function && after != "(" { return None }
+        // A variant has that name, but its number may mean this.
+        if let Some(b) = around.last() && matches!(before, "{" | "," | "]") && text(*b) == "{" {
+            let from = (0..*b).rev().find(|j| matches!(text(*j), ";" | "{" | "}")).unwrap_or(0);
+            if (from..*b).any(|j| text(j) == "enum") { continue }
+        }
         // `S { NAME }` has a field of that name.
         if let Some(b) = around.last() && text(*b) == "{" && *b > 0 && matches!(before, "{" | ",") && matches!(after, "," | "}") {
             // It is a block after `if x`, though.
@@ -91,7 +96,11 @@ fn uses(ps: &[Piece], at: usize, block: std::ops::Range<usize>, name: &str) -> O
             let from = (0..*b).rev().find(|j| matches!(text(*j), ";" | "{" | "}" | "," | "=>")).unwrap_or(0);
             let condition = (from..*b).any(|j| matches!(text(j), "if" | "while" | "match" | "in" | "->"));
             let named = word == ">" || word.starts_with(|c: char| c == '_' || c.is_alphabetic()) && !matches!(word, "else" | "loop" | "unsafe" | "const" | "move" | "async" | "return" | "break");
-            if named && condition && (word == ">" || word == "Self" || word.starts_with(|c: char| c.is_ascii_uppercase())) { return None }
+            // `if let s { NAME } = ..` has a pattern.
+            let mut depth = 0;
+            let end = (*b..ps.len()).find(|j| { match text(*j) { "{" => depth += 1, "}" => depth -= 1, _ => {} } depth == 0 });
+            let pattern = end.is_some_and(|e| text(e + 1) == "=");
+            if named && condition && (pattern || word == ">" || word == "Self" || word.starts_with(|c: char| c.is_ascii_uppercase())) { return None }
             if named && !condition {
                 // A pattern would bind the name.
                 if (from..*b).any(|j| text(j) == "let") && !(from..*b).any(|j| text(j) == "=") { return None }

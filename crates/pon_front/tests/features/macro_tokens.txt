@@ -439,3 +439,62 @@ ok | macro_rules! neg { ($l:literal, $e:expr) => { match $e { -$l => 1, 1..=$l =
 syntax | macro_rules! neg { ($l:literal, $e:expr) => { match $e { -$l => 1, _ => 3 } } }\Nfn main() { println!("{}", neg!(-5, -5)); }
 syntax | macro_rules! neg { ($l:literal, $e:expr) => { match $e { -$l => 1, _ => 3 } } }\Nfn main() { println!("{}", neg!("a", -5)); }
 ok | macro_rules! neg { ($l:expr, $e:expr) => { match $e { -$l ..= 5 => 1, _ => 3 } } }\Nfn main() { println!("{}", neg!(5, -5)); }
+unsupported | mod a { mod b { macro_rules! m { () => { 1 } } pub(crate) use m; } }\Nfn main() { println!("{}", a::b::m!()); }
+ok | mod a { mod b { macro_rules! m { () => { 1 } } pub(crate) use m; } pub fn f() -> i32 { b::m!() } }\Nfn main() { println!("{}", a::f()); }
+ok | mod a { mod b { macro_rules! m { () => { 1 } } pub(crate) use m; } pub(crate) use b::m; }\Nfn main() { println!("{}", a::m!()); }
+unsupported | mod a { mod b { macro_rules! m { () => { 1 } } pub(crate) use m; } }\Nuse a::b::m;\Nfn main() { println!("{}", m!()); }
+rust unsupported | mod a { pub mod b { macro_rules! m { () => { 1 } } pub(crate) use m; } }\Nuse a::b;\Nfn main() { println!("{}", b::m!()); }
+unsupported | mod a { macro_rules! vec { ($($x:tt)*) => { 7 } } pub(crate) use vec; }\Nuse a::*;\Nfn main() { println!("{:?}", vec![1]); }
+rust unsupported | mod a { macro_rules! m { () => { 7 } } pub(crate) use m; }\Nuse a::*;\Nfn main() { println!("{:?}", m![]); }
+macro | mod a { macro_rules! m { () => { 7 } } pub(crate) use m; }\Nmacro_rules! m { () => { 8 } }\Nfn main() { use a::m; println!("{:?}", m![]); }
+unsupported | mod a { macro_rules! m { () => { 7 } } pub(crate) use m; }\Nfn main() { { use a::m; println!("{:?}", m![]); } println!("{}", m![]); }
+rust unsupported | fn main() { println!("{:?}", vec![1]); }\Nmod a { macro_rules! vec { ($($x:tt)*) => { 7 } } pub(crate) use vec; }\Nuse a::vec;
+unsupported | mod a { macro_rules! m { () => { 7 } } pub(crate) use m; }\Nmod b { pub(super) mod c { pub(super) use crate::a::m; } pub fn f() -> i32 { c::m!() } }\Nfn main() { println!("{}", b::f()); println!("{}", b::c::m!()); }
+ok | mod a { macro_rules! m { () => { 7 } } use m; pub mod d { pub fn h() -> i32 { super::m!() } } }\Nfn main() { println!("{}", a::d::h()); }
+unsupported | mod a { macro_rules! m { () => { 7 } } use m; pub mod d { pub fn h() -> i32 { 1 } } }\Nfn main() { println!("{}", a::m!()); }
+unsupported | fn f() -> i32 { mod q { macro_rules! m { () => { 7 } } pub(crate) use m; } q::m!() }\Nfn main() { println!("{}", f()); println!("{}", q::m!()); }
+syntax | mod a { macro_rules! m { () => { 7 } } pub(crate) use m; }\Nfn main() { println!("{}", ::a::m!()); }
+unsupported | mod a { macro_rules! m { () => { 7 } } pub(crate) use m; }\Nfn main() { mod a { pub fn x() {} } println!("{}", a::m!()); }
+unsupported | mod a { mod b { #[macro_export] macro_rules! m { () => { 7 } } } }\Nfn main() { println!("{} {}", crate::m!(), a::b::m!()); }
+ok | macro_rules! m { () => { 1 } }\Npub(crate) use m;\Nfn main() { println!("ok"); }
+ok | macro_rules! m { () => { 1 } }\Nuse m /* a comment */ as n;\Nfn main() { println!("{}", n!()); }
+ok | macro_rules! m { () => { 1 } }\N#[allow(unused_imports)]\Nuse m;\Nfn main() { println!("ok"); }
+rust unsupported | macro_rules! d { () => { { const C: i32 = 4; struct s { C: i32 } let v = s { C: 5 }; if let s { C } = v { println!("y{}", C); } else { println!("n"); } } } }\Nfn main() { d!(); d!(); }
+ok | fn main() { macro_rules! d { () => { { const C: i32 = 4; println!("{}", C + { C }); if C == { C } { println!("q"); } } } } d!(); d!(); }
+macro | macro_rules! e { () => {} } macro_rules! two { () => { "a" "b" } } fn main() { println!("{}", concat!("x", e!())); }
+ok | macro_rules! o { ($($x:literal)?) => { concat!("[", $($x,)? "]") } } fn main() { println!("{}{}", o!(), o!(1)); }
+ok | macro_rules! e { () => { concat!() } } fn main() { println!("{:?}", concat!(e!(), "a", concat!())); }
+ok | macro_rules! id { ($e:expr) => { $e }; }\Nfn main() { let (__call0_, __call_0_, x__call1_) = (1, 2, 3); assert!(id!(__call0_ + 1) == id!(__call_0_ + x__call1_)); }
+rust unsupported | fn main() { println!("{:?}", vec![1]); }\N#[macro_export] macro_rules! vec { ($($x:tt)*) => { 7 } }
+ok | macro_rules! m { () => { 1 } }\Nfn main() { println!("{:?}", m![]); }\Nmod a { macro_rules! m { () => { 7 } } pub(crate) use m; }\Nuse a::m;
+ok | mod a { macro_rules! m { () => { 7 } } pub(crate) use m; }\Nmacro_rules! m { () => { 1 } }\Nuse a::*;\Nfn main() { println!("{:?}", m![]); }
+ok | #[macro_export] macro_rules! m { () => { 1 } }\Nmod t { use super::*; pub fn f() -> i32 { m!() } }\Nfn main() { println!("{:?}", t::f()); }
+ok | macro_rules! m { () => { 1 } }\Npub(crate) use m;\Nmod t { use super::*; pub fn f() -> i32 { m!() } }\Nfn main() { println!("{:?}", t::f()); }
+ok | mod a { macro_rules! m { () => { 7 } } pub(crate) use m; }\Nfn main() { use a::m; macro_rules! m { () => { 1 } } println!("{:?}", m![]); }
+ok | mod a { macro_rules! m { () => { 7 } } pub(crate) use m; }\Nmod b { macro_rules! m { () => { 8 } } pub(crate) use m; }\Nfn main() { use a::m; { use b::m; println!("{:?}", m![]); } println!("{:?}", m![]); }
+ok | mod a { macro_rules! m { () => { 7 } } pub(crate) use m; }\Nmod b { macro_rules! m { () => { 8 } } pub(crate) use m; }\Nuse a::m;\Nfn main() { use b::m; println!("{:?}", m![]); }
+ok | fn format(x: i32) -> i32 { x }\Nmod t { use super::format; pub fn f() -> String { format!("{}", format(3)) } }\Nmacro_rules! z { () => { 1 } }\Nfn main() { println!("{:?} {}", t::f(), z!()); }
+unsupported | mod a { macro_rules! m { () => { 7 } } pub(crate) use m as println; }\Nfn main() { println!("{:?}", 1); }\Nuse a::println;
+unsupported | mod a { macro_rules! m { () => { 7 } } pub(crate) use m as dbg; }\Nuse a::*;\Nfn main() { println!("{:?}", dbg!(1)); }
+rust unsupported | mod a { pub mod b { macro_rules! m { () => { 7 } } pub(crate) use m; } pub use b::*; }\Nfn main() { println!("{:?}", a::m!()); }
+ok | mod a { pub(super) mod b { pub(super) mod c { macro_rules! m { () => { 7 } } pub(crate) use m; } pub fn f() -> i32 { c::m!() } } pub fn g() -> i32 { b::c::m!() + b::f() } }\Nfn main() { println!("{}", a::g()); }
+unsupported | mod a { pub(super) mod b { pub(super) mod c { macro_rules! m { () => { 7 } } pub(crate) use m; } } }\Nfn main() { println!("{}", a::b::c::m!()); }
+rust unsupported | macro_rules! mk { ($n:ident) => { mod $n { macro_rules! m { () => { 7 } } pub(crate) use m; } } }\Nmk!(a);\Nfn main() { println!("{}", a::m!()); }
+ok | mod a { macro_rules! m { () => { 7 } } pub(crate) use m; }\Nmod b { pub fn f() -> i32 { vec![1, 2].len() as i32 } }\Nmod c { macro_rules! vec { ($($x:tt)*) => { 7 } } pub(crate) use vec; pub fn f() -> i32 { vec![1] } }\Nfn main() { use c::vec; println!("{} {} {} {}", a::m!(), b::f(), c::f(), vec![3]); }
+ok | mod a { mod b { macro_rules! m { () => { 7 } } pub(crate) use m; pub fn f() -> i32 { crate::a::b::m!() } } pub fn f() -> i32 { b::f() } }\Nfn main() { println!("{}", a::f()); }
+ok | #[macro_export] macro_rules! assert { ($($x:tt)*) => { println!("mine") } }\Nfn main() { assert!(false); }
+macro | mod a { macro_rules! m { () => { 7 } } pub(crate) use m; }\Nfn main() { { macro_rules! m { () => { 1 } } { use a::m; println!("{}", m!()); } } }
+ok | mod a { macro_rules! m { () => { 7 } } pub(crate) use m; }\Nfn main() { use a::m; { macro_rules! m { () => { 1 } } println!("{}", m!()); } println!("{}", m!()); }
+macro | mod a { macro_rules! m { () => { 7 } } pub(crate) use m; }\Nmacro_rules! m { () => { 1 } }\Nmod b { use crate::a::m; pub fn f() -> i32 { m!() } }\Nfn main() { println!("{}", b::f()); }
+unsupported | mod a { macro_rules! m { () => { 7 } } pub(crate) use m; }\Nmacro_rules! m { () => { 1 } }\Nmod b { pub fn f() -> i32 { m!() } use crate::a::m; }\Nfn main() { println!("{}", b::f()); }
+unsupported | mod a { macro_rules! m { () => { 7 } } pub(crate) use m; }\Nmacro_rules! m { () => { 1 } }\Nmod b { pub fn f() -> i32 { m!() } use crate::a::*; }\Nfn main() { println!("{}", b::f()); }
+macro | #[macro_use] mod a { macro_rules! m { () => { 7 } } }\Nmod c { macro_rules! m { () => { 3 } } pub(crate) use m; }\Nuse c::m;\Nfn main() { println!("{}", m!()); }
+ok | mod a { macro_rules! m { () => { 7 } } pub(crate) use m; }\Nfn main() { use a::m; fn g() -> i32 { m!() } println!("{}", g()); }
+ok | mod a { macro_rules! m { () => { 7 } } pub(crate) use m; }\Nmacro_rules! w { () => { { use a::m; m!() } } }\Nfn main() { println!("{}", w!()); }
+ok | macro_rules! m { () => { 1 } }\Nmod a { macro_rules! m { () => { 7 } } pub(crate) use m; }\Nuse a::m;\Nuse m as k;\Nfn main() { println!("{} {}", k!(), m!()); }
+ok | mod a { macro_rules! assert { ($($x:tt)*) => { println!("mine") } } pub(crate) use assert; }\Nuse a::assert;\Nmacro_rules! id { ($x:expr) => { $x } }\Nfn main() { assert!(id!(1) == 2); }
+ok | mod a { macro_rules! m { () => { 7 } } pub(crate) use m; }\Nfn main() { if true { use a::m; println!("{}", m!()); } match 1 { _ => { use a::m as z; println!("{}", z!()) } } let c = || { use a::m; m!() }; println!("{}", c()); }
+unsupported | mod a {\N    macro_rules! foo { () => { 1 } }\N    pub(crate) use foo;\N}\Nuse a::foo;\Nmod b {\N    use foo;\N    pub fn f() -> i32 { foo!() }\N}\Nfn main() {\N    println!("{}", b::f());\N}
+unsupported | #[macro_export]\Nmacro_rules! m { () => { 1 } }\Nfn main() {\N    println!("{} {}", super::m!(), bogus::crate::m!());\N}
+unsupported | #[macro_export]\Nmacro_rules! m { () => { 1 } }\Npub(super) use m as k;\Nfn main() {\N    println!("{}", k!());\N}
+macro | macro_rules! empty { () => {} }\Nfn main() {\N    println!("{:?}", concat!(empty!()));\N}

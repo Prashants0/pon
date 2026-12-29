@@ -64,7 +64,7 @@ impl Expander<'_> {
                     if self.expansions.len() as u32 > before { self.within = before }
                     let text = self.concat(&body);
                     self.within = known;
-                    if body.iter().any(|t| t.kind == T::Comma) { return Err("expected a literal".into()) }
+                    if body.is_empty() || body.iter().any(|t| t.kind == T::Comma) { return Err("expected a literal".into()) }
                     out += &text?;
                 }
                 _ => return Err("expected a literal".into()),
@@ -171,15 +171,19 @@ fn strength(ts: &[Tree]) -> Option<u8> {
 /// The condition of an `assert!`, whose message shows it as it was before any call in it was expanded.
 /// A fragment gets parentheses where it needs them.
 pub(super) fn condition(ts: &[Tree]) -> Res<String> {
+    // Each call is one name until then, and no name that is there already.
+    fn has(ts: &[Tree], name: &str) -> bool { ts.iter().any(|t| t.text.contains(name) || has(&t.kids, name)) }
+    let mut mark = "__call".to_string();
+    while has(ts, &mark) { mark.push('_') }
     let mut calls = vec![];
     let mut out = String::new();
-    source(ts, &mut out, &mut calls)?;
+    source(ts, &mut out, &mark, &mut calls)?;
     let mut shown = crate::parse::stringify(out.as_bytes());
-    for (i, c) in calls.iter().enumerate().rev() { shown = shown.replace(&format!("__call{i}_"), c) }
+    for (i, c) in calls.iter().enumerate().rev() { shown = shown.replace(&format!("{mark}{i}_"), c) }
     if shown.len() > 74 { return Err("unsupported: the condition is too long to be shown; give `assert!` a message of its own".into()) }
     Ok(shown)
 }
-fn source(ts: &[Tree], out: &mut String, calls: &mut Vec<String>) -> Res<()> {
+fn source(ts: &[Tree], out: &mut String, mark: &str, calls: &mut Vec<String>) -> Res<()> {
     let mut i = 0;
     while i < ts.len() {
         let t = &ts[i];
@@ -189,7 +193,7 @@ fn source(ts: &[Tree], out: &mut String, calls: &mut Vec<String>) -> Res<()> {
             let path: String = ts[i..i + n - 1].iter().map(|t| &*t.text).collect();
             let inside = stringify(&g.kids)?;
             calls.push(if g.kind == T::LBrace { format!("{path} {{ {inside} }}") } else { format!("{path}{}{inside}{}", g.text, close(&g.text)) });
-            marks::token(out, &format!("__call{}_", calls.len() - 1));
+            marks::token(out, &format!("{mark}{}_", calls.len() - 1));
             i += n;
             continue;
         }
@@ -207,14 +211,14 @@ fn source(ts: &[Tree], out: &mut String, calls: &mut Vec<String>) -> Res<()> {
             let expr = matches!(t.frag, Some(Kind::Expr | Kind::OldExpr | Kind::Literal));
             let paren = expr && needs > LOOSE && strength(&t.kids).ok_or_else(unknown)? < needs;
             if paren { marks::token(out, "(") }
-            source(&t.kids, out, calls)?;
+            source(&t.kids, out, mark, calls)?;
             if paren { marks::token(out, ")") }
             i += 1;
             continue;
         }
         if t.text.contains('\n') { return Err("unsupported: more than one line in the condition of `assert!`; give it a message of its own".into()) }
         marks::token(out, &t.text);
-        source(&t.kids, out, calls)?;
+        source(&t.kids, out, mark, calls)?;
         if !close(&t.text).is_empty() { marks::token(out, close(&t.text)) }
         i += 1;
     }

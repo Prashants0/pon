@@ -105,9 +105,21 @@ fn trees(l: &mut Lexer, open: u32, until: &str, depth: u32, all: bool) -> Result
         if depth == 0 && !all && kind == T::LBrace && out.len() == 4 && text(&out, 0) == "macro_rules" {
             let rest = std::str::from_utf8(&l.src[l.pos..]).unwrap_or("!");
             let name = text(&out, 2);
-            let renamed = || rest.match_indices(name).any(|(at, _)| rest[at + name.len()..].trim_start().starts_with("as"));
-            if !may_define(rest) && !renamed() && !rest.match_indices('!').any(|(at, _)| rest[..at].trim_end().ends_with(name)) { return Ok(out) }
+            let brought = || rest.match_indices("use").any(|(at, _)| rest[at..].split(';').next().is_some_and(|l| l.contains(name)));
+            if !may_define(rest) && !brought() && !rest.match_indices('!').any(|(at, _)| rest[..at].trim_end().ends_with(name)) { return Ok(out) }
         }
+    }
+}
+
+/// Note each path of a `use`, whose tokens these are.
+fn unread(ts: &[Tree], before: &mut Vec<Rc<str>>, at: (u32, u32), e: &mut Expander) {
+    for part in ts.split(|t| t.kind == T::Comma) {
+        let known = before.len();
+        for t in part.iter().take_while(|t| t.kind != T::As) {
+            if !t.kids.is_empty() { unread(&t.kids, before, at, e) } else if t.kind != T::PathSep { before.push(t.text.clone()) }
+        }
+        if part.last().is_some_and(|t| t.kids.is_empty()) { e.unread.push((e.module.clone(), before.clone(), at)) }
+        before.truncate(known);
     }
 }
 
@@ -118,8 +130,8 @@ struct Piece { what: What, text: Rc<str>, from: From, context: u32, at: u32, end
 /// Tokens in place of a part of the file.
 struct Edit { start: u32, end: u32, pieces: Vec<Piece>, /** Which item it is in. */ item: u32 }
 
-struct Def { name: Rc<str>, rules: Rc<Vec<Rule>>, id: u32, /** The expansion that made it, or 0. */ within: u32, /** Only for tests. */ test: bool, exported: bool }
-impl Clone for Def { fn clone(&self) -> Def { Def { name: self.name.clone(), rules: self.rules.clone(), ..*self } } }
+struct Def { name: Rc<str>, rules: Rc<Vec<Rule>>, id: u32, /** The expansion that made it, or 0. */ within: u32, /** Only for tests. */ test: bool, exported: bool, /** From a `use` in a block: one more than the number of modules around it, else 0. */ used: usize, /** The module it was defined in, or the `use` stands in, and how many blocks are around that. */ home: Rc<str>, blocks: u32 }
+impl Clone for Def { fn clone(&self) -> Def { Def { name: self.name.clone(), rules: self.rules.clone(), home: self.home.clone(), ..*self } } }
 /// A macro that a `use` or `#[macro_export]` gave a path, and the module that may use it.
 struct Known { def: Def, seen_in: String }
 struct Call { name: Box<str>, at: u32, end: u32 }
@@ -137,6 +149,15 @@ struct Expander<'a> {
     paths: HashMap<String, Known>,
     count: u32,
     module: Vec<Rc<str>>,
+    /// How many blocks are around what is read now.
+    blocks: u32,
+    /// For each module that was read: the one that may name it.
+    modules: HashMap<String, String>,
+    /// What each name of a macro without a path was taken for, by module: the number of the macro, or 0 for one of Rust.
+    /// A `use` or an exported macro further down may say something else.
+    taken: std::cell::RefCell<HashMap<(String, Rc<str>, u32), (u32, u32)>>,
+    /// The modules with a `use` that brings no macro known before it, the path there, and where that is.
+    unread: Vec<(Vec<Rc<str>>, Vec<Rc<str>>, (u32, u32))>,
     /// Is this only for tests?
     testing: bool,
     calls: Vec<Call>,
@@ -282,7 +303,7 @@ impl Expander<'_> {
                 // What is in a body is a part of what the body belongs to.
                 if place == Place::Items && !self.body && matches!(item, "fn" | "const" | "static") { self.item += 1; if made > 0 { self.push(What::Item, t) } }
             }
-            if (&*t.text == "assert" || &*t.text == "debug_assert") && text(ts, i + 1) == "!" && self.defs.iter().all(|d| d.name != t.text) && let Some(g) = ts.get(i + 2) && let Some(m) = self.asserted(&g.kids, made) {
+            if (&*t.text == "assert" || &*t.text == "debug_assert") && text(ts, i + 1) == "!" && matches!(self.meant(&t.text), Ok(None)) && let Some(g) = ts.get(i + 2) && let Some(m) = self.asserted(&g.kids, made) {
                 let m = m.map_err(|m| self.wrong(t, g.end, &t.text, &m))?;
                 self.with_text(ts, i, &m, made, nest)?;
                 i += 3;
@@ -291,15 +312,28 @@ impl Expander<'_> {
             let module = t.kind == T::LBrace && item == "mod";
             let inside = if t.kind != T::LBrace { Place::Other } else if matches!(item, "mod" | "impl" | "trait") { Place::Items } else { Place::Statements };
             let known = self.defs.len();
-            if module { self.module.push(text(ts, i.wrapping_sub(1)).into()) }
+            if module {
+                let here = self.here();
+                let of = (0..i).rev().find(|&j| text(ts, j) == "mod").unwrap_or(0);
+                let seen_in = match (of.checked_sub(1).map(|j| &ts[j]), of.checked_sub(2).map_or("", |j| text(ts, j))) {
+                    (Some(p), _) if p.kind == T::Pub => String::new(),
+                    (Some(p), "pub") if text(&p.kids, 0) == "crate" => String::new(),
+                    (Some(p), "pub") if text(&p.kids, 0) == "super" => self.path(&["super"]).unwrap_or_default(),
+                    _ => here,
+                };
+                self.module.push(text(ts, i.wrapping_sub(1)).into());
+                self.modules.insert(self.here(), seen_in);
+            }
             let first = t.kind != T::Open || self.is_first(ts, i, 1);
             let first = std::mem::replace(&mut self.first, first);
             let attribute = self.attribute;
             self.attribute |= item == "use";
             let body = self.body;
             self.body |= inside == Place::Statements;
+            self.blocks += (inside == Place::Statements) as u32;
             self.token(t, inside, made, nest)?;
             (self.first, self.attribute, self.body) = (first, attribute, body);
+            self.blocks -= (inside == Place::Statements) as u32;
             if module { self.module.pop(); }
             // What is defined in a block is not known after it.
             let used = || ts[..i - 2].iter().rev().take_while(|x| matches!(x.kind, T::Pub | T::LParen | T::LBracket | T::Hash | T::OuterDoc)).any(|a| a.kind == T::LBracket && text(&a.kids, 0) == "macro_use");
@@ -358,7 +392,7 @@ impl Expander<'_> {
         }
         let list = Rc::new(rules::definition(&rules.kids).map_err(|m| wrong(self, &m))?);
         self.count += 1;
-        let def = Def { name: name.text.clone(), rules: list, id: self.count, within: self.within, test: self.testing, exported };
+        let def = Def { name: name.text.clone(), rules: list, id: self.count, within: self.within, test: self.testing, exported, used: 0, home: self.here().into(), blocks: self.blocks };
         if exported && self.paths.insert(name.text.to_string(), Known { def: def.clone(), seen_in: String::new() }).is_some() { return Err(wrong(self, "another macro of this name has `#[macro_export]` or a `use` too")) }
         self.defs.push(def);
         let mut i = at + 4;
@@ -368,15 +402,28 @@ impl Expander<'_> {
         Ok(i)
     }
 
-    /// The path in the file that these names mean here.
-    fn path(&self, names: &[&str]) -> String {
+    /// The path in the file that these names mean here, or None if there cannot be one.
+    fn path(&self, names: &[&str]) -> Option<String> {
         let mut all: Vec<&str> = self.module.iter().map(|m| &**m).collect();
-        for n in names { match *n { "crate" => all.clear(), "self" => {} "super" => { all.pop(); } n => all.push(n) } }
-        all.join("::")
+        // Only `super` may stand after `self` and `super`.
+        let mut may_go_up = true;
+        for (i, n) in names.iter().enumerate() {
+            match *n {
+                "crate" if i == 0 => { all.clear(); may_go_up = false }
+                "self" if i == 0 => {}
+                "super" if may_go_up => { all.pop()?; }
+                "crate" | "self" | "super" => return None,
+                n => { all.push(n); may_go_up = false }
+            }
+        }
+        Some(all.join("::"))
     }
+    /// The module that is read now.
+    fn here(&self) -> String { self.module.join("::") }
+    /// What has this name in it through a `use` or `#[macro_export]`.
+    fn named(&self, name: &str) -> Option<&Known> { self.paths.get(&self.path(&[name])?) }
     /// A `use` at `at` that brings macros is not for the parser. Gives what comes after it, or None if this is something else.
     fn import(&mut self, ts: &[Tree], from: usize, mut at: usize, place: Place, made: u32) -> Result<Option<usize>, Diag> {
-        if self.count == 0 { return Ok(None) }
         let start = at;
         if ts.get(at).is_some_and(|t| t.kind == T::Pub) { at += 1 + ts.get(at + 1).is_some_and(|t| t.kind == T::LParen) as usize }
         if text(ts, at) != "use" { return Ok(None) }
@@ -389,62 +436,110 @@ impl Expander<'_> {
                 (last && (e.defs.iter().any(|d| d.name == t.text) || e.paths.keys().any(|k| k.rsplit("::").next() == Some(&t.text)))).then_some(t)
             })
         }
-        let Some(name) = brought(list, self) else { return Ok(None) };
+        let Some(name) = brought(list, self) else {
+            unread(list, &mut vec![], (ts[at].at, ts[at + n].end), self);
+            return Ok(None);
+        };
         let refuse = |m: &str| Err(diag("unsupported", name.at, name.end, format!("macro `{}!` cannot be imported here: {m}", name.text)));
         let names: Vec<&str> = list.iter().filter(|t| t.kind != T::PathSep).map(|t| &*t.text).collect();
         let (path, alias) = match &names[..] { [path @ .., "as", alias] if !path.is_empty() => (path, *alias), path => (path, *path.last().unwrap_or(&"")) };
         if list.iter().any(|t| !t.kids.is_empty()) || list.first().is_some_and(|t| t.kind == T::PathSep) || path.contains(&"as") { return refuse("write a `use` of its own for it") }
-        if ts[from..start].iter().any(|t| t.kind == T::Hash) { return refuse("it has an attribute") }
+        if attributes(&ts[..start], from).0.iter().any(|a| !a.is_idle()) { return refuse("it has an attribute") }
         // The same `use` brings an item of that name as well.
         let words: Vec<&str> = self.src.split(|c: char| c != '_' && !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect();
         if words.windows(2).any(|w| *w[1] == *name.text && matches!(w[0], "fn" | "struct" | "enum" | "mod" | "trait" | "const" | "static" | "type" | "union" | "mut")) { return refuse("something else has this name too") }
         let def = match path {
-            [one] => match self.defs.iter().rev().find(|d| *d.name == **one) { Some(d) => Some(d.clone()), None => self.paths.get(*one).map(|k| k.def.clone()) },
+            [one] => match self.meant(one) { Ok(def) => def, Err(m) => return refuse(m) },
             _ => self.lookup(path),
         };
         let Some(def) = def else { return refuse("it is not known before this") };
         if def.test && !self.testing || self.is_ambiguous(&name.text) { return refuse("it is not known everywhere") }
-        if place == Place::Statements { self.defs.push(Def { name: alias.into(), ..def }) } else {
-            let here = self.path(&[]);
+        if place == Place::Statements {
+            fn calls(ts: &[Tree], name: &str) -> bool { (0..ts.len()).any(|i| calls(&ts[i].kids, name) || text(ts, i) == name && text(ts, i + 1) == "!") }
+            if calls(&ts[..from], alias) { return refuse("it is called before this") }
+            self.defs.push(Def { name: alias.into(), used: self.module.len() + 1, home: self.here().into(), blocks: self.blocks, ..def })
+        } else {
+            let here = self.here();
             let seen_in = match (ts[start].kind == T::Pub, ts.get(start + 1)) {
                 (false, _) => here,
-                (true, Some(p)) if p.kind == T::LParen => match text(&p.kids, 0) { "crate" => String::new(), "self" => here, "super" => self.path(&["super"]), _ => return refuse("this kind of `pub` is not supported") },
+                (true, Some(p)) if p.kind == T::LParen => match text(&p.kids, 0) { "crate" => String::new(), "self" => here, "super" => match self.path(&["super"]) { Some(up) => up, None => return refuse("there is no module around this one") }, _ => return refuse("this kind of `pub` is not supported") },
                 _ if def.exported => String::new(),
                 _ => return refuse("it is only public with `#[macro_export]`; write `pub(crate)`"),
             };
-            if self.paths.insert(self.path(&[alias]), Known { def, seen_in }).is_some() { return refuse("the name is there twice") }
+            let Some(path) = self.path(&[alias]) else { return refuse("this is no name for it") };
+            if self.paths.insert(path, Known { def, seen_in }).is_some() { return refuse("the name is there twice") }
         }
         if made == 0 { self.edit(ts[from].at, ts[at + n].end) }
         Ok(Some(at + n + 1))
     }
     /// The macro with this path.
     fn lookup(&self, path: &[&str]) -> Option<Def> {
-        let known = self.paths.get(&self.path(path))?;
-        let here = self.path(&[]);
-        let seen = known.seen_in.is_empty() || here == known.seen_in || here.starts_with(&format!("{}::", known.seen_in));
-        (seen && known.def.within == 0).then(|| known.def.clone())
+        let whole = self.path(path)?;
+        let known = self.paths.get(&whole)?;
+        let here = self.here();
+        let is_in = |module: &str| module.is_empty() || here.strip_prefix(module).is_some_and(|rest| rest.is_empty() || rest.starts_with("::"));
+        // Each module on the way must be seen as well.
+        let open = whole.match_indices("::").all(|(at, _)| is_in(&whole[..at]) || self.modules.get(&whole[..at]).is_some_and(|m| is_in(m)));
+        (open && is_in(&known.seen_in) && known.def.within == 0).then(|| known.def.clone())
+    }
+
+    /// The macro of this file that a name without a path means here. A `macro_rules!` goes before a `use` of the same module,
+    /// if that is in the same block or around it. In all other cases with two macros rustc finds the name ambiguous.
+    fn meant(&self, name: &str) -> Result<Option<Def>, &'static str> {
+        let last = |used: usize| self.defs.iter().rev().find(|d| d.used == used && *d.name == *name);
+        let (defined, used) = (last(0), last(self.module.len() + 1));
+        let brought = used.or(self.named(name).map(|k| &k.def));
+        match (defined, brought) {
+            (Some(a), Some(b)) if a.id != b.id && !(*a.home == *self.here() && used.is_none_or(|u| u.blocks <= a.blocks)) => Err("ambiguous: a `use` or `#[macro_export]` gives this name to another macro"),
+            (a, b) => Ok(a.or(b).cloned()),
+        }
+    }
+    /// Note this if something further down can change it.
+    fn take(&self, name: &Tree, meant: Option<&Def>) {
+        let here = self.here();
+        if meant.is_some_and(|d| d.used > 0 || *d.home == *here) || self.named(&name.text).is_some() { return }
+        self.taken.borrow_mut().entry((here, name.text.clone(), meant.map_or(0, |d| d.id))).or_insert((name.at, name.end));
+    }
+    /// Now that all is read: does a name mean something else than it was taken for?
+    fn check_names(&mut self) -> Result<(), Diag> {
+        let mut globs: HashMap<String, Vec<String>> = HashMap::new();
+        for (module, path, at) in std::mem::take(&mut self.unread) {
+            self.module = module;
+            let path: Vec<&str> = path.iter().map(|n| &**n).collect();
+            match &path[..] {
+                [of @ .., "*"] => if let Some(of) = self.path(of) { globs.entry(self.here()).or_default().push(of) },
+                _ => if self.lookup(&path).is_some() { return Err(diag("unsupported", at.0, at.1, format!("macro `{}!` cannot be imported here: it is not known before this", path.last().unwrap_or(&"")))) },
+            }
+        }
+        for ((module, name, id), at) in self.taken.borrow().iter() {
+            let (mut all, mut i) = (vec![module.clone()], 0);
+            while i < all.len() {
+                let path = if all[i].is_empty() { name.to_string() } else { format!("{}::{name}", all[i]) };
+                if self.paths.get(&path).is_some_and(|k| k.def.id != *id) { return Err(diag("unsupported", at.0, at.1, format!("`{name}!` means a macro that is only known after this, or through a `use` with `*`; name it in a `use` before this"))) }
+                for g in globs.get(&all[i]).into_iter().flatten() { if !all.contains(g) { all.push(g.clone()) } }
+                i += 1;
+            }
+        }
+        Ok(())
     }
 
     /// Does this file or `builtins` say what the call gives? The parser knows the others.
     fn is_ours(&self, ts: &[Tree], at: usize, n: usize) -> bool {
         let name = &ts[at + n - 3].text;
         if n > 3 { let names: Vec<&str> = ts[at..at + n - 2].iter().filter(|t| t.kind != T::PathSep).map(|t| &*t.text).collect(); return self.lookup(&names).is_some() }
-        self.defs.iter().any(|d| d.name == *name) || self.paths.contains_key(&self.path(&[name])) || builtins::NAMES[1..].contains(&&**name)
+        let meant = self.meant(name);
+        if let Ok(def) = &meant { self.take(&ts[at], def.as_ref()) }
+        !matches!(meant, Ok(None)) || builtins::NAMES[1..].contains(&&**name)
     }
     /// What a call becomes, one step. `site` stands for all tokens that are new.
     fn expand(&mut self, ts: &[Tree], at: usize, n: usize, site: &Tree) -> Res<Vec<Tree>> {
         let (name, group) = (&ts[at + n - 3].text, &ts[at + n - 1]);
-        let mut def = self.defs.iter().rev().find(|d| d.name == *name).cloned();
-        let named = if n > 3 { None } else { self.paths.get(&self.path(&[name])).map(|k| k.def.clone()) };
-        if n > 3 {
+        let def = if n > 3 {
             let names: Vec<&str> = ts[at..at + n - 2].iter().filter(|t| t.kind != T::PathSep).map(|t| &*t.text).collect();
-            def = self.lookup(&names);
+            self.lookup(&names)
         } else if self.is_ambiguous(name) {
             return Err("ambiguous, since more than one macro of this name may be meant: a macro made this definition".into());
-        } else if let Some(k) = named {
-            if def.as_ref().is_some_and(|d| d.id != k.id) { return Err("ambiguous: a `use` or `#[macro_export]` gives this name to another macro".into()) }
-            def = Some(k);
-        }
+        } else { self.meant(name)? };
         let Some(def) = def else { return self.builtin(name, &group.kids, site) };
         if def.test && !self.testing { return Err("unsupported: this macro is only for tests, and the call is not".into()) }
         let args = Arguments::new(&group.kids);
@@ -837,10 +932,11 @@ pub fn expand_file(src: &str, file: &str) -> Result<Option<(String, Map)>, Vec<D
     let all = src.bytes().any(marks::is_mark);
     let ts = trees(&mut lexer, 0, "", 0, all).map_err(|d| vec![d])?;
     let mut e = Expander {
-        src, file, defs: vec![], paths: HashMap::new(), count: 0, module: vec![], testing: false, calls: vec![], contexts: vec![(0, 0)], numbers: HashMap::new(),
+        src, file, defs: vec![], paths: HashMap::new(), count: 0, module: vec![], blocks: 0, modules: HashMap::new(), taken: Default::default(), unread: vec![], testing: false, calls: vec![], contexts: vec![(0, 0)], numbers: HashMap::new(),
         expansions: vec![(0, 0)], within: 0, left: 250_000, out: vec![], edits: vec![], item: 0, attribute: false, first: true, body: false, deep: 0,
     };
     e.scope(&ts, Place::Items, 0, 0, false).map_err(|d| vec![d])?;
+    e.check_names().map_err(|d| vec![d])?;
     if e.edits.is_empty() { return Ok(None) }
     inner::number(src, &mut e.edits);
     e.print().map(Some).map_err(|d| vec![d])
