@@ -1,8 +1,18 @@
 //! Whole .pon programs through the optimizer and this back end, against rustc
 //! on the same source, with and without overflow checks.
 //! cargo run --release -p pon_emit --example programs [-- NAME] [--dump] [--ssa]
+#[cfg(not(target_arch = "aarch64"))]
+fn main() {}
+
+#[cfg(target_arch = "aarch64")]
 #[path = "../tests/common/mod.rs"]
 mod common;
+#[cfg(target_arch = "aarch64")]
+fn main() { aarch64::main(); }
+
+#[cfg(target_arch = "aarch64")]
+mod aarch64 {
+use super::common;
 use common::load::Image;
 use common::source;
 use pon_ir::*;
@@ -51,7 +61,7 @@ fn quiet<T>(f: impl FnOnce() -> T) -> T {
     }
 }
 
-fn main() {
+pub fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let flag = |s: &str| args.iter().any(|a| a == s);
     let only = args.iter().find(|a| !a.starts_with("--"));
@@ -97,4 +107,5 @@ fn main() {
         }
         println!("geometric mean {:>34.2} {:>16.2}", product[0].powf(1.0 / n as f64), product[1].powf(1.0 / n as f64));
     }
+}
 }

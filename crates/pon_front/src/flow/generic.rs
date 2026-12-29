@@ -12,7 +12,7 @@ use crate::written::{ANON, Lt, LINK, Bound, TraitRef};
 
 /// How deeply implementations are followed that need others. What is deeper is refused. More than what `traits` allows,
 /// so that this says nothing new.
-const MAX_DEPTH: u32 = 66;
+const MAX_DEPTH: u32 = crate::MAX_LEVELS + 8;
 
 /// The traits, with their regions, that were gone through on the way to others. Several may ask for the same one, and that
 /// again and again, so without this the ways would double with each level.
@@ -535,10 +535,14 @@ impl<'s> Flow<'_, '_, 's> {
             let from = 1 + before.map(|t| self.slots(t)).sum::<usize>();
             return (t, runs[0].get(from..from + self.slots(t)).unwrap_or(&[]).to_vec());
         }
+        // In a long chain of iterators each one asks for what all those before it give.
+        let key = (runs[0].len() >= 8).then(|| (Bounds { sym: is.of, env: is.args.iter().map(|t| self.tt.vars.settle(*t)).collect(), named: vec![], types: runs.to_vec(), at }, Box::from(name)));
+        if let Some(run) = key.as_ref().and_then(|k| self.projections.get(k)) { return (t, run.clone()) }
         if let Some((sym, env, named, types)) = self.proven(&is, runs, at, depth) {
             let Some((_, written)) = self.tt.impl_sig(sym).and_then(|s| s.assoc.iter().find(|a| &*a.0 == name)) else { if self.slots(t) > 0 { self.involved(at) } return (t, vec![]) };
             let mut out = vec![];
             self.annotate(written, t, Names { of: sym, env: &env, named: &named, types: &types, calls: false, own: false, anon: Anon::New, sound: false, at, hidden: None }, &mut out);
+            if let Some(key) = key { self.projections.insert(key, out.clone()); }
             return (t, out);
         }
         // Nothing says what it is: it follows from these types.
@@ -639,12 +643,10 @@ impl<'s> Flow<'_, '_, 's> {
         }
         let asks = !is_std(is.of) && self.tt.trait_sig(is.of).is_some_and(|t| !t.supers.is_empty());
         // In e.g. Filter, both I: Iterator and FnMut(&I::Item) require the
-        // same bounds on I, and several traits may ask for the same one. Repeat only if we can now follow them further.
+        // same bounds on I, and several traits may ask for the same one. What could not be followed to its end is reported already.
         if !g.bounds.is_empty() || asks {
             let key = Bounds { sym, env: env.iter().map(|t| self.tt.vars.settle(*t)).collect(), named: named.clone(), types: types.clone(), at };
-            let seen = self.checked_bounds.entry(key).or_insert(MAX_DEPTH + 1);
-            if *seen <= depth { return Some((sym, env, named, types)) }
-            *seen = depth;
+            if !self.checked_bounds.insert(key) { return Some((sym, env, named, types)) }
         }
         // Each parent has its own impl. Its lifetimes must agree with what
         // the child promises, both at object creation and in generic calls.

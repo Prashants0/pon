@@ -21,7 +21,7 @@ ok | fn a(k: i32) -> impl Fn(i32) -> i32 { move |x| x * k } fn main() { let f = 
 ok | fn a(k: i32) -> impl Fn(i32) -> i32 { move |x| x * k } fn b(k: i32) -> impl Fn(i32) -> i32 { let f = a(k); move |x| f(x) + 1 } fn main() { println!("{}", b(5)(6)); }
 ok | fn a(k: i32) -> impl Fn(i32) -> i32 { move |x| x * k } fn b(k: i32) -> impl Fn(i32) -> i32 { a(k + 1) } fn main() { println!("{}", b(5)(6)); }
 type-mismatch | fn a(k: i32) -> impl Fn(i32) -> i32 { if k > 0 { return move |x| x * k; } move |x| x + k } fn main() { println!("{}", a(5)(6)); }
-rust type-mismatch | fn a(k: bool) -> impl Fn(i32) -> i32 { if k { |x| x * 2 } else { |x| x + 1 } } fn main() { println!("{}", a(true)(6)); }
+ok | fn a(k: bool) -> impl Fn(i32) -> i32 { if k { |x| x * 2 } else { |x| x + 1 } } fn main() { println!("{}", a(true)(6)); }
 ok | fn a(k: i32) -> impl Fn(i32) -> i32 { move |x| x * k } fn main() { let mut f = a(1); f = a(2); println!("{}", f(6)); }
 type-mismatch | fn a(k: i32) -> impl Fn(i32) -> i32 { move |x| x * k } fn b(k: i32) -> impl Fn(i32) -> i32 { move |x| x * k } fn main() { let mut f = a(1); f = b(2); println!("{}", f(6)); }
 ok | fn a(k: i32) -> impl Fn(i32) -> i32 { move |x| x * k } fn main() { let v = vec![a(1), a(2), a(3)]; for f in &v { println!("{}", f(6)); } }
