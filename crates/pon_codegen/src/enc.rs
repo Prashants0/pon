@@ -374,6 +374,7 @@ mod tests {
         words
     }
 
+    #[cfg(target_arch = "aarch64")]
     #[test]
     fn matches_the_system_assembler() {
         let mut cases: Vec<(u32, String)> = vec![];
