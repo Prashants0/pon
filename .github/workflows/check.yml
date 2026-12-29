@@ -12,23 +12,20 @@ env:
   CARGO_INCREMENTAL: 0
 jobs:
   run:
-    runs-on: ${{ matrix.on }}
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
-    strategy:
-      fail-fast: false
-      matrix:
-        on: [ubuntu-24.04, ubuntu-24.04-arm]
     steps:
       - uses: actions/checkout@v7
       - run: rustup toolchain install $RUST --profile minimal && rustup default $RUST
-      - run: cargo test -p pon --test e2e --no-run
-      - name: by hand
-        run: |
-          P=target/debug/pon; [ -x $P ] || P=$(find target/debug -name pon -type f -perm -1 | head -1); echo $P
-          printf 'fn main() {\n    println!("started");\n    loop {}\n}\n' > loop.pon; echo 'fn main() { println!("hello"); }' > a.pon
-          $P check a.pon; ($P run loop.pon > out.txt 2> err.txt; echo "ended $?" >> err.txt) &
-          sleep 3; ps -eo pid,ppid,pgid,stat,args | grep -i "pon" | grep -v grep; cat out.txt err.txt; $P run a.pon; $P stop
-      - name: alone
-        run: cargo test -p pon --test e2e -- a_running_program_blocks a_stopped_runner crash_while interrupting > o.txt 2>&1 < /dev/null || true; grep -E "^test|waited" o.txt
-      - name: two at a time
-        run: cargo test -p pon --test e2e -- --test-threads 2 a_running_program_blocks a_stopped_runner crash_while interrupting > o.txt 2>&1 < /dev/null || true; grep -E "^test|waited" o.txt
+      - run: python3 -c "import subprocess, sys; sys.exit(subprocess.run(['cargo', 'test', '-p', 'pon', '--test', 'e2e', '--', 'a_running_program_blocks', 'a_stopped_runner', 'crash_while', 'interrupting'], close_fds=True, stdin=subprocess.DEVNULL).returncode)"
+  front:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1/4, 2/4, 3/4, 4/4]
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install $RUST --profile minimal && rustup default $RUST
+      - run: python3 tools/suites.py ${{ matrix.part }} 4 -p pon_front
