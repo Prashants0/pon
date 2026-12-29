@@ -17,6 +17,12 @@ pub const STUB_SIZE: usize = STUB_WORDS * 4;
 /// Offsets are kept in 32 bits, and this is far below the 4 GB reach of `adrp`.
 const MAX_SIZE: usize = 1 << 31;
 
+// One sorted record per return address. In cleanup mode the top bit of a
+// landing offset indicates a following line/column pair (images are < 2 GiB).
+// In abort mode every entry has a position and there is no landing offset.
+struct Site { pc: u32, pad: u32, caller: Option<pon_ir::Caller> }
+const NO_PAD: u32 = 0x7fff_ffff;
+
 pub struct Layout<'a> {
     p: &'a Program<'a>,
     /// Start of the code; also the first runtime routine.
@@ -34,6 +40,7 @@ pub struct Layout<'a> {
     file_name: usize,
     strings: usize,
     unwind: usize,
+    sites: Vec<Site>,
     /// End of the constants.
     pub end: usize,
     pub got: usize,
@@ -211,10 +218,53 @@ impl<'a> Layout<'a> {
         let file_name = lines + p.funcs.len() * 4;
         let strings = file_name + p.file_name.len() + 1;
         let unwind = strings + string_bytes;
-        let end = if pon_ir::cleanup() {
-            let sites: usize = p.funcs.iter().map(|f| f.code.unwind.len()).sum();
-            unwind.next_multiple_of(4) + (sites + 2) * 8
-        } else { unwind };
+        let cleanup = pon_ir::cleanup();
+        let mut sites = Vec::new();
+        if cleanup {
+            let entry = routines[Runtime::Start as usize].ok_or("missing start")?;
+            let main = entry.relocs.iter().find(|r| r.target == Target::Main).ok_or("missing main boundary")?;
+            let pc = runtime[Runtime::Start as usize].unwrap() + (main.at + 1) * 4;
+            sites.push(Site { pc, pad: 0, caller: None });
+            // A failing write can also unwind through runtime print helpers.
+            for (r, code) in p.runtime {
+                let Some(base) = runtime[*r as usize] else { continue };
+                for &(pc, pad) in &code.unwind {
+                    let len = code.code.byte_len();
+                    if pc == 0 || pc as usize > len || pad as usize >= len { return Err("invalid runtime unwind entry".into()) }
+                    sites.push(Site { pc: base + pc, pad: base + pad, caller: None });
+                }
+            }
+            sites.sort_unstable_by_key(|s| s.pc);
+            if sites.windows(2).any(|w| w[0].pc == w[1].pc) { return Err("duplicate runtime return PC".into()) }
+        }
+        let mut positions = 0;
+        for f in &p.funcs {
+            if f.code.callers.is_empty() && !cleanup { continue }
+            let base = funcs.get(f.sym).unwrap() as u32;
+            let len = f.code.code.byte_len();
+            let first = sites.len();
+            if cleanup {
+                for &(pc, pad) in &f.code.unwind {
+                    if pc == 0 || pc as usize > len || pad as usize >= len { return Err("invalid unwind entry".into()) }
+                    sites.push(Site { pc: base + pc, pad: base + pad, caller: None });
+                }
+            }
+            sites[first..].sort_unstable_by_key(|s| s.pc);
+            let pads = sites.len();
+            for &caller in &f.code.callers {
+                if caller.at == 0 || caller.at as usize > len { return Err("invalid caller entry".into()) }
+                let pc = base + caller.at;
+                if let Ok(i) = sites[first..pads].binary_search_by_key(&pc, |s| s.pc) {
+                    if sites[first+i].caller.replace(caller).is_some() { return Err("duplicate caller entry".into()) }
+                } else { sites.push(Site { pc, pad: NO_PAD, caller: Some(caller) }); }
+                positions += 1;
+            }
+            sites[first..].sort_unstable_by_key(|s| s.pc);
+            if sites[first..].windows(2).any(|w| w[0].pc == w[1].pc) { return Err("duplicate return PC".into()) }
+        }
+        let end = if sites.is_empty() && runtime[Runtime::FindSite as usize].is_none() { unwind } else {
+            unwind.next_multiple_of(4) + 8 + sites.len() * (if cleanup { 8 } else { 4 }) + positions * 8
+        };
         let got = end.next_multiple_of(PAGE);
         let writable = (got + imports.len() * 8 + table_bytes).next_multiple_of(PAGE);
         let total = writable + len.next_multiple_of(PAGE);
@@ -222,7 +272,7 @@ impl<'a> Layout<'a> {
             return Err(too_big());
         }
         let heap = if heap { HEAP_SIZE } else { 0 };
-        let l = Layout { p, base, funcs, runtime, start, stubs, lines, line_index: OnceLock::new(), file_name, strings, unwind, end, got, imports, import_at, total, heap, writable, statics, writable_tables };
+        let l = Layout { p, base, funcs, runtime, start, stubs, lines, line_index: OnceLock::new(), file_name, strings, unwind, sites, end, got, imports, import_at, total, heap, writable, statics, writable_tables };
         l.func(p.main).ok_or_else(|| format!("main, function {}, is not defined", p.main.0))?;
         Ok(l)
     }
@@ -273,26 +323,23 @@ impl<'a> Layout<'a> {
             at += f.code.code.byte_len();
         }
         debug_assert_eq!((at, string), (self.stubs, self.unwind));
-        if pon_ir::cleanup() {
-            let mut cursor = self.unwind.next_multiple_of(4);
-            let back = cursor;
-            let mut pair = |a: usize, b: usize| {
-                buf[cursor..cursor + 4].copy_from_slice(&(a as u32).to_le_bytes());
-                buf[cursor + 4..cursor + 8].copy_from_slice(&(b as u32).to_le_bytes());
-                cursor += 8;
-            };
-            pair(back, (self.end - back) / 8 - 1);
-            let entry = self.routines().find(|r| r.0 == Runtime::Start).unwrap();
-            let main = entry.2.relocs.iter().find(|r| r.target == Target::Main).ok_or("missing main boundary")?;
-            pair(self.start + (main.at as usize + 1) * 4, 0);
-            for f in &self.p.funcs {
-                let base = self.func(f.sym).unwrap();
-                for &(pc, pad) in &f.code.unwind {
-                    if pc as usize > f.code.code.byte_len() || pad as usize >= f.code.code.byte_len() { return Err("invalid unwind entry".into()) }
-                    pair(base + pc as usize, base + pad as usize);
+        if self.end != self.unwind {
+            let back = self.unwind.next_multiple_of(4);
+            let mut words = buf[back..self.end].chunks_exact_mut(4);
+            let mut push = |v: u32| words.next().unwrap().copy_from_slice(&v.to_le_bytes());
+            push(back as u32);
+            push(self.sites.len() as u32);
+            for site in &self.sites {
+                push(site.pc);
+                if pon_ir::cleanup() { push(site.pad | ((site.caller.is_some() as u32) << 31)); }
+                if let Some(c) = site.caller {
+                    let line = self.line_of(c.func).ok_or("missing caller line")?;
+                    let first = self.p.funcs[(line - self.lines) / 4].line;
+                    push(first.checked_add(c.pos.line).ok_or("caller line overflow")?);
+                    push(c.pos.col);
                 }
             }
-            assert_eq!(cursor, self.end);
+            debug_assert!(words.next().is_none());
         }
         let name = self.p.file_name.as_bytes();
         buf[self.file_name..self.file_name + name.len()].copy_from_slice(name);

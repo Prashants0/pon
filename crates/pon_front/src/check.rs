@@ -269,7 +269,7 @@ pub struct Checker<'p, 'a, 's> {
 impl<'p, 'a, 's> Checker<'p, 'a, 's> {
     pub fn new(p: &'p mut Parser<'a>, tt: &'p mut Types<'s>, ret: Tv) -> Self {
         let n = p.nodes.len();
-        let outer = (std::mem::replace(&mut tt.vars, Vars(List::with_room(16), vec![], Default::default())), std::mem::take(&mut tt.wants), tt.later.len());
+        let outer = (std::mem::replace(&mut tt.vars, Vars(List::with_room(16), vec![], Default::default(), Default::default())), std::mem::take(&mut tt.wants), tt.later.len());
         let pats = vec![Taken { ty: ERR, refs: 0 }; p.pats.len()];
         Checker {
             sigs: tt.sigs, p, tt, ret, is_const: false,
@@ -691,9 +691,16 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
         if self.p.diags.is_empty() && self.tt.mut_str_maybe { self.check_mut_str() }
         if self.p.diags.is_empty() { self.cover() }
         if self.p.diags.is_empty() && self.plan.is_none() && !self.tt.frame.std && self.tt.is_strict() { self.well_formed() }
+        if self.is_template || self.tt.custom_object() || !self.c.keeps && self.may_demand() { (self.c.keeps, self.c.needs_flow) = (true, true) }
+    }
+
+    /// May something that is named here demand more of a lifetime than that it lasts for a call? All that a function depends on
+    /// is in these lists, or an edit of it would go unseen.
+    fn may_demand(&self) -> bool {
+        let loud = |s: &SymId| !self.sigs.is_quiet(*s);
         // Types that a parameter stands for may have references in them.
-        let holds = |c: &Self, t: Tv| c.tt.holds(&c.tt.vars, c.res(t));
-        if self.is_template || self.tt.custom_object() || !self.c.keeps && self.c.calls.iter().any(|c| c.env.iter().any(|t| holds(self, *t)) || !c.env.is_empty() && self.tt.generics_of(c.sym).is_some_and(|g| g.binds())) { (self.c.keeps, self.c.needs_flow) = (true, true) }
+        self.c.calls.iter().any(|c| c.env.iter().any(|t| self.tt.holds(&self.tt.vars, self.res(*t))) || loud(&c.sym))
+            || self.tt.uses.iter().any(loud) || self.tt.indirectly_used(loud) || self.c.callees.all.iter().any(loud)
     }
 
     /// The types of all that is written or made here keep the bounds of their declarations.
@@ -742,12 +749,17 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
     #[cold]
     #[inline(never)]
     fn check_mut_str(&mut self) {
-        if !self.tt.defs.iter().any(|d| d.kind == Kind::RefMut && self.res(d.elem) == STR) { return }
-        let has_mut_str = |c: &Self, t: Tv| c.tt.any(&c.tt.vars, t, &|u| c.tt.get(u).is_some_and(|d| d.kind == Kind::RefMut && c.res(d.elem) == STR));
+        let mut_str = |c: &Self, t: Tv| {
+            if is_var(t) && ((t - VAR) as usize) >= c.tt.vars.0.len() { return false }
+            c.res(t) == STR
+        };
+        if !self.tt.defs.iter().any(|d| d.kind == Kind::RefMut && mut_str(self, d.elem)) { return }
+        let has_mut_str = |c: &Self, t: Tv| c.tt.any(&c.tt.vars, t, &|u| c.tt.get(u).is_some_and(|d| d.kind == Kind::RefMut && mut_str(c, d.elem)));
         let at = (0..self.c.tys.len()).find(|&i| has_mut_str(self, self.c.tys[i])).map(|i| self.span(i as u32))
-            .or_else(|| self.c.decls.iter().find(|d| has_mut_str(self, d.ty)).map(|d| (d.start, d.end)))
-            .unwrap_or((0, 0));
-        self.report("unsupported", at, "`&mut str` is not supported; use `&mut String`".into(), None);
+            .or_else(|| self.c.decls.iter().find(|d| has_mut_str(self, d.ty)).map(|d| (d.start, d.end)));
+        if let Some(at) = at {
+            self.report("unsupported", at, "`&mut str` is not supported; use `&mut String`".into(), None);
+        }
     }
 
     #[cold]
@@ -1145,7 +1157,9 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
         let g = self.tt.generics_of(self.tt.frame.of?)?;
         let i = g.number(self.p.src(n.a, n.b))?;
         self.set_constant(id, self.tt.number_of(self.tt.frame.env[i as usize]).unwrap_or(0));
-        self.p.nodes[id as usize].kind = K::Number;
+        let is_open = self.tt.number_of(self.tt.frame.env[i as usize]).is_none();
+        let n = &mut self.p.nodes[id as usize];
+        (n.kind, n.op) = (K::Number, is_open as u8);
         g.numbers.iter().find(|n| n.0 == i).map(|n| n.1 as Tv)
     }
     /// Replace a node by the value of a constant.
@@ -1156,7 +1170,7 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
         let v = self.tt.constant(sym);
         self.tt.frame.std = outer;
         if let (Ok((t, i)), Some(Sig::Const(c))) = (&v, self.sigs.signature(sym)) && c.place { return self.place_of(id, *t, *i, sym) }
-        self.constant_is(id, v)
+        self.constant_is(id, v, sym)
     }
     /// A `static` of type `t` is what a reference to it leads to, so all rules for places behind a `&` hold.
     fn place_of(&mut self, id: u32, t: Tv, v: u64, sym: SymId) -> Tv {
@@ -1190,14 +1204,16 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
             self.say(id, c.says.clone());
         }
         if has(self, is_param) {
+            self.p.nodes[id as usize].c = c.sym.0;
             self.c.calls.push(call::Called { node: id, key: self.key_of(id), sym: c.sym, env: c.env.clone(), stars: 0, borrow: None });
             return t;
         }
         let env: Vec<Tv> = c.env.iter().map(|t| self.res(*t)).collect();
         let v = self.tt.value_of(c.sym, &env);
-        self.constant_is(id, v)
+        self.constant_is(id, v, c.sym)
     }
-    fn constant_is(&mut self, id: u32, value: Result<(Tv, u64), Trouble>) -> Tv {
+    /// It is the constant `sym`.
+    fn constant_is(&mut self, id: u32, value: Result<(Tv, u64), Trouble>, sym: SymId) -> Tv {
         match value {
             Ok((REF_STR, i)) => {
                 self.p.strs.push(self.tt.texts[i as usize].clone());
@@ -1213,7 +1229,7 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
             Ok((t, i)) if t >= STRUCT => {
                 self.p.trees.push(self.tt.trees[i as usize].clone());
                 let n = &mut self.p.nodes[id as usize];
-                (n.kind, n.op, n.a) = (K::Table, 0, self.p.trees.len() as u32 - 1);
+                (n.kind, n.op, n.a, n.c) = (K::Table, 0, self.p.trees.len() as u32 - 1, sym.0);
                 self.heavy = true;
                 t
             }
@@ -1331,22 +1347,32 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
         }
         let one = qualifier.strip_prefix(b"std::").unwrap_or(qualifier);
         // What a number type has itself comes before what a trait gives it.
-        let own = prim(one).is_some_and(|t| name == b"BITS" && is_int_ty(t as Tv) || consts::builtin128(t as Tv, name).is_some());
+        let number = match self.p.types.get(qs as usize) {
+            // `<T as Trait>` names the trait, whose type has no name here.
+            Some((crate::Type::Assoc(a), _)) if qe == IN_TYPES && a.2.is_empty() => None,
+            Some((crate::Type::Prim(_) | crate::Type::Assoc(_), _)) if qe == IN_TYPES => { let Some(t) = self.qualified(path) else { return ERR }; Some(t).filter(|t| *t < PRIMS) }
+            _ => match prim(one) {
+                // `Self`, or another name for a number type.
+                None if (name == b"BITS" || [I32, F64].iter().any(|t| consts::builtin(*t, name).is_some())) => { let Some(t) = self.qualified(path) else { return ERR }; Some(t).filter(|t| *t < PRIMS) }
+                t => t.map(|t| t as Tv),
+            },
+        };
+        let own = number.is_some_and(|t| name == b"BITS" && is_int_ty(t) || consts::builtin128(t, name).is_some());
         match self.arity(path).filter(|_| !own) {
             Some((_, true)) => return if let Some(c) = self.named_callee(path, typed) { self.constant_of(id, &c, (s, e)) } else { ERR },
             Some((count, _)) => return self.function_value(id, n, path, typed, count, exp),
             None => {}
         }
         if typed[1] > 0 { self.no_types(path) }
-        if let Some(t) = prim(one) {
-            if name == b"BITS" && is_int_ty(t as Tv) { self.set_constant(id, bits_of(t as Tv) as u64); return U32 }
-            let Some(bits) = consts::builtin128(t as Tv, name) else {
-                let m = format!("`{}` has no constant `{}` in Pon", self.text((qs, qe)), self.text((s, e)));
+        if let Some(t) = number {
+            if name == b"BITS" && is_int_ty(t) { self.set_constant(id, bits_of(t) as u64); return U32 }
+            let Some(bits) = consts::builtin128(t, name) else {
+                let m = format!("`{}` has no constant `{}` in Pon", self.show(t), self.text((s, e)));
                 self.report("unsupported", (s, e), m, None);
                 return ERR;
             };
             self.set_constant128(id, bits);
-            return t as Tv;
+            return t;
         }
         if qualifier == b"std::time" && name == b"UNIX_EPOCH"
             && let Some((sym, Sig::Const(_))) = instance::std_item("UNIX_EPOCH") {
@@ -2427,7 +2453,7 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
         let n = self.node(id);
         if n.kind == K::Lit && n.op == NO_TY {
             self.c.tys[id as usize] = USIZE;
-            return Some((n.a as u64 | (n.b as u64) << 32).min(MOST_LEN));
+            return Some(closed_len(n.a as u64 | (n.b as u64) << 32));
         }
         if n.kind == K::Path && self.find(n.a, n.b, n.c).is_none() && let Some(t) = self.parameter(id, n) {
             self.c.tys[id as usize] = t;
@@ -2457,11 +2483,11 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
         }
         if self.c.tys[id as usize] == ERR { return None }
         match consts::eval(self.p, self.typed(), id) {
-            Ok(v) => Some(v.min(MOST_LEN)),
+            Ok(v) => Some(closed_len(v)),
             Err((code, ..)) if code == "unsupported" && !self.is_template => {
                 let owner = self.p.scope.owner.unwrap_or("");
                 match consts::ran(self.tt, &self.text((n.start, n.end)), USIZE, (owner, crate::instance::NOBODY)) {
-                    Ok(v) => Some(v.min(MOST_LEN)),
+                    Ok(v) => Some(closed_len(v)),
                     Err((diags, t)) => {
                         for d in diags { self.report(d.code, (n.start + d.start, n.start + d.end), d.message, None) }
                         self.trouble((n.start, n.end), t);
@@ -3648,7 +3674,7 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
             self.p.extra[at + 6] = self.declare((fs, fe), fhash, first, more & FIRST_MUT != 0, true);
         }
         if n.flags & WILD == 0 {
-            if pair && more & FIRST_WILD == 0 && self.p.src(fs, fe) == self.p.src(s, e) {
+            if pair && fs != s && more & FIRST_WILD == 0 && self.p.src(fs, fe) == self.p.src(s, e) {
                 self.report("duplicate-name", (s, e), format!("`{}` is declared twice", self.text((s, e))), None);
             }
             self.p.extra[at + 2] = self.declare((s, e), hash, ty, n.flags & MUT != 0, true);
@@ -3720,6 +3746,8 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
         while n.kind == K::Method {
             let step = name(n);
             if !matches!(step, b"enumerate" | b"rev" | b"step_by") { break }
+            // Another method of that name.
+            if n.c != (step == b"step_by") as u32 { return false }
             steps.push(step);
             n = self.node(n.a);
         }
@@ -3761,6 +3789,11 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
                 if t == ERR { return None }
                 if t == NEVER || self.is_unknown(t) { self.unknown_type(n.a); return None }
                 let split = over == Over::Split(NONE);
+                // What the program defines goes by its own rules.
+                if !match over { Over::Elements(_) => self.tt.get(t).is_some_and(|d| matches!(d.kind, Kind::Vec | Kind::Slice | Kind::Array)), _ => self.is_text(t) } {
+                    self.set_aside(n.a);
+                    return None;
+                }
                 if over == Over::Elements(By::RefMut) { self.will_change(n.a) }
                 if n.c != split as u32 { self.wrong_count((s, e), split as usize, n.c); return None }
                 (h.over, h.of) = (over, n.a);

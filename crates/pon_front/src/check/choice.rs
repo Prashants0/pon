@@ -124,7 +124,10 @@ impl<'s> Checker<'_, '_, 's> {
             return Some(Way { ty, way, form, first: (name == b"Err") as u32, count: (form == Form::Tuple) as u32 });
         }
         if path.starts_with(b"std::") && let Some(of) = self.library_type(path, name) { return self.struct_way([qs, qe, s, e, 0], of.as_bytes(), exp) }
-        let of = if qe == IN_TYPES { type_name(&self.p.types[qs as usize].0)?.into() } else if path == b"Self" { self.p.scope.this.as_ref().and_then(type_name).or(self.p.scope.owner)?.into() } else { crate::written::path(path) };
+        let of = if qe == IN_TYPES && matches!(&self.p.types[qs as usize].0, crate::Type::Assoc(a) if !a.2.is_empty()) {
+            let t = self.qualified([qs, qe, s, e, 0])?;
+            self.sigs.name(self.tt.as_struct(t).filter(|s| s.closure.is_none())?.sym).into()
+        } else if qe == IN_TYPES { type_name(&self.p.types[qs as usize].0)?.into() } else if path == b"Self" { self.p.scope.this.as_ref().and_then(type_name).or(self.p.scope.owner)?.into() } else { crate::written::path(path) };
         let (mut sym, mut found) = self.tt.look(&of)?;
         while let Sig::Alias(a) = found { (sym, found) = self.tt.look(type_name(&a.ty)?)? }
         let Sig::Struct(sig) = found else { return None };
@@ -298,6 +301,10 @@ impl<'s> Checker<'_, '_, 's> {
         if (name[1] != 0 && !item || !path.0.is_empty()) && library.is_none() {
             if let Some(w) = self.way(name, exp) { return (w.ty, w.way, w.first, w.count) }
             let at = (self.before(name).0, name[3]);
+            // `Self::T { .. }`, where the trait calls a struct `T`.
+            if self.p.src(at.0, at.0 + 4) == b"Self" && (name[1] != IN_TYPES || Some(&self.p.types[name[0] as usize].0) == self.p.scope.this.as_ref()) && let (Some(this), Some(of)) = (self.p.scope.this.clone(), self.p.scope.of.clone())
+                && let Ok(t) = self.tt.resolve(&crate::Type::Assoc(Box::new((this, Some(of), self.text((name[2], name[3])).into()))), "", At::Fn)
+                && let Some(s) = self.tt.as_struct(t).filter(|s| s.closure.is_none() && s.variants.is_none()) { return (t, NONE, 0, s.count) }
             if let Some(t) = self.qualified(name) { self.no_variant(t, (name[2], name[3]), at) }
             return (ERR, NONE, 0, 0);
         }

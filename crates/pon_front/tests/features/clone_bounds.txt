@@ -1,0 +1,87 @@
+// What has clone, and arrays of nothing with huge lengths.
+unknown-method | struct N; impl IntoIterator for N { type Item = i32; type IntoIter = std::ops::Range<i32>; fn into_iter(self) -> Self::IntoIter { 0..1 } } fn main() { let _ = vec![N].into_iter().map(|_| N).clone(); }
+ok | struct N; impl IntoIterator for N { type Item = i32; type IntoIter = std::ops::Range<i32>; fn into_iter(self) -> Self::IntoIter { 0..1 } } fn main() { let _ = (0..1).map(|_| N).clone(); println!("a"); }
+ok | struct N; impl IntoIterator for N { type Item = i32; type IntoIter = std::ops::Range<i32>; fn into_iter(self) -> Self::IntoIter { 0..1 } } fn main() { let _ = (0..1).map(|_| N).flatten().clone(); println!("a"); }
+unknown-method | struct N; impl IntoIterator for N { type Item = i32; type IntoIter = std::ops::Range<i32>; fn into_iter(self) -> Self::IntoIter { 0..1 } } fn main() { let _ = (0..1).map(|_| N).peekable().clone(); println!("a"); }
+ok | #[derive(Clone)] struct N; impl IntoIterator for N { type Item = i32; type IntoIter = std::ops::Range<i32>; fn into_iter(self) -> Self::IntoIter { 0..1 } } fn main() { println!("{}", (0..3).flat_map(|_| N).clone().count()); }
+unknown-method | #[derive(Clone)] struct N; struct R(i32); impl Iterator for R { type Item = i32; fn next(&mut self) -> Option<i32> { self.0 -= 1; if self.0 > 0 { Some(1) } else { None } } } impl IntoIterator for N { type Item = i32; type IntoIter = R; fn into_iter(self) -> R { R(2) } } fn main() { println!("{}", (0..3).flat_map(|_| N).clone().count()); }
+unknown-method | struct N; fn main() { let _ = std::iter::once(N).clone(); }
+ok | struct N; fn main() { let _ = std::iter::empty::<N>().clone(); println!("e"); }
+ok | struct N; fn main() { let _ = std::iter::once_with(|| N).clone(); println!("e"); }
+ok | struct N; fn main() { let _ = std::iter::repeat_with(|| N).clone(); println!("e"); }
+ok | struct N; fn main() { let _ = std::iter::from_fn(|| Some(N)).clone(); println!("e"); }
+unknown-method | struct N; fn main() { let _ = std::iter::successors(Some(N), |_| None).clone(); println!("e"); }
+ok | struct N; fn main() { let v = [N]; let _ = v.iter().clone(); let _ = v.iter().rev().clone(); let _ = v.chunks(1).clone(); let _ = v.windows(1).clone(); let _ = v.rchunks(1).clone(); println!("e"); }
+ok | struct N; fn main() { let v = [N]; let _ = v.iter().peekable().clone(); let _ = v.iter().skip(1).step_by(1).take(1).enumerate().fuse().cycle().clone(); println!("e"); }
+missing-trait | struct N; fn main() { let v = [N]; let _ = v.iter().cloned().clone(); }
+unknown-method | struct N; fn main() { let v = [N]; let _ = v.into_iter().clone(); }
+unknown-method | struct N; fn main() { let v = vec![N]; let _ = v.into_iter().clone(); }
+unknown-method | struct N; fn main() { let mut v = vec![N]; let _ = v.drain(..).clone(); }
+unknown-method | struct N; fn main() { let mut v = vec![N]; let _ = v.iter_mut().clone(); }
+unknown-method | struct N; fn main() { let mut v = vec![N]; let _ = v.chunks_mut(1).clone(); }
+ok | struct N; fn main() { let v = vec![N]; let _ = v.chunks_exact(1).clone(); println!("e"); }
+rust unsupported | struct N; fn main() { let v = vec![N]; let _ = v.rchunks_exact(1).clone(); println!("e"); }
+rust unsupported | struct N; fn main() { let v = vec![N]; let _ = v.split(|_| true).clone(); println!("e"); }
+unsupported | struct N; fn main() { let v = vec![N]; let n = N; let f = move |_: &N| { let _ = &n; true }; let _ = v.split(f).clone(); println!("e"); }
+ok | struct N; fn main() { let v = vec![N]; let _ = v.chunk_by(|_, _| true).clone(); println!("e"); }
+rust unsupported | struct N; fn main() { let v = vec![N]; let _ = v.rsplit(|_| true).clone(); println!("e"); }
+unsupported | struct N; fn main() { let v = vec![N]; let _ = v.splitn(1, |_| true).clone(); println!("e"); }
+rust unsupported | struct N; fn main() { let v = vec![N]; let _ = v.split_inclusive(|_| true).clone(); println!("e"); }
+missing-trait | struct N; fn main() { let n = N; let f = move |x: i32| { let _ = &n; x }; let _ = (0..1).map(f).clone(); }
+missing-trait | struct N; fn main() { let n = N; let f = move |x: &i32| { let _ = &n; true }; let _ = (0..1).filter(f).clone(); }
+ok | struct N; fn main() { let n = N; let f = |x: &i32| { let _ = &n; true }; let _ = (0..1).filter(f).clone(); println!("e"); }
+missing-trait | struct N; fn main() { let mut n = 1; let f = |x: &i32| { n += 1; true }; let _ = (0..1).filter(f).clone(); }
+missing-trait | struct N; fn main() { let n = N; let f = move |c: char| { let _ = &n; true }; let _ = "a b".split(f).clone(); }
+ok | struct N; fn main() { let _ = "a b".split(' ').clone(); let _ = "a b".rsplit("a").clone(); let _ = "a b".splitn(2, 'a').clone(); let _ = "ab".lines().clone(); let _ = "ab".split_whitespace().clone(); let _ = "ab".chars().clone(); let _ = "ab".char_indices().clone(); let _ = "ab".bytes().clone(); let _ = "ab".matches('a').clone(); let _ = "ab".match_indices("a").clone(); println!("e"); }
+unknown-method | struct N; fn main() { let _ = (0..1).scan(N, |_, x| Some(x)).clone(); }
+ok | struct N; fn main() { let _ = (0..1).scan(1, |_, x| Some(N)).clone(); println!("e"); }
+ok | struct N; fn main() { let _ = (0..1).map_while(|x| Some(N)).clone(); let _ = (0..1).filter_map(|x| Some(N)).clone(); let _ = (0..1).map(|x| N).inspect(|_| {}).clone(); println!("e"); }
+ok | use std::collections::*; struct N; fn main() { let m: BTreeMap<i32, N> = BTreeMap::new(); let _ = m.iter().clone(); let _ = m.keys().clone(); let _ = m.values().clone(); let _ = m.range(1..).clone(); println!("e"); }
+unknown-method | use std::collections::*; struct N; fn main() { let m: BTreeMap<i32, N> = BTreeMap::new(); let _ = m.clone(); }
+unknown-method | use std::collections::*; struct N; fn main() { let m: BTreeMap<i32, N> = BTreeMap::new(); let _ = m.into_iter().clone(); }
+unknown-method | use std::collections::*; struct N; fn main() { let mut m: BTreeMap<i32, N> = BTreeMap::new(); let _ = m.iter_mut().clone(); }
+unknown-method | use std::collections::*; struct N; fn main() { let mut m: BTreeMap<i32, N> = BTreeMap::new(); let _ = m.values_mut().clone(); }
+unknown-method | use std::collections::*; fn main() { let m: BTreeMap<i32, i32> = BTreeMap::new(); let _ = m.into_iter().clone(); }
+unknown-method | use std::collections::*; fn main() { let m: BTreeSet<i32> = BTreeSet::new(); let _ = m.into_iter().clone(); }
+ok | use std::collections::*; struct N; fn main() { let m: HashMap<i32, N> = HashMap::new(); let _ = m.iter().clone(); let _ = m.keys().clone(); let _ = m.values().clone(); println!("e"); }
+unknown-method | use std::collections::*; struct N; fn main() { let m: HashMap<i32, N> = HashMap::new(); let _ = m.clone(); }
+unknown-method | use std::collections::*; fn main() { let m: HashMap<i32, i32> = HashMap::new(); let _ = m.into_iter().clone(); }
+unknown-method | use std::collections::*; fn main() { let m: HashSet<i32> = HashSet::new(); let _ = m.into_iter().clone(); }
+unknown-method | use std::collections::*; fn main() { let mut m: HashSet<i32> = HashSet::new(); let _ = m.drain().clone(); }
+ok | use std::collections::*; struct N; fn main() { let m: VecDeque<N> = VecDeque::new(); let _ = m.iter().clone(); println!("e"); }
+unknown-method | use std::collections::*; struct N; fn main() { let m: VecDeque<N> = VecDeque::new(); let _ = m.clone(); }
+unknown-method | use std::collections::*; struct N; fn main() { let m: VecDeque<N> = VecDeque::new(); let _ = m.into_iter().clone(); }
+ok | use std::collections::*; fn main() { let m: VecDeque<i32> = VecDeque::new(); let _ = m.into_iter().clone(); println!("e"); }
+unknown-method | use std::collections::*; fn main() { let mut m: VecDeque<i32> = VecDeque::new(); let _ = m.drain(..).clone(); }
+ok | use std::collections::*; fn main() { let m: BinaryHeap<i32> = BinaryHeap::new(); let _ = m.iter().clone(); println!("e"); }
+ok | use std::collections::*; fn main() { let m: BinaryHeap<i32> = BinaryHeap::new(); let _ = m.into_iter().clone(); println!("e"); }
+not-clone | use std::collections::*; fn main() { let mut m: BinaryHeap<i32> = BinaryHeap::new(); let _ = m.peek_mut().clone(); }
+unknown-method | use std::collections::*; fn main() { let mut m: BTreeMap<i32, i32> = BTreeMap::new(); let _ = m.entry(1).clone(); }
+not-clone | use std::collections::*; fn main() { let mut m: BTreeMap<i32, i32> = BTreeMap::new(); let _ = m.first_entry().clone(); }
+unknown-method | use std::collections::*; #[derive(Default)] struct N; fn main() { let m: HashMap<i32, i32> = HashMap::new(); let _ = m.into_keys().clone(); }
+unknown-method | use std::collections::*; fn main() { let m: BTreeMap<i32, i32> = BTreeMap::new(); let _ = m.into_values().clone(); }
+ok | use std::cell::*; fn main() { let c = RefCell::new(1); let _ = c.borrow().clone(); println!("{}", c.borrow().clone()); }
+unknown-method | use std::cell::*; struct N; fn main() { let c = RefCell::new(N); let _ = c.borrow().clone(); }
+unknown-method | use std::cell::*; fn main() { let c = Cell::new(String::new()); let _ = c.clone(); }
+rust unsupported | use std::cell::*; fn main() { let c = OnceCell::<i32>::new(); let _ = c.clone(); println!("{:?}", c.get()); }
+unsupported | use std::cell::*; struct N; fn main() { let c = OnceCell::<N>::new(); let _ = c.clone(); }
+unknown-method | use std::sync::atomic::*; fn main() { let c = AtomicU8::new(1); let _ = c.clone(); }
+unknown-method | struct N; fn main() { let _ = (N..N).clone(); }
+unknown-method | struct N; fn main() { let _ = (..=N).clone(); }
+unknown-method | struct N; fn main() { let _ = std::cmp::Reverse(N).clone(); }
+ok | struct N; fn main() { let a: Option<N> = None; let _ = a.iter().clone(); println!("e"); }
+unknown-method | struct N; fn main() { let a: Option<N> = None; let _ = a.into_iter().clone(); }
+ok | struct N; fn main() { let a: Result<N, i32> = Err(1); let _ = a.iter().clone(); println!("e"); }
+unknown-method | fn main() { let mut s = String::from("a"); let _ = s.drain(..).clone(); }
+rust unsupported | fn main() { let _ = "ab".to_uppercase().clone(); let _ = 'a'.to_uppercase().clone(); let _ = "a".escape_debug().clone(); println!("e"); }
+unknown-method | fn main() { let _ = [1, 2].iter().array_chunks::<2>().clone(); }
+ok | fn main() { let s = [(); 1 << 62].len(); println!("{s}"); }
+ok | fn main() { let s = [(); (1 << 63) - 2].len(); println!("{s}"); }
+ok | fn main() { let s = [(); (1 << 63) + (1 << 33)].len(); println!("{s}"); }
+ok | fn main() { let s = [(); usize::MAX].len(); println!("{s}"); }
+ok | fn main() { let s: &[()] = &[(); usize::MAX]; println!("{} {}", s.len(), s.get(usize::MAX - 1).is_some()); }
+ok | fn main() { let s = [[(); usize::MAX]; 2]; println!("{} {}", s.len(), s[1].len()); }
+unsupported | fn main() { let s: [i32; usize::MAX]; }
+ok | struct S<const N: usize>; impl<const N: usize> S<N> { const L: usize = N; fn l(a: [(); N]) -> usize { a.len() } } fn main() { println!("{} {}", S::<{ usize::MAX }>::L, S::<{ usize::MAX }>::l([(); usize::MAX])); }
+ok | fn l<const N: usize>(_: &[(); N]) -> usize { N } fn main() { println!("{}", l(&[(); usize::MAX - 5])); }
+ok | const A: [(); usize::MAX] = [(); usize::MAX]; static B: [(); usize::MAX] = A; fn main() { println!("{} {}", A.len(), B.len()); }

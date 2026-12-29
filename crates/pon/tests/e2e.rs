@@ -2258,3 +2258,56 @@ fn panics_name_the_line_in_the_file() {
         }
     }
 }
+
+/// Every closure and function value has a type of its own, however many there are.
+#[test]
+fn thousands_of_function_values() {
+    let e = Env::new();
+    let list = "f, |x| x + 1, ".repeat(1100);
+    e.write("many.pon", &format!("fn f(x: u64) -> u64 {{ x * 2 }}\nfn main() {{\n    let v: Vec<fn(u64) -> u64> = vec![{list}];\n    println!(\"{{}} {{}}\", v.len(), v.iter().fold(0, |a, f| f(a) % 1000));\n    println!(\"{{:?}}\", std::fs::read_to_string(\"nothing here\").is_err());\n}}\n"));
+    for args in ["run many.pon --no-daemon", "run many.pon --release --no-daemon"] {
+        let r = e.pon(args);
+        assert_eq!((r.code, r.out.as_str()), (Some(0), "2200 375\ntrue\n"), "{args}: {}", r.err);
+    }
+}
+
+#[test]
+fn library_panic_call_sites() {
+    let e = Env::new();
+    let source = r#"use std::cell::RefCell;
+use std::collections::HashMap;
+fn fail(i: usize) {
+    let c = RefCell::new(0);
+    let _guard = c.borrow_mut();
+    let m: HashMap<i32, i32> = HashMap::new();
+    match i {
+        0 => {	let _ = "界"; c.borrow_mut(); }
+        1 => {	let _ = "界"; let _ = m /* [ */ [&4]; }
+        2 => {	let _ = "界"; let _ = [1].chunks(0); }
+        3 => {	let _ = "界"; let _ = [1,2].split_at(4); }
+        4 => {	let _ = "界"; [1,2].copy_within(1..8,0); }
+        5 => {	let _ = "界"; c.replace_with(|_| 3); }
+        _ => {	let _ = "界"; [1,2].rotate_left(7); }
+    }
+}
+fn main() { fail(std::env::args().nth(1).unwrap().parse().unwrap()); }
+"#;
+    for prefix in ["", "\n\n"] {
+        e.write("sites.rs", &format!("{prefix}{source}"));
+        let build = Command::new("rustc").current_dir(e.path("."))
+            .args(["--edition=2024", "-Awarnings", "sites.rs", "-o", "reference"]).output().unwrap();
+        assert!(build.status.success(), "{build:?}");
+        for i in 0..7 {
+            let reference = Command::new(e.path("reference")).arg(i.to_string()).output().unwrap();
+            assert_eq!(reference.status.code(), Some(101));
+            let err = String::from_utf8(reference.stderr).unwrap();
+            let at = err.split_once("panicked at ").unwrap().1.lines().next().unwrap();
+            for mode in ["", " --release", " --no-daemon", " --release --no-daemon"] {
+                let got = e.pon(&format!("run sites.rs{mode} -- {i}"));
+                assert_eq!(got.code, Some(101), "{i} {mode} {got:?}");
+                let expected = if i == 6 { "library/" } else { at };
+                assert!(got.err.contains(&format!("panicked at {expected}")), "{i} {mode} {at} {got:?}");
+            }
+        }
+    }
+}

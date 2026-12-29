@@ -79,6 +79,8 @@ impl Checker<'_, '_, '_> {
         let call = self.add(self.node(id));
         self.keys.push((call, iterate::HEAD | id));
         self.becomes_call(call, sym, env, &[base, i]);
+        let b = self.node(call).b as usize;
+        self.p.extra[b - NAME + 2] = self.p.bracket(self.node(id));
         let to = self.tt.def(Kind::Ref, ret, 0);
         self.c.tys[call as usize] = to;
         self.gives(call, to);

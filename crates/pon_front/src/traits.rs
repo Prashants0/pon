@@ -157,7 +157,7 @@ impl<'s> Types<'s> {
             return Some(if parts == old { t } else { self.compound(d.kind, &parts) });
         }
         let elem = self.frozen(d.elem)?;
-        if d.kind == Kind::Array && d.len >= OPEN_LEN && is_var(d.len as Tv) { return None }
+        if d.kind == Kind::Array && is_open(d.len) && is_var(d.len as Tv) { return None }
         Some(if elem == d.elem { t } else { self.def(d.kind, elem, d.len) })
     }
 
@@ -356,6 +356,8 @@ impl<'s> Types<'s> {
                 if let Some(i) = old { return Ok(PARAM + i as u32) }
                 let shown = format!("<{} as {}>::{name}", self.show(&self.vars, is.args[0]), self.show_trait(is));
                 let assoc = self.trait_sig(is.of).and_then(|s| s.assoc.iter().find(|a| &*a.name == name));
+                // It is kept for longer than the variables that led to it.
+                let is = &Trait { of: is.of, args: is.args.iter().map(|a| self.frozen(*a).unwrap_or(*a)).collect() };
                 self.params.push(Param { name: shown, number: NO_NUMBER, known: 0, of: Some((is.clone(), name.into())), hidden: None, lives: 0, number_type: None, loose: assoc.is_some_and(|a| a.loose) });
                 let t = PARAM + self.params.len() as u32 - 1;
                 let bounds = assoc.map_or(&[][..], |a| &a.bounds);
@@ -442,7 +444,8 @@ impl<'s> Types<'s> {
         }
         let marker = self.auto_trait(is.of);
         if marker != 0 { return self.auto_answer(this, marker) }
-        if instance::is_sized(is.of) { return if self.is_unsized(this) { Answer::No } else { Answer::Yes(Reason::Built) } }
+        // The library asks `kind_of` before it does what only types with a size can.
+        if instance::is_sized(is.of) { return if self.is_unsized(this) && !(self.frame.std && is_param(this)) { Answer::No } else { Answer::Yes(Reason::Built) } }
         let fitting: Vec<Trait> = self.givens.iter().filter(|g| g.of == is.of && self.same(g.args[0], this)).cloned().collect();
         let fitting: Vec<Trait> = fitting.into_iter().filter(|g| self.attempt(|tt| g.args.iter().zip(&is.args).all(|(a, b)| tt.unify(*a, *b)))).collect();
         match &fitting[..] {
@@ -533,8 +536,10 @@ impl<'s> Types<'s> {
     fn impl_owner(&self, t: Tv) -> Option<SymId> {
         let t = self.find(t);
         if is_var(t) { return None; }
-        // Match the primitive tags in pre::impls_of. User symbols can have
-        // small numbers too, but cannot name a concrete library receiver.
+        // Keep in step with pre::impl_tag. User symbols cannot be
+        // receivers of concrete library implementations.
+        if t == REF_STR { return Some(SymId(256 + Kind::Ref as u32)); }
+        if let Some(k) = self.kind(t) { return Some(SymId(256 + k as u32)); }
         if t < STRUCT { return Some(SymId(t + 1)); }
         Some(self.as_struct(t).filter(|s| is_std(s.sym)).map_or(SymId(0), |s| s.sym))
     }

@@ -63,11 +63,26 @@ fn detour(f: &mut Func, e: u32, twins: &mut Vec<(Value, Value)>, term: impl Fn(&
 /// A lexicographic comparison collects signs from several comparisons and
 /// tests the result. Pass the answer that each predecessor already has.
 fn signs(f: &mut Func, t: usize, incoming: &[u32], cond: Value) -> bool {
-    let Op::Cmp { op: CmpOp::Lt, a, b } = f.node(cond).op else { return false };
-    if !f.ty(a).is_signed() || f.node(b).op != Op::Const(1) { return false }
+    let Op::Cmp { op, a, b } = f.node(cond).op else { return false };
+    if !f.ty(a).is_signed() || incoming.is_empty() { return false }
+    // Reverse and derived comparisons can test equality again after all
+    // equal fields have already gone down a different edge.
+    if op == CmpOp::Eq && f.node(b).op == Op::Const(0) {
+        let Some(i) = f.blocks[t].params.iter().position(|&p| p == a) else { return false };
+        for &e in incoming {
+            let Some((x, y, _)) = crate::walk::ordering(f, edge(f, e).args[i]) else { return false };
+            let Term::Branch { cond, .. } = f.blocks[e as usize / 2].term else { return false };
+            let Op::Cmp { op, a, b } = f.node(cond).op else { return false };
+            if op != (if e % 2 == 0 { CmpOp::Ne } else { CmpOp::Eq }) || !((a, b) == (x, y) || (a, b) == (y, x)) { return false }
+        }
+        // Leave the edges intact until cleanup. This round still uses the predecessor list.
+        f.nodes[cond.0 as usize].op = Op::Const(0);
+        return true
+    }
+    if op != CmpOp::Lt || f.node(b).op != Op::Const(1) { return false }
     let Some(i) = f.blocks[t].params.iter().position(|&p| p == a) else { return false };
     let greater = |f: &Func, e| crate::walk::ordering(f, edge(f, e).args[i]).map(|o| o.2);
-    if incoming.is_empty() || !incoming.iter().all(|&e| greater(f, e).is_some()) { return false }
+    if !incoming.iter().all(|&e| greater(f, e).is_some()) { return false }
     let p = Value(f.nodes.len() as u32);
     f.nodes.push(pon_ssa::Node { op: Op::Param, ty: Ty::Bool });
     f.blocks[t].params.push(p);
