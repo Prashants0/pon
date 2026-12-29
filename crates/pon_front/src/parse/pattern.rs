@@ -330,6 +330,8 @@ impl<'a> Parser<'a> {
     /// `match x { p if c => e, .. }` from the `match`.
     pub(super) fn match_expr(&mut self) -> u32 {
         let start = self.lx.start;
+        self.nest += 1;
+        if self.nest > MAX_NEST { return self.too_deep(start) }
         self.lx.next();
         let of = self.cond();
         if self.lx.tok != T::LBrace { return self.unexpected("`{`") }
@@ -364,6 +366,7 @@ impl<'a> Parser<'a> {
             }
         }
         self.lx.next();
+        self.nest -= 1;
         self.in_cond = cond;
         let [a, n] = self.moved(base);
         self.mk(K::Match, 0, start, self.lx.prev_end, [of, a, n / 3], up)
@@ -583,7 +586,9 @@ impl<'a> Parser<'a> {
         let mut n = self.nodes[head as usize];
         while n.kind == K::Method {
             let name = self.src(self.extra[n.b as usize - 3], self.extra[n.b as usize - 2]);
-            pair |= matches!(name, b"enumerate" | b"char_indices");
+            pair = matches!(name, b"enumerate" | b"char_indices");
+            // Other methods may give other items.
+            if pair || !matches!(name, b"rev" | b"step_by" | b"skip" | b"take" | b"filter" | b"skip_while" | b"take_while" | b"inspect" | b"chain" | b"fuse") { break }
             n = self.nodes[n.a as usize];
         }
         let mut list = vec![];

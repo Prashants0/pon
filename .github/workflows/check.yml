@@ -14,21 +14,9 @@ env:
 # Two versions of macOS, because each has waiting jobs and computers of its own.
 jobs:
   tests:
-    # All tests on main; elsewhere those that need a Mac, as the others run on Linux below.
+    # Those that need a Mac. The others run on Linux below.
     name: tests ${{ matrix.part }}
     runs-on: macos-26
-    timeout-minutes: 90
-    strategy:
-      fail-fast: false
-      matrix:
-        part: ${{ fromJSON(github.ref == 'refs/heads/main' && '["1/4","2/4","3/4","4/4"]' || '["1/2","2/2"]') }}
-    steps:
-      - uses: actions/checkout@v7
-      - run: rustup toolchain install $RUST --profile minimal && rustup default $RUST
-      - run: python3 tools/suites.py ${{ matrix.part }} 2 ${{ github.ref != 'refs/heads/main' && '-p pon -p pon_codegen -p pon_emit -p pon_link -p pon_fuzz' || '' }}
-  programs:
-    name: programs ${{ matrix.part }}
-    runs-on: macos-15
     timeout-minutes: 90
     strategy:
       fail-fast: false
@@ -37,8 +25,18 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - run: rustup toolchain install $RUST --profile minimal && rustup default $RUST
+      - run: python3 tools/suites.py ${{ matrix.part }} 2 -p pon -p pon_codegen -p pon_emit -p pon_link -p pon_fuzz
+  programs:
+    name: programs
+    runs-on: macos-15
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install $RUST --profile minimal && rustup default $RUST
       - run: cargo build --release -p pon
-      - run: python3 tools/programs.py target/release/pon ${{ matrix.part }}
+      - run: python3 tools/programs.py target/release/pon
+      - name: Programs that grow without an end
+        run: python3 tools/endless.py target/release/pon
   random:
     name: random programs
     runs-on: macos-15

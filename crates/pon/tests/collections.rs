@@ -48,8 +48,20 @@ fn sorting() { same_as_rust("sorting") }
 #[test]
 fn text_behind() { same_as_rust("text_behind") }
 #[test]
+fn boxed_lists() { same_as_rust("boxed_lists") }
+#[test]
+fn shared() { same_as_rust("shared") }
+#[test]
 fn cells() { same_as_rust("cells") }
 #[test]
 fn cell_drops() { same_as_rust("cell_drops") }
 #[test]
 fn bytes() { same_as_rust("bytes") }
+#[test]
+fn calls() { same_as_rust("calls") }
+#[test]
+fn flat() { same_as_rust("flat") }
+#[test]
+fn room() { same_as_rust("room") }
+#[test]
+fn names() { same_as_rust("names") }

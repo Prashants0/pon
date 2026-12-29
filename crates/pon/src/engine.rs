@@ -27,6 +27,8 @@ pub trait Stages: Sync {
     fn compile_provided(&self, f: &IrFn) -> Arc<CompiledFn> { Arc::new(self.compile(f)) }
     /// For a closure, the function that it stands in, with which it is lowered.
     fn closure_in(&self, sym: SymId, sigs: &Self::Sigs) -> Option<SymId> { let _ = (sym, sigs); None }
+    /// The item that a copy of a generic function, or a closure, was written in.
+    fn origin(&self, sym: SymId, sigs: &Self::Sigs) -> Option<SymId> { let _ = (sym, sigs); None }
     /// Why a function of a program without errors could not be provided, and which one of the program is at fault.
     /// If a function could not be made and that is a fault of the compiler: which.
     fn lost(&self, sigs: &Self::Sigs) -> Option<String> { let _ = sigs; None }
@@ -95,6 +97,7 @@ impl Stages for Real {
         sigs.affects(item, words, syms)
     }
     fn label(&self, sym: SymId, sigs: &Self::Sigs) -> String { pon_front::label(sym, sigs) }
+    fn origin(&self, sym: SymId, sigs: &Self::Sigs) -> Option<SymId> { pon_front::origin(sym, sigs) }
     fn optimize<'a>(&self, f: &'a IrFn, body: &dyn Fn(SymId) -> Option<&'a IrFn>, uses: &dyn Fn(SymId) -> Use) -> (CompiledFn, Vec<SymId>) {
         let o = pon_opt::optimize_in_program_for(f, body, uses, pon_opt::Options { overflow_checks: false, ..Default::default() }, self.platform);
         (pon_emit::emit_for(&o.func, self.platform), o.consulted)
@@ -104,6 +107,8 @@ impl Stages for Real {
 /// Less source than this is compiled on the calling thread, because starting
 /// threads would take longer than the work.
 const PARALLEL_BYTES: usize = 32 * 1024;
+/// Only when a program needs so many functions that are not its own does anyone ask whether they come to an end.
+const MANY_MADE: usize = 1 << 14;
 /// About as much source as this makes for the work of a provided function.
 const PROVIDED_BYTES: usize = 300;
 /// So many instructions of functions to optimize are worth one more thread.
@@ -189,6 +194,7 @@ fn called(code: &CompiledFn) -> impl Iterator<Item = SymId> {
 /// Those of which only the line is needed, for panics in what was inlined.
 fn located(code: &CompiledFn) -> impl Iterator<Item = SymId> {
     code.relocs.iter().filter_map(|r| if let pon_ir::Target::FnLineOf(s) = r.target { Some(s) } else { None })
+        .chain(code.callers.iter().map(|c| c.func))
 }
 
 pub struct Engine<S: Stages> {
@@ -229,6 +235,14 @@ fn contains_word(text: &str, word: &str) -> bool {
         from = i + 1;
     }
     false
+}
+
+impl Engine<Real> {
+    pub fn one_shot_check(stages: Real) -> Self {
+        let mut engine = Self::new(stages);
+        engine.sigs.omit_call_sites();
+        engine
+    }
 }
 
 impl<S: Stages> Engine<S> {
@@ -498,7 +512,11 @@ impl<S: Stages> Engine<S> {
         let is_new = |f: SymId| redone.contains(&f) || self.stages.is_provided(f, &self.sigs) && !old.contains_key(&f);
         let around_new: Vec<SymId> = old.keys().copied().filter(|&s| self.stages.closure_in(s, &self.sigs).is_some_and(is_new)).collect();
         again.extend(around_new.iter().filter_map(|s| old.remove_entry(s)));
-        let mut from = 0;
+        let (mut from, mut enough) = (0, MANY_MADE);
+        let blank = |sym: SymId, version: u64| FnState {
+            sym, done: false, code: None, ir: None, version, optimized: None, callees: vec![], uses: vec![], diags: vec![],
+            affected: 0, passed: 0,
+        };
         while from < fns.len() {
             let mut wanted = vec![];
             for f in &fns[from..] {
@@ -510,6 +528,15 @@ impl<S: Stages> Engine<S> {
                 }
             }
             from = fns.len();
+            if from + wanted.len() > enough {
+                enough *= 2;
+                if let Some(sym) = self.endless(wanted.iter().map(|w| w.0)) {
+                    fns.push(blank(sym, self.generation));
+                    fns.extend(wanted.iter().filter(|w| w.0 != sym).map(|w| blank(w.0, self.generation)));
+                    self.index.extend(fns.iter().enumerate().skip(from).map(|(i, f)| (f.sym, i as u32)));
+                    return;
+                }
+            }
             let made = fan_out(wanted.len(), wanted.len() >= 256, |i| {
                 if wanted[i].1.is_some() { return None }
                 let p = self.stages.provide(wanted[i].0, &self.sigs)?;
@@ -527,15 +554,26 @@ impl<S: Stages> Engine<S> {
                 });
                 fns.push(old.unwrap_or_else(|| {
                     self.pending.push(sym);
-                    let mut f = FnState {
-                        sym, done: false, code: None, ir: None, version: self.generation, optimized: None, callees: vec![], uses: vec![], diags: vec![],
-                        affected: 0, passed: 0,
-                    };
+                    let mut f = blank(sym, self.generation);
                     if let Some((code, p)) = new { (f.done, f.code, f.ir, f.callees, f.uses) = (true, code, Some(p.ir), p.callees, p.uses) }
                     f
                 }));
             }
         }
+    }
+
+    /// Functions that need each other for ever larger types come to an end where the types are too large. If each needs
+    /// several, there are too many before that, all of them shallow. So go to the bottom from a few, one after the other.
+    /// Gives one that cannot be made.
+    fn endless(&self, wanted: impl Iterator<Item = SymId>) -> Option<SymId> {
+        let (mut left, mut seen): (Vec<SymId>, HashSet<SymId, Fast>) = (wanted.collect(), HashSet::default());
+        while let Some(sym) = left.pop() {
+            if seen.len() == MANY_MADE / 4 { break }
+            if !seen.insert(sym) { continue }
+            let Some(p) = self.stages.provide(sym, &self.sigs) else { return Some(sym) };
+            left.extend(p.callees.into_iter().filter(|c| self.stages.is_provided(*c, &self.sigs) && !self.index.contains_key(c)));
+        }
+        None
     }
 
     /// How each function is called in what `main` can reach, or None where it cannot get. Recursion comes from
@@ -807,6 +845,14 @@ impl<S: Stages> Engine<S> {
         }
     }
 
+    /// The line where function `i` begins, from which its panics count. One of the library has no place in the file.
+    fn line(&self, i: usize) -> u32 {
+        let item = if i < self.items.len() { Some(i) } else {
+            self.stages.origin(self.fns[i].sym, &self.sigs).and_then(|s| self.index.get(&s)).map(|&i| i as usize)
+        };
+        item.and_then(|i| self.items.get(i)).map_or(1, |it| it.line)
+    }
+
     /// The compiled program as it is now, unaffected by later updates.
     /// Call only when there are no errors. For `release`, call `optimize` first;
     /// functions that `main` cannot reach then still have their quick code.
@@ -815,9 +861,7 @@ impl<S: Stages> Engine<S> {
             Some(o) if release => o.code.clone(),
             _ => f.code.clone().unwrap_or_default(),
         };
-        // A panic in a provided function has no place in the file.
-        let lines = self.items.iter().map(|i| i.line).chain(std::iter::repeat(1));
-        let funcs = self.fns.iter().zip(lines).map(|(f, line)| (f.sym, line, code(f))).collect();
+        let funcs = self.fns.iter().enumerate().map(|(i, f)| (f.sym, self.line(i), code(f))).collect();
         let (mut ends, mut calls) = (Vec::with_capacity(self.fns.len()), vec![]);
         for f in &self.fns {
             calls.extend(f.callees.iter().filter_map(|c| self.index.get(c).copied()));
@@ -833,7 +877,7 @@ impl<S: Stages> Engine<S> {
         &self, main: SymId, release: bool, file_name: &str, runtime: &[(Runtime, CompiledFn)],
         f: impl FnOnce(&Program, &[u32]) -> R,
     ) -> R {
-        static EMPTY: CompiledFn = CompiledFn { code: Code::Arm64(vec![]), relocs: vec![], strs: vec![], tables: vec![] };
+        static EMPTY: CompiledFn = CompiledFn { callers: vec![], unwind: vec![], code: Code::Arm64(vec![]), relocs: vec![], strs: vec![], tables: vec![] };
         static NEVER_ARM64: LazyLock<CompiledFn> = LazyLock::new(|| CompiledFn { code: Code::Arm64(vec![0xd4200000]), ..CompiledFn::default() }); // brk
         static NEVER_X64: LazyLock<CompiledFn> = LazyLock::new(|| CompiledFn { code: Code::X64(vec![0x0f, 0x0b]), ..CompiledFn::default() }); // ud2
         let never: &CompiledFn = if runtime.first().is_some_and(|(_, c)| c.code.arch() == pon_ir::Arch::X64) { &NEVER_X64 } else { &NEVER_ARM64 };
@@ -863,8 +907,7 @@ impl<S: Stages> Engine<S> {
                 Some(o) if release => &o.code,
                 _ => st.code.as_deref().unwrap_or(&EMPTY),
             };
-            let line = self.items.get(i).map_or(1, |it| it.line);
-            funcs.push(ProgramFn { sym: st.sym, line, code });
+            funcs.push(ProgramFn { sym: st.sym, line: self.line(i), code });
             sym_nums.push(i as u32);
         }
         let prog = Program { file_name, funcs, runtime, main };

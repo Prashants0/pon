@@ -2,6 +2,31 @@
 //! Data only: no crate-specific logic belongs here.
 use std::sync::Arc;
 
+/// Experimental cleanup policy. Set once at process startup, before any
+/// source or prepared library is read. The driver uses a private compilation.
+static CLEANUP: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+pub fn enable_cleanup() { CLEANUP.set(true).expect("cleanup policy already chosen") }
+#[inline]
+pub fn cleanup() -> bool { CLEANUP.get().copied().unwrap_or(false) }
+
+/// Address, values, order, then failure order for CompareExchange. Fences
+/// take only an order. Orders are U8: relaxed, acquire, release, both, seq-cst.
+/// Even unused loads and failed exchanges are observable.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum AtomicOp { Load, Store, Swap, CompareExchange, Add, Sub, And, Nand, Or, Xor, Min, Max, Fence, CompilerFence }
+impl AtomicOp {
+    pub fn ret(self, ty: Ty) -> Ty { if matches!(self, Self::Store | Self::Fence | Self::CompilerFence) { Ty::Unit } else { ty } }
+    pub fn inputs(self) -> usize {
+        match self { Self::Fence | Self::CompilerFence => 0, Self::Load => 1, Self::CompareExchange => 3, _ => 2 }
+    }
+    pub fn valid(self, ty: Ty, args: &[Ty]) -> bool {
+        let n = self.inputs();
+        if n == 0 { return ty == Ty::Unit && args == [Ty::U8] }
+        ty.is_int() && args.len() == n + 1 + (self == Self::CompareExchange) as usize &&
+            args[0] == Ty::Usize && args[1..n].iter().all(|&v| v == ty) && args[n..].iter().all(|&v| v == Ty::U8)
+    }
+}
+
 /// Stable for the life of a process. Assigned by `pon_front::Sigs`.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, PartialOrd, Ord)]
 pub struct SymId(pub u32);
@@ -44,6 +69,12 @@ pub struct BlockId(pub u32);
 /// `col` is 1-based and counts characters, as rustc does.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
 pub struct Pos { pub line: u32, pub col: u32 }
+impl Pos {
+    /// The caller of the current function supplies this position.
+    pub const CALLER: Self = Self { line: 0, col: u32::MAX };
+    /// No user source position for an untracked library panic.
+    pub const LIBRARY: Self = Self { line: 1, col: 0 };
+}
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum BinOp { Add, Sub, Mul, Div, Rem, And, Or, Xor, Shl, Shr }
@@ -112,6 +143,8 @@ pub enum Inst {
     /// To F64: round to nearest even. Never between Bool and F64.
     Cast { from: Ty, to: Ty, a: Value },
     Float { op: FloatOp, ty: Ty, a: Value },
+    /// Fused multiply-add: `a * b + c` with a single rounding (`F32` or `F64`).
+    Fma { ty: Ty, a: Value, b: Value, c: Value },
     /// Unary integer bit operation. `LeadingZeros`, `TrailingZeros` and `CountOnes`
     /// return `U32`; `SwapBytes` and `ReverseBits` return `ty`.
     Bit { op: BitOp, ty: Ty, a: Value },
@@ -120,16 +153,19 @@ pub enum Inst {
     /// Upper half of the double-width product of `a` and `b` (signed or unsigned by `ty`; 32 or 64 bits).
     MulHi { ty: Ty, a: Value, b: Value },
     /// At most 8 arguments that are not F64, and at most 8 F64, in any order.
+    /// Boxed arguments keep instructions at 32 bytes even with a caller position.
     /// No usable value when `ret` is Unit.
-    Call { callee: SymId, args: Vec<Value>, ret: Ty },
+    Call { callee: SymId, args: Box<[Value]>, ret: Ty, caller: Pos },
     /// Address of a function, a Usize, for `CallAt` only. It counts as a call of it for what the
     /// program consists of.
     FnAddr(SymId),
     /// Call the function whose address is the last of `args`, with the others: at most 7 that
     /// are not F64. Their types and `ret` are those of the function.
-    CallAt { args: Vec<Value>, ret: Ty },
+    CallAt { args: Box<[Value]>, ret: Ty },
     /// Call a libSystem function, with the types of `CFn::sig`.
     CallC { f: CFn, args: Vec<Value> },
+    /// See AtomicOp for the operand and ordering contract.
+    Atomic { op: AtomicOp, ty: Ty, args: Vec<Value> },
     /// Address of a slot.
     SlotAddr(SlotId),
     /// Address of the bytes of `IrFn::strs[n]`, which must not be written.
@@ -171,6 +207,9 @@ pub enum Inst {
     /// block ends in `Term::Unreachable`.
     PanicBytes { addr: Value, len: Value, pos: Pos },
 }
+
+// An extra word here is paid by every instruction in every lowered function.
+const _: () = assert!(std::mem::size_of::<Inst>() <= 32);
 
 pub const FORMAT_ROOM: u32 = 352;
 
@@ -217,6 +256,9 @@ pub struct IrFn {
 /// Constant data.
 #[derive(Clone, PartialEq, Eq, Hash, Debug, Default)]
 pub struct Table {
+    /// The links to writable statics, each paired with the symbol that owns
+    /// the pointee and its required alignment. Several links in one initializer may name the same static.
+    pub writable: Vec<(u32, SymId, u32)>,
     pub bytes: Vec<u8>,
     /// Where an address in the table itself stands, in ascending order, all multiples of 8.
     /// `bytes` has its distance from the start of the table there, in 8 bytes.
@@ -307,6 +349,15 @@ impl Platform {
     }
 
     /// Whether code generation and linking for this target are implemented.
+    pub fn unwind_sites(self, words: &[u32], pop: u32) -> Vec<(u32, u32)> {
+        match self {
+            Platform::MacArm64 | Platform::LinuxArm64 => words.iter().enumerate().filter_map(|(i, w)| {
+                // BL or BLR. Only direct and indirect calls have return PCs.
+                (w >> 26 == 0b100101 || w & 0xffff_fc1f == 0xd63f_0000).then_some(((i as u32 + 1) * 4, pop * 4))
+            }).collect(),
+            _ => unimplemented!("cleanup for {}", self.triple()),
+        }
+    }
     pub const fn is_supported(self) -> bool {
         matches!(self, Platform::MacArm64)
     }
@@ -378,7 +429,61 @@ impl Import {
                     CFn::Calloc => "_calloc", CFn::Write => "_write", CFn::Exit => "_exit", CFn::Strtod => "_strtod",
                     CFn::Asin => "_asin", CFn::Acos => "_acos", CFn::Atan => "_atan", CFn::Sinh => "_sinh", CFn::Cosh => "_cosh", CFn::Tanh => "_tanh",
                     CFn::Exp2 => "_exp2", CFn::ExpM1 => "_expm1", CFn::Ln1p => "_log1p", CFn::Cbrt => "_cbrt", CFn::Hypot => "_hypot", CFn::Fma => "_fma",
+                    CFn::CopyGet => "_copyfile_state_get",
+                    CFn::CopyFree => "_copyfile_state_free",
+                    CFn::CopyAlloc => "_copyfile_state_alloc",
+                    CFn::CopyFile => "_fcopyfile",
+                    CFn::CloneFile => "_fclonefileat",
+                    CFn::Fdopendir => "_fdopendir",
+                    CFn::Unlinkat => "_unlinkat",
+                    CFn::Openat => "_openat",
+                    CFn::Getpid => "_getpid",
+                    CFn::Kill => "_kill",
+                    CFn::Poll => "_poll",
+                    CFn::Pipe => "_pipe",
+                    CFn::Wait => "_waitpid",
+                    CFn::ActionsCwd => "_posix_spawn_file_actions_addchdir_np",
+                    CFn::ActionsClose => "_posix_spawn_file_actions_addclose",
+                    CFn::ActionsDup => "_posix_spawn_file_actions_adddup2",
+                    CFn::ActionsDrop => "_posix_spawn_file_actions_destroy",
+                    CFn::ActionsInit => "_posix_spawn_file_actions_init",
+                    CFn::Spawn => "_posix_spawnp",
+                    CFn::Chdir => "_chdir",
+                    CFn::Getcwd => "_getcwd",
+                    CFn::Environ => "__NSGetEnviron",
+                    CFn::Nanosleep => "_nanosleep",
+                    CFn::ClockGetTime => "_clock_gettime",
+                    CFn::Fcntl => "___fcntl",
+                    CFn::Ftruncate => "_ftruncate",
+                    CFn::Fchmod => "_fchmod",
+                    CFn::Closedir => "_closedir",
+                    CFn::Readdir => "_readdir",
+                    CFn::Opendir => "_opendir",
+                    CFn::Rename => "_rename",
+                    CFn::Rmdir => "_rmdir",
+                    CFn::Unlink => "_unlink",
+                    CFn::Mkdir => "_mkdir",
+                    CFn::Lstat => "_lstat",
+                    CFn::Fstat => "_fstat",
+                    CFn::Stat => "_stat",
+                    CFn::Read => "_read",
+                    CFn::Close => "_close",
+                    CFn::Open => "___open",
+                    CFn::Ungetc => "_ungetc",
+                    CFn::Fgetc => "_fgetc",
                     CFn::Mmap => "_mmap",
+                    CFn::Abort => "_abort",
+                    CFn::Confstr => "_confstr",
+                    CFn::ExePath => "__NSGetExecutablePath",
+                    CFn::AttrFlags => "_posix_spawnattr_setflags",
+                    CFn::AttrDefault => "_posix_spawnattr_setsigdefault",
+                    CFn::AttrDrop => "_posix_spawnattr_destroy",
+                    CFn::AttrInit => "_posix_spawnattr_init",
+                    CFn::Strtof => "_strtof",
+                    CFn::PowF => "_powf", CFn::SinF => "_sinf", CFn::CosF => "_cosf", CFn::TanF => "_tanf", CFn::Atan2F => "_atan2f",
+                    CFn::ExpF => "_expf", CFn::LnF => "_logf", CFn::Log2F => "_log2f", CFn::Log10F => "_log10f",
+                    CFn::AsinF => "_asinf", CFn::AcosF => "_acosf", CFn::AtanF => "_atanf", CFn::SinhF => "_sinhf", CFn::CoshF => "_coshf", CFn::TanhF => "_tanhf",
+                    CFn::Exp2F => "_exp2f", CFn::ExpM1F => "_expm1f", CFn::Ln1pF => "_log1pf", CFn::CbrtF => "_cbrtf", CFn::HypotF => "_hypotf",
                 },
             },
             Os::Linux => match self {
@@ -397,6 +502,13 @@ impl Import {
                     CFn::Asin => "asin", CFn::Acos => "acos", CFn::Atan => "atan", CFn::Sinh => "sinh", CFn::Cosh => "cosh", CFn::Tanh => "tanh",
                     CFn::Exp2 => "exp2", CFn::ExpM1 => "expm1", CFn::Ln1p => "log1p", CFn::Cbrt => "cbrt", CFn::Hypot => "hypot", CFn::Fma => "fma",
                     CFn::Mmap => "mmap",
+                    CFn::Strtof => "strtof",
+                    CFn::PowF => "powf", CFn::SinF => "sinf", CFn::CosF => "cosf", CFn::TanF => "tanf", CFn::Atan2F => "atan2f",
+                    CFn::ExpF => "expf", CFn::LnF => "logf", CFn::Log2F => "log2f", CFn::Log10F => "log10f",
+                    CFn::AsinF => "asinf", CFn::AcosF => "acosf", CFn::AtanF => "atanf", CFn::SinhF => "sinhf", CFn::CoshF => "coshf", CFn::TanhF => "tanhf",
+                    CFn::Exp2F => "exp2f", CFn::ExpM1F => "expm1f", CFn::Ln1pF => "log1pf", CFn::CbrtF => "cbrtf", CFn::HypotF => "hypotf",
+                    CFn::Abort => "abort",
+                    _ => "", // Darwin-only helpers.
                 },
             },
             Os::Windows => match self {
@@ -415,6 +527,13 @@ impl Import {
                     CFn::Asin => "asin", CFn::Acos => "acos", CFn::Atan => "atan", CFn::Sinh => "sinh", CFn::Cosh => "cosh", CFn::Tanh => "tanh",
                     CFn::Exp2 => "exp2", CFn::ExpM1 => "expm1", CFn::Ln1p => "log1p", CFn::Cbrt => "cbrt", CFn::Hypot => "hypot", CFn::Fma => "fma",
                     CFn::Mmap => "VirtualAlloc",
+                    CFn::Strtof => "strtof",
+                    CFn::PowF => "powf", CFn::SinF => "sinf", CFn::CosF => "cosf", CFn::TanF => "tanf", CFn::Atan2F => "atan2f",
+                    CFn::ExpF => "expf", CFn::LnF => "logf", CFn::Log2F => "log2f", CFn::Log10F => "log10f",
+                    CFn::AsinF => "asinf", CFn::AcosF => "acosf", CFn::AtanF => "atanf", CFn::SinhF => "sinhf", CFn::CoshF => "coshf", CFn::TanhF => "tanhf",
+                    CFn::Exp2F => "exp2f", CFn::ExpM1F => "expm1f", CFn::Ln1pF => "log1pf", CFn::CbrtF => "cbrtf", CFn::HypotF => "hypotf",
+                    CFn::Abort => "abort",
+                    _ => "", // Darwin-only helpers.
                 },
             },
         }
@@ -434,15 +553,70 @@ pub enum CFn { Pow, Sin, Cos, Tan, Atan2, Exp, Ln, Log2, Log10, Malloc, Realloc,
     Asin, Acos, Atan, Sinh, Cosh, Tanh, Exp2, ExpM1, Ln1p, Cbrt, Hypot, Fma, Argv, Getenv, Stdin, GetLine, Ferror, Flush, Errno,
     /// The stub returns the address of the stdout variable and changes only x0.
     Stdout, Fwrite, Signal, Strerror,
+    Fgetc, Ungetc,
     /// Only for the runtime.
+    Open,
+    Close,
+    Read,
+    Stat,
+    Fstat,
+    Lstat,
+    Mkdir,
+    Unlink,
+    Rmdir,
+    Rename,
+    Opendir,
+    Readdir,
+    Closedir,
+    Fchmod,
+    Ftruncate,
+    Fcntl,
+    ClockGetTime,
+    Nanosleep,
+    Environ,
+    Getcwd,
+    Chdir,
+    Spawn,
+    ActionsInit,
+    ActionsDrop,
+    ActionsDup,
+    ActionsClose,
+    ActionsCwd,
+    Wait,
+    Pipe,
+    Poll,
+    Kill,
+    Getpid,
+    Openat,
+    Unlinkat,
+    Fdopendir,
+    CloneFile,
+    CopyFile,
+    CopyAlloc,
+    CopyFree,
+    CopyGet,
+    AttrInit,
+    AttrDrop,
+    AttrDefault,
+    AttrFlags,
+    ExePath,
+    Confstr,
+    Abort,
     Mmap,
+    /// strtof(text ending in NUL, 0): correctly rounded to f32.
+    Strtof,
+    PowF, SinF, CosF, TanF, Atan2F, ExpF, LnF, Log2F, Log10F,
+    AsinF, AcosF, AtanF, SinhF, CoshF, TanhF, Exp2F, ExpM1F, Ln1pF, CbrtF, HypotF,
 }
 impl CFn {
-    pub const ALL: [CFn; 44] = [
+    pub const ALL: [CFn; 114] = [
         CFn::Pow, CFn::Sin, CFn::Cos, CFn::Tan, CFn::Atan2, CFn::Exp, CFn::Ln, CFn::Log2, CFn::Log10,
         CFn::Malloc, CFn::Realloc, CFn::Free, CFn::Memcpy, CFn::Memmove, CFn::Memset, CFn::Memcmp,
         CFn::Calloc, CFn::Write, CFn::Exit, CFn::Strtod,
-        CFn::Asin, CFn::Acos, CFn::Atan, CFn::Sinh, CFn::Cosh, CFn::Tanh, CFn::Exp2, CFn::ExpM1, CFn::Ln1p, CFn::Cbrt, CFn::Hypot, CFn::Fma, CFn::Argv, CFn::Getenv, CFn::Stdin, CFn::GetLine, CFn::Ferror, CFn::Flush, CFn::Errno, CFn::Stdout, CFn::Fwrite, CFn::Signal, CFn::Strerror, CFn::Mmap,
+        CFn::Asin, CFn::Acos, CFn::Atan, CFn::Sinh, CFn::Cosh, CFn::Tanh, CFn::Exp2, CFn::ExpM1, CFn::Ln1p, CFn::Cbrt, CFn::Hypot, CFn::Fma, CFn::Argv, CFn::Getenv, CFn::Stdin, CFn::GetLine, CFn::Ferror, CFn::Flush, CFn::Errno, CFn::Stdout, CFn::Fwrite, CFn::Signal, CFn::Strerror, CFn::Fgetc, CFn::Ungetc, CFn::Open, CFn::Close, CFn::Read, CFn::Stat, CFn::Fstat, CFn::Lstat, CFn::Mkdir, CFn::Unlink, CFn::Rmdir, CFn::Rename, CFn::Opendir, CFn::Readdir, CFn::Closedir, CFn::Fchmod, CFn::Ftruncate, CFn::Fcntl, CFn::ClockGetTime, CFn::Nanosleep, CFn::Environ, CFn::Getcwd, CFn::Chdir, CFn::Spawn, CFn::ActionsInit, CFn::ActionsDrop, CFn::ActionsDup, CFn::ActionsClose, CFn::ActionsCwd, CFn::Wait, CFn::Pipe, CFn::Poll, CFn::Kill, CFn::Getpid, CFn::Openat, CFn::Unlinkat, CFn::Fdopendir, CFn::CloneFile, CFn::CopyFile, CFn::CopyAlloc, CFn::CopyFree, CFn::CopyGet, CFn::AttrInit, CFn::AttrDrop, CFn::AttrDefault, CFn::AttrFlags, CFn::ExePath, CFn::Confstr, CFn::Abort, CFn::Mmap,
+        CFn::Strtof,
+        CFn::PowF, CFn::SinF, CFn::CosF, CFn::TanF, CFn::Atan2F, CFn::ExpF, CFn::LnF, CFn::Log2F, CFn::Log10F,
+        CFn::AsinF, CFn::AcosF, CFn::AtanF, CFn::SinhF, CFn::CoshF, CFn::TanhF, CFn::Exp2F, CFn::ExpM1F, CFn::Ln1pF, CFn::CbrtF, CFn::HypotF,
     ];
     /// Parameter types and result. The results of Memcpy, Memmove and Memset
     /// repeat the first argument and are dropped. Only the sign of Memcmp's counts.
@@ -453,6 +627,9 @@ impl CFn {
             CFn::Fma => (&[F64, F64, F64], F64),
             CFn::Sin | CFn::Cos | CFn::Tan | CFn::Exp | CFn::Ln | CFn::Log2 | CFn::Log10 | CFn::Asin | CFn::Acos | CFn::Atan | CFn::Sinh | CFn::Cosh | CFn::Tanh
                 | CFn::Exp2 | CFn::ExpM1 | CFn::Ln1p | CFn::Cbrt => (&[F64], F64),
+            CFn::PowF | CFn::Atan2F | CFn::HypotF => (&[F32, F32], F32),
+            CFn::SinF | CFn::CosF | CFn::TanF | CFn::ExpF | CFn::LnF | CFn::Log2F | CFn::Log10F | CFn::AsinF | CFn::AcosF | CFn::AtanF | CFn::SinhF | CFn::CoshF | CFn::TanhF
+                | CFn::Exp2F | CFn::ExpM1F | CFn::Ln1pF | CFn::CbrtF => (&[F32], F32),
             CFn::Fwrite => (&[Usize, Usize, Usize, Usize], Usize),
             CFn::Signal => (&[I32, Usize], Usize),
             CFn::Strerror => (&[I32], Usize),
@@ -469,11 +646,61 @@ impl CFn {
             CFn::Write => (&[I32, Usize, Usize], I64),
             CFn::Exit => (&[I32], Unit),
             CFn::Strtod => (&[Usize, Usize], F64),
+            CFn::Fgetc => (&[Usize], I32),
+            CFn::Ungetc => (&[I32, Usize], I32),
+            CFn::Open => (&[Usize, I32, I32], I32),
+            CFn::Close => (&[I32], I32),
+            CFn::Read => (&[I32, Usize, Usize], I64),
+            CFn::Stat => (&[Usize, Usize], I32),
+            CFn::Fstat => (&[I32, Usize], I32),
+            CFn::Lstat => (&[Usize, Usize], I32),
+            CFn::Mkdir => (&[Usize, I32], I32),
+            CFn::Unlink => (&[Usize], I32),
+            CFn::Rmdir => (&[Usize], I32),
+            CFn::Rename => (&[Usize, Usize], I32),
+            CFn::Opendir => (&[Usize], Usize),
+            CFn::Readdir => (&[Usize], Usize),
+            CFn::Closedir => (&[Usize], I32),
+            CFn::Fchmod => (&[I32, I32], I32),
+            CFn::Ftruncate => (&[I32, I64], I32),
+            CFn::Fcntl => (&[I32, I32, Usize], I32),
+            CFn::ClockGetTime => (&[I32, Usize], I32),
+            CFn::Nanosleep => (&[Usize, Usize], I32),
+            CFn::Environ => (&[], Usize),
+            CFn::Getcwd => (&[Usize, Usize], Usize),
+            CFn::Chdir => (&[Usize], I32),
+            CFn::Spawn => (&[Usize, Usize, Usize, Usize, Usize, Usize], I32),
+            CFn::ActionsInit => (&[Usize], I32),
+            CFn::ActionsDrop => (&[Usize], I32),
+            CFn::ActionsDup => (&[Usize, I32, I32], I32),
+            CFn::ActionsClose => (&[Usize, I32], I32),
+            CFn::ActionsCwd => (&[Usize, Usize], I32),
+            CFn::Wait => (&[I32, Usize, I32], I32),
+            CFn::Pipe => (&[Usize], I32),
+            CFn::Poll => (&[Usize, U32, I32], I32),
+            CFn::Kill => (&[I32, I32], I32),
+            CFn::Getpid => (&[], I32),
+            CFn::Openat => (&[I32, Usize, I32], I32),
+            CFn::Unlinkat => (&[I32, Usize, I32], I32),
+            CFn::Fdopendir => (&[I32], Usize),
+            CFn::CloneFile => (&[I32, I32, Usize, I32], I32),
+            CFn::CopyFile => (&[I32, I32, Usize, I32], I32),
+            CFn::CopyAlloc => (&[], Usize),
+            CFn::CopyFree => (&[Usize], I32),
+            CFn::CopyGet => (&[Usize, I32, Usize], I32),
+            CFn::AttrInit => (&[Usize], I32),
+            CFn::AttrDrop => (&[Usize], I32),
+            CFn::AttrDefault => (&[Usize, Usize], I32),
+            CFn::AttrFlags => (&[Usize, I32], I32),
+            CFn::ExePath => (&[Usize, Usize], I32),
+            CFn::Confstr => (&[I32, Usize, Usize], Usize),
+            CFn::Abort => (&[], Unit),
+            CFn::Strtof => (&[Usize, Usize], F32),
             CFn::Mmap => (&[Usize, Usize, I32, I32, I32, I64], Usize),
         }
     }
     /// The result depends on the arguments alone and nothing else happens.
-    pub fn is_pure(self) -> bool { self.sig().1 == Ty::F64 && self != CFn::Strtod }
+    pub fn is_pure(self) -> bool { self.sig().1.is_float() && !matches!(self, CFn::Strtod | CFn::Strtof) }
 }
 
 /// Helper routines emitted once per program by `pon_codegen::runtime`.
@@ -482,6 +709,13 @@ pub enum Runtime {
     /// C-ABI program entry: makes stdout write out every finished line, like
     /// Rust's, calls `Target::Main`, returns 0.
     Start,
+    /// Standalone program entry when user code can allocate descriptors.
+    StartIo,
+    /// Look up a return PC without touching the stack. See pon_codegen.
+    FindSite,
+    FindCaller,
+    /// Resume at the landing pad for the return PC in LR.
+    Unwind,
     /// Internal; see pon_codegen. Prints to stderr
     /// `panicked at FILE:LINE:COL:\nMESSAGE\n`, then calls exit(101).
     Panic,
@@ -531,6 +765,8 @@ pub enum Target {
     FileName,
     /// Address of `HEAP_SIZE` bytes that may be written, all 0 at the start. Only in programs with `Runtime::Malloc`.
     Heap,
+    UnwindTable,
+    Panicking,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -588,9 +824,18 @@ impl Code {
     }
 }
 
+/// The instruction after a tracked call, in bytes from the function entry.
+/// After inlining, the original caller still supplies the source line.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Caller { pub at: u32, pub func: SymId, pub pos: Pos }
+
 /// Position-independent machine code for one function. Immediates covered by a relocation are zero.
 #[derive(Clone, PartialEq, Eq, Debug, Default)]
-pub struct CompiledFn { pub code: Code, pub relocs: Vec<Reloc>, pub strs: Vec<Vec<u8>>, pub tables: Vec<Arc<Table>> }
+pub struct CompiledFn {
+    /// Byte offsets from function entry. Return PC and its cold continuation.
+    pub unwind: Vec<(u32, u32)>,
+    pub callers: Vec<Caller>,
+    pub code: Code, pub relocs: Vec<Reloc>, pub strs: Vec<Vec<u8>>, pub tables: Vec<Arc<Table>> }
 
 /// Everything needed to lay out a program, in order.
 pub struct Program<'a> {

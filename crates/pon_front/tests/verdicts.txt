@@ -277,7 +277,7 @@ ok | fn f(x:bool)->i32{ let (y) = 1; y }
 ok | fn f(x:bool)->i32{ let y:(i32) = 1; y }
 ok | fn f(x:bool)->(i32){ 1 }
 ok | fn f(x:bool)->i32{ let y = 1 else {return 1}; y }
-rust unsupported | fn f(x:bool)->i32{ _ = 5; 1 }
+ok | fn f(x:bool)->i32{ _ = 5; 1 }
 ok | fn f(x:bool)->i32{ if (x) {1} else {2} }
 ok | fn f(x:bool)->i32{ if {x} {1} else {2} }
 ok | fn f(x:bool)->i32{ if x & {x} {1} else {2} }
@@ -834,3 +834,33 @@ ok | fn f(){ let mut v = vec![1]; assert_eq!(v.first().copied(), None, "{}", { v
 ok | fn f(){ let v = vec![1]; assert_eq!(v, [1], "{v:?} {}", v.len()); }
 ok | trait A {} struct B; impl<T: Clone> A for T {} impl A for B {}
 ok | struct B; impl<T> std::ops::Add<T> for B { type Output = i32; fn add(self, o: T) -> i32 { 1 } }
+// What has no end, or nearly none: a clear error, never yes. `tools/endless.py` has many more.
+too-deep | struct N<T> { v: T, k: Option<Box<N<(T, T)>>> } fn f(x: N<u8>) {}
+rust too-deep | struct N<T> { v: T, k: Option<Box<N<(T, T)>>> } fn f(x: &N<u8>) {}
+too-deep | enum N<T> { L(T), K(Vec<N<Option<T>>>) } fn f(x: N<u8>) {}
+ok | struct N<A, B> { a: Option<A>, b: Option<B>, k: Option<Box<N<B, A>>> } fn f(x: N<u8, i32>) {}
+recursive-type | type X = Vec<X>; fn f(x: X) {}
+recursive-type | type X = Vec<Y>; type Y = Option<X>;
+ok | type X = Box<S>; struct S { x: Option<X> } fn f(x: X) {}
+too-deep | trait H { type O; } impl H for u8 { type O = Vec<<u8 as H>::O>; } fn f(x: <u8 as H>::O) {}
+too-deep | trait H { type O; } impl H for u8 { type O = <u16 as H>::O; } impl H for u16 { type O = <u8 as H>::O; } fn f(x: <u8 as H>::O) {}
+too-deep | trait H { type O; } impl<T> H for T { type O = <(T, T) as H>::O; } fn f(x: <u8 as H>::O) {}
+too-deep | trait A { fn m(&self) -> i32; } struct W<T>(T); impl<T> A for W<T> where W<W<T>>: A { fn m(&self) -> i32 { 1 } } fn f(x: W<u8>) { x.m(); }
+too-deep | trait A { fn m(&self) -> i32; } struct W<T>(T); impl<T> A for W<T> where W<Option<T>>: A, W<(T,)>: A { fn m(&self) -> i32 { 1 } } fn f(x: W<u8>) { x.m(); }
+ok | trait A { fn m(&self) -> i32; } struct W<T>(T); impl A for u8 { fn m(&self) -> i32 { 1 } } impl<T: A> A for W<T> { fn m(&self) -> i32 { 1 + self.0.m() } } fn f() -> i32 { W(W(W(W(W(W(W(W(W(W(W(W(W(W(W(W(W(W(W(W(W(W(W(W(W(W(W(W(W(W(W(W(W(W(W(W(W(W(W(W(W(W(W(W(W(W(W(W(W(W(W(W(W(W(W(W(W(W(W(W(1u8)))))))))))))))))))))))))))))))))))))))))))))))))))))))))))).m() }
+ok | trait P { fn p(&self) -> &'static u8; } impl P for &'static u8 { fn p(&self) -> &'static u8 { self } } struct W<T>(T); impl<T: P> P for W<T> { fn p(&self) -> &'static u8 { self.0.p() } } static X: u8 = 7; fn f() -> &'static u8 { W(W(W(W(W(W(W(W(W(W(W(W(W(W(W(W(W(W(W(W(W(W(W(W(W(W(W(W(W(W(W(W(W(W(W(W(W(W(W(W(&X)))))))))))))))))))))))))))))))))))))))).p() }
+returns-local-reference | trait P { fn p(&self) -> &'static u8; } impl P for &'static u8 { fn p(&self) -> &'static u8 { self } } struct W<T>(T); impl<T: P> P for W<T> { fn p(&self) -> &'static u8 { self.0.p() } } fn f() -> &'static u8 { let x = 5u8; W(W(W(W(W(W(W(W(W(W(W(W(W(&x))))))))))))).p() }
+returns-local-reference | trait P { fn p(&self) -> &'static u8; } impl P for &'static u8 { fn p(&self) -> &'static u8 { self } } struct W<T>(T); impl<T: P> P for W<T> { fn p(&self) -> &'static u8 { self.0.p() } } fn f() -> &'static u8 { let x = 5u8; W(W(W(W(W(W(W(W(W(W(W(W(W(W(W(W(W(W(W(W(W(W(W(W(W(W(W(W(W(W(W(W(W(W(W(W(W(W(W(W(&x)))))))))))))))))))))))))))))))))))))))).p() }
+rust unsupported | fn f(a: (&u8, &u8, &u8, &u8, &u8, &u8, &u8, &u8, &u8, &u8, &u8, &u8, &u8, &u8, &u8, &u8, &u8, &u8, &u8, &u8, &u8, &u8, &u8, &u8, &u8, &u8, &u8, &u8, &u8, &u8, &u8, &u8, &u8, &u8, &u8, &u8, &u8, &u8, &u8, &u8, &u8, &u8, &u8, &u8, &u8, &u8, &u8, &u8, &u8, &u8, &u8, &u8, &u8, &u8, &u8, &u8, &u8, &u8, &u8, &u8, &u8, )) -> u8 { let y = a.0; match a.1 { b => *b + *y } }
+too-deep | fn a0() { fn a1() { fn a2() { fn a3() { fn a4() { fn a5() { fn a6() { fn a7() { fn a8() { fn a9() { fn a10() { fn a11() { fn a12() { fn a13() { fn a14() { fn a15() { fn a16() { fn a17() { fn a18() { fn a19() { fn a20() { fn a21() { fn a22() { fn a23() { fn a24() { fn a25() { fn a26() { fn a27() { fn a28() { fn a29() { fn a30() { fn a31() { fn a32() { fn a33() { fn a34() { fn a35() { fn a36() { fn a37() { fn a38() { fn a39() { fn a40() { fn a41() { fn a42() { fn a43() { fn a44() { fn a45() { fn a46() { fn a47() { fn a48() { fn a49() { fn a50() { fn a51() { fn a52() { fn a53() { fn a54() { fn a55() { fn a56() { fn a57() { fn a58() { fn a59() { fn a60() { fn a61() { fn a62() { fn a63() { fn a64() { fn a65() { fn a66() { fn a67() { fn a68() { fn a69() { wrong } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } }
+// A type that is named only by what an associated type stands for: nobody who asks by the name would find the `impl`.
+bad-drop | trait H { type O; } struct Z; struct S; impl H for Z { type O = S; } impl Drop for <Z as H>::O { fn drop(&mut self) {} } fn main() { let _s = S; }
+bad-drop | trait H { type O; } struct Z; struct S; impl H for Z { type O = S; } type A = <Z as H>::O; impl Drop for A { fn drop(&mut self) {} } fn main() { let _s = S; }
+not-copy | trait H { type O; } struct Z; #[derive(Clone)] struct S; impl H for Z { type O = S; } impl Copy for <Z as H>::O {} fn main() { let _s = S; }
+not-copy | trait H { type O; } struct Z; #[derive(Clone)] struct S; impl H for Z { type O = S; } type A = <Z as H>::O; type B = A; impl Copy for B {} fn main() { let _s = S; }
+rust unsupported | trait H { type O; } struct Z; struct S; impl H for Z { type O = S; } impl Clone for <Z as H>::O { fn clone(&self) -> S { S } } fn main() { let _s = S.clone(); }
+rust unsupported | trait H { type O; } struct Z; struct S; impl H for Z { type O = S; } impl PartialEq for <Z as H>::O { fn eq(&self, _: &S) -> bool { true } } fn main() { let _s = S == S; }
+rust unsupported | trait H { type O; } struct Z; struct S; impl H for Z { type O = S; } impl PartialEq<<Z as H>::O> for S { fn eq(&self, _: &S) -> bool { true } } fn main() { let _s = S == S; }
+ok | trait H { type O; } struct Z; struct S; impl H for Z { type O = S; } type A = S; impl Drop for A { fn drop(&mut self) {} } fn main() { let _s = S; }
+ok | trait H { type O; } struct Z; struct S; impl H for Z { type O = S; } trait M { fn m(&self) -> u8; } impl M for <Z as H>::O { fn m(&self) -> u8 { 1 } } fn main() { let _s = S.m(); }
+ok | trait H { type O; } struct Z; struct S; impl H for Z { type O = u8; } impl PartialEq<<Z as H>::O> for S { fn eq(&self, _: &u8) -> bool { true } } fn main() { let _s = S == 1u8; }

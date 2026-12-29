@@ -12,12 +12,12 @@ use crate::{FnSig, Known, MethodSig, TraitSig, Type};
 use pon_ir::SymId;
 
 /// Traits of the library that work as `dyn`.
-const FROM_LIBRARY: [&str; 6] = ["Debug", "Display", "Error", "ToString", "FmtWrite", "Iterator"];
+const FROM_LIBRARY: [&str; 11] = ["Send", "Sync", "Read", "IoWrite", "BufRead", "Debug", "Display", "Error", "ToString", "FmtWrite", "Iterator"];
 
 impl<'s> Types<'s> {
     pub fn is_object(&self, t: Tv) -> bool { self.as_struct(t).is_some_and(|s| s.object) }
     /// The type `dyn of`.
-    pub fn object(&mut self, of: &TraitRef, owner: &str, at: At) -> Result<Tv, Trouble> {
+    pub fn object(&mut self, of: &TraitRef, owner: &str, at: At, markers: u8) -> Result<Tv, Trouble> {
         let (sym, sig) = self.trait_named(&of.name)?;
         if instance::calls(sym).is_some() {
             self.used(sym);
@@ -28,7 +28,7 @@ impl<'s> Types<'s> {
             if crate::lower::fits_in(self, &self.vars, &params, args[1], crate::lower::ROOM - 2).is_none() {
                 return Err(Trouble::Report("unsupported", "these parameters and result need too many registers for a `dyn Fn` call; group some parameters in a struct".into(), None));
             }
-            return Ok(self.object_of(sym, args));
+            return Ok(self.object_of(sym, args, markers));
         }
         if !self.in_copy && let Some(m) = self.not_an_object(sym) {
             return Err(Trouble::Report("unsupported", format!("`dyn {}` is not possible, because {m}", last(&of.name)), None));
@@ -46,23 +46,33 @@ impl<'s> Types<'s> {
         if let Some((name, _)) = assoc.iter().find(|a| !sig.assoc.iter().any(|b| a.0 == b.name)) {
             return Err(Trouble::Report("unknown-type", format!("the trait `{}` has no associated type `{name}`", last(&of.name)), None));
         }
-        Ok(self.object_of(sym, args))
+        Ok(self.object_of(sym, args, markers))
     }
     /// The same with these arguments.
-    pub fn object_of(&mut self, sym: SymId, args: Vec<Tv>) -> Tv {
-        if let Some(i) = self.structs.iter().position(|s| s.sym == sym && s.args == args) { return STRUCT + i as u32 }
+    pub fn object_of(&mut self, sym: SymId, args: Vec<Tv>, markers: u8) -> Tv {
+        // A set of auto traits without a principal trait still needs a
+        // stable table identity. Use the lowest bit as its representative.
+        let bit = self.auto_trait(sym);
+        let (sym, markers) = if bit == 0 { (sym, markers) } else {
+            let all = bit | markers;
+            let first = all & all.wrapping_neg();
+            let name = if first == SEND { "Send" } else { "Sync" };
+            (instance::std_item(name).unwrap().0, all ^ first)
+        };
+        if let Some(i) = self.structs.iter().position(|s| s.sym == sym && s.markers == markers && s.args == args) { return STRUCT + i as u32 }
         self.used(sym);
         let mut known = 0;
         for s in self.asked_for(sym) { if let Some(k) = instance::known(s) { known |= k.bit() } }
         // What `impl .. for dyn Trait` adds.
         let (mut special, by_trait) = (0, known);
         if self.sigs.has_impls() && !is_std(sym) { special = self.written_traits(sym, &mut known, &mut [0; Known::NAMES.len()]).1 & !by_trait }
-        self.new_object(sym, args, instance::calls(sym), known, special)
+        self.new_object(sym, args, instance::calls(sym), known, special, markers)
     }
     /// The trait itself and all that it asks for, each once.
-    fn asked_for(&self, sym: SymId) -> Vec<SymId> {
+    pub(crate) fn asked_for(&self, sym: SymId) -> Vec<SymId> {
         let (mut all, mut i) = (vec![sym], 0);
         while i < all.len() {
+            self.used_indirectly(all[i]);
             for s in self.trait_sig(all[i]).iter().flat_map(|s| &s.supers) {
                 if let Some(s) = self.look_trait(&s.name, is_std(all[i])) && !all.contains(&s) { all.push(s) }
             }

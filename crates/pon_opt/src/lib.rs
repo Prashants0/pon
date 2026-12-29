@@ -144,6 +144,15 @@ const MAX_THREAD: usize = 8;
 /// Functions with more nodes than this are only simplified and cleaned.
 const LARGE: usize = 100_000;
 
+/// The function after one more walk, and the smallest and largest number that the walk takes each value for.
+/// For tests, which run it and look at every value.
+#[doc(hidden)]
+pub fn claims(f: &Func) -> (Func, Vec<(i128, i128)>) {
+    let mut f = f.clone();
+    let ranges = walk::walk(&mut f, &[], true, false);
+    (f, ranges.iter().map(|r| (r.lo, r.hi)).collect())
+}
+
 /// Like `optimize`, and shows the function after each pass.
 pub fn optimize_traced<'a>(
     f: &'a IrFn, body: &dyn Fn(SymId) -> Option<&'a IrFn>, o: Options, trace: &mut dyn FnMut(&'static str, &Func),

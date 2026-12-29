@@ -56,7 +56,12 @@ impl Emitter {
 
 /// Pure, deterministic and thread-safe.
 pub fn emit(f: &Func) -> CompiledFn {
+    emit_for(f, Platform::MacArm64)
+}
+
+fn arm64(f: &Func, platform: Platform) -> CompiledFn {
     let mut e = EMITTER.take().unwrap_or_default();
+    e.out.lse = platform.has_lse();
     let c = e.run(f);
     EMITTER.set(Some(e));
     c
@@ -65,7 +70,7 @@ pub fn emit(f: &Func) -> CompiledFn {
 /// Emit optimized SSA `f` for `platform`.
 pub fn emit_for(f: &Func, platform: Platform) -> CompiledFn {
     match platform {
-        Platform::MacArm64 => emit(f),
+        Platform::MacArm64 | Platform::LinuxArm64 => arm64(f, platform),
         other => unimplemented!("pon_emit does not support target {} yet", other.triple()),
     }
 }
@@ -80,6 +85,7 @@ pub fn emit_checked(f: &Func) -> Result<CompiledFn, String> { emit_limited(f, 0)
 #[doc(hidden)]
 pub fn emit_limited(f: &Func, force: u32) -> Result<CompiledFn, String> {
     let mut e = Emitter::default();
+    e.out.lse = Platform::MacArm64.has_lse();
     e.ra.force = force;
     e.out.trace = Some(check::Trace::default());
     let c = e.run(f);

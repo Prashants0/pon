@@ -84,7 +84,7 @@ pub fn settle(f: &mut Func, lent: &[Lent]) -> bool {
                     }
                 }
                 Op::PrintBytes { addr, len } | Op::PanicBytes { addr, len, .. } => { uses.escape(of[len.0 as usize]); touch(&mut uses, addr, 0, None, false) }
-                Op::Call { callee, args } => {
+                Op::Call { callee, args, .. } => {
                     let kept = lent.iter().find(|l| l.sym == callee).map_or(!0, |l| l.kept);
                     for (i, &a) in f.args(args).iter().enumerate() { if i > 31 || kept >> i & 1 != 0 { uses.escape(of[a.0 as usize]) } else { touch(&mut uses, a, 0, None, true) } }
                 }
