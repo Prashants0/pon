@@ -7,7 +7,8 @@ fn compare(name: &str, src: &str, panics: usize) {
     fs::create_dir_all(&dir).unwrap();
     fs::write(dir.join("main.rs"), src).unwrap();
     let mut expected = vec![];
-    for mode in ["rustc", "debug", "release"] {
+    let modes: &[&str] = &["rustc", "debug", "release"];
+    for &mode in modes {
         let mut cmd = if mode == "rustc" {
             let mut c = Command::new("rustc");
             c.args(["--edition=2024", "-Awarnings", "-O"]);
