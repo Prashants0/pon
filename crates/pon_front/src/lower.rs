@@ -599,7 +599,7 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
     fn remaining(&mut self, rest: Rest) {
         match rest {
             Rest::Panic(msg, pos) => self.end(Term::Panic { msg, pos }),
-            Rest::Free(what, next) => { self.free(what); self.jump(next) }
+            Rest::Free(what, next) => { self.free(what); self.forget_cuts(); self.jump(next) }
             Rest::Message(f, args, pos) => {
                 let out = self.new_slot(STRING);
                 let mut list = vec![self.address(out)];

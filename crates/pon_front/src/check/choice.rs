@@ -131,6 +131,8 @@ impl<'s> Checker<'_, '_, 's> {
         let (mut sym, mut found) = self.tt.look(&of)?;
         while let Sig::Alias(a) = found { (sym, found) = self.tt.look(type_name(&a.ty)?)? }
         let Sig::Struct(sig) = found else { return None };
+        // The one of `Infallible` stands for none.
+        if crate::is_std(sym) && self.sigs.name(sym) == "Infallible" && !self.tt.frame.std { return None }
         let way = sig.variants.as_ref()?.iter().position(|v| v.name.as_bytes() == name)?;
         // Keep non-stable kinds in the representation for OS error reporting.
         // They cannot be named in a program, so a match still needs a catch-all.

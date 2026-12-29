@@ -15,11 +15,20 @@ pub(super) enum What {
 #[derive(Default)]
 pub(super) struct Cuts {
     now: Split,
-    /// The same at labels that something jumps to.
-    at: Vec<(Label, Split)>,
+    /// The same at labels that something jumps to, by their numbers. With `true`, the code there frees one
+    /// value on the way out, and only that matters.
+    at: Vec<Option<(bool, Split)>>,
 }
-/// Values that go away in pieces, by place and type: the first field of a struct is where the struct is.
-type Split = Vec<(Place, Tv, Cut)>;
+/// Values that go away in pieces. Most of them are the same in many places.
+type Split = Rc<Vec<Rc<Piece>>>;
+/// One of them, by place and type: the first field of a struct is where the struct is.
+struct Piece {
+    at: Place,
+    ty: Tv,
+    cut: Cut,
+    /// Where it was in `drops` when it was last looked for.
+    seen: Cell<u32>,
+}
 /// The order in which such a value goes away.
 pub(super) enum Plan {
     Value(Place, Tv),
@@ -51,7 +60,7 @@ impl Lower<'_, '_, '_> {
     }
     pub(super) fn own_what(&mut self, what: What) {
         debug_assert!(self.dead || !matches!(what, What::Value(Place::Val(..), _)), "this place is gone after the block");
-        if let (Some(cuts), What::Value(p, t)) = (&mut self.cuts, what) { let t = self.c.vars.settle(t); cuts.now.retain(|c| (c.0, c.1) != (p, t)) }
+        if self.cuts.is_some() { self.whole_again(what) }
         self.drops.push(Owned { what, exits: vec![], gone: NONE, lasts: false, flight: false });
     }
     /// The same for a part of something that is not complete yet, until `disown`.
@@ -95,6 +104,7 @@ impl Lower<'_, '_, '_> {
             let Some(o) = self.drops.pop() else { break };
             if o.lasts { kept.push(Owned { exits: vec![], ..o }); continue }
             if !self.dead && o.gone != self.blocks.len() as u32 { self.free(o.what) }
+            if self.cuts.is_some() { self.whole_again(o.what) }
         }
         self.drops.extend(kept.into_iter().rev());
     }
@@ -123,41 +133,79 @@ impl Lower<'_, '_, '_> {
             self.later(label, Rest::Free(self.drops[i].what, next));
             next = label;
         }
-        if self.cuts.is_some() { self.carry_out(base, to) }
+        if self.cuts.is_some() && next != to { self.carry_out(base, to, next) }
         next
     }
     /// All ways to `to` share the code that frees something on the way there, so there it goes away in
-    /// pieces if it does for one of them.
+    /// pieces if it does for one of them. What stays is known at `to` itself.
     #[cold]
     #[inline(never)]
-    fn carry_out(&mut self, base: usize, to: Label) {
-        self.carry(to);
-        for i in base..self.drops.len() {
-            let Some(&(_, exit)) = self.drops[i].exits.iter().find(|e| e.0 == to) else { continue };
-            self.carry(exit);
+    fn carry_out(&mut self, base: usize, to: Label, next: Label) {
+        let Some(cuts) = &mut self.cuts else { return };
+        let now = Rc::clone(&cuts.now);
+        cuts.label(next).0 = true;
+        let mut stay = vec![];
+        for piece in now.iter() {
+            let Some(i) = self.where_is(piece) else { continue };
+            if i < base { stay.push(Rc::clone(piece)); continue }
+            let Some(&(_, exit)) = self.drops[i].exits.iter().rev().find(|e| e.0 == to) else { continue };
+            let Some(cuts) = &mut self.cuts else { return };
+            let l = cuts.label(exit);
+            l.0 = true;
+            join(&mut l.1, std::slice::from_ref(piece));
         }
+        if stay.is_empty() || self.is_placed(to) { return }
+        if let Some(cuts) = &mut self.cuts { join(&mut cuts.label(to).1, &stay) }
     }
+    /// Which entry of `drops` it is.
+    fn where_is(&self, piece: &Piece) -> Option<usize> {
+        let there = |o: &Owned| matches!(o.what, What::Value(p, t) if p == piece.at && self.c.vars.settle(t) == piece.ty);
+        let seen = piece.seen.get() as usize;
+        if self.drops.get(seen).is_some_and(there) { return Some(seen) }
+        let i = self.drops.iter().rposition(there)?;
+        piece.seen.set(i as u32);
+        Some(i)
+    }
+    fn is_placed(&self, label: Label) -> bool { self.labels[label.0 as usize] < UNUSED }
     /// Something goes from here to `to`.
     #[cold]
     #[inline(never)]
     pub(super) fn carry(&mut self, to: Label) {
+        if self.is_placed(to) { return }
         let Some(cuts) = &mut self.cuts else { return };
         if cuts.now.is_empty() { return }
-        let i = cuts.at.iter().position(|a| a.0 == to).unwrap_or_else(|| { cuts.at.push((to, vec![])); cuts.at.len() - 1 });
-        for (p, t, cut) in &cuts.now { add_cut(&mut cuts.at[i].1, *p, *t, cut.clone()) }
+        let now = Rc::clone(&cuts.now);
+        let l = cuts.label(to);
+        if l.0 { return }
+        if l.1.is_empty() { l.1 = now } else if !Rc::ptr_eq(&l.1, &now) { join(&mut l.1, &now) }
+    }
+    /// On the way to `to` goes also what is cut like this.
+    pub(super) fn carry_cut(&mut self, to: Label, p: Place, t: Tv, cut: Cut) {
+        let piece = Rc::new(Piece { at: p, ty: self.c.vars.settle(t), cut, seen: Cell::new(0) });
+        join(&mut self.cuts.get_or_insert_default().label(to).1, &[piece]);
     }
     /// The code of `label` begins.
     #[cold]
     #[inline(never)]
     pub(super) fn arrive(&mut self, label: Label) {
         let Some(cuts) = &mut self.cuts else { return };
-        cuts.now = cuts.at.iter().find(|a| a.0 == label).map_or(vec![], |a| a.1.clone());
+        cuts.now = cuts.at.get_mut(label.0 as usize).and_then(Option::take).map_or_else(Split::default, |l| l.1);
     }
     /// From here on, the value at `p` goes away in these pieces too.
     pub(super) fn set_cut(&mut self, p: Place, t: Tv, cut: Cut) {
-        let t = self.c.vars.settle(t);
-        add_cut(&mut self.cuts.get_or_insert_default().now, p, t, cut);
+        let piece = Rc::new(Piece { at: p, ty: self.c.vars.settle(t), cut, seen: Cell::new(0) });
+        join(&mut self.cuts.get_or_insert_default().now, &[piece]);
     }
+    /// What goes away here, or begins, is in one piece from here on.
+    #[cold]
+    #[inline(never)]
+    fn whole_again(&mut self, what: What) {
+        let (Some(cuts), What::Value(p, t)) = (&mut self.cuts, what) else { return };
+        let t = self.c.vars.settle(t);
+        if let Some(i) = cuts.now.iter().rposition(|c| c.at == p && c.ty == t) { Rc::make_mut(&mut cuts.now).remove(i); }
+    }
+    /// After the code that frees something on the way out.
+    pub(super) fn forget_cuts(&mut self) { if let Some(cuts) = &mut self.cuts { cuts.now = Split::default() } }
 
     // -------------------------------------------- Freeing and moving
 
@@ -181,8 +229,8 @@ impl Lower<'_, '_, '_> {
     #[inline(never)]
     fn drop_cut(&mut self, p: Place, t: Tv) -> bool {
         let t = self.c.vars.settle(t);
-        let Some(cut) = self.cuts.as_ref().and_then(|c| c.now.iter().find(|c| (c.0, c.1) == (p, t))).map(|c| c.2.clone()) else { return false };
-        let plan = self.plan_of(p, t, &cut);
+        let Some(piece) = self.cuts.as_ref().and_then(|c| c.now.iter().rfind(|c| c.at == p && c.ty == t)).cloned() else { return false };
+        let plan = self.plan_of(p, t, &piece.cut);
         self.free_plan(&plan);
         true
     }
@@ -191,16 +239,21 @@ impl Lower<'_, '_, '_> {
     #[inline(never)]
     fn drop_part(&mut self, p: Place, t: Tv) -> bool {
         let t = self.c.vars.settle(t);
-        let mut now = std::mem::take(&mut self.cuts.get_or_insert_default().now);
+        let Some(now) = self.cuts.as_ref().map(|c| Rc::clone(&c.now)) else { return false };
         let mut found = None;
-        for i in 0..now.len() {
-            let (q, whole) = (now[i].0, now[i].1);
-            let there = |o: &Owned| matches!(o.what, What::Value(p, t) if p == q && self.c.vars.settle(t) == whole);
-            if !self.drops.iter().any(there) { continue }
-            if (q, whole) == (p, t) { found = Some(now.remove(i).2) } else { found = self.take_cut(q, whole, &mut now[i].2, (p, t)) }
-            if found.is_some() { break }
+        for (i, piece) in now.iter().enumerate() {
+            let same = piece.at == p && piece.ty == t;
+            if !same && !matches!(piece.cut, Cut::Fields(_)) || self.where_is(piece).is_none() { continue }
+            let mut rest = piece.cut.clone();
+            if same { found = Some(piece.cut.clone()) } else {
+                found = self.take_cut(piece.at, piece.ty, &mut rest, (p, t));
+                if found.is_none() { continue }
+            }
+            let Some(cuts) = &mut self.cuts else { break };
+            let list = Rc::make_mut(&mut cuts.now);
+            if same { list.remove(i); } else { list[i] = Rc::new(Piece { cut: rest, seen: piece.seen.clone(), ..**piece }) }
+            break;
         }
-        if let Some(cuts) = &mut self.cuts { cuts.now = now }
         let Some(cut) = found else { return false };
         let plan = self.plan_of(p, t, &cut);
         self.free_plan(&plan);
@@ -842,9 +895,24 @@ impl Lower<'_, '_, '_> {
     }
 }
 
-fn add_cut(list: &mut Split, p: Place, t: Tv, cut: Cut) {
-    match list.iter_mut().find(|c| (c.0, c.1) == (p, t)) {
-        Some(c) => { let old = std::mem::replace(&mut c.2, Cut::All); c.2 = merge_cut(old, cut) }
-        None => list.push((p, t, cut)),
+impl Cuts {
+    fn label(&mut self, l: Label) -> &mut (bool, Split) {
+        let i = l.0 as usize;
+        if self.at.len() <= i { self.at.resize_with(i + 1, || None) }
+        self.at[i].get_or_insert_default()
+    }
+}
+/// Where ways meet, a value goes away in the pieces of both.
+fn join(list: &mut Split, more: &[Rc<Piece>]) {
+    for (i, new) in more.iter().enumerate() {
+        if list.get(i).is_some_and(|old| Rc::ptr_eq(old, new)) { continue }
+        match list.iter().rposition(|old| old.at == new.at && old.ty == new.ty) {
+            Some(i) if Rc::ptr_eq(&list[i], new) => {}
+            Some(i) => {
+                let cut = merge_cut(list[i].cut.clone(), new.cut.clone());
+                Rc::make_mut(list)[i] = Rc::new(Piece { cut, seen: new.seen.clone(), ..**new });
+            }
+            None => Rc::make_mut(list).push(Rc::clone(new)),
+        }
     }
 }
