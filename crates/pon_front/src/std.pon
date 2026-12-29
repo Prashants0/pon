@@ -3190,8 +3190,10 @@ impl<T, F: FnMut(&mut T) -> bool> Iterator for ExtractIf<'_, T, F> {
         let base = if size == 0 { 8 } else { address(&v[..]) };
         while self.idx < self.end {
             let i = self.idx;
+            // Only afterwards: if the filter panics, `drop` still moves this element down.
+            let taken = (self.pred)(refer(base + i * size));
             self.idx += 1;
-            if (self.pred)(refer(base + i * size)) {
+            if taken {
                 let x: T = read(base + i * size);
                 self.del += 1;
                 return Some(x);
