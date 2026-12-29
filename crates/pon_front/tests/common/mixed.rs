@@ -6,6 +6,7 @@ pub const ITEMS: &str = r#"
 mod scale { pub const FACTOR: i32 = 3; pub fn apply(x: i32) -> i32 { x.wrapping_mul(FACTOR) } }
 trait ReadN { fn read(&self) -> i32; }
 struct Num(i32);
+struct P { n: i32 }
 impl ReadN for Num { fn read(&self) -> i32 { self.0 } }
 impl std::ops::Add for Num {
     type Output = Num;
@@ -69,4 +70,18 @@ pub const MISTAKES: &[(&str, &str)] = &[
     ("E0432", "use Missing::Name;"),
     ("E0571", "for n in [x] { break n; }"),
     ("E0614", "let a = *x;"),
+    ("E0005", "let Some(a) = Some(x);"),
+    ("E0023", "if let Some(a, b) = Some(x) {}"),
+    ("E0026", "let P { m, .. } = P { n: x };"),
+    ("E0027", "let P {} = P { n: x };"),
+    ("E0062", "let p = P { n: x, n: x };"),
+    ("E0063", "let p = P {};"),
+    ("E0560", "let p = P { n: x, m: x };"),
+    ("E0425", "let a = x + missing;"),
+    ("E0618", "let a = x();"),
+    ("E0070", "(x + 1) = x;"),
+    ("E0600", "let a = -Num(x);"),
+    ("E0368", "let mut a = Num(x); a += Num(x);"),
+    ("E0384", "let a = x; a = x;"),
+    ("E0505", "let a = x.to_string(); let b = &a; drop(a); println!(\"{b}\");"),
 ];

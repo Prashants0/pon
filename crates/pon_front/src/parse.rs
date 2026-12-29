@@ -219,6 +219,13 @@ pub mod special {
     pub const EMPTIED: u8 = 217;
     /// Fixed array width for flattened iterators, or usize::MAX for a variable width.
     pub const ARRAY_LENGTH: u8 = 219;
+    pub const ATOMIC: u8 = 220;
+    pub const ATOMICS: &[(&[u8], pon_ir::AtomicOp)] = {
+        use pon_ir::AtomicOp::*;
+        &[(b"load", Load), (b"store", Store), (b"cas", CompareExchange), (b"swap", Swap),
+          (b"add", Add), (b"sub", Sub), (b"and", And), (b"or", Or), (b"xor", Xor),
+          (b"nand", Nand), (b"min", Min), (b"max", Max), (b"fence", Fence), (b"compiler_fence", CompilerFence)]
+    };
 }
 pub mod range { pub const OPEN: u8 = 0; pub const CLOSED: u8 = 1; pub const OTHER: u8 = 2; }
 /// What it means for a Print: where the text goes.
@@ -1764,7 +1771,7 @@ impl<'a> Parser<'a> {
             Macro::Print(op, newline) => self.print(start, op, newline),
             Macro::Panic(whole, before) => {
                 let (id, msg) = self.message(start, whole, before);
-                if self.fatal || id != NONE { return id }
+                if id != NONE { return id }
                 self.mk(K::Panic, 0, start, self.lx.prev_end, [0, 0, msg], Up { flags: CF, depth: 0 })
             }
             Macro::Assert => {

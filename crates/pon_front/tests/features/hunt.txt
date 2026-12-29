@@ -61,3 +61,23 @@ ok | fn main() { let f = |k: String| _ = k; f(String::from("hi")); }
 ok | fn main() { _ = _ = 3 }
 ok | struct D(i32); impl Drop for D { fn drop(&mut self) { println!("{}", self.0); } } fn f(_: (), n: i32) { println!("{n}"); } fn main() { f(_ = D(1), { println!("arg"); 5 }); f(_ = &D(2), 3); }
 type-mismatch | fn main() { let a: i32 = _ = 3; }
+// All exits of an inferred loop agree, including a bare break.
+type-mismatch | fn main() { let a = loop { if true { break true } break }; }
+type-mismatch | fn main() { let a = loop { if true { break } break true }; }
+type-mismatch | fn main() { let a = 'a: loop { if true { break 'a 1 } loop { break 'a } }; }
+ok | fn main() { let a = loop { if false { break () } break }; println!("{a:?}"); }
+ok | fn main() { let a = loop { if false { break 1 } break 2 }; println!("{a}"); }
+// Nested references passed to comparison methods need a stable address.
+ok | fn main() { let x = String::from("a"); let y = String::from("b"); let (a, b) = (&x, &&y); println!("{:?}", b.cmp(&&a)); }
+ok | fn f(x: &&i32) { println!("{}", **x); } fn main() { let a = &1; f(&&a); }
+ok | fn f(x: &&i32) { println!("{}", **x); } fn main() { let a = (&1, 2); f(&&a.0); }
+ok | fn f(x: &&str) { println!("{}", *x); } fn main() { let a = "a"; f(&&a); }
+// Rust can turn function addresses into integers.
+rust unsupported | fn say(x: i32) -> i32 { x } fn main() { let a = say as i64; }
+rust unsupported | fn f() {} fn main() { let x = f; let a = x as usize; }
+rust unsupported | fn f(x: fn()) -> usize { x as usize }
+bad-cast | fn f() {} fn main() { let a = f as f32; }
+bad-cast | fn main() { let a = (|| 42) as usize; }
+// Even after a failed parameter pattern a panic expression needs a real node.
+unsupported | fn f(i32:: : i32) { panic!() }
+unsupported | fn f(i32:: : i32) { todo!("later") }

@@ -1683,6 +1683,38 @@ fn build_target_flag() {
     assert!(unimpl.code == Some(2) && unimpl.err.contains("not implemented yet"), "{unimpl:?}");
 }
 
+#[test]
+fn edits_to_supertraits_invalidate_object_bounds() {
+    let e = Env::new();
+    for command in ["check a.pon --json", "build a.pon -o x --json", "build --release a.pon -o x --json"] {
+        for (bound, code) in [(": Send", 0), ("", 1), (": Send", 0)] {
+            e.write("a.pon", &format!("trait A{bound} {{}}
+                trait B: A {{}}
+                trait C: B {{}}
+                fn send<T: Send>(_: T) {{}}
+                fn f(x: Box<dyn C>) {{ send(x) }}
+                fn g(x: Box<dyn C>) -> Box<dyn C + Send> {{ x }}
+                fn main() {{}}"));
+            let warm = e.pon(command);
+            assert_eq!(warm.code, Some(code), "{warm:?}");
+            assert_eq!(warm, e.pon(&format!("{command} --no-daemon")));
+        }
+    }
+}
+
+#[test]
+fn opaque_result_changes_capture() {
+    let e = Env::new();
+    for (value, code) in [("Box::new(2)", 0), ("std::rc::Rc::new(2)", 1), ("Box::new(2)", 0)] {
+        e.write("a.pon", &format!("fn send<T: Send>(_: T) {{}}
+            fn get() -> impl Fn() -> i32 {{ let n = {value}; move || *n }}
+            fn main() {{ send(get()); }}"));
+        let warm = e.pon("check a.pon --json");
+        assert_eq!(warm.code, Some(code), "{warm:?}");
+        assert_eq!(warm, e.pon("check a.pon --json --no-daemon"));
+    }
+}
+
 #[path = "../../pon_front/tests/common/mixed.rs"]
 #[allow(dead_code)]
 mod mixed;

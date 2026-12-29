@@ -84,6 +84,7 @@
 //! `Runtime::PrintF64`, `PrintBytes` ends it and calls `Runtime::PrintBytes`. All of them
 //! write through the same `stdout`, which keeps them in order.
 pub mod enc;
+pub mod atomic;
 mod r#gen;
 mod heap;
 mod runtime;
@@ -209,13 +210,13 @@ pub fn patch(code: &mut [u32], at: u32, to: u32) -> bool {
 /// parameter) on every path from the entry; Rust's initialisation rules
 /// guarantee this. Reading an unset local gives an unspecified value.
 pub fn compile_fn(f: &IrFn) -> CompiledFn {
-    r#gen::compile(f)
+    compile_fn_for(f, Platform::MacArm64)
 }
 
 /// Compile `f` for `platform`.
 pub fn compile_fn_for(f: &IrFn, platform: Platform) -> CompiledFn {
     match platform {
-        Platform::MacArm64 => compile_fn(f),
+        Platform::MacArm64 | Platform::LinuxArm64 => r#gen::compile(f, platform),
         other => unimplemented!("pon_codegen does not support target {} yet", other.triple()),
     }
 }

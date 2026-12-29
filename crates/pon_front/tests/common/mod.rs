@@ -196,6 +196,10 @@ pub fn verify(f: &IrFn, others: &[IrFn], name: &str) {
                     assert!(args.iter().filter(|a| !types[a.0 as usize].is_some_and(Ty::is_float)).count() <= 8, "{name}: too many arguments");
                     some(*ret)
                 }
+                Inst::Atomic { op, ty, args } => {
+                    assert!(op.valid(*ty, &args.iter().map(|a| types[a.0 as usize].unwrap()).collect::<Vec<_>>()));
+                    some(op.ret(*ty))
+                }
                 Inst::CallC { f, args } => {
                     let (want, ret) = f.sig();
                     assert_eq!(want.len(), args.len());

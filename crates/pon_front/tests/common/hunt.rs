@@ -47,7 +47,12 @@ pub fn tokens(src: &str) -> Vec<(usize, usize)> {
 /// Try complete items and statements before individual tokens. Restart at the
 /// previous boundary after a deletion, since the next item has shifted left.
 pub fn reduce(src: &str, mut still: impl FnMut(&str) -> bool) -> String {
-    let mut s = src.to_owned();
+    // Most generated programs share a long prelude. Drop it in one
+    // attempt when the failing body is self-contained.
+    let mut s = match src.rfind("fn main") {
+        Some(i) if i > 0 && still(&src[i..]) => src[i..].to_owned(),
+        _ => src.to_owned(),
+    };
     for whole in [true, false] {
         let mut i = 0;
         let mut ts = tokens(&s);
