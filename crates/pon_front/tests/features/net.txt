@@ -23,3 +23,7 @@ type-mismatch | use std::net::*; fn main(){let a=SocketAddr::from(([127,0,0,1],0
 ok | use std::net::*; fn main(){let _ = std::net::Ipv6Addr::new(0,0,0,0,0,0,0,1);}
 ok | use std::net::*; fn main(){let _ = (Ipv4Addr::LOCALHOST,0).to_socket_addrs().unwrap().clone();}
 ok | use std::net::Ipv6Addr; fn take(n: &mut u16) -> u16 { *n+=1; *n } fn main(){ let mut n=0; let a=Ipv6Addr::new(take(&mut n),take(&mut n),take(&mut n),take(&mut n),take(&mut n),take(&mut n),take(&mut n),take(&mut n)); println!("{}",a); }
+ok | use std::net::*; use std::io::{Read,Write}; fn reader<R: Read>(r:R){} fn writer<W: Write>(w:W){} fn iter<I: Iterator>(i:I){} fn accept(mut t:TcpStream,l:TcpListener){reader(&mut t);writer(&mut t);iter(&mut l.incoming());} fn main(){}
+rust unsupported | use std::net::*; fn ap(f: fn(u16,u16,u16,u16,u16,u16,u16,u16)->Ipv6Addr)->Ipv6Addr { f(1,2,3,4,5,6,7,8) } fn main(){let _=ap;}
+ok | use std::net::*; fn main(){let mut a=Ipv4Addr::LOCALHOST;let m=Ipv4Addr::from_bits(!0<<8); a &= &m; a |= !m; println!("{} {} {}",a,&a & m,&a | &m);let mut b=Ipv6Addr::LOCALHOST; b |= &!b; b &= b; println!("{} {} {}",!&b,b & &b,&b | b);}
+unknown-trait | fn f<T: ToSocketAddrs>(t:T) {} fn main(){ f(1); }

@@ -13,7 +13,8 @@ use std::sync::{Arc, MutexGuard, OnceLock, atomic::{AtomicU8, AtomicUsize, Order
 /// that are made when something needs them.
 pub const STD: u32 = 1 << 30;
 /// Optional `std::net` symbols, loaded lazily only when a program names `std::net`.
-pub const NET: u32 = 1 << 29;
+pub const NET: u32 = 1 << 27;
+const _: () = assert!(NET & (crate::pre::REF_TAG | crate::pre::REF_MUT_TAG) == 0);
 pub const MADE: u32 = 1 << 31;
 pub const NOBODY: SymId = SymId(u32::MAX);
 pub fn is_std(sym: SymId) -> bool { sym.0 & (STD | MADE) == STD }

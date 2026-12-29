@@ -6,6 +6,11 @@ fn sys_net_prep(fd: i32) -> IoResult<i32> {
         c_close(fd);
         return Err(err);
     }
+    // Accepted sockets inherit SO_NOSIGPIPE. Setting it again can fail
+    // with EINVAL after a peer reset, even though accept succeeded.
+    Ok(fd)
+}
+fn sys_net_no_sigpipe(fd: i32) -> IoResult<i32> {
     // SOL_SOCKET (65535), SO_NOSIGPIPE (4130) = 1.
     let one = 1i32;
     if c_setsockopt(fd, 65535, 4130, address(&one), 4) < 0 {
@@ -21,7 +26,7 @@ fn sys_net_open(v6: bool, dgram: bool) -> IoResult<i32> {
     let ty = if dgram { 2 } else { 1 };
     let fd = c_socket(fam, ty, 0);
     if fd < 0 { return Err(IoError::last_os_error()); }
-    sys_net_prep(fd)
+    sys_net_no_sigpipe(sys_net_prep(fd)?)
 }
 
 fn sys_net_family(at: usize) -> u16 { load_u8(at + 1) as u16 }

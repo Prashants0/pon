@@ -923,3 +923,109 @@ impl UdpSocket {
     pub fn join_multicast_v6(&self, group: &Ipv6Addr, interface: u32) -> IoResult<()> { sys_net_membership_v6(self.fd, true, group, interface) }
     pub fn leave_multicast_v6(&self, group: &Ipv6Addr, interface: u32) -> IoResult<()> { sys_net_membership_v6(self.fd, false, group, interface) }
 }
+
+impl BitAnd<Ipv4Addr> for Ipv4Addr {
+    type Output = Ipv4Addr;
+    fn bitand(self, rhs: Ipv4Addr) -> Ipv4Addr { Ipv4Addr::from_bits(self.to_bits() & rhs.to_bits()) }
+}
+impl BitAnd<Ipv4Addr> for &Ipv4Addr {
+    type Output = Ipv4Addr;
+    fn bitand(self, rhs: Ipv4Addr) -> Ipv4Addr { Ipv4Addr::from_bits(self.to_bits() & rhs.to_bits()) }
+}
+impl BitAndAssign<Ipv4Addr> for Ipv4Addr {
+    fn bitand_assign(&mut self, rhs: Ipv4Addr) { *self = *self & rhs; }
+}
+impl BitAnd<&Ipv4Addr> for Ipv4Addr {
+    type Output = Ipv4Addr;
+    fn bitand(self, rhs: &Ipv4Addr) -> Ipv4Addr { Ipv4Addr::from_bits(self.to_bits() & rhs.to_bits()) }
+}
+impl BitAnd<&Ipv4Addr> for &Ipv4Addr {
+    type Output = Ipv4Addr;
+    fn bitand(self, rhs: &Ipv4Addr) -> Ipv4Addr { Ipv4Addr::from_bits(self.to_bits() & rhs.to_bits()) }
+}
+impl BitAndAssign<&Ipv4Addr> for Ipv4Addr {
+    fn bitand_assign(&mut self, rhs: &Ipv4Addr) { *self = *self & rhs; }
+}
+impl BitOr<Ipv4Addr> for Ipv4Addr {
+    type Output = Ipv4Addr;
+    fn bitor(self, rhs: Ipv4Addr) -> Ipv4Addr { Ipv4Addr::from_bits(self.to_bits() | rhs.to_bits()) }
+}
+impl BitOr<Ipv4Addr> for &Ipv4Addr {
+    type Output = Ipv4Addr;
+    fn bitor(self, rhs: Ipv4Addr) -> Ipv4Addr { Ipv4Addr::from_bits(self.to_bits() | rhs.to_bits()) }
+}
+impl BitOrAssign<Ipv4Addr> for Ipv4Addr {
+    fn bitor_assign(&mut self, rhs: Ipv4Addr) { *self = *self | rhs; }
+}
+impl BitOr<&Ipv4Addr> for Ipv4Addr {
+    type Output = Ipv4Addr;
+    fn bitor(self, rhs: &Ipv4Addr) -> Ipv4Addr { Ipv4Addr::from_bits(self.to_bits() | rhs.to_bits()) }
+}
+impl BitOr<&Ipv4Addr> for &Ipv4Addr {
+    type Output = Ipv4Addr;
+    fn bitor(self, rhs: &Ipv4Addr) -> Ipv4Addr { Ipv4Addr::from_bits(self.to_bits() | rhs.to_bits()) }
+}
+impl BitOrAssign<&Ipv4Addr> for Ipv4Addr {
+    fn bitor_assign(&mut self, rhs: &Ipv4Addr) { *self = *self | rhs; }
+}
+impl Not for Ipv4Addr {
+    type Output = Ipv4Addr;
+    fn not(self) -> Ipv4Addr { Ipv4Addr::from_bits(!self.to_bits()) }
+}
+impl Not for &Ipv4Addr {
+    type Output = Ipv4Addr;
+    fn not(self) -> Ipv4Addr { Ipv4Addr::from_bits(!self.to_bits()) }
+}
+
+impl BitAnd<Ipv6Addr> for Ipv6Addr {
+    type Output = Ipv6Addr;
+    fn bitand(self, rhs: Ipv6Addr) -> Ipv6Addr { Ipv6Addr::from_bits(self.to_bits() & rhs.to_bits()) }
+}
+impl BitAnd<Ipv6Addr> for &Ipv6Addr {
+    type Output = Ipv6Addr;
+    fn bitand(self, rhs: Ipv6Addr) -> Ipv6Addr { Ipv6Addr::from_bits(self.to_bits() & rhs.to_bits()) }
+}
+impl BitAndAssign<Ipv6Addr> for Ipv6Addr {
+    fn bitand_assign(&mut self, rhs: Ipv6Addr) { *self = *self & rhs; }
+}
+impl BitAnd<&Ipv6Addr> for Ipv6Addr {
+    type Output = Ipv6Addr;
+    fn bitand(self, rhs: &Ipv6Addr) -> Ipv6Addr { Ipv6Addr::from_bits(self.to_bits() & rhs.to_bits()) }
+}
+impl BitAnd<&Ipv6Addr> for &Ipv6Addr {
+    type Output = Ipv6Addr;
+    fn bitand(self, rhs: &Ipv6Addr) -> Ipv6Addr { Ipv6Addr::from_bits(self.to_bits() & rhs.to_bits()) }
+}
+impl BitAndAssign<&Ipv6Addr> for Ipv6Addr {
+    fn bitand_assign(&mut self, rhs: &Ipv6Addr) { *self = *self & rhs; }
+}
+impl BitOr<Ipv6Addr> for Ipv6Addr {
+    type Output = Ipv6Addr;
+    fn bitor(self, rhs: Ipv6Addr) -> Ipv6Addr { Ipv6Addr::from_bits(self.to_bits() | rhs.to_bits()) }
+}
+impl BitOr<Ipv6Addr> for &Ipv6Addr {
+    type Output = Ipv6Addr;
+    fn bitor(self, rhs: Ipv6Addr) -> Ipv6Addr { Ipv6Addr::from_bits(self.to_bits() | rhs.to_bits()) }
+}
+impl BitOrAssign<Ipv6Addr> for Ipv6Addr {
+    fn bitor_assign(&mut self, rhs: Ipv6Addr) { *self = *self | rhs; }
+}
+impl BitOr<&Ipv6Addr> for Ipv6Addr {
+    type Output = Ipv6Addr;
+    fn bitor(self, rhs: &Ipv6Addr) -> Ipv6Addr { Ipv6Addr::from_bits(self.to_bits() | rhs.to_bits()) }
+}
+impl BitOr<&Ipv6Addr> for &Ipv6Addr {
+    type Output = Ipv6Addr;
+    fn bitor(self, rhs: &Ipv6Addr) -> Ipv6Addr { Ipv6Addr::from_bits(self.to_bits() | rhs.to_bits()) }
+}
+impl BitOrAssign<&Ipv6Addr> for Ipv6Addr {
+    fn bitor_assign(&mut self, rhs: &Ipv6Addr) { *self = *self | rhs; }
+}
+impl Not for Ipv6Addr {
+    type Output = Ipv6Addr;
+    fn not(self) -> Ipv6Addr { Ipv6Addr::from_bits(!self.to_bits()) }
+}
+impl Not for &Ipv6Addr {
+    type Output = Ipv6Addr;
+    fn not(self) -> Ipv6Addr { Ipv6Addr::from_bits(!self.to_bits()) }
+}

@@ -34,7 +34,7 @@ fn sys_pack_addr(addr: SocketAddr, buf: &mut [u8; 128]) -> u32 {
 }
 
 fn sys_unpack_addr(at: usize, len: u32) -> IoResult<SocketAddr> {
-    if len < 2 { return Err(io_message(ErrorKind::InvalidInput, "invalid socket address")); }
+    if len < 2 { return Err(io_message(ErrorKind::InvalidInput, "invalid argument")); }
     let fam = sys_net_family(at);
     if fam == 2 && len >= 16 {
         let port = ((load_u8(at + 2) as u16) << 8) | (load_u8(at + 3) as u16);
@@ -53,7 +53,7 @@ fn sys_unpack_addr(at: usize, len: u32) -> IoResult<SocketAddr> {
         let scope_id = load_u32(at + 24);
         return Ok(SocketAddr::V6(SocketAddrV6::new(Ipv6Addr::from(o), port, flowinfo, scope_id)));
     }
-    Err(io_message(ErrorKind::InvalidInput, "invalid socket address"))
+    Err(io_message(ErrorKind::InvalidInput, "invalid argument"))
 }
 
 fn sys_net_bind(fd: i32, addr: SocketAddr, reuse: bool) -> IoResult<()> {
@@ -177,7 +177,7 @@ fn sys_net_peer_addr(fd: i32) -> IoResult<SocketAddr> {
 
 fn sys_net_recv(fd: i32, buf: &mut [u8], peek: bool) -> IoResult<usize> {
     let flags = if peek { 2 } else { 0 }; // MSG_PEEK = 2
-    let n = c_recv(fd, address(buf), buf.len().min(i32::MAX as usize), flags);
+    let n = c_recv(fd, address(buf), buf.len(), flags);
     if n < 0 { Err(IoError::last_os_error()) } else { Ok(n as usize) }
 }
 
@@ -190,7 +190,7 @@ fn sys_net_recv_from(fd: i32, buf: &mut [u8], peek: bool) -> IoResult<(usize, So
     let flags = if peek { 2 } else { 0 };
     let mut raw = [0u8; 128];
     let mut len = 128u32;
-    let n = c_recvfrom(fd, address(buf), buf.len().min(i32::MAX as usize), flags, address(&mut raw[..]), address(&mut len));
+    let n = c_recvfrom(fd, address(buf), buf.len(), flags, address(&mut raw[..]), address(&mut len));
     if n < 0 { return Err(IoError::last_os_error()); }
     let addr = sys_unpack_addr(address(&raw[..]), len)?;
     Ok((n as usize, addr))
