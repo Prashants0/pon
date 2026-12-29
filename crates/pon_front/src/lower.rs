@@ -311,7 +311,7 @@ pub fn lower(p: &mut Parser, c: &mut Checked, tt: &mut Types, params: &[Tv], ret
 /// One of the closures of a function.
 fn closure(p: &mut Parser, c: &mut Checked, tt: &mut Types, k: usize, at: (u32, u32)) -> Option<()> {
     let i = &mut c.inner[k];
-    let (t, body, first, keeps) = (i.ty, i.body, i.decls.0, std::mem::take(&mut i.keeps));
+    let (t, body, first, named, keeps) = (i.ty, i.body, i.decls.0, i.named, std::mem::take(&mut i.keeps));
     let (sym, l) = tt.as_struct(t).and_then(|s| Some((s.sym, &tt.closures[s.closure? as usize])))?;
     let ret = c.vars.settle(l.ret);
     let mut params: Vec<(Tv, u32)> = tt.parts(c.vars.settle(l.params), Kind::Tuple).iter().map(|t| c.vars.settle(*t)).zip(first..).collect();
@@ -328,7 +328,7 @@ fn closure(p: &mut Parser, c: &mut Checked, tt: &mut Types, k: usize, at: (u32, 
     let (strs, callees) = (p.strs.clone(), std::mem::take(&mut c.callees));
     let sigs = tt.sigs;
     let mut l = Lower::new(p, c, tt, at);
-    l.fixed_pos = if l.sigs.check_only { Some(Pos::default()) } else if l.tt.frame.std { Some(Pos::LIBRARY) } else { None };
+    l.fixed_pos = if l.sigs.check_only { Some(Pos::default()) } else if l.tt.frame.std || named { Some(Pos::LIBRARY) } else { None };
     let (count, promises, from) = l.enter(&params, ret, whole);
     for (i, d) in keeps.iter().map(|k| k.decl).enumerate() {
         let (from, t) = l.field(from, t, i as u32);
@@ -847,6 +847,7 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
                 self.emit(Inst::Const { ty, bits: n.a as u64 | (n.b as u64) << 32 })
             }
             K::Path | K::Field | K::Index | K::Deref => {
+                if to == To::Nowhere && n.kind == K::Deref { self.keep_borrowed(n); }
                 let from = self.place(id, false);
                 let t = self.ty(id);
                 if to == To::Nowhere { return NO_VALUE }
@@ -854,6 +855,11 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
                 self.load(from, machine(t))
             }
             K::Unit | K::Err | K::Done | K::Let | K::Long | K::Range => NO_VALUE,
+            K::Ref if to == To::Nowhere && n.op & LASTS != 0 => {
+                self.keep_borrowed(n);
+                if self.is_wide(self.c.ty(id)) { self.view(id); } else { self.place(id, false); }
+                NO_VALUE
+            }
             // Where a value is wanted, what it refers to is copied, as for `&n` in arithmetic.
             K::Ref if self.c.ty(id) != REF_STR => return self.expr(n.a, to),
             // Only a statement, since `reference` has seen to all others.
@@ -2076,8 +2082,13 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
                 continue;
             }
             if n.kind != K::Let || n.flags & WILD != 0 {
-                self.expr(if n.kind == K::Let { n.b } else { s }, To::Nowhere);
+                if n.kind != K::Let || n.b != NONE {
+                    self.expr(if n.kind == K::Let { n.b } else { s }, To::Nowhere);
+                }
                 self.unwind(temps);
+                if n.kind == K::Let && n.flags & SEMI == 0 {
+                    for o in &mut self.drops[temps..] { o.lasts = false }
+                }
                 continue;
             }
             let t = self.c.vars.settle(self.c.decls[n.c as usize].ty);
@@ -2387,7 +2398,7 @@ fn tracks(name: &str) -> bool {
         "bounds_ends" | "RefCell::borrow" | "RefCell::borrow_mut" |
         "RefCell::replace" | "RefCell::replace_with" |
         "i8::clamp" | "i16::clamp" | "i32::clamp" | "i64::clamp" | "i128::clamp" | "isize::clamp" |
-        "u8::clamp" | "u16::clamp" | "u32::clamp" | "u64::clamp" | "u128::clamp" | "usize::clamp" |
+        "u8::clamp" | "u16::clamp" | "u32::clamp" | "u64::clamp" | "u128::clamp" | "usize::clamp" | "char::clamp" |
         "[]::windows" | "[]::chunks" | "[]::chunks_mut" | "[]::chunks_exact" | "[]::rchunks" |
         "[]::split_at" | "[]::split_at_mut" | "[]::copy_within" | "[]::swap" |
         "Vec::split_off" | "Vec::insert" | "Vec::remove" | "String::insert" |

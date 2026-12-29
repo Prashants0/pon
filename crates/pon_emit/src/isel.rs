@@ -989,6 +989,7 @@ impl Isel {
                     CFn::Malloc => Target::Runtime(Runtime::Malloc),
                     CFn::Realloc => Target::Runtime(Runtime::Realloc),
                     CFn::Free => Target::Runtime(Runtime::Free),
+                    CFn::Abort => Target::Runtime(Runtime::Abort),
                     c => Target::Import(Import::C(c)),
                 };
                 self.call(f, v, target, f.args(args))

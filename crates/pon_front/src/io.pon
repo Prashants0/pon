@@ -225,9 +225,11 @@ pub trait Read {
         let start = buf.len();
         let mut block = [0u8; 8192];
         loop {
-            match self.read(&mut block) {
+            if buf.len() == load_usize(address(buf) + 8) { buf.reserve(32); }
+            let want = (load_usize(address(buf) + 8) - buf.len()).min(8192);
+            match self.read(&mut block[..want]) {
                 Ok(0) => return Ok(buf.len() - start),
-                Ok(n) => buf.extend_from_slice(&block[..n]),
+                Ok(n) => buf.extend_from_slice(&block[..io_count(n, want)]),
                 Err(e) => if e.kind() != ErrorKind::Interrupted { return Err(e); }
             }
         }
@@ -389,6 +391,7 @@ pub trait IoWrite {
 impl IoWrite for Vec<u8> {
     fn flush(&mut self) -> Result<(), IoError> { Ok(()) }
     fn write(&mut self, buf: &[u8]) -> Result<usize, IoError> { self.extend_from_slice(buf); Ok(buf.len()) }
+    fn write_all(&mut self, buf: &[u8]) -> IoResult<()> { self.extend_from_slice(buf); Ok(()) }
 }
 impl IoWrite for Stdout {
     fn flush(&mut self) -> Result<(), IoError> { output_flush() }
@@ -769,6 +772,11 @@ pub trait Seek {
     fn seek_relative(&mut self, offset: i64) -> IoResult<()> { self.seek(SeekFrom::Current(offset))?; Ok(()) }
 }
 impl<S: Seek + ?Sized> Seek for &mut S {
+    fn seek(&mut self, pos: SeekFrom) -> IoResult<u64> { (**self).seek(pos) }
+    fn stream_position(&mut self) -> IoResult<u64> { (**self).stream_position() }
+    fn seek_relative(&mut self, offset: i64) -> IoResult<()> { (**self).seek_relative(offset) }
+}
+impl<S: Seek + ?Sized> Seek for Box<S> {
     fn seek(&mut self, pos: SeekFrom) -> IoResult<u64> { (**self).seek(pos) }
     fn stream_position(&mut self) -> IoResult<u64> { (**self).stream_position() }
     fn seek_relative(&mut self, offset: i64) -> IoResult<()> { (**self).seek_relative(offset) }

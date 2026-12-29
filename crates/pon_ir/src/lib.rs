@@ -797,6 +797,8 @@ pub enum Runtime {
     PrintBytes,
     /// Report a failed print, unless the descriptor is closed.
     PrintError,
+    /// Terminate with SIGABRT without flushing C stdio buffers.
+    Abort,
     /// `CFn::Malloc`, `Realloc` and `Free` of release builds; see `pon_codegen::heap`.
     Malloc, Realloc, Free,
     /// Internal; a part of `Malloc`. It stays the last one, see `COUNT`.

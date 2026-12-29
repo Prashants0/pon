@@ -14,6 +14,7 @@ pub fn all(report: Option<u32>) -> Vec<(Runtime, CompiledFn)> {
         (Runtime::PanicBounds, panic_bounds(report)),
         (Runtime::PrintBytes, print_bytes()),
         (Runtime::PrintError, print_error()),
+        (Runtime::Abort, abort()),
         (Runtime::PrintF64, print_float(FORMAT_F64)),
         (Runtime::PrintF32, print_float(FORMAT_F32)),
         (Runtime::PanicBytes, panic_bytes(report)),
@@ -112,6 +113,21 @@ fn start() -> CompiledFn {
     a.import(Import::Setvbuf);
     a.call(Target::Main);
     a.put(&[movz(false, 0, 0, 0), ldp_post(FP, LR, SP, 16), RET]);
+    a.0
+}
+
+fn abort() -> CompiledFn {
+    let mut a = Asm::default();
+    a.put(&[stp_pre(FP, LR, SP, -16), add_imm(true, FP, SP, 0)]);
+    // signal(SIGABRT, SIG_DFL)
+    a.put(&[movz(false, 0, 6, 0), movz(true, 1, 0, 0)]);
+    a.import(Import::C(CFn::Signal));
+    // kill(getpid(), SIGABRT): end with signal 6 without libc::abort flushing C stdout.
+    a.import(Import::C(CFn::Getpid));
+    a.put(&[movz(false, 1, 6, 0)]);
+    a.import(Import::C(CFn::Kill));
+    a.import(Import::C(CFn::Abort));
+    a.put(&[brk(1)]);
     a.0
 }
 

@@ -467,6 +467,7 @@ impl Lower<'_, '_, '_> {
         if self.has_own(t, Known::Clone) { let (p, t) = self.ask_trait(Known::Clone, "clone", t, &[from], None); return self.copy(p, to, t) }
         match self.tt.get(t) {
             Some(d) if d.kind == Kind::Array => {
+                let old = self.clone_pos.replace(Pos::LIBRARY);
                 let (e, d) = (self.layout(d.elem), Def { elem: self.c.vars.settle(d.elem), ..d });
                 if matches!((from, to), (Place::Locals(_), _) | (_, Place::Locals(_))) || d.len <= 4 {
                     let base = self.drops.len();
@@ -486,9 +487,19 @@ impl Lower<'_, '_, '_> {
                         l.making(What::Made(to, i, d.elem), |l| l.clone_value(source, copy, d.elem));
                     });
                 }
+                self.clone_pos = old;
             }
-            Some(d) if d.kind.is_compound() => self.clone_fields(from, to, t),
-            Some(d) => { let v = self.view_at(from, t); self.clone_list(v, to, d.elem) }
+            Some(d) if d.kind.is_compound() => {
+                let old = self.clone_pos.replace(Pos::LIBRARY);
+                self.clone_fields(from, to, t);
+                self.clone_pos = old;
+            }
+            Some(d) => {
+                let old = self.clone_pos.replace(Pos::LIBRARY);
+                let v = self.view_at(from, t);
+                self.clone_list(v, to, d.elem);
+                self.clone_pos = old;
+            }
             None if matches!((from, to), (Place::Locals(_), _) | (_, Place::Locals(_)))
                 && !self.derived_custom_clone(t) => self.clone_fields(from, to, t),
             None => {
