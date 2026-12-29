@@ -780,6 +780,14 @@ pub fn temp_dir() -> PathBuf {
     }
     PathBuf::from("/tmp")
 }
+fn sys_command_has_pidfd() -> bool { false }
+
+impl f64 {
+    pub fn cbrt(self) -> f64 { c_cbrt(self) }
+}
+impl f32 {
+    pub fn cbrt(self) -> f32 { c_cbrtf(self) }
+}
 
 fn sys_seek(fd: i32, pos: SeekFrom) -> IoResult<u64> {
     let (offset, whence) = match pos {

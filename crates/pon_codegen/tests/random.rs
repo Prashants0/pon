@@ -1,4 +1,5 @@
 //! Random programs, compared with the interpreter.
+#![cfg(target_arch = "aarch64")]
 mod common;
 use common::load::{Image, Ran, clobbers};
 use common::random::{self, Rng};
