@@ -190,7 +190,7 @@ impl Lower<'_, '_, '_> {
         let p = if jumps { self.new_place(STRING, false) } else { self.target(to, STRING) };
         let p = self.stable(p, CF);
         self.expr_into(left, p, STRING);
-        if jumps { self.own_part(p, STRING) }
+        if jumps { if id == self.tail { self.own(p, STRING) } else { self.own_part(p, STRING) } }
         while self.spine.len() > base {
             let Some(m) = self.spine.pop() else { break };
             self.append_expr(p, self.p.nodes[m as usize].b);

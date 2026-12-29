@@ -3,7 +3,7 @@
 use crate::item::{prim, text, unexpected};
 use crate::lex::{Lexer, T};
 use crate::types::{FAULTS, Tv};
-use crate::modules::{Is, Modules, SEP};
+use crate::modules::{Is, Modules, SEP, Space, Wrong, NOWHERE};
 use crate::{Prim, diag, diag_fix};
 use pon_ir::{Diag, Fix};
 use std::fmt::Write;
@@ -119,9 +119,10 @@ impl Generics {
 }
 
 impl Len {
-    fn write_named(&self, out: &mut String, params: &[Box<str>]) {
+    fn write_as(&self, out: &mut String, params: &[Box<str>], whole: bool) {
         match self {
             Len::Value(n) => { let _ = write!(out, "{n}"); }
+            Len::Text(t) if whole => *out += &t.replace("::", SEP.encode_utf8(&mut [0; 4])),
             Len::Text(t) => *out += t,
             Len::Param(i) => match params.get(*i as usize).filter(|n| !n.is_empty()) {
                 Some(n) => *out += n,
@@ -151,38 +152,44 @@ impl Type {
         }
     }
     /// The lifetimes written in it, or missing.
-    pub fn lifetimes(&self) -> Vec<Lt> {
+    pub fn lifetimes(&self) -> Vec<Lt> { self.lifetimes_in(true) }
+    /// `every`: also what only says which associated type is meant.
+    fn lifetimes_in(&self, every: bool) -> Vec<Lt> {
         let mut all = vec![];
         self.walk_if(&mut |t| {
             match t {
                 Type::Ref(l, _) | Type::RefMut(l, _) => all.push(*l),
                 Type::Of(of) => all.extend(&of.lives),
+                Type::Assoc(a) if every => all.extend(a.1.iter().flat_map(|of| &of.lives)),
                 // Those that it declares itself are nobody else's.
                 Type::Pointer(of) => all.extend(of.parts().flat_map(Type::lifetimes).filter(|l| *l < BOUND)),
                 Type::Dyn(of) => { all.extend(Some(of.1).filter(|l| *l != LINK)); all.extend(of.0.parts().flat_map(Type::lifetimes).filter(|l| !of.0.is_call() || *l < BOUND)) }
                 _ => {}
             }
-            !matches!(t, Type::Pointer(_) | Type::Dyn(_))
+            !matches!(t, Type::Pointer(_) | Type::Dyn(_)) && (every || !matches!(t, Type::Assoc(_)))
         });
         all
     }
     /// Is there `'static` in it?
     pub fn has_static(&self) -> bool { self.lifetimes().contains(&STATIC) }
     /// Write it so that equal types are equal texts. Of a path, only the last name counts.
-    pub fn write(&self, out: &mut String) { self.write_named(out, &[]) }
+    pub fn write(&self, out: &mut String) { self.write_as(out, &[], false) }
+    /// The same, but with whole paths, so that `io::Error` is not `fmt::Error`.
+    pub fn write_whole(&self, out: &mut String) { self.write_as(out, &[], true) }
     /// Like `write`, using parameter names from `params` when present (for diagnostics).
-    pub(crate) fn write_named(&self, out: &mut String, params: &[Box<str>]) {
+    pub(crate) fn write_named(&self, out: &mut String, params: &[Box<str>]) { self.write_as(out, params, false) }
+    fn write_as(&self, out: &mut String, params: &[Box<str>], whole: bool) {
         let list = |out: &mut String, before: &str, parts: &[Type], after: &str| {
             *out += before;
-            for (i, p) in parts.iter().enumerate() { if i > 0 { *out += ", " } p.write_named(out, params) }
+            for (i, p) in parts.iter().enumerate() { if i > 0 { *out += ", " } p.write_as(out, params, whole) }
             *out += after;
         };
         let life = |l: Lt| if l == ANON { String::new() } else { format!("'{l} ") };
         match self {
             Type::Prim(p) => *out += crate::item::prim_name(*p as Tv),
-            Type::Named(n) => *out += last(n),
+            Type::Named(n) => write_path(out, n, whole),
             Type::Of(of) => {
-                *out += last(&of.name);
+                write_path(out, &of.name, whole);
                 *out += "<";
                 for l in &of.lives { *out += &life(*l) }
                 list(out, "", &of.args, ">");
@@ -193,29 +200,29 @@ impl Type {
             },
             Type::Assoc(a) => {
                 *out += "<";
-                a.0.write_named(out, params);
-                if let Some(t) = &a.1 { *out += " as "; t.write_named(out, params) }
+                a.0.write_as(out, params, whole);
+                if let Some(t) = &a.1 { *out += " as "; t.write_as(out, params, whole) }
                 *out += ">.";
                 *out += &a.2;
             }
             Type::Opaque(i) => { let _ = write!(out, "impl {i}"); }
             Type::Hidden(h) => { let _ = write!(out, "impl {} of {}", h.2, h.0.0); list(out, "<", &h.1, ">") }
-            Type::Array(a) => { *out += "["; a.0.write_named(out, params); *out += "; "; a.1.write_named(out, params); *out += "]" }
-            Type::Number(n) => n.write_named(out, params),
+            Type::Array(a) => { *out += "["; a.0.write_as(out, params, whole); *out += "; "; a.1.write_as(out, params, whole); *out += "]" }
+            Type::Number(n) => n.write_as(out, params, whole),
             Type::Slice(t) => list(out, "[", std::slice::from_ref(t), "]"),
             Type::Ref(l, t) => list(out, &format!("&{}", life(*l)), std::slice::from_ref(t), ""),
             Type::RefMut(l, t) => list(out, &format!("&{}mut ", life(*l)), std::slice::from_ref(t), ""),
             Type::Vec(t) => list(out, "Vec<", std::slice::from_ref(t), ">"),
             Type::Option(t) => list(out, "Option<", std::slice::from_ref(t), ">"),
-            Type::Result(b) => { *out += "Result<"; b.0.write_named(out, params); list(out, ", ", std::slice::from_ref(&b.1), ">") }
+            Type::Result(b) => { *out += "Result<"; b.0.write_as(out, params, whole); list(out, ", ", std::slice::from_ref(&b.1), ">") }
             Type::Tuple(parts) => list(out, "(", parts, if parts.len() == 1 { ",)" } else { ")" }),
             Type::String => *out += "String",
             Type::Str => *out += "str",
-            Type::Fault(i) => *out += last(FAULTS[*i as usize]),
+            Type::Fault(i) => write_path(out, FAULTS[*i as usize], whole),
             Type::Open => *out += "_",
             Type::Closure(i) => { let _ = write!(out, "closure {i}"); }
-            Type::Pointer(of) => { *out += "fn "; list(out, "", &of.args, " -> "); of.assoc.iter().for_each(|a| a.1.write_named(out, params)) }
-            Type::Dyn(of) => { *out += "dyn "; *out += &life(of.1); of.0.write_named(out, params); for name in &of.2 { *out += " + "; *out += name; } for (n, t) in &of.0.assoc { *out += ", "; *out += n; *out += " = "; t.write_named(out, params) } }
+            Type::Pointer(of) => { *out += "fn "; list(out, "", &of.args, " -> "); of.assoc.iter().for_each(|a| a.1.write_as(out, params, whole)) }
+            Type::Dyn(of) => { *out += "dyn "; *out += &life(of.1); of.0.write_as(out, params, whole); for name in &of.2 { *out += " + "; *out += name; } for (n, t) in &of.0.assoc { *out += ", "; *out += n; *out += " = "; t.write_as(out, params, whole) } }
         }
     }
     /// Can `as` make this of something? It may turn into a pointer to a function, a `dyn Trait` or a slice.
@@ -241,6 +248,11 @@ impl Type {
 
 /// A path as it is written in types, without spaces.
 pub fn path(s: &[u8]) -> Box<str> { shown(s).chars().filter(|c| !c.is_whitespace()).collect::<String>().into() }
+/// Write a path or only its last name. In the name of an item, `::` stands before its own name, and `SEP` between modules.
+fn write_path(out: &mut String, path: &str, whole: bool) {
+    if !whole { return *out += last(path) }
+    for (i, part) in path.split("::").enumerate() { if i > 0 { out.push(SEP) } *out += part }
+}
 /// The last name of a path.
 pub fn last(path: &str) -> &str { path.rfind("::").map_or(path, |i| &path[i + 2..]) }
 impl TraitRef {
@@ -248,12 +260,12 @@ impl TraitRef {
     pub fn parts(&self) -> impl Iterator<Item = &Type> { self.args.iter().chain(self.assoc.iter().map(|a| &a.1)) }
     /// Is it `Fn(..)` or the like?
     pub fn is_call(&self) -> bool { matches!(last(&self.name), "Fn" | "FnMut" | "FnOnce") }
-    pub fn write(&self, out: &mut String) { self.write_named(out, &[]) }
-    pub(crate) fn write_named(&self, out: &mut String, params: &[Box<str>]) {
-        *out += last(&self.name);
+    pub fn write_whole(&self, out: &mut String) { self.write_as(out, &[], true) }
+    fn write_as(&self, out: &mut String, params: &[Box<str>], whole: bool) {
+        write_path(out, &self.name, whole);
         if self.args.is_empty() { return }
         *out += "<";
-        for (i, a) in self.args.iter().enumerate() { if i > 0 { *out += ", " } a.write_named(out, params) }
+        for (i, a) in self.args.iter().enumerate() { if i > 0 { *out += ", " } a.write_as(out, params, whole) }
         *out += ">";
     }
 }
@@ -337,30 +349,79 @@ pub struct Scope<'a> {
 /// Is it the `super` in `super::super::name`?
 pub fn goes_up(lx: &Lexer, before: &str) -> bool { lx.tok == T::Up && text(lx) == b"super" && (before == "self" || before.ends_with("super")) }
 
-/// A constant expression that can be read in any module: its names begin with `crate`.
-fn absolute(s: &str, (mods, home): (&Modules, u16)) -> String {
+fn last_of(name: &str) -> &str { last(name) }
+/// A constant expression that can be read in any module: its names begin with `crate`. Or a name that means nothing
+/// here, and why, as `modules::explain` knows it. `this`: what `Self` is.
+fn absolute(s: &str, (mods, home): (&Modules, u16), this: Option<&str>, at: (u32, u32)) -> Result<String, (&'static str, String)> {
     let (mut lx, mut out, mut done) = (Lexer::new(s, false), String::new(), 0);
     lx.next();
-    let mut dot = false;
+    // `last`: the item that the last path leads to, of which something may follow as in `<Name>::LEN` or `Name::<i32>::LEN`.
+    // `open`: the brackets around, with what stood before a `<`, and whether types stand in them.
+    let (mut before, mut last, mut open) = (T::Eof, None::<std::sync::Arc<str>>, Vec::<(T, Option<std::sync::Arc<str>>, bool)>::new());
+    // Is the last name that of a type? Does a type follow after the next `:`?
+    let (mut typed, mut declares) = (false, false);
+    // Where this is read, the names of the root are known, which a module does not have.
+    let astray = |first: &str| !matches!(first, "crate" | "self" | "super") && mods.module(home) != 0 && [Space::Value, Space::Type].iter().any(|&s| !matches!(mods.find(NOWHERE, first, s), Err(Wrong::Unknown)));
+    let hides = |is: &str| if mods.asks(home, is, at) { Ok(()) } else if mods.hides(home, is) { Err(("?private", last_of(is).into())) } else { Ok(()) };
     while !matches!(lx.tok, T::Eof | T::Bad) {
-        let start = lx.start as usize;
-        let names = matches!(lx.tok, T::Ident | T::Up | T::SelfValue) && !std::mem::replace(&mut dot, lx.tok == T::Dot);
+        let (start, tok, word) = (lx.start as usize, lx.tok, text(&lx));
+        let types = open.last().is_some_and(|o| o.2);
+        // After a value, `<` compares it. `T::Colon`: a type comes next.
+        let compares = matches!(tok, T::Lt | T::Shl) && !types && !typed && matches!(before, T::Ident | T::Up | T::SelfValue | T::Int | T::Float | T::Char | T::Str | T::True | T::False | T::RParen | T::RBracket | T::RBrace);
+        let now = if word == b"as" { T::Colon } else if compares || tok == T::Colon && !declares { T::Le } else { tok };
+        let ahead = std::mem::replace(&mut before, now);
+        if compares { last = None; lx.next(); continue }
         lx.next();
-        if !names { continue }
-        let mut end = lx.prev_end as usize;
-        while lx.tok == T::PathSep {
-            lx.next();
-            if !matches!(lx.tok, T::Ident | T::Up) { break }
-            end = lx.end as usize;
-            lx.next();
+        match tok {
+            T::Lt | T::Shl => { typed = false; for _ in 0..1 + (tok == T::Shl) as u8 { open.push((T::Lt, last.take(), true)) } }
+            // Elsewhere it compares.
+            T::Gt | T::Shr if open.last().is_some_and(|o| o.0 == T::Lt) => for _ in 0..1 + (tok == T::Shr) as u8 { if let Some(o) = open.pop_if(|o| o.0 == T::Lt) { last = o.1.or(last) } },
+            T::LBrace | T::LParen | T::LBracket => { open.push((tok, None, tok != T::LBrace && (types || ahead == T::Colon))); (last, typed) = (None, false) }
+            T::RBrace | T::RParen | T::RBracket => { while open.pop().is_some_and(|o| o.0 == T::Lt) {} (last, typed) = (None, false) }
+            // The length in `[u8; N]`.
+            T::Semi => { if let Some(o) = open.last_mut() { o.2 = false } (last, typed, declares) = (None, false, false) }
+            T::PathSep => {}
+            // Its name is put there later.
+            T::SelfType => (last, typed) = (this.map(Into::into), true),
+            T::Ident if ahead == T::PathSep => { if let Some(of) = &last { hides(&format!("{of}::{}", shown(word)))? } (last, typed) = (None, false) }
+            T::Ident | T::Up | T::SelfValue if ahead != T::Dot => {
+                let mut end = lx.prev_end as usize;
+                while lx.tok == T::PathSep {
+                    let mut more = lx.clone();
+                    more.next();
+                    if !matches!(more.tok, T::Ident | T::Up) { break }
+                    end = more.end as usize;
+                    more.next();
+                    lx = more;
+                }
+                let name = path(&s.as_bytes()[start..end]);
+                // Nearly all of them are values, but there can be types in it too, as in `N as usize` or `size_of::<T>()`.
+                typed = types || ahead == T::Colon;
+                let spaces = if typed { [Space::Type, Space::Value] } else { [Space::Value, Space::Type] };
+                let is = mods.find(home, &name, spaces[0]).or_else(|e| mods.find(home, &name, spaces[1]).map_err(|_| e));
+                last = match is {
+                    Err(Wrong::Private(n)) => return Err(("?private", n)),
+                    Err(Wrong::Vague(n)) => return Err(("?vague", n)),
+                    Ok(Is::Item(is)) => { hides(&is)?; Some(is) }
+                    Ok(Is::Module(_)) => None,
+                    Err(Wrong::Unknown) => {
+                        let first = crate::names::cut(&name).map_or(&*name, |p| p.0);
+                        // These say themselves that it is a module, in which there is nothing of this name.
+                        if mods.module(home) != 0 && matches!(first, "self" | "super") { return Err(("", name.into())) }
+                        if !astray(first) || crate::modules::is_built_in(first) { None }
+                        else if let Some(whole) = crate::names::everywhere(first) { Some(format!("{whole}{}", &name[first.len()..]).into()) }
+                        else { return Err(("", first.into())) }
+                    }
+                };
+                out += &s[done..start];
+                done = end;
+                // The parts of a name stay in the table under what they are written as.
+                out += &match &last { Some(is) if !is.starts_with("std::") => mods.everywhere(is), Some(is) if name.split("::").next().is_some_and(astray) => is.to_string(), _ => s[start..end].to_string() };
+            }
+            _ => { declares = tok == T::Let || declares && tok != T::Eq; (last, typed) = (None, false) }
         }
-        let is = mods.find(home, &path(&s.as_bytes()[start..end]), false);
-        out += &s[done..start];
-        done = end;
-        // The parts of a name stay in the table under what they are written as.
-        out += &match is { Ok(Is::Item(is)) if !is.starts_with("std::") => format!("crate::{}", is.replace(SEP, "::")), _ => s[start..end].to_string() };
     }
-    out + &s[done..]
+    Ok(out + &s[done..])
 }
 
 /// Where a type stands: right behind a reference, or in parentheses there, or elsewhere.
@@ -380,7 +441,7 @@ impl Scope<'_> {
     /// The whole name of a type or trait, from what is written.
     pub fn real(&self, name: Box<str>) -> Box<str> {
         match self.mods {
-            Some((m, home)) => m.real(home, &name).into(),
+            Some((m, home)) => m.real(home, &name, Space::Type).into(),
             None if name.starts_with("crate::") || name.starts_with("self::") => name[name.find("::").map_or(0, |i| i + 2)..].into(),
             None => name,
         }
@@ -401,14 +462,29 @@ impl Scope<'_> {
     }
 
     /// An array length or another number in a type. It may be read anywhere, so `Self` gets its name here.
-    fn number(&self, s: &[u8]) -> Len {
+    fn number(&self, s: &[u8], at: (u32, u32), diags: &mut Vec<Diag>) -> Len {
         if let Some(i) = self.gen_.number(s) { return Len::Param(i) }
-        let (text, mut out) = (shown(s), String::new());
-        for part in text.split_inclusive("Self") {
-            let before = part.strip_suffix("Self").filter(|b| !b.ends_with(|c: char| c == '_' || c.is_alphanumeric()));
-            match (before, self.owner) { (Some(b), Some(owner)) => { out += b; if owner.contains(SEP) { out += "crate::" } out += &owner.replace(SEP, "::") } _ => out += part }
+        let mut text = shown(s);
+        if let Some(m) = self.mods {
+            let this = self.self_type();
+            match absolute(&text, m, this.as_ref().and_then(crate::modules::name_in), at) {
+                Ok(o) => text = o.into(),
+                // It may be a variable in there.
+                Err(("", n)) if text.contains("let ") || text.contains('|') => diags.push(diag("unsupported", at.0, at.1, format!("`{n}` is also a name at the root of the file; give the variable in this length another one"))),
+                Err(("", n)) if let Some(m) = crate::rust_names::lacking(&n) => diags.push(diag("unsupported", at.0, at.1, m.into())),
+                Err(("", n)) => diags.push(diag("unknown-name", at.0, at.1, format!("there is no `{n}` here"))),
+                Err((why, n)) => diags.push(diag("unknown-name", at.0, at.1, format!("{why}{SEP}{n}"))),
+            }
         }
-        if let Some(m) = self.mods { out = absolute(&out, m) }
+        let mut out = String::new();
+        let (mut done, inside) = (0, |c: Option<char>| c.is_some_and(|c| c == '_' || c.is_alphanumeric()));
+        if let Some(owner) = self.owner { for (i, me) in text.match_indices("Self") {
+            if inside(text[..i].chars().next_back()) || inside(text[i + me.len()..].chars().next()) { continue }
+            out += &text[done..i];
+            out += &match self.mods { Some((m, _)) => m.everywhere(owner), None => owner.into() };
+            done = i + me.len();
+        } }
+        out += &text[done..];
         Len::Text(out.into())
     }
 
@@ -455,7 +531,7 @@ pub fn ty(lx: &mut Lexer, diags: &mut Vec<Diag>, generic: bool, scope: &mut Scop
             lx.next();
             let this = scope.self_type();
             if this.is_none() { diags.push(diag("unknown-type", start, end, "`Self` is only allowed inside `impl`".into())) }
-            return if lx.tok == T::PathSep { associated(lx, diags, this?, scope.of.clone()) } else { this };
+            return if lx.tok == T::PathSep { associated(lx, diags, this?, scope.of.as_ref().map(TraitRef::or_above)) } else { this };
         }
         T::Underscore if lx.open => { lx.next(); return Some(Type::Open) }
         T::LParen => {
@@ -726,7 +802,7 @@ fn argument_list(lx: &mut Lexer, diags: &mut Vec<Diag>, scope: &mut Scope, nest:
                 all.2.push((name, ty(lx, diags, true, scope, nest + 1)?));
             } else {
                 *lx = start;
-                if let Some(n) = number(lx, scope) { all.1.push(n?); }
+                if let Some(n) = number(lx, diags, scope) { all.1.push(n?); }
                 else {
                 let Some(t) = ty(lx, diags, true, scope, nest + 1) else { skip_type(lx); if lx.tok == T::Gt { lx.next() } return None };
                 all.1.push(t);
@@ -740,7 +816,7 @@ fn argument_list(lx: &mut Lexer, diags: &mut Vec<Diag>, scope: &mut Scope, nest:
 /// A number as an argument: written as such, in braces, or a parameter. None if it is something else;
 /// what is wrong is said where it is used.
 #[allow(clippy::option_option)]
-pub fn number(lx: &mut Lexer, scope: &Scope) -> Option<Option<Type>> {
+pub fn number(lx: &mut Lexer, diags: &mut Vec<Diag>, scope: &Scope) -> Option<Option<Type>> {
     let from = lx.start;
     match lx.tok {
         T::Int | T::Char | T::True | T::False => lx.next(),
@@ -762,9 +838,11 @@ pub fn number(lx: &mut Lexer, scope: &Scope) -> Option<Option<Type>> {
     }
     let s = &lx.src[from as usize..lx.prev_end as usize];
     let s = s.strip_prefix(b"{").and_then(|s| s.strip_suffix(b"}")).unwrap_or(s).trim_ascii();
-    Some(Some(Type::Number(Box::new(scope.number(s)))))
+    Some(Some(Type::Number(Box::new(scope.number(s, (from, lx.prev_end), diags)))))
 }
 impl TraitRef {
+    /// Before the name of an associated type: one that this trait asks for may have it too, which `<T as Trait>::Name` does not allow.
+    pub fn or_above(&self) -> TraitRef { let mut of = self.clone(); of.assoc.push(Default::default()); of }
     /// Does it say nothing of certain lifetimes? Those of `Fn(&str)` are new for each call.
     pub fn is_quiet(&self) -> bool { self.lives.is_empty() && !self.parts().any(|t| if self.is_call() { t.has_static() } else { !t.lifetimes().is_empty() }) }
 }
@@ -808,7 +886,7 @@ fn bound_trait(lx: &mut Lexer, diags: &mut Vec<Diag>, scope: &mut Scope, nest: u
                 diags.push(unexpected(lx, "a single bound per associated type"));
                 return None
             }
-            let ty = Type::Assoc(Box::new((t.clone(), Some(base.clone()), name.clone())));
+            let ty = Type::Assoc(Box::new((t.clone(), Some(base.or_above()), name.clone())));
             scope.gen_.bounds.extend(list.iter().map(|of| Bound { ty: ty.clone(), of: of.clone() }));
         }
     }
@@ -840,13 +918,15 @@ fn called(lx: &mut Lexer, diags: &mut Vec<Diag>, scope: &mut Scope, nest: u32, n
         result = ty(lx, diags, true, scope, nest + 1)?;
         // A reference in the result borrows from the only parameter that is one.
         let inner: Vec<Lt> = args.iter().flat_map(Type::lifetimes).collect();
-        if result.lifetimes().iter().any(|l| *l >= BOUND && !inner.contains(l)) {
-            diags.push(diag("unknown-lifetime", from, lx.prev_end, "a lifetime that `for<..>` declares must be in one of the parameters if it is in the result; if this lasts for ever, write `'static`".into()));
-        }
         let one = match inner[..] { [l] => l, _ => ANON };
         // Those of declared types show only when they are looked up, in `Types::filled`.
         let hides = args.iter().any(Type::may_hide);
         if !hides { each_life(&mut result, &|_| 0, &mut |l| if *l == ANON { *l = one }) }
+        // What an associated type follows from is not known by it.
+        let fixed: Vec<Lt> = args.iter().flat_map(|t| t.lifetimes_in(false)).collect();
+        if result.lifetimes().iter().any(|l| *l >= BOUND && !fixed.contains(l)) {
+            diags.push(diag("unknown-lifetime", from, lx.prev_end, "a lifetime that `for<..>` declares must be in one of the parameters if it is in the result; if this lasts for ever, write `'static`".into()));
+        }
         if !hides && result.lifetimes().contains(&ANON) { diags.push(diag("missing-lifetime", lx.prev_end - 1, lx.prev_end, "this result is a reference, and nothing says what it borrows from; name the lifetime, as in `for<'a> Fn(&'a str, &str) -> &'a str`".into())) }
     }
     scope.signature = signature;
@@ -873,6 +953,10 @@ pub fn each_life(t: &mut Type, count: &dyn Fn(&str) -> usize, f: &mut dyn FnMut(
             for p in &mut of.args { each_life(p, count, f) }
         }
         Type::Result(both) => { each_life(&mut both.0, count, f); each_life(&mut both.1, count, f) }
+        Type::Assoc(a) => {
+            each_life(&mut a.0, count, f);
+            if let Some(of) = &mut a.1 { for l in &mut of.lives { f(l) } for p in &mut of.args { each_life(p, count, f) } }
+        }
         Type::Dyn(of) => {
             if of.1 != LINK { f(&mut of.1) }
             if !of.0.is_call() { for p in of.0.args.iter_mut().chain(of.0.assoc.iter_mut().map(|a| &mut a.1)) { each_life(p, count, f) } }
@@ -1042,7 +1126,13 @@ fn clauses(lx: &mut Lexer, diags: &mut Vec<Diag>, scope: &mut Scope) -> bool {
             if lx.tok != T::Colon { diags.push(unexpected(lx, "`:`")); return false }
             lx.next();
             let mut list = vec![];
+            let (before, says) = ((scope.gen_.lasting.len(), scope.gen_.loose.len()), (lx.start.saturating_sub(1), lx.start));
             if bounds(lx, diags, scope, 0, &mut list, Some(&t)).is_none() { return false }
+            // Nobody would look at such a type.
+            if list.is_empty() && before == (scope.gen_.lasting.len(), scope.gen_.loose.len()) && !matches!(t, Type::Param(_)) {
+                diags.push(diag("unsupported", says.0, says.1, "a type that nothing is asked of is not supported in a `where`; leave it out".into()));
+                return false;
+            }
             scope.gen_.bounds.extend(list.into_iter().map(|of| Bound { ty: t.clone(), of }));
             scope.bound.truncate(mark);
         }
@@ -1087,7 +1177,7 @@ fn list(lx: &mut Lexer, diags: &mut Vec<Diag>, scope: &mut Scope, nest: u32) -> 
     let len = match crate::item::simple_const(Prim::Usize as Tv, len) {
         Some(n) => Len::Value(n),
         None if len == b"_" && lx.open => Len::Open,
-        None => scope.number(len),
+        None => scope.number(len, (from, to), diags),
     };
     if let Len::Param(i) = len && let Some(of) = scope.gen_.type_of(i as usize).filter(|t| *t != Prim::Usize) {
         diags.push(diag("type-mismatch", from, to, format!("the length of an array is a `usize`, and this parameter is a `{}`", crate::item::prim_name(of as Tv))));

@@ -1,0 +1,61 @@
+// Functions of the library that are private, or of a trait in Rust
+ambiguous-method | pub trait Q { fn as_mut(&mut self) -> i32 { 99 } } impl Q for Box<i32> {} pub fn f() { let mut b = Box::new(5); let _ = Box::as_mut(&mut b); }
+ambiguous-method | pub trait Q { fn as_ref(&self) -> i32 { 99 } } impl Q for Box<i32> {} pub fn f() { let b = Box::new(5); let _ = Box::as_ref(&b); }
+ok | pub trait Q { fn as_ref(&self) -> i32 { 99 } } impl Q for i32 {} pub fn f() { let b = Box::new(5); let _: &i32 = b.as_ref(); }
+ok | pub trait Q { fn as_ref(self) -> i32; } impl Q for Box<i32> { fn as_ref(self) -> i32 { 9 } } pub fn f() { let b = Box::new(5); let _: i32 = b.as_ref(); }
+ambiguous-method | pub trait Q { fn clone(&self) -> i32 { 1 } } impl Q for Vec<u8> {} pub fn f() { let b = vec![1u8]; let _: Vec<u8> = Vec::clone(&b); }
+ok | pub trait Q { fn clone(&self) -> i32 { 1 } } impl Q for Vec<u8> {} pub fn f() { let b = vec![1u8]; let _: Vec<u8> = Clone::clone(&b); }
+ambiguous-method | pub trait Q { fn to_string(&self) -> i32 { 1 } } impl Q for i32 {} pub fn f() { let _ = i32::to_string(&1); }
+ok | pub fn f(x: Option<Box<u8>>) { let mut b = Box::new(5); *b.as_mut() += *b.as_ref(); let _ = x.as_ref().map(|b| b.as_ref()); let _ = Box::as_ref(&b); }
+unknown-type | pub trait Q { fn as_ref(&mut self)->i32 { 99 } } impl Q for Vec<i32> {} pub fn f() { let mut v = vec![1i32]; let _ = v.as_ref(); }
+ok | use std::rc::Rc; pub fn f() { let w; let mut v = vec![1]; w = { let r = Rc::new(v.splice(.., 1..3)); Rc::downgrade(&r) }; println!("{}", w.strong_count()); }
+rust unsupported | pub trait Q { fn as_mut(&self) -> i32 { 99 } } impl Q for String {} pub fn f() { let mut v = String::from("hi"); let x = &mut v; let _: &mut str = x.as_mut(); }
+ambiguous-method | pub trait Q: Sized { fn clamp(self, lo: Self, hi: Self) -> i32; } impl Q for i32 { fn clamp(self, lo: Self, hi: Self) -> i32 { 99 } } pub fn f() { println!("{}", 5i32.clamp(1, 9)); }
+ok | pub trait Q { fn as_mut(&self) -> i32 { 99 } } impl Q for [i32; 2] {} pub fn f() { let mut x = [5, 6]; println!("{:?}", (&mut x).as_mut()); }
+ambiguous-method | pub trait Q: Sized { fn clamp(self, lo: Self, hi: Self) -> i32; } impl Q for i32 { fn clamp(self, lo: Self, hi: Self) -> i32 { 99 } } pub fn f() { println!("{}", i32::clamp(5, 1, 9)); }
+ok | pub fn f() { println!("{} {} {}", 5i32.clamp(1, 3), 'x'.clamp('a', 'c'), u8::clamp(4, 5, 6)); let c = i32::clamp; c(1, 2, 3); }
+private | pub fn f() { let mut v = std::collections::VecDeque::from([1]); v.drop_all(); }
+unknown-method | pub fn f() { let v = vec![1u8]; v.is_full(); }
+private | pub fn f() { let mut v = std::collections::HashMap::from([(1, 2)]); let _ = v.find(&1); }
+private | pub fn f() { let _ = std::collections::VecDeque::<u8>::alloc_exact; }
+ok | pub trait Q { fn find(&self, x: u8) -> u8 { x } } impl Q for std::collections::HashMap<u8, u8> {} pub fn f() { let v = std::collections::HashMap::from([(1u8, 2u8)]); let _: u8 = v.find(1); }
+rust unsupported | pub fn f() { let mut v = vec![1, 2]; let s: &mut [i32] = v.as_mut(); s[0] = 3; let w: &mut Vec<i32> = v.as_mut(); w.push(1); let mut a = [1, 2]; let s: &mut [i32] = a.as_mut(); s[1] = 1; let mut t = String::from("a"); let u: &mut str = t.as_mut(); u.make_ascii_uppercase(); println!("{v:?} {a:?} {t}"); }
+ok | pub fn g<T: AsMut<[u8]>>(mut t: T) -> usize { t.as_mut().len() } pub fn f() { println!("{} {}", g(vec![1u8]), g([1u8, 2])); let mut b = [3u8]; println!("{} {}", g(&mut b), g(&mut b[..])); }
+unknown-type | pub fn g<T: AsRef<[u8]>>(t: T) -> usize { t.as_ref().len() } pub fn f() { println!("{} {} {}", g(vec![1u8]), g([1u8, 2]), g("ab")); let v = vec![1]; let l = v.as_ref().len(); }
+ok | pub fn f() { let v = vec![1u8]; let r: &[u8] = v.as_ref(); let q: &Vec<u8> = v.as_ref(); println!("{} {}", r.len(), q.len()); }
+ok | pub fn g(t: impl AsRef<Vec<u8>>) -> usize { t.as_ref().len() } pub fn f() { println!("{}", g(vec![1u8])); }
+ok | pub fn f(b: Box<dyn Fn(u8) -> u8>, mut c: Box<[u8]>) -> u8 { c.as_mut()[0] = 1; b.as_ref()(c.as_ref()[0]) }
+ok | pub trait T { fn go(&mut self) -> u8; } pub fn f(mut b: Box<dyn T>, v: &mut Vec<Box<dyn T>>) -> u8 { for x in v.iter_mut() { x.as_mut().go(); } b.as_mut().go() }
+ok | pub fn f(r: Result<u8, u8>, mut o: Option<u8>) { for x in &r { println!("{x}"); } for x in &mut o { *x += 1; } let mut r = r; for x in &mut r { *x += 1; } println!("{o:?} {r:?}"); }
+ok | pub fn f() { let x: Option<u8> = (3 > 2).then_some(1).or((1 > 2).then(|| 2)); println!("{x:?}"); }
+ok | pub struct N(Vec<u8>); impl AsMut<[u8]> for N { fn as_mut(&mut self) -> &mut [u8] { self.0.as_mut() } } pub fn f() { let mut n = N(vec![1]); n.as_mut()[0] = 2; }
+unsupported | pub fn f() { let p = std::path::PathBuf::from("a"); let _ = p.bytes(); }
+ok | pub fn f() { let mut b: Option<Box<u8>> = Some(Box::new(1)); if let Some(x) = b.as_mut() { **x = 2; } if let Some(x) = b.as_mut().map(|b| b.as_mut()) { *x = 3; } let c: &u8 = b.as_ref().unwrap().as_ref(); println!("{c}"); }
+ok | pub struct Node { v: u8, next: Option<Box<Node>> } pub fn f(mut n: Node) { let mut cur = &mut n; while cur.next.is_some() { cur = cur.next.as_mut().unwrap().as_mut(); } cur.v = 1; let mut c = &n; while let Some(x) = c.next.as_ref() { c = x.as_ref(); } println!("{}", c.v); }
+unknown-lifetime | pub trait Tr<'a> { type A; } pub struct S; impl<'a> Tr<'a> for S { type A = &'a u8; } pub fn m(f: impl Fn(<S as Tr<'_>>::A) -> &u8) { f(&3); }
+unknown-lifetime | pub trait Tr<'a> { type A; } pub struct S; impl<'a> Tr<'a> for S { type A = &'a u8; } pub fn m(f: impl for<'a> Fn(<S as Tr<'a>>::A) -> &'a u8) { f(&3); }
+unknown-lifetime | pub trait Tr<'a> { type A; } pub struct S; impl<'a> Tr<'a> for S { type A = &'a u8; } pub fn m(f: fn(<S as Tr<'_>>::A) -> &u8) { f(&3); }
+unknown-lifetime | pub trait Tr<'a> { type A; } pub struct S; impl<'a> Tr<'a> for S { type A = &'a u8; } pub fn m(f: &dyn Fn(<S as Tr<'_>>::A) -> &u8) { f(&3); }
+unknown-lifetime | pub trait Tr<'a> { type A; } pub struct S; impl<'a> Tr<'a> for S { type A = &'a u8; } pub fn m<F>(f: F) where F: Fn(<S as Tr<'_>>::A) -> &u8 { f(&3); }
+ok | pub trait Tr<'a> { type A; } pub struct S; impl<'a> Tr<'a> for S { type A = &'a u8; } pub fn m(f: impl Fn(<S as Tr<'_>>::A) -> u8) { f(&3); }
+ok | pub trait Tr<'a> { type A; } pub struct S; impl<'a> Tr<'a> for S { type A = &'a u8; } pub fn m<'a>(f: impl Fn(<S as Tr<'a>>::A) -> &'a u8) { f(&3); }
+missing-lifetime | pub trait Tr<'a> { type A; } pub struct S; impl<'a> Tr<'a> for S { type A = &'a u8; } pub fn m(f: impl Fn(&u8, <S as Tr<'_>>::A) -> &u8) { }
+missing-lifetime | pub trait Tr<'a> { type A; } pub struct S; impl<'a> Tr<'a> for S { type A = &'a u8; } pub fn m(f: impl Fn(<&u8 as Tr<'static>>::A) -> &u8) { }
+unknown-lifetime | pub trait Tr<'a> { type A; } pub struct S; impl<'a> Tr<'a> for S { type A = &'a u8; } pub type Al<'a> = <S as Tr<'a>>::A; pub fn m(f: impl Fn(Al<'_>) -> &u8) { f(&3); }
+unknown-lifetime | pub trait Tr<'a> { type A; } pub struct S; impl<'a> Tr<'a> for S { type A = &'a u8; } pub trait U: Fn(<S as Tr<'_>>::A) -> &u8 {}
+ok | pub type Al<'a> = (u8, &'a u8); pub fn m(f: impl Fn(Al<'_>) -> &u8) { f((1, &3)); }
+unknown-lifetime | pub type Al<'a> = u8; pub fn m(f: impl Fn(Al<'_>) -> &u8) { f(3); }
+unknown-lifetime | pub fn m(f: impl Fn(<Vec<&u8> as IntoIterator>::Item) -> &u8) { f(&3); }
+ok | pub fn m(f: impl Fn(<Vec<&u8> as IntoIterator>::Item)) { f(&3); }
+unknown-lifetime | pub trait Tr<'a> { type A; } pub struct S; impl<'a> Tr<'a> for S { type A = &'a u8; } pub fn m() -> impl Fn(<S as Tr<'_>>::A) -> &u8 { |x| x }
+unknown-lifetime | pub trait Tr<'a> { type A; } pub struct S; impl<'a> Tr<'a> for S { type A = &'a u8; } pub struct Z<F: Fn(<S as Tr<'_>>::A) -> &u8>(F);
+unknown-lifetime | pub trait Tr<'a> { type A; } pub struct S; impl<'a> Tr<'a> for S { type A = &'a u8; } pub type Al<'a> = <S as Tr<'a>>::A; pub fn m(f: impl for<'a> Fn(Al<'a>) -> &'a u8) { f(&3); }
+ok | pub type Al<'a> = (u8, &'a u8); pub fn m(f: impl for<'a> Fn(Al<'a>) -> &'a u8) { f((1, &3)); }
+ok | pub struct R<'a>(&'a u8); pub fn m(f: impl Fn(R) -> &u8, g: impl Fn(Option<R>) -> R) { f(R(&1)); g(None); }
+ok | pub struct R<'a>(&'a u8); pub fn m(f: impl Fn(Vec<fn(&u8)>, &u8) -> &u8, g: impl Fn(&dyn Fn(&u8)) -> &u8) { f(vec![], &2); }
+ok | pub struct R<'a>(&'a u8); pub type Q<'x, T> = (T, R<'x>); pub fn m(f: impl Fn(Q<'_, u8>) -> R, h: fn(Q<u8>) -> R) { f((1, R(&1))); h((1, R(&1))); }
+ok | pub fn m(f: impl Fn(<Vec<u8> as IntoIterator>::Item) -> <Vec<u8> as IntoIterator>::Item) -> u8 { f(3) + 1 }
+ok | pub fn m<F, T: Iterator>(f: F, mut t: T) where F: Fn(<Vec<T::Item> as IntoIterator>::Item) -> <Vec<u8> as IntoIterator>::Item { if let Some(x) = t.next() { let _: u8 = f(x); } }
+ok | pub fn m<I: Iterator<Item = <Vec<u8> as IntoIterator>::Item>>(i: I) -> u8 { i.map(|x| x + 1).sum() }
+ok | pub fn m(f: impl Fn(&str) -> std::borrow::Cow<str>, g: impl Fn(&str) -> std::str::Chars) { f("a"); g("b"); }
+ok | pub fn m(f: Box<dyn Fn(&mut Vec<u8>) -> Option<&mut u8>>, g: impl for<'a, 'b> Fn(&'a u8, &'b u8) -> &'b u8) { f(&mut vec![]); g(&1, &2); }

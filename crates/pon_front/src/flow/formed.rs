@@ -11,12 +11,14 @@ impl<'s> Flow<'_, '_, 's> {
     pub(super) fn header_formed(&mut self, of: &Header, at: (u32, u32)) -> bool {
         if let Header::Function(sig) = of {
             let Some(n) = self.enter_function(sig) else { return false };
+            self.agree_early(at);
             let n = Names { sound: true, own: true, ..n.names(at) };
             self.strict = true;
             if is_constant(self.tt, self.sym) { self.annotate(&sig.ret, ERR, n, &mut vec![]) }
             else { for t in sig.params.iter().chain([&sig.ret]).filter(|t| self.tt.is_bounded(t)).collect::<Vec<_>>() { self.annotate(t, ERR, Names { anon: if std::ptr::eq(t, &sig.ret) { n.anon } else { Anon::New }, ..n }, &mut vec![]) } }
             if let Some(g) = &sig.generics {
                 self.bounds_formed(&g.bounds[g.around.as_ref().map_or(0, |a| a.gen_.bounds.len())..], n);
+                self.lasting_formed(&g.lasting[g.around.as_ref().map_or(0, |a| a.gen_.lasting.len())..], n);
             }
             return self.diags.is_empty() && self.l.all_allowed();
         }
@@ -25,7 +27,7 @@ impl<'s> Flow<'_, '_, 's> {
         if let Header::Fields(s, g) = of {
             // The rest follows by itself.
             let facts = self.facts(self.sym);
-            if !facts.lasting.iter().any(|l| l.1 < FIRST) && !facts.longer.iter().any(|l| l.1 < FIRST) && !self.tt.demanded(&g.bounds) && !self.derives_some(s) && !s.fields.iter().chain(s.variants.iter().flatten().flat_map(|v| &v.fields)).any(|f| self.tt.is_bounded(&f.ty)) { return true }
+            if !facts.lasting.iter().any(|l| l.1 < FIRST) && !facts.longer.iter().any(|l| l.1 < FIRST) && !self.tt.demanded(&g.bounds) && !g.lasting.iter().any(|l| self.tt.is_bounded(&l.0)) && !self.derives_some(s) && !s.fields.iter().chain(s.variants.iter().flatten().flat_map(|v| &v.fields)).any(|f| self.tt.is_bounded(&f.ty)) { return true }
         }
         let g = match of { Header::Impl(s) => &s.around.gen_, Header::Block(a) => &a.gen_, Header::Trait(t) => &t.around.gen_, Header::Fields(_, g) => g, Header::Function(_) => return true };
         if g.lives.len() + self.tt.params.len() > MAX_LIVES {
@@ -47,14 +49,18 @@ impl<'s> Flow<'_, '_, 's> {
             Header::Block(a) => {
                 self.annotate(&a.this, ERR, known, &mut vec![]);
                 self.l.allow();
+                self.agree_early(at);
                 self.strict = true;
                 if self.tt.is_bounded(&a.this) { self.annotate(&a.this, ERR, n, &mut vec![]) }
-                self.bounds_formed(&g.bounds, n)
+                self.bounds_formed(&g.bounds, n);
+                self.lasting_formed(&g.lasting, n)
             }
             Header::Trait(t) => {
                 self.l.allow();
+                self.agree_early(at);
                 self.strict = true;
                 self.bounds_formed(&g.bounds[1..], n);
+                self.lasting_formed(&g.lasting, n);
                 for s in &t.supers { self.bound_formed(&Type::Param(0), s, n) }
                 for a in &t.assoc {
                     let this = Type::Assoc(Box::new((Type::Param(0), None, a.name.clone())));
@@ -70,6 +76,7 @@ impl<'s> Flow<'_, '_, 's> {
                     for r in run { self.l.flow(r, l, at) }
                 }
                 self.l.allow();
+                self.agree_early(at);
                 self.strict = true;
                 for f in s.fields.iter().chain(s.variants.iter().flatten().flat_map(|v| &v.fields)) {
                     let mut run = vec![];
@@ -77,15 +84,18 @@ impl<'s> Flow<'_, '_, 's> {
                     if self.derives_some(s) {
                         // What is derived does it with each field.
                         let (t, all): (_, Vec<Known>) = (self.in_place(&f.ty, n), Known::ALL.into_iter().filter(|k| s.derives & k.bit() != 0).collect());
-                        self.by_hand(t, &mut &run[..], &all, at)
+                        self.by_hand(t, &mut &run[..], &all, at, 0)
                     }
                 }
-                self.bounds_formed(&g.bounds, n)
+                self.bounds_formed(&g.bounds, n);
+                self.lasting_formed(&g.lasting, n)
             }
             Header::Function(_) => {}
         }
         self.diags.is_empty() && self.l.all_allowed()
     }
+    /// What the header asks for by itself, now that all is known which it may rely on.
+    fn agree_early(&mut self, at: (u32, u32)) { for (a, b) in std::mem::take(&mut self.early) { self.equate(&[a], &[b], at) } }
     /// See `asks_more`.
     pub(super) fn method_asks(&mut self, m: &Method<'_, 's>) -> Option<String> {
         let (a, b) = (&m.s.around.gen_, self.tt.generics_of(m.is.of)?);
@@ -131,7 +141,8 @@ impl<'s> Flow<'_, '_, 's> {
         let shown = |t: &Type| { let mut out = String::new(); t.write_named(&mut out, &g.types); out };
         for o in outlives { self.longer(o, n); if !self.l.all_allowed() { return Some(format!("{}: {}", life(o.0), life(o.1))) } }
         for l in lasting { self.lasts_as_long(l, n); if !self.l.all_allowed() { return Some(format!("{}: {}", shown(&l.0), life(l.1))) } }
-        for b in bounds { self.bound(b, n, 0); if !self.l.all_allowed() { return Some(format!("{}: {}", shown(&b.ty), b.of.name)) } }
+        // Those of `for<'a>` are new ones that nothing is known of.
+        for b in bounds { self.bound(b, Names { own: false, ..n }, 0); if !self.l.all_allowed() || self.diags.pop_if(|d| d.code == "wrong-lifetime").is_some() { return Some(format!("{}: {}", shown(&b.ty), b.of.name)) } }
         None
     }
     fn derives_some(&self, s: &StructSig) -> bool { s.derives != 0 && self.tt.custom_for_some() }
@@ -139,12 +150,14 @@ impl<'s> Flow<'_, '_, 's> {
         let (this, mut run) = (self.in_place(&s.around.this, known), vec![]);
         // The types in the header are well formed for whoever uses it.
         self.annotate(&s.around.this, this, known, &mut run);
-        let Ok((is, _)) = self.tt.inside(self.sym, known.env.to_vec(), |tt| tt.trait_ref(this, &s.of)) else { self.tt.blocked = true; return };
+        let Ok((is, _)) = self.tt.inside(self.sym, known.env.to_vec(), |tt| tt.trait_ref(this, &s.of)) else { return self.told_elsewhere(at) };
         let runs = self.runs_of(run, Some(&s.of), &is, known);
         self.l.allow();
+        self.agree_early(at);
         self.strict = true;
         let n = Names { at, own: true, ..known };
         self.bounds_formed(&s.around.gen_.bounds, n);
+        self.lasting_formed(&s.around.gen_.lasting, n);
         for t in s.of.args.iter().chain([&s.around.this]) { if self.tt.is_bounded(t) { self.annotate(t, ERR, n, &mut vec![]) } }
         let Some(t) = self.tt.trait_sig(is.of) else { return self.unknown(at) };
         let theirs = Names { of: is.of, env: &is.args, named: &runs[is.args.len()], types: &runs, sound: false, at, ..known };
@@ -161,6 +174,8 @@ impl<'s> Flow<'_, '_, 's> {
             }
         }
     }
+    /// The same for `T: 'a`.
+    fn lasting_formed(&mut self, all: &[(Type, Lt)], n: Names) { for (t, _) in all { if self.tt.is_bounded(t) { self.annotate(t, ERR, n, &mut vec![]) } } }
     fn bounds_formed(&mut self, bounds: &[Bound], n: Names) { for b in bounds { self.bound_formed(&b.ty, &b.of, n) } }
     /// The types in a bound do what they must, by what is known so far.
     pub(super) fn bound_formed(&mut self, ty: &Type, by: &TraitRef, n: Names) {
@@ -173,8 +188,7 @@ impl<'s> Flow<'_, '_, 's> {
     pub(super) fn trait_formed(&mut self, this: Tv, run: Vec<u32>, by: &TraitRef, n: Names) {
         let Ok((is, _)) = self.tt.inside(n.of, n.env.to_vec(), |tt| tt.trait_ref(this, by)) else {
             // That is reported where the bound stands.
-            self.tt.blocked = true;
-            return;
+            return self.told_elsewhere(n.at);
         };
         let runs = self.runs_of(run, Some(by), &is, n);
         for a in &by.assoc { self.annotate(&a.1, ERR, n, &mut vec![]) }

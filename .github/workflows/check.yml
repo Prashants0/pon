@@ -35,6 +35,9 @@ jobs:
       - run: rustup toolchain install $RUST --profile minimal && rustup default $RUST
       - run: cargo build --release -p pon
       - run: python3 tools/programs.py target/release/pon
+      - name: Programs that grow without an end
+        if: success() || failure()
+        run: python3 tools/endless.py target/release/pon
   random:
     name: random programs
     runs-on: macos-15
@@ -52,6 +55,8 @@ jobs:
           target/release/pon_fuzz fuzz --release --pon out/bin/pon --seed ${{ github.run_number }}500 --cases 120 --jobs 2
       - name: Edits
         run: target/release/pon_fuzz incremental --pon out/bin/pon --seed ${{ github.run_number }}
+      - name: Programs of many modules
+        run: target/release/pon_fuzz modules --pon out/bin/pon --seed ${{ github.run_number }}000 --cases 150 --jobs 3
       - name: Programs that must be refused
         run: target/release/pon_fuzz reject --pon out/bin/pon
   linux:

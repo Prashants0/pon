@@ -112,9 +112,11 @@ enum Event {
     Start(u32),
     /// An access, by number.
     Check(u32),
-    /// The value of a variable is moved elsewhere.
+    /// The value of a variable is moved elsewhere, or went away.
     Gone(u32),
-    /// A variable goes away, and its value, if it still has one, may use this region.
+    /// There is a temporary value now that may use something when it goes away.
+    Come(u32),
+    /// A variable or temporary goes away, and its value, if it still has one, may use this region.
     End(u32, u32),
 }
 
@@ -169,6 +171,8 @@ struct Flow<'p, 'a, 's> {
     only_kept: bool,
     /// The types that are looked at must be well formed, and nothing follows from them.
     strict: bool,
+    /// Regions of the header that must be the same for what it names. See `equate`.
+    early: Vec<(u32, u32)>,
     /// Only what a declaration says is `'static` counts, not what follows from the types that it is given.
     only_ever: bool,
     /// Bounds that hold here though the header does not say so, and what names mean in them.
@@ -195,6 +199,8 @@ struct Flow<'p, 'a, 's> {
     temp: u32,
     /// Those that may still use what they have when they go away, and where they stand.
     late: Vec<(u32, Val, (u32, u32))>,
+    /// What variables and temporary values have when they go away, in regions that only that uses.
+    last: Vec<(u32, Val)>,
     /// Variables and temporary values in scope.
     scope: Vec<u32>,
     /// Temporary values that last as long as the variable being declared.
@@ -215,7 +221,7 @@ pub fn check(p: &mut Parser, c: &mut Checked, tt: &mut Types, head: Head, body: 
     if !c.inner.is_empty() {
         capture::closures(p, c, tt, head, plan, first_line);
     }
-    if plan.is_some() { return }
+    if plan.is_some() || tt.is_over() { return }
     let mut f = walk(p, c, tt, head, body, first_line, c.keeps, None);
     if f.clash { f = walk(p, c, tt, head, body, first_line, true, None) }
     let mut diags = f.diags;
@@ -230,11 +236,11 @@ fn start<'p, 'a, 's>(p: &'p Parser<'a>, c: &'p Checked, tt: &'p mut Types<'s>, (
     Flow {
         p, c, body, tt, diags: vec![], paths: vec![], path_of: vec![], events: vec![], blocks: vec![], order: vec![],
         dead: true, borrows: vec![], loops: vec![], told: vec![], moves: vec![],
-        full, clash: false, l: Loans::default(), held: vec![], sym, lives: vec![], rigid: vec![], ret: (NO, ret), hides: vec![], in_body: false, only_kept: false, strict: false, only_ever: false, promises: vec![], left_out: None, known: vec![], each: 0, declared_here: None, within,
+        full, clash: false, l: Loans::default(), held: vec![], sym, lives: vec![], rigid: vec![], ret: (NO, ret), hides: vec![], in_body: false, early: vec![], only_kept: false, strict: false, only_ever: false, promises: vec![], left_out: None, known: vec![], each: 0, declared_here: None, within,
         checked_bounds: HashMap::new(),
         calls: c.calls.iter().enumerate().map(|(i, c)| (c.node, i)).collect(),
         says: { let mut all = c.says.clone(); all.sort_unstable(); all },
-        sure, temp: c.decls.len() as u32, late: vec![], scope: vec![], lasting: vec![], guarded: vec![], first_line,
+        sure, temp: c.decls.len() as u32, late: vec![], last: vec![], scope: vec![], lasting: vec![], guarded: vec![], first_line,
     }
 }
 fn is_constant(tt: &Types, sym: SymId) -> bool { sym == crate::instance::NOBODY || crate::sigs_fixed(tt.sigs, sym) == Some(true) }
@@ -333,7 +339,7 @@ impl Flow<'_, '_, '_> {
 
     // -------------------------------------------- Regions
 
-    fn behind_type(&self, t: Tv) -> Tv { if self.tt.is_ref(t) { self.tt.get(t).map_or(t, |d| self.tt.vars.settle(d.elem)) } else { t } }
+    fn behind_type(&self, t: Tv) -> Tv { let t = self.tt.vars.settle(t); if self.tt.is_ref(t) { self.tt.get(t).map_or(t, |d| self.tt.vars.settle(d.elem)) } else { t } }
     /// Regions for the lifetimes of the header, the parameters and all variables.
     /// Gives what names mean in its result.
     fn enter_function(&mut self, sig: &FnSig) -> Option<Scope> {
@@ -346,6 +352,7 @@ impl Flow<'_, '_, '_> {
         if count + self.tt.params.len() + all.iter().flatten().filter(|l| **l == ANON).count() > loans::MAX_LIVES {
             let (s, e) = if self.body == NONE { at } else { self.span(self.body) };
             self.diags.push(diag("unsupported", s, e.min(s + 1), "functions with so many lifetimes are not supported".into()));
+            self.know_nothing();
             return None;
         }
         for i in 0..count {
@@ -403,6 +410,11 @@ impl Flow<'_, '_, '_> {
         }
         Some(scope)
     }
+    /// Go through the rest only to see it, without anything known of the values.
+    fn know_nothing(&mut self) {
+        self.held.resize(self.c.decls.len(), NO);
+        self.dead = true;
+    }
     fn life(&self, l: Lt, named: &[u32]) -> u32 { if !(crate::written::FIRST..crate::written::LINK).contains(&l) { ALWAYS } else { named[(l - crate::written::FIRST) as usize] } }
 
     /// Give the variable or value `to` the value `from`.
@@ -440,12 +452,46 @@ impl Flow<'_, '_, '_> {
             self.event(Event::Check(a));
             if let Some(d) = self.c.decls.get(v as usize) {
                 let held = self.held[v as usize];
-                if held != NO && self.ends_late(d.ty) { for i in 0..held.n { self.event(Event::End(self.l.pool[(held.at + i) as usize], v)) } }
+                if held != NO && self.ends_late(d.ty) { self.ends(held, v) }
             }
-            else if let Some(t) = self.late.iter().find(|t| t.0 == v) { self.uses(t.1, t.2) }
+            else if let Some(t) = self.late.iter().find(|t| t.0 == v) { self.ends(t.1, v) }
         }
     }
+    /// It goes away, and may use what is in it. That is asked of regions of its own, which are not used where it has no value.
+    fn ends(&mut self, held: Val, v: u32) {
+        let own = if let Some(s) = self.last.iter().find(|s| s.0 == v) { s.1 } else {
+            let (is_decl, own) = ((v as usize) < self.c.decls.len(), self.regions_for(held.n as usize, NONE));
+            let at = if is_decl { let d = &self.c.decls[v as usize]; (d.start, d.end) } else { (0, 0) };
+            for i in 0..held.n { self.l.flow(self.l.pool[(held.at + i) as usize], self.l.pool[(own.at + i) as usize], at) }
+            self.last.push((v, own));
+            own
+        };
+        for i in 0..own.n { self.event(Event::End(self.l.pool[(own.at + i) as usize], v)) }
+        self.event(Event::Gone(v));
+    }
     fn unwind(&mut self, base: usize) { self.kill(base); self.scope.truncate(base) }
+    /// The program panics or stops here. Then too everything goes away.
+    fn stop(&mut self) {
+        if self.full && !self.dead {
+            for i in (0..self.scope.len()).rev() {
+                let v = self.scope[i];
+                let (held, t) = if let Some(d) = self.c.decls.get(v as usize) { (self.held[v as usize], d.ty) } else { (self.late.iter().find(|t| t.0 == v).map_or(NO, |t| t.1), ERR) };
+                if t != ERR && self.tt.owns(&self.tt.vars, t) { let a = self.l.access(v, &[], How::Dead, (0, 0)); self.event(Event::Check(a)) }
+                if held != NO && (t == ERR || self.ends_late(t)) { self.ends(held, v) }
+            }
+        }
+        self.end([NONE; 2]);
+    }
+    /// In a loop that may have no end, something can still panic.
+    fn may_stop(&mut self) {
+        let late = |v: &u32| if let Some(d) = self.c.decls.get(*v as usize) { self.held[*v as usize] != NO && self.ends_late(d.ty) } else { self.late.iter().any(|t| t.0 == *v) };
+        if !self.full || self.dead || !self.scope.iter().any(late) { return }
+        let (on, out) = (self.label(), self.label());
+        self.end([on, out]);
+        self.place(out);
+        self.stop();
+        self.place(on);
+    }
     /// Return from the function.
     fn leave(&mut self, value: Val, at: (u32, u32)) {
         if value != NO && !self.dead {
@@ -470,7 +516,10 @@ impl Flow<'_, '_, '_> {
             return r;
         }
         let r = self.collect(t, &[(n.a, NONE)], at);
-        if n.op == VEC { self.value(n.b); }
+        if n.op == VEC {
+            self.value(n.b);
+            if self.full && !self.dead && self.tt.custom_for_some() { let run = self.regions_of(r).to_vec(); self.by_hand(t, &mut &run[..], &[Known::Clone], at, 0) }
+        }
         r
     }
     fn collect(&mut self, t: Tv, parts: &[(u32, u32)], at: (u32, u32)) -> Val { self.collect_with(t, parts, NOTHING, at) }
@@ -584,7 +633,7 @@ impl Flow<'_, '_, '_> {
             _ => {
                 let value = self.value(id);
                 let root = if !self.full || self.dead || (!change || self.is_empty(id)) && self.lasts_anyway(id, self.sure) { NONE } else { self.temporary() };
-                if root != NONE && value != NO && self.ends_late(self.c.ty(id)) { self.late.push((root, value, self.span(id))) }
+                if root != NONE && value != NO && self.ends_late(self.c.ty(id)) { self.late.push((root, value, self.span(id))); self.event(Event::Come(root)) }
                 Place { whole: value, val: value, ty: self.c.ty(id), ..Place::new(root, vec![]) }
             }
         }
@@ -596,7 +645,8 @@ impl Flow<'_, '_, '_> {
         let simple = simple(n.b) && (n.kind != K::Part || simple(n.c));
         // The quick walk does not see the reference in `(&a)[i]`.
         self.clash |= !self.full && !simple && (p.frozen || p.exclusive);
-        if p.called.is_none() && !p.steps.contains(&INDEX) { return }
+        // An array that is there has always the same length, so nothing about it is held.
+        if p.called.is_none() && (!p.steps.contains(&INDEX) || !p.steps.contains(&DEREF)) { return }
         let kind = if p.called.is_some() && (change || p.exclusive) { Kind::Mut } else { Kind::Shared };
         let at = self.span(n.a);
         self.access(if kind == Kind::Mut { Access::Borrow } else { Access::Read }, p, at);
@@ -835,7 +885,8 @@ impl Flow<'_, '_, '_> {
         let n = self.node(id);
         let at = (n.start, n.end);
         match n.kind {
-            K::Path if self.full && n.op & PASS_ON != 0 => {
+            // A `&T` can have turned out to be a `&str` after that, which is a value like any other.
+            K::Path if self.full && n.op & PASS_ON != 0 && self.c.ty(id) != REF_STR => {
                 let kind = if n.op & PASS_MUT != 0 { Kind::Mut } else { Kind::Shared };
                 return self.pass_on(id, kind);
             }
@@ -893,7 +944,7 @@ impl Flow<'_, '_, '_> {
                 if n.op == make::ARRAY { self.uses(v, at); self.hand_over(from, r, t, at) } else { self.defines(r) }
                 return r;
             }
-            K::Exit => { if n.a != NONE { self.value(n.a); } self.end([NONE; 2]) }
+            K::Exit => { if n.a != NONE { self.value(n.a); } self.stop() }
             K::Raw if matches!(n.op, crate::parse::special::ADDRESS | crate::parse::special::EXTENT) => self.look_at(&[self.p.extra[n.b as usize]], at),
             K::Raw => for i in n.b..n.b + n.c { self.value(self.p.extra[i as usize]); },
             K::Bin => {
@@ -943,7 +994,7 @@ impl Flow<'_, '_, '_> {
                 let p = self.p;
                 if n.op == print::ARGS { return self.arguments_of(&p.extra[args], self.c.ty(id), at) }
                 self.look_at(&p.extra[args], at);
-                if n.op == print::PANIC { self.end([NONE; 2]) }
+                if n.op == print::PANIC { self.stop() }
             }
             K::And | K::Or => {
                 let join = self.label();
@@ -1024,6 +1075,7 @@ impl Flow<'_, '_, '_> {
                 let value = self.fresh(self.c.ty(id), NONE);
                 self.jump(head);
                 self.place(head);
+                self.may_stop();
                 self.turn(n.a, Turn { head, exit, scope: self.scope.len(), value, ty: self.c.ty(id) });
                 if !self.dead { return value }
             }
@@ -1037,7 +1089,7 @@ impl Flow<'_, '_, '_> {
                 self.end([NONE; 2]);
                 self.place(ok);
             }
-            K::Panic => self.end([NONE; 2]),
+            K::Panic => self.stop(),
         }
         NO
     }
@@ -1282,7 +1334,7 @@ impl Flow<'_, '_, '_> {
         for (id, i) in ids.iter().zip(self.borrows.len() - ids.len()..) {
             let (t, val, at) = (self.c.ty(*id), self.borrows[i].val, self.borrows[i].at);
             let run = self.regions_of(val).to_vec();
-            self.by_hand(t, &mut &run[run.len().saturating_sub(self.slots(t))..], known, at);
+            self.by_hand(t, &mut &run[run.len().saturating_sub(self.slots(t))..], known, at, 0);
         }
     }
     /// Operands that are only borrowed, all of them until the last is evaluated.
@@ -1559,10 +1611,11 @@ impl Flow<'_, '_, '_> {
         if n.flags & WILD != 0 {
             // `_` takes nothing, so a place is only named: it may have been moved, but what
             // its variable has borrowed must still be there.
-            if n.op == NO_TY && self.is_place(n.b) { let p = self.find(n.b, false); self.touch(&p, self.span(n.b)); } else {
-                let v = self.value(n.b);
-                if n.op == BIG_TY { self.typed(self.p.extra[n.a as usize + 3], self.c.ty(n.b), v, self.span(n.b)); }
-            }
+            // Where a reference is written as its type, it is a new one, and so is a `Box<dyn ..>`.
+            let t = self.c.ty(n.b);
+            let new = t == REF_STR || self.tt.is_ref(t) || self.tt.owner(t).is_some_and(|o| self.tt.is_object(o.1));
+            let v = if self.is_place(n.b) && (n.op == NO_TY || !new) { let p = self.find(n.b, false); self.touch(&p, self.span(n.b)); p.val } else { self.value(n.b) };
+            if n.op == BIG_TY { self.typed(self.p.extra[n.a as usize + 3], t, v, self.span(n.b)); }
             self.keep_lasting(base, outer);
             return;
         }

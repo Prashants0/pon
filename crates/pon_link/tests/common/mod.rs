@@ -97,7 +97,7 @@ pub fn start_with_result() -> CompiledFn {
     Asm::new().op(FRAME).bl(Target::Main).op(UNFRAME).op(RET).done()
 }
 
-/// x0 = message, x1 = &FnLine, x2 = line within the function, x3 = column.
+/// x0 = message, x1 = FnLine, x2 = line within the function, x3 = column.
 pub fn panic() -> CompiledFn {
     Asm::new()
         .op(load32(9, 1))
@@ -106,7 +106,9 @@ pub fn panic() -> CompiledFn {
         .op(store(9, SP, 8))
         .op(store(3, SP, 16))
         .op(store(0, SP, 24))
-        .addr(8, Target::FileName)
+        .op(add_imm(8, 1, 4))
+        .op(load32(8, 8))
+        .op(add(8, 8, 1))
         .op(store(8, SP, 0))
         .op(movz(0, 2, 0))
         .text(1, "panicked at %s:%u:%u:\n%s\n")
@@ -117,9 +119,9 @@ pub fn panic() -> CompiledFn {
         .done()
 }
 
-/// Owns what a `Program` borrows. Function n is SymId(n), on line 10 * n + 1.
+/// Owns what a `Program` borrows. Function n is SymId(n), on line 10 * n + 1, and the files take turns.
 pub struct Owned {
-    pub file_name: String,
+    pub files: Vec<String>,
     pub funcs: Vec<CompiledFn>,
     pub runtime: Vec<(Runtime, CompiledFn)>,
     pub main: SymId,
@@ -127,13 +129,13 @@ pub struct Owned {
 impl Owned {
     pub fn new(start: CompiledFn, funcs: Vec<CompiledFn>) -> Owned {
         let runtime = vec![(Runtime::Start, start), (Runtime::Panic, panic())];
-        Owned { file_name: "dir/test.pon".into(), funcs, runtime, main: SymId(0) }
+        Owned { files: vec!["dir/test.pon".into()], funcs, runtime, main: SymId(0) }
     }
     pub fn program(&self) -> Program<'_> {
         let funcs = self.funcs.iter().enumerate();
         Program {
-            file_name: &self.file_name,
-            funcs: funcs.map(|(i, code)| ProgramFn { sym: SymId(i as u32), line: i as u32 * 10 + 1, code }).collect(),
+            files: self.files.iter().map(|f| &**f).collect(),
+            funcs: funcs.map(|(i, code)| ProgramFn { sym: SymId(i as u32), file: (i % self.files.len()) as u32, line: i as u32 * 10 + 1, code }).collect(),
             runtime: &self.runtime,
             main: self.main,
         }

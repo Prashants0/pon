@@ -101,7 +101,7 @@ const SPACE: T = T::Eof;
 
 /// Hash used for locals and for the function table.
 #[inline]
-pub fn hash(s: &[u8]) -> u32 {
+pub const fn hash(s: &[u8]) -> u32 {
     const K: u64 = 0x9E37_79B9_7F4A_7C15;
     let mut h = s.len() as u64;
     let mut rest = s;

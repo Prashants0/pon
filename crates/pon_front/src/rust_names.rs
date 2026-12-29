@@ -31,7 +31,6 @@ fn lacking_help(path: &str) -> Option<&'static str> {
         p if p.starts_with("std::thread::") || p.starts_with("std::sync::mpsc") || matches!(p, "std::sync::Barrier" | "std::sync::Condvar" | "std::sync::Once") => {
             "Pon is single-threaded (only `std::thread::sleep` is supported), so run the work sequentially instead"
         }
-        "std::borrow::Cow" => "use an owned `String` or `Vec<T>`, or `&str` / `&[T]` instead",
         p if p == "std::net" || p.starts_with("std::net::") => "networking is not supported and has no replacement",
         p if p == "std::future" || p.starts_with("std::future::") || p == "std::task" || p.starts_with("std::task::") => {
             "Pon has no async runtime, so write ordinary synchronous functions instead"
@@ -91,13 +90,15 @@ pub fn method_help(owner: &str, name: &str) -> Option<&'static str> {
         "make_ascii_uppercase" | "make_ascii_lowercase" if owner == "str" => {
             "use `.to_ascii_uppercase()` or `.to_ascii_lowercase()` on `&str` or `String` instead"
         }
-        "splice" if owner.starts_with("Vec<") => "build a new `Vec` or use `.drain(..)` and `.insert(..)` instead",
         _ => return None,
     })
 }
 
 /// What to say of a name that Pon does not know, if Rust knows it: a path, or a name without its module.
 pub fn lacking(name: &str) -> Option<Cow<'static, str>> {
+    if let Some(n) = name.strip_prefix("std::option::Option::").or_else(|| name.strip_prefix("std::result::Result::")).filter(|n| matches!(*n, "Some" | "None" | "Ok" | "Err")) {
+        return Some(format!("`{n}` cannot be brought in by a `use`; it is known everywhere without").into())
+    }
     if name.starts_with("std::") {
         // The name may be of something in it.
         let mut path = name;

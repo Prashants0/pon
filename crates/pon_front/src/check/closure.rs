@@ -51,13 +51,28 @@ impl Checker<'_, '_, '_> {
         if !is_var(t) { return None }
         let same = |c: &Self, a: Tv| c.res(a) == t;
         let all = self.tt.wants.iter().filter(|w| instance::calls(w.is.of).is_some() && same(self, w.is.args[0]));
-        let w = all.clone().next()?.clone();
+        let Some(w) = all.clone().next().cloned() else {
+            // A trait of the program may ask for it.
+            let given: Vec<Trait> = self.tt.wants.iter().filter(|w| !instance::is_std(w.is.of) && same(self, w.is.args[0])).map(|w| w.is.clone()).collect();
+            return given.into_iter().find_map(|is| self.asked_call(is, 0));
+        };
         // Of several bounds rustc knows only those next to the closure, so what asks for less decides.
         let least = all.filter_map(|w| instance::calls(w.is.of)).max()?;
         let params = self.res(w.is.args[1]);
         if is_var(params) { return None }
         let ret = w.assoc.first().map(|a| a.1);
         Some((self.tt.parts(params, Kind::Tuple).to_vec(), ret, w.by.map(|b| (least, b))))
+    }
+
+    fn asked_call(&mut self, by: Trait, depth: u32) -> Option<(Vec<Tv>, Option<Tv>, Option<(Calls, Origin)>)> {
+        if depth > 8 { return None }
+        for (i, (is, assoc)) in self.tt.asked_for_by(&by).into_iter().enumerate() {
+            let Some(calls) = instance::calls(is.of) else { if let Some(found) = self.asked_call(is, depth + 1) { return Some(found) } continue };
+            let params = self.res(is.args[1]);
+            if is_var(params) { return None }
+            return Some((self.tt.parts(params, Kind::Tuple).to_vec(), assoc.first().map(|a| a.1), Some((calls, std::rc::Rc::new((by.of, i, by.args))))));
+        }
+        None
     }
 
     pub(super) fn closure(&mut self, id: u32, n: Node, exp: Exp) -> Tv {

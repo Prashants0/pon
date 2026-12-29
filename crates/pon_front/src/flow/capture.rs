@@ -39,6 +39,8 @@ pub fn closures(p: &mut Parser, c: &mut Checked, tt: &mut Types, head: Head, pla
     let mut order: Vec<usize> = (0..c.inner.len()).collect();
     order.sort_by_key(|k| (p.nodes[c.inner[*k].node as usize].end, usize::MAX - k));
     for k in order {
+        // Then only that is told.
+        if tt.is_over() { return }
         let i = tt.as_struct(c.inner[k].ty).and_then(|s| s.closure).unwrap_or(0) as usize;
         let known = plan.and_then(|p| p.closures.get(k));
         let (keeps, kind) = match known {
@@ -200,13 +202,26 @@ impl Flow<'_, '_, '_> {
     /// Which lifetimes in the parameters and the result of a closure are new ones for each call.
     fn binds(&mut self, k: usize) -> Vec<u32> {
         let mut all = self.asked(k);
-        if !self.c.inner[k].named || all.iter().all(|b| *b == 0) { return all }
+        if !self.c.inner[k].named { return all }
+        // Nobody says how it is called.
+        if self.tt.as_struct(self.c.inner[k].ty).and_then(|s| s.closure).is_some_and(|i| { let l = &self.tt.closures[i as usize]; l.wanted.is_none() && l.points.is_none() }) { return self.declares(k).unwrap_or(all) }
+        if all.iter().all(|b| *b == 0) { return all }
         // A function has only those that it declares itself, and not in a bound.
         let any = self.any_lives(k);
         for (b, any) in all.iter_mut().zip(&any) { if !any { *b = 0 } }
         let taken = all[..any.len().min(all.len())].to_vec();
         for b in all.iter_mut().skip(any.len()) { if !taken.contains(b) { *b = 0 } }
         all
+    }
+    /// Which lifetimes the function that closure `k` calls declares as new ones for each call.
+    fn declares(&mut self, k: usize) -> Option<Vec<u32>> {
+        let (mut all, ret) = self.own_lives(k)?;
+        let l = self.tt.called_as(self.c.inner[k].ty)?;
+        if all.len() != self.slots(l.0) || ret.len() != self.slots(l.1) { return None }
+        // One that is only in the result is not new for each call.
+        let own = ret.into_iter().map(|r| if all.contains(&r) { r } else { ALWAYS }).collect::<Vec<u32>>();
+        all.extend(own);
+        Some(all.into_iter().map(|r| if r >= EACH { r - EACH + 1 } else { 0 }).collect())
     }
     /// For each slot of the parameters of the function that closure `k` calls: can that be any lifetime?
     fn any_lives(&mut self, k: usize) -> Vec<bool> {
@@ -222,9 +237,18 @@ impl Flow<'_, '_, '_> {
         }
         // Those of a variant or a tuple struct are of its type.
         if n.kind != K::Call { return all(self, false) }
+        self.own_lives(k).map_or_else(|| all(self, false), |a| a.0.into_iter().map(|r| r >= EACH).collect())
+    }
+    /// The regions of the parameters and the result of the function that closure `k` calls. From `EACH` on they are those
+    /// that it declares itself, and not in a bound.
+    fn own_lives(&mut self, k: usize) -> Option<(Vec<u32>, Vec<u32>)> {
+        let (t, body) = (self.c.inner[k].ty, self.c.inner[k].body);
+        if self.node(body).kind != K::Call { return None }
+        let (params, ret) = self.tt.called_as(t)?;
+        let types = self.tt.parts(self.tt.vars.settle(params), T::Tuple).to_vec();
         let made = self.c.calls.iter().find(|c| c.node == body).map(|c| (c.sym, c.env.clone()));
-        let (sym, env) = self.of_trait(made.unwrap_or((SymId(n.a), vec![])));
-        let Some(f) = self.tt.sigs.function(sym) else { return all(self, false) };
+        let (sym, env) = self.of_trait(made.unwrap_or((SymId(self.node(body).a), vec![])));
+        let f = self.tt.sigs.function(sym)?;
         let g = f.generics.as_deref();
         let around = g.and_then(|g| g.around.as_ref()).map_or(0, |a| a.gen_.lives.len());
         let bound = |i: usize| g.is_some_and(|g| {
@@ -233,16 +257,30 @@ impl Flow<'_, '_, '_> {
             for b in &g.bounds { met |= b.of.lives.contains(&l); for t in [&b.ty].into_iter().chain(b.of.parts()) { met |= t.lifetimes().contains(&l) } }
             met
         });
-        let named: Vec<u32> = (0..g.map_or(0, |g| g.lives.len())).map(|i| if i < around || bound(i) { ALWAYS } else { EACH }).collect();
+        let hides = g.is_some_and(|g| !g.opaque.is_empty());
+        // How long something hidden lasts is not known by what is in it.
+        if hides && g.is_some_and(|g| g.lasting.iter().any(|l| matches!(l.0, Type::Opaque(_)))) { return None }
+        let count = g.map_or(0, |g| g.lives.len());
+        let named: Vec<u32> = (0..count).map(|i| if i < around || bound(i) { ALWAYS } else { EACH + i as u32 }).collect();
         let runs: Vec<Vec<u32>> = env.iter().map(|t| vec![ALWAYS; self.slots(*t)]).collect();
-        let mut out = vec![];
-        for (p, t) in f.params.iter().zip(&types) {
+        let n = Names { of: sym, env: &env, named: &named, types: &runs, calls: false, own: false, anon: Anon::Each, sound: false, at: (0, 0), hidden: None };
+        let elided = self.tt.inside(sym, vec![], |tt| tt.elided(f)).ok();
+        self.each = self.each.max(count as u32);
+        let (mut out, mut result) = (vec![], ALWAYS);
+        let outer = std::mem::replace(&mut self.left_out, hides.then(Vec::new));
+        for (i, (p, t)) in f.params.iter().zip(&types).enumerate() {
             let mut run = vec![];
-            self.annotate(p, *t, Names { of: sym, env: &env, named: &named, types: &runs, calls: false, own: false, anon: Anon::Each, sound: false, at: (0, 0), hidden: None }, &mut run);
+            // The lifetime that the result has if it does not say one.
+            let anon = if elided == Some((i, ANON)) { self.each += 1; result = EACH + self.each - 1; Anon::Is(result) } else { Anon::Each };
+            if let Some((e, l)) = elided && e == i && l != ANON { result = self.life(l, &named) }
+            self.annotate(p, *t, Names { anon, ..n }, &mut run);
             run.resize(self.slots(*t), ALWAYS);
-            out.extend(run.iter().map(|r| *r >= EACH));
+            out.extend(run);
         }
-        out
+        let (mut last, left_out) = (vec![], std::mem::replace(&mut self.left_out, outer).unwrap_or_default());
+        self.annotate(&f.ret, ret, Names { anon: Anon::Is(result), hidden: hides.then_some(&left_out), ..n }, &mut last);
+        last.resize(self.slots(ret), ALWAYS);
+        Some((out, last))
     }
     /// If a function stands in the `impl` of a trait: that of the trait itself, with its types, because
     /// that is what its name means.
@@ -307,7 +345,7 @@ impl Flow<'_, '_, '_> {
         let count = kept + taken + self.slots(ret);
         if lives + self.tt.params.len() + count + 1 > loans::MAX_LIVES {
             if !record { let (s, _) = self.c.closure_at(self.p, w); self.diags.push(diag("unsupported", s, s + 1, "closures with so many lifetimes are not supported".into())) }
-            return self.dead = true;
+            return self.know_nothing();
         }
         let mut slots = vec![];
         let mut each: Vec<(u32, u32)> = vec![];

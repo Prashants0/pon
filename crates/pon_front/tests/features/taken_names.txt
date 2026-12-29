@@ -129,3 +129,11 @@ ok | struct S; impl S { const K: Self = Self; } fn main() { let _k = S::K; }
 ok | struct S; impl S { fn f() -> [Self; 2] { [Self, Self] } } fn main() { println!("{}", S::f().len()); }
 ok | #[derive(Clone, Copy)] struct S; impl S { fn f() -> S { let a = Self; let b = &Self; *b } fn g() { let s = |x: Self| 3; println!("{}", s(Self)); } } fn main() { S::f(); S::g(); }
 ok | struct S(i32); impl S { fn f() { if let Some(Self(x)) = Some(4).map(Self) { println!("{x}"); } } } fn main() { S::f(); }
+// Imported unit variant of multi-variant enum is refutable in irrefutable bindings (zb04).
+refutable-pattern | enum E { V, W } use E::V; fn main() { let V = E::W; }
+refutable-pattern | enum E { V, W } use E::V; fn take(V: E) {} fn main() { take(E::W); }
+refutable-pattern | enum E { V, W } use E::V; fn main() { for V in [E::V, E::W] {} }
+refutable-pattern | enum E { V, W } use E::V; fn main() { let f = |V: E| {}; f(E::W); }
+refutable-pattern | enum E { V, W } use E::*; fn main() { let V = E::W; }
+refutable-pattern | enum E { V, W } fn main() { use E::V; let V = E::W; }
+refutable-pattern | use std::cmp::Ordering::*; fn main() { let Less = Equal; }

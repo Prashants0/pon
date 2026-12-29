@@ -155,7 +155,7 @@ pub fn guardian() {
 /// Run to completion. Output goes through files, not pipes: a background process
 /// that keeps our pipe open would otherwise make us wait for it forever.
 pub fn run(cmd: &mut Command, timeout: Duration, tmp: &Path) -> Out {
-    let id = unique();
+    let id = format!("{}_{}", std::process::id(), unique());
     let (po, pe) = (tmp.join(format!("o{id}")), tmp.join(format!("e{id}")));
     let make = |p: &Path| File::create(p).unwrap_or_else(|e| die(&format!("cannot create {}: {e}", p.display())));
     cmd.stdin(Stdio::null()).stdout(make(&po)).stderr(make(&pe)).process_group(0);

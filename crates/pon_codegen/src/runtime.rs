@@ -137,21 +137,22 @@ fn panic_frame(a: &mut Asm) {
     if cleanup() {
         a.put(&[sub_imm(true, SP, SP, 32), stp(19, 20, SP, 48), stp(21, 22, SP, 64)]);
     }
-    // A looked-up line is absolute. A zero column denotes a library
-    // panic for which there is no user position.
+    // Without a column it is a panic in the library, for which there is no place in the program.
     a.put(&[subs_imm(false, ZR, 2, 0)]);
     let library = a.skip(b_cond(EQ));
-    let absolute = a.skip(b_cond(MI));
-    a.put(&[ldr_w(3, 3, 0), add_reg(false, 1, 1, 3)]);
-    a.land(absolute);
-    a.put(&[logic_imm(AND, false, 2, 2, bitmask(0x7fff_ffff, false).unwrap())]);
-    a.address(3, Target::FileName);
+    let own = a.skip(b_cond(GE));
+    // `find_caller` found it: the upper half of x1 says where that function has its line and file.
+    a.address(3, Target::UnwindTable);
+    a.put(&[ldr_w(6, 3, 0), shifted(SUB, true, 3, 3, 6, LSL, 0), shifted(ADD, true, 3, 3, 1, LSR, 32),
+        logic_imm(AND, false, 2, 2, bitmask(0x7fff_ffff, false).unwrap())]);
+    a.land(own);
+    a.put(&[ldr_w(6, 3, 1), add_reg(true, 6, 3, 6), ldr_w(3, 3, 0), add_reg(false, 1, 1, 3)]);
     let done = a.skip(B);
     a.land(library);
     a.put(&[movz(false, 1, 1, 0)]);
-    a.text(3, "library/pon");
+    a.text(6, "library/pon");
     a.land(done);
-    a.put(&[str_x(3, SP, 0), str_x(1, SP, 1), str_x(2, SP, 2)]);
+    a.put(&[str_x(6, SP, 0), str_x(1, SP, 1), str_x(2, SP, 2)]);
 }
 
 fn print(a: &mut Asm, fd: u32, format: &str) {
@@ -171,8 +172,8 @@ fn exit(a: &mut Asm) {
 }
 
 // Input x12 is a return PC. Output x10 is the image base, w13 the
-// landing offset (0x7fffffff when absent), w14:w15 the line:column
-// (both zero when absent). Only x9..x15 are touched. See Layout::new.
+// landing offset (0x7fffffff when absent), w14:w15 the line in its function
+// and the column (both zero when absent), w11 the offset of that function's place then. Only x9..x15 are touched. See Layout::new.
 fn find_site() -> CompiledFn {
     let mut a = Asm::default();
     a.address(9, Target::UnwindTable);
@@ -186,8 +187,8 @@ fn find_site() -> CompiledFn {
     let past = a.skip(b_cond(HI));
     if cleanup() {
         a.put(&[ldr_w(14, 9, 1), add_imm(true, 9, 9, 8), shift_imm(LSR, false, 14, 14, 31),
-            shifted(ADD, true, 9, 9, 14, LSL, 3)]);
-    } else { a.put(&[add_imm(true, 9, 9, 12)]) }
+            shifted(ADD, true, 9, 9, 14, LSL, 3), shifted(ADD, true, 9, 9, 14, LSL, 2)]);
+    } else { a.put(&[add_imm(true, 9, 9, 16)]) }
     a.put(&[sub_imm(false, 11, 11, 1)]);
     a.back(B, again);
     a.land(empty);
@@ -197,9 +198,9 @@ fn find_site() -> CompiledFn {
     if cleanup() {
         a.put(&[ldr_w(14, 9, 1), shifted(AND, false, 13, 14, 13, LSL, 0), shift_imm(LSR, false, 14, 14, 31)]);
         let none = a.skip(cbz(false, 14));
-        a.put(&[ldr_w(14, 9, 2), ldr_w(15, 9, 3)]);
+        a.put(&[ldr_w(14, 9, 2), ldr_w(15, 9, 3), ldr_w(11, 9, 4)]);
         a.land(none);
-    } else { a.put(&[ldr_w(14, 9, 1), ldr_w(15, 9, 2)]) }
+    } else { a.put(&[ldr_w(14, 9, 1), ldr_w(15, 9, 2), ldr_w(11, 9, 3)]) }
     a.put(&[RET]);
     a.0
 }
@@ -216,7 +217,7 @@ fn find_caller() -> CompiledFn {
     a.put(&[ldr_x(12, 8, 1), ldr_x(8, 8, 0)]);
     a.back(B, again);
     a.land(found);
-    a.put(&[mov(1, 14), mov(2, 15)]);
+    a.put(&[shifted(ADD, true, 1, 14, 11, LSL, 32), mov(2, 15)]);
     let missing = a.skip(cbz(false, 2));
     a.put(&[logic_imm(ORR, false, 2, 2, bitmask(0x8000_0000, false).unwrap())]);
     a.land(missing);
