@@ -2049,10 +2049,11 @@ fn daemon_runs_observe_client_limits() {
     }"#);
     let limited = |args: &str, max| {
         let mut cmd = e.cmd(args);
-        // SAFETY: Darwin RLIMIT_NOFILE takes two u64 values. The child has
-        // its own limits and no pointer escapes the pre-exec callback.
+        // SAFETY: RLIMIT_NOFILE takes two u64 values (7 on Linux, 8 on Darwin).
+        // The child has its own limits and no pointer escapes the pre-exec callback.
         unsafe { cmd.pre_exec(move || {
-            if setrlimit(8, &[max, max]) != 0 { return Err(std::io::Error::last_os_error()); }
+            const RLIMIT_NOFILE: i32 = if cfg!(target_os = "linux") { 7 } else { 8 };
+            if setrlimit(RLIMIT_NOFILE, &[max, max]) != 0 { return Err(std::io::Error::last_os_error()); }
             Ok(())
         }); }
         let output = cmd.output().unwrap();

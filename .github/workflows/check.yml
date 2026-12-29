@@ -38,12 +38,29 @@ jobs:
           #include <sys/wait.h>
           #include <time.h>
           #include <unistd.h>
+          // Keep every new POSIX symbol referenced so readelf shows exact glibc versions.
+          void *volatile all_syms[] = {
+              (void*)fgetc, (void*)ungetc, (void*)open, (void*)close, (void*)read,
+              (void*)stat, (void*)fstat, (void*)lstat, (void*)mkdir, (void*)unlink,
+              (void*)rmdir, (void*)rename, (void*)opendir, (void*)readdir, (void*)closedir,
+              (void*)fchmod, (void*)ftruncate, (void*)fcntl, (void*)clock_gettime, (void*)nanosleep,
+              (void*)getcwd, (void*)chdir, (void*)posix_spawnp,
+              (void*)posix_spawn_file_actions_init, (void*)posix_spawn_file_actions_destroy,
+              (void*)posix_spawn_file_actions_adddup2, (void*)posix_spawn_file_actions_addclose,
+              (void*)posix_spawn_file_actions_addchdir_np, (void*)waitpid, (void*)pipe,
+              (void*)poll, (void*)kill, (void*)getpid, (void*)openat, (void*)unlinkat,
+              (void*)fdopendir, (void*)posix_spawnattr_init, (void*)posix_spawnattr_destroy,
+              (void*)posix_spawnattr_setsigdefault, (void*)posix_spawnattr_setflags,
+              (void*)fsync, (void*)readlink, (void*)abort,
+          };
           int main(void) {
               // glibc _IO_FILE offsets
               assert(offsetof(FILE, _IO_read_ptr) == 8);
               assert(offsetof(FILE, _IO_read_end) == 16);
               assert(offsetof(FILE, _IO_write_base) == 32);
               assert(offsetof(FILE, _IO_write_ptr) == 40);
+              assert(offsetof(FILE, _IO_buf_base) == 56);
+              assert(offsetof(FILE, _IO_buf_end) == 64);
               // struct stat
               assert(sizeof(struct stat) <= 18 * 8);
               assert(offsetof(struct stat, st_mode) == 16);
@@ -70,25 +87,10 @@ jobs:
               assert(RLIM_NLIMITS == 16 && RLIMIT_STACK == 3);
               printf("ABI checks passed! sizeof(stat)=%zu sizeof(actions)=%zu sizeof(attrs)=%zu\n",
                   sizeof(struct stat), sizeof(posix_spawn_file_actions_t), sizeof(posix_spawnattr_t));
-              // Reference every new POSIX function so readelf shows exact glibc versions
-              volatile void *p[] = {
-                  (void*)fgetc, (void*)ungetc, (void*)open, (void*)close, (void*)read,
-                  (void*)stat, (void*)fstat, (void*)lstat, (void*)mkdir, (void*)unlink,
-                  (void*)rmdir, (void*)rename, (void*)opendir, (void*)readdir, (void*)closedir,
-                  (void*)fchmod, (void*)ftruncate, (void*)fcntl, (void*)clock_gettime, (void*)nanosleep,
-                  (void*)getcwd, (void*)chdir, (void*)posix_spawnp,
-                  (void*)posix_spawn_file_actions_init, (void*)posix_spawn_file_actions_destroy,
-                  (void*)posix_spawn_file_actions_adddup2, (void*)posix_spawn_file_actions_addclose,
-                  (void*)posix_spawn_file_actions_addchdir_np, (void*)waitpid, (void*)pipe,
-                  (void*)poll, (void*)kill, (void*)getpid, (void*)openat, (void*)unlinkat,
-                  (void*)fdopendir, (void*)posix_spawnattr_init, (void*)posix_spawnattr_destroy,
-                  (void*)posix_spawnattr_setsigdefault, (void*)posix_spawnattr_setflags,
-                  (void*)fsync, (void*)readlink, (void*)abort,
-              };
-              return p[0] == NULL;
+              return all_syms[0] == NULL;
           }
           EOF
-          cc -O2 /tmp/abi_check.c -o /tmp/abi_check
+          cc -O0 /tmp/abi_check.c -o /tmp/abi_check
           /tmp/abi_check
           echo "=== glibc symbol versions for all new POSIX imports ==="
           readelf -W --dyn-syms /tmp/abi_check | grep UND | sort -k8

@@ -213,7 +213,7 @@ pub fn verify(f: &IrFn, others: &[IrFn], name: &str) {
                 Inst::Load { ty, addr, off } => { assert!(*off >= 0 && *ty != Ty::Unit); use_(*addr, Ty::Usize); Some(*ty) }
                 Inst::Store { ty, addr, off, a } => { assert!(*off >= 0); use_(*addr, Ty::Usize); use_(*a, *ty); None }
                 Inst::Copy { to, from, .. } => { use_(*to, Ty::Usize); use_(*from, Ty::Usize); None }
-                Inst::Bounds { index, len, pos } => { use_(*index, Ty::Usize); use_(*len, Ty::Usize); assert!(pos.col > 0); None }
+                Inst::Bounds { index, len, pos } => { use_(*index, Ty::Usize); use_(*len, Ty::Usize); assert!(pos.col > 0 || *pos == pon_ir::Pos::LIBRARY); None }
                 Inst::PrintStr(s) => { str_ok(*s); None }
                 Inst::PrintVal { ty, a } => { assert!(*ty != Ty::Unit); use_(*a, *ty); None }
                 Inst::PrintFixed { a, .. } => { use_(*a, Ty::F64); None }
@@ -223,7 +223,7 @@ pub fn verify(f: &IrFn, others: &[IrFn], name: &str) {
                 Inst::PanicBytes { addr, len, pos } => {
                     use_(*addr, Ty::Usize);
                     use_(*len, Ty::Usize);
-                    assert!(pos.col > 0 && i + 1 == b.end && b.term == Term::Unreachable, "{name}: panic");
+                    assert!((pos.col > 0 || *pos == pon_ir::Pos::LIBRARY) && i + 1 == b.end && b.term == Term::Unreachable, "{name}: panic");
                     None
                 }
             };

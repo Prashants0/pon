@@ -116,14 +116,37 @@ fn input(buf: &mut String, one: bool) -> Result<usize, IoError> {
 }
 
 // Linux standard stream operations.
+// Linux glibc _IO_FILE: _IO_write_base at +32, _IO_write_ptr at +40,
+// _IO_buf_base at +56, _IO_buf_end at +64.
+// print! and all Stdout handles share that buffer. Unlike Darwin, glibc's
+// fflush() discards buffered bytes when write() fails, so flush via sys_write
+// directly to keep unwritten bytes (matching Rust's LineWriter / BufWriter).
 fn output_flush() -> Result<(), IoError> {
-    if c_flush(load_usize(c_stdout())) == 0 { return Ok(()); }
-    let code = load_i32(c_errno());
-    if code == 9 { Ok(()) } else { Err(IoError::from_raw_os_error(code)) }
+    let file = load_usize(c_stdout());
+    let base = load_usize(file + 32);
+    let ptr = load_usize(file + 40);
+    if ptr <= base { return Ok(()); }
+    let mut at = base;
+    while at < ptr {
+        match sys_write(1, refer(at, ptr - at)) {
+            Ok(0) => {
+                let left = ptr - at;
+                if at > base { memmove(base, at, left); store_usize(file + 40, base + left); }
+                return Err(short_write());
+            }
+            Ok(n) => at += n,
+            Err(e) => {
+                if e.kind() == ErrorKind::Interrupted { continue; }
+                if e.raw_os_error() == Some(9) { store_usize(file + 40, base); return Ok(()); }
+                let left = ptr - at;
+                if at > base { memmove(base, at, left); store_usize(file + 40, base + left); }
+                return Err(e);
+            }
+        }
+    }
+    store_usize(file + 40, base);
+    Ok(())
 }
-// Linux glibc _IO_FILE: _IO_write_base at +32, _IO_write_ptr at +40.
-// print! and all Stdout handles share that buffer. A failed flush keeps its
-// bytes, but a failed direct write has never entered the buffer.
 fn stdout_pending() -> usize {
     let file = load_usize(c_stdout());
     load_usize(file + 40) - load_usize(file + 32)
@@ -135,7 +158,19 @@ fn stdout_direct(buf: &[u8]) -> IoResult<usize> {
     }
 }
 fn stdout_buffer(buf: &[u8]) -> IoResult<usize> {
+    if buf.is_empty() { return Ok(0); }
     let file = load_usize(c_stdout());
+    let buf_base = load_usize(file + 56);
+    if buf_base != 0 {
+        let base = load_usize(file + 32);
+        let ptr = load_usize(file + 40);
+        let buf_end = load_usize(file + 64);
+        if base >= buf_base && ptr >= base && buf_end >= ptr && buf.len() <= buf_end - ptr {
+            memcpy(ptr, address(buf), buf.len());
+            store_usize(file + 40, ptr + buf.len());
+            return Ok(buf.len());
+        }
+    }
     let n = c_fwrite(address(buf), 1, buf.len(), file);
     if n == buf.len() && c_ferror(file) == 0 { return Ok(n); }
     let code = sys_errno();
@@ -780,3 +815,4 @@ pub fn temp_dir() -> PathBuf {
     }
     PathBuf::from("/tmp")
 }
+fn sys_command_has_pidfd() -> bool { true }

@@ -98,9 +98,19 @@ fn start_io(linux: bool) -> CompiledFn {
         a.land(present);
     }
     // Match the amount Rust reads ahead before handing stdin to a child.
-    a.import(Import::C(CFn::Stdin));
-    a.put(&[ldr_x(0, 0, 0), movz(true, 1, 0, 0), movz(false, 2, 0, 0), movz(true, 3, 8192, 0)]);
-    a.import(Import::Setvbuf);
+    if linux {
+        // glibc ignores `size` in `setvbuf(fp, NULL, _IOFBF, size)`; pass an explicit 8 KiB buffer.
+        a.put(&[movz(true, 0, 8192, 0)]);
+        a.import(Import::C(CFn::Malloc));
+        a.put(&[str_x(0, SP, 3)]);
+        a.import(Import::C(CFn::Stdin));
+        a.put(&[ldr_x(0, 0, 0), ldr_x(1, SP, 3), movz(false, 2, 0, 0), movz(true, 3, 8192, 0)]);
+        a.import(Import::Setvbuf);
+    } else {
+        a.import(Import::C(CFn::Stdin));
+        a.put(&[ldr_x(0, 0, 0), movz(true, 1, 0, 0), movz(false, 2, 0, 0), movz(true, 3, 8192, 0)]);
+        a.import(Import::Setvbuf);
+    }
     if linux {
         a.put(&[ldr_x(1, SP, 2), ldp_post(FP, LR, SP, 32)]);
     } else {
