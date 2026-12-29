@@ -2,17 +2,19 @@
 //!
 //! ```text
 //! PT_LOAD 0 (RX, 64 KB aligned)  ELF header, program headers, .interp, _start, code, stubs, rodata
-//! PT_LOAD 1 (RW, 64 KB aligned)  GOT, 8-byte argv slot, constant tables, then .bss heap (0 file bytes)
-//! PT_LOAD 2 (RW, 64 KB aligned)  __libc_start_main GOT slot, .dynsym, .hash, .gnu.version*, .rela.dyn, .dynamic, .dynstr
+//! PT_LOAD 1 (RW, 64 KB aligned)  [got..writable] RELRO (GOT + __libc_start_main slot + RO tables),
+//!                                [writable..total] RW statics + argv, then .bss heap (rounded to 64 KB)
+//! PT_LOAD 2 (RO, 64 KB aligned)  .dynsym, .hash, .gnu.version*, .rela.dyn, .dynstr, .dynamic
 //! ```
 //! All `PT_LOAD` segments align to 64 KB (`0x10000`) so the same binary runs on 4 KB, 16 KB, and 64 KB kernels.
+//! `PT_GNU_RELRO` + `DF_BIND_NOW` make the entire GOT and constant-table region read-only after loading.
 use crate::layout::{Layout, patch};
 use pon_ir::{CFn, Import, Platform, Program, RelocKind};
 
 const PAGE: usize = 65536;
 const EHDR_SIZE: usize = 64;
 const PHDR_SIZE: usize = 56;
-const PHDR_COUNT: usize = 7;
+const PHDR_COUNT: usize = 8;
 const INTERP: &[u8] = b"/lib/ld-linux-aarch64.so.1\0";
 const INTERP_OFF: usize = EHDR_SIZE + PHDR_SIZE * PHDR_COUNT;
 const ENTRY_START: usize = (INTERP_OFF + INTERP.len()).next_multiple_of(16);
@@ -44,8 +46,6 @@ fn elf_hash(s: &[u8]) -> u32 {
 /// executables match `rustc` and `dlsym` bit-for-bit.
 fn linux_symbol_version(sym: &str) -> &'static str {
     match sym {
-        "hypot" | "hypotf" => "GLIBC_2.35",
-        "stat" | "fstat" | "lstat" => "GLIBC_2.33",
         "exp" | "exp2" | "log" | "log2" | "pow" | "posix_spawn_file_actions_addchdir_np" => "GLIBC_2.29",
         "expf" | "exp2f" | "logf" | "log2f" | "powf" => "GLIBC_2.27",
         _ => "GLIBC_2.17",
@@ -67,9 +67,11 @@ pub fn elf_arm64_unversioned(p: &Program) -> Result<Vec<u8>, String> {
 fn elf_arm64_inner(p: &Program, versioned: bool) -> Result<Vec<u8>, String> {
     let l = Layout::new_for(p, TEXT_START, Platform::LinuxArm64)?;
     let links = l.links();
+    let heap_aligned = l.heap.next_multiple_of(PAGE);
     let meta_file_off = l.total;
-    let meta_vaddr = l.total + l.heap;
-    let start_got_vaddr = meta_vaddr;
+    let meta_vaddr = l.total + heap_aligned;
+    // Place __libc_start_main's GOT slot inside [l.got..l.writable] so PT_GNU_RELRO protects it too.
+    let start_got_vaddr = l.got + l.imports.len() * 8;
 
     // Collect external symbols: every reachable import with a non-empty Linux name, plus __libc_start_main.
     let mut dynstr = vec![0u8];
@@ -109,10 +111,8 @@ fn elf_arm64_inner(p: &Program, versioned: bool) -> Result<Vec<u8>, String> {
         }
     }
 
-    // Build metadata block (PT_LOAD 2) starting at meta_vaddr:
-    // [0..8): __libc_start_main GOT slot
+    // Build read-only dynamic metadata block (PT_LOAD 2) starting at meta_vaddr.
     let mut meta = Out(Vec::with_capacity(4096));
-    meta.u64(0);
 
     // .dynsym
     meta.align(8);
@@ -200,7 +200,9 @@ fn elf_arm64_inner(p: &Program, versioned: bool) -> Result<Vec<u8>, String> {
     push_dyn(9, 24); // DT_RELAENT
     push_dyn(10, dynstr.len() as u64); // DT_STRSZ
     push_dyn(11, 24); // DT_SYMENT
-    push_dyn(0x6fff_fffb, 0x0800_0000); // DT_FLAGS_1 = DF_1_PIE
+    push_dyn(24, 0); // DT_BIND_NOW
+    push_dyn(30, 0x8); // DT_FLAGS = DF_BIND_NOW
+    push_dyn(0x6fff_fffb, 0x0800_0001); // DT_FLAGS_1 = DF_1_PIE | DF_1_NOW
     if let (Some(vs), Some(vn)) = (versym_off, verneed_off) {
         push_dyn(0x6fff_fff0, (meta_vaddr + vs) as u64); // DT_VERSYM
         push_dyn(0x6fff_fffe, (meta_vaddr + vn) as u64); // DT_VERNEED
@@ -293,9 +295,10 @@ fn elf_arm64_inner(p: &Program, versioned: bool) -> Result<Vec<u8>, String> {
     phdr(&mut hdr, 6, 4, EHDR_SIZE, EHDR_SIZE, phdrs_size, phdrs_size, 8); // PT_PHDR
     phdr(&mut hdr, 3, 4, INTERP_OFF, INTERP_OFF, INTERP.len(), INTERP.len(), 1); // PT_INTERP
     phdr(&mut hdr, 1, 5, 0, 0, l.got, l.got, PAGE); // PT_LOAD RX
-    phdr(&mut hdr, 1, 6, l.got, l.got, l.total - l.got, (l.total - l.got) + l.heap, PAGE); // PT_LOAD RW + BSS heap
-    phdr(&mut hdr, 1, 6, meta_file_off, meta_vaddr, meta_len, meta_len, PAGE); // PT_LOAD RW dynamic metadata
-    phdr(&mut hdr, 2, 6, meta_file_off + dyn_off, meta_vaddr + dyn_off, dyn_size, dyn_size, 8); // PT_DYNAMIC
+    phdr(&mut hdr, 1, 6, l.got, l.got, l.total - l.got, (l.total - l.got) + heap_aligned, PAGE); // PT_LOAD RW + BSS heap
+    phdr(&mut hdr, 1, 4, meta_file_off, meta_vaddr, meta_len, meta_len, PAGE); // PT_LOAD RO dynamic metadata
+    phdr(&mut hdr, 2, 4, meta_file_off + dyn_off, meta_vaddr + dyn_off, dyn_size, dyn_size, 8); // PT_DYNAMIC
+    phdr(&mut hdr, 0x6474_e552, 4, l.got, l.got, l.writable - l.got, l.writable - l.got, 1); // PT_GNU_RELRO
     phdr(&mut hdr, 0x6474_e551, 6, 0, 0, 0, 0, 16); // PT_GNU_STACK (RW, non-executable)
     assert_eq!(hdr.0.len(), INTERP_OFF);
     file[..INTERP_OFF].copy_from_slice(&hdr.0);

@@ -191,7 +191,7 @@ fn stdout_tail(buf: &[u8]) -> IoResult<usize> {
 fn output(buf: &[u8]) -> IoResult<usize> {
     let end = line_end(buf);
     if end == 0 { return stdout_tail(buf); }
-    output_flush()?;
+    if stdout_pending() != 0 { output_flush()?; }
     let n = stdout_direct(&buf[..end])?;
     if n == 0 || n == end && buf.len() - n >= 1024 { return Ok(n); }
     let stop = if n == end { buf.len() } else if end - n <= 1024 { end } else {
@@ -204,11 +204,14 @@ fn output_all(buf: &[u8]) -> IoResult<()> {
     let end = line_end(buf);
     let mut at = 0;
     if end > 0 {
-        if stdout_pending() != 0 && end < 1024 {
-            if end > 1024usize.saturating_sub(stdout_pending()) { output_flush()?; }
-            at = stdout_buffer(&buf[..end])?;
+        let pending = stdout_pending();
+        if pending != 0 {
+            if end < 1024 {
+                if end > 1024usize.saturating_sub(pending) { output_flush()?; }
+                at = stdout_buffer(&buf[..end])?;
+            }
             output_flush()?;
-        } else { output_flush()?; }
+        }
     }
     while at < buf.len() {
         let r = if at < end { stdout_direct(&buf[at..end]) } else { stdout_tail(&buf[at..]) };
@@ -277,14 +280,19 @@ fn sys_status(status: i32) -> IoResult<()> {
 }
 // Linux AArch64 `struct stat` (asm-generic/stat.h) is 128 bytes:
 //   st_mode (u32) at 16, st_size (i64) at 48, st_mtim { tv_sec, tv_nsec } at 88/96.
+// Use `syscall(SYS_newfstatat=79 / SYS_fstat=80)` so binaries need only GLIBC_2.17
+// instead of glibc >= 2.33 `stat`/`lstat`/`fstat`.
 fn sys_stat(name: Option<&Path>, fd: i32, follow: bool) -> IoResult<Metadata> {
     let mut data = [0u64; 18];
     let at = address(&mut data);
     if let Some(path) = name {
         let c = sys_path(path)?;
         let p = address(&c[..]);
-        if follow { sys_status(c_stat(p, at))?; } else { sys_status(c_lstat(p, at))?; }
-    } else { sys_status(c_fstat(fd, at))?; }
+        let flags = if follow { 0usize } else { 256usize }; // AT_SYMLINK_NOFOLLOW = 0x100
+        sys_status(c_syscall(79, (-100i64) as usize, p, at, flags) as i32)?;
+    } else {
+        sys_status(c_syscall(80, fd as usize, at, 0, 0) as i32)?;
+    }
     let mode = load_i32(at + 16);
     // S_IFMT, S_IFDIR, S_IFREG and S_IFLNK.
     let tag = mode & 61440;
@@ -315,6 +323,15 @@ fn sys_set_mode(fd: i32, mode: i32) -> IoResult<()> {
             Err(e) if e.kind() == ErrorKind::Interrupted => continue,
             result => return result
         }
+    }
+}
+// Duplicate an open descriptor with FD_CLOEXEC (F_DUPFD_CLOEXEC = 1030 on Linux).
+fn sys_clone(fd: i32) -> IoResult<File> {
+    loop {
+        let dup = c___fcntl(fd, 1030, 0);
+        if dup >= 0 { return Ok(File { live: 1, fd: dup }); }
+        let err = IoError::last_os_error();
+        if err.kind() != ErrorKind::Interrupted { return Err(err); }
     }
 }
 // Synchronize file changes or set the length in bytes.
@@ -589,7 +606,7 @@ fn sys_status_text(status: i32, f: &mut Formatter<'_>) -> FmtResult {
         6 => "SIGABRT", 7 => "SIGBUS", 8 => "SIGFPE", 9 => "SIGKILL", 10 => "SIGUSR1",
         11 => "SIGSEGV", 12 => "SIGUSR2", 13 => "SIGPIPE", 14 => "SIGALRM", 15 => "SIGTERM",
         16 => "SIGSTKFLT", 24 => "SIGXCPU", 25 => "SIGXFSZ", 26 => "SIGVTALRM", 27 => "SIGPROF",
-        31 => "SIGSYS", _ => ""
+        29 => "SIGIO", 30 => "SIGPWR", 31 => "SIGSYS", _ => ""
     };
     write!(f, "signal: {}", signal)?;
     if !name.is_empty() { write!(f, " ({})", name)?; }
@@ -627,18 +644,42 @@ fn c_text(p: usize) -> Result<String, Utf8Error> {
     let bytes: &[u8] = refer(p, n);
     Ok(from_utf8(bytes)?.to_string())
 }
-// glibc's posix_spawnp searches the parent's PATH. Supply explicit candidates
-// when the child has a different PATH, keeping argv[0] as the caller wrote it.
+// Fallback to /bin/sh on ENOEXEC (8), matching execvp / Rust's Command for scripts without `#!`.
+fn sys_spawn_sh(pid: usize, script: usize, args: &[usize], actions: usize, attr: usize, env: usize) -> IoResult<()> {
+    let sh = b"/bin/sh\0";
+    let mut sh_args = Vec::with_capacity(args.len() + 1);
+    sh_args.push(address(&sh[..]));
+    sh_args.push(script);
+    let mut i = 1;
+    while i < args.len() {
+        sh_args.push(args[i]);
+        i += 1;
+    }
+    sys_spawn_check(c_posix_spawnp(pid, address(&sh[..]), actions, attr, address(&sh_args[..]), env))
+}
+// glibc's posix_spawnp searches the parent's PATH and does not fall back to /bin/sh on ENOEXEC.
+// Supply explicit candidates when the child has a different PATH, keeping argv[0] as the caller wrote it.
 fn sys_launch(pid: usize, cmd: &Command, args: &[usize], actions: usize, attr: usize, env: usize, vars: &[Vec<u8>]) -> IoResult<()> {
     let program = &cmd.program;
     let inherit = !cmd.clear && cmd.changes.is_empty();
     if program.bytes.is_empty() { return Err(IoError::from_raw_os_error(2)); }
-    if inherit || program.bytes.contains(&47) {
-        return sys_spawn_check(c_posix_spawnp(pid, args[0], actions, attr, address(args), env));
+    if program.bytes.contains(&47) {
+        let rc = c_posix_spawnp(pid, args[0], actions, attr, address(args), env);
+        if rc == 8 { return sys_spawn_sh(pid, args[0], args, actions, attr, env); }
+        return sys_spawn_check(rc);
     }
+    if inherit {
+        let rc = c_posix_spawnp(pid, args[0], actions, attr, address(args), env);
+        if rc != 8 { return sys_spawn_check(rc); }
+    }
+    let inherited_path = if inherit { var_os("PATH") } else { None };
     let mut search = &b"/bin:/usr/bin"[..];
-    for entry in vars {
-        if entry.starts_with(b"PATH=") { search = &entry[5..entry.len()-1]; break; }
+    if inherit {
+        if let Some(p) = &inherited_path { search = &p.bytes[..]; }
+    } else {
+        for entry in vars {
+            if entry.starts_with(b"PATH=") { search = &entry[5..entry.len()-1]; break; }
+        }
     }
     let mut code = 2;
     let mut start = 0;
@@ -654,6 +695,7 @@ fn sys_launch(pid: usize, cmd: &Command, args: &[usize], actions: usize, attr: u
         path.push(0);
         match c_posix_spawnp(pid, address(&path[..]), actions, attr, address(args), env) {
             0 => return Ok(()),
+            8 => return sys_spawn_sh(pid, address(&path[..]), args, actions, attr, env),
             2 | 20 => {},
             13 => code = 13,
             err => return Err(IoError::from_raw_os_error(err))
@@ -811,8 +853,87 @@ pub fn current_exe() -> IoResult<PathBuf> {
 }
 pub fn temp_dir() -> PathBuf {
     if let Some(dir) = var_os("TMPDIR") {
-        if !dir.is_empty() { return PathBuf::from(dir); }
+        return PathBuf::from(dir);
     }
     PathBuf::from("/tmp")
 }
 fn sys_command_has_pidfd() -> bool { true }
+
+// Correctly-rounded (0.5 ULP) IEEE-754 cbrt/cbrtf matching Rust's compiler-builtins/libm
+// on Linux (glibc's libm cbrt is not correctly rounded and disagrees with rustc in the last ULP).
+fn cbrt_cube_gt(a: u64, target_m: u64) -> bool {
+    let a128 = a as u128;
+    let a2 = a128 * a128;
+    let b_lo = (a2 as u64) as u128;
+    let b_hi = a2 >> 64;
+    let p0 = a128 * b_lo;
+    let p1 = a128 * b_hi + (p0 >> 64);
+    let lo = ((p0 as u64) as u128) | (((p1 as u64) as u128) << 64);
+    let hi = (p1 >> 64) as u64;
+    let tm = target_m as u128;
+    let t_lo = tm << 107;
+    let t_hi = (tm >> 21) as u64;
+    hi > t_hi || (hi == t_hi && lo > t_lo)
+}
+impl f64 {
+    pub fn cbrt(self) -> f64 {
+        let ui = self.to_bits();
+        let sign = ui & (1u64 << 63);
+        let ax_bits = ui & !(1u64 << 63);
+        let mut hx = (ax_bits >> 32) as u32;
+        if hx >= 0x7ff0_0000 { return self + self; }
+        if ax_bits == 0 { return self; }
+        let ax = f64::from_bits(ax_bits);
+        let (norm_bits, exp_shift) = if hx < 0x0010_0000 {
+            let scaled = ax * f64::from_bits(0x4350_0000_0000_0000);
+            let tb = scaled.to_bits();
+            hx = ((tb >> 32) as u32) / 3 + 696219795;
+            (tb, -54i32)
+        } else {
+            hx = hx / 3 + 715094163;
+            (ax_bits, 0i32)
+        };
+        let mut t = f64::from_bits((hx as u64) << 32);
+        let r = (t * t) * (t / ax);
+        t = t * (1.87595182427177009643 + r * (-1.88497979543377169875 + r * (1.621429720105354466140 + r * (-0.758397934778766047437 + r * 0.145996192886612446982))));
+        let u = (t.to_bits() + 0x8000_0000) & 0xffff_ffff_c000_0000;
+        t = f64::from_bits(u);
+        let s = t * t;
+        let r2 = ax / s;
+        let w = t + t;
+        let r3 = (r2 - t) / (w + r2);
+        let y_bits = (t + t * r3).to_bits();
+
+        let raw_exp = ((norm_bits >> 52) as i32) - 1023 + exp_shift;
+        let mut rem = raw_exp % 3;
+        if rem < 0 { rem += 3; }
+        let k = (raw_exp - rem) / 3;
+        let m = ((norm_bits & 0x000f_ffff_ffff_ffff) | 0x0010_0000_0000_0000) << (rem as u32);
+        let target_exp = (k + 1023) as u64;
+        let y_exp = y_bits >> 52;
+        let mut q = (y_bits & 0x000f_ffff_ffff_ffff) | 0x0010_0000_0000_0000;
+        if y_exp == target_exp + 1 { q <<= 1; }
+        else if y_exp + 1 == target_exp { q = 0x0010_0000_0000_0000; }
+        while q < (1u64 << 53) && !cbrt_cube_gt(2 * q + 1, m) { q += 1; }
+        while q > 0x0010_0000_0000_0000 && cbrt_cube_gt(2 * q - 1, m) { q -= 1; }
+        let out = if q == (1u64 << 53) {
+            (target_exp + 1) << 52
+        } else {
+            (target_exp << 52) | (q & 0x000f_ffff_ffff_ffff)
+        };
+        f64::from_bits(sign | out)
+    }
+}
+impl f32 {
+    pub fn cbrt(self) -> f32 { (self as f64).cbrt() as f32 }
+}
+
+fn sys_seek(fd: i32, pos: SeekFrom) -> IoResult<u64> {
+    let (offset, whence) = match pos {
+        SeekFrom::Start(n) => (n as i64, 0),
+        SeekFrom::Current(n) => (n, 1),
+        SeekFrom::End(n) => (n, 2),
+    };
+    let n = c_lseek(fd, offset, whence);
+    if n < 0 { Err(IoError::last_os_error()) } else { Ok(n as u64) }
+}

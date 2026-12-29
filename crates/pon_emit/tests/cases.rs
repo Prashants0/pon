@@ -1331,3 +1331,26 @@ fn work() -> f64 {
         ts.tv_sec as f64 + ts.tv_nsec as f64 / 1e9
     }
 }
+
+#[test]
+fn reversed_comparison_before_branch() {
+    for ty in [Ty::I32, Ty::U64, Ty::F64] {
+        for op in [CmpOp::Eq, CmpOp::Ne, CmpOp::Lt, CmpOp::Ge] {
+            let (mut b, p) = Builder::new(0, &[ty, ty], Ty::I32);
+            let lt = b.cmp(CmpOp::Lt, p[0], p[1]);
+            let n = b.cast(lt, Ty::I32);
+            let cond = b.cmp(op, p[1], p[0]);
+            let (yes, _) = b.block(&[], 0);
+            let (no, _) = b.block(&[], 0);
+            b.branch(cond, (yes, &[]), (no, &[]));
+            b.at(yes);
+            let v = b.bini(Add, n, 2, false);
+            b.ret(v);
+            b.at(no);
+            b.ret(n);
+            let vals = edges(ty);
+            let calls: Vec<_> = vals.iter().flat_map(|&x| vals.iter().map(move |&y| (0, vec![x, y]))).collect();
+            check(&[b.f], &calls);
+        }
+    }
+}

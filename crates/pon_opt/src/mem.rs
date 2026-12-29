@@ -389,7 +389,7 @@ pub fn touches(f: &Func, s: &Slots, lent: &[Lent], op: &Op, ty: Ty, range: impl 
                 CFn::ActionsCwd | CFn::AttrDefault => { at(0, None, true, true); at(1, None, true, false) }
                 CFn::Wait => at(1, None, false, true),
                 CFn::CloneFile => at(2, None, true, false),
-                CFn::CopyFile | CFn::CopyGet | CFn::CopyFree | CFn::Spawn => out(Write::All, true, true),
+                CFn::CopyFile | CFn::CopyGet | CFn::CopyFree | CFn::Spawn | CFn::Syscall => out(Write::All, true, true),
                 CFn::Read => at(1, count(a[2]), false, true),
                 CFn::Stat | CFn::Lstat => { at(0, None, true, false); at(1, None, false, true) }
                 CFn::Fstat => at(1, None, false, true),

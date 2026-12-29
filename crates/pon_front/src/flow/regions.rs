@@ -193,14 +193,32 @@ impl Flow<'_, '_, '_> {
         let Some(i) = self.c.inner.iter().find(|i| i.named && self.tt.vars.settle(i.ty) == t) else { return false };
         self.c.calls.iter().find(|c| c.node == i.body).is_some_and(|c| c.env.iter().any(|t| self.slots(*t) > 0))
     }
+    fn written_part(&self, t: Tv, i: usize) -> Tv {
+        let t = self.tt.vars.settle(t);
+        if let Some(s) = self.tt.as_struct(t) { return s.args.get(i).copied().unwrap_or(ERR) }
+        self.tt.get(t).map_or(ERR, |d| if d.kind.is_compound() { self.tt.parts_of(d).get(i).copied().unwrap_or(ERR) } else { d.elem })
+    }
+    /// What the parameters in `t` stand for if it is the type `is`.
+    fn stand_for(&self, t: &Type, is: Tv, std: bool, all: &mut [Tv]) {
+        if is == ERR { return }
+        let t = &*crate::instance::expand_alias(self.tt.sigs, std, t);
+        let parts: Vec<&Type> = match t {
+            Type::Param(i) => { if let Some(a) = all.get_mut(*i as usize) { *a = is } return }
+            Type::Ref(_, t) | Type::RefMut(_, t) | Type::Slice(t) | Type::Vec(t) | Type::Option(t) => vec![t],
+            Type::Array(a) => vec![&a.0],
+            Type::Tuple(parts) => parts.iter().collect(),
+            Type::Result(both) => vec![&both.0, &both.1],
+            Type::Of(of) => of.args.iter().collect(),
+            Type::Pointer(of) => of.parts().collect(),
+            Type::Dyn(of) => self.tt.object_parts(&of.0),
+            _ => return,
+        };
+        for (i, p) in parts.into_iter().enumerate() { self.stand_for(p, self.written_part(is, i), std, all) }
+    }
     /// The regions in a type as it is written. `as_`: the type that it is, if a part of it may be
     /// left open.
     pub(super) fn annotate(&mut self, t: &Type, as_: Tv, n: Names, out: &mut Vec<u32>) {
-        let part = |f: &Self, i: usize| {
-            let t = f.tt.vars.settle(as_);
-            if let Some(s) = f.tt.as_struct(t) { return s.args.get(i).copied().unwrap_or(ERR) }
-            f.tt.get(t).map_or(ERR, |d| if d.kind.is_compound() { f.tt.parts_of(d).get(i).copied().unwrap_or(ERR) } else { d.elem })
-        };
+        let part = |f: &Self, i: usize| f.written_part(as_, i);
         match t {
             Type::Ref(l, inner) | Type::RefMut(l, inner) => {
                 let r = self.named(*l, n);
@@ -222,7 +240,10 @@ impl Flow<'_, '_, '_> {
             Type::Result(both) => { self.annotate(&both.0, part(self, 0), n, out); self.annotate(&both.1, part(self, 1), n, out) }
             Type::Named(name) => self.declared(name, &[], &[], vec![], n, out),
             Type::Of(of) => {
-                let args = of.args.iter().enumerate().map(|(i, a)| { let mut run = vec![]; self.annotate(a, part(self, i), n, &mut run); run }).collect();
+                // Those of an alias are somewhere in what it stands for.
+                let mut are: Vec<Tv> = (0..of.args.len()).map(|i| part(self, i)).collect();
+                if of.args.iter().any(|a| a.open() > 0) && let Some((sym, Sig::Alias(a))) = self.tt.sigs.look(&of.name, is_std(n.of)) { are.fill(ERR); self.stand_for(&a.ty, as_, is_std(sym), &mut are) }
+                let args = of.args.iter().zip(are).map(|(a, is)| { let mut run = vec![]; self.annotate(a, is, n, &mut run); run }).collect();
                 self.declared(&of.name, &of.lives, &of.args, args, n, out)
             }
             Type::Param(i) => out.extend(n.types.get(*i as usize).into_iter().flatten()),

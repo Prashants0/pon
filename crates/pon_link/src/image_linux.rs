@@ -53,11 +53,9 @@ unsafe extern "C" {
     fn dup2(from: c_int, to: c_int) -> c_int;
     fn close(fd: c_int) -> c_int;
     fn fchdir(fd: c_int) -> c_int;
-    fn getpid() -> c_int;
     fn socketpair(domain: c_int, kind: c_int, proto: c_int, sv: *mut c_int) -> c_int;
     fn sendmsg(s: c_int, m: *const MsgHdr, flags: c_int) -> isize;
     fn recvmsg(s: c_int, m: *mut MsgHdr, flags: c_int) -> isize;
-    fn unlink(path: *const c_char) -> c_int;
     fn ftruncate(fd: c_int, length: i64) -> c_int;
     fn getrlimit(what: c_int, r: *mut RLimit) -> c_int;
     fn setrlimit(what: c_int, r: *const RLimit) -> c_int;
@@ -77,21 +75,31 @@ const SOL_SOCKET: c_int = 1;
 const SCM_RIGHTS: c_int = 1;
 const RTLD_DEFAULT: *mut c_void = null_mut();
 const RTLD_LAZY_GLOBAL: c_int = 0x101;
+const F_GETFD: c_int = 1;
 const F_SETFD: c_int = 2;
 const FD_CLOEXEC: c_int = 1;
+const FORCE_CLIENT: u16 = 1 << 15;
 const F_DUPFD_CLOEXEC: c_int = 1030;
-const O_RDWR_CREAT_EXCL_CLOEXEC: c_int = 2 | 64 | 128 | 0x80000;
 #[cfg(target_arch = "aarch64")]
 const O_DIRECTORY: c_int = 0x4000;
 #[cfg(target_arch = "x86_64")]
 const O_DIRECTORY: c_int = 0x10000;
 const O_DIR_CLOEXEC: c_int = O_DIRECTORY | 0x80000;
+/// `O_RDWR | O_CLOEXEC | O_TMPFILE` (fallback if `memfd_create` returns `ENOSYS`).
+const O_TMPFILE_RDWR_CLOEXEC: c_int = 2 | 0x80000 | 0x400000 | O_DIRECTORY;
 const SIG_SETMASK: c_int = 2;
 const EINTR: i32 = 4;
+const ENOSYS: i32 = 38;
 const RLIMIT_FSIZE: c_int = 1;
 const RLIMIT_NOFILE: c_int = 7;
 const SIGKILL: c_int = 9;
 const SIGCONT: c_int = 18;
+/// Linux `memfd_create` syscall number (available since Linux 3.17).
+#[cfg(target_arch = "aarch64")]
+const SYS_MEMFD_CREATE: c_long = 279;
+#[cfg(target_arch = "x86_64")]
+const SYS_MEMFD_CREATE: c_long = 319;
+const MFD_CLOEXEC: c_uint = 1;
 /// Linux generic syscall `close_range` (available since Linux 5.9 on all architectures).
 const SYS_CLOSE_RANGE: c_long = 436;
 /// Capacity of the shared code transfer buffer used by pre-spawned standby runners.
@@ -155,39 +163,37 @@ fn os_error(what: &str) -> String {
     format!("{what}: {}", Error::last_os_error())
 }
 
-/// Addresses of all imports, in the order of `Import::ALL`.
-fn imports() -> Result<[u64; Import::ALL.len()], String> {
-    static CACHE: OnceLock<Result<[u64; Import::ALL.len()], String>> = OnceLock::new();
-    let find = || {
+/// Resolve one import on demand via `dlsym`, caching every lookup so missing
+/// symbols that a program does not use never break `pon run` / `pon test`.
+fn resolve_import(imp: Import) -> Result<u64, String> {
+    static LIBM: OnceLock<usize> = OnceLock::new();
+    static CACHE: [OnceLock<Option<u64>>; Import::ALL.len()] = [const { OnceLock::new() }; Import::ALL.len()];
+    let sym = imp.symbol_for(Platform::host());
+    if sym.is_empty() { return Ok(0); }
+    let addr = *CACHE[imp.index()].get_or_init(|| {
         // Ensure libm symbols are globally visible even if the binary was linked with --as-needed.
-        let libm = unsafe { dlopen(c"libm.so.6".as_ptr(), RTLD_LAZY_GLOBAL) };
-        let mut out = [0; Import::ALL.len()];
-        for (slot, i) in out.iter_mut().zip(Import::ALL) {
-            let sym = i.symbol_for(Platform::host());
-            if sym.is_empty() { continue; }
-            let name = CString::new(sym).unwrap();
-            let mut ptr = unsafe { dlsym(RTLD_DEFAULT, name.as_ptr()) };
-            if ptr.is_null() && !libm.is_null() {
-                ptr = unsafe { dlsym(libm, name.as_ptr()) };
-            }
-            if ptr.is_null() {
-                return Err(format!("libc/libm has no {sym}"));
-            }
-            *slot = ptr as u64;
+        let libm = *LIBM.get_or_init(|| unsafe { dlopen(c"libm.so.6".as_ptr(), RTLD_LAZY_GLOBAL) } as usize) as *mut c_void;
+        let name = CString::new(sym).unwrap();
+        let mut ptr = unsafe { dlsym(RTLD_DEFAULT, name.as_ptr()) };
+        if ptr.is_null() && !libm.is_null() {
+            ptr = unsafe { dlsym(libm, name.as_ptr()) };
         }
-        Ok(out)
-    };
-    CACHE.get_or_init(find).clone()
+        (!ptr.is_null()).then_some(ptr as u64)
+    });
+    addr.ok_or_else(|| format!("libc/libm has no {sym}"))
 }
 
 impl Image {
     pub fn load(p: &Program) -> Result<Image, String> {
         let l = Layout::new_for(p, 0, Platform::host())?;
-        let imports = imports()?;
+        let mut addrs = Vec::with_capacity(l.imports.len());
+        for &imp in &l.imports {
+            addrs.push(resolve_import(imp)?);
+        }
         Self::map(l.start, l.got, l.writable, l.total, l.heap, l.links(), |buf| {
             l.emit(buf)?;
-            for (slot, i) in buf[l.got..l.tables()].chunks_exact_mut(8).zip(&l.imports) {
-                slot.copy_from_slice(&imports[i.index()].to_le_bytes());
+            for (slot, addr) in buf[l.got..l.tables()].chunks_exact_mut(8).zip(&addrs) {
+                slot.copy_from_slice(&addr.to_le_bytes());
             }
             Ok(())
         })
@@ -217,13 +223,17 @@ impl Image {
         if start >= got || got > tables || tables > writable || writable > total || writable % page != 0 || total > bytes.len()
             || got % page != 0 || total % page != 0 || tables % 8 != 0 || bytes.len() % 4 != 0
             || (heap != 0 && heap != HEAP_SIZE) { return Err(bad.into()); }
-        let imports = imports()?;
         let links = bytes[total..].chunks_exact(4).map(|b| u32::from_le_bytes(b.try_into().unwrap()));
+        let mut addrs = Vec::with_capacity((tables - got) / 8);
+        for slot in bytes[got..tables].chunks_exact(8) {
+            let index = usize::from_le_bytes(slot.try_into().unwrap());
+            let imp = *Import::ALL.get(index).ok_or(bad)?;
+            addrs.push(resolve_import(imp)?);
+        }
         Self::map(start, got, writable, total, heap, links, |buf| {
             buf[..total].copy_from_slice(&bytes[..total]);
-            for slot in buf[got..tables].chunks_exact_mut(8) {
-                let index = usize::from_le_bytes((&*slot).try_into().unwrap());
-                slot.copy_from_slice(&imports.get(index).ok_or(bad)?.to_le_bytes());
+            for (slot, addr) in buf[got..tables].chunks_exact_mut(8).zip(&addrs) {
+                slot.copy_from_slice(&addr.to_le_bytes());
             }
             Ok(())
         })
@@ -262,13 +272,22 @@ impl Image {
         let path = CString::new(cwd.as_os_str().as_bytes()).map_err(|_| "directory name contains a NUL byte")?;
         let dir = Fd::new(unsafe { open(path.as_ptr(), O_DIR_CLOEXEC) })
             .ok_or_else(|| os_error(&format!("cannot enter directory {}", cwd.display())))?;
-        self.spawn_with_dir(io, None, &dir)
+        self.spawn_with_dir(io, None, &dir, false)
+    }
+
+    /// Like `spawn`, but preserves caller-inherited descriptors (those without `FD_CLOEXEC`),
+    /// matching `execve`. Used for direct and client-side `pon run`.
+    pub fn spawn_local(&self, io: Stdio, cwd: &std::path::Path) -> Result<i32, String> {
+        let path = CString::new(cwd.as_os_str().as_bytes()).map_err(|_| "directory name contains a NUL byte")?;
+        let dir = Fd::new(unsafe { open(path.as_ptr(), O_DIR_CLOEXEC) })
+            .ok_or_else(|| os_error(&format!("cannot enter directory {}", cwd.display())))?;
+        self.spawn_with_dir(io, None, &dir, true)
     }
 
     pub fn spawn_at(&self, io: Stdio, cwd_fd: RawFd) -> Result<i32, String> {
         let dir = Fd::new(unsafe { fcntl(cwd_fd, F_DUPFD_CLOEXEC, FREE_FD) })
             .ok_or_else(|| os_error(&format!("cannot use descriptor {cwd_fd} as cwd")))?;
-        self.spawn_with_dir(io, None, &dir)
+        self.spawn_with_dir(io, None, &dir, false)
     }
 
     pub fn spawn_reporting(&self, io: Stdio, report: RawFd, cwd_fd: Option<RawFd>) -> Result<i32, String> {
@@ -278,10 +297,10 @@ impl Image {
             None => Fd::new(unsafe { open(c".".as_ptr(), O_DIR_CLOEXEC) })
                 .ok_or_else(|| os_error("cannot enter directory ."))?,
         };
-        self.spawn_with_dir(io, Some(report), &dir)
+        self.spawn_with_dir(io, Some(report), &dir, false)
     }
 
-    fn spawn_with_dir(&self, io: Stdio, report: Option<RawFd>, dir: &Fd) -> Result<i32, String> {
+    fn spawn_with_dir(&self, io: Stdio, report: Option<RawFd>, dir: &Fd, keep_inherited: bool) -> Result<i32, String> {
         let copy = |fd: RawFd, name: &str| {
             Fd::new(unsafe { fcntl(fd, F_DUPFD_CLOEXEC, FREE_FD) })
                 .ok_or_else(|| os_error(&format!("cannot use descriptor {fd} as {name}")))
@@ -295,7 +314,7 @@ impl Image {
             sigprocmask(SIG_SETMASK, &all, &mut old_mask);
             let pid = fork();
             if pid == 0 {
-                self.run_child(dir, &fds);
+                self.run_child(dir, &fds, keep_inherited);
             }
             let result = if pid < 0 { Err(os_error("fork")) } else { Ok(pid) };
             sigprocmask(SIG_SETMASK, &old_mask, null_mut());
@@ -303,7 +322,7 @@ impl Image {
         }
     }
 
-    unsafe fn run_child(&self, dir: &Fd, fds: &[Fd]) -> ! {
+    unsafe fn run_child(&self, dir: &Fd, fds: &[Fd], keep_inherited: bool) -> ! {
         unsafe {
             for sig in 1..64 {
                 signal(sig, 0);
@@ -315,7 +334,11 @@ impl Image {
             if !ok {
                 _exit(126);
             }
-            close_from(fds.len() as c_int);
+            if keep_inherited {
+                close_cloexec_from(fds.len() as c_int);
+            } else {
+                close_from(fds.len() as c_int);
+            }
             let none = SigSet { bits: [0; 16] };
             sigprocmask(SIG_SETMASK, &none, null_mut());
             let (argc, argv) = install_process(&self.process);
@@ -346,14 +369,12 @@ impl StandbyPool {
         if unsafe { getrlimit(RLIMIT_FSIZE, &mut lim) } == 0 && lim.cur < STANDBY_CAP as u64 {
             return Err("file size limit too small for standby pool".into());
         }
-        let _ = imports()?;
-        let pid = unsafe { getpid() };
-        let path = tmp_dir.join(format!("pon-shm-{pid}.bin"));
-        let cpath = CString::new(path.as_os_str().as_bytes()).map_err(|_| "tmp path contains NUL")?;
-        unsafe { unlink(cpath.as_ptr()); }
-        let raw_fd = unsafe { open(cpath.as_ptr(), O_RDWR_CREAT_EXCL_CLOEXEC, 0o600 as c_int) };
-        if raw_fd < 0 { return Err(os_error("open shm")); }
-        unsafe { unlink(cpath.as_ptr()); }
+        let mut raw_fd = unsafe { syscall(SYS_MEMFD_CREATE, c"pon-shm".as_ptr(), MFD_CLOEXEC) as c_int };
+        if raw_fd < 0 && Error::last_os_error().raw_os_error() == Some(ENOSYS) {
+            let cdir = CString::new(tmp_dir.as_os_str().as_bytes()).map_err(|_| "tmp path contains NUL")?;
+            raw_fd = unsafe { open(cdir.as_ptr(), O_TMPFILE_RDWR_CLOEXEC, 0o600 as c_int) };
+        }
+        if raw_fd < 0 { return Err(os_error("memfd_create")); }
         let shm_fd = unsafe { fcntl(raw_fd, F_DUPFD_CLOEXEC, 10 as c_int) };
         unsafe { close(raw_fd); }
         if shm_fd < 0 { return Err(os_error("fcntl shm")); }
@@ -495,7 +516,8 @@ fn limits() -> Option<[u8; LIMIT_BYTES]> {
 
 pub fn append_limits(process: &mut Vec<u8>) {
     process.extend(limits().unwrap_or([255; LIMIT_BYTES]));
-    process.extend(0u16.to_le_bytes());
+    let flags = if has_inherited_fds() { FORCE_CLIENT } else { 0u16 };
+    process.extend(flags.to_le_bytes());
 }
 
 fn limit(pair: &[u8]) -> RLimit {
@@ -512,13 +534,17 @@ pub fn prepare_limits(process: &mut [u8]) -> bool {
     static OWN: OnceLock<Option<[u8; LIMIT_BYTES]>> = OnceLock::new();
     let Some(own) = OWN.get_or_init(limits) else { return false };
     let Some((payload, mask)) = process.split_last_chunk_mut::<2>() else { return false };
+    if u16::from_le_bytes(*mask) & FORCE_CLIENT != 0 {
+        *mask = 0u16.to_le_bytes();
+        return false;
+    }
     let Some((_, wanted)) = payload.split_last_chunk::<LIMIT_BYTES>() else { return false };
     let mut changes = 0u16;
     if wanted != own {
         for (n, (a, b)) in own.chunks_exact(16).zip(wanted.chunks_exact(16)).enumerate() {
             if a == b { continue; }
             let (old, new) = (limit(a), limit(b));
-            if n == 3 || new.max > old.max || new.cur > old.cur { return false; }
+            if n == 3 || n == 15 || new.max > old.max || new.cur > old.cur { return false; }
             changes |= 1 << n;
         }
     }
@@ -535,7 +561,7 @@ unsafe fn install_process(data: &[u8]) -> (c_int, *mut *mut c_char) {
     }
     let Some((data, changes)) = data.split_last_chunk::<2>() else { unsafe { _exit(126) } };
     let Some((data, limits)) = data.split_last_chunk::<LIMIT_BYTES>() else { unsafe { _exit(126) } };
-    let mut changes = u16::from_le_bytes(*changes);
+    let mut changes = u16::from_le_bytes(*changes) & !FORCE_CLIENT;
     while changes != 0 {
         let n = changes.trailing_zeros() as usize;
         changes &= changes - 1;
@@ -570,8 +596,6 @@ unsafe fn install_process(data: &[u8]) -> (c_int, *mut *mut c_char) {
 
 pub fn standby_main() -> ! {
     unsafe {
-        // Resolve libc/libm imports in this child's own ASLR space off the hot path.
-        let Ok(local_imports) = imports() else { _exit(126) };
         let src = mmap(null_mut(), STANDBY_CAP, PROT_READ, MAP_SHARED, 4, 0);
         close(4);
         if src as isize == -1 { _exit(126); }
@@ -605,8 +629,9 @@ pub fn standby_main() -> ! {
         for k in 0..launch.imports {
             let slot = (code as *mut u8).add(launch.got + k * 8).cast::<u64>();
             let idx = *slot as usize;
-            if idx >= local_imports.len() { _exit(126); }
-            *slot = local_imports[idx];
+            let Some(&imp) = Import::ALL.get(idx) else { _exit(126) };
+            let Ok(addr) = resolve_import(imp) else { _exit(126) };
+            *slot = addr;
         }
         for i in 0..launch.links {
             let at = *(src as *const u8).add(total).cast::<u32>().add(i);
@@ -643,6 +668,51 @@ impl Drop for Standby {
         if self.pid > 0 {
             unsafe { kill(self.pid, SIGKILL); }
             let _ = wait(self.pid);
+        }
+    }
+}
+
+/// Whether the current process has any open descriptor >= 3 without `FD_CLOEXEC`.
+fn has_inherited_fds() -> bool {
+    if let Ok(entries) = std::fs::read_dir("/proc/self/fd") {
+        for entry in entries.flatten() {
+            if let Some(fd) = entry.file_name().to_str().and_then(|s| s.parse::<c_int>().ok()) {
+                if fd >= 3 {
+                    let flags = unsafe { fcntl(fd, F_GETFD, 0) };
+                    if flags >= 0 && flags & FD_CLOEXEC == 0 { return true; }
+                }
+            }
+        }
+        return false;
+    }
+    let mut r = RLimit { cur: 0, max: 0 };
+    let max = if unsafe { getrlimit(RLIMIT_NOFILE, &mut r) } == 0 { (r.cur as c_int).min(65536) } else { 4096 };
+    for fd in 3..max {
+        let flags = unsafe { fcntl(fd, F_GETFD, 0) };
+        if flags >= 0 && flags & FD_CLOEXEC == 0 { return true; }
+    }
+    false
+}
+
+/// Close every descriptor from `first` on that has `FD_CLOEXEC` set,
+/// matching `execve` while keeping caller-inherited descriptors open.
+unsafe fn close_cloexec_from(first: c_int) {
+    unsafe {
+        if let Ok(entries) = std::fs::read_dir("/proc/self/fd") {
+            let open: Vec<c_int> = entries.flatten().filter_map(|e| e.file_name().to_str()?.parse().ok()).collect();
+            for fd in open {
+                if fd >= first {
+                    let flags = fcntl(fd, F_GETFD, 0);
+                    if flags >= 0 && flags & FD_CLOEXEC != 0 { close(fd); }
+                }
+            }
+            return;
+        }
+        let mut r = RLimit { cur: 0, max: 0 };
+        let max = if getrlimit(RLIMIT_NOFILE, &mut r) == 0 { (r.cur as c_int).min(65536) } else { 4096 };
+        for fd in first..max {
+            let flags = fcntl(fd, F_GETFD, 0);
+            if flags >= 0 && flags & FD_CLOEXEC != 0 { close(fd); }
         }
     }
 }

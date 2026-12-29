@@ -37,7 +37,7 @@ use choose::Goal;
 use object::Holds;
 pub use object::through_table;
 use own::{Owned, What};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
 use text::{How, Shown};
@@ -168,6 +168,8 @@ struct Lower<'l, 'a, 's> {
     sigs: &'s Sigs,
     /// A one-shot check does not need panic positions. A tracked library function forwards its caller.
     fixed_pos: Option<Pos>,
+    /// Caller position for tracked `Clone::clone` calls (`c.clone()` and `#[derive(Clone)]`).
+    clone_pos: Option<Pos>,
     /// Where each declaration is. For a reference, what it refers to; the length of a
     /// slice is in the local after its address.
     homes: List<Place>,
@@ -302,7 +304,7 @@ pub fn lower(p: &mut Parser, c: &mut Checked, tt: &mut Types, params: &[Tv], ret
 /// One of the closures of a function.
 fn closure(p: &mut Parser, c: &mut Checked, tt: &mut Types, k: usize, at: (u32, u32)) -> Option<()> {
     let i = &mut c.inner[k];
-    let (t, body, first, keeps) = (i.ty, i.body, i.decls.0, std::mem::take(&mut i.keeps));
+    let (t, body, first, named, keeps) = (i.ty, i.body, i.decls.0, i.named, std::mem::take(&mut i.keeps));
     let (sym, l) = tt.as_struct(t).and_then(|s| Some((s.sym, &tt.closures[s.closure? as usize])))?;
     let ret = c.vars.settle(l.ret);
     let mut params: Vec<(Tv, u32)> = tt.parts(c.vars.settle(l.params), Kind::Tuple).iter().map(|t| c.vars.settle(*t)).zip(first..).collect();
@@ -319,6 +321,7 @@ fn closure(p: &mut Parser, c: &mut Checked, tt: &mut Types, k: usize, at: (u32, 
     let (strs, callees) = (p.strs.clone(), std::mem::take(&mut c.callees));
     let sigs = tt.sigs;
     let mut l = Lower::new(p, c, tt, at);
+    l.fixed_pos = if l.sigs.check_only { Some(Pos::default()) } else if l.tt.frame.std || named { Some(Pos::LIBRARY) } else { None };
     let (count, promises, from) = l.enter(&params, ret, whole);
     for (i, d) in keeps.iter().map(|k| k.decl).enumerate() {
         let (from, t) = l.field(from, t, i as u32);
@@ -380,7 +383,13 @@ fn help(mut l: Lower, sym: SymId, t: Tv, which: Helper) -> Option<Lowered> {
                 l.if_set(at, |l| { l.ask_trait(Known::Drop, "drop", t, &[a], None); l.drop_fields(a, t) });
             }
         },
-        Helper::Clone => l.clone_fields(b, a, t),
+        Helper::Clone => {
+            if let Some(s) = l.tt.as_struct(t) && !is_std(s.sym)
+                && let Some(Sig::Struct(d)) = l.sigs.signature(s.sym) && d.clone_at.1 > 0 {
+                l.clone_pos = Some(Pos { line: 0, col: d.clone_at.1 });
+            }
+            l.clone_fields(b, a, t);
+        }
         Helper::Eq => {
             l.ret = Ty::Bool;
             let no = l.label();
@@ -460,7 +469,7 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
         let info = self.c.decls[d as usize];
         let home = self.homes[d as usize];
         // Move one that needs an address to where it has one.
-        if info.mem && let from @ Place::Locals(_) = self.own_place(home, t) {
+        if (info.mem || t >= STRUCT && self.tt.holds_cell(&self.c.vars, t)) && let from @ Place::Locals(_) = self.own_place(home, t) {
             self.homes[d as usize] = self.new_slot(t);
             self.copy(from, self.homes[d as usize], t);
         }
@@ -478,11 +487,15 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
         let n = p.nodes.len();
         c.vars.2.set(false);
         let fixed_pos = if tt.sigs.check_only { Some(Pos::default()) } else {
-            tt.frame.of.filter(|&s| is_std(s)).map(|s| if tracks(tt.sigs.name(s)) { Pos::CALLER } else { Pos::LIBRARY })
+            tt.frame.of.and_then(|s| {
+                if tracks_sym(tt.sigs, s) { Some(Pos::CALLER) }
+                else if is_std(s) { Some(Pos::LIBRARY) }
+                else { None }
+            })
         };
         Lower {
-            ascii: fixed_pos.is_none() && p.lx.src.is_ascii() && !p.lx.src.contains(&b'\t'), assume: if c.passes_mut { ASG } else { 0 },
-            fixed_pos,
+            ascii: fixed_pos.is_none() && p.lx.src.is_ascii() && !p.lx.src.contains(&b'\t'), assume: if c.passes_mut { ASG } else { 0 } | if c.vars.3.get() { CF } else { 0 },
+            fixed_pos, clone_pos: None,
             homes: List::filled(Place::Zero, c.decls.len()),
             insts: List::with_room(n + n / 4 + 4),
             blocks: List::with_room(n / 6 + 4),
@@ -795,6 +808,7 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
                 self.emit(Inst::Const { ty, bits: n.a as u64 | (n.b as u64) << 32 })
             }
             K::Path | K::Field | K::Index | K::Deref => {
+                if to == To::Nowhere && n.kind == K::Deref { self.keep_borrowed(n); }
                 let from = self.place(id, false);
                 let t = self.ty(id);
                 if to == To::Nowhere { return NO_VALUE }
@@ -802,6 +816,11 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
                 self.load(from, machine(t))
             }
             K::Unit | K::Err | K::Done | K::Let | K::Long | K::Range => NO_VALUE,
+            K::Ref if to == To::Nowhere && n.op & LASTS != 0 => {
+                self.keep_borrowed(n);
+                if self.is_wide(self.c.ty(id)) { self.view(id); } else { self.place(id, false); }
+                NO_VALUE
+            }
             // Where a value is wanted, what it refers to is copied, as for `&n` in arithmetic.
             K::Ref if self.c.ty(id) != REF_STR => return self.expr(n.a, to),
             // Only a statement, since `reference` has seen to all others.
@@ -1008,7 +1027,10 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
         while n.kind == K::Deref { n = self.p.nodes[n.a as usize] }
         if n.kind != K::Ref || n.op & LASTS == 0 { return }
         let mut of = n.a;
-        while let K::Field | K::Index | K::Part | K::Deref | K::Ref = self.p.nodes[of as usize].kind { of = self.p.nodes[of as usize].a }
+        while let K::Field | K::Index | K::Part | K::Deref | K::Ref = self.p.nodes[of as usize].kind {
+            let node = self.p.nodes[of as usize];
+            of = if node.kind == K::Deref && node.op == LENT { node.b } else { node.a };
+        }
         self.lasting = of;
     }
     /// The place of a variable as that of its own value, not of what it refers to.
@@ -1096,7 +1118,8 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
         if is_single(t) && !mem { return if t == UNIT { Place::Zero } else { Place::Locals(self.new_local(machine(t)).0) } }
         match self.layout(t).scalars {
             0 => Place::Zero,
-            n if n <= SHORT && !mem && !(n > BY_SCALARS && self.is_loose(t)) => self.new_locals(t),
+            // What changes behind a `&` is lent by its address, never as a copy.
+            n if n <= SHORT && !mem && !(n > BY_SCALARS && self.is_loose(t)) && !self.tt.holds_cell(&self.c.vars, t) => self.new_locals(t),
             _ => self.new_slot(t),
         }
     }
@@ -1119,7 +1142,9 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
                 if self.is_wide(t) { self.new_local(Ty::Usize); }
                 p
             }
-            _ => self.new_place(t, false),
+            // It comes in registers. `settle_in` moves it if it needs an address.
+            _ if self.layout(t).scalars == 0 => Place::Zero,
+            _ => self.new_locals(t),
         }
     }
 
@@ -1246,11 +1271,18 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
             _ => {
                 let t = self.c.ty(id);
                 if self.tt.is_ref(t) {
+                    // A call returning a slice or a trait object needs both
+                    // words even if only its address will be used. Requesting
+                    // one word here makes reference() ask for this place again.
+                    if self.is_wide(t) { return self.view(id).at }
                     let l = self.new_local(Ty::Usize);
                     self.expr(id, To::Ref(Place::Locals(l.0), false));
                     return Place::Ptr(l, 0);
                 }
-                let lasts = std::mem::replace(&mut self.lasting, NONE) == id;
+                // A generated Deref call may need its own temporary before
+                // evaluating the owner whose lifetime the borrow extends.
+                let lasts = self.lasting == id;
+                if lasts { self.lasting = NONE }
                 let p = self.new_place(t, mem);
                 self.expr_into(id, p, t);
                 self.own_temporary(p, t, lasts);
@@ -1553,6 +1585,7 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
             // Copy the first element to the others.
             let first = Self::element(p, e, 0);
             self.expr_into(id, first, elem);
+            if e.size == 0 { return }
             if d.len * e.scalars <= SHORT {
                 for i in 1..d.len { self.copy(first, Self::element(p, e, i), elem) }
             } else {
@@ -1830,7 +1863,8 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
             args[i] = match types[i] {
                 t if i == 0 && t < DEF && this.is_some_and(|t| !t.1) => {
                     let at = self.place(id, false);
-                    Arg::Scalars(Gift { at: self.stable(at, later[i]), t, forget: false, flight: false })
+                    let at = self.stable(at, later[i]);
+                    if whole & 1 != 0 { Arg::Address(self.in_memory(at, t)) } else { Arg::Scalars(Gift { at, t, forget: false, flight: false }) }
                 }
                 UNIT => { self.expr(id, To::Nowhere); Arg::None }
                 t if is_single(t) => Arg::Scalar(self.hold(id, later[i])),
@@ -1895,12 +1929,8 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
         NO_VALUE
     }
 
-    fn tracks_call(&self, callee: SymId) -> bool {
-        let sym = match self.sigs.made_from(callee).as_deref() {
-            Some(Made::Copy { of, .. }) => *of,
-            _ => callee,
-        };
-        is_std(sym) && tracks(self.sigs.name(sym))
+    pub(super) fn tracks_call(&self, callee: SymId) -> bool {
+        tracks_sym(self.sigs, callee)
     }
 
     /// The types of the parameters and the result of a function that is called, which the checker has
@@ -1986,8 +2016,13 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
                 continue;
             }
             if n.kind != K::Let || n.flags & WILD != 0 {
-                self.expr(if n.kind == K::Let { n.b } else { s }, To::Nowhere);
+                if n.kind != K::Let || n.b != NONE {
+                    self.expr(if n.kind == K::Let { n.b } else { s }, To::Nowhere);
+                }
                 self.unwind(temps);
+                if n.kind == K::Let && n.flags & SEMI == 0 {
+                    for o in &mut self.drops[temps..] { o.lasts = false }
+                }
                 continue;
             }
             let t = self.c.vars.settle(self.c.decls[n.c as usize].ty);
@@ -2273,20 +2308,39 @@ fn known_index(n: Node) -> Option<u64> { matches!(n.kind, K::Lit | K::Const | K:
 /// Where to put `()`: like `to`, but it is never stored.
 fn unit(to: To) -> To { if to == To::Return { To::Return } else { To::Nowhere } }
 
+fn tracks_sym(sigs: &Sigs, callee: SymId) -> bool {
+    let sym = match sigs.made_from(callee).as_deref() {
+        Some(Made::Copy { of, .. }) => *of,
+        _ => callee,
+    };
+    if is_std(sym) { return tracks(sigs.name(sym)) }
+    // User implementations of `std::ops::Index` and `IndexMut` inherit `#[track_caller]`.
+    let name = sigs.name(sym);
+    let Some((owner, method)) = name.rsplit_once("::") else { return false };
+    let want = match method { "index" => "Index", "index_mut" => "IndexMut", _ => return false };
+    let Some((_, Sig::Impl(imp))) = sigs.look(owner, false) else { return false };
+    let Some((std_trait, _)) = crate::instance::std_item(want) else { return false };
+    sigs.look(&imp.of.name, false).is_some_and(|(t, _)| t == std_trait)
+}
+
 // These operations report a panic at the call site in Rust 1.100.
 // Include the private helpers that implement their range checks. Methods
 // with the same name on other types need not have the same contract.
 fn tracks(name: &str) -> bool {
     match name {
-        "bounds_ends" | "Ord::clamp" | "RefCell::borrow" | "RefCell::borrow_mut" |
+        "bounds_ends" | "RefCell::borrow" | "RefCell::borrow_mut" |
         "RefCell::replace" | "RefCell::replace_with" |
+        "i8::clamp" | "i16::clamp" | "i32::clamp" | "i64::clamp" | "i128::clamp" | "isize::clamp" |
+        "u8::clamp" | "u16::clamp" | "u32::clamp" | "u64::clamp" | "u128::clamp" | "usize::clamp" | "char::clamp" |
         "[]::windows" | "[]::chunks" | "[]::chunks_mut" | "[]::chunks_exact" | "[]::rchunks" |
         "[]::split_at" | "[]::split_at_mut" | "[]::copy_within" | "[]::swap" |
         "Vec::split_off" | "Vec::insert" | "Vec::remove" | "String::insert" |
         "String::remove" | "String::truncate" | "String::split_off" | "String::replace_range" |
         "String::drain" => true,
         _ => matches!(name.rsplit("::").next(), Some("index" | "index_mut" | "ends" | "cut"))
+            || name.starts_with("<RefCell<") && name.ends_with(" as Clone>::clone")
             || name.starts_with("<Duration as Div<")
+            || name.starts_with("<Duration as DivAssign<")
             || (name.starts_with("<Instant as ") || name.starts_with("<SystemTime as "))
                 && (name.ends_with("::add") || name.ends_with("::sub")),
     }

@@ -84,6 +84,7 @@
 //! `Runtime::PrintF64`, `PrintBytes` ends it and calls `Runtime::PrintBytes`. All of them
 //! write through the same `stdout`, which keeps them in order.
 pub mod enc;
+pub mod x64;
 pub mod atomic;
 mod r#gen;
 mod heap;

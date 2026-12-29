@@ -254,7 +254,17 @@ pub fn lasts(tt: &mut Types, sym: SymId, s: &StructSig, g: &Generics, at: (u32, 
     let (p, c) = (Parser::new("", None), Checked::default());
     let mut f = start(&p, &c, tt, (sym, ERR), NONE, 0, true, None);
     f.dead = false;
-    if f.fields_last(s, g, at) { return Ok(()) }
+    let parts: Vec<&Type> = s.fields.iter().chain(s.variants.iter().flatten().flat_map(|v| &v.fields)).map(|f| &f.ty).collect();
+    if f.fields_last(&parts, None, true, g, at) { return Ok(()) }
+    Err(f.diags.into_iter().find(|d| d.code == "unsupported").map(|d| d.message))
+}
+/// Does everything behind a reference in the type of a constant last as long as that? A function may take that for granted
+/// from its callers, but a constant has none.
+pub fn constant_lasts(tt: &mut Types, sym: SymId, ty: &Type, g: &Generics, at: (u32, u32)) -> Result<(), Option<String>> {
+    let (p, c) = (Parser::new("", None), Checked::default());
+    let mut f = start(&p, &c, tt, (sym, ERR), NONE, 0, true, None);
+    f.dead = false;
+    if f.fields_last(&[ty], g.around.as_ref().filter(|a| a.this != Type::Param(0)).map(|a| &a.this), false, g, at) { return Ok(()) }
     Err(f.diags.into_iter().find(|d| d.code == "unsupported").map(|d| d.message))
 }
 
@@ -328,6 +338,8 @@ impl Flow<'_, '_, '_> {
             self.lives.push(r);
         }
         let named = self.lives.clone();
+        // `T::A` gets its number where it is first met.
+        for (t, _) in sig.generics.iter().flat_map(|g| &g.lasting).filter(|l| !matches!(l.0, Type::Param(_) | Type::Opaque(_))) { let _ = self.tt.resolve_unsized(t); }
         for i in 0..self.tt.params.len() {
             // The first parameter that has something of this type.
             let of = |p: &Type| { let mut has = false; p.walk(&mut |t| has |= matches!(t, Type::Param(k) if self.tt.frame.env.get(*k as usize) == Some(&(PARAM + i as u32)))); has };
@@ -381,10 +393,12 @@ impl Flow<'_, '_, '_> {
         self.hand_over(v, to, t, at);
         if v != NO && to != NO { self.l.joins.push((to, v, at)) }
     }
+    /// Is it an array without elements? Of all values, only that lasts behind `&mut` too.
+    fn is_empty(&self, id: u32) -> bool { self.tt.get(self.c.ty(id)).is_some_and(|d| d.kind == crate::types::Kind::Array && d.len == 0) }
     /// Does rustc make this value last for ever if that is needed?
-    fn lasts_anyway(&self, id: u32) -> bool {
-        let types = crate::consts::Typed { tys: &self.c.tys, vars: &self.tt.vars, tt: self.tt };
-        crate::consts::lasts_in_constant(self.p, types, id, self.node(id).start < self.sure)
+    fn lasts_anyway(&self, id: u32, sure: u32) -> bool {
+        let types = crate::consts::Typed { tys: &self.c.tys, vars: &self.tt.vars, tt: self.tt, wraps: None };
+        crate::consts::lasts(self.p, types, id, sure)
     }
     /// A temporary value that can be borrowed.
     fn temporary(&mut self) -> u32 {
@@ -544,7 +558,7 @@ impl Flow<'_, '_, '_> {
             K::Method if !self.full && self.refers(id) => { let mut p = self.behind(n.a, false); p.steps.push(INDEX); (p.frozen, p.ty) = (true, self.behind_type(self.c.ty(id))); p }
             _ => {
                 let value = self.value(id);
-                let root = if !self.full || self.dead || !change && self.lasts_anyway(id) { NONE } else { self.temporary() };
+                let root = if !self.full || self.dead || (!change || self.is_empty(id)) && self.lasts_anyway(id, self.sure) { NONE } else { self.temporary() };
                 if root != NONE && value != NO && self.ends_late(self.c.ty(id)) { self.late.push((root, value, self.span(id))) }
                 Place { whole: value, val: value, ty: self.c.ty(id), ..Place::new(root, vec![]) }
             }
@@ -1133,12 +1147,19 @@ impl Flow<'_, '_, '_> {
             Over::Elements(By::Value) => { let v = self.value(h.of); self.borrows.push(Borrow::value(v, self.c.ty(h.of), at)) }
             Over::Elements(by) if self.full => {
                 let place = self.behind(h.of, by == By::RefMut);
-                let root = place.root;
+                // The reference itself is used up, but not what it refers to.
+                let used = if h.taken && !self.dead && self.is_place(h.of) { Some(Place { steps: place.steps[..place.steps.len() - 1].to_vec(), ..place.clone() }) } else { None };
+                let used = used.filter(|u| self.may_go(u, self.c.ty(h.of), at, false) || {
+                    // Afterwards, a closure keeps just what this refers to, and nothing shows that.
+                    if let Some(w) = self.within.as_mut().filter(|w| w.record) { w.stuck = self.diags.pop() }
+                    false
+                });
+                if let Some(used) = &used { self.access(Access::Move, used, at) }
                 self.borrow(place, if by == By::RefMut { Kind::Mut } else { Kind::Shared }, at);
-                // The variable itself is used up, but not what it refers to.
-                if h.taken && let Some((path, true)) = self.path(&Place::new(root, vec![])) {
-                    self.event(Event::Move(path));
-                    self.moves.push((root, at, false));
+                if let Some(used) = used {
+                    let paths = self.paths(&used);
+                    if !paths.is_empty() { self.moves.push((used.root, at, false)) }
+                    self.events.extend(paths.into_iter().map(Event::Move));
                 }
             }
             Over::Elements(By::RefMut) if self.leads_somewhere(h.of) => {
@@ -1180,25 +1201,7 @@ impl Flow<'_, '_, '_> {
     /// The same for a value of type `t`. `fix`: `.clone()` can be written after it.
     fn take_at(&mut self, p: &Place, t: Tv, at: (u32, u32), fix: bool) -> Val {
         if self.tt.is_copy(&self.tt.vars, t) { return self.copy(p, t, at) }
-        let shown = || format!("`{}` does not derive `Copy`", self.tt.show(&self.tt.vars, t));
-        if let Some(s) = p.steps.iter().copied().find(|&s| s >= DEREF).or((p.exclusive || p.frozen).then_some(DEREF)) {
-            let (code, from) = if s == DEREF { ("move-out-of-reference", "a reference") } else { ("move-out-of-array", "an array or vector") };
-            let m = format!("this would move a value out of {from}, because {}; borrow it with `&`, or use `.clone()`", shown());
-            let fix = (fix && self.tt.is_clone(&self.tt.vars, t)).then(|| insert(at.1, ".clone()", "make a value of its own"));
-            self.diags.push(diag_fix(code, at.0, at.1, m, fix));
-            return NO;
-        }
-        if let Some((whole, _)) = p.within {
-            let m = format!("this would move a part out of a `{}`, whose `drop` needs all of it; borrow it with `&`, or use `.clone()` or `std::mem::take`", self.tt.show(&self.tt.vars, whole));
-            let fix = (fix && self.tt.is_clone(&self.tt.vars, t)).then(|| insert(at.1, ".clone()", "make a value of its own"));
-            self.diags.push(diag_fix("move-out-of-drop", at.0, at.1, m, fix));
-            return NO;
-        }
-        if self.guarded.contains(&p.root) {
-            let m = "what a pattern binds can only be looked at in the condition after it, not moved; borrow it with `&`, or use `.clone()`";
-            self.diags.push(diag("move-in-guard", at.0, at.1, m.into()));
-            return NO;
-        }
+        if !self.may_go(p, t, at, fix) { return NO }
         self.access(Access::Move, p, at);
         self.need(p, at);
         let paths = self.paths(p);
@@ -1212,6 +1215,29 @@ impl Flow<'_, '_, '_> {
         self.touch(p, at);
         if p.steps.is_empty() && p.val != NO && self.ends_late(t) { self.event(Event::Gone(p.root)) }
         r
+    }
+    /// Can a value of type `t` be moved out of this place? If not, it reports why.
+    fn may_go(&mut self, p: &Place, t: Tv, at: (u32, u32), fix: bool) -> bool {
+        let shown = || format!("`{}` does not derive `Copy`", self.tt.show(&self.tt.vars, t));
+        if let Some(s) = p.steps.iter().copied().find(|&s| s >= DEREF).or((p.exclusive || p.frozen).then_some(DEREF)) {
+            let (code, from) = if s == DEREF { ("move-out-of-reference", "a reference") } else { ("move-out-of-array", "an array or vector") };
+            let m = format!("this would move a value out of {from}, because {}; borrow it with `&`, or use `.clone()`", shown());
+            let fix = (fix && self.tt.is_clone(&self.tt.vars, t)).then(|| insert(at.1, ".clone()", "make a value of its own"));
+            self.diags.push(diag_fix(code, at.0, at.1, m, fix));
+            return false;
+        }
+        if let Some((whole, _)) = p.within {
+            let m = format!("this would move a part out of a `{}`, whose `drop` needs all of it; borrow it with `&`, or use `.clone()` or `std::mem::take`", self.tt.show(&self.tt.vars, whole));
+            let fix = (fix && self.tt.is_clone(&self.tt.vars, t)).then(|| insert(at.1, ".clone()", "make a value of its own"));
+            self.diags.push(diag_fix("move-out-of-drop", at.0, at.1, m, fix));
+            return false;
+        }
+        if self.guarded.contains(&p.root) {
+            let m = "what a pattern binds can only be looked at in the condition after it, not moved; borrow it with `&`, or use `.clone()`";
+            self.diags.push(diag("move-in-guard", at.0, at.1, m.into()));
+            return false;
+        }
+        true
     }
 
     /// The last two that `look_on` has borrowed are compared.
@@ -1449,7 +1475,7 @@ impl Flow<'_, '_, '_> {
                 self.typed_as(i, t, v, true, at);
             }
         }
-        if types.iter().any(|t| !t.is_empty()) || g.is_some_and(Generics::binds) { self.call_bounds(sym, g, names) }
+        if types.iter().any(|t| !t.is_empty()) || g.is_some_and(|g| !g.is_quiet()) { self.call_bounds(sym, g, names) }
         // For a function that does not say it, `elided` would ask for the names in its frame.
         let elided = self.tt.inside(sym, vec![], |tt| tt.elided(f)).ok();
         let hides = g.is_some_and(|g| !g.opaque.is_empty());
