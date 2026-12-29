@@ -44,18 +44,12 @@ found/yd04 refused: too many types in one function, being repaired
 found/kg11 refused: `let _: T = x;` moves here, in Rust it does not
 found/kg12 refused: a change in the index of an array of arrays
 found/kg13 refused: a function pointer in an implementation that takes less than the one in the trait
-found/oh01 a statement that begins with `..` goes on after a block, being repaired
-found/wd01 a lifetime left out in the header of an `impl` without a trait, being repaired
-found/wd03 the same as oh01, being repaired
-found/wd04 `::alloc` without `extern crate`, being repaired
-found/wd05 an internal error where a trait has two fitting implementations, being repaired
 found/xa10 small difference in the library, being repaired
 found/xa11 small difference in the library, being repaired
 found/xa12 small difference in the library, being repaired
 found/xa13 small difference in the library, being repaired
 found/xa14 small difference in the library, being repaired
 found/xa15 refused: a guard in `if let` in a loop, being repaired
-found/ml02 `where` with an unknown type, being repaired
 found/km01 a value that always fails, seen by rustc, being repaired
 found/km02 a value that always fails, seen by rustc, being repaired
 found/km03 a value that always fails, seen by rustc, being repaired

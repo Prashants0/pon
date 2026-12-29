@@ -485,6 +485,7 @@ pub struct Types<'s> {
     /// Of tuples and the like.
     parts: Vec<Tv>,
     pub structs: Vec<Struct>,
+    pub plain: Cell<usize>,
     has_cells: bool,
     pub fields: Vec<Field<'s>>,
     variants: Vec<Variant<'s>>,
@@ -537,7 +538,7 @@ pub struct Types<'s> {
 impl<'s> Types<'s> {
     pub fn new(sigs: &'s Sigs) -> Self {
         Types {
-            sigs, params: Vec::new(), frame: Frame::default(), givens: Vec::new(), equal: Vec::new(), clash: None, found: Vec::new(), wants: Vec::new(), at: (0, 0), closures: Vec::new(), copied: Vec::new(), in_copy: false, no_lives: false, pointed: Vec::new(), hiding: Vec::new(), hides: false, customs: false, home: 0, copying: None, checked: None, declaring: None, vars: Vars::default(), changes: Cell::new(0), unsized_vars: Cell::new(false), defs: Vec::new(), numbers: RefCell::default(), parts: Vec::new(), structs: Vec::new(), has_cells: false, fields: Vec::new(), variants: Vec::new(), consts: Vec::new(), texts: Vec::new(), trees: Vec::new(), uses: Vec::new(), tests: true, indirect_uses: RefCell::default(),
+            sigs, params: Vec::new(), frame: Frame::default(), givens: Vec::new(), equal: Vec::new(), clash: None, found: Vec::new(), wants: Vec::new(), at: (0, 0), closures: Vec::new(), copied: Vec::new(), in_copy: false, no_lives: false, pointed: Vec::new(), hiding: Vec::new(), hides: false, customs: false, home: 0, copying: None, checked: None, declaring: None, vars: Vars::default(), changes: Cell::new(0), unsized_vars: Cell::new(false), defs: Vec::new(), numbers: RefCell::default(), parts: Vec::new(), structs: Vec::new(), plain: Cell::new(0), has_cells: false, fields: Vec::new(), variants: Vec::new(), consts: Vec::new(), texts: Vec::new(), trees: Vec::new(), uses: Vec::new(), tests: true, indirect_uses: RefCell::default(),
             later: Vec::new(), behind: 0, open: Vec::new(), in_vec: 0,
             blocked: false, cycle: None, chain: 0, too_deep: false, highest: 0, apart: 0, nest: 0, over: Cell::new(None), loose: Cell::new(0), steps: Cell::new(0), tried: Cell::new(0), huge: false, mut_str_maybe: false,
         }
@@ -650,6 +651,7 @@ impl<'s> Types<'s> {
         self.defs.truncate(defs);
         self.parts.truncate(parts);
         self.structs.truncate(structs);
+        self.plain.set(self.plain.get().min(structs));
         self.fields.truncate(fields);
         self.variants.truncate(variants);
     }
@@ -1481,13 +1483,15 @@ impl<'s> Types<'s> {
     }
     /// What it leaves out: the lifetimes of a trait, as in `<S as Tr>::A`, and if `names` also those of a declared type. What
     /// `Fn(..)` and the like take and give has rules of its own.
-    pub fn leaves(&self, t: &Type, names: bool) -> Option<Trouble> {
+    pub fn leaves(&self, t: &Type, names: bool) -> Option<Trouble> { self.leaves_in(t, names, false) }
+    /// `anon`: also those that are written as `'_`, which say nothing in the result of a function.
+    fn leaves_in(&self, t: &Type, names: bool, anon: bool) -> Option<Trouble> {
         let mut out = None;
         t.walk_if(&mut |t| {
             if out.is_some() { return false }
             out = match t {
                 Type::Prim(_) | Type::Param(_) => None,
-                Type::Assoc(a) => a.1.as_ref().and_then(|of| Some(crate::traits::unwritten(of, self.leaves_out(of)?))),
+                Type::Assoc(a) => a.1.as_ref().and_then(|of| self.unsaid(of, anon)),
                 Type::Named(name) if names => Some(self.lives_of(name)).filter(|n| *n > 0).map(|n| Self::miscounted(name, [0, 0, n, 0])),
                 Type::Of(of) if names && of.lives.is_empty() => Some(self.lives_of(&of.name)).filter(|n| *n > 0).map(|n| Self::miscounted(&of.name, [0, 0, n, 0])),
                 Type::Pointer(_) => return false,
@@ -1501,9 +1505,12 @@ impl<'s> Types<'s> {
     /// The same for the result of a function, where one can be that of a parameter.
     pub fn result_leaves(&self, f: &FnSig) -> Option<Trouble> {
         let hidden = || f.generics.iter().flat_map(|g| g.opaque.iter().flatten()).filter(|of| !of.is_call());
-        let out = hidden().find_map(|of| Some(crate::traits::unwritten(of, self.leaves_out(of)?)))
-            .or_else(|| hidden().flat_map(|of| of.parts()).chain([&f.ret]).find_map(|t| self.leaves(t, false)))?;
+        let out = hidden().find_map(|of| self.unsaid(of, true)).or_else(|| hidden().flat_map(|of| of.parts()).chain([&f.ret]).find_map(|t| self.leaves_in(t, false, true)))?;
         self.elided(f).is_err().then_some(out)
+    }
+    fn unsaid(&self, of: &crate::TraitRef, anon: bool) -> Option<Trouble> {
+        let n = if anon { of.lives.iter().filter(|l| **l == ANON).count() } else { 0 };
+        Some(crate::traits::unwritten(of, if n > 0 { n } else { self.leaves_out(of)? }))
     }
     /// Where the lifetimes come from that the result of a function leaves out: a parameter, and
     /// the lifetime there. Or else how many there are to choose from.
@@ -1637,7 +1644,7 @@ impl<'s> Types<'s> {
     pub fn filled<'t>(&self, of: &'t crate::TraitRef) -> Result<Cow<'t, crate::TraitRef>, Trouble> {
         let mut all = vec![];
         for p in &of.args { self.lifetimes(p, &mut all) }
-        if crate::written::sources(&all) != 1 && let Some(t) = of.assoc.iter().find_map(|a| self.leaves(&a.1, false)) { return Err(t) }
+        if crate::written::sources(&all) != 1 && let Some(t) = of.assoc.iter().find_map(|a| self.leaves_in(&a.1, false, true)) { return Err(t) }
         for a in &of.assoc { self.lifetimes(&a.1, &mut all) }
         if !all.contains(&ANON) { return Ok(Cow::Borrowed(of)) }
         let mut of = of.clone();
@@ -1651,7 +1658,7 @@ impl<'s> Types<'s> {
     }
     /// The lifetimes that are new ones for each call of `fn(A) -> B`, as a number: for each slot of the
     /// parameters and the result 4 bits, which are 0 or say which one it is, by the order in which they come.
-    fn new_lives(&self, of: &crate::TraitRef) -> Result<u64, Trouble> {
+    pub fn new_lives(&self, of: &crate::TraitRef) -> Result<u64, Trouble> {
         // Copies are not checked again, and there every type stands for all of these.
         if self.in_copy { return Ok(0) }
         let of = self.filled(of)?;

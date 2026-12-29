@@ -5,9 +5,9 @@ use crate::consts::Tree;
 use crate::run::{Machine, Stop};
 use crate::{Body, FnSig, Helper, Known, Item, Lowered, Sig, Sigs, Type, scan};
 use crate::written::{ANON, FIRST, LINK, Lt};
-use pon_ir::SymId;
+use pon_ir::{Platform, SymId};
 use std::collections::HashMap;
-use std::sync::{Arc, MutexGuard, OnceLock, atomic::{AtomicUsize, Ordering::Relaxed}};
+use std::sync::{Arc, MutexGuard, OnceLock, atomic::{AtomicU8, AtomicUsize, Ordering::Relaxed}};
 
 /// Numbers from here on belong to the items of `std.pon`, and those from `MADE` on to functions
 /// that are made when something needs them.
@@ -312,7 +312,16 @@ impl Sigs {
 }
 
 /// The items of `std.pon`, and the traits in it that the compiler knows.
-pub(crate) struct Std { pub(crate) sigs: Sigs, pub(crate) known: Vec<SymId>, pub(crate) calls: [SymId; 3], pub(crate) operators: Vec<SymId>, pub(crate) sized: SymId }
+pub(crate) struct Std {
+    pub(crate) sigs: Sigs,
+    pub(crate) known: Vec<SymId>,
+    pub(crate) calls: [SymId; 3],
+    pub(crate) operators: Vec<SymId>,
+    pub(crate) sized: SymId,
+    pub(crate) box_sym: SymId,
+    pub(crate) pointer_sym: SymId,
+    impls: OnceLock<Impls>,
+}
 pub(crate) struct StdOrigin { pub(crate) file: &'static str, pub(crate) line: u32 }
 pub(crate) fn build_std_from(files: &[(&'static str, &str)]) -> Result<(Std, Vec<StdOrigin>), Vec<String>> {
     let items = scan_files(files)?;
@@ -329,16 +338,48 @@ pub(crate) fn build_std_from(files: &[(&'static str, &str)]) -> Result<(Std, Vec
     let calls = ["Fn", "FnMut", "FnOnce"].map(&mut find);
     let operators = ["", "Assign"].iter().flat_map(|end| OPERATORS.iter().map(move |o| format!("{}{end}", o.0))).chain(["Neg".into(), "Not".into()]).map(|n| find(&n)).collect();
     let sized = find("Sized");
-    Ok((Std { sigs, known, calls, operators, sized }, origins))
+    let box_sym = sigs.lookup("Box").map_or(SymId(0), |(s, _)| SymId(s.0 | STD));
+    let pointer_sym = sigs.lookup("FnPointer").map_or(SymId(0), |(s, _)| SymId(s.0 | STD));
+    Ok((Std { sigs, known, calls, operators, sized, box_sym, pointer_sym, impls: OnceLock::new() }, origins))
 }
+static TARGET_PLATFORM: AtomicU8 = AtomicU8::new(Platform::host() as u8);
+pub fn set_target(platform: Platform) { TARGET_PLATFORM.store(platform as u8, Relaxed); }
+#[inline]
+pub(crate) fn target_platform() -> Platform {
+    match TARGET_PLATFORM.load(Relaxed) {
+        0 => Platform::MacArm64,
+        1 => Platform::MacX64,
+        2 => Platform::LinuxArm64,
+        3 => Platform::LinuxX64,
+        4 => Platform::WinX64,
+        _ => Platform::host(),
+    }
+}
+#[inline]
+pub(crate) fn is_host_platform() -> bool { TARGET_PLATFORM.load(Relaxed) == Platform::host() as u8 }
+#[cfg(test)]
 pub(crate) fn build_std_live() -> Std {
     build_std_from(STD_FILES).unwrap_or_else(|e| panic!("library scan failed:\n{}", e.join("\n"))).0
 }
 fn std() -> &'static Std {
-    static ALL: OnceLock<Std> = OnceLock::new();
-    ALL.get_or_init(build_std_live)
+    match target_platform() {
+        Platform::MacArm64 | Platform::MacX64 | Platform::WinX64 => {
+            static ALL: OnceLock<Std> = OnceLock::new();
+            ALL.get_or_init(|| build_std_from(STD_FILES_DARWIN).unwrap_or_else(|e| panic!("library scan failed:\n{}", e.join("\n"))).0)
+        }
+        Platform::LinuxArm64 => {
+            static ALL: OnceLock<Std> = OnceLock::new();
+            ALL.get_or_init(|| build_std_from(STD_FILES_LINUX_ARM64).unwrap_or_else(|e| panic!("library scan failed:\n{}", e.join("\n"))).0)
+        }
+        Platform::LinuxX64 => {
+            static ALL: OnceLock<Std> = OnceLock::new();
+            ALL.get_or_init(|| build_std_from(STD_FILES_LINUX_X64).unwrap_or_else(|e| panic!("library scan failed:\n{}", e.join("\n"))).0)
+        }
+    }
 }
-pub(crate) const STD_FILES: &[(&str, &str)] = &[
+const LINUX_ARCH_ARM64: &str = "fn sys_stat_mode_off() -> usize { 16 }\nfn sys_o_dir_nofollow() -> i32 { 0x8c000 }\nfn sys_nr_newfstatat() -> i64 { 79 }\nfn sys_nr_fstat() -> i64 { 80 }\n";
+const LINUX_ARCH_X64: &str = "fn sys_stat_mode_off() -> usize { 24 }\nfn sys_o_dir_nofollow() -> i32 { 0xb0000 }\nfn sys_nr_newfstatat() -> i64 { 262 }\nfn sys_nr_fstat() -> i64 { 5 }\n";
+const STD_FILES_DARWIN: &[(&str, &str)] = &[
     ("crates/pon_front/src/std.pon", include_str!("std.pon")),
     ("crates/pon_front/src/collections.pon", include_str!("collections.pon")),
     ("crates/pon_front/src/process.pon", include_str!("process.pon")),
@@ -350,11 +391,72 @@ pub(crate) const STD_FILES: &[(&str, &str)] = &[
     ("crates/pon_front/src/shared.pon", include_str!("shared.pon")),
     ("crates/pon_front/src/atomic.pon", include_str!("atomic.pon")),
 ];
+const STD_FILES_LINUX_ARM64: &[(&str, &str)] = &[
+    ("crates/pon_front/src/std.pon", include_str!("std.pon")),
+    ("crates/pon_front/src/collections.pon", include_str!("collections.pon")),
+    ("crates/pon_front/src/process.pon", include_str!("process.pon")),
+    ("crates/pon_front/src/sys_linux.pon", include_str!("sys_linux.pon")),
+    ("crates/pon_front/src/sys_linux_arm64.pon", LINUX_ARCH_ARM64),
+    ("crates/pon_front/src/fs.pon", include_str!("fs.pon")),
+    ("crates/pon_front/src/time.pon", include_str!("time.pon")),
+    ("crates/pon_front/src/io.pon", include_str!("io.pon")),
+    ("crates/pon_front/src/extras.pon", include_str!("extras.pon")),
+    ("crates/pon_front/src/shared.pon", include_str!("shared.pon")),
+    ("crates/pon_front/src/atomic.pon", include_str!("atomic.pon")),
+];
+const STD_FILES_LINUX_X64: &[(&str, &str)] = &[
+    ("crates/pon_front/src/std.pon", include_str!("std.pon")),
+    ("crates/pon_front/src/collections.pon", include_str!("collections.pon")),
+    ("crates/pon_front/src/process.pon", include_str!("process.pon")),
+    ("crates/pon_front/src/sys_linux.pon", include_str!("sys_linux.pon")),
+    ("crates/pon_front/src/sys_linux_x64.pon", LINUX_ARCH_X64),
+    ("crates/pon_front/src/fs.pon", include_str!("fs.pon")),
+    ("crates/pon_front/src/time.pon", include_str!("time.pon")),
+    ("crates/pon_front/src/io.pon", include_str!("io.pon")),
+    ("crates/pon_front/src/extras.pon", include_str!("extras.pon")),
+    ("crates/pon_front/src/shared.pon", include_str!("shared.pon")),
+    ("crates/pon_front/src/atomic.pon", include_str!("atomic.pon")),
+];
+#[cfg(not(target_os = "linux"))]
+pub(crate) const STD_FILES: &[(&str, &str)] = STD_FILES_DARWIN;
+#[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+pub(crate) const STD_FILES: &[(&str, &str)] = STD_FILES_LINUX_ARM64;
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+pub(crate) const STD_FILES: &[(&str, &str)] = STD_FILES_LINUX_X64;
+#[cfg(not(target_os = "linux"))]
 pub(crate) const STD_TEXT: &str = concat!(
     include_str!("std.pon"),
     include_str!("collections.pon"),
     include_str!("process.pon"),
     include_str!("sys_darwin.pon"),
+    include_str!("fs.pon"),
+    include_str!("time.pon"),
+    include_str!("io.pon"),
+    include_str!("extras.pon"),
+    include_str!("shared.pon"),
+    include_str!("atomic.pon"),
+);
+#[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+pub(crate) const STD_TEXT: &str = concat!(
+    include_str!("std.pon"),
+    include_str!("collections.pon"),
+    include_str!("process.pon"),
+    include_str!("sys_linux.pon"),
+    "fn sys_stat_mode_off() -> usize { 16 }\nfn sys_o_dir_nofollow() -> i32 { 0x8c000 }\nfn sys_nr_newfstatat() -> i64 { 79 }\nfn sys_nr_fstat() -> i64 { 80 }\n",
+    include_str!("fs.pon"),
+    include_str!("time.pon"),
+    include_str!("io.pon"),
+    include_str!("extras.pon"),
+    include_str!("shared.pon"),
+    include_str!("atomic.pon"),
+);
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+pub(crate) const STD_TEXT: &str = concat!(
+    include_str!("std.pon"),
+    include_str!("collections.pon"),
+    include_str!("process.pon"),
+    include_str!("sys_linux.pon"),
+    "fn sys_stat_mode_off() -> usize { 24 }\nfn sys_o_dir_nofollow() -> i32 { 0xb0000 }\nfn sys_nr_newfstatat() -> i64 { 262 }\nfn sys_nr_fstat() -> i64 { 5 }\n",
     include_str!("fs.pon"),
     include_str!("time.pon"),
     include_str!("io.pon"),
@@ -497,8 +599,7 @@ pub const BOXED: u32 = 1;
 pub fn is_box(sym: SymId) -> bool {
     if !is_std(sym) { return false }
     if let Some(p) = crate::pre::get() { return p.box_sym == sym }
-    static BOX: OnceLock<u32> = OnceLock::new();
-    *BOX.get_or_init(|| std_item("Box").map_or(0, |i| i.0.0)) == sym.0
+    std().box_sym == sym
 }
 /// The library's types whose contents change behind a `&`.
 pub fn is_atomic(name: &str) -> bool { name.starts_with("Atomic") && name != "AtomicOrdering" }
@@ -506,8 +607,7 @@ pub fn is_cell(sym: SymId, sigs: &Sigs) -> bool { is_std(sym) && { let name = si
 /// The type of pointers to functions.
 pub fn pointer_sym() -> SymId {
     if let Some(p) = crate::pre::get() { return p.pointer_sym }
-    static POINTER: OnceLock<u32> = OnceLock::new();
-    SymId(*POINTER.get_or_init(|| std_item("FnPointer").map_or(0, |i| i.0.0)))
+    std().pointer_sym
 }
 /// What the library has in its `impl` blocks for a type, such as `i32`, `[]` or `str`.
 pub fn std_members(owner: &str) -> impl Iterator<Item = &'static str> {
@@ -616,6 +716,8 @@ pub struct Impls {
     written: HashMap<SymId, WrittenTraits>,
     pub(crate) std_written: Vec<WrittenTraits>,
     ref_written: u16,
+    /// Those with `fn(A)` or `dyn Fn(A)` in their header.
+    pub(crate) by_call: Vec<SymId>,
 }
 
 /// `t` with these lifetimes and types for those that its declaration has as parameters.
@@ -788,10 +890,13 @@ fn record_written(sigs: &Sigs, std: bool, k: usize, trait_sym: SymId, imp: SymId
 /// `tests`: also what is there only for them.
 fn list_impls(sigs: &Sigs, std: bool, known: Option<&[SymId]>, tests: bool) -> Impls {
     let mut all = Impls::default();
+    let mut aliases = false;
     for (i, s) in sigs.syms.iter().enumerate().filter(|s| tests || !s.1.testing) {
         let sym = SymId(i as u32 | if std { STD } else { 0 });
         if let Some(Sig::Trait(t)) = &s.sig { for m in &t.methods { all.methods.entry(m.name.clone()).or_default().push(sym) } }
+        if let Some(Sig::Alias(a)) = &s.sig { aliases |= crate::block::has_call(&a.ty) }
         let Some(Sig::Impl(s)) = &s.sig else { continue };
+        if !std && crate::block::by_call(s, crate::block::has_call) { all.by_call.push(sym) }
         let Some((of, _)) = (if std {
             let n = s.of.name.strip_prefix("::").unwrap_or(&s.of.name);
             sigs.lookup(n).map(|(id, sig)| (SymId(id.0 | STD), sig))
@@ -801,6 +906,10 @@ fn list_impls(sigs: &Sigs, std: bool, known: Option<&[SymId]>, tests: bool) -> I
         all.of.entry(of).or_default().push(sym);
     }
     if !std {
+        if aliases {
+            let named = |i: &SymId| matches!(sigs.signature(*i), Some(Sig::Impl(s)) if crate::block::by_call(s, |t| crate::block::names_call(sigs, t, 0)));
+            all.by_call = all.of.values().flatten().copied().filter(named).collect();
+        }
         for v in all.methods.values_mut() { v.sort_by_key(|&s| sigs.order(s)); }
         for v in all.of.values_mut() { v.sort_by_key(|&s| sigs.order(s)); }
     }
@@ -824,14 +933,13 @@ pub(crate) fn build_std_impls_live(sigs: &Sigs, known: &[SymId]) -> Impls {
     list_impls(sigs, true, Some(known), true)
 }
 fn std_impls() -> &'static Impls {
-    static ALL: OnceLock<Impls> = OnceLock::new();
-    ALL.get_or_init(|| {
-        let st = std();
-        build_std_impls_live(&st.sigs, &st.known)
-    })
+    let st = std();
+    st.impls.get_or_init(|| build_std_impls_live(&st.sigs, &st.known))
 }
 impl Sigs {
     fn own_impls(&self, tests: bool) -> &Impls { if tests { self.known_impls.get_or_init(|| list_impls(self, false, None, true)) } else { self.known_impls_without.get_or_init(|| list_impls(self, false, None, false)) } }
+    /// The implementations of the file for types such as `fn(A)` and `dyn Fn(A)`, or for what has one in it.
+    pub(crate) fn impls_by_call(&self) -> &[SymId] { &self.own_impls(true).by_call }
     /// The traits that have a function of this name.
     pub(crate) fn traits_with(&self, name: &str, tests: bool) -> impl Iterator<Item = SymId> + 'static {
         let own = if self.has_impls() { self.own_impls(tests).methods.get(name).cloned() } else { None };
@@ -950,25 +1058,46 @@ mod tests {
         }
     }
 
-    // The numbers of errors in the library are those of the Mac, and `std` here has those of the computer it runs on.
+    // Checks that `sys_kind` in the host's `sys_*.pon` matches Rust's `std::io::ErrorKind`.
     #[test]
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     fn io_error_kinds_match_rust() {
-        let sigs = Sigs::default();
-        let of = std_item("error_kind").expect("error_kind in sys_darwin.pon").0;
-        let sym = sigs.make(Made::Copy { of, args: vec![] });
-        let lowered = crate::provide(sym, &sigs).expect("lower error_kind");
+        let src = "fn check(code: i32) -> String { format!(\"{:?}\", std::io::Error::from_raw_os_error(code).kind()) }\n";
+        let items = crate::scan(src).expect("scan");
+        let mut sigs = Sigs::new();
+        for item in &items {
+            let s = sigs.intern(&item.name);
+            sigs.set(s, Some(item.sig.clone()));
+        }
+        let check_sym = sigs.lookup("check").unwrap().0;
+        let lowered = crate::lower_fn(src, &items[0], &sigs).expect("lower check");
         let mut funcs = vec![lowered.ir];
         assert_eq!(crate::complete(&mut funcs, &sigs), None);
         let mut interp = pon_ssa::ir::Interp::new(&funcs, true, 1_000_000);
-        let out = interp.state.mem.malloc(16).unwrap();
-        for code in 1..=106i32 {
-            interp.call(sym, &[out, code as u32 as u64]).unwrap();
+        let out = interp.state.mem.malloc(24).unwrap();
+        let max_code = if cfg!(target_os = "linux") { 133 } else { 106 };
+        for code in 1..=max_code {
+            interp.call(check_sym, &[out, code as u32 as u64]).unwrap();
             let ptr = u64::from_le_bytes(interp.state.mem.read(out, 8).unwrap().try_into().unwrap());
             let len = u64::from_le_bytes(interp.state.mem.read(out + 8, 8).unwrap().try_into().unwrap());
             let got = std::str::from_utf8(interp.state.mem.read(ptr, len).unwrap()).unwrap();
             let want = format!("{:?}", std::io::Error::from_raw_os_error(code).kind());
             assert_eq!(got, want, "errno {code}");
+        }
+    }
+
+    #[test]
+    fn linux_stdlib_scans_and_checks_cleanly() {
+        for files in [STD_FILES_LINUX_ARM64, STD_FILES_LINUX_X64] {
+            let (st, _) = build_std_from(files).expect("sys_linux.pon scans cleanly");
+            assert!(st.sigs.lookup("sys_kind").is_some());
+            assert!(st.sigs.lookup("sys_open").is_some());
+            assert!(st.sigs.lookup("sys_stat").is_some());
+            assert!(st.sigs.lookup("sys_spawn").is_some());
+            assert!(st.sigs.lookup("current_exe").is_some());
+            assert!(st.sigs.lookup("temp_dir").is_some());
+            assert!(st.sigs.lookup("sys_stat_mode_off").is_some());
+            assert!(st.sigs.lookup("sys_nr_newfstatat").is_some());
         }
     }
 

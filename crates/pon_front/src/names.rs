@@ -204,7 +204,7 @@ pub fn is_module(path: &str) -> bool { MODULES.iter().any(|(m, _)| m.strip_prefi
 pub fn module_of(name: &str) -> Option<&'static str> { MODULES.iter().map(|m| m.0).find(|m| m.strip_suffix(name).is_some_and(|r| r.ends_with("::"))) }
 /// The path of what this name means without any `use`, if that is something of the library.
 pub fn everywhere(name: &str) -> Option<String> {
-    match name { "Some" | "None" => Some(format!("std::option::Option::{name}")), "Ok" | "Err" => Some(format!("std::result::Result::{name}")), "std" | "core" | "alloc" => Some("std".into()), _ if let Some(p) = PLAIN.iter().find(|p| crate::written::last(p) == name) => Some(p.to_string()), _ => is_prelude(name).then(|| item_of(name)).flatten() }
+    match name { "Some" | "None" => Some(format!("std::option::Option::{name}")), "Ok" | "Err" => Some(format!("std::result::Result::{name}")), "std" | "core" => Some("std".into()), _ if let Some(p) = PLAIN.iter().find(|p| crate::written::last(p) == name) => Some(p.to_string()), _ => is_prelude(name).then(|| item_of(name)).flatten() }
 }
 /// The path of the first item of the library with this name.
 pub fn item_of(name: &str) -> Option<String> { all().find(|(_, n, _)| *n == name).map(|(m, n, _)| format!("{m}::{n}")) }
@@ -293,7 +293,7 @@ fn tree(lx: &mut Lexer, diags: &mut Vec<Diag>, before: &str, out: &mut Vec<Impor
         // In a block, it matters whether a path begins in the module around that.
         if !itself {
             if !path.is_empty() { path += "::" }
-            path += if path.is_empty() && matches!(&*word, "core" | "alloc") { "std" } else { &word };
+            path += if path.is_empty() && word == "core" { "std" } else { &word };
         }
         if lx.tok == T::PathSep && !itself { lx.next(); continue }
         let (mut name, mut at) = (crate::written::last(&path).to_string(), at);
@@ -328,7 +328,7 @@ impl Sigs {
             let (first, rest) = path.split_once("::").map_or((&*path, None), |(a, b)| (a, Some(b)));
             let next = match (first, rest) {
                 ("crate" | "self", Some(rest)) => rest.to_string(),
-                ("core" | "alloc", Some(rest)) => format!("std::{rest}"),
+                ("core", Some(rest)) => format!("std::{rest}"),
                 ("std", _) => {
                     let short = plain(&path);
                     return if short.len() == path.len() { path } else { short.to_string().into() };

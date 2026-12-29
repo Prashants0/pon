@@ -91,7 +91,7 @@ pub struct Generics {
     /// Those among them that are numbers, as in `const N: usize`, and of which type.
     pub numbers: Vec<(u8, Prim)>,
     pub bounds: Vec<Bound>,
-    /// Those that may have no size, like `str`: `T: ?Sized`.
+    /// Those that may have no size, like `str`: `T: ?Sized`. Also types that nothing is asked of, as in `where T::Item: {}`.
     pub loose: Vec<Type>,
     /// The first lives at least as long as the second.
     pub outlives: Vec<(Lt, Lt)>,
@@ -287,6 +287,7 @@ pub fn unsettled<'g>(g: &'g Generics, this: &Type, of: Option<&TraitRef>, assoc:
             Type::Result(b) => { settles(&b.0, types, lives); settles(&b.1, types, lives) }
             Type::Of(o) => { for l in &o.lives { life(*l) } for a in &o.args { settles(a, types, lives) } }
             Type::Dyn(of) => { life(of.1); for a in of.0.parts() { settles(a, types, lives) } }
+            Type::Pointer(of) => for a in of.parts() { settles(a, types, lives) },
             _ => {}
         }
     }
@@ -449,7 +450,7 @@ impl Scope<'_> {
     /// The same for a type, of which those that the compiler knows have a short name.
     pub fn type_name(&self, name: Box<str>) -> Box<str> {
         let name = self.real(name);
-        if !(name.starts_with("std::") || name.starts_with("core::") || name.starts_with("alloc::")) { return name }
+        if !(name.starts_with("std::") || name.starts_with("core::")) { return name }
         let whole = name.split_once("::").map_or(String::new(), |(_, rest)| format!("std::{rest}"));
         let short = crate::names::plain(&whole);
         if short.len() < whole.len() { short.into() } else { name }
@@ -1128,10 +1129,20 @@ fn clauses(lx: &mut Lexer, diags: &mut Vec<Diag>, scope: &mut Scope) -> bool {
             let mut list = vec![];
             let (before, says) = ((scope.gen_.lasting.len(), scope.gen_.loose.len()), (lx.start.saturating_sub(1), lx.start));
             if bounds(lx, diags, scope, 0, &mut list, Some(&t)).is_none() { return false }
-            // Nobody would look at such a type.
-            if list.is_empty() && before == (scope.gen_.lasting.len(), scope.gen_.loose.len()) && !matches!(t, Type::Param(_)) {
-                diags.push(diag("unsupported", says.0, says.1, "a type that nothing is asked of is not supported in a `where`; leave it out".into()));
+            let outer = scope.gen_.around.as_ref().map_or(0, |a| a.gen_.types.len());
+            if scope.gen_.loose.len() > before.1 && !matches!(t, Type::Param(i) if i as usize >= outer && &*scope.gen_.types[i as usize] != "Self") {
+                diags.push(diag("syntax", says.0, says.1, "`?Sized` can only be said of a type parameter, where that is declared".into()));
                 return false;
+            }
+            // `X: {}` only says that there is such a type, not even that it has a size: see `Types::enter`.
+            if list.is_empty() && before == (scope.gen_.lasting.len(), scope.gen_.loose.len()) && !matches!(t, Type::Param(_)) {
+                let mut plain = t.lifetimes().is_empty();
+                t.walk(&mut |t| plain &= !matches!(t, Type::Ref(..) | Type::RefMut(..) | Type::Str | Type::Slice(_) | Type::Dyn(_) | Type::Pointer(_)));
+                if !plain {
+                    diags.push(diag("unsupported", says.0, says.1, "a type that nothing is asked of is not supported in a `where` if it has references or no size; leave it out".into()));
+                    return false;
+                }
+                scope.gen_.loose.push(t.clone());
             }
             scope.gen_.bounds.extend(list.into_iter().map(|of| Bound { ty: t.clone(), of }));
             scope.bound.truncate(mark);

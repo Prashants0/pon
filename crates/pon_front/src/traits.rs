@@ -184,6 +184,30 @@ impl<'s> Types<'s> {
 
     // -------------------------------------------- What a function says of its parameters
 
+    /// The types that a header only names, as in `where T::Item: {}` or `T::Item: 'a`, must be there, with all that they ask for themselves.
+    #[cold]
+    fn nothing_asked(&mut self, sym: SymId, g: &Generics) -> Result<(), Trouble> {
+        let all = g.loose.iter().map(|t| (t, true)).chain(g.lasting.iter().map(|l| (&l.0, false)));
+        for (t, only) in all.filter(|t| !matches!(t.0, Type::Param(_) | Type::Opaque(_))) {
+            let t = self.resolve_unsized(t)?;
+            // That there is a `Self::Item` follows from the trait, which would have to be shown first.
+            if only && self.trait_sig(sym).is_some() && self.any(&self.vars, t, &|t| is_param(t) && self.param(t).of.as_ref().is_some_and(|o| o.0.of == sym)) {
+                return Err(Trouble::Report("unsupported", "in the header of a trait, nothing can be said here of its own types without asking for a trait; leave it out".into(), None));
+            }
+            if let Some(m) = self.ill_formed(t) { return Err(Trouble::Report("missing-trait", m, None)) }
+        }
+        Ok(())
+    }
+    /// The same for a function without type parameters, for which nobody else looks at what stands in the `where`.
+    #[cold]
+    pub fn where_types(&mut self, sym: SymId, g: &Generics) -> Result<(), Trouble> {
+        for b in &g.bounds {
+            let t = self.resolve_unsized(&b.ty)?;
+            self.trait_ref(t, &b.of)?;
+        }
+        self.nothing_asked(sym, g)
+    }
+
     /// The type parameters of `sym`, which is checked now, become types of which only the bounds are
     /// known. Gives what is wrong with one of those. `known`: traits that all of them have.
     pub fn enter(&mut self, sym: SymId, known: u16) -> Result<(), Trouble> {
@@ -207,8 +231,7 @@ impl<'s> Types<'s> {
             if let Some(clash) = self.contradiction() { return Err(clash) }
             if left.len() == count { return wrong.map_or(Ok(()), Err) }
         }
-        // `T::Name: 'a` too must be a type.
-        if !self.frame.std { for (t, _) in g.lasting.iter().filter(|l| !matches!(l.0, Type::Param(_) | Type::Opaque(_))) { self.resolve_unsized(t)?; } }
+        if !self.frame.std && !(g.loose.is_empty() && g.lasting.is_empty()) { self.nothing_asked(sym, g)? }
         // What a trait says of its own types is looked at when something asks for them.
         if let Some(t) = self.trait_sig(sym) && !is_std(sym) {
             for a in t.assoc.iter().filter(|a| a.bounds.len() > 1) {
@@ -693,6 +716,7 @@ impl<'s> Types<'s> {
             Type::Named(n) => named(n, v),
             Type::Of(o) => named(&o.name, v),
             Type::Dyn(of) => self.as_struct(v).is_some_and(|s| s.object && Some(s.markers) == self.marker_bits(&of.2, is_std(sym)) && self.look_trait(&of.0.name, is_std(sym)) == Some(s.sym)),
+            Type::Pointer(_) => self.is_pointer(v),
             Type::Ref(_, t) if **t == Type::Str => v == REF_STR,
             Type::Ref(_, t) if v == REF_STR => matches!(**t, Type::Param(_)),
             Type::Ref(_, t) if self.kind(v) == Some(Kind::Ref) => self.get(v).is_some_and(|d| self.head_fits(sym, t, d.elem)),
@@ -752,7 +776,7 @@ impl<'s> Types<'s> {
     }
     /// Is a struct's trait the derived one, or missing, so that no `impl` says more?
     fn derives(&self, s: &Struct, k: Known) -> bool {
-        if instance::is_made(s.sym) { return true }
+        if instance::is_made(s.sym) || s.sym == instance::pointer_sym() && matches!(k, Known::Clone | Known::Copy) { return true }
         matches!(self.sigs.signature(s.sym), Some(Sig::Struct(d)) if d.derives & k.bit() != 0)
     }
 
@@ -930,6 +954,14 @@ impl<'s> Types<'s> {
             Type::Named(n) => return self.as_struct(t).is_some_and(|s| self.sigs.look(n, std).map(|f| f.0) == Some(s.sym)),
             Type::Of(o) => (self.as_struct(t).is_some_and(|s| self.sigs.look(&o.name, std).map(|f| f.0) == Some(s.sym)), o.args.iter().collect()),
             Type::Dyn(of) => (self.as_struct(t).is_some_and(|s| s.object && Some(s.markers) == self.marker_bits(&of.2, std) && s.closure.is_none() && self.look_trait(&of.0.name, std) == Some(s.sym)), self.object_parts(&of.0)),
+            Type::Pointer(of) => {
+                let [params, ret, binds] = parts[..] else { return false };
+                // What stands for a parameter is not known to `new_lives`, so such a one may have no references.
+                let (mut open, mut lives) = (false, false);
+                for p in of.parts() { p.walk(&mut |t| { open |= matches!(t, Type::Param(_)); lives |= matches!(t, Type::Ref(..) | Type::RefMut(..)) }) }
+                let new = if open && !self.in_copy { (!lives).then_some(0) } else { self.new_lives(of).ok() };
+                return self.is_pointer(t) && new.is_some() && new == self.number_of(vars.find(binds)) && of.parts().zip([params, ret]).all(|(w, t)| self.is_like(vars, w, t, std, env));
+            }
             Type::Vec(t) => (kind == Some(Kind::Vec), vec![t]),
             Type::Slice(t) => (kind == Some(Kind::Slice), vec![t]),
             Type::Option(t) => (kind == Some(Kind::Option), vec![t]),
