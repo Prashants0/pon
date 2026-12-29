@@ -27,6 +27,8 @@ pub trait Stages: Sync {
     fn compile_provided(&self, f: &IrFn) -> Arc<CompiledFn> { Arc::new(self.compile(f)) }
     /// For a closure, the function that it stands in, with which it is lowered.
     fn closure_in(&self, sym: SymId, sigs: &Self::Sigs) -> Option<SymId> { let _ = (sym, sigs); None }
+    /// The item that a copy of a generic function, or a closure, was written in.
+    fn origin(&self, sym: SymId, sigs: &Self::Sigs) -> Option<SymId> { let _ = (sym, sigs); None }
     /// Why a function of a program without errors could not be provided, and which one of the program is at fault.
     /// If a function could not be made and that is a fault of the compiler: which.
     fn lost(&self, sigs: &Self::Sigs) -> Option<String> { let _ = sigs; None }
@@ -98,6 +100,7 @@ impl Stages for Real {
     }
     fn brought<'a>(&self, sigs: &'a Self::Sigs, is: &str, words: &mut Vec<&'a str>) { sigs.brought(is, words) }
     fn label(&self, sym: SymId, sigs: &Self::Sigs) -> String { pon_front::label(sym, sigs) }
+    fn origin(&self, sym: SymId, sigs: &Self::Sigs) -> Option<SymId> { pon_front::origin(sym, sigs) }
     fn optimize<'a>(&self, f: &'a IrFn, body: &dyn Fn(SymId) -> Option<&'a IrFn>, uses: &dyn Fn(SymId) -> Use) -> (CompiledFn, Vec<SymId>) {
         let o = pon_opt::optimize_in_program_for(f, body, uses, pon_opt::Options { overflow_checks: false, ..Default::default() }, self.platform);
         (pon_emit::emit_for(&o.func, self.platform), o.consulted)
@@ -845,6 +848,14 @@ impl<S: Stages> Engine<S> {
         }
     }
 
+    /// The line where function `i` begins, from which its panics count. One of the library has no place in the file.
+    fn line(&self, i: usize) -> u32 {
+        let item = if i < self.items.len() { Some(i) } else {
+            self.stages.origin(self.fns[i].sym, &self.sigs).and_then(|s| self.index.get(&s)).map(|&i| i as usize)
+        };
+        item.and_then(|i| self.items.get(i)).map_or(1, |it| it.line)
+    }
+
     /// The compiled program as it is now, unaffected by later updates.
     /// Call only when there are no errors. For `release`, call `optimize` first;
     /// functions that `main` cannot reach then still have their quick code.
@@ -853,9 +864,7 @@ impl<S: Stages> Engine<S> {
             Some(o) if release => o.code.clone(),
             _ => f.code.clone().unwrap_or_default(),
         };
-        // A panic in a provided function has no place in the file.
-        let lines = self.items.iter().map(|i| i.line).chain(std::iter::repeat(1));
-        let funcs = self.fns.iter().zip(lines).map(|(f, line)| (f.sym, line, code(f))).collect();
+        let funcs = self.fns.iter().enumerate().map(|(i, f)| (f.sym, self.line(i), code(f))).collect();
         let (mut ends, mut calls) = (Vec::with_capacity(self.fns.len()), vec![]);
         for f in &self.fns {
             calls.extend(f.callees.iter().filter_map(|c| self.index.get(c).copied()));
@@ -901,11 +910,10 @@ impl<S: Stages> Engine<S> {
                 Some(o) if release => &o.code,
                 _ => st.code.as_deref().unwrap_or(&EMPTY),
             };
-            let line = self.items.get(i).map_or(1, |it| it.line);
-            funcs.push(ProgramFn { sym: st.sym, line, code });
+            funcs.push(ProgramFn { sym: st.sym, file: 0, line: self.line(i), code });
             sym_nums.push(i as u32);
         }
-        let prog = Program { file_name, funcs, runtime, main };
+        let prog = Program { files: vec![file_name], funcs, runtime, main };
         f(&prog, &sym_nums)
     }
 
@@ -1041,8 +1049,8 @@ impl Snapshot {
             work.extend(&self.calls[from..self.ends[i]]);
         }
         let funcs = self.funcs.iter().zip(&seen).filter(|(_, s)| **s)
-            .map(|((sym, line, code), _)| ProgramFn { sym: *sym, line: *line, code }).collect();
-        Program { file_name, funcs, runtime, main }
+            .map(|((sym, line, code), _)| ProgramFn { sym: *sym, file: 0, line: *line, code }).collect();
+        Program { files: vec![file_name], funcs, runtime, main }
     }
 }
 

@@ -166,7 +166,7 @@ impl Flow<'_, '_, '_> {
             P::Or => {}
             P::Tuple | P::Variant | P::Struct | P::List => {
                 let s = self.follow(s, refs);
-                if self.full && !look { self.said(says::PATTERN | id, s.place.ty, s.place.val, (p.start, p.end)) }
+                if self.full && !look { self.said(says::PATTERN | id, s.place.ty, s.place.val, (p.start, p.end)); }
                 for (i, q) in children(self.p, self.tt, &p, s.place.ty) { let s = self.inside(&s, i); self.bind(q, &s, look) }
             }
             P::Bind => {

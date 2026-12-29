@@ -27,6 +27,7 @@ pub fn print(f: &Func) -> String {
                 Op::Cast(a) => format!("Cast {:?} {}", f.ty(a), val(a)),
                 Op::Select { cond, a, b } => format!("Select {}, {}, {}", val(cond), val(a), val(b)),
                 Op::MulHi { a, b } => format!("MulHi {}, {}", val(a), val(b)),
+                Op::Fma { a, b, c } => format!("Fma {}, {}, {}", val(a), val(b), val(c)),
                 Op::Bit { op, a } => format!("{op:?} {}", val(a)),
                 Op::Rotate { left, a, b } => format!("{} {}, {}", if left { "RotateLeft" } else { "RotateRight" }, val(a), val(b)),
                 Op::DivUnchecked { a, b } => format!("DivUnchecked {}, {}", val(a), val(b)),

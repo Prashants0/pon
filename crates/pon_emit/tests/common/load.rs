@@ -18,6 +18,8 @@ pub const CLOBBER_F: u32 = 1_000_004;
 pub const CLOBBER_MIX: u32 = 1_000_005;
 
 pub fn fn_line(sym: SymId) -> u32 { sym.0 * 1000 + 17 }
+/// What `Target::FnLine` is the address of, and the name of the file right behind it.
+fn fn_place(sym: SymId) -> Vec<u8> { [&fn_line(sym).to_le_bytes()[..], &8u32.to_le_bytes(), b"dir/test file.pon\0"].concat() }
 
 unsafe extern "C" {
     fn mmap(addr: *mut c_void, len: usize, prot: c_int, flags: c_int, fd: c_int, off: i64) -> *mut c_void;
@@ -512,8 +514,6 @@ impl Image {
         });
         let clobbers = [(CLOBBER1, pon_emit_test_clobber1 as unsafe extern "C" fn()), (CLOBBER8, pon_emit_test_clobber8), (CLOBBER_F, pon_emit_test_clobber_f), (CLOBBER_MIX, pon_emit_test_clobber_mix)]
             .map(|(sym, hook)| (SymId(sym), veneer(hook, 0)));
-        let file_name = image.len();
-        image.extend(b"dir/test file.pon\0");
 
         let mut by_sym: HashMap<SymId, usize> = funcs.iter().zip(&code_at).map(|((s, _), &a)| (*s, a)).collect();
         by_sym.extend(clobbers);
@@ -526,7 +526,7 @@ impl Image {
                     lines.entry(s).or_insert_with(|| {
                         let at = image.len().next_multiple_of(4);
                         image.resize(at, 0);
-                        image.extend(fn_line(s).to_le_bytes());
+                        image.extend(fn_place(s));
                         at
                     });
                 }
@@ -536,7 +536,7 @@ impl Image {
         for ((c, sym), &code) in all.iter().zip(&code_at) {
             let line = image.len().next_multiple_of(4);
             image.resize(line, 0);
-            image.extend(fn_line(*sym).to_le_bytes());
+            image.extend(fn_place(*sym));
             let strs: Vec<usize> = c
                 .strs
                 .iter()
@@ -573,7 +573,6 @@ impl Image {
                     Target::Table(n) => tables[n as usize],
                     Target::FnLine => line,
                     Target::FnLineOf(s) => lines[&s],
-                    Target::FileName => file_name,
                     // It stands before the image.
                     Target::Heap => 0usize.wrapping_sub(HEAP_SIZE),
                 } as i64;

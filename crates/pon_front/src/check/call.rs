@@ -583,7 +583,7 @@ impl<'p, 's> Checker<'_, 'p, 's> {
     /// A method of the trait `of` was found for `t`.
     fn must_be_sure(&mut self, of: SymId, t: Tv, name: &[u8], at: (u32, u32)) {
         if self.tt.modules().is_none() || self.is_given(of, t) || self.surely(of, at.0) != Some(false) { return }
-        let m = format!("`{}` is a function of the trait `{1}`, and more than one `*` brings a trait of this name; write out in a `use` which one is meant", String::from_utf8_lossy(name), self.sigs.name(of));
+        let m = format!("`{}` is a function of the trait `{1}`, and more than one `*` brings a trait of this name; rustc takes one of them with a warning, Pon wants a `use` that writes out which one is meant", String::from_utf8_lossy(name), self.sigs.name(of));
         self.report("ambiguous", at, m, None);
     }
     /// Is `t` a type parameter of which a bound says that it has this trait? Then the trait need not be in scope.
@@ -648,6 +648,7 @@ impl<'p, 's> Checker<'_, 'p, 's> {
         // rustc lints method syntax and the two free fences, but not UFCS.
         if n.c == 1 { self.check_order(c.sym, n); }
         self.c.calls.push(Called { node: id, key: self.key_of(id), sym: c.sym, env: c.env.clone(), stars: 0, borrow: None });
+        if crate::lower::guarded_std_int(self.sigs, c.sym).is_some() { self.heavy = true; }
         self.say(id, c.says.clone());
         ret
     }
@@ -885,6 +886,7 @@ impl<'p, 's> Checker<'_, 'p, 's> {
         self.pass_types(id, rest, (&params[1..], ret), at, exp);
         self.check_order(callee.sym, rest);
         self.c.calls.push(Called { node: id, key: self.key_of(id), sym: callee.sym, env: callee.env, stars: pick.stars, borrow: pick.borrow });
+        if crate::lower::guarded_std_int(self.sigs, callee.sym).is_some() { self.heavy = true; }
         self.say(id, callee.says);
         ret
     }

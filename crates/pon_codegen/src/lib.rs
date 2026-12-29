@@ -31,7 +31,7 @@
 //! | x0 | Below 16: a `T_*` trap number, an index into [`TRAP_MESSAGES`]. Otherwise the address of a NUL-terminated message, which may contain `%`. All 64 bits count. |
 //! | w1 | `Pos::line`, relative to the `fn` line |
 //! | w2 | `Pos::col` |
-//! | x3 | Address of the u32 line of the `fn` keyword: `Target::FnLine`, or `Target::FnLineOf` for inlined code |
+//! | x3 | Address of the line of the `fn` keyword and of the way to the name of its file: `Target::FnLine`, or `Target::FnLineOf` for inlined code |
 //!
 //! It prints line `*x3 + w1` and clobbers everything. Messages come from
 //! `CompiledFn::strs` through `Target::Str`. This crate gives each trap a cold

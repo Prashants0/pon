@@ -68,6 +68,7 @@ or that a `use` is missing.
 | a `move` closure that takes a part of a value with an `impl Drop` by a pattern | `let` before the closure |
 | `mod name;` for another file, `pub(in path)`, `#[cfg(..)]` on anything but `mod` | `mod name { .. }`, `pub(super)` |
 | one name for a type and something else, or a `pub fn` with a private type in it | two names; `pub` for the type |
+| calling a method of a trait when two `*` bring different traits of that name (`use a::*; use b::*;`): the error is `ambiguous`, where rustc takes one of them and warns | a `use` that writes out which one is meant: `use a::Shape;` or `use a::Shape as _;` |
 | `macro_rules!` | a function, a generic function or a trait; or the code itself |
 | `static mut`, `unsafe`, threads | functions; `&mut` for what changes |
 | `std::time`, `std::fs` and other files, own `impl Read` or `Write` | input through `stdin()` and arguments, output through `print!` |

@@ -83,9 +83,8 @@ fn start() -> CompiledFn {
 /// Room for four arguments of dprintf; the position goes to the first three.
 fn panic_frame(a: &mut Asm) {
     a.put(&[stp_pre(FP, LR, SP, -16), add_imm(true, FP, SP, 0), sub_imm(true, SP, SP, 48)]);
-    a.put(&[ldr_w(3, 3, 0), add_reg(false, 1, 1, 3)]);
-    a.address(3, Target::FileName);
-    a.put(&[str_x(3, SP, 0), str_x(1, SP, 1), str_x(2, SP, 2)]);
+    a.put(&[ldr_w(6, 3, 1), add_reg(true, 6, 3, 6), ldr_w(3, 3, 0), add_reg(false, 1, 1, 3)]);
+    a.put(&[str_x(6, SP, 0), str_x(1, SP, 1), str_x(2, SP, 2)]);
 }
 
 fn print(a: &mut Asm, fd: u32, format: &str) {

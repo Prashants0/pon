@@ -130,6 +130,8 @@ pub enum Inst {
     /// To F64: round to nearest even. Never between Bool and F64.
     Cast { from: Ty, to: Ty, a: Value },
     Float { op: FloatOp, ty: Ty, a: Value },
+    /// Fused multiply-add: `a * b + c` with a single rounding (`F32` or `F64`).
+    Fma { ty: Ty, a: Value, b: Value, c: Value },
     /// Unary integer bit operation. `LeadingZeros`, `TrailingZeros` and `CountOnes`
     /// return `U32`; `SwapBytes` and `ReverseBits` return `ty`.
     Bit { op: BitOp, ty: Ty, a: Value },
@@ -402,6 +404,11 @@ impl Import {
                     CFn::Asin => "_asin", CFn::Acos => "_acos", CFn::Atan => "_atan", CFn::Sinh => "_sinh", CFn::Cosh => "_cosh", CFn::Tanh => "_tanh",
                     CFn::Exp2 => "_exp2", CFn::ExpM1 => "_expm1", CFn::Ln1p => "_log1p", CFn::Cbrt => "_cbrt", CFn::Hypot => "_hypot", CFn::Fma => "_fma",
                     CFn::Mmap => "_mmap",
+                    CFn::Strtof => "_strtof",
+                    CFn::PowF => "_powf", CFn::SinF => "_sinf", CFn::CosF => "_cosf", CFn::TanF => "_tanf", CFn::Atan2F => "_atan2f",
+                    CFn::ExpF => "_expf", CFn::LnF => "_logf", CFn::Log2F => "_log2f", CFn::Log10F => "_log10f",
+                    CFn::AsinF => "_asinf", CFn::AcosF => "_acosf", CFn::AtanF => "_atanf", CFn::SinhF => "_sinhf", CFn::CoshF => "_coshf", CFn::TanhF => "_tanhf",
+                    CFn::Exp2F => "_exp2f", CFn::ExpM1F => "_expm1f", CFn::Ln1pF => "_log1pf", CFn::CbrtF => "_cbrtf", CFn::HypotF => "_hypotf",
                 },
             },
             Os::Linux => match self {
@@ -420,6 +427,11 @@ impl Import {
                     CFn::Asin => "asin", CFn::Acos => "acos", CFn::Atan => "atan", CFn::Sinh => "sinh", CFn::Cosh => "cosh", CFn::Tanh => "tanh",
                     CFn::Exp2 => "exp2", CFn::ExpM1 => "expm1", CFn::Ln1p => "log1p", CFn::Cbrt => "cbrt", CFn::Hypot => "hypot", CFn::Fma => "fma",
                     CFn::Mmap => "mmap",
+                    CFn::Strtof => "strtof",
+                    CFn::PowF => "powf", CFn::SinF => "sinf", CFn::CosF => "cosf", CFn::TanF => "tanf", CFn::Atan2F => "atan2f",
+                    CFn::ExpF => "expf", CFn::LnF => "logf", CFn::Log2F => "log2f", CFn::Log10F => "log10f",
+                    CFn::AsinF => "asinf", CFn::AcosF => "acosf", CFn::AtanF => "atanf", CFn::SinhF => "sinhf", CFn::CoshF => "coshf", CFn::TanhF => "tanhf",
+                    CFn::Exp2F => "exp2f", CFn::ExpM1F => "expm1f", CFn::Ln1pF => "log1pf", CFn::CbrtF => "cbrtf", CFn::HypotF => "hypotf",
                 },
             },
             Os::Windows => match self {
@@ -438,6 +450,11 @@ impl Import {
                     CFn::Asin => "asin", CFn::Acos => "acos", CFn::Atan => "atan", CFn::Sinh => "sinh", CFn::Cosh => "cosh", CFn::Tanh => "tanh",
                     CFn::Exp2 => "exp2", CFn::ExpM1 => "expm1", CFn::Ln1p => "log1p", CFn::Cbrt => "cbrt", CFn::Hypot => "hypot", CFn::Fma => "fma",
                     CFn::Mmap => "VirtualAlloc",
+                    CFn::Strtof => "strtof",
+                    CFn::PowF => "powf", CFn::SinF => "sinf", CFn::CosF => "cosf", CFn::TanF => "tanf", CFn::Atan2F => "atan2f",
+                    CFn::ExpF => "expf", CFn::LnF => "logf", CFn::Log2F => "log2f", CFn::Log10F => "log10f",
+                    CFn::AsinF => "asinf", CFn::AcosF => "acosf", CFn::AtanF => "atanf", CFn::SinhF => "sinhf", CFn::CoshF => "coshf", CFn::TanhF => "tanhf",
+                    CFn::Exp2F => "exp2f", CFn::ExpM1F => "expm1f", CFn::Ln1pF => "log1pf", CFn::CbrtF => "cbrtf", CFn::HypotF => "hypotf",
                 },
             },
         }
@@ -459,13 +476,20 @@ pub enum CFn { Pow, Sin, Cos, Tan, Atan2, Exp, Ln, Log2, Log10, Malloc, Realloc,
     Stdout, Fwrite, Signal, Strerror,
     /// Only for the runtime.
     Mmap,
+    /// strtof(text ending in NUL, 0): correctly rounded to f32.
+    Strtof,
+    PowF, SinF, CosF, TanF, Atan2F, ExpF, LnF, Log2F, Log10F,
+    AsinF, AcosF, AtanF, SinhF, CoshF, TanhF, Exp2F, ExpM1F, Ln1pF, CbrtF, HypotF,
 }
 impl CFn {
-    pub const ALL: [CFn; 44] = [
+    pub const ALL: [CFn; 65] = [
         CFn::Pow, CFn::Sin, CFn::Cos, CFn::Tan, CFn::Atan2, CFn::Exp, CFn::Ln, CFn::Log2, CFn::Log10,
         CFn::Malloc, CFn::Realloc, CFn::Free, CFn::Memcpy, CFn::Memmove, CFn::Memset, CFn::Memcmp,
         CFn::Calloc, CFn::Write, CFn::Exit, CFn::Strtod,
         CFn::Asin, CFn::Acos, CFn::Atan, CFn::Sinh, CFn::Cosh, CFn::Tanh, CFn::Exp2, CFn::ExpM1, CFn::Ln1p, CFn::Cbrt, CFn::Hypot, CFn::Fma, CFn::Argv, CFn::Getenv, CFn::Stdin, CFn::GetLine, CFn::Ferror, CFn::Flush, CFn::Errno, CFn::Stdout, CFn::Fwrite, CFn::Signal, CFn::Strerror, CFn::Mmap,
+        CFn::Strtof,
+        CFn::PowF, CFn::SinF, CFn::CosF, CFn::TanF, CFn::Atan2F, CFn::ExpF, CFn::LnF, CFn::Log2F, CFn::Log10F,
+        CFn::AsinF, CFn::AcosF, CFn::AtanF, CFn::SinhF, CFn::CoshF, CFn::TanhF, CFn::Exp2F, CFn::ExpM1F, CFn::Ln1pF, CFn::CbrtF, CFn::HypotF,
     ];
     /// Parameter types and result. The results of Memcpy, Memmove and Memset
     /// repeat the first argument and are dropped. Only the sign of Memcmp's counts.
@@ -476,6 +500,9 @@ impl CFn {
             CFn::Fma => (&[F64, F64, F64], F64),
             CFn::Sin | CFn::Cos | CFn::Tan | CFn::Exp | CFn::Ln | CFn::Log2 | CFn::Log10 | CFn::Asin | CFn::Acos | CFn::Atan | CFn::Sinh | CFn::Cosh | CFn::Tanh
                 | CFn::Exp2 | CFn::ExpM1 | CFn::Ln1p | CFn::Cbrt => (&[F64], F64),
+            CFn::PowF | CFn::Atan2F | CFn::HypotF => (&[F32, F32], F32),
+            CFn::SinF | CFn::CosF | CFn::TanF | CFn::ExpF | CFn::LnF | CFn::Log2F | CFn::Log10F | CFn::AsinF | CFn::AcosF | CFn::AtanF | CFn::SinhF | CFn::CoshF | CFn::TanhF
+                | CFn::Exp2F | CFn::ExpM1F | CFn::Ln1pF | CFn::CbrtF => (&[F32], F32),
             CFn::Fwrite => (&[Usize, Usize, Usize, Usize], Usize),
             CFn::Signal => (&[I32, Usize], Usize),
             CFn::Strerror => (&[I32], Usize),
@@ -492,11 +519,12 @@ impl CFn {
             CFn::Write => (&[I32, Usize, Usize], I64),
             CFn::Exit => (&[I32], Unit),
             CFn::Strtod => (&[Usize, Usize], F64),
+            CFn::Strtof => (&[Usize, Usize], F32),
             CFn::Mmap => (&[Usize, Usize, I32, I32, I32, I64], Usize),
         }
     }
     /// The result depends on the arguments alone and nothing else happens.
-    pub fn is_pure(self) -> bool { self.sig().1 == Ty::F64 && self != CFn::Strtod }
+    pub fn is_pure(self) -> bool { self.sig().1.is_float() && !matches!(self, CFn::Strtod | CFn::Strtof) }
 }
 
 /// Helper routines emitted once per program by `pon_codegen::runtime`.
@@ -544,14 +572,12 @@ pub enum Target {
     Str(u32),
     /// `CompiledFn::tables[n]` of the function holding the relocation.
     Table(u32),
-    /// Address of a u32 holding the 1-based source line of the `fn` keyword of
-    /// the function holding the relocation.
+    /// Address of two u32: the 1-based source line of the `fn` keyword of the function holding
+    /// the relocation, and how far behind this address the NUL-terminated name of its file stands.
     FnLine,
     /// The same for another function, which must be part of the program. Used
     /// for panics in inlined code.
     FnLineOf(SymId),
-    /// Address of the NUL-terminated source file name.
-    FileName,
     /// Address of `HEAP_SIZE` bytes that may be written, all 0 at the start. Only in programs with `Runtime::Malloc`.
     Heap,
 }
@@ -617,13 +643,15 @@ pub struct CompiledFn { pub code: Code, pub relocs: Vec<Reloc>, pub strs: Vec<Ve
 
 /// Everything needed to lay out a program, in order.
 pub struct Program<'a> {
-    pub file_name: &'a str,
+    /// The names of the source files as panics show them, that of the program first.
+    pub files: Vec<&'a str>,
     pub funcs: Vec<ProgramFn<'a>>,
     pub runtime: &'a [(Runtime, CompiledFn)],
     /// Function that `Target::Main` refers to.
     pub main: SymId,
 }
-pub struct ProgramFn<'a> { pub sym: SymId, pub line: u32, pub code: &'a CompiledFn }
+/// `file`: a position in `Program::files`.
+pub struct ProgramFn<'a> { pub sym: SymId, pub file: u32, pub line: u32, pub code: &'a CompiledFn }
 
 // ---------------------------------------------------------------- Diagnostics
 

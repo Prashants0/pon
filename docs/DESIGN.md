@@ -519,6 +519,42 @@ literal results, math and regression programs, then samples both code generators
 comparisons and the optimizer's divisions (including negative divisors).
 Run `cargo test --workspace` for the full matrices and the other suites.
 
+## Programs of several files (being built)
+
+A file is a module, so after reading only `Item::file` is new. Every file is read alone, with positions from its own start, and what was
+read of it is kept until its text or its place changes. Two readings, as for a file with `mod` today:
+
+```rust
+/// Where a file stands. Only this and the text decide what the first reading finds.
+struct Place { shown: String /* as in panics */, module: Vec<Box<str>>, testing: bool }
+
+/// Macros: from a text to the text without them. The one part that others write (`macros.rs`).
+fn expand_file(text: &str, shown: &str, own: bool, before: &Macros) -> Result<Expanded, Vec<Diag>>;
+struct Expanded {
+    text: Option<(String, Map)>,    // None: nothing to do, the text is as it was
+    at_mods: Vec<(u32, Macros)>,    // for each `mod name;`: where it stands in the new text, and what can be called there
+    after: Macros,                  // what can be called at the end: for `#[macro_use] mod name;`
+}
+
+/// The first reading: names, `use`, and the files that this one asks for. It opens no file.
+fn read_file(text: &str, place: &Place, before: &Macros) -> Result<FileRead, Vec<Diag>>;
+struct FileRead { draft: Draft, asks: Vec<Ask>, expanded: Expanded }
+struct Ask { at: (u32, u32), name: Box<str>, testing: bool, inside: Vec<Box<str>> /* the inline modules around it */ }
+
+/// The second: the items, when `Modules` is made from the drafts of all files.
+fn read_items(text: &str, draft: &FileRead, mods: &Modules, home: u16) -> Result<Vec<Item>, Vec<Diag>>;
+```
+
+What `Macros` must keep: it is cheap to clone and compares by content (a list of `Arc`s of definitions, the last one of a name counts), and
+empty by default. A definition carries its own text, `shown` and positions, so that `Map` can name a place in another file. If `before` is
+equal to that of the last time and the text too, nothing is read again; so a changed macro reads those files again that can call it, no others.
+A file without `!`-calls of own macros and without `macro_rules` costs no more than the search for these words. Until macros cross files, all
+callers pass `Macros::default()` and a `mod name;` after which a macro of this file could be called in the other one is `unsupported`.
+Paths to macros (`crate::m!`, `#[macro_export]`) come last, with the packages.
+
+The linker already has a file for each function: `ProgramFn::file` counts in `Program::files`, and `Target::FnLine` leads to the line and to
+the name of the file.
+
 ## Declarative macros
 
 Switched off for users: `macro_rules!` is `unsupported` unless the variable `PON_OWN_MACROS` is set. Two reviews found

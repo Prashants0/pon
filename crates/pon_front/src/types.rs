@@ -184,13 +184,16 @@ impl Kind {
 pub struct Def { pub kind: Kind, pub elem: Tv, pub len: u64 }
 
 pub const OPEN_LEN: u64 = 1 << 63;
+/// Every known length from here on. It is too much for any element, even for one without a size, as this does not say
+/// how many there are.
+pub const MOST_LEN: u64 = OPEN_LEN - 1;
 
 /// Where a type is written.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum At {
     /// In the header of a function, or in its body.
     Fn,
-    /// The type of a field or constant, which must name its lifetimes.
+    /// The type of a field or of a constant in an `impl`, which must name its lifetimes.
     Field,
 }
 
@@ -446,6 +449,8 @@ pub struct Types<'s> {
     /// How deep the current declaration is inside others.
     chain: u32,
     too_deep: bool,
+    /// The copy of a generic type for some arguments was too big, which nothing says at its declaration.
+    huge: bool,
 }
 
 impl<'s> Types<'s> {
@@ -453,7 +458,7 @@ impl<'s> Types<'s> {
         Types {
             sigs, params: Vec::new(), frame: Frame::default(), givens: Vec::new(), equal: Vec::new(), clash: None, found: Vec::new(), wants: Vec::new(), at: (0, 0), closures: Vec::new(), copied: Vec::new(), in_copy: false, no_lives: false, pointed: Vec::new(), hiding: Vec::new(), hides: false, customs: false, home: 0, copying: None, checked: None, declaring: None, vars: Vars::default(), changes: Cell::new(0), unsized_vars: Cell::new(false), defs: Vec::new(), numbers: RefCell::default(), parts: Vec::new(), structs: Vec::new(), has_cells: false, fields: Vec::new(), variants: Vec::new(), consts: Vec::new(), texts: Vec::new(), trees: Vec::new(), uses: Vec::new(), tests: true, indirect_uses: RefCell::default(),
             later: Vec::new(), open: Vec::new(), in_vec: 0,
-            blocked: false, cycle: None, chain: 0, too_deep: false,
+            blocked: false, cycle: None, chain: 0, too_deep: false, huge: false,
         }
     }
 
@@ -576,7 +581,7 @@ impl<'s> Types<'s> {
     /// As the length of an array: the number, or `OPEN_LEN` and what stands for it.
     pub fn length(&self, t: Tv) -> u64 {
         let t = self.vars.find(t);
-        if let Some(n) = self.number_of(t) { return n.min(OPEN_LEN - 1) }
+        if let Some(n) = self.number_of(t) { return n.min(MOST_LEN) }
         if is_param(t) || is_var(t) { OPEN_LEN | t as u64 } else { 0 }
     }
     /// What stands for the length of an array.
@@ -613,6 +618,39 @@ impl<'s> Types<'s> {
         self.fields_of(s).iter().position(|f| f.name.as_bytes() == name && (!f.private || self.frame.std))
     }
     pub fn fields_of(&self, s: &Struct) -> &[Field<'s>] { &self.fields[s.first as usize..(s.first + s.count) as usize] }
+
+    /// How many items `into_iter` gives: the length of an array, u64::MAX - 1 for one at most, u64::MAX if nobody knows.
+    pub fn width_of(&self, t: Tv) -> u64 {
+        match self.get(t) {
+            Some(d) if matches!(d.kind, Kind::Ref | Kind::RefMut) => self.width_of(d.elem),
+            Some(d) if matches!(d.kind, Kind::Option | Kind::Result) => u64::MAX - 1,
+            Some(d) if d.kind == Kind::Array => d.len,
+            _ => u64::MAX,
+        }
+    }
+    /// What Rust's library knows of its own iterators. That decides when `size_hint` is called and what `zip` runs,
+    /// which programs can see. 1: `size_hint` is right, so there is room for all from the start. 2: `zip` takes the
+    /// items by number, so it knows of the end of one before it takes from the other. 4: the program makes the items.
+    pub fn iterator_kind(&self, t: Tv) -> u64 {
+        let Some(s) = self.as_struct(t).filter(|s| crate::is_std(s.sym)) else {
+            return self.get(t).filter(|d| d.kind == Kind::RefMut).map_or(0, |d| self.iterator_kind(d.elem) & 1);
+        };
+        let of = |i: usize| self.iterator_kind(s.args[i]);
+        match self.sigs.name(s.sym) {
+            "Iter" | "IterMut" | "Windows" | "Chunks" | "ChunksMut" | "RChunks" | "Bytes" | "DequeIter" | "DequeIterMut" => 3,
+            "Range" => if s.args[0] == CHAR { 1 } else { 3 },
+            "Map" | "Cloned" => of(0) | 4,
+            "Copied" | "Enumerate" | "Skip" | "Fuse" => of(0),
+            "Zip" => of(0) & of(1) & 3 | (of(0) | of(1)) & 4,
+            "Chain" => of(0) & of(1) & 1,
+            "Rev" | "Take" | "StepBy" | "Peekable" => of(0) & 1,
+            "FlatMap" if self.width_of(s.args[1]) < u64::MAX - 1 => of(0) & 1,
+            "RangeInclusive" | "RangeFrom" | "Once" | "OnceWith" | "RepeatN" | "Repeat" | "RepeatWith" | "Empty" | "IntoIter" | "ArrayIter" | "Drain"
+            | "DequeIntoIter" | "BTreeIter" | "BTreeIterMut" | "BTreeIntoIter" | "BTreeKeys" | "BTreeValues" | "BTreeValuesMut" | "BTreeSetIter"
+            | "BTreeSetIntoIter" => 1,
+            _ => 0,
+        }
+    }
 
     /// Has it this trait? Lists take most of them over from their elements, and `&` from what it
     /// leads to. Open types count as numbers.
@@ -795,6 +833,7 @@ impl<'s> Types<'s> {
         let e = self.layout(vars, d.elem);
         // Of a length that is not known, nothing is laid out.
         let len = if d.len >= OPEN_LEN { 1 } else { d.len };
+        if len == MOST_LEN { return TOO_MUCH }
         let times = |n: u64| n.saturating_mul(len).min(u64::MAX / 4);
         Layout { size: times(e.size), align: e.align, scalars: times(e.scalars) }
     }
@@ -1034,7 +1073,7 @@ impl<'s> Types<'s> {
             }
             Type::Array(a) => {
                 let elem = self.resolve(&a.0, owner, at)?;
-                let len = match &a.1 { Len::Value(n) => *n, other => { let t = self.numbered(other, USIZE, owner)?; self.length(t) } };
+                let len = match &a.1 { Len::Value(n) => (*n).min(MOST_LEN), other => { let t = self.numbered(other, USIZE, owner)?; self.length(t) } };
                 let known = a.0.open() == 0;
                 let t = self.def(Kind::Array, elem, len);
                 if known && Self::too_big(self.layout(&self.vars, t)) { return unsupported(TOO_BIG) }
@@ -1249,6 +1288,7 @@ impl<'s> Types<'s> {
                 diags.push(diag_fix(code, at.0, at.1, msg, fix));
             }
             Trouble::Cycle(sym) => (self.blocked, self.cycle) = (true, Some(sym)),
+            Trouble::Blocked if self.huge && diags.is_empty() => { self.blocked = true; diags.push(diag("unsupported", at.0, at.1, TOO_BIG.into())) }
             Trouble::Blocked => self.blocked = true,
         }
     }
@@ -1677,11 +1717,20 @@ impl<'s> Types<'s> {
             let args = self.structs[i].args.clone();
             self.inside(sym, args, |tt| tt.fill(i, sym))
         };
+        self.huge |= !self.structs[i].args.is_empty() && matches!(&r, Err(Fault::Field(_, Report(_, m, _))) if *m == TOO_BIG);
         self.in_vec = in_vec;
         self.chain -= 1;
         self.structs[i].state = if r.is_ok() { State::Done } else { State::Broken };
         if !self.complete() && r.is_ok() { r = Err(Fault::Field(0, Trouble::Blocked)) }
         r.map(|()| STRUCT + i as u32)
+    }
+    /// The text of a constant has been checked while something else is being declared. The types that it met since
+    /// there were so many in `later` have variables that are gone now, if they have any.
+    pub fn forget_open(&mut self, since: usize) {
+        if self.chain == 0 || self.later.len() <= since { return }
+        let mut met = self.later.split_off(since);
+        met.retain(|j| !self.structs[*j].args.iter().any(|a| self.mentions_var(*a)));
+        self.later.append(&mut met);
     }
     /// Once nothing is being declared, look at the types that were only met in vectors and the like.
     /// False if one of them is wrong.
@@ -1780,7 +1829,7 @@ impl<'s> Types<'s> {
                     if tt.custom_object() && tt.any(&vars, ty, &|t| tt.as_struct(t).is_some_and(|s| tt.by_program(s, known.bit()) && (s.object || s.args.iter().any(|a| tt.is_object(*a))))) && f.ty.lifetimes().iter().any(|l| *l != crate::written::STATIC) {
                         return fault("bad-derive", format!("`{trait_}` cannot be derived for a `dyn` with this lifetime; write an `impl` for the type instead"));
                     }
-                    if known == Known::Default && tt.is_default(&vars, ty) || known != Known::Default && tt.has(&vars, ty, known) { continue }
+                    if known == Known::Default && tt.is_default(&vars, ty) || known != Known::Default && (tt.has(&vars, ty, known) || tt.finds(ty, known)) { continue }
                     let why = if matches!(known, Known::Eq | Known::Ord | Known::Hash) && tt.any(&vars, ty, &is_float_ty) { "a float can be NaN, which is not equal to itself".into() } else {
                         format!("`{}` does not have it", tt.show(&vars, ty))
                     };
@@ -1978,7 +2027,9 @@ impl<'s> Types<'s> {
         let t = match constant_type(&c.ty) {
             Some(t) => t,
             None => {
-                match self.resolve(&c.ty, "", At::Fn) {
+                // One of a type must name its lifetimes, and one that stands alone need not.
+                let of_type = matches!(self.look(crate::owner(self.sigs.name(sym))), Some((_, Sig::Struct(_))));
+                match self.resolve(&c.ty, "", if of_type { At::Field } else { At::Fn }) {
                     Ok(t) if self.constant_refused(t) => diags.push(diag("unsupported", at.ty.0, at.ty.1, "constants of this type are not supported; use `&str`, an array or a slice such as `&[i32]`".into())),
                     Ok(t) if c.place && !matches!(self.auto_answer(t, SYNC), crate::traits::Answer::Yes(_)) => {
                         let m = format!("a `static` may be used by several threads at once, which `{}` does not allow", self.show(&self.vars, t));
@@ -2010,6 +2061,7 @@ impl<'s> Types<'s> {
             match why {
                 Trouble::Cycle(_) => diags.push(whole("recursive-constant", "the value of this constant depends on itself")),
                 Trouble::Blocked if diags.is_empty() && self.too_deep => diags.push(whole("too-deep", TOO_DEEP)),
+                Trouble::Blocked if diags.is_empty() && self.huge => diags.push(whole("unsupported", TOO_BIG)),
                 _ => {}
             }
             self.blocked = true;
