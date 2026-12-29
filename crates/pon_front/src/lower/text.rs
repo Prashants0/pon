@@ -52,7 +52,7 @@ impl Lower<'_, '_, '_> {
             return Shown::Scalar(if self.leaf(id) && later & ASG == 0 { Held::Later(id) } else { self.hold(id, later) });
         }
         match self.tt.kind(t) {
-            None if self.tt.is_object(t) => Shown::Place(self.object_place(id, later)),
+            None if self.tt.is_unsized(t) => Shown::Place(self.object_place(id, later)),
             None | Some(Kind::Array | Kind::Fault | Kind::Tuple | Kind::Option | Kind::Result) => { let p = self.place(id, false); Shown::Place(self.stable(p, later)) }
             _ => { let v = self.view(id); Shown::List(self.steady(v, later)) }
         }
@@ -506,7 +506,7 @@ impl Lower<'_, '_, '_> {
                 if self.has_own(t, k) { return (Shown::Place(p), t) }
                 let inner = self.tt.get(t).map_or(UNIT, |d| self.c.vars.settle(d.elem));
                 if !self.is_wide(t) { let p = self.led(p, t); let p = self.stable(p, CF); return self.shown_at(p, inner, debug) }
-                if self.tt.is_object(inner) { return (Shown::Place(p), inner) }
+                if self.tt.as_struct(inner).is_some() { return (Shown::Place(p), inner) }
                 let v = self.words_at(p);
                 let v = Shown::List(self.steady(v, CF));
                 return (v, inner);

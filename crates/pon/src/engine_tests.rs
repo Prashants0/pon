@@ -366,14 +366,14 @@ fn release_code_follows_inlined_bodies() {
 struct Front { redone: Mutex<Vec<String>> }
 impl Stages for &Front {
     type Sigs = pon_front::Sigs;
-    fn new_sigs(&self) -> Self::Sigs { Real::HOST.new_sigs() }
-    fn intern(&self, sigs: &mut Self::Sigs, name: &str) -> SymId { Real::HOST.intern(sigs, name) }
-    fn set(&self, sigs: &mut Self::Sigs, sym: SymId, sig: Option<Sig>) { Real::HOST.set(sigs, sym, sig) }
-    fn set_order(&self, sigs: &mut Self::Sigs, sym: SymId, order: u32) { Real::HOST.set_order(sigs, sym, order) }
-    fn scan(&self, src: &str) -> Result<Vec<Item>, Vec<Diag>> { Real::HOST.scan(src) }
+    fn new_sigs(&self) -> Self::Sigs { Real.new_sigs() }
+    fn intern(&self, sigs: &mut Self::Sigs, name: &str) -> SymId { Real.intern(sigs, name) }
+    fn set(&self, sigs: &mut Self::Sigs, sym: SymId, sig: Option<Sig>) { Real.set(sigs, sym, sig) }
+    fn set_order(&self, sigs: &mut Self::Sigs, sym: SymId, order: u32) { Real.set_order(sigs, sym, order) }
+    fn scan(&self, src: &str) -> Result<Vec<Item>, Vec<Diag>> { Real.scan(src) }
     fn lower(&self, text: &str, item: &Item, sigs: &Self::Sigs) -> Result<Lowered, Vec<Diag>> {
         self.redone.lock().unwrap().push(item.name.clone());
-        let mut low = Real::HOST.lower(text, item, sigs)?;
+        let mut low = Real.lower(text, item, sigs)?;
         // Numbers of symbols depend on history; names do not.
         let names: Vec<&str> = low.callees.iter().map(|&c| sigs.name(c)).collect();
         low.ir.strs.push(names.join(" "));
@@ -385,13 +385,13 @@ impl Stages for &Front {
         for i in &mut f.insts { if let pon_ir::Inst::Call { callee, .. } = i { *callee = SymId(0) } }
         CompiledFn { strs: vec![format!("{f:?}").into_bytes()], ..Default::default() }
     }
-    fn is_provided(&self, sym: SymId, sigs: &Self::Sigs) -> bool { Real::HOST.is_provided(sym, sigs) }
-    fn closure_in(&self, sym: SymId, sigs: &Self::Sigs) -> Option<SymId> { Real::HOST.closure_in(sym, sigs) }
+    fn is_provided(&self, sym: SymId, sigs: &Self::Sigs) -> bool { Real.is_provided(sym, sigs) }
+    fn closure_in(&self, sym: SymId, sigs: &Self::Sigs) -> Option<SymId> { Real.closure_in(sym, sigs) }
     fn affects<'a>(&self, sigs: &'a Self::Sigs, item: &'a Item, words: &mut Vec<Word<'a>>, syms: &mut Vec<SymId>) -> bool {
-        Real::HOST.affects(sigs, item, words, syms)
+        Real.affects(sigs, item, words, syms)
     }
     fn provide(&self, sym: SymId, sigs: &Self::Sigs) -> Option<Provided> {
-        let mut p = Real::HOST.provide(sym, sigs)?;
+        let mut p = Real.provide(sym, sigs)?;
         let mut ir = (*p.ir).clone();
         ir.strs.extend(p.callees.iter().map(|&c| sigs.name(c).to_string()));
         p.ir = Arc::new(ir);
@@ -630,14 +630,14 @@ fn main() {
     assert_eq!(e.diags(), []);
     let added = format!("{base}fn extra(a: i32) -> i32 {{ a + 1 }}\n");
     assert_eq!(real_step(&mut e, &f, &added), "extra");
-    let mut r = Engine::new(Real::HOST);
+    let mut r = Engine::new(Real);
     r.update(base);
     assert_eq!(closure_step(&mut r, &added), 0);
 }
 
 #[test]
 fn provided_debug_code_can_wait_until_after_release() {
-    let mut e = Engine::new(Real::HOST);
+    let mut e = Engine::new(Real);
     let src = r#"fn main() { let mut v = Vec::new(); v.push(7); println!("{}", v[0]); }"#;
     e.update_owned(src.into(), false);
     assert!(e.diags().is_empty());
@@ -697,7 +697,7 @@ fn built(e: &mut Engine<Real>, release: bool) -> Result<Vec<u8>, Vec<Diag>> {
 /// How many functions of the library were made again for this text, whose program must be that of a build from nothing.
 fn closure_step(e: &mut Engine<Real>, src: &str) -> usize {
     e.update(src);
-    let mut fresh = Engine::new(Real::HOST);
+    let mut fresh = Engine::new(Real);
     fresh.update(src);
     for release in [false, true] { assert!(built(e, release) == built(&mut fresh, release), "release: {release}, after {src}") }
     let copy = |f: &&FnState| e.stages.is_provided(f.sym, &e.sigs) && e.stages.closure_in(f.sym, &e.sigs).is_none();
@@ -707,7 +707,7 @@ fn closure_step(e: &mut Engine<Real>, src: &str) -> usize {
 /// An edit inside a function with closures leaves what the library made for them alone.
 #[test]
 fn an_edited_body_keeps_its_closures() {
-    let mut e = Engine::new(Real::HOST);
+    let mut e = Engine::new(Real);
     assert!(closure_step(&mut e, CLOSURES) > 50);
     assert_eq!(e.diags(), []);
     for (a, b) in [
@@ -722,7 +722,7 @@ fn an_edited_body_keeps_its_closures() {
 /// `check` and `--release` need no quick code, of the library neither, and what runs after them makes up for it.
 #[test]
 fn only_debug_builds_make_quick_code() {
-    let (mut e, mut fresh) = (Engine::new(Real::HOST), Engine::new(Real::HOST));
+    let (mut e, mut fresh) = (Engine::new(Real), Engine::new(Real));
     e.update_owned(CLOSURES.into(), false);
     assert_eq!(e.diags(), []);
     assert!(e.fns.len() > 100 && e.fns.iter().all(|f| f.code.is_none()));
@@ -751,7 +751,7 @@ fn random_edits_of_closures() {
     ];
     let mut seed = 5u64;
     let mut rnd = |n: usize| { seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407); (seed >> 33) as usize % n };
-    let mut e = Engine::new(Real::HOST);
+    let mut e = Engine::new(Real);
     let (mut src, mut good) = (CLOSURES.to_string(), 0);
     for _ in 0..400 {
         if rnd(12) == 0 { src = CLOSURES.into(); }
@@ -796,7 +796,7 @@ fn show(k: &K) -> i32 { k.size() }
 fn main() { println!(\"{}\", show(&K(1))); }
 ";
     let u02_full = format!("{u02_base}impl K {{ fn size(&self) -> i32 {{ 100 }} }}\n");
-    let mut e = Engine::new(Real::HOST);
+    let mut e = Engine::new(Real);
     closure_step(&mut e, u02_base);
     closure_step(&mut e, &u02_full);
     closure_step(&mut e, u02_base);
@@ -886,7 +886,7 @@ fn main() {
     let mut rnd = |n: usize| { seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407); (seed >> 33) as usize % n };
     let mut active = [false; 12];
     let mut mod_on = [false; 9];
-    let mut e = Engine::new(Real::HOST);
+    let mut e = Engine::new(Real);
     closure_step(&mut e, base);
     assert_eq!(e.diags(), [], "base must compile cleanly");
     let mut good = 0;
@@ -930,21 +930,21 @@ fn main() {
     { let r = std::rc::Rc::new(std::cell::RefCell::new(vec![1, 2])); r.borrow_mut().push(3); println!("{r:?} {}", std::rc::Rc::strong_count(&r)); }
 }
 "#;
-    let mut e = Engine::new(Real::HOST);
+    let mut e = Engine::new(Real);
     e.update_owned(u03_first.into(), false);
     assert_eq!(e.diags(), []);
     e.update_owned(u03_second.into(), false);
-    let mut fresh = Engine::new(Real::HOST);
+    let mut fresh = Engine::new(Real);
     fresh.update_owned(u03_second.into(), false);
     assert_eq!(built(&mut e, true), built(&mut fresh, true), "u03 release bytes differ from fresh");
 
     // u04 part 1: ambiguous trait method names follow source order, not interning history.
     let u04_first = "trait B { fn f(&self) -> i32; }\nfn main() {}\n";
     let u04_second = "trait A { fn f(&self) -> i32; }\ntrait B { fn f(&self) -> i32; }\nfn g<T: A + B>(t: T) -> i32 { t.f() }\nfn main() {}\n";
-    let mut e = Engine::new(Real::HOST);
+    let mut e = Engine::new(Real);
     e.update(u04_first);
     e.update(u04_second);
-    let mut fresh = Engine::new(Real::HOST);
+    let mut fresh = Engine::new(Real);
     fresh.update(u04_second);
     assert_eq!(e.diags(), fresh.diags(), "u04 ambiguous-method differs from fresh");
     assert!(e.diags()[0].message.contains("`A` and `B`"), "{:?}", e.diags());
@@ -953,23 +953,23 @@ fn main() {
     let c_first = "trait A {}\nimpl A for i32 {}\nfn main() {}\n";
     let c_second = "trait A {}\nimpl<T: Clone> A for T {}\nimpl A for i32 {}\nfn main() {}\n";
     let c_swapped = "trait A {}\nimpl A for i32 {}\nimpl<T: Clone> A for T {}\nfn main() {}\n";
-    let mut e = Engine::new(Real::HOST);
+    let mut e = Engine::new(Real);
     e.update(c_first);
     e.update(c_second);
-    let mut fresh = Engine::new(Real::HOST);
+    let mut fresh = Engine::new(Real);
     fresh.update(c_second);
     assert_eq!(e.diags(), fresh.diags(), "u04 conflicting-impls differs from fresh");
     assert!(e.diags()[0].message.contains("impl A for T") && !e.diags()[0].message.contains("#0"), "{:?}", e.diags());
     // Swapping the two impls moves the error to the new second impl, matching fresh.
     e.update(c_swapped);
-    let mut fresh2 = Engine::new(Real::HOST);
+    let mut fresh2 = Engine::new(Real);
     fresh2.update(c_swapped);
     assert_eq!(e.diags(), fresh2.diags(), "u04 swapped conflicting-impls differs from fresh");
 }
 
 #[test]
 fn macro_edits() {
-    let mut e = Engine::new(Real::HOST);
+    let mut e = Engine::new(Real);
     let src = "macro_rules! make { ($n:ident,$v:expr)=>{fn $n()->i32{$v+1}} }\nmake!(a,1);\nmake!(b,2);\nfn main(){println!(\"{} {}\",a(),b());}";
     let one = src.replace("a,1", "a,3");
     let both = one.replace("+1", "+5");
@@ -991,7 +991,7 @@ fn macro_edits() {
 
 /// Go through `base` with each of these edits and back, every state compared with a build from nothing.
 fn there_and_back(base: &str, edits: &[(&str, &str)]) {
-    let mut e = Engine::new(Real::HOST);
+    let mut e = Engine::new(Real);
     closure_step(&mut e, base);
     assert_eq!(e.diags(), []);
     for (a, b) in edits {
@@ -1043,7 +1043,7 @@ fn main() {{
 "), &[(size, "fn size(x: i32) -> i64 { x as i64 + 4 }"), (size, "fn size(x: i32) -> u8 { x as u8 + 4 }")]);
     // A test that passed is not taken for passed when only that changed.
     let tests = format!("{list}\nfn a() -> impl Iterator<Item = i32> {{ list().into_iter() }}\n#[test]\nfn one() {{ assert_eq!(a().sum::<i32>(), 3); }}\n#[test]\nfn two() {{}}\n");
-    let mut e = Engine::new(Real::HOST);
+    let mut e = Engine::new(Real);
     e.update(&tests);
     assert_eq!(e.diags(), []);
     let at = e.generation();
@@ -1127,7 +1127,7 @@ fn main() { let mut m = BTreeMap::new(); for x in all(&[1, 2]) { m.insert(x, P::
 ";
     let codes = |e: &Engine<Real>| e.fns.iter().map(|f| (f.sym, f.code.clone())).collect::<HashMap<_, _>>();
     for added in ["trait T { fn t(&self) -> i32; }\nimpl T for i32 { fn t(&self) -> i32 { 1 } }\n", "struct Q;\nimpl Q { fn sum(&self) -> i32 { 1 } fn new() -> Q { Q } }\n"] {
-        let mut e = Engine::new(Real::HOST);
+        let mut e = Engine::new(Real);
         e.update(base);
         let main = e.main().unwrap();
         assert!(e.optimize(main) > 5);
@@ -1226,7 +1226,7 @@ fn random_places(program: usize, mut seed: u64, steps: usize) {
     let places: Vec<Vec<&str>> = text.split("//@\n").map(|p| p.split("//|\n").collect()).collect();
     let open: Vec<usize> = (0..places.len()).filter(|&i| places[i].len() > 1).collect();
     let mut rnd = |n: usize| { seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407); (seed >> 33) as usize % n };
-    let mut e = Engine::new(Real::HOST);
+    let mut e = Engine::new(Real);
     let (mut now, mut turned, mut good) = (vec![0; places.len()], false, 0);
     let mut last = (now.clone(), turned);
     for _ in 0..steps {
@@ -1272,7 +1272,7 @@ fn main() {{ let _x = X(5); println!(\"end\"); }}
         let head = format!("impl Copy for {header} {{}}\n");
         there_and_back(&copies, &[(&other, names), (&head, "")]);
         // Both at once.
-        let mut e = Engine::new(Real::HOST);
+        let mut e = Engine::new(Real);
         for text in [&*copies, &copies.replace(&head, "").replace(&other, ""), &copies] { closure_step(&mut e, text); }
     }
     let base = "

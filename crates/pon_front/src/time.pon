@@ -1,0 +1,201 @@
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
+pub struct Duration { secs: u64, nanos: u32 }
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct SystemTime { seconds: i64, nanos: u32 }
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Instant { time: SystemTime }
+#[derive(Clone, Debug)]
+pub struct SystemTimeError(Duration);
+pub const UNIX_EPOCH: SystemTime = SystemTime { seconds: 0, nanos: 0 };
+impl Duration {
+    pub const ZERO: Duration = Duration { secs: 0, nanos: 0 };
+    pub const MAX: Duration = Duration { secs: u64::MAX, nanos: 999999999 };
+    pub const fn new(secs: u64, nanos: u32) -> Self {
+        let extra = (nanos / 1000000000) as u64;
+        if secs > u64::MAX - extra { panic!("overflow in Duration::new"); }
+        Duration { secs: secs + extra, nanos: nanos % 1000000000 }
+    }
+    pub const fn from_secs(secs: u64) -> Self { Duration { secs, nanos: 0 } }
+    pub const fn from_millis(ms: u64) -> Self { Duration { secs: ms / 1000, nanos: (ms % 1000) as u32 * 1000000 } }
+    pub const fn from_micros(us: u64) -> Self { Duration { secs: us / 1000000, nanos: (us % 1000000) as u32 * 1000 } }
+    pub const fn from_nanos(ns: u64) -> Self { Duration { secs: ns / 1000000000, nanos: (ns % 1000000000) as u32 } }
+    pub fn as_secs(&self) -> u64 { self.secs }
+    pub fn subsec_nanos(&self) -> u32 { self.nanos }
+    pub fn subsec_micros(&self) -> u32 { self.nanos / 1000 }
+    pub fn subsec_millis(&self) -> u32 { self.nanos / 1000000 }
+    pub fn as_millis(&self) -> u128 { self.secs as u128 * 1000 + self.subsec_millis() as u128 }
+    pub fn as_micros(&self) -> u128 { self.secs as u128 * 1000000 + self.subsec_micros() as u128 }
+    pub fn as_nanos(&self) -> u128 { self.secs as u128 * 1000000000 + self.nanos as u128 }
+    pub fn as_secs_f64(&self) -> f64 { self.secs as f64 + self.nanos as f64 / 1000000000.0 }
+    pub fn as_secs_f32(&self) -> f32 { self.secs as f32 + self.nanos as f32 / 1000000000.0 }
+    pub fn is_zero(&self) -> bool { self.secs == 0 && self.nanos == 0 }
+}
+impl Instant { pub fn now() -> Self { Instant { time: sys_time(true) } } }
+impl SystemTime { pub fn now() -> Self { sys_time(false) } }
+pub fn sleep(d: Duration) { sys_sleep(d); }
+
+fn duration_nanos(n: u128) -> Option<Duration> {
+    let secs = n / 1000000000;
+    if secs > u64::MAX as u128 { return None; }
+    Some(Duration { secs: secs as u64, nanos: (n % 1000000000) as u32 })
+}
+impl Duration {
+    pub fn checked_add(self, other: Duration) -> Option<Self> { duration_nanos(self.as_nanos() + other.as_nanos()) }
+    pub fn checked_sub(self, other: Duration) -> Option<Self> { duration_nanos(self.as_nanos().checked_sub(other.as_nanos())?) }
+    pub fn checked_mul(self, n: u32) -> Option<Self> { duration_nanos(self.as_nanos() * n as u128) }
+    pub fn checked_div(self, n: u32) -> Option<Self> { if n == 0 { None } else { duration_nanos(self.as_nanos() / n as u128) } }
+    pub fn saturating_add(self, other: Duration) -> Self { self.checked_add(other).unwrap_or(Duration::MAX) }
+    pub fn saturating_sub(self, other: Duration) -> Self { self.checked_sub(other).unwrap_or(Duration::ZERO) }
+    pub fn saturating_mul(self, n: u32) -> Self { self.checked_mul(n).unwrap_or(Duration::MAX) }
+    pub fn abs_diff(self, other: Duration) -> Self { if self >= other { self - other } else { other - self } }
+}
+impl Add<Duration> for Duration {
+    type Output = Duration;
+    fn add(self, rhs: Duration) -> Duration { self.checked_add(rhs).expect("overflow when adding durations") }
+}
+impl Sub<Duration> for Duration {
+    type Output = Duration;
+    fn sub(self, rhs: Duration) -> Duration { self.checked_sub(rhs).expect("overflow when subtracting durations") }
+}
+impl Mul<u32> for Duration {
+    type Output = Duration;
+    fn mul(self, rhs: u32) -> Duration { self.checked_mul(rhs).expect("overflow when multiplying duration by scalar") }
+}
+impl Div<u32> for Duration {
+    type Output = Duration;
+    fn div(self, rhs: u32) -> Duration { self.checked_div(rhs).expect("divide by zero error when dividing duration by scalar") }
+}
+impl MulAssign<u32> for Duration { fn mul_assign(&mut self, n: u32) { *self = *self * n; } }
+impl DivAssign<u32> for Duration { fn div_assign(&mut self, n: u32) { *self = *self / n; } }
+impl Debug for Duration {
+    fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult {
+        let mut n = self.as_nanos();
+        let (unit, mut digits) = if self.secs > 0 { ("s", 9usize) } else if self.nanos >= 1000000 { ("ms", 6) } else if self.nanos >= 1000 { ("µs", 3) } else { ("ns", 0) };
+        let mut zeros = 0;
+        if let Some(prec) = f.precision() {
+            if prec < digits {
+                let factor = 10u128.pow((digits - prec) as u32);
+                n = rounded_units(n, factor);
+                digits = prec;
+            } else { zeros = prec - digits; }
+        } else {
+            while digits != 0 && n % 10 == 0 { n /= 10; digits -= 1; }
+        }
+        if f.sign_plus() { f.write_str("+")?; }
+        let factor = 10u128.pow(digits as u32);
+        write!(f, "{}", n / factor)?;
+        if digits + zeros > 0 {
+            f.write_str(".")?;
+            if digits != 0 {
+                let tail = (n % factor).to_string();
+                for _ in tail.len()..digits { f.write_str("0")?; }
+                f.write_str(&tail)?;
+            }
+            for _ in 0..zeros { f.write_str("0")?; }
+        }
+        f.write_str(unit)
+    }
+}
+
+fn time_nanos(time: SystemTime) -> i128 { time.seconds as i128 * 1000000000 + time.nanos as i128 }
+fn time_from_nanos(n: i128) -> Option<SystemTime> {
+    let sec = n.div_euclid(1000000000);
+    if sec < i64::MIN as i128 || sec > i64::MAX as i128 { return None; }
+    Some(SystemTime { seconds: sec as i64, nanos: n.rem_euclid(1000000000) as u32 })
+}
+impl SystemTime {
+    pub const UNIX_EPOCH: SystemTime = SystemTime { seconds: 0, nanos: 0 };
+    pub fn duration_since(&self, earlier: SystemTime) -> Result<Duration, SystemTimeError> {
+        let diff = time_nanos(*self) - time_nanos(earlier);
+        let d = duration_nanos(diff.unsigned_abs()).unwrap();
+        if diff < 0 { Err(SystemTimeError(d)) } else { Ok(d) }
+    }
+    pub fn elapsed(&self) -> Result<Duration, SystemTimeError> { SystemTime::now().duration_since(*self) }
+    pub fn checked_add(&self, d: Duration) -> Option<Self> { time_from_nanos(time_nanos(*self) + d.as_nanos() as i128) }
+    pub fn checked_sub(&self, d: Duration) -> Option<Self> { time_from_nanos(time_nanos(*self) - d.as_nanos() as i128) }
+}
+impl SystemTimeError { pub fn duration(&self) -> Duration { self.0 } }
+impl Error for SystemTimeError {}
+impl Display for SystemTimeError {
+    fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { f.write_str("second time provided was later than self") }
+}
+impl Debug for SystemTime {
+    fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { write!(f, "SystemTime {{ tv_sec: {}, tv_nsec: {} }}", self.seconds, self.nanos) }
+}
+impl Debug for Instant {
+    fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { write!(f, "Instant {{ tv_sec: {}, tv_nsec: {} }}", self.time.seconds, self.time.nanos) }
+}
+impl Instant {
+    pub fn checked_duration_since(&self, earlier: Instant) -> Option<Duration> { self.time.duration_since(earlier.time).ok() }
+    pub fn duration_since(&self, earlier: Instant) -> Duration { self.checked_duration_since(earlier).unwrap_or(Duration::ZERO) }
+    pub fn saturating_duration_since(&self, earlier: Instant) -> Duration { self.duration_since(earlier) }
+    pub fn elapsed(&self) -> Duration { Instant::now().duration_since(*self) }
+    pub fn checked_add(&self, d: Duration) -> Option<Self> { Some(Instant { time: self.time.checked_add(d)? }) }
+    pub fn checked_sub(&self, d: Duration) -> Option<Self> { Some(Instant { time: self.time.checked_sub(d)? }) }
+}
+impl Sub<Instant> for Instant {
+    type Output = Duration;
+    fn sub(self, rhs: Instant) -> Duration { self.duration_since(rhs) }
+}
+impl AddAssign<Duration> for Instant { fn add_assign(&mut self, d: Duration) { *self = *self + d; } }
+impl SubAssign<Duration> for Instant { fn sub_assign(&mut self, d: Duration) { *self = *self - d; } }
+impl Add<Duration> for Instant {
+    type Output = Instant;
+    fn add(self, d: Duration) -> Instant { self.checked_add(d).expect("overflow when adding duration to instant") }
+}
+impl Sub<Duration> for Instant {
+    type Output = Instant;
+    fn sub(self, d: Duration) -> Instant { self.checked_sub(d).expect("overflow when subtracting duration from instant") }
+}
+impl AddAssign<Duration> for SystemTime { fn add_assign(&mut self, d: Duration) { *self = *self + d; } }
+impl SubAssign<Duration> for SystemTime { fn sub_assign(&mut self, d: Duration) { *self = *self - d; } }
+impl Add<Duration> for SystemTime {
+    type Output = SystemTime;
+    fn add(self, d: Duration) -> SystemTime { self.checked_add(d).expect("overflow when adding duration to instant") }
+}
+impl Sub<Duration> for SystemTime {
+    type Output = SystemTime;
+    fn sub(self, d: Duration) -> SystemTime { self.checked_sub(d).expect("overflow when subtracting duration from instant") }
+}
+impl AddAssign<Duration> for Duration { fn add_assign(&mut self, d: Duration) { *self = *self + d; } }
+impl SubAssign<Duration> for Duration { fn sub_assign(&mut self, d: Duration) { *self = *self - d; } }
+
+// Round halfway values to the even integer, for both formatting and floats.
+fn rounded_units(n: u128, factor: u128) -> u128 {
+    let q = n / factor;
+    let r = n % factor;
+    if r > factor / 2 || r == factor / 2 && q & 1 != 0 { q + 1 } else { q }
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FloatSecsKind { Negative, OverflowOrNan }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TryFromFloatSecsError { kind: FloatSecsKind }
+impl Error for TryFromFloatSecsError {}
+impl Display for TryFromFloatSecsError {
+    fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult {
+        match self.kind {
+            FloatSecsKind::Negative => f.write_str("cannot convert float seconds to Duration: value is negative"),
+            FloatSecsKind::OverflowOrNan => f.write_str("cannot convert float seconds to Duration: value is either too big or NaN")
+        }
+    }
+}
+impl Duration {
+    pub fn try_from_secs_f64(secs: f64) -> Result<Self, TryFromFloatSecsError> {
+        if secs < 0.0 { return Err(TryFromFloatSecsError { kind: FloatSecsKind::Negative }); }
+        // Multiply the exact significand by 10^9 before rounding to nanoseconds.
+        let bits = secs.to_bits();
+        let exponent = ((bits >> 52) & 2047) as i32 - 1023;
+        if exponent >= 64 { return Err(TryFromFloatSecsError { kind: FloatSecsKind::OverflowOrNan }); }
+        if exponent < -31 { return Ok(Duration::ZERO); }
+        let scaled = ((bits & 4503599627370495) | 4503599627370496) as u128 * 1000000000;
+        let n = if exponent >= 52 { scaled << (exponent - 52) } else { rounded_units(scaled, 1u128 << (52 - exponent)) };
+        Ok(duration_nanos(n).unwrap())
+    }
+    pub fn try_from_secs_f32(secs: f32) -> Result<Self, TryFromFloatSecsError> { Duration::try_from_secs_f64(secs as f64) }
+    pub fn from_secs_f64(secs: f64) -> Self { match Duration::try_from_secs_f64(secs) { Ok(d) => d, Err(e) => panic!("{}", e) } }
+    pub fn from_secs_f32(secs: f32) -> Self { Duration::from_secs_f64(secs as f64) }
+    pub fn mul_f64(self, rhs: f64) -> Self { Duration::from_secs_f64(self.as_secs_f64() * rhs) }
+    pub fn div_f64(self, rhs: f64) -> Self { Duration::from_secs_f64(self.as_secs_f64() / rhs) }
+    pub fn mul_f32(self, rhs: f32) -> Self { Duration::from_secs_f32(self.as_secs_f32() * rhs) }
+    pub fn div_f32(self, rhs: f32) -> Self { Duration::from_secs_f32(self.as_secs_f32() / rhs) }
+}

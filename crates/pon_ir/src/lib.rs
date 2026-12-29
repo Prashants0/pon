@@ -225,111 +225,9 @@ pub struct Table {
     pub funcs: Vec<(u32, SymId)>,
 }
 
-// ---------------------------------------------------------------- Targets
-
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-pub enum Arch { Arm64, X64 }
-
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-pub enum Os { MacOs, Linux, Windows }
-
-/// Compilation target (architecture and operating system).
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-pub enum Platform {
-    MacArm64,
-    MacX64,
-    LinuxArm64,
-    LinuxX64,
-    WinX64,
-}
-
-impl Platform {
-    pub const fn host() -> Platform {
-        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-        { Platform::MacArm64 }
-        #[cfg(all(target_os = "macos", target_arch = "x86_64"))]
-        { Platform::MacX64 }
-        #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
-        { Platform::LinuxArm64 }
-        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-        { Platform::LinuxX64 }
-        #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
-        { Platform::WinX64 }
-    }
-
-    pub const fn arch(self) -> Arch {
-        match self {
-            Platform::MacArm64 | Platform::LinuxArm64 => Arch::Arm64,
-            Platform::MacX64 | Platform::LinuxX64 | Platform::WinX64 => Arch::X64,
-        }
-    }
-
-    pub const fn os(self) -> Os {
-        match self {
-            Platform::MacArm64 | Platform::MacX64 => Os::MacOs,
-            Platform::LinuxArm64 | Platform::LinuxX64 => Os::Linux,
-            Platform::WinX64 => Os::Windows,
-        }
-    }
-
-    pub const fn triple(self) -> &'static str {
-        match self {
-            Platform::MacArm64 => "aarch64-apple-darwin",
-            Platform::MacX64 => "x86_64-apple-darwin",
-            Platform::LinuxArm64 => "aarch64-unknown-linux-gnu",
-            Platform::LinuxX64 => "x86_64-unknown-linux-gnu",
-            Platform::WinX64 => "x86_64-pc-windows-msvc",
-        }
-    }
-
-    /// Segment/page alignment for linked executables.
-    pub const fn page_size(self) -> usize {
-        match self {
-            Platform::MacArm64 => 16384,
-            Platform::LinuxArm64 => 65536,
-            Platform::MacX64 | Platform::LinuxX64 | Platform::WinX64 => 4096,
-        }
-    }
-
-    /// Stack guard probe stride in bytes.
-    pub const fn probe_size(self) -> u32 {
-        match self {
-            Platform::MacArm64 => 16384,
-            _ => 4096,
-        }
-    }
-
-    /// Whether this ARM64 target guarantees ARMv8.1-A LSE atomics (`ldaddal`, `casal`).
-    /// Baseline `LinuxArm64` (ARMv8.0-A) uses LL/SC (`ldaxr`/`stlxr`) instead.
-    /// Each backend lowers `Atomic` instructions itself (and must refuse if not yet implemented).
-    pub const fn has_lse(self) -> bool {
-        matches!(self, Platform::MacArm64)
-    }
-
-    /// Whether code generation and linking for this target are implemented.
-    pub const fn is_supported(self) -> bool {
-        matches!(self, Platform::MacArm64)
-    }
-
-    pub fn parse(s: &str) -> Result<Platform, String> {
-        match s {
-            "aarch64-apple-darwin" => Ok(Platform::MacArm64),
-            "x86_64-apple-darwin" => Ok(Platform::MacX64),
-            "aarch64-unknown-linux-gnu" => Ok(Platform::LinuxArm64),
-            "x86_64-unknown-linux-gnu" => Ok(Platform::LinuxX64),
-            "x86_64-pc-windows-msvc" | "x86_64-pc-windows-gnu" => Ok(Platform::WinX64),
-            s if s.starts_with("wasm32") => Err(format!("32-bit target `{s}` is not supported yet (usize is 64 bits)")),
-            _ => Err(format!(
-                "unknown target `{s}`; known targets: aarch64-apple-darwin, x86_64-apple-darwin, \
-                 aarch64-unknown-linux-gnu, x86_64-unknown-linux-gnu, x86_64-pc-windows-msvc"
-            )),
-        }
-    }
-}
-
 // ---------------------------------------------------------------- Machine code
 
-/// C library functions generated code may call.
+/// libSystem functions generated code may call.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Import {
     Printf, Dprintf, Exit, Setvbuf, Snprintf, Strtod, Fmod,
@@ -355,67 +253,61 @@ impl Import {
             Import::C(f) => 7 + f as usize,
         }
     }
-    /// Mach-O symbol name for macOS ARM64.
-    pub fn symbol(self) -> &'static str { self.symbol_for(Platform::MacArm64) }
-
-    /// Symbol name for `platform`.
-    /// Note: macOS x86-64 `$INODE64` variants (e.g. `_stat$INODE64`, `_readdir$INODE64`)
-    /// belong here when those `CFn`s are added so `sys_darwin.pon` stays shared across Darwin archs.
-    pub fn symbol_for(self, platform: Platform) -> &'static str {
-        match platform.os() {
-            Os::MacOs => match self {
-                Import::Printf => "_printf", Import::Dprintf => "_dprintf", Import::Exit => "_exit",
-                Import::Setvbuf => "_setvbuf",
-                Import::Snprintf => "_snprintf", Import::Strtod => "_strtod", Import::Fmod => "_fmod",
-                Import::C(f) => match f {
-                    CFn::Stdin => "___stdinp", CFn::GetLine => "_fgetln", CFn::Ferror => "_ferror", CFn::Flush => "_fflush",
-                    CFn::Errno => "___error", CFn::Stdout => "___stdoutp", CFn::Fwrite => "_fwrite", CFn::Signal => "_signal", CFn::Strerror => "_strerror",
-                    CFn::Argv => "__NSGetArgv", CFn::Getenv => "_getenv",
-                    CFn::Pow => "_pow", CFn::Sin => "_sin", CFn::Cos => "_cos", CFn::Tan => "_tan", CFn::Atan2 => "_atan2",
-                    CFn::Exp => "_exp", CFn::Ln => "_log", CFn::Log2 => "_log2", CFn::Log10 => "_log10",
-                    CFn::Malloc => "_malloc", CFn::Realloc => "_realloc", CFn::Free => "_free",
-                    CFn::Memcpy => "_memcpy", CFn::Memmove => "_memmove", CFn::Memset => "_memset", CFn::Memcmp => "_memcmp",
-                    CFn::Calloc => "_calloc", CFn::Write => "_write", CFn::Exit => "_exit", CFn::Strtod => "_strtod",
-                    CFn::Asin => "_asin", CFn::Acos => "_acos", CFn::Atan => "_atan", CFn::Sinh => "_sinh", CFn::Cosh => "_cosh", CFn::Tanh => "_tanh",
-                    CFn::Exp2 => "_exp2", CFn::ExpM1 => "_expm1", CFn::Ln1p => "_log1p", CFn::Cbrt => "_cbrt", CFn::Hypot => "_hypot", CFn::Fma => "_fma",
-                    CFn::Mmap => "_mmap",
-                },
-            },
-            Os::Linux => match self {
-                Import::Printf => "printf", Import::Dprintf => "dprintf", Import::Exit => "exit",
-                Import::Setvbuf => "setvbuf",
-                Import::Snprintf => "snprintf", Import::Strtod => "strtod", Import::Fmod => "fmod",
-                Import::C(f) => match f {
-                    CFn::Stdin => "stdin", CFn::GetLine => "getline", CFn::Ferror => "ferror", CFn::Flush => "fflush",
-                    CFn::Errno => "__errno_location", CFn::Stdout => "stdout", CFn::Fwrite => "fwrite", CFn::Signal => "signal", CFn::Strerror => "strerror",
-                    CFn::Argv => "", CFn::Getenv => "getenv",
-                    CFn::Pow => "pow", CFn::Sin => "sin", CFn::Cos => "cos", CFn::Tan => "tan", CFn::Atan2 => "atan2",
-                    CFn::Exp => "exp", CFn::Ln => "log", CFn::Log2 => "log2", CFn::Log10 => "log10",
-                    CFn::Malloc => "malloc", CFn::Realloc => "realloc", CFn::Free => "free",
-                    CFn::Memcpy => "memcpy", CFn::Memmove => "memmove", CFn::Memset => "memset", CFn::Memcmp => "memcmp",
-                    CFn::Calloc => "calloc", CFn::Write => "write", CFn::Exit => "exit", CFn::Strtod => "strtod",
-                    CFn::Asin => "asin", CFn::Acos => "acos", CFn::Atan => "atan", CFn::Sinh => "sinh", CFn::Cosh => "cosh", CFn::Tanh => "tanh",
-                    CFn::Exp2 => "exp2", CFn::ExpM1 => "expm1", CFn::Ln1p => "log1p", CFn::Cbrt => "cbrt", CFn::Hypot => "hypot", CFn::Fma => "fma",
-                    CFn::Mmap => "mmap",
-                },
-            },
-            Os::Windows => match self {
-                Import::Printf => "printf", Import::Dprintf => "", Import::Exit => "exit",
-                Import::Setvbuf => "setvbuf",
-                Import::Snprintf => "snprintf", Import::Strtod => "strtod", Import::Fmod => "fmod",
-                Import::C(f) => match f {
-                    CFn::Stdin => "__acrt_iob_func", CFn::GetLine => "", CFn::Ferror => "ferror", CFn::Flush => "fflush",
-                    CFn::Errno => "_errno", CFn::Stdout => "__acrt_iob_func", CFn::Fwrite => "fwrite", CFn::Signal => "signal", CFn::Strerror => "strerror",
-                    CFn::Argv => "__p___argv", CFn::Getenv => "getenv",
-                    CFn::Pow => "pow", CFn::Sin => "sin", CFn::Cos => "cos", CFn::Tan => "tan", CFn::Atan2 => "atan2",
-                    CFn::Exp => "exp", CFn::Ln => "log", CFn::Log2 => "log2", CFn::Log10 => "log10",
-                    CFn::Malloc => "malloc", CFn::Realloc => "realloc", CFn::Free => "free",
-                    CFn::Memcpy => "memcpy", CFn::Memmove => "memmove", CFn::Memset => "memset", CFn::Memcmp => "memcmp",
-                    CFn::Calloc => "calloc", CFn::Write => "_write", CFn::Exit => "exit", CFn::Strtod => "strtod",
-                    CFn::Asin => "asin", CFn::Acos => "acos", CFn::Atan => "atan", CFn::Sinh => "sinh", CFn::Cosh => "cosh", CFn::Tanh => "tanh",
-                    CFn::Exp2 => "exp2", CFn::ExpM1 => "expm1", CFn::Ln1p => "log1p", CFn::Cbrt => "cbrt", CFn::Hypot => "hypot", CFn::Fma => "fma",
-                    CFn::Mmap => "VirtualAlloc",
-                },
+    /// Mach-O symbol name.
+    pub fn symbol(self) -> &'static str {
+        match self {
+            Import::Printf => "_printf", Import::Dprintf => "_dprintf", Import::Exit => "_exit",
+            Import::Setvbuf => "_setvbuf",
+            Import::Snprintf => "_snprintf", Import::Strtod => "_strtod", Import::Fmod => "_fmod",
+            Import::C(f) => match f {
+                CFn::Stdin => "___stdinp", CFn::GetLine => "_fgetln", CFn::Ferror => "_ferror", CFn::Flush => "_fflush",
+                CFn::Errno => "___error", CFn::Stdout => "___stdoutp", CFn::Fwrite => "_fwrite", CFn::Signal => "_signal", CFn::Strerror => "_strerror",
+                CFn::Argv => "__NSGetArgv", CFn::Getenv => "_getenv",
+                CFn::Pow => "_pow", CFn::Sin => "_sin", CFn::Cos => "_cos", CFn::Tan => "_tan", CFn::Atan2 => "_atan2",
+                CFn::Exp => "_exp", CFn::Ln => "_log", CFn::Log2 => "_log2", CFn::Log10 => "_log10",
+                CFn::Malloc => "_malloc", CFn::Realloc => "_realloc", CFn::Free => "_free",
+                CFn::Memcpy => "_memcpy", CFn::Memmove => "_memmove", CFn::Memset => "_memset", CFn::Memcmp => "_memcmp",
+                CFn::Calloc => "_calloc", CFn::Write => "_write", CFn::Exit => "_exit", CFn::Strtod => "_strtod",
+                CFn::Asin => "_asin", CFn::Acos => "_acos", CFn::Atan => "_atan", CFn::Sinh => "_sinh", CFn::Cosh => "_cosh", CFn::Tanh => "_tanh",
+                CFn::Exp2 => "_exp2", CFn::ExpM1 => "_expm1", CFn::Ln1p => "_log1p", CFn::Cbrt => "_cbrt", CFn::Hypot => "_hypot", CFn::Fma => "_fma",
+                CFn::Mmap => "_mmap",
+                CFn::Purge => "_fpurge",
+                CFn::Getpid => "_getpid",
+                CFn::Kill => "_kill",
+                CFn::Poll => "_poll",
+                CFn::Pipe => "_pipe",
+                CFn::Wait => "_waitpid",
+                CFn::ActionsCwd => "_posix_spawn_file_actions_addchdir_np",
+                CFn::ActionsClose => "_posix_spawn_file_actions_addclose",
+                CFn::ActionsDup => "_posix_spawn_file_actions_adddup2",
+                CFn::ActionsDrop => "_posix_spawn_file_actions_destroy",
+                CFn::ActionsInit => "_posix_spawn_file_actions_init",
+                CFn::Spawn => "_posix_spawnp",
+                CFn::Chdir => "_chdir",
+                CFn::Getcwd => "_getcwd",
+                CFn::Environ => "__NSGetEnviron",
+                CFn::Nanosleep => "_nanosleep",
+                CFn::ClockGetTime => "_clock_gettime",
+                CFn::Fcntl => "___fcntl",
+                CFn::Removefile => "_removefile",
+                CFn::Ftruncate => "_ftruncate",
+                CFn::Fsync => "_fsync",
+                CFn::Fchmod => "_fchmod",
+                CFn::Closedir => "_closedir",
+                CFn::Readdir => "_readdir",
+                CFn::Opendir => "_opendir",
+                CFn::Rename => "_rename",
+                CFn::Rmdir => "_rmdir",
+                CFn::Unlink => "_unlink",
+                CFn::Mkdir => "_mkdir",
+                CFn::Lstat => "_lstat",
+                CFn::Fstat => "_fstat",
+                CFn::Stat => "_stat",
+                CFn::Read => "_read",
+                CFn::Close => "_close",
+                CFn::Open => "___open",
+                CFn::Ungetc => "_ungetc",
+                CFn::Fgetc => "_fgetc",
             },
         }
     }
@@ -434,15 +326,51 @@ pub enum CFn { Pow, Sin, Cos, Tan, Atan2, Exp, Ln, Log2, Log10, Malloc, Realloc,
     Asin, Acos, Atan, Sinh, Cosh, Tanh, Exp2, ExpM1, Ln1p, Cbrt, Hypot, Fma, Argv, Getenv, Stdin, GetLine, Ferror, Flush, Errno,
     /// The stub returns the address of the stdout variable and changes only x0.
     Stdout, Fwrite, Signal, Strerror,
+    Fgetc, Ungetc,
     /// Only for the runtime.
+    Open,
+    Close,
+    Read,
+    Stat,
+    Fstat,
+    Lstat,
+    Mkdir,
+    Unlink,
+    Rmdir,
+    Rename,
+    Opendir,
+    Readdir,
+    Closedir,
+    Fchmod,
+    Fsync,
+    Ftruncate,
+    Removefile,
+    Fcntl,
+    ClockGetTime,
+    Nanosleep,
+    Environ,
+    Getcwd,
+    Chdir,
+    Spawn,
+    ActionsInit,
+    ActionsDrop,
+    ActionsDup,
+    ActionsClose,
+    ActionsCwd,
+    Wait,
+    Pipe,
+    Poll,
+    Kill,
+    Getpid,
+    Purge,
     Mmap,
 }
 impl CFn {
-    pub const ALL: [CFn; 44] = [
+    pub const ALL: [CFn; 81] = [
         CFn::Pow, CFn::Sin, CFn::Cos, CFn::Tan, CFn::Atan2, CFn::Exp, CFn::Ln, CFn::Log2, CFn::Log10,
         CFn::Malloc, CFn::Realloc, CFn::Free, CFn::Memcpy, CFn::Memmove, CFn::Memset, CFn::Memcmp,
         CFn::Calloc, CFn::Write, CFn::Exit, CFn::Strtod,
-        CFn::Asin, CFn::Acos, CFn::Atan, CFn::Sinh, CFn::Cosh, CFn::Tanh, CFn::Exp2, CFn::ExpM1, CFn::Ln1p, CFn::Cbrt, CFn::Hypot, CFn::Fma, CFn::Argv, CFn::Getenv, CFn::Stdin, CFn::GetLine, CFn::Ferror, CFn::Flush, CFn::Errno, CFn::Stdout, CFn::Fwrite, CFn::Signal, CFn::Strerror, CFn::Mmap,
+        CFn::Asin, CFn::Acos, CFn::Atan, CFn::Sinh, CFn::Cosh, CFn::Tanh, CFn::Exp2, CFn::ExpM1, CFn::Ln1p, CFn::Cbrt, CFn::Hypot, CFn::Fma, CFn::Argv, CFn::Getenv, CFn::Stdin, CFn::GetLine, CFn::Ferror, CFn::Flush, CFn::Errno, CFn::Stdout, CFn::Fwrite, CFn::Signal, CFn::Strerror, CFn::Fgetc, CFn::Ungetc, CFn::Open, CFn::Close, CFn::Read, CFn::Stat, CFn::Fstat, CFn::Lstat, CFn::Mkdir, CFn::Unlink, CFn::Rmdir, CFn::Rename, CFn::Opendir, CFn::Readdir, CFn::Closedir, CFn::Fchmod, CFn::Fsync, CFn::Ftruncate, CFn::Removefile, CFn::Fcntl, CFn::ClockGetTime, CFn::Nanosleep, CFn::Environ, CFn::Getcwd, CFn::Chdir, CFn::Spawn, CFn::ActionsInit, CFn::ActionsDrop, CFn::ActionsDup, CFn::ActionsClose, CFn::ActionsCwd, CFn::Wait, CFn::Pipe, CFn::Poll, CFn::Kill, CFn::Getpid, CFn::Purge, CFn::Mmap,
     ];
     /// Parameter types and result. The results of Memcpy, Memmove and Memset
     /// repeat the first argument and are dropped. Only the sign of Memcmp's counts.
@@ -469,6 +397,43 @@ impl CFn {
             CFn::Write => (&[I32, Usize, Usize], I64),
             CFn::Exit => (&[I32], Unit),
             CFn::Strtod => (&[Usize, Usize], F64),
+            CFn::Fgetc => (&[Usize], I32),
+            CFn::Ungetc => (&[I32, Usize], I32),
+            CFn::Open => (&[Usize, I32, I32], I32),
+            CFn::Close => (&[I32], I32),
+            CFn::Read => (&[I32, Usize, Usize], I64),
+            CFn::Stat => (&[Usize, Usize], I32),
+            CFn::Fstat => (&[I32, Usize], I32),
+            CFn::Lstat => (&[Usize, Usize], I32),
+            CFn::Mkdir => (&[Usize, I32], I32),
+            CFn::Unlink => (&[Usize], I32),
+            CFn::Rmdir => (&[Usize], I32),
+            CFn::Rename => (&[Usize, Usize], I32),
+            CFn::Opendir => (&[Usize], Usize),
+            CFn::Readdir => (&[Usize], Usize),
+            CFn::Closedir => (&[Usize], I32),
+            CFn::Fchmod => (&[I32, I32], I32),
+            CFn::Fsync => (&[I32], I32),
+            CFn::Ftruncate => (&[I32, I64], I32),
+            CFn::Removefile => (&[Usize, Usize, I32], I32),
+            CFn::Fcntl => (&[I32, I32, Usize], I32),
+            CFn::ClockGetTime => (&[I32, Usize], I32),
+            CFn::Nanosleep => (&[Usize, Usize], I32),
+            CFn::Environ => (&[], Usize),
+            CFn::Getcwd => (&[Usize, Usize], Usize),
+            CFn::Chdir => (&[Usize], I32),
+            CFn::Spawn => (&[Usize, Usize, Usize, Usize, Usize, Usize], I32),
+            CFn::ActionsInit => (&[Usize], I32),
+            CFn::ActionsDrop => (&[Usize], I32),
+            CFn::ActionsDup => (&[Usize, I32, I32], I32),
+            CFn::ActionsClose => (&[Usize, I32], I32),
+            CFn::ActionsCwd => (&[Usize, Usize], I32),
+            CFn::Wait => (&[I32, Usize, I32], I32),
+            CFn::Pipe => (&[Usize], I32),
+            CFn::Poll => (&[Usize, U32, I32], I32),
+            CFn::Kill => (&[I32, I32], I32),
+            CFn::Getpid => (&[], I32),
+            CFn::Purge => (&[Usize], I32),
             CFn::Mmap => (&[Usize, Usize, I32, I32, I32, I64], Usize),
         }
     }
@@ -535,62 +500,25 @@ pub enum Target {
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum RelocKind {
-    /// ARM64: imm26 of `b` or `bl` (`at` is instruction word index).
+    /// imm26 of `b` or `bl`.
     Branch26,
-    /// ARM64: imm21 of `adrp` (`at` is instruction word index).
+    /// imm21 of `adrp`.
     Page21,
-    /// ARM64: imm12 of a 64-bit `add` completing an `adrp` (`at` is instruction word index).
+    /// imm12 of a 64-bit `add` completing an `adrp`.
     PageOff12,
-    /// x86-64: signed 32-bit PC-relative displacement for `call`/`jmp` (`at` is byte offset of imm32, relative to `at + 4`).
-    Disp32,
-    /// x86-64: signed 32-bit RIP-relative displacement for `lea`/`mov` (`at` is byte offset of disp32, relative to `at + 4`).
-    RipRel32,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct Reloc {
-    /// Word index for ARM64 relocations; byte offset for x86-64 relocations.
+    /// Index of the instruction word in `CompiledFn::code`.
     pub at: u32,
     pub kind: RelocKind,
     pub target: Target,
 }
 
-/// Machine instructions for one function, keeping ARM64's word vector uncopied.
-#[derive(Clone, PartialEq, Eq, Debug)]
-pub enum Code {
-    Arm64(Vec<u32>),
-    X64(Vec<u8>),
-}
-impl Default for Code {
-    fn default() -> Self { Code::Arm64(Vec::new()) }
-}
-impl Code {
-    pub fn arch(&self) -> Arch {
-        match self { Code::Arm64(_) => Arch::Arm64, Code::X64(_) => Arch::X64 }
-    }
-    pub fn is_empty(&self) -> bool {
-        match self { Code::Arm64(w) => w.is_empty(), Code::X64(b) => b.is_empty() }
-    }
-    pub fn byte_len(&self) -> usize {
-        match self { Code::Arm64(w) => w.len() * 4, Code::X64(b) => b.len() }
-    }
-    pub fn arm64(&self) -> &[u32] {
-        match self { Code::Arm64(w) => w, Code::X64(_) => panic!("expected ARM64 code") }
-    }
-    pub fn arm64_mut(&mut self) -> &mut Vec<u32> {
-        match self { Code::Arm64(w) => w, Code::X64(_) => panic!("expected ARM64 code") }
-    }
-    pub fn x64(&self) -> &[u8] {
-        match self { Code::X64(b) => b, Code::Arm64(_) => panic!("expected x86-64 code") }
-    }
-    pub fn x64_mut(&mut self) -> &mut Vec<u8> {
-        match self { Code::X64(b) => b, Code::Arm64(_) => panic!("expected x86-64 code") }
-    }
-}
-
-/// Position-independent machine code for one function. Immediates covered by a relocation are zero.
+/// Position-independent ARM64 code for one function. Immediates covered by a relocation are zero.
 #[derive(Clone, PartialEq, Eq, Debug, Default)]
-pub struct CompiledFn { pub code: Code, pub relocs: Vec<Reloc>, pub strs: Vec<Vec<u8>>, pub tables: Vec<Arc<Table>> }
+pub struct CompiledFn { pub code: Vec<u32>, pub relocs: Vec<Reloc>, pub strs: Vec<Vec<u8>>, pub tables: Vec<Arc<Table>> }
 
 /// Everything needed to lay out a program, in order.
 pub struct Program<'a> {
@@ -630,8 +558,4 @@ fn import_tables() {
         assert_eq!(direct.symbol(), Import::C(c).symbol());
         assert_ne!(direct.index(), Import::C(c).index());
     }
-    for p in [Platform::MacArm64, Platform::MacX64, Platform::LinuxArm64, Platform::LinuxX64, Platform::WinX64] {
-        assert_eq!(Platform::parse(p.triple()).unwrap(), p);
-    }
-    assert!(Platform::parse("wasm32-wasip1").unwrap_err().contains("32-bit"));
 }

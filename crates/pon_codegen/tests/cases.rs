@@ -928,7 +928,7 @@ fn huge_function() {
     let v = b.get(Local(0));
     b.ret(v);
     let f = b.finish();
-    assert!(pon_codegen::compile_fn(&f).code.byte_len() > 1 << 20);
+    assert!(pon_codegen::compile_fn(&f).code.len() * 4 > 1 << 20);
     check(&[f], &[(0, vec![1 << 40, 3]), (0, vec![!0 - 1, 3]), (0, vec![7, 0])]);
 }
 

@@ -1082,7 +1082,11 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
     }
     /// Replace a node by the value of a constant.
     fn named_constant(&mut self, id: u32, sym: SymId) -> Tv {
+        // Resolve the library constant's field names in its own scope.
+        let outer = self.tt.frame.std;
+        self.tt.frame.std = crate::is_std(sym);
         let v = self.tt.constant(sym);
+        self.tt.frame.std = outer;
         if let (Ok((t, i)), Some(Sig::Const(c))) = (&v, self.sigs.signature(sym)) && c.place { return self.place_of(id, *t, *i) }
         self.constant_is(id, v)
     }
@@ -1264,6 +1268,10 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
             self.set_constant128(id, bits);
             return t as Tv;
         }
+        if qualifier == b"std::time" && name == b"UNIX_EPOCH"
+            && let Some((sym, Sig::Const(_))) = instance::std_item("UNIX_EPOCH") {
+            return self.named_constant(id, sym);
+        }
         if qualifier == b"std::f64::consts" {
             if let Some(v) = consts::of_f64(name) {
                 self.set_constant(id, v.to_bits());
@@ -1313,6 +1321,9 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
         full.extend_from_slice(self.sigs.name(s.sym).as_bytes());
         full.extend_from_slice(b"::");
         full.extend_from_slice(name);
+        if crate::is_std(s.sym) {
+            return instance::std_item(std::str::from_utf8(&full).ok()?).filter(|(_, sig)| matches!(sig, Sig::Const(_)));
+        }
         self.sigs.lookup_hashed(&full, crate::lex::hash(&full)).filter(|f| !self.tt.is_hidden(f.0))
     }
     /// What a name alone means that is no variable.

@@ -24,8 +24,8 @@ impl Lower<'_, '_, '_> {
         let out = if several { self.new_slot(ret) } else { self.new_place(ret, false) };
         if several { list.push(self.address(out)) }
         for a in args {
-            // That of a `dyn` is where its two words are.
-            if self.tt.is_object(t) { list.extend([self.word(*a, 0), self.word(*a, 1)]); continue }
+            // Unsized receivers pass both the address and its metadata.
+            if self.tt.is_unsized(t) { list.extend([self.word(*a, 0), self.word(*a, 1)]); continue }
             let a = self.in_memory(*a, t);
             list.push(self.address(a))
         }

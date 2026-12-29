@@ -14,6 +14,10 @@ use pon_ir::{BinOp, FloatOp, Ty};
 use pon_ssa::{Block, BlockId, Edge, Func, Op, Term, Value};
 use pon_ssa::interp::wide;
 
+/// Values that may stay in registers through a loop: about what is left of 28
+/// after the loop's own work, and of the 10 that survive a call.
+const ROOM: u32 = 20;
+const ROOM_WITH_CALLS: u32 = 8;
 /// More for operations that take longer than a load.
 const EXTRA: u32 = 4;
 
@@ -87,10 +91,7 @@ pub fn limits(range: &[Range], v: Value) -> Option<(i64, i64)> { range.get(v.0 a
 /// Returns whether anything moved. `range` may be shorter than the list of nodes.
 /// `again` gets nodes that would do the same at every turn of an innermost
 /// loop, but had to stay because of what comes before them.
-pub fn hoist(
-    f: &mut Func, lent: &[Lent], range: &[Range], again: &mut Vec<Value>, layout: &mut Option<(Preds, Loops)>,
-    room: [u32; 2], calls_room: [u32; 2],
-) -> bool {
+pub fn hoist(f: &mut Func, lent: &[Lent], range: &[Range], again: &mut Vec<Value>, layout: &mut Option<(Preds, Loops)>) -> bool {
     let n = f.blocks.len();
     if !f.blocks.iter().enumerate().any(|(b, bl)| bl.term.edges().any(|e| e.to.0 as usize <= b)) { return false }
     let preds = Preds::new(f);
@@ -149,8 +150,7 @@ pub fn hoist(
                     if held.is_empty() { held = pressure(f, &loops, &of) }
                     let slow = matches!(op, Op::Bin { op: BinOp::Mul | BinOp::Div | BinOp::Rem, .. } | Op::MulHi { .. } | Op::DivUnchecked { .. } | Op::RemUnchecked { .. }
                         | Op::Float { op: FloatOp::Sqrt, .. } | Op::CallC { .. } | Op::Load { .. });
-                    let is_float = f.ty(v).is_float() as usize;
-                    let room = if calls[l as usize] { calls_room[is_float] } else { room[is_float] } + if slow { EXTRA } else { 0 };
+                    let room = if calls[l as usize] { ROOM_WITH_CALLS } else { ROOM } + if slow { EXTRA } else { 0 };
                     let held = &mut held[class(l, f.ty(v))];
                     if *held >= room { break }
                     *held += 1;

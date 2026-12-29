@@ -200,7 +200,7 @@ pub fn disassemble(c: &CompiledFn) -> String {
     let dir = std::env::temp_dir().join(format!("pon-dis-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let (src, obj) = (dir.join("t.s"), dir.join("t.o"));
-    std::fs::write(&src, c.code.arm64().iter().map(|w| format!(".long {w:#x}\n")).collect::<String>()).unwrap();
+    std::fs::write(&src, c.code.iter().map(|w| format!(".long {w:#x}\n")).collect::<String>()).unwrap();
     let _ = Command::new("as").args(["-arch", "arm64", "-o"]).arg(&obj).arg(&src).output();
     let dump = Command::new("otool").args(["-tv", "-X"]).arg(&obj).output().unwrap();
     let _ = std::fs::remove_dir_all(&dir);

@@ -185,11 +185,7 @@ impl<'s> Flow<'_, '_, 's> {
             return;
         }
         for ((name, _), (_, written)) in assoc.iter().zip(&by.assoc) {
-            let Some(of) = self.tt.declares(&is, name) else {
-                // This too is reported where the bound stands.
-                self.tt.blocked = true;
-                return;
-            };
+            let Some(of) = self.tt.declares(&is, name) else { return self.unknown(n.at) };
             let mut all = vec![];
             self.climb(&is, runs.clone(), None, &of, &mut all, 0);
             let Some((runs, _)) = all.pop() else { return self.unknown(n.at) };

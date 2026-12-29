@@ -3,7 +3,7 @@
 use crate::engine::{Engine, Real, Snapshot, Stats, TestInfo};
 use crate::report;
 use crate::sys::{self, Queue};
-use pon_ir::{CompiledFn, Diag, Platform, Runtime};
+use pon_ir::{CompiledFn, Diag, Runtime};
 use pon_link::{Exit, Image, Standby, StandbyPool, Stdio};
 use std::fmt::Write;
 use std::os::fd::{AsRawFd, OwnedFd, RawFd};
@@ -21,8 +21,6 @@ pub struct Request {
     pub time: bool,
     /// Optimized code with `rustc -O` behaviour; for Build and Run.
     pub release: bool,
-    /// Compilation target (defaults to `Platform::host()`).
-    pub target: Platform,
     /// Time limit for each test.
     pub limit: Duration,
     /// The file as the user wrote it; used in messages.
@@ -69,14 +67,9 @@ impl Times {
     fn finish(self) -> String { if self.on { self.text + "\n" } else { String::new() } }
 }
 
-fn runtime(platform: Platform) -> &'static [(Runtime, CompiledFn)] {
-    if platform == Platform::host() {
-        static R: OnceLock<Vec<(Runtime, CompiledFn)>> = OnceLock::new();
-        R.get_or_init(|| pon_codegen::runtime_for(platform))
-    } else {
-        // Cross-target builds run outside the daemon and exit immediately.
-        Box::leak(pon_codegen::runtime_for(platform).into_boxed_slice())
-    }
+fn runtime() -> &'static [(Runtime, CompiledFn)] {
+    static R: OnceLock<Vec<(Runtime, CompiledFn)>> = OnceLock::new();
+    R.get_or_init(pon_codegen::runtime)
 }
 
 fn failed(req: &Request, code: &str, message: &str) -> Done {
@@ -90,9 +83,6 @@ pub fn execute(
 ) -> Step {
     let mut times = Times { on: req.time, text: String::new() };
     times.add("read", read_time);
-    if !req.target.is_supported() {
-        return Step::Done(failed(req, "unsupported", &format!("target `{}` is not implemented yet", req.target.triple())));
-    }
     if source.len() > (u32::MAX / 2) as usize { return Step::Done(failed(req, "file-too-large", "the file is larger than 2 GB")); }
     let src = match String::from_utf8(source) {
         Ok(s) => s,
@@ -134,7 +124,7 @@ pub fn execute(
         Cmd::Test => Step::Test(TestRun::new(engine, req, times)),
         Cmd::Build => {
             let main = engine.main().expect("`main` was checked above");
-            match engine.with_program(main, req.release, &req.file, runtime(req.target), |p, nums| pon_link::link(p, Some(&engine.labels(nums)), req.target)) {
+            match engine.with_program(main, req.release, &req.file, runtime(), |p, nums| pon_link::macho_with_names(p, &engine.labels(nums))) {
                 Err(e) => Step::Done(failed(req, "link-failed", &e)),
                 Ok(binary) => {
                     times.add("link", t.elapsed());
@@ -144,7 +134,7 @@ pub fn execute(
         }
         Cmd::Run => {
             let main = engine.main().expect("`main` was checked above");
-            let launched = engine.with_program(main, req.release, &req.file, runtime(req.target), |prog, _| -> Result<_, String> {
+            let launched = engine.with_program(main, req.release, &req.file, runtime(), |prog, _| -> Result<_, String> {
                 if let Some(rt) = run_target
                     && let (Some(pool), Some(sb)) = (rt.pool.as_mut(), rt.standby.take())
                 {
@@ -341,7 +331,7 @@ impl TestRun {
 
     fn start(&mut self, test: usize, queue: &Queue, cwd: Option<RawFd>) -> Result<(), String> {
         let text = |e: std::io::Error| e.to_string();
-        let image = Image::load(&self.snapshot.program(self.tests[test].sym, &self.file, runtime(Platform::host())))?;
+        let image = Image::load(&self.snapshot.program(self.tests[test].sym, &self.file, runtime()))?;
         if self.null.is_none() {
             self.null = Some(std::fs::File::open("/dev/null").map_err(text)?.into());
         }
@@ -491,7 +481,7 @@ impl Running {
 
 /// Do everything in this process, without the background process.
 pub fn direct(req: &Request, source: Vec<u8>, read_time: Duration) -> Done {
-    let mut engine = Engine::new(Real::for_platform(req.target));
+    let mut engine = Engine::new(Real);
     match execute(&mut engine, req, source, read_time, None) {
         Step::Done(d) => {
             // The process is about to exit; skip freeing thousands of IR/code Vecs.

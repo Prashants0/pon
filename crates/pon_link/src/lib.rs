@@ -9,14 +9,3 @@ pub mod sha256;
 
 pub use image::{standby_main, wait, Exit, Image, Standby, StandbyPool, Stdio};
 pub use macho::{macho, macho_with_names};
-
-/// Link `p` into an executable for `platform`.
-pub fn link(p: &pon_ir::Program, names: Option<&[String]>, platform: pon_ir::Platform) -> Result<Vec<u8>, String> {
-    match platform {
-        pon_ir::Platform::MacArm64 => match names {
-            Some(names) => macho_with_names(p, names),
-            None => macho(p),
-        },
-        other => Err(format!("linking for target `{}` is not implemented yet", other.triple())),
-    }
-}

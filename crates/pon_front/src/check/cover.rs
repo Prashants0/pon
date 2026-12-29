@@ -269,6 +269,7 @@ impl Checker<'_, '_, '_> {
         let mut first = 0;
         if s.variants.is_some() {
             let v = &self.tt.variants_of(s)[way as usize];
+            if crate::is_std(s.sym) && name == "ErrorKind" { return "_".into() }
             name = format!("{name}::{}", v.name);
             first = v.first;
             match v.form { crate::Form::Plain => return name, crate::Form::Tuple => return format!("{name}({list})"), _ => {} }

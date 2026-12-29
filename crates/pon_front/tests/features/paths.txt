@@ -1,0 +1,6 @@
+ok | use std::path::Path;fn main(){for s in ["","/","//","./","..","../","a","a/","a//b","./a/.","/.x","x.tar.gz","a.","a/..","a/../b","α/é.rs"]{let p=Path::new(s);println!("{} {:?} {:?} {:?} {:?} {:?}",p.display(),p.parent(),p.file_name(),p.file_stem(),p.extension(),p.with_extension("bak"));}}
+ok | use std::path::PathBuf;fn main(){let mut p=PathBuf::from("one");p.push("two");println!("{:?}",p.join("three"));p.set_file_name("four.txt");p.set_extension("rs");println!("{} {:?}",p.display(),p.to_str());p.pop();println!("{:?}",p);p.push("/root");println!("{:?}",p);}
+ok | use std::ffi::{OsStr,OsString};fn main(){let s=OsStr::new("hello");let mut a=OsString::from(s);a.push(" world");println!("{:?} {:?} {:?}",s,a,a.to_str());}
+ok | use std::path::Path;fn main(){let p=Path::new("/a");println!("{} {} {}",p.is_absolute(),p.has_root(),p.is_relative());}
+ok | use std::path::PathBuf;fn main(){let mut p=PathBuf::new();p.push("x");p.push("");println!("{:?} {:?}",p,p.as_os_str());}
+ok | use std::path::Path;fn main(){println!("{:?}",Path::new("foo.bar").with_file_name("hi"));}

@@ -33,7 +33,6 @@ pub fn run(o: Options, began: Instant) -> i32 {
     let mut mode = "background process".to_string();
     // Pipes and the like can be read only once, and maybe slowly: do those here.
     let answer = if o.no_daemon { Err("--no-daemon".to_string()) }
-        else if req.target != pon_ir::Platform::host() { Err("cross-target".into()) }
         else if !meta.is_file() { Err("not a regular file".into()) }
         else { ask(req, &file) };
     let done = match answer {

@@ -1668,15 +1668,224 @@ fn main() { println!(\"{}\", a(200_000)); }
 }
 
 #[test]
-fn build_target_flag() {
+fn stdin_bytes_and_errors() {
     let e = Env::new();
-    e.write("hi.pon", HELLO);
-    let r = e.pon("build hi.pon --target aarch64-apple-darwin -o hi_arm64");
-    assert_eq!(r.code, Some(0), "{r:?}");
-    let out = Command::new(e.path("hi_arm64")).output().unwrap();
-    assert_eq!((out.status.code(), &out.stdout[..]), (Some(0), b"hello\n".as_slice()));
-    let bad = e.pon("build hi.pon --target wasm32-wasip1 -o hi_wasm");
-    assert!(bad.code == Some(2) && bad.err.contains("32-bit"), "{bad:?}");
-    let unimpl = e.pon("build hi.pon --target x86_64-unknown-linux-gnu -o hi_lin");
-    assert!(unimpl.code == Some(2) && unimpl.err.contains("not implemented yet"), "{unimpl:?}");
+    e.write("bytes.rs", r#"use std::io::{self, Read, BufRead};
+fn main() -> io::Result<()> {
+    let mut input = io::stdin().lock();
+    let mut first = [0u8; 2];
+    input.read_exact(&mut first)?;
+    let mut bytes = Vec::new();
+    input.read_until(10, &mut bytes)?;
+    let mut rest = String::new();
+    input.read_to_string(&mut rest)?;
+    println!("{first:?} {bytes:?} {rest:?}");
+    for code in [0, 2, 13, 21, 999] {
+        let e = io::Error::from_raw_os_error(code);
+        println!("{} {:?} {:?}", e, e, e.raw_os_error());
+    }
+    Ok(())
+}"#);
+    let rust = Command::new("rustc").current_dir(e.path(".")).args(["--edition=2024", "bytes.rs", "-o", "reference"]).output().unwrap();
+    assert!(rust.status.success(), "{rust:?}");
+    for mode in ["", " --release"] {
+        let build = e.pon(&format!("build --no-daemon{mode} bytes.rs -o bytes"));
+        assert_eq!(build.code, Some(0), "{build:?}");
+        for data in [b"\x00\xffab\nend".as_slice(), b"", b"ab\n\xff"] {
+            let run = |name| {
+                let mut p = Command::new(e.path(name)).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+                p.stdin.take().unwrap().write_all(data).unwrap();
+                finish(p)
+            };
+            assert_eq!(run("bytes"), run("reference"));
+        }
+    }
+}
+
+#[test]
+fn native_files() {
+    let e = Env::new();
+    e.write("files.rs", r#"use std::fs::{self, File, OpenOptions};
+use std::io::{self, Read, Write, BufWriter};
+use std::path::Path;
+fn early() -> io::Result<()> {
+    let mut b = BufWriter::new(File::create("early")?);
+    b.write_all(b"before")?;
+    File::open("missing")?;
+    Ok(())
+}
+fn main() -> io::Result<()> {
+    println!("{:?}",early());
+    for i in 0..64 {
+        let result = OpenOptions::new().read(i&1!=0).write(i&2!=0).append(i&4!=0)
+            .create(i&8!=0).create_new(i&16!=0).truncate(i&32!=0).open("missing/sub");
+        println!("{:?}", result.unwrap_err());
+    }
+    println!("{:?}", Path::new("early/child").try_exists());
+    println!("{:?}", fs::copy(".", "ignored"));
+    for _ in 0..512 { File::open("early")?; }
+
+    let p = Path::new("sub").join("deep");
+    fs::create_dir_all(&p)?;
+    fs::create_dir_all(&p)?;
+    let file = p.join("data.bin");
+    fs::write(&file, b"")?;
+    println!("{} {} {}",file.is_file(),p.is_dir(),file.metadata()?.len());
+    let mut out = OpenOptions::new().append(true).open(&file)?;
+    let mut input = File::open(&file)?;
+    let mut buf = [0u8; 4];
+    println!("{}",input.read(&mut buf)?);
+    out.write_all(&[0,255])?;
+    println!("{} {buf:?}",input.read(&mut buf)?);
+    println!("{:?}",fs::read_to_string(&file));
+    out.write_all(&vec![42u8; 65539])?;
+    println!("{} {}",input.metadata()?.len(),input.metadata()?.modified().is_ok());
+    println!("{}",fs::copy(&file, "copy")?);
+    fs::rename("copy","saved")?;
+    println!("{:?}",fs::read("missing"));
+    println!("{:?}",fs::read("sub"));
+    let mut bad = "bad".to_string(); bad.push(0u8 as char); println!("{:?}",fs::read(bad));
+    for item in fs::read_dir(&p)? {
+        let ent = item?;
+        println!("{:?} {:?} {}",ent.file_name(),ent.path(),ent.file_type()?.is_file());
+    }
+    fs::remove_file(&file)?;
+    fs::remove_dir(&p)?;
+    fs::create_dir_all("sub/a/b")?;
+    fs::write("sub/a/b/drop", "gone")?;
+    fs::remove_dir_all("sub")?;
+    Ok(())
+}"#);
+    let rust = Command::new("rustc").current_dir(e.path(".")).args(["--edition=2024", "files.rs", "-o", "reference"]).output().unwrap();
+    assert!(rust.status.success(), "{rust:?}");
+    let run = |name: &str, dir: &str| {
+        let cwd = e.path(dir);
+        fs::create_dir(&cwd).unwrap();
+        let out = Command::new(e.path(name)).current_dir(&cwd).output().unwrap();
+        assert!(out.status.success(), "{:?} {}",out.status,String::from_utf8_lossy(&out.stderr));
+        let mut files: Vec<_> = fs::read_dir(&cwd).unwrap().map(|f| {
+            let f = f.unwrap();
+            (f.file_name(),fs::read(f.path()).unwrap())
+        }).collect();
+        files.sort();
+        (out.stdout,out.stderr,files)
+    };
+    let want = run("reference", "rust");
+    for (dir, mode) in [("debug",""),("fast"," --release")] {
+        let build = e.pon(&format!("build --no-daemon{mode} files.rs -o files"));
+        assert_eq!(build.code, Some(0), "{build:?}");
+        let got = run("files",dir);
+        assert_eq!(String::from_utf8_lossy(&got.0),String::from_utf8_lossy(&want.0));
+        assert_eq!(got.1,want.1);
+        assert!(got.2 == want.2);
+    }
+}
+
+#[test]
+fn native_clocks() {
+    let e = Env::new();
+    e.write("clock.rs",r#"use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+fn main() {
+    let t = Instant::now();
+    let a = std::time::Instant::now();
+    let delay = Duration::from_millis(1);
+    std::thread::sleep(std::time::Duration::from_millis(1));
+    assert!(t.elapsed().as_secs() <= 5);
+    assert!(a.elapsed() >= delay);
+    assert_eq!((a + delay) - a, delay);
+    assert_eq!(a.checked_duration_since(a + delay), None);
+    assert!(SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs() > 1600000000);
+    assert!(std::fs::metadata("clock.rs").unwrap().modified().unwrap() > UNIX_EPOCH);
+}"#);
+    for mode in ["", " --release"] {
+        let r = e.pon(&format!("run --no-daemon{mode} clock.rs"));
+        assert_eq!(r.code,Some(0),"{r:?}");
+    }
+}
+
+#[test]
+fn io_contract_panics() {
+    let e = Env::new();
+    for (src, message) in [
+        (r#"use std::io::Write; use std::fmt; struct BadFmt; impl fmt::Display for BadFmt { fn fmt(&self, _: &mut fmt::Formatter<'_>) -> fmt::Result { Err(fmt::Error) } } fn main() { let mut v: Vec<u8> = Vec::new(); let r = write!(&mut v, "a{}b", BadFmt); println!("res={:?} v={:?}", r, v); }"#, "a formatting trait implementation returned an error when the underlying stream did not"),
+        (r#"use std::io::{self, Read}; struct BadRead; impl Read for BadRead { fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> { Ok(buf.len() + 1) } } fn main() { let mut b = [0u8; 4]; println!("{:?}", BadRead.read_exact(&mut b)); }"#, "range start index 5 out of range for slice of length 4"),
+        (r#"use std::io::{self, Write}; struct BadWrite; impl Write for BadWrite { fn write(&mut self, buf: &[u8]) -> io::Result<usize> { Ok(buf.len() + 1) } fn flush(&mut self) -> io::Result<()> { Ok(()) } } fn main() { println!("{:?}", BadWrite.write_all(b"abcd")); }"#, "range start index 5 out of range for slice of length 4"),
+        (r#"use std::io::{Write, Cursor}; fn main() { let mut c = Cursor::new(vec![1u8, 2]); c.set_position(u64::MAX); let r = c.write(b"a"); println!("{:?} pos={} len={}", r.err().map(|e| e.kind()), c.position(), c.get_ref().len()); }"#, "capacity overflow"),
+    ] {
+        e.write("io.rs", src);
+        let r = e.pon("run --no-daemon io.rs");
+        assert_eq!(r.code, Some(101), "{}", r.err);
+        assert!(r.err.contains(message), "{}", r.err);
+    }
+}
+
+#[test]
+fn stdout_discards_failed_line() {
+    let e = Env::new();
+    e.write("io.rs", r#"use std::io::{self, Write}; fn main() {
+        let mut out = io::stdout();
+        assert_eq!(out.write_all(b"hello\n").unwrap_err().kind(), io::ErrorKind::BrokenPipe);
+        out.flush().unwrap();
+    }"#);
+    let r = e.pon("build --no-daemon io.rs -o io");
+    assert_eq!(r.code, Some(0), "{}", r.err);
+    let (reader, writer) = std::io::pipe().unwrap();
+    drop(reader);
+    assert!(Command::new(e.path("io")).stdout(writer).status().unwrap().success());
+}
+
+#[test]
+fn native_commands_and_exit_codes() {
+    let e = Env::new();
+    for src in [
+        r#"use std::process::{Command,Stdio,ExitCode};
+use std::io::Write;
+use std::env;
+fn main()->ExitCode{
+ let dir=env::current_dir().unwrap();
+ env::set_current_dir(&dir).unwrap();
+ println!("{:?} {:?} {}",env::var("CHECK_ME"),env::var_os("CHECK_ME"),env::vars().any(|(k,v)|k=="CHECK_ME" && v=="123"));
+ let out=Command::new("sh").args(["-c","printf '%s' \"$X\"; echo err >&2; exit 7"]).env_clear().env("X","a b").current_dir(&dir).output().unwrap();
+ println!("{:?} {} {:?}",out,out.status,out.status.code());
+ let mut c=Command::new("/bin/cat").stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+ c.stdin.take().unwrap().write_all(b"hello").unwrap();
+ println!("{:?}",c.wait_with_output().unwrap());
+ let x=Command::new("/bin/sh").args(["-c","dd if=/dev/zero bs=65536 count=5 >&2 2>/dev/null; printf ok"]).output().unwrap();
+ println!("{:?} {}",x.stdout,x.stderr.len());
+ println!("{:?}",Command::new("absent_pon_3412").status());
+
+ let mut c=Command::new("echo");c.arg("one").arg("a b"); println!("{:?}",c);
+ c.env("K","X").env("A","3").env_remove("X").current_dir(".");println!("{:?}",c);
+ c.env_clear().env("K","X");println!("{:?}",c);
+ println!("{:?}",Command::new("echo").env("PATH","/pon-missing").output());
+ println!("{:?}",Command::new("sh").current_dir("/pon-no-333").output());
+
+ let output = std::fs::File::create("log").unwrap();
+ assert!(Command::new("/bin/echo").arg("saved").stdout(output).status().unwrap().success());
+ assert_eq!(std::fs::read_to_string("log").unwrap(), "saved\n");
+ ExitCode::from(7)
+}
+"#,
+        r#"use std::process::ExitCode;
+fn main()->Result<ExitCode,std::io::Error>{if std::env::var(String::from("CHECK_ME")).is_ok(){Ok(ExitCode::from(41))}else{std::fs::read("NO_PON_FILE_342")?;Ok(ExitCode::SUCCESS)}}
+"#,
+    ] {
+        e.write("child.rs", src);
+        let rust = Command::new("rustc").current_dir(e.path("."))
+            .args(["--edition=2024", "child.rs", "-o", "reference"]).output().unwrap();
+        assert!(rust.status.success(), "{rust:?}");
+        for mode in ["", " --release"] {
+            let build = e.pon(&format!("build --no-daemon{mode} child.rs -o child"));
+            assert_eq!(build.code, Some(0), "{build:?}");
+            for present in [false, true] {
+                let run = |name| {
+                    let mut cmd = Command::new(e.path(name));
+                    cmd.current_dir(e.path(".")).env_remove("CHECK_ME");
+                    if present { cmd.env("CHECK_ME", "123"); }
+                    cmd.output().unwrap()
+                };
+                assert_eq!(run("child"), run("reference"));
+            }
+        }
+    }
 }

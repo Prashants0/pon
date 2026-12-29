@@ -258,11 +258,6 @@ impl<'s> Block<'_, 's> {
     /// Either the trait or the type must be of this file, so that no two files can say it.
     fn may_implement(&mut self, is: &Trait) -> Result<(), Trouble> {
         if !is_std(is.of) || self.tt.frame.std { return Ok(()) }
-        // These library traits expose only the operations on standard streams.
-        // Their required methods in Rust also include byte-oriented operations.
-        if matches!(self.tt.sigs.name(is.of), "Read" | "BufRead" | "IoWrite") {
-            return Err(Trouble::Report("unsupported", "implementing I/O traits is not supported".into(), None));
-        }
         for a in &is.args {
             let mut t = self.tt.find(*a);
             loop {
