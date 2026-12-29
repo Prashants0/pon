@@ -777,6 +777,8 @@ fn fail(r: Result<i32, String>) -> i32 { r.unwrap() }
 #[test] #[should_panic(expected = "x\n")] fn failed_line() { panic!("x"); }
 #[test] #[should_panic] fn failed_exit() { std::process::exit(101); }
 #[test] #[should_panic(expected = "a")] fn failed_fake() { eprintln!("panicked at x:1:1:\na"); }
+#[test] #[should_panic(expected = "boom")] fn failed_fake_exit() { eprintln!("panicked at x:1:1:\nboom"); std::process::exit(101); }
+#[test] #[should_panic(expected = "hello")] fn ok_quoting() { panic!("hello\npanicked at x.rs:1:1:\nworld"); }
 #[test] #[should_panic(expected = "first")] fn ok_long() { panic!("first {}", "-".repeat(50_000)); }
 #[test] #[should_panic(expected = "`Result::unwrap()` on an `Err` value: \"why\"")] fn ok_unwrap() { fail(Err("why".into())); }
 #[test] #[should_panic(expected = "left == right")] fn ok_equal() { assert_eq!(1, 2); }
@@ -799,14 +801,14 @@ fn tests_that_should_panic() {
         assert!(l.contains(&format!("\"status\":\"{}\"", ["passed", "failed", "ignored"][i])), "{l}");
         seen[i] += 1;
     }
-    assert_eq!(seen, [12, 9, 2]);
-    assert!(r.out.ends_with("{\"type\":\"summary\",\"passed\":12,\"failed\":9,\"skipped\":0,\"ignored\":2}\n"), "{}", r.out);
+    assert_eq!(seen, [13, 10, 2]);
+    assert!(r.out.ends_with("{\"type\":\"summary\",\"passed\":13,\"failed\":10,\"skipped\":0,\"ignored\":2}\n"), "{}", r.out);
     // What passed before is asked again when only what is expected of it is another.
     e.write("a.pon", &PANICS.replace("#[test] #[should_panic] fn ok_any", "#[test] fn ok_any").replace("\"left == right\"", "\"left != right\"").replace("#[ignore] ", ""));
     let r = e.pon("test a.pon");
-    assert!(r.out.contains("FAILED ok_any at a.pon:3: panicked\n") && r.out.contains("FAILED ok_equal at a.pon:20: panicked, but without \"left != right\" in the message\n"), "{}", r.out);
+    assert!(r.out.contains("FAILED ok_any at a.pon:3: panicked\n") && r.out.contains("FAILED ok_equal at a.pon:22: panicked, but without \"left != right\" in the message\n"), "{}", r.out);
     assert!(r.out.contains("FAILED ignored_plain ") && r.out.contains("FAILED failed_none at a.pon:4: it did not panic, as `#[should_panic]` wants\n"), "{}", r.out);
-    assert!(r.out.ends_with("FAILED: 0 passed, 12 failed, 1 ignored, 10 skipped (passed before, nothing they use changed)\n"), "{}", r.out);
+    assert!(r.out.ends_with("FAILED: 0 passed, 13 failed, 1 ignored, 11 skipped (passed before, nothing they use changed)\n"), "{}", r.out);
 }
 
 #[test]
@@ -1679,4 +1681,140 @@ fn build_target_flag() {
     assert!(bad.code == Some(2) && bad.err.contains("32-bit"), "{bad:?}");
     let unimpl = e.pon("build hi.pon --target x86_64-unknown-linux-gnu -o hi_lin");
     assert!(unimpl.code == Some(2) && unimpl.err.contains("not implemented yet"), "{unimpl:?}");
+}
+
+#[test]
+fn edits_to_supertraits_invalidate_object_bounds() {
+    let e = Env::new();
+    for command in ["check a.pon --json", "build a.pon -o x --json", "build --release a.pon -o x --json"] {
+        for (bound, code) in [(": Send", 0), ("", 1), (": Send", 0)] {
+            e.write("a.pon", &format!("trait A{bound} {{}}
+                trait B: A {{}}
+                trait C: B {{}}
+                fn send<T: Send>(_: T) {{}}
+                fn f(x: Box<dyn C>) {{ send(x) }}
+                fn g(x: Box<dyn C>) -> Box<dyn C + Send> {{ x }}
+                fn main() {{}}"));
+            let warm = e.pon(command);
+            assert_eq!(warm.code, Some(code), "{warm:?}");
+            assert_eq!(warm, e.pon(&format!("{command} --no-daemon")));
+        }
+    }
+}
+
+#[test]
+fn opaque_result_changes_capture() {
+    let e = Env::new();
+    for (value, code) in [("Box::new(2)", 0), ("std::rc::Rc::new(2)", 1), ("Box::new(2)", 0)] {
+        e.write("a.pon", &format!("fn send<T: Send>(_: T) {{}}
+            fn get() -> impl Fn() -> i32 {{ let n = {value}; move || *n }}
+            fn main() {{ send(get()); }}"));
+        let warm = e.pon("check a.pon --json");
+        assert_eq!(warm.code, Some(code), "{warm:?}");
+        assert_eq!(warm, e.pon("check a.pon --json --no-daemon"));
+    }
+}
+
+#[path = "../../pon_front/tests/common/mixed.rs"]
+#[allow(dead_code)]
+mod mixed;
+
+#[test]
+fn mixed_pipelines_in_both_modes() {
+    let e = Env::new();
+    let mut r = kept::Rng(std::env::var("PON_FUZZ_SEED").ok().and_then(|s| s.parse().ok()).unwrap_or(1));
+    let mut src = mixed::ITEMS.to_owned();
+    let mut calls = String::new();
+    for n in 0..19 {
+        src += &format!("fn test{n}() {{ {} }}\n", mixed::body(&mut r));
+        calls += &format!("test{n}(); ");
+    }
+    src += &format!("fn main() {{ {calls} }}\n");
+    e.write("mixed.rs", &src);
+    e.write("mixed.pon", &src);
+    for (flag, mode) in [("-Copt-level=0", ""), ("-O", "--release")] {
+        let made = Command::new("rustc").args(["--edition", "2024", flag, "-Awarnings", "-o"]).arg(e.path("mixed")).arg(e.path("mixed.rs")).output().unwrap();
+        assert!(made.status.success(), "{}", String::from_utf8_lossy(&made.stderr));
+        let theirs = Command::new(e.path("mixed")).output().unwrap();
+        assert!(theirs.status.success());
+        let ours = e.pon(format!("run mixed.pon {mode}").trim_end());
+        assert_eq!(ours.code, Some(0), "{}", ours.err);
+        assert_eq!(ours.out.as_bytes(), theirs.stdout, "{src}");
+    }
+}
+
+/// Which panics must name the line with `at N`, in generic functions, methods of traits and closures.
+const PLACES: &str = r#"use std::fmt::{self, Display};
+struct W<T> { v: Vec<T> }
+impl<T: Clone> W<T> {
+    fn at(&self, i: usize) -> T {
+
+        self.v[i].clone() // at 0
+    }
+    #[inline(always)]
+    fn small(&self, i: usize) -> &T { &self.v[i] } // at 1
+}
+trait Area {
+    fn area(&self) -> i32;
+    fn part(&self, by: i32) -> i32 {
+        self.area() / by // at 2
+    }
+}
+struct Sq(i32);
+impl Area for Sq { fn area(&self) -> i32 { self.0 * self.0 } }
+fn pick<T: Copy>(
+    v: &[T],
+    i: usize,
+) -> T {
+    let f = |i: usize| {
+        v[i] // at 3
+    };
+    f(i)
+}
+impl<T: Display> Display for W<T> {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        if self.v.len() == 1 {
+            panic!("only one"); // at 4
+        }
+        write!(f, "{}", self.v[0])
+    }
+}
+fn plain(k: i32) -> i32 {
+    let g = |z: i32| {
+        100 / (z - k) // at 5
+    };
+    g(k)
+}
+fn main() {
+    let which = 0;
+    let w = W { v: vec![1, 2] };
+    match which {
+        0 => { w.at(7); }
+        1 => { w.small(8); }
+        2 => { println!("{}", Sq(3).part(w.v.len() as i32 - 2)); }
+        3 => { pick(&["a"], 9); }
+        4 => { println!("{}", W { v: vec!['c'] }); }
+        5 => { plain(4); }
+        _ => { let v: Vec<i32> = (0..3).map(|i| {
+            10 / (i - 1) // at 6
+        }).collect(); println!("{v:?}"); }
+    }
+}
+"#;
+
+#[test]
+fn panics_name_the_line_in_the_file() {
+    let e = Env::new();
+    for n in 0..7 {
+        for before in ["", "\n\n// moved down\n"] {
+            let text = format!("{before}{}", PLACES.replace("which = 0", &format!("which = {n}")));
+            e.write("places.pon", &text);
+            let line = 1 + text.lines().position(|l| l.ends_with(&format!("// at {n}"))).unwrap();
+            for args in ["run places.pon", "run places.pon --release", "run places.pon --no-daemon", "run places.pon --release --no-daemon"] {
+                let r = e.pon(args);
+                assert_eq!(r.code, Some(101), "{n} {args}: {r:?}");
+                assert!(r.err.contains(&format!("panicked at places.pon:{line}:")), "{n} {args}, line {line}: {}", r.err);
+            }
+        }
+    }
 }

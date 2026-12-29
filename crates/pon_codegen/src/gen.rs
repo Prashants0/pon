@@ -75,8 +75,9 @@ thread_local! {
     static GEN: Cell<Option<Box<Gen>>> = const { Cell::new(None) };
 }
 
-pub fn compile(f: &IrFn) -> CompiledFn {
+pub fn compile(f: &IrFn, platform: pon_ir::Platform) -> CompiledFn {
     let mut g = GEN.take().unwrap_or_default();
+    g.lse = platform.has_lse();
     g.far = false;
     let out = g.run(f).unwrap_or_else(|| {
         // Some conditional branch could not reach its target. Use the long
@@ -202,6 +203,7 @@ struct Loop { start: u32, end: u32 }
 
 #[derive(Default)]
 struct Gen {
+    lse: bool,
     far: bool,
     blocks: Vec<BlockInfo>,
     locals: Vec<LocalInfo>,
@@ -291,7 +293,7 @@ fn is_print(i: &Inst) -> bool {
 /// Whether the instruction is, or may be, implemented by a call.
 fn is_call(i: &Inst) -> bool {
     match i {
-        Inst::Call { .. } | Inst::CallAt { .. } | Inst::CallC { .. } | Inst::Format { .. } | Inst::FormatFixed { .. } => true,
+        Inst::Call { .. } | Inst::CallAt { .. } | Inst::Atomic { .. } | Inst::CallC { .. } | Inst::Format { .. } | Inst::FormatFixed { .. } => true,
         Inst::Bin { op: BinOp::Rem, ty, .. } if ty.is_float() => true,
         Inst::Copy { size, .. } => *size > MAX_INLINE_COPY,
         i => is_print(i),
@@ -508,6 +510,12 @@ impl Gen {
                         self.set_type(i, ty);
                         self.count_use(a, last_call, weight);
                     }
+                    Inst::Fma { ty, a, b, c } => {
+                        self.set_type(i, ty);
+                        self.count_use(a, last_call, weight);
+                        self.count_use(b, last_call, weight);
+                        self.count_use(c, last_call, weight);
+                    }
                     Inst::Bit { op, ty, a } => {
                         let ret = match op {
                             BitOp::LeadingZeros | BitOp::TrailingZeros | BitOp::CountOnes => Ty::U32,
@@ -523,6 +531,10 @@ impl Gen {
                     }
                     Inst::Call { ref args, ret, .. } | Inst::CallAt { ref args, ret } => {
                         self.set_type(i, ret);
+                        self.scan_args(f, args, last_call, weight);
+                    }
+                    Inst::Atomic { op, ty, ref args } => {
+                        self.set_type(i, op.ret(ty));
                         self.scan_args(f, args, last_call, weight);
                     }
                     Inst::CallC { f: c, ref args } => {
@@ -1455,8 +1467,18 @@ impl Gen {
                     self.returned(i, ret);
                 }
                 Inst::FnAddr(s) => self.define(i, Kind::Func, s.0 as u64),
+                Inst::Atomic { op, ty, ref args } => {
+                    let order = |i: usize| match args.get(i).map(|v| &f.insts[v.0 as usize]) {
+                        Some(Inst::Const { bits, .. }) => *bits, _ => 4,
+                    };
+                    self.save_flags();
+                    self.arguments(0, args);
+                    crate::atomic::emit(&mut self.code, self.lse, op, ty, order(op.inputs()), order(op.inputs() + 1));
+                    self.returned(i, op.ret(ty));
+                }
                 Inst::CallC { f: c, ref args } => self.call(i, Target::Import(Import::C(c)), args, c.sig().1),
                 Inst::Float { op, ty, a } => self.float_op(f, i, op, ty, a),
+                Inst::Fma { ty, a, b, c } => self.fma_op(f, i, ty, a, b, c),
                 Inst::Bit { op, ty, a } => self.bit_op(f, i, op, ty, a),
                 Inst::Rotate { left, ty, a, b } => self.rotate_op(f, i, left, ty, a, b),
                 Inst::MulHi { ty, a, b } => self.mul_hi_op(f, i, ty, a, b),
@@ -2265,6 +2287,47 @@ impl Gen {
         let n = self.reg(a);
         let d = self.dst(f, i, false);
         self.push(fp_s(fp2(opcode, d - D0, n - D0), single));
+    }
+
+    fn fma_op(&mut self, f: &IrFn, i: u32, ty: Ty, a: Value, b: Value, c: Value) {
+        let single = ty == Ty::F32;
+        let (a, b, c) = (self.root(a), self.root(b), self.root(c));
+        if let (Some(p), Some(q), Some(r)) = (self.constant(a), self.constant(b), self.constant(c)) {
+            self.release(a);
+            self.release(b);
+            self.release(c);
+            let bits = if single {
+                f32::from_bits(p as u32).mul_add(f32::from_bits(q as u32), f32::from_bits(r as u32)).to_bits() as u64
+            } else {
+                f64::from_bits(p).mul_add(f64::from_bits(q), f64::from_bits(r)).to_bits()
+            };
+            self.define(i, Kind::Const, bits);
+            return;
+        }
+        if self.vals[i as usize].uses == 0 {
+            self.release(a);
+            self.release(b);
+            self.release(c);
+            return;
+        }
+        let mut scratch = D31;
+        let mut load = |s: &mut Self, root: u32| -> u32 {
+            if s.vals[root as usize].kind == Kind::Const {
+                let data = s.vals[root as usize].data;
+                s.release(root);
+                let r = scratch;
+                s.load_const(r, data);
+                scratch = D30;
+                r
+            } else {
+                s.reg(root)
+            }
+        };
+        let n = load(self, a);
+        let m = load(self, b);
+        let acc = load(self, c);
+        let d = self.dst(f, i, false);
+        self.push(fp_s(fmadd(d - D0, n - D0, m - D0, acc - D0), single));
     }
 
     fn bit_op(&mut self, f: &IrFn, i: u32, op: BitOp, ty: Ty, a: Value) {
