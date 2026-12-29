@@ -65,3 +65,6 @@ found/yg04 destructors in constants, being repaired
 found/yg05 an own `Deref` for a reference, being repaired
 found/yg06 the order in which a derived `==` compares, being repaired
 found/yd04 refused with an internal error, being repaired
+found/kg11 refused: `let _: T = x;` moves here, in Rust it does not
+found/kg12 refused: a change in the index of an array of arrays
+found/kg13 refused: a function pointer in an implementation that takes less than the one in the trait

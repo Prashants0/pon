@@ -1315,7 +1315,8 @@ impl<'s> Types<'s> {
                 self.hidden(of, env, *i)
             }
             Type::Hidden(h) => {
-                let env = h.1.iter().map(|t| if let Type::Number(n) = t { self.numbered(n, USIZE, owner) } else { self.resolve(t, owner, at) }).collect::<Result<_, _>>()?;
+                // The types of a call that was checked, so a `T: ?Sized` among them may be `str`.
+                let env = h.1.iter().map(|t| if let Type::Number(n) = t { self.numbered(n, USIZE, owner) } else { self.any_size(t, owner, at) }).collect::<Result<_, _>>()?;
                 self.hidden(h.0, env, h.2)
             }
             Type::Open => Ok(self.open.pop().unwrap_or(ERR)),

@@ -156,9 +156,18 @@ impl<'p, 's> Checker<'_, 'p, 's> {
     /// is a `&str`.
     #[cold]
     pub(super) fn sizes(&mut self) {
-        for t in 0..self.c.tys.len() { self.c.tys[t] = self.tt.frozen(self.c.tys[t]).unwrap_or(self.c.tys[t]) }
-        for d in 0..self.c.decls.len() { self.c.decls[d].ty = self.tt.frozen(self.c.decls[d].ty).unwrap_or(self.c.decls[d].ty) }
-        for d in 0..self.c.pats.len() { self.c.pats[d].ty = self.tt.frozen(self.c.pats[d].ty).unwrap_or(self.c.pats[d].ty) }
+        // What stands behind a `&` is only known now, and `&str` is a type of its own.
+        let now = |c: &mut Self, t: Tv| c.tt.rebuilt(t, true).unwrap_or(t);
+        for t in 0..self.c.tys.len() { self.c.tys[t] = now(self, self.c.tys[t]) }
+        for d in 0..self.c.decls.len() { self.c.decls[d].ty = now(self, self.c.decls[d].ty) }
+        for d in 0..self.c.pats.len() { self.c.pats[d].ty = now(self, self.c.pats[d].ty) }
+        // Those of other functions have variables of their own.
+        for k in 0..self.c.inner.len() {
+            let Some(i) = self.tt.as_struct(self.c.inner[k].ty).and_then(|s| s.closure).map(|i| i as usize) else { continue };
+            let (params, ret) = (self.tt.closures[i].params, self.tt.closures[i].ret);
+            let (params, ret) = (now(self, params), now(self, ret));
+            (self.tt.closures[i].params, self.tt.closures[i].ret) = (params, ret);
+        }
         if self.plan.is_some() || !self.p.diags.is_empty() { return }
         for i in 0..self.c.calls.len() {
             let c = &self.c.calls[i];
@@ -170,13 +179,23 @@ impl<'p, 's> Checker<'_, 'p, 's> {
             if let Some(t) = self.tt.too_loose(g, &env) { return self.trouble(self.span(self.c.calls[i].node), self.tt.no_size(t)) }
         }
         for i in 0..self.c.tys.len() {
-            let mut wrong = None;
-            self.tt.any(&self.tt.vars, self.c.tys[i], &|t| self.tt.as_struct(t).is_some_and(|s| s.closure.is_none() && self.tt.generics_of(s.sym).is_some_and(|g| self.tt.too_loose(g, &s.args).is_some()))).then(|| wrong = Some(self.c.tys[i]));
-            if let Some(t) = wrong {
-                let m = format!("`{}` has a part here that has no fixed size; it can only stand behind a reference", self.show(t));
-                return self.report("unsized-value", self.span(i as u32), m, None);
-            }
+            if self.has_loose_part(self.c.tys[i]) { return self.loose_part(i as u32, self.c.tys[i]) }
         }
+    }
+    /// Does something in this type have no size that must have one, as in `Vec<str>`?
+    pub(super) fn has_loose_part(&self, t: Tv) -> bool {
+        let tt = &*self.tt;
+        let loose = |t: &Tv| { let t = tt.vars.find(*t); t >= STRUCT && tt.is_unsized(t) };
+        tt.any(&tt.vars, t, &|t| match tt.get(t) {
+            Some(d) if d.kind.is_compound() => tt.parts_of(d).iter().any(loose),
+            Some(d) => matches!(d.kind, Kind::Array | Kind::Slice | Kind::Vec) && loose(&d.elem),
+            None => tt.as_struct(t).is_some_and(|s| s.closure.is_none() && tt.generics_of(s.sym).is_some_and(|g| tt.too_loose(g, &s.args).is_some())),
+        })
+    }
+    #[cold]
+    pub(super) fn loose_part(&mut self, id: u32, t: Tv) {
+        let m = format!("`{}` has a part here that has no fixed size; it can only stand behind a reference", self.show(t));
+        self.report("unsized-value", self.span(id), m, None);
     }
 
     /// The result hides these types from those who call the function, but for what `list` says of them.

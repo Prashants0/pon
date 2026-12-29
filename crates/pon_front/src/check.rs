@@ -657,6 +657,8 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
             let t = self.res(self.c.tys[id as usize]);
             if self.is_open(t) {
                 self.report("unknown-type", self.span(id), "cannot tell the type of the elements; write it, as in `let v: Vec<i32> = ..;`".into(), None);
+            } else if self.has_loose_part(t) {
+                self.loose_part(id, t);
             } else if Types::too_big(self.tt.layout(&self.tt.vars, t)) {
                 self.report("unsupported", self.span(id), TOO_BIG.into(), None);
             }
@@ -667,6 +669,8 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
             if self.is_open(t) {
                 let m = format!("cannot tell the whole type of this, only `{}`; write it, as in `let x: Option<i32> = None;`", self.show(t));
                 self.report("unknown-type", self.span(id), m, None);
+            } else if self.has_loose_part(t) {
+                self.loose_part(id, t);
             } else if Types::too_big(self.tt.layout(&self.tt.vars, t)) { self.report("unsupported", self.span(id), TOO_BIG.into(), None) }
         }
         let told = !self.p.diags.is_empty();

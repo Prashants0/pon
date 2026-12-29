@@ -133,3 +133,45 @@ ok | use std::collections::BTreeMap; fn main() { let x = 1; let m = BTreeMap::fr
 ok | use std::collections::BTreeMap; fn main() { let mut x = 1; let m = BTreeMap::from([(1, &x)]); let s: i32 = m.into_values().sum(); x += s; println!("{}", x); }
 ok | fn main() { let mut v = vec![1, 2, 3]; let k = 1; let s: i32 = v.drain(1..).map(|x| x + k).sum(); println!("{} {:?}", s, v); }
 ok | fn main() { let mut n = 0; let mut v = vec![1, 2]; let it = v.drain(..).map(|x| { n += x; x }); let c = it.count(); println!("{} {}", n, c); v.push(3); }
+ok | fn w<T: ?Sized>(t: &T) -> &T { t } fn main() { let g = w; println!("{}", g("zed").len()); }
+ok | fn w<T: ?Sized>(t: &T) -> &T { t } fn f<'a>(x: &'a str) -> &'a str { let g = w; g(x) } fn main() { let k = f("zed"); println!("{} {}", k.len(), k); }
+ok | fn w<T: ?Sized>(t: &T) -> Option<&T> { Some(t) } fn main() { let g = w; println!("{:?}", g("zed")); }
+ok | fn w<T: ?Sized>(t: Option<&T>) -> Option<&T> { t } fn main() { let g = w; println!("{:?}", g(Some("zed"))); }
+ok | fn w<T: ?Sized>(t: &T, n: i32) -> (&T, i32) { (t, n) } fn main() { let g = w; println!("{:?}", g("zed", 4)); }
+ok | fn w<'a, T: ?Sized>(t: &[&'a T]) -> &'a T { t[0] } fn main() { let g = w; println!("{:?}", g(&["zed", "b"])); }
+ok | fn w<T: ?Sized>(t: Box<T>) -> Box<T> { t } fn main() { let g = w; let b: Box<str> = "q".into(); println!("{}", g(b)); }
+ok | fn w<T: ?Sized + AsRef<str>>(t: &T) -> usize { t.as_ref().len() } fn main() { let g = w; println!("{}", g("zed")); }
+ok | fn w<T: ?Sized>(t: &T) -> &T { t } fn main() { let g = w; let h = move |x| g(x); println!("{}", h("zed")); }
+ok | fn w<T: ?Sized>(t: &T) -> &T { t } fn main() { let h = |x| w(x); println!("{}", h("zed")); }
+ok | fn w<T: ?Sized>(t: &T) -> &T { t } fn main() { let h = |x| { let y = w(x); y }; println!("{}", h("zed").len()); }
+ok | fn w<T: ?Sized>(t: &T) -> &T { t } fn main() { let mut n = 0; let mut h = |x| { n += 1; let y = Some(w(x)); y }; println!("{:?}", h("zed")); println!("{:?}", h("b")); println!("{n}"); }
+ok | fn w<T: ?Sized>(t: &T) -> &T { t } fn main() { let v: Vec<&str> = ["a", "bc"].into_iter().map(w).collect(); println!("{v:?}"); }
+ok | fn w<T: ?Sized>(t: &T) -> &T { t } fn main() { let v: Vec<_> = "a b".split(' ').map(w).map(|x| w(x)).collect(); println!("{v:?}"); }
+ok | fn w<T: ?Sized>(t: &T) -> &T { t } fn main() { let g = w; let a = [g, g]; println!("{}", a[1]("zed")); }
+ok | fn w<T: ?Sized>(t: &T) -> &T { t } struct P<F>(F); fn main() { let g = P(w); println!("{}", (g.0)("zed")); }
+ok | fn w<T: ?Sized>(t: &T) -> &T { t } fn main() { let g = Some(w); println!("{}", g.unwrap()("zed")); }
+ok | fn w<T: ?Sized>(t: &T) -> &T { t } fn id<A: Clone>(a: &A) -> A { a.clone() } fn main() { println!("{}", id(&w)("q")); }
+ok | fn w<T: ?Sized>(t: &T) -> &T { t } fn main() { let g: Box<dyn Fn(&'static str) -> &'static str> = Box::new(w); println!("{}", g("q")); }
+ok | fn w<T: ?Sized>(t: &T) -> &T { t } fn main() { let g: fn(&'static str) -> &'static str = w; println!("{}", g("q")); }
+missing-lifetime | fn k<T: ?Sized>(t: &T) -> impl Fn() -> &T { move || t } fn main() { let g = k; println!("{}", g("zed")()); }
+ok | fn k<'a, T: ?Sized>(t: &'a T) -> impl Fn() -> &'a T { move || t } fn main() { let g = k; println!("{}", g("zed")()); }
+ok | fn main() { let mut last = None; let mut f = |x| { let old = last; last = Some(x); old }; println!("{:?}", f("a")); println!("{:?}", f("b")); }
+ok | use std::borrow::Borrow; fn w<T: ?Sized + Borrow<str>>(t: &T) -> usize { t.borrow().len() } fn main() { let g = w; println!("{}", g("zed")); }
+borrowed-too-short | fn w<T: ?Sized>(t: &T) -> &T { t } fn main() { let g = w; let r; { let s = String::from("a"); r = g(s.as_str()); } println!("{r}"); }
+borrow-conflict | fn w<T: ?Sized>(t: &T) -> &T { t } fn main() { let g = w; let r; let s = String::from("a"); r = g(s.as_str()); drop(s); println!("{r}"); }
+ok | fn w<T: ?Sized>(t: &T) -> &T { t } fn main() { let g = w; let r; let s = String::from("a"); r = g(s.as_str()); println!("{r}"); drop(s); }
+borrow-conflict | fn w<T: ?Sized>(t: &T) -> &T { t } fn main() { let g = w; let mut s = String::from("a"); let r = g(s.as_str()); s.push('x'); println!("{r}"); }
+ok | fn w<T: ?Sized>(t: &T) -> &T { t } fn f<'a>(x: &'a str) -> &'a str { let g = w; g(x) } fn main() { println!("{}", f("z")); }
+wrong-lifetime | fn w<T: ?Sized>(t: &T) -> &T { t } fn f<'a>(x: &'a str) -> &'static str { let g = w; g(x) } fn main() { println!("{}", f("z")); }
+returns-local-reference | fn w<T: ?Sized>(t: &T) -> &T { t } fn f() -> &'static str { let g = w; let s = String::new(); g(&s[..]) } fn main() { println!("{}", f()); }
+ok | fn same<S: ?Sized>(s: &S) -> &S { s }\Nfn len<S: ?Sized + AsRef<str>>(s: &S) -> usize { s.as_ref().len() }\Nfn size<S: ?Sized + AsRef<str>>(s: &S, n: usize) -> usize { s.as_ref().len() + n }\Nfn main() { let g = |x| same(x); println!("{}", g("bcd")); let h = same; println!("{}", h("abc")); }
+ok | fn same<S: ?Sized>(s: &S) -> &S { s }\Nfn len<S: ?Sized + AsRef<str>>(s: &S) -> usize { s.as_ref().len() }\Nfn size<S: ?Sized + AsRef<str>>(s: &S, n: usize) -> usize { s.as_ref().len() + n }\Nfn main() { let h = len; println!("{}", h("abc")); let k = len; println!("{}", k(&String::from("abcd"))); let n = size; println!("{}", n("abc", 2)); }
+ok | fn same<S: ?Sized>(s: &S) -> &S { s }\Nfn len<S: ?Sized + AsRef<str>>(s: &S) -> usize { s.as_ref().len() }\Nfn size<S: ?Sized + AsRef<str>>(s: &S, n: usize) -> usize { s.as_ref().len() + n }\Nfn main() { let h = same; println!("{}", h(&[1, 2, 3][..]).len()); let f: fn(&str) -> &str = same; println!("{}", f("q")); }
+ok | fn same<S: ?Sized>(s: &S) -> &S { s }\Nfn len<S: ?Sized + AsRef<str>>(s: &S) -> usize { s.as_ref().len() }\Nfn size<S: ?Sized + AsRef<str>>(s: &S, n: usize) -> usize { s.as_ref().len() + n }\Nfn main() { let s = String::from("xyz"); let h = same; println!("{}", h(&*s)); let k = |x| Some((same(x), 1)); println!("{:?}", k(s.as_str())); }
+ok | fn same<S: ?Sized>(s: &S) -> &S { s }\Nfn len<S: ?Sized + AsRef<str>>(s: &S) -> usize { s.as_ref().len() }\Nfn size<S: ?Sized + AsRef<str>>(s: &S, n: usize) -> usize { s.as_ref().len() + n }\Nfn main() { println!("{:?}", ["a", "bcd"].into_iter().map(len).collect::<Vec<_>>()); println!("{:?}", ["a", "bcd"].into_iter().map(same).collect::<Vec<_>>()); }
+ok | use std::process::Command;\Nuse std::time::{Duration, SystemTime};\Nfn all() { println!("{:?}", Command::new("").spawn().map(|_| ()).unwrap_err().kind()); println!("{:?}", SystemTime::now() + Duration::MAX); }\Nfn main() { println!("not called"); }
+ok | fn k<'a, T: ?Sized>(t: &'a T) -> impl Fn() -> &'a T { move || t } fn main() { println!("{}", k("zed")()); }
+ok | fn k<'a, T: ?Sized>(t: &'a T) -> impl Fn() -> &'a T { move || t } fn main() { println!("{}", k(&[1, 2][..])().len()); }
+ok | fn k<'a, T: ?Sized + std::fmt::Display>(t: &'a T) -> impl std::fmt::Display { format!("{t}") } fn main() { println!("{}", k("zed")); let g = k; println!("{}", g("b")); }
+ok | fn k<'a, T: ?Sized>(t: &'a T) -> impl Iterator<Item = &'a T> { std::iter::once(t) } fn main() { for x in k("zed") { println!("{x}"); } }
+ok | fn k<'a, T>(t: &'a T) -> impl Fn() -> &'a T { move || t } fn main() { let g = k; println!("{}", g(&5)()); }

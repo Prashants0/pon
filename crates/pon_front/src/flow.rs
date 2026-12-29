@@ -841,7 +841,8 @@ impl Flow<'_, '_, '_> {
         let n = self.node(id);
         let at = (n.start, n.end);
         match n.kind {
-            K::Path if self.full && n.op & PASS_ON != 0 => {
+            // A `&T` can have turned out to be a `&str` after that, which is a value like any other.
+            K::Path if self.full && n.op & PASS_ON != 0 && self.c.ty(id) != REF_STR => {
                 let kind = if n.op & PASS_MUT != 0 { Kind::Mut } else { Kind::Shared };
                 return self.pass_on(id, kind);
             }

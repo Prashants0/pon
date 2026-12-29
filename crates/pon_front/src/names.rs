@@ -110,13 +110,23 @@ pub struct Import { pub name: Box<str>, pub at: (u32, u32), pub path: Box<str> }
 /// Read what follows `use`, up to the `;`. Gives None after an error.
 pub fn import(lx: &mut Lexer, diags: &mut Vec<Diag>) -> Option<Vec<Import>> {
     let mut found = vec![];
-    if lx.tok == T::PathSep { lx.next() }
+    // `::name` is only the name of a crate, and the library is the only one.
+    let of_crate = lx.tok == T::PathSep;
+    if of_crate { lx.next() }
     tree(lx, diags, "", &mut found, 0)?;
     if lx.tok != T::Semi { diags.push(unexpected(lx, "`;`")); return None }
     lx.next();
     let mut list = vec![];
     for i in found {
-        let Some(path) = i.path.strip_prefix("std").filter(|r| r.is_empty() || r.starts_with("::")).map(|_| &*i.path) else { list.push(i); continue };
+        let Some(path) = i.path.strip_prefix("std").filter(|r| r.is_empty() || r.starts_with("::")).map(|_| &*i.path) else {
+            if of_crate {
+                let name = i.path.split("::").next().filter(|n| !n.is_empty()).unwrap_or("*");
+                diags.push(diag("unknown-path", i.at.0, i.at.1, format!("after `::` must stand the name of a crate, and `{name}` is none")));
+                return None;
+            }
+            list.push(i);
+            continue;
+        };
         if i.name.is_empty() {
             let before = list.len();
             list.extend(inside(path).into_iter().map(|n| Import { name: n.into(), at: i.at, path: format!("{path}::{n}").into() }));

@@ -148,26 +148,28 @@ impl<'s> Types<'s> {
     }
 
     /// The same type without variables, if everything in it is known.
-    pub fn frozen(&mut self, t: Tv) -> Option<Tv> {
+    pub fn frozen(&mut self, t: Tv) -> Option<Tv> { self.rebuilt(t, false) }
+    /// The same, but with `open` it may still have variables in it, which stay.
+    pub fn rebuilt(&mut self, t: Tv, open: bool) -> Option<Tv> {
         let t = self.find(t);
-        if is_var(t) { return None }
+        if is_var(t) { return open.then_some(t) }
         if t < STRUCT { return Some(t) }
         if let Some(s) = self.as_struct(t) {
             if s.args.is_empty() { return Some(t) }
             if self.is_many(&s.args) { return Some(ERR) }
             let (sym, old, markers) = (s.sym, s.args.clone(), s.markers);
-            let args = old.iter().map(|a| self.frozen(*a)).collect::<Option<Vec<Tv>>>()?;
+            let args = old.iter().map(|a| self.rebuilt(*a, open)).collect::<Option<Vec<Tv>>>()?;
             return if args == old { Some(t) } else if markers != 0 { Some(self.object_of(sym, args, markers)) } else { self.with(sym, args).ok() };
         }
         let Some(d) = self.get(t).filter(|_| t < STR) else { return Some(t) };
         if d.kind.is_compound() {
             if self.is_many(self.parts_of(d)) { return Some(ERR) }
             let old = self.parts_of(d).to_vec();
-            let parts = old.iter().map(|p| self.frozen(*p)).collect::<Option<Vec<Tv>>>()?;
+            let parts = old.iter().map(|p| self.rebuilt(*p, open)).collect::<Option<Vec<Tv>>>()?;
             return Some(if parts == old { t } else { self.compound(d.kind, &parts) });
         }
-        let elem = self.frozen(d.elem)?;
-        if d.kind == Kind::Array && is_open(d.len) && is_var(d.len as Tv) { return None }
+        let elem = self.rebuilt(d.elem, open)?;
+        if !open && d.kind == Kind::Array && is_open(d.len) && is_var(d.len as Tv) { return None }
         Some(if elem == d.elem { t } else { self.def(d.kind, elem, d.len) })
     }
 

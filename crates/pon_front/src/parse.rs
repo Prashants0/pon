@@ -1991,7 +1991,7 @@ impl<'a> Parser<'a> {
         // `tmp` holds the pieces, `PIECE | string` or an index into `holes`, then the arguments.
         let (base, first) = (self.tmp.len(), self.holes.len());
         self.lx.next();
-        if self.lx.tok != T::Str { return self.not_literal() }
+        if self.lx.tok != T::Str || self.lx.src[self.lx.start as usize] == b'b' { return self.not_literal() }
         let (fs, fe) = (self.lx.start, self.lx.end);
         let errors = self.diags.len();
         if !before.is_empty() { let s = self.string(before.into()); self.tmp.push(PIECE | s) }
