@@ -1,4 +1,4 @@
-name: Review of spills, repaired
+name: Review of spills, repaired twice
 on: push
 permissions:
   contents: read
@@ -29,11 +29,11 @@ jobs:
             mac) for a in "" "--target x86_64-apple-darwin"; do ./new build --no-daemon --release $a $R/half1.rs -o h && ./h; done;;
             zw) python3 $R/files.py $P $R/zw*.rs | grep -v "^same" || true
               python3 $R/chains.py $P 1000000 90000 4 arm 170; python3 $R/chains.py $P 2000000 90000 4 arm 170
-              python3 $R/swap.py $P 6100000 90000 4 arm 80; BIG=1 python3 $R/swap.py $P 6200000 90000 4 arm 80;;
+              python3 $R/swap.py $P 3001300 90000 4 arm 80; BIG=1 python3 $R/swap.py $P 6200000 90000 4 arm 80;;
             rest) python3 $R/sums.py $P 6300000 90000 4 arm 120; python3 $R/turns.py $P 6400000 90000 4 120
               SMALL=0.9 python3 $R/settle.py $P 6500000 90000 4 arm 100; LIM="((8,14),(0,3))" SC=0.02 python3 $R/block.py $P 6600000 90000 4 arm 100
               LIM="((18,30),(6,12))" SC=0.02 python3 $R/block.py $P 6700000 90000 4 arm 100;;
-            tags) python3 $R/tags.py $P 7000000 90000 4 arm 400; python3 $R/lanes.py $P 7100000 90000 4 arm 150;;
+            tags) TAG=1 python3 $R/lanes.py $P 1500000 90000 4 arm 80; python3 $R/tags.py $P 7000000 90000 4 arm 400; python3 $R/lanes.py $P 7100000 90000 4 arm 150;;
             homes) python3 $R/homes.py $P 7200000 90000 4 arm 300;;
             tests) PON_SEEDS=0..12000 cargo test --release -p pon_emit -p pon_opt -p pon_ssa 2>&1 | grep -aE "^test .*FAILED|test result|panicked|^error";;
             programs) python3 tools/programs.py $P 2>&1 | grep -v "^known" | tail -30;;

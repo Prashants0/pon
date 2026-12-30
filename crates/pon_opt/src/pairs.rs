@@ -47,7 +47,7 @@ enum Kind {
 }
 
 #[derive(Clone, Copy, Debug)]
-struct Group { kind: Kind, n: usize, lanes: [Value; 4], /** Bits of the lanes that are done here and not elsewhere too */ own: u8, kids: [u32; 2], /** For `join_of`, or what is `Given` */ other: u32, /** `Do`: a lane that is multiplied by 1 may change its bits, so only arithmetic may use it */ loose: bool }
+struct Group { kind: Kind, n: usize, lanes: [Value; 4], /** Bits of the lanes that are done here and not elsewhere too */ own: u8, kids: [u32; 2], /** For `join_of`, or what is `Given` */ other: u32, /** A lane that is multiplied by 1, here or in what this is put together from, may have other bits, so only arithmetic may use it */ loose: bool }
 impl Group {
     fn lanes(&self) -> &[Value] { &self.lanes[..self.n] }
     /// The lanes for which no single operation is left, with their numbers. `Do`: at least one.
@@ -534,14 +534,15 @@ impl<'a> Plan<'a> {
                     if &x.lanes[at..at + 2] != l { continue }
                     if let Some(i) = self.groups[g as usize..].iter().position(|g| g.kind == kind && g.lanes() == l) { return Some((g as usize + i) as u32) }
                     let new = self.push(kind, l);
-                    self.groups[new as usize].kids[0] = g;
+                    (self.groups[new as usize].kids[0], self.groups[new as usize].loose) = (g, x.loose);
                     return Some(new)
                 }
             }
         }
         let mut g = self.join_of[l[0].0 as usize];
         while g != NONE && g as usize >= self.first {
-            if self.groups[g as usize].lanes() == l { return Some(g) }
+            let x = &self.groups[g as usize];
+            if x.lanes() == l && (self.within || !x.loose) { return Some(g) }
             g = self.groups[g as usize].other;
         }
         None
@@ -567,6 +568,7 @@ impl<'a> Plan<'a> {
             let (low, high) = (self.build(&l[..2], depth + 1), self.build(&l[2..], depth + 1));
             let g = self.push(Kind::Join, l);
             self.groups[g as usize].kids = [low, high];
+            self.groups[g as usize].loose = self.groups[low as usize].loose || self.groups[high as usize].loose;
             return g
         }
         self.push(Kind::Join, l)
