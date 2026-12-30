@@ -311,8 +311,8 @@ codec_enum!(Sig { Fn(a), Struct(a), Const(a), Trait(a), Impl(a), Alias(a), Use(a
 codec_enum!(Is { Item(a), Module(a) });
 codec_unit!(Space: Type, Value);
 impl<'a> Codec<'a> for Name {
-    fn enc(&self, e: &mut Enc) { let Name { name, space, is, seen, star, vague, by: _ } = self; name.enc(e); space.enc(e); is.enc(e); seen.enc(e); star.enc(e); vague.enc(e); }
-    fn dec(d: &mut Dec<'a>) -> Result<Self, PreErr> { Ok(Name { name: Codec::dec(d)?, space: Codec::dec(d)?, is: Codec::dec(d)?, seen: Codec::dec(d)?, star: Codec::dec(d)?, vague: Codec::dec(d)?, by: crate::modules::NOBODY }) }
+    fn enc(&self, e: &mut Enc) { let Name { name, space, is, seen, star, vague, late: _, by: _ } = self; name.enc(e); space.enc(e); is.enc(e); seen.enc(e); star.enc(e); vague.enc(e); }
+    fn dec(d: &mut Dec<'a>) -> Result<Self, PreErr> { Ok(Name { name: Codec::dec(d)?, space: Codec::dec(d)?, is: Codec::dec(d)?, seen: Codec::dec(d)?, star: Codec::dec(d)?, vague: Codec::dec(d)?, late: false, by: crate::modules::NOBODY }) }
 }
 codec_struct!(Module { path, up, at, names });
 codec_struct!(Modules { list, blocks, homes, inside, hidden, order, unclear, index, whole });

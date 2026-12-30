@@ -88,10 +88,12 @@ or that a `use` is missing.
 | in a `fn`: an item or a `mod` after a comment in the same line, or in the value of a constant; in a file with modules, a `use` in such a place too | the comment above it; the item before the constant |
 | a `move` closure that takes a part of a value with an `impl Drop` by a pattern | `let` before the closure |
 | something of your own with the name `std` or `core`, `use std;` or `use core;` in any form: these names always mean the library | another name; the whole path `std::..`, which needs no `use` |
+| `#[cfg(test)] mod tests;` without the file `tests.rs`, also for `run` and `build`, where rustc does not look for it | the file, even if empty |
 | `#[path = ".."]` before a `mod`; other crates (`Cargo.toml`) | the file where `mod name;` looks for it; their code in a module |
 | in one module, one name for a type and something else that both stand there (a `use` may bring one of them), or a `pub fn` with a private type in it | two names; `pub` for the type |
 | calling a method of a trait when two `*` bring different traits of that name (`use a::*; use b::*;`): the error is `ambiguous`, where rustc takes one of them and warns | a `use` that writes out which one is meant: `use a::Shape;` or `use a::Shape as _;` |
 | `use E::*` where another `E` stands further out or comes with a `*`, if this one was itself brought by a `*` or has `#[derive(..)]`: `ambiguous`, as in rustc | `use self::E::*` or `use crate::E::*` |
+| a name that two `*` bring to a module `m` as different things, one of them with `#[derive(..)]`, is `ambiguous` wherever one of the two could be seen; for rustc it can be seen only where that is which comes first | a `use` in `m` that writes out which one is meant |
 | `use m::*` where `m` has a private type with `#[derive(..)]` and gets another of that name from a `*` | a `use` that writes out the names |
 | `use Option::Some as S`: the names `Some`, `None`, `Ok` and `Err` in a `use` | the names themselves; they are known everywhere |
 | `x as Name` where `Name` is another name of a reference, a `fn` pointer or a `Box`, and `x as T` where `T` is no number, `bool`, `char` or pointer but the type that `x` has, as a tuple | the type itself after `as`, or `let y: Name = x;` |

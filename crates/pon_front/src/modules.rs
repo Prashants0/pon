@@ -93,9 +93,10 @@ pub enum Space { Type, Value }
 pub const SPACES: [Space; 2] = [Space::Type, Space::Value];
 /// Something that a name means. `seen`: the module in and below which it is known. `star`: a `*` brought
 /// it, so that others hide it. `vague`: several did, and it is not the same. `by`: which `*` was the first, and the step in
-/// which it last changed; only while the table is made.
+/// which it last changed. `late`: for rustc one of them only comes when its `#[derive(..)]` is worked out, so another may be
+/// the first there. Both only while the table is made.
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
-pub struct Name { pub name: Arc<str>, pub space: Space, pub is: Is, pub seen: u16, pub star: bool, pub vague: bool, pub by: (u32, u32) }
+pub struct Name { pub name: Arc<str>, pub space: Space, pub is: Is, pub seen: u16, pub star: bool, pub vague: bool, pub late: bool, pub by: (u32, u32) }
 pub const NOBODY: (u32, u32) = (u32::MAX, 0);
 /// The name of an item or a path in the library, or a module.
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
@@ -558,7 +559,7 @@ impl Draft {
         let module = |path: &str, up: u16| Module { path: path.into(), up, at: 0, names: vec![] };
         all.list = self.modules.iter().map(|m| module(&m.0, m.1)).chain(self.blocks.iter().map(|&up| module("", up))).collect();
         all.sort();
-        let mut put = |m: u16, name: &Arc<str>, space: Space, is: Is, seen: u16| all.list[m as usize].names.push(Name { name: name.clone(), space, is, seen, star: false, vague: false, by: NOBODY });
+        let mut put = |m: u16, name: &Arc<str>, space: Space, is: Is, seen: u16| all.list[m as usize].names.push(Name { name: name.clone(), space, is, seen, star: false, vague: false, late: false, by: NOBODY });
         for (i, (_, up, seen, name)) in self.modules.iter().enumerate().skip(1) { put(*up, &(&**name).into(), Space::Type, Is::Module(i as u16), *seen) }
         for i in &self.items { for (space, seen) in SPACES.into_iter().zip(i.seen) { if let Some(seen) = seen { put(i.home, &i.name, space, Is::Item(i.whole.clone()), seen) } } }
         for m in &mut all.list { m.names.sort_by(|a, b| a.name.cmp(&b.name)) }
@@ -569,6 +570,10 @@ impl Draft {
         // The first of each name.
         let mut by_name: Map<&str, (&Item, u32)> = Map::with_capacity_and_hasher(self.items.len(), Default::default());
         for i in items { by_name.entry(&i.0.name).or_insert(i); }
+        // An item with `#[derive(..)]` comes out of a macro for rustc. So do the variants in it.
+        let has_derive = |is: &Is| matches!(is, Is::Item(is) if by_name.get(&**is).is_some_and(|i| matches!(&i.0.sig, Sig::Struct(s) if s.derives != 0)));
+        let late = |is: &Is| has_derive(is) || matches!(is, Is::Item(i) if i.split_once("::").is_some_and(|(of, _)| has_derive(&Is::Item(of.into()))));
+        if self.imports.iter().any(|i| i.is.name.is_empty()) { for n in all.list.iter_mut().flat_map(|m| &mut m.names) { n.late = has_derive(&n.is) } }
         let variants = |of: &str| match by_name.get(of).map(|i| &i.0.sig) { Some(Sig::Struct(s)) => s.variants.as_deref(), _ => None };
         // Is it something of this space, if it is a variant or in the library? One that is not there at all counts as a type.
         let is_in = |is: &Is, space: Space| match is {
@@ -690,7 +695,8 @@ impl Draft {
                             }
                             name.into()
                         } else { (&*i.name).into() };
-                        brings |= all.bring(*home, &name, space, is, all.narrow(at, *seen), starred(i), step + 1);
+                        let come = (starred(i), late(&is));
+                        brings |= all.bring(*home, &name, space, is, all.narrow(at, *seen), come, step + 1);
                         if rounds { (open.open[k][space as usize], open.found[k], open.there[k]) = (false, true, true) }
                     } }
                     if !brings { continue }
@@ -731,7 +737,7 @@ impl Draft {
                             let mut brings = false;
                             for n in names {
                                 let is = Is::Item(names::join(of, n).into());
-                                for space in SPACES { if is_in(&is, space) { brings |= all.bring(*home, n, space, is.clone(), seen, true, step + 1) } }
+                                for space in SPACES { if is_in(&is, space) { brings |= all.bring(*home, n, space, is.clone(), seen, (true, late(&is)), step + 1) } }
                             }
                             brings
                         }
@@ -776,8 +782,7 @@ impl Draft {
             if more == all.unclear { break }
             all.unclear = more;
         }
-        // An item with `#[derive(..)]` comes out of a macro for rustc, and hides no more than what a `*` brings.
-        let has_derive = |is: &Is| matches!(is, Is::Item(is) if by_name.get(&**is).is_some_and(|i| matches!(&i.0.sig, Sig::Struct(s) if s.derives != 0)));
+        // An item with `#[derive(..)]` hides no more than what a `*` brings.
         let derived = |all: &Modules, m: u16, is: &Is| has_derive(is) && matches!(is, Is::Item(is) if
             if all.is_block(m) { all.inside.binary_search_by(|i| (*i.0).cmp(is)).is_ok_and(|i| all.inside[i].1 == m) } else { is.strip_suffix(short(is)).is_some_and(|of| of.strip_suffix(SEP).unwrap_or(of) == &*all.list[m as usize].path) });
         // Does a `*` bring to `m` such an item, and does another one bring something else to where that stands? That one is known
@@ -893,7 +898,7 @@ impl Draft {
             diags.push(twice(&i.name, (at, at + 1)));
         }
         for m in &mut all.list {
-            if rounds { m.names.iter_mut().for_each(|n| n.by = NOBODY) }
+            m.names.iter_mut().for_each(|n| { n.late = false; if rounds { n.by = NOBODY } });
             m.names.sort_by(|a, b| (&a.name, a.space).cmp(&(&b.name, b.space)))
         }
         all.index = Index::new(&all.list);
@@ -909,6 +914,13 @@ impl Modules {
     /// Is everything that can see `b` able to see `a` too?
     fn covers(&self, a: u16, b: u16) -> bool { a == PUBLIC || b != PUBLIC && self.sees(b, a) }
     fn narrow(&self, a: u16, b: u16) -> u16 { if self.covers(a, b) { b } else { a } }
+    /// Several things have the name `n`, and one more, seen from `at`. rustc says that to those that see what came first. If
+    /// something in it comes late, that may be any of them. True if more see it now.
+    fn widen(&self, n: &mut Name, at: u16) -> bool {
+        if !n.late || self.covers(n.seen, at) { return false }
+        n.seen = if self.covers(at, n.seen) { at } else { PUBLIC };
+        true
+    }
     /// Add all that a `*` after the module `from` brings to `home`, without what `waits` there. False if it is there.
     /// `by`: this `*`, `since`: when it last did so (0: never), `step`: now.
     fn copy(&mut self, home: u16, from: u16, seen: u16, (by, since, step): (u32, u32, u32), waits: impl Fn(&Name) -> bool) -> bool {
@@ -924,9 +936,13 @@ impl Modules {
                 None => { let at = self.narrow(n.seen, seen); added.push(Name { seen: at, star: true, by: (by, step), ..n.clone() }) }
                 // The same twice is seen wherever one of them is. But if the one that brought it first says something new, that
                 // counts alone, as in rustc.
-                Some(old) => if old.star && !old.vague {
+                Some(old) => if old.star {
                     let at = self.narrow(n.seen, seen);
-                    let new = if n.vague || old.is != n.is { old.vague = true; true } else { let new = old.by.0 == by || !self.covers(old.seen, at); if new { old.seen = at } new };
+                    let new = if old.vague || n.vague || old.is != n.is {
+                        let first = !std::mem::replace(&mut old.vague, true);
+                        old.late |= n.late;
+                        self.widen(old, at) || first
+                    } else { let new = old.by.0 == by || !self.covers(old.seen, at); if new { old.seen = at } new };
                     if new { (old.by.1, more) = (step, true) }
                 },
             }
@@ -939,20 +955,21 @@ impl Modules {
     /// What a `*` brought here counts from now on.
     fn touch(&mut self, home: u16, name: &str, space: Space, step: u32) { for n in self.list[home as usize].names.iter_mut().filter(|n| *n.name == *name && n.space == space) { n.by.1 = step } }
     /// Add what a `use` brings. False if it is there.
-    fn bring(&mut self, home: u16, name: &str, space: Space, is: Is, seen: u16, star: bool, step: u32) -> bool {
+    fn bring(&mut self, home: u16, name: &str, space: Space, is: Is, seen: u16, (star, late): (bool, bool), step: u32) -> bool {
         let list = &mut self.list[home as usize].names;
         let from = list.partition_point(|n| *n.name < *name);
         let same = list[from..].iter().take_while(|n| *n.name == *name).position(|n| n.space == space).map(|i| from + i);
-        let new = Name { name: name.into(), space, is, seen, star, vague: false, by: (u32::MAX, step) };
+        let new = Name { name: name.into(), space, is, seen, star, vague: false, late, by: (u32::MAX, step) };
         let Some(old) = same.map(|i| list[i].clone()) else { list.insert(from, new); return true };
         if old.star && !star { list[same.unwrap()] = new; return true }
         if star {
-            if !old.star || old.vague { return false }
+            if !old.star { return false }
+            let mut n = Name { late: old.late || late, ..old };
             // The same twice is seen wherever one of them is.
-            let more = old.is != new.is || !self.covers(old.seen, seen);
-            let at = &mut self.list[home as usize].names[same.unwrap()];
-            if old.is != new.is { at.vague = true } else if more { at.seen = seen }
-            if more { at.by.1 = step }
+            let more = if n.vague || n.is != new.is { let first = !std::mem::replace(&mut n.vague, true); self.widen(&mut n, seen) || first }
+                else { let more = !self.covers(n.seen, seen); if more { n.seen = seen } more };
+            if more { n.by.1 = step }
+            self.list[home as usize].names[same.unwrap()] = n;
             return more;
         }
         // Two that are written out: the caller reports what is there twice.

@@ -162,6 +162,7 @@ pub fn execute(
     if req.cmd == Cmd::Test && engine.needs_another() || req.cmd == Cmd::Check && engine.is_apart() {
         let apart = engine.is_apart();
         let (engine, Stats { total, redone, scan_ns, compile_ns, .. }) = engine.for_tests(place);
+        if place.helps && engine.shown().lacks { return Step::Leave }
         if engine.asks() { return Step::Asks }
         times.add("compile for tests", Duration::from_nanos(scan_ns + compile_ns));
         let _ = write!(times.text, " ({redone} of {total} functions)");

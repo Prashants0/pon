@@ -489,7 +489,12 @@ impl<S: Stages> Engine<S> {
             let made = self.prepare(g, strip.is_some(), &mut place.made[self.testing as usize]);
             // The same text comes again with the variables that it asks for.
             if self.outside.asked.load(Relaxed) { return Ok(Stats::default()) }
-            let src = match made { Some(src) => src, None => return Ok(Stats { read_ns, ..Stats::default() }) };
+            let src = match made {
+                Some(src) => src,
+                // Macros of other files may have been missing.
+                None if !several && let Some((src, _)) = self.broken.take_if(|b| !pon_front::files::asks(&b.0.text).is_empty()) => { (several, text) = (true, src.text); continue }
+                None => return Ok(Stats { read_ns, ..Stats::default() }),
+            };
             let map = self.newest.clone();
             if !self.early && self.broken.as_ref().is_some_and(|(s, _)| *s == src) { return Ok(Stats::default()) }
             let unchanged = Stats { total: self.items.iter().filter(|i| i.is_fn()).count(), read_ns, ..Stats::default() };

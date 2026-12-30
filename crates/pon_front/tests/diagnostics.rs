@@ -197,7 +197,7 @@ fn unsupported_refusals_give_help() {
         ("#![feature(x)]\nfn f() {}", "leave it out"),
         ("#[deny(unused)] fn f() {}", "Pon has no warnings"),
         ("fn f(#[path = \"x\"] x: i32) {}", "leave it out"),
-        ("struct S { #[path = \"x\"] a: i32 }", "other attributes have no replacement"),
+        ("struct S { #[link_name = \"x\"] a: i32 }", "other attributes have no replacement"),
         ("#[derive(Serialize)] struct S(i32);", "write an `impl` by hand"),
         ("use std::sync::Arc; fn f() { let _ = Arc::new(1); }", "use `std::rc::Rc` instead"),
         ("use std::sync::Mutex; fn f() { let _ = Mutex::new(1); }", "use `std::cell::RefCell`"),

@@ -2993,6 +2993,40 @@ fn what_macros_made_is_kept_only_as_it_would_be_made() {
     for mode in modes { assert_eq!(e.pon(&format!("run u.rs{mode}")).out, format!("macro\n{round}\n"), "{mode}") }
 }
 
+/// The first file alone may lack macros of the others: what it says then does not count.
+#[test]
+fn macros_of_other_files_come_before_an_error_in_the_first() {
+    let e = Env::new();
+    for (name, macros, call, other, says) in [
+        ("a", "macro_rules! y { () => { include_str!(\"none.txt\") } }", "y!()", "macro_rules! y { () => { \"other\" } }", Ok("other")),
+        ("b", "macro_rules! y { ($x:ident) => { 1 } }", "y!(2 + 3)", "macro_rules! y { ($x:expr) => { $x } }", Ok("5")),
+        ("c", "macro_rules! y { ($x:ident) => { 1 } }", "y!(2 + 3)", "", Err("no rule")),
+        ("d", "", "y!()", "macro_rules! y { () => { y!(1) } }", Err("no rule")),
+    ] {
+        e.write(&format!("{name}.rs"), &format!("{macros}\n#[macro_use] mod {name}x;\nfn main() {{ println!(\"{{}}\", {call}); }}\n"));
+        e.write(&format!("{name}x.rs"), &format!("{other}\n"));
+        for mode in [" --no-daemon", "", "", " --release"] {
+            let r = e.pon(&format!("run {name}.rs{mode}"));
+            match says { Ok(s) => assert_eq!(r.out, format!("{s}\n"), "{name}{mode}: {}", r.err), Err(s) => assert!(r.code == Some(1) && r.err.contains(s), "{name}{mode}: {r:?}") }
+        }
+    }
+    // A file of the tests alone that cannot be read is left to the command, which may be allowed to.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        e.write("t.rs", "#[cfg(not(debug_assertions))] fn x() {}\n#[cfg(all(test, debug_assertions))] mod tests;\nfn main() {}\n");
+        e.write("tests.rs", "#[test] fn t() {}\n");
+        assert_eq!(e.pon("test t.rs").code, Some(0));
+        fs::set_permissions(e.path("tests.rs"), fs::Permissions::from_mode(0)).unwrap();
+        if fs::read(e.path("tests.rs")).is_err() { let r = e.pon("test --time t.rs"); assert!(r.code == Some(1) && r.err.contains("cannot read") && r.err.contains("no background process"), "{r:?}") }
+    }
+    // Here only a name of the first file is not known before the other one is read.
+    e.write("m.rs", "mod c;\nmod s;\nuse s::*;\nmod inner { macro_rules! q { () => { 1 } } pub(crate) use q; pub fn g() -> i32 { q!() } }\nuse c::q;\nfn main() { println!(\"{} {} {}\", q!(), g2(), inner::g()); }\n");
+    e.write("c.rs", "macro_rules! q { () => { 5 } }\npub(crate) use q;\n");
+    e.write("s.rs", "pub fn g2() -> i32 { 2 }\n");
+    for mode in [" --no-daemon", "", " --release"] { let r = e.pon(&format!("run m.rs{mode}")); assert_eq!(r.out, "5 2 1\n", "{mode}: {}", r.err) }
+}
+
 /// What a call in a file that is not the main one takes from outside is there anew in each run, though no source
 /// file changed: also where the macro stands in one file and the call in another, and while only a third file changes.
 #[test]
