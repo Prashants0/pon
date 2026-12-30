@@ -1068,3 +1068,170 @@ ok | trait T { fn f(&self) -> i32 { 1 } } impl T for i32 {} mod a { pub trait Q 
 syntax | struct S; impl S { fn f<T: Self>(x: T) {} } fn main() {}
 unknown-trait | fn f<T: self>(x: T) {} fn main() {}
 unknown-trait | fn f<T: crate>(x: T) {} fn main() {}
+// `::std` alone is no path, and what a macro gets has brackets, which are matched in the whole file, also where `#[cfg(..)]` takes it out.
+syntax | fn main() { let x = 3; match x { ::std => println!("ok") } }
+syntax | fn main() { let x = 3; match x { ::core => println!("ok") } }
+syntax | fn main() { let ::std = 3; }
+syntax | fn main() { let x = 3; if let ::core = x { println!("ok") } }
+syntax | fn main() { let x = Some(3); match x { Some(::std) => println!("ok"), _ => {} } }
+syntax | fn main() { let x = 3; match x { ::std @ 3 => println!("ok"), _ => {} } }
+syntax | fn main() { let x = 3; match x { ::std | 4 => println!("ok"), _ => {} } }
+syntax | fn f(::std: i32) {} fn main() { f(1); }
+syntax | fn main() { let c = |::std| 1; println!("{}", c(2)); }
+syntax | fn main() { for ::std in 0..2 { println!("ok"); } }
+syntax | fn main() { let x = ::std; }
+syntax | fn main() { ::std(); }
+syntax | fn main() { ::std!(); }
+ok | fn main() { ::std::println!("a"); }
+syntax | fn f(x: ::std) {} fn main() {}
+syntax | fn f(x: ::core) {} fn main() {}
+syntax | fn f<T: ::std>(x: T) {} fn main() {}
+syntax | fn f(x: &dyn ::std) {} fn main() {}
+reserved-name | struct std; fn f(x: ::std) {} fn main() {}
+syntax | impl ::std for i32 {} fn main() {}
+ok | use ::std; fn main() {}
+ok | use ::std as s; fn main() { println!("{}", s::cmp::max(1, 2)); }
+syntax | fn main() { let x = ::std {}; }
+syntax | fn main() { let x: Vec<::std> = vec![]; }
+syntax | fn main() { match 1 { ref ::std => {} } }
+syntax | fn main() { match 1 { mut ::std => {} } }
+unsupported | #[cfg(any())] fn f(_: t! x) {} fn main() {}
+unsupported | #[cfg(any())] fn f() { let p! x = 1; } fn main() {}
+unsupported | #[cfg(any())] fn f() { let p! = 1; } fn main() {}
+unsupported | #[cfg(any())] fn f(_: t!) {} fn main() {}
+unsupported | #[cfg(any())] fn f(_: t! <x>) {} fn main() {}
+ok | #[cfg(any())] fn f(_: t!(x)) {} fn main() { println!("a"); }
+ok | #[cfg(any())] fn f(_: a::t![x]) {} fn main() { println!("a"); }
+unsupported | #[cfg(any())] fn f(_: a::t! x) {} fn main() { println!("a"); }
+unsupported | #[cfg(any())] fn f(_: ::a::t! x) {} fn main() { println!("a"); }
+ok | #[cfg(any())] fn f(_: ::a::t!{x}) {} fn main() { println!("a"); }
+ok | #[cfg(any())] fn f() { let p!(x) = 1; } fn main() { println!("a"); }
+ok | #[cfg(any())] fn f() { let p!{x} = 1; } fn main() { println!("a"); }
+unsupported | #[cfg(any())] fn f() { let a::p! x = 1; } fn main() { println!("a"); }
+ok | #[cfg(any())] fn f() { let a::p![x] = 1; } fn main() { println!("a"); }
+unsupported | #[cfg(any())] fn f() { let ::a::p! x = 1; } fn main() { println!("a"); }
+unsupported | #[cfg(any())] fn f() { match x { p! x => 1, Some(p! 3) => 2 } } fn main() { println!("a"); }
+ok | #[cfg(any())] fn f() { match x { p!() | p![] => 1, Some(p!{}) => 2 } } fn main() { println!("a"); }
+unsupported | #[cfg(any())] fn f() { m! x; } fn main() { println!("a"); }
+unsupported | #[cfg(any())] fn f() { let y = m! x; } fn main() { println!("a"); }
+unsupported | #[cfg(any())] fn f() { let y = a::m! x; } fn main() { println!("a"); }
+unsupported | #[cfg(any())] m! x; fn main() { println!("a"); }
+unsupported | #[cfg(any())] m!; fn main() { println!("a"); }
+unsupported | #[cfg(any())] a::m! x; fn main() { println!("a"); }
+unsupported | #[cfg(any())] impl A { m! x; } fn main() { println!("a"); }
+unsupported | #[cfg(any())] fn f() -> t! x {} fn main() { println!("a"); }
+unsupported | #[cfg(any())] type A = t! x; fn main() { println!("a"); }
+unsupported | #[cfg(any())] fn f() { let x = y as t! z; } fn main() { println!("a"); }
+unsupported | #[cfg(any())] fn f() { let x: t! = 1; } fn main() { println!("a"); }
+rust unsupported | #[cfg(any())] fn f() { let ::std = 1; } fn main() { println!("a"); }
+ok | #[cfg(any())] fn f(x: ::std) {} fn main() { println!("a"); }
+unsupported | #[cfg(any())] fn f() { match x { ::std => 1, :: => 2 } } fn main() { println!("a"); }
+rust unsupported | #[cfg(any())] fn f() { match x { ::std::A => 1, ::b::C(..) => 2, ::d::E { .. } => 3 } } fn main() { println!("a"); }
+unsupported | #[cfg(any())] fn f(_: impl t!(x)) {} fn main() { println!("a"); }
+unsupported | #[cfg(any())] fn f(_: dyn t! x) {} fn main() { println!("a"); }
+unsupported | #[cfg(any())] fn f<T: t!(x)>() {} fn main() { println!("a"); }
+ok | #[cfg(any())] fn f(p!(x): i32) {} fn main() { println!("a"); }
+unsupported | #[cfg(any())] fn f(p! x: i32) {} fn main() { println!("a"); }
+ok | #[cfg(any())] fn f() { x!=3; let y = x != (3); } fn main() { println!("a"); }
+ok | #[cfg(any())] fn f() { let x: t! (a) = 1; let p! [a] = 2; } fn main() { println!("a"); }
+unsupported | macro_rules! t { () => { i32 }; } #[cfg(any())] fn g() {} fn f(x: t! x) {} fn main() { f(1); }
+unsupported | macro_rules! p { () => { _ }; } #[cfg(any())] fn g() {} fn main() { let p! x = 1; }
+unsupported | macro_rules! p { ($x:pat) => { println!("p") }; ($x:ty) => { println!("t") }; } fn main() { p!(::std); p!(a! x); }
+macro | macro_rules! p { ($x:pat) => { println!("p") }; } fn main() { p!(a! x); }
+macro | macro_rules! p { ($x:ty) => { println!("t") }; } fn main() { p!(a! x); }
+ok | macro_rules! p { ($x:ty) => { println!("t") }; } fn main() { p!(a!(x)); }
+ok | macro_rules! p { ($x:pat) => { println!("p") }; } fn main() { p!(a!(x)); }
+unsupported | #[cfg(any())] fn f(_: t!(x]) {} fn main() { println!("a"); }
+unsupported | #[cfg(any())] fn f() { let p!(x] = 1; } fn main() { println!("a"); }
+unsupported | #[cfg(any())] fn f() { m!(x]; } fn main() { println!("a"); }
+unsupported | #[cfg(any())] fn f(_: t!) {} fn main() { println!("a"); }
+unsupported | #[cfg(any())] fn f() { let p!; } fn main() { println!("a"); }
+unsupported | #[cfg(any())] fn f() { let p! 123 = 1; } fn main() { println!("a"); }
+unsupported | #[cfg(any())] fn f(_: t! 123) {} fn main() { println!("a"); }
+unsupported | #[cfg(any())] struct A(t! x); fn main() { println!("a"); }
+unsupported | #[cfg(any())] struct A { a: t! x } fn main() { println!("a"); }
+unsupported | #[cfg(any())] fn f() { let x: Vec<t! x> = 1; g::<t! x>(); } fn main() { println!("a"); }
+unsupported | #[cfg(any())] impl t! x {} fn main() { println!("a"); }
+unsupported | #[cfg(any())] impl A for t! x {} fn main() { println!("a"); }
+ok | #[cfg(any())] impl A for t!(x) {} fn main() { println!("a"); }
+unsupported | #[cfg(any())] fn f() { if let p! x = 1 {} while let p! x = 1 {} } fn main() { println!("a"); }
+unsupported | #[cfg(any())] fn f() { for p! x in 1..2 {} } fn main() { println!("a"); }
+unsupported | #[cfg(any())] fn f() { let c = |p! x| 1; } fn main() { println!("a"); }
+ok | #[cfg(any())] fn f() { let c = |p!(x): t!(y)| 1; for p![] in 1..2 {} } fn main() { println!("a"); }
+unsupported | #[cfg(any())] fn f<T>() where t! x: Copy {} fn main() { println!("a"); }
+unsupported | #[cfg(any())] fn f() { let (p! x, [p! y]) = 1; } fn main() { println!("a"); }
+unsupported | #[cfg(any())] fn f() { let S { a: p! x } = 1; } fn main() { println!("a"); }
+ok | #[cfg(any())] fn f() { let S { a: p!(x), .. } = 1; } fn main() { println!("a"); }
+ok | fn main() { match Some(1) { ::std::option::Option::Some(x) => println!("{x}"), ::core::option::Option::None => {} } }
+ok | fn main() { match 5 { ::std::i32::MAX | ::core::i32::MIN => println!("m"), _ => println!("n") } }
+ok | fn main() { let ::std::ops::Range { start, end } = 1..3; println!("{start} {end}"); }
+syntax | fn main() { let (::std, a) = (1, 2); println!("{a}"); }
+syntax | fn main() { let [::core, a] = [1, 2]; println!("{a}"); }
+syntax | fn main() { let &::std = &1; }
+syntax | struct S { a: i32 } fn main() { let S { a: ::std } = S { a: 1 }; }
+syntax | struct S { a: i32 } fn main() { let S { ::std } = S { a: 1 }; }
+syntax | fn main() { let x = 3; match x { ::std if x > 1 => println!("ok"), _ => {} } }
+syntax | fn main() { let x = 3; println!("{}", matches!(x, ::std)); }
+ok | fn main() { let x = 3; println!("{}", matches!(Some(x), ::std::option::Option::Some(_))); }
+unsupported | macro_rules! p { ($p:pat) => { match 1 { $p => println!("ok") } }; } fn main() { p!(::std); }
+syntax | macro_rules! p { ($p:path) => { match 1 { $p => println!("ok") } }; } fn main() { p!(::std); }
+syntax | macro_rules! p { ($($t:tt)*) => { match 1 { $($t)* => println!("ok") } }; } fn main() { p!(::std); }
+syntax | fn f<T>(x: T) where T: ::std {} fn main() {}
+syntax | fn f<T>(x: T) where ::std: Copy {} fn main() {}
+syntax | trait A: ::core {} fn main() {}
+syntax | fn f() -> impl ::std { 1 } fn main() {}
+syntax | fn f() -> ::std { 1 } fn main() {}
+syntax | fn main() { let x = 1 as ::std; }
+syntax | fn main() { let x = <::std>::default(); }
+unknown-type | fn main() { let x: ::std::string = 1; }
+syntax | fn main() { let std = 3; let x = ::std; println!("{x}"); }
+syntax | fn main() { let std = 3; println!("{}", ::std + 1); }
+syntax | const std: i32 = 1; fn main() { println!("{}", ::std); }
+syntax | fn std() -> i32 { 1 } fn main() { println!("{}", ::std()); }
+syntax | fn main() { let ::std = 3; println!("{}", std); }
+syntax | fn main() { let ::core = 3; println!("{core}"); }
+unsupported | #[cfg(any())] fn f(_: t!(]) {} fn main() {}
+unsupported | #[cfg(any())] fn f() { let p![) = 1; } fn main() {}
+unsupported | #[cfg(any())] fn f() { m!(x]; } fn main() { println!("a"); }
+unsupported | #[cfg(any())] fn f() { let y = m![x); } fn main() { println!("a"); }
+unsupported | #[cfg(any())] fn f() { m!{x) } fn main() { println!("a"); }
+unsupported | #[cfg(any())] fn f() { m!((x]); } fn main() { println!("a"); }
+unsupported | #[cfg(any())] fn f() { m!([x)]; } fn main() { println!("a"); }
+unsupported | #[cfg(any())] m!(x]; fn main() { println!("a"); }
+unsupported | #[cfg(any())] m!{x) fn main() { println!("a"); }
+syntax | #[cfg(any())] macro_rules! m { () => { ( } } fn main() { println!("a"); }
+syntax | #[cfg(any())] macro_rules! m { () => { (] } } fn main() { println!("a"); }
+unsupported | #[cfg(any())] impl A { m!(x]; } fn main() { println!("a"); }
+unsupported | #[cfg(any())] #[foo(x]] fn f() {} fn main() { println!("a"); }
+unsupported | #[foo(x])] #[cfg(any())] fn f() {} fn main() { println!("a"); }
+unsupported | #[cfg(any())] fn f() { #[foo(x]] let a = 1; } fn main() { println!("a"); }
+unsupported | #[cfg(any())] fn f() { println!("{}", (1]); } fn main() { println!("a"); }
+unsupported | #[cfg(any())] fn f() { println!("{}"]; } fn main() { println!("a"); }
+syntax | #[cfg(any())] fn g() {} fn main() { println!("{}", stringify!((x])); }
+unsupported | #[cfg(all())] fn g() { m!(x]; } fn main() { println!("a"); }
+bad-literal | #[cfg(any())] fn f() { m!(0b12); } fn main() { println!("a"); }
+bad-literal | #[cfg(any())] fn f() { m!(0x); } fn main() { println!("a"); }
+bad-literal | #[cfg(any())] fn f() { let a = 0b12; } fn main() { println!("a"); }
+bad-literal | #[cfg(any())] fn f() { let a = 0o9; } fn main() { println!("a"); }
+ok | #[cfg(any())] fn f() { m!(1u99 340282366920938463463374607431768211456); } fn main() { println!("a"); }
+rust bad-literal | #[cfg(any())] fn f() { let a = 1u99; } fn main() { println!("a"); }
+bad-character | #[cfg(any())] fn f() { m!('ab'); } fn main() { println!("a"); }
+unsupported | #[cfg(any())] fn f() { m!("); } fn main() { println!("a"); }
+unsupported | #[cfg(any())] fn f() { m!(\); } fn main() { println!("a"); }
+unsupported | #[cfg(any())] fn f() { m!(` #!~ $ @ ' ); } fn main() { println!("a"); }
+rust unsupported | #[cfg(any())] fn f() { m!($ @ ~ ? # 'a "x" b"y" c"z" r#"("# '(' ')'); } fn main() { println!("a"); }
+syntax | #[cfg(test)] fn f(_: t!(x]) {} fn main() { println!("a"); }
+unsupported | #[cfg(test)] fn f() { m!(x]; } fn main() { println!("a"); }
+syntax | #[cfg(test)] #[test] fn f() { assert!(true]; } fn main() { println!("a"); }
+unsupported | #[test] fn f() { m!(x]; } fn main() { println!("a"); }
+unsupported | #[cfg(not(test))] fn f() { m!(x]; } fn main() { println!("a"); }
+unsupported | #[allow(x]] fn f() {} fn main() { println!("a"); }
+unsupported | #[doc(x]] fn f() {} fn main() { println!("a"); }
+unsupported | #[inline(x])] fn f() {} fn main() { println!("a"); }
+syntax | macro_rules! m { ($($t:tt)*) => { } } m!((x]); fn main() { println!("a"); }
+ok | macro_rules! m { ($($t:tt)*) => { #[cfg(any())] fn g() { k!($($t)*); } } } m!((x) [y] {z}); fn main() { println!("a"); }
+syntax | macro_rules! m { () => { (] } } fn main() { println!("a"); }
+ok | #[cfg(any())] fn f() { m!("{" '{' b'(' r"("); } fn main() { println!("a"); }
+unsupported | #[cfg(any())] fn f() { m!(}; } fn main() { println!("a"); }
+unclosed-brace | #[cfg(any())] fn f() { m!{(}; } fn main() { println!("a"); }
+unsupported | #[cfg(any())] fn f() } fn main() { println!("a"); }

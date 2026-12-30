@@ -53,7 +53,7 @@ pub(crate) fn spaced(src: &str) -> String {
 
 /// Say which bracket is wrong, in the words the parser uses.
 #[cold]
-fn unbalanced(l: &Lexer, open: u32, until: &str) -> Diag {
+pub(crate) fn unbalanced(l: &Lexer, open: u32, until: &str) -> Diag {
     let found = std::str::from_utf8(&l.src[l.start as usize..l.end as usize]).unwrap_or("");
     match (l.tok, until) {
         (T::Eof, "}") => crate::scan::why_unclosed(l.src, open),

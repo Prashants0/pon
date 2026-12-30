@@ -527,12 +527,15 @@ impl Scope<'_> {
 }
 
 /// Pass over the `::` of `::std::..`. No other name can begin with `std` or `core`, so it says nothing. All others that begin with
-/// `::` are of other packages.
+/// `::` are of other packages. Alone, `::std` is nothing that has a value or a type, and no new name either.
 #[cold]
 pub fn from_root(lx: &mut Lexer) {
     let mut next = lx.clone();
     next.next();
-    if next.tok == T::Ident && matches!(text(&next), b"std" | b"core") { *lx = next }
+    if next.tok != T::Ident || !matches!(text(&next), b"std" | b"core") { return }
+    let path = next.clone();
+    next.next();
+    if next.tok == T::PathSep { *lx = path }
 }
 /// A type. Unsupported ones are reported, skipped, and give None.
 /// `generic`: a `<` after the name belongs to the type.

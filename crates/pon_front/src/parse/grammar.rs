@@ -61,7 +61,7 @@ impl<'a> Parser<'a> {
             T::Ident | T::Up | T::SelfValue | T::SelfType | T::PathSep => {
                 let n = self.a_path();
                 // What a macro gives is a type.
-                if self.strips() && self.eat(T::Not) { crate::item::skip_group(&mut self.lx); return 2 }
+                if self.strips() && self.lx.tok == T::Not { self.skip_given(); return 2 }
                 return n;
             }
             T::Not | T::Underscore => self.lx.next(),

@@ -276,8 +276,7 @@ impl<'a> Parser<'a> {
         let Some(name) = self.path() else { return self.pat_node(P::Err, start, [0; 2], 0) };
         // What a macro gives is a pattern.
         if self.lx.tok == T::Not && self.strips() {
-            self.lx.next();
-            crate::item::skip_group(&mut self.lx);
+            self.skip_given();
             return self.pat_node(P::Wild, start, [0; 2], 0);
         }
         let long = name[1] != 0;
