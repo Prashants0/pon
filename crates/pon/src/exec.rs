@@ -147,7 +147,7 @@ pub fn execute(
         Cmd::Test => Step::Test(TestRun::new(engine, req, times)),
         Cmd::Build => {
             let main = engine.main().expect("`main` was checked above");
-            match engine.with_program(main, req.release, &req.file, runtime(req.target), |p, nums| pon_link::link(p, Some(&engine.labels(nums)), req.target)) {
+            match engine.with_program(main, req.release, &req.file, runtime(req.target), |p, nums| pon_link::link(p, Some(&engine.labels(nums)), req.target, &pon_codegen::shims_for(req.target))) {
                 Err(e) => Step::Done(failed(req, "link-failed", &e)),
                 Ok(binary) => {
                     times.add("link", t.elapsed());
@@ -408,7 +408,7 @@ impl TestRun {
         let backstop = self.limit.as_secs().saturating_add(3).min(u32::MAX as u64) as u32;
         sys::limit_children(backstop);
         let io = stdio([self.null.as_ref().unwrap().as_raw_fd(), out_w.as_raw_fd(), err_w.as_raw_fd()]);
-        let pid = image.spawn_reporting(io, report_w.as_raw_fd(), cwd);
+        let pid = image.spawn_reporting(io, report_w.as_raw_fd(), cwd, backstop);
         sys::limit_children(0);
         let pid = pid?;
         sys::add_kid(pid);

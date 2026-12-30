@@ -8,7 +8,7 @@
 //! total  (next page) the heap's state, zeros that are in no file: `HEAP_SIZE` bytes if the program has a heap
 //! ```
 //! Runtime routines and imports are only there if the program reaches them.
-use pon_ir::{Arch, CFn, Code, CompiledFn, HEAP_SIZE, Import, Os, Platform, Program, Reloc, RelocKind, Runtime, SymId, Target};
+use pon_ir::{Arch, CFn, Code, CompiledFn, HEAP_SIZE, Import, Os, Platform, Program, Reloc, RelocKind, Runtime, SymId, Target, WIN_STATE, WinFn};
 use std::sync::OnceLock;
 
 pub const PAGE: usize = 16384;
@@ -58,6 +58,11 @@ pub struct Layout<'a> {
     /// The imports that something calls, in the order of `Import::ALL`. Each one in a file costs
     /// every start of the program 50,000 instructions.
     pub imports: Vec<Import>,
+    /// On Windows, for each of `imports`: where its function begins, and the function.
+    shims: Vec<(usize, &'a CompiledFn)>,
+    /// What those call, in the order of their addresses from `got` on: first kernel32.dll, then ucrtbase.dll,
+    /// and 8 bytes of zeros after each of the two.
+    pub win: Vec<WinFn>,
     /// Indexed by `Import::index`: position in `imports`.
     import_at: [u8; Import::COUNT],
     /// End of the tables, which is that of the last page of the program.
@@ -101,6 +106,7 @@ impl BySym {
 enum Owner {
     Func(SymId),
     Runtime(Runtime),
+    Shim(Import),
 }
 
 impl std::fmt::Display for Owner {
@@ -108,6 +114,7 @@ impl std::fmt::Display for Owner {
         match self {
             Owner::Func(s) => write!(f, "function {}", s.0),
             Owner::Runtime(r) => write!(f, "runtime routine {r:?}"),
+            Owner::Shim(i) => write!(f, "function for {i:?}"),
         }
     }
 }
@@ -118,8 +125,12 @@ impl<'a> Layout<'a> {
         Layout::new_for(p, base, Platform::MacArm64)
     }
 
-    /// Place everything after `base`, a multiple of 4, for `platform`.
     pub fn new_for(p: &'a Program<'a>, base: usize, platform: Platform) -> Result<Layout<'a>, String> {
+        Layout::with_shims(p, base, platform, &[])
+    }
+
+    /// Place everything after `base`, a multiple of 4, for `platform`.
+    pub fn with_shims(p: &'a Program<'a>, base: usize, platform: Platform, shims: &'a [(Import, CompiledFn)]) -> Result<Layout<'a>, String> {
         assert_eq!(base % 4, 0);
         let page = platform.page_size();
         let too_big = || format!("program is too large: more than {MAX_SIZE} bytes");
@@ -157,12 +168,22 @@ impl<'a> Layout<'a> {
         for f in &p.funcs { reach(f.code, &mut todo, &mut used) }
         // In-memory launches already inherit sanitized descriptors from Rust.
         let sanitize = routines[Runtime::StartIo as usize].is_some()
-            && (used[Import::C(CFn::Stdin).index()] || base != 0 && [CFn::Open, CFn::Openat, CFn::Opendir, CFn::Spawn, CFn::PosixSpawn, CFn::Pipe, CFn::Pipe2]
+            && (used[Import::C(CFn::Stdin).index()] || base != 0 && [CFn::Open, CFn::Openat, CFn::Opendir, CFn::Spawn, CFn::PosixSpawn, CFn::Pipe, CFn::Pipe2, CFn::Socket]
                 .iter().any(|&f| used[Import::C(f).index()]));
         if sanitize { todo.push(Runtime::StartIo); }
         let system = [CFn::Realloc, CFn::Free].iter().any(|&f| used[Import::C(f).index()]);
-        while let Some(r) = todo.pop() {
-            if let Some(code) = routines[r as usize] { reach(code, &mut todo, &mut used) }
+        let windows = platform.os() == Os::Windows;
+        let shim = |i: Import| shims.binary_search_by_key(&i.index(), |s| s.0.index()).ok().map(|k| &shims[k].1);
+        let mut seen = [false; Import::COUNT];
+        loop {
+            while let Some(r) = todo.pop() {
+                if let Some(code) = routines[r as usize] { reach(code, &mut todo, &mut used) }
+            }
+            // These call others in their turn.
+            let Some(i) = Import::ALL.into_iter().find(|i| windows && used[i.index()] && !seen[i.index()]) else { break };
+            seen[i.index()] = true;
+            let code = shim(i).ok_or_else(|| format!("a part of the library that this program uses does not exist for Windows yet ({i:?})"))?;
+            reach(code, &mut todo, &mut used);
         }
         if sanitize { needed[Runtime::StartIo as usize] = true; }
         // The system cannot take back the blocks of ours.
@@ -198,7 +219,7 @@ impl<'a> Layout<'a> {
         for first in [true, false] {
             for (r, code) in p.runtime.iter().filter(|(r, _)| (*r == Runtime::Start) == first && needed[*r as usize]) {
                 runtime[*r as usize] = Some(at as u32);
-                at += code.code.byte_len();
+                at += place(code);
                 if at > MAX_SIZE {
                     return Err(too_big());
                 }
@@ -222,7 +243,7 @@ impl<'a> Layout<'a> {
                 return Err(format!("function {} has no code", f.sym.0));
             }
             *slot = at as u32;
-            at += f.code.code.byte_len();
+            at += place(f.code);
             if at > MAX_SIZE {
                 return Err(too_big());
             }
@@ -236,7 +257,23 @@ impl<'a> Layout<'a> {
         } else {
             0
         };
-        let lines = (stubs + STUB_SIZE * imports.len()).next_multiple_of(4);
+        let mut win: Vec<WinFn> = vec![];
+        let shims: Vec<(usize, &CompiledFn)> = if !windows { vec![] } else {
+            imports.iter().map(|&i| {
+                let code = shim(i).unwrap();
+                assert!(code.strs.is_empty() && code.tables.is_empty());
+                win.extend(code.relocs.iter().filter_map(|r| if let Target::Win(f) = r.target { Some(f) } else { None }));
+                at += place(code);
+                (at - place(code), code)
+            }).collect()
+        };
+        // Start calls some itself.
+        for (_, code) in p.runtime.iter().filter(|(r, _)| windows && needed[*r as usize]) {
+            win.extend(code.relocs.iter().filter_map(|r| if let Target::Win(f) = r.target { Some(f) } else { None }));
+        }
+        win.sort_unstable_by_key(|f| (!f.kernel, f.name));
+        win.dedup();
+        let lines = if windows { at } else { stubs + STUB_SIZE * imports.len() }.next_multiple_of(4);
         let mut strings = lines + p.funcs.len() * PLACE_SIZE;
         let files: Vec<usize> = p.files.iter().map(|f| { let at = strings; strings += f.len() + 1; at }).collect();
         if let Some(f) = p.funcs.iter().find(|f| f.file as usize >= files.len()) { return Err(format!("function {} is in file {} of {}", f.sym.0, f.file, files.len())) }
@@ -294,14 +331,20 @@ impl<'a> Layout<'a> {
         // read-only after PT_GNU_RELRO.
         let extra_got = if platform.os() == Os::Linux && base != 0 {
             (if dlsym_count > 0 { 16 } else { 8 }) + 19 * 16
+        } else if windows {
+            16
         } else {
             0
         };
-        let writable = (got + imports.len() * 8 + extra_got + table_bytes).next_multiple_of(page);
+        let addresses = if windows { win.len() } else { imports.len() };
+        let writable = (got + addresses * 8 + extra_got + table_bytes).next_multiple_of(page);
         let (argv, dlsym_slots, writable_len) = if platform.os() == Os::Linux {
             let slot = len.next_multiple_of(8);
             let dyn_start = writable + slot + 8;
             (writable + slot, dyn_start, slot + 8 + dlsym_count * 8)
+        } else if windows {
+            let slot = len.next_multiple_of(16);
+            (writable + slot, 0, slot + WIN_STATE)
         } else {
             (0, 0, len)
         };
@@ -310,7 +353,7 @@ impl<'a> Layout<'a> {
             return Err(too_big());
         }
         let heap = if heap { HEAP_SIZE } else { 0 };
-        let l = Layout { p, platform, base, funcs, runtime, start, stubs, lines, line_index: OnceLock::new(), files, strings, unwind, sites, end, got, extra_got, argv, dlsym_slots, dlsym_count, imports, import_at, total, writable, statics, writable_tables, heap };
+        let l = Layout { p, platform, base, funcs, runtime, start, stubs, lines, line_index: OnceLock::new(), files, strings, unwind, sites, end, got, extra_got, argv, dlsym_slots, dlsym_count, imports, shims, win, import_at, total, writable, statics, writable_tables, heap };
         l.func(p.main).ok_or_else(|| format!("main, function {}, is not defined", p.main.0))?;
         Ok(l)
     }
@@ -341,9 +384,16 @@ impl<'a> Layout<'a> {
         self.dlsym_slots + k * 8
     }
 
+    /// Where the address of a function of Windows stands.
+    pub fn win_at(&self, f: WinFn) -> Option<usize> {
+        let k = self.win.binary_search_by_key(&(!f.kernel, f.name), |f| (!f.kernel, f.name)).ok()?;
+        Some(self.got + (k + !f.kernel as usize) * 8)
+    }
+
     /// Where the tables of constants begin.
     pub fn tables(&self) -> usize {
-        self.got + self.imports.len() * 8 + self.extra_got
+        let addresses = if self.platform.os() == Os::Windows { self.win.len() } else { self.imports.len() };
+        self.got + addresses * 8 + self.extra_got
     }
 
     pub fn runtime(&self, r: Runtime) -> Option<usize> {
@@ -372,7 +422,7 @@ impl<'a> Layout<'a> {
             buf[line..line + 4].copy_from_slice(&f.line.to_le_bytes());
             buf[line + 4..line + 8].copy_from_slice(&((self.files[f.file as usize] - line) as u32).to_le_bytes());
             self.emit_fn(buf, Owner::Func(f.sym), at, f.code, Some(line), &mut string, &mut table, &mut offsets)?;
-            at += f.code.code.byte_len();
+            at += place(f.code);
         }
         debug_assert_eq!((at, string), (self.stubs, self.unwind));
         if self.end != self.unwind {
@@ -394,6 +444,11 @@ impl<'a> Layout<'a> {
             debug_assert!(words.next().is_none());
         }
         for (at, name) in self.files.iter().zip(&self.p.files) { buf[*at..*at + name.len()].copy_from_slice(name.as_bytes()) }
+
+        for (import, &(at, code)) in self.imports.iter().zip(&self.shims) {
+            self.emit_fn(buf, Owner::Shim(*import), at, code, None, &mut string, &mut table, &mut offsets)?;
+        }
+        if self.platform.os() == Os::Windows { return Ok(()) }
 
         let mut dyn_idx = 0usize;
         for (i, import) in self.imports.iter().enumerate() {
@@ -476,7 +531,7 @@ impl<'a> Layout<'a> {
     }
 
     fn funcs_start(&self) -> usize {
-        self.base + self.routines().map(|(_, _, code)| code.code.byte_len()).sum::<usize>()
+        self.base + self.routines().map(|(_, _, code)| place(code)).sum::<usize>()
     }
 
     /// `offsets` is scratch space, reused to avoid an allocation per function.
@@ -546,7 +601,7 @@ impl<'a> Layout<'a> {
     fn resolve(&self, r: &Reloc, line: Option<usize>, strings: &[usize], tables: (usize, &CompiledFn)) -> Result<usize, String> {
         let is_code = match r.target {
             Target::Func(_) | Target::Main | Target::Import(_) | Target::Runtime(_) => true,
-            Target::UnwindTable | Target::Panicking | Target::Str(_) | Target::Table(_) | Target::FnLine | Target::FnLineOf(_) | Target::Heap | Target::Argv => false,
+            Target::UnwindTable | Target::Panicking | Target::Str(_) | Target::Table(_) | Target::FnLine | Target::FnLineOf(_) | Target::Heap | Target::Argv | Target::Win(_) => false,
         };
         if matches!(r.kind, RelocKind::Branch26 | RelocKind::Disp32) && !is_code {
             return Err("branch to data".into());
@@ -554,6 +609,8 @@ impl<'a> Layout<'a> {
         match r.target {
             Target::Func(s) => self.func(s).ok_or_else(|| format!("function {} is not defined", s.0)),
             Target::Main => Ok(self.func(self.p.main).unwrap()),
+            Target::Import(i) if self.platform.os() == Os::Windows => Ok(self.shims[self.import_at[i.index()] as usize].0),
+            Target::Win(f) => self.win_at(f).ok_or_else(|| format!("{f:?} has no place")),
             Target::Import(i) => Ok(self.stubs + self.import_at[i.index()] as usize * STUB_SIZE),
             Target::Runtime(x) => self.runtime(x).ok_or_else(|| format!("runtime routine {x:?} is not defined")),
             Target::Str(n) => {
@@ -569,11 +626,20 @@ impl<'a> Layout<'a> {
             Target::FnLineOf(s) => self.line_of(s).ok_or_else(|| format!("function {} is not defined", s.0)),
             Target::Heap if self.heap == 0 => Err("the program has no heap".into()),
             Target::Heap => Ok(self.total),
-            Target::Argv if self.platform.os() != Os::Linux => Err("Target::Argv is only placed in Linux layout".into()),
+            Target::Argv if self.argv == 0 => Err("Target::Argv has no place for this system".into()),
             Target::Argv => Ok(self.argv),
             Target::UnwindTable => Ok(self.unwind.next_multiple_of(4)),
             Target::Panicking => Ok(self.writable),
         }
+    }
+}
+
+/// Bytes between the start of a function and that of the next one. For x86-64 each one begins at a multiple
+/// of 32, which the alignment of loops inside of it relies on.
+fn place(f: &CompiledFn) -> usize {
+    match &f.code {
+        Code::Arm64(words) => words.len() * 4,
+        Code::X64(bytes) => bytes.len().next_multiple_of(32),
     }
 }
 

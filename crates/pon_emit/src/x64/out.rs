@@ -7,7 +7,7 @@ use crate::cfg::{Cfg, End};
 use crate::check::{Ev, Trace};
 use crate::isel::{Con, FLOAT, Isel, K, Mi, Place, STORES, T_BOUNDS, Trap};
 use crate::ra::{AT_START, BEFORE, Loc, Move, REMAT, Ra, SLOT};
-use crate::x64::{INT_ARG_REGS, PARAM_STACK, PacketAddr, XOp};
+use crate::x64::{INT_ARG_REGS, MemAt, PARAM_STACK, PacketAddr, XOp};
 use crate::NONE;
 use pon_codegen::x64::atomic;
 use pon_codegen::x64::enc::*;
@@ -93,6 +93,8 @@ pub struct X64Out {
     fixes: Vec<Fix>,
     sides: Vec<Side>,
     stubs: Vec<Stub>,
+    /// Divisions of 64 bits whose operands need them: (jump to it, where it goes on, divisor, signed).
+    divisions: Vec<(usize, usize, u8, bool)>,
     labels: Vec<usize>,
     fwd: Vec<u32>,
     edge_at: Vec<(u32, u32)>,
@@ -132,6 +134,7 @@ impl X64Out {
         self.fixes.clear();
         self.sides.clear();
         self.stubs.clear();
+        self.divisions.clear();
         self.panics.clear();
         self.labels.clear();
         self.labels.resize(cfg.blocks.len(), usize::MAX);
@@ -208,6 +211,20 @@ impl X64Out {
         // Emit blocks in layout order.
         let mut m = 0usize;
         let mut flushed = false;
+        // The innermost loops that have not begun yet: they start at a multiple of 32, so that a short one
+        // lies in one line of the caches for code and decoded instructions. Next to a call that is nothing.
+        let mut inner = vec![true; cfg.loops.len()];
+        for l in &cfg.loops {
+            if l.parent != NONE {
+                inner[l.parent as usize] = false;
+            }
+        }
+        for &b in &cfg.order {
+            let (x, s) = (&cfg.blocks[b as usize], is.spans[b as usize]);
+            if x.lp != NONE && !x.cold && is.code[s.start as usize..s.end as usize].iter().any(|m| matches!(m.k, K::Call | K::Print)) {
+                inner[x.lp as usize] = false;
+            }
+        }
         for (n, &b) in cfg.order.iter().enumerate() {
             let x = &cfg.blocks[b as usize];
             if x.cold && !flushed {
@@ -236,6 +253,9 @@ impl X64Out {
                 .find(|&c| self.fwd[c as usize] == c)
                 .filter(|&c| flushed || !cfg.blocks[c as usize].cold)
                 .unwrap_or(NONE);
+            if x.lp != NONE && !x.cold && std::mem::take(&mut inner[x.lp as usize]) {
+                align(&mut self.code, 32);
+            }
             self.labels[b as usize] = self.here();
             if let Some((p, k)) = sunk {
                 self.edge(ra, p, k as usize);
@@ -302,6 +322,19 @@ impl X64Out {
         }
 
         self.side_blocks(cfg, ra);
+        for (at, back, by, signed) in std::mem::take(&mut self.divisions) {
+            let here = self.here();
+            patch_rel32(&mut self.code, at, here);
+            if signed {
+                cqo(&mut self.code);
+                idiv(&mut self.code, true, by);
+            } else {
+                alu_rr(&mut self.code, Alu::Xor, false, RDX, RDX);
+                div(&mut self.code, true, by);
+            }
+            let end = jmp_rel32(&mut self.code, 0);
+            patch_rel32(&mut self.code, end, back);
+        }
         self.trap_stubs(f, is);
 
         // Patch all block jumps.
@@ -458,7 +491,8 @@ impl X64Out {
         if sub_rsp <= 0 {
             return;
         }
-        if sub_rsp <= PROBE_PAGE {
+        // Less than a page: with a full page the next call's return address could land behind the guard page.
+        if sub_rsp < PROBE_PAGE {
             alu_ri(&mut self.code, Alu::Sub, true, RSP, sub_rsp);
             return;
         }
@@ -614,40 +648,24 @@ impl X64Out {
                     if is_spill(bl) {
                         self.note(Ev::Use(mi.b, bl));
                         let sm = self.spill_mem(bl);
-                        alu_rm(&mut self.code, Alu::Cmp, ty.bits() == 64, ra_r, sm);
+                        self.cmp_rm(ty, ra_r, sm);
                     } else {
                         let rb_r = self.read_gpr(is, ra, mi.b, i, SCRATCH_G1);
-                        alu_rr(&mut self.code, Alu::Cmp, ty.bits() == 64, ra_r, rb_r);
+                        self.cmp_rr(ty, ra_r, rb_r);
                     }
                     BrCond::Single(cc_for(op, ty.is_signed()))
                 }
                 XOp::BranchCmpImm { op, ty, imm } => {
-                    let x64 = ty.bits() == 64;
                     let al = ra.at(mi.a, i * 2);
-                    if is_spill(al) {
+                    BrCond::Single(if is_spill(al) {
                         self.note(Ev::Use(mi.a, al));
                         let sm = self.spill_mem(al);
-                        alu_mi(&mut self.code, Alu::Cmp, x64, sm, imm);
-                        BrCond::Single(cc_for(op, ty.is_signed()))
+                        self.cmp_mi(ty, sm, imm);
+                        cc_for(op, ty.is_signed())
                     } else {
                         let ra_r = self.read_gpr(is, ra, mi.a, i, SCRATCH_G0);
-                        if imm == 0
-                            && (matches!(op, CmpOp::Eq | CmpOp::Ne)
-                                || (ty.is_signed() && matches!(op, CmpOp::Lt | CmpOp::Ge)))
-                        {
-                            test_rr(&mut self.code, x64, ra_r, ra_r);
-                            BrCond::Single(match op {
-                                CmpOp::Eq => Cc::E,
-                                CmpOp::Ne => Cc::NE,
-                                CmpOp::Lt => Cc::S,
-                                CmpOp::Ge => Cc::NS,
-                                _ => unreachable!(),
-                            })
-                        } else {
-                            alu_ri(&mut self.code, Alu::Cmp, x64, ra_r, imm);
-                            BrCond::Single(cc_for(op, ty.is_signed()))
-                        }
-                    }
+                        self.cmp_ri(op, ty, ra_r, imm)
+                    })
                 }
                 XOp::BranchTest { ty, imm, invert } => {
                     let ra_r = self.read_gpr(is, ra, mi.a, i, SCRATCH_G0);
@@ -657,7 +675,7 @@ impl X64Out {
                 XOp::BranchAnd { invert } => {
                     let ra_r = self.read_gpr(is, ra, mi.a, i, SCRATCH_G0);
                     let rb_r = self.read_gpr(is, ra, mi.b, i, SCRATCH_G1);
-                    test_rr(&mut self.code, false, ra_r, rb_r);
+                    test8_rr(&mut self.code, ra_r, rb_r);
                     BrCond::Single(if invert { Cc::E } else { Cc::NE })
                 }
                 XOp::BranchFpCmp { op, single } => {
@@ -694,6 +712,37 @@ impl X64Out {
                             }
                             BrCond::Single(if op == CmpOp::Lt { Cc::A } else { Cc::AE })
                         }
+                    }
+                }
+                XOp::BranchCmpMem { op, ty, at } => {
+                    let mem = self.mem_at(is, ra, mi, i, at);
+                    let r = self.read_gpr(is, ra, mi.a, i, SCRATCH_G1);
+                    match ty.size() {
+                        1 => alu8_rm(&mut self.code, Alu::Cmp, r, mem),
+                        2 => alu16_rm(&mut self.code, Alu::Cmp, r, mem),
+                        n => alu_rm(&mut self.code, Alu::Cmp, n == 8, r, mem),
+                    }
+                    BrCond::Single(cc_for(op, ty.is_signed()))
+                }
+                XOp::BranchCmpMemImm { op, ty, imm, at } => {
+                    let mem = self.mem_at(is, ra, mi, i, at);
+                    match ty.size() {
+                        1 => alu8_mi(&mut self.code, Alu::Cmp, mem, imm as i8),
+                        2 => alu16_mi8(&mut self.code, Alu::Cmp, mem, imm as i8),
+                        n => alu_mi(&mut self.code, Alu::Cmp, n == 8, mem, imm),
+                    }
+                    BrCond::Single(cc_for(op, ty.is_signed()))
+                }
+                XOp::BranchFpCmpMem { op, single, at } => {
+                    let mem = self.mem_at(is, ra, mi, i, at);
+                    let x = self.read_xmm(is, ra, mi.a, i, SCRATCH_X0);
+                    if single { ucomiss_rm(&mut self.code, x, mem); } else { ucomisd_rm(&mut self.code, x, mem); }
+                    match op {
+                        CmpOp::Gt => BrCond::Single(Cc::A),
+                        CmpOp::Ge => BrCond::Single(Cc::AE),
+                        CmpOp::Eq => BrCond::FpEq,
+                        CmpOp::Ne => BrCond::FpNe,
+                        _ => unreachable!(),
                     }
                 }
                 _ => unreachable!("unexpected XOp in K::Branch"),
@@ -948,6 +997,26 @@ impl X64Out {
         r
     }
 
+    /// The memory operand `at` of `m`, whose registers are `m.b` and `m.c`. It uses SCRATCH_G0 at most.
+    fn mem_at(&mut self, is: &Isel, ra: &Ra, m: &Mi, i: u32, at: MemAt) -> Mem {
+        let (base, off) = if at.slot != NONE {
+            (RBP, self.place_off(Place { slot: at.slot, off: at.off as i64 }))
+        } else {
+            (self.read_gpr(is, ra, m.b, i, SCRATCH_G0), at.off)
+        };
+        if m.c == NONE {
+            return Mem::base(base, off);
+        }
+        if base != SCRATCH_G0 || ra.at(m.c, i * 2) < SLOT {
+            let idx = self.read_gpr(is, ra, m.c, i, SCRATCH_G0);
+            return Mem::index(base, idx, at.scale, off);
+        }
+        let idx = self.read_gpr(is, ra, m.c, i, SCRATCH_G1);
+        lea(&mut self.code, true, SCRATCH_G0, Mem::index(base, idx, at.scale, off));
+        self.held = 1 << SCRATCH_G0;
+        Mem::base(SCRATCH_G0, 0)
+    }
+
     fn target_gpr(&self, ra: &Ra, d: u32, i: u32) -> (Loc, u8) {
         if d == NONE {
             return (NONE, SCRATCH_G0);
@@ -1005,6 +1074,62 @@ impl X64Out {
     fn emit_op(&mut self, is: &Isel, ra: &Ra, m: &Mi, i: u32) {
         let op = is.x64_ops[m.enc as usize];
         match op {
+            XOp::BinMem { op: bin, ty, at, trap } => {
+                let alu = match bin {
+                    BinOp::Add => Alu::Add,
+                    BinOp::Sub => Alu::Sub,
+                    BinOp::And => Alu::And,
+                    BinOp::Or => Alu::Or,
+                    BinOp::Xor => Alu::Xor,
+                    BinOp::Mul => Alu::Cmp, // not used
+                    _ => unreachable!(),
+                };
+                let x = ty.bits() == 64;
+                let mem = self.mem_at(is, ra, m, i, at);
+                let ra_r = self.read_gpr(is, ra, m.a, i, SCRATCH_G1);
+                let (dl, rd) = self.target_gpr(ra, m.d, i);
+                // The address may need SCRATCH_G0, and the register of the result.
+                let in_mem = |r: u8| match mem {
+                    Mem::Base { base, .. } => base == r,
+                    Mem::Index { base, index, .. } => base == r || index == r,
+                    Mem::RipRel(_) => false,
+                };
+                let work = if dl >= SLOT || (rd != ra_r && in_mem(rd)) { SCRATCH_G1 } else { rd };
+                if work != ra_r {
+                    mov_rr(&mut self.code, x, work, ra_r);
+                }
+                if bin == BinOp::Mul {
+                    imul_rm(&mut self.code, x, work, mem);
+                } else {
+                    alu_rm(&mut self.code, alu, x, work, mem);
+                }
+                if let Some(t) = trap {
+                    self.emit_trap_jcc(if ty.is_signed() { Cc::O } else { Cc::B }, t);
+                }
+                if dl < SLOT && work != rd {
+                    mov_rr(&mut self.code, x, rd, work);
+                    self.finish_gpr(m.d, dl, rd);
+                } else {
+                    self.finish_gpr(m.d, dl, work);
+                }
+            }
+            XOp::FpBinMem { op: bin, single, at } => {
+                let fop = match bin {
+                    BinOp::Add => FpOp::Add,
+                    BinOp::Sub => FpOp::Sub,
+                    BinOp::Mul => FpOp::Mul,
+                    BinOp::Div => FpOp::Div,
+                    _ => unreachable!(),
+                };
+                let mem = self.mem_at(is, ra, m, i, at);
+                let xa = self.read_xmm(is, ra, m.a, i, SCRATCH_X0);
+                let (dl, xd) = self.target_xmm(ra, m.d, i);
+                if xd != xa {
+                    movaps_rr(&mut self.code, xd, xa);
+                }
+                fp_rm(&mut self.code, fop, single, xd, mem);
+                self.finish_xmm(m.d, dl, xd);
+            }
             XOp::IntBin { op: bin, ty, trap } => {
                 let alu = match bin {
                     BinOp::Add => Alu::Add,
@@ -1267,8 +1392,10 @@ impl X64Out {
                 let ra_r = self.read_gpr(is, ra, m.a, i, SCRATCH_G0);
                 let rb_r = self.read_gpr(is, ra, m.b, i, SCRATCH_G1);
                 let (dl, rd) = self.target_gpr(ra, m.d, i);
-                if rb_r != SCRATCH_G1 {
-                    mov_rr(&mut self.code, true, SCRATCH_G1, rb_r);
+                // The divisor stays where it is, unless the operands of the division come there.
+                let by = if rb_r == RAX || rb_r == RDX { SCRATCH_G1 } else { rb_r };
+                if by != rb_r {
+                    mov_rr(&mut self.code, true, by, rb_r);
                 }
                 if ra_r != RAX {
                     mov_rr(&mut self.code, true, RAX, ra_r);
@@ -1277,7 +1404,7 @@ impl X64Out {
                 self.note(Ev::Kill(RDX as Loc));
                 let x = ty.bits() == 64;
                 if let Some((zero_trap, ovf_trap)) = traps {
-                    test_rr(&mut self.code, x, SCRATCH_G1, SCRATCH_G1);
+                    test_rr(&mut self.code, x, by, by);
                     self.emit_trap_jcc(Cc::E, zero_trap);
                     if ty.is_signed() {
                         let min_val: i64 = match ty.bits() {
@@ -1287,7 +1414,7 @@ impl X64Out {
                             64 => i64::MIN,
                             _ => unreachable!(),
                         };
-                        alu_ri(&mut self.code, Alu::Cmp, x, SCRATCH_G1, -1);
+                        alu_ri(&mut self.code, Alu::Cmp, x, by, -1);
                         let not_neg1 = jcc_rel32(&mut self.code, Cc::NE, 0);
                         if x {
                             mov_imm64(&mut self.code, SCRATCH_G0, min_val as u64);
@@ -1300,17 +1427,29 @@ impl X64Out {
                         patch_rel32(&mut self.code, not_neg1, at);
                     }
                 }
+                // A division of 64 bits takes many times as long as one of 32 bits on older processors, and
+                // most numbers are small. (LLVM does the same.)
+                if x {
+                    if ra_r != RDX { mov_rr(&mut self.code, true, RDX, RAX); }
+                    alu_rr(&mut self.code, Alu::Or, true, RDX, by);
+                    shift_imm(&mut self.code, Shift::Shr, true, RDX, 32);
+                    let large = jcc_rel32(&mut self.code, Cc::NE, 0);
+                    div(&mut self.code, false, by); // edx is zero
+                    self.divisions.push((large, self.here(), by, ty.is_signed()));
+                } else if ty.is_signed() {
+                    cdq(&mut self.code);
+                    idiv(&mut self.code, false, by);
+                } else {
+                    alu_rr(&mut self.code, Alu::Xor, false, RDX, RDX);
+                    div(&mut self.code, false, by);
+                }
                 if ty.is_signed() {
-                    if x { cqo(&mut self.code); } else { cdq(&mut self.code); }
-                    idiv(&mut self.code, x, SCRATCH_G1);
                     let res = if is_rem { RDX } else { RAX };
                     if rd != res {
                         mov_rr(&mut self.code, x, rd, res);
                     }
                     self.extend_abi(ty, rd);
                 } else {
-                    alu_rr(&mut self.code, Alu::Xor, false, RDX, RDX);
-                    div(&mut self.code, x, SCRATCH_G1);
                     let res = if is_rem { RDX } else { RAX };
                     if rd != res {
                         mov_rr(&mut self.code, x, rd, res);
@@ -1455,46 +1594,34 @@ impl X64Out {
                 if is_spill(bl) {
                     self.note(Ev::Use(m.b, bl));
                     let sm = self.spill_mem(bl);
-                    alu_rm(&mut self.code, Alu::Cmp, ty.bits() == 64, ra_r, sm);
+                    self.cmp_rm(ty, ra_r, sm);
                 } else {
                     let rb_r = self.read_gpr(is, ra, m.b, i, SCRATCH_G1);
-                    alu_rr(&mut self.code, Alu::Cmp, ty.bits() == 64, ra_r, rb_r);
+                    self.cmp_rr(ty, ra_r, rb_r);
                 }
                 let (dl, rd) = self.target_gpr(ra, m.d, i);
                 setcc(&mut self.code, cc_for(cmp, ty.is_signed()), rd);
-                movzx_rr8(&mut self.code, rd, rd);
+                if m.n == 0 {
+                    movzx_rr8(&mut self.code, rd, rd);
+                }
                 self.finish_gpr(m.d, dl, rd);
             }
             XOp::IntCmpImm { op: cmp, ty, imm } => {
-                let x = ty.bits() == 64;
                 let al = ra.at(m.a, i * 2);
                 let cc = if is_spill(al) {
                     self.note(Ev::Use(m.a, al));
                     let sm = self.spill_mem(al);
-                    alu_mi(&mut self.code, Alu::Cmp, x, sm, imm);
+                    self.cmp_mi(ty, sm, imm);
                     cc_for(cmp, ty.is_signed())
                 } else {
                     let ra_r = self.read_gpr(is, ra, m.a, i, SCRATCH_G0);
-                    if imm == 0
-                        && (matches!(cmp, CmpOp::Eq | CmpOp::Ne)
-                            || (ty.is_signed() && matches!(cmp, CmpOp::Lt | CmpOp::Ge)))
-                    {
-                        test_rr(&mut self.code, x, ra_r, ra_r);
-                        match cmp {
-                            CmpOp::Eq => Cc::E,
-                            CmpOp::Ne => Cc::NE,
-                            CmpOp::Lt => Cc::S,
-                            CmpOp::Ge => Cc::NS,
-                            _ => unreachable!(),
-                        }
-                    } else {
-                        alu_ri(&mut self.code, Alu::Cmp, x, ra_r, imm);
-                        cc_for(cmp, ty.is_signed())
-                    }
+                    self.cmp_ri(cmp, ty, ra_r, imm)
                 };
                 let (dl, rd) = self.target_gpr(ra, m.d, i);
                 setcc(&mut self.code, cc, rd);
-                movzx_rr8(&mut self.code, rd, rd);
+                if m.n == 0 {
+                    movzx_rr8(&mut self.code, rd, rd);
+                }
                 self.finish_gpr(m.d, dl, rd);
             }
             XOp::FpBin { op: bin, single } => {
@@ -1673,15 +1800,14 @@ impl X64Out {
                 let bl = ra.at(m.b, i * 2);
                 let (dl, rd) = self.target_gpr(ra, m.d, i);
                 let cc = cc_for(cmp, cmp_ty.is_signed());
-                let x_cmp = cmp_ty.bits() == 64;
                 if is_spill(bl) && rd == ra_r {
                     self.note(Ev::Use(m.b, bl));
                     let sm = self.spill_mem(bl);
-                    alu_rm(&mut self.code, Alu::Cmp, x_cmp, ra_r, sm);
+                    self.cmp_rm(cmp_ty, ra_r, sm);
                     cmovcc_rm(&mut self.code, cc.invert(), true, rd, sm);
                 } else {
                     let rb_r = self.read_gpr(is, ra, m.b, i, SCRATCH_G1);
-                    alu_rr(&mut self.code, Alu::Cmp, x_cmp, ra_r, rb_r);
+                    self.cmp_rr(cmp_ty, ra_r, rb_r);
                     if rd == ra_r {
                         cmovcc(&mut self.code, cc.invert(), true, rd, rb_r);
                     } else if rd == rb_r {
@@ -1698,30 +1824,14 @@ impl X64Out {
                 let rb_r = self.read_gpr(is, ra, m.b, i, SCRATCH_G1);
                 let (dl, rd) = self.target_gpr(ra, m.d, i);
                 let cl = ra.at(m.c, i * 2);
-                let x_cmp = cmp_ty.bits() == 64;
                 let cc = if cl < SLOT {
                     self.note(Ev::Use(m.c, cl));
-                    if imm == 0
-                        && (matches!(cmp, CmpOp::Eq | CmpOp::Ne)
-                            || (cmp_ty.is_signed() && matches!(cmp, CmpOp::Lt | CmpOp::Ge)))
-                    {
-                        test_rr(&mut self.code, x_cmp, cl as u8, cl as u8);
-                        match cmp {
-                            CmpOp::Eq => Cc::E,
-                            CmpOp::Ne => Cc::NE,
-                            CmpOp::Lt => Cc::S,
-                            CmpOp::Ge => Cc::NS,
-                            _ => unreachable!(),
-                        }
-                    } else {
-                        alu_ri(&mut self.code, Alu::Cmp, x_cmp, cl as u8, imm);
-                        cc_for(cmp, cmp_ty.is_signed())
-                    }
+                    self.cmp_ri(cmp, cmp_ty, cl as u8, imm)
                 } else {
                     debug_assert!(is_spill(cl));
                     self.note(Ev::Use(m.c, cl));
                     let sm = self.spill_mem(cl);
-                    alu_mi(&mut self.code, Alu::Cmp, x_cmp, sm, imm);
+                    self.cmp_mi(cmp_ty, sm, imm);
                     cc_for(cmp, cmp_ty.is_signed())
                 };
                 if rd == ra_r {
@@ -1844,7 +1954,8 @@ impl X64Out {
             | XOp::BranchTest { .. }
             | XOp::BranchAnd { .. }
             | XOp::BranchFpCmp { .. }
-            | XOp::Packet(_) => unreachable!("handled in emit_branch/emit_packet"),
+            | XOp::BranchCmpMem { .. } | XOp::BranchCmpMemImm { .. } | XOp::BranchFpCmpMem { .. }
+            | XOp::Sums(_) | XOp::Packet(_) => unreachable!("handled in emit_branch/emit_packet"),
         }
     }
 
@@ -1915,6 +2026,34 @@ impl X64Out {
         } else {
             self.emit_load_mem(ra, m.d, i, ty, mem);
         }
+    }
+
+    /// Compare two registers; for bytes, nothing above them counts.
+    fn cmp_rr(&mut self, ty: Ty, a: u8, b: u8) {
+        if ty.size() == 1 { alu8_rr(&mut self.code, Alu::Cmp, a, b); } else { alu_rr(&mut self.code, Alu::Cmp, ty.bits() == 64, a, b); }
+    }
+
+    fn cmp_rm(&mut self, ty: Ty, a: u8, mem: Mem) {
+        if ty.size() == 1 { alu8_rm(&mut self.code, Alu::Cmp, a, mem); } else { alu_rm(&mut self.code, Alu::Cmp, ty.bits() == 64, a, mem); }
+    }
+
+    fn cmp_mi(&mut self, ty: Ty, mem: Mem, imm: i32) {
+        if ty.size() == 1 { alu8_mi(&mut self.code, Alu::Cmp, mem, imm as i8); } else { alu_mi(&mut self.code, Alu::Cmp, ty.bits() == 64, mem, imm); }
+    }
+
+    /// Compare a register with a number. Returns the condition for `op`.
+    fn cmp_ri(&mut self, op: CmpOp, ty: Ty, r: u8, imm: i32) -> Cc {
+        if imm == 0 && (matches!(op, CmpOp::Eq | CmpOp::Ne) || (ty.is_signed() && matches!(op, CmpOp::Lt | CmpOp::Ge))) {
+            if ty.size() == 1 { test8_rr(&mut self.code, r, r); } else { test_rr(&mut self.code, ty.bits() == 64, r, r); }
+            return match op {
+                CmpOp::Eq => Cc::E,
+                CmpOp::Ne => Cc::NE,
+                CmpOp::Lt => Cc::S,
+                _ => Cc::NS,
+            };
+        }
+        if ty.size() == 1 { alu8_ri(&mut self.code, Alu::Cmp, r, imm as i8); } else { alu_ri(&mut self.code, Alu::Cmp, ty.bits() == 64, r, imm); }
+        cc_for(op, ty.is_signed())
     }
 
     fn emit_cast(&mut self, is: &Isel, ra: &Ra, m: &Mi, i: u32, from: Ty, to: Ty) {
@@ -2071,10 +2210,33 @@ impl X64Out {
         // Int -> Int
         let ra_r = self.read_gpr(is, ra, m.a, i, SCRATCH_G0);
         let (dl, rd) = self.target_gpr(ra, m.d, i);
+        // Garbage above the operand: only its own bits count.
+        if m.n != 0 && to.size() > from.size() {
+            let x = to.size() == 8;
+            match from {
+                Ty::I8 => movsx_rr8(&mut self.code, x, rd, ra_r),
+                Ty::I16 => movsx_rr16(&mut self.code, x, rd, ra_r),
+                Ty::U16 => movzx_rr16(&mut self.code, rd, ra_r),
+                _ => movzx_rr8(&mut self.code, rd, ra_r),
+            }
+            // To u16: the 16 bits of an extended i8.
+            if to == Ty::U16 && from == Ty::I8 {
+                self.extend_abi(to, rd);
+            }
+            self.finish_gpr(m.d, dl, rd);
+            return;
+        }
         match (from, to) {
             (Ty::I8 | Ty::I16 | Ty::I32, Ty::I64 | Ty::U64 | Ty::Usize) => {
                 movsxd_rr(&mut self.code, rd, ra_r);
             }
+            (_, Ty::I8) => movsx_rr8(&mut self.code, false, rd, ra_r),
+            (_, Ty::I16) => movsx_rr16(&mut self.code, false, rd, ra_r),
+            (_, Ty::U8) => movzx_rr8(&mut self.code, rd, ra_r),
+            (_, Ty::U16) => movzx_rr16(&mut self.code, rd, ra_r),
+            // Also clears the upper half.
+            (_, Ty::I32 | Ty::U32) => mov_rr(&mut self.code, false, rd, ra_r),
+            (Ty::U32, _) => mov_rr(&mut self.code, false, rd, ra_r),
             _ => {
                 if rd != ra_r {
                     mov_rr(&mut self.code, true, rd, ra_r);
@@ -2135,7 +2297,7 @@ impl X64Out {
         } else {
             self.note(Ev::Use(m.c, cl));
             let sm = self.spill_mem(cl);
-            alu_mi(&mut self.code, Alu::Cmp, true, sm, 0);
+            alu8_mi(&mut self.code, Alu::Cmp, sm, 0);
         }
         if b_spill {
             let sm = self.spill_mem(bl);
@@ -2623,9 +2785,42 @@ impl X64Out {
 
     // ------------------------------------------------------------ Packet / Vector (SSE2 baseline)
 
+    /// The sum of 32 numbers of type u32, as 64 bits. Lanes of 64 bits add up `low + high * 2^32` and
+    /// the high numbers alone, so that nothing has to be spread out.
+    fn emit_sums(&mut self, is: &Isel, ra: &Ra, m: &Mi, i: u32, at: PacketAddr) {
+        const ALL: [u8; 2] = [V_ACC, V_SB];
+        const HIGH: [u8; 2] = [V_REUSE, V_SC];
+        for k in 0..8 {
+            self.held = 0;
+            let mem = self.pkt_mem(is, ra, m, i, at, 16 * k as i32);
+            let new = if k < 2 { ALL[k] } else { V_TMP };
+            movdqu_rm(&mut self.code, new, mem);
+            if k < 2 {
+                movdqa_rr(&mut self.code, HIGH[k], new);
+                psrlq_imm(&mut self.code, HIGH[k], 32);
+            } else {
+                paddq(&mut self.code, ALL[k % 2], new);
+                psrlq_imm(&mut self.code, new, 32);
+                paddq(&mut self.code, HIGH[k % 2], new);
+            }
+        }
+        paddq(&mut self.code, ALL[0], ALL[1]);
+        paddq(&mut self.code, HIGH[0], HIGH[1]);
+        movdqa_rr(&mut self.code, V_TMP, HIGH[0]);
+        psllq_imm(&mut self.code, V_TMP, 32);
+        psubq(&mut self.code, ALL[0], V_TMP);
+        paddq(&mut self.code, ALL[0], HIGH[0]);
+        self.vec_hsum_same(ALL[0], V_TMP, Ty::U64, false);
+        let (dl, rd) = self.target_gpr(ra, m.d, i);
+        mov_gx(&mut self.code, true, rd, ALL[0]);
+        self.finish_gpr(m.d, dl, rd);
+    }
+
     fn emit_packet(&mut self, f: &Func, is: &Isel, ra: &Ra, m: &Mi, i: u32) {
         let addr = if m.enc == NONE {
             PacketAddr::Plain
+        } else if let XOp::Sums(at) = is.x64_ops[m.enc as usize] {
+            return self.emit_sums(is, ra, m, i, at);
         } else if let XOp::Packet(p) = is.x64_ops[m.enc as usize] {
             p
         } else {

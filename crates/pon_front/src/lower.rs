@@ -1929,6 +1929,7 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
         let is_tail = call_id == self.tail;
         let first = this.is_some() as usize;
         let count = n.c as usize + first;
+        if count > types.len() { return self.too_many_args(n) }
         let boxed = callee.is_none() && self.tt.boxed(types[0]).is_some();
         let table = boxed || callee.is_none() && self.is_reference(types[0]);
         let whole = if callee.is_some() { by_address(&self.tt, &self.c.vars, &types[..count], ret) } else {

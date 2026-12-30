@@ -15,6 +15,7 @@
 //! - `FindCaller`: `r10` = return PC, `r11` = caller's `rbp` -> `esi` = line, `edx` = col (with bit 31 set if nonzero).
 use crate::runtime::pow10_table;
 use crate::x64::enc::*;
+use crate::x64::win;
 use crate::{FORMAT_F32, FORMAT_F64, FORMAT_FIXED, FORMAT_I32, FORMAT_UNSIGNED, TRAP_MESSAGES};
 use pon_ir::*;
 use std::sync::Arc;
@@ -23,14 +24,14 @@ pub const FORMAT_ROOM: u32 = 352;
 
 pub fn all_for(platform: Platform, report: Option<u32>) -> Vec<(Runtime, CompiledFn)> {
     let linux = platform.os() == Os::Linux;
+    let windows = platform.os() == Os::Windows;
     let mut all = vec![
-        (Runtime::Start, start(linux)),
-        (Runtime::StartIo, start_io(linux)),
+        (Runtime::Start, if windows { win::start() } else { start(linux) }),
         (Runtime::Panic, panic(report)),
         (Runtime::PanicBounds, panic_bounds(report)),
         (Runtime::PrintBytes, print_bytes()),
         (Runtime::PrintError, print_error()),
-        (Runtime::Abort, abort()),
+        (Runtime::Abort, if windows { win::abort() } else { abort() }),
         (Runtime::PrintF64, print_float(FORMAT_F64)),
         (Runtime::PrintF32, print_float(FORMAT_F32)),
         (Runtime::PanicBytes, panic_bytes(report)),
@@ -39,6 +40,9 @@ pub fn all_for(platform: Platform, report: Option<u32>) -> Vec<(Runtime, Compile
         (Runtime::FindSite, find_site()),
         (Runtime::FindCaller, find_caller()),
     ];
+    if !windows {
+        all.push((Runtime::StartIo, start_io(linux)));
+    }
     if cleanup() {
         all.push((Runtime::Unwind, unwind()));
     }
