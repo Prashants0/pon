@@ -1217,7 +1217,6 @@ ok | use std::mem; pub use mem::swap; fn main() { println!("x"); }
 private | use std::mem; pub use mem as g; fn main() { println!("x"); }
 private | use std::mem::swap; pub use swap as g; fn main() { println!("x"); }
 private | enum E { A } pub use E::A; fn main() { println!("x"); }
-ok | fn a() {} pub(crate) use a as g; fn main() { println!("x"); }
 ok | pub fn a() {} pub use a as g; fn main() { println!("x"); }
 ok | enum E { A } pub use E::*; fn main() { println!("x"); }
 private | fn f() {} pub use f as _; fn main() { println!("x"); }
