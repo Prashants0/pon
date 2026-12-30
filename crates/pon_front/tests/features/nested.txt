@@ -4,9 +4,9 @@ ok | fn main() { let a = 1; fn f(x: i32) -> i32 { x + 1 } println!("{}", f(a)); 
 ok | fn main() { println!("{}", f(1)); fn f(x: i32) -> i32 { g(x) + 1 } fn g(x: i32) -> i32 { x * 2 } }
 ok | fn main() { if true { fn f(x: i32) -> i32 { x + 1 } println!("{}", f(1)); } }
 ok | fn main() { for i in 0..2 { fn f(x: i32) -> i32 { fn h(y: i32) -> i32 { y * 3 } h(x) + 1 } println!("{}", f(i)); } }
-unsupported | fn main() { { fn f() -> i32 { 1 } println!("{}", f()); } f(); }
+unknown-function | fn main() { { fn f() -> i32 { 1 } println!("{}", f()); } f(); }
 ok | fn main() { let f = 3; { fn g() -> i32 { 1 } println!("{}", g()); } println!("{f}"); }
-rust unsupported | fn main() { let g = 3; { fn g() -> i32 { 1 } println!("{}", g()); } println!("{g}"); }
+ok | fn main() { let g = 3; { fn g() -> i32 { 1 } println!("{}", g()); } println!("{g}"); }
 ok | fn main() { { struct P { x: i32 } impl P { fn new() -> P { P { x: 4 } } } println!("{}", P::new().x); } }
 ok | fn main() { { #[derive(Debug, Clone, PartialEq)] enum E { A, B(i32) } let e = E::B(2); println!("{:?} {}", e.clone(), e == E::A); } }
 ok | fn main() { { trait T { fn t(&self) -> i32; } impl T for i32 { fn t(&self) -> i32 { *self + 1 } } println!("{}", 3.t()); } }
@@ -30,7 +30,7 @@ ok | struct S; impl S { fn m(&self) -> i32 { fn f(x: i32) -> i32 { x + 1 } let y
 unknown-type | impl S { fn m(&self) -> i32 { fn f(s: &Self) -> i32 { 1 } f(self) } } struct S; fn main() { println!("{}", S.m()); }
 ok | fn main() { let mut n = 0; while n < 2 { n += { fn one() -> i32 { 1 } one() }; } println!("{n}"); }
 duplicate-name | fn main() { fn f() -> i32 { 1 } fn f() -> i32 { 2 } println!("{}", f()); }
-unsupported | fn main() { { fn f() -> i32 { 1 } println!("{}", f()); } { println!("{}", f()); } }
+unknown-function | fn main() { { fn f() -> i32 { 1 } println!("{}", f()); } { println!("{}", f()); } }
 ok | fn k() -> i32 { 7 } fn main() { { fn k() -> i32 { 1 } println!("{}", k()); } println!("{}", k()); }
 ok | fn k() -> i32 { 7 } fn main() { fn k() -> i32 { 1 } println!("{}", k()); }
 ok | fn main() { let x = { let y = 1; fn f(a: i32) -> i32 { a + 1 } f(y) }; println!("{x}"); struct Q { f: i32 } let q = Q { f: 3 }; println!("{}", q.f); }
@@ -47,9 +47,9 @@ ok | fn main() { use\N std::collections::HashMap; fn f() -> HashMap<i32, i32> { 
 rust unsupported | fn main() { # [inline] fn f() -> i32 { 1 } println!("{}", f()); }
 ok | fn main() { impl<T: Clone> G<T> { fn g(&self) -> T { self.0.clone() } } struct G<T>(T); println!("{}", G(3).g()); }
 unsupported | fn main() { const\N X: i32 = 3; static\tY: i32 = 4; type\N I = i32; let z: I = X + Y; println!("{z}"); }
-unknown-name | fn main() { fn g() {} self::g(); }
-unknown-name | fn main() { fn g() {} crate::g(); }
-unknown-name | fn main() { fn g() {} self :: g(); g(); }
+unknown-path | fn main() { fn g() {} self::g(); }
+unknown-path | fn main() { fn g() {} crate::g(); }
+unknown-path | fn main() { fn g() {} self :: g(); g(); }
 unknown-path | mod a { pub fn f() -> i32 { fn g() -> i32 { 1 } super::a::g() } } fn main() { println!("{}", a::f()); }
 unknown-path | mod a { pub fn f() -> i32 { fn g() -> i32 { 1 } self::g() } } fn main() { println!("{}", a::f()); }
 ok | mod a { pub fn f() -> i32 { fn g() -> i32 { 1 } g() } } fn main() { println!("{}", a::f()); }

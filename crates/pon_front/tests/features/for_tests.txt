@@ -98,7 +98,7 @@ ok | #[test] fn t() { fn h() -> i32 { 2 } assert_eq!(h(), 2); } fn main() { prin
 ok | #[test] #[cfg(test)] fn t() { } fn main() { println!("x"); }
 ok | #[cfg(test)] #[test] fn t() { panic!(); } fn main() { println!("x"); }
 ok | #[cfg(test)] #[derive(Debug, PartialEq)] struct P { x: i32 } fn main() { println!("x"); } #[test] fn t() { assert_eq!(P { x: 1 }, P { x: 1 }); }
-unknown-name | fn a() { fn g<T>(t: T) {} g(1); } fn main() { g(1); }
+unknown-function | fn a() { fn g<T>(t: T) {} g(1); } fn main() { g(1); }
 ok | #[cfg(test)] trait Ext { fn len(&self) -> usize { 9 } } #[cfg(test)] impl Ext for i32 {} trait E2 { fn len(&self) -> usize { 2 } } impl E2 for i32 {} fn main() { println!("{}", 5i32.len()); }
 ok | trait T { fn t(&self) -> i32; } struct S; impl T for S { fn t(&self) -> i32 { 1 } } #[cfg(test)] impl T for i32 { fn t(&self) -> i32 { 2 } } fn all(x: &dyn T) -> i32 { x.t() } fn main() { println!("{}", all(&S)); } #[test] fn t() { assert_eq!(all(&3) + all(&S), 3); }
 ok | #[derive(Clone)] struct S(i32); #[cfg(test)] impl PartialEq for S { fn eq(&self, o: &S) -> bool { self.0 == o.0 } } fn main() { let a = S(1); let b = a.clone(); println!("{}", b.0); } #[test] fn t() { assert!(S(1) == S(1)); assert!(vec![S(1)] == vec![S(1)]); }

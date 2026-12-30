@@ -7,14 +7,20 @@
 //! bytes that may be undefined.) The other direction is fine: a copy out of
 //! promoted cells becomes stores.
 //!
+//! Variants of an enum may have different numbers at the same bytes, and a bool may be the byte that also says which
+//! variant it is. Then the bytes are one cell with a number without a sign (`Words`), of which loads take a part and
+//! where stores put one. `walk` finds out where a bool still is nothing but that. If there is an address or a length
+//! among them, the cell is a Usize, and the function is told that the others are no longer apart from those
+//! (`Func::mixes`). Of a decimal, the number with its bits takes part (`Op::Bits`).
+//!
 //! Copies between slots carry cells from one to the other, so the two sides
 //! get the same cells first. Then what cannot be promoted is found, passed on
 //! along the copies, and the variables that are left are put into SSA form as
 //! `build` does it.
 use crate::cfg::*;
 use crate::mem::*;
-use pon_ir::Ty;
-use pon_ssa::{Func, Node, Op, Value};
+use pon_ir::{BinOp, CmpOp, Ty};
+use pon_ssa::{Func, Loc, Node, Op, Value};
 
 /// Cells of one slot, and in all. Slots with more stay in memory.
 const MAX_CELLS: usize = 64;
@@ -24,6 +30,9 @@ const MAX_WORK: usize = 1 << 24;
 
 struct Cell { slot: u32, off: u32, ty: Ty, good: bool, var: u32 }
 impl Cell { fn end(&self) -> u32 { self.off + self.ty.size() } }
+
+/// For what cannot panic.
+const NOWHERE: Loc = Loc { func: pon_ir::SymId(0), pos: pon_ir::Pos { line: 0, col: 0 } };
 
 /// A copy; the sides are places in slots, if they are known exactly.
 struct Move { to: Option<(u32, u32)>, from: Option<(u32, u32)>, size: u32 }
@@ -39,15 +48,82 @@ struct Cells {
     /// Parts of slots that do.
     holes: Vec<(u32, u32, u32)>,
     size: Vec<u32>,
+    /// The cells of slots that are used in different ways, once it is known that there are some.
+    words: Option<Words>,
+    /// Uses that do not agree with a cell.
+    odd: Vec<(u32, u32, Ty)>,
+}
+
+/// A cell that covers all uses of its bytes. `apart`: they cannot be of one number.
+#[derive(Clone, Copy)]
+struct Word { off: u32, ty: Ty, apart: bool }
+impl Word { fn has(&self, off: u32, ty: Ty) -> bool { self.off <= off && off + ty.size() <= self.off + self.ty.size() } }
+/// The type of a cell for two uses, of which the larger one has this size.
+fn number(size: u32, a: Ty, b: Ty) -> Ty { match size { 1 => Ty::U8, 2 => Ty::U16, 4 => Ty::U32, _ if a == Ty::Usize || b == Ty::Usize => Ty::Usize, _ => Ty::U64 } }
+/// Those of each slot, and whether other types are in one of a Usize, as in `Func::mixes`.
+struct Words(Vec<Vec<Word>>, bool);
+impl Words {
+    fn find(&self, slot: u32, off: u32, ty: Ty) -> Option<(u32, Ty)> { self.0[slot as usize].iter().find(|w| w.has(off, ty)).filter(|w| !w.apart).map(|w| (w.off, w.ty)) }
+    /// Make room for a use. Returns the cell if it is new or another one than before.
+    fn add(&mut self, slot: u32, off: u32, ty: Ty) -> Option<(u32, Ty)> {
+        let list = &mut self.0[slot as usize];
+        if let Some(w) = list.iter_mut().find(|w| w.has(off, ty)) {
+            if w.ty == ty { return None }
+            w.apart |= !is_part((off, ty), (w.off, w.ty));
+            if w.apart { return None }
+            let all = number(w.ty.size(), w.ty, ty);
+            self.1 |= all == Ty::Usize;
+            if w.ty == all { return None }
+            w.ty = all;
+            return Some((w.off, all));
+        }
+        // Types are aligned to their size, so what overlaps with this one is inside.
+        let mut new = Word { off, ty, apart: false };
+        list.retain(|w| {
+            if w.off + w.ty.size() <= off || off + ty.size() <= w.off { return true }
+            new.apart |= w.apart || !is_part((w.off, w.ty), (off, ty));
+            new.ty = number(ty.size(), ty, w.ty);
+            self.1 |= new.ty == Ty::Usize;
+            false
+        });
+        list.push(new);
+        Some((off, new.ty))
+    }
+    /// From all uses, and with the same cells on both sides of each copy.
+    fn new(c: &Cells, moves: &[Move]) -> Words {
+        let mut words = Words(vec![vec![]; c.of.len()], false);
+        let mut work: Vec<(u32, u32, Ty)> = c.list.iter().map(|c| (c.slot, c.off, c.ty)).chain(c.odd.iter().copied()).collect();
+        while let Some((slot, off, ty)) = work.pop() {
+            let Some((off, ty)) = words.add(slot, off, ty) else { continue };
+            if words.0[slot as usize].len() > MAX_CELLS { continue }
+            for &m in &c.copies[slot as usize] {
+                let m = &moves[m as usize];
+                for (this, other) in [(m.to, m.from), (m.from, m.to)] {
+                    let (Some((s, o)), Some((t, q))) = (this, other) else { continue };
+                    if s == slot && off >= o && off + ty.size() <= o + m.size && (off - o + q) % ty.size() == 0 { work.push((t, off - o + q, ty)) }
+                }
+            }
+        }
+        words
+    }
+}
+/// The number that a decimal is by its bits.
+fn bits(ty: Ty) -> Ty { if ty == Ty::F32 { Ty::U32 } else { Ty::U64 } }
+/// May two uses that overlap be of one number? Bytes that are put together to one are left to `bytes`.
+fn is_part(a: (u32, Ty), b: (u32, Ty)) -> bool {
+    let (part, all) = if a.1.size() < b.1.size() { (a, b) } else { (b, a) };
+    part.0 == all.0 || part.1.size() * 2 == all.1.size()
 }
 impl Cells {
     /// The cell at a place, made if needed.
     fn add(&mut self, slot: u32, off: u32, ty: Ty) -> Option<u32> {
         if self.lost[slot as usize] { return None }
+        let (off, ty) = self.words.as_ref().and_then(|w| w.find(slot, off, ty)).unwrap_or((off, ty));
         let key = (slot as u64) << 32 | off as u64;
         if let Some(&c) = self.at.get(&key) {
             let old = self.list[c as usize].ty;
             if old == ty { return Some(c) }
+            self.odd.push((slot, off, ty));
             self.holes.push((slot, off, off + old.size().max(ty.size())));
             return None;
         }
@@ -72,23 +148,39 @@ impl Cells {
         let first = cells.partition_point(|&c| self.list[c as usize].off < off);
         cells[first..].iter().map(|&c| &self.list[c as usize]).take_while(move |c| c.end() <= off + size).filter(|c| c.good)
     }
+    /// Are there slots that cells of whole numbers would help?
+    fn is_worth_it(&self) -> bool {
+        let fine = |s: u32| !self.lost[s as usize];
+        self.odd.iter().any(|&(s, off, ty)| fine(s) && self.of[s as usize].iter().any(|&c| { let c = &self.list[c as usize]; c.off == off && is_part((off, ty), (off, c.ty)) }))
+            || self.of.iter().enumerate().any(|(s, of)| fine(s as u32) && of.len() > 1 && self.overlaps(of))
+    }
+    fn overlaps(&self, of: &[u32]) -> bool {
+        // Few slots have parts of different sizes.
+        let size = |c: u32| self.list[c as usize].ty.size();
+        of.iter().any(|&c| size(c) != size(of[0])) && of.iter().any(|&a| of.iter().any(|&b| {
+            let (a, b) = (&self.list[a as usize], &self.list[b as usize]);
+            a.off < b.off && b.off < a.end() && is_part((a.off, a.ty), (b.off, b.ty))
+        }))
+    }
     fn find(&self, slot: u32, off: u32, ty: Ty) -> Option<&Cell> {
         self.at.get(&((slot as u64) << 32 | off as u64)).map(|&c| &self.list[c as usize]).filter(|c| c.ty == ty)
     }
 }
 
 /// Returns whether anything changed.
-pub fn promote(f: &mut Func) -> bool {
-    if f.slots.is_empty() || !f.blocks.iter().any(|b| b.nodes.iter().any(|&v| matches!(f.node(v).op, Op::SlotAddr(_)))) { return false }
+pub fn promote(f: &mut Func) -> bool { promote_as(f, None).unwrap_or_else(|w| promote_as(f, Some(w)).unwrap_or(false)) }
+/// The cells are given if that is worth another try.
+fn promote_as(f: &mut Func, words: Option<Words>) -> Result<bool, Words> {
+    if f.slots.is_empty() || !f.blocks.iter().any(|b| b.nodes.iter().any(|&v| matches!(f.node(v).op, Op::SlotAddr(_)))) { return Ok(false) }
     let slots = Slots::new(f);
     let count = f.slots.len();
     let mut c = Cells {
         list: vec![], at: Map::default(), of: vec![vec![]; count], copies: vec![vec![]; count],
-        lost: slots.private.iter().map(|p| !p).collect(), holes: vec![], size: f.slots.iter().map(|s| s.size).collect(),
+        lost: slots.private.iter().map(|p| !p).collect(), holes: vec![], size: f.slots.iter().map(|s| s.size).collect(), words, odd: vec![],
     };
     let mut moves: Vec<Move> = vec![];
     // Loads and stores of cells, in order.
-    let mut uses: Vec<(Value, u32)> = vec![];
+    let mut uses: Vec<(Value, u32, u32)> = vec![];
     for bl in &f.blocks {
         let mut checked = Checked::default();
         for &v in &bl.nodes {
@@ -105,7 +197,7 @@ pub fn promote(f: &mut Func) -> bool {
                     let ty = if let Op::Store { a, .. } = op { f.ty(a) } else { f.ty(v) };
                     let Some(p) = at(addr, off as i64, ty.size()) else { continue };
                     match exact(&c, &p) {
-                        Some((s, off)) => if let Some(cell) = c.add(s, off, ty) { uses.push((v, cell)) },
+                        Some((s, off)) => if let Some(cell) = c.add(s, off, ty) { uses.push((v, cell, off - c.list[cell as usize].off)) },
                         None => c.hole(slot(&p), p.span),
                     }
                 }
@@ -125,7 +217,8 @@ pub fn promote(f: &mut Func) -> bool {
             }
         }
     }
-    if c.lost.iter().all(|&l| l) { return false }
+    if c.lost.iter().all(|&l| l) { return Ok(false) }
+    if c.words.is_none() && c.is_worth_it() { return Err(Words::new(&c, &moves)) }
 
     // Both sides of a copy have the same cells.
     let mut next = 0;
@@ -197,7 +290,7 @@ pub fn promote(f: &mut Func) -> bool {
     }
     let mut vars = 0;
     for cell in c.list.iter_mut().filter(|c| c.good) { cell.var = vars; vars += 1 }
-    if vars == 0 || vars as usize * f.blocks.len() > MAX_WORK { return false }
+    if vars == 0 || vars as usize * f.blocks.len() > MAX_WORK { return Ok(false) }
 
     // Of slots that are not `full`, some memory is still written.
     let mut work: Vec<u32> = (0..count as u32).filter(|&s| !full[s as usize]).collect();
@@ -206,8 +299,9 @@ pub fn promote(f: &mut Func) -> bool {
             if let Move { to: Some((t, _)), from: Some((from, _)), .. } = moves[k as usize] && from == s && std::mem::replace(&mut full[t as usize], false) { work.push(t) }
         }
     }
+    f.mixes |= c.words.as_ref().is_some_and(|w| w.1);
     rename(f, &c, &moves, &uses, &full, vars as usize);
-    true
+    Ok(true)
 }
 
 /// Variables being put into SSA form, given their values at the ends of the
@@ -224,7 +318,7 @@ pub struct Rename<'f> {
 }
 
 /// Replace the loads and stores of all good cells.
-fn rename(f: &mut Func, c: &Cells, moves: &[Move], uses: &[(Value, u32)], full: &[bool], vars: usize) {
+fn rename(f: &mut Func, c: &Cells, moves: &[Move], uses: &[(Value, u32, u32)], full: &[bool], vars: usize) {
     let mut types = vec![Ty::Unit; vars];
     for cell in c.list.iter().filter(|c| c.good) { types[cell.var as usize] = cell.ty }
     let preds = Preds::new(f);
@@ -235,9 +329,19 @@ fn rename(f: &mut Func, c: &Cells, moves: &[Move], uses: &[(Value, u32)], full: 
         let nodes = std::mem::take(&mut r.f.blocks[b as usize].nodes);
         let mut out = Vec::with_capacity(nodes.len());
         for v in nodes {
-            let cell = uses.next_if(|u| u.0 == v).map(|u| &c.list[u.1 as usize]).filter(|c| c.good);
+            let (cell, at) = uses.next_if(|u| u.0 == v).map(|u| (&c.list[u.1 as usize], u.2)).filter(|c| c.0.good).unzip();
+            let at = 8 * at.unwrap_or(0);
             match (r.f.node(v).op, cell) {
+                (Op::Load { .. }, Some(cell)) if r.f.ty(v) != cell.ty => {
+                    let a = r.read(b, cell.var, 0);
+                    rep[v.0 as usize] = r.take_part(&mut out, a, at, r.f.ty(v));
+                }
                 (Op::Load { .. }, Some(cell)) => rep[v.0 as usize] = r.read(b, cell.var, 0),
+                (Op::Store { a, .. }, Some(cell)) if r.f.ty(a) != cell.ty => {
+                    let old = if r.f.ty(a).size() < cell.ty.size() { Some(r.read(b, cell.var, 0)) } else { None };
+                    let a = r.put_part(&mut out, a, at, cell.ty, old);
+                    r.defs.set(b, cell.var, a);
+                }
                 (Op::Store { a, .. }, Some(cell)) => r.defs.set(b, cell.var, a),
                 (Op::Copy { to: addr, .. }, _) => {
                     let Some(m) = moves.next() else { unreachable!("every copy was looked at") };
@@ -283,6 +387,37 @@ impl<'f> Rename<'f> {
         rewrite(f, &rep);
     }
 
+    fn add(&mut self, out: &mut Vec<Value>, op: Op, ty: Ty) -> Value { let v = self.node(op, ty); out.push(v); v }
+    fn bin(&mut self, out: &mut Vec<Value>, op: BinOp, a: Value, bits: u64) -> Value {
+        let ty = self.f.ty(a);
+        let b = self.add(out, Op::Const(bits), if matches!(op, BinOp::Shl | BinOp::Shr) { Ty::U64 } else { ty });
+        self.add(out, Op::Bin { op, a, b, trap: false, loc: NOWHERE }, ty)
+    }
+    /// The number of type `ty` that begins at a bit of `a`.
+    fn take_part(&mut self, out: &mut Vec<Value>, a: Value, at: u32, ty: Ty) -> Value {
+        let a = if at > 0 { self.bin(out, BinOp::Shr, a, at as u64) } else { a };
+        if ty.is_float() {
+            let a = if self.f.ty(a).size() == ty.size() { a } else { self.add(out, Op::Cast(a), bits(ty)) };
+            return self.add(out, Op::Bits(a), ty);
+        }
+        if ty != Ty::Bool { return self.add(out, Op::Cast(a), ty) }
+        let a = if self.f.ty(a) == Ty::U8 { a } else { self.add(out, Op::Cast(a), Ty::U8) };
+        let zero = self.add(out, Op::Const(0), Ty::U8);
+        self.add(out, Op::Cmp { op: CmpOp::Ne, a, b: zero }, Ty::Bool)
+    }
+    /// The number `old` of type `ty`, but with `a` from a bit on.
+    fn put_part(&mut self, out: &mut Vec<Value>, a: Value, at: u32, ty: Ty, old: Option<Value>) -> Value {
+        let size = self.f.ty(a).size();
+        let a = if self.f.ty(a).is_float() { let plain = if size == ty.size() { ty } else { bits(self.f.ty(a)) }; self.add(out, Op::Bits(a), plain) } else { a };
+        // What is above the number must be zero.
+        let plain = match self.f.ty(a) { Ty::I8 => Some(Ty::U8), Ty::I16 => Some(Ty::U16), Ty::I32 => Some(Ty::U32), _ => None };
+        let a = if let Some(plain) = plain && plain != ty { self.add(out, Op::Cast(a), plain) } else { a };
+        let a = if self.f.ty(a) == ty { a } else { self.add(out, Op::Cast(a), ty) };
+        let Some(old) = old else { return a };
+        let a = if at > 0 { self.bin(out, BinOp::Shl, a, at as u64) } else { a };
+        let rest = self.bin(out, BinOp::And, old, pon_ssa::interp::mask(ty, !(((1u64 << (8 * size)) - 1) << at)));
+        self.add(out, Op::Bin { op: BinOp::Or, a: rest, b: a, trap: false, loc: NOWHERE }, ty)
+    }
     fn node(&mut self, op: Op, ty: Ty) -> Value { self.f.nodes.push(Node { op, ty }); Value(self.f.nodes.len() as u32 - 1) }
 
     /// Value of a variable at the end of a block as far as it has been done.

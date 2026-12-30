@@ -347,6 +347,7 @@ impl Sigs {
         if name.starts_with("std::") { return std_item(crate::names::find(name)?) }
         self.lookup(name).or_else(|| if crate::names::is_prelude(name) { std_item(name) } else { None })
     }
+    #[inline]
     pub(crate) fn signature(&self, sym: SymId) -> Option<&Sig> {
         if is_net(sym) { return net_std().sigs.own(SymId(sym.0 - (STD | NET))) }
         if is_std(sym) {

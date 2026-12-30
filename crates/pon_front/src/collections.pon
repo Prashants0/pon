@@ -1020,7 +1020,7 @@ pub struct HashMap<K, V, S> { table: HashTable<K, V>, hasher: S }
 struct HashIndex { words: Vec<u32>, mask: usize, most: usize, own: usize }
 /// How many entries this many slots are good for. While they are few, more free ones cost little and save searching.
 fn most_in(slots: usize) -> usize { if slots <= 1 << 12 { slots / 4 } else { slots / 2 } }
-fn elem_size<T>() -> usize { if step::<[T; 2]>() == 1 { 0 } else { step::<T>() } }
+fn elem_size<T>() -> usize { step::<T>() }
 /// The same, but 0 for all that has no bytes in Rust: there is always room for that.
 fn weight<T>() -> usize { if kind_of::<T>() & 8 != 0 { 0 } else { elem_size::<T>() } }
 // `kind_of::<S>() & 131072` is 0 if the program chose the hasher of a map. Written out, only one of the two ways is ever compiled.

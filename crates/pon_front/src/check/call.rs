@@ -27,6 +27,7 @@ pub struct Plan {
     pub decls: Vec<Type>,
     /// See `Checked`.
     pub lasting: Vec<(u32, u32, bool)>,
+    pub behind: Vec<(u32, u32)>,
     /// It is not for copies: the function has no type parameters, but uses something that others hide.
     pub again: bool,
 }
@@ -48,7 +49,7 @@ impl Checked {
             Some(Kept { params, ret: tt.write(l.ret), keeps: i.keeps.clone(), kind: l.kind?, fixed: l.fixed })
         };
         let decls = if self.inner.is_empty() { vec![] } else { self.decls.iter().map(|d| tt.write(d.ty)).collect() };
-        Plan { calls: self.calls.iter().map(planned).collect(), closures: self.inner.iter().filter_map(closure).collect(), decls, lasting: self.lasting.clone(), again: false }
+        Plan { calls: self.calls.iter().map(planned).collect(), closures: self.inner.iter().filter_map(closure).collect(), decls, lasting: self.lasting.clone(), behind: self.behind.clone(), again: false }
     }
     /// These nodes must last for ever.
     pub fn keep(&mut self, p: &Parser, nodes: &[u32]) {
@@ -318,7 +319,13 @@ impl<'p, 's> Checker<'_, 'p, 's> {
         let (q, name) = (if qe == IN_TYPES { &b""[..] } else { self.p.src(qs, qe) }, self.p.src(s, e));
         let simple = !self.sigs.has_uses() && self.p.uses.is_empty() && !q.contains(&b':') && !matches!(q, b"crate" | b"self" | b"super");
         if simple || self.tt.frame.std || qe == IN_TYPES { return (q.into(), name.into()) }
-        let mut whole = crate::written::path(self.p.raw(if qe == 0 { s } else { qs }, e)).to_string();
+        // A single identifier already has the spelling that path() would
+        // produce. Keep it borrowed through import and module resolution.
+        let mut whole = if qe == 0 && name.iter().all(|&c| crate::lex::is_ident(c)) && let Ok(text) = std::str::from_utf8(name) {
+            Cow::Borrowed(text)
+        } else {
+            Cow::Owned(crate::written::path(self.p.raw(if qe == 0 { s } else { qs }, e)).into_string())
+        };
         // The innermost block counts, and in it what is written out.
         let mut near: Vec<_> = self.p.uses.iter().filter(|u| (u.from..u.to).contains(&s)).collect();
         near.sort_by_key(|u| (std::cmp::Reverse(u.from), self.p.src(u.is.at.0, u.is.at.0 + 1) == b"*"));
@@ -338,10 +345,11 @@ impl<'p, 's> Checker<'_, 'p, 's> {
                 if star(u) && near[k + 1..].iter().any(twice) { return (b""[..].into(), format!("?vague{}{first}", crate::modules::SEP).into_bytes().into()) }
                 u.is.path.to_string()
             } else { continue };
-            whole = rest.map_or(to.clone(), |r| format!("{to}::{r}"));
+            whole = Cow::Owned(if let Some(r) = rest { format!("{to}::{r}") } else { to });
             break;
         }
         let mut real = self.here(&whole, s, space);
+        if qe == 0 && real.as_bytes() == name && !name.contains(&b':') { return (q.into(), name.into()) }
         // Beside a module like `std::f64`, which `use` brings, its name still means the type for all that the module has not.
         if let Some(rest) = real.strip_prefix("std::") && (prim(q).is_some() || q == b"str") && rest.strip_prefix(&*String::from_utf8_lossy(q)).and_then(|r| r.strip_prefix("::")).is_some_and(|r| r.as_bytes() == name)
             && crate::names::find(&real).is_none() { real = rest.to_string().into() }
@@ -739,7 +747,7 @@ impl<'p, 's> Checker<'_, 'p, 's> {
 
     /// The function a call names, and None after reporting that there is none.
     pub(super) fn named_callee(&mut self, name: [u32; NAME], typed: [u32; 2]) -> Option<Callee<'s>> {
-        if name[1] != 0 || !self.real(name).0.is_empty() { return self.path_call(name, typed) }
+        if name[1] != 0 || (self.sigs.has_uses() || !self.p.uses.is_empty()) && !self.real(name).0.is_empty() { return self.path_call(name, typed) }
         let (sym, f) = self.called(name)?;
         Some(self.fresh(sym, f, vec![], typed, (name[2], name[3])))
     }
@@ -797,9 +805,9 @@ impl<'p, 's> Checker<'_, 'p, 's> {
         }
         if c.f.body.is_none() { self.say(id, c.says.clone()); return self.arguments(n, c.f, skip, name) }
         let at = (name[2], name[3]);
-        if self.sigs.is_limited(c.sym) { self.tt.used(c.sym) }
+        if self.sigs.is_testing(c.sym) { self.tt.used(c.sym) }
         let (params, ret) = self.signature(c, at);
-        self.pointers = crate::instance::std_item("ptr_eq").is_some_and(|p| p.0 == c.sym);
+        self.pointers = is_std(c.sym) && self.sigs.name(c.sym) == "ptr_eq";
         self.pass_types(id, n, (&params[skip.min(params.len())..], ret), at, exp);
         // rustc lints method syntax and the two free fences, but not UFCS.
         if n.c == 1 {
@@ -934,6 +942,8 @@ impl<'p, 's> Checker<'_, 'p, 's> {
     /// of a type with arguments? The others are found faster.
     pub(super) fn is_generic(&self, id: u32, t: Tv, name: &[u8]) -> bool {
         if self.plan.is_some() && self.planned(id).is_some() { return true }
+        // A primitive has no user-defined inherent methods or type arguments.
+        if t < PRIMS { return self.sigs.has_impls() && self.sigs.own_traits_with(std::str::from_utf8(name).unwrap_or(""), self.tt.tests) }
         let mut t = t;
         while let Some((_, to)) = self.pointee(t) { t = to }
         if is_param(t) || self.tt.as_struct(t).is_some_and(|s| s.closure.is_some() || !s.args.is_empty() || is_std(s.sym)) { return true }

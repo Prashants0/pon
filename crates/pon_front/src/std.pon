@@ -347,7 +347,7 @@ fn fmt_plain(f: &mut Formatter<'_>, s: &str) -> FmtResult {
     let mut from = 0;
     for (i, c) in s.char_indices() {
         let new = c.escape_debug().to_string();
-        if new.len() == 1 || new.len() == c.len_utf8() && c as u32 > 127 { continue }
+        if c == '\'' || new.len() == 1 || new.len() == c.len_utf8() && c as u32 > 127 { continue }
         f.write_str(&s[from..i])?;
         for x in new.chars() { f.write_char(x)?; }
         from = i + c.len_utf8();
@@ -4104,7 +4104,7 @@ impl<T> [T] {
     pub fn copy_within<R: RangeBounds<usize>>(&mut self, from: R, to: usize) where T: Copy {
         let (from, end) = bounds_ends(from, self.len());
         assert!(to <= self.len() - (end - from), "dest is out of bounds");
-        if step::<[T; 2]>() == 1 { return } // No bytes to move.
+        if step::<T>() == 0 { return } // No bytes to move.
         memmove(address(self) + to * step::<T>(), address(self) + from * step::<T>(), (end - from) * step::<T>());
     }
     pub fn fill_with<F: FnMut() -> T>(&mut self, mut f: F) { for x in self.iter_mut() { *x = f() } }
@@ -4857,7 +4857,7 @@ pub struct FnPointer<P, R, const B: u64> { at: usize, it: P, out: R }
 pub struct Box<T: ?Sized> { at: usize, it: T }
 impl<T: ?Sized> Drop for Box<T> { fn drop(&mut self) { emptied(&*self); free(self.at) } }
 impl<T> Box<T> {
-    pub fn new(x: T) -> Box<T> { let at = lib::fresh(step::<T>()); write(at, x); let b: Box<T> = read(address(&at)); b }
+    pub fn new(x: T) -> Box<T> { let at = lib::fresh(step::<T>() | kind_of::<T>() & 8); write(at, x); let b: Box<T> = read(address(&at)); b }
 }
 /// The list `v`, which owns nothing afterwards: where it is, how much it has room for and how long it is.
 fn parts_of<T>(v: Vec<T>) -> [usize; 3] { let mut all = [0usize; 3]; write(address(&mut all), v); all }

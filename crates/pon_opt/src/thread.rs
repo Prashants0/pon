@@ -20,6 +20,11 @@ const MAX_ARMS: usize = 16;
 /// The value of `v`, for one that comes into block `b` with these arguments, if it is known.
 fn known(f: &Func, b: &Block, args: &[Value], v: Value) -> Option<u64> {
     let of = |v: Value| known(f, b, args, v);
+    // Something that is marked as an address or a length.
+    let place = |v: Value| {
+        let v = b.params.iter().position(|p| *p == v).map_or(v, |i| args[i]);
+        crate::walk::marked(f, f.node(v).op, f.ty(v)).is_some()
+    };
     match f.node(v).op {
         Op::Const(c) => Some(c),
         Op::Param => {
@@ -27,9 +32,11 @@ fn known(f: &Func, b: &Block, args: &[Value], v: Value) -> Option<u64> {
             if let Op::Const(c) = f.node(args[i]).op { Some(c) } else { None }
         }
         _ if !b.nodes.contains(&v) => None,
+        Op::Cmp { op: op @ (CmpOp::Eq | CmpOp::Ne), a, b } if place(a) && of(b).is_some_and(|c| c > i64::MAX as u64) => Some((op == CmpOp::Ne) as u64),
         Op::Cmp { op, a, b } => Some(interp::cmp(op, f.ty(a), of(a)?, of(b)?) as u64),
         Op::Not(a) => Some(interp::mask(f.ty(v), !of(a)?)),
         Op::Cast(a) => Some(interp::cast(f.ty(a), f.ty(v), of(a)?)),
+        Op::Bits(a) => of(a),
         _ => None,
     }
 }
@@ -168,6 +175,7 @@ impl Way<'_> {
             Op::Cmp { op, a, b } => Some(interp::cmp(op, self.f.ty(a), self.known(a)?, self.known(b)?) as u64),
             Op::Not(a) => Some(interp::mask(self.f.ty(v), !self.known(a)?)),
             Op::Cast(a) => Some(interp::cast(self.f.ty(a), self.f.ty(v), self.known(a)?)),
+            Op::Bits(a) => self.known(a),
             _ => None,
         }
     }

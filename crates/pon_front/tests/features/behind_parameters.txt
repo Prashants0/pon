@@ -1,0 +1,22 @@
+// References that turn into ones to a type parameter, which is a `dyn` in a copy: what they lead to stays the same.
+ok | trait S{fn a(&self)->f64;} struct C(f64); impl S for C{fn a(&self)->f64{self.0}} fn largest<'a,T:?Sized,K:PartialOrd>(all:&'a [Box<T>],key:impl Fn(&T)->K)->Option<&'a T>{let mut best=all.first()?.as_ref();for x in &all[1..]{if key(x)>key(best){best=x}}Some(best)} fn main(){let v:Vec<Box<dyn S>>=vec![Box::new(C(1.0)),Box::new(C(2.0))];println!("{:?}",largest(&v,|s|s.a()).map(|s|s.a()));}
+ok | trait S{fn a(&self)->f64;} struct C(f64); impl S for C{fn a(&self)->f64{self.0}} fn largest<'a,T:?Sized>(all:&'a [Box<T>],key:impl Fn(&T)->f64)->f64{key(&all[0])} fn main(){let v:Vec<Box<dyn S>>=vec![Box::new(C(1.0)),Box::new(C(2.0))];println!("{:?}",largest(&v,|s|s.a()));}
+ok | trait S{fn a(&self)->f64;} struct C(f64); impl S for C{fn a(&self)->f64{self.0}} fn largest<'a,T:?Sized>(all:&'a [Box<T>])->&'a T{&all[0]} fn main(){let v:Vec<Box<dyn S>>=vec![Box::new(C(1.0)),Box::new(C(2.0))];println!("{:?}",largest(&v).a());}
+ok | trait S{fn a(&self)->f64;} struct C(f64); impl S for C{fn a(&self)->f64{self.0}} fn largest<'a,T:?Sized>(all:&'a [Box<T>])->&'a T{all[0].as_ref()} fn main(){let v:Vec<Box<dyn S>>=vec![Box::new(C(1.0)),Box::new(C(2.0))];println!("{:?}",largest(&v).a());}
+ok | trait S{fn a(&self)->f64;} struct C(f64); impl S for C{fn a(&self)->f64{self.0}} fn largest<'a,T:?Sized>(all:&'a [Box<T>])->&'a T{let mut b=all[0].as_ref();for x in &all[1..]{b=x}b} fn main(){let v:Vec<Box<dyn S>>=vec![Box::new(C(1.0)),Box::new(C(2.0))];println!("{:?}",largest(&v).a());}
+ok | fn largest<'a,T:?Sized>(all:&'a [Box<T>])->&'a T{all.first().unwrap().as_ref()} fn main(){let v:Vec<Box<str>>=vec!["a".into(),"b".into()];println!("{:?}",largest(&v));}
+ok | fn largest<'a,T:?Sized>(all:&'a [Box<T>])->Option<&'a T>{Some(all.first()?.as_ref())} fn main(){let v:Vec<Box<i32>>=vec![Box::new(1)];println!("{:?}",largest(&v));}
+ok | trait S{} fn g<T:?Sized>(b:&Box<T>)->&T{b} fn main(){let v:Box<dyn S>=Box::new(C);g(&v);} struct C;impl S for C{}
+ok | trait S{} fn g<T:?Sized>(b:&Box<T>)->&T{&**b} fn main(){let v:Box<dyn S>=Box::new(C);g(&v);} struct C;impl S for C{}
+ok | trait S{} fn h<T:?Sized>(b:&T){} fn g<T:?Sized>(b:&Box<T>){h::<T>(b)} fn main(){let v:Box<dyn S>=Box::new(C);g(&v);} struct C;impl S for C{}
+ok | trait S{} use std::rc::Rc; fn g<T:?Sized>(b:&Rc<T>)->&T{b} fn main(){let v:Rc<dyn S>=Rc::new(C);g(&v);} struct C;impl S for C{}
+ok | trait S{} fn g<T:?Sized>(b:&Box<T>)->&T{b} fn main(){let v:Box<str>="a".into();g(&v);}
+ok | trait S{} fn g<T:?Sized>(b:&Box<T>)->&T{&b} fn main(){let v:Box<dyn S>=Box::new(C);g(&v);} struct C;impl S for C{}
+ok | trait S{fn n(&self)->i32;} fn g<'a,T:?Sized>(b:&'a &'a T)->&'a T{b} fn main(){let v:Box<dyn S>=Box::new(C);println!("{}",g(&&*v).n());} struct C;impl S for C{fn n(&self)->i32{7}}
+ok | trait S{fn n(&self)->i32;} struct C;impl S for C{fn n(&self)->i32{7}} impl<T:S+?Sized> S for Box<T>{fn n(&self)->i32{100+(**self).n()}} fn g<T:?Sized>(b:&Box<T>)->&T{b} fn main(){let v:Box<dyn S>=Box::new(C);println!("{}",g(&v).n());}
+ok | trait S{fn n(&self)->i32;} struct C;impl S for C{fn n(&self)->i32{7}} impl<T:S+?Sized> S for Box<T>{fn n(&self)->i32{100+(**self).n()}} fn g<'a,T:?Sized>(_t:&T,b:&'a Box<dyn S>)->&'a dyn S{b} fn main(){let v:Box<dyn S>=Box::new(C);println!("{}",g(&*v,&v).n());}
+ok | trait S{fn n(&mut self)->i32;} struct C(i32);impl S for C{fn n(&mut self)->i32{self.0+=1;self.0}} fn g<T:?Sized>(b:&mut Box<T>)->&mut T{b} fn main(){let mut v:Box<dyn S>=Box::new(C(1));println!("{} {}",g(&mut v).n(),g(&mut v).n());}
+ok | trait S{fn n(&self)->i32;} struct C;impl S for C{fn n(&self)->i32{7}} struct W<T:?Sized>(Box<T>); impl<T:?Sized> W<T>{fn get(&self)->&T{&self.0}} fn main(){let v:W<dyn S>=W(Box::new(C));println!("{}",v.get().n());}
+rust unsupported | trait S{fn n(&self)->i32;} struct C;impl S for C{fn n(&self)->i32{7}} struct W<T:?Sized>(Box<T>); impl<T:?Sized> std::ops::Deref for W<T>{type Target=T;fn deref(&self)->&T{&self.0}} fn main(){let v:W<dyn S>=W(Box::new(C));println!("{}",(*v).n());}
+ok | trait S{fn n(&self)->i32;} struct C;impl S for C{fn n(&self)->i32{7}} fn g<T:?Sized>(b:&[Box<T>],f:impl Fn(&T)->i32)->i32{b.iter().map(|x|f(x)).sum()} fn main(){let v:Vec<Box<dyn S>>=vec![Box::new(C),Box::new(C)];println!("{}",g(&v,|s|s.n()));}
+ok | fn g<T:?Sized+std::fmt::Display>(b:&Box<T>)->String{let r:&T=b;r.to_string()} fn main(){let v:Box<dyn std::fmt::Display>=Box::new(5);println!("{}",g(&v));let w:Box<str>="x".into();println!("{}",g(&w));}
