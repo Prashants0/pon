@@ -1,6 +1,6 @@
 //! The meaning of `pon_ir`, as a slow and simple interpreter for tests.
 use crate::Loc;
-use crate::interp::{State, Stop, bin, bit, called, cast, cmp, float, fma, fn_addr, mask, mul_hi, rotate};
+use crate::interp::{State, Stop, bin, bit, called, cast, cmp, float, fma, fn_addr, mask, mul_hi, promised, rotate};
 use crate::mem::{debug_text, text};
 use pon_ir::*;
 
@@ -46,6 +46,7 @@ impl<'a> Interp<'a> {
                         if *trap && self.checks && v(a) == 1 << (ty.bits() - 1) { return Err(Stop::Panic("attempt to negate with overflow".into(), loc(pos))) }
                         mask(*ty, v(a).wrapping_neg())
                     }
+                    Inst::Cast { from: Ty::Usize, to: Ty::Usize, a } => promised(v(a)),
                     Inst::Cast { from, to, a } => cast(*from, *to, v(a)),
                     Inst::Float { op, ty, a } => float(*op, *ty, v(a)),
                     Inst::Fma { ty, a, b, c } => fma(*ty, v(a), v(b), v(c)),

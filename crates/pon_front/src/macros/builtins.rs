@@ -61,20 +61,20 @@ impl Expander<'_> {
             "include_bytes" => (T::Str, format!("b\"{}\"", self.contents(args)?.escape_ascii())),
             "env" => (T::Str, format!("{:?}", self.env(args)?)),
             "compile_error" => return Err(self.only_text(args)?),
-            _ => (T::Str, format!("{:?}", self.concat(args)?)),
+            _ => (T::Str, format!("{:?}", self.concat(args, false)?)),
         };
         Ok(vec![Tree { kids: Rc::from([]), ..Tree { kind, text: text.into(), frag: None, ..site.clone() } }])
     }
     /// The name of the program, which it has from its file, and the modules.
     fn module_path(&self) -> String {
         let name = std::path::Path::new(self.file).file_stem().map_or("main".into(), |n| n.to_string_lossy().replace('-', "_"));
-        std::iter::once(&*name).chain(self.module.iter().map(|m| &**m)).collect::<Vec<_>>().join("::")
+        std::iter::once(&*name).chain(self.module.iter().map(|m| m.split(crate::modules::BLOCK).next().unwrap_or(m))).collect::<Vec<_>>().join("::")
     }
     /// The one text that a macro gets.
     fn only_text(&mut self, args: &[Tree]) -> Res<String> {
         let args = match args { [rest @ .., t] if t.kind == T::Comma => rest, all => all };
         if args.iter().any(|t| t.kind == T::Comma) || args.len() == 1 && args[0].kind != T::Str && args[0].kind != T::Open || args.is_empty() { return Err("expected one text in quotes".into()) }
-        self.concat(args)
+        self.concat(args, true)
     }
     /// What is in the file that is named from the folder of this one.
     fn contents(&mut self, args: &[Tree]) -> Res<Vec<u8>> {
@@ -91,9 +91,10 @@ impl Expander<'_> {
     }
     fn env(&mut self, args: &[Tree]) -> Res<String> {
         let args = match args { [rest @ .., t] if t.kind == T::Comma => rest, all => all };
-        let mut parts = args.splitn(2, |t| t.kind == T::Comma);
-        let (name, value) = self.variable(parts.next().unwrap_or(&[]))?;
-        let message = match parts.next() { Some(m) => self.only_text(m)?, None => format!("the environment variable `{name}` is not defined where this is built") };
+        let (name, message) = match args.iter().position(|t| t.kind == T::Comma) { Some(i) => (&args[..i], Some(&args[i + 1..])), None => (args, None) };
+        if message.is_some_and(|m| m.iter().any(|t| t.kind == T::Comma)) { return Err("expected one or two texts in quotes".into()) }
+        let (name, value) = self.variable(name)?;
+        let message = match message { Some(m) => self.only_text(m)?, None => format!("the environment variable `{name}` is not defined where this is built") };
         value.ok_or(message)
     }
     fn option_env(&mut self, args: &[Tree], site: &Tree) -> Res<Vec<Tree>> {
@@ -108,31 +109,32 @@ impl Expander<'_> {
         (before.matches('\n').count() + 1, before.rsplit('\n').next().unwrap_or("").chars().count() + 1)
     }
 
-    /// The literals between commas as one text. Calls among them are expanded first.
-    fn concat(&mut self, ts: &[Tree]) -> Res<String> {
+    /// The literals between commas as one text. Calls among them are expanded first. `texts`: only those in quotes are right.
+    fn concat(&mut self, ts: &[Tree], texts: bool) -> Res<String> {
         // One of them may lead back to here.
         if self.level + self.deep > LIMIT { return Err(TOO_DEEP.into()) }
         self.deep += 1;
-        let text = self.literals(ts);
+        let text = self.literals(ts, texts);
         self.deep -= 1;
         text
     }
-    fn literals(&mut self, ts: &[Tree]) -> Res<String> {
+    fn literals(&mut self, ts: &[Tree], texts: bool) -> Res<String> {
         let mut out = String::new();
         let mut args: Vec<&[Tree]> = ts.split(|t| t.kind == T::Comma).collect();
         if args.last().is_some_and(|a| a.is_empty()) { args.pop(); }
         for a in args {
             match a {
-                [t] if t.kind == T::Open => out += &self.concat(&t.kids)?,
+                [t] if t.kind == T::Open => out += &self.concat(&t.kids, texts)?,
+                [t] if texts && t.kind != T::Str => return Err("expected a text in quotes".into()),
                 [t] => out += &literal(t)?,
-                [minus, t] if minus.kind == T::Minus && matches!(t.kind, T::Int | T::Float) => { out.push('-'); out += &literal(t)? }
+                [minus, t] if !texts && minus.kind == T::Minus && matches!(t.kind, T::Int | T::Float) => { out.push('-'); out += &literal(t)? }
                 _ if let Some((n, _)) = call_at(a, 0) && n == a.len() && self.is_ours(a, 0, n) => {
                     let site = self.site(a, 0, n);
                     let known = self.within;
                     let before = self.expansions.len() as u32;
                     let body = self.expand(a, 0, n, &site)?;
                     if self.expansions.len() as u32 > before { self.within = before }
-                    let text = self.concat(&body);
+                    let text = self.concat(&body, texts);
                     self.within = known;
                     if body.is_empty() || body.iter().any(|t| t.kind == T::Comma) { return Err("expected a literal".into()) }
                     out += &text?;
@@ -197,7 +199,7 @@ impl Expander<'_> {
         let format = match alone(&format) {
             Some(t) if t.kind == T::Str && !t.text.starts_with('b') => format[0].clone(),
             _ if matches!(call_at(&format, 0), Some((n, _)) if n == format.len()) => {
-                let text = self.concat(&format)?;
+                let text = self.concat(&format, true)?;
                 Tree { kids: Rc::from([]), ..Tree { kind: T::Str, text: format!("{text:?}").into(), frag: None, ..site.clone() } }
             }
             _ => return Err("the first argument must be a string literal".into()),

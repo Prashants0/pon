@@ -98,6 +98,19 @@ pub fn dead(f: &mut Func) {
     DEAD.set(Some(s));
 }
 
+/// Take away what says that a value is an address or a length: no pass after this asks.
+pub fn unmark(f: &mut Func) {
+    let mark = |f: &Func, v: Value| crate::walk::marked(f, f.node(v).op, f.ty(v));
+    if !f.blocks.iter().flat_map(|b| &b.nodes).any(|&v| mark(f, v).is_some()) { return }
+    let mut rep = identity(f.nodes.len());
+    for b in 0..f.blocks.len() {
+        let mut nodes = std::mem::take(&mut f.blocks[b].nodes);
+        nodes.retain(|&v| if let Some(a) = mark(f, v) { rep[v.0 as usize] = a; false } else { true });
+        f.blocks[b].nodes = nodes;
+    }
+    rewrite(f, &rep);
+    recycle(rep);
+}
 /// Move the operations on two values that nothing else needs up to where the second one of them is made: from there on one
 /// register does for both. In `a || b || c || d` of conditions without branches, all four stand before the first `|`.
 pub fn soon(f: &mut Func) -> bool {

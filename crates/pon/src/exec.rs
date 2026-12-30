@@ -43,6 +43,8 @@ pub enum Step {
     /// or loaded as an `Image` ready to spawn.
     Run(ProgramRun),
     Test(TestRun),
+    /// The program names a variable for `env!`, and nobody has said what is in those. Nothing was run.
+    Asks,
 }
 
 pub enum LaunchKind {
@@ -138,6 +140,7 @@ pub fn execute(
     let compile_debug = !req.release && req.cmd != Cmd::Check && !(req.cmd == Cmd::Test && engine.for_tests.is_some());
     engine.release = req.release;
     let Stats { total, redone, scan_ns, compile_ns } = engine.update_file(src, compile_debug, &req.file);
+    if engine.asks() { return Step::Asks }
     times.add("scan", Duration::from_nanos(scan_ns));
     times.add("compile", Duration::from_nanos(compile_ns));
     let _ = write!(times.text, " ({redone} of {total} functions)");
@@ -155,6 +158,7 @@ pub fn execute(
     if req.cmd == Cmd::Test && engine.needs_another() || req.cmd == Cmd::Check && engine.is_apart() {
         let apart = engine.is_apart();
         let (engine, Stats { total, redone, scan_ns, compile_ns }) = engine.for_tests(&req.file);
+        if engine.asks() { return Step::Asks }
         times.add("compile for tests", Duration::from_nanos(scan_ns + compile_ns));
         let _ = write!(times.text, " ({redone} of {total} functions)");
         let mut diags = engine.diags();
@@ -640,6 +644,8 @@ pub fn direct(req: &Request, source: Vec<u8>, read_time: Duration) -> Done {
             std::mem::forget(engine);
             d
         }
+        // The variables here are those of this process.
+        Step::Asks => failed(req, "internal", "nobody knows the variables of the environment"),
         Step::Run(run) => {
             let done = run.local(req);
             std::mem::forget(engine);

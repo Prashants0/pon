@@ -149,13 +149,12 @@ impl Daemon {
         engine.outside = proto::outside(&mut req, Some(base));
         let step = exec::execute(engine, &req, source, read, None);
         BUSY.store(0, Relaxed);
-        if engine.outside.asked.load(Relaxed) {
-            let mut out = vec![];
-            proto::frame(&mut out, proto::ASKING, &[]);
-            let _ = reply.send(out);
-            return;
-        }
         match step {
+            Step::Asks => {
+                let mut out = vec![];
+                proto::frame(&mut out, proto::ASKING, &[]);
+                let _ = reply.send(out);
+            }
             Step::Done(d) => send(&reply, &d),
             Step::Test(run) => {
                 let mut text = vec![];

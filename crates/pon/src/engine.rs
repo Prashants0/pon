@@ -309,6 +309,8 @@ impl Engine<Real> {
         if !needs { self.for_tests = None }
         needs
     }
+    /// Does the program name variables of `Outside` that nobody has given yet? Then nothing here is of the last text.
+    pub fn asks(&self) -> bool { self.outside.asked.load(Relaxed) }
     /// Is another text checked for tests than for the program?
     pub fn is_apart(&self) -> bool { self.apart }
     /// The engine that checks this file, which has no errors, as `rustc --test` does, and what it did.
@@ -355,6 +357,7 @@ impl<S: Stages> Engine<S> {
         if !self.strips {
             (self.written, self.apart) = (None, false);
             let stats = self.update_text(src, compile_debug, file);
+            if self.outside.asked.load(Relaxed) { return stats }
             let fine = self.broken.is_none() && self.fns.iter().all(|f| f.diags.is_empty());
             // What an attribute says that the rest of the compiler does not know is an error so far.
             if fine || !self.source().contains('#') && !self.source().contains("cfg!") { return stats }
@@ -388,7 +391,10 @@ impl<S: Stages> Engine<S> {
     }
     fn update_text(&mut self, src: String, compile_debug: bool, file: &str) -> Stats {
         self.expansion = None;
-        let src = match pon_front::macros::expand_file(&src, file, &self.outside) {
+        let expanded = pon_front::macros::expand_file(&src, file, &self.outside);
+        // The same text comes again with them.
+        if self.outside.asked.load(Relaxed) { return Stats::default() }
+        let src = match expanded {
             Ok(None) => src,
             Ok(Some((mut expanded, map))) => {
                 self.expansion = Some((src, Arc::new(map)));

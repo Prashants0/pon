@@ -371,3 +371,42 @@ ok | fn main() { match option_env!("PATH") { None => println!("n"), Some(_) => p
 macro | fn main() { println!("{:?}", "\0" ); println!("{}", include_str!(concat!(env!("PON_NOT_THERE", "no"), "/x"))); }
 ok | fn f() -> Option<&'static str> { option_env!("PON_NOT_THERE") } fn main() { println!("{:?}", f()); }
 ok | fn main() { option_env!("PATH").unwrap(); println!("a"); }
+macro | fn main() { println!("{:?}", option_env!(line!())); }
+macro | macro_rules! five { () => { 5 } } fn main() { println!("{:?}", option_env!(five!())); }
+ok | macro_rules! name { () => { "PATH" } } fn main() { println!("{:?}", option_env!(name!()).is_some()); }
+ok | macro_rules! name { ($e:expr) => { option_env!($e) } } fn main() { println!("{:?}", name!("PATH").is_some()); }
+macro | macro_rules! name { ($e:expr) => { option_env!($e) } } fn main() { println!("{:?}", name!(5).is_some()); }
+macro | macro_rules! name { ($e:literal) => { env!($e).len() } } fn main() { println!("{:?}", name!(5)); }
+ok | macro_rules! name { ($e:literal) => { env!($e).len() > 0 } } fn main() { println!("{:?}", name!("PATH")); }
+macro | fn main() { println!("{:?}", env!("PATH", "oops",,).len() > 0); }
+ok | fn main() { println!("{:?}", env!("PATH", "oops",).len() > 0); }
+ok | fn main() { println!("{:?}", env!("PATH",).len() > 0); }
+macro | fn main() { println!("{:?}", env!("PATH",,).len() > 0); }
+macro | fn main() { println!("{:?}", env!("PATH", 5).len() > 0); }
+macro | fn main() { println!("{:?}", env!("PATH", line!()).len() > 0); }
+ok | fn main() { println!("{:?}", env!("PATH", concat!("a", 1)).len() > 0); }
+ok | fn main() { println!("{:?}", env!(concat!("PA", "TH")).len() > 0); }
+macro | fn main() { println!("{:?}", env!(concat!("PA", 1)).len() > 0); }
+ok | fn main() { println!("{:?}", option_env!(concat!("PA", 1)).is_some()); }
+ok | fn main() { println!("{:?}", option_env!(stringify!(PATH)).is_some()); }
+ok | fn main() { println!("{:?}", option_env!("PATH",).is_some()); }
+macro | fn main() { println!("{:?}", option_env!("PATH",,).is_some()); }
+unsupported | fn main() { println!("{:?}", option_env!(b"PATH").is_some()); }
+unsupported | fn main() { println!("{:?}", option_env!(c"PATH").is_some()); }
+macro | fn main() { println!("{:?}", option_env!('P').is_some()); }
+macro | fn main() { println!("{:?}", option_env!(-1).is_some()); }
+macro | fn main() { println!("{:?}", option_env!(true).is_some()); }
+macro | fn main() { println!("{:?}", option_env!(("PATH")).is_some()); }
+macro | fn main() { println!("{:?}", option_env!({"PATH"}).is_some()); }
+ok | fn main() { println!("{:?}", option_env!(r"PATH").is_some()); }
+ok | fn main() { println!("{:?}", option_env!(r#"PATH"#).is_some()); }
+syntax | fn main() { println!("{:?}", option_env!("PATH"x).is_some()); }
+macro | fn main() { println!("{:?}", option_env!().is_some()); }
+macro | fn main() { println!("{:?}", option_env!(,).is_some()); }
+ok | fn main() { println!("{:?}", option_env!(file!()).is_some()); }
+macro | fn main() { println!("{:?}", option_env!(column!()).is_some()); }
+macro | fn main() { println!("{:?}", include_str!(5)); }
+macro | fn main() { println!("{:?}", include_str!(line!())); }
+macro | macro_rules! two { () => { "PATH", } } fn main() { println!("{:?}", option_env!(two!()).is_some()); }
+ok | macro_rules! m { ($e:expr) => { concat!($e, 1, 'c', true, -2, 1.5) } } fn main() { println!("{:?} {}", m!("x"), m!(7)); }
+macro | macro_rules! m { () => { option_env!("PATH") } } fn main() { println!("{:?}", option_env!(m!()).is_some()); }

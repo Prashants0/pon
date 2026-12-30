@@ -1192,6 +1192,25 @@ fn source_from_a_pipe() {
     assert_eq!(finish(c).out, "hello\n");
 }
 
+/// A regular file can come in through a descriptor too. In the background process the
+/// same name would refer to a different file, and on macOS reopening it shares the offset.
+#[test]
+fn source_from_a_redirected_file() {
+    let e = Env::new();
+    for (name, mode) in [("/dev/stdin", "--time"), ("/dev/fd/0", "--no-daemon")] {
+        let run = |cmd: &str, text: &str| {
+            e.write("input.rs", text);
+            let input = fs::File::open(e.path("input.rs")).unwrap();
+            finish(e.cmd(&format!("{cmd} {name} {mode}")).stdin(input).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap())
+        };
+        let good = run("run", HELLO);
+        assert_eq!(good.out, "hello\n", "{good:?}");
+        if mode == "--time" { assert!(good.err.contains("(background process)"), "{good:?}") }
+        let bad = run("check", "fn main() { let x: i32 = false; }");
+        assert_eq!(bad.code, Some(1), "{bad:?}");
+    }
+}
+
 #[test]
 fn more_files_than_are_remembered() {
     let e = Env::new();
@@ -3109,7 +3128,7 @@ fn files_are_taken_in() {
     fs::create_dir_all(e.path("in/deep")).unwrap();
     e.write("in/a.txt", "one\n\"two\" {x} é\n");
     e.write("in/deep/b.bin", "\u{1}\u{2}abc");
-    e.write("in/p.rs", "const TEXT: &str = include_str!(\"a.txt\");\nstatic B: &[u8; 5] = include_bytes!(\"deep/b.bin\");\nmacro_rules! m { ($f:literal) => { include_str!($f) } }\nfn main() { print!(\"{TEXT}\"); println!(\"{:?} {}\", B, B.len()); println!(\"{} {} {}\", m!(\"a.txt\").len(), include_str!(\"../in/deep/b.bin\").len(), file!()); println!(\"{}\", module_path!()); println!(\"{} {} {}\", a::b::f(), concat!(module_path!(), \"::\", line!()), std::line!()); a::log(); }\nmacro_rules! log { ($($a:tt)*) => { println!(\"{} {}: {}\", module_path!(), line!(), format!($($a)*)) } }\nmod a { pub mod b { pub fn f() -> &'static str { module_path!() } } pub fn log() { log!(\"up {}\", 1); } }\n");
+    e.write("in/p.rs", "const TEXT: &str = include_str!(\"a.txt\");\nstatic B: &[u8; 5] = include_bytes!(\"deep/b.bin\");\nmacro_rules! m { ($f:literal) => { include_str!($f) } }\nfn main() { print!(\"{TEXT}\"); println!(\"{:?} {}\", B, B.len()); println!(\"{} {} {}\", m!(\"a.txt\").len(), include_str!(\"../in/deep/b.bin\").len(), file!()); println!(\"{}\", module_path!()); println!(\"{} {} {}\", a::b::f(), concat!(module_path!(), \"::\", line!()), std::line!()); a::log(); mod inner { pub mod deep { pub fn f() -> &'static str { module_path!() } } pub fn f() -> &'static str { mod inner { pub fn f() -> &'static str { module_path!() } } inner::f() } } println!(\"{} {}\", inner::f(), inner::deep::f()); }\nmacro_rules! log { ($($a:tt)*) => { println!(\"{} {}: {}\", module_path!(), line!(), format!($($a)*)) } }\nmod a { pub mod b { pub fn f() -> &'static str { module_path!() } } pub fn log() { log!(\"up {}\", 1); } }\n");
     let rust = |dir: &str, file: &str| {
         let r = Command::new("rustc").current_dir(e.path(dir)).args(["--edition=2024", "-Awarnings", file, "-o", e.path("reference").to_str().unwrap()]).output().unwrap();
         assert!(r.status.success(), "{}", String::from_utf8_lossy(&r.stderr));
@@ -3191,6 +3210,19 @@ fn variables_of_each_command() {
         assert_eq!(with(&format!("build v.rs -o v{mode}"), Some("z"), None).code, Some(0));
         assert_eq!(String::from_utf8(Command::new(e.path("v")).env("PON_A", "other").output().unwrap().stdout).unwrap(), "z None z!\n");
     }
+    // Nothing runs before the variables are there, also if a program can be made without them.
+    e.write("o.rs", "fn main() { println!(\"{:?}\", option_env!(\"PON_A\")); std::fs::OpenOptions::new().append(true).create(true).open(\"ran\").unwrap(); let n = std::fs::read(\"ran\").unwrap().len(); std::fs::write(\"ran\", vec![b'x'; n + 1]).unwrap(); }\n#[test] fn t() { main(); assert_eq!(option_env!(\"PON_A\"), Some(\"b\")); }\n");
+    let mut runs = 0;
+    for mode in ["", " --release", "", " --no-daemon"] {
+        for a in ["a", "b", "b", "a"] {
+            let r = with(&format!("run o.rs{mode}"), Some(a), None);
+            runs += 1;
+            assert_eq!((r.out, r.code), (format!("Some(\"{a}\")\n"), Some(0)), "{mode} {}", r.err);
+            assert_eq!(fs::read(e.path("ran")).unwrap().len(), runs, "{mode} {a}");
+        }
+    }
+    for (a, code) in [("b", 0), ("c", 1), ("b", 0)] { assert_eq!(with("test o.rs", Some(a), None).code, Some(code)) }
+    assert_eq!(fs::read(e.path("ran")).unwrap().len(), runs + 3);
     // It stays with the background process.
     let r = with("check v.rs --time", Some("x"), None);
     assert!(r.err.contains("(background process)"), "{r:?}");

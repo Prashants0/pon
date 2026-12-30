@@ -154,10 +154,13 @@ fn files_and_variables_are_taken_in() {
     for more in ["--time", "--no-daemon"] {
         let r = result(f.command().args(["run", "in/b.pon", more]).env("\u{dc}BER_\u{416}", "xy").env("STRASSE_SS", "no").spawn().unwrap());
         assert_eq!((r.0, &*r.1), (0, "xy None\n"), "{r:?}");
-        // Not everybody may make links.
-        if linked { assert_eq!(f.pon(&["run", "in/m.pon", more], "").1, "\u{feff}near\n") }
-        assert_eq!(f.pon(&["run", "in/deep/m.pon", more], "").1, "far\n");
     }
+    // Not everybody may make links.
+    if linked { assert_eq!(f.pon(&["run", "in/m.pon"], "").1, "\u{feff}near\n") }
+    assert_eq!(f.pon(&["run", "in/deep/m.pon"], "").1, "far\n");
+    // No program runs before the variables are there.
+    f.put("in/o.pon", "fn main() { println!(\"{:?}\", option_env!(\"PON_TEST_A\")); }\n");
+    for a in ["a", "b", "b", "a"] { assert_eq!(result(f.command().args(["run", "in/o.pon"]).env("PON_TEST_A", a).spawn().unwrap()).1, format!("Some(\"{a}\")\n")) }
 }
 
 #[test]

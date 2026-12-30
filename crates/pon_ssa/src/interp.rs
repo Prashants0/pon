@@ -73,6 +73,8 @@ pub fn cmp(op: CmpOp, ty: Ty, a: u64, b: u64) -> bool {
         (CmpOp::Le, Some(o)) => o.is_le(), (CmpOp::Gt, Some(o)) => o.is_gt(), (CmpOp::Ge, Some(o)) => o.is_ge(),
     }
 }
+/// What a cast from Usize to Usize says about the number: it is an address or a length. The optimizer relies on it.
+pub fn promised(v: u64) -> u64 { assert!(v >> 63 == 0, "a cast promises that {v:#x} is an address or a length"); v }
 /// Rust `as`.
 pub fn cast(from: Ty, to: Ty, a: u64) -> u64 {
     match (from, to) {
@@ -449,6 +451,7 @@ impl<'a> Interp<'a> {
                         if trap && g(a) == 1 << (node.ty.bits() - 1) { return Err(Stop::Panic("attempt to negate with overflow".into(), loc)); }
                         mask(node.ty, g(a).wrapping_neg())
                     }
+                    Op::Cast(a) if (f.ty(a), node.ty) == (Ty::Usize, Ty::Usize) => promised(g(a)),
                     Op::Cast(a) => cast(f.ty(a), node.ty, g(a)),
                     Op::Float { op, a } => float(op, node.ty, g(a)),
                     Op::Fma { a, b, c } => fma(node.ty, g(a), g(b), g(c)),

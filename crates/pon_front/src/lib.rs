@@ -22,6 +22,7 @@ mod item;
 mod lex;
 pub mod macros;
 mod library;
+mod layout;
 mod list;
 mod lower;
 mod marks;
@@ -798,6 +799,16 @@ pub struct Lowered {
     pub uses: Vec<SymId>,
 }
 
+/// Size, alignment and number of scalars of a declared type without parameters, for the comparison with rustc in
+/// `tests/layout.rs`. No program can ask for them.
+#[doc(hidden)]
+pub fn laid_out(name: &str, sigs: &Sigs) -> Option<(u64, u32, u64)> {
+    let mut tt = types::Types::new(sigs);
+    let t = tt.declare(sigs.lookup(name)?.0, vec![]).ok()?;
+    let l = tt.layout(&types::Vars::default(), t);
+    Some((l.size, l.align, l.scalars))
+}
+
 /// A function that no item stands for: one of the library, whose number is below
 /// `LIBRARY` and which is always the same, or one that a struct brings along. The
 /// others change with the declarations in `uses`. None for all other functions, and
@@ -1089,7 +1100,7 @@ fn declared(p: parse::Parser, tt: &types::Types, sym: SymId) -> Result<Lowered, 
 fn empty(sym: SymId, uses: Vec<SymId>) -> Lowered {
     let block = Block { start: 0, end: 0, term: Term::Return(None), loop_depth: 0 };
     let ir = IrFn {
-        sym, locals: vec![], param_count: 0, ret: Ty::Unit, insts: vec![], blocks: vec![block], slots: vec![], promises: vec![], strs: vec![], tables: vec![],
+        sym, locals: vec![], param_count: 0, ret: Ty::Unit, insts: vec![], blocks: vec![block], slots: vec![], promises: vec![], mixes: false, strs: vec![], tables: vec![],
     };
     Lowered { ir, callees: vec![], uses }
 }
