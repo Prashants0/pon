@@ -21,33 +21,11 @@ pub fn ask(req: &Request, file: &File) -> Result<Done, String> {
     sys::send_with_fds(sock.as_raw_fd(), &message, &fds).map_err(|e| format!("it hung up: {e}"))?;
     drop(cwd);
 
-    let mut done = Done::default();
-    let mut started = None;
-    let (mut buf, mut at) = (vec![], 0);
-    let mut chunk = vec![0u8; 64 * 1024];
-    loop {
-        while let Some((tag, body)) = proto::take_frame(&buf, &mut at) {
-            let b: &[u8] = &buf[body];
-            let number = || b.try_into().map(i32::from_le_bytes).unwrap_or(2);
-            match tag {
-                proto::OUT => done.out.push_str(&String::from_utf8_lossy(b)),
-                proto::ERR => done.err.push_str(&String::from_utf8_lossy(b)),
-                proto::BINARY => done.binary = Some(b.to_vec()),
-                proto::STARTED => started = Some(number()),
-                proto::EXIT => { done.code = number(); return Ok(done); }
-                _ => {}
-            }
-        }
-        match sys::read_fd(sock.as_raw_fd(), &mut chunk) {
-            Ok(n) if n > 0 => buf.extend_from_slice(&chunk[..n]),
-            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
-            _ => break,
-        }
-    }
-    match started {
-        None => Err("it stopped before answering".into()),
+    match proto::read_answer(|b| sys::read_fd(sock.as_raw_fd(), b)) {
+        Ok(done) => Ok(done),
+        Err(None) => Err("it stopped before answering".into()),
         // The program may have printed already, so starting over could repeat its output.
-        Some(pid) => {
+        Err(Some(pid)) => {
             sys::kill(pid);
             let err = "pon: the background process stopped while the program was running, so its output is incomplete; run it again\n";
             Ok(Done { err: err.into(), code: 2, ..Done::default() })

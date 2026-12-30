@@ -820,6 +820,18 @@ pub enum CFn { Pow, Sin, Cos, Tan, Atan2, Exp, Ln, Log2, Log10, Malloc, Realloc,
     GetCommandLineW, CreateWaitableTimerExW, SetWaitableTimer, Sleep, QueryPerformanceFrequency, GetFileAttributesW,
 }
 impl CFn {
+    /// Does it do the same in every run, whatever is in files, variables or elsewhere? What is not known to does not. Standard
+    /// output and errors of a test always go to the same kind of place.
+    pub fn is_the_same_everywhere(self) -> bool {
+        use CFn::*;
+        matches!(self, Pow | Sin | Cos | Tan | Atan2 | Exp | Ln | Log2 | Log10 | Asin | Acos | Atan | Sinh | Cosh | Tanh | Exp2 | ExpM1
+            | Ln1p | Cbrt | Hypot | Fma | PowF | SinF | CosF | TanF | Atan2F | ExpF | LnF | Log2F | Log10F | AsinF | AcosF | AtanF
+            | SinhF | CoshF | TanhF | Exp2F | ExpM1F | Ln1pF | CbrtF | HypotF | Strtod | Strtof
+            | Malloc | Realloc | Calloc | Free | Mmap | Memcpy | Memmove | Memset | Memcmp
+            | Write | Fwrite | Stdout | Ferror | Flush | Isatty | Errno | Strerror | GaiStrerror | Signal | Close | Exit | RawExit | Abort
+            | WriteFile | GetStdHandle | GetConsoleMode | GetFileType | GetLastError | SetLastError | FormatMessageW | CloseHandle
+            | GetCurrentProcess | GetModuleHandleW | CompareStringOrdinal)
+    }
     /// Where Windows has this function, its name there, and how many arguments it takes. Our code gives them all as
     /// `usize`, up to six as they are and more in an array, and takes a `usize`, of which only the bits of the result count.
     pub fn windows(self) -> Option<(Dll, &'static str, usize)> {

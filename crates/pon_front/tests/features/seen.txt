@@ -150,7 +150,7 @@ ok | use std::collections::*; fn main() { let e; let m: BinaryHeap<u8> = BinaryH
 ok | use std::collections::*; fn main() { let s; let mut h = BinaryHeap::new(); s = String::from("a"); h.push(&s[..]); let i = h.into_iter(); }
 ok | use std::net::*; fn main() { let a: Vec<SocketAddr> = "127.0.0.1:80".to_socket_addrs().unwrap().collect(); println!("{a:?}"); }
 borrow-conflict | use std::net::*; fn main() { let l = TcpListener::bind("127.0.0.1:0").unwrap(); let i = l.incoming(); drop(l); i.count(); }
-ok | use std::net::*; fn main() { let i; let l = TcpListener::bind("127.0.0.1:0").unwrap(); i = l.incoming(); }
+ok | use std::net::*; fn f() { let i; let l = TcpListener::bind("127.0.0.1:0").unwrap(); i = l.incoming(); } fn main() {}
 ok | use std::net::*; trait Q { fn port(&self) -> u8 { 1 } } impl Q for SocketAddr {} pub fn f(a: SocketAddr) -> u16 { a.port() }
 ok | use std::net::*; pub fn f(a: &TcpStream) { let mut v = vec![0]; use std::io::Read; let mut b = a; b.read(&mut v); }
 ok | fn main() { let x = std::mem::discriminant(&Some(1)); let y: std::mem::Discriminant<Option<i32>> = x; println!("{}", x == y); }

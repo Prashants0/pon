@@ -226,6 +226,8 @@ struct Lower<'l, 'a, 's> {
     lent: Vec<(u32, Tv, Place)>,
     /// Texts that lowering has added to `strs`.
     texts: Vec<(&'static str, u32)>,
+    /// The first of `strs` with each text, for so many of them, once there are many.
+    firsts: (usize, std::collections::HashMap<String, u32>),
     /// The constants used so far that are not numbers or text.
     tables: Vec<(Tv, Holds, Arc<Table>)>,
     /// How many locals are parameters, in a function without text.
@@ -530,7 +532,7 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
             labels: List::with_room(n / 6 + 4),
             slots: Vec::new(),
             dead: false, start: 0, depth: 0, block_depth: 0,
-            loops: List::with_room(4), rest: Vec::new(), drops: Vec::new(), cuts: None, floor: 0, tail: NONE, held: Vec::new(), fail: None, spine: List::with_room(8), lent: Vec::new(), texts: Vec::new(), tables: Vec::new(), params: 0,
+            loops: List::with_room(4), rest: Vec::new(), drops: Vec::new(), cuts: None, floor: 0, tail: NONE, held: Vec::new(), fail: None, spine: List::with_room(8), lent: Vec::new(), texts: Vec::new(), firsts: Default::default(), tables: Vec::new(), params: 0,
             fn_line, col, ret_to: Place::Zero, outcome: None, returned: UNIT, shapes: RefCell::default(), ret_label: None, end_label: None, early: false, ret: Ty::Unit, too_many: false,
             ret_ref: None, refs: c.keeps, lasting: NONE, vary: vec![],
             sigs: tt.sigs, p, c, tt,

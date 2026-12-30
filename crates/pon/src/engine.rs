@@ -894,6 +894,17 @@ impl<S: Stages> Engine<S> {
     /// All tests in file order, and whether each still passes for certain.
     pub fn tests(&mut self) -> Vec<TestInfo> {
         self.spread_changes();
+        // Files, variables, the clock and all else that is not in the source can have changed.
+        if self.fns.iter().any(|f| f.passed != 0 && f.passed >= f.affected) {
+            let outside = |r: &pon_ir::Reloc| matches!(r.target, pon_ir::Target::Import(pon_ir::Import::C(c)) if !c.is_the_same_everywhere());
+            let mut work: Vec<u32> = (0..self.fns.len() as u32).filter(|&i| self.fns[i as usize].code.as_ref().is_some_and(|c| c.relocs.iter().any(outside))).collect();
+            let (callers, mut seen) = (self.callers(), vec![false; self.fns.len()]);
+            while let Some(i) = work.pop() {
+                if std::mem::replace(&mut seen[i as usize], true) { continue }
+                self.fns[i as usize].passed = 0;
+                work.extend(&callers[i as usize]);
+            }
+        }
         self.items.iter().zip(&self.fns).filter(|(i, _)| i.is_test)
             .map(|(i, f)| TestInfo { name: pon_front::item_path(&i.name), sym: f.sym, line: i.line, expects: i.expects.clone(), cached: f.passed != 0 && f.passed >= f.affected })
             .collect()
@@ -914,6 +925,15 @@ impl<S: Stages> Engine<S> {
         }
     }
 
+    /// For each function those that refer to it.
+    fn callers(&self) -> Vec<Vec<u32>> {
+        let mut callers: Vec<Vec<u32>> = vec![vec![]; self.fns.len()];
+        for (i, f) in self.fns.iter().enumerate() {
+            for c in &f.callees { if let Some(&c) = self.index.get(c) { callers[c as usize].push(i as u32); } }
+        }
+        callers
+    }
+
     /// Mark everything that can reach a function in `pending` as affected.
     ///
     /// Following today's calls is enough even after several updates: a caller
@@ -921,10 +941,7 @@ impl<S: Stages> Engine<S> {
     fn spread_changes(&mut self) {
         let mut work: Vec<u32> = self.pending.drain(..).filter_map(|s| self.index.get(&s).copied()).collect();
         if work.is_empty() { return; }
-        let mut callers: Vec<Vec<u32>> = vec![vec![]; self.fns.len()];
-        for (i, f) in self.fns.iter().enumerate() {
-            for c in &f.callees { if let Some(&c) = self.index.get(c) { callers[c as usize].push(i as u32); } }
-        }
+        let callers = self.callers();
         while let Some(i) = work.pop() {
             let f = &mut self.fns[i as usize];
             if f.affected == self.generation { continue; }

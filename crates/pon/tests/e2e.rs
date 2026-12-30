@@ -1212,6 +1212,8 @@ fn bad_usage_and_help() {
         let r = with(before, after);
         assert!(r.code == Some(2) && r.out.is_empty() && r.err.contains("not valid Unicode"), "{before} {after:?} {r:?}");
     }
+    let r = with("build -o -- --json", &[]);
+    assert!(r.code == Some(2) && r.err.is_empty() && r.out.starts_with("{\"type\":\"error\",\"code\":\"usage\""), "{r:?}");
     assert!(!e.path("--").exists() && !e.path("a").exists());
     // The output may have any name, if the disk allows it; on a Mac it does not.
     let r = with("build x\u{fffd}.pon -o", &[]);
@@ -1369,6 +1371,23 @@ fn t() {
         assert_eq!(r, test(value, "test t.pon --no-daemon"));
         assert!(r.out.contains(&format!("Some({value:?}) [\"t.pon\"]")), "{r:?}");
     }
+    e.daemon();
+}
+
+/// Tests of the same source, which passed before (xl10).
+#[test]
+fn tests_that_look_outside_run_again() {
+    let e = Env::new();
+    e.write("t.pon", "#[test]\nfn pure() {}\n#[test]\nfn t() { assert_eq!(std::fs::read_to_string(\"data\").unwrap(), std::env::var(\"CHECK_ME\").unwrap()); }\n");
+    let test = |value: &str| finish(e.cmd("test t.pon").env("CHECK_ME", value).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap());
+    e.write("data", "one");
+    assert_eq!(test("one").out, "ok: 2 passed, 0 failed\n");
+    assert_eq!(test("one").out, "ok: 1 passed, 0 failed, 1 skipped (passed before, nothing they use changed)\n");
+    assert_eq!(test("two").code, Some(1));
+    assert_eq!(test("one").code, Some(0));
+    e.write("data", "two");
+    assert_eq!(test("one").code, Some(1));
+    assert_eq!(test("two").code, Some(0));
     e.daemon();
 }
 

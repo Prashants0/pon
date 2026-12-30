@@ -7,6 +7,9 @@ use common::*;
 // Not a counted array, so that two branches can add tables without a conflict.
 const FILES: &[(&str, &str)] = &[
     ("own_first", include_str!("features/own_first.txt")),
+    // Not in the folder: `changed.rs` makes its programs from what is there, and with these it comes to an old fault of macros,
+    // which the work on macros repairs.
+    ("watched", include_str!("watched.txt")),
     ("projections", include_str!("features/projections.txt")),
     ("goes_away", include_str!("features/goes_away.txt")),
     ("as_values", include_str!("features/as_values.txt")),

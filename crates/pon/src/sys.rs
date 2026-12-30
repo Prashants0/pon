@@ -273,6 +273,8 @@ impl Queue {
     pub fn watch_read(&self, fd: RawFd) -> io::Result<()> { self.add(fd as usize, EVFILT_READ, EV_ADD, 0) }
     /// Reported once.
     pub fn watch_write(&self, fd: RawFd) -> io::Result<()> { self.add(fd as usize, EVFILT_WRITE, EV_ADD | EV_ONESHOT, 0) }
+    /// Before `fd` is closed. The system does this by itself.
+    pub fn forget(&self, _: RawFd) {}
     /// False when the process has already ended, so no event will come.
     pub fn watch_exit(&self, pid: i32) -> bool { self.add(pid as usize, EVFILT_PROC, EV_ADD | EV_ONESHOT, NOTE_EXIT).is_ok() }
     pub fn watch_signal(&self, sig: i32) {
