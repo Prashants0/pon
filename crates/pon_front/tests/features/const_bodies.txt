@@ -28,7 +28,7 @@ type-mismatch | struct S<T>(T); impl<T> S<T> { const N: i32 = 'a'; }
 not-constant | struct S<T>(T); impl<T> S<T> { const N: i32 = f(); } fn f() -> i32 { 1 }
 unknown-function | struct S<T>(T); impl<T> S<T> { const N: i32 = g(); }
 not-constant | struct S<T>(T); impl<T> S<T> { const N: String = String::from("a"); }
-unsupported | struct S<T>(T); impl<T> S<T> { const N: i32 = -&1; }
+not-constant | struct S<T>(T); impl<T> S<T> { const N: i32 = -&1; }
 not-constant | struct S<T>(T); impl<T> S<T> { const N: bool = "a" == "b"; }
 unsupported | struct S<T>(T); impl<T> S<T> { const N: i32 = { let mut x = 1; x += &1; x }; }
 missing-mut | struct S<T>(T); impl<T> S<T> { const N: i32 = { let x = 1; x = 2; x }; }

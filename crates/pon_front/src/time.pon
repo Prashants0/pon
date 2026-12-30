@@ -227,6 +227,8 @@ impl Duration {
     pub fn try_from_secs_f32(secs: f32) -> Result<Self, TryFromFloatSecsError> { Duration::try_from_secs_f64(secs as f64) }
     pub fn from_secs_f64(secs: f64) -> Self { match Duration::try_from_secs_f64(secs) { Ok(d) => d, Err(e) => panic!("{}", e) } }
     pub fn from_secs_f32(secs: f32) -> Self { Duration::from_secs_f64(secs as f64) }
+    pub fn div_duration_f64(self, rhs: Duration) -> f64 { (self.secs as f64 * 1000000000.0 + self.nanos as f64) / (rhs.secs as f64 * 1000000000.0 + rhs.nanos as f64) }
+    pub fn div_duration_f32(self, rhs: Duration) -> f32 { (self.secs as f32 * 1000000000.0 + self.nanos as f32) / (rhs.secs as f32 * 1000000000.0 + rhs.nanos as f32) }
     pub fn mul_f64(self, rhs: f64) -> Self { Duration::from_secs_f64(self.as_secs_f64() * rhs) }
     pub fn div_f64(self, rhs: f64) -> Self { Duration::from_secs_f64(self.as_secs_f64() / rhs) }
     pub fn mul_f32(self, rhs: f32) -> Self { self.mul_f64(rhs as f64) }

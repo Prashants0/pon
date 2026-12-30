@@ -375,7 +375,7 @@ ok | use std::fmt::Result as R; use R as Q;fn main(){let r:Q=Ok(());println!("{:
 ok | use Result;fn main(){let r:Result<i32,i32>=Ok(1);println!("{:?}",r)}
 ok | use drop as d;fn main(){d(3);println!("1")}
 ok | use drop;fn main(){drop(3);println!("1")}
-rust missing-type | use std::fmt::{self};use std::fmt::Result;fn main(){let r:Result=Ok(());let q:fmt::Result=r;println!("{:?}",q)}
+ok | use std::fmt::{self};use std::fmt::Result;fn main(){let r:Result=Ok(());let q:fmt::Result=r;println!("{:?}",q)}
 ok | mod a{pub fn f(){} } fn main(){use Option as O;use Vec as V;let v:V<O<i32>>=V::new();println!("{:?}",v)}
 ok | mod a{use Option as O;pub fn f()->O<i32>{None}} fn main(){println!("{:?}",a::f())}
 ok | mod a{pub use String as S;} fn main(){println!("{:?}",a::S::from("x"))}

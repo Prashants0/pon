@@ -2,8 +2,12 @@
 use super::*;
 pub(super) const NAMES: &[&str] = &["macro_rules", "line", "column", "file", "stringify", "concat", "dbg", "format_args", "module_path", "include_str", "include_bytes", "compile_error", "env", "option_env"];
 
-/// Would this text, as a format string, use a variable by its name: `{x}`, `{:w$}`?
+/// Would this text in quotes, as a format string, use a variable by its name: `{x}`, `{:w$}`?
 pub(super) fn takes_names(text: &str) -> bool {
+    if !text.contains('{') { return false }
+    // The braces of `\u{feff}` are none of the text.
+    let read = if text.contains("\\u{") { crate::parse::unquoted(text.as_bytes(), (0, text.len() as u32)).ok() } else { None };
+    let text = read.as_deref().unwrap_or(text);
     text.replace("{{", "").split('{').skip(1).any(|p| {
         let p = p.split('}').next().unwrap_or(p);
         p.contains('$') || p.trim_start().starts_with(|c: char| c == '_' || c.is_alphabetic())

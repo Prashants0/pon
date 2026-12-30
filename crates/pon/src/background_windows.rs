@@ -6,6 +6,7 @@ use crate::proto::{self, Cut};
 use std::fs::File;
 use std::io::{self, Read, Write};
 use std::os::windows::ffi::OsStrExt;
+use std::path::Path;
 use std::time::{Duration, Instant};
 
 /// Have the background process do it. Err says why it could not; nothing has been printed in that case, and no test started. Only tests run
@@ -16,14 +17,16 @@ pub fn ask(req: &Request, mut file: &File) -> Result<Done, String> {
     file.read_to_end(&mut source).map_err(|e| format!("cannot read the file: {e}"))?;
     if source.len() > MAX_SOURCE { return Err("the file is too large".into()) }
     let path = std::fs::canonicalize(&req.file).map_err(|e| format!("cannot find the full name of the file: {e}"))?;
-    let path: Vec<u8> = path.as_os_str().encode_wide().flat_map(u16::to_le_bytes).collect();
+    let given = std::path::absolute(&req.file).map_err(|e| format!("cannot find the full name of the file: {e}"))?;
+    let bytes = |p: &Path| -> Vec<u8> { p.as_os_str().encode_wide().flat_map(u16::to_le_bytes).collect() };
+    let (path, base) = (bytes(&path), bytes(given.parent().ok_or("the file has no folder")?));
     let mut message = if req.cmd == Cmd::Test {
         proto::encode(place.key, &Request { process: pon_link::home()?, ..req.clone() })
     } else {
         proto::encode(place.key, req)
     };
     if message.len() > proto::MAX_REQUEST { return Err("there are too many variables".into()) }
-    for part in [&path, &source] {
+    for part in [&path, &base, &source] {
         message.extend_from_slice(&(part.len() as u32).to_le_bytes());
         message.extend_from_slice(part);
     }

@@ -227,12 +227,51 @@ fn long_patterns_and_many_names() {
     }).unwrap().join().unwrap();
 }
 
+/// Programs made by machines have thousands of types that all lead to each other. Each function once looked at all of them, and
+/// so did each helper that it needs.
+#[test]
+fn types_that_lead_to_each_other() {
+    let n = 1000;
+    let all = |each: &dyn Fn(usize, usize, usize, usize) -> String| (0..n).map(|i| each(i, i * 7 % n, i * 31 % n, (i + 1) % n)).collect::<String>();
+    for src in [
+        // Records, compared and copied.
+        all(&|i, a, _, c| format!("#[derive(Debug, Clone, PartialEq)] struct S{i} {{ a: Vec<S{c}>, b: Option<Box<S{a}>>, x: i32 }}
+            impl S{i} {{ fn sum(&self) -> i32 {{ self.x + self.a.iter().map(|c| c.sum()).sum::<i32>() + self.b.as_ref().map_or(0, |b| b.sum()) }} }}\n"))
+            + "fn main() { let s = S0 { a: vec![], b: None, x: 1 }; let t = s.clone(); println!(\"{:?} {} {}\", s, t == s, t.sum()); }",
+        // A tree of enums that a function goes through and another one makes anew.
+        all(&|i, a, b, c| format!("#[derive(Debug, Clone)] enum N{i} {{ Leaf(i64), One(Box<N{a}>), Two(Box<N{b}>, Box<N{c}>), Many(Vec<N{c}>) }}
+            fn count{i}(e: &N{i}) -> i64 {{ match e {{ N{i}::Leaf(v) => *v, N{i}::One(x) => count{a}(x), N{i}::Two(x, y) => count{b}(x) + count{c}(y), N{i}::Many(all) => all.iter().map(count{c}).sum() }} }}
+            fn fold{i}(e: N{i}) -> N{i} {{ match e {{ N{i}::Leaf(v) => N{i}::Leaf(v + 1), N{i}::One(x) => N{i}::One(Box::new(fold{a}(*x))), N{i}::Two(x, y) => N{i}::Two(Box::new(fold{b}(*x)), y), N{i}::Many(all) => N{i}::Many(all.into_iter().map(fold{c}).collect()) }} }}\n"))
+            + "fn main() { let e = fold0(N0::Many(vec![N1::Leaf(3)])); println!(\"{} {:?}\", count0(&e), e.clone()); }",
+        // The same with references.
+        all(&|i, a, b, c| format!("#[derive(Debug, Clone, Copy)] enum N{i}<'a> {{ Leaf(i64), One(&'a N{a}<'a>), Two(&'a N{b}<'a>, &'a N{c}<'a>), Many(&'a [N{c}<'a>]) }}
+            fn count{i}(e: &N{i}) -> i64 {{ match e {{ N{i}::Leaf(v) => *v, N{i}::One(x) => count{a}(x), N{i}::Two(x, y) => count{b}(x) + count{c}(y), N{i}::Many(all) => all.iter().map(|e| count{c}(e)).sum() }} }}\n"))
+            + "fn main() { let l = [N1::Leaf(3)]; let e = N0::Many(&l); println!(\"{} {:?}\", count0(&e), e); }",
+    ] {
+        let t = Clock::start();
+        assert_eq!(compile(&src).err(), None);
+        assert!(t.elapsed() < Duration::from_secs(if cfg!(debug_assertions) { 60 } else { 10 }), "slow: {:?} {:.200}", t.elapsed(), src);
+    }
+}
+
+/// The same looks through aliases, which may stand for something with themselves in it, also for more each time.
+#[test]
+fn endless_aliases_behind_types() {
+    for alias in ["type L = Vec<L>;", "type L = Option<Box<L>>;", "type L = Vec<M>; type M = Vec<L>;", "type L = Box<dyn Fn(L)>;", "type L = Vec<fn(L) -> L>;",
+        "type L = Vec<Result<L, [L; 2]>>;", "type G<T> = Vec<G<Vec<T>>>; type L = G<u8>;", "type G<T> = Vec<G<(T, T)>>; type L = G<u8>;"] {
+        let src = format!("{alias} #[derive(Clone)] struct B(L); #[derive(Clone)] struct A(Vec<B>); fn f(x: A) {{ let _ = x.clone(); }} fn main() {{}}");
+        let t = Clock::start();
+        assert_eq!(compile(&src).err().map(|d| d[0].code), Some("recursive-type"), "{alias}");
+        assert!(t.elapsed() < Duration::from_secs(5), "slow: {:?} {alias}", t.elapsed());
+    }
+}
+
 /// A function can have to do with 50,000 types. Whoever meets that limit says so, and not that a method is missing.
 #[test]
 fn too_many_types() {
     let body = |start: &str, n: usize, each: &dyn Fn(usize) -> String| format!("fn main() {{ {start}\n{} }}", (0..n).map(each).collect::<String>());
     for src in [
-        body("let mut m: std::collections::HashMap<u8, Vec<u8>> = Default::default(); let mut s = 0;", 3000, &|_| "m.entry(1).or_default().push(3); s += m[&1].iter().copied().max().unwrap_or(0) as u64;\n".into()),
+        body("let mut m: std::collections::HashMap<u8, Vec<u8>> = Default::default(); let mut s = 0;", 6000, &|_| "m.entry(1).or_default().push(3); s += m[&1].iter().copied().max().unwrap_or(0) as u64;\n".into()),
         body("let v = vec![1u64, 2]; let mut s = 0;", 5500, &|_| "s += v.iter().enumerate().map(|(i, x)| x + i as u64).filter(|x| x % 2 == 1).collect::<Vec<_>>().len();\n".into()),
         body("let mut v: Vec<Box<dyn Fn(i32) -> i32>> = vec![];", 13_000, &|_| "v.push(Box::new(|x| x + 1));\n".into()),
         format!("struct W<const N: usize>([u8; 2]); impl<const N: usize> W<N> {{ fn v(&self) -> usize {{ N }} }} {}", body("let mut s = 0;", 26_000, &|i| format!("s += W::<{i}>([1, 2]).v();\n"))),
@@ -269,10 +308,10 @@ fn long_chains_of_declarations_and_huge_types() {
                 if src.contains(" + 1;") { assert!(ok, "{n} {src:.60}") }
             }
         }
-        // In vectors, 256 of them can lead to each other.
-        for (n, code) in [(200, None), (258, Some("too-deep")), (600, Some("too-deep"))] {
+        // In vectors any number of them can lead to each other: who has one looks only at what it needs.
+        for n in [200, 258, 600] {
             let d = compile(&format!("{}struct S0 {{ x: i32 }} fn f(s: &S{}) {{}}", chain(n, &|i| format!("struct S{i} {{ s: Vec<S{}> }}\n", i - 1)), n - 1));
-            assert_eq!(d.err().map(|d| d[0].code), code, "{n}");
+            assert_eq!(d.err().map(|d| d[0].code), None, "{n}");
         }
         for t in ["[u8; 1 << 40]", "[u64; usize::MAX]", "[[u64; 1 << 40]; 1 << 40]", "[i32; 1 << 28]"] {
             survive(&format!("fn f() {{ let a: {t} = [0; 1]; }}"));

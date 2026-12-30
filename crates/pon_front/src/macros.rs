@@ -230,12 +230,17 @@ impl Outside {
             Variables::Own => match std::env::var(name) { Ok(v) => Ok(Some(v)), Err(std::env::VarError::NotPresent) => Ok(None), Err(_) => Err(()) },
             Variables::Unknown => { self.asked.store(true, std::sync::atomic::Ordering::Relaxed); Ok(None) }
             Variables::Given(all) => {
-                let same = |n: &[u8]| if cfg!(windows) { n.eq_ignore_ascii_case(name.as_bytes()) } else { n == name.as_bytes() };
+                let same = |n: &[u8]| n == name.as_bytes() || cfg!(windows) && std::str::from_utf8(n).is_ok_and(|n| same_on_windows(n, name));
                 let of = |v: &[u8]| v.iter().skip(1).position(|&b| b == b'=').filter(|&i| same(&v[..i + 1])).map(|i| v[i + 2..].to_vec());
                 all.split(|&b| b == 0).find_map(of).map(|v| String::from_utf8(v).map_err(|_| ())).transpose()
             }
         }
     }
+}
+
+/// Windows has a table of its own for which letters are the same in names of variables, and `Command` asks it.
+fn same_on_windows(a: &str, b: &str) -> bool {
+    a.eq_ignore_ascii_case(b) || !(a.is_ascii() && b.is_ascii()) && std::process::Command::new("").env(a, "").env(b, "").get_envs().count() == 1
 }
 
 /// The macros that every Rust program knows.

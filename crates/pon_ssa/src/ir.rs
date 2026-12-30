@@ -52,9 +52,9 @@ impl<'a> Interp<'a> {
                     Inst::Bit { op, ty, a } => bit(*op, *ty, v(a)),
                     Inst::Rotate { left, ty, a, b } => rotate(*left, *ty, v(a), v(b)),
                     Inst::MulHi { ty, a, b } => mul_hi(*ty, v(a), v(b)),
-                    Inst::Call { callee, args, .. } => {
+                    Inst::Call { callee, args, caller, .. } => {
                         let args: Vec<u64> = args.iter().map(v).collect();
-                        self.call(*callee, &args)?
+                        self.call(*callee, &args).map_err(|s| s.seen_from(loc(caller)))?
                     }
                     Inst::FnAddr(sym) => fn_addr(*sym),
                     Inst::CallAt { args, .. } => {

@@ -196,7 +196,7 @@ impl<'s> Checker<'_, '_, 's> {
     #[cold]
     #[inline(never)]
     pub(super) fn is_variable(&mut self, name: (u32, u32), hash: u32, ty: Tv, mutable: bool) -> bool {
-        let text = self.p.src(name.0, name.1);
+        let text = self.p.raw(name.0, name.1);
         if text == b"self" || !text.iter().all(|c| crate::lex::is_ident(*c)) { return true }
         let Some(w) = self.value_named(name, hash) else { return true };
         // `function_value` calls its parameters like the function, with numbers in place of the hash.
@@ -786,6 +786,7 @@ impl<'s> Checker<'_, '_, 's> {
         let fixed = self.is_fixed(of);
         for d in from..self.c.decls.len() {
             let ty = self.res(self.c.decls[d].ty);
+            self.tt.touch(ty);
             let is_ref = self.tt.is_ref(ty);
             // A reference that was in the value already has an address.
             address |= is_ref;

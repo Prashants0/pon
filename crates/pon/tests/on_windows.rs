@@ -144,6 +144,20 @@ fn files_and_variables_are_taken_in() {
     }
     let r = f.pon(&["check", "in/a.pon"], "");
     assert!(r.0 == 1 && r.2.contains("Pon_Test_A"), "{r:?}");
+    // Not only the letters of ASCII are the same in both cases.
+    f.put("in/b.pon", "fn main() { println!(\"{} {:?}\", env!(\"\u{fc}ber_\u{436}\"), option_env!(\"strasse_\u{df}\")); }\n");
+    // A link: the files are those next to it, not where it leads to.
+    f.put("in/deep/m.pon", "fn main() { println!(\"{}\", include_str!(\"n.txt\")); }\n");
+    f.put("in/deep/n.txt", "far");
+    f.put("in/n.txt", "\u{feff}near");
+    let linked = std::os::windows::fs::symlink_file("deep\\m.pon", f.0.join("in/m.pon")).is_ok();
+    for more in ["--time", "--no-daemon"] {
+        let r = result(f.command().args(["run", "in/b.pon", more]).env("\u{dc}BER_\u{416}", "xy").env("STRASSE_SS", "no").spawn().unwrap());
+        assert_eq!((r.0, &*r.1), (0, "xy None\n"), "{r:?}");
+        // Not everybody may make links.
+        if linked { assert_eq!(f.pon(&["run", "in/m.pon", more], "").1, "\u{feff}near\n") }
+        assert_eq!(f.pon(&["run", "in/deep/m.pon", more], "").1, "far\n");
+    }
 }
 
 #[test]

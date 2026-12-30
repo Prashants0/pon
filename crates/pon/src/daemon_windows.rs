@@ -24,7 +24,8 @@ const WHILE_TESTING: Duration = Duration::from_millis(5);
 pub const MAX_SOURCE: usize = 1 << 28;
 
 enum Message { Stop, Do(Job), Answered }
-struct Job { req: Request, path: PathBuf, source: Vec<u8>, read: Duration, pipe: Arc<File>, reply: Sender<Vec<u8>> }
+/// `base`: the folder where the command says that the file is; `path` leads through no links.
+struct Job { req: Request, path: PathBuf, base: PathBuf, source: Vec<u8>, read: Duration, pipe: Arc<File>, reply: Sender<Vec<u8>> }
 struct Tests { run: TestRun, path: PathBuf, pipe: Arc<File>, reply: Sender<Vec<u8>> }
 
 /// When the compilation that runs now has begun, in milliseconds after `began`, from 1 on.
@@ -92,10 +93,10 @@ fn answer(pipe: File, key: u64, to: Sender<Message>) {
     let t = Instant::now();
     if body == proto::STOP[4..] { let _ = to.send(Message::Stop); return }
     let Some(req) = proto::decode(key, &body) else { return };
-    let (Some(path), Some(source)) = (part(1 << 17), part(MAX_SOURCE)) else { return };
-    let path: Vec<u16> = path.chunks_exact(2).map(|b| u16::from_le_bytes([b[0], b[1]])).collect();
+    let (Some(path), Some(base), Some(source)) = (part(1 << 17), part(1 << 17), part(MAX_SOURCE)) else { return };
+    let name = |b: Vec<u8>| PathBuf::from(std::ffi::OsString::from_wide(&b.chunks_exact(2).map(|b| u16::from_le_bytes([b[0], b[1]])).collect::<Vec<_>>()));
     let (pipe, (reply, text)) = (Arc::new(pipe), channel());
-    if to.send(Message::Do(Job { req, path: std::ffi::OsString::from_wide(&path).into(), source, read: t.elapsed(), pipe: pipe.clone(), reply })).is_err() { return }
+    if to.send(Message::Do(Job { req, path: name(path), base: name(base), source, read: t.elapsed(), pipe: pipe.clone(), reply })).is_err() { return }
     // No answer comes if the command is gone.
     if let Ok(text) = text.recv() { let _ = (&*pipe).write_all(&text); }
     drop(pipe);
@@ -141,11 +142,11 @@ impl Daemon {
     }
 
     fn work(&mut self, job: Job) {
-        let Job { req, path, source, read, pipe, reply } = job;
+        let Job { req, path, base, source, read, pipe, reply } = job;
         BUSY.store(now(), Relaxed);
         let mut req = req;
         let engine = self.files.engine(&path);
-        engine.outside = proto::outside(&mut req, path.parent().map(|p| p.to_path_buf()));
+        engine.outside = proto::outside(&mut req, Some(base));
         let step = exec::execute(engine, &req, source, read, None);
         BUSY.store(0, Relaxed);
         if engine.outside.asked.load(Relaxed) {

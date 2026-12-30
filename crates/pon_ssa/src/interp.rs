@@ -14,6 +14,12 @@ pub enum Stop {
     /// The function itself is wrong, such as reaching `Unreachable`.
     Broken(String),
 }
+impl Stop {
+    /// A function with `#[track_caller]` has left it to this call to say where that was.
+    pub(crate) fn seen_from(self, caller: Loc) -> Stop {
+        match self { Stop::Panic(m, at) if at.pos == pon_ir::Pos::CALLER && caller.pos != pon_ir::Pos::default() => Stop::Panic(m, caller), s => s }
+    }
+}
 
 /// What running code can change, for this interpreter and the one in `ir`.
 pub struct State { pub stdout: String, pub stderr: String, pub steps: u64, pub mem: Memory, depth: u32, strs: HashMap<(SymId, u32), u64>, statics: HashMap<SymId, u64>, tables: HashMap<Arc<Table>, u64> }
@@ -450,9 +456,9 @@ impl<'a> Interp<'a> {
                     Op::Rotate { left, a, b } => rotate(left, node.ty, g(a), g(b)),
                     Op::Select { cond, a, b } => if g(cond) != 0 { g(a) } else { g(b) },
                     Op::MulHi { a, b } => mul_hi(node.ty, g(a), g(b)),
-                    Op::Call { callee, args, .. } => {
+                    Op::Call { callee, args, caller } => {
                         let a: Vec<u64> = f.args(args).iter().map(|&x| g(x)).collect();
-                        self.call(callee, &a)?
+                        self.call(callee, &a).map_err(|s| s.seen_from(caller))?
                     }
                     Op::FnAddr(sym) => fn_addr(sym),
                     Op::CallAt { args } => {

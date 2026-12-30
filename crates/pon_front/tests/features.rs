@@ -168,6 +168,7 @@ const FILES: &[(&str, &str)] = &[
     ("macros_in_blocks", include_str!("features/macros_in_blocks.txt")),
     ("always_fails_parts", include_str!("features/always_fails_parts.txt")),
     ("always_fails_sizes", include_str!("features/always_fails_sizes.txt")),
+    ("always_fails_layout", include_str!("features/always_fails_layout.txt")),
 ];
 
 #[test]

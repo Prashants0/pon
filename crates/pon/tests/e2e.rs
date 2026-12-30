@@ -3125,6 +3125,44 @@ fn files_are_taken_in() {
     fs::remove_file(e.path("in/a.txt")).unwrap();
     let r = e.pon("run in/p.rs");
     assert!(r.code == Some(1) && r.err.contains("a.txt"), "{r:?}");
+    // A link: the files are those next to it, not where it leads to. And what looks like `{x}` in how a character is written.
+    e.write("in/deep/m.rs", "fn main() { println!(\"{}\", include_str!(\"n.txt\")); println!(\"{:?}\", include_str!(\"n.txt\")); }\n");
+    e.write("in/deep/n.txt", "far");
+    e.write("in/n.txt", "\u{feff}near \u{200b}\u{1b}");
+    std::os::unix::fs::symlink("deep/m.rs", e.path("in/m.rs")).unwrap();
+    for file in ["in/m.rs", "in/deep/m.rs", "in/deep/../m.rs"] {
+        let want = rust(".", file);
+        for mode in ["", " --release", " --no-daemon"] { let r = e.pon(&format!("run {file}{mode}")); assert_eq!(r.out, want, "{file}{mode} {}", r.err); }
+    }
+}
+
+/// `{:x?}` is only for the value it is written for, whoever writes that.
+#[test]
+fn hexadecimal_debug_stays_with_its_value() {
+    let e = Env::new();
+    e.write("x.rs", r#"use std::fmt;
+struct P(i32);
+impl fmt::Debug for P { fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result { fmt::Debug::fmt(&self.0, f) } }
+struct D(u128);
+impl fmt::Debug for D { fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result { write!(f, "{:?},", self.0)?; fmt::Debug::fmt(&self.0, f) } }
+#[derive(Debug)] struct Q { a: i32, p: P, d: Option<D> }
+fn main() {
+    println!("{:?} {:x?} {:?} {:#X?}", P(255), P(255), P(255), P(255));
+    println!("{:x?} {:?} {}", D(255), D(255), format!("{:?} {:X?} {:?}", P(171), D(171), P(171)));
+    let q = Q { a: 255, p: P(254), d: Some(D(10)) };
+    println!("{:x?} {:?} {:#?} {:#x?}", q, q, q, q);
+    println!("{:08x?} {:08.3?} {:+?} {:?}", P(255), P(255), P(255), vec![P(11)]);
+    eprintln!("{:?} {:x?} {:?}", P(255), P(255), P(255));
+    println!("{:?}", P(255));
+}
+"#);
+    let r = Command::new("rustc").current_dir(e.path(".")).args(["--edition=2024", "-Awarnings", "x.rs", "-o", "reference"]).output().unwrap();
+    assert!(r.status.success(), "{r:?}");
+    let want = Command::new(e.path("reference")).output().unwrap();
+    for mode in ["", " --release"] {
+        let r = e.pon(&format!("run x.rs --no-daemon{mode}"));
+        assert_eq!((r.out, r.err), (String::from_utf8(want.stdout.clone()).unwrap(), String::from_utf8(want.stderr.clone()).unwrap()));
+    }
 }
 
 /// `env!` and `option_env!` see the variables of each command, and what it compiled before with others is not taken.
