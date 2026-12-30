@@ -210,6 +210,16 @@ fn free_tree<K, V>(n: usize) {
     dropped::<V>(address(&leaf.vals), leaf.len as usize);
     free(n);
 }
+/// The same for a tree whose entries are gone already.
+fn free_nodes<K, V>(n: usize) {
+    let leaf: &Leaf<K, V> = refer(n);
+    if leaf.level > 0 { for i in 0..leaf.len as usize + 1 { free_nodes::<K, V>(kid::<K, V>(n, i)) } }
+    free(n);
+}
+/// All entries of a tree, which go away in their order, each with the key first. If one of them panics, the others still go.
+struct Rest<K, V> { root: usize, walk: Walk, of: [(K, V); 0] }
+impl<K, V> Rest<K, V> { fn go(&mut self) { while self.walk.left > 0 { let (n, i) = self.walk.on::<K, V>(); let x: (K, V) = (read(key_at::<K, V>(n, i)), read(val_at::<K, V>(n, i))); drop(x) } } }
+impl<K, V> Drop for Rest<K, V> { fn drop(&mut self) { self.go(); free_nodes::<K, V>(self.root) } }
 fn clone_tree<K: Clone, V: Clone>(n: usize) -> usize {
     let from: &Leaf<K, V> = refer(n);
     let (to, count) = (new_node::<K, V>(from.level), from.len as usize);
@@ -237,7 +247,7 @@ fn look_up<K: Borrow<Q>, V, Q: Ord + ?Sized>(root: usize, key: &Q) -> (usize, us
         let (mut i, count, keys) = (0, leaf.len as usize, address(&leaf.keys));
         // For larger keys comparisons can cost more than the extra branches.
         let mut end = count;
-        if step::<K>() > 8 {
+        if step::<K>() > 8 && kind_of::<K>() & 32768 == 0 {
             while i + 2 < end {
                 let mid = (i + end) / 2;
                 let k: &K = refer(keys + mid * step::<K>());
@@ -253,11 +263,15 @@ fn look_up<K: Borrow<Q>, V, Q: Ord + ?Sized>(root: usize, key: &Q) -> (usize, us
     }
 }
 /// Which entry of a full node goes up when one comes to the place `i`. `end`: this node is the first or the last of its
-/// parent, where more may come in order.
-fn middle(i: usize, first: bool, last: bool) -> usize { if i == 11 && last { 10 } else if i == 0 && first { 0 } else if i < 5 { 4 } else if i > 6 { 6 } else { 5 } }
+/// parent, where more may come in order. Not if the program compares the keys itself: it would see other nodes than in Rust.
+fn middle<K>(i: usize, first: bool, last: bool) -> usize { let ends = kind_of::<K>() & 32768 == 0; if i == 11 && last && ends { 10 } else if i == 0 && first && ends { 0 } else if i < 5 { 4 } else if i > 6 { 6 } else { 5 } }
 
 pub struct BTreeMap<K, V> { root: usize, len: usize, of: [Vec<(K, V)>; 0] }
-impl<K, V> Drop for BTreeMap<K, V> { fn drop(&mut self) { free_tree::<K, V>(self.root); } }
+impl<K, V> Drop for BTreeMap<K, V> {
+    fn drop(&mut self) {
+        if kind_of::<(K, V)>() & 16384 != 0 { let mut rest = Rest::<K, V> { root: self.root, walk: self.walk(), of: [] }; rest.go() } else { free_tree::<K, V>(self.root); }
+    }
+}
 impl<K, V> BTreeMap<K, V> {
     /// Divide a full node, whose entry `mid` goes up. Gives the new node after it.
     fn split(&mut self, n: usize, mid: usize) -> usize {
@@ -271,7 +285,7 @@ impl<K, V> BTreeMap<K, V> {
             if p.len == 11 {
                 let i = leaf.at as usize;
                 let outer = if p.up == 0 { (true, true) } else { let q: &Leaf<K, V> = refer(p.up); (p.at == 0, p.at == q.len) };
-                self.split(leaf.up, middle(i, outer.0, outer.1));
+                self.split(leaf.up, middle::<K>(i, outer.0, outer.1));
             }
         }
         let new = new_node::<K, V>(leaf.level);
@@ -313,7 +327,7 @@ impl<K, V> BTreeMap<K, V> {
         let leaf: &Leaf<K, V> = refer(n);
         if leaf.len == 11 {
             let ends = if leaf.up == 0 { (true, true) } else { let p: &Leaf<K, V> = refer(leaf.up); (leaf.at == 0, leaf.at == p.len) };
-            let mid = middle(i, ends.0, ends.1);
+            let mid = middle::<K>(i, ends.0, ends.1);
             let new = self.split(n, mid);
             if i > mid { (n, i) = (new, i - mid - 1) }
         }
@@ -525,6 +539,17 @@ impl<K, V> BTreeMap<K, V> {
             (Bound::Excluded(a) | Bound::Included(a), Bound::Excluded(b) | Bound::Included(b)) if a > b => panic!("range start is greater than range end in {name}"),
             _ => {}
         }
+        // Both ends are looked for together, level by level, as in Rust, if the program compares the keys itself.
+        if kind_of::<K>() & 32768 != 0 {
+            let (mut n, mut m, mut from, mut to) = (self.root, self.root, Side::Key, Side::Key);
+            loop {
+                let i = from.spot::<K, V, Q>(n, 0, range.start_bound(), false);
+                let j = to.spot::<K, V, Q>(m, if n == m { i } else { 0 }, range.end_bound(), true);
+                let leaf: &Leaf<K, V> = refer(n);
+                if leaf.level == 0 { (walk.node, walk.at, walk.back, walk.end) = (n, i, m, j); return walk }
+                (n, m) = (kid::<K, V>(n, i), kid::<K, V>(m, j));
+            }
+        }
         match range.start_bound() { Bound::Included(a) => (walk.node, walk.at) = edge::<K, V, Q>(self.root, a, false), Bound::Excluded(a) => (walk.node, walk.at) = edge::<K, V, Q>(self.root, a, true), Bound::Unbounded => {} }
         match range.end_bound() { Bound::Included(b) => (walk.back, walk.end) = edge::<K, V, Q>(self.root, b, true), Bound::Excluded(b) => (walk.back, walk.end) = edge::<K, V, Q>(self.root, b, false), Bound::Unbounded => {} }
         walk
@@ -549,25 +574,67 @@ impl<K, V> BTreeMap<K, V> {
     pub fn append(&mut self, other: &mut BTreeMap<K, V>) where K: Ord {
         if other.root == 0 { return }
         if self.root == 0 { return mem_swap(self, other) }
-        let (mut a, mut b) = (mem_take(self).into_iter(), mem_take(other).into_iter());
-        let (mut x, mut y) = (a.next(), b.next());
-        loop {
-            match (x, y) {
-                (Some(p), Some(q)) => match p.0.cmp(&q.0) {
-                    Ordering::Less => { self.push_last(p.0, p.1); x = a.next(); y = Some(q) }
-                    Ordering::Greater => { self.push_last(q.0, q.1); x = Some(p); y = b.next() }
-                    Ordering::Equal => { self.push_last(p.0, q.1); x = a.next(); y = b.next() }
+        let mut more = mem_take(other).into_iter();
+        // As in Rust: the first key of `other` is looked for, and from there on both are gone through. A key that is in both
+        // is compared with the next one too.
+        let mut y = more.next();
+        let mut before = match &y { Some(q) => { let (n, i) = edge::<K, V, K>(self.root, &q.0, false); self.count_to(n, i) } None => 0 };
+        let mut all = mem_take(self).into_iter();
+        while before > 0 { if let Some(p) = all.next() { self.push_last(p.0, p.1) } before -= 1; }
+        let (mut x, mut kept, mut first) = (all.next(), None, true);
+        while let Some(q) = y {
+            match x {
+                None => { self.push_last(q.0, q.1); x = None; y = more.next() }
+                Some(p) => match p.0.cmp(&q.0) {
+                    Ordering::Less => { self.push_last(p.0, p.1); x = all.next(); y = Some(q) }
+                    Ordering::Greater => { self.push_last(q.0, q.1); x = Some(p); y = more.next() }
+                    // The first key of `other` lives until the end.
+                    Ordering::Equal => { if first { kept = Some(q.0) } x = Some((p.0, q.1)); y = more.next() }
                 },
-                (Some(p), None) => { self.push_last(p.0, p.1); x = a.next(); y = None }
-                (None, Some(q)) => { self.push_last(q.0, q.1); x = None; y = b.next() }
-                (None, None) => return,
             }
+            first = false;
         }
+        while let Some(p) = x { self.push_last(p.0, p.1); x = all.next() }
+    }
+    /// How many entries are before a place in a leaf.
+    fn count_to(&self, n: usize, i: usize) -> usize {
+        let (mut walk, mut count) = (self.walk(), 0);
+        while walk.node != n || walk.at != i { walk.on::<K, V>(); count += 1; }
+        count
     }
     pub fn split_off<Q: Ord + ?Sized>(&mut self, key: &Q) -> BTreeMap<K, V> where K: Borrow<Q> + Ord {
-        let (all, mut more) = (mem_take(self), BTreeMap::new());
-        for (k, v) in all { if key.cmp(k.borrow()) == Ordering::Greater { self.push_last(k, v) } else { more.push_last(k, v) } }
+        let mut more = BTreeMap::new();
+        if self.root == 0 { return more }
+        // The place is looked for once, as in Rust.
+        let (mut n, mut i) = (self.root, 0);
+        loop {
+            let leaf: &Leaf<K, V> = refer(n);
+            while i < leaf.len as usize { let k: &K = refer(key_at::<K, V>(n, i)); if key.cmp(k.borrow()) != Ordering::Greater { break } i += 1; }
+            if leaf.level == 0 { break }
+            (n, i) = (kid::<K, V>(n, i), 0);
+        }
+        let mut before = self.count_to(n, i);
+        for (k, v) in mem_take(self) { if before > 0 { before -= 1; self.push_last(k, v) } else { more.push_last(k, v) } }
         more
+    }
+}
+/// How one end of a range goes on below a node: a key is still looked for, or it is the first or the last place.
+enum Side { Key, First, Last }
+impl Side {
+    fn spot<K: Borrow<Q>, V, Q: Ord + ?Sized>(&mut self, n: usize, from: usize, bound: Bound<&Q>, end: bool) -> usize {
+        let leaf: &Leaf<K, V> = refer(n);
+        let (count, mut i) = (leaf.len as usize, from);
+        let (key, beyond) = match bound { Bound::Included(a) => (a, end), Bound::Excluded(a) => (a, !end), Bound::Unbounded => return if end { count } else { 0 } };
+        match self { Side::Key => {} Side::First => return from, Side::Last => return count }
+        while i < count {
+            let k: &K = refer(key_at::<K, V>(n, i));
+            match key.cmp(k.borrow()) {
+                Ordering::Greater => i += 1,
+                Ordering::Equal => { *self = if beyond { Side::First } else { Side::Last }; return if beyond { i + 1 } else { i } }
+                Ordering::Less => break,
+            }
+        }
+        i
     }
 }
 fn key_at<K, V>(n: usize, i: usize) -> usize { let leaf: &Leaf<K, V> = refer(n); address(&leaf.keys) + i * step::<K>() }
@@ -790,7 +857,12 @@ impl<T> BTreeSet<T> {
     pub fn is_empty(&self) -> bool { self.map.len == 0 }
     pub fn clear(&mut self) { self.map.clear() }
     pub fn insert(&mut self, x: T) -> bool where T: Ord { self.map.insert(x, ()).is_none() }
-    pub fn replace(&mut self, x: T) -> Option<T> where T: Ord { let old = self.take(&x); self.insert(x); old }
+    pub fn replace(&mut self, x: T) -> Option<T> where T: Ord {
+        let (n, i, found) = if self.map.root == 0 { (0, 0, false) } else { look_up::<T, (), T>(self.map.root, &x) };
+        if found { let old: &mut T = refer(key_at::<T, ()>(n, i)); return Some(mem_replace(old, x)) }
+        self.map.put(n, i, x, ());
+        None
+    }
     pub fn contains<Q: Ord + ?Sized>(&self, x: &Q) -> bool where T: Borrow<Q> { self.map.contains_key(x) }
     pub fn get<Q: Ord + ?Sized>(&self, x: &Q) -> Option<&T> where T: Borrow<Q> { let (n, i) = self.map.find(x)?; Some(refer(key_at::<T, ()>(n, i))) }
     pub fn remove<Q: Ord + ?Sized>(&mut self, x: &Q) -> bool where T: Borrow<Q> { self.map.remove(x).is_some() }
@@ -992,6 +1064,8 @@ impl<K, V> HashMap<K, V> {
         }
     }
     fn find<Q: Hash + Eq + ?Sized>(&self, key: &Q) -> Option<&mut (K, V)> where K: Borrow<Q> {
+        // As in Rust, nothing is asked for its hash where nothing is.
+        if self.list.is_empty() { return None }
         let i = self.seek(hash_of(key), key).1;
         if i == 0 { None } else { Some(self.pair(i - 1)) }
     }
@@ -1017,9 +1091,9 @@ impl<K, V> HashMap<K, V> {
     pub fn get_mut<Q: Hash + Eq + ?Sized>(&mut self, key: &Q) -> Option<&mut V> where K: Borrow<Q> + Eq + Hash { Some(&mut self.find(key)?.1) }
     pub fn get_disjoint_mut<Q: Hash + Eq + ?Sized, const N: usize>(&mut self, ks: [&Q; N]) -> [Option<&mut V>; N] where K: Borrow<Q> + Eq + Hash {
         let mut spots = [0usize; N];
-        for i in 0..N {
-            spots[i] = self.seek(hash_of(ks[i]), ks[i]).1;
-        }
+        let mut hashes = [0u32; N];
+        for i in 0..N { hashes[i] = hash_of(ks[i]) }
+        for i in 0..N { spots[i] = self.seek(hashes[i], ks[i]).1 }
         for i in 0..N {
             if spots[i] != 0 {
                 for j in 0..i { if spots[j] == spots[i] { panic!("duplicate keys found") } }
@@ -1176,7 +1250,13 @@ impl<T> HashSet<T> {
     pub fn reserve(&mut self, more: usize) where T: Eq + Hash { self.map.reserve(more) }
     pub fn shrink_to_fit(&mut self) where T: Eq + Hash { self.map.shrink_to_fit() }
     pub fn insert(&mut self, x: T) -> bool where T: Eq + Hash { self.map.insert(x, ()).is_none() }
-    pub fn replace(&mut self, x: T) -> Option<T> where T: Eq + Hash { let old = self.take(&x); self.insert(x); old }
+    pub fn replace(&mut self, x: T) -> Option<T> where T: Eq + Hash {
+        let h = hash_of(&x);
+        let (p, i) = self.map.seek(h, &x);
+        if i > 0 { return Some(mem_replace(&mut self.map.pair(i - 1).0, x)) }
+        self.map.add(h, p, x, ());
+        None
+    }
     pub fn contains<Q: Hash + Eq + ?Sized>(&self, x: &Q) -> bool where T: Borrow<Q> + Eq + Hash { self.map.contains_key(x) }
     pub fn get<Q: Hash + Eq + ?Sized>(&self, x: &Q) -> Option<&T> where T: Borrow<Q> + Eq + Hash { Some(&self.map.find(x)?.0) }
     pub fn remove<Q: Hash + Eq + ?Sized>(&mut self, x: &Q) -> bool where T: Borrow<Q> + Eq + Hash { self.map.remove_entry(x).is_some() }
@@ -1441,7 +1521,23 @@ impl<T> VecDeque<T> {
         let Some(need) = self.len.checked_add(more) else { lib::overflow(); return };
         if kind_of::<T>() & 8 == 0 && need > self.cap { self.widen(need) }
     }
-    pub fn shrink_to_fit(&mut self) {}
+    /// As in Rust, those that stand after the new end move, and the others stay where they are.
+    pub fn shrink_to_fit(&mut self) {
+        let (n, size) = (self.len, elem_size::<T>());
+        if kind_of::<T>() & 8 != 0 || n == self.cap { return }
+        let (at, head) = (self.at, self.head);
+        if n == 0 { free(at); (self.at, self.cap, self.head) = (0, 0, 0); return }
+        if head > 0 && head + n <= self.cap {
+            if head >= n { memcpy(at, at + head * size, n * size); self.head = 0 } else { memcpy(at, at + n * size, head * size) }
+        } else if head + n > self.cap {
+            let first = self.cap - head;
+            self.head = n - first;
+            memmove(at + self.head * size, at + head * size, first * size);
+        }
+        let to = realloc(at, n * size);
+        if to == 0 { lib::no_memory(); }
+        (self.at, self.cap) = (to, n);
+    }
     fn drop_all(&mut self) {
         if elem_size::<T>() == 0 || self.len == 0 { return }
         let n = least(self.len, self.cap - self.head);
@@ -1522,6 +1618,25 @@ impl<T> VecDeque<T> {
             }
         }
         self.head = 0;
+    }
+    /// Bring the two pieces together, where Rust does: that depends on the room between them.
+    fn join(&mut self) {
+        let size = elem_size::<T>();
+        let (at, from, first, free) = (self.at, self.at + self.head * size, self.cap - self.head, self.cap - self.len);
+        let second = self.len - first;
+        self.head = if free >= first { 0 } else if free >= second { second } else if first > second { free } else { 0 };
+        let to = at + self.head * size;
+        let tmp = lib::fresh((if first < second { first } else { second }) * size);
+        if first < second {
+            memcpy(tmp, from, first * size);
+            memmove(to + first * size, at, second * size);
+            memcpy(to, tmp, first * size);
+        } else {
+            memcpy(tmp, at, second * size);
+            memmove(to, from, first * size);
+            memcpy(to + first * size, tmp, second * size);
+        }
+        free(tmp);
     }
     /// Take all of `more`. Rust asks how many come once at the start and when there is no room.
     fn take_in<I: Iterator<Item = T>>(&mut self, mut more: I) {
@@ -1639,7 +1754,7 @@ impl<T> VecDeque<T> {
         if elem_size::<T>() == 0 { self.len -= 1; return Some(read(8)) }
         let x: T = read(self.spot(i));
         self.len -= 1;
-        if i * 2 < self.len {
+        if i <= self.len - i {
             for k in (0..i).rev() { copy::<T>(self.spot(k + 1), self.spot(k)) }
             let h = self.head + 1;
             self.head = if h == self.cap { 0 } else { h };
@@ -1649,8 +1764,8 @@ impl<T> VecDeque<T> {
     pub fn swap_remove_front(&mut self, i: usize) -> Option<T> { if i >= self.len { return None } self.swap(i, 0); self.pop_front() }
     pub fn swap_remove_back(&mut self, i: usize) -> Option<T> { if i >= self.len { return None } self.swap(i, self.len - 1); self.pop_back() }
     pub fn truncate(&mut self, n: usize) { for i in n..self.len { let x: T = read(self.spot(i)); drop(x) } self.len = least(self.len, n) }
-    pub fn resize(&mut self, n: usize, x: T) where T: Clone { self.truncate(n); while self.len + 1 < n { self.push_back(x.clone()) } if self.len < n { self.push_back(x) } }
-    pub fn resize_with<F: FnMut() -> T>(&mut self, n: usize, mut f: F) { self.truncate(n); while self.len < n { self.push_back(f()) } }
+    pub fn resize(&mut self, n: usize, x: T) where T: Clone { self.truncate(n); if self.len < n { self.reserve(n - self.len) } while self.len + 1 < n { self.push_back(x.clone()) } if self.len < n { self.push_back(x) } }
+    pub fn resize_with<F: FnMut() -> T>(&mut self, n: usize, mut f: F) { self.truncate(n); if self.len < n { self.reserve(n - self.len) } while self.len < n { self.push_back(f()) } }
     pub fn append(&mut self, other: &mut VecDeque<T>) {
         if elem_size::<T>() == 0 {
             let Some(n) = self.len.checked_add(other.len) else { lib::overflow(); return };
@@ -1681,10 +1796,27 @@ impl<T> VecDeque<T> {
     }
     pub fn drain<R: RangeBounds<usize>>(&mut self, range: R) -> DequeDrain<'_, T> {
         let (from, end) = bounds_ends(range, self.len);
-        let mut rest = self.split_off(end);
-        let of = self.split_off(from);
-        self.append(&mut rest);
+        let (count, after) = (end - from, self.len - end);
+        let mut of = VecDeque::with_capacity(count);
+        if elem_size::<T>() == 0 { of.len = count } else {
+            for i in from..end { of.push_back(read(self.spot(i))) }
+            // The shorter side closes the gap.
+            if from < after {
+                for i in (0..from).rev() { copy::<T>(self.spot(i + count), self.spot(i)) }
+                self.skip(count)
+            } else { for i in 0..after { copy::<T>(self.spot(from + i), self.spot(end + i)) } }
+            if from + after == 0 { self.head = 0 }
+        }
+        self.len = from + after;
         DequeDrain { of: of.into_iter(), from: [] }
+    }
+    /// The first `n` are gone.
+    fn skip(&mut self, n: usize) { let h = self.head + n; self.head = if h >= self.cap { h - self.cap } else { h } }
+    /// Forget the first `n`, which need no drop.
+    fn pass_by(&mut self, n: usize) {
+        self.skip(n);
+        self.len -= n;
+        if self.len == 0 { self.head = 0 }
     }
     pub fn range<R: RangeBounds<usize>>(&self, range: R) -> DequeIter<'_, T> {
         let (from, end) = bounds_ends(range, self.len);
@@ -1722,15 +1854,13 @@ impl<T> VecDeque<T> {
         let first = least(self.len, self.cap - self.head);
         (refer(self.at + self.head * step::<T>(), first), if first == self.len { &mut [] } else { refer(self.at, self.len - first) })
     }
-    pub fn rotate_left(&mut self, n: usize) {
-        assert!(n <= self.len());
-        if n * 2 <= self.len { for _ in 0..n { if let Some(x) = self.pop_front() { self.push_back(x) } } } else { for _ in n..self.len { if let Some(x) = self.pop_back() { self.push_front(x) } } }
-    }
-    pub fn rotate_right(&mut self, n: usize) { assert!(n <= self.len()); self.rotate_left(self.len - n) }
+    pub fn rotate_left(&mut self, n: usize) { assert!(n <= self.len()); let k = self.len - n; if n <= k { self.to_back(n) } else { self.to_front(k) } }
+    pub fn rotate_right(&mut self, n: usize) { assert!(n <= self.len()); let k = self.len - n; if n <= k { self.to_front(n) } else { self.to_back(k) } }
+    fn to_back(&mut self, n: usize) { for _ in 0..n { if let Some(x) = self.pop_front() { self.push_back(x) } } }
+    fn to_front(&mut self, n: usize) { for _ in 0..n { if let Some(x) = self.pop_back() { self.push_front(x) } } }
     pub fn make_contiguous(&mut self) -> &mut [T] {
         if elem_size::<T>() == 0 { return refer(8, self.len) }
-        if self.len == 0 { self.head = 0; return &mut [] }
-        if self.head + self.len > self.cap { self.linearize() }
+        if self.head + self.len > self.cap { self.join() }
         refer(self.spot(0), self.len)
     }
     pub fn binary_search(&self, x: &T) -> Result<usize, usize> where T: Ord { self.binary_search_by(|y| y.cmp(x)) }

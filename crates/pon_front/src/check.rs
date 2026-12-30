@@ -704,6 +704,7 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
                 self.report("unknown-type", at, "cannot tell for which types this is called; write them, as in `f::<i32>()`".into(), None);
                 break;
             }
+            if self.plan.is_none() { self.check_discriminant(i) }
         }
         if self.p.diags.is_empty() && self.tt.mut_str_maybe { self.check_mut_str() }
         if self.p.diags.is_empty() { self.cover() }

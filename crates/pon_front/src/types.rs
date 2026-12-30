@@ -872,7 +872,8 @@ impl<'s> Types<'s> {
     /// of these has the memory of the one that they come from in Rust, and then `next` is asked until there is no more,
     /// or, 128, as often as `size_hint` says. 128, for a `Zip`: `fold` does the latter.
     /// 256: it can change behind a `&`, so nobody may be given the address of a copy. 512: something happens when it goes
-    /// away. Above that the number type that says which variant of an enum it is.
+    /// away. The four bits after that: the number type that says which variant of an enum it is. 16384: the program can see
+    /// when it goes away. 32768: the program says how its order is.
     pub fn kind_of(&self, vars: &Vars, t: Tv) -> u64 {
         let t = vars.settle(t);
         // The bits from 1024 up encode the integer used by Discriminant::hash.
@@ -887,6 +888,7 @@ impl<'s> Types<'s> {
         let place = if let [of, item] = self.parts(t, Kind::Tuple) { self.in_place(vars, *of, *item) } else { 0 };
         place | self.iterator_kind(t) | if self.is_weightless(vars, t) { 8 } else { 0 } | if self.is_counted(vars, t) { 128 } else { 0 } | if self.tells(vars, t, false) { 16 } else { 0 } | if self.tells(vars, t, true) { 32 } else { 0 } | if self.holds_cell(vars, t) { 256 } else { 0 }
             | if self.needs_drop(vars, t) { 512 } else { 0 } | repr << 10
+            | if self.is_loud(vars, t) { 16384 } else { 0 } | if self.custom(vars, t, Known::Ord) { 32768 } else { 0 }
     }
     /// Only what says that a value with a `drop` is still there takes room in it.
     fn is_weightless(&self, vars: &Vars, t: Tv) -> bool {
@@ -1081,7 +1083,7 @@ impl<'s> Types<'s> {
                 _ => self.owns(vars, t),
             };
         }
-        if let Some(s) = self.as_struct(t) && s.object { return true }
+        if let Some(s) = self.as_struct(t) && (s.object || is_std(s.sym) && matches!(self.sigs.name(s.sym), "ArrayIter" | "Args" | "ArgsOs")) { return true }
         self.owns(vars, t)
     }
 
