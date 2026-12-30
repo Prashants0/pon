@@ -33,6 +33,8 @@ pub enum Ev {
     Side(u32, u32),
     /// The parameters of an edge get their values.
     Rename(u32, u32),
+    /// Control goes to a block, a copy of which follows right here.
+    Into(u32),
 }
 
 /// Id of a piece of code: a block, or an edge's own code.
@@ -101,6 +103,7 @@ pub fn check_for(x64: bool, t: &Trace, cfg: &Cfg, is: &Isel) -> Result<(), Strin
                 Ev::Clobber => s.retain(|&l, _| if x64 { survives_calls_for::<X64Regs>(l) } else { survives_calls(l) }),
                 Ev::ClobberLight => s.retain(|&l, _| if x64 { survives_light_calls_for::<X64Regs>(l) } else { survives_light_calls(l) }),
                 Ev::Rename(b, k) => rename(&mut s, (b, k)),
+                Ev::Into(_) => {}
                 Ev::Side(b, k) => out.push(((b, k), s.clone())),
                 Ev::Edge(to, r) => {
                     let mut n = s.clone();
@@ -121,13 +124,21 @@ pub fn check_for(x64: bool, t: &Trace, cfg: &Cfg, is: &Isel) -> Result<(), Strin
             if states[j].as_ref() != Some(&merged) { states[j] = Some(merged); if !work.contains(&j) { work.push_back(j); } }
         }
     }
-    // Every edge of the graph has to be in the trace.
-    for &b in &cfg.order {
-        let Some(&i) = index.get(&(b, BLOCK)) else { return Err(format!("block {b} was not emitted")) };
+    // Every edge of the graph has to be in the trace, those of a copy behind its start.
+    let all_edges = |b: u32, events: &[Ev]| {
+        let end = events.iter().position(|e| matches!(e, Ev::Into(_))).map_or(events.len(), |i| i + 1);
         for (k, &s) in cfg.succs(b).iter().enumerate() {
-            let there = t.blocks[i].1.iter().any(|e| match *e { Ev::Edge(to, _) => to == s, Ev::Side(_, j) => j == k as u32, _ => false });
+            let there = events[..end].iter().any(|e| match *e { Ev::Edge(to, _) | Ev::Into(to) => to == s, Ev::Side(_, j) => j == k as u32, _ => false });
             if !there { return Err(format!("block {b} does not go to {s}")); }
         }
+        Ok(())
+    };
+    for &b in &cfg.order {
+        let Some(&i) = index.get(&(b, BLOCK)) else { return Err(format!("block {b} was not emitted")) };
+        all_edges(b, &t.blocks[i].1)?;
+    }
+    for (_, events) in &t.blocks {
+        for (n, e) in events.iter().enumerate() { if let Ev::Into(b) = *e { all_edges(b, &events[n + 1..])?; } }
     }
     Ok(())
 }
@@ -203,6 +214,72 @@ mod tests {
         // are useless: the allocator loaded a value again that nothing needs there.
         for [[a, missed], [b, other], [c, moves]] in count {
             assert!(a > 150 && missed * 50 <= a && b > 150 && other == 0 && c > 50 && moves * 50 <= c);
+        }
+    }
+
+    /// The end of a loop is written once more for each way to it. The checker follows these copies as it does all other code.
+    #[test]
+    fn follows_copies() {
+        let src = "fn f(ops: &[u8], n: u64) -> u64 {
+            let (mut at, mut a, mut b, mut turns) = (0, n, 1u64, 0u32);
+            while at < ops.len() {
+                match ops[at] {
+                    0 => a = a.wrapping_mul(b),
+                    1 => { b = a ^ 7; turns += 1; }
+                    2 => { let c = a; a = b; b = c; }
+                    3 => if a % 3 == 0 { b += a; } else { a >>= 1; },
+                    4 => { at += 2; continue; }
+                    _ => { b = b.rotate_left(3); }
+                }
+                at += 1;
+            }
+            a ^ b + turns as u64
+        }";
+        let items = pon_front::scan(src).unwrap();
+        let mut sigs = pon_front::Sigs::new();
+        for i in &items { let s = sigs.intern(&i.name); sigs.set(s, Some(i.sig.clone())); }
+        let ir = pon_front::lower_fn(src, &items[0], &sigs).unwrap().ir;
+        let f = pon_opt::optimize(&ir, &|_| None, pon_opt::Options { overflow_checks: false, ..Default::default() }).func;
+        for platform in [pon_ir::Platform::host(), pon_ir::Platform::LinuxX64] {
+            let mut e = Emitter::default();
+            let x64 = platform.arch() == pon_ir::Arch::X64;
+            let mut t = if x64 {
+                e.x64_out.trace = Some(Trace::default());
+                e.run_x64(&f, true);
+                e.x64_out.trace.take().unwrap()
+            } else {
+                e.out.trace = Some(Trace::default());
+                e.run(&f, platform.os() == pon_ir::Os::Linux);
+                e.out.trace.take().unwrap()
+            };
+            let ok = |t: &Trace, e: &Emitter| check_for(x64, t, &e.cfg, &e.isel).is_ok();
+            assert!(ok(&t, &e));
+            let (mut copies, mut wrong, mut missed) = (0, 0, 0);
+            for b in 0..t.blocks.len() {
+                let all = t.blocks[b].1.clone();
+                let Some(n) = all.iter().position(|e| matches!(e, Ev::Into(_))) else { continue };
+                copies += 1;
+                // It is not told of, it does not go on, or one of its ways is missing.
+                let without = |x: usize| { let mut a = all.clone(); a.remove(x); a };
+                let mut bad = vec![without(n), all[..=n].to_vec()];
+                bad.extend((n + 1..all.len()).filter(|&i| matches!(all[i], Ev::Edge(..) | Ev::Side(..))).map(without));
+                for events in bad {
+                    t.blocks[b].1 = events;
+                    assert!(!ok(&t, &e), "block {b}");
+                }
+                // An operand in the copy is read from another register.
+                for i in n + 1..all.len() {
+                    let Ev::Use(v, l) = all[i] else { continue };
+                    if l >= FLOAT { continue }
+                    t.blocks[b].1 = all.clone();
+                    t.blocks[b].1[i] = Ev::Use(v, (l + 1) % 16);
+                    wrong += 1;
+                    missed += ok(&t, &e) as i32;
+                }
+                t.blocks[b].1 = all;
+            }
+            println!("{copies} copies, {wrong} wrong, {missed} missed");
+            assert!(copies >= 3 && wrong >= 3 && missed == 0, "{copies} {wrong} {missed}");
         }
     }
 }

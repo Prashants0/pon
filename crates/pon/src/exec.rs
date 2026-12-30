@@ -1,7 +1,8 @@
 //! Carries out one command. The background process and direct mode both come
 //! through here, which is what makes their results identical.
 use crate::engine::{Engine, Given, Real, Snapshot, Stats, TestInfo};
-use crate::report;
+use crate::files::{Disk, Place};
+use crate::report::{self, Text};
 use crate::sys::{self, Queue};
 use pon_ir::{CompiledFn, Diag, Platform, Program, Runtime};
 use pon_link::fd::{AsRawFd, OwnedFd, RawFd};
@@ -38,6 +39,8 @@ pub struct Request {
 pub struct Done { pub out: String, pub err: String, pub binary: Option<Vec<u8>>, pub code: i32 }
 
 pub enum Step {
+    /// This process cannot have all files. The one that asked may be allowed to read them, and knows better what to say.
+    Leave,
     Done(Done),
     /// `main` is already launched (`pid` and `started` when launched via standby)
     /// or loaded as an `Image` ready to spawn.
@@ -116,10 +119,9 @@ pub fn tests_interrupted(req: &Request) -> Done {
 }
 
 pub fn execute(
-    engine: &mut Engine<Real>, req: &Request, source: Vec<u8>, read_time: Duration, run_target: Option<RunTarget>,
+    engine: &mut Engine<Real>, req: &Request, source: Vec<u8>, place: &mut Place, read_time: Duration, run_target: Option<RunTarget>,
 ) -> Step {
     let mut times = Times { on: req.time, text: String::new() };
-    times.add("read", read_time);
     if !req.target.is_supported() {
         return Step::Done(failed(req, "unsupported", &format!("target `{}` is not implemented yet", req.target.triple())));
     }
@@ -134,12 +136,14 @@ pub fn execute(
             let bytes = e.into_bytes();
             let d = Diag { code: "invalid-utf8", message: format!("the file is not valid UTF-8 at byte {at}"), start: at, end: at, fix: None };
             let good = std::str::from_utf8(&bytes[..at as usize]).unwrap_or("");
-            return Step::Done(errors(req, &[d], good, times));
+            return Step::Done(errors(req, &[d], &Text::one(&req.file, good), times));
         }
     };
     let compile_debug = !req.release && req.cmd != Cmd::Check && !(req.cmd == Cmd::Test && engine.for_tests.is_some());
     engine.release = req.release;
-    let Stats { total, redone, scan_ns, compile_ns } = engine.update_file(src, compile_debug, &req.file);
+    let Stats { total, redone, read_ns, scan_ns, compile_ns } = engine.update_program(src, compile_debug, place);
+    times.add("read", read_time + Duration::from_nanos(read_ns));
+    if place.helps && engine.shown().lacks { return Step::Leave }
     if engine.asks() { return Step::Asks }
     times.add("scan", Duration::from_nanos(scan_ns));
     times.add("compile", Duration::from_nanos(compile_ns));
@@ -152,19 +156,21 @@ pub fn execute(
     let mut diags = engine.diags();
     if matches!(req.cmd, Cmd::Run | Cmd::Build) { diags.extend(engine.missing_main()); }
     if !diags.is_empty() {
-        let src = engine.source();
-        return Step::Done(errors(req, &diags, src, times));
+        let (text, parts) = engine.source();
+        return Step::Done(errors(req, &diags, &Text { names: &engine.shown().names, text, parts }, times));
     }
     if req.cmd == Cmd::Test && engine.needs_another() || req.cmd == Cmd::Check && engine.is_apart() {
         let apart = engine.is_apart();
-        let (engine, Stats { total, redone, scan_ns, compile_ns }) = engine.for_tests(&req.file);
+        let (engine, Stats { total, redone, scan_ns, compile_ns, .. }) = engine.for_tests(place);
+        if place.helps && engine.shown().lacks { return Step::Leave }
         if engine.asks() { return Step::Asks }
         times.add("compile for tests", Duration::from_nanos(scan_ns + compile_ns));
         let _ = write!(times.text, " ({redone} of {total} functions)");
         let mut diags = engine.diags();
         if !diags.is_empty() {
             for d in &mut diags { d.message.push_str(if apart { " (this is so only for `test`)" } else { " (this is so only for `test`, where all code sees the traits and `impl` blocks with `#[cfg(test)]`)" }) }
-            return Step::Done(errors(req, &diags, engine.source(), times));
+            let (text, parts) = engine.source();
+            return Step::Done(errors(req, &diags, &Text { names: &engine.shown().names, text, parts }, times));
         }
         if req.cmd == Cmd::Check { return checked(req, total, times) }
         engine.ensure_debug_code();
@@ -185,7 +191,7 @@ pub fn execute(
         Cmd::Test => Step::Test(TestRun::new(engine, false, req, times)),
         Cmd::Build => {
             let main = engine.main().expect("`main` was checked above");
-            match engine.with_program(main, req.release, &req.file, runtime(req.target), |p, nums| pon_link::link(p, Some(&engine.labels(nums)), req.target, &pon_codegen::shims_for(req.target))) {
+            match engine.with_program(main, req.release, runtime(req.target), |p, nums| pon_link::link(p, Some(&engine.labels(nums)), req.target, &pon_codegen::shims_for(req.target))) {
                 Err(e) => Step::Done(failed(req, "link-failed", &e)),
                 Ok(binary) => {
                     times.add("link", t.elapsed());
@@ -195,7 +201,7 @@ pub fn execute(
         }
         Cmd::Run => {
             let main = engine.main().expect("`main` was checked above");
-            let launched = engine.with_program(main, req.release, &req.file, runtime(req.target), |prog, _| -> Result<_, String> {
+            let launched = engine.with_program(main, req.release, runtime(req.target), |prog, _| -> Result<_, String> {
                 // A detached runner lacks the caller's controlling terminal, process
                 // group, inherited descriptors and limits. Return a linked program when
                 // it can start children or open files (such as `/dev/tty` or `/dev/fd/N`).
@@ -244,9 +250,8 @@ fn checked(req: &Request, total: usize, times: Times) -> Step {
     Step::Done(Done { err: err + &times.finish(), ..Done::default() })
 }
 
-fn errors(req: &Request, diags: &[Diag], src: &str, times: Times) -> Done {
-    let (out, err) = if req.json { (report::json(diags, &req.file, src), String::new()) }
-        else { (String::new(), report::human(diags, &req.file, src)) };
+fn errors(req: &Request, diags: &[Diag], text: &Text, times: Times) -> Done {
+    let (out, err) = if req.json { (report::json(diags, text), String::new()) } else { (String::new(), report::human(diags, text)) };
     Done { out, err: err + &times.finish(), binary: None, code: 1 }
 }
 
@@ -407,7 +412,8 @@ pub struct TestRun {
     generation: u64,
     /// Did `Engine::for_tests` make it?
     pub another: bool,
-    file: String,
+    /// The names of the files.
+    files: Vec<String>,
     /// What of the caller's surroundings the tests see.
     #[cfg(unix)]
     process: Vec<u8>,
@@ -434,7 +440,7 @@ impl TestRun {
         tests.retain(|t| !t.cached || t.expects.ignored);
         TestRun {
             snapshot: engine.snapshot(false), generation: engine.generation(), another,
-            file: req.file.clone(), json: req.json, given, times,
+            files: engine.shown().names.clone(), json: req.json, given, times,
             #[cfg(unix)]
             process: req.process.clone(),
             #[cfg(windows)]
@@ -474,7 +480,7 @@ impl TestRun {
         let (err_r, err_w) = sys::new_pipe().map_err(text)?;
         let (report_r, report_w) = sys::new_pipe().map_err(text)?;
         let runtime = test_runtime(report_w.as_raw_fd());
-        let mut image = load(&self.snapshot.program(self.tests[test].sym, &self.file, &runtime))?;
+        let mut image = load(&self.snapshot.program(self.tests[test].sym, &self.files, &runtime))?;
         #[cfg(unix)]
         image.set_process(&self.process);
         #[cfg(windows)]
@@ -588,10 +594,10 @@ impl TestRun {
             if self.json {
                 let _ = writeln!(out, "{{\"type\":\"test\",\"name\":{},\"status\":\"{status}\",\"reason\":{},\"file\":{},\"line\":{},\"ms\":{:.2},\"stdout\":{},\"stderr\":{}}}",
                     report::json_str(&t.name), if why.is_empty() { "null".into() } else { report::json_str(&why) },
-                    report::json_str(&self.file), t.line, o.took.as_secs_f64() * 1e3,
+                    report::json_str(&self.files[t.file as usize]), t.line, o.took.as_secs_f64() * 1e3,
                     report::json_str(&o.stdout), report::json_str(&o.stderr));
             } else if !matches!(o.verdict, Verdict::Passed | Verdict::Ignored) {
-                let _ = writeln!(out, "FAILED {} at {}:{}: {why}", t.name, self.file, t.line);
+                let _ = writeln!(out, "FAILED {} at {}:{}: {why}", t.name, self.files[t.file as usize], t.line);
                 for (name, text) in [("stderr", &o.stderr), ("stdout", &o.stdout)] {
                     if text.is_empty() { continue; }
                     let _ = writeln!(out, "  {name}:");
@@ -635,10 +641,12 @@ impl Running {
 
 /// Do everything in this process, without the background process.
 pub fn direct(req: &Request, source: Vec<u8>, read_time: Duration) -> Done {
+    let mut place = Place { file: &req.file, base: Path::new(&req.file).parent().unwrap_or(Path::new("")).into(), files: &mut Disk::default(), made: &mut Default::default(), helps: false };
     let stages = Real::for_platform(req.target);
     let mut engine = if req.cmd == Cmd::Check { Engine::one_shot_check(stages) } else { Engine::new(stages) };
     engine.outside.folder = Path::new(&req.file).parent().map(Path::to_path_buf);
-    match execute(&mut engine, req, source, read_time, None) {
+    match execute(&mut engine, req, source, &mut place, read_time, None) {
+        Step::Leave => unreachable!("only the background process leaves work to others"),
         Step::Done(d) => {
             // The process is about to exit; skip freeing thousands of IR/code Vecs.
             std::mem::forget(engine);

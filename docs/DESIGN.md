@@ -231,7 +231,8 @@ instantly after an edit.
   one by path and says which names mean something else in any module (`names`), what they mean on either side (`means`) and which items now
   stand elsewhere (`moved`). A body is redone if it has such a name in its text, or, if a trait is among `means`, the name of one of its
   functions; that is enough, since a path is looked up word by word. A block is known by its function and its number there. Declarations with code in them (array lengths, constants) count as
-  changed then, and from there on `reached` goes as for any other change. A new private function in one of 100 modules redoes one function.
+  changed then, and so do those with a name that the compiler knows too, if an item of that name comes or goes (`hides_built_in`): they look the same.
+  From there on `reached` goes as for any other change. A new private function in one of 100 modules redoes one function.
 - **Labels** are gone after parsing: a `break` or `continue` says how many loops outwards it goes, and a block with a label is a
   loop that never comes back.
 - Work that is too long to repeat at every use is done by functions: a struct that needs it
@@ -466,7 +467,10 @@ from a constant, while the Rust and C files start from the number of arguments);
   There also `r < 8 && c < 8` becomes a test of `r | c`; ARM64 has an instruction that compares and joins (`ccmp`), so each keeps its own.
 - **`soon`**: two values that only one operation needs are combined as soon as both are there, which frees a register.
 - **`group`** runs last, with `--release` only: simple loops over arrays work on 16 or 32 bytes at a time
-  (`Op::Packet`), sums of `u32` into 64 bits on 128 bytes, and sums of decimals are unrolled in their order, so that every bit stays the same.
+  (`Op::Packet`), sums of `u32` into 64 bits on 128 bytes, counting bytes
+  (all comparisons) on 64, and sums of decimals are unrolled in their order, so that every bit stays the same.
+  Where the library is quicker with a plain loop in release than with the words of a debug build, `in_release` gives the function that stands
+  for it (`count_chars_long`); such a long loop is there once (`stays_alone`), and the part for short texts goes into the caller.
 - **`pairs`**, after `group` and with `--release` only: the same operation on neighbouring decimals (the `x`, `y` and `z` of a struct, the
   rows of a matrix, a complex number) is done on two or four at once (`Ty::F64x2`, `F32x4`, `F32x2`). It begins at stores to neighbouring
   places and at the terms of a sum, and keeps a tree of operations only if it saves clearly more than
@@ -476,11 +480,17 @@ from a constant, while the Rust and C files start from the number of arguments);
   eviction and copy hints. Allocation quality is the largest single gain.
 - **Left out until measurements ask for them:** vectorization beyond `group` and `pairs`, general unrolling,
   instruction scheduling, profile guidance.
+- **Tried and not kept:** fewer range tests for a number whose ends are known (`among`): chess needed 0.3 % fewer instructions, nothing else changed.
+  0 instead of an argument that no way reads with the variant that is known, and one parameter for two that always get the same: a sum over an enum
+  of numbers and decimals needed 7 % fewer instructions but the same time, and `scanner` took 7 % longer on two AMD processors.
 - **Jump tables:** a `match` of many numbers is a tree of comparisons for every pass before the last one. The code generators
   replace a tree that does nothing but compare one number by one comparison and one jump through a table behind the code:
   `pon_codegen/src/table.rs` finds it in `IrFn`, for debug, and `pon_emit/src/table.rs` once registers are known. LLVM does so
   from 4 cases on. We measured from how many parts on it is faster (a Neoverse N2 was 28 % slower with 10 parts in release): 12 on
   ARM64 and 8 on x86-64 in debug, 16 and 12 in release.
+- **Tables of constants:** a `match` that only chooses between constants, with 4 cases or more, becomes a load from a table
+  (`pon_opt/src/lookup.rs`), before small branches become selects. A number outside of the table gets its last place, so nothing
+  is left to guess. If other numbers lead elsewhere, those between the cases have a value there that no case has.
 - **Heap:** the parts of a vector stay in registers through loops where aliasing rules allow it (`Promise` in
   `pon_ir`); the first turn of a loop may be split off so that checks and loads can leave it (`peel`).
 - **Memory:** slots whose address does not escape become scalars, after inlining (`promote`),
@@ -634,38 +644,34 @@ literal results, math and regression programs, then samples both code generators
 comparisons and the optimizer's divisions (including negative divisors).
 Run `cargo test --workspace` for the full matrices and the other suites.
 
-## Programs of several files (being built)
+## Programs of several files
 
-A file is a module, so after reading only `Item::file` is new. Every file is read alone, with positions from its own start, and what was
-read of it is kept until its text or its place changes. Two readings, as for a file with `mod` today:
+A file is a module, a program has one table of names, one `Sigs` and one engine, and nothing after the scanner knows of files except
+to say where something stands.
 
-```rust
-/// Where a file stands. Only this and the text decide what the first reading finds.
-struct Place { shown: String /* as in panics */, module: Vec<Box<str>>, testing: bool }
-
-/// Macros: from a text to the text without them. The one part that others write (`macros.rs`).
-fn expand_file(text: &str, shown: &str, own: bool, before: &Macros) -> Result<Expanded, Vec<Diag>>;
-struct Expanded {
-    text: Option<(String, Map)>,    // None: nothing to do, the text is as it was
-    at_mods: Vec<(u32, Macros)>,    // for each `mod name;`: where it stands in the new text, and what can be called there
-    after: Macros,                  // what can be called at the end: for `#[macro_use] mod name;`
-}
-
-/// The first reading: names, `use`, and the files that this one asks for. It opens no file.
-fn read_file(text: &str, place: &Place, before: &Macros) -> Result<FileRead, Vec<Diag>>;
-struct FileRead { draft: Draft, asks: Vec<Ask>, expanded: Expanded }
-struct Ask { at: (u32, u32), name: Box<str>, testing: bool, inside: Vec<Box<str>> /* the inline modules around it */ }
-
-/// The second: the items, when `Modules` is made from the drafts of all files.
-fn read_items(text: &str, draft: &FileRead, mods: &Modules, home: u16) -> Result<Vec<Item>, Vec<Diag>>;
-```
-
-What `Macros` must keep: it is cheap to clone and compares by content (a list of `Arc`s of definitions, the last one of a name counts), and
-empty by default. A definition carries its own text, `shown` and positions, so that `Map` can name a place in another file. If `before` is
-equal to that of the last time and the text too, nothing is read again; so a changed macro reads those files again that can call it, no others.
-A file without `!`-calls of own macros and without `macro_rules` costs no more than the search for these words. Until macros cross files, all
-callers pass `Macros::default()` and a `mod name;` after which a macro of this file could be called in the other one is `unsupported`.
-Paths to macros (`crate::m!`, `#[macro_export]`) come last, with the packages.
+- **Finding them** (`files.rs`, `crates/pon/src/files.rs`). `asks` lists the `mod name;` of a text. The driver reads those files, and those that they
+  ask for, and puts all texts one after another into one, with `Parts`: where each begins, and which file each `mod name;` means. So a position
+  tells the file, and the largest program has 2 GB. A file that is missing, there twice or no text is an error at the `mod`.
+- **Noticing changes** (`Disk`). The background process keeps the texts and asks for size, times and number of each file. It believes them only if the last change
+  was long enough before it read the file. A file that it cannot read is left to the client, which may be allowed more.
+- **Reading them** (`scan/kept.rs`). As in a file with `mod`, each is read twice: once to learn its names, and once more, with the table of all names, to
+  say what its declarations mean. Both are kept with positions and numbers of modules that count from the beginning of the file; modules around the file have
+  numbers of their own, by how deep they are. The first reading depends on the text and the path of the module. The table is made again if a first reading says
+  something new to it. The second depends on the table as well: a file is read again if a word in it means something else than before (`Modules::renamed`).
+  A whole program from nothing goes the same way with nothing kept, so the random tests that compare the two test the cache.
+- **What it costs.** With 100 files and 27,000 lines, another body reads one file twice and copies the items of the others, about a tenth of reading all. A new function
+  also makes the table again. Searching the text for names whose meaning changed (`Names::places`) takes many bytes at a time.
+- **From where something is seen.** `Item`s have the number of a module. A field has a count (`FieldSig::open`): so many modules further out than
+  its struct, which does not change when other modules come or go.
+- **Macros in several files** (`macros/several.rs`). A file is expanded where its `mod name;` stands, depth first: it is given the macros that are known there,
+  and with `#[macro_use]` they know its own after it. Those with a path (`#[macro_export]`, `use name;`) are in one table that goes along. The result of
+  a file is kept with all that it depends on: its text, what it was given, what was known after each of its own files, and whether something else
+  was declared with a certain name. If all that is as before, nothing of it is read. For that, a macro has the same number as long as its definition has the
+  same text. Two things are never kept: a file that asked for a variable or another file (`include_str!`), and anything after an error.
+  A file in which no name of a macro stands, and which asks for no other file, is not read here at all; without any macro in the program this costs a search
+  for these words in the files that changed. `Maps` has the way back from the new text for each file.
+- **A definition that a macro made** and that another file calls loses its contexts, which mean nothing there (`Def::abroad`). If it had parts with
+  several of them, a call in the other file is refused.
 
 The linker already has a file for each function: `ProgramFn::file` counts in `Program::files`, and `Target::FnLine` leads to the line and to
 the name of the file.

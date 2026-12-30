@@ -641,12 +641,14 @@ impl<'a> Layout<'a> {
     }
 }
 
+pub(crate) fn off(bit: u32) -> bool { static OFF: std::sync::OnceLock<u32> = std::sync::OnceLock::new(); OFF.get_or_init(|| std::env::var("PON_OFF").ok().and_then(|x| x.parse().ok()).unwrap_or(0)) & bit != 0 }
+
 /// Bytes between the start of a function and that of the next one. For x86-64 each one begins at a multiple
 /// of 32, which the alignment of loops inside of it relies on.
 fn place(f: &CompiledFn) -> usize {
     match &f.code {
         Code::Arm64(words) => words.len() * 4,
-        Code::X64(bytes) => bytes.len().next_multiple_of(32),
+        Code::X64(bytes) => bytes.len().next_multiple_of(if off(8) { 64 } else { 32 }),
     }
 }
 

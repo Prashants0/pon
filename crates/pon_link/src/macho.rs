@@ -25,7 +25,7 @@ const HEADER_SIZE: usize = {
     }
     sum
 };
-const TEXT_START: usize = HEADER_SIZE.next_multiple_of(16);
+const TEXT_START: usize = HEADER_SIZE.next_multiple_of(64);
 
 /// Appends little-endian fields.
 struct Out(Vec<u8>);

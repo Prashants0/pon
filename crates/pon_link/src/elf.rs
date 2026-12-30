@@ -20,7 +20,7 @@ const INTERP_X64: &[u8] = b"/lib64/ld-linux-x86-64.so.2\0";
 const INTERP_OFF: usize = EHDR_SIZE + PHDR_SIZE * PHDR_COUNT;
 const ENTRY_START: usize = (INTERP_OFF + 32).next_multiple_of(16);
 const INIT_START: usize = ENTRY_START + 64;
-const TEXT_START: usize = INIT_START + 128;
+const TEXT_START: usize = (INIT_START + 128).next_multiple_of(64);
 
 const R_AARCH64_GLOB_DAT: u64 = 1025;
 const R_AARCH64_RELATIVE: u64 = 1027;
@@ -92,7 +92,7 @@ fn elf_inner(p: &Program, platform: Platform, versioned: bool) -> Result<Vec<u8>
     let r_relative = if arch == Arch::X64 { R_X86_64_RELATIVE } else { R_AARCH64_RELATIVE };
     let e_machine: u16 = if arch == Arch::X64 { 62 } else { 183 };
 
-    let l = Layout::new_for(p, TEXT_START, platform)?;
+    let l = Layout::new_for(p, TEXT_START + if crate::layout::off(16) { 32 } else { 0 }, platform)?;
     let links = l.links();
     let heap_aligned = l.heap.next_multiple_of(page);
     let meta_file_off = l.total;
