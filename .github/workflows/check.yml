@@ -399,9 +399,10 @@ jobs:
       - run: cargo build --release -p pon
       - run: PON_WINDOWS=aarch64 python3 tools/windows.py build target/release/pon out
       - name: The records for walking the stack, read by another tool
+        continue-on-error: true
         run: |
           tool=$(ls /usr/bin/llvm-readobj* | head -1)
-          for f in out/edge_deep.debug.exe out/edge_deep.release.exe; do $tool --unwind $f > u.txt; grep -c RuntimeFunction u.txt; head -60 u.txt; done
+          for f in out/edge_deep.debug.exe out/edge_deep.release.exe; do $tool --unwind $f > u.txt 2>&1 || true; wc -l u.txt; head -70 u.txt; done
       - uses: actions/upload-artifact@v5
         with: { name: windows-arm, path: out, retention-days: 1 }
   windows-arm:

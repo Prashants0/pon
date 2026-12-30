@@ -630,7 +630,7 @@ written on any computer, with the same bytes.
 - The stack has 8 MiB, as on Linux; programs of rustc have 1 MiB there.
 - The manifest in each program asks for UTF-8 in every function of the system with narrow text. Windows before 1903 does not know that.
 
-### Windows on ARM64 (plan)
+### Windows on ARM64
 
 `aarch64-pc-windows-msvc`, written and run like Windows x86-64. What Microsoft's pages on the ARM64 convention, on ARM64 exception
 handling and on the PE format say decided the following.
@@ -639,23 +639,25 @@ handling and on the PE format say decided the following.
   convention fits; x18 belongs to the system there (Pon never touches it, because of macOS); pages are 4 KiB, and a frame of more must touch
   each page in order, which Pon's prologues do for Linux already. So both code generators, the runtime and the allocator get no new case, and
   all tests of Linux ARM64 count for this code.
-- **`pon_codegen/src/win.rs`** is `x64/win.rs` once more in ARM64: one function for each `Import`, which calls kernel32.dll, ucrtbase.dll or
-  ws2_32.dll through the table of addresses (`adrp`, `ldr`, `blr`), the same state (`WIN_STATE`) and the same buffers. Functions with `...`
-  differ on Windows (decimals go to x registers), so `printf` is not called: the function for it reads the format, puts the arguments in a row
-  as Linux passed them, and calls `__stdio_common_vsprintf`.
-- **`pon_link/src/pe.rs`** writes machine 0xAA64 and `.pdata` with a record of unwind codes (`.xdata`) for each function with a frame. It
-  reads the prologue out of the code. With a frame record, x29 says where the frame is; without one every change of sp is told.
-  No in-memory code, so no instruction cache to clear: `pon run` writes a file as on x86-64.
-- **The library** is the one of Windows x86-64 (`sys_windows.pon`, `windows.pon`): the structures of the system are the same on both.
-- **Pon itself** is built by rustc for that target; panics and threads in it are rustc's business. `place_windows.rs`, `daemon_windows.rs` and
-  `image_windows.rs` call the system through `extern "system"`, which has no part for a processor.
+- **`pon_codegen/src/win.rs`** is `x64/win.rs` once more in ARM64, with the same state (`WIN_STATE`) and the same buffers. Most of an `Import`
+  is a jump through the table of addresses (`adrp`, `ldr`, `br`), because the arguments are where Windows wants them already. Functions with
+  `...` differ on Windows (decimals go to x registers), so `printf` is not called: the function for it reads the format, puts the arguments in
+  a row as Linux passed them, and calls `__stdio_common_vsprintf`. A function of Windows that needs less than a page of stack touches it
+  anywhere, and Pon's frames may leave up to 1 KiB below their last touched word, so each of these functions touches the word at sp before it
+  calls Windows, or the page that lets the stack grow could be skipped.
+- **`pon_link/src/pe.rs`** writes machine 0xAA64, version 6.2, and `.pdata` with a record of unwind codes (`.xdata`) for each part of the code
+  that has a frame. It reads the prologue out of the code: one code for each instruction, and `set_fp` where x29 takes the address of the
+  frame. A function of more than 1 MiB gets several records. No in-memory code, so no instruction cache to clear: `pon run` writes a file as
+  on x86-64.
+- **The library** is the one of Windows x86-64 (`sys_windows.pon`, `windows.pon`), because the structures of the system are the same on both,
+  but for two lines that `instance.rs` changes: the name of the processor, and maps look at 8 bytes at once as on Linux ARM64.
+- **Pon itself** is built by rustc for that target. `place_windows.rs`, `daemon_windows.rs` and `image_windows.rs` call the system through
+  `extern "system"`, which has no part for a processor.
 
-Risks: (1) no such computer here, so every run is one on GitHub (`windows-11-arm`), about 15 minutes each; the form of the file and of the
-records is checked locally by tests that read them back. (2) A fault of the unwind records shows only when a program dies (full stack, abort),
-as another exit code; `tools/windows.py edges` compares those with rustc. A function without calls whose frame is over 16 KB touches its pages in a loop
-that no unwind code describes. (3) What `ucrtbase.dll` rounds or prints differently on ARM64 would show in `{:.N}` of decimals. (4) Release code keeps the
-frame out of paths that need none; blocks behind the prologue that have no frame are described as if they had one. They make no calls, so no walk
-starts or passes there.
+No such computer stands here: `tools/windows.py` with `PON_WINDOWS=aarch64` builds every program on Linux and runs it against rustc on GitHub's
+`windows-11-arm`, as for x86-64. Known gaps of the records, none of which changes what a program does: a function without calls whose frame is
+over 16 KiB touches its pages in a loop that no unwind code describes; and release code keeps the frame out of paths that need none, so blocks
+behind the prologue that have no frame are described as if they had one. They make no calls, so no walk starts or passes there.
 
 ## Testing a change
 
