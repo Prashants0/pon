@@ -108,13 +108,13 @@ ok | const N: i32 = 1; fn main() {\N const N: i32 = 2;\N {\N const N: i32 = 3;\N
 ok | mod m { pub trait A { fn go(&self) -> i32 { 1 } } impl A for u8 {} } fn main() { let v: Vec<i32> = { use m::*; [1u8, 2].iter().map(|x| x.go()).collect() }; println!("{v:?}"); }
 unknown-path | fn main() { fn g() -> i32 { 1 } use self::g as h; println!("{}", h()); }
 unknown-path | fn main() {\N fn g() -> i32 { 1 }\N use self::g as h; println!("{}", h()); }
-unknown-name | fn main() {\N fn g() -> i32 { 1 }\N println!("{}", self::g()); }
-unknown-name | fn main() {\N fn g() -> i32 { 1 }\N println!("{}", crate::g()); }
+unknown-path | fn main() {\N fn g() -> i32 { 1 }\N println!("{}", self::g()); }
+unknown-path | fn main() {\N fn g() -> i32 { 1 }\N println!("{}", crate::g()); }
 unknown-path | mod m { pub fn f() {\N fn g() -> i32 { 1 }\N println!("{}", super::g()); } } fn main() { m::f() }
 unknown-path | fn main() {\N use std::fmt::Write;\N fn g() -> i32 { 1 }\N use self::g; println!("{}", g()); }
 unknown-path | fn main() {\N trait T { fn a(&self) -> i32; }\N impl T for i32 { fn a(&self) -> i32 { 1 } }\N use self::T as U; println!("{}", 1.a()); }
 unknown-trait | fn main() {\N trait T { fn a(&self) -> i32; }\N impl self::T for i32 { fn a(&self) -> i32 { 1 } }\N println!("x"); }
-unknown-name | fn main() {\N struct T { a: i32 }\N let t: self::T = T { a: 1 }; println!("{}", t.a); }
+unknown-type | fn main() {\N struct T { a: i32 }\N let t: self::T = T { a: 1 }; println!("{}", t.a); }
 ok | fn g() -> i32 { 7 } fn main() {\N fn g() -> i32 { 1 }\N use self::g as h; println!("{} {}", h(), g()); }
 ok | fn g() -> i32 { 7 } fn main() { fn g() -> i32 { 1 } use self::g as h; println!("{} {}", h(), g()); }
 ok | mod q { pub mod area { pub fn x() -> i32 { 1 } } } fn a() -> i32 { use q::area; fn area() -> i32 { 5 } area() + area::x() } fn b() -> i32 { fn area() -> i32 { 6 } area() } fn main() { println!("{} {}", a(), b()); }

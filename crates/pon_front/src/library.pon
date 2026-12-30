@@ -1015,7 +1015,8 @@ fn cut_message(out: usize, at: usize, n: usize, from: usize, to: usize, closed: 
 
 // A `Formatter` has the address of a String, flags, what fills the space, the width, and the
 // precision, each of 8 bytes. The flags: 1 `+`, 2 `0`, 4 `#`, 8 it has a width, 16 it has a
-// precision, 32 to the left, 64 in the middle, 128 to the right.
+// precision, 32 to the left, 64 in the middle, 128 to the right,
+// 256 and 512 who gets the text and when (see `FormatBuffer`), 2048 `{:x?}`, 4096 `{:X?}`.
 fn text_len(out: usize) -> usize { load_usize(out + 16) }
 fn is_pretty(f: usize) -> bool { load_usize(f + 8) & 4 != 0 }
 // What begins at `start` is complete. `skip`: a number has a prefix of so many bytes.
@@ -1625,6 +1626,21 @@ fn fmt_i128(f: usize, lo: u64, hi: u64) {
     let start = text_len(out);
     put_i128(out, lo, hi);
     fmt_done(f, start, true, 0);
+}
+// `{:?}` of a whole number, and `{:x?}`, for which `bits` are all that it has. `v` is the number as a u64.
+fn fmt_debug_int(f: usize, v: u64, bits: u64, signed: bool) {
+    let flags = load_usize(f + 8);
+    if flags & 6144 == 0 { return if signed { fmt_i64(f, v as i64) } else { fmt_u64(f, v) }; }
+    let start = text_len(load_usize(f));
+    put_radix(load_usize(f), bits, 4, if flags & 2048 != 0 { 97 } else { 65 }, flags & 4 != 0);
+    fmt_done(f, start, true, if flags & 4 != 0 { 2 } else { 0 });
+}
+fn fmt_debug_int128(f: usize, lo: u64, hi: u64, signed: bool) {
+    let flags = load_usize(f + 8);
+    if flags & 6144 == 0 { return if signed { fmt_i128(f, lo, hi) } else { fmt_u128(f, lo, hi) }; }
+    let start = text_len(load_usize(f));
+    put_radix128(load_usize(f), lo, hi, 4, if flags & 2048 != 0 { 97 } else { 65 }, flags & 4 != 0);
+    fmt_done(f, start, true, if flags & 4 != 0 { 2 } else { 0 });
 }
 fn parse_u128(at: usize, n: usize, signed: bool, out: usize, wrong: usize) {
     store_u32(wrong, 0);

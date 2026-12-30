@@ -1,0 +1,26 @@
+// After `..` and `..=` in what stands before a block, a `{` begins that block and no end of the range.
+syntax | fn main(){for _ in 0..={2}{println!("x");}}
+syntax | fn main(){for _ in 0..={2}{}}
+type-mismatch | fn main(){for _ in 0..{2}{println!("x");}}
+ok | fn main(){for _ in 0..{println!("x");break}}
+ok | fn main(){for i in (0..={2}){print!("{i}");}for i in 0..=({2}){print!("{i}");}for i in {0..={2}}{print!("{i}");}println!();}
+ok | fn main(){for i in {0}..=2{print!("{i}");}println!();}
+ok | fn main(){for i in {0}..=1+{1}{print!("{i}");}println!();}
+syntax | fn main(){for _ in 0..={}}
+syntax | fn main(){for _ in ..={2}{}}
+ok | fn main(){for _ in 0..=if true{2}else{3}{print!("x");}println!();}
+ok | fn main(){for _ in 0..=match 1{_=>2}{print!("x");}println!();}
+syntax | fn main(){for _ in 0..={2}.max(1){print!("x");}}
+ok | fn main(){if (0..={2}).contains(&1){println!("y");}}
+syntax | fn main(){if 0..={2}=={0..=2}{println!("y");}}
+missing-else | fn main(){if 0..{2}{println!("y");}}
+ok | fn main(){if let 0..=2=1{println!("y");}}
+syntax | fn main(){while 0..={2}{}}
+type-mismatch | fn main(){while 0..{2}{}}
+syntax | fn main(){match 0..={2}{_=>{}}}
+ok | fn main(){match 0..{_=>println!("m")}}
+ok | fn main(){match ..{_=>println!("m")}}
+ok | fn main(){match 0..=2{_=>println!("m")}}
+syntax | fn main(){match ..={2}{_=>{}}}
+ok | fn main(){match (0..={2}){_=>println!("m")}}
+ok | fn main(){let r=0..={2};println!("{r:?}");let q=..={2};println!("{q:?}");let v=[1,2,3];println!("{:?}",&v[0..={1}]);}

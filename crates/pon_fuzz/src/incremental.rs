@@ -1193,6 +1193,13 @@ const ALL: [&[&str]; 4] = [&["run"], &["run", "--release"], &["check", "--json"]
 /// dependencies, so restoring exactly the original file never recovered.
 fn repaired_templates(t: &Tools) -> Option<String> {
     let file = t.fresh("pon");
+    let (plain, writer) = include_str!("../../pon/src/writers.txt").split_once("//|\n").unwrap();
+    for text in [plain, writer, plain] {
+        write(&file, text);
+        if let Some(problem) = compare(t, &file, &ALL, &None) {
+            return Some(format!("writer edit, now {text}: {problem}"));
+        }
+    }
     for (item, call) in [
         ("fn twice(f: impl Fn(i32)->i32)->i32 { BAD f(f(1)) }", "twice(|x|x+1)"),
         ("fn show<T: std::fmt::Debug>(x:T)->i32 { BAD println!(\"{:?}\",x); 3 }", "show(1)"),

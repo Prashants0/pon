@@ -329,6 +329,31 @@ pub struct Utf8Chunk<'a> { valid: &'a str, invalid: &'a [u8] }
 impl<'a> Utf8Chunk<'a> { pub fn valid(&self) -> &'a str { self.valid } pub fn invalid(&self) -> &'a [u8] { self.invalid } }
 #[derive(Clone)]
 pub struct Utf8Chunks<'a> { source: &'a [u8] }
+impl Debug for Utf8Chunks<'_> { fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { f.debug_struct("Utf8Chunks").field("source", &TextBytes(self.source)).finish() } }
+/// Bytes that are mostly a text.
+struct TextBytes<'a>(&'a [u8]);
+impl Debug for TextBytes<'_> {
+    fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult {
+        f.write_char('"')?;
+        for part in (Utf8Chunks { source: self.0 }) {
+            fmt_plain(f, part.valid)?;
+            for b in part.invalid { write!(f, "\\x{:02X}", *b)?; }
+        }
+        f.write_char('"')
+    }
+}
+/// The text as `{:?}` shows it in its quotes. What needs no escape goes in one piece, the escapes sign by sign.
+fn fmt_plain(f: &mut Formatter<'_>, s: &str) -> FmtResult {
+    let mut from = 0;
+    for (i, c) in s.char_indices() {
+        let new = c.escape_debug().to_string();
+        if c == '\'' || new.len() == 1 || new.len() == c.len_utf8() && c as u32 > 127 { continue }
+        f.write_str(&s[from..i])?;
+        for x in new.chars() { f.write_char(x)?; }
+        from = i + c.len_utf8();
+    }
+    f.write_str(&s[from..])
+}
 impl<'a> Iterator for Utf8Chunks<'a> {
     type Item = Utf8Chunk<'a>;
     fn next(&mut self) -> Option<Utf8Chunk<'a>> {
@@ -629,8 +654,33 @@ fn fmt_outside(by: usize, at: usize, fresh: bool, end: &str, failed: bool) -> bo
 /// address of the `Formatter` for the part, or 0 if what stands before it could not be written.
 fn fmt_item(f: &mut Formatter<'_>, first: bool, kind: u32, at: usize) -> usize {
     lib::item(address(&*f), first, kind);
-    if f.flags & 260 == 260 && fmt_ready(f) { return 0 }
+    if (f.flags & 260 == 260 || f.flags & 768 == 256) && fmt_ready(f) { return 0 }
     fmt_inside(f, at, true)
+}
+/// Before and after the library itself writes a value or a word of a derived `Debug` in a program that can see the
+/// pieces. The width is left to `fmt_padded` then, but not where zeros fill it. `flags`: what the first of these gave.
+fn fmt_alone(f: &mut Formatter<'_>, number: bool) -> usize {
+    let flags = f.flags;
+    if flags & 768 == 256 && !(number && flags & 2 != 0) { f.flags = flags & !8; }
+    flags
+}
+fn fmt_apart(f: &mut Formatter<'_>, mut kind: usize, flags: usize) -> bool {
+    let padded = f.flags != flags && kind != 32;
+    f.flags = flags;
+    if flags & 768 != 256 { return false }
+    if kind == 2 && flags & 16 != 0 { kind = 3; }
+    let prefix = if kind == 1 && flags & 4 != 0 { 64 } else { 0 };
+    if kind < 4 && flags & 10 == 10 { kind += 4; }
+    let buf: &mut FormatBuffer<'_> = refer(f.out);
+    let s = mem_take(&mut buf.text);
+    kind += prefix;
+    if padded { fmt_padded(&mut *buf.sink, &s, kind, f).is_err() } else { fmt_piece(&mut *buf.sink, &s, kind).is_err() }
+}
+/// The end of a tuple (1) or struct (2) in such a program. `comma`: it is a tuple with only one.
+fn fmt_items_done(f: &mut Formatter<'_>, kind: u32, comma: bool) -> bool {
+    if f.flags & 768 != 256 { lib::items_done(address(&*f), kind, comma); return false }
+    if kind == 2 { return f.write_str(if f.alternate() { "}" } else { " }" }).is_err() }
+    comma && !f.alternate() && f.write_str(",").is_err() || f.write_str(")").is_err()
 }
 fn fmt_item_done(by: usize, at: usize, failed: bool) -> bool {
     let f: &Formatter<'_> = refer(by);
@@ -654,8 +704,10 @@ fn fmt_and_more(f: &mut Formatter<'_>, any: bool, none: &str, rest: &str, end: &
 // A sign, decimal point and exponent are separate writes. The shortest
 // float renderer also emits runs of leading or trailing zeros separately.
 // kind is 1 for an integer, 2 for a shortest float, 3 for a fixed precision,
-// and 4 more where zeros fill the width.
-fn fmt_digits(out: &mut dyn FmtWrite, mut s: &str, kind: usize) -> FmtResult {
+// and 4 more where zeros fill the width, 64 more for an integer with `#`, which has a prefix, if only an empty one.
+fn fmt_digits(out: &mut dyn FmtWrite, mut s: &str, mut kind: usize) -> FmtResult {
+    let prefix = kind & 64 != 0;
+    kind &= 63;
     if s.starts_with("-") || s.starts_with("+") {
         if kind & 3 == 1 { out.write_char(if s.starts_with("-") { '-' } else { '+' })?; } else { out.write_str(&s[..1])?; }
         s = &s[1..];
@@ -663,7 +715,7 @@ fn fmt_digits(out: &mut dyn FmtWrite, mut s: &str, kind: usize) -> FmtResult {
     if s.starts_with("0x") || s.starts_with("0o") || s.starts_with("0b") {
         out.write_str(&s[..2])?;
         s = &s[2..];
-    }
+    } else if prefix { out.write_str("")?; }
     if kind >= 4 {
         while s.len() > 1 && s.as_bytes()[0] == 48 && s.as_bytes()[1] != 46 {
             out.write_char('0')?;
@@ -685,7 +737,10 @@ fn fmt_digits(out: &mut dyn FmtWrite, mut s: &str, kind: usize) -> FmtResult {
             while k < i && b[k] == 48 { k += 1; }
             if k > j && k < i { out.write_str(&s[j..k])?; j = k; }
         } else {
-            out.write_str(&s[..dot])?;
+            let mut k = dot;
+            if kind == 2 && &s[j..i] == "0" { while k > 1 && b[k-1] == 48 { k -= 1; } }
+            out.write_str(&s[..k])?;
+            if k < dot { out.write_str(&s[k..dot])?; }
             out.write_str(".")?;
         }
         out.write_str(&s[j..i])?;
@@ -720,8 +775,24 @@ fn fmt_escaped(out: &mut dyn FmtWrite, s: &str) -> FmtResult {
     if quote == '"' { out.write_str(&s[from..end])?; } else { for c in s[from..end].chars() { out.write_char(c)?; } }
     out.write_char(quote)
 }
-// Here kind may also be 8 for a single char, 16 for a text, which is written even if it is empty, and 32 for one in quotes.
+// What stands for an error of `parse` is that of a struct with one field.
+fn fmt_error(out: &mut dyn FmtWrite, s: &str) -> FmtResult {
+    let Some(open) = s.find(" {") else { return out.write_str(s) };
+    let (at, end) = (s.find("kind").unwrap_or(0), s.rfind(if s.ends_with(" }") { " }" } else { ",\n}" }).unwrap_or(0));
+    out.write_str(&s[..open])?;
+    out.write_str(&s[open..open + 3])?;
+    if at > open + 3 { out.write_str("    ")?; }
+    out.write_str("kind")?;
+    out.write_str(": ")?;
+    out.write_str(&s[at + 6..end])?;
+    if s.ends_with(" }") { return out.write_str(" }") }
+    out.write_str(",\n")?;
+    out.write_str("}")
+}
+// Here kind may also be 8 for a single char, 16 for a text, which is written even if it is empty, 17 for an
+// error of `parse` with `{:?}`, and 32 for a text in quotes.
 fn fmt_piece(out: &mut dyn FmtWrite, s: &str, kind: usize) -> FmtResult {
+    if kind == 17 { return fmt_error(out, s); }
     if kind == 32 { return fmt_escaped(out, s); }
     if kind == 8 { for c in s.chars() { out.write_char(c)?; } }
     else if kind & 7 != 0 { return fmt_digits(out, s, kind); }
@@ -1372,8 +1443,8 @@ impl<T> Hash for Discriminant<T> {
 }
 impl<T> Debug for Discriminant<T> {
     fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult {
-        if kind_of::<T>() & 1024 != 0 { write!(f, "Discriminant({})", self.tag as u64) }
-        else { write!(f, "Discriminant({})", self.tag) }
+        if kind_of::<T>() & 1024 != 0 { f.debug_tuple("Discriminant").field(&(self.tag as u64)).finish() }
+        else { f.debug_tuple("Discriminant").field(&self.tag).finish() }
     }
 }
 pub fn discriminant<T>(v: &T) -> Discriminant<T> { Discriminant { tag: discrim_of(v), marker: [] } }
@@ -1502,6 +1573,14 @@ impl<T> BitXorAssign<T> for Wrapping<T> where Wrapping<T>: BitXorAssign { fn bit
 @int impl BitAndAssign for Wrapping<INT> { fn bitand_assign(&mut self, rhs: Self) { self.0 &= rhs.0; } }
 @int impl BitOrAssign for Wrapping<INT> { fn bitor_assign(&mut self, rhs: Self) { self.0 |= rhs.0; } }
 @int impl BitXorAssign for Wrapping<INT> { fn bitxor_assign(&mut self, rhs: Self) { self.0 ^= rhs.0; } }
+impl<T: Copy> Shl<&usize> for Wrapping<T> where Wrapping<T>: Shl<usize, Output = Wrapping<T>> { type Output = Wrapping<T>; fn shl(self, rhs: &usize) -> Wrapping<T> { Shl::shl(self, *rhs) } }
+impl<T: Copy> Shl<usize> for &Wrapping<T> where Wrapping<T>: Shl<usize, Output = Wrapping<T>> { type Output = Wrapping<T>; fn shl(self, rhs: usize) -> Wrapping<T> { Shl::shl(*self, rhs) } }
+impl<T: Copy> Shl<&usize> for &Wrapping<T> where Wrapping<T>: Shl<usize, Output = Wrapping<T>> { type Output = Wrapping<T>; fn shl(self, rhs: &usize) -> Wrapping<T> { Shl::shl(*self, *rhs) } }
+impl<T: Copy> ShlAssign<&usize> for Wrapping<T> where Wrapping<T>: ShlAssign<usize> { fn shl_assign(&mut self, rhs: &usize) { ShlAssign::shl_assign(self, *rhs) } }
+impl<T: Copy> Shr<&usize> for Wrapping<T> where Wrapping<T>: Shr<usize, Output = Wrapping<T>> { type Output = Wrapping<T>; fn shr(self, rhs: &usize) -> Wrapping<T> { Shr::shr(self, *rhs) } }
+impl<T: Copy> Shr<usize> for &Wrapping<T> where Wrapping<T>: Shr<usize, Output = Wrapping<T>> { type Output = Wrapping<T>; fn shr(self, rhs: usize) -> Wrapping<T> { Shr::shr(*self, rhs) } }
+impl<T: Copy> Shr<&usize> for &Wrapping<T> where Wrapping<T>: Shr<usize, Output = Wrapping<T>> { type Output = Wrapping<T>; fn shr(self, rhs: &usize) -> Wrapping<T> { Shr::shr(*self, *rhs) } }
+impl<T: Copy> ShrAssign<&usize> for Wrapping<T> where Wrapping<T>: ShrAssign<usize> { fn shr_assign(&mut self, rhs: &usize) { ShrAssign::shr_assign(self, *rhs) } }
 @int impl ShlAssign<usize> for Wrapping<INT> { fn shl_assign(&mut self, rhs: usize) { self.0 = self.0.wrapping_shl(rhs as u32); } }
 @int impl ShrAssign<usize> for Wrapping<INT> { fn shr_assign(&mut self, rhs: usize) { self.0 = self.0.wrapping_shr(rhs as u32); } }
 
@@ -5234,7 +5313,7 @@ impl Iterator for EscapeByte {
 impl DoubleEndedIterator for EscapeByte { fn next_back(&mut self) -> Option<u8> { if self.at < self.end { self.end -= 1; Some(self.buf[self.end]) } else { None } } }
 impl ExactSizeIterator for EscapeByte {}
 impl Display for EscapeByte { fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { f.write_str(self.as_str()) } }
-impl Debug for EscapeByte { fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { f.write_str("EscapeDefault { .. }") } }
+impl Debug for EscapeByte { fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { f.debug_struct("EscapeDefault").finish_non_exhaustive() } }
 impl<'a, P: Pattern> Iterator for SplitTerminator<'a, P> { type Item = &'a str; fn next(&mut self) -> Option<&'a str> { self.of.next() } }
 impl<'a, P: Both> DoubleEndedIterator for SplitTerminator<'a, P> { fn next_back(&mut self) -> Option<&'a str> { self.of.next_back() } }
 #[derive(Clone)]
@@ -5480,7 +5559,7 @@ impl Display for FromUtf16Error { fn fmt(&self, f: &mut Formatter<'_>) -> FmtRes
 impl Error for FromUtf16Error {}
 #[derive(Clone)]
 pub struct EncodeUtf16<'a> { of: Chars<'a>, more: u16 }
-impl Debug for EncodeUtf16<'_> { fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { f.write_str("EncodeUtf16 { .. }") } }
+impl Debug for EncodeUtf16<'_> { fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { f.debug_struct("EncodeUtf16").finish_non_exhaustive() } }
 impl Iterator for EncodeUtf16<'_> {
     type Item = u16;
     fn next(&mut self) -> Option<u16> {
@@ -5737,7 +5816,7 @@ struct OptionIntoShown<'a, T> { of: &'a Option<T> }
 impl<T: Debug> Debug for OptionIntoShown<'_, T> { fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { f.debug_struct("IntoIter").field("inner", &ItemShown { opt: self.of }).finish() } }
 impl<T> Debug for Empty<T> { fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { f.write_str("Empty") } }
 impl<F> Debug for FromFn<F> { fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { f.write_str("FromFn") } }
-impl<F> Debug for RepeatWith<F> { fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { f.write_str("RepeatWith { .. }") } }
+impl<F> Debug for RepeatWith<F> { fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { f.debug_struct("RepeatWith").finish_non_exhaustive() } }
 impl<F> Debug for OnceWith<F> { fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { f.write_str(if self.f.is_some() { "OnceWith(Some(_))" } else { "OnceWith(None)" }) } }
 impl<T: Debug, F> Debug for Successors<T, F> { fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { f.debug_struct("Successors").field("next", &self.next).finish() } }
 impl<T: Debug> Debug for OptionIter<'_, T> { fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { f.debug_struct("Iter").field("inner", &ItemShown { opt: &self.of }).finish() } }
