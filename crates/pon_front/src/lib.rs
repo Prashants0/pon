@@ -22,6 +22,7 @@ pub mod macros;
 mod library;
 mod list;
 mod lower;
+mod marks;
 mod modules;
 mod names;
 mod object;
@@ -62,6 +63,8 @@ pub enum Sig {
 #[derive(Clone, PartialEq, Eq, Hash, Debug, Default)]
 pub struct FnSig {
     pub params: Vec<Type>, pub ret: Type, pub has_self: bool,
+    /// It is an `unsafe fn`.
+    pub danger: bool,
     pub generics: Option<Arc<Generics>>,
     /// Who uses a function with type parameters makes a copy of it, and needs its text.
     pub body: Option<Arc<Body>>,
@@ -91,6 +94,8 @@ pub struct StructSig {
     pub derives: u16,
     /// Of which type the numbers of the variants are.
     pub numbers: Prim,
+    /// What `#[repr(..)]` says of how it is laid out: `item::C` and the like.
+    pub laid: u8,
     pub generics: Option<Arc<Generics>>,
     /// Relative `(lines_above, col)` of `Clone` inside `#[derive(Clone)]`, or `(0, 0)`.
     pub clone_at: (u32, u32),
@@ -128,7 +133,7 @@ pub struct AssocSig { pub name: Box<str>, pub bounds: Vec<TraitRef>, /** It may 
 pub struct MethodSig { pub name: Box<str>, pub sig: FnSig, pub default: bool }
 /// `impl Trait for Type`, whose functions are items of their own.
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
-pub struct ImplSig { pub around: Arc<Around>, pub of: TraitRef, pub assoc: Vec<(Box<str>, Type)>, pub methods: Vec<Box<str>> }
+pub struct ImplSig { pub around: Arc<Around>, pub of: TraitRef, pub danger: bool, pub assoc: Vec<(Box<str>, Type)>, pub methods: Vec<Box<str>> }
 /// `type Name<T> = ..;`
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
 pub struct AliasSig { pub generics: Option<Arc<Generics>>, pub ty: Type }
@@ -302,7 +307,8 @@ fn owner(name: &str) -> &str { if name.ends_with('>') { "" } else { name.rfind("
 /// Names and declarations of all items. `SymId`s are never reused or changed by
 /// later `set` calls, so a daemon can keep one table for its whole life.
 pub struct Sigs {
-    origins: Option<Box<macros::hygiene::Table>>,
+    /// The text of the file is what macros made, see `marks`.
+    pub marked: bool,
     /// Those of the library come first, without a name here.
     syms: Vec<Sym>,
     /// Every name, one after another.
@@ -327,6 +333,8 @@ pub struct Sigs {
     known_impls_without: std::sync::OnceLock<instance::Impls>,
     /// How many traits and `impl` blocks are there only for tests.
     for_tests: u32,
+    /// See `see_tests`.
+    all_tests: bool,
 }
 struct Sym { start: u32, end: u32, hash: u32, order: u32, sig: Option<Sig>, is_test: bool, /** Is it known only to tests, or only in a function? */ testing: bool, inner: bool, helpers: Helpers, /** See `Sig::is_quiet`. */ quiet: bool }
 
@@ -365,7 +373,7 @@ impl Sigs {
         s
     }
     /// An empty table in which the numbers start at 0.
-    fn for_library() -> Self { Sigs { origins: None, syms: vec![], text: String::new(), slots: vec![], consts: 0, values: 0, impls: 0, imports: vec![], library: true, check_only: false, modules: None, made: Default::default(), known_impls: Default::default(), known_impls_without: Default::default(), for_tests: 0 } }
+    fn for_library() -> Self { Sigs { marked: false, syms: vec![], text: String::new(), slots: vec![], consts: 0, values: 0, impls: 0, imports: vec![], library: true, check_only: false, modules: None, made: Default::default(), known_impls: Default::default(), known_impls_without: Default::default(), for_tests: 0, all_tests: false } }
 
     /// Id for `name`, allocated on first use.
     pub fn intern(&mut self, name: &str) -> SymId {
@@ -458,7 +466,7 @@ impl Sigs {
         self.forget_plans();
     }
     /// Does what a function without `#[cfg(test)]` can use depend on whether it is a test?
-    pub(crate) fn sees_tests(&self, sym: SymId) -> bool { self.for_tests == 0 || is_std(sym) || self.syms.get(sym.0 as usize).is_none_or(|s| s.testing) }
+    pub(crate) fn sees_tests(&self, sym: SymId) -> bool { self.for_tests == 0 || self.all_tests || is_std(sym) || self.syms.get(sym.0 as usize).is_none_or(|s| s.testing) }
     /// Is it there only for tests?
     pub(crate) fn is_testing(&self, sym: SymId) -> bool { !is_std(sym) && self.syms.get(sym.0 as usize).is_some_and(|s| s.testing) }
     fn is_inner(&self, sym: SymId) -> bool { !is_std(sym) && self.syms.get(sym.0 as usize).is_some_and(|s| s.inner) }
@@ -518,6 +526,10 @@ impl Sigs {
     /// For a one-shot check whose lowered functions will never be emitted.
     /// A daemon keeps its functions for later builds and needs their positions.
     pub fn omit_call_sites(&mut self) { self.check_only = true }
+    /// Check ordinary functions as `rustc --test` does too: with the traits and `impl` blocks that are there only for tests.
+    pub fn see_tests(&mut self) { self.all_tests = true }
+    /// Are there any of those?
+    pub fn has_some_for_tests(&self) -> bool { self.for_tests > 0 }
     pub(crate) fn is_library(&self) -> bool { self.library }
 
     fn any_consts(&self) -> bool { self.consts > 0 }
@@ -718,6 +730,8 @@ impl TraitSig {
 /// Reports duplicate names, anything at top level that is not supported, and
 /// unbalanced braces.
 pub fn scan(src: &str) -> Result<Vec<Item>, Vec<Diag>> { scan::scan(src, false) }
+/// The same for what `macros::expand` made. `Sigs::marked` must say so too.
+pub fn scan_made(src: &str) -> Result<Vec<Item>, Vec<Diag>> { scan::scan_made(src, false, true) }
 
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Lowered {
@@ -805,6 +819,15 @@ pub fn unmade(sym: SymId, sigs: &Sigs) -> (Option<&str>, Diag) {
     }
     let m = format!("`{}` needs itself again for ever larger types; let it call itself with the types that it has, or use an enum or a `Vec` for what grows", name.unwrap_or("a function of the library"));
     (name, diag("endless-types", 0, 0, m))
+}
+
+/// The error that there is only in a copy for certain types.
+#[cold]
+pub(crate) fn copy_fails(sym: SymId, sigs: &Sigs) -> Option<Diag> {
+    let made = sigs.made_from(sym)?;
+    let instance::Made::Copy { of, args } = &*made else { return None };
+    let d = copied(sym, *of, args, sigs)?.err()?.into_iter().next()?;
+    matches!(d.code, "constant-overflow" | "recursive-constant" | "unsupported").then_some(d)
 }
 
 /// What profilers and debuggers show for a function: its name, without the types that it is made for.
@@ -959,7 +982,7 @@ fn lowered(text: &str, item: &Item, sigs: &Sigs) -> Result<Lowered, Vec<Diag>> {
 fn begin<'t>(text: &'t str, name: &'t str, sig: &Sig, sigs: &'t Sigs) -> (parse::Parser<'t>, Option<item::Start>, item::Attrs, u32) {
     let owner = Some(owner(name)).filter(|o| !o.is_empty());
     let mut p = parse::Parser::new(text, owner);
-    if let Some(table) = &sigs.origins { p.origins = table.get(name); }
+    p.lx.marked = sigs.marked;
     // The library is in none of the modules, whatever their names mean.
     let mods = sigs.at(name).filter(|_| !name.starts_with("::"));
     if let Sig::Fn(FnSig { generics: Some(g), .. }) = sig && let Some(a) = &g.around {
@@ -973,7 +996,9 @@ fn begin<'t>(text: &'t str, name: &'t str, sig: &Sig, sigs: &'t Sigs) -> (parse:
     while matches!(p.lx.tok, lex::T::Hash | lex::T::OuterDoc) {
         if p.lx.tok == lex::T::OuterDoc { p.lx.next() } else if !item::attribute(&mut p.lx, &mut p.diags, &mut attrs) { return (p, None, attrs, 0) }
     }
-    let start = item::item_start(&mut p.lx, &mut p.diags, &mut attrs.open, &mut line, owner.is_some());
+    let start = item::item_start(&mut p.lx, &mut p.diags, &mut attrs, &mut line, owner.is_some());
+    // As in Rust, that is only worth a warning there.
+    if attrs.danger { p.unsafe_blocks.push((0, u32::MAX)) }
     (p, if start == Some(item::Start::ConstFn) { Some(item::Start::Fn) } else { start }, attrs, line)
 }
 /// The code of a `const fn` or constant without type parameters, from its text.
@@ -996,7 +1021,8 @@ fn copied(sym: SymId, of: SymId, args: &[Type], sigs: &Sigs) -> Option<Result<Lo
     let (p, start, _, line) = begin(built.as_deref().unwrap_or(&body.text), &name, sig, sigs);
     if !matches!(start, Some(item::Start::Fn | item::Start::Const)) { return None }
     let mut tt = types::Types::new(sigs);
-    tt.in_copy = true;
+    // Already the types that it is made for may be met here first, and their fields are seen as in the function.
+    (tt.in_copy, tt.home) = (true, p.scope.mods.map_or(0, |m| m.1));
     let env: Vec<types::Tv> = args.iter().map(|t| tt.known(t)).collect();
     if env.first().is_some_and(|t| tt.is_object(*t)) && let Some(k) = tt.place_in_table(of, &env) { return lower::through_table(sym, k, tt).map(Ok) }
     tt.frame = types::Frame { env, std: is_std(of), bounds: tt.bounds_of(of), of: Some(of) };
@@ -1018,7 +1044,7 @@ fn declared(p: parse::Parser, tt: &types::Types, sym: SymId) -> Result<Lowered, 
 fn empty(sym: SymId, uses: Vec<SymId>) -> Lowered {
     let block = Block { start: 0, end: 0, term: Term::Return(None), loop_depth: 0 };
     let ir = IrFn {
-        sym, locals: vec![], param_count: 0, ret: Ty::Unit, insts: vec![], blocks: vec![block], slots: vec![], promises: vec![], strs: vec![], tables: vec![],
+        raw_access: false, sym, locals: vec![], param_count: 0, ret: Ty::Unit, insts: vec![], blocks: vec![block], slots: vec![], promises: vec![], strs: vec![], tables: vec![],
     };
     Lowered { ir, callees: vec![], uses }
 }
@@ -1098,7 +1124,10 @@ fn function_in(mut p: parse::Parser, tt: &mut types::Types, item: Source, sym: S
     let mut in_header = |t: &Type, at| if bare && matches!(t, Type::Param(_) | Type::Assoc(_)) && let Ok(t) = tt.resolve_unsized(t) { t } else { tt.in_header(t, owner, at, p.lx.src, &mut p.diags) };
     for q in &h.params { params.push(in_header(&q.ty, q.ty_at)) }
     let mut ret = in_header(&h.ret, h.ret_at);
-    if !tt.vars.0.is_empty() { for t in params.iter_mut().chain([&mut ret]) { *t = tt.closed(*t) } }
+    if !tt.vars.0.is_empty() {
+        for t in params.iter_mut().chain([&mut ret]) { *t = tt.closed(*t) }
+        tt.close_bounds();
+    }
     if p.diags.is_empty() && !matches!(mode, Mode::Copy(_)) && !tt.frame.std {
         // What is hidden has only what is said of it.
         let shown = if hidden > 0 && tt.is_strict() {
@@ -1172,7 +1201,7 @@ fn function_in(mut p: parse::Parser, tt: &mut types::Types, item: Source, sym: S
     tt.wants.clear();
     tt.weigh();
     if tt.is_over() { return Err(finish(p.diags)) }
-    if h.constant && !matches!(mode, Mode::Copy(_)) && tt.may_hold_cell(&tt.vars, ret) && p.diags.is_empty() && !tt.blocked {
+    if h.constant && !matches!(mode, Mode::Copy(_)) && (tt.may_hold_cell(&tt.vars, ret) || tt.owns(&tt.vars, ret)) && p.diags.is_empty() && !tt.blocked {
         tt.sigs.keep_cell(sym, consts::shows_cell(&p, consts::Typed { tys: &checked.tys, vars: &tt.vars, tt, wraps: None }, body));
     }
     if known.is_some() && !matches!(mode, Mode::Copy(_)) && p.diags.is_empty() && !tt.blocked { p.diags.extend(fixed::wrong(&p, &checked, tt, h.constant)) }
@@ -1210,6 +1239,7 @@ fn of_value(text: &str, ty: types::Tv, owner: &str, outer: &types::Types) -> Res
 }
 fn of_value_in<'s>(text: &str, ty: types::Tv, owner: &str, outer: &types::Types<'s>, tt: &mut types::Types<'s>) -> Result<Lowered, Vec<Diag>> {
     let mut p = parse::Parser::new(text, Some(owner).filter(|o| !o.is_empty()));
+    p.lx.marked = tt.sigs.marked;
     p.scope.mods = outer.modules();
     let e = p.only_expr();
     if p.fatal { return Err(finish(p.diags)) }
@@ -1290,3 +1320,60 @@ fn distance(a: &[u8], b: &[u8], limit: usize) -> usize {
 
 #[cfg(test)]
 mod tests;
+
+/// Inspect expanded declarations, including imports under aliases. Avoid a
+/// second lexical pass on programs without any candidate library names.
+pub fn panic_policy(src: &str, items: &[Item], release: bool) -> pon_ir::Cleanup {
+    use pon_ir::Cleanup;
+    let mut observable = items.iter().any(|item| matches!(&item.sig, Sig::Impl(s)
+        if s.methods.iter().any(|name| &**name == "drop")));
+    let names = ["BufWriter", "LineWriter", "File", "OpenOptions", "ReadDir", "read_dir", "Child", "Command", "thread", "catch_unwind", "resume_unwind", "panic_any"];
+    // None of them can be reached without naming `std`.
+    if src.contains("std") && names.iter().any(|name| src.contains(name)) {
+        let mut thread = false;
+        let mut start = false;
+        let mut process = false;
+        let mut child = false;
+        let mut l = lex::Lexer::new(src, false);
+        loop {
+            l.next();
+            if l.tok == lex::T::Eof { break }
+            if l.tok != lex::T::Ident { continue }
+            match &src[l.start as usize..l.end as usize] {
+                "catch_unwind" | "resume_unwind" | "panic_any" => return Cleanup::Threads { release },
+                "thread" => thread = true,
+                "spawn" | "scope" | "Builder" | "current" | "park" | "park_timeout" | "LocalKey" => start = true,
+                "process" => process = true,
+                "Child" | "Command" => child = true,
+                "BufWriter" | "LineWriter" | "File" | "OpenOptions" | "ReadDir" | "read_dir" => observable = true,
+                _ => {}
+            }
+        }
+        if thread && start { return Cleanup::Threads { release } }
+        observable |= process && child;
+    }
+    if observable { Cleanup::Observable { release } } else { Cleanup::Off }
+}
+
+/// Windows has sleep and atomics, but no pthread runtime. Diagnose use
+/// before lookup, since this target does not load the thread library.
+pub fn uses_thread_api(src: &str) -> bool {
+    let mut l = lex::Lexer::new(src, false);
+    let (mut thread, mut sync, mut start, mut shared) = (false, false, false, false);
+    loop {
+        l.next();
+        if l.tok == lex::T::Eof { break }
+        if l.tok != lex::T::Ident { continue }
+        match &src[l.start as usize..l.end as usize] {
+            "thread_local" | "catch_unwind" | "panic_any" | "resume_unwind" | "AssertUnwindSafe" => return true,
+            "thread" => thread = true,
+            "sync" => sync = true,
+            "spawn" | "scope" | "Builder" | "Thread" | "ThreadId" | "JoinHandle" | "ScopedJoinHandle" |
+            "LocalKey" | "park" | "park_timeout" | "current" | "panicking" | "available_parallelism" | "yield_now" => start = true,
+            "Arc" | "Weak" | "Once" | "OnceLock" | "LazyLock" | "Mutex" | "MutexGuard" | "RwLock" |
+            "Condvar" | "mpsc" | "Barrier" | "PoisonError" | "TryLockError" => shared = true,
+            _ => {}
+        }
+    }
+    thread && start || sync && shared
+}

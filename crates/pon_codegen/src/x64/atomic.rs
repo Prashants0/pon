@@ -50,6 +50,9 @@ fn load_zext(out: &mut Vec<u8>, ty: Ty, dst: u8) {
 pub fn emit(out: &mut Vec<u8>, op: AtomicOp, ty: Ty, order: u64, _failure: u64) {
     use AtomicOp::*;
     if op == CompilerFence {
+        if order == pon_ir::SPIN {
+            out.extend([0xf3, 0x90]); // pause
+        }
         return;
     }
     if op == Fence {

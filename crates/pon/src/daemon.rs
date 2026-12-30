@@ -249,7 +249,9 @@ impl Daemon {
             if !run.is_done() { continue; }
             let Job::Tests { run, path, .. } = std::mem::replace(&mut c.job, Job::Answered) else { unreachable!() };
             if let Some((_, engine)) = self.files.iter_mut().find(|(p, _)| Some(p) == path.as_ref()) {
-                for sym in run.passed() { engine.record_pass(sym, run.generation); }
+                // Each has numbers of its own. If the other one is a newer one, its generations are too.
+                let engine = if run.another { engine.for_tests.as_deref_mut() } else { Some(engine) };
+                if let Some(engine) = engine { for sym in run.passed() { engine.record_pass(sym, run.generation); } }
             }
             c.answer(run.finish(), &self.queue);
         }

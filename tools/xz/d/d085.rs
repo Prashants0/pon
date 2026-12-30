@@ -1,0 +1,2 @@
+use std::sync::*; use std::sync::mpsc::*; use std::sync::atomic::*; use std::thread; use std::rc::Rc; use std::cell::*; use std::time::Duration; use std::panic::*; use std::collections::*;
+static L: LazyLock<HashMap<i32,String>> = LazyLock::new(||{ println!("made"); (0..3).map(|i|(i,format!("v{i}"))).collect() }); fn main(){ println!("start"); let hs:Vec<_>=(0..3).map(|i|thread::spawn(move||L[&i].clone())).collect(); for h in hs { println!("{}",h.join().unwrap()); } }

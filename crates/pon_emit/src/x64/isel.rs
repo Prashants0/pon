@@ -692,7 +692,7 @@ pub fn run(is: &mut Isel, f: &Func, cfg: &Cfg) {
                     need_vreg[cb.0 as usize] = true;
                 }
                 None => {
-                    if let Term::Branch { cond, .. } = f.blocks[b as usize].term {
+                    if let Term::Branch { cond, .. } = f.blocks[b as usize].term && !matches!(f.node(cond).op, Op::CallC { f: CFn::Landing, .. }) {
                         uses[cond.0 as usize] += 1;
                         need_vreg[cond.0 as usize] = true;
                     }
@@ -1493,7 +1493,9 @@ impl<'a> XSel<'a> {
                 }
                 None => {
                     let Term::Branch { cond, .. } = self.f.blocks[b as usize].term else { unreachable!() };
-                    let cv = self.vreg(cond);
+                    // The normal edge is unconditional. The exceptional one
+                    // remains in the CFG so its values stay live at the call.
+                    let cv = if matches!(self.f.node(cond).op, Op::CallC { f: CFn::Landing, .. }) { NONE } else { self.vreg(cond) };
                     self.is.code.push(Mi { k: K::Branch, fl: 0, enc: NONE, d: NONE, a: cv, b: NONE, c: NONE, n: 0 });
                 }
             },
@@ -1933,14 +1935,18 @@ impl<'a> XSel<'a> {
                 let list: Vec<Arg> = self.f.args(args).iter().map(|&u| self.arg(u)).collect();
                 self.push_call(d, None, &list, 0);
             }
+            Op::CallC { f: CFn::Landing, .. } => {}
             Op::CallC { f: cfn, args } => {
                 let d = if ty != Ty::Unit && self.uses[v.0 as usize] > 0 { self.vreg(v) } else { NONE };
                 let list: Vec<Arg> = self.f.args(args).iter().map(|&u| self.arg(u)).collect();
                 let target = match cfn {
+                    CFn::Malloc | CFn::Realloc | CFn::Free if pon_ir::threads() => Target::Import(Import::C(cfn)),
                     CFn::Malloc => Target::Runtime(Runtime::Malloc),
                     CFn::Realloc => Target::Runtime(Runtime::Realloc),
                     CFn::Free => Target::Runtime(Runtime::Free),
                     CFn::Abort => Target::Runtime(Runtime::Abort),
+                    CFn::Attempt => Target::Runtime(Runtime::Attempt),
+                    CFn::Block => Target::Runtime(Runtime::Block),
                     c => Target::Import(Import::C(c)),
                 };
                 self.push_call(d, Some(target), &list, 0);

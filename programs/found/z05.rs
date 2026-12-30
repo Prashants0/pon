@@ -1,5 +1,4 @@
 // rustc --edition=2024 (debug and -O): exits 101, stdout "flushed-on-panic\n".
-// Pon (debug and --release): exits 101, stdout "" (aborting panic skips BufWriter::drop).
 use std::io::{self, BufWriter, Write};
 fn main() {
     let mut w = BufWriter::new(io::stdout());

@@ -1,0 +1,2 @@
+use std::sync::*; use std::sync::mpsc::*; use std::sync::atomic::*; use std::thread; use std::rc::Rc; use std::cell::*; use std::time::Duration; use std::panic::*;
+struct D(u8); impl Drop for D{fn drop(&mut self){println!("d{}",self.0); if self.0==1{panic!("in drop")}}} fn main(){ let r=thread::spawn(||{let _v=vec![D(0),D(1),D(2)]; let _w=D(3);}).join(); println!("{}",r.is_err()); let r=catch_unwind(||{let _t=(D(1),D(4)); let _x=D(5);}); println!("{}",r.is_err()); }

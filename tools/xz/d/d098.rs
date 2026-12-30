@@ -1,0 +1,3 @@
+use std::sync::*; use std::sync::mpsc::*; use std::sync::atomic::*; use std::thread; use std::rc::Rc; use std::cell::*; use std::time::Duration; use std::panic::*; use std::collections::*;
+struct D(i32); impl Drop for D { fn drop(&mut self) { println!("d{}", self.0) } }
+fn main(){ let r=catch_unwind(||{ let v:Vec<D>=(1..5).map(|i|{ if i==4 { panic!() } D(i) }).collect(); v.len() }); println!("{}",r.is_err()); let mut m=HashMap::new(); let r=catch_unwind(AssertUnwindSafe(||{ m.insert(1,D(8)); m.entry(2).or_insert_with(||{ if true { panic!() } D(9) }); })); println!("{} {}",r.is_err(),m.len()); }

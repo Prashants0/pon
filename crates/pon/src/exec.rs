@@ -73,16 +73,16 @@ impl Times {
 
 fn runtime(platform: Platform) -> &'static [(Runtime, CompiledFn)] {
     if platform == Platform::host() {
-        static R: OnceLock<Vec<(Runtime, CompiledFn)>> = OnceLock::new();
-        R.get_or_init(|| pon_codegen::runtime_for(platform))
+        static R: [OnceLock<Vec<(Runtime, CompiledFn)>>; 3] = [const { OnceLock::new() }; 3];
+        R[pon_ir::cleanup() as usize + pon_ir::threads() as usize].get_or_init(|| pon_codegen::runtime_for(platform))
     } else {
         // Cross-target builds run outside the daemon and exit immediately.
         Box::leak(pon_codegen::runtime_for(platform).into_boxed_slice())
     }
 }
 fn test_runtime() -> &'static [(Runtime, CompiledFn)] {
-    static R: OnceLock<Vec<(Runtime, CompiledFn)>> = OnceLock::new();
-    R.get_or_init(|| pon_codegen::runtime_reporting(pon_link::REPORT_FD as u32))
+    static R: [OnceLock<Vec<(Runtime, CompiledFn)>>; 3] = [const { OnceLock::new() }; 3];
+    R[pon_ir::cleanup() as usize + pon_ir::threads() as usize].get_or_init(|| pon_codegen::runtime_reporting(pon_link::REPORT_FD as u32))
 }
 
 fn failed(req: &Request, code: &str, message: &str) -> Done {
@@ -99,9 +99,6 @@ pub fn execute(
     if !req.target.is_supported() {
         return Step::Done(failed(req, "unsupported", &format!("target `{}` is not implemented yet", req.target.triple())));
     }
-    if pon_ir::cleanup() && req.target.arch() == pon_ir::Arch::X64 {
-        return Step::Done(failed(req, "unsupported", &format!("panic cleanup for target `{}` is not implemented yet", req.target.triple())));
-    }
     if source.len() > (u32::MAX / 2) as usize { return Step::Done(failed(req, "file-too-large", "the file is larger than 2 GB")); }
     let src = match String::from_utf8(source) {
         Ok(s) => s,
@@ -113,21 +110,39 @@ pub fn execute(
             return Step::Done(errors(req, &[d], good, times));
         }
     };
-    let compile_debug = !req.release && req.cmd != Cmd::Check;
+    if req.target == pon_ir::Platform::WinX64 && pon_front::uses_thread_api(&src) {
+        return Step::Done(failed(req, "unsupported", "threads and panic catching are not supported on Windows yet"));
+    }
+    let compile_debug = !req.release && req.cmd != Cmd::Check && !(req.cmd == Cmd::Test && engine.for_tests.is_some());
+    engine.cleanup_request = if req.cmd == Cmd::Check { pon_ir::Cleanup::Off } else {
+        let release = req.release;
+        match std::env::var("PON_TEST_UNWIND").as_deref() {
+            Ok("1") => pon_ir::Cleanup::All { release },
+            Ok("0") => pon_ir::Cleanup::Off,
+            _ => pon_ir::Cleanup::Observable { release },
+        }
+    };
     let Stats { total, redone, scan_ns, compile_ns } = engine.update_file(src, compile_debug, &req.file);
     times.add("scan", Duration::from_nanos(scan_ns));
     times.add("compile", Duration::from_nanos(compile_ns));
     let _ = write!(times.text, " ({redone} of {total} functions)");
-    // Re-check after `update_file` in case cleanup policy is activated dynamically (xk02).
-    if pon_ir::cleanup() && req.target.arch() == pon_ir::Arch::X64 {
-        return Step::Done(failed(req, "unsupported", &format!("panic cleanup for target `{}` is not implemented yet", req.target.triple())));
-    }
-
     let mut diags = engine.diags();
     if matches!(req.cmd, Cmd::Run | Cmd::Build) { diags.extend(engine.missing_main()); }
     if !diags.is_empty() {
         let src = engine.source();
         return Step::Done(errors(req, &diags, src, times));
+    }
+    if req.cmd == Cmd::Test && engine.needs_another() {
+        let (engine, Stats { total, redone, scan_ns, compile_ns }) = engine.for_tests(&req.file);
+        times.add("compile for tests", Duration::from_nanos(scan_ns + compile_ns));
+        let _ = write!(times.text, " ({redone} of {total} functions)");
+        let mut diags = engine.diags();
+        if !diags.is_empty() {
+            for d in &mut diags { d.message.push_str(" (this is so only for `test`, where all code sees the traits and `impl` blocks with `#[cfg(test)]`)") }
+            return Step::Done(errors(req, &diags, engine.source(), times));
+        }
+        engine.ensure_debug_code();
+        return Step::Test(TestRun::new(engine, true, req, times));
     }
 
     if req.release && let Some(main) = engine.main() {
@@ -135,7 +150,7 @@ pub fn execute(
         let n = engine.optimize(main);
         times.add("optimize", t.elapsed());
         let _ = write!(times.text, " ({n} functions)");
-    } else if compile_debug {
+    } else if compile_debug || req.cmd == Cmd::Test {
         engine.ensure_debug_code();
     }
     let t = Instant::now();
@@ -144,10 +159,10 @@ pub fn execute(
             let err = if req.json { String::new() } else { format!("ok: {total} function{} checked\n", plural(total)) };
             Step::Done(Done { err: err + &times.finish(), ..Done::default() })
         }
-        Cmd::Test => Step::Test(TestRun::new(engine, req, times)),
+        Cmd::Test => Step::Test(TestRun::new(engine, false, req, times)),
         Cmd::Build => {
             let main = engine.main().expect("`main` was checked above");
-            match engine.with_program(main, req.release, &req.file, runtime(req.target), |p, nums| pon_link::link(p, Some(&engine.labels(nums)), req.target)) {
+            match engine.with_program(main, req.release, &req.file, runtime(req.target), |p, nums| pon_link::link(p, Some(&engine.labels(nums)), req.target, &pon_codegen::shims_for(req.target))) {
                 Err(e) => Step::Done(failed(req, "link-failed", &e)),
                 Ok(binary) => {
                     times.add("link", t.elapsed());
@@ -340,9 +355,12 @@ struct Running {
 
 /// Runs tests side by side, driven by events from a `Queue`.
 pub struct TestRun {
+    cleanup: pon_ir::Cleanup,
     snapshot: Snapshot,
     /// Identifies the code being tested, for `Engine::record_pass`.
     pub generation: u64,
+    /// Did `Engine::for_tests` make it?
+    pub another: bool,
     file: String,
     json: bool,
     limit: Duration,
@@ -358,12 +376,13 @@ pub struct TestRun {
 }
 
 impl TestRun {
-    fn new(engine: &mut Engine<Real>, req: &Request, times: Times) -> TestRun {
+    fn new(engine: &mut Engine<Real>, another: bool, req: &Request, times: Times) -> TestRun {
         let mut tests = engine.tests();
         let all = tests.len();
         tests.retain(|t| !t.cached || t.expects.ignored);
         TestRun {
-            snapshot: engine.snapshot(false), generation: engine.generation(),
+            cleanup: pon_ir::Cleanup::current(),
+            snapshot: engine.snapshot(false), generation: engine.generation(), another,
             file: req.file.clone(), json: req.json, limit: req.limit, times,
             outcomes: tests.iter().map(|_| None).collect(), skipped: all - tests.len(),
             tests, next: 0, running: vec![], began: Instant::now(), null: None,
@@ -393,6 +412,7 @@ impl TestRun {
 
     fn start(&mut self, test: usize, queue: &Queue, cwd: Option<RawFd>) -> Result<(), String> {
         let text = |e: std::io::Error| e.to_string();
+        self.cleanup.select();
         let image = Image::load(&self.snapshot.program(self.tests[test].sym, &self.file, test_runtime()))?;
         if self.null.is_none() {
             self.null = Some(std::fs::File::open("/dev/null").map_err(text)?.into());

@@ -67,6 +67,8 @@ impl Look<'_, '_, '_> {
             K::Index if !matches!(self.tt.kind(self.behind(n.a)), Some(Kind::Array | Kind::Slice)) => never("this takes an element with a function of a trait"),
             _ if id == self.c.turned => never("this turns a Vec or String into a reference to its elements with a function of a trait"),
             K::Deref if !self.tt.is_ref(self.ty(n.a)) && self.ty(n.a) != REF_STR && self.tt.boxed(self.ty(n.a)).is_none() => never("this goes through a pointer with a function of a trait"),
+            K::Raw if matches!(n.op, special::SIZE | special::ALIGN) => None,
+            K::Raw if n.op == special::PTR_CAST => if self.ty(id) == USIZE { never("this makes a number of a pointer") } else { None },
             K::Raw => here("this"),
             K::Call => self.call(self.c.calls.iter().find(|c| c.node == id).map_or(SymId(n.a), |c| c.sym)),
             K::Method if matches!(n.op, BY_VALUE | BY_REF | BY_MUT) => self.call(self.c.calls.iter().find(|c| c.node == id).map_or(SymId(self.p.extra[n.b as usize - 1]), |c| c.sym)),
@@ -97,6 +99,7 @@ impl Look<'_, '_, '_> {
         if is_std(sym) && (STD.contains(&name) || name.split_once("::").is_some_and(|(t, f)| number(t) && f != "clamp")) { return None }
         if self.tt.sigs.function(sym).is_some_and(|f| f.fixed.is_some()) { return None }
         if name == "range" { return Some(Reason::NotHere("a range".into(), Some("use a `while` loop with an index instead"))) }
+        if is_std(sym) && is_later(name) { return Some(Reason::NotHere(format!("calling `{}`", crate::names::shown(name)).into(), None)) }
         Some(Reason::Call(name.into()))
     }
 
@@ -167,6 +170,15 @@ impl Look<'_, '_, '_> {
     }
 }
 
+/// Functions that are `const` in Rust, but not yet here.
+fn is_later(name: &str) -> bool {
+    let of = name.split_once("::").map_or("", |n| n.0);
+    matches!(of, "RawConst" | "RawMut" | "NonNull" | "ManuallyDrop" | "MaybeUninit")
+        || matches!(name, "ptr_read" | "read_unaligned" | "read_volatile" | "ptr_write" | "write_unaligned" | "write_volatile" | "write_bytes" | "ptr_copy" | "ptr_copy_apart"
+            | "ptr_swap" | "ptr_replace" | "ptr_from_ref" | "ptr_from_mut" | "from_raw_parts" | "from_raw_parts_mut" | "slice_from_ref" | "slice_from_mut" | "from_utf8_unchecked"
+            | "[]::as_ptr" | "[]::as_mut_ptr" | "[]::get_unchecked" | "[]::get_unchecked_mut" | "str::as_ptr" | "Vec::as_ptr" | "Vec::as_mut_ptr" | "Option::unwrap_unchecked"
+            | "forget" | "size_of_val" | "align_of_val" | "mem_zeroed" | "spin_loop")
+}
 /// Functions of the library that are `const`, besides those of the integers.
 const STD: [&str; 85] = [
     "f64::clamp", "f64::copysign", "f64::fract", "f64::from_be_bytes", "f64::from_bits", "f64::from_le_bytes", "f64::from_ne_bytes",

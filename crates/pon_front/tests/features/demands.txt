@@ -53,3 +53,12 @@ ok | fn g<X: 'static>(x: X) {} fn f<J: Iterator>(mut i: J) where J::Item: 'stati
 borrowed-too-short | fn g<X: 'static>(x: X) {} fn f<J: Iterator>(mut i: J) { g(i.next()) } fn main() { f(0..2); println!("ok"); }
 ok | fn f<J: Iterator>(i: J) where Vec<J::Item>: 'static {} fn main() { f(0..2); println!("ok"); }
 ok | trait Tr { fn f<I: Iterator>(&self, i: I) where I: 'static; } struct S; impl Tr for S { fn f<J: Iterator>(&self, i: J) where J::Item: 'static, J: 'static {} } fn main() { S.f(0..2); println!("ok"); }
+unknown-type | fn f<J>(i: J) where J::Item: 'static {} fn main() { f(0..2); }
+unknown-type | trait Tr { fn f<I: Iterator>(&self, i: I) where I::Item: 'static; } struct S; impl Tr for S { fn f<J>(&self, i: J) where J::Item: 'static {} } fn main() { S.f(0..2); println!("ok"); }
+unknown-type | fn f<J: Clone>(i: J) where J::Item: 'static {} fn main() { f(0..2); }
+unknown-type | struct S<J>(J) where J::Item: 'static; fn main() { }
+unknown-type | fn f<'a, J>(i: J) where J::Item: 'a {} fn main() { }
+unknown-type | trait Q<T> where T::Item: 'static {} fn main() { }
+unknown-type | fn f<J: Iterator>(i: J) where J::Item: 'static, J::Other: 'static {} fn main() { f(0..2); }
+missing-trait | fn f<J>(i: J) where <J as Iterator>::Item: 'static {} fn main() { }
+unknown-type | fn f<J>(i: J) where J::Item: Clone {} fn main() { }

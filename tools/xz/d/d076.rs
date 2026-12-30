@@ -1,0 +1,2 @@
+use std::sync::*; use std::sync::mpsc::*; use std::sync::atomic::*; use std::thread; use std::rc::Rc; use std::cell::*; use std::time::Duration; use std::panic::*; use std::collections::*;
+thread_local!{ static X: Cell<i32> = Cell::new(0); } struct S; impl Drop for S { fn drop(&mut self){ X.set(X.get()+1); println!("x{}",X.get()); } } thread_local!{ static S1: S = S; } fn main(){ thread::spawn(||{ S1.with(|_|()); let _a=S; }).join().unwrap(); }
