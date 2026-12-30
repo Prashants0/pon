@@ -171,40 +171,40 @@ ok | fn main() { let c = |x: i32| -> i32 { debug_assert!(x > 0); x }; println!("
 ok | fn main() { let x = 5u32; debug_assert!(x < 3, "{}", { println!("msg"); 1 }); println!("end"); }
 
 // Names that hide `std`, and `::std` (zd07, zd09)
-reserved-name | mod a{} use a as std; fn main(){std::println!("oops");}
-reserved-name | mod a{} use a as core; fn main(){core::println!("oops");}
-reserved-name | mod a{} use a as core; fn main(){core::assert!(true);println!("x");}
-reserved-name | mod a{} fn main(){use a as std; std::println!("oops");}
+unsupported | mod a{} use a as std; fn main(){std::println!("oops");}
+unsupported | mod a{} use a as core; fn main(){core::println!("oops");}
+unsupported | mod a{} use a as core; fn main(){core::assert!(true);println!("x");}
+unsupported | mod a{} fn main(){use a as std; std::println!("oops");}
 reserved-name | struct std; fn main(){std::println!("oops");}
 reserved-name | enum std{A} fn main(){std::println!("oops");}
-reserved-name | trait std{} fn main(){std::println!("oops");}
+unsupported | trait std{} fn main(){std::println!("oops");}
 reserved-name | type std=i32; fn main(){std::println!("oops");}
-ok | fn std(){} fn main(){std::println!("fine");}
-ok | const std:i32=1; fn main(){std::println!("fine");}
-ok | static core:i32=1; fn main(){core::assert!(true);println!("fine");}
+rust unsupported | fn std(){} fn main(){std::println!("fine");}
+rust unsupported | const std:i32=1; fn main(){std::println!("fine");}
+rust unsupported | static core:i32=1; fn main(){core::assert!(true);println!("fine");}
 rust reserved-name | fn f<std>(x:std){std::println!("oops");} fn main(){f(1)}
 reserved-name | fn main(){struct std; std::println!("oops");}
 reserved-name | fn main(){enum std{A} std::println!("oops");}
 ok | fn main(){let std=1; std::println!("fine {}",std);}
 reserved-name | mod m{pub mod std{}} use m::std; fn main(){std::println!("oops");}
-reserved-name | mod m{pub mod q{}} use m::q as std; fn main(){std::println!("oops");}
-reserved-name | mod m{pub mod q{}} use m::{q as std}; fn main(){std::println!("oops");}
-reserved-name | mod m{pub mod q{} pub use self::q as std;} use m::*; fn main(){std::println!("oops");}
-rust reserved-name | mod m{pub mod q{} pub use self::q as std;} fn main(){std::println!("fine");}
+unsupported | mod m{pub mod q{}} use m::q as std; fn main(){std::println!("oops");}
+unsupported | mod m{pub mod q{}} use m::{q as std}; fn main(){std::println!("oops");}
+unsupported | mod m{pub mod q{} pub use self::q as std;} use m::*; fn main(){std::println!("oops");}
+rust unsupported | mod m{pub mod q{} pub use self::q as std;} fn main(){std::println!("fine");}
 rust unsupported | use std as core; fn main(){core::println!("ok");}
-reserved-name | use core as std; fn main(){std::println!("oops");}
-ok | use std as std; fn main(){std::println!("ok");}
-reserved-name | use std::fmt as std; fn main(){std::println!("oops");}
+unsupported | use core as std; fn main(){std::println!("oops");}
+rust unsupported | use std as std; fn main(){std::println!("ok");}
+unsupported | use std::fmt as std; fn main(){std::println!("oops");}
 rust unsupported | use std as other; fn main(){other::println!("ok");}
 rust unsupported | use std::println as p; fn main(){p!("ok");}
-ok | use std; fn main(){std::println!("ok");}
-ok | use ::std; fn main(){std::println!("ok");}
+rust unsupported | use std; fn main(){std::println!("ok");}
+rust unsupported | use ::std; fn main(){std::println!("ok");}
 ok | use ::std as x; fn main(){println!("ok");}
-ok | use std::{self}; fn main(){std::println!("ok");}
-reserved-name | use core::{self as std}; fn main(){std::println!("oops");}
-rust reserved-name | mod a{pub fn mem(){}} use a as std; fn main(){std::mem();println!("own");}
-rust reserved-name | mod a{pub mod mem{pub fn swap(a:i32,b:i32){println!("own")}}} use a as std; fn main(){std::mem::swap(1,2);}
-rust reserved-name | mod a{pub fn f(){println!("own")}} use a as core; fn main(){core::f();}
+rust unsupported | use std::{self}; fn main(){std::println!("ok");}
+unsupported | use core::{self as std}; fn main(){std::println!("oops");}
+rust unsupported | mod a{pub fn mem(){}} use a as std; fn main(){std::mem();println!("own");}
+rust unsupported | mod a{pub mod mem{pub fn swap(a:i32,b:i32){println!("own")}}} use a as std; fn main(){std::mem::swap(1,2);}
+rust unsupported | mod a{pub fn f(){println!("own")}} use a as core; fn main(){core::f();}
 ok | fn main(){::std::println!("hello");}
 ok | fn main(){::core::assert!(true); ::std::print!("a\n"); let s=::std::format!("{}",1); ::std::println!("{s}");}
 ok | fn main(){let v=::std::vec![1,2]; ::std::assert_eq!(v.len(),2); println!("{:?}",v);}

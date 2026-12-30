@@ -1654,13 +1654,19 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
             let r = if matches!(n.kind, K::Neg | K::Not) { l } else { ty(self, n.b) };
             // What a number without a type gives is only known once it has one, not by what the result is used for.
             let both = self.number_in(l).is_some() && (self.number_in(r).is_some() || matches!(n.kind, K::Neg | K::Not)) || matches!(n.op, 8 | 9) && self.number_in(r).is_some();
-            if !all && (self.is_open_var(l) || n.op < CMP && self.is_open_var(self.behind(l)) || self.is_open_var(r) || both) { self.open.push((id, out)); continue }
+            if !all && (self.is_open_var(l) || n.op < CMP && self.is_open_var(self.behind(l)) || self.is_open_var(r) || both
+                || n.kind == K::Bin && n.op >= CMP && self.comparison_waits(l, r, n.op >= CMP + 2)
+                || n.kind == K::AssertCmp && self.comparison_waits(l, r, false)) {
+                self.open.push((id, out));
+                continue;
+            }
             let heavy = self.heavy;
             let t = match n.kind {
                 K::Neg | K::Not => {
                     if let Some((t, default)) = self.number_in(l) { self.unify(t, default); }
                     self.unary_of(id, n, self.res(l))
                 }
+                K::AssertCmp => { self.assert_types(n, id, l, r); UNIT }
                 K::Bin if self.is_open_var(l) && l == r && n.op >= CMP => BOOL,
                 K::Bin => self.operator(id, n.op, "", (n.start, n.end), (n.a, l), (n.b, r)),
                 _ => { self.compound(id, n, l, r); continue }
@@ -1724,6 +1730,49 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
         self.res(r)
     }
 
+    /// A bound on the elements also decides a comparison behind matching
+    /// references and lists. With several candidates leave the operand open
+    /// for a later constraint, instead of assuming the two types are equal.
+    fn comparison_waits(&mut self, mut l: Tv, mut r: Tv, order: bool) -> bool {
+        if r < DEF && !self.is_open_var(r) { return false }
+        let mut list = false;
+        loop {
+            if let (Some((_, x)), Some((_, y))) = (self.pointee(l), self.pointee(r)) {
+                (l, r) = (x, y);
+                continue;
+            }
+            if !order {
+                let element = |t| {
+                    let d = self.tt.get(t)?;
+                    match d.kind {
+                        Kind::Vec | Kind::Array | Kind::Slice => Some(self.res(d.elem)),
+                        Kind::Ref | Kind::RefMut => self.tt.get(self.res(d.elem)).filter(|d| matches!(d.kind, Kind::Slice | Kind::Array)).map(|d| self.res(d.elem)),
+                        _ => None,
+                    }
+                };
+                if let (Some(x), Some(y)) = (element(l), element(r)) {
+                    (l, r, list) = (x, y, true);
+                    continue;
+                }
+            }
+            break;
+        }
+        if list && self.is_open_var(l) && !self.last { return true }
+        // A copy of a generic function no longer has the parameter's
+        // bounds. Leave an unknown element beside a parameter to equates,
+        // which diagnoses it in the template instead of failing in a copy.
+        if !self.is_open_var(r) || list && is_param(l) { return false }
+        if self.is_int_var(l) { l = I32 } else if is_var(l) && self.is_float(l) { l = F64 }
+        let of = instance::known_sym(if order { Known::PartialOrd } else { Known::PartialEq } as usize);
+        if self.tt.givens.iter().any(|g| g.of == of && self.tt.same(g.args[0], l)) {
+            self.tt.ask(&Trait { of, args: vec![l, r] }, 0);
+            return self.is_open_var(self.res(r));
+        }
+        if !self.sigs.has_impls() || !self.sigs.has_own_impl(of, self.tt.tests) { return false }
+        if l >= PRIMS && self.tt.as_struct(l).is_none() && !matches!(self.tt.kind(l), Some(Kind::Tuple | Kind::Option | Kind::Result)) { return false }
+        self.tt.other_comparison(&Trait { of, args: vec![l, r] })
+    }
+
     /// Something that is only looked at.
     fn operand(&mut self, id: u32) -> Tv { self.brief = id; self.any(id, Exp::None) }
 
@@ -1742,8 +1791,11 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
         let (mut lt, mut rt) = (self.res(l.1), self.res(r.1));
         let cmp = op >= CMP;
         if cmp { rt = self.compared_with(lt, rt, op >= CMP + 2) }
+        let ambiguous = cmp && self.comparison_waits(lt, rt, op >= CMP + 2);
+        if cmp && is_var(rt) { rt = self.res(rt) }
+        if ambiguous && self.last { self.unknown_type(r.0); return BOOL }
         let behind = !cmp && self.is_open_var(self.behind(lt));
-        if (behind || self.is_open_var(lt) || self.is_open_var(rt) && !(cmp && lt < PRIMS)) && ![lt, rt].iter().any(|t| *t == ERR || *t == NEVER) && eq.is_empty() && self.node(id).kind == K::Bin && !self.last {
+        if (ambiguous || behind || self.is_open_var(lt) || self.is_open_var(rt) && !(cmp && lt < PRIMS)) && ![lt, rt].iter().any(|t| *t == ERR || *t == NEVER) && eq.is_empty() && self.node(id).kind == K::Bin && !self.last {
             let t = self.put_off(id);
             if !cmp { return t }
             self.unify(t, BOOL);
@@ -2005,8 +2057,11 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
                 self.unknown_type(node);
                 return false;
             }
-            // A number on the left settles what is on the right, because it can be compared
-            // with nothing else.
+            // These containers compare only with their own type, even if
+            // their contents (for example String) have other comparisons.
+            if self.is_open_var(b) && (matches!(self.tt.kind(a), Some(Kind::Tuple | Kind::Option | Kind::Result)) || self.tt.boxed(a).is_some()) {
+                return self.unify(a, b);
+            }
             if self.is_unknown(a) && !self.is_unknown(b) || self.is_unknown(b) && a >= STRUCT && !self.is_unknown(a) {
                 self.report("unknown-type", self.span(node), "the type of the elements cannot be told here; to test for nothing, use `.is_empty()`".into(), None);
                 return false;
@@ -2464,7 +2519,7 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
 
     #[cold]
     fn private(&mut self, t: Tv, at: (u32, u32)) {
-        let m = format!("`{}` of `{}` is private, so only the module that it stands in can use it", self.text(at), self.show(t));
+        let m = format!("`{}` of `{}` is private here; write `pub` before it, or use it in the module that it stands in", self.text(at), self.show(t));
         self.report("private", at, m, None);
     }
     #[cold]
@@ -3069,7 +3124,7 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
         }
         let known = |m: &&builtin::Method| m.on & groups != 0;
         let mut has: Vec<&str> = builtin::METHODS.iter().filter(known).map(|m| m.name).collect();
-        for of in self.kind_names(t) { if of.std { has.extend(crate::instance::std_members(&of.name)) } }
+        for of in self.kind_names(t) { if of.std { has.extend(crate::instance::std_members(of.name)) } }
         let sign = self.is_int(t) && shown == "abs";
         // What Rust has is no misspelling of something else.
         let near = if real || sign { None } else if has.contains(&"len") && matches!(name, b"length" | b"size" | b"count") { Some("len".into()) } else { suggest(name, has.iter().map(|n| n.as_bytes())) };
@@ -3087,7 +3142,7 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
     /// Has a type this method in Rust?
     fn in_rust(&mut self, t: Tv, name: &str) -> bool {
         let mut of = self.kind_names(t);
-        crate::rust_names::of_all(name) || of.any(|n| (n.std || t < STRUCT) && crate::rust_names::method(&n.name, name))
+        crate::rust_names::of_all(name) || of.any(|n| (n.std || t < STRUCT) && crate::rust_names::method(n.name, name))
             || crate::rust_names::method("Iterator", name) && self.tt.is_iterator(t)
     }
     /// rustc wants the receiver's type settled before a method call.
@@ -4473,8 +4528,16 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
         let r = self.operand(n.b);
         // Both are looked at until the message is done.
         self.c.needs_flow |= [n.b, n.c].iter().any(|&i| i != NONE && self.p.nodes[i as usize].flags & ASG != 0);
-        let lt = self.res(l);
+        self.assert_types(n, id, self.res(l), self.res(r));
+    }
+
+    fn assert_types(&mut self, n: Node, id: u32, lt: Tv, r: Tv) {
         let rt = self.compared_with(lt, r, false);
+        if self.comparison_waits(lt, rt, false) {
+            if self.last { self.unknown_type(n.b) } else { self.open.push((id, UNIT)) }
+            return;
+        }
+        let rt = self.res(rt);
         // As for `==`, a right side that never finishes is fine beside a known type.
         let known = lt < PRIMS && lt != UNIT;
         for (node, t) in [(n.a, lt), (n.b, rt)] {

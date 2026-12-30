@@ -725,7 +725,7 @@ impl<'a> Parser<'a> {
                 self.diags.push(diag("duplicate-name", i.at.0, i.at.1, format!("`{}` is defined more than once", i.name)));
             }
             // A function is no name of a type.
-            let spaces = if i.path.starts_with("std::") { crate::names::spaces(&i.path) } else { [true; 2] };
+            let spaces = if crate::names::in_library(&i.path) { crate::names::spaces(&i.path) } else { [true; 2] };
             if spaces[Space::Type as usize] {
                 let mut before = String::new();
                 for t in &self.types[types..] { before.push(' '); t.0.write(&mut before) }

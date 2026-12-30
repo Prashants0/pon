@@ -86,9 +86,12 @@ const CLEAR: u8 = 4;
 pub(crate) const ALIGN: u8 = 8;
 pub(crate) const NUMBER: u8 = 16;
 const SAID: u8 = 32;
-/// From where something can be seen: only its own module, everywhere, everywhere in the file, or the module around.
+/// From where something can be seen: only its own module, everywhere, everywhere in the program, or so many modules further out.
 #[derive(Clone, Copy, PartialEq, Default, Debug)]
-pub enum Open { #[default] No, All, File, Above }
+pub enum Open { #[default] No, All, File, Up(u8) }
+impl Open {
+    pub fn up(self) -> u8 { match self { Open::No => 0, Open::Up(n) => n, Open::All | Open::File => crate::OPEN } }
+}
 
 #[inline(always)]
 
@@ -153,6 +156,7 @@ pub fn attribute(lx: &mut Lexer, diags: &mut Vec<Diag>, attrs: &mut Attrs) -> bo
     let name = text(lx);
     let mut ok = false;
     let mut msg = "only `#[test]`, `#[inline]`, `#[inline(never)]`, `#[inline(always)]`, `#[allow(..)]`, `#[derive(..)]`, `#[repr(..)]`, `#[cfg(test)]`, `#[should_panic]`, `#[ignore]`, `#[track_caller]` and those for warnings and documentation, such as `#[must_use]`, are supported; other attributes have no replacement";
+    if name == b"path" { msg = "`#[path = ..]` is not supported; leave it out, and put the file where `mod name;` looks for it, which is `name.rs` or `name/mod.rs`" }
     if matches!(name, b"test" | b"inline") {
         lx.next();
         ok = true;
@@ -263,12 +267,12 @@ pub enum Start { Fn, ConstFn, Struct, Enum, Const, Static, Impl, Trait, Type, Us
 
 /// `[pub]` and the keyword of an item, leaving the lexer after it and `line`
 /// set to its 1-based line. On failure, reports it and leaves the offending
-/// token current. `inside`: in an `impl` block.
-pub fn item_start(lx: &mut Lexer, diags: &mut Vec<Diag>, open: &mut Open, line: &mut u32, inside: bool) -> Option<Start> {
+/// token current. `inside`: in an `impl` block. `module`: the path of the one that it stands in, unless what is after `pub` was read before.
+pub fn item_start(lx: &mut Lexer, diags: &mut Vec<Diag>, open: &mut Open, line: &mut u32, inside: bool, module: Option<&str>) -> Option<Start> {
     if lx.tok == T::Pub {
         let at = (lx.start, lx.end);
         lx.next();
-        *open = restricted(lx, diags);
+        *open = restricted(lx, diags, module);
         if lx.tok == T::Impl { diags.push(diag("syntax", at.0, at.1, "`impl` cannot be `pub`".into())) }
     }
     let found = match lx.tok {
@@ -307,17 +311,57 @@ pub fn item_start(lx: &mut Lexer, diags: &mut Vec<Diag>, open: &mut Open, line: 
     None
 }
 
-/// After `pub`: reports and skips `(crate)` and the like.
-fn restricted(lx: &mut Lexer, diags: &mut Vec<Diag>) -> Open {
+/// After `pub`: skips `(crate)` and the like, and says what it means in `module`.
+fn restricted(lx: &mut Lexer, diags: &mut Vec<Diag>, module: Option<&str>) -> Open {
     if lx.tok != T::LParen { return Open::All }
     let (before, start) = (lx.clone(), lx.start);
     lx.next();
-    let open = match text(lx) { b"crate" => Open::File, b"super" => Open::Above, b"self" => Open::No, b"in" => { diags.push(diag("unsupported", start, lx.end, "`pub(in ..)` is not supported; use `pub`, `pub(crate)`, `pub(super)`, or leave it private".into())); *lx = before; skip_group(lx); return Open::No } _ => { *lx = before; return Open::All } };
-    lx.next();
+    let path = text(lx) == b"in";
     // The type of a field can begin with a parenthesis too.
-    if lx.tok != T::RParen { *lx = before; return Open::All }
-    lx.next();
+    if !path && (!matches!(lx.tok, T::Up | T::SelfValue) || { let mut then = lx.clone(); then.next(); then.tok != T::RParen }) { *lx = before; return Open::All }
+    if path { lx.next() }
+    let found = modules_out(lx, module);
+    let open = match found {
+        Ok(open) if lx.tok == T::RParen => { lx.next(); return open }
+        Ok(_) => { diags.push(unexpected(lx, "`)`")); Open::No }
+        Err(m) => { diags.push(diag("syntax", start, lx.end, m.into())); Open::No }
+    };
+    *lx = before;
+    skip_group(lx);
     open
+}
+/// `crate`, `self`, `super`, or a path of more of these and names. It must lead to `module` or one around that,
+/// by their own names: what a `use` calls them does not count.
+fn modules_out(lx: &mut Lexer, module: Option<&str>) -> Result<Open, &'static str> {
+    const BEGIN: &str = "after `in`, a path that begins with `crate`, `self` or `super` must stand";
+    const OTHER: &str = "this must be the module that it stands in or one around that";
+    // A block is no module, and no path leads to one that stands in it.
+    let mut around: Vec<&str> = vec![];
+    let mut inside = false;
+    for m in module.into_iter().flat_map(|m| m.split(SEP)).filter(|m| !m.is_empty()) {
+        if m.contains(crate::modules::BLOCK) { inside = true } else { around.push(if std::mem::take(&mut inside) { "" } else { m }) }
+    }
+    let (mut at, mut named) = (None, false);
+    loop {
+        let word = text(lx);
+        at = Some(match (word, at) {
+            (b"crate", None) => 0,
+            (b"self", None) => around.len(),
+            (b"super", _) if !named => match at.unwrap_or(around.len()) { 0 if module.is_some() => return Err("there is no module around this"), n => n.saturating_sub(1) },
+            (_, None) => return Err(BEGIN),
+            (_, Some(n)) if lx.tok == T::Ident => {
+                named = true;
+                if module.is_some() && around.get(n).is_none_or(|m| m.as_bytes() != word) { return Err(OTHER) }
+                n + 1
+            }
+            _ => return Err(OTHER),
+        });
+        lx.next();
+        if lx.tok != T::PathSep { break }
+        lx.next();
+    }
+    let at = at.unwrap_or(0);
+    Ok(match around.len().saturating_sub(at) { _ if at == 0 => Open::File, 0 => Open::No, n => Open::Up(n as u8) })
 }
 
 /// Everything from the function's name up to, but not including, `{`. Stops at the first
@@ -461,8 +505,8 @@ pub struct FieldAt { pub name: (u32, u32), pub ty: (u32, u32) }
 
 /// The rest of a struct or enum after the keyword, which ends just after its `}`.
 /// None after an error that left the lexer somewhere inside. The name's place
-/// goes into `name`, and those of the fields and variants into `at`.
-pub fn struct_decl<'a>(lx: &mut Lexer, diags: &mut Vec<Diag>, choice: bool, attrs: &Attrs, mods: Option<(&'a Modules, u16)>, name: &mut (u32, u32), at: &mut Vec<FieldAt>) -> Option<StructSig> {
+/// goes into `name`, and those of the fields and variants into `at`. `module`: as in `item_start`.
+pub fn struct_decl<'a>(lx: &mut Lexer, diags: &mut Vec<Diag>, choice: bool, attrs: &Attrs, mods: Option<(&'a Modules, u16)>, module: Option<&str>, name: &mut (u32, u32), at: &mut Vec<FieldAt>) -> Option<StructSig> {
     if lx.tok != T::Ident { diags.push(unexpected(lx, if choice { "an enum name" } else { "a struct name" })); return None }
     *name = (lx.start, lx.end);
     if prim(text(lx)).is_some() || matches!(text(lx), b"str" | b"String" | b"Vec" | b"Option" | b"Result" | b"std" | b"core") {
@@ -485,7 +529,7 @@ pub fn struct_decl<'a>(lx: &mut Lexer, diags: &mut Vec<Diag>, choice: bool, attr
     let mut sig = StructSig { fields: vec![], variants: None, form, derives: if attrs.traits == 0 && attrs.derive.is_some() { crate::NOTHING_DERIVED } else { attrs.traits | if attrs.copied { crate::CLONE_COPIES } else { 0 } }, numbers: attrs.repr.number.unwrap_or(Prim::Isize), repr: attrs.repr.said(), generics: None, clone_at: (0, 0) };
     if let (Some((s, e)), Err(m)) = (attrs.repr.at, attrs.repr.fits(choice)) { diags.push(diag("bad-attribute", s, e, m.into())) }
     if !choice {
-        if form != Form::Plain { sig.fields = fields(lx, diags, &mut scope, if form == Form::Tuple { T::RParen } else { T::RBrace }, at)? }
+        if form != Form::Plain { sig.fields = fields(lx, diags, &mut scope, if form == Form::Tuple { T::RParen } else { T::RBrace }, at, Some(module))? }
         if form == Form::Tuple && !where_clauses(lx, diags, &mut scope) { return None }
         if form != Form::Named { if lx.tok != T::Semi { diags.push(unexpected(lx, "`;`")); return None } lx.next() }
         if scope.gen_.types.len() > scope.gen_.numbers.len() { sig.derives &= !crate::CLONE_COPIES }
@@ -511,8 +555,8 @@ pub fn struct_decl<'a>(lx: &mut Lexer, diags: &mut Vec<Diag>, choice: bool, attr
         places.push(place);
         let before = diags.len();
         let (form, fields) = match lx.tok {
-            T::LParen => (Form::Tuple, values(lx, diags, &mut scope, T::RParen, at)?),
-            T::LBrace => (Form::Named, values(lx, diags, &mut scope, T::RBrace, at)?),
+            T::LParen => (Form::Tuple, fields(lx, diags, &mut scope, T::RParen, at, None)?),
+            T::LBrace => (Form::Named, fields(lx, diags, &mut scope, T::RBrace, at, None)?),
             _ => (Form::Plain, vec![]),
         };
         if usual && form != Form::Plain { diags.push(diag("bad-attribute", start.0, start.1, "a variant with `#[default]` cannot have fields".into())) }
@@ -796,16 +840,6 @@ fn itself(name: &str, scope: &Scope) -> Type {
     Type::Of(Box::new(Of { name: name.into(), lives, args: (0..g.types.len() as u8).map(Type::Param).collect() }))
 }
 
-/// The fields of a variant, which cannot say that they are public.
-fn values(lx: &mut Lexer, diags: &mut Vec<Diag>, scope: &mut Scope, close: T, at: &mut Vec<FieldAt>) -> Option<Vec<FieldSig>> {
-    let from = at.len();
-    let list = fields(lx, diags, scope, close, at)?;
-    for (_, at) in list.iter().zip(&at[from..]).filter(|f| f.0.public) {
-        let m = format!("everything in an enum is as public as the enum itself; leave out the `pub` before `{}`", shown(&lx.src[at.name.0 as usize..at.name.1 as usize]));
-        diags.push(diag("syntax", at.name.0, at.name.1, m));
-    }
-    Some(list)
-}
 
 /// After a field or variant: a comma, or the end of them.
 fn separated(lx: &mut Lexer, diags: &mut Vec<Diag>, before: usize, what: &str, close: T) -> bool {
@@ -842,21 +876,21 @@ fn documented(lx: &mut Lexer, diags: &mut Vec<Diag>, what: &str, close: T, mark:
     Some(false)
 }
 
-/// The fields in `{ x: i32 }` or `(i32)`, up to just after what closes them.
 /// The name of an item with the modules around it.
 pub fn in_module(mods: Option<(&Modules, u16)>, name: &str) -> String {
     match mods { Some((m, at)) if m.module(at) != 0 => format!("{}{SEP}{name}", m.list[m.module(at) as usize].path), _ => name.into() }
 }
-fn fields(lx: &mut Lexer, diags: &mut Vec<Diag>, scope: &mut Scope, close: T, at: &mut Vec<FieldAt>) -> Option<Vec<FieldSig>> {
+/// The fields in `{ x: i32 }` or `(i32)`, up to just after what closes them. `module`: as in `item_start`, or None in a variant,
+/// whose fields cannot say that they are public.
+fn fields(lx: &mut Lexer, diags: &mut Vec<Diag>, scope: &mut Scope, close: T, at: &mut Vec<FieldAt>, module: Option<Option<&str>>) -> Option<Vec<FieldSig>> {
     lx.next();
     let mut fields: Vec<FieldSig> = Vec::new();
     while documented(lx, diags, "field", close, &mut None)? {
-        let public = lx.tok == T::Pub;
-        let mut public = public;
-        if public {
-            let start = lx.start;
+        let (public, mut open) = ((lx.start, lx.end), 0);
+        if lx.tok == T::Pub {
             lx.next();
-            match restricted(lx, diags) { Open::No => public = false, Open::Above => diags.push(diag("unsupported", start, lx.prev_end, "`pub(super)` is not supported for a field; write `pub(crate)`".into())), _ => {} }
+            open = restricted(lx, diags, module.flatten()).up();
+            if module.is_none() { diags.push(diag_fix("syntax", public.0, public.1, "everything in an enum is as public as the enum itself, so there is no `pub` here".into(), Some(Fix { description: "remove it".into(), start: public.0, end: lx.start, replacement: String::new() }))) }
         }
         let mut field = (lx.start, lx.end);
         let mut s = std::borrow::Cow::from(fields.len().to_string());
@@ -873,7 +907,7 @@ fn fields(lx: &mut Lexer, diags: &mut Vec<Diag>, scope: &mut Scope, close: T, at
         let plain_prim = is_eq_first_type(&ty, lx.src.get(start as usize..lx.prev_end as usize).unwrap_or_default());
         if close == T::RParen { field = (start, lx.prev_end) }
         at.push(FieldAt { name: field, ty: (start, lx.prev_end) });
-        fields.push(FieldSig { name: s.into(), ty, public, plain_prim });
+        fields.push(FieldSig { name: s.into(), ty, open, plain_prim });
         if !separated(lx, diags, before, "fields", close) { return None }
     }
     lx.next();

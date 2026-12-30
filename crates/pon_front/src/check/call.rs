@@ -17,7 +17,7 @@ pub struct Called { pub node: u32, pub key: u32, pub sym: SymId, pub env: Vec<Tv
 
 /// A type that can supply a method, either directly or through a slice.
 pub(super) struct ReceiverName<'a> {
-    pub name: Cow<'a, str>,
+    pub name: &'a str,
     pub std: bool,
     pub part: bool,
 }
@@ -247,13 +247,12 @@ impl<'c, 'p, 's> Checker<'c, 'p, 's> {
         if bounds.is_empty() { return }
         self.tt.at = at;
         let r = self.tt.inside(sym, env.to_vec(), |tt| {
-            let env = tt.frame.env.clone();
             for (i, b) in bounds.iter().enumerate() {
                 let this = tt.resolve_unsized(&b.ty)?;
                 // Nearly every map asks for that.
                 if tt.is_usual_hasher(tt.vars.find(this)) && is_std(sym) && &*b.of.name == "BuildHasher" && b.of.assoc.is_empty() { continue }
                 let (is, assoc) = tt.trait_ref(this, &b.of)?;
-                let by = instance::calls(is.of).map(|_| Rc::new((sym, i, env.clone())));
+                let by = instance::calls(is.of).map(|_| Rc::new((sym, i, env.to_vec())));
                 tt.wants.push(Want { is, assoc, at, by });
             }
             Ok(())
@@ -667,10 +666,10 @@ impl<'c, 'p, 's> Checker<'c, 'p, 's> {
         for ReceiverName { name: owner, std, part: slice } in self.kind_names(t) {
             if slice && !led && !self.tt.frame.std && matches!(self.tt.kind(t), Some(Kind::Vec | Kind::Array | Kind::String)) { continue }
             // Those of texts are others than those of lists.
-            let texts = std && &*owner == "[]" && matches!(name, "join" | "concat") && self.has_texts(t);
-            let full = [&*owner, "::", name, if texts { "_texts" } else { "" }].concat();
+            let texts = std && owner == "[]" && matches!(name, "join" | "concat") && self.has_texts(t);
+            let full = [owner, "::", name, if texts { "_texts" } else { "" }].concat();
             let Some((sym, sig)) = (if std { instance::std_item(&full) } else { self.sigs.lookup(&full) }) else { continue };
-            if std && !texts && !self.tt.frame.std && self.seen(sym) == Seen::No && !(led && self.is_led(&owner, name)) { continue }
+            if std && !texts && !self.tt.frame.std && self.seen(sym) == Seen::No && !(led && self.is_led(owner, name)) { continue }
             let around = match sig { Sig::Fn(f) => f.generics.as_ref().and_then(|g| g.around.as_ref()), _ => None };
             let Some(around) = around else { return Some((sym, vec![])) };
             // Most of the library's are for all types of a kind: `impl<K, V, S> HashMap<K, V, S>`. Then these are known at once.
@@ -701,10 +700,10 @@ impl<'c, 'p, 's> Checker<'c, 'p, 's> {
     /// Search the receiver first, then the slice or str it dereferences to.
     /// Only a displayed library error needs an owned name.
     pub(super) fn kind_names(&self, t: Tv) -> impl Iterator<Item = ReceiverName<'s>> + use<'s> {
-        let std = |name: &'static str| Some(ReceiverName { name: name.into(), std: true, part: false });
-        let part = |name: &'static str| Some(ReceiverName { name: name.into(), std: true, part: true });
+        let std = |name: &'static str| Some(ReceiverName { name, std: true, part: false });
+        let part = |name: &'static str| Some(ReceiverName { name, std: true, part: true });
         let names = if let Some(s) = self.tt.as_struct(t) {
-            [s.closure.is_none().then(|| ReceiverName { name: self.sigs.name(s.sym).into(), std: is_std(s.sym), part: false }), None]
+            [s.closure.is_none().then(|| ReceiverName { name: self.sigs.name(s.sym), std: is_std(s.sym), part: false }), None]
         } else if t < PRIMS {
             [std(crate::item::prim_name(t)), None]
         } else {
@@ -716,12 +715,10 @@ impl<'c, 'p, 's> Checker<'c, 'p, 's> {
                 Some(Kind::Str | Kind::RefStr) => [part("str"), None],
                 Some(Kind::Option) => [std("Option"), None],
                 Some(Kind::Result) => [std("Result"), None],
-                Some(_) => {
-                    let shown = self.tt.show(&self.tt.vars, t);
-                    let last = shown.strip_prefix("std::").and_then(|n| n.rsplit("::").next());
-                    [last.map(|n| ReceiverName { name: n.to_string().into(), std: true, part: false }), None]
-                }
-                None => [None, None],
+                // Only the parse errors have a library name. Formatting a
+                // reference or tuple here walks all its component types.
+                Some(Kind::Fault) => [FAULTS[(t - FAULT) as usize].rsplit("::").next().and_then(std), None],
+                Some(Kind::Ref | Kind::RefMut | Kind::Tuple) | None => [None, None],
             }
         };
         names.into_iter().flatten()
@@ -748,8 +745,10 @@ impl<'c, 'p, 's> Checker<'c, 'p, 's> {
         if !is_std(of) && home.is_none() { return Some(true) }
         let name = self.sigs.name(of);
         let is = |path: &str| if is_std(of) { crate::names::find(&self.whole_path(path)) == Some(name) } else { *path == *name };
-        // In its own `impl`, a trait is always there.
-        if let Some(i) = self.p.scope.owner.filter(|o| o.starts_with('<')).and_then(|o| self.sigs.find(o.as_bytes(), crate::lex::hash(o.as_bytes()))) && let Some(i) = self.tt.impl_sig(i) && self.tt.look_trait(&i.of.name, false) == Some(of) { return Some(true) }
+        // In its own `impl`, a trait is always there, also in what stands in a function of that, unless it is in another `impl`.
+        let owners = self.p.scope.owner.into_iter().chain(home.iter().flat_map(|(m, home)| m.functions(*home)).map(crate::owner));
+        if let Some(o) = owners.filter(|o| !o.is_empty() && self.tt.look_trait(o, false).is_none()).next().filter(|o| o.starts_with('<'))
+            && let Some(i) = self.sigs.find(o.as_bytes(), crate::lex::hash(o.as_bytes())) && let Some(i) = self.tt.impl_sig(i) && self.tt.look_trait(&i.of.name, false) == Some(of) { return Some(true) }
         if is_std(of) && (crate::names::is_prelude(name) || self.is_part_off(of)) { return Some(true) }
         if let Some((m, home)) = home { return if m.brings(home, is) { Some(true) } else { m.may_bring(home, is).then_some(false) } }
         if self.tt.uses_of(is) { return Some(true) }
@@ -924,11 +923,15 @@ impl<'c, 'p, 's> Checker<'c, 'p, 's> {
             _ => vec![],
         };
         // Closures come last, because the others say what they are given.
-        let closures_at: Vec<bool> = (0..n.c).map(|i| self.node(self.p.extra[(n.b + i) as usize]).kind == K::Closure).collect();
+        // Checking can rewrite nodes. Remember the original positions only
+        // when some arguments need a second pass.
+        let closure = |i: u32| self.node(self.p.extra[(n.b + i) as usize]).kind == K::Closure;
+        let closures_at: Vec<bool> = if (0..n.c).any(closure) { (0..n.c).map(closure).collect() } else { vec![] };
         for closures in [false, true] {
+            if closures && closures_at.is_empty() { break }
             for i in 0..n.c as usize {
                 let a = self.p.extra[n.b as usize + i];
-                if closures_at[i] != closures { continue }
+                if !closures_at.is_empty() && closures_at[i] != closures { continue }
                 let want = if right_count { params[i] } else { ERR };
                 if closures { self.select() }
                 let mut r = self.res(want);
@@ -1059,9 +1062,9 @@ impl<'c, 'p, 's> Checker<'c, 'p, 's> {
                 Some(Kind::Vec) => has("Vec") && (!has("[]") || matches!(name, "as_ptr" | "as_mut_ptr")),
                 Some(Kind::String) => has("String") && !has("str"),
                 // What a `Box` has is called by path.
-                _ => self.kind_names(t).next().is_some_and(|n| n.std && (by_path || n.name != "Box") && has(&n.name)),
+                _ => self.kind_names(t).next().is_some_and(|n| n.std && (by_path || n.name != "Box") && has(n.name)),
             };
-            is && !self.kind_names(t).any(|n| !n.part && instance::std_item(&[&*n.name, "::", name].concat()).is_some())
+            is && !self.kind_names(t).any(|n| !n.part && instance::std_item(&[n.name, "::", name].concat()).is_some())
                 && builtin::find(name.as_bytes(), self.groups(t)).is_none_or(|op| !self.is_own_op(t, op) || op == builtin::INT_ABS && is_unsigned(t))
         })
     }
@@ -1235,10 +1238,10 @@ impl<'c, 'p, 's> Checker<'c, 'p, 's> {
         let (t, w) = (self.res(self.c.tys[n.a as usize]), self.res(want));
         if self.is_reference(w) { self.refer(n.a, t, w, true); } else { self.coerce(n.a, t, w); }
         // The receiver becomes the first argument.
-        let args: Vec<u32> = std::iter::once(n.a).chain((0..n.c).map(|i| self.p.extra[(n.b + i) as usize])).collect();
         self.p.extra.extend(name);
         let b = self.p.extra.len() as u32;
-        self.p.extra.extend(args);
+        self.p.extra.push(n.a);
+        self.p.extra.extend_from_within(n.b as usize..(n.b + n.c) as usize);
         let node = &mut self.p.nodes[id as usize];
         (node.kind, node.op, node.b, node.c) = (K::Call, 0, b, n.c + 1);
         let rest = Node { b: b + 1, ..n };

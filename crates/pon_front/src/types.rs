@@ -442,8 +442,8 @@ pub struct Struct {
 pub struct Field<'s> {
     pub name: &'s str,
     pub ty: Tv,
-    /// If it is not `pub`: the type that it is in. See `Types::is_private`.
-    pub closed: Option<SymId>,
+    /// If it is not `pub`: the type that it is in, and `FieldSig::open`. See `Types::is_private`.
+    pub closed: Option<(SymId, u8)>,
 }
 pub struct Variant<'s> {
     pub name: &'s str,
@@ -880,7 +880,7 @@ impl<'s> Types<'s> {
         self.fields_of(s).iter().position(|f| f.name.as_bytes() == name && !self.is_private(f))
     }
     /// Can this field not be seen from here? The same type may be looked at from several modules.
-    pub fn is_private(&self, f: &Field) -> bool { f.closed.is_some_and(|of| !self.sees_all(of)) }
+    pub fn is_private(&self, f: &Field) -> bool { f.closed.is_some_and(|(of, open)| !self.sees_all(of) && !(open > 0 && self.sees_field(of, open))) }
     pub fn fields_of(&self, s: &Struct) -> &[Field<'s>] { self.needs(s); &self.fields[s.first as usize..(s.first + s.count) as usize] }
 
     /// What this is made of is asked for, so it should be known.
@@ -988,8 +988,8 @@ impl<'s> Types<'s> {
         match self.sigs.name(s.sym) {
             "FlatMap" | "Flatten" if self.is_loud(vars, t) => true,
             "Rev" => self.tells(vars, s.args[0], !back),
-            // `fold` knows how many there are and does not ask the first one for an item that the second one has none for.
-            "Zip" if !back && self.makes(vars, s.args[0]) && self.iterator_kind(t) & 2 == 0 && self.is_counted(vars, t) => true,
+            // `fold` knows how many there are and does not ask the first one for an item that the second one has none for, or the second one for one more.
+            "Zip" if !back && (self.makes(vars, s.args[0]) || self.passes_over(vars, s.args[1])) && self.iterator_kind(t) & 2 == 0 && self.is_counted(vars, t) => true,
             // Forwards `take` counts what it got or how often it asked, which is not the same if one goes on after its end.
             "Take" if !back && self.resumes(vars, s.args[0]) => true,
             // Backwards they ask for the length, and `take` lets go of the rest.
@@ -1003,6 +1003,11 @@ impl<'s> Types<'s> {
         let t = vars.settle(t);
         if let Some(d) = self.get(t).filter(|d| d.kind == Kind::RefMut) { return self.makes(vars, d.elem) }
         self.as_struct(t).filter(|s| crate::is_std(s.sym)).is_some_and(|s| matches!(self.sigs.name(s.sym), "Map" | "Cloned" | "RepeatWith" | "OnceWith" | "RepeatN" | "Repeat" | "FlatMap" | "Flatten") || s.args.iter().any(|a| self.makes(vars, *a)))
+    }
+    /// Can such code run for items that are left out, when it is asked for one that it does not have?
+    fn passes_over(&self, vars: &Vars, t: Tv) -> bool {
+        let t = vars.settle(t);
+        self.as_struct(t).filter(|s| crate::is_std(s.sym)).is_some_and(|s| matches!(self.sigs.name(s.sym), "Skip" | "StepBy") && self.makes(vars, t) || s.args.iter().any(|a| self.passes_over(vars, *a)))
     }
     fn in_place(&self, vars: &Vars, t: Tv, item: Tv) -> u64 {
         let (mut from, mut counted) = (vars.settle(t), true);
@@ -1068,7 +1073,8 @@ impl<'s> Types<'s> {
         };
         let of = |i: usize| self.iterator_kind(s.args[i]);
         match self.sigs.name(s.sym) {
-            "Iter" | "IterMut" | "Windows" | "Chunks" | "ChunksMut" | "RChunks" | "Bytes" | "DequeIter" | "DequeIterMut" => 3,
+            "Iter" | "IterMut" | "Windows" | "ArrayWindows" | "Chunks" | "ChunksMut" | "ChunksExact" | "ChunksExactMut" | "RChunks" | "RChunksMut" | "RChunksExact" | "RChunksExactMut"
+            | "Bytes" | "DequeIter" | "DequeIterMut" => 3,
             "Range" => if matches!(s.args[0], CHAR | I128 | U128) { 1 } else { 3 },
             "Map" | "Cloned" => of(0) | 4,
             "Copied" | "Enumerate" | "Fuse" => of(0),
@@ -1078,10 +1084,10 @@ impl<'s> Types<'s> {
             "Chain" => of(0) & of(1) & 1,
             "Rev" | "Take" | "Peekable" => of(0) & 1,
             "FlatMap" if self.width_of(s.args[1]) < u64::MAX - 1 => of(0) & 1,
+            "Flatten" if let Some(i) = self.as_struct(s.args[0]) && matches!(self.sigs.name(i.sym), "Iter" | "IterMut" | "IntoIter" | "ArrayIter") && self.width_of(i.args[0]) < u64::MAX - 1 => 1,
             "RangeInclusive" | "RangeFrom" | "Once" | "OptionIter" | "OptionIterMut" | "OptionIntoIter" | "ResultIter" | "ResultIterMut" | "ResultIntoIter" | "OnceWith" | "RepeatN" | "Repeat" | "RepeatWith" | "Empty" | "IntoIter" | "ArrayIter" | "Drain"
-            | "HeapIter" | "HeapIntoIter" | "HeapDrain"
-            | "DequeIntoIter" | "BTreeIter" | "BTreeIterMut" | "BTreeIntoIter" | "BTreeKeys" | "BTreeValues" | "BTreeValuesMut" | "BTreeSetIter"
-            | "BTreeSetIntoIter" => 1,
+            | "BoxedArrayIter" | "DequeIntoIter" | "BTreeIter" | "BTreeIterMut" | "BTreeIntoIter" | "BTreeKeys" | "BTreeValues" | "BTreeValuesMut" | "BTreeSetIter"
+            | "BTreeSetIntoIter" | "BTreeIntoKeys" | "BTreeIntoValues" | "LinkedIter" | "LinkedIterMut" | "LinkedIntoIter" | "ToUppercase" | "ToLowercase" => 1,
             _ => 0,
         }
     }
@@ -1169,7 +1175,7 @@ impl<'s> Types<'s> {
                 _ => self.owns(vars, t),
             };
         }
-        if let Some(s) = self.as_struct(t) && (s.object || is_std(s.sym) && matches!(self.sigs.name(s.sym), "ArrayIter" | "Args" | "ArgsOs")) { return true }
+        if let Some(s) = self.as_struct(t) && (s.object || is_std(s.sym) && matches!(self.sigs.name(s.sym), "ArrayIter" | "BoxedArrayIter" | "Args" | "ArgsOs")) { return true }
         self.owns(vars, t)
     }
 
@@ -1388,10 +1394,16 @@ impl<'s> Types<'s> {
     pub fn is_near(&self, name: &str) -> bool { self.modules().is_none_or(|(m, home)| crate::modules::SPACES.into_iter().any(|s| m.real(home, name, s) == name)) }
     /// Is this a function or constant of an `impl` that only another module can see?
     pub fn is_hidden(&self, sym: SymId) -> bool { self.modules().is_some_and(|(m, home)| m.hides(home, self.sigs.name(sym))) }
-    /// Can the fields of this struct that are not `pub` be seen here?
+    /// Can all fields of this struct be seen here, even those without `pub`?
     pub fn sees_all(&self, sym: SymId) -> bool {
         if is_std(sym) { return self.frame.std }
         self.sigs.modules().is_none_or(|m| m.sees(self.home, m.home_of(self.sigs.name(sym))))
+    }
+
+    /// Can one of its fields be seen here that says so with `open`? See `FieldSig`.
+    pub fn sees_field(&self, sym: SymId, open: u8) -> bool {
+        if is_std(sym) || open == crate::OPEN { return open == crate::OPEN || self.frame.std }
+        self.sigs.modules().is_none_or(|m| m.sees(self.home, m.further_out(m.home_of(self.sigs.name(sym)), open)))
     }
 
     /// Does a `use` of a file without modules bring in something of which `is` holds for the path?
@@ -2486,7 +2498,7 @@ impl<'s> Types<'s> {
             };
             let ty = self.lasting(ty);
             if let Err((code, m)) = self.field_fits(i, s, f, met.again(k, f.name.as_bytes(), |j| list[j].name.as_bytes()), ty) { return Err(Fault::Field(*n, Report(code, m, None))) }
-            fields.push(Field { name: &f.name, ty, closed: (s.variants.is_none() && !f.public).then_some(sym) });
+            fields.push(Field { name: &f.name, ty, closed: (s.variants.is_none() && f.open < crate::OPEN).then_some((sym, f.open)) });
             *n += 1;
         }
         Ok(())
@@ -2889,7 +2901,7 @@ impl Types<'_> {
                     "Discriminant" => continue,
                     // Library storage often uses integers in place of Rust's
                     // pointers. Only audited types may inherit from their fields.
-                    "Alignment" | "Ancestors" | "ArrayIter" | "AtomicBool" | "AtomicI16" | "AtomicI32" | "AtomicI64" | "AtomicI8" |
+                    "Alignment" | "Ancestors" | "ArrayIter" | "BoxedArrayIter" | "AtomicBool" | "AtomicI16" | "AtomicI32" | "AtomicI64" | "AtomicI8" |
                     "AtomicIsize" | "AtomicOrdering" | "AtomicU16" | "AtomicU32" | "AtomicU64" | "AtomicU8" |
                     "AtomicUsize" | "BTreeDifference" | "BTreeEntry" | "BTreeExtractIf" | "BTreeSetExtractIf" | "BuildHasherDefault" | "BTreeIntersection" | "BTreeIntoIter" |
                     "BTreeIter" | "BTreeIterMut" | "BTreeMap" | "BTreeOccupied" | "BTreeRange" | "BTreeRangeMut" |

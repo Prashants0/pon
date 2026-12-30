@@ -410,13 +410,19 @@ fn absolute(s: &str, (mods, home): (&Modules, u16), this: Option<&str>, at: (u32
                 // Nearly all of them are values, but there can be types in it too, as in `N as usize` or `size_of::<T>()`.
                 typed = types || ahead == T::Colon;
                 let spaces = if typed { [Space::Type, Space::Value] } else { [Space::Value, Space::Type] };
-                let is = mods.find(home, &name, spaces[0]).or_else(|e| mods.find(home, &name, spaces[1]).map_err(|_| e));
+                // A name can be both, one of them private, and where this is read nothing is. Only one that is nothing here is the other.
+                let is = match (mods.find(home, &name, spaces[0]), lx.tok) {
+                    (Err(e @ (Wrong::Unknown | Wrong::Later)), _) => mods.find(home, &name, spaces[1]).map_err(|_| e),
+                    // `Name { .. }` can be a value of the type, or a block after a value.
+                    (Ok(_), T::LBrace) if let Err(e @ (Wrong::Private(_) | Wrong::Vague(_))) = mods.find(home, &name, spaces[1]) => Err(e),
+                    (is, _) => is,
+                };
                 last = match is {
                     Err(Wrong::Private(n)) => return Err(("?private", n)),
                     Err(Wrong::Vague(n)) => return Err(("?vague", n)),
                     Ok(Is::Item(is)) => { hides(&is)?; Some(is) }
                     Ok(Is::Module(_)) => None,
-                    Err(Wrong::Unknown) => {
+                    Err(Wrong::Unknown | Wrong::Later) => {
                         let first = crate::names::cut(&name).map_or(&*name, |p| p.0);
                         // These say themselves that it is a module, in which there is nothing of this name.
                         if mods.module(home) != 0 && matches!(first, "self" | "super") { return Err(("", name.into())) }
@@ -461,7 +467,9 @@ impl Scope<'_> {
     pub fn type_name(&self, name: Box<str>) -> Box<str> {
         let name = self.real(name);
         if !(name.starts_with("std::") || name.starts_with("core::")) { return name }
-        let whole = name.split_once("::").map_or(String::new(), |(_, rest)| format!("std::{rest}"));
+        let rest = name.split_once("::").map_or("", |n| n.1);
+        if name.starts_with("core") && !crate::names::in_core(rest) { return name }
+        let whole = format!("std::{rest}");
         let short = crate::names::plain(&whole);
         if short.len() < whole.len() { short.into() } else { name }
     }

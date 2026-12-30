@@ -141,6 +141,8 @@ jobs:
         run: target/release/pon_fuzz incremental --pon out/bin/pon --seed ${{ github.run_number }}
       - name: Programs that must be refused
         run: target/release/pon_fuzz reject --pon out/bin/pon
+      - name: Random modules, also in files of their own, and edits of them
+        run: target/release/pon_fuzz modules --pon out/bin/pon --seed ${{ github.run_number }}0000 --cases 1500 --jobs 4
   linux-compat:
     name: Linux ARM64 old glibc containers
     runs-on: ubuntu-24.04-arm
@@ -264,6 +266,8 @@ jobs:
           target/release/pon_fuzz fuzz --release --pon out/bin/pon --seed ${{ github.run_number }}500 --cases 120 --jobs 2
           target/release/pon_fuzz reject --pon out/bin/pon
           target/release/pon_fuzz garbage --pon out/bin/pon --seed ${{ github.run_number }}
+      - name: Random modules, also in files of their own, and edits of them
+        run: target/release/pon_fuzz modules --pon out/bin/pon --seed ${{ github.run_number }}5000 --cases 1500 --jobs 4
   linux-x64-compat:
     name: Linux x86-64 old glibc containers
     runs-on: ubuntu-24.04

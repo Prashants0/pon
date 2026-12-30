@@ -105,8 +105,8 @@ unknown-function | fn g() {} mod a { pub fn f() { g(); } } fn main() { a::f(); }
 ok | fn main() { println!("{}", crate::f() + self::f()); let p = crate::P { x: 1 }; let crate::P { x } = p; println!("{x}"); let q: crate::P = self::P { x: 2 }; println!("{}", q.x + crate::P::N + crate::K); } fn f() -> i32 { 4 } struct P { x: i32 } impl crate::P { const N: i32 = 7; } const K: i32 = 1;
 unknown-type | fn main() { super::f(); } fn f() {}
 syntax | fn main() { let crate = 3; }
-rust unsupported | mod a { pub(in crate::a) fn f() {} } fn main() {}
-rust unsupported | mod a { pub mod b { pub(in crate::a) fn f() {} } pub fn g() { b::f() } } fn main() { a::g(); }
+ok | mod a { pub(in crate::a) fn f() {} } fn main() {}
+ok | mod a { pub mod b { pub(in crate::a) fn f() {} } pub fn g() { b::f() } } fn main() { a::g(); }
 unsupported | mod a; fn main() {}
 ok | pub trait T { type A; } struct P; struct Q; impl T for Q { type A = P; } fn main() {}
 ok | trait T { type A; } struct P; impl T for i32 { type A = P; } fn main() {}
@@ -667,7 +667,7 @@ ambiguous | mod a { pub fn f() -> i32 { 1 } pub struct S; } mod b { pub fn f() -
 ambiguous | mod a { pub fn f() -> i32 { 1 } pub struct S; } mod b { pub fn f() -> i32 { 2 } pub struct S; } mod c { pub use crate::a::f; } mod v { pub use crate::a::*; pub use crate::b::*; } mod w { pub use crate::a::*; pub use crate::c::*; } mod o { pub fn z() {} } fn main() { use a::*; use f as f; use b::*; println!("ok") }
 ambiguous | mod a { pub fn f() -> i32 { 1 } pub struct S; } mod b { pub fn f() -> i32 { 2 } pub struct S; } mod c { pub use crate::a::f; } mod v { pub use crate::a::*; pub use crate::b::*; } mod w { pub use crate::a::*; pub use crate::c::*; } mod o { pub fn z() {} } fn main() { use a::*; use f as g; use b::*; println!("ok") }
 ambiguous | mod a { pub fn f() -> i32 { 1 } pub struct S; } mod b { pub fn f() -> i32 { 2 } pub struct S; } mod c { pub use crate::a::f; } mod v { pub use crate::a::*; pub use crate::b::*; } mod w { pub use crate::a::*; pub use crate::c::*; } mod o { pub fn z() {} } fn main() { use a::*; use f as g; use v::*; println!("ok") }
-ambiguous | mod a { pub fn f() -> i32 { 1 } pub struct S; } mod b { pub fn f() -> i32 { 2 } pub struct S; } mod c { pub use crate::a::f; } mod v { pub use crate::a::*; pub use crate::b::*; } mod w { pub use crate::a::*; pub use crate::c::*; } mod o { pub fn z() {} } fn main() { use a::*; use f::{}; use b::*; println!("ok") }
+unknown-path | mod a { pub fn f() -> i32 { 1 } pub struct S; } mod b { pub fn f() -> i32 { 2 } pub struct S; } mod c { pub use crate::a::f; } mod v { pub use crate::a::*; pub use crate::b::*; } mod w { pub use crate::a::*; pub use crate::c::*; } mod o { pub fn z() {} } fn main() { use a::*; use f::{}; use b::*; println!("ok") }
 ambiguous | mod a { pub fn f() -> i32 { 1 } pub struct S; } mod b { pub fn f() -> i32 { 2 } pub struct S; } mod c { pub use crate::a::f; } mod v { pub use crate::a::*; pub use crate::b::*; } mod w { pub use crate::a::*; pub use crate::c::*; } mod o { pub fn z() {} } fn main() { use a::*; use f; use b::*; println!("ok") }
 ambiguous | mod a { pub fn f() -> i32 { 1 } pub struct S; } mod b { pub fn f() -> i32 { 2 } pub struct S; } mod c { pub use crate::a::f; } mod v { pub use crate::a::*; pub use crate::b::*; } mod w { pub use crate::a::*; pub use crate::c::*; } mod o { pub fn z() {} } fn main() { use a::*; use f; use v::*; println!("ok") }
 ambiguous | mod a { pub fn f() -> i32 { 1 } pub struct S; } mod b { pub fn f() -> i32 { 2 } pub struct S; } mod c { pub use crate::a::f; } mod v { pub use crate::a::*; pub use crate::b::*; } mod w { pub use crate::a::*; pub use crate::c::*; } mod o { pub fn z() {} } fn main() { use a::*; { use b::*; use f; f(); } println!("ok") }
@@ -1016,6 +1016,311 @@ ok | mod m { pub const Selfish: usize = 2; pub const xSelf: usize = 2; pub struc
 ok | pub const Selfish: usize = 2; pub const xSelf: usize = 2; pub struct S; impl S { pub const K: usize = 2; pub fn f() -> [i32; { let mySelf = Self::K; mySelf }] { [1, 2] } } fn main() { println!("{}", S::f().len()) }
 ok | mod m { pub const Selfish: usize = 2; pub const xSelf: usize = 2; pub struct S; impl S { pub const K: usize = 2; pub fn f() -> [i32; xSelf] { [1, 2] } } } fn main() { println!("{}", m::S::f().len()) }
 ok | pub const Selfish: usize = 2; pub const xSelf: usize = 2; pub struct S; impl S { pub const K: usize = 2; pub fn f() -> [i32; xSelf] { [1, 2] } } fn main() { println!("{}", S::f().len()) }
+// `pub(in path)`, and `pub(super)` on fields.
+syntax | use a as x; mod a { pub mod b { pub(in crate::x) fn f() -> i32 { 1 } } } fn main() { }
+syntax | mod a { pub(in crate::a::b) fn f() -> i32 { 1 } pub mod b { } } fn main() { }
+syntax | mod a { pub(in ::a) fn f() {} } fn main() { }
+expected-item | mod a { pub(crate::a) fn f() -> i32 { 1 } } fn main() { }
+syntax | mod a { pub mod b { pub(in crate::self::a) fn f() -> i32 { 1 } } } fn main() { }
+syntax | mod a { pub(in) fn f() {} } fn main() { }
+ok | struct S { pub(in crate) x: i32, pub(in self) y: i32 } fn main() { let s = S { x: 1, y: 2 }; println!("{}", s.x + s.y); }
+private | mod a { pub mod b { #[derive(Default)] pub struct S { pub(super) x: i32 } } } fn main() { println!("{}", a::b::S::default().x); }
+ok | mod a { pub mod b { #[derive(Default, Debug)] pub struct S { pub(super) x: i32, pub(in crate::a) y: i32, z: i32 } } pub fn t() -> i32 { let s = b::S::default(); s.x + s.y } } fn main() { println!("{} {:?}", a::t(), a::b::S::default()); }
+syntax | struct S { pub(super) x: i32 } fn main() { }
+syntax | mod a { pub mod b { pub(in crate::a::<i32>) fn f() {} } } fn main() { }
+ok | mod a { pub fn t() -> i32 { #[derive(Default)] struct S { pub(super) x: i32, pub(in crate::a) y: i32 } S::default().x + S::default().y } } fn main() { println!("{}", a::t()); }
+private | mod a { pub mod b { pub(in crate::a) fn f() -> i32 { 1 } } } fn main() { println!("{}", a::b::f()); }
+ok | mod a { pub mod b { pub(in crate::a) fn f() -> i32 { 1 } pub(in super::super) fn g() -> i32 { 2 } pub(in self) fn h() -> i32 { 3 } pub(in super) fn i() -> i32 { h() } pub(in crate) fn j() -> i32 { 5 } } pub fn t() -> i32 { b::f() + b::i() + b::g() } } fn main() { println!("{} {} {}", a::t(), a::b::g(), a::b::j()); }
+ok | mod a { pub mod b { pub struct S; impl S { pub(in crate::a) fn f(&self) -> i32 { 7 } pub(super) const N: i32 = 2; } } pub fn t() -> i32 { b::S.f() + b::S::N } } fn main() { println!("{}", a::t()); }
+private | mod a { pub mod b { pub struct S; impl S { pub(in crate::a) fn f(&self) -> i32 { 7 } } } } fn main() { println!("{}", a::b::S.f()); }
+ok | mod a { pub mod b { pub(in crate::a) mod c { pub fn f() -> i32 { 3 } } } pub fn t() -> i32 { b::c::f() } } fn main() { println!("{}", a::t()); }
+private | mod a { pub mod b { pub(in crate::a) mod c { pub fn f() -> i32 { 3 } } } } fn main() { println!("{}", a::b::c::f()); }
+syntax | mod c {} mod a { pub mod b { pub(in crate::c) fn f() -> i32 { 1 } } } fn main() { }
+private | mod a { pub mod b { #[derive(Default)] pub struct S { pub x: i32, pub(super) y: i32 } } } fn main() { let a::b::S { x, .. } = a::b::S::default(); println!("{x}"); let a::b::S { x, y } = a::b::S::default(); }
+unsupported | mod a { pub mod b { struct P(i32); #[derive(Default)] pub struct S { pub(super) x: Option<P> } } pub fn t() -> bool { b::S::default().x.is_none() } } fn main() { println!("{}", a::t()); }
+syntax | mod a { pub mod b { pub(in a) fn f() -> i32 { 1 } } } fn main() { }
+ok | mod a { pub mod b { pub(in self::super) fn f() -> i32 { 1 } } pub fn t() -> i32 { b::f() } } fn main() { println!("{}", a::t()); }
+ok | mod a { pub mod b { #[derive(Default)] pub(super) struct P(pub i32); #[derive(Default)] pub struct S { pub(super) x: P } } pub fn t() -> i32 { b::S::default().x.0 } } fn main() { println!("{}", a::t()); }
+syntax | mod a { pub(in super::super) fn f() -> i32 { 1 } } fn main() { }
+ok | mod a { pub mod b { pub mod c { pub struct S(pub(in crate::a) i32, pub(super) i32); } pub fn t() -> c::S { c::S(1, 2) } } pub fn u() -> i32 { b::t().0 } } fn main() { println!("{}", a::u()); }
+private | mod a { pub mod b { pub mod c { pub struct S(pub(in crate::a) i32, pub(super) i32); } } pub fn u() -> i32 { b::c::S(1, 2).0 } } fn main() { println!("{}", a::u()); }
+private | mod a { pub mod b { pub struct S(pub(super) i32, pub i32); } } fn main() { let s = a::b::S(1, 2); println!("{}", s.1); }
+ok | mod a { pub mod b { pub struct S(pub(super) i32, pub i32); } pub fn t() -> b::S { b::S(1, 2) } pub fn u(s: b::S) -> i32 { let b::S(x, y) = s; x + y } } fn main() { println!("{} {}", a::u(a::t()), a::t().1); }
+ok | mod a { pub mod b { pub struct S(pub(super) i32); } pub use b::S; pub fn t() -> S { S(4) } } use a::S; fn main() { let s: S = a::t(); let _ = s; println!("x"); }
+private | mod a { pub mod b { pub struct S(pub(super) i32); } pub use b::S; pub fn t() -> S { S(4) } } use a::S; fn main() { let s: S = S(3); let _ = s; println!("x"); }
+ok | struct S(pub (i32, i32), pub (i32)); fn main() { let s = S((1, 2), 3); println!("{}", s.0.1 + s.1); }
+ok | mod a { pub mod b { #[derive(Default)] pub struct S { pub x: i32, pub(super) y: i32 } } pub fn t() -> i32 { let s = b::S { x: 1, ..Default::default() }; s.x + s.y } } fn main() { println!("{}", a::t()); }
+private | mod a { pub mod b { #[derive(Default)] pub struct S { pub x: i32, pub(super) y: i32 } } } fn main() { let s = a::b::S { x: 1, ..Default::default() }; println!("{}", s.x); }
+ok | mod a { pub mod b { pub mod c { pub fn f() -> i32 { 7 } } pub(in crate::a) use c::f; } pub fn t() -> i32 { b::f() } } fn main() { println!("{}", a::t()); }
+private | mod a { pub mod b { pub(in crate::a) fn f() -> i32 { 7 } } pub use b::f; } fn main() { println!("{}", a::f()); }
+syntax | enum E { A(pub(self) i32) } fn main() { let _ = E::A(1); }
+syntax | enum E { A { pub(crate) x: i32 } } fn main() { let _ = E::A { x: 1 }; }
+syntax | enum E { A(pub(in crate) i32) } fn main() { let _ = E::A(1); }
+// Several `*` bring a name that stands there with `#[derive(..)]`, and the first brings just that.
+ambiguous | mod a { #[derive(Clone, Copy)] pub enum H { V, Z } } mod b { #[derive(Clone, Copy)] pub enum H { V, Z } pub fn f() -> i32 { use H::{self as L}; let _ = L::Z; 1 } pub use crate::b::a::*; mod a { pub use super::*; pub use crate::a::*; } } fn main() { println!("{}", b::f()); }
+ok | mod a { #[derive(Clone, Copy)] pub enum H { V, Z } } mod b { #[derive(Clone, Copy)] pub enum H { V, Z } pub fn f() -> i32 { let _ = H::Z; 1 } pub use crate::b::a::*; mod a { pub use super::*; pub use crate::a::*; } } fn main() { println!("{}", b::f()); }
+ok | mod a { #[derive(Clone, Copy)] pub enum H { V, Z } } mod b { pub enum H { V, Z } pub fn f() -> i32 { use H::{self as L}; let _ = L::Z; 1 } pub use crate::b::a::*; mod a { pub use super::*; pub use crate::a::*; } } fn main() { println!("{}", b::f()); }
+ok | mod a { #[derive(Clone, Copy)] pub enum H { V, Z } } mod b { #[derive(Clone, Copy)] pub enum H { V, Z } pub fn f() -> i32 { use H::{self as L}; let _ = L::Z; 1 } pub use crate::b::a::*; mod a { pub use super::*; } } fn main() { println!("{}", b::f()); }
+ambiguous | mod a { #[derive(Clone, Copy)] pub enum H { V, Z } } mod b { #[derive(Clone, Copy)] pub enum H { V, Z } pub fn f() -> i32 { use H::{self as L}; let _ = L::Z; 1 } pub use a::*; pub use crate::a::*; mod a { pub use super::*; } } fn main() { println!("{}", b::f()); }
+ambiguous | mod a { #[derive(Clone, Copy)] pub enum H { V, Z } } mod b { #[derive(Clone, Copy)] pub enum H { V, Z } pub fn f() -> i32 { use H::{self as L}; let _ = L::Z; 1 } pub use a::*; mod a { pub use super::super::c::*; pub use super::*; } } mod c { pub use crate::a::*; } fn main() { println!("{}", b::f()); }
+// Something private hides a type that a `*` brings, but not what makes it: that is no type.
+private | mod a { type T = i32; pub use crate::b::*; } mod b { pub struct T(pub i32); } fn main() { let x: Option<a::T> = None; let _ = x; }
+unknown-type | mod a { type T = i32; pub use crate::b::*; } mod b { pub struct T(pub i32); } fn main() { use a::T; let x: Option<T> = None; let _ = x; }
+unknown-type | mod a { type T = i32; pub use crate::b::*; } mod b { pub struct T(pub i32); } fn main() { use a::*; let x: Option<T> = None; let _ = x; }
+private | mod a { type T = i32; pub use crate::b::*; } mod b { pub struct T(pub i32); } fn main() { let x = Vec::<a::T>::new(); println!("{}", x.len()); }
+ok | mod a { type T = i32; pub use crate::b::*; } mod b { pub struct T(pub i32); } fn main() { let _ = a::T(1); }
+private | mod a { type T = i32; pub use crate::b::*; } mod b { pub struct T; } fn main() { let x: Option<a::T> = None; let _ = x; }
+unknown-type | mod a { type T = i32; pub use crate::b::*; } mod b { pub struct T; } fn main() { use a::T; let x: Option<T> = None; let _ = x; }
+unknown-type | mod a { type T = i32; pub use crate::b::*; } mod b { pub struct T; } fn main() { use a::*; let x: Option<T> = None; let _ = x; }
+private | mod a { type T = i32; pub use crate::b::*; } mod b { pub struct T; } fn main() { let x = Vec::<a::T>::new(); println!("{}", x.len()); }
+private | mod a { struct T { a: i32 } pub use crate::b::*; } mod b { pub struct T(pub i32); } fn main() { let x: Option<a::T> = None; let _ = x; }
+unknown-type | mod a { struct T { a: i32 } pub use crate::b::*; } mod b { pub struct T(pub i32); } fn main() { use a::T; let x: Option<T> = None; let _ = x; }
+unknown-type | mod a { struct T { a: i32 } pub use crate::b::*; } mod b { pub struct T(pub i32); } fn main() { use a::*; let x: Option<T> = None; let _ = x; }
+private | mod a { struct T { a: i32 } pub use crate::b::*; } mod b { pub struct T(pub i32); } fn main() { let x = Vec::<a::T>::new(); println!("{}", x.len()); }
+ok | mod a { struct T { a: i32 } pub use crate::b::*; } mod b { pub struct T(pub i32); } fn main() { let _ = a::T(1); }
+private | mod a { struct T { a: i32 } pub use crate::b::*; } mod b { pub struct T; } fn main() { let x: Option<a::T> = None; let _ = x; }
+unknown-type | mod a { struct T { a: i32 } pub use crate::b::*; } mod b { pub struct T; } fn main() { use a::T; let x: Option<T> = None; let _ = x; }
+unknown-type | mod a { struct T { a: i32 } pub use crate::b::*; } mod b { pub struct T; } fn main() { use a::*; let x: Option<T> = None; let _ = x; }
+private | mod a { struct T { a: i32 } pub use crate::b::*; } mod b { pub struct T; } fn main() { let x = Vec::<a::T>::new(); println!("{}", x.len()); }
+private | mod a { trait T {} pub use crate::b::*; } mod b { pub struct T(pub i32); } fn main() { let x: Option<a::T> = None; let _ = x; }
+unknown-type | mod a { trait T {} pub use crate::b::*; } mod b { pub struct T(pub i32); } fn main() { use a::T; let x: Option<T> = None; let _ = x; }
+unknown-type | mod a { trait T {} pub use crate::b::*; } mod b { pub struct T(pub i32); } fn main() { use a::*; let x: Option<T> = None; let _ = x; }
+private | mod a { trait T {} pub use crate::b::*; } mod b { pub struct T(pub i32); } fn main() { let x = Vec::<a::T>::new(); println!("{}", x.len()); }
+ok | mod a { trait T {} pub use crate::b::*; } mod b { pub struct T(pub i32); } fn main() { let _ = a::T(1); }
+private | mod a { trait T {} pub use crate::b::*; } mod b { pub struct T; } fn main() { let x: Option<a::T> = None; let _ = x; }
+unknown-type | mod a { trait T {} pub use crate::b::*; } mod b { pub struct T; } fn main() { use a::T; let x: Option<T> = None; let _ = x; }
+unknown-type | mod a { trait T {} pub use crate::b::*; } mod b { pub struct T; } fn main() { use a::*; let x: Option<T> = None; let _ = x; }
+private | mod a { trait T {} pub use crate::b::*; } mod b { pub struct T; } fn main() { let x = Vec::<a::T>::new(); println!("{}", x.len()); }
+private | mod a { mod T {} pub use crate::b::*; } mod b { pub struct T(pub i32); } fn main() { let x: Option<a::T> = None; let _ = x; }
+unknown-type | mod a { mod T {} pub use crate::b::*; } mod b { pub struct T(pub i32); } fn main() { use a::T; let x: Option<T> = None; let _ = x; }
+unknown-type | mod a { mod T {} pub use crate::b::*; } mod b { pub struct T(pub i32); } fn main() { use a::*; let x: Option<T> = None; let _ = x; }
+private | mod a { mod T {} pub use crate::b::*; } mod b { pub struct T(pub i32); } fn main() { let x = Vec::<a::T>::new(); println!("{}", x.len()); }
+ok | mod a { mod T {} pub use crate::b::*; } mod b { pub struct T(pub i32); } fn main() { let _ = a::T(1); }
+private | mod a { mod T {} pub use crate::b::*; } mod b { pub struct T; } fn main() { let x: Option<a::T> = None; let _ = x; }
+unknown-type | mod a { mod T {} pub use crate::b::*; } mod b { pub struct T; } fn main() { use a::T; let x: Option<T> = None; let _ = x; }
+unknown-type | mod a { mod T {} pub use crate::b::*; } mod b { pub struct T; } fn main() { use a::*; let x: Option<T> = None; let _ = x; }
+private | mod a { mod T {} pub use crate::b::*; } mod b { pub struct T; } fn main() { let x = Vec::<a::T>::new(); println!("{}", x.len()); }
+ok | mod a { fn T() -> i32 { 1 } pub use crate::b::*; } mod b { pub struct T(pub i32); } fn main() { let x: Option<a::T> = None; let _ = x; }
+private | mod a { fn T() -> i32 { 1 } pub use crate::b::*; } mod b { pub struct T(pub i32); } fn main() { let _ = a::T(1); }
+private | mod a { const T: i32 = 1; pub use crate::b::*; } mod b { pub struct T; } fn main() { let _ = a::T; }
+private | mod a { fn T() -> i32 { 1 } pub use crate::b::*; } mod b { pub const T: i32 = 2; } fn main() { let _ = a::T; }
+ok | mod a { enum T { A } pub use crate::b::*; } mod b { pub fn T() -> i32 { 2 } } fn main() { println!("{}", a::T()); }
+private | mod a { const T: i32 = 1; pub use crate::b::*; } mod b { pub fn T() -> i32 { 2 } } fn main() { println!("{}", a::T()); }
+// The trait of an `impl` can be used in what stands in its functions too, but not in another `impl` there.
+ok | mod a { pub trait P { fn q(&self) -> i32 { 1 } } pub trait Q { fn q(&self) -> i32 { 2 } } pub trait R { fn r(&self) -> i32 { 3 } } } struct S; struct V; impl a::P for S {} impl a::P for V {} impl a::Q for V {}  impl a::Q for S { fn q(&self) -> i32 { V.q() } } fn main() { println!("x"); }
+ambiguous-method | mod a { pub trait P { fn q(&self) -> i32 { 1 } } pub trait Q { fn q(&self) -> i32 { 2 } } pub trait R { fn r(&self) -> i32 { 3 } } } struct S; struct V; impl a::P for S {} impl a::P for V {} impl a::Q for V {} use a::P as _; impl a::Q for S { fn q(&self) -> i32 { V.q() } } fn main() { println!("x"); }
+ok | mod a { pub trait P { fn q(&self) -> i32 { 1 } } pub trait Q { fn q(&self) -> i32 { 2 } } pub trait R { fn r(&self) -> i32 { 3 } } } struct S; struct V; impl a::P for S {} impl a::P for V {} impl a::Q for V {}  impl a::Q for S { fn q(&self) -> i32 { fn g() -> i32 { V.q() } g() } } fn main() { println!("x"); }
+ambiguous-method | mod a { pub trait P { fn q(&self) -> i32 { 1 } } pub trait Q { fn q(&self) -> i32 { 2 } } pub trait R { fn r(&self) -> i32 { 3 } } } struct S; struct V; impl a::P for S {} impl a::P for V {} impl a::Q for V {} use a::P as _; impl a::Q for S { fn q(&self) -> i32 { fn g() -> i32 { V.q() } g() } } fn main() { println!("x"); }
+ok | mod a { pub trait P { fn q(&self) -> i32 { 1 } } pub trait Q { fn q(&self) -> i32 { 2 } } pub trait R { fn r(&self) -> i32 { 3 } } } struct S; struct V; impl a::P for S {} impl a::P for V {} impl a::Q for V {}  impl a::Q for S { fn q(&self) -> i32 { fn g() -> i32 { fn h() -> i32 { V.q() } h() } g() } } fn main() { println!("x"); }
+ambiguous-method | mod a { pub trait P { fn q(&self) -> i32 { 1 } } pub trait Q { fn q(&self) -> i32 { 2 } } pub trait R { fn r(&self) -> i32 { 3 } } } struct S; struct V; impl a::P for S {} impl a::P for V {} impl a::Q for V {} use a::P as _; impl a::Q for S { fn q(&self) -> i32 { fn g() -> i32 { fn h() -> i32 { V.q() } h() } g() } } fn main() { println!("x"); }
+ambiguous-method | mod a { pub trait P { fn q(&self) -> i32 { 1 } } pub trait Q { fn q(&self) -> i32 { 2 } } pub trait R { fn r(&self) -> i32 { 3 } } } struct S; struct V; impl a::P for S {} impl a::P for V {} impl a::Q for V {}  impl a::Q for S { fn q(&self) -> i32 { use a::P; V.q() } } fn main() { println!("x"); }
+ambiguous-method | mod a { pub trait P { fn q(&self) -> i32 { 1 } } pub trait Q { fn q(&self) -> i32 { 2 } } pub trait R { fn r(&self) -> i32 { 3 } } } struct S; struct V; impl a::P for S {} impl a::P for V {} impl a::Q for V {} use a::P as _; impl a::Q for S { fn q(&self) -> i32 { use a::P; V.q() } } fn main() { println!("x"); }
+ambiguous-method | mod a { pub trait P { fn q(&self) -> i32 { 1 } } pub trait Q { fn q(&self) -> i32 { 2 } } pub trait R { fn r(&self) -> i32 { 3 } } } struct S; struct V; impl a::P for S {} impl a::P for V {} impl a::Q for V {}  impl a::Q for S { fn q(&self) -> i32 { use a::P; fn g() -> i32 { V.q() } g() } } fn main() { println!("x"); }
+ambiguous-method | mod a { pub trait P { fn q(&self) -> i32 { 1 } } pub trait Q { fn q(&self) -> i32 { 2 } } pub trait R { fn r(&self) -> i32 { 3 } } } struct S; struct V; impl a::P for S {} impl a::P for V {} impl a::Q for V {} use a::P as _; impl a::Q for S { fn q(&self) -> i32 { use a::P; fn g() -> i32 { V.q() } g() } } fn main() { println!("x"); }
+ambiguous-method | mod a { pub trait P { fn q(&self) -> i32 { 1 } } pub trait Q { fn q(&self) -> i32 { 2 } } pub trait R { fn r(&self) -> i32 { 3 } } } struct S; struct V; impl a::P for S {} impl a::P for V {} impl a::Q for V {}  impl a::Q for S { fn q(&self) -> i32 { fn g() -> i32 { use a::P; V.q() } g() } } fn main() { println!("x"); }
+ambiguous-method | mod a { pub trait P { fn q(&self) -> i32 { 1 } } pub trait Q { fn q(&self) -> i32 { 2 } } pub trait R { fn r(&self) -> i32 { 3 } } } struct S; struct V; impl a::P for S {} impl a::P for V {} impl a::Q for V {} use a::P as _; impl a::Q for S { fn q(&self) -> i32 { fn g() -> i32 { use a::P; V.q() } g() } } fn main() { println!("x"); }
+ambiguous-method | mod a { pub trait P { fn q(&self) -> i32 { 1 } } pub trait Q { fn q(&self) -> i32 { 2 } } pub trait R { fn r(&self) -> i32 { 3 } } } struct S; struct V; impl a::P for S {} impl a::P for V {} impl a::Q for V {}  impl a::Q for S { fn q(&self) -> i32 { fn g() -> i32 { { use a::P; V.q() } } g() } } fn main() { println!("x"); }
+ambiguous-method | mod a { pub trait P { fn q(&self) -> i32 { 1 } } pub trait Q { fn q(&self) -> i32 { 2 } } pub trait R { fn r(&self) -> i32 { 3 } } } struct S; struct V; impl a::P for S {} impl a::P for V {} impl a::Q for V {} use a::P as _; impl a::Q for S { fn q(&self) -> i32 { fn g() -> i32 { { use a::P; V.q() } } g() } } fn main() { println!("x"); }
+ambiguous-method | mod a { pub trait P { fn q(&self) -> i32 { 1 } } pub trait Q { fn q(&self) -> i32 { 2 } } pub trait R { fn r(&self) -> i32 { 3 } } } struct S; struct V; impl a::P for S {} impl a::P for V {} impl a::Q for V {}  impl a::Q for S { fn q(&self) -> i32 { use a::*; V.q() } } fn main() { println!("x"); }
+ambiguous-method | mod a { pub trait P { fn q(&self) -> i32 { 1 } } pub trait Q { fn q(&self) -> i32 { 2 } } pub trait R { fn r(&self) -> i32 { 3 } } } struct S; struct V; impl a::P for S {} impl a::P for V {} impl a::Q for V {} use a::P as _; impl a::Q for S { fn q(&self) -> i32 { use a::*; V.q() } } fn main() { println!("x"); }
+ambiguous-method | mod a { pub trait P { fn q(&self) -> i32 { 1 } } pub trait Q { fn q(&self) -> i32 { 2 } } pub trait R { fn r(&self) -> i32 { 3 } } } struct S; struct V; impl a::P for S {} impl a::P for V {} impl a::Q for V {}  impl a::Q for S { fn q(&self) -> i32 { use a::*; fn g() -> i32 { V.q() } g() } } fn main() { println!("x"); }
+ambiguous-method | mod a { pub trait P { fn q(&self) -> i32 { 1 } } pub trait Q { fn q(&self) -> i32 { 2 } } pub trait R { fn r(&self) -> i32 { 3 } } } struct S; struct V; impl a::P for S {} impl a::P for V {} impl a::Q for V {} use a::P as _; impl a::Q for S { fn q(&self) -> i32 { use a::*; fn g() -> i32 { V.q() } g() } } fn main() { println!("x"); }
+unknown-method | mod a { pub trait P { fn q(&self) -> i32 { 1 } } pub trait Q { fn q(&self) -> i32 { 2 } } pub trait R { fn r(&self) -> i32 { 3 } } } struct S; struct V; impl a::P for S {} impl a::P for V {} impl a::Q for V {}  impl a::Q for S { fn q(&self) -> i32 { struct W; impl W { fn g(&self) -> i32 { V.q() } } W.g() } } fn main() { println!("x"); }
+ok | mod a { pub trait P { fn q(&self) -> i32 { 1 } } pub trait Q { fn q(&self) -> i32 { 2 } } pub trait R { fn r(&self) -> i32 { 3 } } } struct S; struct V; impl a::P for S {} impl a::P for V {} impl a::Q for V {} use a::P as _; impl a::Q for S { fn q(&self) -> i32 { struct W; impl W { fn g(&self) -> i32 { V.q() } } W.g() } } fn main() { println!("x"); }
+ok | mod a { pub trait P { fn q(&self) -> i32 { 1 } } pub trait Q { fn q(&self) -> i32 { 2 } } pub trait R { fn r(&self) -> i32 { 3 } } } struct S; struct V; impl a::P for S {} impl a::P for V {} impl a::Q for V {}  impl a::Q for S { fn q(&self) -> i32 { struct W; impl W { fn g(&self) -> i32 { use a::P; V.q() } } W.g() } } fn main() { println!("x"); }
+ok | mod a { pub trait P { fn q(&self) -> i32 { 1 } } pub trait Q { fn q(&self) -> i32 { 2 } } pub trait R { fn r(&self) -> i32 { 3 } } } struct S; struct V; impl a::P for S {} impl a::P for V {} impl a::Q for V {} use a::P as _; impl a::Q for S { fn q(&self) -> i32 { struct W; impl W { fn g(&self) -> i32 { use a::P; V.q() } } W.g() } } fn main() { println!("x"); }
+unknown-method | mod a { pub trait P { fn q(&self) -> i32 { 1 } } pub trait Q { fn q(&self) -> i32 { 2 } } pub trait R { fn r(&self) -> i32 { 3 } } } struct S; struct V; impl a::P for S {} impl a::P for V {} impl a::Q for V {}  impl a::Q for S { fn q(&self) -> i32 { struct W; impl a::R for W { fn r(&self) -> i32 { V.q() } } 4 } } fn main() { println!("x"); }
+ok | mod a { pub trait P { fn q(&self) -> i32 { 1 } } pub trait Q { fn q(&self) -> i32 { 2 } } pub trait R { fn r(&self) -> i32 { 3 } } } struct S; struct V; impl a::P for S {} impl a::P for V {} impl a::Q for V {} use a::P as _; impl a::Q for S { fn q(&self) -> i32 { struct W; impl a::R for W { fn r(&self) -> i32 { V.q() } } 4 } } fn main() { println!("x"); }
+ok | mod a { pub trait P { fn q(&self) -> i32 { 1 } } pub trait Q { fn q(&self) -> i32 { 2 } } pub trait R { fn r(&self) -> i32 { 3 } } } struct S; struct V; impl a::P for S {} impl a::P for V {} impl a::Q for V {}  impl a::Q for S { fn q(&self) -> i32 { struct W; impl a::R for W { fn r(&self) -> i32 { use a::P; V.q() } } 4 } } fn main() { println!("x"); }
+ok | mod a { pub trait P { fn q(&self) -> i32 { 1 } } pub trait Q { fn q(&self) -> i32 { 2 } } pub trait R { fn r(&self) -> i32 { 3 } } } struct S; struct V; impl a::P for S {} impl a::P for V {} impl a::Q for V {} use a::P as _; impl a::Q for S { fn q(&self) -> i32 { struct W; impl a::R for W { fn r(&self) -> i32 { use a::P; V.q() } } 4 } } fn main() { println!("x"); }
+ok | mod a { pub trait P { fn q(&self) -> i32 { 1 } } pub trait Q { fn q(&self) -> i32 { 2 } } pub trait R { fn r(&self) -> i32 { 3 } } } struct S; struct V; impl a::P for S {} impl a::P for V {} impl a::Q for V {}  impl a::Q for S { fn q(&self) -> i32 { struct W; impl a::P for W { fn q(&self) -> i32 { V.q() } } 4 } } fn main() { println!("x"); }
+ok | mod a { pub trait P { fn q(&self) -> i32 { 1 } } pub trait Q { fn q(&self) -> i32 { 2 } } pub trait R { fn r(&self) -> i32 { 3 } } } struct S; struct V; impl a::P for S {} impl a::P for V {} impl a::Q for V {} use a::P as _; impl a::Q for S { fn q(&self) -> i32 { struct W; impl a::P for W { fn q(&self) -> i32 { V.q() } } 4 } } fn main() { println!("x"); }
+ok | mod a { pub trait P { fn q(&self) -> i32 { 1 } } pub trait Q { fn q(&self) -> i32 { 2 } } pub trait R { fn r(&self) -> i32 { 3 } } } struct S; struct V; impl a::P for S {} impl a::P for V {} impl a::Q for V {}  impl a::Q for S { fn q(&self) -> i32 { trait X { fn x(&self) -> i32 { V.q() } } 4 } } fn main() { println!("x"); }
+ambiguous-method | mod a { pub trait P { fn q(&self) -> i32 { 1 } } pub trait Q { fn q(&self) -> i32 { 2 } } pub trait R { fn r(&self) -> i32 { 3 } } } struct S; struct V; impl a::P for S {} impl a::P for V {} impl a::Q for V {} use a::P as _; impl a::Q for S { fn q(&self) -> i32 { trait X { fn x(&self) -> i32 { V.q() } } 4 } } fn main() { println!("x"); }
+ambiguous-method | mod a { pub trait P { fn q(&self) -> i32 { 1 } } pub trait Q { fn q(&self) -> i32 { 2 } } pub trait R { fn r(&self) -> i32 { 3 } } } struct S; struct V; impl a::P for S {} impl a::P for V {} impl a::Q for V {}  impl a::Q for S { fn q(&self) -> i32 { trait X { fn x(&self) -> i32 { use a::P; V.q() } } 4 } } fn main() { println!("x"); }
+ambiguous-method | mod a { pub trait P { fn q(&self) -> i32 { 1 } } pub trait Q { fn q(&self) -> i32 { 2 } } pub trait R { fn r(&self) -> i32 { 3 } } } struct S; struct V; impl a::P for S {} impl a::P for V {} impl a::Q for V {} use a::P as _; impl a::Q for S { fn q(&self) -> i32 { trait X { fn x(&self) -> i32 { use a::P; V.q() } } 4 } } fn main() { println!("x"); }
+rust unsupported | mod a { pub trait P { fn q(&self) -> i32 { 1 } } pub trait Q { fn q(&self) -> i32 { 2 } } pub trait R { fn r(&self) -> i32 { 3 } } } struct S; struct V; impl a::P for S {} impl a::P for V {} impl a::Q for V {}  impl a::Q for S { fn q(&self) -> i32 { const N: i32 = { fn g() -> i32 { V.q() } 4 }; N } } fn main() { println!("x"); }
+unsupported | mod a { pub trait P { fn q(&self) -> i32 { 1 } } pub trait Q { fn q(&self) -> i32 { 2 } } pub trait R { fn r(&self) -> i32 { 3 } } } struct S; struct V; impl a::P for S {} impl a::P for V {} impl a::Q for V {} use a::P as _; impl a::Q for S { fn q(&self) -> i32 { const N: i32 = { fn g() -> i32 { V.q() } 4 }; N } } fn main() { println!("x"); }
+unsupported | mod a { pub trait P { fn q(&self) -> i32 { 1 } } pub trait Q { fn q(&self) -> i32 { 2 } } pub trait R { fn r(&self) -> i32 { 3 } } } struct S; struct V; impl a::P for S {} impl a::P for V {} impl a::Q for V {}  impl a::Q for S { fn q(&self) -> i32 { const N: i32 = { use a::P; fn g() -> i32 { V.q() } 4 }; N } } fn main() { println!("x"); }
+unsupported | mod a { pub trait P { fn q(&self) -> i32 { 1 } } pub trait Q { fn q(&self) -> i32 { 2 } } pub trait R { fn r(&self) -> i32 { 3 } } } struct S; struct V; impl a::P for S {} impl a::P for V {} impl a::Q for V {} use a::P as _; impl a::Q for S { fn q(&self) -> i32 { const N: i32 = { use a::P; fn g() -> i32 { V.q() } 4 }; N } } fn main() { println!("x"); }
+ok | mod a { pub trait P { fn q(&self) -> i32 { 1 } } pub trait Q { fn q(&self) -> i32 { 2 } } pub trait R { fn r(&self) -> i32 { 3 } } } struct S; struct V; impl a::P for S {} impl a::P for V {} impl a::Q for V {}  impl a::Q for S { fn q(&self) -> i32 { let f = || V.q(); f() } } fn main() { println!("x"); }
+ambiguous-method | mod a { pub trait P { fn q(&self) -> i32 { 1 } } pub trait Q { fn q(&self) -> i32 { 2 } } pub trait R { fn r(&self) -> i32 { 3 } } } struct S; struct V; impl a::P for S {} impl a::P for V {} impl a::Q for V {} use a::P as _; impl a::Q for S { fn q(&self) -> i32 { let f = || V.q(); f() } } fn main() { println!("x"); }
+ambiguous-method | mod a { pub trait P { fn q(&self) -> i32 { 1 } } pub trait Q { fn q(&self) -> i32 { 2 } } pub trait R { fn r(&self) -> i32 { 3 } } } struct S; struct V; impl a::P for S {} impl a::P for V {} impl a::Q for V {}  impl a::Q for S { fn q(&self) -> i32 { use a::P; let f = || V.q(); f() } } fn main() { println!("x"); }
+ambiguous-method | mod a { pub trait P { fn q(&self) -> i32 { 1 } } pub trait Q { fn q(&self) -> i32 { 2 } } pub trait R { fn r(&self) -> i32 { 3 } } } struct S; struct V; impl a::P for S {} impl a::P for V {} impl a::Q for V {} use a::P as _; impl a::Q for S { fn q(&self) -> i32 { use a::P; let f = || V.q(); f() } } fn main() { println!("x"); }
+ok | mod a { pub trait P { fn q(&self) -> i32 { 1 } } pub trait Q { fn q(&self) -> i32 { 2 } } pub trait R { fn r(&self) -> i32 { 3 } } } struct S; struct V; impl a::P for S {} impl a::P for V {} impl a::Q for V {}  impl a::Q for S { fn q(&self) -> i32 { { fn g() -> i32 { V.q() } g() } } } fn main() { println!("x"); }
+ambiguous-method | mod a { pub trait P { fn q(&self) -> i32 { 1 } } pub trait Q { fn q(&self) -> i32 { 2 } } pub trait R { fn r(&self) -> i32 { 3 } } } struct S; struct V; impl a::P for S {} impl a::P for V {} impl a::Q for V {} use a::P as _; impl a::Q for S { fn q(&self) -> i32 { { fn g() -> i32 { V.q() } g() } } } fn main() { println!("x"); }
+ambiguous-method | mod a { pub trait P { fn q(&self) -> i32 { 1 } } pub trait Q { fn q(&self) -> i32 { 2 } } pub trait R { fn r(&self) -> i32 { 3 } } } struct S; struct V; impl a::P for S {} impl a::P for V {} impl a::Q for V {}  impl a::Q for S { fn q(&self) -> i32 { { use a::P; fn g() -> i32 { V.q() } g() } } } fn main() { println!("x"); }
+ambiguous-method | mod a { pub trait P { fn q(&self) -> i32 { 1 } } pub trait Q { fn q(&self) -> i32 { 2 } } pub trait R { fn r(&self) -> i32 { 3 } } } struct S; struct V; impl a::P for S {} impl a::P for V {} impl a::Q for V {} use a::P as _; impl a::Q for S { fn q(&self) -> i32 { { use a::P; fn g() -> i32 { V.q() } g() } } } fn main() { println!("x"); }
+ok | mod a { pub trait P { fn q(&self) -> i32 { 1 } } pub trait Q { fn q(&self) -> i32 { 2 } } pub trait R { fn r(&self) -> i32 { 3 } } } struct S; struct V; impl a::P for S {} impl a::P for V {} impl a::Q for V {}  impl a::Q for S { fn q(&self) -> i32 { mod z { pub fn g() -> i32 { crate::V.q() } } z::g() } } fn main() { println!("x"); }
+ok | mod a { pub trait P { fn q(&self) -> i32 { 1 } } pub trait Q { fn q(&self) -> i32 { 2 } } pub trait R { fn r(&self) -> i32 { 3 } } } struct S; struct V; impl a::P for S {} impl a::P for V {} impl a::Q for V {} use a::P as _; impl a::Q for S { fn q(&self) -> i32 { mod z { pub fn g() -> i32 { crate::V.q() } } z::g() } } fn main() { println!("x"); }
+unknown-method | struct V; impl std::fmt::Display for V { fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result { f.write_str("d") } } struct S; impl std::fmt::Debug for S { fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result { V.fmt(f) } } fn main() { println!("x"); }
+ok | struct V; impl std::fmt::Display for V { fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result { f.write_str("d") } } struct S; impl std::fmt::Display for S { fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result { V.fmt(f) } } fn main() { println!("x"); }
+unknown-method | struct V; impl std::fmt::Display for V { fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result { f.write_str("d") } } struct S; impl std::fmt::Debug for S { fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result { fn g(f: &mut std::fmt::Formatter) -> std::fmt::Result { V.fmt(f) } g(f) } } fn main() { println!("x"); }
+ok | struct V; impl std::fmt::Display for V { fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result { f.write_str("d") } } struct S; impl std::fmt::Display for S { fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result { fn g(f: &mut std::fmt::Formatter) -> std::fmt::Result { V.fmt(f) } g(f) } } fn main() { println!("x"); }
+ok | struct V; impl std::fmt::Display for V { fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result { f.write_str("d") } } struct S; impl std::fmt::Debug for S { fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result { use std::fmt::Display; fn g(f: &mut std::fmt::Formatter) -> std::fmt::Result { V.fmt(f) } g(f) } } fn main() { println!("x"); }
+ok | struct V; impl std::fmt::Display for V { fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result { f.write_str("d") } } struct S; impl std::fmt::Display for S { fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result { use std::fmt::Display; fn g(f: &mut std::fmt::Formatter) -> std::fmt::Result { V.fmt(f) } g(f) } } fn main() { println!("x"); }
+ambiguous-method | struct V; impl std::fmt::Display for V { fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result { f.write_str("d") } } struct S; impl std::fmt::Debug for S { fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result { use std::fmt::Display; fn g(f: &mut std::fmt::Formatter) -> std::fmt::Result { 1i32.fmt(f) } g(f) } } fn main() { println!("x"); }
+ok | struct V; impl std::fmt::Display for V { fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result { f.write_str("d") } } struct S; impl std::fmt::Display for S { fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result { use std::fmt::Display; fn g(f: &mut std::fmt::Formatter) -> std::fmt::Result { 1i32.fmt(f) } g(f) } } fn main() { println!("x"); }
+ambiguous-method | struct V; impl std::fmt::Display for V { fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result { f.write_str("d") } } struct S; impl std::fmt::Debug for S { fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result { use std::fmt::Display; 1i32.fmt(f) } } fn main() { println!("x"); }
+ok | struct V; impl std::fmt::Display for V { fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result { f.write_str("d") } } struct S; impl std::fmt::Display for S { fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result { use std::fmt::Display; 1i32.fmt(f) } } fn main() { println!("x"); }
+ok | struct V; impl std::fmt::Display for V { fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result { f.write_str("d") } } struct S; impl std::fmt::Debug for S { fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result { fn g(f: &mut std::fmt::Formatter) -> std::fmt::Result { 1i32.fmt(f) } g(f) } } fn main() { println!("x"); }
+ok | struct V; impl std::fmt::Display for V { fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result { f.write_str("d") } } struct S; impl std::fmt::Display for S { fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result { fn g(f: &mut std::fmt::Formatter) -> std::fmt::Result { 1i32.fmt(f) } g(f) } } fn main() { println!("x"); }
+ambiguous-method | struct V; impl std::fmt::Display for V { fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result { f.write_str("d") } } struct S; impl std::fmt::Debug for S { fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result { fn g(f: &mut std::fmt::Formatter) -> std::fmt::Result { use std::fmt::Display; 1i32.fmt(f) } g(f) } } fn main() { println!("x"); }
+ok | struct V; impl std::fmt::Display for V { fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result { f.write_str("d") } } struct S; impl std::fmt::Display for S { fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result { fn g(f: &mut std::fmt::Formatter) -> std::fmt::Result { use std::fmt::Display; 1i32.fmt(f) } g(f) } } fn main() { println!("x"); }
+// What a `*` brings waits for a `use` that writes out the same name, as in rustc, and some of those wait in a circle.
+unknown-path | use a::c::*;mod a {const K: i32 = 2;pub const P: i32 = 3;pub mod c {use crate::P;pub use super::*;}} fn main() { println!("x"); }
+unknown-path | type K = [i32];const N: usize = (1);mod a {trait Q {}use{};pub use crate::b::*;}mod b {use a::K;pub(crate) use super::*;} fn main() { println!("x"); }
+ambiguous | mod a {mod c {pub(crate) mod d {use super::super::a::S;pub use super::super::super::b::*;}}mod a {use crate::b::*;pub use crate::a::c::d::*;}}mod b {#[derive()] pub struct S;} fn main() { println!("x"); }
+ambiguous | trait P {}use a::c::*;mod a {const K: i32 = 2;pub const P: i32 = 3;pub mod c {use crate::P;pub use super::*;}} fn main() { println!("x"); }
+ambiguous | mod a {impl crate::b::Q for S {}#[derive()] pub struct S(pub(crate) i32);pub trait P {}}mod b {pub trait Q { fn q(&self, n: i32) -> i32 { 0i32 }}#[derive()]struct P;use crate::a::*;mod T {use crate::b::*;impl P { fn p( n: i32) -> i32 {({ use P; S(4).q(1) }) }}}} fn main() { println!("x"); }
+ambiguous | mod a { #[derive()] pub enum Y { V }} use Y as X; use a::*; use X as Y; fn main() { println!("x"); }
+ok | trait X {} mod b { pub use crate::*; pub(super) use c::X;} mod c { pub use crate::b::*; pub(super) use b::X;} fn main() { println!("x"); }
+ambiguous | mod a {mod c {pub(crate) mod d {use super::super::a::S;pub use super::super::super::b::*;}}mod a {use crate::b::*;pub use crate::a::c::d::*;}}mod b { pub struct S;} fn main() { println!("x"); }
+ambiguous | mod d {use crate::a::S;pub use crate::b::*;} mod a {use crate::b::*;pub use crate::d::*;}mod b { #[derive()] pub struct S;} fn main() { println!("x"); }
+ok | mod d {use crate::a::S;pub use crate::b::*;} mod a {pub use crate::d::*;pub use crate::b::*;}mod b { pub struct S;} fn main() { println!("x"); }
+ok | mod d {pub use crate::a::S;pub use crate::b::*;} mod a {pub use crate::d::*;pub use crate::b::*;}mod b { pub struct S;} fn main() { println!("x"); }
+ok | mod d {use crate::a::S;} mod a {pub use crate::d::*;pub use crate::b::*;}mod b { pub struct S;} fn main() { println!("x"); }
+ok | mod a {pub use crate::d::*;pub use crate::b::*;}mod b { pub struct S;} mod d {use crate::a::S;pub use crate::b::*;} fn main() { println!("x"); }
+ok | mod a {use crate::b::*; pub use crate::d::*;} mod e {use crate::a::S;} mod d {pub use crate::b::*;} mod b {pub struct S;} fn main() { println!("x"); }
+ok | mod e {use crate::a::S;} mod a {use crate::b::*; pub use crate::d::*;} mod d {pub use crate::b::*;} mod b {pub struct S;} fn main() { println!("x"); }
+ok | mod a {use crate::d::*; pub use crate::b::*;} mod e {use crate::a::S;} mod d {pub use crate::b::*;} mod b {pub struct S;} fn main() { println!("x"); }
+ok | mod e {use crate::a::S;} mod d {pub use crate::b::*;} mod b {pub struct S;} mod a {use crate::b::*; pub use crate::d::*;} fn main() { println!("x"); }
+private | mod a {use crate::d::S; pub use crate::b::*;} mod e {use crate::a::S as T;} mod d {pub use crate::f::*;} mod b {pub struct S;} mod f {pub struct S;} fn main() { println!("x"); }
+ambiguous | mod a { pub trait P {} } mod b { #[derive()] struct P; use crate::a::*; mod t { use crate::b::*; use P as Q; } } fn main() { println!("x"); }
+ok | mod a { pub trait P {} } mod b { #[derive()] struct P; use crate::a::*; mod t { use crate::b::*; fn f() { let _x = P; } } } fn main() { println!("x"); }
+ambiguous | mod a { pub trait P {} } mod b { #[derive()] struct P; use crate::a::*; mod t { use crate::b::*; fn f() { use P; } } } fn main() { println!("x"); }
+ok | mod a { pub trait P {} } mod b { #[derive()] pub struct P; use crate::a::*; } mod t { use crate::b::*; use P as Q; } fn main() { println!("x"); }
+ambiguous | mod a { pub trait P {} } mod b { #[derive()] pub struct P; pub use crate::a::*; } mod t { use crate::b::*; use P as Q; } fn main() { println!("x"); }
+ok | mod a { pub trait P {} } mod b { #[derive()] pub struct P; pub use crate::a::*; } mod t { use crate::b::*; use self::P as Q; } fn main() { println!("x"); }
+ok | mod a { pub trait P {} } mod b { #[derive()] pub struct P; pub use crate::a::*; } mod t { use crate::b::*; use self::P; } fn main() { println!("x"); }
+ambiguous | mod a { pub trait P {} } mod b { #[derive()] pub struct P; pub use crate::a::*; } mod t { use crate::b::*; use P; } fn main() { println!("x"); }
+ambiguous | mod a { pub trait P {} } mod b { #[derive()] pub enum P { V } pub use crate::a::*; } mod t { use crate::b::*; use P::V; } fn main() { println!("x"); }
+ambiguous | mod a { pub trait P {} } mod b { #[derive()] pub enum P { V } pub use crate::a::*; } mod t { use crate::b::*; fn f() { use P::V; } } fn main() { println!("x"); }
+ok | mod a { pub trait P {} } mod b { #[derive()] pub enum P { V } pub use crate::a::*; } mod t { use crate::b::*; fn f() { let _x = P::V; } } fn main() { println!("x"); }
+ambiguous | mod a { pub trait P {} } mod b { #[derive()] pub struct P; pub use crate::a::*; } mod c { pub use crate::b::*; } mod t { use crate::c::*; fn f() { use P as Q; } } fn main() { println!("x"); }
+ok | mod a { pub fn p() {} } mod b { #[derive()] pub struct P; pub use crate::a::*; } mod c { pub use crate::b::*; } mod t { use crate::c::*; fn f() { use P as Q; } } fn main() { println!("x"); }
+ok | impl b::P for b::T {} mod b { pub struct T(i32); pub trait P { fn q(&self) -> i32 { let x = p(); x.0 }} pub fn p() -> T { T(4) } pub fn g() { p().q(); } } fn main() { println!("x"); }
+ok | impl b::P for b::T {} mod b { pub struct T { a: i32 } pub trait P { fn q(&self) -> i32 { T { a: 3 }.a }} pub fn g() { T { a: 1 }.q(); } } fn main() { println!("x"); }
+ok | impl b::P for b::T {} mod b { pub struct T(i32); pub trait P { fn q(&self, n: i32) -> i32 { T(5).0 }} fn p(n: i32) -> i32 { T(4).q(1) } } fn main() { println!("x"); }
+ambiguous | mod a { #[derive()] pub enum Y { V } use crate::b::*; mod e { pub use super::*; } } mod b { mod X { } } use crate::Y as X; use crate::a::*; use crate::X as Y; fn main() { println!("x"); }
+ok | mod a { use crate::X; } pub trait X { } mod b { use crate::c::*; pub use crate::*; pub(super) use crate::c::X; } mod c { pub use crate::b::*; pub(super) use crate::b::X; mod e { use crate::c::X; } } fn main() { println!("x"); }
+ok | impl b::P for b::T {} mod b { pub struct T(i32); pub trait P { fn q(&self, n: i32) -> i32 { T(5).0 + n } } pub fn p() -> i32 { T(4).q(1) } } fn main() { println!("{}", b::p()); }
 // What a generic function is given keeps the same type of the module, whose private field it reads.
 ok | mod c {\N    struct R { p: Vec<u8> }\N    fn all(r: &R, f: impl Fn() -> usize) -> usize { r.p.len() + f() }\N    pub fn go() -> usize { let r = R { p: vec![1] }; let k = &r; all(k, || k.p.len()) }\N}\Nfn main() { println!("{}", c::go()) }
 ok | mod c {\N    pub struct R { p: Vec<u8> }\N    impl R { pub fn new() -> R { R { p: vec![1, 2] } } pub fn all<T>(&self, x: T, f: impl Fn(&T) -> usize) -> usize { self.p.len() + f(&x) } pub fn n(&self) -> usize { self.p.len() } }\N}\Nmod d { use super::c::R; pub fn go() -> usize { let r = R::new(); let k = &r; r.all(k, |x| x.n() + k.n()) } }\Nfn main() { println!("{}", d::go()) }
+// `pub use` passes on only what is public itself, also in a file without modules.
+private | pub(crate) fn a() {} pub use a as g; fn main() { println!("x"); }
+private | fn a() {} pub use a as g; fn main() { println!("x"); }
+private | pub(crate) fn a() {} pub use self::a as g; fn main() { println!("x"); }
+private | pub(crate) struct a; pub use a as g; fn main() { println!("x"); }
+ok | use std::mem; pub use mem::swap; fn main() { println!("x"); }
+private | use std::mem; pub use mem as g; fn main() { println!("x"); }
+private | use std::mem::swap; pub use swap as g; fn main() { println!("x"); }
+private | enum E { A } pub use E::A; fn main() { println!("x"); }
+ok | pub fn a() {} pub use a as g; fn main() { println!("x"); }
+ok | enum E { A } pub use E::*; fn main() { println!("x"); }
+private | fn f() {} pub use f as _; fn main() { println!("x"); }
+private | trait P {} pub use P as _; fn main() { println!("x"); }
+private | type A = i32; pub use A as g; fn main() { println!("x"); }
+private | const A: i32 = 1; pub use {A as g}; fn main() { println!("x"); }
+ok | #[derive()]enum H { V}mod a {mod c {trait Q { fn p( n: i32) -> i32 {({ use H::*; let x = V { n, k: 8 }; match x { V { n, k } =>(k)}}) }}use super::super::b::*;}}mod b { #[derive()] pub enum H { V { n: i32, k: i32 }} pub use crate::*;} fn main() { println!("x"); }
+ok | mod a { #[derive()] pub struct P; } mod b { #[derive()] pub struct P; pub use crate::a::*; } mod t { use crate::b::*; use P as Q; } fn main() { println!("x"); }
+ambiguous | mod a { #[derive()] pub struct P; } mod z { pub struct P; } mod b { #[derive()] pub struct P; pub use crate::a::*; pub use crate::z::*; } mod t { use crate::b::*; use P as Q; } fn main() { println!("x"); }
+ambiguous | mod a { pub mod P {} } mod b { #[derive()] pub struct P; pub use crate::a::*; } mod t { use crate::b::*; use P as Q; } fn main() { println!("x"); }
+ambiguous | mod b { #[derive()] pub struct Ordering; pub use std::cmp::*; } mod t { use crate::b::*; use Ordering as Q; } fn main() { println!("x"); }
+ok | mod a { pub const N: i32 = 1; pub mod c { pub(crate) use super::*; use self::N; pub(crate) use self::N as J; } } fn main() { println!("{}", a::c::J); }
+ok | mod a { pub const N: i32 = 1; pub mod c { pub(crate) use super::*; pub(crate) use self::N as J; use self::N; } } fn main() { println!("{}", a::c::J); }
+ok | mod a { pub const N: i32 = 1; pub mod c { pub(crate) use super::*; use self::N; pub mod d { pub(crate) use super::N as J; } } } fn main() { println!("{}", a::c::d::J); }
+ok | mod a { pub const N: i32 = 1; pub use self::c as r1; pub mod c { pub(crate) use super::*; use self::N; pub(crate) use super::r1::N as J; } } fn main() { println!("{}", a::c::J); }
+private | mod a { pub const N: i32 = 1; pub use self::c as r1; pub use self::r1 as r2; pub mod c { pub(crate) use super::*; pub(crate) use super::r2::N as J; use self::N; } } fn main() { println!("{}", a::c::J); }
+private | mod a { pub const N: i32 = 1; pub mod c { pub(crate) use super::*; use super::N; pub(crate) use self::N as J; } } fn main() { println!("{}", a::c::J); }
+private | mod a { pub const N: i32 = 1; pub mod c { use super::*; use self::N; pub(crate) use self::N as J; } } fn main() { println!("{}", a::c::J); }
+private | mod a { pub const N: i32 = 1; pub mod c { pub(crate) use super::*; use self::N; } } fn main() { println!("{}", a::c::N); }
+ok | mod a { pub const N: i32 = 1; pub use self::b::d as t1; pub use self::t1 as t2; pub mod b { use super::*; pub mod d { pub use super::super::*; pub use super::super::t2::N as J; use super::*; } } } fn main() { println!("{}", a::b::d::J); }
+private | mod a { pub const N: i32 = 1; pub use self::b::d as t1; pub use self::t1 as t2; pub use self::t2 as t3; pub mod b { use super::*; pub(crate) use super::t1::*; pub mod d { pub use super::super::*; pub use super::super::t3::N as J; use super::*; } } } fn main() { println!("{}", a::b::d::J); }
+ok | mod m { pub mod Vec { pub fn new() -> i32 { 4 } } } mod t { pub use crate::m::*; use crate::m::Vec; use Vec as Q; pub fn f() -> i32 { Q::new() } } fn main() { println!("{}", t::f()) }
+ok | mod a { pub fn f() -> i32 { 1 } pub mod a { pub fn f() -> i32 { 2 } } } fn main() { use a::f as g; use crate::a::a; println!("{}", g()); }
+ambiguous | mod a { pub type K = i32; pub mod c { pub use super::*; use crate::b::K; } } mod b { pub const K: i32 = 5; pub(crate) use crate::a::c::*; } fn main() { println!("{}", b::K); }
+ambiguous | mod a { pub mod b { pub fn g() -> i32 { 4 } } } fn main() { use a::b as a; use a::b::g as a; }
+ok | mod a { pub mod b { pub fn g() -> i32 { 4 } } } fn main() { use a::b as a; println!("{}", a::g()); }
+rust unsupported | pub mod a { pub mod cmp { pub fn max(_: i32, _: i32) -> i32 { 98 } } } use crate::a as std; fn main() { println!("{}", std::cmp::max(1, 2)); }
+unsupported | pub mod a { } pub mod b { use crate::a as std; pub fn f() -> i32 { std::cmp::max(1, 2) } } fn main() { println!("{}", b::f()); }
+rust unsupported | pub mod a { pub mod cmp { pub fn max(_: i32, _: i32) -> i32 { 98 } } } fn main() { use a::{self as core}; println!("{}", core::cmp::max(1, 2)); }
+unsupported | enum E { std, K } use E::*; fn main() { println!("{}", std::cmp::max(1, 2)); }
+unsupported | mod a { pub enum E { std, K } } use a::E::*; fn main() { println!("{}", std::cmp::max(1, 2)); }
+unsupported | enum E { std, K } fn main() { use E::std; println!("{}", std::cmp::max(1, 2)); }
+unsupported | use core as std; use std as core; fn main() { println!("{}", std::cmp::max(1, 2) + core::cmp::max(3, 4)); }
+rust unsupported | mod a { pub use core as std; } fn main() { println!("{}", a::std::cmp::max(1, 2)); }
+rust unsupported | use std; use core; fn main() { println!("{}", std::cmp::max(1, 2) + core::cmp::max(3, 4)); }
+rust unsupported | use core; fn main() { println!("{}", self::core::cmp::max(1, 2)); }
+rust unsupported | use core::{self}; use std::{self}; fn main() { println!("{}", core::cmp::max(1, 2)); }
+unsupported | mod a { pub use core; } fn main() { println!("{}", a::std::cmp::max(1, 2)); }
+rust unsupported | mod a { pub use {std, core}; } fn main() { println!("{}", a::std::cmp::max(1, 2) + a::core::cmp::max(3, 4)); }
+unsupported | mod a { pub use core; } fn main() { println!("{}", a::core::vec::Vec::<i32>::new().len()); }
+unsupported | mod a { pub(crate) use core as x; } fn main() { println!("{}", a::x::vec::Vec::<i32>::new().len()); }
+unsupported | mod a { pub use core::{self as x}; } use a::x::collections::HashMap; fn main() { println!("{}", HashMap::<i32, i32>::new().len()); }
+rust unsupported | use core::*; fn main() { println!("{}", cmp::max(1, 2)); }
+rust unsupported | fn main() { use core; println!("{}", core::cmp::max(1, 2)); }
+rust unsupported | mod a { pub use std; } fn main() { println!("{}", a::std::cmp::max(1, 2)); }
+ok | mod a { pub use std as x; } fn main() { println!("{}", a::x::cmp::max(1, 2)); }
+unsupported | mod a { pub trait std {} } use a::*; fn main() { println!("{}", std::cmp::max(1, 2)); }
+unsupported | trait std {} fn main() { println!("{}", std::cmp::max(1, 2)); }
+unsupported | fn main() { trait core {} println!("{}", core::cmp::max(1, 2)); }
+rust unsupported | mod a { pub fn std() {} } use a::*; fn main() { println!("{}", std::cmp::max(1, 2)); }
+rust unsupported | const core: i32 = 1; fn main() { println!("{}", core::cmp::max(1, 2)); }
+rust unsupported | static std: i32 = 1; fn main() { println!("{}", std::cmp::max(1, 2)); }
+rust unsupported | macro_rules! std { () => { 1 } } fn main() { println!("{}", std!()); }
+ok | struct S; impl S { fn std(&self) -> i32 { let core = 1; core } } fn main() { println!("{}", S.std()); }
+// Two `*` bring a `T` each, so neither name is known, and only the third `use` brings the functions of one (zj06).
+rust ambiguous-method | mod a { pub trait T { fn f(&self) -> i32 { 2 } } impl T for i32 {} } mod b { pub trait T { fn f(&self) -> i32 { 4 } } impl T for i32 {} } use crate::a::*; use crate::b::*; use crate::a::T as _; fn main() { println!("{}", 1i32.f()); }
+// `core` has only a part of `std`.
+unknown-type | fn main() { println!("{}", core::vec::Vec::<i32>::new().len()); }
+unknown-type | mod b { } fn f() -> core::vec::Vec<i32> { vec![] } fn main() { println!("{}", f().len()); }
+unknown-path | use core::collections::HashMap; fn main() { println!("{}", HashMap::<i32, i32>::new().len()); }
+unknown-path | mod b { } use core::{cmp::max, string::String as S}; fn main() { println!("{} {}", S::new(), max(1, 2)); }
+unknown-path | fn main() { use core::time::Instant; let _ = Instant::now(); }
+ok | use core::fmt::{self, Display}; fn f(x: impl Display) -> impl fmt::Display { x } fn main() { println!("{}", f(1)); }
+// These modules of `core` are brought in with what they have there.
+ok | use core::fmt; struct A(i32); impl fmt::Display for A { fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { fmt::Write::write_str(f, "a")?; write!(f, "{}", self.0) } } fn main() { println!("{}", A(1)); }
+ok | mod a { use core::{borrow, fmt, hash, net, time}; use fmt::Debug; #[derive(Debug, Hash)] pub struct K(i32); pub fn f(k: &impl Debug) -> String { format!("{k:?}") } pub fn g<T: hash::Hash, H: hash::Hasher>(t: &T, h: &mut H) { t.hash(h) } pub fn k() -> K { K(2) } pub fn b<B: borrow::Borrow<str>>(b: B) -> usize { b.borrow().len() } pub fn t() -> time::Duration { time::Duration::from_secs(2) } pub fn n() -> net::Ipv4Addr { net::Ipv4Addr::LOCALHOST } } use std::hash::Hasher; fn main() { let mut h = std::hash::DefaultHasher::new(); a::g(&a::k(), &mut h); println!("{} {} {:?} {} {}", a::f(&a::k()), a::b("abc"), a::t(), a::n(), h.finish() != 0); }
+ok | fn main() { use core::fmt::{self, Write as _}; let mut s = String::new(); let r: fmt::Result = s.write_str("x"); println!("{s} {r:?}"); }
+ok | mod a { pub use core::fmt as f; pub use core::hash::*; } use a::*; fn p<T: f::Display + Hash>(t: T) { println!("{t}"); } fn main() { p(1); }
+unknown-type | use core::fmt; fn main() { println!("{}", fmt::format(format_args!("x"))); }
+unknown-type | fn main() { use core::fmt; println!("{}", fmt::format(format_args!("x"))); }
+unknown-type | mod a { pub use core::time; } fn main() { let _ = a::time::Instant::now(); }
+unknown-type | use core::borrow; fn f(x: borrow::Cow<str>) {} fn main() { }
+unknown-path | use core::hash; use hash::DefaultHasher; fn main() { let _ = DefaultHasher::new(); }
+unknown-path | mod a { pub use core::net; } use a::net::TcpStream; fn main() { }
+unknown-type | use core::hash::*; fn main() { let _: Option<RandomState> = None; }
+unknown-type | mod a { pub use core::hash; } mod b { pub use crate::a::hash::*; } use b::*; fn main() { let _: Option<RandomState> = None; }
+ambiguous | mod a { pub use core::fmt; } mod b { pub use std::fmt; } use a::*; use b::*; fn main() { println!("{:?}", fmt::Error); }
+duplicate-name | use core::fmt; use std::fmt; fn main() { println!("{:?}", fmt::Error); }
+ok | use core::fmt::{Debug, Display}; use core::{cmp::max, time::Duration, num}; fn f(x: impl Display + Debug) { println!("{x} {x:?}"); } fn main() { f(max(1, 2)); println!("{:?} {}", Duration::from_secs(1), num::NonZeroU8::new(1).is_some()); }
+ok | mod b { } fn f(x: core::option::Option<core::num::NonZeroU8>) -> core::result::Result<(), core::fmt::Error> { let _ = x; Ok(()) } fn main() { println!("{:?} {}", f(None), core::i32::MAX); }
+ok | mod a { pub enum E { K } pub use E::K; } mod b {} mod c { pub use crate::b::*; pub(crate) use crate::a::K as _; } fn main() { println!("x"); }
+ok | mod a { pub fn f() -> i32 { mod m { pub struct S { pub(super) x: i32, y: i32 } impl S { pub fn n() -> S { S { x: 1, y: 2 } } pub fn y(&self) -> i32 { self.y } } } let s = m::S::n(); s.x + s.y() } } fn main() { println!("{}", a::f()); }
+private | mod a { pub fn f() -> i32 { mod m { pub mod n { pub struct S { pub(super) x: i32 } pub fn n() -> S { S { x: 1 } } } } let s = m::n::n(); s.x } } fn main() { println!("{}", a::f()); }
+ok | mod a { pub fn f() -> i32 { mod m { pub(in super) fn g() -> i32 { 1 } pub mod n { pub(in super::super) fn h() -> i32 { super::g() + 1 } } } m::g() + m::n::h() } } fn main() { println!("{}", a::f()); }
+syntax | mod a { pub fn f() -> i32 { mod m { pub(in super::super::super) fn g() -> i32 { 1 } } m::g() } } fn main() { println!("{}", a::f()); }
+syntax | mod a { pub fn f() -> i32 { mod m { pub(in crate::a::m) fn g() -> i32 { 1 } } 2 } } fn main() { println!("{}", a::f()); }
+// A name is public as a type and private as a value: a length is a value, and so is refused (random programs 5185639).
+private | mod a { pub trait Q { } pub const N: usize = 6; use self::N as Q; pub fn u() -> usize { Q } } trait P { fn p(&self) -> i32; } impl P for [i32; a::Q] { fn p(&self) -> i32 { 1 } } fn main() { println!("{}", [0i32; 6].p() + a::u() as i32); }
+private | mod a { pub trait Q { } pub const N: usize = 6; use self::N as Q; pub fn u() -> usize { Q } } fn f(x: [i32; a::Q]) -> i32 { x[0] } fn main() { println!("{}", f([0i32; 6]) + a::u() as i32); }
+private | mod a { pub mod Q { pub const Z: usize = 1; } pub const N: usize = 6; use self::N as Q; pub fn u() -> usize { Q } } fn f(x: [i32; a::Q + a::Q::Z]) -> i32 { x[0] } fn main() { println!("{}", f([0i32; 7]) + a::u() as i32); }
+ok | mod a { pub mod Q { pub const Z: usize = 1; } pub const N: usize = 6; use self::N as Q; pub fn u() -> usize { Q } } fn f(x: [i32; a::N + a::Q::Z]) -> i32 { x[0] } fn main() { println!("{}", f([0i32; 7]) + a::u() as i32); }
+// Whether `crate::S` is also a type hangs on what this `use` hides itself, behind a `*` that the root does not see but `b` does (random programs 5180690).
+ambiguous | pub fn S() {} use crate::b::c::*; pub mod a { pub struct S { pub x: i32 } } pub mod b { pub use crate::S; pub use crate::a::*; pub mod c { pub(in crate::b) use crate::b::*; } } fn main() { }
+ambiguous | pub fn S() {} use crate::b::c::*; pub mod a { pub struct S { pub x: i32 } pub mod c { pub use crate::b::*; } } pub mod b { pub(in crate) use crate::S; pub use crate::a::*; pub mod c { pub(in crate::b) use crate::a::c::*; } } fn main() { }
+ok | pub fn S() {} use crate::c::*; pub mod a { pub struct S { pub x: i32 } } pub mod b { pub use crate::S; pub use crate::a::*; } pub mod c { pub(in crate::c) use crate::b::*; } fn main() { }
+ok | pub fn S() {} use crate::b::c::*; pub mod a { pub struct S { pub x: i32 } } pub mod b { pub use crate::S; pub mod c { pub(in crate::b) use crate::a::*; } } fn main() { }
+// What has `#[derive(..)]` comes later than the rest for rustc, so another `*` is the first there.
+ambiguous | pub mod r { pub struct H; } pub mod a { #[derive(Clone)] pub struct H; } pub mod b { use super::a::*; pub(crate) use super::r::*; } pub mod z { pub use crate::a::H; } pub mod c { pub use crate::b::*; pub use crate::z::*; pub fn f() { let _ = H; } } fn main() { }
+rust ambiguous | pub mod r { pub struct H; } pub mod a { #[derive(Clone)] pub struct H; } pub mod b { pub(crate) use super::a::*; use super::r::*; } pub mod z { pub use crate::a::H; } pub mod c { pub use crate::b::*; pub use crate::z::*; pub fn f() { let _ = H; } } fn main() { }
+ok | pub mod r { pub struct H; } pub mod a { pub struct H; } pub mod b { use super::a::*; pub(crate) use super::r::*; } pub mod z { pub use crate::a::H; } pub mod c { pub use crate::b::*; pub use crate::z::*; pub fn f() { let _ = H; } } fn main() { }
+ambiguous | pub enum H { V } pub mod a { #[derive(Clone)] pub enum H { V } pub fn f() { use H::*; let _ = V; } pub(in crate) use crate::b::*; } pub mod b { use super::a::*; pub(crate) use super::*; } fn main() { }
+rust ambiguous | pub enum H { V } pub mod a { #[derive(Clone)] pub enum H { V } pub fn f() { use H::*; let _ = V; } pub(in crate) use crate::b::*; } pub mod b { pub(crate) use super::a::*; use super::*; } fn main() { }
+ambiguous | pub use crate::a::c::d::*; pub use crate::b::*; pub mod a { pub struct S; pub mod c { pub use crate::a::*; pub mod d { use crate::*; pub use crate::a::c::*; } } } pub mod b { #[derive(Clone)] pub struct S; } fn main() { let _ = S; }
+ambiguous | pub use crate::d::*; pub use crate::b::*; pub mod a { pub struct S; } pub mod d { use crate::*; pub use crate::a::*; } pub mod b { #[derive(Clone)] pub struct S; } fn main() { let _ = S; }
+ambiguous | pub mod r { pub struct K; } pub mod a { #[derive(Clone)] pub struct H; } pub mod x { pub use crate::a::H as K; } pub mod b { use super::x::*; pub(crate) use super::r::*; } pub mod c { pub use crate::b::*; pub use crate::x::*; pub fn f() { let _ = K; } } fn main() { }
+ambiguous | pub mod r { pub struct V; } pub mod a { #[derive(Clone)] pub enum H { V } } pub mod b { use super::a::H::*; pub(crate) use super::r::*; } pub mod c { pub use crate::b::*; pub use crate::a::H::*; pub fn f() { let _ = V; } } fn main() { }
+ok | pub mod r { pub struct V; } pub mod a { pub enum H { V } } pub mod b { use super::a::H::*; pub(crate) use super::r::*; } pub mod c { pub use crate::b::*; pub use crate::a::H::*; pub fn f() { let _ = V; } } fn main() { }
