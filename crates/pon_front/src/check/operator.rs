@@ -53,12 +53,12 @@ impl Checker<'_, '_, '_> {
         let s = self.tt.as_struct(t)?;
         if !instance::is_std(s.sym) { return None }
         match self.sigs.name(s.sym) {
-            "Cow" | "Rc" | "Arc" | "MutexGuard" | "Ref" | "RefMut" | "LazyCell" | "PeekMut" | "ManuallyDrop" => s.args.first().map(|t| self.res(*t)),
+            "Cow" | "Rc" | "Arc" | "MutexGuard" | "RwLockReadGuard" | "RwLockWriteGuard" | "LazyLock" | "Ref" | "RefMut" | "LazyCell" | "PeekMut" | "ManuallyDrop" => s.args.first().map(|t| self.res(*t)),
             _ => None,
         }
     }
     pub(super) fn shared_deref(&mut self, id: u32, base: u32, t: Tv, target: Tv) {
-        if self.tt.as_struct(t).is_some_and(|s| instance::is_std(s.sym) && self.sigs.name(s.sym) == "LazyCell")
+        if self.tt.as_struct(t).is_some_and(|s| instance::is_std(s.sym) && matches!(self.sigs.name(s.sym), "LazyCell" | "LazyLock"))
             && self.operates("Deref", "deref", &[t]).is_none()
         {
             let at = self.span(id);

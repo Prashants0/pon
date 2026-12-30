@@ -499,3 +499,321 @@ impl<T> Iterator for ChannelTryIter<'_, T> { type Item = T; fn next(&mut self) -
 impl<T> Iterator for ChannelIntoIter<T> { type Item = T; fn next(&mut self) -> Option<T> { self.of.recv().ok() } }
 impl<'a, T> IntoIterator for &'a Receiver<T> { type Item = T; type IntoIter = ChannelIter<'a, T>; fn into_iter(self) -> ChannelIter<'a, T> { self.iter() } }
 impl<T> IntoIterator for Receiver<T> { type Item = T; type IntoIter = ChannelIntoIter<T>; fn into_iter(self) -> ChannelIntoIter<T> { ChannelIntoIter { of: self } } }
+
+// The kernel uses zero for an infinite wait. Round up, and split long
+// waits into pieces representable by Darwin's microsecond timeout.
+fn wait_piece(d: Duration) -> u32 {
+    (d.as_micros() + 1).min(4294967295) as u32
+}
+pub fn park_timeout(d: Duration) {
+    let it = current_thread();
+    let at = address(&it.of.token);
+    if atomic_swap::<u32>(at, 0, 1) == 1 { return }
+    if atomic_cas::<u32>(at, 0, 2, 1, 1) != 0 { atomic_swap::<u32>(at, 0, 1); return }
+    let start = Instant::now();
+    loop {
+        let left = d.saturating_sub(start.elapsed());
+        if left == Duration::ZERO { atomic_swap::<u32>(at, 0, 1); return }
+        sys_sleep_on(at, 2, wait_piece(left));
+        if atomic_cas::<u32>(at, 1, 0, 1, 1) == 1 { return }
+    }
+}
+pub fn available_parallelism() -> IoResult<NonZeroUsize> { Ok(NonZeroUsize::new(sys_processors()).unwrap()) }
+#[derive(Debug, Default)]
+pub struct Builder { name: Option<String>, stack_size: Option<usize> }
+impl Builder {
+    pub fn new() -> Self { Builder { name: None, stack_size: None } }
+    pub fn name(mut self, name: String) -> Self { self.name = Some(name); self }
+    pub fn stack_size(mut self, size: usize) -> Self { self.stack_size = Some(size); self }
+    pub fn spawn<F, T>(self, f: F) -> IoResult<JoinHandle<T>> where F: FnOnce() -> T, F: Send + 'static, T: Send + 'static {
+        if let Some(name) = &self.name {
+            if let Some(i) = name.as_bytes().iter().position(|b| *b == 0) {
+                panic!("thread name may not contain interior null bytes: NulError({i}, {:?})", name.as_bytes())
+            }
+        }
+        spawn_named(self.name, self.stack_size.unwrap_or_else(usual_stack), f)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WaitTimeoutResult(bool);
+impl WaitTimeoutResult { pub fn timed_out(&self) -> bool { self.0 } }
+
+pub struct Condvar { sequence: AtomicU32 }
+impl Condvar {
+    pub const fn new() -> Self { Condvar { sequence: AtomicU32::new(0) } }
+    pub fn notify_one(&self) {
+        let at = address(&self.sequence);
+        atomic_add::<u32>(at, 1, 0);
+        sys_wake_one(at);
+    }
+    pub fn notify_all(&self) {
+        let at = address(&self.sequence);
+        atomic_add::<u32>(at, 1, 0);
+        sys_wake_all(at);
+    }
+    pub fn wait<'a, T>(&self, guard: MutexGuard<'a, T>) -> LockResult<MutexGuard<'a, T>> {
+        let at = address(&self.sequence);
+        let seen = atomic_load::<u32>(at, 0);
+        let lock = guard.of;
+        drop(guard);
+        sys_sleep_on(at, seen, 0);
+        lock.lock()
+    }
+    pub fn wait_while<'a, T, F: FnMut(&mut T) -> bool>(&self, mut guard: MutexGuard<'a, T>, mut condition: F) -> LockResult<MutexGuard<'a, T>> {
+        while condition(&mut *guard) { guard = self.wait(guard)?; }
+        Ok(guard)
+    }
+    pub fn wait_timeout<'a, T>(&self, guard: MutexGuard<'a, T>, dur: Duration) -> LockResult<(MutexGuard<'a, T>, WaitTimeoutResult)> {
+        let at = address(&self.sequence);
+        let seen = atomic_load::<u32>(at, 0);
+        let lock = guard.of;
+        let start = Instant::now();
+        drop(guard);
+        loop {
+            let left = dur.saturating_sub(start.elapsed());
+            if left == Duration::ZERO { break }
+            sys_sleep_on(at, seen, wait_piece(left));
+            if atomic_load::<u32>(at, 0) != seen { break }
+        }
+        let timed = WaitTimeoutResult(atomic_load::<u32>(at, 0) == seen);
+        match lock.lock() { Ok(g) => Ok((g, timed)), Err(e) => Err(PoisonError::new((e.into_inner(), timed))) }
+    }
+    pub fn wait_timeout_while<'a, T, F: FnMut(&mut T) -> bool>(&self, mut guard: MutexGuard<'a, T>, dur: Duration, mut condition: F) -> LockResult<(MutexGuard<'a, T>, WaitTimeoutResult)> {
+        let start = Instant::now();
+        while condition(&mut *guard) {
+            let left = dur.saturating_sub(start.elapsed());
+            if left == Duration::ZERO { return Ok((guard, WaitTimeoutResult(true))) }
+            guard = self.wait_timeout(guard, left)?.0;
+        }
+        Ok((guard, WaitTimeoutResult(false)))
+    }
+}
+impl Default for Condvar { fn default() -> Self { Condvar::new() } }
+impl Debug for Condvar { fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { f.write_str("Condvar { .. }") } }
+
+pub struct Barrier { size: usize, arrived: Mutex<usize>, generation: AtomicU32 }
+pub struct BarrierWaitResult(bool);
+impl BarrierWaitResult { pub fn is_leader(&self) -> bool { self.0 } }
+impl Debug for BarrierWaitResult { fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { f.debug_struct("BarrierWaitResult").field("is_leader", &self.0).finish() } }
+impl Debug for Barrier { fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { f.write_str("Barrier { .. }") } }
+impl Barrier {
+    pub const fn new(n: usize) -> Self { Barrier { size: n, arrived: Mutex::new(0), generation: AtomicU32::new(0) } }
+    pub fn wait(&self) -> BarrierWaitResult {
+        let at = address(&self.generation);
+        let mut count = self.arrived.lock().unwrap();
+        let seen = atomic_load::<u32>(at, 0);
+        *count += 1;
+        if *count >= self.size {
+            *count = 0;
+            atomic_add::<u32>(at, 1, 2);
+            drop(count);
+            sys_wake_all(at);
+            return BarrierWaitResult(true)
+        }
+        drop(count);
+        while atomic_load::<u32>(at, 1) == seen { sys_sleep_on(at, seen, 0); }
+        BarrierWaitResult(false)
+    }
+}
+
+// Zero is free, u32::MAX is a writer. Other values count readers.
+pub struct RwLock<T> { word: AtomicU32, poisoned: AtomicBool, value: UnsafeCell<T> }
+pub struct RwLockReadGuard<'a, T: 'a> { of: &'a RwLock<T> }
+pub struct RwLockWriteGuard<'a, T: 'a> { of: &'a RwLock<T>, was: bool }
+impl<T> RwLock<T> {
+    pub const fn new(value: T) -> Self { RwLock { word: AtomicU32::new(0), poisoned: AtomicBool::new(false), value: UnsafeCell::new(value) } }
+    fn acquire(&self, write: bool, wait: bool) -> bool {
+        let at = address(&self.word);
+        loop {
+            let n = atomic_load::<u32>(at, 0);
+            if n == u32::MAX || (write && n != 0) {
+                if !wait { return false }
+                sys_sleep_on(at, n, 0);
+            } else {
+                if n == u32::MAX - 1 { panic!("too many active read locks on RwLock") }
+                let next = if write { u32::MAX } else { n + 1 };
+                if atomic_cas::<u32>(at, n, next, 1, 0) == n { return true }
+            }
+        }
+    }
+    pub fn read(&self) -> LockResult<RwLockReadGuard<'_, T>> {
+        self.acquire(false, true);
+        let guard = RwLockReadGuard { of: self };
+        if self.is_poisoned() { Err(PoisonError::new(guard)) } else { Ok(guard) }
+    }
+    pub fn write(&self) -> LockResult<RwLockWriteGuard<'_, T>> {
+        self.acquire(true, true);
+        let guard = RwLockWriteGuard { of: self, was: is_panicking() };
+        if self.is_poisoned() { Err(PoisonError::new(guard)) } else { Ok(guard) }
+    }
+    pub fn try_read(&self) -> TryLockResult<RwLockReadGuard<'_, T>> {
+        if !self.acquire(false, false) { return Err(TryLockError::WouldBlock) }
+        let guard = RwLockReadGuard { of: self };
+        if self.is_poisoned() { Err(TryLockError::Poisoned(PoisonError::new(guard))) } else { Ok(guard) }
+    }
+    pub fn try_write(&self) -> TryLockResult<RwLockWriteGuard<'_, T>> {
+        if !self.acquire(true, false) { return Err(TryLockError::WouldBlock) }
+        let guard = RwLockWriteGuard { of: self, was: is_panicking() };
+        if self.is_poisoned() { Err(TryLockError::Poisoned(PoisonError::new(guard))) } else { Ok(guard) }
+    }
+    pub fn is_poisoned(&self) -> bool { atomic_load::<u8>(address(&self.poisoned), 0) != 0 }
+    pub fn clear_poison(&self) { atomic_store::<u8>(address(&self.poisoned), 0, 0) }
+    pub fn get_mut(&mut self) -> LockResult<&mut T> { if self.is_poisoned() { Err(PoisonError { data: self.value.get_mut() }) } else { Ok(self.value.get_mut()) } }
+    pub fn into_inner(self) -> LockResult<T> { let bad = self.is_poisoned(); let value = self.value.into_inner(); if bad { Err(PoisonError { data: value }) } else { Ok(value) } }
+}
+impl<T> Drop for RwLockReadGuard<'_, T> {
+    fn drop(&mut self) {
+        let at = address(&self.of.word);
+        if atomic_sub::<u32>(at, 1, 2) == 1 { sys_wake_all(at); }
+    }
+}
+impl<T> Drop for RwLockWriteGuard<'_, T> {
+    fn drop(&mut self) {
+        if !self.was && is_panicking() { atomic_store::<u8>(address(&self.of.poisoned), 1, 0) }
+        atomic_store::<u32>(address(&self.of.word), 0, 2); sys_wake_all(address(&self.of.word));
+    }
+}
+impl<T> Deref for RwLockWriteGuard<'_, T> { type Target = T; fn deref(&self) -> &T { refer(address(&self.of.value)) } }
+impl<T> DerefMut for RwLockWriteGuard<'_, T> { fn deref_mut(&mut self) -> &mut T { refer(address(&self.of.value)) } }
+impl<T: Debug> Debug for RwLockWriteGuard<'_, T> { fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { Debug::fmt(&**self, f) } }
+impl<T: Display> Display for RwLockWriteGuard<'_, T> { fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { Display::fmt(&**self, f) } }
+impl<T: Default> Default for RwLock<T> { fn default() -> Self { RwLock::new(T::default()) } }
+impl<T> From<T> for RwLock<T> { fn from(x: T) -> Self { RwLock::new(x) } }
+impl<T: Debug> Debug for RwLock<T> {
+    fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult {
+        let mut d = f.debug_struct("RwLock");
+        match self.try_read() {
+            Ok(guard) => { d.field("data", &*guard); }
+            Err(TryLockError::Poisoned(e)) => { d.field("data", &**e.get_ref()); }
+            Err(TryLockError::WouldBlock) => { d.field("data", &"<locked>"); }
+        }
+        d.field("poisoned", &self.is_poisoned());
+        d.finish_non_exhaustive()
+    }
+}
+impl<T> Deref for RwLockReadGuard<'_, T> { type Target = T; fn deref(&self) -> &T { refer(address(&self.of.value)) } }
+impl<T: Debug> Debug for RwLockReadGuard<'_, T> { fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { Debug::fmt(&**self, f) } }
+impl<T: Display> Display for RwLockReadGuard<'_, T> { fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { Display::fmt(&**self, f) } }
+
+// Only the thread that changes idle or poisoned to running may initialize.
+// Publish either a completed value or poisoning before waking all waiters.
+pub struct SyncOnce { state: AtomicU32 }
+pub struct OnceState { poisoned: bool }
+struct FinishOnce { at: usize, result: u32 }
+impl Drop for FinishOnce {
+    fn drop(&mut self) {
+        atomic_store::<u32>(self.at, self.result, 2);
+        sys_wake_all(self.at);
+    }
+}
+impl OnceState { pub fn is_poisoned(&self) -> bool { self.poisoned } }
+impl Debug for SyncOnce { fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { f.write_str("Once { .. }") } }
+impl Debug for OnceState { fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { f.debug_struct("OnceState").field("poisoned", &self.poisoned).finish() } }
+impl SyncOnce {
+    pub const fn new() -> Self { SyncOnce { state: AtomicU32::new(0) } }
+    pub fn is_completed(&self) -> bool { atomic_load::<u32>(address(&self.state), 1) == 3 }
+    fn enter(&self, force: bool, initialize: bool) -> Option<OnceState> {
+        let at = address(&self.state);
+        loop {
+            let n = atomic_load::<u32>(at, 1);
+            if n == 3 { return None }
+            if n == 2 && !force { panic!("Once instance has previously been poisoned") }
+            if n == 1 || !initialize { sys_sleep_on(at, n, 0); continue }
+            if atomic_cas::<u32>(at, n, 1, 1, 0) == n { return Some(OnceState { poisoned: n == 2 }) }
+        }
+    }
+    pub fn wait(&self) { self.enter(false, false); }
+    pub fn wait_force(&self) { self.enter(true, false); }
+    pub fn call_once<F: FnOnce()>(&self, f: F) {
+        if self.enter(false, true).is_some() {
+            let mut done = FinishOnce { at: address(&self.state), result: 2 };
+            f();
+            done.result = 3;
+        }
+    }
+    pub fn call_once_force<F: FnOnce(&OnceState)>(&self, f: F) {
+        if let Some(state) = self.enter(true, true) {
+            let mut done = FinishOnce { at: address(&self.state), result: 2 };
+            f(&state);
+            done.result = 3;
+        }
+    }
+}
+
+pub struct OnceLock<T> { once: SyncOnce, value: OnceCell<T> }
+impl<T> OnceLock<T> {
+    pub const fn new() -> Self { OnceLock { once: SyncOnce::new(), value: OnceCell::new() } }
+    pub fn get(&self) -> Option<&T> { if self.once.is_completed() { self.value.get() } else { None } }
+    pub fn get_mut(&mut self) -> Option<&mut T> { self.value.get_mut() }
+    pub fn wait(&self) -> &T { self.once.wait_force(); self.value.get().unwrap() }
+    pub fn set(&self, value: T) -> Result<(), T> {
+        if self.once.enter(true, true).is_none() { return Err(value) }
+        let mut done = FinishOnce { at: address(&self.once.state), result: 2 };
+        let result = self.value.set(value);
+        done.result = 3;
+        result
+    }
+    pub fn get_or_init<F: FnOnce() -> T>(&self, f: F) -> &T {
+        if self.once.enter(true, true).is_some() {
+            let mut done = FinishOnce { at: address(&self.once.state), result: 2 };
+            self.value.set(f());
+            done.result = 3;
+        }
+        self.value.get().unwrap()
+    }
+    pub fn into_inner(self) -> Option<T> { self.value.into_inner() }
+    pub fn take(&mut self) -> Option<T> { self.once = SyncOnce::new(); self.value.take() }
+}
+impl<T> Default for OnceLock<T> { fn default() -> Self { OnceLock::new() } }
+impl<T> From<T> for OnceLock<T> { fn from(value: T) -> Self { OnceLock { once: SyncOnce { state: AtomicU32::new(3) }, value: OnceCell::from(value) } } }
+impl<T: Clone> Clone for OnceLock<T> {
+    fn clone(&self) -> Self {
+        match self.get() {
+            Some(v) => OnceLock::from(v.clone()),
+            None => OnceLock::new(),
+        }
+    }
+}
+impl<T: PartialEq> PartialEq for OnceLock<T> { fn eq(&self, other: &Self) -> bool { self.get() == other.get() } }
+impl<T: Eq> Eq for OnceLock<T> {}
+impl<T: Debug> Debug for OnceLock<T> {
+    fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult {
+        let mut d = f.debug_tuple("OnceLock");
+        match self.get() {
+            Some(v) => { d.field(v); }
+            None => { d.field(&Uninit); }
+        }
+        d.finish()
+    }
+}
+
+pub struct LazyLock<T, F> { once: SyncOnce, value: LazyCell<T, F> }
+impl<T, F: FnOnce() -> T> LazyLock<T, F> {
+    pub const fn new(f: F) -> Self { LazyLock { once: SyncOnce::new(), value: LazyCell::new(f) } }
+    pub fn force(this: &Self) -> &T {
+        if let Some(state) = this.once.enter(true, true) {
+            let mut done = FinishOnce { at: address(&this.once.state), result: 2 };
+            if state.is_poisoned() { panic!("LazyLock instance has previously been poisoned") }
+            let value = LazyCell::force(&this.value);
+            done.result = 3;
+            return value
+        }
+        LazyCell::force(&this.value)
+    }
+    pub fn force_mut(this: &mut Self) -> &mut T { LazyLock::force(this); LazyCell::force_mut(&mut this.value) }
+}
+impl<T, F: FnOnce() -> T> Deref for LazyLock<T, F> {
+    type Target = T;
+    fn deref(&self) -> &T { LazyLock::force(self) }
+}
+impl<T: Debug, F> Debug for LazyLock<T, F> {
+    fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult {
+        let mut d = f.debug_tuple("LazyLock");
+        if self.once.is_completed() {
+            let state: &LazyState<T, F> = refer(address(&self.value));
+            if let LazyState::Init(v) = state { d.field(v); }
+        } else { d.field(&Uninit); }
+        d.finish()
+    }
+}
