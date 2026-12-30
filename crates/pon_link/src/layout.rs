@@ -115,7 +115,7 @@ pub struct Layout<'a> {
     /// and 8 bytes of zeros after each of the two.
     pub win: Vec<WinFn>,
     /// Indexed by `Import::index`: position in `imports`.
-    import_at: [u8; Import::COUNT],
+    import_at: [u16; Import::COUNT],
     /// End of the tables, which is that of the last page of the program.
     pub total: usize,
     /// Writable tables follow the read-only pages. Offsets from writable,
@@ -276,7 +276,7 @@ impl<'a> Layout<'a> {
         }
         let imports: Vec<Import> = Import::ALL.into_iter().filter(|i| used[i.index()]).collect();
         let mut import_at = [0; Import::COUNT];
-        for (k, i) in imports.iter().enumerate() { import_at[i.index()] = k as u8 }
+        for (k, i) in imports.iter().enumerate() { import_at[i.index()] = k as u16 }
         let entry = if sanitize { Runtime::StartIo } else { Runtime::Start };
         let start = runtime[entry as usize].ok_or("runtime routine Start is missing")? as usize;
 

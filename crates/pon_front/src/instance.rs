@@ -555,6 +555,8 @@ const STD_FILES_WIN_X64: &[(&str, &str)] = &[
     ("crates/pon_front/src/extras.pon", include_str!("extras.pon")),
     ("crates/pon_front/src/shared.pon", include_str!("shared.pon")),
     ("crates/pon_front/src/atomic.pon", include_str!("atomic.pon")),
+    ("crates/pon_front/src/pointer.pon", include_str!("pointer.pon")),
+    ("crates/pon_front/src/any.pon", include_str!("any.pon")),
 ];
 #[cfg(all(not(target_os = "linux"), target_arch = "aarch64"))]
 pub(crate) const STD_FILES: &[(&str, &str)] = STD_FILES_MAC_ARM64;

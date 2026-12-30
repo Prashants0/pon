@@ -106,13 +106,13 @@ An error with the code `unsupported` means that Rust has it but Pon does not yet
 | Works | Not yet |
 |---|---|
 | structs, enums, `match`, generics, traits, `dyn`, closures, iterators, `macro_rules!` | procedural macros |
-| ownership, borrowing and lifetimes, checked as in Rust | threads, `async`, `unsafe` |
+| ownership, borrowing, lifetimes, raw pointers and `unsafe` | `async` |
+| threads, synchronization, channels and panic catching on macOS and Linux | threads on Windows |
 | `Vec`, `String`, `HashMap`, `BTreeMap`, `VecDeque`, `BinaryHeap`, `Rc`, `RefCell` | several files, packages |
 | all number types, formatting, `Result` and `?`, constants, modules in the file | networking and other programs on Windows |
 | files and folders, time, networking (TCP and UDP), other programs, arguments, standard input and output, tests | the web |
 
-Everything on the right is planned. A few things differ from Rust on purpose, for example that a panic runs no
-`drop`. [docs/GUIDE.md](docs/GUIDE.md) lists them, and what to write instead of what is missing.
+[docs/GUIDE.md](docs/GUIDE.md) lists the differences from Rust and what to write instead of what is missing.
 
 ## Speed
 

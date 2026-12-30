@@ -50,6 +50,12 @@ appear after a fix. A program is one file.
   Use `stdin`, `stdout`, `Cursor`, `BufWriter`, `BufReader` and `io::Result` with `?`.
 - Open files with `File` or `OpenOptions`. Use `std::fs` to read, write, copy, rename, inspect and remove files and directories.
   Paths use `Path`, `PathBuf`, `OsStr` and `OsString`.
+- On macOS and Linux, use `std::thread::spawn` for owned data and `std::thread::scope` for borrowed data.
+  A scope waits for its children before it returns. Use `join` to wait for thread-local destructors as well.
+  The library includes `Arc`, locks, condition variables, barriers, one-time initialization and bounded or unbounded channels.
+  Use `thread_local!` with simple `static` declarations at module level. The generated keys support method calls.
+- Catch a panic with `std::panic::catch_unwind` and resume it with `resume_unwind`. For an explicit assertion,
+  pass `AssertUnwindSafe(|| ...)` directly to `catch_unwind`. Threads and panic catching on Windows are unsupported.
 - Measure elapsed time with `Instant`, read the clock with `SystemTime`, or pass a `Duration` to `std::thread::sleep`.
 - Pass arguments with `pon run FILE.pon -- ARG ..`. Use `std::env` for arguments, variables and the working directory.
   Use `args_os` to preserve non-UTF-8 arguments. During `pon run`, `current_exe()` identifies the Pon runner.
@@ -85,7 +91,8 @@ or that a `use` is missing.
 | `x as Name` where `Name` is another name of a reference, a `fn` pointer or a `Box`, and `x as T` where `T` is no number, `bool`, `char` or pointer but the type that `x` has, as a tuple | the type itself after `as`, or `let y: Name = x;` |
 | a `struct`, `enum`, `trait` or `impl` that a macro puts into a function, used more than once | the item outside of the function |
 | `#[derive]` macros and attributes of your own | the code itself, or a `macro_rules!` |
-| `static mut`, `unsafe`, threads | functions; `&mut` for what changes |
+| `static mut`, `unsafe trait`, an `unsafe fn` in a trait or as a value | functions, `&mut` for what changes, a closure with an `unsafe` block |
+| `size_of` of an enum with fields, or of a type with an `impl Drop`, `transmute`, raw pointers to slices | the size as a number, `to_bits` or a cast of a pointer, an address and a length |
 | `Cow` | `String`, `Vec<T>` |
 | `ne`, `lt`, `max` or `nth`, `count` in an `impl` of `PartialEq`, `PartialOrd`, `Ord`, `Iterator` | only `eq`, `partial_cmp`, `cmp`, `next` and `size_hint` |
 | a function whose parameters need more than 8 registers (a `&str`, slice, `i128` or `u128` needs 2) | a struct for some of them |

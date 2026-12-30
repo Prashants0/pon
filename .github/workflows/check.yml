@@ -289,7 +289,9 @@ jobs:
           echo 'fn main(){println!("hello");}' >/tmp/hello.rs
           target/release/pon build --target x86_64-pc-windows-msvc --no-daemon /tmp/hello.rs -o /tmp/out.exe
           target/release/pon build --target x86_64-pc-windows-msvc --no-daemon tools/compat/thread.rs -o /tmp/out.exe 2>&1 | grep unsupported
-          cargo test --release -p pon --test unwind thread_boundaries
+          cargo test --release -p pon --test unwind --test x64_edges -- --test-threads=1
+          cargo test --release -p pon_ir --lib
+          cargo test --release -p pon_front --lib names::tests::
       - if: success() || failure()
         run: |
-          cargo test --release -p pon_front --lib instance::tests:: -- --test-threads=1 > /tmp/tests 2>&1 || { tail -80 /tmp/tests | cut -c1-220; exit 1; }
+          cargo test --release -p pon_front --lib instance::tests:: -- --test-threads=1 > /tmp/tests 2>&1 || { tail -165 /tmp/tests | cut -c1-220; exit 1; }
