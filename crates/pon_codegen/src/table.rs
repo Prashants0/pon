@@ -1,7 +1,7 @@
 //! `match` as a jump through a table. The front end makes a tree of comparisons of one number, which
 //! everything before this can follow. The code generators replace a tree that does nothing else by
 //! one jump: here is how to find it in `IrFn`. `pon_emit` finds it in its own code.
-use pon_ir::table::{Plan, Test, Tree, plan};
+use pon_ir::table::{Plan, Test, Tree, is_sparse, plan};
 use pon_ir::*;
 
 const NONE: u32 = u32::MAX;
@@ -64,6 +64,11 @@ fn test(f: &IrFn, b: &Block) -> Option<(Local, u32, Ty, Test)> {
     fits.then_some((l, a.0, ty, Test { add: from.wrapping_neg(), ..t }))
 }
 
+/// Where a block that does nothing but jump leads to. The front end makes one for numbers on one side of all others.
+fn end(f: &IrFn, b: BlockId) -> BlockId {
+    match f.blocks[b.0 as usize] { Block { start, end, term: Term::Jump(to), .. } if start == end => to, _ => b }
+}
+
 impl Tables {
     pub fn is_gone(&self, b: usize) -> bool { self.gone.get(b) == Some(&true) }
     /// The table that a block ends with, by its place in `list`, which is in the order of the blocks.
@@ -120,10 +125,14 @@ impl Tables {
                     match place[s.0 as usize] { NONE => return s, k => i = k as usize }
                 }
             };
-            let plan = if tests.len() + 1 < few { None } else { plan(few, ty.bits(), &mut borders, go, |a, b| a == b) };
+            let plan = if tests.len() + 1 < few { None } else { plan(few, ty.bits(), &mut borders, go, |a, b| end(f, a) == end(f, b)) };
             for t in &tests[1..] { place[t.0 as usize] = NONE }
             // Then a part of the tree may be one.
-            let Some(plan) = plan else { for i in tree.as_bad() { as_bad[tests[i].0 as usize] = true } continue };
+            let Some(plan) = plan else {
+                let sparse = tests.len() + 1 < few || is_sparse(few, ty.bits(), &borders);
+                for i in tree.as_bad(sparse) {  as_bad[tests[i].0 as usize] = true }
+                continue;
+            };
             self.gone.resize(f.blocks.len(), false);
             for t in &tests[1..] { self.gone[t.0 as usize] = true }
             self.list.push(Table { block: b as u32, get, ty, plan });

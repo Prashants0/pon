@@ -410,13 +410,23 @@ fn absolute(s: &str, (mods, home): (&Modules, u16), this: Option<&str>, at: (u32
                 // Nearly all of them are values, but there can be types in it too, as in `N as usize` or `size_of::<T>()`.
                 typed = types || ahead == T::Colon;
                 let spaces = if typed { [Space::Type, Space::Value] } else { [Space::Value, Space::Type] };
-                let is = mods.find(home, &name, spaces[0]).or_else(|e| mods.find(home, &name, spaces[1]).map_err(|_| e));
+                // A name can be both, one of them private, and where this is read nothing is. Only one that is nothing here is the other.
+                let is = match (mods.find(home, &name, spaces[0]), lx.tok) {
+                    (Err(e @ (Wrong::Unknown | Wrong::Later)), after) => match mods.find(home, &name, spaces[1]) {
+                        // Under its whole name there may be one of the first kind too, which only that module has. It would be taken there.
+                        Ok(Is::Item(is)) if after != T::LBrace && !is.starts_with("std::") && !matches!(mods.find(NOWHERE, &mods.everywhere(&is), spaces[0]), Err(Wrong::Unknown)) => return Err(("", name.into())),
+                        is => is.map_err(|_| e),
+                    },
+                    // `Name { .. }` can be a value of the type, or a block after a value.
+                    (Ok(_), T::LBrace) if let Err(e @ (Wrong::Private(_) | Wrong::Vague(_))) = mods.find(home, &name, spaces[1]) => Err(e),
+                    (is, _) => is,
+                };
                 last = match is {
                     Err(Wrong::Private(n)) => return Err(("?private", n)),
                     Err(Wrong::Vague(n)) => return Err(("?vague", n)),
                     Ok(Is::Item(is)) => { hides(&is)?; Some(is) }
                     Ok(Is::Module(_)) => None,
-                    Err(Wrong::Unknown) => {
+                    Err(Wrong::Unknown | Wrong::Later) => {
                         let first = crate::names::cut(&name).map_or(&*name, |p| p.0);
                         // These say themselves that it is a module, in which there is nothing of this name.
                         if mods.module(home) != 0 && matches!(first, "self" | "super") { return Err(("", name.into())) }
@@ -461,7 +471,9 @@ impl Scope<'_> {
     pub fn type_name(&self, name: Box<str>) -> Box<str> {
         let name = self.real(name);
         if !(name.starts_with("std::") || name.starts_with("core::")) { return name }
-        let whole = name.split_once("::").map_or(String::new(), |(_, rest)| format!("std::{rest}"));
+        let rest = name.split_once("::").map_or("", |n| n.1);
+        if name.starts_with("core") && !crate::names::in_core(rest) { return name }
+        let whole = format!("std::{rest}");
         let short = crate::names::plain(&whole);
         if short.len() < whole.len() { short.into() } else { name }
     }
@@ -526,6 +538,17 @@ impl Scope<'_> {
     }
 }
 
+/// Pass over the `::` of `::std::..`. No other name can begin with `std` or `core`, so it says nothing. All others that begin with
+/// `::` are of other packages. Alone, `::std` is nothing that has a value or a type, and no new name either.
+#[cold]
+pub fn from_root(lx: &mut Lexer) {
+    let mut next = lx.clone();
+    next.next();
+    if next.tok != T::Ident || !matches!(text(&next), b"std" | b"core") { return }
+    let path = next.clone();
+    next.next();
+    if next.tok == T::PathSep { *lx = path }
+}
 /// A type. Unsupported ones are reported, skipped, and give None.
 /// `generic`: a `<` after the name belongs to the type.
 pub fn ty(lx: &mut Lexer, diags: &mut Vec<Diag>, generic: bool, scope: &mut Scope, nest: u32) -> Option<Type> {
@@ -536,6 +559,7 @@ pub fn ty(lx: &mut Lexer, diags: &mut Vec<Diag>, generic: bool, scope: &mut Scop
         return None;
     }
     let link = std::mem::take(&mut scope.link);
+    if lx.tok == T::PathSep { from_root(lx) }
     let what = match lx.tok {
         T::Ident | T::Up | T::SelfValue => return named(lx, diags, generic, scope, nest),
         T::SelfType => {
@@ -672,6 +696,7 @@ fn object(lx: &mut Lexer, diags: &mut Vec<Diag>, scope: &mut Scope, nest: u32, l
             let (at, mark, group) = ((lx.start, lx.end), scope.bound.len(), lx.tok == T::LParen);
             if group { lx.next() }
             if lx.tok == T::For { declared_lives(lx, diags, scope)?; }
+            if lx.tok == T::PathSep { from_root(lx) }
             if !matches!(lx.tok, T::Ident | T::Up | T::SelfValue | T::Open) { diags.push(unexpected(lx, "the name of a trait")); return None }
             let of = trait_ref(lx, diags, scope, nest + 1)?;
             scope.bound.truncate(mark);
@@ -698,6 +723,8 @@ fn object(lx: &mut Lexer, diags: &mut Vec<Diag>, scope: &mut Scope, nest: u32, l
         if lx.tok != T::Plus || link == Link::Near { break }
     }
     let Some(of) = found else { diags.push(diag("syntax", start, lx.prev_end, "`dyn` needs the name of a trait".into())); return None };
+    // `Any` is for what lasts for ever, so in Rust its `dyn` does if nothing else is written.
+    if last(&of.name) == "Any" && life.is_none() { life = Some(STATIC) }
     // In a body the compiler finds out how long what is in a `Box` lasts.
     Some(Type::Dyn(Box::new((of, life.unwrap_or(if link == Link::No && lx.open && !scope.signature { ANON } else { LINK }), markers))))
 }
@@ -911,6 +938,7 @@ fn bound_trait(lx: &mut Lexer, diags: &mut Vec<Diag>, scope: &mut Scope, nest: u
         group_ends(lx, diags)?;
         return Some(t);
     }
+    if lx.tok == T::PathSep { from_root(lx) }
     if !matches!(lx.tok, T::Ident | T::Up | T::SelfValue) { diags.push(unexpected(lx, "the name of a trait")); return None }
     let mut name: Box<str> = shown(text(lx)).into();
     lx.next();
@@ -1023,6 +1051,7 @@ fn declared_lives(lx: &mut Lexer, diags: &mut Vec<Diag>, scope: &mut Scope) -> O
 /// `Trait + Trait + 'a`. The traits go into `list`; `of` is what lifetimes are about.
 pub fn bounds(lx: &mut Lexer, diags: &mut Vec<Diag>, scope: &mut Scope, nest: u32, list: &mut Vec<TraitRef>, of: Option<&Type>) -> Option<()> {
     loop {
+        if lx.tok == T::PathSep { from_root(lx) }
         match lx.tok {
             T::Lifetime => {
                 let l = scope.life(lx, diags);
@@ -1041,7 +1070,7 @@ pub fn bounds(lx: &mut Lexer, diags: &mut Vec<Diag>, scope: &mut Scope, nest: u3
                 lx.next();
                 scope.gen_.loose.push(this);
             }
-            T::Ident | T::For | T::LParen | T::Open => {
+            T::Ident | T::Up | T::SelfValue | T::For | T::LParen | T::Open => {
                 let mark = scope.bound.len();
                 let group = lx.tok == T::LParen;
                 if group { lx.next() }

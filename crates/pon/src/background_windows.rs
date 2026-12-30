@@ -37,7 +37,7 @@ pub fn ask(req: &Request, mut file: &File) -> Result<Done, String> {
             ask(&Request { variables: Some(proto::variables()), ..req.clone() }, file)
         }
         Err(Cut::Testing) => Ok(exec::tests_interrupted(req)),
-        answer => answer.map_err(|_| "it stopped before answering".into()),
+        answer => answer.map_err(|_| "it gave no answer".into()),
     }
 }
 
