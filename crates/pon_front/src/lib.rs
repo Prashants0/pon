@@ -20,6 +20,7 @@ mod item;
 mod lex;
 pub mod macros;
 mod library;
+mod layout;
 mod list;
 mod lower;
 mod modules;
@@ -730,6 +731,16 @@ pub struct Lowered {
     /// through others. If the declaration of one of these or of a callee changes,
     /// the item must be lowered again.
     pub uses: Vec<SymId>,
+}
+
+/// Size, alignment and number of scalars of a declared type without parameters, for the comparison with rustc in
+/// `tests/layout.rs`. No program can ask for them.
+#[doc(hidden)]
+pub fn laid_out(name: &str, sigs: &Sigs) -> Option<(u64, u32, u64)> {
+    let mut tt = types::Types::new(sigs);
+    let t = tt.declare(sigs.lookup(name)?.0, vec![]).ok()?;
+    let l = tt.layout(&types::Vars::default(), t);
+    Some((l.size, l.align, l.scalars))
 }
 
 /// A function that no item stands for: one of the library, whose number is below

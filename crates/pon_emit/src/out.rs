@@ -333,8 +333,7 @@ impl Out {
         let mut early = None;
         if !ra.simple {
             for k in [hot, 1 - hot] {
-                // On the way out of a loop they are not worth a jump saved.
-                if has[k] && early.is_none() && freq(k) * 4.0 >= freq(hot) && self.can_hoist(cfg, is, ra, mi, i, b, k) {
+                if has[k] && early.is_none() && self.can_hoist(cfg, is, ra, mi, i, b, k) {
                     self.edge(ra, b, k);
                     has[k] = false;
                     early = Some(k);

@@ -45,25 +45,6 @@ macro_rules! memory {
             Raw { name: "c_ungetc", args: &[I32, USIZE], ret: I32, what: Do::C(CFn::Ungetc) },
             Raw { name: "c___open", args: &[USIZE, I32, I32], ret: I32, what: Do::C(CFn::Open) },
             Raw { name: "c_close", args: &[I32], ret: I32, what: Do::C(CFn::Close) },
-            Raw { name: "c_isatty", args: &[I32], ret: I32, what: Do::C(CFn::Isatty) },
-            Raw { name: "c_socket", args: &[I32, I32, I32], ret: I32, what: Do::C(CFn::Socket) },
-            Raw { name: "c_bind", args: &[I32, USIZE, U32], ret: I32, what: Do::C(CFn::Bind) },
-            Raw { name: "c_listen", args: &[I32, I32], ret: I32, what: Do::C(CFn::Listen) },
-            Raw { name: "c_accept4", args: &[I32, USIZE, USIZE, I32], ret: I32, what: Do::C(CFn::Accept4) },
-            Raw { name: "c_accept", args: &[I32, USIZE, USIZE], ret: I32, what: Do::C(CFn::Accept) },
-            Raw { name: "c_connect", args: &[I32, USIZE, U32], ret: I32, what: Do::C(CFn::Connect) },
-            Raw { name: "c_shutdown", args: &[I32, I32], ret: I32, what: Do::C(CFn::Shutdown) },
-            Raw { name: "c_setsockopt", args: &[I32, I32, I32, USIZE, U32], ret: I32, what: Do::C(CFn::Setsockopt) },
-            Raw { name: "c_getsockopt", args: &[I32, I32, I32, USIZE, USIZE], ret: I32, what: Do::C(CFn::Getsockopt) },
-            Raw { name: "c_getsockname", args: &[I32, USIZE, USIZE], ret: I32, what: Do::C(CFn::Getsockname) },
-            Raw { name: "c_getpeername", args: &[I32, USIZE, USIZE], ret: I32, what: Do::C(CFn::Getpeername) },
-            Raw { name: "c_recv", args: &[I32, USIZE, USIZE, I32], ret: I64, what: Do::C(CFn::Recv) },
-            Raw { name: "c_send", args: &[I32, USIZE, USIZE, I32], ret: I64, what: Do::C(CFn::Send) },
-            Raw { name: "c_recvfrom", args: &[I32, USIZE, USIZE, I32, USIZE, USIZE], ret: I64, what: Do::C(CFn::Recvfrom) },
-            Raw { name: "c_sendto", args: &[I32, USIZE, USIZE, I32, USIZE, U32], ret: I64, what: Do::C(CFn::Sendto) },
-            Raw { name: "c_getaddrinfo", args: &[USIZE, USIZE, USIZE, USIZE], ret: I32, what: Do::C(CFn::Getaddrinfo) },
-            Raw { name: "c_freeaddrinfo", args: &[USIZE], ret: UNIT, what: Do::C(CFn::Freeaddrinfo) },
-            Raw { name: "c_gai_strerror", args: &[I32], ret: USIZE, what: Do::C(CFn::GaiStrerror) },
             Raw { name: "c_read", args: &[I32, USIZE, USIZE], ret: I64, what: Do::C(CFn::Read) },
             Raw { name: "c_stat", args: &[USIZE, USIZE], ret: I32, what: Do::C(CFn::Stat) },
             Raw { name: "c_fstat", args: &[I32, USIZE], ret: I32, what: Do::C(CFn::Fstat) },
@@ -76,10 +57,6 @@ macro_rules! memory {
             Raw { name: "c_readdir", args: &[USIZE], ret: USIZE, what: Do::C(CFn::Readdir) },
             Raw { name: "c_closedir", args: &[USIZE], ret: I32, what: Do::C(CFn::Closedir) },
             Raw { name: "c_fchmod", args: &[I32, I32], ret: I32, what: Do::C(CFn::Fchmod) },
-            Raw { name: "c_chmod", args: &[USIZE, I32], ret: I32, what: Do::C(CFn::Chmod) },
-            Raw { name: "c_realpath", args: &[USIZE, USIZE], ret: USIZE, what: Do::C(CFn::Realpath) },
-            Raw { name: "c_readlink", args: &[USIZE, USIZE, USIZE], ret: I64, what: Do::C(CFn::Readlink) },
-            Raw { name: "c_linkat", args: &[I32, USIZE, I32, USIZE, I32], ret: I32, what: Do::C(CFn::Linkat) },
             Raw { name: "c_lseek", args: &[I32, I64, I32], ret: I64, what: Do::C(CFn::Lseek) },
             Raw { name: "c_ftruncate", args: &[I32, I64], ret: I32, what: Do::C(CFn::Ftruncate) },
             Raw { name: "c___fcntl", args: &[I32, I32, USIZE], ret: I32, what: Do::C(CFn::Fcntl) },
@@ -123,7 +100,8 @@ macro_rules! memory {
             Raw { name: "c_getline", args: &[USIZE, USIZE], ret: USIZE, what: Do::C(CFn::GetLine) },
             Raw { name: "c_posix_getline", args: &[USIZE, USIZE, USIZE], ret: I64, what: Do::C(CFn::PosixGetline) },
             Raw { name: "c_fsync", args: &[I32], ret: I32, what: Do::C(CFn::Fsync) },
-            Raw { name: "c_syscall", args: &[I64, USIZE, USIZE, USIZE, USIZE, USIZE], ret: I64, what: Do::C(CFn::Syscall) },
+            Raw { name: "c_readlink", args: &[USIZE, USIZE, USIZE], ret: I64, what: Do::C(CFn::Readlink) },
+            Raw { name: "c_syscall", args: &[I64, USIZE, USIZE, USIZE, USIZE], ret: I64, what: Do::C(CFn::Syscall) },
             Raw { name: "c_posix_spawn", args: &[USIZE, USIZE, USIZE, USIZE, USIZE, USIZE], ret: I32, what: Do::C(CFn::PosixSpawn) },
             Raw { name: "c_fork", args: &[], ret: I32, what: Do::C(CFn::Fork) },
             Raw { name: "c_dup2", args: &[I32, I32], ret: I32, what: Do::C(CFn::Dup2) },
@@ -227,7 +205,7 @@ macro_rules! memory {
         ]
     };
 }
-/// For an ordinary Raw node (op = 0), `Node::a` indexes this table.
+/// `Node::op` of a Raw is an index into this.
 pub static RAW: &[Raw] = memory! {
     Bool BOOL, "load_bool" "store_bool"
     I8 7, "load_i8" "store_i8"

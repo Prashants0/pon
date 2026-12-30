@@ -178,8 +178,11 @@ fn run<'a>(
     // that kept a slot in memory, so there is a second chance. `carry` makes
     // new slots for it.
     for round in 0..2 {
-        if on(pass::PROMOTE) && promote::promote(&mut func) { trace("promote", &func) } else if round > 0 { break }
-        if round == 0 && on(pass::SETTLE) && settle::settle(&mut func, &lent) { trace("settle", &func) }
+        // Not in the first: a slot is free sooner once reads of it are replaced by what was written, and
+        // once it is known that what was moved out of it needs no drop.
+        let settled = round > 0 && on(pass::SETTLE) && settle::settle(&mut func, &lent);
+        if settled { trace("settle", &func) }
+        if on(pass::PROMOTE) && promote::promote(&mut func) { trace("promote", &func) } else if round > 0 && !settled { break }
         simplify(&mut func, &mut ranges, trace);
         // Each round can decide the next branch of a `match`.
         for _ in 0..MAX_THREAD {
@@ -205,6 +208,7 @@ fn run<'a>(
         }
         if round == 0 && on(pass::CARRY) && on(pass::PROMOTE) && carry::carry(&mut func, &lent, &ranges) { trace("carry", &func) }
     }
+    clean::unmark(&mut func);
     if on(pass::SELECT) && select::select(&mut func, &lent, &ranges) { trace("select", &func) }
     // Reuse the graph for final block ordering until a pass changes edges.
     let mut layout = None;
@@ -226,7 +230,6 @@ fn run<'a>(
     if (on(pass::DIVISION) || on(pass::STRENGTH)) && lower::lower(&mut func, &ranges, on(pass::DIVISION), on(pass::STRENGTH)) { trace("lower", &func) }
     if on(pass::GROUP) && !o.overflow_checks && group::rows(&mut func) { layout = None; trace("rows", &func) }
     if on(pass::THREAD) && thread::tails(&mut func) { layout = None; trace("tails", &func) }
-    if on(pass::THREAD) && !o.overflow_checks && thread::states(&mut func) { layout = None; clean::dead(&mut func); trace("states", &func) }
     if on(pass::GROUP) && !o.overflow_checks && group::group(&mut func) { layout = None; trace("group", &func) }
     cfg::finish(&mut func, layout);
     trace("finish", &func);

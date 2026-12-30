@@ -408,7 +408,7 @@ impl TestRun {
         let backstop = self.limit.as_secs().saturating_add(3).min(u32::MAX as u64) as u32;
         sys::limit_children(backstop);
         let io = stdio([self.null.as_ref().unwrap().as_raw_fd(), out_w.as_raw_fd(), err_w.as_raw_fd()]);
-        let pid = image.spawn_reporting(io, report_w.as_raw_fd(), cwd, backstop);
+        let pid = image.spawn_reporting(io, report_w.as_raw_fd(), cwd);
         sys::limit_children(0);
         let pid = pid?;
         sys::add_kid(pid);
