@@ -1,7 +1,8 @@
 //! `match` that only chooses between constants reads them from a table: `match x { 0 => 7, 1 => 3, 2 => 99, .. }`.
 //!
 //! What is one tree of comparisons of a number here has only constants at its ends, which all lead to the same place. The
-//! number gets the last place of the table if it is outside of it, so nothing is left that a processor could guess wrong.
+//! number gets the last place of the table if it is outside of it, so nothing is left that a processor could guess wrong. If all other numbers lead elsewhere, those between
+//! the cases have a value in the table that no case has: `match byte { 0 => Halt, 1 => Load, 16 => Add, .., _ => return None }`.
 use crate::cfg::*;
 use crate::hoist::limits;
 use crate::walk::{Range, plain};
@@ -89,7 +90,7 @@ pub fn lookup(f: &mut Func, range: &[Range]) -> bool {
         let some = tests.iter().flat_map(|t| f.blocks[t.0].term.edges()).filter(|e| gives(e)).take(FEW - 1).count();
         let new = if some < FEW - 1 { None } else { choose(f, &place, &tests, &mut borders, of, range) };
         for t in &tests[1..] { place[t.0] = NONE }
-        let Some(Choice { from, rows, check, to, args, other }) = new else {
+        let Some(choice) = new else {
             for i in tree.as_bad(is_sparse(FEW, first.bits, &borders)) { as_bad[tests[i].0] = true }
             continue;
         };
@@ -98,7 +99,7 @@ pub fn lookup(f: &mut Func, range: &[Range]) -> bool {
             let mut nodes = std::mem::take(&mut f.blocks[t.0].nodes);
             f.blocks[b].nodes.append(&mut nodes);
         }
-        build(f, b, of, first.bits, Choice { from, rows, check, to, args, other });
+        build(f, b, of, first.bits, choice);
         for t in &tests[1..] { (f.blocks[t.0].term, count[t.0]) = (Term::Unreachable, 0) }
     }
     if changed {
@@ -121,6 +122,8 @@ struct Choice {
     /// The arguments. None for those from the table, in the order of `rows`.
     args: Vec<(Option<Value>, Ty)>,
     other: Option<Edge>,
+    /// The argument from the table that has this value for a number that goes elsewhere, and where to.
+    hole: Option<(usize, u64, Edge)>,
 }
 
 fn choose(f: &Func, place: &[u32], tests: &[(usize, Test)], borders: &mut Vec<u64>, of: Value, range: &[Range]) -> Option<Choice> {
@@ -146,18 +149,35 @@ fn choose(f: &Func, place: &[u32], tests: &[(usize, Test)], borders: &mut Vec<u6
         ends = (lo..=hi).map(|n| go(tests[0].1.cut(n as u64))).collect();
         check = false;
     }
-    let (to, args) = at(ends[0]);
+    let (to, args) = at(*ends.iter().find(|e| !same(**e, other))?);
     if args.is_empty() { return None }
     let all = |e: (usize, bool)| { let e = at(e); e.0 == to && e.1.iter().zip(args).all(|(a, b)| a == b || bit(*a).is_some() && bit(*b).is_some()) };
     let last = !check || all(other);
-    if !ends.iter().all(|e| all(*e)) { return None }
+    // All that are no constants have to go to the same place.
+    let out = if last { ends.iter().copied().find(|e| !all(*e)) } else { Some(other) };
+    let holes = ends.iter().any(|e| !all(*e));
+    if holes && !ends.iter().all(|e| all(*e) || out.is_some_and(|o| same(*e, o))) { return None }
+    if holes && (0..ends.len()).filter(|&i| all(ends[i]) && (i == 0 || !same(ends[i], ends[i - 1]))).count() + 1 < FEW { return None }
     if check && last { ends.push(other) }
-    let differs: Vec<bool> = (0..args.len()).map(|i| ends.iter().any(|e| { let v = at(*e).1[i]; v != args[i] && bit(v) != bit(args[i]) })).collect();
+    let differs: Vec<bool> = (0..args.len()).map(|i| ends.iter().filter(|e| all(**e)).any(|e| { let v = at(*e).1[i]; v != args[i] && bit(v) != bit(args[i]) })).collect();
     let columns = || differs.iter().zip(args).filter(|d| *d.0).map(|d| f.ty(*d.1));
     // `matches!` is done with fewer tests.
     if columns().all(|t| t == Ty::Bool) || columns().count() > MAX_COLUMNS { return None }
-    let rows = ends.iter().map(|e| at(*e).1.iter().zip(&differs).filter(|d| *d.1).map(|d| bit(*d.0).unwrap_or(0)).collect()).collect();
-    Some(Choice { from, rows, check, to, args: args.iter().zip(&differs).map(|(v, d)| ((!d).then_some(*v), f.ty(*v))).collect(), other: (!last).then(|| edge(other).clone()) })
+    let mut rows: Vec<Vec<u64>> = ends.iter().map(|e| if !all(*e) { vec![] } else { at(*e).1.iter().zip(&differs).filter(|d| *d.1).map(|d| bit(*d.0).unwrap_or(0)).collect() }).collect();
+    let mut hole = None;
+    if holes {
+        // The smallest value that is free.
+        let (i, k) = columns().enumerate().filter(|c| c.1.is_int()).find_map(|(i, ty)| {
+            let mut used: Vec<u64> = rows.iter().filter(|r| !r.is_empty()).map(|r| mask(ty, r[i])).collect();
+            used.sort_unstable();
+            used.dedup();
+            let k = used.iter().zip(0..).take_while(|(u, k)| *u == k).count() as u64;
+            (k < 1 << (ty.bits() - 1)).then_some((i, k))
+        })?;
+        for r in &mut rows { if r.is_empty() { *r = vec![0; columns().count()]; r[i] = k } }
+        hole = Some((i, k, edge(out?).clone()));
+    }
+    Some(Choice { from, rows, check, to, args: args.iter().zip(&differs).map(|(v, d)| ((!d).then_some(*v), f.ty(*v))).collect(), other: (!last).then(|| edge(other).clone()), hole })
 }
 
 /// The new end of block `b`.
@@ -207,7 +227,7 @@ fn build(f: &mut Func, b: usize, of: Value, bits: u32, c: Choice) {
     f.tables.push(Arc::new(Table { bytes, ..Table::default() }));
     let table = add(f, here, Op::TableAddr(f.tables.len() as u32 - 1), Ty::Usize);
     let mut addrs: Vec<(u32, Value)> = vec![];
-    let mut i = 0;
+    let (mut i, mut mark) = (0, None);
     let args = c.args.into_iter().map(|(known, ty)| known.unwrap_or_else(|| {
         let size = ty.size();
         let addr = addrs.iter().find(|a| a.0 == size).map(|a| a.1).unwrap_or_else(|| {
@@ -218,7 +238,17 @@ fn build(f: &mut Func, b: usize, of: Value, bits: u32, c: Choice) {
             v
         });
         i += 1;
-        add(f, here, Op::Load { addr, off: starts[i - 1] }, ty)
+        let v = add(f, here, Op::Load { addr, off: starts[i - 1] }, ty);
+        if c.hole.as_ref().is_some_and(|h| h.0 == i - 1) { mark = Some(v) }
+        v
     })).collect::<Vec<_>>();
+    if let (Some((_, k, then)), Some(v)) = (c.hole, mark) {
+        let k = int(f, k, f.ty(v));
+        let cond = add(f, here, Op::Cmp { op: CmpOp::Eq, a: v, b: k }, Ty::Bool);
+        let (next, loop_depth) = (f.blocks.len(), f.blocks[here].loop_depth);
+        f.blocks.push(Block { params: vec![], nodes: vec![], term: Term::Unreachable, loop_depth });
+        f.blocks[here].term = Term::Branch { cond, then, els: Edge { to: BlockId(next as u32), args: vec![] } };
+        here = next;
+    }
     f.blocks[here].term = if c.to == NONE { Term::Return(args.first().copied()) } else { Term::Jump(Edge { to: BlockId(c.to), args }) };
 }
