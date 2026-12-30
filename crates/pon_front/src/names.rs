@@ -372,6 +372,7 @@ mod tests {
     }
     #[test]
     fn everything_named_is_there() {
+        crate::instance::load_net();
         for (m, n, flat) in super::all() { assert!(flat.is_empty() || crate::instance::std_item(flat).is_some(), "{m}::{n}") }
         // Nothing is both a module and a name, and what no one has is not found.
         for (m, n, flat) in super::all() {
