@@ -119,7 +119,7 @@ impl Lower<'_, '_, '_> {
         let (value, other, join) = (self.label(), self.label(), self.label());
         let cond = self.second(p);
         self.end(if option { Term::Branch { cond, then: value, els: other } } else { Term::Branch { cond, then: other, els: value } });
-        let some = |l: &mut Self, part: u32| { let (from, ty) = l.field(p, t, part); l.wrap(result, 1, from, ty, moved, used) };
+        let some = |l: &mut Self, part: u32| { let (from, ty) = l.field(p, t, part); let moved = l.let_go(p, t, ty, moved); l.wrap(result, 1, from, ty, moved, used) };
         let none = |l: &mut Self| l.wrap(result, 0, Place::Zero, UNIT, false, used);
         for (label, there) in [(value, true), (other, false)] {
             self.place_label(label);
@@ -136,6 +136,7 @@ impl Lower<'_, '_, '_> {
             match (n.op, there) {
                 (method::UNWRAP | method::EXPECT | method::UNWRAP_OR | method::UNWRAP_OR_DEFAULT, true) | (method::UNWRAP_ERR | method::EXPECT_ERR, false) => {
                     let (from, ty) = self.field(p, t, part);
+                    let moved = self.let_go(p, t, ty, moved);
                     self.hand(from, ty, used, moved);
                 }
                 (method::UNWRAP | method::EXPECT | method::UNWRAP_ERR | method::EXPECT_ERR, _) => self.disappoint(n, (p, t, part), arg, text),
@@ -145,7 +146,7 @@ impl Lower<'_, '_, '_> {
                     if !option { self.lose(p, t, part, moved) }
                     self.hand(q, result, used, false);
                 }
-                (method::OK_OR, true) => { let (from, ty) = self.field(p, t, 0); self.wrap(result, 0, from, ty, moved, used) }
+                (method::OK_OR, true) => { let (from, ty) = self.field(p, t, 0); let moved = self.let_go(p, t, ty, moved); self.wrap(result, 0, from, ty, moved, used) }
                 (method::OK_OR, false) => self.wrap(result, 1, with, given, false, used),
                 (method::OK, true) | (method::ERR, false) => some(self, part),
                 (method::OK, false) | (method::ERR, true) | (method::AND, false) => none(self),
@@ -193,11 +194,11 @@ impl Lower<'_, '_, '_> {
             // If that panics, nobody else may free it once more.
             let aside = self.new_place(ty, false);
             self.copy(from, aside, ty);
-            self.forget(from, ty);
+            if self.let_go(p, t, ty, true) { self.forget(from, ty) }
             return self.drop_value(aside, ty)
         }
         self.drop_value(from, ty);
-        if moved { self.forget(from, ty) }
+        if self.let_go(p, t, ty, moved) { self.forget(from, ty) }
     }
     /// Give a variant of `result` with the value of type `t` at `from`.
     fn wrap(&mut self, result: Tv, way: u32, from: Place, t: Tv, moved: bool, to: To) {

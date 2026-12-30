@@ -1028,7 +1028,7 @@ pub fn min_by_key<T, K: Ord, F: FnMut(&T) -> K>(a: T, b: T, mut f: F) -> T { if 
 pub fn ptr_eq<T: ?Sized>(a: &T, b: &T) -> bool { address(a) == address(b) && extent(a) == extent(b) }
 pub fn mem_swap<T>(a: &mut T, b: &mut T) { let (p, q) = (address(a), address(b)); let x: T = read(p); let y: T = read(q); write(p, y); write(q, x) }
 pub fn mem_replace<T>(to: &mut T, x: T) -> T { let p = address(to); let old: T = read(p); write(p, x); old }
-pub fn mem_take<T: Default>(from: &mut T) -> T { let p = address(from); let old: T = read(p); write(p, T::default()); old }
+pub fn mem_take<T: Default>(from: &mut T) -> T { let new = T::default(); let p = address(from); let old: T = read(p); write(p, new); old }
 pub fn mem_forget<T>(t: T) { forget_val(t) }
 pub fn needs_drop<T: ?Sized>() -> bool { kind_of::<T>() & 512 != 0 }
 pub struct Discriminant<T> { tag: i64, marker: [fn(T) -> T; 0] }
@@ -3342,9 +3342,9 @@ impl<'a, T> IntoIterator for &'a mut [T] {
 pub struct ArrayIter<T, const N: usize> { of: [T; N], at: usize, end: usize }
 impl<T: Clone, const N: usize> Clone for ArrayIter<T, N> {
     fn clone(&self) -> Self {
-        let mut of = zeroed::<[T; N]>();
-        for i in self.at..self.end { write(address(&mut of) + i * step::<T>(), self.of[i].clone()) }
-        ArrayIter { of, at: self.at, end: self.end }
+        let mut new = ArrayIter { of: zeroed::<[T; N]>(), at: self.at, end: self.at };
+        for i in self.at..self.end { write(address(&mut new.of) + i * step::<T>(), self.of[i].clone()); new.end = i + 1 }
+        new
     }
 }
 impl<T, const N: usize> Iterator for ArrayIter<T, N> {
@@ -3383,13 +3383,23 @@ impl<'a, T, const N: usize> IntoIterator for &'a mut [T; N] {
     type IntoIter = IterMut<'a, T>;
     fn into_iter(self) -> IterMut<'a, T> { self.iter_mut() }
 }
+/// The first elements of an array that is being made. They go away if the next one panics.
+struct Made<T, const N: usize> { count: usize, of: MaybeUninit<[T; N]> }
+impl<T, const N: usize> Drop for Made<T, N> { fn drop(&mut self) { dropped::<T>(address(&self.of), self.count) } }
 pub fn from_fn_array<T, const N: usize, F: FnMut(usize) -> T>(mut f: F) -> [T; N] {
+    if loud::<T>() {
+        let mut made = Made::<T, N> { count: 0, of: MaybeUninit::uninit() };
+        for i in 0..N { let x = f(i); write(address(&made.of) + i * step::<T>(), x); made.count = i + 1 }
+        made.count = 0;
+        return read(address(&made.of));
+    }
     let mut out = blank::<[T; N]>();
     for i in 0..N { let x = f(i); write(address(&mut out) + i * step::<T>(), x) }
     out
 }
 impl<T, const N: usize> [T; N] {
     pub fn map<U, F: FnMut(T) -> U>(self, mut f: F) -> [U; N] {
+        if loud::<T>() { let mut from = self.into_iter(); return from_fn_array(|_| f(from.next().unwrap())) }
         let mut from = self;
         from_fn_array(|i| f(read(address(&mut from) + i * step::<T>())))
     }
@@ -3453,7 +3463,7 @@ impl<T> Vec<T> {
     pub fn as_mut_slice(&mut self) -> &mut [T] { &mut self[..] }
     pub fn retain<F: FnMut(&T) -> bool>(&mut self, mut f: F) { self.retain_mut(|x| f(x)) }
     pub fn retain_mut<F: FnMut(&mut T) -> bool>(&mut self, mut f: F) {
-        if unwinds() {
+        if unwinds() || loud::<T>() {
             let mut gap = Gap::new(self, 0);
             while gap.at < gap.end { if f(refer(gap.spot(gap.at))) { gap.keep() } else { gap.leave() } }
             return;
@@ -3466,7 +3476,7 @@ impl<T> Vec<T> {
     }
     pub fn dedup_by<F: FnMut(&mut T, &mut T) -> bool>(&mut self, mut same: F) {
         if self.is_empty() { return }
-        if unwinds() {
+        if unwinds() || loud::<T>() {
             let mut gap = Gap::new(self, 1);
             while gap.at < gap.end { if same(refer(gap.spot(gap.at)), refer(gap.spot(gap.kept - 1))) { gap.leave() } else { gap.keep() } }
             return;
@@ -3490,8 +3500,9 @@ impl<T> Vec<T> {
         }
         let mut rest = Vec::with_capacity(n - at);
         let base = address(&self[..]);
+        if loud::<T>() { store_usize(address(self) + 16, at) }
         for i in at..n { rest.push(read(base + i * step::<T>())) }
-        self.truncate(at);
+        if !loud::<T>() { self.truncate(at) }
         rest
     }
     pub fn drain<R: RangeBounds<usize>>(&mut self, range: R) -> Drain<'_, T> {
@@ -3636,17 +3647,17 @@ impl<T> Drop for Drain<'_, T> {
         let v: &mut Vec<T> = refer(self.vec);
         let size = elem_size::<T>();
         let base = if size == 0 { 8 } else { address(&v[..]) };
-        while self.head < self.tail {
-            let i = self.head;
-            self.head += 1;
-            let x: T = read(base + i * size);
-            drop(x);
-        }
-        let tail_len = self.old_len - self.end;
-        if size > 0 && tail_len > 0 && self.from < self.end {
-            memmove(base + self.from * size, base + self.end * size, tail_len * size);
-        }
-        store_usize(self.vec + 16, self.from + tail_len);
+        let _back = Close::<T> { vec: self.vec, base, from: self.from, end: self.end, old_len: self.old_len, of: [] };
+        dropped::<T>(base + self.head * size, self.tail - self.head);
+    }
+}
+/// What stood after the part that `drain` takes out. It moves up in any case.
+struct Close<T> { vec: usize, base: usize, from: usize, end: usize, old_len: usize, of: [T; 0] }
+impl<T> Drop for Close<T> {
+    fn drop(&mut self) {
+        let (size, rest) = (elem_size::<T>(), self.old_len - self.end);
+        if size > 0 && rest > 0 && self.from < self.end { memmove(self.base + self.from * size, self.base + self.end * size, rest * size) }
+        store_usize(self.vec + 16, self.from + rest);
     }
 }
 impl<T: Deref> Option<T> {

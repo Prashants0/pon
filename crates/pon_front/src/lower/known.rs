@@ -393,7 +393,7 @@ impl Lower<'_, '_, '_> {
         let parts = if self.tt.as_struct(t).is_some() || self.tt.kind(t) == Some(Kind::Tuple) { self.shape(t).parts.len() as u32 } else { 0 };
         if parts > 0 || self.tt.as_struct(t).is_some_and(|s| s.marked()) {
             let shape = self.shape(t);
-            self.set_mark(p, &shape, 1);
+            self.set_mark(p, &shape);
             for i in 0..parts { let (p, t) = self.field(p, t, i); self.default_value(p, t) }
             return;
         }

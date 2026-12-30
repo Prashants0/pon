@@ -442,9 +442,8 @@ pub struct Shape {
     /// For each variant, the first of its parts and how many there are.
     pub ways: Vec<(u32, u32)>,
     pub parts: Vec<Part>,
-    /// Where the word is, in bytes and in scalars, that is 1 as long as the value is there. Only what
-    /// has an `impl Drop` in the program has one, because no other part of it need say so.
-    pub mark: Option<(u32, u32)>,
+    /// One without fields that has an `impl Drop` in the program has a byte, so that each value has a place of its own.
+    pub mark: bool,
 }
 impl Shape {
     /// Are there variants that do not have all the scalars?
@@ -951,7 +950,7 @@ impl<'s> Types<'s> {
             Some((if ordered { end } else { sum }.next_multiple_of(align), align))
         };
         if let Some(s) = self.as_struct(t) {
-            if s.object || s.closure.is_some() || s.marked() { return None }
+            if s.object || s.closure.is_some() || s.marked() && self.shape_of(&self.vars, s).mark { return None }
             if is_std(s.sym) {
                 let name = self.sigs.name(s.sym);
                 return match name {
@@ -1206,6 +1205,32 @@ impl<'s> Types<'s> {
         self.owns(vars, t)
     }
 
+    /// Is there a type with an `impl` of the program for what the library does with values?
+    pub fn has_customs(&self) -> bool { self.customs }
+    /// Is there something in it, by value, that has an `impl Drop` in the program and is there in any case? Nothing in
+    /// the value says then that it was moved away.
+    pub fn is_silent(&self, vars: &Vars, t: Tv) -> bool {
+        if !self.customs { return false }
+        let t = vars.settle(t);
+        if let Some(s) = self.as_struct(t) {
+            if s.object || self.never_drops(s) { return false }
+            if s.custom & Known::Drop.bit() != 0 { return !is_std(s.sym) }
+            return !is_box(s.sym) && s.variants.is_none() && self.fields_of(s).iter().any(|f| self.is_silent(vars, f.ty));
+        }
+        self.get(t).is_some_and(|d| match d.kind {
+            Kind::Array => d.len > 0 && self.is_silent(vars, d.elem),
+            Kind::Tuple => self.parts_of(d).iter().any(|p| self.is_silent(vars, *p)),
+            _ => false,
+        })
+    }
+    /// If it gives the elements of a vector or array one after another, and these do not say whether they are still
+    /// there: their type.
+    pub fn taken_from(&self, vars: &Vars, t: Tv) -> Option<Tv> {
+        if !self.customs { return None }
+        let s = self.as_struct(t).filter(|s| is_std(s.sym) && matches!(self.sigs.name(s.sym), "IntoIter" | "ArrayIter"))?;
+        Some(vars.settle(s.args[0])).filter(|t| self.is_silent(vars, *t))
+    }
+
     /// Does what is in it stay when it goes away?
     pub fn never_drops(&self, s: &Struct) -> bool { is_std(s.sym) && matches!(self.sigs.name(s.sym), "ManuallyDrop" | "MaybeUninit") }
     /// Can it be seen when a value of this type goes away? There is a `drop` of the program in it, or there may be, or
@@ -1278,7 +1303,7 @@ impl<'s> Types<'s> {
     pub fn is_flat(&self, vars: &Vars, t: Tv) -> bool {
         let t = vars.settle(t);
         if t >= STRUCT && self.is_enough(1) { return false }
-        if let Some(s) = self.as_struct(t) { if is_box(s.sym) { return false } let s = self.shape_of(vars, s); return !s.varies() && s.mark.is_none() && s.parts.iter().all(|p| self.is_flat(vars, p.ty)) }
+        if let Some(s) = self.as_struct(t) { if is_box(s.sym) { return false } let s = self.shape_of(vars, s); return !s.varies() && !s.mark && s.parts.iter().all(|p| self.is_flat(vars, p.ty)) }
         let Some(d) = self.get(t) else { return !is_param(t) };
         match d.kind {
             Kind::Fault => true,
@@ -1352,7 +1377,7 @@ impl<'s> Types<'s> {
         if is_box(s.sym) { types = self.box_words(vars, s.args[0]) }
         let ways: Vec<&[Tv]> = if s.variants.is_none() { vec![&types] } else { self.variants_of(s).iter().map(|v| &types[v.first as usize..][..v.count as usize]).collect() };
         let shape = self.shape(vars, &ways, s.variants.is_some(), s.marked());
-        let shape = Rc::new(shape.unwrap_or(Shape { layout: TOO_MUCH, tag: Ty::Unit, ways: vec![], parts: vec![], mark: None }));
+        let shape = Rc::new(shape.unwrap_or(Shape { layout: TOO_MUCH, tag: Ty::Unit, ways: vec![], parts: vec![], mark: false }));
         // While something in it is open, it may still change.
         if s.state == State::Done && !s.args.iter().any(|a| self.any(vars, *a, &is_var)) { let _ = s.shape.set(shape.clone()); }
         shape
@@ -1371,9 +1396,7 @@ impl<'s> Types<'s> {
     fn shape(&self, vars: &Vars, ways: &[&[Tv]], tagged: bool, marked: bool) -> Option<Shape> {
         let tag = if !tagged { Ty::Unit } else if ways.len() < 256 { Ty::U8 } else { Ty::U32 };
         let mut l = Layout { size: tag.size() as u64, align: tag.size().max(1), scalars: tagged as u64 };
-        let mark = marked.then_some((8 * tagged as u32, tagged as u32));
-        if let Some((off, scalar)) = mark { l = Layout { size: off as u64 + 8, align: 8, scalars: scalar as u64 + 1 } }
-        let mut shape = Shape { layout: l, tag, ways: vec![], parts: vec![], mark };
+        let mut shape = Shape { layout: l, tag, ways: vec![], parts: vec![], mark: false };
         // Where there is something already, and the variant that used it last.
         let mut spots: Vec<(Part, u32)> = vec![];
         for (way, types) in ways.iter().enumerate() {
@@ -1393,6 +1416,7 @@ impl<'s> Types<'s> {
             }
         }
         l.size = l.size.next_multiple_of(l.align as u64);
+        if marked && l.size == 0 { (l.size, l.scalars, shape.mark) = (l.align as u64, 1, true) }
         shape.layout = l;
         Some(shape)
     }
@@ -1430,7 +1454,7 @@ impl<'s> Types<'s> {
     pub fn scalars_of(&self, vars: &Vars, s: &Shape, off: u32, out: &mut Vec<(Ty, u32)>) {
         let before = out.len();
         if s.tag != Ty::Unit { out.push((s.tag, off)) }
-        if let Some((at, _)) = s.mark { out.push((Ty::Usize, off + at)) }
+        if s.mark { return out.push((Ty::U8, off)) }
         if s.parts.len() > 1 && self.is_enough(1) { return }
         // What shares memory with an earlier part is listed there.
         for p in &s.parts { if p.scalar as usize == out.len() - before { self.scalars(vars, p.ty, off + p.off, out) } }

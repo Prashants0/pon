@@ -759,8 +759,14 @@ impl<K: Ord, V, R: RangeBounds<K>, F: FnMut(&K, &mut V) -> bool> Iterator for BT
     }
     fn size_hint(&self) -> (usize, Option<usize>) { (0, Some(self.map.len)) }
 }
-/// What was taken out already owns nothing where it stood, so all of the map can be dropped.
 pub struct BTreeIntoIter<K, V> { map: BTreeMap<K, V>, walk: Walk }
+impl<K, V> Drop for BTreeIntoIter<K, V> {
+    fn drop(&mut self) {
+        if loud::<(K, V)>() { let mut rest = Rest::<K, V> { root: self.map.root, walk: self.walk, of: [] }; return rest.go() }
+        // What was taken out already owns nothing where it stood, so all of the map can be dropped.
+        dropped::<BTreeMap<K, V>>(address(&self.map), 1)
+    }
+}
 impl<K, V> Iterator for BTreeIntoIter<K, V> {
     type Item = (K, V);
     fn next(&mut self) -> Option<(K, V)> { if self.walk.left == 0 { return None } let (n, i) = self.walk.on::<K, V>(); if n == 0 { return None } Some((read(key_at::<K, V>(n, i)), read(val_at::<K, V>(n, i)))) }

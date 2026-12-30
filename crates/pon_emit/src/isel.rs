@@ -2125,7 +2125,8 @@ impl Isel {
                         (Some(c), _) => fmt.extend_from_slice(pon_ssa::mem::text(ty, c).as_bytes()),
                         (None, op) => {
                             let v = if ty.bits() == 64 { self.strip(f, a) } else { self.strip_w(f, a) };
-                            let v = self.whole(f, v);
+                            // An address is a constant too.
+                            let v = if con(f, v).is_some() { self.reg(f, true, v) } else { self.whole(f, v) };
                             self.pool.push(Arg { v, float: ty.is_float(), c: Con::Num(0) });
                             tys.push(ty);
                             match op {

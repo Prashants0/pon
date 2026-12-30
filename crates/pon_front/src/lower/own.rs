@@ -91,11 +91,19 @@ pub(super) struct Owned {
     top: bool,
 }
 
+impl Owned {
+    /// Is it a value for which `f` holds?
+    pub(super) fn has_part(&self, f: impl Fn(Place, Tv) -> bool) -> bool { matches!(self.what, What::Value(p, t) | What::Fields(p, t) if f(p, t)) }
+}
 impl Lower<'_, '_, '_> {
     // -------------------------------------------- Scopes
 
     /// Free the value at `p` when the current scope is left.
     pub(super) fn own(&mut self, p: Place, t: Tv) {
+        if t >= STRUCT && self.tt.owns(&self.c.vars, t) { self.begins(p, t); self.own_what(What::Value(p, t)) }
+    }
+    /// The same for a part of a value, some of which may be gone.
+    pub(super) fn own_still(&mut self, p: Place, t: Tv) {
         if t >= STRUCT && self.tt.owns(&self.c.vars, t) { self.own_what(What::Value(p, t)) }
     }
     /// The same for a named variable `d`, registering its function-wide cut if it has one.
@@ -419,7 +427,7 @@ impl Lower<'_, '_, '_> {
             What::Plan(i) => { let plan = Rc::clone(&self.plans[i as usize]); self.free_plan(&plan) }
             What::Fields(p, t) => self.drop_fields(p, t),
             What::Buffer(p) => self.free_buffer(p),
-            What::CopyBack(slot, home, t) => self.copy(slot, home, t),
+            What::CopyBack(slot, home, t) => { self.copy(slot, home, t); self.all_there(home, t) }
             What::Allocation(l) => {
                 let v = self.emit(Inst::Get(l));
                 self.emit(Inst::CallC { f: CFn::Free, args: vec![v] });
@@ -512,6 +520,7 @@ impl Lower<'_, '_, '_> {
                     let kept = l.new_local(Ty::Usize);
                     let at = l.word(*p, 0);
                     l.emit(Inst::Set(kept, at));
+                    l.leads(*p, Place::Ptr(kept, 0));
                     let sub = l.plan_of(Place::Ptr(kept, 0), elem, cut, all);
                     l.making(What::Allocation(kept), |l| l.free_plan(&sub));
                     let at = l.emit(Inst::Get(kept));
@@ -555,7 +564,7 @@ impl Lower<'_, '_, '_> {
         if !self.cleanup || self.cleaning { for p in all { self.free_plan(p) } return }
         let base = self.drops.len();
         for p in all.iter().rev() {
-            if let Plan::Value(p, t) = p { self.own(*p, *t); continue }
+            if let Plan::Value(p, t) = p { self.own_still(*p, *t); continue }
             self.plans.push(Rc::new(p.clone()));
             self.own_what(What::Plan(self.plans.len() as u32 - 1));
         }
@@ -565,6 +574,10 @@ impl Lower<'_, '_, '_> {
     pub(super) fn drop_value(&mut self, p: Place, t: Tv) {
         let t = self.c.vars.settle(t);
         if self.dead || !self.tt.owns(&self.c.vars, t) { return }
+        self.if_there(p, t, |l| l.drop_there(p, t))
+    }
+    fn drop_there(&mut self, p: Place, t: Tv) {
+        if self.is_apart(p, t) { return self.drop_apart(p, t) }
         // If one part panics, the others go away before the program aborts. That takes a function.
         if self.cleaning && self.tt.as_struct(t).is_none() && self.tt.observable_drop(&self.c.vars, t) {
             let p = self.in_memory(p, t);
@@ -578,7 +591,7 @@ impl Lower<'_, '_, '_> {
                 let base = self.drops.len();
                 let e = self.layout(d.elem);
                 let elem = self.c.vars.settle(d.elem);
-                for i in (0..d.len).rev() { self.own(Self::element(p, e, i), elem) }
+                for i in (0..d.len).rev() { self.own_still(Self::element(p, e, i), elem) }
                 self.unwind(base);
             }
             Some(d) if d.kind == Kind::Array => self.every(p, d, |l, p| l.drop_value(p, d.elem)),
@@ -598,8 +611,8 @@ impl Lower<'_, '_, '_> {
                 self.jump(none);
                 self.place_label(none);
             }
-            None if self.has_own(t, Known::Drop) && self.shape(t).mark.is_none() => self.if_set(p, |l| { l.ask_trait(Known::Drop, "drop", t, &[p], None); }),
-            None if matches!(p, Place::Locals(_)) && self.shape(t).mark.is_none() && !(self.cleaning && self.tt.observable_drop(&self.c.vars, t)) => self.drop_fields(p, t),
+            None if self.has_own(t, Known::Drop) && !self.is_marked(t) => self.if_set(p, |l| { l.ask_trait(Known::Drop, "drop", t, &[p], None); }),
+            None if matches!(p, Place::Locals(_)) && !self.is_marked(t) && !(self.cleaning && self.tt.observable_drop(&self.c.vars, t)) => self.drop_fields(p, t),
             None => {
                 let p = self.in_memory(p, t);
                 let (callee, at) = (self.helper_of(t, Helper::Drop), self.address(p));
@@ -618,19 +631,22 @@ impl Lower<'_, '_, '_> {
         self.jump(none);
         self.place_label(none);
     }
-    /// Say of a value with a mark whether it is there.
-    pub(super) fn set_mark(&mut self, p: Place, shape: &Shape, there: u64) {
-        let Some((off, scalar)) = shape.mark else { return };
-        let v = self.constant(Ty::Usize, there);
-        self.store(Self::part(p, off, scalar), Ty::Usize, v);
+    /// Has it an `impl Drop` in the program?
+    fn is_marked(&self, t: Tv) -> bool { self.tt.as_struct(t).is_some_and(|s| s.marked()) }
+    /// The byte of a value without fields.
+    pub(super) fn set_mark(&mut self, p: Place, shape: &Shape) {
+        if !shape.mark { return }
+        let v = self.constant(Ty::U8, 1);
+        self.store(p, Ty::U8, v);
     }
     pub(super) fn drop_fields(&mut self, p: Place, t: Tv) {
+        if let Some(elem) = self.tt.taken_from(&self.c.vars, t) { return self.drop_rest(p, t, elem) }
         self.for_ways(p, t, |l, ty| l.tt.owns(&l.c.vars, ty), |l, (first, count)| {
             if l.cleanup && !l.cleaning {
                 let base = l.drops.len();
                 for i in (first..first + count).rev() {
                     let (p, t) = l.field(p, t, i);
-                    l.own(p, t);
+                    l.own_still(p, t);
                 }
                 return l.unwind(base);
             }
@@ -639,6 +655,21 @@ impl Lower<'_, '_, '_> {
                 l.drop_value(p, t);
             }
         });
+    }
+    /// Free the elements that an iterator over a vector or an array has not given yet, and the memory.
+    fn drop_rest(&mut self, p: Place, t: Tv, elem: Tv) {
+        let p = self.in_memory(p, t);
+        let ((of, vec), (at, _), (end, _)) = (self.field(p, t, 0), self.field(p, t, 1), self.field(p, t, 2));
+        let all = Local(self.locals.len() as u32);
+        for _ in 0..4 { self.new_local(Ty::Usize); }
+        let keep = |l: &mut Self, i: u32, from: Place| { let v = l.word(from, 0); l.emit(Inst::Set(Local(all.0 + i), v)); };
+        keep(self, 2, end);
+        keep(self, 3, at);
+        let next = Local(all.0 + 3);
+        if self.tt.kind(vec) == Some(Kind::Array) { return self.drop_elements(of, Held::Local(next), Held::Local(Local(all.0 + 2)), elem) }
+        for i in 0..2 { keep(self, i, Self::part(of, 8 * i, i)) }
+        // One that was moved away has no memory.
+        self.if_set(Place::Locals(all.0 + 1), |l| l.free(What::Rest(all.0, next, elem)));
     }
     /// Do something with the parts of a value, given by the first and how many there are. If
     /// it has variants, only with those with a part that is `wanted`, each in a block of its own.
@@ -674,12 +705,12 @@ impl Lower<'_, '_, '_> {
         let shape = self.shape(t);
         let v = self.constant(shape.tag, way as u64);
         self.store(p, shape.tag, v);
-        self.set_mark(p, &shape, 1);
+        self.set_mark(p, &shape);
         if matches!(p, Place::Locals(_) | Place::Zero) || !shape.varies() || shape.layout.scalars > BY_SCALARS { return }
         let mut own = vec![];
         let (first, count) = shape.ways[way as usize];
         for part in &shape.parts[first as usize..][..count as usize] { self.tt.scalars(&self.c.vars, part.ty, part.off, &mut own) }
-        for (i, (ty, off)) in self.scalars(t).into_iter().enumerate().skip(1 + shape.mark.is_some() as usize) {
+        for (i, (ty, off)) in self.scalars(t).into_iter().enumerate().skip(1) {
             if own.iter().any(|o| o.1 == off) { continue }
             let zero = self.constant(ty, 0);
             self.store(Self::part(p, off, i as u32), ty, zero);
@@ -751,6 +782,7 @@ impl Lower<'_, '_, '_> {
             if matches!(o.what, What::Value(q, whole) if q == p && vars.settle(whole) == t) { o.gone = self.blocks.len() as u32 }
         }
         if self.cuts.is_some() { self.cut_forgotten(p, t) }
+        if self.tt.is_silent(&self.c.vars, t) { return self.gone(p, t) }
         self.forget_parts(p, t);
     }
     pub(super) fn forget_parts(&mut self, p: Place, t: Tv) {
@@ -758,7 +790,8 @@ impl Lower<'_, '_, '_> {
         if !self.tt.owns(&self.c.vars, t) { return }
         if t < DEF || self.tt.is_compound(t) {
             let shape = self.shape(t);
-            if shape.mark.is_some() { return self.set_mark(p, &shape, 0) }
+            // Nothing in it says that. Where this is so, nobody looks.
+            if self.is_marked(t) { return }
             if self.has_own(t, Known::Drop) {
                 let zero = self.constant(Ty::Usize, 0);
                 return self.set_word(p, 0, zero);
@@ -796,7 +829,8 @@ impl Lower<'_, '_, '_> {
     /// Offsets of what says whether the Strings, vectors and the like in a value own something, of all variants.
     fn owners(&self, t: Tv, off: u32, out: &mut Vec<u32>) {
         let t = self.c.vars.settle(t);
-        if self.has_own(t, Known::Drop) { out.push(off + self.shape(t).mark.map_or(0, |m| m.0)) } else if t >= STRUCT && t < DEF || self.tt.is_compound(t) {
+        if self.is_marked(t) { return }
+        if self.has_own(t, Known::Drop) { out.push(off) } else if t >= STRUCT && t < DEF || self.tt.is_compound(t) {
             for f in &self.shape(t).parts { self.owners(f.ty, off + f.off, out) }
         } else if let Some(d) = self.tt.get(t) {
             match d.kind {
@@ -925,7 +959,7 @@ impl Lower<'_, '_, '_> {
     pub(super) fn clone_fields(&mut self, from: Place, to: Place, t: Tv) {
         // The rest of an enum is copied as it is.
         let whole = self.shape(t).tag != Ty::Unit;
-        if whole { self.copy(from, to, t) } else { let shape = self.shape(t); self.set_mark(to, &shape, 1) }
+        if whole { self.copy(from, to, t) } else { let shape = self.shape(t); self.set_mark(to, &shape) }
         self.for_ways(from, t, |l, ty| !l.copies(ty), |l, (first, count)| {
             let base = l.drops.len();
             for i in first..first + count {
@@ -1216,7 +1250,7 @@ impl Lower<'_, '_, '_> {
         let t = self.c.vars.settle(t);
         if t >= STRUCT && t < DEF || self.tt.is_compound(t) {
             let shape = self.shape(t);
-            if shape.varies() || shape.mark.is_some() { return None }
+            if shape.varies() || shape.mark { return None }
             return shape.parts.iter().map(|f| self.dense(f.ty)).sum::<Option<u64>>().map(|n| n + shape.tag.size() as u64);
         }
         if let Some(d) = self.tt.get(t) {

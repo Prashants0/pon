@@ -1306,7 +1306,7 @@ ok | struct W<T>(T); type F = fn(u8); impl Clone for W<F> { fn clone(&self) -> S
 conflicting-impls | type F0 = fn(i32); trait Tr { fn go(&self); } impl<X: Eq> Tr for X { fn go(&self) {} } impl Tr for fn(i32) { fn go(&self) {} } fn main() {}
 conflicting-impls | type F0 = fn(i32); trait Tr { fn go(&self); } impl<X: std::fmt::Debug> Tr for X { fn go(&self) {} } impl Tr for fn(i32) { fn go(&self) {} } fn main() {}
 conflicting-impls | type F0 = fn(i32); trait Tr { fn go(&self); } impl<X: Send> Tr for X { fn go(&self) {} } impl Tr for fn(i32) { fn go(&self) {} } fn main() {}
-unsupported | type F0 = fn(i32); trait Tr { fn go(&self); } impl<X: std::any::Any> Tr for X { fn go(&self) {} } impl Tr for fn(i32) { fn go(&self) {} } fn main() {}
+conflicting-impls | type F0 = fn(i32); trait Tr { fn go(&self); } impl<X: std::any::Any> Tr for X { fn go(&self) {} } impl Tr for fn(i32) { fn go(&self) {} } fn main() {}
 conflicting-impls | type F0 = fn(i32); trait Tr { fn go(&self); } impl<X: PartialEq<F0>> Tr for X { fn go(&self) {} } impl Tr for fn(i32) { fn go(&self) {} } fn main() {}
 conflicting-impls | type F0 = fn(i32); trait Tr { fn go(&self); } impl<X: IntoIterator> Tr for X { fn go(&self) {} } impl Tr for fn(i32) { fn go(&self) {} } fn main() {}
 ok | type F0 = fn(i32); trait Tr { fn go(&self); } impl<X: Fn(u32)> Tr for X { fn go(&self) {} } impl Tr for fn(i32) { fn go(&self) {} } fn main() {}
@@ -1435,7 +1435,7 @@ unknown-type | fn f(x: alloc::rc::Rc<u8>) {} fn main() { }
 syntax | fn f(x: ::alloc::string::String) {} fn main() { }
 rust unsupported | extern crate alloc; use alloc::rc::Rc; fn main() { println!("{}", Rc::new(1)); }
 rust unsupported | extern crate alloc; fn main() { let v = alloc::vec::Vec::<u8>::new(); }
-rust unsupported | use ::core::cell::Cell; fn main() { println!("{}", core::mem::size_of::<Cell<u8>>()); }
+ok | use ::core::cell::Cell; fn main() { println!("{}", core::mem::size_of::<Cell<u8>>()); }
 unknown-path | mod a { use alloc::rc::Rc; pub fn f() { println!("{}", Rc::new(1)); } } fn main() { a::f(); }
 unknown-type | mod a { pub fn f() { let v = alloc::vec::Vec::<u8>::new(); } } fn main() { a::f(); }
 unknown-type | mod a { pub fn f(x: alloc::rc::Rc<u8>) { } } fn main() { }

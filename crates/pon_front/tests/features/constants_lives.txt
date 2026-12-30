@@ -2,9 +2,9 @@
 rust unsupported | use std::cell::Cell; struct A<T>(T); impl<T> A<T> { const N: Option<Cell<T>> = None; } fn main() { let s = String::from("a"); let mut v = A::N; println!("{}", v.is_some()); v = Some(Cell::new(&s)); println!("{}", v.unwrap().get()); }
 ok | use std::cell::Cell; struct A<T>(T); impl<T> A<T> { const N: Option<Cell<T>> = None; } fn main() { let s = String::from("a"); let mut v = <A<&str>>::N; v = Some(Cell::new(&s)); println!("{}", v.unwrap().get()); }
 ok | use std::cell::Cell; struct A<'a>(&'a str); impl<'a> A<'a> { const N: Option<Cell<&'a str>> = None; } fn main() { let s = String::from("a"); let mut v = A::N; v = Some(Cell::new(&s)); println!("{}", v.unwrap().get()); }
-rust unsupported | struct A<T>(T); impl<T> A<T> { const N: Vec<T> = Vec::new(); } fn main() { let s = String::from("a"); let mut v = A::<&str>::N; v.push(&s); println!("{}", v[0]); }
-rust unsupported | trait T { type O; const N: Vec<Self::O>; } impl<'a> T for &'a str { type O = &'a str; const N: Vec<&'a str> = Vec::new(); } fn main() { let s = String::from("a"); let mut v = <&str as T>::N; v.push(&s); println!("{}", v[0]); }
-rust unsupported | struct A<T>(T); impl<T> A<T> { const N: Vec<T> = Vec::new(); fn new() -> Vec<T> { Self::N } } fn main() { let s = String::from("a"); let mut v = A::<&str>::new(); v.push(&s); println!("{}", v[0]); }
+ok | struct A<T>(T); impl<T> A<T> { const N: Vec<T> = Vec::new(); } fn main() { let s = String::from("a"); let mut v = A::<&str>::N; v.push(&s); println!("{}", v[0]); }
+ok | trait T { type O; const N: Vec<Self::O>; } impl<'a> T for &'a str { type O = &'a str; const N: Vec<&'a str> = Vec::new(); } fn main() { let s = String::from("a"); let mut v = <&str as T>::N; v.push(&s); println!("{}", v[0]); }
+ok | struct A<T>(T); impl<T> A<T> { const N: Vec<T> = Vec::new(); fn new() -> Vec<T> { Self::N } } fn main() { let s = String::from("a"); let mut v = A::<&str>::new(); v.push(&s); println!("{}", v[0]); }
 ok | struct A<T>(T); impl<T> A<T> { const N: Option<T> = None; } fn main() { let mut v = A::<&str>::N; { let s = String::from("a"); v = Some(&s); println!("{}", v.unwrap()); } }
 ok | use std::cell::Cell; struct A<T>(T); impl<T> A<T> { const N: Option<Cell<T>> = None; } fn main() { let s = String::from("a"); let mut v = A::<&str>::N; println!("{}", v.is_some()); v = Some(Cell::new(&s)); println!("{}", v.unwrap().get()); }
 ok | struct P<'a> { s: &'a str } impl<'a> P<'a> { const E: P<'a> = P { s: "e" }; fn get(&self) -> &'a str { self.s } } fn main() { println!("{}", P::E.get()); }

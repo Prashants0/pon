@@ -24,6 +24,7 @@ use pon_ir::{
 };
 
 mod choose;
+mod flag;
 mod holder;
 mod known;
 mod list;
@@ -218,6 +219,9 @@ struct Lower<'l, 'a, 's> {
     drops: Vec<Owned>,
     /// The values that go away in pieces, if there was one.
     cuts: Option<Box<Cuts>>,
+    flags: flag::Flags,
+    /// How the function must be lowered once more, see `Flags::how`.
+    again: &'l mut flag::Apart,
     /// Plans that parts of those go away by, see `What::Plan`.
     plans: Vec<Rc<Plan>>,
     /// Where the innermost scope of temporary values begins in `drops`.
@@ -313,25 +317,39 @@ pub fn fits_in(tt: &Types, vars: &Vars, params: &[Tv], ret: Tv, room: u64) -> Op
 /// None if a function that is called cannot be, which its declaration reports. The code of the
 /// closures in it goes into the table.
 pub fn lower(p: &mut Parser, c: &mut Checked, tt: &mut Types, params: &[Tv], ret: Tv, body: u32, sym: SymId, at: (u32, u32)) -> Option<Lowered> {
-    let mut ground = Ground { homes: List::filled(Place::Zero, c.decls.len()), ascii: p.lx.src.is_ascii() && !p.lx.src.contains(&b'\t') };
+    let mut ground = Ground { homes: List::filled(Place::Zero, c.decls.len()), ascii: p.lx.src.is_ascii() && !p.lx.src.contains(&b'\t'), apart: flag::Apart::default() };
     for k in 0..c.inner.len() { closure(p, c, tt, k, at, &mut ground)? }
     // That of a hidden type is known only now.
     let ret = c.vars.settle(ret);
     let whole = by_address(tt, &c.vars, params, ret)?;
-    let mut l = Lower::new(p, c, tt, at, &mut ground);
-    if ret >= STRUCT && l.sigs.starts(sym) { l.outcome = Some(ret) }
-    let mut list = List::with_room(8);
-    list.extend(params.iter().copied().zip(0..));
-    let (count, promises, _) = l.enter(&list, ret, whole);
-    if l.c.splits { l.collect_cuts(body) }
-    for &(t, d) in list.iter() { l.settle_in(d, t, true) }
-    l.expr(body, To::Return);
-    l.end(Term::Unreachable);
-    l.finished(sym, count, promises)
+    again(p, c, tt, &mut ground, |p, c, tt, ground| {
+        let mut l = Lower::new(p, c, tt, at, ground);
+        if ret >= STRUCT && l.sigs.starts(sym) { l.outcome = Some(ret) }
+        let mut list = List::with_room(8);
+        list.extend(params.iter().copied().zip(0..));
+        let (count, promises, _) = l.enter(&list, ret, whole);
+        if l.c.splits { l.collect_cuts(body) }
+        for &(t, d) in list.iter() { l.settle_in(d, t, true) }
+        l.expr(body, To::Return);
+        l.end(Term::Unreachable);
+        l.finished(sym, count, promises)
+    })
+}
+/// Lower a function, and again if parts of values that cannot say it themselves are moved away.
+fn again<'a, 's>(p: &mut Parser<'a>, c: &mut Checked, tt: &mut Types<'s>, ground: &mut Ground, mut make: impl FnMut(&mut Parser<'a>, &mut Checked, &mut Types<'s>, &mut Ground) -> Option<Lowered>) -> Option<Lowered> {
+    ground.apart = flag::Apart::default();
+    if !tt.has_customs() { return make(p, c, tt, ground) }
+    let (strs, callees, homes) = (p.strs.clone(), c.callees.clone(), ground.homes.clone());
+    loop {
+        let low = make(p, c, tt, ground)?;
+        if !ground.apart.parts { return Some(low) }
+        (p.strs, c.callees) = (strs.clone(), callees.clone());
+        ground.homes.copy_from_slice(&homes);
+    }
 }
 /// What a function has in common with its closures. No two of them use the same variables of `homes`.
 #[derive(Default)]
-struct Ground { homes: List<Place>, ascii: bool }
+struct Ground { homes: List<Place>, ascii: bool, apart: flag::Apart }
 /// One of the closures of a function.
 fn closure(p: &mut Parser, c: &mut Checked, tt: &mut Types, k: usize, at: (u32, u32), ground: &mut Ground) -> Option<()> {
     let i = &mut c.inner[k];
@@ -351,30 +369,32 @@ fn closure(p: &mut Parser, c: &mut Checked, tt: &mut Types, k: usize, at: (u32, 
     // Each function has texts of its own, and says itself what it calls.
     let (count_strs, callees) = (p.strs.len(), std::mem::take(&mut c.callees));
     let sigs = tt.sigs;
-    let mut l = Lower::new(p, c, tt, at, ground);
-    l.fixed_pos = if l.sigs.check_only { Some(Pos::default()) } else if named { Some(Pos::CALLER) } else if l.tt.frame.std { Some(Pos::LIBRARY) } else { None };
-    let (count, promises, from) = l.enter(&params, ret, whole);
-    if l.c.splits { l.collect_cuts(body) }
-    for (i, d) in keeps.iter().map(|k| k.decl).enumerate() {
-        let (from, t) = l.field(from, t, i as u32);
-        l.homes[d as usize] = match from {
-            Place::Locals(at) if l.tt.is_ref(t) => Place::Ptr(Local(at), 0),
-            // What it leads to is found once: the variable itself does not change for the next call.
-            Place::Ptr(..) if l.tt.is_ref(t) => {
-                let Place::Locals(to) = l.new_locals(t) else { continue };
-                l.copy(from, Place::Locals(to), t);
-                Place::Ptr(Local(to), 0)
-            }
-            p => p,
-        };
-        l.settle_in(d, t, owned);
-    }
-    // Unlike variables, parts of a value go away in their order.
-    l.drops.reverse();
-    for (t, d) in params.drain(1..) { l.settle_in(d, t, true) }
-    l.whole(body, To::Return);
-    l.end(Term::Unreachable);
-    let mut low = l.finished(sym, count, promises)?;
+    let mut low = again(p, c, tt, ground, |p, c, tt, ground| {
+        let mut l = Lower::new(p, c, tt, at, ground);
+        l.fixed_pos = if l.sigs.check_only { Some(Pos::default()) } else if named { Some(Pos::CALLER) } else if l.tt.frame.std { Some(Pos::LIBRARY) } else { None };
+        let (count, promises, from) = l.enter(&params, ret, whole);
+        if l.c.splits { l.collect_cuts(body) }
+        for (i, d) in keeps.iter().map(|k| k.decl).enumerate() {
+            let (from, t) = l.field(from, t, i as u32);
+            l.homes[d as usize] = match from {
+                Place::Locals(at) if l.tt.is_ref(t) => Place::Ptr(Local(at), 0),
+                // What it leads to is found once: the variable itself does not change for the next call.
+                Place::Ptr(..) if l.tt.is_ref(t) => {
+                    let Place::Locals(to) = l.new_locals(t) else { continue };
+                    l.copy(from, Place::Locals(to), t);
+                    Place::Ptr(Local(to), 0)
+                }
+                p => p,
+            };
+            l.settle_in(d, t, owned);
+        }
+        // Unlike variables, parts of a value go away in their order.
+        l.drops.reverse();
+        for &(t, d) in &params[1..] { l.settle_in(d, t, true) }
+        l.whole(body, To::Return);
+        l.end(Term::Unreachable);
+        l.finished(sym, count, promises)
+    })?;
     for i in &low.ir.insts { if let Inst::Call { callee, .. } | Inst::FnAddr(callee) = i && !low.callees.contains(callee) { low.callees.push(*callee) } }
     let mut strs = std::mem::take(&mut low.ir.strs);
     low.ir.strs = own_texts(&mut low.ir, &strs);
@@ -420,19 +440,15 @@ fn help(mut l: Lower, sym: SymId, t: Tv, which: Helper) -> Option<Lowered> {
     match which {
         // One that is not declared here has no function of its own for this.
         Helper::Drop if l.tt.as_struct(t).is_none_or(|s| s.custom & Known::Drop.bit() != 0 && !s.marked()) => l.drop_value(a, t),
-        Helper::Drop => match l.shape(t).mark {
-            None => l.drop_fields(a, t),
-            Some((off, scalar)) => {
-                let at = Lower::part(a, off, scalar);
-                l.if_set(at, |l| {
-                    let base = l.drops.len();
-                    if l.cleanup { l.own_what(What::Fields(a, t)) }
-                    l.ask_trait(Known::Drop, "drop", t, &[a], None);
-                    l.drops.truncate(base);
-                    l.drop_fields(a, t)
-                });
+        Helper::Drop => {
+            if l.tt.as_struct(t).is_some_and(|s| s.marked()) {
+                let base = l.drops.len();
+                if l.cleanup { l.own_what(What::Fields(a, t)) }
+                l.ask_trait(Known::Drop, "drop", t, &[a], None);
+                l.drops.truncate(base);
             }
-        },
+            l.drop_fields(a, t)
+        }
         Helper::Clone => {
             if let Some(s) = l.tt.as_struct(t) && !is_std(s.sym)
                 && let Some(Sig::Struct(d)) = l.sigs.signature(s.sym) && d.clone_at.1 > 0 {
@@ -561,7 +577,7 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
             labels: List::with_room(n / 6 + 4),
             slots: Vec::new(),
             dead: false, start: 0, depth: 0, block_depth: 0,
-            loops: List::with_room(4), rest: Vec::new(), resume: None, beyond: None, raw_access: false, cleanup: pon_ir::cleanup(), cleaning: false, ends: NONE, top: false, sites: vec![], drops: Vec::new(), cuts: None, plans: Vec::new(), floor: 0, held: Vec::new(), fail: None, spine: List::with_room(8), lent: Vec::new(), texts: Vec::new(), tables: Vec::new(), params: 0,
+            loops: List::with_room(4), rest: Vec::new(), resume: None, beyond: None, raw_access: false, cleanup: pon_ir::cleanup(), cleaning: false, ends: NONE, top: false, sites: vec![], drops: Vec::new(), cuts: None, flags: flag::Flags::by(ground.apart), again: &mut ground.apart, plans: Vec::new(), floor: 0, held: Vec::new(), fail: None, spine: List::with_room(8), lent: Vec::new(), texts: Vec::new(), tables: Vec::new(), params: 0,
             fn_line, col, ret_to: Place::Zero, outcome: None, returned: UNIT, shapes: RefCell::default(), ret_label: None, end_label: None, early: false, ret: Ty::Unit, too_many: false, skipped: false,
             ret_ref: None, refs: c.keeps, lasting: NONE, vary: vec![],
             sigs: tt.sigs, p, c, tt,
@@ -584,6 +600,8 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
             self.remaining(rest);
         }
         self.depth = 0;
+        *self.again = self.flags.found;
+        self.no_tests();
         for (label, local) in [self.ret_label, self.end_label].into_iter().flatten() {
             self.place_label(label);
             let v = local.map(|l| self.emit(Inst::Get(l)));
@@ -600,6 +618,11 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
             }
         }
         if self.too_many { return None }
+        if self.flags.too_long {
+            let at = self.p.nodes.first().map_or((0, 0), |n| (n.start, n.end));
+            self.p.diags.push(crate::diag("unsupported", at.0, at.1, "a part of a value that has a `Drop` is moved away here, and there is an array of more than 256 such values; put that array in a `Vec`".into()));
+            return None;
+        }
         if self.c.vars.2.get() || self.tt.is_over() { if !self.tt.is_over() { self.sigs.lose("a type in it is not known".into()) } return None }
         let mut ir = IrFn {
             raw_access: self.raw_access,
@@ -1239,7 +1262,7 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
         if let Some(s) = self.tt.as_struct(t) { return self.tt.shape_of(&self.c.vars, s) }
         if let Some(s) = self.shapes.borrow().iter().find(|s| s.0 == t) { return s.1.clone() }
         let new = self.tt.get(t).and_then(|d| self.tt.arrange(&self.c.vars, d));
-        let new = Rc::new(new.unwrap_or(Shape { layout: Layout { size: 0, align: 1, scalars: 0 }, tag: Ty::Unit, ways: vec![], parts: vec![], mark: None }));
+        let new = Rc::new(new.unwrap_or(Shape { layout: Layout { size: 0, align: 1, scalars: 0 }, tag: Ty::Unit, ways: vec![], parts: vec![], mark: false }));
         self.shapes.borrow_mut().push((t, new.clone()));
         new
     }
@@ -1390,6 +1413,7 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
         if later & CF == 0 || self.dead { return p }
         let l = self.new_local(Ty::Usize);
         self.emit(Inst::Set(l, v));
+        self.leads_as(v, l);
         Place::Ptr(l, off)
     }
 
@@ -1446,7 +1470,9 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
             let p = self.place(n.a, false);
             // One to a `dyn`, slice or text has the two words of a reference to that.
             if self.tt.boxed(t).is_some_and(|t| self.tt.is_unsized(t)) { return p }
-            return if let Place::Locals(l) = p { Place::Ptr(Local(l), 0) } else { Place::Val(self.word(p, 0), 0) };
+            let to = if let Place::Locals(l) = p { Place::Ptr(Local(l), 0) } else { Place::Val(self.word(p, 0), 0) };
+            self.leads(p, to);
+            return to;
         }
         let base = self.place(n.a, mem);
         self.field(base, t, n.b).0
@@ -1668,7 +1694,7 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
             K::Struct | K::Tuple | K::Variant | K::Nothing | K::Closure => {
                 let shape = self.shape(t);
                 let way = match n.kind { K::Nothing => 0, K::Tuple | K::Closure => NONE, _ => n.c };
-                if way != NONE { self.set_way(p, t, way) } else { self.set_mark(p, &shape, 1) }
+                if way != NONE { self.set_way(p, t, way) } else { self.set_mark(p, &shape) }
                 let first = if way == NONE { 0 } else { shape.ways[way as usize].0 };
                 for i in 0..if n.kind == K::Nothing { 0 } else { n.b } {
                     let (k, e) = if n.kind == K::Struct {
@@ -2225,6 +2251,7 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
             if n.b != NONE { self.expr_into(n.b, self.own_place(home, t), t) } else if t >= STRUCT { self.forget(home, t) }
             let from = self.drops.len();
             if t >= STRUCT { self.own_decl(n.c, home, t) }
+            if n.b == NONE && !self.dead && self.tt.is_silent(&self.c.vars, t) { self.gone(home, t) }
             let own = self.drops.split_off(from);
             self.declared(temps, own);
         }

@@ -107,7 +107,7 @@ pub const NOTHING_DERIVED: u16 = 1 << 15;
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Known { Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Default, Display,
     /// What runs when a value goes away. In the library, such types have the address of what they own as their first
-    /// field, and own nothing if that is 0. Those of a program have a word of their own for that: `Shape::mark`.
+    /// field, and own nothing if that is 0. For those of a program, which are laid as in Rust, there is a flag beside the variable: `lower/flag.rs`.
     Drop,
 }
 impl Known {

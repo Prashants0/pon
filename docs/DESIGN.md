@@ -171,9 +171,11 @@ instantly after an edit.
   which gives it all the rules of a place that nobody may change. Each function has a table of its own, so a program with a `static` may not
   compare addresses.
 - **`impl Drop`.** The order can be seen, so it is that of rustc: variables backwards, parts forwards, temporaries at the end of
-  their statement. A type with a `drop` of its own has one more word, its mark: 1 while the value is there, 0 once it moved
-  away. For the types of the library their first word says that already. The mark is in no type that a program without `impl Drop` has, which
-  therefore costs nothing. `Types::is_loud` says whether the `drop` of a program can be seen in a type (`dyn` always counts);
+  their statement. Whether a value is still there, most types say themselves: a String without memory, a variant without values,
+  a Box or a type of the library whose first word is 0. A type with a `drop` in the program has no room for that and is laid as
+  in Rust, so a flag beside the variable is set when it moves away (`lower/flag.rs`). If only a part of such a value moves away,
+  the function is lowered once more with a flag for each part, also for parts in a `Box`. Flags that are never set, and their
+  tests, are not in the code. `Types::is_loud` says whether the `drop` of a program can be seen in a type (`dyn` always counts);
   where it cannot, parts are still freed in the order that is cheapest. `tests/drops.rs` compares random programs with rustc.
 - **Items in functions** are items like others. `scan` notes on its fast way through a body what may begin one: a keyword that comes
   first in a line or after `{`, `}` or `;`. The parser skips an item only where `scan::begins_item` says the same, so none goes unseen.

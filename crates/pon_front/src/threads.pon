@@ -338,7 +338,6 @@ fn run_start(at: usize) { let f: Box<dyn FnOnce()> = read(at); f() }
 fn thread_begin(data: usize) -> usize {
     let start: Start = read(data);
     let block = load_usize(data - 8);
-    free(data - 8);
     let key = load_usize(load_usize(block + 104) + 120) - 1;
     sys_set_key(key, block);
     if let Some(n) = start.thread.name() {
@@ -376,10 +375,12 @@ fn start_thread<T, F: FnOnce() -> T>(thread: Thread, stack: usize, packet: Arc<P
         write(address(&packet.result), Some(result));
         drop(packet);
     });
-    let block = lib::fresh(128);
+    // The child owns its startup data for no longer than its thread block.
+    // Use the last child word for the pointer that the entry bridge reads.
+    let block = lib::fresh(128 + elem_size::<Start>());
     memset(block, 0, 128);
     store_usize(block + 104, main);
-    let data = lib::fresh(8 + elem_size::<Start>());
+    let data = block + 120;
     store_usize(data, block);
     write(data + 8, Start { thread, run });
     let code: fn(usize) -> usize = thread_begin;
@@ -388,7 +389,6 @@ fn start_thread<T, F: FnOnce() -> T>(thread: Thread, stack: usize, packet: Arc<P
         let start: Start = read(data + 8);
         let f: Box<dyn FnOnce()> = read(address(&start.run));
         drop(f);
-        free(data);
         free(block);
     }
     started
@@ -416,7 +416,15 @@ impl<T> Drop for JoinHandle<T> {
 }
 impl<T> Debug for JoinHandle<T> { fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { f.write_str("JoinHandle { .. }") } }
 /// How much stack a thread has if nobody says it.
-fn usual_stack() -> usize { match var("RUST_MIN_STACK") { Ok(s) => s.parse().unwrap_or(2097152), Err(_) => 2097152 } }
+fn usual_stack() -> usize {
+    // As in std, read RUST_MIN_STACK once. A zero setting can be re-read.
+    let slot = main_block() + 64;
+    let size = atomic_load::<usize>(slot, 0);
+    if size != 0 { return size }
+    let size = match var("RUST_MIN_STACK") { Ok(s) => s.parse().unwrap_or(2097152usize), Err(_) => 2097152 };
+    atomic_store::<usize>(slot, size, 0);
+    size
+}
 pub fn spawn<F, T>(f: F) -> JoinHandle<T> where F: FnOnce() -> T, F: Send + 'static, T: Send + 'static {
     match spawn_named(None, usual_stack(), f) { Ok(h) => h, Err(e) => panic!("failed to spawn thread: {e:?}") }
 }

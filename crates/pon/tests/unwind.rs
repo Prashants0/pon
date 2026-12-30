@@ -225,3 +225,26 @@ fn main() {
     }
     fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn panics_while_partly_moved() {
+    let dir = std::env::temp_dir().join(format!("pon-moved-{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("main.rs"), include_str!("collections/moved_panics.rs")).unwrap();
+    let pon = env!("CARGO_BIN_EXE_pon");
+    for (what, args) in [("rustc", &["--edition=2024", "-Awarnings"][..]), (pon, &["build", "--no-daemon"]), (pon, &["build", "--no-daemon", "--release"])] {
+        let exe = format!("exe{}{}", args.len() + (what == pon) as usize, std::env::consts::EXE_SUFFIX);
+        let build = Command::new(what).current_dir(&dir).args(args).args(["main.rs", "-o", &exe]).output().unwrap();
+        assert!(build.status.success(), "{}", String::from_utf8_lossy(&build.stderr));
+    }
+    for i in 0..33 {
+        let run = |exe: &str| Command::new(dir.join(format!("{exe}{}", std::env::consts::EXE_SUFFIX))).arg(i.to_string()).output().unwrap();
+        let want = run("exe2");
+        for exe in ["exe3", "exe4"] {
+            let got = run(exe);
+            assert_eq!(String::from_utf8_lossy(&got.stdout), String::from_utf8_lossy(&want.stdout), "{exe} {i}");
+            assert_eq!(got.status, want.status, "{exe} {i}");
+        }
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
