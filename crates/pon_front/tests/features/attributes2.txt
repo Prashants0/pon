@@ -622,7 +622,7 @@ ok | #[forbid(unsafe_code)] mod m { #[allow(warnings)] fn f(){} } fn main(){}
 unsupported | #[forbid(unsafe_op_in_unsafe_fn)] mod m { #[allow(rust_2024_compatibility)] fn f(){} } fn main(){}
 ok | #[forbid(unsafe_op_in_unsafe_fn)] mod m { #[allow(unsafe_code)] fn f(){} } fn main(){}
 ok | #[forbid(unsafe_code)] mod m {} #[allow(unsafe_code)] mod n {} fn main(){}
-rust unsupported | mod m {#![forbid(unsafe_code)]} #[allow(unsafe_code)] mod n {} fn main(){}
+ok | mod m {#![forbid(unsafe_code)]} #[allow(unsafe_code)] mod n {} fn main(){}
 ok | #[cfg_attr(test,forbid(unsafe_code))] #[allow(unsafe_code)] fn main(){}
 unsupported | #[cfg_attr(not(test),forbid(unsafe_code))] #[allow(unsafe_code)] fn main(){}
 ok | #[forbid(unsafe_code)] #[cfg_attr(test,allow(unsafe_code))] fn main(){}
@@ -643,5 +643,5 @@ unsupported | #[forbid(clippy::all,unsafe_code)] mod m { #[allow(unused,unsafe_c
 unsupported | fn main(){#[forbid(unsafe_code)] {#[allow(unsafe_code)] let x=1;}}
 unsupported | fn main(){#[forbid(unsafe_code)] let y={#[allow(unsafe_code)] let x=1;};}
 ok | fn main(){#[forbid(unsafe_code)] let y=1; #[allow(unsafe_code)] let x=1;}
-ok | fn f(#[forbid(unsafe_code)] x:i32,#[allow(unsafe_code)] y:i32){} fn main(){}
+rust unsupported | fn f(#[forbid(unsafe_code)] x:i32,#[allow(unsafe_code)] y:i32){} fn main(){}
 unsupported | #[forbid(unsafe_code)] fn f(#[allow(unsafe_code)] x: i32) {} fn main(){}

@@ -567,12 +567,13 @@ impl Lower<'_, '_, '_> {
             FastWrite::String
         } else if self.tt.get(t).is_some_and(|d| d.kind == Kind::Vec && self.c.vars.settle(d.elem) == U8) {
             FastWrite::VecU8
-        } else if let Some(s) = self.tt.as_struct(t) {
-            if Some(s.sym) == crate::instance::std_item("Formatter").map(|f| f.0) { FastWrite::Formatter }
-            else if Some(s.sym) == crate::instance::std_item("BufWriter").map(|f| f.0) { FastWrite::BufWriter }
-            else if Some(s.sym) == crate::instance::std_item("Stdout").map(|f| f.0)
-                || Some(s.sym) == crate::instance::std_item("StdoutLock").map(|f| f.0) { FastWrite::Stdout }
-            else { return None }
+        } else if let Some(s) = self.tt.as_struct(t) && crate::is_std(s.sym) {
+            match self.sigs.name(s.sym) {
+                "Formatter" => FastWrite::Formatter,
+                "BufWriter" => FastWrite::BufWriter,
+                "Stdout" | "StdoutLock" => FastWrite::Stdout,
+                _ => return None,
+            }
         } else {
             return None;
         };
@@ -1032,7 +1033,10 @@ impl Lower<'_, '_, '_> {
             }
             let Some(parts) = parts else { self.show(out, what, t, how); continue };
             // One that is derived calls those of the program that are in it, at the same time as these.
-            if spec.debug && self.tt.custom(&self.c.vars, t, Known::Debug) && let Some((p, method)) = self.derived_way(what, t) {
+            // So do all where the pieces can be seen.
+            let fault = self.tt.kind(t) == Some(Kind::Fault);
+            let apart = t >= PRIMS && !self.is_text(t) && !fault && self.sees_pieces();
+            if spec.debug && (apart || self.tt.custom(&self.c.vars, t, Known::Debug)) && let Some((p, method)) = self.derived_way(what, t) {
                 let f = self.formatter(out, how);
                 self.save_piece(parts, out, 0, Some((p, method, f)), None);
                 continue
@@ -1045,9 +1049,10 @@ impl Lower<'_, '_, '_> {
             self.show(out, what, t, if is_wide { How { spec: Spec { width: 0, ..spec }, wide: None, ..how } } else { how });
             let is_exact = exact.is_some() || spec.digits.is_some();
             let kind = if is_float_ty(t) { if is_exact { 3 } else { 2 } } else if number { 1 }
-                else if spec.debug && (t == CHAR || self.is_text(t)) { 32 } else if !single { 0 } else if t == CHAR && !is_wide && !is_exact { 8 } else { 16 };
+                else if spec.debug && (t == CHAR || self.is_text(t)) { 32 } else if fault && spec.debug { 17 } else if !single { 0 } else if t == CHAR && !is_wide && !is_exact { 8 } else { 16 };
             let zeros = number && spec.zero && (spec.width > 0 || wide.is_some());
-            self.save_piece(parts, out, kind + if zeros { 4 } else { 0 }, None, room)
+            let prefix = kind == 1 && spec.alternate;
+            self.save_piece(parts, out, kind + if zeros { 4 } else { 0 } + if prefix { 64 } else { 0 }, None, room)
         }
         if pending && let Some(parts) = parts { self.save_piece(parts, out, 0, None, None) }
     }
@@ -1057,6 +1062,13 @@ impl Lower<'_, '_, '_> {
             Shown::Place(p) if !self.tt.is_unsized(t) => {
                 let method = self.function_of("Debug", "fmt", &[t])?;
                 let p = self.in_memory(p, t);
+                Some((self.stable(p, CF), method))
+            }
+            // The words of a reference to it are there.
+            Shown::Place(p) => {
+                let of = self.tt.def(Kind::Ref, t, 0);
+                let method = self.function_of("Debug", "fmt", &[of])?;
+                let p = self.in_memory(p, of);
                 Some((self.stable(p, CF), method))
             }
             Shown::List(v) => {
@@ -1307,24 +1319,31 @@ impl Lower<'_, '_, '_> {
         if let Some(by) = f.by {
             let name = self.p.strs.len() as u32;
             self.p.strs.push(text);
-            self.put_by(by, name);
-            let custom = count > 0 && self.tt.custom(&self.c.vars, t, Known::Debug);
+            self.word_by(by, name);
+            let custom = count > 0 && (self.sees_pieces() || self.tt.custom(&self.c.vars, t, Known::Debug));
             let room = self.room_for_part(custom);
             for i in 0..count {
                 let (p, ty) = self.field(p, t, first + i);
                 let args = [self.constant(Ty::Bool, (i == 0) as u64), self.constant(Ty::U32, 1 + named as u64)];
                 let (by, part) = self.part_begins(by, args, room);
                 if named {
-                    let text = format!("{}: ", self.tt.as_struct(t).map_or("", |s| self.tt.fields_of(s)[(first + i) as usize].name));
+                    let mut text = self.tt.as_struct(t).map_or("", |s| self.tt.fields_of(s)[(first + i) as usize].name).to_string();
+                    let apart = self.sees_pieces();
+                    if !apart { text += ": " }
                     self.p.strs.push(text);
-                    self.put_by(by, self.p.strs.len() as u32 - 1);
+                    self.word_by(by, self.p.strs.len() as u32 - 1);
+                    if apart { let s = self.string(": "); self.word_by(by, s) }
                 }
                 self.show_at(out, p, self.c.vars.settle(ty), How { by: Some(by), ..f });
                 self.part_ends(by, part);
             }
             if count > 0 {
                 let args = [self.constant(Ty::U32, 1 + named as u64), self.constant(Ty::Bool, (count == 1 && self.tt.kind(t) == Some(Kind::Tuple)) as u64)];
-                self.run_by(f::items_done, by, &args, Ty::Unit);
+                if self.sees_pieces() {
+                    let args = vec![self.emit(Inst::Get(by)), args[0], args[1]];
+                    let failed = self.run_std("fmt_items_done", args, Ty::Bool);
+                    self.unless_failed(failed)
+                } else { self.run_by(f::items_done, by, &args, Ty::Unit); }
             }
             return;
         }
@@ -1380,8 +1399,42 @@ impl Lower<'_, '_, '_> {
         let args = [self.emit(Inst::StrAddr(s)), self.constant(Ty::Usize, self.p.strs[s as usize].len() as u64)];
         self.run_by(f::fmt_put, f, &args, Ty::Unit);
     }
+    fn sees_pieces(&self) -> bool { self.sigs.sees_pieces(self.tt.tests) }
+    /// A word of a derived `Debug`, which is a piece of its own for those who can see that.
+    fn word_by(&mut self, f: Local, s: u32) {
+        self.put_by(f, s);
+        if !self.sees_pieces() { return }
+        let at = self.emit(Inst::Get(f));
+        let flags = self.word(Place::Val(at, 0), 1);
+        self.apart(f, 16, flags)
+    }
+    /// What `f` has got is what `fmt_piece` in std.pon calls `kind`.
+    fn apart(&mut self, f: Local, kind: u64, flags: Value) {
+        let args = vec![self.emit(Inst::Get(f)), self.constant(Ty::Usize, kind), flags];
+        let failed = self.run_std("fmt_apart", args, Ty::Bool);
+        self.unless_failed(failed)
+    }
     /// Write a value of type `t` as a `Formatter` says. If that fails, this goes to `fail`.
     fn show_by(&mut self, f: Local, what: Shown, t: Tv, how: How) {
+        let quoted = how.spec.debug && (t == CHAR || self.is_text(t));
+        let kind = match what {
+            _ if !self.sees_pieces() => None,
+            _ if quoted => Some(32),
+            Shown::Nothing => Some(16),
+            Shown::Scalar(_) => Some(if is_float_ty(t) { 2 } else if is_int_ty(t) { 1 } else if t == CHAR { 8 } else { 16 }),
+            Shown::List(_) => self.is_text(t).then_some(16),
+            Shown::Place(_) if is_128_ty(t) => Some(1),
+            Shown::Place(_) => (self.tt.kind(t) == Some(Kind::Fault)).then_some(16 + how.spec.debug as u64),
+        };
+        let Some(kind) = kind else { return self.write_by(f, what, t, how) };
+        let args = vec![self.emit(Inst::Get(f)), self.constant(Ty::Bool, (kind < 8) as u64)];
+        let flags = self.run_std("fmt_alone", args, Ty::Usize);
+        let flags = self.keep_as(flags, Ty::Usize);
+        self.write_by(f, what, t, how);
+        let flags = self.take(flags);
+        self.apart(f, kind, flags)
+    }
+    fn write_by(&mut self, f: Local, what: Shown, t: Tv, how: How) {
         let debug = how.spec.debug;
         let k = if debug { Known::Debug } else { Known::Display };
         match what {
@@ -1438,7 +1491,7 @@ impl Lower<'_, '_, '_> {
                     let p = self.address(p);
                     let failed = self.run_by(callee, f, &[p], Ty::Bool);
                     // It can only fail where the program itself has a say.
-                    if self.tt.custom(&self.c.vars, t, k) { self.unless_failed(failed) }
+                    if self.sees_pieces() || self.tt.custom(&self.c.vars, t, k) { self.unless_failed(failed) }
                 }
                 Some(_) => self.debug_fields(Place::Zero, p, t, how),
             },
@@ -1453,10 +1506,10 @@ impl Lower<'_, '_, '_> {
         let elem = self.tt.get(t).map_or(UNIT, |d| self.c.vars.settle(d.elem));
         let e = self.layout(elem);
         let v = self.steady(v, CF);
-        let custom = self.tt.custom(&self.c.vars, elem, Known::Debug);
+        let custom = self.sees_pieces() || self.tt.custom(&self.c.vars, elem, Known::Debug);
         let room = self.room_for_part(custom);
         let open = self.string("[");
-        self.put_by(f, open);
+        self.word_by(f, open);
         self.each(Held::Num(0), self.held(v.len), |l, i| {
             let (a, b) = (l.emit(Inst::Get(i)), l.constant(Ty::Usize, 0));
             let args = [l.emit(Inst::Cmp { op: CmpOp::Eq, ty: Ty::Usize, a, b }), l.constant(Ty::U32, 0)];
@@ -1467,7 +1520,7 @@ impl Lower<'_, '_, '_> {
             l.part_ends(by, part);
         });
         let close = self.string("]");
-        self.put_by(f, close);
+        self.word_by(f, close);
     }
 
     // -------------------------------------------- Comparing with literals

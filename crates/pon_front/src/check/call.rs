@@ -27,6 +27,7 @@ pub struct Plan {
     pub decls: Vec<Type>,
     /// See `Checked`.
     pub lasting: Vec<(u32, u32, bool)>,
+    pub behind: Vec<(u32, u32)>,
     /// It is not for copies: the function has no type parameters, but uses something that others hide.
     pub again: bool,
 }
@@ -48,7 +49,7 @@ impl Checked {
             Some(Kept { params, ret: tt.write(l.ret), keeps: i.keeps.clone(), kind: l.kind?, fixed: l.fixed })
         };
         let decls = if self.inner.is_empty() { vec![] } else { self.decls.iter().map(|d| tt.write(d.ty)).collect() };
-        Plan { calls: self.calls.iter().map(planned).collect(), closures: self.inner.iter().filter_map(closure).collect(), decls, lasting: self.lasting.clone(), again: false }
+        Plan { calls: self.calls.iter().map(planned).collect(), closures: self.inner.iter().filter_map(closure).collect(), decls, lasting: self.lasting.clone(), behind: self.behind.clone(), again: false }
     }
     /// These nodes must last for ever.
     pub fn keep(&mut self, p: &Parser, nodes: &[u32]) {
@@ -739,7 +740,7 @@ impl<'p, 's> Checker<'_, 'p, 's> {
 
     /// The function a call names, and None after reporting that there is none.
     pub(super) fn named_callee(&mut self, name: [u32; NAME], typed: [u32; 2]) -> Option<Callee<'s>> {
-        if name[1] != 0 || !self.real(name).0.is_empty() { return self.path_call(name, typed) }
+        if name[1] != 0 || (self.sigs.has_uses() || !self.p.uses.is_empty()) && !self.real(name).0.is_empty() { return self.path_call(name, typed) }
         let (sym, f) = self.called(name)?;
         Some(self.fresh(sym, f, vec![], typed, (name[2], name[3])))
     }
@@ -797,9 +798,9 @@ impl<'p, 's> Checker<'_, 'p, 's> {
         }
         if c.f.body.is_none() { self.say(id, c.says.clone()); return self.arguments(n, c.f, skip, name) }
         let at = (name[2], name[3]);
-        if self.sigs.is_limited(c.sym) { self.tt.used(c.sym) }
+        if self.sigs.is_testing(c.sym) { self.tt.used(c.sym) }
         let (params, ret) = self.signature(c, at);
-        self.pointers = crate::instance::std_item("ptr_eq").is_some_and(|p| p.0 == c.sym);
+        self.pointers = is_std(c.sym) && self.sigs.name(c.sym) == "ptr_eq";
         self.pass_types(id, n, (&params[skip.min(params.len())..], ret), at, exp);
         // rustc lints method syntax and the two free fences, but not UFCS.
         if n.c == 1 {
@@ -934,6 +935,8 @@ impl<'p, 's> Checker<'_, 'p, 's> {
     /// of a type with arguments? The others are found faster.
     pub(super) fn is_generic(&self, id: u32, t: Tv, name: &[u8]) -> bool {
         if self.plan.is_some() && self.planned(id).is_some() { return true }
+        // A primitive has no user-defined inherent methods or type arguments.
+        if t < PRIMS { return self.sigs.has_impls() && self.sigs.own_traits_with(std::str::from_utf8(name).unwrap_or(""), self.tt.tests) }
         let mut t = t;
         while let Some((_, to)) = self.pointee(t) { t = to }
         if is_param(t) || self.tt.as_struct(t).is_some_and(|s| s.closure.is_some() || !s.args.is_empty() || is_std(s.sym)) { return true }

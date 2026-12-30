@@ -299,6 +299,33 @@ pub fn fits_in(tt: &Types, vars: &Vars, params: &[Tv], ret: Tv, room: u64) -> Op
     }
 }
 
+/// With only scalar locals and operations, lowering introduces no calls,
+/// dependencies or ABI checks beyond the function's own signature. Leave
+/// everything else to the ordinary lowering path, including unresolved types.
+pub fn scalar_body(p: &Parser, c: &Checked, params: &[Tv], ret: Tv) -> bool {
+    if p.nodes.len() != c.tys.len() || params.len() > ROOM as usize || !is_single(ret) || !params.iter().copied().all(is_single)
+        || c.vars.2.get() || !c.inner.is_empty() || !c.callees.all.is_empty() || !c.calls.is_empty() {
+        return false;
+    }
+    // Inspect defaults without settling an unknown variable, which would
+    // record an error even for a node that lowering never visits.
+    let scalar = |t| {
+        let t = c.vars.find(t);
+        is_single(t) || t == NEVER || is_var(t) && matches!(c.vars.state(t), INT | FLOAT | ANY_NEVER)
+    };
+    c.decls.iter().all(|d| scalar(d.ty)) && p.nodes.iter().zip(c.tys.iter()).all(|(n, &t)| {
+        match n.kind {
+            K::Let => return true, // The declaration carries the type.
+            K::Unit | K::Lit | K::Bool | K::Float | K::Char | K::Path | K::Neg | K::Not | K::Bin
+            | K::And | K::Or | K::Assign | K::AssignOp | K::Cast | K::Block | K::If | K::While
+            | K::Loop | K::Break | K::Continue | K::Return => {}
+            K::Method if n.op < method::WRAPPING => {}
+            _ => return false,
+        }
+        scalar(t)
+    })
+}
+
 /// None if a function that is called cannot be, which its declaration reports. The code of the
 /// closures in it goes into the table.
 pub fn lower(p: &mut Parser, c: &mut Checked, tt: &mut Types, params: &[Tv], ret: Tv, body: u32, sym: SymId, at: (u32, u32)) -> Option<Lowered> {
@@ -981,11 +1008,13 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
             _ => {
                 let a = self.expr(n.a, To::Value);
                 let trap = !ty.is_float();
-                let pos = if trap { self.pos_of(n) } else { Pos::default() };
+                let pos = if trap { self.neg_pos(n) } else { Pos::default() };
                 self.emit(Inst::Neg { ty, a, trap, pos })
             }
         }
     }
+    /// Where a negation panics: behind a reference that is a function of Rust's library.
+    fn neg_pos(&self, n: Node) -> Pos { if self.tt.is_ref(self.c.ty(n.a)) { Pos::LIBRARY } else { self.pos_of(n) } }
     #[inline(never)]
     fn assign_op(&mut self, n: Node) {
         if self.ty(n.a) == STRING {

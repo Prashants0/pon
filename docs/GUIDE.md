@@ -25,7 +25,7 @@ appear after a fix. A program is one file.
   For `test`, as for `rustc --test`, ordinary code sees traits and `impl` blocks with `#[cfg(test)]` too; if that would change what it means, `test` reports an error.
 - `#[repr(u8)]` and other integers for the numbers of an enum, `#[repr(C)]`, `align`, `transparent`; not `packed`. `#[allow(..)]`, `#[must_use]`, `#[doc(hidden)]`,
   `#[inline]`, `#[cold]`, `#[deprecated]` and the like are read wherever Rust allows them, also before fields, arms and statements and as `#![..]`, and
-  change nothing. `#[track_caller]` on functions and methods that are called by name, not on those of traits, tests or functions used as values. `#[deny(..)]` and `#[forbid(..)]` only for `unsafe_code` and the lints of `clippy::` and `rustdoc::`: Pon has no warnings that could be errors.
+  change nothing. `#[track_caller]` on functions and methods that are called by name, not on those of traits, tests or functions used as values. `#[deny(..)]` and `#[forbid(..)]` only for `unsafe_code`, `unsafe_op_in_unsafe_fn`, `arithmetic_overflow`, `unconditional_panic`, `overflowing_literals` and the lints of `clippy::` and `rustdoc::`: Pon has no warnings that could be errors.
 - `#[cfg(..)]` before anything that Rust allows it before (items, statements, blocks, fields, variants, arms, parameters, values in a list),
   `#[cfg_attr(..)]` and `cfg!(..)`, with `unix`, `windows`, `target_os = "..."`, `target_arch`, `target_family`, `target_env`, `target_vendor`, `target_endian`,
   `target_pointer_width`, `debug_assertions` (not with `--release`), `test`, `panic`, `not`, `all`, `any`. They are about the system that the program is built

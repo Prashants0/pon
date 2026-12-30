@@ -410,3 +410,15 @@ macro | fn main() { println!("{:?}", include_str!(line!())); }
 macro | macro_rules! two { () => { "PATH", } } fn main() { println!("{:?}", option_env!(two!()).is_some()); }
 ok | macro_rules! m { ($e:expr) => { concat!($e, 1, 'c', true, -2, 1.5) } } fn main() { println!("{:?} {}", m!("x"), m!(7)); }
 macro | macro_rules! m { () => { option_env!("PATH") } } fn main() { println!("{:?}", option_env!(m!()).is_some()); }
+// `Some` and the others with their whole path, as `option_env!` writes them (zk05).
+ok | mod m {} fn main() { println!("{:?}", std::option::Option::Some(1)); }
+ok | mod m {} fn main() { println!("{:?}", std::option::Option::None::<i32>); }
+ok | fn main() { println!("{:?}", std::option::Option::None::<i32>); }
+ok | mod m {} fn main() { println!("{:?}", Option::None::<i32>); }
+ok | mod m {} fn main() { let r: Result<i32, i32> = std::result::Result::Ok(1); let e: Result<i32, i32> = std::result::Result::Err(1); println!("{:?} {:?}", r, e); }
+ok | mod m { pub fn f(x: Option<i32>) -> i32 { match x { std::option::Option::Some(x) => x, std::option::Option::None => 0 } } } fn main() { println!("{:?} {}", m::f(Some(1)), m::f(None)); }
+ok | use std::option::Option as O; mod m {} fn main() { println!("{:?} {:?}", O::Some(1), O::None::<u8>); }
+ok | mod m {} fn main() { println!("{:?}", [1, 2].iter().map(std::option::Option::Some).collect::<Vec<_>>()); }
+ok | mod m {} fn main() { println!("{:?}", std::cmp::Ordering::Less); println!("{}", std::f64::consts::PI); println!("{}", std::i32::MAX); }
+ok | mod m { pub fn f() -> Option<&'static str> { option_env!("NOT_THERE") } } fn main() { println!("{:?} {:?}", m::f(), option_env!("NOT_THERE")); }
+rust unsupported | use std::option::Option::Some; mod m {} fn main() { println!("{:?}", Some(1)); }

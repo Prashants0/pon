@@ -68,7 +68,7 @@ fn compile_expanded(src: &str, map: Option<&pon_front::macros::Map>, tests: bool
     }
     let (mut fns, mut diags, mut blocked) = (Vec::new(), Vec::new(), false);
     // Not all of the program may use these. Of two with one name, the first counts.
-    let apart: std::collections::HashMap<_, _> = items.iter().rev().filter(|i| i.within.is_some() || i.testing).filter_map(|i| Some((sigs.lookup(&i.name)?.0, i))).collect();
+    let apart: std::collections::HashMap<_, _> = items.iter().rev().filter(|i| i.testing).filter_map(|i| Some((sigs.lookup(&i.name)?.0, i))).collect();
     for i in &items {
         let lowered = std::panic::catch_unwind(|| lower_fn(&src[i.start as usize..i.end as usize], i, &sigs));
         match lowered.unwrap_or_else(|_| panic!("the front end crashed on `{}` of\n{src}", i.name)) {
@@ -76,7 +76,7 @@ fn compile_expanded(src: &str, map: Option<&pon_front::macros::Map>, tests: bool
                 if let Some(map) = map { map.positions(src, i, &mut l.ir) }
                 let text = &src[i.start as usize..i.end as usize];
                 let used = l.callees.iter().chain(&l.uses).filter_map(|s| apart.get(s));
-                diags.extend(used.filter_map(|u| u.unknown_to(i, text).or_else(|| u.tests_only(i, text))).next());
+                diags.extend(used.filter_map(|u| u.tests_only(i, text)).next());
                 fns.push(l.ir)
             }
             Err(d) => {

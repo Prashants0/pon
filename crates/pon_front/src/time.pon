@@ -116,15 +116,19 @@ impl Debug for Duration {
             let fill = f.fill().to_string();
             for _ in 0..before { f.write_str(&fill)?; }
         }
-        if f.sign_plus() { f.write_str("+")?; }
+        f.write_str(if f.sign_plus() { "+" } else { "" })?;
         f.write_str(&whole)?;
         if digits + zeros > 0 {
             f.write_str(".")?;
+            // Up to 9 digits come at once.
+            let mut part = String::new();
             if digits != 0 {
                 let tail = (n % factor).to_string();
-                for _ in tail.len()..digits { f.write_str("0")?; }
-                f.write_str(&tail)?;
+                for _ in tail.len()..digits { part.push('0'); }
+                part.push_str(&tail);
             }
+            while zeros > 0 && part.len() < 9 { part.push('0'); zeros -= 1; }
+            f.write_str(&part)?;
             for _ in 0..zeros { f.write_str("0")?; }
         }
         f.write_str(unit)?;

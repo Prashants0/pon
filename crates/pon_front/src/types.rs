@@ -440,8 +440,8 @@ pub struct Struct {
 pub struct Field<'s> {
     pub name: &'s str,
     pub ty: Tv,
-    /// Is it one of the library's that programs know nothing of?
-    pub private: bool,
+    /// If it is not `pub`: the type that it is in. See `Types::is_private`.
+    pub closed: Option<SymId>,
 }
 pub struct Variant<'s> {
     pub name: &'s str,
@@ -871,8 +871,10 @@ impl<'s> Types<'s> {
     pub fn holds_text(&self, t: Tv) -> bool { matches!(t, STRING | REF_STR) || self.owner(t).is_some_and(|o| o.1 == STR && self.sigs.name(o.0) != "Weak") }
     /// The number of the field with this name.
     pub fn field_named(&self, s: &Struct, name: &[u8]) -> Option<usize> {
-        self.fields_of(s).iter().position(|f| f.name.as_bytes() == name && (!f.private || self.frame.std))
+        self.fields_of(s).iter().position(|f| f.name.as_bytes() == name && !self.is_private(f))
     }
+    /// Can this field not be seen from here? The same type may be looked at from several modules.
+    pub fn is_private(&self, f: &Field) -> bool { f.closed.is_some_and(|of| !self.sees_all(of)) }
     pub fn fields_of(&self, s: &Struct) -> &[Field<'s>] { self.needs(s); &self.fields[s.first as usize..(s.first + s.count) as usize] }
 
     /// What this is made of is asked for, so it should be known.
@@ -928,6 +930,7 @@ impl<'s> Types<'s> {
     /// 256: it can change behind a `&`, so nobody may be given the address of a copy. 512: something happens when it goes
     /// away. The four bits after that: the number type that says which variant of an enum it is. 16384: the program can see
     /// when it goes away. 32768: the program says how its order is. 65536: Rust's library copies it instead of calling `clone`.
+    /// 131072: the hasher that a map has if the program chooses none.
     pub fn kind_of(&self, vars: &Vars, t: Tv) -> u64 {
         let t = vars.settle(t);
         // The bits from 1024 up encode the integer used by Discriminant::hash.
@@ -944,6 +947,7 @@ impl<'s> Types<'s> {
             | if self.needs_drop(vars, t) { 512 } else { 0 } | repr << 10
             | if self.is_loud(vars, t) { 16384 } else { 0 } | if self.custom(vars, t, Known::Ord) { 32768 } else { 0 }
             | if self.is_trivial(vars, t) { 65536 } else { 0 }
+            | if self.as_struct(t).is_some_and(|s| is_std(s.sym) && self.sigs.name(s.sym) == "RandomState") { 131072 } else { 0 }
     }
     /// Only what says that a value with a `drop` is still there takes room in it.
     fn is_weightless(&self, vars: &Vars, t: Tv) -> bool {
@@ -1128,7 +1132,7 @@ impl<'s> Types<'s> {
                 _ => { let parts = self.parts_of(d); return self.is_many(parts) || parts.iter().any(|p| self.owns(vars, *p)) }
             }
         }
-        self.as_struct(t).map_or(is_param(t), |s| { self.needs(s); s.owns } || s.custom & Known::Drop.bit() != 0 || (s.closure.is_some() || !s.args.is_empty()) && { let all = self.fields_of(s); all.len() > 1 && self.is_enough(1) || all.iter().any(|f| self.owns(vars, f.ty)) })
+        self.as_struct(t).map_or_else(|| is_param(t) && !self.is_copy(vars, t), |s| { self.needs(s); s.owns } || s.custom & Known::Drop.bit() != 0 || (s.closure.is_some() || !s.args.is_empty()) && { let all = self.fields_of(s); all.len() > 1 && self.is_enough(1) || all.iter().any(|f| self.owns(vars, f.ty)) })
     }
     /// Matches `std::mem::needs_drop::<T>()`, including unsized slices and trait objects.
     pub fn needs_drop(&self, vars: &Vars, t: Tv) -> bool {
@@ -1295,7 +1299,9 @@ impl<'s> Types<'s> {
                 return format!("dyn {name}{}{}", if args.is_empty() { String::new() } else { format!("<{}>", args.join(", ")) }, marker_names(s.markers));
             }
             if s.args.is_empty() { return name.into() }
-            return format!("{name}<{}>", s.args.iter().map(|a| self.show(vars, *a)).collect::<Vec<_>>().join(", "));
+            // As in Rust, a map does not say that its hasher is the usual one.
+            let usual = is_std(s.sym) && s.args.len() > 1 && s.args.last().and_then(|a| self.as_struct(vars.find(*a))).is_some_and(|h| is_std(h.sym) && self.sigs.name(h.sym) == "RandomState");
+            return format!("{name}<{}>", s.args[..s.args.len() - usual as usize].iter().map(|a| self.show(vars, *a)).collect::<Vec<_>>().join(", "));
         }
         if is_param(t) { return self.param(t).name.clone() }
         if let Some(n) = self.number_of(t) { return n.to_string() }
@@ -1513,7 +1519,8 @@ impl<'s> Types<'s> {
         let std_name = if instance::is_std(sym) { self.sigs.name(sym) } else { "" };
         let default_unit = count == 1 && types == 2 && std_name == "ControlFlow";
         let default_fn = count == 1 && types == 2 && std_name == "LazyCell";
-        if (count != types && !default_unit && !default_fn) || given != lives && !(given == 0 && at == At::Fn) {
+        let default_hasher = count + 1 == types && matches!((std_name, count), ("HashMap", 2) | ("HashSet", 1));
+        if (count != types && !default_unit && !default_fn && !default_hasher) || given != lives && !(given == 0 && at == At::Fn) {
             return Err(Self::miscounted(name, [types, count, lives, given]));
         }
         let mut args = Vec::with_capacity(types);
@@ -1522,6 +1529,7 @@ impl<'s> Types<'s> {
         let numbers = match sig { Sig::Struct(StructSig { generics: Some(g), .. }) | Sig::Alias(AliasSig { generics: Some(g), .. }) => &g.numbers[..], _ => &[] };
         for (i, a) in of.iter().flat_map(|o| &o.args).enumerate() { match self.loose_argument(a, numbers.iter().find(|n| n.0 as usize == i).map(|n| n.1), "", at) { Ok(t) => args.push(t), Err(e) => { self.in_vec -= 1; return Err(e) } } }
         if default_unit { args.push(UNIT) }
+        if default_hasher && let Some((of, _)) = instance::std_item("RandomState") { let t = self.with(of, vec![])?; args.push(t) }
         if default_fn { let f = self.pointer(vec![UNIT, args[0], self.number(0)]); args.push(f); }
         self.in_vec -= 1;
         if let Some(t) = self.generics_of(sym).and_then(|g| self.too_loose(g, &args)) { return Err(self.loose_in(sym, t)) }
@@ -2179,7 +2187,7 @@ impl<'s> Types<'s> {
     pub fn closure(&mut self, sym: SymId, keeps: &[Tv]) -> Tv {
         let bulk = self.bulk_of_kept(keeps).unwrap_or_else(|| { self.too_large(); Bulk::ONE });
         let first = self.fields.len() as u32;
-        self.fields.extend(keeps.iter().map(|ty| Field { name: "", ty: *ty, private: false }));
+        self.fields.extend(keeps.iter().map(|ty| Field { name: "", ty: *ty, closed: None }));
         self.structs.push(Struct {
             sym, args: vec![], closure: Some(self.closures.len() as u32 - 1), object: false, markers: 0, proven: Cell::new(0), slots: Cell::new(0), lives: 0, state: State::Done, first, count: keeps.len() as u32, variants: None,
             shape: OnceCell::new(), known: 0, needs: [0; Known::NAMES.len()], custom: 0, special: 0, owns: false, varies: Cell::new(None), most: u64::MAX, bulk,
@@ -2191,7 +2199,7 @@ impl<'s> Types<'s> {
     pub fn keeps(&mut self, t: Tv, fields: &[Tv]) {
         if fields.is_empty() && self.structs[(t - STRUCT) as usize].count == 0 { return }
         let first = self.fields.len() as u32;
-        self.fields.extend(fields.iter().map(|ty| Field { name: "", ty: *ty, private: false }));
+        self.fields.extend(fields.iter().map(|ty| Field { name: "", ty: *ty, closed: None }));
         let bulk = self.bulk_of_kept(fields).unwrap_or_else(|| { self.too_large(); Bulk::ONE });
         let s = &mut self.structs[(t - STRUCT) as usize];
         (s.first, s.count, s.bulk) = (first, fields.len() as u32, bulk);
@@ -2434,7 +2442,6 @@ impl<'s> Types<'s> {
     /// The fields of a struct or variant. Here one declaration leads to the next.
     fn fill_list(&mut self, i: usize, s: &'s StructSig, list: &'s [FieldSig], n: &mut usize, fields: &mut Vec<Field<'s>>) -> Result<(), Fault> {
         let sym = self.structs[i].sym;
-        let open = !is_std(sym) && self.sees_all(sym);
         let mut met = Met::new(sym, list.len());
         for (k, f) in list.iter().enumerate() {
             let resolved = if is_box(sym) { self.resolve_unsized(&f.ty) } else { self.resolve(&f.ty, self.sigs.name(sym), At::Field) };
@@ -2451,7 +2458,7 @@ impl<'s> Types<'s> {
             };
             let ty = self.lasting(ty);
             if let Err((code, m)) = self.field_fits(i, s, f, met.again(k, f.name.as_bytes(), |j| list[j].name.as_bytes()), ty) { return Err(Fault::Field(*n, Report(code, m, None))) }
-            fields.push(Field { name: &f.name, ty, private: s.variants.is_none() && !f.public && !open });
+            fields.push(Field { name: &f.name, ty, closed: (s.variants.is_none() && !f.public).then_some(sym) });
             *n += 1;
         }
         Ok(())
@@ -2483,6 +2490,8 @@ impl<'s> Types<'s> {
             // It may be that only Pon's library has no such `impl`.
             let not_yet = |s: &Struct| is_std(s.sym) && !s.object && s.known & known.bit() == 0 && !match crate::instance::std_name(s.sym) {
                 "HashMap" | "HashSet" => matches!(known, Known::PartialOrd | Known::Ord | Known::Hash),
+                "RandomState" => !matches!(known, Known::Clone | Known::Default | Known::Debug),
+                "BuildHasherDefault" => matches!(known, Known::Copy | Known::PartialOrd | Known::Ord | Known::Hash),
                 "Cell" | "RefCell" => known == Known::Hash,
                 "OnceCell" => matches!(known, Known::Copy | Known::PartialOrd | Known::Ord | Known::Hash),
                 "LazyCell" => matches!(known, Known::Clone | Known::Copy | Known::PartialEq | Known::Eq | Known::PartialOrd | Known::Ord | Known::Hash),

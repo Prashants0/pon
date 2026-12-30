@@ -23,7 +23,7 @@ pub(super) struct Given<'a> { from: u32, list: Vec<(u32, u32, Lexer<'a>)> }
 /// A part of the text that is not there in the worlds `when`, or, with `is`, that is `true` or `false` in them.
 struct Cut { from: u32, to: u32, when: u8, is: Option<u8>, /** Only `test` decides, which the rest of the compiler knows too. */ plain: bool, /** It is all that the attributes stood before. */ whole: bool }
 #[derive(Default)]
-pub(super) struct Strip { cuts: Vec<Cut>, /** The last call of a macro. */ call: Option<u32>, /** In how many values of constants this is. */ pub constant: u32, /** In how many functions. */ pub inside: u32, /** Something that only this knows. */ needed: bool, wrong: Option<Diag>, /** Errors, if the place is not taken out. */ perhaps: Vec<Diag>, world: u8, /** The worlds in which it is already deprecated. */ old: u8, /** What is said of warnings that Pon knows. */ levels: Vec<Level>, /** The names of the macros of the file. */ rules: Option<Vec<Vec<u8>>> }
+pub(super) struct Strip { cuts: Vec<Cut>, /** The last call of a macro. */ call: Option<u32>, /** In how many values of constants this is. */ pub constant: u32, /** In how many functions. */ pub inside: u32, /** Something that only this knows. */ needed: bool, wrong: Option<Diag>, /** Errors, if the place is not taken out. */ perhaps: Vec<Diag>, world: u8, /** The worlds in which it is already deprecated. */ old: u8, /** See the function. */ weakens: bool, /** The names of the macros of the file. */ rules: Option<Vec<Vec<u8>>> }
 
 /// The errors to show if there were `before` and then `d`: what Rust does not have either was perhaps said more exactly before.
 pub fn clearer(before: Vec<Diag>, d: Diag) -> Vec<Diag> {
@@ -43,11 +43,12 @@ fn strip(src: &str, release: bool, test: bool, made: bool) -> Result<Option<(Str
     p.lx.next();
     p.made.checking = true;
     let world = 1u8 << (!release as u8 | (test as u8) << 1);
-    p.made.strip = Some(Box::new(Strip { world, ..Strip::default() }));
+    p.made.strip = Some(Box::new(Strip { world, weakens: made || weakens(src), ..Strip::default() }));
+    // What is too large is said later.
+    p.allows = crate::certain::CUT;
     p.whole_file();
     let mut strip = p.made.strip.take().unwrap_or_default();
     if let Some(d) = strip.wrong { return Err(d) }
-    strip.weakened(src);
     strip.needed |= !strip.perhaps.is_empty();
     if !strip.needed {
         // What this cannot read has an error that others tell better.
@@ -82,41 +83,26 @@ fn strip(src: &str, release: bool, test: bool, made: bool) -> Result<Option<(Str
     Ok(Some((out, apart)))
 }
 
-/// `allow(unsafe_code)` or the like, which no `forbid` may stand around, or such a `forbid`, which is there for what is between `from` and `to`.
-struct Level { forbid: bool, from: u32, to: u32, /** A bit for each lint. */ of: u8, when: u8 }
-/// Which lints that Pon knows does this attribute name? `lx` is at its name.
-fn unsafe_lints(mut lx: Lexer) -> u8 {
-    let (mut of, mut depth) = (0, 0u32);
+/// Is there an `allow(unsafe_code)` or the like that a `forbid` of the same may stand around, or that a macro may make? If
+/// not, neither says anything.
+fn weakens(src: &str) -> bool {
+    if !src.contains("forbid") { return false }
+    let rules = src.contains("macro_rules");
+    let mut lx = Lexer::new(src, false);
+    let (mut forbidden, mut allowed) = (0, 0);
     lx.next();
     while !matches!(lx.tok, T::Eof | T::Bad) {
-        match lx.tok { T::LParen => depth += 1, T::RParen => depth = depth.saturating_sub(1), T::Ident => of |= unsafe_lint(text(&lx)), _ => {} }
-        if depth == 0 { break }
+        let (name, of) = (text(&lx), crate::item::levels(lx.clone()));
+        let strict = matches!(name, b"forbid" | b"deny");
+        if name == b"forbid" { forbidden |= if rules && of == 0 { UNSAFES } else { of } }
+        else if !strict { allowed |= if rules && lx.tok == T::Ident { crate::item::lint(name) } else { of } }
         lx.next();
+        if strict && lx.tok == T::LParen { crate::item::skip_group(&mut lx) }
     }
-    of
+    forbidden & allowed & UNSAFES != 0
 }
-fn unsafe_lint(name: &[u8]) -> u8 { match name { b"unsafe_code" => 1, b"unsafe_op_in_unsafe_fn" | b"rust_2024_compatibility" => 2, _ => 0 } }
-impl Strip {
-    /// Rust has no `allow`, `warn` or `expect` in what has a `forbid` of the same.
-    fn weakened(&mut self, src: &str) {
-        let mut wrong = vec![];
-        for f in self.levels.iter().filter(|l| l.forbid && l.when & self.world != 0) {
-            wrong.extend(self.levels.iter().filter(|l| !l.forbid && l.of & f.of != 0 && l.when & self.world != 0 && f.from < l.from && l.from < f.to).map(|l| (l.from, l.from + 4)));
-            // Nor may a macro make one, which nobody has looked at here.
-            if src.contains("macro_rules") {
-                let mut lx = Lexer::new(src, false);
-                lx.next();
-                while !matches!(lx.tok, T::Eof | T::Bad) {
-                    if lx.tok == T::Ident && unsafe_lint(text(&lx)) & f.of != 0 && !self.levels.iter().any(|l| l.from < lx.start && self.ends_in(src, l.from) >= lx.end) { wrong.push((lx.start, lx.end)) }
-                    lx.next();
-                }
-            }
-        }
-        for (s, e) in wrong { self.perhaps.push(diag("unsupported", s, e, "this is not possible where `forbid(..)` of the same warning stands around it; use `deny(..)` there".into())) }
-    }
-    /// Where the round brackets end that follow a name.
-    fn ends_in(&self, src: &str, from: u32) -> u32 { src[from as usize..].find(')').map_or(0, |n| from + n as u32) }
-}
+/// Pon has no code that these are about.
+const UNSAFES: u16 = crate::certain::UNSAFE | crate::certain::UNSAFE_OPS;
 
 /// What a name means, or whether there is a loop around it, does not matter while only the grammar is looked at.
 pub(super) fn later(d: &Diag) -> bool {
@@ -128,12 +114,12 @@ pub(super) fn later(d: &Diag) -> bool {
 enum Verdict { /** It says nothing. */ Idle, Kept, Wrong(&'static str) }
 
 /// May the attribute `name` stand there? `lx` is at its name, and behind it if it is `Idle`.
-fn judge(lx: &mut Lexer, place: Place, tested: bool) -> Verdict {
+fn judge(lx: &mut Lexer, place: Place, tested: bool, weakens: bool) -> Verdict {
     const NOT_HERE: &str = "this attribute cannot stand here";
     let name = text(lx);
     let at = 1u64 << place as u32;
     let is_in = |of: &[Place]| at & set(of) != 0;
-    let lint = matches!(name, b"allow" | b"warn" | b"expect" | b"deny" | b"forbid");
+    let lint = crate::item::is_level(name);
     let ok = match name {
         _ if lint => true,
         b"inline" => {
@@ -155,7 +141,8 @@ fn judge(lx: &mut Lexer, place: Place, tested: bool) -> Verdict {
         _ => return Verdict::Kept,
     };
     if !ok { return Verdict::Wrong(NOT_HERE) }
-    if lint && crate::item::allows(lx.clone()) { return Verdict::Kept }
+    // The rest of the compiler knows what these say where.
+    if lint && crate::item::levels(lx.clone()) & (if weakens { !0 } else { !UNSAFES }) != 0 { return Verdict::Kept }
     if crate::item::says_nothing(lx) { Verdict::Idle } else { Verdict::Wrong(if lint { "this attribute is not written as Rust wants it, or it can make a warning of rustc an error, and Pon has no warnings" } else { "this attribute is not written as Rust wants it" }) }
 }
 
@@ -274,7 +261,6 @@ impl<'a> Parser<'a> {
         let tested = g.list.iter().any(|(_, _, lx)| text(lx) == b"test");
         let (mut live, mut tests) = (ALWAYS, false);
         self.strip().old = 0;
-        let levels = self.strip().levels.len();
         for (from, to, lx) in &g.list {
             let mut lx = lx.clone();
             let module = self.strip().inside == 0 && (1u64 << place as u32) & (ITEMS & !set(&[TraitMethod, ImplMethod])) != 0;
@@ -288,9 +274,6 @@ impl<'a> Parser<'a> {
             let kept = self.judge_one(&mut lx, ALWAYS, place, tested, &mut live);
             if kept != ALWAYS { self.strip().cuts.push(Cut { from: *from, to: *to, when: !kept & ALWAYS, is: None, plain: false, whole: false }) }
         }
-        // That of `#![..]` is not read yet, so what comes later counts too.
-        let to = if 1u64 << place as u32 & INNER != 0 { u32::MAX } else { self.lx.prev_end };
-        for l in &mut self.strip().levels[levels..] { l.to = to }
         (live, tests)
     }
     /// One attribute, `lx` being at its name, which is there in the worlds `when`. In which of them does it stay in the text?
@@ -298,13 +281,11 @@ impl<'a> Parser<'a> {
         let (name, from) = (text(lx), lx.start);
         let own = matches!(name, b"cfg" | b"cfg_attr");
         if !own {
-            if matches!(name, b"allow" | b"warn" | b"expect" | b"forbid") {
-                let of = unsafe_lints(lx.clone());
-                if of != 0 { self.strip().levels.push(Level { forbid: name == b"forbid", from, to: 0, of, when }) }
-            }
-            let known = matches!(name, b"allow" | b"warn" | b"expect" | b"must_use" | b"doc" | b"deprecated" | b"cold" | b"automatically_derived" | b"non_exhaustive" | b"clippy" | b"rustfmt")
-                && self.strip().inside == 0 && 1u64 << place as u32 & ITEMS != 0;
-            return match judge(lx, place, tested) {
+            let known = (crate::item::is_level(name) || matches!(name, b"must_use" | b"doc" | b"deprecated" | b"cold" | b"automatically_derived" | b"non_exhaustive" | b"clippy" | b"rustfmt"))
+                && self.strip().inside == 0 && 1u64 << place as u32 & ITEMS != 0
+                || (crate::item::is_level(name) || name == b"doc") && matches!(place, File | InMod | InFn | InOwner);
+            let weakens = self.strip().weakens;
+            return match judge(lx, place, tested, weakens) {
                 Verdict::Kept => when,
                 Verdict::Idle => {
                     let s = self.strip();

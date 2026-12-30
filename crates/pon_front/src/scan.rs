@@ -296,7 +296,7 @@ struct Scanner<'a> {
     marks: Vec<String>,
     marked: std::collections::HashMap<String, u32>,
     /// What the attributes before the current item and those around it allow.
-    allows: u8,
+    allows: u16,
     /// What the names in the file mean, when that is known.
     mods: Option<&'a Modules>,
     /// From where each of the items can be seen, and from where the next one can.
@@ -515,10 +515,13 @@ impl<'a> Scanner<'a> {
     /// Remember where an item for tests stood, if one was just read.
     fn after_test(&mut self) { if !self.testing && let Some(from) = self.tested_from.take() { self.tested.push((from, self.lx.prev_end)) } }
     /// `testing`: whether something around them is only for tests. `allows`: what is allowed there.
-    fn items_in(&mut self, owner: Option<Owner>, one: bool, testing: bool, allows: u8) -> bool {
+    fn items_in(&mut self, owner: Option<Owner>, one: bool, testing: bool, allows: u16) -> bool {
         // A doc comment or attribute still waiting for its item.
         let mut waiting: Option<(u32, u32)> = None;
         let mut left = if one { 1 } else { usize::MAX };
+        let mut around = Attrs { allows, ..Attrs::default() };
+        while !one && (self.lx.tok == T::InnerDoc || self.lx.tok == T::Hash && item::inner_attribute(&mut self.lx, &mut around)) { if self.lx.tok == T::InnerDoc { self.lx.next() } }
+        let allows = around.allows;
         while self.diags.len() < crate::MAX_DIAGS && left > 0 {
             left -= 1;
             self.testing = testing;
@@ -529,7 +532,7 @@ impl<'a> Scanner<'a> {
                 self.lx.next();
             }
             let start = self.lx.start;
-            let mut attrs = Attrs::default();
+            let mut attrs = Attrs { allows, ..Attrs::default() };
             let mut bad_attr = false;
             while matches!(self.lx.tok, T::Hash | T::OuterDoc) {
                 waiting = Some((self.lx.start, self.lx.end));
@@ -543,7 +546,7 @@ impl<'a> Scanner<'a> {
                 return true;
             }
             waiting = None;
-            self.allows = allows | attrs.allows;
+            self.allows = attrs.allows;
             if self.lx.tok == T::Pub && owner.is_some_and(|o| o.block != Block::Own) {
                 let (start, end) = (self.lx.start, self.lx.end);
                 let fix = Fix { description: "remove it".into(), start, end, replacement: String::new() };
@@ -762,13 +765,16 @@ impl<'a> Scanner<'a> {
         let name = self.items.last().map_or(String::new(), |i| i.name.clone());
         let (found, open) = (std::mem::take(&mut self.inner), self.body);
         let after = self.lx.clone();
-        let starts: Vec<(Lexer, bool)> = found.into_iter().filter_map(|(at, lines)| {
+        let begin = |(at, lines): (usize, u32)| {
             let mut lx = after.clone();
             (lx.pos, lx.end, lx.nl) = (at, at as u32, lines);
             lx.next();
-            inner_item(&lx).map(|is_use| (lx, is_use))
-        }).collect();
+            lx
+        };
+        let starts: Vec<(Lexer, bool)> = found.iter().filter_map(|at| { let lx = begin(*at); inner_item(&lx).map(|is_use| (lx, is_use)) }).collect();
         if starts.is_empty() { self.lx = after; return }
+        // Only a table knows what a name means in each block.
+        self.mixed |= starts.iter().any(|s| !s.1);
         // Without modules the function itself deals with `use`, which matters here only where others may need it.
         let (apart, table) = (starts.iter().all(|s| s.1), self.mods.is_some() || self.draft.modules.len() > 1);
         if self.nest == 60 { self.diags.push(diag("too-deep", place.0, place.0 + 1, "these functions are nested too deeply".into())); self.lx = after; return }
@@ -801,6 +807,8 @@ impl<'a> Scanner<'a> {
             let types: Vec<_> = types.into_iter().map(|t| (self.whole(&t).into(), place)).collect();
             self.hiding.extend(types);
             let mut done = 0;
+            let allows = self.allows;
+            let allowed = allowed_in(self.src.as_bytes(), open, allows, &found, begin);
             self.nest += 1;
             for ((lx, _), at) in starts.into_iter().zip(&around) {
                 // The keyword may stand on a line after its attributes.
@@ -808,11 +816,13 @@ impl<'a> Scanner<'a> {
                 // In a block of its own, it is known only in that.
                 self.within = Some(at.unwrap_or(place));
                 self.block = Some(block(at));
+                self.allows = allowed.iter().rfind(|a| (a.0..a.1).contains(&lx.start)).map_or(allows, |a| a.2);
                 self.lx = lx;
                 self.items(None, true);
                 done = self.lx.prev_end;
             }
             self.nest -= 1;
+            self.allows = allows;
             (self.within, self.methods, self.assoc) = outer;
             self.block = up;
         }
@@ -1269,6 +1279,118 @@ pub(crate) fn inner_item(lx: &Lexer) -> Option<bool> {
         T::Const => { lx.next(); (lx.tok != T::LBrace).then_some(false) }
         T::ItemKw => match item::text(&lx) { b"use" => Some(true), b"enum" | b"trait" | b"type" | b"static" | b"mod" => Some(false), _ => None },
         _ => None,
+    }
+}
+
+/// What attributes in a function say of the statements they stand before, as `Item::allows`: from where to where, the outer
+/// ones first. The first is about all of it. `begin` gives the lexer at one of the places `found`.
+fn allowed_in<'a>(s: &[u8], open: u32, allows: u16, found: &[(usize, u32)], begin: impl Fn((usize, u32)) -> Lexer<'a>) -> Vec<(u32, u32, u16)> {
+    let mut all = vec![];
+    let mut lx = begin((open as usize + 1, 0));
+    let mut first = None;
+    if matches!(lx.tok, T::Hash | T::InnerDoc) {
+        let mut attrs = Attrs { allows, ..Attrs::default() };
+        while lx.tok == T::InnerDoc || lx.tok == T::Hash && item::inner_attribute(&mut lx, &mut attrs) { if lx.tok == T::InnerDoc { lx.next() } }
+        all.push((open, u32::MAX, attrs.allows));
+        first = Some((lx.start as usize, 0));
+    }
+    for at in first.iter().chain(found).filter(|at| s.get(at.0) == Some(&b'#')) {
+        let mut lx = begin(*at);
+        if inner_item(&lx).is_some() { continue }
+        let start = lx.start;
+        let allows = all.iter().rfind(|a: &&(u32, u32, u16)| (a.0..a.1).contains(&start)).map_or(allows, |a| a.2);
+        let mut attrs = Attrs { allows, ..Attrs::default() };
+        while lx.tok == T::Hash && item::attribute(&mut lx, &mut vec![], &mut attrs) {}
+        if attrs.allows != allows { all.push((start, statement_end(&mut lx), attrs.allows)) }
+    }
+    all
+}
+/// Where the statement ends that begins with the current token.
+fn statement_end(lx: &mut Lexer) -> u32 {
+    // What follows a block in this way belongs to it.
+    if block_like(lx) && !matches!(lx.tok, T::Dot | T::Question) { return if matches!(lx.tok, T::Eof | T::Bad) { u32::MAX } else { lx.prev_end } }
+    loop {
+        match lx.tok {
+            T::Eof | T::Bad => return u32::MAX,
+            T::Semi => return lx.end,
+            T::RParen | T::RBracket | T::RBrace => return lx.start,
+            T::LParen | T::LBracket | T::LBrace => item::skip_group(lx),
+            _ => lx.next(),
+        }
+    }
+}
+/// Skip an expression that ends with a block, if one begins here.
+fn block_like(lx: &mut Lexer) -> bool {
+    if lx.tok == T::Lifetime { lx.next(); if lx.tok == T::Colon { lx.next() } }
+    match lx.tok {
+        T::LBrace => {}
+        T::Loop | T::Const => lx.next(),
+        T::OtherKw if item::text(lx) == b"unsafe" => lx.next(),
+        T::If | T::While | T::Match => { lx.next(); head(lx) }
+        T::For => {
+            while !matches!(lx.tok, T::In | T::Eof | T::Bad) { skip_one(lx) }
+            lx.next();
+            head(lx);
+        }
+        _ => return false,
+    }
+    item::skip_group(lx);
+    while lx.tok == T::Else {
+        lx.next();
+        if lx.tok == T::If { lx.next(); head(lx) }
+        item::skip_group(lx);
+    }
+    true
+}
+/// Skip what stands between an `if`, `while`, `match` or `in` and the block that this is about. A block may stand in
+/// there too, but only where a value begins.
+fn head(lx: &mut Lexer) {
+    let mut begins = true;
+    loop {
+        match lx.tok {
+            T::Eof | T::Bad => return,
+            T::LBrace if !begins => return,
+            T::LBrace | T::If | T::While | T::Match | T::For | T::Loop | T::Const | T::OtherKw | T::Lifetime => {
+                let at = lx.start;
+                if !block_like(lx) && lx.start == at { lx.next() }
+                begins = false;
+            }
+            // A pattern.
+            T::Let => { while !matches!(lx.tok, T::Eq | T::Eof | T::Bad) { skip_one(lx) } begins = true; lx.next() }
+            // The parameters of a closure.
+            T::Or if begins => { lx.next(); while !matches!(lx.tok, T::Or | T::Eof | T::Bad) { skip_one(lx) } lx.next() }
+            T::Lt | T::Shl if begins => { skip_angles(lx); begins = false }
+            T::PathSep => { lx.next(); if matches!(lx.tok, T::Lt | T::Shl) { skip_angles(lx) } begins = false }
+            T::As => {
+                lx.next();
+                while matches!(lx.tok, T::And | T::AndAnd | T::Star | T::Const | T::Mut | T::Lifetime) { lx.next() }
+                skip_one(lx);
+                while lx.tok == T::PathSep { lx.next(); if lx.tok == T::Ident { lx.next() } }
+                if matches!(lx.tok, T::Lt | T::Shl) { skip_angles(lx) }
+                begins = false;
+            }
+            // `m!{ .. }`
+            T::Not if !begins => { lx.next(); skip_one(lx) }
+            T::AndAnd | T::OrOr | T::Not | T::Eq | T::Return | T::Mut => { begins = true; lx.next() }
+            t => { begins = (T::Plus..=T::ShrEq).contains(&t); skip_one(lx) }
+        }
+    }
+}
+/// Skip a token, or a whole group.
+fn skip_one(lx: &mut Lexer) {
+    match lx.tok {
+        T::LParen | T::LBracket | T::LBrace => item::skip_group(lx),
+        T::Open => { lx.next(); while !matches!(lx.tok, T::Close | T::Eof | T::Bad) { skip_one(lx) } lx.next() }
+        _ => lx.next(),
+    }
+}
+/// Skip `<..>`.
+fn skip_angles(lx: &mut Lexer) {
+    let mut depth = 0i32;
+    loop {
+        depth += match lx.tok { T::Lt => 1, T::Shl => 2, T::Gt => -1, T::Shr => -2, T::Eof | T::Bad => return, _ => 0 };
+        skip_one(lx);
+        if depth <= 0 { return }
     }
 }
 
