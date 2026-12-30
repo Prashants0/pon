@@ -28,7 +28,7 @@ ok | const fn f(b: &mut i32) -> i32 { *b += 1; *b } fn main() { println!("{}", f
 not-constant | const fn f(b: &f64) -> f64 { b + 1.0 } fn main() { println!("{}", f(&3.0)); }
 not-constant | const fn f(b: &f64) -> f64 { -b } fn main() { println!("{}", f(&3.0)); }
 not-constant | const A: i32 = 1 + &2; fn main() { println!("{}", A); }
-unsupported | const A: i32 = -&2; fn main() { println!("{}", A); }
+not-constant | const A: i32 = -&2; fn main() { println!("{}", A); }
 not-constant | const A: bool = &1 == &2; fn main() { println!("{}", A); }
 not-constant | const A: bool = "a" == "b"; fn main() { println!("{}", A); }
 not-constant | const A: bool = !&true; fn main() { println!("{}", A); }

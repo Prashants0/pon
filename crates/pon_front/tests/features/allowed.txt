@@ -37,7 +37,7 @@ unsupported | fn main(){let y=#[allow(arithmetic_overflow)]{255u8+1};println!("{
 literal-out-of-range | #[allow(clippy::all)] fn main(){let x:u8=300;println!("{}",x);}
 literal-out-of-range | #[allow(warnings)] fn main(){let x:u8=300;println!("{}",x);}
 ok | #[warn(overflowing_literals)] fn main(){let x:u8=300;println!("{}",x);}
-unsupported | #[deny(overflowing_literals)] fn main(){let x:u8=300;println!("{}",x);}
+literal-out-of-range | #[deny(overflowing_literals)] fn main(){let x:u8=300;println!("{}",x);}
 literal-out-of-range | #[allow(unused)] fn main(){let x:u8=300;println!("{}",x);}
 ok | #[expect(overflowing_literals)] fn main(){let x:u8=300;println!("{}",x);}
 ok | #[allow(overflowing_literals)] fn f<T: std::fmt::Debug>(t: T) -> (T, u8, f32) { (t, 300, 1e60) } fn main() { println!("{:?} {:?}", f(1), f("a")); }
@@ -68,9 +68,9 @@ ok | fn main() { #[allow(unconditional_panic)] { let a = [1, 2]; println!("{}", 
 always-fails | fn main() { #[allow(unconditional_panic)] let x = { 5 / 0 }; let y = 5 / 0; }
 always-fails | fn main() { #[allow(arithmetic_overflow)] let x = 1u8; let y = x - 2; println!("{y}"); }
 ok | #[allow(arithmetic_overflow)] fn main() { #[allow(unconditional_panic)] let x = [1u8][1] + 255; println!("{x}"); }
-rust always-fails | fn main() { #[allow(arithmetic_overflow)] let x = { fn g() -> u8 { 255 + 1 } g() }; println!("{x}"); }
-rust literal-out-of-range | fn main() { #[allow(overflowing_literals)] let x = { fn g() -> u8 { 300 } g() }; println!("{x}"); }
-rust literal-out-of-range | fn main() { #[allow(overflowing_literals)] let x = { const G: u8 = 300; G }; println!("{x}"); }
+ok | fn main() { #[allow(arithmetic_overflow)] let x = { fn g() -> u8 { 255 + 1 } g() }; println!("{x}"); }
+ok | fn main() { #[allow(overflowing_literals)] let x = { fn g() -> u8 { 300 } g() }; println!("{x}"); }
+ok | fn main() { #[allow(overflowing_literals)] let x = { const G: u8 = 300; G }; println!("{x}"); }
 ok | macro_rules! m { ($e:expr) => { #[allow(overflowing_literals)] let x: u8 = $e; println!("{x}"); } } fn main() { m!(300); }
 ok | macro_rules! m { () => { #[allow(arithmetic_overflow)] let x: u8 = 255 + 1; println!("{x}"); } } fn main() { m!(); }
 rust literal-out-of-range | #[repr(u8)] #[allow(overflowing_literals)] #[derive(Debug)] enum E { A = 300 } fn main() { println!("{}", E::A as u8); }

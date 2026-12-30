@@ -744,12 +744,13 @@ impl<'a> Scanner<'a> {
         let name = self.items.last().map_or(String::new(), |i| i.name.clone());
         let (found, open) = (std::mem::take(&mut self.inner), self.body);
         let after = self.lx.clone();
-        let starts: Vec<(Lexer, bool)> = found.into_iter().filter_map(|(at, lines)| {
+        let begin = |(at, lines): (usize, u32)| {
             let mut lx = after.clone();
             (lx.pos, lx.end, lx.nl) = (at, at as u32, lines);
             lx.next();
-            inner_item(&lx).map(|is_use| (lx, is_use))
-        }).collect();
+            lx
+        };
+        let starts: Vec<(Lexer, bool)> = found.iter().filter_map(|at| { let lx = begin(*at); inner_item(&lx).map(|is_use| (lx, is_use)) }).collect();
         if starts.is_empty() { self.lx = after; return }
         // Only a table knows what a name means in each block.
         self.mixed |= starts.iter().any(|s| !s.1);
@@ -785,6 +786,8 @@ impl<'a> Scanner<'a> {
             let types: Vec<_> = types.into_iter().map(|t| (self.whole(&t).into(), place)).collect();
             self.hiding.extend(types);
             let mut done = 0;
+            let allows = self.allows;
+            let allowed = allowed_in(self.src.as_bytes(), open, allows, &found, begin);
             self.nest += 1;
             for ((lx, _), at) in starts.into_iter().zip(&around) {
                 // The keyword may stand on a line after its attributes.
@@ -792,11 +795,13 @@ impl<'a> Scanner<'a> {
                 // In a block of its own, it is known only in that.
                 self.within = Some(at.unwrap_or(place));
                 self.block = Some(block(at));
+                self.allows = allowed.iter().rfind(|a| (a.0..a.1).contains(&lx.start)).map_or(allows, |a| a.2);
                 self.lx = lx;
                 self.items(None, true);
                 done = self.lx.prev_end;
             }
             self.nest -= 1;
+            self.allows = allows;
             (self.within, self.methods, self.assoc) = outer;
             self.block = up;
         }
@@ -1253,6 +1258,52 @@ pub(crate) fn inner_item(lx: &Lexer) -> Option<bool> {
         T::Const => { lx.next(); (lx.tok != T::LBrace).then_some(false) }
         T::ItemKw => match item::text(&lx) { b"use" => Some(true), b"enum" | b"trait" | b"type" | b"static" | b"mod" => Some(false), _ => None },
         _ => None,
+    }
+}
+
+/// What attributes in a function say of the statements they stand before, as `Item::allows`: from where to where, the outer
+/// ones first. The first is about all of it. `begin` gives the lexer at one of the places `found`.
+fn allowed_in<'a>(s: &[u8], open: u32, allows: u8, found: &[(usize, u32)], begin: impl Fn((usize, u32)) -> Lexer<'a>) -> Vec<(u32, u32, u8)> {
+    let mut all = vec![];
+    let mut lx = begin((open as usize + 1, 0));
+    let mut first = None;
+    if matches!(lx.tok, T::Hash | T::InnerDoc) {
+        let mut attrs = Attrs { allows, ..Attrs::default() };
+        while lx.tok == T::InnerDoc || lx.tok == T::Hash && item::inner_attribute(&mut lx, &mut attrs) { if lx.tok == T::InnerDoc { lx.next() } }
+        all.push((open, u32::MAX, attrs.allows));
+        first = Some((lx.start as usize, 0));
+    }
+    for at in first.iter().chain(found).filter(|at| s.get(at.0) == Some(&b'#')) {
+        let mut lx = begin(*at);
+        if inner_item(&lx).is_some() { continue }
+        let start = lx.start;
+        let allows = all.iter().rfind(|a: &&(u32, u32, u8)| (a.0..a.1).contains(&start)).map_or(allows, |a| a.2);
+        let mut attrs = Attrs { allows, ..Attrs::default() };
+        while lx.tok == T::Hash && item::attribute(&mut lx, &mut vec![], &mut attrs) {}
+        if attrs.allows != allows { all.push((start, statement_end(&mut lx), attrs.allows)) }
+    }
+    all
+}
+/// Where the statement ends that begins with the current token.
+fn statement_end(lx: &mut Lexer) -> u32 {
+    let (block, mut depth) = (lx.tok != T::Let, 0u32);
+    loop {
+        match lx.tok {
+            T::Eof | T::Bad => return u32::MAX,
+            T::Semi if depth == 0 => return lx.end,
+            T::LParen | T::LBracket | T::LBrace => depth += 1,
+            T::RParen | T::RBracket | T::RBrace if depth == 0 => return lx.start,
+            T::RParen | T::RBracket => depth -= 1,
+            T::RBrace => {
+                depth -= 1;
+                lx.next();
+                // Before the others stands a pattern, not the block.
+                if depth == 0 && block && !matches!(lx.tok, T::Else | T::Eq | T::In | T::Or) { return lx.prev_end }
+                continue;
+            }
+            _ => {}
+        }
+        lx.next();
     }
 }
 

@@ -170,6 +170,8 @@ const FILES: &[(&str, &str)] = &[
     ("always_fails_ways", include_str!("features/always_fails_ways.txt")),
     ("blocks_with_items", include_str!("features/blocks_with_items.txt")),
     ("const_functions", include_str!("features/const_functions.txt")),
+    ("lint_levels", include_str!("features/lint_levels.txt")),
+    ("behind_parameters", include_str!("features/behind_parameters.txt")),
 ];
 
 #[test]

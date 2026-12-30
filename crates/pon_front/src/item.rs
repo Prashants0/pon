@@ -1,6 +1,6 @@
 //! The parts of items that are not code: attributes, signatures, fields and
 //! variants, constants and written types. `scan` and `lower_fn` share them.
-use crate::certain::{CUT, FORBIDS, PANICS, TOO_LARGE};
+use crate::certain::{CUT, FORBIDS, PANICS, TOO_LARGE, UNSAFE};
 use crate::lex::{self, Lexer, T};
 use crate::marks;
 use crate::modules::{Modules, SEP};
@@ -57,8 +57,10 @@ pub struct Attrs { pub test: bool, pub inline: bool, pub derive: Option<(u32, u3
     /// `#[should_panic]`, and the text that the message must have in it, or an empty place.
     pub panics: Option<(u32, u32)>,
     pub deprecated: bool,
-    /// Which errors of `certain` may stay: see `Item::allows`.
+    /// See `Item::allows`.
     pub allows: u8,
+    /// What an attribute says is no error, whatever others say of it.
+    pub allowing: u8,
     /// The place of `#[non_exhaustive]`.
     pub unfinished: Option<(u32, u32)>,
 }
@@ -591,12 +593,18 @@ fn harmless(lx: &mut Lexer, diags: &mut Vec<Diag>, attrs: &mut Attrs) -> bool {
             while lx.tok != T::RParen {
                 let first = text_word(lx);
                 if first.is_empty() { return false }
-                // Pon has no unsafe code. Of what else is an error then, it knows too little.
-                if first == b"unsafe_code" && name != b"deny" {
-                    if name == b"forbid" { attrs.allows |= FORBIDS } else if attrs.allows & FORBIDS != 0 { return false }
-                } else if strict && !matches!(first, b"unsafe_code" | b"reason") { return false }
-                attrs.allows |= match first { b"arithmetic_overflow" => TOO_LARGE, b"unconditional_panic" => PANICS, b"overflowing_literals" => CUT, _ => 0 };
+                let what = match first { b"arithmetic_overflow" => TOO_LARGE, b"unconditional_panic" => PANICS, b"overflowing_literals" => CUT, b"unsafe_code" => UNSAFE, _ => 0 };
+                if strict {
+                    attrs.allows &= !what;
+                    if name == b"forbid" { attrs.allows |= what << FORBIDS }
+                } else {
+                    if attrs.allows >> FORBIDS & what != 0 { return false }
+                    attrs.allows |= what;
+                    attrs.allowing |= what;
+                }
                 lx.next();
+                // Of what else is an error then, Pon knows too little. What is for other tools is none for rustc.
+                if strict && what == 0 && first != b"reason" && lx.tok != T::PathSep { return false }
                 if first == b"reason" && lx.tok == T::Eq {
                     if given(lx, diags).is_none() { return false }
                     if lx.tok == T::Comma { lx.next() }

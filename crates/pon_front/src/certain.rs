@@ -13,17 +13,19 @@ use crate::types::*;
 use pon_ir::Diag;
 use std::collections::{HashMap, HashSet};
 
-/// What `#[allow(..)]` lets be: `arithmetic_overflow` and `unconditional_panic`.
+/// What is an error only as long as no attribute says otherwise: `arithmetic_overflow` and `unconditional_panic`.
 pub const TOO_LARGE: u8 = 1;
 pub const PANICS: u8 = 2;
 /// Numbers that do not fit their type may stay, and lose what is too much.
 pub const CUT: u8 = 4;
-/// `forbid(unsafe_code)` stands around this, so nothing may allow it again.
-pub const FORBIDS: u8 = 8;
+/// Pon has no unsafe code, so this matters only for what follows.
+pub const UNSAFE: u8 = 8;
+/// So far to the left stands what `forbid` says of each of them: nothing inside may allow it again.
+pub const FORBIDS: u8 = 4;
 
 /// `body`: the node of the whole. `params`: how many of the variables are parameters.
 pub fn wrong(p: &Parser, checked: &Checked, tt: &Types, body: u32, params: usize) -> Vec<Diag> {
-    if p.allows & (TOO_LARGE | PANICS) == TOO_LARGE | PANICS { return vec![] }
+    if p.allows_always(TOO_LARGE | PANICS) { return vec![] }
     let c = Typed { tys: &checked.tys, vars: &tt.vars, tt, wraps: None };
     // Nearly always this finds nothing. It takes every variable for one that rustc follows.
     let mut known = Known { p, c, count: checked.decls.len(), of: vec![], vars: Default::default(), was: vec![], follows: Follows::All };

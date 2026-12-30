@@ -413,6 +413,7 @@ impl Stages for &Front {
     fn affects<'a>(&self, sigs: &'a Self::Sigs, item: &'a Item, words: &mut Vec<Word<'a>>, syms: &mut Vec<SymId>) -> bool {
         Real::HOST.affects(sigs, item, words, syms)
     }
+    fn leading(&self, sigs: &Self::Sigs, items: &[Item], src: &str, changed: &[SymId]) -> Vec<usize> { Real::HOST.leading(sigs, items, src, changed) }
     fn provide(&self, sym: SymId, sigs: &Self::Sigs) -> Option<Provided> {
         let mut p = Real::HOST.provide(sym, sigs)?;
         let mut ir = (*p.ir).clone();
@@ -1021,6 +1022,36 @@ fn there_and_back(base: &str, edits: &[(&str, &str)]) {
         assert!(base.contains(a), "{a}");
         for text in [&*base.replace(a, b), base] { closure_step(&mut e, text); }
     }
+}
+
+/// With many types a function does not look at all that it reaches, but what it is made of may still depend on them.
+#[test]
+fn far_types_in_a_large_program() {
+    let mut src = String::from("use std::cell::Cell;\nuse std::rc::Rc;\ntype Far = Vec<S21>;\n");
+    for i in 0..40 {
+        let next = if i == 20 { "Far".into() } else { format!("Vec<S{}>", (i + 1) % 40) };
+        src += &format!("#[derive(Clone, Debug, PartialEq)]\nstruct S{i} {{ a: {next}, n{i}: i32 }}\n#[derive(Clone, Copy)]\nstruct L{i}<'a> {{ a: Option<&'a L{}<'a>>, m{i}: &'a str }}\n", (i + 1) % 40);
+    }
+    src += "fn made() -> S1 { S1 { a: vec![S2 { a: vec![], n2: 2 }], n1: 1 } }
+fn two(s: &S1) -> Vec<S1> { let k = vec![s.clone(), s.clone()]; k }
+fn show(s: &S1) { println!(\"{s:?} {}\", *s == made()); }
+fn send<T: Send>(t: T) -> T { t }
+fn sent() -> S1 { send(made()) }
+fn shorter<'a>(l: &'a L1<'static>) -> &'a L1<'a> { l }
+fn main() { let s = made(); two(&s); show(&sent()); println!(\"{}\", shorter(&L1 { a: None, m1: \"m\" }).m1); }
+";
+    there_and_back(&src, &[
+        ("fn made()", "impl Drop for S20 { fn drop(&mut self) { println!(\"gone\"); } }\nfn made()"),
+        ("#[derive(Clone, Debug, PartialEq)]\nstruct S20", "impl Clone for S20 { fn clone(&self) -> S20 { println!(\"copy\"); S20 { a: vec![], n20: 1 } } }\n#[derive(Debug, PartialEq)]\nstruct S20"),
+        ("#[derive(Clone, Debug, PartialEq)]\nstruct S20", "impl std::fmt::Debug for S20 { fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result { f.write_str(\"mine\") } }\n#[derive(Clone, PartialEq)]\nstruct S20"),
+        ("#[derive(Clone, Debug, PartialEq)]\nstruct S20", "#[derive(Clone, Debug)]\nstruct S20"),
+        ("n20: i32", "n20: String"),
+        ("n20: i32", "n20: Rc<i32>"),
+        ("m20: &'a str", "m20: &'a Cell<&'a str>"),
+        ("type Far = Vec<S21>", "type Far = Option<Box<S3>>"),
+        ("type Far = Vec<S21>", "type Far = Rc<S3>"),
+        ("struct S20 {", "struct S20b {"),
+    ]);
 }
 
 /// What `impl Trait` hides is made of what the function calls, so whoever uses the result is redone when a

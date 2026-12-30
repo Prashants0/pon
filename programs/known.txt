@@ -19,11 +19,9 @@ found/ue16 cleanup on panics, being repaired
 found/ue18 cleanup on panics, being repaired
 found/ue19 cleanup on panics, being repaired
 found/ue21 cleanup on panics, being repaired
-found/yg05 an own `Deref` for a reference, being repaired
 found/kg13 refused: a function pointer in an implementation that takes less than the one in the trait
 found/by05 refused: `as_mut` on a `&mut String`, being repaired
 found/km01 accepted: what always fails, where the number is a variant of an enum in a constant
-found/km02 accepted: what always fails, where the number is a part of a value written on the spot
 found/km03 accepted: what always fails in a constant of an `impl` that nothing uses, where only a call decides whether it runs
 found/mn07 text that a macro throws away and that Rust refuses, being repaired
 found/mn08 text that a macro throws away and that Rust refuses, being repaired
@@ -32,3 +30,7 @@ found/za32 accepted: what always fails, where a method took the part by value be
 found/za34 accepted: what always fails, where the whole comes out of a `loop` or a block with a label
 found/za39 accepted: what always fails, in a struct near 1024 bytes whose size depends on the order that rustc gives the fields
 found/za43 accepted: what always fails, in a struct with a `#[repr(..)]`, of whose parts nothing is taken for known
+found/za53 accepted: what always fails, in a loop whose condition is a `match` of the same variable
+found/za54 accepted: what always fails, after an `if !flag { return; }`
+found/za55 accepted: what always fails, in the `else` of an `if` with a `continue`
+found/za56 accepted: what always fails, behind a condition of several parts with a `!`

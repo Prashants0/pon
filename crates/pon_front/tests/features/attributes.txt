@@ -246,4 +246,4 @@ ok | #[should_panic(expected = "x")] fn f() {} fn main() { println!("m"); }
 rust unsupported | struct S; #[deprecated] impl S { fn f() {} } fn main() { println!("m"); }
 unsupported | struct S; #[deprecated] impl Clone for S { fn clone(&self) -> S { S } } fn main() { println!("m"); }
 ok | fn main() { #[deprecated] fn f() {} f(); println!("m"); }
-rust unsupported | fn main() { #[allow(unused)] fn f() {} #[cold] #[must_use] fn g() -> i32 { 3 } f(); println!("{}", g()); }
+ok | fn main() { #[allow(unused)] fn f() {} #[cold] #[must_use] fn g() -> i32 { 3 } f(); println!("{}", g()); }

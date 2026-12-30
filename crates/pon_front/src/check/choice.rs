@@ -784,6 +784,7 @@ impl<'s> Checker<'_, '_, 's> {
         let fixed = self.is_fixed(of);
         for d in from..self.c.decls.len() {
             let ty = self.res(self.c.decls[d].ty);
+            self.tt.touch(ty);
             let is_ref = self.tt.is_ref(ty);
             // A reference that was in the value already has an address.
             address |= is_ref;

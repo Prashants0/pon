@@ -376,8 +376,9 @@ pub struct Parser<'a> {
     pub fatal: bool,
     /// Is there an operation that can fail with known values? `certain` looks for no others.
     pub risky: bool,
-    /// What may stay where the lexer is, as in `Item::allows`, and by nodes for what is over. What the attributes before the next statement add.
-    pub allows: u8, allowed: Vec<(u32, u32, u8)>, allow_next: u8,
+    /// What may stay where the lexer is, as in `Item::allows`, and by nodes for what is over, the inner ones first. What it is for the next statement,
+    /// if attributes before that say so.
+    pub allows: u8, allowed: Vec<(u32, u32, u8)>, allow_next: Option<u8>,
     /// The names of variables that got a tuple, array or struct written on the spot, whose parts `certain` may know, and
     /// how many nodes have been looked at for that. Only where a part is read does anybody look.
     made_of_parts: (Vec<u32>, usize),
@@ -432,7 +433,7 @@ impl<'a> Parser<'a> {
             made_of_parts: (vec![], 0),
             allows: 0,
             allowed: vec![],
-            allow_next: 0,
+            allow_next: None,
             tmp: List::with_room(16),
             nest: 0,
             in_cond: false,
@@ -560,10 +561,7 @@ impl<'a> Parser<'a> {
                 }
                 _ => {}
             }
-            if self.allow_next != 0 {
-                allowing = Some((self.nodes.len() as u32, self.allows));
-                self.allows |= std::mem::take(&mut self.allow_next);
-            }
+            if let Some(next) = self.allow_next.take() { allowing = Some((self.nodes.len() as u32, std::mem::replace(&mut self.allows, next))) }
             let (id, is_tail) = self.stmt();
             self.join(&mut up, id);
             if is_tail && (self.lx.tok != T::Close || self.is_last(id)) { tail = id; break }
@@ -592,12 +590,15 @@ impl<'a> Parser<'a> {
         let (before, rest) = self.lx.src.split_at(self.lx.start as usize);
         crate::scan::begins_item(rest) && before.iter().rposition(|&c| c > b' ' || c == b'\n').is_some_and(|i| matches!(before[i], b'\n' | b'{' | b'}' | b';'))
     }
-    /// Skip an attribute like `#[allow(..)]` before a statement. It is about warnings, of which there are none, but some are errors.
+    /// Skip attributes like `#[allow(..)]` before a statement. They are about warnings, of which there are none, but some are errors.
     fn skip_allow(&mut self) -> bool {
         let (before, count) = (self.lx.clone(), self.diags.len());
         let mut attrs = crate::item::Attrs { allows: self.allows, ..Default::default() };
-        let fine = crate::item::attribute(&mut self.lx, &mut self.diags, &mut attrs) && attrs.harmless();
-        if fine && matches!(self.lx.tok, T::Let | T::Hash | T::LBrace | T::If | T::Match | T::For | T::While | T::Loop) { self.allow_next |= attrs.allows; return true }
+        let mut fine = true;
+        while fine && self.lx.tok == T::Hash { fine = crate::item::attribute(&mut self.lx, &mut self.diags, &mut attrs) && attrs.harmless() }
+        // rustc looks at them twice here, so what is forbidden may not even be allowed before that.
+        fine &= attrs.allows >> crate::certain::FORBIDS & attrs.allowing == 0;
+        if fine && matches!(self.lx.tok, T::Let | T::LBrace | T::If | T::Match | T::For | T::While | T::Loop) { self.allow_next = Some(attrs.allows); return true }
         self.diags.truncate(count);
         self.lx = before;
         false
@@ -616,7 +617,9 @@ impl<'a> Parser<'a> {
         self.allowed.push((from, self.nodes.len() as u32, std::mem::replace(&mut self.allows, before)));
     }
     /// What may stay at this node: see `Item::allows`.
-    pub fn allowed_at(&self, id: u32) -> u8 { self.allowed.iter().filter(|a| (a.0..a.1).contains(&id)).fold(self.allows, |all, a| all | a.2) }
+    pub fn allowed_at(&self, id: u32) -> u8 { self.allowed.iter().find(|a| (a.0..a.1).contains(&id)).map_or(self.allows, |a| a.2) }
+    /// Is this allowed everywhere in it?
+    pub fn allows_always(&self, what: u8) -> bool { self.allows & what == what && self.allowed.iter().all(|a| a.2 & what == what) }
     /// Skip an item if `scan` made one of its own from it.
     fn skip_item(&mut self) -> bool {
         let before = self.lx.clone();
