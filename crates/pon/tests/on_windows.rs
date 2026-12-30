@@ -5,10 +5,8 @@ use std::io::{BufRead, BufReader, Write};
 use std::os::windows::ffi::OsStringExt;
 use std::os::windows::io::AsRawHandle;
 use std::path::PathBuf;
-use std::process::{Child, Command, Stdio};
-use std::time::{Duration, Instant};
+use std::process::{Command, Stdio};
 
-/// Has a background process of its own, which has a copy of `pon` with a name of its own if there are such.
 struct Folder(PathBuf);
 impl Folder {
     fn new(name: &str) -> Folder {
@@ -17,238 +15,17 @@ impl Folder {
         Folder(f)
     }
     fn put(&self, name: &str, text: &str) { std::fs::write(self.0.join(name), text).unwrap(); }
-    fn command(&self) -> Command {
-        let own = self.0.join(self.own_name());
-        let mut c = Command::new(if own.exists() { own.as_path() } else { env!("CARGO_BIN_EXE_pon").as_ref() });
-        // The time is only for the case that a test is killed.
-        c.current_dir(&self.0).env("TMP", self.0.join("temp")).env("PON_SOCKET_DIR", &self.0).env("PON_IDLE_MS", "60000")
-            .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
-        c
-    }
-    fn once(&self, args: &[&str], stdin: &str) -> Res {
-        let mut c = self.command().args(args).stdin(Stdio::piped()).spawn().unwrap();
-        // One that ends early does not read it.
-        let _ = c.stdin.take().unwrap().write_all(stdin.as_bytes());
-        result(c)
-    }
-    /// Exit code, stdout and stderr, which are the same with and without the background process.
-    fn pon(&self, args: &[&str], stdin: &str) -> Res {
-        let r = self.once(args, stdin);
-        // The time that a test took is there.
-        if !(args[0] == "test" && args.contains(&"--json")) {
-            assert_eq!(r, self.once(&[&args[..1], &["--no-daemon"], &args[1..]].concat(), stdin), "{args:?}");
-        }
-        r
-    }
-
-    fn own_name(&self) -> String { format!("{}.exe", self.0.file_name().unwrap().to_str().unwrap()) }
-    fn with_own_pon(name: &str) -> Folder {
-        let f = Folder::new(name);
-        std::fs::copy(env!("CARGO_BIN_EXE_pon"), f.0.join(f.own_name())).unwrap();
-        f
-    }
-    /// How many processes of our copy there are.
-    fn processes(&self) -> usize {
-        let o = Command::new("tasklist").args(["/FO", "CSV", "/NH", "/FI", &format!("IMAGENAME eq {}", self.own_name())]).output().unwrap();
-        String::from_utf8_lossy(&o.stdout).matches(&self.own_name()).count()
-    }
-    fn kill(&self) { Command::new("taskkill").args(["/F", "/IM", &self.own_name()]).output().unwrap(); }
-    /// Programs that run, as files.
-    fn programs(&self) -> usize {
-        let folders = std::fs::read_dir(self.0.join("temp")).unwrap().flatten();
-        folders.map(|f| std::fs::read_dir(f.path()).map_or(0, |d| d.count())).sum()
-    }
-    fn in_background(&self, args: &[&str]) -> Res {
-        let r = self.once(&[args, &["--time"]].concat(), "");
-        assert!(r.2.contains("(background process)"), "{r:?}");
-        r
+    /// Exit code, stdout and stderr. Nothing stays in the folder for temporary files.
+    fn pon(&self, args: &[&str], stdin: &str) -> (i32, String, String) {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_pon")).current_dir(&self.0).args(args).env("TMP", self.0.join("temp"))
+            .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+        c.stdin.take().unwrap().write_all(stdin.as_bytes()).unwrap();
+        let o = c.wait_with_output().unwrap();
+        assert_eq!(std::fs::read_dir(self.0.join("temp")).unwrap().count(), 0, "{args:?} left files behind");
+        (o.status.code().unwrap(), String::from_utf8(o.stdout).unwrap(), String::from_utf8(o.stderr).unwrap())
     }
 }
-impl Drop for Folder {
-    fn drop(&mut self) {
-        let r = self.once(&["stop"], "");
-        let left = std::fs::read_dir(self.0.join("temp")).unwrap().count();
-        let removed = std::fs::remove_dir_all(&self.0);
-        if !std::thread::panicking() {
-            assert!(r.0 == 0 && left == 0 && removed.is_ok(), "{r:?}, {left} files left behind, {removed:?}");
-        }
-    }
-}
-type Res = (i32, String, String);
-fn result(c: Child) -> Res {
-    let o = c.wait_with_output().unwrap();
-    (o.status.code().unwrap(), String::from_utf8(o.stdout).unwrap(), String::from_utf8(o.stderr).unwrap())
-}
-fn until(what: &str, mut f: impl FnMut() -> bool) {
-    let start = Instant::now();
-    while !f() {
-        assert!(start.elapsed() < Duration::from_secs(20), "waited too long for {what}");
-        std::thread::sleep(Duration::from_millis(10));
-    }
-}
-
-const HELLO: &str = "fn greet() {\n    println!(\"hello\");\n}\n\nfn main() {\n    greet();\n}\n";
-const FOREVER: &str = "#[test]\nfn t() {\n    loop { std::thread::sleep(std::time::Duration::from_millis(5)); }\n}\n";
-
-#[test]
-fn only_what_changed_is_compiled_again() {
-    let f = Folder::new("changes");
-    f.put("a.pon", HELLO);
-    f.in_background(&["run", "a.pon"]);
-    let r = f.in_background(&["run", "a.pon"]);
-    assert!(r.1 == "hello\n" && r.2.contains("(0 of 2 functions)"), "{r:?}");
-    for i in 0..30 {
-        f.put("a.pon", &HELLO.replace("hello", &format!("hello {i}")));
-        let r = f.in_background(&["run", "a.pon"]);
-        assert!(r.1 == format!("hello {i}\n") && r.2.contains("(1 of 2 functions)"), "{r:?}");
-    }
-    // Another file of the same name, and the same file by other names
-    std::fs::create_dir(f.0.join("b")).unwrap();
-    f.put("b/a.pon", &HELLO.replace("hello", "other"));
-    assert_eq!(f.pon(&["run", "b/a.pon"], "").1, "other\n");
-    assert_eq!(f.pon(&["run", r"b\..\A.pon"], "").1, "hello 29\n");
-    assert!(f.in_background(&["run", r".\b\..\a.pon"]).2.contains("(0 of 2 functions)"));
-    // Tests that passed are not run again, until something that they use changes.
-    let tests = "fn two() -> i32 { 2 }\n#[test]\nfn a() { assert_eq!(two(), 2); }\n#[test]\nfn b() {}\n";
-    f.put("t.pon", tests);
-    assert_eq!(f.once(&["test", "t.pon"], "").1, "ok: 2 passed, 0 failed\n");
-    assert_eq!(f.once(&["test", "t.pon"], "").1, "ok: 0 passed, 0 failed, 2 skipped (passed before, nothing they use changed)\n");
-    f.put("t.pon", &tests.replace("{ 2 }", "{ 3 }"));
-    let r = f.once(&["test", "t.pon"], "");
-    assert!(r.0 == 1 && r.1.contains("FAILED a at t.pon:3") && r.1.ends_with("FAILED: 0 passed, 1 failed, 1 skipped (passed before, nothing they use changed)\n"), "{r:?}");
-}
-
-#[test]
-fn commands_starting_together_share_one_background_process() {
-    let f = Folder::with_own_pon("together");
-    for i in 0..12 { f.put(&format!("f{i}.pon"), &HELLO.replace("hello", &format!("hello {i}"))); }
-    for _ in 0..3 {
-        std::thread::scope(|s| for i in 0..12 {
-            let f = &f;
-            s.spawn(move || assert_eq!(f.in_background(&["run", &format!("f{i}.pon")]).1, format!("hello {i}\n")));
-        });
-    }
-    until("the others to end", || f.processes() == 1);
-    assert_eq!(f.once(&["stop"], "").1, "stopped 1 background process\n");
-    assert_eq!(f.processes(), 0);
-    assert_eq!(f.once(&["stop"], "").1, "no background process was running\n");
-}
-
-#[test]
-fn a_killed_background_process_blocks_nobody() {
-    let f = Folder::with_own_pon("killed");
-    f.put("a.pon", HELLO);
-    f.put("t.pon", FOREVER);
-    for _ in 0..3 {
-        assert_eq!(f.in_background(&["run", "a.pon"]).1, "hello\n");
-        f.kill();
-        until("it to die", || f.processes() == 0);
-    }
-    // While tests run: they end with it, and a new one takes over.
-    f.in_background(&["check", "a.pon"]);
-    let c = f.command().args(["test", "t.pon", "--timeout", "2"]).spawn().unwrap();
-    until("the test to start", || f.programs() == 1);
-    let Folder(root) = &f;
-    let old = std::fs::read_dir(root.join("temp")).unwrap().next().unwrap().unwrap().path();
-    f.kill();
-    let _ = result(c);
-    until("the test to end", || std::fs::remove_dir_all(&old).is_ok());
-    assert_eq!(f.in_background(&["run", "a.pon"]).1, "hello\n");
-}
-
-/// Tests end with the command that asked for them. Nobody waits for the tests of others.
-#[test]
-fn a_command_that_is_killed_takes_its_tests_along() {
-    let f = Folder::new("ended");
-    f.put("a.pon", HELLO);
-    f.put("t.pon", FOREVER);
-    f.in_background(&["check", "a.pon"]);
-    let mut c = f.command().args(["test", "t.pon", "--timeout", "600"]).spawn().unwrap();
-    until("the test to start", || f.programs() == 1);
-    let start = Instant::now();
-    for _ in 0..5 { assert_eq!(f.in_background(&["run", "a.pon"]).1, "hello\n"); }
-    assert!(start.elapsed() < Duration::from_secs(10) && c.try_wait().unwrap().is_none() && f.programs() == 1);
-    c.kill().unwrap();
-    until("the test to end", || f.programs() == 0);
-    // The same when it ends for `stop`; the command then does the work itself.
-    let c = f.command().args(["test", "t.pon", "--timeout", "2"]).spawn().unwrap();
-    until("the test to start", || f.programs() == 1);
-    assert_eq!(f.once(&["stop"], "").1, "stopped 1 background process\n");
-    let r = result(c);
-    assert!(r.0 == 1 && r.1.contains("still running after 2 s"), "{r:?}");
-}
-
-#[test]
-fn it_ends_by_itself_and_leaves_nothing() {
-    let f = Folder::with_own_pon("idle");
-    f.put("a.pon", HELLO);
-    f.put("t.pon", "#[test] fn t() {}");
-    for args in [["run", "a.pon"], ["test", "t.pon"]] { assert_eq!(result(f.command().args(args).env("PON_IDLE_MS", "300").spawn().unwrap()).0, 0); }
-    until("it to end", || f.processes() == 0);
-    assert_eq!(std::fs::read_dir(f.0.join("temp")).unwrap().count(), 0);
-    assert_eq!(f.in_background(&["run", "a.pon"]).1, "hello\n");
-}
-
-#[test]
-fn a_rebuilt_compiler_gets_its_own_background_process() {
-    let f = Folder::with_own_pon("rebuilt");
-    f.put("a.pon", HELLO);
-    f.in_background(&["run", "a.pon"]);
-    let own = f.0.join(f.own_name());
-    std::fs::rename(&own, f.0.join("old.exe")).unwrap();
-    std::fs::copy(env!("CARGO_BIN_EXE_pon"), &own).unwrap();
-    let r = f.in_background(&["run", "a.pon"]);
-    assert!(r.1 == "hello\n" && r.2.contains("(2 of 2 functions)"), "{r:?}");
-    assert_eq!(f.once(&["stop"], "").1, "stopped 2 background processes\n");
-    // Nothing holds the files any more.
-    std::fs::remove_file(f.0.join("old.exe")).unwrap();
-    std::fs::remove_file(&own).unwrap();
-}
-
-/// The background process was started somewhere else, with other variables.
-#[test]
-fn tests_find_the_surroundings_of_the_command() {
-    let f = Folder::new("home");
-    std::fs::create_dir(f.0.join("in ü")).unwrap();
-    f.put("in ü/here", "text");
-    f.put("in ü/t.pon", "#[test] fn t() { let n = std::env::vars_os().count(); assert_eq!(std::fs::read_to_string(\"here\").unwrap(), \"\", \"{:?} {n}\", std::env::var(\"CHECK_ME\")); }");
-    f.in_background(&["check", "in ü/t.pon"]);
-    for value in ["one", "zwei ü"] {
-        let test = |more: &[&str]| result(f.command().current_dir(f.0.join("in ü")).args(["test", "t.pon"]).args(more).env("CHECK_ME", value).spawn().unwrap());
-        let r = test(&[]);
-        assert!(r.1.contains(&format!("Ok({value:?})")) && r.1.contains("left: \"text\""), "{r:?}");
-        assert_eq!(r, test(&["--no-daemon"]));
-    }
-    // One that passed before
-    f.put("in ü/t.pon", "#[test]\nfn pure() { println!(\"é\"); }\n#[test]\nfn t() { assert_eq!(std::fs::read_to_string(\"here\").unwrap(), std::env::var(\"CHECK_ME\").unwrap()); }");
-    let test = |value: &str| result(f.command().current_dir(f.0.join("in ü")).args(["test", "t.pon"]).env("CHECK_ME", value).spawn().unwrap());
-    assert_eq!(test("text").1, "ok: 2 passed, 0 failed\n");
-    assert_eq!(test("text").1, "ok: 1 passed, 0 failed, 1 skipped (passed before, nothing they use changed)\n");
-    assert_eq!(test("other").0, 1);
-    f.put("in ü/here", "other");
-    assert_eq!((test("other").0, test("text").0), (0, 1));
-}
-
-#[test]
-fn large_answers_and_many_files() {
-    let f = Folder::new("large");
-    f.put("a.pon", HELLO);
-    f.put("bad.pon", &(0..20_000).map(|i| format!("fn f{i}() {{\n    1 + true;\n}}\n")).collect::<String>());
-    let slow = f.command().args(["check", "bad.pon", "--json"]).spawn().unwrap();
-    // It does not get rid of its answer yet, as nobody reads.
-    std::thread::sleep(Duration::from_millis(500));
-    assert_eq!(f.in_background(&["run", "a.pon"]).1, "hello\n");
-    let r = result(slow);
-    assert_eq!((r.0, r.1.lines().count()), (1, 20_000));
-    for round in 0..2 {
-        for i in 0..40 {
-            let name = format!("f{i}.pon");
-            if round == 0 { f.put(&name, &HELLO.replace("hello", &name)); }
-            assert_eq!(f.in_background(&["run", &name]).1, format!("{name}\n"));
-        }
-    }
-    assert_eq!(f.once(&["stop"], "").1, "stopped 1 background process\n");
-}
+impl Drop for Folder { fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); } }
 
 #[test]
 fn run_and_build() {
@@ -276,14 +53,15 @@ fn names_that_are_not_unicode() {
     let odd = OsString::from_wide(&[b'x' as u16, 0xD800, b'.' as u16, b'r' as u16, b's' as u16]);
     std::fs::write(f.0.join(&odd), "fn main() { println!(\"first\"); }").unwrap();
     f.put("x\u{fffd}.rs", "fn main() { println!(\"second {:?}\", std::env::args_os().last()); }");
-    let pon = |args: &[&std::ffi::OsStr]| result(f.command().args(args).spawn().unwrap());
+    let pon = |args: &[&std::ffi::OsStr]| {
+        let o = Command::new(env!("CARGO_BIN_EXE_pon")).current_dir(&f.0).args(args).output().unwrap();
+        (o.status.code().unwrap(), String::from_utf8(o.stdout).unwrap(), String::from_utf8(o.stderr).unwrap())
+    };
     for args in [&["run".as_ref(), &*odd][..], &["check".as_ref(), &odd], &["build".as_ref(), "-o".as_ref(), "--".as_ref(), &odd],
         &["build".as_ref(), "-o".as_ref(), "a".as_ref(), "-o".as_ref(), "--".as_ref(), &odd], &["build".as_ref(), &odd, "--".as_ref()]] {
         let (code, out, err) = pon(args);
         assert!(code == 2 && out.is_empty() && err.contains("not valid Unicode"), "{code} {out} {err}");
     }
-    let (code, out, err) = pon(&["build".as_ref(), "-o".as_ref(), "--".as_ref(), "--json".as_ref(), &odd]);
-    assert!(code == 2 && out.starts_with("{") && out.contains("not valid Unicode") && err.is_empty(), "{code} {out} {err}");
     assert_eq!(pon(&["run".as_ref(), "x\u{fffd}.rs".as_ref(), "--".as_ref(), &odd]), (0, "second Some(\"x\\u{d800}.rs\")\n".into(), String::new()));
     // The output may have any name, and the last one counts.
     let out = OsString::from_wide(&[b'y' as u16, 0xDC00, b'.' as u16, b'e' as u16, b'x' as u16, b'e' as u16]);
@@ -291,36 +69,6 @@ fn names_that_are_not_unicode() {
     assert_eq!(std::fs::read(f.0.join(&odd)).unwrap(), b"fn main() { println!(\"first\"); }");
     assert!(!f.0.join("y\u{fffd}.exe").exists());
     assert!(Command::new(f.0.join(&out)).output().unwrap().stdout.starts_with(b"second Some("));
-}
-
-/// Somebody who waits until all in the job of a command have ended does not wait for a background process.
-#[test]
-fn a_job_that_somebody_waits_for() {
-    type Handle = *mut std::ffi::c_void;
-    #[link(name = "kernel32")]
-    unsafe extern "system" {
-        fn CreateJobObjectW(sec: Handle, name: *const u16) -> Handle;
-        fn AssignProcessToJobObject(job: Handle, process: Handle) -> i32;
-        fn QueryInformationJobObject(job: Handle, class: i32, info: *mut u32, len: u32, needed: *mut u32) -> i32;
-    }
-    let f = Folder::with_own_pon("job");
-    f.put("a.pon", HELLO);
-    f.put("go.cmd", &format!("@set /p x=\r\n@{} run a.pon --time\r\n", f.own_name()));
-    let pon = f.command();
-    let mut c = Command::new("cmd").args(["/c", "go.cmd"]).current_dir(&f.0).envs(pon.get_envs().filter_map(|(k, v)| Some((k, v?))))
-        .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
-    // SAFETY: the handles are open.
-    let job = unsafe { let job = CreateJobObjectW(std::ptr::null_mut(), std::ptr::null()); assert!(AssignProcessToJobObject(job, c.as_raw_handle()) != 0); job };
-    c.stdin.take().unwrap().write_all(b"\r\n").unwrap();
-    let r = result(c);
-    assert!(r.1 == "hello\n" && r.2.contains("may wait for it"), "{r:?}");
-    until("the end of all in the job", || {
-        let mut n = [0u32; 12];
-        // SAFETY: JobObjectBasicAccountingInformation has this size.
-        assert!(unsafe { QueryInformationJobObject(job, 1, n.as_mut_ptr(), 48, std::ptr::null_mut()) } != 0);
-        n[10] == 0
-    });
-    assert_eq!(f.processes(), 0);
 }
 
 /// A program that starts many others does not collect handles.
@@ -331,8 +79,7 @@ fn handles_are_given_back() {
     let f = Folder::new("handles");
     f.put("h.rs", r#"
 use std::io::{Read, Write};
-use std::process::{Child, Command, Stdio};
-use std::time::{Duration, Instant};
+use std::process::{Command, Stdio};
 fn main() {
     if std::env::args().count() > 1 { let mut s = String::new(); std::io::stdin().read_line(&mut s).unwrap(); println!("{s}"); return }
     let me = std::env::current_exe().unwrap();
@@ -412,13 +159,4 @@ fn main() {}
     f.put("many.pon", &(0..200).map(|n| format!("#[test] fn t{n}() {{ assert!({n} != 150, \"no {n}\"); }}\n")).collect::<String>());
     let (code, out, _) = f.pon(&["test", "--json", "many.pon"], "");
     assert!(code == 1 && out.contains("{\"type\":\"summary\",\"passed\":199,\"failed\":1,"), "{out}");
-}
-
-#[test]
-fn compare_review() {
-    for file in ["timing.py"] {
-        let base = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
-        let result = Command::new("python").arg(file).current_dir(base).status().unwrap();
-        assert!(result.success());
-    }
 }

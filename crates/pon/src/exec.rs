@@ -1,6 +1,6 @@
 //! Carries out one command. The background process and direct mode both come
 //! through here, which is what makes their results identical.
-use crate::engine::{Engine, Real, Snapshot, Stats, TestInfo};
+use crate::engine::{Engine, Given, Real, Snapshot, Stats, TestInfo};
 use crate::report;
 use crate::sys::{self, Queue};
 use pon_ir::{CompiledFn, Diag, Platform, Program, Runtime};
@@ -104,6 +104,11 @@ fn failed(req: &Request, code: &str, message: &str) -> Done {
     let text = report::plain(req.json, code, message, Some(&req.file));
     let (out, err) = if req.json { (text, String::new()) } else { (String::new(), text) };
     Done { out, err, code: 2, ..Done::default() }
+}
+
+/// Some may have written files and the like, so none is started again without being asked for.
+pub fn tests_interrupted(req: &Request) -> Done {
+    failed(req, "interrupted", "the background process stopped while tests were running, so there is no result; run it again")
 }
 
 pub fn execute(
@@ -385,14 +390,15 @@ struct Running {
 pub struct TestRun {
     snapshot: Snapshot,
     /// Identifies the code being tested, for `Engine::record_pass`.
-    pub generation: u64,
+    generation: u64,
     /// Did `Engine::for_tests` make it?
     pub another: bool,
     file: String,
     /// What of the caller's surroundings the tests see.
+    #[cfg(unix)]
     process: Vec<u8>,
     json: bool,
-    limit: Duration,
+    given: Given,
     times: Times,
     /// Tests to run, in file order.
     tests: Vec<TestInfo>,
@@ -406,12 +412,14 @@ pub struct TestRun {
 
 impl TestRun {
     fn new(engine: &mut Engine<Real>, another: bool, req: &Request, times: Times) -> TestRun {
-        let mut tests = engine.tests();
+        let given = Given { time: req.limit, limits: pon_link::limits_of(&req.process).to_vec() };
+        let mut tests = engine.tests(&given);
         let all = tests.len();
         tests.retain(|t| !t.cached || t.expects.ignored);
         TestRun {
             snapshot: engine.snapshot(false), generation: engine.generation(), another,
-            file: req.file.clone(), json: req.json, limit: req.limit, times,
+            file: req.file.clone(), json: req.json, given, times,
+            #[cfg(unix)]
             process: req.process.clone(),
             outcomes: tests.iter().map(|_| None).collect(), skipped: all - tests.len(),
             tests, next: 0, running: vec![], began: Instant::now(), null: None,
@@ -448,38 +456,36 @@ impl TestRun {
         let (err_r, err_w) = sys::new_pipe().map_err(text)?;
         let (report_r, report_w) = sys::new_pipe().map_err(text)?;
         let runtime = test_runtime(report_w.as_raw_fd());
+        #[allow(unused_mut)]
         let mut image = load(&self.snapshot.program(self.tests[test].sym, &self.file, &runtime))?;
         #[cfg(unix)]
         image.set_process(&self.process);
-        #[cfg(windows)]
-        image.set_home(&self.process);
         for p in [&out_r, &err_r, &report_r] {
             sys::set_nonblocking(p);
             queue.watch_read(p.as_raw_fd()).map_err(text)?;
         }
-        // A second line of defence if we are killed while the test hangs.
-        let backstop = self.limit.as_secs().saturating_add(3).min(u32::MAX as u64) as u32;
-        sys::limit_children(backstop);
+        let limit = self.given.time.as_micros().min(u64::MAX as u128) as u64;
+        sys::limit_children(limit);
         let io = stdio([self.null.as_ref().unwrap().as_raw_fd(), out_w.as_raw_fd(), err_w.as_raw_fd()]);
-        let pid = image.spawn_reporting(io, report_w.as_raw_fd(), cwd, backstop);
+        let pid = image.spawn_reporting(io, report_w.as_raw_fd(), cwd, limit);
         sys::limit_children(0);
-        let pid = pid.inspect_err(|_| for p in [&out_r, &err_r, &report_r] { queue.forget(p.as_raw_fd()) })?;
+        let pid = pid?;
         sys::add_kid(pid);
         // All of the message is looked at.
         let text = [0, 0, 1 << 24].map(|keep| Capture { keep, ..Capture::default() });
         self.running.push(Running {
             test, pid, pipes: [Some(out_r), Some(err_r), Some(report_r)], text, started: Instant::now(), killed: false,
         });
-        if !queue.watch_exit(pid) { self.on_exit(pid, queue); }
+        if !queue.watch_exit(pid) { self.on_exit(pid); }
         Ok(())
     }
 
     /// Read whatever a test printed. False when `fd` is not ours.
-    pub fn on_readable(&mut self, fd: RawFd, queue: &Queue) -> bool {
+    pub fn on_readable(&mut self, fd: RawFd) -> bool {
         for r in &mut self.running {
             for i in 0..3 {
                 if r.pipes[i].as_ref().is_some_and(|p| p.as_raw_fd() == fd) {
-                    r.drain(i, queue);
+                    r.drain(i);
                     return true;
                 }
             }
@@ -488,17 +494,21 @@ impl TestRun {
     }
 
     /// Note that a process ended. False when `pid` is not ours.
-    pub fn on_exit(&mut self, pid: i32, queue: &Queue) -> bool {
+    pub fn on_exit(&mut self, pid: i32) -> bool {
         let Some(i) = self.running.iter().position(|r| r.pid == pid) else { return false };
         let mut r = self.running.swap_remove(i);
         let exit = pon_link::wait(pid);
         sys::remove_kid(pid);
         // Whatever it printed is in the pipes by now.
-        for i in 0..3 { r.drain(i, queue) }
-        r.forget(queue);
+        for i in 0..3 { r.drain(i) }
         let [stdout, stderr, report] = r.text;
-        // One that ended just before it was to be killed has a verdict of its own.
-        let verdict = if r.killed && exit != Ok(Exit::Code(0)) { Verdict::TimedOut } else { verdict(self.tests[r.test].expects.panic.as_deref(), exit, report) };
+        // One that ended by itself before that has a verdict of its own, even if we come late. Usually its own clock ends
+        // it, see `sys::limit_children`.
+        let too_slow = match exit {
+            Ok(Exit::Signal(s)) => s == sys::SIGALRM || r.killed && s == sys::SIGKILL,
+            _ => cfg!(windows) && r.killed && exit != Ok(Exit::Code(0)),
+        };
+        let verdict = if too_slow { Verdict::TimedOut } else { verdict(self.tests[r.test].expects.panic.as_deref(), exit, report) };
         let [stdout, stderr] = [stdout, stderr].map(Capture::text);
         self.outcomes[r.test] = Some(Outcome { verdict, stdout, stderr, took: r.started.elapsed() });
         true
@@ -506,25 +516,27 @@ impl TestRun {
 
     /// When `on_time` next has something to do.
     pub fn deadline(&self) -> Option<Instant> {
-        self.running.iter().filter(|r| !r.killed).filter_map(|r| r.started.checked_add(self.limit)).min()
+        self.running.iter().filter(|r| !r.killed).filter_map(|r| r.started.checked_add(self.given.time)).min()
     }
     /// End tests that have run for too long.
     pub fn on_time(&mut self) {
         for r in &mut self.running {
-            if !r.killed && r.started.elapsed() >= self.limit {
+            if !r.killed && r.started.elapsed() >= self.given.time {
                 r.killed = true;
                 sys::kill(r.pid);
             }
         }
     }
     /// Give up. Returns processes that must still be waited for.
-    pub fn cancel(self, queue: &Queue) -> Vec<i32> {
-        self.running.iter().map(|r| { r.forget(queue); sys::kill(r.pid); sys::remove_kid(r.pid); r.pid }).collect()
+    pub fn cancel(self) -> Vec<i32> {
+        self.running.iter().map(|r| { sys::kill(r.pid); sys::remove_kid(r.pid); r.pid }).collect()
     }
 
-    /// Tests that passed, for `Engine::record_pass`.
-    pub fn passed(&self) -> impl Iterator<Item = pon_ir::SymId> + '_ {
-        self.tests.iter().zip(&self.outcomes).filter(|(_, o)| o.as_ref().is_some_and(|o| o.verdict == Verdict::Passed)).map(|(t, _)| t.sym)
+    /// Have `engine`, which the tests are from, remember those that passed.
+    pub fn record(&self, engine: &mut Engine<Real>) {
+        for (t, o) in self.tests.iter().zip(&self.outcomes) {
+            if o.as_ref().is_some_and(|o| o.verdict == Verdict::Passed) { engine.record_pass(t, self.generation, &self.given) }
+        }
     }
 
     pub fn finish(mut self) -> Done {
@@ -533,7 +545,7 @@ impl TestRun {
         for (t, o) in self.tests.iter().zip(&self.outcomes) {
             let Some(o) = o else { continue };
             match o.verdict { Verdict::Passed => passed += 1, Verdict::Ignored => ignored += 1, _ => bad += 1 }
-            let secs = self.limit.as_secs_f64();
+            let secs = self.given.time.as_secs_f64();
             let (status, why) = match &o.verdict {
                 Verdict::Passed => ("passed", String::new()),
                 Verdict::Ignored => ("ignored", String::new()),
@@ -569,15 +581,13 @@ impl TestRun {
 }
 
 impl Running {
-    /// Before its pipes are closed.
-    fn forget(&self, queue: &Queue) { for p in self.pipes.iter().flatten() { queue.forget(p.as_raw_fd()) } }
-    fn drain(&mut self, i: usize, queue: &Queue) {
+    fn drain(&mut self, i: usize) {
         let mut buf = [0u8; 16 * 1024];
         // Bounded, so that a test printing without end cannot hold us here.
         for _ in 0..64 {
             let Some(p) = &self.pipes[i] else { return };
             match sys::read_fd(p.as_raw_fd(), &mut buf) {
-                Ok(0) => { queue.forget(p.as_raw_fd()); self.pipes[i] = None }
+                Ok(0) => self.pipes[i] = None,
                 Ok(n) => self.text[i].push(&buf[..n]),
                 Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
                 Err(_) => return,
@@ -615,8 +625,8 @@ pub fn direct(req: &Request, source: Vec<u8>, read_time: Duration) -> Done {
                 let limit = run.deadline().map(|d| d.saturating_duration_since(Instant::now()));
                 for ev in queue.wait(limit) {
                     match ev {
-                        sys::Event::Readable(fd) => { run.on_readable(fd, &queue); }
-                        sys::Event::Exited(pid) => { run.on_exit(pid, &queue); }
+                        sys::Event::Readable(fd) => { run.on_readable(fd); }
+                        sys::Event::Exited(pid) => { run.on_exit(pid); }
                         // Writing and signals matter to the background process only.
                         #[cfg(unix)]
                         _ => {}

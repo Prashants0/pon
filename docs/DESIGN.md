@@ -378,7 +378,10 @@ Quick code of library functions is made only for debug builds that run or are wr
 While lowering, lists take the memory of earlier ones on the same thread (`list.rs`); they are always emptied first.
 The background process also keeps one process ready that has nothing to do yet: it gets the next
 program and starts it, which saves half of the time that starting a process takes.
-`test` reruns only tests that can reach a changed function.
+`test` does not rerun a test that passed if all that decides about it is as it was then (`Passed` in `engine.rs`): the functions
+that it can reach, its attributes, the limits of the system, and a time limit that is not shorter. One that can reach something outside of the program always runs.
+No test starts before the command knows that tests start, so none runs twice when the background process ends (`proto::TESTING`).
+Each test has a clock of its own that ends it (`sys::limit_children`), so the time limit is the same while the background process is busy.
 
 ## Optimizer
 
@@ -542,14 +545,9 @@ One case where rustc itself differs between machines:
 
 Windows 10 and newer on x86-64 (`x86_64-pc-windows-msvc`) has all of the library that the other systems have. Programs for it can be
 written on any computer, with the same bytes.
-- The background process is found at a named pipe (`place_windows.rs`), whose name has the user, the rights of the process (one of an
-  administrator is another one), PON_SOCKET_DIR and the build of the compiler in it. Windows gives a name to one process and takes it
-  back when that ends, so there is no file that could be left behind. Only the user may open it, and both ends look who is at the other one.
-  The command sends the text of the file along. A program is started by the command itself, tests by the background process, in the folder and with the
-  variables of the command (`daemon_windows.rs`). It has a console that nobody sees, for what tests start. It leaves the job of the command, and is not
-  started if that is forbidden and the job may wait for it. It cannot run from a copy of `pon.exe` without looking like malware, so it keeps that file in use.
+- Pon itself works there without a background process (`background_windows.rs`): each command does its work alone.
 - `pon run` and `pon test` write the program as a file into a new folder in the one for temporary files, start it and remove it
-  (`pon_link/src/image_windows.rs`). A job ends all of them if Pon is ended. Folders of a killed Pon are removed by a later background process. `pon test` builds the number of a pipe into the program, to
+  (`pon_link/src/image_windows.rs`). A job ends all of them if Pon is ended. `pon test` builds the number of a pipe into the program, to
   which a panic writes its message once more. `sys_windows.rs` waits for pipes and processes as the queue of the other systems does.
 - The library has its own files there: `windows.pon` for the rules of paths and how things look, `sys_windows.pon` for the calls. Texts of the
   system are UTF-16; an `OsString` keeps them as UTF-8 in which half of a pair may stand alone, as Rust does.

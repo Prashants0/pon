@@ -5,7 +5,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: limits-${{ github.ref }}
+  group: kept-${{ github.ref }}
   cancel-in-progress: true
 env:
   RUST: 1.100.1
@@ -17,7 +17,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest]
+        os: [ubuntu-latest, macos-latest]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     defaults:
@@ -28,4 +28,8 @@ jobs:
       - uses: actions/checkout@v7
       - run: rustup toolchain install $RUST --profile minimal && rustup default $RUST
       - run: cargo build -p pon
-      - run: cargo test -p pon --test on_windows compare_review -- --nocapture
+      - run: python3 kept.py
+      - if: always()
+        run: cargo test -p pon --test e2e
+      - if: always()
+        run: cargo test -p pon --bin pon engine

@@ -29,19 +29,10 @@ found/ue21 cleanup on panics, being repaired
 found/kt01 `ref` patterns on values that last for ever, being repaired
 found/kt02 methods on values that last for ever, being repaired
 found/yg05 an own `Deref` for a reference, being repaired
-found/kg11 refused: `let _: T = x;` moves here, in Rust it does not
-found/kg12 refused: a change in the index of an array of arrays
 found/kg13 refused: a function pointer in an implementation that takes less than the one in the trait
-found/xa15 refused: a guard in `if let` in a loop, being repaired
 found/km01 a value that always fails, seen by rustc, being repaired
 found/km02 a value that always fails, seen by rustc, being repaired
 found/km03 a value that always fails, seen by rustc, being repaired
-found/by01 `as_mut` of a `Box` and of a trait of the program, being repaired
-found/by02 `as_ref` of a `Box` and of a trait of the program, being repaired
-found/by03 `as_ref` on a `Vec` with nothing that says into what, being repaired
-found/by04 refused: a `Weak` of a value that is used late, being repaired
 found/by05 refused: `as_mut` on a `&mut String`, being repaired
-found/by06 `clamp` of integers and of a trait of the program, being repaired
-found/by07 refused: `as_mut` on an array, being repaired
 found/mn07 text that a macro throws away and that Rust refuses, being repaired
 found/mn08 text that a macro throws away and that Rust refuses, being repaired

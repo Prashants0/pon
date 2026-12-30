@@ -5,7 +5,7 @@ use std::mem::{size_of, zeroed};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::path::{Path, PathBuf};
 use std::ptr::{null, null_mut};
-use std::sync::atomic::{AtomicI32, AtomicU32, Ordering::Relaxed};
+use std::sync::atomic::{AtomicI32, AtomicU64, Ordering::Relaxed};
 use std::time::Duration;
 
 #[repr(C)]
@@ -52,6 +52,7 @@ unsafe extern "C" {
     fn c_kill(pid: c_int, sig: c_int) -> c_int;
     #[link_name = "alarm"]
     fn c_alarm(secs: c_uint) -> c_uint;
+    fn setitimer(which: c_int, new: *const [i64; 4], old: *mut c_void) -> c_int;
     #[link_name = "fchdir"]
     fn c_fchdir(fd: c_int) -> c_int;
     fn getrlimit(what: c_int, r: *mut RLimit) -> c_int;
@@ -86,6 +87,11 @@ pub fn euid() -> u32 { unsafe { geteuid() } }
 pub fn kill(pid: i32) { if pid > 0 { unsafe { c_kill(pid, SIGKILL); } } }
 /// Kill this process with SIGALRM after `secs`; 0 cancels.
 pub fn alarm(secs: u32) { unsafe { c_alarm(secs); } }
+/// The same in microseconds.
+pub fn alarm_micros(n: u64) {
+    // SAFETY: two times of seconds and microseconds, which are read: how often again, and when.
+    unsafe { setitimer(0, &[0, 0, (n / 1_000_000) as i64, (n % 1_000_000) as i64], null_mut()); }
+}
 pub fn fchdir(fd: RawFd) -> io::Result<()> { check(unsafe { c_fchdir(fd) }).map(drop) }
 pub fn new_session() { unsafe { setsid(); } }
 /// Called while the client is single-threaded, before any files are created.
@@ -114,16 +120,16 @@ unsafe fn own(fd: RawFd) -> OwnedFd {
     unsafe { OwnedFd::from_raw_fd(fd) }
 }
 
-/// Seconds after which a program forked from now on kills itself, 0 for never.
-/// Covers tests whose parent was killed before it could enforce the time limit.
-pub fn limit_children(secs: u32) {
+/// Microseconds after which a program forked from now on ends with SIGALRM, 0 for never. So the
+/// limit is the same if we are busy just then, or were killed.
+pub fn limit_children(micros: u64) {
     static ONCE: std::sync::Once = std::sync::Once::new();
-    // SAFETY: the callback has static lifetime and uses only an atomic load and alarm(2) after fork.
+    // SAFETY: the callback has static lifetime and uses only an atomic load and setitimer(2) after fork.
     ONCE.call_once(|| unsafe { pthread_atfork(null(), null(), Some(in_child)); });
-    CHILD_ALARM.store(secs, Relaxed);
+    CHILD_ALARM.store(micros, Relaxed);
 }
-static CHILD_ALARM: AtomicU32 = AtomicU32::new(0);
-extern "C" fn in_child() { alarm(CHILD_ALARM.load(Relaxed)); }
+static CHILD_ALARM: AtomicU64 = AtomicU64::new(0);
+extern "C" fn in_child() { alarm_micros(CHILD_ALARM.load(Relaxed)); }
 
 pub fn read_fd(fd: RawFd, buf: &mut [u8]) -> io::Result<usize> {
     // SAFETY: buf is exclusively writable for the supplied length during the call.
@@ -273,8 +279,6 @@ impl Queue {
     pub fn watch_read(&self, fd: RawFd) -> io::Result<()> { self.add(fd as usize, EVFILT_READ, EV_ADD, 0) }
     /// Reported once.
     pub fn watch_write(&self, fd: RawFd) -> io::Result<()> { self.add(fd as usize, EVFILT_WRITE, EV_ADD | EV_ONESHOT, 0) }
-    /// Before `fd` is closed. The system does this by itself.
-    pub fn forget(&self, _: RawFd) {}
     /// False when the process has already ended, so no event will come.
     pub fn watch_exit(&self, pid: i32) -> bool { self.add(pid as usize, EVFILT_PROC, EV_ADD | EV_ONESHOT, NOTE_EXIT).is_ok() }
     pub fn watch_signal(&self, sig: i32) {

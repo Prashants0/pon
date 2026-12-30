@@ -1,6 +1,6 @@
 //! Hands commands to the background process, starts it and ends it.
 use crate::client::fail;
-use crate::exec::{Done, Request};
+use crate::exec::{self, Done, Request};
 use crate::place::{self, Place};
 use crate::{proto, sys};
 use std::fs::File;
@@ -10,7 +10,7 @@ use std::process::{Command, Stdio};
 use std::time::Duration;
 
 /// Have the background process do it. Err says why it could not; nothing has
-/// been printed or run in that case.
+/// been printed or run in that case, not even a test.
 pub fn ask(req: &Request, file: &File) -> Result<Done, String> {
     let place = Place::find()?;
     let message = proto::encode(place.key, req);
@@ -21,11 +21,35 @@ pub fn ask(req: &Request, file: &File) -> Result<Done, String> {
     sys::send_with_fds(sock.as_raw_fd(), &message, &fds).map_err(|e| format!("it hung up: {e}"))?;
     drop(cwd);
 
-    match proto::read_answer(|b| sys::read_fd(sock.as_raw_fd(), b)) {
-        Ok(done) => Ok(done),
-        Err(None) => Err("it stopped before answering".into()),
+    let mut done = Done::default();
+    let (mut started, mut testing) = (None, false);
+    let (mut buf, mut at) = (vec![], 0);
+    let mut chunk = vec![0u8; 64 * 1024];
+    loop {
+        while let Some((tag, body)) = proto::take_frame(&buf, &mut at) {
+            let b: &[u8] = &buf[body];
+            let number = || b.try_into().map(i32::from_le_bytes).unwrap_or(2);
+            match tag {
+                proto::OUT => done.out.push_str(&String::from_utf8_lossy(b)),
+                proto::ERR => done.err.push_str(&String::from_utf8_lossy(b)),
+                proto::BINARY => done.binary = Some(b.to_vec()),
+                proto::STARTED => started = Some(number()),
+                proto::TESTING => testing = true,
+                proto::EXIT => { done.code = number(); return Ok(done); }
+                _ => {}
+            }
+        }
+        match sys::read_fd(sock.as_raw_fd(), &mut chunk) {
+            Ok(n) if n > 0 => buf.extend_from_slice(&chunk[..n]),
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+            _ => break,
+        }
+    }
+    match started {
+        None if testing => Ok(exec::tests_interrupted(req)),
+        None => Err("it stopped before answering".into()),
         // The program may have printed already, so starting over could repeat its output.
-        Err(Some(pid)) => {
+        Some(pid) => {
             sys::kill(pid);
             let err = "pon: the background process stopped while the program was running, so its output is incomplete; run it again\n";
             Ok(Done { err: err.into(), code: 2, ..Done::default() })

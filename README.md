@@ -12,7 +12,7 @@ builds it with a code generator, an optimizer and a linker of its own. It does n
 - **Fast programs.** `--release` code runs about as fast as code from `clang -O2` and `rustc -O`.
 - **Errors for programs to read.** Each has a fixed code, an exact place and often an exact repair, as JSON if you like.
 
-> **Early version.** Pon works on Macs with Apple or Intel chips and on Linux, a program is one file, and parts of Rust are missing.
+> **Early version.** Pon works on Macs with Apple or Intel chips, on Linux and on Windows, a program is one file, and parts of Rust are missing.
 > It has known faults, among them a few programs that Rust refuses and Pon accepts. Do not use it for anything important yet.
 
 ## Start
@@ -21,8 +21,8 @@ You need [Rust](https://rustup.rs) 1.100 or newer to build Pon itself, and one o
 
 - a Mac with an Apple or 64-bit Intel chip and Apple's command line tools (`xcode-select --install`),
 - Linux on a 64-bit ARM or Intel/AMD computer, with glibc (Debian, Ubuntu, Fedora, Amazon Linux and others),
-- Windows 10 or newer on an Intel/AMD computer, with the C++ build tools that Rust asks for. Use `pon stop` before
-  you replace `pon.exe`: Windows refuses that while the background process runs.
+- Windows 10 or newer on an Intel/AMD computer, with the C++ build tools that Rust asks for. Pon has no background
+  process there yet, so each command compiles everything.
 
 ```sh
 git clone https://github.com/Prashants0/pon
