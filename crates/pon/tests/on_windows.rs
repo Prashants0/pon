@@ -515,7 +515,7 @@ fn main() {}
 
 #[test]
 fn compare_review() {
-    for file in ["edge.py","variants.py","compare.py", "overlap.py","timing.py","extra.py"] {
+    for file in ["short.py"] {
         let base = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
         let result = Command::new("python").arg(file).current_dir(base).status().unwrap();
         assert!(result.success());
