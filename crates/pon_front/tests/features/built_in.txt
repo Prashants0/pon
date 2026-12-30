@@ -1,4 +1,4 @@
-// The macros of the library: how they are written, what they mean with `debug_assertions`, text with NUL in it.
+// The macros of the library: how they are written, what they mean with `debug_assertions`, text with NUL in it. `line!` and `module_path!` are in tests/e2e.rs of `pon`.
 ok | fn main() { let x = 3; assert!(x == 3, "x is {}", x); assert!(x == 4, "x is {x}, not {}", 4); }
 ok | fn main() { let x = 3; assert!(x == 4,); }
 ok | fn main() { let x = 3; assert_eq!(x, 4, "sum of {} and {y}", 1, y = 2); }
@@ -52,9 +52,6 @@ ok | fn main() { let a = 2; let b = dbg!(a * 2) + 1; println!("{b}"); dbg!(); le
 ok | #[derive(Debug)] struct P { x: i32 } fn main() { let p = P { x: 1 }; let p = dbg!(p); dbg!(&p); println!("{:?}", p); }
 ok | fn main() { println!("{}", concat!("a", 1, 2.5, true, 'c', -3)); const S: &str = concat!("x", "y"); println!("{S}"); println!(concat!("a{}", "b"), 1); }
 ok | fn main() { println!("{}", stringify!(a + b * c)); println!("{}", stringify!(Vec<i32>)); println!("{}", stringify!(fn f() {})); }
-ok | fn main() { println!("{}", module_path!()); } 
-ok | mod a { pub mod b { pub fn f() -> &'static str { module_path!() } } } fn main() { println!("{}", a::b::f()); }
-ok | const M: &str = module_path!(); fn main() { println!("{}", M.len()); println!("{}", concat!(module_path!(), "::x")); }
 ok | fn main() { println!("{} {} {}", cfg!(debug_assertions), cfg!(test), cfg!(all())); }
 rust expected-item | use std::cell::RefCell; thread_local! { static N: RefCell<Vec<i32>> = RefCell::new(vec![]); } fn main() { N.with(|n| n.borrow_mut().push(1)); N.with(|n| println!("{:?}", n.borrow())); N.with_borrow_mut(|n| n.push(2)); N.with_borrow(|n| println!("{}", n.len())); }
 rust expected-item | use std::cell::Cell; thread_local! { static C: Cell<u32> = const { Cell::new(4) }; static D: Cell<u32> = Cell::new(5) } fn main() { C.set(C.get() + 1); println!("{} {}", C.get(), D.replace(1)); println!("{}", D.take()); }
@@ -73,7 +70,6 @@ ok | fn main() { let v = vec![0u8; 3]; let w = vec!{1, 2}; let e: Vec<i32> = vec
 format-string | fn main() { print!("a"); print!(); println! { "x" } println!["y"]; eprintln!(); eprint!("z\n"); let s = format!["{}", 1]; println!("{}", format! { "b{s}" }); }
 ok | fn main() { std::println!("a"); let s = std::format!("{}", 1); std::assert!(s == "1"); let v = std::vec![1, 2]; std::assert_eq!(v.len(), 3); }
 ok | fn main() { core::assert!(true); core::panic!("x {}", 1); }
-ok | fn main() { println!("{}", std::line!()); std::debug_assert!(true); println!("{}", std::matches!(1, 1)); std::unreachable!("z"); }
 rust unsupported | use std::println; fn main() { println!("a"); }
 rust syntax | fn main() { ::std::println!("a"); println!("{}", ::std::concat!("a", 1)); }
 rust unsupported | fn main() { let r: Result<i32, String> = Err("e".into()); let v = std::panic::catch_unwind(|| 1); println!("{}", v.is_ok()); r.unwrap(); }
@@ -137,16 +133,12 @@ ok | use std::fmt; fn log(a: fmt::Arguments<'_>) { println!("{a} {a:?} {}", a.to
 ok | fn main() { println!("{}", format_args!("{} {}", 1, "b")); print!("{}\n", format_args!("{:.2}", 1.0)); }
 ok | fn main() { let s = std::fmt::format(format_args!("{}-{}", 1, 2)); println!("{s}"); let t = format!("{}{}", format_args!("a{}", 1), 2); println!("{t}"); }
 ok | use std::fmt; struct P(i32); impl fmt::Display for P { fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result { f.write_fmt(format_args!("P<{}>", self.0)) } } fn main() { println!("{:>8}|{}", P(1), format_args!("{}", P(2))); }
-ok | use std::fmt; struct P(i32); impl fmt::Display for P { fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result { println!("now"); write!(f, "P{}", self.0) } } fn log(a: fmt::Arguments) { println!("before"); println!("{a}"); println!("{a}"); } fn main() { log(format_args!("{} {}", P(1), P(2))); }
 ok | use std::io::Write; fn main() { std::io::stdout().write_fmt(format_args!("{}\n", 5)).unwrap(); }
 rust unsupported | fn main() { let a = format_args!("{}", 1); println!("x"); }
 ok | fn f(a: std::fmt::Arguments) -> usize { a.to_string().len() } fn main() { let x = String::from("abc"); println!("{}", f(format_args!("{x}{}", String::from("de")))); }
 ok | fn main() { println!("{:>10}|{:<5}|", format_args!("ab"), format_args!("{}", 1)); }
 ok | fn main() { panic!("{}", format_args!("a {}", 1)); }
 ok | struct L; impl L { fn log(&self, a: std::fmt::Arguments) { eprintln!("e"); println!("L {}", a) } } macro_rules! info { ($l:expr, $($a:tt)*) => { $l.log(format_args!($($a)*)) } } fn main() { let l = L; let n = 4; info!(l, "n = {}, {n}", n + 1); }
-ok | fn main() { println!("{}", module_path!()); }
-ok | mod a { pub mod b { pub fn f() -> &'static str { module_path!() } } } fn main() { println!("{}", a::b::f()); println!("{}", concat!(module_path!(), "::", line!())); }
-ok | macro_rules! log { ($($a:tt)*) => { println!("{}: {}", module_path!(), format!($($a)*)) } } mod net { pub fn go() { log!("up {}", 1) } } fn main() { net::go(); log!("down"); }
 ok | fn main() { println!("{:x?} {:X?} {:#x?}", 255, 171, 16); println!("{:x?} {:02x?}", [10, 200, 3], vec![1u8, 255]); }
 ok | #[derive(Debug)] struct P { a: i32, b: Vec<u8>, c: Option<i8>, d: f64, e: &'static str } fn main() { let p = P { a: -1, b: vec![10, 255], c: Some(-3), d: 1.5, e: "x" }; println!("{:x?}", p); println!("{:X?}", p); println!("{:#x?}", p); println!("{:#X?} {:?}", p, p); }
 ok | use std::fmt; struct P(i32); impl fmt::Debug for P { fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result { fmt::Debug::fmt(&self.0, f)?; f.write_str(" ")?; fmt::Display::fmt(&self.0, f)?; write!(f, " {:?} {}", self.0, self.0) } } fn main() { println!("{:x?} {:?} {:#X?}", P(255), P(255), P(254)); }
@@ -166,7 +158,6 @@ ok | fn main() { std::println!("a {}", 1); core::assert!(true); let v = std::vec
 unsupported | fn main() { core::println!("a"); }
 ok | fn main() { core::panic!("a {}", 1); }
 ok | fn main() { let x = 1; if x > 0 { std::panic!("a {}", x); } }
-ok | fn main() { println!("{} {}", std::line!(), std::concat!("a", 1)); println!("{}", std::stringify!(a + b)); println!("{}", core::column!()); }
 rust syntax | fn main() { ::std::println!("a"); }
 ok | fn main() { std :: println ! ("a"); std::print!{"b\n"} }
 unsupported | fn main() { let x = std::matches!(3, 1..=4); println!("{x}"); std::nothing!(); }

@@ -306,7 +306,7 @@ impl<'a> Parser<'a> {
         while self.lx.tok != T::RBrace && !self.fatal {
             let given = self.given_here();
             let from = self.lx.start;
-            if self.lx.tok == T::DotDot && given.is_none() {
+            if self.lx.tok == T::DotDot && given == 0 {
                 self.lx.next();
                 flags = OPEN;
                 if self.lx.tok != T::RBrace { self.unexpected("`}`"); }
@@ -327,7 +327,7 @@ impl<'a> Parser<'a> {
             };
             self.tmp.extend(field);
             self.tmp.push(p);
-            if given.is_some() { self.settle(given, Place::PatternField) }
+            if given != 0 { self.settle(given, Place::PatternField) }
             if self.lx.tok == T::Comma { self.lx.next() } else if self.lx.tok != T::RBrace { self.unexpected("`,` or `}`"); }
         }
         self.lx.next();
@@ -359,7 +359,7 @@ impl<'a> Parser<'a> {
         let base = self.tmp.len();
         let mut up = self.up(CF, &[of]);
         while self.lx.tok != T::RBrace && !self.fatal {
-            let given = if self.strips() { self.given() } else { None };
+            let given = if self.strips() { self.given() } else { 0 };
             if self.lx.tok == T::Hash { self.stop_unsupported("this attribute is not supported here; leave it out (`#[cfg(..)]` and those that only change warnings, such as `#[allow(..)]`, are supported)"); }
             while self.lx.tok == T::OuterDoc { self.lx.next() }
             let p = self.pattern(true);
@@ -386,7 +386,7 @@ impl<'a> Parser<'a> {
                 _ if blocky => {}
                 _ => { self.unexpected("`,` or `}`"); }
             }
-            if given.is_some() { self.settle(given, Place::Arm) }
+            if given != 0 { self.settle(given, Place::Arm) }
         }
         self.lx.next();
         self.nest -= 1;

@@ -102,7 +102,6 @@ ok | #[test] #[cfg_attr(any(), ignore)] fn a() { } fn main() { println!("a"); }
 ok | fn main() { let s = stringify!(cfg!(test)); println!("{s}"); }
 ok | fn main() { println!("{}", std::cfg!(debug_assertions)); let x = core::cfg!(test); println!("{x}"); }
 ok | macro_rules! cfg { ($t:tt) => { 5 } } fn main() { println!("{}", cfg!(test)); }
-ok | fn main() { let x = if cfg!(debug_assertions) { "d" } else { "r" }; println!("{x} {}", line!()); }
 ok | fn f(x: u8) -> u8 { #[cfg(debug_assertions)] println!("checking"); x + 1 } fn main() { println!("{}", f(255)); }
 ok | #[cfg(panic = "unwind")] fn main() { println!("u"); } #[cfg(panic = "abort")] fn main() { println!("a"); }
 ok | fn main() { #[cfg(all())] #[allow(unused)] let x = 1; #[cfg(all())] #[cfg(any())] let y = nope(); println!("a"); }

@@ -176,9 +176,10 @@ impl<'a> Parser<'a> {
         if self.lx.tok == T::Eq { self.lx.next(); let e = self.expr(0); self.only_conditions(e, false) }
         else if matches!(self.lx.tok, T::LParen | T::LBracket | T::LBrace) { crate::item::skip_group(&mut self.lx) }
     }
-    /// The attributes that begin here, if there are any.
+    /// Read the attributes that begin here. What this gives is for `settle`, and 0 if there are none: parsing is too hot to
+    /// carry a list through it for nothing.
     #[cold]
-    pub(super) fn given(&mut self) -> Option<Given<'a>> {
+    pub(super) fn given(&mut self) -> u32 {
         let mut g = Given { from: self.lx.start, list: vec![] };
         while !self.fatal {
             if self.lx.tok == T::OuterDoc { self.lx.next(); continue }
@@ -187,17 +188,21 @@ impl<'a> Parser<'a> {
             g.list.extend(self.one_attribute(from));
             if self.strips() && g.list.last().is_some_and(|(_, _, lx)| matches!(text(lx), b"cfg" | b"cfg_attr") && !is_test(lx)) { self.strip().needed = true }
         }
-        (self.strips() && !g.list.is_empty()).then_some(g)
+        if !self.strips() || g.list.is_empty() { return 0 }
+        self.given.push(g);
+        self.given.len() as u32
     }
     /// The same if there are any, for where there mostly are none.
     #[inline(always)]
-    pub(super) fn given_here(&mut self) -> Option<Given<'a>> {
-        if self.lx.tok == T::Hash && self.strips() { self.given() } else { None }
+    pub(super) fn given_here(&mut self) -> u32 {
+        if self.lx.tok == T::Hash && self.strips() { self.given() } else { 0 }
     }
     /// All that `g` stands before was read now, and is at `place`.
-    pub(super) fn settle(&mut self, g: Option<Given<'a>>, place: Place) {
-        let Some(g) = g else { return };
-        if self.fatal { return }
+    #[cold]
+    pub(super) fn settle(&mut self, g: u32, place: Place) {
+        if g == 0 || self.fatal { return }
+        self.given.truncate(g as usize);
+        let Some(g) = self.given.pop() else { return };
         let (live, tests) = self.judged(&g, place);
         let listed = 1u64 << place as u32 & set(&[Field, Variant, Param, Generic, Element, Init, PatternField]) != 0;
         let to = if listed && self.lx.tok == T::Comma { self.lx.end } else { self.lx.prev_end };
@@ -284,11 +289,12 @@ impl<'a> Parser<'a> {
     }
 
     /// The value `e` after attributes: with an operator in it, they would belong to its first part, which is not stable.
-    pub(super) fn settle_value(&mut self, g: Option<Given<'a>>, place: Place, e: u32) {
-        let Some(given) = &g else { return };
+    #[cold]
+    pub(super) fn settle_value(&mut self, g: u32, place: Place, e: u32) {
+        let Some(from) = self.given.get((g as usize).wrapping_sub(1)).map(|g| g.from) else { return };
         let n = self.nodes[e as usize];
         if n.flags & PAREN == 0 && matches!(n.kind, K::Bin | K::And | K::Or | K::Assign | K::AssignOp | K::Cast | K::Range | K::Is) {
-            return self.refuse(given.from, self.lx.prev_end, "stable Rust has no attributes before an operator and its values; put it in braces");
+            return self.refuse(from, self.lx.prev_end, "stable Rust has no attributes before an operator and its values; put it in braces");
         }
         self.settle(g, place)
     }
@@ -304,7 +310,8 @@ impl<'a> Parser<'a> {
         if self.lx.src[lx.prev_end as usize - 1] != b',' { self.refuse(before, lx.end, "write a comma behind the last value of a tuple whose first one can be taken out") }
     }
     /// A statement in a block, or an item in it.
-    pub(super) fn settle_statement(&mut self, g: Option<Given<'a>>, e: u32) {
+    #[cold]
+    pub(super) fn settle_statement(&mut self, g: u32, e: u32) {
         let n = self.nodes[e as usize];
         let place = match n.kind {
             K::Let | K::Bind => Let,
@@ -336,7 +343,7 @@ impl<'a> Parser<'a> {
             let closing = match self.lx.tok { T::LParen => T::RParen, T::LBracket => T::RBracket, _ => T::RBrace };
             self.lx.next();
             while !self.fatal && self.lx.tok != closing {
-                let given = if name == b"vec" { self.given_here() } else { None };
+                let given = if name == b"vec" { self.given_here() } else { 0 };
                 let mut next = self.lx.clone();
                 next.next();
                 if self.lx.tok != T::Str && next.tok == T::Eq { (self.lx = next, self.lx.next()).1 }

@@ -3,7 +3,7 @@
 //! grammar of rustc before it looks at names; what is not known here is an error. Expressions, patterns and blocks in it are
 //! read as always. Nothing here runs for a program without macros.
 use super::*;
-use super::strip::{Given, Place};
+use super::strip::Place;
 use crate::marks::{self, Group};
 
 /// What the items are in.
@@ -233,7 +233,7 @@ impl<'a> Parser<'a> {
         if let Some(s) = &mut self.made.strip { s.constant -= 1 }
     }
     /// `#[..]` and comments for documentation.
-    fn attributes(&mut self) -> Option<Given<'a>> {
+    fn attributes(&mut self) -> u32 {
         if self.strips() { return self.given() }
         while !self.fatal {
             if self.eat(T::OuterDoc) { continue }
@@ -244,7 +244,7 @@ impl<'a> Parser<'a> {
             if self.eat(T::Eq) { self.a_value() } else if matches!(self.lx.tok, T::LParen | T::LBracket | T::LBrace) { crate::item::skip_group(&mut self.lx) }
             self.expect(T::RBracket, "`]`");
         }
-        None
+        0
     }
     /// `pub`, `pub(crate)` and the like. A type in parentheses can follow it too.
     fn visibility(&mut self) -> bool {

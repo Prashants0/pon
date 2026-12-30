@@ -2968,7 +2968,7 @@ fn files_are_taken_in() {
     fs::create_dir_all(e.path("in/deep")).unwrap();
     e.write("in/a.txt", "one\n\"two\" {x} é\n");
     e.write("in/deep/b.bin", "\u{1}\u{2}abc");
-    e.write("in/p.rs", "const TEXT: &str = include_str!(\"a.txt\");\nstatic B: &[u8; 5] = include_bytes!(\"deep/b.bin\");\nmacro_rules! m { ($f:literal) => { include_str!($f) } }\nfn main() { print!(\"{TEXT}\"); println!(\"{:?} {}\", B, B.len()); println!(\"{} {} {}\", m!(\"a.txt\").len(), include_str!(\"../in/deep/b.bin\").len(), file!()); println!(\"{}\", module_path!()); }\n");
+    e.write("in/p.rs", "const TEXT: &str = include_str!(\"a.txt\");\nstatic B: &[u8; 5] = include_bytes!(\"deep/b.bin\");\nmacro_rules! m { ($f:literal) => { include_str!($f) } }\nfn main() { print!(\"{TEXT}\"); println!(\"{:?} {}\", B, B.len()); println!(\"{} {} {}\", m!(\"a.txt\").len(), include_str!(\"../in/deep/b.bin\").len(), file!()); println!(\"{}\", module_path!()); println!(\"{} {} {}\", a::b::f(), concat!(module_path!(), \"::\", line!()), std::line!()); a::log(); }\nmacro_rules! log { ($($a:tt)*) => { println!(\"{} {}: {}\", module_path!(), line!(), format!($($a)*)) } }\nmod a { pub mod b { pub fn f() -> &'static str { module_path!() } } pub fn log() { log!(\"up {}\", 1); } }\n");
     let rust = |dir: &str, file: &str| {
         let r = Command::new("rustc").current_dir(e.path(dir)).args(["--edition=2024", "-Awarnings", file, "-o", e.path("reference").to_str().unwrap()]).output().unwrap();
         assert!(r.status.success(), "{}", String::from_utf8_lossy(&r.stderr));

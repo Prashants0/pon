@@ -393,6 +393,8 @@ pub struct Parser<'a> {
     closer: (u32, T),
     /// Each `format_args!` that is no argument yet. Its text is made at once, so nothing may keep it.
     loose: Vec<u32>,
+    /// Attributes whose place is still read. Only while this walks over a file for its `#[cfg(..)]`.
+    given: Vec<strip::Given<'a>>,
     /// In the body of a function, whose items `scan` has found.
     in_function: bool,
     /// How many `let` conditions there are that are not known to stand in the right place.
@@ -441,6 +443,7 @@ impl<'a> Parser<'a> {
             in_cond: false,
             closer: (NONE, T::Eof),
             loose: vec![],
+            given: vec![],
             in_function: false,
             lets: 0,
             around: vec![],
@@ -535,7 +538,7 @@ impl<'a> Parser<'a> {
         self.in_function |= body;
         while body && self.lx.tok == T::InnerDoc { self.lx.next() }
         if self.lx.tok == T::Hash && self.strips() { let of_fn = std::mem::take(&mut self.made.body); self.inner_attributes(if of_fn { Place::InFn } else { Place::InBlock }) }
-        self.made.body = false;
+        if self.made.checking { self.made.body = false }
         let base = self.tmp.len();
         let (types, known) = (self.types.len(), self.scope.known.len());
         let mut tail = NONE;
@@ -571,7 +574,7 @@ impl<'a> Parser<'a> {
                 _ => {}
             }
             let (id, is_tail) = self.stmt();
-            if given.is_some() { self.settle_statement(given, id) }
+            if given != 0 { self.settle_statement(given, id) }
             self.join(&mut up, id);
             if is_tail && (self.lx.tok != T::Close || self.is_last(id)) { tail = id; break }
             self.tmp.push(id);
@@ -1325,7 +1328,7 @@ impl<'a> Parser<'a> {
                 words.extend(name);
                 words.extend([op as u32, ty.wrapping_sub(1), flags as u32]);
                 words[0] += 1;
-                if given.is_some() { self.settle(given, Place::Param) }
+                if given != 0 { self.settle(given, Place::Param) }
                 if self.lx.tok == T::Comma { self.lx.next() } else if self.lx.tok != T::Or { self.unexpected("`,` or `|`"); }
             }
             self.lx.next();
@@ -1411,7 +1414,7 @@ impl<'a> Parser<'a> {
             }
             let given = self.given_here();
             let e = self.expr(0);
-            if given.is_some() { self.settle_value(given, Place::Element, e) }
+            if given != 0 { self.settle_value(given, Place::Element, e) }
             self.tmp.push(e);
             if format { self.ends() }
             if self.lx.tok == T::Comma {
@@ -1457,7 +1460,7 @@ impl<'a> Parser<'a> {
                 let given = self.given_here();
                 let e = self.expr(0);
                 self.in_cond = cond;
-                if given.is_some() {
+                if given != 0 {
                     if self.lx.tok != T::Comma { return self.stop_unsupported("stable Rust has no attributes here") }
                     self.settle_value(given, Place::Element, e);
                     self.is_first_of_tuple();
@@ -1791,7 +1794,7 @@ impl<'a> Parser<'a> {
         while self.lx.tok != T::RBracket && !self.fatal {
             let given = self.given_here();
             let e = self.expr(0);
-            if given.is_some() { if self.lx.tok == T::Semi { return self.stop_unsupported("stable Rust has no attributes here") } self.settle_value(given, Place::Element, e) }
+            if given != 0 { if self.lx.tok == T::Semi { return self.stop_unsupported("stable Rust has no attributes here") } self.settle_value(given, Place::Element, e) }
             self.ends();
             if self.lx.tok == T::Semi && self.tmp.len() == base {
                 self.lx.next();
@@ -1964,7 +1967,7 @@ impl<'a> Parser<'a> {
             };
             self.join(&mut up, value);
             self.tmp.extend([s, e, hash, value]);
-            if given.is_some() { self.settle(given, Place::Init) }
+            if given != 0 { self.settle(given, Place::Init) }
             if self.lx.tok == T::Comma {
                 self.lx.next();
             } else if self.lx.tok != T::RBrace {
