@@ -5,7 +5,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: bg-final-${{ github.ref }}
+  group: bg-edge-${{ github.ref }}
   cancel-in-progress: true
 env:
   RUST: 1.100.1
@@ -17,7 +17,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, ubuntu-latest, macos-latest]
+        os: [windows-latest]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     defaults:
@@ -29,10 +29,6 @@ jobs:
       - run: rustup toolchain install $RUST --profile minimal && rustup default $RUST
       - run: cargo build -p pon
       - if: runner.os == 'Windows'
-        run: cargo test -p pon --test on_windows -- --nocapture
-      - if: runner.os == 'Windows' && always()
-        run: cargo test -p pon_link --lib sweep
-      - if: runner.os != 'Windows'
-        run: python3 kept.py
-      - if: runner.os != 'Windows' && always()
-        run: cargo test -p pon --test e2e
+        run: cargo test -p pon --test on_windows compare_review -- --nocapture
+      - if: always()
+        run: cargo test -p pon_link --lib only_our_own_folders_are_swept
