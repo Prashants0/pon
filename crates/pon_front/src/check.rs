@@ -1734,7 +1734,7 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
     /// What is compared with something of type `l`: if nothing is known of it, and `l` can only be compared with one
     /// type, it is that one.
     fn compared_with(&mut self, l: Tv, r: Tv, order: bool) -> Tv {
-        if self.is_open_var(r) && !self.is_open(l) && self.tt.as_struct(l).is_some_and(|s| !s.object) {
+        if self.may_follow(r) && !self.is_open(l) && (is_param(l) || self.is_open_var(r) && self.tt.as_struct(l).is_some_and(|s| !s.object)) {
             let of = instance::known_sym(if order { Known::PartialOrd } else { Known::PartialEq } as usize);
             self.tt.ask(&Trait { of, args: vec![l, r] }, 0);
         }
@@ -1758,11 +1758,18 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
     fn operator(&mut self, id: u32, op: u8, eq: &str, whole: (u32, u32), l: (u32, Tv), r: (u32, Tv)) -> Tv {
         let (mut lt, mut rt) = (self.res(l.1), self.res(r.1));
         let cmp = op >= CMP;
-        let mut late = lt >= STRUCT && rt >= STRUCT && self.is_undecided(op, lt, rt);
-        if self.may_follow(lt) || self.may_follow(rt) {
-            if cmp { rt = self.compared_with(lt, rt, op >= CMP + 2) }
-            else if self.is_open_var(rt) && !self.is_open(lt) && self.tt.as_struct(lt).is_some_and(|s| !s.object && s.closure.is_none()) { rt = self.only_operand(op, !eq.is_empty(), lt, rt) }
-            late = self.may_follow(lt) || self.is_open_var(rt) && !(cmp && lt < PRIMS) || !cmp && lt != STRING && self.may_follow(rt) || self.is_undecided(op, lt, rt);
+        // Of numbers, everything is known.
+        let mut late = false;
+        if lt.max(rt) >= PRIMS {
+            late = lt >= STRUCT && rt >= STRUCT && self.is_undecided(op, lt, rt);
+            if self.may_follow(lt) || self.may_follow(rt) {
+                if self.plan.is_some() { (lt, rt) = self.operands_planned(id, lt, rt) }
+                if cmp { rt = self.compared_with(lt, rt, op >= CMP + 2) }
+                else if self.may_follow(rt) && (is_param(lt) || !self.is_open(lt) && self.tt.as_struct(lt).is_some_and(|s| !s.object && s.closure.is_none())) { rt = self.only_operand(op, !eq.is_empty(), lt, rt) }
+                // Nothing else is added to a `String`.
+                else if lt == STRING && op == 0 && self.is_open_var(rt) { self.unify(rt, REF_STR); rt = REF_STR }
+                late = self.may_follow(lt) || self.is_open_var(rt) && !(cmp && lt < PRIMS) || !cmp && lt != STRING && self.may_follow(rt) || self.is_undecided(op, lt, rt);
+            }
         }
         if late && ![lt, rt].iter().any(|t| *t == ERR || *t == NEVER) && eq.is_empty() && self.node(id).kind == K::Bin && !self.last {
             let t = self.put_off(id);
@@ -3817,7 +3824,8 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
     }
     /// `l op= r` for these types. Some if there is no more to say of it.
     fn compound(&mut self, id: u32, n: Node, ty: Tv, t: Tv) -> Option<Tv> {
-            let r = self.res(t);
+            let mut r = self.res(t);
+            if self.plan.is_some() && self.may_follow(r) { r = self.operands_planned(id, ty, r).1 }
             if (ty >= STRUCT || r >= STRUCT) && ty != STRING && self.overloaded(id, n.op, true, (n.a, ty), (n.b, r)).is_some() { return Some(UNIT) }
             // The template called an assignment trait, or a number gets a reference, for which Rust calls
             // one too. Even if this is scalar arithmetic, the receiver comes before the argument.

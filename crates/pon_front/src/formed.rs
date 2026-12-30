@@ -226,7 +226,7 @@ impl Types<'_> {
     pub fn check_defaults(&mut self, g: &Generics) -> Result<(), Trouble> {
         if self.frame.std { return Ok(()) }
         let wrong = |m: String| Err(Trouble::Report(code(&m), m, None));
-        for (i, t) in &g.defaults {
+        for (i, t) in g.defaults.iter() {
             if let Some(t) = self.leaves(t, true) { return Err(t) }
             let number = g.type_of(*i as usize);
             let t = self.loose_argument(t, number, "", At::Field)?;

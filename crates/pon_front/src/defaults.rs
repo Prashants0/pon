@@ -24,7 +24,7 @@ pub(crate) fn fill_items(items: &mut [Item], src: &str) -> Result<(), Vec<Diag>>
     for i in items.iter() { let s = sigs.intern(&i.name); sigs.set(s, Some(i.sig.clone())) }
     let f = Filler { sigs: &sigs, endless: Default::default() };
     for i in items.iter() {
-        for d in i.sig.open().iter().flat_map(|g| &g.defaults) { f.fill(&mut d.1.clone(), 0) }
+        for d in i.sig.open().iter().flat_map(|g| g.defaults.iter()) { f.fill(&mut d.1.clone(), 0) }
         if f.endless.get() {
             let name = i.name.rsplit("::").next().unwrap_or("");
             let at = i.start + src.get(i.start as usize..i.end as usize).and_then(|t| t.find(name)).unwrap_or(0) as u32;

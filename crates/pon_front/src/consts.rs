@@ -1,7 +1,7 @@
 //! The values of constants and array lengths. Everything in an expression is
 //! evaluated, also what would never run, so an error anywhere refuses it.
 use crate::builtin as method;
-use crate::check::{Checked, Checker, scalar};
+use crate::check::{Checker, scalar};
 use crate::parse::*;
 use crate::types::*;
 use crate::diag;
@@ -585,6 +585,8 @@ pub fn unary(p: &Parser, c: Typed, id: u32, v: u128) -> Result<u128, Bad> {
     if n.kind == K::Not { return Ok(if is_128_ty(t) { !v } else { mask(t, !v as u64) as u128 }) }
     if t == F64 { return Ok((v as u64 ^ 1 << 63) as u128) }
     if t == F32 { return Ok((v as u64 ^ 1 << 31) as u128) }
+    // Something is wrong with it, which is said already.
+    if !is_int_ty(t) { return Ok(v) }
     let (least, back) = if is_128_ty(t) { (1 << 127, v.wrapping_neg()) } else { (mask(t, 1 << (scalar(t).bits() - 1)) as u128, mask(t, (v as u64).wrapping_neg()) as u128) };
     // For a literal, the sign belongs to the number.
     if v != least || p.nodes[n.a as usize].kind == K::Lit { return Ok(back) }

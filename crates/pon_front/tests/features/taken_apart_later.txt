@@ -1,0 +1,54 @@
+// An assignment that takes a value apart, and `let` for several names that get their values later.
+ok | fn main() { let c; [c, _] = [1, 2]; println!("{c}"); }
+ok | fn main() { let (mut a, mut b) = (0, 0); [a, .., b] = [1, 2, 3]; println!("{a} {b}"); [a, b] = [b, a]; println!("{a} {b}"); }
+ok | fn main() { let (mut a, mut b) = (0, 0); (a, _) = (1, 2); (_, b) = (3, 4); println!("{a} {b}"); }
+ok | struct P { x: i32, y: i32 } fn main() { let (mut a, mut b) = (0, 0); P { x: a, y: b } = P { x: 1, y: 2 }; println!("{a} {b}"); P { x: a, .. } = P { x: 5, y: 2 }; println!("{a} {b}"); }
+ok | struct T(i32, i32); fn main() { let (mut a, mut b) = (0, 0); T(a, b) = T(1, 2); println!("{a} {b}"); T(a, _) = T(7, 2); println!("{a} {b}"); T(.., b) = T(7, 9); println!("{b}"); }
+ok | fn main() { let mut v = [0; 3]; [v[0], _, v[2]] = [4, 5, 6]; println!("{v:?}"); let (mut s, n); (s, n) = (String::from("a"), 1); s.push('b'); println!("{s}{n}"); }
+ok | fn main() { let (a, b); (a, b) = (1, 2); println!("{a} {b}"); }
+ok | fn main() { let (a, b): (i32, String); a = 1; b = "x".to_string(); println!("{a} {b}"); }
+ok | fn main() { let ((mut a, b), c); (a, b) = (1, 2); c = 3; a += 1; println!("{a} {b} {c}"); }
+ok | fn main() { let (a, b); if std::env::args().count() > 5 { a = 1; b = 2; } else { a = 3; b = 4 } println!("{a} {b}"); }
+unknown-type | fn main() { let (a, b); a = 1; println!("{a} {b}"); }
+rust unsupported | fn main() { let [a, b]; [a, b] = [1, 2]; println!("{a} {b}"); }
+ok | fn main() { let (mut a, mut b) = (1, 1); for _ in 0..5 { (a, b) = (b, a + b) } println!("{a}"); [(a, b), _] = [(1, 2), (3, 4)]; println!("{a} {b}"); ([a, _], b) = ([8, 9], 7); println!("{a} {b}"); }
+ok | fn main() { let mut x = 0; (x, x) = (1, 2); println!("{x}"); [x, ..] = [9, 8, 7]; println!("{x}"); _ = 5; (_, _) = (1, 2); [_, _] = [1, 2]; [..] = [1]; }
+refutable-pattern | fn f() -> Option<i32> { Some(1) } fn main() { let a; Some(a) = f(); println!("{a}"); }
+ok | enum E { A(i32) } fn main() { let a; E::A(a) = E::A(3); println!("{a}"); }
+unsupported | fn main() { let mut a = 1; let mut b = 2; [a, 5] = [1, 2]; println!("{a}{b}"); }
+unsupported | fn main() { let x = _; }
+invalid-assignment | fn main() { let mut a = 1; (a, _) += (1, 2); }
+unsupported | fn g(_: i32) {} fn main() { g(_); }
+syntax | struct P { x: i32, y: i32 } fn main() { let mut a = 0; P { x: a, ..P { x: 1, y: 2 } } = P { x: 1, y: 2 }; println!("{a}"); }
+syntax | struct P { x: i32, y: i32 } fn main() { let p = P { x: 1, .. }; }
+missing-field | struct P { x: i32, y: i32 } fn main() { let mut a = 0; P { x: a } = P { x: 1, y: 2 }; println!("{a}"); }
+ok | #[derive(Debug)] struct P { x: i32, y: String } fn main() { let (x, y); P { x, y } = P { x: 1, y: "a".into() }; println!("{x}{y}"); }
+ok | #[derive(Debug)] struct P { x: i32, y: String } fn main() { let x; let y; P { x, y } = P { x: 1, y: "a".into() }; println!("{x}{y}"); }
+ok | struct P<T> { x: T } impl<T> P<T> { fn take(self, o: &mut T) { Self { x: *o } = self; } } fn main() { let mut a = 1; P { x: 5 }.take(&mut a); println!("{a}"); }
+ok | struct D(&'static str); impl Drop for D { fn drop(&mut self) { println!("{}", self.0) } } fn main() { let mut a = D("a"); (a, _) = (D("b"), D("c")); println!("x"); _ = D("d"); println!("y"); { let k = D("k"); _ = k; println!("z"); } (_, a) = (D("e"), D("f")); println!("w"); }
+ok | fn f(x: &mut (i32, i32), v: &mut Vec<i32>) { (x.0, v[1], ..) = (4, 5, 6, 7); [.., v[0]] = [1, 2]; } fn main() { let mut x = (0, 0); let mut v = vec![0, 0]; f(&mut x, &mut v); println!("{x:?}{v:?}"); }
+ok | fn main() { let mut n = 0; let mut c = |t: (i32, i32)| (n, _) = t; c((1, 2)); c((3, 4)); println!("{n}"); let mut s = 0; match 5 { k => (s, _) = (k, 1) } println!("{s}"); }
+missing-mut | fn main() { let mut a = 0; let b = 1; (a, b) = (1, 2); println!("{a}{b}"); }
+syntax | fn main() { let (mut a, mut b) = (0, 0); ((a), (b)) = (1, 2); println!("{a}{b}"); .. = 5; }
+syntax | fn main() { let mut a = 0; (a, ..) = (1, 2, 3); println!("{a}"); (.., a) = (1, 2, 3); println!("{a}"); (.., a, ..) = (1, 2, 3); }
+ok | fn f() -> Result<(i32, String), ()> { Ok((1, "s".into())) } fn main() -> Result<(), ()> { let mut n = 0; let mut last; for _ in 0..2 { let s; (n, s) = f()?; last = s; println!("{n}{last}"); } (n, _) = f()?; println!("{n}"); (_, last) = f()?; println!("{last}"); Ok(()) }
+rust unsupported | struct U; fn main() { let a; (a, U) = (1, U); println!("{a}"); }
+rust unsupported | struct W<T>(T, T); fn main() { let (mut a, mut b) = (0u8, 0u8); W::<u8>(a, b) = W(1, 2); println!("{a}{b}"); W(_, a) = W(b, 9); println!("{a}"); }
+ok | mod m { pub struct P { pub x: i32 } pub struct T(pub i32); } fn main() { let (mut a, mut b) = (0, 0); m::P { x: a } = m::P { x: 4 }; m::T(b) = m::T(5); println!("{a}{b}"); }
+ok | fn main() { let mut a = 1; let r = &mut a; (*r, _) = (5, 1); println!("{a}"); let mut s = String::new(); (s, _) = ("x".to_string(), s); println!("{s}"); }
+ok | struct D(&'static str); impl Drop for D { fn drop(&mut self) { println!("{}", self.0) } } fn main() { let (a, b); b = D("b"); a = D("a"); println!("{}{}", a.0, b.0); let (c, d): (D, _); d = 1; c = D("c"); println!("{d}{}", c.0); }
+unsupported | fn main() { let (a, a); a = 1; println!("{a}"); }
+unsupported | fn main() { let (a, _); a = 1; println!("{a}"); }
+unknown-type | fn main() { let (a, b); a = 1; println!("{a}"); }
+unsupported | fn main() { let (a, b): (i32, i32, i32); a = 1; b = 2; println!("{a}{b}"); }
+type-mismatch | fn main() { let (a, b): (i32, String); a = "x"; b = String::new(); println!("{a}{b}"); }
+ok | fn main() { let (mut a, b): (Vec<_>, u8); a = vec![]; b = 3; a.push(b); println!("{a:?}{b}"); }
+missing-mut | fn main() { let (a, b): (i32, i32); a = 1; a = 2; b = 2; println!("{a}{b}"); }
+rust unsupported | type P = (i32, i32); fn main() { let (a, b): P; a = 1; b = 2; println!("{a}{b}"); }
+unsupported | fn main() { let [a, b]; a = 1; b = "x"; println!("{a}{b}"); }
+ok | macro_rules! m { ($a:ident $b:ident) => { let ($a, $b); ($a, $b) = (1, 2); println!("{}{}", $a, $b); } } fn main() { m!(x y); println!("{x}{y}"); }
+ok | macro_rules! m { ($s:stmt) => { $s; } } fn main() { m!(let (a, b)); a = 1; b = 2; println!("{a}{b}"); }
+ok | fn main() { let c = |n: i32| { let (x, y); if n > 1 { (x, y) = (n, 1) } else { x = 0; y = 2; } x + y }; println!("{} {}", c(1), c(5)); }
+rust unsupported | fn main() { let () ; let ((),); }
+unsupported | fn main() { let (ref a, b); b = 1; println!("{b}"); }
+syntax | fn main() { let (a, b) else { return }; }

@@ -967,6 +967,18 @@ impl<'s> Checker<'_, '_, 's> {
         BOOL
     }
 
+    /// Does a value that is made for this pattern last as long as its variables? For rustc, not if only what follows `x @` refers to it.
+    fn holds_on(&self, id: u32) -> bool {
+        let p = self.p.pats[id as usize];
+        let (first, step) = if p.kind == P::Struct { (3, 4) } else { (0, 1) };
+        match p.kind {
+            P::Bind => p.flags & (BY_REFERENCE | IMPLICIT) != 0,
+            P::Ref => self.holds_on(p.a),
+            P::Or | P::Struct | P::Tuple | P::Variant | P::List => (0..p.b).any(|i| self.holds_on(self.p.extra[(p.a + first + i * step) as usize])),
+            _ => false,
+        }
+    }
+
     /// `let p = x;`, perhaps with an `else`.
     pub(super) fn let_pattern(&mut self, id: u32, n: Node) {
         let [p, ty] = [0, 1].map(|k| self.p.extra[(n.a + k) as usize]);
@@ -988,7 +1000,7 @@ impl<'s> Checker<'_, '_, 's> {
         let base = self.scope.len();
         let by_ref = std::mem::replace(&mut self.by_ref, false);
         self.takes(p, n.b, t);
-        if self.by_ref && !matches!(self.node(n.b).kind, K::Path | K::Field | K::Index | K::Deref) { self.p.nodes[id as usize].flags |= HELD }
+        if self.by_ref && !matches!(self.node(n.b).kind, K::Path | K::Field | K::Index | K::Deref) && self.holds_on(p) { self.p.nodes[id as usize].flags |= HELD }
         self.by_ref = by_ref;
         self.covers.push((id, t));
         if n.c == NONE { return }

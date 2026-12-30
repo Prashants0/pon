@@ -989,7 +989,7 @@ impl<'a> Parser<'a> {
                 let rhs = self.expr(1);
                 let end = self.nodes[rhs as usize].end;
                 self.joins(start, end, &[left, op_start, self.right(rhs)]);
-                if t == T::Eq && matches!(self.nodes[lhs as usize].kind, K::Tuple | K::Array) { lhs = self.assign_parts(lhs, rhs); continue }
+                if t == T::Eq && self.is_taken_apart(lhs) { lhs = self.assign_parts(lhs, rhs); continue }
                 if !matches!(self.nodes[lhs as usize].kind, K::Path | K::Field | K::Index | K::Part | K::Deref) {
                     if self.nodes[lhs as usize].kind != K::Err {
                         let e = self.nodes[lhs as usize].end;
@@ -1572,8 +1572,9 @@ impl<'a> Parser<'a> {
                 let next_eq = self.lx.ahead();
                 let fix = (next_eq.starts_with(b"=") && !next_eq.starts_with(b"=="))
                     .then(|| insert(start, "let ", "use `let`"));
-                let d = diag_fix("unsupported", start, end, d, fix);
-                self.stop(d)
+                if fix.is_some() { return self.stop(diag_fix("unsupported", start, end, d, fix)) }
+                self.lx.next();
+                self.blank("unsupported", start, end, d)
             }
             T::Lt | T::Shl => self.qualified(start, end, leaf),
             T::Open => self.group(),
@@ -1927,8 +1928,9 @@ impl<'a> Parser<'a> {
         let mut rest = NONE;
         while self.lx.tok != T::RBrace && !self.fatal {
             if self.lx.tok == T::DotDot {
+                let from = self.lx.start;
                 self.lx.next();
-                rest = self.expr(0);
+                rest = if self.lx.tok == T::RBrace { self.blank("syntax", from, self.lx.prev_end, "expected an expression".into()) } else { self.expr(0) };
                 self.join(&mut up, rest);
                 if self.lx.tok != T::RBrace {
                     // The enclosing list must never see field offsets as node ids.

@@ -145,7 +145,7 @@ ok | fn main() { let d = [1, 2, 3]; let mut a = &d[..]; let mut c = move || { le
 ok | fn main() { let d = [1, 2, 3]; let mut a = &d[..]; let mut c = move || { while let [x, r @ ..] = a { a = r; if x % 2 == 1 { return *x } } 0 }; println!("{} {} {}", c(), c(), c()); }
 ok | fn main() { let d = [1, 2, 3]; let e = [9; 2]; let mut a: &[i32] = &d; let mut b: &[i32] = &e; let mut c = move || { std::mem::swap(&mut a, &mut b); a[0] }; println!("{} {} {}", c(), c(), c()); }
 ok | fn main() { let d = [1, 2, 3]; let mut a: &[i32] = &d; let mut c = move || { let o = std::mem::replace(&mut a, &[7]); o.len() + a.len() }; println!("{} {}", c(), c()); }
-rust unsupported | fn main() { let d = [1, 2]; let mut a = &d; let mut c = move || { (a, _) = (&[5, 6], 1); a[0] + d[0] }; println!("{} {}", c(), c()); }
+ok | fn main() { let d = [1, 2]; let mut a = &d; let mut c = move || { (a, _) = (&[5, 6], 1); a[0] + d[0] }; println!("{} {}", c(), c()); }
 ok | fn main() { let mut r: &dyn std::fmt::Debug = &1; let s = "x"; let t = &s; let mut c = move || { let v = format!("{r:?}"); r = t; v }; println!("{} {}", c(), c()); }
 borrowed-too-short | fn main() { let d = String::from("abc"); let mut r = &d; let e = String::from("de"); let mut c = |k: i32| { let mut f = move || { let l = r.len(); r = &e; l }; f() * 10 + f() }; println!("{}", c(1)); }
 ok | fn go(f: &mut dyn FnMut() -> i32) -> i32 { f() + f() * 10 } fn main() { let d = [1, 2, 3]; let mut i = d.iter(); let mut l = &d[0]; println!("{}", go(&mut move || { let o = *l; l = i.next_back().unwrap_or(l); o })); }

@@ -31,6 +31,16 @@ impl Checker<'_, '_, '_> {
         self.select();
         self.res(r)
     }
+    /// The same in a copy: the template knew both sides, and what is a number here need not say of which type it is.
+    #[cold]
+    pub(super) fn operands_planned(&mut self, id: u32, l: Tv, r: Tv) -> (Tv, Tv) {
+        if let Some(p) = self.planned(id) && let [a, b] = &p.env[..] {
+            let (a, b) = (self.tt.known(a), self.tt.known(b));
+            // What is compared may stand behind references.
+            if self.may_follow(r) && self.tt.same(l, a) { self.unify(r, b); } else if self.may_follow(l) && self.tt.same(r, b) { self.unify(l, a); }
+        }
+        (self.res(l), self.res(r))
+    }
     /// Make a node a call of a function with these arguments, whose types are right.
     pub(super) fn becomes_call(&mut self, id: u32, sym: SymId, env: Vec<Tv>, args: &[u32]) {
         let at = self.span(id);

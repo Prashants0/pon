@@ -685,7 +685,8 @@ impl<'s> Types<'s> {
         if depth > MAX_DEPTH { self.goes_on(Over::Trait) }
         if self.is_over() { return Answer::No }
         let this = self.find(is.args[0]);
-        if is.args.iter().any(|a| self.find(*a) == ERR) { return Answer::Yes(Reason::Built) }
+        let wrong = |t: Tv| { let mut t = self.find(t); while t >= DEF && self.is_ref(t) && let Some(d) = self.get(t) { t = self.find(d.elem) } t == ERR };
+        if is.args.iter().any(|a| wrong(*a)) { return Answer::Yes(Reason::Built) }
         // Bounds win over implementations.
         if self.givens.iter().any(|g| self.all_same(g, is)) { return Answer::Yes(Reason::Given) }
         if self.is_unknown(this) { return Answer::Wait }

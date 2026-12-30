@@ -175,6 +175,10 @@ impl<'a, T: Codec<'a>> Codec<'a> for Vec<T> {
         Ok(v)
     }
 }
+impl<'a, T: Codec<'a>> Codec<'a> for crate::written::Few<T> {
+    fn enc(&self, e: &mut Enc) { self.0.enc(e); }
+    fn dec(d: &mut Dec<'a>) -> Result<Self, PreErr> { Ok(Self(Codec::dec(d)?)) }
+}
 impl<'a, T: Codec<'a>> Codec<'a> for Box<[T]> {
     fn enc(&self, e: &mut Enc) { e.push_vu32(self.len() as u32); for x in self { x.enc(e); } }
     fn dec(d: &mut Dec<'a>) -> Result<Self, PreErr> { Ok(Vec::<T>::dec(d)?.into_boxed_slice()) }
@@ -882,7 +886,7 @@ mod tests {
         let gen_ = Arc::new(Generics {
             lives: vec!["a".into()], types: vec!["T".into()], numbers: vec![(1, Prim::Usize)],
             bounds: vec![Bound { ty: Type::Param(0), of: tr.clone() }], loose: vec![Type::Param(0)],
-            outlives: vec![(2, 1)], lasting: vec![(Type::Param(0), 2)], defaults: vec![(0, Type::String)], opaque: vec![vec![tr.clone()]], around: None,
+            outlives: vec![(2, 1)], lasting: vec![(Type::Param(0), 2)], defaults: crate::written::Few(Some(Box::new(vec![(0, Type::String)]))), opaque: vec![vec![tr.clone()]], around: None,
         });
         let around = Arc::new(Around { gen_: (*gen_).clone(), this: Type::Param(0), of: Some(tr.clone()) });
         let fnsig = FnSig { params: vec![Type::Param(0)], ret: Type::Prim(Prim::Bool), has_self: true, typed: false, generics: Some(gen_.clone()), body: Some(Arc::new(Body { text: "fn f() {}".into(), col: 2 })), fixed: Some(Arc::new(Fixed { text: "const fn f() {}".into(), constant: true })) };

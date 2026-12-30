@@ -457,7 +457,9 @@ impl Sigs {
         let is_typed = |s: &Option<Sig>| matches!(s, Some(Sig::Fn(f)) if f.typed);
         self.typed = self.typed + is_typed(&sig) as u32 - is_typed(&s.sig) as u32;
         if !plain && self.text[s.start as usize..s.end as usize].contains(modules::IN) { self.twins = self.twins + sig.is_some() as u32 - s.sig.is_some() as u32 }
-        if plain {
+        // Nearly all are functions, and those are none of these.
+        let other = |s: &Option<Sig>| !matches!(s, None | Some(Sig::Fn(_)));
+        if plain && (other(&sig) || other(&s.sig)) {
             self.consts -= matches!(s.sig, Some(Sig::Const(_))) as u32;
             self.defaults -= s.sig.as_ref().is_some_and(Sig::has_defaults) as u32;
             self.defaults += sig.as_ref().is_some_and(Sig::has_defaults) as u32;

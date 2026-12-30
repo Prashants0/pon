@@ -1,0 +1,48 @@
+// What the wanted result says of the arguments, and functions that take functions
+ok | use std::collections::*; fn main(){let (u,d):(HashSet<_>,Vec<_>)="a b a".split(' ').fold(Default::default(),|(mut s,mut d),w|{if !s.insert(w){d.push(w)}(s,d)});println!("{} {d:?}",u.len());}
+ok | use std::collections::*; fn main(){let (u,d):(HashSet<&str>,Vec<&str>)="a b a".split(' ').fold(Default::default(),|(mut s,mut d),w|{if !s.insert(w){d.push(w)}(s,d)});println!("{} {d:?}",u.len());}
+ok | use std::collections::*; fn main(){let r:(HashSet<&str>,Vec<&str>)="a b a".split(' ').fold(Default::default(),|(mut s,mut d),w|{if !s.insert(w){d.push(w)}(s,d)});println!("{} {:?}",r.0.len(),r.1);}
+ok | use std::collections::*; fn main(){let r:(HashSet<_>,Vec<_>)="a b a".split(' ').fold(Default::default(),|(mut s,mut d),w|{if !s.insert(w){d.push(w)}(s,d)});println!("{} {:?}",r.0.len(),r.1);}
+ok | fn main(){let r:Vec<_>="a b a".split(' ').fold(Default::default(),|mut d,w|{d.push(w);d});println!("{r:?}");}
+ok | fn main(){let r:Vec<&str>="a b a".split(' ').fold(Default::default(),|mut d,w|{d.push(w);d});println!("{r:?}");}
+ok | fn main(){let r:Vec<_>="a b a".split(' ').fold(Vec::new(),|mut d,w|{d.push(w);d});println!("{r:?}");}
+ok | fn main(){let r="a b a".split(' ').fold(Vec::new(),|mut d,w|{d.push(w);d});println!("{r:?}");}
+ok | fn main(){let r:(Vec<_>,Vec<_>)="a b a".split(' ').fold(Default::default(),|(mut a,b),w|{a.push(w);(a,b)});let _:Vec<u8>=r.1;println!("{:?}",r.0);}
+ok | fn main(){let r:(Vec<_>,i32)="a b a".split(' ').fold((vec![],0),|(mut a,b),w|{a.push(w);(a,b+1)});println!("{r:?}");}
+ok | use std::collections::*; fn main(){let r:HashMap<_,usize>="a b a".split(' ').fold(HashMap::default(),|mut m,w|{*m.entry(w).or_default()+=1;m});println!("{}",r["a"]);}
+ok | fn f()->(Vec<char>,String){"a1b".chars().fold(Default::default(),|(mut a,mut b),c|{if c.is_alphabetic(){a.push(c)}else{b.push(c)}(a,b)})} fn main(){println!("{:?}",f());}
+ok | fn main(){let mut t:(Vec<_>,Vec<_>)=Default::default();for i in 0..5{if i%2==0{t.0.push(i)}else{t.1.push(i)}}println!("{t:?}");}
+ok | fn main(){let (mut a,mut b):(Vec<_>,Vec<_>)=Default::default();for i in 0..5{if i%2==0{a.push(i)}else{b.push(i)}}println!("{a:?}{b:?}");}
+ok | fn g<T>(x:T,f:impl Fn(&T)->usize)->(T,usize){let n=f(&x);(x,n)} fn main(){let r:(Vec<u8>,usize)=g(Default::default(),|v|v.len());println!("{r:?}");}
+ok | fn g<T>(x:T,f:impl Fn(&T)->usize)->Option<(T,usize)>{let n=f(&x);Some((x,n))} fn main(){let r:Option<(String,usize)>=g(Default::default(),|v|v.len());println!("{r:?}");}
+ok | fn g<T>(x:Option<T>,f:impl Fn(&T)->usize)->(Option<T>,usize){let n=x.as_ref().map_or(7,f);(x,n)} fn main(){let r:(Option<Vec<u8>>,usize)=g(None,|v|v.len());println!("{r:?}");}
+ok | fn g<T>(x:Vec<T>,f:impl Fn(&T)->usize)->Vec<T>{let _=x.iter().map(f).count();x} fn main(){let r:Vec<Box<dyn Fn(i32)->i32>>=g(vec![Box::new(|x|x+1)],|v|v(1) as usize);println!("{}",r.len());}
+ok | fn g<T>(x:Vec<T>)->Vec<T>{x} fn main(){let r:Vec<Box<dyn Fn(i32)->i32>>=g(vec![]);println!("{}",r.len());}
+ok | fn g<T>(x:T)->Option<T>{Some(x)} fn main(){let r:Option<Box<dyn std::fmt::Debug>>=g(Box::new(Vec::<u8>::new()));println!("{r:?}");}
+ok | fn g<T>(x:T)->Option<T>{Some(x)} fn main(){let r:Option<&[i32]>=g(&[]);println!("{r:?}");}
+ok | fn g<T:Into<U>,U>(x:T)->U{x.into()} fn main(){let r:String=g("a");let q:i64=g(1);println!("{r}{q}");}
+ok | fn main(){let r:Result<Vec<_>,String>=["1","2"].iter().try_fold(Default::default(),|mut a:Vec<_>,x|{a.push(x.parse::<i32>().map_err(|e|e.to_string())?);Ok(a)});println!("{r:?}");}
+ok | fn main(){let r:Result<Vec<i32>,String>=["1","2"].iter().try_fold(Vec::new(),|mut a,x|{a.push(x.parse().map_err(|_|"bad".to_string())?);Ok(a)});println!("{r:?}");}
+ok | fn main(){let r:Option<u8>=[1u8,2].iter().copied().fold(None,|a,x|Some(a.map_or(x,|a|a.max(x))));println!("{r:?}");}
+ok | fn main(){let r:u64=[1u8,2].iter().fold(Default::default(),|a,x|a+*x as u64);println!("{r}");}
+ok | fn main(){let r:(u64,f64)=[1u8,2].iter().fold(Default::default(),|(a,b),x|(a+*x as u64,b+f64::from(*x).sqrt().floor()));println!("{r:?}");}
+ok | fn main(){let r:u64=[1u8,2].iter().map(|x|*x as u64).fold(0,|a,x|a.pow(2)+x);println!("{r}");}
+ok | fn main(){let v:Vec<i64>=std::iter::repeat(Default::default()).take(2).collect();println!("{v:?}");}
+ok | fn main(){let v:Vec<i64>=std::iter::successors(Some(Default::default()),|x:&i64|(*x<3).then_some(x+1)).collect();println!("{v:?}");}
+ok | fn main(){let c:std::cell::RefCell<Vec<u8>>=std::cell::RefCell::new(Default::default());let m:std::rc::Rc<String>=std::rc::Rc::new(Default::default());println!("{c:?}{m:?}");}
+ok | fn main(){let s:String=std::mem::take(&mut Default::default());println!("{s:?}");}
+type-mismatch | fn main(){let r:u8=[1u8].iter().fold("a",|a,x|*x);println!("{r}");}
+type-mismatch | fn main(){let r:Vec<u8>=[1u8].iter().fold(Vec::<i8>::new(),|a,x|a);println!("{r:?}");}
+ok | fn g<T>(x:T,y:T)->T{y} fn main(){let r:u8=g(Default::default(),1u8);let q:i64=g(1,Default::default());println!("{r}{q}");}
+ok | fn go<A:Clone,R>(f:&dyn Fn(&mut dyn FnMut(A)->R,A)->R,a:A)->R{f(&mut |b|go(f,b),a)} fn main(){println!("{}",go(&|r:&mut dyn FnMut(u8)->u8,a|if a==0{1}else{r(a-1)+1},3));}
+ok | fn go<R>(f:&dyn Fn(&mut dyn FnMut(u8)->R,u8)->R,a:u8)->R{f(&mut |b|go(f,b),a)} fn main(){println!("{}",go(&|r:&mut dyn FnMut(u8)->u8,a|if a==0{1}else{r(a-1)+1},3));}
+ok | fn go(f:&dyn Fn(&mut dyn FnMut(u8)->u8,u8)->u8,a:u8)->u8{f(&mut |b|go(f,b),a)} fn main(){println!("{}",go(&|r:&mut dyn FnMut(u8)->u8,a|if a==0{1}else{r(a-1)+1},3));}
+ok | fn go(f:&dyn Fn(&dyn Fn(u8)->u8,u8)->u8,a:u8)->u8{f(&|b|go(f,b),a)} fn main(){println!("{}",go(&|r,a|if a==0{1}else{r(a-1)+1},3));}
+ok | fn go(f:&dyn Fn(&dyn Fn(u8)->u8)->u8)->u8{f(&|b|b+1)} fn main(){println!("{}",go(&|r|r(3)));}
+ok | fn go<A>(f:&dyn Fn(&dyn Fn(A)->u8)->u8)->u8{f(&|_|1)} fn main(){println!("{}",go(&|r|r(3)));}
+ok | fn go(f:impl Fn(&dyn Fn(u8)->u8)->u8)->u8{f(&|b|b+1)} fn main(){println!("{}",go(|r|r(3)));}
+ok | fn go(f:impl Fn(&mut dyn FnMut(u8)->u8,u8)->u8)->u8{f(&mut |b|b+1,2)} fn main(){println!("{}",go(|r,x|r(x)+r(3)));}
+ok | fn go<A>(f:impl Fn(&mut dyn FnMut(A)->u8,A)->u8,a:A)->u8{f(&mut |_|1,a)} fn main(){println!("{}",go(|r,x|r(x)+r(3),4));}
+ok | fn go(f:fn(&mut dyn FnMut(u8)->u8)->u8)->u8{f(&mut |b|b+1)} fn k(r:&mut dyn FnMut(u8)->u8)->u8{r(4)} fn main(){println!("{}",go(k));}
+rust unsupported | fn go(f:&dyn Fn(&mut dyn FnMut(&str)->usize)->usize)->usize{f(&mut |b|b.len())} fn main(){println!("{}",go(&|r|r("abc")));}
+ok | fn go(f:&dyn Fn(&mut Vec<u8>)->u8)->u8{f(&mut vec![1])} fn main(){println!("{}",go(&|r|r[0]));}

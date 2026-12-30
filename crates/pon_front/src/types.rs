@@ -706,6 +706,8 @@ impl<'s> Types<'s> {
         }
     }
     fn weight(&self, t: Tv, left: u32, known: &mut [Sum]) -> Sum {
+        // What was made for a trial that is over may still have variables that went away with it.
+        if is_var(t) && (t - VAR) as usize >= self.vars.0.len() { return Sum::ONE }
         let t = if t >= STRUCT { t } else { self.vars.find(t) };
         let at = match t {
             STRUCT..PARAM => self.defs.len() + (t - STRUCT) as usize,
@@ -2123,7 +2125,8 @@ impl<'s> Types<'s> {
             Type::Dyn(of) => {
                 out.push(if of.1 == LINK { crate::written::STATIC } else { of.1 });
                 let i = out.len();
-                of.0.parts().fold(true, |c, p| self.lives_in(p, types, out) && c) && !(of.0.is_call() && out.len() > i)
+                // Which of them are new for each call of this one is not told apart from those of the call around it.
+                of.0.parts().fold(true, |c, p| self.lives_in(p, types, out) && c) && !(of.0.is_call() && out[i..].iter().any(|l| *l != STATIC))
             }
             Type::Slice(t) | Type::Vec(t) | Type::Option(t) => self.lives_in(t, types, out),
             Type::Array(a) => self.lives_in(&a.0, types, out),

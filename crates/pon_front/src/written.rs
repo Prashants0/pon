@@ -83,6 +83,16 @@ pub struct TraitRef { pub name: Box<str>, pub lives: Vec<Lt>, pub args: Vec<Type
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
 pub struct Bound { pub ty: Type, pub of: TraitRef }
 
+/// A list that is nearly always empty, so that it takes little room and time where it stands in much else.
+#[derive(Clone, PartialEq, Eq, Hash, Debug)]
+pub struct Few<T>(pub Option<Box<Vec<T>>>);
+impl<T> Default for Few<T> { fn default() -> Self { Few(None) } }
+impl<T> std::ops::Deref for Few<T> { type Target = [T]; fn deref(&self) -> &[T] { self.0.as_ref().map_or(&[], |v| v) } }
+impl<T> std::ops::DerefMut for Few<T> { fn deref_mut(&mut self) -> &mut [T] { self.0.as_mut().map_or(&mut [], |v| v) } }
+impl<T> Few<T> {
+    pub fn is_empty(&self) -> bool { self.0.is_none() }
+    pub fn push(&mut self, t: T) { self.0.get_or_insert_default().push(t) }
+}
 /// What a declaration leaves open for its users to fill in.
 #[derive(Clone, PartialEq, Eq, Hash, Debug, Default)]
 pub struct Generics {
@@ -101,7 +111,7 @@ pub struct Generics {
     /// The same for a type.
     pub lasting: Vec<(Type, Lt)>,
     /// What stands for those that are left out where the type or trait is used, by number.
-    pub defaults: Vec<(u8, Type)>,
+    pub defaults: Few<(u8, Type)>,
     /// For each `impl Trait` in the result, what is known of it.
     pub opaque: Vec<Vec<TraitRef>>,
     /// The `impl` or trait that a function stands in, whose parameters come first.
@@ -454,7 +464,7 @@ impl Scope<'_> {
     pub fn inside<'a>(owner: Option<&'a str>, around: Option<&Around>) -> Scope<'a> {
         let mut gen_ = around.map_or_else(Generics::default, |a| a.gen_.clone());
         // These are of the trait, not of what stands in it.
-        gen_.defaults.clear();
+        gen_.defaults = Few(None);
         Scope { owner, this: around.map(|a| a.this.clone()), of: around.and_then(|a| a.of.clone()), gen_, ..Scope::default() }
     }
     /// The whole name of a type or trait, from what is written.
@@ -1169,7 +1179,7 @@ fn default(lx: &mut Lexer, diags: &mut Vec<Diag>, scope: &mut Scope, i: u8) -> b
 /// Only a type or trait can have them.
 pub fn no_defaults(diags: &mut Vec<Diag>, scope: &mut Scope, at: (u32, u32)) {
     if scope.gen_.defaults.is_empty() { return }
-    scope.gen_.defaults.clear();
+    scope.gen_.defaults = Few(None);
     diags.push(diag("syntax", at.0, at.1, "defaults for parameters are only possible in a `struct`, `enum`, `type` or `trait`".into()))
 }
 /// `'b + 'c` after `'a:`

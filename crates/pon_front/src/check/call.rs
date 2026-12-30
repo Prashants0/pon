@@ -928,18 +928,23 @@ impl<'p, 's> Checker<'_, 'p, 's> {
             self.report("wrong-argument-count", (n.start, n.end), msg, None);
         }
         // What the context wants says something of the arguments.
-        let hints: Vec<Option<Tv>> = match exp {
+        // The second is the same with what is still open in it.
+        let (hints, loose): (Vec<Option<Tv>>, Vec<Option<Tv>>) = match exp {
             Exp::Has(w) if right_count && self.is_open(ret) && !self.is_unknown(self.res(w)) => {
                 // Its parts must be there before the trial, as those are that it leads to.
                 let w = self.tt.frozen(w).unwrap_or(w);
-                let (made, count) = (self.tt.made(), self.tt.params.len());
+                let (made, count, vars) = (self.tt.made(), self.tt.params.len(), self.tt.vars.0.len());
                 self.tt.attempt(|tt| {
-                    if !tt.unify(ret, w) { return vec![] }
+                    if !tt.unify(ret, w) { return Default::default() }
                     // What is new goes away again.
-                    params.iter().map(|p| tt.frozen(*p).filter(|t| tt.is_older(*t, made, count))).collect()
+                    params.iter().map(|p| {
+                        let known = tt.frozen(*p).filter(|t| tt.is_older(*t, made, count));
+                        let open = if known.is_some() { None } else { tt.rebuilt(*p, true).filter(|t| tt.is_older(*t, made, count) && !tt.any(&tt.vars, *t, &|t| is_var(t) && (t - VAR) as usize >= vars)) };
+                        (known, open)
+                    }).unzip()
                 })
             }
-            _ => vec![],
+            _ => Default::default(),
         };
         // Closures come last, because the others say what they are given.
         let closures_at: Vec<bool> = (0..n.c).map(|i| self.node(self.p.extra[(n.b + i) as usize]).kind == K::Closure).collect();
@@ -979,6 +984,8 @@ impl<'p, 's> Checker<'_, 'p, 's> {
                     // So does a closure or a function where a pointer to one is wanted, as in `LazyCell::new(|| 3)`.
                     let points = |c: &Self, h: Tv| c.tt.is_pointer(h) && c.is_open_var(c.res(want)) && c.tt.called_as(c.res(t)).is_some();
                     let goal = hint.filter(|h| points(self, *h) || of(self, *h).is_some_and(|o| self.tt.object_in(o).is_some() || list && self.tt.kind(o) == Some(Kind::Slice)));
+                    // And what leaves something open gets it from there, as in `fold(Default::default(), |all, x| ..)`.
+                    let goal = goal.or_else(|| hint.or_else(|| loose.get(i).copied().flatten().map(|h| self.res(h))).filter(|h| self.gets_from(t, *h)));
                     self.coerce(a, t, goal.unwrap_or(want));
                     if let Some(g) = goal { self.unify(want, g); }
                     let m = self.node(a);
@@ -992,6 +999,13 @@ impl<'p, 's> Checker<'_, 'p, 's> {
     }
 
     // -------------------------------------------- Methods
+
+    /// Is something in `t` not known that `hint` may say? A `dyn` is no part of what is made for it, which turns into that later.
+    #[cold]
+    #[inline(never)]
+    fn gets_from(&mut self, t: Tv, hint: Tv) -> bool {
+        self.is_open(t) && !self.is_unknown(hint) && !self.tt.any(&self.tt.vars, hint, &|t| self.tt.is_object(t)) && self.tt.attempt(|tt| tt.unify(t, hint))
+    }
 
     /// Are the methods of a receiver of type `t` those of a parameter, or could they be of a trait or
     /// of a type with arguments? The others are found faster.
