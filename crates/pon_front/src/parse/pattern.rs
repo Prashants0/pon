@@ -361,7 +361,8 @@ impl<'a> Parser<'a> {
                 self.join(&mut up, guard);
             }
             self.expect(T::FatArrow, "`=>`");
-            let blocky = matches!(self.lx.tok, T::LBrace | T::If | T::While | T::For | T::Loop | T::Match | T::Lifetime);
+            let blocky = matches!(self.lx.tok, T::LBrace | T::If | T::While | T::For | T::Loop | T::Match | T::Lifetime)
+                || self.lx.tok == T::OtherKw && text(&self.lx) == b"unsafe";
             // As at the start of a statement, `{ .. } - 1` does not go on after the `}`.
             let body = if blocky {
                 let e = self.primary();

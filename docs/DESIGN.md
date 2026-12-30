@@ -11,7 +11,7 @@ instantly after an edit.
    panicking on overflow, and nothing else changes.
    Pon may reject Rust it does not support, with a clear message, but must never
    run it differently.
-   As with Rust’s `panic = "abort"`, a panic skips drops, so a `BufWriter` may lose buffered output.
+   A panic runs observable destructors, including the flush of a `BufWriter`.
    One order is not the same: where an iterator passes over several items at once (`skip`, `nth`, `step_by`, also from the
    back), those whose `drop` can be seen may go in another order among themselves.
 2. **Targets on an Apple M4:** under 10 ms from a one-function edit to a result,
@@ -72,7 +72,7 @@ instantly after an edit.
   `assert_eq!` tells both values on stderr as rustc does (`left: ..`, `right: ..`).
 - `std::process::exit(code)` and `std::process::abort()`.
 - `enum`, `match`, `Option`, `Result`, `?`, tuples: see "Choices".
-- Left out: modules in files of their own, `static mut`, `unsafe`, `f16`/`f128`, const generics of 128-bit
+- Left out: modules in files of their own, `static mut`, `unsafe trait`, `f16`/`f128`, const generics of 128-bit
   integers, `LowerExp`/`UpperExp` as bounds or own impls, and the library beyond
   text, collections, iterators, numbers, formatting and `std::mem`. Unsupported syntax gets the code `unsupported` and names the feature.
 - `rust_names.txt` lists what the library of Rust has. A name that is there but not in Pon gives `unsupported`, and never a similar
@@ -339,13 +339,13 @@ such a trait has with a body (`ne`, `lt`, `max`, `nth`, `count`), so an `impl` t
 |---|---|
 | `pon_ir` | Shared data types only |
 | `pon_front` | Lexing, parsing, checking, lowering |
-| `pon_codegen` | IR to ARM64 |
+| `pon_codegen` | IR to ARM64 and x86-64 |
 | `pon_link` | Mach-O files with their signatures, ELF files, running from memory |
 | `pon` | Command line, background process, incremental cache |
 | `pon_fuzz` | Random programs compared against rustc; speed tests |
 | `pon_ssa` | The optimizer's representation, a verifier, and interpreters that define what both representations mean |
 | `pon_opt` | `IrFn` to optimized SSA, including inlining |
-| `pon_emit` | Optimized SSA to ARM64: selection and register allocation |
+| `pon_emit` | Optimized SSA to ARM64 and x86-64 with selection and register allocation |
 
 ## Command line
 
@@ -471,11 +471,47 @@ panic report under the stderr lock.
 
 ### Panic cleanup
 
-Both generators and the in-memory runner use one cleanup policy, chosen before lowering and included
-in the compilation cache key. During development compare forced cleanup with the current abort mode.
-Abort mode emits no exceptional edges, cleanup blocks or tables. Measure check and both builds, image
-size and execution time before choosing the default. The main thread must have consistent drop
-semantics even if a dependency adds a reference to spawn. Scoped threads require cleanup on main.
+Choose cleanup after macro expansion, before lowering. Without an observable destructor
+a panic exits directly. A user `Drop` implementation or a library value that acts outside
+memory requires unwinding. Examples include buffered output (`BufWriter` and `LineWriter`),
+`File`, `Child`, and guards that restore temporary state. The scan checks expanded impls
+and library identifiers, including imports under aliases. It ignores strings and comments.
+An unrelated item with the same name can conservatively enable cleanup.
+
+On the main thread, follow owning fields and type arguments through aggregates, closures,
+generics, `Box`, `Vec`, and `Rc`. Include dynamic destructors, shared counts and borrow
+guards that another destructor might inspect. Skip ordinary memory reclamation when the
+process will exit. A frame with no cleanup needs no per-call drop table. It still needs
+one frame descriptor to restore the caller's stack and saved registers. The low bit of
+its start address marks a range ending at the cold restore code. Caller locations, when
+needed, still use exact return addresses.
+
+With `thread::spawn`, `thread::scope` or `catch_unwind`, execution can continue after
+a panic. Preserve all cleanup in that case, including freeing plain memory. Repeated
+panicking workers must not leak allocations. A second panic in a destructor during
+cleanup prints the non-unwinding panic diagnostic and aborts.
+
+Lowering adds a branch after each protected operation. Its condition is the compiler intrinsic
+`Landing`. This is an exceptional edge for liveness and register allocation. Neither generator
+emits a test of the condition. The return PC selects the exceptional successor, and the ordinary
+path goes to the continuation. Cold code restores the allocator's reloads and constants and
+performs that edge's moves before entering a drop chain. `Resume` goes to the frame's cold
+epilogue. The allocator treats protected traps as clobbering calls. Separate stubs preserve
+the different live sets of traps at the same source position.
+
+The daemon invalidates all lowered bodies and compiled code when the policy changes.
+Workers inherit the policy and suspended tests restore it before linking. Keep separate
+runtime images for the two frame layouts. `check` skips cleanup. Compiler tests can
+force full cleanup or direct exit with `PON_TEST_UNWIND=1` or `0` in a private process.
+
+A protected function can inline non-panicking callees. Inlining a protected body would need to
+redirect each resume to the caller's cleanup chain. For now such bodies stay out of line. Treat
+the landing edge as a possible read of everything, which constrains loop carry and dead stores.
+Do not hoist an operation that can trap. Control transformations that duplicate tests or move
+a call away from its edge (threading, rotation, peeling and tail recursion) stay off in functions
+with cleanup edges. The linker checks all call PCs against the generated map before removing
+entries for imports and infallible runtime routines. The panic flag uses zero-fill memory after
+the file image.
 
 Record an exceptional successor at each potentially unwinding instruction. Bounds, checked arithmetic,
 division, remainder and PanicBytes can each trap between changes to the live set in a single block.
@@ -485,10 +521,25 @@ saved registers or stack slots. Share cold pads only for identical cleanup state
 linking that every emitted call or trap requiring cleanup has an entry, including runtime helpers.
 Calls proved unable to panic need none. Never unwind through a foreign callback boundary.
 
+A `Landing` ends its block and is for everything in it that can panic, which is one instruction.
+Lowering puts earlier instructions without a pad into a block of their own, `clean::apart` keeps the
+two from being joined, and a Landing whose block can no longer panic goes away. `IrFn::landings` and
+`verify::landings` check this after lowering and after each pass, in builds with debug assertions.
+
 Lowering tracks moves, partial initialization, temporary scopes and return places, and drops in
 Rust order. During normal destruction of a collection advance the cursor before invoking each
 destructor. If it panics, the pad destroys just the remaining elements and frees the buffer. A
 second panic during cleanup aborts. Apply the same rule to partly built arrays and vectors.
+
+What a destructor can see of a container after a panic is as in Rust. `clear`, `truncate` and `resize` set the
+length before the first element goes away. Library code that moves elements does it through a guard, a struct whose
+`Drop` leaves the container whole: `Gap` and `HashGap` (retain, dedup), `Hole` and `Mend` (heaps), `Keep` and `Rest`
+(maps in order), `Later` (queues). Such a struct is in the list of `Types::loud_in`, and its first field is never 0.
+As for every library type with a `Drop`, nothing else frees its fields. In a program without cleanup the older, shorter
+code is used: `unwinds()`, `loud::<T>()`, `careful::<T>()` and `in_place::<(I, T)>()` are known when code is made, and only
+the chosen side of such an `if` becomes code. `collect` frees what is left of the source before the results, but the
+other way round where Rust would collect into the memory of the source (`Types::collected_from`).
+`tools/panics.py` puts a panic at every step of 240 operations and compares with rustc.
 
 Platform describes frame layouts and tables keyed by return PC. Encode addresses as image-relative
 offsets in both files and memory images. The normal path needs no status test. On ARM64 capture x30
@@ -527,9 +578,14 @@ Both kinds of programs import only the C functions they call: each import costs 
 
 ## Machines
 
-Macs with Apple chips, and Linux with glibc 2.17 or newer on ARM64 and x86-64 (there without `--release` for now). `pon build --target TRIPLE`
-writes programs for the others, without tools of theirs. Everything before the code generators is the same for all; the system calls stand in
-`sys_darwin.pon` and `sys_linux.pon`. A program gives the same output everywhere. One case where rustc itself differs between machines:
+Pon runs on macOS and Linux (glibc 2.17 or newer) on ARM64 and x86-64. `pon build --target TRIPLE`
+writes programs for the other machines without their tools. The system calls stand in
+`sys_darwin.pon` and `sys_linux.pon`. Both Mac architectures use the same Mach-O writer.
+It lays out segments and chained fixups in 16 KiB pages on Apple silicon and 4 KiB pages on Intel.
+The Intel Mac imports use the `$INODE64` versions of the Darwin file and directory functions
+so the same structure layouts work on both. The in-memory runner uses the host's page size and imports.
+
+One case where rustc itself differs between machines:
 `min` and `max` of `-0.0` and `0.0`. Pon takes `-0.0` as the smaller one on every machine.
 
 ## Testing a change

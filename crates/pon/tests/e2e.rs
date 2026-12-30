@@ -2064,6 +2064,37 @@ fn build_target_flag() {
 }
 
 #[test]
+fn intel_mach_o() {
+    let e = Env::new();
+    e.write("intel.rs", r#"use std::fs;
+fn main() {
+    let mut buf = [1u8; 32768];
+    buf[32767] = 7;
+    fs::write("bytes", &buf).unwrap();
+    let file = fs::File::open("bytes").unwrap();
+    println!("{} {} {} {}", std::env::consts::ARCH, file.metadata().unwrap().len(),
+        fs::metadata("bytes").unwrap().len(), fs::read("bytes").unwrap()[32767]);
+}
+"#);
+    let runnable = cfg!(target_os = "macos") && (cfg!(target_arch = "x86_64") ||
+        Command::new("/usr/bin/arch").args(["-x86_64", "/usr/bin/true"]).output().is_ok_and(|r| r.status.success()));
+    for (flag, name) in [("", "debug"), ("--release ", "release")] {
+        let r = e.pon(&format!("build {flag}intel.rs --target x86_64-apple-darwin -o {name}"));
+        assert_eq!(r.code, Some(0), "{r:?}");
+        let bytes = fs::read(e.path(name)).unwrap();
+        assert_eq!(&bytes[..12], &[0xcf, 0xfa, 0xed, 0xfe, 7, 0, 0, 1, 3, 0, 0, 0]);
+        for sym in ["_stat$INODE64", "_fstat$INODE64"] {
+            assert!(bytes.windows(sym.len()).any(|w| w == sym.as_bytes()), "{name}: missing {sym}");
+        }
+        if runnable {
+            let out = Command::new(e.path(name)).current_dir(e.path(".")).output().unwrap();
+            assert!(out.status.success(), "{out:?}");
+            assert_eq!(out.stdout, b"x86_64 32768 32768 7\n");
+        }
+    }
+}
+
+#[test]
 fn run_inherits_client_group_and_mask() {
     use std::os::unix::{fs::PermissionsExt, process::CommandExt};
     unsafe extern "C" { fn umask(mask: u16) -> u16; fn getpgrp() -> i32; }
@@ -2321,6 +2352,28 @@ fn panics_name_the_line_in_the_file() {
                 assert_eq!(r.code, Some(101), "{n} {args}: {r:?}");
                 assert!(r.err.contains(&format!("panicked at places.pon:{line}:")), "{n} {args}, line {line}: {}", r.err);
             }
+        }
+    }
+}
+
+#[test]
+fn edits_toggle_panic_cleanup() {
+    let e = Env::new();
+    for flags in ["", " --release"] {
+        for destructor in ["", "impl Drop for G { fn drop(&mut self) { println!(\"drop\"); } }", ""] {
+            e.write("a.pon", &format!(r#"
+struct G;
+fn inner() {{ let a = String::from("memory"); println!("{{}}", a); panic!("bad"); }}
+fn main() {{ let _g = G; inner(); }}
+{destructor}
+"#));
+            let args = format!("run a.pon{flags}");
+            let cached = e.pon(&args);
+            assert_eq!(cached, e.pon(&format!("{args} --no-daemon")));
+            assert_eq!(cached.code, Some(101), "{cached:?}");
+            assert_eq!(cached.out, if destructor.is_empty() { "memory\n" } else { "memory\ndrop\n" });
+            assert_eq!(e.pon("check a.pon").code, Some(0));
+            assert_eq!(cached, e.pon(&args));
         }
     }
 }

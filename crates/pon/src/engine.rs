@@ -93,10 +93,11 @@ impl Stages for Real {
         if self.platform != Platform::host() { return make(); }
         // The library is the same for every program, so this and its code are made once per process.
         static LIBRARY: [OnceLock<Option<Provided>>; pon_front::LIBRARY as usize] = [const { OnceLock::new() }; pon_front::LIBRARY as usize];
+        if pon_ir::cleanup() { return make() }
         match LIBRARY.get(sym.0 as usize) { Some(slot) => slot.get_or_init(make).clone(), None => make() }
     }
     fn compile_provided(&self, f: &IrFn) -> Arc<CompiledFn> {
-        if self.platform != Platform::host() { return Arc::new(self.compile(f)); }
+        if pon_ir::cleanup() || self.platform != Platform::host() { return Arc::new(self.compile(f)); }
         static LIBRARY: [OnceLock<Arc<CompiledFn>>; pon_front::LIBRARY as usize] = [const { OnceLock::new() }; pon_front::LIBRARY as usize];
         let make = || Arc::new(self.compile(f));
         match LIBRARY.get(f.sym.0 as usize) { Some(slot) => slot.get_or_init(make).clone(), None => make() }
@@ -212,6 +213,9 @@ fn located(code: &CompiledFn) -> impl Iterator<Item = SymId> {
 }
 
 pub struct Engine<S: Stages> {
+    pub cleanup_request: pon_ir::Cleanup,
+    cleanup: pon_ir::Cleanup,
+    last_request: pon_ir::Cleanup,
     stages: S,
     sigs: S::Sigs,
     /// The last source that scanned without errors. `items` points into it and
@@ -263,6 +267,7 @@ impl<S: Stages> Engine<S> {
     pub fn new(stages: S) -> Self {
         let sigs = stages.new_sigs();
         Engine {
+            cleanup_request: pon_ir::Cleanup::Off, cleanup: pon_ir::Cleanup::Off, last_request: pon_ir::Cleanup::Off,
             stages, sigs, src: None, expansion: None, items: vec![], fns: vec![], index: HashMap::default(),
             broken: None, generation: 0, pending: vec![],
         }
@@ -295,7 +300,8 @@ impl<S: Stages> Engine<S> {
         };
         if self.broken.as_ref().is_some_and(|(s, _)| *s == src) { return Stats::default(); }
         let unchanged = Stats { total: self.items.iter().filter(|i| i.is_fn()).count(), ..Stats::default() };
-        if self.src.as_deref() == Some(src.as_str()) {
+        if self.src.as_deref() == Some(src.as_str()) && self.last_request == self.cleanup_request {
+            self.cleanup.select();
             self.broken = None;
             return unchanged;
         }
@@ -310,6 +316,22 @@ impl<S: Stages> Engine<S> {
                 return Stats { scan_ns, ..Stats::default() };
             }
         };
+        let cleanup = match self.cleanup_request {
+            pon_ir::Cleanup::Observable { release } => pon_front::panic_policy(&src, &items, release),
+            other => other,
+        };
+        if cleanup != self.cleanup {
+            // Even unchanged callers and provided functions need new frames.
+            self.sigs = self.stages.new_sigs();
+            self.src = None;
+            self.items.clear();
+            self.fns.clear();
+            self.index.clear();
+            self.pending.clear();
+            self.cleanup = cleanup;
+        }
+        self.last_request = self.cleanup_request;
+        cleanup.select();
         self.broken = None;
         // Unique in this process, so a result from a dropped engine for the same
         // file is always older than anything in its replacement.
@@ -823,12 +845,27 @@ impl<S: Stages> Engine<S> {
         if out.is_empty() && let Some(f) = self.fns[self.items.len()..].iter().find(|f| !f.done) {
             if let Some(why) = self.stages.lost(&self.sigs) { return internal(&why) }
             let (name, mut d) = self.stages.unmade(f.sym, &self.sigs);
-            let at = self.items.iter().find(|i| Some(&*i.name) == name).map_or((0, 0), |i| (i.start, i.end));
+            // Of a function of the library, the item that leads to it says more.
+            let at = self.items.iter().find(|i| Some(&*i.name) == name).or_else(|| { d.end = 0; d.start = 0; self.leading_to(f.sym) }).map_or((0, 0), |i| (i.start, i.end));
             (d.start, d.end, d.fix) = (at.0 + d.start, if d.end == 0 { at.1 } else { at.0 + d.end }, None);
             out.push(d);
         }
         out.sort_by_key(|d| (d.start, d.end));
         out
+    }
+
+    /// The first item that needs a function, itself or through what is made for it.
+    fn leading_to(&self, sym: SymId) -> Option<&Item> {
+        let (mut all, mut i) = (vec![sym], 0);
+        while i < all.len() {
+            let of = all[i];
+            for (k, f) in self.fns.iter().enumerate().filter(|(_, f)| f.callees.contains(&of) || f.uses.contains(&of)) {
+                if let Some(item) = self.items.get(k) { return Some(item) }
+                if !all.contains(&f.sym) { all.push(f.sym) }
+            }
+            i += 1;
+        }
+        None
     }
 
     /// Items inside a function are known only there, and those for tests only to tests.
@@ -1066,8 +1103,9 @@ fn fan_out_weighted<T: Send>(
 /// Do `work` on so many threads, this one included. Gives what one of them panicked with.
 fn run_threads(threads: usize, work: &(impl Fn() + Sync)) -> Option<Box<dyn std::any::Any + Send>> {
     std::thread::scope(|s| {
+        let policy = pon_ir::Cleanup::current();
         let handles: Vec<_> = (1..threads)
-            .filter_map(|_| std::thread::Builder::new().stack_size(STACK).spawn_scoped(s, work).ok()).collect();
+            .filter_map(|_| std::thread::Builder::new().stack_size(STACK).spawn_scoped(s, move || { policy.select(); work() }).ok()).collect();
         work();
         // Join each thread by hand: the scope alone does not wait for the
         // threads to be fully gone, and we are about to fork.

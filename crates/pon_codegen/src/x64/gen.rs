@@ -37,12 +37,14 @@ enum LocalHome {
 }
 
 struct TrapStub {
+    pad: Option<BlockId>,
     trap: u32,
     pos: Pos,
     jumps: Vec<usize>,
 }
 
 struct BoundsStub {
+    pad: Option<BlockId>,
     pos: Pos,
     /// Byte offset of jump into this stub.
     jump: usize,
@@ -79,6 +81,8 @@ struct XGen {
     relocs: Vec<Reloc>,
     strs: Vec<Vec<u8>>,
     unwind: Vec<(u32, u32)>,
+    pad: Option<BlockId>,
+    resumes: Vec<usize>,
     callers: Vec<Caller>,
 
     // Per-function layout
@@ -104,7 +108,7 @@ struct XGen {
     bounds_stubs: Vec<BoundsStub>,
     panic_jumps: Vec<usize>,
     bounds_jumps: Vec<usize>,
-    panic_bytes_jumps: Vec<usize>,
+    panic_bytes_jumps: Vec<(usize, Option<BlockId>)>,
     true_str: Option<u32>,
     false_str: Option<u32>,
     print_fmt: Vec<u8>,
@@ -116,6 +120,8 @@ impl XGen {
         self.relocs.clear();
         self.strs.clear();
         self.unwind.clear();
+        self.resumes.clear();
+        self.pad = None;
         self.callers.clear();
         self.local_homes.clear();
         self.unset_locals.clear();
@@ -142,7 +148,12 @@ impl XGen {
 
     fn call(&mut self, target: Target) {
         let at = call_rel32(&mut self.code, 0);
+        self.record_call();
         self.relocs.push(Reloc { at: at as u32, kind: RelocKind::Disp32, target });
+    }
+
+    fn record_call(&mut self) {
+        if pon_ir::cleanup() { self.unwind.push((self.here() as u32, self.pad.map_or(u32::MAX, |p| p.0))); }
     }
 
     fn addr(&mut self, dst: u8, target: Target) {
@@ -191,6 +202,10 @@ impl XGen {
         self.block_off.resize(f.blocks.len(), 0);
         for (bi, block) in f.blocks.iter().enumerate() {
             self.block_off[bi] = self.here();
+            self.pad = match block.term {
+                Term::Branch { cond, then, .. } if matches!(f.insts[cond.0 as usize], Inst::CallC { f: CFn::Landing, .. }) => Some(then),
+                _ => None,
+            };
             self.emit_block(f, bi as u32, block);
         }
 
@@ -209,7 +224,22 @@ impl XGen {
         ret(&mut self.code);
 
         // Cold trap / bounds / panic stubs.
+        self.pad = None;
         self.emit_stubs(f);
+        if pon_ir::cleanup() && (!self.unwind.is_empty() || !self.resumes.is_empty()) {
+            // A landing pad runs with the call's frame intact. Resume restores
+            // the caller exactly as a return would, leaving its PC on the stack.
+            let cold = self.here();
+            for at in self.resumes.drain(..) { patch_rel32(&mut self.code, at, cold); }
+            for (_, pad) in &mut self.unwind {
+                *pad = if *pad == u32::MAX { cold } else { self.block_off[*pad as usize] } as u32;
+            }
+            if sub_rsp > 0 { alu_ri(&mut self.code, Alu::Add, true, RSP, sub_rsp); }
+            for &r in self.saved_regs.iter().rev() { pop(&mut self.code, r); }
+            pop(&mut self.code, RBP);
+            let at = jmp_rel32(&mut self.code, 0);
+            self.relocs.push(Reloc { at: at as u32, kind: RelocKind::Disp32, target: Target::Runtime(Runtime::Unwind) });
+        }
 
         // Patch all block-to-block jumps.
         for (at, target) in std::mem::take(&mut self.block_fixups) {
@@ -720,10 +750,10 @@ impl XGen {
 
     fn emit_trap_jcc(&mut self, cc: Cc, trap: u32, pos: Pos) {
         let at = jcc_rel32(&mut self.code, cc, 0);
-        if let Some(s) = self.trap_stubs.iter_mut().rev().take(4).find(|s| s.trap == trap && s.pos == pos) {
+        if let Some(s) = self.trap_stubs.iter_mut().rev().take(4).find(|s| s.trap == trap && s.pos == pos && s.pad == self.pad) {
             s.jumps.push(at);
         } else {
-            self.trap_stubs.push(TrapStub { trap, pos, jumps: vec![at] });
+            self.trap_stubs.push(TrapStub { pad: self.pad, trap, pos, jumps: vec![at] });
         }
     }
 
@@ -1007,8 +1037,11 @@ impl XGen {
                 self.emit_call_args(f, call_args);
                 self.load_int(R11, fn_val);
                 call_reg(&mut self.code, R11);
+                self.record_call();
                 self.store_call_ret(i, *ret);
             }
+            Inst::CallC { f: CFn::Landing, .. } => {}
+            Inst::CallC { f: CFn::Resume, .. } => self.resumes.push(jmp_rel32(&mut self.code, 0)),
             Inst::CallC { f: cfn, args } => {
                 self.emit_call_args(f, args);
                 // Variadic C calls (`open`, `openat`, `fcntl`, `syscall`) require `al` = XMM arg count.
@@ -1018,7 +1051,12 @@ impl XGen {
                 } else {
                     mov_imm32(&mut self.code, false, RAX, n_fp);
                 }
-                let target = if *cfn == CFn::Abort { Target::Runtime(Runtime::Abort) } else { Target::Import(Import::C(*cfn)) };
+                let target = match cfn {
+                    CFn::Abort => Target::Runtime(Runtime::Abort),
+                    CFn::Block => Target::Runtime(Runtime::Block),
+                    CFn::Attempt => Target::Runtime(Runtime::Attempt),
+                    _ => Target::Import(Import::C(*cfn)),
+                };
                 self.call(target);
                 self.store_call_ret(i, cfn.sig().1);
             }
@@ -1123,7 +1161,7 @@ impl XGen {
                 };
                 self.alu(Alu::Cmp, true, index, len);
                 let jump = jcc_rel32(&mut self.code, Cc::AE, 0);
-                self.bounds_stubs.push(BoundsStub { pos: *pos, jump, index: Opnd::Reg(index), len });
+                self.bounds_stubs.push(BoundsStub { pad: self.pad, pos: *pos, jump, index: Opnd::Reg(index), len });
             }
             Inst::PrintVal { ty, a } => {
                 debug_assert!(ty.is_float());
@@ -1161,7 +1199,7 @@ impl XGen {
                 self.load_int(R9, *len);
                 self.emit_position(*pos);
                 let at = jmp_rel32(&mut self.code, 0);
-                self.panic_bytes_jumps.push(at);
+                self.panic_bytes_jumps.push((at, self.pad));
             }
             Inst::PrintStr(_) | Inst::PrintFixed { .. } => unreachable!("handled by emit_print_batch"),
         }
@@ -1883,6 +1921,7 @@ impl XGen {
     fn emit_term(&mut self, f: &IrFn, term: &Term, cc: Option<Cc>, next: BlockId) {
         match term {
             Term::Jump(target) => self.goto(*target, next),
+            Term::Branch { els, .. } if self.pad.is_some() => self.goto(*els, next),
             Term::Branch { cond, then, els } => {
                 let cc = cc.unwrap_or_else(|| {
                     let r = self.in_reg(RAX, *cond);
@@ -1941,8 +1980,13 @@ impl XGen {
             for j in s.jumps { patch_rel32(&mut self.code, j, here); }
             mov_imm32(&mut self.code, false, RDI, s.trap as i32);
             self.emit_position(s.pos);
-            let at = jmp_rel32(&mut self.code, 0);
-            self.panic_jumps.push(at);
+            if let Some(pad) = s.pad {
+                self.pad = Some(pad);
+                self.addr(RCX, Target::FnLine);
+                self.call(Target::Runtime(Runtime::Panic));
+                ud2(&mut self.code);
+                self.pad = None;
+            } else { self.panic_jumps.push(jmp_rel32(&mut self.code, 0)); }
         }
         if !self.panic_jumps.is_empty() {
             let tail = self.here();
@@ -1967,8 +2011,13 @@ impl XGen {
             }
             mov_rr(&mut self.code, true, R8, RCX);
             self.emit_position(s.pos);
-            let at = jmp_rel32(&mut self.code, 0);
-            self.bounds_jumps.push(at);
+            if let Some(pad) = s.pad {
+                self.pad = Some(pad);
+                self.addr(RCX, Target::FnLine);
+                self.call(Target::Runtime(Runtime::PanicBounds));
+                ud2(&mut self.code);
+                self.pad = None;
+            } else { self.bounds_jumps.push(jmp_rel32(&mut self.code, 0)); }
         }
         if !self.bounds_jumps.is_empty() {
             let tail = self.here();
@@ -1978,11 +2027,14 @@ impl XGen {
             ud2(&mut self.code);
         }
         if !self.panic_bytes_jumps.is_empty() {
-            let tail = self.here();
-            for j in std::mem::take(&mut self.panic_bytes_jumps) { patch_rel32(&mut self.code, j, tail); }
-            self.addr(RCX, Target::FnLine);
-            self.call(Target::Runtime(Runtime::PanicBytes));
-            ud2(&mut self.code);
+            for (j, pad) in std::mem::take(&mut self.panic_bytes_jumps) {
+                let tail = self.here();
+                patch_rel32(&mut self.code, j, tail);
+                self.pad = pad;
+                self.addr(RCX, Target::FnLine);
+                self.call(Target::Runtime(Runtime::PanicBytes));
+                ud2(&mut self.code);
+            }
         }
     }
 }

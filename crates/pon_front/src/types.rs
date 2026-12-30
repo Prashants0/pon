@@ -5,8 +5,8 @@
 //! Every function starts from nothing here and looks only at declarations, so
 //! the recorded list is complete, and what one function learns cannot differ
 //! from what another does.
-use crate::written::{Bound, Generics, ANON, FIRST, LINK, Lt, Of, STATIC, each_life};
-use crate::parse::{K, Parser};
+use crate::written::{Bound, Generics, ANON, ALWAYS_SO, FIRST, LINK, Lt, Of, STATIC, each_life};
+use crate::parse::{K, Parser, special};
 use crate::check::{Hold, Plan};
 use crate::instance::{self, Calls, Made, is_box};
 use crate::consts::Tree;
@@ -838,16 +838,25 @@ impl<'s> Types<'s> {
     pub fn is_ref(&self, t: Tv) -> bool { matches!(self.kind(t), Some(Kind::Ref | Kind::RefMut)) }
     /// Without a size, so only something behind a reference.
     pub fn is_unsized(&self, t: Tv) -> bool { if is_param(t) { self.param(t).loose } else { matches!(self.kind(t), Some(Kind::Slice | Kind::Str)) || self.as_struct(t).is_some_and(|s| s.object || is_std(s.sym) && matches!(self.sigs.name(s.sym), "Path" | "OsStr")) } }
+    /// What a raw pointer leads to, and whether it is a `*mut`.
+    pub fn raw_pointer(&self, t: Tv) -> Option<(Tv, bool)> {
+        let s = self.as_struct(t)?;
+        if !is_std(s.sym) { return None }
+        let mutable = match self.sigs.name(s.sym) { "RawConst" => false, "RawMut" => true, _ => return None };
+        Some((self.vars.find(s.args[0]), mutable))
+    }
+    /// `*const elem`
+    pub fn raw_const(&mut self, elem: Tv) -> Tv { crate::instance::std_item("RawConst").and_then(|(sym, _)| self.with(sym, vec![elem]).ok()).unwrap_or(ERR) }
     /// What a `Box` holds. That is the field `BOXED` of it, which is not in the `Box` itself, but at the
     /// address there. Everything else treats it as any other field.
     pub fn boxed(&self, t: Tv) -> Option<Tv> { self.as_struct(t).filter(|s| is_box(s.sym)).map(|s| self.vars.find(s.args[0])) }
     /// What such a `Box`, `Rc` or `Weak` leads to, and which of them it is.
     pub fn owner(&self, t: Tv) -> Option<(SymId, Tv)> {
-        let s = self.as_struct(t).filter(|s| is_std(s.sym) && (is_box(s.sym) || matches!(self.sigs.name(s.sym), "Rc" | "Weak")))?;
+        let s = self.as_struct(t).filter(|s| is_std(s.sym) && (is_box(s.sym) || matches!(self.sigs.name(s.sym), "Rc" | "Weak" | "Arc" | "ArcWeak")))?;
         Some((s.sym, self.vars.find(s.args[0])))
     }
     /// Is it text with an owner, or a reference to text? All of them consist of an address and the length at the end.
-    pub fn holds_text(&self, t: Tv) -> bool { matches!(t, STRING | REF_STR) || self.owner(t).is_some_and(|o| o.1 == STR && self.sigs.name(o.0) != "Weak") }
+    pub fn holds_text(&self, t: Tv) -> bool { matches!(t, STRING | REF_STR) || self.owner(t).is_some_and(|o| o.1 == STR && !matches!(self.sigs.name(o.0), "Weak" | "ArcWeak")) }
     /// The number of the field with this name.
     pub fn field_named(&self, s: &Struct, name: &[u8]) -> Option<usize> {
         self.fields_of(s).iter().position(|f| f.name.as_bytes() == name && (!f.private || self.frame.std))
@@ -888,8 +897,86 @@ impl<'s> Types<'s> {
         place | self.iterator_kind(t) | if self.is_weightless(vars, t) { 8 } else { 0 } | if self.is_counted(vars, t) { 128 } else { 0 } | if self.tells(vars, t, false) { 16 } else { 0 } | if self.tells(vars, t, true) { 32 } else { 0 } | if self.holds_cell(vars, t) { 256 } else { 0 }
             | if self.needs_drop(vars, t) { 512 } else { 0 } | repr << 10
     }
+    /// The answers to `special::LOUD` and what follows it.
+    pub fn answer(&self, vars: &Vars, op: u8, t: Tv) -> bool {
+        match op {
+            special::LOUD => self.observable_drop(vars, t),
+            special::UNWINDS => pon_ir::cleanup(),
+            special::CAREFUL => [Known::Clone, Known::PartialEq, Known::PartialOrd, Known::Ord].iter().any(|k| self.custom(vars, t, *k))
+                || self.any(vars, t, &|t| self.as_struct(t).is_some_and(|s| is_std(s.sym) && self.sigs.name(s.sym) == "RefCell")),
+            _ => {
+                let &[from, to] = self.parts(t, Kind::Tuple) else { return false };
+                let Some(from) = self.collected_from(from) else { return false };
+                let (from, to) = (self.layout(vars, vars.settle(from)), self.layout(vars, vars.settle(to)));
+                from.size >= to.size && to.size > 0 && from.align >= to.align
+            }
+        }
+    }
+    /// Are the size and alignment of this type the same with rustc?
+    pub fn laid_as_in_rust(&self, t: Tv) -> bool {
+        let l = self.layout(&self.vars, t);
+        self.size_in_rust(t, 0) == Some((l.size, l.align as u64))
+    }
+    /// These, if that is certain.
+    fn size_in_rust(&self, t: Tv, depth: u32) -> Option<(u64, u64)> {
+        if depth > 20 { return None }
+        let t = self.vars.settle(t);
+        let words = |t: Tv| Some((8 + 8 * self.is_unsized(self.vars.settle(t)) as u64, 8));
+        // The fields one after another, or in the order that needs the least room.
+        let all = |parts: &[Tv], ordered: bool| {
+            let (mut end, mut sum, mut align) = (0u64, 0u64, 1);
+            for p in parts {
+                let (s, a) = self.size_in_rust(*p, depth + 1)?;
+                (end, sum, align) = (end.next_multiple_of(a) + s, sum + s, align.max(a));
+            }
+            Some((if ordered { end } else { sum }.next_multiple_of(align), align))
+        };
+        if let Some(s) = self.as_struct(t) {
+            if s.object || s.closure.is_some() || s.marked() { return None }
+            if is_std(s.sym) {
+                let name = self.sigs.name(s.sym);
+                return match name {
+                    "Box" | "Rc" | "Arc" => words(s.args[0]),
+                    "RawConst" | "RawMut" | "NonNull" => Some((8, 8)),
+                    "Cell" | "UnsafeCell" | "MaybeUninit" | "ManuallyDrop" | "Reverse" => self.size_in_rust(s.args[0], depth + 1),
+                    "PhantomData" => Some((0, 1)),
+                    "FnPointer" => Some((8, 8)),
+                    "Ordering" => Some((1, 1)),
+                    _ if name.starts_with("Atomic") && name != "AtomicOrdering" => { let l = self.layout(&self.vars, t); Some((l.size, l.align as u64)) }
+                    _ => None,
+                }
+            }
+            let Some(Sig::Struct(sig)) = self.sigs.signature(s.sym) else { return None };
+            let fields: Vec<Tv> = self.fields_of(s).iter().map(|f| f.ty).collect();
+            let Some(variants) = &sig.variants else { return if sig.laid & 8 != 0 { None } else { all(&fields, sig.laid & crate::item::C != 0) } };
+            let plain = fields.is_empty() && variants.iter().all(|v| v.number.is_none()) && (2..=256).contains(&variants.len());
+            return match sig.laid { 0 if plain => Some((1, 1)), 16 if plain => { let ty = machine(sig.numbers as Tv); Some((ty.size() as u64, ty.size() as u64)) } _ => None }
+        }
+        let Some(d) = self.get(t) else {
+            if is_param(t) || is_var(t) || t >= PRIMS { return None }
+            let l = self.layout(&self.vars, t);
+            return Some((l.size, l.align as u64))
+        };
+        match d.kind {
+            Kind::Vec | Kind::String => Some((24, 8)),
+            Kind::RefStr => Some((16, 8)),
+            Kind::Ref | Kind::RefMut => words(d.elem),
+            Kind::Array => { let (s, a) = self.size_in_rust(d.elem, depth + 1)?; Some((s.checked_mul(d.len)?, a)) }
+            Kind::Tuple => all(self.parts_of(d), false),
+            Kind::Option => {
+                let of = self.vars.settle(self.parts_of(d)[0]);
+                // Whatever has a value that it cannot have holds the `None` too.
+                let full = |t: Tv| t < PRIMS && t != BOOL && t != CHAR && t != UNIT || self.raw_pointer(t).is_some();
+                let inner = match self.get(of) { Some(d) if d.kind == Kind::Array && d.len > 0 => self.vars.settle(d.elem), _ => of };
+                if !full(inner) { return None }
+                let (s, a) = self.size_in_rust(of, depth + 1)?;
+                Some((s + a, a))
+            }
+            _ => None,
+        }
+    }
     /// Only what says that a value with a `drop` is still there takes room in it.
-    fn is_weightless(&self, vars: &Vars, t: Tv) -> bool {
+    pub fn is_weightless(&self, vars: &Vars, t: Tv) -> bool {
         if self.is_unsized(t) { return false }
         if self.layout(vars, t).size == 0 { return true }
         if let Some(s) = self.as_struct(t) { return !s.object && s.variants.is_none_or(|(from, to)| to - from < 2) && self.fields_of(s).iter().all(|f| self.is_weightless(vars, vars.settle(f.ty))) }
@@ -1000,6 +1087,20 @@ impl<'s> Types<'s> {
         }
     }
 
+    /// The type of the elements of the vector in whose memory Rust puts what this iterator gives, if it is one.
+    pub fn collected_from(&self, t: Tv) -> Option<Tv> {
+        let Some(s) = self.as_struct(t).filter(|s| crate::is_std(s.sym)) else {
+            return self.get(t).filter(|d| d.kind == Kind::RefMut).and_then(|d| self.collected_from(d.elem));
+        };
+        match self.sigs.name(s.sym) {
+            "IntoIter" => Some(s.args[0]),
+            "Map" | "Filter" | "FilterMap" | "Enumerate" | "Inspect" | "Skip" | "SkipWhile" | "Take" | "TakeWhile" | "MapWhile" | "Scan" | "Zip" => self.collected_from(s.args[0]),
+            // The first argument is the lifetime of what failed or the iterator.
+            "Shunt" => s.args.iter().find_map(|a| self.collected_from(*a)),
+            _ => None,
+        }
+    }
+
     /// Has it this trait? Lists take most of them over from their elements, and `&` from what it
     /// leads to. Open types count as numbers.
     pub fn has(&self, vars: &Vars, t: Tv, k: Known) -> bool {
@@ -1070,7 +1171,7 @@ impl<'s> Types<'s> {
                 _ => { let parts = self.parts_of(d); return self.is_many(parts) || parts.iter().any(|p| self.owns(vars, *p)) }
             }
         }
-        self.as_struct(t).map_or(is_param(t), |s| s.owns || s.custom & Known::Drop.bit() != 0 || (s.closure.is_some() || !s.args.is_empty()) && { let all = self.fields_of(s); all.len() > 1 && self.is_enough(1) || all.iter().any(|f| self.owns(vars, f.ty)) })
+        self.as_struct(t).map_or(is_param(t), |s| !self.never_drops(s) && (s.owns || s.custom & Known::Drop.bit() != 0 || (s.closure.is_some() || !s.args.is_empty()) && { let all = self.fields_of(s); all.len() > 1 && self.is_enough(1) || all.iter().any(|f| self.owns(vars, f.ty)) }))
     }
     /// Matches `std::mem::needs_drop::<T>()`, including unsized slices and trait objects.
     pub fn needs_drop(&self, vars: &Vars, t: Tv) -> bool {
@@ -1085,14 +1186,21 @@ impl<'s> Types<'s> {
         self.owns(vars, t)
     }
 
+    /// Does what is in it stay when it goes away?
+    pub fn never_drops(&self, s: &Struct) -> bool { is_std(s.sym) && matches!(self.sigs.name(s.sym), "ManuallyDrop" | "MaybeUninit") }
     /// Can it be seen when a value of this type goes away? There is a `drop` of the program in it, or there may be, or
     /// something of the library that others count or wait for.
     pub fn is_loud(&self, vars: &Vars, t: Tv) -> bool { self.customs && self.loud_in(vars, t, &mut vec![]) }
+    /// During unwinding, other destructors can still observe shared counts,
+    /// dynamic borrows, or effects of a buffered writer.
+    pub fn observable_drop(&self, vars: &Vars, t: Tv) -> bool {
+        self.loud_in(vars, t, &mut vec![])
+    }
     fn loud_in(&self, vars: &Vars, t: Tv, seen: &mut Vec<Tv>) -> bool {
         let t = vars.settle(t);
         if t < STRUCT || seen.contains(&t) { return false }
         seen.push(t);
-        if let Some(s) = self.as_struct(t) { return s.object || s.marked() || is_std(s.sym) && matches!(self.sigs.name(s.sym), "Rc" | "Weak" | "Ref" | "RefMut" | "BufWriter") || s.args.iter().any(|a| self.loud_in(vars, *a, seen)) || self.fields_of(s).iter().any(|f| self.loud_in(vars, f.ty, seen)) }
+        if let Some(s) = self.as_struct(t) { return !self.never_drops(s) && (s.object || s.marked() || is_std(s.sym) && matches!(self.sigs.name(s.sym), "Arc" | "ArcWeak" | "MutexGuard" | "RwLockReadGuard" | "RwLockWriteGuard" | "FinishOnce" | "Sender" | "SyncSender" | "Receiver" | "JoinHandle" | "Rc" | "Weak" | "Ref" | "RefMut" | "BufWriter" | "LineWriter" | "File" | "Child" | "ReadDir" | "SysActions" | "SysAttrs" | "CopyState" | "PeekMut" | "Gap" | "HashGap" | "Hole" | "Later" | "Mend" | "Keep" | "Rest" | "StdinLock" | "StdoutLock" | "StderrLock") || s.args.iter().any(|a| self.loud_in(vars, *a, seen)) || self.fields_of(s).iter().any(|f| self.loud_in(vars, f.ty, seen))) }
         let Some(d) = self.get(t).filter(|_| !self.is_ref(t)) else { return false };
         if d.kind.is_compound() { self.parts_of(d).iter().any(|p| self.loud_in(vars, *p, seen)) } else { self.loud_in(vars, d.elem, seen) }
     }
@@ -1311,6 +1419,9 @@ impl<'s> Types<'s> {
     pub fn show(&self, vars: &Vars, t: Tv) -> String {
         let t = vars.find(t);
         if t < PRIMS { return prim_name(t).into() }
+        if let Some((elem, mutable)) = self.raw_pointer(t) {
+            return format!("*{} {}", if mutable { "mut" } else { "const" }, self.show(vars, elem));
+        }
         if self.is_enough(16) { return "..".into() }
         if let Some(s) = self.as_struct(t) {
             if s.closure.is_some() && !s.args.is_empty() {
@@ -1552,7 +1663,7 @@ impl<'s> Types<'s> {
         let (given, count) = of.map_or((0, 0), |o| (o.lives.len(), o.args.len()));
         let std_name = if instance::is_std(sym) { self.sigs.name(sym) } else { "" };
         let default_unit = count == 1 && types == 2 && std_name == "ControlFlow";
-        let default_fn = count == 1 && types == 2 && std_name == "LazyCell";
+        let default_fn = count == 1 && types == 2 && matches!(std_name, "LazyCell" | "LazyLock");
         if (count != types && !default_unit && !default_fn) || given != lives && !(given == 0 && at == At::Fn) {
             return Err(Self::miscounted(name, [types, count, lives, given]));
         }
@@ -1630,7 +1741,7 @@ impl<'s> Types<'s> {
             // Those that it declares itself are nobody else's.
             Type::Pointer(_) => out.extend(t.lifetimes()),
             Type::Dyn(of) if of.0.is_call() => out.extend(t.lifetimes()),
-            Type::Dyn(of) => { if of.1 != LINK { out.push(of.1) } for p in of.0.parts() { self.lifetimes(p, out) } }
+            Type::Dyn(of) => { if !matches!(of.1, LINK | ALWAYS_SO) { out.push(of.1) } for p in of.0.parts() { self.lifetimes(p, out) } }
             Type::Result(both) => { self.lifetimes(&both.0, out); self.lifetimes(&both.1, out) }
             Type::Named(name) => out.extend((0..self.lives_of(name)).map(|_| ANON)),
             Type::Of(of) => {
@@ -1978,7 +2089,7 @@ impl<'s> Types<'s> {
                 fine
             }
             Type::Dyn(of) => {
-                out.push(if of.1 == LINK { crate::written::STATIC } else { of.1 });
+                out.push(if matches!(of.1, LINK | ALWAYS_SO) { crate::written::STATIC } else { of.1 });
                 let i = out.len();
                 of.0.parts().fold(true, |c, p| self.lives_in(p, types, out) && c) && !(of.0.is_call() && out.len() > i)
             }
@@ -2505,8 +2616,8 @@ impl<'s> Types<'s> {
             let not_yet = |s: &Struct| is_std(s.sym) && !s.object && s.known & known.bit() == 0 && !match crate::instance::std_name(s.sym) {
                 "HashMap" | "HashSet" => matches!(known, Known::PartialOrd | Known::Ord | Known::Hash),
                 "Cell" | "RefCell" => known == Known::Hash,
-                "OnceCell" => matches!(known, Known::Copy | Known::PartialOrd | Known::Ord | Known::Hash),
-                "LazyCell" => matches!(known, Known::Clone | Known::Copy | Known::PartialEq | Known::Eq | Known::PartialOrd | Known::Ord | Known::Hash),
+                "OnceCell" | "OnceLock" => matches!(known, Known::Copy | Known::PartialOrd | Known::Ord | Known::Hash),
+                "LazyCell" | "LazyLock" => matches!(known, Known::Clone | Known::Copy | Known::PartialEq | Known::Eq | Known::PartialOrd | Known::Ord | Known::Hash),
                 "Permissions" => matches!(known, Known::Copy | Known::Default | Known::PartialOrd | Known::Ord | Known::Hash),
                 "DirBuilder" | "JoinPathsError" | "TcpStream" | "TcpListener" | "UdpSocket" | "Incoming" => matches!(known, Known::Clone | Known::Copy | Known::Default | Known::PartialEq | Known::Eq | Known::PartialOrd | Known::Ord | Known::Hash),
                 "Shutdown" => matches!(known, Known::Default | Known::PartialOrd | Known::Ord | Known::Hash),
@@ -2720,7 +2831,6 @@ impl<'s> Types<'s> {
                 // One of a type must name its lifetimes, and one that stands alone need not.
                 let of_type = matches!(self.look(crate::owner(self.sigs.name(sym))), Some((_, Sig::Struct(_))));
                 match self.resolve(&c.ty, "", if of_type { At::Field } else { At::Fn }) {
-                    Ok(t) if self.constant_refused(t) => diags.push(diag("unsupported", at.ty.0, at.ty.1, "constants of this type are not supported; use `&str`, an array or a slice such as `&[i32]`".into())),
                     Ok(t) if c.place && !matches!(self.auto_answer(t, SYNC), crate::traits::Answer::Yes(_)) => {
                         let m = format!("a `static` may be used by several threads at once, which `{}` does not allow", self.show(&self.vars, t));
                         diags.push(diag("missing-trait", at.ty.0, at.ty.1, m));
@@ -2734,8 +2844,6 @@ impl<'s> Types<'s> {
         if let ConstValue::Bits(_) = c.value { return diags }
         self.check_const(sym, t, at, src)
     }
-    /// Can a constant not have this type?
-    fn constant_refused(&self, t: Tv) -> bool { self.owns(&self.vars, t) }
     fn check_const(&mut self, sym: SymId, t: Tv, at: &ConstAt, src: &str) -> Vec<Diag> {
         let mut diags = vec![];
         self.consts.push((sym, State::Busy, ERR, 0));
@@ -2844,12 +2952,26 @@ impl Types<'_> {
                 continue;
             }
             if s.state != State::Done { return Wait }
+            // Once there is an `impl` for a type, what is in it does not matter.
+            if s.closure.is_none() && let Some(found) = self.marked(t, need) {
+                let Some(more) = found else { return No };
+                pending.extend(more);
+                continue;
+            }
             if let Some(i) = s.closure {
                 // Rechecked by flow after recording the actual captures.
                 if self.closures[i as usize].kind.is_none() { stable = false }
             } else if is_std(s.sym) {
                 match self.sigs.name(s.sym) {
-                    "Empty" => continue,
+                    "Empty" | "AtomicPtr" | "JoinHandle" | "Scope" | "ScopedJoinHandle" | "Thread" | "LocalKey" => continue,
+                    // More than one thread gets to what is in these.
+                    "Arc" | "ArcWeak" => { pending.extend([(s.args[0], SEND), (s.args[0], SYNC)]); continue }
+                    "RwLock" | "OnceLock" | "LazyLock" if need == SYNC => { pending.extend([(s.args[0], SEND), (s.args[0], SYNC)]); pending.extend(s.args.get(1).map(|f| (*f, SEND))); continue }
+                    // One at a time, whichever that is.
+                    "Mutex" | "Sender" | "SyncSender" => { pending.push((s.args[0], SEND)); continue }
+                    "Receiver" | "RwLock" | "OnceLock" | "LazyLock" if need == SEND => { pending.extend(s.args.iter().map(|t| (*t, SEND))); continue }
+                    // Whoever has locked it is who lets go of it.
+                    "MutexGuard" | "RwLockReadGuard" | "RwLockWriteGuard" | "MappedGuard" if need == SYNC => { pending.push((s.args[0], SYNC)); continue }
                     "StdinLock" if need == SYNC => continue,
                     // These handles own their descriptors or wrap owned data.
                     // Args and Vars deliberately remain non-Send and non-Sync.
@@ -2859,11 +2981,15 @@ impl Types<'_> {
                     "Path" | "PathBuf" | "PathDisplay" | "Permissions" | "ReadDir" | "SplitPaths" | "Duration" | "SystemTime" |
                     "SystemTimeError" | "Instant" | "TryFromFloatSecsError" | "FloatSecsKind" |
                     "Command" | "Child" | "ChildStdin" | "ChildStdout" | "ChildStderr" |
-                    "ExitCode" | "ExitStatus" | "Stdio" | "Output" |
+                    "ExitCode" | "ExitStatus" | "Stdio" | "Output" => {}
+                    "ManuallyDrop" | "MaybeUninit" | "SeekFrom" | "FnPointer" | "PrefixComponent" | "Component" | "Components" | "PathIter" | "StripPrefixError" | "Ancestors"
+                    | "HashIterMut" | "HashIntoIter" => {}
+                    "Cell" | "RefCell" | "UnsafeCell" | "OnceCell" | "LazyCell" if need == SEND => {}
+                    "TypeId" | "ThreadId" | "Builder" | "Condvar" | "SyncOnce" | "OnceState" | "Barrier" | "BarrierWaitResult" | "WaitTimeoutResult" | "PoisonError" | "TryLockError" | "AccessError"
+                    | "SendError" | "TrySendError" | "RecvError" | "TryRecvError" | "RecvTimeoutError" | "ChannelIter" | "ChannelTryIter" | "ChannelIntoIter" => {}
                     "AddrKind" | "AddrParseError" | "Incoming" | "OneSocketAddr" | "IpAddr" | "Ipv4Addr" | "Ipv6Addr" |
                     "Shutdown" | "SocketAddr" | "SocketAddrV4" | "SocketAddrV6" |
                     "TcpListener" | "TcpStream" | "UdpSocket" => {}
-                    "Cell" | "RefCell" | "OnceCell" | "LazyCell" if need == SEND => {}
                     "PhantomData" | "Box" => { pending.push((s.args[0], need)); continue }
                     "Discriminant" => continue,
                     // Library storage often uses integers in place of Rust's

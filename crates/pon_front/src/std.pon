@@ -1051,7 +1051,6 @@ impl<T> Debug for Discriminant<T> {
     }
 }
 pub fn discriminant<T>(v: &T) -> Discriminant<T> { Discriminant { tag: discrim_of(v), marker: [] } }
-pub fn black_box<T>(dummy: T) -> T { dummy }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum IntErrorKind { Empty, InvalidDigit, PosOverflow, NegOverflow, Zero }
@@ -1281,12 +1280,13 @@ pub trait Iterator {
         self.fold((), |_, x| if f(&x) { yes.extend(Some(x)) } else { no.extend(Some(x)) });
         (yes, no)
     }
-    fn unzip<A, B, P: Default + Extend<A>, Q: Default + Extend<B>>(mut self) -> (P, Q) where Self: Iterator<Item = (A, B)> {
-        let (mut left, mut right) = (P::default(), Q::default());
-        let _ = self.size_hint();
-        if kind_of::<Self>() & 16 != 0 { self.for_each(|(a, b)| { left.extend(Some(a)); right.extend(Some(b)) }); return (left, right) }
-        while let Some((a, b)) = self.next() { left.extend(Some(a)); right.extend(Some(b)) }
-        (left, right)
+    fn unzip<A, B, P: Default + Extend<A>, Q: Default + Extend<B>>(self) -> (P, Q) where Self: Iterator<Item = (A, B)> {
+        let mut all = (P::default(), Q::default());
+        let mut from = self;
+        let _ = from.size_hint();
+        if kind_of::<Self>() & 16 != 0 { from.for_each(|(a, b)| { all.0.extend(Some(a)); all.1.extend(Some(b)) }); return all }
+        while let Some((a, b)) = from.next() { all.0.extend(Some(a)); all.1.extend(Some(b)) }
+        all
     }
     fn eq<I: IntoIterator>(mut self, other: I) -> bool where Self::Item: PartialEq<I::Item> {
         let mut other = other.into_iter();
@@ -3177,6 +3177,7 @@ fn merge_sort<T, F: FnMut(&T, &T) -> bool>(v: &mut [T], mut less: F) {
         if i == n { return v.reverse() }
     }
     let more = lib::fresh(n * size);
+    on_panic(more);
     // To split, elements are compared with a copy of one of them: what `less` changes in it would be lost.
     split_sort::<T, F>(base, more, n, if kind_of::<T>() & 256 != 0 { 0 } else { 2 * n.ilog2() }, &mut less);
     free(more);
@@ -3188,6 +3189,7 @@ fn small_sort<T, F: FnMut(&T, &T) -> bool>(base: usize, n: usize, less: &mut F) 
         let mut at = base + i * size;
         if !less(refer(at), refer(at - size)) { continue }
         let x: T = read(at);
+        on_panic(x, at);
         loop {
             copy::<T>(at, at - size);
             at -= size;
@@ -3197,7 +3199,7 @@ fn small_sort<T, F: FnMut(&T, &T) -> bool>(base: usize, n: usize, less: &mut F) 
     }
 }
 /// Stable partition, with merge sort to bound the work and recursion on bad splits.
-/// Pon panics terminate the process, so no partially moved list can escape.
+/// If `less` panics, every element is still in the list once.
 fn split_sort<T, F: FnMut(&T, &T) -> bool>(base: usize, more: usize, n: usize, depth: u32, less: &mut F) {
     let size = step::<T>();
     if n > 16 && depth > 0 {
@@ -3212,6 +3214,8 @@ fn split_sort<T, F: FnMut(&T, &T) -> bool>(base: usize, more: usize, n: usize, d
         // The left list never overtakes the input. Both lists keep their
         // order even when comparisons disagree. Compare two at a time so
         // neither comparison has to wait for the other one's result.
+        {
+        on_panic(l, more, more, r);
         while at + size < base + n * size {
             let x = less(refer(at), refer(pivot));
             let y = less(refer(at + size), refer(pivot));
@@ -3229,6 +3233,7 @@ fn split_sort<T, F: FnMut(&T, &T) -> bool>(base: usize, more: usize, n: usize, d
             if less(refer(at), refer(pivot)) { copy::<T>(l, at); l += size }
             else { copy::<T>(r, at); r += size }
         }
+        }
         memcpy(l, more, r - more);
         let count = (l - base) / size;
         if count == 0 {
@@ -3236,10 +3241,13 @@ fn split_sort<T, F: FnMut(&T, &T) -> bool>(base: usize, more: usize, n: usize, d
             // The first pass left the list in its original order.
             copy::<T>(pivot, pick);
             (r, at) = (more, base);
+            {
+            on_panic(l, more, more, r);
             while at < base + n * size {
                 if less(refer(pivot), refer(at)) { copy::<T>(r, at); r += size }
                 else { copy::<T>(l, at); l += size }
                 at += size;
+            }
             }
             memcpy(l, more, r - more);
             if l != base {
@@ -3258,6 +3266,9 @@ fn split_sort<T, F: FnMut(&T, &T) -> bool>(base: usize, more: usize, n: usize, d
     split_sort::<T, F>(base, more, n / 2, 0, less);
     split_sort::<T, F>(mid, more, n - n / 2, 0, less);
     let (mut l, mut r, mut to) = (base, mid, more);
+    // First the rest of the left half behind what is merged, then all that back.
+    on_panic(base, more, base, r);
+    on_panic(to, l, l, mid);
     while l < mid && r < end {
         if less(refer(r), refer(l)) { copy::<T>(to, r); r += size }
         else { copy::<T>(to, l); l += size }
@@ -3280,6 +3291,7 @@ impl<T> Iterator for IntoIter<T> {
         let at = self.at;
         if at < self.end { self.at = at + 1; Some(read(address(&self.of[..]) + at * step::<T>())) } else { None }
     }
+    fn last(mut self) -> Option<T> { self.next_back() }
     fn size_hint(&self) -> (usize, Option<usize>) { let n = self.end - self.at; (n, Some(n)) }
 }
 impl<T> DoubleEndedIterator for IntoIter<T> {
@@ -3333,6 +3345,7 @@ impl<T, const N: usize> Iterator for ArrayIter<T, N> {
         let at = self.at;
         if at < self.end { self.at = at + 1; Some(read(address(&mut self.of) + at * step::<T>())) } else { None }
     }
+    fn last(mut self) -> Option<T> { self.next_back() }
     fn size_hint(&self) -> (usize, Option<usize>) { let n = self.end - self.at; (n, Some(n)) }
 }
 impl<T, const N: usize> DoubleEndedIterator for ArrayIter<T, N> {
@@ -3379,6 +3392,8 @@ impl<T> FromIterator<T> for Vec<T> {
     fn from_iter<I: IntoIterator<Item = T>>(from: I) -> Vec<T> {
         let mut from = from.into_iter();
         if kind_of::<I::IntoIter>() & 16 != 0 && (kind_of::<I::IntoIter>() & 1 != 0 && kind_of::<(I::IntoIter, T)>() & 64 == 0 || kind_of::<(I::IntoIter, T)>() & 128 != 0) { let mut all = Vec::with_capacity(from.size_hint().0); from.for_each(|x| all.push(x)); return all }
+        // Only if somebody can see it does the order matter in which all that goes away after a panic.
+        if unwinds() && (loud::<T>() || loud::<I::IntoIter>()) && !in_place::<(I::IntoIter, T)>() { return Vec::gather(from) }
         let Some(first) = from.next() else { return Vec::new() };
         let n = from.size_hint().0.saturating_add(1);
         let few = if elem_size::<T>() == 1 { 8 } else if elem_size::<T>() <= 1024 { 4 } else { 1 };
@@ -3388,12 +3403,32 @@ impl<T> FromIterator<T> for Vec<T> {
             if kind_of::<I::IntoIter>() & 1 == 0 && all.is_full() { all.reserve(from.size_hint().0.saturating_add(1)) }
             all.push(x)
         }
+        if unwinds() { drop(from) }
         all
     }
 }
 impl<T> Extend<T> for Vec<T> { fn extend<I: IntoIterator<Item = T>>(&mut self, more: I) { self.take_in(more.into_iter()) } }
 impl<'a, T: Copy + 'a> Extend<&'a T> for Vec<T> { fn extend<I: IntoIterator<Item = &'a T>>(&mut self, more: I) { self.take_in(more.into_iter().copied()) } }
+/// Puts the elements from `at` on, which are still to be looked at, behind the ones to keep. That is also done if the
+/// program panics when it looks at one or drops it.
+struct Gap<T> { list: usize, base: usize, kept: usize, at: usize, end: usize, of: [T; 0] }
+impl<T> Gap<T> {
+    fn new(list: &mut Vec<T>, first: usize) -> Gap<T> { Gap { base: address(&list[..]), kept: first, at: first, end: list.len(), list: address(list), of: [] } }
+    fn spot(&self, i: usize) -> usize { self.base + i * step::<T>() }
+    fn keep(&mut self) { if self.kept < self.at { copy::<T>(self.spot(self.kept), self.spot(self.at)) } self.kept += 1; self.at += 1 }
+    fn leave(&mut self) { self.at += 1; let x: T = read(self.spot(self.at - 1)); drop(x) }
+}
+impl<T> Drop for Gap<T> { fn drop(&mut self) { if self.kept < self.at { while self.at < self.end { self.keep() } store_usize(self.list + 16, self.kept) } } }
 impl<T> Vec<T> {
+    /// What is left in `more` goes away before what came, also after a panic.
+    fn gather<I: Iterator<Item = T>>(mut from: I) -> Vec<T> { match from.next() { Some(x) => Vec::begin(x, from), None => Vec::new() } }
+    fn begin<I: Iterator<Item = T>>(first: T, more: I) -> Vec<T> {
+        let (n, few) = (more.size_hint().0.saturating_add(1), if elem_size::<T>() == 1 { 8 } else { 4 });
+        let mut all = Vec::with_capacity(if kind_of::<I>() & 1 != 0 || n > few { n } else { few });
+        all.push(first);
+        all.filled(more)
+    }
+    fn filled<I: Iterator<Item = T>>(mut self, more: I) -> Vec<T> { self.take_in(more); self }
     fn take_in<I: Iterator<Item = T>>(&mut self, mut more: I) {
         if kind_of::<I>() & 1 != 0 { self.reserve(more.size_hint().0) }
         if kind_of::<I>() & 17 == 17 { return more.for_each(|x| self.push(x)) }
@@ -3410,6 +3445,11 @@ impl<T> Vec<T> {
     pub fn as_mut_slice(&mut self) -> &mut [T] { &mut self[..] }
     pub fn retain<F: FnMut(&T) -> bool>(&mut self, mut f: F) { self.retain_mut(|x| f(x)) }
     pub fn retain_mut<F: FnMut(&mut T) -> bool>(&mut self, mut f: F) {
+        if unwinds() {
+            let mut gap = Gap::new(self, 0);
+            while gap.at < gap.end { if f(refer(gap.spot(gap.at))) { gap.keep() } else { gap.leave() } }
+            return;
+        }
         let (mut kept, base, size) = (0, address(&self[..]), step::<T>());
         for i in 0..self.len() {
             if f(&mut self[i]) { if kept < i { self.swap(kept, i) } kept += 1 } else { let x: T = read(base + i * size); drop(x) }
@@ -3418,6 +3458,11 @@ impl<T> Vec<T> {
     }
     pub fn dedup_by<F: FnMut(&mut T, &mut T) -> bool>(&mut self, mut same: F) {
         if self.is_empty() { return }
+        if unwinds() {
+            let mut gap = Gap::new(self, 1);
+            while gap.at < gap.end { if same(refer(gap.spot(gap.at)), refer(gap.spot(gap.kept - 1))) { gap.leave() } else { gap.keep() } }
+            return;
+        }
         let (mut kept, base, size) = (1, address(&self[..]), step::<T>());
         for i in 1..self.len() {
             let (before, from) = self.split_at_mut(i);
@@ -3492,14 +3537,21 @@ impl<I: Iterator> DoubleEndedIterator for Splice<'_, I> { fn next_back(&mut self
 impl<I: Iterator> ExactSizeIterator for Splice<'_, I> {}
 impl<I: Iterator> Drop for Splice<'_, I> {
     fn drop(&mut self) {
-        while let Some(_) = self.removed.next() {}
+        // They go away in the opposite order, also if one of them or the iterator panics.
+        let mut replace: I = read(address(&self.replace));
+        let _back = Back::<I::Item> { vec: self.vec, tail: mem_take(&mut self.tail) };
+        let mut removed: IntoIter<I::Item> = read(address(&self.removed));
+        while let Some(_) = removed.next() {}
         let v: &mut Vec<I::Item> = refer(self.vec);
-        while let Some(x) = self.replace.next() { v.push(x); }
-        let tail = mem_take(&mut self.tail);
-        for x in tail { v.push(x); }
-        dropped::<IntoIter<I::Item>>(address(&self.removed), 1);
-        dropped::<I>(address(&self.replace), 1);
-        dropped::<Vec<I::Item>>(address(&self.tail), 1);
+        while let Some(x) = replace.next() { v.push(x); }
+    }
+}
+/// What stood after the part that `splice` replaces. It comes back in any case.
+struct Back<T> { vec: usize, tail: Vec<T> }
+impl<T> Drop for Back<T> {
+    fn drop(&mut self) {
+        let v: &mut Vec<T> = refer(self.vec);
+        for x in mem_take(&mut self.tail) { v.push(x); }
     }
 }
 pub struct ExtractIf<'a, T, F> { vec: usize, idx: usize, end: usize, del: usize, old_len: usize, pred: F, borrow: [&'a mut T; 0] }

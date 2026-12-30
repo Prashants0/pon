@@ -5,7 +5,7 @@ use super::*;
 use crate::builtin::{Arg, Gives, HOLDER, Needs};
 use crate::types::Kind as T;
 use crate::instance::is_std;
-use crate::written::{ANON, BOUND, FIRST, LINK, Lt, STATIC, TraitRef};
+use crate::written::{ANON, BOUND, ALWAYS_SO, FIRST, LINK, Lt, STATIC, TraitRef};
 use std::rc::Rc;
 
 /// The regions of a value: `n` of them in `Loans::pool`, from `at` on.
@@ -365,7 +365,7 @@ impl Flow<'_, '_, '_> {
             l if l >= BOUND && n.own => NOBODY,
             l if l >= BOUND && n.calls => EACH + (l - BOUND) as u32,
             l if l >= BOUND => self.declared_by_bound(l, n.at),
-            LINK => ALWAYS,
+            LINK | ALWAYS_SO => ALWAYS,
             l => n.named.get((l - FIRST) as usize).copied().unwrap_or_else(|| { self.unknown(n.at); ALWAYS }),
         }
     }
@@ -397,8 +397,8 @@ impl Flow<'_, '_, '_> {
                 let sym = self.known[i].0;
                 let Some(Sig::Struct(s)) = self.tt.sigs.signature(sym) else { i += 1; continue };
                 let mut new = Facts::default();
-                // Shared access permits writing T through either cell.
-                if is_std(sym) && matches!(self.tt.sigs.name(sym), "Cell" | "RefCell") { new.fixed_types = 1 }
+                // A cell or mutable pointer permits writes of T.
+                if is_std(sym) && matches!(self.tt.sigs.name(sym), "Cell" | "RefCell" | "UnsafeCell" | "RawMut" | "AtomicPtr") { new.fixed_types = 1 }
                 if let Some(g) = &s.generics {
                     // Longer than any other is for ever.
                     let any = |l: Lt| if l >= BOUND { STATIC } else { l };
@@ -418,14 +418,14 @@ impl Flow<'_, '_, '_> {
     fn lasts(&self, new: &mut Facts, t: &Type, l: Lt, std: bool) {
         let (mut lives, mut types) = (vec![], vec![]);
         crate::instance::components(self.tt.sigs, std, t, &mut lives, &mut types);
-        if l != STATIC && !(FIRST..LINK).contains(&l) { return }
-        for longer in lives { if (FIRST..LINK).contains(&longer) && longer != l { add(&mut new.longer, (longer, l)) } }
+        if l != STATIC && !(FIRST..ALWAYS_SO).contains(&l) { return }
+        for longer in lives { if (FIRST..ALWAYS_SO).contains(&longer) && longer != l { add(&mut new.longer, (longer, l)) } }
         for t in types { add(&mut new.lasting, (t, l)) }
     }
     /// What one field adds to that.
     fn learn(&mut self, t: &Type, both: bool, std: bool, new: &mut Facts) {
         let t = &*crate::instance::expand_alias(self.tt.sigs, std, t);
-        let mark = |new: &mut Facts, l: Lt, both: bool| if both && (FIRST..LINK).contains(&l) { new.fixed |= 1 << (l - FIRST) };
+        let mark = |new: &mut Facts, l: Lt, both: bool| if both && (FIRST..ALWAYS_SO).contains(&l) { new.fixed |= 1 << (l - FIRST) };
         match t {
             Type::Ref(l, inner) | Type::RefMut(l, inner) => {
                 mark(new, *l, both || matches!((t, &**inner), (Type::RefMut(..), Type::Dyn(of)) if of.1 == LINK));
@@ -456,9 +456,9 @@ impl Flow<'_, '_, '_> {
                 if is_struct && !self.known.iter().any(|k| k.0 == sym) { self.known.push((sym, Rc::default())) }
                 let known = self.known.iter().find(|k| k.0 == sym).map(|k| k.1.clone()).unwrap_or_default();
                 for (i, l) in of.lives.iter().enumerate() { mark(new, *l, both || !is_struct || known.fixed >> i & 1 != 0) }
-                let life = |l: Lt| if !(FIRST..LINK).contains(&l) { Some(l) } else { of.lives.get((l - FIRST) as usize).copied() };
+                let life = |l: Lt| if !(FIRST..ALWAYS_SO).contains(&l) { Some(l) } else { of.lives.get((l - FIRST) as usize).copied() };
                 for (a, b) in &known.longer {
-                    if let (Some(a), Some(b)) = (life(*a), life(*b)) && (FIRST..LINK).contains(&a) && ((FIRST..LINK).contains(&b) || b == STATIC) && a != b { add(&mut new.longer, (a, b)) }
+                    if let (Some(a), Some(b)) = (life(*a), life(*b)) && (FIRST..ALWAYS_SO).contains(&a) && ((FIRST..ALWAYS_SO).contains(&b) || b == STATIC) && a != b { add(&mut new.longer, (a, b)) }
                 }
                 for (t, l) in &known.lasting { if let Some(l) = life(*l) { self.lasts(new, &crate::instance::subst_type(t, &of.lives, &of.args), l, std) } }
                 for (i, a) in of.args.iter().enumerate() { self.learn(a, both || !is_struct || known.fixed_types >> i & 1 != 0, std, new) }

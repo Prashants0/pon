@@ -29,6 +29,7 @@ mod known;
 mod list;
 mod object;
 mod own;
+mod unwind;
 mod table;
 mod text;
 mod wide;
@@ -152,6 +153,8 @@ enum Rest {
     Panic(u32, Pos),
     /// Free this, then go on there.
     Free(What, Label),
+    Cleanup(What, Label),
+    Resume,
     /// Panic with what this function makes of the arguments.
     Message(SymId, Vec<Held>, Pos),
     /// Panic because "`what` index (is `i`) should be `than` len (is `n`)".
@@ -197,15 +200,28 @@ struct Lower<'l, 'a, 's> {
     block_depth: u32,
     loops: List<LoopTo>,
     /// Blocks to place at the end, and the `depth` they have.
-    rest: Vec<(Label, u32, Rest)>,
+    /// The last is where a panic there goes.
+    rest: Vec<(Label, u32, Rest, Option<Label>)>,
+    /// Where the code is that hands a panic on, after all that has to be freed.
+    resume: Option<Label>,
+    /// Where a panic goes after what is in `drops`: something is still to be freed that is not in there.
+    beyond: Option<Label>,
+    raw_access: bool,
+    /// Does a panic free what is alive? The same for the whole function.
+    cleanup: bool,
+    /// An expression at whose end its temporary values go away, which is the next to be looked at, and whether the
+    /// one that is looked at is like that.
+    ends: u32, top: bool,
+    cleaning: bool,
+    sites: Vec<(u32, Label)>,
     /// What must be freed when the scope is left that it belongs to, oldest first.
     drops: Vec<Owned>,
     /// The values that go away in pieces, if there was one.
     cuts: Option<Box<Cuts>>,
+    /// Plans that parts of those go away by, see `What::Plan`.
+    plans: Vec<Rc<Plan>>,
     /// Where the innermost scope of temporary values begins in `drops`.
     floor: usize,
-    /// Current block tail / condition expression when it contains a jump (for edition 2024 drop order).
-    tail: u32,
     /// Where the function returns after freeing something, and the local with the result.
     ret_label: Option<(Label, Option<Local>)>,
     /// The same for the end of the function, where that frees something differently than a `return`.
@@ -241,6 +257,8 @@ struct Lower<'l, 'a, 's> {
     /// Flags to assume of every node: the function has effects that the parser
     /// could not see.
     assume: u8,
+    /// Something never runs, and what it calls need not be there.
+    skipped: bool,
     /// A function that is called cannot be, which its declaration reports.
     too_many: bool,
 }
@@ -354,8 +372,7 @@ fn closure(p: &mut Parser, c: &mut Checked, tt: &mut Types, k: usize, at: (u32, 
     // Unlike variables, parts of a value go away in their order.
     l.drops.reverse();
     for (t, d) in params.drain(1..) { l.settle_in(d, t, true) }
-    l.tail = body;
-    l.expr(body, To::Return);
+    l.whole(body, To::Return);
     l.end(Term::Unreachable);
     let mut low = l.finished(sym, count, promises)?;
     for i in &low.ir.insts { if let Inst::Call { callee, .. } | Inst::FnAddr(callee) = i && !low.callees.contains(callee) { low.callees.push(*callee) } }
@@ -407,7 +424,13 @@ fn help(mut l: Lower, sym: SymId, t: Tv, which: Helper) -> Option<Lowered> {
             None => l.drop_fields(a, t),
             Some((off, scalar)) => {
                 let at = Lower::part(a, off, scalar);
-                l.if_set(at, |l| { l.ask_trait(Known::Drop, "drop", t, &[a], None); l.drop_fields(a, t) });
+                l.if_set(at, |l| {
+                    let base = l.drops.len();
+                    if l.cleanup { l.own_what(What::Fields(a, t)) }
+                    l.ask_trait(Known::Drop, "drop", t, &[a], None);
+                    l.drops.truncate(base);
+                    l.drop_fields(a, t)
+                });
             }
         },
         Helper::Clone => {
@@ -466,11 +489,18 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
         let (mut promises, mut first) = (vec![], Place::Zero);
         if let Place::Ptr(at, _) = self.ret_to { promises.push(Promise { param: at.0, size: result.size as u32, unique: true, out: true }) }
         for (i, &(t, d)) in params.iter().enumerate() {
-            if let Some(d) = self.tt.get(t) && self.tt.is_ref(t) && !self.is_wide(t) && self.layout(d.elem).size > 0 && (d.kind == Kind::RefMut || !self.tt.holds_cell(&self.c.vars, d.elem)) {
-                promises.push(Promise { param: self.locals.len() as u32, size: self.layout(d.elem).size as u32, unique: d.kind == Kind::RefMut, out: false });
+            if let Some(d) = self.tt.get(t) && self.tt.is_ref(t) {
+                // Two shared cells can be views of the same bytes, including
+                // in the library routines that access them by integer address.
+                if d.kind == Kind::Ref && self.tt.holds_cell(&self.c.vars, d.elem) {
+                    self.raw_access = true;
+                } else if !self.is_wide(t) && self.layout(d.elem).size > 0 {
+                    promises.push(Promise { param: self.locals.len() as u32, size: self.layout(d.elem).size as u32, unique: d.kind == Kind::RefMut, out: false });
+                }
             }
             let p = self.param(t, whole >> i & 1 != 0);
             if i == 0 { first = p }
+            self.raw_access |= self.tt.raw_pointer(t).is_some() || self.tt.as_struct(t).is_some_and(|s| crate::is_std(s.sym) && self.tt.sigs.name(s.sym) == "NonNull");
             if d != NONE { self.homes[d as usize] = p }
         }
         let count = self.locals.len() as u32;
@@ -486,6 +516,7 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
                 let p = Place::Ptr(at, 0);
                 if d != NONE { self.homes[d as usize] = p }
                 if i == 0 { first = p }
+            self.raw_access |= self.tt.raw_pointer(t).is_some() || self.tt.as_struct(t).is_some_and(|s| crate::is_std(s.sym) && self.tt.sigs.name(s.sym) == "NonNull");
             }
         }
         if self.outcome.is_some() { self.ret_to = self.new_place(ret, false) }
@@ -530,8 +561,8 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
             labels: List::with_room(n / 6 + 4),
             slots: Vec::new(),
             dead: false, start: 0, depth: 0, block_depth: 0,
-            loops: List::with_room(4), rest: Vec::new(), drops: Vec::new(), cuts: None, floor: 0, tail: NONE, held: Vec::new(), fail: None, spine: List::with_room(8), lent: Vec::new(), texts: Vec::new(), tables: Vec::new(), params: 0,
-            fn_line, col, ret_to: Place::Zero, outcome: None, returned: UNIT, shapes: RefCell::default(), ret_label: None, end_label: None, early: false, ret: Ty::Unit, too_many: false,
+            loops: List::with_room(4), rest: Vec::new(), resume: None, beyond: None, raw_access: false, cleanup: pon_ir::cleanup(), cleaning: false, ends: NONE, top: false, sites: vec![], drops: Vec::new(), cuts: None, plans: Vec::new(), floor: 0, held: Vec::new(), fail: None, spine: List::with_room(8), lent: Vec::new(), texts: Vec::new(), tables: Vec::new(), params: 0,
+            fn_line, col, ret_to: Place::Zero, outcome: None, returned: UNIT, shapes: RefCell::default(), ret_label: None, end_label: None, early: false, ret: Ty::Unit, too_many: false, skipped: false,
             ret_ref: None, refs: c.keeps, lasting: NONE, vary: vec![],
             sigs: tt.sigs, p, c, tt,
         }
@@ -541,7 +572,12 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
         if let Some(t) = self.outcome { self.tell_outcome(t) }
         let mut i = 0;
         while i < self.rest.len() {
-            let (label, depth, rest) = std::mem::replace(&mut self.rest[i], (BlockId(0), 0, Rest::Panic(0, Pos::default())));
+            let (label, depth, rest, pad) = std::mem::replace(&mut self.rest[i], (BlockId(0), 0, Rest::Panic(0, Pos::default()), None));
+            if self.cleanup {
+                self.drops.clear();
+                self.cleaning = matches!(rest, Rest::Cleanup(..) | Rest::Resume);
+                self.beyond = pad;
+            }
             i += 1;
             self.depth = depth;
             self.place_label(label);
@@ -565,11 +601,18 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
         }
         if self.too_many { return None }
         if self.c.vars.2.get() || self.tt.is_over() { if !self.tt.is_over() { self.sigs.lose("a type in it is not known".into()) } return None }
-        let ir = IrFn {
+        let mut ir = IrFn {
+            raw_access: self.raw_access,
             sym, locals: self.locals, param_count, ret: self.ret, insts: self.insts.exact(), blocks: self.blocks.exact(), slots: self.slots, promises,
             strs: std::mem::take(&mut self.p.strs), tables: self.tables.into_iter().map(|t| t.2).collect(),
         };
-        let callees = std::mem::take(&mut self.c.callees).all;
+        if !self.sites.is_empty() { unwind::split(&mut ir, &self.sites, &self.labels) }
+        let mut callees = std::mem::take(&mut self.c.callees).all;
+        if self.skipped {
+            let mut called: Vec<SymId> = ir.insts.iter().filter_map(|i| match i { Inst::Call { callee, .. } | Inst::FnAddr(callee) => Some(*callee), _ => None }).collect();
+            called.extend(ir.tables.iter().flat_map(|t| t.funcs.iter().map(|f| f.1)));
+            callees.retain(|c| called.contains(c));
+        }
         Some(Lowered { ir, callees, uses: self.tt.all_uses() })
     }
     /// Report the outcome of a main function or test after dropping its locals.
@@ -612,7 +655,11 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
     fn remaining(&mut self, rest: Rest) {
         match rest {
             Rest::Panic(msg, pos) => self.end(Term::Panic { msg, pos }),
-            Rest::Free(what, next) => { self.free(what); self.forget_cuts(); self.jump(next) }
+            Rest::Resume => {
+                self.emit(Inst::CallC { f: CFn::Resume, args: vec![] });
+                self.end(Term::Unreachable);
+            }
+            Rest::Cleanup(what, next) | Rest::Free(what, next) => { self.free(what); self.forget_cuts(); self.jump(next) }
             Rest::Message(f, args, pos) => {
                 let out = self.new_slot(STRING);
                 let mut list = vec![self.address(out)];
@@ -656,12 +703,15 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
             }
         }
     }
-    fn later(&mut self, label: Label, rest: Rest) { self.rest.push((label, self.depth, rest)) }
+    fn later(&mut self, label: Label, rest: Rest) { self.delay(label, rest, self.drops.len()) }
 
     // -------------------------------------------- Emitting
 
     fn emit(&mut self, i: Inst) -> Value {
         if self.dead { return NO_VALUE }
+        if self.cleanup && !self.cleaning && (self.beyond.is_some() || !self.drops.is_empty()) && i.can_panic() && let Some(pad) = self.pad() {
+            self.sites.push((self.insts.len() as u32, pad));
+        }
         self.insts.push(i);
         Value(self.insts.len() as u32 - 1)
     }
@@ -681,9 +731,26 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
         if *l == UNUSED { *l = UNPLACED }
     }
 
+    /// Panic with a text of the program where rustc makes a `String` of it.
+    fn panic_with_text(&mut self, msg: u32, pos: Pos) {
+        let addr = self.emit(Inst::StrAddr(msg));
+        let len = self.constant(Ty::Usize, self.p.strs[msg as usize].len() as u64);
+        self.emit(Inst::PanicBytes { addr, len, pos });
+        self.end(Term::Unreachable);
+    }
+
     /// End the current block.
     fn end(&mut self, term: Term) {
         if self.dead { return }
+        // Rust's library makes these with what it knows of the error.
+        if let Term::Panic { msg, pos } = term && self.tt.frame.std && pon_ir::threads()
+            && ["RefCell already", "a Display implementation"].iter().any(|t| self.p.strs[msg as usize].starts_with(t)) { return self.panic_with_text(msg, pos) }
+        if self.cleanup && !self.cleaning && (self.beyond.is_some() || !self.drops.is_empty()) && let Term::Panic { msg, pos } = term {
+            let addr = self.emit(Inst::StrAddr(msg));
+            let len = self.constant(Ty::Usize, self.p.strs[msg as usize].len() as u64 | if pon_ir::threads() { pon_ir::LASTS } else { 0 });
+            self.emit(Inst::PanicBytes { addr, len, pos });
+            return self.end(Term::Unreachable);
+        }
         let mut jump = |t: &Label| {
             let l = &mut self.labels[t.0 as usize];
             if *l == UNUSED { *l = UNPLACED }
@@ -819,7 +886,19 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
 
     // -------------------------------------------- Expressions
 
+    /// Evaluate an expression at whose end its temporary values go away.
+    fn whole(&mut self, id: u32, to: To) -> Value {
+        self.ends = id;
+        self.expr(id, to)
+    }
     fn expr(&mut self, id: u32, to: To) -> Value {
+        let ends = std::mem::replace(&mut self.ends, NONE) == id;
+        let outer = std::mem::replace(&mut self.top, ends);
+        let v = self.expr_in(id, to);
+        self.top = outer;
+        v
+    }
+    fn expr_in(&mut self, id: u32, to: To) -> Value {
         let n = self.p.nodes[id as usize];
         if (self.refs || matches!(to, To::Ref(..))) && self.is_reference(self.c.ty(id)) && let Some(v) = self.reference(id, n, to) { return v }
         // A value that nobody wants goes away after all that is in the block.
@@ -860,7 +939,7 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
             K::Concat => return self.concat(id, to),
             K::Exit => return self.exit_expr(n),
             K::Raw => return self.raw(id, n, to),
-            K::Invoke => return self.invoke(id, n, to),
+            K::Invoke => return self.invoke(n, to),
             K::Object if self.is_reference(self.c.ty(id)) => { self.view(id); NO_VALUE }
             K::Closure | K::Point | K::Object | K::Struct | K::Array | K::Repeat | K::Tuple | K::Variant | K::Nothing => { self.build(id, n, to); return NO_VALUE }
             K::Match => return self.match_expr(id, n, to),
@@ -888,8 +967,8 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
             }
             K::Method => return self.method(id, n, to),
             K::Call if let Some(v) = self.write_at_once(id, n, to) => return v,
-            K::Call => return self.call(id, SymId(n.a), None, n, to),
-            K::Assign => { self.assign(id, n); NO_VALUE }
+            K::Call => return self.call(SymId(n.a), None, n, to),
+            K::Assign => { self.assign(n); NO_VALUE }
             K::AssignOp if is_128_ty(self.ty(n.a)) => { self.assign_op128(n); NO_VALUE }
             K::AssignOp => { self.assign_op(n); NO_VALUE }
             K::Block => return self.block(n, to),
@@ -1041,7 +1120,7 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
 
     /// A call of a value.
     #[inline(never)]
-    fn invoke(&mut self, id: u32, n: Node, to: To) -> Value {
+    fn invoke(&mut self, n: Node, to: To) -> Value {
         let of = match self.tt.get(self.ty(n.a)) { Some(d) if self.tt.is_ref(self.ty(n.a)) => self.c.vars.settle(d.elem), _ => self.ty(n.a) };
         // A `Box` of something that is called once goes along whole.
         let whole = self.tt.boxed(of);
@@ -1054,7 +1133,7 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
         // Of a pointer, the address is what is handed, and a `dyn` has a table.
         let callee = (whole.is_none() && !self.tt.is_pointer(of) && !self.tt.is_object(of)).then_some(sym);
         if let Some(sym) = callee { self.c.callees.add(sym); }
-        self.call_with(id, callee, (types, ret, u8::MAX), Some((n.a, owned)), n, to)
+        self.call_with(callee, (types, ret, u8::MAX), Some((n.a, owned)), n, to)
     }
 
     #[cold]
@@ -1544,8 +1623,8 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
     }
     /// A value that is about to be given away, evaluated before expressions with the
     /// flags `later`. `mem`: it needs an address, and the taker may change it.
-    fn given(&mut self, id: u32, t: Tv, later: u8, mem: bool) -> Gift { self.given_part(id, t, later, mem, false) }
-    fn given_part(&mut self, id: u32, t: Tv, later: u8, mem: bool, tail: bool) -> Gift {
+    fn given(&mut self, id: u32, t: Tv, later: u8, mem: bool) -> Gift {
+        let later = if self.cleanup { later | JUMP } else { later };
         let (owns, mut from) = (self.tt.owns(&self.c.vars, t), None);
         // Where a `&mut` leads is not where it is itself. What a later expression may leave behind is taken out now.
         if self.is_place(id) && later & ASG == 0 && !(owns && later & JUMP != 0) && !self.tt.is_ref(t) && (t != REF_STR || self.c.ty(id) == t) && (!mem || !self.tt.is_copy(&self.c.vars, t)) {
@@ -1559,7 +1638,7 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
             self.hand(from, t, To::Place(at), true);
         } else { self.expr_into(id, at, t) }
         let flight = owns && later & JUMP != 0;
-        if flight { if tail { self.own(at, t) } else { self.own_part(at, t) } }
+        if flight { self.own_part(at, t) }
         Gift { at, t, forget: false, flight, moved_id: NONE }
     }
     fn taken(&mut self, g: Gift) {
@@ -1576,11 +1655,10 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
         if to == To::Nowhere && self.tt.owns(&self.c.vars, t) { self.place(id, false); return }
         // If a later part leaves the function or loop, the earlier ones are freed. A value
         // that it takes along may go where this one should.
-        let (jumps, mut parts) = (self.flags(id) & JUMP != 0, vec![]);
-        let is_tail = jumps && id == self.tail;
+        let (jumps, mut parts) = (self.cleanup || self.flags(id) & JUMP != 0, vec![]);
         let aside = jumps && self.tt.owns(&self.c.vars, t);
         let p = if to == To::Nowhere { Place::Zero } else if aside { self.new_place(t, false) } else { self.target(to, t) };
-        let p = self.stable(p, n.flags | self.assume);
+        let p = self.stable(p, n.flags | self.assume | if jumps { CF } else { 0 });
         match n.kind {
             K::Struct | K::Tuple | K::Variant | K::Nothing | K::Closure => {
                 let shape = self.shape(t);
@@ -1594,7 +1672,7 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
                     } else { (first + i, self.p.extra[(n.a + i) as usize]) };
                     let (part, t) = self.field(p, t, k);
                     self.expr_into(e, part, t);
-                    if jumps && t >= STRUCT { if is_tail { self.own(part, t) } else { self.own_part(part, t) }; parts.push(part) }
+                    if jumps && t >= STRUCT { self.own_part(part, t); parts.push(part) }
                 }
                 if n.kind == K::Struct && n.op & REST != 0 { self.other_fields(n, p, t, shape.parts.len() as u32) }
             }
@@ -1615,7 +1693,7 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
                 for i in 0..n.b {
                     let part = Self::element(p, e, i as u64);
                     self.expr_into(self.p.extra[(n.a + i) as usize], part, elem);
-                    if jumps && elem >= STRUCT { if is_tail { self.own(part, elem) } else { self.own_part(part, elem) }; parts.push(part) }
+                    if jumps && elem >= STRUCT { self.own_part(part, elem); parts.push(part) }
                 }
             }
             _ => {
@@ -1733,7 +1811,7 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
             _ => false,
         }
     }
-    fn assign(&mut self, id: u32, n: Node) {
+    fn assign(&mut self, n: Node) {
         let target = self.p.nodes[n.a as usize];
         // Let a variable refer to something else.
         if self.tt.is_ref(self.c.ty(n.a)) { let to = self.raw_place(n.a, false); return self.expr_into(n.b, to, self.c.ty(n.a)) }
@@ -1751,13 +1829,20 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
             // What was there is freed once the new value is complete.
             let temp = self.new_place(t, false);
             self.expr_into(n.b, temp, t);
-            let flight = self.flags(n.a) & JUMP != 0;
-            if flight { if id == self.tail { self.own(temp, t) } else { self.own_part(temp, t) } }
+            let flight = self.cleanup || self.flags(n.a) & JUMP != 0;
+            if flight { self.own_part(temp, t) }
             let to = self.place(n.a, false);
             let to = self.stable(to, CF);
+            // If dropping the old value panics, Rust installs the replacement
+            // before outer cleanup observes the destination.
+            if self.cleanup {
+                self.disown(temp);
+                self.own_what(What::CopyBack(temp, to, t));
+            }
             self.drop_place(n.a, to, t);
+            if self.cleanup { self.drops.pop(); }
             self.copy(temp, to, t);
-            if flight { self.disown(temp) }
+            if flight && !self.cleanup { self.disown(temp) }
             return self.alive(to);
         }
         // The right side runs first, and may read what is assigned to.
@@ -1859,7 +1944,7 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
     // -------------------------------------------- Calls
 
     fn method(&mut self, id: u32, n: Node, to: To) -> Value {
-        if n.op >= method::BY_VALUE { return self.call(id, SymId(self.p.extra[n.b as usize - 1]), Some(n.a), n, to) }
+        if n.op >= method::BY_VALUE { return self.call(SymId(self.p.extra[n.b as usize - 1]), Some(n.a), n, to) }
         if n.op > method::LOG10 { return self.builtin(id, n, to) }
         if n.op < method::WRAPPING && is_128_ty(self.ty(n.a)) { return self.int_method128(id, n, to) }
         let ty = self.scalar(n.a);
@@ -1913,9 +1998,9 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
     }
 
     /// Call a function with the arguments of `n`, before which comes `this` for a method.
-    fn call(&mut self, id: u32, callee: SymId, this: Option<u32>, n: Node, to: To) -> Value {
+    fn call(&mut self, callee: SymId, this: Option<u32>, n: Node, to: To) -> Value {
         let Some(types) = self.header(callee) else { return NO_VALUE };
-        self.call_with(id, Some(callee), types, this.map(|id| (id, true)), n, to)
+        self.call_with(Some(callee), types, this.map(|id| (id, true)), n, to)
     }
     #[cold]
     fn too_many_args(&mut self, n: Node) -> Value {
@@ -1925,8 +2010,7 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
     }
     /// The same with these types of parameters and result, and the parameters that the result may lead to.
     /// The flag after `this` says whether the function owns that then. Without a callee, `this` is its address, or leads to a `dyn`.
-    fn call_with(&mut self, call_id: u32, callee: Option<SymId>, (types, ret, kept): ([Tv; 8], Tv, u8), this: Option<(u32, bool)>, n: Node, to: To) -> Value {
-        let is_tail = call_id == self.tail;
+    fn call_with(&mut self, callee: Option<SymId>, (types, ret, kept): ([Tv; 8], Tv, u8), this: Option<(u32, bool)>, n: Node, to: To) -> Value {
         let first = this.is_some() as usize;
         let count = n.c as usize + first;
         if count > types.len() { return self.too_many_args(n) }
@@ -1952,7 +2036,7 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
                 }
                 UNIT => { self.expr(id, To::Nowhere); Arg::None }
                 t if is_single(t) => Arg::Scalar(self.hold(id, later[i])),
-                t => self.argument(id, t, later[i], whole >> i & 1 != 0, kept >> i & 1 != 0, is_tail),
+                t => self.argument(id, t, later[i], whole >> i & 1 != 0, kept >> i & 1 != 0),
             };
         }
         let at = if n.kind == K::Method || n.kind == K::Call && n.b as usize >= NAME && self.p.extra[n.b as usize - NAME + 1] == 0 {
@@ -1989,12 +2073,31 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
             list.push(if table { self.emit(Inst::Load { ty: Ty::Usize, addr: at, off: 8 }) } else { at });
         }
         let caller = if !self.sigs.check_only && callee.is_some_and(|s| self.tracks_call(s)) { self.pos(at) } else { Pos::default() };
+        if self.cleanup {
+            for &a in args {
+                if let Arg::Scalars(g) | Arg::Whole(g) = a { self.taken(g) }
+            }
+        }
+        // On a panic, a temporary used as a mutable reference contains
+        // the current owner. Write it back before destroying the original.
+        let base = self.drops.len();
+        if self.cleanup && !self.cleaning {
+            for &a in args {
+                if let Arg::Lent(slot, home, t) = a { self.own_what(What::CopyBack(slot, home, t)) }
+            }
+            if boxed && let Some(at) = data {
+                let l = self.new_local(Ty::Usize);
+                self.emit(Inst::Set(l, at));
+                self.own_what(What::Allocation(l));
+            }
+        }
         let v = self.emit(match callee { Some(callee) => Inst::Call { callee, args: list.into(), ret: ty, caller }, None => Inst::CallAt { args: list.into(), ret: ty } });
+        self.drops.truncate(base);
         // What it held was used up.
         if boxed && let Some(at) = data { self.emit(Inst::CallC { f: CFn::Free, args: vec![at] }); }
         for &a in args {
             match a {
-                Arg::Scalars(g) | Arg::Whole(g) => self.taken(g),
+                Arg::Scalars(g) | Arg::Whole(g) if !self.cleanup => self.taken(g),
                 Arg::Lent(slot, home, t) => self.copy(slot, home, t),
                 _ => {}
             }
@@ -2053,7 +2156,7 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
 
     /// Evaluate an argument for a parameter that is not a scalar. `whole`: it is passed by address.
     /// `kept`: the result may lead to what it refers to.
-    fn argument(&mut self, id: u32, t: Tv, later: u8, whole: bool, kept: bool, tail: bool) -> Arg {
+    fn argument(&mut self, id: u32, t: Tv, later: u8, whole: bool, kept: bool) -> Arg {
         if whole && self.is_reference(t) {
             let pair = self.new_slot(t);
             let v = self.view(id);
@@ -2066,8 +2169,8 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
         let Some(d) = self.tt.get(t).filter(|_| self.tt.is_ref(t)) else {
             return match self.layout(t).scalars {
                 0 => { self.expr(id, To::Nowhere); Arg::None }
-                _ if whole => Arg::Whole(self.given_part(id, t, later, true, tail)),
-                _ => Arg::Scalars(self.given_part(id, t, later, false, tail)),
+                _ if whole => Arg::Whole(self.given(id, t, later, true)),
+                _ => Arg::Scalars(self.given(id, t, later, false)),
             };
         };
         if self.is_wide(t) { let v = self.view(id); return Arg::Slice(self.steady(v, later)) }
@@ -2103,6 +2206,9 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
             if n.kind != K::Let {
                 self.expr(s, To::Nowhere);
                 self.unwind(temps);
+                if n.kind == K::Raw {
+                    for o in &mut self.drops[temps..] { o.lasts = false }
+                }
                 continue;
             }
             if n.flags & WILD != 0 {
@@ -2112,14 +2218,13 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
             let t = self.c.vars.settle(self.c.decls[n.c as usize].ty);
             let home = self.variable(n.c);
             if n.b != NONE { self.expr_into(n.b, self.own_place(home, t), t) } else if t >= STRUCT { self.forget(home, t) }
-            self.unwind(temps);
-            for o in &mut self.drops[temps..] { o.lasts = false }
+            let from = self.drops.len();
             if t >= STRUCT { self.own_decl(n.c, home, t) }
+            let own = self.drops.split_off(from);
+            self.declared(temps, own);
         }
         self.scope();
-        let prev_tail = std::mem::replace(&mut self.tail, b.c);
-        let v = if b.c != NONE { self.expr(b.c, to) } else { self.finish(NO_VALUE, unit(to)) };
-        self.tail = prev_tail;
+        let v = if b.c != NONE { self.whole(b.c, to) } else { self.finish(NO_VALUE, unit(to)) };
         self.floor = floor;
         self.close(base, v, b.c, to)
     }
@@ -2162,9 +2267,7 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
         let (base, floor) = self.scope();
         if and { self.condition(n.a, more, short, base) } else { self.condition(n.a, short, more, base) }
         self.place_label(more);
-        let prev_tail = std::mem::replace(&mut self.tail, n.b);
         self.expr(n.b, used);
-        self.tail = prev_tail;
         self.unwind(base);
         self.floor = floor;
         self.jump(join);
@@ -2204,17 +2307,27 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
             K::Not => self.condition(n.a, no, yes, base),
             K::Bool => if n.a != 0 { self.jump(yes) } else { self.leave(base, no) },
             K::Is => self.fits(n, yes, no, base),
+            K::Raw if (special::LOUD..=special::IN_PLACE).contains(&n.op) => if self.known_now(n) { self.jump(yes) } else { self.leave(base, no) },
             K::Match => self.choose_between(n, Goal::Fork(yes, no, base)),
             _ => {
                 let (temps, floor) = self.scope();
-                let prev_tail = std::mem::replace(&mut self.tail, id);
-                let cond = self.expr(id, To::Value);
-                self.tail = prev_tail;
+                let cond = self.whole(id, To::Value);
                 let cond = self.close(temps, cond, id, To::Value);
                 self.floor = floor;
                 let no = self.way_out(base, no);
                 self.end(Term::Branch { cond, then: yes, els: no });
             }
+        }
+    }
+    /// The answer to a question of the library that is known while code is made.
+    fn settled(&self, id: u32) -> Option<bool> {
+        let n = self.p.nodes[id as usize];
+        match n.kind {
+            K::Raw if (special::LOUD..=special::IN_PLACE).contains(&n.op) => Some(self.known_now(n)),
+            K::And => if self.settled(n.a)? { self.settled(n.b) } else { Some(false) },
+            K::Or => if self.settled(n.a)? { Some(true) } else { self.settled(n.b) },
+            K::Not => self.settled(n.a).map(|x| !x),
+            _ => None,
         }
     }
     /// Free on the way from `label`, which begins here, to `to`.
@@ -2229,6 +2342,16 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
         let mut n = self.p.nodes[id as usize];
         let (base, floor) = self.scope();
         loop {
+            // Only the side that runs becomes code, and only what that calls is needed.
+            if self.tt.frame.std && let Some(first) = self.settled(n.a) {
+                self.skipped = true;
+                if first { self.expr(n.b, if n.c == NONE { unit(used) } else { used }); break }
+                if n.c == NONE { self.finish(NO_VALUE, unit(used)); break }
+                let e = self.p.nodes[n.c as usize];
+                if e.kind != K::If { self.expr(n.c, used); break }
+                n = e;
+                continue
+            }
             let (yes, no) = (self.label(), self.label());
             self.condition(n.a, yes, no, base);
             self.place_label(yes);

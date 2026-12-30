@@ -163,6 +163,11 @@ pub fn optimize_traced<'a>(
 fn run<'a>(
     f: &'a IrFn, body: &dyn Fn(SymId) -> Option<&'a IrFn>, uses: Option<&dyn Fn(SymId) -> Use>, o: Options, platform: Platform, trace: &mut dyn FnMut(&'static str, &Func),
 ) -> Optimized {
+    let mut watched = |n: &'static str, f: &Func| {
+        if pon_ir::cleanup() && cfg!(debug_assertions) && let Err(e) = pon_ssa::verify::landings(f) { panic!("{n}: {e}\n{}", print(f)) }
+        trace(n, f)
+    };
+    let trace: &mut dyn FnMut(&'static str, &Func) = &mut watched;
     let mut passes = o.passes;
     let (mut func, consulted, lent) = build::build(f, body, uses, o.overflow_checks, passes & pass::INLINE != 0, passes & pass::ROTATE != 0, passes & pass::TAIL != 0);
     trace("build", &func);

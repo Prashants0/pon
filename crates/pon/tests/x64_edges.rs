@@ -404,25 +404,27 @@ fn main() {
 }
 
 #[test]
-fn xk01_many_traps_linear_compile_and_xk02_refuses_unwind() {
+fn xk01_many_traps_linear_compile_and_xk02_unwinds() {
     let dir = std::env::temp_dir().join(format!("pon-xk-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let pon = env!("CARGO_BIN_EXE_pon");
 
-    // xk02: PON_TEST_UNWIND=1 is cleanly refused on x86-64 with `unsupported` (ARM64 supports it).
-    if cfg!(target_arch = "x86_64") {
-        let hello = dir.join("hello.rs");
-        std::fs::write(&hello, "fn main() { println!(\"hi\"); }\n").unwrap();
-        let out = Command::new(pon)
-            .args(["run", "--no-daemon"])
-            .arg(&hello)
-            .env("PON_TEST_UNWIND", "1")
-            .output()
-            .unwrap();
-        assert_eq!(out.status.code(), Some(2), "expected exit 2 for x64 unwind: {out:?}");
-        let err = String::from_utf8_lossy(&out.stderr);
-        assert!(err.contains("unsupported"), "expected unsupported diagnostic, got: {err}");
+    // A panic in a callee cleans up both frames in reverse order.
+    let hello = dir.join("hello.rs");
+    std::fs::write(&hello, r#"
+struct D(u32);
+impl Drop for D { fn drop(&mut self) { println!("{}", self.0); } }
+#[inline(never)]
+fn fail(i: usize) { let _b = D(2); println!("{}", [3, 4][i]); }
+fn main() { let _a = D(1); fail(std::env::args().count() + 1); }
+"#).unwrap();
+    for mode in [None, Some("--release")] {
+        let out = Command::new(pon).args(["run", "--no-daemon"]).args(mode).arg(&hello)
+            .env("PON_TEST_UNWIND", "1").output().unwrap();
+        assert_eq!(out.status.code(), Some(101), "{out:?}");
+        assert_eq!(out.stdout, b"2\n1\n", "{out:?}");
+        assert!(String::from_utf8_lossy(&out.stderr).contains("index out of bounds"), "{out:?}");
     }
 
     // xk01: 8,000 checked ops in one function compiles linearly (not quadratically).
