@@ -37,12 +37,15 @@ const NOTHING: (Loc, Con) = (REMAT, Con::Num(0));
 pub(crate) fn off(bit: u32) -> bool { static OFF: std::sync::OnceLock<u32> = std::sync::OnceLock::new(); OFF.get_or_init(|| std::env::var("PON_OFF").ok().and_then(|x| x.parse().ok()).unwrap_or(0)) & bit != 0 }
 /// Most instructions of blocks that are written once more in one function, if it is not large.
 pub(crate) const MAX_COPIED: usize = 48;
-/// A block of a loop with a branch at its end and little before it, which nobody has to be told about twice (as the end of a panic).
-pub(crate) fn worth_copy(cfg: &Cfg, is: &Isel, ra: &Ra, b: u32, table: u32) -> bool {
+/// A block with the test that ends a loop, and little else, also on the ways out of it (`edge_at`: their moves).
+pub(crate) fn worth_copy(cfg: &Cfg, is: &Isel, ra: &Ra, edge_at: &[(u32, u32)], b: u32, table: u32) -> bool {
     let (x, s) = (&cfg.blocks[b as usize], is.spans[b as usize]);
     if x.end != End::Branch || x.cold || x.lp == NONE || table != NONE || s.end - s.start > 5 { return false; }
-    let moves = ra.moves[ra.moves.partition_point(|m| m.key < s.start * 2)..].iter().take_while(|m| m.key < s.end * 2).count();
-    moves <= 2 && is.code[s.start as usize..s.end as usize].iter().all(|m| matches!(m.k, K::Op | K::Const | K::Slot | K::Branch))
+    let leaves = |s: u32| { let y = &cfg.blocks[s as usize]; y.cold || y.depth < x.depth };
+    if !off(4) && !x.succ.iter().any(|&s| leaves(s)) { return false; }
+    let inside = ra.moves[ra.moves.partition_point(|m| m.key < s.start * 2)..].iter().take_while(|m| m.key < s.end * 2).count() as u32;
+    let edges: u32 = (0..2).filter(|&k| cfg.preds(x.succ[k]).len() > 1).map(|k| { let (from, to) = edge_at[b as usize * 2 + k]; to - from }).sum();
+    inside + edges <= 2 && is.code[s.start as usize..s.end as usize].iter().all(|m| matches!(m.k, K::Op | K::Const | K::Slot | K::Branch))
 }
 
 /// The end of a panic, at `at`.
@@ -76,6 +79,8 @@ pub struct Out {
     table_sides: Vec<u32>,
     /// Per block, if there is a copy: the block written once more where this one would jump to it, or NONE.
     copies: Vec<u32>,
+    /// Per block, once there is one: 1 + the edge whose moves came before its branch, or 0. The other edge leaves out the same ones.
+    early: Vec<u8>,
     /// More branches to the moves of an edge, given as `b * 2 + k`.
     side_fixes: Vec<(u32, u32)>,
     /// 0: every conditional branch reaches its target. 1: tbz may not. 2: none may.
@@ -149,6 +154,7 @@ impl Out {
         self.table_at.clear();
         self.table_sides.clear();
         self.side_fixes.clear();
+        self.early.clear();
         self.labels.clear();
         self.labels.resize(cfg.blocks.len(), NONE);
         self.epilogue_at = NONE;
@@ -332,7 +338,7 @@ impl Out {
             let x = &cfg.blocks[b as usize];
             if x.end != End::Jump || x.cold || x.lp == NONE || self.tables.at[b as usize] != NONE { continue; }
             let to = self.fwd[x.succ[0] as usize];
-            if to == after || home == Some(to) || !worth_copy(cfg, is, ra, to, self.tables.at[to as usize]) { continue; }
+            if to == after || home == Some(to) || !worth_copy(cfg, is, ra, &self.edge_at, to, self.tables.at[to as usize]) { continue; }
             let size = { let s = is.spans[to as usize]; (s.end - s.start) as usize };
             if size > left { continue; }
             left -= size;
@@ -407,7 +413,19 @@ impl Out {
     fn edge(&mut self, ra: &Ra, b: u32, k: usize) {
         let (from, to) = self.edge_at[b as usize * 2 + k];
         self.pend.extend_from_slice(&ra.edge_moves[from as usize..to as usize]);
+        if self.early.get(b as usize).is_some_and(|&e| e as usize == 2 - k) {
+            let (from, to) = self.edge_at[b as usize * 2 + 1 - k];
+            let done = &ra.edge_moves[from as usize..to as usize];
+            self.pend.retain(|m| !done.iter().any(|d| (d.dst, d.src, d.c) == (m.dst, m.src, m.c)));
+        }
         self.moves();
+    }
+
+    /// Emits the moves of an edge before the branch at the end of `b`.
+    fn hoist(&mut self, ra: &Ra, b: u32, k: usize) {
+        self.edge(ra, b, k);
+        if self.early.is_empty() { self.early.resize(self.fwd.len(), 0); }
+        self.early[b as usize] = 1 + k as u8;
     }
 
     fn jump(&mut self, to: u32, next: u32) {
@@ -442,7 +460,7 @@ impl Out {
             for k in [hot, 1 - hot] {
                 // On the way out of a loop they are not worth a jump saved.
                 if has[k] && early.is_none() && freq(k) * 4.0 >= freq(hot) && self.can_hoist(cfg, is, ra, mi, i, b, k) {
-                    self.edge(ra, b, k);
+                    self.hoist(ra, b, k);
                     has[k] = false;
                     early = Some(k);
                 }

@@ -451,13 +451,17 @@ fn line_text(at: usize, n: usize) -> usize {
 fn splits_char(at: usize, n: usize, i: usize) -> bool { if i < n { load_u8(at + i) & 0xC0 == 0x80 } else { i > n } }
 fn count_chars(at: usize, n: usize) -> usize {
     if n < 8 {
-        if n == 0 { return 0; }
+        if n < 4 {
+            let mut count = 0;
+            let mut i = n;
+            while i > 0 {
+                i -= 1;
+                if load_u8(at + i) & 0xC0 != 0x80 { count += 1; }
+            }
+            return count;
+        }
         // All bytes in one word. The ones it has too many are 0, which count as characters.
-        let x = if n < 4 {
-            load_u8(at) as u64 | (load_u8(at + n / 2) as u64) << 8 * (n / 2) | (load_u8(at + n - 1) as u64) << 8 * (n - 1)
-        } else {
-            load_u32(at) as u64 | (load_u32(at + n - 4) as u64) << 8 * (n - 4)
-        };
+        let x = load_u32(at) as u64 | (load_u32(at + n - 4) as u64) << 8 * (n - 4);
         return (((!x >> 7 | x >> 6) & 0x0101010101010101) * 0x0101010101010101 >> 56) as usize + n - 8;
     }
     let mut count = 0;

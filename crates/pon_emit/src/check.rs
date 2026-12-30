@@ -178,6 +178,7 @@ mod tests {
     fn notices_mistakes() {
         // Per kind of register and of mistake: made and missed.
         let mut count = [[[0; 2]; 3]; 2];
+        let mut copies = 0;
         for f in (0..200).flat_map(|seed| random::program(seed).funcs) {
             let f = pon_opt::optimize(&f, &|_| None, Default::default()).func;
             let mut e = Emitter::default();
@@ -187,6 +188,20 @@ mod tests {
             check(&t, &e.cfg, &e.isel).unwrap();
             // Each try checks the whole function again.
             if t.blocks.iter().map(|b| b.1.len()).sum::<usize>() > 250 { continue; }
+            // A copy of a block that is not told of, or one that does not go on.
+            for b in 0..t.blocks.len() {
+                for n in 0..t.blocks[b].1.len() {
+                    if !matches!(t.blocks[b].1[n], Ev::Into(_)) { continue; }
+                    copies += 1;
+                    let mut all = t.blocks[b].1.clone();
+                    let old = std::mem::replace(&mut t.blocks[b].1, all[..=n].to_vec());
+                    assert!(check(&t, &e.cfg, &e.isel).is_err());
+                    all.remove(n);
+                    t.blocks[b].1 = all;
+                    assert!(check(&t, &e.cfg, &e.isel).is_err());
+                    t.blocks[b].1 = old;
+                }
+            }
             for b in 0..t.blocks.len() {
                 for n in 0..t.blocks[b].1.len() {
                     let old = t.blocks[b].1[n];
@@ -209,7 +224,8 @@ mod tests {
                 }
             }
         }
-        println!("{count:?}");
+        println!("{count:?} {copies}");
+        assert!(copies > 10);
         // The other register may hold the same value, but hardly ever. Some moves
         // are useless: the allocator loaded a value again that nothing needs there.
         for [[a, missed], [b, other], [c, moves]] in count {

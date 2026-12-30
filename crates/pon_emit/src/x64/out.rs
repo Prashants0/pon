@@ -107,6 +107,8 @@ pub struct X64Out {
     table_sides: Vec<u32>,
     /// Per block, if there is a copy: the block written once more where this one would jump to it, or NONE.
     copies: Vec<u32>,
+    /// Per block, once there is one: 1 + the edge whose moves came before its branch, or 0. The other edge leaves out the same ones.
+    early: Vec<u8>,
     /// More branches to the moves of an edge, given as `b * 2 + k`.
     side_fixes: Vec<(usize, u32)>,
     panics: Vec<Tail>,
@@ -153,6 +155,7 @@ impl X64Out {
         self.table_at.clear();
         self.table_sides.clear();
         self.side_fixes.clear();
+        self.early.clear();
         self.labels.clear();
         self.labels.resize(cfg.blocks.len(), usize::MAX);
         self.pend.clear();
@@ -625,7 +628,7 @@ impl X64Out {
             let x = &cfg.blocks[b as usize];
             if x.end != End::Jump || x.cold || x.lp == NONE || self.tables.at[b as usize] != NONE { continue; }
             let to = self.fwd[x.succ[0] as usize];
-            if to == after || !worth_copy(cfg, is, ra, to, self.tables.at[to as usize]) { continue; }
+            if to == after || !worth_copy(cfg, is, ra, &self.edge_at, to, self.tables.at[to as usize]) { continue; }
             let size = { let s = is.spans[to as usize]; (s.end - s.start) as usize };
             if size > left { continue; }
             left -= size;
@@ -708,7 +711,19 @@ impl X64Out {
     fn edge(&mut self, ra: &Ra, b: u32, k: usize) {
         let (from, to) = self.edge_at[b as usize * 2 + k];
         self.pend.extend_from_slice(&ra.edge_moves[from as usize..to as usize]);
+        if self.early.get(b as usize).is_some_and(|&e| e as usize == 2 - k) {
+            let (from, to) = self.edge_at[b as usize * 2 + 1 - k];
+            let done = &ra.edge_moves[from as usize..to as usize];
+            self.pend.retain(|m| !done.iter().any(|d| (d.dst, d.src, d.c) == (m.dst, m.src, m.c)));
+        }
         self.moves();
+    }
+
+    /// Emits the moves of an edge before the comparison at the end of `b`.
+    fn hoist(&mut self, ra: &Ra, b: u32, k: usize) {
+        self.edge(ra, b, k);
+        if self.early.is_empty() { self.early.resize(self.fwd.len(), 0); }
+        self.early[b as usize] = 1 + k as u8;
     }
 
     fn jump(&mut self, to: u32, next: u32) {
@@ -752,8 +767,13 @@ impl X64Out {
             let freq = |k: usize| cfg.blocks[x.succ[k] as usize].freq.min(x.freq);
             let hot = (freq(1) > freq(0)) as usize;
             for k in [hot, 1 - hot] {
-                if has[k] && freq(k) * 4.0 >= freq(hot) && self.can_hoist(cfg, is, ra, i, b, k) {
-                    self.edge(ra, b, k);
+                // Whoever goes the other way makes them for nothing, unless they are the same there.
+                let few = |s: &X64Out| {
+                    let list = |k: usize| { let (from, to) = s.edge_at[b as usize * 2 + k]; &ra.edge_moves[from as usize..to as usize] };
+                    list(k).iter().filter(|m| !list(1 - k).iter().any(|d| (d.dst, d.src, d.c) == (m.dst, m.src, m.c))).count() <= 2
+                };
+                if has[k] && (freq(k) > freq(1 - k) * 2.0 || freq(k) * 4.0 >= freq(hot) && few(self)) && self.can_hoist(cfg, is, ra, i, b, k) {
+                    self.hoist(ra, b, k);
                     has[k] = false;
                     break;
                 }
