@@ -52,7 +52,7 @@ impl Range {
             Ty::I8 | Ty::U8 | Ty::I16 | Ty::U16 => { let (lo, hi) = pon_ssa::interp::limits(ty); Range { lo, hi } }
             Ty::Unit | Ty::Bool => Range { lo: 0, hi: 1 },
             // Meaningless for floats: nothing may be concluded from it.
-            Ty::F32 | Ty::F64 => Range { lo: i128::MIN, hi: i128::MAX },
+            Ty::F32 | Ty::F64 | Ty::F32x2 | Ty::F32x4 | Ty::F64x2 => Range { lo: i128::MIN, hi: i128::MAX },
             Ty::U64 | Ty::Usize => Range { lo: 0, hi: u64::MAX as i128 },
         }
     }

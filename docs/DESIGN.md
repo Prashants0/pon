@@ -467,9 +467,14 @@ from a constant, while the Rust and C files start from the number of arguments);
 - **`soon`**: two values that only one operation needs are combined as soon as both are there, which frees a register.
 - **`group`** runs last, with `--release` only: simple loops over arrays work on 16 or 32 bytes at a time
   (`Op::Packet`), sums of `u32` into 64 bits on 128 bytes, and sums of decimals are unrolled in their order, so that every bit stays the same.
+- **`pairs`**, after `group` and with `--release` only: the same operation on neighbouring decimals (the `x`, `y` and `z` of a struct, the
+  rows of a matrix, a complex number) is done on two or four at once (`Ty::F64x2`, `F32x4`, `F32x2`). It begins at stores to neighbouring
+  places and at the terms of a sum, and keeps a tree of operations only if it saves clearly more than
+  the moves between lanes cost (`Op::Join`, `Op::Half`). Numbers that were written one by one just before are not read together: the
+  processor would have to wait for the stores. Vectors stay within a block and never cross a call.
 - **Back end:** instruction selection, then a register allocator with live-range
   eviction and copy hints. Allocation quality is the largest single gain.
-- **Left out until measurements ask for them:** vectorization beyond `group`, general unrolling,
+- **Left out until measurements ask for them:** vectorization beyond `group` and `pairs`, general unrolling,
   instruction scheduling, profile guidance.
 - **Jump tables:** a `match` of many numbers is a tree of comparisons for every pass before the last one. The code generators
   replace a tree that does nothing but compare one number by one comparison and one jump through a table behind the code:

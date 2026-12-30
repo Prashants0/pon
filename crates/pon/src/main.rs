@@ -91,7 +91,7 @@ BACKGROUND PROCESS
 static PRE_LIB: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/pre_lib.bin"));
 
 pub(crate) fn install_pre() {
-    if !PRE_LIB.is_empty() { pon_front::pre::install(PRE_LIB); }
+    if !PRE_LIB.is_empty() { pon_front::pre::install(PRE_LIB, env!("PON_PRE_VERSION").parse().unwrap()); }
 }
 
 /// On Windows, the first thread has less room than elsewhere.

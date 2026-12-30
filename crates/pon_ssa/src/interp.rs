@@ -391,12 +391,58 @@ impl<'a> Interp<'a> {
         r
     }
 
+    /// An operation that makes or reads a vector: the two halves of 8 bytes, or Some(None) if a part was never written.
+    /// None if there is no vector in it.
+    #[allow(clippy::type_complexity)]
+    fn vector(&mut self, f: &Func, node: &Node, val: &[u64], high: &[u64]) -> Result<Option<Option<(u64, u64)>>, String> {
+        let split = |ty: Ty, v: Value| -> Vec<u64> {
+            let (lo, hi) = (val[v.0 as usize], high[v.0 as usize]);
+            match ty {
+                Ty::F64x2 => vec![lo, hi],
+                Ty::F32x4 => vec![lo as u32 as u64, lo >> 32, hi as u32 as u64, hi >> 32],
+                Ty::F32x2 => vec![lo as u32 as u64, lo >> 32],
+                _ => vec![lo],
+            }
+        };
+        let join = |ty: Ty, l: &[u64]| match ty {
+            Ty::F64x2 => (l[0], l[1]),
+            Ty::F32x4 => (l[0] | l[1] << 32, l[2] | l[3] << 32),
+            Ty::F32x2 => (l[0] | l[1] << 32, 0),
+            _ => (l[0], 0),
+        };
+        let (ty, lane) = (node.ty, node.ty.lane());
+        let l: Vec<u64> = match node.op {
+            Op::Store { addr, off, a } if f.ty(a).is_vector() => {
+                let lane = f.ty(a).lane();
+                for (i, x) in split(f.ty(a), a).into_iter().enumerate() {
+                    self.state.mem.store(lane, val[addr.0 as usize].wrapping_add_signed(off as i64).wrapping_add(i as u64 * lane.size() as u64), x)?;
+                }
+                return Ok(Some(Some((0, 0))))
+            }
+            Op::Half { a, high } => { let l = split(f.ty(a), a); l[if high { l.len() / 2..l.len() } else { 0..l.len() / 2 }].to_vec() }
+            _ if !ty.is_vector() => return Ok(None),
+            Op::Join { a, b } => [split(f.ty(a), a), split(f.ty(b), b)].concat(),
+            Op::Bin { op, a, b, .. } => split(ty, a).into_iter().zip(split(ty, b)).map(|(a, b)| bin(op, lane, a, b, false).map_err(str::to_string)).collect::<Result<_, _>>()?,
+            Op::Neg { a, .. } => split(ty, a).into_iter().map(|a| a ^ 1 << (lane.bits() - 1)).collect(),
+            Op::Float { op, a } => split(ty, a).into_iter().map(|a| float(op, lane, a)).collect(),
+            Op::Load { addr, off } => {
+                let at = val[addr.0 as usize].wrapping_add_signed(off as i64);
+                let l: Option<Vec<u64>> = (0..ty.size() / lane.size()).map(|i| self.state.mem.load_any(lane, at.wrapping_add((i * lane.size()) as u64))).collect::<Result<_, _>>()?;
+                match l { Some(l) => l, None => return Ok(Some(None)) }
+            }
+            _ => return Err(format!("{node:?} cannot work on vectors")),
+        };
+        Ok(Some(Some(join(ty, &l))))
+    }
+
     fn run(&mut self, f: &Func, args: &[u64], slots: &[u64]) -> Result<u64, Stop> {
         let mut val = vec![0u64; f.nodes.len()];
         // Values read from bytes that were never written. The optimizer may
         // move them (Load, Store, block parameters) and calculate with them, but no effect, address
         // or decision may depend on them.
         let mut undefined = vec![false; f.nodes.len()];
+        // The upper 8 bytes of vectors.
+        let mut high = vec![0u64; if f.nodes.iter().any(|n| n.ty.is_vector()) { f.nodes.len() } else { 0 }];
         let claims = self.claims.and_then(|c| c.get(&f.sym));
         let check = |v: Value, bits: u64| {
             let (Some(c), ty) = (claims, f.ty(v)) else { return Ok(()) };
@@ -417,7 +463,10 @@ impl<'a> Interp<'a> {
                 let g = |x: Value| val[x.0 as usize];
                 undefined[v.0 as usize] = false;
                 if let Op::Store { addr, off, a } = node.op && undefined[a.0 as usize] && !undefined[addr.0 as usize] {
-                    self.state.mem.store_undefined(f.ty(a), g(addr).wrapping_add_signed(off as i64)).map_err(Stop::Broken)?;
+                    let (ty, lane) = (f.ty(a), f.ty(a).lane());
+                    for i in (0..ty.size()).step_by(lane.size().max(1) as usize) {
+                        self.state.mem.store_undefined(lane, g(addr).wrapping_add_signed(off as i64).wrapping_add(i as u64)).map_err(Stop::Broken)?;
+                    }
                     continue;
                 }
                 if let Op::Packet { kind: Packet::Fill, lane, a, b: Some(x), .. } = node.op
@@ -435,6 +484,11 @@ impl<'a> Interp<'a> {
                     continue
                 }
                 if let Some(x) = bad { return Err(Stop::Broken(format!("{v:?} uses {x:?}, which was read from memory never written"))) }
+                if !high.is_empty() && let Some(r) = self.vector(f, node, &val, &high).map_err(Stop::Broken)? {
+                    undefined[v.0 as usize] = r.is_none();
+                    (val[v.0 as usize], high[v.0 as usize]) = r.unwrap_or_default();
+                    continue
+                }
                 let r = match node.op {
                     Op::Param => return Err(Stop::Broken("parameter in a body".into())),
                     Op::Const(c) => c,
@@ -456,6 +510,7 @@ impl<'a> Interp<'a> {
                     Op::Bits(a) => g(a),
                     Op::Float { op, a } => float(op, node.ty, g(a)),
                     Op::Fma { a, b, c } => fma(node.ty, g(a), g(b), g(c)),
+                    Op::Join { .. } | Op::Half { .. } => return Err(Stop::Broken("a vector where none is".into())),
                     Op::Bit { op, a } => bit(op, f.ty(a), g(a)),
                     Op::Rotate { left, a, b } => rotate(left, node.ty, g(a), g(b)),
                     Op::Select { cond, a, b } => if g(cond) != 0 { g(a) } else { g(b) },
