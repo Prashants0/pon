@@ -1333,6 +1333,8 @@ impl<K, V, S> HashMap<K, V, S> {
         let index = &mut self.table.index;
         let need = if least > self.table.list.len() { least } else { self.table.list.len() };
         if need == 0 { index.words = Vec::new(); index.mask = 0; index.most = 0; return }
+        // So many need more places than there are; the number of those may be too large.
+        if need >= index.mask { return }
         let buckets = buckets_for(need, elem_size::<(K, V)>(), index.own);
         if !index.words.is_empty() && buckets <= index.mask { index.resize(buckets) }
     }
@@ -1405,7 +1407,7 @@ impl<K, V, S> HashMap<K, V, S> {
     pub fn into_keys(self) -> HashIntoKeys<K, V> { HashIntoKeys { of: self.into_iter() } }
     pub fn into_values(self) -> HashIntoValues<K, V> { HashIntoValues { of: self.into_iter() } }
     pub fn drain(&mut self) -> HashDrain<'_, K, V> { self.table.arrange(); self.table.index.clear(); HashDrain { of: mem_take(&mut self.table.list).into_iter(), map: [] } }
-    pub fn extract_if<F: FnMut(&K, &mut V) -> bool>(&mut self, pred: F) -> HashExtractIf<'_, K, V, F> { HashExtractIf { map: &mut self.table, idx: 0, pred } }
+    pub fn extract_if<F: FnMut(&K, &mut V) -> bool>(&mut self, pred: F) -> HashExtractIf<'_, K, V, F> { let left = self.len(); HashExtractIf { map: &mut self.table, idx: 0, left, pred } }
     pub fn retain<F: FnMut(&K, &mut V) -> bool>(&mut self, mut f: F) {
         self.table.arrange();
         let (index, list) = (&mut self.table.index, &mut self.table.list);
@@ -1453,12 +1455,14 @@ impl<K, V> ExactSizeIterator for HashIter<'_, K, V> {}
 pub struct HashDrain<'a, K, V> { of: IntoIter<(K, V)>, map: [&'a (K, V); 0] }
 impl<K, V> Iterator for HashDrain<'_, K, V> { type Item = (K, V); fn next(&mut self) -> Option<(K, V)> { self.of.next() } fn size_hint(&self) -> (usize, Option<usize>) { self.of.size_hint() } }
 impl<K, V> ExactSizeIterator for HashDrain<'_, K, V> {}
-pub struct HashExtractIf<'a, K, V, F> { map: &'a mut HashTable<K, V>, idx: usize, pred: F }
+/// `left` of the elements were not yet shown to the filter.
+pub struct HashExtractIf<'a, K, V, F> { map: &'a mut HashTable<K, V>, idx: usize, left: usize, pred: F }
 impl<K, V, F: FnMut(&K, &mut V) -> bool> Iterator for HashExtractIf<'_, K, V, F> {
     type Item = (K, V);
     fn next(&mut self) -> Option<(K, V)> {
         while let Some(i) = self.map.index.entry_at(self.idx, self.map.list.len()) {
             let e = self.map.pair(i);
+            self.left -= 1;
             if (self.pred)(&e.0, &mut e.1) {
                 let p = self.map.index.slot(i);
                 if self.map.index.own != 0 { self.idx = p + 1 }
@@ -1468,7 +1472,7 @@ impl<K, V, F: FnMut(&K, &mut V) -> bool> Iterator for HashExtractIf<'_, K, V, F>
         }
         None
     }
-    fn size_hint(&self) -> (usize, Option<usize>) { (0, Some(self.map.list.len() - if self.map.index.own != 0 { 0 } else { self.idx })) }
+    fn size_hint(&self) -> (usize, Option<usize>) { (0, Some(self.left)) }
 }
 impl<K, V> Clone for HashIter<'_, K, V> { fn clone(&self) -> Self { HashIter { of: self.of.clone(), table: self.table } } }
 impl<K, V> Clone for HashKeys<'_, K, V> { fn clone(&self) -> Self { HashKeys { of: self.of.clone() } } }
@@ -1579,7 +1583,7 @@ impl<T, S> HashSet<T, S> {
     pub fn take<Q: Hash + Eq + ?Sized>(&mut self, x: &Q) -> Option<T> where T: Borrow<Q> + Eq + Hash, S: BuildHasher { Some(self.map.remove_entry(x)?.0) }
     pub fn iter(&self) -> HashSetIter<'_, T> { HashSetIter { of: self.map.iter() } }
     pub fn drain(&mut self) -> HashSetDrain<'_, T> { HashSetDrain { of: self.map.drain() } }
-    pub fn extract_if<F: FnMut(&T) -> bool>(&mut self, pred: F) -> HashSetExtractIf<'_, T, F> { HashSetExtractIf { map: &mut self.map.table, idx: 0, pred } }
+    pub fn extract_if<F: FnMut(&T) -> bool>(&mut self, pred: F) -> HashSetExtractIf<'_, T, F> { let left = self.len(); HashSetExtractIf { map: &mut self.map.table, idx: 0, left, pred } }
     pub fn retain<F: FnMut(&T) -> bool>(&mut self, mut f: F) { self.map.retain(|x, _| f(x)) }
     pub fn difference<'a>(&'a self, other: &'a HashSet<T, S>) -> HashDifference<'a, T, S> where T: Eq + Hash, S: BuildHasher { HashDifference { of: self.iter(), other } }
     pub fn intersection<'a>(&'a self, other: &'a HashSet<T, S>) -> HashIntersection<'a, T, S> where T: Eq + Hash, S: BuildHasher { if self.len() <= other.len() { HashIntersection { of: self.iter(), other } } else { HashIntersection { of: other.iter(), other: self } } }
@@ -1594,11 +1598,12 @@ impl<T, S> HashSet<T, S> {
 pub struct HashSetDrain<'a, T> { of: HashDrain<'a, T, ()> }
 impl<T> Iterator for HashSetDrain<'_, T> { type Item = T; fn next(&mut self) -> Option<T> { Some(self.of.next()?.0) } fn size_hint(&self) -> (usize, Option<usize>) { self.of.size_hint() } }
 impl<T> ExactSizeIterator for HashSetDrain<'_, T> {}
-pub struct HashSetExtractIf<'a, T, F> { map: &'a mut HashTable<T, ()>, idx: usize, pred: F }
+pub struct HashSetExtractIf<'a, T, F> { map: &'a mut HashTable<T, ()>, idx: usize, left: usize, pred: F }
 impl<T, F: FnMut(&T) -> bool> Iterator for HashSetExtractIf<'_, T, F> {
     type Item = T;
     fn next(&mut self) -> Option<T> {
         while let Some(i) = self.map.index.entry_at(self.idx, self.map.list.len()) {
+            self.left -= 1;
             if (self.pred)(&self.map.pair(i).0) {
                 let p = self.map.index.slot(i);
                 if self.map.index.own != 0 { self.idx = p + 1 }
@@ -1608,7 +1613,7 @@ impl<T, F: FnMut(&T) -> bool> Iterator for HashSetExtractIf<'_, T, F> {
         }
         None
     }
-    fn size_hint(&self) -> (usize, Option<usize>) { (0, Some(self.map.list.len() - if self.map.index.own != 0 { 0 } else { self.idx })) }
+    fn size_hint(&self) -> (usize, Option<usize>) { (0, Some(self.left)) }
 }
 pub struct HashDifference<'a, T, S> { of: HashSetIter<'a, T>, other: &'a HashSet<T, S> }
 pub struct HashIntersection<'a, T, S> { of: HashSetIter<'a, T>, other: &'a HashSet<T, S> }

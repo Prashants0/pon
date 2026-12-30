@@ -408,7 +408,7 @@ impl Debug for File {
 }
 impl Debug for FileType {
     fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult {
-        write!(f, "FileType {{ is_file: {}, is_dir: {}, is_symlink: {}, .. }}", self.is_file(), self.directory, self.link)
+        f.debug_struct("FileType").field("is_file", &self.is_file()).field("is_dir", &self.directory).field("is_symlink", &self.link).finish_non_exhaustive()
     }
 }
 

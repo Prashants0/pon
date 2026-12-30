@@ -633,7 +633,7 @@ fn sys_remove_all(p: &Path) -> IoResult<()> {
 }
 
 struct OffsetError(());
-impl Debug for OffsetError { fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { f.write_str("TryFromIntError(PosOverflow)") } }
+impl Debug for OffsetError { fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { f.debug_tuple("TryFromIntError").field(&IntErrorKind::PosOverflow).finish() } }
 impl Display for OffsetError {
     fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { f.write_str("number too large to fit in target type") }
 }

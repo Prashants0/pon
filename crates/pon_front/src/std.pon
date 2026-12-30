@@ -1443,8 +1443,8 @@ impl<T> Hash for Discriminant<T> {
 }
 impl<T> Debug for Discriminant<T> {
     fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult {
-        if kind_of::<T>() & 1024 != 0 { write!(f, "Discriminant({})", self.tag as u64) }
-        else { write!(f, "Discriminant({})", self.tag) }
+        if kind_of::<T>() & 1024 != 0 { f.debug_tuple("Discriminant").field(&(self.tag as u64)).finish() }
+        else { f.debug_tuple("Discriminant").field(&self.tag).finish() }
     }
 }
 pub fn discriminant<T>(v: &T) -> Discriminant<T> { Discriminant { tag: discrim_of(v), marker: [] } }
@@ -5313,7 +5313,7 @@ impl Iterator for EscapeByte {
 impl DoubleEndedIterator for EscapeByte { fn next_back(&mut self) -> Option<u8> { if self.at < self.end { self.end -= 1; Some(self.buf[self.end]) } else { None } } }
 impl ExactSizeIterator for EscapeByte {}
 impl Display for EscapeByte { fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { f.write_str(self.as_str()) } }
-impl Debug for EscapeByte { fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { f.write_str("EscapeDefault { .. }") } }
+impl Debug for EscapeByte { fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { f.debug_struct("EscapeDefault").finish_non_exhaustive() } }
 impl<'a, P: Pattern> Iterator for SplitTerminator<'a, P> { type Item = &'a str; fn next(&mut self) -> Option<&'a str> { self.of.next() } }
 impl<'a, P: Both> DoubleEndedIterator for SplitTerminator<'a, P> { fn next_back(&mut self) -> Option<&'a str> { self.of.next_back() } }
 #[derive(Clone)]
@@ -5559,7 +5559,7 @@ impl Display for FromUtf16Error { fn fmt(&self, f: &mut Formatter<'_>) -> FmtRes
 impl Error for FromUtf16Error {}
 #[derive(Clone)]
 pub struct EncodeUtf16<'a> { of: Chars<'a>, more: u16 }
-impl Debug for EncodeUtf16<'_> { fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { f.write_str("EncodeUtf16 { .. }") } }
+impl Debug for EncodeUtf16<'_> { fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { f.debug_struct("EncodeUtf16").finish_non_exhaustive() } }
 impl Iterator for EncodeUtf16<'_> {
     type Item = u16;
     fn next(&mut self) -> Option<u16> {
@@ -5816,7 +5816,7 @@ struct OptionIntoShown<'a, T> { of: &'a Option<T> }
 impl<T: Debug> Debug for OptionIntoShown<'_, T> { fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { f.debug_struct("IntoIter").field("inner", &ItemShown { opt: self.of }).finish() } }
 impl<T> Debug for Empty<T> { fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { f.write_str("Empty") } }
 impl<F> Debug for FromFn<F> { fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { f.write_str("FromFn") } }
-impl<F> Debug for RepeatWith<F> { fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { f.write_str("RepeatWith { .. }") } }
+impl<F> Debug for RepeatWith<F> { fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { f.debug_struct("RepeatWith").finish_non_exhaustive() } }
 impl<F> Debug for OnceWith<F> { fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { f.write_str(if self.f.is_some() { "OnceWith(Some(_))" } else { "OnceWith(None)" }) } }
 impl<T: Debug, F> Debug for Successors<T, F> { fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { f.debug_struct("Successors").field("next", &self.next).finish() } }
 impl<T: Debug> Debug for OptionIter<'_, T> { fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { f.debug_struct("Iter").field("inner", &ItemShown { opt: &self.of }).finish() } }
