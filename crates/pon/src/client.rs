@@ -37,12 +37,18 @@ pub fn run(o: Options, began: Instant) -> i32 {
         Err(why) => {
             mode = format!("no background process: {why}");
             let t = Instant::now();
-            let mut source = vec![];
-            // The background process shares our read position, and may have moved it.
-            if meta.is_file() { let _ = io::Seek::rewind(&mut file); }
-            if let Err(e) = file.read_to_end(&mut source) {
-                return fail(req.json, "cannot-read", &format!("cannot read {}: {e}", req.file), Some(&req.file));
-            }
+            // A pipe is read only here and only once. The background process may have moved a file's position.
+            let read = if meta.is_file() {
+                let _ = io::Seek::rewind(&mut file);
+                crate::files::source(Path::new(&req.file), &file)
+            } else {
+                let mut bytes = vec![];
+                file.read_to_end(&mut bytes).map(|_| bytes)
+            };
+            let source = match read {
+                Ok(bytes) => bytes,
+                Err(e) => return fail(req.json, "cannot-read", &format!("cannot read {}: {e}", req.file), Some(&req.file)),
+            };
             exec::direct(req, source, t.elapsed())
         }
     };

@@ -13,7 +13,7 @@ always-fails | struct S; impl S { #[allow(unconditional_panic)] fn f(x: i32) -> 
 ok | #[allow(unconditional_panic)] fn f(x: i32) -> i32 { fn g(x: i32) -> i32 { x / 0 } g(x) } fn main() { f(1); }
 ok | #[allow(unconditional_panic)] trait T { fn f(x: i32) -> i32 { x / 0 } } fn main() {}
 ok | #[allow(unconditional_panic)] trait T { const X: i32 = 1 / 0; } fn main() {}
-rust unsupported | fn f(x: i32) -> i32 { #[allow(unconditional_panic)] let y = x / 0; y } fn main() {}
+ok | fn f(x: i32) -> i32 { #[allow(unconditional_panic)] let y = x / 0; y } fn main() {}
 ok | fn f(x: i32) -> i32 { #[allow(unused)] let y = x; y } fn main() {}
 constant-overflow | #[allow(unconditional_panic)] const X: i32 = 1 / 0; fn main() {}
 ok | #[allow(unconditional_panic)] fn f(x: i32) -> i32 { let c = |x: i32| x / 0; c(x) } fn main() {}

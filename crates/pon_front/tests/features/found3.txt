@@ -85,7 +85,7 @@ ok | fn main() { let x = Some(String::from("hi")); match x { Some(_) if { drop(x
 ok | fn main() { let x = (Some(String::from("hi")), Some(String::from("lo"))); match x { (Some(_), _) if { drop(x.0); false } => println!("a"), (_, Some(_)) => println!("b"), _ => (), } }
 assign-while-borrowed | fn main() { let mut x = Some(String::from("hi")); match x { Some(_) if { x = None; false } => (), _ => (), } }
 borrow-conflict | fn main() { let mut x = Some(String::from("hi")); match x { Some(_) if { let _r = &mut x; false } => (), _ => (), } }
-use-after-move | fn main() { let x = Some(String::from("hi")); match x { Some(ref s) if { drop(x); s.is_empty() } => (), _ => (), } }
+borrow-conflict | fn main() { let x = Some(String::from("hi")); match x { Some(ref s) if { drop(x); s.is_empty() } => (), _ => (), } }
 use-after-move | fn main() { let x = Some(String::from("hi")); match x { Some(_) if { drop(x); false } => (), Some(y) => drop(y), None => (), } }
 // A guard protects the reference itself and the matched field. Other fields remain usable (xk01).
 ok | struct T { c: Option<u8>, w: i64 } fn f(t:&mut T)->i64 { let r=&mut t.w; match t.c { ref mut a if true => { let _=a; } _=>{} } *r } fn main(){println!("{}",f(&mut T{c:None,w:3}));}

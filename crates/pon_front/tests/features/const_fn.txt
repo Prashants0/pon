@@ -240,7 +240,7 @@ unsupported | const fn f() { let c = |x: i32| x + 1; c(1); } fn main() { f(); }
 not-constant | const fn f() { let v = vec![1]; } fn main() { f(); }
 not-constant | const fn f() { let x = Box::new(1); } fn main() { f(); }
 not-constant | const fn f() { let mut s = 0; for i in 0..3 { s += i; } } fn main() { f(); }
-unsupported | const fn f() { let s = std::format!("a"); } fn main() { f(); }
+not-constant | const fn f() { let s = std::format!("a"); } fn main() { f(); }
 not-constant | const fn f() { std::process::exit(1); } fn main() { f(); }
 not-constant | const fn f() { let x = std::cell::Cell::new(1); x.set(2); } fn main() { f(); }
 unsupported | const fn f() { let x = String::new(); } fn main() { f(); }
@@ -360,7 +360,7 @@ not-constant | trait A { fn g() -> i32; } impl A for i32 { fn g() -> i32 { 1 } }
 ok | struct W<T>(T); impl<T> W<T> { const fn new(x: T) -> W<T> { W(x) } const fn get(&self) -> &T { &self.0 } } const fn f(x: i32) -> i32 { *W::new(x).get() } fn main() { println!("{}", f(3)); }
 ok | struct W<T>(T); impl<T> W<T> { const fn new(x: T) -> W<T> { W(x) } const fn get(&self) -> &T { &self.0 } } const fn f(x: i32) -> i32 { let w = W::new(x); *w.get() } fn main() { println!("{}", f(3)); }
 unsupported | struct W<T>(T); impl<T> W<T> { const fn into(self) -> T { self.0 } } const fn f(x: i32) -> i32 { W(x).into() } fn main() { println!("{}", f(3)); }
-rust unsupported | struct W<T>(T); impl<T: Copy> W<T> { const fn into(self) -> T { self.0 } } const fn f(x: i32) -> i32 { W(x).into() } fn main() { println!("{}", f(3)); }
+ok | struct W<T>(T); impl<T: Copy> W<T> { const fn into(self) -> T { self.0 } } const fn f(x: i32) -> i32 { W(x).into() } fn main() { println!("{}", f(3)); }
 ok | const fn f(x: i32) -> i32 { if x < 0 { return 0 } x + f(x - 9) } fn main() { println!("{}", f(3)); }
 ok | const fn g(x: &mut i32) { *x += 1 } const fn f(mut x: i32) -> i32 { g(&mut x); x } fn main() { println!("{}", f(3)); }
 rust unsupported | const fn g(x: fn(i32) -> i32) -> i32 { 3 } const fn f(x: i32) -> i32 { g(f) } fn main() { println!("{}", f(3)); }

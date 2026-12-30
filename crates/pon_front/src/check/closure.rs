@@ -164,6 +164,10 @@ impl Checker<'_, '_, '_> {
             None if name[1] == IN_TYPES => None,
             None => { let (q, short) = self.real(name); Some((Names::Path([&q[..], b"::", &short[..]].concat().into()), vec![])) }
         };
+        // rustc then reports the function itself, or a place of the library.
+        if let Some((Names::Function(of), _)) = &names && let Some(Sig::Fn(f)) = self.sigs.signature(*of) && f.tracked {
+            self.report("unsupported", (s, e), "a function with `#[track_caller]` is only supported in a call, not as a value; write a closure that calls it, as in `|x| f(x)`".into(), None);
+        }
         if let Some(l) = self.tt.as_struct(t).and_then(|s| s.closure) { self.tt.closures[l as usize].names = names }
         self.exact = outer;
         // `!` does not turn into another type here.
@@ -188,7 +192,7 @@ impl Checker<'_, '_, '_> {
         let at = self.span(n.a);
         let mut t = self.single(n.a);
         // What is called once is moved, and with it the `Box`.
-        while let Some(to) = self.tt.boxed(t).filter(|to| self.tt.object_calls(*to) != Some(Calls::Once)).or_else(|| self.shared_target(t)) {
+        while let Some(to) = self.tt.boxed(t).filter(|to| self.tt.object_calls(*to) != Some(Calls::Once)).or_else(|| self.tt.shared_target(t)).or_else(|| self.tt.custom_target(t)) {
             if self.is_reference(self.res(self.c.tys[n.a as usize])) { self.star(n.a) }
             self.star(n.a);
             t = if self.is_reference(to) { self.single(n.a) } else { to };

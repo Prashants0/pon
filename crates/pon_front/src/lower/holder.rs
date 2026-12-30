@@ -207,7 +207,7 @@ impl Lower<'_, '_, '_> {
                 return self.end(Term::Unreachable);
             }
             let msg = match what { Some(s) => self.string(s), None => self.p.nodes[arg as usize].a };
-            return self.end(Term::Panic { msg, pos });
+            return self.panic(msg, pos);
         }
         let out = self.new_text();
         match (what, text) {

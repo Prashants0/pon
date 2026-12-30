@@ -502,3 +502,318 @@ fn indexed_sums_use_full_and_half_groups() {
         }
     }
 }
+
+/// Loops of `while let` over places that the turn before found, in each other, with everything that can leave them.
+struct Walks { r: Rng, loops: usize, room: usize }
+impl Walks {
+    fn cond(&mut self, p: &str) -> String {
+        let k = self.r.below(9);
+        [format!("{p}.0 % 3 == 1"), format!("{p}.0 > {}", self.r.below(64)), "n.b & 4 == 0".into(), "at0.is_none()".into(), "at1.is_some()".into(),
+            format!("v[{p}.0 as usize % 5] > 1"), format!("next({p}, 1, 0).is_some()"), "n.a % 5 == 2".into(), "go".into()][k].clone()
+    }
+    fn place(&mut self, p: &str) -> String {
+        let d = |r: &mut Rng| r.below(5) as i32 - 2;
+        match self.r.below(12) {
+            0..7 => format!("next({p}, {}, {})", d(&mut self.r), d(&mut self.r)),
+            7 => "None".into(),
+            8 => format!("Some({p})"),
+            9 => "at1".into(),
+            10 => { let c = self.cond(p); let a = self.place(p); format!("if {c} {{ {a} }} else {{ None }}") }
+            _ => { let c = self.cond(p); let (a, b) = (self.place(p), self.place(p)); format!("if {c} {{ {a} }} else {{ {b} }}") }
+        }
+    }
+    fn line(&mut self, p: &str, open: &mut Vec<usize>) -> String {
+        self.room = self.room.saturating_sub(1);
+        match self.r.below(if self.room == 0 { 11 } else { 14 }) {
+            0..4 => { let (i, v) = (self.r.below(3), self.place(p)); format!("at{i} = {v};") }
+            4 => format!("n.b = n.b * 31 + {p}.0 as u64;"),
+            5 => "n.b ^= n.b >> 7; go = !go;".into(),
+            // Both may panic.
+            6 => format!("n.b = n.b.wrapping_add(v[{p}.0 as usize % 6] as u64);"),
+            7 => "n.c -= 1;".into(),
+            8 | 9 if !open.is_empty() => {
+                let c = self.cond(p);
+                let l = open[self.r.below(open.len())];
+                let how = if self.r.one_in(2) { "continue" } else { "break" };
+                let a = if self.r.one_in(2) { let v = self.place(p); format!("at{l} = {v}; ") } else { String::new() };
+                format!("if {c} {{ {a}{how} 'l{l}; }}")
+            }
+            10 => { let c = self.cond(p); format!("if {c} {{ return n.b ^ 5; }}") }
+            11 => { let c = self.cond(p); let (a, b) = (self.line(p, open), self.line(p, open)); format!("if {c} {{ {a} }} else {{ {b} }}") }
+            _ if self.loops < 3 => {
+                let i = self.loops;
+                self.loops += 1;
+                open.push(i);
+                let own = format!("p{i}");
+                let lines: Vec<String> = (0..self.r.below(4) + 1).map(|_| self.line(&own, open)).collect();
+                open.pop();
+                let last = if self.r.one_in(5) { String::new() } else { let v = self.place(&own); format!("at{i} = {v};") };
+                let head = match self.r.below(6) { 0 => format!("while let (Some({own}), true) = (at{i}, go)"), 1 => format!("while let Some({own}) = at{i} && n.b % 7 != 3"), _ => format!("while let Some({own}) = at{i}") };
+                format!("\n'l{i}: {head} {{ n.a += 1; if n.a > 60 {{ return n.b; }} {} {last} }}\n", lines.join(" "))
+            }
+            _ => format!("n.a += {p}.0 as u32 & 1;"),
+        }
+    }
+    fn program(&mut self) -> String {
+        let mut body = String::new();
+        while self.loops < 1 || self.r.one_in(2) && self.room > 0 { let l = self.line("q", &mut vec![]); body += &l; body.push(' ') }
+        format!("#[derive(Clone, Copy)] struct P(u8);\nstruct N {{ a: u32, b: u64, c: u32 }}
+fn next(p: P, dx: i8, dy: i8) -> Option<P> {{ let x = (p.0 & 7) as i8 + dx; let y = (p.0 >> 3) as i8 + dy; if x >= 0 && x < 8 && y >= 0 && y < 8 {{ Some(P((y * 8 + x) as u8)) }} else {{ None }} }}
+fn f(a: u64, b: u64) -> u64 {{
+    let v = [a as u8, b as u8, 3, 1, 0]; let q = P(a as u8 & 63); let mut n = N {{ a: 0, b: b >> 8 & 15, c: a as u32 & 7 }}; let mut go = b & 1 == 1;
+    let mut at0 = Some(q); let mut at1 = next(q, 1, 0); let mut at2 = if go {{ None }} else {{ Some(P(9)) }};
+    {body}
+    n.b * 8 + at0.is_some() as u64 + at1.is_some() as u64 * 2 + at2.is_some() as u64 * 4 + n.a as u64 * 1000 + n.c as u64
+}}\n")
+    }
+}
+#[test]
+fn random_walks() {
+    let number = |name: &str, default: u64| std::env::var(name).ok().and_then(|s| s.parse().ok()).unwrap_or(default);
+    let (cases, first) = (number("PON_CASES", if cfg!(debug_assertions) { 200 } else { 4000 }), number("PON_SEED", 1));
+    let (mut returned, mut threaded) = (0, 0);
+    for seed in first..first + cases {
+        let mut g = Walks { r: Rng(seed ^ 0x5A5A), loops: 0, room: 9 };
+        let src = g.program();
+        let fns = front(&src);
+        let inputs: Vec<Vec<u64>> = (0..6).map(|_| vec![g.r.next() >> 7, g.r.next() >> 9]).collect();
+        for passes in [u32::MAX, g.r.next() as u32 | pass::THREAD | pass::PROMOTE, !pass::SELECT] {
+            for overflow_checks in [true, false] {
+                compare(&fns, fns[0].sym, &inputs, Options { overflow_checks, passes }, 20_000).unwrap_or_else(|e| panic!("seed {seed} passes {passes:#x} checks {overflow_checks}\n{src}\n{e}"));
+            }
+        }
+        returned += inputs.iter().filter(|a| matches!(run_ir(&fns, fns[0].sym, a, true, 20_000).1, End::Value(_))).count() as u64;
+        threaded += stages(&fns[0], &fns, Options::default()).unwrap().iter().any(|s| s.0 == "thread") as u64;
+    }
+    eprintln!("{cases} programs, {returned} of {} runs return, {threaded} threaded", cases * 6);
+    assert!(threaded > cases / 2 && returned > cases && returned < cases * 6);
+}
+
+/// The turn before knows whether there is another: a place is one number, and no turn asks for the variant again.
+#[test]
+fn a_walk_goes_straight_to_the_next_turn() {
+    let (fns, f) = best("struct P(u8);\nfn next(p: P, d: u8) -> Option<P> { let x = (p.0 & 7) + d; if x < 8 { Some(P(p.0 & 56 | x)) } else { None } }
+fn f(a: u64, d: u64) -> u64 { let mut n = 0; let mut at = next(P(a as u8), 1); while let Some(p) = at { if p.0 as u64 == d { return n + 100; } n += p.0 as u64; at = next(p, 1 + d as u8 % 2); } n }");
+    check(&fns, &[vec![0, 200], vec![9, 12], vec![7, 1], vec![200, 3]]);
+    assert_eq!(in_loops(&f, |o| matches!(o, Op::Select { .. })), 0, "{}", pon_opt::print(&f));
+    assert_eq!(f.blocks.iter().filter(|b| b.loop_depth > 0 && matches!(b.term, T::Branch { .. })).count(), 2, "{}", pon_opt::print(&f));
+}
+
+/// Copies of structs in a list that are looked at behind tests, while the list changes in between: by writes, calls, in loops,
+/// and with indexes that may be outside.
+struct Reads { r: Rng, names: usize }
+impl Reads {
+    fn test(&mut self, p: usize) -> String {
+        let (k, n) = (self.r.below(6), self.r.below(5));
+        [format!("p{p}.a == {n}"), format!("p{p}.b > {n}"), format!("p{p}.c < 0"), format!("p{p}.d"), format!("p{p}.a == {n} && p{p}.b != {n}"), format!("(p{p}.b as u8 == p{p}.a || p{p}.d)")][k].clone()
+    }
+    fn change(&mut self) -> String {
+        let (i, n) = (self.index(), self.r.below(9));
+        [format!("v[{i}].b += {n};"), format!("v[{i}].a ^= {n} & 7;"), format!("touch(v, {n});"), format!("v[{i}].c = s as i64 - {n};"), format!("let t = v[{i}]; v[{n} % 4] = t;"), format!("s = s % 777 * 3 + weigh(v);"), String::new()][self.r.below(7)].clone()
+    }
+    fn index(&mut self) -> String { ["0", "1", "i & 3", "(i + 1) & 3", "i", "(s & 3) as usize"][self.r.below(6)].into() }
+    fn uses(&mut self, p: usize) -> String { [format!("s = s % 999 * 31 + p{p}.b as u64;"), format!("s ^= (p{p}.c & 0xFFFF) as u64;"), format!("s += p{p}.a as u64;"), format!("if p{p}.d {{ s += 1; }}"), format!("s += weigh(&[p{p}, p{p}, v[0], v[1]]);")][self.r.below(5)].clone() }
+    fn block(&mut self, deep: usize, inside: &[usize]) -> String {
+        let mut out = String::new();
+        let mut names = inside.to_vec();
+        for _ in 0..1 + self.r.below(3) {
+            if names.is_empty() || self.r.one_in(2) { let (n, i) = (self.names, self.index()); self.names += 1; names.push(n); out += &format!("let p{n} = v[{i}]; "); }
+            if self.r.one_in(3) { out += &self.change(); out.push(' ') }
+            let p = names[self.r.below(names.len())];
+            let q = names[self.r.below(names.len())];
+            if deep == 0 || self.r.one_in(4) { out += &self.uses(p); out.push(' '); continue }
+            let test = self.test(p);
+            let first = if self.r.one_in(3) { self.change() } else { String::new() };
+            let (yes, no) = (self.block(deep - 1, &names), if self.r.one_in(2) { self.block(deep - 1, &names) } else { self.uses(q) });
+            let u = self.uses(q);
+            out += &if self.r.one_in(4) { format!("for i in 0..3usize {{ {first} if {test} {{ {yes} }} else {{ {no} }} }} ") } else { format!("if {test} {{ {first} {u} {yes} }} else {{ {no} }} ") };
+        }
+        out
+    }
+}
+#[test]
+fn random_late_reads() {
+    let number = |name: &str, default: u64| std::env::var(name).ok().and_then(|s| s.parse().ok()).unwrap_or(default);
+    let (cases, first) = (number("PON_CASES", if cfg!(debug_assertions) { 200 } else { 4000 }), number("PON_SEED", 1));
+    let (mut returned, mut moved) = (0, 0);
+    for seed in first..first + cases {
+        let mut g = Reads { r: Rng(seed ^ 0xA7E), names: 0 };
+        let body = g.block(2, &[]);
+        let src = format!("#[derive(Clone, Copy)] struct P {{ a: u8, d: bool, b: u32, c: i64 }}
+fn weigh(v: &[P; 4]) -> u64 {{ let mut n = 0; for p in v {{ n = n * 7 + p.a as u64 + p.b as u64 * 3 + (p.c & 255) as u64 ^ p.d as u64; }} n }}
+fn touch(v: &mut [P; 4], n: u32) {{ v[n as usize % 4].b ^= n; v[0].d = !v[0].d; v[1].a = v[2].a; }}
+fn f(x: u64, i: usize) -> u64 {{
+    let mut list = [P {{ a: x as u8 & 7, d: x & 8 == 0, b: (x >> 4) as u32 & 7, c: x as i64 >> 40 }}, P {{ a: 1, d: true, b: 2, c: -3 }}, P {{ a: 2, d: false, b: 3, c: 4 }}, P {{ a: (x >> 9) as u8 & 3, d: true, b: 1, c: 0 }}];
+    let v = &mut list; let mut s = x >> 50;
+    {body}
+    s ^ weigh(v)
+}}\n");
+        let fns = front(&src);
+        let inputs: Vec<Vec<u64>> = (0..6).map(|k| vec![g.r.next() >> (k * 5), g.r.below(5) as u64]).collect();
+        for passes in [u32::MAX, g.r.next() as u32 | pass::LATE, !pass::PROMOTE, !pass::SELECT & !pass::INLINE] {
+            for overflow_checks in [true, false] {
+                compare(&fns, fns[0].sym, &inputs, Options { overflow_checks, passes }, 20_000).unwrap_or_else(|e| panic!("seed {seed} passes {passes:#x} checks {overflow_checks}\n{src}\n{e}"));
+            }
+        }
+        returned += inputs.iter().filter(|a| matches!(run_ir(&fns, fns[0].sym, a, true, 20_000).1, End::Value(_))).count() as u64;
+        moved += [!pass::PROMOTE, u32::MAX].iter().any(|&passes| stages(&fns[0], &fns, Options { overflow_checks: false, passes }).unwrap().iter().any(|s| s.0 == "late")) as u64;
+    }
+    eprintln!("{cases} programs, {returned} of {} runs return, reads moved in {moved}", cases * 6);
+    assert!(moved > cases / 5 && returned > cases * 3 && returned < cases * 6);
+}
+
+/// The second number of a copied struct is read only if the first one fits, unless there is a write before that.
+#[test]
+fn a_read_waits_for_its_test() {
+    for (between, late) in [("", true), ("v[2].b = 5;", false), ("touch(v);", false)] {
+        let (fns, f) = best(&format!("#[derive(Clone, Copy)] struct P {{ a: u8, b: u32 }}\nfn touch(v: &mut [P]) {{ v[1].b = v[0].b + 1; }}
+fn g(v: &mut [P], i: usize, a: u8) -> u32 {{ let p = v[i]; {between} if p.a == a {{ p.b * 3 }} else {{ 7 }} }}
+fn f(i: usize, a: u64) -> u64 {{ let mut v = [P {{ a: 1, b: 2 }}, P {{ a: 3, b: 4 }}, P {{ a: 5, b: 6 }}]; g(&mut v, i, a as u8) as u64 }}"));
+        check(&fns, &[vec![0, 1], vec![1, 3], vec![2, 5], vec![2, 9], vec![3, 0]]);
+        let _ = f;
+        let g = fns.iter().find(|f| f.param_count == 4 || f.param_count == 3 && f.ret == Ty::U32).expect("g");
+        let g = optimize(g, &|s| fns.iter().find(|f| f.sym == s), Options { overflow_checks: false, ..Options::default() }).func;
+        let first = g.blocks.iter().position(|b| b.nodes.iter().any(|v| matches!(g.node(*v).op, Op::Load { .. }) && g.ty(*v) == Ty::U32));
+        let asked = g.blocks.iter().position(|b| b.nodes.iter().any(|v| matches!(g.node(*v).op, Op::Load { .. }) && g.ty(*v) == Ty::U8));
+        assert_eq!(first > asked, late, "{between}\n{}", pon_opt::print(&g));
+    }
+}
+
+/// A list of two known numbers is asked without a loop, also where the last turn is known by `i == 0`.
+#[test]
+fn two_known_numbers_need_no_loop() {
+    let (fns, f) = best("fn any(list: &[u8], x: u8) -> bool { for k in list { if *k == x { return true; } } false }
+fn f(a: u64, n: u64) -> u64 { let mut hits = 0; let mut at = a; while at < 90 { if at % 3 == 1 { if any(&[2, 4], (at % 7) as u8) { hits += at; } else { return hits; } } at += n + 1; } hits }");
+    check(&fns, &[vec![0, 0], vec![4, 6], vec![1, 2], vec![100, 1], vec![16, 20]]);
+    assert_eq!(in_loops(&f, |o| matches!(o, Op::Load { .. })), 0, "{}", pon_opt::print(&f));
+}
+
+/// Numbers and decimals in one place, that go around loops and through functions, are looked at by their variant or by all of it.
+struct Mixed { r: Rng, room: usize, /** Another value, perhaps in a list. */ other: &'static str }
+impl Mixed {
+    fn number(&mut self, x: &str) -> String { [format!("{x} + 3"), format!("{x} ^ n"), format!("{x} >> 1"), "n".into(), "n & 7".into(), format!("({x} as f64) as i64 - 1")][self.r.below(6)].clone() }
+    fn decimal(&mut self, x: &str) -> String { [format!("{x} * 0.5"), format!("{x} + 1.0"), "d".into(), "n as f64".into(), format!("{x} - d"), format!("f64::from_bits({x}.to_bits() ^ 1)")][self.r.below(6)].clone() }
+    fn value(&mut self) -> String {
+        let v = ["s", "t", self.other][self.r.below(3)];
+        match self.r.below(11) {
+            0 => { let x = self.number("n"); format!("V::I({x})") }
+            1 | 2 => { let x = self.decimal("d"); format!("V::F({x})") }
+            3 => "V::N".into(),
+            4 => format!("V::U(n as u32 & {})", self.r.below(9)),
+            5 => format!("V::G(d as f32)"),
+            6 | 7 => format!("add({v}, {})", ["s", "t", self.other][self.r.below(3)]),
+            _ => v.into(),
+        }
+    }
+    fn arm(&mut self, kind: usize) -> String {
+        let (k, x) = [("I", "x"), ("F", "y"), ("U", "u"), ("G", "g")][kind];
+        let to = match kind {
+            0 => { let x = self.number("x"); if self.r.one_in(3) { format!("V::F(({x}) as f64)") } else { format!("V::I({x})") } }
+            1 => { let y = self.decimal("y"); if self.r.one_in(3) { format!("V::I(({y}) as i64)") } else { format!("V::F({y})") } }
+            2 => "V::I(u as i64 * 3)".into(),
+            _ => "V::F(g as f64)".into(),
+        };
+        let guard = if self.r.one_in(3) { [" if n > 5", " if x > 0", " if d < 2.0"][if kind == 0 { self.r.below(3) } else { self.r.below(2) * 2 }] } else { "" };
+        format!("V::{k}({x}){guard} => {to}, ")
+    }
+    fn line(&mut self, deep: usize) -> String {
+        self.room = self.room.saturating_sub(1);
+        let to = ["s", "t"][self.r.below(2)];
+        match self.r.below(if deep == 0 || self.room == 0 { 9 } else { 12 }) {
+            0 | 1 => { let v = self.value(); format!("{to} = {v}; ") }
+            2..5 => { let (a, b) = (self.r.below(4), self.r.below(4)); let (a, b) = (self.arm(a), self.arm(b)); let last = ["s", "t", "V::N", "V::F(d)", "V::I(n)"][self.r.below(5)]; format!("{to} = match {} {{ {a}{b}_ => {last} }}; ", ["s", "t", self.other][self.r.below(3)]) }
+            5 if self.other == "v[i % 4]" => format!("v[{}] = {to}; ", ["i % 4", "0", "3"][self.r.below(3)]),
+            5 | 6 => format!("h = (h ^ weigh({to})).wrapping_mul(31); "),
+            7 => format!("if let V::F(y) = {to} {{ d = y; }} "),
+            8 => format!("if let V::I(x) = {to} {{ n = x; }} "),
+            9 => { let (a, b) = (self.block(deep - 1), self.block(deep - 1)); format!("if {} {{ {a}}} else {{ {b}}} ", ["n % 2 == 0", "d > 1.5", "matches!(s, V::F(_))", "i & 1 == 0", "s == t"][self.r.below(5)]) }
+            _ => { let a = self.block(deep - 1); format!("for i in 0..{} {{ {a}{}}} ", self.r.below(4) + 1, ["", "", "if matches!(t, V::N) { break; } ", "if n == 3 { continue; } "][self.r.below(4)]) }
+        }
+    }
+    fn block(&mut self, deep: usize) -> String { (0..self.r.below(3) + 1 + deep).map(|_| self.line(deep)).collect() }
+}
+
+const MIXED: &str = "#[derive(Clone, Copy, PartialEq)] enum V { I(i64), F(f64), U(u32), G(f32), N }
+fn weigh(v: V) -> u64 { match v { V::I(x) => x as u64 ^ 5, V::F(y) => y.to_bits(), V::U(u) => u as u64 + 9, V::G(g) => g.to_bits() as u64 * 3, V::N => 77 } }
+fn add(a: V, b: V) -> V { match (a, b) { (V::I(x), V::I(y)) => V::I(x.wrapping_add(y)), (V::F(x), V::F(y)) => V::F(x + y), (V::I(x), V::F(y)) | (V::F(y), V::I(x)) => V::F(x as f64 + y), (V::N, b) => b, _ => V::N } }
+";
+
+/// Every bit of what is in the variants stays what it was.
+#[test]
+fn random_mixed_values() {
+    let number = |name: &str, default: u64| std::env::var(name).ok().and_then(|s| s.parse().ok()).unwrap_or(default);
+    let (cases, first) = (number("PON_CASES", if cfg!(debug_assertions) { 200 } else { 4000 }), number("PON_SEED", 1));
+    let (mut returned, mut dropped) = (0, 0);
+    for seed in first..first + cases {
+        let mut g = Mixed { r: Rng(seed ^ 0x3E5), room: 14, other: "v[i % 4]" };
+        // Values that are in registers all the time, or that come out of a list.
+        let list = g.r.one_in(3);
+        if !list { g.other = ["V::F(d)", "V::I(n)", "u"][g.r.below(3)] }
+        let first = if list { "v[a as usize & 3]" } else { "if a & 1 == 0 { V::I(n) } else { V::F(d) }" };
+        let body = g.block(2);
+        let src = format!("{MIXED}fn f(a: u64, m: usize) -> u64 {{
+    let (mut n, mut d, mut h) = (a as i64 >> 20, (a & 1023) as f64 * 0.25, 7u64);
+    let mut v = [V::I(n), V::F(d), V::N, V::U(a as u32)]; let mut s = {first}; let mut t = V::F(1.5); let u = if a & 2 == 0 {{ V::F(d) }} else {{ V::I(n) }};
+    for i in 0..m {{ {body}}}
+    for x in v {{ h = h.wrapping_mul(31) ^ weigh(x); }}
+    h ^ weigh(s) ^ weigh(t).rotate_left(9) ^ n as u64 ^ d.to_bits()
+}}\n");
+        let fns = front(&src);
+        let inputs: Vec<Vec<u64>> = (0..6).map(|k| vec![g.r.next() >> (k * 7), g.r.below(6) as u64]).collect();
+        for passes in [u32::MAX, g.r.next() as u32 | pass::VIEWS | pass::PROMOTE | pass::SIMPLIFY | pass::CLEAN, !pass::SELECT, !pass::VIEWS] {
+            for overflow_checks in [true, false] {
+                compare(&fns, fns[0].sym, &inputs, Options { overflow_checks, passes }, 50_000).unwrap_or_else(|e| panic!("seed {seed} passes {passes:#x} checks {overflow_checks}\n{src}\n{e}"));
+            }
+        }
+        returned += inputs.iter().filter(|a| matches!(run_ir(&fns, fns[0].sym, a, true, 50_000).1, End::Value(_))).count() as u64;
+        dropped += stages(&fns[0], &fns, Options { overflow_checks: false, ..Options::default() }).unwrap().iter().any(|s| s.0 == "views") as u64;
+    }
+    eprintln!("{cases} programs, {returned} of {} runs return, arguments dropped in {dropped}", cases * 6);
+    assert!(dropped > cases / 10 && returned > cases * 3);
+}
+
+/// A sum of decimals that could also be a number does not go to a register for whole numbers in each turn.
+#[test]
+fn a_decimal_stays_where_it_is() {
+    let (fns, f) = best("#[derive(Clone, Copy)] enum V { I(i64), F(f64), N }
+fn add(a: V, b: V) -> V { match (a, b) { (V::I(x), V::I(y)) => V::I(x.wrapping_add(y)), (V::F(x), V::F(y)) => V::F(x + y), (V::I(x), V::F(y)) | (V::F(y), V::I(x)) => V::F(x as f64 + y), _ => V::N } }
+fn f(a: u64, n: usize) -> u64 {
+    let v = [V::I(a as i64), V::F(a as f64), V::F(0.5), V::N]; let mut s = V::F(0.0);
+    for i in 0..n { s = add(s, v[(i ^ a as usize) & 3]); s = match s { V::F(x) if x > 1e3 => V::F(x * 0.5), V::N => V::I(0), s => s }; }
+    match s { V::I(x) => x as u64, V::F(x) => x.to_bits(), V::N => 1 }
+}");
+    check(&fns, &[vec![0, 0], vec![4, 6], vec![1, 9], vec![1000, 40], vec![u64::MAX, 7]]);
+    assert_eq!(in_loops(&f, |o| matches!(o, Op::Bits(_))), 0, "{}", pon_opt::print(&f));
+}
+
+/// A side that `select` does not choose may be a part of a variant that is not there. The judge took the result for unset too.
+#[test]
+fn what_is_not_chosen_may_be_unset() {
+    for (body, input) in [
+        ("for i in 0..4 { if let V::F(y) = t { d = y; } t = V::F(d + 1.0); } for i in 0..4 { t = V::I(n >> 1); if d > 1.5 { t = match s { V::G(g) if d < 2.0 => V::F(g as f64), V::U(u) => V::I(u as i64 * 3), _ => V::F(d) }; if let V::F(y) = s { d = y; } } else { t = V::U(n as u32 & 8); t = match s { V::U(u) => V::I(u as i64 * 3), _ => V::N }; } t = V::U(n as u32 & 6); } t = match v[i % 4] { V::U(u) if d < 2.0 => V::I(u as i64 * 3), V::U(u) => V::I(u as i64 * 3), _ => s };", [121135263031083106, 2]),
+        ("t = match t { V::I(x) => V::I(x + 3), V::G(g) => V::F(g as f64), _ => t }; s = V::U(n as u32 & 0); s = add(v[i % 4], v[i % 4]); for i in 0..3 { if let V::I(x) = s { n = x; } v[3] = t; s = match s { V::I(x) => V::I(n), V::U(u) => V::I(u as i64 * 3), _ => V::I(n) }; } if matches!(s, V::F(_)) { for i in 0..1 { if let V::I(x) = t { n = x; } } s = match s { V::I(x) if d < 2.0 => V::F((x ^ n) as f64), V::F(y) => V::I((n as f64) as i64), _ => V::F(d) }; t = match v[i % 4] { V::I(x) => V::I(n), _ => s }; } else { t = match s { V::U(u) => V::I(u as i64 * 3), _ => V::I(n) }; s = v[i % 4]; }", [5324839240209107457, 3]),
+    ] {
+        let fns = front(&format!("{MIXED}fn f(a: u64, m: usize) -> u64 {{
+    let (mut n, mut d, mut h) = (a as i64 >> 20, (a & 1023) as f64 * 0.25, 7u64);
+    let mut v = [V::I(n), V::F(d), V::N, V::U(a as u32)]; let mut s = v[a as usize & 3]; let mut t = V::F(1.5);
+    for i in 0..m {{ {body} }}
+    for x in v {{ h = h.wrapping_mul(31) ^ weigh(x); }}
+    h ^ weigh(s) ^ weigh(t).rotate_left(9) ^ n as u64 ^ d.to_bits()
+}}"));
+        check(&fns, &[input.to_vec(), vec![input[0], 0], vec![1, 3], vec![2, 1]]);
+    }
+}
+
+/// Two names for what is the same in each turn are one value; if they differ on one way, they are two.
+#[test]
+fn equal_values_are_kept_once() {
+    for (last, most) in [("b = t;", 2), ("b = if t > 9 { t } else { a };", 2), ("b = if t > 9 { t } else { i };", 3)] {
+        let (fns, f) = best(&format!("fn f(n: u64, x: u64) -> u64 {{ let mut a = x; let mut b = x; let mut i = 0; while i < n {{ let t = (a ^ b.rotate_left(3)).wrapping_mul(7).wrapping_add(i); a = t; {last} i += 1; }} a ^ b.rotate_left(1) }}"));
+        check(&fns, &[vec![0, 5], vec![1, 0], vec![9, 77], vec![40, u64::MAX]]);
+        assert_eq!(f.blocks.iter().filter(|b| b.loop_depth > 0).map(|b| b.params.len()).max(), Some(most), "{last}\n{}", pon_opt::print(&f));
+    }
+    // Where two ways meet, without a loop.
+    let (fns, f) = best("fn f(n: u64, x: u64) -> u64 { let mut a = 0; let mut b = 0; if n > 3 { println!(\"{n}\"); a = x; b = x; } else { println!(\"no\"); a = n; b = n; } a ^ b.rotate_left(1) }");
+    check(&fns, &[vec![0, 5], vec![4, 6]]);
+    assert!(f.blocks[1..].iter().all(|b| b.params.len() < 2), "{}", pon_opt::print(&f));
+}

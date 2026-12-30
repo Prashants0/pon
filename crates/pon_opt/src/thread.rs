@@ -2,7 +2,8 @@
 //!
 //! `while let Some(x) = v.pop()` makes a number for the variant in two branches, and then looks
 //! at that number. The way from each of the two gets its own copy of the block that looks, which
-//! needs no branch. As that block no longer stands before what follows, values made in it can
+//! needs no branch. In a loop, `while let Some(x) = at { .. at = next(x) }`, it goes straight to the next
+//! turn or out of the loop. As that block no longer stands before what follows, values made in it can
 //! come from several places afterwards, which `repair` sorts out.
 use crate::cfg::*;
 use pon_ir::{CmpOp, Ty};
@@ -101,6 +102,30 @@ fn signs(f: &mut Func, t: usize, incoming: &[u32], cond: Value) -> bool {
     true
 }
 
+/// Blocks of a loop that `turns` looks at.
+const MAX_LOOP: usize = 1000;
+
+/// May the ways into the first block `t` of a loop go around it? With `while let Some(x) = at { .. at = next(x) }`, each way back
+/// knows whether there is another turn. A way around it would be a second way into the loop, unless every way back takes one,
+/// and only one side stays in the loop: then the loop begins at that side.
+fn turns(f: &Func, preds: &Preds, t: usize, cond: Value, most: usize) -> bool {
+    let all = preds.of(t);
+    if all.len() > most || !all.iter().all(|&e| (e as usize / 2) < t || e as usize / 2 > t && known(f, &f.blocks[t], &edge(f, e).args, cond).is_some()) { return false }
+    let mut body = vec![t as u32];
+    let mut inside = vec![false; f.blocks.len()];
+    inside[t] = true;
+    let mut take = |body: &mut Vec<u32>, b: u32| if !std::mem::replace(&mut inside[b as usize], true) { body.push(b) };
+    for e in all { if *e as usize / 2 > t { take(&mut body, e / 2) } }
+    let mut i = 1;
+    while i < body.len() {
+        // Another way into it, or too many.
+        if body[i] == 0 || body.len() > MAX_LOOP { return false }
+        for e in preds.of(body[i] as usize) { take(&mut body, e / 2) }
+        i += 1;
+    }
+    f.blocks[t].term.edges().filter(|e| inside[e.to.0 as usize]).count() == 1
+}
+
 /// One round. Returns whether there was anything to do.
 pub fn thread(f: &mut Func) -> bool {
     let n = f.blocks.len();
@@ -109,15 +134,18 @@ pub fn thread(f: &mut Func) -> bool {
     let mut changed = false;
     // Values and their copies.
     let mut twins: Vec<(Value, Value)> = vec![];
+    let mut back = false;
     for t in 1..n {
         let bl = &f.blocks[t];
         let Term::Branch { cond, .. } = bl.term else { continue };
         if bl.nodes.len() > MAX_NODES || bl.params.is_empty() || !bl.params.contains(&cond) && !bl.nodes.contains(&cond) { continue }
         let size = bl.nodes.len() + 1;
         let preds = preds.get_or_insert_with(|| Preds::new(f));
-        // A way around the first block of a loop would be a second way into it.
-        if preds.of(t).iter().any(|e| *e as usize / 2 >= t) { continue }
-        // Once a block is copied, the old predecessor list can miss an edge.
+        if preds.of(t).iter().any(|e| *e as usize / 2 >= t) {
+            // Once a block is copied, the old predecessor list can miss an edge.
+            if f.blocks.len() > n || !turns(f, preds, t, cond, left / size) { continue }
+            back = true;
+        }
         if f.blocks.len() == n && signs(f, t, preds.of(t), cond) { changed = true; continue }
         for &e in preds.of(t) {
             let Some(c) = known(f, &f.blocks[t], &edge(f, e).args, cond) else { continue };
@@ -129,7 +157,7 @@ pub fn thread(f: &mut Func) -> bool {
             });
         }
     }
-    settle(f, n, &twins, false) || changed
+    settle(f, n, &twins, back) || changed
 }
 
 /// Give the arms of a `match` in a loop their own copies of a short end of the loop, so that

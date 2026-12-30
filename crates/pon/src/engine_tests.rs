@@ -389,6 +389,7 @@ fn release_code_follows_inlined_bodies() {
 struct Front { redone: Mutex<Vec<String>> }
 impl Stages for &Front {
     type Sigs = pon_front::Sigs;
+    fn writer_modes(&self, sigs: &Self::Sigs) -> [bool; 2] { sigs.writer_modes() }
     fn new_sigs(&self) -> Self::Sigs { Real::HOST.new_sigs() }
     fn intern(&self, sigs: &mut Self::Sigs, name: &str) -> SymId { Real::HOST.intern(sigs, name) }
     fn set(&self, sigs: &mut Self::Sigs, sym: SymId, sig: Option<Sig>) { Real::HOST.set(sigs, sym, sig) }
@@ -1315,6 +1316,21 @@ fn main() {
     assert_eq!(real_step(&mut e, &f, &base.replace("struct Other;", "struct Far;\nimpl Far { fn tag(&self) -> i32 { 1 } fn make() -> Far { Far } }\nstruct Other;")), format!("{moved} Far Far::make Far::tag"));
 }
 
+/// What `#![allow(..)]` and `#[allow(..)]` let be counts for all that is inside, constants too.
+#[test]
+fn what_is_allowed_counts_for_all_inside() {
+    let base = "#![allow(overflowing_literals)]
+mod m { pub const K: u8 = 300; pub fn f() -> u8 { 301 } }
+struct S(u8);
+impl S { fn g(&self) -> u8 { self.0 & 302 } }
+fn main() { println!(\"{} {} {}\", m::K, m::f(), S(3).g()); }
+";
+    let all = "(overflowing_literals)";
+    there_and_back(base, &[(all, "(unused)"), ("= 300", "= 299"), ("302", "303"), ("fn g", "#[allow(unused)] fn g")]);
+    let each = base.replace(all, "(unused)").replace("mod m {", "#[allow(overflowing_literals)] mod m {").replace("impl S {", "impl S { #![allow(overflowing_literals)]");
+    there_and_back(&each, &[("#[allow(overflowing_literals)] mod m {", "mod m {"), ("#[allow(overflowing_literals)] mod m {", "mod m { #![allow(overflowing_literals)]"), ("{ #![allow(overflowing_literals)]", "{"), ("(unused)", all)]);
+}
+
 /// Random edits of files that have one of several texts in each place, which `pon_fuzz incremental` goes through too:
 /// results with an `impl Trait`, methods in front of those of traits, and what the header of an `impl` reaches through
 /// `use`, aliases, constants, modules and macros. Often there are several edits in one step.
@@ -1574,4 +1590,41 @@ fn long_chains_of_constants_can_be_edited() {
     let edits = [("A98 + 1", "A98 + 2"), ("N: i32 = 0", "N: i32 = 3")];
     there_and_back(&format!("{first}{}", (1..100).map(each).collect::<String>()), &edits);
     there_and_back(&format!("{}{first}", (1..100).rev().map(each).collect::<String>()), &edits);
+}
+
+#[test]
+fn edits_that_change_how_library_calls_are_lowered() {
+    let (plain, writer) = include_str!("writers.txt").split_once("//|\n").unwrap();
+    let io = "struct W; impl std::io::Write for W { fn write(&mut self, s: &[u8]) -> std::io::Result<usize> { Ok(s.len()) } fn flush(&mut self) -> std::io::Result<()> { Ok(()) } }";
+    let mut e = Engine::new(Real::HOST);
+    for src in [plain, writer, plain, &format!("{io} {plain}"), &format!("mod inner {{ {io} }} {plain}"), plain] {
+        closure_step(&mut e, src);
+        assert_eq!(e.diags(), []);
+    }
+    let duration = r#"fn main() { println!("{:?}", std::time::Duration::from_secs(3).checked_sub(std::time::Duration::from_millis(1))); }"#;
+    there_and_back(duration, &[("fn main", "trait Local { fn to_string(&self) -> i32; } fn main")]);
+}
+
+#[test]
+fn first_trait_does_not_change_derived_method_precedence() {
+    let src = r#"#[derive(Clone)] struct S(i32); impl S { fn clone(&mut self) -> S { S(99) } }
+fn main() { let mut x = S(2); println!("{}", x.clone().0); }"#;
+    there_and_back(src, &[("fn main", "trait Zork { fn zork(&self); } fn main"), ("fn main", "trait Empty {} fn main")]);
+}
+
+#[test]
+fn unrelated_trait_edits_keep_library_copies() {
+    let src = r#"fn main() { println!("{:?}", std::time::Duration::from_secs(3)); }"#;
+    let mut e = Engine::new(Real::HOST);
+    e.update(src);
+    let versions = |e: &Engine<Real>| e.fns[e.items.len()..].iter().map(|f| f.version).collect::<Vec<_>>();
+    let before = versions(&e);
+    assert!(!before.is_empty());
+    for ty in ["f64", "i32"] {
+        let next = format!("{src} trait Shape {{ fn area(&self) -> {ty}; }}");
+        assert_eq!(e.update(&next).redone, 0);
+        assert_eq!(versions(&e), before);
+    }
+    assert_eq!(e.update(src).redone, 0);
+    assert_eq!(versions(&e), before);
 }

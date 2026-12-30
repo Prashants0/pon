@@ -91,7 +91,7 @@ BACKGROUND PROCESS
 static PRE_LIB: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/pre_lib.bin"));
 
 pub(crate) fn install_pre() {
-    if !PRE_LIB.is_empty() { pon_front::pre::install(PRE_LIB); }
+    if !PRE_LIB.is_empty() { pon_front::pre::install(PRE_LIB, env!("PON_PRE_VERSION").parse().unwrap()); }
 }
 
 /// On Windows, the first thread has less room than elsewhere.
@@ -105,6 +105,12 @@ fn main() {
 fn main() { pon() }
 
 fn pon() {
+    // Only the CI release builds link the generator. Run it before installing
+    // the host library, so each target is built entirely from live sources.
+    if option_env!("PON_PRE_HASHES").is_some() && std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("__pre_hashes")) {
+        print!("{}", pon_front::pre::library_hashes(PRE_LIB).expect("generate all target libraries"));
+        std::process::exit(0);
+    }
     #[cfg(unix)]
     let mut raw = std::env::args_os().skip(1);
     #[cfg(unix)]
@@ -264,7 +270,7 @@ fn parse(args: &[OsString]) -> Parsed {
         pon_link::append_limits(&mut process);
     }
     no_daemon |= pon_ir::cleanup();
-    let req = Request { process, cmd, json, time, release, target, limit, file };
+    let req = Request { process, variables: None, cmd, json, time, release, target, limit, file };
     Parsed { json, own, options: Ok(Options { req, out, no_daemon }) }
 }
 
