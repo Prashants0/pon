@@ -427,8 +427,9 @@ impl<'a> Interp<'a> {
             Op::Float { op, a } => split(ty, a).into_iter().map(|a| float(op, lane, a)).collect(),
             Op::Load { addr, off } => {
                 let at = val[addr.0 as usize].wrapping_add_signed(off as i64);
-                let l: Option<Vec<u64>> = (0..ty.size() / lane.size()).map(|i| self.state.mem.load_any(lane, at.wrapping_add((i * lane.size()) as u64))).collect::<Result<_, _>>()?;
-                match l { Some(l) => l, None => return Ok(Some(None)) }
+                // All of it has to be there, also behind a part that was never written.
+                let l: Vec<Option<u64>> = (0..ty.size() / lane.size()).map(|i| self.state.mem.load_any(lane, at.wrapping_add((i * lane.size()) as u64))).collect::<Result<_, _>>()?;
+                match l.into_iter().collect() { Some(l) => l, None => return Ok(Some(None)) }
             }
             _ => return Err(format!("{node:?} cannot work on vectors")),
         };
@@ -462,28 +463,42 @@ impl<'a> Interp<'a> {
                 let node = f.node(v);
                 let g = |x: Value| val[x.0 as usize];
                 undefined[v.0 as usize] = false;
-                if let Op::Store { addr, off, a } = node.op && undefined[a.0 as usize] && !undefined[addr.0 as usize] {
-                    let (ty, lane) = (f.ty(a), f.ty(a).lane());
-                    for i in (0..ty.size()).step_by(lane.size().max(1) as usize) {
-                        self.state.mem.store_undefined(lane, g(addr).wrapping_add_signed(off as i64).wrapping_add(i as u64)).map_err(Stop::Broken)?;
-                    }
-                    continue;
+                let unset = |x: Value| undefined[x.0 as usize];
+                let first = |l: &[Value]| l.iter().copied().find(|&x| unset(x));
+                let mut any = None;
+                node.op.operands(&f.pool, |x| if unset(x) { any = Some(x) });
+                // What the processor does all the same, whoever needs the result: it divides, reads, writes and calls. An operand that
+                // decides whether that goes well has to be set. Another one only makes the result unset, after everything has been
+                // done. A new operation has to be put on one side here.
+                let decides = match node.op {
+                    Op::DivUnchecked { a, b } | Op::RemUnchecked { a, b } => first(&[b]).or(any.filter(|_| g(b) == 0 || node.ty.is_signed() && g(b) == mask(node.ty, !0)).map(|_| a)),
+                    Op::Load { addr, .. } | Op::Store { addr, .. } => first(&[addr]),
+                    Op::Vector { store: true, .. } => any,
+                    Op::Vector { e, a, b, c, .. } => first(&[a]).or(first(&[b]).filter(|_| e.0.contains(&Lane::B))).or(first(&[c]).filter(|_| e.0.contains(&Lane::C))),
+                    Op::Packet { kind: Packet::Copy, .. } => any,
+                    Op::Packet { kind: Packet::Fill | Packet::Sum | Packet::Count(_) | Packet::Min | Packet::Max, a, .. } => first(&[a]),
+                    Op::Call { .. } | Op::CallAt { .. } | Op::CallC { .. } | Op::Atomic { .. } | Op::Copy { .. } | Op::Bounds { .. } | Op::PrintStr(_) | Op::PrintVal(_)
+                    | Op::PrintFixed { .. } | Op::PrintBytes { .. } | Op::Format { .. } | Op::FormatFixed { .. } | Op::PanicBytes { .. } => any,
+                    // These may panic.
+                    Op::Bin { .. } | Op::Neg { .. } => any.filter(|_| node.op.has_effect(node.ty)),
+                    Op::Param | Op::Const(_) | Op::Cmp { .. } | Op::Not(_) | Op::Cast(_) | Op::Bits(_) | Op::Select { .. } | Op::MulHi { .. } | Op::Float { .. } | Op::Fma { .. }
+                    | Op::Join { .. } | Op::Half { .. } | Op::Bit { .. } | Op::Rotate { .. } | Op::FnAddr(_) | Op::SlotAddr(_) | Op::StrAddr(_) | Op::TableAddr(_) => None,
+                };
+                if let Some(x) = decides { return Err(Stop::Broken(format!("{v:?} uses {x:?}, which was read from memory never written"))) }
+                // The side that is not chosen does not matter.
+                if let Op::Select { cond, a, b } = node.op && !unset(cond) { any = first(&[if g(cond) != 0 { a } else { b }]) }
+                let spoiled = any.is_some();
+                // Memory is unset where an unset number is written. What reads memory goes on below.
+                let mut write = |lane: Ty, at: u64, size: u32| {
+                    (0..size).step_by(lane.size().max(1) as usize).try_for_each(|i| self.state.mem.store_undefined(lane, at.wrapping_add(i as u64))).map_err(Stop::Broken)
+                };
+                match node.op {
+                    _ if !spoiled => {}
+                    Op::Store { addr, off, a } => { write(f.ty(a).lane(), g(addr).wrapping_add_signed(off as i64), f.ty(a).size())?; continue }
+                    Op::Packet { kind: Packet::Fill, lane, a, .. } => { write(lane, g(a), 16)?; continue }
+                    Op::Vector { .. } | Op::Packet { .. } => {}
+                    _ => { undefined[v.0 as usize] = true; continue }
                 }
-                if let Op::Packet { kind: Packet::Fill, lane, a, b: Some(x), .. } = node.op
-                    && undefined[x.0 as usize] && !undefined[a.0 as usize] {
-                    for off in (0..16).step_by(lane.size() as usize) {
-                        self.state.mem.store_undefined(lane, g(a).wrapping_add(off)).map_err(Stop::Broken)?;
-                    }
-                    continue;
-                }
-                let mut bad = None;
-                node.op.operands(&f.pool, |x| if undefined[x.0 as usize] { bad = Some(x) });
-                // Sums and the like may be hoisted above the check that makes them pointless.
-                if bad.is_some() && !node.op.has_effect(node.ty) && !matches!(node.op, Op::Load { .. } | Op::CallC { .. }) {
-                    undefined[v.0 as usize] = true;
-                    continue
-                }
-                if let Some(x) = bad { return Err(Stop::Broken(format!("{v:?} uses {x:?}, which was read from memory never written"))) }
                 if !high.is_empty() && let Some(r) = self.vector(f, node, &val, &high).map_err(Stop::Broken)? {
                     undefined[v.0 as usize] = r.is_none();
                     (val[v.0 as usize], high[v.0 as usize]) = r.unwrap_or_default();
@@ -620,6 +635,7 @@ impl<'a> Interp<'a> {
                     Op::PrintVal(a) => { self.state.stdout.push_str(&text(f.ty(a), g(a))); 0 }
                 };
                 val[v.0 as usize] = r;
+                undefined[v.0 as usize] |= spoiled;
                 if !undefined[v.0 as usize] { check(v, r)? }
             }
             self.state.step()?;

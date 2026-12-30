@@ -39,6 +39,7 @@ mod traits;
 mod types;
 mod written;
 pub use instance::set_target;
+pub use library::{in_release, stays_alone};
 pub use parse::{clearer, stripped, stripped_made};
 use instance::is_std;
 pub use modules::{path as item_path, short as item_short};
