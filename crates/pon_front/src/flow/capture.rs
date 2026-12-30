@@ -520,7 +520,8 @@ impl Flow<'_, '_, '_> {
 
     /// A closure as a value: what it keeps is taken now.
     pub(super) fn made_closure(&mut self, id: u32, n: Node) -> Val {
-        let i = &self.c.inner[n.c as usize];
+        // One with a fault around it may never have been looked at.
+        let Some(i) = self.c.inner.get(n.c as usize) else { self.unknown((n.start, n.end)); return NO };
         let parts: Vec<(u32, u32)> = i.keeps.iter().enumerate().map(|(k, keep)| (keep.node, k as u32)).collect();
         let v = self.collect(self.c.ty(id), &parts, (n.start, n.end));
         // Whoever calls it must have such values, but a lifetime from here cannot be `'static` only because of that.

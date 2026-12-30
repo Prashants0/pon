@@ -365,6 +365,39 @@ pub fn patch_rel32(buf: &mut [u8], disp_at: usize, target: usize) {
     buf[disp_at..disp_at + 4].copy_from_slice(&disp.to_le_bytes());
 }
 
+/// Go to where a table leads `v - from` to, of which only the lowest `bits` count. Returns the places of the jump
+/// for more than `last` and of the address of the table, which `table_words` writes. `index` and `base` are overwritten.
+pub fn table_jump(out: &mut Vec<u8>, bits: u32, v: u8, from: u64, last: i32, index: u8, base: u8) -> (usize, usize) {
+    let x = bits == 64;
+    let less = if x { from.wrapping_neg() as i64 } else { (from as u32).wrapping_neg() as i32 as i64 };
+    let mut r = index;
+    if from == 0 {
+        match bits { 8 => movzx_rr8(out, index, v), 16 => movzx_rr16(out, index, v), 32 => mov_rr(out, false, index, v), _ => r = v }
+    } else {
+        if let Ok(less) = i32::try_from(less) { lea(out, x, index, Mem::base(v, less)) } else {
+            mov_imm64(out, base, from);
+            mov_rr(out, true, index, v);
+            alu_rr(out, Alu::Sub, true, index, base);
+        }
+        match bits { 8 => movzx_rr8(out, index, index), 16 => movzx_rr16(out, index, index), _ => {} }
+    }
+    alu_ri(out, Alu::Cmp, x, r, last);
+    let other = jcc_rel32(out, Cc::A, 0);
+    lea(out, true, base, Mem::rip(0));
+    let table = out.len() - 4;
+    movsxd_rm(out, index, Mem::index(base, r, 2, 0));
+    alu_rr(out, Alu::Add, true, index, base);
+    jmp_reg(out, index);
+    (other, table)
+}
+/// A table behind the code: how far it is from there to each target.
+pub fn table_words(out: &mut Vec<u8>, table: usize, to: impl Iterator<Item = usize>) {
+    align(out, 4);
+    let here = out.len();
+    patch_rel32(out, table, here);
+    for t in to { out.extend_from_slice(&((t as i64 - here as i64) as i32).to_le_bytes()) }
+}
+
 /// Patches a 1-byte PC-relative displacement at `disp_at` to jump to `target`.
 #[inline]
 pub fn patch_rel8(buf: &mut [u8], disp_at: usize, target: usize) {

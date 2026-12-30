@@ -613,10 +613,12 @@ impl Lower<'_, '_, '_> {
                     Step::Never => self.end(Term::Unreachable),
                     Step::Numbers(spot, cases) => {
                         let (p, t) = (self.place_of(m, *spot), m.spots[*spot as usize].ty);
-                        let ty = if t < PRIMS { machine(t) } else { self.shape(t).tag };
-                        let v = if cases.len() > 1 { self.load(p, ty) } else { NO_VALUE };
                         let alive = !self.dead;
-                        self.branch_on(v, ty, cases.iter().map(|c| (c.0, c.1, labels[c.2 as usize])).collect());
+                        let to = cases.iter().map(|c| (c.0, c.1, labels[c.2 as usize])).collect();
+                        if t < PRIMS {
+                            let v = if cases.len() > 1 { self.load(p, machine(t)) } else { NO_VALUE };
+                            self.branch_on(v, machine(t), to);
+                        } else { let shape = self.shape(t); self.branch_ways(p, &shape, to) }
                         if alive && t >= PRIMS && (cuts || self.cuts.is_some()) {
                             for c in cases { self.split_others(m, *spot, (c.0, c.1), labels[c.2 as usize], temp_all.as_ref()) }
                         }
@@ -835,7 +837,7 @@ impl Lower<'_, '_, '_> {
         self.halves(v, ty, &cases[half..]);
     }
 
-    fn is_between(&mut self, ty: Ty, a: Value, from: i128, to: i128) -> Value {
+    pub(super) fn is_between(&mut self, ty: Ty, a: Value, from: i128, to: i128) -> Value {
         let first = self.constant(ty, from as u64);
         if from == to { return self.emit(Inst::Cmp { op: CmpOp::Eq, ty, a, b: first }) }
         // One test for both ends: below the first, the difference is a large number.
@@ -930,19 +932,21 @@ impl Lower<'_, '_, '_> {
     #[cold]
     #[inline(never)]
     pub(super) fn collect_cuts(&mut self, body: u32) {
-        self.scan_cuts(body);
+        self.scan_cuts(body, &mut vec![]);
     }
     /// A shadowed arm contributes neither its bindings nor moves in its guard or body.
     /// For `|`, a binding outside the alternatives can occur in several rows. Keep
     /// it if any of those rows fits, even when another row was shadowed.
-    fn mark_unreachable(&mut self, of: u32, arms: &[(u32, u32)]) {
+    /// Says whether it can be that none of them fits.
+    fn mark_unreachable(&mut self, of: u32, arms: &[(u32, u32)]) -> bool {
         let m = self.pattern_rows::<true>(of, arms);
-        if m.rows.len() <= 1 { return }
+        if m.rows.len() <= 1 { return m.rows.iter().all(|r| !r.tests.is_empty()) }
         let mut live = vec![false; m.rows.len()];
+        let mut none = false;
         for step in self.plan(&m).0 {
-            if let Step::Fits(i, _) = step { live[i as usize] = true }
+            match step { Step::Fits(i, _) => live[i as usize] = true, Step::Never => none = true, _ => {} }
         }
-        if live.iter().all(|&v| v) { return }
+        if live.iter().all(|&v| v) { return none }
         let dead = &mut self.cuts.get_or_insert_default().unreachable;
         for (row, &fits) in m.rows.iter().zip(&live) {
             if !fits {
@@ -956,87 +960,126 @@ impl Lower<'_, '_, '_> {
                 for n in &row.names { dead.remove(&n.0); }
             }
         }
+        none
     }
     fn shadowed(&self, pat: u32) -> bool {
         self.cuts.as_ref().is_some_and(|c| c.unreachable.contains(&pat))
     }
-    fn scan_cuts(&mut self, id: u32) {
-        if id == NONE { return }
+    /// Looks at what runs, and says whether anything can come after it: rustc has thrown away what does not run before it decides
+    /// what goes away where. `ends`: for each block and loop around it, whether something leaves it.
+    fn scan_cuts(&mut self, id: u32, ends: &mut Vec<bool>) -> bool {
+        if id == NONE { return true }
         let n = self.p.nodes[id as usize];
-        match n.kind {
+        let on = match n.kind {
             K::Err | K::Done | K::Unit | K::Lit | K::Float | K::Bool | K::Char | K::Str
-            | K::Const | K::Table | K::Number | K::Path | K::Long | K::Nothing
-            | K::Continue | K::Panic | K::Closure => {}
-            K::Not | K::Neg | K::Cast | K::Point | K::Object | K::Field | K::Deref | K::Ref
-            | K::Loop | K::Break | K::Return | K::Try | K::Exit | K::Make => self.scan_cuts(n.a),
-            K::Bin | K::Same | K::Concat | K::And | K::Or | K::Assign | K::AssignOp
-            | K::Index | K::While | K::Repeat => {
-                self.scan_cuts(n.a);
-                self.scan_cuts(n.b);
+            | K::Const | K::Table | K::Number | K::Path | K::Long | K::Nothing | K::Closure => true,
+            K::Continue | K::Panic => false,
+            K::Not | K::Neg | K::Cast | K::Point | K::Object | K::Field | K::Deref | K::Ref | K::Try | K::Make => self.scan_cuts(n.a, ends),
+            K::Return | K::Exit => { self.scan_cuts(n.a, ends); false }
+            K::Break => {
+                if self.scan_cuts(n.a, ends) { let i = ends.len().checked_sub(n.b as usize + 1); if let Some(e) = i.and_then(|i| ends.get_mut(i)) { *e = true } }
+                false
             }
-            K::Range => { self.scan_cuts(n.a); self.scan_cuts(n.b); }
-            K::Part => { self.scan_cuts(n.a); self.scan_cuts(n.b); self.scan_cuts(n.c); }
-            K::If => { self.scan_cuts(n.a); self.scan_cuts(n.b); self.scan_cuts(n.c); }
-            K::Let => self.scan_cuts(n.b),
-            K::Assert => { self.scan_cuts(n.a); self.scan_cuts(n.b); }
-            K::AssertCmp => { self.scan_cuts(n.a); self.scan_cuts(n.b); self.scan_cuts(n.c); }
-            K::Call | K::Raw => {
-                for i in n.b..n.b + n.c { self.scan_cuts(self.p.extra[i as usize]) }
+            K::Bin | K::Same | K::Concat | K::AssignOp | K::Index | K::Repeat | K::Range => self.scan_cuts(n.a, ends) && self.scan_cuts(n.b, ends),
+            K::Assign => self.scan_cuts(n.b, ends) && self.scan_cuts(n.a, ends),
+            K::And | K::Or => { let (yes, no) = self.scan_condition(id, ends); yes || no }
+            K::Part => [n.a, n.b, n.c].into_iter().all(|i| self.scan_cuts(i, ends)),
+            K::If => {
+                let (yes, no) = self.scan_condition(n.a, ends);
+                let yes = yes && self.scan_cuts(n.b, ends);
+                no && self.scan_cuts(n.c, ends) || yes
             }
-            K::Method | K::Invoke => {
-                self.scan_cuts(n.a);
-                for i in n.b..n.b + n.c { self.scan_cuts(self.p.extra[i as usize]) }
-            }
-            K::Array | K::Tuple | K::Variant | K::Print => {
-                for i in n.a..n.a + n.b { self.scan_cuts(self.p.extra[i as usize]) }
-            }
-            K::Block => {
-                for i in n.a..n.a + n.b { self.scan_cuts(self.p.extra[i as usize]) }
-                self.scan_cuts(n.c);
-            }
+            K::Let => self.scan_cuts(n.b, ends),
+            K::Assert => { let (yes, no) = self.scan_condition(n.a, ends); if no { self.scan_cuts(n.b, ends); } yes }
+            K::AssertCmp => { let on = self.scan_cuts(n.a, ends) && self.scan_cuts(n.b, ends); if on { self.scan_cuts(n.c, ends); } on }
+            K::Call | K::Raw => self.scan_list(n.b, n.c, ends),
+            K::Method | K::Invoke => self.scan_cuts(n.a, ends) && self.scan_list(n.b, n.c, ends),
+            K::Array | K::Tuple | K::Variant => self.scan_list(n.a, n.b, ends),
+            K::Print => self.scan_list(n.a, n.b, ends) && n.op != print::PANIC,
+            K::Block => self.scan_list(n.a, n.b, ends) && self.scan_cuts(n.c, ends),
             K::Struct => {
                 let first = n.a as usize + NAME;
-                for i in 0..n.b as usize { self.scan_cuts(self.p.extra[first + i * 4 + 3]) }
-                if n.op & REST != 0 { self.scan_cuts(self.p.extra[first + n.b as usize * 4]) }
+                (0..n.b as usize).all(|i| self.scan_cuts(self.p.extra[first + i * 4 + 3], ends)) && (n.op & REST == 0 || self.scan_cuts(self.p.extra[first + n.b as usize * 4], ends))
+            }
+            K::Loop => {
+                ends.push(false);
+                let on = self.scan_cuts(n.a, ends);
+                ends.pop() == Some(true) || on && n.op == BLOCK
+            }
+            K::While => {
+                ends.push(false);
+                let (yes, no) = self.scan_condition(n.a, ends);
+                if yes { self.scan_cuts(n.b, ends); }
+                ends.pop() == Some(true) || no
             }
             K::For => {
-                if n.op == range::OTHER {
-                    let h = self.c.heads[self.p.extra[n.a as usize + 3] as usize];
-                    self.scan_cuts(h.of);
-                    self.scan_cuts(h.step);
-                } else {
-                    self.scan_cuts(n.b);
-                    self.scan_cuts(self.p.extra[n.a as usize + 3]);
+                let last = self.p.extra[n.a as usize + 3];
+                let on = if n.op == range::OTHER { let h = self.c.heads[last as usize]; self.scan_cuts(h.of, ends) && self.scan_cuts(h.step, ends) } else { self.scan_cuts(n.b, ends) && self.scan_cuts(last, ends) };
+                if on {
+                    ends.push(false);
+                    self.scan_cuts(n.c, ends);
+                    ends.pop();
                 }
-                self.scan_cuts(n.c);
+                on
             }
             K::Bind => {
                 let pat = self.p.extra[n.a as usize];
-                self.mark_unreachable(n.b, &[(pat, NONE)]);
-                self.record_pat_cut(n.b, pat);
-                self.scan_cuts(n.b);
-                self.scan_cuts(n.c);
+                self.scan_cuts(n.b, ends) && {
+                    let other = self.mark_unreachable(n.b, &[(pat, NONE)]);
+                    self.record_pat_cut(n.b, pat);
+                    if other { self.scan_cuts(n.c, ends); }
+                    true
+                }
             }
-            K::Is => {
-                self.mark_unreachable(n.b, &[(n.a, NONE)]);
-                self.record_pat_cut(n.b, n.a);
-                self.scan_cuts(n.b);
-            }
-            K::Match => {
-                self.scan_cuts(n.a);
+            K::Is => self.scan_condition(id, ends).0,
+            K::Match => self.scan_cuts(n.a, ends) && {
                 let arms: Vec<_> = (0..n.c).map(|i| {
                     let j = (n.b + 3 * i) as usize;
                     (self.p.extra[j], self.p.extra[j + 1])
                 }).collect();
                 self.mark_unreachable(n.a, &arms);
+                let mut on = false;
                 for i in 0..n.c {
                     let [pat, guard, body] = [0, 1, 2].map(|k| self.p.extra[(n.b + 3 * i + k) as usize]);
                     if self.shadowed(pat) { continue }
-                    self.record_pat_cut(n.a, pat);
-                    self.scan_cuts(guard);
-                    self.scan_cuts(body);
+                    let fits = guard == NONE || self.scan_condition(guard, ends).0;
+                    // rustc takes the values for the arm only after its condition.
+                    if fits { self.record_pat_cut(n.a, pat) }
+                    on |= fits && self.scan_cuts(body, ends);
                 }
+                on
+            },
+        };
+        on && !(matches!(n.kind, K::Call | K::Method | K::Invoke) && self.gives_nothing(id))
+    }
+    fn scan_list(&mut self, from: u32, count: u32, ends: &mut Vec<bool>) -> bool { (from..from + count).all(|i| self.scan_cuts(self.p.extra[i as usize], ends)) }
+    /// A call for a value of a type that has none does not come back.
+    fn gives_nothing(&self, id: u32) -> bool {
+        let t = self.c.vars.find(self.c.tys[id as usize]);
+        t == NEVER || self.tt.as_struct(self.c.vars.settle(t)).is_some_and(|s| crate::is_std(s.sym) && self.tt.sigs.name(s.sym) == "Infallible")
+    }
+    /// The same for a condition: can it be true, and can it be false?
+    fn scan_condition(&mut self, id: u32, ends: &mut Vec<bool>) -> (bool, bool) {
+        let n = self.p.nodes[id as usize];
+        match n.kind {
+            K::And => {
+                let (yes, no) = self.scan_condition(n.a, ends);
+                let (both, not) = if yes { self.scan_condition(n.b, ends) } else { (false, false) };
+                (both, no || not)
             }
+            K::Or => {
+                let (yes, no) = self.scan_condition(n.a, ends);
+                let (other, not) = if no { self.scan_condition(n.b, ends) } else { (false, false) };
+                (yes || other, not)
+            }
+            K::Not => { let (yes, no) = self.scan_condition(n.a, ends); (no, yes) }
+            K::Is => {
+                if !self.scan_cuts(n.b, ends) { return (false, false) }
+                let other = self.mark_unreachable(n.b, &[(n.a, NONE)]);
+                self.record_pat_cut(n.b, n.a);
+                (true, other)
+            }
+            _ => { let on = self.scan_cuts(id, ends); (on, on) }
         }
     }
     fn record_pat_cut(&mut self, of: u32, pat: u32) {
@@ -1828,7 +1871,7 @@ impl Lower<'_, '_, '_> {
         let p = self.stable(p, CF);
         let option = self.tt.kind(t) == Some(Kind::Option);
         let (some, none) = (self.label(), self.label());
-        let cond = self.second(p);
+        let cond = self.second(p, t);
         self.end(Term::Branch { cond, then: if option { some } else { none }, els: if option { none } else { some } });
         self.place_label(none);
         // The other parts of what the function returns.
@@ -1862,21 +1905,20 @@ impl Lower<'_, '_, '_> {
     pub(super) fn number_of_variant(&mut self, n: Node) -> Value {
         let (t, to) = (self.ty(n.a), machine(n.op as Tv));
         let p = self.place(n.a, false);
-        let tag = self.shape(t).tag;
-        let v = self.load(p, tag);
+        let shape = self.shape(t);
+        let v = self.way_at(p, &shape);
         self.variant_number(v, t, to)
     }
     /// The same as `to` (`Ty::I64` or `Ty::U64`), for casts of a unit enum to `i128`/`u128`.
     pub(super) fn number_of_variant_as(&mut self, n: Node, to: Ty) -> Value {
         let t = self.ty(n.a);
         let p = self.place(n.a, false);
-        let tag = self.shape(t).tag;
-        let v = self.load(p, tag);
+        let shape = self.shape(t);
+        let v = self.way_at(p, &shape);
         self.variant_number(v, t, to)
     }
     /// The number that the declaration gives a variant, of which this is the place in the list.
-    pub(super) fn variant_number(&mut self, mut v: Value, t: Tv, to: Ty) -> Value {
-        let tag = self.shape(t).tag;
+    pub(super) fn variant_number(&mut self, (mut v, tag): (Value, Ty), t: Tv, to: Ty) -> Value {
         let numbers: Vec<i64> = self.tt.as_struct(t).map_or(vec![], |s| self.tt.variants_of(s).iter().map(|v| v.number as i64).collect());
         // How much more than its place in the list the number of a variant is.
         let more = |i: usize| numbers[i].wrapping_sub(i as i64);

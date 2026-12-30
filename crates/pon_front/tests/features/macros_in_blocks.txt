@@ -22,7 +22,7 @@ missing-lifetime | macro_rules! m { ($t:ty, $e:expr) => {{ struct W($t); let w =
 ok | macro_rules! m { ($e:expr) => {{ struct W(i32); let w = W($e); w.0 }} } struct W(i32); fn main() { println!("{}", m!(W(4).0)); }
 duplicate-name | macro_rules! m { ($n:ident) => { struct $n; } } fn main() { m!(S); m!(S); }
 ok | macro_rules! m { ($n:ident) => { struct $n; } } fn main() { m!(S); { m!(S); } let _ = S; println!("k"); }
-unsupported | macro_rules! m { () => {{ fn f() -> i32 { 1 } f() }} } fn main() { println!("{}", m!() + f()); }
+unknown-function | macro_rules! m { () => {{ fn f() -> i32 { 1 } f() }} } fn main() { println!("{}", m!() + f()); }
 ok | macro_rules! m { () => { fn f() -> i32 { 1 } } } fn main() { m!(); println!("{}", f()); }
 ok | macro_rules! m { ($x:ident) => {{ const N: i32 = 3; let $x = N; $x + N }} } const N: i32 = 8; fn main() { println!("{}", m!(y) + N); }
 ok | macro_rules! m { ($x:expr) => { match $x { N => 1, _ => 2 } } } const N: i32 = 8; fn a() -> i32 { const N: i32 = 9; m!(9) } fn main() { println!("{} {}", a(), m!(9)); }

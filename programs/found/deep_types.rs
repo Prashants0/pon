@@ -1,0 +1,43 @@
+// Types that contain each other forty times, all found out: the shape of each is made once.
+fn f(x: u64) -> u64 { let v0 = x;
+let v1 = if x < 91 { Ok((v0, 1u8)) } else { Err(3u16) };
+let v2 = if x < 92 { Some((v1, 2u8)) } else { None };
+let v3 = if x < 93 { Ok((v2, 3u8)) } else { Err(3u16) };
+let v4 = if x < 94 { Some((v3, 4u8)) } else { None };
+let v5 = if x < 95 { Ok((v4, 5u8)) } else { Err(3u16) };
+let v6 = if x < 96 { Some((v5, 6u8)) } else { None };
+let v7 = if x < 97 { Ok((v6, 7u8)) } else { Err(3u16) };
+let v8 = if x < 98 { Some((v7, 8u8)) } else { None };
+let v9 = if x < 99 { Ok((v8, 9u8)) } else { Err(3u16) };
+let v10 = if x < 100 { Some((v9, 10u8)) } else { None };
+let v11 = if x < 101 { Ok((v10, 11u8)) } else { Err(3u16) };
+let v12 = if x < 102 { Some((v11, 12u8)) } else { None };
+let v13 = if x < 103 { Ok((v12, 13u8)) } else { Err(3u16) };
+let v14 = if x < 104 { Some((v13, 14u8)) } else { None };
+let v15 = if x < 105 { Ok((v14, 15u8)) } else { Err(3u16) };
+let v16 = if x < 106 { Some((v15, 16u8)) } else { None };
+let v17 = if x < 107 { Ok((v16, 17u8)) } else { Err(3u16) };
+let v18 = if x < 108 { Some((v17, 18u8)) } else { None };
+let v19 = if x < 109 { Ok((v18, 19u8)) } else { Err(3u16) };
+let v20 = if x < 110 { Some((v19, 20u8)) } else { None };
+let v21 = if x < 111 { Ok((v20, 21u8)) } else { Err(3u16) };
+let v22 = if x < 112 { Some((v21, 22u8)) } else { None };
+let v23 = if x < 113 { Ok((v22, 23u8)) } else { Err(3u16) };
+let v24 = if x < 114 { Some((v23, 24u8)) } else { None };
+let v25 = if x < 115 { Ok((v24, 25u8)) } else { Err(3u16) };
+let v26 = if x < 116 { Some((v25, 26u8)) } else { None };
+let v27 = if x < 117 { Ok((v26, 27u8)) } else { Err(3u16) };
+let v28 = if x < 118 { Some((v27, 28u8)) } else { None };
+let v29 = if x < 119 { Ok((v28, 29u8)) } else { Err(3u16) };
+let v30 = if x < 120 { Some((v29, 30u8)) } else { None };
+let v31 = if x < 121 { Ok((v30, 31u8)) } else { Err(3u16) };
+let v32 = if x < 122 { Some((v31, 32u8)) } else { None };
+let v33 = if x < 123 { Ok((v32, 33u8)) } else { Err(3u16) };
+let v34 = if x < 124 { Some((v33, 34u8)) } else { None };
+let v35 = if x < 125 { Ok((v34, 35u8)) } else { Err(3u16) };
+let v36 = if x < 126 { Some((v35, 36u8)) } else { None };
+let v37 = if x < 127 { Ok((v36, 37u8)) } else { Err(3u16) };
+let v38 = if x < 128 { Some((v37, 38u8)) } else { None };
+let v39 = if x < 129 { Ok((v38, 39u8)) } else { Err(3u16) };
+let mut all = vec![v39.clone()]; all.push(v39); let mut n = 0; for a in &all { if let Ok((_, k)) = a { n += *k as u64 } } n }
+fn main() { println!("{} {}", f(1), f(200)); }

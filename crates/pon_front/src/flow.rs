@@ -749,7 +749,11 @@ impl Flow<'_, '_, '_> {
             return p;
         }
         let mut p = self.find(id, change);
-        if is_ref && self.is_place(id) { self.into_target(&mut p) } else if is_ref { (p.ty, p.frozen) = (self.behind_type(t), p.frozen || self.tt.kind(t) == Some(crate::types::Kind::Ref)) }
+        if is_ref && self.is_place(id) {
+            // A `&` on the way from a `&mut`.
+            p.frozen |= p.exclusive && self.tt.kind(t) == Some(crate::types::Kind::Ref);
+            self.into_target(&mut p)
+        } else if is_ref { (p.ty, p.frozen) = (self.behind_type(t), p.frozen || self.tt.kind(t) == Some(crate::types::Kind::Ref)) }
         p
     }
     /// Use what leads to a place.
@@ -1430,10 +1434,10 @@ impl Flow<'_, '_, '_> {
         if !self.full || self.dead { return }
         for i in n.a + n.b..n.a + n.b + n.c {
             let piece = p.extra[i as usize];
-            if piece & crate::parse::PIECE != 0 { continue }
-            let (k, radix) = (piece & ((1 << crate::parse::SPEC) - 1), p.specs[(piece >> crate::parse::SPEC) as usize].radix);
+            if piece & PIECE != 0 { continue }
+            let (k, Spec { radix, debug, .. }) = (piece & ((1 << SPEC) - 1), p.specs[(piece >> SPEC) as usize]);
             let mut t = self.tt.vars.settle(self.c.ty(p.extra[(n.a + k) as usize]));
-            if radix == 0 || t < STRUCT { continue }
+            if radix == 0 || debug || t < STRUCT { continue }
             let of = &self.borrows[self.borrows.len() - (n.b - k) as usize];
             let (all, at) = (self.regions_of(of.val).to_vec(), of.at);
             let mut run = &all[all.len().saturating_sub(self.slots(t))..];
@@ -1443,6 +1447,7 @@ impl Flow<'_, '_, '_> {
         }
     }
     /// What `write!` hands on, of type `t`: something that leads to all of these.
+    /// The list of them is in a temporary value.
     fn arguments_of(&mut self, n: Node, t: Tv, at: (u32, u32)) -> Val {
         let base = self.borrows.len();
         let p = self.p;
@@ -1459,7 +1464,26 @@ impl Flow<'_, '_, '_> {
         }
         self.use_from(base, at);
         self.borrows.truncate(base);
+        // What leads to the arguments is itself a list in a temporary value.
+        if self.has_list(n) {
+            let list = Place::new(self.temporary(), vec![]);
+            let lent = self.regions_for(1, NONE);
+            self.lend(&list, Kind::Shared, at, lent);
+            let from = self.regions_of(lent)[0];
+            self.l.flow(from, to, at);
+        }
         r
+    }
+    /// Is something written that rustc does not make a part of the text itself? It does that with whole numbers and texts
+    /// that stand there, if they are written plainly.
+    fn has_list(&self, n: Node) -> bool {
+        let (args, pieces) = self.p.extra[n.a as usize..][..(n.b + n.c) as usize].split_at(n.b as usize);
+        pieces.iter().filter(|p| **p & PIECE == 0).any(|p| {
+            let mut arg = self.node(args[(p & ((1 << SPEC) - 1)) as usize]);
+            while arg.kind == K::Ref { arg = self.node(arg.a) }
+            let known = match arg.kind { K::Lit | K::Str => arg.flags & NEGLIT == 0, _ => false };
+            !known || !self.p.specs[(p >> SPEC) as usize].is_plain()
+        })
     }
     /// The same, but the borrows stay.
     fn look_on(&mut self, ids: &[u32]) {
@@ -1608,7 +1632,7 @@ impl Flow<'_, '_, '_> {
     fn arguments(&mut self, id: u32, n: Node, base: usize) -> Val {
         // ptr::eq converts each operand to a raw pointer before evaluating
         // the next. Its body only compares the two addresses and metadata.
-        if n.kind == K::Call && self.calls.get(&id).is_some_and(|i| crate::instance::std_item("ptr_eq").is_some_and(|p| self.c.calls[*i].sym == p.0)) {
+        if n.kind == K::Call && self.calls.get(&id).is_some_and(|i| { let sym = self.c.calls[*i].sym; crate::instance::is_std(sym) && self.tt.sigs.name(sym) == "ptr_eq" }) {
             for i in 0..n.c {
                 let a = self.p.extra[(n.b + i) as usize];
                 self.operands(Node { b: n.b + i, c: 1, ..n }, &[]);
