@@ -49,7 +49,9 @@ instantly after an edit.
   `checked_isqrt`, `ilog`, `ilog2`, `ilog10`, `midpoint`, `to/from_{le,be,ne}_bytes`, and unsigned
   `carrying_add`, `borrowing_sub`, `carrying_mul`, `carrying_mul_add`. `i128`/`u128` lower to two 64-bit
   scalars in the front end (with `adds`/`adc`, `subs`/`sbc`, `MulHi`, and library helpers for division,
-  formatting, and parsing). The sign and payload of a NaN are unspecified.
+  formatting, and parsing). The sign, the payload and the quiet bit of a NaN that arithmetic gives are
+  unspecified. A float that is only moved, loaded, stored, negated, or goes through `abs`, `copysign`,
+  `to_bits` or `from_bits` keeps its bits exactly, also those of a signalling NaN.
 - Statements: `let [mut] x [: T] = e;`, shadowing, `=`, `+= -= *= /= %= &= |= ^= <<= >>=`,
   expression statements.
 - Expressions: integer literals (decimal, hex, octal, binary, `_`, type suffix), `true`,
@@ -485,10 +487,15 @@ from a constant, while the Rust and C files start from the number of arguments);
   rows of a matrix, a complex number) is done on two or four at once (`Ty::F64x2`, `F32x4`, `F32x2`). It begins at stores to neighbouring
   places and at the terms of a sum, and keeps a tree of operations only if it saves clearly more than
   the moves between lanes cost (`Op::Join`, `Op::Half`). Numbers that were written one by one just before are not read together: the
-  processor would have to wait for the stores. Vectors stay within a block and never cross a call.
+  processor would have to wait for the stores.
+- **`sums`**, just before it: numbers that a loop works on in the same way from turn to turn, such as `fx += dx * f; fy += dy * f; fz += dz * f;`, are
+  lanes of one vector for as long as the loop runs, over branches and `continue` too. That saves registers above all: ten running sums leave
+  none on x86-64 for the rest of the loop. Nothing else in the loop may look at such a number. Before the loop and behind it the lanes are
+  put together and taken apart on ways that are not part of any loop. Behind the loop a vector may be in use across a call: on ARM64 only 8 bytes of a register
+  survive one, so the allocator gives such a vector a place on the stack.
 - **Back end:** instruction selection, then a register allocator with live-range
   eviction and copy hints. Allocation quality is the largest single gain.
-- **Left out until measurements ask for them:** vectorization beyond `group` and `pairs`, general unrolling,
+- **Left out until measurements ask for them:** vectorization beyond `group`, `pairs` and `sums`, general unrolling,
   instruction scheduling, profile guidance.
 - **Tried and not kept:** fewer range tests for a number whose ends are known (`among`): chess needed 0.3 % fewer instructions, nothing else changed.
   0 instead of an argument that no way reads with the variant that is known, and one parameter for two that always get the same: a sum over an enum
