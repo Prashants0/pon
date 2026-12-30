@@ -3,10 +3,10 @@
 use crate::engine::{Engine, Real, Snapshot, Stats, TestInfo};
 use crate::report;
 use crate::sys::{self, Queue};
-use pon_ir::{CompiledFn, Diag, Platform, Runtime};
+use pon_ir::{CompiledFn, Diag, Platform, Program, Runtime};
+use pon_link::fd::{AsRawFd, OwnedFd, RawFd};
 use pon_link::{Exit, Image, Standby, StandbyPool, Stdio};
 use std::fmt::Write;
-use std::os::fd::{AsRawFd, OwnedFd, RawFd};
 use std::path::Path;
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
@@ -27,6 +27,7 @@ pub struct Request {
     pub limit: Duration,
     /// The file as the user wrote it; used in messages.
     pub file: String,
+    /// What the program or the tests find: arguments, environment and the like, as `pon_link` wants them.
     pub process: Vec<u8>,
 }
 
@@ -80,10 +81,24 @@ fn runtime(platform: Platform) -> &'static [(Runtime, CompiledFn)] {
         Box::leak(pon_codegen::runtime_for(platform).into_boxed_slice())
     }
 }
-fn test_runtime() -> &'static [(Runtime, CompiledFn)] {
+/// A panic writes its message to `report` once more.
+#[cfg(windows)]
+fn test_runtime(report: RawFd) -> Vec<(Runtime, CompiledFn)> { pon_codegen::runtime_reporting(report as u32) }
+/// The same number in every test.
+#[cfg(unix)]
+fn test_runtime(_: RawFd) -> &'static [(Runtime, CompiledFn)] {
     static R: OnceLock<Vec<(Runtime, CompiledFn)>> = OnceLock::new();
     R.get_or_init(|| pon_codegen::runtime_reporting(pon_link::REPORT_FD as u32))
 }
+
+#[cfg(unix)]
+fn load(p: &Program) -> Result<Image, String> { Image::load(p) }
+#[cfg(unix)]
+fn pack(p: &Program) -> Result<Vec<u8>, String> { Image::pack(p) }
+#[cfg(windows)]
+fn load(p: &Program) -> Result<Image, String> { Image::load(p, &pon_codegen::shims_for(Platform::host())) }
+#[cfg(windows)]
+fn pack(p: &Program) -> Result<Vec<u8>, String> { Image::pack(p, &pon_codegen::shims_for(Platform::host())) }
 
 fn failed(req: &Request, code: &str, message: &str) -> Done {
     let text = report::plain(req.json, code, message, Some(&req.file));
@@ -113,7 +128,7 @@ pub fn execute(
             return Step::Done(errors(req, &[d], good, times));
         }
     };
-    let compile_debug = !req.release && req.cmd != Cmd::Check;
+    let compile_debug = !req.release && req.cmd != Cmd::Check && !(req.cmd == Cmd::Test && engine.for_tests.is_some());
     let Stats { total, redone, scan_ns, compile_ns } = engine.update_file(src, compile_debug, &req.file);
     times.add("scan", Duration::from_nanos(scan_ns));
     times.add("compile", Duration::from_nanos(compile_ns));
@@ -129,13 +144,25 @@ pub fn execute(
         let src = engine.source();
         return Step::Done(errors(req, &diags, src, times));
     }
+    if req.cmd == Cmd::Test && engine.needs_another() {
+        let (engine, Stats { total, redone, scan_ns, compile_ns }) = engine.for_tests(&req.file);
+        times.add("compile for tests", Duration::from_nanos(scan_ns + compile_ns));
+        let _ = write!(times.text, " ({redone} of {total} functions)");
+        let mut diags = engine.diags();
+        if !diags.is_empty() {
+            for d in &mut diags { d.message.push_str(" (this is so only for `test`, where all code sees the traits and `impl` blocks with `#[cfg(test)]`)") }
+            return Step::Done(errors(req, &diags, engine.source(), times));
+        }
+        engine.ensure_debug_code();
+        return Step::Test(TestRun::new(engine, true, req, times));
+    }
 
     if req.release && let Some(main) = engine.main() {
         let t = Instant::now();
         let n = engine.optimize(main);
         times.add("optimize", t.elapsed());
         let _ = write!(times.text, " ({n} functions)");
-    } else if compile_debug {
+    } else if compile_debug || req.cmd == Cmd::Test {
         engine.ensure_debug_code();
     }
     let t = Instant::now();
@@ -144,10 +171,10 @@ pub fn execute(
             let err = if req.json { String::new() } else { format!("ok: {total} function{} checked\n", plural(total)) };
             Step::Done(Done { err: err + &times.finish(), ..Done::default() })
         }
-        Cmd::Test => Step::Test(TestRun::new(engine, req, times)),
+        Cmd::Test => Step::Test(TestRun::new(engine, false, req, times)),
         Cmd::Build => {
             let main = engine.main().expect("`main` was checked above");
-            match engine.with_program(main, req.release, &req.file, runtime(req.target), |p, nums| pon_link::link(p, Some(&engine.labels(nums)), req.target)) {
+            match engine.with_program(main, req.release, &req.file, runtime(req.target), |p, nums| pon_link::link(p, Some(&engine.labels(nums)), req.target, &pon_codegen::shims_for(req.target))) {
                 Err(e) => Step::Done(failed(req, "link-failed", &e)),
                 Ok(binary) => {
                     times.add("link", t.elapsed());
@@ -167,10 +194,11 @@ pub fn execute(
                         pon_ir::CFn::Spawn | pon_ir::CFn::Open | pon_ir::CFn::Openat
                     ))
                 );
-                if run_target.as_ref().is_some_and(|rt| rt.client ||
+                // On Windows a program is a file in any case.
+                if cfg!(windows) || run_target.as_ref().is_some_and(|rt| rt.client ||
                     prog.funcs.iter().any(|f| f.code.relocs.iter().any(|r| needs_client(r.target)))) {
                     let t = Instant::now();
-                    let binary = Image::pack(prog)?;
+                    let binary = pack(prog)?;
                     return Ok((LaunchKind::Client(binary), t.elapsed()));
                 }
                 if let Some(rt) = run_target
@@ -181,7 +209,7 @@ pub fn execute(
                     }
                 }
                 let t = Instant::now();
-                let mut image = Image::load(prog)?;
+                let mut image = load(prog)?;
                 image.set_process(&req.process);
                 Ok((LaunchKind::Image(image), t.elapsed()))
             });
@@ -230,6 +258,8 @@ pub fn run_packed(req: &Request, bytes: &[u8]) -> Done {
 impl ProgramRun {
     fn local(self, req: &Request) -> Done {
         sys::kill_kids_on_signal();
+        #[cfg(windows)]
+        sys::leave_keys_to_program();
         match self.start([0, 1, 2], None) {
             Err(e) => cannot_run(req, &e),
             Ok((pid, started)) => {
@@ -256,7 +286,7 @@ impl ProgramRun {
     pub fn finish(mut self, exit: Result<Exit, String>, started: Instant) -> Done {
         self.times.add("run", started.elapsed());
         let (code, mut err) = match exit {
-            Ok(Exit::Code(c)) => (c, String::new()),
+            Ok(Exit::Code(c)) => (c, code_text(c).map_or(String::new(), |t| format!("pon: the program ended with {t}\n"))),
             Ok(Exit::Signal(s)) => (128 + s, format!("pon: {}\n", signal_text(s))),
             Err(e) => (2, format!("pon: cannot get the program's result: {e}\n")),
         };
@@ -268,6 +298,19 @@ impl ProgramRun {
 fn signal_text(s: i32) -> String {
     let why = if s == 10 || s == 11 { ", usually a stack overflow from recursion that is too deep" } else { "" };
     format!("the program was killed by signal {s}{why}")
+}
+
+/// Windows ends a program with the number of the exception that nobody handled. A program can also give such a number itself.
+fn code_text(code: i32) -> Option<String> {
+    let why = match code as u32 {
+        0xC000_00FD => "which stands for a stack overflow, usually from recursion that is too deep",
+        0xC000_0409 => "which `abort` gives",
+        // Somebody pressed Ctrl+C.
+        0xC000_013A => return None,
+        0xC000_0000..0xD000_0000 => "which stands for an exception",
+        _ => return None,
+    };
+    cfg!(windows).then(|| format!("exit code {code:#x}, {why}"))
 }
 
 // ------------------------------------------------------------ tests
@@ -318,7 +361,7 @@ fn verdict(expected: Option<&str>, exit: Result<Exit, String>, report: Capture) 
         },
         (_, Ok(Exit::Code(0))) if expected.is_none() => return Verdict::Passed,
         (_, Ok(Exit::Code(0))) => "it did not panic, as `#[should_panic]` wants".into(),
-        (_, Ok(Exit::Code(c))) => format!("exit code {c}"),
+        (_, Ok(Exit::Code(c))) => code_text(c).unwrap_or_else(|| format!("exit code {c}")),
         (_, Ok(Exit::Signal(s))) => signal_text(s),
         (_, Err(e)) => format!("no result: {e}"),
     })
@@ -343,7 +386,12 @@ pub struct TestRun {
     snapshot: Snapshot,
     /// Identifies the code being tested, for `Engine::record_pass`.
     pub generation: u64,
+    /// Did `Engine::for_tests` make it?
+    pub another: bool,
     file: String,
+    /// What of the caller's surroundings the tests see.
+    #[cfg(unix)]
+    process: Vec<u8>,
     json: bool,
     limit: Duration,
     times: Times,
@@ -358,13 +406,15 @@ pub struct TestRun {
 }
 
 impl TestRun {
-    fn new(engine: &mut Engine<Real>, req: &Request, times: Times) -> TestRun {
+    fn new(engine: &mut Engine<Real>, another: bool, req: &Request, times: Times) -> TestRun {
         let mut tests = engine.tests();
         let all = tests.len();
         tests.retain(|t| !t.cached || t.expects.ignored);
         TestRun {
-            snapshot: engine.snapshot(false), generation: engine.generation(),
+            snapshot: engine.snapshot(false), generation: engine.generation(), another,
             file: req.file.clone(), json: req.json, limit: req.limit, times,
+            #[cfg(unix)]
+            process: req.process.clone(),
             outcomes: tests.iter().map(|_| None).collect(), skipped: all - tests.len(),
             tests, next: 0, running: vec![], began: Instant::now(), null: None,
         }
@@ -393,13 +443,17 @@ impl TestRun {
 
     fn start(&mut self, test: usize, queue: &Queue, cwd: Option<RawFd>) -> Result<(), String> {
         let text = |e: std::io::Error| e.to_string();
-        let image = Image::load(&self.snapshot.program(self.tests[test].sym, &self.file, test_runtime()))?;
         if self.null.is_none() {
-            self.null = Some(std::fs::File::open("/dev/null").map_err(text)?.into());
+            self.null = Some(std::fs::File::open(if cfg!(windows) { "NUL" } else { "/dev/null" }).map_err(text)?.into());
         }
         let (out_r, out_w) = sys::new_pipe().map_err(text)?;
         let (err_r, err_w) = sys::new_pipe().map_err(text)?;
         let (report_r, report_w) = sys::new_pipe().map_err(text)?;
+        let runtime = test_runtime(report_w.as_raw_fd());
+        #[allow(unused_mut)]
+        let mut image = load(&self.snapshot.program(self.tests[test].sym, &self.file, &runtime))?;
+        #[cfg(unix)]
+        image.set_process(&self.process);
         for p in [&out_r, &err_r, &report_r] {
             sys::set_nonblocking(p);
             queue.watch_read(p.as_raw_fd()).map_err(text)?;
@@ -561,6 +615,8 @@ pub fn direct(req: &Request, source: Vec<u8>, read_time: Duration) -> Done {
                     match ev {
                         sys::Event::Readable(fd) => { run.on_readable(fd); }
                         sys::Event::Exited(pid) => { run.on_exit(pid); }
+                        // Writing and signals matter to the background process only.
+                        #[cfg(unix)]
                         _ => {}
                     }
                 }

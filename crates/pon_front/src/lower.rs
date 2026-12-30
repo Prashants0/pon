@@ -226,6 +226,8 @@ struct Lower<'l, 'a, 's> {
     lent: Vec<(u32, Tv, Place)>,
     /// Texts that lowering has added to `strs`.
     texts: Vec<(&'static str, u32)>,
+    /// The first of `strs` with each text, for so many of them, once there are many.
+    firsts: (usize, std::collections::HashMap<String, u32>),
     /// The constants used so far that are not numbers or text.
     tables: Vec<(Tv, Holds, Arc<Table>)>,
     /// How many locals are parameters, in a function without text.
@@ -530,7 +532,7 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
             labels: List::with_room(n / 6 + 4),
             slots: Vec::new(),
             dead: false, start: 0, depth: 0, block_depth: 0,
-            loops: List::with_room(4), rest: Vec::new(), drops: Vec::new(), cuts: None, floor: 0, tail: NONE, held: Vec::new(), fail: None, spine: List::with_room(8), lent: Vec::new(), texts: Vec::new(), tables: Vec::new(), params: 0,
+            loops: List::with_room(4), rest: Vec::new(), drops: Vec::new(), cuts: None, floor: 0, tail: NONE, held: Vec::new(), fail: None, spine: List::with_room(8), lent: Vec::new(), texts: Vec::new(), firsts: Default::default(), tables: Vec::new(), params: 0,
             fn_line, col, ret_to: Place::Zero, outcome: None, returned: UNIT, shapes: RefCell::default(), ret_label: None, end_label: None, early: false, ret: Ty::Unit, too_many: false,
             ret_ref: None, refs: c.keeps, lasting: NONE, vary: vec![],
             sigs: tt.sigs, p, c, tt,
@@ -718,6 +720,9 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
         if self.cuts.is_some() { self.arrive(label) }
     }
 
+    fn pos_of(&self, n: Node) -> Pos { self.pos(self.p.place(n.start, n.end)) }
+    /// The place of a method: from its name on.
+    fn name_site(&self, n: Node) -> u32 { self.p.name_place(self.p.extra[n.b as usize - NAME + 2], n.end) }
     fn pos(&self, at: u32) -> Pos {
         if let Some(pos) = self.fixed_pos { return pos }
         let lines = &self.p.lx.lines;
@@ -726,7 +731,9 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
         let col = if self.ascii {
             at - start
         } else {
-            crate::columns::count(self.p.src(start, at))
+            let before = self.p.raw(start, at);
+            // Of what macros made, `Map::positions` counts the characters.
+            if self.p.lx.marked { before.iter().filter(|&&c| c & 0xC0 != 0x80).count() as u32 } else { crate::columns::count(before) }
         };
         // The first line is the only one that starts outside the item.
         let before = if i == 0 { self.col } else { 0 };
@@ -915,7 +922,7 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
             K::Assert => { self.assert_expr(n); NO_VALUE }
             K::AssertCmp => { self.assert_cmp(id, n); NO_VALUE }
             K::Panic => {
-                let pos = self.pos(n.start);
+                let pos = self.pos_of(n);
                 self.end(Term::Panic { msg: n.c, pos });
                 return NO_VALUE;
             }
@@ -945,7 +952,7 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
             _ => {
                 let a = self.expr(n.a, To::Value);
                 let trap = !ty.is_float();
-                let pos = if trap { self.pos(n.start) } else { Pos::default() };
+                let pos = if trap { self.pos_of(n) } else { Pos::default() };
                 self.emit(Inst::Neg { ty, a, trap, pos })
             }
         }
@@ -971,7 +978,7 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
         let ty = self.scalar(n.a);
         let a = self.load(place, ty);
         let b = self.take(b);
-        let v = self.arith(n.op, n.a, a, b, n.start);
+        let v = self.arith(n.op, n.a, a, b, self.p.place(n.start, n.end));
         self.store(place, ty, v);
     }
     #[inline(never)]
@@ -987,7 +994,7 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
         let (ok, bad) = (self.label(), self.label());
         let (base, floor) = self.scope();
         self.condition(n.a, ok, bad, base);
-        if n.b == NONE { let pos = self.pos(n.start); self.later(bad, Rest::Panic(n.c, pos)) } else {
+        if n.b == NONE { let pos = self.pos_of(n); self.later(bad, Rest::Panic(n.c, pos)) } else {
             self.place_label(bad);
             self.expr(n.b, To::Nowhere);
             // What the message made is not there if the assertion holds.
@@ -1399,7 +1406,7 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
         if let Some(i) = known && d.kind == Kind::Array && i < d.len { return Self::element(list.at, e, i) }
         let index = match (known, first) { (Some(i), _) => self.constant(Ty::Usize, i), (_, Some(v)) => v, _ => self.expr(n.b, To::Value) };
         let len = self.length(list.len);
-        let pos = self.pos(if direct { n.start } else { self.p.bracket(n) });
+        let pos = self.pos(if direct { self.p.place(n.start, n.end) } else { self.p.name_place(self.p.bracket(n), n.end) });
         self.emit(Inst::Bounds { index, len, pos });
         if known.is_some() && d.kind == Kind::Array {
             self.end(Term::Unreachable);
@@ -1850,7 +1857,7 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
             let node = self.p.nodes[m as usize];
             let b = self.right(node.op, node.b);
             let a = self.take(held);
-            let v = self.arith(node.op, node.a, a, b, node.start);
+            let v = self.arith(node.op, node.a, a, b, self.p.place(node.start, node.end));
             if self.spine.len() == base { return v }
             held = self.keep(v, m, next_flags(self));
         }
@@ -1956,8 +1963,8 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
             };
         }
         let at = if n.kind == K::Method || n.kind == K::Call && n.b as usize >= NAME && self.p.extra[n.b as usize - NAME + 1] == 0 {
-            self.p.extra[n.b as usize - NAME + 2]
-        } else { n.start };
+            self.name_site(n)
+        } else { self.p.place(n.start, n.end) };
         self.finish_call(callee, types[0], ret, boxed, table, &args[..count], at, to)
     }
     #[inline(never)]

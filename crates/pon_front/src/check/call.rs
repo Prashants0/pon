@@ -80,6 +80,7 @@ impl Checked {
     }
 }
 
+const NO_STR: &str = "this gives a `&mut str` in Rust, which is not supported; use the `String` itself";
 impl<'p, 's> Checker<'_, 'p, 's> {
     // -------------------------------------------- What must hold
 
@@ -309,7 +310,7 @@ impl<'p, 's> Checker<'_, 'p, 's> {
         let (q, name) = (if qe == IN_TYPES { &b""[..] } else { self.p.src(qs, qe) }, self.p.src(s, e));
         let simple = !self.sigs.has_uses() && self.p.uses.is_empty() && !q.contains(&b':') && !matches!(q, b"crate" | b"self" | b"super");
         if simple || self.tt.frame.std || qe == IN_TYPES { return (q.into(), name.into()) }
-        let mut whole = crate::written::path(self.p.src(if qe == 0 { s } else { qs }, e)).to_string();
+        let mut whole = crate::written::path(self.p.raw(if qe == 0 { s } else { qs }, e)).to_string();
         // The innermost block counts, and in it what is written out.
         let mut near: Vec<_> = self.p.uses.iter().filter(|u| (u.from..u.to).contains(&s)).collect();
         near.sort_by_key(|u| (std::cmp::Reverse(u.from), self.p.src(u.is.at.0, u.is.at.0 + 1) == b"*"));
@@ -506,6 +507,7 @@ impl<'p, 's> Checker<'_, 'p, 's> {
                 self.report("not-a-function", (self.before(name).0, name[3]), format!("`{}` is a constant, not a function", self.text((self.before(name).0, name[3]))), None);
                 return None;
             };
+            if self.seen(sym) == Seen::ByTrait && self.has_two(t, name) { return None }
             let mut c = self.fresh(sym, f, env, typed, at);
             c.says.extend(self.named_type(name, false, t).map(|i| (says::AROUND, i)));
             return Some(c);
@@ -513,6 +515,7 @@ impl<'p, 's> Checker<'_, 'p, 's> {
         let mut all = self.of_traits(t, short, at.0);
         if let [a, b, ..] = &all[..] { self.ambiguous(short, a.0, b.0, at); return None }
         if let Some((of, c)) = all.pop() {
+            if short == b"as_mut" && !self.tt.frame.std && matches!(self.tt.kind(t), Some(Kind::String | Kind::Str)) { self.report("unsupported", at, NO_STR.into(), None); return None }
             if self.lacks(t, short, true) { self.lacking(t, short, of, at); return None }
             self.must_be_sure(of, t, short, at);
             let mut c = self.fresh(c.sym, c.f, c.env, typed, at);
@@ -553,8 +556,38 @@ impl<'p, 's> Checker<'_, 'p, 's> {
         let m = format!("`{}` is a function of the traits `{}` and `{}`, which this type both has; write which one, as in `Trait::{0}(..)`", String::from_utf8_lossy(name), self.sigs.name(a), self.sigs.name(b));
         self.report("ambiguous-method", at, m, None);
     }
+    /// Who sees a function of the library: `pub fn`, `pub(crate) fn` for one that Rust has in a trait, or `fn`.
+    fn seen(&self, sym: SymId) -> Seen {
+        let Some(text) = self.sigs.function(sym).and_then(|f| f.body.as_ref()).filter(|_| is_std(sym)).map(|b| &*b.text) else { return Seen::All };
+        let Some(i) = text.find("fn ") else { return Seen::All };
+        if text[..i].contains("pub(") { Seen::ByTrait } else if text[..i].contains("pub ") { Seen::All } else { Seen::No }
+    }
+    /// Has what this type leads to a method of this name in Rust, which the library here has for this type?
+    fn is_led(&self, of: &str, name: &str) -> bool {
+        let to = match of {
+            "PathBuf" => "Path", "OsString" => "OsStr",
+            "String" => return name.starts_with("make_ascii_"),
+            "Box" => return matches!(name, "into_vec" | "into_string" | "into_boxed_bytes" | "into_path_buf"),
+            _ => return false,
+        };
+        self.sigs.look(&format!("::{to}::{name}"), true).is_some_and(|f| self.seen(f.0) == Seen::All)
+    }
+    /// How to call a function of this name that only what `t` leads to has.
+    pub(super) fn has_led(&mut self, t: Tv, name: &[u8]) -> Option<String> {
+        if self.own_function(t, name).is_some() { return None }
+        self.own_or_led(t, name, true)?;
+        let shown = String::from_utf8_lossy(name);
+        let to = match self.tt.get(t) {
+            Some(d) if matches!(d.kind, Kind::Vec | Kind::Array) => format!("<[{}]>", self.show(d.elem)),
+            Some(d) if d.kind == Kind::String && !shown.starts_with("make_ascii_") => "str".into(),
+            _ => match &*self.show(t) { "PathBuf" => "Path".into(), "OsString" => "OsStr".into(), _ => return Some(format!("call it as a method, `x.{shown}(..)`")) },
+        };
+        Some(format!("call it as a method, `x.{shown}(..)`, or write `{to}::{shown}(..)`"))
+    }
     /// Something in an `impl` block of this type itself, and what the parameters of that stand for.
-    pub(super) fn own_function(&mut self, t: Tv, name: &[u8]) -> Option<(SymId, Vec<Tv>)> {
+    pub(super) fn own_function(&mut self, t: Tv, name: &[u8]) -> Option<(SymId, Vec<Tv>)> { self.own_or_led(t, name, false) }
+    /// `led`: also one that Rust has only for what this type leads to.
+    fn own_or_led(&mut self, t: Tv, name: &[u8], led: bool) -> Option<(SymId, Vec<Tv>)> {
         let t = self.res(t);
         if self.tt.is_object(t) {
             let mut all = vec![];
@@ -565,7 +598,9 @@ impl<'p, 's> Checker<'_, 'p, 's> {
         if let Some(s) = self.tt.as_struct(t) && !is_std(s.sym) && s.args.is_empty() { return self.member(t, name).map(|f| (f.0, vec![])) }
         let name = std::str::from_utf8(name).ok()?;
         for (kind, slice) in self.kind_names(t) {
+            if slice && !led && !self.tt.frame.std && matches!(self.tt.kind(t), Some(Kind::Vec | Kind::Array | Kind::String)) { continue }
             let Some((sym, sig)) = (if kind.1 { self.sigs.look(&format!("::{}::{name}", kind.0), true) } else { self.sigs.lookup(&format!("{}::{name}", kind.0)) }) else { continue };
+            if kind.1 && !self.tt.frame.std && self.seen(sym) == Seen::No && !(led && self.is_led(&kind.0, name)) { continue }
             let around = match sig { Sig::Fn(f) => f.generics.as_ref().and_then(|g| g.around.as_ref()), _ => None };
             let Some(around) = around else { return Some((sym, vec![])) };
             let env: Vec<Tv> = around.gen_.types.iter().map(|_| self.tt.new_var()).collect();
@@ -720,21 +755,22 @@ impl<'p, 's> Checker<'_, 'p, 's> {
         // rustc lints method syntax and the two free fences, but not UFCS.
         if n.c == 1 {
             self.check_order(c.sym, n);
-            if self.plan.is_none() && is_std(c.sym) && self.sigs.name(c.sym) == "discriminant" && let Some(&arg_t) = c.env.first() {
-                let t = self.res(arg_t);
-                if t != ERR && !is_param(t) && !self.is_open_var(t)
-                    && !matches!(self.tt.kind(t), Some(Kind::Option | Kind::Result))
-                    && !self.tt.as_struct(t).is_some_and(|s| s.variants.is_some())
-                {
-                    let m = format!("the return value of `mem::discriminant` is unspecified when called with a non-enum type `{}`", self.show(t));
-                    self.report("bad-call", (n.start, n.end), m, None);
-                }
-            }
         }
         self.c.calls.push(Called { node: id, key: self.key_of(id), sym: c.sym, env: c.env.clone(), stars: 0, borrow: None });
         if crate::lower::guarded_std_int(self.sigs, c.sym).is_some() { self.heavy = true; }
         self.say(id, c.says.clone());
         ret
+    }
+    /// Whether a call is `mem::discriminant` of what is no enum, which a lint of rustc refuses. It is asked when all types
+    /// are known: `let x = Default::default()` may become a number long after the call.
+    pub(super) fn check_discriminant(&mut self, call: usize) {
+        let c = &self.c.calls[call];
+        if !is_std(c.sym) || self.sigs.name(c.sym) != "discriminant" { return }
+        let (n, Some(&t)) = (self.node(c.node), c.env.first()) else { return };
+        let t = self.res(t);
+        if n.kind != K::Call || t == ERR || self.tt.any(&self.tt.vars, t, &is_param) || matches!(self.tt.kind(t), Some(Kind::Option | Kind::Result)) || self.tt.as_struct(t).is_some_and(|s| s.variants.is_some()) { return }
+        let m = format!("the return value of `mem::discriminant` is unspecified when called with a non-enum type `{}`", self.show(t));
+        self.report("bad-call", (n.start, n.end), m, None);
     }
     /// Like invalid_atomic_ordering, check a written variant. A variable,
     /// even one whose value is obvious, is checked by the library instead.
@@ -817,7 +853,9 @@ impl<'p, 's> Checker<'_, 'p, 's> {
                     // Where a `dyn` is wanted, it becomes one before anything else is known of it.
                     let of = |c: &Self, t: Tv| c.tt.owner(t).map(|o| o.1).or(c.pointee(t).map(|p| p.1));
                     let list = self.tt.owner(self.res(t)).is_some_and(|x| self.tt.kind(x.1) == Some(Kind::Array));
-                    let goal = hint.filter(|h| of(self, *h).is_some_and(|o| self.tt.is_object(o) || list && self.tt.kind(o) == Some(Kind::Slice)));
+                    // So does a closure or a function where a pointer to one is wanted, as in `LazyCell::new(|| 3)`.
+                    let points = |c: &Self, h: Tv| c.tt.is_pointer(h) && c.is_open_var(c.res(want)) && c.tt.called_as(c.res(t)).is_some();
+                    let goal = hint.filter(|h| points(self, *h) || of(self, *h).is_some_and(|o| self.tt.is_object(o) || list && self.tt.kind(o) == Some(Kind::Slice)));
                     self.coerce(a, t, goal.unwrap_or(want));
                     if let Some(g) = goal { self.unify(want, g); }
                     let m = self.node(a);
@@ -860,8 +898,7 @@ impl<'p, 's> Checker<'_, 'p, 's> {
     fn of_trait(&self, t: Tv, name: &[u8]) -> bool { std::str::from_utf8(name).is_ok_and(of_a_trait) && !(is_float_ty(t) && matches!(name, b"max" | b"min" | b"clamp")) }
     /// Has the type a method of this name from a trait of the standard library, which is not in Pon, for this receiver?
     fn shares(&mut self, t: Tv, name: &[u8], borrow: Option<Kind>) -> bool {
-        let (kind, to) = match (borrow, self.pointee(t)) { (None, Some((k, to))) => (Some(k), to), _ => (borrow, t) };
-        if name == b"as_mut" { return kind == Some(Kind::RefMut) && (to == STR || matches!(self.tt.kind(to), Some(Kind::Vec | Kind::String | Kind::Array | Kind::Slice))) }
+        let to = match (borrow, self.pointee(t)) { (None, Some((_, to))) => to, _ => t };
         if !self.of_trait(to, name) || !self.builtin_receiver(t, name, borrow) { return false }
         let known = match name {
             b"clone" => Known::Clone,
@@ -917,15 +954,25 @@ impl<'p, 's> Checker<'_, 'p, 's> {
         let mut later = None;
         loop {
             if self.is_unknown(u) { return None }
-            let mut own = later.take().or_else(|| self.own_function(u, name).and_then(|(sym, env)| match self.sigs.signature(sym) { Some(Sig::Fn(f)) if f.has_self => Some((sym, f, env)), _ => None }));
+            let again = later.is_some();
+            let mut own = later.take().or_else(|| self.own_or_led(u, name, true).and_then(|(sym, env)| match self.sigs.signature(sym) { Some(Sig::Fn(f)) if f.has_self => Some((sym, f, env)), _ => None }));
             let part = match self.tt.get(u) { Some(d) if matches!(d.kind, Kind::Vec | Kind::Array) => self.tt.def(Kind::Slice, d.elem, 0), Some(d) if d.kind == Kind::String => STR, _ => NONE };
-            if part != NONE && own.as_ref().is_some_and(|o| self.of_part(u, o.0)) { later = own.take() }
+            if !again && own.as_ref().is_some_and(|o| part != NONE && self.of_part(u, o.0) || is_std(o.0) && !self.tt.frame.std && self.tt.boxed(u).is_none() && !self.tt.is_object(u) && self.seen(o.0) == Seen::No) { later = own.take() }
             // After dereferencing, let method() distinguish the built-in from
             // its library overload (e.g. an index versus a named range).
             if unbox && own.is_some() && builtin::find(name, self.groups(u)).is_some() { return None }
             let form = |f: &FnSig| match f.params[0] { Type::Ref(..) => Some(Kind::Ref), Type::RefMut(..) => Some(Kind::RefMut), _ => None };
             for borrow in [None, Some(Kind::Ref), Some(Kind::RefMut)] {
-                if let Some((sym, f, env)) = &own && form(f) == borrow { return Some(Pick { callee: Callee { sym: *sym, f, env: env.clone(), says: vec![] }, stars, borrow }) }
+                if ours && name == b"as_mut" && (borrow == Some(Kind::RefMut) && matches!(self.tt.kind(u), Some(Kind::String | Kind::Str)) || borrow.is_none() && self.pointee(u).is_some_and(|p| p.0 == Kind::RefMut && matches!(self.tt.kind(p.1), Some(Kind::String | Kind::Str)))) {
+                    self.report("unsupported", at, NO_STR.into(), None);
+                    return None;
+                }
+                let mut lent = None;
+                if let Some((sym, f, env)) = &own && form(f) == borrow {
+                    let pick = Pick { callee: Callee { sym: *sym, f, env: env.clone(), says: vec![] }, stars, borrow };
+                    if !(ours && self.seen(*sym) == Seen::ByTrait) { return Some(pick) }
+                    lent = Some(pick);
+                }
                 // A built-in one of the type itself goes before those of traits.
                 // But one that is of a trait in Rust is there together with them, if the type has that.
                 let shared = ours && self.shares(u, name, borrow);
@@ -936,7 +983,9 @@ impl<'p, 's> Checker<'_, 'p, 's> {
                     && let Some(f) = self.sigs.function(sym)
                     && f.has_self && form(f) == Some(kind) && !self.of_part(to, sym)
                 {
-                    return Some(Pick { callee: Callee { sym, f, env, says: vec![] }, stars, borrow: None });
+                    let pick = Pick { callee: Callee { sym, f, env, says: vec![] }, stars, borrow: None };
+                    if !(ours && self.seen(sym) == Seen::ByTrait) { return Some(pick) }
+                    lent = Some(pick);
                 }
                 let mut found: Option<(Pick<'s>, SymId)> = None;
                 for &(trait_, sym, f) in &traits {
@@ -973,6 +1022,11 @@ impl<'p, 's> Checker<'_, 'p, 's> {
                     }
                     if found.is_none() || given { found = Some((Pick { callee: Callee { sym, f, env: args, says: vec![] }, stars, borrow }, trait_)) }
                 }
+                if let Some(pick) = lent {
+                    let Some((_, of)) = found.filter(|f| !is_std(f.1)) else { return Some(pick) };
+                    self.both(name, of, at);
+                    return None;
+                }
                 if shared {
                     if let Some((_, of)) = found && !is_std(of) { self.both(name, of, at) }
                     return None;
@@ -984,6 +1038,7 @@ impl<'p, 's> Checker<'_, 'p, 's> {
                 }
             }
             if part != NONE { u = part; continue }
+            if later.is_some() { continue }
             match self.pointee(u) {
                 Some((_, to)) => (u, stars) = (to, stars + 1),
                 None => match self.tt.boxed(u).or_else(|| self.shared_target(u)) { Some(to) => (u, stars, unbox) = (self.res(to), stars + 1, true), None => break },
@@ -1045,5 +1100,7 @@ impl<'p, 's> Checker<'_, 'p, 's> {
     /// What the check of the generic function has found for this node.
     pub(super) fn planned(&self, id: u32) -> Option<Planned> { let key = self.key_of(id); self.plan?.calls.iter().find(|p| p.key == key).cloned() }
 }
+#[derive(PartialEq)]
+enum Seen { All, ByTrait, No }
 /// Is this built-in method one of a trait in Rust?
 fn of_a_trait(name: &str) -> bool { matches!(name, "clone" | "eq" | "ne" | "lt" | "le" | "gt" | "ge" | "cmp" | "partial_cmp" | "to_string" | "to_owned" | "max" | "min" | "clamp") }

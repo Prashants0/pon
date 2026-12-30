@@ -219,6 +219,7 @@ impl XGen {
 
         CompiledFn {
             unwind: std::mem::take(&mut self.unwind),
+            frames: vec![],
             callers: std::mem::take(&mut self.callers),
             code: Code::X64(std::mem::take(&mut self.code)),
             relocs: std::mem::take(&mut self.relocs),
@@ -231,7 +232,8 @@ impl XGen {
         if sub_rsp <= 0 {
             return;
         }
-        if sub_rsp <= PROBE_PAGE {
+        // Less than a page: with a full page the next call's return address could land behind the guard page.
+        if sub_rsp < PROBE_PAGE {
             alu_ri(&mut self.code, Alu::Sub, true, RSP, sub_rsp);
             return;
         }

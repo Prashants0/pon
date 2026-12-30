@@ -13,6 +13,31 @@ env:
   CARGO_INCREMENTAL: 0
 # Two versions of macOS, because each has waiting jobs and computers of its own.
 jobs:
+  intel:
+    if: github.ref == 'refs/heads/main' || (startsWith(github.ref, 'refs/heads/work-') && contains(github.ref_name, 'mac'))
+    name: Intel Mac
+    runs-on: macos-15-intel
+    timeout-minutes: 120
+    env:
+      TRIPLE: x86_64-apple-darwin
+      BIN: target/x86_64-apple-darwin/release
+      CARGO_BUILD_JOBS: 2
+      RUST_TEST_THREADS: 2
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install $RUST --profile minimal && rustup default $RUST
+      - run: cargo build --release --target $TRIPLE -p pon -p pon_fuzz
+      # The daemon tests need a clean descriptor table. Inherited descriptors
+      # deliberately move execution to the client instead of the daemon.
+      - run: python3 tools/suites.py 1/1 1 -p pon --release --target $TRIPLE --bin pon --test e2e --test x64_edges
+      - name: Programs in both modes
+        if: success() || failure()
+        run: PON_INTEL_CI=1 python3 tools/programs.py $BIN/pon 1/1 2 --target $TRIPLE
+      - name: Random programs in both modes
+        if: success() || failure()
+        run: |
+          $BIN/pon_fuzz fuzz --pon $BIN/pon --seed ${{ github.run_number }}000 --cases 60 --jobs 2
+          $BIN/pon_fuzz fuzz --release --pon $BIN/pon --seed ${{ github.run_number }}500 --cases 120 --jobs 2
   tests:
     # Those that need a Mac. The others run on Linux below.
     name: tests ${{ matrix.part }}
@@ -289,3 +314,45 @@ jobs:
               echo "OK in '"$img"'"
             '
           done
+  windows-build:
+    name: Windows x86-64 programs, written on Linux
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install $RUST --profile minimal && rustup default $RUST
+      - run: cargo build --release -p pon
+      - run: python3 tools/windows.py build target/release/pon out
+      - uses: actions/upload-artifact@v5
+        with: { name: windows, path: out, retention-days: 1 }
+  windows:
+    name: Windows x86-64 programs
+    needs: windows-build
+    runs-on: windows-latest
+    timeout-minutes: 60
+    defaults:
+      run: { shell: bash }
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v5
+        with: { name: windows, path: out }
+      - run: rustup toolchain install $RUST --profile minimal && rustup default $RUST
+      - run: python tools/windows.py run out
+      - run: python tools/windows.py edges out
+        if: always()
+  windows-pon:
+    name: Pon on Windows x86-64
+    needs: windows-build
+    runs-on: windows-latest
+    timeout-minutes: 60
+    defaults:
+      run: { shell: bash }
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v5
+        with: { name: windows, path: out }
+      - run: rustup toolchain install $RUST --profile minimal && rustup default $RUST
+      - run: cargo build --release -p pon
+      - run: cargo test --release -p pon --bins --test on_windows
+      - run: python tools/windows.py native target/release/pon.exe out
+        if: always()

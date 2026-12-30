@@ -194,6 +194,8 @@ impl Error for IoError {
 pub struct Stdin(());
 pub struct StdinLock<'a> { fd: usize, marker: [&'a (); 0] }
 impl Drop for StdinLock<'_> { fn drop(&mut self) {} }
+impl Debug for Stdin { fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { f.write_str("Stdin { .. }") } }
+impl Debug for StdinLock<'_> { fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { f.write_str("StdinLock { .. }") } }
 pub fn stdin() -> Stdin { Stdin(()) }
 impl Stdin {
     pub fn lock(&self) -> StdinLock<'static> { StdinLock { fd: 0, marker: [] } }
@@ -399,10 +401,7 @@ impl BufRead for VecDeque<u8> {
     fn fill_buf(&mut self) -> IoResult<&[u8]> { Ok(self.as_slices().0) }
     fn consume(&mut self, amt: usize) {
         if amt > self.len() { drop(self.drain(..amt)); return; }
-        if amt > 0 {
-            self.head = (self.head + amt) % self.cap;
-            self.len -= amt;
-        }
+        self.pass_by(amt);
     }
 }
 impl IoWrite for VecDeque<u8> {
@@ -442,6 +441,8 @@ impl<R: BufRead> Iterator for IoLines<R> {
 pub struct Stdout(());
 pub struct StdoutLock<'a> { fd: usize, marker: [&'a (); 0] }
 impl Drop for StdoutLock<'_> { fn drop(&mut self) {} }
+impl Debug for Stdout { fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { f.write_str("Stdout { .. }") } }
+impl Debug for StdoutLock<'_> { fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { f.write_str("StdoutLock { .. }") } }
 pub fn stdout() -> Stdout { Stdout(()) }
 impl Stdout { pub fn lock(&self) -> StdoutLock<'static> { StdoutLock { fd: 1, marker: [] } } }
 pub trait IoWrite {
@@ -602,12 +603,12 @@ impl<W: IoWrite> IoWrite for LineWriter<W> {
 }
 
 pub trait IsTerminal { fn is_terminal(&self) -> bool; }
-impl IsTerminal for Stdin { fn is_terminal(&self) -> bool { sys_is_terminal(0) } }
-impl IsTerminal for StdinLock<'_> { fn is_terminal(&self) -> bool { sys_is_terminal(self.fd as i32) } }
-impl IsTerminal for Stdout { fn is_terminal(&self) -> bool { sys_is_terminal(1) } }
-impl IsTerminal for StdoutLock<'_> { fn is_terminal(&self) -> bool { sys_is_terminal(self.fd as i32) } }
-impl IsTerminal for Stderr { fn is_terminal(&self) -> bool { sys_is_terminal(2) } }
-impl IsTerminal for StderrLock<'_> { fn is_terminal(&self) -> bool { sys_is_terminal(self.fd as i32) } }
+impl IsTerminal for Stdin { fn is_terminal(&self) -> bool { sys_is_terminal_at(0) } }
+impl IsTerminal for StdinLock<'_> { fn is_terminal(&self) -> bool { sys_is_terminal_at(self.fd as i32) } }
+impl IsTerminal for Stdout { fn is_terminal(&self) -> bool { sys_is_terminal_at(1) } }
+impl IsTerminal for StdoutLock<'_> { fn is_terminal(&self) -> bool { sys_is_terminal_at(self.fd as i32) } }
+impl IsTerminal for Stderr { fn is_terminal(&self) -> bool { sys_is_terminal_at(2) } }
+impl IsTerminal for StderrLock<'_> { fn is_terminal(&self) -> bool { sys_is_terminal_at(self.fd as i32) } }
 
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
 pub struct Cursor<T> { inner: T, pos: u64 }
@@ -748,6 +749,7 @@ impl<W> IntoInnerError<W> {
     pub fn error(&self) -> &IoError { &self.error }
     pub fn into_error(self) -> IoError { self.error }
     pub fn into_inner(self) -> W { self.writer }
+    pub fn into_parts(self) -> (IoError, W) { (self.error, self.writer) }
 }
 impl<W> From<IntoInnerError<W>> for IoError {
     fn from(e: IntoInnerError<W>) -> Self { e.into_error() }
@@ -851,6 +853,8 @@ impl<R: BufRead> BufRead for IoTake<R> {
 pub struct Stderr(());
 pub struct StderrLock<'a> { fd: usize, marker: [&'a (); 0] }
 impl Drop for StderrLock<'_> { fn drop(&mut self) {} }
+impl Debug for Stderr { fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { f.write_str("Stderr { .. }") } }
+impl Debug for StderrLock<'_> { fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { f.write_str("StderrLock { .. }") } }
 pub fn stderr() -> Stderr { Stderr(()) }
 impl Stderr { pub fn lock(&self) -> StderrLock<'static> { StderrLock { fd: 2, marker: [] } } }
 impl IoWrite for Stderr {

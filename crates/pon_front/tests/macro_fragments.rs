@@ -134,7 +134,8 @@ fn fragment_matrix() {
                 }
                 continue;
             }
-            if o.status.success() != (arm != 0) || err.contains("E0080") {
+            // With an error of its own rustc may still name the arm.
+            if o.status.success() != (arm != 0) || arm != 0 && err.contains("E0080") {
                 eprintln!(
                     "mismatch {k} {input:?} Pon {arm} rustc {}",
                     err.lines().next().unwrap_or_default()

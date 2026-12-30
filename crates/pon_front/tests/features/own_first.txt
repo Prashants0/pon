@@ -264,7 +264,7 @@ wrong-argument-count | #[derive(Clone, Debug)] pub struct S; pub struct M; pub t
 ambiguous-method | #[derive(Clone, Debug)] pub struct S; pub struct M; pub trait Q { fn as_ref(&self) -> M; } impl Q for String { fn as_ref(&self) -> M { M } } pub fn f(x: String) { let _: M = x.as_ref(); }
 type-mismatch | #[derive(Clone, Debug)] pub struct S; pub struct M; pub trait Q { fn as_ref(&self) -> M; } impl Q for String { fn as_ref(&self) -> M { M } } pub fn f(mut x: &mut String) { let _: M = x.as_ref(); }
 ok | #[derive(Clone, Debug)] pub struct S; pub struct M; pub trait Q { fn as_mut(&self) -> M; } impl Q for String { fn as_mut(&self) -> M { M } } pub fn f(x: String) { let _: M = x.as_mut(); }
-unknown-method | #[derive(Clone, Debug)] pub struct S; pub struct M; pub trait Q { fn as_mut(&self) -> M; } impl Q for String { fn as_mut(&self) -> M { M } } pub fn f(mut x: &mut String) { let _: M = x.as_mut(); }
+unsupported | #[derive(Clone, Debug)] pub struct S; pub struct M; pub trait Q { fn as_mut(&self) -> M; } impl Q for String { fn as_mut(&self) -> M { M } } pub fn f(mut x: &mut String) { let _: M = x.as_mut(); }
 type-mismatch | #[derive(Clone, Debug)] pub struct S; pub struct M; pub trait Q { fn clone(&self) -> M; } impl Q for Vec<u8> { fn clone(&self) -> M { M } } pub fn f(x: Vec<u8>) { let _: M = x.clone(); }
 type-mismatch | #[derive(Clone, Debug)] pub struct S; pub struct M; pub trait Q { fn clone(&self) -> M; } impl Q for Vec<u8> { fn clone(&self) -> M { M } } pub fn f(mut x: &mut Vec<u8>) { let _: M = x.clone(); }
 ok | #[derive(Clone, Debug)] pub struct S; pub struct M; pub trait Q { fn to_string(&self) -> M; } impl Q for Vec<u8> { fn to_string(&self) -> M { M } } pub fn f(x: Vec<u8>) { let _: M = x.to_string(); }
@@ -278,7 +278,7 @@ wrong-argument-count | #[derive(Clone, Debug)] pub struct S; pub struct M; pub t
 ambiguous-method | #[derive(Clone, Debug)] pub struct S; pub struct M; pub trait Q { fn as_ref(&self) -> M; } impl Q for Vec<u8> { fn as_ref(&self) -> M { M } } pub fn f(x: Vec<u8>) { let _: M = x.as_ref(); }
 type-mismatch | #[derive(Clone, Debug)] pub struct S; pub struct M; pub trait Q { fn as_ref(&self) -> M; } impl Q for Vec<u8> { fn as_ref(&self) -> M { M } } pub fn f(mut x: &mut Vec<u8>) { let _: M = x.as_ref(); }
 ok | #[derive(Clone, Debug)] pub struct S; pub struct M; pub trait Q { fn as_mut(&self) -> M; } impl Q for Vec<u8> { fn as_mut(&self) -> M { M } } pub fn f(x: Vec<u8>) { let _: M = x.as_mut(); }
-unknown-method | #[derive(Clone, Debug)] pub struct S; pub struct M; pub trait Q { fn as_mut(&self) -> M; } impl Q for Vec<u8> { fn as_mut(&self) -> M { M } } pub fn f(mut x: &mut Vec<u8>) { let _: M = x.as_mut(); }
+type-mismatch | #[derive(Clone, Debug)] pub struct S; pub struct M; pub trait Q { fn as_mut(&self) -> M; } impl Q for Vec<u8> { fn as_mut(&self) -> M { M } } pub fn f(mut x: &mut Vec<u8>) { let _: M = x.as_mut(); }
 ambiguous-method | #[derive(Clone, Debug)] pub struct S; pub struct M; pub trait Q { fn clone(&self) -> M; } impl Q for &[u8] { fn clone(&self) -> M { M } } pub fn f(x: &[u8]) { let _: M = x.clone(); }
 ambiguous-method | #[derive(Clone, Debug)] pub struct S; pub struct M; pub trait Q { fn clone(&self) -> M; } impl Q for &[u8] { fn clone(&self) -> M { M } } pub fn f(mut x: &mut &[u8]) { let _: M = x.clone(); }
 ok | #[derive(Clone, Debug)] pub struct S; pub struct M; pub trait Q { fn to_string(&self) -> M; } impl Q for &[u8] { fn to_string(&self) -> M { M } } pub fn f(x: &[u8]) { let _: M = x.to_string(); }

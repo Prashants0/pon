@@ -77,6 +77,7 @@ fn value_in(tt: &mut Types, text: &str, ty: Tv, (owner, of): (&str, SymId), leng
 }
 fn value_here(tt: &mut Types, text: &str, ty: Tv, (owner, of): (&str, SymId)) -> Result<Arc<Tree>, (Vec<Diag>, Trouble)> {
     let mut p = Parser::new(text, Some(owner).filter(|o| !o.is_empty()));
+    p.lx.marked = tt.sigs.marked;
     p.scope.mods = tt.modules();
     let e = p.only_expr();
     if p.fatal { return Err((p.diags, Trouble::Blocked)) }

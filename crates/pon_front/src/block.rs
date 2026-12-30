@@ -450,6 +450,8 @@ impl<'s> Block<'_, 's> {
         }
         for (i, (a, b)) in found.iter().zip(&wanted).enumerate() {
             if self.tt.same(*a, *b) { continue }
+            // Then only the lifetimes that a function in it declares are others.
+            if self.tt.show(&self.tt.vars, *a) == self.tt.show(&self.tt.vars, *b) { return self.unclear(name) }
             let what = if i == f.params.len() { "gives".to_string() } else if i == 0 && f.has_self { "has `self` as".into() } else { format!("takes, as number {},", i + 1 - f.has_self as usize) };
             let m = format!("`{name}` {what} `{}` here, but `{}` in the trait", self.tt.show(&self.tt.vars, *a), self.tt.show(&self.tt.vars, *b));
             return self.say("wrong-signature", m);

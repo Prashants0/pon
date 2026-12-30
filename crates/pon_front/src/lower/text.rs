@@ -121,9 +121,9 @@ impl Lower<'_, '_, '_> {
             self.jump(failed);
             self.place_label(ok);
         }
-        self.if_jumped(failed, REFUSED, n.start);
+        self.if_jumped(failed, REFUSED, self.p.place(n.start, n.end));
         match n.op {
-            print::PANIC => { let pos = self.pos(n.start); self.panic_with(out, pos); return NO_VALUE }
+            print::PANIC => { let pos = self.pos_of(n); self.panic_with(out, pos); return NO_VALUE }
             print::STRING => {
                 if to == To::Nowhere { self.free_buffer(out); return NO_VALUE }
                 return self.deliver(out, STRING, to, false);
@@ -859,14 +859,15 @@ impl Lower<'_, '_, '_> {
 
     /// Append what a Print says to a text. Its operands are in `held` from `base` on.
     fn pieces(&mut self, n: Node, out: Place, base: usize) { self.write_pieces(n, out, base, None); self.held.truncate(base) }
-    fn save_piece(&mut self, parts: Place, out: Place, number: u64, custom: Option<(Place, SymId, Local)>) {
+    /// `kind` is what `fmt_render` in std.pon asks for, `room` a `Formatter` with the width that is still to be filled.
+    fn save_piece(&mut self, parts: Place, out: Place, kind: u64, custom: Option<(Place, SymId, Local)>, room: Option<Local>) {
         let mut args = vec![self.address(parts), self.address(out)];
         if let Some((p, method, spec)) = custom {
             self.c.callees.add(method);
             args.extend([self.address(p), self.emit(Inst::FnAddr(method)), self.emit(Inst::Get(spec))]);
         } else {
-            args.push(self.constant(Ty::Usize, number));
-            args.extend([self.constant(Ty::Usize, 0); 2]);
+            args.extend([self.constant(Ty::Usize, kind), self.constant(Ty::Usize, 0)]);
+            args.push(match room { Some(f) => self.emit(Inst::Get(f)), None => self.constant(Ty::Usize, 0) });
         }
         let of = crate::instance::std_item("fmt_push").unwrap().0;
         let callee = self.sigs.make(Made::Copy { of, args: vec![] });
@@ -874,7 +875,7 @@ impl Lower<'_, '_, '_> {
     }
     fn write_pieces(&mut self, n: Node, out: Place, base: usize, parts: Option<Place>) {
         let end = (n.a + n.b) as usize;
-        let pos = self.pos(n.start);
+        let pos = self.pos_of(n);
         for i in end..end + n.c as usize {
             let p = self.p.extra[i];
             if p & PIECE != 0 { continue }
@@ -908,7 +909,7 @@ impl Lower<'_, '_, '_> {
                     pending = true;
                     continue
                 }
-                if pending { self.save_piece(parts, out, 0, None); pending = false }
+                if pending { self.save_piece(parts, out, 0, None, None); pending = false }
             }
             let (what, t) = if self.sigs.has_ref_impl(Known::Display, self.tt.tests) || self.sigs.has_ref_impl(Known::Debug, self.tt.tests) {
                 let raw = self.c.ty(arg);
@@ -932,19 +933,23 @@ impl Lower<'_, '_, '_> {
                 let p = self.in_memory(p, t);
                 let p = self.stable(p, CF);
                 let f = self.formatter(out, how);
-                self.save_piece(parts, out, 0, Some((p, method, f)));
+                self.save_piece(parts, out, 0, Some((p, method, f)), None);
                 continue
             }
-            self.show(out, what, t, how);
-            if let Some(parts) = parts {
-                let number = if spec.fill.is_some() { 0 }
-                    else if is_float_ty(t) { if exact.is_some() || spec.digits.is_some() { 3 } else { 2 } }
-                    else if is_int_ty(t) { 1 } else { 0 };
-                let zero_pad = if number != 0 && spec.zero { 4 } else { 0 };
-                self.save_piece(parts, out, number + zero_pad, None)
-            }
+            let Some(parts) = parts else { self.show(out, what, t, how); continue };
+            // Whoever writes it in their own way gets the padding sign by sign, as from rustc.
+            let number = is_float_ty(t) || is_int_ty(t);
+            let single = number || t == BOOL || t == UNIT || (t == CHAR || self.is_text(t) || self.tt.kind(t) == Some(Kind::Fault)) && !spec.debug;
+            let is_wide = single && (spec.width > 0 || wide.is_some()) && !(number && spec.zero);
+            let room = is_wide.then(|| self.formatter(out, how));
+            self.show(out, what, t, if is_wide { How { spec: Spec { width: 0, ..spec }, wide: None, ..how } } else { how });
+            let is_exact = exact.is_some() || spec.digits.is_some();
+            let kind = if is_float_ty(t) { if is_exact { 3 } else { 2 } } else if number { 1 }
+                else if spec.debug && (t == CHAR || self.is_text(t)) { 32 } else if !single { 0 } else if t == CHAR && !is_wide && !is_exact { 8 } else { 16 };
+            let zeros = number && spec.zero && (spec.width > 0 || wide.is_some());
+            self.save_piece(parts, out, kind + if zeros { 4 } else { 0 }, None, room)
         }
-        if pending && let Some(parts) = parts { self.save_piece(parts, out, 0, None) }
+        if pending && let Some(parts) = parts { self.save_piece(parts, out, 0, None, None) }
     }
     /// Append a string of `strs`.
     pub(super) fn say(&mut self, out: Place, s: u32) {
@@ -1400,7 +1405,7 @@ impl Lower<'_, '_, '_> {
         self.assert_sides([(a, s), (b, t)], n, ok, bad)
     }
     fn assert_sides(&mut self, sides: [(Shown, Tv); 2], n: Node, ok: Label, bad: Label) {
-        let (equal, pos) = (n.op == CMP, self.pos(n.start));
+        let (equal, pos) = (n.op == CMP, self.pos_of(n));
         if n.c == NONE { self.later(bad, Rest::Unequal(Box::new(sides), equal, pos)) } else {
             self.place_label(bad);
             let (base, floor) = self.scope();

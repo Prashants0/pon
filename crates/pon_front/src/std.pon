@@ -38,6 +38,7 @@ pub trait PartialEq<Rhs: ?Sized> {
 }
 pub trait Eq: PartialEq {}
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[repr(i8)]
 pub enum Ordering { Less = -1, Equal = 0, Greater = 1 }
 impl Ordering {
     pub fn is_eq(self) -> bool { self == Ordering::Equal }
@@ -221,9 +222,16 @@ impl AsRef<[u8]> for str { fn as_ref(&self) -> &[u8] { self.as_bytes() } }
 impl AsRef<[u8]> for String { fn as_ref(&self) -> &[u8] { self.as_bytes() } }
 impl<T> AsRef<[T]> for [T] { fn as_ref(&self) -> &[T] { self } }
 impl<T> AsRef<[T]> for Vec<T> { fn as_ref(&self) -> &[T] { &self[..] } }
+impl<T> AsRef<Vec<T>> for Vec<T> { fn as_ref(&self) -> &Vec<T> { self } }
 impl<T, const N: usize> AsRef<[T]> for [T; N] { fn as_ref(&self) -> &[T] { &self[..] } }
 impl<T: AsRef<U> + ?Sized, U: ?Sized> AsRef<U> for &T { fn as_ref(&self) -> &U { (**self).as_ref() } }
 impl<T: AsRef<U> + ?Sized, U: ?Sized> AsRef<U> for &mut T { fn as_ref(&self) -> &U { (**self).as_ref() } }
+pub trait AsMut<T: ?Sized> { fn as_mut(&mut self) -> &mut T; }
+impl<T> AsMut<[T]> for [T] { fn as_mut(&mut self) -> &mut [T] { self } }
+impl<T> AsMut<[T]> for Vec<T> { fn as_mut(&mut self) -> &mut [T] { &mut self[..] } }
+impl<T> AsMut<Vec<T>> for Vec<T> { fn as_mut(&mut self) -> &mut Vec<T> { self } }
+impl<T, const N: usize> AsMut<[T]> for [T; N] { fn as_mut(&mut self) -> &mut [T] { &mut self[..] } }
+impl<T: AsMut<U> + ?Sized, U: ?Sized> AsMut<U> for &mut T { fn as_mut(&mut self) -> &mut U { (**self).as_mut() } }
 
 /// `a[i]`, where the compiler does not know what that is.
 pub trait Index<I> { type Output: ?Sized; fn index(&self, i: I) -> &Self::Output; }
@@ -482,29 +490,20 @@ impl FormatBuffer<'_> {
 }
 // A sign, decimal point and exponent are separate writes. The shortest
 // float renderer also emits runs of leading or trailing zeros separately.
-// kind is 1 for an integer, 2 for a shortest float, 3 for a fixed precision.
-fn fmt_number(out: &mut dyn FmtWrite, s: &str, kind: usize) -> FmtResult {
-    let mut start = 0;
-    let mut end = s.len();
-    let b = s.as_bytes();
-    while start < end && b[start] == 32 { out.write_str(" ")?; start += 1; }
-    while start < end && b[end-1] == 32 { end -= 1; }
-    fmt_digits(out, &s[start..end], kind)?;
-    while end < s.len() { out.write_str(" ")?; end += 1; }
-    Ok(())
-}
+// kind is 1 for an integer, 2 for a shortest float, 3 for a fixed precision,
+// and 4 more where zeros fill the width.
 fn fmt_digits(out: &mut dyn FmtWrite, mut s: &str, kind: usize) -> FmtResult {
     if s.starts_with("-") || s.starts_with("+") {
-        out.write_str(&s[..1])?;
+        if kind & 3 == 1 { out.write_char(if s.starts_with("-") { '-' } else { '+' })?; } else { out.write_str(&s[..1])?; }
         s = &s[1..];
-    }
+    } else if kind >= 6 { out.write_str("")?; }
     if s.starts_with("0x") || s.starts_with("0o") || s.starts_with("0b") {
         out.write_str(&s[..2])?;
         s = &s[2..];
     }
     if kind >= 4 {
         while s.len() > 1 && s.as_bytes()[0] == 48 && s.as_bytes()[1] != 46 {
-            out.write_str("0")?;
+            out.write_char('0')?;
             s = &s[1..];
         }
     }
@@ -540,11 +539,46 @@ fn fmt_digits(out: &mut dyn FmtWrite, mut s: &str, kind: usize) -> FmtResult {
     }
     Ok(())
 }
+// What is in quotes: these, the escapes, and what is between them are written one by one.
+fn fmt_escaped(out: &mut dyn FmtWrite, s: &str) -> FmtResult {
+    let (b, end) = (s.as_bytes(), s.len() - 1);
+    let quote = if b[0] == 39 { '\'' } else { '"' };
+    out.write_char(quote)?;
+    let (mut from, mut i) = (1, 1);
+    while i < end {
+        if b[i] != 92 { i += 1; continue }
+        if quote == '"' { out.write_str(&s[from..i])?; }
+        from = i;
+        i += 2;
+        if b[i - 1] == 117 { while b[i - 1] != 125 { i += 1; } }
+        out.write_str(&s[from..i])?;
+        from = i;
+    }
+    if quote == '"' { out.write_str(&s[from..end])?; } else { for c in s[from..end].chars() { out.write_char(c)?; } }
+    out.write_char(quote)
+}
+// Here kind may also be 8 for a single char, 16 for a text, which is written even if it is empty, and 32 for one in quotes.
+fn fmt_piece(out: &mut dyn FmtWrite, s: &str, kind: usize) -> FmtResult {
+    if kind == 32 { return fmt_escaped(out, s); }
+    if kind == 8 { for c in s.chars() { out.write_char(c)?; } }
+    else if kind & 7 != 0 { return fmt_digits(out, s, kind); }
+    else if kind == 16 || !s.is_empty() { return out.write_str(s); }
+    Ok(())
+}
+// What fills the width of f is written sign by sign.
+fn fmt_padded(out: &mut dyn FmtWrite, s: &str, kind: usize, f: &Formatter<'_>) -> FmtResult {
+    let mut after = f.wide.saturating_sub(s.chars().count());
+    let mut before = if f.flags & 32 != 0 { 0 } else if f.flags & 64 != 0 { after / 2 } else if f.flags & 128 != 0 || kind & 3 != 0 { after } else { 0 };
+    after -= before;
+    while before > 0 { out.write_char(f.fill())?; before -= 1; }
+    fmt_piece(out, s, kind)?;
+    while after > 0 { out.write_char(f.fill())?; after -= 1; }
+    Ok(())
+}
 fn fmt_render(mut out: &mut dyn FmtWrite, args: Arguments<'_>) -> FmtResult {
     for piece in args.parts {
         if piece.method == 0 {
-            if piece.value != 0 { fmt_number(out, &piece.text, piece.value)?; }
-            else if !piece.text.is_empty() { out.write_str(&piece.text)?; }
+            if piece.spec != 0 { fmt_padded(out, &piece.text, piece.value, refer(piece.spec))?; } else { fmt_piece(out, &piece.text, piece.value)?; }
         } else {
             let mut buf = FormatBuffer { text: String::new(), sink: out };
             let spec: &Formatter<'_> = refer(piece.spec);
@@ -583,7 +617,15 @@ impl FmtWrite for String {
     fn write_str(&mut self, s: &str) -> FmtResult { self.push_str(s); Ok(()) }
     fn write_char(&mut self, c: char) -> FmtResult { self.push(c); Ok(()) }
 }
-impl FmtWrite for Formatter<'_> { fn write_str(&mut self, s: &str) -> FmtResult { self.write_str(s) } }
+impl FmtWrite for Formatter<'_> {
+    fn write_str(&mut self, s: &str) -> FmtResult { self.write_str(s) }
+    fn write_char(&mut self, c: char) -> FmtResult {
+        if self.flags & 256 == 0 { lib::put_char(self.out, c as u32); return Ok(()); }
+        let buf: &mut FormatBuffer<'_> = refer(self.out);
+        buf.drain()?;
+        buf.sink.write_char(c)
+    }
+}
 impl<W: FmtWrite + ?Sized> FmtWrite for &mut W {
     fn write_fmt(&mut self, args: Arguments<'_>) -> FmtResult { (**self).write_fmt(args) }
     fn write_str(&mut self, s: &str) -> FmtResult { (**self).write_str(s) }
@@ -601,7 +643,13 @@ impl<'a> Formatter<'a> {
         buf.sink.write_str(s)
     }
     pub fn write_fmt(&mut self, args: Arguments<'_>) -> FmtResult { fmt_render(self, args) }
-    pub fn pad(&mut self, s: &str) -> FmtResult { lib::fmt_text(address(self), address(s), s.len()); Ok(()) }
+    pub fn pad(&mut self, mut s: &str) -> FmtResult {
+        if self.flags & 264 != 264 { lib::fmt_text(address(self), address(s), s.len()); return Ok(()); }
+        if self.flags & 16 != 0 && let Some((end, _)) = s.char_indices().nth(self.exact) { s = &s[..end]; }
+        let buf: &mut FormatBuffer<'_> = refer(self.out);
+        buf.drain()?;
+        fmt_padded(&mut *buf.sink, s, 16, self)
+    }
     pub fn pad_integral(&mut self, is_nonnegative: bool, prefix: &str, buf: &str) -> FmtResult {
         let start = lib::text_len(self.out);
         if !is_nonnegative { lib::put_char(self.out, 45); }
@@ -781,7 +829,8 @@ pub trait Not { type Output; fn not(self) -> Self::Output; }
     pub fn ilog(self, base: INT) -> u32 { assert!(base >= 2, "base of integer logarithm must be at least 2"); self.checked_ilog(base).unwrap_or_else(|| panic!("argument of integer logarithm must be positive")) }
     pub fn min_value() -> INT { INT::MIN }
     pub fn max_value() -> INT { INT::MAX }
-    fn clamp(self, min: INT, max: INT) -> INT {
+    // `pub(crate)`: in Rust it is of the trait `Ord`.
+    pub(crate) fn clamp(self, min: INT, max: INT) -> INT {
         assert!(min <= max, "min > max. min = {min}, max = {max}");
         if self < min { min } else if self > max { max } else { self }
     }
@@ -1020,17 +1069,17 @@ pub fn min_by_key<T, K: Ord, F: FnMut(&T) -> K>(a: T, b: T, mut f: F) -> T { if 
 pub fn ptr_eq<T: ?Sized>(a: &T, b: &T) -> bool { address(a) == address(b) && extent(a) == extent(b) }
 pub fn mem_swap<T>(a: &mut T, b: &mut T) { let (p, q) = (address(a), address(b)); let x: T = read(p); let y: T = read(q); write(p, y); write(q, x) }
 pub fn mem_replace<T>(to: &mut T, x: T) -> T { let p = address(to); let old: T = read(p); write(p, x); old }
-pub fn mem_take<T: Default>(from: &mut T) -> T { let p = address(from); let old: T = read(p); write(p, T::default()); old }
+pub fn mem_take<T: Default>(from: &mut T) -> T { let x = T::default(); mem_replace(from, x) }
 pub fn mem_forget<T>(t: T) { forget_val(t) }
 pub fn needs_drop<T: ?Sized>() -> bool { kind_of::<T>() & 512 != 0 }
-pub struct Discriminant<T> { tag: i64, marker: [fn() -> T; 0] }
+pub struct Discriminant<T> { tag: i64, marker: [fn(T) -> T; 0] }
 impl<T> Copy for Discriminant<T> {}
 impl<T> Clone for Discriminant<T> { fn clone(&self) -> Self { *self } }
 impl<T> PartialEq for Discriminant<T> { fn eq(&self, other: &Self) -> bool { self.tag == other.tag } }
 impl<T> Eq for Discriminant<T> {}
 impl<T> Hash for Discriminant<T> {
     fn hash<H: Hasher>(&self, state: &mut H) {
-        match kind_of::<T>() >> 10 {
+        match kind_of::<T>() >> 10 & 15 {
             1 => (self.tag as usize).hash(state),
             2 => (self.tag as i8).hash(state),
             3 => (self.tag as u8).hash(state),
@@ -1144,9 +1193,143 @@ impl<T: Debug> Debug for Saturating<T> { fn fmt(&self, f: &mut Formatter<'_>) ->
 @int impl From<NonZeroINT> for INT { fn from(n: NonZeroINT) -> INT { n.0 } }
 @int impl TryFrom<INT> for NonZeroINT { type Error = TryFromIntError; fn try_from(n: INT) -> Result<Self, TryFromIntError> { match Self::new(n) { Some(x) => Ok(x), None => Err(TryFromIntError(Overflow::Zero)) } } }
 @signed impl Neg for NonZeroINT { type Output = Self; fn neg(self) -> Self { NonZeroINT(-self.0) } }
-@unsigned impl BitOr for NonZeroINT { type Output = Self; fn bitor(self, rhs: Self) -> Self { NonZeroINT(self.0 | rhs.0) } }
-@unsigned impl BitOr<INT> for NonZeroINT { type Output = Self; fn bitor(self, rhs: INT) -> Self { NonZeroINT(self.0 | rhs) } }
-@unsigned impl BitOr<NonZeroINT> for INT { type Output = NonZeroINT; fn bitor(self, rhs: NonZeroINT) -> NonZeroINT { NonZeroINT(self | rhs.0) } }
+@int impl BitOr for NonZeroINT { type Output = Self; fn bitor(self, rhs: Self) -> Self { NonZeroINT(self.0 | rhs.0) } }
+@int impl BitOr<INT> for NonZeroINT { type Output = Self; fn bitor(self, rhs: INT) -> Self { NonZeroINT(self.0 | rhs) } }
+@int impl BitOr<NonZeroINT> for INT { type Output = NonZeroINT; fn bitor(self, rhs: NonZeroINT) -> NonZeroINT { NonZeroINT(self | rhs.0) } }
+@int impl BitOrAssign for NonZeroINT { fn bitor_assign(&mut self, rhs: Self) { self.0 |= rhs.0 } }
+@int impl BitOrAssign<INT> for NonZeroINT { fn bitor_assign(&mut self, rhs: INT) { self.0 |= rhs } }
+impl From<NonZeroU8> for NonZeroU16 { fn from(n: NonZeroU8) -> NonZeroU16 { NonZeroU16(n.0 as u16) } }
+impl From<NonZeroU8> for NonZeroU32 { fn from(n: NonZeroU8) -> NonZeroU32 { NonZeroU32(n.0 as u32) } }
+impl From<NonZeroU8> for NonZeroU64 { fn from(n: NonZeroU8) -> NonZeroU64 { NonZeroU64(n.0 as u64) } }
+impl From<NonZeroU8> for NonZeroU128 { fn from(n: NonZeroU8) -> NonZeroU128 { NonZeroU128(n.0 as u128) } }
+impl From<NonZeroU8> for NonZeroI16 { fn from(n: NonZeroU8) -> NonZeroI16 { NonZeroI16(n.0 as i16) } }
+impl From<NonZeroU8> for NonZeroI32 { fn from(n: NonZeroU8) -> NonZeroI32 { NonZeroI32(n.0 as i32) } }
+impl From<NonZeroU8> for NonZeroI64 { fn from(n: NonZeroU8) -> NonZeroI64 { NonZeroI64(n.0 as i64) } }
+impl From<NonZeroU8> for NonZeroI128 { fn from(n: NonZeroU8) -> NonZeroI128 { NonZeroI128(n.0 as i128) } }
+impl From<NonZeroU16> for NonZeroU32 { fn from(n: NonZeroU16) -> NonZeroU32 { NonZeroU32(n.0 as u32) } }
+impl From<NonZeroU16> for NonZeroU64 { fn from(n: NonZeroU16) -> NonZeroU64 { NonZeroU64(n.0 as u64) } }
+impl From<NonZeroU16> for NonZeroU128 { fn from(n: NonZeroU16) -> NonZeroU128 { NonZeroU128(n.0 as u128) } }
+impl From<NonZeroU16> for NonZeroI32 { fn from(n: NonZeroU16) -> NonZeroI32 { NonZeroI32(n.0 as i32) } }
+impl From<NonZeroU16> for NonZeroI64 { fn from(n: NonZeroU16) -> NonZeroI64 { NonZeroI64(n.0 as i64) } }
+impl From<NonZeroU16> for NonZeroI128 { fn from(n: NonZeroU16) -> NonZeroI128 { NonZeroI128(n.0 as i128) } }
+impl From<NonZeroU32> for NonZeroU64 { fn from(n: NonZeroU32) -> NonZeroU64 { NonZeroU64(n.0 as u64) } }
+impl From<NonZeroU32> for NonZeroU128 { fn from(n: NonZeroU32) -> NonZeroU128 { NonZeroU128(n.0 as u128) } }
+impl From<NonZeroU32> for NonZeroI64 { fn from(n: NonZeroU32) -> NonZeroI64 { NonZeroI64(n.0 as i64) } }
+impl From<NonZeroU32> for NonZeroI128 { fn from(n: NonZeroU32) -> NonZeroI128 { NonZeroI128(n.0 as i128) } }
+impl From<NonZeroU64> for NonZeroU128 { fn from(n: NonZeroU64) -> NonZeroU128 { NonZeroU128(n.0 as u128) } }
+impl From<NonZeroU64> for NonZeroI128 { fn from(n: NonZeroU64) -> NonZeroI128 { NonZeroI128(n.0 as i128) } }
+impl From<NonZeroI8> for NonZeroI16 { fn from(n: NonZeroI8) -> NonZeroI16 { NonZeroI16(n.0 as i16) } }
+impl From<NonZeroI8> for NonZeroI32 { fn from(n: NonZeroI8) -> NonZeroI32 { NonZeroI32(n.0 as i32) } }
+impl From<NonZeroI8> for NonZeroI64 { fn from(n: NonZeroI8) -> NonZeroI64 { NonZeroI64(n.0 as i64) } }
+impl From<NonZeroI8> for NonZeroI128 { fn from(n: NonZeroI8) -> NonZeroI128 { NonZeroI128(n.0 as i128) } }
+impl From<NonZeroI16> for NonZeroI32 { fn from(n: NonZeroI16) -> NonZeroI32 { NonZeroI32(n.0 as i32) } }
+impl From<NonZeroI16> for NonZeroI64 { fn from(n: NonZeroI16) -> NonZeroI64 { NonZeroI64(n.0 as i64) } }
+impl From<NonZeroI16> for NonZeroI128 { fn from(n: NonZeroI16) -> NonZeroI128 { NonZeroI128(n.0 as i128) } }
+impl From<NonZeroI32> for NonZeroI64 { fn from(n: NonZeroI32) -> NonZeroI64 { NonZeroI64(n.0 as i64) } }
+impl From<NonZeroI32> for NonZeroI128 { fn from(n: NonZeroI32) -> NonZeroI128 { NonZeroI128(n.0 as i128) } }
+impl From<NonZeroI64> for NonZeroI128 { fn from(n: NonZeroI64) -> NonZeroI128 { NonZeroI128(n.0 as i128) } }
+impl From<NonZeroU8> for NonZeroUsize { fn from(n: NonZeroU8) -> NonZeroUsize { NonZeroUsize(n.0 as usize) } }
+impl From<NonZeroU16> for NonZeroUsize { fn from(n: NonZeroU16) -> NonZeroUsize { NonZeroUsize(n.0 as usize) } }
+impl From<NonZeroU8> for NonZeroIsize { fn from(n: NonZeroU8) -> NonZeroIsize { NonZeroIsize(n.0 as isize) } }
+impl From<NonZeroI8> for NonZeroIsize { fn from(n: NonZeroI8) -> NonZeroIsize { NonZeroIsize(n.0 as isize) } }
+impl From<NonZeroI16> for NonZeroIsize { fn from(n: NonZeroI16) -> NonZeroIsize { NonZeroIsize(n.0 as isize) } }
+impl TryFrom<NonZeroU8> for NonZeroI8 { type Error = TryFromIntError; fn try_from(n: NonZeroU8) -> Result<NonZeroI8, TryFromIntError> { match i8::try_from(n.0) { Ok(x) => Ok(NonZeroI8(x)), Err(e) => Err(e) } } }
+impl TryFrom<NonZeroU16> for NonZeroU8 { type Error = TryFromIntError; fn try_from(n: NonZeroU16) -> Result<NonZeroU8, TryFromIntError> { match u8::try_from(n.0) { Ok(x) => Ok(NonZeroU8(x)), Err(e) => Err(e) } } }
+impl TryFrom<NonZeroU16> for NonZeroI8 { type Error = TryFromIntError; fn try_from(n: NonZeroU16) -> Result<NonZeroI8, TryFromIntError> { match i8::try_from(n.0) { Ok(x) => Ok(NonZeroI8(x)), Err(e) => Err(e) } } }
+impl TryFrom<NonZeroU16> for NonZeroI16 { type Error = TryFromIntError; fn try_from(n: NonZeroU16) -> Result<NonZeroI16, TryFromIntError> { match i16::try_from(n.0) { Ok(x) => Ok(NonZeroI16(x)), Err(e) => Err(e) } } }
+impl TryFrom<NonZeroU16> for NonZeroIsize { type Error = TryFromIntError; fn try_from(n: NonZeroU16) -> Result<NonZeroIsize, TryFromIntError> { match isize::try_from(n.0) { Ok(x) => Ok(NonZeroIsize(x)), Err(e) => Err(e) } } }
+impl TryFrom<NonZeroU32> for NonZeroU8 { type Error = TryFromIntError; fn try_from(n: NonZeroU32) -> Result<NonZeroU8, TryFromIntError> { match u8::try_from(n.0) { Ok(x) => Ok(NonZeroU8(x)), Err(e) => Err(e) } } }
+impl TryFrom<NonZeroU32> for NonZeroU16 { type Error = TryFromIntError; fn try_from(n: NonZeroU32) -> Result<NonZeroU16, TryFromIntError> { match u16::try_from(n.0) { Ok(x) => Ok(NonZeroU16(x)), Err(e) => Err(e) } } }
+impl TryFrom<NonZeroU32> for NonZeroI8 { type Error = TryFromIntError; fn try_from(n: NonZeroU32) -> Result<NonZeroI8, TryFromIntError> { match i8::try_from(n.0) { Ok(x) => Ok(NonZeroI8(x)), Err(e) => Err(e) } } }
+impl TryFrom<NonZeroU32> for NonZeroI16 { type Error = TryFromIntError; fn try_from(n: NonZeroU32) -> Result<NonZeroI16, TryFromIntError> { match i16::try_from(n.0) { Ok(x) => Ok(NonZeroI16(x)), Err(e) => Err(e) } } }
+impl TryFrom<NonZeroU32> for NonZeroI32 { type Error = TryFromIntError; fn try_from(n: NonZeroU32) -> Result<NonZeroI32, TryFromIntError> { match i32::try_from(n.0) { Ok(x) => Ok(NonZeroI32(x)), Err(e) => Err(e) } } }
+impl TryFrom<NonZeroU32> for NonZeroUsize { type Error = TryFromIntError; fn try_from(n: NonZeroU32) -> Result<NonZeroUsize, TryFromIntError> { match usize::try_from(n.0) { Ok(x) => Ok(NonZeroUsize(x)), Err(e) => Err(e) } } }
+impl TryFrom<NonZeroU32> for NonZeroIsize { type Error = TryFromIntError; fn try_from(n: NonZeroU32) -> Result<NonZeroIsize, TryFromIntError> { match isize::try_from(n.0) { Ok(x) => Ok(NonZeroIsize(x)), Err(e) => Err(e) } } }
+impl TryFrom<NonZeroU64> for NonZeroU8 { type Error = TryFromIntError; fn try_from(n: NonZeroU64) -> Result<NonZeroU8, TryFromIntError> { match u8::try_from(n.0) { Ok(x) => Ok(NonZeroU8(x)), Err(e) => Err(e) } } }
+impl TryFrom<NonZeroU64> for NonZeroU16 { type Error = TryFromIntError; fn try_from(n: NonZeroU64) -> Result<NonZeroU16, TryFromIntError> { match u16::try_from(n.0) { Ok(x) => Ok(NonZeroU16(x)), Err(e) => Err(e) } } }
+impl TryFrom<NonZeroU64> for NonZeroU32 { type Error = TryFromIntError; fn try_from(n: NonZeroU64) -> Result<NonZeroU32, TryFromIntError> { match u32::try_from(n.0) { Ok(x) => Ok(NonZeroU32(x)), Err(e) => Err(e) } } }
+impl TryFrom<NonZeroU64> for NonZeroI8 { type Error = TryFromIntError; fn try_from(n: NonZeroU64) -> Result<NonZeroI8, TryFromIntError> { match i8::try_from(n.0) { Ok(x) => Ok(NonZeroI8(x)), Err(e) => Err(e) } } }
+impl TryFrom<NonZeroU64> for NonZeroI16 { type Error = TryFromIntError; fn try_from(n: NonZeroU64) -> Result<NonZeroI16, TryFromIntError> { match i16::try_from(n.0) { Ok(x) => Ok(NonZeroI16(x)), Err(e) => Err(e) } } }
+impl TryFrom<NonZeroU64> for NonZeroI32 { type Error = TryFromIntError; fn try_from(n: NonZeroU64) -> Result<NonZeroI32, TryFromIntError> { match i32::try_from(n.0) { Ok(x) => Ok(NonZeroI32(x)), Err(e) => Err(e) } } }
+impl TryFrom<NonZeroU64> for NonZeroI64 { type Error = TryFromIntError; fn try_from(n: NonZeroU64) -> Result<NonZeroI64, TryFromIntError> { match i64::try_from(n.0) { Ok(x) => Ok(NonZeroI64(x)), Err(e) => Err(e) } } }
+impl TryFrom<NonZeroU64> for NonZeroUsize { type Error = TryFromIntError; fn try_from(n: NonZeroU64) -> Result<NonZeroUsize, TryFromIntError> { match usize::try_from(n.0) { Ok(x) => Ok(NonZeroUsize(x)), Err(e) => Err(e) } } }
+impl TryFrom<NonZeroU64> for NonZeroIsize { type Error = TryFromIntError; fn try_from(n: NonZeroU64) -> Result<NonZeroIsize, TryFromIntError> { match isize::try_from(n.0) { Ok(x) => Ok(NonZeroIsize(x)), Err(e) => Err(e) } } }
+impl TryFrom<NonZeroU128> for NonZeroU8 { type Error = TryFromIntError; fn try_from(n: NonZeroU128) -> Result<NonZeroU8, TryFromIntError> { match u8::try_from(n.0) { Ok(x) => Ok(NonZeroU8(x)), Err(e) => Err(e) } } }
+impl TryFrom<NonZeroU128> for NonZeroU16 { type Error = TryFromIntError; fn try_from(n: NonZeroU128) -> Result<NonZeroU16, TryFromIntError> { match u16::try_from(n.0) { Ok(x) => Ok(NonZeroU16(x)), Err(e) => Err(e) } } }
+impl TryFrom<NonZeroU128> for NonZeroU32 { type Error = TryFromIntError; fn try_from(n: NonZeroU128) -> Result<NonZeroU32, TryFromIntError> { match u32::try_from(n.0) { Ok(x) => Ok(NonZeroU32(x)), Err(e) => Err(e) } } }
+impl TryFrom<NonZeroU128> for NonZeroU64 { type Error = TryFromIntError; fn try_from(n: NonZeroU128) -> Result<NonZeroU64, TryFromIntError> { match u64::try_from(n.0) { Ok(x) => Ok(NonZeroU64(x)), Err(e) => Err(e) } } }
+impl TryFrom<NonZeroU128> for NonZeroI8 { type Error = TryFromIntError; fn try_from(n: NonZeroU128) -> Result<NonZeroI8, TryFromIntError> { match i8::try_from(n.0) { Ok(x) => Ok(NonZeroI8(x)), Err(e) => Err(e) } } }
+impl TryFrom<NonZeroU128> for NonZeroI16 { type Error = TryFromIntError; fn try_from(n: NonZeroU128) -> Result<NonZeroI16, TryFromIntError> { match i16::try_from(n.0) { Ok(x) => Ok(NonZeroI16(x)), Err(e) => Err(e) } } }
+impl TryFrom<NonZeroU128> for NonZeroI32 { type Error = TryFromIntError; fn try_from(n: NonZeroU128) -> Result<NonZeroI32, TryFromIntError> { match i32::try_from(n.0) { Ok(x) => Ok(NonZeroI32(x)), Err(e) => Err(e) } } }
+impl TryFrom<NonZeroU128> for NonZeroI64 { type Error = TryFromIntError; fn try_from(n: NonZeroU128) -> Result<NonZeroI64, TryFromIntError> { match i64::try_from(n.0) { Ok(x) => Ok(NonZeroI64(x)), Err(e) => Err(e) } } }
+impl TryFrom<NonZeroU128> for NonZeroI128 { type Error = TryFromIntError; fn try_from(n: NonZeroU128) -> Result<NonZeroI128, TryFromIntError> { match i128::try_from(n.0) { Ok(x) => Ok(NonZeroI128(x)), Err(e) => Err(e) } } }
+impl TryFrom<NonZeroU128> for NonZeroUsize { type Error = TryFromIntError; fn try_from(n: NonZeroU128) -> Result<NonZeroUsize, TryFromIntError> { match usize::try_from(n.0) { Ok(x) => Ok(NonZeroUsize(x)), Err(e) => Err(e) } } }
+impl TryFrom<NonZeroU128> for NonZeroIsize { type Error = TryFromIntError; fn try_from(n: NonZeroU128) -> Result<NonZeroIsize, TryFromIntError> { match isize::try_from(n.0) { Ok(x) => Ok(NonZeroIsize(x)), Err(e) => Err(e) } } }
+impl TryFrom<NonZeroI8> for NonZeroU8 { type Error = TryFromIntError; fn try_from(n: NonZeroI8) -> Result<NonZeroU8, TryFromIntError> { match u8::try_from(n.0) { Ok(x) => Ok(NonZeroU8(x)), Err(e) => Err(e) } } }
+impl TryFrom<NonZeroI8> for NonZeroU16 { type Error = TryFromIntError; fn try_from(n: NonZeroI8) -> Result<NonZeroU16, TryFromIntError> { match u16::try_from(n.0) { Ok(x) => Ok(NonZeroU16(x)), Err(e) => Err(e) } } }
+impl TryFrom<NonZeroI8> for NonZeroU32 { type Error = TryFromIntError; fn try_from(n: NonZeroI8) -> Result<NonZeroU32, TryFromIntError> { match u32::try_from(n.0) { Ok(x) => Ok(NonZeroU32(x)), Err(e) => Err(e) } } }
+impl TryFrom<NonZeroI8> for NonZeroU64 { type Error = TryFromIntError; fn try_from(n: NonZeroI8) -> Result<NonZeroU64, TryFromIntError> { match u64::try_from(n.0) { Ok(x) => Ok(NonZeroU64(x)), Err(e) => Err(e) } } }
+impl TryFrom<NonZeroI8> for NonZeroU128 { type Error = TryFromIntError; fn try_from(n: NonZeroI8) -> Result<NonZeroU128, TryFromIntError> { match u128::try_from(n.0) { Ok(x) => Ok(NonZeroU128(x)), Err(e) => Err(e) } } }
+impl TryFrom<NonZeroI8> for NonZeroUsize { type Error = TryFromIntError; fn try_from(n: NonZeroI8) -> Result<NonZeroUsize, TryFromIntError> { match usize::try_from(n.0) { Ok(x) => Ok(NonZeroUsize(x)), Err(e) => Err(e) } } }
+impl TryFrom<NonZeroI16> for NonZeroU8 { type Error = TryFromIntError; fn try_from(n: NonZeroI16) -> Result<NonZeroU8, TryFromIntError> { match u8::try_from(n.0) { Ok(x) => Ok(NonZeroU8(x)), Err(e) => Err(e) } } }
+impl TryFrom<NonZeroI16> for NonZeroU16 { type Error = TryFromIntError; fn try_from(n: NonZeroI16) -> Result<NonZeroU16, TryFromIntError> { match u16::try_from(n.0) { Ok(x) => Ok(NonZeroU16(x)), Err(e) => Err(e) } } }
+impl TryFrom<NonZeroI16> for NonZeroU32 { type Error = TryFromIntError; fn try_from(n: NonZeroI16) -> Result<NonZeroU32, TryFromIntError> { match u32::try_from(n.0) { Ok(x) => Ok(NonZeroU32(x)), Err(e) => Err(e) } } }
+impl TryFrom<NonZeroI16> for NonZeroU64 { type Error = TryFromIntError; fn try_from(n: NonZeroI16) -> Result<NonZeroU64, TryFromIntError> { match u64::try_from(n.0) { Ok(x) => Ok(NonZeroU64(x)), Err(e) => Err(e) } } }
+impl TryFrom<NonZeroI16> for NonZeroU128 { type Error = TryFromIntError; fn try_from(n: NonZeroI16) -> Result<NonZeroU128, TryFromIntError> { match u128::try_from(n.0) { Ok(x) => Ok(NonZeroU128(x)), Err(e) => Err(e) } } }
+impl TryFrom<NonZeroI16> for NonZeroI8 { type Error = TryFromIntError; fn try_from(n: NonZeroI16) -> Result<NonZeroI8, TryFromIntError> { match i8::try_from(n.0) { Ok(x) => Ok(NonZeroI8(x)), Err(e) => Err(e) } } }
+impl TryFrom<NonZeroI16> for NonZeroUsize { type Error = TryFromIntError; fn try_from(n: NonZeroI16) -> Result<NonZeroUsize, TryFromIntError> { match usize::try_from(n.0) { Ok(x) => Ok(NonZeroUsize(x)), Err(e) => Err(e) } } }
+impl TryFrom<NonZeroI32> for NonZeroU8 { type Error = TryFromIntError; fn try_from(n: NonZeroI32) -> Result<NonZeroU8, TryFromIntError> { match u8::try_from(n.0) { Ok(x) => Ok(NonZeroU8(x)), Err(e) => Err(e) } } }
+impl TryFrom<NonZeroI32> for NonZeroU16 { type Error = TryFromIntError; fn try_from(n: NonZeroI32) -> Result<NonZeroU16, TryFromIntError> { match u16::try_from(n.0) { Ok(x) => Ok(NonZeroU16(x)), Err(e) => Err(e) } } }
+impl TryFrom<NonZeroI32> for NonZeroU32 { type Error = TryFromIntError; fn try_from(n: NonZeroI32) -> Result<NonZeroU32, TryFromIntError> { match u32::try_from(n.0) { Ok(x) => Ok(NonZeroU32(x)), Err(e) => Err(e) } } }
+impl TryFrom<NonZeroI32> for NonZeroU64 { type Error = TryFromIntError; fn try_from(n: NonZeroI32) -> Result<NonZeroU64, TryFromIntError> { match u64::try_from(n.0) { Ok(x) => Ok(NonZeroU64(x)), Err(e) => Err(e) } } }
+impl TryFrom<NonZeroI32> for NonZeroU128 { type Error = TryFromIntError; fn try_from(n: NonZeroI32) -> Result<NonZeroU128, TryFromIntError> { match u128::try_from(n.0) { Ok(x) => Ok(NonZeroU128(x)), Err(e) => Err(e) } } }
+impl TryFrom<NonZeroI32> for NonZeroI8 { type Error = TryFromIntError; fn try_from(n: NonZeroI32) -> Result<NonZeroI8, TryFromIntError> { match i8::try_from(n.0) { Ok(x) => Ok(NonZeroI8(x)), Err(e) => Err(e) } } }
+impl TryFrom<NonZeroI32> for NonZeroI16 { type Error = TryFromIntError; fn try_from(n: NonZeroI32) -> Result<NonZeroI16, TryFromIntError> { match i16::try_from(n.0) { Ok(x) => Ok(NonZeroI16(x)), Err(e) => Err(e) } } }
+impl TryFrom<NonZeroI32> for NonZeroUsize { type Error = TryFromIntError; fn try_from(n: NonZeroI32) -> Result<NonZeroUsize, TryFromIntError> { match usize::try_from(n.0) { Ok(x) => Ok(NonZeroUsize(x)), Err(e) => Err(e) } } }
+impl TryFrom<NonZeroI32> for NonZeroIsize { type Error = TryFromIntError; fn try_from(n: NonZeroI32) -> Result<NonZeroIsize, TryFromIntError> { match isize::try_from(n.0) { Ok(x) => Ok(NonZeroIsize(x)), Err(e) => Err(e) } } }
+impl TryFrom<NonZeroI64> for NonZeroU8 { type Error = TryFromIntError; fn try_from(n: NonZeroI64) -> Result<NonZeroU8, TryFromIntError> { match u8::try_from(n.0) { Ok(x) => Ok(NonZeroU8(x)), Err(e) => Err(e) } } }
+impl TryFrom<NonZeroI64> for NonZeroU16 { type Error = TryFromIntError; fn try_from(n: NonZeroI64) -> Result<NonZeroU16, TryFromIntError> { match u16::try_from(n.0) { Ok(x) => Ok(NonZeroU16(x)), Err(e) => Err(e) } } }
+impl TryFrom<NonZeroI64> for NonZeroU32 { type Error = TryFromIntError; fn try_from(n: NonZeroI64) -> Result<NonZeroU32, TryFromIntError> { match u32::try_from(n.0) { Ok(x) => Ok(NonZeroU32(x)), Err(e) => Err(e) } } }
+impl TryFrom<NonZeroI64> for NonZeroU64 { type Error = TryFromIntError; fn try_from(n: NonZeroI64) -> Result<NonZeroU64, TryFromIntError> { match u64::try_from(n.0) { Ok(x) => Ok(NonZeroU64(x)), Err(e) => Err(e) } } }
+impl TryFrom<NonZeroI64> for NonZeroU128 { type Error = TryFromIntError; fn try_from(n: NonZeroI64) -> Result<NonZeroU128, TryFromIntError> { match u128::try_from(n.0) { Ok(x) => Ok(NonZeroU128(x)), Err(e) => Err(e) } } }
+impl TryFrom<NonZeroI64> for NonZeroI8 { type Error = TryFromIntError; fn try_from(n: NonZeroI64) -> Result<NonZeroI8, TryFromIntError> { match i8::try_from(n.0) { Ok(x) => Ok(NonZeroI8(x)), Err(e) => Err(e) } } }
+impl TryFrom<NonZeroI64> for NonZeroI16 { type Error = TryFromIntError; fn try_from(n: NonZeroI64) -> Result<NonZeroI16, TryFromIntError> { match i16::try_from(n.0) { Ok(x) => Ok(NonZeroI16(x)), Err(e) => Err(e) } } }
+impl TryFrom<NonZeroI64> for NonZeroI32 { type Error = TryFromIntError; fn try_from(n: NonZeroI64) -> Result<NonZeroI32, TryFromIntError> { match i32::try_from(n.0) { Ok(x) => Ok(NonZeroI32(x)), Err(e) => Err(e) } } }
+impl TryFrom<NonZeroI64> for NonZeroUsize { type Error = TryFromIntError; fn try_from(n: NonZeroI64) -> Result<NonZeroUsize, TryFromIntError> { match usize::try_from(n.0) { Ok(x) => Ok(NonZeroUsize(x)), Err(e) => Err(e) } } }
+impl TryFrom<NonZeroI64> for NonZeroIsize { type Error = TryFromIntError; fn try_from(n: NonZeroI64) -> Result<NonZeroIsize, TryFromIntError> { match isize::try_from(n.0) { Ok(x) => Ok(NonZeroIsize(x)), Err(e) => Err(e) } } }
+impl TryFrom<NonZeroI128> for NonZeroU8 { type Error = TryFromIntError; fn try_from(n: NonZeroI128) -> Result<NonZeroU8, TryFromIntError> { match u8::try_from(n.0) { Ok(x) => Ok(NonZeroU8(x)), Err(e) => Err(e) } } }
+impl TryFrom<NonZeroI128> for NonZeroU16 { type Error = TryFromIntError; fn try_from(n: NonZeroI128) -> Result<NonZeroU16, TryFromIntError> { match u16::try_from(n.0) { Ok(x) => Ok(NonZeroU16(x)), Err(e) => Err(e) } } }
+impl TryFrom<NonZeroI128> for NonZeroU32 { type Error = TryFromIntError; fn try_from(n: NonZeroI128) -> Result<NonZeroU32, TryFromIntError> { match u32::try_from(n.0) { Ok(x) => Ok(NonZeroU32(x)), Err(e) => Err(e) } } }
+impl TryFrom<NonZeroI128> for NonZeroU64 { type Error = TryFromIntError; fn try_from(n: NonZeroI128) -> Result<NonZeroU64, TryFromIntError> { match u64::try_from(n.0) { Ok(x) => Ok(NonZeroU64(x)), Err(e) => Err(e) } } }
+impl TryFrom<NonZeroI128> for NonZeroU128 { type Error = TryFromIntError; fn try_from(n: NonZeroI128) -> Result<NonZeroU128, TryFromIntError> { match u128::try_from(n.0) { Ok(x) => Ok(NonZeroU128(x)), Err(e) => Err(e) } } }
+impl TryFrom<NonZeroI128> for NonZeroI8 { type Error = TryFromIntError; fn try_from(n: NonZeroI128) -> Result<NonZeroI8, TryFromIntError> { match i8::try_from(n.0) { Ok(x) => Ok(NonZeroI8(x)), Err(e) => Err(e) } } }
+impl TryFrom<NonZeroI128> for NonZeroI16 { type Error = TryFromIntError; fn try_from(n: NonZeroI128) -> Result<NonZeroI16, TryFromIntError> { match i16::try_from(n.0) { Ok(x) => Ok(NonZeroI16(x)), Err(e) => Err(e) } } }
+impl TryFrom<NonZeroI128> for NonZeroI32 { type Error = TryFromIntError; fn try_from(n: NonZeroI128) -> Result<NonZeroI32, TryFromIntError> { match i32::try_from(n.0) { Ok(x) => Ok(NonZeroI32(x)), Err(e) => Err(e) } } }
+impl TryFrom<NonZeroI128> for NonZeroI64 { type Error = TryFromIntError; fn try_from(n: NonZeroI128) -> Result<NonZeroI64, TryFromIntError> { match i64::try_from(n.0) { Ok(x) => Ok(NonZeroI64(x)), Err(e) => Err(e) } } }
+impl TryFrom<NonZeroI128> for NonZeroUsize { type Error = TryFromIntError; fn try_from(n: NonZeroI128) -> Result<NonZeroUsize, TryFromIntError> { match usize::try_from(n.0) { Ok(x) => Ok(NonZeroUsize(x)), Err(e) => Err(e) } } }
+impl TryFrom<NonZeroI128> for NonZeroIsize { type Error = TryFromIntError; fn try_from(n: NonZeroI128) -> Result<NonZeroIsize, TryFromIntError> { match isize::try_from(n.0) { Ok(x) => Ok(NonZeroIsize(x)), Err(e) => Err(e) } } }
+impl TryFrom<NonZeroUsize> for NonZeroU8 { type Error = TryFromIntError; fn try_from(n: NonZeroUsize) -> Result<NonZeroU8, TryFromIntError> { match u8::try_from(n.0) { Ok(x) => Ok(NonZeroU8(x)), Err(e) => Err(e) } } }
+impl TryFrom<NonZeroUsize> for NonZeroU16 { type Error = TryFromIntError; fn try_from(n: NonZeroUsize) -> Result<NonZeroU16, TryFromIntError> { match u16::try_from(n.0) { Ok(x) => Ok(NonZeroU16(x)), Err(e) => Err(e) } } }
+impl TryFrom<NonZeroUsize> for NonZeroU32 { type Error = TryFromIntError; fn try_from(n: NonZeroUsize) -> Result<NonZeroU32, TryFromIntError> { match u32::try_from(n.0) { Ok(x) => Ok(NonZeroU32(x)), Err(e) => Err(e) } } }
+impl TryFrom<NonZeroUsize> for NonZeroU64 { type Error = TryFromIntError; fn try_from(n: NonZeroUsize) -> Result<NonZeroU64, TryFromIntError> { match u64::try_from(n.0) { Ok(x) => Ok(NonZeroU64(x)), Err(e) => Err(e) } } }
+impl TryFrom<NonZeroUsize> for NonZeroU128 { type Error = TryFromIntError; fn try_from(n: NonZeroUsize) -> Result<NonZeroU128, TryFromIntError> { match u128::try_from(n.0) { Ok(x) => Ok(NonZeroU128(x)), Err(e) => Err(e) } } }
+impl TryFrom<NonZeroUsize> for NonZeroI8 { type Error = TryFromIntError; fn try_from(n: NonZeroUsize) -> Result<NonZeroI8, TryFromIntError> { match i8::try_from(n.0) { Ok(x) => Ok(NonZeroI8(x)), Err(e) => Err(e) } } }
+impl TryFrom<NonZeroUsize> for NonZeroI16 { type Error = TryFromIntError; fn try_from(n: NonZeroUsize) -> Result<NonZeroI16, TryFromIntError> { match i16::try_from(n.0) { Ok(x) => Ok(NonZeroI16(x)), Err(e) => Err(e) } } }
+impl TryFrom<NonZeroUsize> for NonZeroI32 { type Error = TryFromIntError; fn try_from(n: NonZeroUsize) -> Result<NonZeroI32, TryFromIntError> { match i32::try_from(n.0) { Ok(x) => Ok(NonZeroI32(x)), Err(e) => Err(e) } } }
+impl TryFrom<NonZeroUsize> for NonZeroI64 { type Error = TryFromIntError; fn try_from(n: NonZeroUsize) -> Result<NonZeroI64, TryFromIntError> { match i64::try_from(n.0) { Ok(x) => Ok(NonZeroI64(x)), Err(e) => Err(e) } } }
+impl TryFrom<NonZeroUsize> for NonZeroI128 { type Error = TryFromIntError; fn try_from(n: NonZeroUsize) -> Result<NonZeroI128, TryFromIntError> { match i128::try_from(n.0) { Ok(x) => Ok(NonZeroI128(x)), Err(e) => Err(e) } } }
+impl TryFrom<NonZeroUsize> for NonZeroIsize { type Error = TryFromIntError; fn try_from(n: NonZeroUsize) -> Result<NonZeroIsize, TryFromIntError> { match isize::try_from(n.0) { Ok(x) => Ok(NonZeroIsize(x)), Err(e) => Err(e) } } }
+impl TryFrom<NonZeroIsize> for NonZeroU8 { type Error = TryFromIntError; fn try_from(n: NonZeroIsize) -> Result<NonZeroU8, TryFromIntError> { match u8::try_from(n.0) { Ok(x) => Ok(NonZeroU8(x)), Err(e) => Err(e) } } }
+impl TryFrom<NonZeroIsize> for NonZeroU16 { type Error = TryFromIntError; fn try_from(n: NonZeroIsize) -> Result<NonZeroU16, TryFromIntError> { match u16::try_from(n.0) { Ok(x) => Ok(NonZeroU16(x)), Err(e) => Err(e) } } }
+impl TryFrom<NonZeroIsize> for NonZeroU32 { type Error = TryFromIntError; fn try_from(n: NonZeroIsize) -> Result<NonZeroU32, TryFromIntError> { match u32::try_from(n.0) { Ok(x) => Ok(NonZeroU32(x)), Err(e) => Err(e) } } }
+impl TryFrom<NonZeroIsize> for NonZeroU64 { type Error = TryFromIntError; fn try_from(n: NonZeroIsize) -> Result<NonZeroU64, TryFromIntError> { match u64::try_from(n.0) { Ok(x) => Ok(NonZeroU64(x)), Err(e) => Err(e) } } }
+impl TryFrom<NonZeroIsize> for NonZeroU128 { type Error = TryFromIntError; fn try_from(n: NonZeroIsize) -> Result<NonZeroU128, TryFromIntError> { match u128::try_from(n.0) { Ok(x) => Ok(NonZeroU128(x)), Err(e) => Err(e) } } }
+impl TryFrom<NonZeroIsize> for NonZeroI8 { type Error = TryFromIntError; fn try_from(n: NonZeroIsize) -> Result<NonZeroI8, TryFromIntError> { match i8::try_from(n.0) { Ok(x) => Ok(NonZeroI8(x)), Err(e) => Err(e) } } }
+impl TryFrom<NonZeroIsize> for NonZeroI16 { type Error = TryFromIntError; fn try_from(n: NonZeroIsize) -> Result<NonZeroI16, TryFromIntError> { match i16::try_from(n.0) { Ok(x) => Ok(NonZeroI16(x)), Err(e) => Err(e) } } }
+impl TryFrom<NonZeroIsize> for NonZeroI32 { type Error = TryFromIntError; fn try_from(n: NonZeroIsize) -> Result<NonZeroI32, TryFromIntError> { match i32::try_from(n.0) { Ok(x) => Ok(NonZeroI32(x)), Err(e) => Err(e) } } }
+impl TryFrom<NonZeroIsize> for NonZeroI64 { type Error = TryFromIntError; fn try_from(n: NonZeroIsize) -> Result<NonZeroI64, TryFromIntError> { match i64::try_from(n.0) { Ok(x) => Ok(NonZeroI64(x)), Err(e) => Err(e) } } }
+impl TryFrom<NonZeroIsize> for NonZeroI128 { type Error = TryFromIntError; fn try_from(n: NonZeroIsize) -> Result<NonZeroI128, TryFromIntError> { match i128::try_from(n.0) { Ok(x) => Ok(NonZeroI128(x)), Err(e) => Err(e) } } }
+impl TryFrom<NonZeroIsize> for NonZeroUsize { type Error = TryFromIntError; fn try_from(n: NonZeroIsize) -> Result<NonZeroUsize, TryFromIntError> { match usize::try_from(n.0) { Ok(x) => Ok(NonZeroUsize(x)), Err(e) => Err(e) } } }
 
 /// How `?` and those that stop at the first failure look at an `Option` or `Result`.
 pub trait Try { type Output; fn done(x: Self::Output) -> Self; fn split(self) -> Result<Self::Output, Self>; }
@@ -2585,8 +2768,8 @@ impl<'a, T> DoubleEndedIterator for RChunksExactMut<'a, T> {
     }
 }
 impl<T> ExactSizeIterator for RChunksExactMut<'_, T> {}
-pub struct SliceSplit<'a, T, P> { of: &'a [T], pred: P, done: bool }
-impl<T, P: Clone> Clone for SliceSplit<'_, T, P> { fn clone(&self) -> Self { SliceSplit { of: self.of, pred: self.pred.clone(), done: self.done } } }
+pub struct SliceSplit<'a, T, P: FnMut(&T) -> bool> { of: &'a [T], pred: P, done: bool }
+impl<T, P: Clone + FnMut(&T) -> bool> Clone for SliceSplit<'_, T, P> { fn clone(&self) -> Self { SliceSplit { of: self.of, pred: self.pred.clone(), done: self.done } } }
 impl<'a, T, P: FnMut(&T) -> bool> Iterator for SliceSplit<'a, T, P> {
     type Item = &'a [T];
     fn next(&mut self) -> Option<&'a [T]> {
@@ -2619,7 +2802,7 @@ impl<'a, T, P: FnMut(&T) -> bool> DoubleEndedIterator for SliceSplit<'a, T, P> {
         Some(self.of)
     }
 }
-pub struct SliceSplitMut<'a, T, P> { base: usize, len: usize, pred: P, done: bool, of: [&'a mut T; 0] }
+pub struct SliceSplitMut<'a, T, P: FnMut(&T) -> bool> { base: usize, len: usize, pred: P, done: bool, of: [&'a mut T; 0] }
 impl<'a, T, P: FnMut(&T) -> bool> Iterator for SliceSplitMut<'a, T, P> {
     type Item = &'a mut [T];
     fn next(&mut self) -> Option<&'a mut [T]> {
@@ -2655,8 +2838,8 @@ impl<'a, T, P: FnMut(&T) -> bool> DoubleEndedIterator for SliceSplitMut<'a, T, P
         Some(refer(self.base, self.len))
     }
 }
-pub struct SliceSplitInclusive<'a, T, P> { of: &'a [T], pred: P, done: bool }
-impl<T, P: Clone> Clone for SliceSplitInclusive<'_, T, P> { fn clone(&self) -> Self { SliceSplitInclusive { of: self.of, pred: self.pred.clone(), done: self.done } } }
+pub struct SliceSplitInclusive<'a, T, P: FnMut(&T) -> bool> { of: &'a [T], pred: P, done: bool }
+impl<T, P: Clone + FnMut(&T) -> bool> Clone for SliceSplitInclusive<'_, T, P> { fn clone(&self) -> Self { SliceSplitInclusive { of: self.of, pred: self.pred.clone(), done: self.done } } }
 impl<'a, T, P: FnMut(&T) -> bool> Iterator for SliceSplitInclusive<'a, T, P> {
     type Item = &'a [T];
     fn next(&mut self) -> Option<&'a [T]> {
@@ -2690,7 +2873,7 @@ impl<'a, T, P: FnMut(&T) -> bool> DoubleEndedIterator for SliceSplitInclusive<'a
         Some(self.of)
     }
 }
-pub struct SliceSplitInclusiveMut<'a, T, P> { base: usize, len: usize, pred: P, done: bool, of: [&'a mut T; 0] }
+pub struct SliceSplitInclusiveMut<'a, T, P: FnMut(&T) -> bool> { base: usize, len: usize, pred: P, done: bool, of: [&'a mut T; 0] }
 impl<'a, T, P: FnMut(&T) -> bool> Iterator for SliceSplitInclusiveMut<'a, T, P> {
     type Item = &'a mut [T];
     fn next(&mut self) -> Option<&'a mut [T]> {
@@ -2727,8 +2910,8 @@ impl<'a, T, P: FnMut(&T) -> bool> DoubleEndedIterator for SliceSplitInclusiveMut
         Some(refer(self.base, self.len))
     }
 }
-pub struct SliceRSplit<'a, T, P> { of: SliceSplit<'a, T, P> }
-impl<T, P: Clone> Clone for SliceRSplit<'_, T, P> { fn clone(&self) -> Self { SliceRSplit { of: self.of.clone() } } }
+pub struct SliceRSplit<'a, T, P: FnMut(&T) -> bool> { of: SliceSplit<'a, T, P> }
+impl<T, P: Clone + FnMut(&T) -> bool> Clone for SliceRSplit<'_, T, P> { fn clone(&self) -> Self { SliceRSplit { of: self.of.clone() } } }
 impl<'a, T, P: FnMut(&T) -> bool> Iterator for SliceRSplit<'a, T, P> {
     type Item = &'a [T];
     fn next(&mut self) -> Option<&'a [T]> { self.of.next_back() }
@@ -2737,7 +2920,7 @@ impl<'a, T, P: FnMut(&T) -> bool> Iterator for SliceRSplit<'a, T, P> {
 impl<'a, T, P: FnMut(&T) -> bool> DoubleEndedIterator for SliceRSplit<'a, T, P> {
     fn next_back(&mut self) -> Option<&'a [T]> { self.of.next() }
 }
-pub struct SliceRSplitMut<'a, T, P> { of: SliceSplitMut<'a, T, P> }
+pub struct SliceRSplitMut<'a, T, P: FnMut(&T) -> bool> { of: SliceSplitMut<'a, T, P> }
 impl<'a, T, P: FnMut(&T) -> bool> Iterator for SliceRSplitMut<'a, T, P> {
     type Item = &'a mut [T];
     fn next(&mut self) -> Option<&'a mut [T]> { self.of.next_back() }
@@ -2747,7 +2930,7 @@ impl<'a, T, P: FnMut(&T) -> bool> DoubleEndedIterator for SliceRSplitMut<'a, T, 
     fn next_back(&mut self) -> Option<&'a mut [T]> { self.of.next() }
 }
 fn at_most(n: usize, of: (usize, Option<usize>)) -> (usize, Option<usize>) { (of.0.min(n), Some(match of.1 { Some(k) => k.min(n), None => n })) }
-pub struct SliceSplitN<'a, T, P> { of: SliceSplit<'a, T, P>, n: usize }
+pub struct SliceSplitN<'a, T, P: FnMut(&T) -> bool> { of: SliceSplit<'a, T, P>, n: usize }
 impl<'a, T, P: FnMut(&T) -> bool> Iterator for SliceSplitN<'a, T, P> {
     type Item = &'a [T];
     fn next(&mut self) -> Option<&'a [T]> {
@@ -2757,7 +2940,7 @@ impl<'a, T, P: FnMut(&T) -> bool> Iterator for SliceSplitN<'a, T, P> {
     }
     fn size_hint(&self) -> (usize, Option<usize>) { at_most(self.n, self.of.size_hint()) }
 }
-pub struct SliceSplitNMut<'a, T, P> { of: SliceSplitMut<'a, T, P>, n: usize }
+pub struct SliceSplitNMut<'a, T, P: FnMut(&T) -> bool> { of: SliceSplitMut<'a, T, P>, n: usize }
 impl<'a, T, P: FnMut(&T) -> bool> Iterator for SliceSplitNMut<'a, T, P> {
     type Item = &'a mut [T];
     fn next(&mut self) -> Option<&'a mut [T]> {
@@ -2767,7 +2950,7 @@ impl<'a, T, P: FnMut(&T) -> bool> Iterator for SliceSplitNMut<'a, T, P> {
     }
     fn size_hint(&self) -> (usize, Option<usize>) { at_most(self.n, self.of.size_hint()) }
 }
-pub struct SliceRSplitN<'a, T, P> { of: SliceSplit<'a, T, P>, n: usize }
+pub struct SliceRSplitN<'a, T, P: FnMut(&T) -> bool> { of: SliceSplit<'a, T, P>, n: usize }
 impl<'a, T, P: FnMut(&T) -> bool> Iterator for SliceRSplitN<'a, T, P> {
     type Item = &'a [T];
     fn next(&mut self) -> Option<&'a [T]> {
@@ -2777,7 +2960,7 @@ impl<'a, T, P: FnMut(&T) -> bool> Iterator for SliceRSplitN<'a, T, P> {
     }
     fn size_hint(&self) -> (usize, Option<usize>) { at_most(self.n, self.of.size_hint()) }
 }
-pub struct SliceRSplitNMut<'a, T, P> { of: SliceSplitMut<'a, T, P>, n: usize }
+pub struct SliceRSplitNMut<'a, T, P: FnMut(&T) -> bool> { of: SliceSplitMut<'a, T, P>, n: usize }
 impl<'a, T, P: FnMut(&T) -> bool> Iterator for SliceRSplitNMut<'a, T, P> {
     type Item = &'a mut [T];
     fn next(&mut self) -> Option<&'a mut [T]> {
@@ -2914,6 +3097,32 @@ impl Within for RangeFrom<usize> { fn named(self, n: usize) -> (usize, usize, bo
 impl Within for RangeTo<usize> { fn named(self, _: usize) -> (usize, usize, bool) { (0, self.end, false) } }
 impl Within for RangeToInclusive<usize> { fn named(self, _: usize) -> (usize, usize, bool) { (0, self.end, true) } }
 impl Within for RangeFull { fn named(self, n: usize) -> (usize, usize, bool) { (0, n, false) } }
+/// What `get_disjoint_mut` takes: numbers or ranges, of which no two may lead to the same element.
+pub trait Disjoint<T> { type Output: ?Sized; fn inside(&self, n: usize) -> bool; fn meets(&self, other: &Self) -> bool; fn pick<'a>(&self, at: usize) -> &'a mut Self::Output; }
+impl<T> Disjoint<T> for usize {
+    type Output = T;
+    fn inside(&self, n: usize) -> bool { *self < n }
+    fn meets(&self, other: &usize) -> bool { *self == *other }
+    fn pick<'a>(&self, at: usize) -> &'a mut T { refer(at + *self * elem_size::<T>()) }
+}
+impl<T> Disjoint<T> for Range<usize> {
+    type Output = [T];
+    fn inside(&self, n: usize) -> bool { self.start <= self.end && self.end <= n }
+    fn meets(&self, other: &Range<usize>) -> bool { self.start < other.end && other.start < self.end }
+    fn pick<'a>(&self, at: usize) -> &'a mut [T] { refer(at + self.start * elem_size::<T>(), self.end - self.start) }
+}
+impl<T> Disjoint<T> for RangeInclusive<usize> {
+    type Output = [T];
+    fn inside(&self, n: usize) -> bool { self.start <= self.end && self.end < n }
+    fn meets(&self, other: &RangeInclusive<usize>) -> bool { self.start <= other.end && other.start <= self.end }
+    fn pick<'a>(&self, at: usize) -> &'a mut [T] { let from = if self.done { self.end + 1 } else { self.start }; refer(at + from * elem_size::<T>(), self.end + 1 - from) }
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum GetDisjointMutError { IndexOutOfBounds, OverlappingIndices }
+impl Display for GetDisjointMutError {
+    fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { f.pad(match self { GetDisjointMutError::IndexOutOfBounds => "an index is out of bounds", GetDisjointMutError::OverlappingIndices => "there were overlapping indices" }) }
+}
+impl Error for GetDisjointMutError {}
 /// The same for a text, which can only be cut between characters.
 pub trait Cut { fn cut(self, s: &str) -> &str; }
 impl Cut for Range<usize> { fn cut(self, s: &str) -> &str { &s[self.start..self.end] } }
@@ -2926,6 +3135,14 @@ impl<T> [T] {
     // The compiler knows these two for a number or a range that stands there.
     pub fn get<R: Within>(&self, r: R) -> Option<&[T]> { let (from, end) = r.fits(self.len())?; Some(&self[from..end]) }
     pub fn get_mut<R: Within>(&mut self, r: R) -> Option<&mut [T]> { let (from, end) = r.fits(self.len())?; Some(&mut self[from..end]) }
+    pub fn get_disjoint_mut<I: Disjoint<T>, const N: usize>(&mut self, indices: [I; N]) -> Result<[&mut I::Output; N], GetDisjointMutError> {
+        for i in 0..N {
+            if !indices[i].inside(self.len()) { return Err(GetDisjointMutError::IndexOutOfBounds) }
+            for j in 0..i { if indices[i].meets(&indices[j]) { return Err(GetDisjointMutError::OverlappingIndices) } }
+        }
+        let at = address(self);
+        Ok(from_fn_array(|i| indices[i].pick(at)))
+    }
     pub fn iter(&self) -> Iter<'_, T> { Iter { base: address(self), at: 0, end: self.len(), of: [] } }
     pub fn iter_mut(&mut self) -> IterMut<'_, T> { IterMut { end: self.len(), base: address(self), at: 0, of: [] } }
     pub fn windows(&self, size: usize) -> Windows<'_, T> { assert!(size != 0, "window size must be non-zero"); Windows { base: address(self), at: 0, end: self.len().saturating_sub(size - 1), size, of: [] } }
@@ -3544,7 +3761,7 @@ impl<T, F> Drop for ExtractIf<'_, T, F> {
 }
 
 /// What `drain` is taking out.
-pub struct Drain<'a, T> { vec: usize, from: usize, head: usize, tail: usize, end: usize, old_len: usize, borrow: [&'a mut T; 0] }
+pub struct Drain<'a, T> { vec: usize, from: usize, head: usize, tail: usize, end: usize, old_len: usize, borrow: [&'a T; 0] }
 impl<T> Iterator for Drain<'_, T> {
     type Item = T;
     fn next(&mut self) -> Option<T> {
@@ -3614,14 +3831,14 @@ impl<T> Option<T> {
     pub fn get_or_insert(&mut self, x: T) -> &mut T { self.get_or_insert_with(|| x) }
     pub fn take_if<P: FnOnce(&mut T) -> bool>(&mut self, f: P) -> Option<T> { if let Some(x) = self { if f(x) { return self.take() } } None }
     pub fn zip<U>(self, other: Option<U>) -> Option<(T, U)> { match (self, other) { (Some(a), Some(b)) => Some((a, b)), _ => None } }
-    pub fn iter(&self) -> Once<&T> { Once { of: self.as_ref() } }
-    pub fn iter_mut(&mut self) -> Once<&mut T> { Once { of: self.as_mut() } }
+    pub fn iter(&self) -> OptionIter<'_, T> { OptionIter { of: self.as_ref() } }
+    pub fn iter_mut(&mut self) -> OptionIterMut<'_, T> { OptionIterMut { of: self.as_mut() } }
 }
 impl<T, U> Option<(T, U)> { pub fn unzip(self) -> (Option<T>, Option<U>) { match self { Some((a, b)) => (Some(a), Some(b)), None => (None, None) } } }
 impl<T> Option<Option<T>> { pub fn flatten(self) -> Option<T> { match self { Some(x) => x, None => None } } }
 impl<T, E> Option<Result<T, E>> { pub fn transpose(self) -> Result<Option<T>, E> { match self { Some(Ok(x)) => Ok(Some(x)), Some(Err(e)) => Err(e), None => Ok(None) } } }
-impl<T> IntoIterator for Option<T> { type Item = T; type IntoIter = Once<T>; fn into_iter(self) -> Once<T> { Once { of: self } } }
-impl<'a, T> IntoIterator for &'a Option<T> { type Item = &'a T; type IntoIter = Once<&'a T>; fn into_iter(self) -> Once<&'a T> { self.iter() } }
+impl<T> IntoIterator for Option<T> { type Item = T; type IntoIter = OptionIntoIter<T>; fn into_iter(self) -> OptionIntoIter<T> { OptionIntoIter { of: self } } }
+impl<'a, T> IntoIterator for &'a Option<T> { type Item = &'a T; type IntoIter = OptionIter<'a, T>; fn into_iter(self) -> OptionIter<'a, T> { self.iter() } }
 impl<T, E> Result<T, E> {
     pub fn map<U, F: FnOnce(T) -> U>(self, f: F) -> Result<U, E> { match self { Ok(x) => Ok(f(x)), Err(e) => Err(e) } }
     pub fn map_err<O, F: FnOnce(E) -> O>(self, f: F) -> Result<T, O> { match self { Ok(x) => Ok(x), Err(e) => Err(f(e)) } }
@@ -3636,10 +3853,66 @@ impl<T, E> Result<T, E> {
     pub fn is_err_and<F: FnOnce(E) -> bool>(self, f: F) -> bool { match self { Ok(_) => false, Err(e) => f(e) } }
     pub fn inspect<F: FnOnce(&T)>(self, f: F) -> Result<T, E> { if let Ok(x) = &self { f(x) } self }
     pub fn inspect_err<F: FnOnce(&E)>(self, f: F) -> Result<T, E> { if let Err(e) = &self { f(e) } self }
-    pub fn iter(&self) -> Once<&T> { Once { of: match self { Ok(x) => Some(x), Err(_) => None } } }
+    pub fn iter(&self) -> ResultIter<'_, T> { ResultIter { of: match self { Ok(x) => Some(x), Err(_) => None } } }
+    pub fn iter_mut(&mut self) -> ResultIterMut<'_, T> { ResultIterMut { of: match self { Ok(x) => Some(x), Err(_) => None } } }
 }
 impl<T, E> Result<Option<T>, E> { pub fn transpose(self) -> Option<Result<T, E>> { match self { Ok(Some(x)) => Some(Ok(x)), Ok(None) => None, Err(e) => Some(Err(e)) } } }
-impl<T, E> IntoIterator for Result<T, E> { type Item = T; type IntoIter = Once<T>; fn into_iter(self) -> Once<T> { Once { of: match self { Ok(x) => Some(x), Err(_) => None } } } }
+impl<'a, T> IntoIterator for &'a mut Option<T> { type Item = &'a mut T; type IntoIter = OptionIterMut<'a, T>; fn into_iter(self) -> OptionIterMut<'a, T> { self.iter_mut() } }
+impl<'a, T, E> IntoIterator for &'a Result<T, E> { type Item = &'a T; type IntoIter = ResultIter<'a, T>; fn into_iter(self) -> ResultIter<'a, T> { self.iter() } }
+impl<'a, T, E> IntoIterator for &'a mut Result<T, E> { type Item = &'a mut T; type IntoIter = ResultIterMut<'a, T>; fn into_iter(self) -> ResultIterMut<'a, T> { self.iter_mut() } }
+impl<T, E> IntoIterator for Result<T, E> { type Item = T; type IntoIter = ResultIntoIter<T>; fn into_iter(self) -> ResultIntoIter<T> { ResultIntoIter { of: match self { Ok(x) => Some(x), Err(_) => None } } } }
+pub struct OptionIter<'a, T> { of: Option<&'a T> }
+impl<T> Clone for OptionIter<'_, T> { fn clone(&self) -> Self { OptionIter { of: self.of } } }
+impl<'a, T> Iterator for OptionIter<'a, T> {
+    type Item = &'a T;
+    fn next(&mut self) -> Option<&'a T> { self.of.take() }
+    fn size_hint(&self) -> (usize, Option<usize>) { let n = if self.of.is_some() { 1 } else { 0 }; (n, Some(n)) }
+}
+impl<'a, T> DoubleEndedIterator for OptionIter<'a, T> { fn next_back(&mut self) -> Option<&'a T> { self.of.take() } }
+impl<T> ExactSizeIterator for OptionIter<'_, T> {}
+pub struct OptionIterMut<'a, T> { of: Option<&'a mut T> }
+impl<'a, T> Iterator for OptionIterMut<'a, T> {
+    type Item = &'a mut T;
+    fn next(&mut self) -> Option<&'a mut T> { self.of.take() }
+    fn size_hint(&self) -> (usize, Option<usize>) { let n = if self.of.is_some() { 1 } else { 0 }; (n, Some(n)) }
+}
+impl<'a, T> DoubleEndedIterator for OptionIterMut<'a, T> { fn next_back(&mut self) -> Option<&'a mut T> { self.of.take() } }
+impl<T> ExactSizeIterator for OptionIterMut<'_, T> {}
+#[derive(Clone)]
+pub struct OptionIntoIter<T> { of: Option<T> }
+impl<T> Iterator for OptionIntoIter<T> {
+    type Item = T;
+    fn next(&mut self) -> Option<T> { self.of.take() }
+    fn size_hint(&self) -> (usize, Option<usize>) { let n = if self.of.is_some() { 1 } else { 0 }; (n, Some(n)) }
+}
+impl<T> DoubleEndedIterator for OptionIntoIter<T> { fn next_back(&mut self) -> Option<T> { self.of.take() } }
+impl<T> ExactSizeIterator for OptionIntoIter<T> {}
+pub struct ResultIter<'a, T> { of: Option<&'a T> }
+impl<T> Clone for ResultIter<'_, T> { fn clone(&self) -> Self { ResultIter { of: self.of } } }
+impl<'a, T> Iterator for ResultIter<'a, T> {
+    type Item = &'a T;
+    fn next(&mut self) -> Option<&'a T> { self.of.take() }
+    fn size_hint(&self) -> (usize, Option<usize>) { let n = if self.of.is_some() { 1 } else { 0 }; (n, Some(n)) }
+}
+impl<'a, T> DoubleEndedIterator for ResultIter<'a, T> { fn next_back(&mut self) -> Option<&'a T> { self.of.take() } }
+impl<T> ExactSizeIterator for ResultIter<'_, T> {}
+pub struct ResultIterMut<'a, T> { of: Option<&'a mut T> }
+impl<'a, T> Iterator for ResultIterMut<'a, T> {
+    type Item = &'a mut T;
+    fn next(&mut self) -> Option<&'a mut T> { self.of.take() }
+    fn size_hint(&self) -> (usize, Option<usize>) { let n = if self.of.is_some() { 1 } else { 0 }; (n, Some(n)) }
+}
+impl<'a, T> DoubleEndedIterator for ResultIterMut<'a, T> { fn next_back(&mut self) -> Option<&'a mut T> { self.of.take() } }
+impl<T> ExactSizeIterator for ResultIterMut<'_, T> {}
+#[derive(Clone)]
+pub struct ResultIntoIter<T> { of: Option<T> }
+impl<T> Iterator for ResultIntoIter<T> {
+    type Item = T;
+    fn next(&mut self) -> Option<T> { self.of.take() }
+    fn size_hint(&self) -> (usize, Option<usize>) { let n = if self.of.is_some() { 1 } else { 0 }; (n, Some(n)) }
+}
+impl<T> DoubleEndedIterator for ResultIntoIter<T> { fn next_back(&mut self) -> Option<T> { self.of.take() } }
+impl<T> ExactSizeIterator for ResultIntoIter<T> {}
 
 /// The values up to the first failure, which is kept.
 struct Shunt<'a, I, E> { of: I, failed: &'a mut Option<E> }
@@ -3754,7 +4027,7 @@ impl<T> Vec<T> {
     }
 }
 impl<T> Box<[T]> {
-    pub fn into_vec(self) -> Vec<T> {
+    fn into_vec(self) -> Vec<T> {
         // A list says with its room whether it owns memory, which an empty one could not then.
         if self.is_empty() { return Vec::new() }
         let mut two = [0usize; 2];
@@ -3770,8 +4043,8 @@ impl<T> Box<[T]> {
 }
 impl String { pub fn into_boxed_str(self) -> Box<str> { let of = self.into_bytes().into_boxed_slice(); let mut two = [0usize; 2]; write(address(&mut two), of); read(address(&two)) } }
 impl Box<str> {
-    pub fn into_string(self) -> String { let mut all = [0usize; 3]; write(address(&mut all), self.into_boxed_bytes().into_vec()); read(address(&all)) }
-    pub fn into_boxed_bytes(self) -> Box<[u8]> { let mut two = [0usize; 2]; write(address(&mut two), self); read(address(&two)) }
+    fn into_string(self) -> String { let mut all = [0usize; 3]; write(address(&mut all), self.into_boxed_bytes().into_vec()); read(address(&all)) }
+    fn into_boxed_bytes(self) -> Box<[u8]> { let mut two = [0usize; 2]; write(address(&mut two), self); read(address(&two)) }
 }
 impl<T: Clone> Clone for Box<[T]> {
     fn clone(&self) -> Box<[T]> { (**self).to_vec().into_boxed_slice() }
@@ -3794,10 +4067,8 @@ impl<T> FromIterator<T> for Box<[T]> { fn from_iter<I: IntoIterator<Item = T>>(f
 impl<T> IntoIterator for Box<[T]> { type Item = T; type IntoIter = IntoIter<T>; fn into_iter(self) -> IntoIter<T> { self.into_vec().into_iter() } }
 impl<'a, T> IntoIterator for &'a Box<[T]> { type Item = &'a T; type IntoIter = Iter<'a, T>; fn into_iter(self) -> Iter<'a, T> { (**self).iter() } }
 impl<'a, T> IntoIterator for &'a mut Box<[T]> { type Item = &'a mut T; type IntoIter = IterMut<'a, T>; fn into_iter(self) -> IterMut<'a, T> { (**self).iter_mut() } }
-impl<T: ?Sized> Box<T> {
-    pub fn as_ref(&self) -> &T { &**self }
-    pub fn as_mut(&mut self) -> &mut T { &mut **self }
-}
+impl<T: ?Sized> AsRef<T> for Box<T> { fn as_ref(&self) -> &T { &**self } }
+impl<T: ?Sized> AsMut<T> for Box<T> { fn as_mut(&mut self) -> &mut T { &mut **self } }
 impl<T: Clone> Clone for Box<T> {
     fn clone(&self) -> Box<T> { Box::new((**self).clone()) }
     fn clone_from(&mut self, source: &Box<T>) { (**self).clone_from(&**source) }
@@ -3830,12 +4101,12 @@ impl<T> Deref for Vec<T> { type Target = [T]; fn deref(&self) -> &[T] { &self[..
 impl<T> DerefMut for Vec<T> { fn deref_mut(&mut self) -> &mut [T] { &mut self[..] } }
 
 impl bool {
-    fn then<T, F: FnOnce() -> T>(self, f: F) -> Option<T> { if self { Some(f()) } else { None } }
-    fn then_some<T>(self, t: T) -> Option<T> { if self { Some(t) } else { None } }
+    pub fn then<T, F: FnOnce() -> T>(self, f: F) -> Option<T> { if self { Some(f()) } else { None } }
+    pub fn then_some<T>(self, t: T) -> Option<T> { if self { Some(t) } else { None } }
 }
 
 impl char {
-    fn clamp(self, min: char, max: char) -> char {
+    pub(crate) fn clamp(self, min: char, max: char) -> char {
         assert!(min <= max, "min > max. min = {min:?}, max = {max:?}");
         if self < min { min } else if self > max { max } else { self }
     }
@@ -4088,7 +4359,7 @@ impl Pattern for &&str {
 fn beyond(s: &str, from: usize, to: usize) -> usize { if to > from { to } else if to < s.len() { to + lib::char_len(lib::decode(address(s) + to)) } else { to + 1 } }
 
 #[derive(Clone)]
-pub struct Split<'a, P> { of: &'a str, f: P, start: usize, at: usize, end: usize, done: bool, keeps: bool, drops: bool }
+pub struct Split<'a, P: Pattern> { of: &'a str, f: P, start: usize, at: usize, end: usize, done: bool, keeps: bool, drops: bool }
 impl<'a, P: Pattern> Split<'a, P> {
     fn new(of: &'a str, f: P, keeps: bool, drops: bool) -> Split<'a, P> { Split { of, f, start: 0, at: 0, end: of.len(), done: false, keeps, drops } }
     fn rest(&mut self) -> Option<&'a str> {
@@ -4142,9 +4413,17 @@ impl<'a, P: Both> DoubleEndedIterator for Split<'a, P> {
         }
     }
 }
+#[derive(Clone)]
+pub struct SplitTerminator<'a, P: Pattern> { of: Split<'a, P> }
+impl<'a, P: Pattern> Iterator for SplitTerminator<'a, P> { type Item = &'a str; fn next(&mut self) -> Option<&'a str> { self.of.next() } }
+impl<'a, P: Both> DoubleEndedIterator for SplitTerminator<'a, P> { fn next_back(&mut self) -> Option<&'a str> { self.of.next_back() } }
+#[derive(Clone)]
+pub struct SplitInclusive<'a, P: Pattern> { of: Split<'a, P> }
+impl<'a, P: Pattern> Iterator for SplitInclusive<'a, P> { type Item = &'a str; fn next(&mut self) -> Option<&'a str> { self.of.next() } }
+impl<'a, P: Both> DoubleEndedIterator for SplitInclusive<'a, P> { fn next_back(&mut self) -> Option<&'a str> { self.of.next_back() } }
 /// The pieces from the end on, for what may match differently from there.
 #[derive(Clone)]
-pub struct RSplit<'a, P> { of: &'a str, f: P, end: usize, at: usize, done: bool, drops: bool }
+pub struct RSplit<'a, P: Pattern> { of: &'a str, f: P, end: usize, at: usize, done: bool, drops: bool }
 impl<'a, P: Pattern> Iterator for RSplit<'a, P> {
     type Item = &'a str;
     fn next(&mut self) -> Option<&'a str> {
@@ -4169,7 +4448,7 @@ impl<'a, P: Pattern> Iterator for RSplit<'a, P> {
 }
 /// At most `n` pieces, of which the last is the rest.
 #[derive(Clone)]
-pub struct SplitN<'a, P> { of: Split<'a, P>, n: usize }
+pub struct SplitN<'a, P: Pattern> { of: Split<'a, P>, n: usize }
 impl<'a, P: Pattern> Iterator for SplitN<'a, P> {
     type Item = &'a str;
     fn next(&mut self) -> Option<&'a str> {
@@ -4179,7 +4458,7 @@ impl<'a, P: Pattern> Iterator for SplitN<'a, P> {
     }
 }
 #[derive(Clone)]
-pub struct RSplitN<'a, P> { of: RSplit<'a, P>, n: usize }
+pub struct RSplitN<'a, P: Pattern> { of: RSplit<'a, P>, n: usize }
 impl<'a, P: Pattern> Iterator for RSplitN<'a, P> {
     type Item = &'a str;
     fn next(&mut self) -> Option<&'a str> {
@@ -4237,7 +4516,7 @@ impl<'a> DoubleEndedIterator for Lines<'a> {
     }
 }
 #[derive(Clone)]
-pub struct MatchIndices<'a, P> { of: &'a str, f: P, at: usize }
+pub struct MatchIndices<'a, P: Pattern> { of: &'a str, f: P, at: usize }
 impl<'a, P: Pattern> Iterator for MatchIndices<'a, P> {
     type Item = (usize, &'a str);
     fn next(&mut self) -> Option<(usize, &'a str)> {
@@ -4248,20 +4527,20 @@ impl<'a, P: Pattern> Iterator for MatchIndices<'a, P> {
     fn count(mut self) -> usize { self.f.times(self.of, self.at) }
 }
 #[derive(Clone)]
-pub struct Matches<'a, P> { of: MatchIndices<'a, P> }
+pub struct Matches<'a, P: Pattern> { of: MatchIndices<'a, P> }
 impl<'a, P: Pattern> Iterator for Matches<'a, P> {
     type Item = &'a str;
     fn next(&mut self) -> Option<&'a str> { match self.of.next() { Some((_, x)) => Some(x), None => None } }
     fn count(self) -> usize { self.of.count() }
 }
 #[derive(Clone)]
-pub struct RSplitTerminator<'a, P> { of: RSplit<'a, P> }
+pub struct RSplitTerminator<'a, P: Pattern> { of: RSplit<'a, P> }
 impl<'a, P: Pattern> Iterator for RSplitTerminator<'a, P> {
     type Item = &'a str;
     fn next(&mut self) -> Option<&'a str> { self.of.next() }
 }
 #[derive(Clone)]
-pub struct RMatchIndices<'a, P> { of: &'a str, f: P, at: usize, done: bool }
+pub struct RMatchIndices<'a, P: Pattern> { of: &'a str, f: P, at: usize, done: bool }
 impl<'a, P: Pattern> Iterator for RMatchIndices<'a, P> {
     type Item = (usize, &'a str);
     fn next(&mut self) -> Option<(usize, &'a str)> {
@@ -4274,7 +4553,7 @@ impl<'a, P: Pattern> Iterator for RMatchIndices<'a, P> {
     }
 }
 #[derive(Clone)]
-pub struct RMatches<'a, P> { of: RMatchIndices<'a, P> }
+pub struct RMatches<'a, P: Pattern> { of: RMatchIndices<'a, P> }
 impl<'a, P: Pattern> Iterator for RMatches<'a, P> {
     type Item = &'a str;
     fn next(&mut self) -> Option<&'a str> { match self.of.next() { Some((_, x)) => Some(x), None => None } }
@@ -4395,8 +4674,8 @@ impl str {
     }
     pub fn trim_ascii(&self) -> &str { self.trim_ascii_start().trim_ascii_end() }
     pub fn split<P: Pattern>(&self, f: P) -> Split<'_, P> { Split::new(self, f, false, false) }
-    pub fn split_terminator<P: Pattern>(&self, f: P) -> Split<'_, P> { Split::new(self, f, false, true) }
-    pub fn split_inclusive<P: Pattern>(&self, f: P) -> Split<'_, P> { Split::new(self, f, true, true) }
+    pub fn split_terminator<P: Pattern>(&self, f: P) -> SplitTerminator<'_, P> { SplitTerminator { of: Split::new(self, f, false, true) } }
+    pub fn split_inclusive<P: Pattern>(&self, f: P) -> SplitInclusive<'_, P> { SplitInclusive { of: Split::new(self, f, true, true) } }
     pub fn rsplit<P: Pattern>(&self, f: P) -> RSplit<'_, P> { RSplit { of: self, f, end: self.len(), at: self.len(), done: false, drops: false } }
     pub fn rsplit_terminator<P: Pattern>(&self, f: P) -> RSplitTerminator<'_, P> { RSplitTerminator { of: RSplit { of: self, f, end: self.len(), at: self.len(), done: false, drops: true } } }
     pub fn splitn<P: Pattern>(&self, n: usize, f: P) -> SplitN<'_, P> { SplitN { of: self.split(f), n } }
@@ -4510,11 +4789,11 @@ impl String {
         self.push_str(&rest);
     }
     pub fn into_bytes(self) -> Vec<u8> { self.as_bytes().to_vec() }
-    pub fn make_ascii_lowercase(&mut self) {
+    fn make_ascii_lowercase(&mut self) {
         let base = address(self.as_str());
         for i in 0..self.len() { store_u8(base + i, load_u8(base + i).to_ascii_lowercase()); }
     }
-    pub fn make_ascii_uppercase(&mut self) {
+    fn make_ascii_uppercase(&mut self) {
         let base = address(self.as_str());
         for i in 0..self.len() { store_u8(base + i, load_u8(base + i).to_ascii_uppercase()); }
     }
