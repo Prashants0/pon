@@ -21,6 +21,7 @@
 //! big `IrFn::slots`, those slots, more spill slots, saved registers.
 
 use crate::enc::*;
+use crate::table::{FEW_ARM64, Tables};
 use crate::*;
 use std::cell::Cell;
 
@@ -280,6 +281,11 @@ struct Gen {
     /// Length of the code that runs before the prologue.
     early: u32,
     fmt: Vec<u8>,
+    tables: Tables,
+    /// Where a table has its address computed, and which one.
+    table_at: Vec<(u32, usize)>,
+    /// Something is too far away from a table.
+    unfit: bool,
 }
 
 fn successors(t: &Term) -> ([u32; 2], usize) {
@@ -312,6 +318,9 @@ fn is_call(i: &Inst) -> bool {
 
 impl Gen {
     fn run(&mut self, f: &IrFn) -> Option<CompiledFn> {
+        // Of a function that large hardly anything is known to be near.
+        self.tables = Tables::default();
+        if !self.far { self.tables.find(f, FEW_ARM64) }
         let regular = self.scan_blocks(f);
         let words = f.locals.len().div_ceil(64);
         self.unset.clear();
@@ -402,6 +411,7 @@ impl Gen {
                     self.blocks[b].fwd = self.blocks[t as usize].fwd.max(if (t as usize) < b { t } else { 0 });
                 }
                 Term::Panic { .. } | Term::Unreachable if b != 0 => self.blocks[b].cold = true,
+                _ if self.tables.is_gone(b) => {}
                 _ => next = b as u32,
             }
         }
@@ -474,7 +484,9 @@ impl Gen {
             let mut last_call = 0;
             let mut print_args = 0;
             self.set_now.copy_from_slice(&self.set_before[b * words..][..words]);
-            for i in blk.start..blk.end {
+            let table = self.tables.at(b).map(|t| self.tables.list[t].get);
+            let end = if self.tables.is_gone(b) { blk.start } else { table.map_or(blk.end, |get| get + 1) };
+            for i in blk.start..end {
                 let pos = info.pos + (i - blk.start);
                 let inst = &f.insts[i as usize];
                 match *inst {
@@ -589,7 +601,8 @@ impl Gen {
                 }
             }
             match blk.term {
-                Term::Branch { cond, .. } => self.count_use(cond, last_call, weight),
+                _ if self.tables.is_gone(b) => {}
+                Term::Branch { cond, .. } => self.count_use(table.map_or(cond, Value), last_call, weight),
                 Term::Return(Some(v)) => {
                     self.count_use(v, last_call, weight);
                     self.hint(f, v, result(f.ret) as u8);
@@ -1187,6 +1200,8 @@ impl Gen {
         self.rets.clear();
         self.panics.clear();
         self.flags = NONE;
+        self.table_at.clear();
+        self.unfit = false;
         let past_entry = if self.unwinds { self.early = 0; None } else { self.early_return(f) };
 
         for p in 0..f.param_count as usize {
@@ -1219,6 +1234,7 @@ impl Gen {
                 }
                 continue;
             }
+            if self.tables.is_gone(b) { continue }
             if info.live && !info.cold && info.fwd == b as u32 {
                 self.block(f, b, info.next);
             } else {
@@ -1243,6 +1259,7 @@ impl Gen {
             }
         }
         self.trap_stubs();
+        self.table_words();
     }
 
     /// If the entry block only decides whether to return at once, as the base
@@ -1252,7 +1269,7 @@ impl Gen {
         self.early = 0;
         let entry = &f.blocks[0];
         let Term::Branch { cond, then, els } = entry.term else { return None };
-        if self.calls.is_empty() && self.callee_used == 0 || self.blocks[0].loop_end != 0 {
+        if self.calls.is_empty() && self.callee_used == 0 || self.blocks[0].loop_end != 0 || self.tables.at(0).is_some() {
             return None;
         }
         // Parameters are still where they arrived, and nothing else is set.
@@ -1335,6 +1352,7 @@ impl Gen {
             if t as usize <= b
                 && header.end - header.start <= MAX_HEADER_COPY
                 && matches!(header.term, Term::Branch { .. })
+                && self.tables.at(t as usize).is_none()
                 && !f.insts[header.start as usize..header.end as usize].iter().any(is_call)
             {
                 from = t as usize;
@@ -1357,7 +1375,10 @@ impl Gen {
                 let to = self.blocks[els.0 as usize].fwd;
                 if to != next { self.goto(to) }
             }
-            Term::Branch { cond, then, els } => self.branch(cond, then, els, next),
+            Term::Branch { cond, then, els } => match self.tables.at(from) {
+                Some(t) => self.table_jump(t),
+                None => self.branch(cond, then, els, next),
+            },
             Term::Return(v) => {
                 if let Some(v) = v {
                     let v = self.root(v);
@@ -1437,6 +1458,53 @@ impl Gen {
         }
     }
 
+    fn table_jump(&mut self, n: usize) {
+        let t = &self.tables.list[n];
+        let (x, bits, from, round, last, other) = (t.ty.bits() == 64, t.ty.bits(), t.first(), t.is_round(), t.plan.to.len() as u32 - 1, t.plan.other);
+        let v = self.root(Value(t.get));
+        self.lock = 0;
+        let mut r = self.reg(v);
+        // A constant: 31 is sp in what follows, and x17 is needed.
+        if r == ZR || r == X17 { self.push(mov(X16, r)); r = X16 }
+        if from != 0 {
+            let less = if x { from.wrapping_neg() } else { (from as u32).wrapping_neg() as u64 };
+            if from < 4096 { self.push(sub_imm(x, X16, r, from as u32)) }
+            else if less < 4096 { self.push(add_imm(x, X16, r, less as u32)) }
+            else {
+                mov_imm(&mut self.code, X17, from);
+                self.push(shifted(SUB, x, X16, r, X17, LSL, 0));
+            }
+            r = X16;
+        }
+        if round && bits < 32 { self.push(ext(false, bits, X16, r)); r = X16 }
+        self.push(subs_imm(x, ZR, r, last));
+        let at = self.cond_branch(b_cond(HI));
+        self.fixes.push(Fix { at, block: self.blocks[other.0 as usize].fwd });
+        self.table_at.push((self.here(), n));
+        self.push(adr(X17));
+        self.push(ldrsh_index(X16, X17, r));
+        self.push(shifted(ADD, true, X17, X17, X16, LSL, 2));
+        self.push(br(X17));
+    }
+
+    /// The tables, after the code: how many words from the table to go.
+    fn table_words(&mut self) {
+        for (at, n) in std::mem::take(&mut self.table_at) {
+            let here = self.here();
+            self.unfit |= here - at >= 1 << 18;
+            self.code[at as usize] |= (here - at & 0x3FFFF) << 5;
+            for two in self.tables.list[n].plan.to.chunks(2) {
+                let mut word = 0;
+                for (k, b) in two.iter().enumerate() {
+                    let to = self.blocks[self.blocks[b.0 as usize].fwd as usize].label as i32 - here as i32;
+                    self.unfit |= to < i16::MIN as i32;
+                    word |= (to as u32 & 0xFFFF) << (16 * k);
+                }
+                self.code.push(word);
+            }
+        }
+    }
+
     /// Consumes one use of a value and writes it to a register whose own
     /// value is no longer needed.
     fn move_to(&mut self, reg: u32, root: u32) {
@@ -1463,12 +1531,12 @@ impl Gen {
     fn body(&mut self, f: &IrFn, b: usize) {
         let blk = &f.blocks[b];
         self.begin = (self.here(), self.stubs.len());
-        self.end = blk.end;
+        self.end = self.tables.at(b).map_or(blk.end, |t| self.tables.list[t].get + 1);
         self.returned = if let Term::Return(Some(v)) = blk.term { v.0 } else { NONE };
         self.branched_on = if let Term::Branch { cond, .. } = blk.term { cond.0 } else { NONE };
         self.flags = NONE;
         let mut i = blk.start;
-        while i < blk.end {
+        while i < self.end {
             self.lock = 0;
             let unused = self.vals[i as usize].uses == 0;
             match f.insts[i as usize] {
@@ -3209,6 +3277,7 @@ impl Gen {
     }
 
     fn finish(&mut self) -> Option<CompiledFn> {
+        if self.unfit { return None }
         for k in 0..self.fixes.len() {
             let Fix { at, block } = self.fixes[k];
             if !patch(&mut self.code, at, self.blocks[block as usize].label) {

@@ -344,6 +344,37 @@ fn types_as_deep_as_in_rust() {
     }).unwrap().join().unwrap();
 }
 
+/// Macros may stand as deep in each other as in rustc, which counts those of its own too: so many calls work, and one more
+/// is an error. Each number is what rustc 1.100.1 said.
+#[test]
+fn macros_as_deep_as_in_rust() {
+    // As in `long_patterns_and_many_names`; with the optimizer, 2 MB are enough.
+    std::thread::Builder::new().stack_size(if cfg!(debug_assertions) { 64 << 20 } else { 8 << 20 }).spawn(|| {
+        for (n, body) in [
+            (127, "1 + @"), (127, "{ 1 + @ }"), (127, "{ let y = @; y + 1 }"), (127, "id(@)"), (127, "if yes() { 1 + @ } else { 0 }"), (127, "(|| 1 + @)()"), (127, "match 1 { 1 => 1 + @, _ => 0 }"),
+            (127, "((1 + @))"), (127, "{ let mut s = 0; for _ in 0..1 { s += @; } s }"), (127, "-(-@ - 1)"),
+            (42, "{ println!(\"{}\", @); 1 }"), (42, "{ eprint!(\"{}\", @); 1 }"), (42, "format!(\"{}\", @).len() as i32"), (63, "vec![@][0]"), (63, "vec![@; 1][0]"),
+            (42, "{ assert!(true, \"{}\", @); 1 }"), (63, "{ assert_eq!(@, 1); 1 }"), (42, "{ assert_ne!(1, 2, \"{}\", @); 1 }"), (31, "{ debug_assert!(true, \"{}\", @); 1 }"),
+            (42, "{ debug_assert_eq!(@, 1); 1 }"), (31, "{ debug_assert_eq!(1, 1, \"{}\", @); 1 }"), (42, "{ if no() { panic!(\"{}\", @) } 1 }"), (21, "{ if no() { todo!(\"{}\", @) } 1 }"),
+            (18, "{ if no() { unreachable!(\"{}\", @) } 1 }"), (63, "matches!(@, 1) as i32"), (42, "{ use std::fmt::Write; let mut s = String::new(); write!(s, \"{}\", @).unwrap(); 1 }"),
+        ] {
+            let made = |n: usize| compile(&format!("fn id(x: i32) -> i32 {{ x }} fn yes() -> bool {{ true }} fn no() -> bool {{ false }}
+                macro_rules! m {{ () => {{ 1 }}; ($x:tt $($r:tt)*) => {{ {} }} }} fn main() {{ let _ = m!({}); }}", body.replace('@', "m!($($r)*)"), "x ".repeat(n)));
+            if let Err(d) = made(n) { panic!("{n} times {body}: {:?}", d[0]) }
+            let d = made(n + 1).err().unwrap_or_else(|| panic!("{} times {body}", n + 1));
+            assert!(d[0].message.contains("nested too deeply"), "{body}: {:?}", d[0]);
+        }
+        // What is too much in each of them ends with a message.
+        for open in ["(", "{", "[", "id(", "-", "if yes() {", "{ let x = ", "match 1 { _ => ", "1 + ("] {
+            let shut: String = open.chars().rev().filter_map(|c| match c { '(' => Some(")"), '{' => Some("}"), '[' => Some("]"), _ => None }).collect();
+            for k in [2, 5, 9] {
+                survive(&format!("fn id(x: i32) -> i32 {{ x }} fn yes() -> bool {{ true }} macro_rules! m {{ () => {{ 1 }}; ($x:tt $($r:tt)*) => {{ {}m!($($r)*){} }} }} fn main() {{ let _ = m!({}); }}",
+                    open.repeat(k), shut.repeat(k), "x ".repeat(127)));
+            }
+        }
+    }).unwrap().join().unwrap();
+}
+
 /// Each function also has those in it that stand deeper, so these are more blocks than there are numbers for.
 #[test]
 fn functions_nested_too_deeply() {

@@ -142,9 +142,34 @@ instantly after an edit.
   text `find rfind split_once rsplit_once strip_prefix strip_suffix get`, `chars().next()`, `chars().last()`, `chars().nth(n)`, `parse::<T>()` for integers, `f64`,
   `bool`, `char`; integers `checked_add` and the like, `overflowing_`, `saturating_`, `pow`, `abs`, `min`, `max`, `rem_euclid`; `char::from_digit`, `to_digit`,
   `char::from_u32`. The errors `ParseIntError`, `ParseFloatError`, `ParseBoolError` print as Rust's do.
-- **Layout:** a number for the variant (U8; U32 beyond 256 variants), then the fields. A field shares memory with a field of
-  another variant only if both are made of the same scalars at the same distances, so memory is never read as another type than it was
-  written with. Nobody can observe it. Scalars that a variant does not have may be unset; they may be copied, not used.
+- **Layout** (`layout.rs`, `lower/tag.rs`): as compact as rustc's, whose algorithm it follows. `tests/layout.rs` compares sizes and
+  alignments of random types with rustc's. A *niche* is a run of numbers that a scalar in a type never is: 2 and up for a bool, 0x110000 and
+  up for a char, the unused numbers of an enum's tag, for addresses 64 numbers near the highest. If all variants but
+  the largest have room beside its best niche, numbers of that niche stand for them. Otherwise there is a tag, U8 or larger.
+  What is left of a niche serves the types around it.
+  - Zero is in no niche, because a value that was moved away has a zero in its capacity, address or mark (see "Values in memory"). `Some` of
+    something moved is therefore still `Some`. An address may be 0 too (an empty vector) or small (elements without size), so `None` of a
+    reference is not null as in rustc. Nobody can observe that.
+  - `Cell`, `RefCell` and the atomics offer no niche. The library's own structs keep the order of their fields, since its code
+    relies on it. What begins with an address (`Vec`, `String`, slices, text, `Box`) has its niche there. No length has one:
+    a list of elements without size may be `usize::MAX` long. Such elements are all at one address (`special::STEP` is 0), so that none
+    of their addresses is the number of a niche.
+  - Everything else asks `lower/tag.rs`: `is_way`, `second`, `branch_ways`, `way_at` read which variant it is, `put_way`, `set_way`,
+    `put_second`, `forget_way` write it. No other code knows where that is.
+  - Parts of different variants share scalars if they begin at the same byte and are made of the same ones. If other scalars overlap,
+    the type is `mixed`: in memory it is copied by its bytes, and in locals each scalar has its own. When such locals go to memory, all are
+    written and then those of the actual variant again, without a branch (`uncover`). A bool that something else lies over is a U8 in locals.
+    `pon_opt` keeps loads and stores of a Usize apart from all others; `IrFn::mixes` says for which types it must not do that in a function,
+    because they lie over an address or length in some enum there. A part may write over the number of a niche in it, so that is
+    written again after the parts. Scalars that a variant does not have may be copied, not used.
+  - A `Cast` from Usize to Usize changes nothing and tells `pon_opt` that the number is an address, less than 2^63, so
+    that a comparison with a niche just after `Some(&x)` goes away (`walk::marked`). It is written where such a `Some` is made.
+    `clean::unmark` removes it before `select`. The interpreters of `pon_ssa` stop if it is not true.
+  - `compound_shape` makes the shape of a tuple, `Option` or `Result` once for each type (`Types::shapes`), as `Struct::shape` does. Of a
+    type with something open in it, `Shape::inner` keeps the shapes of the parts, so that each is made once for each question.
+    `Option`s are the most frequent, and `shape_of_option` finds theirs directly. Whether a type is too big is mostly clear from
+    an upper limit (`at_most`, `Struct::most`), for which no shape is made.
+  - In `pon_opt`, `promote` lets variants with a length and a smaller number at one place live in one register (`Words`).
 - A `match` becomes branches on that number, and tests nothing twice.
 
 ## Growing values
@@ -225,8 +250,8 @@ error. Arrays are Copy when their elements are.
 
 ## Values in memory
 
-- Struct layout: fields in declaration order at their natural alignment, size rounded up to the largest
-  alignment. Nobody can observe it. Bool is one byte.
+- Struct layout: fields at their natural alignment in the order that rustc chooses, large alignments first and a niche near an edge; size
+  rounded up to the largest alignment. The scalars of a struct are numbered as they are declared, not as they lie. Nobody can observe it. Bool is one byte.
 - A variable whose address nobody takes is split into one IR local per scalar, so the
   backends see only scalars. Otherwise it lives in a slot (`IrFn::slots`). Arrays indexed
   by a variable always live in slots.
@@ -368,6 +393,10 @@ A background process per user keeps, per file: item texts, signatures, callees a
 compiled code. After an edit it scans the file, redoes functions whose text or callee
 signatures changed, lays the program out again and runs it from memory. `--no-daemon`
 does the same work from nothing and must give identical results.
+The main file is read each time. Its name must still lead to the same file, of the same size and with the same
+times as before the read. If that changed, the command reopens the file after a short pause, up to three times.
+Only the text that was read goes into the engine. On Unix a change during the background read sends the work
+back to the caller, who has the rights to reopen the file.
 An instance made for a closure does not depend on the text around it (its key says which function the closure stands
 in, and its number there), so it is kept through edits of that function as long as that number and the types it captures stay. The closure's own
 code is made again with the function, and release code that contains it is redone if it came out different.
@@ -430,7 +459,8 @@ from a constant, while the Rust and C files start from the number of arguments);
   constants; conversion of small branches to selects.
 - **`settle`:** a value put together in a slot and then copied is put together where it goes
   right away, the place for a function's result (`Promise::out`) included, if no byte of the two is in
-  use at the same time. Its work is limited, so that huge functions stay fast to compile.
+  use at the same time. Writes to a slot that nothing reads later go away too. It runs after the first simplification, which finds
+  out what was moved and needs no drop. Its work is limited, so that huge functions stay fast to compile.
 - **`bytes`**: a number put together from bytes in memory, or taken apart into them (`from_le_bytes`, or by hand), is one wide load or
   store. Loops of a few turns that write into a slot are unrolled for it, as those that read are.
 - **`among`**: a condition made of several tests of one number (`matches!(c, 'a'..='z' | 'A'..='Z' | '_')`) gets fewer of them: one range
@@ -443,11 +473,21 @@ from a constant, while the Rust and C files start from the number of arguments);
   eviction and copy hints. Allocation quality is the largest single gain.
 - **Left out until measurements ask for them:** vectorization beyond `group`, general unrolling,
   instruction scheduling, profile guidance.
+- **Jump tables:** a `match` of many numbers is a tree of comparisons for every pass before the last one. The code generators
+  replace a tree that does nothing but compare one number by one comparison and one jump through a table behind the code:
+  `pon_codegen/src/table.rs` finds it in `IrFn`, for debug, and `pon_emit/src/table.rs` once registers are known. LLVM does so
+  from 4 cases on. We measured from how many parts on it is faster (a Neoverse N2 was 28 % slower with 10 parts in release): 12 on
+  ARM64 and 8 on x86-64 in debug, 16 and 12 in release.
 - **Heap:** the parts of a vector stay in registers through loops where aliasing rules allow it (`Promise` in
   `pon_ir`); the first turn of a loop may be split off so that checks and loads can leave it (`peel`).
 - **Memory:** slots whose address does not escape become scalars, after inlining (`promote`),
+  also where variants of an enum have whole numbers of different types at the same bytes (then those are one word; of a decimal, its bits: `Op::Bits`),
   and a place that a loop reads and writes is kept in a register (`carry`). Loads are
   shared and stores forwarded within what `Op::writes` allows.
+- **Known branches:** a way into a block that already knows its branch goes around it (`thread`); in `while let Some(p) = at { .. at = next(p) }`
+  each turn goes straight to the next or out, if all ways back know which.
+- **Late reads:** what is needed on one side of a branch only is read there (`clean::late`), if nothing writes in between; what is the same in
+  all turns of a loop stays where it is, for `hoist`.
 - **Decimals:** never reassociated, fused or approximated: results are bit for bit those of rustc.
 - **Effects:** a check is deleted only when a range or an identical dominating check
   proves it safe. Printing, calls and panics keep their order.
@@ -706,6 +746,15 @@ Paths to macros (`crate::m!`, `#[macro_export]`) come last, with the packages.
 The linker already has a file for each function: `ProgramFn::file` counts in `Program::files`, and `Target::FnLine` leads to the line and to
 the name of the file.
 
+## Conditional compilation
+
+`#[cfg(test)]` before an item is known to `scan`, `cfg!(debug_assertions)` in code is a value of the build. Everything else, and attributes that say nothing
+in places that the rest of the compiler does not know, is an error first. Only then `parse/strip.rs` walks over the file with the strict grammar
+(`parse/grammar.rs`, which also judges what a macro gets), and gives the text for one way to build it: what is not there and all attributes that say nothing are
+replaced by spaces, so every place, line and column stays. So a file without them pays nothing. The engine remembers that a file needs it, and asks anew for
+`--release` or not. A file in which something other than `#[cfg(test)]` depends on `test` has two texts, and `for_tests` checks the second.
+The conditions are in `cfg.rs`; a condition is a set of ways to build. Which attribute may stand where comes from asking rustc for each pair.
+
 ## Declarative macros
 
 `macros.rs` works on trees of tokens and hands the parser tokens, never text to be read again. A file without a macro of
@@ -733,6 +782,8 @@ its own takes no other way than before: a search for `!` after certain words dec
   `path` or a `block` counts as made by the macro, also a whole fragment on the left; an `expr`, `literal` or `tt` on the right
   counts as what is in it. Without marks in the text nothing of this runs. `Map::positions` replaces the places in the IR and
   `Map::report` those of errors. The engine compares places as well as text before it uses old code again.
+
+rustc's limit of 128 macros in each other counts its own too (`builtins::levels`).
 
 Refused with a message: rules for attributes and `derive`, `${..}`, `$$`, `macro` 2.0, attributes before a call that change something,
 a macro that is only for tests and is called elsewhere, types and traits declared in a function by several expansions, names that Rust calls ambiguous, and too much or too deep expansion.

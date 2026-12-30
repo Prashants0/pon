@@ -179,12 +179,12 @@ impl Display for IoError {
 impl Debug for IoError {
     fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult {
         if let Some(code) = self.code {
-            return write!(f, "Os {{ code: {}, kind: {:?}, message: {:?} }}", code, self.kind, sys_error_text(code));
+            return f.debug_struct("Os").field("code", &code).field("kind", &self.kind).field("message", &sys_error_text(code)).finish();
         }
-        if let Some(e) = &self.custom { return write!(f, "Custom {{ kind: {:?}, error: {:?} }}", self.kind, e); }
+        if let Some(e) = &self.custom { return f.debug_struct("Custom").field("kind", &self.kind).field("error", e).finish(); }
         match &self.message {
-            None => write!(f, "Kind({:?})", self.kind),
-            Some(s) => write!(f, "Error {{ kind: {:?}, message: {:?} }}", self.kind, s)
+            None => f.debug_tuple("Kind").field(&self.kind).finish(),
+            Some(s) => f.debug_struct("Error").field("kind", &self.kind).field("message", s).finish()
         }
     }
 }
@@ -197,8 +197,8 @@ impl Error for IoError {
 pub struct Stdin(());
 pub struct StdinLock<'a> { file: usize, marker: [&'a (); 0] }
 impl Drop for StdinLock<'_> { fn drop(&mut self) { sys_unlock(self.file); } }
-impl Debug for Stdin { fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { f.write_str("Stdin { .. }") } }
-impl Debug for StdinLock<'_> { fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { f.write_str("StdinLock { .. }") } }
+impl Debug for Stdin { fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { f.debug_struct("Stdin").finish_non_exhaustive() } }
+impl Debug for StdinLock<'_> { fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { f.debug_struct("StdinLock").finish_non_exhaustive() } }
 pub fn stdin() -> Stdin { Stdin(()) }
 impl Stdin {
     pub fn lock(&self) -> StdinLock<'static> { StdinLock { file: sys_lock_stdin(), marker: [] } }
@@ -444,8 +444,8 @@ impl<R: BufRead> Iterator for IoLines<R> {
 pub struct Stdout(());
 pub struct StdoutLock<'a> { file: usize, marker: [&'a (); 0] }
 impl Drop for StdoutLock<'_> { fn drop(&mut self) { sys_unlock(self.file); } }
-impl Debug for Stdout { fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { f.write_str("Stdout { .. }") } }
-impl Debug for StdoutLock<'_> { fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { f.write_str("StdoutLock { .. }") } }
+impl Debug for Stdout { fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { f.debug_struct("Stdout").finish_non_exhaustive() } }
+impl Debug for StdoutLock<'_> { fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { f.debug_struct("StdoutLock").finish_non_exhaustive() } }
 pub fn stdout() -> Stdout { Stdout(()) }
 impl Stdout { pub fn lock(&self) -> StdoutLock<'static> { StdoutLock { file: sys_lock_stdout(), marker: [] } } }
 pub trait IoWrite {
@@ -761,11 +761,11 @@ impl<W> Display for IntoInnerError<W> {
     fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { write!(f, "{}", self.error) }
 }
 impl<W: Debug> Debug for IntoInnerError<W> {
-    fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { write!(f, "IntoInnerError({:?}, {:?})", self.writer, self.error) }
+    fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { f.debug_tuple("IntoInnerError").field(&self.writer).field(&self.error).finish() }
 }
 impl<W: IoWrite + Debug> Debug for BufWriter<W> {
     fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult {
-        write!(f, "BufWriter {{ writer: {:?}, buffer: {}/{} }}", self.writer, self.pending.len(), self.capacity)
+        f.debug_struct("BufWriter").field("writer", &self.writer).field("buffer", &BufferUsage(self.pending.len(), self.capacity)).finish()
     }
 }
 impl<R: Read + ?Sized> Read for Box<R> {
@@ -791,7 +791,7 @@ impl<W: Debug> Error for IntoInnerError<W> {}
 
 impl<R: Debug> Debug for BufReader<R> {
     fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult {
-        write!(f, "BufReader {{ reader: {:?}, buffer: {}/{} }}", self.inner, self.end - self.pos, self.buf.len())
+        f.debug_struct("BufReader").field("reader", &self.inner).field("buffer", &BufferUsage(self.end - self.pos, self.buf.len())).finish()
     }
 }
 pub struct IoEmpty(());
@@ -856,8 +856,8 @@ impl<R: BufRead> BufRead for IoTake<R> {
 pub struct Stderr(());
 pub struct StderrLock<'a> { file: usize, marker: [&'a (); 0] }
 impl Drop for StderrLock<'_> { fn drop(&mut self) { sys_unlock(self.file); } }
-impl Debug for Stderr { fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { f.write_str("Stderr { .. }") } }
-impl Debug for StderrLock<'_> { fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { f.write_str("StderrLock { .. }") } }
+impl Debug for Stderr { fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { f.debug_struct("Stderr").finish_non_exhaustive() } }
+impl Debug for StderrLock<'_> { fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { f.debug_struct("StderrLock").finish_non_exhaustive() } }
 pub fn stderr() -> Stderr { Stderr(()) }
 impl Stderr { pub fn lock(&self) -> StderrLock<'static> { StderrLock { file: sys_lock_stderr(), marker: [] } } }
 impl IoWrite for Stderr {

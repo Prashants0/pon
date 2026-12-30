@@ -68,7 +68,7 @@ impl Stages for &Fake {
         if !diags.is_empty() { return Err(diags); }
         let insts: Vec<_> = callees.iter().map(|&callee| pon_ir::Inst::Call { caller: Default::default(), callee, args: vec![].into(), ret: Ty::Unit }).collect();
         let blocks = vec![pon_ir::Block { start: 0, end: insts.len() as u32, term: pon_ir::Term::Return(None), loop_depth: 0 }];
-        let ir = IrFn { raw_access: false, sym: SymId(0), locals: vec![], param_count: 0, ret: Ty::Unit, insts, blocks, slots: vec![], promises: vec![], strs, tables: vec![] };
+        let ir = IrFn { raw_access: false, sym: SymId(0), locals: vec![], param_count: 0, ret: Ty::Unit, insts, blocks, slots: vec![], promises: vec![], mixes: false, strs, tables: vec![] };
         Ok(Lowered { ir, callees, uses: vec![] })
     }
     /// The "code" is everything the result may depend on.
@@ -1313,6 +1313,21 @@ fn main() {
     assert_eq!(real_step(&mut e, &f, &base.replace("struct Other;", tag)), format!("{moved} <Zz as Tag> <Zz as Tag>::tag Zz::tag Zz::within by_closure by_deref by_field by_generic by_hidden by_pattern by_result"));
     real_step(&mut e, &f, base);
     assert_eq!(real_step(&mut e, &f, &base.replace("struct Other;", "struct Far;\nimpl Far { fn tag(&self) -> i32 { 1 } fn make() -> Far { Far } }\nstruct Other;")), format!("{moved} Far Far::make Far::tag"));
+}
+
+/// What `#![allow(..)]` and `#[allow(..)]` let be counts for all that is inside, constants too.
+#[test]
+fn what_is_allowed_counts_for_all_inside() {
+    let base = "#![allow(overflowing_literals)]
+mod m { pub const K: u8 = 300; pub fn f() -> u8 { 301 } }
+struct S(u8);
+impl S { fn g(&self) -> u8 { self.0 & 302 } }
+fn main() { println!(\"{} {} {}\", m::K, m::f(), S(3).g()); }
+";
+    let all = "(overflowing_literals)";
+    there_and_back(base, &[(all, "(unused)"), ("= 300", "= 299"), ("302", "303"), ("fn g", "#[allow(unused)] fn g")]);
+    let each = base.replace(all, "(unused)").replace("mod m {", "#[allow(overflowing_literals)] mod m {").replace("impl S {", "impl S { #![allow(overflowing_literals)]");
+    there_and_back(&each, &[("#[allow(overflowing_literals)] mod m {", "mod m {"), ("#[allow(overflowing_literals)] mod m {", "mod m { #![allow(overflowing_literals)]"), ("{ #![allow(overflowing_literals)]", "{"), ("(unused)", all)]);
 }
 
 /// Random edits of files that have one of several texts in each place, which `pon_fuzz incremental` goes through too:

@@ -586,7 +586,7 @@ impl Lower<'_, '_, '_> {
             return self.deliver128(lo, hi, I128, to);
         }
         let ap = self.eval128(n.a);
-        let pos = self.pos_of(n);
+        let pos = self.neg_pos(n);
         if !self.sigs.is_library() {
             self.guard_checked(|l| {
                 let (lo, hi) = l.load128(ap);

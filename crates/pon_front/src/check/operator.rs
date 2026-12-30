@@ -48,14 +48,28 @@ impl Checker<'_, '_, '_> {
         if self.tt.is_ref(self.res(self.c.tys[inner as usize])) { self.keep_place(inner) } else { self.fix_address(inner) }
     }
 
-    /// What the shared owners and borrow guards of the library lead to.
-    pub(super) fn shared_target(&self, t: Tv) -> Option<Tv> {
-        let s = self.tt.as_struct(t)?;
-        if !instance::is_std(s.sym) { return None }
-        match self.sigs.name(s.sym) {
-            "Cow" | "Rc" | "Arc" | "MutexGuard" | "RwLockReadGuard" | "RwLockWriteGuard" | "LazyLock" | "Ref" | "RefMut" | "LazyCell" | "PeekMut" | "ManuallyDrop" => s.args.first().map(|t| self.res(*t)),
-            _ => None,
+    /// What a `Box`, an owner or guard of the library, or a type of the program leads to.
+    pub(super) fn led_to(&mut self, t: Tv) -> Option<Tv> { self.tt.boxed(t).or_else(|| self.tt.shared_target(t)).or_else(|| self.tt.custom_target(t)) }
+    /// Call the `deref` of types of the program until there is one that has what is looked for, which
+    /// stands at `at`. False if there is none. A copy does what the template did: what only its own
+    /// types have does not count.
+    pub(super) fn walk(&mut self, id: u32, at: (u32, u32), mut has: impl FnMut(&mut Self, Tv) -> bool) -> bool {
+        let key = (at.1, at.0);
+        let steps = if let Some(p) = self.plan { p.behind.iter().filter(|b| **b == key).count() } else {
+            let (mut t, mut steps) = (self.tt.last_target(self.c.tys[id as usize]), 0);
+            while !has(self, t) {
+                let Some(to) = self.tt.custom_target(t) else { return false };
+                (t, steps) = (self.tt.last_target(to), steps + 1);
+            }
+            steps
+        };
+        for _ in 0..steps {
+            while self.is_reference(self.res(self.c.tys[id as usize])) { self.star(id) }
+            self.star(id);
+            self.unbox(id);
+            if self.plan.is_none() { self.c.behind.push(key) }
         }
+        true
     }
     pub(super) fn shared_deref(&mut self, id: u32, base: u32, t: Tv, target: Tv) {
         if self.tt.as_struct(t).is_some_and(|s| instance::is_std(s.sym) && matches!(self.sigs.name(s.sym), "LazyCell" | "LazyLock"))

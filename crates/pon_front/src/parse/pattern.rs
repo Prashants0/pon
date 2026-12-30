@@ -75,7 +75,7 @@ impl<'a> Parser<'a> {
     pub fn pattern(&mut self, any: bool) -> u32 {
         let start = self.lx.start;
         self.nest += 1;
-        if self.nest > MAX_NEST { self.too_deep(start); return self.pat_node(P::Err, start, [0; 2], 0) }
+        if self.nest > MAX_NEST && self.no_room() { self.too_deep(start); return self.pat_node(P::Err, start, [0; 2], 0) }
         if any && self.lx.tok == T::Or { self.lx.next() }
         let first = if self.lx.tok == T::Open { self.group_pattern(any) } else { self.one_pattern() };
         let mut p = first;
@@ -108,7 +108,7 @@ impl<'a> Parser<'a> {
                 let mutable = self.lx.tok == T::Mut;
                 if mutable { self.lx.next() }
                 self.nest += 1;
-                if self.nest > MAX_NEST { self.too_deep(start); return self.pat_node(P::Err, start, [0; 2], 0) }
+                if self.nest > MAX_NEST && self.no_room() { self.too_deep(start); return self.pat_node(P::Err, start, [0; 2], 0) }
                 let bare = self.lx.tok != T::LParen;
                 let p = self.one_pattern();
                 self.nest -= 1;
@@ -243,6 +243,7 @@ impl<'a> Parser<'a> {
         let mut of = if first == T::SelfType { self.scope.this.clone() } else { param.map(|i| Type::Param(i as u8)) };
         while self.lx.tok == T::PathSep {
             self.lx.next();
+            if self.made.checking && self.lx.at_angle() { self.arguments(); if self.lx.tok != T::PathSep { break } self.lx.next() }
             if self.lx.tok != T::Ident && !crate::written::goes_up(&self.lx, &crate::written::path(&self.piece(start, end))) { self.stop_unsupported("this kind of path is not supported"); return None }
             if name[1] != 0 && let Some(t) = of.take() { of = Some(self.type_in(t, (start, name[2], end))?) }
             name[1] = end;
@@ -303,8 +304,9 @@ impl<'a> Parser<'a> {
         let base = self.tmp.len();
         let mut flags = 0;
         while self.lx.tok != T::RBrace && !self.fatal {
+            let given = self.given_here();
             let from = self.lx.start;
-            if self.lx.tok == T::DotDot {
+            if self.lx.tok == T::DotDot && given == 0 {
                 self.lx.next();
                 flags = OPEN;
                 if self.lx.tok != T::RBrace { self.unexpected("`}`"); }
@@ -325,6 +327,7 @@ impl<'a> Parser<'a> {
             };
             self.tmp.extend(field);
             self.tmp.push(p);
+            if given != 0 { self.settle(given, Place::PatternField) }
             if self.lx.tok == T::Comma { self.lx.next() } else if self.lx.tok != T::RBrace { self.unexpected("`,` or `}`"); }
         }
         self.lx.next();
@@ -347,7 +350,7 @@ impl<'a> Parser<'a> {
     pub(super) fn match_expr(&mut self) -> u32 {
         let start = self.lx.start;
         self.nest += 1;
-        if self.nest > MAX_NEST { return self.too_deep(start) }
+        if self.nest > MAX_NEST && self.no_room() { return self.too_deep(start) }
         self.lx.next();
         let of = self.cond();
         if self.lx.tok != T::LBrace { return self.unexpected("`{`") }
@@ -356,7 +359,8 @@ impl<'a> Parser<'a> {
         let base = self.tmp.len();
         let mut up = self.up(CF, &[of]);
         while self.lx.tok != T::RBrace && !self.fatal {
-            if self.lx.tok == T::Hash { self.stop_unsupported("attributes are not supported here; move `#[allow(..)]` to the enclosing function (other attributes have no replacement)"); }
+            let given = if self.strips() { self.given() } else { 0 };
+            if self.lx.tok == T::Hash { self.stop_unsupported("this attribute is not supported here; leave it out (`#[cfg(..)]` and those that only change warnings, such as `#[allow(..)]`, are supported)"); }
             while self.lx.tok == T::OuterDoc { self.lx.next() }
             let p = self.pattern(true);
             let mut guard = NONE;
@@ -366,8 +370,7 @@ impl<'a> Parser<'a> {
                 self.join(&mut up, guard);
             }
             self.expect(T::FatArrow, "`=>`");
-            let mut blocky = matches!(self.lx.tok, T::LBrace | T::If | T::While | T::For | T::Loop | T::Match | T::Lifetime | T::Open)
-                || self.lx.tok == T::OtherKw && text(&self.lx) == b"unsafe";
+            let mut blocky = matches!(self.lx.tok, T::LBrace | T::If | T::While | T::For | T::Loop | T::Match | T::Lifetime | T::Open) || self.is_unsafe_block();
             // As at the start of a statement, `{ .. } - 1` does not go on after the `}`.
             let body = if blocky {
                 let e = self.primary();
@@ -383,6 +386,7 @@ impl<'a> Parser<'a> {
                 _ if blocky => {}
                 _ => { self.unexpected("`,` or `}`"); }
             }
+            if given != 0 { self.settle(given, Place::Arm) }
         }
         self.lx.next();
         self.nest -= 1;
@@ -413,7 +417,8 @@ impl<'a> Parser<'a> {
         let mut up = self.up(CF, &[of]);
         let mut guard = NONE;
         if self.lx.tok == T::If { self.lx.next(); guard = self.guard(); self.join(&mut up, guard) }
-        if self.lx.tok == T::Comma { self.lx.next() }
+        self.ends();
+        if self.lx.tok == T::Comma { self.lx.next(); self.ends() }
         self.expect(T::RParen, "`)`");
         self.in_cond = cond;
         let end = self.lx.prev_end;

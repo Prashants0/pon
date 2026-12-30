@@ -2,6 +2,8 @@
 //! Data only: no crate-specific logic belongs here.
 use std::sync::Arc;
 
+pub mod table;
+
 /// Per compilation. Workers inherit the requesting engine's policy and
 /// suspended test jobs restore theirs before linking another test.
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
@@ -166,6 +168,7 @@ pub enum Inst {
     /// Rust `as`: truncate, or extend by the SOURCE type's signedness. Bool to int is 0/1.
     /// From F64: round toward zero, saturate at the limits of `to`, NaN gives 0.
     /// To F64: round to nearest even. Never between Bool and F64.
+    /// From Usize to Usize it changes nothing, and says that this is an address or a length: less than 2^63.
     Cast { from: Ty, to: Ty, a: Value },
     Float { op: FloatOp, ty: Ty, a: Value },
     /// Fused multiply-add: `a * b + c` with a single rounding (`F32` or `F64`).
@@ -304,7 +307,11 @@ pub struct IrFn {
     pub slots: Vec<Slot>,
     /// What the types of reference parameters say about memory.
     pub promises: Vec<Promise>,
-    /// UTF-8 without NUL bytes; no terminator included.
+    /// A load finds what was written there with the same type, or by a copy. Otherwise its value is any, but with this it depends
+    /// on the last store or copy to those bytes, of whatever type that is: the function handles enums in which the variants
+    /// have different things at one place. It says no more than that, as passes make other types of loads and stores.
+    pub mixes: bool,
+    /// UTF-8, no terminator included. Only those of `Inst::StrAddr` may contain NUL.
     pub strs: Vec<String>,
     pub tables: Vec<Arc<Table>>,
 }

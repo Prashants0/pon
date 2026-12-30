@@ -48,7 +48,7 @@ impl Builder {
                 insts: vec![],
                 blocks: vec![],
                 slots: vec![],
-                promises: vec![],
+                promises: vec![], mixes: false,
                 strs: vec![], tables: vec![],
             },
             blocks: vec![],
@@ -96,7 +96,12 @@ impl Builder {
         self.line += 1;
         Pos { line: self.line, col: self.line * 7 % 90 + 1 }
     }
-    pub fn push(&mut self, i: Inst) -> Value {
+    pub fn push(&mut self, mut i: Inst) -> Value {
+        // It says that the number is not that high.
+        if let Inst::Cast { from: Ty::Usize, to: Ty::Usize, a } = &mut i {
+            let most = self.konst(Ty::Usize, i64::MAX);
+            *a = self.push(Inst::Bin { op: BinOp::And, ty: Ty::Usize, a: *a, b: most, trap: false, pos: Pos::default() });
+        }
         self.next_value += 1;
         self.blocks[self.current].0.push((self.next_value - 1, i));
         Value(self.next_value - 1)

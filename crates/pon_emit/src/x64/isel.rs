@@ -1025,7 +1025,7 @@ fn fold_loads(
                     }
                 }
                 Op::Param | Op::Const(_) | Op::SlotAddr(_) | Op::StrAddr(_) | Op::TableAddr(_)
-                | Op::FnAddr(_) | Op::Load { .. } | Op::Cmp { .. } | Op::Cast(_) | Op::Not(_)
+                | Op::FnAddr(_) | Op::Load { .. } | Op::Cmp { .. } | Op::Cast(_) | Op::Bits(_) | Op::Not(_)
                 | Op::Neg { .. } | Op::Select { .. } | Op::Bounds { .. } | Op::MulHi { .. }
                 | Op::DivUnchecked { .. } | Op::RemUnchecked { .. } | Op::Rotate { .. }
                 | Op::Bit { .. } => {}
@@ -1847,6 +1847,11 @@ impl<'a> XSel<'a> {
                 self.push_xop(XOp::Cast { from, to: ty }, d, ra, NONE, NONE, 0, 0);
                 // The operand has to be extended first.
                 self.is.code.last_mut().unwrap().n = self.dirty[a.0 as usize] as u32;
+            }
+            Op::Bits(a) => {
+                let d = self.vreg(v);
+                let ra = self.vreg(a);
+                self.push_xop(XOp::Bits { to_float: ty.is_float(), wide: ty.size() == 8 }, d, ra, NONE, NONE, 0, 0);
             }
             Op::Select { cond, a, b } => {
                 let d = self.vreg(v);

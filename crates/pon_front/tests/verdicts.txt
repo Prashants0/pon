@@ -242,7 +242,7 @@ syntax | fn f(){ /// a\Rb\N f(); }
 syntax | fn f(){ println!("a\Rb"); }
 bad-escape | fn f(){ println!("a\x80"); }
 bad-escape | fn f(){ println!("a\u{d800}"); }
-rust unsupported | fn f(){ println!("a\u{0_041}\0"); }
+ok | fn f(){ println!("a\u{0_041}\0"); }
 bad-escape | fn f(){ println!("a\q"); }
 ok | ﻿fn f(){ }
 ok | #!/usr/bin/env x\Nfn f(){ }
@@ -328,7 +328,7 @@ type-mismatch | fn f(x:u32){ return 1 }
 ok | fn f(x:u32){;;;}
 missing-semicolon | fn f(x:u32){ let x = x; ; let y }
 ok | fn f(x:u32)->u32{ let y = {let z = 5; z}; y + x; y }
-rust unsupported | fn f(x:u32){ println! ("a"); println!["a"]; println!{"a"} println!{"a"}; }
+ok | fn f(x:u32){ println! ("a"); println!["a"]; println!{"a"} println!{"a"}; }
 ok | fn f(x:u32){ println!("{x}", ); println!("{}", x = 1); }
 ok | fn f(x:u32){ println!("{y}", y = 1); }
 not-printable | fn f(x:u32){ println!("{f}"); }
@@ -439,7 +439,7 @@ bad-main | fn main()->i32{ 5 }
 rust bad-test | #[test] fn t()->i32{ 5 }
 ok | #[derive(Debug)] struct S;
 ok | #[allow(unused)] fn f(){}
-rust unsupported | #![allow(unused)]\Nfn f(){}
+ok | #![allow(unused)]\Nfn f(){}
 ok | fn f(){ for i in 0..10 { } }
 ok | fn f(){ match 5 { _ => {} } }
 ok | fn f(){ 'a: loop { break 'a; } }

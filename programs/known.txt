@@ -2,21 +2,6 @@ found/sa08 on purpose: Rust promises no exact last digit of this function, and `
 found/sa09 on purpose, as sa08
 found/sb03 on purpose, as sa08
 found/sb04 on purpose, as sa08; x * x for `powf(x, 2.0)` is still to come, because it is faster
-found/ue02 cleanup on panics, being repaired
-found/ue06 cleanup on panics, being repaired
-found/ue07 cleanup on panics, being repaired
-found/ue08 cleanup on panics, being repaired
-found/ue09 cleanup on panics, being repaired
-found/ue10 cleanup on panics, being repaired
-found/ue11 cleanup on panics, being repaired
-found/ue12 cleanup on panics, being repaired
-found/ue13 cleanup on panics, being repaired
-found/ue14 cleanup on panics, being repaired
-found/ue15 cleanup on panics, being repaired
-found/ue16 cleanup on panics, being repaired
-found/ue18 cleanup on panics, being repaired
-found/ue19 cleanup on panics, being repaired
-found/ue21 cleanup on panics, being repaired
 found/kg13 refused: a function pointer in an implementation that takes less than the one in the trait
 found/by05 refused: `as_mut` on a `&mut String`, being repaired
 found/km01 accepted: what always fails, where the number is a variant of an enum in a constant
@@ -25,8 +10,14 @@ found/mn07 text that a macro throws away and that Rust refuses, being repaired
 found/mn08 text that a macro throws away and that Rust refuses, being repaired
 found/za31 accepted: what always fails after a `return` that never runs
 found/za32 accepted: what always fails, where a method took the part by value before
-found/za33 accepted: what always fails, where `matches!` looked at the part before
 found/za34 accepted: what always fails, where the whole comes out of a `loop` or a block with a label
-found/za35 accepted: what always fails in both ways of an `if !..`
-found/za36 accepted: what always fails, where another way does `continue`
 found/za39 accepted: what always fails, in a struct near 1024 bytes whose size depends on the order that rustc gives the fields
+found/za43 accepted: what always fails, in a struct with a `#[repr(..)]`, of whose parts nothing is taken for known
+found/za53 accepted: what always fails, in a loop whose condition is a `match` of the same variable
+found/za54 accepted: what always fails, after an `if !flag { return; }`
+found/za55 accepted: what always fails, in the `else` of an `if` with a `continue`
+found/za56 accepted: what always fails, behind a condition of several parts with a `!`
+found/za62 accepted: `#[forbid(..)]` before a `match` of a closure with a written result does not reach into the arms
+found/za64 refused: the same with `#[allow(..)]`, which does not reach into the arms either
+found/zb51 a map asks a hasher of the program for fewer hashes when it gets another size, because it keeps them; being repaired
+found/yh01 refused: a constant made by a function whose parameter is of a type that needs that constant for its own size

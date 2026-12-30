@@ -133,7 +133,7 @@ ok | struct D(i32); impl Drop for D { fn drop(&mut self) { println!("d"); } }  s
 rust unsupported | struct D(i32); impl Drop for D { fn drop(&mut self) { println!("d"); } }  static X: i32 = { let _x: Option<D> = None; 2 }; fn main() { println!("{:?}", X); }
 ok | struct D(i32); impl Drop for D { fn drop(&mut self) { println!("d"); } }  static X: &[D] = &[D(1), D(2)]; fn main() { println!("{:?}", X.len()); }
 rust unsupported | static X: &Vec<i32> = &Vec::new(); fn main() { println!("{:?}", X.len()); }
-rust unsupported | static X: Vec<i32> = vec![]; fn main() { println!("{:?}", X.len()); }
+rust not-constant | static X: Vec<i32> = vec![]; fn main() { println!("{:?}", X.len()); }
 rust unsupported | static X: &String = &String::new(); fn main() { println!("{:?}", X.len()); }
 unsupported | static X: String = String::from("a"); fn main() { println!("{:?}", X.len()); }
 unsupported | static X: usize = String::new().len(); fn main() { println!("{:?}", X); }
@@ -169,7 +169,7 @@ unsupported | static X: &[i32] = &[1, 2, 3][1..]; fn main() { println!("{:?}", X
 ok | static X: Option<i32> = { let a = [1, 2]; a.first().copied() }; fn main() { println!("{:?}", X); }
 missing-trait | static X: Box<dyn Fn() -> i32> = Box::new(|| 1); fn main() { println!("{:?}", X()); }
 not-constant | static X: std::collections::HashMap<i32, i32> = std::collections::HashMap::new(); fn main() { println!("{:?}", X.len()); }
-rust unsupported | static X: std::collections::VecDeque<i32> = std::collections::VecDeque::new(); fn main() { println!("{:?}", X.len()); }
+rust not-constant | static X: std::collections::VecDeque<i32> = std::collections::VecDeque::new(); fn main() { println!("{:?}", X.len()); }
 missing-trait | static X: Option<std::rc::Rc<i32>> = None; fn main() { println!("{:?}", X); }
 ok | fn main() { let r: &'static i32 = &-5; println!("{:?}", r); }
 borrowed-too-short | fn main() { let r: &'static [i32] = &mut [1]; println!("{:?}", r); }

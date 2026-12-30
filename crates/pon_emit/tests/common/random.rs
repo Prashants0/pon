@@ -118,6 +118,8 @@ struct Gen<'a> {
 
 impl Gen<'_> {
     fn push(&mut self, op: Op, ty: Ty) -> Value {
+        // A promise, which is gone before code is made.
+        if let Op::Cast(a) = op && ty == Ty::Usize && self.f.ty(a) == ty { return a }
         self.f.nodes.push(Node { op, ty });
         let v = Value(self.f.nodes.len() as u32 - 1);
         self.f.blocks[self.cur].nodes.push(v);
@@ -397,6 +399,13 @@ impl Gen<'_> {
                 let loc = self.loc();
                 self.push(Op::Bin { op, a, b, trap, loc }, ty)
             }
+            9 if bits == 64 && self.r.one_in(3) => {
+                // Which bits a NaN has is not fixed, so there is none here.
+                let (a, one) = (self.operand(Ty::F64, d), self.push(Op::Const(1f64.to_bits()), Ty::F64));
+                let cond = self.push(Op::Cmp { op: CmpOp::Eq, a, b: a }, Ty::Bool);
+                let a = self.push(Op::Select { cond, a, b: one }, Ty::F64);
+                self.push(Op::Bits(a), ty)
+            }
             9 => { let a = self.operand(ty, d); self.push(Op::Not(a), ty) }
             10 if ty.is_signed() => { let (a, loc) = (self.operand(ty, d), self.loc()); self.push(Op::Neg { a, trap, loc }, ty) }
             10..13 => { let t = self.any(); let a = self.operand(t, d); self.push(Op::Cast(a), ty) }
@@ -420,6 +429,7 @@ impl Gen<'_> {
                 let a = self.operand(ty, d);
                 self.push(Op::Float { op, a }, ty)
             }
+            17 if self.r.one_in(2) => { let t = self.r.pick(&[Ty::I64, Ty::U64, Ty::Usize]); let a = self.operand(t, d); self.push(Op::Bits(a), ty) }
             17..20 => { let t = if self.r.one_in(12) { ty } else { self.r.pick(&INTS) }; let a = self.operand(t, d); self.push(Op::Cast(a), ty) }
             20 | 21 => { let (cond, a, b) = (self.operand(Ty::Bool, d), self.operand(ty, d), self.operand(ty, d)); self.push(Op::Select { cond, a, b }, ty) }
             22 if self.calls => {
@@ -569,7 +579,7 @@ pub fn function(r: &mut Rng, sym: u32, sigs: &[Signature], layouts: &[Layout], r
     let pressure = r.one_in(3);
     let (many, width) = (r.one_in(5), r.pick(&[2, 5, 12]));
     let mut g = Gen {
-        f: Func { raw_access: false, sym: SymId(sym), ret, nodes: vec![], pool: vec![], blocks: vec![], slots: vec![], promises: vec![], strs: STRS.map(String::from).to_vec(), tables: vec![] },
+        f: Func { raw_access: false, sym: SymId(sym), ret, nodes: vec![], pool: vec![], blocks: vec![], slots: vec![], promises: vec![], mixes: false, strs: STRS.map(String::from).to_vec(), tables: vec![] },
         sigs, layouts, memory: vec![], scope: vec![], cur: 0, trappy: r.one_in(3), calls: !r.one_in(3), pressure, floaty, line: 0, r,
     };
     for b in 0..succ.len() {

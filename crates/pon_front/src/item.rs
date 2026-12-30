@@ -1,6 +1,6 @@
 //! The parts of items that are not code: attributes, signatures, fields and
 //! variants, constants and written types. `scan` and `lower_fn` share them.
-use crate::certain::{PANICS, TOO_LARGE};
+use crate::certain::{CUT, FORBIDS, PANICS, TOO_LARGE, UNSAFE, UNSAFE_OPS};
 use crate::lex::{self, Lexer, T};
 use crate::marks;
 use crate::modules::{Modules, SEP};
@@ -59,14 +59,18 @@ pub struct Attrs { pub test: bool, pub inline: bool, pub derive: Option<(u32, u3
     /// `#[should_panic]`, and the text that the message must have in it, or an empty place.
     pub panics: Option<(u32, u32)>,
     pub deprecated: bool,
-    /// Which errors of `certain` may stay: see `Item::allows`.
-    pub allows: u8,
+    /// `#[track_caller]`
+    pub tracked: bool,
+    /// See `Item::allows`.
+    pub allows: u16,
+    /// What an attribute says is no error, whatever others say of it.
+    pub allowing: u16,
     /// The place of `#[non_exhaustive]`.
     pub unfinished: Option<(u32, u32)>,
 }
 impl Attrs {
     /// Do they say nothing but what matters to warnings, tools and readers?
-    pub fn harmless(&self) -> bool { !self.test && !self.inline && !self.testing && !self.ignored && self.derive.is_none() && self.repr.at.is_none() && self.panics.is_none() && self.unfinished.is_none() && self.allows == 0 }
+    pub fn harmless(&self) -> bool { !self.test && !self.inline && !self.tracked && !self.testing && !self.ignored && self.derive.is_none() && self.repr.at.is_none() && self.panics.is_none() && self.unfinished.is_none() }
 }
 /// What `#[repr(..)]` says of a type. Only the type of the numbers of an enum changes what a program does.
 #[derive(Default, Clone, Copy)]
@@ -82,6 +86,8 @@ const CLEAR: u8 = 4;
 /// From where something can be seen: only its own module, everywhere, everywhere in the file, or the module around.
 #[derive(Clone, Copy, PartialEq, Default, Debug)]
 pub enum Open { #[default] No, All, File, Above }
+
+#[inline(always)]
 
 pub fn text<'a>(lx: &Lexer<'a>) -> &'a [u8] { &lx.src[lx.start as usize..lx.end as usize] }
 fn shown(s: &[u8]) -> std::borrow::Cow<'_, str> { String::from_utf8_lossy(s) }
@@ -103,7 +109,7 @@ pub fn unexpected(lx: &Lexer, wanted: &str) -> Diag {
             });
             diag_fix("doc-comment", s, e, d, fix)
         }
-        T::Hash => diag("unsupported", s, e, "attributes are only supported before items and `let`; move `#[allow(..)]` to the enclosing function (other attributes have no replacement)".into()),
+        T::Hash => diag("unsupported", s, e, "this attribute is not supported here; leave it out (`#[cfg(..)]` and those that only change warnings, such as `#[allow(..)]`, are supported)".into()),
         t => {
             let reserved = t >= T::As && t <= T::OtherKw && wanted.ends_with("name");
             let word = if reserved { "the reserved word " } else { "" };
@@ -112,13 +118,26 @@ pub fn unexpected(lx: &Lexer, wanted: &str) -> Diag {
     }
 }
 
+/// `#![..]` about warnings, or documentation, where the items of a file or in braces begin. False if there is something else.
+#[cold]
+pub fn inner_attribute(lx: &mut Lexer, attrs: &mut Attrs) -> bool {
+    let before = lx.clone();
+    lx.next();
+    let is = lx.tok == T::Not && { lx.next(); lx.tok == T::LBracket } && {
+        lx.next();
+        (is_level(text(lx)) || text(lx) == b"doc") && harmless(lx, &mut vec![], attrs) && lx.tok == T::RBracket
+    };
+    if is { lx.next() } else { *lx = before }
+    is
+}
+
 /// `#[..]` with `#` as the current token. False after an error.
 pub fn attribute(lx: &mut Lexer, diags: &mut Vec<Diag>, attrs: &mut Attrs) -> bool {
     let start = lx.start;
     lx.next();
     if lx.tok != T::LBracket {
         diags.push(if lx.tok == T::Not {
-            diag("unsupported", start, lx.end, "inner attributes `#![..]` are not supported; put `#[allow(..)]` on each item instead (other inner attributes have no replacement)".into())
+            diag("unsupported", start, lx.end, "this `#![..]` is not supported; leave it out (those that only change warnings, such as `#![allow(..)]`, are supported)".into())
         } else {
             unexpected(lx, "`[`")
         });
@@ -130,7 +149,7 @@ pub fn attribute(lx: &mut Lexer, diags: &mut Vec<Diag>, attrs: &mut Attrs) -> bo
     lx.next();
     let name = text(lx);
     let mut ok = false;
-    let mut msg = "only `#[test]`, `#[inline]`, `#[inline(never)]`, `#[inline(always)]`, `#[allow(..)]`, `#[derive(..)]`, `#[repr(..)]`, `#[cfg(test)]`, `#[should_panic]`, `#[ignore]` and those for warnings and documentation, such as `#[must_use]`, are supported; other attributes have no replacement";
+    let mut msg = "only `#[test]`, `#[inline]`, `#[inline(never)]`, `#[inline(always)]`, `#[allow(..)]`, `#[derive(..)]`, `#[repr(..)]`, `#[cfg(test)]`, `#[should_panic]`, `#[ignore]`, `#[track_caller]` and those for warnings and documentation, such as `#[must_use]`, are supported; other attributes have no replacement";
     if matches!(name, b"test" | b"inline") {
         lx.next();
         ok = true;
@@ -143,6 +162,9 @@ pub fn attribute(lx: &mut Lexer, diags: &mut Vec<Diag>, attrs: &mut Attrs) -> bo
             lx.next();
         }
         if name == b"test" { attrs.test = true } else { attrs.inline = true }
+    } else if name == b"track_caller" {
+        lx.next();
+        (ok, attrs.tracked) = (true, true);
     } else if name == b"should_panic" {
         lx.next();
         let mut text = Some((0, 0));
@@ -162,7 +184,7 @@ pub fn attribute(lx: &mut Lexer, diags: &mut Vec<Diag>, attrs: &mut Attrs) -> bo
         ok = true;
     } else if name == b"cfg" {
         lx.next();
-        msg = "in `#[cfg(..)]`, only `test` is supported, for what is there only for tests";
+        msg = "this condition is not one that Pon can read; write it with names and texts in plain quotes, as in `#[cfg(target_os = \"linux\")]`";
         if lx.tok == T::LParen {
             lx.next();
             match condition(lx, 0).filter(|_| lx.tok == T::RParen) {
@@ -407,7 +429,7 @@ pub fn header(lx: &mut Lexer, diags: &mut Vec<Diag>, h: &mut Header) {
 impl Header<'_> {
     pub fn sig(&self) -> FnSig {
         let generics = if self.scope.gen_.is_empty() { None } else { Some(Arc::new(self.scope.gen_.clone())) };
-        FnSig { params: self.params.iter().map(|p| p.ty.clone()).collect(), ret: self.ret.clone(), has_self: self.has_self, danger: false, generics, body: None, fixed: None }
+        FnSig { params: self.params.iter().map(|p| p.ty.clone()).collect(), ret: self.ret.clone(), has_self: self.has_self, danger: false, generics, body: None, fixed: None, tracked: false }
     }
 }
 
@@ -566,7 +588,101 @@ fn given(lx: &mut Lexer, diags: &mut Vec<Diag>) -> Option<(u32, u32)> {
     lx.next();
     Some(at)
 }
-/// Is this, with its closing bracket, an attribute that `harmless` passes over?
+/// Is this, with what ends it, an attribute that `harmless` passes over, or one of a few more that say nothing where they
+/// may stand? `lx` is behind it then.
+pub fn says_nothing(lx: &mut Lexer) -> bool {
+    let (name, mut diags) = (text(lx), vec![]);
+    let mut next = lx.clone();
+    next.next();
+    match name {
+        b"macro_use" | b"macro_export" | b"track_caller" | b"no_std" => *lx = next,
+        b"should_panic" => {
+            let listed = next.tok == T::LParen;
+            if listed { next.next(); if text_word(&next) != b"expected" { return false } next.next() }
+            if (listed || next.tok == T::Eq) && given(&mut next, &mut diags).is_none() { return false }
+            if listed { if next.tok == T::Comma { next.next() } if next.tok != T::RParen { return false } next.next() }
+            *lx = next;
+        }
+        b"inline" => {
+            if next.tok == T::LParen { next.next(); if !matches!(text(&next), b"always" | b"never") { return false } next.next(); if next.tok != T::RParen { return false } next.next() }
+            *lx = next;
+        }
+        b"diagnostic" => {
+            while next.tok == T::PathSep { next.next(); if text_word(&next).is_empty() { return false } next.next() }
+            if next.tok == T::LParen { skip_group(&mut next) }
+            *lx = next;
+        }
+        b"crate_type" => {
+            if given(&mut next, &mut diags).is_none_or(|at| &lx.src[at.0 as usize..at.1 as usize] != b"\"bin\"") { return false }
+            *lx = next;
+        }
+        // More than Pon allows is only refused later.
+        b"recursion_limit" => {
+            let Some(at) = given(&mut next, &mut diags) else { return false };
+            if !std::str::from_utf8(&lx.src[at.0 as usize + 1..at.1 as usize - 1]).ok().and_then(|n| n.parse::<u32>().ok()).is_some_and(|n| n >= 128) { return false }
+            *lx = next;
+        }
+        _ => if !written(lx, &mut diags, &mut Attrs::default()) { return false },
+    }
+    ends(lx) && diags.is_empty()
+}
+/// Which errors of `certain` does an attribute name that says what is one? `lx` is at its name.
+pub fn levels(mut lx: Lexer) -> u16 {
+    if !is_level(text(&lx)) { return 0 }
+    let (mut of, mut depth) = (0, 0u32);
+    lx.next();
+    while !matches!(lx.tok, T::Eof | T::Bad) {
+        match lx.tok { T::LParen => depth += 1, T::RParen => depth = depth.saturating_sub(1), T::Ident => of |= lint(text(&lx)), _ => {} }
+        if depth == 0 { break }
+        lx.next();
+    }
+    of
+}
+pub fn is_level(name: &[u8]) -> bool { matches!(name, b"allow" | b"warn" | b"expect" | b"deny" | b"forbid") }
+pub fn lint(name: &[u8]) -> u16 {
+    match name {
+        b"arithmetic_overflow" => TOO_LARGE, b"unconditional_panic" => PANICS, b"overflowing_literals" => CUT, b"unsafe_code" => UNSAFE,
+        b"unsafe_op_in_unsafe_fn" | b"rust_2024_compatibility" => UNSAFE_OPS, _ => 0,
+    }
+}
+/// An attribute ends here, perhaps in `cfg_attr(..)`.
+fn ends(lx: &Lexer) -> bool { matches!(lx.tok, T::RBracket | T::Comma | T::RParen) }
+/// What `allow(..)` and the like say, from the name of that, on top of what stands around it: see `Item::allows`.
+fn lints(lx: &mut Lexer, diags: &mut Vec<Diag>, attrs: &mut Attrs) -> bool {
+    const TOOLS: [&[u8]; 7] = [b"clippy", b"rustfmt", b"rustdoc", b"rustc", b"miri", b"rust_analyzer", b"diagnostic"];
+    let name = text(lx);
+    let strict = matches!(name, b"deny" | b"forbid");
+    lx.next();
+    if lx.tok != T::LParen { return false }
+    lx.next();
+    while lx.tok != T::RParen {
+        let first = text_word(lx);
+        if first.is_empty() { return false }
+        let what = lint(first);
+        if strict {
+            attrs.allows &= !what;
+            if name == b"forbid" { attrs.allows |= what << FORBIDS }
+        } else {
+            if attrs.allows >> FORBIDS & what != 0 { return false }
+            attrs.allows |= what;
+            attrs.allowing |= what;
+        }
+        lx.next();
+        // Of what else is an error then, Pon knows too little. What is for other tools is none for rustc.
+        if strict && (what == 0 && first != b"reason" || first == b"rust_2024_compatibility") && lx.tok != T::PathSep { return false }
+        if first == b"reason" && lx.tok == T::Eq {
+            if given(lx, diags).is_none() { return false }
+            if lx.tok == T::Comma { lx.next() }
+            if lx.tok != T::RParen { return false }
+            break;
+        }
+        if lx.tok == T::PathSep && !TOOLS.contains(&first) { return false }
+        while lx.tok == T::PathSep { lx.next(); if text_word(lx).is_empty() { return false } lx.next() }
+        if lx.tok == T::Comma { lx.next() } else if lx.tok != T::RParen { return false }
+    }
+    lx.next();
+    true
+}
 pub fn is_harmless(attribute: &str) -> bool {
     let (mut lx, mut diags) = (Lexer::new(attribute, false), vec![]);
     lx.next();
@@ -575,36 +691,17 @@ pub fn is_harmless(attribute: &str) -> bool {
 /// Pass over the name and what follows of an attribute that is about warnings, of which there are none, or for tools and
 /// readers, up to the closing bracket. False if it is another one, or not written as Rust wants it.
 #[cold]
-fn harmless(lx: &mut Lexer, diags: &mut Vec<Diag>, attrs: &mut Attrs) -> bool {
-    const TOOLS: [&[u8]; 7] = [b"clippy", b"rustfmt", b"rustdoc", b"rustc", b"miri", b"rust_analyzer", b"diagnostic"];
+fn harmless(lx: &mut Lexer, diags: &mut Vec<Diag>, attrs: &mut Attrs) -> bool { written(lx, diags, attrs) && lx.tok == T::RBracket }
+fn written(lx: &mut Lexer, diags: &mut Vec<Diag>, attrs: &mut Attrs) -> bool {
     let (name, at) = (text(lx), (lx.start, lx.end));
-    let known = [&b"allow"[..], b"warn", b"expect", b"must_use", b"ignore", b"doc", b"deprecated", b"cold", b"automatically_derived", b"non_exhaustive", b"clippy", b"rustfmt"];
+    let known = [&b"allow"[..], b"warn", b"expect", b"deny", b"forbid", b"must_use", b"ignore", b"doc", b"deprecated", b"cold", b"automatically_derived", b"non_exhaustive", b"clippy", b"rustfmt"];
     if !known.contains(&name) { return false }
+    if is_level(name) { return lints(lx, diags, attrs) }
     lx.next();
     match name {
-        b"allow" | b"warn" | b"expect" => {
-            if lx.tok != T::LParen { return false }
-            lx.next();
-            while lx.tok != T::RParen {
-                let first = text_word(lx);
-                if first.is_empty() { return false }
-                attrs.allows |= match first { b"arithmetic_overflow" => TOO_LARGE, b"unconditional_panic" => PANICS, _ => 0 };
-                lx.next();
-                if first == b"reason" && lx.tok == T::Eq {
-                    if given(lx, diags).is_none() { return false }
-                    if lx.tok == T::Comma { lx.next() }
-                    if lx.tok != T::RParen { return false }
-                    break;
-                }
-                if lx.tok == T::PathSep && !TOOLS.contains(&first) { return false }
-                while lx.tok == T::PathSep { lx.next(); if text_word(lx).is_empty() { return false } lx.next() }
-                if lx.tok == T::Comma { lx.next() } else if lx.tok != T::RParen { return false }
-            }
-            lx.next();
-        }
         b"must_use" | b"ignore" => {
             if name == b"ignore" { attrs.ignored = true }
-            if lx.tok != T::RBracket && given(lx, diags).is_none() { return false }
+            if !ends(lx) && given(lx, diags).is_none() { return false }
         }
         b"doc" if lx.tok == T::LParen => {
             lx.next();
@@ -629,16 +726,16 @@ fn harmless(lx: &mut Lexer, diags: &mut Vec<Diag>, attrs: &mut Attrs) -> bool {
                     if lx.tok == T::Comma { lx.next() } else if lx.tok != T::RParen { return false }
                 }
                 lx.next();
-            } else if lx.tok != T::RBracket && given(lx, diags).is_none() { return false }
+            } else if !ends(lx) && given(lx, diags).is_none() { return false }
         }
         b"clippy" | b"rustfmt" => {
             if lx.tok != T::PathSep { return false }
             while lx.tok == T::PathSep { lx.next(); if text_word(lx).is_empty() { return false } lx.next() }
-            if lx.tok != T::RBracket && given(lx, diags).is_none() { return false }
+            if !ends(lx) && given(lx, diags).is_none() { return false }
         }
         _ => if name == b"non_exhaustive" { attrs.unfinished = Some(at) },
     }
-    lx.tok == T::RBracket
+    true
 }
 
 /// Read what is in the brackets of `#[repr(..)]`, up to the closing one, on top of what another says.
@@ -730,6 +827,7 @@ fn separated(lx: &mut Lexer, diags: &mut Vec<Diag>, before: usize, what: &str, c
 /// Pass over doc comments and attributes, of which the place of `#[default]` goes into `mark`. Is there another field or
 /// variant after them? None after an error.
 fn documented(lx: &mut Lexer, diags: &mut Vec<Diag>, what: &str, close: T, mark: &mut Option<(u32, u32)>) -> Option<bool> {
+    let mut old = false;
     let mut last = None;
     while matches!(lx.tok, T::OuterDoc | T::Hash) {
         let from = lx.start;
@@ -738,8 +836,9 @@ fn documented(lx: &mut Lexer, diags: &mut Vec<Diag>, what: &str, close: T, mark:
             *lx = rest;
             *mark = Some((from, lx.prev_end));
         } else {
-            let mut attrs = Attrs::default();
+            let mut attrs = Attrs { deprecated: old, ..Attrs::default() };
             if !attribute(lx, diags, &mut attrs) { return None }
+            old = attrs.deprecated;
             if !attrs.harmless() { diags.push(diag("unsupported", from, lx.prev_end, format!("this attribute on a {what} is not supported; put `#[allow(..)]` on the type (other attributes have no replacement)"))) }
         }
         last = Some((from, lx.prev_end));

@@ -98,6 +98,19 @@ pub fn dead(f: &mut Func) {
     DEAD.set(Some(s));
 }
 
+/// Take away what says that a value is an address or a length: no pass after this asks.
+pub fn unmark(f: &mut Func) {
+    let mark = |f: &Func, v: Value| crate::walk::marked(f, f.node(v).op, f.ty(v));
+    if !f.blocks.iter().flat_map(|b| &b.nodes).any(|&v| mark(f, v).is_some()) { return }
+    let mut rep = identity(f.nodes.len());
+    for b in 0..f.blocks.len() {
+        let mut nodes = std::mem::take(&mut f.blocks[b].nodes);
+        nodes.retain(|&v| if let Some(a) = mark(f, v) { rep[v.0 as usize] = a; false } else { true });
+        f.blocks[b].nodes = nodes;
+    }
+    rewrite(f, &rep);
+    recycle(rep);
+}
 /// Move the operations on two values that nothing else needs up to where the second one of them is made: from there on one
 /// register does for both. In `a || b || c || d` of conditions without branches, all four stand before the first `|`.
 pub fn soon(f: &mut Func) -> bool {
@@ -151,6 +164,86 @@ pub fn soon(f: &mut Func) -> bool {
     }
     SOON.set(Some(s));
     changed
+}
+
+/// How far `late` looks for what an address is made of.
+const MAX_CHAIN: u32 = 8;
+
+/// Read memory only behind the branch that asks for what is there. In `p.a == x && p.b == y` for a copy of a struct, both numbers
+/// were read before the first test. A read only moves down, past no write and no call, and stays behind what checks its address, to a
+/// block that is reached by this branch alone, and on from there. What is the same in all turns of a loop stays, as `hoist` can take that out.
+pub fn late(f: &mut Func) -> bool {
+    let is_read = |f: &Func, v: Value| matches!(f.node(v).op, Op::Load { .. });
+    if !f.blocks.iter().any(|b| matches!(b.term, Term::Branch { .. }) && b.nodes.iter().any(|&v| is_read(f, v))) { return false }
+    const MANY: u32 = NONE - 1;
+    let n = f.blocks.len();
+    // The only block that uses a value, how often it does, and the block that makes it.
+    let (mut at, mut uses, mut home) = (vec![NONE; f.nodes.len()], vec![0u32; f.nodes.len()], vec![NONE; f.nodes.len()]);
+    // The block that is the only way into one, or MANY.
+    let mut from = vec![NONE; n];
+    for (b, bl) in f.blocks.iter().enumerate() {
+        let mut each = |v: Value| {
+            let v = v.0 as usize;
+            uses[v] += 1;
+            at[v] = if at[v] == NONE || at[v] == b as u32 { b as u32 } else { MANY };
+        };
+        for &v in &bl.nodes { f.node(v).op.operands(&f.pool, &mut each) }
+        for_term(&bl.term, each);
+        for v in bl.params.iter().chain(&bl.nodes) { home[v.0 as usize] = b as u32 }
+        for e in bl.term.edges() { let w = &mut from[e.to.0 as usize]; *w = if *w == NONE { b as u32 } else { MANY } }
+    }
+    let mut loops: Option<Loops> = None;
+    let mut moved: Vec<Value> = vec![];
+    let mut changed = false;
+    for b in 0..n as u32 {
+        let Term::Branch { then, els, .. } = &f.blocks[b as usize].term else { continue };
+        let sides = [then.to.0, els.to.0];
+        if !sides.iter().any(|&s| from[s as usize] == b) || !f.blocks[b as usize].nodes.iter().any(|&v| is_read(f, v)) { continue }
+        // The side that leads to a block, if nothing else does. It moves on from there when it is the turn of that side.
+        let side = |mut to: u32| {
+            for _ in 0..MAX_CHAIN { if to >= MANY { return None } let up = from[to as usize]; if up == b { return Some(to) } to = up }
+            None
+        };
+        let mut written = false;
+        for i in (0..f.blocks[b as usize].nodes.len()).rev() {
+            let v = f.blocks[b as usize].nodes[i];
+            let op = f.node(v).op;
+            written |= op.writes();
+            let user = at[v.0 as usize];
+            if user == b { continue }
+            let Some(to) = side(user) else { continue };
+            match op {
+                Op::Load { addr, .. } if !written => {
+                    let loops = loops.get_or_insert_with(|| { let preds = Preds::new(f); Loops::new(n, &preds, &Dom::new(n, &preds)) });
+                    let l = loops.of[b as usize];
+                    if l != NONE && !varies(f, &home, loops, l, addr, MAX_CHAIN) { continue }
+                }
+                // What was read as another type.
+                Op::Cast(a) | Op::Bits(a) if uses[a.0 as usize] == 1 && is_read(f, a) && home[a.0 as usize] == b => at[a.0 as usize] = user,
+                _ => continue,
+            }
+            home[v.0 as usize] = to;
+            moved.push(v);
+        }
+        if moved.is_empty() { continue }
+        changed = true;
+        f.blocks[b as usize].nodes.retain(|v| home[v.0 as usize] == b);
+        for s in sides {
+            let mine: Vec<Value> = moved.iter().rev().copied().filter(|v| home[v.0 as usize] == s).collect();
+            if !mine.is_empty() { f.blocks[s as usize].nodes.splice(0..0, mine); }
+        }
+        moved.clear();
+    }
+    changed
+}
+/// Does an address change from turn to turn of loop `l`? If it is not clear, it does not.
+fn varies(f: &Func, home: &[u32], loops: &Loops, l: u32, v: Value, left: u32) -> bool {
+    if left == 0 || !loops.within(loops.of[home[v.0 as usize] as usize], l) { return false }
+    let op = f.node(v).op;
+    if matches!(op, Op::Param | Op::Load { .. } | Op::Call { .. } | Op::CallAt { .. } | Op::CallC { .. }) { return true }
+    let mut any = false;
+    op.operands(&f.pool, |a| any |= varies(f, home, loops, l, a, left - 1));
+    any
 }
 
 /// Remove writes that a later one in the same block covers, before anything can

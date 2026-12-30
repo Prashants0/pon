@@ -205,7 +205,7 @@ impl Flow<'_, '_, '_> {
             // Only what the text names can be kept for itself.
             let named = |n: usize| n == 0 || nodes.iter().any(|(id, r, s)| *r == root && (s[..] == steps[..n] || steps[n - 1] == DEREF && s[..] == steps[..n - 1] && (self.is_ref(*id) || self.c.ty(*id) == REF_STR)));
             let n = (0..=steps.len()).rev().find(|n| named(*n)).unwrap_or(0);
-            let how = match how { How::Read | How::Dead => Hold::Ref, How::Reserve | How::Take | How::Write => Hold::Mut, How::Move => Hold::Value };
+            let how = match how { How::Read | How::Length | How::Dead => Hold::Ref, How::Reserve | How::Take | How::Write => Hold::Mut, How::Move => Hold::Value };
             // rustc takes just the field that a pattern is about, but all of an enum or array.
             if n < steps.len() && steps[n] != DEREF {
                 let t = types_at(self.c, self.tt, root, &steps[..n])[n];
@@ -300,7 +300,7 @@ impl Flow<'_, '_, '_> {
         if self.node(body).kind != K::Call { return None }
         let (params, ret) = self.tt.called_as(t)?;
         let types = self.tt.parts(self.tt.vars.settle(params), T::Tuple).to_vec();
-        let made = self.calls.get(&body).map(|i| &self.c.calls[*i]).map(|c| (c.sym, c.env.clone()));
+        let made = self.call_at(body).map(|c| (c.sym, c.env.clone()));
         let (sym, env) = self.tt.of_trait(made.unwrap_or((SymId(self.node(body).a), vec![])));
         let f = self.tt.sigs.function(sym)?;
         let g = f.generics.as_deref();
@@ -353,7 +353,7 @@ impl Flow<'_, '_, '_> {
             if all.len() == self.slots(params) { self.annotate(&given, ret, n, &mut all) }
         } else if i.named {
             // It is what the function declares, if anybody can say that.
-            let made = self.calls.get(&i.body).map(|k| &self.c.calls[*k]).map(|c| (c.sym, c.env.clone()));
+            let made = self.call_at(i.body).map(|c| (c.sym, c.env.clone()));
             let bits = self.tt.own_lives(self.p, i, made).unwrap_or(0);
             return (0..self.slots(params) + self.slots(ret)).map(|k| if k < 16 { (bits >> (4 * k)) as u32 & 15 } else { 0 }).collect();
         } else {
@@ -535,7 +535,8 @@ impl Flow<'_, '_, '_> {
 
     /// A closure as a value: what it keeps is taken now.
     pub(super) fn made_closure(&mut self, id: u32, n: Node) -> Val {
-        let i = &self.c.inner[n.c as usize];
+        // One with a fault around it may never have been looked at.
+        let Some(i) = self.c.inner.get(n.c as usize) else { self.unknown((n.start, n.end)); return NO };
         let parts: Vec<(u32, u32)> = i.keeps.iter().enumerate().map(|(k, keep)| (keep.node, k as u32)).collect();
         let v = self.collect(self.c.ty(id), &parts, (n.start, n.end));
         // Whoever calls it must have such values, but a lifetime from here cannot be `'static` only because of that.

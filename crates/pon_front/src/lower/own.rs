@@ -544,8 +544,7 @@ impl Lower<'_, '_, '_> {
                 }
                 if ways.is_empty() { return }
                 cases.push((shape.ways.len() as i128, i128::MAX, done));
-                let tag = self.load(*p, shape.tag);
-                self.branch_on(tag, shape.tag, cases);
+                self.branch_ways(*p, &shape, cases);
                 for (label, way, (first, count)) in ways {
                     self.place_label(label);
                     if let Some((_, sub)) = custom.iter().find(|(w, _)| *w == way) {
@@ -677,8 +676,8 @@ impl Lower<'_, '_, '_> {
     pub(super) fn for_ways(&mut self, p: Place, t: Tv, wanted: impl Fn(&Self, Tv) -> bool, mut each: impl FnMut(&mut Self, (u32, u32))) {
         self.tt.touch_parts(t);
         let shape = self.shape(t);
-        if shape.tag == Ty::Unit {
-            for &way in &shape.ways { each(self, way) }
+        if let Coding::One(way) = shape.coding {
+            if let Some(&way) = shape.ways.get(way as usize) { each(self, way) }
             return;
         }
         let done = self.label();
@@ -692,36 +691,13 @@ impl Lower<'_, '_, '_> {
         if ways.is_empty() { return }
         // One that has been moved away may have a number that none has.
         cases.push((shape.ways.len() as i128, i128::MAX, done));
-        let tag = self.load(p, shape.tag);
-        self.branch_on(tag, shape.tag, cases);
+        self.branch_ways(p, &shape, cases);
         for (label, way) in ways {
             self.place_label(label);
             each(self, way);
             self.jump(done);
         }
         self.place_label(done);
-    }
-    /// Make what is at `p` that variant, whose fields are written next. Only values with many
-    /// scalars are always copied as a whole, so the others get those that it does not have too.
-    pub(super) fn set_way(&mut self, p: Place, t: Tv, way: u32) {
-        let shape = self.shape(t);
-        let v = self.constant(shape.tag, way as u64);
-        self.store(p, shape.tag, v);
-        self.set_mark(p, &shape);
-        if matches!(p, Place::Locals(_) | Place::Zero) || !shape.varies() || shape.layout.scalars > BY_SCALARS { return }
-        let mut own = vec![];
-        let (first, count) = shape.ways[way as usize];
-        for part in &shape.parts[first as usize..][..count as usize] { self.tt.scalars(&self.c.vars, part.ty, part.off, &mut own) }
-        for (i, (ty, off)) in self.scalars(t).into_iter().enumerate().skip(1) {
-            if own.iter().any(|o| o.1 == off) { continue }
-            let zero = self.constant(ty, 0);
-            self.store(Self::part(p, off, i as u32), ty, zero);
-        }
-    }
-    /// Whether an `Option` is a `Some`, or a `Result` an `Err`.
-    pub(super) fn second(&mut self, p: Place) -> Value {
-        let (a, b) = (self.load(p, Ty::U8), self.constant(Ty::U8, 0));
-        self.emit(Inst::Cmp { op: CmpOp::Ne, ty: Ty::U8, a, b })
     }
     /// Go to `some` if the String or vector at `p` has memory. That block begins.
     fn if_owner(&mut self, p: Place, some: Label, none: Label) {
@@ -798,18 +774,7 @@ impl Lower<'_, '_, '_> {
                 let zero = self.constant(Ty::Usize, 0);
                 return self.set_word(p, 0, zero);
             }
-            if shape.tag != Ty::Unit {
-                // Let it be a variant that owns nothing, or none at all.
-                let free = |w: &(u32, u32)| !shape.parts[w.0 as usize..][..w.1 as usize].iter().any(|p| self.tt.owns(&self.c.vars, p.ty));
-                let way = shape.ways.iter().position(free).unwrap_or(shape.ways.len());
-                let v = self.constant(shape.tag, way as u64);
-                return self.store(p, shape.tag, v);
-            }
-            for i in 0..shape.parts.len() as u32 {
-                let (p, t) = self.field(p, t, i);
-                self.forget_parts(p, t);
-            }
-            return;
+            return self.forget_way(p, t, &shape);
         }
         let Some(d) = self.tt.get(t) else { return };
         if d.kind != Kind::Array {
@@ -823,21 +788,31 @@ impl Lower<'_, '_, '_> {
         }
         let mut owners = vec![];
         self.owners(d.elem, 0, &mut owners);
-        for off in owners {
-            let args = vec![self.address(Self::part(p, off, 0)), self.constant(Ty::Usize, d.len), self.constant(Ty::Usize, e.size)];
-            self.run(f::forget, args, Ty::Unit);
+        for (off, number) in owners {
+            let mut args = vec![self.address(Self::part(p, off, 0)), self.constant(Ty::Usize, d.len), self.constant(Ty::Usize, e.size)];
+            let Some((n, ty)) = number else { self.run(f::forget, args, Ty::Unit); continue };
+            args.extend([self.constant(Ty::U64, n), self.constant(Ty::Usize, ty.size() as u64)]);
+            self.run(f::forget_as, args, Ty::Unit);
         }
     }
-    /// Offsets of what says whether the Strings, vectors and the like in a value own something, of all variants.
-    fn owners(&self, t: Tv, off: u32, out: &mut Vec<u32>) {
+    /// Offsets of what says whether the Strings, vectors and the like in a value own something, of all variants. Zero says
+    /// no, or that number for an enum with values that cannot say it.
+    fn owners(&self, t: Tv, off: u32, out: &mut Vec<(u32, Option<(u64, Ty)>)>) {
         let t = self.c.vars.settle(t);
         if self.is_marked(t) { return }
-        if self.has_own(t, Known::Drop) { out.push(off) } else if t >= STRUCT && t < DEF || self.tt.is_compound(t) {
-            for f in &self.shape(t).parts { self.owners(f.ty, off + f.off, out) }
+        if self.has_own(t, Known::Drop) { out.push((off, None)) } else if t >= STRUCT && t < DEF || self.tt.is_compound(t) {
+            let shape = self.shape(t);
+            let mut parts = 0..shape.parts.len();
+            if shape.tag != Ty::Unit && self.tt.has_droppers() && shape.parts.iter().any(|f| self.tt.is_silent(&self.c.vars, f.ty)) {
+                let (number, way) = self.gone_way(&shape);
+                out.push((off + shape.tag_at.0, Some((number, shape.tag))));
+                parts = way.map_or(0..0, |w| { let (first, count) = shape.ways[w as usize]; first as usize..(first + count) as usize });
+            }
+            for f in &shape.parts[parts] { self.owners(f.ty, off + f.off, out) }
         } else if let Some(d) = self.tt.get(t) {
             match d.kind {
                 Kind::Array => { let e = self.layout(d.elem); for i in 0..d.len { self.owners(d.elem, off + (i * e.size) as u32, out) } }
-                Kind::Vec | Kind::String => out.push(off + 8),
+                Kind::Vec | Kind::String => out.push((off + 8, None)),
                 _ => {}
             }
         }
@@ -1106,8 +1081,36 @@ impl Lower<'_, '_, '_> {
                 return self.same_bytes(a, b, size);
             }
         }
+        if t == other && let Some(way) = self.only_way(t) { return self.equal_at_once(a, b, t, way) }
         let (a, b) = (self.stable(a, CF), self.stable(b, CF));
         self.joined(|l, no| l.compare(a, b, (t, other), no, ne))
+    }
+    /// Of an enum that is small enough to compare without branches: the only variant that has something in it.
+    fn only_way(&self, t: Tv) -> Option<u32> {
+        if t < STRUCT || !self.tt.is_compound(t) && self.tt.as_struct(t).is_none() || self.layout(t).scalars > BY_SCALARS || self.tt.custom(&self.c.vars, t, Known::PartialEq) { return None }
+        let shape = self.shape(t);
+        if shape.tag == Ty::Unit { return None }
+        let has = |w: &(u32, u32)| shape.parts[w.0 as usize..][..w.1 as usize].iter().any(|p| self.layout(p.ty).scalars > 0);
+        let way = shape.ways.iter().position(has)?;
+        (!shape.ways[way + 1..].iter().any(has) && shape.parts.iter().all(|p| self.is_flat(p.ty))).then_some(way as u32)
+    }
+    /// The tags are the same, and they say that there is nothing more, or that is the same too.
+    fn equal_at_once(&mut self, a: Place, b: Place, t: Tv, way: u32) -> Value {
+        let (a, b, shape) = (self.once(a), self.once(b), self.shape(t));
+        let list = self.scalars(t);
+        let one = |l: &mut Self, i: usize| {
+            let (ty, off) = list[i];
+            let (a, b) = (l.load(Self::part(a, off, i as u32), ty), l.load(Self::part(b, off, i as u32), ty));
+            l.emit(Inst::Cmp { op: CmpOp::Eq, ty, a, b })
+        };
+        let tag = shape.tag_at.1 as usize;
+        let same = one(self, tag);
+        let rest: Vec<Value> = (0..list.len()).filter(|i| *i != tag).map(|i| one(self, i)).collect();
+        let Some(all) = rest.into_iter().reduce(|x, y| self.plain(BinOp::And, Ty::Bool, x, y)) else { return same };
+        let there = self.is_way(b, &shape, way);
+        let none = self.emit(Inst::Not { ty: Ty::Bool, a: there });
+        let all = self.plain(BinOp::Or, Ty::Bool, none, all);
+        self.plain(BinOp::And, Ty::Bool, same, all)
     }
     fn same_bytes(&mut self, a: Place, b: Place, size: Value) -> Value {
         let (a, b) = (self.address(a), self.address(b));
@@ -1156,7 +1159,7 @@ impl Lower<'_, '_, '_> {
             return self.compare(a, b, (x, y), no, ne);
         }
         let l = self.layout(s);
-        if self.is_flat(s) && s == t && (l.scalars <= SHORT || self.dense(s) == Some(l.size)) {
+        if s == t && (self.is_flat(s) && (l.scalars <= SHORT || self.dense(s) == Some(l.size)) || self.only_way(s).is_some()) {
             let cond = self.equal(a, b, (s, t), false);
             return self.or_else(cond, no);
         }
@@ -1186,10 +1189,9 @@ impl Lower<'_, '_, '_> {
         self.or_else(cond, no);
     }
     pub(super) fn compare_fields(&mut self, a: Place, b: Place, (s, t): (Tv, Tv), no: Label, ne: bool) {
-        let tag = self.shape(s).tag;
-        if tag != Ty::Unit {
-            let (a, b) = (self.load(a, tag), self.load(b, tag));
-            let cond = self.emit(Inst::Cmp { op: CmpOp::Eq, ty: tag, a, b });
+        let shape = self.shape(s);
+        if shape.tag != Ty::Unit {
+            let cond = self.same_way(a, b, &shape);
             self.or_else(cond, no);
         }
         // `#[derive(PartialEq)]` in rustc compares fields whose written type is a
@@ -1253,7 +1255,7 @@ impl Lower<'_, '_, '_> {
         if t >= STRUCT && t < DEF || self.tt.is_compound(t) {
             let shape = self.shape(t);
             if shape.varies() || shape.mark { return None }
-            return shape.parts.iter().map(|f| self.dense(f.ty)).sum::<Option<u64>>().map(|n| n + shape.tag.size() as u64);
+            return shape.parts.iter().map(|f| self.dense(f.ty)).sum::<Option<u64>>().map(|n| n + if shape.is_tagged() { shape.tag.size() as u64 } else { 0 });
         }
         if let Some(d) = self.tt.get(t) {
             return match d.kind { Kind::Array => Some(self.dense(d.elem)? * d.len), Kind::Fault => Some(1), _ => None };

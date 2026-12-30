@@ -86,3 +86,5 @@ fn late_panics() { same_as_rust("late_panics") }
 fn local_keys() { same_as_rust("local_keys") }
 #[test]
 fn unwraps() { same_as_rust("unwraps") }
+#[test]
+fn matches() { same_as_rust("matches") }

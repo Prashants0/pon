@@ -220,7 +220,7 @@ impl<'s> Machine<'s> {
             let Some(s) = tt.as_struct(t).filter(|s| s.closure.is_none()) else { return odd() };
             // Where something stands while compiling is not where it stands in the program.
             if tt.raw_pointer(t).is_some() && self.load(at, Ty::Usize)? >= FRAMES { return cannot("a pointer to a value cannot be kept in a constant") }
-            return self.parts(tt, vars, &*tt.shape_of(vars, s), at);
+            return self.parts(tt, vars, &tt.shape_of(vars, s), s.variants.is_some(), at);
         };
         match d.kind {
             Kind::Ref => {
@@ -238,12 +238,12 @@ impl<'s> Machine<'s> {
             // While compiling there is no memory that it could own.
             Kind::Vec | Kind::String if (0..3).all(|i| self.load(at + i * 8, Ty::Usize).is_ok_and(|v| v == 0)) => Ok(Tree::Parts(NONE, vec![]).into()),
             Kind::Array => list(vars.settle(d.elem), at, d.len).map(Arc::new),
-            Kind::Tuple | Kind::Option | Kind::Result => match tt.arrange(vars, d) { Some(s) => self.parts(tt, vars, &s, at), None => odd() },
+            Kind::Tuple | Kind::Option | Kind::Result => match tt.compound_shape(vars, t, d) { Some(s) => self.parts(tt, vars, &s, d.kind != Kind::Tuple, at), None => odd() },
             _ => odd(),
         }
     }
-    fn parts(&self, tt: &Types, vars: &Vars, s: &Shape, at: u64) -> Run<Arc<Tree>> {
-        let way = if s.tag == Ty::Unit { NONE } else { self.load(at, s.tag)? as u32 };
+    fn parts(&self, tt: &Types, vars: &Vars, s: &Shape, choice: bool, at: u64) -> Run<Arc<Tree>> {
+        let way = if !choice { NONE } else { s.way(if s.tag == Ty::Unit { 0 } else { self.load(at + s.tag_at.0 as u64, s.tag)? }) };
         let Some((first, count)) = s.ways.get(if way == NONE { 0 } else { way as usize }) else { return cannot("its value is none of its type") };
         let parts = s.parts[*first as usize..][..*count as usize].iter().map(|p| self.read(tt, vars, p.ty, at + p.off as u64));
         Ok(Tree::Parts(way, parts.collect::<Run<Vec<_>>>()?).into())
@@ -349,6 +349,7 @@ impl<'s> Machine<'s> {
                 if *trap && r != 0 && r == v(a) { return Err(Stop::Overflow("attempt to negate with overflow".into())) }
                 r
             }
+            Inst::Cast { from: Ty::Usize, to: Ty::Usize, a } => { debug_assert!(v(a) >> 63 == 0, "neither an address nor a length"); v(a) }
             Inst::Cast { from, to, a } => convert(*from, *to, v(a)),
             Inst::Float { op, ty: Ty::F32, a } => {
                 let x = f32::from_bits(v(a) as u32);

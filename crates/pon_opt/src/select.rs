@@ -30,6 +30,8 @@ fn cost(f: &Func, v: Value) -> Option<u32> {
         Op::CallC { .. } | Op::Float { op: FloatOp::Sqrt, .. } => return None,
         Op::Bin { op, .. } if n.ty.is_float() => if matches!(op, BinOp::Div | BinOp::Rem) { return None } else { 4 },
         Op::Float { .. } | Op::Fma { .. } | Op::Neg { .. } if n.ty.is_float() => 4,
+        // From one kind of register to the other.
+        Op::Bits(_) => 3,
         // Valid only where it is.
         Op::Load { .. } => return None,
         Op::Bin { op: BinOp::Mul, b, .. } => if power(b) { 3 } else { 6 },

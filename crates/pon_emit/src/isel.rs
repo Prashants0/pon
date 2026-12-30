@@ -1200,6 +1200,10 @@ impl Isel {
                         if trap { self.trap_if(b_cond(VS), NONE, T_NEG, loc); }
                     }
                     Op::Cast(a) => self.cast(f, ty, d, a),
+                    Op::Bits(a) => {
+                        let n = self.reg(f, x, a);
+                        self.op(match (ty.is_float(), ty.size() == 8) { (true, true) => FMOV_DX, (true, false) => FMOV_SW, (false, true) => FMOV_XD, (false, false) => FMOV_WS }, d, n, NONE);
+                    }
                     Op::Select { cond, a, b } if ty.is_float() => {
                         let cc = self.flags(f, cond, false, 0);
                         let (n, m) = (self.reg(f, x, a), self.reg(f, x, b));

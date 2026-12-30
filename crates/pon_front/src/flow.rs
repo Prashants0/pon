@@ -26,6 +26,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 mod capture;
+mod deciding;
 mod formed;
 pub(crate) const ONLY_SOMETIMES: &str = "a temporary value that is only made in some cases cannot be kept by a reference; put it into a variable first, with `let`";
 mod generic;
@@ -191,9 +192,9 @@ struct Flow<'p, 'a, 's> {
     /// While the parameters of a function that hides something are looked at: the lifetimes that they leave out.
     left_out: Option<Vec<u32>>,
     /// Which call of a function with type parameters a node is.
-    calls: Rc<HashMap<u32, usize>>,
+    calls: Rc<[(u32, u32)]>,
     /// `Checked::says`, in order.
-    says: Rc<Vec<(u32, u32, u32)>>,
+    says: Rc<[(u32, u32, u32)]>,
     /// Each impl that was visited with these exact types and regions.
     checked_bounds: HashSet<generic::Bounds>,
     /// What was found for `projected`: the regions of the type with this name in a trait.
@@ -235,6 +236,10 @@ struct Flow<'p, 'a, 's> {
     lets: Vec<(usize, Vec<u32>)>,
     /// What the pattern before the current guard binds.
     guarded: Vec<u32>,
+    /// The references among them that the arm goes on with.
+    bound: Vec<u32>,
+    /// The part of each `|` in a pattern that is bound, if that is known.
+    chosen: Vec<(u32, u32)>,
     /// The line of the file that the function's text starts on.
     first_line: u32,
 }
@@ -253,13 +258,19 @@ pub fn check(p: &mut Parser, c: &mut Checked, tt: &mut Types, head: Head, body: 
     if plan.is_some() || tt.is_over() { return }
     let known = listed(c);
     let mut f = walk(p, c, tt, head, body, first_line, c.keeps, None, known.clone());
-    if f.clash { f = walk(p, c, tt, head, body, first_line, true, None, known) }
-    let (mut diags, keeps) = (f.diags, f.keeps);
+    if f.clash { f.give_room(); f = walk(p, c, tt, head, body, first_line, true, None, known) }
+    let (mut diags, keeps) = (std::mem::take(&mut f.diags), std::mem::take(&mut f.keeps));
+    f.give_room();
     // After other errors, only what does not depend on them is worth telling.
     if !p.diags.is_empty() { diags.retain(|d| matches!(d.code, "missing-mut" | "immutable-reference")) }
     p.diags.extend(diags);
     c.keep(p, &keeps);
 }
+
+/// The memory of the longest lists of a walk, for that of the next function: nearly every function needs all of them.
+#[derive(Default)]
+struct Room { l: Loans, events: Vec<Event>, blocks: Vec<Block>, order: Vec<u32>, scope: Vec<u32>, way: Vec<(u32, u32)>, ways: Vec<(u32, u32)>, ending: Vec<Option<Val>>, path_of: Vec<u32>, held: Vec<Val> }
+thread_local! { static ROOM: std::cell::RefCell<Room> = std::cell::RefCell::default() }
 
 #[allow(clippy::too_many_arguments)]
 fn start<'p, 'a, 's>(p: &'p Parser<'a>, c: &'p Checked, tt: &'p mut Types<'s>, (sym, ret): (SymId, Tv), body: u32, first_line: u32, full: bool, within: Option<Within>, listed: Listed) -> Flow<'p, 'a, 's> {
@@ -271,17 +282,19 @@ fn start<'p, 'a, 's>(p: &'p Parser<'a>, c: &'p Checked, tt: &'p mut Types<'s>, (
         checked_bounds: HashSet::new(),
         projections: HashMap::new(),
         calls: listed.0, says: listed.1,
-        sure, temp: c.decls.len() as u32, late: vec![], made: vec![], keeps: vec![], scope: vec![], owned: vec![], pending: vec![], ways: vec![], way: vec![], left: vec![], ending: vec![], lets: vec![], guarded: vec![], first_line,
+        sure, temp: c.decls.len() as u32, late: vec![], made: vec![], keeps: vec![], scope: vec![], owned: vec![], pending: vec![], ways: vec![], way: vec![], left: vec![], ending: vec![], lets: vec![], guarded: vec![], bound: vec![], chosen: vec![], first_line,
     }
 }
 /// What is known of the lifetimes of the types of a file, for all of its functions.
 pub(crate) type AllFacts = HashMap<SymId, Arc<Facts>>;
 /// What every walk of a function looks things up in: `Flow::calls` and `Flow::says`.
-type Listed = (Rc<HashMap<u32, usize>>, Rc<Vec<(u32, u32, u32)>>);
+type Listed = (Rc<[(u32, u32)]>, Rc<[(u32, u32, u32)]>);
 fn listed(c: &Checked) -> Listed {
     let mut says = c.says.clone();
     says.sort_unstable();
-    (Rc::new(c.calls.iter().enumerate().map(|(i, c)| (c.node, i)).collect()), Rc::new(says))
+    let mut calls: Vec<(u32, u32)> = c.calls.iter().enumerate().map(|(i, c)| (c.node, i as u32)).collect();
+    calls.sort_unstable();
+    (calls.into(), says.into())
 }
 fn is_constant(tt: &Types, sym: SymId) -> bool { sym == crate::instance::NOBODY || crate::sigs_fixed(tt.sigs, sym) == Some(true) }
 /// Where the code begins that only runs in some cases because of this node.
@@ -330,10 +343,11 @@ pub fn formed(tt: &mut Types, sym: SymId, of: Header, at: (u32, u32)) -> Result<
 fn walk<'p, 'a, 's>(p: &'p Parser<'a>, c: &'p Checked, tt: &'p mut Types<'s>, head: Head, body: u32, first_line: u32, full: bool, within: Option<Within>, listed: Listed) -> Flow<'p, 'a, 's> {
     let mut f = start(p, c, tt, (head.0, head.2), body, first_line, full, within, listed);
     // The body of a closure has to do with few of the variables, and there may be many closures.
-    let decls = f.within.as_ref().map(|w| w.decls.clone()).unwrap_or_else(|| (0..c.decls.len() as u32).collect());
-    f.path_of = f.within.as_mut().map(|w| std::mem::take(&mut w.room.0)).unwrap_or_default();
+    let decls = f.within.as_ref().map(|w| w.decls.clone());
+    if let Some(w) = &mut f.within { f.path_of = std::mem::take(&mut w.room.0) } else { f.take_room() }
     f.path_of.resize(c.decls.len(), NONE);
-    for i in decls {
+    for k in 0..decls.as_ref().map_or(c.decls.len(), |d| d.len()) {
+        let i = decls.as_ref().map_or(k as u32, |d| d[k]);
         let d = &c.decls[i as usize];
         let t = f.tt.vars.settle(d.ty);
         let tracked = !d.init || !f.tt.is_copy(&f.tt.vars, t) && (full || !f.tt.is_ref(t));
@@ -355,7 +369,25 @@ fn walk<'p, 'a, 's>(p: &'p Parser<'a>, c: &'p Checked, tt: &'p mut Types<'s>, he
     f
 }
 
-impl Flow<'_, '_, '_> {
+impl<'p> Flow<'p, '_, '_> {
+    /// The call of a function with type parameters that this node is; the last one if there are several.
+    fn call_at(&self, id: u32) -> Option<&'p crate::check::Called> {
+        let i = self.calls.partition_point(|c| c.0 <= id).checked_sub(1)?;
+        let (node, k) = self.calls[i];
+        (node == id).then(|| &self.c.calls[k as usize])
+    }
+    fn take_room(&mut self) {
+        let r = ROOM.take();
+        (self.l, self.events, self.blocks, self.order, self.scope) = (r.l, r.events, r.blocks, r.order, r.scope);
+        (self.way, self.ways, self.ending, self.path_of, self.held) = (r.way, r.ways, r.ending, r.path_of, r.held);
+    }
+    /// This is over, and the next one can have the memory. That of a very long function goes back at once.
+    fn give_room(&mut self) {
+        if self.events.capacity() > 1 << 14 { return }
+        macro_rules! empty { ($($f:ident)*) => { $(let mut $f = std::mem::take(&mut self.$f); $f.clear();)* } }
+        empty!(l events blocks order scope way ways ending path_of held);
+        ROOM.set(Room { l, events, blocks, order, scope, way, ways, ending, path_of, held });
+    }
     // -------------------------------------------- The graph
 
     fn label(&mut self) -> u32 {
@@ -489,7 +521,7 @@ impl Flow<'_, '_, '_> {
     }
     /// The type of a variable or temporary value.
     fn type_of(&self, v: u32) -> Tv { self.c.decls.get(v as usize).map_or_else(|| self.owned[v as usize - self.c.decls.len()], |d| d.ty) }
-    fn must_free(&self, t: Tv) -> bool { self.tt.owns(&self.tt.vars, t) && !self.tt.is_copy(&self.tt.vars, t) }
+    fn must_free(&mut self, t: Tv) -> bool { self.tt.sure(t, |tt| tt.owns(&tt.vars, t) && !tt.is_copy(&tt.vars, t)) }
     /// A finished operand of type `ty`, which goes away if what follows it does not end.
     fn operand(&mut self, val: Val, ty: Tv, at: (u32, u32)) {
         if self.full && !self.dead && val != NO && self.ends_late(ty) {
@@ -564,9 +596,8 @@ impl Flow<'_, '_, '_> {
     fn kill(&mut self, base: usize) {
         if !self.full || self.dead { return }
         // A `drop` can panic too.
-        if base > 0 && self.scope[base..].iter().any(|v| self.must_free(self.type_of(*v))) { self.panics() }
-        let gone = self.scope[base..].to_vec();
-        self.goes(&gone);
+        if base > 0 && (base..self.scope.len()).any(|i| self.must_free(self.type_of(self.scope[i]))) { self.panics() }
+        for i in (base..self.scope.len()).rev() { self.leaves(self.scope[i]) }
     }
     /// The same when it is left early, where the last `let`s are not finished, from that number on.
     fn kill_early(&mut self, base: usize, lets: usize) {
@@ -586,12 +617,13 @@ impl Flow<'_, '_, '_> {
         all
     }
     fn goes(&mut self, gone: &[u32]) {
-        for &v in gone.iter().rev() {
-            // Its drop comes first, and uses what is in it: who borrows it must not be in there.
-            let a = self.l.access(v, &[], How::Dead, (0, 0));
-            self.event(Event::Check(a));
-            if self.ending(v) != NO { self.ends(v) }
-        }
+        for &v in gone.iter().rev() { self.leaves(v) }
+    }
+    fn leaves(&mut self, v: u32) {
+        // Its drop comes first, and uses what is in it: who borrows it must not be in there.
+        let a = self.l.access(v, &[], How::Dead, (0, 0));
+        self.event(Event::Check(a));
+        if self.ending(v) != NO { self.ends(v) }
     }
     /// This variable or temporary value goes away.
     fn ends(&mut self, v: u32) {
@@ -889,9 +921,8 @@ impl Flow<'_, '_, '_> {
     fn access(&mut self, how: Access, p: &Place, at: (u32, u32)) {
         if !self.full {
             self.clash |= !self.dead && self.borrows.iter().any(|b| match b.kind {
-                Kind::Shallow => matches!(how, Access::Write | Access::Borrow),
                 Kind::Mut => true,
-                Kind::Shared | Kind::Waiting => how != Access::Read,
+                Kind::Shared | Kind::Waiting | Kind::Shallow => how != Access::Read,
             } && overlap(&b.place, p));
             return;
         }
@@ -1056,7 +1087,7 @@ impl Flow<'_, '_, '_> {
             K::Str | K::Const | K::Table | K::Long if self.full && let Some((sym, env)) = self.constant(id) => return self.called(id, sym, &env, self.borrows.len(), at),
             K::Str | K::Const if self.full && self.c.ty(id) == REF_STR => return EVER,
             // `T::NAME`, whose value is not known yet.
-            K::Long if self.full && !self.dead && let Some(i) = self.calls.get(&id) && let c = &self.c.calls[*i] && self.tt.sigs.function(c.sym).is_some_and(|f| f.is_constant()) => {
+            K::Long if self.full && !self.dead && let Some(c) = self.call_at(id) && self.tt.sigs.function(c.sym).is_some_and(|f| f.is_constant()) => {
                 let (sym, env) = (c.sym, c.env.clone());
                 return self.called(id, sym, &env, self.borrows.len(), at);
             }
@@ -1318,7 +1349,9 @@ impl Flow<'_, '_, '_> {
         self.relate(p.val, r.inner(), p.ty, !matches!(kind, Kind::Shared | Kind::Shallow), at);
         let mut loan = NONE;
         if p.root != NONE && !p.shared {
-            loan = self.l.loan(to, p, kind, at);
+            // The condition of an arm has only a `&` of a `&mut` that the pattern binds.
+            let looks = self.guarded.contains(&p.root) && self.tt.kind(self.tt.vars.settle(self.c.decls[p.root as usize].ty)) == Some(crate::types::Kind::RefMut);
+            loan = if looks { self.l.loan(to, &Place { within: Some((ERR, u32::MAX)), ..p.clone() }, kind, at) } else { self.l.loan(to, p, kind, at) };
             self.event(Event::Issue(loan));
         }
         self.touch(p, at);
@@ -1549,10 +1582,10 @@ impl Flow<'_, '_, '_> {
         if !self.full || self.dead { return }
         for i in n.a + n.b..n.a + n.b + n.c {
             let piece = p.extra[i as usize];
-            if piece & crate::parse::PIECE != 0 { continue }
-            let (k, radix) = (piece & ((1 << crate::parse::SPEC) - 1), p.specs[(piece >> crate::parse::SPEC) as usize].radix);
+            if piece & PIECE != 0 { continue }
+            let (k, Spec { radix, debug, .. }) = (piece & ((1 << SPEC) - 1), p.specs[(piece >> SPEC) as usize]);
             let mut t = self.tt.vars.settle(self.c.ty(p.extra[(n.a + k) as usize]));
-            if radix == 0 || t < STRUCT { continue }
+            if radix == 0 || debug || t < STRUCT { continue }
             let of = &self.borrows[self.borrows.len() - (n.b - k) as usize];
             let (all, at) = (self.regions_of(of.val).to_vec(), of.at);
             let mut run = &all[all.len().saturating_sub(self.slots(t))..];
@@ -1562,6 +1595,7 @@ impl Flow<'_, '_, '_> {
         }
     }
     /// What `write!` hands on, of type `t`: something that leads to all of these.
+    /// The list of them is in a temporary value.
     fn arguments_of(&mut self, n: Node, t: Tv, at: (u32, u32)) -> Val {
         let base = self.borrows.len();
         let p = self.p;
@@ -1578,7 +1612,26 @@ impl Flow<'_, '_, '_> {
         }
         self.use_from(base, at);
         self.let_go(base);
+        // What leads to the arguments is itself a list in a temporary value.
+        if self.has_list(n) {
+            let list = Place::new(self.temporary(UNIT), vec![]);
+            let lent = self.regions_for(1, NONE);
+            self.lend(&list, Kind::Shared, at, lent);
+            let from = self.regions_of(lent)[0];
+            self.l.flow(from, to, at);
+        }
         r
+    }
+    /// Is something written that rustc does not make a part of the text itself? It does that with whole numbers and texts
+    /// that stand there, if they are written plainly.
+    fn has_list(&self, n: Node) -> bool {
+        let (args, pieces) = self.p.extra[n.a as usize..][..(n.b + n.c) as usize].split_at(n.b as usize);
+        pieces.iter().filter(|p| **p & PIECE == 0).any(|p| {
+            let mut arg = self.node(args[(p & ((1 << SPEC) - 1)) as usize]);
+            while arg.kind == K::Ref { arg = self.node(arg.a) }
+            let known = match arg.kind { K::Lit | K::Str => arg.flags & NEGLIT == 0, _ => false };
+            !known || !self.p.specs[(p >> SPEC) as usize].is_plain()
+        })
     }
     /// The same, but the borrows stay.
     fn look_on(&mut self, ids: &[u32]) {
@@ -1678,7 +1731,7 @@ impl Flow<'_, '_, '_> {
 
     /// The function of the program that a Call or Method calls.
     fn callee(&self, id: u32, n: Node) -> Option<(SymId, Vec<Tv>)> {
-        if let Some(i) = self.calls.get(&id) { let c = &self.c.calls[*i]; return Some((c.sym, c.env.clone())) }
+        if let Some(c) = self.call_at(id) { return Some((c.sym, c.env.clone())) }
         let sym = match n.kind { K::Call => n.a, _ if n.op >= method::BY_VALUE => self.p.extra[n.b as usize - 1], _ => return None };
         Some((SymId(sym), vec![]))
     }
@@ -1727,7 +1780,7 @@ impl Flow<'_, '_, '_> {
     fn arguments(&mut self, id: u32, n: Node, base: usize) -> Val {
         // ptr::eq converts each operand to a raw pointer before evaluating
         // the next. Its body only compares the two addresses and metadata.
-        if n.kind == K::Call && self.calls.get(&id).is_some_and(|i| crate::instance::std_item("ptr_eq").is_some_and(|p| self.c.calls[*i].sym == p.0)) {
+        if n.kind == K::Call && self.call_at(id).is_some_and(|c| { let sym = c.sym; crate::instance::is_std(sym) && self.tt.sigs.name(sym) == "ptr_eq" }) {
             for i in 0..n.c {
                 let a = self.p.extra[(n.b + i) as usize];
                 self.operands(Node { b: n.b + i, c: 1, ..n }, &[]);

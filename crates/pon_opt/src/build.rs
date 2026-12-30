@@ -116,6 +116,7 @@ struct Build<'a, 'b> {
     joins: Joins,
     raw_access: bool,
     slots: Vec<Slot>,
+    mixes: bool,
     strs: Vec<String>,
     tables: Vec<Arc<Table>>,
     /// Per function: its strings' numbers in `strs`.
@@ -292,7 +293,7 @@ pub fn build<'a>(f: &'a IrFn, body: &dyn Fn(SymId) -> Option<&'a IrFn>, uses: Op
         inl: Inliner::new(f, body, uses, inline, tail.then_some(checks)), checks, rotate, tail,
         nodes: Vec::with_capacity(size + size / 2), pool: vec![],
         blocks: Vec::with_capacity(f.blocks.len() + 4), changed_cfg: false,
-        joins: Joins::take(), raw_access: false, slots: vec![], strs: vec![], tables: vec![], str_maps: vec![], undefined: vec![],
+        joins: Joins::take(), raw_access: false, slots: vec![], mixes: false, strs: vec![], tables: vec![], str_maps: vec![], undefined: vec![],
     };
     let entry = b.block();
     let params: Vec<Value> = f.locals[..f.param_count as usize].iter().map(|&ty| b.node(Op::Param, ty)).collect();
@@ -484,6 +485,7 @@ impl<'a> Build<'a, '_> {
         self.raw_access |= ir.raw_access;
         self.slots.extend_from_slice(&ir.slots);
         let (after, cleans) = (after_panics(ir), self.inl.cleans);
+        self.mixes |= ir.mixes;
         let mut vals = std::mem::take(&mut pb.vals);
         vals.clear();
         vals.resize(ir.insts.len(), NO);
@@ -793,7 +795,7 @@ impl<'a> Build<'a, '_> {
         if !self.undefined.is_empty() {
             self.blocks[0].nodes.splice(0..0, self.undefined);
         }
-        let mut out = Func { raw_access: self.raw_access, sym: f.sym, ret: f.ret, nodes: self.nodes, pool: self.pool, blocks: self.blocks, slots: self.slots, promises: f.promises.clone(), strs: self.strs, tables: self.tables };
+        let mut out = Func { raw_access: self.raw_access, sym: f.sym, ret: f.ret, nodes: self.nodes, pool: self.pool, blocks: self.blocks, slots: self.slots, promises: f.promises.clone(), mixes: self.mixes, strs: self.strs, tables: self.tables };
         self.joins.recycle();
         if any { rewrite(&mut out, &rep) }
         if !rep.is_empty() { crate::cfg::recycle(rep) }

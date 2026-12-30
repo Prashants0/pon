@@ -6,6 +6,7 @@ use crate::check::{Ev, Trace};
 use crate::enc::*;
 use crate::isel::{Con, FLOAT, Isel, K, Mi, Place, STORES, T_BOUNDS, Trap};
 use crate::ra::{AT_START, BEFORE, Loc, Move, REMAT, Ra, SLOT};
+use crate::table::{Edge, Tables};
 use pon_ir::*;
 use pon_ssa::Func;
 
@@ -26,7 +27,7 @@ const UNTOUCHED: u64 = 4096;
 
 /// A branch at `at` to a block, or to the code of an edge or trap.
 struct Fix { at: u32, to: u32 }
-/// The moves of edge `k` of `b`, away from the main line.
+/// The moves of edge `k` of `b`, away from the main line. `at` is the branch to them, or NONE for a table.
 struct Side { at: u32, b: u32, k: usize }
 /// `args`: what a bounds check compared, and where it is.
 struct Stub { site: u32, at: u32, trap: u32, args: [(Loc, Con); 2], framed: bool }
@@ -63,6 +64,11 @@ pub struct Out {
     /// Where a jump to a block really goes.
     fwd: Vec<u32>,
     edge_at: Vec<(u32, u32)>,
+    tables: Tables,
+    /// Where tables have their address computed.
+    table_at: Vec<u32>,
+    /// Where the moves of edges from tables are.
+    table_sides: Vec<(Edge, u32)>,
     /// 0: every conditional branch reaches its target. 1: tbz may not. 2: none may.
     far: u32,
     /// Some branch does not reach.
@@ -140,6 +146,8 @@ impl Out {
         self.reloads.clear();
         if self.unwinds { self.reloads.resize(cfg.blocks.len(), NONE) }
         self.panics.clear();
+        self.table_at.clear();
+        self.table_sides.clear();
         self.labels.clear();
         self.labels.resize(cfg.blocks.len(), NONE);
         self.epilogue_at = NONE;
@@ -172,6 +180,8 @@ impl Out {
         let framed = |b: u32| home.is_some_and(|h| cfg.dominates(h, b));
 
         self.forward(cfg, is, ra, home);
+        let edges = &self.edge_at;
+        self.tables.find(cfg, is, ra, home, self.far == 2, |(b, k)| { let (from, to) = edges[b as usize * 2 + k]; from != to });
         if home == Some(0) { self.prologue(); }
         if let Some(t) = &mut self.trace { t.block(0); for &(p, r) in &is.params { if p != NONE { t.push(Ev::Def(p, r)); } } }
         for &(p, src) in &is.params {
@@ -194,12 +204,13 @@ impl Out {
                 [p] if cfg.succs(p).len() == 2 => Some((p, (cfg.blocks[p as usize].succ[1] == b) as u32)),
                 _ => None,
             };
+            if self.tables.gone[b as usize] { for k in 0..2 { self.table_edge(cfg, (b, k)); } continue; }
             if self.fwd[b as usize] != b {
                 if let Some((p, k)) = sunk { self.note(Ev::Rename(p, k)); }
                 self.to_edge(x.succ[0], Some((b, 0)));
                 continue;
             }
-            let next = cfg.order[n + 1..].iter().copied().find(|&c| self.fwd[c as usize] == c)
+            let next = cfg.order[n + 1..].iter().copied().find(|&c| self.placed(c))
                 // Side blocks come between hot and cold ones.
                 .filter(|&c| flushed || !cfg.blocks[c as usize].cold).unwrap_or(NONE);
             self.last_call = NONE;
@@ -219,8 +230,11 @@ impl Out {
                     }
                 }
                 let mi = &is.code[i as usize];
+                let table = self.tables.at[b as usize];
+                if table != NONE && i >= self.tables.list[table as usize].cut && mi.k != K::Branch { continue; }
                 if matches!(mi.k, K::Call | K::Print) { self.last_call = i }
                 match mi.k {
+                    K::Branch if table != NONE => self.table_jump(cfg, ra, b, i),
                     K::Op => self.op(is, ra, mi, i),
                     K::Slot => self.slot_op(is, ra, mi, i),
                     K::Packet => self.packet(f, is, ra, mi, i),
@@ -284,6 +298,7 @@ impl Out {
         self.pads = pads;
         self.trap_pads = traps;
         self.trap_stubs(f, is);
+        self.table_words(cfg);
         for k in 0..self.fixes.len() {
             let Fix { at, to } = self.fixes[k];
             self.bad |= !patch(&mut self.code, at, self.labels[self.fwd[to as usize] as usize]);
@@ -439,14 +454,14 @@ impl Out {
     fn moves_above(&mut self, cfg: &Cfg, is: &Isel, ra: &Ra, top: u32, n: usize) {
         for &p in cfg.preds(top) {
             let x = &cfg.blocks[p as usize];
-            if self.labels[p as usize] != NONE || x.cold || x.end != End::Branch { continue; }
+            if self.labels[p as usize] != NONE || x.cold || x.end != End::Branch || self.tables.gone[p as usize] || self.tables.at[p as usize] != NONE { continue; }
             let k = (self.fwd[x.succ[1] as usize] == top) as usize;
             let (from, to) = self.edge_at[p as usize * 2 + k];
             let freq = |k: usize| cfg.blocks[x.succ[k] as usize].freq;
             if from == to || x.succ[k] != top || x.succ[0] == x.succ[1] || freq(k) < freq(1 - k) { continue; }
             let i = is.spans[p as usize].end - 1;
             if !ra.simple && self.can_hoist(cfg, is, ra, &is.code[i as usize], i, p, k) { continue; }
-            let last = cfg.order[..n].iter().rfind(|&&c| self.fwd[c as usize] == c);
+            let last = cfg.order[..n].iter().rfind(|&&c| self.placed(c));
             let falls = last.is_some_and(|&c| cfg.succs(c).iter().any(|&s| self.fwd[s as usize] == top));
             if falls { self.fixes.push(Fix { at: self.here(), to: top }); self.push(B); }
             if let Some(t) = &mut self.trace { t.enter_side(p, k as u32); }
@@ -473,13 +488,86 @@ impl Out {
         for Side { at, b, k } in std::mem::take(&mut self.sides) {
             // Side blocks are few and near, but a tbz may still not reach.
             let here = self.label();
-            self.bad |= !patch(&mut self.code, at, here);
+            if !self.table_at.is_empty() { self.table_sides.push(((b, k), here)); }
+            if at != NONE { self.bad |= !patch(&mut self.code, at, here); }
             if let Some(t) = &mut self.trace { t.enter_side(b, k as u32); }
             self.in_loop = cfg.blocks[b as usize].lp != NONE;
             self.edge(ra, b, k);
             let to = cfg.blocks[b as usize].succ[k];
             self.to_edge(to, Some((b, k as u32)));
             self.jump(to, NONE);
+        }
+    }
+
+    /// Has a block code of its own?
+    fn placed(&self, b: u32) -> bool { self.fwd[b as usize] == b && !self.tables.gone[b as usize] }
+
+    /// Control may take this edge, from the end of a table's block or one that is gone.
+    fn table_edge(&mut self, cfg: &Cfg, (b, k): Edge) {
+        let to = cfg.blocks[b as usize].succ[k];
+        if self.on_the_side(cfg, (b, k)) { self.table_side((b, k)); self.note(Ev::Side(b, k as u32)); }
+        else { self.to_edge(to, (cfg.preds(to).len() > 1).then_some((b, k as u32))); }
+    }
+    /// Does this edge need moves that cannot be where it leads to?
+    fn on_the_side(&self, cfg: &Cfg, (b, k): Edge) -> bool {
+        let (from, to) = self.edge_at[b as usize * 2 + k];
+        from != to && cfg.preds(cfg.blocks[b as usize].succ[k]).len() > 1
+    }
+    fn table_side(&mut self, e: Edge) {
+        if self.sides.iter().any(|s| (s.b, s.k) == e) || self.table_sides.iter().any(|s| s.0 == e) { return; }
+        self.sides.push(Side { at: NONE, b: e.0, k: e.1 });
+    }
+
+    /// Instead of the branch `i` at the end of `b`.
+    fn table_jump(&mut self, cfg: &Cfg, ra: &Ra, b: u32, i: u32) {
+        let n = self.tables.at[b as usize] as usize;
+        let t = &self.tables.list[n];
+        let (v, x, from, other, width) = (t.v, t.bits == 64, t.plan.from, t.plan.other, t.plan.to.len() as u32);
+        let mut r = ra.at(v, i * 2 + 1);
+        self.note(Ev::Use(v, r));
+        if from != 0 {
+            let less = if x { from.wrapping_neg() } else { (from as u32).wrapping_neg() as u64 };
+            if from < 4096 { self.push(arith_i(SUB, x, from as u32) | r << 5 | X16); }
+            else if less < 4096 { self.push(arith_i(ADD, x, less as u32) | r << 5 | X16); }
+            else { mov_imm(&mut self.code, X16, from); self.push(sh(SUB, x, LSL, 0) | X16 << 16 | r << 5 | X16); }
+            r = X16;
+        }
+        self.push(arith_i(SUBS, x, width - 1) | r << 5 | 31);
+        let at = self.cond_branch(b_cond(HI));
+        if self.on_the_side(cfg, other) { self.sides.push(Side { at, b: other.0, k: other.1 }); }
+        else { self.fixes.push(Fix { at, to: cfg.blocks[other.0 as usize].succ[other.1] }); }
+        for j in 0..width as usize {
+            let e = self.tables.list[n].plan.to[j];
+            if (j == 0 || self.tables.list[n].plan.to[j - 1] != e) && self.on_the_side(cfg, e) { self.table_side(e); }
+        }
+        self.table_at.push(self.here());
+        self.table_at.push(n as u32);
+        self.push(ADR | X17);
+        self.push(mem_index(mem_op(1, false, 2), UXTW, true) | r << 16 | X17 << 5 | X16);
+        self.push(sh(ADD, true, LSL, 2) | X16 << 16 | X17 << 5 | X17);
+        self.push(BR | X17 << 5);
+        for k in 0..2 { self.table_edge(cfg, (b, k)); }
+    }
+
+    /// The tables, after the code: how many words from the table to go.
+    fn table_words(&mut self, cfg: &Cfg) {
+        for at in std::mem::take(&mut self.table_at).chunks(2) {
+            let (here, t) = (self.here(), &self.tables.list[at[1] as usize]);
+            let far = here - at[0];
+            self.bad |= far >= 1 << 18;
+            self.code[at[0] as usize] |= (far & 0x3FFFF) << 5;
+            let mut half = None;
+            for &(b, k) in &t.plan.to {
+                let to = match self.table_sides.iter().find(|s| s.0 == (b, k)) {
+                    Some(s) => s.1,
+                    None => self.labels[self.fwd[cfg.blocks[b as usize].succ[k] as usize] as usize],
+                };
+                let to = to as i32 - here as i32;
+                self.bad |= to < i16::MIN as i32;
+                let to = to as u32 & 0xFFFF;
+                half = match half { None => Some(to), Some(low) => { self.code.push(low | to << 16); None } };
+            }
+            if let Some(low) = half { self.code.push(low); }
         }
     }
 

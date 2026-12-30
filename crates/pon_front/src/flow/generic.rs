@@ -33,6 +33,33 @@ const LETS_GO: [&str; 7] = ["Box", "Rc", "Weak", "Arc", "ArcWeak", "VecDeque", "
 /// Those that look at it in Rust, but have no `impl Drop` here.
 const LATE: [&str; 11] = ["BTreeSetIntoIter", "Drain", "DrainText", "DequeDrain", "HashDrain", "HashSetDrain", "ArrayIter", "BTreeIntoIter", "BTreeIntoKeys", "BTreeIntoValues", "ScopedJoinHandle"];
 
+/// Does this one of the library itself look at what it has when it goes away?
+fn looks(tt: &Types, s: &crate::types::Struct) -> bool {
+    if !is_std(s.sym) { return false }
+    let name = tt.sigs.name(s.sym);
+    LATE.contains(&name) || s.custom & Known::Drop.bit() != 0 && !LETS_GO.contains(&name)
+}
+fn uses_late(tt: &Types, t: Tv, seen: &mut Vec<Tv>) -> bool {
+    let t = tt.vars.settle(t);
+    if is_param(t) { return tt.is_opaque(t) && !tt.is_copy(&tt.vars, t) }
+    if tt.is_object(t) { return true }
+    // It has nothing that could be gone.
+    if tt.slots(&tt.vars, t) == 0 { return false }
+    if let Some(s) = tt.as_struct(t) { return if s.closure.is_some() { tt.fields_of(s).iter().any(|f| uses_late(tt, f.ty, seen)) } else {
+        if s.lives == 0 && s.args.is_empty() || seen.contains(&t) || tt.never_drops(s) { return false }
+        if s.marked() { return true }
+        seen.push(t);
+        let name = if is_std(s.sym) { tt.sigs.name(s.sym) } else { "" };
+        // In Rust the one has nothing, and the other only counts that it goes away.
+        if matches!(name, "Empty" | "Weak") { return false }
+        // Some of the library have only an address of what is theirs: then the type arguments say what that is.
+        looks(tt, s) || tt.fields_of(s).iter().any(|f| uses_late(tt, f.ty, seen))
+            || !name.is_empty() && s.lives == 0 && s.args.iter().any(|a| uses_late(tt, *a, seen))
+    } }
+    let Some(d) = tt.get(t).filter(|_| !tt.is_ref(t)) else { return false };
+    if d.kind.is_compound() { tt.parts_of(d).iter().any(|p| uses_late(tt, *p, seen)) } else { uses_late(tt, d.elem, seen) }
+}
+
 /// A bound that says that something has a trait.
 struct Given<'s> {
     /// The regions that it says this for, as `Flow::runs_of` gives them.
@@ -187,32 +214,8 @@ impl<'s> Flow<'_, '_, 's> {
         for (t, run) in self.tt.hiding.clone().into_iter().zip(self.hides.clone()) { self.well_formed(t, &run, n.at) }
         for (k, list) in g.opaque.iter().enumerate() { for of in list { self.holds(&Type::Opaque(k as u8), of, Names { sound: false, ..n }, 0) } }
     }
-    /// Does this one of the library itself look at what it has when it goes away?
-    fn looks(&self, s: &crate::types::Struct) -> bool {
-        if !is_std(s.sym) { return false }
-        let name = self.tt.sigs.name(s.sym);
-        LATE.contains(&name) || s.custom & Known::Drop.bit() != 0 && !LETS_GO.contains(&name)
-    }
     /// May something use what is in a value of this type when it goes away?
-    pub(super) fn ends_late(&self, t: Tv) -> bool { self.uses_late(t, &mut vec![]) }
-    fn uses_late(&self, t: Tv, seen: &mut Vec<Tv>) -> bool {
-        let t = self.tt.vars.settle(t);
-        if is_param(t) { return self.tt.is_opaque(t) && !self.tt.is_copy(&self.tt.vars, t) }
-        if self.tt.is_object(t) { return true }
-        if let Some(s) = self.tt.as_struct(t) { return if s.closure.is_some() { self.tt.fields_of(s).iter().any(|f| self.uses_late(f.ty, seen)) } else {
-            if s.lives == 0 && s.args.is_empty() || seen.contains(&t) || self.tt.never_drops(s) { return false }
-            if s.marked() { return true }
-            seen.push(t);
-            let name = if is_std(s.sym) { self.tt.sigs.name(s.sym) } else { "" };
-            // In Rust the one has nothing, and the other only counts that it goes away.
-            if matches!(name, "Empty" | "Weak") { return false }
-            // Some of the library have only an address of what is theirs: then the type arguments say what that is.
-            self.looks(s) || self.tt.fields_of(s).iter().any(|f| self.uses_late(f.ty, seen))
-                || !name.is_empty() && s.lives == 0 && s.args.iter().any(|a| self.uses_late(*a, seen))
-        } }
-        let Some(d) = self.tt.get(t).filter(|_| !self.tt.is_ref(t)) else { return false };
-        if d.kind.is_compound() { self.tt.parts_of(d).iter().any(|p| self.uses_late(*p, seen)) } else { self.uses_late(d.elem, seen) }
-    }
+    pub(super) fn ends_late(&mut self, t: Tv) -> bool { self.tt.sure(t, |tt| uses_late(tt, t, &mut vec![])) }
     /// The regions in a value of this type that something in it may use when it goes away: those of a type with a
     /// `drop`, but not those of what is only beside it.
     pub(super) fn looked_at(&mut self, t: Tv, v: Val, seen: &mut Vec<(Tv, Vec<u32>)>, out: &mut Vec<u32>) {
@@ -224,7 +227,7 @@ impl<'s> Flow<'_, '_, 's> {
         let all = |out: &mut Vec<u32>| for r in &run { if !out.contains(r) { out.push(*r) } };
         if is_param(t) || self.tt.is_object(t) || seen.len() > 50 { return all(out) }
         let parts: Vec<Tv> = if let Some(s) = self.tt.as_struct(t) {
-            if s.marked() || self.looks(s) { return all(out) }
+            if s.marked() || looks(self.tt, s) { return all(out) }
             if s.closure.is_none() && is_std(s.sym) && s.lives == 0 {
                 let args = s.args.clone();
                 let (_, types) = self.arguments_in(t, v);

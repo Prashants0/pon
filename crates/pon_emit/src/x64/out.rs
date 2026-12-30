@@ -7,6 +7,7 @@ use crate::cfg::{Cfg, End};
 use crate::check::{Ev, Trace};
 use crate::isel::{Con, FLOAT, Isel, K, Mi, Place, STORES, T_BOUNDS, Trap};
 use crate::ra::{AT_START, BEFORE, Loc, Move, REMAT, Ra, SLOT};
+use crate::table::{Edge, Tables};
 use crate::x64::{INT_ARG_REGS, MemAt, PARAM_STACK, PacketAddr, XOp};
 use crate::NONE;
 use pon_codegen::x64::atomic;
@@ -103,6 +104,11 @@ pub struct X64Out {
     labels: Vec<usize>,
     fwd: Vec<u32>,
     edge_at: Vec<(u32, u32)>,
+    tables: Tables,
+    /// Where the address of a table is, and which one.
+    table_at: Vec<(usize, u32)>,
+    /// Where the moves of edges from tables are.
+    table_sides: Vec<(Edge, usize)>,
     panics: Vec<Tail>,
     pad: Pad,
     calls: Vec<(u32, Pad)>,
@@ -147,6 +153,8 @@ impl X64Out {
         self.pad = None;
         self.calls.clear();
         self.resumes.clear();
+        self.table_at.clear();
+        self.table_sides.clear();
         self.labels.clear();
         self.labels.resize(cfg.blocks.len(), usize::MAX);
         self.pend.clear();
@@ -173,6 +181,8 @@ impl X64Out {
 
         self.plan_frame(f, is, ra);
         self.forward(cfg, is, ra);
+        let edges = &self.edge_at;
+        self.tables.find(cfg, is, ra, None, false, |(b, k)| { let (from, to) = edges[b as usize * 2 + k]; from != to });
 
         if self.framed {
             self.prologue();
@@ -251,6 +261,10 @@ impl X64Out {
                 [p] if cfg.succs(p).len() == 2 => Some((p, (cfg.blocks[p as usize].succ[1] == b) as u32)),
                 _ => None,
             };
+            if self.tables.gone[b as usize] {
+                for k in 0..2 { self.table_edge(cfg, (b, k)); }
+                continue;
+            }
             if self.fwd[b as usize] != b {
                 if let Some((p, k)) = sunk {
                     self.note(Ev::Rename(p, k));
@@ -261,7 +275,7 @@ impl X64Out {
             let next = cfg.order[n + 1..]
                 .iter()
                 .copied()
-                .find(|&c| self.fwd[c as usize] == c)
+                .find(|&c| self.fwd[c as usize] == c && !self.tables.gone[c as usize])
                 .filter(|&c| flushed || !cfg.blocks[c as usize].cold)
                 .unwrap_or(NONE);
             if x.lp != NONE && !x.cold && std::mem::take(&mut inner[x.lp as usize]) {
@@ -290,6 +304,11 @@ impl X64Out {
                 }
                 let mi = &is.code[i as usize];
                 self.held = 0;
+                let table = self.tables.at[b as usize];
+                if table != NONE {
+                    if mi.k == K::Branch { self.table_jump(cfg, is, ra, b, i); continue; }
+                    if i >= self.tables.list[table as usize].cut { continue; }
+                }
                 match mi.k {
                     K::Op => self.emit_op(is, ra, mi, i),
                     K::Slot => self.emit_slot(is, ra, mi, i),
@@ -379,6 +398,15 @@ impl X64Out {
             let dst = self.labels[self.fwd[to as usize] as usize];
             debug_assert!(dst != usize::MAX);
             patch_rel32(&mut self.code, at, dst);
+        }
+
+        for (at, n) in std::mem::take(&mut self.table_at) {
+            let (sides, labels, fwd) = (&self.table_sides, &self.labels, &self.fwd);
+            let to = self.tables.list[n as usize].plan.to.iter().map(|e| match sides.iter().find(|s| s.0 == *e) {
+                Some(s) => s.1,
+                None => labels[fwd[cfg.blocks[e.0 as usize].succ[e.1] as usize] as usize],
+            });
+            table_words(&mut self.code, at, to);
         }
 
         for (n, &at) in self.str_of.iter().enumerate() {
@@ -869,10 +897,58 @@ impl X64Out {
         self.jump(x.succ[k], next);
     }
 
+    /// Control may take this edge, from the end of a table's block or one that is gone.
+    fn table_edge(&mut self, cfg: &Cfg, (b, k): Edge) {
+        let to = cfg.blocks[b as usize].succ[k];
+        if self.on_the_side(cfg, (b, k)) {
+            self.table_side((b, k));
+            self.note(Ev::Side(b, k as u32));
+        } else {
+            self.to_edge(to, (cfg.preds(to).len() > 1).then_some((b, k as u32)));
+        }
+    }
+    /// Does this edge need moves that cannot be where it leads to?
+    fn on_the_side(&self, cfg: &Cfg, (b, k): Edge) -> bool {
+        let (from, to) = self.edge_at[b as usize * 2 + k];
+        from != to && cfg.preds(cfg.blocks[b as usize].succ[k]).len() > 1
+    }
+    fn table_side(&mut self, e: Edge) {
+        if self.sides.iter().any(|s| (s.b, s.k) == e) || self.table_sides.iter().any(|s| s.0 == e) {
+            return;
+        }
+        self.sides.push(Side { at: usize::MAX, at2: usize::MAX, b: e.0, k: e.1 });
+    }
+
+    /// Instead of the branch `i` at the end of `b`.
+    fn table_jump(&mut self, cfg: &Cfg, is: &Isel, ra: &Ra, b: u32, i: u32) {
+        let n = self.tables.at[b as usize];
+        let t = &self.tables.list[n as usize];
+        let (v, bits, from, last, other) = (t.v, t.bits, t.plan.from, t.plan.to.len() as i32 - 1, t.plan.other);
+        let r = self.read_gpr(is, ra, v, i, SCRATCH_G0);
+        let (at, table) = table_jump(&mut self.code, bits, r, from, last, SCRATCH_G0, SCRATCH_G1);
+        if self.on_the_side(cfg, other) {
+            self.sides.push(Side { at, at2: usize::MAX, b: other.0, k: other.1 });
+        } else {
+            self.fixes.push(Fix { at, to: cfg.blocks[other.0 as usize].succ[other.1] });
+        }
+        self.table_at.push((table, n));
+        for j in 0..=last as usize {
+            let to = &self.tables.list[n as usize].plan.to;
+            let e = to[j];
+            if (j == 0 || to[j - 1] != e) && self.on_the_side(cfg, e) {
+                self.table_side(e);
+            }
+        }
+        for k in 0..2 {
+            self.table_edge(cfg, (b, k));
+        }
+    }
+
     fn side_blocks(&mut self, cfg: &Cfg, ra: &Ra) {
         for Side { at, at2, b, k } in std::mem::take(&mut self.sides) {
             let here = self.here();
-            patch_rel32(&mut self.code, at, here);
+            if !self.table_at.is_empty() { self.table_sides.push(((b, k), here)); }
+            if at != usize::MAX { patch_rel32(&mut self.code, at, here); }
             if at2 != usize::MAX {
                 patch_rel32(&mut self.code, at2, here);
             }
@@ -1858,6 +1934,18 @@ impl X64Out {
                 }
             }
             XOp::Cast { from, to } => self.emit_cast(is, ra, m, i, from, to),
+            XOp::Bits { to_float: true, wide } => {
+                let a = self.read_gpr(is, ra, m.a, i, SCRATCH_G0);
+                let (dl, xd) = self.target_xmm(ra, m.d, i);
+                mov_xg(&mut self.code, wide, xd, a);
+                self.finish_xmm(m.d, dl, xd);
+            }
+            XOp::Bits { to_float: false, wide } => {
+                let xa = self.read_xmm(is, ra, m.a, i, SCRATCH_X0);
+                let (dl, rd) = self.target_gpr(ra, m.d, i);
+                mov_gx(&mut self.code, wide, rd, xa);
+                self.finish_gpr(m.d, dl, rd);
+            }
             XOp::Select { ty } => self.emit_select(is, ra, m, i, ty),
             XOp::SelectCmp { op: cmp, cmp_ty } => {
                 let ra_r = self.read_gpr(is, ra, m.a, i, SCRATCH_G0);

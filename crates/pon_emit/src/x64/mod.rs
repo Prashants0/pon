@@ -111,6 +111,8 @@ pub enum XOp {
     Neg { ty: Ty, trap: Option<u32> },
     /// Cast `from` -> `to` (`a`).
     Cast { from: Ty, to: Ty },
+    /// The bits of `a` in the other kind of register; `to_float`: from a number to a decimal. `wide`: 64 of them.
+    Bits { to_float: bool, wide: bool },
     /// `cond` (`c`) ? `a` : `b`.
     Select { ty: Ty },
     /// Fused `(a <op> b) ? a : b` (`min`/`max` pattern) via `cmp` + `cmovcc`.

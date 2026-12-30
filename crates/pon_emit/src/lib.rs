@@ -18,6 +18,7 @@ mod enc;
 mod isel;
 mod out;
 mod ra;
+mod table;
 mod x64;
 
 use pon_ir::{Arch, CompiledFn, Platform};

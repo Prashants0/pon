@@ -361,7 +361,7 @@ macro_rules! functions {
 }
 // In the order of the source.
 functions! {
-    grown grown_bytes grown_large doubled resize lengthen overflow no_memory reserve widen widen_exactly fresh copy_of free_all forget copy_all
+    grown grown_bytes grown_large doubled resize lengthen overflow no_memory reserve widen widen_exactly fresh copy_of free_all forget forget_as copy_all
     char_len encode encode_long decode before to_upper to_lower
     is_ascii is_digit is_upper is_lower is_letter is_letter_or_digit is_hex is_ascii_white is_punctuation is_graphic is_control
     is_white is_alphabetic is_numeric is_alphanumeric entry in_table
@@ -374,7 +374,7 @@ functions! {
     product_fits signed_product_fits power power_fits smaller larger
     begin assert_open assert_ints assert_uints index_message lengths_message range_message cut_message
     text_len is_pretty fmt_done fmt_text fmt_bool fmt_char fmt_i64 fmt_u64 fmt_f64 fmt_f32 fmt_quoted fmt_fault fmt_put item item_done indent items_done should_round put_fixed finish_exp put_f64_exp put_f32_exp put_i64_exp put_u64_exp
-    u128_mul_fits i128_mul_fits u128_div64 u128_divrem i128_divrem u128_to_f64 i128_to_f64 u128_to_f32 i128_to_f32 f64_to_u128 f64_to_i128 put_u64_pad19 put_u128 put_i128 put_radix128 put_u128_exp put_i128_exp fmt_u128 fmt_i128 parse_u128 u128_pow u128_pow_fits load_u128 store_u128 load_i128 store_i128
+    u128_mul_fits i128_mul_fits u128_div64 u128_divrem i128_divrem u128_to_f64 i128_to_f64 u128_to_f32 i128_to_f32 f64_to_u128 f64_to_i128 put_u64_pad19 put_u128 put_i128 put_radix128 put_u128_exp put_i128_exp fmt_u128 fmt_i128 fmt_debug_int fmt_debug_int128 parse_u128 u128_pow u128_pow_fits load_u128 store_u128 load_i128 store_i128
     sort_texts text_below swap_texts write_stderr
     sort_bool sort_i8 sort_u8 sort_i16 sort_u16 sort_i32 sort_u32 sort_i64 sort_u64 sort_usize sort_i128 sort_u128
 }

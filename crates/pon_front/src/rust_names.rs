@@ -63,6 +63,9 @@ pub fn lacking(name: &str) -> Option<Cow<'static, str>> {
         return Some(format!("`{n}` cannot be brought in by a `use`; it is known everywhere without").into())
     }
     if name.starts_with("std::") {
+        const MACROS: [&str; 22] = ["assert", "assert_eq", "assert_ne", "cfg", "concat", "dbg", "debug_assert", "debug_assert_eq", "debug_assert_ne", "eprint", "eprintln", "format",
+            "format_args", "matches", "print", "println", "stringify", "todo", "unimplemented", "unreachable", "write", "writeln"];
+        if MACROS.contains(&&name[5..]) { return Some(format!("a `use` of `{name}!` is not supported; it is known everywhere without").into()) }
         // The name may be of something in it.
         let mut path = name;
         while !exists(path) { path = path.rsplit_once("::")?.0 }
@@ -89,7 +92,7 @@ mod tests {
     #[test]
     fn names_of_rust_are_known() {
         assert!(method("Vec", "reserve") && method("[]", "rchunks") && method("i64", "abs") && method("u8", "is_ascii") && !method("u16", "abs") && !method("Vec", "lenght"));
-        for n in ["LinkedList", "f16"] { assert!(lacking(n).is_some(), "{n}") }
+        for n in ["RandomState", "f16"] { assert!(lacking(n).is_some(), "{n}") }
         for n in ["std::thread", "std::time::Instant::now", "std::nothing::Rc", "std::rc::Rc", "std::vec::Vec", "Own", "std::collections::Foo"] { assert!(lacking(n).is_none(), "{n}") }
     }
 }

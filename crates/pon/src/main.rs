@@ -261,7 +261,7 @@ fn parse(args: &[OsString]) -> Parsed {
         pon_link::append_limits(&mut process);
     }
     no_daemon |= matches!(std::env::var("PON_TEST_UNWIND").as_deref(), Ok("1" | "0"));
-    let req = Request { process, cmd, json, time, release, target, limit, file };
+    let req = Request { process, variables: None, cmd, json, time, release, target, limit, file };
     Parsed { json, own, options: Ok(Options { req, out, no_daemon }) }
 }
 

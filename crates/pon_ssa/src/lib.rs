@@ -87,6 +87,9 @@ pub enum Op {
     Neg { a: Value, trap: bool, loc: Loc },
     /// From the type of the operand to the type of the node, as Rust `as`.
     Cast(Value),
+    /// The same bytes as a decimal instead of a whole number, or the other way around. One of the two types is F32 or F64, the
+    /// other a number of that size (no Bool).
+    Bits(Value),
     /// `cond ? a : b`; both sides are always evaluated.
     Select { cond: Value, a: Value, b: Value },
     /// Upper half of the double-width product, signed or unsigned by node type; 32 or 64 bits.
@@ -193,6 +196,8 @@ pub struct Func {
     pub slots: Vec<Slot>,
     /// Those of the IR; `param` counts the parameters of block 0.
     pub promises: Vec<Promise>,
+    /// As in the IR, also for what was inlined.
+    pub mixes: bool,
     pub strs: Vec<String>,
     pub tables: Vec<Arc<Table>>,
 }
@@ -217,7 +222,7 @@ impl Op {
             Op::Param | Op::Const(_) | Op::PrintStr(_) | Op::SlotAddr(_) | Op::StrAddr(_) | Op::TableAddr(_) | Op::FnAddr(_) => {}
             Op::Bin { a, b, .. } | Op::Cmp { a, b, .. } | Op::MulHi { a, b }
             | Op::Rotate { a, b, .. } | Op::DivUnchecked { a, b } | Op::RemUnchecked { a, b } => { f(a); f(b) }
-            Op::Not(a) | Op::Neg { a, .. } | Op::Cast(a) | Op::PrintVal(a) | Op::PrintFixed { a, .. }
+            Op::Not(a) | Op::Neg { a, .. } | Op::Cast(a) | Op::Bits(a) | Op::PrintVal(a) | Op::PrintFixed { a, .. }
             | Op::Float { a, .. } | Op::Bit { a, .. } | Op::Load { addr: a, .. } => f(a),
             Op::Store { addr, a, .. } => { f(addr); f(a) }
             Op::Vector { a, b, c, .. } => { f(a); f(b); f(c) }

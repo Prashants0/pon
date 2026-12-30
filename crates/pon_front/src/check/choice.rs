@@ -186,9 +186,7 @@ impl<'s> Checker<'_, '_, 's> {
         let (path, name) = self.real(full);
         if !path.is_empty() { return self.way(full, Exp::None).filter(|w| w.form != Form::Named) }
         // An alias is the name of a type alone.
-        let Some((sym, Sig::Struct(_))) = self.global(full) else { return None };
-        // One of a function is known only in its block.
-        if self.sigs.is_inner(sym) && !self.p.inner.iter().any(|i| (i[0]..i[1]).contains(&s) && self.p.src(i[2], i[3]) == self.p.src(s, e)) { return None }
+        if !matches!(self.global(full), Some((_, Sig::Struct(_)))) { return None }
         self.struct_value(full, &name, Exp::None)
     }
     /// A variable cannot have the name of a tuple struct or variant. That of one without fields is no variable
@@ -792,7 +790,7 @@ impl<'s> Checker<'_, '_, 's> {
             address |= is_ref;
             keeps |= ty >= DEF && self.tt.holds(&self.tt.vars, ty) && !(fixed && !is_ref);
             self.c.decls[d].fixed = fixed && !is_ref;
-            self.owning |= self.tt.owns(&self.tt.vars, ty);
+            self.owning |= self.tt.sure(ty, |tt| tt.owns(&tt.vars, ty));
         }
         if keeps { (self.c.keeps, self.c.needs_flow) = (true, true) }
         if std::mem::take(&mut self.by_mut) { self.will_change(of) }

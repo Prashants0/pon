@@ -54,7 +54,7 @@ fn signature_table() {
         assert_eq!(s.name(id), format!("name_{i}"));
         assert!(s.lookup(&format!("name_{i}")).is_none(), "no signature yet");
     }
-    let sig = Sig::Fn(FnSig { params: vec![Type::Prim(Prim::I32)], ret: Type::Prim(Prim::Bool), has_self: false, danger: false, generics: None, body: None, fixed: None });
+    let sig = Sig::Fn(FnSig { params: vec![Type::Prim(Prim::I32)], ret: Type::Prim(Prim::Bool), has_self: false, danger: false, generics: None, body: None, fixed: None, tracked: false });
     s.set(ids[7], Some(sig.clone()));
     assert_eq!(s.lookup("name_7"), Some((ids[7], &sig)));
     s.set(ids[7], None);
@@ -163,4 +163,41 @@ fn a_trial_forgets_special_impls_with_their_types() {
     });
     tt.new_object(sym, vec![], None, bit, 0, 0);
     assert!(!tt.custom_for_some());
+}
+
+#[test]
+fn only_one_shot_checks_can_discard_scalar_bodies() {
+    let s = "fn f(x: u32) -> u32 { let mut y = x; while y < 5 { y = y.wrapping_add(1); } y }";
+    let items = scan::scan(s, false).unwrap();
+    let item = &items[0];
+    let mut sigs = Sigs::new();
+    let id = sigs.intern(&item.name);
+    sigs.set(id, Some(item.sig.clone()));
+    let full = lower_fn(s, item, &sigs).unwrap();
+    assert!(!full.ir.insts.is_empty());
+    sigs.omit_call_sites();
+    let checked = lower_fn(s, item, &sigs).unwrap();
+    assert!(checked.ir.insts.is_empty());
+    assert_eq!(checked.uses, full.uses);
+    assert_eq!(checked.callees, full.callees);
+}
+
+#[test]
+fn one_shot_checks_keep_lowering_errors() {
+    // Both signatures fit until lowering adds the environment or function
+    // address and the hidden result pointer.
+    for (s, message) in [
+        ("fn f(){let g=|a:u64,b:u64,c:u64,d:u64,e:u64,f:u64,g:u64|(a,b);let _=g(0,1,2,3,4,5,6);}", "the closure, its parameters and result"),
+        ("fn f(g:fn(u64,u64,u64,u64,u64,u64,u64,u64)->(u64,u64)){let _=g(0,1,2,3,4,5,6,7);}", "the arguments and result need too many registers"),
+    ] {
+        let items = scan::scan(s, false).unwrap();
+        let item = &items[0];
+        let mut sigs = Sigs::new();
+        let id = sigs.intern(&item.name);
+        sigs.set(id, Some(item.sig.clone()));
+        let full = lower_fn(s, item, &sigs).err().unwrap();
+        assert!(full[0].message.starts_with(message), "{full:?}");
+        sigs.omit_call_sites();
+        assert_eq!(lower_fn(s, item, &sigs).err().unwrap(), full);
+    }
 }

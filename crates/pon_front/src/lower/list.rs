@@ -835,7 +835,7 @@ impl Lower<'_, '_, '_> {
     /// Exchange two values of the same type, which may be at the same place.
     fn swap(&mut self, a: Place, b: Place, t: Tv) {
         let l = self.layout(t);
-        if l.scalars > SHORT {
+        if l.scalars > SHORT || self.is_mixed(t) {
             let temp = self.new_slot(t);
             self.copy(a, temp, t);
             self.copy(b, a, t);

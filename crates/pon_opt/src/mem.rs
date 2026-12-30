@@ -39,6 +39,8 @@ pub struct Slots {
     slots: usize,
     /// The function's parameters, which cannot point to what it made itself.
     params: Vec<Value>,
+    /// See `IrFn::mixes`.
+    mixes: bool,
 }
 
 /// The object that the result of `op` points into, if that follows from its operands.
@@ -55,7 +57,7 @@ impl Slots {
     /// Only slots, which are private if nothing but this function's own loads,
     /// stores and copies uses their addresses.
     pub fn new(f: &Func) -> Slots {
-        let mut s = Slots { raw_access: f.raw_access, of: vec![NONE; f.nodes.len()], private: vec![true; f.slots.len()], things: vec![], slots: f.slots.len(), params: vec![] };
+        let mut s = Slots { raw_access: f.raw_access, of: vec![NONE; f.nodes.len()], private: vec![true; f.slots.len()], things: vec![], slots: f.slots.len(), params: vec![], mixes: f.mixes };
         if f.slots.is_empty() { return s }
         s.follow(f, |s, op| match op {
             Op::Load { .. } | Op::Copy { .. } | Op::PrintBytes { .. } => {}
@@ -67,7 +69,7 @@ impl Slots {
     }
     /// All objects.
     pub fn all(f: &Func, lent: &[Lent]) -> Slots {
-        let mut s = Slots { raw_access: f.raw_access, of: vec![NONE; f.nodes.len()], private: vec![true; f.slots.len()], things: vec![], slots: f.slots.len(), params: f.blocks[0].params.clone() };
+        let mut s = Slots { raw_access: f.raw_access, of: vec![NONE; f.nodes.len()], private: vec![true; f.slots.len()], things: vec![], slots: f.slots.len(), params: f.blocks[0].params.clone(), mixes: f.mixes };
         let mut thing = |v: Value, t: Thing| { s.of[v.0 as usize] = s.private.len() as u32; s.private.push(true); s.things.push(t) };
         for p in &f.promises { if let Some(&v) = f.blocks[0].params.get(p.param as usize) { thing(v, Thing { size: p.size as u64, frozen: !p.unique, fresh: false, out: p.out }) } }
         for &v in f.blocks.iter().flat_map(|b| &b.nodes) {
@@ -320,7 +322,7 @@ impl Write {
     pub fn hits(&self, p: &Place, s: &Slots) -> bool {
         if s.frozen(p) { return false }
         match *self {
-            Write::At(w) if !s.raw_access && w.word.is_some() && p.word.is_some() && w.word != p.word => false,
+            Write::At(w) if !s.raw_access && w.word.is_some() && p.word.is_some() && w.word != p.word && !s.mixes => false,
             Write::At(w) => overlap(&w, p, s),
             Write::Object(id) => s.base(id) == p.base,
             Write::Shared => p.base != Base::Text && !s.alone(p),

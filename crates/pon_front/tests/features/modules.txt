@@ -11,7 +11,7 @@ ok | mod a { pub mod b { #[derive(Debug)] pub struct P { pub x: i32 } #[derive(D
 ok | mod m { pub enum C { Red, Green } pub fn f(c: &C) -> i32 { use C::*; match c { Red => 1, Green => 2 } } } use m::C::{self, *}; fn main() { println!("{}", m::f(&Red) + m::f(&C::Green)); }
 ambiguous | mod a { pub fn f() -> i32 { 1 } } mod b { pub fn f() -> i32 { 2 } } use a::*; use b::*; fn main() { println!("{}", f()); }
 ok | mod a { pub fn f() -> i32 { 1 } } use a::*; fn f() -> i32 { 5 } fn main() { println!("{}", f()); }
-unknown-name | fn main() { fn g() {} self::g(); }
+unknown-path | fn main() { fn g() {} self::g(); }
 duplicate-name | mod Color { } enum Color { A } fn main() { }
 unknown-type | use std::collections::HashMap; mod m { pub fn f() -> usize { HashMap::<i32, i32>::new().len() } } fn main() { println!("{}", m::f()); let _x: HashMap<i32,i32>; }
 ok | mod m { pub struct Box; pub fn f() -> Box { Box } } fn main() { let _b = m::f(); let _c = Box::new(3); println!("{_c}"); }
@@ -133,7 +133,7 @@ recursive-type | mod a { pub type T = crate::b::T; } mod b { pub type T = crate:
 unknown-method | mod a { pub struct S(pub i32); pub mod c { pub trait P { fn p(&self) -> i32 { 7 } } impl P for super::S {} } } fn main() { println!("{}", a::S(5).p() + { use a::c::*; a::S(5).p() }); }
 unknown-method | trait Q {} mod a { pub trait P { fn p(&self) -> i32 { 7 } } impl P for i32 {} } fn main() { { use a::P; println!("{}", 1i32.p()); } println!("{}", 1i32.p()); }
 ok | mod a { pub trait P { fn p(&self) -> i32 { 7 } } impl P for i32 {} pub trait Q { fn p(&self) -> i32 { 8 } } impl Q for i32 {} } fn main() { let x = { use a::P; 1i32.p() }; let y = { use a::Q; 1i32.p() }; println!("{x} {y}"); }
-rust unsupported | mod a { pub struct S; pub trait P { fn p(&self) -> i32 { 7 } } impl P for S {} } struct B(a::S); impl std::ops::Deref for B { type Target = a::S; fn deref(&self) -> &a::S { &self.0 } } mod b { pub trait P { fn p(&self) -> i32 { 8 } } impl P for super::B {} } fn main() { use a::P; let b = B(a::S); println!("{} {}", b.p(), { use b::P; b.p() }); }
+ok | mod a { pub struct S; pub trait P { fn p(&self) -> i32 { 7 } } impl P for S {} } struct B(a::S); impl std::ops::Deref for B { type Target = a::S; fn deref(&self) -> &a::S { &self.0 } } mod b { pub trait P { fn p(&self) -> i32 { 8 } } impl P for super::B {} } fn main() { use a::P; let b = B(a::S); println!("{} {}", b.p(), { use b::P; b.p() }); }
 missing-trait | fn main() { let mut s = String::new(); { use std::fmt::Write; write!(s, "a").unwrap(); } write!(s, "b").unwrap(); println!("{s}"); }
 ok | fn main() { let mut s = String::new(); { use std::fmt::Write; write!(s, "a").unwrap(); let mut f = |x: i32| write!(s, "{x}").unwrap(); f(1); } println!("{s}"); }
 unknown-function | mod a { pub trait P { fn p(&self) -> i32 { 7 } } impl P for i32 {} } fn main() { let x = { use a::P; i32::p(&1) }; println!("{x} {}", i32::p(&1)); }
@@ -546,7 +546,7 @@ reserved-name | #[derive(Clone, Copy)] enum i32 { V } use i32::V; fn main(){ let
 ambiguous | #[derive(Clone)] struct S; trait T {} #[derive(Clone)] enum Box { V } fn main(){ use Box::V; let _=V; println!("ok") }
 ambiguous | #[derive()] enum H { V, Z } mod o { #[derive(Clone, Copy)] pub enum H { V, W } #[derive(Clone)] pub struct S; pub fn f() -> i32 { 1 } } use o::*; use H::V; fn main(){ let _=V; println!("ok") }
 ok | #[cfg(all())] enum H { V, Z } mod o { #[derive(Clone, Copy)] pub enum H { V, W } #[derive(Clone)] pub struct S; pub fn f() -> i32 { 1 } } use o::*; use H::V; fn main(){ let _=V; println!("ok") }
-unsupported | #[cfg_attr(all(), derive(Clone))] enum H { V, Z } mod o { #[derive(Clone, Copy)] pub enum H { V, W } #[derive(Clone)] pub struct S; pub fn f() -> i32 { 1 } } use o::*; use H::V; fn main(){ let _=V; println!("ok") }
+ambiguous | #[cfg_attr(all(), derive(Clone))] enum H { V, Z } mod o { #[derive(Clone, Copy)] pub enum H { V, W } #[derive(Clone)] pub struct S; pub fn f() -> i32 { 1 } } use o::*; use H::V; fn main(){ let _=V; println!("ok") }
 ambiguous | fn g(){} mod H { pub fn V() {} } fn main(){ #[derive(Clone, Copy)] enum H { V } use H::V; let _=V; println!("ok") }
 ambiguous | enum H { A } fn main(){ #[derive(Clone, Copy)] enum H { V, Z } { use H::V; let _=V; } println!("ok") }
 ok | enum H { A } fn main(){ #[derive(Clone, Copy)] enum H { V, Z } { enum H { V } use H::V; let _=V; } println!("ok") }

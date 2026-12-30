@@ -1464,7 +1464,7 @@ impl Ra {
 }
 
 /// Calls `g` on every register an instruction reads.
-fn each_use(is: &Isel, i: u32, mut g: impl FnMut(u32)) {
+pub fn each_use(is: &Isel, i: u32, mut g: impl FnMut(u32)) {
     let m = &is.code[i as usize];
     match m.k {
         K::Call => { let c = is.calls[m.n as usize]; for a in &is.pool[c.at as usize..(c.at + c.len) as usize] { if a.v != NONE { g(a.v); } } }

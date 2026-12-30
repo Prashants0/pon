@@ -265,6 +265,16 @@ pub struct Engine<S: Stages> {
     pending: Vec<SymId>,
     /// See the function of this name.
     pub for_tests: Option<Box<Engine<S>>>,
+    /// Where the file is, and the variables that its author sees, if that is known.
+    pub outside: pon_front::macros::Outside,
+    /// The way to build that `#[cfg(..)]` asks for: with `--release`, and `rustc --test`.
+    pub release: bool,
+    testing: bool,
+    /// Has the file `#[cfg(..)]` or the like that is only read by taking parts out? Then `written` is all of it,
+    /// and `apart` says whether other parts are there for tests.
+    strips: bool,
+    apart: bool,
+    written: Option<String>,
 }
 
 /// `total` and `redone` count functions only.
@@ -299,17 +309,25 @@ impl Engine<Real> {
     /// Is there a trait or an `impl` that is there only for tests? Then ordinary functions can mean something else for
     /// `rustc --test`, or nothing, so `for_tests` runs the tests.
     pub fn needs_another(&mut self) -> bool {
-        if !self.sigs.has_some_for_tests() { self.for_tests = None }
-        self.sigs.has_some_for_tests()
+        let needs = self.apart || self.sigs.has_some_for_tests();
+        if !needs { self.for_tests = None }
+        needs
     }
+    /// Does the program name variables of `Outside` that nobody has given yet? Then nothing here is of the last text.
+    pub fn asks(&self) -> bool { self.outside.asked.load(Relaxed) }
+    /// Is another text checked for tests than for the program?
+    pub fn is_apart(&self) -> bool { self.apart }
     /// The engine that checks this file, which has no errors, as `rustc --test` does, and what it did.
     pub fn for_tests(&mut self, file: &str) -> (&mut Self, Stats) {
         let src = self.source().to_string();
         let engine = self.for_tests.get_or_insert_with(|| {
             let mut engine = Self::new(Real::HOST);
             engine.sigs.see_tests();
+            engine.testing = true;
             Box::new(engine)
         });
+        engine.outside = self.outside.clone();
+        (engine.release, engine.strips) = (self.release, self.strips);
         let stats = engine.update_file(src, true, file);
         (engine, stats)
     }
@@ -321,7 +339,8 @@ impl<S: Stages> Engine<S> {
         Engine {
             cleanup_request: pon_ir::Cleanup::Off, cleanup: pon_ir::Cleanup::Off, last_request: pon_ir::Cleanup::Off,
             stages, sigs, src: None, expansion: None, map: None, items: vec![], fns: vec![], index: HashMap::default(),
-            broken: None, generation: 0, pending: vec![], for_tests: None,
+            broken: None, generation: 0, pending: vec![], for_tests: None, outside: Default::default(),
+            release: false, testing: false, strips: false, apart: false, written: None,
         }
     }
 
@@ -338,11 +357,59 @@ impl<S: Stages> Engine<S> {
         self.update_file(src, compile_debug, "")
     }
     pub fn update_file(&mut self, src: String, compile_debug: bool, file: &str) -> Stats {
+        let mut src = src;
+        let mut before = None;
+        if !self.strips {
+            (self.written, self.apart) = (None, false);
+            let stats = self.update_text(src, compile_debug, file);
+            if self.outside.asked.load(Relaxed) { return stats }
+            let fine = self.broken.is_none() && self.fns.iter().all(|f| f.diags.is_empty());
+            // What an attribute says that the rest of the compiler does not know is an error so far.
+            if fine || !self.source().contains('#') && !self.source().contains("cfg!") { return stats }
+            src = self.source().to_string();
+            before = Some(stats);
+        }
+        let found = match pon_front::stripped(&src, self.release, self.testing) {
+            // A macro may have made some.
+            Ok(None) if before.is_some() && self.expansion.is_some() => Ok(Some((src.clone(), false))),
+            found => found,
+        };
+        match found {
+            Err(d) if d.code == "syntax" && before.is_none() => { self.strips = false; self.update_file(src, compile_debug, file) }
+            Ok(None) => {
+                self.strips = false;
+                before.unwrap_or_else(|| self.update_file(src, compile_debug, file))
+            }
+            Ok(Some((text, apart))) => {
+                (self.strips, self.apart) = (true, apart);
+                let mut stats = self.update_text(text, compile_debug, file);
+                self.written = Some(src);
+                if let Some(b) = before { stats.redone = stats.redone.max(b.redone); stats.scan_ns += b.scan_ns; stats.compile_ns += b.compile_ns }
+                stats
+            }
+            Err(d) => {
+                let all = if before.is_some() { pon_front::clearer(self.diags(), d) } else { vec![d] };
+                (self.expansion, self.written, self.broken) = (None, None, Some((src, all)));
+                before.unwrap_or_default()
+            }
+        }
+    }
+    fn update_text(&mut self, src: String, compile_debug: bool, file: &str) -> Stats {
         self.expansion = None;
-        let src = match pon_front::macros::expand_file(&src, file) {
+        let expanded = pon_front::macros::expand_file(&src, file, &self.outside);
+        // The same text comes again with them.
+        if self.outside.asked.load(Relaxed) { return Stats::default() }
+        let src = match expanded {
             Ok(None) => src,
-            Ok(Some((expanded, map))) => {
+            Ok(Some((mut expanded, map))) => {
                 self.expansion = Some((src, Arc::new(map)));
+                if self.strips && (expanded.contains('#') || expanded.contains("cfg")) {
+                    match pon_front::stripped_made(&expanded, self.release, self.testing) {
+                        Ok(None) => {}
+                        Ok(Some((text, apart))) => { self.apart |= apart; expanded = text }
+                        Err(d) => { self.broken = Some((expanded, vec![d])); return Stats::default() }
+                    }
+                }
                 expanded
             }
             Err(ds) => {
@@ -898,7 +965,7 @@ impl<S: Stages> Engine<S> {
                 out.push(d);
             }
         }
-        if self.items.iter().any(|i| i.within.is_some() || i.testing) { self.not_for_all(&mut out); }
+        if self.items.iter().any(|i| i.testing) { self.not_for_all(&mut out); }
         // An item without errors of its own can fail because of another's.
         if out.is_empty() && let Some((item, mut d)) = self.items.iter().zip(&self.fns).filter(|(_, f)| !f.done).find_map(|(i, f)| Some((i, self.stages.left(f.sym, &self.sigs)?))) {
             (d.start, d.end) = (item.start + d.start, if d.end == 0 { item.end } else { item.start + d.end });
@@ -931,13 +998,13 @@ impl<S: Stages> Engine<S> {
         None
     }
 
-    /// Items inside a function are known only there, and those for tests only to tests.
+    /// Items for tests are known only to tests.
     fn not_for_all(&self, out: &mut Vec<Diag>) {
         let src = self.src.as_deref().unwrap_or("");
         for (item, f) in self.items.iter().zip(&self.fns) {
             let used = f.callees.iter().chain(&f.uses).filter_map(|s| self.items.get(*self.index.get(s)? as usize));
             let text = &src[item.start as usize..item.end as usize];
-            out.extend(used.filter_map(|u| u.unknown_to(item, text).or_else(|| u.tests_only(item, text))).next());
+            out.extend(used.filter_map(|u| u.tests_only(item, text)).next());
         }
     }
 
@@ -980,7 +1047,7 @@ impl<S: Stages> Engine<S> {
 
     /// The most recent source text passed to `update_owned` (including broken scans).
     pub fn source(&self) -> &str {
-        self.expansion.as_ref().map(|(s, _)| s.as_str()).or_else(|| self.broken.as_ref().map(|(s, _)| s.as_str())).or(self.src.as_deref()).unwrap_or("")
+        self.written.as_deref().or_else(|| self.expansion.as_ref().map(|(s, _)| s.as_str())).or_else(|| self.broken.as_ref().map(|(s, _)| s.as_str())).or(self.src.as_deref()).unwrap_or("")
     }
 
     /// Record that a test, as it was then, passed with the code of `generation`, which may be an old one.
@@ -1095,7 +1162,7 @@ impl<S: Stages> Engine<S> {
 type Compiled = Result<(Option<CompiledFn>, Lowered), Vec<Diag>>;
 
 /// What `Sigs::set_marks` keeps of an item.
-fn marks(i: &Item) -> (bool, bool, bool, u8) { (i.is_test, i.testing, i.within.is_some(), i.allows) }
+fn marks(i: &Item) -> (bool, bool, u16) { (i.is_test, i.testing, i.allows) }
 
 /// `fns` are what was known of the items.
 fn compile_all<S: Stages>(stages: &S, sigs: &S::Sigs, src: &str, items: &[Item], fns: &[FnState], redo: &[usize], compile_debug: bool) -> Vec<Compiled> {

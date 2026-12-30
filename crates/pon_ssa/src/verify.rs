@@ -102,6 +102,7 @@ pub fn verify(f: &Func) -> Result<(), String> {
                     (from, to) if to.is_float() => from != Ty::Bool,
                     (from, to) => to != Ty::Unit && !(from == Ty::Bool && to.is_float()),
                 },
+                Op::Bits(a) => t(a).is_float() != node.ty.is_float() && (t(a).is_int() || node.ty.is_int()) && t(a).size() == node.ty.size(),
                 Op::Select { cond, a, b } => t(cond) == Ty::Bool && t(a) == node.ty && t(b) == node.ty && node.ty != Ty::Unit,
                 Op::Call { .. } => true,
                 Op::CallAt { args } => f.args(args).last().is_some_and(|&a| t(a) == Ty::Usize),

@@ -613,10 +613,12 @@ impl Lower<'_, '_, '_> {
                     Step::Never => self.end(Term::Unreachable),
                     Step::Numbers(spot, cases) => {
                         let (p, t) = (self.place_of(m, *spot), m.spots[*spot as usize].ty);
-                        let ty = if t < PRIMS { machine(t) } else { self.shape(t).tag };
-                        let v = if cases.len() > 1 { self.load(p, ty) } else { NO_VALUE };
                         let alive = !self.dead;
-                        self.branch_on(v, ty, cases.iter().map(|c| (c.0, c.1, labels[c.2 as usize])).collect());
+                        let to = cases.iter().map(|c| (c.0, c.1, labels[c.2 as usize])).collect();
+                        if t < PRIMS {
+                            let v = if cases.len() > 1 { self.load(p, machine(t)) } else { NO_VALUE };
+                            self.branch_on(v, machine(t), to);
+                        } else { let shape = self.shape(t); self.branch_ways(p, &shape, to) }
                         if alive && t >= PRIMS && (cuts || self.cuts.is_some()) {
                             for c in cases { self.split_others(m, *spot, (c.0, c.1), labels[c.2 as usize], temp_all.as_ref()) }
                         }
@@ -854,7 +856,7 @@ impl Lower<'_, '_, '_> {
         self.halves(v, ty, &cases[half..]);
     }
 
-    fn is_between(&mut self, ty: Ty, a: Value, from: i128, to: i128) -> Value {
+    pub(super) fn is_between(&mut self, ty: Ty, a: Value, from: i128, to: i128) -> Value {
         let first = self.constant(ty, from as u64);
         if from == to { return self.emit(Inst::Cmp { op: CmpOp::Eq, ty, a, b: first }) }
         // One test for both ends: below the first, the difference is a large number.
@@ -1846,7 +1848,7 @@ impl Lower<'_, '_, '_> {
         let p = self.stable(p, CF);
         let option = self.tt.kind(t) == Some(Kind::Option);
         let (some, none) = (self.label(), self.label());
-        let cond = self.second(p);
+        let cond = self.second(p, t);
         self.end(Term::Branch { cond, then: if option { some } else { none }, els: if option { none } else { some } });
         self.place_label(none);
         // The other parts of what the function returns.
@@ -1881,21 +1883,20 @@ impl Lower<'_, '_, '_> {
     pub(super) fn number_of_variant(&mut self, n: Node) -> Value {
         let (t, to) = (self.ty(n.a), machine(n.op as Tv));
         let p = self.place(n.a, false);
-        let tag = self.shape(t).tag;
-        let v = self.load(p, tag);
+        let shape = self.shape(t);
+        let v = self.way_at(p, &shape);
         self.variant_number(v, t, to)
     }
     /// The same as `to` (`Ty::I64` or `Ty::U64`), for casts of a unit enum to `i128`/`u128`.
     pub(super) fn number_of_variant_as(&mut self, n: Node, to: Ty) -> Value {
         let t = self.ty(n.a);
         let p = self.place(n.a, false);
-        let tag = self.shape(t).tag;
-        let v = self.load(p, tag);
+        let shape = self.shape(t);
+        let v = self.way_at(p, &shape);
         self.variant_number(v, t, to)
     }
     /// The number that the declaration gives a variant, of which this is the place in the list.
-    pub(super) fn variant_number(&mut self, mut v: Value, t: Tv, to: Ty) -> Value {
-        let tag = self.shape(t).tag;
+    pub(super) fn variant_number(&mut self, (mut v, tag): (Value, Ty), t: Tv, to: Ty) -> Value {
         let numbers: Vec<i64> = self.tt.as_struct(t).map_or(vec![], |s| self.tt.variants_of(s).iter().map(|v| v.number as i64).collect());
         // How much more than its place in the list the number of a variant is.
         let more = |i: usize| numbers[i].wrapping_sub(i as i64);

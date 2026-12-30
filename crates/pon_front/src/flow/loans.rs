@@ -20,6 +20,8 @@ pub(super) const NOBODY: u32 = u32::MAX - 1;
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(super) enum How {
     Read,
+    /// Look at the length of a slice.
+    Length,
     /// The start of a two-phase borrow.
     Reserve,
     /// Borrowed as `&mut`.
@@ -82,6 +84,12 @@ fn put(row: &mut [u64], i: u32, on: bool) {
 }
 
 impl Loans {
+    /// Forget everything, but keep the memory.
+    pub fn clear(&mut self) {
+        let Loans { loans, accesses, steps, pool, owner, marks, own, edges, returned, joins, outer, hidden, quiet, any } = self;
+        (loans.clear(), accesses.clear(), steps.clear(), pool.clear(), owner.clear(), marks.clear(), own.clear());
+        (edges.clear(), returned.clear(), joins.clear(), outer.clear(), hidden.clear(), quiet.clear(), any.clear());
+    }
     pub fn region(&mut self, owner: u32) -> u32 {
         self.owner.push(owner);
         self.marks.push(0);
@@ -190,16 +198,17 @@ impl Loans {
     fn overlap(&self, l: &Loan, root: u32, steps: Steps) -> bool {
         if l.root != root { return false }
         let (held, accessed) = (self.steps(l.steps), self.steps(steps));
-        // A shallow guard loan of a reference protects the reference itself.
-        // The pattern has separate loans for the places it uses behind it.
-        if l.shallow && accessed.get(held.len()) == Some(&DEREF) { return false }
+        // That of what a pattern has tested is not about the parts of it, which have their own if they are tested as well.
+        if l.shallow && accessed.len() > held.len() { return false }
         held.iter().zip(accessed).all(|(a, b)| meet(*a, *b))
     }
     /// Must the access not happen while the loan is active?
     fn forbids(&self, l: &Loan, a: &Access, begun: bool) -> bool {
         if !self.overlap(l, a.root, a.steps) { return false }
         match a.how {
-            How::Read => l.mutable && (begun || !l.waits),
+            // It stands beside the address, so nobody who has borrowed an element minds.
+            How::Length if l.steps.1 - l.steps.0 > a.steps.1 - a.steps.0 => false,
+            How::Read | How::Length => l.mutable && (begun || !l.waits),
             How::Reserve => l.mutable,
             How::Take => true,
             How::Move => !l.shallow,
@@ -240,9 +249,8 @@ impl Flow<'_, '_, '_> {
         self.l.close(&mut sets);
         if self.within.is_some() { self.check_closure() } else { self.check_outer() }
         if self.l.loans.is_empty() { return }
-        // A panic matters only if a `drop` may then use a loan, or if something is lent to the caller.
-        let outer: Vec<u32> = self.l.outer.iter().map(|o| o.region).chain(self.l.hidden.iter().copied()).collect();
-        let panics = self.ways.iter().any(|w| self.ended(w.0) != NO) || outer.iter().any(|r| sets.row(*r as usize).iter().any(|w| *w != 0));
+        // A panic matters only if a `drop` may then use a loan. What is lent to the caller is looked at in the end.
+        let panics = self.ways.iter().any(|w| self.ended(w.0) != NO);
         if !panics { self.no_panics() }
         // For each block, the regions of variables that have no value at its end.
         let empty = if panics || self.events.iter().any(|e| matches!(e, Event::End(..))) { self.settle_ends() } else { Table::new(self.blocks.len(), 0) };
@@ -260,7 +268,7 @@ impl Flow<'_, '_, '_> {
             alive.fill(0);
             for t in self.blocks[b].to { if t != NONE { for (a, l) in alive.iter_mut().zip(live.row(t as usize)) { *a |= l } } }
             for (a, e) in alive.iter_mut().zip(empty.row(b)) { *a &= !e }
-            for r in &outer { put(&mut alive, *r, true) }
+            for r in self.l.outer.iter().map(|o| o.region).chain(self.l.hidden.iter().copied()) { put(&mut alive, r, true) }
             for r in bits(&alive) { for l in bits(sets.row(r as usize)) { holders[l as usize] += 1 } }
             for (l, h) in holders.iter().enumerate() { put(&mut active, l as u32, *h > 0) }
             for e in (self.blocks[b].start..self.blocks[b].end).rev() {
@@ -320,7 +328,7 @@ impl Flow<'_, '_, '_> {
                         }
                     }
                     Event::Leave(i) if s[..words].iter().any(|w| *w != 0) => {
-                        for (l, at) in self.left_lent(i, &s[..words], &sets, &outer) {
+                        for (l, at) in self.left_lent(i, &s[..words], &sets) {
                             if let Some(node) = self.kept(self.l.loans[l as usize].root, self.sure) { self.keeps.push(node); continue }
                             self.clash(l, How::Dead, at, (b, e.wrapping_sub(1)), &sets, &mut told);
                             break;
@@ -331,14 +339,36 @@ impl Flow<'_, '_, '_> {
                 self.advance(e, (&kept, &of), &mut s);
             }
         }
+        // A lifetime from outside goes on wherever the body is left, also where it panics or never ends: nothing in here lasts for that.
+        if is_constant(self.tt, self.sym) { return }
+        let mut given = vec![0u64; words];
+        for r in self.l.outer.iter().map(|o| o.region).chain(self.l.hidden.iter().copied()).chain([ALWAYS]) { for (g, w) in given.iter_mut().zip(sets.row(r as usize)) { *g |= w } }
+        for l in bits(&given) {
+            let loan = &self.l.loans[l as usize];
+            let root = loan.root;
+            if root == NONE || !self.l.forbids(loan, &Access { root, steps: (0, 0), how: How::Dead, at: (0, 0) }, true) { continue }
+            if let Some(node) = self.kept(root, self.sure) { self.keeps.push(node) } else { self.clash(l, How::Dead, (0, 0), (NONE, 0), &sets, &mut told) }
+        }
     }
     /// Nothing depends on where a panic may happen, and most places are such.
     fn no_panics(&mut self) {
-        let mut at = Vec::with_capacity(self.events.len() + 1);
-        let mut left = 0;
-        self.events.retain(|e| { at.push(left); let stays = !matches!(e, Event::Panic(_)); left += stays as u32; stays });
-        at.push(left);
-        for b in &mut self.blocks { if b.end >= b.start && b.end < at.len() as u32 { (b.start, b.end) = (at[b.start as usize], at[b.end as usize]) } }
+        // The blocks have their events one after another, in this order.
+        let (mut from, mut to) = (0, 0);
+        let mut keep = |events: &mut [Event], end: u32| {
+            while from < end as usize {
+                if !matches!(events[from], Event::Panic(_)) { events[to] = events[from]; to += 1 }
+                from += 1;
+            }
+            to as u32
+        };
+        for i in &self.order {
+            let b = &mut self.blocks[*i as usize];
+            if b.end < b.start { continue }
+            (b.start, b.end) = (keep(&mut self.events, b.start), keep(&mut self.events, b.end));
+        }
+        let end = self.events.len() as u32;
+        let all = keep(&mut self.events, end);
+        self.events.truncate(all as usize);
     }
     /// The regions that get a value or are used by this event, and whether they are used.
     fn touched(&self, e: u32) -> (&[u32], bool) {
@@ -350,8 +380,8 @@ impl Flow<'_, '_, '_> {
         }
     }
     /// Of the active loans, one of something that goes away after a panic while what has the loan may still be
-    /// looked at: by its own `drop`, by one that comes later, or by the caller.
-    fn left_lent(&self, i: u32, active: &[u64], sets: &Table, outer: &[u32]) -> Vec<(u32, (u32, u32))> {
+    /// looked at: by its own `drop` or by one that comes later.
+    fn left_lent(&self, i: u32, active: &[u64], sets: &Table) -> Vec<(u32, (u32, u32))> {
         let left = &self.left[i as usize];
         let next = |w: u32| Some(w).filter(|n| *n != NONE);
         let chain: Vec<u32> = std::iter::successors(next(left.way), |w| next(self.ways[*w as usize].1)).map(|w| self.ways[w as usize].0).collect();
@@ -360,7 +390,7 @@ impl Flow<'_, '_, '_> {
             let from = chain.iter().position(|v| *v == loan.root).unwrap_or(chain.len());
             let dead = Access { root: loan.root, steps: (0, 0), how: How::Dead, at: (0, 0) };
             let holds = |r: &u32| has(sets.row(*r as usize), l);
-            let used = || outer.iter().any(holds) || chain[from..].iter().any(|v| left.who.contains(v) && self.regions_of(self.ended(*v)).iter().any(holds));
+            let used = || chain[from..].iter().any(|v| left.who.contains(v) && self.regions_of(self.ended(*v)).iter().any(holds));
             (self.l.forbids(loan, &dead, true) && used()).then(|| (l, self.held_by(loan.root).1))
         }).collect()
     }
@@ -589,8 +619,9 @@ impl Flow<'_, '_, '_> {
         Some(insert((src.len() - ty.len()) as u32, &format!("'{name} "), "give it the lifetime of the result"))
     }
 
-    /// The next use of something that has the loan, after an event of a block.
+    /// The next use of something that has the loan, after an event of a block; none after the end of all.
     fn next_use(&self, loan: u32, (b, e): (u32, u32), sets: &Table) -> Option<(u32, (u32, u32))> {
+        if b == NONE { return None }
         // A panic last: that it matters is the least expected.
         let mut panic = None;
         let mut seen = vec![false; self.blocks.len()];
@@ -631,7 +662,7 @@ impl Flow<'_, '_, '_> {
         let later = match next {
             _ if returned => "and may be returned".to_string(),
             Some((r, _)) if self.l.owner[r as usize] == LOOP => format!("by the loop on line {} until it ends", self.line(self.span_of_loop(r).0)),
-            Some((_, u)) if u.0 <= at.0 && u.1 >= at.1 => "by the call, macro or operator around it".to_string(),
+            Some((_, u)) if u.0 <= at.0 && u.1 >= at.1 => "by the call, macro, operator or `match` around it".to_string(),
             Some((r, u)) => {
                 let holder = self.c.decls.get(self.l.owner[r as usize] as usize).map_or(String::new(), |d| format!(" through `{}`", self.text((d.start, d.end))));
                 format!("and used again{holder} on line {}", self.line(u.0))

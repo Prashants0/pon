@@ -42,7 +42,7 @@ pub struct Builder { pub f: Func, pub cur: usize, line: u32 }
 
 impl Builder {
     pub fn new(sym: u32, params: &[Ty], ret: Ty) -> (Builder, Vec<Value>) {
-        let mut b = Builder { f: Func { raw_access: false, sym: SymId(sym), ret, nodes: vec![], pool: vec![], blocks: vec![], slots: vec![], promises: vec![], strs: vec![], tables: vec![] }, cur: 0, line: 0 };
+        let mut b = Builder { f: Func { raw_access: false, sym: SymId(sym), ret, nodes: vec![], pool: vec![], blocks: vec![], slots: vec![], promises: vec![], mixes: false, strs: vec![], tables: vec![] }, cur: 0, line: 0 };
         let (_, p) = b.block(params, 0);
         (b, p)
     }
@@ -57,6 +57,8 @@ impl Builder {
         Value(self.f.nodes.len() as u32 - 1)
     }
     pub fn push(&mut self, op: Op, ty: Ty) -> Value {
+        // A promise about the number, which is gone before code is made.
+        if let Op::Cast(a) = op && ty == Ty::Usize && self.f.ty(a) == ty { return a }
         let v = self.node(op, ty);
         self.f.blocks[self.cur].nodes.push(v);
         v

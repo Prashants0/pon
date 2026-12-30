@@ -77,6 +77,7 @@ fn value_in(tt: &mut Types, text: &str, ty: Tv, (owner, of): (&str, SymId), leng
 fn value_here(tt: &mut Types, text: &str, ty: Tv, (owner, of): (&str, SymId)) -> Result<Arc<Tree>, (Vec<Diag>, Trouble)> {
     let mut p = Parser::new(text, Some(owner).filter(|o| !o.is_empty()));
     p.lx.marked = tt.sigs.marked;
+    p.allows = tt.sigs.allows(of);
     p.scope.mods = tt.modules();
     p.lx.made = tt.home == NOWHERE;
     let e = p.only_expr();
@@ -120,7 +121,7 @@ fn found(tt: &mut Types, p: &Parser, checked: &Checked, (e, ty): (u32, Tv), text
 pub fn ran(tt: &mut Types, text: &str, ty: Tv, (owner, of): (&str, SymId)) -> Result<Arc<Tree>, (Vec<Diag>, Trouble)> {
     let mut diags = vec![];
     let v = tt.sigs.worth(of, |m| {
-        let low = crate::of_value(text, ty, owner, tt).map_err(|d| { diags = d; Stop::Blocked })?;
+        let low = crate::of_value(text, ty, (owner, of), tt).map_err(|d| { diags = d; Stop::Blocked })?;
         m.uses.extend(low.uses);
         m.value(Rc::new(low.ir), tt, ty)
     });
@@ -504,7 +505,7 @@ pub fn eval128(p: &Parser, c: Typed, id: u32) -> Result<u128, Bad> {
         }
         K::Number if n.op == 0 => (n.a as u64 | (n.b as u64) << 32) as u128,
         K::Float | K::Const => p.lit_value(n),
-        K::Bool if n.op != 0 => return Err(unfit(n)),
+        K::Bool if n.op == IS_DEBUG => return Err(("unsupported", at, "`cfg!(debug_assertions)` is not supported in a constant".into())),
         K::Bool | K::Char => n.a as u128,
         K::Not | K::Neg => unary(p, c, id, eval128(p, c, n.a)?)?,
         K::Bin => {

@@ -320,7 +320,7 @@ impl<T: Clone> Clone for RefCell<T> {
 }
 impl<T: Debug> Debug for RefCell<T> {
     fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult {
-        if load_usize(address(self)) > isize::MAX as usize { return f.write_str("RefCell { value: <borrowed> }"); }
+        if load_usize(address(self)) > isize::MAX as usize { return f.debug_struct("RefCell").field("value", &Borrowed).finish(); }
         f.debug_struct("RefCell").field("value", &*RefCell::borrow(self)).finish()
     }
 }
@@ -328,6 +328,8 @@ impl<T: Copy + Debug> Debug for Cell<T> {
     fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { f.debug_struct("Cell").field("value", &self.get()).finish() }
 }
 
+struct Borrowed;
+impl Debug for Borrowed { fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { f.write_str("<borrowed>") } }
 struct Uninit;
 impl Debug for Uninit { fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { f.write_str("<uninit>") } }
 
