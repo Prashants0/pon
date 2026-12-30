@@ -37,6 +37,8 @@ pub fn plan<E: Copy>(few: usize, bits: u32, borders: &mut Vec<u64>, go: impl Fn(
         let e = go(n);
         if parts.last().is_none_or(|l| !same(l.1, e)) { parts.push((n, e)) }
     }
+    // So the first one may only go on with what the last one began.
+    if parts.len() > 1 && same(parts[0].1, parts[parts.len() - 1].1) { parts.remove(0); }
     let len = parts.len();
     if len < few { return None }
     let cut = |n: u64| n & u64::MAX >> (64 - bits);
@@ -57,7 +59,7 @@ mod tests {
     /// A plan leads every number to where the tests lead it, at both ends of the type too.
     #[test]
     fn plans_lead_to_the_same() {
-        let (mut x, mut made) = (7u32, 0);
+        let (mut x, mut made, mut around) = (7u32, 0, 0);
         let mut next = |n: u32| { x = x.wrapping_mul(1664525).wrapping_add(1013904223); (x >> 16) % n };
         for round in 0..4000 {
             let signed = round % 2 == 0;
@@ -73,11 +75,13 @@ mod tests {
             for t in &tests { t.borders(&mut borders) }
             let Some(plan) = plan(16, 8, &mut borders, go, |a, b| a == b) else { continue };
             made += 1;
+            around += (plan.from as usize + plan.to.len() > 256) as u32;
             for n in 0..256u64 {
                 let at = (n.wrapping_sub(plan.from) & 255) as usize;
                 assert_eq!(*plan.to.get(at).unwrap_or(&plan.other), go(n), "{n} of {plan:?}");
             }
         }
+        assert!(around > 100, "only {around} go around");
         assert!(made > 1000, "only {made} have a plan");
     }
 }
