@@ -64,6 +64,7 @@ struct Place {
     /// from the root, none of them through a reference.
     within: Option<(Tv, u32)>,
 }
+const MORE: &str = "a closure before this keeps a whole variable here, of which Rust may keep only what the closure uses";
 impl Place {
     fn new(root: u32, steps: Vec<u32>) -> Place {
         Place { root, steps, called: None, exclusive: false, frozen: false, shared: false, via: vec![], whole: NO, val: NO, ty: ERR, within: None }
@@ -688,6 +689,7 @@ impl Flow<'_, '_, '_> {
             if self.within.as_ref().is_some_and(|w| w.record) && self.is_place(id) {
                 let mut p = self.find(id, false);
                 self.into_target(&mut p);
+                p.frozen = change;
                 self.access(Access::Read, &p, self.span(id));
                 return p;
             }
@@ -695,6 +697,7 @@ impl Flow<'_, '_, '_> {
             let mut p = Place { whole: v, val: v, ty: t, ..Place::new(NONE, vec![]) };
             // Without the loans, what a literal refers to belongs to nobody.
             if self.full { self.into_target(&mut p) } else { (p.shared, p.ty) = (true, STR) }
+            p.frozen = change;
             return p;
         }
         let is_ref = self.tt.is_ref(t);
@@ -1013,8 +1016,11 @@ impl Flow<'_, '_, '_> {
             K::Print => {
                 let args = n.a as usize..(n.a + n.b) as usize;
                 let p = self.p;
-                if n.op == print::ARGS { return self.arguments_of(&p.extra[args], self.c.ty(id), at) }
-                self.look_at(&p.extra[args], at);
+                if n.op == print::ARGS { return self.arguments_of(n, self.c.ty(id), at) }
+                let base = self.borrows.len();
+                self.look_on(&p.extra[args]);
+                self.printed(n);
+                self.release(base, NO, at);
                 if n.op == print::PANIC { self.stop() }
             }
             K::And | K::Or => {
@@ -1365,11 +1371,31 @@ impl Flow<'_, '_, '_> {
         self.asks(ids, &[Known::Debug, Known::Display]);
         self.release(base, NO, at);
     }
+    /// The arguments of the text `n`, which `look_on` has borrowed, are asked for what writes them.
+    fn printed(&mut self, n: Node) {
+        let p = self.p;
+        self.asks(&p.extra[n.a as usize..(n.a + n.b) as usize], &[Known::Debug, Known::Display]);
+        if !self.full || self.dead { return }
+        for i in n.a + n.b..n.a + n.b + n.c {
+            let piece = p.extra[i as usize];
+            if piece & crate::parse::PIECE != 0 { continue }
+            let (k, radix) = (piece & ((1 << crate::parse::SPEC) - 1), p.specs[(piece >> crate::parse::SPEC) as usize].radix);
+            let mut t = self.tt.vars.settle(self.c.ty(p.extra[(n.a + k) as usize]));
+            if radix == 0 || t < STRUCT { continue }
+            let of = &self.borrows[self.borrows.len() - (n.b - k) as usize];
+            let (all, at) = (self.regions_of(of.val).to_vec(), of.at);
+            let mut run = &all[all.len().saturating_sub(self.slots(t))..];
+            while self.tt.is_ref(t) { (t, run) = (self.tt.vars.settle(self.behind_type(t)), run.get(1..).unwrap_or(&[])) }
+            let Some((of, _)) = crate::instance::std_item(crate::check::radix_trait(radix)) else { continue };
+            if t >= STRUCT { self.proven(&crate::traits::Trait { of, args: vec![t] }, &[run.to_vec()], at, 0); }
+        }
+    }
     /// What `write!` hands on, of type `t`: something that leads to all of these.
-    fn arguments_of(&mut self, ids: &[u32], t: Tv, at: (u32, u32)) -> Val {
+    fn arguments_of(&mut self, n: Node, t: Tv, at: (u32, u32)) -> Val {
         let base = self.borrows.len();
-        self.look_on(ids);
-        self.asks(ids, &[Known::Debug, Known::Display]);
+        let p = self.p;
+        self.look_on(&p.extra[n.a as usize..(n.a + n.b) as usize]);
+        self.printed(n);
         // The quick walk sees them until the call around this one.
         if !self.full || self.dead { return NO }
         let r = self.fresh(t, NONE);
@@ -1529,7 +1555,7 @@ impl Flow<'_, '_, '_> {
     fn arguments(&mut self, id: u32, n: Node, base: usize) -> Val {
         // ptr::eq converts each operand to a raw pointer before evaluating
         // the next. Its body only compares the two addresses and metadata.
-        if n.kind == K::Call && self.calls.get(&id).is_some_and(|i| crate::instance::std_item("ptr_eq").is_some_and(|p| self.c.calls[*i].sym == p.0)) {
+        if n.kind == K::Call && self.calls.get(&id).is_some_and(|i| { let sym = self.c.calls[*i].sym; crate::instance::is_std(sym) && self.tt.sigs.name(sym) == "ptr_eq" }) {
             for i in 0..n.c {
                 let a = self.p.extra[(n.b + i) as usize];
                 self.operands(Node { b: n.b + i, c: 1, ..n }, &[]);
@@ -1812,6 +1838,7 @@ impl Flow<'_, '_, '_> {
         // The last one before the use, or in a loop the last of all.
         let moves = || self.moves.iter().rev().filter(|m| m.0 == decl);
         self.diags.push(match moves().find(|m| m.1.1 <= at.0).or(moves().next()) {
+            Some(&(_, m, _)) if self.c.coarse.contains(&m) => diag("unsupported", at.0, at.1, format!("{MORE}; leave `{name}` out of it, or put the part that it uses into a variable before it")),
             Some(&(_, m, _)) if self.tt.is_ref(self.tt.vars.settle(d.ty)) => {
                 let msg = format!("`{name}` was moved before this, because a `&mut` cannot be copied; pass on `&mut *{name}` there");
                 diag_fix("use-after-move", at.0, at.1, msg, Some(insert(m.0, "&mut *", "borrow what it refers to again")))

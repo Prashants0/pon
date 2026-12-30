@@ -99,6 +99,9 @@ pub struct StructSig {
 
 /// In `StructSig::derives`: there is a `#[derive()]`, but nothing in it. That still makes a difference for names.
 pub const NOTHING_DERIVED: u16 = 1 << 15;
+/// In `StructSig::derives`: `Clone` is derived where `Copy` is known to be, and there is no type parameter. Then `clone`
+/// copies the value as it is, without asking what is in it.
+pub const CLONE_COPIES: u16 = 1 << 14;
 /// Traits that the compiler itself knows, in the order of their bits.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Known { Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Default, Display,
@@ -999,10 +1002,10 @@ fn copy(sym: SymId, of: SymId, args: &[Type], sigs: &Sigs) -> Option<Lowered> {
 }
 fn copied(sym: SymId, of: SymId, args: &[Type], sigs: &Sigs) -> Option<Result<Lowered, Vec<Diag>>> {
     let sig = sigs.signature(of)?;
-    let Sig::Fn(FnSig { body: Some(body), .. }) = sig else { return None };
+    let Sig::Fn(f @ FnSig { body: Some(body), .. }) = sig else { return None };
     let plan = sigs.plan(of)?;
     let name = if is_std(of) { format!("::{}", sigs.name(of)) } else { sigs.name(of).to_string() };
-    let built = body.text.strip_suffix(';').filter(|_| is_std(of)).map(|head| format!("{head}{}", instance::built(sigs.name(of))));
+    let built = body.text.strip_suffix(';').filter(|_| is_std(of) && !f.is_constant()).map(|head| format!("{head}{}", instance::built(sigs.name(of))));
     let (p, start, _, line) = begin(built.as_deref().unwrap_or(&body.text), &name, sig, sigs);
     if !matches!(start, Some(item::Start::Fn | item::Start::Const)) { return None }
     let mut tt = types::Types::new(sigs);
@@ -1113,7 +1116,9 @@ fn function_in(mut p: parse::Parser, tt: &mut types::Types, item: Source, sym: S
         for t in params.iter_mut().chain([&mut ret]) { *t = tt.closed(*t) }
         tt.close_bounds();
     }
-    if p.diags.is_empty() && !matches!(mode, Mode::Copy(_)) && !tt.frame.std {
+    // A signature made only of primitives has no bounds or lifetimes to check.
+    let plain = sig.is_plain();
+    if !plain && p.diags.is_empty() && !matches!(mode, Mode::Copy(_)) && !tt.frame.std {
         // What is hidden has only what is said of it.
         let shown = if hidden > 0 && tt.is_strict() {
             let before = (tt.checked.take(), tt.hides);
@@ -1142,7 +1147,7 @@ fn function_in(mut p: parse::Parser, tt: &mut types::Types, item: Source, sym: S
             }
         }
     }
-    if p.diags.is_empty() && !matches!(mode, Mode::Copy(_)) {
+    if !plain && p.diags.is_empty() && !matches!(mode, Mode::Copy(_)) {
         let mut all = vec![];
         tt.lifetimes(&sig.ret, &mut all);
         for g in sig.generics.iter().filter(|g| !g.opaque.is_empty()) {
@@ -1153,7 +1158,7 @@ fn function_in(mut p: parse::Parser, tt: &mut types::Types, item: Source, sym: S
         }
         if all.contains(&written::ANON) && let Err(n) = tt.elided(&sig) { p.diags.push(item::no_lifetime(n, h.ret_at)) }
     }
-    if p.diags.is_empty() && !tt.frame.std && !matches!(mode, Mode::Copy(_)) && let Some(t) = if h.constant { tt.leaves(&sig.ret, false) } else { tt.result_leaves(&sig) } { tt.report(t, h.ret_at, p.lx.src, &mut p.diags) }
+    if !plain && p.diags.is_empty() && !tt.frame.std && !matches!(mode, Mode::Copy(_)) && let Some(t) = if h.constant { tt.leaves(&sig.ret, false) } else { tt.result_leaves(&sig) } { tt.report(t, h.ret_at, p.lx.src, &mut p.diags) }
     // The header of an `impl` for a trait is looked at by itself.
     if p.diags.is_empty() && !tt.frame.std && !matches!(mode, Mode::Copy(_)) && let Some(a) = sig.generics.as_ref().and_then(|g| g.around.as_ref()) && a.of.is_none()
         && let Type::Of(of) = &a.this && let Some(t) = of.args.iter().find_map(|t| tt.leaves(t, true)) { tt.report(t, h.name, p.lx.src, &mut p.diags) }

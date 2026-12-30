@@ -333,7 +333,10 @@ impl<'p, 's> Checker<'_, 'p, 's> {
             whole = rest.map_or(to.clone(), |r| format!("{to}::{r}"));
             break;
         }
-        let real = self.here(&whole, s, space);
+        let mut real = self.here(&whole, s, space);
+        // Beside a module like `std::f64`, which `use` brings, its name still means the type for all that the module has not.
+        if let Some(rest) = real.strip_prefix("std::") && (prim(q).is_some() || q == b"str") && rest.strip_prefix(&*String::from_utf8_lossy(q)).and_then(|r| r.strip_prefix("::")).is_some_and(|r| r.as_bytes() == name)
+            && crate::names::find(&real).is_none() { real = rest.to_string().into() }
         let (q, name) = real.rsplit_once("::").unwrap_or(("", &real));
         (q.as_bytes().to_vec().into(), name.as_bytes().to_vec().into())
     }
@@ -367,10 +370,27 @@ impl<'p, 's> Checker<'_, 'p, 's> {
     /// Where the part of a path before `::` stands.
     pub(super) fn before(&self, [qs, qe, ..]: [u32; NAME]) -> (u32, u32) { if qe == IN_TYPES { self.p.types[qs as usize].1 } else { (qs, qe) } }
 
+    /// The type, if the path is to a function that makes a `Vec` or a `String` and has another name of the program for that.
+    pub(super) fn other_name(&mut self, name: [u32; NAME]) -> Option<Tv> {
+        if self.tt.frame.std || name[1] == 0 || !matches!(self.p.src(name[2], name[3]), b"new" | b"with_capacity" | b"from") { return None }
+        let of: Box<str> = if name[1] == IN_TYPES { match &self.p.types[name[0] as usize].0 { Type::Of(of) => of.name.clone(), Type::Named(n) => n.clone(), _ => return None } } else {
+            let q = self.real(name).0;
+            if matches!(&*q, b"" | b"Self" | b"Vec" | b"String") { return None }
+            String::from_utf8_lossy(&q).into()
+        };
+        if !matches!(self.tt.look(&of), Some((_, Sig::Alias(_)))) { return None }
+        let before = self.p.diags.len();
+        let t = self.qualified(name);
+        self.p.diags.truncate(before);
+        let t = self.res(t?);
+        matches!(self.tt.kind(t), Some(Kind::Vec | Kind::String)).then_some(t)
+    }
+
     /// How many values a function takes that is named by a path, and whether it is a constant instead. None if there is
     /// neither.
     pub(super) fn arity(&mut self, name: [u32; NAME]) -> Option<(usize, bool)> {
         let (q, short) = self.real(name);
+        if self.other_name(name).is_some_and(|t| !self.tt.holds(&self.tt.vars, t)) { return Some(((&*short != b"new") as usize, false)) }
         match (&*q, &*short) {
             (b"Vec" | b"String", b"new") => return Some((0, false)),
             (b"Vec" | b"String", b"with_capacity" | b"from") | (b"char", b"from_u32") => return Some((1, false)),
@@ -644,6 +664,11 @@ impl<'p, 's> Checker<'_, 'p, 's> {
         let full = format!("{}{}::{}", if is_std(of) { "::" } else { "" }, self.sigs.name(of), std::str::from_utf8(name).ok()?);
         match self.sigs.look(&full, false) { Some((sym, Sig::Fn(f))) => Some((sym, f)), _ => None }
     }
+    /// The path of a `use` that may begin with what another one of the file brings: `use std::fmt; use fmt::Write;`.
+    fn whole_path<'n>(&self, path: &'n str) -> std::borrow::Cow<'n, str> {
+        if path.starts_with("std::") || !path.contains("::") { return path.into() }
+        self.sigs.real(path, |used| self.tt.used_indirectly(used))
+    }
     /// Can the functions of a trait be called as methods at `at`? Those that not every file sees must be
     /// brought in by `use`, of the file or of a block around that place.
     fn in_scope(&self, of: SymId, at: u32) -> bool { self.surely(of, at).is_some() }
@@ -653,7 +678,7 @@ impl<'p, 's> Checker<'_, 'p, 's> {
         let home = self.home(at);
         if !is_std(of) && home.is_none() { return Some(true) }
         let name = self.sigs.name(of);
-        let is = |path: &str| if is_std(of) { crate::names::find(path) == Some(name) } else { *path == *name };
+        let is = |path: &str| if is_std(of) { crate::names::find(&self.whole_path(path)) == Some(name) } else { *path == *name };
         // In its own `impl`, a trait is always there.
         if let Some(i) = self.p.scope.owner.filter(|o| o.starts_with('<')).and_then(|o| self.sigs.find(o.as_bytes(), crate::lex::hash(o.as_bytes()))) && let Some(i) = self.tt.impl_sig(i) && self.tt.look_trait(&i.of.name, false) == Some(of) { return Some(true) }
         if is_std(of) && crate::names::is_prelude(name) { return Some(true) }
@@ -681,16 +706,16 @@ impl<'p, 's> Checker<'_, 'p, 's> {
     fn is_given(&self, of: SymId, t: Tv) -> bool { is_param(t) && self.tt.param(t).of.is_none() && self.tt.givens.iter().any(|g| g.of == of && self.tt.find(g.args[0]) == t) }
     /// The traits that have a function of this name: the trait and the function. `given`: also those that are only
     /// there for some type parameter.
-    fn traits_with(&self, name: &[u8], given: bool, at: u32) -> Vec<(SymId, SymId, &'s FnSig)> {
+    pub(super) fn traits_with(&self, name: &[u8], given: bool, at: u32) -> Vec<(SymId, SymId, &'s FnSig)> {
         let name = std::str::from_utf8(name).unwrap_or("");
         if matches!(name, "write" | "write_all" | "write_fmt" | "flush") && !self.tt.frame.std
-            && (self.home(at).is_some_and(|(m, home)| m.brings(home, |p| p == "std::io::Write")) || self.tt.uses_of(|p| p == "std::io::Write") || self.p.uses.iter().any(|u| &*u.is.path == "std::io::Write")) { instance::std_item("IoWrite"); }
+            && (self.home(at).is_some_and(|(m, home)| m.brings(home, |p| p == "std::io::Write")) || self.tt.uses_of(|p| self.whole_path(p) == "std::io::Write") || self.p.uses.iter().any(|u| self.whole_path(&u.is.path) == "std::io::Write")) { instance::std_item("IoWrite"); }
         self.sigs.traits_with(name, self.tt.tests).filter(|t| given && self.tt.givens.iter().any(|g| g.of == *t) || self.in_scope(*t, at)).filter_map(|t| self.trait_method(t, name.as_bytes()).map(|(s, f)| (t, s, f))).collect()
     }
 
     /// The function a call names, and None after reporting that there is none.
     pub(super) fn named_callee(&mut self, name: [u32; NAME], typed: [u32; 2]) -> Option<Callee<'s>> {
-        if name[1] != 0 || !self.real(name).0.is_empty() { return self.path_call(name, typed) }
+        if name[1] != 0 || (self.sigs.has_uses() || !self.p.uses.is_empty()) && !self.real(name).0.is_empty() { return self.path_call(name, typed) }
         let (sym, f) = self.called(name)?;
         Some(self.fresh(sym, f, vec![], typed, (name[2], name[3])))
     }
@@ -750,7 +775,7 @@ impl<'p, 's> Checker<'_, 'p, 's> {
         let at = (name[2], name[3]);
         if self.sigs.is_limited(c.sym) { self.tt.used(c.sym) }
         let (params, ret) = self.signature(c, at);
-        self.pointers = crate::instance::std_item("ptr_eq").is_some_and(|p| p.0 == c.sym);
+        self.pointers = is_std(c.sym) && self.sigs.name(c.sym) == "ptr_eq";
         self.pass_types(id, n, (&params[skip.min(params.len())..], ret), at, exp);
         // rustc lints method syntax and the two free fences, but not UFCS.
         if n.c == 1 {
@@ -763,9 +788,20 @@ impl<'p, 's> Checker<'_, 'p, 's> {
     }
     /// Whether a call is `mem::discriminant` of what is no enum, which a lint of rustc refuses. It is asked when all types
     /// are known: `let x = Default::default()` may become a number long after the call.
-    pub(super) fn check_discriminant(&mut self, call: usize) {
+    pub(super) fn check_called(&mut self, call: usize) {
         let c = &self.c.calls[call];
-        if !is_std(c.sym) || self.sigs.name(c.sym) != "discriminant" { return }
+        if !is_std(c.sym) { return }
+        match self.sigs.name(c.sym) {
+            "discriminant" => {}
+            // rustc looks at these numbers while it compiles the call.
+            "[]::as_chunks" | "[]::as_chunks_mut" | "[]::as_rchunks" | "[]::as_rchunks_mut" | "[]::array_windows" => {
+                if c.env.last().and_then(|n| self.tt.number_of(self.res(*n))) == Some(0) {
+                    self.report("bad-call", self.span(c.node), "the number of elements of the arrays must not be 0".into(), None);
+                }
+                return;
+            }
+            _ => return,
+        }
         let (n, Some(&t)) = (self.node(c.node), c.env.first()) else { return };
         let t = self.res(t);
         if n.kind != K::Call || t == ERR || self.tt.any(&self.tt.vars, t, &is_param) || matches!(self.tt.kind(t), Some(Kind::Option | Kind::Result)) || self.tt.as_struct(t).is_some_and(|s| s.variants.is_some()) { return }
@@ -874,6 +910,8 @@ impl<'p, 's> Checker<'_, 'p, 's> {
     /// of a type with arguments? The others are found faster.
     pub(super) fn is_generic(&self, id: u32, t: Tv, name: &[u8]) -> bool {
         if self.plan.is_some() && self.planned(id).is_some() { return true }
+        // A primitive has no user-defined inherent methods or type arguments.
+        if t < PRIMS { return self.sigs.has_impls() && self.sigs.own_traits_with(std::str::from_utf8(name).unwrap_or(""), self.tt.tests) }
         let mut t = t;
         while let Some((_, to)) = self.pointee(t) { t = to }
         if is_param(t) || self.tt.as_struct(t).is_some_and(|s| s.closure.is_some() || !s.args.is_empty() || is_std(s.sym)) { return true }

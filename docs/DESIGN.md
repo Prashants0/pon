@@ -545,9 +545,16 @@ One case where rustc itself differs between machines:
 
 Windows 10 and newer on x86-64 (`x86_64-pc-windows-msvc`) has all of the library that the other systems have. Programs for it can be
 written on any computer, with the same bytes.
-- Pon itself works there without a background process (`background_windows.rs`): each command does its work alone.
+- The background process is found at a named pipe (`place_windows.rs`), whose name has the user, the rights of the process (one of an
+  administrator is another one), PON_SOCKET_DIR and the build of the compiler in it. Windows gives a name to one process and takes it
+  back when that ends, so there is no file that could be left behind. Only the user may open it, and both ends look who is at the other one.
+  The command sends the text of the file along. A program is started by the command itself, tests by the background process, in the folder and with the
+  variables of the command (`daemon_windows.rs`). It has a console that nobody sees, for what tests start. It leaves the job of the command, and is not
+  started if that is forbidden and the job may wait for it. It cannot run from a copy of `pon.exe` without looking like malware, so it keeps that file in use.
 - `pon run` and `pon test` write the program as a file into a new folder in the one for temporary files, start it and remove it
-  (`pon_link/src/image_windows.rs`). A job ends all of them if Pon is ended. `pon test` builds the number of a pipe into the program, to
+  (`pon_link/src/image_windows.rs`). A job ends all of them if Pon is ended. Every `pon test` has a folder of its own, where the command
+  that asks has its temporary files. Those of a killed Pon are removed by a later background process; it knows them by a number at the end of
+  the name and touches nothing else. `pon test` builds the number of a pipe into the program, to
   which a panic writes its message once more. `sys_windows.rs` waits for pipes and processes as the queue of the other systems does.
 - The library has its own files there: `windows.pon` for the rules of paths and how things look, `sys_windows.pon` for the calls. Texts of the
   system are UTF-16; an `OsString` keeps them as UTF-8 in which half of a pair may stand alone, as Rust does.

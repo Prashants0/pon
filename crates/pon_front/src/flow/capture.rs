@@ -60,11 +60,12 @@ pub fn closures(p: &mut Parser, c: &mut Checked, tt: &mut Types, head: Head, pla
             Some(c) => (c.keeps.clone(), c.kind),
             None => {
                 let mut f = walk(p, c, tt, head, c.inner[k].body, first_line, true, Some(Within::new(p, c, k, true, &names.of[k], &mut room)), known_calls.clone());
-                let (keeps, kind, vague) = f.found(k);
+                let (keeps, kind, vague, coarse) = f.found(k);
                 let binds = f.binds(k);
                 f.give_back(&mut room);
                 f.tt.closures[i].binds = binds;
                 let stuck = f.within.take().and_then(|w| w.stuck);
+                c.coarse.extend(coarse);
                 p.diags.extend(stuck);
                 if let Some((s, e)) = vague {
                     let m = "this closure takes only a part of a variable here, and the rest of that has a `drop` that must run elsewhere; take the part out before the closure, or name it as in `value.field`";
@@ -196,9 +197,9 @@ impl Flow<'_, '_, '_> {
     }
     /// What the body of closure `k`, which was walked, needs of the variables around it, and where that says less than
     /// can be done, so that it would be seen.
-    fn found(&self, k: usize) -> (Vec<Keep>, Calls, Option<(u32, u32)>) {
+    fn found(&self, k: usize) -> (Vec<Keep>, Calls, Option<(u32, u32)>, Vec<(u32, u32)>) {
         let (nodes, i) = (outside(self.p, self.c, self.tt, k, self.within.as_ref().map_or(&[], |w| &w.nodes)), &self.c.inner[k]);
-        let (first, mut vague) = (i.decls.0, None);
+        let (first, mut vague, mut coarse) = (i.decls.0, None, vec![]);
         let mut all: Vec<Keep> = vec![];
         let loud = |t: Tv| self.tt.is_loud(&self.tt.vars, t);
         for (root, steps, how, at) in self.l.accesses().filter(|a| a.0 < first && a.2 != How::Dead) {
@@ -207,10 +208,11 @@ impl Flow<'_, '_, '_> {
             let n = (0..=steps.len()).rev().find(|n| named(*n)).unwrap_or(0);
             let how = match how { How::Read | How::Dead => Hold::Ref, How::Reserve | How::Take | How::Write => Hold::Mut, How::Move => Hold::Value };
             // rustc takes just the field that a pattern is about, but all of an enum or array.
-            if (how == Hold::Value || i.moves) && n < steps.len() && steps[n] != DEREF {
+            if n < steps.len() && steps[n] != DEREF {
                 let t = types_at(self.c, self.tt, root, &steps[..n])[n];
                 let one = self.tt.as_struct(t).map_or(self.tt.kind(t) == Some(T::Tuple), |s| s.variants.is_none() && self.tt.boxed(t).is_none());
-                if one && loud(t) { vague = Some(at) }
+                if one && (how == Hold::Value || i.moves) && loud(t) { vague = Some(at) }
+                if one { coarse.push(at) }
             }
             all.push(Keep { root, steps: steps[..n].to_vec(), how, at, node: NONE, decl: NONE });
         }
@@ -220,6 +222,7 @@ impl Flow<'_, '_, '_> {
             let part = nodes.iter().any(|(up, ..)| up != id && matches!(self.node(*up).kind, K::Field | K::Deref) && self.node(*up).a == *id);
             if !part && !all.iter().any(covers) {
                 if i.moves && loud(self.c.ty(*id)) { vague = Some(self.span(*id)) }
+                coarse.push(self.span(*id));
                 all.push(Keep { root: *root, steps: vec![], how: Hold::Ref, at: self.span(*id), node: NONE, decl: NONE })
             }
         }
@@ -248,7 +251,7 @@ impl Flow<'_, '_, '_> {
             let first = |root: u32| nodes.iter().filter(|n| n.1 == root).map(|n| self.node(n.0).start).min();
             kept.sort_by_cached_key(|k| (first(k.root), k.steps.clone()));
         }
-        (kept, kind, vague)
+        (kept, kind, vague, coarse)
     }
 
     /// Which lifetimes in the parameters and the result of a closure are new ones for each call.

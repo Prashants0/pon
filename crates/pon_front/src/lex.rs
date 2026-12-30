@@ -135,6 +135,14 @@ pub const fn hash(s: &[u8]) -> u32 {
     (h >> 32) as u32
 }
 
+// Single-letter locals recur throughout a function and cannot be keywords.
+static LETTER_HASH: [u32; 256] = {
+    let mut table = [0; 256];
+    let mut i = 0;
+    while i < table.len() { table[i] = hash(&[i as u8]); i += 1 }
+    table
+};
+
 /// Text-direction control characters, which rustc rejects in comments and strings.
 pub fn has_bidi(s: &[u8]) -> bool {
     s.windows(3).any(|w| {
@@ -283,11 +291,13 @@ impl<'a> Lexer<'a> {
             0x80.. => return self.non_ascii(start, p),
             _ => {}
         }
-        let mut t = T::Ident;
-        if p - start <= 8 { t = keyword(s) }
-        if t == T::Ident || t == T::SelfValue {
-            if p - start == 1 && s[0] == b'_' { t = T::Underscore } else { self.hash = hash(s) }
+        if let [c] = s {
+            if *c == b'_' { return self.put(T::Underscore, start, p) }
+            self.hash = LETTER_HASH[*c as usize];
+            return self.put(T::Ident, start, p);
         }
+        let t = keyword(s);
+        if t == T::Ident || t == T::SelfValue { self.hash = hash(s) }
         self.put(t, start, p);
     }
 

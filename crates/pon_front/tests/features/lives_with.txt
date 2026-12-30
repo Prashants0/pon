@@ -41,3 +41,6 @@ wrong-count | #[derive(Clone)] struct N<const N: usize>; fn main() {}
 wrong-count | #[derive(Clone, Copy)] struct N<T, const N: usize>(T); fn main() {}
 wrong-count | #[derive(Default)] struct N<const N: usize>(i32); fn main() {}
 unknown-type | trait A { type Out; fn out(&self) -> Self::Out; } trait S<X>: Ord<Out = X> {} struct H<'a>(&'a str); impl<'a> A for H<'a> { type Out = &'a str; fn out(&self) -> &'a str { self.0 } } impl<'a> S<&'a str> for H<'a> {} fn r<X, T: S<X>>(t: &T) -> X { t.out() } fn main() { let s = String::from("safe"); println!("{}", r(&H(&s))); }
+ok | fn f<'a>(v: &mut Vec<&'a str>, i: impl Iterator<Item = &'a str>) { v.extend(i); } fn main() { let s = String::from("a"); let mut v: Vec<&str> = vec![]; v.push(&s); f(&mut v, std::iter::once(&*s)); println!("{v:?}"); }
+ok | fn g(a: &str) -> impl Iterator<Item = &str> { a.split(' ') } fn main() { let s = String::from("a b"); let mut v = vec![]; v.push(g(&s)); println!("{}", v.remove(0).count()); }
+ok | fn g(a: &str) -> impl Iterator<Item = &str> { a.split(' ') } fn main() { let s = String::from("a b"); let t = vec![g("x"), g(&s)]; for i in t { println!("{}", i.count()); } }
