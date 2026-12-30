@@ -12,7 +12,7 @@ builds it with a code generator, an optimizer and a linker of its own. It does n
 - **Fast programs.** `--release` code runs about as fast as code from `clang -O2` and `rustc -O`.
 - **Errors for programs to read.** Each has a fixed code, an exact place and often an exact repair, as JSON if you like.
 
-> **Early version.** Pon works on Macs with Apple or Intel chips and on Linux, a program is one file, and parts of Rust are missing.
+> **Early version.** Pon works on Macs with Apple or Intel chips, on Linux and on Windows, a program is one file, and parts of Rust are missing.
 > It has known faults, among them a few programs that Rust refuses and Pon accepts. Do not use it for anything important yet.
 
 ## Start
@@ -20,7 +20,9 @@ builds it with a code generator, an optimizer and a linker of its own. It does n
 You need [Rust](https://rustup.rs) 1.100 or newer to build Pon itself, and one of these:
 
 - a Mac with an Apple or 64-bit Intel chip and Apple's command line tools (`xcode-select --install`),
-- Linux on a 64-bit ARM or Intel/AMD computer, with glibc (Debian, Ubuntu, Fedora, Amazon Linux and others).
+- Linux on a 64-bit ARM or Intel/AMD computer, with glibc (Debian, Ubuntu, Fedora, Amazon Linux and others),
+- Windows 10 or newer on an Intel/AMD computer, with the C++ build tools that Rust asks for. Use `pon stop` before
+  you replace `pon.exe`: Windows refuses that while the background process runs.
 
 ```sh
 git clone https://github.com/Prashants0/pon
@@ -66,7 +68,7 @@ fn greets_by_name() {
 | `pon test hello.pon` | runs the `#[test]` functions |
 | `pon build --release hello.pon -o hello` | writes a program that runs without Pon |
 | `pon build --target x86_64-apple-darwin hello.pon -o hello` | writes a program for an Intel Mac (`aarch64-apple-darwin` for Apple silicon) |
-| `pon build --target aarch64-unknown-linux-gnu hello.pon -o hello` | writes a program for Linux, on a Mac too (`x86_64-unknown-linux-gnu` for Intel/AMD); `x86_64-pc-windows-msvc` for Windows, without networking and other programs yet |
+| `pon build --target aarch64-unknown-linux-gnu hello.pon -o hello` | writes a program for Linux, on a Mac too (`x86_64-unknown-linux-gnu` for Intel/AMD); `x86_64-pc-windows-msvc` for Windows |
 | `pon stop` | ends the background process |
 
 The first command starts a small background process that remembers what is compiled already, so only what you
@@ -108,7 +110,7 @@ An error with the code `unsupported` means that Rust has it but Pon does not yet
 | structs, enums, `match`, generics, traits, `dyn`, closures, iterators, `macro_rules!` | procedural macros |
 | ownership, borrowing and lifetimes, checked as in Rust | threads, `async`, `unsafe` |
 | `Vec`, `String`, `HashMap`, `BTreeMap`, `VecDeque`, `BinaryHeap`, `Rc`, `RefCell` | several files, packages |
-| all number types, formatting, `Result` and `?`, constants, modules in the file | networking and other programs on Windows |
+| all number types, formatting, `Result` and `?`, constants, modules in the file | Windows on ARM |
 | files and folders, time, networking (TCP and UDP), other programs, arguments, standard input and output, tests | the web |
 
 Everything on the right is planned. A few things differ from Rust on purpose, for example that a panic runs no

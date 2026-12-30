@@ -99,6 +99,9 @@ pub struct StructSig {
 
 /// In `StructSig::derives`: there is a `#[derive()]`, but nothing in it. That still makes a difference for names.
 pub const NOTHING_DERIVED: u16 = 1 << 15;
+/// In `StructSig::derives`: `Clone` is derived where `Copy` is known to be, and there is no type parameter. Then `clone`
+/// copies the value as it is, without asking what is in it.
+pub const CLONE_COPIES: u16 = 1 << 14;
 /// Traits that the compiler itself knows, in the order of their bits.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Known { Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Default, Display,
@@ -999,10 +1002,10 @@ fn copy(sym: SymId, of: SymId, args: &[Type], sigs: &Sigs) -> Option<Lowered> {
 }
 fn copied(sym: SymId, of: SymId, args: &[Type], sigs: &Sigs) -> Option<Result<Lowered, Vec<Diag>>> {
     let sig = sigs.signature(of)?;
-    let Sig::Fn(FnSig { body: Some(body), .. }) = sig else { return None };
+    let Sig::Fn(f @ FnSig { body: Some(body), .. }) = sig else { return None };
     let plan = sigs.plan(of)?;
     let name = if is_std(of) { format!("::{}", sigs.name(of)) } else { sigs.name(of).to_string() };
-    let built = body.text.strip_suffix(';').filter(|_| is_std(of)).map(|head| format!("{head}{}", instance::built(sigs.name(of))));
+    let built = body.text.strip_suffix(';').filter(|_| is_std(of) && !f.is_constant()).map(|head| format!("{head}{}", instance::built(sigs.name(of))));
     let (p, start, _, line) = begin(built.as_deref().unwrap_or(&body.text), &name, sig, sigs);
     if !matches!(start, Some(item::Start::Fn | item::Start::Const)) { return None }
     let mut tt = types::Types::new(sigs);

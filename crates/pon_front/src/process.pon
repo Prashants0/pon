@@ -95,8 +95,10 @@ impl Command {
     fn change(&mut self, key: OsString, val: Option<OsString>) {
         let mut i = 0;
         while i < self.changes.len() && env_order(&self.changes[i].0, &key) == Ordering::Less { i += 1; }
-        if i < self.changes.len() && env_order(&self.changes[i].0, &key) == Ordering::Equal { self.changes.remove(i); }
-        if val.is_some() || !self.clear { self.changes.insert(i, (key, val)); }
+        if i < self.changes.len() && env_order(&self.changes[i].0, &key) == Ordering::Equal {
+            // The first spelling of a name stays.
+            if val.is_some() || !self.clear { self.changes[i].1 = val; } else { self.changes.remove(i); }
+        } else if val.is_some() || !self.clear { self.changes.insert(i, (key, val)); }
     }
     pub fn env<K: AsRef<OsStr>, V: AsRef<OsStr>>(&mut self, key: K, value: V) -> &mut Self {
         self.change(key.as_ref().to_os_string(), Some(value.as_ref().to_os_string()));
@@ -163,11 +165,11 @@ impl From<ChildStdin> for Stdio { fn from(stream: ChildStdin) -> Self { Stdio::f
 impl From<ChildStdout> for Stdio { fn from(stream: ChildStdout) -> Self { Stdio::from(stream.file) } }
 impl From<ChildStderr> for Stdio { fn from(stream: ChildStderr) -> Self { Stdio::from(stream.file) } }
 impl IoWrite for ChildStdin {
-    fn write(&mut self, buf: &[u8]) -> IoResult<usize> { self.file.write(buf) }
+    fn write(&mut self, buf: &[u8]) -> IoResult<usize> { sys_pipe_write(self.file.fd, buf) }
     fn flush(&mut self) -> IoResult<()> { Ok(()) }
 }
-impl Read for ChildStdout { fn read(&mut self, buf: &mut [u8]) -> IoResult<usize> { self.file.read(buf) } }
-impl Read for ChildStderr { fn read(&mut self, buf: &mut [u8]) -> IoResult<usize> { self.file.read(buf) } }
+impl Read for ChildStdout { fn read(&mut self, buf: &mut [u8]) -> IoResult<usize> { sys_pipe_read(self.file.fd, buf) } }
+impl Read for ChildStderr { fn read(&mut self, buf: &mut [u8]) -> IoResult<usize> { sys_pipe_read(self.file.fd, buf) } }
 pub struct Child {
     pid: i32, status: Option<ExitStatus>,
     // Windows knows a process by this, Unix by its number alone.

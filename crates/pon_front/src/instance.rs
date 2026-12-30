@@ -117,8 +117,17 @@ fn stack() -> Option<(usize, usize)> {
     let fine = unsafe { pthread_getattr_np(pthread_self(), &mut attr) == 0 && { let fine = pthread_attr_getstack(&attr, &mut low, &mut size) == 0; pthread_attr_destroy(&mut attr); fine } };
     fine.then_some((low, size))
 }
-#[cfg(not(any(target_os = "macos", target_os = "linux")))]
-fn stack() -> Option<(usize, usize)> { None }
+#[cfg(windows)]
+fn stack() -> Option<(usize, usize)> {
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetCurrentThreadStackLimits(low: *mut usize, high: *mut usize);
+    }
+    let (mut low, mut high) = (0, 0);
+    // SAFETY: both are places of this function.
+    unsafe { GetCurrentThreadStackLimits(&mut low, &mut high) };
+    Some((low, high.checked_sub(low)?))
+}
 /// Was the last answer of `revealed` None because a function hides something that depends on itself?
 pub(crate) fn was_cycle() -> bool { CYCLE.get() }
 
@@ -412,14 +421,17 @@ fn net_cache() -> &'static OnceLock<NetStd> {
 }
 fn build_net_live() -> NetStd {
     let platform = match target_platform() {
-        Platform::LinuxArm64 | Platform::LinuxX64 | Platform::WinX64 => ("crates/pon_front/src/sys_linux_net.pon", include_str!("sys_linux_net.pon")),
+        // This is all that Windows needs.
+        Platform::WinX64 => ("crates/pon_front/src/sys_windows_net.pon", include_str!("sys_windows_net.pon")),
+        Platform::LinuxArm64 | Platform::LinuxX64 => ("crates/pon_front/src/sys_linux_net.pon", include_str!("sys_linux_net.pon")),
         Platform::MacArm64 | Platform::MacX64 => ("crates/pon_front/src/sys_darwin_net.pon", include_str!("sys_darwin_net.pon")),
     };
-    let files = [
+    let mut files = vec![
         platform,
         ("crates/pon_front/src/sys_net.pon", include_str!("sys_net.pon")),
         ("crates/pon_front/src/net.pon", include_str!("net.pon")),
     ];
+    if target_platform() == Platform::WinX64 { files.remove(1); }
     let items = scan_files(&files).unwrap_or_else(|e| panic!("net library scan failed:\n{}", e.join("\n")));
     let mut sigs = Sigs::for_library();
     for (i, _, _) in items {
@@ -547,15 +559,31 @@ const STD_FILES_WIN_X64: &[(&str, &str)] = &[
     ("crates/pon_front/src/shared.pon", include_str!("shared.pon")),
     ("crates/pon_front/src/atomic.pon", include_str!("atomic.pon")),
 ];
-#[cfg(all(not(target_os = "linux"), target_arch = "aarch64"))]
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 pub(crate) const STD_FILES: &[(&str, &str)] = STD_FILES_MAC_ARM64;
-#[cfg(all(not(target_os = "linux"), target_arch = "x86_64"))]
+#[cfg(all(target_os = "macos", target_arch = "x86_64"))]
 pub(crate) const STD_FILES: &[(&str, &str)] = STD_FILES_MAC_X64;
+#[cfg(windows)]
+pub(crate) const STD_FILES: &[(&str, &str)] = STD_FILES_WIN_X64;
 #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
 pub(crate) const STD_FILES: &[(&str, &str)] = STD_FILES_LINUX_ARM64;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 pub(crate) const STD_FILES: &[(&str, &str)] = STD_FILES_LINUX_X64;
-#[cfg(not(target_os = "linux"))]
+#[cfg(windows)]
+pub(crate) const STD_TEXT: &str = concat!(
+    include_str!("std.pon"),
+    include_str!("collections.pon"),
+    include_str!("process.pon"),
+    include_str!("sys_windows.pon"),
+    include_str!("windows.pon"),
+    include_str!("fs.pon"),
+    include_str!("time.pon"),
+    include_str!("io.pon"),
+    include_str!("extras.pon"),
+    include_str!("shared.pon"),
+    include_str!("atomic.pon"),
+);
+#[cfg(target_os = "macos")]
 pub(crate) const STD_TEXT: &str = concat!(
     include_str!("std.pon"),
     include_str!("collections.pon"),
@@ -767,7 +795,10 @@ pub fn std_members(owner: &str) -> impl Iterator<Item = &'static str> {
     })
 }
 /// The names in the library that stand for another type.
-pub const ALIASES: [&str; 9] = ["ArrayEnv", "SysFd", "SysKind", "IoResult", "FmtResult", "ParseIntError", "ParseFloatError", "ParseBoolError", "ParseCharError"];
+pub const ALIASES: [&str; 21] = [
+    "ArrayEnv", "SysFd", "SysKind", "IoResult", "FmtResult", "ParseIntError", "ParseFloatError", "ParseBoolError", "ParseCharError",
+    "NonZeroI8", "NonZeroI16", "NonZeroI32", "NonZeroI64", "NonZeroI128", "NonZeroIsize", "NonZeroU8", "NonZeroU16", "NonZeroU32", "NonZeroU64", "NonZeroU128", "NonZeroUsize",
+];
 pub fn std_name(sym: SymId) -> &'static str {
     if is_net(sym) { return net_std().sigs.name_at((sym.0 - (STD | NET)) as usize) }
     if let Some(p) = crate::pre::get() { return p.name_at((sym.0 - STD) as usize) }

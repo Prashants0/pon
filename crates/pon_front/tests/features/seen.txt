@@ -19,7 +19,7 @@ unknown-method | pub fn f() { let v = vec![1u8]; v.is_full(); }
 private | pub fn f() { let mut v = std::collections::HashMap::from([(1, 2)]); let _ = v.find(&1); }
 private | pub fn f() { let _ = std::collections::VecDeque::<u8>::alloc_exact; }
 ok | pub trait Q { fn find(&self, x: u8) -> u8 { x } } impl Q for std::collections::HashMap<u8, u8> {} pub fn f() { let v = std::collections::HashMap::from([(1u8, 2u8)]); let _: u8 = v.find(1); }
-rust unsupported | pub fn f() { let mut v = vec![1, 2]; let s: &mut [i32] = v.as_mut(); s[0] = 3; let w: &mut Vec<i32> = v.as_mut(); w.push(1); let mut a = [1, 2]; let s: &mut [i32] = a.as_mut(); s[1] = 1; let mut t = String::from("a"); let u: &mut str = t.as_mut(); u.make_ascii_uppercase(); println!("{v:?} {a:?} {t}"); }
+ok | pub fn f() { let mut v = vec![1, 2]; let s: &mut [i32] = v.as_mut(); s[0] = 3; let w: &mut Vec<i32> = v.as_mut(); w.push(1); let mut a = [1, 2]; let s: &mut [i32] = a.as_mut(); s[1] = 1; let mut t = String::from("a"); let u: &mut str = t.as_mut(); u.make_ascii_uppercase(); println!("{v:?} {a:?} {t}"); }
 ok | pub fn g<T: AsMut<[u8]>>(mut t: T) -> usize { t.as_mut().len() } pub fn f() { println!("{} {}", g(vec![1u8]), g([1u8, 2])); let mut b = [3u8]; println!("{} {}", g(&mut b), g(&mut b[..])); }
 unknown-type | pub fn g<T: AsRef<[u8]>>(t: T) -> usize { t.as_ref().len() } pub fn f() { println!("{} {} {}", g(vec![1u8]), g([1u8, 2]), g("ab")); let v = vec![1]; let l = v.as_ref().len(); }
 ok | pub fn f() { let v = vec![1u8]; let r: &[u8] = v.as_ref(); let q: &Vec<u8> = v.as_ref(); println!("{} {}", r.len(), q.len()); }
@@ -64,7 +64,7 @@ ok | type X = std::path::PathBuf; pub fn f(x: X) { let _ = std::path::Path::exis
 unknown-function | type X = std::ffi::OsString; pub fn f(x: X) { let _ = X::len(&x); }
 ok | type X = std::ffi::OsString; pub fn f(x: X) { let _ = x.len(); let _ = x.to_ascii_lowercase(); }
 ok | pub fn f(mut x: String) { x.make_ascii_uppercase(); }
-unknown-function | pub fn f(mut x: String) { String::make_ascii_uppercase(&mut x); }
+unsupported | pub fn f(mut x: String) { String::make_ascii_uppercase(&mut x); }
 unknown-function | type X = Vec<u8>; pub fn f(mut x: X) { X::sort(&mut x); }
 ok | type X = Vec<u8>; pub fn f(mut x: X) { <[u8]>::sort(&mut x); x.sort(); let _ = Vec::len(&x); }
 ok | pub fn f(v: Vec<Vec<u8>>) -> Vec<bool> { v.iter().map(Vec::is_empty).collect() }
@@ -82,8 +82,8 @@ unknown-function | type X = Box<std::path::Path>; pub fn f(x: X) { let _ = X::in
 ok | type X = Box<std::path::Path>; pub fn f(x: X) -> std::path::PathBuf { x.into_path_buf() }
 ok | trait Q { fn into_vec(self) -> u8; } impl Q for Box<[u8]> { fn into_vec(self) -> u8 { 7 } } pub fn f(x: Box<[u8]>) -> Vec<u8> { x.into_vec() }
 ok | trait Q { fn into_vec(self) -> u8; } impl Q for Box<[u8]> { fn into_vec(self) -> u8 { 7 } } pub fn f(x: Box<[u8]>) -> u8 { <Box<[u8]>>::into_vec(x) }
-unsupported | type X = String; trait Q { fn as_mut(&mut self) -> u8 { 42 } } impl Q for String {} fn main() { let mut x = X::new(); let _ = X::as_mut(&mut x); }
-unsupported | type X = String; trait Q { fn as_mut(&mut self) -> u8 { 42 } } impl Q for String {} fn main() { let mut x = X::new(); let f = X::as_mut; f(&mut x); }
+ambiguous-method | type X = String; trait Q { fn as_mut(&mut self) -> u8 { 42 } } impl Q for String {} fn main() { let mut x = X::new(); let _ = X::as_mut(&mut x); }
+unknown-constant | type X = String; trait Q { fn as_mut(&mut self) -> u8 { 42 } } impl Q for String {} fn main() { let mut x = X::new(); let f = X::as_mut; f(&mut x); }
 type-mismatch | fn main() { let mut x = Some(1u8); let _: std::iter::Once<&mut u8> = (&mut x).into_iter(); }
 type-mismatch | fn main() { let x = Some(1u8); let _: std::iter::Once<&u8> = x.iter(); }
 type-mismatch | fn main() { let x: Result<u8, u8> = Ok(1); let _: std::iter::Once<u8> = x.into_iter(); }
@@ -119,11 +119,11 @@ unknown-function | pub fn f() { let _ = std::path::PathBuf::exists; }
 unknown-function | pub fn f() { let p = std::path::PathBuf::from("/zz"); let _ = std::path::PathBuf::join(&p, "a"); }
 ok | pub fn f() { let p = std::path::PathBuf::from("/zz"); let q = std::path::Path::join(&p, "a"); println!("{} {}", q.display(), p.join("b").exists()); }
 unknown-function | pub fn f() { let v = [std::path::PathBuf::from("/zz")]; let n: Vec<bool> = v.iter().map(|p| p.exists()).collect(); let m: Vec<bool> = v.iter().map(std::path::PathBuf::exists).collect(); }
-unknown-method | use std::num::*; pub fn f(a: NonZeroI32) { let _ = a.checked_add(1); }
-unknown-method | use std::num::*; pub fn f(a: NonZeroI32) { let _ = a.saturating_add(1); }
-unknown-method | use std::num::*; pub fn f(a: NonZeroI32) { let _ = a.is_power_of_two(); }
+missing-trait | use std::num::*; pub fn f(a: NonZeroI32) { let _ = a.checked_add(1); }
+missing-trait | use std::num::*; pub fn f(a: NonZeroI32) { let _ = a.saturating_add(1); }
+missing-trait | use std::num::*; pub fn f(a: NonZeroI32) { let _ = a.is_power_of_two(); }
 ok | use std::num::*; pub fn f(a: NonZeroU32) { let _ = a.checked_add(1); let _ = a.saturating_add(1); let _ = a.is_power_of_two(); }
-unknown-function | use std::num::*; pub fn f(a: NonZeroI32) { let _ = NonZeroI32::checked_add(a, 1); }
+missing-trait | use std::num::*; pub fn f(a: NonZeroI32) { let _ = NonZeroI32::checked_add(a, 1); }
 ok | use std::cell::*; pub fn f(a: &mut OnceCell<u8>) { let _ = a.take(); let _ = a.get_or_init(|| 1); let _ = a.get(); }
 ok | use std::cell::*; pub fn f<'a>(c: &'a OnceCell<String>) -> &'a str { c.get_or_init(|| String::new()) }
 returns-local-reference | use std::cell::*; pub fn f<'a>() -> &'a str { let c: OnceCell<String> = OnceCell::new(); c.get_or_init(|| String::new()) }
@@ -148,9 +148,9 @@ ok | use std::collections::*; fn main() { let e; let mut m: HashSet<u8> = HashSe
 borrowed-too-short | use std::collections::*; fn main() { let e; let mut m: BinaryHeap<u8> = BinaryHeap::new(); e = m.drain(); }
 ok | use std::collections::*; fn main() { let e; let m: BinaryHeap<u8> = BinaryHeap::new(); e = m.iter(); }
 ok | use std::collections::*; fn main() { let s; let mut h = BinaryHeap::new(); s = String::from("a"); h.push(&s[..]); let i = h.into_iter(); }
-ok | use std::net::*; fn main() { let a: Vec<SocketAddr> = "127.0.0.1:80".to_socket_addrs().unwrap().collect(); println!("{a:?}"); }
+ok | use std::net::*; pub fn f() { let a: Vec<SocketAddr> = "127.0.0.1:80".to_socket_addrs().unwrap().collect(); println!("{a:?}"); }
 borrow-conflict | use std::net::*; fn main() { let l = TcpListener::bind("127.0.0.1:0").unwrap(); let i = l.incoming(); drop(l); i.count(); }
-ok | use std::net::*; fn main() { let i; let l = TcpListener::bind("127.0.0.1:0").unwrap(); i = l.incoming(); }
+ok | use std::net::*; fn f() { let i; let l = TcpListener::bind("127.0.0.1:0").unwrap(); i = l.incoming(); } fn main() {}
 ok | use std::net::*; trait Q { fn port(&self) -> u8 { 1 } } impl Q for SocketAddr {} pub fn f(a: SocketAddr) -> u16 { a.port() }
 ok | use std::net::*; pub fn f(a: &TcpStream) { let mut v = vec![0]; use std::io::Read; let mut b = a; b.read(&mut v); }
 ok | fn main() { let x = std::mem::discriminant(&Some(1)); let y: std::mem::Discriminant<Option<i32>> = x; println!("{}", x == y); }

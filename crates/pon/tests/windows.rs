@@ -84,3 +84,37 @@ fn form_of_an_executable() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// What programs may name of the library for Windows, and which of its own parts they may not.
+#[test]
+fn helpers_are_private() {
+    let dir = std::env::temp_dir().join(format!("pon-windows-private-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let build = |body: &str| {
+        std::fs::write(dir.join("a.rs"), format!("use std::path::*;\nfn main() {{ {body} }}\n")).unwrap();
+        let out = Command::new(env!("CARGO_BIN_EXE_pon")).current_dir(&dir)
+            .args(["build", "--no-daemon", "--target", "x86_64-pc-windows-msvc", "a.rs", "-o", "a.exe"]).output().unwrap();
+        (out.status.code().unwrap(), String::from_utf8(out.stderr).unwrap())
+    };
+    for good in [
+        "for c in Path::new(\"c:a\").components() { if let Component::Prefix(p) = c { println!(\"{:?} {} {:?}\", p.kind(), p.kind().is_verbatim(), p.as_os_str()); } }",
+        "match Path::new(\"a\").components().next() { Some(Component::Prefix(p)) => match p.kind() { Prefix::Disk(d) => println!(\"{d}\"), Prefix::VerbatimUNC(a, b) => println!(\"{a:?} {b:?}\"), _ => {} }, _ => {} }",
+        "let m = std::fs::metadata(\".\").unwrap(); println!(\"{:?} {:?} {}\", m.file_type(), m.permissions(), m.permissions().readonly());",
+        "println!(\"{:?} {:?} {:?}\", std::env::temp_dir(), std::env::current_exe(), absolute(\"a\"));",
+        "let l = std::net::TcpListener::bind(\"127.0.0.1:0\").unwrap(); println!(\"{:?} {:?}\", l.local_addr(), std::process::Command::new(\"cmd\").arg(\"/c\").output());",
+        "let _ = std::time::Instant::now().checked_duration_since(std::time::Instant::now()); println!(\"{:?}\", std::env::args().next());",
+    ] {
+        assert_eq!(build(good), (0, "built a.exe\n".into()), "{good}");
+    }
+    for bad in [
+        "let _ = Path::new(\"a\").components().prefix_size();", "let _ = Path::new(\"a\").components().prefix;", "let _ = Component::Prefix(Prefix::Disk(1));",
+        "if let Some(Component::Prefix(p)) = Path::new(\"c:\").components().next() { let _ = p.kind().size(); }", "let _ = std::env::args().next_os();",
+        "let _ = sys_quote;", "let _ = std::process::sys_program;", "let _ = w_Sleep(1);", "let _: SysFd = 1;", "let _ = std::fs::metadata(\"a\").unwrap().mode;",
+        "let _ = std::fs::metadata(\"a\").unwrap().file_type().regular;", "let _ = std::fs::read_dir(\"a\").unwrap().handle;",
+        "let _ = std::net::TcpListener::bind(\"a\").unwrap().fd;", "let _ = std::process::Command::new(\"a\").program;", "let _ = instant_since;", "let _: SysReading;",
+    ] {
+        let (code, err) = build(bad);
+        assert!(code == 1 && err.starts_with("error["), "{bad}\n{err}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
