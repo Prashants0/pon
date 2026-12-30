@@ -8,22 +8,73 @@
 //! total  (next page) the heap's state, zeros that are in no file: `HEAP_SIZE` bytes if the program has a heap
 //! ```
 //! Runtime routines and imports are only there if the program reaches them.
-use pon_ir::{Arch, CFn, Code, CompiledFn, HEAP_SIZE, Import, Os, Platform, Program, Reloc, RelocKind, Runtime, SymId, Target};
+use pon_ir::{Arch, CFn, Code, CompiledFn, HEAP_SIZE, Import, Os, Platform, Program, Reloc, RelocKind, Runtime, SymId, Target, WIN_STATE, WinFn};
 use std::sync::OnceLock;
 
-pub const PAGE: usize = 16384;
+pub const DARWIN: Platform = if cfg!(all(target_os = "macos", target_arch = "x86_64")) { Platform::MacX64 } else { Platform::MacArm64 };
 const STUB_WORDS: usize = 3;
 pub const STUB_SIZE: usize = STUB_WORDS * 4;
 /// The line of a function, and the way to the name of its file.
 const PLACE_SIZE: usize = 8;
 /// Offsets are kept in 32 bits, and this is far below the 4 GB reach of `adrp`.
-const MAX_SIZE: usize = 1 << 31;
+pub(crate) const MAX_SIZE: usize = 1 << 31;
 
 // One sorted record per return address. In cleanup mode the top bit of a
 // landing offset indicates a following line, column and place of the function (images are < 2 GiB).
 // In abort mode every entry has a position and there is no landing offset.
 struct Site { pc: u32, pad: u32, caller: Option<pon_ir::Caller> }
 const NO_PAD: u32 = 0x7fff_ffff;
+
+/// Check the generator's complete return-PC map against the actual calls
+/// before dropping entries for imports and infallible runtime routines.
+/// Indirect calls are always potentially unwinding. The generators append
+/// relocations in code order, including after their cold blocks.
+fn required_sites(code: &CompiledFn, mut emit: impl FnMut(u32, u32)) -> Result<(), String> {
+    if let Code::X64(bytes) = &code.code {
+        // A direct call has a relocation on its four-byte displacement.
+        // Indirect calls use call r11. Decoding at arbitrary byte offsets
+        // would also see call opcodes in constants and displacements.
+        let mut direct = code.relocs.iter().filter(|r| r.kind == RelocKind::Disp32
+            && r.at > 0 && bytes.get(r.at as usize - 1) == Some(&0xe8)).peekable();
+        let mut prev = 0;
+        for &(pc, pad) in &code.unwind {
+            if pc <= prev || pc as usize > bytes.len() || pad as usize >= bytes.len() {
+                return Err("invalid x86-64 cleanup entry".into());
+            }
+            prev = pc;
+            let prefix = &bytes[..pc as usize];
+            if prefix.len() >= 5 && prefix[prefix.len() - 5] == 0xe8
+                && direct.peek().is_some_and(|r| r.at + 4 == pc) {
+                let r = direct.next().unwrap();
+                if matches!(r.target, Target::Import(_) | Target::Runtime(Runtime::Malloc | Runtime::Realloc
+                    | Runtime::Free | Runtime::Refill | Runtime::FindCaller | Runtime::FormatF64 | Runtime::FormatInt | Runtime::Block)) { continue }
+            } else if !prefix.ends_with(&[0x41, 0xff, 0xd3]) {
+                return Err("x86-64 cleanup entry without a call".into());
+            }
+            emit(pc, pad);
+        }
+        if direct.next().is_some() { return Err("x86-64 call without a cleanup entry".into()) }
+        return Ok(());
+    }
+    let mut calls = code.relocs.iter().filter(|r| r.kind == RelocKind::Branch26).peekable();
+    let mut pads = code.unwind.iter();
+    for (i, &word) in code.code.arm64().iter().enumerate() {
+        let indirect = word & 0xffff_fc1f == 0xd63f_0000;
+        if !indirect && word >> 26 != 0b100101 { continue }
+        let pc = (i as u32 + 1) * 4;
+        let Some(&(at, pad)) = pads.next() else { return Err("call without a cleanup entry".into()) };
+        if pc != at || pad as usize >= code.code.byte_len() || pad % 4 != 0 { return Err("invalid cleanup entry".into()) }
+        if !indirect {
+            while calls.peek().is_some_and(|r| r.at < i as u32) { calls.next(); }
+            let Some(r) = calls.next().filter(|r| r.at == i as u32) else { return Err("call without a target".into()) };
+            if matches!(r.target, Target::Import(_) | Target::Runtime(Runtime::Malloc | Runtime::Realloc
+                | Runtime::Free | Runtime::Refill | Runtime::FindCaller | Runtime::FormatF64 | Runtime::FormatInt)) { continue }
+        }
+        emit(pc, pad);
+    }
+    if pads.next().is_some() { return Err("cleanup entry without a call".into()) }
+    Ok(())
+}
 
 pub struct Layout<'a> {
     p: &'a Program<'a>,
@@ -58,8 +109,13 @@ pub struct Layout<'a> {
     /// The imports that something calls, in the order of `Import::ALL`. Each one in a file costs
     /// every start of the program 50,000 instructions.
     pub imports: Vec<Import>,
+    /// On Windows, for each of `imports`: where its function begins, and the function.
+    shims: Vec<(usize, &'a CompiledFn)>,
+    /// What those call, in the order of their addresses from `got` on: first kernel32.dll, then ucrtbase.dll,
+    /// and 8 bytes of zeros after each of the two.
+    pub win: Vec<WinFn>,
     /// Indexed by `Import::index`: position in `imports`.
-    import_at: [u8; Import::COUNT],
+    import_at: [u16; Import::COUNT],
     /// End of the tables, which is that of the last page of the program.
     pub total: usize,
     /// Writable tables follow the read-only pages. Offsets from writable,
@@ -67,7 +123,7 @@ pub struct Layout<'a> {
     pub writable: usize,
     statics: std::collections::BTreeMap<SymId, usize>,
     writable_tables: std::collections::BTreeMap<usize, usize>,
-    /// Bytes for the heap's state after that, or 0.
+    /// Zero-filled bytes after the file image for the heap and panic state.
     pub heap: usize,
 }
 
@@ -101,6 +157,7 @@ impl BySym {
 enum Owner {
     Func(SymId),
     Runtime(Runtime),
+    Shim(Import),
 }
 
 impl std::fmt::Display for Owner {
@@ -108,18 +165,19 @@ impl std::fmt::Display for Owner {
         match self {
             Owner::Func(s) => write!(f, "function {}", s.0),
             Owner::Runtime(r) => write!(f, "runtime routine {r:?}"),
+            Owner::Shim(i) => write!(f, "function for {i:?}"),
         }
     }
 }
 
 impl<'a> Layout<'a> {
-    /// Place everything after `base`, a multiple of 4 (for macOS ARM64).
-    pub fn new(p: &'a Program<'a>, base: usize) -> Result<Layout<'a>, String> {
-        Layout::new_for(p, base, Platform::MacArm64)
+    /// Place everything after `base`, a multiple of 4, for `platform`.
+    pub fn new_for(p: &'a Program<'a>, base: usize, platform: Platform) -> Result<Layout<'a>, String> {
+        Layout::with_shims(p, base, platform, &[])
     }
 
     /// Place everything after `base`, a multiple of 4, for `platform`.
-    pub fn new_for(p: &'a Program<'a>, base: usize, platform: Platform) -> Result<Layout<'a>, String> {
+    pub fn with_shims(p: &'a Program<'a>, base: usize, platform: Platform, shims: &'a [(Import, CompiledFn)]) -> Result<Layout<'a>, String> {
         assert_eq!(base % 4, 0);
         let page = platform.page_size();
         let too_big = || format!("program is too large: more than {MAX_SIZE} bytes");
@@ -161,8 +219,18 @@ impl<'a> Layout<'a> {
                 .iter().any(|&f| used[Import::C(f).index()]));
         if sanitize { todo.push(Runtime::StartIo); }
         let system = [CFn::Realloc, CFn::Free].iter().any(|&f| used[Import::C(f).index()]);
-        while let Some(r) = todo.pop() {
-            if let Some(code) = routines[r as usize] { reach(code, &mut todo, &mut used) }
+        let windows = platform.os() == Os::Windows;
+        let shim = |i: Import| shims.binary_search_by_key(&i.index(), |s| s.0.index()).ok().map(|k| &shims[k].1);
+        let mut seen = [false; Import::COUNT];
+        loop {
+            while let Some(r) = todo.pop() {
+                if let Some(code) = routines[r as usize] { reach(code, &mut todo, &mut used) }
+            }
+            // These call others in their turn.
+            let Some(i) = Import::ALL.into_iter().find(|i| windows && used[i.index()] && !seen[i.index()]) else { break };
+            seen[i.index()] = true;
+            let code = shim(i).ok_or_else(|| format!("a part of the library that this program uses does not exist for Windows yet ({i:?})"))?;
+            reach(code, &mut todo, &mut used);
         }
         if sanitize { needed[Runtime::StartIo as usize] = true; }
         // The system cannot take back the blocks of ours.
@@ -174,7 +242,7 @@ impl<'a> Layout<'a> {
         let (mut string_bytes, mut table_bytes) = (0, 0);
         let mut statics = std::collections::BTreeMap::new();
         let mut writable_tables = std::collections::BTreeMap::new();
-        let mut len = if pon_ir::cleanup() { 8usize } else { 0 };
+        let mut len = 0usize;
         let mut tables_len = |code: &CompiledFn| {
             let mut bytes = 0;
             for t in &code.tables {
@@ -208,7 +276,7 @@ impl<'a> Layout<'a> {
         }
         let imports: Vec<Import> = Import::ALL.into_iter().filter(|i| used[i.index()]).collect();
         let mut import_at = [0; Import::COUNT];
-        for (k, i) in imports.iter().enumerate() { import_at[i.index()] = k as u8 }
+        for (k, i) in imports.iter().enumerate() { import_at[i.index()] = k as u16 }
         let entry = if sanitize { Runtime::StartIo } else { Runtime::Start };
         let start = runtime[entry as usize].ok_or("runtime routine Start is missing")? as usize;
 
@@ -236,7 +304,23 @@ impl<'a> Layout<'a> {
         } else {
             0
         };
-        let lines = (stubs + STUB_SIZE * imports.len()).next_multiple_of(4);
+        let mut win: Vec<WinFn> = vec![];
+        let shims: Vec<(usize, &CompiledFn)> = if !windows { vec![] } else {
+            imports.iter().map(|&i| {
+                let code = shim(i).unwrap();
+                assert!(code.strs.is_empty() && code.tables.is_empty());
+                win.extend(code.relocs.iter().filter_map(|r| if let Target::Win(f) = r.target { Some(f) } else { None }));
+                at += place(code);
+                (at - place(code), code)
+            }).collect()
+        };
+        // Start calls some itself.
+        for (_, code) in p.runtime.iter().filter(|(r, _)| windows && needed[*r as usize]) {
+            win.extend(code.relocs.iter().filter_map(|r| if let Target::Win(f) = r.target { Some(f) } else { None }));
+        }
+        win.sort_unstable();
+        win.dedup();
+        let lines = if windows { at } else { stubs + STUB_SIZE * imports.len() }.next_multiple_of(4);
         let mut strings = lines + p.funcs.len() * PLACE_SIZE;
         let files: Vec<usize> = p.files.iter().map(|f| { let at = strings; strings += f.len() + 1; at }).collect();
         if let Some(f) = p.funcs.iter().find(|f| f.file as usize >= files.len()) { return Err(format!("function {} is in file {} of {}", f.sym.0, f.file, files.len())) }
@@ -267,9 +351,15 @@ impl<'a> Layout<'a> {
             let len = f.code.code.byte_len();
             let first = sites.len();
             if cleanup {
-                for &(pc, pad) in &f.code.unwind {
-                    if pc == 0 || pc as usize > len || pad as usize >= len { return Err("invalid unwind entry".into()) }
-                    sites.push(Site { pc: base + pc, pad: base + pad, caller: None });
+                required_sites(f.code, |pc, pad| sites.push(Site { pc: base + pc, pad: base + pad, caller: None }))?;
+                // No live cleanup at any call: one frame descriptor, no
+                // per-call table. The cold restore follows the last call.
+                // Keep exact entries where a caller location is needed.
+                if platform.arch() == Arch::Arm64 && f.code.callers.is_empty() && let Some(frame) = sites.get(first)
+                    && sites[first..].iter().all(|s| s.pad == frame.pad && s.pc <= frame.pad)
+                {
+                    sites.truncate(first + 1);
+                    sites[first].pc = base | 1;
                 }
             }
             sites[first..].sort_unstable_by_key(|s| s.pc);
@@ -294,14 +384,21 @@ impl<'a> Layout<'a> {
         // read-only after PT_GNU_RELRO.
         let extra_got = if platform.os() == Os::Linux && base != 0 {
             (if dlsym_count > 0 { 16 } else { 8 }) + 19 * 16
+        } else if windows {
+            // The zeros after each library
+            24
         } else {
             0
         };
-        let writable = (got + imports.len() * 8 + extra_got + table_bytes).next_multiple_of(page);
+        let addresses = if windows { win.len() } else { imports.len() };
+        let writable = (got + addresses * 8 + extra_got + table_bytes).next_multiple_of(page);
         let (argv, dlsym_slots, writable_len) = if platform.os() == Os::Linux {
             let slot = len.next_multiple_of(8);
             let dyn_start = writable + slot + 8;
             (writable + slot, dyn_start, slot + 8 + dlsym_count * 8)
+        } else if windows {
+            let slot = len.next_multiple_of(16);
+            (writable + slot, 0, slot + WIN_STATE)
         } else {
             (0, 0, len)
         };
@@ -309,8 +406,10 @@ impl<'a> Layout<'a> {
         if total > MAX_SIZE {
             return Err(too_big());
         }
-        let heap = if heap { HEAP_SIZE } else { 0 };
-        let l = Layout { p, platform, base, funcs, runtime, start, stubs, lines, line_index: OnceLock::new(), files, strings, unwind, sites, end, got, extra_got, argv, dlsym_slots, dlsym_count, imports, import_at, total, writable, statics, writable_tables, heap };
+        // Keep the panic flag out of the file. Even a single writable
+        // word would otherwise cost a full page in a small executable.
+        let heap = (if heap { HEAP_SIZE } else { 0 }) + if cleanup { page } else { 0 };
+        let l = Layout { p, platform, base, funcs, runtime, start, stubs, lines, line_index: OnceLock::new(), files, strings, unwind, sites, end, got, extra_got, argv, dlsym_slots, dlsym_count, imports, shims, win, import_at, total, writable, statics, writable_tables, heap };
         l.func(p.main).ok_or_else(|| format!("main, function {}, is not defined", p.main.0))?;
         Ok(l)
     }
@@ -341,9 +440,18 @@ impl<'a> Layout<'a> {
         self.dlsym_slots + k * 8
     }
 
+    /// Where the address of a function of Windows stands.
+    pub fn win_at(&self, f: WinFn) -> Option<usize> {
+        let k = self.win.binary_search(&f).ok()?;
+        // The part of each library ends with 8 bytes of zeros.
+        let before = self.win[..=k].windows(2).filter(|w| w[0].dll != w[1].dll).count();
+        Some(self.got + (k + before) * 8)
+    }
+
     /// Where the tables of constants begin.
     pub fn tables(&self) -> usize {
-        self.got + self.imports.len() * 8 + self.extra_got
+        let addresses = if self.platform.os() == Os::Windows { self.win.len() } else { self.imports.len() };
+        self.got + addresses * 8 + self.extra_got
     }
 
     pub fn runtime(&self, r: Runtime) -> Option<usize> {
@@ -395,6 +503,11 @@ impl<'a> Layout<'a> {
         }
         for (at, name) in self.files.iter().zip(&self.p.files) { buf[*at..*at + name.len()].copy_from_slice(name.as_bytes()) }
 
+        for (import, &(at, code)) in self.imports.iter().zip(&self.shims) {
+            self.emit_fn(buf, Owner::Shim(*import), at, code, None, &mut string, &mut table, &mut offsets)?;
+        }
+        if self.platform.os() == Os::Windows { return Ok(()) }
+
         let mut dyn_idx = 0usize;
         for (i, import) in self.imports.iter().enumerate() {
             let at = self.stubs + i * STUB_SIZE;
@@ -413,7 +526,7 @@ impl<'a> Layout<'a> {
                     stub[0..3].copy_from_slice(&[0x48, 0x8D, 0x05]);
                     stub[3..7].copy_from_slice(&d.to_le_bytes());
                     stub[7] = 0xC3;
-                } else if matches!(*import, Import::C(CFn::Stdin | CFn::Stdout))
+                } else if matches!(*import, Import::C(CFn::Stdin | CFn::Stdout | CFn::Stderr))
                     || (matches!(*import, Import::C(CFn::Environ | CFn::ActionsCwdPtr)) && self.platform.os() == Os::Linux)
                 {
                     // mov rax, qword ptr [rip + disp32]; ret
@@ -439,7 +552,7 @@ impl<'a> Layout<'a> {
                     patch(0x9100_0000, RelocKind::PageOff12, at + 4, self.argv)?, // add x0, x0, :lo12:argv
                     0xd65f_03c0,                                              // ret
                 ]
-            } else if matches!(*import, Import::C(CFn::Stdin | CFn::Stdout))
+            } else if matches!(*import, Import::C(CFn::Stdin | CFn::Stdout | CFn::Stderr))
                 || (matches!(*import, Import::C(CFn::Environ | CFn::ActionsCwdPtr)) && self.platform.os() == Os::Linux)
             {
                 [
@@ -473,6 +586,14 @@ impl<'a> Layout<'a> {
         }
         if !self.statics.is_empty() { links.sort_unstable(); links.dedup() }
         links
+    }
+
+    /// Where all code stands, in order: routines, functions, and those around the functions of Windows.
+    pub fn codes(&self) -> Vec<(usize, &'a CompiledFn)> {
+        let mut all: Vec<_> = self.routines().map(|(_, at, code)| (at, code)).collect();
+        all.extend(self.p.funcs.iter().map(|f| (self.func(f.sym).unwrap(), f.code)));
+        all.extend(&self.shims);
+        all
     }
 
     fn funcs_start(&self) -> usize {
@@ -546,7 +667,7 @@ impl<'a> Layout<'a> {
     fn resolve(&self, r: &Reloc, line: Option<usize>, strings: &[usize], tables: (usize, &CompiledFn)) -> Result<usize, String> {
         let is_code = match r.target {
             Target::Func(_) | Target::Main | Target::Import(_) | Target::Runtime(_) => true,
-            Target::UnwindTable | Target::Panicking | Target::Str(_) | Target::Table(_) | Target::FnLine | Target::FnLineOf(_) | Target::Heap | Target::Argv => false,
+            Target::UnwindTable | Target::Panicking | Target::Str(_) | Target::Table(_) | Target::FnLine | Target::FnLineOf(_) | Target::Heap | Target::Argv | Target::Win(_) => false,
         };
         if matches!(r.kind, RelocKind::Branch26 | RelocKind::Disp32) && !is_code {
             return Err("branch to data".into());
@@ -554,6 +675,8 @@ impl<'a> Layout<'a> {
         match r.target {
             Target::Func(s) => self.func(s).ok_or_else(|| format!("function {} is not defined", s.0)),
             Target::Main => Ok(self.func(self.p.main).unwrap()),
+            Target::Import(i) if self.platform.os() == Os::Windows => Ok(self.shims[self.import_at[i.index()] as usize].0),
+            Target::Win(f) => self.win_at(f).ok_or_else(|| format!("{f:?} has no place")),
             Target::Import(i) => Ok(self.stubs + self.import_at[i.index()] as usize * STUB_SIZE),
             Target::Runtime(x) => self.runtime(x).ok_or_else(|| format!("runtime routine {x:?} is not defined")),
             Target::Str(n) => {
@@ -567,12 +690,13 @@ impl<'a> Layout<'a> {
             }
             Target::FnLine => line.ok_or_else(|| "a runtime routine has no source line".into()),
             Target::FnLineOf(s) => self.line_of(s).ok_or_else(|| format!("function {} is not defined", s.0)),
-            Target::Heap if self.heap == 0 => Err("the program has no heap".into()),
+            Target::Heap if self.heap < HEAP_SIZE => Err("the program has no heap".into()),
             Target::Heap => Ok(self.total),
-            Target::Argv if self.platform.os() != Os::Linux => Err("Target::Argv is only placed in Linux layout".into()),
+            Target::Argv if self.argv == 0 => Err("Target::Argv has no place for this system".into()),
             Target::Argv => Ok(self.argv),
             Target::UnwindTable => Ok(self.unwind.next_multiple_of(4)),
-            Target::Panicking => Ok(self.writable),
+            Target::Panicking if pon_ir::cleanup() => Ok(self.total + self.heap - self.platform.page_size()),
+            Target::Panicking => Err("the program has no panic state".into()),
         }
     }
 }
@@ -694,5 +818,33 @@ mod tests {
         assert!(patch(0x9400_0001, Branch26, 0, 4).is_err()); // immediate not empty
         assert!(patch(0x1000_0000, Page21, 0, 4).is_err()); // adr
         assert!(patch(0x1100_0000, PageOff12, 0, 4).is_err()); // 32-bit add
+    }
+}
+
+#[cfg(test)]
+mod cleanup_tests {
+    use super::*;
+
+    #[test]
+    fn check_every_call_before_filtering_infallible_targets() {
+        let mut code = CompiledFn {
+            code: Code::Arm64(vec![0x94000000, 0xd63f0000, 0x94000000, 0xd65f03c0]),
+            relocs: vec![
+                Reloc { at: 0, kind: RelocKind::Branch26, target: Target::Runtime(Runtime::Free) },
+                Reloc { at: 2, kind: RelocKind::Branch26, target: Target::Runtime(Runtime::Panic) },
+            ],
+            unwind: vec![(4, 12), (8, 12), (12, 12)],
+            ..CompiledFn::default()
+        };
+        let mut sites = vec![];
+        required_sites(&code, |pc, pad| sites.push((pc, pad))).unwrap();
+        assert_eq!(sites, [(8, 12), (12, 12)]);
+        code.unwind.remove(1);
+        assert!(required_sites(&code, |_, _| {}).is_err());
+        code.unwind.insert(1, (8, 15));
+        assert!(required_sites(&code, |_, _| {}).is_err());
+        code.unwind[1].1 = 12;
+        code.unwind.push((16, 0));
+        assert!(required_sites(&code, |_, _| {}).is_err());
     }
 }

@@ -11,7 +11,7 @@ instantly after an edit.
    panicking on overflow, and nothing else changes.
    Pon may reject Rust it does not support, with a clear message, but must never
    run it differently.
-   As with Rust’s `panic = "abort"`, a panic skips drops, so a `BufWriter` may lose buffered output.
+   A panic runs observable destructors, including the flush of a `BufWriter`.
    One order is not the same: where an iterator passes over several items at once (`skip`, `nth`, `step_by`, also from the
    back), those whose `drop` can be seen may go in another order among themselves.
 2. **Targets on an Apple M4:** under 10 ms from a one-function edit to a result,
@@ -72,7 +72,7 @@ instantly after an edit.
   `assert_eq!` tells both values on stderr as rustc does (`left: ..`, `right: ..`).
 - `std::process::exit(code)` and `std::process::abort()`.
 - `enum`, `match`, `Option`, `Result`, `?`, tuples: see "Choices".
-- Left out: modules in files of their own, `static mut`, `unsafe`, `f16`/`f128`, const generics of 128-bit
+- Left out: modules in files of their own, `static mut`, `unsafe trait`, `f16`/`f128`, const generics of 128-bit
   integers, `LowerExp`/`UpperExp` as bounds or own impls, and the library beyond
   text, collections, iterators, numbers, formatting and `std::mem`. Unsupported syntax gets the code `unsupported` and names the feature.
 - `rust_names.txt` lists what the library of Rust has. A name that is there but not in Pon gives `unsupported`, and never a similar
@@ -171,9 +171,11 @@ instantly after an edit.
   which gives it all the rules of a place that nobody may change. Each function has a table of its own, so a program with a `static` may not
   compare addresses.
 - **`impl Drop`.** The order can be seen, so it is that of rustc: variables backwards, parts forwards, temporaries at the end of
-  their statement. A type with a `drop` of its own has one more word, its mark: 1 while the value is there, 0 once it moved
-  away. For the types of the library their first word says that already. The mark is in no type that a program without `impl Drop` has, which
-  therefore costs nothing. `Types::is_loud` says whether the `drop` of a program can be seen in a type (`dyn` always counts);
+  their statement. Whether a value is still there, most types say themselves: a String without memory, a variant without values,
+  a Box or a type of the library whose first word is 0. A type with a `drop` in the program has no room for that and is laid as
+  in Rust, so a flag beside the variable is set when it moves away (`lower/flag.rs`). If only a part of such a value moves away,
+  the function is lowered once more with a flag for each part, also for parts in a `Box`. Flags that are never set, and their
+  tests, are not in the code. `Types::is_loud` says whether the `drop` of a program can be seen in a type (`dyn` always counts);
   where it cannot, parts are still freed in the order that is cheapest. `tests/drops.rs` compares random programs with rustc.
 - **Items in functions** are items like others. `scan` notes on its fast way through a body what may begin one: a keyword that comes
   first in a line or after `{`, `}` or `;`. The parser skips an item only where `scan::begins_item` says the same, so none goes unseen.
@@ -339,13 +341,13 @@ such a trait has with a body (`ne`, `lt`, `max`, `nth`, `count`), so an `impl` t
 |---|---|
 | `pon_ir` | Shared data types only |
 | `pon_front` | Lexing, parsing, checking, lowering |
-| `pon_codegen` | IR to ARM64 |
+| `pon_codegen` | IR to ARM64 and x86-64 |
 | `pon_link` | Mach-O files with their signatures, ELF files, running from memory |
 | `pon` | Command line, background process, incremental cache |
 | `pon_fuzz` | Random programs compared against rustc; speed tests |
 | `pon_ssa` | The optimizer's representation, a verifier, and interpreters that define what both representations mean |
 | `pon_opt` | `IrFn` to optimized SSA, including inlining |
-| `pon_emit` | Optimized SSA to ARM64: selection and register allocation |
+| `pon_emit` | Optimized SSA to ARM64 and x86-64 with selection and register allocation |
 
 ## Command line
 
@@ -371,6 +373,9 @@ If the header of an `impl` or a trait reaches a changed `use`, alias or constant
 the side before the edit and on that after it. Everything is redone if the first `mod`
 of a file appears or the last one goes, and for a few kinds of `impl` (`affected_by`).
 What a removed or changed item affects is asked for with the signatures from before the edit.
+`#[cfg(test)]` traits and `impl` blocks count only in tests for `check`, `run` and `build` (`Sigs::sees_tests`), but for all code in `rustc --test`.
+So `test` checks a file that has some a second time, in an engine of its own (`Engine::for_tests`) that sees them everywhere, and runs its code.
+That engine is brought up to date and reuses its code like the first, and remembers which tests passed.
 Quick code of library functions is made only for debug builds that run or are written, not by `check` or `--release`.
 While lowering, lists take the memory of earlier ones on the same thread (`list.rs`); they are always emptied first.
 The background process also keeps one process ready that has nothing to do yet: it gets the next
@@ -471,11 +476,47 @@ panic report under the stderr lock.
 
 ### Panic cleanup
 
-Both generators and the in-memory runner use one cleanup policy, chosen before lowering and included
-in the compilation cache key. During development compare forced cleanup with the current abort mode.
-Abort mode emits no exceptional edges, cleanup blocks or tables. Measure check and both builds, image
-size and execution time before choosing the default. The main thread must have consistent drop
-semantics even if a dependency adds a reference to spawn. Scoped threads require cleanup on main.
+Choose cleanup after macro expansion, before lowering. Without an observable destructor
+a panic exits directly. A user `Drop` implementation or a library value that acts outside
+memory requires unwinding. Examples include buffered output (`BufWriter` and `LineWriter`),
+`File`, `Child`, and guards that restore temporary state. The scan checks expanded impls
+and library identifiers, including imports under aliases. It ignores strings and comments.
+An unrelated item with the same name can conservatively enable cleanup.
+
+On the main thread, follow owning fields and type arguments through aggregates, closures,
+generics, `Box`, `Vec`, and `Rc`. Include dynamic destructors, shared counts and borrow
+guards that another destructor might inspect. Skip ordinary memory reclamation when the
+process will exit. A frame with no cleanup needs no per-call drop table. It still needs
+one frame descriptor to restore the caller's stack and saved registers. The low bit of
+its start address marks a range ending at the cold restore code. Caller locations, when
+needed, still use exact return addresses.
+
+With `thread::spawn`, `thread::scope` or `catch_unwind`, execution can continue after
+a panic. Preserve all cleanup in that case, including freeing plain memory. Repeated
+panicking workers must not leak allocations. A second panic in a destructor during
+cleanup prints the non-unwinding panic diagnostic and aborts.
+
+Lowering adds a branch after each protected operation. Its condition is the compiler intrinsic
+`Landing`. This is an exceptional edge for liveness and register allocation. Neither generator
+emits a test of the condition. The return PC selects the exceptional successor, and the ordinary
+path goes to the continuation. Cold code restores the allocator's reloads and constants and
+performs that edge's moves before entering a drop chain. `Resume` goes to the frame's cold
+epilogue. The allocator treats protected traps as clobbering calls. Separate stubs preserve
+the different live sets of traps at the same source position.
+
+The daemon invalidates all lowered bodies and compiled code when the policy changes.
+Workers inherit the policy and suspended tests restore it before linking. Keep separate
+runtime images for the two frame layouts. `check` skips cleanup. Compiler tests can
+force full cleanup or direct exit with `PON_TEST_UNWIND=1` or `0` in a private process.
+
+A protected function can inline its callees, also those with pads: each `Resume` then goes to the
+caller's pad for that call. Only a call that stands in a pad keeps such a callee out of line. Treat
+the landing edge as a possible read of everything, which constrains loop carry and dead stores.
+Do not hoist an operation that can trap. Control transformations that duplicate tests or move
+a call away from its edge (threading, rotation, peeling and tail recursion) stay off in functions
+with cleanup edges. The linker checks all call PCs against the generated map before removing
+entries for imports and infallible runtime routines. The panic flag uses zero-fill memory after
+the file image.
 
 Record an exceptional successor at each potentially unwinding instruction. Bounds, checked arithmetic,
 division, remainder and PanicBytes can each trap between changes to the live set in a single block.
@@ -485,16 +526,59 @@ saved registers or stack slots. Share cold pads only for identical cleanup state
 linking that every emitted call or trap requiring cleanup has an entry, including runtime helpers.
 Calls proved unable to panic need none. Never unwind through a foreign callback boundary.
 
+A `Landing` ends its block and is for everything in it that can panic, which is one instruction.
+Lowering puts earlier instructions without a pad into a block of their own, `clean::apart` keeps the
+two from being joined, and a Landing whose block can no longer panic goes away. `IrFn::landings` and
+`verify::landings` check this after lowering and after each pass, in builds with debug assertions.
+
 Lowering tracks moves, partial initialization, temporary scopes and return places, and drops in
 Rust order. During normal destruction of a collection advance the cursor before invoking each
 destructor. If it panics, the pad destroys just the remaining elements and frees the buffer. A
 second panic during cleanup aborts. Apply the same rule to partly built arrays and vectors.
+
+What a destructor can see of a container after a panic is as in Rust. `clear`, `truncate` and `resize` set the
+length before the first element goes away. Library code that moves elements does it through a guard, a struct whose
+`Drop` leaves the container whole: `Gap` and `HashGap` (retain, dedup), `Hole` and `Mend` (heaps), `Keep` and `Rest`
+(maps in order), `Later` (queues). Such a struct is in the list of `Types::loud_in`, and its first field is never 0.
+As for every library type with a `Drop`, nothing else frees its fields. In a program without cleanup the older, shorter
+code is used: `unwinds()`, `loud::<T>()`, `careful::<T>()` and `in_place::<(I, T)>()` are known when code is made, and only
+the chosen side of such an `if` becomes code. `collect` frees what is left of the source before the results, but the
+other way round where Rust would collect into the memory of the source (`Types::collected_from`).
+`tools/panics.py` puts a panic at every step of 240 operations and compares with rustc.
 
 Platform describes frame layouts and tables keyed by return PC. Encode addresses as image-relative
 offsets in both files and memory images. The normal path needs no status test. On ARM64 capture x30
 at panic entry for a frameless leaf. Each frame description gives the caller stack pointer, return
 address and locations of saved x19–x28 and d8–d15. Restore them even when skipping a frame without
 a pad. Mark thread boundaries explicitly. Abort with a diagnostic on an unknown PC.
+
+The tables, as they are now:
+
+- `CompiledFn::unwind` has a pair (return PC, where to go on) for every call in the code, in order, counted in bytes from the
+  start of the function. Without a pad the second is the cold epilogue. `required_sites` in `pon_link/layout.rs` finds the calls
+  again in the machine code and refuses a program where one is missing. Then it drops those that cannot panic: imports, the heap,
+  `FindCaller`, `FormatF64`, `FormatInt`. A new runtime routine that cannot panic belongs in that list.
+- The table in the file (`Target::UnwindTable`): the distance back to the start of the image, the number of entries, then entries
+  sorted by PC. An entry is a PC and a pad, both from the start of the image. The top bit of the pad says that three more words
+  follow: line, column, and the place of the function's line and file name, for `#[track_caller]`. A pad of 0x7fffffff means that
+  there is only a position. If all calls of a function go to the cold epilogue, there is one entry for the whole function: its
+  start with bit 0 set, and the epilogue, which also ends the range. That needs starts of functions to be even.
+- The entry of the call of `main` has pad 0: the panic ends the program with 101. `Runtime::Attempt` has an entry of its own, for
+  the edge of a thread or of `catch_unwind`.
+- `Runtime::Unwind` is entered by a branch, with the return PC in LR, and FP and SP as they were in that frame at the call. It
+  finds the entry and branches to the pad, which finds all callee-saved registers with the values from before the call. The cold
+  epilogue gives the frame back, loads LR and the saved registers, and branches to `Unwind` again, so frames go one by one without
+  any description of them. `Panic`, `PanicBytes` and `PanicBounds` leave in the same way (`propagate`). In code with cleanup they
+  are therefore reached by a call or, from a function without a frame, by a branch with LR unchanged.
+- `CFn::Resume` at the end of the pads becomes a branch to the cold epilogue.
+- The state is in the block of the thread (`Runtime::Block`), or at `Target::Panicking` in a program without threads. Word 0 is 0
+  without a panic, 1 when one begins, then the FP of the frame that cleans up. Word 1 is what word 0 was when the last panic began.
+  A panic that reaches the frame in word 1 has left a destructor that was called during cleanup, and the program aborts. So a
+  function with pads that is called from a pad needs a frame of its own: `Inliner::cleans` keeps the optimizer from inlining it.
+- With threads, a panic also leaves a record of what it says (`record` in `pon_codegen/runtime.rs`), and `last_panic` in
+  `threads.pon` makes a `Box<dyn Any + Send>` of it. The length given to `PanicBytes` has the bit `pon_ir::LASTS` if the text is
+  part of the program: that gives a `&str`, any other a `String`. The routine must clear the bit before it prints.
+- In a library type with a `Drop`, a first word of 0 means that the value was moved. A number that can be 0 cannot stand there.
 
 Run the hook once per panic with thread name and position. Keep unwinding state and the owned payload
 local to that thread. Guard drops poison locks. A scope joins all children before destroying any
@@ -527,10 +611,35 @@ Both kinds of programs import only the C functions they call: each import costs 
 
 ## Machines
 
-Macs with Apple chips, and Linux with glibc 2.17 or newer on ARM64 and x86-64 (there without `--release` for now). `pon build --target TRIPLE`
-writes programs for the others, without tools of theirs. Everything before the code generators is the same for all; the system calls stand in
-`sys_darwin.pon` and `sys_linux.pon`. A program gives the same output everywhere. One case where rustc itself differs between machines:
+Pon runs on macOS and Linux (glibc 2.17 or newer) on ARM64 and x86-64. `pon build --target TRIPLE`
+writes programs for the other machines without their tools. The system calls stand in
+`sys_darwin.pon` and `sys_linux.pon`, and what both have in common in `unix.pon`. Both Mac architectures use the same Mach-O writer.
+It lays out segments and chained fixups in 16 KiB pages on Apple silicon and 4 KiB pages on Intel.
+The Intel Mac imports use the `$INODE64` versions of the Darwin file and directory functions
+so the same structure layouts work on both. The in-memory runner uses the host's page size and imports.
+
+One case where rustc itself differs between machines:
 `min` and `max` of `-0.0` and `0.0`. Pon takes `-0.0` as the smaller one on every machine.
+
+Windows 10 and newer on x86-64 (`x86_64-pc-windows-msvc`) has all of the library that the other systems have. Programs for it can be
+written on any computer, with the same bytes.
+- Pon itself works there without a background process (`background_windows.rs`): each command does its work alone.
+- `pon run` and `pon test` write the program as a file into a new folder in the one for temporary files, start it and remove it
+  (`pon_link/src/image_windows.rs`). A job ends all of them if Pon is ended. `pon test` builds the number of a pipe into the program, to
+  which a panic writes its message once more. `sys_windows.rs` waits for pipes and processes as the queue of the other systems does.
+- The library has its own files there: `windows.pon` for the rules of paths and how things look, `sys_windows.pon` for the calls. Texts of the
+  system are UTF-16; an `OsString` keeps them as UTF-8 in which half of a pair may stand alone, as Rust does.
+- `pon_link/src/pe.rs` writes the executable itself. It needs only `kernel32.dll` and `ucrtbase.dll`, which belong to Windows.
+- Pon's code keeps the calling convention of System V there too, so both code generators, the runtime and the allocator are those of Linux.
+  Each `Import` is a small function of ours in `pon_codegen/src/x64/win.rs` that calls Windows in its own convention. A program gets
+  only those that it uses. Code that Windows calls (a handler for faults, the start of a thread) will need one for the other direction.
+- `stdout` and `stdin` are buffers of our own, laid out as those of glibc: the C library of Windows cannot send lines out as they end.
+- The section `.pdata` tells the system about frames: every function of ours keeps `rbp`, so one description of 8 bytes does for all.
+- Other programs: `sys_windows.pon` finds the file, quotes the arguments (batch files have rules of their own) and gives the child only the
+  three handles meant for it. Our ends of its pipes are overlapped, so that `output` can read two at once without threads.
+- Networking: `sys_windows_net.pon` stands for `sys_net.pon`. A program that uses it needs `ws2_32.dll` too.
+- The stack has 8 MiB, as on Linux; programs of rustc have 1 MiB there.
+- The manifest in each program asks for UTF-8 in every function of the system with narrow text. Windows before 1903 does not know that.
 
 ## Testing a change
 
@@ -578,30 +687,34 @@ the name of the file.
 
 ## Declarative macros
 
-Switched off for users: `macro_rules!` is `unsupported` unless the variable `PON_OWN_MACROS` is set. Two reviews found
-programs that ran differently from Rust without a sign, because expansion makes text that is read again. It comes back
-when expansion hands the parser tokens that know where they come from. What follows describes the version that is off.
+`macros.rs` works on trees of tokens and hands the parser tokens, never text to be read again. A file without a macro of
+its own takes no other way than before: a search for `!` after certain words decides that.
 
-Before scanning items, look for a possible macro definition or a built-in
-that needs expansion. Skip top-level function bodies without a bang. Walk them in source order with a stack of visible definitions
-and expand outer calls first. Match arms in order. A fragment consumes a whole
-syntactic unit. Repetitions give captures one index per nesting level and use
-those same indices when emitting tokens. Keep expression operands grouped and
-mark their invisible delimiters so the parser can distinguish them from
-parentheses the author wrote. A side table records expansion origins for
-locals, labels and implicit format arguments. Substituted tokens retain their
-original context. Item names, fields and methods use their spelling alone.
+- **Reading.** The file becomes trees, in which a bracket holds what is in it. Bodies of functions without a `!` are left out.
+- **Matching** (`macros/rules.rs`) follows rustc's `macro_parser`: all ways through a pattern at once, and a fragment only when
+  no other way is left; more than one is an error. The real parser says where a fragment ends (`parse::fragment`).
+  Items, types and paths have a small grammar of their own for this (`parse/grammar.rs`), also those in the blocks of other
+  fragments: it knows what rustc knows before names have a meaning, so what a macro throws away is read completely too. If
+  a token can begin a fragment and what follows is none, that is an error and no reason to try the next rule. What
+  Pon's parser does not know is `unsupported`, for the same reason.
+- **Output** goes into the text of the file in place of the call, as tokens with marks between them (`marks.rs`): groups
+  without brackets for fragments and calls, contexts, and which tokens are of the file. The parser takes a group as one thing of its kind.
+  So whatever is cut out of the text keeps all of that. Only the cold path of the lexer sees marks.
+- **Names.** Each expansion adds a mark to the tokens of the macro, so a context is a list of expansions. A name means a local with the
+  same context; where the macro was defined in the function, a `DEFINED` token says for which contexts the last mark goes
+  away there. Locals, labels and names in format strings compare in one function, `Parser::sees`. Items, fields and methods
+  compare by their spelling, as in Rust. Contexts are numbered in each function as they come, so that an edit elsewhere does not change it.
+- **Items in blocks.** Each expansion has its own `fn`, `const` or `static` in a block (`macros/inner.rs`). The file has them side by
+  side, so they get a number where the name is there more than once. If it is not sure what a name there means, it is refused.
+- **Places.** A table leads from each token back to the file; what a macro made has the place of the outermost call. The place of an
+  expression is joined from those of its parts while it is parsed, as in rustc (`parse/group.rs`): left side, operator, right side.
+  The first part that a macro made decides; if all are of the file, it is the first of them there. What was a `$x:ident`, a
+  `path` or a `block` counts as made by the macro, also a whole fragment on the left; an `expr`, `literal` or `tt` on the right
+  counts as what is in it. Without marks in the text nothing of this runs. `Map::positions` replaces the places in the IR and
+  `Map::report` those of errors. The engine compares places as well as text before it uses old code again.
 
-The engine keeps both the original source and the expansion with a map back to
-the caller. Diagnostics use original offsets. Runtime positions are relative
-to the original function. The ordinary item comparison sees expanded text, so
-changing a definition changes the items it generates and a change to one
-invocation leaves unrelated functions reusable. No expansion cache survives
-an edit independently of the source.
+Refused with a message: rules for attributes and `derive`, `${..}`, `$$`, `macro` 2.0, attributes before a call that change something,
+a macro that is only for tests and is called elsewhere, types and traits declared in a function by several expansions, names that Rust calls ambiguous, and too much or too deep expansion.
 
-Run `cargo test -p pon_front --test features -- --exact macros macro_helpers`
-for the tables. Run
-`cargo test -p pon_front --test macro_fragments -- --ignored --nocapture`
-to compare arm selection and refusals against rustc for every fragment kind.
-Use `cargo test -p pon --test e2e macro_oracle -- --ignored`
-for the separate debug and release comparisons with rustc.
+`cargo test -p pon_front --test features macro` runs the tables, `cargo test -p pon_front --test macro_fragments -- --ignored`
+compares for every kind of fragment which rule fits with rustc, and `cargo test -p pon --test e2e macro_oracle -- --ignored` compares runs.

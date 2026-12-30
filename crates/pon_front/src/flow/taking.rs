@@ -32,6 +32,7 @@ impl Flow<'_, '_, '_> {
         let (from, at) = (self.c.ty(n.a), (n.start, n.end));
         let value = self.value(n.a);
         self.uses(value, at);
+        self.panics();
         let (back, on) = (self.label(), self.label());
         self.end([back, on]);
         self.place(back);
@@ -107,7 +108,12 @@ impl Flow<'_, '_, '_> {
         match p.kind {
             P::Err | P::Wild | P::Rest | P::Path => {}
             P::Bind => { let sub = self.p.extra[p.a as usize + 3]; if sub != NONE { self.test(sub, s) } }
-            P::Value | P::Range => { let s = self.follow(s, refs); self.read(&s, (p.start, p.end)) }
+            P::Value | P::Range => {
+                let s = self.follow(s, refs);
+                self.read(&s, (p.start, p.end));
+                // Texts are compared by a call.
+                if s.place.ty == STR || s.place.ty == REF_STR { self.panics() }
+            }
             P::Ref => { let s = self.follow(s, refs); self.test(p.a, &s) }
             P::Or => for i in 0..p.b { self.test(self.p.extra[(p.a + i) as usize], s) },
             P::Tuple | P::Variant | P::Struct => {
@@ -359,7 +365,7 @@ impl Flow<'_, '_, '_> {
                 }
                 self.place(yes);
                 self.use_from(held, at);
-                self.borrows.truncate(held);
+                self.let_go(held);
                 self.unwind(base);
             }
             self.bind(p, &s, None);
@@ -394,11 +400,12 @@ impl Flow<'_, '_, '_> {
     pub(super) fn unpack(&mut self, id: u32) {
         let n = self.node(id);
         let base = self.scope.len();
-        let outer = std::mem::take(&mut self.lasting);
+        self.lets.push((base, vec![]));
         let [p, ty] = [0, 1].map(|k| self.p.extra[(n.a + k) as usize]);
         let s = self.subject(n.b);
         if n.flags & HELD != 0 && s.place.root != NONE && let Some(i) = self.scope.iter().rposition(|r| *r == s.place.root) && i >= base {
-            self.lasting.push(self.scope.remove(i));
+            let temp = self.scope.remove(i);
+            if let Some(l) = self.lets.last_mut() { l.1.push(temp) }
         }
         if n.op == BIG_TY { self.typed(ty, s.place.ty, s.place.val, self.span(n.b)); }
         self.test(p, &s);
@@ -406,16 +413,20 @@ impl Flow<'_, '_, '_> {
             let (fits, other) = (self.label(), self.label());
             self.end([fits, other]);
             self.place(other);
+            // What the value needed is gone before the other branch.
+            self.kill_early(base, self.lets.len() - 1);
+            let lasting = self.lets.last_mut().map(|l| std::mem::take(&mut l.1));
             let inner = self.scope.len();
             self.value(n.c);
             self.unwind(inner);
             self.end([NONE; 2]);
+            if let (Some(l), Some(all)) = (self.lets.last_mut(), lasting) { l.1 = all }
             self.place(fits);
         }
         let from = self.scope.len();
         self.bind(p, &s, None);
         let names = self.scope.split_off(from);
-        self.keep_lasting(base, outer);
+        self.keep_lasting(base);
         if n.flags & APART != 0 && let Some(i) = self.scope.iter().rposition(|r| *r == s.place.root) { self.scope.splice(i + 1..i + 1, names); } else { self.scope.extend(names) }
     }
 }

@@ -1,6 +1,7 @@
 //! Finding items quickly: declarations are parsed, bodies are skipped 64 bytes at a time.
 use crate::item::{self, Attrs, ConstAt, Header, Open, Start};
 use crate::lex::{self, Lexer, T};
+use crate::marks::{self, Group};
 use crate::names::{self, Import};
 use crate::written::{Around, Bound, FIRST, Scope, TraitRef, bounds, generics, trait_ref, ty, where_clauses};
 use crate::modules::{self, BLOCKS, Draft, Modules, PUBLIC, SEP, Space, explain};
@@ -10,6 +11,8 @@ use std::sync::Arc;
 
 /// Where a skipped body ended, and how many newlines it held.
 type Skipped = (Option<usize>, u32);
+/// How many modules a program can have.
+const MOST_MODULES: usize = 10_000;
 
 /// Where an item seems to begin inside a function, and how many newlines come before it.
 pub(crate) type Inner = Vec<(usize, u32)>;
@@ -56,7 +59,7 @@ pub(crate) fn skip_scalar(s: &[u8], mut pos: usize, (mut depth, mut lines): (u32
 pub(crate) fn begins_item(s: &[u8]) -> bool {
     // Two letters tell nearly every other statement apart.
     let words: &[&[u8]] = match s { [b'f', b'n', ..] => &[b"fn"], [b's', b't', ..] => &[b"struct", b"static"], [b'c', b'o', ..] => &[b"const"], [b'e', b'n', ..] => &[b"enum"],
-        [b'i', b'm', ..] => &[b"impl"], [b't', b'r' | b'y', ..] => &[b"trait", b"type"], [b'u', b's', ..] => &[b"use"], [b'p', b'u', ..] => &[b"pub"], [b'#', b'[', ..] => return true, _ => return false };
+        [b'i', b'm', ..] => &[b"impl"], [b't', b'r' | b'y', ..] => &[b"trait", b"type"], [b'u', b's', ..] => &[b"use"], [b'u', b'n', b's', ..] => return s.strip_prefix(b"unsafe").is_some_and(|r| { let r = r.trim_ascii_start(); r.starts_with(b"fn ") || r.starts_with(b"impl") }), [b'p', b'u', ..] => &[b"pub"], [b'#', b'[', ..] => return true, _ => return false };
     words.iter().any(|w| s.starts_with(w) && s.get(w.len()).is_some_and(|&c| c <= b' ' || c == b'<' || c == b'('))
 }
 
@@ -284,6 +287,8 @@ struct Scanner<'a> {
     open: u16,
     homes: Vec<(Box<str>, u16)>,
     hidden: Vec<(Box<str>, u16)>,
+    /// The groups around, which calls of macros became.
+    calls: Vec<Group>,
 }
 /// `type Name: Bounds;` or `type Name = Type;` in a block.
 enum Associated { Bounds(AssocSig), Is(Type) }
@@ -293,14 +298,16 @@ enum Block { Own, Trait, Impl }
 #[derive(Clone, Copy)]
 struct Owner<'o> { name: &'o str, around: Option<&'o Arc<Around>>, block: Block }
 
-pub fn scan(src: &str, library: bool) -> Result<Vec<Item>, Vec<Diag>> {
-    let mut s = read(src, library, None, false)?;
+pub fn scan(src: &str, library: bool) -> Result<Vec<Item>, Vec<Diag>> { scan_made(src, library, false) }
+/// `made`: this is what macros made, with marks in it.
+pub fn scan_made(src: &str, library: bool, made: bool) -> Result<Vec<Item>, Vec<Diag>> {
+    let mut s = read(src, (library, made), None, false)?;
     if !s.has_table() { return Ok(s.items) }
     let mut diags = vec![];
     let mut mods = std::mem::take(&mut s.draft).build(&s.items, src, &mut diags);
     if !diags.is_empty() { return Err(explain(diags)) }
     modules::ASKED.with_borrow_mut(Vec::clear);
-    let mut s = read(src, library, Some(&mods), true).map_err(explain)?;
+    let mut s = read(src, (library, made), Some(&mods), true).map_err(explain)?;
     let (mut items, mut homes, mut hidden) = (std::mem::take(&mut s.items), std::mem::take(&mut s.homes), std::mem::take(&mut s.hidden));
     homes.sort_unstable();
     hidden.sort_unstable();
@@ -342,12 +349,13 @@ pub fn scan(src: &str, library: bool) -> Result<Vec<Item>, Vec<Diag>> {
     Ok(items)
 }
 /// Read the file. `mods`: what is known of its modules. `all`: look at each `use` in a function too, which only a table needs.
-fn read<'a>(src: &'a str, library: bool, mods: Option<&'a Modules>, all: bool) -> Result<Scanner<'a>, Vec<Diag>> {
+fn read<'a>(src: &'a str, (library, made): (bool, bool), mods: Option<&'a Modules>, all: bool) -> Result<Scanner<'a>, Vec<Diag>> {
     if src.len() > i32::MAX as usize {
         return Err(vec![diag("file-too-large", 0, 0, "files over 2 GB are not supported".into())]);
     }
     let bytes = src.as_bytes();
     let mut lx = Lexer::new(src, false);
+    lx.marked = made;
     if bytes.starts_with(b"\xEF\xBB\xBF") { lx.pos = 3 }
     let rest = &bytes[lx.pos..];
     if rest.starts_with(b"#!") && !rest[2..].trim_ascii_start().starts_with(b"[") {
@@ -356,17 +364,17 @@ fn read<'a>(src: &'a str, library: bool, mods: Option<&'a Modules>, all: bool) -
     lx.next();
     while lx.tok == T::InnerDoc { lx.next() }
     let n = src.len() / 256 + 4;
-    let mut s = Scanner { src, body: 0, lx, items: Vec::with_capacity(n), names: Names::new(n), diags: vec![], early: vec![], testing: false, tested: vec![], tested_from: None, only: vec![], again: vec![], impls: vec![], methods: vec![], assoc: vec![], imports: vec![], within: None, nest: 0, inner: vec![], hiding: vec![], library, draft: Draft::default(), home: 0, block: None, stands: vec![], also: vec![], blocks: vec![], late: vec![], mixed: false, all, passed: false, mods, seen: vec![], open: PUBLIC, homes: vec![], hidden: vec![] };
+    let mut s = Scanner { src, body: 0, lx, items: Vec::with_capacity(n), names: Names::new(n), diags: vec![], early: vec![], testing: false, tested: vec![], tested_from: None, only: vec![], again: vec![], impls: vec![], methods: vec![], assoc: vec![], imports: vec![], within: None, nest: 0, inner: vec![], hiding: vec![], library, draft: Draft::default(), home: 0, block: None, stands: vec![], also: vec![], blocks: vec![], late: vec![], mixed: false, all, passed: false, mods, seen: vec![], open: PUBLIC, homes: vec![], hidden: vec![], calls: vec![] };
     s.draft.modules.push((String::new(), 0, PUBLIC, String::new()));
     s.items(None, false);
-    if s.passed && s.has_table() { return read(src, library, mods, true) }
+    if s.passed && s.has_table() { return read(src, (library, made), mods, true) }
     // Each function has its own copy of the tables that it uses, so an address tells which function it is.
     if let Some(i) = s.items.iter().find(|i| matches!(&i.sig, Sig::Const(c) if c.place)) && src.contains("ptr::eq") {
         s.diags.push(diag("unsupported", i.start, i.start + 6, "a `static` is not supported in a program that compares addresses with `ptr::eq`; use a local variable or compare values instead".into()));
     }
     if !s.only.is_empty() && mods.is_none() { s.known_to_tests() }
     if mods.is_none() && !s.mixed && s.draft.modules.len() == 1 && !s.imports.is_empty() { s.mixed = s.splits() }
-    if s.passed && s.has_table() { return read(src, library, mods, true) }
+    if s.passed && s.has_table() { return read(src, (library, made), mods, true) }
     if mods.is_none() && s.has_table() {
         if s.draft.modules.len() == 1 { s.keep_names() }
         // The second reading finds out.
@@ -454,7 +462,9 @@ impl<'a> Scanner<'a> {
         let (path, up) = (self.whole(name), self.home);
         if path.split(SEP).count() > 100 { self.diags.push(diag("too-deep", at.0, at.1, "these modules are nested too deeply".into())); return false }
         if !self.draft.known.insert(path.clone()) { self.diags.push(diag("duplicate-name", at.0, at.1, format!("`{name}` is defined more than once"))) }
-        if matches!(name, "std" | "core") || item::prim(name.as_bytes()).is_some() || self.draft.modules.len() > 10_000 { self.diags.push(diag("reserved-name", at.0, at.1, "a module cannot have this name".into())) }
+        if matches!(name, "std" | "core") || item::prim(name.as_bytes()).is_some() { self.diags.push(diag("reserved-name", at.0, at.1, "a module cannot have this name".into())) }
+        // The file itself is the first one.
+        if self.draft.modules.len() > MOST_MODULES { self.diags.push(diag("too-large", at.0, at.1, format!("a program cannot have more than {MOST_MODULES} modules"))); return false }
         if self.home == 0 && self.mods.is_none() && self.draft.modules.len() == 1 { self.keep_names() }
         self.home = self.draft.modules.len() as u16;
         if testing { self.only.push((at, Some(self.home))) }
@@ -485,6 +495,7 @@ impl<'a> Scanner<'a> {
             left -= 1;
             self.testing = testing;
             self.after_test();
+            if matches!(self.lx.tok, T::Open | T::Close) && !self.of_macros() { return true }
             while self.lx.tok == T::OuterDoc {
                 waiting = Some((self.lx.start, self.lx.end));
                 self.lx.next();
@@ -511,7 +522,7 @@ impl<'a> Scanner<'a> {
             }
             let before = self.diags.len();
             let mut line = 0;
-            let Some(kind) = item::item_start(&mut self.lx, &mut self.diags, &mut attrs.open, &mut line, owner.is_some()) else {
+            let Some(kind) = item::item_start(&mut self.lx, &mut self.diags, &mut attrs, &mut line, owner.is_some()) else {
                 if owner.is_some() { self.recover(); return false }
                 recover_item(&mut self.lx);
                 continue;
@@ -552,6 +563,9 @@ impl<'a> Scanner<'a> {
                         continue;
                     };
                     let text = &self.src[at.0 as usize..at.1 as usize];
+                    sig.danger = attrs.danger;
+                    if attrs.danger && owner.is_some_and(|o| o.block != Block::Own) { self.diags.push(diag("unsupported", at.0, at.1, "`unsafe fn` is not supported in traits; put it in an `impl` block of its own".into())) }
+                    if attrs.danger && owner.is_none() && (text == "main" || attrs.test) { self.diags.push(diag("bad-main", at.0, at.1, format!("`{text}` cannot be `unsafe`"))) }
                     if kind == Start::ConstFn {
                         if owner.is_some_and(|o| o.block != Block::Own) || attrs.test || text == "main" { self.diags.push(diag("syntax", at.0, at.1, "functions of traits, tests and `main` cannot be `const`".into())) }
                         sig.fixed = Some(Arc::new(Fixed { text: self.src[start as usize..self.lx.prev_end as usize].into(), constant: false }));
@@ -587,7 +601,7 @@ impl<'a> Scanner<'a> {
                     item::const_decl(&mut self.lx, &mut self.diags, &mut scope, &mut at, kind == Start::Static).map(|c| (at.name, at.hash, Sig::Const(c)))
                 }
                 Start::Impl | Start::Trait => {
-                    let fine = if kind == Start::Impl { self.impl_block(start, line) } else { self.trait_block(start, line) };
+                    let fine = if kind == Start::Impl { self.impl_block(start, line, attrs.danger) } else { self.trait_block(start, line) };
                     if fine { continue }
                     None
                 }
@@ -634,6 +648,30 @@ impl<'a> Scanner<'a> {
     }
 
     fn recover(&mut self) { recover(&mut self.lx) }
+
+    /// Go into and out of the groups that calls of macros became. False after an error.
+    #[cold]
+    fn of_macros(&mut self) -> bool {
+        while matches!(self.lx.tok, T::Open | T::Close) {
+            if self.lx.tok == T::Open {
+                let kind = marks::group(item::text(&self.lx));
+                if !matches!(kind, Group::Calls | Group::Braces) {
+                    self.diags.push(diag("syntax", self.lx.start, self.lx.end, "a macro that gives items is called with braces, or with a `;` after it".into()));
+                    self.lx.stop();
+                    return false;
+                }
+                self.calls.push(kind);
+                self.lx.next();
+                continue;
+            }
+            self.lx.next();
+            if self.calls.pop() == Some(Group::Calls) {
+                if self.lx.tok != T::Semi { self.diags.push(item::unexpected(&self.lx, "`;`")); self.lx.stop(); return false }
+                self.lx.next();
+            }
+        }
+        true
+    }
 
     /// What brings a name only for tests: nothing else may write that name. rustc would not know it there, or
     /// it would mean something else. A module that others name as well is known only in itself.
@@ -743,6 +781,8 @@ impl<'a> Scanner<'a> {
         // After a header error, look for the body so that scanning can go on.
         while self.diags.len() > before && !matches!(lx.tok, T::LBrace | T::Semi | T::Eof | T::Fn | T::Bad) { lx.next() }
         if lx.tok == T::Semi && h.may_end && self.diags.len() == before { lx.next(); return Some((h.name, h.hash, h.sig(), false)) }
+        let fragment = lx.tok == T::Open && marks::group(item::text(lx)) == Group::Block;
+        if fragment { lx.next() }
         if lx.tok != T::LBrace { return None }
         let open = lx.start;
         self.inner.clear();
@@ -759,6 +799,7 @@ impl<'a> Scanner<'a> {
         lx.pos = end;
         lx.end = end as u32;
         lx.next();
+        if fragment && lx.tok == T::Close { lx.next() }
         let bare = h.params.is_empty() && h.scope.gen_.is_empty();
         let plain = bare && matches!(&h.ret, Type::Prim(Prim::Unit) | Type::Named(_) | Type::Of(_) | Type::Result(_));
         let (name, at) = (&self.src[h.name.0 as usize..h.name.1 as usize], h.name);
@@ -870,7 +911,7 @@ impl<'a> Scanner<'a> {
 
     /// The rest of `impl Name { .. }` or `impl Trait for Type { .. }`. False if it could not be
     /// read to its end.
-    fn impl_block(&mut self, start: u32, line: u32) -> bool {
+    fn impl_block(&mut self, start: u32, line: u32, danger: bool) -> bool {
         let (src, mods, first) = (self.src, self.at(), self.mods.is_none() && self.draft.modules.len() > 1);
         let (before, home) = (if first { self.whole("") } else { String::new() }, self.home);
         let (lx, diags) = (&mut self.lx, &mut self.diags);
@@ -891,7 +932,7 @@ impl<'a> Scanner<'a> {
             lx.next();
             Some(of)
         } else {
-            if !matches!(lx.tok, T::Ident | T::Up | T::SelfValue) && !self.library { diags.push(item::unexpected(lx, "the name of a struct or enum")); return false }
+            if !matches!(lx.tok, T::Ident | T::Up | T::SelfValue | T::Open) && !self.library { diags.push(item::unexpected(lx, "the name of a struct or enum")); return false }
             None
         };
         // The library adds to types that have no name, as in `impl<T> [T]`.
@@ -904,6 +945,7 @@ impl<'a> Scanner<'a> {
         let unsettled = |g: &crate::written::Generics, this: &Type, of: Option<&TraitRef>, assoc: &[&Type]| crate::written::unsettled(g, this, of, assoc).first()
             .map(|n| diag("unused-parameter", span.0, span.1, format!("nothing in this header says what `{n}` is; it must be in the type{}", if of.is_some() { " or in the trait" } else { "" })));
         let Some(of) = of else {
+            if danger { diags.push(diag("syntax", at.0, at.0 + 1, "only an `impl` of a trait can be `unsafe`".into())) }
             diags.extend(unsettled(&scope.gen_, &this, None, &[]));
             let named_as = match &this { Type::Named(n) => n.to_string(), Type::Of(o) => o.name.to_string(), _ => src[named.0 as usize..named.1 as usize].to_string() };
             let simple = Type::Named((*named_as).into());
@@ -935,7 +977,7 @@ impl<'a> Scanner<'a> {
         of.write_whole(&mut name);
         name += ">";
         let around = Arc::new(Around { gen_: scope.gen_, this, of: Some(of.clone()) });
-        let sig = ImplSig { around: around.clone(), of, assoc: vec![], methods: vec![] };
+        let sig = ImplSig { around: around.clone(), of, danger, assoc: vec![], methods: vec![] };
         if home != 0 { self.homes.push((name[..].into(), home)) }
         self.open = PUBLIC;
         self.put(name.clone(), at, 0, Sig::Impl(sig), (start, start), line, false);
@@ -1166,6 +1208,7 @@ pub(crate) fn inner_item(lx: &Lexer) -> Option<bool> {
         if attribute { if lx.tok == T::LBracket { item::skip_group(&mut lx) } else { return None } }
     }
     if lx.tok == T::Pub { lx.next(); if lx.tok == T::LParen { item::skip_group(&mut lx) } }
+    if lx.tok == T::OtherKw && item::text(&lx) == b"unsafe" { lx.next(); return matches!(lx.tok, T::Fn | T::Impl).then_some(false) }
     match lx.tok {
         T::Fn | T::Struct | T::Impl => Some(false),
         // `const { .. }` is a value.

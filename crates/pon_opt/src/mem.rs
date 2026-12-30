@@ -31,6 +31,7 @@ pub struct Lent {
 struct Thing { size: u64, frozen: bool, fresh: bool, out: bool }
 
 pub struct Slots {
+    raw_access: bool,
     /// For each value the object it points into, or NONE. Slots come first.
     pub of: Vec<u32>,
     pub private: Vec<bool>,
@@ -54,7 +55,7 @@ impl Slots {
     /// Only slots, which are private if nothing but this function's own loads,
     /// stores and copies uses their addresses.
     pub fn new(f: &Func) -> Slots {
-        let mut s = Slots { of: vec![NONE; f.nodes.len()], private: vec![true; f.slots.len()], things: vec![], slots: f.slots.len(), params: vec![] };
+        let mut s = Slots { raw_access: f.raw_access, of: vec![NONE; f.nodes.len()], private: vec![true; f.slots.len()], things: vec![], slots: f.slots.len(), params: vec![] };
         if f.slots.is_empty() { return s }
         s.follow(f, |s, op| match op {
             Op::Load { .. } | Op::Copy { .. } | Op::PrintBytes { .. } => {}
@@ -66,7 +67,7 @@ impl Slots {
     }
     /// All objects.
     pub fn all(f: &Func, lent: &[Lent]) -> Slots {
-        let mut s = Slots { of: vec![NONE; f.nodes.len()], private: vec![true; f.slots.len()], things: vec![], slots: f.slots.len(), params: f.blocks[0].params.clone() };
+        let mut s = Slots { raw_access: f.raw_access, of: vec![NONE; f.nodes.len()], private: vec![true; f.slots.len()], things: vec![], slots: f.slots.len(), params: f.blocks[0].params.clone() };
         let mut thing = |v: Value, t: Thing| { s.of[v.0 as usize] = s.private.len() as u32; s.private.push(true); s.things.push(t) };
         for p in &f.promises { if let Some(&v) = f.blocks[0].params.get(p.param as usize) { thing(v, Thing { size: p.size as u64, frozen: !p.unique, fresh: false, out: p.out }) } }
         for &v in f.blocks.iter().flat_map(|b| &b.nodes) {
@@ -134,7 +135,7 @@ pub struct Place {
     pub span: Option<(i64, i64)>,
     /// Certainly in the object that the base is, not next to it.
     pub inside: bool,
-    /// For a load or store: is it of a Usize? The contract says that a load
+    /// For a load or store: is it of a Usize? Apart from raw accesses a load
     /// finds what was written with the same type, so other stores do not matter
     /// to it. This is used only to keep apart addresses and lengths from all else.
     word: Option<bool>,
@@ -310,6 +311,8 @@ pub enum Write {
     Object(u32),
     /// Everything that addresses of unknown origin lead to.
     Shared,
+    /// What is still there when a panic has left the function.
+    Outside,
     All,
 }
 impl Write {
@@ -317,10 +320,16 @@ impl Write {
     pub fn hits(&self, p: &Place, s: &Slots) -> bool {
         if s.frozen(p) { return false }
         match *self {
-            Write::At(w) if w.word.is_some() && p.word.is_some() && w.word != p.word => false,
+            Write::At(w) if !s.raw_access && w.word.is_some() && p.word.is_some() && w.word != p.word => false,
             Write::At(w) => overlap(&w, p, s),
             Write::Object(id) => s.base(id) == p.base,
             Write::Shared => p.base != Base::Text && !s.alone(p),
+            Write::Outside => match p.base {
+                Base::Slot(_) | Base::Text => false,
+                // Nobody asks for the result of a call that panicked.
+                Base::Own(id) => { let t = s.thing(id); !(p.inside && (t.out || t.fresh && s.private[id as usize])) }
+                Base::At(_) => true,
+            },
             Write::All => p.base != Base::Text,
         }
     }
@@ -330,6 +339,8 @@ impl Write {
 /// that, and whether it writes it.
 pub fn touches(f: &Func, s: &Slots, lent: &[Lent], op: &Op, ty: Ty, range: impl Fn(Value) -> Option<(i64, i64)>, mut out: impl FnMut(Write, bool, bool)) {
     let count = |v: Value| known(f, v);
+    // What cleans up after a panic, here or in a caller, finds memory as it is now.
+    if op.can_panic(ty) && pon_ir::cleanup() { out(Write::Outside, true, false) }
     match *op {
         Op::Store { addr, off, a } => out(Write::At(place(f, s, addr, off as i64, f.ty(a).size() as u64, range).of_type(f.ty(a))), false, true),
         Op::Load { addr, off } => out(Write::At(place(f, s, addr, off as i64, ty.size() as u64, range).of_type(ty)), true, false),
@@ -375,6 +386,9 @@ pub fn touches(f: &Func, s: &Slots, lent: &[Lent], op: &Op, ty: Ty, range: impl 
             let a = f.args(args);
             let mut at = |i: usize, n: Option<i64>, reads, writes| out(Write::At(some(f, s, a[i], n)), reads, writes);
             match c {
+                // Unwinding observes the complete state at this point.
+                // Carry must not postpone a store across this edge.
+                CFn::Landing => out(Write::All, true, false),
                 CFn::Memcpy | CFn::Memmove => { at(0, count(a[2]), false, true); at(1, count(a[2]), true, false) }
                 CFn::Memset => at(0, count(a[2]), false, true),
                 CFn::Memcmp => { at(0, count(a[2]), true, false); at(1, count(a[2]), true, false) }
@@ -417,6 +431,16 @@ pub fn touches(f: &Func, s: &Slots, lent: &[Lent], op: &Op, ty: Ty, range: impl 
                 CFn::Strtod | CFn::Strtof => at(0, None, true, false),
                 // Freed memory may be written by whoever gets it next.
                 CFn::Free | CFn::Realloc => at(0, None, true, true),
+                // Another function runs there, or another thread did what this one goes on with.
+                CFn::Attempt | CFn::ThreadCreate | CFn::ThreadJoin | CFn::WaitOn | CFn::WakeOn | CFn::Yield | CFn::AtExit => out(Write::All, true, true),
+                CFn::Flock | CFn::Funlock if pon_ir::threads() => out(Write::All, true, true),
+                CFn::ThreadAttrInit => at(0, None, false, true),
+                CFn::ThreadAttrStack | CFn::ThreadAttrDrop => at(0, None, true, true),
+                CFn::ThreadName => at(0, None, true, false),
+                CFn::ThreadNumber => at(1, None, false, true),
+                CFn::KeyCreate => at(0, None, false, true),
+                CFn::SigAction | CFn::SigAltStack => out(Write::All, true, true),
+                c if c.windows().is_some() => out(Write::All, true, true),
                 _ => {}
             }
         }

@@ -1,6 +1,7 @@
 //! The parts of items that are not code: attributes, signatures, fields and
 //! variants, constants and written types. `scan` and `lower_fn` share them.
 use crate::lex::{self, Lexer, T};
+use crate::marks;
 use crate::modules::{Modules, SEP};
 use crate::types::{BOOL, Tv, is_int_ty, limit};
 use crate::written::{ANON, FIRST, Of, Scope, generics, ty, where_clauses};
@@ -50,6 +51,8 @@ pub struct Header<'a> {
 /// What the attributes before an item say.
 #[derive(Default, Clone, Copy)]
 pub struct Attrs { pub test: bool, pub inline: bool, pub derive: Option<(u32, u32)>, pub clone_at: Option<(u32, u32)>, pub traits: u16, pub open: Open, pub testing: bool, pub repr: Repr,
+    /// It begins with `unsafe`.
+    pub danger: bool,
     /// `#[ignore]`: a test that runs only when asked for.
     pub ignored: bool,
     /// `#[should_panic]`, and the text that the message must have in it, or an empty place.
@@ -70,8 +73,8 @@ impl Repr {
 }
 /// The hints of `Repr`: `C`, `Rust`, `transparent` and `align(..)`.
 const HINTS: [&[u8]; 4] = [b"C", b"Rust", b"transparent", b"align"];
-const C: u8 = 1;
-const RUST: u8 = 2;
+pub const C: u8 = 1;
+pub const RUST: u8 = 2;
 const CLEAR: u8 = 4;
 /// From where something can be seen: only its own module, everywhere, everywhere in the file, or the module around.
 #[derive(Clone, Copy, PartialEq, Default, Debug)]
@@ -86,6 +89,10 @@ pub fn unexpected(lx: &Lexer, wanted: &str) -> Diag {
     match lx.tok {
         T::Bad => diag(lx.bad.code, s, e, lx.bad.msg.into()),
         T::Eof => diag("syntax", s, e, format!("expected {wanted}, found the end of the text")),
+        T::Open | T::Close | T::Defined => {
+            let what = match lx.tok { T::Open => "something that a macro got or gives as a whole", T::Close => "the end of what a macro puts here", _ => "a macro" };
+            diag("syntax", s, e, format!("expected {wanted}, found {what}"))
+        }
         T::OuterDoc | T::InnerDoc => {
             let d = "a doc comment is not allowed here; use a plain comment".into();
             let fix = lx.src[s as usize..].starts_with(b"//").then(|| Fix {
@@ -177,7 +184,9 @@ pub fn attribute(lx: &mut Lexer, diags: &mut Vec<Diag>, attrs: &mut Attrs) -> bo
                 diags.push(diag("duplicate-name", lx.start, lx.end, format!("`{}` is derived twice", shown(text(lx)))));
             } else if bit == Known::Clone.bit() {
                 let line_start = lx.src[..lx.start as usize].iter().rposition(|&b| b == b'\n').map_or(0, |i| i + 1);
-                let col = crate::columns::count(&lx.src[line_start..lx.start as usize]) + 1;
+                let before = &lx.src[line_start..lx.start as usize];
+                // Of what macros made, `Map` counts the characters.
+                let col = if lx.marked { String::from_utf8_lossy(before).chars().count() as u32 } else { crate::columns::count(before) } + 1;
                 attrs.clone_at = Some((lx.nl, col));
             }
             attrs.traits |= bit;
@@ -224,13 +233,22 @@ pub enum Start { Fn, ConstFn, Struct, Enum, Const, Static, Impl, Trait, Type, Us
 /// `[pub]` and the keyword of an item, leaving the lexer after it and `line`
 /// set to its 1-based line. On failure, reports it and leaves the offending
 /// token current. `inside`: in an `impl` block.
-pub fn item_start(lx: &mut Lexer, diags: &mut Vec<Diag>, open: &mut Open, line: &mut u32, inside: bool) -> Option<Start> {
+pub fn item_start(lx: &mut Lexer, diags: &mut Vec<Diag>, attrs: &mut Attrs, line: &mut u32, inside: bool) -> Option<Start> {
     if lx.tok == T::Pub {
         let at = (lx.start, lx.end);
         lx.next();
-        *open = restricted(lx, diags);
+        attrs.open = restricted(lx, diags);
         if lx.tok == T::Impl { diags.push(diag("syntax", at.0, at.1, "`impl` cannot be `pub`".into())) }
     }
+    // `const unsafe fn` too.
+    let constant = lx.tok == T::Const && lx.src[lx.end as usize..].trim_ascii_start().strip_prefix(b"unsafe").is_some_and(|r| r.first().is_some_and(|c| *c <= b' '));
+    if constant { lx.next() }
+    if lx.tok == T::OtherKw && text(lx) == b"unsafe" {
+        let before = lx.clone();
+        lx.next();
+        if lx.tok == T::Fn || !constant && !inside && lx.tok == T::Impl { attrs.danger = true } else { *lx = before }
+    }
+    if constant && attrs.danger { *line = lx.nl + 1; lx.next(); return Some(Start::ConstFn) }
     let found = match lx.tok {
         T::Fn => Some(Start::Fn),
         T::Const => Some(Start::Const),
@@ -250,7 +268,7 @@ pub fn item_start(lx: &mut Lexer, diags: &mut Vec<Diag>, open: &mut Open, line: 
     let (s, e) = (lx.start, lx.end);
     let wanted = if inside { "a function or constant" } else { "a function, struct, enum, trait, impl, constant or static" };
     diags.push(match lx.tok {
-        T::ItemKw | T::OtherKw if word == "unsafe" => diag("unsupported", s, e, "`unsafe` is not supported; Pon has no unsafe code and no replacement for it".into()),
+        T::ItemKw | T::OtherKw if word == "unsafe" => diag("unsupported", s, e, "`unsafe` is only supported for blocks, functions and `impl`".into()),
         T::ItemKw | T::OtherKw if word == "async" => diag("unsupported", s, e, "`async` is not supported; Pon has no async runtime, so write ordinary synchronous functions instead".into()),
         T::ItemKw | T::OtherKw if word == "extern" && lx.src[e as usize..].trim_ascii_start().starts_with(b"crate") => diag("unsupported", s, e, "`extern crate` is not supported; leave it out, and write `std` where `alloc` stands".into()),
         T::ItemKw | T::OtherKw if word == "extern" => diag("unsupported", s, e, "`extern` is not supported; Pon has no FFI or C ABI, so there is no replacement".into()),
@@ -321,9 +339,9 @@ pub fn header(lx: &mut Lexer, diags: &mut Vec<Diag>, h: &mut Header) {
                 return diags.push(diag("unsupported", lx.start, lx.end, "a type for `self` is not supported; write `self`, `&self` or `&mut self`".into()));
             }
         } else {
-            let next = lx.src[lx.pos..].trim_ascii_start();
+            let next = lx.ahead();
             let word = matches!(lx.tok, T::Ident | T::Underscore) && next.starts_with(b":") && !next.starts_with(b"::");
-            if by_ref || !word && (matches!(lx.tok, T::LParen | T::LBracket | T::Ident | T::SelfType) || lx.tok == T::OtherKw && text(lx) == b"ref") {
+            if by_ref || !word && (matches!(lx.tok, T::LParen | T::LBracket | T::Ident | T::SelfType | T::Open) || lx.tok == T::OtherKw && text(lx) == b"ref") {
                 // The function takes it apart at its start.
                 p.apart = true;
                 let mut depth = 0;
@@ -351,7 +369,8 @@ pub fn header(lx: &mut Lexer, diags: &mut Vec<Diag>, h: &mut Header) {
             diags.push(diag("unsupported", p.name.0, p.name.1, "functions with more than 8 parameters are not supported; group some parameters in a struct or tuple".into()));
         }
         let name = |p: &Param| &lx.src[p.name.0 as usize..p.name.1 as usize];
-        if !p.wild && !p.apart && h.params.iter().any(|q| !q.wild && !q.apart && q.hash == p.hash && name(q) == name(&p)) {
+        let context = |p: &Param| marks::context_of(lx.src, p.name.0);
+        if !p.wild && !p.apart && h.params.iter().any(|q| !q.wild && !q.apart && q.hash == p.hash && name(q) == name(&p) && context(q) == context(&p)) {
             diags.push(diag("duplicate-name", p.name.0, p.name.1, format!("parameter `{}` is declared twice", shown(name(&p)))));
         }
         if h.params.len() < 8 { h.params.push(p) }
@@ -373,7 +392,8 @@ pub fn header(lx: &mut Lexer, diags: &mut Vec<Diag>, h: &mut Header) {
     h.scope.hidden = 0;
     if diags.len() == before { missing_lifetime(diags, h) }
     if !where_clauses(lx, diags, &mut h.scope) { return }
-    if lx.tok != T::LBrace && !(h.may_end && lx.tok == T::Semi) && diags.len() == before {
+    let fragment = lx.tok == T::Open && crate::marks::group(text(lx)) == crate::marks::Group::Block;
+    if lx.tok != T::LBrace && !fragment && !(h.may_end && lx.tok == T::Semi) && diags.len() == before {
         diags.push(unexpected(lx, "`{`"));
     }
 }
@@ -381,7 +401,7 @@ pub fn header(lx: &mut Lexer, diags: &mut Vec<Diag>, h: &mut Header) {
 impl Header<'_> {
     pub fn sig(&self) -> FnSig {
         let generics = if self.scope.gen_.is_empty() { None } else { Some(Arc::new(self.scope.gen_.clone())) };
-        FnSig { params: self.params.iter().map(|p| p.ty.clone()).collect(), ret: self.ret.clone(), has_self: self.has_self, generics, body: None, fixed: None }
+        FnSig { params: self.params.iter().map(|p| p.ty.clone()).collect(), ret: self.ret.clone(), has_self: self.has_self, danger: false, generics, body: None, fixed: None }
     }
 }
 
@@ -440,7 +460,7 @@ pub fn struct_decl<'a>(lx: &mut Lexer, diags: &mut Vec<Diag>, choice: bool, attr
         T::LBrace => Form::Named,
         _ => { diags.push(unexpected(lx, "`{`")); return None }
     };
-    let mut sig = StructSig { fields: vec![], variants: None, form, derives: if attrs.traits == 0 && attrs.derive.is_some() { crate::NOTHING_DERIVED } else { attrs.traits }, numbers: attrs.repr.number.unwrap_or(Prim::Isize), generics: None, clone_at: (0, 0) };
+    let mut sig = StructSig { fields: vec![], variants: None, form, derives: if attrs.traits == 0 && attrs.derive.is_some() { crate::NOTHING_DERIVED } else { attrs.traits }, numbers: attrs.repr.number.unwrap_or(Prim::Isize), laid: attrs.repr.hints | if attrs.repr.number.is_some() { 16 } else { 0 }, generics: None, clone_at: (0, 0) };
     if let (Some((s, e)), Err(m)) = (attrs.repr.at, attrs.repr.fits(choice)) { diags.push(diag("bad-attribute", s, e, m.into())) }
     if !choice {
         if form != Form::Plain { sig.fields = fields(lx, diags, &mut scope, if form == Form::Tuple { T::RParen } else { T::RBrace }, at)? }
@@ -484,7 +504,7 @@ pub fn struct_decl<'a>(lx: &mut Lexer, diags: &mut Vec<Diag>, choice: bool, attr
             }
             if lx.prev_end <= from { diags.push(unexpected(lx, "a number")); return None }
             at[place].ty = (from, lx.prev_end);
-            let expr = &lx.src[from as usize..lx.prev_end as usize];
+            let expr = marks::bare(&lx.src[from as usize..lx.prev_end as usize]);
             number = Some(simple_const(sig.numbers as Tv, expr).map_or_else(|| ConstValue::Text(shown(expr).into()), ConstValue::Bits));
         }
         variants.push(VariantSig { name: name.into(), form, fields, number, usual });
@@ -537,6 +557,12 @@ fn given(lx: &mut Lexer, diags: &mut Vec<Diag>) -> Option<(u32, u32)> {
     if let Err(mut found) = crate::parse::unquoted(lx.src, at) { diags.append(&mut found) }
     lx.next();
     Some(at)
+}
+/// Is this, with its closing bracket, an attribute that `harmless` passes over?
+pub fn is_harmless(attribute: &str) -> bool {
+    let (mut lx, mut diags) = (Lexer::new(attribute, false), vec![]);
+    lx.next();
+    harmless(&mut lx, &mut diags, &mut Attrs::default()) && diags.is_empty()
 }
 /// Pass over the name and what follows of an attribute that is about warnings, of which there are none, or for tools and
 /// readers, up to the closing bracket. False if it is another one, or not written as Rust wants it.
@@ -835,7 +861,7 @@ pub fn const_decl(lx: &mut Lexer, diags: &mut Vec<Diag>, scope: &mut Scope, at: 
     lx.next();
     at.expr = const_value(lx, diags)?;
     let ty = ty?;
-    let expr = &lx.src[at.expr.0 as usize..at.expr.1 as usize];
+    let expr = marks::bare(&lx.src[at.expr.0 as usize..at.expr.1 as usize]);
     let known = match ty { Type::Prim(p) => simple_const(p as Tv, expr), _ => None };
     Some(ConstSig { ty, value: known.map_or_else(|| ConstValue::Text(shown(expr).into()), ConstValue::Bits), place })
 }

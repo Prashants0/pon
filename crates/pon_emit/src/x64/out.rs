@@ -67,7 +67,11 @@ fn cc_for(op: CmpOp, signed: bool) -> Cc {
     }
 }
 
+// Block and machine instruction whose exceptional edge follows the call.
+type Pad = Option<(u32, u32)>;
+
 struct Stub {
+    pad: Pad,
     at: usize,
     trap: u32,
     args: [(Loc, Con); 2],
@@ -77,6 +81,7 @@ const NOTHING: (Loc, Con) = (REMAT, Con::Num(0));
 
 #[derive(Clone, Copy)]
 struct Tail {
+    pad: Pad,
     at: usize,
     func: SymId,
     bounds: bool,
@@ -99,6 +104,9 @@ pub struct X64Out {
     fwd: Vec<u32>,
     edge_at: Vec<(u32, u32)>,
     panics: Vec<Tail>,
+    pad: Pad,
+    calls: Vec<(u32, Pad)>,
+    resumes: Vec<usize>,
 
     // Frame layout (all offsets negative from rbp)
     framed: bool,
@@ -136,6 +144,9 @@ impl X64Out {
         self.stubs.clear();
         self.divisions.clear();
         self.panics.clear();
+        self.pad = None;
+        self.calls.clear();
+        self.resumes.clear();
         self.labels.clear();
         self.labels.resize(cfg.blocks.len(), usize::MAX);
         self.pend.clear();
@@ -262,7 +273,10 @@ impl X64Out {
                 self.note(Ev::Rename(p, k));
             }
             let s = is.spans[b as usize];
+            let landing = x.end == End::Branch && is.code[(s.end - 1) as usize].enc == NONE
+                && is.code[(s.end - 1) as usize].a == NONE;
             for i in s.start..s.end {
+                self.pad = landing.then_some((b, i));
                 if m < ra.moves.len() && ra.moves[m].key < (i + 1) * 2 {
                     for phase in [AT_START, BEFORE] {
                         while m < ra.moves.len() && ra.moves[m].key == i * 2 + phase {
@@ -296,6 +310,10 @@ impl X64Out {
                         self.edge(ra, b, 0);
                         self.to_edge(x.succ[0], Some((b, 0)));
                         self.jump(x.succ[0], next);
+                    }
+                    K::Branch if landing => {
+                        if cfg.preds(x.succ[1]).len() > 1 { self.edge(ra, b, 1); }
+                        self.jump(x.succ[1], next);
                     }
                     K::Branch => self.emit_branch(cfg, is, ra, mi, i, b, next),
                     K::Ret => {
@@ -337,6 +355,25 @@ impl X64Out {
         }
         self.trap_stubs(f, is);
 
+        let mut unwind = vec![];
+        if cleanup() && (!self.calls.is_empty() || !self.resumes.is_empty()) {
+            let pop = self.here();
+            for at in self.resumes.drain(..) { patch_rel32(&mut self.code, at, pop); }
+            self.epilogue();
+            self.code.pop(); // keep the return address for Unwind
+            let at = jmp_rel32(&mut self.code, 0);
+            self.relocs.push(Reloc { at: at as u32, kind: RelocKind::Disp32, target: Target::Runtime(Runtime::Unwind) });
+            let mut calls = std::mem::take(&mut self.calls);
+            let trace = self.trace.take();
+            for &(pc, pad) in &calls {
+                let addr = pad.map_or(pop, |(b, site)| self.landing(cfg, is, ra, b, site));
+                unwind.push((pc, addr as u32));
+            }
+            self.trace = trace;
+            calls.clear();
+            self.calls = calls;
+        }
+
         // Patch all block jumps.
         for Fix { at, to } in std::mem::take(&mut self.fixes) {
             let dst = self.labels[self.fwd[to as usize] as usize];
@@ -351,8 +388,9 @@ impl X64Out {
         }
 
         CompiledFn {
+            frames: vec![],
             callers: std::mem::take(&mut self.callers),
-            unwind: vec![],
+            unwind,
             code: Code::X64(std::mem::take(&mut self.code)),
             relocs: std::mem::take(&mut self.relocs),
             strs: std::mem::take(&mut self.strs),
@@ -367,8 +405,34 @@ impl X64Out {
     #[inline]
     fn to_edge(&mut self, to: u32, rename: Option<(u32, u32)>) { self.note(Ev::Edge(to, rename)); }
 
+    // A panic skips the normal post-call reloads and the moves on the
+    // branch to the pad. Reproduce only those, never the call result.
+    fn landing(&mut self, cfg: &Cfg, is: &Isel, ra: &Ra, b: u32, site: u32) -> usize {
+        let entry = self.here();
+        let mut j = ra.moves.partition_point(|m| m.key < (site + 1) * 2);
+        for i in site + 1..is.spans[b as usize].end {
+            for phase in [AT_START, BEFORE] {
+                while j < ra.moves.len() && ra.moves[j].key == i * 2 + phase {
+                    self.pend.push(ra.moves[j]);
+                    j += 1;
+                }
+                if !self.pend.is_empty() { self.moves(); }
+            }
+            let mi = &is.code[i as usize];
+            if mi.k == K::Const {
+                let loc = ra.at(mi.d, i * 2 + 1);
+                if loc < SLOT { self.make(loc, is.vregs[mi.d as usize].con); }
+            }
+        }
+        let to = cfg.blocks[b as usize].succ[0];
+        if cfg.preds(to).len() > 1 { self.edge(ra, b, 0); }
+        self.jump(to, NONE);
+        entry
+    }
+
     fn call_target(&mut self, target: Target) {
         let at = call_rel32(&mut self.code, 0);
+        if cleanup() { self.calls.push((self.here() as u32, self.pad)); }
         self.relocs.push(Reloc { at: at as u32, kind: RelocKind::Disp32, target });
     }
 
@@ -491,7 +555,8 @@ impl X64Out {
         if sub_rsp <= 0 {
             return;
         }
-        if sub_rsp <= PROBE_PAGE {
+        // Less than a page: with a full page the next call's return address could land behind the guard page.
+        if sub_rsp < PROBE_PAGE {
             alu_ri(&mut self.code, Alu::Sub, true, RSP, sub_rsp);
             return;
         }
@@ -1065,7 +1130,7 @@ impl X64Out {
 
     fn emit_trap_jcc(&mut self, cc: Cc, trap: u32) {
         let at = jcc_rel32(&mut self.code, cc, 0);
-        self.stubs.push(Stub { at, trap, args: [NOTHING; 2] });
+        self.stubs.push(Stub { pad: self.pad, at, trap, args: [NOTHING; 2] });
     }
 
     // ------------------------------------------------------------ Operations
@@ -2569,11 +2634,15 @@ impl X64Out {
                 (ra.at(a.v, i * 2), is.vregs[a.v as usize].con)
             }
         });
-        self.stubs.push(Stub { at, trap: m.n, args });
+        self.stubs.push(Stub { pad: self.pad, at, trap: m.n, args });
     }
 
     fn emit_call(&mut self, f: &Func, is: &Isel, ra: &Ra, m: &Mi, i: u32) {
         let c = is.calls[m.n as usize];
+        if c.target == Some(Target::Import(Import::C(CFn::Resume))) {
+            self.resumes.push(jmp_rel32(&mut self.code, 0));
+            return;
+        }
         let slice = &is.pool[c.at as usize..(c.at + c.len) as usize];
         let is_call_at = c.target.is_none() && c.more == 0;
         let call_slice = if is_call_at { &slice[..slice.len() - 1] } else { slice };
@@ -2695,6 +2764,7 @@ impl X64Out {
             None => {
                 mov_rm(&mut self.code, true, R11, Mem::base(RBP, self.call_at_off));
                 call_reg(&mut self.code, R11);
+                if cleanup() { self.calls.push((self.here() as u32, self.pad)); }
             }
         }
         self.note(if c.is_light() { Ev::ClobberLight } else { Ev::Clobber });
@@ -3456,7 +3526,7 @@ impl X64Out {
     fn panic_at(&mut self, pos: Pos, func: SymId, bounds: bool) {
         self.position(pos);
         let at = jmp_rel32(&mut self.code, 0);
-        self.panics.push(Tail { at, func, bounds });
+        self.panics.push(Tail { pad: self.pad, at, func, bounds });
     }
 
     fn position(&mut self, pos: Pos) {
@@ -3490,7 +3560,8 @@ impl X64Out {
         let stubs = std::mem::take(&mut self.stubs);
         for s in &stubs {
             let Trap { kind, loc, .. } = is.traps[s.trap as usize];
-            if made[s.trap as usize] == usize::MAX {
+            if cleanup() || made[s.trap as usize] == usize::MAX {
+                self.pad = s.pad;
                 made[s.trap as usize] = self.here();
                 if kind == T_BOUNDS {
                     self.bounds_args(s.args);
@@ -3512,8 +3583,9 @@ impl X64Out {
         });
         let mut i = 0;
         while i < self.panics.len() {
-            let Tail { func, bounds, .. } = self.panics[i];
-            let same = |p: &Tail| (p.func, p.bounds) == (func, bounds);
+            let Tail { func, bounds, pad, .. } = self.panics[i];
+            self.pad = pad;
+            let same = |p: &Tail| (p.func, p.bounds, p.pad) == (func, bounds, pad);
             let tail = self.here();
             while i < self.panics.len() && same(&self.panics[i]) {
                 patch_rel32(&mut self.code, self.panics[i].at, tail);

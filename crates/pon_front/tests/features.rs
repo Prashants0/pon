@@ -8,7 +8,16 @@ use common::*;
 const FILES: &[(&str, &str)] = &[
     ("own_first", include_str!("features/own_first.txt")),
     ("projections", include_str!("features/projections.txt")),
+    ("goes_away", include_str!("features/goes_away.txt")),
+    ("as_values", include_str!("features/as_values.txt")),
+    ("unnamed", include_str!("features/unnamed.txt")),
+    ("indexed", include_str!("features/indexed.txt")),
     ("let_go", include_str!("features/let_go.txt")),
+    ("ways", include_str!("features/ways.txt")),
+    ("asked_calls", include_str!("features/asked_calls.txt")),
+    ("used_up", include_str!("features/used_up.txt")),
+    ("seen", include_str!("features/seen.txt")),
+    ("kept", include_str!("features/kept.txt")),
     ("said_twice", include_str!("features/said_twice.txt")),
     ("own_in_lists", include_str!("features/own_in_lists.txt")),
     ("well_formed", include_str!("features/well_formed.txt")),
@@ -140,6 +149,7 @@ const FILES: &[(&str, &str)] = &[
     ("changed_programs", include_str!("features/changed_programs.txt")),
     ("sizes_in_headers", include_str!("features/sizes_in_headers.txt")),
     ("kept_for_ever", include_str!("features/kept_for_ever.txt")),
+    ("threads", include_str!("features/threads.txt")),
     ("functions_in_arms", include_str!("features/functions_in_arms.txt")),
 ];
 
@@ -196,7 +206,11 @@ fn disagreements(name: &str, text: &str) -> u32 {
         let fine = *want == "ok" || want.starts_with("rust ");
         // Some errors only come when rustc makes the functions.
         if fine != (theirs.is_none() && (fine || rustc_builds(src, &dir))) { eprintln!("we say {want}, rustc says {theirs:?}: {src:?}"); wrong += 1 }
-        if let (Ok(p), None) = (ours, theirs) { runs.push((src.clone(), run(&p, "main", 50_000_000))) }
+        if let (Ok(p), None) = (ours, theirs) {
+            let end = run(&p, "main", 50_000_000);
+            // Programs with threads run in programs.py.
+            if end.1 != End::GaveUp || !src.contains("thread") { runs.push((src.clone(), end)) }
+        }
     }
     let theirs = rustc_run_all(&runs.iter().map(|r| r.0.clone()).collect::<Vec<_>>(), &dir);
     for ((src, ours), theirs) in runs.iter().zip(&theirs) {
@@ -207,11 +221,59 @@ fn disagreements(name: &str, text: &str) -> u32 {
     wrong
 }
 
+/// Rows as in the other tables, but of what `pon test` and `rustc --test` say. And all others that have something only for tests
+/// and are fine without it must be fine with it too, unless rustc refuses that.
+#[test]
+fn with_tests() {
+    assert!(have_rustc());
+    let rows = include_str!("features/with_tests.txt").lines().filter(|l| !l.is_empty() && !l.starts_with("//")).map(|l| l.split_once(" | ").expect(l));
+    let (mut wants, mut srcs): (Vec<_>, Vec<_>) = rows.map(|(want, src)| (Some(want), src.replace("\\N", "\n"))).unzip();
+    let more = [include_str!("features/macro_tokens.txt"), include_str!("features/macros.txt"), include_str!("features/macro_items.txt")];
+    for l in FILES.iter().map(|f| f.1).chain(more).flat_map(str::lines) {
+        if let Some(src) = l.strip_prefix("ok | ") && src.contains("cfg(test)") && src.contains("fn main") { srcs.push(src.replace("\\N", "\n")); wants.push(None) }
+    }
+    let mut wrong = 0;
+    for ((src, want), theirs) in srcs.iter().zip(&wants).zip(rustc_test_rejects(&srcs, &temp_dir("features_with_tests"))) {
+        let ours = compile_for_tests(src);
+        let got = match &ours { Ok(_) => "ok", Err(d) => d[0].code };
+        let fine = match want {
+            Some(want) => got == want.trim_start_matches("rust ") && theirs.is_none() == (*want == "ok" || want.starts_with("rust ")),
+            None => ours.is_ok() == theirs.is_none(),
+        };
+        if !fine { eprintln!("expected {want:?}, got {got}, rustc says {theirs:?}: {src:?}\n{:?}", ours.err()); wrong += 1 }
+    }
+    assert_eq!(wrong, 0);
+}
+
 // Not in FILES: two tests of one table would write to the same folder.
 #[test]
 fn macros() {
     assert!(have_rustc());
     assert_eq!(disagreements("macros", include_str!("features/macros.txt")), 0);
+}
+
+#[test]
+fn macro_tokens() {
+    assert!(have_rustc());
+    assert_eq!(in_parts("macro_tokens", include_str!("features/macro_tokens.txt")), 0);
+}
+
+#[test]
+fn macro_pairs() {
+    assert!(have_rustc());
+    assert_eq!(in_parts("macro_pairs", include_str!("features/macro_pairs.txt")), 0);
+}
+
+/// A long table, three parts of it at a time.
+fn in_parts(name: &str, text: &str) -> u32 {
+    let rows: Vec<_> = text.lines().collect();
+    std::thread::scope(|s| {
+        let parts: Vec<_> = (0..3).map(|k| {
+            let part = rows.iter().skip(k).step_by(3).copied().collect::<Vec<_>>().join("\n");
+            std::thread::Builder::new().stack_size(STACK).spawn_scoped(s, move || disagreements(&format!("{name}_{k}"), &part)).unwrap()
+        }).collect();
+        parts.into_iter().map(|t| t.join().unwrap()).sum()
+    })
 }
 
 #[test]

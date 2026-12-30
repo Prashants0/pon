@@ -1,0 +1,2 @@
+use std::sync::*; use std::sync::mpsc::*; use std::sync::atomic::*; use std::thread; use std::rc::Rc; use std::cell::*; use std::time::Duration; use std::panic::*; use std::collections::*;
+struct E; impl Drop for E { fn drop(&mut self){ let r=thread::spawn(||{ println!("{}",thread::panicking()); 4 }).join(); println!("{:?} {}",r.unwrap(),thread::panicking()); } } fn main(){ let e=catch_unwind(||{ let _e=E; panic!("x{}",1); }).unwrap_err(); println!("{:?}",e.downcast_ref::<String>()); }

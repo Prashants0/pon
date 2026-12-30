@@ -19,7 +19,7 @@ borrowed-too-short | trait Tr { type A; }\Nstruct S;\Nimpl Tr for S { type A = &
 wrong-lifetime | trait Tr { type A; }\Nstruct S;\Nimpl Tr for S { type A = &'static str; }\Nfn eat(f: &dyn Fn(<S as Tr>::A), s: &str) { f(s) }\Nfn main() { eat(&|x| println!("{}", x), "k"); }
 borrowed-too-short | trait Tr { type A; }\Nstruct S;\Nimpl Tr for S { type A = &'static str; }\Nstruct Q;\Nimpl Q { fn eat(&self, s: <S as Tr>::A) { } }\Nfn main() { let s = String::from("k"); Q.eat(&s); }
 unsupported | trait Tr { type A; }\Nstruct S;\Nimpl Tr for S { type A = &'static str; }\Nconst N: fn(<S as Tr>::A) = |_| {};\Nfn main() { let s = String::from("k"); N(&s); }
-unsupported | use std::sync::Mutex;\Ntrait Tr { type A; }\Nstruct S;\Nimpl Tr for S { type A = &'static str; }\Nstatic M: Mutex<Vec<<S as Tr>::A>> = Mutex::new(vec![]);\Nfn main() { let s = String::from("k"); M.lock().unwrap().push(&s); println!("{}", M.lock().unwrap().len()); }
+not-constant | use std::sync::Mutex;\Ntrait Tr { type A; }\Nstruct S;\Nimpl Tr for S { type A = &'static str; }\Nstatic M: Mutex<Vec<<S as Tr>::A>> = Mutex::new(vec![]);\Nfn main() { let s = String::from("k"); M.lock().unwrap().push(&s); println!("{}", M.lock().unwrap().len()); }
 borrowed-too-short | trait Tr { type A; fn eat(&self, a: Self::A); }\Nstruct S;\Nimpl Tr for S { type A = &'static str; fn eat(&self, a: &'static str) { } }\Nfn main() { let s = String::from("k"); S.eat(&s); }
 borrowed-too-short | trait Tr { type A; fn eat(&self, a: Self::A); }\Nstruct S;\Nimpl Tr for S { type A = &'static str; fn eat(&self, a: Self::A) { } }\Nfn main() { let s = String::from("k"); S.eat(&s); }
 borrowed-too-short | trait Tr { type A; fn eat(&self, a: Self::A); }\Nstruct S;\Nimpl Tr for S { type A = &'static str; fn eat(&self, a: Self::A) { } }\Nfn main() { let s = String::from("k"); Tr::eat(&S, &s); <S as Tr>::eat(&S, &s); }
@@ -121,7 +121,7 @@ ok | fn e<T: 'static>(t: T) {} struct W<'a>(&'a str); fn f<'a>(x: W<'a>) where W
 ok | struct W<'a>(&'a str); fn f<'a>(x: W<'a>) -> &'static str where W<'a>: 'static { x.0 } fn main() { println!("{}", f(W("a"))); }
 ok | struct W<'a>(&'a str); impl<'a> W<'a> where W<'a>: 'static { fn g(self) -> &'static str { self.0 } } fn main() { println!("{}", W("a").g()); }
 ok | struct W<'a>(&'a str); impl<'a> W<'a> { fn g(self) -> &'static str where Self: 'static { self.0 } } fn main() { println!("{}", W("a").g()); }
-rust unsupported | struct W<T>(T); impl<T> W<T> { fn g(self) -> Box<dyn std::any::Any> where Self: 'static { Box::new(self) } } fn main() { W(1).g(); println!("k"); }
+ok | struct W<T>(T); impl<T> W<T> { fn g(self) -> Box<dyn std::any::Any> where Self: 'static { Box::new(self) } } fn main() { W(1).g(); println!("k"); }
 ok | struct W<T>(T); fn e<T: 'static>(t: T) {} impl<T> W<T> { fn g(self) where Self: 'static { e(self) } fn h(self) where Self: 'static { e(self.0) } } fn main() { W(1).g(); W(1).h(); println!("k"); }
 ok | fn f<'a, 'b>(x: &'a str) -> &'b str where &'a str: 'b { x } fn main() { println!("{}", f("a")); }
 ok | fn e<T: 'static>(t: T) {} fn f<'a, T>(x: T) where &'a T: 'static { e(x) } fn main() { f(1); println!("k"); }

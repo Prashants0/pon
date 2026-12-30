@@ -62,7 +62,10 @@ impl<'s> Types<'s> {
         let (v, other) = if a_first { (a, b) } else { (b, a) };
         if !is_var(v) {
             let all = |a: &[Tv], b: &[Tv]| a.len() == b.len() && (self.is_many(a) || a.iter().zip(b).all(|(p, q)| self.unify(*p, *q)));
-            if let (Some(a), Some(b)) = (self.as_struct(a), self.as_struct(b)) { return a.sym == b.sym && a.markers == b.markers && !a.args.is_empty() && all(&a.args, &b.args) }
+            if let (Some(a), Some(b)) = (self.as_struct(a), self.as_struct(b)) {
+                if a.sym != b.sym { return a.closure.is_some() && self.names_alike(a, b, true) }
+                return a.markers == b.markers && !a.args.is_empty() && all(&a.args, &b.args)
+            }
             if let Some((a, b)) = self.hide_alike(a, b) { return all(a, b) }
             let (Some(a), Some(b)) = (self.get(a), self.get(b)) else { return self.same(a, b) };
             // A `&T` can turn out to be a `&str`.
@@ -90,10 +93,23 @@ impl<'s> Types<'s> {
         if a == b { return true }
         // The last first: in a chain of iterators that is a closure, which tells at once.
         let all = |a: &[Tv], b: &[Tv]| a.len() == b.len() && (self.is_many(a) || a.iter().zip(b).rev().all(|(p, q)| self.same(*p, *q)));
-        if let (Some(a), Some(b)) = (self.as_struct(a), self.as_struct(b)) { return a.sym == b.sym && a.markers == b.markers && !a.args.is_empty() && all(&a.args, &b.args) }
+        if let (Some(a), Some(b)) = (self.as_struct(a), self.as_struct(b)) {
+            if a.sym != b.sym { return a.closure.is_some() && self.names_alike(a, b, false) }
+            return a.markers == b.markers && !a.args.is_empty() && all(&a.args, &b.args)
+        }
         if let Some((a, b)) = self.hide_alike(a, b) { return all(a, b) }
         let (Some(a), Some(b)) = (self.get(a), self.get(b)) else { return is_param(a) && is_param(b) && self.follow_alike(a, b) };
         a.kind == b.kind && a.len == b.len && if a.kind.is_compound() { all(self.parts_of(a), self.parts_of(b)) } else { self.same(a.elem, b.elem) }
+    }
+    /// Are these the same function by its name, with the same types? `make`: they are made equal if they can be.
+    #[cold]
+    #[inline(never)]
+    fn names_alike(&self, a: &Struct, b: &Struct, make: bool) -> bool {
+        let of = |s: &Struct| self.closures.get(s.closure? as usize);
+        let (Some(a), Some(b)) = (of(a), of(b)) else { return false };
+        let (Some(p), Some(q)) = (&a.names, &b.names) else { return false };
+        let one = |a: Tv, b: Tv| if make { self.unify(a, b) } else { self.same(a, b) };
+        p.0 == q.0 && p.1.len() == q.1.len() && p.1.iter().zip(&q.1).all(|(a, b)| one(*a, *b)) && one(a.params, b.params) && one(a.ret, b.ret)
     }
     /// The type parameters of two calls whose results hide the same: these may have become known only later.
     fn hide_alike(&self, a: Tv, b: Tv) -> Option<(&[Tv], &[Tv])> {
@@ -232,6 +248,19 @@ impl<'s> Types<'s> {
         self.frozen(t).unwrap_or(UNIT)
     }
 
+    /// The variables of the header are gone when the body is looked at.
+    pub fn close_bounds(&mut self) {
+        let (mut givens, mut equal) = (std::mem::take(&mut self.givens), std::mem::take(&mut self.equal));
+        for is in givens.iter_mut().chain(equal.iter_mut().map(|e| &mut e.0)) { for t in &mut is.args { *t = self.closed(*t) } }
+        for e in &mut equal { e.2 = self.closed(e.2) }
+        (self.givens, self.equal) = (givens, equal);
+        for i in 0..self.params.len() {
+            let Some((mut is, name)) = self.params[i].of.clone() else { continue };
+            for t in &mut is.args { *t = self.closed(*t) }
+            self.params[i].of = Some((is, name));
+        }
+    }
+
     // -------------------------------------------- What a function says of its parameters
 
     /// The types that a header only names, as in `where T::Item: {}` or `T::Item: 'a`, must be there, with all that they ask for themselves.
@@ -281,6 +310,8 @@ impl<'s> Types<'s> {
             if let Some(clash) = self.contradiction() { return Err(clash) }
             if left.len() == count { return wrong.map_or(Ok(()), Err) }
         }
+        // What `T::A: 'a` speaks of must be there too.
+        for (t, _) in g.lasting.iter().filter(|l| !matches!(l.0, Type::Param(_) | Type::Opaque(_))) { self.resolve_unsized(t)?; }
         if !self.frame.std && !(g.loose.is_empty() && g.lasting.is_empty()) { self.nothing_asked(sym, g)? }
         // What a trait says of its own types is looked at when something asks for them.
         if let Some(t) = self.trait_sig(sym) && !is_std(sym) {
@@ -974,6 +1005,30 @@ impl<'s> Types<'s> {
     }
     /// Is there an `impl` of `k` for just this type? What is not sure is not taken for granted.
     pub fn written(&self, vars: &Vars, t: Tv, k: Known) -> bool { if self.nest == 0 { self.tried.set(0) } self.has_impl(vars, instance::known_sym(k as usize), t, 0) }
+    /// Is there an `unsafe impl` of `Send` or `Sync` for such a type? Then what that asks for, if it is for this one.
+    pub(crate) fn marked(&self, t: Tv, need: u8) -> Option<Option<Vec<(Tv, u8)>>> {
+        let of = instance::std_item(if need == SEND { "Send" } else { "Sync" })?.0;
+        let mut any = false;
+        for i in self.sigs.impls_for(of, self.tests, self.impl_owner(t), [self.head(t), instance::ANY_HEAD]) {
+            let Some(sig) = self.impl_sig(i) else { continue };
+            let this = instance::expand_alias(self.sigs, is_std(i), &sig.around.this);
+            let name = match this.as_ref() { Type::Named(n) => &**n, Type::Of(o) => &*o.name, _ => continue };
+            if self.sigs.look(name, is_std(i)).map(|f| f.0) != self.as_struct(t).map(|s| s.sym) { continue }
+            any = true;
+            let g = &sig.around.gen_;
+            let mut env = vec![None; g.types.len()];
+            if !self.is_like(&self.vars, this.as_ref(), t, is_std(i), &mut env) { continue }
+            let mut more = vec![];
+            let fits = g.bounds.iter().all(|b| {
+                let (Type::Param(p), true, Some(of)) = (&b.ty, b.of.args.is_empty() && b.of.assoc.is_empty(), self.look_trait(&b.of.name, is_std(i))) else { return false };
+                let Some(t) = env[*p as usize] else { return false };
+                let bit = self.auto_trait(of);
+                if bit != 0 { more.push((t, bit)); true } else { self.meets(&self.vars, of, t, 1) }
+            });
+            if fits { return Some(Some(more)) }
+        }
+        any.then_some(None)
+    }
     fn meets(&self, vars: &Vars, of: SymId, t: Tv, depth: u32) -> bool {
         let t = vars.find(t);
         if self.givens.iter().any(|g| g.of == of && g.args.iter().all(|a| self.same(*a, t))) { return true }

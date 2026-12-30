@@ -1,0 +1,2 @@
+use std::sync::*; use std::sync::mpsc::*; use std::sync::atomic::*; use std::thread; use std::rc::Rc; use std::cell::*; use std::time::Duration; use std::panic::*; use std::collections::*;
+macro_rules! one { ($a:ident $n:expr) => { fn $a()->i32{ thread_local!{ static X: Cell<i32> = Cell::new($n); } X.set(X.get()+1); X.get() } } } one!(p 0); one!(q 10); fn main(){ println!("{} {} {} {}",p(),q(),p(),q()); }
