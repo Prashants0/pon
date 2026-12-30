@@ -230,6 +230,14 @@ pub mod special {
     pub const ARRAY_LENGTH: u8 = 219;
     /// `Types::iterator_kind`.
     pub const KIND_OF: u8 = 220;
+    /// A number that only this type has; address and length of the name that Rust gives it. See `type_text`.
+    pub const TYPE_KEY: u8 = 197;
+    /// What rustc says of how large a type is and how it is aligned, and the size as far as it is known. See `sizes`.
+    pub const SIZE_OF: u8 = 194;
+    pub const ALIGN_OF: u8 = 195;
+    pub const ROOM_OF: u8 = 196;
+    pub const TYPE_NAME: u8 = 198;
+    pub const TYPE_NAME_LEN: u8 = 199;
     /// Consume a value without running its destructor.
     pub const FORGET: u8 = 221;
     /// Read the discriminant value of an enum reference, or 0 for non-enums.
@@ -717,7 +725,7 @@ impl<'a> Parser<'a> {
                 self.diags.push(diag("duplicate-name", i.at.0, i.at.1, format!("`{}` is defined more than once", i.name)));
             }
             // A function is no name of a type.
-            let spaces = if i.path.starts_with("std::") { crate::names::spaces(&i.path) } else { [true; 2] };
+            let spaces = if crate::names::in_library(&i.path) { crate::names::spaces(&i.path) } else { [true; 2] };
             if spaces[Space::Type as usize] {
                 let mut before = String::new();
                 for t in &self.types[types..] { before.push(' '); t.0.write(&mut before) }
@@ -2568,7 +2576,7 @@ impl<'a> Parser<'a> {
             },
             b'\r' if s.get(at + 1) == Some(&b'\n') => at + 1,
             c => {
-                let m = if c == 0 { "NUL characters are not supported in strings" } else { "bare carriage return in a string; write `\\r`" };
+                let m = if c == 0 { "a NUL character in a string is not supported; write `\\0`" } else { "bare carriage return in a string; write `\\r`" };
                 self.soft("syntax", off(at), off(at + 1), m.into(), None);
                 at + 1
             }

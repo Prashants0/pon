@@ -55,7 +55,7 @@ fn compile_text(src: &str, tests: bool, strips: bool) -> Result<Program, Vec<Dia
     compile_expanded(src, None, tests)
 }
 
-fn compile_expanded(src: &str, map: Option<&pon_front::macros::Map>, tests: bool) -> Result<Program, Vec<Diag>> {
+fn compile_expanded(src: &str, map: Option<&pon_front::macros::Maps>, tests: bool) -> Result<Program, Vec<Diag>> {
     let made = map.is_some();
     let items = if made { pon_front::scan_made(src)? } else { scan(src)? };
     let mut sigs = Sigs::new();
