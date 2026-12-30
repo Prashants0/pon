@@ -323,11 +323,11 @@ fn local_keys(group: &Tree, site: u32, file: &str) -> Res<Vec<Tree>> {
             expr => stringify(expr)?,
         };
         let id = format!("{file}/{site}/{name}").bytes().fold(14695981039346656037u64, |h, b| (h ^ b as u64).wrapping_mul(1099511628211));
-        let proxy = format!("__PonThreadKey{id}");
+        let proxy = format!("PonThreadKey{id}");
         writeln!(text, "
             {vis}struct {proxy};
             {vis}static {name}: {proxy} = {proxy};
-            fn __pon_init{id}() -> {ty} {{ {init} }}
+            fn __pon_init{id}() -> {ty} {{ return {init} }}
             impl {proxy} {{
                 fn key(&self) -> std::thread::LocalKey<{ty}> {{ std::thread::LocalKey::__pon_local_key({id}usize, __pon_init{id}) }}
                 pub fn with<F: FnOnce(&{ty}) -> R, R>(&self, f: F) -> R {{ self.key().with(f) }}
