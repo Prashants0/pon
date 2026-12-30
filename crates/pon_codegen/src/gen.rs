@@ -75,10 +75,11 @@ thread_local! {
     static GEN: Cell<Option<Box<Gen>>> = const { Cell::new(None) };
 }
 
-pub fn compile(f: &IrFn, platform: pon_ir::Platform) -> CompiledFn {
+pub fn compile(f: &IrFn, platform: Platform) -> CompiledFn {
     let mut g = GEN.take().unwrap_or_default();
     g.lse = platform.has_lse();
     g.far = false;
+    g.linux = platform.os() == Os::Linux;
     let out = g.run(f).unwrap_or_else(|| {
         // Some conditional branch could not reach its target. Use the long
         // form of every branch instead.
@@ -205,6 +206,7 @@ struct Loop { start: u32, end: u32 }
 struct Gen {
     lse: bool,
     far: bool,
+    linux: bool,
     blocks: Vec<BlockInfo>,
     locals: Vec<LocalInfo>,
     vals: Vec<Val>,
@@ -256,6 +258,7 @@ struct Gen {
     code: Vec<u32>,
     head: Vec<u32>,
     relocs: Vec<Reloc>,
+    callers: Vec<Caller>,
     strs: Vec<Vec<u8>>,
     fixes: Vec<Fix>,
     stubs: Vec<Stub>,
@@ -1163,6 +1166,7 @@ impl Gen {
     fn emit(&mut self, f: &IrFn) {
         self.code.clear();
         self.relocs.clear();
+        self.callers.clear();
         self.strs.clear();
         self.fixes.clear();
         self.stubs.clear();
@@ -1170,7 +1174,7 @@ impl Gen {
         self.rets.clear();
         self.panics.clear();
         self.flags = NONE;
-        let past_entry = self.early_return(f);
+        let past_entry = if cleanup() { self.early = 0; None } else { self.early_return(f) };
 
         for p in 0..f.param_count as usize {
             let l = self.locals[p];
@@ -1457,7 +1461,15 @@ impl Gen {
                 Inst::Not { ty, a } => self.not(f, i, ty, a),
                 Inst::Neg { ty, a, trap, pos } => self.neg(f, i, ty, a, trap, pos),
                 Inst::Cast { from, to, a } => self.cast(f, i, from, to, a),
-                Inst::Call { callee, ref args, ret } => self.call(i, Target::Func(callee), args, ret),
+                Inst::Call { callee, ref args, ret, caller } => {
+                    self.save_flags();
+                    self.arguments(0, args);
+                    self.branch_link(Target::Func(callee));
+                    if caller != Pos::default() && caller != Pos::LIBRARY {
+                        self.callers.push(Caller { at: self.here() * 4, func: f.sym, pos: caller });
+                    }
+                    self.returned(i, ret);
+                }
                 Inst::CallAt { ref args, ret } => {
                     self.save_flags();
                     self.arguments(0, args);
@@ -1476,7 +1488,10 @@ impl Gen {
                     crate::atomic::emit(&mut self.code, self.lse, op, ty, order(op.inputs()), order(op.inputs() + 1));
                     self.returned(i, op.ret(ty));
                 }
-                Inst::CallC { f: c, ref args } => self.call(i, Target::Import(Import::C(c)), args, c.sig().1),
+                Inst::CallC { f: c, ref args } => {
+                    let target = if c == CFn::Abort { Target::Runtime(Runtime::Abort) } else { Target::Import(Import::C(c)) };
+                    self.call(i, target, args, c.sig().1);
+                }
                 Inst::Float { op, ty, a } => self.float_op(f, i, op, ty, a),
                 Inst::Fma { ty, a, b, c } => self.fma_op(f, i, ty, a, b, c),
                 Inst::Bit { op, ty, a } => self.bit_op(f, i, op, ty, a),
@@ -1499,8 +1514,7 @@ impl Gen {
                 Inst::PanicBytes { addr, len, pos } => {
                     self.save_flags();
                     self.arguments(4, &[addr, len]);
-                    mov_imm(&mut self.code, 1, pos.line as u64);
-                    mov_imm(&mut self.code, 2, pos.col as u64);
+                    self.position(pos);
                     self.load_target(3, Target::FnLine);
                     self.branch_link(Target::Runtime(Runtime::PanicBytes));
                 }
@@ -2953,28 +2967,57 @@ impl Gen {
 
     /// Prints what `prints` has collected, and starts over.
     fn printf(&mut self, fmt: &mut Vec<u8>, count: &mut u32, fixed: &mut Option<(u32, usize, usize)>) {
+        let arg_count = *count;
         *count = 0;
         let fixed = fixed.take();
         if fmt.is_empty() {
             return;
         }
         self.save_live();
-        let text = self.string(fmt);
-        self.load_target(0, text);
-        if let Some((word, start, end)) = fixed {
-            // C writes a NaN in its own way, so print it as a string instead.
-            fmt.splice(start..end, *b"%s");
-            self.access(Mem::float(3, true), D30 - D0, SP, word);
-            self.push(fcmp(D30 - D0, D30 - D0));
-            let skip = self.here();
-            self.push(b_cond(VS ^ 1));
-            let nan = self.string(b"NaN");
-            self.load_target(X16, nan);
-            self.push(str_x(X16, SP, word));
+        if self.linux {
+            // AAPCS64 passes variadic args in x1..x7 and d0..d7; overflow goes on [sp].
+            let mut xi = 1u32;
+            for k in 0..arg_count {
+                if fixed.is_some_and(|(w, _, _)| w == k) {
+                    self.access(Mem::float(3, true), 0, SP, k);
+                } else if xi <= 7 {
+                    self.push(ldr_x(xi, SP, k));
+                    xi += 1;
+                } else {
+                    self.push(ldr_x(X16, SP, k));
+                    self.push(str_x(X16, SP, 0));
+                }
+            }
             let text = self.string(fmt);
             self.load_target(0, text);
-            let here = self.here();
-            patch(&mut self.code, skip, here);
+            if let Some((_, start, end)) = fixed {
+                fmt.splice(start..end, *b"NaN");
+                self.push(fcmp(0, 0));
+                let skip = self.here();
+                self.push(b_cond(VS ^ 1));
+                let text = self.string(fmt);
+                self.load_target(0, text);
+                let here = self.here();
+                patch(&mut self.code, skip, here);
+            }
+        } else {
+            let text = self.string(fmt);
+            self.load_target(0, text);
+            if let Some((word, start, end)) = fixed {
+                // C writes a NaN in its own way, so print it as a string instead.
+                fmt.splice(start..end, *b"%s");
+                self.access(Mem::float(3, true), D30 - D0, SP, word);
+                self.push(fcmp(D30 - D0, D30 - D0));
+                let skip = self.here();
+                self.push(b_cond(VS ^ 1));
+                let nan = self.string(b"NaN");
+                self.load_target(X16, nan);
+                self.push(str_x(X16, SP, word));
+                let text = self.string(fmt);
+                self.load_target(0, text);
+                let here = self.here();
+                patch(&mut self.code, skip, here);
+            }
         }
         self.branch_link(Target::Import(Import::Printf));
         self.push(0x36f8_0040); // tbz w0, #31, .+8
@@ -2986,9 +3029,23 @@ impl Gen {
 
     /// Loads the location and joins the shared tail; the other registers of
     /// the panic routine are already set.
+    fn position(&mut self, pos: Pos) {
+        if pos == Pos::CALLER {
+            if cleanup() || !self.calls.is_empty() {
+                self.push(ldr_x(12, FP, 1));
+                self.push(ldr_x(8, FP, 0));
+            } else {
+                self.push(mov(12, LR));
+                self.push(mov(8, FP));
+            }
+            self.branch_link(Target::Runtime(Runtime::FindCaller));
+        } else {
+            mov_imm(&mut self.code, 1, pos.line as u64);
+            mov_imm(&mut self.code, 2, pos.col as u64);
+        }
+    }
     fn panic_at(&mut self, pos: Pos) {
-        mov_imm(&mut self.code, 1, pos.line as u64);
-        mov_imm(&mut self.code, 2, pos.col as u64);
+        self.position(pos);
         self.panics.push(self.here());
         self.push(B);
     }
@@ -3059,7 +3116,7 @@ impl Gen {
     /// Final once no more spills can happen.
     fn frame(&self) -> (u32, u32) {
         let (x, d) = self.callee_pairs();
-        ((x + d + !self.calls.is_empty() as u32) * 16, (self.slot_count * 8 + 15) & !15)
+        ((x + d + (cleanup() || !self.calls.is_empty()) as u32) * 16, (self.slot_count * 8 + 15) & !15)
     }
 
     /// How many pairs of x and d registers to save.
@@ -3071,7 +3128,7 @@ impl Gen {
     /// Callee-saved registers to save, in pairs.
     fn save_pairs(&self) -> impl DoubleEndedIterator<Item = (u32, u32)> + use<> {
         let (x, d) = self.callee_pairs();
-        let frame_record = (!self.calls.is_empty()).then_some((FP, LR));
+        let frame_record = (cleanup() || !self.calls.is_empty()).then_some((FP, LR));
         // An odd count also saves one register that is not used. That needs no
         // extra instruction, and the numbers of both kinds are even, so it
         // always exists.
@@ -3094,6 +3151,11 @@ impl Gen {
             self.code[at as usize] = B;
             patch(&mut self.code, at, start);
         }
+        self.restore(saved, body);
+        self.push(RET);
+    }
+
+    fn restore(&mut self, saved: u32, body: u32) {
         move_sp(&mut self.code, body, true);
         for (k, (a, b)) in self.save_pairs().enumerate().skip(1) {
             let at = 16 * k as i32;
@@ -3103,7 +3165,6 @@ impl Gen {
             let by = saved as i32;
             self.push(if a >= D0 { ldp_d_post(a - D0, b - D0, SP, by) } else { ldp_post(a, b, SP, by) });
         }
-        self.push(RET);
     }
 
     fn finish(&mut self) -> Option<CompiledFn> {
@@ -3125,6 +3186,17 @@ impl Gen {
             }
         }
 
+        let mut unwind = vec![];
+        if cleanup() {
+            let pop = self.here();
+            let (saved, body) = self.frame();
+            self.restore(saved, body);
+            self.relocs.push(Reloc { at: self.here(), kind: RelocKind::Branch26, target: Target::Runtime(Runtime::Unwind) });
+            self.push(B);
+            let shift = head.len() as u32;
+            unwind = Platform::host().unwind_sites(&self.code, pop);
+            for (pc, dst) in &mut unwind { *pc += shift * 4; *dst += shift * 4; }
+        }
         let early = self.early as usize;
         let mut code = Vec::with_capacity(self.code.len() + head.len());
         code.extend_from_slice(&self.code[..early]);
@@ -3134,6 +3206,7 @@ impl Gen {
         let shift = head.len() as u32;
         self.head = head;
         Some(CompiledFn {
+            callers: self.callers.iter().map(|c| Caller { at: c.at + 4 * shift, ..*c }).collect(), unwind, frames: vec![],
             code: Code::Arm64(code),
             relocs: self.relocs.iter().map(|r| Reloc { at: r.at + shift, ..*r }).collect(),
             strs: std::mem::take(&mut self.strs),
@@ -3162,12 +3235,14 @@ impl Gen {
         // before must never reach a page, so frames that leave more than a
         // little untouched count as big, and the first and last word of what a
         // big one adds are touched too. The first one belongs to the caller.
-        let big = body >= SMALL_FRAME;
+        let probe = if self.linux { 4096 } else { PAGE };
+        let small = if self.linux { 1024 } else { SMALL_FRAME };
+        let big = body >= small;
         if big && saved == 0 {
             code.push(ldr_x(ZR, SP, 0));
         }
-        let pages = body / PAGE;
-        let page = arith_imm(PAGE as u64).unwrap();
+        let pages = body / probe;
+        let page = arith_imm(probe as u64).unwrap();
         if pages > 4 {
             mov_imm(&mut code, X16, pages as u64);
             code.extend([
@@ -3181,7 +3256,7 @@ impl Gen {
                 code.extend([sub_imm(true, SP, SP, page), str_x(ZR, SP, 0)]);
             }
         }
-        move_sp(&mut code, body % PAGE, false);
+        move_sp(&mut code, body % probe, false);
         if big {
             code.push(str_x(ZR, SP, 0));
         }

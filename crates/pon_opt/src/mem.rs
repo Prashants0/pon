@@ -76,7 +76,7 @@ impl Slots {
         s.follow(f, |s, op| match op {
             Op::Load { .. } | Op::Copy { .. } | Op::PrintBytes { .. } | Op::PanicBytes { .. } | Op::Cmp { .. } | Op::CallC { .. } | Op::Format { .. } | Op::FormatFixed { .. } => {}
             Op::Store { a, .. } => s.escape(a),
-            Op::Call { callee, args } => {
+            Op::Call { callee, args, .. } => {
                 let kept = lent.iter().find(|l| l.sym == callee).map_or(!0, |l| l.kept);
                 for (i, &a) in f.args(args).iter().enumerate() { if kept >> i & 1 != 0 { s.escape(a) } }
             }
@@ -355,7 +355,7 @@ pub fn touches(f: &Func, s: &Slots, lent: &[Lent], op: &Op, ty: Ty, range: impl 
             }
         }
         Op::PrintBytes { addr, len } | Op::PanicBytes { addr, len, .. } => out(Write::At(some(f, s, addr, count(len))), true, false),
-        Op::Call { callee, args } => {
+        Op::Call { callee, args, .. } => {
             out(Write::Shared, true, true);
             let fixed = lent.iter().find(|l| l.sym == callee).map_or(&[][..], |l| &l.fixed);
             for (i, &a) in f.args(args).iter().enumerate() {
@@ -378,12 +378,46 @@ pub fn touches(f: &Func, s: &Slots, lent: &[Lent], op: &Op, ty: Ty, range: impl 
                 CFn::Memcpy | CFn::Memmove => { at(0, count(a[2]), false, true); at(1, count(a[2]), true, false) }
                 CFn::Memset => at(0, count(a[2]), false, true),
                 CFn::Memcmp => { at(0, count(a[2]), true, false); at(1, count(a[2]), true, false) }
-                CFn::Write => at(1, count(a[2]), true, false),
+                CFn::Fcntl => at(2, None, true, true),
+                CFn::ExePath => { at(0, None, false, true); at(1, None, true, true) }
+                CFn::Confstr => at(1, count(a[2]), false, true),
+                CFn::ClockGetTime => at(1, None, false, true),
+                CFn::Nanosleep => { at(0, None, true, false); at(1, None, false, true) }
+                CFn::Getcwd | CFn::Pipe | CFn::Pipe2 | CFn::ActionsInit | CFn::AttrInit => at(0, None, false, true),
+                CFn::Chdir => at(0, None, true, false),
+                CFn::AttrDrop | CFn::AttrFlags | CFn::ActionsDup | CFn::ActionsDrop | CFn::ActionsClose | CFn::Poll => at(0, None, true, true),
+                CFn::ActionsCwd | CFn::AttrDefault => { at(0, None, true, true); at(1, None, true, false) }
+                CFn::Wait => at(1, None, false, true),
+                CFn::CloneFile => at(2, None, true, false),
+                CFn::CopyFile | CFn::CopyGet | CFn::CopyFree | CFn::Spawn | CFn::PosixSpawn
+                | CFn::Fork | CFn::Dup2 | CFn::Execve | CFn::RawExit | CFn::Syscall => out(Write::All, true, true),
+                CFn::Read => at(1, count(a[2]), false, true),
+                CFn::Stat | CFn::Lstat | CFn::Realpath => { at(0, None, true, false); at(1, None, false, true) }
+                CFn::Readlink => { at(0, None, true, false); at(1, count(a[2]), false, true) }
+                CFn::Fstat => at(1, None, false, true),
+                CFn::Rename => { at(0, None, true, false); at(1, None, true, false) }
+                CFn::Linkat => { at(1, None, true, false); at(3, None, true, false) }
+                CFn::Openat | CFn::Unlinkat => at(1, None, true, false),
+                CFn::Open | CFn::Mkdir | CFn::Unlink | CFn::Rmdir | CFn::Opendir | CFn::Chmod => at(0, None, true, false),
+                CFn::Write | CFn::Send => at(1, count(a[2]), true, false),
+                CFn::Recv => at(1, count(a[2]), false, true),
+                CFn::Bind | CFn::Connect => at(1, count(a[2]), true, false),
+                CFn::Accept | CFn::Accept4 | CFn::Getsockname | CFn::Getpeername => { at(1, None, false, true); at(2, Some(4), true, true) }
+                CFn::Setsockopt => at(3, count(a[4]), true, false),
+                CFn::Getsockopt => { at(3, None, false, true); at(4, Some(4), true, true) }
+                CFn::Recvfrom => { at(1, count(a[2]), false, true); at(4, None, false, true); at(5, Some(4), true, true) }
+                CFn::Sendto => { at(1, count(a[2]), true, false); at(4, count(a[5]), true, false) }
+                CFn::Getaddrinfo => { at(0, None, true, false); at(1, None, true, false); at(2, None, true, false); at(3, Some(8), false, true) }
+                CFn::Freeaddrinfo => at(0, None, true, true),
+                CFn::Fgetc => at(0, None, true, true),
+                CFn::Ungetc => at(1, None, true, true),
                 CFn::GetLine => { at(0, None, true, true); at(1, Some(8), false, true) }
+                CFn::PosixGetline => { at(0, Some(8), true, true); at(1, Some(8), true, true); at(2, None, true, true) }
                 CFn::Getenv => at(0, None, true, false),
                 CFn::Strtod | CFn::Strtof => at(0, None, true, false),
                 // Freed memory may be written by whoever gets it next.
                 CFn::Free | CFn::Realloc => at(0, None, true, true),
+                c if c.windows().is_some() => out(Write::All, true, true),
                 _ => {}
             }
         }

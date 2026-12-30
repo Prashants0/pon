@@ -221,14 +221,14 @@ type-mismatch | fn f(s: String, n: char) { let s: String = s + «n»; } | fn f(s
 bad-loop | fn f(s: String) { for c in «s» { } } | fn f(s: String) { for c in s.chars() { } }
 unknown-field | fn f(s: String) { for c in s.«chars» { } }
 type-mismatch | fn f(s: String) { for c in s.chars() { if c == «"a"» { } } } | fn f(s: String) { for c in s.chars() { if c == 'a' { } } }
-unsupported | fn f(s: String) { let c = s.«encode_utf16»().count(); }
+unsupported | fn f(s: String) { let c = s.«capacity»(); }
 unknown-type | fn f(v: Vec<i32>) { let n = v.iter().«sum»(); }
 type-mismatch | fn f(v: Vec<i32>) { let mut v2 = v; v2[0] = «"a"»; }
 type-mismatch | fn f(mut v: Vec<String>) { v[0] = «"a"»; } | fn f(mut v: Vec<String>) { v[0] = "a".to_string(); }
 type-mismatch | fn f(mut v: Vec<String>) { v.push(«"a"»); } | fn f(mut v: Vec<String>) { v.push("a".to_string()); }
 type-mismatch | fn f(mut v: Vec<char>) { v.push(«"a"»); } | fn f(mut v: Vec<char>) { v.push('a'); }
 type-mismatch | fn f(mut v: Vec<i32>) { v.push(«'a'»); }
-type-mismatch | fn f(v: &str, w: &String) -> bool { «v < w» }
+type-mismatch | fn f(v: &String, w: &str) -> bool { «v < w» }
 format-string | fn f(v: i32) { panic!(«v»); } | fn f(v: i32) { panic!("{}", v); }
 format-string | fn f(v: String) { panic!(«v»); } | fn f(v: String) { panic!("{}", v); }
 format-string | fn f(v: bool) { assert!(v, «v»); } | fn f(v: bool) { assert!(v, "{}", v); }

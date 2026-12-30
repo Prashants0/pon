@@ -689,7 +689,7 @@ impl Gen<'_> {
                 let y = match self.r.below(20) {
                     0..9 => num(self.r.below(ty.bits() as usize) as u128, by),
                     9..18 => bin(Op::And, self.expr(by, d1), num(ty.bits() as u128 - 1, by)),
-                    18 => num(ty.bits() as u128 - 1 + self.r.below(3) as u128, by),
+                    18 => num((ty.bits() as u128 - 1 + self.r.below(3) as u128).min(by.max_u128()), by),
                     _ => self.expr(by, d1),
                 };
                 bin(op, x, y)
@@ -791,13 +791,7 @@ impl Gen<'_> {
                 let y = if self.r.chance(6) { self.jump(d1) } else { None };
                 let y = match y {
                     Some(y) => y,
-                    None => {
-                        // The right side may not run, so what it brings back may still be gone.
-                        let before = self.moved.clone();
-                        let y = self.expr(Ty::Bool, d1);
-                        self.also(before);
-                        y
-                    }
+                    None => self.short_circuit_rhs(d1),
                 };
                 bin(op, x, y)
             }
@@ -823,6 +817,14 @@ impl Gen<'_> {
     fn temporary(&mut self, ty: Ty, d: u32) -> Expr {
         let e = self.expr(ty, d);
         if e.is_place() { Expr::Block(Block::value(e)) } else { e }
+    }
+    /// The right side may never run. In seed 232027 a matches! binding
+    /// moves self on the left, and only the right side reinitializes it.
+    fn short_circuit_rhs(&mut self, d: u32) -> Expr {
+        let before = self.moved.clone();
+        let rhs = self.expr(Ty::Bool, d);
+        self.also(before);
+        rhs
     }
     /// Add moves that happened on another path.
     fn also(&mut self, other: Vec<Path>) {
@@ -1325,7 +1327,7 @@ impl Gen<'_> {
             match self.r.below(12) {
                 0 => Expr::AssertCmp(self.r.chance(50), b(x), b(self.expr(ty, 1)), vec![]),
                 1 => Expr::Assert(b(self.expr(Ty::Bool, 2)), vec![]),
-                2..5 => Expr::Assert(b(bin(Op::OrOr, Expr::Bool(true), self.expr(Ty::Bool, 1))), vec![]),
+                2..5 => Expr::Assert(b(bin(Op::OrOr, Expr::Bool(true), self.short_circuit_rhs(1))), vec![]),
                 _ if has_effect(&x) => Expr::Assert(b(Expr::Bool(true)), vec![]),
                 5..9 => Expr::AssertCmp(true, b(x.clone()), b(x), vec![]),
                 _ => Expr::AssertCmp(false, b(x.clone()), b(Expr::Not(b(x))), vec![]),
@@ -1523,7 +1525,7 @@ impl Gen<'_> {
             23 => self.let_pattern(d1, out),
             24 if d > 0 => out.extend(self.while_let(d1).map(|e| Stmt::Expr(e, false))),
             k => {
-                let c = bin(Op::AndAnd, self.expr(Ty::Bool, d1), self.expr(Ty::Bool, d1));
+                let c = bin(Op::AndAnd, self.expr(Ty::Bool, d1), self.short_circuit_rhs(d1));
                 let (moved, barrier) = (self.moved.clone(), self.barrier);
                 let p = if k == 18 {
                     // 0, 1, 2 and 101 have a meaning of their own.

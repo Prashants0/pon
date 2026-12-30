@@ -14,7 +14,9 @@ fn grown(cap: usize, need: usize) -> usize {
 }
 // Of bytes there are at least 8.
 fn grown_bytes(cap: usize, need: usize) -> usize { grown(cap, if need < 8 { 8 } else { need }) }
-// The same for one element more.
+// Of large elements one is enough.
+fn grown_large(cap: usize, need: usize) -> usize { if need > cap * 2 { need } else { cap * 2 } }
+// `grown` for one element more.
 fn doubled(cap: usize) -> usize { if cap < 2 { 4 } else { cap * 2 } }
 // Room for `cap` elements of `size` bytes, neither of which is 0. What is at `at` moves
 // there; 0 means nothing.
@@ -43,7 +45,7 @@ fn widen(list: usize, more: usize, size: usize) {
     if size == 0 { if more > 18446744073709551615 - len { overflow() } return; }
     if cap - len >= more { return; }
     if more > 9223372036854775807 / size - len { overflow() }
-    let new = if size == 1 { grown_bytes(cap, len + more) } else { grown(cap, len + more) };
+    let new = if size == 1 { grown_bytes(cap, len + more) } else if size <= 1024 { grown(cap, len + more) } else { grown_large(cap, len + more) };
     store_usize(list, resize(load_usize(list), new, size));
     store_usize(list + 8, new);
 }
@@ -566,7 +568,33 @@ fn lower_text(out: usize, at: usize, n: usize) {
 // -------------------------------------------------------------- Formatting
 
 fn put_bool(out: usize, v: bool) { if v { say(out, "true") } else { say(out, "false") } }
+// Two decimal digits, least significant byte first.
+fn digit_pair(v: u32) -> u16 { (12336 + v / 10 + (v % 10) * 256) as u16 }
 fn put_i64(out: usize, v: i64) {
+    // Short magnitudes need no length scan or backwards loop.
+    if v as u64 >= 10000 { return put_long(out, v); }
+    let x = v as u32;
+    room(out, 24);
+    let len = load_usize(out + 16);
+    let at = load_usize(out) + len;
+    if x < 100 {
+        if x < 10 { store_u8(at, (48 + x) as u8); store_usize(out + 16, len + 1); }
+        else { store_u16(at, digit_pair(x)); store_usize(out + 16, len + 2); }
+    } else {
+        let high = x / 100;
+        let low = digit_pair(x % 100);
+        if high < 10 {
+            store_u8(at, (48 + high) as u8);
+            store_u16(at + 1, low);
+            store_usize(out + 16, len + 3);
+        } else {
+            store_u16(at, digit_pair(high));
+            store_u16(at + 2, low);
+            store_usize(out + 16, len + 4);
+        }
+    }
+}
+fn put_long(out: usize, v: i64) {
     room(out, 24);
     let len = load_usize(out + 16);
     let mut at = load_usize(out) + len;
@@ -813,14 +841,15 @@ fn put_fault(out: usize, kind: u8, what: usize, debug: bool) {
         if what == 0 { say(out, "ParseIntError") } else if what == 1 { say(out, "ParseFloatError") } else { say(out, "ParseCharError") }
         say(out, " { kind: ");
         if what == 0 {
-            if kind == 0 { say(out, "Empty") } else if kind == 1 { say(out, "InvalidDigit") } else if kind == 2 { say(out, "PosOverflow") } else { say(out, "NegOverflow") }
+            if kind == 0 { say(out, "Empty") } else if kind == 1 { say(out, "InvalidDigit") } else if kind == 2 { say(out, "PosOverflow") } else if kind == 3 { say(out, "NegOverflow") } else { say(out, "Zero") }
         } else if what == 1 {
             if kind == 0 { say(out, "Empty") } else { say(out, "Invalid") }
         } else if kind == 0 { say(out, "EmptyString") } else { say(out, "TooManyChars") }
         say(out, " }");
     } else if what == 0 {
         if kind == 0 { say(out, "cannot parse integer from empty string") } else if kind == 1 { say(out, "invalid digit found in string") }
-        else if kind == 2 { say(out, "number too large to fit in target type") } else { say(out, "number too small to fit in target type") }
+        else if kind == 2 { say(out, "number too large to fit in target type") } else if kind == 3 { say(out, "number too small to fit in target type") }
+        else { say(out, "number would be zero for non-zero type") }
     } else if what == 1 {
         if kind == 0 { say(out, "cannot parse float from empty string") } else { say(out, "invalid float literal") }
     } else if what == 2 { say(out, "provided string was not `true` or `false`") }

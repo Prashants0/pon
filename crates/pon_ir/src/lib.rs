@@ -2,6 +2,13 @@
 //! Data only: no crate-specific logic belongs here.
 use std::sync::Arc;
 
+/// Experimental cleanup policy. Set once at process startup, before any
+/// source or prepared library is read. The driver uses a private compilation.
+static CLEANUP: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+pub fn enable_cleanup() { CLEANUP.set(true).expect("cleanup policy already chosen") }
+#[inline]
+pub fn cleanup() -> bool { CLEANUP.get().copied().unwrap_or(false) }
+
 /// Address, values, order, then failure order for CompareExchange. Fences
 /// take only an order. Orders are U8: relaxed, acquire, release, both, seq-cst.
 /// Even unused loads and failed exchanges are observable.
@@ -62,6 +69,12 @@ pub struct BlockId(pub u32);
 /// `col` is 1-based and counts characters, as rustc does.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
 pub struct Pos { pub line: u32, pub col: u32 }
+impl Pos {
+    /// The caller of the current function supplies this position.
+    pub const CALLER: Self = Self { line: 0, col: u32::MAX };
+    /// No user source position for an untracked library panic.
+    pub const LIBRARY: Self = Self { line: 1, col: 0 };
+}
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum BinOp { Add, Sub, Mul, Div, Rem, And, Or, Xor, Shl, Shr }
@@ -140,14 +153,15 @@ pub enum Inst {
     /// Upper half of the double-width product of `a` and `b` (signed or unsigned by `ty`; 32 or 64 bits).
     MulHi { ty: Ty, a: Value, b: Value },
     /// At most 8 arguments that are not F64, and at most 8 F64, in any order.
+    /// Boxed arguments keep instructions at 32 bytes even with a caller position.
     /// No usable value when `ret` is Unit.
-    Call { callee: SymId, args: Vec<Value>, ret: Ty },
+    Call { callee: SymId, args: Box<[Value]>, ret: Ty, caller: Pos },
     /// Address of a function, a Usize, for `CallAt` only. It counts as a call of it for what the
     /// program consists of.
     FnAddr(SymId),
     /// Call the function whose address is the last of `args`, with the others: at most 7 that
     /// are not F64. Their types and `ret` are those of the function.
-    CallAt { args: Vec<Value>, ret: Ty },
+    CallAt { args: Box<[Value]>, ret: Ty },
     /// Call a libSystem function, with the types of `CFn::sig`.
     CallC { f: CFn, args: Vec<Value> },
     /// See AtomicOp for the operand and ordering contract.
@@ -193,6 +207,9 @@ pub enum Inst {
     /// block ends in `Term::Unreachable`.
     PanicBytes { addr: Value, len: Value, pos: Pos },
 }
+
+// An extra word here is paid by every instruction in every lowered function.
+const _: () = assert!(std::mem::size_of::<Inst>() <= 32);
 
 pub const FORMAT_ROOM: u32 = 352;
 
@@ -332,8 +349,17 @@ impl Platform {
     }
 
     /// Whether code generation and linking for this target are implemented.
+    pub fn unwind_sites(self, words: &[u32], pop: u32) -> Vec<(u32, u32)> {
+        match self {
+            Platform::MacArm64 | Platform::LinuxArm64 => words.iter().enumerate().filter_map(|(i, w)| {
+                // BL or BLR. Only direct and indirect calls have return PCs.
+                (w >> 26 == 0b100101 || w & 0xffff_fc1f == 0xd63f_0000).then_some(((i as u32 + 1) * 4, pop * 4))
+            }).collect(),
+            _ => unimplemented!("cleanup for {}", self.triple()),
+        }
+    }
     pub const fn is_supported(self) -> bool {
-        matches!(self, Platform::MacArm64)
+        matches!(self, Platform::MacArm64 | Platform::MacX64 | Platform::LinuxArm64 | Platform::LinuxX64 | Platform::WinX64)
     }
 
     pub fn parse(s: &str) -> Result<Platform, String> {
@@ -354,17 +380,45 @@ impl Platform {
 
 // ---------------------------------------------------------------- Machine code
 
+/// The functions of Windows, as a pattern.
+macro_rules! of_windows {
+    () => {
+        CFn::CreateFileW | CFn::ReadFile | CFn::WriteFile | CFn::CloseHandle | CFn::GetLastError |
+        CFn::SetLastError | CFn::GetFileInformationByHandle | CFn::GetFileInformationByHandleEx |
+        CFn::SetFileInformationByHandle | CFn::SetFilePointerEx | CFn::FlushFileBuffers | CFn::DuplicateHandle |
+        CFn::GetCurrentProcess | CFn::CreateDirectoryW | CFn::RemoveDirectoryW | CFn::DeleteFileW |
+        CFn::MoveFileExW | CFn::CopyFileExW | CFn::FindFirstFileExW | CFn::FindNextFileW | CFn::FindClose |
+        CFn::GetFinalPathNameByHandleW | CFn::CreateHardLinkW | CFn::SetFileAttributesW | CFn::DeviceIoControl |
+        CFn::GetFullPathNameW | CFn::GetCurrentDirectoryW | CFn::SetCurrentDirectoryW | CFn::GetTempPathW |
+        CFn::GetModuleFileNameW | CFn::GetModuleHandleW | CFn::FormatMessageW | CFn::GetConsoleMode |
+        CFn::GetStdHandle | CFn::GetFileType | CFn::GetEnvironmentVariableW | CFn::GetEnvironmentStringsW |
+        CFn::FreeEnvironmentStringsW | CFn::CompareStringOrdinal | CFn::CreateProcessW | CFn::WaitForSingleObject |
+        CFn::WaitForMultipleObjects | CFn::GetExitCodeProcess | CFn::TerminateProcess | CFn::CreateNamedPipeW |
+        CFn::CreateEventW | CFn::ResetEvent | CFn::GetOverlappedResult | CFn::CancelIo | CFn::GetSystemDirectoryW |
+        CFn::GetWindowsDirectoryW | CFn::SetHandleInformation | CFn::WSAStartup | CFn::WSASocketW |
+        CFn::WSADuplicateSocketW | CFn::WsSelect | CFn::WsClose | CFn::WsBind | CFn::WsListen | CFn::WsAccept |
+        CFn::WsConnect | CFn::WsShutdown | CFn::WsSetOption | CFn::WsGetOption | CFn::WsLocal | CFn::WsPeer |
+        CFn::WsRecv | CFn::WsSend | CFn::WsRecvFrom | CFn::WsSendTo | CFn::WsControl | CFn::WsLookup |
+        CFn::WsLookupFree | CFn::GetCommandLineW | CFn::CreateWaitableTimerExW | CFn::SetWaitableTimer | CFn::Sleep |
+        CFn::QueryPerformanceFrequency | CFn::GetFileAttributesW
+    };
+}
+
 /// C library functions generated code may call.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Import {
     Printf, Dprintf, Exit, Setvbuf, Snprintf, Strtod, Fmod,
+    Floor, Ceil, Trunc, Round, FmaF,
     C(CFn),
 }
 impl Import {
-    pub const COUNT: usize = 7 + CFn::ALL.len();
+    pub const COUNT: usize = 12 + CFn::ALL.len();
     pub const ALL: [Import; Import::COUNT] = {
         let mut all = [Import::Printf; Import::COUNT];
-        let own = [Import::Printf, Import::Dprintf, Import::Exit, Import::Setvbuf, Import::Snprintf, Import::Strtod, Import::Fmod];
+        let own = [
+            Import::Printf, Import::Dprintf, Import::Exit, Import::Setvbuf, Import::Snprintf, Import::Strtod, Import::Fmod,
+            Import::Floor, Import::Ceil, Import::Trunc, Import::Round, Import::FmaF,
+        ];
         let mut i = 0;
         while i < Import::COUNT {
             all[i] = if i < own.len() { own[i] } else { Import::C(CFn::ALL[i - own.len()]) };
@@ -377,22 +431,31 @@ impl Import {
         match self {
             Import::Printf => 0, Import::Dprintf => 1, Import::Exit => 2, Import::Setvbuf => 3,
             Import::Snprintf => 4, Import::Strtod => 5, Import::Fmod => 6,
-            Import::C(f) => 7 + f as usize,
+            Import::Floor => 7, Import::Ceil => 8, Import::Trunc => 9, Import::Round => 10, Import::FmaF => 11,
+            Import::C(f) => 12 + f as usize,
         }
     }
     /// Mach-O symbol name for macOS ARM64.
     pub fn symbol(self) -> &'static str { self.symbol_for(Platform::MacArm64) }
 
     /// Symbol name for `platform`.
-    /// Note: macOS x86-64 `$INODE64` variants (e.g. `_stat$INODE64`, `_readdir$INODE64`)
-    /// belong here when those `CFn`s are added so `sys_darwin.pon` stays shared across Darwin archs.
+    /// Darwin x86-64 needs the 64-bit inode entry points for the shared stat and dirent layouts.
     pub fn symbol_for(self, platform: Platform) -> &'static str {
         match platform.os() {
             Os::MacOs => match self {
                 Import::Printf => "_printf", Import::Dprintf => "_dprintf", Import::Exit => "_exit",
                 Import::Setvbuf => "_setvbuf",
                 Import::Snprintf => "_snprintf", Import::Strtod => "_strtod", Import::Fmod => "_fmod",
+                Import::Floor => "_floor", Import::Ceil => "_ceil", Import::Trunc => "_trunc", Import::Round => "_round", Import::FmaF => "_fmaf",
                 Import::C(f) => match f {
+                    CFn::Open if platform == Platform::MacX64 => "_open",
+                    CFn::Fcntl if platform == Platform::MacX64 => "_fcntl",
+                    CFn::Stat if platform == Platform::MacX64 => "_stat$INODE64",
+                    CFn::Lstat if platform == Platform::MacX64 => "_lstat$INODE64",
+                    CFn::Fstat if platform == Platform::MacX64 => "_fstat$INODE64",
+                    CFn::Opendir if platform == Platform::MacX64 => "_opendir$INODE64",
+                    CFn::Fdopendir if platform == Platform::MacX64 => "_fdopendir$INODE64",
+                    CFn::Readdir if platform == Platform::MacX64 => "_readdir$INODE64",
                     CFn::Stdin => "___stdinp", CFn::GetLine => "_fgetln", CFn::Ferror => "_ferror", CFn::Flush => "_fflush",
                     CFn::Errno => "___error", CFn::Stdout => "___stdoutp", CFn::Fwrite => "_fwrite", CFn::Signal => "_signal", CFn::Strerror => "_strerror",
                     CFn::Argv => "__NSGetArgv", CFn::Getenv => "_getenv",
@@ -401,13 +464,88 @@ impl Import {
                     CFn::Malloc => "_malloc", CFn::Realloc => "_realloc", CFn::Free => "_free",
                     CFn::Memcpy => "_memcpy", CFn::Memmove => "_memmove", CFn::Memset => "_memset", CFn::Memcmp => "_memcmp",
                     CFn::Calloc => "_calloc", CFn::Write => "_write", CFn::Exit => "_exit", CFn::Strtod => "_strtod",
-                    CFn::Asin => "_asin", CFn::Acos => "_acos", CFn::Atan => "_atan", CFn::Sinh => "_sinh", CFn::Cosh => "_cosh", CFn::Tanh => "_tanh",
+                    CFn::Asin => "_asin", CFn::Acos => "_acos", CFn::Atan => "_atan", CFn::Sinh => "_sinh", CFn::Cosh => "_cosh", CFn::Tanh => "_tanh", CFn::Asinh => "_asinh", CFn::Acosh => "_acosh",
                     CFn::Exp2 => "_exp2", CFn::ExpM1 => "_expm1", CFn::Ln1p => "_log1p", CFn::Cbrt => "_cbrt", CFn::Hypot => "_hypot", CFn::Fma => "_fma",
+                    CFn::CopyGet => "_copyfile_state_get",
+                    CFn::CopyFree => "_copyfile_state_free",
+                    CFn::CopyAlloc => "_copyfile_state_alloc",
+                    CFn::CopyFile => "_fcopyfile",
+                    CFn::CloneFile => "_fclonefileat",
+                    CFn::Fdopendir => "_fdopendir",
+                    CFn::Unlinkat => "_unlinkat",
+                    CFn::Openat => "_openat",
+                    CFn::Getpid => "_getpid",
+                    CFn::Kill => "_kill",
+                    CFn::Poll => "_poll",
+                    CFn::Pipe => "_pipe",
+                    CFn::Wait => "_waitpid",
+                    CFn::ActionsCwd => "_posix_spawn_file_actions_addchdir_np",
+                    CFn::ActionsClose => "_posix_spawn_file_actions_addclose",
+                    CFn::ActionsDup => "_posix_spawn_file_actions_adddup2",
+                    CFn::ActionsDrop => "_posix_spawn_file_actions_destroy",
+                    CFn::ActionsInit => "_posix_spawn_file_actions_init",
+                    CFn::Spawn => "_posix_spawnp",
+                    CFn::Chdir => "_chdir",
+                    CFn::Getcwd => "_getcwd",
+                    CFn::Environ => "__NSGetEnviron",
+                    CFn::Nanosleep => "_nanosleep",
+                    CFn::ClockGetTime => "_clock_gettime",
+                    CFn::Fcntl => "___fcntl",
+                    CFn::Lseek => "_lseek",
+                    CFn::Ftruncate => "_ftruncate",
+                    CFn::Fchmod => "_fchmod",
+                    CFn::Chmod => "_chmod",
+                    CFn::Realpath => "_realpath",
+                    CFn::Readlink => "_readlink",
+                    CFn::Linkat => "_linkat",
+                    CFn::Closedir => "_closedir",
+                    CFn::Readdir => "_readdir",
+                    CFn::Opendir => "_opendir",
+                    CFn::Rename => "_rename",
+                    CFn::Rmdir => "_rmdir",
+                    CFn::Unlink => "_unlink",
+                    CFn::Mkdir => "_mkdir",
+                    CFn::Lstat => "_lstat",
+                    CFn::Fstat => "_fstat",
+                    CFn::Stat => "_stat",
+                    CFn::Read => "_read",
+                    CFn::Close => "_close",
+                    CFn::Open => "___open",
+                    CFn::Ungetc => "_ungetc",
+                    CFn::Fgetc => "_fgetc",
+                    CFn::Isatty => "_isatty",
+                    CFn::Socket => "_socket",
+                    CFn::Bind => "_bind",
+                    CFn::Listen => "_listen",
+                    CFn::Accept => "_accept",
+                    CFn::Connect => "_connect",
+                    CFn::Shutdown => "_shutdown",
+                    CFn::Setsockopt => "_setsockopt",
+                    CFn::Getsockopt => "_getsockopt",
+                    CFn::Getsockname => "_getsockname",
+                    CFn::Getpeername => "_getpeername",
+                    CFn::Recv => "_recv",
+                    CFn::Send => "_send",
+                    CFn::Recvfrom => "_recvfrom",
+                    CFn::Sendto => "_sendto",
+                    CFn::Getaddrinfo => "_getaddrinfo",
+                    CFn::Freeaddrinfo => "_freeaddrinfo",
+                    CFn::GaiStrerror => "_gai_strerror",
                     CFn::Mmap => "_mmap",
+                    CFn::Abort => "_abort",
+                    CFn::Confstr => "_confstr",
+                    CFn::ExePath => "__NSGetExecutablePath",
+                    CFn::AttrFlags => "_posix_spawnattr_setflags",
+                    CFn::AttrDefault => "_posix_spawnattr_setsigdefault",
+                    CFn::AttrDrop => "_posix_spawnattr_destroy",
+                    CFn::AttrInit => "_posix_spawnattr_init",
+                    CFn::PosixGetline | CFn::Fsync | CFn::Syscall
+                    | CFn::PosixSpawn | CFn::Fork | CFn::Dup2 | CFn::Execve | CFn::RawExit
+                    | CFn::ActionsCwdPtr | CFn::Pipe2 | CFn::Accept4 | of_windows!() => "",
                     CFn::Strtof => "_strtof",
                     CFn::PowF => "_powf", CFn::SinF => "_sinf", CFn::CosF => "_cosf", CFn::TanF => "_tanf", CFn::Atan2F => "_atan2f",
                     CFn::ExpF => "_expf", CFn::LnF => "_logf", CFn::Log2F => "_log2f", CFn::Log10F => "_log10f",
-                    CFn::AsinF => "_asinf", CFn::AcosF => "_acosf", CFn::AtanF => "_atanf", CFn::SinhF => "_sinhf", CFn::CoshF => "_coshf", CFn::TanhF => "_tanhf",
+                    CFn::AsinF => "_asinf", CFn::AcosF => "_acosf", CFn::AtanF => "_atanf", CFn::SinhF => "_sinhf", CFn::CoshF => "_coshf", CFn::TanhF => "_tanhf", CFn::AsinhF => "_asinhf", CFn::AcoshF => "_acoshf",
                     CFn::Exp2F => "_exp2f", CFn::ExpM1F => "_expm1f", CFn::Ln1pF => "_log1pf", CFn::CbrtF => "_cbrtf", CFn::HypotF => "_hypotf",
                 },
             },
@@ -415,8 +553,9 @@ impl Import {
                 Import::Printf => "printf", Import::Dprintf => "dprintf", Import::Exit => "exit",
                 Import::Setvbuf => "setvbuf",
                 Import::Snprintf => "snprintf", Import::Strtod => "strtod", Import::Fmod => "fmod",
+                Import::Floor => "floor", Import::Ceil => "ceil", Import::Trunc => "trunc", Import::Round => "round", Import::FmaF => "fmaf",
                 Import::C(f) => match f {
-                    CFn::Stdin => "stdin", CFn::GetLine => "getline", CFn::Ferror => "ferror", CFn::Flush => "fflush",
+                    CFn::Stdin => "stdin", CFn::GetLine => "", CFn::Ferror => "ferror", CFn::Flush => "fflush",
                     CFn::Errno => "__errno_location", CFn::Stdout => "stdout", CFn::Fwrite => "fwrite", CFn::Signal => "signal", CFn::Strerror => "strerror",
                     CFn::Argv => "", CFn::Getenv => "getenv",
                     CFn::Pow => "pow", CFn::Sin => "sin", CFn::Cos => "cos", CFn::Tan => "tan", CFn::Atan2 => "atan2",
@@ -424,20 +563,65 @@ impl Import {
                     CFn::Malloc => "malloc", CFn::Realloc => "realloc", CFn::Free => "free",
                     CFn::Memcpy => "memcpy", CFn::Memmove => "memmove", CFn::Memset => "memset", CFn::Memcmp => "memcmp",
                     CFn::Calloc => "calloc", CFn::Write => "write", CFn::Exit => "exit", CFn::Strtod => "strtod",
-                    CFn::Asin => "asin", CFn::Acos => "acos", CFn::Atan => "atan", CFn::Sinh => "sinh", CFn::Cosh => "cosh", CFn::Tanh => "tanh",
+                    CFn::Asin => "asin", CFn::Acos => "acos", CFn::Atan => "atan", CFn::Sinh => "sinh", CFn::Cosh => "cosh", CFn::Tanh => "tanh", CFn::Asinh => "asinh", CFn::Acosh => "acosh",
                     CFn::Exp2 => "exp2", CFn::ExpM1 => "expm1", CFn::Ln1p => "log1p", CFn::Cbrt => "cbrt", CFn::Hypot => "hypot", CFn::Fma => "fma",
-                    CFn::Mmap => "mmap",
+                    CFn::Mmap => "mmap", CFn::PosixGetline => "getline",
+                    CFn::Fsync => "fsync", CFn::Readlink => "readlink", CFn::Syscall => "syscall",
+                    CFn::Fgetc => "fgetc", CFn::Ungetc => "ungetc",
+                    CFn::Open => "open", CFn::Close => "close", CFn::Read => "read",
+                    CFn::Stat | CFn::Fstat | CFn::Lstat => "",
+                    CFn::Mkdir => "mkdir", CFn::Unlink => "unlink", CFn::Rmdir => "rmdir", CFn::Rename => "rename",
+                    CFn::Opendir => "opendir", CFn::Readdir => "readdir", CFn::Closedir => "closedir",
+                    CFn::Fchmod => "fchmod", CFn::Chmod => "chmod", CFn::Realpath => "realpath", CFn::Linkat => "linkat", CFn::Isatty => "isatty",
+                    CFn::Lseek => "lseek", CFn::Ftruncate => "ftruncate", CFn::Fcntl => "fcntl",
+                    CFn::ClockGetTime => "clock_gettime", CFn::Nanosleep => "nanosleep",
+                    CFn::Environ => "environ", CFn::Getcwd => "getcwd", CFn::Chdir => "chdir",
+                    CFn::Spawn => "posix_spawnp",
+                    CFn::PosixSpawn => "posix_spawn",
+                    CFn::Fork => "fork", CFn::Dup2 => "dup2", CFn::Execve => "execve", CFn::RawExit => "_exit",
+                    CFn::ActionsInit => "posix_spawn_file_actions_init",
+                    CFn::ActionsDrop => "posix_spawn_file_actions_destroy",
+                    CFn::ActionsDup => "posix_spawn_file_actions_adddup2",
+                    CFn::ActionsClose => "posix_spawn_file_actions_addclose",
+                    CFn::ActionsCwd => "",
+                    CFn::ActionsCwdPtr => "posix_spawn_file_actions_addchdir_np",
+                    CFn::Wait => "waitpid", CFn::Pipe => "pipe", CFn::Pipe2 => "pipe2", CFn::Poll => "poll", CFn::Kill => "kill", CFn::Getpid => "getpid",
+                    CFn::Openat => "openat", CFn::Unlinkat => "unlinkat", CFn::Fdopendir => "fdopendir",
+                    CFn::AttrInit => "posix_spawnattr_init", CFn::AttrDrop => "posix_spawnattr_destroy",
+                    CFn::AttrDefault => "posix_spawnattr_setsigdefault", CFn::AttrFlags => "posix_spawnattr_setflags",
                     CFn::Strtof => "strtof",
                     CFn::PowF => "powf", CFn::SinF => "sinf", CFn::CosF => "cosf", CFn::TanF => "tanf", CFn::Atan2F => "atan2f",
                     CFn::ExpF => "expf", CFn::LnF => "logf", CFn::Log2F => "log2f", CFn::Log10F => "log10f",
-                    CFn::AsinF => "asinf", CFn::AcosF => "acosf", CFn::AtanF => "atanf", CFn::SinhF => "sinhf", CFn::CoshF => "coshf", CFn::TanhF => "tanhf",
+                    CFn::AsinF => "asinf", CFn::AcosF => "acosf", CFn::AtanF => "atanf", CFn::SinhF => "sinhf", CFn::CoshF => "coshf", CFn::TanhF => "tanhf", CFn::AsinhF => "asinhf", CFn::AcoshF => "acoshf",
                     CFn::Exp2F => "exp2f", CFn::ExpM1F => "expm1f", CFn::Ln1pF => "log1pf", CFn::CbrtF => "cbrtf", CFn::HypotF => "hypotf",
+                    CFn::Abort => "abort",
+                    CFn::Socket => "socket",
+                    CFn::Bind => "bind",
+                    CFn::Listen => "listen",
+                    CFn::Accept => "accept",
+                    CFn::Accept4 => "accept4",
+                    of_windows!() => "",
+                    CFn::Connect => "connect",
+                    CFn::Shutdown => "shutdown",
+                    CFn::Setsockopt => "setsockopt",
+                    CFn::Getsockopt => "getsockopt",
+                    CFn::Getsockname => "getsockname",
+                    CFn::Getpeername => "getpeername",
+                    CFn::Recv => "recv",
+                    CFn::Send => "send",
+                    CFn::Recvfrom => "recvfrom",
+                    CFn::Sendto => "sendto",
+                    CFn::Getaddrinfo => "getaddrinfo",
+                    CFn::Freeaddrinfo => "freeaddrinfo",
+                    CFn::GaiStrerror => "gai_strerror",
+                    CFn::CloneFile | CFn::CopyFile | CFn::CopyAlloc | CFn::CopyFree | CFn::CopyGet | CFn::ExePath | CFn::Confstr => "",
                 },
             },
             Os::Windows => match self {
                 Import::Printf => "printf", Import::Dprintf => "", Import::Exit => "exit",
                 Import::Setvbuf => "setvbuf",
                 Import::Snprintf => "snprintf", Import::Strtod => "strtod", Import::Fmod => "fmod",
+                Import::Floor => "floor", Import::Ceil => "ceil", Import::Trunc => "trunc", Import::Round => "round", Import::FmaF => "fmaf",
                 Import::C(f) => match f {
                     CFn::Stdin => "__acrt_iob_func", CFn::GetLine => "", CFn::Ferror => "ferror", CFn::Flush => "fflush",
                     CFn::Errno => "_errno", CFn::Stdout => "__acrt_iob_func", CFn::Fwrite => "fwrite", CFn::Signal => "signal", CFn::Strerror => "strerror",
@@ -447,17 +631,65 @@ impl Import {
                     CFn::Malloc => "malloc", CFn::Realloc => "realloc", CFn::Free => "free",
                     CFn::Memcpy => "memcpy", CFn::Memmove => "memmove", CFn::Memset => "memset", CFn::Memcmp => "memcmp",
                     CFn::Calloc => "calloc", CFn::Write => "_write", CFn::Exit => "exit", CFn::Strtod => "strtod",
-                    CFn::Asin => "asin", CFn::Acos => "acos", CFn::Atan => "atan", CFn::Sinh => "sinh", CFn::Cosh => "cosh", CFn::Tanh => "tanh",
+                    CFn::Asin => "asin", CFn::Acos => "acos", CFn::Atan => "atan", CFn::Sinh => "sinh", CFn::Cosh => "cosh", CFn::Tanh => "tanh", CFn::Asinh => "asinh", CFn::Acosh => "acosh",
                     CFn::Exp2 => "exp2", CFn::ExpM1 => "expm1", CFn::Ln1p => "log1p", CFn::Cbrt => "cbrt", CFn::Hypot => "hypot", CFn::Fma => "fma",
-                    CFn::Mmap => "VirtualAlloc",
+                    CFn::Mmap => "VirtualAlloc", CFn::PosixGetline => "",
                     CFn::Strtof => "strtof",
                     CFn::PowF => "powf", CFn::SinF => "sinf", CFn::CosF => "cosf", CFn::TanF => "tanf", CFn::Atan2F => "atan2f",
                     CFn::ExpF => "expf", CFn::LnF => "logf", CFn::Log2F => "log2f", CFn::Log10F => "log10f",
-                    CFn::AsinF => "asinf", CFn::AcosF => "acosf", CFn::AtanF => "atanf", CFn::SinhF => "sinhf", CFn::CoshF => "coshf", CFn::TanhF => "tanhf",
+                    CFn::AsinF => "asinf", CFn::AcosF => "acosf", CFn::AtanF => "atanf", CFn::SinhF => "sinhf", CFn::CoshF => "coshf", CFn::TanhF => "tanhf", CFn::AsinhF => "asinhf", CFn::AcoshF => "acoshf",
                     CFn::Exp2F => "exp2f", CFn::ExpM1F => "expm1f", CFn::Ln1pF => "log1pf", CFn::CbrtF => "cbrtf", CFn::HypotF => "hypotf",
+                    CFn::Abort => "abort",
+                    CFn::Socket => "socket",
+                    CFn::Bind => "bind",
+                    CFn::Listen => "listen",
+                    CFn::Accept => "accept",
+                    CFn::Connect => "connect",
+                    CFn::Shutdown => "shutdown",
+                    CFn::Setsockopt => "setsockopt",
+                    CFn::Getsockopt => "getsockopt",
+                    CFn::Getsockname => "getsockname",
+                    CFn::Getpeername => "getpeername",
+                    CFn::Recv => "recv",
+                    CFn::Send => "send",
+                    CFn::Recvfrom => "recvfrom",
+                    CFn::Sendto => "sendto",
+                    CFn::Getaddrinfo => "getaddrinfo",
+                    CFn::Freeaddrinfo => "freeaddrinfo",
+                    CFn::GaiStrerror => "gai_strerror",
+                    _ => "", // Darwin-only helpers.
                 },
             },
         }
+    }
+
+    /// True if this symbol lives in `libm.so.6` on Linux.
+    pub fn is_math(self) -> bool {
+        matches!(self, Import::Fmod | Import::Floor | Import::Ceil | Import::Trunc | Import::Round | Import::FmaF | Import::C(
+            CFn::Pow | CFn::Sin | CFn::Cos | CFn::Tan | CFn::Atan2 | CFn::Exp | CFn::Ln | CFn::Log2 | CFn::Log10
+            | CFn::Asin | CFn::Acos | CFn::Atan | CFn::Sinh | CFn::Cosh | CFn::Tanh | CFn::Asinh | CFn::Acosh
+            | CFn::Exp2 | CFn::ExpM1 | CFn::Ln1p | CFn::Cbrt | CFn::Hypot | CFn::Fma
+            | CFn::PowF | CFn::SinF | CFn::CosF | CFn::TanF | CFn::Atan2F | CFn::ExpF | CFn::LnF | CFn::Log2F | CFn::Log10F
+            | CFn::AsinF | CFn::AcosF | CFn::AtanF | CFn::SinhF | CFn::CoshF | CFn::TanhF | CFn::AsinhF | CFn::AcoshF
+            | CFn::Exp2F | CFn::ExpM1F | CFn::Ln1pF | CFn::CbrtF | CFn::HypotF
+        ))
+    }
+
+    /// True if this Linux import is optional and allowed to resolve to 0 via `dlsym`.
+    pub fn is_weak_linux(self) -> bool {
+        matches!(self, Import::C(CFn::ActionsCwdPtr))
+    }
+
+    /// True if Linux ELF executables resolve this import once at startup via `dlsym(RTLD_DEFAULT, name)`
+    /// (from `libdl.so.2` at baseline version) instead of a versioned `.dynsym` entry, so built
+    /// binaries get fast GLIBC_2.27/2.29 libm and optional GLIBC_2.29 `addchdir_np` while only
+    /// requiring baseline glibc symbols (zero warnings and full compatibility on glibc >= 2.17).
+    pub fn uses_linux_dlsym(self) -> bool {
+        matches!(self, Import::C(
+            CFn::ActionsCwdPtr
+            | CFn::Exp | CFn::Exp2 | CFn::Ln | CFn::Log2 | CFn::Pow
+            | CFn::ExpF | CFn::Exp2F | CFn::LnF | CFn::Log2F | CFn::PowF
+        ))
     }
 }
 
@@ -471,25 +703,230 @@ pub enum CFn { Pow, Sin, Cos, Tan, Atan2, Exp, Ln, Log2, Log10, Malloc, Realloc,
     Exit,
     /// strtod(text ending in NUL, 0): correctly rounded.
     Strtod,
-    Asin, Acos, Atan, Sinh, Cosh, Tanh, Exp2, ExpM1, Ln1p, Cbrt, Hypot, Fma, Argv, Getenv, Stdin, GetLine, Ferror, Flush, Errno,
+    Asin, Acos, Atan, Sinh, Cosh, Tanh, Asinh, Acosh, Exp2, ExpM1, Ln1p, Cbrt, Hypot, Fma, Argv, Getenv, Stdin, GetLine, Ferror, Flush, Errno,
     /// The stub returns the address of the stdout variable and changes only x0.
     Stdout, Fwrite, Signal, Strerror,
+    Fgetc, Ungetc,
     /// Only for the runtime.
+    Open,
+    Close,
+    Read,
+    Stat,
+    Fstat,
+    Lstat,
+    Mkdir,
+    Unlink,
+    Rmdir,
+    Rename,
+    Opendir,
+    Readdir,
+    Closedir,
+    Fchmod,
+    Chmod,
+    Realpath,
+    Readlink,
+    Linkat,
+    Lseek,
+    Ftruncate,
+    Fcntl,
+    ClockGetTime,
+    Nanosleep,
+    Environ,
+    Getcwd,
+    Chdir,
+    Spawn,
+    ActionsInit,
+    ActionsDrop,
+    ActionsDup,
+    ActionsClose,
+    ActionsCwd,
+    Wait,
+    Pipe,
+    Poll,
+    Kill,
+    Getpid,
+    Openat,
+    Unlinkat,
+    Fdopendir,
+    CloneFile,
+    CopyFile,
+    CopyAlloc,
+    CopyFree,
+    CopyGet,
+    AttrInit,
+    AttrDrop,
+    AttrDefault,
+    AttrFlags,
+    ExePath,
+    Confstr,
+    Abort,
     Mmap,
+    Isatty,
+    Socket,
+    Bind,
+    Listen,
+    Accept,
+    Connect,
+    Shutdown,
+    Setsockopt,
+    Getsockopt,
+    Getsockname,
+    Getpeername,
+    Recv,
+    Send,
+    Recvfrom,
+    Sendto,
+    Getaddrinfo,
+    Freeaddrinfo,
+    GaiStrerror,
     /// strtof(text ending in NUL, 0): correctly rounded to f32.
     Strtof,
     PowF, SinF, CosF, TanF, Atan2F, ExpF, LnF, Log2F, Log10F,
-    AsinF, AcosF, AtanF, SinhF, CoshF, TanhF, Exp2F, ExpM1F, Ln1pF, CbrtF, HypotF,
+    AsinF, AcosF, AtanF, SinhF, CoshF, TanhF, AsinhF, AcoshF, Exp2F, ExpM1F, Ln1pF, CbrtF, HypotF,
+    /// POSIX `getline(char **lineptr, size_t *n, FILE *stream) -> ssize_t` (Linux).
+    PosixGetline,
+    /// POSIX `fsync(int fd) -> int` (Linux).
+    Fsync,
+    /// Linux `syscall(long number, ...)` (avoids glibc >= 2.33 `stat`/`lstat`/`fstat` symbols).
+    Syscall,
+    /// POSIX `posix_spawn(pid, path, actions, attr, argv, envp) -> int` (Linux, no PATH search).
+    PosixSpawn,
+    /// POSIX `fork() -> pid_t` (Linux `Command::current_dir` fallback without glibc 2.29 `addchdir_np`).
+    Fork,
+    /// POSIX `dup2(oldfd, newfd) -> int` (Linux).
+    Dup2,
+    /// POSIX `execve(path, argv, envp) -> int` (Linux).
+    Execve,
+    /// POSIX `_exit(status)` (Linux child failure exit without flushing C stdio).
+    RawExit,
+    /// Weak pointer to `posix_spawn_file_actions_addchdir_np` (0 on glibc < 2.29).
+    ActionsCwdPtr,
+    /// Linux `pipe2(int pipefd[2], int flags) -> int` for atomic `O_CLOEXEC`.
+    Pipe2,
+    Accept4,
+    // Functions of Windows, see `CFn::windows`.
+    CreateFileW, ReadFile, WriteFile, CloseHandle, GetLastError, SetLastError, GetFileInformationByHandle,
+    GetFileInformationByHandleEx, SetFileInformationByHandle, SetFilePointerEx, FlushFileBuffers,
+    DuplicateHandle, GetCurrentProcess, CreateDirectoryW, RemoveDirectoryW, DeleteFileW, MoveFileExW,
+    CopyFileExW, FindFirstFileExW, FindNextFileW, FindClose, GetFinalPathNameByHandleW, CreateHardLinkW,
+    SetFileAttributesW, DeviceIoControl, GetFullPathNameW, GetCurrentDirectoryW, SetCurrentDirectoryW,
+    GetTempPathW, GetModuleFileNameW, GetModuleHandleW, FormatMessageW, GetConsoleMode, GetStdHandle,
+    GetFileType, GetEnvironmentVariableW, GetEnvironmentStringsW, FreeEnvironmentStringsW, CompareStringOrdinal,
+    CreateProcessW, WaitForSingleObject, WaitForMultipleObjects, GetExitCodeProcess, TerminateProcess,
+    CreateNamedPipeW, CreateEventW, ResetEvent, GetOverlappedResult, CancelIo, GetSystemDirectoryW,
+    GetWindowsDirectoryW, SetHandleInformation, WSAStartup, WSASocketW, WSADuplicateSocketW, WsSelect, WsClose,
+    WsBind, WsListen, WsAccept, WsConnect, WsShutdown, WsSetOption, WsGetOption, WsLocal, WsPeer, WsRecv, WsSend,
+    WsRecvFrom, WsSendTo, WsControl, WsLookup, WsLookupFree,
+    GetCommandLineW, CreateWaitableTimerExW, SetWaitableTimer, Sleep, QueryPerformanceFrequency, GetFileAttributesW,
 }
 impl CFn {
-    pub const ALL: [CFn; 65] = [
+    /// Does it do the same in every run, whatever is in files, variables or elsewhere? What is not known to does not. Standard
+    /// output and errors of a test always go to the same kind of place.
+    pub fn is_the_same_everywhere(self) -> bool {
+        use CFn::*;
+        matches!(self, Pow | Sin | Cos | Tan | Atan2 | Exp | Ln | Log2 | Log10 | Asin | Acos | Atan | Sinh | Cosh | Tanh | Exp2 | ExpM1
+            | Ln1p | Cbrt | Hypot | Fma | PowF | SinF | CosF | TanF | Atan2F | ExpF | LnF | Log2F | Log10F | AsinF | AcosF | AtanF
+            | SinhF | CoshF | TanhF | Exp2F | ExpM1F | Ln1pF | CbrtF | HypotF | Strtod | Strtof
+            | Malloc | Realloc | Calloc | Free | Mmap | Memcpy | Memmove | Memset | Memcmp
+            | Write | Fwrite | Stdout | Ferror | Flush | Isatty | Errno | Strerror | GaiStrerror | Signal | Close | Exit | RawExit | Abort
+            | WriteFile | GetStdHandle | GetConsoleMode | GetFileType | GetLastError | SetLastError | FormatMessageW | CloseHandle
+            | GetCurrentProcess | GetModuleHandleW | CompareStringOrdinal)
+    }
+    /// Where Windows has this function, its name there, and how many arguments it takes. Our code gives them all as
+    /// `usize`, up to six as they are and more in an array, and takes a `usize`, of which only the bits of the result count.
+    pub fn windows(self) -> Option<(Dll, &'static str, usize)> {
+        use Dll::*;
+        Some(match self {
+            CFn::CreateFileW => (Kernel32, "CreateFileW", 7), CFn::ReadFile => (Kernel32, "ReadFile", 5),
+            CFn::WriteFile => (Kernel32, "WriteFile", 5), CFn::CloseHandle => (Kernel32, "CloseHandle", 1),
+            CFn::GetLastError => (Kernel32, "GetLastError", 0), CFn::SetLastError => (Kernel32, "SetLastError", 1),
+            CFn::GetFileInformationByHandle => (Kernel32, "GetFileInformationByHandle", 2),
+            CFn::GetFileInformationByHandleEx => (Kernel32, "GetFileInformationByHandleEx", 4),
+            CFn::SetFileInformationByHandle => (Kernel32, "SetFileInformationByHandle", 4),
+            CFn::SetFilePointerEx => (Kernel32, "SetFilePointerEx", 4),
+            CFn::FlushFileBuffers => (Kernel32, "FlushFileBuffers", 1),
+            CFn::DuplicateHandle => (Kernel32, "DuplicateHandle", 7),
+            CFn::GetCurrentProcess => (Kernel32, "GetCurrentProcess", 0),
+            CFn::CreateDirectoryW => (Kernel32, "CreateDirectoryW", 2),
+            CFn::RemoveDirectoryW => (Kernel32, "RemoveDirectoryW", 1), CFn::DeleteFileW => (Kernel32, "DeleteFileW", 1),
+            CFn::MoveFileExW => (Kernel32, "MoveFileExW", 3), CFn::CopyFileExW => (Kernel32, "CopyFileExW", 6),
+            CFn::FindFirstFileExW => (Kernel32, "FindFirstFileExW", 6),
+            CFn::FindNextFileW => (Kernel32, "FindNextFileW", 2), CFn::FindClose => (Kernel32, "FindClose", 1),
+            CFn::GetFinalPathNameByHandleW => (Kernel32, "GetFinalPathNameByHandleW", 4),
+            CFn::CreateHardLinkW => (Kernel32, "CreateHardLinkW", 3),
+            CFn::SetFileAttributesW => (Kernel32, "SetFileAttributesW", 2),
+            CFn::DeviceIoControl => (Kernel32, "DeviceIoControl", 8),
+            CFn::GetFullPathNameW => (Kernel32, "GetFullPathNameW", 4),
+            CFn::GetCurrentDirectoryW => (Kernel32, "GetCurrentDirectoryW", 2),
+            CFn::SetCurrentDirectoryW => (Kernel32, "SetCurrentDirectoryW", 1),
+            CFn::GetTempPathW => (Kernel32, "GetTempPathW", 2),
+            CFn::GetModuleFileNameW => (Kernel32, "GetModuleFileNameW", 3),
+            CFn::GetModuleHandleW => (Kernel32, "GetModuleHandleW", 1),
+            CFn::FormatMessageW => (Kernel32, "FormatMessageW", 7),
+            CFn::GetConsoleMode => (Kernel32, "GetConsoleMode", 2), CFn::GetStdHandle => (Kernel32, "GetStdHandle", 1),
+            CFn::GetFileType => (Kernel32, "GetFileType", 1),
+            CFn::GetEnvironmentVariableW => (Kernel32, "GetEnvironmentVariableW", 3),
+            CFn::GetEnvironmentStringsW => (Kernel32, "GetEnvironmentStringsW", 0),
+            CFn::FreeEnvironmentStringsW => (Kernel32, "FreeEnvironmentStringsW", 1),
+            CFn::CompareStringOrdinal => (Kernel32, "CompareStringOrdinal", 5),
+            CFn::CreateProcessW => (Kernel32, "CreateProcessW", 10),
+            CFn::WaitForSingleObject => (Kernel32, "WaitForSingleObject", 2),
+            CFn::WaitForMultipleObjects => (Kernel32, "WaitForMultipleObjects", 4),
+            CFn::GetExitCodeProcess => (Kernel32, "GetExitCodeProcess", 2),
+            CFn::TerminateProcess => (Kernel32, "TerminateProcess", 2),
+            CFn::CreateNamedPipeW => (Kernel32, "CreateNamedPipeW", 8),
+            CFn::CreateEventW => (Kernel32, "CreateEventW", 4), CFn::ResetEvent => (Kernel32, "ResetEvent", 1),
+            CFn::GetOverlappedResult => (Kernel32, "GetOverlappedResult", 4), CFn::CancelIo => (Kernel32, "CancelIo", 1),
+            CFn::GetSystemDirectoryW => (Kernel32, "GetSystemDirectoryW", 2),
+            CFn::GetWindowsDirectoryW => (Kernel32, "GetWindowsDirectoryW", 2),
+            CFn::SetHandleInformation => (Kernel32, "SetHandleInformation", 3),
+            CFn::WSAStartup => (Ws2, "WSAStartup", 2), CFn::WSASocketW => (Ws2, "WSASocketW", 6),
+            CFn::WSADuplicateSocketW => (Ws2, "WSADuplicateSocketW", 3), CFn::WsSelect => (Ws2, "select", 5),
+            CFn::WsClose => (Ws2, "closesocket", 1), CFn::WsBind => (Ws2, "bind", 3),
+            CFn::WsListen => (Ws2, "listen", 2), CFn::WsAccept => (Ws2, "accept", 3),
+            CFn::WsConnect => (Ws2, "connect", 3), CFn::WsShutdown => (Ws2, "shutdown", 2),
+            CFn::WsSetOption => (Ws2, "setsockopt", 5), CFn::WsGetOption => (Ws2, "getsockopt", 5),
+            CFn::WsLocal => (Ws2, "getsockname", 3), CFn::WsPeer => (Ws2, "getpeername", 3),
+            CFn::WsRecv => (Ws2, "recv", 4), CFn::WsSend => (Ws2, "send", 4), CFn::WsRecvFrom => (Ws2, "recvfrom", 6),
+            CFn::WsSendTo => (Ws2, "sendto", 6), CFn::WsControl => (Ws2, "ioctlsocket", 3),
+            CFn::WsLookup => (Ws2, "getaddrinfo", 4), CFn::WsLookupFree => (Ws2, "freeaddrinfo", 1),
+            CFn::GetCommandLineW => (Kernel32, "GetCommandLineW", 0),
+            CFn::CreateWaitableTimerExW => (Kernel32, "CreateWaitableTimerExW", 4),
+            CFn::SetWaitableTimer => (Kernel32, "SetWaitableTimer", 6), CFn::Sleep => (Kernel32, "Sleep", 1),
+            CFn::QueryPerformanceFrequency => (Kernel32, "QueryPerformanceFrequency", 1),
+            CFn::GetFileAttributesW => (Kernel32, "GetFileAttributesW", 1),
+            _ => return None,
+        })
+    }
+    pub const ALL: [CFn; 231] = [
         CFn::Pow, CFn::Sin, CFn::Cos, CFn::Tan, CFn::Atan2, CFn::Exp, CFn::Ln, CFn::Log2, CFn::Log10,
         CFn::Malloc, CFn::Realloc, CFn::Free, CFn::Memcpy, CFn::Memmove, CFn::Memset, CFn::Memcmp,
         CFn::Calloc, CFn::Write, CFn::Exit, CFn::Strtod,
-        CFn::Asin, CFn::Acos, CFn::Atan, CFn::Sinh, CFn::Cosh, CFn::Tanh, CFn::Exp2, CFn::ExpM1, CFn::Ln1p, CFn::Cbrt, CFn::Hypot, CFn::Fma, CFn::Argv, CFn::Getenv, CFn::Stdin, CFn::GetLine, CFn::Ferror, CFn::Flush, CFn::Errno, CFn::Stdout, CFn::Fwrite, CFn::Signal, CFn::Strerror, CFn::Mmap,
+        CFn::Asin, CFn::Acos, CFn::Atan, CFn::Sinh, CFn::Cosh, CFn::Tanh, CFn::Asinh, CFn::Acosh, CFn::Exp2, CFn::ExpM1, CFn::Ln1p, CFn::Cbrt, CFn::Hypot, CFn::Fma, CFn::Argv, CFn::Getenv, CFn::Stdin, CFn::GetLine, CFn::Ferror, CFn::Flush, CFn::Errno, CFn::Stdout, CFn::Fwrite, CFn::Signal, CFn::Strerror, CFn::Fgetc, CFn::Ungetc, CFn::Open, CFn::Close, CFn::Read, CFn::Stat, CFn::Fstat, CFn::Lstat, CFn::Mkdir, CFn::Unlink, CFn::Rmdir, CFn::Rename, CFn::Opendir, CFn::Readdir, CFn::Closedir, CFn::Fchmod, CFn::Chmod, CFn::Realpath, CFn::Readlink, CFn::Linkat, CFn::Lseek, CFn::Ftruncate, CFn::Fcntl, CFn::ClockGetTime, CFn::Nanosleep, CFn::Environ, CFn::Getcwd, CFn::Chdir, CFn::Spawn, CFn::ActionsInit, CFn::ActionsDrop, CFn::ActionsDup, CFn::ActionsClose, CFn::ActionsCwd, CFn::Wait, CFn::Pipe, CFn::Poll, CFn::Kill, CFn::Getpid, CFn::Openat, CFn::Unlinkat, CFn::Fdopendir, CFn::CloneFile, CFn::CopyFile, CFn::CopyAlloc, CFn::CopyFree, CFn::CopyGet, CFn::AttrInit, CFn::AttrDrop, CFn::AttrDefault, CFn::AttrFlags, CFn::ExePath, CFn::Confstr, CFn::Abort, CFn::Mmap, CFn::Isatty,
+        CFn::Socket, CFn::Bind, CFn::Listen, CFn::Accept, CFn::Connect, CFn::Shutdown, CFn::Setsockopt, CFn::Getsockopt, CFn::Getsockname, CFn::Getpeername, CFn::Recv, CFn::Send, CFn::Recvfrom, CFn::Sendto, CFn::Getaddrinfo, CFn::Freeaddrinfo, CFn::GaiStrerror,
         CFn::Strtof,
         CFn::PowF, CFn::SinF, CFn::CosF, CFn::TanF, CFn::Atan2F, CFn::ExpF, CFn::LnF, CFn::Log2F, CFn::Log10F,
-        CFn::AsinF, CFn::AcosF, CFn::AtanF, CFn::SinhF, CFn::CoshF, CFn::TanhF, CFn::Exp2F, CFn::ExpM1F, CFn::Ln1pF, CFn::CbrtF, CFn::HypotF,
+        CFn::AsinF, CFn::AcosF, CFn::AtanF, CFn::SinhF, CFn::CoshF, CFn::TanhF, CFn::AsinhF, CFn::AcoshF, CFn::Exp2F, CFn::ExpM1F, CFn::Ln1pF, CFn::CbrtF, CFn::HypotF,
+        CFn::PosixGetline, CFn::Fsync, CFn::Syscall,
+        CFn::PosixSpawn, CFn::Fork, CFn::Dup2, CFn::Execve, CFn::RawExit,
+        CFn::ActionsCwdPtr, CFn::Pipe2, CFn::Accept4,
+        CFn::CreateFileW, CFn::ReadFile, CFn::WriteFile, CFn::CloseHandle, CFn::GetLastError, CFn::SetLastError,
+        CFn::GetFileInformationByHandle, CFn::GetFileInformationByHandleEx, CFn::SetFileInformationByHandle,
+        CFn::SetFilePointerEx, CFn::FlushFileBuffers, CFn::DuplicateHandle, CFn::GetCurrentProcess,
+        CFn::CreateDirectoryW, CFn::RemoveDirectoryW, CFn::DeleteFileW, CFn::MoveFileExW, CFn::CopyFileExW,
+        CFn::FindFirstFileExW, CFn::FindNextFileW, CFn::FindClose, CFn::GetFinalPathNameByHandleW,
+        CFn::CreateHardLinkW, CFn::SetFileAttributesW, CFn::DeviceIoControl, CFn::GetFullPathNameW,
+        CFn::GetCurrentDirectoryW, CFn::SetCurrentDirectoryW, CFn::GetTempPathW, CFn::GetModuleFileNameW,
+        CFn::GetModuleHandleW, CFn::FormatMessageW, CFn::GetConsoleMode, CFn::GetStdHandle, CFn::GetFileType,
+        CFn::GetEnvironmentVariableW, CFn::GetEnvironmentStringsW, CFn::FreeEnvironmentStringsW,
+        CFn::CompareStringOrdinal, CFn::CreateProcessW, CFn::WaitForSingleObject, CFn::WaitForMultipleObjects,
+        CFn::GetExitCodeProcess, CFn::TerminateProcess, CFn::CreateNamedPipeW, CFn::CreateEventW, CFn::ResetEvent,
+        CFn::GetOverlappedResult, CFn::CancelIo, CFn::GetSystemDirectoryW, CFn::GetWindowsDirectoryW,
+        CFn::SetHandleInformation, CFn::WSAStartup, CFn::WSASocketW, CFn::WSADuplicateSocketW, CFn::WsSelect,
+        CFn::WsClose, CFn::WsBind, CFn::WsListen, CFn::WsAccept, CFn::WsConnect, CFn::WsShutdown, CFn::WsSetOption,
+        CFn::WsGetOption, CFn::WsLocal, CFn::WsPeer, CFn::WsRecv, CFn::WsSend, CFn::WsRecvFrom, CFn::WsSendTo,
+        CFn::WsControl, CFn::WsLookup, CFn::WsLookupFree,
+        CFn::GetCommandLineW, CFn::CreateWaitableTimerExW, CFn::SetWaitableTimer, CFn::Sleep, CFn::QueryPerformanceFrequency, CFn::GetFileAttributesW,
     ];
     /// Parameter types and result. The results of Memcpy, Memmove and Memset
     /// repeat the first argument and are dropped. Only the sign of Memcmp's counts.
@@ -498,10 +935,10 @@ impl CFn {
         match self {
             CFn::Pow | CFn::Atan2 | CFn::Hypot => (&[F64, F64], F64),
             CFn::Fma => (&[F64, F64, F64], F64),
-            CFn::Sin | CFn::Cos | CFn::Tan | CFn::Exp | CFn::Ln | CFn::Log2 | CFn::Log10 | CFn::Asin | CFn::Acos | CFn::Atan | CFn::Sinh | CFn::Cosh | CFn::Tanh
+            CFn::Sin | CFn::Cos | CFn::Tan | CFn::Exp | CFn::Ln | CFn::Log2 | CFn::Log10 | CFn::Asin | CFn::Acos | CFn::Atan | CFn::Sinh | CFn::Cosh | CFn::Tanh | CFn::Asinh | CFn::Acosh
                 | CFn::Exp2 | CFn::ExpM1 | CFn::Ln1p | CFn::Cbrt => (&[F64], F64),
             CFn::PowF | CFn::Atan2F | CFn::HypotF => (&[F32, F32], F32),
-            CFn::SinF | CFn::CosF | CFn::TanF | CFn::ExpF | CFn::LnF | CFn::Log2F | CFn::Log10F | CFn::AsinF | CFn::AcosF | CFn::AtanF | CFn::SinhF | CFn::CoshF | CFn::TanhF
+            CFn::SinF | CFn::CosF | CFn::TanF | CFn::ExpF | CFn::LnF | CFn::Log2F | CFn::Log10F | CFn::AsinF | CFn::AcosF | CFn::AtanF | CFn::SinhF | CFn::CoshF | CFn::TanhF | CFn::AsinhF | CFn::AcoshF
                 | CFn::Exp2F | CFn::ExpM1F | CFn::Ln1pF | CFn::CbrtF => (&[F32], F32),
             CFn::Fwrite => (&[Usize, Usize, Usize, Usize], Usize),
             CFn::Signal => (&[I32, Usize], Usize),
@@ -519,8 +956,90 @@ impl CFn {
             CFn::Write => (&[I32, Usize, Usize], I64),
             CFn::Exit => (&[I32], Unit),
             CFn::Strtod => (&[Usize, Usize], F64),
+            CFn::Fgetc => (&[Usize], I32),
+            CFn::Ungetc => (&[I32, Usize], I32),
+            CFn::Open => (&[Usize, I32, I32], I32),
+            CFn::Close | CFn::Isatty => (&[I32], I32),
+            CFn::Read => (&[I32, Usize, Usize], I64),
+            CFn::Stat => (&[Usize, Usize], I32),
+            CFn::Fstat => (&[I32, Usize], I32),
+            CFn::Lstat => (&[Usize, Usize], I32),
+            CFn::Mkdir => (&[Usize, I32], I32),
+            CFn::Unlink => (&[Usize], I32),
+            CFn::Rmdir => (&[Usize], I32),
+            CFn::Rename => (&[Usize, Usize], I32),
+            CFn::Opendir => (&[Usize], Usize),
+            CFn::Readdir => (&[Usize], Usize),
+            CFn::Closedir => (&[Usize], I32),
+            CFn::Fchmod => (&[I32, I32], I32),
+            CFn::Chmod => (&[Usize, I32], I32),
+            CFn::Realpath => (&[Usize, Usize], Usize),
+            CFn::Readlink => (&[Usize, Usize, Usize], I64),
+            CFn::Linkat => (&[I32, Usize, I32, Usize, I32], I32),
+            CFn::Lseek => (&[I32, I64, I32], I64),
+            CFn::Ftruncate => (&[I32, I64], I32),
+            CFn::Fcntl => (&[I32, I32, Usize], I32),
+            CFn::ClockGetTime => (&[I32, Usize], I32),
+            CFn::Nanosleep => (&[Usize, Usize], I32),
+            CFn::Environ => (&[], Usize),
+            CFn::Getcwd => (&[Usize, Usize], Usize),
+            CFn::Chdir => (&[Usize], I32),
+            CFn::Spawn => (&[Usize, Usize, Usize, Usize, Usize, Usize], I32),
+            CFn::ActionsInit => (&[Usize], I32),
+            CFn::ActionsDrop => (&[Usize], I32),
+            CFn::ActionsDup => (&[Usize, I32, I32], I32),
+            CFn::ActionsClose => (&[Usize, I32], I32),
+            CFn::ActionsCwd => (&[Usize, Usize], I32),
+            CFn::Wait => (&[I32, Usize, I32], I32),
+            CFn::Pipe => (&[Usize], I32),
+            CFn::Poll => (&[Usize, U32, I32], I32),
+            CFn::Kill => (&[I32, I32], I32),
+            CFn::Getpid => (&[], I32),
+            CFn::Openat => (&[I32, Usize, I32], I32),
+            CFn::Unlinkat => (&[I32, Usize, I32], I32),
+            CFn::Fdopendir => (&[I32], Usize),
+            CFn::CloneFile => (&[I32, I32, Usize, I32], I32),
+            CFn::CopyFile => (&[I32, I32, Usize, I32], I32),
+            CFn::CopyAlloc => (&[], Usize),
+            CFn::CopyFree => (&[Usize], I32),
+            CFn::CopyGet => (&[Usize, I32, Usize], I32),
+            CFn::AttrInit => (&[Usize], I32),
+            CFn::AttrDrop => (&[Usize], I32),
+            CFn::AttrDefault => (&[Usize, Usize], I32),
+            CFn::AttrFlags => (&[Usize, I32], I32),
+            CFn::ExePath => (&[Usize, Usize], I32),
+            CFn::Confstr => (&[I32, Usize, Usize], Usize),
+            CFn::Abort => (&[], Unit),
+            CFn::Socket => (&[I32, I32, I32], I32),
+            CFn::Bind | CFn::Connect => (&[I32, Usize, U32], I32),
+            CFn::Listen | CFn::Shutdown => (&[I32, I32], I32),
+            CFn::Accept | CFn::Getsockname | CFn::Getpeername => (&[I32, Usize, Usize], I32),
+            CFn::Setsockopt => (&[I32, I32, I32, Usize, U32], I32),
+            CFn::Getsockopt => (&[I32, I32, I32, Usize, Usize], I32),
+            CFn::Recv | CFn::Send => (&[I32, Usize, Usize, I32], I64),
+            CFn::Recvfrom => (&[I32, Usize, Usize, I32, Usize, Usize], I64),
+            CFn::Sendto => (&[I32, Usize, Usize, I32, Usize, U32], I64),
+            CFn::Getaddrinfo => (&[Usize, Usize, Usize, Usize], I32),
+            CFn::Freeaddrinfo => (&[Usize], Unit),
+            CFn::GaiStrerror => (&[I32], Usize),
             CFn::Strtof => (&[Usize, Usize], F32),
             CFn::Mmap => (&[Usize, Usize, I32, I32, I32, I64], Usize),
+            CFn::PosixGetline => (&[Usize, Usize, Usize], I64),
+            CFn::Fsync => (&[I32], I32),
+            CFn::Syscall => (&[I64, Usize, Usize, Usize, Usize, Usize], I64),
+            CFn::PosixSpawn => (&[Usize, Usize, Usize, Usize, Usize, Usize], I32),
+            CFn::Fork => (&[], I32),
+            CFn::Dup2 => (&[I32, I32], I32),
+            CFn::Execve => (&[Usize, Usize, Usize], I32),
+            CFn::RawExit => (&[I32], Unit),
+            CFn::ActionsCwdPtr => (&[], Usize),
+            CFn::Pipe2 => (&[Usize, I32], I32),
+            CFn::Accept4 => (&[I32, Usize, Usize, I32], I32),
+            of_windows!() => {
+                const MOST: &[Ty] = &[Usize; 6];
+                let n = self.windows().unwrap().2;
+                (&MOST[..if n > 6 { 1 } else { n }], Usize)
+            }
         }
     }
     /// The result depends on the arguments alone and nothing else happens.
@@ -533,6 +1052,13 @@ pub enum Runtime {
     /// C-ABI program entry: makes stdout write out every finished line, like
     /// Rust's, calls `Target::Main`, returns 0.
     Start,
+    /// Standalone program entry when user code can allocate descriptors.
+    StartIo,
+    /// Look up a return PC without touching the stack. See pon_codegen.
+    FindSite,
+    FindCaller,
+    /// Resume at the landing pad for the return PC in LR.
+    Unwind,
     /// Internal; see pon_codegen. Prints to stderr
     /// `panicked at FILE:LINE:COL:\nMESSAGE\n`, then calls exit(101).
     Panic,
@@ -552,6 +1078,8 @@ pub enum Runtime {
     PrintBytes,
     /// Report a failed print, unless the descriptor is closed.
     PrintError,
+    /// Terminate with SIGABRT without flushing C stdio buffers.
+    Abort,
     /// `CFn::Malloc`, `Realloc` and `Free` of release builds; see `pon_codegen::heap`.
     Malloc, Realloc, Free,
     /// Internal; a part of `Malloc`. It stays the last one, see `COUNT`.
@@ -572,17 +1100,33 @@ pub enum Target {
     Str(u32),
     /// `CompiledFn::tables[n]` of the function holding the relocation.
     Table(u32),
-    /// Address of a u32 holding the 1-based source line of the `fn` keyword of
-    /// the function holding the relocation.
+    /// Address of two u32: the 1-based source line of the `fn` keyword of the function holding
+    /// the relocation, and how far behind this address the NUL-terminated name of its file stands.
     FnLine,
     /// The same for another function, which must be part of the program. Used
     /// for panics in inlined code.
     FnLineOf(SymId),
-    /// Address of the NUL-terminated source file name.
-    FileName,
     /// Address of `HEAP_SIZE` bytes that may be written, all 0 at the start. Only in programs with `Runtime::Malloc`.
     Heap,
+    /// Address of an 8-byte writable slot holding `argv` (Linux, initialized by `Runtime::Start`).
+    /// On Windows the start of `WIN_STATE` bytes that belong to the functions around those of the system.
+    Argv,
+    UnwindTable,
+    Panicking,
+    /// The 8 bytes that hold the address of a function of Windows.
+    Win(WinFn),
 }
+/// See `pon_codegen::shims_for`.
+pub const WIN_STATE: usize = 216 + 4096 + 8192 + 8 + 2 * 2732 + 3 * 1024 + 8;
+/// A library of Windows.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
+pub enum Dll { Kernel32, Ucrt, Ws2 }
+impl Dll {
+    pub fn file(self) -> &'static str { match self { Dll::Kernel32 => "kernel32.dll", Dll::Ucrt => "ucrtbase.dll", Dll::Ws2 => "ws2_32.dll" } }
+}
+/// A function of one of them.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
+pub struct WinFn { pub dll: Dll, pub name: &'static str }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum RelocKind {
@@ -639,19 +1183,32 @@ impl Code {
     }
 }
 
+/// The instruction after a tracked call, in bytes from the function entry.
+/// After inlining, the original caller still supplies the source line.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Caller { pub at: u32, pub func: SymId, pub pos: Pos }
+
 /// Position-independent machine code for one function. Immediates covered by a relocation are zero.
 #[derive(Clone, PartialEq, Eq, Debug, Default)]
-pub struct CompiledFn { pub code: Code, pub relocs: Vec<Reloc>, pub strs: Vec<Vec<u8>>, pub tables: Vec<Arc<Table>> }
+pub struct CompiledFn {
+    /// Byte offsets from function entry. Return PC and its cold continuation.
+    pub unwind: Vec<(u32, u32)>,
+    pub callers: Vec<Caller>,
+    /// For routines on x86-64 that have a frame only in a part of their code: from where to where, `u32::MAX` for the end.
+    pub frames: Vec<(u32, u32)>,
+    pub code: Code, pub relocs: Vec<Reloc>, pub strs: Vec<Vec<u8>>, pub tables: Vec<Arc<Table>> }
 
 /// Everything needed to lay out a program, in order.
 pub struct Program<'a> {
-    pub file_name: &'a str,
+    /// The names of the source files as panics show them, that of the program first.
+    pub files: Vec<&'a str>,
     pub funcs: Vec<ProgramFn<'a>>,
     pub runtime: &'a [(Runtime, CompiledFn)],
     /// Function that `Target::Main` refers to.
     pub main: SymId,
 }
-pub struct ProgramFn<'a> { pub sym: SymId, pub line: u32, pub code: &'a CompiledFn }
+/// `file`: a position in `Program::files`.
+pub struct ProgramFn<'a> { pub sym: SymId, pub file: u32, pub line: u32, pub code: &'a CompiledFn }
 
 // ---------------------------------------------------------------- Diagnostics
 

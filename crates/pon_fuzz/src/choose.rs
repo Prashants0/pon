@@ -350,7 +350,8 @@ impl Gen<'_> {
         let mut out: Vec<Case> = vec![];
         let mut all = self.p.choices(t);
         if all.is_empty() {
-            if t.is_int() && self.r.chance(50) {
+            // The numbers here end at `i128::MAX`, those of `u128` do not.
+            if t.is_int() && t != Ty::U128 && self.r.chance(50) {
                 let mut cuts: Vec<i128> = (0..1 + self.r.below(3)).map(|_| self.edge(t)).filter(|c| *c < t.max()).collect();
                 cuts.sort();
                 cuts.dedup();

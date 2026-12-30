@@ -107,3 +107,22 @@ ok | fn main() { let x = (return) as &mut i32; }
 ok | fn main() { loop { let x = (break) as &i32; } }
 ok | fn main() { let x = panic!("stop") as &i32; }
 type-mismatch | fn main() { let x: i32 = (return) as &i32; }
+// Panic locations use display columns, even in the gap before an item.
+ok | fn main() { let x = '😀'; panic!("wide"); }
+ok | fn main() { let s = "界é"; panic!("mixed"); }
+ok | fn main() {	let n = 1; panic!("tab"); }
+ok | fn other() { let x = '😀'; } fn main() { panic!("later"); }
+ok | fn main() { let ch = char::try_from('😀').unwrap_err(); }
+// A type alias gives a type another name but does not alias its constructor.
+not-a-function | struct X(i32); type T = X; fn main() { let x = T(1); }
+not-a-function | struct X(i32); type T = X; type A = T; fn main() { let x = A(1); }
+unknown-variant | struct X(i32); type T = X; fn main() { let T(n) = X(1); }
+not-a-value | struct X; type T = X; fn main() { let x = T; }
+not-a-value | struct X(i32); type T = X; fn main() { let f = T; }
+ok | struct X(i32); use X as T; fn main() { let T(n) = T(1); println!("{n}"); }
+ok | struct X { n: i32 } type T = X; fn main() { let T { n } = T { n: 1 }; println!("{n}"); }
+ok | enum X { A(i32) } type T = X; fn main() { let T::A(n) = T::A(1); println!("{n}"); }
+ok | fn row(v: &mut [u32], a: usize, b: usize, n: usize) { for i in 0..n { v[a+i] += v[b+i]; } } fn main() { let mut v = [1,2,3,4,5]; row(&mut v, 1, 0, 4); row(&mut v, usize::MAX, 0, 0); println!("{v:?}"); }
+ok | use std::cmp::Reverse; fn main() { let mut h = std::collections::BinaryHeap::new(); for x in [i64::MIN, i64::MAX, 0, 0] { for y in [0, 2, 1] { h.push(Reverse((x,y))); } } while let Some(Reverse(t)) = h.pop() { println!("{t:?}"); } }
+ok | fn main() { for n in [0usize,1,2,16,17,25,32,96,97] { let mut v: Vec<i64> = (0..n).map(|i| if i%3==0 { i64::MIN } else { i64::MAX-i as i64 }).collect(); v.sort_unstable(); println!("{n} {:?} {:?}",v.first(),v.last()); } }
+ok | fn main() { let mut a = [99i16, 3, -4, 5, -4, 10]; a[1..5].sort(); println!("{a:?}"); let mut b = [true,false,false,true]; b.sort_unstable(); println!("{b:?}"); }

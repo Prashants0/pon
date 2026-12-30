@@ -10,21 +10,21 @@ unknown-name | fn main() {\N struct P { x: i32 }\N let p = P { x: 1 }; println!(
 unknown-name | fn main() {\N struct P { x: i32 }\N let p = P { x: 1 }; println!("{}", p.x); }\Nfn q(p: &P) {}
 unknown-name | fn main() {\N struct P { x: i32 }\N let p = P { x: 1 }; println!("{}", p.x); }\Nfn q(p: Vec<P>) {}
 ok | fn main() {\N trait T {\N fn t(&self) -> i32;\N }\N impl T for i32 {\N fn t(&self) -> i32 { *self + 1 }\N }\N println!("{}", 5.t()); }
-unknown-name | fn main() {\N trait T {\N fn t(&self) -> i32;\N }\N impl T for i32 {\N fn t(&self) -> i32 { *self + 1 }\N }\N println!("{}", 5.t()); }\Nfn z() -> i32 { 5.t() }
-unknown-name | fn main() {\N trait T {\N fn t(&self) -> i32;\N }\N impl T for i32 {\N fn t(&self) -> i32 { *self + 1 }\N }\N println!("{}", 5.t()); }\Nfn z() -> i32 { i32::t(&5) }
-unknown-name | fn main() {\N trait T {\N fn t(&self) -> i32;\N }\N impl T for i32 {\N fn t(&self) -> i32 { *self + 1 }\N }\N println!("{}", 5.t()); }\Nfn z<X: T>(x: X) -> i32 { x.t() }
+unknown-method | fn main() {\N trait T {\N fn t(&self) -> i32;\N }\N impl T for i32 {\N fn t(&self) -> i32 { *self + 1 }\N }\N println!("{}", 5.t()); }\Nfn z() -> i32 { 5.t() }
+unknown-function | fn main() {\N trait T {\N fn t(&self) -> i32;\N }\N impl T for i32 {\N fn t(&self) -> i32 { *self + 1 }\N }\N println!("{}", 5.t()); }\Nfn z() -> i32 { i32::t(&5) }
+unknown-trait | fn main() {\N trait T {\N fn t(&self) -> i32;\N }\N impl T for i32 {\N fn t(&self) -> i32 { *self + 1 }\N }\N println!("{}", 5.t()); }\Nfn z<X: T>(x: X) -> i32 { x.t() }
 ok | fn a() -> i32 {\N const N: i32 = 5;\N N }\Nfn b() -> i32 {\N const N: i32 = 5;\N N + 1 }\Nfn main() { println!("{} {}", a(), b()); }
 unknown-name | fn a() -> i32 {\N const N: i32 = 5;\N N }\Nfn b() -> i32 {\N const N: i32 = 5;\N N + 1 }\Nfn main() { println!("{} {}", a(), N); }
 ok | fn a() -> i32 {\N const N: i32 = 5;\N N }\Nconst N: i32 = 5;\Nfn main() { println!("{} {}", a(), N); }
 ok | const N: i32 = 5;\Nfn a() -> i32 {\N const N: i32 = 5;\N N }\Nfn main() { println!("{} {}", a(), N); }
 ok | fn main() {\N use std::collections::HashMap;\N struct S { m: HashMap<i32, i32> }\N let s = S { m: HashMap::new() }; println!("{}", s.m.len()); }
-unknown-name | fn main() {\N use std::collections::HashMap;\N struct S { m: HashMap<i32, i32> }\N let s = S { m: HashMap::new() }; println!("{}", s.m.len()); }\Nfn q() { let m: HashMap<i32, i32> = HashMap::new(); }
+unknown-type | fn main() {\N use std::collections::HashMap;\N struct S { m: HashMap<i32, i32> }\N let s = S { m: HashMap::new() }; println!("{}", s.m.len()); }\Nfn q() { let m: HashMap<i32, i32> = HashMap::new(); }
 ok | fn main() {\N use std::collections::HashMap;\N fn s() -> usize { 1 }\N let m: HashMap<i32, i32> = HashMap::new(); println!("{}", m.len() + s()); }\Nfn q() { use std::collections::HashMap; let m: HashMap<i32, i32> = HashMap::new(); }
 ok | fn main() {\N use std::fmt::Write;\N fn s() -> String { let mut s = String::new(); write!(s, "x").unwrap(); s }\N println!("{}", s()); }
-unknown-name | fn main() {\N use std::fmt::Write;\N fn s() -> String { let mut s = String::new(); write!(s, "x").unwrap(); s }\N println!("{}", s()); }\Nfn q() { let mut s = String::new(); write!(s, "x").unwrap(); }
-unknown-name | fn main() {\N use std::fmt::Write;\N fn s() -> String { let mut s = String::new(); s.write_str("x").unwrap(); s }\N println!("{}", s()); }\Nfn q() { let mut s = String::new(); s.write_str("x").unwrap(); }
+missing-trait | fn main() {\N use std::fmt::Write;\N fn s() -> String { let mut s = String::new(); write!(s, "x").unwrap(); s }\N println!("{}", s()); }\Nfn q() { let mut s = String::new(); write!(s, "x").unwrap(); }
+unknown-method | fn main() {\N use std::fmt::Write;\N fn s() -> String { let mut s = String::new(); s.write_str("x").unwrap(); s }\N println!("{}", s()); }\Nfn q() { let mut s = String::new(); s.write_str("x").unwrap(); }
 ok | enum C { R, G }\Nfn main() {\N use C::*;\N fn s(c: C) -> i32 { match c { R => 1, G => 2 } }\N println!("{}", s(R) + s(G)); }
-unknown-name | enum C { R, G }\Nfn main() {\N use C::*;\N fn s(c: C) -> i32 { match c { R => 1, G => 2 } }\N println!("{}", s(R) + s(G)); }\Nfn q() -> C { R }
+unknown-variable | enum C { R, G }\Nfn main() {\N use C::*;\N fn s(c: C) -> i32 { match c { R => 1, G => 2 } }\N println!("{}", s(R) + s(G)); }\Nfn q() -> C { R }
 ok | fn outer<T: Copy>(x: T) -> T {\N fn id<T>(x: T) -> T { x }\N id(x) }\Nfn main() { println!("{}", outer(3)); }
 unknown-type | fn outer<T: Copy>(x: T) -> T {\N fn id(x: T) -> T { x }\N id(x) }\Nfn main() { println!("{}", outer(3)); }
 unsupported | struct T;\Nfn outer<T: Copy>(x: T) -> T {\N fn id(x: T) -> T { x }\N x }\Nfn main() { println!("{}", outer(3)); }
@@ -41,23 +41,23 @@ ok | fn main() { if true {\N fn f() {}\N f() } }
 ok | fn main() { fn f() {}\N f() }
 ok | use std::fmt;\Nfn main() {\N use std::fmt;\N struct A;\N impl fmt::Display for A {\N fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { f.write_str("A") }\N }\N println!("{A}"); }
 ok | fn main() {\N const A: [i32; 3] = [1, 2, 3];\N const P: (i32, i32) = (1, 2);\N println!("{} {}", A[1], P.1); }
-rust unsupported | fn f() -> i32 {\N struct Max;\N 1 }\Nfn main() { println!("{}", f()); struct Max { x: i32 } let m = Max { x: 1 }; println!("{}", m.x); }
+ok | fn f() -> i32 {\N struct Max;\N 1 }\Nfn main() { println!("{}", f()); struct Max { x: i32 } let m = Max { x: 1 }; println!("{}", m.x); }
 rust unknown-name | fn mk() -> impl std::fmt::Display {\N struct A;\N impl std::fmt::Display for A {\N fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.write_str("A") }\N }\N A }\Nfn main() { println!("{}", mk()); }
 ok | fn main() {\N #[allow(dead_code)]\N let x = 1; println!("{x}"); }
 type-mismatch | fn main() {\N fn f() { let x: i32 = "a"; }\N f() }
 ok | fn main() {\N fn f() { panic!("here") }\N f() }
 ok | fn main() {\N struct Stack<T> { items: Vec<T> }\N impl<T: Clone> Stack<T> {\N fn new() -> Self { Stack { items: vec![] } }\N fn push(&mut self, t: T) { self.items.push(t) }\N }\N let mut s = Stack::new(); s.push(1); println!("{}", s.items.len()); }
-unknown-name | fn main() {\N trait T {\N fn t(&self) -> i32;\N }\N impl T for i32 {\N fn t(&self) -> i32 { *self + 1 }\N }\N println!("{}", 5.t()); }\Nfn z() -> i32 { 5i32.t() }
-unknown-name | fn main() {\N trait T {\N fn t() -> i32;\N }\N impl T for i32 {\N fn t() -> i32 { 1 }\N }\N println!("{}", i32::t()); }\Nfn z() -> i32 { <i32 as T>::t() }
+unknown-method | fn main() {\N trait T {\N fn t(&self) -> i32;\N }\N impl T for i32 {\N fn t(&self) -> i32 { *self + 1 }\N }\N println!("{}", 5.t()); }\Nfn z() -> i32 { 5i32.t() }
+unknown-trait | fn main() {\N trait T {\N fn t() -> i32;\N }\N impl T for i32 {\N fn t() -> i32 { 1 }\N }\N println!("{}", i32::t()); }\Nfn z() -> i32 { <i32 as T>::t() }
 rust unknown-name | struct S;\Nfn main() {\N impl S {\N fn t() -> i32 { 1 }\N }\N println!("{}", S::t() + z()); }\Nfn z() -> i32 { S::t() }
 ok | fn main() { use std::collections::HashMap; let m: HashMap<i32, i32> = HashMap::new(); let v: Vec<HashMap<i32, i32>> = vec![m]; println!("{}", v.len()); }
 ok | fn main() { let k = 1; use std::collections::HashMap as M; let m: M<i32, i32> = M::new(); println!("{}", m.len() + k); }
-rust unsupported | struct A; struct B; fn main() { let a: B = B; use A as B; }
-rust unsupported | struct A(i32); fn main() { use A as B; let a: B = B(3); println!("{}", a.0); { let c: B = B(2); println!("{}", c.0); } }
-rust unsupported | struct A(i32); struct B; fn main() { { use A as B; let a: B = B(3); println!("{}", a.0); } let b: B = B; let _ = b; }
+ok | struct A; struct B; fn main() { let a: B = B; use A as B; }
+ok | struct A(i32); fn main() { use A as B; let a: B = B(3); println!("{}", a.0); { let c: B = B(2); println!("{}", c.0); } }
+ok | struct A(i32); struct B; fn main() { { use A as B; let a: B = B(3); println!("{}", a.0); } let b: B = B; let _ = b; }
 ok | fn main() { use std::fmt; let mut s = String::new(); use fmt::Write; write!(s, "x").unwrap(); let r: fmt::Result = Ok(()); println!("{s} {r:?}"); }
 ok | fn main() { use std::fmt; use fmt::Error; let r: Result<i32, Error> = Err(Error); println!("{r:?}"); }
-rust unsupported | struct A(i32); struct B(i32); impl A { fn n(&self) -> i32 { self.0 } } impl B { fn n(&self) -> i32 { -self.0 } } fn main() { use A as B; println!("{}", B(3).n()); }
+ok | struct A(i32); struct B(i32); impl A { fn n(&self) -> i32 { self.0 } } impl B { fn n(&self) -> i32 { -self.0 } } fn main() { use A as B; println!("{}", B(3).n()); }
 ok | fn main() { #[allow(unused_variables, clippy::all)] let x = 1; #[allow(unused)] #[allow(dead_code)] let y = 2; println!("a"); }
 unsupported | fn main() { #[allow(unused_variables] let x = 1; println!("a"); }
 unsupported | fn main() { #[allow] let x = 1; println!("a"); }

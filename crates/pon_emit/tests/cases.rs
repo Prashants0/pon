@@ -1,5 +1,6 @@
 //! Every operation on edge values, folded pairs of operations, and
 //! hand-written functions for conventions and limits.
+#![cfg(target_arch = "aarch64")]
 mod common;
 use common::load::{CLOBBER1, CLOBBER8, CLOBBER_F, CLOBBER_MIX, Image, Ran};
 use common::random::Rng;
@@ -531,7 +532,7 @@ fn both_tiers_together() {
         sym: SymId(0), locals: vec![Ty::I64, Ty::I32], param_count: 2, ret: Ty::U32,
         insts: vec![
             Inst::Get(pon_ir::Local(0)), Inst::Get(pon_ir::Local(1)), Inst::Cast { from: Ty::I64, to: Ty::I32, a: pon_ir::Value(0) },
-            Inst::Call { callee: SymId(1), args: vec![pon_ir::Value(1), pon_ir::Value(2)], ret: Ty::I32 },
+            Inst::Call { caller: Default::default(), callee: SymId(1), args: vec![pon_ir::Value(1), pon_ir::Value(2)].into(), ret: Ty::I32 },
             Inst::Cast { from: Ty::I32, to: Ty::U32, a: pon_ir::Value(3) },
         ],
         blocks: vec![pon_ir::Block { start: 0, end: 5, term: pon_ir::Term::Return(Some(pon_ir::Value(4))), loop_depth: 0 }],
@@ -1314,7 +1315,43 @@ fn carry_add_sub() {
 
 /// Seconds of processor time of this thread, so that a busy computer does not make a test fail.
 fn work() -> f64 {
-    unsafe extern "C" { fn clock_gettime_nsec_np(clock: u32) -> u64; }
-    const THREAD_CPUTIME: u32 = 16;
-    unsafe { clock_gettime_nsec_np(THREAD_CPUTIME) as f64 / 1e9 }
+    #[cfg(target_os = "macos")]
+    {
+        unsafe extern "C" { fn clock_gettime_nsec_np(clock: u32) -> u64; }
+        const THREAD_CPUTIME: u32 = 16;
+        unsafe { clock_gettime_nsec_np(THREAD_CPUTIME) as f64 / 1e9 }
+    }
+    #[cfg(target_os = "linux")]
+    {
+        #[repr(C)]
+        struct Timespec { tv_sec: i64, tv_nsec: i64 }
+        unsafe extern "C" { fn clock_gettime(clock: i32, tp: *mut Timespec) -> i32; }
+        const CLOCK_THREAD_CPUTIME_ID: i32 = 3;
+        let mut ts = Timespec { tv_sec: 0, tv_nsec: 0 };
+        unsafe { clock_gettime(CLOCK_THREAD_CPUTIME_ID, &mut ts); }
+        ts.tv_sec as f64 + ts.tv_nsec as f64 / 1e9
+    }
+}
+
+#[test]
+fn reversed_comparison_before_branch() {
+    for ty in [Ty::I32, Ty::U64, Ty::F64] {
+        for op in [CmpOp::Eq, CmpOp::Ne, CmpOp::Lt, CmpOp::Ge] {
+            let (mut b, p) = Builder::new(0, &[ty, ty], Ty::I32);
+            let lt = b.cmp(CmpOp::Lt, p[0], p[1]);
+            let n = b.cast(lt, Ty::I32);
+            let cond = b.cmp(op, p[1], p[0]);
+            let (yes, _) = b.block(&[], 0);
+            let (no, _) = b.block(&[], 0);
+            b.branch(cond, (yes, &[]), (no, &[]));
+            b.at(yes);
+            let v = b.bini(Add, n, 2, false);
+            b.ret(v);
+            b.at(no);
+            b.ret(n);
+            let vals = edges(ty);
+            let calls: Vec<_> = vals.iter().flat_map(|&x| vals.iter().map(move |&y| (0, vec![x, y]))).collect();
+            check(&[b.f], &calls);
+        }
+    }
 }

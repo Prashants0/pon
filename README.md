@@ -12,13 +12,17 @@ builds it with a code generator, an optimizer and a linker of its own. It does n
 - **Fast programs.** `--release` code runs about as fast as code from `clang -O2` and `rustc -O`.
 - **Errors for programs to read.** Each has a fixed code, an exact place and often an exact repair, as JSON if you like.
 
-> **Early version.** Pon works on Macs with Apple chips only, a program is one file, and parts of Rust are missing.
+> **Early version.** Pon works on Macs with Apple or Intel chips, on Linux and on Windows, a program is one file, and parts of Rust are missing.
 > It has known faults, among them a few programs that Rust refuses and Pon accepts. Do not use it for anything important yet.
 
 ## Start
 
-You need a Mac with an Apple chip (M1 or newer), [Rust](https://rustup.rs) 1.100 or newer, and Apple's
-command line tools (`xcode-select --install`). Rust is needed only to build Pon itself.
+You need [Rust](https://rustup.rs) 1.100 or newer to build Pon itself, and one of these:
+
+- a Mac with an Apple or 64-bit Intel chip and Apple's command line tools (`xcode-select --install`),
+- Linux on a 64-bit ARM or Intel/AMD computer, with glibc (Debian, Ubuntu, Fedora, Amazon Linux and others),
+- Windows 10 or newer on an Intel/AMD computer, with the C++ build tools that Rust asks for. Use `pon stop` before
+  you replace `pon.exe`: Windows refuses that while the background process runs.
 
 ```sh
 git clone https://github.com/Prashants0/pon
@@ -63,6 +67,8 @@ fn greets_by_name() {
 | `pon run --release hello.pon` | the same with optimized code |
 | `pon test hello.pon` | runs the `#[test]` functions |
 | `pon build --release hello.pon -o hello` | writes a program that runs without Pon |
+| `pon build --target x86_64-apple-darwin hello.pon -o hello` | writes a program for an Intel Mac (`aarch64-apple-darwin` for Apple silicon) |
+| `pon build --target aarch64-unknown-linux-gnu hello.pon -o hello` | writes a program for Linux, on a Mac too (`x86_64-unknown-linux-gnu` for Intel/AMD); `x86_64-pc-windows-msvc` for Windows |
 | `pon stop` | ends the background process |
 
 The first command starts a small background process that remembers what is compiled already, so only what you
@@ -101,11 +107,11 @@ An error with the code `unsupported` means that Rust has it but Pon does not yet
 
 | Works | Not yet |
 |---|---|
-| structs, enums, `match`, generics, traits, `dyn`, closures, iterators | macros of your own (`macro_rules!`) |
+| structs, enums, `match`, generics, traits, `dyn`, closures, iterators, `macro_rules!` | procedural macros |
 | ownership, borrowing and lifetimes, checked as in Rust | threads, `async`, `unsafe` |
 | `Vec`, `String`, `HashMap`, `BTreeMap`, `VecDeque`, `BinaryHeap`, `Rc`, `RefCell` | several files, packages |
-| all number types, formatting, `Result` and `?`, constants, modules in the file | `std::fs`, `std::time` |
-| arguments, standard input and output, tests | Linux, Windows, Intel, the web |
+| all number types, formatting, `Result` and `?`, constants, modules in the file | Windows on ARM |
+| files and folders, time, networking (TCP and UDP), other programs, arguments, standard input and output, tests | the web |
 
 Everything on the right is planned. A few things differ from Rust on purpose, for example that a panic runs no
 `drop`. [docs/GUIDE.md](docs/GUIDE.md) lists them, and what to write instead of what is missing.
@@ -139,7 +145,7 @@ hello.pon -> pon_front -> pon_ir -+-> pon_codegen ------------------------> pon_
 | `crates/pon_front` | reading, types, borrow checks, and the library, which is written in Pon |
 | `crates/pon_ir`, `pon_codegen` | the simple form of a program, and machine code from it in one pass |
 | `crates/pon_ssa`, `pon_opt`, `pon_emit` | the optimizer and its code generator, for `--release` |
-| `crates/pon_link` | writes executables, and loads code into memory |
+| `crates/pon_link` | writes executables for macOS, Linux and Windows, and loads code into memory |
 | `crates/pon_fuzz` | random programs that are compared with rustc, and speed tests |
 
 ## Work on Pon
@@ -148,7 +154,7 @@ hello.pon -> pon_front -> pon_ir -+-> pon_codegen ------------------------> pon_
 ./quick.sh                        # a quick sample of the tests, compared with rustc
 cargo test --workspace            # everything, which takes long
 python3 tools/suites.py 1/4       # one quarter of everything
-python3 tools/programs.py PON     # about 1,000 programs with the compiler PON and with rustc
+python3 tools/programs.py PON     # about 1,400 programs with the compiler PON and with rustc
 ```
 
 Every push runs all of this on GitHub, and random programs too. [programs/known.txt](programs/known.txt) lists the programs that
@@ -156,5 +162,10 @@ Pon is known to treat wrongly.
 
 The one rule that decides everything: Pon may refuse a program that Rust accepts, with a clear error, but it must never
 run one differently. If you find one, a small example in an issue helps most.
+
+## License
+
+[Apache License 2.0](LICENSE): you may use, change and share Pon, also in products that you sell, as long as the license and
+the notices stay with it.
 
 Made with [T3 Code](https://t3.codes).

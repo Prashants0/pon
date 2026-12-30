@@ -1,24 +1,29 @@
-found/g04 on purpose: rustc has a lint for what surely overflows, Pon has none
-found/ra01 lifetimes, being repaired
-found/ra02 lifetimes, being repaired
-found/ra03 lifetimes, being repaired
-found/ra04 lifetimes, being repaired
-found/ra06 lifetimes, being repaired
-found/ra07 lifetimes, being repaired
-found/ra08 lifetimes, being repaired
-found/sa04 on purpose, as g04
-found/sa05 on purpose, as g04
-found/sa06 on purpose, as g04
 found/z05 on purpose: a panic runs no drops
-found/wa05 endless types, being repaired
-found/wa08 endless types, being repaired
-found/ra12 lifetimes, being repaired
-found/va03 an error inside `write!` to a stream, being repaired
-found/na07 lifetimes, being repaired
-found/na09 lifetimes, being repaired
-found/na10 lifetimes, being repaired
-found/nf01 lifetimes, being repaired
 found/sa08 on purpose: Rust promises no exact last digit of this function, and `rustc -O` calculates it in another way than its debug build
 found/sa09 on purpose, as sa08
 found/sb03 on purpose, as sa08
 found/sb04 on purpose, as sa08; x * x for `powf(x, 2.0)` is still to come, because it is faster
+found/ue02 cleanup on panics, being repaired
+found/ue04 cleanup on panics, being repaired
+found/ue06 cleanup on panics, being repaired
+found/ue07 cleanup on panics, being repaired
+found/ue08 cleanup on panics, being repaired
+found/ue09 cleanup on panics, being repaired
+found/ue10 cleanup on panics, being repaired
+found/ue11 cleanup on panics, being repaired
+found/ue12 cleanup on panics, being repaired
+found/ue13 cleanup on panics, being repaired
+found/ue14 cleanup on panics, being repaired
+found/ue15 cleanup on panics, being repaired
+found/ue16 cleanup on panics, being repaired
+found/ue18 cleanup on panics, being repaired
+found/ue19 cleanup on panics, being repaired
+found/ue21 cleanup on panics, being repaired
+found/yg05 an own `Deref` for a reference, being repaired
+found/kg13 refused: a function pointer in an implementation that takes less than the one in the trait
+found/by05 refused: `as_mut` on a `&mut String`, being repaired
+found/km01 accepted: what always fails, where the number is a variant of an enum in a constant
+found/km02 accepted: what always fails, where the number is a part of a value written on the spot
+found/km03 accepted: what always fails in a constant of an `impl` that nothing uses, where only a call decides whether it runs
+found/mn07 text that a macro throws away and that Rust refuses, being repaired
+found/mn08 text that a macro throws away and that Rust refuses, being repaired

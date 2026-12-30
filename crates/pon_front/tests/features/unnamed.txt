@@ -1,0 +1,102 @@
+// `let _: T = place;` takes nothing, but for references and boxes of a `dyn`
+ok | fn main() { let s = String::from("hi"); let _: String = s; println!("{}", s); }
+ok | fn main() { let s = String::from("hi"); let _ = s; println!("{}", s); }
+ok | struct P { a: String, b: String } fn main() { let p = P { a: String::from("a"), b: String::from("b") }; let _: String = p.a; println!("{} {}", p.a, p.b); }
+ok | fn main() { let v = vec![String::from("a")]; let _: String = v[0]; println!("{}", v[0]); }
+ok | fn main() { let v = vec![String::from("a")]; let r = &v; let _: Vec<String> = *r; println!("{}", v[0]); }
+ok | fn main() { let s = String::from("hi"); let _: String = (s); println!("{}", s); }
+use-after-move | fn main() { let s = String::from("hi"); let _: String = { s }; println!("{}", s); }
+ok | fn main() { let s; let _: String = s; s = String::from("a"); println!("{}", s); }
+ok | fn main() { let s: String; let _ = s; s = String::from("a"); println!("{}", s); }
+ok | struct D(i32); impl Drop for D { fn drop(&mut self) { println!("d{}", self.0); } } fn main() { let s = D(1); let _: D = s; println!("x"); let _: D = D(2); println!("y"); }
+ok | fn main() { let s = String::from("hi"); let m = &mut String::from("x"); let _: String = *m; m.push('a'); println!("{} {}", s, m); }
+ok | fn main() { let mut s = String::from("hi"); let r = &mut s; let _: String = s; r.push('a'); println!("{}", s); }
+ok | fn main() { let mut s = String::from("hi"); let r = &mut s; let _ = s; r.push('a'); println!("{}", s); }
+ok | fn main() { let s = String::from("hi"); let t = s; let _: String = s; println!("{}", t); }
+ok | fn main() { let s = String::from("hi"); let t = s; let _ = s; println!("{}", t); }
+ok | fn main() { let mut s = String::from("hi"); let r = &mut s; let _: &mut String = r; r.push('a'); println!("{}", s); }
+ok | fn main() { let mut s = String::from("hi"); let r = &mut s; let _: &String = r; r.push('a'); println!("{}", s); }
+ok | fn main() { let b = Box::new(String::from("a")); let _: String = *b; println!("{}", b); }
+use-after-move | fn main() { let b: Box<i32> = Box::new(1); let _: Box<dyn std::fmt::Debug> = b; println!("{}", b); }
+ok | fn main() { let s = String::from("a"); let c = || { let _ = s; }; c(); println!("{}", s); }
+ok | fn main() { let s = String::from("a"); let c = || { let _: String = s; }; c(); println!("{}", s); }
+rust unsupported | fn main() { let s = String::from("a"); let c = move || { let _ = s; }; c(); println!("{}", s); }
+ok | fn main() { let q = Some(String::from("a")); match q { _ => {} } println!("{:?}", q); }
+ok | fn main() { let q = Some(String::from("a")); let c = || match q { _ => {} }; c(); println!("{:?}", q); }
+ok | fn main() { let q = (String::from("a"), 1); let (_, n) = q; println!("{:?} {}", q, n); }
+ok | fn main() { let q = (String::from("a"), 1); let (_, n): (String, i32) = q; println!("{:?} {}", q, n); }
+ok | fn main() { let q = Some(String::from("a")); if let _ = q { println!("i"); } println!("{:?}", q); }
+ok | fn main() { let q = Some(String::from("a")); if let Some(_) = q { println!("i"); } println!("{:?}", q); }
+ok | fn main() { let v = vec![String::from("a")]; match v[0] { _ => {} } println!("{:?}", v); }
+ok | fn main() { let v = vec![String::from("a")]; let r = &v; match *r { _ => {} } println!("{:?}", v); }
+ok | fn main() { let s = String::from("a"); let t = s; match s { _ => {} } println!("{}", t); }
+rust uninitialised | fn main() { let s: String; match s { _ => {} } }
+always-fails | fn main() { let a = [1, 2]; let i = 5; let _: i32 = a[i]; }
+ok | fn main() { let v = vec![1, 2]; let i = 5; let _: i32 = v[i]; println!("k"); }
+ok | fn main() { let s = String::from("hi"); _ = s; println!("{}", s); }
+ok | fn main() { let x: i32 = 5; let _: i32 = x; let _: i64 = x as i64; let _: &str = &String::from("a"); println!("{}", x); }
+use-after-move | fn main() { let mut s = String::from("hi"); let r = &mut s; let t = r; let _: &mut String = r; t.push('a'); }
+ok | fn main() { let mut s = String::from("hi"); let r = &mut s; let t = r; let _ = r; t.push('a'); println!("{}", s); }
+ok | struct W<'a>(&'a mut String); fn main() { let mut s = String::from("hi"); let r = W(&mut s); let t = r; let _: W = r; t.0.push('a'); println!("{}", s); }
+borrow-conflict | fn main() { let mut s = String::from("hi"); let r = &mut s; let t = &mut *r; let _: &mut String = r; t.push('a'); }
+ok | fn main() { let mut s = String::from("hi"); let r = &mut s; let t = &mut *r; let _ = r; t.push('a'); println!("{}", s); }
+borrowed-too-short | struct W<'a>(&'a str); fn main() { let s = String::from("a"); let w = W(&s); let _: W<'static> = w; }
+ok | struct W<'a>(&'a str); fn f<'a>(w: W<'a>) { let _: W<'a> = w; let _: W = w; println!("{}", w.0); } fn main() { f(W("a")); }
+wrong-lifetime | struct W<'a>(&'a str); fn f<'a, 'b>(w: W<'a>) { let _: W<'b> = w; } fn main() { f(W("a")); }
+ok | struct W<'a>(&'a str, String); fn f<'a, 'b: 'a>(w: W<'b>) { let _: W<'a> = w; println!("{}", w.1); } fn main() { f(W("a", String::from("b"))); }
+wrong-lifetime | use std::cell::Cell; struct W<'a>(Cell<&'a str>); fn f<'a, 'b: 'a>(w: W<'b>) { let _: W<'a> = w; } fn main() { f(W(Cell::new("a"))); }
+borrowed-too-short | fn main() { let w; { let s = String::from("a"); w = Some(&s); } let _: Option<&String> = w; }
+borrowed-too-short | fn main() { let w; { let s = String::from("a"); w = Some(&s); } let _ = w; }
+borrowed-too-short | struct W<'a>(&'a str, String); fn main() { let w; { let s = String::from("a"); w = W(&s, String::new()); } let _: W = w; }
+use-after-move | fn main() { let b = Box::new([1, 2]); let _: Box<[i32]> = b; println!("{:?}", b); }
+use-after-move | use std::rc::Rc; fn main() { let b = Rc::new(1); let _: Rc<dyn std::fmt::Debug> = b; println!("{:?}", b); }
+ok | use std::rc::Rc; fn main() { let b = Rc::new(1); let _: Rc<i32> = b; println!("{:?}", b); }
+ok | fn main() { let v = vec![1]; let _: Vec<_> = v; println!("{:?}", v); }
+ok | fn main() { let v = vec![Box::new(1)]; let _: Box<i32> = v[0]; println!("{:?}", v); }
+ok | struct D(i32); impl Drop for D { fn drop(&mut self) { println!("d{}", self.0); } } struct P { a: D, b: D } fn main() { let p = P { a: D(1), b: D(2) }; let _: D = p.a; let q = p.b; let _: D = p.a; println!("x{}", q.0); }
+ok | struct D(i32, String); impl Drop for D { fn drop(&mut self) { println!("d{}", self.0); } } impl std::ops::Index<i32> for D { type Output = String; fn index(&self, _: i32) -> &String { println!("i"); &self.1 } } fn main() { let d = D(1, String::from("q")); let _: String = d[0]; println!("e"); }
+ok | fn main() { let b: Box<Box<i32>> = Box::new(Box::new(1)); let _: Box<i32> = *b; println!("{}", b); }
+ok | fn main() { let s = String::from("a"); let r = &s; let _: String = *r; println!("{}", r); }
+ok | fn f() -> impl FnOnce() { let s = String::from("a"); move || { let _: String = s; } } fn main() { f()(); println!("x"); }
+rust unsupported | struct D(i32); impl Drop for D { fn drop(&mut self) { println!("d{}", self.0); } } fn main() { let d = D(1); let c = move || { let _ = d; println!("c"); }; c(); println!("e"); }
+rust unsupported | struct D(i32); impl Drop for D { fn drop(&mut self) { println!("d{}", self.0); } } fn main() { let d = D(1); { let c = move || { let _: D = d; println!("c"); }; c(); } println!("e"); }
+ok | fn main() { let t = (String::from("a"), 1); let _: (String, i32) = t; println!("{:?}", t); }
+ok | fn main() { let f = |x: i32| x + 1; let _: fn(i32) -> i32 = f; println!("{}", f(1)); }
+ok | fn main() { let mut a = [String::from("a"), String::from("b")]; let _: String = a[{ a[0].push('x'); 1 }]; println!("{:?}", a); }
+ok | fn main() { let n: Option<String> = None; let _: Option<String> = n; let _: Option<String> = n; println!("{:?}", n); }
+rust unsupported | static S: String = String::new(); fn main() { let _: String = S; println!("{}", S.len()); }
+rust unsupported | static S: String = String::new(); fn main() { let _ = S; println!("{}", S.len()); }
+ok | fn main() { let s = String::from("a"); let r = &s; let _: String = s; let _ = &r; println!("{}", r); }
+ok | fn f(s: String) { let _: String = s; println!("f"); } fn main() { f(String::from("a")); }
+ok | struct D(i32); impl Drop for D { fn drop(&mut self) { println!("d{}", self.0); } } fn main() { let s = D(1); let _: D = s; println!("x"); let _: D = s; println!("y"); drop(s); println!("z"); }
+ok | struct D(i32); impl Drop for D { fn drop(&mut self) { println!("d{}", self.0); } } fn main() { let t = (D(1), D(2)); let _: D = t.0; let (_, b): (D, D) = t; println!("x"); drop(b); println!("y"); }
+ok | struct D(i32); impl Drop for D { fn drop(&mut self) { println!("d{}", self.0); } } fn main() { let v = vec![D(1), D(2)]; let _: D = v[1]; println!("{}", v.len()); }
+ok | struct D(i32); impl Drop for D { fn drop(&mut self) { println!("d{}", self.0); } } fn mk() -> D { println!("mk"); D(7) } fn main() { let _: D = mk(); println!("a"); let _ = mk(); println!("b"); let _x: D = mk(); println!("c"); }
+ok | struct D(i32); impl Drop for D { fn drop(&mut self) { println!("d{}", self.0); } } fn main() { let v = vec![D(1)]; let i = 0; let _: D = v[i]; println!("n"); }
+ok | struct D(i32); impl Drop for D { fn drop(&mut self) { println!("d{}", self.0); } } fn main() { for i in 0..2 { let s = D(i); let _: D = s; println!("i{}", i); } let o = Some(D(9)); let _: Option<D> = o; if let Some(d) = o { println!("o{}", d.0); } }
+use-after-move | fn main() { let s = String::from("a"); let r: &String = &s; let _: &str = r; let _: String = s; println!("{s}"); let b: Box<dyn std::fmt::Debug> = Box::new(1); let _: Box<dyn std::fmt::Debug> = b; println!("{:?}", b); }
+ok | fn f(s: String) -> String { let _: String = s; s } fn main() { println!("{}", f(String::from("q"))); let a = [1, 2]; let _: [i32; 2] = a; let _: &[i32] = &a; println!("{:?}", a); }
+ok | use std::fmt::Debug; fn main() { let b: Box<dyn Debug> = Box::new(1); let _ = b; println!("{:?}", b); }
+use-after-move | use std::fmt::Debug; fn main() { let b: Box<dyn Debug> = Box::new(1); let _: Box<dyn Debug> = b; println!("{:?}", b); }
+use-after-move | use std::fmt::Debug; use std::rc::Rc; fn main() { let b: Rc<dyn Debug> = Rc::new(1); let _: Rc<dyn Debug> = b; println!("{:?}", b); }
+ok | use std::fmt::Debug; fn main() { let b: Vec<Box<dyn Debug>> = vec![Box::new(1)]; let _: Vec<Box<dyn Debug>> = b; println!("{:?}", b); }
+ok | use std::fmt::Debug; fn main() { let b: Option<Box<dyn Debug>> = Some(Box::new(1)); let _: Option<Box<dyn Debug>> = b; println!("{:?}", b); }
+ok | fn main() { let b: Box<[i32]> = vec![1].into_boxed_slice(); let _: Box<[i32]> = b; println!("{:?}", b); }
+ok | fn main() { let b: Box<str> = "a".into(); let _: Box<str> = b; println!("{:?}", b); }
+ok | fn main() { let b: Box<i32> = Box::new(1); let _: Box<i32> = b; println!("{:?}", b); }
+use-after-move | use std::fmt::Debug; fn main() { let b: Box<i32> = Box::new(1); let _: Box<dyn Debug> = b; println!("{:?}", b); }
+use-after-move | fn main() { let b: Box<dyn Fn() -> i32> = Box::new(|| 1); let _: Box<dyn Fn() -> i32> = b; println!("{:?}", b()); }
+ok | use std::fmt::Debug; use std::cell::RefCell; use std::rc::Rc; fn main() { let b: Rc<RefCell<i32>> = Rc::new(RefCell::new(1)); let _: Rc<RefCell<i32>> = b; println!("{:?}", b); }
+ok | fn i(x: i32) -> i32 { x } fn main() { let s = String::from("a"); let c = move || s.len(); let _: fn(i32) -> i32 = i; let _ = c; println!("{}", c()); }
+borrow-conflict | fn main() { let b = (String::from("a"), 1); let _: (String, i32) = b; let _: String = b.0; println!("{:?}", b); let mut x = vec![1]; let y = &mut x; let _: &mut Vec<i32> = y; y.push(1); let z = &mut *y; let _: &mut Vec<i32> = y; z.push(1); }
+ok | fn main() { let mut x = vec![1]; let z = &mut x; let _: Vec<i32> = x; z.push(1); }
+ok | fn main() { let x = Some(String::from("a")); let y = &x; let _: Option<String> = *y; println!("{:?}", y); }
+ok | fn g<T>(t: T) -> T { let _: T = t; t } fn main() { println!("{}", g(String::from("a"))); }
+borrow-conflict | fn main() { let mut x = vec![1]; let z = &x; x.push(1); let _: &Vec<i32> = z; }
+borrow-conflict | fn main() { let mut x = vec![1]; let z = (&x, 1); x.push(1); let _: (&Vec<i32>, i32) = z; }
+borrow-conflict | fn main() { let mut x = vec![1]; let z = (&x, 1); x.push(1); let _ = z; }
+borrowed-too-short | fn main() { let z; { let x = 1; z = (&x, 1); } let _: (&i32, i32) = z; }
+borrowed-too-short | fn f<'a>(x: (&'a i32, i32)) { let _: (&'static i32, i32) = x; } fn main() { f((&1, 1)); }
+borrowed-too-short | fn main() { let x = 1; let z = (&x, 1); let _: (&'static i32, i32) = z; }
+borrowed-too-short | struct S<'a>(&'a i32); fn main() { let x = 1; let z = S(&x); let _: S<'static> = z; }
+ok | fn main() { let x: String; let _: String = x; }

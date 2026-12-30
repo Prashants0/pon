@@ -114,13 +114,13 @@ impl Builder {
         self.push(Inst::Cmp { op, ty, a, b })
     }
     pub fn call(&mut self, callee: u32, args: Vec<Value>, ret: Ty) -> Value {
-        self.push(Inst::Call { callee: SymId(callee), args, ret })
+        self.push(Inst::Call { caller: Default::default(), callee: SymId(callee), args: args.into(), ret })
     }
     /// The same through the address of the function, `off` bytes further, which is 0.
     pub fn call_at(&mut self, callee: u32, mut args: Vec<Value>, ret: Ty, off: Option<Value>) -> Value {
         let at = self.push(Inst::FnAddr(SymId(callee)));
         args.push(match off { Some(off) => self.bin(BinOp::Add, Ty::Usize, at, off, false), None => at });
-        self.push(Inst::CallAt { args, ret })
+        self.push(Inst::CallAt { args: args.into(), ret })
     }
     pub fn ret(&mut self, v: Value) { self.end(Term::Return(Some(v))); }
     pub fn branch(&mut self, cond: Value, then: BlockId, els: BlockId) { self.end(Term::Branch { cond, then, els }); }
@@ -158,8 +158,8 @@ impl Builder {
                     Inst::Not { ty, a } => Inst::Not { ty, a: v(a) },
                     Inst::Neg { ty, a, trap, pos } => Inst::Neg { ty, a: v(a), trap, pos },
                     Inst::Cast { from, to, a } => Inst::Cast { from, to, a: v(a) },
-                    Inst::Call { callee, args, ret } => {
-                        Inst::Call { callee, args: args.into_iter().map(v).collect(), ret }
+                    Inst::Call { callee, args, ret, caller } => {
+                        Inst::Call { caller, callee, args: args.into_iter().map(v).collect(), ret }
                     }
                     Inst::CallAt { args, ret } => Inst::CallAt { args: args.into_iter().map(v).collect(), ret },
                     Inst::Atomic { op, ty, args } => Inst::Atomic { op, ty, args: args.into_iter().map(v).collect() },
@@ -203,8 +203,14 @@ pub fn disassemble(c: &CompiledFn) -> String {
     std::fs::create_dir_all(&dir).unwrap();
     let (src, obj) = (dir.join("t.s"), dir.join("t.o"));
     std::fs::write(&src, c.code.arm64().iter().map(|w| format!(".long {w:#x}\n")).collect::<String>()).unwrap();
-    let _ = Command::new("as").args(["-arch", "arm64", "-o"]).arg(&obj).arg(&src).output();
-    let dump = Command::new("otool").args(["-tv", "-X"]).arg(&obj).output().unwrap();
+    let mut cmd = Command::new("as");
+    if cfg!(target_os = "macos") { cmd.args(["-arch", "arm64"]); }
+    let _ = cmd.arg("-o").arg(&obj).arg(&src).output();
+    let dump = if cfg!(target_os = "macos") {
+        Command::new("otool").args(["-tv", "-X"]).arg(&obj).output().unwrap()
+    } else {
+        Command::new("objdump").args(["-d"]).arg(&obj).output().unwrap()
+    };
     let _ = std::fs::remove_dir_all(&dir);
     let mut text = String::new();
     for (n, line) in String::from_utf8_lossy(&dump.stdout).lines().enumerate() {
