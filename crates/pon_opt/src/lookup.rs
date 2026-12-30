@@ -5,7 +5,7 @@
 use crate::cfg::*;
 use crate::hoist::limits;
 use crate::walk::{Range, plain};
-use pon_ir::table::{Plan, Test, Tree, is_dense, plan};
+use pon_ir::table::{Plan, Test, Tree, is_dense, is_sparse, plan};
 use pon_ir::{BinOp, CmpOp, Table, Ty};
 use pon_ssa::interp::mask;
 use pon_ssa::{Block, BlockId, Edge, Func, Node, Op, Term, Value};
@@ -83,9 +83,13 @@ pub fn lookup(f: &mut Func, range: &[Range]) -> bool {
             }
             i += 1;
         }
-        let new = if tests.len() + 1 < FEW { None } else { choose(f, &place, &tests, of, range) };
+        let mut borders = vec![];
+        let new = if tests.len() + 1 < FEW { None } else { choose(f, &place, &tests, &mut borders, of, range) };
         for t in &tests[1..] { place[t.0] = NONE }
-        let Some(Choice { from, rows, check, to, args, other }) = new else { for i in tree.as_bad() { as_bad[tests[i].0] = true } continue };
+        let Some(Choice { from, rows, check, to, args, other }) = new else {
+            for i in tree.as_bad(is_sparse(FEW, first.bits, &borders)) { as_bad[tests[i].0] = true }
+            continue;
+        };
         changed = true;
         for t in &tests[1..] {
             let mut nodes = std::mem::take(&mut f.blocks[t.0].nodes);
@@ -116,7 +120,7 @@ struct Choice {
     other: Option<Edge>,
 }
 
-fn choose(f: &Func, place: &[u32], tests: &[(usize, Test)], of: Value, range: &[Range]) -> Option<Choice> {
+fn choose(f: &Func, place: &[u32], tests: &[(usize, Test)], borders: &mut Vec<u64>, of: Value, range: &[Range]) -> Option<Choice> {
     let bits = tests[0].1.bits;
     let edge = |(b, k): (usize, bool)| { let Term::Branch { then, els, .. } = &f.blocks[b].term else { unreachable!() }; if k { then } else { els } };
     let go = |n: u64| {
@@ -130,9 +134,8 @@ fn choose(f: &Func, place: &[u32], tests: &[(usize, Test)], of: Value, range: &[
     let at = |e: (usize, bool)| end(f, edge(e));
     let bit = |v: Value| match f.node(v).op { Op::Const(c) => Some(c), _ => None };
     let same = |a: (usize, bool), b: (usize, bool)| { let (a, b) = (at(a), at(b)); a == b || a.0 == b.0 && a.1.iter().zip(b.1).all(|(a, b)| a == b || bit(*a).is_some() && bit(*a) == bit(*b)) };
-    let mut borders = vec![];
-    for (_, t) in tests { t.borders(&mut borders) }
-    let Plan { mut from, to: mut ends, other } = plan(FEW, bits, &mut borders, go, same)?;
+    for (_, t) in tests { t.borders(borders) }
+    let Plan { mut from, to: mut ends, other } = plan(FEW, bits, borders, go, same)?;
     // Where the number cannot be outside, or only a little, every number has a row.
     let mut check = true;
     if let Some((lo, hi)) = limits(range, of) && is_dense(hi.wrapping_sub(lo) as u64, tests.len()) {
