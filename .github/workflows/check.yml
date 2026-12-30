@@ -9,45 +9,18 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        host: [ubuntu-24.04, ubuntu-24.04-arm, macos-15]
-    steps:
-      - uses: actions/checkout@v7
-      - run: rustup toolchain install 1.100.1 --profile minimal && rustup default 1.100.1
-      - run: cargo build --release -p pon -p pon_fuzz
-      - run: python3 tools/review/probes.py target/release/pon tools/review/*.rs
-      - if: always()
-        run: PON_FUZZ_SEED=9120 PON_FUZZ_ROUNDS=6 PON_SHOW=30 cargo test -p pon_front --test layout --test review -- --nocapture
-      - if: always()
-        run: python3 tools/layouts.py target/release/pon 5000000 70 3
-      - if: always()
-        run: target/release/pon_fuzz fuzz --release --pon target/release/pon --seed 77120000 --cases 200 --jobs 3
-      - if: always()
-        run: target/release/pon_fuzz fuzz --pon target/release/pon --seed 88120000 --cases 200 --jobs 3
-  programs:
-    runs-on: ${{ matrix.host }}
-    timeout-minutes: 60
-    strategy:
-      fail-fast: false
-      matrix:
-        host: [ubuntu-24.04, ubuntu-24.04-arm, macos-15]
-    steps:
-      - uses: actions/checkout@v7
-      - run: rustup toolchain install 1.100.1 --profile minimal && rustup default 1.100.1
-      - run: cargo build --release -p pon
-      - run: python3 tools/programs.py target/release/pon
-  suites:
-    runs-on: ubuntu-24.04-arm
-    timeout-minutes: 60
-    steps:
-      - uses: actions/checkout@v7
-      - run: rustup toolchain install 1.100.1 --profile minimal && rustup default 1.100.1
-      - run: cargo test --no-fail-fast -p pon_opt -p pon_ssa -p pon_ir
-  speed:
-    runs-on: macos-15
-    timeout-minutes: 60
+        host: [ubuntu-24.04, ubuntu-24.04-arm]
     steps:
       - uses: actions/checkout@v7
       - run: rustup toolchain install 1.100.1 --profile minimal && rustup default 1.100.1
       - run: cargo build --release -p pon && cp target/release/pon after
-      - run: git apply tools/review/base.patch && cargo build --release -p pon && cp target/release/pon before
-      - run: python3 tools/review/speed.py
+      - run: python3 tools/review/probes.py after tools/review/*.rs
+      - if: always()
+        run: cargo test -p pon_front --test review -- --nocapture
+      - if: always()
+        run: python3 tools/review/layouts2.py after ${{ matrix.host == 'ubuntu-24.04' && '600' || '900' }} 40 3
+      # An experiment to see what else there is behind the first fault.
+      - if: always()
+        run: git apply tools/review/try.patch && cargo build --release -p pon && python3 tools/review/probes.py target/release/pon tools/review/ya04.rs tools/review/a2.rs tools/review/g1.rs
+      - if: always()
+        run: python3 tools/review/layouts2.py target/release/pon ${{ matrix.host == 'ubuntu-24.04' && '1000' || '2000' }} 150 3

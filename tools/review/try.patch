@@ -1,0 +1,12 @@
+diff --git a/crates/pon_front/src/lower/tag.rs b/crates/pon_front/src/lower/tag.rs
+index 10dd01817..3ea942036 100644
+--- a/crates/pon_front/src/lower/tag.rs
++++ b/crates/pon_front/src/lower/tag.rs
+@@ -207,6 +207,7 @@ impl Lower<'_, '_, '_> {
+     fn store_if(&mut self, cond: Value, from: Place, to: Place, ty: Ty) {
+         // An address only lies over other ones, and stays one: see `Shape::kept`.
+         let bits = match ty.size() { _ if ty == Ty::Usize => ty, 1 => Ty::U8, 2 => Ty::U16, 4 => Ty::U32, _ => Ty::U64 };
++        let (ty, bits) = match from { Place::Locals(l) if ty == Ty::Bool && self.is_wider(l) => (Ty::U8, Ty::U8), _ => (ty, bits) };
+         let mut v = self.load(from, ty);
+         if ty.is_float() {
+             self.slots.push(Slot { size: ty.size(), align: ty.size() });

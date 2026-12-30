@@ -1,6 +1,6 @@
 // uninhabited, zero-size, single variants, reprs, casts, big discriminants
 use std::cmp::Ordering; use std::convert::Infallible; use std::collections::*;
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)] enum Void {}
+type Void = Infallible;
 #[derive(Debug, Clone, PartialEq)] enum One { A(u32, bool) }
 #[derive(Debug, Clone, PartialEq)] enum Un { A(u32), B(Void), C(Void, u64), D }
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)] #[repr(u8)] enum R8 { A = 3, B = 255, C = 0 }

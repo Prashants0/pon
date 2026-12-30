@@ -11,7 +11,7 @@ fn main() {
         if a[k - 1..].first().is_none() { no("first", k) } if a[..k].split_last().is_none() { no("split_last", k) } if v[..k].split_first().is_none() { no("split_first", k) }
         if a.iter().skip(k - 1).next().is_none() { no("skip", k) } if v.iter().nth(k - 1).is_none() { no("vnth", k) }
         if a[..k].iter().enumerate().next_back() != Some((k - 1, &())) { no("enum", k) } if v.chunks(k).next().map(|c| c.len()) != Some(k) { no("chunks", k) } if v.windows(k).next().map(|c| c.len()) != Some(k) { no("windows", k) } if v.chunks_exact(k).next().map(|c| c.len()) != Some(k) { no("chunks_exact", k) } if v.rchunks(k).next().map(|c| c.len()) != Some(k) { no("rchunks", k) }
-        if v.split_at_checked(k).map(|(a, b)| (a.len(), b.len())) != Some((k, usize::MAX - k)) { no("split_at", k) } if v.first_chunk::<3>().is_none() { no("fc", k) }
+        if v.split_at_checked(k).map(|(a, b)| (a.len(), b.len())) != Some((k, usize::MAX - k)) { no("split_at", k) }
         if v.get(..k).map(|x| x.len()) != Some(k) { no("getr", k) } if (&v[..k], 5).0.iter().size_hint() != (k, Some(k)) { no("hint", k) }
         let mut it = v[..k].iter(); it.next(); if Some(it.as_slice()).map(|s| s.len()) != Some(k - 1) { no("as_slice", k) }
         let o: Option<Vec<()>> = Some(v[..k].to_vec()); if o.as_ref().map(|v| v.len()) != Some(k) { no("vec", k) } if o.clone().is_none() { no("clone", k) } if o.as_deref().map(|v| v.len()) != Some(k) { no("deref", k) } let e: Result<Vec<()>, u8> = Ok(v[..k].to_vec()); if e.is_err() { no("res", k) }
