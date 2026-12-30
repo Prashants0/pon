@@ -1,4 +1,5 @@
 found/sa08 on purpose: Rust promises no exact last digit of this function, and `rustc -O` calculates it in another way than its debug build
+found/sa09 only on a Mac: on purpose, as sa08; `rustc -O` takes sin and cos of one number from one call there
 found/sb03 on purpose, as sa08
 found/sb04 on purpose, as sa08; x * x for `powf(x, 2.0)` is still to come, because it is faster
 found/kg13 refused: a function pointer in an implementation that takes less than the one in the trait

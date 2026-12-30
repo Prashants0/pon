@@ -107,6 +107,7 @@ for name, what, why in results:
     if wrong and name in known: print('known   ', name, what, '|', known[name])
     elif wrong: bad += 1; print('WRONG   ', name, what, '|', why)
     elif what == 'refused' and name in known and known[name].startswith('refused:'): print('known   ', name, what, '|', known[name])
+    elif known.get(name, '').startswith('only on a Mac') and sys.platform != 'darwin': pass
     elif name in known: print('repaired', name, '- take it out of known.txt')
 print(f'part {part} of {of}: {count}, {bad} new faults, {time.time() - began:.0f} s')
 sys.exit(bad > 0)
