@@ -14,11 +14,32 @@ impl std::ops::Add for Num {
 }
 fn twice<T: ReadN, F: Fn(i32) -> i32>(x: &T, f: F) -> i32 { f(f(x.read())) }
 fn erased(x: &dyn ReadN) -> i32 { x.read() }
+struct Trace { left: i32, exact: bool }
+impl Iterator for Trace {
+    type Item = i32;
+    fn next(&mut self) -> Option<i32> {
+        print!("n{}", self.left);
+        if self.left == 0 { return None }
+        self.left -= 1;
+        Some(self.left)
+    }
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        let n = self.left as usize;
+        print!("h{n}");
+        if self.exact { (n, Some(n)) } else { (0, None) }
+    }
+}
+impl Drop for Trace { fn drop(&mut self) { print!("d{}", self.left); } }
+fn trace(x: i32) -> Trace { Trace { left: x & 15, exact: x & 16 != 0 } }
 "#;
 
 const STAGES: &[&str] = &[
     "twice(&Num(x), move |z| z.wrapping_add(k))",
     "erased(&(Num(x) + Num(k)))",
+    "{ let a: Vec<_> = trace(x).skip((k & 3) as usize).take(9).collect(); a.iter().sum::<i32>() }",
+    "{ let mut v = Vec::with_capacity((k & 7) as usize); v.extend(trace(x).map(|n| n ^ k)); v.into_iter().fold(0, |s, n| s ^ n) }",
+    "{ let mut it = trace(x).chain(trace(k)).peekable(); let first = it.peek().copied().unwrap_or(0); first ^ it.nth((x & 3) as usize).unwrap_or(k) }",
+    "{ let mut it = trace(x).zip(trace(k)); let t = it.try_fold(0, |s, (a,b)| if a == b { None } else { Some(s + a + b) }); t.unwrap_or(x) }",
     "scale::apply(x).wrapping_sub(k)",
     "{ let a = vec![x, k, x ^ k]; let f = move || a.iter().copied().rev().skip(1).fold(0i32, |s, v| s.wrapping_add(v)); f() ^ f() }",
     "{ let mut m = std::collections::BTreeMap::new(); for n in [x, k, x] { *m.entry(n).or_insert(0i32) += 1; } m[&x] }",

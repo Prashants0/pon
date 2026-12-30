@@ -22,6 +22,7 @@ appear after a fix. A program is one file.
   `#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]`.
 - Tests: `#[test]`, `#[should_panic]`, `#[should_panic(expected = "part of the message")]`, `#[ignore]`, and `#[cfg(test)]` before any item.
   Ordinary code cannot use what is only for tests. One difference, on purpose: `run` and `build` also report errors inside such code, which rustc leaves out there.
+  For `test`, as for `rustc --test`, ordinary code sees traits and `impl` blocks with `#[cfg(test)]` too; if that would change what it means, `test` reports an error.
 - `#[repr(u8)]` and other integers for the numbers of an enum, `#[repr(C)]`, `align`, `transparent`; not `packed`. `#[allow(..)]`, `#[must_use]`, `#[doc(hidden)]`,
   `#[inline]`, `#[cold]`, `#[deprecated]` and the like are read, and change nothing.
 - Generics with bounds and `where`, `const N: usize`, `impl Trait` for parameters and results, associated types, operators
@@ -34,7 +35,7 @@ appear after a fix. A program is one file.
 - Closures, `Fn`, `FnMut`, `FnOnce`, `Box<dyn Fn(i32) -> i32>`, function pointers.
 - All integer types (`i8..i128`, `u8..u128`, `isize`, `usize`), `f32`, `f64`, `bool`, `char`, `String`, `&str`, arrays, slices, tuples, `Vec`, `Option`, `Result`, `Box`,
   references anywhere, also in fields (`struct P<'a> { text: &'a str }`).
-- `HashMap`, `HashSet`, `BTreeMap`, `BTreeSet`, `BinaryHeap` with `Reverse`, `VecDeque`: with `entry`, `range`, `retain` and the other usual methods.
+- `HashMap`, `HashSet`, `BTreeMap`, `BTreeSet`, `BinaryHeap` with `Reverse`, `VecDeque`, `LinkedList`: with `entry`, `range`, `retain` and the other usual methods.
 - Iterators with their usual methods: `map filter enumerate zip chain rev skip take windows chunks fold sum min_by_key collect ..`,
   `collect` into every collection, into `String` and into `Result<Vec<_>, _>`.
 - `match` with guards, nested patterns, ranges, `|`, `@`, slice patterns; `if let` with `&&`, `while let`, `let .. else`, `matches!`.
@@ -62,7 +63,9 @@ appear after a fix. A program is one file.
 ### Macros
 
 `file!`, `line!`, `column!`, `concat!`, `stringify!`, `dbg!`, `vec!`, `matches!` and those for printing, asserting and
-stopping are there. Macros of your own (`macro_rules!`) are not, so far.
+stopping are there. Macros of your own work as in Rust: all kinds of fragments, repetitions, macros in macros, names that do not
+mix with those of the caller, `#[macro_use]`, `#[macro_export]`, `$crate` and `use name;`. Not there: `#[macro_use]` from other files, rules
+for attributes, procedural macros. What Pon cannot do surely right gives the error `unsupported` at the call.
 
 ## Not there yet, and what to write instead
 
@@ -72,11 +75,17 @@ or that a `use` is missing.
 | Instead of | Write |
 |---|---|
 | a constant of a type with an `impl Drop`, a `String`, a `Vec` or a function in it | a function that makes the value, or a `match` that calls the functions |
-| in a `fn`: an item with the name of any other in the file, one after a comment in the same line, one in the value of a constant | a name of its own; the comment above it; the item before the constant |
+| in a `fn`: an item with the name of any other in the file, one after a comment in the same line, one in the value of a constant; in a file with modules, a `use` in such a place too | a name of its own; the comment above it; the item before the constant |
 | a `move` closure that takes a part of a value with an `impl Drop` by a pattern | `let` before the closure |
 | `mod name;` for another file, `pub(in path)`, `#[cfg(..)]` on anything but `mod` | `mod name { .. }`, `pub(super)` |
-| one name for a type and something else, or a `pub fn` with a private type in it | two names; `pub` for the type |
-| `macro_rules!` | a function, a generic function or a trait; or the code itself |
+| in one module, one name for a type and something else that both stand there (a `use` may bring one of them), or a `pub fn` with a private type in it | two names; `pub` for the type |
+| calling a method of a trait when two `*` bring different traits of that name (`use a::*; use b::*;`): the error is `ambiguous`, where rustc takes one of them and warns | a `use` that writes out which one is meant: `use a::Shape;` or `use a::Shape as _;` |
+| `use E::*` where another `E` stands further out or comes with a `*`, if this one was itself brought by a `*` or has `#[derive(..)]`: `ambiguous`, as in rustc | `use self::E::*` or `use crate::E::*` |
+| `use m::*` where `m` has a private type with `#[derive(..)]` and gets another of that name from a `*` | a `use` that writes out the names |
+| `use Option::Some as S`: the names `Some`, `None`, `Ok` and `Err` in a `use` | the names themselves; they are known everywhere |
+| `x as Name` where `Name` is another name of a reference, a `fn` pointer or a `Box`, and `x as T` where `T` is no number, `bool`, `char` or pointer but the type that `x` has, as a tuple | the type itself after `as`, or `let y: Name = x;` |
+| a `struct`, `enum`, `trait` or `impl` that a macro puts into a function, used more than once | the item outside of the function |
+| `#[derive]` macros and attributes of your own | the code itself, or a `macro_rules!` |
 | `static mut`, `unsafe`, threads | functions; `&mut` for what changes |
 | `Cow` | `String`, `Vec<T>` |
 | `ne`, `lt`, `max` or `nth`, `count` in an `impl` of `PartialEq`, `PartialOrd`, `Ord`, `Iterator` | only `eq`, `partial_cmp`, `cmp`, `next` and `size_hint` |

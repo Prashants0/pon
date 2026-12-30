@@ -16,6 +16,7 @@ const X15: u32 = 15;
 /// Scratch registers for F64, d30 and d31, and for copies.
 const V30: u32 = 30;
 const V31: u32 = 31;
+const D29: Loc = FLOAT + 29;
 const D30: Loc = FLOAT + V30;
 const D31: Loc = FLOAT + V31;
 const PAGE: u64 = 16384;
@@ -37,9 +38,11 @@ struct Tail { at: u32, func: SymId, bounds: bool }
 
 #[derive(Default)]
 pub struct Out {
+    pub linux: bool,
     pub(super) lse: bool,
     code: Vec<u32>,
     relocs: Vec<Reloc>,
+    callers: Vec<Caller>,
     strs: Vec<Vec<u8>>,
     str_of: Vec<u32>,
     fixes: Vec<Fix>,
@@ -96,7 +99,7 @@ impl Out {
             self.push(B);
             unwind = Platform::host().unwind_sites(&self.code, pop);
         }
-        CompiledFn { unwind, code: Code::Arm64(self.code.clone()), relocs: self.relocs.clone(), strs: std::mem::take(&mut self.strs), tables: f.tables.clone() }
+        CompiledFn { callers: self.callers.clone(), unwind, frames: vec![], code: Code::Arm64(self.code.clone()), relocs: self.relocs.clone(), strs: std::mem::take(&mut self.strs), tables: f.tables.clone() }
     }
 
     fn emit(&mut self, f: &Func, cfg: &Cfg, is: &Isel, ra: &Ra, frame: Option<u32>) -> bool {
@@ -104,6 +107,7 @@ impl Out {
         self.label = 0;
         self.in_loop = false;
         self.relocs.clear();
+        self.callers.clear();
         self.strs.clear();
         self.str_of.clear();
         self.str_of.resize(f.strs.len(), NONE);
@@ -138,7 +142,7 @@ impl Out {
         self.out_words = is.prints.iter().map(|p| p.tys.len() as u32).max().unwrap_or(0);
         self.plan_frame(f, is, ra, calls || cleanup());
         let home = if self.saved == 0 && self.body == 0 { None }
-            else if cleanup() || is.slot_used.contains(&true) { Some(0) }
+            else if cleanup() || is.slot_used.contains(&true) || calls && is.traps.iter().any(|t| t.loc.pos == Pos::CALLER) { Some(0) }
             else if calls { Some(frame.filter(|&s| ra.frame_ok(cfg, is, s)).unwrap_or(0)) }
             else { Some(frame_block(cfg, |b| ra.touched[b as usize]).unwrap_or(0)) };
         let framed = |b: u32| home.is_some_and(|h| cfg.dominates(h, b));
@@ -329,7 +333,8 @@ impl Out {
         let mut early = None;
         if !ra.simple {
             for k in [hot, 1 - hot] {
-                if has[k] && early.is_none() && self.can_hoist(cfg, is, ra, mi, i, b, k) {
+                // On the way out of a loop they are not worth a jump saved.
+                if has[k] && early.is_none() && freq(k) * 4.0 >= freq(hot) && self.can_hoist(cfg, is, ra, mi, i, b, k) {
                     self.edge(ra, b, k);
                     has[k] = false;
                     early = Some(k);
@@ -689,16 +694,18 @@ impl Out {
             }
             Count(op) => {
                 let r = self.read(is, ra, m.b, i, X16);
-                self.push(0x4e040c1f | r << 5);
+                let log = lane.size().ilog2();
+                self.push(dup_lane(log, false, 31, r));
+                let size = (wide as u32) << 22;
                 let unsigned = (!lane.is_signed() as u32) << 29;
                 self.push(match op {
                     CmpOp::Eq | CmpOp::Ne => 0x6ebf8fde,
                     CmpOp::Gt | CmpOp::Le => 0x4ebf37de | unsigned,
                     CmpOp::Ge | CmpOp::Lt => 0x4ebf3fde | unsigned,
-                });
+                } | size);
                 if matches!(op, CmpOp::Ne | CmpOp::Le | CmpOp::Lt) { self.push(0x6e205bde) }
-                self.push(0x6ea0bbde); // negate masks to ones
-                self.push(0x4eb1bbde); // addv
+                self.push(0x6ea0bbde | size); // negate masks to ones
+                self.push(sum_lanes(log, false, 30, 30));
             }
         }
         if kind.stores() {
@@ -765,7 +772,7 @@ impl Out {
                         None => {
                             let free = &mut free[float as usize];
                             let r = self.read(is, ra, v, i, *free);
-                            if r == *free % FLOAT { *free = if float { D30 } else { X17 }; }
+                            if r == *free % FLOAT { *free = if float { if *free == D31 { D30 } else { D29 } } else { X17 }; }
                             r
                         }
                     };
@@ -864,6 +871,11 @@ impl Out {
             _ => {}
         }
         match c.target {
+            Some(t @ Target::Func(_)) if c.more != 0 => {
+                self.branch_link(t);
+                let pon_ssa::Op::Call { caller, .. } = f.node(pon_ssa::Value(c.more - 1)).op else { unreachable!() };
+                self.callers.push(Caller { at: self.here() * 4, func: caller.func, pos: caller.pos });
+            }
             Some(t) => self.branch_link(t),
             None if c.more != 0 => {
                 let pon_ssa::Op::Atomic { op, ty, args } = f.node(pon_ssa::Value(c.more - 1)).op else { unreachable!() };
@@ -902,16 +914,42 @@ impl Out {
             }
             self.stack(false, r, k as u32);
         }
-        let text = self.string(&p.fmt);
-        if let Some(r) = float {
-            // Rust writes NaN in its own way.
-            self.address(X16, text);
-            let nan = self.string(&p.nan);
-            self.address(X17, nan);
-            self.push(FCMP | r << 16 | r << 5);
-            self.push(csel(true, 0, X17, X16, VS));
+        if self.linux {
+            // AAPCS64 variadic args: up to 7 ints in x1..x7, float in d0, 8th int on [sp].
+            let mut xi = 1u32;
+            for (k, &ty) in p.tys.iter().enumerate() {
+                if ty == Ty::F64 {
+                    self.stack(true, FLOAT, k as u32);
+                } else if xi <= 7 {
+                    self.stack(true, xi, k as u32);
+                    xi += 1;
+                } else {
+                    self.stack(true, X16, k as u32);
+                    self.stack(false, X16, 0);
+                }
+            }
+            let text = self.string(&p.fmt);
+            if float.is_some() {
+                self.address(X16, text);
+                let nan = self.string(&p.nan);
+                self.address(X17, nan);
+                self.push(FCMP); // fcmp d0, d0
+                self.push(csel(true, 0, X17, X16, VS));
+            } else {
+                self.address(0, text);
+            }
         } else {
-            self.address(0, text);
+            let text = self.string(&p.fmt);
+            if let Some(r) = float {
+                // Rust writes NaN in its own way.
+                self.address(X16, text);
+                let nan = self.string(&p.nan);
+                self.address(X17, nan);
+                self.push(FCMP | r << 16 | r << 5);
+                self.push(csel(true, 0, X17, X16, VS));
+            } else {
+                self.address(0, text);
+            }
         }
         self.branch_link(Target::Import(Import::Printf));
         self.push(0x36f8_0040); // tbz w0, #31, .+8
@@ -951,6 +989,17 @@ impl Out {
     }
 
     fn position(&mut self, pos: Pos) {
+        if pos == Pos::CALLER {
+            if self.pairs.first() == Some(&(FP, LR)) {
+                self.push(ldr_x(12, FP, 1));
+                self.push(ldr_x(8, FP, 0));
+            } else {
+                self.push(mov(12, LR));
+                self.push(mov(8, FP));
+            }
+            self.branch_link(Target::Runtime(Runtime::FindCaller));
+            return
+        }
         mov_imm(&mut self.code, 1, pos.line as u64);
         mov_imm(&mut self.code, 2, pos.col as u64);
     }
@@ -1057,20 +1106,22 @@ impl Out {
         // Touch every page of a big frame in order, so that running out of
         // stack always hits the guard page. The caller may have left some of
         // its own frame untouched, so begin with its last word.
-        if self.saved == 0 && self.body > UNTOUCHED { self.push(ldr_x(ZR, SP, 0)); }
-        let pages = self.body / PAGE;
-        let page = arith_imm(PAGE).unwrap();
+        let page = if self.linux { 4096 } else { PAGE };
+        let untouched = if self.linux { 1024 } else { UNTOUCHED };
+        if self.saved == 0 && self.body > untouched { self.push(ldr_x(ZR, SP, 0)); }
+        let pages = self.body / page;
+        let page_imm = arith_imm(page).unwrap();
         if pages > 4 {
             mov_imm(&mut self.code, X16, pages);
             self.code.extend([
-                sub_imm(true, SP, SP, page), str_x(ZR, SP, 0), subs_imm(true, X16, X16, 1),
+                sub_imm(true, SP, SP, page_imm), str_x(ZR, SP, 0), subs_imm(true, X16, X16, 1),
                 b_cond(NE) | (-3i32 as u32 & 0x7FFFF) << 5,
             ]);
         } else {
-            for _ in 0..pages { self.code.extend([sub_imm(true, SP, SP, page), str_x(ZR, SP, 0)]); }
+            for _ in 0..pages { self.code.extend([sub_imm(true, SP, SP, page_imm), str_x(ZR, SP, 0)]); }
         }
-        self.move_sp(self.body % PAGE, false);
-        if self.body % PAGE > UNTOUCHED { self.push(str_x(ZR, SP, 0)); }
+        self.move_sp(self.body % page, false);
+        if self.body % page > untouched { self.push(str_x(ZR, SP, 0)); }
         self.note(Ev::Kill(X16));
     }
 

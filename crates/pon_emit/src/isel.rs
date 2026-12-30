@@ -63,6 +63,10 @@ pub const COMPARES: u8 = 2;
 pub const READS_FLAGS: u8 = 4;
 /// Register c is in bits 0-4: the value of a store.
 pub const STORES: u8 = 8;
+/// x86-64: instruction clobbers fixed GPRs listed in `Isel::clobbers`.
+pub const CLOBBERS: u8 = 16;
+/// x86-64: two-address instruction preferring `d == a`.
+pub const TIED: u8 = 32;
 
 /// Operands are virtual registers or NONE.
 #[derive(Clone, Copy, Debug, Default)]
@@ -99,14 +103,41 @@ impl Call {
     pub fn is_light(&self) -> bool { matches!(self.target, Some(Target::Runtime(Runtime::Malloc | Runtime::Realloc | Runtime::Free))) }
     /// Calls `g` with the arguments and the registers they go to: x0-x7 and,
     /// counted by themselves, `FLOAT` + d0-d7.
-    pub fn args(&self, pool: &[Arg], mut g: impl FnMut(Arg, u32)) {
-        // The other arguments of these are filled in later.
-        let mut x = match self.target { Some(Target::Runtime(Runtime::PrintBytes)) => 1, Some(Target::Runtime(Runtime::PanicBytes)) => 4, _ => 0 };
+    pub fn args(&self, pool: &[Arg], g: impl FnMut(Arg, u32)) {
+        self.args_for(false, pool, g);
+    }
+    /// Target-aware argument register assignment. On x86-64, integer args 0..5 go to
+    /// System V GPRs, 6..7 and `CallAt`'s trailing function pointer yield `NONE`, and
+    /// floats go to `FLOAT + 0..7`.
+    pub fn args_for(&self, x64: bool, pool: &[Arg], mut g: impl FnMut(Arg, u32)) {
+        let slice = &pool[self.at as usize..(self.at + self.len) as usize];
+        if !x64 {
+            // The other arguments of these are filled in later.
+            let mut x = match self.target { Some(Target::Runtime(Runtime::PrintBytes)) => 1, Some(Target::Runtime(Runtime::PanicBytes)) => 4, _ => 0 };
+            let mut d = FLOAT;
+            for a in slice {
+                let n = if a.float { &mut d } else { &mut x };
+                g(*a, *n);
+                *n += 1;
+            }
+            return;
+        }
+        let is_call_at = self.target.is_none() && self.more == 0;
+        let call_len = if is_call_at { slice.len() - 1 } else { slice.len() };
+        let mut x = match self.target { Some(Target::Runtime(Runtime::PanicBytes)) => 4, _ => 0 };
         let mut d = FLOAT;
-        for a in &pool[self.at as usize..(self.at + self.len) as usize] {
-            let n = if a.float { &mut d } else { &mut x };
-            g(*a, *n);
-            *n += 1;
+        for a in &slice[..call_len] {
+            if a.float {
+                g(*a, d);
+                d += 1;
+            } else {
+                let reg = if x < 6 { crate::x64::INT_ARG_REGS[x] } else { NONE };
+                g(*a, reg);
+                x += 1;
+            }
+        }
+        if is_call_at {
+            g(slice[call_len], NONE);
         }
     }
 }
@@ -170,6 +201,7 @@ enum Cond {
 
 #[derive(Default)]
 pub struct Isel {
+    pub linux: bool,
     pub expressions: bool,
     /// Final code, in layout order.
     pub code: Vec<Mi>,
@@ -193,6 +225,10 @@ pub struct Isel {
     pub params: Vec<(u32, u32)>,
     /// Virtual register of each value, or NONE.
     pub vreg_of: Vec<u32>,
+    /// x86-64: sorted `(inst_index, gpr_clobber_mask)` for non-call instructions (empty on ARM64).
+    pub clobbers: Vec<(u32, u32)>,
+    /// x86-64: operation descriptors indexed by `Mi::enc` for `K::Op` (empty on ARM64).
+    pub x64_ops: Vec<crate::x64::XOp>,
 
     uses: Vec<u32>,
     def_block: Vec<u32>,
@@ -303,6 +339,8 @@ impl Isel {
         self.extra.clear();
         self.edge_moves.clear();
         self.params.clear();
+        self.clobbers.clear();
+        self.x64_ops.clear();
         self.rev.clear();
         self.consts.clear();
         self.inserts.clear();
@@ -446,6 +484,12 @@ impl Isel {
                 let m = self.rev[at as usize];
                 if m.fl & COMPARES != 0 {
                     if last == Some((m.enc, m.a, m.b)) { continue; }
+                    // A final equality branch only needs Z. A plain register
+                    // comparison in the opposite order already set it.
+                    if at == s.start + 1 && m.enc & !sf(true) == SUBS | 31 && last == Some((m.enc, m.b, m.a)) {
+                        let next = self.rev[s.start as usize];
+                        if next.k == K::Branch && (next.enc == b_cond(EQ) || next.enc == b_cond(NE)) { continue }
+                    }
                     last = Some((m.enc, m.a, m.b));
                 } else if m.fl & SETS_FLAGS != 0 || matches!(m.k, K::Call | K::Print) {
                     last = None;
@@ -960,7 +1004,12 @@ impl Isel {
         let x = ty.bits() == 64;
         match node.op {
             Op::Param | Op::Const(_) | Op::SlotAddr(_) | Op::StrAddr(_) | Op::TableAddr(_) | Op::FnAddr(_) => {}
-            Op::Call { callee, args } => self.call(f, v, Target::Func(callee), f.args(args)),
+            Op::Call { callee, args, caller } => {
+                self.call(f, v, Target::Func(callee), f.args(args));
+                if caller.pos != pon_ir::Pos::default() && caller.pos != pon_ir::Pos::LIBRARY {
+                    self.calls.last_mut().unwrap().more = v.0 + 1;
+                }
+            }
             Op::Atomic { op, args, .. } => {
                 // Reserve the call registers but emit inline. For an indirect
                 // call more is zero, otherwise it identifies the atomic node.
@@ -973,6 +1022,7 @@ impl Isel {
                     CFn::Malloc => Target::Runtime(Runtime::Malloc),
                     CFn::Realloc => Target::Runtime(Runtime::Realloc),
                     CFn::Free => Target::Runtime(Runtime::Free),
+                    CFn::Abort => Target::Runtime(Runtime::Abort),
                     c => Target::Import(Import::C(c)),
                 };
                 self.call(f, v, target, f.args(args))
@@ -1097,6 +1147,10 @@ impl Isel {
                                 self.op(fp_s(enc, s), d, n, NONE);
                             }
                         }
+                    }
+                    Op::Fma { a, b, c } => {
+                        let (n, m, acc) = (self.reg(f, x, a), self.reg(f, x, b), self.reg(f, x, c));
+                        self.op3(fp_s(FMADD, ty == Ty::F32), d, n, m, acc);
                     }
                     Op::Bin { op: op @ (BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::And | BinOp::Or | BinOp::Xor | BinOp::Shl | BinOp::Shr), a, b, trap, loc } if small(ty) =>
                         self.small_bin(f, op, ty, self.clean[v.0 as usize], d, a, b, trap.then_some(loc)),
@@ -2067,8 +2121,8 @@ impl Isel {
                             tys.push(ty);
                             match op {
                                 Op::PrintFixed { digits, .. } => {
-                                    // Skips the argument.
-                                    nan.extend_from_slice(b"NaN%.0s");
+                                    // Skips the argument on Darwin (stack variadic); Linux passes float in d0.
+                                    nan.extend_from_slice(if self.linux { b"NaN" } else { b"NaN%.0s" });
                                     write!(fmt, "%.{digits}f").unwrap();
                                     continue;
                                 }

@@ -1,0 +1,59 @@
+// What the library has with an `impl Drop`, or lets go only
+borrowed-too-short | pub fn f() { let mut sp; let mut v = vec![1i32, 2, 3, 4]; sp = v.splice(1..3, 10..20); let _ = sp.next(); }
+borrowed-too-short | pub fn f() { let mut ex; let mut v = vec![1i32, 2, 3, 4]; ex = v.extract_if(.., |x| *x % 2 == 0); let _ = ex.next(); }
+ok | pub fn f() { let mut v = vec![1i32, 2, 3, 4]; let mut sp; sp = v.splice(1..3, 10..20); let _ = sp.next(); }
+ok | pub fn f() { let mut v = vec![1i32, 2, 3, 4]; let mut ex; ex = v.extract_if(.., |x| *x % 2 == 0); let _ = ex.next(); }
+ok | pub fn f() { let mut v = vec![1i32, 2]; let n = v.splice(0..1, [5]).count(); let _ = n; v.push(1); }
+borrow-conflict | pub fn f() { let mut v = vec![1i32, 2]; let sp = v.splice(0..1, [5]); v.push(1); }
+ok | pub fn f() { let mut v = vec![1i32, 2]; let sp = v.splice(0..1, [5]); drop(sp); v.push(1); }
+borrowed-too-short | use std::io::*; pub fn f() { let w; let mut v: Vec<u8> = vec![]; w = BufWriter::new(&mut v); let _ = w.capacity(); }
+borrowed-too-short | use std::io::*; pub fn f() { let w; let mut v: Vec<u8> = vec![]; w = vec![BufWriter::new(&mut v)]; let _ = w.len(); }
+ok | use std::rc::*; pub fn f() { let w; let s = String::new(); w = Rc::new(&s); let _ = w.len(); }
+ok | use std::collections::*; pub fn f() { let mut w = VecDeque::new(); let s = String::new(); w.push_back(&s); }
+ok | use std::collections::*; pub fn f() { let mut w = BTreeMap::new(); let s = String::new(); w.insert(1, &s); }
+ok | use std::collections::*; pub fn f() { let mut w = HashMap::new(); let s = String::new(); w.insert(1, &s); }
+ok | use std::collections::*; pub fn f() { let mut w = BinaryHeap::new(); let s = String::new(); w.push(&s); }
+ok | use std::collections::*; pub fn f() { let mut w = BTreeSet::new(); let s = String::new(); w.insert(&s); }
+borrowed-too-short | use std::collections::*; pub fn f() { let w; let mut s = BinaryHeap::from([1]); w = s.peek_mut(); }
+borrowed-too-short | use std::cell::*; pub fn f() { let w; let s = RefCell::new(1); w = s.borrow(); let _ = *w; }
+ok | use std::cell::*; pub fn f() { let w; let s = String::new(); w = RefCell::new(&s); let _ = w.borrow().len(); }
+ok | use std::rc::*; pub fn f() { let w: Weak<&String>; let s = String::new(); let r = Rc::new(&s); w = Rc::downgrade(&r); let _ = w.strong_count(); }
+ok | pub fn f() { let w; let s = String::new(); w = Box::new(&s); let _ = w.len(); }
+ok | pub fn f() { let mut w; let s = String::from("a b"); w = s.split(' '); let _ = w.next(); }
+ok | pub fn f() { let mut w; let s = vec![1]; w = s.iter().map(|x| x + 1).peekable(); let _ = w.next(); }
+ok | pub fn f() { let mut w; let s = vec![1]; w = s.iter().flat_map(|x| vec![*x; 2]); let _ = w.next(); }
+missing-trait | pub fn f() { let mut w; let s = vec![String::new()]; w = s.iter().chain(&s).enumerate().rev().skip(0).zip(1..); let _ = w.next(); }
+borrowed-too-short | pub fn f() { let mut w; let mut s = vec![String::new()]; w = s.drain(..); let _ = w.next(); }
+ok | pub fn f() { let mut w; let s = vec![String::new()]; w = s.iter().cloned().collect::<Vec<_>>().into_iter().zip(s.chunks(2)); let _ = w.next(); }
+ok | use std::io::*; pub fn f() { let mut w; let s = vec![1u8]; w = BufReader::new(&s[..]).lines(); let _ = w.next(); }
+ok | use std::io::*; pub fn f() { let mut w; let mut s = vec![1u8]; w = Cursor::new(&mut s); w.set_position(1); }
+// New std types: LineWriter, ExtractIf forms, OnceCell, LazyCell, PeekMut/Peekable, Drain forms
+borrowed-too-short | use std::io::*; pub fn f() { let w; let mut v: Vec<u8> = vec![]; w = LineWriter::new(&mut v); let _ = w.get_ref(); }
+ok | use std::io::*; pub fn f() { let mut v: Vec<u8> = vec![]; let w; w = LineWriter::new(&mut v); let _ = w.get_ref(); }
+ok | use std::collections::*; pub fn f() { let mut e; let mut m = BTreeMap::from([(1, 2)]); e = m.extract_if(.., |_, _| true); let _ = e.next(); }
+borrow-conflict | use std::collections::*; pub fn f() { let mut m = BTreeMap::from([(1, 2)]); let mut e = m.extract_if(.., |_, _| true); m.clear(); let _ = e.next(); }
+ok | use std::collections::*; pub fn f() { let mut e; let mut s = BTreeSet::from([1]); e = s.extract_if(.., |_| true); let _ = e.next(); }
+borrow-conflict | use std::collections::*; pub fn f() { let mut s = BTreeSet::from([1]); let mut e = s.extract_if(.., |_| true); s.clear(); let _ = e.next(); }
+ok | use std::collections::*; pub fn f() { let mut e; let mut m = HashMap::from([(1, 2)]); e = m.extract_if(|_, _| true); let _ = e.next(); }
+borrow-conflict | use std::collections::*; pub fn f() { let mut m = HashMap::from([(1, 2)]); let mut e = m.extract_if(|_, _| true); m.clear(); let _ = e.next(); }
+ok | use std::collections::*; pub fn f() { let mut e; let mut s = HashSet::from([1]); e = s.extract_if(|_| true); let _ = e.next(); }
+borrow-conflict | use std::collections::*; pub fn f() { let mut s = HashSet::from([1]); let mut e = s.extract_if(|_| true); s.clear(); let _ = e.next(); }
+ok | use std::cell::*; pub fn f() { let c; let s = String::new(); c = OnceCell::new(); let _ = c.set(&s); }
+borrowed-too-short | use std::cell::*; struct G<'a>(&'a i32); impl Drop for G<'_> { fn drop(&mut self) {} } pub fn f() { let c; let x = 1; c = OnceCell::from(G(&x)); let _ = c.get(); }
+ok | use std::cell::*; struct G<'a>(&'a i32); impl Drop for G<'_> { fn drop(&mut self) {} } pub fn f() { let x = 1; let c; c = OnceCell::from(G(&x)); let _ = c.get(); }
+ok | use std::cell::*; pub fn f() { let c; let s = String::new(); c = LazyCell::new(|| &s); let _ = *c; }
+borrowed-too-short | use std::cell::*; struct G<'a>(&'a i32); impl Drop for G<'_> { fn drop(&mut self) {} } pub fn f() { let c; let x = 1; c = LazyCell::new(|| G(&x)); let _ = &*c; }
+ok | use std::cell::*; struct G<'a>(&'a i32); impl Drop for G<'_> { fn drop(&mut self) {} } pub fn f() { let x = 1; let c; c = LazyCell::new(|| G(&x)); let _ = &*c; }
+ok | use std::collections::*; pub fn f() { let mut s = BinaryHeap::from([1]); let w; w = s.peek_mut(); let _ = w; }
+borrowed-too-short | pub fn f() { let mut w; let mut s = vec![1]; w = s.drain(..).peekable(); let _ = w.peek(); }
+ok | pub fn f() { let mut s = vec![String::new()]; let mut w; w = s.drain(..); let _ = w.next(); }
+borrowed-too-short | pub fn f() { let mut w; let mut s = String::from("ab"); w = s.drain(..); let _ = w.next(); }
+ok | pub fn f() { let mut s = String::from("ab"); let mut w; w = s.drain(..); let _ = w.next(); }
+borrowed-too-short | use std::collections::*; pub fn f() { let mut w; let mut q = VecDeque::from([1]); w = q.drain(..); let _ = w.next(); }
+ok | use std::collections::*; pub fn f() { let mut q = VecDeque::from([1]); let mut w; w = q.drain(..); let _ = w.next(); }
+borrowed-too-short | use std::collections::*; pub fn f() { let mut w; let mut m = HashMap::from([(1, 2)]); w = m.drain(); let _ = w.next(); }
+ok | use std::collections::*; pub fn f() { let mut m = HashMap::from([(1, 2)]); let mut w; w = m.drain(); let _ = w.next(); }
+borrowed-too-short | use std::collections::*; pub fn f() { let mut w; let mut s = HashSet::from([1]); w = s.drain(); let _ = w.next(); }
+ok | use std::collections::*; pub fn f() { let mut s = HashSet::from([1]); let mut w; w = s.drain(); let _ = w.next(); }
+borrowed-too-short | use std::collections::*; pub fn f() { let mut w; let mut h = BinaryHeap::from([1]); w = h.drain(); let _ = w.next(); }
+ok | use std::collections::*; pub fn f() { let mut h = BinaryHeap::from([1]); let mut w; w = h.drain(); let _ = w.next(); }

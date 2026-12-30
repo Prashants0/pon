@@ -12,7 +12,7 @@ use crate::{FnSig, Known, MethodSig, TraitSig, Type};
 use pon_ir::SymId;
 
 /// Traits of the library that work as `dyn`.
-const FROM_LIBRARY: [&str; 11] = ["Send", "Sync", "Read", "IoWrite", "BufRead", "Debug", "Display", "Error", "ToString", "FmtWrite", "Iterator"];
+const FROM_LIBRARY: [&str; 12] = ["Send", "Sync", "Read", "IoWrite", "BufRead", "Seek", "Debug", "Display", "Error", "ToString", "FmtWrite", "Iterator"];
 
 impl<'s> Types<'s> {
     pub fn is_object(&self, t: Tv) -> bool { self.as_struct(t).is_some_and(|s| s.object) }
@@ -59,7 +59,7 @@ impl<'s> Types<'s> {
             let name = if first == SEND { "Send" } else { "Sync" };
             (instance::std_item(name).unwrap().0, all ^ first)
         };
-        if let Some(i) = self.structs.iter().position(|s| s.sym == sym && s.markers == markers && s.args == args) { return STRUCT + i as u32 }
+        if let Some(i) = self.declared_as(sym, &args, Some(markers)) { return STRUCT + i as u32 }
         self.used(sym);
         let mut known = 0;
         for s in self.asked_for(sym) { if let Some(k) = instance::known(s) { known |= k.bit() } }

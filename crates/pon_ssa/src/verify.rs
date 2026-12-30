@@ -78,6 +78,7 @@ pub fn verify(f: &Func) -> Result<(), String> {
                 Op::Not(a) => !matches!(node.ty, Ty::Unit | Ty::F32 | Ty::F64) && t(a) == node.ty,
                 Op::Neg { a, trap, .. } => (node.ty.is_signed() || node.ty.is_float() && !trap) && t(a) == node.ty,
                 Op::Float { a, .. } => node.ty.is_float() && t(a) == node.ty,
+                Op::Fma { a, b, c } => node.ty.is_float() && t(a) == node.ty && t(b) == node.ty && t(c) == node.ty,
                 Op::Bit { op, a } => t(a).is_int() && !(t(a).is_signed() && t(a).bits() < 32) && match op {
                     BitOp::LeadingZeros | BitOp::TrailingZeros | BitOp::CountOnes => node.ty == Ty::U32,
                     BitOp::SwapBytes | BitOp::ReverseBits => node.ty == t(a),
@@ -114,7 +115,7 @@ pub fn verify(f: &Func) -> Result<(), String> {
                         Packet::Sum => lane.is_int() && b.is_none() &&
                             (lane == out || lane == Ty::U32 && matches!(out, Ty::U64 | Ty::Usize)),
                         Packet::Min | Packet::Max => lane.is_int() && lane.bits() == 32 && out == lane && b.is_none(),
-                        Packet::Count(_) => lane.is_int() && lane.bits() <= 32 && out.is_int() && out.bits() >= 32 && b == Some(lane),
+                        Packet::Count(_) => lane.is_int() && lane.bits() <= 64 && out.is_int() && out.bits() >= 32 && b == Some(lane),
                         Packet::Fill => out == Ty::Unit && b == Some(lane),
                         Packet::Copy => out == Ty::Unit && b == ptr,
                     }

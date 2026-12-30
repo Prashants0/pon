@@ -15,7 +15,8 @@ fn same_as_rust(name: &str) {
         done(Command::new("rustc").args(["--edition", "2024", "-Awarnings", "-O", "-o"]).arg(&to).arg(&src));
         all.push(("rustc", done(&mut Command::new(to)).stdout));
     }
-    for (how, more) in [("pon", None), ("pon --release", Some("--release"))] {
+    let modes: &[(&str, Option<&str>)] = &[("pon", None), ("pon --release", Some("--release"))];
+    for &(how, more) in modes {
         let to = dir.join(if more.is_some() { "release" } else { "debug" });
         done(Command::new(env!("CARGO_BIN_EXE_pon")).args(["build", "--no-daemon"]).args(more).arg(&src).arg("-o").arg(&to));
         all.push((how, done(&mut Command::new(to)).stdout));
@@ -56,4 +57,18 @@ fn cells() { same_as_rust("cells") }
 #[test]
 fn cell_drops() { same_as_rust("cell_drops") }
 #[test]
+fn asks() { same_as_rust("asks") }
+#[test]
 fn bytes() { same_as_rust("bytes") }
+#[test]
+fn calls() { same_as_rust("calls") }
+#[test]
+fn flat() { same_as_rust("flat") }
+#[test]
+fn room() { same_as_rust("room") }
+#[test]
+fn names() { same_as_rust("names") }
+#[test]
+fn back() { same_as_rust("back") }
+#[test]
+fn captures() { same_as_rust("captures") }

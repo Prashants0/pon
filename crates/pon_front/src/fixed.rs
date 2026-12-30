@@ -12,20 +12,23 @@ pub fn wrong(p: &Parser, c: &Checked, tt: &Types, constant: bool) -> Option<Diag
     let f = Look { p, c, tt };
     let what = if constant { "a constant" } else { "a `const fn`" };
     // What a closure does is no business of the function that makes it.
-    let closure = p.nodes.iter().position(|n| n.kind == K::Closure).map(|i| (i as u32, Reason::NotHere("a closure or a function as a value".into())));
+    let closure = p.nodes.iter().position(|n| n.kind == K::Closure).map(|i| (i as u32, Reason::NotHere("a closure or a function as a value".into(), Some("call the function directly or build it in a regular `fn`"))));
     let found = closure.or_else(|| (0..p.nodes.len() as u32).find_map(|id| f.node(id, constant).map(|r| (id, r)))).or_else(|| f.kept());
     found.map(|(id, r)| {
         let n = p.nodes[id as usize];
         match r {
             Reason::Never(m) => diag("not-constant", n.start, n.end, format!("{m}, which is not possible in {what}")),
             Reason::Call(f) => diag("not-constant", n.start, n.end, format!("`{f}` is not a `const fn`, so {what} cannot call it")),
-            Reason::NotHere(m) => diag("unsupported", n.start, n.end, format!("{m} is not supported in {what}")),
+            Reason::NotHere(m, Some(help)) => diag("unsupported", n.start, n.end, format!("{m} is not supported in {what}; {help}")),
+            Reason::NotHere(m, None) => diag("unsupported", n.start, n.end, format!("{m} is not supported in {what}")),
         }
     })
 }
 
+const OF_REF: &str = "this calculates with a reference, by a function of a trait; write a `*` before it";
+
 /// Rust does not allow it either, or only Pon does not.
-enum Reason { Never(String), NotHere(String), /** This function is not a `const fn`. */ Call(String) }
+enum Reason { Never(String), NotHere(String, Option<&'static str>), /** This function is not a `const fn`. */ Call(String) }
 
 struct Look<'l, 'a, 's> { p: &'l Parser<'a>, c: &'l Checked, tt: &'l Types<'s> }
 
@@ -40,10 +43,15 @@ impl Look<'_, '_, '_> {
     fn node(&self, id: u32, constant: bool) -> Option<Reason> {
         let n = self.p.nodes[id as usize];
         let never = |m: &str| Some(Reason::Never(m.into()));
-        let here = |m: &str| Some(Reason::NotHere(m.into()));
+        let here = |m: &str| Some(Reason::NotHere(m.into(), None));
         match n.kind {
             K::For => never("this is a `for`; write it as a `while`"),
             K::Try => never("this uses `?`; write it as a `match`"),
+            K::Bin if self.is_ref(n.a) || self.is_ref(n.b) => never(OF_REF),
+            K::AssignOp if self.is_ref(n.b) => never(OF_REF),
+            K::Not | K::Neg if self.is_ref(n.a) => never(OF_REF),
+            // The nodes of text in patterns are of no expression.
+            K::Match | K::Is | K::Bind if self.p.pats.iter().any(|q| q.kind == P::Value && self.p.nodes[q.a as usize].kind == K::Str && (n.start..n.end).contains(&q.start)) => never("this compares text in a pattern"),
             K::Same if self.behind(id) != STRUCT => never("this compares with a function of a trait"),
             K::Concat => never("this makes a String"),
             K::AssertCmp => never("this prints values if they differ; write `assert!(a == b)`"),
@@ -67,6 +75,7 @@ impl Look<'_, '_, '_> {
             _ => None,
         }
     }
+    fn is_ref(&self, id: u32) -> bool { self.tt.is_ref(self.ty(id)) }
     fn is_list(&self, id: u32) -> bool { matches!(self.tt.kind(self.behind(id)), Some(Kind::Vec | Kind::String)) }
     /// Is this method of the library `const`?
     fn is_fixed(&self, n: Node) -> bool {
@@ -84,9 +93,10 @@ impl Look<'_, '_, '_> {
     fn call(&self, sym: SymId) -> Option<Reason> {
         let name = self.tt.sigs.name(sym);
         let number = |t: &str| matches!(t, "u8" | "u16" | "u32" | "u64" | "u128" | "usize" | "i8" | "i16" | "i32" | "i64" | "i128" | "isize");
-        if is_std(sym) && (STD.contains(&name) || name.split_once("::").is_some_and(|(t, _)| number(t))) { return None }
+        // Of the functions of the integers, `clamp` belongs to a trait (`Ord`).
+        if is_std(sym) && (STD.contains(&name) || name.split_once("::").is_some_and(|(t, f)| number(t) && !matches!(f, "clamp" | "escape_ascii"))) { return None }
         if self.tt.sigs.function(sym).is_some_and(|f| f.fixed.is_some()) { return None }
-        if name == "range" { return Some(Reason::NotHere("a range".into())) }
+        if name == "range" { return Some(Reason::NotHere("a range".into(), Some("use a `while` loop with an index instead"))) }
         Some(Reason::Call(name.into()))
     }
 
@@ -101,7 +111,7 @@ impl Look<'_, '_, '_> {
             K::Assign => owns(self.ty(nodes[id as usize].a)),
             _ => !passed[id as usize] && !self.is_place(id) && owns(self.ty(id)),
         };
-        if let Some(id) = (0..nodes.len() as u32).find(|id| gone(*id)) { return Some((id, Reason::NotHere("letting go of a value that may own something".into()))) }
+        if let Some(id) = (0..nodes.len() as u32).find(|id| gone(*id)) { return Some((id, Reason::NotHere("letting go of a value that may own something".into(), Some("avoid dropping owned values such as `Vec` or `String` in constants")))) }
         // rustc takes it that something can still go away in a variable once there was a reference to it.
         let lent: Vec<u32> = nodes.iter().filter_map(|n| match n.kind {
             K::Ref | K::Match | K::Same => Some(n.a),
@@ -116,7 +126,7 @@ impl Look<'_, '_, '_> {
             });
             if lent.contains(&(d as u32)) || !nodes.iter().enumerate().any(|(i, n)| n.kind == K::Path && n.c as usize == d && passed[i] && is_sure(n.start)) {
                 let at = nodes.iter().position(|n| (n.start..n.end).contains(&v.start)).unwrap_or(nodes.len() - 1);
-                return Some((at as u32, Reason::NotHere("a variable that may own something and is not moved for sure".into())));
+                return Some((at as u32, Reason::NotHere("a variable that may own something and is not moved for sure".into(), Some("move the value unconditionally or use a `Copy` type"))));
             }
         }
         None
@@ -158,7 +168,8 @@ impl Look<'_, '_, '_> {
 }
 
 /// Functions of the library that are `const`, besides those of the integers.
-const STD: [&str; 85] = [
+const STD: &[&str] = &[
+    "ZeroablePrimitive::is_zero",
     "f64::clamp", "f64::copysign", "f64::fract", "f64::from_be_bytes", "f64::from_bits", "f64::from_le_bytes", "f64::from_ne_bytes",
     "f64::is_finite", "f64::is_infinite", "f64::is_nan", "f64::is_normal", "f64::is_subnormal",
     "f64::is_sign_negative", "f64::is_sign_positive", "f64::midpoint", "f64::mul_add", "f64::recip", "f64::round_ties_even", "f64::signum",
@@ -172,4 +183,20 @@ const STD: [&str; 85] = [
     "[]::split_last_mut", "str::eq_ignore_ascii_case", "str::is_char_boundary", "str::split_at", "Ordering::reverse", "Ordering::then", "Ordering::is_eq",
     "Ordering::is_ne", "Ordering::is_lt", "Ordering::is_le", "Ordering::is_gt", "Ordering::is_ge", "Cell::new", "Cell::get", "RefCell::new", "identity", "from_utf8", "mem_replace", "mem_swap",
     "Cell::replace", "Cell::into_inner", "Option::flatten", "Option::transpose",
+    "Cell::get_mut", "Duration::abs_diff", "Duration::as_micros", "Duration::as_millis", "Duration::as_nanos", "Duration::as_secs",
+    "Duration::as_secs_f32", "Duration::as_secs_f64", "Duration::checked_add", "Duration::checked_div", "Duration::checked_mul",
+    "Duration::checked_sub", "Duration::is_zero", "Duration::saturating_add", "Duration::saturating_mul", "Duration::saturating_sub",
+    "Duration::subsec_micros", "Duration::subsec_millis", "Duration::subsec_nanos", "NonZero::abs", "NonZero::checked_abs", "NonZero::checked_add",
+    "NonZero::checked_mul", "NonZero::checked_neg", "NonZero::checked_next_power_of_two", "NonZero::checked_pow", "NonZero::count_ones",
+    "NonZero::ilog10", "NonZero::ilog2", "NonZero::is_negative", "NonZero::is_positive", "NonZero::is_power_of_two", "NonZero::isqrt",
+    "NonZero::leading_zeros", "NonZero::midpoint", "NonZero::saturating_abs", "NonZero::saturating_add", "NonZero::saturating_mul",
+    "NonZero::saturating_neg", "NonZero::saturating_pow", "NonZero::trailing_zeros", "NonZero::unsigned_abs", "NonZero::wrapping_abs",
+    "NonZero::wrapping_neg", "Option::as_mut_slice", "Option::as_slice", "RefCell::into_inner", "Result::copied", "[;]::as_mut_slice",
+    "[;]::each_mut", "[;]::each_ref", "[]::as_array", "[]::as_chunks", "[]::as_chunks_mut", "[]::as_flattened", "[]::as_flattened_mut",
+    "[]::as_rchunks", "[]::as_rchunks_mut", "[]::eq_ignore_ascii_case", "[]::first_chunk", "[]::first_chunk_mut", "[]::is_ascii", "[]::last_chunk",
+    "[]::last_chunk_mut", "[]::split_at_checked", "[]::split_at_mut_checked", "[]::split_first_chunk", "[]::split_first_chunk_mut",
+    "[]::split_last_chunk", "[]::split_last_chunk_mut", "[]::trim_ascii", "[]::trim_ascii_end", "[]::trim_ascii_start", "array_from_mut",
+    "array_from_ref", "Result::flatten", "[]::as_mut_array", "char::encode_utf16", "char::make_ascii_lowercase", "char::make_ascii_uppercase", "char::is_control", "char::len_utf16", "char_from_digit", "char_from_u32", "cold_path", "discriminant", "empty",
+    "f32::classify", "f32::next_down", "f32::next_up", "f64::classify", "f64::next_down", "f64::next_up", "mem_forget", "slice_from_mut",
+    "slice_from_ref", "str::is_ascii", "str::split_at_checked", "str::trim_ascii", "str::trim_ascii_end", "str::trim_ascii_start",
 ];

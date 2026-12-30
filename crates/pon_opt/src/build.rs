@@ -75,7 +75,8 @@ fn slots_leave(ir: &IrFn) -> bool {
             Inst::Bin { op: BinOp::Add | BinOp::Sub, a, b, .. } => of[i] = of_(a) || of_(b),
             Inst::Set(_, a) | Inst::Store { a, .. } | Inst::Not { a, .. } | Inst::Cast { a, .. } | Inst::Bit { a, .. } => leave |= of_(a),
             Inst::Bin { a, b, .. } | Inst::Cmp { a, b, .. } | Inst::Rotate { a, b, .. } | Inst::MulHi { a, b, .. } => leave |= of_(a) || of_(b),
-            Inst::Call { args, .. } | Inst::CallAt { args, .. } | Inst::Atomic { args, .. } | Inst::CallC { args, .. } => leave |= args.iter().any(of_),
+            Inst::Call { args, .. } | Inst::CallAt { args, .. } => leave |= args.iter().any(of_),
+            Inst::Atomic { args, .. } | Inst::CallC { args, .. } => leave |= args.iter().any(of_),
             _ => {}
         }
     }
@@ -292,7 +293,7 @@ pub fn build<'a>(f: &'a IrFn, body: &dyn Fn(SymId) -> Option<&'a IrFn>, uses: Op
     };
     let entry = b.block();
     let params: Vec<Value> = f.locals[..f.param_count as usize].iter().map(|&ty| b.node(Op::Param, ty)).collect();
-    b.frame(f, &params, entry, 0);
+    b.frame(f, &params, entry, 0, None);
     b.blocks[0].params = params;
     b.finish(f)
 }
@@ -428,7 +429,7 @@ impl<'a> Build<'a, '_> {
 
     /// Build `ir` with the given arguments, starting at the end of block `cur`.
     /// Returns the block in which control continues, and the result.
-    fn frame(&mut self, ir: &'a IrFn, args: &[Value], cur: u32, depth: u32) -> (u32, Option<Value>) {
+    fn frame(&mut self, ir: &'a IrFn, args: &[Value], cur: u32, depth: u32, inherited: Option<Loc>) -> (u32, Option<Value>) {
         let pb = PLAN_POOL.with(|p| p.borrow_mut().pop()).unwrap_or_default();
         let (mut fr, mut pb) = self.plan(ir, cur, pb);
         for (l, &a) in args.iter().enumerate() { fr.defs.set(0, l as u32, a) }
@@ -457,7 +458,10 @@ impl<'a> Build<'a, '_> {
                 continue;
             }
             let bl = &ir.blocks[fr.from[b as usize] as usize];
-            let loc = |pos| Loc { func: ir.sym, pos };
+            let loc = |pos| {
+                let here = Loc { func: ir.sym, pos };
+                if pos == pon_ir::Pos::CALLER { inherited.unwrap_or(here) } else { here }
+            };
             let tail = fr.tails.iter().find(|t| t.block == fr.from[b as usize]).map(|t| (t.call, t.more));
             for i in bl.start as usize..tail.map_or(bl.end, |t| t.0) as usize {
                 let v = |v: &pon_ir::Value| vals[v.0 as usize];
@@ -498,6 +502,10 @@ impl<'a> Build<'a, '_> {
                             self.blocks[cur as usize].nodes.push(vals[i]);
                             continue
                         };
+                        let caller = match ir.insts[i] {
+                            Inst::Call { caller, .. } => loc(caller),
+                            _ => loc(pon_ir::Pos::default()),
+                        };
                         let consts = args.iter().filter(|a| matches!(op(a), Op::Const(_))).count();
                         // Not every address of a slot looks like one, but most do.
                         let slot = args.iter().any(|a| match op(a) { Op::SlotAddr(_) => true, Op::Bin { op: BinOp::Add, a, .. } => matches!(self.nodes[a.0 as usize].op, Op::SlotAddr(_)), _ => false });
@@ -508,7 +516,7 @@ impl<'a> Build<'a, '_> {
                             let args: Vec<Value> = args.iter().map(v).collect();
                             self.changed_cfg = true;
                             self.inl.stack.push(callee);
-                            let (next, r) = self.frame(inner, &args, cur, depth + bl.loop_depth);
+                            let (next, r) = self.frame(inner, &args, cur, depth + bl.loop_depth, (caller.pos != pon_ir::Pos::default()).then_some(caller));
                             self.inl.stack.pop();
                             self.inl.sometimes = sometimes;
                             cur = next;
@@ -520,7 +528,7 @@ impl<'a> Build<'a, '_> {
                         if args.iter().any(|a| { let n = self.nodes[vals[a.0 as usize].0 as usize]; n.ty == Ty::Usize && !matches!(n.op, Op::Const(_)) }) { self.inl.lend(callee, 1); }
                         let start = self.pool.len() as u32;
                         self.pool.extend(args.iter().map(v));
-                        (Op::Call { callee, args: Args { start, len: args.len() as u32 } }, *ret)
+                        (Op::Call { callee, caller, args: Args { start, len: args.len() as u32 } }, *ret)
                     }
                     Inst::FnAddr(sym) => (Op::FnAddr(*sym), Ty::Usize),
                     Inst::Atomic { op, ty, args } => {
@@ -534,6 +542,7 @@ impl<'a> Build<'a, '_> {
                         (Op::CallC { f: *f, args: Args { start, len: args.len() as u32 } }, f.sig().1)
                     }
                     Inst::Float { op, ty, a } => (Op::Float { op: *op, a: v(a) }, *ty),
+                    Inst::Fma { ty, a, b, c } => (Op::Fma { a: v(a), b: v(b), c: v(c) }, *ty),
                     Inst::Bit { op, ty, a } => (Op::Bit { op: *op, a: v(a) }, match op {
                         BitOp::LeadingZeros | BitOp::TrailingZeros | BitOp::CountOnes => Ty::U32,
                         BitOp::SwapBytes | BitOp::ReverseBits => *ty,

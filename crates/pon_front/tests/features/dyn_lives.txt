@@ -133,4 +133,4 @@ borrowed-too-short | trait D {} impl std::fmt::Debug for dyn D { fn fmt(&self, f
 borrowed-too-short | trait D {} impl std::fmt::Debug for dyn D { fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result { Ok(()) } } fn f<'a>(a: Result<i32, &'a dyn D>) { a.unwrap(); } fn main() {}
 borrowed-too-short | trait D {} impl std::fmt::Debug for dyn D { fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result { Ok(()) } } impl PartialEq for dyn D { fn eq(&self, o: &dyn D) -> bool { true } } fn f<'a>(a: &'a dyn D) { assert_eq!(a, a); } fn main() {}
 bad-derive | trait D {} impl std::fmt::Debug for dyn D { fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result { Ok(()) } } #[derive(Debug)] struct S<'a> { a: &'a dyn D } fn main() {}
-rust bad-derive | trait D {} impl std::fmt::Debug for dyn D + '_ { fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result { Ok(()) } } #[derive(Debug)] struct S<'a> { a: &'a dyn D } fn main() {}
+ok | trait D {} impl std::fmt::Debug for dyn D + '_ { fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result { Ok(()) } } #[derive(Debug)] struct S<'a> { a: &'a dyn D } fn main() {}

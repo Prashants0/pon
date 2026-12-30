@@ -2,6 +2,26 @@ use super::*;
 use std::collections::BTreeMap;
 use std::panic::{self, UnwindSafe};
 
+// Pon also checks test items. Ask rustc about those only after its
+// ordinary build succeeds, and batch just the programs that need it.
+fn has_tests(src: &str) -> bool { src.contains('#') && src.contains("test") }
+
+pub fn hunt_accepts(src: &str, dir: &PathBuf, id: usize) -> Result<(), String> {
+    rustc_accepts(src, dir, id)?;
+    if has_tests(src) { rustc_check(src, dir, id, true)? }
+    Ok(())
+}
+
+pub fn hunt_errors(srcs: &[String], dir: &PathBuf) -> Vec<Option<String>> {
+    let mut errors = rustc_rejects(srcs, dir);
+    let indices: Vec<_> = (0..srcs.len()).filter(|&i| errors[i].is_none() && has_tests(&srcs[i])).collect();
+    if !indices.is_empty() {
+        let tests: Vec<_> = indices.iter().map(|&i| srcs[i].clone()).collect();
+        for (i, error) in indices.into_iter().zip(batch_errors(&tests, dir, true)) { errors[i] = error }
+    }
+    errors
+}
+
 // Keep the original panic site, even when a caller adds context by panicking
 // again. Other tests and threads still use the ordinary panic hook.
 pub fn attempt<T>(f: impl FnOnce() -> T + UnwindSafe) -> Result<T, String> {
@@ -104,7 +124,8 @@ impl Hunt {
 
     pub fn check(&mut self, src: &str, theirs: Option<&str>) -> Option<Result<Program, Vec<Diag>>> {
         self.tried += 1;
-        let ours = attempt(|| compile(src));
+        // `rustc --test` is asked about these too.
+        let ours = attempt(|| compile(src).and_then(|p| if has_tests(src) { compile_for_tests(src).map(|_| p) } else { Ok(p) }));
         if let Some(e) = theirs {
             let result = match &ours { Ok(Ok(_)) => "accepted", Ok(Err(d)) => d[0].code, Err(_) => "crash" };
             self.record(e, result);
@@ -148,7 +169,7 @@ impl Hunt {
         if let Ok(runs) = attempt(|| rustc_run_all(srcs, dir)) { return runs }
         if srcs.len() == 1 {
             // Metadata alone can miss layout errors for enormous arrays.
-            let key = if !rustc_builds(&srcs[0], dir) && rustc_accepts(&srcs[0], dir, 0).is_ok() {
+            let key = if !rustc_builds(&srcs[0], dir) && hunt_accepts(&srcs[0], dir, 0).is_ok() {
                 "rustc codegen failed"
             } else { "rustc batch failed" };
             self.note(key, &srcs[0]);
@@ -170,15 +191,15 @@ impl Hunt {
                 if !s.contains("fn main") { return false }
                 let Ok(ours) = attempt(|| compile(s)) else { return false };
                 if let Some(code) = key.strip_prefix("refused ") {
-                    return ours.is_err_and(|d| d[0].code == code) && rustc_accepts(s, dir, 0).is_ok()
+                    return ours.is_err_and(|d| d[0].code == code) && hunt_accepts(s, dir, 0).is_ok()
                 }
                 let Ok(p) = ours else { return false };
                 if let Some(e) = key.strip_prefix("accepted ") {
                     let (code, why) = e.split_once(' ').unwrap();
-                    return rustc_accepts(s, dir, 0).is_err_and(|m| m.contains(why) && (code == "unnumbered" || m.contains(&format!("error[{code}]"))))
+                    return hunt_accepts(s, dir, 0).is_err_and(|m| m.contains(why) && (code == "unnumbered" || m.contains(&format!("error[{code}]"))))
                 }
                 if p.sigs.lookup("main").is_none() { return false }
-                if key == "rustc codegen failed" { return !rustc_builds(s, dir) && rustc_accepts(s, dir, 0).is_ok() }
+                if key == "rustc codegen failed" { return !rustc_builds(s, dir) && hunt_accepts(s, dir, 0).is_ok() }
                 let a = attempt(|| run(&p, "main", 300_000));
                 if let Some(at) = key.strip_prefix("broken ") { return a.is_err_and(|site| site == at) }
                 let Ok(a) = a else { return false };

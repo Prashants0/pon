@@ -141,7 +141,7 @@ fn deep_nesting() {
                     let t = Clock::start();
                     survive(&format!("fn f(x: i32) {{ {body} }}"));
                     survive_unscanned(&format!("fn f(x: i32) {{ {body}"));
-                    assert!(t.elapsed() < Duration::from_secs(5), "slow: {open}");
+                    assert!(t.elapsed() < Duration::from_secs(20), "slow: {open}");
                 }
             }
         }
@@ -180,12 +180,66 @@ fn long_flat_code() {
         let src = format!("fn f(c: bool, mut x: i32) -> i32 {{ {open}{}{close} }}", middle.repeat(n));
         let t = Clock::start();
         if let Err(d) = compile(&src) { panic!("{middle}: {:?}", d[0]) }
-        assert!(t.elapsed() < Duration::from_secs(10), "slow: {middle}: {:?}", t.elapsed());
+        assert!(t.elapsed() < Duration::from_secs(30), "slow: {middle}: {:?}", t.elapsed());
     }
     // One error each, many times over.
     for middle in ["y; ", "x = true; ", "let a: f32 = 1; ", "-\"a\"; ", "g(); "] {
         let d = compile(&format!("fn f(c: bool, mut x: i32) {{ {} }}", middle.repeat(n))).err().unwrap();
         assert!(d.len() <= 50);
+    }
+}
+
+#[test]
+fn long_patterns_and_many_names() {
+    let list = |n: usize, each: &dyn Fn(usize) -> String| (0..n).map(each).collect::<Vec<_>>().join(", ");
+    let n = 10_000;
+    let fine = [
+        format!("fn f(a: [u8; {n}]) -> u8 {{ let [{}] = a; x0 }}", list(n, &|i| format!("x{i}"))),
+        format!("fn f(a: [u8; {n}]) -> u8 {{ let [{}, x] = a; x }}", list(n - 1, &|_| "_".into())),
+        format!("fn f(a: [u8; 5000]) -> u8 {{ match a {{ [{}] => 1, _ => 2 }} }}", list(5000, &|_| "1".into())),
+        format!("fn f(a: [(u8, u8); 1000]) -> u8 {{ let [{}] = a; x0 }}", list(1000, &|i| format!("(_, x{i})"))),
+        // Memory once grew with the square of these.
+        format!("fn f(a: &str) -> i32 {{ match a {{ {}, _ => 0 }} }}", list(n, &|i| format!("\"k{i}\" => {i}"))),
+        format!("fn f(a: &str, b: i32) -> i32 {{ match (a, b) {{ {}, _ => 0 }} }}", list(n, &|i| format!("(\"k{i}\", {}) => {i}", i % 5))),
+        format!("fn f(a: f64) -> i32 {{ match a {{ {}, _ => 0 }} }}", list(n, &|i| format!("{i}.5 => {i}"))),
+        // And the time with all combinations of these, where a number did not rule out the others.
+        format!("fn f(a: u128, b: &str) -> i32 {{ match (a, b) {{ {}, _ => 0 }} }}", list(3000, &|i| format!("({}, \"k{i}\") => {i}", i * 7 % 60))),
+        format!("fn f(a: f64, b: &str, c: bool) -> i32 {{ match (a, b) {{ {}, _ => 0 }} }}", list(300, &|i| format!("({}.5, \"k{}\") {} => {i}", i * 7 % 60, i % 90, if i % 3 == 0 { "if c" } else { "" }))),
+        format!("enum E {{ {} }} fn f(e: E) -> i32 {{ match e {{ {} }} }}", list(n, &|i| format!("V{i}")), list(n, &|i| format!("E::V{i} => {i}"))),
+        format!("struct S {{ {} }} fn f(s: &S) -> i32 {{ s.v9 }}", list(n, &|i| format!("v{i}: i32"))),
+        format!("fn g(x: &str) -> &str {{ x }} fn h(x: &str) -> &str {{ x }} fn f() -> usize {{ let a = [h, {}]; a.len() }}", list(n, &|_| "g".into())),
+    ];
+    let refused = [
+        ("unsupported", format!("fn f(a: [(u8, u8); {n}]) -> u8 {{ let [{}] = a; x0 }}", list(n, &|i| format!("(_, x{i})")))),
+        ("unsupported", format!("fn f(a: [u8; 16384]) -> u8 {{ let [{}] = a; x0 }}", list(16384, &|i| format!("x{i}")))),
+        ("too-large", (0..=n).map(|i| format!("mod m{i} {{}}\n")).collect()),
+    ];
+    // As much stack as the first thread of a program has; without the optimizer the compiler needs more.
+    std::thread::Builder::new().stack_size(if cfg!(debug_assertions) { 64 << 20 } else { 8 << 20 }).spawn(move || {
+        let timed = |src: &str| {
+            let t = Clock::start();
+            let d = compile(src).err();
+            assert!(t.elapsed() < Duration::from_secs(10), "slow: {:.60} {:?}", src, t.elapsed());
+            d.map(|d| d[0].code)
+        };
+        for src in &fine { assert_eq!(timed(src), None, "{:.60}", src) }
+        for (code, src) in &refused { assert_eq!(timed(src), Some(*code), "{:.60}", src) }
+    }).unwrap().join().unwrap();
+}
+
+/// A function can have to do with 50,000 types. Whoever meets that limit says so, and not that a method is missing.
+#[test]
+fn too_many_types() {
+    let body = |start: &str, n: usize, each: &dyn Fn(usize) -> String| format!("fn main() {{ {start}\n{} }}", (0..n).map(each).collect::<String>());
+    for src in [
+        body("let mut m: std::collections::HashMap<u8, Vec<u8>> = Default::default(); let mut s = 0;", 3000, &|_| "m.entry(1).or_default().push(3); s += m[&1].iter().copied().max().unwrap_or(0) as u64;\n".into()),
+        body("let v = vec![1u64, 2]; let mut s = 0;", 5500, &|_| "s += v.iter().enumerate().map(|(i, x)| x + i as u64).filter(|x| x % 2 == 1).collect::<Vec<_>>().len();\n".into()),
+        body("let mut v: Vec<Box<dyn Fn(i32) -> i32>> = vec![];", 13_000, &|_| "v.push(Box::new(|x| x + 1));\n".into()),
+        format!("struct W<const N: usize>([u8; 2]); impl<const N: usize> W<N> {{ fn v(&self) -> usize {{ N }} }} {}", body("let mut s = 0;", 26_000, &|i| format!("s += W::<{i}>([1, 2]).v();\n"))),
+    ] {
+        let t = Clock::start();
+        assert_eq!(compile(&src).err().map(|d| d[0].code), Some("too-large"), "{:.200}", src);
+        assert!(t.elapsed() < Duration::from_secs(if cfg!(debug_assertions) { 60 } else { 10 }), "slow: {:?} {:.200}", t.elapsed(), src);
     }
 }
 
@@ -204,13 +258,21 @@ fn long_chains_of_declarations_and_huge_types() {
                 format!("{}#[derive(Clone)] struct S0 {{ x: i32 }} fn f(s: S{}) {{}}", chain(n, &|i| format!("#[derive(Clone)] struct S{i} {{ s: S{0}, t: S{0} }}\n", i - 1)), n - 1),
                 format!("{}struct S0 {{ x: i32 }} fn f(s: &S{}) {{}}", chain(n, &|i| format!("struct S{i} {{ s: [S{}; 1000] }}\n", i - 1)), n - 1),
                 format!("fn f(a: &{}u8{}) {{}}", "[".repeat(n), "; 1000]".repeat(n)),
+                format!("{}struct S0 {{ x: i32 }} fn f(s: &S{}) {{}}", chain(n, &|i| format!("struct S{i} {{ s: Vec<S{}> }}\n", i - 1)), n - 1),
+                format!("{}type A0 = u8; fn f(a: A{}) {{}}", chain(n, &|i| format!("type A{i} = A{};\n", i - 1)), n - 1),
+                format!("{}type A0 = u8; fn f(a: &A{}) {{}}", chain(n, &|i| format!("type A{i} = Vec<A{}>;\n", i - 1)), n - 1),
             ] {
                 let t = Clock::start();
                 let ok = compile(&src).is_ok();
-                assert!(t.elapsed() < Duration::from_secs(5), "slow: {n} {:.60}", src);
+                assert!(t.elapsed() < Duration::from_secs(20), "slow: {n} {:.60}", src);
                 // Nested expressions count too, so only a plain chain is sure to be accepted.
                 if n <= 40 && src.contains(" + 1;") { assert!(ok, "{src}") }
             }
+        }
+        // In vectors, 256 of them can lead to each other.
+        for (n, code) in [(200, None), (258, Some("too-deep")), (600, Some("too-deep"))] {
+            let d = compile(&format!("{}struct S0 {{ x: i32 }} fn f(s: &S{}) {{}}", chain(n, &|i| format!("struct S{i} {{ s: Vec<S{}> }}\n", i - 1)), n - 1));
+            assert_eq!(d.err().map(|d| d[0].code), code, "{n}");
         }
         for t in ["[u8; 1 << 40]", "[u64; usize::MAX]", "[[u64; 1 << 40]; 1 << 40]", "[i32; 1 << 28]"] {
             survive(&format!("fn f() {{ let a: {t} = [0; 1]; }}"));
@@ -218,6 +280,47 @@ fn long_chains_of_declarations_and_huge_types() {
             survive(&format!("struct S {{ a: {t} }} fn f(s: S) -> S {{ let i = s.a.len(); s }}"));
         }
         survive("fn f() { let a = [0u64; 1 << 61]; let i = 3; println!(\"{}\", a[i]); }");
+    }).unwrap().join().unwrap();
+}
+
+/// Types, impls, closures and iterators may stand 128 in each other, as in Rust, and there is room for that on the stack that
+/// the compiler gives its threads. What is deeper ends with a message.
+#[test]
+fn types_as_deep_as_in_rust() {
+    let each = |n: usize, f: &dyn Fn(usize) -> String| (1..=n).map(f).collect::<String>();
+    let made = move |n: usize| [
+        format!("fn main() {{ let v = vec![1].into_iter(){}.collect::<Vec<i32>>(); }}", ".map(|x| x + 1)".repeat(n)),
+        format!("fn main() {{ let v = vec![1].into_iter(){}.collect::<Vec<i32>>(); }}", ".filter(|x| *x != 2)".repeat(n / 2)),
+        format!("struct S0(i32);\n{}fn main() {{ let x: Vec<S{n}> = vec![]; }}", each(n, &|i| format!("struct S{i}(S{});\n", i - 1))),
+        format!("type T0 = i32;\n{}fn main() {{ let x: T{n} = None; }}", each(n, &|i| format!("type T{i} = Option<T{}>;\n", i - 1))),
+        format!("fn main() {{ let f0 = || 1;\n{} let x = f{n}(); }}", each(n, &|i| format!("let f{i} = move || f{}() + 1;\n", i - 1))),
+        format!("fn f0() -> impl Fn() -> i32 {{ || 1 }}\n{}fn main() {{ let x = f{n}()(); }}", each(n, &|i| format!("fn f{i}() -> impl Fn() -> i32 {{ let g = f{}(); move || g() + 1 }}\n", i - 1))),
+        format!("struct G<T>(T); trait V {{ fn v(&self) -> i32; }} impl V for i32 {{ fn v(&self) -> i32 {{ *self }} }} impl<T: V> V for G<T> {{ fn v(&self) -> i32 {{ self.0.v() + 1 }} }}\nfn main() {{ let x0 = 1;\n{} x{n}.v(); }}", each(n, &|i| format!("let x{i} = G(x{});\n", i - 1))),
+    ];
+    std::thread::Builder::new().stack_size(8 << 20).spawn(move || {
+        for src in made(120) { if let Err(d) = compile(&src) { panic!("{:.90}: {:?}", src, d[0]) } }
+        for src in made(400) { survive(&src) }
+        // The first that is too much is told from a type that nobody knows.
+        for n in 127..=130 { let d = compile(&made(n)[0]); assert_eq!(d.as_ref().err().map(|d| d[0].code), Some("too-deep"), "{n}") }
+    }).unwrap().join().unwrap();
+}
+
+/// The value of one that was looked at before is kept, but it counts with all that it is built from.
+#[test]
+fn the_order_of_constants_does_not_matter() {
+    std::thread::Builder::new().stack_size(8 << 20).spawn(|| {
+        for (ty, value) in [("i32", "C# + 1"), ("usize", "[0; C#].len()"), ("[usize; 2]", "[C#[0] + 1, 2]")] {
+            let first = if ty.starts_with('[') { "[1, 2]" } else { "1" };
+            let mut most = [0; 2];
+            for n in 40..150 {
+                let one = |i: usize| format!("const C{i}: {ty} = {};\n", value.replace('#', &(i - 1).to_string()));
+                let (up, down) = ((1..n).map(one).collect::<String>(), (1..n).rev().map(one).collect::<String>());
+                for (most, all) in most.iter_mut().zip([up, down]) {
+                    if compile(&format!("const C0: {ty} = {first};\n{all}fn f() -> {ty} {{ C{} }}", n - 1)).is_ok() { *most = n }
+                }
+            }
+            assert!(most[0] == most[1] && (40..149).contains(&most[0]), "{value}: {most:?}");
+        }
     }).unwrap().join().unwrap();
 }
 

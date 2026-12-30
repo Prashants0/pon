@@ -1,0 +1,459 @@
+// What Windows does in another way than `unix.pon`: the rules of paths, permissions, the names of variables, and how the
+// parts of the system look with `{:?}`. Its calls stand in `sys_windows.pon`.
+type SysFd = usize;
+// What the system says of a file when it lists a folder. It stays so when the file changes, or goes.
+type SysKind = Metadata;
+fn sys_entry_metadata(e: &DirEntry) -> IoResult<Metadata> { Ok(e.dtype.clone()) }
+fn sys_entry_type(e: &DirEntry) -> IoResult<FileType> { Ok(e.dtype.file_type()) }
+
+pub const MAIN_SEPARATOR: char = '\\';
+pub const MAIN_SEPARATOR_STR: &str = "\\";
+fn path_root() -> &'static str { "\\" }
+pub fn is_separator(c: char) -> bool { c == '\\' || c == '/' }
+
+// Where a path begins with what is called a prefix: `C:`, `\\server\share`, `\\?\C:` and others.
+fn path_letter(b: &[u8]) -> Option<u8> {
+    if b.len() >= 2 && b[1] == 58 && b[0].is_ascii_alphabetic() { Some(b[0].to_ascii_uppercase()) } else { None }
+}
+// The part before the next separator, and what follows that. After `\\?\` only `\` is one.
+fn path_piece(b: &[u8], strict: bool) -> (&[u8], &[u8]) {
+    let mut i = 0;
+    while i < b.len() && b[i] != 92 && (strict || b[i] != 47) { i += 1; }
+    (&b[..i], &b[(i + 1).min(b.len())..])
+}
+// Do the first eight bytes begin like this, with `/` for `\` too?
+fn path_begins(b: &[u8], with: &[u8]) -> bool {
+    if b.len() < with.len() { return false; }
+    let mut i = 0;
+    while i < with.len() {
+        let c = if b[i] == 47 { 92 } else { b[i] };
+        if c != with[i] { return false; }
+        i += 1;
+    }
+    true
+}
+fn path_prefix(b: &[u8]) -> Option<PathPrefix<'_>> {
+    if !path_begins(b, b"\\\\") { return Some(PathPrefix::Disk(path_letter(b)?)); }
+    if path_begins(b, b"\\\\?\\") && !b[..4].contains(&47) {
+        if path_begins(b, b"\\\\?\\UNC\\") {
+            let (server, rest) = path_piece(&b[8..], true);
+            let (share, _) = path_piece(rest, true);
+            return Some(PathPrefix::VerbatimUNC(os_bytes(server), os_bytes(share)));
+        }
+        let rest = &b[4..];
+        if rest.len() < 3 || rest[2] == 92 {
+            if let Some(c) = path_letter(rest) { return Some(PathPrefix::VerbatimDisk(c)); }
+        }
+        let (name, _) = path_piece(rest, true);
+        return Some(PathPrefix::Verbatim(os_bytes(name)));
+    }
+    if path_begins(b, b"\\\\.\\") {
+        let (name, _) = path_piece(&b[4..], false);
+        return Some(PathPrefix::DeviceNS(os_bytes(name)));
+    }
+    let (server, rest) = path_piece(&b[2..], false);
+    let (share, _) = path_piece(rest, false);
+    if server.is_empty() || share.is_empty() { None } else { Some(PathPrefix::UNC(os_bytes(server), os_bytes(share))) }
+}
+impl PathPrefix<'_> {
+    fn size(&self) -> usize {
+        let both = |a: &OsStr, b: &OsStr| a.len() + if b.is_empty() { 0 } else { 1 + b.len() };
+        match self {
+            PathPrefix::Verbatim(x) => 4 + x.len(),
+            PathPrefix::VerbatimUNC(x, y) => 8 + both(x, y),
+            PathPrefix::VerbatimDisk(_) => 6,
+            PathPrefix::DeviceNS(x) => 4 + x.len(),
+            PathPrefix::UNC(x, y) => 2 + both(x, y),
+            PathPrefix::Disk(_) => 2,
+        }
+    }
+    fn is_drive(&self) -> bool { matches!(self, PathPrefix::Disk(_)) }
+}
+
+// `front` and `back` are what comes next from each side: 0 the prefix, 1 the root or a leading `.`, 2 names, 3 nothing.
+#[derive(Clone)]
+pub struct Components<'a> { rest: &'a [u8], prefix: Option<PathPrefix<'a>>, root: bool, front: u8, back: u8 }
+impl<'a> Components<'a> {
+    fn prefix_size(&self) -> usize { match &self.prefix { Some(p) => p.size(), None => 0 } }
+    fn prefix_left(&self) -> usize { if self.front == 0 { self.prefix_size() } else { 0 } }
+    fn is_strict(&self) -> bool { match &self.prefix { Some(p) => p.is_verbatim(), None => false } }
+    fn has_root(&self) -> bool { self.root || match &self.prefix { Some(p) => !p.is_drive(), None => false } }
+    // A root that nobody wrote.
+    fn hidden_root(&self) -> bool { match &self.prefix { Some(p) => !p.is_drive() && !p.is_verbatim(), None => false } }
+    fn leading_dot(&self) -> bool {
+        if self.has_root() { return false; }
+        let b = &self.rest[self.prefix_left()..];
+        !b.is_empty() && b[0] == 46 && (b.len() == 1 || self.is_sep(b[1]))
+    }
+    fn is_sep(&self, b: u8) -> bool { b == 92 || b == 47 && !self.is_strict() }
+    fn before_names(&self) -> usize {
+        let mut n = self.prefix_left();
+        if self.front <= 1 && self.root { n += 1; }
+        if self.front <= 1 && self.leading_dot() { n += 1; }
+        n
+    }
+    fn is_done(&self) -> bool { self.front == 3 || self.back == 3 || self.front > self.back }
+    fn named(&self, name: &'a [u8]) -> Option<Component<'a>> {
+        if name.is_empty() { return None; }
+        if name == b"." { return if self.is_strict() { Some(Component::CurDir) } else { None }; }
+        if name == b".." { return Some(Component::ParentDir); }
+        Some(Component::Normal(os_bytes(name)))
+    }
+    fn front_part(&self) -> (usize, Option<Component<'a>>) {
+        let b = self.rest;
+        let mut i = 0;
+        while i < b.len() && !self.is_sep(b[i]) { i += 1; }
+        (if i < b.len() { i + 1 } else { i }, self.named(&b[..i]))
+    }
+    fn back_part(&self) -> (usize, Option<Component<'a>>) {
+        let b = self.rest;
+        let start = self.before_names();
+        let mut i = b.len();
+        while i > start && !self.is_sep(b[i - 1]) { i -= 1; }
+        (b.len() - if i > start { i - 1 } else { i }, self.named(&b[i..]))
+    }
+    pub fn as_path(&self) -> &'a Path {
+        let mut c = self.clone();
+        if c.front == 2 {
+            while !c.rest.is_empty() {
+                let (n, part) = c.front_part();
+                if part.is_some() { break; }
+                c.rest = &c.rest[n..];
+            }
+        }
+        if c.back == 2 {
+            while c.rest.len() > c.before_names() {
+                let (n, part) = c.back_part();
+                if part.is_some() { break; }
+                c.rest = &c.rest[..c.rest.len() - n];
+            }
+        }
+        path_bytes(c.rest)
+    }
+}
+impl AsRef<Path> for Components<'_> { fn as_ref(&self) -> &Path { self.as_path() } }
+impl AsRef<OsStr> for Components<'_> { fn as_ref(&self) -> &OsStr { self.as_path().as_os_str() } }
+impl<'a> Iterator for Components<'a> {
+    type Item = Component<'a>;
+    fn next(&mut self) -> Option<Self::Item> {
+        while !self.is_done() {
+            if self.front == 0 {
+                let n = self.prefix_size();
+                self.front = 1;
+                if let Some(parsed) = self.prefix {
+                    let raw = &self.rest[..n];
+                    self.rest = &self.rest[n..];
+                    return Some(Component::Prefix(PrefixComponent { raw: os_bytes(raw), parsed }));
+                }
+            } else if self.front == 1 {
+                let dot = self.prefix.is_none() && self.leading_dot();
+                self.front = 2;
+                if self.root { self.rest = &self.rest[1..]; return Some(Component::RootDir); }
+                if self.hidden_root() { return Some(Component::RootDir); }
+                if dot { self.rest = &self.rest[1..]; return Some(Component::CurDir); }
+            } else if self.rest.is_empty() {
+                self.front = 3;
+            } else {
+                let (n, part) = self.front_part();
+                self.rest = &self.rest[n..];
+                if part.is_some() { return part; }
+            }
+        }
+        None
+    }
+}
+impl<'a> DoubleEndedIterator for Components<'a> {
+    fn next_back(&mut self) -> Option<Self::Item> {
+        while !self.is_done() {
+            if self.back == 2 {
+                if self.rest.len() <= self.before_names() { self.back = 1; continue; }
+                let (n, part) = self.back_part();
+                self.rest = &self.rest[..self.rest.len() - n];
+                if part.is_some() { return part; }
+            } else if self.back == 1 {
+                self.back = 0;
+                let less = self.rest.len().saturating_sub(1);
+                if self.root { self.rest = &self.rest[..less]; return Some(Component::RootDir); }
+                if self.hidden_root() { return Some(Component::RootDir); }
+                if self.prefix.is_none() && self.leading_dot() { self.rest = &self.rest[..less]; return Some(Component::CurDir); }
+            } else {
+                self.back = 3;
+                let raw = os_bytes(self.rest);
+                return match self.prefix { Some(parsed) if self.prefix_left() > 0 => Some(Component::Prefix(PrefixComponent { raw, parsed })), _ => None };
+            }
+        }
+        None
+    }
+}
+fn path_cmp(a: &Path, b: &Path) -> Ordering {
+    let mut left = a.components();
+    let mut right = b.components();
+    loop {
+        let x = left.next();
+        let order = x.cmp(&right.next());
+        if order != Ordering::Equal || x.is_none() { return order; }
+    }
+}
+impl Hash for Path {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        let all = self.bytes();
+        let parts = self.components();
+        if let Some(p) = &parts.prefix { p.hash(state); }
+        let b = &all[parts.prefix_size()..];
+        let mut lengths = 0usize;
+        let mut start = 0;
+        let mut i = 0;
+        while i <= b.len() {
+            if i == b.len() || parts.is_sep(b[i]) {
+                if i > start {
+                    lengths = lengths.wrapping_add(i - start).rotate_right(2);
+                    state.write(&b[start..i]);
+                }
+                start = i + 1;
+                // A `.` after a separator is no part.
+                if !parts.is_strict() && start < b.len() && b[start] == 46 && (start + 1 == b.len() || parts.is_sep(b[start + 1])) { start += 1; }
+            }
+            i += 1;
+        }
+        state.write_usize(lengths);
+    }
+}
+impl Path {
+    pub fn is_absolute(&self) -> bool { let c = self.components(); c.prefix.is_some() && c.has_root() }
+    pub fn has_root(&self) -> bool { self.components().has_root() }
+    pub fn parent(&self) -> Option<&Path> {
+        let mut c = self.components();
+        match c.next_back() {
+            Some(Component::Normal(_) | Component::CurDir | Component::ParentDir) => Some(c.as_path()),
+            _ => None,
+        }
+    }
+    pub fn file_name(&self) -> Option<&OsStr> {
+        match self.components().next_back() { Some(Component::Normal(name)) => Some(name), _ => None }
+    }
+    pub fn components(&self) -> Components<'_> {
+        let rest = self.bytes();
+        let prefix = path_prefix(rest);
+        let n = match &prefix { Some(p) => p.size(), None => 0 };
+        let root = n < rest.len() && (rest[n] == 92 || rest[n] == 47);
+        Components { rest, prefix, root, front: 0, back: 2 }
+    }
+}
+impl PathBuf {
+    pub fn push<P: AsRef<Path>>(&mut self, more: P) {
+        let p = more.as_ref();
+        let new = p.components();
+        let old = self.as_path().components();
+        let size = old.prefix_size();
+        let mut add = match old.rest.last() { Some(&b) => b != 92 && b != 47, None => false };
+        // `C:` alone means the current folder of that drive.
+        if let Some(d) = &old.prefix { if d.is_drive() && size == old.rest.len() { add = false; } }
+        if new.prefix.is_some() {
+            self.inner.bytes.clear();
+        } else if old.is_strict() && !p.bytes().is_empty() {
+            // There, `.` and `..` would be names.
+            let mut parts: Vec<Component<'_>> = old.collect();
+            for c in new {
+                match c {
+                    Component::RootDir => { parts.truncate(1); parts.push(c); }
+                    Component::CurDir => {}
+                    Component::ParentDir => if let Some(Component::Normal(_)) = parts.last() { parts.pop(); },
+                    _ => parts.push(c),
+                }
+            }
+            let mut out = Vec::new();
+            let mut add = false;
+            for c in parts {
+                if add && c != Component::RootDir { out.push(92); }
+                out.extend_from_slice(c.as_os_str().as_encoded_bytes());
+                add = match c { Component::RootDir => false, Component::Prefix(p) => !p.parsed.is_drive() && p.parsed.size() > 0, _ => true };
+            }
+            self.inner.bytes = out;
+            return;
+        } else if new.has_root() {
+            self.inner.bytes.truncate(size);
+        } else if add {
+            self.inner.bytes.push(92);
+        }
+        os_push(&mut self.inner.bytes, p.bytes());
+    }
+}
+
+struct FilePermissionsDebug(u32);
+impl Debug for FilePermissionsDebug {
+    fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { f.debug_struct("FilePermissions").field("attrs", &self.0).finish() }
+}
+// FILE_ATTRIBUTE_READONLY = 1
+impl Permissions {
+    pub fn readonly(&self) -> bool { self.mode & 1 != 0 }
+    pub fn set_readonly(&mut self, readonly: bool) { if readonly { self.mode |= 1; } else { self.mode &= !1; } }
+}
+struct SysDirBuilderDebug(());
+impl Debug for SysDirBuilderDebug {
+    fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { f.write_str("DirBuilder") }
+}
+
+// The strings of the system are UTF-16, in which half of a pair may stand alone. Here they are UTF-8, and such a half
+// is written like a character of its number: 0xED, 0xA0 to 0xBF, and a third byte.
+fn half_at(b: &[u8], i: usize) -> bool { i + 2 < b.len() && b[i] == 0xED && b[i + 1] >= 0xA0 }
+fn next_half(b: &[u8], from: usize) -> usize {
+    let mut i = from;
+    while i < b.len() && !half_at(b, i) { i += 1; }
+    i
+}
+fn os_lossy(bytes: &[u8]) -> Cow<'_, str> {
+    if let Ok(s) = from_utf8(bytes) { return Cow::Borrowed(s); }
+    let mut out = bytes.to_vec();
+    let mut i = next_half(&out, 0);
+    while i < out.len() {
+        out[i] = 0xEF; out[i + 1] = 0xBF; out[i + 2] = 0xBD;
+        i = next_half(&out, i + 3);
+    }
+    Cow::Owned(String::from_utf8(out).unwrap())
+}
+fn os_push(to: &mut Vec<u8>, more: &[u8]) {
+    let n = to.len();
+    if n >= 3 && half_at(to, n - 3) && to[n - 2] < 0xB0 && half_at(more, 0) && more[1] >= 0xB0 {
+        let high = ((to[n - 2] & 15) as u32) << 6 | (to[n - 1] & 63) as u32;
+        let low = ((more[1] & 15) as u32) << 6 | (more[2] & 63) as u32;
+        to.truncate(n - 3);
+        push_utf8(to, 0x10000 + (high << 10) + low);
+        to.extend_from_slice(&more[3..]);
+    } else {
+        to.extend_from_slice(more);
+    }
+}
+fn push_utf8(to: &mut Vec<u8>, c: u32) {
+    if c < 0x80 { to.push(c as u8); return; }
+    if c < 0x800 { to.push(0xC0 | (c >> 6) as u8); }
+    else {
+        if c < 0x10000 { to.push(0xE0 | (c >> 12) as u8); }
+        else { to.push(0xF0 | (c >> 18) as u8); to.push(0x80 | (c >> 12 & 63) as u8); }
+        to.push(0x80 | (c >> 6 & 63) as u8);
+    }
+    to.push(0x80 | (c & 63) as u8);
+}
+impl Debug for OsString {
+    fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult {
+        f.write_str("\"")?;
+        let mut i = 0;
+        while i < self.bytes.len() {
+            let end = next_half(&self.bytes, i);
+            if end > i {
+                let s = format!("{:?}", from_utf8(&self.bytes[i..end]).unwrap());
+                f.write_str(&s[1..s.len() - 1])?;
+            }
+            i = end;
+            if i < self.bytes.len() {
+                write!(f, "\\u{{{:x}}}", 0xD000u32 | ((self.bytes[i + 1] & 63) as u32) << 6 | (self.bytes[i + 2] & 63) as u32)?;
+                i += 3;
+            }
+        }
+        f.write_str("\"")
+    }
+}
+
+struct SysExitCodeDebug(u8);
+impl Debug for SysExitCodeDebug {
+    fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { f.debug_tuple("ExitCode").field(&self.0).finish() }
+}
+struct SysExitStatusDebug(i32);
+impl Debug for SysExitStatusDebug {
+    fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { f.debug_tuple("ExitStatus").field(&(self.0 as u32)).finish() }
+}
+impl Debug for Command {
+    fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult {
+        write!(f, "{:?}", self.program)?;
+        for arg in &self.arguments { write!(f, " {:?}", arg)?; }
+        Ok(())
+    }
+}
+
+pub struct SplitPaths<'a> { bytes: &'a [u8], more: bool }
+pub fn split_paths<T: AsRef<OsStr> + ?Sized>(unparsed: &T) -> SplitPaths<'_> {
+    SplitPaths { bytes: unparsed.as_ref().as_encoded_bytes(), more: true }
+}
+impl Iterator for SplitPaths<'_> {
+    type Item = PathBuf;
+    fn next(&mut self) -> Option<PathBuf> {
+        let must = self.more;
+        self.more = false;
+        let mut part = Vec::new();
+        let mut quoted = false;
+        let mut i = 0;
+        while i < self.bytes.len() {
+            let b = self.bytes[i];
+            i += 1;
+            if b == 34 { quoted = !quoted; }
+            else if b == 59 && !quoted { self.more = true; break; }
+            else { part.push(b); }
+        }
+        self.bytes = &self.bytes[i..];
+        if !must && part.is_empty() { None } else { Some(PathBuf { inner: OsString { bytes: part } }) }
+    }
+}
+impl Debug for SplitPaths<'_> {
+    fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { f.debug_struct("SplitPaths").finish_non_exhaustive() }
+}
+
+pub struct JoinPathsError(());
+struct JoinPathsErrorInner(());
+impl Debug for JoinPathsErrorInner {
+    fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { f.write_str("JoinPathsError") }
+}
+impl Debug for JoinPathsError {
+    fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult {
+        f.debug_struct("JoinPathsError").field("inner", &JoinPathsErrorInner(())).finish()
+    }
+}
+impl Display for JoinPathsError {
+    fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { f.write_str("path segment contains `\"`") }
+}
+impl Error for JoinPathsError {}
+
+pub fn join_paths<I, T>(paths: I) -> Result<OsString, JoinPathsError>
+where I: IntoIterator<Item = T>, T: AsRef<OsStr>
+{
+    let mut out = Vec::new();
+    let mut first = true;
+    for p in paths {
+        let b = p.as_ref().as_encoded_bytes();
+        if b.contains(&34) { return Err(JoinPathsError(())); }
+        if !first { out.push(59); }
+        first = false;
+        let quoted = b.contains(&59);
+        if quoted { out.push(34); }
+        out.extend_from_slice(b);
+        if quoted { out.push(34); }
+    }
+    Ok(OsString { bytes: out })
+}
+
+// One step of the clock in the wrong direction counts as none.
+fn instant_since(t: Instant, earlier: Instant) -> Option<Duration> {
+    match t.time.duration_since(earlier.time) {
+        Ok(d) => Some(d),
+        Err(e) => {
+            let mut steps = 0u64;
+            w_QueryPerformanceFrequency(address(&mut steps));
+            if e.duration() <= Duration::from_nanos(1000000000 / steps.max(1)) { Some(Duration::ZERO) } else { None }
+        }
+    }
+}
+// Times of the day count in steps of 100 ns from 1601 on, and there is nothing before.
+fn time_steps(t: SystemTime) -> i128 { time_nanos(t) / 100 + 116444736000000000 }
+fn time_shift(t: SystemTime, nanos: i128) -> Option<SystemTime> {
+    let steps = nanos / 100;
+    let at = time_steps(t) + steps;
+    if steps.abs() > i64::MAX as i128 || at < 0 || at > i64::MAX as i128 { return None; }
+    time_from_nanos((at - 116444736000000000) * 100)
+}
+impl Debug for SystemTime {
+    fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { f.debug_struct("SystemTime").field("intervals", &(time_steps(*self) as i64)).finish() }
+}
+// Rust keeps here how long the clock runs, from 0 on and with 64 bits of seconds: see `sys_time`.
+impl Debug for Instant {
+    fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult {
+        f.debug_struct("Instant").field("t", &Duration::new((self.time.seconds ^ i64::MIN) as u64, self.time.nanos)).finish()
+    }
+}
