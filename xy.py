@@ -1,5 +1,32 @@
 import subprocess as sp, os, sys, pathlib
 tests={
+'args':r'''fn main(){ for a in std::env::args(){ println!("{:?}",a); } }''',
+'env':r'''fn main(){ println!("{:?} {:?} {:?}",std::env::var("xy"),std::env::var("EMPTY"),std::env::var("Ü")); }''',
+'path':r'''fn main(){ let p=std::path::Path::new(r"C:\foo\bar"); println!("{} {:?}",p.is_absolute(),p.file_name()); }''',
+'stack':r'''fn main(){let mut a=[0u8;131072]; let n=std::env::args().count(); a[n]=17; println!("{}",a[0]+a[n]);}''',
+'stdin':r'''fn main(){let mut s=String::new();println!("{:?}",std::io::stdin().read_line(&mut s));println!("{:?}",s);}''',
+'cwd':r'''fn main(){println!("{:?}",std::env::current_dir().unwrap().parent());}''',
+'panic':r'''fn main(){panic!("test");}''',
+'abort':r'''fn main(){std::process::abort();}''',
+'paths':r'''use std::path::Path;
+fn main(){for s in std::env::args().skip(1){let p=Path::new(&s);
+println!("{:?} {} {} {:?} {:?} {:?} {:?} {:?} {:?} {:?}",s,p.is_absolute(),p.has_root(),p.parent(),p.file_name(),p.file_stem(),p.extension(),p.join("../x"),p.join(r"\z"),p.strip_prefix("C:"));
+for c in p.components(){print!("{:?}|",c);} println!();
+for c in p.components().rev(){print!("{:?}|",c);} println!();}}''',
+'files':r'''use std::fs::{self,OpenOptions};use std::io::{Write,Seek,SeekFrom};
+fn main(){fs::create_dir_all("a/b").unwrap();fs::write("a/b/é","abcdef").unwrap();
+let mut f=OpenOptions::new().append(true).read(true).open("a/b/é").unwrap();
+f.seek(SeekFrom::Start(0)).unwrap();f.write_all(b"X").unwrap();
+println!("{:?} {}",fs::read_to_string("a/b/é"),f.metadata().unwrap().len());
+println!("{:?}",OpenOptions::new().write(true).create_new(true).open("a/b/é").unwrap_err().kind());
+fs::write("a/b/to","old").unwrap();println!("{:?}",fs::rename("a/b/é","a/b/to"));
+println!("{:?}",fs::read_to_string("a/b/to"));drop(f);
+let mut p=fs::metadata("a/b/to").unwrap().permissions();p.set_readonly(true);fs::set_permissions("a/b/to",p).unwrap();
+println!("{:?} {:?}",fs::metadata("a/b/to").unwrap().permissions().readonly(),fs::remove_dir_all("a"));}''',
+'entry':r'''use std::fs;fn main(){fs::create_dir("d").unwrap();fs::write("d/f","abc").unwrap();let e=fs::read_dir("d").unwrap().next().unwrap().unwrap();fs::write("d/f","z").unwrap();println!("{:?}",e.metadata().map(|m|m.len()));fs::remove_file("d/f").unwrap();println!("{:?}",e.metadata().map(|m|m.len()));}''',
+'link':r'''use std::fs; fn main(){for x in ["link","junc","dangling"]{println!("{} {:?} {:?} {:?}",x,fs::read_link(x),fs::symlink_metadata(x).map(|m|m.is_symlink()),fs::metadata(x).map(|m|m.is_dir()));}println!("{:?} {}",fs::remove_dir_all("junc"),std::path::Path::new("real/test").exists());}''',
+'options':r'''use std::fs::{self,OpenOptions};fn main(){for i in 0..64{fs::write("f","abc").unwrap();let r=OpenOptions::new().read(i&1!=0).write(i&2!=0).append(i&4!=0).truncate(i&8!=0).create(i&16!=0).create_new(i&32!=0).open("f");println!("{} {:?}",i,r.map(|f|f.metadata().unwrap().len()).map_err(|e|(e.kind(),e.raw_os_error())));}}''',
+'frame':r'''fn f(n:usize)->u8{let mut a=[0u8;4080];a[n]=17;a[0]}fn main(){println!("{}",f(1));}''',
 
 'err':r'''fn main(){println!("{:?}",std::io::Error::from_raw_os_error(5).kind());}''',
 'pipe':r'''use std::io::Write;fn main(){ let e=std::io::stdout().write_all(b"x\n").unwrap_err(); eprintln!("{:?} {:?}",e.kind(),e.raw_os_error());}''',
@@ -23,6 +50,17 @@ for name,src in tests.items():
   sp.run(['rustc','--edition=2024',f,'-o','out/r.exe']+(['-O'] if mode=='release' else []),check=True)
   def run(x,args):
    opts=dict(stdin=sp.PIPE,stdout=sp.PIPE,stderr=sp.PIPE)
+   import tempfile
+   tmp=tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+   opts['cwd']=tmp.name
+   if name=='link':
+    root=pathlib.Path(tmp.name)
+    (root/'real').mkdir();(root/'real/test').write_text('x')
+    sp.run(['cmd','/c','mklink','/J','junc','real'],cwd=tmp.name,stdout=sp.PIPE)
+    try:os.symlink('real/test',root/'link');os.symlink('absent',root/'dangling')
+    except OSError:print('no symlink support')
+   if name=='paths':
+    args=sp.list2cmdline([p+s for p in ['', 'C:', 'c:\\', '\\\\server\\share','\\\\?\\C:', '\\\\?\\UNC\\srv\\shr','\\\\.\\pipe','//server/share','\\\\?\\C:/dir','\\\\?\\UNC/a/b','\\\\?\\foo','\\\\?\\','\\\\server'] for s in ['', '.', '.\\bar','..','a.b.c','/foo','\\foo\\..\\z','\\a/./b','\\','/','\\.','\\..','\\foo.','\\..foo','\\a\\.\\b\\']])
    if name=='console':
     import ctypes
     k=ctypes.windll.kernel32
@@ -45,4 +83,8 @@ for name,src in tests.items():
    return p.returncode,out,err[:100] if name=='pipe' else b''
   for args in (['"" a "b c" d\\\\ "😀"', 'a\ud800', 'a"""b"c', 'a\tb', 'a\rb','"a""b"'] if name=='args' else ['']):
    a,b=run('out/r.exe',args),run(exe,args)
-   print('==',name,mode,ascii(args),'rustc',a,'Pon',b, 'DIFF' if a!=b else '')
+   print("==",name,mode,ascii(args),a[0],b[0],"DIFF" if a!=b else "OK",flush=True)
+   if a!=b:
+    import itertools
+    rows=[(i,x,y) for i,(x,y) in enumerate(itertools.zip_longest((a[1] or a[2]).splitlines(),(b[1] or b[2]).splitlines())) if x!=y]
+    for row in rows[:24]:print("mismatch",row)

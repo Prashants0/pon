@@ -61,6 +61,19 @@ fn form_of_an_executable() {
             at += 20;
         }
         assert_eq!(libraries, ["kernel32.dll", "ucrtbase.dll"]);
+        // Frames of functions: in order, each with the way back to who called it.
+        let (table, size) = (place(u32_at(&b, pe + 24 + 112 + 24)), u32_at(&b, pe + 24 + 112 + 28));
+        let mut before = 0;
+        let mut found = false;
+        for at in (table..table + size).step_by(12) {
+            let (from, to, how) = (u32_at(&b, at), u32_at(&b, at + 4), place(u32_at(&b, at + 8)));
+            assert!(before <= from && from < to && b[how] == 1 && b[how + 2] > 0);
+            // `push` of a register or `sub rsp`
+            assert!(b[place(from)] & 0xF8 == 0x50 || b[place(from)..][..1] == [0x41] || b[place(from)..][..3] == [0x48, 0x83, 0xEC] || b[place(from)..][..3] == [0x48, 0x81, 0xEC]);
+            found |= from == entry;
+            before = to;
+        }
+        assert!(found && size % 12 == 0);
     }
     let _ = std::fs::remove_dir_all(&dir);
 }

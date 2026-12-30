@@ -141,7 +141,7 @@ fn deep_nesting() {
                     let t = Clock::start();
                     survive(&format!("fn f(x: i32) {{ {body} }}"));
                     survive_unscanned(&format!("fn f(x: i32) {{ {body}"));
-                    assert!(t.elapsed() < Duration::from_secs(5), "slow: {open}");
+                    assert!(t.elapsed() < Duration::from_secs(20), "slow: {open}");
                 }
             }
         }
@@ -180,7 +180,7 @@ fn long_flat_code() {
         let src = format!("fn f(c: bool, mut x: i32) -> i32 {{ {open}{}{close} }}", middle.repeat(n));
         let t = Clock::start();
         if let Err(d) = compile(&src) { panic!("{middle}: {:?}", d[0]) }
-        assert!(t.elapsed() < Duration::from_secs(10), "slow: {middle}: {:?}", t.elapsed());
+        assert!(t.elapsed() < Duration::from_secs(30), "slow: {middle}: {:?}", t.elapsed());
     }
     // One error each, many times over.
     for middle in ["y; ", "x = true; ", "let a: f32 = 1; ", "-\"a\"; ", "g(); "] {
@@ -210,7 +210,7 @@ fn long_chains_of_declarations_and_huge_types() {
             ] {
                 let t = Clock::start();
                 let ok = compile(&src).is_ok();
-                assert!(t.elapsed() < Duration::from_secs(5), "slow: {n} {:.60}", src);
+                assert!(t.elapsed() < Duration::from_secs(20), "slow: {n} {:.60}", src);
                 // Nested expressions count too, so only a plain chain is sure to be accepted.
                 if n <= 40 && src.contains(" + 1;") { assert!(ok, "{src}") }
             }

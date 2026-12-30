@@ -14,18 +14,33 @@ use crate::x64::enc::*;
 use crate::x64::runtime::XAsm;
 use pon_ir::*;
 
-/// `argv` of C, 0 until somebody asks for it.
+/// Room for 8 bytes, in which the library keeps where the arguments of the program stand.
 const ARGV: i32 = 0;
 /// The variables `stdin` and `stdout`: addresses of the streams.
 const STDIN: i32 = 8;
 const STDOUT: i32 = 16;
-const IN: i32 = 24;
+/// For output and errors: up to three bytes of a character for the console that is not whole yet, and how many.
+const PARTS: i32 = 24;
+const IN: i32 = PARTS + 16;
 const OUT: i32 = IN + STREAM;
 const STREAM: i32 = 88;
 const BUFFER: i32 = OUT + STREAM;
 const ROOM: i32 = 4096;
 const INPUT: i32 = BUFFER + ROOM;
-const INPUT_ROOM: i32 = WIN_STATE as i32 - INPUT;
+const INPUT_ROOM: i32 = 8192;
+/// What `errno` points to: the last error of the system.
+const CODE: i32 = INPUT + INPUT_ROOM;
+/// A text in UTF-16, on its way from the system.
+const WIDE: i32 = CODE + 8;
+const WIDE_ROOM: i32 = 1024;
+/// The last text that `strerror` gave.
+const MESSAGE: i32 = WIDE + 2 * WIDE_ROOM;
+const MESSAGE_ROOM: i32 = 3 * WIDE_ROOM + 8;
+const _: () = assert!(MESSAGE + MESSAGE_ROOM == WIN_STATE as i32);
+const UTF8: i32 = 65001;
+const INVALID_HANDLE: i32 = 6;
+const NO_UNICODE: i32 = 1113;
+const BROKEN_PIPE: i32 = 109;
 // Fields of a stream.
 const AT: i32 = 8;
 const STOP: i32 = 16;
@@ -38,8 +53,8 @@ const FAILED: i32 = 72;
 const INTS: [u8; 6] = [RDI, RSI, RDX, RCX, R8, R9];
 const WIN_INTS: [u8; 4] = [RCX, RDX, R8, R9];
 
-fn ucrt(name: &'static str) -> WinFn { WinFn { kernel: false, name } }
-fn kernel(name: &'static str) -> WinFn { WinFn { kernel: true, name } }
+fn ucrt(name: &'static str) -> WinFn { WinFn { dll: Dll::Ucrt, name } }
+fn kernel(name: &'static str) -> WinFn { WinFn { dll: Dll::Kernel32, name } }
 
 /// `call [address of f]`. The caller has aligned the stack and left 32 bytes at its top.
 fn call(a: &mut XAsm, f: WinFn) {
@@ -61,8 +76,9 @@ fn same(i: Import) -> Option<(&'static str, &'static [Ty])> {
         Import::FmaF => ("fmaf", &[F32, F32, F32]),
         Import::C(c) => {
             let name = match c {
-                CFn::Getenv => "getenv", CFn::Errno => "_errno", CFn::Strerror => "strerror", CFn::Getpid => "_getpid",
-                CFn::Getcwd => "_getcwd", CFn::Chdir => "_chdir",
+                CFn::Getpid => "_getpid",
+                // Only the allocator asks for a variable here.
+                CFn::Getenv => "getenv",
                 CFn::Malloc => "malloc", CFn::Calloc => "calloc", CFn::Realloc => "realloc", CFn::Free => "free",
                 CFn::Memcpy => "memcpy", CFn::Memmove => "memmove", CFn::Memset => "memset", CFn::Memcmp => "memcmp",
                 CFn::Strtod => "strtod", CFn::Strtof => "strtof",
@@ -89,6 +105,7 @@ pub fn shims() -> Vec<(Import, CompiledFn)> {
 
 fn shim(i: Import) -> Option<CompiledFn> {
     if let Some((name, params)) = same(i) { return Some(convert(ucrt(name), params)) }
+    if let Import::C(c) = i && let Some((dll, name, n)) = c.windows() { return Some(if n > 6 { spread(WinFn { dll, name }, n) } else { convert(WinFn { dll, name }, c.sig().0) }) }
     Some(match i {
         Import::Printf => print(false),
         Import::Dprintf => print(true),
@@ -97,19 +114,19 @@ fn shim(i: Import) -> Option<CompiledFn> {
         // Who asks for a buffer has one already.
         Import::Setvbuf => zero(),
         Import::C(c) => match c {
-            CFn::Argv => argv(),
+            CFn::Argv => state(ARGV),
             CFn::Stdin => state(STDIN),
             CFn::Stdout => state(STDOUT),
             CFn::Fwrite => fwrite(),
             CFn::Flush => flush(),
             CFn::Ferror => ferror(),
+            CFn::Errno => errno(),
+            CFn::Strerror => strerror(),
             CFn::Write => write(),
             CFn::Fgetc => fgetc(),
             CFn::Ungetc => ungetc(),
             CFn::PosixGetline => getline(),
-            CFn::Environ => environ(),
             CFn::ClockGetTime => clock_gettime(),
-            CFn::Nanosleep => nanosleep(),
             CFn::Mmap => mmap(),
             CFn::Abort => abort(),
             _ => return None,
@@ -142,6 +159,22 @@ fn convert(f: WinFn, params: &[Ty]) -> CompiledFn {
     a.0
 }
 
+/// Calls `f` with the `n` arguments that stand in the array at rdi.
+fn spread(f: WinFn, n: usize) -> CompiledFn {
+    let mut a = XAsm::default();
+    let frame = 40 + 8 * (n - 4).next_multiple_of(2) as i32;
+    alu_ri(a.buf(), Alu::Sub, true, RSP, frame);
+    for k in 4..n {
+        mov_rm(a.buf(), true, RAX, Mem::base(RDI, 8 * k as i32));
+        mov_mr(a.buf(), true, Mem::base(RSP, 8 * k as i32), RAX);
+    }
+    for (k, r) in WIN_INTS.into_iter().enumerate() { mov_rm(a.buf(), true, r, Mem::base(RDI, 8 * k as i32)) }
+    call(&mut a, f);
+    alu_ri(a.buf(), Alu::Add, true, RSP, frame);
+    ret(a.buf());
+    a.0
+}
+
 fn zero() -> CompiledFn {
     let mut a = XAsm::default();
     alu_rr(a.buf(), Alu::Xor, false, RAX, RAX);
@@ -158,55 +191,257 @@ fn state(offset: i32) -> CompiledFn {
     a.0
 }
 
-fn argv() -> CompiledFn {
+/// The handle of a standard stream: rax = GetStdHandle(ecx). The jump is taken where the program has none.
+fn standard(a: &mut XAsm) -> usize {
+    call(a, kernel("GetStdHandle"));
+    lea(a.buf(), true, RCX, Mem::base(RAX, 1));
+    alu_ri(a.buf(), Alu::Cmp, true, RCX, 1); // 0 or -1
+    a.skip_jcc(Cc::BE)
+}
+
+/// write(edi: 1 or 2, rsi, rdx) that goes on until all is written: `rdx`, or -1 with `errno`. A console gets UTF-16.
+/// As in Rust, everything goes well where there is no such stream, and a console takes nothing but UTF-8, whose
+/// characters may come in parts.
+fn write() -> CompiledFn {
+    const DONE: i32 = 48;
+    const PART: i32 = 56;
+    const TEXT: i32 = 80;
+    const PENDING: i32 = 64;
+    const ROOM: i32 = 1024;
+    // MultiByteToWideChar(UTF8, MB_ERR_INVALID_CHARS, r8, r9, rsp + TEXT, ROOM)
+    let to_wide = |a: &mut XAsm| {
+        lea(a.buf(), true, RAX, Mem::base(RSP, TEXT));
+        mov_mr(a.buf(), true, Mem::base(RSP, 32), RAX);
+        mov_mi(a.buf(), true, Mem::base(RSP, 40), ROOM);
+        mov_imm32(a.buf(), false, RDX, 8);
+        mov_imm32(a.buf(), false, RCX, UTF8);
+        call(a, kernel("MultiByteToWideChar"));
+        test_rr(a.buf(), false, RAX, RAX);
+    };
+    // Does ecx, the first byte of a character, ask for more than r9 bytes? Then the second jump is taken, and the first
+    // one if no character of several bytes begins like this.
+    let more = |a: &mut XAsm| {
+        lea(a.buf(), false, RAX, Mem::base(RCX, -0xC2));
+        alu_ri(a.buf(), Alu::Cmp, false, RAX, 0xF4 - 0xC2);
+        let one = a.skip_jcc(Cc::A);
+        mov_imm32(a.buf(), false, RAX, 2);
+        alu_ri(a.buf(), Alu::Cmp, false, RCX, 0xE0);
+        let two = a.skip_jcc(Cc::B);
+        mov_imm32(a.buf(), false, RAX, 3);
+        alu_ri(a.buf(), Alu::Cmp, false, RCX, 0xF0);
+        let three = a.skip_jcc(Cc::B);
+        mov_imm32(a.buf(), false, RAX, 4);
+        a.land(two);
+        a.land(three);
+        alu_rr(a.buf(), Alu::Cmp, false, R9, RAX);
+        (one, a.skip_jcc(Cc::B))
+    };
     let mut a = XAsm::default();
+    for r in [RBX, R12, R13, R14, R15] { push(a.buf(), r); }
+    alu_ri(a.buf(), Alu::Sub, true, RSP, TEXT + 2 * ROOM);
+    mov_rr(a.buf(), true, RBX, RSI);
+    mov_rr(a.buf(), true, R12, RDX);
+    mov_rr(a.buf(), true, R14, RDX);
     a.addr(RAX, Target::Argv);
-    alu_mi(a.buf(), Alu::Cmp, true, Mem::base(RAX, ARGV), 0);
-    let ask = a.skip_jcc(Cc::E);
+    lea(a.buf(), true, RAX, Mem::index(RAX, RDI, 3, PARTS - 8));
+    mov_mr(a.buf(), true, Mem::base(RSP, PENDING), RAX);
+    mov_imm32(a.buf(), false, RCX, -10);
+    alu_rr(a.buf(), Alu::Sub, false, RCX, RDI);
+    let absent = standard(&mut a);
+    mov_rr(a.buf(), true, R13, RAX);
+    mov_rr(a.buf(), true, RCX, RAX);
+    lea(a.buf(), true, RDX, Mem::base(RSP, DONE));
+    call(&mut a, kernel("GetConsoleMode"));
+    mov_rr(a.buf(), false, R15, RAX);
+    let again = a.here();
+    test_rr(a.buf(), true, R12, R12);
+    let done = a.skip_jcc(Cc::E);
+    test_rr(a.buf(), false, R15, R15);
+    let console = a.skip_jcc(Cc::NE);
+    mov_imm32(a.buf(), false, R8, 0x4000_0000);
+    alu_rr(a.buf(), Alu::Cmp, true, R12, R8);
+    cmovcc(a.buf(), Cc::B, true, R8, R12);
+    mov_rr(a.buf(), true, RCX, R13);
+    mov_rr(a.buf(), true, RDX, RBX);
+    lea(a.buf(), true, R9, Mem::base(RSP, DONE));
+    mov_mi(a.buf(), true, Mem::base(RSP, 32), 0);
+    call(&mut a, kernel("WriteFile"));
+    test_rr(a.buf(), false, RAX, RAX);
+    let failed = a.skip_jcc(Cc::E);
+    mov_rm(a.buf(), false, RAX, Mem::base(RSP, DONE));
+    let next = a.here();
+    test_rr(a.buf(), false, RAX, RAX);
+    let nothing = a.skip_jcc(Cc::E);
+    alu_rr(a.buf(), Alu::Add, true, RBX, RAX);
+    alu_rr(a.buf(), Alu::Sub, true, R12, RAX);
+    a.back_jmp(again);
+
+    a.land(console);
+    mov_rm(a.buf(), true, R8, Mem::base(RSP, PENDING));
+    mov_rm(a.buf(), false, R9, Mem::base(R8, 4));
+    test_rr(a.buf(), false, R9, R9);
+    let none = a.skip_jcc(Cc::E);
+    // One more byte for the character that is not whole.
+    movzx_rm8(a.buf(), RCX, Mem::base(RBX, 0));
+    mov_mr8(a.buf(), Mem::index(R8, R9, 0, 0), RCX);
+    alu_ri(a.buf(), Alu::Add, false, R9, 1);
+    mov_mr(a.buf(), false, Mem::base(R8, 4), R9);
+    alu_ri(a.buf(), Alu::And, false, RCX, 0xC0);
+    alu_ri(a.buf(), Alu::Cmp, false, RCX, 0x80);
+    let other = a.skip_jcc(Cc::NE);
+    alu_ri(a.buf(), Alu::Add, true, RBX, 1);
+    alu_ri(a.buf(), Alu::Sub, true, R12, 1);
+    movzx_rm8(a.buf(), RCX, Mem::base(R8, 0));
+    let (never, less) = more(&mut a);
+    a.land(never);
+    a.land(other);
+    mov_mi(a.buf(), false, Mem::base(R8, 4), 0);
+    mov_mi(a.buf(), true, Mem::base(RSP, PART), 0);
+    to_wide(&mut a);
+    let failed3 = a.skip_jcc(Cc::E);
+    let put = a.skip_jmp();
+    a.land(less);
+    a.back_jmp(again);
+
+    a.land(none);
+    mov_rr(a.buf(), true, R9, R12);
+    alu_ri(a.buf(), Alu::Cmp, true, R9, ROOM);
+    let all = a.skip_jcc(Cc::BE);
+    // No character is cut: the next part does not begin with 0b10xxxxxx.
+    mov_imm32(a.buf(), false, R9, ROOM + 1);
+    let back = a.here();
+    alu_ri(a.buf(), Alu::Sub, true, R9, 1);
+    alu_ri(a.buf(), Alu::Cmp, true, R9, ROOM - 4);
+    let odd = a.skip_jcc(Cc::E);
+    movzx_rm8(a.buf(), RAX, Mem::index(RBX, R9, 0, 0));
+    alu_ri(a.buf(), Alu::And, false, RAX, 0xC0);
+    alu_ri(a.buf(), Alu::Cmp, false, RAX, 0x80);
+    a.back_jcc(Cc::E, back);
+    a.land(odd);
+    a.land(all);
+    let shorter = a.here();
+    mov_mr(a.buf(), true, Mem::base(RSP, PART), R9);
+    mov_rr(a.buf(), true, R8, RBX);
+    to_wide(&mut a);
+    let good = a.skip_jcc(Cc::NE);
+    // What is right before the fault goes out.
+    mov_rm(a.buf(), true, R9, Mem::base(RSP, PART));
+    alu_ri(a.buf(), Alu::Sub, true, R9, 1);
+    a.back_jcc(Cc::NE, shorter);
+    // Up to three bytes of a character that goes on with the next output are kept.
+    mov_rr(a.buf(), true, R9, R12);
+    alu_ri(a.buf(), Alu::Cmp, true, R9, 3);
+    let failed2 = a.skip_jcc(Cc::A);
+    movzx_rm8(a.buf(), RCX, Mem::base(RBX, 0));
+    let (failed4, begun) = more(&mut a);
+    let failed5 = a.skip_jmp();
+    a.land(begun);
+    mov_rm(a.buf(), true, R8, Mem::base(RSP, PENDING));
+    mov_mr(a.buf(), false, Mem::base(R8, 4), R9);
+    let keep = a.here();
+    alu_ri(a.buf(), Alu::Sub, true, R9, 1);
+    let kept = a.skip_jcc(Cc::S);
+    movzx_rm8(a.buf(), RAX, Mem::index(RBX, R9, 0, 0));
+    mov_mr8(a.buf(), Mem::index(R8, R9, 0, 0), RAX);
+    test_rr(a.buf(), true, R9, R9);
+    a.back_jcc(Cc::E, keep);
+    // The others begin with the bits 10.
+    alu_ri(a.buf(), Alu::And, false, RAX, 0xC0);
+    alu_ri(a.buf(), Alu::Cmp, false, RAX, 0x80);
+    a.back_jcc(Cc::E, keep);
+    mov_mi(a.buf(), false, Mem::base(R8, 4), 0);
+    let failed7 = a.skip_jmp();
+
+    a.land(good);
+    a.land(put);
+    mov_rr(a.buf(), false, R8, RAX);
+    mov_rr(a.buf(), true, RCX, R13);
+    lea(a.buf(), true, RDX, Mem::base(RSP, TEXT));
+    lea(a.buf(), true, R9, Mem::base(RSP, DONE));
+    mov_mi(a.buf(), true, Mem::base(RSP, 32), 0);
+    call(&mut a, kernel("WriteConsoleW"));
+    test_rr(a.buf(), false, RAX, RAX);
+    let failed6 = a.skip_jcc(Cc::E);
+    mov_rm(a.buf(), false, RAX, Mem::base(RSP, PART));
+    test_rr(a.buf(), false, RAX, RAX);
+    a.back_jcc(Cc::E, again);
+    a.back_jmp(next);
+
+    for at in [failed2, failed3, failed4, failed5, failed7] { a.land(at); }
+    mov_imm32(a.buf(), false, RCX, NO_UNICODE);
+    call(&mut a, kernel("SetLastError"));
+    a.land(failed);
+    a.land(failed6);
+    call(&mut a, kernel("GetLastError"));
+    alu_ri(a.buf(), Alu::Cmp, false, RAX, INVALID_HANDLE);
+    let absent2 = a.skip_jcc(Cc::E);
+    a.land(nothing);
+    mov_imm32(a.buf(), true, R14, -1);
+    for at in [absent, absent2, done, kept] { a.land(at); }
+    mov_rr(a.buf(), true, RAX, R14);
+    alu_ri(a.buf(), Alu::Add, true, RSP, TEXT + 2 * ROOM);
+    for r in [R15, R14, R13, R12, RBX] { pop(a.buf(), r); }
     ret(a.buf());
-    a.land(ask);
+    a.0
+}
+
+/// The address of the last error of the system, as Rust counts errors on Windows.
+fn errno() -> CompiledFn {
+    let mut a = XAsm::default();
     alu_ri(a.buf(), Alu::Sub, true, RSP, 40);
-    mov_imm32(a.buf(), false, RCX, 1); // without wildcards
-    call(&mut a, ucrt("_configure_narrow_argv"));
-    call(&mut a, ucrt("__p___argv"));
-    mov_rm(a.buf(), true, RCX, Mem::base(RAX, 0));
-    a.addr(RAX, Target::Argv);
-    mov_mr(a.buf(), true, Mem::base(RAX, ARGV), RCX);
+    call(&mut a, kernel("GetLastError"));
+    a.addr(RCX, Target::Argv);
+    mov_mr(a.buf(), false, Mem::base(RCX, CODE), RAX);
+    lea(a.buf(), true, RAX, Mem::base(RCX, CODE));
     alu_ri(a.buf(), Alu::Add, true, RSP, 40);
     ret(a.buf());
     a.0
 }
 
-/// write(edi, rsi, rdx) that goes on until all is written: `rdx`, or -1 with `errno`.
-fn write() -> CompiledFn {
+/// strerror(edi) of an error of the system, without the end of the line. The text is kept until the next call.
+fn strerror() -> CompiledFn {
     let mut a = XAsm::default();
-    for r in [RBX, R12, R13, R14] { push(a.buf(), r); }
-    alu_ri(a.buf(), Alu::Sub, true, RSP, 40);
-    mov_rr(a.buf(), false, R13, RDI);
-    mov_rr(a.buf(), true, RBX, RSI);
-    mov_rr(a.buf(), true, R12, RDX);
-    mov_rr(a.buf(), true, R14, RDX);
-    let again = a.here();
-    test_rr(a.buf(), true, R12, R12);
-    let done = a.skip_jcc(Cc::E);
-    mov_imm32(a.buf(), false, R8, 0x4000_0000);
-    alu_rr(a.buf(), Alu::Cmp, true, R12, R8);
-    cmovcc(a.buf(), Cc::B, true, R8, R12);
-    mov_rr(a.buf(), false, RCX, R13);
-    mov_rr(a.buf(), true, RDX, RBX);
-    call(&mut a, ucrt("_write"));
-    movsxd_rr(a.buf(), RAX, RAX);
+    push(a.buf(), RBX);
+    alu_ri(a.buf(), Alu::Sub, true, RSP, 64);
+    a.addr(RBX, Target::Argv);
+    mov_rr(a.buf(), false, R8, RDI);
+    mov_imm32(a.buf(), false, RCX, 0x1200); // FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS
+    alu_rr(a.buf(), Alu::Xor, false, RDX, RDX);
+    mov_imm32(a.buf(), false, R9, 0x800); // the language of the system
+    lea(a.buf(), true, RAX, Mem::base(RBX, WIDE));
+    mov_mr(a.buf(), true, Mem::base(RSP, 32), RAX);
+    mov_mi(a.buf(), true, Mem::base(RSP, 40), WIDE_ROOM);
+    mov_mi(a.buf(), true, Mem::base(RSP, 48), 0);
+    call(&mut a, kernel("FormatMessageW"));
+    mov_rr(a.buf(), false, R9, RAX);
+    alu_rr(a.buf(), Alu::Xor, false, RAX, RAX);
+    test_rr(a.buf(), false, R9, R9);
+    let none = a.skip_jcc(Cc::E);
+    mov_imm32(a.buf(), false, RCX, UTF8);
+    alu_rr(a.buf(), Alu::Xor, false, RDX, RDX);
+    lea(a.buf(), true, R8, Mem::base(RBX, WIDE));
+    lea(a.buf(), true, RAX, Mem::base(RBX, MESSAGE));
+    mov_mr(a.buf(), true, Mem::base(RSP, 32), RAX);
+    mov_mi(a.buf(), true, Mem::base(RSP, 40), MESSAGE_ROOM - 1);
+    mov_mi(a.buf(), true, Mem::base(RSP, 48), 0);
+    mov_mi(a.buf(), true, Mem::base(RSP, 56), 0);
+    call(&mut a, kernel("WideCharToMultiByte"));
+    mov_rr(a.buf(), false, RAX, RAX);
+    a.land(none);
+    // White space at the end goes.
+    let trim = a.here();
     test_rr(a.buf(), true, RAX, RAX);
-    let failed = a.skip_jcc(Cc::LE);
-    alu_rr(a.buf(), Alu::Add, true, RBX, RAX);
-    alu_rr(a.buf(), Alu::Sub, true, R12, RAX);
-    a.back_jmp(again);
-    a.land(failed);
-    mov_imm32(a.buf(), true, R14, -1);
-    a.land(done);
-    mov_rr(a.buf(), true, RAX, R14);
-    alu_ri(a.buf(), Alu::Add, true, RSP, 40);
-    for r in [R14, R13, R12, RBX] { pop(a.buf(), r); }
+    let empty = a.skip_jcc(Cc::E);
+    alu8_mi(a.buf(), Alu::Cmp, Mem::index(RBX, RAX, 0, MESSAGE - 1), 32);
+    let end = a.skip_jcc(Cc::A);
+    alu_ri(a.buf(), Alu::Sub, true, RAX, 1);
+    a.back_jmp(trim);
+    a.land(empty);
+    a.land(end);
+    mov_mi8(a.buf(), Mem::index(RBX, RAX, 0, MESSAGE), 0);
+    lea(a.buf(), true, RAX, Mem::base(RBX, MESSAGE));
+    alu_ri(a.buf(), Alu::Add, true, RSP, 64);
+    pop(a.buf(), RBX);
     ret(a.buf());
     a.0
 }
@@ -249,7 +484,11 @@ fn ferror() -> CompiledFn {
 /// The result is `rdx`, or 0 with `errno`.
 fn fwrite() -> CompiledFn {
     let mut a = XAsm::default();
+    // With a frame, since the part at the end is called from here: see `Frames` of the linker.
+    push(a.buf(), RBP);
+    mov_rr(a.buf(), true, RBP, RSP);
     for r in [RBX, R12, R13, R14, R15] { push(a.buf(), r); }
+    alu_ri(a.buf(), Alu::Sub, true, RSP, 8);
     mov_rr(a.buf(), true, RBX, RDI);
     mov_rr(a.buf(), true, R12, RDX);
     mov_rr(a.buf(), true, R15, RDX);
@@ -283,7 +522,8 @@ fn fwrite() -> CompiledFn {
     a.land(nothing);
     mov_rr(a.buf(), true, RAX, R15);
     let out = a.here();
-    for r in [R15, R14, R13, R12, RBX] { pop(a.buf(), r); }
+    alu_ri(a.buf(), Alu::Add, true, RSP, 8);
+    for r in [R15, R14, R13, R12, RBX, RBP] { pop(a.buf(), r); }
     ret(a.buf());
     for at in [failed, failed2, failed3] { a.land(at); }
     alu_rr(a.buf(), Alu::Xor, false, RAX, RAX);
@@ -323,23 +563,83 @@ fn fwrite() -> CompiledFn {
     a.0
 }
 
-/// fgetc(stdin): a byte, or -1 at the end of the input and on errors.
+/// fgetc(stdin): a byte, or -1 at the end of the input and on errors. A console gives UTF-16.
 fn fgetc() -> CompiledFn {
+    const COUNT: i32 = 64;
+    const CONTROL: i32 = 72;
     let mut a = XAsm::default();
     push(a.buf(), RBX);
-    alu_ri(a.buf(), Alu::Sub, true, RSP, 32);
+    push(a.buf(), R12);
+    alu_ri(a.buf(), Alu::Sub, true, RSP, 104);
     a.addr(RBX, Target::Argv);
     mov_rm(a.buf(), true, RAX, Mem::base(RBX, IN + AT));
     alu_rm(a.buf(), Alu::Cmp, true, RAX, Mem::base(RBX, IN + STOP));
     let there = a.skip_jcc(Cc::NE);
-    alu_rr(a.buf(), Alu::Xor, false, RCX, RCX);
+    mov_mi(a.buf(), true, Mem::base(RSP, COUNT), 0);
+    mov_imm32(a.buf(), false, RCX, -10);
+    let absent = standard(&mut a);
+    mov_rr(a.buf(), true, R12, RAX);
+    mov_rr(a.buf(), true, RCX, RAX);
+    lea(a.buf(), true, RDX, Mem::base(RSP, CONTROL));
+    call(&mut a, kernel("GetConsoleMode"));
+    test_rr(a.buf(), false, RAX, RAX);
+    let console = a.skip_jcc(Cc::NE);
+    mov_rr(a.buf(), true, RCX, R12);
     lea(a.buf(), true, RDX, Mem::base(RBX, INPUT));
     mov_imm32(a.buf(), false, R8, INPUT_ROOM);
-    call(&mut a, ucrt("_read"));
-    movsxd_rr(a.buf(), RCX, RAX);
+    lea(a.buf(), true, R9, Mem::base(RSP, COUNT));
+    mov_mi(a.buf(), true, Mem::base(RSP, 32), 0);
+    call(&mut a, kernel("ReadFile"));
+    test_rr(a.buf(), false, RAX, RAX);
+    let read = a.skip_jcc(Cc::NE);
+    call(&mut a, kernel("GetLastError"));
+    alu_ri(a.buf(), Alu::Cmp, false, RAX, BROKEN_PIPE);
+    let end = a.skip_jcc(Cc::E);
+    alu_ri(a.buf(), Alu::Cmp, false, RAX, INVALID_HANDLE);
+    let end2 = a.skip_jcc(Cc::E);
+    let failed = a.here();
+    mov_mi(a.buf(), false, Mem::base(RBX, IN + FAILED), 1);
+    let give = a.skip_jmp();
+
+    // Ctrl-Z ends the input at once, as in Rust.
+    a.land(console);
+    mov_mi(a.buf(), false, Mem::base(RSP, CONTROL), 16);
+    mov_mi(a.buf(), false, Mem::base(RSP, CONTROL + 4), 0);
+    mov_mi(a.buf(), false, Mem::base(RSP, CONTROL + 8), 1 << 26);
+    mov_mi(a.buf(), false, Mem::base(RSP, CONTROL + 12), 0);
+    mov_rr(a.buf(), true, RCX, R12);
+    lea(a.buf(), true, RDX, Mem::base(RBX, WIDE));
+    mov_imm32(a.buf(), false, R8, WIDE_ROOM);
+    lea(a.buf(), true, R9, Mem::base(RSP, COUNT));
+    lea(a.buf(), true, RAX, Mem::base(RSP, CONTROL));
+    mov_mr(a.buf(), true, Mem::base(RSP, 32), RAX);
+    call(&mut a, kernel("ReadConsoleW"));
+    test_rr(a.buf(), false, RAX, RAX);
+    a.back_jcc(Cc::E, failed);
+    mov_rm(a.buf(), false, R9, Mem::base(RSP, COUNT));
+    test_rr(a.buf(), false, R9, R9);
+    let end3 = a.skip_jcc(Cc::E);
+    alu16_mi8(a.buf(), Alu::Cmp, Mem::index(RBX, R9, 1, WIDE - 2), 26);
+    let whole = a.skip_jcc(Cc::NE);
+    alu_ri(a.buf(), Alu::Sub, false, R9, 1);
+    let end4 = a.skip_jcc(Cc::E);
+    a.land(whole);
+    mov_imm32(a.buf(), false, RCX, UTF8);
+    alu_rr(a.buf(), Alu::Xor, false, RDX, RDX);
+    lea(a.buf(), true, R8, Mem::base(RBX, WIDE));
     lea(a.buf(), true, RAX, Mem::base(RBX, INPUT));
-    test_rr(a.buf(), true, RCX, RCX);
-    let end = a.skip_jcc(Cc::LE);
+    mov_mr(a.buf(), true, Mem::base(RSP, 32), RAX);
+    mov_mi(a.buf(), true, Mem::base(RSP, 40), INPUT_ROOM);
+    mov_mi(a.buf(), true, Mem::base(RSP, 48), 0);
+    mov_mi(a.buf(), true, Mem::base(RSP, 56), 0);
+    call(&mut a, kernel("WideCharToMultiByte"));
+    mov_mr(a.buf(), false, Mem::base(RSP, COUNT), RAX);
+
+    a.land(read);
+    mov_rm(a.buf(), false, RCX, Mem::base(RSP, COUNT));
+    test_rr(a.buf(), false, RCX, RCX);
+    let end5 = a.skip_jcc(Cc::E);
+    lea(a.buf(), true, RAX, Mem::base(RBX, INPUT));
     alu_rr(a.buf(), Alu::Add, true, RCX, RAX);
     mov_mr(a.buf(), true, Mem::base(RBX, IN + STOP), RCX);
     a.land(there);
@@ -347,12 +647,13 @@ fn fgetc() -> CompiledFn {
     mov_mr(a.buf(), true, Mem::base(RBX, IN + AT), RCX);
     movzx_rm8(a.buf(), RAX, Mem::base(RAX, 0));
     let out = a.here();
-    alu_ri(a.buf(), Alu::Add, true, RSP, 32);
+    alu_ri(a.buf(), Alu::Add, true, RSP, 104);
+    pop(a.buf(), R12);
     pop(a.buf(), RBX);
     ret(a.buf());
-    a.land(end);
-    shift_imm(a.buf(), Shift::Shr, true, RCX, 63);
-    mov_mr(a.buf(), false, Mem::base(RBX, IN + FAILED), RCX);
+    for at in [absent, end, end2, end3, end4, end5] { a.land(at); }
+    mov_mi(a.buf(), false, Mem::base(RBX, IN + FAILED), 0);
+    a.land(give);
     mov_imm32(a.buf(), false, RAX, -1);
     a.back_jmp(out);
     a.0
@@ -449,17 +750,6 @@ fn getline() -> CompiledFn {
     a.0
 }
 
-/// The address of the variable `environ`.
-fn environ() -> CompiledFn {
-    let mut a = XAsm::default();
-    alu_ri(a.buf(), Alu::Sub, true, RSP, 40);
-    call(&mut a, ucrt("_initialize_narrow_environment"));
-    call(&mut a, ucrt("__p__environ"));
-    alu_ri(a.buf(), Alu::Add, true, RSP, 40);
-    ret(a.buf());
-    a.0
-}
-
 /// clock_gettime(edi, rsi): 0 is the time of the day, everything else a clock that never goes back.
 fn clock_gettime() -> CompiledFn {
     let mut a = XAsm::default();
@@ -494,29 +784,6 @@ fn clock_gettime() -> CompiledFn {
     alu_rr(a.buf(), Alu::Xor, false, RAX, RAX);
     alu_ri(a.buf(), Alu::Add, true, RSP, 48);
     pop(a.buf(), RBX);
-    ret(a.buf());
-    a.0
-}
-
-/// nanosleep(rdi, _), in whole milliseconds and never too short.
-fn nanosleep() -> CompiledFn {
-    let mut a = XAsm::default();
-    alu_ri(a.buf(), Alu::Sub, true, RSP, 40);
-    mov_rm(a.buf(), true, RAX, Mem::base(RDI, 8));
-    alu_ri(a.buf(), Alu::Add, true, RAX, 999_999);
-    alu_rr(a.buf(), Alu::Xor, false, RDX, RDX);
-    mov_imm32(a.buf(), false, RCX, 1_000_000);
-    div(a.buf(), true, RCX);
-    mov_rm(a.buf(), true, RCX, Mem::base(RDI, 0));
-    // Longer than 24 days is that long.
-    mov_imm32(a.buf(), false, RDX, 2_000_000);
-    alu_rr(a.buf(), Alu::Cmp, true, RCX, RDX);
-    cmovcc(a.buf(), Cc::A, true, RCX, RDX);
-    imul_rri(a.buf(), true, RCX, RCX, 1000);
-    alu_rr(a.buf(), Alu::Add, true, RCX, RAX);
-    call(&mut a, kernel("Sleep"));
-    alu_rr(a.buf(), Alu::Xor, false, RAX, RAX);
-    alu_ri(a.buf(), Alu::Add, true, RSP, 40);
     ret(a.buf());
     a.0
 }
@@ -684,12 +951,6 @@ pub(super) fn start() -> CompiledFn {
     push(a.buf(), RBP);
     mov_rr(a.buf(), true, RBP, RSP);
     alu_ri(a.buf(), Alu::Sub, true, RSP, 32);
-    // Bytes go in and out as they are: no "\r\n".
-    for file in 0..3 {
-        mov_imm32(a.buf(), false, RCX, file);
-        mov_imm32(a.buf(), false, RDX, 0x8000); // _O_BINARY
-        call(&mut a, ucrt("_setmode"));
-    }
     a.addr(RCX, Target::Argv);
     lea(a.buf(), true, RAX, Mem::base(RCX, IN));
     mov_mr(a.buf(), true, Mem::base(RCX, STDIN), RAX);

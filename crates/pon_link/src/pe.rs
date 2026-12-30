@@ -11,14 +11,15 @@
 //! - `.data`  (`RVA l.writable .. l.total + heap`): RW tables/statics, `WIN_STATE`, zeros of the heap
 //! - `.idata` (next page): RO names of what is imported
 //! - `.rsrc`  (next page): RO manifest
+//! - `.pdata` (next page): RO frames of functions, see `frames`
 //! - `.reloc` (next page, omitted if `l.links()` is empty): `IMAGE_REL_BASED_DIR64` base relocations
-use crate::layout::Layout;
+use crate::layout::{Layout, MAX_SIZE};
 use pon_ir::{CompiledFn, Import, Platform, Program, WinFn};
 
 const IMAGE_BASE: u64 = 0x0000_0001_4000_0000;
 const SECT_ALIGN: usize = 0x1000;
 const FILE_ALIGN: usize = 0x200;
-const HEADERS_SIZE: usize = 0x400; // 1024 bytes: DOS(64) + PE(4) + COFF(20) + Opt(240) + up to 6*40 = 568 <= 1024
+const HEADERS_SIZE: usize = 0x400; // 1024 bytes: DOS(64) + PE(4) + COFF(20) + Opt(240) + up to 7*40 = 608 <= 1024
 
 struct Out(Vec<u8>);
 impl Out {
@@ -68,10 +69,69 @@ fn resources(rva: usize) -> Vec<u8> {
     o.0
 }
 
+/// `push rbp; mov rbp, rsp`, with which every frame of ours begins.
+const FRAME: [u8; 4] = [0x55, 0x48, 0x89, 0xE5];
+
+/// The section `.pdata`, and how many bytes of it are the table of functions: with that the system finds its way from
+/// frame to frame, for debuggers and when something fails. A function that is not in the table has no frame.
+///
+/// With a frame, `rbp` tells where that ends, so all of ours are described alike, in 8 bytes. That says nothing of the
+/// other registers that a function saves: above `Start` nobody wants them back. The functions around those of the system
+/// have only pushes and a `sub`, which are described one by one.
+fn frames(rva: usize, codes: &[(usize, &CompiledFn)]) -> (Vec<u8>, usize) {
+    let mut table: Vec<[usize; 3]> = vec![];
+    // Version 1, the size of the beginning, two steps, `rbp`: [4] rbp = rsp, [1] push rbp
+    let mut kinds: Vec<Vec<u8>> = vec![vec![1, 4, 2, 5, 4, 3, 1, 0x50]];
+    for &(at, code) in codes {
+        let code = code.code.x64();
+        // Some routines take a frame only on a rare way, or one of two.
+        let mut from = 0;
+        while let Some(i) = code[from..].windows(4).position(|w| w == FRAME) {
+            if from > 0 { table.last_mut().unwrap()[1] = at + from - 4 + i }
+            table.push([at + from + i, at + code.len(), 0]);
+            from += i + 4;
+            // In a function of a program these bytes may be a part of something else, if it does not begin with them.
+            if from == 4 { break }
+        }
+        if from > 0 { continue }
+        let mut steps: Vec<u16> = vec![];
+        let mut n = 0;
+        loop {
+            let long = (code.get(n) == Some(&0x41)) as usize;
+            let Some(r) = code.get(n + long).filter(|&&b| b & 0xF8 == 0x50) else { break };
+            n += long + 1;
+            steps.push(n as u16 | ((r & 7) as u16 + 8 * long as u16) << 12);
+        }
+        let size = match code[n..] {
+            [0x48, 0x83, 0xEC, b, ..] => { n += 4; b as usize }
+            [0x48, 0x81, 0xEC, a, b, c, d, ..] => { n += 7; u32::from_le_bytes([a, b, c, d]) as usize }
+            _ => 0,
+        };
+        if size > 128 { steps.push((size / 8) as u16); steps.push(n as u16 | 1 << 8); }
+        else if size > 0 { steps.push(n as u16 | 2 << 8 | ((size / 8 - 1) as u16) << 12); }
+        if steps.is_empty() { continue }
+        let mut kind = vec![1, n as u8, steps.len() as u8, 0];
+        // From the last to the first
+        for s in steps.iter().rev() { kind.extend_from_slice(&s.to_le_bytes()) }
+        kind.resize(kind.len().next_multiple_of(4), 0);
+        let k = kinds.iter().position(|k| *k == kind).unwrap_or_else(|| { kinds.push(kind); kinds.len() - 1 });
+        table.push([at, at + code.len(), k]);
+    }
+    let size = 12 * table.len();
+    let mut at = rva + size;
+    let places: Vec<usize> = kinds.iter().map(|k| { at += k.len(); at - k.len() }).collect();
+    let mut o = Out(Vec::with_capacity(at - rva));
+    for [from, to, kind] in table { for v in [from, to, places[kind]] { o.u32(v as u32) } }
+    for k in kinds { o.0.extend_from_slice(&k) }
+    (o.0, size)
+}
+
 /// Link `p` as a Windows x86-64 console PE32+ executable. `shims`: `pon_codegen::shims_for`.
 pub fn pe_x64(p: &Program, shims: &[(Import, CompiledFn)]) -> Result<Vec<u8>, String> {
     let l = Layout::with_shims(p, SECT_ALIGN, Platform::WinX64, shims)?;
     let heap_aligned = l.heap.next_multiple_of(65536);
+    let too_big = || format!("program is too large: more than {MAX_SIZE} bytes");
+    if l.total + heap_aligned >= MAX_SIZE { return Err(too_big()) }
 
     // Emit Layout image into [0..l.total] (indices == RVAs).
     let mut mem = vec![0u8; l.total];
@@ -95,8 +155,7 @@ pub fn pe_x64(p: &Program, shims: &[(Import, CompiledFn)]) -> Result<Vec<u8>, St
     //   2. ILT arrays (OriginalFirstThunk), 8-byte aligned: (count + 1) * 8 per group
     //   3. DLL name strings (NUL-terminated)
     //   4. IMAGE_IMPORT_BY_NAME entries (2-byte aligned: u16 hint=0 + ASCII name + NUL)
-    let (kernel, ucrt) = l.win.split_at(l.win.partition_point(|f| f.kernel));
-    let groups: Vec<(&str, &[WinFn])> = [("kernel32.dll", kernel), ("ucrtbase.dll", ucrt)].into_iter().filter(|g| !g.1.is_empty()).collect();
+    let groups: Vec<(&str, &[WinFn])> = l.win.chunk_by(|a, b| a.dll == b.dll).map(|g| (g[0].dll.file(), g)).collect();
     let idt_size = (groups.len() + 1) * 20;
     let mut idata = Out(vec![0u8; idt_size]);
     idata.align(8);
@@ -145,7 +204,7 @@ pub fn pe_x64(p: &Program, shims: &[(Import, CompiledFn)]) -> Result<Vec<u8>, St
     }
 
     // Assemble sections.
-    let mut sections: Vec<Section> = Vec::with_capacity(6);
+    let mut sections: Vec<Section> = Vec::with_capacity(7);
     let text_len = l.got - SECT_ALIGN;
     sections.push(Section {
         name: *b".text\0\0\0",
@@ -190,7 +249,17 @@ pub fn pe_x64(p: &Program, shims: &[(Import, CompiledFn)]) -> Result<Vec<u8>, St
         raw: rsrc,
         chars: 0x4000_0040, // CNT_INITIALIZED_DATA | MEM_READ
     });
-    let reloc_rva = (rsrc_rva + rsrc_vsize).next_multiple_of(SECT_ALIGN);
+    let pdata_rva = (rsrc_rva + rsrc_vsize).next_multiple_of(SECT_ALIGN);
+    let (pdata, frames_size) = frames(pdata_rva, &l.codes());
+    let pdata_vsize = pdata.len();
+    sections.push(Section {
+        name: *b".pdata\0\0",
+        rva: pdata_rva as u32,
+        vsize: pdata_vsize as u32,
+        raw: pdata,
+        chars: 0x4000_0040, // CNT_INITIALIZED_DATA | MEM_READ
+    });
+    let reloc_rva = (pdata_rva + pdata_vsize).next_multiple_of(SECT_ALIGN);
     let reloc_vsize = reloc.0.len();
     if reloc_vsize > 0 {
         sections.push(Section {
@@ -203,7 +272,8 @@ pub fn pe_x64(p: &Program, shims: &[(Import, CompiledFn)]) -> Result<Vec<u8>, St
     }
 
     let last = sections.last().unwrap();
-    let size_of_image = ((last.rva as usize) + (last.vsize as usize)).next_multiple_of(SECT_ALIGN) as u32;
+    let size_of_image = ((last.rva as usize) + (last.vsize as usize)).next_multiple_of(SECT_ALIGN);
+    if size_of_image >= MAX_SIZE { return Err(too_big()) }
 
     // Compute file offsets for each section payload.
     let mut file_off = HEADERS_SIZE;
@@ -244,7 +314,7 @@ pub fn pe_x64(p: &Program, shims: &[(Import, CompiledFn)]) -> Result<Vec<u8>, St
     pe.u16(0x020B);                // Magic = PE32+
     pe.0.extend_from_slice(&[0, 0]); // Linker version
     pe.u32(text_len.next_multiple_of(FILE_ALIGN) as u32); // SizeOfCode
-    pe.u32(0);                     // SizeOfInitializedData
+    pe.u32(raw_sizes[1..].iter().sum()); // SizeOfInitializedData
     pe.u32(0);                     // SizeOfUninitializedData
     pe.u32(l.start as u32);        // AddressOfEntryPoint
     pe.u32(SECT_ALIGN as u32);     // BaseOfCode
@@ -255,7 +325,7 @@ pub fn pe_x64(p: &Program, shims: &[(Import, CompiledFn)]) -> Result<Vec<u8>, St
     pe.u16(0); pe.u16(0);          // Major/MinorImageVersion
     pe.u16(6); pe.u16(0);          // Major/MinorSubsystemVersion
     pe.u32(0);                     // Win32VersionValue
-    pe.u32(size_of_image);         // SizeOfImage
+    pe.u32(size_of_image as u32);  // SizeOfImage
     pe.u32(HEADERS_SIZE as u32);   // SizeOfHeaders
     pe.u32(0);                     // CheckSum
     pe.u16(3);                     // Subsystem = WINDOWS_CUI
@@ -274,6 +344,7 @@ pub fn pe_x64(p: &Program, shims: &[(Import, CompiledFn)]) -> Result<Vec<u8>, St
         match dir {
             1 => { pe.u32(idata_rva as u32); pe.u32(idt_size as u32); } // Import Table
             2 => { pe.u32(rsrc_rva as u32); pe.u32(rsrc_vsize as u32); } // Resource Table
+            3 => { pe.u32(pdata_rva as u32); pe.u32(frames_size as u32); } // Exception Table
             5 if reloc_vsize > 0 => { pe.u32(reloc_rva as u32); pe.u32(reloc_vsize as u32); } // Base Relocation Table
             12 => { pe.u32(l.got as u32); pe.u32((l.win.len() * 8 + 16) as u32); } // IAT
             _ => { pe.u32(0); pe.u32(0); }
