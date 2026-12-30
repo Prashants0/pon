@@ -20,4 +20,5 @@ jobs:
       - uses: actions/checkout@v7
       - run: rustup toolchain install 1.100.1 --profile minimal && rustup default 1.100.1; lscpu | grep Model
       - run: CARGO_TARGET_DIR=$RUNNER_TEMP/t cargo build --release -p pon && cp $RUNNER_TEMP/t/release/pon now
-      - run: python3 speed/run.py 15 now=./now -- --large programs/large/*.rs crates/pon_fuzz/bench/*.pon
+      - run: git apply speed/back.patch && CARGO_TARGET_DIR=$RUNNER_TEMP/t cargo build --release -p pon && cp $RUNNER_TEMP/t/release/pon before
+      - run: python3 speed/run.py 11 before=./before now=./now -- --large programs/large/*.rs crates/pon_fuzz/bench/*.pon
