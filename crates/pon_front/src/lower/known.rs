@@ -485,6 +485,28 @@ impl Lower<'_, '_, '_> {
                 let v = self.constant(Ty::Usize, self.tt.kind_of(&self.c.vars, self.c.ty(n.a)));
                 self.finish(v, to)
             }
+            special::SIZE_OF | special::ALIGN_OF | special::ROOM_OF => {
+                let t = self.tt.each_of(&self.c.vars, self.c.ty(n.a));
+                let v = match self.tt.exact(&self.c.vars, t) {
+                    Ok(e) => if n.op == special::ALIGN_OF { e.align } else { e.size },
+                    Err(_) if n.op == special::ROOM_OF => self.layout(t).size,
+                    Err(why) => { self.p.diags.push(crate::diag("unsupported", n.start, n.end, why)); 1 }
+                };
+                let v = self.constant(Ty::Usize, v);
+                self.finish(v, to)
+            }
+            special::TYPE_KEY | special::TYPE_NAME | special::TYPE_NAME_LEN => {
+                let t = self.c.vars.settle(self.c.ty(n.a));
+                let t = self.tt.write(t);
+                let found = if n.op == special::TYPE_KEY { crate::type_text::number(self.sigs, &t).map(Err) } else { crate::type_text::shown(self.sigs, &t).map(Ok) };
+                let v = match found {
+                    Ok(Err(key)) => self.constant(Ty::Usize, key),
+                    Ok(Ok(name)) if n.op == special::TYPE_NAME_LEN => self.constant(Ty::Usize, name.len() as u64),
+                    Ok(Ok(name)) => { self.p.strs.push(name); self.emit(Inst::StrAddr(self.p.strs.len() as u32 - 1)) }
+                    Err(why) => { self.p.diags.push(crate::diag("unsupported", n.start, n.end, why.0)); self.constant(Ty::Usize, 0) }
+                };
+                self.finish(v, to)
+            }
             special::STEP => {
                 // Elements without size are all at one address. There may be so many of them that others would be the number of a niche.
                 let size = self.layout(self.c.ty(n.a)).size;

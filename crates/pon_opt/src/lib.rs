@@ -202,6 +202,14 @@ fn run<'a>(
         for _ in 0..MAX_THREAD {
             if !on(pass::THREAD) || !thread::thread(&mut func) { break }
             trace("thread", &func);
+            // The next rounds only need what nothing leads to any longer out of the way. A walk is much more work.
+            for _ in 1..MAX_THREAD {
+                if !on(pass::CLEAN) { break }
+                clean::dead(&mut func);
+                clean::control(&mut func);
+                if !thread::thread(&mut func) { break }
+                trace("thread", &func);
+            }
             simplify(&mut func, &mut ranges, trace);
         }
         if round == 0 && on(pass::UNROLL) && !o.overflow_checks && on(pass::SIMPLIFY) && on(pass::CLEAN) {

@@ -198,8 +198,29 @@ fn a_killed_background_process_blocks_nobody() {
     f.kill(Some(&c));
     let r = result(c);
     assert!(r.0 == 2 && r.2.contains(INTERRUPTED), "{r:?}");
-    until("the test to end", || std::fs::remove_dir_all(&old).is_ok());
+    until("the test to end", || std::fs::remove_dir_all(&old).is_ok() || !old.exists());
     assert_eq!(f.in_background(&["run", "a.pon"]).1, "hello\n");
+}
+
+/// No program stays behind that was just being started. As it would hold its file, all of them can be removed.
+#[test]
+fn a_kill_at_any_time_leaves_no_program() {
+    let f = Folder::with_own_pon("anytime");
+    f.put("a.pon", HELLO);
+    f.put("t.pon", &(0..40).map(|i| FOREVER.replace("fn t()", &format!("fn t{i}()"))).collect::<String>());
+    for i in 0..12 {
+        f.in_background(&["check", "a.pon"]);
+        let c = f.command().args(["test", "t.pon", "--timeout", "2"]).spawn().unwrap();
+        until("the first one", || f.programs() > 0);
+        std::thread::sleep(Duration::from_millis(i * 7));
+        f.kill(Some(&c));
+        let r = result(c);
+        assert!(r.0 == 2 && r.2.contains(INTERRUPTED), "{r:?}");
+        for d in std::fs::read_dir(f.0.join("temp")).unwrap().flatten() {
+            let old = d.path();
+            until("all of them to end", || std::fs::remove_dir_all(&old).is_ok() || !old.exists());
+        }
+    }
 }
 
 /// Tests end with the command that asked for them. Nobody waits for the tests of others.
