@@ -21,6 +21,8 @@ def build(pon, folder, part='1/1'):
     inputs = json.load(open(root + '/programs/usage/inputs.json'))
     files = [f for k in ('usage', 'trial', 'large', 'ordinary') for f in sorted(glob.glob(f'{root}/programs/{k}/*.rs'))]
     files += sorted(glob.glob(root + '/crates/pon_fuzz/bench/*.pon'))
+    # What Pon refuses on every system, with the reason: `programs/known.txt`.
+    refused = {l.split()[0].replace('/', '_') for l in open(root + '/programs/known.txt') if ' refused: ' in l}
     part, of = map(int, part.split('/'))
     os.makedirs(folder, exist_ok=True)
     if part == 1:
@@ -38,7 +40,7 @@ def build(pon, folder, part='1/1'):
         for mode, ours, _ in MODES:
             p = subprocess.run([os.path.abspath(pon), 'build', '--no-daemon', *ours, '--target', TARGET, at + '.rs', '-o', f'{at}.{mode}.exe'], capture_output=True, text=True)
             says = p.stdout + p.stderr
-            if p.returncode and MISSING in says: return name, 'refused', ''
+            if p.returncode and (MISSING in says or name in refused): return name, 'refused', ''
             if p.returncode: return name, 'WRONG', next((l for l in says.split('\n') if l), '')[:200]
         return name, 'built', ''
     return one, files[part - 1::of]
