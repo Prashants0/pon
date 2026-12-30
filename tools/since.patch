@@ -1,19 +1,1155 @@
+diff --git a/crates/pon/src/engine.rs b/crates/pon/src/engine.rs
+index 6a107fa51..1bb67eac5 100644
+--- a/crates/pon/src/engine.rs
++++ b/crates/pon/src/engine.rs
+@@ -5,7 +5,7 @@ use pon_front::files::Parts;
+ use pon_front::macros::{self, Maps};
+ use pon_front::{Expects, Item, Kept, Lowered, Sig, Word};
+ use pon_ir::{Code, CompiledFn, Diag, IrFn, Platform, Program, ProgramFn, Runtime, SymId};
+-use pon_opt::{HOT, Use};
++use pon_opt::{HOT, Known, Lent, Size, Use};
+ use std::collections::{HashMap, HashSet};
+ use std::sync::{Arc, LazyLock, Mutex, OnceLock};
+ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering::Relaxed};
+@@ -57,8 +57,43 @@ pub trait Stages: Sync {
+     /// What profilers and debuggers call it. Several may have the same name.
+     fn label(&self, sym: SymId, sigs: &Self::Sigs) -> String { let _ = sigs; format!("pon_fn_{}", sym.0) }
+     /// Release code for `f`, and every function whose body it depends on.
+-    /// `uses`: what all calls in the program say about a function.
+-    fn optimize<'a>(&self, f: &'a IrFn, body: &dyn Fn(SymId) -> Option<&'a IrFn>, uses: &dyn Fn(SymId) -> Use) -> (CompiledFn, Vec<SymId>);
++    /// `uses`: what all calls in the program say about a function. `known`: what its callers need to know about it.
++    fn optimize<'a>(&self, f: &'a IrFn, body: &dyn Fn(SymId) -> Option<&'a IrFn>, uses: &dyn Fn(SymId) -> Use, known: &dyn Known) -> (CompiledFn, Asked);
++}
++
++fn release() -> pon_opt::Options { pon_opt::Options { overflow_checks: false, ..Default::default() } }
++/// What release code depends on besides the function itself.
++#[derive(Default)]
++pub struct Asked {
++    /// Every body the optimizer looked at.
++    pub bodies: Vec<SymId>,
++    /// What it asked about others, and the answers.
++    pub sizes: Vec<(SymId, Size)>,
++    pub lent: Vec<Lent>,
++}
++/// Answers for the program as it is now, by the numbers of functions.
++struct Answers<'e, S: Stages> { engine: &'e Engine<S>, kept: Vec<OnceLock<u32>>, sizes: Vec<OnceLock<Size>>, sizing: Mutex<()> }
++impl<'e, S: Stages> Answers<'e, S> {
++    fn new(engine: &'e Engine<S>) -> Self { let n = engine.fns.len(); Answers { engine, kept: vec![OnceLock::new(); n], sizes: vec![OnceLock::new(); n], sizing: Mutex::new(()) } }
++    fn at(&self, s: SymId) -> Option<usize> { self.engine.index.get(&s).map(|&i| i as usize) }
++    fn facts(&self, s: SymId) -> Option<Arc<pon_opt::Facts>> {
++        let f = &self.engine.fns[self.at(s)?];
++        let ir = f.ir.as_deref()?;
++        Some(f.facts.get_or_init(|| Arc::new(pon_opt::facts(ir))).clone())
++    }
++}
++impl<S: Stages> Known for Answers<'_, S> {
++    fn lent(&self, sym: SymId) -> Lent {
++        // Another thread may be faster, with the same answer.
++        pon_opt::lent(sym, &|s| self.facts(s), &|s| self.kept[self.at(s)?].get().copied(), &mut |s, k| if let Some(i) = self.at(s) { let _ = self.kept[i].set(k); })
++    }
++    fn size(&self, sym: SymId) -> Size {
++        let known = |s: SymId| self.sizes[self.at(s)?].get().copied();
++        if let Some(n) = known(sym) { return n }
++        // Of functions that call each other nobody sees the sizes before all are there.
++        let _one = self.sizing.lock().unwrap_or_else(|e| e.into_inner());
++        pon_opt::size(sym, release().tail(), &|s| self.facts(s), &known, &mut |s, k| if let Some(i) = self.at(s) { let _ = self.sizes[i].set(k); })
++    }
+ }
+ 
+ /// A function of the library, or one that copies, frees, compares or prints a struct.
+@@ -123,9 +158,9 @@ impl Stages for Real {
+     fn label(&self, sym: SymId, sigs: &Self::Sigs) -> String { pon_front::label(sym, sigs) }
+     fn origin(&self, sym: SymId, sigs: &Self::Sigs) -> Option<SymId> { pon_front::origin(sym, sigs) }
+     fn origin_line(&self, sym: SymId, sigs: &Self::Sigs) -> Option<(SymId, u32)> { pon_front::origin_line(sym, sigs) }
+-    fn optimize<'a>(&self, f: &'a IrFn, body: &dyn Fn(SymId) -> Option<&'a IrFn>, uses: &dyn Fn(SymId) -> Use) -> (CompiledFn, Vec<SymId>) {
+-        let o = pon_opt::optimize_in_program_for(f, body, uses, pon_opt::Options { overflow_checks: false, ..Default::default() }, self.platform);
+-        (pon_emit::emit_for(&o.func, self.platform), o.consulted)
++    fn optimize<'a>(&self, f: &'a IrFn, body: &dyn Fn(SymId) -> Option<&'a IrFn>, uses: &dyn Fn(SymId) -> Use, known: &dyn Known) -> (CompiledFn, Asked) {
++        let o = pon_opt::optimize_with(f, body, uses, known, release(), self.platform);
++        (pon_emit::emit_for(&o.func, self.platform), Asked { bodies: o.consulted, sizes: o.sizes, lent: o.lent })
+     }
+ }
+ 
+@@ -168,6 +203,8 @@ struct FnState {
+     /// Generation in which `ir` was made.
+     version: u64,
+     optimized: Option<Optimized>,
++    /// What `ir` says to those that call it, once somebody asks.
++    facts: OnceLock<Arc<pon_opt::Facts>>,
+     callees: Vec<SymId>,
+     /// Structs and constants that it depends on, directly or not.
+     uses: Vec<SymId>,
+@@ -213,9 +250,12 @@ struct Optimized {
+     /// How the function itself was called.
+     own: Use,
+     code: Arc<CompiledFn>,
+-    /// The function itself and every body the optimizer looked at, each with
+-    /// its version, or 0 when there was no such function, and whether it has only one call.
+-    used: Vec<(SymId, (u64, bool))>,
++    /// The function itself and every body that is in the code, each with its version.
++    used: Vec<(SymId, u64)>,
++    /// Of functions that it calls or that are inlined: the size, and whether there is only one call.
++    sizes: Vec<(SymId, Size, bool)>,
++    /// What the functions it calls do with addresses.
++    lent: Vec<Lent>,
+ }
+ 
+ /// With the depth of loops around a call: only the address is taken, which counts as many calls.
+@@ -592,7 +632,7 @@ impl<S: Stages> Engine<S> {
+                 self.stages.set_order(&mut self.sigs, sym, i as u32);
+                 redo.push(i);
+                 fns.push(FnState {
+-                    sym, done: false, code: None, ir: None, version: 0, optimized: None, callees: vec![], uses: vec![], diags: vec![],
++                    sym, done: false, code: None, ir: None, version: 0, optimized: None, facts: OnceLock::new(), callees: vec![], uses: vec![], diags: vec![],
+                     affected: 0, passed: None,
+                 });
+             }
+@@ -639,7 +679,7 @@ impl<S: Stages> Engine<S> {
+                         changed_new.push(i);
+                         redo.push(i);
+                         fns.push(FnState {
+-                            sym, done: false, code: None, ir: None, version: 0, optimized: None, callees: vec![], uses: vec![], diags: vec![],
++                            sym, done: false, code: None, ir: None, version: 0, optimized: None, facts: OnceLock::new(), callees: vec![], uses: vec![], diags: vec![],
+                             affected: 0, passed: None,
+                         });
+                     }
+@@ -721,6 +761,7 @@ impl<S: Stages> Engine<S> {
+                 continue;
+             }
+             f.version = self.generation;
++            f.facts = OnceLock::new();
+             f.done = result.is_ok();
+             (f.code, f.ir, f.callees, f.uses, f.diags) = match result {
+                 Ok((code, low)) => (code.map(Arc::new), items[i].is_fn().then(|| Arc::new(low.ir)), low.callees, low.uses, vec![]),
+@@ -789,7 +830,7 @@ impl<S: Stages> Engine<S> {
+         again.extend(around_new.iter().filter_map(|s| old.remove_entry(s)));
+         let (mut from, mut enough) = (0, MANY_MADE);
+         let blank = |sym: SymId, version: u64| FnState {
+-            sym, done: false, code: None, ir: None, version, optimized: None, callees: vec![], uses: vec![], diags: vec![],
++            sym, done: false, code: None, ir: None, version, optimized: None, facts: OnceLock::new(), callees: vec![], uses: vec![], diags: vec![],
+             affected: 0, passed: None,
+         };
+         while from < fns.len() {
+@@ -941,18 +982,20 @@ impl<S: Stages> Engine<S> {
+     pub fn optimize(&mut self, main: SymId) -> usize {
+         let uses = self.uses(main);
+         let body = |sym: SymId| self.fns[*self.index.get(&sym)? as usize].ir.as_deref();
++        let known = Answers::new(self);
+         let one = |i: usize| {
+             let f = &self.fns[i];
+-            let (code, looked_at) = self.stages.optimize(f.ir.as_deref()?, &body, &|s| self.index.get(&s).and_then(|&i| uses[i as usize]).unwrap_or_default());
+-            let used = std::iter::once(f.sym).chain(looked_at).map(|s| (s, self.state(s, &uses))).collect();
+-            Some(Optimized { own: uses[i].unwrap_or_default(), code: Arc::new(code), used })
++            let (code, asked) = self.stages.optimize(f.ir.as_deref()?, &body, &|s| self.index.get(&s).and_then(|&i| uses[i as usize]).unwrap_or_default(), &known);
++            let used = std::iter::once(f.sym).chain(asked.bodies).map(|s| (s, self.version(s))).collect();
++            let sizes = asked.sizes.into_iter().map(|(s, n)| (s, n, self.once(s, &uses))).collect();
++            Some(Optimized { own: uses[i].unwrap_or_default(), code: Arc::new(code), used, sizes, lent: asked.lent })
+         };
+         let size = |i: usize| self.fns[i].ir.as_deref().map_or(0, |ir| ir.insts.len());
+         // Only what is out of date counts, for the threads too: after most edits that is next to nothing.
+         // What a function calls is known when it is done. Those too large to stand in others will
+         // be needed for certain, so nobody has to wait for them to be found. A thread that would
+         // wait begins with one that is likely needed; if it is not, what it made is dropped.
+-        let mut likely: Vec<usize> = (0..uses.len()).filter(|&i| uses[i].is_some() && !self.current(i, &uses)).collect();
++        let mut likely: Vec<usize> = (0..uses.len()).filter(|&i| uses[i].is_some() && !self.current(i, &uses, &known)).collect();
+         // The small ones count only the first time: later, those without release code stand in their callers.
+         let first = self.index.get(&main).is_none_or(|&i| self.fns[i as usize].optimized.is_none());
+         let total: usize = likely.iter().map(|&i| size(i)).filter(|&n| first || n >= LIKELY).sum();
+@@ -960,7 +1003,7 @@ impl<S: Stages> Engine<S> {
+         likely.sort_unstable_by_key(|&i| size(i));
+         let sure = likely.split_off(likely.partition_point(|&i| size(i) <= SURE));
+         let mut todo = Todo { list: Default::default(), seen: vec![false; self.fns.len()], done: vec![], open: 0, likely, early: HashMap::new() };
+-        for i in sure.into_iter().chain(self.index.get(&main).map(|&i| i as usize)) { self.need(&mut todo, vec![i], &uses) }
++        for i in sure.into_iter().chain(self.index.get(&main).map(|&i| i as usize)) { self.need(&mut todo, vec![i], &uses, &known) }
+         let todo = (Mutex::new(todo), std::sync::Condvar::new());
+         let work = || {
+             let mut t = todo.0.lock().unwrap();
+@@ -986,7 +1029,7 @@ impl<S: Stages> Engine<S> {
+                 let next = o.iter().flat_map(|o| self.callees_of(o)).collect();
+                 t.done.push((i, o));
+                 t.open -= 1;
+-                self.need(&mut t, next, &uses);
++                self.need(&mut t, next, &uses, &known);
+                 if t.open == 0 { todo.1.notify_all() }
+                 for _ in before + 1..t.list.len() { todo.1.notify_one() }
+             }
+@@ -1001,21 +1044,21 @@ impl<S: Stages> Engine<S> {
+ 
+     fn callees_of(&self, o: &Optimized) -> impl Iterator<Item = usize> { called(&o.code).filter_map(|s| self.index.get(&s).map(|&i| i as usize)) }
+ 
+-    /// What release code depends on of a function whose body was looked at, or (0, false) if there is no such function.
+-    fn state(&self, sym: SymId, uses: &[Option<Use>]) -> (u64, bool) {
+-        self.index.get(&sym).map_or((0, false), |&i| (self.fns[i as usize].version, uses[i as usize].is_some_and(|u| u.once)))
+-    }
++    /// 0 if there is no such function.
++    fn version(&self, sym: SymId) -> u64 { self.index.get(&sym).map_or(0, |&i| self.fns[i as usize].version) }
++    fn once(&self, sym: SymId, uses: &[Option<Use>]) -> bool { self.index.get(&sym).is_some_and(|&i| uses[i as usize].is_some_and(|u| u.once)) }
+ 
+     /// Is there release code that is up to date?
+-    fn current(&self, i: usize, uses: &[Option<Use>]) -> bool {
+-        self.fns[i].optimized.as_ref().is_some_and(|o| o.own == uses[i].unwrap_or_default() && o.used.iter().all(|(s, v)| self.state(*s, uses) == *v))
++    fn current(&self, i: usize, uses: &[Option<Use>], known: &dyn Known) -> bool {
++        self.fns[i].optimized.as_ref().is_some_and(|o| o.own == uses[i].unwrap_or_default() && o.used.iter().all(|(s, v)| self.version(*s) == *v)
++            && o.sizes.iter().all(|(s, n, once)| self.once(*s, uses) == *once && known.size(*s) == *n) && o.lent.iter().all(|l| known.lent(l.sym) == *l))
+     }
+ 
+     /// Put functions on the list, if they have no release code that is up to date, or what that calls.
+-    fn need(&self, t: &mut Todo, mut work: Vec<usize>, uses: &[Option<Use>]) {
++    fn need(&self, t: &mut Todo, mut work: Vec<usize>, uses: &[Option<Use>], known: &dyn Known) {
+         while let Some(i) = work.pop() {
+             if std::mem::replace(&mut t.seen[i], true) { continue }
+-            if self.current(i, uses) { work.extend(self.fns[i].optimized.iter().flat_map(|o| self.callees_of(o))); continue }
++            if self.current(i, uses, known) { work.extend(self.fns[i].optimized.iter().flat_map(|o| self.callees_of(o))); continue }
+             match t.early.remove(&i) {
+                 Some(Early::Done(o)) => { work.extend(o.iter().flat_map(|o| self.callees_of(o))); t.done.push((i, o)) }
+                 Some(Early::Running) => t.open += 1,
+diff --git a/crates/pon/src/engine_tests.rs b/crates/pon/src/engine_tests.rs
+index 2938193bd..c70ab5d4d 100644
+--- a/crates/pon/src/engine_tests.rs
++++ b/crates/pon/src/engine_tests.rs
+@@ -78,14 +78,14 @@ impl Stages for &Fake {
+     fn is_provided(&self, _: SymId, _: &FakeSigs) -> bool { false }
+     fn provide(&self, _: SymId, _: &FakeSigs) -> Option<Provided> { None }
+     /// "Inlines" the bodies of direct callees, which follow the function's own text in `strs`.
+-    fn optimize<'a>(&self, f: &'a IrFn, body: &dyn Fn(SymId) -> Option<&'a IrFn>, _: &dyn Fn(SymId) -> Use) -> (CompiledFn, Vec<SymId>) {
++    fn optimize<'a>(&self, f: &'a IrFn, body: &dyn Fn(SymId) -> Option<&'a IrFn>, _: &dyn Fn(SymId) -> Use, _: &dyn pon_opt::Known) -> (CompiledFn, Asked) {
+         self.optimized.fetch_add(1, Relaxed);
+         let mut strs: Vec<Vec<u8>> = f.strs.iter().map(|s| s.clone().into_bytes()).collect();
+         let looked_at: Vec<SymId> = f.insts.iter().filter_map(|i| match i { pon_ir::Inst::Call { callee, .. } => Some(*callee), _ => None }).collect();
+         for c in &looked_at { strs.push(body(*c).map_or(b"none".to_vec(), |b| b.strs[0].clone().into_bytes())); }
+         // The code still calls them.
+         let relocs = looked_at.iter().map(|&s| pon_ir::Reloc { at: 0, kind: pon_ir::RelocKind::Branch26, target: pon_ir::Target::Func(s) }).collect();
+-        (CompiledFn { strs, relocs, ..Default::default() }, looked_at)
++        (CompiledFn { strs, relocs, ..Default::default() }, Asked { bodies: looked_at, ..Asked::default() })
+     }
+ }
+ 
+@@ -422,7 +422,7 @@ impl Stages for &Front {
+         p.ir = Arc::new(ir);
+         Some(p)
+     }
+-    fn optimize<'a>(&self, _: &'a IrFn, _: &dyn Fn(SymId) -> Option<&'a IrFn>, _: &dyn Fn(SymId) -> Use) -> (CompiledFn, Vec<SymId>) { unreachable!() }
++    fn optimize<'a>(&self, _: &'a IrFn, _: &dyn Fn(SymId) -> Option<&'a IrFn>, _: &dyn Fn(SymId) -> Use, _: &dyn pon_opt::Known) -> (CompiledFn, Asked) { unreachable!() }
+ }
+ type Seen = (Vec<Diag>, Vec<(String, Option<Vec<Vec<u8>>>)>);
+ fn seen(e: &Engine<&Front>) -> Seen {
+@@ -1767,3 +1767,28 @@ fn unrelated_trait_edits_keep_library_copies() {
+     assert_eq!(e.update(src).redone, 0);
+     assert_eq!(versions(&e), before);
+ }
++
++/// Threads that ask about functions that call each other get the same answers as one that asks alone.
++#[test]
++fn answers_are_the_same_in_all_threads() {
++    use pon_opt::Known;
++    let n = 40;
++    let calls = |i: usize| format!("if d > 0 {{ t += f{}(d - 1) + f{}(d - 1); }}", (i + 1) % n, (i * 7 + 3) % n);
++    let src: String = (0..n).map(|i| format!("fn f{i}(d: u32) -> u32 {{ let mut t = d ^ {i}; {} {} t }}\n", "t = t * 3 + d; ".repeat(i % 5 * 4), calls(i))).collect();
++    let mut e = Engine::new(Real::HOST);
++    e.update(&format!("{src}fn main() {{ println!(\"{{}}\", f0(2)); }}"));
++    assert!(e.diags().is_empty(), "{:?}", e.diags());
++    let syms: Vec<SymId> = e.fns.iter().map(|f| f.sym).collect();
++    let alone = Answers::new(&e);
++    let want: Vec<_> = syms.iter().map(|&s| (alone.size(s), alone.lent(s))).collect();
++    for _ in 0..300 {
++        let all = Answers::new(&e);
++        std::thread::scope(|t| for k in 0..4 {
++            let (all, syms, want) = (&all, &syms, &want);
++            t.spawn(move || for i in 0..syms.len() {
++                let i = (i + k * 11) % syms.len();
++                assert_eq!((all.size(syms[i]), all.lent(syms[i])), want[i]);
++            });
++        });
++    }
++}
+diff --git a/crates/pon_opt/src/build.rs b/crates/pon_opt/src/build.rs
+index f9f96121c..f9d497bd3 100644
+--- a/crates/pon_opt/src/build.rs
++++ b/crates/pon_opt/src/build.rs
+@@ -284,10 +284,10 @@ fn rotatable(ir: &IrFn, b: u32, tails: &[Tail]) -> bool {
+     true
+ }
+ 
+-pub fn build<'a>(f: &'a IrFn, body: &dyn Fn(SymId) -> Option<&'a IrFn>, uses: Option<&dyn Fn(SymId) -> crate::Use>, checks: bool, inline: bool, rotate: bool, tail: bool) -> (Func, Vec<SymId>, Vec<Lent>) {
++pub fn build<'a>(f: &'a IrFn, body: &dyn Fn(SymId) -> Option<&'a IrFn>, uses: Option<&dyn Fn(SymId) -> crate::Use>, known: Option<&dyn crate::Known>, checks: bool, inline: bool, rotate: bool, tail: bool) -> (Func, Vec<SymId>, Vec<(SymId, crate::Size)>, Vec<Lent>) {
+     let size = f.insts.len();
+     let mut b = Build {
+-        inl: Inliner::new(f, body, uses, inline, tail.then_some(checks)), checks, rotate, tail,
++        inl: Inliner::new(f, body, uses, known, inline, tail.then_some(checks)), checks, rotate, tail,
+         nodes: Vec::with_capacity(size + size / 2), pool: vec![],
+         blocks: Vec::with_capacity(f.blocks.len() + 4), changed_cfg: false,
+         joins: Joins::take(), slots: vec![], mixes: false, strs: vec![], tables: vec![], str_maps: vec![], undefined: vec![],
+@@ -527,7 +527,7 @@ impl<'a> Build<'a, '_> {
+                         }
+                         self.inl.sometimes = sometimes;
+                         // Constants and other numbers lead nowhere.
+-                        if args.iter().any(|a| { let n = self.nodes[vals[a.0 as usize].0 as usize]; n.ty == Ty::Usize && !matches!(n.op, Op::Const(_)) }) { self.inl.lend(callee, 1); }
++                        if args.iter().any(|a| { let n = self.nodes[vals[a.0 as usize].0 as usize]; n.ty == Ty::Usize && !matches!(n.op, Op::Const(_)) }) { self.inl.lend(callee); }
+                         let start = self.pool.len() as u32;
+                         self.pool.extend(args.iter().map(v));
+                         (Op::Call { callee, caller, args: Args { start, len: args.len() as u32 } }, *ret)
+@@ -704,7 +704,7 @@ impl<'a> Build<'a, '_> {
+         v
+     }
+ 
+-    fn finish(mut self, f: &IrFn) -> (Func, Vec<SymId>, Vec<Lent>) {
++    fn finish(mut self, f: &IrFn) -> (Func, Vec<SymId>, Vec<(SymId, crate::Size)>, Vec<Lent>) {
+         let mut rep = vec![];
+         let any = if self.joins.is_empty() {
+             false
+@@ -722,6 +722,6 @@ impl<'a> Build<'a, '_> {
+         if any { rewrite(&mut out, &rep) }
+         if !rep.is_empty() { crate::cfg::recycle(rep) }
+         if self.changed_cfg { crate::cfg::reorder(&mut out); }
+-        (out, self.inl.consulted, self.inl.lent)
++        (out, self.inl.consulted, self.inl.sizes, self.inl.lent)
+     }
+ }
+diff --git a/crates/pon_opt/src/inline.rs b/crates/pon_opt/src/inline.rs
+index fb3bfbaeb..5686be1a4 100644
+--- a/crates/pon_opt/src/inline.rs
++++ b/crates/pon_opt/src/inline.rs
+@@ -1,15 +1,14 @@
+ //! Which calls to replace by the callee's body.
+ //!
+-//! Sizes are counted bottom-up: a callee counts with the small functions that
+-//! will be inlined into it. Looking stops early, so the work for one caller
+-//! does not depend on the size of the program.
++//! Sizes come from `known`: a callee counts with the small functions that will be inlined into it.
++use crate::known::{Alone, Known, Size};
+ use crate::mem::Lent;
+ use crate::{HOT, Use};
+-use pon_ir::{BinOp, CFn, Inst, IrFn, SymId, Term, Ty};
++use pon_ir::{BinOp, Inst, IrFn, SymId, Ty};
+ 
+ /// Weight a callee may have, by how many loops are around the call, of the function or of those that
+ /// call it, up to `HOT`. An ordinary operation weighs 1.
+-const LIMIT: [u32; 3] = [15, 30, 120];
++pub const LIMIT: [u32; 3] = [15, 30, 120];
+ /// The same for a callee with no other call, whose own code goes away. Not in a loop for one with a loop that is
+ /// only called sometimes, such as to grow a list: it would take the registers of what runs in every turn.
+ const LIMIT_ONCE: u32 = 200;
+@@ -37,32 +36,16 @@ const GROWTH: [u32; 3] = [50, 200, 1500];
+ const MAX_GROWTH: u32 = 5000;
+ /// Bodies longer than this are rejected without reading them.
+ pub const MAX_INSTS: usize = 500;
+-/// The same for finding out what they do with addresses.
+-const MAX_LENT_INSTS: usize = 2000;
+-const MAX_BLOCKS: usize = 80;
++/// The same for finding out whether they lead back to the root.
++const MAX_SEARCHED: usize = 2000;
++pub const MAX_BLOCKS: usize = 80;
++/// What is heavier than this without its memory is never inlined.
++pub const MOST: u32 = LIMIT[HOT as usize] + LOOP_BODY + 8 * CONST_BONUS;
+ /// A chain of iterators is one function in another for each step.
+ pub const MAX_DEPTH: usize = 24;
+-/// Bodies looked at for one caller.
++/// Functions looked at for whether they lead back to the root.
+ const MAX_LOOKS: usize = 200;
+ 
+-#[derive(Clone, Copy)]
+-struct Info<'a> {
+-    sym: SymId,
+-    body: Option<&'a IrFn>,
+-    weight: u32,
+-    /// The part of the weight that reads and writes slots and parameters. It
+-    /// goes away if those are slots of the caller that become variables.
+-    memory: u32,
+-    /// The same for its own slots, most of which become variables wherever it goes.
+-    own: u32,
+-    /// Bytes of slots.
+-    frame: u32,
+-    has_loop: bool,
+-    /// Always panics, exits or runs forever.
+-    no_return: bool,
+-}
+-const NEVER: u32 = u32::MAX;
+-
+ pub struct Inliner<'a, 'b> {
+     lookup: &'b dyn Fn(SymId) -> Option<&'a IrFn>,
+     uses: Option<&'b dyn Fn(SymId) -> Use>,
+@@ -71,9 +54,13 @@ pub struct Inliner<'a, 'b> {
+     /// The root may be called again before it returns. Then one frame for several functions of the
+     /// circle saves stack, but no call may bring along much of its own.
+     recursive: bool,
+-    seen: Vec<Info<'a>>,
+-    seen_map: crate::cfg::Map<u32>,
++    /// What was asked about others.
++    pub sizes: Vec<(SymId, Size)>,
++    seen: crate::cfg::Map<Size>,
+     pub lent: Vec<Lent>,
++    /// Who knows the answers, if the program does.
++    known: Option<&'b dyn Known>,
++    alone: Alone<'a, 'b>,
+     pub consulted: Vec<SymId>,
+     consulted_set: crate::cfg::Map<()>,
+     /// Functions being inlined into each other, outermost first.
+@@ -87,8 +74,6 @@ pub struct Inliner<'a, 'b> {
+     loop_reserve: u32,
+     frames: u32,
+     on: bool,
+-    /// Whether tail recursion becomes a loop, and with overflow checks or not.
+-    tail: Option<bool>,
+ }
+ 
+ /// Weight of one instruction; copies and constants usually vanish.
+@@ -105,7 +90,7 @@ pub fn weight(i: &Inst) -> u32 {
+ }
+ 
+ impl<'a, 'b> Inliner<'a, 'b> {
+-    pub fn new(root: &IrFn, lookup: &'b dyn Fn(SymId) -> Option<&'a IrFn>, uses: Option<&'b dyn Fn(SymId) -> Use>, on: bool, tail: Option<bool>) -> Self {
++    pub fn new(root: &IrFn, lookup: &'b dyn Fn(SymId) -> Option<&'a IrFn>, uses: Option<&'b dyn Fn(SymId) -> Use>, known: Option<&'b dyn Known>, on: bool, tail: Option<bool>) -> Self {
+         let mut own = 0u32;
+         let mut recursive = false;
+         let mut has_call = false;
+@@ -118,14 +103,14 @@ impl<'a, 'b> Inliner<'a, 'b> {
+             if let Inst::CallAt { .. } = i { (has_call, recursive) = (true, true) }
+             if on { own = own.saturating_add(weight(i)); }
+         }
+-        let known = uses.map(|u| u(root.sym));
+-        let heat = known.map_or(HOT, |u| u.heat);
++        let used = uses.map(|u| u(root.sym));
++        let heat = used.map_or(HOT, |u| u.heat);
+         let mut inliner = Inliner {
+-            lookup, uses, heat, recursive: false, seen: vec![], seen_map: crate::cfg::Map::default(), lent: vec![],
++            lookup, uses, heat, recursive: false, sizes: vec![], seen: crate::cfg::Map::default(), lent: vec![], known, alone: Alone::new(lookup, tail),
+             consulted: vec![], consulted_set: crate::cfg::Map::default(),
+-            stack: vec![root.sym], sometimes: false, left: 0, reserve: STATE_BONUS, loop_reserve: LOOP_GROWTH, frames: ALL_FRAMES, on: on && has_call, tail,
++            stack: vec![root.sym], sometimes: false, left: 0, reserve: STATE_BONUS, loop_reserve: LOOP_GROWTH, frames: ALL_FRAMES, on: on && has_call,
+         };
+-        if inliner.on && (recursive || known.map_or_else(|| inliner.reaches_root(root), |u| u.recursive)) {
++        if inliner.on && (recursive || used.map_or_else(|| inliner.reaches_root(root), |u| u.recursive)) {
+             inliner.recursive = true;
+             inliner.frames = FRAME_IN_RECURSION;
+         }
+@@ -150,7 +135,7 @@ impl<'a, 'b> Inliner<'a, 'b> {
+                 if before == self.consulted.len() { continue }
+                 if before >= MAX_LOOKS { return true }
+                 if let Some(next) = (self.lookup)(callee) {
+-                    if next.insts.len() > MAX_LENT_INSTS { return true }
++                    if next.insts.len() > MAX_SEARCHED { return true }
+                     work.push(next);
+                 }
+             }
+@@ -158,65 +143,22 @@ impl<'a, 'b> Inliner<'a, 'b> {
+         false
+     }
+ 
+-    fn info(&mut self, sym: SymId, depth: usize) -> Info<'a> {
+-        if self.seen.len() >= 16 {
+-            if let Some(&idx) = self.seen_map.get(&(sym.0 as u64)) { return self.seen[idx as usize] }
+-        } else if let Some(i) = self.seen.iter().find(|i| i.sym == sym) {
+-            return *i;
+-        }
+-        let mut info = Info { sym, body: None, weight: NEVER, memory: 0, own: 0, frame: 0, has_loop: false, no_return: false };
+-        if depth > MAX_DEPTH || self.seen.len() >= MAX_LOOKS { return info }
+-        self.consult(sym);
+-        // Found again while counting itself, a function is recursive.
+-        let at = self.seen.len();
+-        self.seen.push(info);
+-        if self.seen.len() == 16 {
+-            for (idx, x) in self.seen.iter().enumerate() { self.seen_map.insert(x.sym.0 as u64, idx as u32); }
+-        } else if self.seen.len() > 16 {
+-            self.seen_map.insert(sym.0 as u64, at as u32);
+-        }
+-        let Some(f) = (self.lookup)(sym) else { return info };
+-        if f.insts.len() > MAX_INSTS || f.blocks.len() > MAX_BLOCKS { return info }
+-        if !f.blocks.iter().any(|b| matches!(b.term, Term::Return(_))) { self.seen[at].no_return = true; return self.seen[at] }
+-        let most = LIMIT[HOT as usize] + LOOP_BODY + 8 * CONST_BONUS;
+-        let mut total = f.blocks.iter().filter(|b| matches!(b.term, Term::Branch { .. })).count() as u32;
+-        let mut own_calls = 0;
+-        let (mut memory, mut own) = (0, 0);
+-        // Values that are the address of a slot or a parameter.
+-        let direct = |v: pon_ir::Value| match f.insts[v.0 as usize] { Inst::SlotAddr(_) => true, Inst::Get(l) => l.0 < f.param_count, _ => false };
+-        let slot = |v: pon_ir::Value| matches!(f.insts[v.0 as usize], Inst::SlotAddr(_));
+-        for i in &f.insts {
+-            total += weight(i);
+-            match *i {
+-                Inst::Load { addr, .. } | Inst::Store { addr, .. } if direct(addr) => { memory += 1; own += slot(addr) as u32 }
+-                Inst::Copy { to, from, .. } if direct(to) && direct(from) => { memory += weight(i); if slot(to) && slot(from) { own += weight(i) } }
+-                _ => {}
+-            }
+-            // The root can be called from here, but never inlined.
+-            if let Inst::Call { callee, .. } = i {
+-                if *callee == sym { own_calls += 1; continue }
+-                if !self.stack.contains(callee) {
+-                    let inner = self.info(*callee, depth + 1);
+-                    if inner.weight - inner.own <= LIMIT[HOT as usize] { total = total - CALL + inner.weight; memory += inner.memory; own += inner.own }
+-                }
+-            }
+-            if total - memory > most { return info }
+-        }
+-        // Recursion that does not become a loop is left alone.
+-        if own_calls > 0 && self.tail.is_none_or(|checks| crate::build::tails(f, checks).len() != own_calls) { return info }
+-        info = Info { sym, body: Some(f), weight: total, memory, own, frame: f.slots.iter().fold(0, |n, s| s.size.saturating_add(n)), has_loop: own_calls > 0 || f.blocks.iter().any(|b| b.loop_depth > 0), no_return: false };
+-        self.seen[at] = info;
+-        info
++    /// Without a program that has them, the answers are worked out here, from bodies that count as looked at.
++    fn ask<T>(&mut self, what: impl Fn(&dyn Known) -> T) -> T {
++        if let Some(k) = self.known { return what(k) }
++        let r = what(&self.alone);
++        for s in self.alone.looked.take() { self.consult(s) }
++        r
+     }
+-
+-    /// After `choose` said no: is it known that the function never returns?
+-    pub fn no_return(&self, sym: SymId) -> bool {
+-        if self.seen.len() >= 16 {
+-            self.seen_map.get(&(sym.0 as u64)).is_some_and(|&i| self.seen[i as usize].no_return)
+-        } else {
+-            self.seen.iter().any(|i| i.sym == sym && i.no_return)
+-        }
++    fn size(&mut self, sym: SymId) -> Size {
++        if let Some(s) = self.seen.get(&(sym.0 as u64)) { return *s }
++        let s = self.ask(|k| k.size(sym));
++        self.seen.insert(sym.0 as u64, s);
++        self.sizes.push((sym, s));
++        s
+     }
++    /// After `choose` said no: is it known that the function never returns?
++    pub fn no_return(&self, sym: SymId) -> bool { self.seen.get(&(sym.0 as u64)).is_some_and(|s| s.no_return) }
+ 
+     fn consult(&mut self, sym: SymId) {
+         if self.consulted.len() >= 16 {
+@@ -229,69 +171,25 @@ impl<'a, 'b> Inliner<'a, 'b> {
+         }
+     }
+ 
+-    /// Find out what a function does with the addresses it is given. Returns
+-    /// the bits of parameters that may be around afterwards: stored, returned,
+-    /// or passed to a function that keeps them.
+-    pub fn lend(&mut self, sym: SymId, depth: usize) -> u32 {
+-        if let Some(l) = self.lent.iter().find(|l| l.sym == sym) { return l.kept }
+-        // As it stays if the body is not looked at, and until it has been.
+-        let at = self.lent.len();
+-        self.lent.push(Lent { sym, kept: !0, fixed: vec![] });
+-        if depth > MAX_DEPTH || at >= MAX_LOOKS { return !0 }
+-        self.consult(sym);
+-        let Some(f) = (self.lookup)(sym) else { return !0 };
+-        self.lent[at].fixed = f.promises.iter().filter(|p| !p.unique).map(|p| (p.param, p.size)).collect();
+-        // Nothing of a function is left that could know where its result went, whatever else it does.
+-        let most = !f.promises.iter().filter(|p| p.out && p.param < 32).fold(0, |m, p| m | 1 << p.param);
+-        self.lent[at].kept = most;
+-        if f.insts.len() > MAX_LENT_INSTS || f.param_count > 32 { return most }
+-        // For each value and local the parameters it may be made from.
+-        let mut from = vec![0u32; f.insts.len()];
+-        let mut local: Vec<u32> = (0..f.locals.len() as u32).map(|l| if l < f.param_count { 1 << l } else { 0 }).collect();
+-        let mut kept = 0;
+-        for round in 0.. {
+-            if round == 4 { return most }
+-            let before = (kept, local.clone());
+-            for (i, inst) in f.insts.iter().enumerate() {
+-                let of = |v: &pon_ir::Value| from[v.0 as usize];
+-                from[i] = match inst {
+-                    Inst::Get(l) => local[l.0 as usize],
+-                    Inst::Set(l, a) => { local[l.0 as usize] |= of(a); 0 }
+-                    Inst::Bin { a, b, .. } | Inst::Rotate { a, b, .. } | Inst::MulHi { a, b, .. } => of(a) | of(b),
+-                    Inst::Not { a, .. } | Inst::Neg { a, .. } | Inst::Cast { a, .. } | Inst::Bit { a, .. } => of(a),
+-                    Inst::Store { a, .. } => { kept |= of(a); 0 }
+-                    Inst::Atomic { args, .. } => { for a in args { kept |= of(a) } 0 }
+-                    Inst::CallAt { args, .. } => { for a in args { kept |= of(a) } 0 }
+-                    Inst::CallC { f: CFn::Realloc, args } => { kept |= of(&args[0]); 0 }
+-                    Inst::Call { callee, args, .. } => {
+-                        if args.iter().any(|a| of(a) != 0) {
+-                            let inner = if *callee == sym { kept } else { self.lend(*callee, depth + 1) };
+-                            for (i, a) in args.iter().enumerate() { if inner >> i & 1 != 0 { kept |= of(a) } }
+-                        }
+-                        0
+-                    }
+-                    _ => 0,
+-                };
+-            }
+-            for b in &f.blocks { if let Term::Return(Some(v)) = b.term { kept |= from[v.0 as usize] } }
+-            if before == (kept, local.clone()) { break }
+-        }
+-        self.lent[at].kept = kept & most;
+-        kept & most
++    /// Find out what a function does with the addresses it is given, for those that ask `lent`.
++    pub fn lend(&mut self, sym: SymId) {
++        if self.lent.iter().any(|l| l.sym == sym) { return }
++        let l = self.ask(|k| k.lent(sym));
++        self.lent.push(l);
+     }
+ 
+     /// The body to use in place of a call, if any.
+     /// `slot_arg`: an argument is the address of a slot.
+     pub fn choose(&mut self, callee: SymId, const_args: u32, slot_arg: bool, depth: u32) -> Option<&'a IrFn> {
+         if !self.on || self.stack.len() > MAX_DEPTH || self.stack.contains(&callee) { return None }
+-        let i = self.info(callee, 1);
++        let i = self.size(callee);
+         let mut limit = LIMIT[self.level(depth)] + CONST_BONUS * const_args;
+         // Only raise the size limit for direct calls to loops. Otherwise a cold
+         // path such as growing a buffer can crowd out the hot path.
+         let hot_loop = depth > 0 && i.has_loop && self.stack.len() == 1;
+         if hot_loop { limit += LOOP_BODY }
+         if depth > 0 && !i.has_loop { limit += LOOP_BONUS }
+-        if i.weight == NEVER || i.frame > self.frames.min(FRAME) { return None }
++        if i.weight == Size::NEVER || i.frame > self.frames.min(FRAME) { return None }
+         if depth > 0 && !i.has_loop && slot_arg && i.memory >= i.weight / 3 { limit += STATE_BONUS }
+         else if depth > 1 && !i.has_loop && i.frame == 0 { limit += NESTED_BONUS }
+         let weight = i.weight - if slot_arg { i.memory } else { i.own };
+@@ -314,6 +212,7 @@ impl<'a, 'b> Inliner<'a, 'b> {
+         }
+         self.left = self.left.saturating_sub(cost);
+         self.frames -= i.frame;
+-        i.body
++        self.consult(callee);
++        (self.lookup)(callee)
+     }
+ }
+diff --git a/crates/pon_opt/src/known.rs b/crates/pon_opt/src/known.rs
+new file mode 100644
+index 000000000..1b09bff4e
+--- /dev/null
++++ b/crates/pon_opt/src/known.rs
+@@ -0,0 +1,305 @@
++//! What those that call a function need to know about it: worked out once for all of them.
++//!
++//! What a function itself does with the addresses it is given is in its body alone (`Facts`). What the functions that it
++//! passes them on to do follows from equations, of which the smallest solution is taken. Its size (`Size`) counts with the
++//! small functions that will be inlined into it, in a circle of functions as seen from this one. So the answers are the same
++//! whoever asks and in whatever order, and release code needs to be redone only when an answer is another one.
++use crate::cfg::Map;
++use crate::inline::{CALL, LIMIT, MAX_BLOCKS, MAX_INSTS, MOST, weight};
++use crate::mem::Lent;
++use pon_ir::{CFn, Inst, IrFn, SymId, Term, Value};
++use std::cell::RefCell;
++use std::sync::Arc;
++
++/// Longer bodies are not read for what they do with addresses.
++const MAX_READ: usize = 2000;
++/// What is heavier than this fits nowhere, whatever part of it goes away.
++const MAX_WEIGHT: u32 = 1 << 16;
++/// How often a body is read, for loops that move addresses from local to local.
++const MAX_ROUNDS: u32 = 4;
++
++/// What a body says without looking at another one. Sets of parameters are bits.
++#[derive(Debug)]
++pub struct Facts {
++    /// Those whose addresses may be around after the call: stored, returned, or passed on in a way that nothing is known about.
++    own: u32,
++    /// They are passed on: the function, which parameter of it, and what goes there.
++    calls: Vec<(SymId, u32, u32)>,
++    /// Parameters and sizes of places that nobody writes during the call.
++    fixed: Vec<(u32, u32)>,
++    /// None if it is too long to be inlined.
++    size: Option<Own>,
++}
++/// The size of a body, with each call as a call.
++#[derive(Debug)]
++struct Own {
++    size: Size,
++    /// Those of other functions, as often as they are there.
++    calls: Vec<SymId>,
++    /// Whether it does not call itself but where that becomes a loop, without and with overflow checks, and whether it does at all.
++    turns: [bool; 2],
++    calls_itself: bool,
++}
++
++/// What the inliner decides with.
++#[derive(Clone, Copy, PartialEq, Eq, Debug)]
++pub struct Size {
++    /// `Size::NEVER` if it cannot be inlined.
++    pub weight: u32,
++    /// The part of the weight that reads and writes slots and parameters. It
++    /// goes away if those are slots of the caller that become variables.
++    pub memory: u32,
++    /// The same for its own slots, most of which become variables wherever it goes.
++    pub own: u32,
++    /// Bytes of slots.
++    pub frame: u32,
++    pub has_loop: bool,
++    /// Always panics, exits or runs forever.
++    pub no_return: bool,
++}
++impl Size {
++    pub const NEVER: u32 = u32::MAX;
++    /// Of what nobody knows, or what is too large.
++    pub const UNKNOWN: Size = Size { weight: Size::NEVER, memory: 0, own: 0, frame: 0, has_loop: false, no_return: false };
++    /// Does it go into those small functions that call it?
++    fn goes_along(&self) -> bool { self.weight != Size::NEVER && self.weight - self.own <= LIMIT[crate::HOT as usize] }
++    /// Replace a call by what it calls, if that is small.
++    fn take_in(&mut self, inner: &Size) {
++        if !inner.goes_along() || self.weight == Size::NEVER { return }
++        self.weight = self.weight - CALL + inner.weight;
++        self.memory += inner.memory;
++        self.own += inner.own;
++        if self.is_heavy() { *self = Size::UNKNOWN }
++    }
++    /// What `take_in` adds outside of the memory never goes away again.
++    fn is_heavy(&self) -> bool { self.weight > MAX_WEIGHT || self.weight - self.memory > MOST }
++}
++
++/// One of a circle of functions: its size with all that is not of the circle, and what it calls there.
++struct Member { size: Size, inside: Vec<usize> }
++/// The functions of a circle that are looked at for the size of one.
++const MAX_LOOKS: usize = 200;
++/// The size of a member, seen from the one that is asked for. A call back to one that is being counted stays a call.
++fn count(at: usize, members: &[Member], seen: &mut [Option<Size>], left: &mut usize) -> Size {
++    if let Some(s) = seen[at] { return s }
++    if *left == 0 { return Size::UNKNOWN }
++    *left -= 1;
++    seen[at] = Some(Size::UNKNOWN);
++    let mut s = members[at].size;
++    for &c in &members[at].inside {
++        if s.weight == Size::NEVER { break }
++        s.take_in(&count(c, members, seen, left));
++    }
++    seen[at] = Some(s);
++    s
++}
++
++/// Who has the answers.
++pub trait Known {
++    fn lent(&self, sym: SymId) -> Lent;
++    fn size(&self, sym: SymId) -> Size;
++}
++
++fn own(f: &IrFn) -> Option<Own> {
++    if f.insts.len() > MAX_INSTS || f.blocks.len() > MAX_BLOCKS { return None }
++    let mut out = Own { size: Size { weight: 0, ..Size::UNKNOWN }, calls: vec![], turns: [true; 2], calls_itself: false };
++    let s = &mut out.size;
++    if !f.blocks.iter().any(|b| matches!(b.term, Term::Return(_))) { *s = Size { no_return: true, ..Size::UNKNOWN }; return Some(out) }
++    s.weight = f.blocks.iter().filter(|b| matches!(b.term, Term::Branch { .. })).count() as u32;
++    // Values that are the address of a slot or a parameter.
++    let direct = |v: Value| match f.insts[v.0 as usize] { Inst::SlotAddr(_) => true, Inst::Get(l) => l.0 < f.param_count, _ => false };
++    let slot = |v: Value| matches!(f.insts[v.0 as usize], Inst::SlotAddr(_));
++    let mut turns = 0;
++    for i in &f.insts {
++        s.weight += weight(i);
++        match *i {
++            Inst::Load { addr, .. } | Inst::Store { addr, .. } if direct(addr) => { s.memory += 1; s.own += slot(addr) as u32 }
++            Inst::Copy { to, from, .. } if direct(to) && direct(from) => { s.memory += weight(i); if slot(to) && slot(from) { s.own += weight(i) } }
++            Inst::Call { callee, .. } if callee == f.sym => turns += 1,
++            Inst::Call { callee, .. } => out.calls.push(callee),
++            _ => {}
++        }
++    }
++    out.calls_itself = turns > 0;
++    if turns > 0 { out.turns = [false, true].map(|checks| crate::build::tails(f, checks).len() == turns) }
++    if s.is_heavy() { *s = Size::UNKNOWN; return Some(out) }
++    s.frame = f.slots.iter().fold(0, |n, s| s.size.saturating_add(n));
++    s.has_loop = turns > 0 || f.blocks.iter().any(|b| b.loop_depth > 0);
++    Some(out)
++}
++
++pub fn facts(f: &IrFn) -> Facts {
++    let fixed = f.promises.iter().filter(|p| !p.unique).map(|p| (p.param, p.size)).collect();
++    // Nothing of a function is left that could know where its result went, whatever else it does.
++    let most = !f.promises.iter().filter(|p| p.out && p.param < 32).fold(0, |m, p| m | 1 << p.param);
++    let all = Facts { own: most, calls: vec![], fixed, size: own(f) };
++    if f.insts.len() > MAX_READ || f.param_count > 32 { return all }
++    // For each value and local the parameters it may be made from.
++    let mut from = vec![0u32; f.insts.len()];
++    let mut local: Vec<u32> = (0..f.locals.len() as u32).map(|l| if l < f.param_count { 1 << l } else { 0 }).collect();
++    let (mut own, mut calls) = (0, vec![]);
++    for round in 0.. {
++        if round == MAX_ROUNDS { return all }
++        let mut again = false;
++        calls.clear();
++        for (i, inst) in f.insts.iter().enumerate() {
++            let of = |v: &pon_ir::Value| from[v.0 as usize];
++            from[i] = match inst {
++                Inst::Get(l) => local[l.0 as usize],
++                Inst::Set(l, a) => {
++                    let (l, a) = (&mut local[l.0 as usize], of(a));
++                    again |= a & !*l != 0;
++                    *l |= a;
++                    0
++                }
++                Inst::Bin { a, b, .. } | Inst::Rotate { a, b, .. } | Inst::MulHi { a, b, .. } => of(a) | of(b),
++                Inst::Not { a, .. } | Inst::Neg { a, .. } | Inst::Cast { a, .. } | Inst::Bit { a, .. } => of(a),
++                Inst::Store { a, .. } => { own |= of(a); 0 }
++                Inst::Atomic { args, .. } => { for a in args { own |= of(a) } 0 }
++                Inst::CallAt { args, .. } => { for a in args { own |= of(a) } 0 }
++                Inst::CallC { f: CFn::Realloc, args } => { own |= of(&args[0]); 0 }
++                Inst::Call { callee, args, .. } => {
++                    for (k, a) in args.iter().enumerate().filter(|a| of(a.1) != 0) {
++                        if k < 32 { calls.push((*callee, k as u32, of(a))) } else { own |= of(a) }
++                    }
++                    0
++                }
++                _ => 0,
++            };
++        }
++        if !again { break }
++    }
++    for b in &f.blocks { if let Term::Return(Some(v)) = b.term { own |= from[v.0 as usize] } }
++    // What is known already asks nobody.
++    calls.retain_mut(|c| { c.2 &= most & !own; c.2 != 0 });
++    Facts { own: own & most, calls, ..all }
++}
++
++/// Which addresses `sym` keeps, given what is known about others. `done` hears of all that was found out on the way.
++fn solve(sym: SymId, facts: &dyn Fn(SymId) -> Option<Arc<Facts>>, known: &dyn Fn(SymId) -> Option<u32>, done: &mut dyn FnMut(SymId, u32)) -> u32 {
++    let Some(first) = facts(sym) else { done(sym, !0); return !0 };
++    if first.calls.is_empty() { done(sym, first.own); return first.own }
++    // All that has to be known for it. The next ones come behind, so going backwards most answers are there when they are needed.
++    let mut place: Map<usize> = Map::default();
++    place.insert(sym.0 as u64, 0);
++    let mut list = vec![(sym, first.own, Some(first))];
++    let mut calls: Vec<Vec<(usize, u32, u32)>> = vec![];
++    while let Some((_, _, now)) = list.get(calls.len()) {
++        let now = now.clone();
++        calls.push(now.iter().flat_map(|f| &f.calls).map(|&(callee, k, from)| {
++            let at = *place.entry(callee.0 as u64).or_insert_with(|| {
++                let old = known(callee);
++                let f = if old.is_some() { None } else { facts(callee) };
++                list.push((callee, old.unwrap_or(f.as_ref().map_or(!0, |f| f.own)), f));
++                list.len() - 1
++            });
++            (at, k, from)
++        }).collect());
++    }
++    loop {
++        let mut again = false;
++        for i in (0..list.len()).rev() {
++            let kept = calls[i].iter().filter(|c| list[c.0].1 >> c.1 & 1 != 0).fold(list[i].1, |m, c| m | c.2);
++            again |= kept != list[i].1;
++            list[i].1 = kept;
++        }
++        if !again { break }
++    }
++    for (s, kept, _) in &list { done(*s, *kept) }
++    list[0].1
++}
++
++/// The answer for `sym`. `done` may be told the answers for others, for `known`.
++pub fn lent(sym: SymId, facts: &dyn Fn(SymId) -> Option<Arc<Facts>>, known: &dyn Fn(SymId) -> Option<u32>, done: &mut dyn FnMut(SymId, u32)) -> Lent {
++    let kept = known(sym).unwrap_or_else(|| solve(sym, facts, known, done));
++    Lent { sym, kept, fixed: facts(sym).map_or(vec![], |f| f.fixed.clone()) }
++}
++
++/// The size of `sym`. `tail`: whether tail recursion becomes a loop, and with overflow checks or not. All else is as for `lent`,
++/// but no other thread may work on sizes: of functions that call each other, `known` must have the answers for all or for none.
++pub fn size(sym: SymId, tail: Option<bool>, facts: &dyn Fn(SymId) -> Option<Arc<Facts>>, known: &dyn Fn(SymId) -> Option<Size>, done: &mut dyn FnMut(SymId, Size)) -> Size {
++    if let Some(s) = known(sym) { return s }
++    // Tarjan's strongly connected components.
++    struct Open { sym: SymId, facts: Option<Arc<Facts>>, next: usize, low: usize, on: bool, at: usize, size: Size }
++    let mut all: Vec<Open> = vec![];
++    let mut place: Map<usize> = Map::default();
++    let mut found: Map<Size> = Map::default();
++    let open = |sym: SymId, all: &mut Vec<Open>| {
++        let i = all.len();
++        all.push(Open { sym, facts: facts(sym), next: 0, low: i, on: true, at: 0, size: Size::UNKNOWN });
++        i
++    };
++    place.insert(sym.0 as u64, open(sym, &mut all));
++    let (mut path, mut active) = (vec![0], vec![0]);
++    while let Some(&i) = path.last() {
++        let own = all[i].facts.clone();
++        let own = own.as_ref().and_then(|f| f.size.as_ref()).filter(|o| o.size.weight != Size::NEVER);
++        if let Some(&to) = own.and_then(|o| o.calls.get(all[i].next)) {
++            all[i].next += 1;
++            let key = to.0 as u64;
++            if let Some(&j) = place.get(&key) {
++                if all[j].on { all[i].low = all[i].low.min(j) }
++            } else if !found.contains_key(&key) {
++                if let Some(s) = known(to) { found.insert(key, s); continue }
++                let j = open(to, &mut all);
++                place.insert(key, j);
++                path.push(j);
++                active.push(j);
++            }
++            continue;
++        }
++        path.pop();
++        if let Some(&up) = path.last() { all[up].low = all[up].low.min(all[i].low) }
++        if all[i].low != i { continue }
++        // All that it calls outside of its circle has its size.
++        let first = active.iter().rposition(|&j| j == i).unwrap_or(0);
++        let circle = active.split_off(first);
++        for (at, &j) in circle.iter().enumerate() { all[j].at = at }
++        let members: Vec<Member> = circle.iter().map(|&j| {
++            let own = all[j].facts.as_ref().and_then(|f| f.size.as_ref());
++            // Recursion that does not become a loop is left alone.
++            let Some(o) = own.filter(|o| !o.calls_itself || tail.is_some_and(|checks| o.turns[checks as usize])) else { return Member { size: Size::UNKNOWN, inside: vec![] } };
++            let mut m = Member { size: o.size, inside: vec![] };
++            if m.size.weight == Size::NEVER { return m }
++            for c in &o.calls {
++                let key = c.0 as u64;
++                match place.get(&key) { Some(&k) if all[k].on => m.inside.push(all[k].at), Some(&k) => m.size.take_in(&all[k].size), None => m.size.take_in(&found[&key]) }
++            }
++            m
++        }).collect();
++        let mut seen = vec![None; circle.len()];
++        for (at, &j) in circle.iter().enumerate() {
++            seen.fill(None);
++            all[j].size = count(at, &members, &mut seen, &mut { MAX_LOOKS });
++        }
++        for j in circle { all[j].on = false; done(all[j].sym, all[j].size) }
++    }
++    all[0].size
++}
++
++/// For one function alone, without a place where the answers of a program are.
++pub struct Alone<'a, 'b> {
++    pub body: &'b dyn Fn(SymId) -> Option<&'a IrFn>,
++    pub tail: Option<bool>,
++    facts: RefCell<Map<Option<Arc<Facts>>>>,
++    kept: RefCell<Map<u32>>,
++    sizes: RefCell<Map<Size>>,
++    /// Every function whose body mattered.
++    pub looked: RefCell<Vec<SymId>>,
++}
++impl<'a, 'b> Alone<'a, 'b> {
++    pub fn new(body: &'b dyn Fn(SymId) -> Option<&'a IrFn>, tail: Option<bool>) -> Self {
++        Alone { body, tail, facts: RefCell::default(), kept: RefCell::default(), sizes: RefCell::default(), looked: RefCell::default() }
++    }
++    fn facts(&self, s: SymId) -> Option<Arc<Facts>> {
++        self.facts.borrow_mut().entry(s.0 as u64).or_insert_with(|| { self.looked.borrow_mut().push(s); (self.body)(s).map(|f| Arc::new(facts(f))) }).clone()
++    }
++}
++impl Known for Alone<'_, '_> {
++    fn lent(&self, sym: SymId) -> Lent {
++        lent(sym, &|s| self.facts(s), &|s| self.kept.borrow().get(&(s.0 as u64)).copied(), &mut |s, k| { self.kept.borrow_mut().insert(s.0 as u64, k); })
++    }
++    fn size(&self, sym: SymId) -> Size {
++        size(sym, self.tail, &|s| self.facts(s), &|s| self.sizes.borrow().get(&(s.0 as u64)).copied(), &mut |s, k| { self.sizes.borrow_mut().insert(s.0 as u64, k); })
++    }
++}
 diff --git a/crates/pon_opt/src/lib.rs b/crates/pon_opt/src/lib.rs
-index 1ec45358d..c4eb3a97e 100644
+index 1ec45358d..b98332b20 100644
 --- a/crates/pon_opt/src/lib.rs
 +++ b/crates/pon_opt/src/lib.rs
-@@ -202,6 +202,14 @@ fn run<'a>(
-         for _ in 0..MAX_THREAD {
-             if !on(pass::THREAD) || !thread::thread(&mut func) { break }
-             trace("thread", &func);
-+            // The next rounds only need what nothing leads to any longer out of the way. A walk is much more work.
-+            for _ in 1..MAX_THREAD {
-+                if !on(pass::CLEAN) { break }
-+                clean::dead(&mut func);
-+                clean::control(&mut func);
-+                if !thread::thread(&mut func) { break }
-+                trace("thread", &func);
+@@ -21,6 +21,7 @@ mod clean;
+ mod hoist;
+ mod group;
+ mod inline;
++mod known;
+ mod lend;
+ mod lookup;
+ mod lower;
+@@ -33,6 +34,8 @@ mod select;
+ mod settle;
+ mod thread;
+ mod walk;
++pub use known::{Facts, Known, Size, facts, lent, size};
++pub use mem::Lent;
+ pub use print::print;
+ 
+ /// Bits of `Options::passes`. SSA construction and the final block order are always on.
+@@ -103,6 +106,10 @@ pub struct Options {
+     /// Bit set of enabled passes, for finding faults and measuring each pass.
+     pub passes: u32,
+ }
++impl Options {
++    /// Whether tail recursion becomes a loop, and with overflow checks or not.
++    pub fn tail(self) -> Option<bool> { (self.passes & pass::TAIL != 0).then_some(self.overflow_checks) }
++}
+ impl Default for Options { fn default() -> Self { Options { overflow_checks: true, passes: u32::MAX } } }
+ 
+ fn hoist_budget(platform: Platform) -> ([u32; 2], [u32; 2]) {
+@@ -118,6 +125,9 @@ pub struct Optimized {
+     /// Every function whose body was looked at, whether or not it was inlined.
+     /// The result must be redone when any of these bodies changes.
+     pub consulted: Vec<SymId>,
++    /// What was asked about functions that are called. The same holds when one of these answers changes.
++    pub sizes: Vec<(SymId, Size)>,
++    pub lent: Vec<Lent>,
+ }
+ 
+ /// Pure, deterministic and thread-safe. `body` gives the IR of other functions.
+@@ -142,13 +152,20 @@ pub const HOT: u8 = 2;
+ /// `f`, or `once` for one of `consulted`. Without it, every function is taken for one that runs often
+ /// and has more calls, and recursion is looked for.
+ pub fn optimize_in_program<'a>(f: &'a IrFn, body: &dyn Fn(SymId) -> Option<&'a IrFn>, uses: &dyn Fn(SymId) -> Use, o: Options) -> Optimized {
+-    run(f, body, Some(uses), o, Platform::MacArm64, &mut |_, _| {})
++    run(f, body, Some(uses), None, o, Platform::MacArm64, &mut |_, _| {})
+ }
+ /// Like `optimize_in_program`, tuned for `platform`'s register file.
+ pub fn optimize_in_program_for<'a>(
+     f: &'a IrFn, body: &dyn Fn(SymId) -> Option<&'a IrFn>, uses: &dyn Fn(SymId) -> Use, o: Options, platform: Platform,
+ ) -> Optimized {
+-    run(f, body, Some(uses), o, platform, &mut |_, _| {})
++    run(f, body, Some(uses), None, o, platform, &mut |_, _| {})
++}
++/// The same where the answers are kept for the whole program, with those of `size` for the `tail` of these options. The bodies
++/// behind them are not among those `consulted`: these are only the ones that were inlined.
++pub fn optimize_with<'a>(
++    f: &'a IrFn, body: &dyn Fn(SymId) -> Option<&'a IrFn>, uses: &dyn Fn(SymId) -> Use, known: &dyn Known, o: Options, platform: Platform,
++) -> Optimized {
++    run(f, body, Some(uses), Some(known), o, platform, &mut |_, _| {})
+ }
+ /// Functions with more instructions are never inlined.
+ pub const MAX_INLINED: usize = inline::MAX_INSTS;
+@@ -171,14 +188,14 @@ pub fn claims(f: &Func) -> (Func, Vec<(i128, i128)>) {
+ pub fn optimize_traced<'a>(
+     f: &'a IrFn, body: &dyn Fn(SymId) -> Option<&'a IrFn>, o: Options, trace: &mut dyn FnMut(&'static str, &Func),
+ ) -> Optimized {
+-    run(f, body, None, o, Platform::MacArm64, trace)
++    run(f, body, None, None, o, Platform::MacArm64, trace)
+ }
+ 
+ fn run<'a>(
+-    f: &'a IrFn, body: &dyn Fn(SymId) -> Option<&'a IrFn>, uses: Option<&dyn Fn(SymId) -> Use>, o: Options, platform: Platform, trace: &mut dyn FnMut(&'static str, &Func),
++    f: &'a IrFn, body: &dyn Fn(SymId) -> Option<&'a IrFn>, uses: Option<&dyn Fn(SymId) -> Use>, known: Option<&dyn Known>, o: Options, platform: Platform, trace: &mut dyn FnMut(&'static str, &Func),
+ ) -> Optimized {
+     let mut passes = o.passes;
+-    let (mut func, consulted, lent) = build::build(f, body, uses, o.overflow_checks, passes & pass::INLINE != 0, passes & pass::ROTATE != 0, passes & pass::TAIL != 0);
++    let (mut func, consulted, sizes, lent) = build::build(f, body, uses, known, o.overflow_checks, passes & pass::INLINE != 0, passes & pass::ROTATE != 0, passes & pass::TAIL != 0);
+     trace("build", &func);
+     if func.nodes.len() > LARGE { passes &= pass::SIMPLIFY | pass::RANGES | pass::CLEAN }
+     let on = |p: u32| passes & p != 0;
+@@ -261,5 +278,5 @@ fn run<'a>(
+     if on(pass::SOON) && clean::soon(&mut func) { trace("soon", &func) }
+     cfg::finish(&mut func, layout);
+     trace("finish", &func);
+-    Optimized { func, consulted }
++    Optimized { func, consulted, sizes, lent }
+ }
+diff --git a/crates/pon_opt/src/lookup.rs b/crates/pon_opt/src/lookup.rs
+index 8af14f7c7..050f6a0c7 100644
+--- a/crates/pon_opt/src/lookup.rs
++++ b/crates/pon_opt/src/lookup.rs
+@@ -53,6 +53,13 @@ pub fn lookup(f: &mut Func, range: &[Range]) -> bool {
+     let is_test = |bl: &Block| matches!(bl.term, Term::Branch { cond, .. } if matches!(f.node(cond).op, Op::Cmp { b, .. } if matches!(f.node(b).op, Op::Const(_))));
+     if f.blocks.iter().filter(|bl| is_test(bl)).count() + 1 < FEW { return false }
+     let n = f.blocks.len();
++    // Per block, and for returns: how many ways with constants lead there. A table is for one that has several.
++    let mut ways = vec![0u32; n + 1];
++    for e in f.blocks.iter().filter(|bl| is_test(bl)).flat_map(|bl| bl.term.edges()) {
++        let (to, args) = end(f, e);
++        ways[n.min(to as usize)] += args.iter().any(|v| matches!(f.node(*v).op, Op::Const(_))) as u32;
++    }
++    if ways.iter().all(|&w| (w as usize) < FEW - 1) { return false }
+     let mut count = vec![0u32; n];
+     for bl in &f.blocks { for e in bl.term.edges() { count[e.to.0 as usize] += 1 } }
+     let mut place = vec![NONE; n];
+diff --git a/crates/pon_opt/src/mem.rs b/crates/pon_opt/src/mem.rs
+index 855c1d25d..1a845dc40 100644
+--- a/crates/pon_opt/src/mem.rs
++++ b/crates/pon_opt/src/mem.rs
+@@ -19,6 +19,7 @@ use pon_ssa::interp;
+ use pon_ssa::{Func, Op, Value};
+ 
+ /// What a called function does with addresses it is given.
++#[derive(Clone, PartialEq, Eq, Debug)]
+ pub struct Lent {
+     pub sym: SymId,
+     /// Bits of the parameters whose addresses may be around after the call.
+diff --git a/crates/pon_opt/tests/known.rs b/crates/pon_opt/tests/known.rs
+new file mode 100644
+index 000000000..015fa035c
+--- /dev/null
++++ b/crates/pon_opt/tests/known.rs
+@@ -0,0 +1,119 @@
++//! What functions do with the addresses they are given, for a whole program.
++use pon_ir::{Block, Inst, IrFn, Local, Pos, Promise, SymId, Term, Ty, Value};
++use pon_opt::{Facts, Size, facts, lent, size};
++use std::cell::RefCell;
++use std::collections::HashMap;
++use std::sync::Arc;
++
++/// A function of three addresses that stores some of them and passes others on: (function, its parameter, which one).
++fn function(sym: usize, stores: &[u32], calls: &[(usize, usize, u32)]) -> IrFn {
++    let mut insts: Vec<Inst> = (0..3).map(|p| Inst::Get(Local(p))).collect();
++    insts.push(Inst::Const { ty: Ty::Usize, bits: 0 });
++    for &p in stores { insts.push(Inst::Store { ty: Ty::Usize, addr: Value(3), off: 0, a: Value(p) }) }
++    for &(callee, k, p) in calls {
++        let args: Vec<Value> = (0..3).map(|i| Value(if i == k { p } else { 3 })).collect();
++        insts.push(Inst::Call { callee: SymId(callee as u32), caller: Pos::default(), args: args.into(), ret: Ty::Unit });
++    }
++    let blocks = vec![Block { start: 0, end: insts.len() as u32, term: Term::Return(None), loop_depth: 0 }];
++    IrFn { sym: SymId(sym as u32), locals: vec![Ty::Usize; 3], param_count: 3, ret: Ty::Unit, insts, blocks, slots: vec![], promises: vec![], mixes: false, strs: vec![], tables: vec![] }
++}
++
++/// The answers for all functions, asked in this order.
++fn ask(all: &[Arc<Facts>], order: impl Iterator<Item = usize>) -> HashMap<usize, u32> {
++    let known: RefCell<HashMap<u32, u32>> = RefCell::default();
++    order.map(|i| (i, lent(SymId(i as u32), &|s| all.get(s.0 as usize).cloned(), &|s| known.borrow().get(&s.0).copied(), &mut |s, k| {
++        let old = known.borrow_mut().insert(s.0, k);
++        assert!(old.is_none_or(|o| o == k), "another answer for {s:?}");
++    }).kept)).collect()
++}
++
++/// It must not matter who is asked first, also in circles, and each answer is what the bodies say.
++#[test]
++fn the_order_of_the_questions_does_not_matter() {
++    let mut x = 1u64;
++    let mut below = |n: usize| { x ^= x << 13; x ^= x >> 7; x ^= x << 17; (x % n as u64) as usize };
++    for _ in 0..300 {
++        let n = 1 + below(12);
++        let mut stores = vec![vec![]; n];
++        let mut calls = vec![vec![]; n];
++        for i in 0..n {
++            if below(4) == 0 { stores[i].push(below(3) as u32) }
++            // One more than there are: nobody knows what that one does.
++            for _ in 0..below(4) { calls[i].push((if below(12) == 0 { n } else { below(n) }, below(3), below(3) as u32)) }
++        }
++        let all: Vec<Arc<Facts>> = (0..n).map(|i| Arc::new(facts(&function(i, &stores[i], &calls[i])))).collect();
++        let mut want: Vec<u32> = stores.iter().map(|s| s.iter().fold(0, |m, p| m | 1 << p)).chain([!0]).collect();
++        for _ in 0..3 * n {
++            for i in 0..n { for &(to, k, p) in &calls[i] { want[i] |= (want[to] >> k & 1) << p } }
++        }
++        for first in 0..n {
++            let got = ask(&all, (0..n).map(|i| (i + first) % n));
++            for i in 0..n { assert_eq!(got[&i], want[i], "function {i} of {calls:?}, asked from {first} on") }
++        }
++    }
++}
++
++/// The size of a function counts with the small ones that it calls, in a circle as seen from this one, whoever asks first.
++#[test]
++fn sizes_do_not_depend_on_who_asks() {
++    let mut x = 7u64;
++    let mut below = |n: usize| { x ^= x << 13; x ^= x >> 7; x ^= x << 17; (x % n as u64) as usize };
++    let mut circles = 0;
++    for _ in 0..300 {
++        let n = 2 + below(10);
++        let calls: Vec<Vec<(usize, usize, u32)>> = (0..n).map(|i| (0..below(4)).map(|_| (below(n), 0, 3)).filter(|c| c.0 != i).collect()).collect();
++        // Each writes to a place that nobody passed on, which weighs 1.
++        let bodies: Vec<IrFn> = (0..n).map(|i| function(i, &vec![0; [1, 10, 60, 110, 130, 300][below(6)]], &calls[i])).collect();
++        let all: Vec<Arc<Facts>> = bodies.iter().map(|f| Arc::new(facts(f))).collect();
++        let mut leads = vec![vec![false; n]; n];
++        for i in 0..n { for c in &calls[i] { leads[i][c.0] = true } }
++        for k in 0..n { for i in 0..n { for j in 0..n { leads[i][j] |= leads[i][k] && leads[k][j] } } }
++        circles += (0..n).filter(|&i| leads[i][i]).count();
++        // `seen`: those of the circle of the one that is asked for. The limit is 120 + 150 + 8 * 5.
++        type Calls = Vec<Vec<(usize, usize, u32)>>;
++        fn want(i: usize, calls: &Calls, leads: &[Vec<bool>], stores: &[u32], seen: &mut HashMap<usize, Option<u32>>) -> Option<u32> {
++            if let Some(w) = seen.get(&i) { return *w }
++            seen.insert(i, None);
++            let mut w = stores[i] + 5 * calls[i].len() as u32;
++            for c in &calls[i] {
++                if w > 310 { break }
++                let inner = if leads[c.0][i] { want(c.0, calls, leads, stores, seen) } else { want(c.0, calls, leads, stores, &mut HashMap::new()) };
++                if let Some(k) = inner.filter(|k| *k <= 120) { w = w - 5 + k }
 +            }
-             simplify(&mut func, &mut ranges, trace);
-         }
-         if round == 0 && on(pass::UNROLL) && !o.overflow_checks && on(pass::SIMPLIFY) && on(pass::CLEAN) {
++            seen.insert(i, (w <= 310).then_some(w));
++            seen[&i]
++        }
++        let stores: Vec<u32> = bodies.iter().map(|f| f.insts.iter().filter(|i| matches!(i, Inst::Store { .. })).count() as u32).collect();
++        for first in 0..n {
++            let known: RefCell<HashMap<u32, Size>> = RefCell::default();
++            for i in (0..n).map(|i| (i + first) % n) {
++                let got = size(SymId(i as u32), Some(false), &|s| all.get(s.0 as usize).cloned(), &|s| known.borrow().get(&s.0).copied(), &mut |s, k| {
++                    assert!(known.borrow_mut().insert(s.0, k).is_none(), "{s:?} was known already");
++                });
++                assert_eq!((got.weight != Size::NEVER).then_some(got.weight), want(i, &calls, &leads, &stores, &mut HashMap::new()), "function {i} of {calls:?} with {stores:?}, asked from {first} on");
++            }
++        }
++    }
++    assert!(circles > 100, "{circles}");
++}
++
++/// No limit in how many functions stand between, and none of the stack.
++#[test]
++fn addresses_go_a_long_way() {
++    let n = 100_000;
++    for keeps in [false, true] {
++        let all: Vec<Arc<Facts>> = (0..n).map(|i| Arc::new(facts(&if i + 1 < n { function(i, &[], &[(i + 1, 1, 1)]) } else { function(i, if keeps { &[1] } else { &[] }, &[]) }))).collect();
++        assert_eq!(ask(&all, [0, n - 1].into_iter()), HashMap::from([(0, 2 * keeps as u32), (n - 1, 2 * keeps as u32)]));
++        // Each is only a call and what the last one weighs.
++        assert_eq!(size(SymId(0), None, &|s| all.get(s.0 as usize).cloned(), &|_| None, &mut |_, _| {}).weight, keeps as u32);
++    }
++}
++
++/// A place for the result is never kept, and what stays unwritten is passed on.
++#[test]
++fn promises_count() {
++    let mut f = function(0, &[0, 1], &[]);
++    f.promises = vec![Promise { param: 0, size: 16, unique: true, out: true }, Promise { param: 2, size: 8, unique: false, out: false }];
++    let l = lent(SymId(0), &|_| Some(Arc::new(facts(&f))), &|_| None, &mut |_, _| {});
++    assert_eq!((l.kept, l.fixed), (2, vec![(2, 8)]));
++}

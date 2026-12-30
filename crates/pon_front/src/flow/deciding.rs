@@ -97,22 +97,6 @@ impl Flow<'_, '_, '_> {
         if matches!(p.kind, P::Value | P::Range) { return }
         for (i, q) in children(self.p, self.tt, &p, s.place.ty) { let s = self.inside(s, i); self.tests_of(q, &s, out) }
     }
-    /// The ways that the `|` which is next in one gives.
-    fn split_or(&mut self, way: Way, starts: &mut Vec<(Vec<u32>, u32)>, out: &mut Vec<Way>) {
-        let (id, ref spot) = way.left[0];
-        let p = self.p.pats[id as usize];
-        let begun = starts.iter().position(|s| s.0 == way.path).map(|i| starts.remove(i).1);
-        for i in 0..p.b {
-            let mut left = vec![];
-            self.tests_of(self.p.extra[(p.a + i) as usize], spot, &mut left);
-            for t in &way.left[1..] { if self.p.pats[t.0 as usize].kind == P::Or { left.push(t.clone()) } else { let at = self.before_or(&left); left.insert(at, t.clone()) } }
-            let (mut path, mut chosen) = (way.path.clone(), way.chosen.clone());
-            path.push(i);
-            chosen.push((id, i));
-            if i == 0 && let Some(b) = begun { starts.push((path.clone(), b)) }
-            out.push(Way { path, left, chosen });
-        }
-    }
     /// `starts`: where some of them have been the first already.
     fn decide_among(&mut self, mut list: Vec<Way>, mut starts: Vec<(Vec<u32>, u32)>, otherwise: u32, out: &mut Decided) {
         while !list.is_empty() {
@@ -130,22 +114,23 @@ impl Flow<'_, '_, '_> {
                 self.place_ahead(fail);
                 continue;
             };
-            // Each `|` that is next, also of those after it, up to one with more to test than that.
-            let next_or = |f: &Self, w: &Way| w.left.first().is_some_and(|t| f.p.pats[t.0 as usize].kind == P::Or);
-            if list.iter().any(|w| next_or(self, w)) {
-                let until = list.iter().position(|w| w.left.len() > 1 && next_or(self, w)).map_or(list.len(), |i| i + 1);
-                let tail = list.split_off(until);
-                let mut parts = Vec::with_capacity(list.len() + 1);
-                for way in std::mem::take(&mut list) { if next_or(self, &way) { self.split_or(way, &mut starts, &mut parts) } else { parts.push(way) } }
-                if tail.is_empty() { list = parts; continue }
-                let rest = self.label();
-                let known = starts.iter().filter(|s| parts.iter().any(|w| w.path == s.0)).cloned().collect();
-                self.decide_among(parts, known, rest, out);
-                self.place_ahead(rest);
-                list = tail;
+            let p = self.p.pats[id as usize];
+            if p.kind == P::Or {
+                let way = list.remove(0);
+                let begun = starts.iter().position(|s| s.0 == way.path).map(|i| starts.remove(i).1);
+                for i in (0..p.b).rev() {
+                    let mut left = vec![];
+                    self.tests_of(self.p.extra[(p.a + i) as usize], &spot, &mut left);
+                    for t in &way.left[1..] { if self.p.pats[t.0 as usize].kind == P::Or { left.push(t.clone()) } else { let at = self.before_or(&left); left.insert(at, t.clone()) } }
+                    let mut path = way.path.clone();
+                    path.push(i);
+                    let mut chosen = way.chosen.clone();
+                    chosen.push((id, i));
+                    if i == 0 && let Some(b) = begun { starts.push((path.clone(), b)) }
+                    list.insert(0, Way { path, left, chosen });
+                }
                 continue;
             }
-            let p = self.p.pats[id as usize];
             if p.kind == P::List { self.read_length(&spot, (p.start, p.end)) } else { self.read(&spot, (p.start, p.end)) }
             // Those after it that this test says something about go on from there, up to the first that it says nothing about.
             let mut sides: Vec<(Side, Vec<Way>)> = vec![];

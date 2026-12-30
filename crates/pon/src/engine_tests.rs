@@ -78,14 +78,14 @@ impl Stages for &Fake {
     fn is_provided(&self, _: SymId, _: &FakeSigs) -> bool { false }
     fn provide(&self, _: SymId, _: &FakeSigs) -> Option<Provided> { None }
     /// "Inlines" the bodies of direct callees, which follow the function's own text in `strs`.
-    fn optimize<'a>(&self, f: &'a IrFn, body: &dyn Fn(SymId) -> Option<&'a IrFn>, _: &dyn Fn(SymId) -> Use) -> (CompiledFn, Vec<SymId>) {
+    fn optimize<'a>(&self, f: &'a IrFn, body: &dyn Fn(SymId) -> Option<&'a IrFn>, _: &dyn Fn(SymId) -> Use, _: &dyn pon_opt::Known) -> (CompiledFn, Asked) {
         self.optimized.fetch_add(1, Relaxed);
         let mut strs: Vec<Vec<u8>> = f.strs.iter().map(|s| s.clone().into_bytes()).collect();
         let looked_at: Vec<SymId> = f.insts.iter().filter_map(|i| match i { pon_ir::Inst::Call { callee, .. } => Some(*callee), _ => None }).collect();
         for c in &looked_at { strs.push(body(*c).map_or(b"none".to_vec(), |b| b.strs[0].clone().into_bytes())); }
         // The code still calls them.
         let relocs = looked_at.iter().map(|&s| pon_ir::Reloc { at: 0, kind: pon_ir::RelocKind::Branch26, target: pon_ir::Target::Func(s) }).collect();
-        (CompiledFn { strs, relocs, ..Default::default() }, looked_at)
+        (CompiledFn { strs, relocs, ..Default::default() }, Asked { bodies: looked_at, ..Asked::default() })
     }
 }
 
@@ -422,7 +422,7 @@ impl Stages for &Front {
         p.ir = Arc::new(ir);
         Some(p)
     }
-    fn optimize<'a>(&self, _: &'a IrFn, _: &dyn Fn(SymId) -> Option<&'a IrFn>, _: &dyn Fn(SymId) -> Use) -> (CompiledFn, Vec<SymId>) { unreachable!() }
+    fn optimize<'a>(&self, _: &'a IrFn, _: &dyn Fn(SymId) -> Option<&'a IrFn>, _: &dyn Fn(SymId) -> Use, _: &dyn pon_opt::Known) -> (CompiledFn, Asked) { unreachable!() }
 }
 type Seen = (Vec<Diag>, Vec<(String, Option<Vec<Vec<u8>>>)>);
 fn seen(e: &Engine<&Front>) -> Seen {
@@ -1766,4 +1766,29 @@ fn unrelated_trait_edits_keep_library_copies() {
     }
     assert_eq!(e.update(src).redone, 0);
     assert_eq!(versions(&e), before);
+}
+
+/// Threads that ask about functions that call each other get the same answers as one that asks alone.
+#[test]
+fn answers_are_the_same_in_all_threads() {
+    use pon_opt::Known;
+    let n = 40;
+    let calls = |i: usize| format!("if d > 0 {{ t += f{}(d - 1) + f{}(d - 1); }}", (i + 1) % n, (i * 7 + 3) % n);
+    let src: String = (0..n).map(|i| format!("fn f{i}(d: u32) -> u32 {{ let mut t = d ^ {i}; {} {} t }}\n", "t = t * 3 + d; ".repeat(i % 5 * 4), calls(i))).collect();
+    let mut e = Engine::new(Real::HOST);
+    e.update(&format!("{src}fn main() {{ println!(\"{{}}\", f0(2)); }}"));
+    assert!(e.diags().is_empty(), "{:?}", e.diags());
+    let syms: Vec<SymId> = e.fns.iter().map(|f| f.sym).collect();
+    let alone = Answers::new(&e);
+    let want: Vec<_> = syms.iter().map(|&s| (alone.size(s), alone.lent(s))).collect();
+    for _ in 0..300 {
+        let all = Answers::new(&e);
+        std::thread::scope(|t| for k in 0..4 {
+            let (all, syms, want) = (&all, &syms, &want);
+            t.spawn(move || for i in 0..syms.len() {
+                let i = (i + k * 11) % syms.len();
+                assert_eq!((all.size(syms[i]), all.lent(syms[i])), want[i]);
+            });
+        });
+    }
 }

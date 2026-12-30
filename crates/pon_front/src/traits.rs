@@ -980,7 +980,7 @@ impl<'s> Types<'s> {
         self.any(&self.vars, t, &|t| self.as_struct(t).is_some_and(|s| s.closure.is_some_and(|c| self.closures[c as usize].kind.is_none()) || s.args.iter().any(|a| self.has_new_closure(*a))))
     }
     /// Is a struct's trait the derived one, or missing, so that no `impl` says more?
-    pub(crate) fn derives(&self, s: &Struct, k: Known) -> bool {
+    fn derives(&self, s: &Struct, k: Known) -> bool {
         if instance::is_made(s.sym) || s.sym == instance::pointer_sym() && matches!(k, Known::Clone | Known::Copy) { return true }
         matches!(self.sigs.signature(s.sym), Some(Sig::Struct(d)) if d.derives & k.bit() != 0)
     }

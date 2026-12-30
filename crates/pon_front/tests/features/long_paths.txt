@@ -158,8 +158,8 @@ ok | trait A { const MAX: i32; } impl A for i32 { const MAX: i32 = 1; } fn main(
 ok | trait A { const BITS: u32; } impl A for u8 { const BITS: u32 = 1; } fn main() { println!("{} {} {}", u8::BITS, <u8>::BITS, <u8 as A>::BITS); }
 ok | trait A { const MAX: i32; } impl A for i32 { const MAX: i32 = 1; } trait B { type T; const K: i32; const L: i32; } impl B for u8 { type T = i32; const K: i32 = Self::T::MAX; const L: i32 = <Self::T as A>::MAX; } fn main() { println!("{} {}", u8::K, u8::L); }
 ok | trait A { const MAX: i32; fn f() -> i32 { Self::MAX } } impl A for i32 { const MAX: i32 = 1; } fn main() { println!("{}", i32::f()); }
-ok | trait A { const MAX: i32; } impl A for i32 { const MAX: i32 = 1; } fn main() { println!("{}", match 1 { <i32 as A>::MAX => "a", i32::MAX => "b", _ => "c" }); }
-ok | trait A { const MAX: i32; } impl A for i32 { const MAX: i32 = 1; } fn main() { println!("{}", match 5 { 0..=<i32 as A>::MAX => "a", 2..=<i32>::MAX => "b", _ => "c" }); }
+rust unsupported | trait A { const MAX: i32; } impl A for i32 { const MAX: i32 = 1; } fn main() { println!("{}", match 1 { <i32 as A>::MAX => "a", i32::MAX => "b", _ => "c" }); }
+rust unsupported | trait A { const MAX: i32; } impl A for i32 { const MAX: i32 = 1; } fn main() { println!("{}", match 5 { 0..=<i32 as A>::MAX => "a", 2..=<i32>::MAX => "b", _ => "c" }); }
 ok | trait A { const MAX: i32; } impl A for i32 { const MAX: i32 = 1; } fn g<T: A>() -> i32 { T::MAX + <T as A>::MAX } fn main() { println!("{}", g::<i32>()); }
 ok | trait A { const EPSILON: f64; } impl A for f64 { const EPSILON: f64 = 1.5; } fn main() { println!("{} {}", <f64 as A>::EPSILON, f64::EPSILON > 1.0); }
 ok | trait A { fn abs(self) -> i32; } impl A for i32 { fn abs(self) -> i32 { 7 } } fn main() { println!("{} {} {}", <i32 as A>::abs(-1), <i32>::abs(-1), i32::abs(-1)); }
@@ -173,8 +173,8 @@ ok | type I = i32; trait A { fn abs(self) -> i32; } impl A for i32 { fn abs(self
 ok | struct I; impl I { const MAX: i32 = 3; const BITS: u8 = 4; } fn main() { println!("{} {}", I::MAX, I::BITS); }
 ok | struct I; trait A { const MAX: i32; } impl A for I { const MAX: i32 = 3; } fn main() { println!("{} {}", I::MAX, <I as A>::MAX); }
 ok | trait A { const MAX: i32; fn q() -> i32; } impl A for i32 { const MAX: i32 = 1; fn q() -> i32 { match 1 { Self::MAX => 1, _ => 2 } } } fn main() { println!("{}", <i32 as A>::q()); }
-ok | fn main() { let <i32>::MAX = 3 else { println!("x"); return }; }
-ok | fn main() { println!("{}", match 5 { <i32>::MIN.. => "a" }); }
+rust unsupported | fn main() { let <i32>::MAX = 3 else { println!("x"); return }; }
+rust unsupported | fn main() { println!("{}", match 5 { <i32>::MIN.. => "a" }); }
 ok | trait A { fn n(self) -> i32; } impl A for i32 { fn n(self) -> i32 { Self::abs(self) + Self::pow(self, 2) } } fn main() { println!("{}", (-3).n()); }
 ok | trait A { fn abs(self) -> i32; } impl A for i32 { fn abs(self) -> i32 { if self == 9 { 1 } else { Self::abs(9) } } } fn main() { println!("{}", A::abs(-3)); }
 ok | type S = String; type V = Vec<i32>; type O = Option<i32>; fn main() { let s = S::new(); let v = V::new(); let c = V::with_capacity(3); println!("{s} {} {} {}", v.len(), S::from("a"), c.len()); println!("{}", O::is_some(&Some(1))); }

@@ -451,6 +451,12 @@ from a constant, while the Rust and C files start from the number of arguments);
   elsewhere, because the growth of cold code costs compile time and gains nothing. Functions that call themselves have a small
   limit for their frame, which every turn pays for, but not the lowest one for code: two of a circle in one frame save stack.
   `Use` is part of what release code is kept by, so an edit optimizes again only what looks different from there.
+- **What callers need to know** (`known.rs`): which of those it is given may be stored or returned decides what stays in
+  registers around it. The engine has one answer per function for the whole program. Each body is read once for what it does
+  itself; the rest are equations between the functions that pass addresses on, with the smallest solution. So neither the
+  order of the threads nor who asks first matters, also for functions that call each other. Release code is kept by the
+  answers it was made with, not by the bodies behind them. The size of a function is kept the same way: it counts with the small
+  ones that will be inlined into it. In a circle of functions each is counted from itself on, until a call leads back.
 - **Passes, in order:** inline small functions bottom-up; build SSA with folding; one
   walk in dominator order for value numbering, simplification, facts from branches
   and value ranges (which remove overflow checks); dead code and control-flow cleanup
