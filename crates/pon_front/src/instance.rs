@@ -795,7 +795,10 @@ pub fn std_members(owner: &str) -> impl Iterator<Item = &'static str> {
     })
 }
 /// The names in the library that stand for another type.
-pub const ALIASES: [&str; 9] = ["ArrayEnv", "SysFd", "SysKind", "IoResult", "FmtResult", "ParseIntError", "ParseFloatError", "ParseBoolError", "ParseCharError"];
+pub const ALIASES: [&str; 21] = [
+    "ArrayEnv", "SysFd", "SysKind", "IoResult", "FmtResult", "ParseIntError", "ParseFloatError", "ParseBoolError", "ParseCharError",
+    "NonZeroI8", "NonZeroI16", "NonZeroI32", "NonZeroI64", "NonZeroI128", "NonZeroIsize", "NonZeroU8", "NonZeroU16", "NonZeroU32", "NonZeroU64", "NonZeroU128", "NonZeroUsize",
+];
 pub fn std_name(sym: SymId) -> &'static str {
     if is_net(sym) { return net_std().sigs.name_at((sym.0 - (STD | NET)) as usize) }
     if let Some(p) = crate::pre::get() { return p.name_at((sym.0 - STD) as usize) }

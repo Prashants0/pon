@@ -1,0 +1,113 @@
+diff --git a/crates/pon_opt/src/among.rs b/crates/pon_opt/src/among.rs
+index 79e847def..1168ed259 100644
+--- a/crates/pon_opt/src/among.rs
++++ b/crates/pon_opt/src/among.rs
+@@ -16,8 +16,18 @@ const MOST: usize = 64;
+ struct Test { lo: u64, hi: u64, without: u64 }
+ impl Test {
+     /// In simple operations, without those that make a value of the flags and join it with the others.
+-    /// `less`: what the difference of two numbers costs.
+-    fn cost(&self, most: u64, less: usize) -> usize { 1 + (if self.lo == self.hi || self.lo == 0 || self.hi == most { 0 } else { less }) + (self.without != 0) as usize }
++    /// `less`: what the difference of two numbers costs. `signed`: whether it may be compared as a number with a sign.
++    fn cost(&self, most: u64, less: usize, signed: bool) -> usize {
++        1 + (if self.lo == self.hi || self.lo == 0 || self.hi == most || signed && self.end(most).is_some() { 0 } else { less }) + (self.without != 0) as usize
++    }
++    /// If it goes to the largest number with a sign or begins with the smallest one: one comparison with a sign that says the same.
++    fn end(&self, most: u64) -> Option<(CmpOp, u64)> {
++        let half = most / 2 + 1;
++        if self.without != 0 { None }
++        else if self.hi == half - 1 { Some((CmpOp::Ge, self.lo)) }
++        else if self.lo == half { Some((CmpOp::Lt, if self.hi == most { 0 } else { self.hi + 1 })) }
++        else { None }
++    }
+ }
+ /// `of` is the number, `by` the widest form of it that a test uses.
+ struct Group { of: Value, by: Value, sets: Vec<(u64, u64)>, from: Vec<Value>, /** What `from` costs. */ before: usize }
+@@ -136,9 +146,13 @@ impl New<'_> {
+         self.add(Op::Cmp { op, a, b }, Ty::Bool)
+     }
+     fn less(&mut self, a: Value, c: u64) -> Value { if c == 0 { a } else { let k = self.int(self.f.ty(a), c); self.add(plain(BinOp::Sub, a, k), self.f.ty(a)) } }
+-    fn test(&mut self, by: Value, t: Test, not: bool) -> Value {
++    /// `signed` is the same number with a sign, if there is one.
++    fn test(&mut self, by: Value, signed: Option<Value>, t: Test, not: bool) -> Value {
+         let ty = self.f.ty(by);
+         let most = mask(ty, u64::MAX);
++        if t.lo != t.hi && let (Some(x), Some((op, c))) = (signed, t.end(most)) {
++            return self.cmp(match (op, not) { (CmpOp::Ge, true) => CmpOp::Lt, (CmpOp::Lt, true) => CmpOp::Ge, _ => op }, x, c);
++        }
+         let by = if t.without == 0 { by } else { let k = self.int(ty, most & !t.without); self.add(plain(BinOp::And, by, k), ty) };
+         if t.lo == t.hi { return self.cmp(if not { CmpOp::Ne } else { CmpOp::Eq }, by, t.lo) }
+         if t.hi == most { return self.cmp(if not { CmpOp::Lt } else { CmpOp::Ge }, by, t.lo) }
+@@ -254,18 +268,19 @@ pub fn among(f: &mut Func, x64: bool) -> bool {
+                 if g.from.len() == 1 { rest.append(&mut g.from); continue }
+                 let (top, most) = (mask(new.f.ty(g.of), u64::MAX), mask(new.f.ty(g.by), u64::MAX));
+                 let less = difference(most, x64);
++                let signed = [g.by, g.of].into_iter().find(|&v| new.f.ty(v).is_signed() && new.f.ty(v).bits() == new.f.ty(g.by).bits());
+                 let mut tests = fewer(&mut g.sets);
+                 // Nothing is above `top`.
+                 for t in &mut tests { if t.hi == top { t.hi = most } }
+-                let cost: usize = tests.iter().map(|t| t.cost(most, less) + join).sum();
++                let cost: usize = tests.iter().map(|t| t.cost(most, less, signed.is_some()) + join).sum();
+                 let (lo, hi) = (g.sets[0].0, g.sets.iter().map(|s| s.1).max().unwrap_or(0));
+                 // Where all the others are next to each other, those are one test.
+-                let others = others(&g.sets, top).map(|(lo, hi)| Test { lo, hi: if hi == top { most } else { hi }, without: 0 }).filter(|t| t.cost(most, less) + join <= cost.min(g.before) + nested[v.0 as usize] as usize);
++                let others = others(&g.sets, top).map(|(lo, hi)| Test { lo, hi: if hi == top { most } else { hi }, without: 0 }).filter(|t| t.cost(most, less, signed.is_some()) + join <= cost.min(g.before) + nested[v.0 as usize] as usize);
+                 let look = others.is_none() && x64 && cost > 11 && hi - lo < 64;
+                 if others.is_none() && !look && cost >= g.before || tests.iter().any(|t| t.lo == 0 && t.hi == most) { rest.append(&mut g.from); continue }
+                 let ty = unsigned(new.f.ty(g.by));
+                 let by = if ty == new.f.ty(g.by) { g.by } else { new.add(Op::Cast(g.by), ty) };
+-                if let Some(t) = others { rest.push(new.test(by, t, !not)) } else if look { rest.push(new.look(by, lo, &g.sets, not)) } else { for t in tests { rest.push(new.test(by, t, not)) } }
++                if let Some(t) = others { rest.push(new.test(by, signed, t, !not)) } else if look { rest.push(new.look(by, lo, &g.sets, not)) } else { for t in tests { rest.push(new.test(by, signed, t, not)) } }
+             }
+             if x64 { new.as_one(&mut rest, not, |f, u| u.0 as usize >= uses.len() || uses[u.0 as usize] == 1 && matches!(f.node(u).op, Op::Cmp { .. })) }
+             let New { mut nodes, consts: made, .. } = new;
+diff --git a/crates/pon_opt/src/clean.rs b/crates/pon_opt/src/clean.rs
+index 137b37af7..0fe335e84 100644
+--- a/crates/pon_opt/src/clean.rs
++++ b/crates/pon_opt/src/clean.rs
+@@ -118,6 +118,9 @@ pub fn soon(f: &mut Func) -> bool {
+     for b in 0..f.blocks.len() {
+         s.moved.clear();
+         for (i, &v) in f.blocks[b].nodes.iter().enumerate() {
++            // A constant is no value to combine: with one, as many registers are in use after as before, and the operation
++            // may stand between two loads that ARM64 does as one.
++            if matches!(f.node(v).op, Op::Const(_)) { continue }
+             s.at[v.0 as usize] = i as u32;
+             let Some((x, y)) = candidate(f, v) else { continue };
+             // Only what this block makes: the others are there for all of it.
+diff --git a/crates/pon_opt/tests/among.rs b/crates/pon_opt/tests/among.rs
+index 9c99c658c..cc598cd94 100644
+--- a/crates/pon_opt/tests/among.rs
++++ b/crates/pon_opt/tests/among.rs
+@@ -54,6 +54,13 @@ fn fewer_tests() {
+     assert_eq!(of("i32", "(x >= 0) & (x < 8)"), [1, 1]);
+     assert_eq!(of("i32", "(x < -3) | (x >= 8)"), [2, 1]);
+     assert_eq!(of("i32", "x >= 0 && x < 8"), [1, 1]);
++    // Up to an end of the numbers with a sign: one comparison, without a difference
++    for (test, op, c) in [("(x == 0) | (x < 1)", CmpOp::Lt, 1), ("(x != 0) & (x >= 1)", CmpOp::Ge, 1), ("(x == 5) | (x >= 6)", CmpOp::Ge, 5), ("(x == -2) | (x < -2)", CmpOp::Lt, -1i32 as u32 as u64), ("(x == 0) | (x > 0)", CmpOp::Ge, 0), ("(x == -1) | (x < -1)", CmpOp::Lt, 0)] {
++        for f in best(&format!("fn f(x: i32) -> bool {{ {test} }}"), &all) {
++            assert!(tests(&f) == 1 && count(&f, |o| matches!(o, Op::Bin { .. })) == 0, "{test}\n{}", pon_opt::print(&f));
++            assert!(count(&f, |o| matches!(o, Op::Cmp { op: o, b, .. } if *o == op && f.node(*b).op == Op::Const(c))) == 1, "{test}\n{}", pon_opt::print(&f));
++        }
++    }
+     // Many of them look into a word where that is worth it.
+     assert_eq!(of("u8", "(x == 33) | (x == 38) | (x == 40) | (x == 47) | (x == 61)"), [5, 2]);
+     assert_eq!(of("u8", "(x != 33) & (x != 38) & (x != 40) & (x != 47) & (x != 61)"), [5, 2]);
+@@ -61,6 +68,17 @@ fn fewer_tests() {
+     assert_eq!(of("u8", "(x == 1) | (x == 38) | (x == 40) | (x == 47) | (x == 161)"), [5, 5]);
+ }
+ 
++/// What is added to one of two loads does not stand between them.
++#[test]
++fn two_loads_stay_together() {
++    let f = &front("struct P { a: u64, b: u64 }\nfn f(p: &P) -> u64 { p.b * 24 + (p.a + 16) }")[0];
++    for p in [Platform::LinuxArm64, Platform::LinuxX64] {
++        let f = optimize_in_program_for(f, &|_| None, &|_| Use::default(), Options { overflow_checks: false, ..Options::default() }, p).func;
++        let together = f.blocks.iter().any(|b| b.nodes.windows(2).any(|w| w.iter().all(|&v| matches!(f.node(v).op, Op::Load { .. }))));
++        assert!(together, "{}", pon_opt::print(&f));
++    }
++}
++
+ /// Several numbers at once. ARM64 does as well with one test for each.
+ #[test]
+ fn one_test_for_all() {

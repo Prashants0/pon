@@ -163,6 +163,7 @@ pub fn builtin(t: Tv, name: &[u8]) -> Option<u64> {
         };
         return Some(v.to_bits() as u64);
     }
+    if t == CHAR { return match name { b"MAX" => Some(char::MAX as u64), b"MIN" => Some(0), b"REPLACEMENT_CHARACTER" => Some(char::REPLACEMENT_CHARACTER as u64), _ => None } }
     if !is_int_ty(t) || is_128_ty(t) { return None }
     let (max, signed) = limit(t);
     match name { b"MAX" => Some(max), b"MIN" => Some(if signed { max + 1 } else { 0 }), _ => None }
@@ -174,7 +175,7 @@ pub fn of_f64(name: &[u8]) -> Option<f64> {
     Some(match name {
         b"PI" => PI, b"TAU" => TAU, b"E" => E, b"SQRT_2" => SQRT_2, b"LN_2" => LN_2, b"LN_10" => LN_10, b"LOG2_E" => LOG2_E, b"LOG2_10" => LOG2_10, b"LOG10_E" => LOG10_E, b"LOG10_2" => LOG10_2,
         b"FRAC_PI_2" => FRAC_PI_2, b"FRAC_PI_3" => FRAC_PI_3, b"FRAC_PI_4" => FRAC_PI_4, b"FRAC_PI_6" => FRAC_PI_6, b"FRAC_PI_8" => FRAC_PI_8,
-        b"FRAC_1_PI" => FRAC_1_PI, b"FRAC_2_PI" => FRAC_2_PI, b"FRAC_1_SQRT_2" => FRAC_1_SQRT_2, b"FRAC_2_SQRT_PI" => FRAC_2_SQRT_PI,
+        b"FRAC_1_PI" => FRAC_1_PI, b"FRAC_2_PI" => FRAC_2_PI, b"FRAC_1_SQRT_2" => FRAC_1_SQRT_2, b"FRAC_2_SQRT_PI" => FRAC_2_SQRT_PI, b"GOLDEN_RATIO" => 1.618033988749894848204586834365638118, b"EULER_GAMMA" => 0.577215664901532860606512090082402431,
         _ => return None,
     })
 }
@@ -185,7 +186,7 @@ pub fn of_f32(name: &[u8]) -> Option<f32> {
     Some(match name {
         b"PI" => PI, b"TAU" => TAU, b"E" => E, b"SQRT_2" => SQRT_2, b"LN_2" => LN_2, b"LN_10" => LN_10, b"LOG2_E" => LOG2_E, b"LOG2_10" => LOG2_10, b"LOG10_E" => LOG10_E, b"LOG10_2" => LOG10_2,
         b"FRAC_PI_2" => FRAC_PI_2, b"FRAC_PI_3" => FRAC_PI_3, b"FRAC_PI_4" => FRAC_PI_4, b"FRAC_PI_6" => FRAC_PI_6, b"FRAC_PI_8" => FRAC_PI_8,
-        b"FRAC_1_PI" => FRAC_1_PI, b"FRAC_2_PI" => FRAC_2_PI, b"FRAC_1_SQRT_2" => FRAC_1_SQRT_2, b"FRAC_2_SQRT_PI" => FRAC_2_SQRT_PI,
+        b"FRAC_1_PI" => FRAC_1_PI, b"FRAC_2_PI" => FRAC_2_PI, b"FRAC_1_SQRT_2" => FRAC_1_SQRT_2, b"FRAC_2_SQRT_PI" => FRAC_2_SQRT_PI, b"GOLDEN_RATIO" => 1.618033988749894848204586834365638118, b"EULER_GAMMA" => 0.577215664901532860606512090082402431,
         _ => return None,
     })
 }
@@ -328,6 +329,7 @@ fn may_last(p: &Parser, c: Typed, id: u32, sure: u32) -> bool {
     if matches!(n.kind, K::Struct | K::Variant) && c.tt.as_struct(c.ty(id)).is_some_and(|s| s.marked()) { return false }
     let all = |a: u32, count: u32| (a..a + count).all(|i| may(p.extra[i as usize]));
     match n.kind {
+        K::Bool if n.op != 0 => false,
         K::Table | K::Long | K::Lit | K::Float | K::Bool | K::Char | K::Str | K::Const | K::Number | K::Nothing | K::Unit => true,
         K::Tuple | K::Variant => all(n.a, n.b),
         K::Array => n.op != VEC && all(n.a, n.b),
@@ -470,6 +472,7 @@ pub fn eval128(p: &Parser, c: Typed, id: u32) -> Result<u128, Bad> {
         }
         K::Number if n.op == 0 => (n.a as u64 | (n.b as u64) << 32) as u128,
         K::Float | K::Const => p.lit_value(n),
+        K::Bool if n.op != 0 => return Err(unfit(n)),
         K::Bool | K::Char => n.a as u128,
         K::Not => {
             let v = !eval128(p, c, n.a)?;

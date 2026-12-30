@@ -241,13 +241,16 @@ impl<'a, 'b> Inliner<'a, 'b> {
         self.consult(sym);
         let Some(f) = (self.lookup)(sym) else { return !0 };
         self.lent[at].fixed = f.promises.iter().filter(|p| !p.unique).map(|p| (p.param, p.size)).collect();
-        if f.insts.len() > MAX_LENT_INSTS || f.param_count > 32 { return !0 }
+        // Nothing of a function is left that could know where its result went, whatever else it does.
+        let most = !f.promises.iter().filter(|p| p.out && p.param < 32).fold(0, |m, p| m | 1 << p.param);
+        self.lent[at].kept = most;
+        if f.insts.len() > MAX_LENT_INSTS || f.param_count > 32 { return most }
         // For each value and local the parameters it may be made from.
         let mut from = vec![0u32; f.insts.len()];
         let mut local: Vec<u32> = (0..f.locals.len() as u32).map(|l| if l < f.param_count { 1 << l } else { 0 }).collect();
         let mut kept = 0;
         for round in 0.. {
-            if round == 4 { return !0 }
+            if round == 4 { return most }
             let before = (kept, local.clone());
             for (i, inst) in f.insts.iter().enumerate() {
                 let of = |v: &pon_ir::Value| from[v.0 as usize];
@@ -273,8 +276,8 @@ impl<'a, 'b> Inliner<'a, 'b> {
             for b in &f.blocks { if let Term::Return(Some(v)) = b.term { kept |= from[v.0 as usize] } }
             if before == (kept, local.clone()) { break }
         }
-        self.lent[at].kept = kept;
-        kept
+        self.lent[at].kept = kept & most;
+        kept & most
     }
 
     /// The body to use in place of a call, if any.

@@ -982,12 +982,18 @@ impl Ra {
         for i in self.slice(b) {
             let r = self.ranges[i];
             for c in (base + r.from) / CHUNK..=(base + r.to - 1) / CHUNK {
-                let mut n = self.chunk_head[c as usize];
+                let (mut before, mut n) = (NONE, self.chunk_head[c as usize]);
                 while n != NONE {
                     let (o, next) = self.nodes[n as usize];
-                    n = next;
                     self.budget = self.budget.saturating_sub(1);
-                    if self.stamp[o as usize] == self.clock || self.bundles[o as usize].reg >= 32 { continue; }
+                    // Those that lost their register leave the list. It gets them again with the next one.
+                    if self.bundles[o as usize].reg >= 32 {
+                        if before == NONE { self.chunk_head[c as usize] = next } else { self.nodes[before as usize].1 = next }
+                        n = next;
+                        continue;
+                    }
+                    (before, n) = (n, next);
+                    if self.stamp[o as usize] == self.clock { continue; }
                     self.stamp[o as usize] = self.clock;
                     if self.overlap(b, o) { g(self, o); }
                 }

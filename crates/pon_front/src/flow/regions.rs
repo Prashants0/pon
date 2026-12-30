@@ -307,7 +307,7 @@ impl Flow<'_, '_, '_> {
             t.walk(&mut |t| match t { Type::Param(i) => types |= 1 << i, Type::Opaque(_) => nested = true, _ => {} });
         }
         for b in g.opaque.get(k as usize).into_iter().flatten() { met.extend(&b.lives) }
-        let mut add = |f: &mut Self, r: u32, is_met: bool| out.push(if is_met || nested { r } else { let new = f.l.region(NONE); f.l.flow(last, new, n.at); new });
+        let mut add = |f: &mut Self, r: u32, is_met: bool| out.push(if is_met || nested { r } else { let new = f.l.region(NONE); f.l.flow(last, new, n.at); if !f.hides.is_empty() { f.l.veiled.push((r, new, n.at)) } new });
         for r in anon { add(self, *r, met.contains(&ANON)) }
         for (i, r) in n.named.iter().enumerate() { add(self, *r, met.contains(&(FIRST + i as Lt))) }
         for (i, run) in n.types.iter().enumerate() { for r in run { add(self, *r, types >> i & 1 != 0) } }
@@ -325,12 +325,16 @@ impl Flow<'_, '_, '_> {
     }
     /// The same for the name of a declared type, whose arguments have the regions `args`, and are `are` as far as that is known.
     fn declared(&mut self, name: &str, given: &[Lt], (written, are): (&[Type], &[Tv]), args: Vec<Vec<u32>>, n: Names, out: &mut Vec<u32>) {
-        let (sym, count) = match self.tt.sigs.look(name, is_std(n.of)) {
-            Some((sym, Sig::Struct(StructSig { generics: Some(g), .. }) | Sig::Alias(AliasSig { generics: Some(g), .. }))) => (sym, g.lives.len()),
-            Some((sym, Sig::Alias(_))) => (sym, 0),
+        let (sym, count, numbers) = match self.tt.sigs.look(name, is_std(n.of)) {
+            Some((sym, Sig::Struct(StructSig { generics: Some(g), .. }) | Sig::Alias(AliasSig { generics: Some(g), .. }))) => (sym, g.lives.len(), Some(g)),
+            Some((sym, Sig::Alias(_))) => (sym, 0, None),
             _ => return,
         };
-        let types = |f: &mut Self| written.iter().zip(are).map(|(a, is)| if *is == ERR { f.in_place(a, n) } else { *is }).collect::<Vec<Tv>>();
+        let types = |f: &mut Self| written.iter().zip(are).enumerate().map(|(i, (a, is))| {
+            if *is != ERR { return *is }
+            let Some(number) = numbers.and_then(|g| g.type_of(i)) else { return f.in_place(a, n) };
+            f.tt.inside(n.of, n.env.to_vec(), |tt| tt.argument(a, Some(number), "", crate::types::At::Fn)).unwrap_or_else(|_| { f.told_elsewhere(n.at); ERR })
+        }).collect::<Vec<Tv>>();
         let named: Vec<u32> = (0..count).map(|i| self.named(given.get(i).copied().unwrap_or(ANON), n)).collect();
         if let Some(Sig::Alias(a)) = self.tt.sigs.signature(sym) {
             // That is an error elsewhere.

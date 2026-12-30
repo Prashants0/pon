@@ -169,19 +169,19 @@ type-mismatch | fn main() { let a = &String::from("a"); let b = &&"a"; println!(
 type-mismatch | fn main() { let a = &String::from("a"); let b = String::from("a"); println!("{:?}", a.eq(b)); }
 type-mismatch | fn main() { let a = &String::from("a"); let b = String::from("a"); println!("{:?}", a.cmp(b)); }
 ok | fn main() { let a = &String::from("a"); let b = &String::from("a"); println!("{:?}", a.partial_cmp(b)); }
-missing-trait | fn main() { let a = vec![1]; let b = vec![1]; println!("{:?}", a.eq(b)); }
+type-mismatch | fn main() { let a = vec![1]; let b = vec![1]; println!("{:?}", a.eq(b)); }
 type-mismatch | fn main() { let a = vec![1]; let b = vec![1]; println!("{:?}", a.cmp(b)); }
 ok | fn main() { let a = vec![1]; let b = &vec![1]; println!("{:?}", a.partial_cmp(b)); }
 rust missing-trait | fn main() { let a = vec![1]; let b = &[1][..]; println!("{:?}", a.eq(b)); }
 type-mismatch | fn main() { let a = vec![1]; let b = &[1][..]; println!("{:?}", a.cmp(b)); }
 type-mismatch | fn main() { let a = &vec![1]; let b = vec![1]; println!("{:?}", a.partial_cmp(b)); }
-rust missing-trait | fn main() { let a = &vec![1]; let b = &vec![1]; println!("{:?}", a.eq(b)); }
+ok | fn main() { let a = &vec![1]; let b = &vec![1]; println!("{:?}", a.eq(b)); }
 ok | fn main() { let a = &vec![1]; let b = &vec![1]; println!("{:?}", a.cmp(b)); }
 type-mismatch | fn main() { let a = &vec![1]; let b = &[1][..]; println!("{:?}", a.partial_cmp(b)); }
 missing-trait | fn main() { let a = &[1][..]; let b = vec![1]; println!("{:?}", a.eq(b)); }
 type-mismatch | fn main() { let a = &[1][..]; let b = vec![1]; println!("{:?}", a.cmp(b)); }
 ok | fn main() { let a = &[1][..]; let b = &vec![1]; println!("{:?}", a.partial_cmp(b)); }
-rust missing-trait | fn main() { let a = &[1][..]; let b = &[1][..]; println!("{:?}", a.eq(b)); }
+ok | fn main() { let a = &[1][..]; let b = &[1][..]; println!("{:?}", a.eq(b)); }
 ok | fn main() { let a = &[1][..]; let b = &[1][..]; println!("{:?}", a.cmp(b)); }
 type-mismatch | fn main() { let a = Some(1); let b = Some(1); println!("{:?}", a.partial_cmp(b)); }
 ok | fn main() { let a = Some(1); let b = &Some(1); println!("{:?}", a.eq(b)); }
