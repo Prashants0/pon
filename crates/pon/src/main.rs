@@ -1,19 +1,19 @@
 //! The `pon` command. See docs/DESIGN.md.
-// Some of what both kinds of background processes share is used on Unix only.
+// What serves the background process has no use on Windows yet.
 #![cfg_attr(windows, allow(dead_code))]
 #[cfg_attr(windows, path = "background_windows.rs")]
 mod background;
 mod client;
-#[cfg_attr(windows, path = "daemon_windows.rs")]
+#[cfg(unix)]
 mod daemon;
 mod engine;
 mod exec;
 #[allow(dead_code)] // Until programs can have several files.
 mod files;
-#[cfg_attr(windows, path = "place_windows.rs")]
+#[cfg(unix)]
 mod place;
+#[cfg(unix)]
 mod proto;
-mod remembered;
 mod report;
 #[cfg_attr(target_os = "linux", path = "sys_linux.rs")]
 #[cfg_attr(windows, path = "sys_windows.rs")]
@@ -82,8 +82,7 @@ BACKGROUND PROCESS
   Started by the first command and keeps compiled functions in memory, so that only what changed
   is compiled again. Exits after 30 idle minutes. Pon writes nothing in your project except OUT.
   PON_SOCKET_DIR=DIR puts its socket in DIR, which must be yours alone (mode 700).
-  On Windows, every DIR only has a background process of its own. End it with `pon stop` before
-  you replace or remove pon.exe, which Windows refuses while it runs.
+  On Windows there is none yet: every command compiles all of the file.
 "#;
 
 static PRE_LIB: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/pre_lib.bin"));
@@ -126,10 +125,11 @@ fn pon() {
     let raw_args: Vec<OsString> = std::env::args_os().skip(1).collect();
     // Good for finding our own words, but not for names of files.
     let args: Vec<String> = raw_args.iter().map(|a| a.to_string_lossy().into_owned()).collect();
+    let flags = args.split(|a| a == "--").next().unwrap();
     // If our caller ignores it, exit codes of programs would be lost.
     #[cfg(unix)]
     sys::default_signal(sys::SIGCHLD);
-    let Parsed { json, own, options } = parse(&raw_args);
+    let json = flags.iter().any(|a| a == "--json");
     std::panic::set_hook(Box::new(move |info| {
         let _ = client::fail(json, "internal-error", &format!("internal compiler error: {info}"), None);
         #[cfg(windows)]
@@ -140,10 +140,11 @@ fn pon() {
         None => { eprint!("{HELP}"); 2 }
         Some("help" | "--help" | "-h") => { print_help(); 0 }
         Some("--version" | "-V") => { println!("pon {}", env!("CARGO_PKG_VERSION")); 0 }
+        #[cfg(unix)]
         Some("__daemon") if args.len() == 3 => daemon::main(&args[1], &args[2]),
         Some("stop") if args.len() == 1 => background::stop(),
-        Some(_) if args[..own].iter().any(|a| a == "--help" || a == "-h") => { print_help(); 0 }
-        Some(_) => match options {
+        Some(_) if flags.iter().any(|a| a == "--help" || a == "-h") => { print_help(); 0 }
+        Some(_) => match parse(&raw_args) {
             Ok(o) => client::run(o, began),
             Err(e) => client::fail(json, "usage", &format!("{e}; see `pon help`"), None),
         },
@@ -163,69 +164,48 @@ fn text(a: &OsString) -> Result<&str, String> {
     a.to_str().ok_or_else(|| format!("`{}` is not valid Unicode", a.to_string_lossy()))
 }
 
-/// Whether --json is there and how many words are for us, not for the program, is known even if others are wrong.
-struct Parsed { json: bool, own: usize, options: Result<Options, String> }
-
-fn command(name: &OsString) -> Result<Cmd, String> {
-    Ok(match text(name)? {
+fn parse(args: &[OsString]) -> Result<Options, String> {
+    let name = text(&args[0])?;
+    let cmd = match name {
         "check" => Cmd::Check,
         "build" => Cmd::Build,
         "run" => Cmd::Run,
         "test" => Cmd::Test,
         "stop" => return Err("`pon stop` takes no arguments".into()),
         other => return Err(format!("unknown command `{other}`")),
-    })
-}
-
-fn parse(args: &[OsString]) -> Parsed {
-    let Some(name) = args.first() else { return Parsed { json: false, own: 0, options: Err("name a command".into()) } };
-    // The first mistake counts, but the rest is read all the same.
-    let (cmd, mut wrong) = match command(name) { Ok(c) => (c, None), Err(e) => (Cmd::Check, Some(e)) };
+    };
     let (mut json, mut time, mut release, mut no_daemon, mut out, mut file) = (false, false, false, false, None, None);
     let mut target = Platform::host();
     let mut limit = Duration::from_secs(10);
     let mut rest = args[1..].iter();
     let mut process = vec![];
-    let mut own = args.len();
     while let Some(a) = rest.next() {
-        if cmd == Cmd::Run && file.is_some() && a == "--" {
-            own = args.len() - rest.len() - 1;
-            break;
-        }
-        // What follows such a word belongs to it, whatever it looks like.
-        let value = if a == "-o" || a == "--target" || a == "--timeout" { rest.next() } else { None };
-        let filled = || value.filter(|p| !p.is_empty());
-        let mut word = || -> Result<(), String> { match text(a)? {
+        match text(a)? {
+            "--" if cmd == Cmd::Run && file.is_some() => break,
             "--json" => json = true,
             "--time" => time = true,
             "--no-daemon" => no_daemon = true,
             "--release" if !matches!(cmd, Cmd::Build | Cmd::Run) => return Err("--release works only with `pon build` and `pon run`".into()),
             "--release" => release = true,
             "-o" if cmd != Cmd::Build => return Err("-o works only with `pon build`".into()),
-            "-o" => out = Some(filled().ok_or("-o needs a file name")?.into()),
+            "-o" => out = Some(rest.next().filter(|p| !p.is_empty()).ok_or("-o needs a file name")?.into()),
             "--target" if cmd != Cmd::Build => return Err("--target works only with `pon build`".into()),
             "--target" => {
-                let v = text(filled().ok_or("--target needs a target triple")?)?;
+                let v = text(rest.next().filter(|p| !p.is_empty()).ok_or("--target needs a target triple")?)?;
                 target = Platform::parse(v)?;
             }
             "--timeout" if cmd != Cmd::Test => return Err("--timeout works only with `pon test`".into()),
             "--timeout" => {
-                let v = text(value.ok_or("--timeout needs a number of seconds")?)?;
+                let v = text(rest.next().ok_or("--timeout needs a number of seconds")?)?;
                 limit = v.parse().ok().filter(|s| *s >= 0.001 && *s <= 86400.0).map(Duration::from_secs_f64)
                     .ok_or(format!("--timeout needs a number of seconds from 0.001 to 86400, not `{v}`"))?;
             }
             a if a.starts_with('-') => return Err(format!("unknown option `{a}`")),
             a if file.is_none() => file = Some(a.to_string()),
             a => return Err(format!("one file at a time: unexpected `{a}`")),
-        } Ok(()) };
-        if let Err(e) = word() { wrong.get_or_insert(e); }
-        // It is a file all the same, so a `--` after it ends what is for us.
-        if file.is_none() && a.to_str().is_none() { file = Some(String::new()); }
+        }
     }
-    let file = match (wrong, file) {
-        (None, Some(file)) => file,
-        (wrong, _) => return Parsed { json, own, options: Err(wrong.unwrap_or_else(|| format!("name a file: pon {} FILE.pon", name.display()))) },
-    };
+    let file = file.ok_or(format!("name a file: pon {name} FILE.pon"))?;
     #[cfg(windows)]
     if cmd == Cmd::Run {
         use std::os::windows::ffi::OsStrExt;
@@ -262,8 +242,7 @@ fn parse(args: &[OsString]) -> Parsed {
         pon_link::append_limits(&mut process);
     }
     no_daemon |= pon_ir::cleanup();
-    let req = Request { process, cmd, json, time, release, target, limit, file };
-    Parsed { json, own, options: Ok(Options { req, out, no_daemon }) }
+    Ok(Options { req: Request { process, cmd, json, time, release, target, limit, file }, out, no_daemon })
 }
 
 /// One argument in a command line, so that a program gets it as it is.
@@ -287,8 +266,7 @@ fn quote(line: &mut Vec<u16>, arg: impl Iterator<Item = u16>, quotes: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    fn all(s: &str) -> Parsed { parse(&s.split(' ').map(OsString::from).collect::<Vec<_>>()) }
-    fn p(s: &str) -> Result<Options, String> { all(s).options }
+    fn p(s: &str) -> Result<Options, String> { parse(&s.split(' ').map(OsString::from).collect::<Vec<_>>()) }
 
     #[test]
     fn quotes() {
@@ -311,13 +289,6 @@ mod tests {
             "test a --timeout NaN", "test a --timeout inf", "run a --timeout 1", "test a --release", "check a --release", "stop now",
             "build a --target", "build a --target bogus", "run a --target aarch64-apple-darwin"] {
             assert!(p(bad).is_err(), "{bad}");
-        }
-        // The first mistake is reported, in the way that is asked for anywhere.
-        assert_eq!(p("build -x a -y").err().unwrap(), "unknown option `-x`");
-        for (args, json, own) in [("fly a --json", true, 3), ("build -x -o -- --json", true, 5), ("build -o --json", false, 3), ("run a -- --json", false, 2),
-            ("run -- --json a", true, 4), ("run -o -- --json a", true, 5), ("check a -- --json", true, 4), ("run --json a b -- --help", true, 4)] {
-            let r = all(args);
-            assert_eq!((r.json, r.own), (json, own), "{args}");
         }
     }
 }

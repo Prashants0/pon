@@ -5,7 +5,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: daemon-${{ github.ref }}
+  group: baseline-${{ github.ref }}
   cancel-in-progress: true
 env:
   RUST: 1.100.1
@@ -17,7 +17,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest]
+        os: [ubuntu-latest]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     defaults:
@@ -27,10 +27,4 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - run: rustup toolchain install $RUST --profile minimal && rustup default $RUST
-      - run: cargo build -p pon
-      - run: python overlap.py
-        shell: pwsh
-      - run: python compare.py
-        shell: pwsh
-      - run: cargo test -p pon --test on_windows
-        shell: pwsh
+      - run: cargo test -p pon --test e2e a_running_program_blocks_nobody a_stopped_runner_blocks_nothing crash_while_a_program_runs interrupting_the_command_kills_the_program

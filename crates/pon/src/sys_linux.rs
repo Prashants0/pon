@@ -391,8 +391,6 @@ impl Queue {
         true
     }
 
-    /// Before `fd` is closed. The system does this by itself.
-    pub fn forget(&self, _: RawFd) {}
     pub fn watch_exit(&self, pid: i32) -> bool {
         let pfd = unsafe { syscall(SYS_PIDFD_OPEN, pid as c_int, 0 as c_uint) } as c_int;
         if pfd >= 0 {

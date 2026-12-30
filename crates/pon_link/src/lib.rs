@@ -17,7 +17,7 @@ pub use image::{wait, Exit, Image, Standby, StandbyPool, Stdio};
 #[cfg(unix)]
 pub use image::{append_limits, prepare_limits, standby_main, REPORT_FD};
 #[cfg(windows)]
-pub use image::{clean, home, kill, may_stay, process, start_alone, sweep};
+pub use image::{clean, kill, process};
 pub use macho::{macho, macho_with_names};
 pub use pe::pe_x64;
 
