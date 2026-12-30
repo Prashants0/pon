@@ -122,7 +122,7 @@ pub fn thread(f: &mut Func) -> bool {
             });
         }
     }
-    settle(f, n, &twins) || changed
+    settle(f, n, &twins, false) || changed
 }
 
 /// Give the arms of a `match` in a loop their own copies of a short end of the loop, so that
@@ -140,13 +140,130 @@ pub fn tails(f: &mut Func) -> bool {
         if preds.of(t).len() < 2 || jumps.len() > MAX_ARMS { continue }
         for e in jumps { detour(f, e, &mut twins, Term::clone) }
     }
-    settle(f, n, &twins) && { join(f); true }
+    settle(f, n, &twins, false) && { join(f); true }
+}
+
+/// Nodes on a way back that is copied by `states`.
+const MAX_WAY: usize = 16;
+
+/// A block on a way, the side on which the way leaves it, and whether it is known to do so.
+#[derive(Clone, Copy)]
+struct Step { block: usize, side: usize, sure: bool }
+
+/// A way from the end of a loop through its first block and the tests after it.
+struct Way<'a> {
+    f: &'a Func,
+    blocks: Vec<Step>,
+    /// What the parameters of the blocks are, as far as it is known.
+    params: Vec<(Value, Option<u64>)>,
+    size: usize,
+}
+impl Way<'_> {
+    /// `v` as the blocks on the way see it.
+    fn known(&self, v: Value) -> Option<u64> {
+        if let Some(p) = self.params.iter().find(|p| p.0 == v) { return p.1 }
+        match self.f.node(v).op {
+            Op::Const(c) => Some(c),
+            _ if !self.blocks.iter().any(|b| self.f.blocks[b.block].nodes.contains(&v)) => None,
+            Op::Cmp { op, a, b } => Some(interp::cmp(op, self.f.ty(a), self.known(a)?, self.known(b)?) as u64),
+            Op::Not(a) => Some(interp::mask(self.f.ty(v), !self.known(a)?)),
+            Op::Cast(a) => Some(interp::cast(self.f.ty(a), self.f.ty(v), self.known(a)?)),
+            _ => None,
+        }
+    }
+    /// Go into block `t` with these arguments. Returns whether there was room for it.
+    fn enter(&mut self, t: usize, args: Vec<Option<u64>>) -> bool {
+        let bl = &self.f.blocks[t];
+        self.size += bl.nodes.len() + 1;
+        self.params.extend(bl.params.iter().copied().zip(args));
+        self.blocks.push(Step { block: t, side: 0, sure: false });
+        self.size <= MAX_WAY
+    }
+    /// Leave the last block on this side. Returns the next block and its arguments.
+    fn leave(&mut self, side: usize, sure: bool) -> (usize, Vec<Option<u64>>) {
+        let last = self.blocks.len() - 1;
+        self.blocks[last] = Step { side, sure, ..self.blocks[last] };
+        let e = edge(self.f, (self.blocks[last].block * 2 + side) as u32);
+        (e.to.0 as usize, e.args.iter().map(|v| self.known(*v)).collect())
+    }
+}
+
+/// A `match` on a state in a loop: an arm that leads to the same state again goes straight to where
+/// this state is worked on, through copies of the end of the loop, its first block and the tests of
+/// the state. It must be the arm of just this state: then the place where it goes dominates it, and
+/// becomes the first block of an inner loop.
+pub fn states(f: &mut Func) -> bool {
+    let n = f.blocks.len();
+    if !(1..n).any(|b| f.blocks[b].term.edges().any(|e| e.to.0 as usize <= b)) { return false }
+    let preds = Preds::new(f);
+    let mut dom = None;
+    let first = |b: usize| preds.of(b).iter().any(|e| *e as usize / 2 >= b);
+    let mut found: Vec<(u32, Vec<Step>)> = vec![];
+    let mut left = MAX_ALL;
+    for h in 1..n {
+        let bl = &f.blocks[h];
+        if bl.params.is_empty() || bl.nodes.len() > MAX_NODES || !matches!(bl.term, Term::Branch { .. }) || !first(h) { continue }
+        let dom = dom.get_or_insert_with(|| Dom::new(n, &preds));
+        // The way of edge `e`, which goes to `h` or, by way of the end `m` of the loop, to `h`.
+        let way = |e: u32, m: Option<(usize, usize)>| -> Option<(Vec<Step>, usize)> {
+            let from = e as usize / 2;
+            let mut w = Way { f, blocks: vec![], params: vec![], size: 0 };
+            let mut args = edge(f, e).args.iter().map(|v| if let Op::Const(c) = f.node(*v).op { Some(c) } else { None }).collect();
+            if let Some((m, side)) = m {
+                if !w.enter(m, args) { return None }
+                (_, args) = w.leave(side, false);
+            }
+            let mut best = None;
+            let mut at = h;
+            let mut tests = 0;
+            while (at == h || !first(at)) && !w.blocks.iter().any(|b| b.block == at) {
+                if !w.enter(at, args) { break }
+                let side = match &f.blocks[at].term {
+                    Term::Branch { cond, .. } => match w.known(*cond) { Some(c) => { tests += 1; (c == 0) as usize } None => break },
+                    Term::Jump(_) => 0,
+                    _ => break,
+                };
+                (at, args) = w.leave(side, true);
+                if tests > 0 && at != h && dom.dominates(at, from) { best = Some((w.blocks.len(), w.size)) }
+            }
+            best.map(|(k, size)| { w.blocks.truncate(k); (w.blocks, size) })
+        };
+        for &e in preds.of(h) {
+            let p = e as usize / 2;
+            if p < h { continue }
+            // A second way into the loop is not looked at.
+            if !dom.dominates(h, p) { break }
+            let mut take = |e: u32, m| {
+                if let Some((blocks, size)) = way(e, m) && size <= left && !found.iter().any(|w| w.0 == e) { left -= size; found.push((e, blocks)); true } else { false }
+            };
+            if take(e, None) || p == h { continue }
+            let end = &f.blocks[p];
+            if end.nodes.len() > MAX_TAIL || !matches!(end.term, Term::Jump(_) | Term::Branch { .. }) || first(p) { continue }
+            for &e2 in preds.of(p) { take(e2, Some((p, e as usize % 2))); }
+        }
+    }
+    let mut twins = vec![];
+    let moved: Vec<u32> = found.iter().map(|w| w.0).collect();
+    for (mut e, blocks) in found {
+        // A block that has been led elsewhere is not the same any more.
+        if blocks.iter().any(|s| moved.contains(&(s.block as u32 * 2)) || moved.contains(&(s.block as u32 * 2 + 1))) { continue }
+        for s in blocks {
+            debug_assert_eq!(edge(f, e).to.0 as usize, s.block);
+            let new = f.blocks.len() as u32;
+            detour(f, e, &mut twins, |old| match old {
+                Term::Branch { then, els, .. } if s.sure => Term::Jump(if s.side == 0 { then } else { els }.clone()),
+                old => old.clone(),
+            });
+            e = new * 2 + if s.sure { 0 } else { s.side as u32 };
+        }
+    }
+    settle(f, n, &twins, true) && { join(f); true }
 }
 
 /// Put everything in order after there were `n` blocks.
-fn settle(f: &mut Func, n: usize, twins: &[(Value, Value)]) -> bool {
+fn settle(f: &mut Func, n: usize, twins: &[(Value, Value)], back: bool) -> bool {
     if f.blocks.len() == n { return false }
     reorder(f);
-    if !twins.is_empty() { repair(f, twins) }
+    if !twins.is_empty() { repair(f, twins, back) }
     true
 }

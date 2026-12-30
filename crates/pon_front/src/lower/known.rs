@@ -538,6 +538,32 @@ impl Lower<'_, '_, '_> {
                 self.expr_into(a, place, t);
                 self.finish(NO_VALUE, unit(to))
             }
+            special::FORGET => {
+                let a = arg(self, 0);
+                let t = self.c.ty(a);
+                let p = self.new_place(t, false);
+                self.expr_into(a, p, t);
+                self.finish(NO_VALUE, unit(to))
+            }
+            special::DISCRIM => {
+                let a = arg(self, 0);
+                let rt = self.c.ty(a);
+                let t = self.tt.get(rt).map_or(rt, |d| self.c.vars.settle(d.elem));
+                let v = if let Some(s) = self.tt.as_struct(t) && s.variants.is_some() {
+                    let p = self.place(a, true);
+                    let tag = self.shape(t).tag;
+                    let raw = self.load(p, tag);
+                    self.variant_number(raw, t, Ty::I64)
+                } else if matches!(self.tt.kind(t), Some(Kind::Option | Kind::Result)) {
+                    let p = self.place(a, true);
+                    let tag = self.shape(t).tag;
+                    let raw = self.load(p, tag);
+                    self.emit(Inst::Cast { from: tag, to: Ty::I64, a: raw })
+                } else {
+                    self.constant(Ty::I64, 0)
+                };
+                self.finish(v, to)
+            }
             _ => {
                 let t = self.c.ty(id);
                 let kept = self.is_reference(t);

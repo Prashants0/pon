@@ -2760,3 +2760,25 @@ fn main() {
         assert!(line.contains("Flags: WEAK"), "expected WEAK version flag on:\n{line}\nfull:\n{elf_info}");
     }
 }
+
+#[cfg(target_os = "macos")]
+#[test]
+fn resolver_runs_in_a_fresh_process() {
+    let e = Env::new();
+    e.write("lookup.rs", r#"
+        use std::net::ToSocketAddrs;
+        fn lookup() {
+            // Leading zero selects getaddrinfo instead of the Rust IP parser.
+            let addr = "127.0.0.01:0".to_socket_addrs().unwrap().next().unwrap();
+            assert!(addr.ip().is_loopback());
+            assert_eq!(addr.port(), 0);
+        }
+        fn main() { lookup(); println!("loopback"); }
+        #[test] fn resolves() { lookup(); }
+    "#);
+    for cmd in ["run lookup.rs", "run lookup.rs --no-daemon", "test lookup.rs", "test lookup.rs --no-daemon"] {
+        let r = e.pon(cmd);
+        assert_eq!(r.code, Some(0), "{cmd} {r:?}");
+        if cmd.starts_with("run") { assert_eq!(r.out, "loopback\n"); }
+    }
+}

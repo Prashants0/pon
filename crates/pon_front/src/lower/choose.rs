@@ -35,7 +35,7 @@ enum Test {
     In(Vec<(i128, i128)>),
     /// It is this text of `strs`.
     Text(u32),
-    /// All of these hold for the decimal.
+    /// Comparisons on a float, or an opaque range test in the cut scan.
     Decimal(Vec<(CmpOp, u64)>),
     /// All of these hold for the 128-bit integer.
     Wide(Vec<(CmpOp, u128)>),
@@ -47,7 +47,7 @@ struct Row {
     arm: u32,
     /// What decides whether a spot is there comes before the tests on it.
     tests: Vec<(u32, Test)>,
-    /// Declaration, spot, and whether it is a reference to that.
+    /// Declaration (binding pattern during the cut scan), spot, and whether it is a reference to that.
     names: Vec<(u32, u32, bool)>,
 }
 
@@ -99,16 +99,16 @@ impl Lower<'_, '_, '_> {
         m.spots.len() as u32 - 1
     }
     /// Add what the pattern says of a spot to each of the rows, which are several after a `|`.
-    fn rows_of(&mut self, m: &mut Choice, id: u32, mut spot: u32, mut rows: Vec<Row>) -> Vec<Row> {
+    fn rows_of<const SCAN: bool>(&mut self, m: &mut Choice, id: u32, mut spot: u32, mut rows: Vec<Row>) -> Vec<Row> {
         let p = self.p.pats[id as usize];
         if p.kind == P::Bind {
-            for r in &mut rows { r.names.push((p.b, spot, p.flags & (BY_REFERENCE | IMPLICIT) != 0)) }
+            for r in &mut rows { r.names.push((if SCAN { id } else { p.b }, spot, p.flags & (BY_REFERENCE | IMPLICIT) != 0)) }
             let sub = self.p.extra[p.a as usize + 3];
-            return if sub == NONE { rows } else { self.rows_of(m, sub, spot, rows) };
+            return if sub == NONE { rows } else { self.rows_of::<SCAN>(m, sub, spot, rows) };
         }
         if p.kind == P::Or && self.numbers_in(id).is_none() {
             let mut all = vec![];
-            for i in 0..p.b { all.extend(self.rows_of(m, self.p.extra[(p.a + i) as usize], spot, rows.clone())) }
+            for i in 0..p.b { all.extend(self.rows_of::<SCAN>(m, self.p.extra[(p.a + i) as usize], spot, rows.clone())) }
             return all;
         }
         let mut one = id;
@@ -116,7 +116,10 @@ impl Lower<'_, '_, '_> {
         for _ in 0..self.c.pats[one as usize].refs { spot = self.spot(m, spot, BEHIND) }
         let mut test = |spot: u32, t: Test| for r in &mut rows { r.tests.push((spot, t.clone())) };
         let t = m.spots[spot as usize].ty;
-        if let Some(list) = self.numbers_in(id) {
+        // Rust branches on a range comparison. Even if a later literal lies
+        // inside that range, the comparison's failure edge can reach it in
+        // the drop analysis. Only identical comparisons rule each other out.
+        if !(SCAN && p.kind == P::Range) && let Some(list) = self.numbers_in(id) {
             if list[0] != self.numbers_of(t) { test(spot, Test::In(list)) }
             return rows;
         }
@@ -141,12 +144,12 @@ impl Lower<'_, '_, '_> {
                 if p.b != NONE { list.push((if p.flags & CLOSED != 0 { CmpOp::Le } else { CmpOp::Lt }, self.bits(p.b))) }
                 test(spot, Test::Decimal(list));
             }
-            P::Ref => return self.rows_of(m, p.a, spot, rows),
+            P::Ref => return self.rows_of::<SCAN>(m, p.a, spot, rows),
             P::Tuple | P::Variant | P::Struct => {
                 if p.kind != P::Tuple && p.c != NONE && self.shape(t).ways.len() > 1 { test(spot, Test::In(vec![(p.c as i128, p.c as i128)])) }
                 for (part, q) in children(&self.p, &self.tt, &p, t) {
                     let inner = self.spot(m, spot, part);
-                    rows = self.rows_of(m, q, inner, rows);
+                    rows = self.rows_of::<SCAN>(m, q, inner, rows);
                 }
             }
             P::List => {
@@ -166,7 +169,7 @@ impl Lower<'_, '_, '_> {
                     // From the end, the same element is the same whatever else a pattern asks for.
                     let part = if part >> 28 == BACK >> 28 { BACK | ends(part).1 } else { part };
                     let inner = self.spot(m, spot, part);
-                    rows = self.rows_of(m, q, inner, rows);
+                    rows = self.rows_of::<SCAN>(m, q, inner, rows);
                 }
             }
             _ => {}
@@ -409,15 +412,14 @@ impl Lower<'_, '_, '_> {
 
     // -------------------------------------------- Code
 
-    /// Evaluate what patterns are about. `arms`: the pattern and condition of each, and NONE as
-    /// the pattern of what happens if no other fits.
-    fn prepare(&mut self, of: u32, arms: &[(u32, u32)]) -> Choice {
+    /// Build decision rows without evaluating the scrutinee. NONE denotes a fallback arm.
+    fn pattern_rows<const SCAN: bool>(&mut self, of: u32, arms: &[(u32, u32)]) -> Choice {
         let t = self.c.ty(of);
         let mut m = Choice { of, spots: vec![Spot { up: NONE, part: 0, ty: t }], ..Choice::default() };
         for (i, &(p, guard)) in arms.iter().enumerate() {
             m.guards.push(guard);
             let row = vec![Row { arm: i as u32, ..Row::default() }];
-            let rows = if p == NONE { row } else { self.rows_of(&mut m, p, 0, row) };
+            let rows = if p == NONE { row } else { self.rows_of::<SCAN>(&mut m, p, 0, row) };
             m.rows.extend(rows);
         }
         // Let the number planner dispatch a set of string literals by byte
@@ -431,6 +433,11 @@ impl Lower<'_, '_, '_> {
                 }
             }
         }
+        m
+    }
+    fn prepare(&mut self, of: u32, arms: &[(u32, u32)]) -> Choice {
+        let mut m = self.pattern_rows::<false>(of, arms);
+        let t = m.spots[0].ty;
         let names = || m.rows.iter().flat_map(|r| &r.names);
         let (mem, all) = (names().any(|n| n.2), names().any(|n| n.1 == 0));
         if self.is_place(of) {
@@ -507,7 +514,7 @@ impl Lower<'_, '_, '_> {
         }
         // What is moved out of an array decides in which order the rest goes away.
         let cuts = m.spots.len() > 1 && m.whole.is_some() && m.spots.iter().any(|s| self.tt.kind(s.ty) == Some(Kind::Array)) && self.tt.is_loud(&self.c.vars, m.spots[0].ty);
-        let temp_all = (cuts && (m.loud || self.root_steps(m.of).is_none())).then(|| self.choice_all_cut(m)).flatten();
+        let temp_all = (cuts && (m.loud || self.root_steps(m.of).is_none())).then(|| self.choice_all_cut(m, &steps)).flatten();
         let labels: Vec<Label> = steps.iter().map(|_| self.label()).collect();
         // Arms that several steps lead to, and what is in `drops` there.
         let mut shared: Vec<(u32, Label, Vec<Owned>, usize)> = vec![];
@@ -859,6 +866,34 @@ impl Lower<'_, '_, '_> {
     pub(super) fn collect_cuts(&mut self, body: u32) {
         self.scan_cuts(body);
     }
+    /// A shadowed arm contributes neither its bindings nor moves in its guard or body.
+    /// For `|`, a binding outside the alternatives can occur in several rows. Keep
+    /// it if any of those rows fits, even when another row was shadowed.
+    fn mark_unreachable(&mut self, of: u32, arms: &[(u32, u32)]) {
+        let m = self.pattern_rows::<true>(of, arms);
+        if m.rows.len() <= 1 { return }
+        let mut live = vec![false; m.rows.len()];
+        for step in self.plan(&m).0 {
+            if let Step::Fits(i, _) = step { live[i as usize] = true }
+        }
+        if live.iter().all(|&v| v) { return }
+        let dead = &mut self.cuts.get_or_insert_default().unreachable;
+        for (row, &fits) in m.rows.iter().zip(&live) {
+            if !fits {
+                dead.insert(arms[row.arm as usize].0);
+                dead.extend(row.names.iter().map(|n| n.0));
+            }
+        }
+        for (row, &fits) in m.rows.iter().zip(&live) {
+            if fits {
+                dead.remove(&arms[row.arm as usize].0);
+                for n in &row.names { dead.remove(&n.0); }
+            }
+        }
+    }
+    fn shadowed(&self, pat: u32) -> bool {
+        self.cuts.as_ref().is_some_and(|c| c.unreachable.contains(&pat))
+    }
     fn scan_cuts(&mut self, id: u32) {
         if id == NONE { return }
         let n = self.p.nodes[id as usize];
@@ -911,18 +946,26 @@ impl Lower<'_, '_, '_> {
             }
             K::Bind => {
                 let pat = self.p.extra[n.a as usize];
+                self.mark_unreachable(n.b, &[(pat, NONE)]);
                 self.record_pat_cut(n.b, pat);
                 self.scan_cuts(n.b);
                 self.scan_cuts(n.c);
             }
             K::Is => {
+                self.mark_unreachable(n.b, &[(n.a, NONE)]);
                 self.record_pat_cut(n.b, n.a);
                 self.scan_cuts(n.b);
             }
             K::Match => {
                 self.scan_cuts(n.a);
+                let arms: Vec<_> = (0..n.c).map(|i| {
+                    let j = (n.b + 3 * i) as usize;
+                    (self.p.extra[j], self.p.extra[j + 1])
+                }).collect();
+                self.mark_unreachable(n.a, &arms);
                 for i in 0..n.c {
                     let [pat, guard, body] = [0, 1, 2].map(|k| self.p.extra[(n.b + 3 * i + k) as usize]);
+                    if self.shadowed(pat) { continue }
                     self.record_pat_cut(n.a, pat);
                     self.scan_cuts(guard);
                     self.scan_cuts(body);
@@ -941,7 +984,7 @@ impl Lower<'_, '_, '_> {
     fn pat_cut(&mut self, id: u32, t: Tv, in_array: bool) -> Option<Cut> {
         let p = self.p.pats[id as usize];
         let t = self.c.vars.settle(t);
-        if self.c.pats[id as usize].refs > 0 { return None }
+        if self.c.pats[id as usize].refs > 0 || self.shadowed(id) { return None }
         match p.kind {
             P::Err | P::Wild | P::Rest | P::Path | P::Value | P::Range | P::Ref => None,
             P::Bind => {
@@ -1050,12 +1093,14 @@ impl Lower<'_, '_, '_> {
             }
         }
     }
-    /// Union of all cuts across every row of `m`, for temporary scrutinees (`m.loud` or temp `Box`).
+    /// Union of cuts across reachable rows of `m`, for temporary scrutinees (`m.loud` or temp `Box`).
     #[cold]
     #[inline(never)]
-    fn choice_all_cut(&self, m: &Choice) -> Option<Rc<Cut>> {
+    fn choice_all_cut(&self, m: &Choice, steps: &[Step]) -> Option<Rc<Cut>> {
         let mut cut = None;
-        for row in &m.rows {
+        for step in steps {
+            let Step::Fits(i, _) = step else { continue };
+            let row = &m.rows[*i as usize];
             for &(_, spot, by_ref) in &row.names {
                 if !by_ref && self.tt.owns(&self.c.vars, m.spots[spot as usize].ty) {
                     self.add_spot(m, spot, &mut cut);
@@ -1204,7 +1249,7 @@ impl Lower<'_, '_, '_> {
     fn pat_move_cut(&mut self, id: u32, t: Tv) -> Option<Cut> {
         let p = self.p.pats[id as usize];
         let t = self.c.vars.settle(t);
-        if self.c.pats[id as usize].refs > 0 { return None }
+        if self.c.pats[id as usize].refs > 0 || self.shadowed(id) { return None }
         match p.kind {
             P::Err | P::Wild | P::Rest | P::Path | P::Value | P::Range | P::Ref => None,
             P::Bind => {
@@ -1407,12 +1452,13 @@ impl Lower<'_, '_, '_> {
                 let any_way = is_outer && (0..n.c).any(|i| {
                     let pat = self.p.extra[(n.b + 3 * i) as usize];
                     let p = self.p.pats[pat as usize];
-                    matches!(p.kind, P::Variant | P::Struct) && p.c != NONE
+                    !self.shadowed(pat) && matches!(p.kind, P::Variant | P::Struct) && p.c != NONE
                 });
                 let mut out = vec![None; outer.len()];
                 let mut any = false;
                 for i in 0..n.c {
                     let [pat, guard, arm] = [0, 1, 2].map(|k| self.p.extra[(n.b + 3 * i + k) as usize]);
+                    if self.shadowed(pat) { continue }
                     let mut arm_s = state.clone();
                     if any_way { self.sim_switch_other(pat, n.a, outer, &mut arm_s, false) }
                     if guard != NONE && !self.sim_expr(guard, outer, &mut arm_s, back, breaks, depth) { continue }
@@ -1474,7 +1520,7 @@ impl Lower<'_, '_, '_> {
                 }
             }
             K::Ref => self.sim_place_sub(n.a, outer, state, back, breaks, depth),
-            K::Call => {
+            K::Call | K::Raw => {
                 for i in 0..n.c {
                     let a = self.p.extra[(n.b + i) as usize];
                     if !self.sim_expr(a, outer, state, back, breaks, depth) { return false }
@@ -1519,7 +1565,7 @@ impl Lower<'_, '_, '_> {
             K::Repeat => self.sim_expr(n.a, outer, state, back, breaks, depth) && self.sim_expr(n.b, outer, state, back, breaks, depth),
             K::Index => self.sim_place_sub(n.a, outer, state, back, breaks, depth) && self.sim_expr(n.b, outer, state, back, breaks, depth),
             K::Bin | K::Same | K::Concat | K::And | K::Or | K::AssignOp => self.sim_expr(n.a, outer, state, back, breaks, depth) && self.sim_expr(n.b, outer, state, back, breaks, depth),
-            K::Cast | K::Try | K::Not | K::Neg | K::Assert | K::Make | K::Raw | K::Object | K::Invoke | K::Exit | K::Part => self.sim_expr(n.a, outer, state, back, breaks, depth),
+            K::Cast | K::Try | K::Not | K::Neg | K::Assert | K::Make | K::Object | K::Invoke | K::Exit | K::Part => self.sim_expr(n.a, outer, state, back, breaks, depth),
             _ => true,
         }
     }

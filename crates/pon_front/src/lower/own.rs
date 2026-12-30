@@ -32,6 +32,8 @@ pub(super) struct Cuts {
     at: Vec<Option<(bool, Split)>>,
     /// Function-wide cuts per declaration, collected before lowering.
     pub(super) whole: Vec<Option<Rc<Cut>>>,
+    /// Arm roots and binding patterns absent from all reachable decision rows.
+    pub(super) unreachable: std::collections::HashSet<u32>,
     /// Active owned variables (and their cuttable fields) that have a function-wide cut, for O(1) lookup on whole-move.
     by_place: HashMap<PlaceKey, Vec<(Tv, Place, Tv, Cut, Rc<Cut>)>>,
 }
