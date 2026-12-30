@@ -3008,37 +3008,110 @@ impl X64Out {
         self.finish_gpr(m.d, dl, rd);
     }
 
+    /// The sum of the numbers of 8, 16 or 32 bits in 64 bytes, in a wider type. What is the wrong way for the operation, signed or
+    /// not, is moved by half of its range first, and the sum back afterwards.
+    fn emit_narrow_sums(&mut self, is: &Isel, ra: &Ra, m: &Mi, i: u32, at: PacketAddr, lane: Ty, ret_ty: Ty) {
+        // The operations add up bytes and halves of 64 bits without a sign, and 16 bits with one.
+        let moved = lane.is_signed() == (lane.size() != 2);
+        if moved { self.vec_sign_bias(V_REUSE, lane.size()); }
+        match lane.size() {
+            1 => pxor(&mut self.code, V_SC, V_SC),
+            // 16 times 1
+            2 => { pcmpeqw(&mut self.code, V_SC, V_SC); psrlw_imm(&mut self.code, V_SC, 15); }
+            _ => {}
+        }
+        for k in 0..4 {
+            self.held = 0;
+            let mem = self.pkt_mem(is, ra, m, i, at, 16 * k);
+            let new = if k == 0 { V_ACC } else { V_TMP };
+            movdqu_rm(&mut self.code, new, mem);
+            if moved { pxor(&mut self.code, new, V_REUSE); }
+            match lane.size() {
+                1 => psadbw(&mut self.code, new, V_SC),
+                2 => pmaddwd(&mut self.code, new, V_SC),
+                // `low + high * 2^32` in one register and the high numbers alone in another one
+                _ => {
+                    let high = if k == 0 { V_SB } else { V_SC };
+                    movdqa_rr(&mut self.code, high, new);
+                    psrlq_imm(&mut self.code, high, 32);
+                    if k != 0 { paddq(&mut self.code, V_SB, V_SC); }
+                }
+            }
+            if k != 0 { if lane.size() == 4 { paddq(&mut self.code, V_ACC, V_TMP) } else { paddd(&mut self.code, V_ACC, V_TMP) } }
+        }
+        self.held = 0;
+        let (dl, rd) = if lane.size() == 4 {
+            movdqa_rr(&mut self.code, V_TMP, V_SB);
+            psllq_imm(&mut self.code, V_TMP, 32);
+            psubq(&mut self.code, V_ACC, V_TMP);
+            paddq(&mut self.code, V_ACC, V_SB);
+            // Eight times 2^31 in each lane
+            psrlq_imm(&mut self.code, V_REUSE, 32);
+            psllq_imm(&mut self.code, V_REUSE, 3);
+            psubq(&mut self.code, V_ACC, V_REUSE);
+            self.vec_hsum_same(V_ACC, V_TMP, Ty::U64, false);
+            let (dl, rd) = self.target_gpr(ra, m.d, i);
+            mov_gx(&mut self.code, true, rd, V_ACC);
+            (dl, rd)
+        } else {
+            if lane.size() == 1 { pshufd(&mut self.code, V_TMP, V_ACC, 0x4E); paddd(&mut self.code, V_ACC, V_TMP); } else { self.vec_hsum_same(V_ACC, V_TMP, Ty::U32, false); }
+            let (dl, rd) = self.target_gpr(ra, m.d, i);
+            mov_gx(&mut self.code, false, rd, V_ACC);
+            match lane {
+                Ty::I8 => alu_ri(&mut self.code, Alu::Sub, false, rd, 64 << 7),
+                Ty::U16 => alu_ri(&mut self.code, Alu::Add, false, rd, 32 << 15),
+                _ => {}
+            }
+            if lane.is_signed() && ret_ty.bits() == 64 { movsxd_rr(&mut self.code, rd, rd); }
+            (dl, rd)
+        };
+        self.finish_gpr(m.d, dl, rd);
+    }
+
     /// How many of eight numbers of 32 bits are so: the masks of -1 are added up before the lanes are.
     fn emit_counts(&mut self, is: &Isel, ra: &Ra, m: &Mi, i: u32, at: PacketAddr, op: CmpOp, lane: Ty, ret_ty: Ty) {
         let than = self.read_gpr(is, ra, m.b, i, SCRATCH_G1);
         self.vec_broadcast(V_SB, lane, than);
         let bias = !lane.is_signed() && !matches!(op, CmpOp::Eq | CmpOp::Ne);
         if bias {
-            self.vec_sign_bias(V_REUSE, 4);
+            self.vec_sign_bias(V_REUSE, lane.size());
             pxor(&mut self.code, V_SB, V_REUSE);
         }
-        for k in 0..2 {
+        let bytes = lane.size() == 1;
+        let (eq, gt, add) = if bytes { (pcmpeqb as fn(&mut Vec<u8>, u8, u8), pcmpgtb as fn(&mut Vec<u8>, u8, u8), paddb as fn(&mut Vec<u8>, u8, u8)) } else { (pcmpeqd as _, pcmpgtd as _, paddd as _) };
+        let packets = if bytes { 4 } else { 2 };
+        for k in 0..packets {
             self.held = 0;
             let mem = self.pkt_mem(is, ra, m, i, at, 16 * k);
             movdqu_rm(&mut self.code, V_TMP, mem);
             if bias { pxor(&mut self.code, V_TMP, V_REUSE); }
             let mask = match op {
-                CmpOp::Eq | CmpOp::Ne => { pcmpeqd(&mut self.code, V_TMP, V_SB); V_TMP }
-                CmpOp::Gt | CmpOp::Le => { pcmpgtd(&mut self.code, V_TMP, V_SB); V_TMP }
+                CmpOp::Eq | CmpOp::Ne => { eq(&mut self.code, V_TMP, V_SB); V_TMP }
+                CmpOp::Gt | CmpOp::Le => { gt(&mut self.code, V_TMP, V_SB); V_TMP }
                 CmpOp::Lt | CmpOp::Ge => {
                     movdqa_rr(&mut self.code, V_SC, V_SB);
-                    pcmpgtd(&mut self.code, V_SC, V_TMP);
+                    gt(&mut self.code, V_SC, V_TMP);
                     V_SC
                 }
             };
-            if k == 0 { movdqa_rr(&mut self.code, V_ACC, mask); } else { paddd(&mut self.code, V_ACC, mask); }
+            if k == 0 { movdqa_rr(&mut self.code, V_ACC, mask); } else { add(&mut self.code, V_ACC, mask); }
         }
         self.held = 0;
-        self.vec_hsum_same(V_ACC, V_TMP, Ty::U32, false);
+        if bytes {
+            // Every byte of the sum is minus how often it was so, at most 4.
+            pxor(&mut self.code, V_SC, V_SC);
+            pxor(&mut self.code, V_TMP, V_TMP);
+            psubb(&mut self.code, V_TMP, V_ACC);
+            psadbw(&mut self.code, V_TMP, V_SC);
+            pshufd(&mut self.code, V_ACC, V_TMP, 0x4E);
+            paddd(&mut self.code, V_ACC, V_TMP);
+        } else { self.vec_hsum_same(V_ACC, V_TMP, Ty::U32, false); }
         let (dl, rd) = self.target_gpr(ra, m.d, i);
         mov_gx(&mut self.code, false, rd, V_ACC);
         // The others are counted if it was tested the other way round.
-        if matches!(op, CmpOp::Ne | CmpOp::Le | CmpOp::Ge) { alu_ri(&mut self.code, Alu::Add, false, rd, 8); } else { neg(&mut self.code, false, rd); }
+        let other = matches!(op, CmpOp::Ne | CmpOp::Le | CmpOp::Ge);
+        if bytes { if other { neg(&mut self.code, false, rd); alu_ri(&mut self.code, Alu::Add, false, rd, 64); } }
+        else if other { alu_ri(&mut self.code, Alu::Add, false, rd, 8); } else { neg(&mut self.code, false, rd); }
         self.extend_abi(ret_ty, rd);
         self.finish_gpr(m.d, dl, rd);
     }
@@ -3050,7 +3123,9 @@ impl X64Out {
             let node = f.nodes[m.n as usize];
             return match node.op {
                 pon_ssa::Op::Packet { kind: pon_ssa::Packet::Count(op), lane, .. } => self.emit_counts(is, ra, m, i, at, op, lane, node.ty),
-                _ => self.emit_sums(is, ra, m, i, at),
+                pon_ssa::Op::Packet { lane: Ty::U32, .. } => self.emit_sums(is, ra, m, i, at),
+                pon_ssa::Op::Packet { lane, .. } => self.emit_narrow_sums(is, ra, m, i, at, lane, node.ty),
+                _ => unreachable!(),
             };
         } else if let XOp::Packet(p) = is.x64_ops[m.enc as usize] {
             p

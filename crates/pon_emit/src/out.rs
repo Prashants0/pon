@@ -774,32 +774,19 @@ impl Out {
         let pon_ssa::Op::Packet { kind, lane, .. } = node.op else { unreachable!() };
         let float = lane.is_float();
         let wide = lane.bits() == 64;
+        if let Count(op) = kind && lane.size() == 1 { return self.count_bytes(is, ra, m, i, op, lane.is_signed()) }
+        if kind == Sum && pon_ssa::widens(lane, node.ty) { return self.widening_sum(is, ra, m, i, lane, node.ty) }
         if kind == Fill {
             let r = self.read(is, ra, m.b, i, if float { D31 } else { X16 });
             self.push(dup_lane(lane.size().ilog2(), float, V30, r));
         } else {
             let r = self.read(is, ra, if kind.stores() { m.b } else { m.a }, i, X16);
             self.push(0x3dc0001e | r << 5); // ldr q30
-            if m.enc != 0 {
-                self.push(0x6ea02bde); // uaddlp v30.2d, v30.4s
-                for k in 1..m.enc {
-                    self.push(0x3dc0001f | r << 5 | k << 10);
-                    self.push(0x6ea06bfe); // uadalp v30.2d, v31.4s
-                }
-            }
         }
         match kind {
             Fill | Copy => {}
-            Sum => self.push(if wide || m.enc != 0 { 0x5ef1bbde } else if node.ty.bits() == 64 { 0x6eb03bde } else { 0x4eb1bbde }),
+            Sum => self.push(if wide { 0x5ef1bbde } else { 0x4eb1bbde }),
             Min | Max => self.push(0x4eb0abde | ((kind == Min) as u32) << 16 | (!lane.is_signed() as u32) << 29),
-            Count(op) if lane == Ty::U8 => {
-                let r = self.read(is, ra, m.b, i, X16);
-                self.push(0x4e010c1f | r << 5); // dup v31.16b
-                self.push(0x6e3f8fde); // cmeq
-                if op == CmpOp::Ne { self.push(0x6e205bde) }
-                self.push(0x6e20bbde); // negate masks to ones
-                self.push(0x4e31bbde); // addv b30, v30.16b
-            }
             Count(op) => {
                 let r = self.read(is, ra, m.b, i, X16);
                 let log = lane.size().ilog2();
@@ -824,6 +811,56 @@ impl Out {
             self.push(if node.ty.bits() == 64 { 0x9e6603c0 } else { 0x1e2603c0 } | r);
             self.finish(m.d, l, r);
         }
+    }
+
+    /// The sum of the numbers in 16 bytes, or in `enc` times 16, in a wider type. A run is added up in lanes of twice the size,
+    /// which 8 packets cannot fill.
+    fn widening_sum(&mut self, is: &Isel, ra: &Ra, m: &Mi, i: u32, lane: Ty, out: Ty) {
+        let unsigned = (!lane.is_signed() as u32) << 29;
+        let mut log = lane.size().ilog2();
+        let r = self.read(is, ra, m.a, i, X16);
+        self.push(0x3dc0_001e | r << 5); // ldr q30
+        if m.enc != 0 {
+            self.push(0x4e20_2bde | unsigned | log << 22); // uaddlp v30, v30
+            for k in 1..m.enc {
+                self.push(0x3dc0_001f | r << 5 | k << 10); // ldr q31
+                self.push(0x4e20_6bfe | unsigned | log << 22); // uadalp v30, v31
+            }
+            log += 1;
+        }
+        // Now in one lane of twice the size, but two of 64 bits stay so.
+        self.push(if log == 3 { 0x5ef1_bbde } else { 0x4e30_3bde | unsigned | log << 22 }); // addp d30, v30.2d or uaddlv v30, v30
+        let (l, r) = self.target(is, ra, m.d, i);
+        let x = (out.bits() == 64) as u32;
+        self.push(match log {
+            0 if lane.is_signed() => 0x0e02_2fc0 | x << 30, // smov r, v30.h[0]
+            1 if lane.is_signed() && x == 1 => 0x4e04_2fc0, // smov x, v30.s[0]
+            _ => if x == 1 { FMOV_XD | 30 << 5 } else { FMOV_WS | 30 << 5 },
+        } | r);
+        self.finish(m.d, l, r);
+    }
+
+    /// How many of 16 bytes, or of `enc` times 16, are `op` to a number. For more than 16 also v24, v28 and v29 are free.
+    fn count_bytes(&mut self, is: &Isel, ra: &Ra, m: &Mi, i: u32, op: CmpOp, signed: bool) {
+        let (than, sum, mask) = if m.enc == 0 { (V31, V30, V30) } else { (29, 28, 24) };
+        let r = self.read(is, ra, m.b, i, X16);
+        self.push(dup_lane(0, false, than, r));
+        let r = self.read(is, ra, m.a, i, X16);
+        for k in 0..m.enc.max(1) {
+            let d = if k == 0 { sum } else { mask };
+            self.push(0x3dc0_0000 | k << 10 | r << 5 | d);
+            let (word, flip) = match op { CmpOp::Eq | CmpOp::Ne => (0x6e20_8c00, false), CmpOp::Gt => (0x4e20_3400, false), CmpOp::Ge => (0x4e20_3c00, false), CmpOp::Lt => (0x4e20_3400, true), CmpOp::Le => (0x4e20_3c00, true) };
+            let unsigned = (!signed && !matches!(op, CmpOp::Eq | CmpOp::Ne)) as u32;
+            let (x, y) = if flip { (than, d) } else { (d, than) };
+            self.push(word | unsigned << 29 | y << 16 | x << 5 | d);
+            if op == CmpOp::Ne { self.push(0x6e20_5800 | d << 5 | d); } // mvn
+            if k != 0 { self.push(lane_op(pon_ssa::Lane::Add, 0, false, sum, sum, d)); }
+        }
+        self.push(0x6e20_b800 | sum << 5 | sum); // negate masks to ones
+        self.push(0x4e31_b800 | sum << 5 | sum); // addv b, v.16b: at most 64
+        let (l, r) = self.target(is, ra, m.d, i);
+        self.push(FMOV_WS | sum << 5 | r);
+        self.finish(m.d, l, r);
     }
 
     fn op(&mut self, is: &Isel, ra: &Ra, m: &Mi, i: u32) {
