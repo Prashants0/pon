@@ -6,6 +6,14 @@ use common::*;
 
 // Not a counted array, so that two branches can add tables without a conflict.
 const FILES: &[(&str, &str)] = &[
+    ("own_first", include_str!("features/own_first.txt")),
+    ("projections", include_str!("features/projections.txt")),
+    ("let_go", include_str!("features/let_go.txt")),
+    ("said_twice", include_str!("features/said_twice.txt")),
+    ("own_in_lists", include_str!("features/own_in_lists.txt")),
+    ("well_formed", include_str!("features/well_formed.txt")),
+    ("asks_more", include_str!("features/asks_more.txt")),
+    ("discarded", include_str!("features/discarded.txt")),
     ("demands", include_str!("features/demands.txt")),
     ("fail_closed", include_str!("features/fail_closed.txt")),
     ("named_places", include_str!("features/named_places.txt")),
@@ -79,6 +87,7 @@ const FILES: &[(&str, &str)] = &[
     ("labels", include_str!("features/labels.txt")),
     ("drops", include_str!("features/drops.txt")),
     ("drops_library", include_str!("features/drops_library.txt")),
+    ("casts_named", include_str!("features/casts_named.txt")),
     ("casts_open", include_str!("features/casts_open.txt")),
     ("constants_trait", include_str!("features/constants_trait.txt")),
     ("const_fn", include_str!("features/const_fn.txt")),
@@ -132,6 +141,7 @@ const FILES: &[(&str, &str)] = &[
     ("sizes_in_headers", include_str!("features/sizes_in_headers.txt")),
     ("kept_for_ever", include_str!("features/kept_for_ever.txt")),
     ("threads", include_str!("features/threads.txt")),
+    ("functions_in_arms", include_str!("features/functions_in_arms.txt")),
 ];
 
 #[test]
@@ -147,15 +157,21 @@ fn quick_math() {
     assert_eq!(disagreements("math", include_str!("features/math.txt")), 0);
 }
 
+/// As much as the compiler gives its threads.
+const STACK: usize = 8 << 20;
 #[test]
 fn features_agree_with_rustc() {
     let next = std::sync::atomic::AtomicUsize::new(0);
     let some = || {
         let mut wrong = 0;
-        while let Some((name, text)) = FILES.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)) { wrong += disagreements(name, text) }
+        while let Some((name, text)) = FILES.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)) {
+            // ONLY=modules looks at one table.
+            if std::env::var("ONLY").is_ok_and(|o| o != *name) { continue }
+            wrong += disagreements(name, text)
+        }
         wrong
     };
-    let wrong: u32 = std::thread::scope(|s| [s.spawn(some), s.spawn(some), s.spawn(some)].map(|t| t.join().unwrap()).iter().sum());
+    let wrong: u32 = std::thread::scope(|s| [(); 3].map(|_| std::thread::Builder::new().stack_size(STACK).spawn_scoped(s, some).unwrap()).map(|t| t.join().unwrap()).iter().sum());
     assert_eq!(wrong, 0);
 }
 fn disagreements(name: &str, text: &str) -> u32 {
@@ -231,6 +247,18 @@ fn durations() {
 fn commands() {
     assert!(have_rustc());
     assert_eq!(disagreements("commands", include_str!("features/commands.txt")), 0);
+}
+
+#[test]
+fn borrow() {
+    assert!(have_rustc());
+    assert_eq!(disagreements("borrow", include_str!("features/borrow.txt")), 0);
+}
+
+#[test]
+fn str_slice_vec() {
+    assert!(have_rustc());
+    assert_eq!(disagreements("str_slice_vec", include_str!("features/str_slice_vec.txt")), 0);
 }
 
 #[test]

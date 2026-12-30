@@ -198,7 +198,6 @@ fn unsupported_refusals_give_help() {
         ("fn f(#[allow(unused)] x: i32) {}", "move `#[allow(..)]` to the enclosing function"),
         ("struct S { #[inline] a: i32 }", "other attributes have no replacement"),
         ("#[derive(Serialize)] struct S(i32);", "write an `impl` by hand"),
-        ("use std::borrow::Cow; fn f(c: Cow<str>) { let _ = c; }", "use an owned `String`"),
         ("fn f() -> u32 { unsafe { std::mem::transmute(1.0f32) } }", "`to_bits`"),
         ("use std::net::Ipv4Addr; fn f() { let _ = Ipv4Addr::LOCALHOST; }", "no replacement"),
         ("use std::pin::Pin; fn f() {}", "Pon has no `Pin`"),
@@ -225,7 +224,7 @@ fn unsupported_refusals_give_help() {
         ("mod a { pub(in crate::a) fn f() {} }", "use `pub`, `pub(crate)`, `pub(super)`, or leave it private"),
         ("fn f(a:i32,b:i32,c:i32,d:i32,e:i32,g:i32,h:i32,i:i32,j:i32) {}", "group some parameters in a struct or tuple"),
         ("struct S<T>(T); impl S<i32> { fn f(&self) {} } impl S<u64> { fn f(&self) {} }", "give them different names or define a trait"),
-        ("trait X { fn y(&self); } impl X for fn(i32) -> i32 { fn y(&self) {} }", "wrap the function pointer in a tuple struct"),
+        ("trait X { fn y(&self); } impl<'a> X for fn(&'a i32) -> i32 { fn y(&self) {} }", "wrap the function pointer in a tuple struct"),
         ("const A: [i32; 2] = [1, 2]; fn f(x: [i32; 2]) { match x { A => {}, _ => {} } }", "bind a variable and compare in a guard"),
     ] {
         let d = compile(src).err().unwrap_or_else(|| panic!("accepted {src}"));

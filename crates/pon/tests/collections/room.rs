@@ -26,4 +26,17 @@ fn main() {
     let mut e: Vec<[u64; 0]> = Vec::with_capacity(usize::MAX); e.push([]); println!("{}", e.len());
     let mut h: BinaryHeap<Q> = BinaryHeap::with_capacity(usize::MAX); h.push(Q); h.reserve(usize::MAX - 1); println!("{}", h.len());
     drop(v); println!(); drop(w); println!(); drop(t); println!(); drop(o); println!(); drop(a); println!(); drop(u); println!(); drop(h); println!();
+    large::<1>(); large::<2>(); large::<1024>(); large::<1025>();
+}
+/// Room for the first one is made for more of them if they are small. How often the iterator is asked shows it.
+struct Few(usize);
+impl Iterator for Few { type Item = u8; fn next(&mut self) -> Option<u8> { if self.0 == 0 { return None } self.0 -= 1; Some(1) } fn size_hint(&self) -> (usize, Option<usize>) { print!("h"); (0, None) } }
+fn large<const N: usize>() {
+    for n in 0..10 {
+        let mut v: Vec<[u8; N]> = Few(n).map(|x| [x; N]).collect(); print!(" {}", v.len());
+        v.extend(Few(9).map(|x| [x; N])); println!(" {}", v.len());
+        let mut v: Vec<[u8; N]> = Vec::new(); for _ in 0..n { v.push([2; N]) }
+        v.extend(Few(9).map(|x| [x; N])); print!(" {}", v.len());
+        let mut v: Vec<[u8; N]> = Vec::new(); v.resize(n, [3; N]); v.extend(Few(9).map(|x| [x; N])); println!(" {}", v.len());
+    }
 }

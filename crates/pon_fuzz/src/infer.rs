@@ -143,8 +143,12 @@ impl Infer<'_> {
     fn need(&mut self, t: usize) {
         let r = self.root(t);
         if self.known[r].is_none() && self.force.is_none() {
-            self.force = (0..self.lits.len()).rev().find(|&i| self.root(self.lits[i].0) == r);
+            self.force = (0..self.lits.len()).rev().find(|&i| self.leaves(self.lits[i].0, r));
         }
+    }
+    /// Whether the type `a` is `r`, or has it as a part, as `Err(x)` has that of the `Ok` it isn't.
+    fn leaves(&self, a: usize, r: usize) -> bool {
+        self.root(a) == r || self.made(a).is_some_and(|(_, x)| x.iter().any(|x| self.leaves(*x, r)))
     }
     /// The same where a number literal is known well enough.
     fn need_kind(&mut self, t: usize) {
@@ -443,7 +447,7 @@ impl Infer<'_> {
     }
     fn method(&mut self, name: &str, args: &[Expr]) -> Option<usize> {
         // `5.to_string()` is fine.
-        let of = if name == "to_string" { self.expr(&args[0]) } else { self.receiver(&args[0]) };
+        let of = if name == "to_string" { self.expr(&args[0]).inspect(|x| self.need_kind(*x)) } else { self.receiver(&args[0]) };
         if let Some(x) = of.and_then(|of| self.choice(name, of, args)) {
             return x;
         }
@@ -461,6 +465,10 @@ impl Infer<'_> {
                 ("join", _) => {}
                 _ => self.is(x, Ty::Usize),
             }
+        }
+        if let ("concat" | "join", Some(t)) = (name, item) {
+            // What comes out depends on the elements.
+            self.need(t);
         }
         // Without elements the receiver is text or a scalar.
         let t = match (name, item) {

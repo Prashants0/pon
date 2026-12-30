@@ -402,3 +402,99 @@ fn f() -> i32 { match Some(3) { Some(A) => 4, _ => 5 } }
 fn f() -> i32 { 4 }
 //@
 fn main() {}
+//#
+use m::*;
+//|
+use n::*;
+//|
+use m::{A, K, C, X, f};
+//|
+use n::{A, K, C, X, f};
+//|
+use m::{A, K, C}; use n::{X, f};
+//|
+use n::{A, K}; use m::{C, X, f};
+//|
+use m::*; use n::A;
+//|
+use m::*; use n::K;
+//|
+use m::*; use n::*;
+//|
+use m::*; type A = u8;
+//|
+use m::*; type A = i32;
+//|
+use m::*; type Q = i32;
+//|
+use m::*; fn f() -> i32 { 100 }
+//|
+use m::*; struct Box;
+//|
+use m::*; type A = i64; impl m::K for i64 {}
+//|
+use m::*; use n::C as D; use n::X as Y;
+//|
+use m::{A as A, K, X, C as C}; use n::f;
+//|
+use m::{K as _, A, X, C, f};
+//|
+use n::{K as _}; use m::{A, X, C, f};
+//@
+
+//|
+type Zz = i32;
+//|
+type Zz = u8;
+type Yy = Zz;
+//|
+type Iterator = i32;
+//|
+type Some = u8;
+//|
+fn drop(_: i32) {}
+//|
+struct Box<T>(T);
+impl<T> Box<T> { fn new(_: T) -> Box<T> { loop {} } }
+//|
+use std::rc::Rc as Box;
+//|
+type Box<T> = std::rc::Rc<T>;
+//|
+trait ToString { fn to_string(&self) -> i32 { 5 } }
+impl ToString for i32 {}
+//@
+mod m { pub type A = i32; pub trait K { fn k(&self) -> i32 { 1 } } impl K for i32 {} pub const C: usize = 2; pub struct X(pub i32); impl X { pub fn g(&self) -> i32 { self.0 } } pub fn f() -> i32 { 5 } }
+//|
+mod m { type Own = i32;  pub type A = i32; pub trait K { fn k(&self) -> i32 { 1 } } impl K for i32 {} pub const C: usize = 2; pub struct X(pub i32); impl X { pub fn g(&self) -> i32 { self.0 } } pub fn f() -> i32 { 5 } }
+//|
+mod m { pub type A = i64; pub trait K { fn k(&self) -> i32 { 1 } } impl K for i32 {} pub const C: usize = 2; pub struct X(pub i32); impl X { pub fn g(&self) -> i32 { self.0 } } pub fn f() -> i32 { 5 } }
+//|
+mod m { pub type Box = i32;  pub type A = i32; pub trait K { fn k(&self) -> i32 { 1 } } impl K for i32 {} pub const C: usize = 2; pub struct X(pub i32); impl X { pub fn g(&self) -> i32 { self.0 } } pub fn f() -> i32 { 5 } }
+//|
+mod m { type Own = u8; pub fn zz() -> Own { 1 }  pub type A = i32; pub trait K { fn k(&self) -> i32 { 1 } } impl K for i32 {} pub const C: usize = 2; pub struct X(pub i32); impl X { pub fn g(&self) -> i32 { self.0 } } pub fn f() -> i32 { 5 } }
+//|
+mod m { pub type A = i32; pub trait K { fn k(&self) -> i32 { 1 } } impl K for i32 {} pub const C: usize = 2; pub struct X(pub i32); impl X { pub fn g(&self) -> i32 { let b = Box::new(self.0); *b } } pub fn f() -> i32 { 5 } }
+//@
+mod n { pub type A = u8; pub trait K { fn k(&self) -> i32 { 2 } } impl K for i32 {} impl K for u8 {} pub const C: usize = 4; pub struct X(pub u8); impl X { pub fn g(&self) -> i32 { 70 } } pub fn f() -> i32 { 6 } }
+//|
+mod n { pub mod o { pub type A = u8; }  pub type A = u8; pub trait K { fn k(&self) -> i32 { 2 } } impl K for i32 {} impl K for u8 {} pub const C: usize = 4; pub struct X(pub u8); impl X { pub fn g(&self) -> i32 { 70 } } pub fn f() -> i32 { 6 } }
+//|
+mod n { pub type A = u8; pub trait K { fn k(&self) -> i32 { 2 } } impl K for i32 {} impl K for u8 {} pub const C: usize = K2; const K2: usize = 5; pub struct X(pub u8); impl X { pub fn g(&self) -> i32 { 70 } } pub fn f() -> i32 { 6 } }
+//@
+trait Sz { fn sz(&self) -> i32; }
+impl Sz for i32 { fn sz(&self) -> i32 { 4 } }
+impl Sz for u8 { fn sz(&self) -> i32 { 1 } }
+impl Sz for i64 { fn sz(&self) -> i32 { 8 } }
+impl Sz for X { fn sz(&self) -> i32 { 30 } }
+struct H { a: A, x: X }
+trait T { fn t(&self) -> i32; }
+impl T for A { fn t(&self) -> i32 { 9 } }
+impl T for X { fn t(&self) -> i32 { 8 } }
+fn mk() -> H { H { a: 1, x: X(2) } }
+fn use1() -> i32 { let h = mk(); h.x.g() + h.a.sz() }
+fn use2() -> [u8; C] { [0; C] }
+fn use3() -> i32 { let y: A = 3; y.k() }
+fn all<Q: T>(q: Q) -> i32 { q.t() }
+fn boxed() -> i32 { let b = Box::new(7); let s = 5i32.to_string(); drop(3); *b + s.len() as i32 }
+fn main() { println!("{} {} {} {} {} {}", boxed(), use1(), use2().len(), use3(), all(mk().a), all(mk().x) + f()); }

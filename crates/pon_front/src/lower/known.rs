@@ -235,9 +235,10 @@ impl Lower<'_, '_, '_> {
     }
     pub(super) fn order_fields(&mut self, a: Place, b: Place, t: Tv, total: bool, out: Local, done: Label) {
         let tag = self.shape(t).tag;
-        // Deriving both traits makes partial_cmp delegate to cmp.
+        // Deriving both traits makes partial_cmp delegate to cmp only when there are no type parameters.
         let total = total || self.tt.as_struct(t).is_some_and(|s| matches!(self.sigs.signature(s.sym),
-            Some(Sig::Struct(d)) if d.derives & Known::Ord.bit() != 0 && d.derives & Known::PartialOrd.bit() != 0));
+            Some(Sig::Struct(d)) if d.derives & Known::Ord.bit() != 0 && d.derives & Known::PartialOrd.bit() != 0
+                && d.generics.as_ref().is_none_or(|g| g.types.len() == g.numbers.len())));
         if tag != Ty::Unit {
             // Only non-monotone discriminants need the conversion, which may branch.
             let of = self.tt.as_struct(t).map_or(Ty::I64, |s| if machine(self.tt.numbers_of(s)).is_signed() { Ty::I64 } else { Ty::U64 });
@@ -499,6 +500,13 @@ impl Lower<'_, '_, '_> {
                 let v = self.constant(Ty::Usize, size);
                 self.finish(v, to)
             }
+            special::ON_PANIC => {
+                if self.cleanup && !self.dead {
+                    let list = self.p.extra[n.b as usize..][..n.c as usize].to_vec();
+                    self.on_panic(&list);
+                }
+                self.finish(NO_VALUE, unit(to))
+            }
             special::COPY => {
                 let t = self.c.ty(n.a);
                 let held = self.number(arg(self, 0), self.flags(arg(self, 1)));
@@ -546,11 +554,11 @@ impl Lower<'_, '_, '_> {
                 if let Some(len) = len { self.set_word(p, 1, len) }
                 self.hand(p, t, to, true)
             }
-            special::READ => {
+            special::READ | special::PEEK => {
                 let t = self.c.ty(id);
                 let at = self.number(arg(self, 0), 0);
                 let at = self.take(at);
-                self.hand(Place::Val(at, 0), t, to, true)
+                self.hand(Place::Val(at, 0), t, to, n.op == special::READ)
             }
             special::WRITE => {
                 let (at, a) = (arg(self, 0), arg(self, 1));
@@ -580,19 +588,5 @@ impl Lower<'_, '_, '_> {
     }
 
     /// What the library asks while code is made: `special::LOUD` and what follows it.
-    pub(super) fn known_now(&self, n: Node) -> bool {
-        let t = self.c.vars.settle(self.c.ty(n.a));
-        match n.op {
-            special::LOUD => self.tt.observable_drop(&self.c.vars, t),
-            special::UNWINDS => self.cleanup,
-            special::CAREFUL => [Known::Clone, Known::PartialEq, Known::PartialOrd, Known::Ord].iter().any(|k| self.tt.custom(&self.c.vars, t, *k))
-                || self.tt.any(&self.c.vars, t, &|t| self.tt.as_struct(t).is_some_and(|s| crate::is_std(s.sym) && self.tt.sigs.name(s.sym) == "RefCell")),
-            _ => {
-                let &[from, to] = self.tt.parts(t, Kind::Tuple) else { return false };
-                let Some(from) = self.tt.collected_from(from) else { return false };
-                let (from, to) = (self.layout(self.c.vars.settle(from)), self.layout(self.c.vars.settle(to)));
-                from.size >= to.size && to.size > 0 && from.align >= to.align
-            }
-        }
-    }
+    pub(super) fn known_now(&self, n: Node) -> bool { self.tt.answer(&self.c.vars, n.op, self.c.vars.settle(self.c.ty(n.a))) }
 }

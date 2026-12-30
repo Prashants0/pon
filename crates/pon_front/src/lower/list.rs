@@ -94,7 +94,7 @@ impl Lower<'_, '_, '_> {
             let at = self.new_place(elem, false);
             self.expr_into(n.a, at, elem);
             self.own(at, elem);
-            Item::Big(Gift { at, t: elem, forget: false, flight: false })
+            Item::Big(Gift { at, t: elem, forget: false, flight: false, moved_id: NONE })
         };
         let count = self.expr(n.b, To::Value);
         let size = self.constant(Ty::Usize, e.size);
@@ -400,6 +400,7 @@ impl Lower<'_, '_, '_> {
         // A panic is reported where the name of the method stands.
         let at = self.p.extra[n.b as usize - NAME + 2];
         match n.op {
+            method::AS_STR | method::AS_SLICE if to == To::Nowhere => { self.view(n.a); NO_VALUE }
             _ if self.tt.is_compound(t) && n.op != method::CLONE => return self.holder_method(id, n, to),
             _ if Self::gives_holder(n.op) => return self.search(id, n, to),
             method::CHECKED_ADD..=method::MAX => return self.int_method(id, n, to),
@@ -508,7 +509,7 @@ impl Lower<'_, '_, '_> {
                     let at = self.new_place(elem, false);
                     self.expr_into(args[1], at, elem);
                     self.own(at, elem);
-                    Item::Big(Gift { at, t: elem, forget: false, flight: false })
+                    Item::Big(Gift { at, t: elem, forget: false, flight: false, moved_id: NONE })
                 };
                 self.truncate(p, n, elem);
                 // Now it is no longer than that.
@@ -750,7 +751,7 @@ impl Lower<'_, '_, '_> {
                     let at = self.new_place(elem, false);
                     self.expr_into(args[0], at, elem);
                     self.own(at, elem);
-                    Item::Big(Gift { at, t: elem, forget: false, flight: false })
+                    Item::Big(Gift { at, t: elem, forget: false, flight: false, moved_id: NONE })
                 };
                 if e.size == 0 && self.copies(elem) { return NO_VALUE }
                 self.put_copies(value, v.at, Held::Num(0), len, (e, elem), Copies::Instead);
@@ -825,7 +826,7 @@ impl Lower<'_, '_, '_> {
             return Item::Scalar(if elem == UNIT { Held::Now(v) } else { self.keep_as(v, machine(elem)) });
         }
         let p = self.place(id, false);
-        Item::Big(Gift { at: self.stable(p, CF), t: elem, forget: false, flight: false })
+        Item::Big(Gift { at: self.stable(p, CF), t: elem, forget: false, flight: false, moved_id: NONE })
     }
     /// Exchange two values of the same type, which may be at the same place.
     fn swap(&mut self, a: Place, b: Place, t: Tv) {
@@ -1110,6 +1111,7 @@ impl Lower<'_, '_, '_> {
         let zero = self.constant(Ty::Usize, 0);
         self.emit(Inst::Set(i, zero));
         let (head, body, next, exit) = (self.label(), self.label(), self.label(), self.label());
+        if self.cuts.is_some() { self.loop_header_cuts(n.c, None) }
         self.jump(head);
         self.depth += 1;
         self.place_label(head);
@@ -1157,6 +1159,7 @@ impl Lower<'_, '_, '_> {
             None => Place::Zero,
         };
         let (head, body, on, exit) = (self.label(), self.label(), self.label(), self.label());
+        if self.cuts.is_some() { self.loop_header_cuts(n.c, None) }
         self.jump(head);
         self.depth += 1;
         self.place_label(head);
@@ -1173,13 +1176,14 @@ impl Lower<'_, '_, '_> {
         self.step(next);
         let (base, floor) = self.scope();
         self.loops.push(LoopTo { exit, next: on, to: To::Nowhere, base });
-        if !by_copy { self.own(var, elem) }
+        if !by_copy { if let Some(d) = decl { self.own_decl(d, var, elem) } else { self.own(var, elem) } }
         self.expr(n.c, To::Nowhere);
         self.unwind(base);
         self.floor = floor;
         self.loops.pop();
         self.jump(on);
         self.place_label(on);
+        if self.cuts.is_some() && !self.dead { self.carry(exit) }
         self.jump(head);
         self.depth -= 1;
         self.place_label(exit);
@@ -1207,6 +1211,7 @@ impl Lower<'_, '_, '_> {
         let closed = r.op == range::CLOSED;
         let (x, y) = (self.take(a), self.take(b));
         let cond = self.emit(Inst::Cmp { op: if closed { CmpOp::Le } else { CmpOp::Lt }, ty, a: x, b: y });
+        if self.cuts.is_some() { self.loop_header_cuts(n.c, None) }
         self.end(Term::Branch { cond, then: start, els: exit });
         self.place_label(start);
         // Both ends as numbers that are in it.
@@ -1281,6 +1286,7 @@ impl Lower<'_, '_, '_> {
         let count = (h.enumerate && first.is_some()).then(|| self.new_local(Ty::Usize));
         if let Some(c) = count { self.emit(Inst::Set(c, zero)); }
         let (head, body, next, exit) = (self.label(), self.label(), self.label(), self.label());
+        if self.cuts.is_some() { self.loop_header_cuts(n.c, None) }
         self.jump(head);
         self.depth += 1;
         self.place_label(head);

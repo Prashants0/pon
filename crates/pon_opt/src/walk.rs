@@ -209,6 +209,8 @@ struct Walk<'f> {
     /// Block being built.
     cur: Vec<Value>,
     at: usize,
+    /// The state in which a panic of the block at hand leaves, if it has a Landing.
+    pad: Option<Mark>,
     /// Appears in a comparison whose result is known somewhere.
     compared: Vec<bool>,
     preds: Preds,
@@ -323,7 +325,7 @@ pub fn walk(f: &mut Func, lent: &[Lent], use_ranges: bool, use_memory: bool) -> 
         undo: std::mem::take(&mut buf.undo), heads: std::mem::take(&mut buf.heads),
         entries: std::mem::take(&mut buf.entries),
         const_heads: std::mem::take(&mut buf.const_heads), const_next: std::mem::take(&mut buf.const_next),
-        consts: vec![], cur: std::mem::take(&mut buf.cur), at: 0,
+        consts: vec![], cur: std::mem::take(&mut buf.cur), at: 0, pad: None,
         compared: std::mem::take(&mut buf.compared), preds, dom,
         home: std::mem::take(&mut buf.home), base: std::mem::take(&mut buf.base),
         incoming: std::mem::take(&mut buf.incoming), live: std::mem::take(&mut buf.live),
@@ -362,6 +364,9 @@ impl Walk<'_> {
         let mut folded = false;
         // Open blocks: (state before it, next child).
         stack.clear();
+        // Of those that end with a Landing, where they are in `stack`, the state for a panic, the block that follows
+        // without one, and whether that is still to come.
+        let mut pads: Vec<(usize, Mark, u32, bool)> = vec![];
         let mut next = 0;
         loop {
             if next != NONE {
@@ -372,14 +377,30 @@ impl Walk<'_> {
                     self.live[b] = true;
                 }
                 if self.live[b] {
+                    self.pad = None;
                     folded |= self.block(b);
+                    if let Some(pad) = self.pad.take() {
+                        let Term::Branch { els, .. } = &self.f.blocks[b].term else { unreachable!("it has a Landing") };
+                        let els = els.to.0;
+                        let own = self.dom.idom[els as usize] == b as u32 && self.preds.of(els as usize).len() == 1;
+                        pads.push((stack.len(), pad, els, own));
+                    }
                     stack.push((mark, self.dom.first_child[b]));
                 } else {
                     // So is everything it dominates.
                     folded = true;
                 }
             }
+            let depth = stack.len();
+            // What a panic leads to knows nothing of what the instruction would have done. It comes last.
+            if let Some(&mut (at, pad, els, ref mut first)) = pads.last_mut() && at + 1 == depth {
+                if std::mem::replace(first, false) { next = els; continue }
+                self.leave(pad);
+            }
             let Some(top) = stack.last_mut() else { return folded };
+            if top.1 != NONE && let Some(&(at, .., els, _)) = pads.last() && at + 1 == depth && top.1 == els && self.preds.of(els as usize).len() == 1 {
+                top.1 = self.dom.next_child[els as usize];
+            }
             if top.1 != NONE {
                 next = top.1;
                 top.1 = self.dom.next_child[next as usize];
@@ -387,6 +408,7 @@ impl Walk<'_> {
             }
             let mark = top.0;
             stack.pop();
+            if pads.last().is_some_and(|p| p.0 == stack.len()) { pads.pop(); }
             self.leave(mark);
             next = NONE;
         }
@@ -418,6 +440,7 @@ impl Walk<'_> {
         // Reuse the previous block's input as the next output.
         let mut nodes = std::mem::take(&mut self.f.blocks[b].nodes);
         self.cur.reserve(nodes.len());
+        let lands = pon_ir::cleanup() && matches!(self.f.blocks[b].term, Term::Branch { cond, .. } if matches!(self.f.node(cond).op, Op::CallC { f: pon_ir::CFn::Landing, .. }));
         for &v in &nodes {
             let Node { mut op, ty } = self.f.nodes[v.0 as usize];
             match op {
@@ -428,6 +451,13 @@ impl Walk<'_> {
                     self.f.pool = pool;
                 }
                 _ => map_operands(&mut op, &mut [], |x| self.arg(x)),
+            }
+            if lands && self.pad.is_none() && op.can_panic(ty) {
+                if op.writes() { self.effects(op) }
+                let mut term = std::mem::replace(&mut self.f.blocks[b].term, Term::Unreachable);
+                if let Term::Branch { then, .. } = &mut term { self.pass(then) }
+                self.f.blocks[b].term = term;
+                self.pad = Some(self.mark());
             }
             self.rep[v.0 as usize] = match op {
                 Op::Load { addr, off } => self.load(v, addr, off, ty),
@@ -463,6 +493,7 @@ impl Walk<'_> {
             Term::Branch { cond, then, els } => {
                 let c = *cond;
                 for (e, truth) in [(then, true), (els, false)] {
+                    if truth && self.pad.is_some() { continue }
                     if e.args.is_empty() { self.live[e.to.0 as usize] = true; continue }
                     let mark = self.mark();
                     self.assume(c, truth, 0);
@@ -1044,7 +1075,7 @@ impl Walk<'_> {
                 }
             }
             // Which function it is has turned out.
-            Op::CallAt { args } if let Some(Op::FnAddr(callee)) = self.f.args(args).last().map(|&a| self.op(a)) => Op::Call { caller: pon_ssa::Loc { func: self.f.sym, pos: Default::default() }, callee, args: Args { len: args.len - 1, ..args } },
+            Op::CallAt { args } if let Some(Op::FnAddr(callee)) = self.f.args(args).last().map(|&a| self.op(a)) => Op::Call { caller: pon_ssa::Loc { func: self.f.sym, pos: pon_ir::Pos::LIBRARY }, callee, args: Args { len: args.len - 1, ..args } },
             Op::CallC { f, args } if f.is_pure() => {
                 let consts: Option<Vec<u64>> = self.f.args(args).iter().map(|&a| if let Op::Const(c) = self.op(a) { Some(c) } else { None }).collect();
                 if let Some(r) = consts.and_then(|c| interp::pure(f, &c)) { return self.constant(ty, r, None) }

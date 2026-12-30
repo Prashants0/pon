@@ -71,7 +71,7 @@ impl<T> RawMut<T> {
     pub unsafe fn copy_from_nonoverlapping(self, from: RawConst<T>, n: usize) { memcpy(self.at, from.at, n * weight::<T>()) }
     pub unsafe fn drop_in_place(self) { let_go::<T>(self.at) }
 }
-fn fetch<T>(at: usize) -> T { if weight::<T>() == 0 { there::<T>() } else { read(at) } }
+fn fetch<T>(at: usize) -> T { if weight::<T>() == 0 { there::<T>() } else { peek(at) } }
 fn put<T>(at: usize, x: T) { if weight::<T>() == 0 { forget(x) } else { write(at, x) } }
 fn let_go<T>(at: usize) { if weight::<T>() == 0 { drop(there::<T>()) } else { dropped::<T>(at, 1) } }
 pub const fn null<T>() -> RawConst<T> { RawConst { at: 0, marker: PhantomData } }
@@ -202,7 +202,7 @@ impl String { pub unsafe fn from_utf8_unchecked(bytes: Vec<u8>) -> String { let 
 impl<T> Option<T> { pub unsafe fn unwrap_unchecked(self) -> T { self.unwrap() } }
 impl<T, E> Result<T, E> { pub unsafe fn unwrap_unchecked(self) -> T { match self { Ok(x) => x, Err(_) => panic!("unwrap_unchecked on an `Err` value") } } }
 pub fn black_box<T>(x: T) -> T { x }
-pub fn spin_loop() {}
+pub fn spin_loop() { atomic_compiler_fence(5) }
 
 /// What is in these two never goes away by itself: see `Types::never_drops`.
 pub struct ManuallyDrop<T> { own: T }

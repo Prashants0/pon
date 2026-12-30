@@ -60,3 +60,30 @@ unknown-trait | struct P; impl Display for P {} fn main() {}
 unsafe-impl | struct P; impl Send for P {} fn main() {}
 missing-item | struct P; impl Drop for P {} fn main() {}
 unknown-trait | struct P; impl Read for P {} fn main() {}
+// Matching partially moved value with wildcard and guard (wc05).
+ok | struct D(i32); fn f(k: i32) { let v = (D(1), D(2)); let (a, _) = v; print!("a{} ", a.0); match v { (_, _) if k == 0 => println!("guard"), _ => println!("other") } } fn main() { f(0); f(1); }
+ok | struct D(i32); fn f(k: i32) { let v = [D(1), D(2), D(3)]; let [_, x, _] = v; match v { [a, _, _] if k == 0 => println!("g{}", a.0), [_, _, b] => println!("o{}", b.0) } println!("x{}", x.0); } fn main() { f(0); f(1); }
+assign-while-borrowed | fn main() { let mut v = (1, 2); match v { (x, _) if { v.0 = 9; x == 1 } => println!("{x}"), _ => {} } }
+use-after-move | struct D(i32); fn main() { let v = (Some(D(1)), D(2)); let (a, _) = v; match v { (Some(_), _) if a.is_some() => {}, _ => {} } }
+// Match guards cannot mutate places tested by other arms or rebind tested references (bx01, bx02).
+assign-while-borrowed | fn main() { let mut x = 1; match x { 0 => (), _ if { x = 2; false } => (), _ => (), } }
+assign-while-borrowed | fn main() { let mut x = (1, 2); match x { (_, _) if { x.0 = 9; false } => (), (0, _) => (), _ => (), } }
+ok | fn main() { let mut x = (1, 2); match x { (0, _) => (), (_, _) if { x.1 = 9; false } => (), _ => (), } println!("{}", x.1); }
+ok | fn main() { let mut x = 1; match x { _ if { x = 2; false } => (), _ => (), } println!("{x}"); }
+assign-while-borrowed | fn main() { let a = 1; let b = 2; let mut x = &a; match x { &0 if { x = &b; false } => (), _ => (), } }
+assign-while-borrowed | fn main() { let a = 1; let b = 2; let mut x = &a; match x { &v if { x = &b; v == 0 } => (), _ => (), } }
+ok | fn main() { let a = 1; let b = 2; let mut x = &a; match x { &_ if { x = &b; false } => (), _ => (), } println!("{}", *x); }
+ok | fn main() { let a = 1; let b = 2; let mut x = (&a, &a); match x { (_, &0) if { x.0 = &b; false } => (), _ => (), } println!("{}", *x.0); }
+// Or-pattern match guards may run more than once (bx09).
+use-after-move | fn main() { let y = Some(String::from("hi")); match 1 { 1 | 2 if match y { Some(z) => { drop(z); false }, _ => false } => (), _ => (), } }
+use-after-move | fn main() { let y = String::from("hi"); match (1, 2) { (1 | 2, 3) if { drop(y); false } => (), _ => (), } }
+use-after-move | fn main() { let y = String::from("hi"); match 1 { 1 | 2 if { drop(y); true } => (), _ => (), } }
+ok | fn main() { let mut y = String::from("hi"); match 1 { 1 | 2 if { drop(y); y = String::from("ok"); false } => (), _ => (), } println!("{y}"); }
+ok | fn main() { let y = String::from("hi"); match 1 { 1 if { drop(y); false } => (), _ => (), } }
+// Shallow guard borrow allows moving a discriminant-tested value when unused later (bx03).
+ok | fn main() { let x = Some(String::from("hi")); match x { Some(_) if { drop(x); false } => println!("a"), _ => println!("b"), } }
+ok | fn main() { let x = (Some(String::from("hi")), Some(String::from("lo"))); match x { (Some(_), _) if { drop(x.0); false } => println!("a"), (_, Some(_)) => println!("b"), _ => (), } }
+assign-while-borrowed | fn main() { let mut x = Some(String::from("hi")); match x { Some(_) if { x = None; false } => (), _ => (), } }
+borrow-conflict | fn main() { let mut x = Some(String::from("hi")); match x { Some(_) if { let _r = &mut x; false } => (), _ => (), } }
+use-after-move | fn main() { let x = Some(String::from("hi")); match x { Some(ref s) if { drop(x); s.is_empty() } => (), _ => (), } }
+use-after-move | fn main() { let x = Some(String::from("hi")); match x { Some(_) if { drop(x); false } => (), Some(y) => drop(y), None => (), } }

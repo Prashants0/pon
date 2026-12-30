@@ -8,7 +8,7 @@ pub fn landings(f: &Func) -> Result<(), String> {
     for (b, bl) in f.blocks.iter().enumerate() {
         let ends = matches!(bl.term, Term::Branch { cond, .. } if landing(cond));
         if bl.nodes.iter().filter(|&&v| landing(v)).count() != ends as usize { return Err(format!("b{b}: a Landing that does not end its block")) }
-        if ends && bl.nodes.iter().filter(|&&v| f.node(v).op.can_panic(f.ty(v))).count() > 1 { return Err(format!("b{b}: an instruction with the Landing of another")) }
+        if ends && bl.nodes.iter().filter(|&&v| f.panics(v)).count() > 1 { return Err(format!("b{b}: an instruction with the Landing of another")) }
     }
     Ok(())
 }

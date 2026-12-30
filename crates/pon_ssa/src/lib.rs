@@ -197,6 +197,14 @@ pub struct Func {
     pub tables: Vec<Arc<Table>>,
 }
 impl Func {
+    /// Can this leave the function by a panic? A division by a number that is known cannot, but by 0, or by -1.
+    pub fn panics(&self, v: Value) -> bool {
+        let Node { op, ty } = *self.node(v);
+        if let Op::Bin { op: BinOp::Div | BinOp::Rem, b, .. } = op && let Op::Const(c) = self.node(b).op {
+            return !ty.is_float() && (c == 0 || ty.is_signed() && interp::mask(ty, c) == interp::mask(ty, u64::MAX));
+        }
+        op.can_panic(ty)
+    }
     pub fn node(&self, v: Value) -> &Node { &self.nodes[v.0 as usize] }
     pub fn ty(&self, v: Value) -> Ty { self.nodes[v.0 as usize].ty }
     pub fn args(&self, a: Args) -> &[Value] { &self.pool[a.start as usize..(a.start + a.len) as usize] }
@@ -240,7 +248,8 @@ impl Op {
             _ => false,
         }
     }
-    /// Can leave the function by a panic. Without overflow checks nothing else has `trap`.
+    /// Can leave the function by a panic, as far as the operation alone says it: see `Func::panics`.
+    /// Without overflow checks nothing else has `trap`.
     pub fn can_panic(&self, ty: Ty) -> bool {
         match self {
             Op::Bin { op: BinOp::Div | BinOp::Rem, .. } => !ty.is_float(),

@@ -28,7 +28,7 @@ ok | use std::sync::Mutex; static M: Mutex<i32> = Mutex::new(1); fn main() { pri
 unknown-path | use std::nothing::Foo; fn main() { println!("1"); }
 unknown-path | use std::collections::Foo; fn main() { println!("1"); }
 ok | fn f(x: &dyn std::any::Any) -> i32 { 1 } fn main() { println!("{}", f(&1)); }
-rust unsupported | use std::borrow::Cow; fn main() { let c: Cow<str> = Cow::Borrowed("a"); println!("{c}"); }
+ok | use std::borrow::Cow; fn main() { let c: Cow<str> = Cow::Borrowed("a"); println!("{c}"); }
 unsupported | #[derive(Debug, Clone, Copy)] struct P(i32); impl std::hash::BuildHasher for P { } fn main() { println!("1"); }
 rust unsupported | fn main() { let a = [1, 2, 3]; println!("{:?}", a.each_ref()); let b = Some(4); println!("{:?}", b.as_slice()); let c: Result<i32, i32> = Ok(1); println!("{:?}", c.iter().count()); }
 unknown-method | struct I(i32); impl Iterator for I { type Item = i32; fn next(&mut self) -> Option<i32> { None } } fn main() { println!("{}", I(1).is_sorted()); println!("{}", I(1).cmp_by(I(2), |a, b| a.cmp(&b)) as i32); }

@@ -332,7 +332,7 @@ ok | struct S<T: 'static>(T); fn f<'a>(x: &'a str) -> S<&'a str> { S(x) } fn mai
 ok | struct S<T: 'static>(T); fn f<T>(x: T) -> S<T> { S(x) } fn main() { println!("{}", f("a").0); }
 ok | struct S<T: 'static>(T); fn f<T: 'static>(x: T) -> S<T> { S(x) } fn main() { println!("{}", f("a").0); }
 ok | struct S<T: 'static>(T); impl<T: 'static> S<T> { fn new(t: T) -> S<T> { S(t) } fn get(&self) -> &T { &self.0 } } fn main() { println!("{}", S::new("a").get()); }
-wrong-lifetime | struct S<T: 'static>(T); fn main() { let s = String::from("a"); let f = |x: S<&str>| x.0.len(); println!("{}", f(S(&s))); }
+borrowed-too-short | struct S<T: 'static>(T); fn main() { let s = String::from("a"); let f = |x: S<&str>| x.0.len(); println!("{}", f(S(&s))); }
 ok | struct S<T: 'static>(T); fn main() { let s = String::from("a"); let v: Vec<S<&str>> = vec![]; println!("{} {}", v.len(), s); }
 borrowed-too-short | struct S<T: 'static>(T); fn main() { let s = String::from("a"); let mut v: Vec<S<&str>> = vec![]; v.push(S(&s)); println!("{} {}", v.len(), s); }
 wrong-lifetime | struct S<T: 'static>(T); struct H<'h> { s: S<&'h str> } fn main() { println!("{}", H { s: S("a") }.s.0); }

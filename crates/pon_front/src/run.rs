@@ -20,6 +20,8 @@ pub enum Stop {
     Overflow(String),
     /// Something that is not possible while compiling, or not here.
     Cannot(String),
+    /// A function that is made for other types has this error only for these: its code, and what it says.
+    Made(&'static str, String),
     /// A declaration that this needs is wrong, which is reported there.
     Blocked,
     /// It depends on itself.
@@ -31,6 +33,7 @@ impl Stop {
             Stop::Panic(m) => Trouble::Report("constant-overflow", format!("there is no value for this constant, because finding it panics: {m}"), None),
             Stop::Overflow(m) => Trouble::Report("unsupported", format!("finding this value panics in a function that it calls: {m}; if it should lose the upper bits there, as it does with `rustc -O`, say so in the function, as in `a.wrapping_add(b)`"), None),
             Stop::Cannot(m) => Trouble::Report("unsupported", format!("this value cannot be found while compiling: {m}"), None),
+            Stop::Made(code, m) => Trouble::Report(code, m, None),
             Stop::Blocked => Trouble::Blocked,
             Stop::Cycle => Trouble::Report("recursive-constant", "the value of this constant depends on itself".into(), None),
         }
@@ -95,7 +98,13 @@ impl<'s> Machine<'s> {
 
     fn function(&mut self, sym: SymId) -> Run<Rc<IrFn>> {
         if let Some(f) = self.code.get(&sym) { return Ok(f.clone()) }
-        let low = if is_provided(sym, self.sigs) { provide(sym, self.sigs) } else {
+        let low = if is_provided(sym, self.sigs) {
+            // Nothing of what was done here before, which may have been another program with the same numbers.
+            crate::instance::why_unmade(sym);
+            let low = provide(sym, self.sigs);
+            if low.is_none() && let Some((code, m)) = crate::instance::why_unmade(sym) { return Err(Stop::Made(code, m)) }
+            low
+        } else {
             match self.sigs.signature(sym) {
                 Some(Sig::Fn(f)) if let Some(fixed) = &f.fixed => crate::of_text(sym, &fixed.text, self.sigs),
                 _ => return cannot("a function that is no `const fn` is called"),
@@ -118,6 +127,7 @@ impl<'s> Machine<'s> {
     fn room(&mut self, size: u64, align: u64) -> Run<u64> {
         let at = (self.frames.len() as u64).next_multiple_of(align.max(1));
         if at + size > MAX_MEMORY as u64 { return cannot("it needs too much memory") }
+        if size >= 1 << 10 { self.work(size)? }
         self.frames.resize((at + size) as usize, 0);
         Ok(FRAMES + at)
     }
@@ -142,6 +152,7 @@ impl<'s> Machine<'s> {
     }
     fn write(&mut self, at: u64, bytes: &[u8]) -> Run<()> {
         if bytes.is_empty() { return Ok(()) }
+        if bytes.len() >= 1 << 10 { self.work(bytes.len() as u64)? }
         // Text and tables are never written.
         match self.frames.get_mut((at.wrapping_sub(FRAMES)) as usize..).and_then(|m| m.get_mut(..bytes.len())) {
             Some(m) => { m.copy_from_slice(bytes); Ok(()) }
@@ -192,7 +203,7 @@ impl<'s> Machine<'s> {
             let (from, len) = (self.load(at, Ty::Usize)?, self.load(at + 8, Ty::Usize)?);
             return Ok(Tree::Text(String::from_utf8_lossy(self.bytes(from, len)?).into_owned()).into());
         }
-        if tt.is_object(t) || tt.owns(vars, t) { return odd() }
+        if tt.is_object(t) { return odd() }
         let Some(d) = tt.get(t) else {
             let Some(s) = tt.as_struct(t).filter(|s| s.closure.is_none()) else { return odd() };
             // Where something stands while compiling is not where it stands in the program.
@@ -212,6 +223,8 @@ impl<'s> Machine<'s> {
                 if crate::consts::has_cell(tt, vars, elem, &value) { return cannot("cannot keep a computed reference to interior mutable data in a constant") }
                 Ok(Tree::Link(value).into())
             }
+            // While compiling there is no memory that it could own.
+            Kind::Vec | Kind::String if (0..3).all(|i| self.load(at + i * 8, Ty::Usize).is_ok_and(|v| v == 0)) => Ok(Tree::Parts(NONE, vec![]).into()),
             Kind::Array => list(vars.settle(d.elem), at, d.len).map(Arc::new),
             Kind::Tuple | Kind::Option | Kind::Result => match tt.arrange(vars, d) { Some(s) => self.parts(tt, vars, &s, at), None => odd() },
             _ => odd(),
@@ -298,6 +311,13 @@ impl<'s> Machine<'s> {
         Ok(())
     }
 
+    /// To fill and copy so many bytes takes time too.
+    fn work(&mut self, bytes: u64) -> Run<()> {
+        self.turns = self.turns.saturating_add((bytes >> 10) as u32);
+        if self.turns > MAX_TURNS { return cannot("it takes too long") }
+        Ok(())
+    }
+
     /// An instruction that neither calls nor sets a local.
     fn step(&mut self, f: &IrFn, now: &Frame, inst: &Inst) -> Run<u64> {
         let v = |v: &Value| now.values[v.0 as usize];
@@ -352,7 +372,7 @@ impl<'s> Machine<'s> {
             }
             Inst::Bounds { index, len, .. } if v(index) < v(len) => 0,
             Inst::Bounds { index, len, .. } => return Err(Stop::Panic(format!("index out of bounds: the len is {} but the index is {}", v(len), v(index)))),
-            Inst::PanicBytes { addr, len, .. } => return Err(Stop::Panic(String::from_utf8_lossy(self.bytes(v(addr), v(len))?).into_owned())),
+            Inst::PanicBytes { addr, len, .. } => return Err(Stop::Panic(String::from_utf8_lossy(self.bytes(v(addr), v(len) & !pon_ir::LASTS)?).into_owned())),
             _ => return cannot("it does something that is only possible while the program runs"),
         })
     }

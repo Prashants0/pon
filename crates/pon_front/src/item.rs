@@ -263,6 +263,7 @@ pub fn item_start(lx: &mut Lexer, diags: &mut Vec<Diag>, attrs: &mut Attrs, line
     diags.push(match lx.tok {
         T::ItemKw | T::OtherKw if word == "unsafe" => diag("unsupported", s, e, "`unsafe` is only supported for blocks, functions and `impl`".into()),
         T::ItemKw | T::OtherKw if word == "async" => diag("unsupported", s, e, "`async` is not supported; Pon has no async runtime, so write ordinary synchronous functions instead".into()),
+        T::ItemKw | T::OtherKw if word == "extern" && lx.src[e as usize..].trim_ascii_start().starts_with(b"crate") => diag("unsupported", s, e, "`extern crate` is not supported; leave it out, and write `std` where `alloc` stands".into()),
         T::ItemKw | T::OtherKw if word == "extern" => diag("unsupported", s, e, "`extern` is not supported; Pon has no FFI or C ABI, so there is no replacement".into()),
         T::ItemKw | T::OtherKw | T::Struct | T::Impl if inside => diag("unsupported", s, e, format!("`{word}` is not supported inside `impl`")),
         T::ItemKw | T::OtherKw => diag("unsupported", s, e, match &*word {
@@ -450,7 +451,7 @@ pub fn struct_decl<'a>(lx: &mut Lexer, diags: &mut Vec<Diag>, choice: bool, attr
         T::LBrace => Form::Named,
         _ => { diags.push(unexpected(lx, "`{`")); return None }
     };
-    let mut sig = StructSig { fields: vec![], variants: None, form, derives: attrs.traits, numbers: attrs.repr.number.unwrap_or(Prim::Isize), laid: attrs.repr.hints | if attrs.repr.number.is_some() { 16 } else { 0 }, generics: None, clone_at: (0, 0) };
+    let mut sig = StructSig { fields: vec![], variants: None, form, derives: if attrs.traits == 0 && attrs.derive.is_some() { crate::NOTHING_DERIVED } else { attrs.traits }, numbers: attrs.repr.number.unwrap_or(Prim::Isize), laid: attrs.repr.hints | if attrs.repr.number.is_some() { 16 } else { 0 }, generics: None, clone_at: (0, 0) };
     if let (Some((s, e)), Err(m)) = (attrs.repr.at, attrs.repr.fits(choice)) { diags.push(diag("bad-attribute", s, e, m.into())) }
     if !choice {
         if form != Form::Plain { sig.fields = fields(lx, diags, &mut scope, if form == Form::Tuple { T::RParen } else { T::RBrace }, at)? }
@@ -727,7 +728,7 @@ fn documented(lx: &mut Lexer, diags: &mut Vec<Diag>, what: &str, close: T, mark:
 /// The fields in `{ x: i32 }` or `(i32)`, up to just after what closes them.
 /// The name of an item with the modules around it.
 pub fn in_module(mods: Option<(&Modules, u16)>, name: &str) -> String {
-    match mods { Some((m, at)) if at != 0 => format!("{}{SEP}{name}", m.list[at as usize].path), _ => name.into() }
+    match mods { Some((m, at)) if m.module(at) != 0 => format!("{}{SEP}{name}", m.list[m.module(at) as usize].path), _ => name.into() }
 }
 fn fields(lx: &mut Lexer, diags: &mut Vec<Diag>, scope: &mut Scope, close: T, at: &mut Vec<FieldAt>) -> Option<Vec<FieldSig>> {
     lx.next();
@@ -751,14 +752,33 @@ fn fields(lx: &mut Lexer, diags: &mut Vec<Diag>, scope: &mut Scope, close: T, at
         }
         let start = lx.start;
         let before = diags.len();
-        let ty = ty(lx, diags, true, scope, 0);
+        let ty = ty(lx, diags, true, scope, 0).unwrap_or_default();
+        let plain_prim = is_eq_first_type(&ty, lx.src.get(start as usize..lx.prev_end as usize).unwrap_or_default());
         if close == T::RParen { field = (start, lx.prev_end) }
         at.push(FieldAt { name: field, ty: (start, lx.prev_end) });
-        fields.push(FieldSig { name: s.into(), ty: ty.unwrap_or_default(), public });
+        fields.push(FieldSig { name: s.into(), ty, public, plain_prim });
         if !separated(lx, diags, before, "fields", close) { return None }
     }
     lx.next();
     Some(fields)
+}
+
+/// Does `#[derive(PartialEq)]` in rustc compare a field written with this type before
+/// non-primitive fields? Rustc matches unparenthesized `bool`, `char`, fixed-width integers
+/// (`i8..i128`, `u8..u128`), `f32`, `f64`, and `&`/`&mut` references to them — not `usize`,
+/// `isize`, or parenthesized types like `(i32)`.
+fn is_eq_first_type(mut ty: &Type, src: &[u8]) -> bool {
+    while let Type::Ref(_, inner) | Type::RefMut(_, inner) = ty { ty = inner }
+    if !matches!(ty, Type::Prim(p) if !matches!(p, Prim::Unit | Prim::Usize | Prim::Isize)) { return false }
+    if !src.contains(&b'(') { return true }
+    let Ok(s) = std::str::from_utf8(src) else { return false };
+    let mut lx = Lexer::new(s, false);
+    lx.next();
+    while lx.tok != T::Eof {
+        if lx.tok == T::LParen { return false }
+        lx.next();
+    }
+    true
 }
 
 #[derive(Default)]

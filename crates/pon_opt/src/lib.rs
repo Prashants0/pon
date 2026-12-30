@@ -160,39 +160,15 @@ pub fn optimize_traced<'a>(
     run(f, body, None, o, Platform::MacArm64, trace)
 }
 
-fn can_unwind(f: &IrFn) -> bool {
-    use pon_ir::{BinOp, Inst, Term};
-    f.blocks.iter().any(|b| matches!(b.term, Term::Panic { .. })) ||
-        f.insts.iter().any(|i| match i {
-            Inst::Bin { op: BinOp::Div | BinOp::Rem, ty, .. } => ty.is_int(),
-            Inst::Call { .. } | Inst::CallAt { .. } | Inst::Bounds { .. } | Inst::PanicBytes { .. }
-            | Inst::PrintBytes { .. } | Inst::PrintStr(_) | Inst::PrintVal { .. } | Inst::PrintFixed { .. } => true,
-            Inst::Bin { trap, .. } | Inst::Neg { trap, .. } => *trap && pon_ir::checked_cleanup(),
-            _ => false,
-        })
-}
-
 fn run<'a>(
     f: &'a IrFn, body: &dyn Fn(SymId) -> Option<&'a IrFn>, uses: Option<&dyn Fn(SymId) -> Use>, o: Options, platform: Platform, trace: &mut dyn FnMut(&'static str, &Func),
 ) -> Optimized {
-    let protected = |ir: &IrFn| ir.insts.iter().any(|i| matches!(i, pon_ir::Inst::CallC { f: pon_ir::CFn::Landing, .. }));
-    let has_edges = pon_ir::cleanup() && protected(f);
     let mut watched = |n: &'static str, f: &Func| {
-        if has_edges && cfg!(debug_assertions) && let Err(e) = pon_ssa::verify::landings(f) { panic!("{n}: {e}\n{}", print(f)) }
+        if pon_ir::cleanup() && cfg!(debug_assertions) && let Err(e) = pon_ssa::verify::landings(f) { panic!("{n}: {e}\n{}", print(f)) }
         trace(n, f)
     };
     let trace: &mut dyn FnMut(&'static str, &Func) = &mut watched;
-    let mut passes = if has_edges {
-        // The return-PC marker must stay in the same block as the call or
-        // trap. Keep control transformations that duplicate tests out.
-        o.passes & !(pass::THREAD | pass::ROTATE | pass::TAIL | pass::PEEL)
-    } else { o.passes };
-    // An inlined function which can unwind needs to continue in the
-    // caller's cleanup chain. Until then inline only non-panicking bodies
-    // into protected functions.
-    let lookup = |sym| body(sym).filter(|ir| !pon_ir::cleanup() ||
-        if has_edges { !can_unwind(ir) } else { !protected(ir) });
-    let body = &lookup;
+    let mut passes = o.passes;
     let (mut func, consulted, lent) = build::build(f, body, uses, o.overflow_checks, passes & pass::INLINE != 0, passes & pass::ROTATE != 0, passes & pass::TAIL != 0);
     trace("build", &func);
     if func.nodes.len() > LARGE { passes &= pass::SIMPLIFY | pass::RANGES | pass::CLEAN }

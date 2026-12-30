@@ -2,7 +2,7 @@
 use crate::item::{check_binding, prim, skip_group, text, unexpected};
 use crate::lex::{self, Lexer, T};
 use crate::list::{List, reused};
-use crate::modules::Is;
+use crate::modules::Space;
 use crate::names::Import;
 use crate::scan::insert;
 use crate::{Prim, Type, diag, diag_fix};
@@ -191,60 +191,66 @@ pub const FOREVER: u8 = 64;
 /// What `Node::op` means for a For, Range or Part.
 /// `Node::op` of a Raw that only the generic part of the library has.
 pub mod special {
-    pub const ORDER: u8 = 200; pub const TOTAL: u8 = 201; pub const DEFAULT: u8 = 202; pub const CLONED: u8 = 203;
+    pub const ORDER: u8 = 208; pub const TOTAL: u8 = 209; pub const DEFAULT: u8 = 210; pub const CLONED: u8 = 211;
     /// The size of a type, but at least 1, so that addresses can count what has none.
-    pub const STEP: u8 = 204;
+    pub const STEP: u8 = 212;
     /// The size and alignment of a type, where both are as in Rust.
-    pub const SIZE: u8 = 242;
-    pub const ALIGN: u8 = 243;
+    pub const SIZE: u8 = 250;
+    pub const ALIGN: u8 = 251;
     /// A value of a type that has no bytes in Rust. All that it says here is that it is there.
-    pub const THERE: u8 = 244;
+    pub const THERE: u8 = 252;
     /// A number that no other type has.
-    pub const NUMBER: u8 = 245;
+    pub const NUMBER: u8 = 253;
     /// The address that a reference holds.
-    pub const ADDRESS: u8 = 205;
+    pub const ADDRESS: u8 = 213;
     /// The other word of a wide reference, or 0.
-    pub const EXTENT: u8 = 218;
+    pub const EXTENT: u8 = 226;
     /// The reference with this address, and number of elements if it needs one.
-    pub const REFER: u8 = 206;
+    pub const REFER: u8 = 214;
     /// The value at an address, which then no longer belongs to that place; and to put one there.
-    pub const READ: u8 = 207;
-    pub const WRITE: u8 = 208;
+    pub const READ: u8 = 215;
+    pub const WRITE: u8 = 216;
+    /// The value at an address, where it stays too. Which of the two owns something is up to the program.
+    pub const PEEK: u8 = 255;
     /// A value of a type that owns nothing yet, to be filled.
-    pub const BLANK: u8 = 209;
+    pub const BLANK: u8 = 217;
     /// The same, of which every byte is 0.
-    pub const ZEROED: u8 = 210;
+    pub const ZEROED: u8 = 218;
     /// The bytes of a value from one address to another. Which of the two owns it then is up to the caller.
-    pub const COPY: u8 = 211;
+    pub const COPY: u8 = 219;
     /// The `Ordering` for -1, 0 or 1.
-    pub const ORDERING: u8 = 212;
+    pub const ORDERING: u8 = 220;
     /// Write a value as a `Formatter` says, like `{}` or `{:?}`.
-    pub const SHOWN: u8 = 213;
-    pub const SHOWN_DEBUG: u8 = 214;
+    pub const SHOWN: u8 = 221;
+    pub const SHOWN_DEBUG: u8 = 222;
     /// Give a value to a `Hasher`.
-    pub const HASHED: u8 = 215;
+    pub const HASHED: u8 = 223;
     /// Free what a number of values from an address on own.
-    pub const DROPPED: u8 = 216;
+    pub const DROPPED: u8 = 224;
     /// Free what is in a `Box`, but not its memory.
-    pub const EMPTIED: u8 = 217;
+    pub const EMPTIED: u8 = 225;
     /// Fixed array width for flattened iterators, usize::MAX - 1 for an `Option` or `Result`, or usize::MAX for a variable width.
-    pub const ARRAY_LENGTH: u8 = 219;
-    pub const PTR_CAST: u8 = 241;
-    pub const PTR_REF: u8 = 235;
-    pub const PTR_EQ: u8 = 236;
+    pub const ARRAY_LENGTH: u8 = 227;
+    pub const PTR_CAST: u8 = 249;
+    pub const PTR_REF: u8 = 243;
+    pub const PTR_EQ: u8 = 244;
     /// `Types::iterator_kind`.
-    pub const KIND_OF: u8 = 220;
+    pub const KIND_OF: u8 = 228;
     // These are true or false while code is made, and only that side of an `if` becomes code.
     /// Can a program see when or whether a value of this type goes away?
-    pub const LOUD: u8 = 237;
+    pub const LOUD: u8 = 245;
     /// Do panics free anything in this program? The type does not matter.
-    pub const UNWINDS: u8 = 238;
+    pub const UNWINDS: u8 = 246;
     /// Can a comparison or copy of such a value run code of the program, or panic?
-    pub const CAREFUL: u8 = 239;
+    pub const CAREFUL: u8 = 247;
     /// Does Rust collect the items of an iterator into the memory they came from? For `(I, T)`.
-    pub const IN_PLACE: u8 = 240;
+    pub const IN_PLACE: u8 = 248;
+    /// What to do if there is a panic from here to the end of the block, with variables as they are then: free the memory at
+    /// one, put the value of the first back to the address in the second, or copy to the first from the second plus
+    /// the distance between the last two.
+    pub const ON_PANIC: u8 = 254;
     /// This and the next 13 numbers are `ATOMICS`.
-    pub const ATOMIC: u8 = 221;
+    pub const ATOMIC: u8 = 229;
     pub const ATOMICS: &[(&[u8], pon_ir::AtomicOp)] = {
         use pon_ir::AtomicOp::*;
         &[(b"load", Load), (b"store", Store), (b"cas", CompareExchange), (b"swap", Swap),
@@ -381,6 +387,10 @@ pub struct Parser<'a> {
     pub diags: Vec<Diag>,
     /// What `use` brings into the blocks of the function.
     pub uses: Vec<Used>,
+    /// The blocks of the function that the table of modules knows, by where they begin.
+    pub blocks: Vec<(u32, u16)>,
+    /// Those that were read, with where each begins and ends.
+    pub homes: Vec<(u32, u32, u16)>,
     /// The functions, constants and structs in it: where their block begins and ends, and their names.
     pub inner: Vec<[u32; 4]>,
     /// A syntax error ended parsing early.
@@ -399,8 +409,9 @@ pub struct Parser<'a> {
     around: Vec<(u32, u32, bool)>,
 }
 
-/// Something from a `use` in a block, and where that begins and ends.
-pub struct Used { pub from: u32, pub to: u32, pub is: Import }
+/// Something from a `use` in a block, and where that begins and ends. `spaces`: whether it is known as a type and as a
+/// value, which is only sure for the library.
+pub struct Used { pub from: u32, pub to: u32, pub is: Import, pub spaces: [bool; 2] }
 
 /// Flags and height gathered from a node's children.
 #[derive(Clone, Copy)]
@@ -428,7 +439,7 @@ impl<'a> Parser<'a> {
             nodes: List::with_room(n / 4 + 8),
             extra: List::with_room(n / 8 + 8),
             strs: Vec::new(), trees: Vec::new(), big: Vec::new(), types: Vec::new(), pats: Vec::new(), specs: Vec::new(), holes: Vec::new(), scope: crate::written::Scope { owner, ..Default::default() },
-            diags: Vec::new(), uses: Vec::new(), inner: Vec::new(),
+            diags: Vec::new(), uses: Vec::new(), blocks: Vec::new(), homes: Vec::new(), inner: Vec::new(),
             fatal: false,
             tmp: List::with_room(16),
             nest: 0,
@@ -517,6 +528,13 @@ impl<'a> Parser<'a> {
         let mut tail = NONE;
         let mut up = Up { flags: 0, depth: 0 };
         let (mut items, mut hidden) = (false, None);
+        // One that has items or a `use` in it is like a module.
+        let own = if self.blocks.is_empty() { None } else { self.blocks.iter().find(|b| b.0 == start).map(|b| b.1) };
+        let outer = own.map(|own| {
+            self.homes.push((start, 0, own));
+            let inside = self.scope.mods.map(|(m, _)| (m, own));
+            std::mem::replace(&mut self.scope.mods, inside)
+        });
         loop {
             if self.lx.tok == T::Hash && self.skip_allow() { continue }
             if self.in_function && matches!(self.lx.tok, T::OuterDoc | T::Hash | T::Fn | T::Struct | T::Const | T::Impl | T::Pub | T::ItemKw | T::OtherKw) && self.skip_item(start) { items = true; continue }
@@ -524,7 +542,7 @@ impl<'a> Parser<'a> {
                 T::RBrace => break,
                 T::Semi => { self.lx.next(); continue }
                 T::ItemKw if text(&self.lx) == b"use" => {
-                    if !self.begins_statement() { hidden = Some((self.lx.start, self.lx.end)) }
+                    if !self.begins_statement() || self.scope.mods.is_some() && own.is_none() { hidden = Some((self.lx.start, self.lx.end)) }
                     if !self.use_here(start, types) { break }
                     continue;
                 }
@@ -540,12 +558,16 @@ impl<'a> Parser<'a> {
             if is_tail { tail = id; break }
             self.tmp.push(id);
         }
-        if let (true, Some((s, e))) = (items, hidden) { self.diags.push(diag("unsupported", s, e, "no comment can stand before this in its line, because there are items in this function that may need it".into())) }
+        if let Some((s, e)) = hidden.filter(|_| items || self.scope.mods.is_some()) { self.diags.push(diag("unsupported", s, e, "a `use` can only stand here in the body of a function, and with no comment before it in its line".into())) }
         self.scope.known.truncate(known);
         self.nest -= 1;
         self.in_cond = cond;
         let end = self.lx.end;
         for u in &mut self.uses { if u.from == start { u.to = end } }
+        if let Some(home) = outer {
+            self.scope.mods = home;
+            for h in &mut self.homes { if h.0 == start { h.1 = end } }
+        }
         for i in &mut self.inner { if i[0] == start { i[1] = end } }
         self.lx.next();
         let a = self.extra.len() as u32;
@@ -579,7 +601,7 @@ impl<'a> Parser<'a> {
         }
         if self.lx.tok == T::Pub { self.lx.next(); if self.lx.tok == T::LParen { crate::item::skip_group(&mut self.lx) } }
         if self.lx.tok == T::OtherKw { self.lx.next() }
-        if matches!(self.lx.tok, T::Fn | T::Const | T::Struct) || text(&self.lx) == b"static" {
+        if matches!(self.lx.tok, T::Fn | T::Const | T::Struct) || matches!(text(&self.lx), b"static" | b"trait" | b"enum" | b"type") {
             // The word before the name may be another one, as in `const fn`.
             let mut lx = self.lx.clone();
             while !matches!(lx.tok, T::Ident | T::Underscore | T::Eof | T::Bad) { lx.next() }
@@ -603,47 +625,39 @@ impl<'a> Parser<'a> {
     fn use_here(&mut self, start: u32, types: usize) -> bool {
         self.lx.next();
         let list = crate::names::import(&mut self.lx, &mut self.diags);
-        if list.is_none() { self.fatal = true; self.lx.stop(); return false }
-        for mut i in list.map(|l| self.brought(l)).into_iter().flatten() {
+        let Some(mut list) = list else { self.fatal = true; self.lx.stop(); return false };
+        // The table of modules knows what it brings.
+        if self.scope.mods.is_some() { return true }
+        crate::names::at_root(&mut list, &mut self.diags);
+        for mut i in list {
             // The path may begin with what another `use` brings in.
             let (first, rest) = i.path.split_at(i.path.find("::").unwrap_or(i.path.len()));
             if let Some(k) = self.scope.known.iter().rev().find(|k| *k.0 == *first) { i.path = format!("{}{rest}", k.1).into() }
-            if i.name.is_empty() { self.uses.push(Used { from: start, to: 0, is: i }); continue }
-            if self.scope.mods.is_none() && !i.path.contains("::") && i.path != i.name { self.diags.push(diag("unsupported", i.at.0, i.at.1, format!("`{}` cannot have another name inside a function; put this `use` at the beginning of the file", i.path))) }
+            if i.name.is_empty() { self.uses.push(Used { from: start, to: 0, is: i, spaces: [true; 2] }); continue }
+            if !i.path.contains("::") && i.path != i.name { self.diags.push(diag("unsupported", i.at.0, i.at.1, format!("`{}` cannot have another name inside a function; put this `use` at the beginning of the file", i.path))) }
             let src = self.lx.src;
             let star = |at: (u32, u32)| src[at.0 as usize] == b'*';
-            if self.uses.iter().any(|u| u.from == start && u.is.name == i.name && !star(u.is.at)) && !star(i.at) {
+            if self.uses.iter().any(|u| u.from == start && u.is.name == i.name && !star(u.is.at)) && !star(i.at) && !i.name.starts_with("_ ") {
                 self.diags.push(diag("duplicate-name", i.at.0, i.at.1, format!("`{}` is defined more than once", i.name)));
             }
-            let mut before = String::new();
-            for t in &self.types[types..] { before.push(' '); t.0.write(&mut before) }
-            if before.split(|c: char| c != '_' && !c.is_alphanumeric()).any(|w| *w == *i.name) {
-                // What follows would only say that this type is another one.
-                self.stop(diag("unsupported", i.at.0, i.at.1, format!("this block uses the type `{}` before this; put the `use` first", i.name)));
-                return false;
+            // A function is no name of a type.
+            let spaces = if i.path.starts_with("std::") { crate::names::spaces(&i.path) } else { [true; 2] };
+            if spaces[Space::Type as usize] {
+                let mut before = String::new();
+                for t in &self.types[types..] { before.push(' '); t.0.write(&mut before) }
+                if before.split(|c: char| c != '_' && !c.is_alphanumeric()).any(|w| *w == *i.name) {
+                    // What follows would only say that this type is another one.
+                    self.stop(diag("unsupported", i.at.0, i.at.1, format!("this block uses the type `{}` before this; put the `use` first", i.name)));
+                    return false;
+                }
+                // What a `*` brings gives way to what is written out, and two of them to nothing.
+                let same = || self.uses.iter().filter(|u| u.from == start && u.is.name == i.name);
+                if !star(i.at) || same().next().is_none() { self.scope.known.push((i.name.clone(), i.path.clone())) }
+                else if same().all(|u| star(u.is.at)) && same().any(|u| u.is.path != i.path) { self.scope.known.push((i.name.clone(), format!("?vague{}{}", crate::modules::SEP, i.name).into())) }
             }
-            // What a `*` brings gives way to what is written out, and two of them to nothing.
-            let real = |path: &str| self.scope.mods.map_or_else(|| path.to_string(), |(m, home)| m.real(home, path).into_owned());
-            let same = || self.uses.iter().filter(|u| u.from == start && u.is.name == i.name);
-            if !star(i.at) || same().next().is_none() { self.scope.known.push((i.name.clone(), i.path.clone())) }
-            else if same().all(|u| star(u.is.at)) && same().any(|u| real(&u.is.path) != real(&i.path)) { self.scope.known.push((i.name.clone(), format!("?vague{}{}", crate::modules::SEP, i.name).into())) }
-            self.uses.push(Used { from: start, to: 0, is: i });
+            self.uses.push(Used { from: start, to: 0, is: i, spaces });
         }
         true
-    }
-    /// What a `use` in a function brings: a `*` after a module stands for all that is in that.
-    fn brought(&mut self, mut list: Vec<Import>) -> Vec<Import> {
-        let Some((m, home)) = self.scope.mods else { crate::names::at_root(&mut list, &mut self.diags); return list };
-        let mut all = vec![];
-        for i in list {
-            let known = self.scope.known.iter().any(|k| *k.0 == *i.path.split("::").next().unwrap_or(""));
-            match m.find(home, &i.path, i.name.is_empty()) {
-                Ok(Is::Module(of)) if i.name.is_empty() => all.extend(m.all(home, of).filter(|n| &*n.name != "_").map(|n| Import { name: n.name.clone(), at: i.at, path: format!("{}::{}", i.path, n.name).into() })),
-                Err(_) if !known => { let name = m.real(home, &i.path); self.diags.push(diag("unknown-path", i.at.0, i.at.1, format!("there is no `{}` here", if name.starts_with('?') { name } else { (&*i.path).into() }))) }
-                _ => all.push(i),
-            }
-        }
-        all
     }
 
     /// One statement, and whether it is the block's final value.
@@ -717,7 +731,43 @@ impl<'a> Parser<'a> {
         self.stop(d)
     }
 
+    /// The value of a statement or of an arm is read. In it, a block behind a `..` ends what stands there, and one behind
+    /// a sign is neither called nor indexed: rustc refuses `.. { x } * 2;` and `-{ a }[0];`, which are fine elsewhere.
+    #[inline]
+    fn whole_value(&mut self, e: u32) {
+        let n = &self.nodes[e as usize];
+        if n.kind == K::Range || matches!(self.lx.src.get(n.start as usize), Some(b'-' | b'!' | b'&' | b'*')) { self.no_block_operand(e, false) }
+    }
+    #[cold]
+    fn no_block_operand(&mut self, mut e: u32, behind_range: bool) {
+        loop {
+            let n = self.nodes[e as usize];
+            if n.flags & PAREN != 0 { return }
+            let ends = match n.kind {
+                K::Range => {
+                    if n.b != NONE { self.no_block_operand(n.b, true) }
+                    if n.a == NONE { return }
+                    false
+                }
+                K::Bin | K::And | K::Or | K::Cast => behind_range,
+                K::Index | K::Part | K::Invoke => true,
+                K::Neg | K::Not | K::Deref | K::Ref | K::Field | K::Method | K::Try | K::Assign | K::AssignOp => false,
+                _ => return,
+            };
+            e = n.a;
+            let b = self.nodes[e as usize];
+            if !ends || b.flags & PAREN != 0 || !matches!(b.kind, K::Block | K::If | K::While | K::For | K::Loop | K::Match) { continue }
+            let s = self.src(b.start, b.end);
+            // What a macro of the library is made of does not look like one.
+            let word = s.iter().take_while(|c| c.is_ascii_alphanumeric() || **c == b'_').count();
+            if !matches!(&s[..word], b"" | b"if" | b"while" | b"for" | b"loop" | b"match") { return }
+            let fix = Fix { description: "add parentheses".into(), start: b.start, end: b.end, replacement: format!("({})", String::from_utf8_lossy(s)) };
+            return self.soft("syntax", b.start, b.end, "in a statement, nothing but `.` or `?` can follow the `}` of this; put it in parentheses".into(), Some(fix));
+        }
+    }
+
     fn end_stmt(&mut self, e: u32) -> (u32, bool) {
+        self.whole_value(e);
         if self.lx.tok == T::RBrace { return (e, true) }
         self.nodes[e as usize].flags |= SEMI;
         self.semi();
@@ -887,17 +937,11 @@ impl<'a> Parser<'a> {
                     self.lx.next();
                     // After these, `<` is no comparison.
                     let leads = matches!(self.lx.tok, T::And | T::Star)
-                        || self.lx.tok == T::Ident && (matches!(self.src(self.lx.start, self.lx.end), b"Box" | b"Rc" | b"Arc" | b"Weak")
+                        || self.lx.tok == T::Ident && (crate::item::prim(self.src(self.lx.start, self.lx.end)).is_none()
                             || self.lx.src.get(self.lx.end as usize..self.lx.end as usize + 2) == Some(b"::") && self.leads_qualified_cast())
                         || self.lx.tok == T::PathSep && self.leads_qualified_cast();
-                    let mut ty = if self.lx.tok == T::Underscore { self.lx.next(); NO_TY } else { self.ty(leads) };
+                    let ty = if self.lx.tok == T::Underscore { self.lx.next(); NO_TY } else { self.ty(leads) };
                     let end = self.lx.prev_end;
-                    if ty == BIG_TY && !self.types.last().is_some_and(|t| t.0.is_cast()) {
-                        ty = ERR_TY;
-                        if let Some((_, at)) = self.types.pop() {
-                            self.soft("bad-cast", at.0, at.1, "`as` only converts to numbers, bool and char".into(), None);
-                        }
-                    }
                     let up = self.up(0, &[lhs]);
                     lhs = self.mk(K::Cast, ty, start, end, [lhs, (self.types.len() as u32).wrapping_sub(1), 0], up);
                     if matches!(self.lx.tok, T::Lt | T::Shl) && !self.fatal && !self.src(start, end).ends_with(b")") { self.cast_before_less(start, end) }
@@ -914,7 +958,13 @@ impl<'a> Parser<'a> {
                 T::OrOr => 3,
                 T::Eq | T::PlusEq | T::MinusEq | T::StarEq | T::SlashEq | T::PercentEq | T::AndEq | T::OrEq
                 | T::CaretEq | T::ShlEq | T::ShrEq => 1,
-                T::DotDot if min <= 2 => { lhs = self.range(lhs); continue }
+                T::DotDot if min <= 2 => {
+                    // Nothing goes on after a range: `1..2..` is none.
+                    let l = &self.nodes[lhs as usize];
+                    if l.kind == K::Range && l.flags & PAREN == 0 { return lhs }
+                    lhs = self.range(lhs);
+                    continue;
+                }
                 T::LArrow if min <= 5 => {
                     let (s, e) = (self.lx.start, self.lx.end);
                     let fix = Fix { description: "add a space".into(), start: s, end: e, replacement: "< -".into() };
@@ -1201,7 +1251,7 @@ impl<'a> Parser<'a> {
             let from = self.lx.start;
             if self.lx.tok == T::Lifetime { self.stop_unsupported("lifetimes in `::<..>` are not supported; leave them out, or name the type of a variable"); return [0; 2] }
             // One that is reported elsewhere fits everywhere.
-            let t = match crate::written::number(&mut self.lx, &self.scope) { Some(n) => n, None => self.whole_ty(true) }.unwrap_or(Type::Open);
+            let t = match crate::written::number(&mut self.lx, &mut self.diags, &self.scope) { Some(n) => n, None => self.whole_ty(true) }.unwrap_or(Type::Open);
             self.types.push((t, (from, self.lx.prev_end)));
             if self.fatal { return [0; 2] }
             if self.lx.tok == T::Comma { continue }
@@ -1417,7 +1467,6 @@ impl<'a> Parser<'a> {
             }
             T::Match => self.match_expr(),
             T::Const => self.stop_unsupported("`const` blocks are not supported; declare a `const NAME: T = ..;` item or write the expression directly"),
-            T::Lt | T::Shl => self.qualified(start, end),
             _ => self.leaf(start, end),
         }
     }
@@ -1477,12 +1526,13 @@ impl<'a> Parser<'a> {
                 let d = diag_fix("unsupported", start, end, d, fix);
                 self.stop(d)
             }
+            T::Lt | T::Shl => self.qualified(start, end, leaf),
             _ => self.unexpected("an expression"),
         }
     }
-    /// `<T as Trait>::name`
-    fn qualified(&mut self, start: u32, end: u32) -> u32 {
-        let leaf = Up { flags: 0, depth: 0 };
+    /// `<T as Trait>::name`. Apart, because `primary` is on the stack once for each level of what stands in each other.
+    #[inline(never)]
+    fn qualified(&mut self, start: u32, end: u32, leaf: Up) -> u32 {
         self.lx.at_angle();
         self.lx.next();
         let Some(t) = self.whole_ty(true) else { return self.err(start, end) };
@@ -1796,7 +1846,7 @@ impl<'a> Parser<'a> {
             self.stop(diag("ambiguous-type", start, to, format!("Rust wants to know here which trait has the type `{name}`; write it, as in `<Name as Trait>::{name}`")));
             return None;
         }
-        Some(Type::Assoc(Box::new((t, self.scope.of.clone().filter(|_| own), String::from_utf8_lossy(self.src(from, to)).into()))))
+        Some(Type::Assoc(Box::new((t, self.scope.of.as_ref().filter(|_| own).map(crate::written::TraitRef::or_above), String::from_utf8_lossy(self.src(from, to)).into()))))
     }
 
     /// Does `Name { a: ` stand here, with the `{` as the current token?
@@ -1899,7 +1949,7 @@ impl<'a> Parser<'a> {
                     b"include_bytes" => "macro `include_bytes!` is not supported; use a byte string literal `b\"..\"` or `std::fs::read` instead".into(),
                     b"cfg" => "macro `cfg!` is not supported; only `#[cfg(test)]` on items is supported, so there is no expression replacement".into(),
                     b"env" | b"option_env" => format!("macro `{}!` is not supported; read environment variables at run time with `std::env::var` instead", String::from_utf8_lossy(name)),
-                    b"thread_local" => "macro `thread_local!` is not supported; Pon is single-threaded, so pass `&mut` or use a local variable instead".into(),
+                    b"thread_local" => "macro `thread_local!` is not supported; pass `&mut` or use a local variable instead".into(),
                     b"compile_error" => "macro `compile_error!` is not supported; there is no replacement".into(),
                     _ => format!("macro `{}!` is not supported", String::from_utf8_lossy(name)),
                 };
@@ -2043,7 +2093,7 @@ impl<'a> Parser<'a> {
         // `tmp` holds the pieces, `PIECE | string` or an index into `holes`, then the arguments.
         let (base, first) = (self.tmp.len(), self.holes.len());
         self.lx.next();
-        if self.lx.tok != T::Str { return self.not_literal() }
+        if self.lx.tok != T::Str || self.lx.src[self.lx.start as usize] == b'b' { return self.not_literal() }
         let (fs, fe) = (self.lx.start, self.lx.end);
         let errors = self.diags.len();
         if !before.is_empty() { let s = self.string(before.into()); self.tmp.push(PIECE | s) }

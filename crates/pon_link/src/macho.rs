@@ -76,7 +76,7 @@ fn macho_inner(p: &Program, fn_names: Option<&[String]>) -> Result<Vec<u8>, Stri
 
     let mut out = Out(Vec::with_capacity(4096 + p.funcs.len() * 32));
     let at = write_linkedit(&mut out, &l, p, fn_names, linkedit, &links);
-    let identifier = identifier(p.file_name);
+    let identifier = identifier(p.files.first().copied().unwrap_or_default());
     let sign_at = linkedit + out.0.len();
     let sign_size = signature_size(&identifier, sign_at);
     let file_size = sign_at + sign_size;

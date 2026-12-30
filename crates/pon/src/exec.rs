@@ -99,6 +99,9 @@ pub fn execute(
     if !req.target.is_supported() {
         return Step::Done(failed(req, "unsupported", &format!("target `{}` is not implemented yet", req.target.triple())));
     }
+    if pon_ir::cleanup() && req.target.arch() == pon_ir::Arch::X64 {
+        return Step::Done(failed(req, "unsupported", &format!("panic cleanup for target `{}` is not implemented yet", req.target.triple())));
+    }
     if source.len() > (u32::MAX / 2) as usize { return Step::Done(failed(req, "file-too-large", "the file is larger than 2 GB")); }
     let src = match String::from_utf8(source) {
         Ok(s) => s,
@@ -123,6 +126,13 @@ pub fn execute(
     times.add("scan", Duration::from_nanos(scan_ns));
     times.add("compile", Duration::from_nanos(compile_ns));
     let _ = write!(times.text, " ({redone} of {total} functions)");
+    if pon_ir::threads() && req.target.os() != pon_ir::Os::MacOs {
+        return Step::Done(failed(req, "unsupported", &format!("threads for target `{}` are not implemented yet", req.target.triple())));
+    }
+    // Re-check after `update_file` in case cleanup policy is activated dynamically (xk02).
+    if pon_ir::cleanup() && req.target.arch() == pon_ir::Arch::X64 {
+        return Step::Done(failed(req, "unsupported", &format!("panic cleanup for target `{}` is not implemented yet", req.target.triple())));
+    }
 
     let mut diags = engine.diags();
     if matches!(req.cmd, Cmd::Run | Cmd::Build) { diags.extend(engine.missing_main()); }

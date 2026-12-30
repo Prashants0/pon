@@ -341,6 +341,8 @@ impl<'a> Parser<'a> {
     /// `match x { p if c => e, .. }` from the `match`.
     pub(super) fn match_expr(&mut self) -> u32 {
         let start = self.lx.start;
+        self.nest += 1;
+        if self.nest > MAX_NEST { return self.too_deep(start) }
         self.lx.next();
         let of = self.cond();
         if self.lx.tok != T::LBrace { return self.unexpected("`{`") }
@@ -366,6 +368,7 @@ impl<'a> Parser<'a> {
                 let e = self.primary();
                 if matches!(self.lx.tok, T::Dot | T::Question) { let e = self.postfix(e); self.climb(e, 0) } else { e }
             } else { self.expr(0) };
+            self.whole_value(body);
             self.join(&mut up, body);
             self.tmp.extend([p, guard, body]);
             match self.lx.tok {
@@ -376,6 +379,7 @@ impl<'a> Parser<'a> {
             }
         }
         self.lx.next();
+        self.nest -= 1;
         self.in_cond = cond;
         let [a, n] = self.moved(base);
         self.mk(K::Match, 0, start, self.lx.prev_end, [of, a, n / 3], up)

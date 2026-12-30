@@ -1,7 +1,7 @@
 //! The values of constants and array lengths. Everything in an expression is
 //! evaluated, also what would never run, so an error anywhere refuses it.
 use crate::builtin as method;
-use crate::check::{Checker, scalar};
+use crate::check::{Checked, Checker, scalar};
 use crate::parse::*;
 use crate::types::*;
 use crate::diag;
@@ -59,17 +59,18 @@ type Bad = (&'static str, (u32, u32), String);
 pub fn value(tt: &mut Types, text: &str, ty: Tv, of: (&str, SymId)) -> Result<u64, (Vec<Diag>, Trouble)> { value_in(tt, text, ty, of, false) }
 fn value_in(tt: &mut Types, text: &str, ty: Tv, (owner, of): (&str, SymId), length: bool) -> Result<u64, (Vec<Diag>, Trouble)> {
     if of != NOBODY && let Some(w) = tt.sigs.known_worth(of) {
-        for u in &w.uses { tt.used(*u) }
+        if tt.is_too_deep_with(w.levels) || !tt.sigs.has_room_for(&w) { return Err((vec![], Trouble::Blocked)) }
+        tt.used_too(&w.uses);
         return Ok(tt.keep_tree(ty, &w.is));
     }
     // The names in the length of an array begin at the root of the file.
-    let home = tt.sigs.modules().map_or(0, |m| if length { NOWHERE } else { m.home_of(if of == NOBODY { owner } else { tt.sigs.name(of) }) });
+    let home = tt.sigs.modules().map_or(0, |m| if length { NOWHERE } else { m.stands(if of == NOBODY { owner } else { tt.sigs.name(of) }) });
     let home = std::mem::replace(&mut tt.home, home);
     let r = if of == NOBODY { value_here(tt, text, ty, (owner, of)) } else {
         // It is kept for all others that need it, with everything that it depends on.
-        let (r, uses) = tt.apart(|tt| value_here(tt, text, ty, (owner, of)));
-        for u in &uses { tt.used(*u) }
-        r.map(|is| { tt.sigs.keep_worth(of, Worth { is: is.clone(), uses }); is })
+        let (((r, uses), levels), values) = crate::instance::values_of(|| tt.levels_of(|tt| tt.apart(|tt| value_here(tt, text, ty, (owner, of)))));
+        tt.used_too(&uses);
+        r.map(|is| { tt.sigs.keep_worth(of, Worth { is: is.clone(), uses, levels, values }); is })
     };
     tt.home = home;
     r.map(|v| tt.keep_tree(ty, &v))
@@ -82,20 +83,27 @@ fn value_here(tt: &mut Types, text: &str, ty: Tv, (owner, of): (&str, SymId)) ->
     let outer = std::mem::replace(&mut tt.blocked, false);
     let in_vec = std::mem::replace(&mut tt.in_vec, 0);
     let depth = p.nodes[e as usize].depth;
+    let (at, was) = (tt.at, tt.is_over());
     let checked = tt.deeper(depth, |tt| {
         let mut c = Checker::new(&mut p, tt, UNIT);
         c.constant(e, ty);
         c.done()
     });
-    tt.in_vec = in_vec;
+    (tt.in_vec, tt.at) = (in_vec, at);
+    tt.moved(was);
     let blocked = std::mem::replace(&mut tt.blocked, outer);
     let checked = checked.map_err(|t| (vec![], t))?;
     if let Some(at) = tt.cycle.take() { return Err((p.diags, Trouble::Cycle(at))) }
     if blocked || !p.diags.is_empty() { return Err((p.diags, Trouble::Blocked)) }
+    found(tt, &p, &checked, (e, ty), text, (owner, of))
+}
+/// The value of what was checked. Apart, because checking one constant leads to others.
+#[cfg_attr(debug_assertions, inline(never))]
+fn found(tt: &mut Types, p: &Parser, checked: &Checked, (e, ty): (u32, Tv), text: &str, (owner, of): (&str, SymId)) -> Result<Arc<Tree>, (Vec<Diag>, Trouble)> {
     let typed = Typed { tys: &checked.tys, vars: &checked.vars, tt, wraps: None };
     let bad = |(code, at, msg): Bad| (vec![diag(code, at.0, at.1, msg)], Trouble::Blocked);
-    if of != NOBODY && typed.tt.holds_cell(typed.vars, ty) { typed.tt.sigs.keep_cell(of, shows_cell(&p, typed, e)) }
-    let found = if is_single(ty) { eval(&p, typed, e).map(|b| Tree::Bits(b).into()) } else { tree(&p, typed, e) };
+    if of != NOBODY && (typed.tt.holds_cell(typed.vars, ty) || typed.tt.owns(typed.vars, ty)) { typed.tt.sigs.keep_cell(of, shows_cell(p, typed, e)) }
+    let found = eval_or_tree(p, typed, e, ty);
     match found {
         Ok(v) => Ok(v),
         // It takes more than looking at it.
@@ -116,7 +124,7 @@ pub fn ran(tt: &mut Types, text: &str, ty: Tv, (owner, of): (&str, SymId)) -> Re
         Trouble::Report(code, m, _) => (vec![diag(code, 0, text.len() as u32, m)], Trouble::Blocked),
         t => (diags, t),
     })?;
-    for u in &v.uses { tt.used(*u) }
+    tt.used_too(&v.uses);
     Ok(v.is.clone())
 }
 
@@ -126,7 +134,7 @@ pub fn length(tt: &mut Types, text: &str, ty: Tv, owner: &str) -> Result<u64, Tr
     value_in(tt, text, ty, (owner, NOBODY), true).map_err(|(diags, t)| match diags.into_iter().next() {
         Some(d) => Trouble::Report(d.code, format!("in the length: {}", d.message), None),
         // Each declaration may be shallow enough, and only this use of the last one too deep.
-        None if tt.starts_too_deep() => Trouble::Report("too-deep", TOO_DEEP.into(), None),
+        None if tt.starts_too_deep() => Trouble::Report(tt.deep_code(), tt.why_deep().into(), None),
         None => t,
     })
 }
@@ -187,12 +195,19 @@ pub fn wide(ty: Ty, v: u64) -> i128 {
     if ty.is_signed() { ((v << up) as i64 >> up) as i128 } else { v as i128 }
 }
 
-/// Evaluate a checked expression of any type.
 /// Is this made here, only to take a part of it, and must the rest be freed? Whether that can be is not seen here.
 fn is_lost(p: &Parser, c: Typed, mut id: u32) -> bool {
     while p.nodes[id as usize].kind == K::Ref { id = p.nodes[id as usize].a }
     !matches!(p.nodes[id as usize].kind, K::Table | K::Nothing | K::Field | K::Index | K::Deref | K::Path) && { let t = c.ty(id); t >= STRUCT && c.tt.owns(c.vars, t) }
 }
+#[inline(never)]
+fn eval_or_tree(p: &Parser, c: Typed, e: u32, ty: Tv) -> Result<Arc<Tree>, Bad> {
+    if let Some(&n) = p.nodes.iter().find(|n| n.kind == K::Ref && n.op & FOREVER == 0 && is_lost(p, c, whole_of(p, n.a))) {
+        return Err(unfit(n));
+    }
+    if is_single(ty) { eval(p, c, e).map(|b| Tree::Bits(b).into()) } else { tree(p, c, e) }
+}
+/// Evaluate a checked expression of any type.
 fn tree(p: &Parser, c: Typed, id: u32) -> Result<Arc<Tree>, Bad> {
     let n = p.nodes[id as usize];
     let part = match n.kind { K::Field | K::Index => n.a, K::Struct => p.rest_of(n, 0).map_or(NONE, |r| r.0), _ => NONE };
@@ -379,11 +394,13 @@ fn is_safe(p: &Parser, c: Typed, n: Node) -> bool {
     number(n.b).is_some_and(|v| v != 0 && (!signed || v != most * 2 + 1 || number(n.a).is_some_and(|v| v != most + 1)))
 }
 /// Could there be a cell in this value? rustc does not look at what a call gives, only at its type, and the same for the
-/// constants of traits.
+/// constants of traits. Something that has to go away counts too: a reference to that does not last for ever either.
 pub fn shows_cell(p: &Parser, c: Typed, id: u32) -> bool { cell_in(p, c, id, &mut vec![]) }
 /// `seen`: the variables that were looked at, or are, as in `x = x`.
 fn cell_in(p: &Parser, c: Typed, id: u32, seen: &mut Vec<u32>) -> bool {
-    if !c.tt.may_hold_cell(c.vars, c.ty(id)) { return false }
+    let t = c.ty(id);
+    if !c.tt.may_hold_cell(c.vars, t) && !c.tt.owns(c.vars, t) { return false }
+    if c.tt.as_struct(t).is_some_and(|s| s.custom & crate::Known::Drop.bit() != 0) { return true }
     let n = p.nodes[id as usize];
     let mut shows = |id: u32| cell_in(p, c, id, seen);
     match n.kind {

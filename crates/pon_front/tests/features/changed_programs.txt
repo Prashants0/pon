@@ -7,7 +7,7 @@ rust syntax | struct X(i32); type T = X; fn main() { let T { 0: a } = X(1); prin
 ok | struct X { a: i32 } type T = X; fn main() { let T { a } = T { a: 1 }; println!("{a}"); }
 not-a-function | struct X<A>(A); type T = X<i32>; fn main() { println!("{}", T(1).0) }
 ok | enum X { A(i32) } type T = X; fn main() { let T::A(b) = T::A(1); println!("{b}") }
-missing-trait | trait A{type Out; } trait S<X>:A<Out=X>{} struct H<'a>(&'a str);  impl<'a> S<& str> for H<>{} fn r<X,T:S<X>>(t:&T)->X{} fn main(){ let s=String::from("safe"); println!("{}",r(&H(&s))) }
+missing-lifetime | trait A{type Out; } trait S<X>:A<Out=X>{} struct H<'a>(&'a str);  impl<'a> S<& str> for H<>{} fn r<X,T:S<X>>(t:&T)->X{} fn main(){ let s=String::from("safe"); println!("{}",r(&H(&s))) }
 borrowed-too-short | struct P<'a> { s: &'a str } impl<'a> P<'a> { const E: Option<& P<'a>> = None; } fn main() {  }
 borrowed-too-short | struct P<'a> { s: &'a str } impl<'a> P<'a> { const E: Option<&'static P<'a>> = None; } fn main() {  }
 ok | struct P<'a> { s: &'a str } impl<'a> P<'a> { const E: Option<&'a P<'a>> = None; } fn main() {  }
@@ -45,7 +45,7 @@ ok | struct P<'a>(&'a str); impl<'a> P<'a> { const E: Option<&'static dyn Fn(&st
 ok | struct P<'a>(&'a str); impl<'a> P<'a> { const E: Option<&'static for<'b> fn(&'b str) -> &'b str> = None; } fn main() { println!("{}", P::E.is_none()) }
 borrowed-too-short | struct P<'a>(&'a str); impl<'a> P<'a> { const E: Option<&'static (dyn std::fmt::Debug + 'a)> = None; } fn main() { }
 ok | struct P<const N: usize>; impl<const N: usize> P<N> { const E: &'static [usize; N] = &[1; N]; } fn main() { println!("{:?}", P::<2>::E) }
-missing-trait | trait A{type Out; } trait S<X>:A<Out=X>{} struct H<'a>(&'a str);  impl<'a> S<& str> for H<>{} fn main(){ }
+missing-lifetime | trait A{type Out; } trait S<X>:A<Out=X>{} struct H<'a>(&'a str);  impl<'a> S<& str> for H<>{} fn main(){ }
 missing-trait | trait A{type Out; } trait S<X>:A<Out=X>{} struct H<'a>(&'a str);  impl<'a> S<&'a str> for H<'a>{} fn main(){ }
 missing-trait | trait A{type Out; } trait S<X>:A<Out=X>{} struct H<'a>(&'a str);  impl<'a> S<&'a str> for H<'a>{} fn r<X,T:S<X>>(t:&T)->X{ loop {} } fn main(){ let s=String::from("safe"); println!("{}",r(&H(&s))) }
 type-mismatch | trait A{type Out; } trait S<X>:A<Out=X>{} struct H<'a>(&'a str); impl<'a> A for H<'a> { type Out = i32; } impl<'a> S<&'a str> for H<'a>{} fn r<X,T:S<X>>(t:&T)->X{ loop {} } fn main(){ let s=String::from("safe"); println!("{}",r(&H(&s))) }

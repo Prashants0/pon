@@ -246,7 +246,8 @@ fn last_panic() -> Box<dyn Any + Send> {
     match kind {
         0 => { let mut n = 0; while load_u8(two[0] + n) != 0 { n += 1; } let text: &'static str = refer(two[0], n); Box::new(text) }
         1 => { let text = [two[0], two[1], two[1]]; let text: String = read(address(&text)); Box::new(text) }
-        2 => Box::new(format!("index out of bounds: the len is {} but the index is {}", two[1], two[0])),
+        4 => { let text: &'static str = refer(two[0], two[1]); Box::new(text) }
+        2 => Box::new(format!("index out of bounds: the len is {} but the index is {}", two[0], two[1])),
         _ => read(address(&two)),
     }
 }
@@ -296,7 +297,7 @@ pub fn park() {
     let at = address(&it.of.token);
     // 1 says that it need not wait, and 2 that it does.
     if atomic_swap::<u32>(at, 0, 1) == 1 { return }
-    if atomic_cas::<u32>(at, 0, 2, 1, 1) != 0 { atomic_store::<u32>(at, 0, 1); return }
+    if atomic_cas::<u32>(at, 0, 2, 1, 1) != 0 { atomic_swap::<u32>(at, 0, 1); return }
     loop {
         sys_sleep_on(at, 2, 0);
         if atomic_cas::<u32>(at, 1, 0, 1, 1) == 1 { return }
@@ -308,7 +309,8 @@ pub fn panicking() -> bool { is_panicking() }
 pub type ThreadResult<T> = Result<T, Box<dyn Any + Send + 'static>>;
 /// Where a thread leaves what it gives.
 struct Packet<T> { result: UnsafeCell<Option<Result<T, Box<dyn Any + Send>>>> }
-pub struct JoinHandle<T> { id: usize, thread: Thread, packet: Arc<Packet<T>> }
+/// The first word of what has a `drop` here is never 0, which would say that it was moved.
+pub struct JoinHandle<T> { thread: Thread, packet: Arc<Packet<T>>, id: usize }
 /// What a new thread finds: itself, and what it does.
 struct Start { thread: Thread, run: [usize; 2] }
 fn run_start(at: usize) { let f: Box<dyn FnOnce()> = read(at); f() }
@@ -383,7 +385,13 @@ impl<T> JoinHandle<T> {
         result.unwrap()
     }
 }
-impl<T> Drop for JoinHandle<T> { fn drop(&mut self) { if self.id != 0 { sys_thread_leave(self.id) } } }
+impl<T> Drop for JoinHandle<T> {
+    fn drop(&mut self) {
+        if self.id != 0 { sys_thread_leave(self.id) }
+        dropped::<Thread>(address(&self.thread), 1);
+        dropped::<Arc<Packet<T>>>(address(&self.packet), 1);
+    }
+}
 impl<T> Debug for JoinHandle<T> { fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { f.write_str("JoinHandle { .. }") } }
 /// How much stack a thread has if nobody says it.
 fn usual_stack() -> usize { match var("RUST_MIN_STACK") { Ok(s) => s.parse().unwrap_or(2097152), Err(_) => 2097152 } }
@@ -443,9 +451,10 @@ impl<T> Sender<T> {
 impl<T> Clone for Sender<T> { fn clone(&self) -> Self { retain_shared(address(&self.of.senders)); Sender { of: self.of.clone() } } }
 impl<T> Drop for Sender<T> {
     fn drop(&mut self) {
-        if atomic_sub::<usize>(address(&self.of.senders), 1, 3) != 1 { return }
-        self.of.lock();
-        self.of.unlock_and_tell();
+        let of: Arc<Channel<T>> = read(address(&self.of));
+        if atomic_sub::<usize>(address(&of.senders), 1, 3) != 1 { return }
+        of.lock();
+        of.unlock_and_tell();
     }
 }
 impl<T> Debug for Sender<T> { fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { f.write_str("Sender { .. }") } }
@@ -473,10 +482,11 @@ impl<T> Receiver<T> {
 }
 impl<T> Drop for Receiver<T> {
     fn drop(&mut self) {
-        self.of.lock();
-        self.of.open.set(false);
-        let left = mem_take(self.of.items());
-        unlock_word(address(&self.of.word));
+        let of: Arc<Channel<T>> = read(address(&self.of));
+        of.lock();
+        of.open.set(false);
+        let left = mem_take(of.items());
+        unlock_word(address(&of.word));
         drop(left);
     }
 }

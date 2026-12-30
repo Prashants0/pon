@@ -20,8 +20,9 @@ use pon_ir::*;
 
 /// Calls of these three keep all of x0-x28 but their result and arguments, and lose all of
 /// v0-v7 and v16-v31, x16, x17 and the flags. `Refill` too, which is only for them.
-pub fn all() -> [(Runtime, CompiledFn); 4] {
-    [(Runtime::Malloc, malloc()), (Runtime::Realloc, realloc()), (Runtime::Free, free()), (Runtime::Refill, refill())]
+pub fn all_for(platform: Platform) -> [(Runtime, CompiledFn); 4] {
+    let linux = platform.os() == Os::Linux;
+    [(Runtime::Malloc, malloc()), (Runtime::Realloc, realloc()), (Runtime::Free, free()), (Runtime::Refill, refill(linux))]
 }
 
 const UNIT: u32 = 13;
@@ -163,7 +164,7 @@ fn restore(a: &mut Asm) {
 }
 
 /// Malloc for all that has no block waiting: x0 = bytes, not 0. It also starts the heap.
-fn refill() -> CompiledFn {
+fn refill(linux: bool) -> CompiledFn {
     // Those of the caller stay as they are, so calls in between do not matter to them.
     const STATE: u32 = 20;
     const COUNTS: u32 = 21;
@@ -183,7 +184,7 @@ fn refill() -> CompiledFn {
     let watched = a.skip(cbnz(true, 0));
     // Far from where the system usually puts things, so that the next pieces are free too.
     a.put(&[movz(true, 0, 0x200, 2)]);
-    map(&mut a);
+    map(&mut a, linux);
     a.put(&[movz(true, START, 0x8000, 3), adds_imm(true, ZR, 0, 1)]);
     let refused = a.skip(b_cond(EQ));
     a.put(&[mov(START, 0), str_x(START, STATE, NEXT), movz(true, AT, FEW, 0), str_x(AT, STATE, LEFT)]);
@@ -213,7 +214,7 @@ fn refill() -> CompiledFn {
     a.put(&[shift_imm(LSR, true, 12, 11, UNIT + UNITS)]);
     let beyond = a.skip(cbnz(true, 12));
     a.put(&[mov(0, AT)]);
-    map(&mut a);
+    map(&mut a, linux);
     a.put(&[ldr_x(AT, STATE, NEXT), ldr_x(START, STATE, BASE), shifted(SUBS, true, ZR, 0, AT, LSL, 0)]);
     let mapped = a.skip(b_cond(EQ));
     // Somebody else is there. What is left over at another address costs nothing.
@@ -323,8 +324,9 @@ fn cmp(n: u32, imm: u32) -> u32 { subs_imm(true, ZR, n, imm) }
 fn ldr_xl(t: u32, n: u32, m: u32) -> u32 { mem_reg(Mem::int(3, false, true), t, n, m, true) }
 
 /// Maps a piece at x0 if nothing is there, and elsewhere otherwise. Gives the address or -1.
-fn map(a: &mut Asm) {
+fn map(a: &mut Asm, linux: bool) {
     // Read and write; private, not of a file, and nothing set aside for it.
-    a.put(&[movz(true, 1, 1 << (PIECE - 16), 1), movz(false, 2, 3, 0), movz(false, 3, 0x1042, 0), movn(false, 4, 0, 0), movz(true, 5, 0, 0)]);
+    let flags = if linux { 0x4022 } else { 0x1042 };
+    a.put(&[movz(true, 1, 1 << (PIECE - 16), 1), movz(false, 2, 3, 0), movz(false, 3, flags, 0), movn(false, 4, 0, 0), movz(true, 5, 0, 0)]);
     a.import(Import::C(CFn::Mmap));
 }

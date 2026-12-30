@@ -101,6 +101,18 @@ macro_rules! memory {
             Raw { name: "c_fwrite", args: &[USIZE, USIZE, USIZE, USIZE], ret: USIZE, what: Do::C(CFn::Fwrite) },
             Raw { name: "c_stdin", args: &[], ret: USIZE, what: Do::C(CFn::Stdin) },
             Raw { name: "c_getline", args: &[USIZE, USIZE], ret: USIZE, what: Do::C(CFn::GetLine) },
+            Raw { name: "c_posix_getline", args: &[USIZE, USIZE, USIZE], ret: I64, what: Do::C(CFn::PosixGetline) },
+            Raw { name: "c_fsync", args: &[I32], ret: I32, what: Do::C(CFn::Fsync) },
+            Raw { name: "c_readlink", args: &[USIZE, USIZE, USIZE], ret: I64, what: Do::C(CFn::Readlink) },
+            Raw { name: "c_syscall", args: &[I64, USIZE, USIZE, USIZE, USIZE], ret: I64, what: Do::C(CFn::Syscall) },
+            Raw { name: "c_posix_spawn", args: &[USIZE, USIZE, USIZE, USIZE, USIZE, USIZE], ret: I32, what: Do::C(CFn::PosixSpawn) },
+            Raw { name: "c_fork", args: &[], ret: I32, what: Do::C(CFn::Fork) },
+            Raw { name: "c_dup2", args: &[I32, I32], ret: I32, what: Do::C(CFn::Dup2) },
+            Raw { name: "c_execve", args: &[USIZE, USIZE, USIZE], ret: I32, what: Do::C(CFn::Execve) },
+            Raw { name: "c__exit", args: &[I32], ret: UNIT, what: Do::C(CFn::RawExit) },
+            Raw { name: "c_actions_cwd_ptr", args: &[], ret: USIZE, what: Do::C(CFn::ActionsCwdPtr) },
+            Raw { name: "c_pipe2", args: &[USIZE, I32], ret: I32, what: Do::C(CFn::Pipe2) },
+            Raw { name: "c_signal", args: &[I32, USIZE], ret: USIZE, what: Do::C(CFn::Signal) },
             Raw { name: "c_ferror", args: &[USIZE], ret: I32, what: Do::C(CFn::Ferror) },
             Raw { name: "c_flush", args: &[USIZE], ret: I32, what: Do::C(CFn::Flush) },
             Raw { name: "c_argv", args: &[], ret: USIZE, what: Do::C(CFn::Argv) },
@@ -246,7 +258,7 @@ macro_rules! functions {
 }
 // In the order of the source.
 functions! {
-    grown grown_bytes doubled resize lengthen overflow no_memory reserve widen widen_exactly fresh copy_of free_all forget copy_all
+    grown grown_bytes grown_large doubled resize lengthen overflow no_memory reserve widen widen_exactly fresh copy_of free_all forget copy_all
     char_len encode encode_long decode before to_upper to_lower
     is_ascii is_digit is_upper is_lower is_letter is_letter_or_digit is_hex is_ascii_white is_punctuation is_graphic is_control
     is_white is_alphabetic is_numeric is_alphanumeric entry in_table

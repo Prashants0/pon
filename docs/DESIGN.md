@@ -12,6 +12,8 @@ instantly after an edit.
    Pon may reject Rust it does not support, with a clear message, but must never
    run it differently.
    A panic runs observable destructors, including the flush of a `BufWriter`.
+   One order is not the same: where an iterator passes over several items at once (`skip`, `nth`, `step_by`, also from the
+   back), those whose `drop` can be seen may go in another order among themselves.
 2. **Targets on an Apple M4:** under 10 ms from a one-function edit to a result,
    and under 100 ms for a full build of 3,000 functions (27,000 lines).
 3. **No LLVM and no third-party crates.** `std` only; declare libc functions by hand.
@@ -180,10 +182,30 @@ instantly after an edit.
 - **Modules** (`modules.rs`) are gone after the file is read. Every item gets its whole name, `shapes›Circle::area`, with a character that no
   program can write; what stands at the root keeps its plain name. A file with a `mod` is read twice: first for all names and `use`s,
   from which `Draft::build` makes a table of what each short name means in each module and from where it is seen, then with
-  the table, so that every type in a declaration is whole at once. Bodies look their names up in the same table. A name
+  the table, so that every type in a declaration is whole at once. Bodies look their names up in the same table.
+  Its key is module, name and **space**: Rust keeps the names of types (also modules, traits, aliases) apart from those of values (functions,
+  constants, what makes a `struct S(..)` or `struct S;`), and whoever looks something up says which one is meant. The constructor of a struct
+  is seen only where all its fields are, so whoever imports the struct from elsewhere gets the type alone.
+  A **block** with items or a `use` in it is a module without a name in this table, as in rustc: what is not found there is looked up in what
+  stands around it, up to the module. The parser finds the blocks of a function by how far behind its beginning they begin
+  (`Modules::blocks_in`), so nothing in a body depends on the order of its `use`s and items. A name
   that means nothing becomes one that nothing has (`?private›x`), so no other code needs to know of modules, and `explain` makes the message
-  from it. The table is an item, `#modules`, on which all others depend: an edit that changes what any name means redoes all, any
-  other edit only what it touches. A file without `mod` has no table and is read once.
+  from it. A file without `mod` has no table and is read once, unless one
+  name is that of a type and of something else (`Scanner::splits`), or a function has both a `use` and items: then it gets one too.
+  Explicit `use`s settle before `*`, which they hide. A name for which two `*` bring different things is `vague`: nobody can write it, and
+  `unclear` lists what may be behind it, because rustc still lets methods of one such trait be called, with a warning, and
+  which one depends on its order of work; Pon says `ambiguous` there.
+  What a `use` *begins* with is checked more strictly, as in rustc: something that a `*` brought, or that has a `#[derive(..)]` (for rustc it
+  comes out of a macro), must not hide another thing of that name further out, in the same `*` or in what is known everywhere (`E0659`).
+  `P::{self}` and `P::{}` look only at types, and only at what can hold names (`Import::itself`).
+  `Draft::build` goes over all `use`s until nothing changes, but looks one up again only after a change that it can see (`told`, `moved`),
+  and once for all blocks of a module that have the same `use` (`shared`): agents write `use` into functions, so that has to cost nothing.
+  `names::INDEX`, which finds a name of the library, is made when the compiler is built.
+- **The table after an edit** is an item, `#modules`, but nobody depends on it as a whole. `Modules::renamed` compares the old one and the new
+  one by path and says which names mean something else in any module (`names`), what they mean on either side (`means`) and which items now
+  stand elsewhere (`moved`). A body is redone if it has such a name in its text, or, if a trait is among `means`, the name of one of its
+  functions; that is enough, since a path is looked up word by word. A block is known by its function and its number there. Declarations with code in them (array lengths, constants) count as
+  changed then, and from there on `reached` goes as for any other change. A new private function in one of 100 modules redoes one function.
 - **Labels** are gone after parsing: a `break` or `continue` says how many loops outwards it goes, and a block with a label is a
   loop that never comes back.
 - Work that is too long to repeat at every use is done by functions: a struct that needs it
@@ -318,7 +340,7 @@ such a trait has with a body (`ne`, `lt`, `max`, `nth`, `count`), so an `impl` t
 | `pon_ir` | Shared data types only |
 | `pon_front` | Lexing, parsing, checking, lowering |
 | `pon_codegen` | IR to ARM64 |
-| `pon_link` | Mach-O files, code signatures, running from memory |
+| `pon_link` | Mach-O files with their signatures, ELF files, running from memory |
 | `pon` | Command line, background process, incremental cache |
 | `pon_fuzz` | Random programs compared against rustc; speed tests |
 | `pon_ssa` | The optimizer's representation, a verifier, and interpreters that define what both representations mean |
@@ -345,8 +367,9 @@ What is redone and gives the same IR keeps its code and version, so nothing that
 A function whose result has an `impl Trait` counts as changed whenever it is redone, since its users know what is hidden.
 A new method `Type::name` redoes only the functions with `name` in them that met `Type` the last time, written or not
 (`uses`), or have its name in the text; `Sigs::owner_of` says why that is enough.
-If the header of an `impl` or a trait reaches a changed `use` or constant by name (`reaches_impls`), or an alias or the
-table of modules changes, everything is redone: who has which trait may be different for any type then.
+If the header of an `impl` or a trait reaches a changed `use`, alias or constant by name, it counts as changed itself (`reached`), on
+the side before the edit and on that after it. Everything is redone if the first `mod`
+of a file appears or the last one goes, and for a few kinds of `impl` (`affected_by`).
 What a removed or changed item affects is asked for with the signatures from before the edit.
 Quick code of library functions is made only for debug builds that run or are written, not by `check` or `--release`.
 While lowering, lists take the memory of earlier ones on the same thread (`list.rs`); they are always emptied first.
@@ -553,6 +576,13 @@ sizes up to 1024 or 4096 and units of 4, 16 or 32 KB; the size as an argument of
 
 Both kinds of programs import only the C functions they call: each import costs a start about 50,000 instructions.
 
+## Machines
+
+Macs with Apple chips, and Linux with glibc 2.17 or newer on ARM64 and x86-64 (there without `--release` for now). `pon build --target TRIPLE`
+writes programs for the others, without tools of theirs. Everything before the code generators is the same for all; the system calls stand in
+`sys_darwin.pon` and `sys_linux.pon`. A program gives the same output everywhere. One case where rustc itself differs between machines:
+`min` and `max` of `-0.0` and `0.0`. Pon takes `-0.0` as the smaller one on every machine.
+
 ## Testing a change
 
 Run `./quick.sh` from the repository root for a warm check on Apple silicon.
@@ -560,6 +590,42 @@ It requires rustc for the differential tests. It runs diagnostics, verdicts,
 literal results, math and regression programs, then samples both code generators'
 comparisons and the optimizer's divisions (including negative divisors).
 Run `cargo test --workspace` for the full matrices and the other suites.
+
+## Programs of several files (being built)
+
+A file is a module, so after reading only `Item::file` is new. Every file is read alone, with positions from its own start, and what was
+read of it is kept until its text or its place changes. Two readings, as for a file with `mod` today:
+
+```rust
+/// Where a file stands. Only this and the text decide what the first reading finds.
+struct Place { shown: String /* as in panics */, module: Vec<Box<str>>, testing: bool }
+
+/// Macros: from a text to the text without them. The one part that others write (`macros.rs`).
+fn expand_file(text: &str, shown: &str, own: bool, before: &Macros) -> Result<Expanded, Vec<Diag>>;
+struct Expanded {
+    text: Option<(String, Map)>,    // None: nothing to do, the text is as it was
+    at_mods: Vec<(u32, Macros)>,    // for each `mod name;`: where it stands in the new text, and what can be called there
+    after: Macros,                  // what can be called at the end: for `#[macro_use] mod name;`
+}
+
+/// The first reading: names, `use`, and the files that this one asks for. It opens no file.
+fn read_file(text: &str, place: &Place, before: &Macros) -> Result<FileRead, Vec<Diag>>;
+struct FileRead { draft: Draft, asks: Vec<Ask>, expanded: Expanded }
+struct Ask { at: (u32, u32), name: Box<str>, testing: bool, inside: Vec<Box<str>> /* the inline modules around it */ }
+
+/// The second: the items, when `Modules` is made from the drafts of all files.
+fn read_items(text: &str, draft: &FileRead, mods: &Modules, home: u16) -> Result<Vec<Item>, Vec<Diag>>;
+```
+
+What `Macros` must keep: it is cheap to clone and compares by content (a list of `Arc`s of definitions, the last one of a name counts), and
+empty by default. A definition carries its own text, `shown` and positions, so that `Map` can name a place in another file. If `before` is
+equal to that of the last time and the text too, nothing is read again; so a changed macro reads those files again that can call it, no others.
+A file without `!`-calls of own macros and without `macro_rules` costs no more than the search for these words. Until macros cross files, all
+callers pass `Macros::default()` and a `mod name;` after which a macro of this file could be called in the other one is `unsupported`.
+Paths to macros (`crate::m!`, `#[macro_export]`) come last, with the packages.
+
+The linker already has a file for each function: `ProgramFn::file` counts in `Program::files`, and `Target::FnLine` leads to the line and to
+the name of the file.
 
 ## Declarative macros
 

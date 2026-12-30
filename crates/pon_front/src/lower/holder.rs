@@ -95,12 +95,13 @@ impl Lower<'_, '_, '_> {
         let later = CF | if arg == NONE { 0 } else { self.flags(arg) };
         let is_ref = self.tt.is_ref(self.c.ty(n.a));
         // It may stay where it is if nothing changes it or leaves it behind before it is looked at.
-        let there = is_ref || self.is_place(n.a) && later & ASG == 0 && (later & JUMP == 0 || !self.tt.owns(&self.c.vars, t));
+        let panics = self.cleanup && arg != NONE && !matches!(self.p.nodes[arg as usize].kind, K::Str | K::Lit | K::Path) && self.tt.owns(&self.c.vars, t);
+        let there = is_ref || !panics && self.is_place(n.a) && later & ASG == 0 && (later & JUMP == 0 || !self.tt.owns(&self.c.vars, t));
         let p = if there { self.place(n.a, false) } else { self.aside(n.a, t) };
         let mut p = self.stable(p, later);
         if is_ref && later & ASG != 0 { let q = self.new_place(t, false); self.copy(p, q, t); p = q }
         let moved = there && !is_ref;
-        let flight = !moved && later & JUMP != 0;
+        let flight = !moved && (panics || later & JUMP != 0);
         if flight { self.own_part(p, t) }
         let message = METHODS[n.op as usize].args.first() == Some(&method::Arg::Text);
         let (mut with, mut text, mut given) = (Place::Zero, None, UNIT);
@@ -227,7 +228,7 @@ impl Lower<'_, '_, '_> {
                 return self.end(Term::Unreachable);
             }
             let msg = match what { Some(s) => self.string(s), None => self.p.nodes[arg as usize].a };
-            return self.end(Term::Panic { msg, pos });
+            return if what.is_none() && pon_ir::threads() { self.panic_with_text(msg, pos) } else { self.end(Term::Panic { msg, pos }) };
         }
         let out = self.new_text();
         match (what, text) {

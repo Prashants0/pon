@@ -42,6 +42,8 @@ impl Checker<'_, '_, '_> {
         self.wrap(id, K::Ref, t);
         let inner = self.node(id).a;
         if kind == Kind::RefMut { self.will_change(inner) }
+        // What `&x` leads to is `x` itself, not a copy: a change must be seen there.
+        if let Node { kind: K::Deref, a, .. } = self.node(inner) && let Node { kind: K::Ref, a: of, .. } = self.node(a) && !self.is_reference(self.res(self.c.tys[of as usize])) { self.fix_address(of) }
         self.p.nodes[id as usize].op = LENT | if kind == Kind::RefMut { PASS_MUT } else { 0 };
         if self.tt.is_ref(self.res(self.c.tys[inner as usize])) { self.keep_place(inner) } else { self.fix_address(inner) }
     }
@@ -51,8 +53,7 @@ impl Checker<'_, '_, '_> {
         let s = self.tt.as_struct(t)?;
         if !instance::is_std(s.sym) { return None }
         match self.sigs.name(s.sym) {
-            "Cow" => Some(STR),
-            "Rc" | "Arc" | "MutexGuard" | "Ref" | "RefMut" | "PeekMut" | "ManuallyDrop" => s.args.first().map(|t| self.res(*t)),
+            "Cow" | "Rc" | "Arc" | "MutexGuard" | "Ref" | "RefMut" | "PeekMut" | "ManuallyDrop" => s.args.first().map(|t| self.res(*t)),
             _ => None,
         }
     }

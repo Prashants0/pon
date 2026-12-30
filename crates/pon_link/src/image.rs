@@ -154,12 +154,15 @@ fn imports() -> Result<[u64; Import::ALL.len()], String> {
     let find = || {
         let mut out = [0; Import::ALL.len()];
         for (slot, i) in out.iter_mut().zip(Import::ALL) {
+            let sym = i.symbol_for(pon_ir::Platform::host());
+            if sym.is_empty() { continue; }
             // dlsym wants the C name, without Mach-O's leading underscore.
-            let name = CString::new(&i.symbol()[1..]).unwrap();
+            let raw = if pon_ir::Platform::host().os() == pon_ir::Os::MacOs { &sym[1..] } else { sym };
+            let name = CString::new(raw).unwrap();
             // SAFETY: `name` is a C string.
             *slot = unsafe { dlsym(RTLD_DEFAULT, name.as_ptr()) } as u64;
             if *slot == 0 {
-                return Err(format!("libSystem has no {}", i.symbol()));
+                return Err(format!("libSystem has no {sym}"));
             }
         }
         Ok(out)

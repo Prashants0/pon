@@ -2047,13 +2047,19 @@ fn main() {
 fn build_target_flag() {
     let e = Env::new();
     e.write("hi.pon", HELLO);
-    let r = e.pon("build hi.pon --target aarch64-apple-darwin -o hi_arm64");
+    let host = pon_ir::Platform::host().triple();
+    let r = e.pon(&format!("build hi.pon --target {host} -o hi_host"));
     assert_eq!(r.code, Some(0), "{r:?}");
-    let out = Command::new(e.path("hi_arm64")).output().unwrap();
+    let out = Command::new(e.path("hi_host")).output().unwrap();
     assert_eq!((out.status.code(), &out.stdout[..]), (Some(0), b"hello\n".as_slice()));
+    let cross = if host == "aarch64-apple-darwin" { "aarch64-unknown-linux-gnu" } else { "aarch64-apple-darwin" };
+    let cr = e.pon(&format!("build hi.pon --target {cross} -o hi_cross"));
+    assert_eq!(cr.code, Some(0), "{cr:?}");
+    let bytes = fs::read(e.path("hi_cross")).unwrap();
+    if cross.contains("linux") { assert_eq!(&bytes[..4], b"\x7fELF"); } else { assert_eq!(&bytes[..4], &0xfeed_facfu32.to_le_bytes()); }
     let bad = e.pon("build hi.pon --target wasm32-wasip1 -o hi_wasm");
     assert!(bad.code == Some(2) && bad.err.contains("32-bit"), "{bad:?}");
-    let unimpl = e.pon("build hi.pon --target x86_64-unknown-linux-gnu -o hi_lin");
+    let unimpl = e.pon("build hi.pon --target x86_64-pc-windows-msvc -o hi_win");
     assert!(unimpl.code == Some(2) && unimpl.err.contains("not implemented yet"), "{unimpl:?}");
 }
 
@@ -2102,10 +2108,11 @@ fn daemon_runs_observe_client_limits() {
     }"#);
     let limited = |args: &str, max| {
         let mut cmd = e.cmd(args);
-        // SAFETY: Darwin RLIMIT_NOFILE takes two u64 values. The child has
-        // its own limits and no pointer escapes the pre-exec callback.
+        // SAFETY: RLIMIT_NOFILE takes two u64 values (7 on Linux, 8 on Darwin).
+        // The child has its own limits and no pointer escapes the pre-exec callback.
         unsafe { cmd.pre_exec(move || {
-            if setrlimit(8, &[max, max]) != 0 { return Err(std::io::Error::last_os_error()); }
+            const RLIMIT_NOFILE: i32 = if cfg!(target_os = "linux") { 7 } else { 8 };
+            if setrlimit(RLIMIT_NOFILE, &[max, max]) != 0 { return Err(std::io::Error::last_os_error()); }
             Ok(())
         }); }
         let output = cmd.output().unwrap();
@@ -2352,6 +2359,22 @@ fn thousands_of_function_values() {
     }
 }
 
+/// One function may have to do with any number of types: each closure is one, and what is made with it.
+#[test]
+fn thousands_of_types_in_one_function() {
+    let mut text = String::from("trait T { fn go(&self) -> i64; }\n");
+    for i in 0..800 { text += &format!("struct S{i}; impl T for S{i} {{ fn go(&self) -> i64 {{ {i} }} }}\n") }
+    text += "fn main() {\n let v: Vec<i64> = vec![1, 2]; let mut s = 0i64;\n";
+    for i in 0..800 { text += &format!(" s += v.iter().map(|x| x + {i}).sum::<i64>();\n") }
+    text += " let all: Vec<Box<dyn T>> = vec![";
+    for i in 0..800 { text += &format!("Box::new(S{i}), ") }
+    text += "];\n println!(\"{s} {}\", all.iter().map(|t| t.go()).sum::<i64>());\n}\n";
+    let e = Env::new();
+    e.write("types.pon", &text);
+    let r = e.pon("run types.pon --no-daemon");
+    assert_eq!((r.code, r.out.as_str()), (Some(0), "641600 319600\n"), "{}", r.err);
+}
+
 #[test]
 fn library_panic_call_sites() {
     let e = Env::new();
@@ -2470,6 +2493,7 @@ fn generic_cases<T>(v: &[T], k: usize, zero: i32, max_i: i32) {
 }
 
 fn gclamp<T: Ord>(x: T, a: T, b: T) -> T { x.clamp(a, b) }
+fn run_fn<F: Fn(&Grid, (usize, usize)) -> &i32>(f: F, g: &Grid) -> i32 { *f(g, (9, 0)) }
 #[derive(Clone)] struct OptCell { r: Option<RefCell<i32>> }
 #[derive(Clone)] struct VecCell { r: Vec<RefCell<i32>> }
 #[derive(Clone)] struct TupCell { r: (RefCell<i32>,) }
@@ -2520,6 +2544,9 @@ fn main() {
         49 => { let a = VecCell { r: vec![RefCell::new(1)] }; let _g = a.r[0].borrow_mut(); let _ = a.clone(); }
         50 => { let a = TupCell { r: (RefCell::new(1),) }; let _g = a.r.0.borrow_mut(); let _ = a.clone(); }
         51 => { let a = ArrCell { r: [RefCell::new(1)] }; let _g = a.r[0].borrow_mut(); let _ = a.clone(); }
+        52 => { let f = <Grid as Index<(usize, usize)>>::index; let _ = f(&grid, (9, 0)); }
+        53 => { let f = Option::unwrap; let _ = f(None::<i32>); }
+        54 => { let _ = run_fn(<Grid as Index<(usize, usize)>>::index, &grid); }
         _ => {}
     }
 }
@@ -2545,7 +2572,7 @@ fn main() {
         assert!(build.status.success(), "{build:?}");
         let pb = e.pon(pflags);
         assert_eq!(pb.code, Some(0), "{pb:?}");
-        for k in 0..52 {
+        for k in 0..55 {
             let ro = Command::new(e.path(rbin)).arg(k.to_string()).output().unwrap();
             let po = Command::new(e.path(pbin)).arg(k.to_string()).output().unwrap();
             assert_eq!(po.status.code(), ro.status.code(), "k={k} release={release}");
@@ -2598,11 +2625,11 @@ fn run_preserves_tty_extra_fds_and_abort_drops_unflushed_line() {
 
     // yc01: under the daemon, pon run opens /dev/tty when run in a terminal session.
     e.write("yc01.rs", "fn main() {\n    println!(\"{:?}\", std::fs::File::open(\"/dev/tty\").map(|_| ()).map_err(|e| e.to_string()));\n}\n");
-    let py = r#"import fcntl, os, pty, subprocess, sys
+    let py = r#"import fcntl, os, pty, subprocess, sys, termios
 m, s = pty.openpty()
 def setup():
     os.setsid()
-    fcntl.ioctl(s, 0x20007461, 0)
+    fcntl.ioctl(s, termios.TIOCSCTTY, 0)
 env = dict(os.environ, PON_SOCKET_DIR=sys.argv[2], PON_IDLE_MS='60000')
 p = subprocess.Popen([sys.argv[1], 'run', 'yc01.rs'], stdin=s, stdout=subprocess.PIPE, stderr=subprocess.PIPE, preexec_fn=setup, env=env)
 os.close(s)
@@ -2638,5 +2665,120 @@ fn main() {
         let r = e.pon(args);
         assert_eq!(r.code, Some(0), "{args}: {r:?}");
         assert_eq!(r.out, "cdef\n", "{args}: {r:?}");
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn linux_review_fixes_lx01_to_lx05_and_relro() {
+    let e = Env::new();
+    // lx01: cbrt/cbrtf match rustc bit-for-bit in both debug and release.
+    e.write("lx01.rs", r#"fn main() {
+    println!("{} {}", 0.1f64.cbrt(), 5.0f64.cbrt());
+    let x = 0.4117825686931014f64;
+    println!("{:x}", x.cbrt().to_bits());
+    let mut rng = 0x9e3779b97f4a7c15u64;
+    let mut h = 0u64;
+    for _ in 0..4000 {
+        rng ^= rng << 13; rng ^= rng >> 7; rng ^= rng << 17;
+        let f = f64::from_bits(rng);
+        if f.is_finite() { h = h.wrapping_mul(31).wrapping_add(f.cbrt().to_bits()); }
+        let f32v = f32::from_bits(rng as u32);
+        if f32v.is_finite() { h = h.wrapping_mul(31).wrapping_add(f32v.cbrt().to_bits() as u64); }
+    }
+    println!("{h:x}");
+}
+"#);
+    let r_bin = e.path("lx01_rust");
+    assert!(Command::new("rustc").args(["--edition=2024", "-O", "-Awarnings"]).arg(e.path("lx01.rs")).arg("-o").arg(&r_bin).status().unwrap().success());
+    let want = String::from_utf8(Command::new(&r_bin).output().unwrap().stdout).unwrap();
+    let modes: &[&str] = if cfg!(target_arch = "aarch64") {
+        &["run --no-daemon lx01.rs", "run --no-daemon --release lx01.rs"]
+    } else {
+        &["run --no-daemon lx01.rs"]
+    };
+    for &args in modes {
+        let r = e.pon(args);
+        assert_eq!(r.code, Some(0), "{args}: {r:?}");
+        assert_eq!(r.out, want, "lx01 mismatch ({args})");
+    }
+
+    // lx02: signal 29 (SIGIO) and 30 (SIGPWR) names.
+    e.write("lx02.rs", r#"fn main() {
+    for s in [29, 30] {
+        println!("{}", std::process::Command::new("sh").arg("-c").arg(format!("kill -{s} $$")).status().unwrap());
+    }
+}
+"#);
+    let r = e.pon("run --no-daemon lx02.rs");
+    assert_eq!(r.code, Some(0), "lx02: {r:?}");
+    assert_eq!(r.out, "signal: 29 (SIGIO)\nsignal: 30 (SIGPWR)\n");
+
+    // lx03 + ly01 + ly04: ENOEXEC /bin/sh fallback ONLY when program has no `/` and PATH changed;
+    // empty PATH entry passes bare name (`scr`), not `./scr`.
+    e.write("lx03.rs", r##"use std::process::Command;
+fn main() {
+    std::fs::write("lx03-script", "echo from script $1\n").unwrap();
+    Command::new("chmod").arg("755").arg("lx03-script").status().unwrap();
+    std::fs::write("lx03-shebang", "#!/bin/sh\necho $0\n").unwrap();
+    Command::new("chmod").arg("755").arg("lx03-shebang").status().unwrap();
+    println!("{:?}", Command::new("./lx03-script").arg("ok").status().map(|s| s.code()).map_err(|e| e.raw_os_error()));
+    println!("{:?}", Command::new("./lx03-script").arg("ok").env("OTHER", "1").status().map(|s| s.code()).map_err(|e| e.raw_os_error()));
+    println!("{:?}", Command::new("lx03-script").arg("via_path").env("PATH", ".").output().map(|o| String::from_utf8(o.stdout).unwrap()).map_err(|e| e.kind()));
+    println!("{:?}", Command::new("lx03-shebang").env("PATH", "").output().map(|o| String::from_utf8(o.stdout).unwrap()).map_err(|e| e.kind()));
+}
+"##);
+    let r = e.pon("run --no-daemon lx03.rs");
+    assert_eq!(r.code, Some(0), "lx03/ly01/ly04: {r:?}");
+    assert_eq!(r.out, "Err(Some(8))\nErr(Some(8))\nOk(\"from script via_path\\n\")\nOk(\"lx03-shebang\\n\")\n");
+
+    // lx04: empty TMPDIR returns empty PathBuf, matching rustc.
+    e.write("lx04.rs", "fn main() { println!(\"{:?}\", std::env::temp_dir()); }\n");
+    let b = e.pon("build --no-daemon lx04.rs -o lx04_bin");
+    assert_eq!(b.code, Some(0), "lx04 build: {b:?}");
+    let out = Command::new(e.path("lx04_bin")).env("TMPDIR", "").output().unwrap();
+    assert!(out.status.success());
+    assert_eq!(String::from_utf8(out.stdout).unwrap(), "\"\"\n");
+
+    // lx05 + ly02 + ly05 + ly06 + lz01 + lz02 + lz03 + lz05 + RELRO: metadata + hypot + pow + current_dir
+    // + ErrorKind texts + ENOTDIR/NUL propagation, requiring only GLIBC_2.17 (2.27/2.29 WEAK only),
+    // with PT_GNU_RELRO + BIND_NOW and RW PT_DYNAMIC inside RELRO.
+    e.write("lx05.rs", r#"use std::process::Command;
+fn main() {
+    let m = std::fs::metadata("lx05.rs").unwrap();
+    let st = Command::new("pwd").current_dir("/").output().unwrap();
+    let e1 = Command::new("/etc/passwd/x").status().map_err(|e| e.raw_os_error()).err();
+    let e2 = Command::new("/etc/passwd/x").current_dir("/").status().map_err(|e| e.raw_os_error()).err();
+    let e3 = Command::new("passwd/x").current_dir("/etc").status().map_err(|e| e.raw_os_error()).err();
+    let e4 = Command::new("nothing").env("PATH", "/bin:/etc/passwd").status().map_err(|e| e.raw_os_error()).err();
+    let e5 = Command::new("nothing").env("PATH", "/bin:/etc/passwd").current_dir("/").status().map_err(|e| e.raw_os_error()).err();
+    let nul = String::from_utf8(vec![97, 0, 98]).unwrap();
+    let e6 = Command::new("true").current_dir(nul).status().unwrap_err().to_string();
+    println!("{} {} {} {} {} {} {}",
+        m.is_file(), m.len() > 0, 3.0f64.hypot(4.0), 2.0f64.powf(3.0),
+        String::from_utf8(st.stdout).unwrap().trim(),
+        std::io::Error::from_raw_os_error(5).kind(),
+        std::io::Error::from_raw_os_error(115).kind());
+    println!("{e1:?} {e2:?} {e3:?} {e4:?} {e5:?} | {e6}");
+}
+"#);
+    let b = e.pon("build --no-daemon --release lx05.rs -o lx05_bin");
+    assert_eq!(b.code, Some(0), "lx05 build: {b:?}");
+    let out = Command::new(e.path("lx05_bin")).current_dir(e.path(".")).output().unwrap();
+    assert!(out.status.success(), "lx05 run: {out:?}");
+    assert_eq!(
+        String::from_utf8(out.stdout).unwrap(),
+        "true true 5 8 / input/output error in progress\nSome(Some(20)) Some(Some(20)) Some(Some(20)) Some(Some(20)) Some(Some(20)) | nul byte found in provided data\n"
+    );
+    let elf_info = String::from_utf8(
+        Command::new("readelf").args(["-l", "-d", "-V", "-W"]).arg(e.path("lx05_bin")).output().unwrap().stdout
+    ).unwrap();
+    assert!(elf_info.contains("GNU_RELRO"), "missing PT_GNU_RELRO:\n{elf_info}");
+    assert!(elf_info.contains("BIND_NOW"), "missing BIND_NOW:\n{elf_info}");
+    for ver in ["GLIBC_2.33", "GLIBC_2.34", "GLIBC_2.35", "GLIBC_2.38"] {
+        assert!(!elf_info.contains(ver), "unexpected {ver}:\n{elf_info}");
+    }
+    for line in elf_info.lines().filter(|l| l.contains("Name: GLIBC_2.27") || l.contains("Name: GLIBC_2.29")) {
+        assert!(line.contains("Flags: WEAK"), "expected WEAK version flag on:\n{line}\nfull:\n{elf_info}");
     }
 }

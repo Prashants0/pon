@@ -189,7 +189,8 @@ pub fn control(f: &mut Func) {
             f.blocks[b].nodes.retain(|v| v != cond);
             term = Term::Jump(els.clone());
         }
-        if let Term::Branch { then, els, .. } = &term && then == els {
+        // After a panic the same may follow, but it still has to be led there.
+        if let Term::Branch { cond, then, els } = &term && then == els && !landing(f, *cond) {
             count[then.to.0 as usize] -= 1;
             dead_code = true;
             forwarded = true;
@@ -207,8 +208,8 @@ pub fn control(f: &mut Func) {
     if dead_code { dead(f) }
 }
 
-fn landing(f: &Func, cond: Value) -> bool { matches!(f.node(cond).op, Op::CallC { f: CFn::Landing, .. }) }
-fn panics(f: &Func, b: usize) -> bool { f.blocks[b].nodes.iter().any(|&v| f.node(v).op.can_panic(f.ty(v))) }
+pub fn landing(f: &Func, cond: Value) -> bool { matches!(f.node(cond).op, Op::CallC { f: CFn::Landing, .. }) }
+fn panics(f: &Func, b: usize) -> bool { f.blocks[b].nodes.iter().any(|&v| f.panics(v)) }
 
 /// The second block may not become a part of the first one.
 pub fn apart(f: &Func, b: usize, to: usize) -> bool {

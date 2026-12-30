@@ -101,8 +101,10 @@ impl<'s> Checker<'_, '_, 's> {
 
     /// The variant that a name stands for, or None if it is something else. After an error in its
     /// declaration, its type is ERR.
-    fn way(&mut self, [qs, qe, s, e, _]: [u32; NAME], exp: Exp) -> Option<Way> {
-        let (path, name) = self.real([qs, qe, s, e, 0]);
+    fn way(&mut self, name: [u32; NAME], exp: Exp) -> Option<Way> { self.way_in(name, exp, Space::Value) }
+    /// What stands before `{` is looked up like a type, whatever values have its name.
+    fn way_in(&mut self, [qs, qe, s, e, _]: [u32; NAME], exp: Exp, space: Space) -> Option<Way> {
+        let (path, name) = self.real_in([qs, qe, s, e, 0], space);
         let (path, name) = (&*path, &*name);
         if path.is_empty() && qe != IN_TYPES {
             if !matches!(name, b"None" | b"Some" | b"Ok" | b"Err") { return self.struct_way([qs, qe, s, e, 0], name, exp) }
@@ -125,12 +127,13 @@ impl<'s> Checker<'_, '_, 's> {
         }
         if path.starts_with(b"std::") && let Some(of) = self.library_type(path, name) { return self.struct_way([qs, qe, s, e, 0], of.as_bytes(), exp) }
         let of = if qe == IN_TYPES && matches!(&self.p.types[qs as usize].0, crate::Type::Assoc(a) if !a.2.is_empty()) {
-            let t = self.qualified([qs, qe, s, e, 0])?;
+            let t = self.qualified_in([qs, qe, s, e, 0], space)?;
             self.sigs.name(self.tt.as_struct(t).filter(|s| s.closure.is_none())?.sym).into()
         } else if qe == IN_TYPES { type_name(&self.p.types[qs as usize].0)?.into() } else if path == b"Self" { self.p.scope.this.as_ref().and_then(type_name).or(self.p.scope.owner)?.into() } else { crate::written::path(path) };
-        let (mut sym, mut found) = self.tt.look(&of)?;
-        while let Sig::Alias(a) = found { (sym, found) = self.tt.look(type_name(&a.ty)?)? }
+        let (sym, found) = self.tt.behind(self.tt.look(&of)?)?;
         let Sig::Struct(sig) = found else { return None };
+        // The one of `Infallible` stands for none.
+        if crate::is_std(sym) && self.sigs.name(sym) == "Infallible" && !self.tt.frame.std { return None }
         let way = sig.variants.as_ref()?.iter().position(|v| v.name.as_bytes() == name)?;
         // Keep non-stable kinds in the representation for OS error reporting.
         // They cannot be named in a program, so a match still needs a catch-all.
@@ -142,7 +145,7 @@ impl<'s> Checker<'_, '_, 's> {
         let form = sig.variants.as_ref()?[way].form;
         // What the context wants tells the arguments.
         let wanted = match exp { Exp::Has(t) if sig.generics.is_some() => Some(self.res(t)).filter(|t| self.tt.as_struct(*t).is_some_and(|s| s.sym == sym && !s.args.is_empty())), _ => None };
-        let ty = self.qualified([qs, qe, s, e, 0]).unwrap_or(ERR);
+        let ty = self.qualified_in([qs, qe, s, e, 0], space).unwrap_or(ERR);
         let ty = match wanted { Some(w) if self.unify(ty, w) => w, _ => ty };
         let (first, count) = self.tt.as_struct(ty).and_then(|s| self.tt.variants_of(s).get(way)).map_or((0, 0), |v| (v.first, v.count));
         Some(Way { ty, way: way as u32, form, first, count })
@@ -155,11 +158,9 @@ impl<'s> Checker<'_, '_, 's> {
     fn struct_value(&mut self, full: [u32; NAME], name: &[u8], exp: Exp) -> Option<Way> {
         let text = String::from_utf8_lossy(name);
         let of = if name == b"Self" { self.p.scope.this.as_ref().and_then(type_name).or(self.p.scope.owner)?.into() } else { text };
-        let (mut sym, mut found) = self.tt.look(&of)?;
-        // `Self` names the constructor in an impl. An ordinary type
-        // alias does not introduce a name in the value namespace.
-        if name != b"Self" && matches!(found, Sig::Alias(_)) { return None }
-        while let Sig::Alias(a) = found { (sym, found) = self.tt.look(type_name(&a.ty)?)? }
+        // An alias is the name of a type only. `Self` may be one, but means the struct.
+        let (sym, found) = self.tt.look(&of)?;
+        let (sym, found) = if name == b"Self" { self.tt.behind((sym, found))? } else { (sym, found) };
         let Sig::Struct(sig) = found else { return None };
         if sig.variants.is_some() || sig.form == Form::Named || sig.fields.iter().any(|f| !f.public) && !self.tt.sees_all(sym) { return None }
         let wanted = match exp { Exp::Has(t) => Some(self.res(t)).filter(|t| self.tt.as_struct(*t).is_some_and(|s| s.sym == sym && !s.args.is_empty())), _ => None };
@@ -191,10 +192,7 @@ impl<'s> Checker<'_, '_, 's> {
         if crate::lex::hash(text) != hash { return true }
         if w.form == Form::Tuple || mutable { self.no_variable(name); return true }
         if self.unify(ty, w.ty) {
-            if w.way != NONE
-                && (self.tt.kind(w.ty) == Some(Kind::Option)
-                    || self.tt.as_struct(w.ty).is_some_and(|s| self.tt.variants_of(s).len() > 1))
-            {
+            if w.way != NONE && !self.is_only_way(w.ty, w.way) {
                 let m = format!("`{}` does not cover every variant of `{}`; use `if let`, `match`, or `let .. else {{ .. }}`", self.text(name), self.show(w.ty));
                 self.report("refutable-pattern", name, m, None);
             }
@@ -294,18 +292,18 @@ impl<'s> Checker<'_, '_, 's> {
     /// The type that a literal or pattern with braces names, its variant or NONE, and the range
     /// of its fields.
     pub(super) fn braces_of(&mut self, name: [u32; NAME], exp: Exp) -> (Tv, u32, u32, u32) {
-        let path = self.real(name);
+        let path = self.real_in(name, Space::Type);
         let library = if path.0.starts_with(b"std::") { self.library_type(&path.0, &path.1) } else { None };
         // The name of an item in a module is a path only in the text, and `use` can give it another there.
         let item = path.0.is_empty() && name[1] != IN_TYPES && &*path.1 != b"Self";
         if (name[1] != 0 && !item || !path.0.is_empty()) && library.is_none() {
-            if let Some(w) = self.way(name, exp) { return (w.ty, w.way, w.first, w.count) }
+            if let Some(w) = self.way_in(name, exp, Space::Type) { return (w.ty, w.way, w.first, w.count) }
             let at = (self.before(name).0, name[3]);
             // `Self::T { .. }`, where the trait calls a struct `T`.
             if self.p.src(at.0, at.0 + 4) == b"Self" && (name[1] != IN_TYPES || Some(&self.p.types[name[0] as usize].0) == self.p.scope.this.as_ref()) && let (Some(this), Some(of)) = (self.p.scope.this.clone(), self.p.scope.of.clone())
                 && let Ok(t) = self.tt.resolve(&crate::Type::Assoc(Box::new((this, Some(of), self.text((name[2], name[3])).into()))), "", At::Fn)
                 && let Some(s) = self.tt.as_struct(t).filter(|s| s.closure.is_none() && s.variants.is_none()) { return (t, NONE, 0, s.count) }
-            if let Some(t) = self.qualified(name) { self.no_variant(t, (name[2], name[3]), at) }
+            if let Some(t) = self.qualified_in(name, Space::Type) { self.no_variant(t, (name[2], name[3]), at) }
             return (ERR, NONE, 0, 0);
         }
         let at = (name[2], name[3]);
@@ -473,6 +471,7 @@ impl<'s> Checker<'_, '_, 's> {
                 t = self.list_of(at, t, &list);
                 self.c.pats[id as usize] = Taken { ty: t, refs };
                 let elem = self.tt.get(t).map_or(ERR, |d| d.elem);
+                self.c.splits |= self.tt.kind(t) == Some(Kind::Array);
                 for &q in &list {
                     if self.p.pats[q as usize].kind == P::Rest { continue }
                     let of = match self.tt.get(t) {
@@ -486,10 +485,11 @@ impl<'s> Checker<'_, '_, 's> {
             P::Variant => {
                 let name = self.name_before(p.a);
                 let Some(w) = self.way(name, Exp::Has(self.innermost(t))) else {
-                    if name[1] != 0 { if let Some(t) = self.qualified(name) { self.no_variant(t, (name[2], name[3]), at) } } else if self.value_named((name[2], name[3]), name[4]).is_some() {
-                        self.small_letter((name[2], name[3]));
-                    } else {
-                        self.report("unknown-variant", (name[2], name[3]), format!("there is no variant `{}`; write `Type::{0}`", self.text((name[2], name[3]))), None);
+                    if name[1] == 0 && self.value_named((name[2], name[3]), name[4]).is_some() { self.small_letter((name[2], name[3])) }
+                    else if name[1] != 0 { if let Some(t) = self.qualified(name) { self.no_variant(t, (name[2], name[3]), at) } }
+                    else if let Some((_, Sig::Alias(_))) = self.global(name) { self.only_a_type("unknown-variant", (name[2], name[3])) }
+                    else {
+                        self.report("unknown-variant", (name[2], name[3]), format!("there is no variant `{}`; write `Type::{0}`", self.unknown(name)), None);
                     }
                     let list: Vec<u32> = self.p.extra[p.a as usize..(p.a + p.b) as usize].to_vec();
                     for q in list { self.pat(q, ERR, mode, names) }
@@ -874,7 +874,7 @@ impl<'s> Checker<'_, '_, 's> {
             self.diverges = false;
             let b = self.expr(body, branch_exp);
             all &= self.diverges;
-            ty = self.branch(body, b, ty, want);
+            ty = self.branch(id, body, b, ty, want);
             self.scope.truncate(base);
         }
         self.covers.push((id, t));

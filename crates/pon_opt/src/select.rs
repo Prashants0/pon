@@ -147,6 +147,8 @@ pub fn select(f: &mut Func, lent: &[Lent], range: &[Range]) -> bool {
     let mut slots: Option<Slots> = None;
     // Inner branches first.
     for b in (0..n).rev() {
+        // Whether there was a panic is no value.
+        if matches!(f.blocks[b].term, Term::Branch { cond, .. } if clean::landing(f, cond)) { continue }
         if returns(f, b, &mut count) {
             while rep.len() < f.nodes.len() { rep.push(Value(rep.len() as u32)) }
             changed = true;

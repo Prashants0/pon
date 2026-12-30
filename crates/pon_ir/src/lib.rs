@@ -25,6 +25,11 @@ pub fn cleanup() -> bool { CLEANUP.get() != Cleanup::Off }
 /// Can there be more than one thread, or panics that do not end the program?
 #[inline]
 pub fn threads() -> bool { matches!(CLEANUP.get(), Cleanup::Threads { .. }) }
+/// The length of a text that `PanicBytes` gets has this bit too if the text lasts as long as the program. Who catches
+/// the panic gets a `&str` then, and a `String` otherwise. Only if there are `threads`.
+pub const LASTS: u64 = 1 << 63;
+/// The order of a `CompilerFence` that says that this thread is waiting for another one: `std::hint::spin_loop`.
+pub const SPIN: u64 = 5;
 pub fn checked_cleanup() -> bool {
     matches!(CLEANUP.get(), Cleanup::Observable { release: false } | Cleanup::All { release: false } | Cleanup::Threads { release: false })
 }
@@ -409,7 +414,7 @@ impl Platform {
         }
     }
     pub const fn is_supported(self) -> bool {
-        matches!(self, Platform::MacArm64)
+        matches!(self, Platform::MacArm64 | Platform::LinuxArm64 | Platform::LinuxX64)
     }
 
     pub fn parse(s: &str) -> Result<Platform, String> {
@@ -434,13 +439,17 @@ impl Platform {
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Import {
     Printf, Dprintf, Exit, Setvbuf, Snprintf, Strtod, Fmod,
+    Floor, Ceil, Trunc, Round, FmaF,
     C(CFn),
 }
 impl Import {
-    pub const COUNT: usize = 7 + CFn::ALL.len();
+    pub const COUNT: usize = 12 + CFn::ALL.len();
     pub const ALL: [Import; Import::COUNT] = {
         let mut all = [Import::Printf; Import::COUNT];
-        let own = [Import::Printf, Import::Dprintf, Import::Exit, Import::Setvbuf, Import::Snprintf, Import::Strtod, Import::Fmod];
+        let own = [
+            Import::Printf, Import::Dprintf, Import::Exit, Import::Setvbuf, Import::Snprintf, Import::Strtod, Import::Fmod,
+            Import::Floor, Import::Ceil, Import::Trunc, Import::Round, Import::FmaF,
+        ];
         let mut i = 0;
         while i < Import::COUNT {
             all[i] = if i < own.len() { own[i] } else { Import::C(CFn::ALL[i - own.len()]) };
@@ -453,7 +462,8 @@ impl Import {
         match self {
             Import::Printf => 0, Import::Dprintf => 1, Import::Exit => 2, Import::Setvbuf => 3,
             Import::Snprintf => 4, Import::Strtod => 5, Import::Fmod => 6,
-            Import::C(f) => 7 + f as usize,
+            Import::Floor => 7, Import::Ceil => 8, Import::Trunc => 9, Import::Round => 10, Import::FmaF => 11,
+            Import::C(f) => 12 + f as usize,
         }
     }
     /// Mach-O symbol name for macOS ARM64.
@@ -468,6 +478,7 @@ impl Import {
                 Import::Printf => "_printf", Import::Dprintf => "_dprintf", Import::Exit => "_exit",
                 Import::Setvbuf => "_setvbuf",
                 Import::Snprintf => "_snprintf", Import::Strtod => "_strtod", Import::Fmod => "_fmod",
+                Import::Floor => "_floor", Import::Ceil => "_ceil", Import::Trunc => "_trunc", Import::Round => "_round", Import::FmaF => "_fmaf",
                 Import::C(f) => match f {
                     CFn::Stdin => "___stdinp", CFn::GetLine => "_fgetln", CFn::Ferror => "_ferror", CFn::Flush => "_fflush",
                     CFn::Errno => "___error", CFn::Stdout => "___stdoutp", CFn::Fwrite => "_fwrite", CFn::Signal => "_signal", CFn::StrerrorR => "_strerror_r",
@@ -553,6 +564,9 @@ impl Import {
                     CFn::AttrDefault => "_posix_spawnattr_setsigdefault",
                     CFn::AttrDrop => "_posix_spawnattr_destroy",
                     CFn::AttrInit => "_posix_spawnattr_init",
+                    CFn::PosixGetline | CFn::Fsync | CFn::Readlink | CFn::Syscall
+                    | CFn::PosixSpawn | CFn::Fork | CFn::Dup2 | CFn::Execve | CFn::RawExit
+                    | CFn::ActionsCwdPtr | CFn::Pipe2 => "",
                     CFn::Strtof => "_strtof",
                     CFn::PowF => "_powf", CFn::SinF => "_sinf", CFn::CosF => "_cosf", CFn::TanF => "_tanf", CFn::Atan2F => "_atan2f",
                     CFn::ExpF => "_expf", CFn::LnF => "_logf", CFn::Log2F => "_log2f", CFn::Log10F => "_log10f",
@@ -564,8 +578,9 @@ impl Import {
                 Import::Printf => "printf", Import::Dprintf => "dprintf", Import::Exit => "exit",
                 Import::Setvbuf => "setvbuf",
                 Import::Snprintf => "snprintf", Import::Strtod => "strtod", Import::Fmod => "fmod",
+                Import::Floor => "floor", Import::Ceil => "ceil", Import::Trunc => "trunc", Import::Round => "round", Import::FmaF => "fmaf",
                 Import::C(f) => match f {
-                    CFn::Stdin => "stdin", CFn::GetLine => "getline", CFn::Ferror => "ferror", CFn::Flush => "fflush",
+                    CFn::Stdin => "stdin", CFn::GetLine => "", CFn::Ferror => "ferror", CFn::Flush => "fflush",
                     CFn::Errno => "__errno_location", CFn::Stdout => "stdout", CFn::Fwrite => "fwrite", CFn::Signal => "signal", CFn::StrerrorR => "__xpg_strerror_r",
                     CFn::Stderr => "stderr", CFn::Flock => "flockfile", CFn::Funlock => "funlockfile",
                     CFn::Argv => "", CFn::Getenv => "getenv",
@@ -577,20 +592,50 @@ impl Import {
                     CFn::Asin => "asin", CFn::Acos => "acos", CFn::Atan => "atan", CFn::Sinh => "sinh", CFn::Cosh => "cosh", CFn::Tanh => "tanh",
                     CFn::Exp2 => "exp2", CFn::ExpM1 => "expm1", CFn::Ln1p => "log1p", CFn::Cbrt => "cbrt", CFn::Hypot => "hypot", CFn::Fma => "fma",
                     CFn::Landing | CFn::Resume | CFn::Attempt | CFn::Block => unreachable!(),
-                    CFn::Mmap => "mmap",
+                    CFn::ThreadCreate => "pthread_create", CFn::ThreadJoin => "pthread_join", CFn::ThreadDetach => "pthread_detach",
+                    CFn::ThreadAttrInit => "pthread_attr_init", CFn::ThreadAttrStack => "pthread_attr_setstacksize", CFn::ThreadAttrDrop => "pthread_attr_destroy",
+                    CFn::KeyCreate => "pthread_key_create", CFn::KeyGet => "pthread_getspecific", CFn::KeySet => "pthread_setspecific",
+                    CFn::Yield => "sched_yield", CFn::Sysconf => "sysconf", CFn::ThreadSelf => "pthread_self",
+                    CFn::SigAction => "sigaction", CFn::SigAltStack => "sigaltstack",
+                    // These are not there, or take other arguments. See `threads for target` in pon/src/exec.rs.
+                    CFn::ThreadName | CFn::ThreadNumber | CFn::WaitOn | CFn::WakeOn | CFn::AtExit | CFn::StackOf | CFn::StackSize => "",
+                    CFn::Mmap => "mmap", CFn::PosixGetline => "getline",
+                    CFn::Fsync => "fsync", CFn::Readlink => "readlink", CFn::Syscall => "syscall",
+                    CFn::Fgetc => "fgetc", CFn::Ungetc => "ungetc",
+                    CFn::Open => "open", CFn::Close => "close", CFn::Read => "read",
+                    CFn::Stat | CFn::Fstat | CFn::Lstat => "",
+                    CFn::Mkdir => "mkdir", CFn::Unlink => "unlink", CFn::Rmdir => "rmdir", CFn::Rename => "rename",
+                    CFn::Opendir => "opendir", CFn::Readdir => "readdir", CFn::Closedir => "closedir",
+                    CFn::Fchmod => "fchmod", CFn::Lseek => "lseek", CFn::Ftruncate => "ftruncate", CFn::Fcntl => "fcntl",
+                    CFn::ClockGetTime => "clock_gettime", CFn::Nanosleep => "nanosleep",
+                    CFn::Environ => "environ", CFn::Getcwd => "getcwd", CFn::Chdir => "chdir",
+                    CFn::Spawn => "posix_spawnp",
+                    CFn::PosixSpawn => "posix_spawn",
+                    CFn::Fork => "fork", CFn::Dup2 => "dup2", CFn::Execve => "execve", CFn::RawExit => "_exit",
+                    CFn::ActionsInit => "posix_spawn_file_actions_init",
+                    CFn::ActionsDrop => "posix_spawn_file_actions_destroy",
+                    CFn::ActionsDup => "posix_spawn_file_actions_adddup2",
+                    CFn::ActionsClose => "posix_spawn_file_actions_addclose",
+                    CFn::ActionsCwd => "",
+                    CFn::ActionsCwdPtr => "posix_spawn_file_actions_addchdir_np",
+                    CFn::Wait => "waitpid", CFn::Pipe => "pipe", CFn::Pipe2 => "pipe2", CFn::Poll => "poll", CFn::Kill => "kill", CFn::Getpid => "getpid",
+                    CFn::Openat => "openat", CFn::Unlinkat => "unlinkat", CFn::Fdopendir => "fdopendir",
+                    CFn::AttrInit => "posix_spawnattr_init", CFn::AttrDrop => "posix_spawnattr_destroy",
+                    CFn::AttrDefault => "posix_spawnattr_setsigdefault", CFn::AttrFlags => "posix_spawnattr_setflags",
                     CFn::Strtof => "strtof",
                     CFn::PowF => "powf", CFn::SinF => "sinf", CFn::CosF => "cosf", CFn::TanF => "tanf", CFn::Atan2F => "atan2f",
                     CFn::ExpF => "expf", CFn::LnF => "logf", CFn::Log2F => "log2f", CFn::Log10F => "log10f",
                     CFn::AsinF => "asinf", CFn::AcosF => "acosf", CFn::AtanF => "atanf", CFn::SinhF => "sinhf", CFn::CoshF => "coshf", CFn::TanhF => "tanhf",
                     CFn::Exp2F => "exp2f", CFn::ExpM1F => "expm1f", CFn::Ln1pF => "log1pf", CFn::CbrtF => "cbrtf", CFn::HypotF => "hypotf",
                     CFn::Abort => "abort",
-                    _ => "", // Darwin-only helpers.
+                    CFn::CloneFile | CFn::CopyFile | CFn::CopyAlloc | CFn::CopyFree | CFn::CopyGet | CFn::ExePath | CFn::Confstr => "",
                 },
             },
             Os::Windows => match self {
                 Import::Printf => "printf", Import::Dprintf => "", Import::Exit => "exit",
                 Import::Setvbuf => "setvbuf",
                 Import::Snprintf => "snprintf", Import::Strtod => "strtod", Import::Fmod => "fmod",
+                Import::Floor => "floor", Import::Ceil => "ceil", Import::Trunc => "trunc", Import::Round => "round", Import::FmaF => "fmaf",
                 Import::C(f) => match f {
                     CFn::Stdin => "__acrt_iob_func", CFn::GetLine => "", CFn::Ferror => "ferror", CFn::Flush => "fflush",
                     CFn::Errno => "_errno", CFn::Stdout => "__acrt_iob_func", CFn::Fwrite => "fwrite", CFn::Signal => "signal", CFn::StrerrorR => "",
@@ -604,7 +649,7 @@ impl Import {
                     CFn::Asin => "asin", CFn::Acos => "acos", CFn::Atan => "atan", CFn::Sinh => "sinh", CFn::Cosh => "cosh", CFn::Tanh => "tanh",
                     CFn::Exp2 => "exp2", CFn::ExpM1 => "expm1", CFn::Ln1p => "log1p", CFn::Cbrt => "cbrt", CFn::Hypot => "hypot", CFn::Fma => "fma",
                     CFn::Landing | CFn::Resume | CFn::Attempt | CFn::Block => unreachable!(),
-                    CFn::Mmap => "VirtualAlloc",
+                    CFn::Mmap => "VirtualAlloc", CFn::PosixGetline => "",
                     CFn::Strtof => "strtof",
                     CFn::PowF => "powf", CFn::SinF => "sinf", CFn::CosF => "cosf", CFn::TanF => "tanf", CFn::Atan2F => "atan2f",
                     CFn::ExpF => "expf", CFn::LnF => "logf", CFn::Log2F => "log2f", CFn::Log10F => "log10f",
@@ -615,6 +660,35 @@ impl Import {
                 },
             },
         }
+    }
+
+    /// True if this symbol lives in `libm.so.6` on Linux.
+    pub fn is_math(self) -> bool {
+        matches!(self, Import::Fmod | Import::Floor | Import::Ceil | Import::Trunc | Import::Round | Import::FmaF | Import::C(
+            CFn::Pow | CFn::Sin | CFn::Cos | CFn::Tan | CFn::Atan2 | CFn::Exp | CFn::Ln | CFn::Log2 | CFn::Log10
+            | CFn::Asin | CFn::Acos | CFn::Atan | CFn::Sinh | CFn::Cosh | CFn::Tanh
+            | CFn::Exp2 | CFn::ExpM1 | CFn::Ln1p | CFn::Cbrt | CFn::Hypot | CFn::Fma
+            | CFn::PowF | CFn::SinF | CFn::CosF | CFn::TanF | CFn::Atan2F | CFn::ExpF | CFn::LnF | CFn::Log2F | CFn::Log10F
+            | CFn::AsinF | CFn::AcosF | CFn::AtanF | CFn::SinhF | CFn::CoshF | CFn::TanhF
+            | CFn::Exp2F | CFn::ExpM1F | CFn::Ln1pF | CFn::CbrtF | CFn::HypotF
+        ))
+    }
+
+    /// True if this Linux import is optional and allowed to resolve to 0 via `dlsym`.
+    pub fn is_weak_linux(self) -> bool {
+        matches!(self, Import::C(CFn::ActionsCwdPtr))
+    }
+
+    /// True if Linux ELF executables resolve this import once at startup via `dlsym(RTLD_DEFAULT, name)`
+    /// (from `libdl.so.2` at baseline version) instead of a versioned `.dynsym` entry, so built
+    /// binaries get fast GLIBC_2.27/2.29 libm and optional GLIBC_2.29 `addchdir_np` while only
+    /// requiring baseline glibc symbols (zero warnings and full compatibility on glibc >= 2.17).
+    pub fn uses_linux_dlsym(self) -> bool {
+        matches!(self, Import::C(
+            CFn::ActionsCwdPtr
+            | CFn::Exp | CFn::Exp2 | CFn::Ln | CFn::Log2 | CFn::Pow
+            | CFn::ExpF | CFn::Exp2F | CFn::LnF | CFn::Log2F | CFn::PowF
+        ))
     }
 }
 
@@ -689,6 +763,28 @@ pub enum CFn { Pow, Sin, Cos, Tan, Atan2, Exp, Ln, Log2, Log10, Malloc, Realloc,
     Stderr, Flock, Funlock,
     /// For threads. The two before `Sysconf` wait until somebody says that a word has changed, and say so.
     ThreadCreate, ThreadJoin, ThreadDetach, ThreadAttrInit, ThreadAttrStack, ThreadAttrDrop, ThreadName, ThreadNumber, KeyCreate, KeyGet, KeySet, Yield, WaitOn, WakeOn, Sysconf, AtExit, ThreadSelf, StackOf, StackSize, SigAction, SigAltStack,
+    /// POSIX `getline(char **lineptr, size_t *n, FILE *stream) -> ssize_t` (Linux).
+    PosixGetline,
+    /// POSIX `fsync(int fd) -> int` (Linux).
+    Fsync,
+    /// POSIX `readlink(const char *path, char *buf, size_t bufsiz) -> ssize_t` (Linux).
+    Readlink,
+    /// Linux `syscall(long number, ...)` (avoids glibc >= 2.33 `stat`/`lstat`/`fstat` symbols).
+    Syscall,
+    /// POSIX `posix_spawn(pid, path, actions, attr, argv, envp) -> int` (Linux, no PATH search).
+    PosixSpawn,
+    /// POSIX `fork() -> pid_t` (Linux `Command::current_dir` fallback without glibc 2.29 `addchdir_np`).
+    Fork,
+    /// POSIX `dup2(oldfd, newfd) -> int` (Linux).
+    Dup2,
+    /// POSIX `execve(path, argv, envp) -> int` (Linux).
+    Execve,
+    /// POSIX `_exit(status)` (Linux child failure exit without flushing C stdio).
+    RawExit,
+    /// Weak pointer to `posix_spawn_file_actions_addchdir_np` (0 on glibc < 2.29).
+    ActionsCwdPtr,
+    /// Linux `pipe2(int pipefd[2], int flags) -> int` for atomic `O_CLOEXEC`.
+    Pipe2,
     /// Compiler intrinsics, never imported. Landing branches only on a panic
     /// from the preceding instruction. Resume propagates it out of this frame.
     Landing, Resume,
@@ -696,7 +792,7 @@ pub enum CFn { Pow, Sin, Cos, Tan, Atan2, Exp, Ln, Log2, Log10, Malloc, Realloc,
     Attempt, Block,
 }
 impl CFn {
-    pub const ALL: [CFn; 139] = [
+    pub const ALL: [CFn; 150] = [
         CFn::Pow, CFn::Sin, CFn::Cos, CFn::Tan, CFn::Atan2, CFn::Exp, CFn::Ln, CFn::Log2, CFn::Log10,
         CFn::Malloc, CFn::Realloc, CFn::Free, CFn::Memcpy, CFn::Memmove, CFn::Memset, CFn::Memcmp,
         CFn::Calloc, CFn::Write, CFn::Exit, CFn::Strtod,
@@ -706,6 +802,9 @@ impl CFn {
         CFn::AsinF, CFn::AcosF, CFn::AtanF, CFn::SinhF, CFn::CoshF, CFn::TanhF, CFn::Exp2F, CFn::ExpM1F, CFn::Ln1pF, CFn::CbrtF, CFn::HypotF,
         CFn::Stderr, CFn::Flock, CFn::Funlock,
         CFn::ThreadCreate, CFn::ThreadJoin, CFn::ThreadDetach, CFn::ThreadAttrInit, CFn::ThreadAttrStack, CFn::ThreadAttrDrop, CFn::ThreadName, CFn::ThreadNumber, CFn::KeyCreate, CFn::KeyGet, CFn::KeySet, CFn::Yield, CFn::WaitOn, CFn::WakeOn, CFn::Sysconf, CFn::AtExit, CFn::ThreadSelf, CFn::StackOf, CFn::StackSize, CFn::SigAction, CFn::SigAltStack,
+        CFn::PosixGetline, CFn::Fsync, CFn::Readlink, CFn::Syscall,
+        CFn::PosixSpawn, CFn::Fork, CFn::Dup2, CFn::Execve, CFn::RawExit,
+        CFn::ActionsCwdPtr, CFn::Pipe2,
     ];
     /// Parameter types and result. The results of Memcpy, Memmove and Memset
     /// repeat the first argument and are dropped. Only the sign of Memcmp's counts.
@@ -813,6 +912,17 @@ impl CFn {
             CFn::SigAltStack => (&[Usize, Usize], I32),
             CFn::Strtof => (&[Usize, Usize], F32),
             CFn::Mmap => (&[Usize, Usize, I32, I32, I32, I64], Usize),
+            CFn::PosixGetline => (&[Usize, Usize, Usize], I64),
+            CFn::Fsync => (&[I32], I32),
+            CFn::Readlink => (&[Usize, Usize, Usize], I64),
+            CFn::Syscall => (&[I64, Usize, Usize, Usize, Usize], I64),
+            CFn::PosixSpawn => (&[Usize, Usize, Usize, Usize, Usize, Usize], I32),
+            CFn::Fork => (&[], I32),
+            CFn::Dup2 => (&[I32, I32], I32),
+            CFn::Execve => (&[Usize, Usize, Usize], I32),
+            CFn::RawExit => (&[I32], Unit),
+            CFn::ActionsCwdPtr => (&[], Usize),
+            CFn::Pipe2 => (&[Usize, I32], I32),
         }
     }
     /// The result depends on the arguments alone and nothing else happens.
@@ -879,16 +989,16 @@ pub enum Target {
     Str(u32),
     /// `CompiledFn::tables[n]` of the function holding the relocation.
     Table(u32),
-    /// Address of a u32 holding the 1-based source line of the `fn` keyword of
-    /// the function holding the relocation.
+    /// Address of two u32: the 1-based source line of the `fn` keyword of the function holding
+    /// the relocation, and how far behind this address the NUL-terminated name of its file stands.
     FnLine,
     /// The same for another function, which must be part of the program. Used
     /// for panics in inlined code.
     FnLineOf(SymId),
-    /// Address of the NUL-terminated source file name.
-    FileName,
     /// Address of `HEAP_SIZE` bytes that may be written, all 0 at the start. Only in programs with `Runtime::Malloc`.
     Heap,
+    /// Address of an 8-byte writable slot holding `argv` (Linux, initialized by `Runtime::Start`).
+    Argv,
     UnwindTable,
     Panicking,
 }
@@ -963,13 +1073,15 @@ pub struct CompiledFn {
 
 /// Everything needed to lay out a program, in order.
 pub struct Program<'a> {
-    pub file_name: &'a str,
+    /// The names of the source files as panics show them, that of the program first.
+    pub files: Vec<&'a str>,
     pub funcs: Vec<ProgramFn<'a>>,
     pub runtime: &'a [(Runtime, CompiledFn)],
     /// Function that `Target::Main` refers to.
     pub main: SymId,
 }
-pub struct ProgramFn<'a> { pub sym: SymId, pub line: u32, pub code: &'a CompiledFn }
+/// `file`: a position in `Program::files`.
+pub struct ProgramFn<'a> { pub sym: SymId, pub file: u32, pub line: u32, pub code: &'a CompiledFn }
 
 // ---------------------------------------------------------------- Diagnostics
 

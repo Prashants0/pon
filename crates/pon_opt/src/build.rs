@@ -16,7 +16,7 @@
 //!   So does `return x + f(..)` when the addition wraps (or a multiplication),
 //!   with the sum so far in an extra local.
 use crate::cfg::{Defs, Joins, NONE, identity, rewrite};
-use crate::inline::{CALL, Inliner, weight};
+use crate::inline::{CALL, Inliner, after_panics, weight};
 use crate::mem::Lent;
 use pon_ir::{BinOp, BitOp, CFn, Inst, IrFn, Slot, SlotId, SymId, Table, Ty};
 use pon_ssa::{Args, Block, BlockId, Edge, Func, Loc, Node, Op, Term, Value};
@@ -212,6 +212,8 @@ struct Frame<'a> {
     /// Blocks of `Build::blocks` in which each block begins and ends.
     begin: Vec<u32>,
     end: Vec<u32>,
+    /// For calls with a Landing whose body is here instead: the block, in order, and the one that all panics in it go to.
+    pads: Vec<(u32, u32)>,
     skip: Option<Skip>,
     /// Header parameters without arguments so far: (block, local, value).
     open: Vec<(u32, u32, Value)>,
@@ -294,12 +296,45 @@ pub fn build<'a>(f: &'a IrFn, body: &dyn Fn(SymId) -> Option<&'a IrFn>, uses: Op
     };
     let entry = b.block();
     let params: Vec<Value> = f.locals[..f.param_count as usize].iter().map(|&ty| b.node(Op::Param, ty)).collect();
-    b.frame(f, &params, entry, 0, None);
+    b.frame(f, &params, entry, 0, None, None);
     b.blocks[0].params = params;
     b.finish(f)
 }
 
+impl Frame<'_> {
+    /// Which edge of the function being built leaves block `b` on that side.
+    fn edge(&self, b: u32, side: u32) -> u32 {
+        match self.pads.binary_search_by_key(&b, |p| p.0) {
+            Ok(i) => if side == 0 { self.pads[i].1 * 2 } else { self.end[b as usize] * 2 },
+            Err(_) => self.end[b as usize] * 2 + side,
+        }
+    }
+}
+
 impl<'a> Build<'a, '_> {
+    /// If what `cur` ends with panics, go to `pad`. Returns the block that follows otherwise.
+    fn land(&mut self, cur: u32, pad: u32) -> u32 {
+        let (cond, next) = (self.node(Op::CallC { f: CFn::Landing, args: Args { start: 0, len: 0 } }, Ty::Bool), self.block());
+        let edge = |to| Edge { to: BlockId(to), args: vec![] };
+        let bl = &mut self.blocks[cur as usize];
+        bl.nodes.push(cond);
+        bl.term = Term::Branch { cond, then: edge(pad), els: edge(next) };
+        self.changed_cfg = true;
+        next
+    }
+    /// A Landing is for all in its block that can panic, so what comes next needs a block without anything like that.
+    fn alone(&mut self, cur: u32) -> u32 {
+        if !self.blocks[cur as usize].nodes.iter().any(|v| self.panics(*v)) { return cur }
+        let next = self.block();
+        self.blocks[cur as usize].term = Term::Jump(Edge { to: BlockId(next), args: vec![] });
+        self.changed_cfg = true;
+        next
+    }
+    fn panics(&self, v: Value) -> bool {
+        let Node { op, ty } = self.nodes[v.0 as usize];
+        if let Op::Bin { op: BinOp::Div | BinOp::Rem, b, .. } = op && let Op::Const(c) = self.nodes[b.0 as usize].op && c != 0 && !ty.is_signed() { return false }
+        op.can_panic(ty)
+    }
     fn block(&mut self) -> u32 {
         self.blocks.push(Block { params: vec![], nodes: vec![], term: Term::Unreachable, loop_depth: 0 });
         self.blocks.len() as u32 - 1
@@ -340,7 +375,7 @@ impl<'a> Build<'a, '_> {
                 from: std::mem::take(&mut pb.from), succ: std::mem::take(&mut pb.succ),
                 pred_start: std::mem::take(&mut pb.pred_start), preds: std::mem::take(&mut pb.preds),
                 header: std::mem::take(&mut pb.header), begin: std::mem::take(&mut pb.begin),
-                end: std::mem::take(&mut pb.end), skip: None, open: std::mem::take(&mut pb.open),
+                end: std::mem::take(&mut pb.end), pads: vec![], skip: None, open: std::mem::take(&mut pb.open),
             };
             return (fr, pb);
         }
@@ -423,14 +458,15 @@ impl<'a> Build<'a, '_> {
             from: std::mem::take(&mut pb.from), succ: std::mem::take(&mut pb.succ),
             pred_start: std::mem::take(&mut pb.pred_start), preds: std::mem::take(&mut pb.preds),
             header: std::mem::take(&mut pb.header), begin: std::mem::take(&mut pb.begin),
-            end: std::mem::take(&mut pb.end), skip, open: std::mem::take(&mut pb.open),
+            end: std::mem::take(&mut pb.end), pads: vec![], skip, open: std::mem::take(&mut pb.open),
         };
         (fr, pb)
     }
 
     /// Build `ir` with the given arguments, starting at the end of block `cur`.
     /// Returns the block in which control continues, and the result.
-    fn frame(&mut self, ir: &'a IrFn, args: &[Value], cur: u32, depth: u32, inherited: Option<Loc>) -> (u32, Option<Value>) {
+    /// `pad`: the block where a panic in it goes on, if its caller has something to clean up.
+    fn frame(&mut self, ir: &'a IrFn, args: &[Value], cur: u32, depth: u32, inherited: Option<Loc>, pad: Option<u32>) -> (u32, Option<Value>) {
         let pb = PLAN_POOL.with(|p| p.borrow_mut().pop()).unwrap_or_default();
         let (mut fr, mut pb) = self.plan(ir, cur, pb);
         for (l, &a) in args.iter().enumerate() { fr.defs.set(0, l as u32, a) }
@@ -447,6 +483,7 @@ impl<'a> Build<'a, '_> {
         let base = self.slots.len() as u32;
         self.raw_access |= ir.raw_access;
         self.slots.extend_from_slice(&ir.slots);
+        let (after, cleans) = (after_panics(ir), self.inl.cleans);
         let mut vals = std::mem::take(&mut pb.vals);
         vals.clear();
         vals.resize(ir.insts.len(), NO);
@@ -460,16 +497,15 @@ impl<'a> Build<'a, '_> {
                 continue;
             }
             let bl = &ir.blocks[fr.from[b as usize] as usize];
-            // The instruction that a Landing belongs to, the last one before it, was an inlined call.
-            let mut inlined = false;
             let loc = |pos| {
                 let here = Loc { func: ir.sym, pos };
                 if pos == pon_ir::Pos::CALLER { inherited.unwrap_or(here) } else { here }
             };
+            // Does what can panic here have a Landing of its own?
+            let lands = pon_ir::cleanup() && matches!(bl.term, pon_ir::Term::Branch { cond, .. } if matches!(ir.insts[cond.0 as usize], Inst::CallC { f: CFn::Landing, .. }));
             let tail = fr.tails.iter().find(|t| t.block == fr.from[b as usize]).map(|t| (t.call, t.more));
             for i in bl.start as usize..tail.map_or(bl.end, |t| t.0) as usize {
                 let v = |v: &pon_ir::Value| vals[v.0 as usize];
-                if !matches!(&ir.insts[i], Inst::Set(..) | Inst::CallC { f: CFn::Landing, .. }) { inlined = false }
                 let (op, ty) = match &ir.insts[i] {
                     Inst::Const { ty, bits } => (Op::Const(*bits), *ty),
                     Inst::Checked => (Op::Const(self.checks as u64), Ty::Bool),
@@ -504,7 +540,9 @@ impl<'a> Build<'a, '_> {
                             let start = self.pool.len() as u32;
                             self.pool.extend(args.iter().map(v));
                             vals[i] = self.node(Op::CallAt { args: Args { start, len: args.len() as u32 } }, *ret);
+                            if lands || pad.is_some() { cur = self.alone(cur) }
                             self.blocks[cur as usize].nodes.push(vals[i]);
+                            if let Some(pad) = pad && !lands { cur = self.land(cur, pad) }
                             continue
                         };
                         let caller = match ir.insts[i] {
@@ -517,19 +555,22 @@ impl<'a> Build<'a, '_> {
                         // In a callee, only its first block runs whenever it is called.
                         let sometimes = self.inl.sometimes;
                         self.inl.sometimes |= self.inl.stack.len() > 1 && fr.from[b as usize] != 0;
+                        self.inl.cleans = cleans || after.get(i).is_some_and(|a| *a);
                         if let Some(inner) = self.inl.choose(callee, consts as u32, slot, depth + bl.loop_depth) {
                             let args: Vec<Value> = args.iter().map(v).collect();
                             self.changed_cfg = true;
                             self.inl.stack.push(callee);
-                            let (next, r) = self.frame(inner, &args, cur, depth + bl.loop_depth, (caller.pos != pon_ir::Pos::default()).then_some(caller));
+                            let own = if lands { let x = self.block(); fr.pads.push((b, x)); Some(x) } else { pad };
+                            let (next, r) = self.frame(inner, &args, cur, depth + bl.loop_depth, (caller.pos != pon_ir::Pos::default()).then_some(caller), own);
                             self.inl.stack.pop();
                             self.inl.sometimes = sometimes;
+                            self.inl.cleans = cleans;
                             cur = next;
-                            inlined = true;
                             vals[i] = r.unwrap_or(NO);
                             continue;
                         }
                         self.inl.sometimes = sometimes;
+                        self.inl.cleans = cleans;
                         // Constants and other numbers lead nowhere.
                         if args.iter().any(|a| { let n = self.nodes[vals[a.0 as usize].0 as usize]; n.ty == Ty::Usize && !matches!(n.op, Op::Const(_)) }) { self.inl.lend(callee, 1); }
                         let start = self.pool.len() as u32;
@@ -542,9 +583,14 @@ impl<'a> Build<'a, '_> {
                         self.pool.extend(args.iter().map(v));
                         (Op::Atomic { op: *op, ty: *ty, args: Args { start, len: args.len() as u32 } }, op.ret(*ty))
                     }
-                    // In a protected block only a non-panicking callee
-                    // could be inlined, so the exceptional edge is dead.
-                    Inst::CallC { f: CFn::Landing, .. } if inlined => (Op::Const(0), Ty::Bool),
+                    // Its instruction was a call whose body is here now, where every panic has a Landing.
+                    Inst::CallC { f: CFn::Landing, .. } if fr.pads.last().is_some_and(|p| p.0 == b) => continue,
+                    // The caller goes on cleaning up.
+                    Inst::CallC { f: CFn::Resume, .. } if let Some(pad) = pad => {
+                        fr.end[b as usize] = cur;
+                        self.blocks[cur as usize].term = Term::Jump(Edge { to: BlockId(pad), args: vec![] });
+                        continue 'blocks;
+                    }
                     Inst::CallC { f, args } => {
                         let start = self.pool.len() as u32;
                         self.pool.extend(args.iter().map(v));
@@ -582,9 +628,18 @@ impl<'a> Build<'a, '_> {
                     Inst::PanicBytes { addr, len, pos } => (Op::PanicBytes { addr: v(addr), len: v(len), loc: loc(*pos) }, Ty::Unit),
                 };
                 vals[i] = self.node(op, ty);
+                let led = (lands || pad.is_some()) && self.panics(vals[i]);
+                if led { cur = self.alone(cur) }
                 self.blocks[cur as usize].nodes.push(vals[i]);
-                // Nothing runs after these.
-                if (matches!(op, Op::PanicBytes { .. } | Op::CallC { f: CFn::Exit, .. }) || matches!(op, Op::Call { callee, .. } if self.inl.no_return(callee))) && !pon_ir::cleanup() {
+                if let Some(pad) = pad && !lands && led { cur = self.land(cur, pad) }
+                // Nothing runs after these, except what cleans up.
+                if (matches!(op, Op::PanicBytes { .. } | Op::CallC { f: CFn::Exit, .. }) || matches!(op, Op::Call { callee, .. } if self.inl.no_return(callee))) && fr.pads.last().is_none_or(|p| p.0 != b) {
+                    if lands {
+                        let own = self.block();
+                        fr.pads.push((b, own));
+                        self.blocks[own as usize].term = Term::Jump(to(&fr, 0));
+                        if led { cur = self.land(cur, own) }
+                    }
                     fr.end[b as usize] = cur;
                     self.changed_cfg = true;
                     self.blocks[cur as usize].term = Term::Unreachable;
@@ -604,6 +659,20 @@ impl<'a> Build<'a, '_> {
                     for (l, a) in args.iter().enumerate() { fr.defs.set(b, l as u32, vals[a.0 as usize]) }
                 }
                 self.blocks[cur as usize].term = Term::Jump(to(&fr, 0));
+                continue;
+            }
+            if let Some(&(of, pad)) = fr.pads.last() && of == b {
+                self.blocks[pad as usize].term = Term::Jump(to(&fr, 0));
+                self.blocks[cur as usize].term = Term::Jump(to(&fr, 1));
+                continue;
+            }
+            if let (pon_ir::Term::Panic { msg, pos }, Some(pad)) = (&bl.term, pad) {
+                let s = self.string(ir, *msg);
+                let (addr, len) = (self.node(Op::StrAddr(s), Ty::Usize), self.node(Op::Const(ir.strs[*msg as usize].len() as u64 | if pon_ir::threads() { pon_ir::LASTS } else { 0 }), Ty::Usize));
+                let v = self.node(Op::PanicBytes { addr, len, loc: loc(*pos) }, Ty::Unit);
+                cur = self.alone(cur);
+                self.blocks[cur as usize].nodes.extend([addr, len, v]);
+                self.land(cur, pad);
                 continue;
             }
             self.blocks[cur as usize].term = match &bl.term {
@@ -626,7 +695,7 @@ impl<'a> Build<'a, '_> {
             for p in fr.preds_of(b) {
                 let (p, side) = fr.preds[p];
                 let a = self.read(&mut fr, p, l, 0);
-                list.push((fr.end[p as usize] * 2 + side, a));
+                list.push((fr.edge(p, side), a));
             }
             self.joins.add(v, fr.begin[b as usize], list);
         }
@@ -696,7 +765,7 @@ impl<'a> Build<'a, '_> {
             for (item, p) in list.iter_mut().zip(ps) {
                 let (p, side) = fr.preds[p];
                 let a = self.read(fr, p, l, nest + 1);
-                *item = (fr.end[p as usize] * 2 + side, a);
+                *item = (fr.edge(p, side), a);
             }
             let v = if list.iter().all(|a| a.1 == list[0].1) { list[0].1 } else {
                 let v = self.node(Op::Param, ty);

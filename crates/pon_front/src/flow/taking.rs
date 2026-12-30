@@ -127,10 +127,94 @@ impl Flow<'_, '_, '_> {
             }
         }
     }
+    /// Collect every place a pattern inspects (and any reference prefixes along `DEREF` steps), deduplicated.
+    fn collect_tested(&mut self, id: u32, s: &Spot, out: &mut Vec<Place>) {
+        let p = self.p.pats[id as usize];
+        let refs = self.c.pats[id as usize].refs;
+        match p.kind {
+            P::Err | P::Wild | P::Rest | P::Path => {}
+            P::Bind => { let sub = self.p.extra[p.a as usize + 3]; if sub != NONE { self.collect_tested(sub, s, out) } }
+            P::Value | P::Range => { let s = self.follow(s, refs); self.push_guard_place(&s.place, out) }
+            P::Ref => { let s = self.follow(s, refs); self.collect_tested(p.a, &s, out) }
+            P::Or => for i in 0..p.b { self.collect_tested(self.p.extra[(p.a + i) as usize], s, out) },
+            P::Tuple | P::Variant | P::Struct => {
+                let s = self.follow(s, refs);
+                if p.kind != P::Tuple && p.c != NONE { self.push_guard_place(&s.place, out) }
+                for (i, q) in children(self.p, self.tt, &p, s.place.ty) { let s = self.inside(&s, i); self.collect_tested(q, &s, out) }
+            }
+            P::List => {
+                let s = self.follow(s, refs);
+                if self.tt.kind(s.place.ty) == Some(T::Slice) { self.push_guard_place(&s.place, out) }
+                for (i, q) in children(self.p, self.tt, &p, s.place.ty) { let s = self.inside(&s, i); self.collect_tested(q, &s, out) }
+            }
+        }
+    }
+    fn push_guard_place(&self, p: &Place, out: &mut Vec<Place>) {
+        if !out.iter().any(|e| e.root == p.root && e.steps == p.steps) { out.push(p.clone()) }
+        if p.root == NONE || p.root as usize >= self.c.decls.len() || !p.steps.contains(&DEREF) { return }
+        let (mut shared, mut t) = (false, self.tt.vars.settle(self.c.decls[p.root as usize].ty));
+        for (k, &step) in p.steps.iter().enumerate() {
+            if step == DEREF {
+                let prefix = &p.steps[..k];
+                if !out.iter().any(|e| e.root == p.root && e.steps == prefix) {
+                    let mut q = Place::new(p.root, prefix.to_vec());
+                    q.called = p.called.filter(|&c| c as usize <= k);
+                    q.within = p.within.filter(|&(_, w)| w as usize <= k);
+                    q.shared = shared;
+                    out.push(q);
+                }
+                shared |= self.tt.kind(t) == Some(T::Ref);
+                t = self.behind_type(t);
+            } else {
+                t = if step == INDEX { self.tt.get(t).map_or(ERR, |d| self.tt.vars.settle(d.elem)) } else { self.part_type(t, step) };
+            }
+        }
+    }
+    fn hold_guard_place(&mut self, p: &Place, at: (u32, u32)) {
+        let mut places = vec![];
+        self.push_guard_place(p, &mut places);
+        for q in places { self.hold_one_guard_place(q, Kind::Shared, at) }
+    }
+    /// Borrow `q` across a match guard. Temporaries and `&`-shared targets cannot be mutated directly,
+    /// so keeping their non-outer regions live avoids creating redundant loans in large guarded matches (bx08).
+    fn hold_one_guard_place(&mut self, q: Place, kind: Kind, at: (u32, u32)) {
+        if q.root != NONE && (q.root as usize) < self.c.decls.len() && !q.shared {
+            self.borrow(q, kind, at);
+            return;
+        }
+        if !self.full {
+            // In the quick walk, a reference inside a temporary (`match (&mut x,) { .. }`) must run full checks if mutated.
+            if q.root != NONE && (q.root as usize) >= self.c.decls.len() && (q.exclusive || q.frozen) {
+                self.clash = true;
+            }
+            return;
+        }
+        let via: Vec<u32> = q.via.iter().copied().filter(|&r| !self.l.is_outer(r)).collect();
+        if !via.is_empty() {
+            let v = self.pooled(&via);
+            self.borrows.push(Borrow::value(v, ERR, at));
+        }
+        if q.val.n > 0 && self.regions_of(q.val).iter().any(|&r| !self.l.is_outer(r)) {
+            self.borrows.push(Borrow::value(q.val, q.ty, at));
+        }
+    }
     fn read(&mut self, s: &Spot, at: (u32, u32)) {
         self.need(&s.place, at);
         self.access(Access::Read, &s.place, at);
         self.touch(&s.place, at);
+    }
+
+    /// Does a pattern contain an or-pattern (`a | b`), so a guard on it may run more than once?
+    fn has_or(&self, id: u32) -> bool {
+        let p = self.p.pats[id as usize];
+        let (first, step) = if p.kind == P::Struct { (3, 4) } else { (0, 1) };
+        match p.kind {
+            P::Or => p.b > 1,
+            P::Bind => { let sub = self.p.extra[p.a as usize + 3]; sub != NONE && self.has_or(sub) }
+            P::Ref => self.has_or(p.a),
+            P::Struct | P::Tuple | P::Variant | P::List => (0..p.b).any(|i| self.has_or(self.p.extra[(p.a + first + i * step) as usize])),
+            _ => false,
+        }
     }
 
     /// The variables that a pattern binds.
@@ -195,6 +279,7 @@ impl Flow<'_, '_, '_> {
         }
         let s = &whole;
         let to = if self.full { self.held[d as usize] } else { NO };
+        if look { self.hold_guard_place(&s.place, at) }
         if p.flags & (BY_REFERENCE | IMPLICIT) != 0 {
             let change = !look && self.tt.kind(self.tt.vars.settle(self.c.decls[d as usize].ty)) == Some(T::RefMut);
             self.need(&s.place, at);
@@ -216,6 +301,10 @@ impl Flow<'_, '_, '_> {
         let value = self.fresh(t, NONE);
         let s = self.subject(n.a);
         let join = self.label();
+        let mut tested = vec![];
+        if (0..n.c).any(|i| self.p.extra[(n.b + 3 * i + 1) as usize] != NONE) {
+            for i in 0..n.c { self.collect_tested(self.p.extra[(n.b + 3 * i) as usize], &s, &mut tested) }
+        }
         for i in 0..n.c {
             let [p, guard, body] = [0, 1, 2].map(|k| self.p.extra[(n.b + 3 * i + k) as usize]);
             let base = self.scope.len();
@@ -228,9 +317,14 @@ impl Flow<'_, '_, '_> {
             if guard != NONE {
                 let held = self.borrows.len();
                 let at = self.span(guard);
+                let repeat = if self.has_or(p) {
+                    let l = self.label();
+                    self.jump(l);
+                    self.place(l);
+                    l
+                } else { NONE };
                 // Nor may what the patterns look at be changed.
-                let place = s.place.clone();
-                self.borrow(place, Kind::Shared, self.span(n.a));
+                for q in &tested { self.hold_one_guard_place(q.clone(), Kind::Shallow, at) }
                 self.bind(p, &s, true);
                 let mut names = vec![];
                 self.names(p, &mut names);
@@ -244,7 +338,18 @@ impl Flow<'_, '_, '_> {
                 more = self.scope.split_off(names);
                 self.place(no);
                 self.use_from(held, at);
-                self.jump(next);
+                if repeat != NONE {
+                    let again = self.label();
+                    self.end([again, next]);
+                    self.place(again);
+                    let saved = self.scope.split_off(base);
+                    self.scope.extend_from_slice(&all);
+                    self.unwind(base);
+                    self.jump(repeat);
+                    self.scope.extend(saved);
+                } else {
+                    self.jump(next);
+                }
                 self.place(yes);
                 self.use_from(held, at);
                 self.let_go(held);
