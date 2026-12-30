@@ -273,7 +273,7 @@ fn too_many_types() {
     for src in [
         body("let mut m: std::collections::HashMap<u8, Vec<u8>> = Default::default(); let mut s = 0;", 6000, &|_| "m.entry(1).or_default().push(3); s += m[&1].iter().copied().max().unwrap_or(0) as u64;\n".into()),
         body("let v = vec![1u64, 2]; let mut s = 0;", 8000, &|_| "s += v.iter().enumerate().map(|(i, x)| x + i as u64).filter(|x| x % 2 == 1).collect::<Vec<_>>().len();\n".into()),
-        body("let mut v: Vec<Box<dyn Fn(i32) -> i32>> = vec![];", 13_000, &|_| "v.push(Box::new(|x| x + 1));\n".into()),
+        body("let mut v: Vec<Box<dyn Fn(i32) -> i32>> = vec![];", 20_000, &|_| "v.push(Box::new(|x| x + 1));\n".into()),
         format!("struct W<const N: usize>([u8; 2]); impl<const N: usize> W<N> {{ fn v(&self) -> usize {{ N }} }} {}", body("let mut s = 0;", 26_000, &|i| format!("s += W::<{i}>([1, 2]).v();\n"))),
     ] {
         let t = Clock::start();

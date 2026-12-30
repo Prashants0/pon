@@ -74,6 +74,7 @@ const PATHS: &[(&str, &str)] = &[
     ("std::time", "Instant SystemTime SystemTimeError"),
 ];
 
+const CALLS: &str = "a function or trait whose references last for ever cannot be told here from one that takes any";
 /// Why something has no name, or nothing that tells it from all others.
 pub struct Nameless(pub String);
 type Res = Result<(), Nameless>;
@@ -144,10 +145,10 @@ impl Names<'_> {
     /// Something with this name in the library here.
     fn library(&mut self, name: &str, args: &[Type]) -> Res {
         let mut life = "";
-        // The number says which references have lifetimes of their own.
-        if name == "FnPointer" && !self.exact {
-            let ([params, ret, Type::Number(n)], outer) = (args, std::mem::take(&mut self.calls)) else { return Err(Nameless("the name of a pointer to a function with references is not known here".into())) };
-            if !matches!(**n, Len::Value(0)) { return Err(Nameless("the name of a pointer to a function with references is not known here".into())) }
+        if name == "FnPointer" {
+            // Which references are `'static` and which have lifetimes of their own is not said here, but both are types of their own in Rust.
+            let ([params, ret, Type::Number(n)], outer) = (args, std::mem::take(&mut self.calls)) else { return Err(Nameless(CALLS.into())) };
+            if !matches!(**n, Len::Value(0)) || self.may_borrow(params) || self.may_borrow(ret) { return Err(Nameless(CALLS.into())) }
             self.out += "fn(";
             match params { Type::Tuple(all) => self.list(all)?, Type::Prim(Prim::Unit) => {} one => self.of(one)? }
             self.out.push(')');
@@ -168,7 +169,7 @@ impl Names<'_> {
             if lives { life = "'_" }
         }
         // The usual hasher of a map is not said.
-        let args = match args { [rest @ .., Type::Named(h)] if !self.exact && !rest.is_empty() && &**h == "::RandomState" => rest, all => all };
+        let args = match args { [rest @ .., Type::Named(h)] if !self.exact && matches!(name, "HashMap" | "HashSet") && &**h == "::RandomState" => rest, all => all };
         self.arguments(life, args)
     }
     fn arguments(&mut self, lives: &str, args: &[Type]) -> Res {
@@ -197,9 +198,8 @@ impl Names<'_> {
     }
     fn object(&mut self, of: &TraitRef) -> Res {
         let calls = of.is_call();
-        if calls && self.exact && of.parts().any(|p| self.may_borrow(p)) {
-            return Err(Nameless("two functions whose references last differently cannot be told apart here".into()));
-        }
+        // The same for `dyn for<'a> Trait<&'a T>`.
+        if of.parts().any(|p| self.may_borrow(p)) || !calls && self.lives_of_trait(&of.name) { return Err(Nameless(CALLS.into())) }
         if !calls {
             let bare = self.out.len();
             self.named(&of.name, &of.args)?;
@@ -227,6 +227,10 @@ impl Names<'_> {
             _ => false,
         });
         any
+    }
+    fn lives_of_trait(&self, name: &str) -> bool {
+        let found = match name.strip_prefix("::") { Some(n) => instance::std_item(n), None => self.sigs.look(name, false) };
+        !matches!(found, Some((_, Sig::Trait(t))) if t.around.gen_.lives.is_empty())
     }
     fn lives_of(&self, name: &str) -> bool {
         let found = match name.strip_prefix("::") { Some(n) => instance::std_item(n), None => self.sigs.look(name, false) };

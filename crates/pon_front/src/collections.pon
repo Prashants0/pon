@@ -607,7 +607,8 @@ impl<K, V> BTreeMap<K, V> {
     }
     pub fn retain<F: FnMut(&K, &mut V) -> bool>(&mut self, mut f: F) where K: Ord {
         let all = mem_take(self);
-        for (k, mut v) in all { if f(&k, &mut v) { self.push_last(k, v) } }
+        // Of an entry that goes away the key is dropped first.
+        for mut e in all { if f(&e.0, &mut e.1) { self.push_last(e.0, e.1) } }
     }
     pub fn extract_if<F: FnMut(&K, &mut V) -> bool, R: RangeBounds<K>>(&mut self, range: R, pred: F) -> BTreeExtractIf<'_, K, V, R, F> where K: Ord {
         let (node, at, done) = self.extract_start(&range);
@@ -855,10 +856,10 @@ impl<K: Ord, V> FromIterator<(K, V)> for BTreeMap<K, V> {
         let mut all: Vec<(K, V)> = from.into_iter().collect();
         all.sort_by(|a, b| a.0.cmp(&b.0));
         // Of equal keys the last one counts, with its value.
-        let (mut map, mut last) = (BTreeMap::new(), None);
-        for (k, v) in all {
-            if let Some((l, w)) = last && l != k { map.push_last(l, w) }
-            last = Some((k, v));
+        let (mut map, mut last): (BTreeMap<K, V>, Option<(K, V)>) = (BTreeMap::new(), None);
+        for e in all {
+            if let Some(l) = last && l.0 != e.0 { map.push_last(l.0, l.1) }
+            last = Some(e);
         }
         if let Some((k, v)) = last { map.push_last(k, v) }
         map
@@ -1474,12 +1475,12 @@ impl<K, V, S> HashMap<K, V, S> {
         if kind_of::<S>() & 131072 == 0 { arrange(&mut self.index, &mut self.list) }
         let (index, list) = (&mut self.index, &mut self.list);
         let n = list.len();
-        for (i, (k, mut v)) in mem_take(list).into_iter().enumerate() {
-            // Those that stay move up, and so do their hashes.
-            let stays = f(&k, &mut v);
+        for (i, mut e) in mem_take(list).into_iter().enumerate() {
+            // Those that stay move up, and so do their hashes. Of the others the key is dropped first.
+            let stays = f(&e.0, &mut e.1);
             if kind_of::<S>() & 131072 == 0 { if stays { index.move_entry(i, list.len()) } else { let b = load_u32(index.back_at(i)); index.free(b as usize) } }
             else if stays { store_u32(index.hash_at(list.len()), load_u32(index.hash_at(i))) }
-            if stays { list.push((k, v)) }
+            if stays { list.push(e) }
         }
         if kind_of::<S>() & 131072 != 0 && list.len() < n { index.renew(index.mask + 1, list.len()) }
     }
