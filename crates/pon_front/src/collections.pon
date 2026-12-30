@@ -166,6 +166,12 @@ impl<T: ?Sized> Borrow<T> for Box<T> { fn borrow(&self) -> &T { &**self } }
 impl Borrow<str> for String { fn borrow(&self) -> &str { self.as_str() } }
 impl<T> Borrow<[T]> for Vec<T> { fn borrow(&self) -> &[T] { &self[..] } }
 impl<T, const N: usize> Borrow<[T]> for [T; N] { fn borrow(&self) -> &[T] { &self[..] } }
+pub trait BorrowMut<T: ?Sized>: Borrow<T> { fn borrow_mut(&mut self) -> &mut T; }
+impl<T: ?Sized> BorrowMut<T> for T { fn borrow_mut(&mut self) -> &mut T { self } }
+impl<T: ?Sized> BorrowMut<T> for &mut T { fn borrow_mut(&mut self) -> &mut T { *self } }
+impl<T: ?Sized> BorrowMut<T> for Box<T> { fn borrow_mut(&mut self) -> &mut T { &mut **self } }
+impl<T> BorrowMut<[T]> for Vec<T> { fn borrow_mut(&mut self) -> &mut [T] { &mut self[..] } }
+impl<T, const N: usize> BorrowMut<[T]> for [T; N] { fn borrow_mut(&mut self) -> &mut [T] { &mut self[..] } }
 impl<T> Box<T> {
     pub fn leak<'a>(b: Box<T>) -> &'a mut T where T: 'a {
         let mut at = 0usize;
@@ -976,7 +982,7 @@ pub struct HashMap<K, V> { index: HashIndex, list: Vec<(K, V)> }
 struct HashIndex { words: Vec<u32>, mask: usize, most: usize }
 /// How many entries this many slots are good for. While they are few, more free ones cost little and save searching.
 fn most_in(slots: usize) -> usize { if slots <= 1 << 12 { slots / 4 } else { slots / 2 } }
-fn elem_size<T>() -> usize { if step::<[T; 2]>() == 1 { 0 } else { step::<T>() } }
+fn elem_size<T>() -> usize { step::<T>() }
 /// The same, but 0 for all that has no bytes in Rust: there is always room for that.
 fn weight<T>() -> usize { if kind_of::<T>() & 8 != 0 { 0 } else { elem_size::<T>() } }
 fn hash_of<T: Hash + ?Sized>(x: &T) -> u32 { let mut h = FastHash { state: 0 }; x.hash(&mut h); (h.finish() >> 32) as u32 }
@@ -1400,7 +1406,7 @@ fn sink_first<T: Ord>(all: usize, end: usize) {
 }
 impl<T: Ord> BinaryHeap<T> {
     pub fn push(&mut self, x: T) { self.data.push(x); rise::<T>(address(&self.data[..]), self.data.len() - 1) }
-    pub fn peek_mut(&mut self) -> Option<PeekMut<'_, T>> { if self.data.is_empty() { None } else { Some(PeekMut { heap: self, sift: false }) } }
+    pub fn peek_mut(&mut self) -> Option<PeekMut<'_, T>> { if self.data.is_empty() { None } else { Some(PeekMut { heap: self, full: 0 }) } }
     pub fn pop(&mut self) -> Option<T> {
         let last = self.data.pop()?;
         if self.data.is_empty() { return Some(last) }
@@ -1487,15 +1493,26 @@ impl<T> Iterator for HeapDrain<'_, T> {
 }
 impl<T> DoubleEndedIterator for HeapDrain<'_, T> { fn next_back(&mut self) -> Option<T> { self.of.next_back() } }
 impl<T> ExactSizeIterator for HeapDrain<'_, T> {}
-pub struct PeekMut<'a, T: Ord> { heap: &'a mut BinaryHeap<T>, sift: bool }
+/// `full` is how many there are once the first may have changed, else 0. Until this goes away the heap then has only the first.
+pub struct PeekMut<'a, T: Ord> { heap: &'a mut BinaryHeap<T>, full: usize }
 impl<T: Ord> Drop for PeekMut<'_, T> {
-    fn drop(&mut self) { if self.sift { sink::<T>(address(&self.heap.data[..]), 0, self.heap.data.len()) } }
+    fn drop(&mut self) {
+        if self.full == 0 { return }
+        store_usize(address(&self.heap.data) + 16, self.full);
+        sink::<T>(address(&self.heap.data[..]), 0, self.full);
+    }
 }
 impl<T: Ord> Deref for PeekMut<'_, T> { type Target = T; fn deref(&self) -> &T { &self.heap.data[0] } }
-impl<T: Ord> DerefMut for PeekMut<'_, T> { fn deref_mut(&mut self) -> &mut T { self.sift = true; &mut self.heap.data[0] } }
+impl<T: Ord> DerefMut for PeekMut<'_, T> { fn deref_mut(&mut self) -> &mut T {
+    if self.full == 0 { self.full = self.heap.data.len(); store_usize(address(&self.heap.data) + 16, 1) }
+    &mut self.heap.data[0]
+} }
 impl<T: Ord + Debug> Debug for PeekMut<'_, T> { fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { f.debug_tuple("PeekMut").field(&self.heap.data[0]).finish() } }
 impl<T: Ord> PeekMut<'_, T> {
-    pub fn pop(mut this: PeekMut<'_, T>) -> T { this.sift = false; this.heap.pop().unwrap() }
+    pub fn pop(mut this: PeekMut<'_, T>) -> T {
+        if this.full > 0 { store_usize(address(&this.heap.data) + 16, this.full); this.full = 0 }
+        this.heap.pop().unwrap()
+    }
 }
 impl<T: Ord> Default for BinaryHeap<T> { fn default() -> BinaryHeap<T> { BinaryHeap::new() } }
 impl<T: Clone> Clone for BinaryHeap<T> {
@@ -2338,3 +2355,108 @@ impl<T> From<VecDeque<T>> for Vec<T> {
 }
 impl<T> Extend<T> for VecDeque<T> { fn extend<I: IntoIterator<Item = T>>(&mut self, more: I) { self.take_in(more.into_iter()) } }
 impl<'a, T: Copy + 'a> Extend<&'a T> for VecDeque<T> { fn extend<I: IntoIterator<Item = &'a T>>(&mut self, more: I) { self.take_in(more.into_iter().copied()) } }
+
+// ------------------------------------------------------------ What their iterators show with `{:?}`
+impl<K: Debug, V: Debug> Debug for BTreeIterMut<'_, K, V> { fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { f.debug_list().entries(self.left()).finish() } }
+impl<K: Debug, V: Debug> Debug for BTreeRangeMut<'_, K, V> { fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { f.debug_list().entries(self.left()).finish() } }
+impl<K: Debug, V: Debug> Debug for BTreeIntoIter<K, V> { fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { f.debug_list().entries(self.left()).finish() } }
+impl<K, V: Debug> Debug for BTreeValuesMut<'_, K, V> { fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { f.debug_list().entries(self.of.left().map(|x| x.1)).finish() } }
+impl<K: Debug, V> Debug for BTreeIntoKeys<K, V> { fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { f.debug_list().entries(self.of.left().map(|x| x.0)).finish() } }
+impl<K, V: Debug> Debug for BTreeIntoValues<K, V> { fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { f.debug_list().entries(self.of.left().map(|x| x.1)).finish() } }
+impl<K, V> BTreeIterMut<'_, K, V> { fn left(&self) -> BTreeIter<'_, K, V> { BTreeIter { walk: self.walk, of: [] } } }
+impl<K, V> BTreeRangeMut<'_, K, V> { fn left(&self) -> BTreeRange<'_, K, V> { BTreeRange { walk: self.walk, of: [] } } }
+impl<K, V> BTreeIntoIter<K, V> { fn left(&self) -> BTreeIter<'_, K, V> { BTreeIter { walk: self.walk, of: [] } } }
+impl<T: Debug> Debug for BTreeSetIter<'_, T> { fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { f.debug_tuple("Iter").field(&Listed(self.clone())).finish() } }
+impl<K: Debug, V: Debug> Debug for HashIterMut<'_, K, V> { fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { f.debug_list().entries(self.left()).finish() } }
+impl<K: Debug, V: Debug> Debug for HashIntoIter<K, V> { fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { f.debug_list().entries(self.left()).finish() } }
+impl<K: Debug, V: Debug> Debug for HashDrain<'_, K, V> { fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { f.debug_list().entries(self.left()).finish() } }
+impl<K, V: Debug> Debug for HashValuesMut<'_, K, V> { fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { f.debug_list().entries(self.of.left().map(|x| x.1)).finish() } }
+impl<K: Debug, V> Debug for HashIntoKeys<K, V> { fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { f.debug_list().entries(self.of.left().map(|x| x.0)).finish() } }
+impl<K, V: Debug> Debug for HashIntoValues<K, V> { fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { f.debug_list().entries(self.of.left().map(|x| x.1)).finish() } }
+impl<K, V> HashIterMut<'_, K, V> { fn left(&self) -> HashIter<'_, K, V> { let all: &[(K, V)] = refer(self.of.base + self.of.at * step::<(K, V)>(), self.of.end - self.of.at); HashIter { of: all.iter() } } }
+impl<K, V> HashIntoIter<K, V> { fn left(&self) -> HashIter<'_, K, V> { HashIter { of: self.of.as_slice().iter() } } }
+impl<K, V> HashDrain<'_, K, V> { fn left(&self) -> HashIter<'_, K, V> { HashIter { of: self.of.as_slice().iter() } } }
+impl<T: Debug> Debug for HashSetIter<'_, T> { fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { f.debug_list().entries(self.clone()).finish() } }
+impl<T: Debug> Debug for HashSetIntoIter<T> { fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { f.debug_list().entries(self.of.left().map(|x| x.0)).finish() } }
+impl<T: Debug> Debug for HashSetDrain<'_, T> { fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { f.debug_list().entries(self.of.left().map(|x| x.0)).finish() } }
+impl<T: Debug + Eq + Hash> Debug for HashUnion<'_, T> { fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { f.debug_list().entries(self.clone()).finish() } }
+impl<T: Debug + Eq + Hash> Debug for HashIntersection<'_, T> { fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { f.debug_list().entries(self.clone()).finish() } }
+impl<T: Debug + Eq + Hash> Debug for HashDifference<'_, T> { fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { f.debug_list().entries(self.clone()).finish() } }
+impl<T: Debug + Eq + Hash> Debug for HashSymmetricDifference<'_, T> { fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { f.debug_list().entries(self.clone()).finish() } }
+impl<T: Debug> Debug for HeapIntoIter<T> { fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { f.debug_tuple("IntoIter").field(&self.of.as_slice()).finish() } }
+impl<T: Debug> Debug for HeapDrain<'_, T> { fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { f.debug_struct("Drain").field("iter", &self.of).finish() } }
+impl<T: Debug> Debug for DequeIntoIter<T> { fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { f.debug_tuple("IntoIter").field(&self.of).finish() } }
+impl<T: Debug> Debug for DequeIter<'_, T> { fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { let all = halves::<T>(self.at, self.end, self.next_at, self.next_end); f.debug_tuple("Iter").field(&all.0).field(&all.1).finish() } }
+impl<T: Debug> Debug for DequeIterMut<'_, T> { fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { let all = halves::<T>(self.at, self.end, self.next_at, self.next_end); f.debug_tuple("IterMut").field(&all.0).field(&all.1).finish() } }
+fn halves<'a, T>(at: usize, end: usize, more: usize, last: usize) -> (&'a [T], &'a [T]) { let size = elem_size::<T>(); if size == 0 { (refer(8, end - at), &[]) } else { (refer(at, (end - at) / size), refer(more, (last - more) / size)) } }
+
+// ------------------------------------------------------------ LinkedList
+/// Nobody sees where the elements stand, so they are in a queue, which is faster.
+pub struct LinkedList<T> { all: VecDeque<T> }
+impl<T> LinkedList<T> {
+    pub fn new() -> LinkedList<T> { LinkedList { all: VecDeque::new() } }
+    pub fn len(&self) -> usize { self.all.len }
+    pub fn is_empty(&self) -> bool { self.all.len == 0 }
+    pub fn clear(&mut self) { self.all.clear() }
+    pub fn contains(&self, x: &T) -> bool where T: PartialEq { self.all.contains(x) }
+    pub fn front(&self) -> Option<&T> { self.all.front() }
+    pub fn front_mut(&mut self) -> Option<&mut T> { self.all.front_mut() }
+    pub fn back(&self) -> Option<&T> { self.all.back() }
+    pub fn back_mut(&mut self) -> Option<&mut T> { self.all.back_mut() }
+    pub fn push_front(&mut self, x: T) { self.all.push_front(x) }
+    pub fn push_front_mut(&mut self, x: T) -> &mut T { self.all.push_front_mut(x) }
+    pub fn push_back(&mut self, x: T) { self.all.push_back(x) }
+    pub fn push_back_mut(&mut self, x: T) -> &mut T { self.all.push_back_mut(x) }
+    pub fn pop_front(&mut self) -> Option<T> { self.all.pop_front() }
+    pub fn pop_back(&mut self) -> Option<T> { self.all.pop_back() }
+    pub fn append(&mut self, other: &mut LinkedList<T>) { if self.all.len == 0 { mem_swap(self, other) } else { self.all.append(&mut other.all) } }
+    pub fn split_off(&mut self, at: usize) -> LinkedList<T> {
+        assert!(at <= self.all.len, "Cannot split off at a nonexistent index");
+        if at == 0 { mem_take(self) } else { LinkedList { all: self.all.split_off(at) } }
+    }
+    pub fn iter(&self) -> LinkedIter<'_, T> { LinkedIter { of: self.all.iter() } }
+    pub fn iter_mut(&mut self) -> LinkedIterMut<'_, T> { LinkedIterMut { of: self.all.iter_mut() } }
+}
+pub struct LinkedIter<'a, T> { of: DequeIter<'a, T> }
+impl<T> Clone for LinkedIter<'_, T> { fn clone(&self) -> Self { LinkedIter { of: self.of.clone() } } }
+pub struct LinkedIterMut<'a, T> { of: DequeIterMut<'a, T> }
+#[derive(Clone)]
+pub struct LinkedIntoIter<T> { of: DequeIntoIter<T> }
+impl<'a, T> Iterator for LinkedIter<'a, T> { type Item = &'a T; fn next(&mut self) -> Option<&'a T> { self.of.next() } fn size_hint(&self) -> (usize, Option<usize>) { self.of.size_hint() } fn fold<B, F: FnMut(B, &'a T) -> B>(self, first: B, f: F) -> B { self.of.fold(first, f) } }
+impl<'a, T> DoubleEndedIterator for LinkedIter<'a, T> { fn next_back(&mut self) -> Option<&'a T> { self.of.next_back() } }
+impl<'a, T> ExactSizeIterator for LinkedIter<'a, T> {}
+impl<'a, T> FusedIterator for LinkedIter<'a, T> {}
+impl<'a, T> Iterator for LinkedIterMut<'a, T> { type Item = &'a mut T; fn next(&mut self) -> Option<&'a mut T> { self.of.next() } fn size_hint(&self) -> (usize, Option<usize>) { self.of.size_hint() } fn fold<B, F: FnMut(B, &'a mut T) -> B>(self, first: B, f: F) -> B { self.of.fold(first, f) } }
+impl<'a, T> DoubleEndedIterator for LinkedIterMut<'a, T> { fn next_back(&mut self) -> Option<&'a mut T> { self.of.next_back() } }
+impl<'a, T> ExactSizeIterator for LinkedIterMut<'a, T> {}
+impl<'a, T> FusedIterator for LinkedIterMut<'a, T> {}
+impl<T> Iterator for LinkedIntoIter<T> { type Item = T; fn next(&mut self) -> Option<T> { self.of.next() } fn size_hint(&self) -> (usize, Option<usize>) { self.of.size_hint() } fn fold<B, F: FnMut(B, T) -> B>(self, first: B, f: F) -> B { self.of.fold(first, f) } }
+impl<T> DoubleEndedIterator for LinkedIntoIter<T> { fn next_back(&mut self) -> Option<T> { self.of.next_back() } }
+impl<T> ExactSizeIterator for LinkedIntoIter<T> {}
+impl<T> FusedIterator for LinkedIntoIter<T> {}
+impl<T: Debug> Debug for LinkedIter<'_, T> { fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { f.debug_tuple("Iter").field(&Listed(self.clone())).field(&self.of.len()).finish() } }
+impl<T: Debug> Debug for LinkedIterMut<'_, T> { fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { let of = DequeIter { at: self.of.at, end: self.of.end, next_at: self.of.next_at, next_end: self.of.next_end, of: [] }; let left: LinkedIter<'_, T> = LinkedIter { of }; f.debug_tuple("IterMut").field(&Listed(left)).field(&self.of.len()).finish() } }
+impl<T: Debug> Debug for LinkedIntoIter<T> { fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { f.debug_tuple("IntoIter").field(&self.of.of).finish() } }
+impl<T> IntoIterator for LinkedList<T> { type Item = T; type IntoIter = LinkedIntoIter<T>; fn into_iter(self) -> LinkedIntoIter<T> { LinkedIntoIter { of: self.all.into_iter() } } }
+impl<'a, T> IntoIterator for &'a LinkedList<T> { type Item = &'a T; type IntoIter = LinkedIter<'a, T>; fn into_iter(self) -> LinkedIter<'a, T> { self.iter() } }
+impl<'a, T> IntoIterator for &'a mut LinkedList<T> { type Item = &'a mut T; type IntoIter = LinkedIterMut<'a, T>; fn into_iter(self) -> LinkedIterMut<'a, T> { self.iter_mut() } }
+impl<T> Default for LinkedList<T> { fn default() -> LinkedList<T> { LinkedList::new() } }
+impl<T: Clone> Clone for LinkedList<T> {
+    fn clone(&self) -> LinkedList<T> { LinkedList { all: self.all.clone() } }
+    fn clone_from(&mut self, source: &LinkedList<T>) {
+        if self.len() > source.len() { self.split_off(source.len()); }
+        let mut more = source.iter();
+        for x in self.iter_mut() { if let Some(y) = more.next() { x.clone_from(y) } }
+        for y in more { self.push_back(y.clone()) }
+    }
+}
+impl<T: Debug> Debug for LinkedList<T> { fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { Debug::fmt(&self.all, f) } }
+impl<T: PartialEq> PartialEq for LinkedList<T> { fn eq(&self, other: &LinkedList<T>) -> bool { self.all == other.all } }
+impl<T: Eq> Eq for LinkedList<T> {}
+impl<T: PartialOrd> PartialOrd for LinkedList<T> { fn partial_cmp(&self, other: &LinkedList<T>) -> Option<Ordering> { self.all.partial_cmp(&other.all) } }
+impl<T: Ord> Ord for LinkedList<T> { fn cmp(&self, other: &LinkedList<T>) -> Ordering { self.all.cmp(&other.all) } }
+impl<T: Hash> Hash for LinkedList<T> { fn hash<H: Hasher>(&self, state: &mut H) { self.all.hash(state) } }
+impl<T> FromIterator<T> for LinkedList<T> { fn from_iter<I: IntoIterator<Item = T>>(from: I) -> LinkedList<T> { let mut all = LinkedList::new(); all.extend(from); all } }
+impl<T, const N: usize> From<[T; N]> for LinkedList<T> { fn from(all: [T; N]) -> LinkedList<T> { all.into_iter().collect() } }
+impl<T> Extend<T> for LinkedList<T> { fn extend<I: IntoIterator<Item = T>>(&mut self, more: I) { more.into_iter().for_each(|x| self.all.push_back(x)) } }
+impl<'a, T: Copy + 'a> Extend<&'a T> for LinkedList<T> { fn extend<I: IntoIterator<Item = &'a T>>(&mut self, more: I) { more.into_iter().for_each(|x| self.all.push_back(*x)) } }

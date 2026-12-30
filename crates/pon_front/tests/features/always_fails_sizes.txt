@@ -1,0 +1,100 @@
+// What always fails in parts of a value: rustc follows none in one that takes 1024 bytes or more, or for which something happens when it goes (za37, za38)
+ok | struct P{a:u8,s:String}struct Q{a:u8,b:[u8;1100]}struct R{a:u8,b:u8}struct D(u8);impl Drop for D{fn drop(&mut self){}}struct G<T>{a:u8,t:T}enum E{V{a:u8,s:u8}}\Nfn f(flag:bool){let (x,_):(u8,String)=(255,String::new()); if flag{let _=x+1;}}fn main(){f(false)}
+ok | struct P{a:u8,s:String}struct Q{a:u8,b:[u8;1100]}struct R{a:u8,b:u8}struct D(u8);impl Drop for D{fn drop(&mut self){}}struct G<T>{a:u8,t:T}enum E{V{a:u8,s:u8}}\Nfn f(flag:bool){let (x,_)=(255u8,String::new()); if flag{let _=x+1;}}fn main(){f(false)}
+always-fails | struct P{a:u8,s:String}struct Q{a:u8,b:[u8;1100]}struct R{a:u8,b:u8}struct D(u8);impl Drop for D{fn drop(&mut self){}}struct G<T>{a:u8,t:T}enum E{V{a:u8,s:u8}}\Nfn f(flag:bool){let (x,_)=(255u8,1u8); if flag{let _=x+1;}}fn main(){f(false)}
+ok | struct P{a:u8,s:String}struct Q{a:u8,b:[u8;1100]}struct R{a:u8,b:u8}struct D(u8);impl Drop for D{fn drop(&mut self){}}struct G<T>{a:u8,t:T}enum E{V{a:u8,s:u8}}\Nfn f(flag:bool){let (x,_)=(255u8,Box::new(1)); if flag{let _=x+1;}}fn main(){f(false)}
+ok | struct P{a:u8,s:String}struct Q{a:u8,b:[u8;1100]}struct R{a:u8,b:u8}struct D(u8);impl Drop for D{fn drop(&mut self){}}struct G<T>{a:u8,t:T}enum E{V{a:u8,s:u8}}\Nfn f(flag:bool){let (x,_)=(255u8,D(1)); if flag{let _=x+1;}}fn main(){f(false)}
+ok | struct P{a:u8,s:String}struct Q{a:u8,b:[u8;1100]}struct R{a:u8,b:u8}struct D(u8);impl Drop for D{fn drop(&mut self){}}struct G<T>{a:u8,t:T}enum E{V{a:u8,s:u8}}\Nfn f(flag:bool){let (x,_)=(255u8,None::<String>); if flag{let _=x+1;}}fn main(){f(false)}
+always-fails | struct P{a:u8,s:String}struct Q{a:u8,b:[u8;1100]}struct R{a:u8,b:u8}struct D(u8);impl Drop for D{fn drop(&mut self){}}struct G<T>{a:u8,t:T}enum E{V{a:u8,s:u8}}\Nfn f(flag:bool){let (x,_)=(255u8,Some(1)); if flag{let _=x+1;}}fn main(){f(false)}
+always-fails | struct P{a:u8,s:String}struct Q{a:u8,b:[u8;1100]}struct R{a:u8,b:u8}struct D(u8);impl Drop for D{fn drop(&mut self){}}struct G<T>{a:u8,t:T}enum E{V{a:u8,s:u8}}\Nfn f(flag:bool){let (x,_)=(255u8,[0u8;1022]); if flag{let _=x+1;}}fn main(){f(false)}
+ok | struct P{a:u8,s:String}struct Q{a:u8,b:[u8;1100]}struct R{a:u8,b:u8}struct D(u8);impl Drop for D{fn drop(&mut self){}}struct G<T>{a:u8,t:T}enum E{V{a:u8,s:u8}}\Nfn f(flag:bool){let (x,_)=(255u8,[0u8;1023]); if flag{let _=x+1;}}fn main(){f(false)}
+ok | struct P{a:u8,s:String}struct Q{a:u8,b:[u8;1100]}struct R{a:u8,b:u8}struct D(u8);impl Drop for D{fn drop(&mut self){}}struct G<T>{a:u8,t:T}enum E{V{a:u8,s:u8}}\Nfn f(flag:bool){let (x,_)=(255u8,[0u8;1024]); if flag{let _=x+1;}}fn main(){f(false)}
+ok | struct P{a:u8,s:String}struct Q{a:u8,b:[u8;1100]}struct R{a:u8,b:u8}struct D(u8);impl Drop for D{fn drop(&mut self){}}struct G<T>{a:u8,t:T}enum E{V{a:u8,s:u8}}\Nfn f(flag:bool){let P{a:x,s:_}=P{a:255,s:String::new()}; if flag{let _=x+1;}}fn main(){f(false)}
+ok | struct P{a:u8,s:String}struct Q{a:u8,b:[u8;1100]}struct R{a:u8,b:u8}struct D(u8);impl Drop for D{fn drop(&mut self){}}struct G<T>{a:u8,t:T}enum E{V{a:u8,s:u8}}\Nfn f(flag:bool){let P{a:x,..}=P{a:255,s:String::new()}; if flag{let _=x+1;}}fn main(){f(false)}
+ok | struct P{a:u8,s:String}struct Q{a:u8,b:[u8;1100]}struct R{a:u8,b:u8}struct D(u8);impl Drop for D{fn drop(&mut self){}}struct G<T>{a:u8,t:T}enum E{V{a:u8,s:u8}}\Nfn f(flag:bool){let Q{a:x,..}=Q{a:255,b:[0;1100]}; if flag{let _=x+1;}}fn main(){f(false)}
+always-fails | struct P{a:u8,s:String}struct Q{a:u8,b:[u8;1100]}struct R{a:u8,b:u8}struct D(u8);impl Drop for D{fn drop(&mut self){}}struct G<T>{a:u8,t:T}enum E{V{a:u8,s:u8}}\Nfn f(flag:bool){let R{a:x,..}=R{a:255,b:0}; if flag{let _=x+1;}}fn main(){f(false)}
+always-fails | struct P{a:u8,s:String}struct Q{a:u8,b:[u8;1100]}struct R{a:u8,b:u8}struct D(u8);impl Drop for D{fn drop(&mut self){}}struct G<T>{a:u8,t:T}enum E{V{a:u8,s:u8}}\Nfn f(flag:bool){let R{a:x,b:_}=R{a:255,b:0}; if flag{let _=x+1;}}fn main(){f(false)}
+always-fails | struct P{a:u8,s:String}struct Q{a:u8,b:[u8;1100]}struct R{a:u8,b:u8}struct D(u8);impl Drop for D{fn drop(&mut self){}}struct G<T>{a:u8,t:T}enum E{V{a:u8,s:u8}}\Nfn f(flag:bool){let [x,_]=[255u8,1]; if flag{let _=x+1;}}fn main(){f(false)}
+ok | struct P{a:u8,s:String}struct Q{a:u8,b:[u8;1100]}struct R{a:u8,b:u8}struct D(u8);impl Drop for D{fn drop(&mut self){}}struct G<T>{a:u8,t:T}enum E{V{a:u8,s:u8}}\Nfn f(flag:bool){let [x,..]=[255u8;3]; if flag{let _=x+1;}}fn main(){f(false)}
+always-fails | struct P{a:u8,s:String}struct Q{a:u8,b:[u8;1100]}struct R{a:u8,b:u8}struct D(u8);impl Drop for D{fn drop(&mut self){}}struct G<T>{a:u8,t:T}enum E{V{a:u8,s:u8}}\Nfn f(flag:bool){let [x,..]=[255u8,1,2]; if flag{let _=x+1;}}fn main(){f(false)}
+ok | struct P{a:u8,s:String}struct Q{a:u8,b:[u8;1100]}struct R{a:u8,b:u8}struct D(u8);impl Drop for D{fn drop(&mut self){}}struct G<T>{a:u8,t:T}enum E{V{a:u8,s:u8}}\Nfn f(flag:bool){let G{a:x,..}=G{a:255,t:String::new()}; if flag{let _=x+1;}}fn main(){f(false)}
+always-fails | struct P{a:u8,s:String}struct Q{a:u8,b:[u8;1100]}struct R{a:u8,b:u8}struct D(u8);impl Drop for D{fn drop(&mut self){}}struct G<T>{a:u8,t:T}enum E{V{a:u8,s:u8}}\Nfn f(flag:bool){let G{a:x,..}=G{a:255,t:0}; if flag{let _=x+1;}}fn main(){f(false)}
+ok | struct P{a:u8,s:String}struct Q{a:u8,b:[u8;1100]}struct R{a:u8,b:u8}struct D(u8);impl Drop for D{fn drop(&mut self){}}struct G<T>{a:u8,t:T}enum E{V{a:u8,s:u8}}\Nfn f(flag:bool){let (x,(_,_))=(255u8,(1,String::new())); if flag{let _=x+1;}}fn main(){f(false)}
+ok | struct P{a:u8,s:String}struct Q{a:u8,b:[u8;1100]}struct R{a:u8,b:u8}struct D(u8);impl Drop for D{fn drop(&mut self){}}struct G<T>{a:u8,t:T}enum E{V{a:u8,s:u8}}\Nfn f(flag:bool){let ((x,_),_)=((255u8,1),2); if flag{let _=x+1;}}fn main(){f(false)}
+always-fails | struct P{a:u8,s:String}struct Q{a:u8,b:[u8;1100]}struct R{a:u8,b:u8}struct D(u8);impl Drop for D{fn drop(&mut self){}}struct G<T>{a:u8,t:T}enum E{V{a:u8,s:u8}}\Nfn f(flag:bool){let (x,_)=(255u8,&String::new()); if flag{let _=x+1;}}fn main(){f(false)}
+always-fails | struct P{a:u8,s:String}struct Q{a:u8,b:[u8;1100]}struct R{a:u8,b:u8}struct D(u8);impl Drop for D{fn drop(&mut self){}}struct G<T>{a:u8,t:T}enum E{V{a:u8,s:u8}}\Nfn f(flag:bool){let (mut x,_)=(255u8,1); if flag{let _=x+1;}}fn main(){f(false)}
+ok | struct P{a:u8,s:String}struct Q{a:u8,b:[u8;1100]}struct R{a:u8,b:u8}struct D(u8);impl Drop for D{fn drop(&mut self){}}struct G<T>{a:u8,t:T}enum E{V{a:u8,s:u8}}\Nfn f(flag:bool){let (x,_)=(255u8,vec![1]); if flag{let _=x+1;}}fn main(){f(false)}
+always-fails | struct P{a:u8,s:String}struct Q{a:u8,b:[u8;1100]}struct R{a:u8,b:u8}struct D(u8);impl Drop for D{fn drop(&mut self){}}struct G<T>{a:u8,t:T}enum E{V{a:u8,s:u8}}\Nfn f(flag:bool){let (x,_)=(255u8,&[0u8;2000]); if flag{let _=x+1;}}fn main(){f(false)}
+ok | struct P{a:u8,s:String}struct Q{a:u8,b:[u8;1100]}struct R{a:u8,b:u8}struct D(u8);impl Drop for D{fn drop(&mut self){}}struct G<T>{a:u8,t:T}enum E{V{a:u8,s:u8}}\Nfn f(flag:bool){let (x,_)=(255u8,std::rc::Rc::new(1)); if flag{let _=x+1;}}fn main(){f(false)}
+always-fails | struct P{a:u8,s:String}struct Q{a:u8,b:[u8;1100]}struct R{a:u8,b:u8}struct D(u8);impl Drop for D{fn drop(&mut self){}}struct G<T>{a:u8,t:T}enum E{V{a:u8,s:u8}}\Nfn f(flag:bool){let (x,_)=(255u8,||1); if flag{let _=x+1;}}fn main(){f(false)}
+always-fails | struct P{a:u8,s:String}struct Q{a:u8,b:[u8;1100]}struct R{a:u8,b:u8}struct D(u8);impl Drop for D{fn drop(&mut self){}}struct G<T>{a:u8,t:T}enum E{V{a:u8,s:u8}}\Nfn f(flag:bool){let s=String::new();let (x,_)=(255u8,||s.len()); if flag{let _=x+1;}}fn main(){f(false)}
+ok | struct P{a:u8,s:String}struct Q{a:u8,b:[u8;1100]}struct R{a:u8,b:u8}struct D(u8);impl Drop for D{fn drop(&mut self){}}struct G<T>{a:u8,t:T}enum E{V{a:u8,s:u8}}\Nfn f(flag:bool){let s=String::new();let (x,_)=(255u8,move||s.len()); if flag{let _=x+1;}}fn main(){f(false)}
+ok | struct P{a:u8,s:String}struct Q{a:u8,b:[u8;1100]}struct R{a:u8,b:u8}struct D(u8);impl Drop for D{fn drop(&mut self){}}struct G<T>{a:u8,t:T}enum E{V{a:u8,s:u8}}\Nfn f(flag:bool){let (x,_)={(255u8,String::new())}; if flag{let _=x+1;}}fn main(){f(false)}
+always-fails | struct P{a:u8,s:String}struct Q{a:u8,b:[u8;1100]}struct R{a:u8,b:u8}struct D(u8);impl Drop for D{fn drop(&mut self){}}struct G<T>{a:u8,t:T}enum E{V{a:u8,s:u8}}\Nfn f(flag:bool){let (x,_)={(255u8,1)}; if flag{let _=x+1;}}fn main(){f(false)}
+unsupported | struct P{a:u8,s:String}struct Q{a:u8,b:[u8;1100]}struct R{a:u8,b:u8}struct D(u8);impl Drop for D{fn drop(&mut self){}}struct G<T>{a:u8,t:T}enum E{V{a:u8,s:u8}}\Nfn f(flag:bool){let (x,_);(x,_)=(255u8,String::new()); if flag{let _=x+1;}}fn main(){f(false)}
+rust unsupported | struct P{a:u8,s:String}struct Q{a:u8,b:[u8;1100]}struct R{a:u8,b:u8}struct D(u8);impl Drop for D{fn drop(&mut self){}}struct G<T>{a:u8,t:T}enum E{V{a:u8,s:u8}}\Nfn f(flag:bool){let x;(x,_)=(255u8,String::new()); if flag{let _=x+1;}}fn main(){f(false)}
+unsupported | struct P{a:u8,s:String}struct Q{a:u8,b:[u8;1100]}struct R{a:u8,b:u8}struct D(u8);impl Drop for D{fn drop(&mut self){}}struct G<T>{a:u8,t:T}enum E{V{a:u8,s:u8}}\Nfn f(flag:bool){let x;(x,_)=(255u8,1); if flag{let _=x+1;}}fn main(){f(false)}
+ok | struct P{a:u8,s:String}struct Q{a:u8,b:[u8;1100]}struct R{a:u8,b:u8}struct D(u8);impl Drop for D{fn drop(&mut self){}}struct G<T>{a:u8,t:T}enum E{V{a:u8,s:u8}}\Nfn f(flag:bool){let x=(255u8,String::new()).0; if flag{let _=x+1;}}fn main(){f(false)}
+always-fails | struct P{a:u8,s:String}struct Q{a:u8,b:[u8;1100]}struct R{a:u8,b:u8}struct D(u8);impl Drop for D{fn drop(&mut self){}}struct G<T>{a:u8,t:T}enum E{V{a:u8,s:u8}}\Nfn f(flag:bool){let x=(255u8,1).0; if flag{let _=x+1;}}fn main(){f(false)}
+ok | struct P{a:u8,s:String}struct Q{a:u8,b:[u8;1100]}struct R{a:u8,b:u8}struct D(u8);impl Drop for D{fn drop(&mut self){}}struct G<T>{a:u8,t:T}enum E{V{a:u8,s:u8}}\Nfn f(flag:bool){let x=P{a:255,s:String::new()}.a; if flag{let _=x+1;}}fn main(){f(false)}
+always-fails | struct P{a:u8,s:String}struct Q{a:u8,b:[u8;1100]}struct R{a:u8,b:u8}struct D(u8);impl Drop for D{fn drop(&mut self){}}struct G<T>{a:u8,t:T}enum E{V{a:u8,s:u8}}\Nfn f(flag:bool){let x=R{a:255,b:0}.a; if flag{let _=x+1;}}fn main(){f(false)}
+ok | struct P{a:u8,s:String}struct Q{a:u8,b:[u8;1100]}struct R{a:u8,b:u8}struct D(u8);impl Drop for D{fn drop(&mut self){}}struct G<T>{a:u8,t:T}enum E{V{a:u8,s:u8}}\Nfn f(flag:bool){let x=Q{a:255,b:[0;1100]}.a; if flag{let _=x+1;}}fn main(){f(false)}
+always-fails | struct P{a:u8,s:String}struct Q{a:u8,b:[u8;1100]}struct R{a:u8,b:u8}struct D(u8);impl Drop for D{fn drop(&mut self){}}struct G<T>{a:u8,t:T}enum E{V{a:u8,s:u8}}\Nfn f(flag:bool){let x=[255u8,0][0]; if flag{let _=x+1;}}fn main(){f(false)}
+ok | struct P{a:u8,s:String}struct Q{a:u8,b:[u8;1100]}struct R{a:u8,b:u8}struct D(u8);impl Drop for D{fn drop(&mut self){}}struct G<T>{a:u8,t:T}enum E{V{a:u8,s:u8}}\Nfn f(flag:bool){let x=(255u8,[0u8;1100]).0; if flag{let _=x+1;}}fn main(){f(false)}
+ok | struct P{a:u8,s:String}struct Q{a:u8,b:[u8;1100]}struct R{a:u8,b:u8}struct D(u8);impl Drop for D{fn drop(&mut self){}}struct G<T>{a:u8,t:T}enum E{V{a:u8,s:u8}}\Nfn f(flag:bool){let E::V{a:x,..}=E::V{a:255,s:0}; if flag{let _=x+1;}}fn main(){f(false)}
+ok | struct P{a:u8,s:String}struct Q{a:u8,b:[u8;1100]}struct R{a:u8,b:u8}struct D(u8);impl Drop for D{fn drop(&mut self){}}struct G<T>{a:u8,t:T}enum E{V{a:u8,s:u8}}\Nfn f(flag:bool){let D(x)=D(255); if flag{let _=x+1;}}fn main(){f(false)}
+ok | struct P{a:u8,s:String}struct Q{a:u8,b:[u8;1100]}struct R{a:u8,b:u8}struct D(u8);impl Drop for D{fn drop(&mut self){}}struct G<T>{a:u8,t:T}enum E{V{a:u8,s:u8}}\Nfn f(flag:bool){ if flag{let _=(255u8,String::new()).0+1;}}fn main(){f(false)}
+ok | struct P{a:u8,s:String}struct Q{a:u8,b:[u8;1100]}struct R{a:u8,b:u8}struct D(u8);impl Drop for D{fn drop(&mut self){}}struct G<T>{a:u8,t:T}enum E{V{a:u8,s:u8}}\Nfn f(flag:bool){ if flag{let _=(255u8,[0u8;1100]).0+1;}}fn main(){f(false)}
+ok | struct P{a:u8,s:String}struct Q{a:u8,b:[u8;1100]}struct R{a:u8,b:u8}struct D(u8);impl Drop for D{fn drop(&mut self){}}struct G<T>{a:u8,t:T}enum E{V{a:u8,s:u8}}\Nfn f(flag:bool){ if flag{let _=P{a:255,s:String::new()}.a+1;}}fn main(){f(false)}
+ok | struct P{a:u8,s:String}struct Q{a:u8,b:[u8;1100]}struct R{a:u8,b:u8}struct D(u8);impl Drop for D{fn drop(&mut self){}}struct G<T>{a:u8,t:T}enum E{V{a:u8,s:u8}}\Nfn f(flag:bool){ if flag{let _=Q{a:255,b:[0;1100]}.a+1;}}fn main(){f(false)}
+always-fails | struct P{a:u8,s:String}struct Q{a:u8,b:[u8;1100]}struct R{a:u8,b:u8}struct D(u8);impl Drop for D{fn drop(&mut self){}}struct G<T>{a:u8,t:T}enum E{V{a:u8,s:u8}}\Nfn f(flag:bool){ if flag{let _=(255u8,0).0+1;}}fn main(){f(false)}
+always-fails | struct P{a:u8,s:String}struct Q{a:u8,b:[u8;1100]}struct R{a:u8,b:u8}struct D(u8);impl Drop for D{fn drop(&mut self){}}struct G<T>{a:u8,t:T}enum E{V{a:u8,s:u8}}\Nfn f(flag:bool){ if flag{let _=[255u8,0][0]+1;}}fn main(){f(false)}
+ok | struct P{a:u8,s:String}struct Q{a:u8,b:[u8;1100]}struct R{a:u8,b:u8}struct D(u8);impl Drop for D{fn drop(&mut self){}}struct G<T>{a:u8,t:T}enum E{V{a:u8,s:u8}}\Nfn f(flag:bool){ if flag{let _=D(255).0+1;}}fn main(){f(false)}
+ok | struct P{a:u8,s:String}struct Q{a:u8,b:[u8;1100]}struct R{a:u8,b:u8}struct D(u8);impl Drop for D{fn drop(&mut self){}}struct G<T>{a:u8,t:T}enum E{V{a:u8,s:u8}}\Nfn f(flag:bool){ if flag{let _=(255u8,Box::new(1)).0+1;}}fn main(){f(false)}
+always-fails | struct S{a:u8,b:u64,c:[u8;1000]}fn f(flag:bool){let s=S{a:255,b:2,c:[0;1000]};if flag{let _=s.a+1;}}fn main(){f(false)}
+ok | struct S{a:u8,b:u64,c:[u8;1008]}fn f(flag:bool){let s=S{a:255,b:2,c:[0;1008]};if flag{let _=s.a+1;}}fn main(){f(false)}
+ok | struct S{a:u8,b:u64,c:[u8;1014]}fn f(flag:bool){let s=S{a:255,b:2,c:[0;1014]};if flag{let _=s.a+1;}}fn main(){f(false)}
+ok | struct S{a:u8,b:u64,c:[u8;1015]}fn f(flag:bool){let s=S{a:255,b:2,c:[0;1015]};if flag{let _=s.a+1;}}fn main(){f(false)}
+ok | struct S{a:u8,b:u64,c:[u8;1016]}fn f(flag:bool){let s=S{a:255,b:2,c:[0;1016]};if flag{let _=s.a+1;}}fn main(){f(false)}
+always-fails | struct S{a:u8,c:[u8;1000],b:u64}fn f(flag:bool){let s=S{a:255,c:[0;1000],b:2};if flag{let _=s.a+1;}}fn main(){f(false)}
+always-fails | struct S{a:u8,c:[u8;1001],b:u64}fn f(flag:bool){let s=S{a:255,c:[0;1001],b:2};if flag{let _=s.a+1;}}fn main(){f(false)}
+always-fails | struct S{a:u8,c:[u8;1007],b:u64}fn f(flag:bool){let s=S{a:255,c:[0;1007],b:2};if flag{let _=s.a+1;}}fn main(){f(false)}
+ok | struct S{a:u8,c:[u8;1008],b:u64}fn f(flag:bool){let s=S{a:255,c:[0;1008],b:2};if flag{let _=s.a+1;}}fn main(){f(false)}
+ok | struct S{a:u8,c:[u8;1014],b:u64}fn f(flag:bool){let s=S{a:255,c:[0;1014],b:2};if flag{let _=s.a+1;}}fn main(){f(false)}
+ok | struct S{a:u8,c:[u8;1015],b:u64}fn f(flag:bool){let s=S{a:255,c:[0;1015],b:2};if flag{let _=s.a+1;}}fn main(){f(false)}
+ok | struct S{a:u8,c:[u8;1016],b:u64}fn f(flag:bool){let s=S{a:255,c:[0;1016],b:2};if flag{let _=s.a+1;}}fn main(){f(false)}
+always-fails | struct S{b:u64,a:u8,c:[u8;1000]}fn f(flag:bool){let s=S{b:2,a:255,c:[0;1000]};if flag{let _=s.a+1;}}fn main(){f(false)}
+always-fails | struct S{b:u64,a:u8,c:[u8;1001]}fn f(flag:bool){let s=S{b:2,a:255,c:[0;1001]};if flag{let _=s.a+1;}}fn main(){f(false)}
+always-fails | struct S{b:u64,a:u8,c:[u8;1007]}fn f(flag:bool){let s=S{b:2,a:255,c:[0;1007]};if flag{let _=s.a+1;}}fn main(){f(false)}
+ok | struct S{b:u64,a:u8,c:[u8;1008]}fn f(flag:bool){let s=S{b:2,a:255,c:[0;1008]};if flag{let _=s.a+1;}}fn main(){f(false)}
+ok | struct S{b:u64,a:u8,c:[u8;1014]}fn f(flag:bool){let s=S{b:2,a:255,c:[0;1014]};if flag{let _=s.a+1;}}fn main(){f(false)}
+ok | struct S{b:u64,a:u8,c:[u8;1015]}fn f(flag:bool){let s=S{b:2,a:255,c:[0;1015]};if flag{let _=s.a+1;}}fn main(){f(false)}
+ok | struct S{b:u64,a:u8,c:[u8;1016]}fn f(flag:bool){let s=S{b:2,a:255,c:[0;1016]};if flag{let _=s.a+1;}}fn main(){f(false)}
+ok | struct S{a:u8,b:u32,c:[u16;508]}fn f(flag:bool){let s=S{a:255,b:2,c:[0;508]};if flag{let _=s.a+1;}}fn main(){f(false)}
+ok | struct S{a:u8,b:u32,c:[u16;509]}fn f(flag:bool){let s=S{a:255,b:2,c:[0;509]};if flag{let _=s.a+1;}}fn main(){f(false)}
+ok | struct S{a:u8,b:u32,c:[u16;510]}fn f(flag:bool){let s=S{a:255,b:2,c:[0;510]};if flag{let _=s.a+1;}}fn main(){f(false)}
+always-fails | #[repr(C)]struct S{a:u8,b:u64,c:[u8;1000]}fn f(flag:bool){let s=S{a:255,b:2,c:[0;1000]};if flag{let _=s.a+1;}}fn main(){f(false)}
+ok | #[repr(C)]struct S{a:u8,b:u64,c:[u8;1001]}fn f(flag:bool){let s=S{a:255,b:2,c:[0;1001]};if flag{let _=s.a+1;}}fn main(){f(false)}
+ok | #[repr(C)]struct S{a:u8,b:u64,c:[u8;1007]}fn f(flag:bool){let s=S{a:255,b:2,c:[0;1007]};if flag{let _=s.a+1;}}fn main(){f(false)}
+ok | #[repr(C)]struct S{a:u8,b:u64,c:[u8;1008]}fn f(flag:bool){let s=S{a:255,b:2,c:[0;1008]};if flag{let _=s.a+1;}}fn main(){f(false)}
+ok | #[repr(C)]struct S{a:u8,b:u64,c:[u8;1014]}fn f(flag:bool){let s=S{a:255,b:2,c:[0;1014]};if flag{let _=s.a+1;}}fn main(){f(false)}
+ok | #[repr(C)]struct S{a:u8,b:u64,c:[u8;1015]}fn f(flag:bool){let s=S{a:255,b:2,c:[0;1015]};if flag{let _=s.a+1;}}fn main(){f(false)}
+ok | #[repr(C)]struct S{a:u8,b:u64,c:[u8;1016]}fn f(flag:bool){let s=S{a:255,b:2,c:[0;1016]};if flag{let _=s.a+1;}}fn main(){f(false)}
+always-fails | #[repr(C)]struct S{a:u8,c:[u8;1000],b:u64}fn f(flag:bool){let s=S{a:255,c:[0;1000],b:2};if flag{let _=s.a+1;}}fn main(){f(false)}
+always-fails | #[repr(C)]struct S{a:u8,c:[u8;1001],b:u64}fn f(flag:bool){let s=S{a:255,c:[0;1001],b:2};if flag{let _=s.a+1;}}fn main(){f(false)}
+always-fails | #[repr(C)]struct S{a:u8,c:[u8;1007],b:u64}fn f(flag:bool){let s=S{a:255,c:[0;1007],b:2};if flag{let _=s.a+1;}}fn main(){f(false)}
+ok | #[repr(C)]struct S{a:u8,c:[u8;1008],b:u64}fn f(flag:bool){let s=S{a:255,c:[0;1008],b:2};if flag{let _=s.a+1;}}fn main(){f(false)}
+ok | #[repr(C)]struct S{a:u8,c:[u8;1014],b:u64}fn f(flag:bool){let s=S{a:255,c:[0;1014],b:2};if flag{let _=s.a+1;}}fn main(){f(false)}
+ok | #[repr(C)]struct S{a:u8,c:[u8;1015],b:u64}fn f(flag:bool){let s=S{a:255,c:[0;1015],b:2};if flag{let _=s.a+1;}}fn main(){f(false)}
+ok | #[repr(C)]struct S{a:u8,c:[u8;1016],b:u64}fn f(flag:bool){let s=S{a:255,c:[0;1016],b:2};if flag{let _=s.a+1;}}fn main(){f(false)}
+always-fails | #[repr(C)]struct S{b:u64,a:u8,c:[u8;1000]}fn f(flag:bool){let s=S{b:2,a:255,c:[0;1000]};if flag{let _=s.a+1;}}fn main(){f(false)}
+always-fails | #[repr(C)]struct S{b:u64,a:u8,c:[u8;1001]}fn f(flag:bool){let s=S{b:2,a:255,c:[0;1001]};if flag{let _=s.a+1;}}fn main(){f(false)}
+always-fails | #[repr(C)]struct S{b:u64,a:u8,c:[u8;1007]}fn f(flag:bool){let s=S{b:2,a:255,c:[0;1007]};if flag{let _=s.a+1;}}fn main(){f(false)}
+ok | #[repr(C)]struct S{b:u64,a:u8,c:[u8;1008]}fn f(flag:bool){let s=S{b:2,a:255,c:[0;1008]};if flag{let _=s.a+1;}}fn main(){f(false)}
+ok | #[repr(C)]struct S{b:u64,a:u8,c:[u8;1014]}fn f(flag:bool){let s=S{b:2,a:255,c:[0;1014]};if flag{let _=s.a+1;}}fn main(){f(false)}
+ok | #[repr(C)]struct S{b:u64,a:u8,c:[u8;1015]}fn f(flag:bool){let s=S{b:2,a:255,c:[0;1015]};if flag{let _=s.a+1;}}fn main(){f(false)}
+ok | #[repr(C)]struct S{b:u64,a:u8,c:[u8;1016]}fn f(flag:bool){let s=S{b:2,a:255,c:[0;1016]};if flag{let _=s.a+1;}}fn main(){f(false)}
+ok | #[repr(C)]struct S{a:u8,b:u32,c:[u16;507]}fn f(flag:bool){let s=S{a:255,b:2,c:[0;507]};if flag{let _=s.a+1;}}fn main(){f(false)}
+ok | #[repr(C)]struct S{a:u8,b:u32,c:[u16;508]}fn f(flag:bool){let s=S{a:255,b:2,c:[0;508]};if flag{let _=s.a+1;}}fn main(){f(false)}
+ok | #[repr(C)]struct S{a:u8,b:u32,c:[u16;509]}fn f(flag:bool){let s=S{a:255,b:2,c:[0;509]};if flag{let _=s.a+1;}}fn main(){f(false)}
+ok | #[repr(C)]struct S{a:u8,b:u32,c:[u16;510]}fn f(flag:bool){let s=S{a:255,b:2,c:[0;510]};if flag{let _=s.a+1;}}fn main(){f(false)}

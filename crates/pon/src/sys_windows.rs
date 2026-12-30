@@ -60,9 +60,7 @@ pub fn write_fd(fd: RawFd, buf: &[u8]) -> io::Result<usize> {
     Ok(n)
 }
 pub fn set_nonblocking(_: &OwnedFd) {}
-/// There are no signals here.
-pub const SIGALRM: i32 = 14;
-pub const SIGKILL: i32 = 9;
+/// See `pon_link::took`.
 pub fn limit_children(_: u64) {}
 pub fn kill(pid: i32) { pon_link::kill(pid) }
 pub fn add_kid(_: i32) {}
@@ -95,6 +93,9 @@ impl Queue {
         if !all.contains(&fd) { all.push(fd); }
         Ok(())
     }
+    /// Before `fd` is closed. The next thing that Windows opens can have the same number, and looking at that could wait: for the
+    /// next command, if it is the pipe of the background process.
+    pub fn forget(&self, fd: RawFd) { self.pipes.borrow_mut().retain(|&p| p != fd) }
     pub fn watch_exit(&self, pid: i32) -> bool { self.kids.borrow_mut().push(pid); true }
     pub fn wait(&self, limit: Option<Duration>) -> Vec<Event> {
         let end = limit.and_then(|d| Instant::now().checked_add(d));
@@ -144,6 +145,9 @@ mod tests {
         file.write_all(b"abc").unwrap();
         assert_eq!(q.wait(None), [Event::Readable(r.as_raw_fd())]);
         assert_eq!((read_fd(r.as_raw_fd(), &mut b).unwrap(), &b[..3]), (3, &b"abc"[..]));
+        q.forget(r.as_raw_fd());
+        assert!(q.wait(Some(Duration::ZERO)).is_empty());
+        q.watch_read(r.as_raw_fd()).unwrap();
         drop(file);
         assert_eq!(q.wait(None), [Event::Readable(r.as_raw_fd())]);
         assert_eq!(read_fd(r.as_raw_fd(), &mut b).unwrap(), 0);
