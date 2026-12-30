@@ -143,8 +143,8 @@ private | mod m { pub struct P { x: i32 } impl P { pub const A: P = P { x: 3 }; 
 ok | mod m { pub struct P { x: i32 } impl P { pub const A: P = P { x: 3 }; } } const Y: i32 = { let m::P { .. } = m::P::A; 4 }; fn main() { println!("{Y}"); }
 private | mod m { pub struct P(i32, pub i32); impl P { pub const A: P = P(3, 4); } } const Y: i32 = m::P::A.0; fn main() { println!("{Y}"); }
 ok | mod m { pub struct P(i32, pub i32); impl P { pub const A: P = P(3, 4); } } const Y: i32 = m::P::A.1; fn main() { println!("{Y}"); }
-rust unsupported | mod m { pub mod n { pub struct P { pub(super) x: i32, z: i32 } impl P { pub const A: P = P { x: 3, z: 1 }; } } pub const B: i32 = n::P::A.x; } const Y: i32 = m::B; fn main() { println!("{Y}"); }
-unsupported | mod m { pub mod n { pub struct P { pub(super) x: i32, z: i32 } impl P { pub const A: P = P { x: 3, z: 1 }; } } pub const B: i32 = n::P::A.z; } const Y: i32 = m::B; fn main() { println!("{Y}"); }
+ok | mod m { pub mod n { pub struct P { pub(super) x: i32, z: i32 } impl P { pub const A: P = P { x: 3, z: 1 }; } } pub const B: i32 = n::P::A.x; } const Y: i32 = m::B; fn main() { println!("{Y}"); }
+private | mod m { pub mod n { pub struct P { pub(super) x: i32, z: i32 } impl P { pub const A: P = P { x: 3, z: 1 }; } } pub const B: i32 = n::P::A.z; } const Y: i32 = m::B; fn main() { println!("{Y}"); }
 ok | mod m { #[derive(Clone, Copy, PartialEq, Debug, Default)] pub struct P { x: i32 } impl P { pub const A: P = P { x: 3 }; } } fn main() { println!("{:?} {}", m::P::A, m::P::A == m::P::default()); }
 ok | struct S<T>(T); impl<T: Copy> S<T> { const fn map2(self, x: T) -> (T, T) { (self.0, x) } } const Y: (u8, u8) = S(1).map2(2); fn main() { println!("{Y:?}"); }
 unsupported | struct S<T>(T); impl<T> S<T> { const fn map2(self, x: u8) -> u8 { x } } const Y: u8 = S(1).map2(2); fn main() { println!("{Y:?}"); }

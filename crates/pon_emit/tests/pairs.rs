@@ -33,3 +33,41 @@ fn more_than_fit() {
         }
     }
 }
+
+/// A loop hands its `n` vectors round by `by` places, more than there are registers for. What it is given ends up in memory again.
+fn round(ty: Ty, n: u32, by: u32) -> pon_ssa::Func {
+    use pon_ssa::{Block, Edge, Func, Node, Op, Term, Value};
+    let mut nodes = vec![];
+    let mut node = |op, ty| { nodes.push(Node { op, ty }); Value(nodes.len() as u32 - 1) };
+    let mut blocks = vec![];
+    let mut block = |params: Vec<Value>, nodes: Vec<Value>, term, loop_depth| blocks.push(Block { params, nodes, term, loop_depth });
+    let (at, turns) = (node(Op::Param, Ty::Usize), node(Op::Param, Ty::Usize));
+    let zero = node(Op::Const(0), Ty::Usize);
+    let given: Vec<Value> = (0..n).map(|i| node(Op::Load { addr: at, off: i as i32 * 16 }, ty)).collect();
+    let i = node(Op::Param, Ty::Usize);
+    let held: Vec<Value> = (0..n).map(|_| node(Op::Param, ty)).collect();
+    let one = node(Op::Const(1), Ty::Usize);
+    let loc = pon_ssa::Loc { func: SymId(0), pos: Default::default() };
+    let next = node(Op::Bin { op: BinOp::Add, a: i, b: one, trap: false, loc }, Ty::Usize);
+    let more = node(Op::Cmp { op: CmpOp::Lt, a: next, b: turns }, Ty::Bool);
+    let stores = (0..n).map(|i| node(Op::Store { addr: at, off: i as i32 * 16, a: held[i as usize] }, Ty::Unit)).collect();
+    let turned = (0..n).map(|i| held[((i + by) % n) as usize]);
+    block(vec![at, turns], [zero].into_iter().chain(given.iter().copied()).collect(), Term::Jump(Edge { to: BlockId(1), args: [zero].into_iter().chain(given).collect() }), 0);
+    let then = Edge { to: BlockId(1), args: [next].into_iter().chain(turned).collect() };
+    block([i].into_iter().chain(held.iter().copied()).collect(), vec![one, next, more], Term::Branch { cond: more, then, els: Edge { to: BlockId(2), args: vec![] } }, 1);
+    block(vec![], stores, Term::Return(None), 0);
+    Func { sym: SymId(0), ret: Ty::Unit, nodes, pool: vec![], blocks, slots: vec![], promises: vec![], mixes: false, strs: vec![], tables: vec![] }
+}
+
+/// Vectors in registers and on the stack change places: what is kept aside meanwhile has to be a whole vector.
+#[test]
+fn round_in_a_circle() {
+    for (ty, n) in [(Ty::F64x2, 20), (Ty::F64x2, 34), (Ty::F32x4, 48)] {
+        for by in [1, 3, n / 2, n - 1] {
+            let f = round(ty, n, by);
+            for platform in [Platform::MacArm64, Platform::LinuxArm64, Platform::LinuxX64, Platform::MacX64, Platform::WinX64] {
+                for force in 0..3 { if let Err(e) = pon_emit::emit_limited_for(&f, platform, force) { panic!("{platform:?} {force}: {n} by {by}: {e}") } }
+            }
+        }
+    }
+}

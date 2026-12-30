@@ -749,7 +749,11 @@ impl Flow<'_, '_, '_> {
             return p;
         }
         let mut p = self.find(id, change);
-        if is_ref && self.is_place(id) { self.into_target(&mut p) } else if is_ref { (p.ty, p.frozen) = (self.behind_type(t), p.frozen || self.tt.kind(t) == Some(crate::types::Kind::Ref)) }
+        if is_ref && self.is_place(id) {
+            // A `&` on the way from a `&mut`.
+            p.frozen |= p.exclusive && self.tt.kind(t) == Some(crate::types::Kind::Ref);
+            self.into_target(&mut p)
+        } else if is_ref { (p.ty, p.frozen) = (self.behind_type(t), p.frozen || self.tt.kind(t) == Some(crate::types::Kind::Ref)) }
         p
     }
     /// Use what leads to a place.

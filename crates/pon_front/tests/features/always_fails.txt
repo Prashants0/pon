@@ -184,7 +184,7 @@ always-fails | fn f() -> i32 { let x = 1 / 0; let y = 2 / 0; x } fn main() {}
 ok | fn f() -> i32 { 'a: { break 'a 1; 1 / 0 } } fn main() {}
 type-mismatch | fn f() -> i32 { 'a: { break 'a 1; } 1 / 0 } fn main() {}
 always-fails | fn f(b: bool) -> i32 { 'a: { if b { break 'a; } return 1; } 1 / 0 } fn main() {}
-unsupported | fn f<T>() -> i32 { if std::mem::size_of::<T>() == 0 { 1 } else { 1 / 0 } } fn main() {}
+always-fails | fn f<T>() -> i32 { if std::mem::size_of::<T>() == 0 { 1 } else { 1 / 0 } } fn main() {}
 ok | fn f() -> i32 { 1 / ((true && false) as i32) } fn main() {}
 ok | const A: i32 = 0; fn f(x: i32) -> i32 { if A != 0 { x / A } else { 0 } } fn main() {}
 ok | const A: i32 = 0; fn f(x: i32) -> i32 { if A != 0 && x / A > 3 { 1 } else { 0 } } fn main() {}

@@ -218,7 +218,7 @@ fn shift_const(f: &Func, ty: Ty, b: Value, trap: bool) -> Option<u8> {
 /// return `(idx, scale_shift)`.
 fn match_scaled(f: &Func, v: Value) -> Option<(Value, u8)> {
     let n = f.node(v);
-    if n.ty.bits() != 64 {
+    if n.ty.bits() != 64 || n.ty.is_float() {
         return None;
     }
     match n.op {

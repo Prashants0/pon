@@ -58,8 +58,10 @@ pub struct Out {
     tables: Tables,
     /// Where tables have their address computed.
     table_at: Vec<u32>,
-    /// Where the moves of edges from tables are.
-    table_sides: Vec<(Edge, u32)>,
+    /// The places in them have 32 bits, as code may be more than 128 KB away.
+    wide: bool,
+    /// Per edge, if there is a table: where its moves are, 0 if they are still to come, or NONE.
+    table_sides: Vec<u32>,
     /// 0: every conditional branch reaches its target. 1: tbz may not. 2: none may.
     far: u32,
     /// Some branch does not reach.
@@ -93,6 +95,7 @@ pub struct Out {
 impl Out {
     pub fn run(&mut self, f: &Func, cfg: &Cfg, is: &Isel, ra: &Ra, frame: Option<u32>) -> CompiledFn {
         let words = is.code.len() + ra.moves.len() + ra.edge_moves.len();
+        self.wide = words > 16000;
         // Four words per instruction and trap is more than any function needs on average.
         self.far = if (words + is.traps.len()) * 4 < 8000 { 0 } else { 1 };
         loop {
@@ -165,7 +168,7 @@ impl Out {
 
         self.forward(cfg, is, ra, home);
         let edges = &self.edge_at;
-        self.tables.find(cfg, is, ra, home, self.far == 2, |(b, k)| { let (from, to) = edges[b as usize * 2 + k]; from != to });
+        self.tables.find(cfg, is, ra, home, self.far == 2, |(b, k)| edges[b as usize * 2 + k]);
         if home == Some(0) { self.prologue(); }
         if let Some(t) = &mut self.trace { t.block(0); for &(p, r) in &is.params { if p != NONE { t.push(Ev::Def(p, r)); } } }
         for &(p, src) in &is.params {
@@ -451,7 +454,7 @@ impl Out {
         for Side { at, b, k } in std::mem::take(&mut self.sides) {
             // Side blocks are few and near, but a tbz may still not reach.
             let here = self.label();
-            if !self.table_at.is_empty() { self.table_sides.push(((b, k), here)); }
+            if let Some(at) = self.table_sides.get_mut(b as usize * 2 + k) { *at = here; }
             if at != NONE { self.bad |= !patch(&mut self.code, at, here); }
             if let Some(t) = &mut self.trace { t.enter_side(b, k as u32); }
             self.in_loop = cfg.blocks[b as usize].lp != NONE;
@@ -477,7 +480,9 @@ impl Out {
         from != to && cfg.preds(cfg.blocks[b as usize].succ[k]).len() > 1
     }
     fn table_side(&mut self, e: Edge) {
-        if self.sides.iter().any(|s| (s.b, s.k) == e) || self.table_sides.iter().any(|s| s.0 == e) { return; }
+        let at = &mut self.table_sides[e.0 as usize * 2 + e.1];
+        if *at != NONE { return; }
+        *at = 0;
         self.sides.push(Side { at: NONE, b: e.0, k: e.1 });
     }
 
@@ -495,9 +500,14 @@ impl Out {
             else { mov_imm(&mut self.code, X16, from); self.push(sh(SUB, x, LSL, 0) | X16 << 16 | r << 5 | X16); }
             r = X16;
         }
-        self.push(arith_i(SUBS, x, width - 1) | r << 5 | 31);
+        if width <= 4096 { self.push(arith_i(SUBS, x, width - 1) | r << 5 | 31); }
+        else { mov_imm(&mut self.code, X17, width as u64 - 1); self.push(sh(SUBS, x, LSL, 0) | X17 << 16 | r << 5 | 31); }
         let at = self.cond_branch(b_cond(HI));
-        if self.on_the_side(cfg, other) { self.sides.push(Side { at, b: other.0, k: other.1 }); }
+        if self.table_sides.is_empty() { self.table_sides.resize(cfg.blocks.len() * 2, NONE); }
+        if self.on_the_side(cfg, other) {
+            self.table_sides[other.0 as usize * 2 + other.1] = 0;
+            self.sides.push(Side { at, b: other.0, k: other.1 });
+        }
         else { self.fixes.push(Fix { at, to: cfg.blocks[other.0 as usize].succ[other.1] }); }
         for j in 0..width as usize {
             let e = self.tables.list[n].plan.to[j];
@@ -506,7 +516,7 @@ impl Out {
         self.table_at.push(self.here());
         self.table_at.push(n as u32);
         self.push(ADR | X17);
-        self.push(mem_index(mem_op(1, false, 2), UXTW, true) | r << 16 | X17 << 5 | X16);
+        self.push(mem_index(mem_op(if self.wide { 2 } else { 1 }, false, 2), UXTW, true) | r << 16 | X17 << 5 | X16);
         self.push(sh(ADD, true, LSL, 2) | X16 << 16 | X17 << 5 | X17);
         self.push(BR | X17 << 5);
         for k in 0..2 { self.table_edge(cfg, (b, k)); }
@@ -521,11 +531,12 @@ impl Out {
             self.code[at[0] as usize] |= (far & 0x3FFFF) << 5;
             let mut half = None;
             for &(b, k) in &t.plan.to {
-                let to = match self.table_sides.iter().find(|s| s.0 == (b, k)) {
-                    Some(s) => s.1,
-                    None => self.labels[self.fwd[cfg.blocks[b as usize].succ[k] as usize] as usize],
+                let to = match self.table_sides[b as usize * 2 + k] {
+                    NONE => self.labels[self.fwd[cfg.blocks[b as usize].succ[k] as usize] as usize],
+                    at => at,
                 };
                 let to = to as i32 - here as i32;
+                if self.wide { self.code.push(to as u32); continue; }
                 self.bad |= to < i16::MIN as i32;
                 let to = to as u32 & 0xFFFF;
                 half = match half { None => Some(to), Some(low) => { self.code.push(low | to << 16); None } };
@@ -615,7 +626,9 @@ impl Out {
     }
 
     fn mv(&mut self, dst: Loc, src: Loc, c: Con) {
+        if dst >= SLOT && src >= SLOT { self.note(Ev::Kill(if src != REMAT && self.is_wide(src) { D30 } else { X17 })) }
         self.note(Ev::Move(dst, src, c));
+        if dst >= SLOT && !self.is_wide(dst) { self.note(Ev::Narrow(dst)) }
         let float = |l: Loc| (FLOAT..SLOT).contains(&l);
         if dst < SLOT {
             match src {
@@ -632,7 +645,8 @@ impl Out {
             return;
         }
         let from = match src {
-            s if s >= SLOT && s != REMAT && self.is_wide(s) => { self.spill(true, D31, s); D31 }
+            // Not d31, which may hold what a circle of moves begins with.
+            s if s >= SLOT && s != REMAT && self.is_wide(s) => { self.spill(true, D30, s); D30 }
             REMAT if c == Con::Num(0) => ZR,
             REMAT => { self.make(X17, c); X17 }
             s if s >= SLOT => { self.spill(true, X17, s); X17 }
@@ -641,7 +655,7 @@ impl Out {
         self.spill(false, from, dst);
     }
 
-    /// Carries out the moves in `pend` as if all at once. Uses x17, and x16 or
+    /// Carries out the moves in `pend` as if all at once. Uses x17 and d30, and x16 or
     /// d31 for cycles.
     fn moves(&mut self) {
         if self.pend.is_empty() { return; }
@@ -670,7 +684,7 @@ impl Out {
             // Only cycles are left. Free the destination of one move.
             while self.writer[self.pend[scan].dst as usize] != scan as u32 { scan += 1; }
             let l = self.pend[scan].dst;
-            let free = if (FLOAT..SLOT).contains(&l) { D31 } else { X16 };
+            let free = if (FLOAT..SLOT).contains(&l) || l >= SLOT && self.is_wide(l) { D31 } else { X16 };
             self.mv(free, l, Con::Num(0));
             for m in &mut self.pend { if m.src == l && self.writer[m.dst as usize] != NONE { m.src = free; self.readers[free as usize] += 1; self.readers[l as usize] -= 1; } }
             self.ready.push(scan as u32);

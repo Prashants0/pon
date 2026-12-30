@@ -19,12 +19,15 @@ use pon_ssa::interp;
 use pon_ssa::{Func, Op, Value};
 
 /// What a called function does with addresses it is given.
+#[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Lent {
     pub sym: SymId,
     /// Bits of the parameters whose addresses may be around after the call.
     pub kept: u32,
     /// Parameters and sizes of places that nobody writes during the call.
     pub fixed: Vec<(u32, u32)>,
+    /// The parameter and size of the place where the result goes (`Promise::out`).
+    pub out: Option<(u32, u32)>,
 }
 
 /// An object that is not a slot. `frozen`: nothing writes to it. `out`: nothing was written to it before.

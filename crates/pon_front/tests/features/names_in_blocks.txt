@@ -166,6 +166,6 @@ type-mismatch | fn a() { struct S { v: i32 } let s = S { v: 1 }; b(s); } struct 
 private | fn a() { mod m { fn p() {} } m::p(); } fn main() { a(); }
 unknown-type | fn a() { mod m { pub fn p() {} } } fn main() { m::p(); }
 ok | fn a() { fn a() -> i32 { 3 } println!("{}", a()); } fn b() { fn a() -> i32 { 4 } println!("{}", a()); } fn main() { a(); b(); }
-rust unsupported | fn a() { const A: [i32; 2] = [1, 2]; const B: &[i32] = &A; println!("{:?}", B); } fn b() { const A: [i32; 3] = [1, 2, 3]; const B: &[i32] = &A; println!("{:?} {}", B, std::any::type_name::<i32>()); } fn main() { a(); b(); }
+ok | fn a() { const A: [i32; 2] = [1, 2]; const B: &[i32] = &A; println!("{:?}", B); } fn b() { const A: [i32; 3] = [1, 2, 3]; const B: &[i32] = &A; println!("{:?} {}", B, std::any::type_name::<i32>()); } fn main() { a(); b(); }
 ok | use std::collections::HashMap; fn a() { type M = HashMap<i32, i32>; let mut m = M::new(); m.insert(1, 2); println!("{:?}", m); } fn b() { type M = Vec<i32>; let m: M = vec![1]; println!("{:?}", m); } fn main() { a(); b(); }
 ok | fn a() -> i32 { #[allow(dead_code)] fn z() -> i32 { 9 } 1 } fn b() -> i32 { fn z() -> i32 { 8 } z() } fn main() { println!("{} {}", a(), b()); let r: Result<i32, String> = Err("x".into()); println!("{r:?}"); }
