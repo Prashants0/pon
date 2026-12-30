@@ -306,7 +306,7 @@ ok | const fn f() { let y = 1.5 * 2.5; } fn main() { println!("{:?}", 1.5 * 2.5)
 ok | const fn f() { let y = 5 & 3; } fn main() { println!("{:?}", 5 & 3); }
 ok | const fn f() { let y = "a".len() == 1 && 'a' < 'b'; } fn main() { println!("{:?}", "a".len() == 1 && 'a' < 'b'); }
 ok | const fn f() { let y = true ^ false; } fn main() { println!("{:?}", true ^ false); }
-unsupported | const fn f() { let y = std::cell::OnceCell::<i32>::new().get(); } fn main() { println!("{:?}", std::cell::OnceCell::<i32>::new().get()); }
+not-constant | const fn f() { let y = std::cell::OnceCell::<i32>::new().get(); } fn main() { println!("{:?}", std::cell::OnceCell::<i32>::new().get()); }
 ok | const fn f() { let y = f64::MAX.max(f64::NAN); } fn main() { println!("{:?}", f64::MAX.max(f64::NAN)); }
 ok | const fn f(v: &Vec<i32>) -> usize { v.len() } fn main() { let v = vec![1]; println!("{:?}", f(&v)); }
 ok | const fn f(v: &Vec<i32>) -> bool { v.is_empty() } fn main() { let v = vec![1]; println!("{:?}", f(&v)); }

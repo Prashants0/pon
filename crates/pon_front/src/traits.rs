@@ -431,6 +431,8 @@ impl<'s> Types<'s> {
             Some(_) => Err(Trouble::Report("unknown-trait", format!("`{name}` is not a trait"), None)),
             None => {
                 if let Some(m) = crate::rust_names::lacking(&self.real(name)) { return Err(Trouble::Report("unsupported", m.into(), None)) }
+                // The suggestion must not depend on what the daemon compiled before.
+                if name == "ToSocketAddrs" { crate::instance::load_net(); }
                 if let (Some((_, Sig::Trait(_))), Some(path)) = (crate::instance::std_item(name), crate::names::item_of(name)) {
                     return Err(Trouble::Report("unknown-trait", format!("there is no trait `{name}` in this file; for that of the library write `{path}`"), Some((name.to_string(), path))));
                 }

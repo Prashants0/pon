@@ -167,7 +167,12 @@ impl Flow<'_, '_, '_> {
     fn hold_guard_place(&mut self, p: &Place, at: (u32, u32)) {
         let mut places = vec![];
         self.push_guard_place(p, &mut places);
-        for q in places { self.hold_one_guard_place(q, Kind::Shared, at) }
+        // The binding borrows its place, but reference prefixes only need
+        // protection against being replaced while the guard is running.
+        for q in places {
+            let kind = if q.steps.len() < p.steps.len() { Kind::Shallow } else { Kind::Shared };
+            self.hold_one_guard_place(q, kind, at);
+        }
     }
     /// Borrow `q` across a match guard. Temporaries and `&`-shared targets cannot be mutated directly,
     /// so keeping their non-outer regions live avoids creating redundant loans in large guarded matches (bx08).

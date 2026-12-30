@@ -6,7 +6,9 @@ pub struct PathBuf { inner: OsString }
 pub struct PathDisplay<'a> { path: &'a Path }
 
 fn os_bytes(bytes: &[u8]) -> &OsStr { refer(address(bytes), bytes.len()) }
+fn os_bytes_mut(bytes: &mut [u8]) -> &mut OsStr { refer(address(bytes), bytes.len()) }
 fn path_bytes(bytes: &[u8]) -> &Path { refer(address(bytes), bytes.len()) }
+fn path_bytes_mut(bytes: &mut [u8]) -> &mut Path { refer(address(bytes), bytes.len()) }
 impl OsStr {
     pub fn new<S: AsRef<OsStr> + ?Sized>(s: &S) -> &OsStr { s.as_ref() }
     pub fn as_encoded_bytes(&self) -> &[u8] { refer(address(self), extent(self)) }
@@ -15,6 +17,20 @@ impl OsStr {
     pub fn to_os_string(&self) -> OsString { OsString { bytes: self.as_encoded_bytes().to_vec() } }
     pub fn len(&self) -> usize { extent(self) }
     pub fn is_empty(&self) -> bool { self.len() == 0 }
+    pub fn is_ascii(&self) -> bool { self.as_encoded_bytes().is_ascii() }
+    pub fn eq_ignore_ascii_case<S: AsRef<OsStr>>(&self, other: S) -> bool {
+        self.as_encoded_bytes().eq_ignore_ascii_case(other.as_ref().as_encoded_bytes())
+    }
+    pub fn to_ascii_lowercase(&self) -> OsString { OsString { bytes: self.as_encoded_bytes().to_ascii_lowercase() } }
+    pub fn to_ascii_uppercase(&self) -> OsString { OsString { bytes: self.as_encoded_bytes().to_ascii_uppercase() } }
+    pub fn make_ascii_lowercase(&mut self) {
+        let b: &mut [u8] = refer(address(self), extent(self));
+        b.make_ascii_lowercase();
+    }
+    pub fn make_ascii_uppercase(&mut self) {
+        let b: &mut [u8] = refer(address(self), extent(self));
+        b.make_ascii_uppercase();
+    }
 }
 impl Debug for OsStr {
     fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { Debug::fmt(&self.to_os_string(), f) }
@@ -30,6 +46,7 @@ impl OsString {
     pub fn push<S: AsRef<OsStr>>(&mut self, s: S) { self.bytes.extend_from_slice(s.as_ref().as_encoded_bytes()); }
 }
 impl Deref for OsString { type Target = OsStr; fn deref(&self) -> &OsStr { self.as_os_str() } }
+impl DerefMut for OsString { fn deref_mut(&mut self) -> &mut OsStr { os_bytes_mut(&mut self.bytes) } }
 impl AsRef<OsStr> for OsString { fn as_ref(&self) -> &OsStr { self.as_os_str() } }
 impl AsRef<OsStr> for OsStr { fn as_ref(&self) -> &OsStr { self } }
 impl AsRef<OsStr> for str { fn as_ref(&self) -> &OsStr { os_bytes(self.as_bytes()) } }
@@ -78,6 +95,7 @@ impl PathBuf {
 }
 impl Default for PathBuf { fn default() -> Self { PathBuf::new() } }
 impl Deref for PathBuf { type Target = Path; fn deref(&self) -> &Path { self.as_path() } }
+impl DerefMut for PathBuf { fn deref_mut(&mut self) -> &mut Path { path_bytes_mut(&mut self.inner.bytes) } }
 impl From<String> for PathBuf { fn from(s: String) -> Self { PathBuf { inner: OsString::from(s) } } }
 impl From<OsString> for PathBuf { fn from(inner: OsString) -> Self { PathBuf { inner } } }
 impl<S: AsRef<OsStr> + ?Sized> From<&S> for PathBuf { fn from(s: &S) -> Self { Path::new(s).to_path_buf() } }
@@ -95,6 +113,7 @@ impl File {
     pub fn sync_data(&self) -> IoResult<()> { sys_sync(self.fd) }
     pub fn sync_all(&self) -> IoResult<()> { sys_sync(self.fd) }
     pub fn set_len(&self, len: u64) -> IoResult<()> { sys_truncate(self.fd, len) }
+    pub fn set_permissions(&self, perm: Permissions) -> IoResult<()> { sys_set_mode(self.fd, perm.mode as i32) }
 }
 impl Drop for File { fn drop(&mut self) { if self.live != 0 { self.live = 0; sys_close(self.fd); } } }
 impl Read for File {
@@ -149,6 +168,95 @@ pub fn fs_copy<P: AsRef<Path>, Q: AsRef<Path>>(from: P, to: Q) -> IoResult<u64> 
     if !info.is_file() { return Err(io_message(ErrorKind::InvalidInput, "the source path is neither a regular file nor a symlink to a regular file")); }
     sys_copy(&src, &info, to.as_ref())
 }
+pub fn exists<P: AsRef<Path>>(path: P) -> IoResult<bool> { path.as_ref().try_exists() }
+pub fn canonicalize<P: AsRef<Path>>(path: P) -> IoResult<PathBuf> { sys_canonicalize(path.as_ref()) }
+pub fn read_link<P: AsRef<Path>>(path: P) -> IoResult<PathBuf> { sys_read_link(path.as_ref()) }
+pub fn hard_link<P: AsRef<Path>, Q: AsRef<Path>>(original: P, link: Q) -> IoResult<()> { sys_hard_link(original.as_ref(), link.as_ref()) }
+pub fn set_permissions<P: AsRef<Path>>(path: P, perm: Permissions) -> IoResult<()> { sys_chmod(path.as_ref(), perm.mode) }
+
+#[derive(Clone, PartialEq, Eq)]
+pub struct Permissions { mode: u32 }
+impl Permissions {
+    pub fn readonly(&self) -> bool { (self.mode & 146) == 0 }
+    pub fn set_readonly(&mut self, readonly: bool) {
+        if readonly { self.mode &= !146; } else { self.mode |= 146; }
+    }
+}
+struct ModeDisplay(u32);
+impl Debug for ModeDisplay {
+    fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult {
+        let m = self.0;
+        write!(f, "0o{:06o}", m)?;
+        let kind = match m & 61440 {
+            16384 => Some('d'),
+            32768 => Some('-'),
+            40960 => Some('l'),
+            24576 => Some('b'),
+            8192 => Some('c'),
+            4096 => Some('p'),
+            _ => None,
+        };
+        if let Some(k) = kind {
+            let mut s = String::with_capacity(10);
+            s.push(k);
+            s.push(if m & 256 != 0 { 'r' } else { '-' });
+            s.push(if m & 128 != 0 { 'w' } else { '-' });
+            s.push(match (m & 64 != 0, m & 2048 != 0) {
+                (true, true) => 's', (false, true) => 'S', (true, false) => 'x', (false, false) => '-',
+            });
+            s.push(if m & 32 != 0 { 'r' } else { '-' });
+            s.push(if m & 16 != 0 { 'w' } else { '-' });
+            s.push(match (m & 8 != 0, m & 1024 != 0) {
+                (true, true) => 's', (false, true) => 'S', (true, false) => 'x', (false, false) => '-',
+            });
+            s.push(if m & 4 != 0 { 'r' } else { '-' });
+            s.push(if m & 2 != 0 { 'w' } else { '-' });
+            s.push(match (m & 1 != 0, k == 'd' && m & 512 != 0) {
+                (true, true) => 't', (false, true) => 'T', (true, false) => 'x', (false, false) => '-',
+            });
+            write!(f, " ({})", s)?;
+        }
+        Ok(())
+    }
+}
+struct FilePermissionsDebug(u32);
+impl Debug for FilePermissionsDebug {
+    fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult {
+        f.debug_struct("FilePermissions").field("mode", &ModeDisplay(self.0)).finish()
+    }
+}
+impl Debug for Permissions {
+    fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult {
+        f.debug_tuple("Permissions").field(&FilePermissionsDebug(self.mode)).finish()
+    }
+}
+
+struct OctalMode(u32);
+impl Debug for OctalMode {
+    fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { write!(f, "0o{:06o}", self.0) }
+}
+struct SysDirBuilderDebug(u32);
+impl Debug for SysDirBuilderDebug {
+    fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult {
+        f.debug_struct("DirBuilder").field("mode", &OctalMode(self.0)).finish()
+    }
+}
+pub struct DirBuilder { recursive: bool }
+impl DirBuilder {
+    pub fn new() -> Self { DirBuilder { recursive: false } }
+    pub fn recursive(&mut self, recursive: bool) -> &mut Self { self.recursive = recursive; self }
+    pub fn create<P: AsRef<Path>>(&self, path: P) -> IoResult<()> {
+        if self.recursive { create_dir_all(path) } else { create_dir(path) }
+    }
+}
+impl Debug for DirBuilder {
+    fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult {
+        f.debug_struct("DirBuilder")
+            .field("inner", &SysDirBuilderDebug(511))
+            .field("recursive", &self.recursive)
+            .finish()
+    }
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct FileType { directory: bool, regular: bool, link: bool }
@@ -158,14 +266,24 @@ impl FileType {
     pub fn is_symlink(&self) -> bool { self.link }
 }
 #[derive(Clone)]
-pub struct Metadata { kind: FileType, length: u64, modified: SystemTime, mode: i32 }
+pub struct Metadata { kind: FileType, length: u64, accessed: SystemTime, modified: SystemTime, created: Result<SystemTime, bool>, mode: i32 }
 impl Metadata {
     pub fn len(&self) -> u64 { self.length }
     pub fn is_file(&self) -> bool { self.kind.is_file() }
     pub fn is_dir(&self) -> bool { self.kind.is_dir() }
     pub fn is_symlink(&self) -> bool { self.kind.is_symlink() }
     pub fn file_type(&self) -> FileType { self.kind }
+    pub fn permissions(&self) -> Permissions { Permissions { mode: self.mode as u32 } }
+    pub fn accessed(&self) -> IoResult<SystemTime> { Ok(self.accessed) }
     pub fn modified(&self) -> IoResult<SystemTime> { Ok(self.modified) }
+    pub fn created(&self) -> IoResult<SystemTime> {
+        match self.created {
+            Ok(t) => Ok(t),
+            // The system says it for some file systems only, or never.
+            Err(false) => Err(io_message(ErrorKind::Uncategorized, "creation time is not available for the filesystem")),
+            Err(true) => Err(io_message(ErrorKind::Unsupported, "creation time is not available on this platform currently")),
+        }
+    }
 }
 pub fn metadata<P: AsRef<Path>>(p: P) -> IoResult<Metadata> { sys_stat(Some(p.as_ref()), 0, true) }
 pub fn symlink_metadata<P: AsRef<Path>>(p: P) -> IoResult<Metadata> { sys_stat(Some(p.as_ref()), 0, false) }
@@ -260,6 +378,13 @@ impl Path {
         path.set_extension(s);
         path
     }
+    pub fn with_added_extension<S: AsRef<OsStr>>(&self, s: S) -> PathBuf {
+        let mut path = self.to_path_buf();
+        path.add_extension(s);
+        path
+    }
+    pub fn canonicalize(&self) -> IoResult<PathBuf> { canonicalize(self) }
+    pub fn read_link(&self) -> IoResult<PathBuf> { read_link(self) }
     pub fn metadata(&self) -> IoResult<Metadata> { metadata(self) }
     pub fn symlink_metadata(&self) -> IoResult<Metadata> { symlink_metadata(self) }
     pub fn read_dir(&self) -> IoResult<ReadDir> { read_dir(self) }
@@ -293,7 +418,52 @@ impl PathBuf {
         if !ext.is_empty() { self.inner.bytes.push(46); self.inner.bytes.extend_from_slice(ext); }
         true
     }
+    pub fn add_extension<S: AsRef<OsStr>>(&mut self, s: S) -> bool {
+        let extension = s.as_ref();
+        let ext = extension.as_encoded_bytes();
+        if ext.contains(&47) { panic!("extension cannot contain path separators: {:?}", extension); }
+        if self.as_path().file_name().is_none() { return false; }
+        if !ext.is_empty() {
+            let end = path_end(&self.inner.bytes[..]);
+            self.inner.bytes.truncate(end);
+            self.inner.bytes.push(46);
+            self.inner.bytes.extend_from_slice(ext);
+        }
+        true
+    }
     pub fn clear(&mut self) { self.inner.bytes.clear(); }
+}
+
+pub const MAIN_SEPARATOR: char = '/';
+pub const MAIN_SEPARATOR_STR: &str = "/";
+pub fn is_separator(c: char) -> bool { c == '/' }
+pub fn absolute<P: AsRef<Path>>(path: P) -> IoResult<PathBuf> {
+    let p = path.as_ref();
+    let b = p.bytes();
+    if b.is_empty() {
+        return Err(io_message(ErrorKind::InvalidInput, "cannot make an empty path absolute"));
+    }
+    let mut out = if p.is_absolute() {
+        if b.len() >= 2 && b[1] == 47 && (b.len() == 2 || b[2] != 47) {
+            PathBuf::from("//")
+        } else {
+            PathBuf::from("/")
+        }
+    } else {
+        current_dir()?
+    };
+    for c in p.components() {
+        match c {
+            Component::RootDir | Component::CurDir => {}
+            Component::ParentDir => out.push(".."),
+            Component::Normal(s) => out.push(s),
+            Component::Prefix(_) => {}
+        }
+    }
+    if b.last() == Some(&47) && !out.inner.bytes.ends_with(b"/") {
+        out.inner.bytes.push(47);
+    }
+    Ok(out)
 }
 pub fn create_dir_all<P: AsRef<Path>>(path: P) -> IoResult<()> { create_parents(path.as_ref()) }
 fn create_parents(path: &Path) -> IoResult<()> {
@@ -326,6 +496,9 @@ impl PathBuf {
     pub fn file_stem(&self) -> Option<&OsStr> { self.as_path().file_stem() }
     pub fn with_file_name<S: AsRef<OsStr>>(&self, s: S) -> PathBuf { self.as_path().with_file_name(s) }
     pub fn with_extension<S: AsRef<OsStr>>(&self, s: S) -> PathBuf { self.as_path().with_extension(s) }
+    pub fn with_added_extension<S: AsRef<OsStr>>(&self, s: S) -> PathBuf { self.as_path().with_added_extension(s) }
+    pub fn canonicalize(&self) -> IoResult<PathBuf> { self.as_path().canonicalize() }
+    pub fn read_link(&self) -> IoResult<PathBuf> { self.as_path().read_link() }
     pub fn metadata(&self) -> IoResult<Metadata> { self.as_path().metadata() }
     pub fn symlink_metadata(&self) -> IoResult<Metadata> { self.as_path().symlink_metadata() }
     pub fn read_dir(&self) -> IoResult<ReadDir> { self.as_path().read_dir() }
@@ -344,6 +517,12 @@ impl OsString {
     pub fn to_os_string(&self) -> OsString { self.as_os_str().to_os_string() }
     pub fn len(&self) -> usize { self.as_os_str().len() }
     pub fn is_empty(&self) -> bool { self.as_os_str().is_empty() }
+    pub fn is_ascii(&self) -> bool { self.as_os_str().is_ascii() }
+    pub fn eq_ignore_ascii_case<S: AsRef<OsStr>>(&self, other: S) -> bool { self.as_os_str().eq_ignore_ascii_case(other) }
+    pub fn to_ascii_lowercase(&self) -> OsString { self.as_os_str().to_ascii_lowercase() }
+    pub fn to_ascii_uppercase(&self) -> OsString { self.as_os_str().to_ascii_uppercase() }
+    pub fn make_ascii_lowercase(&mut self) { self.bytes.make_ascii_lowercase(); }
+    pub fn make_ascii_uppercase(&mut self) { self.bytes.make_ascii_uppercase(); }
 }
 impl Debug for File {
     fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { sys_file_debug(self.fd, f) }
@@ -681,4 +860,7 @@ impl Seek for File {
 }
 impl Seek for &File {
     fn seek(&mut self, pos: SeekFrom) -> IoResult<u64> { sys_seek(self.fd, pos) }
+}
+impl IsTerminal for File {
+    fn is_terminal(&self) -> bool { sys_is_terminal(self.fd) }
 }
