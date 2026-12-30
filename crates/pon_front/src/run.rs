@@ -110,7 +110,11 @@ impl<'s> Machine<'s> {
                 _ => return cannot("a function that is no `const fn` is called"),
             }
         };
-        let Some(low) = low else { return Err(Stop::Blocked) };
+        let Some(low) = low else {
+            // Something in it is not possible with these types only, which nobody else says.
+            let why = crate::copy_fails(sym, self.sigs).filter(|d| d.code == "unsupported" && is_provided(sym, self.sigs));
+            return Err(why.map_or(Stop::Blocked, |d| Stop::Cannot(d.message)));
+        };
         if !is_made(sym) { self.uses.push(sym) }
         self.uses.extend(low.uses);
         let f = Rc::new(low.ir);
@@ -199,9 +203,11 @@ impl<'s> Machine<'s> {
             let (from, len) = (self.load(at, Ty::Usize)?, self.load(at + 8, Ty::Usize)?);
             return Ok(Tree::Text(String::from_utf8_lossy(self.bytes(from, len)?).into_owned()).into());
         }
-        if tt.is_object(t) || tt.owns(vars, t) { return odd() }
+        if tt.is_object(t) { return odd() }
         let Some(d) = tt.get(t) else {
             let Some(s) = tt.as_struct(t).filter(|s| s.closure.is_none()) else { return odd() };
+            // Where something stands while compiling is not where it stands in the program.
+            if tt.raw_pointer(t).is_some() && self.load(at, Ty::Usize)? >= FRAMES { return cannot("a pointer to a value cannot be kept in a constant") }
             return self.parts(tt, vars, &*tt.shape_of(vars, s), at);
         };
         match d.kind {
@@ -217,6 +223,8 @@ impl<'s> Machine<'s> {
                 if crate::consts::has_cell(tt, vars, elem, &value) { return cannot("cannot keep a computed reference to interior mutable data in a constant") }
                 Ok(Tree::Link(value).into())
             }
+            // While compiling there is no memory that it could own.
+            Kind::Vec | Kind::String if (0..3).all(|i| self.load(at + i * 8, Ty::Usize).is_ok_and(|v| v == 0)) => Ok(Tree::Parts(NONE, vec![]).into()),
             Kind::Array => list(vars.settle(d.elem), at, d.len).map(Arc::new),
             Kind::Tuple | Kind::Option | Kind::Result => match tt.arrange(vars, d) { Some(s) => self.parts(tt, vars, &s, at), None => odd() },
             _ => odd(),
@@ -364,7 +372,7 @@ impl<'s> Machine<'s> {
             }
             Inst::Bounds { index, len, .. } if v(index) < v(len) => 0,
             Inst::Bounds { index, len, .. } => return Err(Stop::Panic(format!("index out of bounds: the len is {} but the index is {}", v(len), v(index)))),
-            Inst::PanicBytes { addr, len, .. } => return Err(Stop::Panic(String::from_utf8_lossy(self.bytes(v(addr), v(len))?).into_owned())),
+            Inst::PanicBytes { addr, len, .. } => return Err(Stop::Panic(String::from_utf8_lossy(self.bytes(v(addr), v(len) & !pon_ir::LASTS)?).into_owned())),
             _ => return cannot("it does something that is only possible while the program runs"),
         })
     }

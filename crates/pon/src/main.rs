@@ -63,11 +63,8 @@ ERRORS go to stderr as text:
 
 TESTS
   Each test runs in its own process and fails if it panics, crashes or exceeds the time limit.
-  Tests that passed before are skipped if nothing changed since that they use, neither their attributes nor
-  the limits of the system, and the time limit is not shorter. But not those that can reach files, variables,
-  the clock or anything else outside of the program. Those with `#[ignore]` are not run.
-  If the background process stops in the middle, there is an error with the code "interrupted" and no result.
-  With --json:
+  Tests that passed before and use nothing that changed since are skipped, and those with
+  `#[ignore]` are not run. With --json:
   {"type":"test","name":STR,"status":"passed"|"failed"|"timed-out"|"ignored","reason":STR|null,"file":STR,
    "line":N,"ms":N,"stdout":STR,"stderr":STR}
   {"type":"summary","passed":N,"failed":N,"skipped":N,"ignored":N}
@@ -111,16 +108,13 @@ fn pon() {
     #[cfg(target_os = "macos")]
     if mode.as_deref() == Some(std::ffi::OsStr::new("__image")) {
         let fd = raw.next().and_then(|s| s.to_str()?.parse().ok()).unwrap_or(-1);
-        let Some(micros) = raw.next().and_then(|s| s.to_str()?.parse().ok()) else { std::process::exit(126) };
-        sys::alarm_micros(micros);
+        let Some(secs) = raw.next().and_then(|s| s.to_str()?.parse().ok()) else { std::process::exit(126) };
+        sys::alarm(secs);
         pon_link::Image::run_fresh(fd);
     }
     #[cfg(unix)]
     if mode.as_deref() == Some(std::ffi::OsStr::new("__standby")) && raw.next().is_none() {
         pon_link::standby_main();
-    }
-    if std::env::var_os("PON_TEST_UNWIND").as_deref() == Some(std::ffi::OsStr::new("1")) {
-        pon_ir::enable_cleanup();
     }
     install_pre();
     let began = Instant::now();
@@ -243,7 +237,7 @@ fn parse(args: &[OsString]) -> Result<Options, String> {
         process.extend(split.to_le_bytes());
         pon_link::append_limits(&mut process);
     }
-    no_daemon |= pon_ir::cleanup();
+    no_daemon |= matches!(std::env::var("PON_TEST_UNWIND").as_deref(), Ok("1" | "0"));
     Ok(Options { req: Request { process, cmd, json, time, release, target, limit, file }, out, no_daemon })
 }
 

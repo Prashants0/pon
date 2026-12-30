@@ -1,0 +1,2 @@
+use std::sync::*; use std::sync::mpsc::*; use std::sync::atomic::*; use std::thread; use std::rc::Rc; use std::cell::*; use std::time::Duration; use std::panic::*; use std::collections::*;
+struct D(i32); impl Drop for D { fn drop(&mut self){ println!("d{}",self.0); } } fn f(n:i64,d:D)->(i64,D){ (100/n,d) } fn main(){ let r=catch_unwind(||{ let a=D(1); let b=D(2); let (x,b)=f(1,b); let (y,a)=f(x-100,a); y+a.0 as i64+b.0 as i64 }); println!("{}",r.is_err()); }

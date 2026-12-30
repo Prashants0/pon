@@ -1,0 +1,3 @@
+//! `thread_local!` in modules, with constants and with types of the program.
+use std::cell::{Cell, RefCell}; mod m { use std::cell::Cell; thread_local! { pub static N: Cell<i32> = const { Cell::new(3) }; } pub mod k { thread_local!(pub static S: std::cell::RefCell<Vec<i32>> = std::cell::RefCell::new(vec![1])); } pub fn up() -> i32 { N.with(|n| { n.set(n.get() + 1); n.get() }) } }
+fn main() { println!("start of the thread-local keys: {} {}", m::up(), m::up()); println!("{}", m::N.get()); m::N.set(9); println!("{} {}", m::N.take(), m::N.replace(4)); m::k::S.with_borrow_mut(|v| v.push(2)); println!("{:?}", m::k::S.take()); std::thread::spawn(|| println!("{} {:?}", m::N.get(), m::k::S.with_borrow(|v| v.len()))).join().unwrap(); }

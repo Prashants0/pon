@@ -1,0 +1,2 @@
+use std::sync::*; use std::sync::mpsc::*; use std::sync::atomic::*; use std::thread; use std::rc::Rc; use std::cell::*; use std::time::Duration; use std::panic::*; use std::collections::*;
+static L: Mutex<Vec<String>> = Mutex::new(Vec::new()); fn main(){ let hs:Vec<_>=(0..3).map(|i|thread::spawn(move||L.lock().unwrap().push(format!("{i}")))).collect(); for h in hs { h.join().unwrap(); } let mut v=std::mem::take(&mut *L.lock().unwrap()); v.sort(); println!("{v:?}"); }

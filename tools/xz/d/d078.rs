@@ -1,0 +1,2 @@
+use std::sync::*; use std::sync::mpsc::*; use std::sync::atomic::*; use std::thread; use std::rc::Rc; use std::cell::*; use std::time::Duration; use std::panic::*; use std::collections::*;
+fn main(){ let l=RwLock::new(1); let a=l.read().unwrap(); let b=l.read().unwrap(); println!("{} {} {}",*a+*b,l.try_write().is_err(),l.try_read().is_ok()); drop(a); println!("{}",l.try_write().is_err()); drop(b); println!("{}",l.try_write().is_ok()); }

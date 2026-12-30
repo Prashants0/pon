@@ -12,7 +12,7 @@ builds it with a code generator, an optimizer and a linker of its own. It does n
 - **Fast programs.** `--release` code runs about as fast as code from `clang -O2` and `rustc -O`.
 - **Errors for programs to read.** Each has a fixed code, an exact place and often an exact repair, as JSON if you like.
 
-> **Early version.** Pon works on Macs with Apple or Intel chips, on Linux and on Windows, a program is one file, and parts of Rust are missing.
+> **Early version.** Pon works on Macs with Apple or Intel chips and on Linux, a program is one file, and parts of Rust are missing.
 > It has known faults, among them a few programs that Rust refuses and Pon accepts. Do not use it for anything important yet.
 
 ## Start
@@ -108,13 +108,13 @@ An error with the code `unsupported` means that Rust has it but Pon does not yet
 | Works | Not yet |
 |---|---|
 | structs, enums, `match`, generics, traits, `dyn`, closures, iterators, `macro_rules!` | procedural macros |
-| ownership, borrowing and lifetimes, checked as in Rust | threads, `async`, `unsafe` |
+| ownership, borrowing, lifetimes, raw pointers and `unsafe` | `async` |
+| threads, synchronization, channels and panic catching on macOS and Linux | threads on Windows |
 | `Vec`, `String`, `HashMap`, `BTreeMap`, `VecDeque`, `BinaryHeap`, `Rc`, `RefCell` | several files, packages |
 | all number types, formatting, `Result` and `?`, constants, modules in the file | Windows on ARM |
 | files and folders, time, networking (TCP and UDP), other programs, arguments, standard input and output, tests | the web |
 
-Everything on the right is planned. A few things differ from Rust on purpose, for example that a panic runs no
-`drop`. [docs/GUIDE.md](docs/GUIDE.md) lists them, and what to write instead of what is missing.
+[docs/GUIDE.md](docs/GUIDE.md) lists the differences from Rust and what to write instead of what is missing.
 
 ## Speed
 

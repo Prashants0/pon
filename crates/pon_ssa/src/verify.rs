@@ -1,6 +1,18 @@
 //! Structural checks, run after every pass in tests.
 use crate::*;
 
+/// A Landing is for all in its block that can panic. That is one instruction, or none
+/// if the optimizer could do without it.
+pub fn landings(f: &Func) -> Result<(), String> {
+    let landing = |v: Value| matches!(f.node(v).op, Op::CallC { f: CFn::Landing, .. });
+    for (b, bl) in f.blocks.iter().enumerate() {
+        let ends = matches!(bl.term, Term::Branch { cond, .. } if landing(cond));
+        if bl.nodes.iter().filter(|&&v| landing(v)).count() != ends as usize { return Err(format!("b{b}: a Landing that does not end its block")) }
+        if ends && bl.nodes.iter().filter(|&&v| f.panics(v)).count() > 1 { return Err(format!("b{b}: an instruction with the Landing of another")) }
+    }
+    Ok(())
+}
+
 pub fn verify(f: &Func) -> Result<(), String> {
     let n = f.blocks.len();
     if n == 0 { return Err("no blocks".into()); }
@@ -46,6 +58,7 @@ pub fn verify(f: &Func) -> Result<(), String> {
         if idom[b] == usize::MAX { return Err(format!("b{b}: unreachable")); }
         if idom[b] >= b { return Err(format!("b{b}: does not follow its dominator")); }
     }
+    landings(f)?;
     if let Some(s) = f.slots.iter().find(|s| !matches!(s.align, 1 | 2 | 4 | 8 | 16)) { return Err(format!("bad alignment in {s:?}")); }
     let usable = |v: Value, b: usize, i: usize| -> Result<Ty, String> {
         let Some(&Some((db, di))) = def.get(v.0 as usize) else { return Err(format!("b{b}: use of undefined {v:?}")) };

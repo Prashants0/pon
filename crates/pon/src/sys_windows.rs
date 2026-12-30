@@ -60,10 +60,7 @@ pub fn write_fd(fd: RawFd, buf: &[u8]) -> io::Result<usize> {
     Ok(n)
 }
 pub fn set_nonblocking(_: &OwnedFd) {}
-/// There are no signals here.
-pub const SIGALRM: i32 = 14;
-pub const SIGKILL: i32 = 9;
-pub fn limit_children(_: u64) {}
+pub fn limit_children(_: u32) {}
 pub fn kill(pid: i32) { pon_link::kill(pid) }
 pub fn add_kid(_: i32) {}
 pub fn remove_kid(_: i32) {}

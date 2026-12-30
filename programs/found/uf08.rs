@@ -1,0 +1,2 @@
+struct D(i32); impl Drop for D { fn drop(&mut self) { println!("d{}", self.0); if self.0 == 1 { panic!("in drop") } } }
+fn main() { let _v = [D(1), D(2)]; let n = std::env::args().count(); println!("{}", [1, 2][n + 1]); }

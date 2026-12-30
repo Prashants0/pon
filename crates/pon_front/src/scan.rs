@@ -59,7 +59,7 @@ pub(crate) fn skip_scalar(s: &[u8], mut pos: usize, (mut depth, mut lines): (u32
 pub(crate) fn begins_item(s: &[u8]) -> bool {
     // Two letters tell nearly every other statement apart.
     let words: &[&[u8]] = match s { [b'f', b'n', ..] => &[b"fn"], [b's', b't', ..] => &[b"struct", b"static"], [b'c', b'o', ..] => &[b"const"], [b'e', b'n', ..] => &[b"enum"],
-        [b'i', b'm', ..] => &[b"impl"], [b't', b'r' | b'y', ..] => &[b"trait", b"type"], [b'u', b's', ..] => &[b"use"], [b'p', b'u', ..] => &[b"pub"], [b'#', b'[', ..] => return true, _ => return false };
+        [b'i', b'm', ..] => &[b"impl"], [b't', b'r' | b'y', ..] => &[b"trait", b"type"], [b'u', b's', ..] => &[b"use"], [b'u', b'n', b's', ..] => return s.strip_prefix(b"unsafe").is_some_and(|r| { let r = r.trim_ascii_start(); r.starts_with(b"fn ") || r.starts_with(b"impl") }), [b'p', b'u', ..] => &[b"pub"], [b'#', b'[', ..] => return true, _ => return false };
     words.iter().any(|w| s.starts_with(w) && s.get(w.len()).is_some_and(|&c| c <= b' ' || c == b'<' || c == b'('))
 }
 
@@ -522,7 +522,7 @@ impl<'a> Scanner<'a> {
             }
             let before = self.diags.len();
             let mut line = 0;
-            let Some(kind) = item::item_start(&mut self.lx, &mut self.diags, &mut attrs.open, &mut line, owner.is_some()) else {
+            let Some(kind) = item::item_start(&mut self.lx, &mut self.diags, &mut attrs, &mut line, owner.is_some()) else {
                 if owner.is_some() { self.recover(); return false }
                 recover_item(&mut self.lx);
                 continue;
@@ -563,6 +563,9 @@ impl<'a> Scanner<'a> {
                         continue;
                     };
                     let text = &self.src[at.0 as usize..at.1 as usize];
+                    sig.danger = attrs.danger;
+                    if attrs.danger && owner.is_some_and(|o| o.block != Block::Own) { self.diags.push(diag("unsupported", at.0, at.1, "`unsafe fn` is not supported in traits; put it in an `impl` block of its own".into())) }
+                    if attrs.danger && owner.is_none() && (text == "main" || attrs.test) { self.diags.push(diag("bad-main", at.0, at.1, format!("`{text}` cannot be `unsafe`"))) }
                     if kind == Start::ConstFn {
                         if owner.is_some_and(|o| o.block != Block::Own) || attrs.test || text == "main" { self.diags.push(diag("syntax", at.0, at.1, "functions of traits, tests and `main` cannot be `const`".into())) }
                         sig.fixed = Some(Arc::new(Fixed { text: self.src[start as usize..self.lx.prev_end as usize].into(), constant: false }));
@@ -598,7 +601,7 @@ impl<'a> Scanner<'a> {
                     item::const_decl(&mut self.lx, &mut self.diags, &mut scope, &mut at, kind == Start::Static).map(|c| (at.name, at.hash, Sig::Const(c)))
                 }
                 Start::Impl | Start::Trait => {
-                    let fine = if kind == Start::Impl { self.impl_block(start, line) } else { self.trait_block(start, line) };
+                    let fine = if kind == Start::Impl { self.impl_block(start, line, attrs.danger) } else { self.trait_block(start, line) };
                     if fine { continue }
                     None
                 }
@@ -908,7 +911,7 @@ impl<'a> Scanner<'a> {
 
     /// The rest of `impl Name { .. }` or `impl Trait for Type { .. }`. False if it could not be
     /// read to its end.
-    fn impl_block(&mut self, start: u32, line: u32) -> bool {
+    fn impl_block(&mut self, start: u32, line: u32, danger: bool) -> bool {
         let (src, mods, first) = (self.src, self.at(), self.mods.is_none() && self.draft.modules.len() > 1);
         let (before, home) = (if first { self.whole("") } else { String::new() }, self.home);
         let (lx, diags) = (&mut self.lx, &mut self.diags);
@@ -942,6 +945,7 @@ impl<'a> Scanner<'a> {
         let unsettled = |g: &crate::written::Generics, this: &Type, of: Option<&TraitRef>, assoc: &[&Type]| crate::written::unsettled(g, this, of, assoc).first()
             .map(|n| diag("unused-parameter", span.0, span.1, format!("nothing in this header says what `{n}` is; it must be in the type{}", if of.is_some() { " or in the trait" } else { "" })));
         let Some(of) = of else {
+            if danger { diags.push(diag("syntax", at.0, at.0 + 1, "only an `impl` of a trait can be `unsafe`".into())) }
             diags.extend(unsettled(&scope.gen_, &this, None, &[]));
             let named_as = match &this { Type::Named(n) => n.to_string(), Type::Of(o) => o.name.to_string(), _ => src[named.0 as usize..named.1 as usize].to_string() };
             let simple = Type::Named((*named_as).into());
@@ -973,7 +977,7 @@ impl<'a> Scanner<'a> {
         of.write_whole(&mut name);
         name += ">";
         let around = Arc::new(Around { gen_: scope.gen_, this, of: Some(of.clone()) });
-        let sig = ImplSig { around: around.clone(), of, assoc: vec![], methods: vec![] };
+        let sig = ImplSig { around: around.clone(), of, danger, assoc: vec![], methods: vec![] };
         if home != 0 { self.homes.push((name[..].into(), home)) }
         self.open = PUBLIC;
         self.put(name.clone(), at, 0, Sig::Impl(sig), (start, start), line, false);
@@ -1204,6 +1208,7 @@ pub(crate) fn inner_item(lx: &Lexer) -> Option<bool> {
         if attribute { if lx.tok == T::LBracket { item::skip_group(&mut lx) } else { return None } }
     }
     if lx.tok == T::Pub { lx.next(); if lx.tok == T::LParen { item::skip_group(&mut lx) } }
+    if lx.tok == T::OtherKw && item::text(&lx) == b"unsafe" { lx.next(); return matches!(lx.tok, T::Fn | T::Impl).then_some(false) }
     match lx.tok {
         T::Fn | T::Struct | T::Impl => Some(false),
         // `const { .. }` is a value.

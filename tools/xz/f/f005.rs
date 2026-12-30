@@ -1,0 +1,2 @@
+use std::sync::*; use std::sync::mpsc::*; use std::sync::atomic::*; use std::thread; use std::rc::Rc; use std::cell::*; use std::time::Duration; use std::panic::*; use std::collections::*;
+fn par<T:Send,R:Send>(v:Vec<T>,f:impl Fn(T)->R+Sync)->Vec<R>{ let mut out:Vec<Option<R>>=(0..v.len()).map(|_|None).collect(); thread::scope(|s|{ for (o,x) in out.iter_mut().zip(v) { let f=&f; s.spawn(move||*o=Some(f(x))); } }); out.into_iter().map(|x|x.unwrap()).collect() } fn main(){ println!("{:?}",par(vec!["a".to_string(),"b".into()],|x|x+"!")); }

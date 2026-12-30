@@ -1,0 +1,2 @@
+use std::sync::*; use std::sync::mpsc::*; use std::sync::atomic::*; use std::thread; use std::rc::Rc; use std::cell::*; use std::time::Duration; use std::panic::*; use std::collections::*;
+fn main(){ let hs=[1,2,3].map(|i| thread::spawn(move||i*i)); println!("{:?}",hs.map(|h|h.join().unwrap())); let mut hs:Vec<thread::JoinHandle<i32>>=vec![]; hs.push(thread::spawn(||4)); while let Some(h)=hs.pop() { println!("{}",h.join().expect("x")); } }

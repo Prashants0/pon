@@ -25,6 +25,57 @@ pub(crate) const MAX_SIZE: usize = 1 << 31;
 struct Site { pc: u32, pad: u32, caller: Option<pon_ir::Caller> }
 const NO_PAD: u32 = 0x7fff_ffff;
 
+/// Check the generator's complete return-PC map against the actual calls
+/// before dropping entries for imports and infallible runtime routines.
+/// Indirect calls are always potentially unwinding. The generators append
+/// relocations in code order, including after their cold blocks.
+fn required_sites(code: &CompiledFn, mut emit: impl FnMut(u32, u32)) -> Result<(), String> {
+    if let Code::X64(bytes) = &code.code {
+        // A direct call has a relocation on its four-byte displacement.
+        // Indirect calls use call r11. Decoding at arbitrary byte offsets
+        // would also see call opcodes in constants and displacements.
+        let mut direct = code.relocs.iter().filter(|r| r.kind == RelocKind::Disp32
+            && r.at > 0 && bytes.get(r.at as usize - 1) == Some(&0xe8)).peekable();
+        let mut prev = 0;
+        for &(pc, pad) in &code.unwind {
+            if pc <= prev || pc as usize > bytes.len() || pad as usize >= bytes.len() {
+                return Err("invalid x86-64 cleanup entry".into());
+            }
+            prev = pc;
+            let prefix = &bytes[..pc as usize];
+            if prefix.len() >= 5 && prefix[prefix.len() - 5] == 0xe8
+                && direct.peek().is_some_and(|r| r.at + 4 == pc) {
+                let r = direct.next().unwrap();
+                if matches!(r.target, Target::Import(_) | Target::Runtime(Runtime::Malloc | Runtime::Realloc
+                    | Runtime::Free | Runtime::Refill | Runtime::FindCaller | Runtime::FormatF64 | Runtime::FormatInt | Runtime::Block)) { continue }
+            } else if !prefix.ends_with(&[0x41, 0xff, 0xd3]) {
+                return Err("x86-64 cleanup entry without a call".into());
+            }
+            emit(pc, pad);
+        }
+        if direct.next().is_some() { return Err("x86-64 call without a cleanup entry".into()) }
+        return Ok(());
+    }
+    let mut calls = code.relocs.iter().filter(|r| r.kind == RelocKind::Branch26).peekable();
+    let mut pads = code.unwind.iter();
+    for (i, &word) in code.code.arm64().iter().enumerate() {
+        let indirect = word & 0xffff_fc1f == 0xd63f_0000;
+        if !indirect && word >> 26 != 0b100101 { continue }
+        let pc = (i as u32 + 1) * 4;
+        let Some(&(at, pad)) = pads.next() else { return Err("call without a cleanup entry".into()) };
+        if pc != at || pad as usize >= code.code.byte_len() || pad % 4 != 0 { return Err("invalid cleanup entry".into()) }
+        if !indirect {
+            while calls.peek().is_some_and(|r| r.at < i as u32) { calls.next(); }
+            let Some(r) = calls.next().filter(|r| r.at == i as u32) else { return Err("call without a target".into()) };
+            if matches!(r.target, Target::Import(_) | Target::Runtime(Runtime::Malloc | Runtime::Realloc
+                | Runtime::Free | Runtime::Refill | Runtime::FindCaller | Runtime::FormatF64 | Runtime::FormatInt)) { continue }
+        }
+        emit(pc, pad);
+    }
+    if pads.next().is_some() { return Err("cleanup entry without a call".into()) }
+    Ok(())
+}
+
 pub struct Layout<'a> {
     p: &'a Program<'a>,
     pub platform: Platform,
@@ -64,7 +115,7 @@ pub struct Layout<'a> {
     /// and 8 bytes of zeros after each of the two.
     pub win: Vec<WinFn>,
     /// Indexed by `Import::index`: position in `imports`.
-    import_at: [u8; Import::COUNT],
+    import_at: [u16; Import::COUNT],
     /// End of the tables, which is that of the last page of the program.
     pub total: usize,
     /// Writable tables follow the read-only pages. Offsets from writable,
@@ -72,7 +123,7 @@ pub struct Layout<'a> {
     pub writable: usize,
     statics: std::collections::BTreeMap<SymId, usize>,
     writable_tables: std::collections::BTreeMap<usize, usize>,
-    /// Bytes for the heap's state after that, or 0.
+    /// Zero-filled bytes after the file image for the heap and panic state.
     pub heap: usize,
 }
 
@@ -191,7 +242,7 @@ impl<'a> Layout<'a> {
         let (mut string_bytes, mut table_bytes) = (0, 0);
         let mut statics = std::collections::BTreeMap::new();
         let mut writable_tables = std::collections::BTreeMap::new();
-        let mut len = if pon_ir::cleanup() { 8usize } else { 0 };
+        let mut len = 0usize;
         let mut tables_len = |code: &CompiledFn| {
             let mut bytes = 0;
             for t in &code.tables {
@@ -225,7 +276,7 @@ impl<'a> Layout<'a> {
         }
         let imports: Vec<Import> = Import::ALL.into_iter().filter(|i| used[i.index()]).collect();
         let mut import_at = [0; Import::COUNT];
-        for (k, i) in imports.iter().enumerate() { import_at[i.index()] = k as u8 }
+        for (k, i) in imports.iter().enumerate() { import_at[i.index()] = k as u16 }
         let entry = if sanitize { Runtime::StartIo } else { Runtime::Start };
         let start = runtime[entry as usize].ok_or("runtime routine Start is missing")? as usize;
 
@@ -300,9 +351,15 @@ impl<'a> Layout<'a> {
             let len = f.code.code.byte_len();
             let first = sites.len();
             if cleanup {
-                for &(pc, pad) in &f.code.unwind {
-                    if pc == 0 || pc as usize > len || pad as usize >= len { return Err("invalid unwind entry".into()) }
-                    sites.push(Site { pc: base + pc, pad: base + pad, caller: None });
+                required_sites(f.code, |pc, pad| sites.push(Site { pc: base + pc, pad: base + pad, caller: None }))?;
+                // No live cleanup at any call: one frame descriptor, no
+                // per-call table. The cold restore follows the last call.
+                // Keep exact entries where a caller location is needed.
+                if platform.arch() == Arch::Arm64 && f.code.callers.is_empty() && let Some(frame) = sites.get(first)
+                    && sites[first..].iter().all(|s| s.pad == frame.pad && s.pc <= frame.pad)
+                {
+                    sites.truncate(first + 1);
+                    sites[first].pc = base | 1;
                 }
             }
             sites[first..].sort_unstable_by_key(|s| s.pc);
@@ -349,7 +406,9 @@ impl<'a> Layout<'a> {
         if total > MAX_SIZE {
             return Err(too_big());
         }
-        let heap = if heap { HEAP_SIZE } else { 0 };
+        // Keep the panic flag out of the file. Even a single writable
+        // word would otherwise cost a full page in a small executable.
+        let heap = (if heap { HEAP_SIZE } else { 0 }) + if cleanup { page } else { 0 };
         let l = Layout { p, platform, base, funcs, runtime, start, stubs, lines, line_index: OnceLock::new(), files, strings, unwind, sites, end, got, extra_got, argv, dlsym_slots, dlsym_count, imports, shims, win, import_at, total, writable, statics, writable_tables, heap };
         l.func(p.main).ok_or_else(|| format!("main, function {}, is not defined", p.main.0))?;
         Ok(l)
@@ -467,7 +526,7 @@ impl<'a> Layout<'a> {
                     stub[0..3].copy_from_slice(&[0x48, 0x8D, 0x05]);
                     stub[3..7].copy_from_slice(&d.to_le_bytes());
                     stub[7] = 0xC3;
-                } else if matches!(*import, Import::C(CFn::Stdin | CFn::Stdout))
+                } else if matches!(*import, Import::C(CFn::Stdin | CFn::Stdout | CFn::Stderr))
                     || (matches!(*import, Import::C(CFn::Environ | CFn::ActionsCwdPtr)) && self.platform.os() == Os::Linux)
                 {
                     // mov rax, qword ptr [rip + disp32]; ret
@@ -493,7 +552,7 @@ impl<'a> Layout<'a> {
                     patch(0x9100_0000, RelocKind::PageOff12, at + 4, self.argv)?, // add x0, x0, :lo12:argv
                     0xd65f_03c0,                                              // ret
                 ]
-            } else if matches!(*import, Import::C(CFn::Stdin | CFn::Stdout))
+            } else if matches!(*import, Import::C(CFn::Stdin | CFn::Stdout | CFn::Stderr))
                 || (matches!(*import, Import::C(CFn::Environ | CFn::ActionsCwdPtr)) && self.platform.os() == Os::Linux)
             {
                 [
@@ -631,12 +690,13 @@ impl<'a> Layout<'a> {
             }
             Target::FnLine => line.ok_or_else(|| "a runtime routine has no source line".into()),
             Target::FnLineOf(s) => self.line_of(s).ok_or_else(|| format!("function {} is not defined", s.0)),
-            Target::Heap if self.heap == 0 => Err("the program has no heap".into()),
+            Target::Heap if self.heap < HEAP_SIZE => Err("the program has no heap".into()),
             Target::Heap => Ok(self.total),
             Target::Argv if self.argv == 0 => Err("Target::Argv has no place for this system".into()),
             Target::Argv => Ok(self.argv),
             Target::UnwindTable => Ok(self.unwind.next_multiple_of(4)),
-            Target::Panicking => Ok(self.writable),
+            Target::Panicking if pon_ir::cleanup() => Ok(self.total + self.heap - self.platform.page_size()),
+            Target::Panicking => Err("the program has no panic state".into()),
         }
     }
 }
@@ -758,5 +818,33 @@ mod tests {
         assert!(patch(0x9400_0001, Branch26, 0, 4).is_err()); // immediate not empty
         assert!(patch(0x1000_0000, Page21, 0, 4).is_err()); // adr
         assert!(patch(0x1100_0000, PageOff12, 0, 4).is_err()); // 32-bit add
+    }
+}
+
+#[cfg(test)]
+mod cleanup_tests {
+    use super::*;
+
+    #[test]
+    fn check_every_call_before_filtering_infallible_targets() {
+        let mut code = CompiledFn {
+            code: Code::Arm64(vec![0x94000000, 0xd63f0000, 0x94000000, 0xd65f03c0]),
+            relocs: vec![
+                Reloc { at: 0, kind: RelocKind::Branch26, target: Target::Runtime(Runtime::Free) },
+                Reloc { at: 2, kind: RelocKind::Branch26, target: Target::Runtime(Runtime::Panic) },
+            ],
+            unwind: vec![(4, 12), (8, 12), (12, 12)],
+            ..CompiledFn::default()
+        };
+        let mut sites = vec![];
+        required_sites(&code, |pc, pad| sites.push((pc, pad))).unwrap();
+        assert_eq!(sites, [(8, 12), (12, 12)]);
+        code.unwind.remove(1);
+        assert!(required_sites(&code, |_, _| {}).is_err());
+        code.unwind.insert(1, (8, 15));
+        assert!(required_sites(&code, |_, _| {}).is_err());
+        code.unwind[1].1 = 12;
+        code.unwind.push((16, 0));
+        assert!(required_sites(&code, |_, _| {}).is_err());
     }
 }

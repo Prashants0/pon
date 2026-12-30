@@ -1,6 +1,6 @@
 //! Carries out one command. The background process and direct mode both come
 //! through here, which is what makes their results identical.
-use crate::engine::{Engine, Given, Real, Snapshot, Stats, TestInfo};
+use crate::engine::{Engine, Real, Snapshot, Stats, TestInfo};
 use crate::report;
 use crate::sys::{self, Queue};
 use pon_ir::{CompiledFn, Diag, Platform, Program, Runtime};
@@ -74,8 +74,8 @@ impl Times {
 
 fn runtime(platform: Platform) -> &'static [(Runtime, CompiledFn)] {
     if platform == Platform::host() {
-        static R: OnceLock<Vec<(Runtime, CompiledFn)>> = OnceLock::new();
-        R.get_or_init(|| pon_codegen::runtime_for(platform))
+        static R: [OnceLock<Vec<(Runtime, CompiledFn)>>; 3] = [const { OnceLock::new() }; 3];
+        R[pon_ir::cleanup() as usize + pon_ir::threads() as usize].get_or_init(|| pon_codegen::runtime_for(platform))
     } else {
         // Cross-target builds run outside the daemon and exit immediately.
         Box::leak(pon_codegen::runtime_for(platform).into_boxed_slice())
@@ -87,8 +87,8 @@ fn test_runtime(report: RawFd) -> Vec<(Runtime, CompiledFn)> { pon_codegen::runt
 /// The same number in every test.
 #[cfg(unix)]
 fn test_runtime(_: RawFd) -> &'static [(Runtime, CompiledFn)] {
-    static R: OnceLock<Vec<(Runtime, CompiledFn)>> = OnceLock::new();
-    R.get_or_init(|| pon_codegen::runtime_reporting(pon_link::REPORT_FD as u32))
+    static R: [OnceLock<Vec<(Runtime, CompiledFn)>>; 3] = [const { OnceLock::new() }; 3];
+    R[pon_ir::cleanup() as usize + pon_ir::threads() as usize].get_or_init(|| pon_codegen::runtime_reporting(pon_link::REPORT_FD as u32))
 }
 
 #[cfg(unix)]
@@ -106,11 +106,6 @@ fn failed(req: &Request, code: &str, message: &str) -> Done {
     Done { out, err, code: 2, ..Done::default() }
 }
 
-/// Some may have written files and the like, so none is started again without being asked for.
-pub fn tests_interrupted(req: &Request) -> Done {
-    failed(req, "interrupted", "the background process stopped while tests were running, so there is no result; run it again")
-}
-
 pub fn execute(
     engine: &mut Engine<Real>, req: &Request, source: Vec<u8>, read_time: Duration, run_target: Option<RunTarget>,
 ) -> Step {
@@ -118,9 +113,6 @@ pub fn execute(
     times.add("read", read_time);
     if !req.target.is_supported() {
         return Step::Done(failed(req, "unsupported", &format!("target `{}` is not implemented yet", req.target.triple())));
-    }
-    if pon_ir::cleanup() && req.target.arch() == pon_ir::Arch::X64 {
-        return Step::Done(failed(req, "unsupported", &format!("panic cleanup for target `{}` is not implemented yet", req.target.triple())));
     }
     if source.len() > (u32::MAX / 2) as usize { return Step::Done(failed(req, "file-too-large", "the file is larger than 2 GB")); }
     let src = match String::from_utf8(source) {
@@ -134,15 +126,18 @@ pub fn execute(
         }
     };
     let compile_debug = !req.release && req.cmd != Cmd::Check && !(req.cmd == Cmd::Test && engine.for_tests.is_some());
+    engine.cleanup_request = if req.cmd == Cmd::Check { pon_ir::Cleanup::Off } else {
+        let release = req.release;
+        match std::env::var("PON_TEST_UNWIND").as_deref() {
+            Ok("1") => pon_ir::Cleanup::All { release },
+            Ok("0") => pon_ir::Cleanup::Off,
+            _ => pon_ir::Cleanup::Observable { release },
+        }
+    };
     let Stats { total, redone, scan_ns, compile_ns } = engine.update_file(src, compile_debug, &req.file);
     times.add("scan", Duration::from_nanos(scan_ns));
     times.add("compile", Duration::from_nanos(compile_ns));
     let _ = write!(times.text, " ({redone} of {total} functions)");
-    // Re-check after `update_file` in case cleanup policy is activated dynamically (xk02).
-    if pon_ir::cleanup() && req.target.arch() == pon_ir::Arch::X64 {
-        return Step::Done(failed(req, "unsupported", &format!("panic cleanup for target `{}` is not implemented yet", req.target.triple())));
-    }
-
     let mut diags = engine.diags();
     if matches!(req.cmd, Cmd::Run | Cmd::Build) { diags.extend(engine.missing_main()); }
     if !diags.is_empty() {
@@ -354,13 +349,15 @@ impl Capture {
     }
 }
 
-/// The verdict on a test that ended with `exit`, and with that in its report if it panicked. With
-/// `#[should_panic]`, `expected` must be in the message.
+/// The verdict on a test that ended with `exit`, and with that in its report if there were panics. The last one ended
+/// it if that is what it exits with. With `#[should_panic]`, `expected` must be in that message.
 fn verdict(expected: Option<&str>, exit: Result<Exit, String>, report: Capture) -> Verdict {
-    let message = report.all();
-    Verdict::Failed(match (message.strip_suffix(b"\n"), exit) {
-        (Some(m), _) => match expected {
-            Some(e) if String::from_utf8_lossy(m).contains(e) => return Verdict::Passed,
+    let all = report.all();
+    let all = String::from_utf8_lossy(&all);
+    let message = all.strip_suffix(pon_codegen::END_OF_REPORT).map(|a| a.rsplit(pon_codegen::END_OF_REPORT).next().unwrap_or(a));
+    Verdict::Failed(match (message, exit) {
+        (Some(m), Ok(Exit::Code(101))) => match expected {
+            Some(e) if m.contains(e) => return Verdict::Passed,
             Some(e) => format!("panicked, but without {e:?} in the message"),
             None => "panicked".into(),
         },
@@ -388,9 +385,10 @@ struct Running {
 
 /// Runs tests side by side, driven by events from a `Queue`.
 pub struct TestRun {
+    cleanup: pon_ir::Cleanup,
     snapshot: Snapshot,
     /// Identifies the code being tested, for `Engine::record_pass`.
-    generation: u64,
+    pub generation: u64,
     /// Did `Engine::for_tests` make it?
     pub another: bool,
     file: String,
@@ -398,7 +396,7 @@ pub struct TestRun {
     #[cfg(unix)]
     process: Vec<u8>,
     json: bool,
-    given: Given,
+    limit: Duration,
     times: Times,
     /// Tests to run, in file order.
     tests: Vec<TestInfo>,
@@ -412,13 +410,13 @@ pub struct TestRun {
 
 impl TestRun {
     fn new(engine: &mut Engine<Real>, another: bool, req: &Request, times: Times) -> TestRun {
-        let given = Given { time: req.limit, limits: pon_link::limits_of(&req.process).to_vec() };
-        let mut tests = engine.tests(&given);
+        let mut tests = engine.tests();
         let all = tests.len();
         tests.retain(|t| !t.cached || t.expects.ignored);
         TestRun {
+            cleanup: pon_ir::Cleanup::current(),
             snapshot: engine.snapshot(false), generation: engine.generation(), another,
-            file: req.file.clone(), json: req.json, given, times,
+            file: req.file.clone(), json: req.json, limit: req.limit, times,
             #[cfg(unix)]
             process: req.process.clone(),
             outcomes: tests.iter().map(|_| None).collect(), skipped: all - tests.len(),
@@ -449,6 +447,7 @@ impl TestRun {
 
     fn start(&mut self, test: usize, queue: &Queue, cwd: Option<RawFd>) -> Result<(), String> {
         let text = |e: std::io::Error| e.to_string();
+        self.cleanup.select();
         if self.null.is_none() {
             self.null = Some(std::fs::File::open(if cfg!(windows) { "NUL" } else { "/dev/null" }).map_err(text)?.into());
         }
@@ -464,10 +463,11 @@ impl TestRun {
             sys::set_nonblocking(p);
             queue.watch_read(p.as_raw_fd()).map_err(text)?;
         }
-        let limit = self.given.time.as_micros().min(u64::MAX as u128) as u64;
-        sys::limit_children(limit);
+        // A second line of defence if we are killed while the test hangs.
+        let backstop = self.limit.as_secs().saturating_add(3).min(u32::MAX as u64) as u32;
+        sys::limit_children(backstop);
         let io = stdio([self.null.as_ref().unwrap().as_raw_fd(), out_w.as_raw_fd(), err_w.as_raw_fd()]);
-        let pid = image.spawn_reporting(io, report_w.as_raw_fd(), cwd, limit);
+        let pid = image.spawn_reporting(io, report_w.as_raw_fd(), cwd, backstop);
         sys::limit_children(0);
         let pid = pid?;
         sys::add_kid(pid);
@@ -502,13 +502,8 @@ impl TestRun {
         // Whatever it printed is in the pipes by now.
         for i in 0..3 { r.drain(i) }
         let [stdout, stderr, report] = r.text;
-        // One that ended by itself before that has a verdict of its own, even if we come late. Usually its own clock ends
-        // it, see `sys::limit_children`.
-        let too_slow = match exit {
-            Ok(Exit::Signal(s)) => s == sys::SIGALRM || r.killed && s == sys::SIGKILL,
-            _ => cfg!(windows) && r.killed && exit != Ok(Exit::Code(0)),
-        };
-        let verdict = if too_slow { Verdict::TimedOut } else { verdict(self.tests[r.test].expects.panic.as_deref(), exit, report) };
+        // One that ended just before it was to be killed has a verdict of its own.
+        let verdict = if r.killed && exit != Ok(Exit::Code(0)) { Verdict::TimedOut } else { verdict(self.tests[r.test].expects.panic.as_deref(), exit, report) };
         let [stdout, stderr] = [stdout, stderr].map(Capture::text);
         self.outcomes[r.test] = Some(Outcome { verdict, stdout, stderr, took: r.started.elapsed() });
         true
@@ -516,12 +511,12 @@ impl TestRun {
 
     /// When `on_time` next has something to do.
     pub fn deadline(&self) -> Option<Instant> {
-        self.running.iter().filter(|r| !r.killed).filter_map(|r| r.started.checked_add(self.given.time)).min()
+        self.running.iter().filter(|r| !r.killed).filter_map(|r| r.started.checked_add(self.limit)).min()
     }
     /// End tests that have run for too long.
     pub fn on_time(&mut self) {
         for r in &mut self.running {
-            if !r.killed && r.started.elapsed() >= self.given.time {
+            if !r.killed && r.started.elapsed() >= self.limit {
                 r.killed = true;
                 sys::kill(r.pid);
             }
@@ -532,11 +527,9 @@ impl TestRun {
         self.running.iter().map(|r| { sys::kill(r.pid); sys::remove_kid(r.pid); r.pid }).collect()
     }
 
-    /// Have `engine`, which the tests are from, remember those that passed.
-    pub fn record(&self, engine: &mut Engine<Real>) {
-        for (t, o) in self.tests.iter().zip(&self.outcomes) {
-            if o.as_ref().is_some_and(|o| o.verdict == Verdict::Passed) { engine.record_pass(t, self.generation, &self.given) }
-        }
+    /// Tests that passed, for `Engine::record_pass`.
+    pub fn passed(&self) -> impl Iterator<Item = pon_ir::SymId> + '_ {
+        self.tests.iter().zip(&self.outcomes).filter(|(_, o)| o.as_ref().is_some_and(|o| o.verdict == Verdict::Passed)).map(|(t, _)| t.sym)
     }
 
     pub fn finish(mut self) -> Done {
@@ -545,7 +538,7 @@ impl TestRun {
         for (t, o) in self.tests.iter().zip(&self.outcomes) {
             let Some(o) = o else { continue };
             match o.verdict { Verdict::Passed => passed += 1, Verdict::Ignored => ignored += 1, _ => bad += 1 }
-            let secs = self.given.time.as_secs_f64();
+            let secs = self.limit.as_secs_f64();
             let (status, why) = match &o.verdict {
                 Verdict::Passed => ("passed", String::new()),
                 Verdict::Ignored => ("ignored", String::new()),

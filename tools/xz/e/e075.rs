@@ -1,0 +1,2 @@
+use std::sync::*; use std::sync::mpsc::*; use std::sync::atomic::*; use std::thread; use std::rc::Rc; use std::cell::*; use std::time::Duration; use std::panic::*; use std::collections::*;
+fn main(){ let h=thread::spawn(||->Result<i32,String>{ Err("bad".into()) }); println!("{:?}",h.join().unwrap()); let h=thread::spawn(|| -> i32 { panic!("{}",3) }); match h.join() { Ok(v)=>println!("{v}"), Err(e)=>println!("{:?}",e.downcast_ref::<String>().map(|s|s.as_str()).or(e.downcast_ref::<&'static str>().copied())) } }

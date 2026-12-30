@@ -1,0 +1,2 @@
+use std::sync::*; use std::sync::mpsc::*; use std::sync::atomic::*; use std::thread; use std::rc::Rc; use std::cell::*; use std::time::Duration; use std::panic::*; use std::collections::*;
+struct Pool<'s,'e>{ s:&'s thread::Scope<'s,'e>, n:usize } impl<'s,'e> Pool<'s,'e>{ fn go<F:FnOnce()+Send+'s>(&mut self,f:F){ self.n+=1; self.s.spawn(f); } } fn main(){ let mut v=vec![1]; thread::scope(|s|{ let mut p=Pool{s,n:0}; p.go(||v.push(1)); println!("{}",p.n); }); println!("{v:?}"); }

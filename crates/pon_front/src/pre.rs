@@ -337,15 +337,15 @@ codec_struct!(Generics { lives, types, numbers, bounds, loose, outlives, lasting
 codec_struct!(Around { gen_, this, of });
 codec_struct!(FieldSig { name, ty, public, plain_prim });
 codec_struct!(VariantSig { name, form, fields, number, usual });
-codec_struct!(StructSig { fields, variants, form, derives, numbers, generics, clone_at });
+codec_struct!(StructSig { fields, variants, form, derives, numbers, laid, generics, clone_at });
 codec_struct!(ConstSig { ty, value, place });
 codec_struct!(Fixed { text, constant });
 codec_struct!(AssocSig { name, bounds, loose, lives });
 codec_struct!(MethodSig { name, sig, default });
 codec_struct!(TraitSig { around, supers, assoc, methods });
-codec_struct!(ImplSig { around, of, assoc, methods });
+codec_struct!(ImplSig { around, of, danger, assoc, methods });
 codec_struct!(AliasSig { generics, ty });
-codec_struct!(FnSig { params, ret, has_self, generics, body, fixed });
+codec_struct!(FnSig { params, ret, has_self, danger, generics, body, fixed });
 codec_struct!(Keep { root, steps, how, at, node, decl });
 codec_struct!(Kept { params, ret, keeps, kind, fixed });
 codec_struct!(Planned { key, sym, env, stars, borrow });
@@ -355,7 +355,7 @@ codec_struct!(Slot { size, align });
 codec_struct!(Promise { param, size, unique, out });
 codec_struct!(Block { start, end, term, loop_depth });
 codec_struct!(Table { writable, bytes, links, funcs });
-codec_struct!(IrFn { sym, locals, param_count, ret, insts, blocks, slots, promises, strs, tables });
+codec_struct!(IrFn { raw_access, sym, locals, param_count, ret, insts, blocks, slots, promises, strs, tables });
 codec_struct!(Lowered { ir, callees, uses });
 
 // ------------------------------------------------------------ Zero-copy fixed-width tables
@@ -885,13 +885,13 @@ mod tests {
             outlives: vec![(2, 1)], lasting: vec![(Type::Param(0), 2)], opaque: vec![vec![tr.clone()]], around: None,
         });
         let around = Arc::new(Around { gen_: (*gen_).clone(), this: Type::Param(0), of: Some(tr.clone()) });
-        let fnsig = FnSig { params: vec![Type::Param(0)], ret: Type::Prim(Prim::Bool), has_self: true, generics: Some(gen_.clone()), body: Some(Arc::new(Body { text: "fn f() {}".into(), col: 2 })), fixed: Some(Arc::new(Fixed { text: "const fn f() {}".into(), constant: true })) };
+        let fnsig = FnSig { params: vec![Type::Param(0)], ret: Type::Prim(Prim::Bool), has_self: true, danger: true, generics: Some(gen_.clone()), body: Some(Arc::new(Body { text: "fn f() {}".into(), col: 2 })), fixed: Some(Arc::new(Fixed { text: "const fn f() {}".into(), constant: true })) };
         for sig in [
             Sig::Fn(fnsig.clone()),
-            Sig::Struct(StructSig { fields: vec![FieldSig { name: "x".into(), ty: Type::Prim(Prim::I32), public: true, plain_prim: true }], variants: Some(vec![VariantSig { name: "A".into(), form: Form::Plain, fields: vec![], number: Some(ConstValue::Bits(1)), usual: true }]), form: Form::Named, derives: 5, numbers: Prim::U8, generics: Some(gen_.clone()), clone_at: (1, 10) }),
+            Sig::Struct(StructSig { fields: vec![FieldSig { name: "x".into(), ty: Type::Prim(Prim::I32), public: true, plain_prim: true }], variants: Some(vec![VariantSig { name: "A".into(), form: Form::Plain, fields: vec![], number: Some(ConstValue::Bits(1)), usual: true }]), form: Form::Named, derives: 5, laid: 1, numbers: Prim::U8, generics: Some(gen_.clone()), clone_at: (1, 10) }),
             Sig::Const(ConstSig { ty: Type::Prim(Prim::Usize), value: ConstValue::Bits(7), place: true }),
             Sig::Trait(TraitSig { around: around.clone(), supers: vec![tr.clone()], assoc: vec![AssocSig { name: "Item".into(), bounds: vec![tr.clone()], loose: true, lives: vec![1] }], methods: vec![MethodSig { name: "next".into(), sig: fnsig, default: true }] }),
-            Sig::Impl(ImplSig { around, of: tr, assoc: vec![("Item".into(), Type::Prim(Prim::I32))], methods: vec!["next".into()] }),
+            Sig::Impl(ImplSig { around, of: tr, danger: true, assoc: vec![("Item".into(), Type::Prim(Prim::I32))], methods: vec!["next".into()] }),
             Sig::Alias(AliasSig { generics: Some(gen_), ty: Type::Prim(Prim::U64) }),
             Sig::Use("std::collections::BTreeMap".into()),
         ] { roundtrip(&sig); }
@@ -917,7 +917,7 @@ mod tests {
         let terms = [Term::Jump(BlockId(1)), Term::Branch { cond: v, then: BlockId(2), els: BlockId(3) }, Term::Return(Some(v)), Term::Panic { msg: 0, pos }, Term::Unreachable];
         roundtrip(&Lowered {
             ir: IrFn {
-                sym: SymId(7), locals: vec![Ty::Usize, Ty::I32], param_count: 1, ret: Ty::I32, insts,
+                raw_access: false, sym: SymId(7), locals: vec![Ty::Usize, Ty::I32], param_count: 1, ret: Ty::I32, insts,
                 blocks: terms.into_iter().enumerate().map(|(i, term)| Block { start: 0, end: 0, term, loop_depth: i as u32 }).collect(),
                 slots: vec![Slot { size: 32, align: 8 }], promises: vec![Promise { param: 0, size: 8, unique: true, out: false }],
                 strs: vec!["hello".into()], tables: vec![Arc::new(Table { writable: vec![], bytes: vec![1, 2, 3, 4], links: vec![0], funcs: vec![(8, SymId(2))] })],

@@ -41,7 +41,7 @@ impl Builder {
     pub fn new(sym: u32, params: &[Ty], ret: Ty) -> Builder {
         let mut b = Builder {
             f: IrFn {
-                sym: SymId(sym),
+                raw_access: false, sym: SymId(sym),
                 locals: params.to_vec(),
                 param_count: params.len() as u32,
                 ret,

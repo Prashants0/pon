@@ -444,10 +444,14 @@ impl Ra {
                     self.found.push(access(a.v, end - 2, end, w * LOAD));
                 }
             }
+            // What panics in this block goes on where values are cleaned up, which needs what was live here.
+            let lands = pon_ir::cleanup() && matches!(is.code[s.end as usize - 1], crate::isel::Mi { k: K::Branch, enc, a: NONE, .. } if enc == if R::IS_X64 { NONE } else { 0 });
             for i in (s.start..s.end).rev() {
                 let m = &is.code[i as usize];
-                let is_call = matches!(m.k, K::Call | K::Print);
-                if is_call { self.calls.push(i); }
+                let is_call = matches!(m.k, K::Call | K::Print) || lands && matches!(m.k, K::Trap | K::Bounds);
+                // On x86-64 the arithmetic itself leads to the code that panics. Its result is where it always is.
+                let may_panic = is_call || R::IS_X64 && lands && m.k == K::Op && is.x64_ops[m.enc as usize].panics();
+                if may_panic { self.calls.push(i); }
                 if m.d != NONE && !self.stacked(m.d) {
                     let at = i * 2 + 1 + is_call as u32;
                     if self.open[m.d as usize] == 0 { self.open[m.d as usize] = i * 2 + 2 + is_call as u32 * 2; }
@@ -1285,7 +1289,7 @@ impl Ra {
         self.edge_moves.clear();
         // Results of calls arrive in x0 or d0.
         for &i in &self.calls {
-            let d = is.code[i as usize].d;
+            let d = if is.code[i as usize].k == K::Op { NONE } else { is.code[i as usize].d };
             if d != NONE { self.moves.push(Move { key: (i + 1) * 2 + BEFORE, src: is.vregs[d as usize].float as Loc * FLOAT, dst: self.at(d, i * 2 + 2), c: Con::Num(0) }); }
         }
         let mut i = 0;

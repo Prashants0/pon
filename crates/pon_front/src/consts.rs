@@ -103,7 +103,7 @@ fn value_here(tt: &mut Types, text: &str, ty: Tv, (owner, of): (&str, SymId)) ->
 fn found(tt: &mut Types, p: &Parser, checked: &Checked, (e, ty): (u32, Tv), text: &str, (owner, of): (&str, SymId)) -> Result<Arc<Tree>, (Vec<Diag>, Trouble)> {
     let typed = Typed { tys: &checked.tys, vars: &checked.vars, tt, wraps: None };
     let bad = |(code, at, msg): Bad| (vec![diag(code, at.0, at.1, msg)], Trouble::Blocked);
-    if of != NOBODY && typed.tt.holds_cell(typed.vars, ty) { typed.tt.sigs.keep_cell(of, shows_cell(p, typed, e)) }
+    if of != NOBODY && (typed.tt.holds_cell(typed.vars, ty) || typed.tt.owns(typed.vars, ty)) { typed.tt.sigs.keep_cell(of, shows_cell(p, typed, e)) }
     let found = eval_or_tree(p, typed, e, ty);
     match found {
         Ok(v) => Ok(v),
@@ -395,11 +395,13 @@ fn is_safe(p: &Parser, c: Typed, n: Node) -> bool {
     number(n.b).is_some_and(|v| v != 0 && (!signed || v != most * 2 + 1 || number(n.a).is_some_and(|v| v != most + 1)))
 }
 /// Could there be a cell in this value? rustc does not look at what a call gives, only at its type, and the same for the
-/// constants of traits.
+/// constants of traits. Something that has to go away counts too: a reference to that does not last for ever either.
 pub fn shows_cell(p: &Parser, c: Typed, id: u32) -> bool { cell_in(p, c, id, &mut vec![]) }
 /// `seen`: the variables that were looked at, or are, as in `x = x`.
 fn cell_in(p: &Parser, c: Typed, id: u32, seen: &mut Vec<u32>) -> bool {
-    if !c.tt.may_hold_cell(c.vars, c.ty(id)) { return false }
+    let t = c.ty(id);
+    if !c.tt.may_hold_cell(c.vars, t) && !c.tt.owns(c.vars, t) { return false }
+    if c.tt.as_struct(t).is_some_and(|s| s.custom & crate::Known::Drop.bit() != 0) { return true }
     let n = p.nodes[id as usize];
     let mut shows = |id: u32| cell_in(p, c, id, seen);
     match n.kind {

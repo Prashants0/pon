@@ -79,7 +79,7 @@ borrowed-too-short | trait I { type O; } struct P<'p>(&'p str); impl<'p> I for P
 borrowed-too-short | struct S<T>(T) where Vec<T>: 'static; fn main() { let s = String::from("a"); let r = S(&s); println!("{}", r.0); }
 ok | struct S<T>(T) where Vec<T>: 'static; fn main() { let r = S("a"); println!("{}", r.0); }
 ok | struct S<'a, T>(T, &'a i32) where (T, i32): 'a; fn f<'a, T>(t: T, a: &'a i32) -> S<'a, T> { S(t, a) } fn main() { let r = f("a", &1); println!("{}{}", r.0, r.1); }
-rust unsupported | use std::any::Any; fn b<T: Any>(t: T) -> Box<dyn Any> { Box::new(t) } fn main() { println!("{}", b(1).is::<i32>()); }
+ok | use std::any::Any; fn b<T: Any>(t: T) -> Box<dyn Any> { Box::new(t) } fn main() { println!("{}", b(1).is::<i32>()); }
 ok | trait S: 'static {} impl S for i32 {} struct W<T: S> { r: &'static T } fn main() { let w = W { r: &1 }; println!("{}", w.r); }
 ok | trait S<'a>: 'a {} impl<'a> S<'a> for i32 {} fn f<'a, 'b, T: S<'a>>(t: &'b T) -> &'a T where 'b: 'a { t } fn main() { println!("{}", f(&1)); }
 ok | use std::fmt::Debug; trait S<'a>: Debug + 'a {} impl<'a> S<'a> for &'a str {} fn b<T>(t: T) -> Box<dyn Debug> where T: for<'a> S<'a> { Box::new(t) } fn main() { println!("1"); }
@@ -135,7 +135,7 @@ ok | const C: Option<&str> = None; fn main() { let s = String::from("b"); let mu
 rust unsupported | const C: Vec<&str> = Vec::new(); fn main() { let s = String::from("b"); let mut c = C; c.push(&s); println!("{:?}", c); }
 ok | static K: [&str; 2] = ["a", "b"]; fn main() { let s = String::from("b"); let mut c = K; c[0] = &s; println!("{:?}", c); }
 rust unsupported | const F: fn(&str) -> &str = |x| x; fn main() { let s = String::from("b"); println!("{:?}", F(&s)); }
-rust unsupported | struct A<'a> { s: Vec<&'a str> } impl A<'_> { const N: A<'static> = A { s: Vec::new() }; } fn main() { let s = String::from("b"); let mut c = A::N; c.s.push(&s); println!("{:?}", c.s); }
+ok | struct A<'a> { s: Vec<&'a str> } impl A<'_> { const N: A<'static> = A { s: Vec::new() }; } fn main() { let s = String::from("b"); let mut c = A::N; c.s.push(&s); println!("{:?}", c.s); }
 ok | fn main() { let v = vec!["a", "bc"]; println!("{:?}", v.iter().map(|x| x.len()).collect::<Vec<_>>()); println!("{:?}", v.into_iter().map(str::len).collect::<Vec<_>>()); }
 ok | fn main() { let v = vec![Some("a"), None]; println!("{:?}", v.into_iter().map(Option::unwrap_or_default).collect::<Vec<&str>>()); }
 ok | fn main() { let v = vec![String::from("a")]; println!("{:?}", v.iter().map(String::as_str).collect::<Vec<&str>>()); println!("{:?}", v.iter().map(String::len).sum::<usize>()); }
