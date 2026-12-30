@@ -195,6 +195,16 @@ impl<'s> Flow<'_, '_, 's> {
         for a in &by.assoc { self.annotate(&a.1, ERR, n, &mut vec![]) }
         self.header_asks(&is, &runs, n.at)
     }
+    /// The `where` of a type with lifetimes of its own holds wherever it is named: a header may rely on it, and a body must see to it.
+    pub(super) fn family_asks(&mut self, ty: &Type, by: &TraitRef, n: Names) {
+        if !self.tt.demands_by(by, is_std(n.of)) { return }
+        let (this, mut run) = (self.in_place(ty, n), vec![]);
+        self.annotate(ty, this, n, &mut run);
+        let Ok((is, _)) = self.tt.inside(n.of, n.env.to_vec(), |tt| tt.trait_ref(this, by)) else { return self.told_elsewhere(n.at) };
+        let Some(t) = self.tt.trait_sig(is.of) else { return };
+        let runs = self.runs_of(run, Some(by), &is, n);
+        self.outlive(Some(&t.around.gen_), Names { of: is.of, env: &is.args, named: &runs[is.args.len()], types: &runs, calls: false, own: false, anon: Anon::New, sound: false, at: n.at, hidden: None });
+    }
     /// What the header of a trait demands of its arguments.
     fn header_asks(&mut self, is: &Trait, runs: &[Vec<u32>], at: (u32, u32)) {
         let Some(t) = self.tt.trait_sig(is.of).filter(|_| !is_std(is.of)) else { return };

@@ -15,7 +15,7 @@ ok | trait T{type P<'a>;fn mk<'a>(s:&'a str)->Self::P<'a>;} struct I;struct S;im
 ok | trait T{type P<'a>;fn mk<'a>(&self,s:&'a str)->Self::P<'a>;} struct S;impl T for S{type P<'a>=(&'a str,usize);fn mk<'a>(&self,s:&'a str)->(&'a str,usize){(s,s.len())}} struct H<'a,X:T>{p:X::P<'a>,n:u8} fn h<'a,X:T>(x:&X,s:&'a str)->H<'a,X>{H{p:x.mk(s),n:1}} fn main(){let s="hello".to_string();let a=h(&S,&s);println!("{:?}{}",a.p,a.n);}
 ok | trait T{type P<'a>;fn mk<'a>(&self,s:&'a str)->Self::P<'a>;fn two<'a>(&self,s:&'a str)->[Self::P<'a>;2]{[self.mk(s),self.mk(&s[1..])]}} struct S;impl T for S{type P<'a>=&'a str;fn mk<'a>(&self,s:&'a str)->&'a str{s}} fn main(){println!("{:?}",S.two("abc"));let r;{let k=S;r=k.mk("lit");}println!("{r}");}
 ok | trait T{type P<'a,'b>;fn mk<'a,'b>(&self,s:&'a str,t:&'b str)->Self::P<'a,'b>;} struct S;impl T for S{type P<'x,'y>=(&'y str,&'x str);fn mk<'a,'b>(&self,s:&'a str,t:&'b str)->Self::P<'a,'b>{(t,s)}} fn main(){let a="a".to_string();let r;{let b="b".to_string();let p=S.mk(&a,&b);r=p.1;println!("{}",p.0);}println!("{r}");}
-wrong-lifetime | trait T<X>{type P<'a>:AsRef<X> where Self:'a,X:'a;fn mk<'a>(&'a self)->Self::P<'a>;} struct S(String);impl T<str> for S{type P<'a>=&'a str;fn mk(&self)->&str{&self.0}} fn main(){println!("{}",<S as T<str>>::mk(&S("q".into())).as_ref());}
+unsized-value | trait T<X>{type P<'a>:AsRef<X> where Self:'a,X:'a;fn mk<'a>(&'a self)->Self::P<'a>;} struct S(String);impl T<str> for S{type P<'a>=&'a str;fn mk(&self)->&str{&self.0}} fn main(){println!("{}",<S as T<str>>::mk(&S("q".into())).as_ref());}
 ok | trait T<X>{type P<'a> where Self:'a;fn mk<'a>(&'a self)->Self::P<'a>;} struct S(String);impl T<u8> for S{type P<'a>=&'a str;fn mk(&self)->&str{&self.0}} impl T<u16> for S{type P<'a>=usize;fn mk(&self)->usize{self.0.len()}} fn g<K:T<u16>>(k:&K)->K::P<'_>{k.mk()} fn main(){println!("{}{}",<S as T<u8>>::mk(&S("q".into())),g(&S("abc".into())));}
 ok | trait Base{type R<'a> where Self:'a;fn r(&self)->Self::R<'_>;} trait Sub:Base{fn n(&self)->usize;fn both(&self)->(Self::R<'_>,usize){(self.r(),self.n())}} struct S(String);impl Base for S{type R<'a>=&'a str;fn r(&self)->&str{&self.0}} impl Sub for S{fn n(&self)->usize{self.0.len()}} fn f<X:Sub>(x:&X)->(X::R<'_>,usize){x.both()} fn main(){println!("{:?}",f(&S("ab".into())));}
 ok | trait V{type O<'a>:std::fmt::Display+Copy where Self:'a;fn v(&self)->Self::O<'_>;} impl V for String{type O<'a>=&'a str;fn v(&self)->&str{self}} impl V for i32{type O<'a>=i32;fn v(&self)->i32{*self}} impl<A:V> V for Vec<A>{type O<'a>=A::O<'a> where A:'a;fn v(&self)->A::O<'_>{self[0].v()}} fn p<X:V>(x:X){let o=x.v();println!("{o}{o}");} fn main(){p(3);p("a".to_string());p(vec![vec![7]]);p(vec!["z".to_string()]);}
@@ -45,8 +45,8 @@ unknown-lifetime | trait G{type E<'a>;} struct S;impl G for S{type E<'a>=&'b u8;
 ok | trait G{type E<'a>;} struct S;impl G for S{type E<'a>=&'a u8;} fn main(){}
 wrong-lifetime | trait G{type E<'a>;} struct S<T>(T);impl<T> G for S<T>{type E<'a>=&'a T;} fn main(){}
 wrong-signature | trait G{type E<'a>;} struct S<T>(T);impl<T> G for S<T>{type E<'a>=&'a T where T:'a;} fn main(){}
-wrong-lifetime | trait G{type E<'a> where Self:'a;} struct S<T>(T);impl<T> G for S<T>{type E<'a>=&'a T;} fn main(){}
-wrong-lifetime | trait G{type E<'a> where Self:'a;} struct S<'b>(&'b u8);impl<'b> G for S<'b>{type E<'a>=&'a &'b u8;} fn main(){}
+missing-bound | trait G{type E<'a> where Self:'a;} struct S<T>(T);impl<T> G for S<T>{type E<'a>=&'a T;} fn main(){}
+unsupported | trait G{type E<'a> where Self:'a;} struct S<'b>(&'b u8);impl<'b> G for S<'b>{type E<'a>=&'a &'b u8;} fn main(){}
 wrong-lifetime | trait G{type E<'a>;} struct S<'b>(&'b u8);impl<'b> G for S<'b>{type E<'a>=&'a &'b u8;} fn main(){}
 missing-trait | trait G{type E<'a>:Copy;} struct S;impl G for S{type E<'a>=&'a mut u8;} fn main(){}
 missing-trait | trait G{type E<'a>:Copy;} struct S;impl G for S{type E<'a>=String;} fn main(){}
@@ -72,7 +72,7 @@ ok | trait G{type E<'a>;fn e<'a>(s:&'a str)->Self::E<'a>;} struct S;impl G for S
 wrong-signature | trait G{type E<'a>;fn e<'a>(s:&'a str)->Self::E<'a>;} struct S;impl G for S{type E<'a>=&'static str;fn e<'a>(s:&'a str)->&'a str{s}} fn main(){}
 duplicate-name | trait G<'a>{type E<'a>;} fn main(){}
 duplicate-name | trait G{type E<'a>;} struct S<'a>(&'a u8);impl<'a> G for S<'a>{type E<'a>=u8;} fn main(){}
-wrong-lifetime | trait G{type E<'a,'b> where 'a:'b;} struct S;impl G for S{type E<'a,'b>=&'b &'a u8;} fn main(){}
+missing-bound | trait G{type E<'a,'b> where 'a:'b;} struct S;impl G for S{type E<'a,'b>=&'b &'a u8;} fn main(){}
 wrong-lifetime | trait G{type E<'a,'b>;} struct S;impl G for S{type E<'a,'b>=&'b &'a u8;} fn main(){}
 wrong-signature | trait G{type E<'a,'b>;} struct S;impl G for S{type E<'a,'b>=&'b &'a u8 where 'a:'b;} fn main(){}
 rust unsupported | trait G{type E<T>;} fn main(){}

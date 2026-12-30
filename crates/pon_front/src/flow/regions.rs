@@ -299,6 +299,8 @@ impl Flow<'_, '_, '_> {
                 }
                 // Nothing is asked of what mentions a lifetime that a function type declares.
                 if n.sound && !self.only_ever && !out[from..].contains(&NOBODY) { for i in from + 1..out.len() { self.l.flow(out[i], r, n.at) } }
+                // Of one that is not written nothing is known, so only what lasts for ever is sure to last as long.
+                if n.sound && self.strict { self.behind_each(inner, if *l == ANON && matches!(n.anon, Anon::New) { ALWAYS } else { r }, n) }
             }
             Type::Slice(t) | Type::Vec(t) | Type::Option(t) => self.annotate(t, part(self, 0), n, out),
             Type::Array(a) => self.annotate(&a.0, part(self, 0), n, out),
@@ -325,7 +327,7 @@ impl Flow<'_, '_, '_> {
                     let (this, mut run) = (self.in_place(&a.0, n), vec![]);
                     self.annotate(&a.0, this, n, &mut run);
                     if let Some(of) = &a.1 { self.trait_formed(this, run, of, n) }
-                }
+                } else if n.sound && let Some(of) = a.1.as_ref().filter(|of| crate::families::is_family(&of.name)) { self.family_asks(&a.0, of, n) }
                 // It must have the trait for these very lifetimes.
                 if n.sound && (self.strict || !self.l.is_open()) && let Some(of) = &a.1 && self.tt.picks(&a.0, of, is_std(n.of)) { self.holds(&a.0, of, Names { sound: false, own: n.own && !matches!(n.anon, Anon::Own), ..n }, 0) }
                 let run = self.projection(a, n);
@@ -334,6 +336,19 @@ impl Flow<'_, '_, '_> {
             Type::Opaque(k) => if let Some(anon) = n.hidden { self.hidden_run(*k, anon, n, out) } else { out.extend(self.hides.get(*k as usize).into_iter().flatten()) },
             Type::Open if as_ != ERR => { let run = self.new_run(as_); out.extend(run) }
             _ => {}
+        }
+    }
+    /// Behind a reference that lasts for `r`, `X::Name<'_>` in the type of a function asks that `X` lasts as long. That does not
+    /// follow from the reference, as it does for all else.
+    fn behind_each(&mut self, t: &Type, r: u32, n: Names) {
+        let mut all = vec![];
+        t.walk(&mut |t| {
+            let of = match t { Type::Pointer(of) => of, Type::Dyn(of) if of.0.is_call() => &of.0, _ => return };
+            for p in of.parts() { p.walk(&mut |t| if let Type::Assoc(a) = t && a.1.as_ref().is_some_and(|of| of.lives.iter().any(|l| *l == ANON || *l >= BOUND)) { all.push(t.clone()) }) }
+        });
+        for t in all {
+            t.walk(&mut |t| if let Type::Param(i) = t { for of in n.types.get(*i as usize).into_iter().flatten() { self.l.flow(*of, r, n.at) } });
+            for l in t.lifetimes().into_iter().filter(|l| (FIRST..LINK).contains(l)) { let l = self.life(l, n.named); self.l.flow(l, r, n.at) }
         }
     }
     /// The same for what a function hides that is called: `anon` are the lifetimes that its parameters leave out.

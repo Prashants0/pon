@@ -12,10 +12,9 @@
 //! declarations mean. The names in bodies are looked up when those are checked.
 use crate::names::{self, Import};
 use crate::written::TraitRef;
-use crate::{Item, Sig, Type, diag};
+use crate::{Item, Map, Set, Sig, Type, diag};
 use pon_ir::Diag;
 use std::borrow::Cow;
-use std::collections::HashMap;
 use std::sync::Arc;
 
 /// What stands between the modules and the name of an item.
@@ -98,9 +97,12 @@ pub struct Module { pub path: Box<str>, pub up: u16, pub at: u32, pub names: Vec
 pub enum Space { Type, Value }
 pub const SPACES: [Space; 2] = [Space::Type, Space::Value];
 /// Something that a name means. `seen`: the module in and below which it is known. `star`: a `*` brought
-/// it, so that others hide it. `vague`: several did, and it is not the same.
+/// it, so that others hide it. `vague`: several did, and it is not the same. `by`: which `*` was the first, and the step in
+/// which it last changed. `late`: for rustc one of them only comes when its `#[derive(..)]` is worked out, so another may be
+/// the first there. Both only while the table is made.
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
-pub struct Name { pub name: Arc<str>, pub space: Space, pub is: Is, pub seen: u16, pub star: bool, pub vague: bool }
+pub struct Name { pub name: Arc<str>, pub space: Space, pub is: Is, pub seen: u16, pub star: bool, pub vague: bool, pub late: bool, pub by: (u32, u32) }
+pub const NOBODY: (u32, u32) = (u32::MAX, 0);
 /// The name of an item or a path in the library, or a module.
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
 pub enum Is { Item(Arc<str>), Module(u16) }
@@ -109,7 +111,7 @@ thread_local! { /** Which `home` asked for which name of an `impl` where, see `M
 
 /// Why a path leads nowhere.
 #[derive(Clone, Debug)]
-pub enum Wrong { Unknown, Private(String), Vague(String) }
+pub enum Wrong { Unknown, Private(String), Vague(String), /** Only while the table is made: a `use` may still bring it. */ Later }
 
 /// The name of an item without the modules around it.
 pub fn short(name: &str) -> &str { name.rfind(SEP).map_or(name, |i| &name[i + SEP.len_utf8()..]) }
@@ -124,6 +126,8 @@ pub fn path(name: &str) -> String {
 }
 /// Is it a name like `S::f‹1`? Nearly none ends in a digit.
 pub fn is_twin(name: &str) -> bool { name.as_bytes().last().is_some_and(u8::is_ascii_digit) && name.contains(IN) }
+/// The first function of the same name: `S::f` for `S::f‹1`.
+pub fn first_twin(name: &str) -> &str { if is_twin(name) { &name[..name.rfind(IN).unwrap_or(name.len())] } else { name } }
 /// A name or message without the numbers of functions that have the same name, as in `S::f‹1`.
 pub fn unnumbered(m: &str) -> Cow<'_, str> {
     if !m.contains(IN) { return m.into() }
@@ -149,6 +153,7 @@ pub fn shown(m: &str) -> Cow<'_, str> {
     out.into()
 }
 
+type Waits<'w> = Option<&'w dyn Fn(u16, &str, Space) -> bool>;
 impl Modules {
     /// Is `home` the module `at`, or below it?
     pub fn sees(&self, mut home: u16, at: u16) -> bool {
@@ -158,12 +163,6 @@ impl Modules {
             if home == 0 { return false }
             home = self.list[home as usize].up;
         }
-    }
-    /// The module around a module or the one that a block stands in.
-    pub fn above(&self, mut m: u16) -> u16 {
-        let out = |mut m: u16| { while self.is_block(m) { m = self.list[m as usize].up } m };
-        m = out(m);
-        out(self.list[m as usize].up)
     }
     /// The module in which an item stands, or in which its `impl` does.
     pub fn home_of(&self, name: &str) -> u16 {
@@ -190,6 +189,8 @@ impl Modules {
     fn is_block(&self, m: u16) -> bool { m >= self.blocks && m < NOWHERE }
     /// The module that this is in, if it is a block.
     pub fn module(&self, mut m: u16) -> u16 { while self.is_block(m) { m = self.list[m as usize].up } if m == NOWHERE { 0 } else { m } }
+    /// So many modules further out than the one that this is or is in.
+    pub fn further_out(&self, m: u16, by: u8) -> u16 { (0..by).fold(self.module(m), |m, _| self.module(self.list[m as usize].up)) }
     fn numbered(&self, path: &str) -> Option<u16> { self.order.binary_search_by(|&m| (*self.list[m as usize].path).cmp(path)).ok().map(|i| self.order[i]) }
     /// From where a function or constant of an `impl` can be seen.
     /// While the file is read, that is not known yet. Then it is asked again at the end, and this is true.
@@ -233,10 +234,10 @@ impl Modules {
         }
     }
     /// What a path that is written in `home` leads to: an item, with what comes after it, or a module.
-    pub fn find(&self, home: u16, path: &str, space: Space) -> Result<Is, Wrong> { self.found(home, home, path, space).map(|f| f.0) }
+    pub fn find(&self, home: u16, path: &str, space: Space) -> Result<Is, Wrong> { self.found(home, home, path, space, None).map(|f| f.0) }
     /// The same, with from where the last name of the path is seen, unless it is part of the item before it. `from`: where
-    /// the first one is looked up.
-    fn found(&self, home: u16, from: u16, path: &str, space: Space) -> Result<(Is, Option<u16>), Wrong> {
+    /// the first one is looked up. `waits`, while the table is made: may what a `*` brings there with this name still be hidden?
+    fn found(&self, home: u16, from: u16, path: &str, space: Space, waits: Waits) -> Result<(Is, Option<u16>), Wrong> {
         // There all names are whole, and those of items in blocks begin with `self`; see `everywhere`.
         if home == NOWHERE && let Some(rest) = path.strip_prefix("self::") {
             let tail = |i: &(Box<str>, u16)| rest.strip_prefix(&*self::path(&i.0)).filter(|r| r.is_empty() || r.starts_with("::")).map(|r| format!("{}{r}", i.0));
@@ -247,16 +248,23 @@ impl Modules {
         loop {
             let (first, more) = names::cut(rest).map_or((rest, None), |(a, b)| (a, Some(b)));
             let space = if more.is_some() { Space::Type } else { space };
-            let Some(found) = (match at { Some(m) => self.named(m, first, space), None => self.known(if from == NOWHERE { 0 } else { from }, first, space) }) else {
+            let from = if from == NOWHERE { 0 } else { from };
+            if let Some(waits) = waits {
+                // What is written out in a block hides what is further out, also before it is known. What a `*` there may bring does not.
+                let later = |m: u16| self.named(m, first, space).is_none_or(|n| n.star) && waits(m, first, space);
+                let is_later = match at { Some(m) => later(m), None => { let mut at = self.around(from); loop { match at.next() { None => break false, Some(m) if later(m) => break true, Some(m) if self.named(m, first, space).is_some() => break false, _ => {} } } } };
+                if is_later { return Err(Wrong::Later) }
+            }
+            let Some(found) = (match at { Some(m) => self.named(m, first, space), None => self.known(from, first, space) }) else {
                 if at.is_some() || !matches!(first, "std" | "core") { return Err(Wrong::Unknown) }
-                return Ok((Is::Item(more.map_or("std".into(), |r| format!("std::{r}")).into()), Some(PUBLIC)));
+                return Ok((Is::Item(more.map_or("std".into(), |r| names::join(first, r)).into()), Some(PUBLIC)));
             };
             if !self.sees(home, found.seen) { return Err(Wrong::Private(first.into())) }
             if found.vague { return Err(Wrong::Vague(first.into())) }
             match (&found.is, more) {
                 (Is::Module(m), Some(more)) => (at, rest) = (Some(*m), more),
                 (is, None) => return Ok((is.clone(), Some(found.seen))),
-                (Is::Item(is), Some(more)) => return Ok((Is::Item(format!("{is}::{more}").into()), None)),
+                (Is::Item(is), Some(more)) => return Ok((Is::Item(names::join(is, more).into()), None)),
             }
         }
     }
@@ -286,8 +294,8 @@ impl Modules {
         }
         match self.find(home, path, if space == Space::Type { Space::Value } else { Space::Type }) {
             Ok(Is::Module(_)) => return format!("?module{SEP}{path}").into(),
-            // Only what makes it is not seen here.
-            Ok(Is::Item(is)) if space == Space::Value && self.named(self.stands(&is), short(&is), Space::Value).is_some_and(|n| n.is == Is::Item(is.clone())) => return format!("?closed{SEP}{}", crate::written::last(path)).into(),
+            // A tuple struct is both, and only one of them is seen here: the type without what makes it, or the other way round.
+            Ok(Is::Item(is)) if self.named(self.stands(&is), short(&is), space).is_some_and(|n| n.is == Is::Item(is.clone())) => if space == Space::Value { return format!("?closed{SEP}{}", crate::written::last(path)).into() },
             Ok(Is::Item(is)) => return names::plain(&is).to_string().into(),
             Err(_) => {}
         }
@@ -302,6 +310,11 @@ impl Modules {
     }
     /// Does rustc bring one here of which `is` holds, or another of the same name? It takes the first that it finds, and warns.
     pub fn may_bring(&self, home: u16, is: impl Fn(&str) -> bool) -> bool { !self.unclear.is_empty() && self.around(home).any(|m| self.unclear.iter().any(|u| u.0 == m && is(&u.2))) }
+    /// The names of the functions around it, from the inner ones on. A module can stand in one too.
+    pub fn functions(&self, home: u16) -> impl Iterator<Item = &str> {
+        let all = std::iter::successors(Some(if home == NOWHERE { 0 } else { home }), |&m| (m != 0).then(|| self.list[m as usize].up));
+        all.filter_map(|m| self.list[m as usize].path.rsplit_once('#')).map(|b| b.0)
+    }
     /// This block and those around it, up to the module.
     fn around(&self, home: u16) -> impl Iterator<Item = u16> { std::iter::successors(Some(if home == NOWHERE { 0 } else { home }), |&m| self.is_block(m).then(|| self.list[m as usize].up)) }
     /// All that a `*` after a module brings to `home`.
@@ -361,7 +374,7 @@ impl Modules {
         differ(&self.inside, &other.inside, &mut out.moved);
         for (a, b, to) in [(self, other, Some(&to)), (other, self, None)] {
             if a.unclear == b.unclear && to.is_none_or(|to| to.iter().enumerate().all(|(i, t)| *t == Some(i as u16))) { continue }
-            let there: std::collections::HashSet<(&str, &str, &str)> = b.unclear.iter().map(|u| (&*b.list[u.0 as usize].path, &*u.1, &*u.2)).collect();
+            let there: Set<(&str, &str, &str)> = b.unclear.iter().map(|u| (&*b.list[u.0 as usize].path, &*u.1, &*u.2)).collect();
             for u in a.unclear.iter().filter(|u| !there.contains(&(&*a.list[u.0 as usize].path, &*u.1, &*u.2))) { out.names.push(u.1.clone()); out.means.push(u.2.clone()) }
         }
         for list in [&mut out.names, &mut out.means] { list.sort_unstable(); list.dedup() }
@@ -389,7 +402,7 @@ pub fn explain(mut diags: Vec<Diag>) -> Vec<Diag> {
         if !d.message.contains(SEP) && d.fix.as_ref().is_none_or(|f| !f.replacement.contains(SEP)) { continue }
         for (mark, code, say) in [("?private", "private", PRIVATE),
             ("?vague", "ambiguous", "is brought in by more than one `*`; write out in the `use` which one is meant"), ("?module", "not-a-value", "is a module"),
-            ("?closed", "private", "has private fields, so only its module can make one or take it apart, and only by a name that it has there")] {
+            ("?closed", "private", "has private fields, so only modules that see them all can make one or take it apart, and only by a name that it has there")] {
             if let Some((_, rest)) = d.message.split_once(&format!("{mark}{SEP}")) {
                 let name = rest.split(|c: char| c != '_' && !c.is_alphanumeric()).next().unwrap_or("");
                 (d.message, d.code, d.fix) = (format!("`{name}` {say}"), code, None);
@@ -404,7 +417,7 @@ pub fn explain(mut diags: Vec<Diag>) -> Vec<Diag> {
 }
 
 /// What the first reading of a file finds. The blocks have numbers from `BLOCKS` on there.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Draft {
     /// The path of a module, that around it or the block, from where it is seen, and its name.
     pub modules: Vec<(String, u16, u16, String)>,
@@ -413,34 +426,148 @@ pub struct Draft {
     pub items: Vec<Own>,
     pub imports: Vec<Brought>,
     /// The paths of the modules.
-    pub known: std::collections::HashSet<String>,
+    pub known: Set<String>,
 }
 pub const BLOCKS: u16 = 0x8000;
 /// An item in `home`, with its short and its whole name, and from where it is seen as a type and as a value.
-pub struct Own { home: u16, name: String, whole: String, seen: [Option<u16>; 2] }
+#[derive(Clone, PartialEq)]
+pub struct Own { pub home: u16, name: Arc<str>, whole: Arc<str>, pub seen: [Option<u16>; 2] }
 impl Own {
-    /// `module`: that around it, and `above`, that around that one. `home`: the same as `module`, or a block in it.
-    pub fn new([module, above]: [u16; 2], home: u16, name: &str, whole: &str, sig: &Sig, seen: u16) -> Own {
+    /// `home`: the module or block that it stands in. `made`: from where all of its fields are seen too, if it is a struct.
+    pub fn new(home: u16, name: &str, whole: &str, sig: &Sig, seen: u16, made: u16) -> Own {
         let seen = if home >= BLOCKS { home } else { seen };
         let value = match sig {
             Sig::Fn(_) | Sig::Const(_) => Some(seen),
-            Sig::Struct(s) if s.variants.is_none() && s.form != crate::Form::Named => Some(if !s.is_closed() || home >= BLOCKS || seen == module { seen } else if s.fields.iter().all(|f| f.public || f.above) { above } else { module }),
+            Sig::Struct(s) if s.variants.is_none() && s.form != crate::Form::Named => Some(if home < BLOCKS { made } else { seen }),
             _ => None,
         };
         Own { home, name: name.into(), whole: whole.into(), seen: [(!matches!(sig, Sig::Fn(_) | Sig::Const(_))).then_some(seen), value] }
     }
 }
 /// What a `use` brings to the module or block `home`. `seen`: as in `Name`. `testing`: only for tests.
+#[derive(Clone)]
 pub struct Brought { pub home: u16, pub is: Import, pub seen: u16, pub testing: bool }
 /// Others than tests ask for something that is there only for them.
 pub fn only_for_tests(item: &Item, at: (u32, u32)) -> Diag {
     diag("only-for-tests", at.0, at.1, format!("`{}` is there only for tests, because of `#[{}]`, so only tests can use it", short(&item.name), if item.is_test { "test" } else { "cfg(test)" }))
 }
-/// Is it a path in the library?
-fn is_library(path: &str) -> bool { path == "std" || path.starts_with("std::") }
+/// The names that a `use` may still bring to a module that has a `*` too. What the `*` brings is hidden by them, so
+/// until it is known whether there is such a thing nobody finds it, and no other `*` passes it on. That is what rustc does.
+struct Open<'a> {
+    imports: &'a [Brought],
+    /// Is this something of that space?
+    is_in: &'a dyn Fn(&Is, Space) -> bool,
+    /// The imports that write out this name in this module, and those with a `*`.
+    named: Map<(u16, &'a str), Vec<usize>>,
+    stars: Map<u16, Vec<usize>>,
+    /// May this import still bring a type, a value?
+    open: Vec<[bool; 2]>,
+    /// Has it brought one?
+    found: Vec<bool>,
+    /// Is it a `*`, and is there what that brings?
+    there: Vec<bool>,
+    /// Does it matter what is known when?
+    rounds: bool,
+}
+/// The import that asks, which does not wait for itself, what it asks on the way there, and how long that has taken.
+struct Asks { by: usize, busy: Vec<(u16, Box<str>)>, steps: u32 }
+impl Asks { fn new(by: usize) -> Asks { Asks { by, busy: vec![], steps: 0 } } }
+impl<'a> Open<'a> {
+    fn new(imports: &'a [Brought], starred: impl Fn(&Import) -> bool, is_block: impl Fn(u16) -> bool, is_in: &'a dyn Fn(&Is, Space) -> bool) -> Open<'a> {
+        let (mut stars, mut named): (Map<u16, Vec<usize>>, Map<(u16, &str), Vec<usize>>) = Default::default();
+        for (k, b) in imports.iter().enumerate() { if starred(&b.is) { stars.entry(b.home).or_default().push(k) } }
+        // In a block, a `use` can also begin with what another one brings, which hides what is further out.
+        let inner = || {
+            let all: Vec<&Brought> = imports.iter().filter(|b| is_block(b.home)).collect();
+            let mut names: Map<&str, usize> = Map::default();
+            for b in &all { *names.entry(&b.is.name).or_default() += 1 }
+            all.iter().any(|b| names::cut(&b.is.path).is_some_and(|p| names.get(p.0).is_some_and(|&n| n > (*p.0 == *b.is.name) as usize)))
+        };
+        let rounds = !stars.is_empty() || inner();
+        let mut open = vec![[false; 2]; if rounds { imports.len() } else { 0 }];
+        if rounds {
+            for (k, b) in imports.iter().enumerate().filter(|(_, b)| !starred(&b.is)) {
+                if !matches!(&*b.is.name, "_" | names::NOTHING) { named.entry((b.home, &b.is.name)).or_default().push(k) }
+                open[k] = [true, !b.is.itself];
+            }
+        }
+        Open { imports, is_in, named, stars, found: vec![false; open.len()], there: vec![false; open.len()], open, rounds }
+    }
+    fn is_open(&self, m: u16, name: &str, space: Space) -> bool { !self.named.is_empty() && self.named.get(&(m, name)).is_some_and(|l| l.iter().any(|&k| self.open[k][space as usize])) }
+    /// Can one of them, which is seen from `home`, still bring this to `m`?
+    fn waits(&self, all: &Modules, home: u16, m: u16, name: &str, space: Space, asks: &mut Asks) -> bool {
+        if !self.is_open(m, name, space) { return false }
+        asks.busy.push((m, name.into()));
+        let star = all.named(m, name, space).is_some();
+        let waits = self.named[&(m, name)].iter().any(|&k| {
+            let Brought { is: i, seen, .. } = &self.imports[k];
+            if !self.open[k][space as usize] || asks.by == k || !all.sees(home, *seen) { return false }
+            // For one with a new name rustc does not look where that leads.
+            crate::written::last(&i.path) != &*i.name && (star || !self.found[k]) || self.comes(all, k, space, asks)
+        });
+        asks.busy.pop();
+        waits
+    }
+    /// Can the import `k` still find something?
+    fn comes(&self, all: &Modules, k: usize, space: Space, asks: &mut Asks) -> bool {
+        // Nobody writes that. To wait is never wrong, it can only end with a report.
+        asks.steps += 1;
+        if asks.busy.len() > 60 || asks.steps > 1000 { return true }
+        let Brought { home, is: i, .. } = &self.imports[k];
+        let from = if all.is_block(*home) && names::cut(&i.path).is_some_and(|p| *p.0 == *i.name) { all.list[*home as usize].up } else { *home };
+        match i.path.rsplit_once("::") {
+            None => all.around(from).any(|m| self.comes_to(all, (*home, *home), m, &i.path, space, asks)),
+            Some((of, name)) => {
+                // As long as it is open what the path begins with, all is.
+                let more = std::cell::RefCell::new(Asks { by: k, busy: asks.busy.clone(), steps: asks.steps });
+                let found = all.found(*home, from, of, Space::Type, Some(&|m, name, space| self.waits(all, *home, m, name, space, &mut more.borrow_mut())));
+                asks.steps = more.into_inner().steps;
+                match found {
+                    Ok((Is::Module(m), _)) => self.comes_to(all, (*home, *home), m, name, space, asks),
+                    // A variant, or something in the library.
+                    Ok((Is::Item(of), _)) => (self.is_in)(&Is::Item(names::join(&of, name).into()), space),
+                    Err(_) => true,
+                }
+            }
+        }
+    }
+    /// The same for a name in the module `m`, asked from `home`, for the `*` in `star` if that is another one: both must see it,
+    /// and every `*` on the way there only `home`. It does not come from where it is asked for already.
+    fn comes_to(&self, all: &Modules, (home, star): (u16, u16), m: u16, name: &str, space: Space, asks: &mut Asks) -> bool {
+        let sees = |n: &Name| all.sees(home, n.seen) && all.sees(star, n.seen);
+        asks.steps += 1;
+        if asks.busy.iter().any(|b| b.0 == m && *b.1 == *name) { return false }
+        let is = all.named(m, name, space);
+        if let Some(n) = is && !n.star { return sees(n) }
+        if self.waits(all, home, m, name, space, asks) { return true }
+        if let Some(n) = is { return sees(n) }
+        asks.busy.push((m, name.into()));
+        let comes = self.stars.get(&m).into_iter().flatten().any(|&k| all.sees(home, self.imports[k].seen) && (!self.there[k] || match all.find(m, &self.imports[k].is.path, Space::Type) {
+            Ok(Is::Module(of)) if self.imports[k].is.name.is_empty() => self.comes_to(all, (home, m), of, name, space, asks),
+            Ok(_) => false,
+            Err(_) => true,
+        }));
+        asks.busy.pop();
+        comes
+    }
+    fn hides(&self, all: &Modules, k: usize, space: Space) -> bool { self.open[k][space as usize] && all.named(self.imports[k].home, &self.imports[k].is.name, space).is_some_and(|n| n.star) }
+    /// Is there something that a `*` brings of which it is not known whether anything hides it?
+    fn is_stuck(&self, all: &Modules) -> bool { self.named.values().flatten().any(|&k| SPACES.into_iter().any(|s| self.hides(all, k, s))) }
+    /// Where nothing else comes to light, all that find nothing now never do. They hide nothing, which may be what others
+    /// wait for. Gives those that then hide nothing any more.
+    fn close(&mut self, all: &Modules) -> Vec<(usize, Space)> {
+        if !self.is_stuck(all) { return vec![] }
+        let done: Vec<(usize, Space)> = (0..self.open.len()).flat_map(|k| SPACES.map(|s| (k, s))).filter(|&(k, s)| self.open[k][s as usize] && !self.comes(all, k, s, &mut Asks::new(k))).collect();
+        let hid = done.iter().filter(|d| self.hides(all, d.0, d.1)).copied().collect();
+        for (k, s) in done { self.open[k][s as usize] = false }
+        hid
+    }
+}
+/// Is it a path in the library? `std` and `core` always are, which in Rust a `use` can give to something else.
+use crate::names::in_library as is_library;
 impl Draft {
-    /// The table of all names. `items`: what was found, to look up variants.
-    pub fn build(mut self, items: &[Item], src: &str, diags: &mut Vec<Diag>) -> Modules {
+    /// The table of all names. `items`: what was found, to look up variants, and how much further on in `src` it stands.
+    pub fn build<'i>(mut self, items: &mut dyn Iterator<Item = (&'i Item, u32)>, src: &str, diags: &mut Vec<Diag>) -> Modules {
         let mut all = Modules { blocks: self.modules.len() as u16, ..Modules::default() };
         let blocks = all.blocks;
         let number = |m: &mut u16| if (BLOCKS..NOWHERE).contains(m) { *m = *m - BLOCKS + blocks };
@@ -450,18 +577,22 @@ impl Draft {
         let module = |path: &str, up: u16| Module { path: path.into(), up, at: 0, names: vec![] };
         all.list = self.modules.iter().map(|m| module(&m.0, m.1)).chain(self.blocks.iter().map(|&up| module("", up))).collect();
         all.sort();
-        let mut put = |m: u16, name: &str, space: Space, is: Is, seen: u16| all.list[m as usize].names.push(Name { name: name.into(), space, is, seen, star: false, vague: false });
-        for (i, (_, up, seen, name)) in self.modules.iter().enumerate().skip(1) { put(*up, name, Space::Type, Is::Module(i as u16), *seen) }
-        for i in &self.items { for (space, seen) in SPACES.into_iter().zip(i.seen) { if let Some(seen) = seen { put(i.home, &i.name, space, Is::Item((*i.whole).into()), seen) } } }
+        let mut put = |m: u16, name: &Arc<str>, space: Space, is: Is, seen: u16| all.list[m as usize].names.push(Name { name: name.clone(), space, is, seen, star: false, vague: false, late: false, by: NOBODY });
+        for (i, (_, up, seen, name)) in self.modules.iter().enumerate().skip(1) { put(*up, &(&**name).into(), Space::Type, Is::Module(i as u16), *seen) }
+        for i in &self.items { for (space, seen) in SPACES.into_iter().zip(i.seen) { if let Some(seen) = seen { put(i.home, &i.name, space, Is::Item(i.whole.clone()), seen) } } }
         for m in &mut all.list { m.names.sort_by(|a, b| a.name.cmp(&b.name)) }
         // `everywhere` needs it when the file is read again, after which `scan` knows more of them.
         all.inside = self.items.iter().filter(|i| i.home >= all.blocks).map(|i| ((*i.whole).into(), i.home)).collect();
         all.inside.sort_unstable();
         all.inside.dedup_by(|a, b| a.0 == b.0);
         // The first of each name.
-        let mut by_name: HashMap<&str, &Item> = HashMap::with_capacity(items.len());
-        for i in items { by_name.entry(&i.name).or_insert(i); }
-        let variants = |of: &str| match by_name.get(of).map(|i| &i.sig) { Some(Sig::Struct(s)) => s.variants.as_deref(), _ => None };
+        let mut by_name: Map<&str, (&Item, u32)> = Map::with_capacity_and_hasher(self.items.len(), Default::default());
+        for i in items { by_name.entry(&i.0.name).or_insert(i); }
+        // An item with `#[derive(..)]` comes out of a macro for rustc. So do the variants in it.
+        let has_derive = |is: &Is| matches!(is, Is::Item(is) if by_name.get(&**is).is_some_and(|i| matches!(&i.0.sig, Sig::Struct(s) if s.derives != 0)));
+        let late = |is: &Is| has_derive(is) || matches!(is, Is::Item(i) if i.split_once("::").is_some_and(|(of, _)| has_derive(&Is::Item(of.into()))));
+        if self.imports.iter().any(|i| i.is.name.is_empty()) { for n in all.list.iter_mut().flat_map(|m| &mut m.names) { n.late = has_derive(&n.is) } }
+        let variants = |of: &str| match by_name.get(of).map(|i| &i.0.sig) { Some(Sig::Struct(s)) => s.variants.as_deref(), _ => None };
         // Is it something of this space, if it is a variant or in the library? One that is not there at all counts as a type.
         let is_in = |is: &Is, space: Space| match is {
             Is::Item(is) if is_library(is) => names::is_in(is, space),
@@ -469,42 +600,51 @@ impl Draft {
             _ => true,
         };
         // From where a variant is seen, which is as public as its enum, whoever brought that.
-        let own: HashMap<&str, u16> = if self.imports.is_empty() { HashMap::new() } else { self.items.iter().filter_map(|i| Some((&*i.whole, i.seen[0]?))).collect() };
+        let own: Map<&str, u16> = if self.imports.is_empty() { Map::default() } else { self.items.iter().filter_map(|i| Some((&*i.whole, i.seen[0]?))).collect() };
         // Can it be written as `{self}`?
         let holds = |is: &Is| match is {
             Is::Module(_) => true,
             Is::Item(is) if is_library(is) => names::holds(is),
-            Is::Item(is) => by_name.get(&**is).is_some_and(|i| i.sig.holds()),
+            Is::Item(is) => by_name.get(&**is).is_some_and(|i| i.0.sig.holds()),
         };
         // What an import finds. It is not looked up in what it brings itself.
-        let look = |all: &Modules, home: u16, i: &Import, space: Space| {
+        let look = |all: &Modules, home: u16, i: &Import, space: Space, waits: Waits| {
+            // `{self}` never means a value, not even one that is unclear.
+            if i.itself && space == Space::Value { return Err(Wrong::Unknown) }
             let itself = all.is_block(home) && names::cut(&i.path).is_some_and(|p| *p.0 == *i.name);
-            let (is, seen) = all.found(home, if itself { all.list[home as usize].up } else { home }, &i.path, space).or_else(|e| {
+            // But what another one there brings with this name counts.
+            if itself && waits.is_some_and(|w| w(home, &i.name, Space::Type)) { return Err(Wrong::Later) }
+            let (is, seen) = all.found(home, if itself { all.list[home as usize].up } else { home }, &i.path, space, waits).or_else(|e| {
                 // What is known without any `use`.
                 let first = i.path.split("::").next().unwrap_or("");
                 match names::everywhere(first) { Some(whole) if matches!(e, Wrong::Unknown) && all.known(home, first, Space::Type).is_none() => Ok((Is::Item(format!("{whole}{}", &i.path[first.len()..]).into()), Some(PUBLIC))), _ => Err(e) }
             })?;
-            if !is_in(&is, space) || i.itself && (space == Space::Value || !holds(&is)) { return Err(Wrong::Unknown) }
+            if !is_in(&is, space) || i.itself && !holds(&is) { return Err(Wrong::Unknown) }
             let seen = seen.or_else(|| match &is { Is::Item(is) => own.get(is.split_once("::")?.0).copied(), _ => None }).unwrap_or(PUBLIC);
             Ok((is, seen))
         };
         let starred = |i: &Import| src.as_bytes()[i.at.0 as usize] == b'*';
         // What a `*` in `home` would bring with this name, if nothing hid it, and whether that is itself not clear.
-        let all_brought = |all: &Modules, home: u16, name: &str, space: Space| self.imports.iter().filter(|b| b.home == home && starred(&b.is)).filter_map(|b| {
+        // Only what is seen from `to`.
+        let brought_to = |all: &Modules, to: u16, home: u16, name: &str, space: Space| self.imports.iter().filter(|b| b.home == home && starred(&b.is) && all.sees(to, b.seen)).filter_map(|b| {
             let is = if b.is.name.is_empty() { match all.find(home, &b.is.path, Space::Type).ok()? {
                 Is::Module(m) => return all.all(home, m).find(|n| *n.name == *name && n.space == space).map(|n| (n.is.clone(), n.vague)),
                 Is::Item(of) if is_library(&of) => names::inside(&of).contains(&name),
                 Is::Item(of) => variants(&of).into_iter().flatten().any(|v| *v.name == *name),
-            }.then(|| format!("{}::{name}", match all.find(home, &b.is.path, Space::Type) { Ok(Is::Item(of)) => of, _ => "".into() })) } else { (*b.is.name == *name).then(|| b.is.path.to_string()) };
+            }.then(|| names::join(match &all.find(home, &b.is.path, Space::Type) { Ok(Is::Item(of)) => of, _ => "" }, name)) } else { (*b.is.name == *name).then(|| b.is.path.to_string()) };
             is.map(|is| Is::Item(is.into())).filter(|is| is_in(is, space)).map(|is| (is, false))
         }).collect::<Vec<(Is, bool)>>();
+        let all_brought = |all: &Modules, home: u16, name: &str, space: Space| brought_to(all, home, home, name, space);
         let brought = |all: &Modules, home: u16, name: &str, space: Space| all_brought(all, home, name, space).into_iter().next().map(|b| b.0);
         let several = |all: &Modules, home: u16, name: &str, space: Space| { let list = all_brought(all, home, name, space); list.iter().any(|is| is.1 || is.0 != list[0].0) };
+        // Is it something else than what stands there, or can it be?
+        let others = |all: &Modules, to: u16, home: u16, own: &Name| brought_to(all, to, home, &own.name, own.space).iter().any(|b| b.1 || b.0 != own.is);
         // What one brings may be what another begins with. What is written out comes first, for it hides what a `*` brings.
         // `changed`: the step in which each module got its last name. `copied`: what a `*` brought, and in which step.
-        let (mut step, mut changed, mut copied, mut stars, mut late, mut again) = (0u32, vec![0u32; all.list.len()], vec![(0u16, 0u32); self.imports.len()], false, false, 3);
+        let (mut step, mut changed, mut copied) = (0u32, vec![0u32; all.list.len()], vec![(0u16, 0u32); self.imports.len()]);
+        let mut open = Open::new(&self.imports, starred, |m| all.is_block(m), &is_in);
         // `first`: from where that is seen which a `use` finds first.
-        let mut first = vec![[None::<u16>; 2]; self.imports.len()];
+        let mut first = vec![[None::<(Is, u16)>, None]; self.imports.len()];
         // What each found, and in which step. That stays so until a module gets a name (`moved`: the last step in which one
         // did), or a block around it: paths do not lead into blocks.
         let mut told: Vec<(u32, [Result<(Is, u16), Wrong>; 2])> = self.imports.iter().map(|_| (0, [Err(Wrong::Unknown), Err(Wrong::Unknown)])).collect();
@@ -513,45 +653,54 @@ impl Draft {
         // Is that nothing of a block around the `use`? Then the path means there what it means in the module.
         let outside = |all: &Modules, k: usize| { let home = self.imports[k].home; all.is_block(home) && all.around(home).filter(|&m| all.is_block(m)).all(|m| all.list[m as usize].names.iter().all(|n| *n.name != *begins[k])) };
         // Many functions have the same `use`. `u32`: the step again.
-        let mut shared: HashMap<(u16, &str, bool), (u32, [Result<(Is, u16), Wrong>; 2])> = HashMap::new();
-        let mut both = |all: &Modules, k: usize, step: u32, moved: u32| {
+        let mut shared: Map<(u16, &str, bool), (u32, [Result<(Is, u16), Wrong>; 2])> = Map::default();
+        let mut both = |all: &Modules, k: usize, step: u32, moved: u32, open: Option<&Open>| {
             let Brought { home, is: i, .. } = &self.imports[k];
-            if !outside(all, k) { return SPACES.map(|space| look(all, *home, i, space)) }
+            let ask = |m: u16, name: &str, space: Space| open.is_some_and(|o| o.waits(all, *home, m, name, space, &mut Asks::new(k)));
+            let waits: Waits = if open.is_some_and(|o| o.rounds) { Some(&ask) } else { None };
             let module = all.module(*home);
+            let may_be_inside = |o: &Open| o.stars.contains_key(&module) || all.around(*home).any(|m| all.is_block(m) && o.named.contains_key(&(m, begins[k])));
+            if !outside(all, k) || open.is_some_and(may_be_inside) { return SPACES.map(|space| look(all, *home, i, space, waits)) }
             let it = shared.entry((module, &*i.path, i.itself)).or_insert((0, [Err(Wrong::Unknown), Err(Wrong::Unknown)]));
-            if it.0 < moved { *it = (step, SPACES.map(|space| look(all, module, i, space))) }
+            if it.0 < moved { *it = (step, SPACES.map(|space| look(all, module, i, space, waits))) }
             it.1.clone()
         };
         let old = |all: &Modules, home: u16, told: u32, moved: u32, changed: &[u32]| told < moved || all.around(home).any(|m| changed[m as usize] > told);
+        // As in rustc, all look first in each round, and then all is put in its place that was found: `use self::N; pub use self::N as J;`
+        // both find the `N` of a `*`. What a `*` brings is passed on at once to others. Where that makes no difference,
+        // each sees at once what those before it found.
+        let rounds = open.rounds;
+        let all_imports: Vec<usize> = (0..self.imports.len()).collect();
         for _ in 0..4 * self.imports.len() + 8 {
             let mut more = false;
-            for (k, Brought { home, is: i, seen, .. }) in self.imports.iter().enumerate() {
-                let before = std::mem::take(&mut more);
+            let mut stars: Vec<(usize, Is)> = vec![];
+            for group in all_imports.chunks(if rounds { all_imports.len() } else { 1 }) {
                 step += 1;
-                if i.name.is_empty() {
-                    if !stars { more = before; continue }
-                    match all.find(*home, &i.path, Space::Type) {
-                        Ok(Is::Module(m)) => if copied[k].1 == 0 || copied[k].0 != m || changed[m as usize] > copied[k].1 {
-                            copied[k] = (m, step);
-                            more = all.copy(*home, m, *seen);
-                        },
-                        Ok(Is::Item(of)) => {
-                            let names = if is_library(&of) { names::inside(&of) } else { variants(&of).into_iter().flatten().map(|v| &*v.name).collect() };
-                            let seen = own.get(&*of).map_or(*seen, |at| all.narrow(*at, *seen));
-                            for n in names {
-                                let is = Is::Item(format!("{of}::{n}").into());
-                                for space in SPACES { if is_in(&is, space) { more |= all.bring(*home, n, space, is.clone(), seen, true) } }
-                            }
-                        }
-                        Err(_) => {}
+                let mut news = vec![];
+                for &k in group {
+                    let Brought { home, is: i, .. } = &self.imports[k];
+                    if i.name.is_empty() {
+                        let waits = |m: u16, name: &str, space: Space| open.waits(&all, *home, m, name, space, &mut Asks::new(usize::MAX));
+                        if let Ok((is, _)) = all.found(*home, *home, &i.path, Space::Type, if rounds { Some(&waits) } else { None }) { stars.push((k, is)) }
+                    } else if old(&all, *home, told[k].0, moved, &changed) {
+                        told[k] = (step, both(&all, k, step, moved, Some(&open)));
+                        news.push(k);
                     }
-                } else if old(&all, *home, told[k].0, moved, &changed) {
+                }
+                // What finds nothing now, and never will, hides nothing.
+                let never: Vec<(usize, Space)> = if !rounds { vec![] } else {
+                    news.iter().flat_map(|&k| SPACES.map(|s| (k, s))).filter(|&(k, s)| open.open[k][s as usize] && told[k].1[s as usize].as_ref().is_err_and(|e| !matches!(e, Wrong::Later)) && !open.comes(&all, k, s, &mut Asks::new(k))).collect()
+                };
+                for k in news {
+                    let Brought { home, is: i, seen, .. } = &self.imports[k];
                     // What it brings itself may be what it finds the next time; in a block only if its path begins with that.
-                    let alone = all.is_block(*home) && *begins[k] != *i.name;
-                    told[k] = (if alone { step } else { step - 1 }, both(&all, k, step, moved));
+                    let alone = !rounds && all.is_block(*home) && *begins[k] != *i.name;
+                    let mut brings = false;
                     for space in SPACES { if let Ok((is, at)) = told[k].1[space as usize].clone() {
-                        // Later it may find itself.
-                        first[k][space as usize].get_or_insert(at);
+                        // Later it may find itself, or something that only others hide from it.
+                        let found = &mut first[k][space as usize];
+                        if found.is_none() && !starred(i) && open.open.get(k).is_some_and(|o| !o[space as usize]) { continue }
+                        if found.get_or_insert_with(|| (is.clone(), at)).0 != is { continue }
                         let seen = if &*i.name == names::NOTHING { home } else { seen };
                         // Any number of traits can be brought in without a name, and each more than once: it is known wherever one of them is.
                         let name: Cow<str> = if matches!(&*i.name, "_" | names::NOTHING) {
@@ -564,26 +713,72 @@ impl Draft {
                             }
                             name.into()
                         } else { (&*i.name).into() };
-                        let old = all.named(*home, &name, space).filter(|o| o.star && o.is != is).is_some();
-                        let new = all.bring(*home, &name, space, is, all.narrow(at, *seen), starred(i));
-                        (more, late) = (more | new, late | (old && new && !starred(i)));
+                        let come = (starred(i), late(&is));
+                        brings |= all.bring(*home, &name, space, is, all.narrow(at, *seen), come, step + 1);
+                        if rounds { (open.open[k][space as usize], open.found[k], open.there[k]) = (false, true, true) }
                     } }
+                    if !brings { continue }
+                    more = true;
+                    // It looks again if others find something more in this module.
+                    if !alone { step += 1 } // `bring` was told so.
+                    changed[*home as usize] = step;
+                    if !all.is_block(*home) { moved = step }
                 }
-                if more { changed[*home as usize] = step; if !all.is_block(*home) { moved = step } }
-                more |= before;
+                for (k, space) in never {
+                    let m = self.imports[k].home;
+                    if open.hides(&all, k, space) { (more, step) = (true, step + 1); all.touch(m, &self.imports[k].is.name, space, step); changed[m as usize] = step; if !all.is_block(m) { moved = step } }
+                    open.open[k][space as usize] = false;
+                }
+            }
+            let mut from: Map<u16, Vec<usize>> = Map::default();
+            for (n, (_, is)) in stars.iter().enumerate() { if let Is::Module(m) = is { from.entry(*m).or_default().push(n) } }
+            let (mut next, mut turns) = (vec![], 0);
+            for n in 0..stars.len() {
+                next.push(n);
+                while let Some(n) = next.pop() {
+                    let (k, is) = &stars[n];
+                    let (k, Brought { home, seen, .. }) = (*k, &self.imports[*k]);
+                    let brings = match is {
+                        Is::Module(m) => {
+                            if copied[k].1 != 0 && copied[k].0 == *m && changed[*m as usize] <= copied[k].1 { continue }
+                            // Too often around: this cannot be, and nothing would be lost but time.
+                            turns += 1;
+                            if turns > 100 * stars.len() + 10_000 { continue }
+                            let since = if copied[k].0 == *m { copied[k].1 } else { 0 };
+                            copied[k] = (*m, step);
+                            all.copy(*home, *m, *seen, (k as u32, since, step + 1), |n| open.is_open(*m, &n.name, n.space))
+                        }
+                        Is::Item(_) if open.there[k] => false,
+                        Is::Item(of) => {
+                            let names = if is_library(of) { names::inside(of) } else { variants(of).into_iter().flatten().map(|v| &*v.name).collect() };
+                            let seen = own.get(&**of).map_or(*seen, |at| all.narrow(*at, *seen));
+                            let mut brings = false;
+                            for n in names {
+                                let is = Is::Item(names::join(of, n).into());
+                                for space in SPACES { if is_in(&is, space) { brings |= all.bring(*home, n, space, is.clone(), seen, (true, late(&is)), step + 1) } }
+                            }
+                            brings
+                        }
+                    };
+                    // Even if it brings nothing, others may have waited for it.
+                    more |= !std::mem::replace(&mut open.there[k], true) || brings;
+                    if !brings { continue }
+                    step += 1;
+                    changed[*home as usize] = step;
+                    if !all.is_block(*home) { moved = step }
+                    next.extend(from.get(home).into_iter().flatten().rev());
+                }
             }
             if more { continue }
-            if !stars { stars = true; continue }
-            // Something else was hidden only after a `*` had brought it to others: they begin again.
-            if !std::mem::take(&mut late) || again == 0 { break }
-            again -= 1;
-            for m in &mut all.list { m.names.retain(|n| !n.star) }
-            copied.fill((0, 0));
-            for t in &mut told { t.0 = 0 }
+            step += 1;
+            let closed = open.close(&all);
+            if closed.is_empty() { break }
+            for (k, space) in closed { let m = self.imports[k].home; all.touch(m, &self.imports[k].is.name, space, step); changed[m as usize] = step; if !all.is_block(m) { moved = step } }
         }
+        let stuck = open.is_stuck(&all);
         for (k, (Brought { home, is: i, .. }, told)) in self.imports.iter().zip(&mut told).enumerate() {
-            if i.name.is_empty() { told.1[0] = look(&all, *home, i, Space::Type) }
-            else if old(&all, *home, told.0, moved, &changed) { told.1 = both(&all, k, step, moved) }
+            if i.name.is_empty() { told.1[0] = look(&all, *home, i, Space::Type, None) }
+            else if rounds || old(&all, *home, told.0, moved, &changed) { told.1 = both(&all, k, step + 1, step + 1, None) }
         }
         // What stands behind the names that are not clear. One of them may be brought on by another `*`.
         while all.list.iter().any(|m| m.names.iter().any(|n| n.vague && n.space == Space::Type)) {
@@ -595,7 +790,7 @@ impl Draft {
                     Ok(Is::Module(m)) if i.name.is_empty() && m != *home => for n in all.all(*home, m).filter(|n| n.space == Space::Type) {
                         if n.vague { for u in all.unclear.iter().filter(|u| u.0 == m && u.1 == n.name) { put(&n.name, &Is::Item(u.2.clone())) } } else { put(&n.name, &n.is) }
                     },
-                    Ok(Is::Item(of)) if i.name.is_empty() && is_library(&of) => for n in names::inside(&of) { put(n, &Is::Item(format!("{of}::{n}").into())) },
+                    Ok(Is::Item(of)) if i.name.is_empty() && is_library(&of) => for n in names::inside(&of) { put(n, &Is::Item(names::join(&of, n).into())) },
                     Ok(is @ Is::Item(_)) if starred(i) => put(&i.name, &is),
                     _ => {}
                 }
@@ -605,10 +800,19 @@ impl Draft {
             if more == all.unclear { break }
             all.unclear = more;
         }
-        // An item with `#[derive(..)]` comes out of a macro for rustc, and hides no more than what a `*` brings.
-        let derived = |all: &Modules, m: u16, is: &Is| matches!(is, Is::Item(is) if by_name.get(&**is).is_some_and(|i| matches!(&i.sig, Sig::Struct(s) if s.derives != 0))
-            && if all.is_block(m) { all.inside.binary_search_by(|i| (*i.0).cmp(is)).is_ok_and(|i| all.inside[i].1 == m) } else { is.strip_suffix(short(is)).is_some_and(|of| of.strip_suffix(SEP).unwrap_or(of) == &*all.list[m as usize].path) });
-        let mut hides: HashMap<(u16, &str, usize), bool> = HashMap::new();
+        // An item with `#[derive(..)]` hides no more than what a `*` brings.
+        let derived = |all: &Modules, m: u16, is: &Is| has_derive(is) && matches!(is, Is::Item(is) if
+            if all.is_block(m) { all.inside.binary_search_by(|i| (*i.0).cmp(is)).is_ok_and(|i| all.inside[i].1 == m) } else { is.strip_suffix(short(is)).is_some_and(|of| of.strip_suffix(SEP).unwrap_or(of) == &*all.list[m as usize].path) });
+        // Does a `*` bring to `m` such an item, and does another one bring something else to where that stands? That one is known
+        // first, if it has no `#[derive(..)]`, and rustc takes it.
+        fn shaky(all: &Modules, m: u16, name: &str, space: Space, been: &mut Vec<u16>, from: &dyn Fn(&Modules, u16) -> Vec<u16>, is: &dyn Fn(&Modules, u16, u16, &Name) -> bool) -> bool {
+            if been.contains(&m) { return false }
+            been.push(m);
+            from(all, m).into_iter().any(|of| all.named(of, name, space).is_some_and(|n| all.sees(m, n.seen) && if n.star { shaky(all, of, name, space, been, from, is) } else { is(all, m, of, n) }))
+        }
+        let from = |all: &Modules, m: u16| self.imports.iter().filter(|b| b.home == m && b.is.name.is_empty()).filter_map(|b| match all.find(m, &b.is.path, Space::Type) { Ok(Is::Module(of)) if of != m => Some(of), _ => None }).collect();
+        let is_shaky = |all: &Modules, m: u16, name: &str, space: Space| shaky(all, m, name, space, &mut vec![], &from, &|all, to, m, n| derived(all, m, &n.is) && brought_to(all, to, m, name, space).iter().any(|b| b.1 || b.0 != n.is && !has_derive(&b.0)));
+        let mut hides: Map<(u16, &str, usize), bool> = Map::default();
         for (k, Brought { home, is: i, seen, testing }) in self.imports.iter().enumerate() {
             let mut bad = |code, m: String| diags.push(diag(code, i.at.0, i.at.1, m));
             let name = crate::written::last(&i.path);
@@ -620,10 +824,10 @@ impl Draft {
                 for m in all.around(*home) {
                     let named = all.named(m, begins, space);
                     let is = match named {
-                        Some(n) if n.star => Some(n.is.clone()),
+                        Some(n) if n.star => { if n.vague || is_shaky(&all, m, begins, space) { return true } Some(n.is.clone()) }
                         // It is only this `use` itself, which hides what a `*` brings here.
-                        Some(_) if m == *home && *begins == *i.name => if several(&all, m, begins, space) { return true } else { brought(&all, m, begins, space) },
-                        Some(n) if derived(&all, m, &n.is) => { if brought(&all, m, begins, space).is_some_and(|b| b != n.is) { return true } Some(n.is.clone()) }
+                        Some(_) if m == *home && *begins == *i.name => if several(&all, m, begins, space) || is_shaky(&all, m, begins, space) { return true } else { brought(&all, m, begins, space) },
+                        Some(n) if derived(&all, m, &n.is) => { if others(&all, m, m, n) { return true } Some(n.is.clone()) }
                         Some(_) => return false,
                         None => None,
                     };
@@ -643,7 +847,7 @@ impl Draft {
             let mut wrong = None;
             for space in SPACES.into_iter().take(if i.name.is_empty() { 1 } else { 2 }) {
                 match told[k].1[space as usize].clone() {
-                    Ok((is, at)) => found.push((is, first[k][space as usize].unwrap_or(at))),
+                    Ok((is, at)) => found.push((is, first[k][space as usize].as_ref().map_or(at, |f| f.1))),
                     // The other space says nothing better than that there is no such name.
                     Err(e) => if !matches!((&wrong, &e), (Some(Wrong::Vague(_)), _) | (Some(_), Wrong::Unknown)) { wrong = Some(e) },
                 }
@@ -655,9 +859,14 @@ impl Draft {
                 _ if found.is_empty() => { bad("unknown-path", format!("there is no `{}` here", i.path)); continue }
                 _ => {}
             }
+            let undecided = stuck && open.open[k] != [false; 2] && i.path.contains("::");
+            if undecided || !starred(i) && SPACES.iter().any(|&s| told[k].1[s as usize].as_ref().is_ok_and(|f| first[k][s as usize].as_ref().is_none_or(|b| b.0 != f.0))) {
+                bad("ambiguous", format!("what `{}` is hangs on what this `use` itself hides or passes on to a `*`, and rustc does not decide that; write the path of the module that `{name}` is defined in", i.path));
+                continue;
+            }
             // rustc lets others see what a `*` brings there, behind an item with `#[derive(..)]` that they do not see.
             if i.name.is_empty() && let Is::Module(m) = found[0].0 && m != *home && self.imports.iter().any(|b| b.home == m && starred(&b.is))
-                && let Some(n) = all.list[m as usize].names.iter().find(|n| !n.star && !all.sees(*home, n.seen) && derived(&all, m, &n.is) && brought(&all, m, &n.name, n.space).is_some_and(|b| b != n.is)) {
+                && let Some(n) = all.list[m as usize].names.iter().find(|n| !n.star && !all.sees(*home, n.seen) && derived(&all, m, &n.is) && others(&all, *home, m, n)) {
                 bad("unsupported", format!("this `*` also stands for a `*` in there, which brings a `{0}` other than the private `{0}` there; write out in a `use` which names are wanted", n.name));
                 continue;
             }
@@ -682,8 +891,9 @@ impl Draft {
                     break;
                 }
                 let (of, rest) = is.split_once("::").map_or((&**is, ""), |(a, b)| (a, b));
-                if !testing && let Some(it) = by_name.get(of).filter(|i| i.testing) { diags.push(only_for_tests(it, i.at)); break }
+                if !testing && let Some(it) = by_name.get(of).filter(|i| i.0.testing) { diags.push(only_for_tests(it.0, i.at)); break }
                 let variants = variants(of);
+                if i.name.is_empty() && rest.is_empty() && let Some(v) = variants.into_iter().flatten().find(|v| names::is_library(&v.name)) { diags.push(names::only_the_library(&v.name, i.at)); break }
                 if i.name.is_empty() && !rest.is_empty() || i.name.is_empty() && variants.is_none() || !rest.is_empty() && !variants.is_some_and(|v| v.iter().any(|v| *v.name == *rest)) {
                     bad("unknown-path", format!("there is no `{}` here that `use` can bring in", i.path));
                     break;
@@ -691,10 +901,10 @@ impl Draft {
             }
         }
         // Two things of one name.
-        let inside: std::collections::HashSet<(u16, &str)> = self.modules.iter().skip(1).map(|m| (m.1, &*m.3)).collect();
+        let inside: Set<(u16, &str)> = self.modules.iter().skip(1).map(|m| (m.1, &*m.3)).collect();
         let twice = |name: &str, at: (u32, u32)| diag("duplicate-name", at.0, at.1, format!("`{name}` is defined more than once"));
         if !self.imports.is_empty() {
-            let mut own: std::collections::HashSet<(u16, &str, Space)> = inside.iter().map(|m| (m.0, m.1, Space::Type)).collect();
+            let mut own: Set<(u16, &str, Space)> = inside.iter().map(|m| (m.0, m.1, Space::Type)).collect();
             for i in &self.items { own.extend(SPACES.into_iter().filter(|s| i.seen[*s as usize].is_some()).map(|s| (i.home, &*i.name, s))) }
             for (Brought { home, is: i, .. }, told) in self.imports.iter().zip(&told).filter(|(i, _)| !starred(&i.is) && !matches!(&*i.is.name, "_" | names::NOTHING)) {
                 let news = SPACES.map(|space| told.1[space as usize].is_err() || own.insert((*home, &i.name, space)));
@@ -702,10 +912,13 @@ impl Draft {
             }
         }
         for i in self.items.iter().filter(|i| i.seen[0].is_some() && inside.contains(&(i.home, &*i.name))) {
-            let at = by_name.get(&*i.whole).map_or(0, |i| i.start);
+            let at = by_name.get(&*i.whole).map_or(0, |i| i.0.start + i.1);
             diags.push(twice(&i.name, (at, at + 1)));
         }
-        for m in &mut all.list { m.names.sort_by(|a, b| (&a.name, a.space).cmp(&(&b.name, b.space))) }
+        for m in &mut all.list {
+            m.names.iter_mut().for_each(|n| { n.late = false; if rounds { n.by = NOBODY } });
+            m.names.sort_by(|a, b| (&a.name, a.space).cmp(&(&b.name, b.space)))
+        }
         all.index = Index::new(&all.list);
         all
     }
@@ -719,22 +932,36 @@ impl Modules {
     /// Is everything that can see `b` able to see `a` too?
     fn covers(&self, a: u16, b: u16) -> bool { a == PUBLIC || b != PUBLIC && self.sees(b, a) }
     fn narrow(&self, a: u16, b: u16) -> u16 { if self.covers(a, b) { b } else { a } }
-    /// Add all that a `*` after the module `from` brings to `home`. False if it is there.
-    fn copy(&mut self, home: u16, from: u16, seen: u16) -> bool {
+    /// Several things have the name `n`, and one more, seen from `at`. rustc says that to those that see what came first. If
+    /// something in it comes late, that may be any of them. True if more see it now.
+    fn widen(&self, n: &mut Name, at: u16) -> bool {
+        if !n.late || self.covers(n.seen, at) { return false }
+        n.seen = if self.covers(at, n.seen) { at } else { PUBLIC };
+        true
+    }
+    /// Add all that a `*` after the module `from` brings to `home`, without what `waits` there. False if it is there.
+    /// `by`: this `*`, `since`: when it last did so (0: never), `step`: now.
+    fn copy(&mut self, home: u16, from: u16, seen: u16, (by, since, step): (u32, u32, u32), waits: impl Fn(&Name) -> bool) -> bool {
         if home == from { return false }
         let mut list = std::mem::take(&mut self.list[home as usize].names);
         let (mut at, mut added, mut more) = (0, Vec::<Name>::new(), false);
-        for n in self.all(home, from).filter(|n| &*n.name != "_") {
+        for n in self.all(home, from).filter(|n| (since == 0 || n.by.1 > since) && &*n.name != "_" && !(n.star && waits(n))) {
             let is_it = |o: &Name| o.name == n.name && o.space == n.space;
             at += list[at..].partition_point(|o| o.name < n.name);
             let end = at + list[at..].iter().take_while(|o| o.name == n.name).count();
             let old = list[at..end].iter_mut().find(|o| is_it(o)).or_else(|| added.last_mut().filter(|o| is_it(o)));
             match old {
-                None => added.push(Name { seen: self.narrow(n.seen, seen), star: true, ..n.clone() }),
-                // The same twice is seen wherever one of them is.
-                Some(old) => if old.star && !old.vague {
+                None => { let at = self.narrow(n.seen, seen); added.push(Name { seen: at, star: true, by: (by, step), ..n.clone() }) }
+                // The same twice is seen wherever one of them is. But if the one that brought it first says something new, that
+                // counts alone, as in rustc.
+                Some(old) => if old.star {
                     let at = self.narrow(n.seen, seen);
-                    if n.vague || old.is != n.is { (old.vague, more) = (true, true) } else if !self.covers(old.seen, at) { (old.seen, more) = (at, true) }
+                    let new = if old.vague || n.vague || old.is != n.is {
+                        let first = !std::mem::replace(&mut old.vague, true);
+                        old.late |= n.late;
+                        self.widen(old, at) || first
+                    } else { let new = old.by.0 == by || !self.covers(old.seen, at); if new { old.seen = at } new };
+                    if new { (old.by.1, more) = (step, true) }
                 },
             }
         }
@@ -743,20 +970,24 @@ impl Modules {
         self.list[home as usize].names = list;
         more
     }
+    /// What a `*` brought here counts from now on.
+    fn touch(&mut self, home: u16, name: &str, space: Space, step: u32) { for n in self.list[home as usize].names.iter_mut().filter(|n| *n.name == *name && n.space == space) { n.by.1 = step } }
     /// Add what a `use` brings. False if it is there.
-    fn bring(&mut self, home: u16, name: &str, space: Space, is: Is, seen: u16, star: bool) -> bool {
+    fn bring(&mut self, home: u16, name: &str, space: Space, is: Is, seen: u16, (star, late): (bool, bool), step: u32) -> bool {
         let list = &mut self.list[home as usize].names;
         let from = list.partition_point(|n| *n.name < *name);
         let same = list[from..].iter().take_while(|n| *n.name == *name).position(|n| n.space == space).map(|i| from + i);
-        let new = Name { name: name.into(), space, is, seen, star, vague: false };
+        let new = Name { name: name.into(), space, is, seen, star, vague: false, late, by: (u32::MAX, step) };
         let Some(old) = same.map(|i| list[i].clone()) else { list.insert(from, new); return true };
         if old.star && !star { list[same.unwrap()] = new; return true }
         if star {
-            if !old.star || old.vague { return false }
+            if !old.star { return false }
+            let mut n = Name { late: old.late || late, ..old };
             // The same twice is seen wherever one of them is.
-            let more = old.is != new.is || !self.covers(old.seen, seen);
-            let at = &mut self.list[home as usize].names[same.unwrap()];
-            if old.is != new.is { at.vague = true } else if more { at.seen = seen }
+            let more = if n.vague || n.is != new.is { let first = !std::mem::replace(&mut n.vague, true); self.widen(&mut n, seen) || first }
+                else { let more = !self.covers(n.seen, seen); if more { n.seen = seen } more };
+            if more { n.by.1 = step }
+            self.list[home as usize].names[same.unwrap()] = n;
             return more;
         }
         // Two that are written out: the caller reports what is there twice.
@@ -778,16 +1009,21 @@ impl Modules {
             let owner = crate::owner(&item.name);
             if !owner.is_empty() && !owner.starts_with('<') { at = self.narrow(of_item(owner), at) }
             let mut worst = None;
-            let mut look = |t: &Type| t.walk(&mut |t| {
+            let mut look_from = |t: &Type, at: u16| t.walk(&mut |t| {
                 if let Some(name) = name_in(t) && !self.covers(of_item(name), at) { worst = Some(short(name).to_string()) }
             });
+            let mut look = |t: &Type| look_from(t, at);
             match &item.sig {
                 Sig::Fn(_) if owner.starts_with('<') => continue,
                 Sig::Fn(f) => {
                     for t in f.params.iter().chain([&f.ret]) { look(t) }
                     for t in f.generics.iter().flat_map(|g| g.opaque.iter().flatten()).flat_map(TraitRef::parts) { look(t) }
                 }
-                Sig::Struct(s) => for f in s.fields.iter().filter(|f| f.public).chain(s.variants.iter().flatten().flat_map(|v| &v.fields)) { look(&f.ty) },
+                Sig::Struct(s) => {
+                    for f in s.variants.iter().flatten().flat_map(|v| &v.fields) { look(&f.ty) }
+                    // What only its module sees may be of any type.
+                    for f in s.fields.iter().filter(|f| f.open > 0) { look_from(&f.ty, if f.open == crate::OPEN { at } else { self.narrow(self.further_out(self.home_of(&item.name), f.open), at) }) }
+                }
                 Sig::Const(c) => look(&c.ty),
                 Sig::Alias(a) => look(&a.ty),
                 // Here rustc says no at once, also in the root of the file.

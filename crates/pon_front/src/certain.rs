@@ -355,7 +355,7 @@ impl Known<'_, '_, '_> {
         }
         // What these lead to stands elsewhere, and may have one of them in it again.
         if tt.is_pointer(t) || tt.owner(t).is_some() { return true }
-        tt.as_struct(t).is_some_and(|s| !s.object && s.closure.is_none() && !is_std(s.sym) && matches!(tt.sigs.signature(s.sym), Some(Sig::Struct(d)) if !d.repr) && tt.fields_of(s).iter().all(|f| self.is_exact(f.ty)))
+        tt.as_struct(t).is_some_and(|s| !s.object && s.closure.is_none() && !is_std(s.sym) && matches!(tt.sigs.signature(s.sym), Some(Sig::Struct(d)) if d.repr == 0) && tt.fields_of(s).iter().all(|f| self.is_exact(f.ty)))
     }
     /// Not less than the size and alignment that this has for rustc. None if that is not known.
     fn size(&self, t: Tv) -> Option<(u64, u64)> {
@@ -388,7 +388,7 @@ impl Known<'_, '_, '_> {
             if tt.is_pointer(t) { return Some((8, 8)) }
             // What these lead to stands elsewhere, and may have one of them in it again.
             if tt.owner(t).is_some() { return Some((16, 8)) }
-            let plain = !s.object && s.closure.is_none() && !is_std(s.sym) && matches!(tt.sigs.signature(s.sym), Some(Sig::Struct(d)) if !d.repr);
+            let plain = !s.object && s.closure.is_none() && !is_std(s.sym) && matches!(tt.sigs.signature(s.sym), Some(Sig::Struct(d)) if d.repr == 0);
             let first = if s.variants.is_some() { TAG } else { (0, 1) };
             // Those of the library and closures may be made of something else in Rust, but not of so much more.
             if !s.object && (s.closure.is_some() || is_std(s.sym)) {

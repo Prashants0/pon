@@ -431,13 +431,19 @@ fn absolute(s: &str, (mods, home): (&Modules, u16), this: Option<&str>, at: (u32
                 // Nearly all of them are values, but there can be types in it too, as in `N as usize` or `size_of::<T>()`.
                 typed = types || ahead == T::Colon;
                 let spaces = if typed { [Space::Type, Space::Value] } else { [Space::Value, Space::Type] };
-                let is = mods.find(home, &name, spaces[0]).or_else(|e| mods.find(home, &name, spaces[1]).map_err(|_| e));
+                // A name can be both, one of them private, and where this is read nothing is. Only one that is nothing here is the other.
+                let is = match (mods.find(home, &name, spaces[0]), lx.tok) {
+                    (Err(e @ (Wrong::Unknown | Wrong::Later)), _) => mods.find(home, &name, spaces[1]).map_err(|_| e),
+                    // `Name { .. }` can be a value of the type, or a block after a value.
+                    (Ok(_), T::LBrace) if let Err(e @ (Wrong::Private(_) | Wrong::Vague(_))) = mods.find(home, &name, spaces[1]) => Err(e),
+                    (is, _) => is,
+                };
                 last = match is {
                     Err(Wrong::Private(n)) => return Err(("?private", n)),
                     Err(Wrong::Vague(n)) => return Err(("?vague", n)),
                     Ok(Is::Item(is)) => { hides(&is)?; Some(is) }
                     Ok(Is::Module(_)) => None,
-                    Err(Wrong::Unknown) => {
+                    Err(Wrong::Unknown | Wrong::Later) => {
                         let first = crate::names::cut(&name).map_or(&*name, |p| p.0);
                         // These say themselves that it is a module, in which there is nothing of this name.
                         if mods.module(home) != 0 && matches!(first, "self" | "super") { return Err(("", name.into())) }
@@ -481,11 +487,16 @@ impl Scope<'_> {
             None => name,
         }
     }
+    /// Is this path, which ends in `Result`, one of the program? One of its root has the same short name as that of the library.
+    #[inline]
+    pub fn has_own_result(&self, path: &str) -> bool { path.ends_with("Result") && self.mods.is_some_and(|(m, home)| matches!(m.find(home, path, Space::Type), Ok(Is::Item(of)) if *of == *"Result")) }
     /// The same for a type, of which those that the compiler knows have a short name.
     pub fn type_name(&self, name: Box<str>) -> Box<str> {
         let name = self.real(name);
         if !(name.starts_with("std::") || name.starts_with("core::")) { return name }
-        let whole = name.split_once("::").map_or(String::new(), |(_, rest)| format!("std::{rest}"));
+        let rest = name.split_once("::").map_or("", |n| n.1);
+        if name.starts_with("core") && !crate::names::in_core(rest) { return name }
+        let whole = format!("std::{rest}");
         let short = crate::names::plain(&whole);
         if short.len() < whole.len() { short.into() } else { name }
     }
@@ -724,6 +735,8 @@ fn object(lx: &mut Lexer, diags: &mut Vec<Diag>, scope: &mut Scope, nest: u32, l
         if lx.tok != T::Plus || link == Link::Near { break }
     }
     let Some(of) = found else { diags.push(diag("syntax", start, lx.prev_end, "`dyn` needs the name of a trait".into())); return None };
+    // `Any` is for what lasts for ever, so in Rust its `dyn` does if nothing else is written.
+    if last(&of.name) == "Any" && life.is_none() { life = Some(STATIC) }
     // In a body the compiler finds out how long what is in a `Box` lasts.
     Some(Type::Dyn(Box::new((of, life.unwrap_or(if link == Link::No && lx.open && !scope.signature { ANON } else { LINK }), markers))))
 }
@@ -808,7 +821,6 @@ fn named(lx: &mut Lexer, diags: &mut Vec<Diag>, generic: bool, scope: &mut Scope
         return None;
     }
     let mut name: Box<str> = known.unwrap_or_else(|| shown(s).into());
-    let alone = lx.tok != T::PathSep;
     while lx.tok == T::PathSep {
         lx.next();
         if lx.tok == T::Lt { break }
@@ -816,6 +828,7 @@ fn named(lx: &mut Lexer, diags: &mut Vec<Diag>, generic: bool, scope: &mut Scope
         name = format!("{name}::{}", shown(text(lx))).into();
         lx.next();
     }
+    let own = scope.has_own_result(&name);
     name = scope.type_name(name);
     if *name == *"String" { return Some(Type::String) }
     if let Some(i) = FAULTS.iter().position(|f| **f == *name) { return Some(Type::Fault(i as u8)) }
@@ -829,7 +842,7 @@ fn named(lx: &mut Lexer, diags: &mut Vec<Diag>, generic: bool, scope: &mut Scope
     let holder = match &*name { "Vec" | "Option" => 1, "Result" => 2, _ => 0 };
     if holder != 0 {
         // The file may have a `Result` of its own that says what the error is.
-        if &*name == "Result" && (count == 1 || alone && scope.mods.is_some_and(|(m, home)| matches!(m.find(home, "Result", Space::Type), Ok(Is::Item(of)) if &*of != "std::result::Result"))) { return Some(Type::Of(Box::new(Of { name, lives, args }))) }
+        if &*name == "Result" && (count == 1 || own) { return Some(Type::Of(Box::new(Of { name, lives, args }))) }
         if count != holder || !lives.is_empty() {
             let m = if holder == 2 { "`Result` takes two types, as in `Result<i32, String>`".into() } else { format!("`{name}` takes one type, as in `{name}<i32>`") };
             diags.push(diag(if count < holder { "missing-type" } else { "wrong-count" }, start, lx.prev_end, m));

@@ -224,6 +224,9 @@ pub struct Ra {
     /// Moves on edges, sorted by `key`: block * 2 + successor.
     pub edge_moves: Vec<Move>,
     pub slots: u32,
+    /// Those of them where values of 16 bytes are, each in two that follow each other; the first has the number of the
+    /// value's place. The range begins and ends so that all of them can be at multiples of 16 bytes.
+    pub wide_slots: (u32, u32),
     /// Blocks that touch callee-saved registers or the stack.
     pub touched: Vec<bool>,
     pub callee_used: [u32; 2],
@@ -1207,6 +1210,7 @@ impl Ra {
 
     fn assign_slots<R: RegFile>(&mut self, is: &Isel) {
         self.slots = 0;
+        self.wide_slots = (0, 0);
         // (first point, end, set)
         let mut sets: Vec<(u32, u32, u32)> = vec![];
         for b in 0..self.bundles.len() {
@@ -1224,6 +1228,12 @@ impl Ra {
             }
             sets.sort_unstable();
             let mut busy: BinaryHeap<std::cmp::Reverse<(u32, u32)>> = BinaryHeap::new();
+            let mut wide = vec![];
+            if is.vectors {
+                let mut of = vec![false; self.bundles.len()];
+                for x in &self.bundles { of[x.set as usize] |= x.len != 0 && is.vregs[self.ranges[x.at as usize].v as usize].wide }
+                (wide, sets) = sets.into_iter().partition(|s| of[s.2 as usize]);
+            }
             for (from, to, set) in sets {
                 let slot = match busy.peek() {
                     Some(&std::cmp::Reverse((end, slot))) if end <= from => { busy.pop(); slot }
@@ -1231,6 +1241,21 @@ impl Ra {
                 };
                 self.set_slot[set as usize] = slot;
                 busy.push(std::cmp::Reverse((to, slot)));
+            }
+            if !wide.is_empty() {
+                busy.clear();
+                let first = self.slots;
+                for (from, to, set) in wide {
+                    let slot = match busy.peek() {
+                        Some(&std::cmp::Reverse((end, slot))) if end <= from => { busy.pop(); slot }
+                        _ => { self.slots += 2; self.slots - 2 }
+                    };
+                    self.set_slot[set as usize] = slot;
+                    busy.push(std::cmp::Reverse((to, slot)));
+                }
+                // One more, to move them all by one.
+                self.wide_slots = (first, self.slots);
+                self.slots += 1;
             }
         }
         self.callee_used = [self.callee::<R>(0), self.callee::<R>(1)];

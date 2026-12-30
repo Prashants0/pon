@@ -5,9 +5,10 @@
 //! `T::Edges<'x>` is `<T as Graph@Edges<'x>>::Edges`. This is done right after a file is read, like the defaults of
 //! parameters, so that nobody else has to know of it. No name in a program has an `@`.
 use crate::instance::subst_type;
-use crate::written::{ANON, Around, BOUND, Bound, FIRST, Few, Generics, Lt, STATIC, TraitRef, Type, last};
-use crate::{AssocSig, Diag, FnSig, ImplSig, Item, Sig, Sigs, TraitSig, diag};
+use crate::written::{ANON, Around, BOUND, Bound, FIRST, Few, Generics, Len, Lt, STATIC, TraitRef, Type, last};
+use crate::{AssocSig, Diag, ImplSig, Item, Sig, Sigs, TraitSig, diag};
 use std::sync::Arc;
+mod needs;
 
 /// What a trait says of such a type.
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
@@ -113,10 +114,10 @@ pub(crate) fn split(items: &mut Vec<Item>) -> Result<(), Vec<Diag>> {
         let mut add = |name: String, sig: Sig, at: (u32, u32)| more.push(Item { name, sig, start: at.0, end: place.0.max(at.1), line: place.1, col: place.2, is_test: false, expects: Default::default(), testing: i.testing, within: i.within.clone(), allows: i.allows });
         match &mut i.sig {
             Sig::Trait(t) if !t.families.is_empty() => {
-                let own: Vec<AssocSig> = t.assoc.extract_if(.., |a| a.own.is_some()).collect();
+                let (all, own): (_, Vec<AssocSig>) = (t.assoc.clone(), t.assoc.extract_if(.., |a| a.own.is_some()).collect());
                 for a in own {
                     let Some(f) = a.own.clone() else { continue };
-                    if let Some(m) = missing(t, &a.name, &f) { diags.push(diag(m.0, f.at.0, f.at.1, m.1)) }
+                    if let Some(m) = needs::missing(&sigs, &i.name, t, &all, &a.name, &f) { diags.push(diag(m.0, f.at.0, f.at.1, m.1)) }
                     let name = name_of(&i.name, &a.name);
                     let (sig, of) = trait_for(&name, t, a, &f);
                     t.supers.push(of);
@@ -138,7 +139,7 @@ pub(crate) fn split(items: &mut Vec<Item>) -> Result<(), Vec<Diag>> {
                         continue;
                     };
                     let Some(there) = t.assoc.iter().find(|a| a.name == *name).and_then(|a| a.own.as_ref()) else { continue };
-                    match impl_for(s, t, m, there, *count as usize) {
+                    match impl_for(&sigs, s, t, m, there, *count as usize) {
                         Ok((name, sig)) => { types.push((m.name.clone(), m.ty.clone())); add(name, Sig::Impl(sig), (i.start, i.end)) }
                         Err((code, text)) => diags.push(diag(code, m.of.at.0, m.of.at.1, text)),
                     }
@@ -180,7 +181,7 @@ fn each(t: &mut Type, f: &mut dyn FnMut(&mut Type)) {
 }
 /// The trait `name` with its own parameters, which are those in `g`.
 pub(crate) fn itself(name: &str, g: &Generics) -> TraitRef {
-    TraitRef { name: name.into(), lives: (0..g.lives.len() as u8).map(|i| FIRST + i).collect(), args: (1..g.types.len() as u8).map(Type::Param).collect(), assoc: vec![] }
+    TraitRef { name: name.into(), lives: (0..g.lives.len() as u8).map(|i| FIRST + i).collect(), args: (1..g.types.len() as u8).map(|i| if g.numbers.iter().any(|n| n.0 == i) { Type::Number(Box::new(Len::Param(i))) } else { Type::Param(i) }).collect(), assoc: vec![] }
 }
 /// The trait for the type `a` of `t`, and how `t` asks for it.
 fn trait_for(name: &str, t: &TraitSig, mut a: AssocSig, f: &Family) -> (TraitSig, TraitRef) {
@@ -205,7 +206,7 @@ fn trait_for(name: &str, t: &TraitSig, mut a: AssocSig, f: &Family) -> (TraitSig
     (TraitSig { around: Arc::new(Around { gen_: g, this: Type::Param(0), of: None }), supers: vec![], assoc: vec![a], methods: vec![], families: Few::default() }, asked)
 }
 /// The `impl` of such a trait, for the type `m` in `s`.
-fn impl_for(s: &ImplSig, t: &TraitSig, m: &Member, there: &Family, count: usize) -> Result<(String, ImplSig), (&'static str, String)> {
+fn impl_for(sigs: &Sigs, s: &ImplSig, t: &TraitSig, m: &Member, there: &Family, count: usize) -> Result<(String, ImplSig), (&'static str, String)> {
     let outer = &s.around.gen_;
     let has = m.of.gen_.lives.len() - outer.lives.len();
     if has != count { return Err(("wrong-count", format!("the type `{}` has {count} lifetime{} in the trait, but {has} here", m.name, if count == 1 { "" } else { "s" }))) }
@@ -213,19 +214,12 @@ fn impl_for(s: &ImplSig, t: &TraitSig, m: &Member, there: &Family, count: usize)
     let own = |l: Lt, from: usize| (l >= FIRST && l as usize >= FIRST as usize + from).then(|| l - FIRST - from as Lt);
     let mut g = Generics { around: None, opaque: vec![], ..outer.clone() };
     g.lives = m.of.gen_.lives.clone();
-    // What the trait asks for, in the names of this `impl`: nothing more can be asked for here.
+    // A lifetime of the trait in the names of this `impl`.
     let life = |l: Lt| match own(l, from) { Some(k) => FIRST + (outer.lives.len() as Lt) + k, None if l >= FIRST => s.of.lives.get((l - FIRST) as usize).copied().unwrap_or(STATIC), None => l };
-    let mut most = Generics { outlives: there.gen_.outlives.iter().map(|(a, b)| (life(*a), life(*b))).collect(), ..Generics::default() };
-    for (ty, l) in &there.gen_.lasting {
-        let Type::Param(i) = ty else { return Err(("unsupported", format!("the `where` of the type `{}` in the trait is not supported", m.name))) };
-        lasts(if *i == 0 { &s.around.this } else { s.of.args.get(*i as usize - 1).unwrap_or(&s.around.this) }, life(*l), &mut most);
-    }
-    // But what is needed here must be written here again.
+    needs::same_where(sigs, s, m, there, &life)?;
+    // What is needed here must be written here again.
     let mut asks = Generics { outlives: m.of.gen_.outlives.clone(), ..Generics::default() };
     for (ty, l) in &m.of.gen_.lasting { lasts(ty, *l, &mut asks) }
-    if !m.of.gen_.bounds.is_empty() || !asks.outlives.iter().all(|o| most.outlives.contains(o)) || !asks.lasting.iter().all(|a| most.lasting.contains(a)) {
-        return Err(("wrong-signature", format!("the `where` of the type `{}` asks for more here than in the trait", m.name)));
-    }
     g.outlives.extend(asks.outlives);
     g.lasting.extend(asks.lasting);
     let mut of = s.of.clone();
@@ -244,50 +238,12 @@ fn impl_for(s: &ImplSig, t: &TraitSig, m: &Member, there: &Family, count: usize)
 }
 /// All in `t` lasts as long as `l`.
 fn lasts(t: &Type, l: Lt, g: &mut Generics) {
+    // Of an associated type, that says nothing of what it belongs to.
+    let mut whole = false;
+    t.walk(&mut |t| whole |= matches!(t, Type::Assoc(_)));
+    if whole { g.lasting.push((t.clone(), l)); return }
     for a in t.lifetimes() { if a >= FIRST && a < crate::written::LINK && !g.outlives.contains(&(a, l)) { g.outlives.push((a, l)) } }
     let mut all = vec![];
     t.walk(&mut |t| if let Type::Param(_) = t { all.push((t.clone(), l)) });
     for a in all { if !g.lasting.contains(&a) { g.lasting.push(a) } }
-}
-
-/// rustc wants `where Self: 'a` if that is known wherever the functions of the trait name the type. If it is not there, what
-/// is wrong.
-fn missing(t: &TraitSig, name: &str, f: &Family) -> Option<(&'static str, String)> {
-    let from = t.around.gen_.lives.len();
-    // Each lifetime of the type, with what it stands for in each function that names it.
-    for k in 0..f.gen_.lives.len() - from {
-        let own = FIRST + (from + k) as Lt;
-        for p in 0..t.around.gen_.types.len() {
-            let ty = Type::Param(p as u8);
-            if f.gen_.lasting.iter().any(|l| l.0 == ty && l.1 == own) { continue }
-            let (mut named, mut known) = (false, true);
-            for m in &t.methods { uses(&m.sig, name, k, &mut |sig, l| { named = true; known &= may_know(sig, &ty, l) }) }
-            if named && known {
-                let shown = if p == 0 { "Self" } else { &t.around.gen_.types[p] };
-                return Some(("missing-bound", format!("Rust wants to read here that `{shown}` lasts as long as the lifetime: `type {name}<{0}> where {shown}: {0};`", f.gen_.lives[from + k])));
-            }
-        }
-    }
-    None
-}
-/// Call `f` with each lifetime that the function `sig` gives the type `name` as its number `k`.
-fn uses(sig: &FnSig, name: &str, k: usize, f: &mut dyn FnMut(&FnSig, Lt)) {
-    let mut look = |t: &Type| t.walk(&mut |t| if let Type::Assoc(a) = t && a.0 == Type::Param(0) && *a.2 == *name && let Some(of) = &a.1 && let Some((_, own)) = apart(&of.name) && let Some(l) = of.lives[of.lives.len() - own..].get(k) { f(sig, *l) });
-    for t in sig.params.iter().chain([&sig.ret]) { look(t) }
-    for g in &sig.generics { for of in g.opaque.iter().flatten() { of.parts().for_each(&mut look) } for b in &g.bounds { look(&b.ty); b.of.parts().for_each(&mut look) } }
-}
-/// Could it be known in this function that `ty` lasts as long as `l`? A parameter that has both in it may say so.
-fn may_know(sig: &FnSig, ty: &Type, l: Lt) -> bool {
-    if l == STATIC { return sig.generics.iter().any(|g| g.lasting.iter().any(|a| a.0 == *ty)) }
-    let mut longer = vec![l];
-    if let Some(g) = &sig.generics {
-        while let Some(o) = g.outlives.iter().find(|o| longer.contains(&o.1) && !longer.contains(&o.0)) { longer.push(o.0) }
-        if g.lasting.iter().any(|a| a.0 == *ty && (longer.contains(&a.1) || a.1 == STATIC)) { return true }
-    }
-    sig.params.iter().any(|p| {
-        let mut has = false;
-        p.walk(&mut |t| has |= t == ty);
-        // One that is not written in the result is that of a parameter.
-        has && (p.lifetimes().iter().any(|x| longer.contains(x)) || l == ANON && !p.lifetimes().is_empty())
-    })
 }

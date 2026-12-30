@@ -90,6 +90,7 @@ impl<T: Clone> Rc<T> {
 impl<T> From<T> for Rc<T> { fn from(x: T) -> Self { Rc::new(x) } }
 impl<T> From<Box<T>> for Rc<T> { fn from(x: Box<T>) -> Self { Rc::new(*x) } }
 impl<T: Clone> From<&[T]> for Rc<[T]> { fn from(x: &[T]) -> Self { x.to_vec().into() } }
+impl<T: Clone> From<&mut [T]> for Rc<[T]> { fn from(x: &mut [T]) -> Self { x.to_vec().into() } }
 impl<T, const N: usize> From<[T; N]> for Rc<[T]> { fn from(x: [T; N]) -> Self { Vec::from(x).into() } }
 impl<T> From<Vec<T>> for Rc<[T]> {
     fn from(x: Vec<T>) -> Self {
@@ -113,6 +114,8 @@ impl<T> FromIterator<T> for Rc<[T]> {
 }
 impl From<&str> for Rc<str> { fn from(x: &str) -> Self { let of = shared_list::<u8>(address(x), x.len()); read(address(&of)) } }
 impl From<String> for Rc<str> { fn from(x: String) -> Self { x.as_str().into() } }
+impl From<&mut str> for Rc<str> { fn from(x: &mut str) -> Self { let x: &str = x; x.into() } }
+impl From<Cow<'_, str>> for Rc<str> { fn from(x: Cow<'_, str>) -> Self { let x: &str = &x; x.into() } }
 impl From<Box<str>> for Rc<str> { fn from(x: Box<str>) -> Self { (*x).into() } }
 impl<T: Hash + ?Sized> Hash for Rc<T> { fn hash<H: Hasher>(&self, state: &mut H) { (**self).hash(state) } }
 impl<T: ?Sized> Clone for Rc<T> { fn clone(&self) -> Self { retain_count(counts_of(self.data)); Rc { data: self.data, marker: [] } } }
@@ -178,6 +181,7 @@ impl<T> Cell<T> {
     pub fn from_mut(it: &mut T) -> &Cell<T> { refer(address(it)) }
 }
 impl<T: Copy> Cell<T> { pub fn get(&self) -> T { read(address(self)) } }
+impl<T, const N: usize> Cell<[T; N]> { pub fn as_array_of_cells(&self) -> &[Cell<T>; N] { refer(address(self)) } }
 impl<T: Default> Cell<T> { pub fn take(&self) -> T { self.replace(T::default()) } }
 impl<T: Copy> Cell<T> { pub fn update<F: FnOnce(T) -> T>(&self, f: F) { self.set(f(self.get())) } }
 impl<T> From<T> for Cell<T> { fn from(x: T) -> Self { Cell::new(x) } }
@@ -429,6 +433,10 @@ impl<T, F: FnOnce() -> T> LazyCell<T, F> {
         }
     }
 }
+impl<T, F> LazyCell<T, F> {
+    pub fn get(this: &Self) -> Option<&T> { let state: &LazyState<T, F> = refer(address(this)); match state { LazyState::Init(v) => Some(v), _ => None } }
+    pub fn get_mut(this: &mut Self) -> Option<&mut T> { let state: &mut LazyState<T, F> = refer(address(this)); match state { LazyState::Init(v) => Some(v), _ => None } }
+}
 impl<T, F: FnOnce() -> T> Deref for LazyCell<T, F> {
     type Target = T;
     fn deref(&self) -> &T { LazyCell::force(self) }
@@ -458,3 +466,11 @@ impl<T: Debug, F> Debug for LazyCell<T, F> {
 // These follow from the fields of a type, including what a closure keeps.
 pub trait Send {}
 pub trait Sync {}
+impl Rc<dyn Any> {
+    pub fn downcast<T: Any>(self) -> Result<Rc<T>, Rc<dyn Any>> {
+        if self.data.type_id().key != type_key::<T>() { return Err(self) }
+        let at = address(self.data);
+        mem_forget(self);
+        Ok(Rc { data: refer(at), marker: [] })
+    }
+}

@@ -27,3 +27,4 @@ ok | struct I(u8); impl PartialEq for I { fn eq(&self, _: &I) -> bool { true } }
 ok | #[derive(PartialEq, Eq, Hash, PartialOrd, Ord, Clone, Copy, Debug)] struct Port(u16); impl Port { const HTTP: Port = Port(80); const TLS: Port = Port(443); } fn main() { let mut n = 0; for p in [80, 443, 22].map(Port) { if let Port::HTTP | Port::TLS = p { n += 1 } let Port(x) = p; n += x as i32; } println!("{n}"); }
 ok | const E: &str = "x"; const P: (&str, Option<&str>) = (E, Some("y")); fn main() { let s = String::from("y"); println!("{}", match ("x", Some(s.as_str())) { P => 1, _ => 2 }); }
 rust unsupported | const UNIT: () = (); fn main() { match () { UNIT => println!("u") } }
+ok | fn main() { match 3.0f64 { ::std::f64::consts::PI => println!("pi"), ::core::f64::MAX => println!("most"), _ => println!("no") } }

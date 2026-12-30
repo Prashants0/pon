@@ -226,20 +226,31 @@ impl<'s> Types<'s> {
         if let Some(s) = self.as_struct(t) {
             if s.args.is_empty() { return Some(t) }
             if self.is_many(&s.args) { return Some(ERR) }
-            let (sym, old, markers) = (s.sym, s.args.clone(), s.markers);
-            let args = old.iter().map(|a| self.rebuilt(*a, open)).collect::<Option<Vec<Tv>>>()?;
-            return if args == old { Some(t) } else if markers != 0 { Some(self.object_of(sym, args, markers)) } else { self.with(sym, args).ok() };
+            let (sym, markers) = (s.sym, s.markers);
+            let Some(args) = self.rebuilt_parts(open, |tt| &tt.structs[(t - STRUCT) as usize].args)? else { return Some(t) };
+            return if markers != 0 { Some(self.object_of(sym, args, markers)) } else { self.with(sym, args).ok() };
         }
         let Some(d) = self.get(t).filter(|_| t < STR) else { return Some(t) };
         if d.kind.is_compound() {
             if self.is_many(self.parts_of(d)) { return Some(ERR) }
-            let old = self.parts_of(d).to_vec();
-            let parts = old.iter().map(|p| self.rebuilt(*p, open)).collect::<Option<Vec<Tv>>>()?;
-            return Some(if parts == old { t } else { self.compound(d.kind, &parts) });
+            let Some(parts) = self.rebuilt_parts(open, |tt| tt.parts_of(d))? else { return Some(t) };
+            return Some(self.compound(d.kind, &parts));
         }
         let elem = self.rebuilt(d.elem, open)?;
         if !open && d.kind == Kind::Array && is_open(d.len) && is_var(d.len as Tv) { return None }
         Some(if elem == d.elem { t } else { self.def(d.kind, elem, d.len) })
+    }
+
+    /// Copy the arguments only when a substitution changes one. Recursing
+    /// may grow the type tables, so borrow the original slice anew each time.
+    fn rebuilt_parts(&mut self, open: bool, parts: impl Fn(&Self) -> &[Tv]) -> Option<Option<Vec<Tv>>> {
+        let mut changed = None;
+        for i in 0..parts(self).len() {
+            let old = parts(self)[i];
+            let new = self.rebuilt(old, open)?;
+            if new != old { changed.get_or_insert_with(|| parts(self).to_vec())[i] = new }
+        }
+        Some(changed)
     }
 
     /// The same type without variables, where what is still open is what it would be in the end: this
@@ -390,6 +401,7 @@ impl<'s> Types<'s> {
     #[allow(clippy::type_complexity)]
     pub fn asked_for_by(&mut self, is: &Trait) -> Vec<(Trait, Vec<(Box<str>, Tv)>)> {
         let Some(sig) = self.trait_sig(is.of) else { return vec![] };
+        if sig.supers.is_empty() { return vec![] }
         self.inside(is.of, is.args.clone(), |tt| sig.supers.iter().filter_map(|s| tt.trait_ref(is.args[0], s).ok()).collect())
     }
     /// The trait, this one or one that it asks for, that has a type called `name`.
@@ -409,6 +421,12 @@ impl<'s> Types<'s> {
 
     /// All of them, each once, with the bound `by` that leads there.
     fn declares_every(&mut self, is: Trait, name: &str, by: &TraitRef, all: &mut Vec<(Trait, Option<TraitRef>)>) {
+        if let Some(sig) = self.trait_sig(is.of) && sig.supers.is_empty() {
+            if !self.is_over() && sig.assoc.iter().any(|a| &*a.name == name) && !all.iter().any(|a| self.all_same(&a.0, &is)) {
+                all.push((is, Some(by.clone())));
+            }
+            return
+        }
         let (mut seen, mut left) = (vec![], vec![is]);
         while let Some(is) = left.pop() {
             if self.is_over() || seen.iter().any(|s| self.all_same(s, &is)) { continue }
@@ -429,13 +447,21 @@ impl<'s> Types<'s> {
         let (of, sig) = self.trait_named(&t.name)?;
         self.used(of);
         if instance::calls(of).is_some() { self.filled(t)?; }
-        let mut args = vec![this];
+        // Only the explicit arguments are checked for size here. Leave
+        // Self out of that check without copying the argument list.
+        let mut args = Vec::with_capacity(1 + t.args.len());
+        args.push(ERR);
         self.in_vec += 1;
-        let more: Result<Vec<Tv>, Trouble> = t.args.iter().enumerate().map(|(i, a)| self.loose_argument(a, sig.around.gen_.type_of(i + 1), "", At::Fn)).collect();
+        let more = t.args.iter().enumerate().try_for_each(|(i, a)| {
+            let ty = self.loose_argument(a, sig.around.gen_.type_of(i + 1), "", At::Fn)?;
+            args.push(ty);
+            Ok::<_, Trouble>(())
+        });
         let assoc: Result<Vec<_>, Trouble> = t.assoc.iter().map(|(n, a)| Ok((n.clone(), self.resolve_unsized(a)?))).collect();
         self.in_vec -= 1;
-        args.extend(more?);
-        if let Some(t) = self.too_loose(&sig.around.gen_, &args[1..].iter().fold(vec![ERR], |mut all, t| { all.push(*t); all })) { return Err(self.no_size(t)) }
+        more?;
+        if let Some(t) = self.too_loose(&sig.around.gen_, &args) { return Err(self.no_size(t)) }
+        args[0] = this;
         let (lives, given) = (sig.around.gen_.lives.len(), t.lives.len());
         if given != lives && given > 0 && !t.is_call() {
             return Err(Trouble::Report("wrong-count", format!("`{}` has {lives} lifetime parameter{}, but this gives {given}", t.name, if lives == 1 { "" } else { "s" }), None));
@@ -747,6 +773,23 @@ impl<'s> Types<'s> {
         }
         self.has(&self.vars, t, k)
     }
+    /// While probing eq/ne on a reference, the other operand is still
+    /// unknown. Either the referent can compare or an impl applies directly
+    /// to the reference. An impl for an unrelated reference does not count.
+    pub(crate) fn reference_can_compare(&mut self, is: &Trait, to: Tv) -> bool {
+        let inner = Trait { of: is.of, args: vec![to, is.args[1]] };
+        if !matches!(self.attempt(|tt| tt.ask(&inner, 0)), Answer::No) { return true }
+        self.sigs.impls_for(is.of, self.tests, self.impl_owner(is.args[0]), self.heads(&is.args))
+            .any(|sym| self.may_fit(sym, is) && self.attempt(|tt| tt.fit(sym, is, 0, true).is_some()))
+    }
+
+    /// Can a comparison written in the program also apply? Probe its
+    /// bounds without committing a type for the right operand.
+    pub(crate) fn other_comparison(&mut self, is: &Trait) -> bool {
+        self.sigs.impls_for(is.of, self.tests, self.impl_owner(is.args[0]), self.heads(&is.args))
+            .any(|sym| !is_std(sym) && self.may_fit(sym, is) && self.attempt(|tt| tt.fit(sym, is, 0, true).is_some()))
+    }
+
     /// Has a type this trait? If only one way fits, what that says of the open types is taken over.
     pub fn ask(&mut self, is: &Trait, depth: u32) -> Answer {
         if depth > MAX_DEPTH { self.goes_on(Over::Trait) }
@@ -794,7 +837,15 @@ impl<'s> Types<'s> {
         // Most types are only compared with themselves.
         if let Some(k) = known && is.args.len() == 2 && self.is_unknown(self.find(is.args[1])) && !several {
             let derived = self.as_struct(this).is_none_or(|s| self.derives(s, k)) && self.has(&self.vars, this, k);
-            if derived && !self.sigs.impls_for(is.of, self.tests, self.impl_owner(this), self.heads(&is.args)).any(|i| self.may_fit(i, is)) { self.unify(this, is.args[1]); }
+            if derived {
+                if !self.sigs.impls_for(is.of, self.tests, self.impl_owner(this), self.heads(&is.args)).any(|i| self.may_fit(i, is)) {
+                    self.unify(this, is.args[1]);
+                } else {
+                    // A built-in or derived comparison is still a candidate.
+                    // Let the right operand decide which comparison to use.
+                    return Answer::Wait;
+                }
+            }
         }
         if let Some(Known::PartialEq | Known::PartialOrd) = known {
             // References are compared by what they lead to, and numbers with their own type.
@@ -1159,9 +1210,27 @@ impl<'s> Types<'s> {
                 let Some(t) = env[*p as usize] else { return false };
                 // Whoever makes a type of the library had to show what is called, and what comes out of an iterator.
                 if is_std(i) && instance::calls(of).is_some() { return self.called_as(t).is_some() || self.givens.iter().any(|g| instance::calls(g.of).is_some() && self.same(g.args[0], t)) }
-                b.of.args.is_empty() && (b.of.assoc.is_empty() || is_std(i)) && self.meets(vars, of, t, depth + 1)
+                if !b.of.args.is_empty() || !b.of.assoc.is_empty() && !is_std(i) { return self.bound_holds(vars, i, &env, b) }
+                self.meets(vars, of, t, depth + 1)
             })
         }).is_some_and(|i| { self.used_indirectly(i); true })
+    }
+    /// Does this bound of an `impl` hold if its parameters stand for those in `env`, as in `T: Into<char>`? That is
+    /// asked in a context of its own, which only knows whole types.
+    fn bound_holds(&self, vars: &Vars, sym: SymId, env: &[Option<Tv>], b: &crate::Bound) -> bool {
+        let whole = |t: &Tv| !self.any(vars, *t, &|v| is_var(v) && !(self.last && vars.state(v) > ANY) || is_param(v) || v == ERR) && !self.has_new_closure(*t);
+        if self.asked > 8 || !env.iter().all(|t| t.as_ref().is_some_and(whole)) { return false }
+        let args: Vec<Type> = env.iter().flatten().map(|t| self.write(vars.settle(*t))).collect();
+        let mut inner = Types::new(self.sigs);
+        (inner.asked, inner.tests) = (self.asked + 1, self.tests);
+        let env = args.iter().map(|t| inner.known(t)).collect();
+        let yes = inner.inside(sym, env, |tt| {
+            let Ok(this) = tt.resolve_unsized(&b.ty) else { return false };
+            let Ok((is, assoc)) = tt.trait_ref(this, &b.of) else { return false };
+            matches!(tt.satisfy(&Want { is, assoc, at: (0, 0), by: None }, 0), Answer::Yes(_))
+        });
+        for of in inner.all_uses() { self.used_indirectly(of) }
+        yes && !inner.blocked && inner.wants.is_empty() && !inner.is_over()
     }
     /// Is it the type that is written, if its parameters stand for those in `env`?
     fn is_like(&self, vars: &Vars, w: &Type, t: Tv, std: bool, env: &mut [Option<Tv>]) -> bool {

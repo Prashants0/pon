@@ -50,7 +50,7 @@ impl Flow<'_, '_, '_> {
                 if made != NO {
                     out = self.fresh(ret.1, NONE);
                     self.defines(out);
-                    let (to, t) = (self.part_val(ret.1, 1, out), self.part_type(ret.1, 1));
+                    let (to, t) = if self.tt.kind(ret.1) == Some(T::Result) { (self.part_val(ret.1, 1, out), self.part_type(ret.1, 1)) } else { (out, ret.1) };
                     self.relate(made, to, t, false, at);
                 }
                 self.scope.truncate(scope);

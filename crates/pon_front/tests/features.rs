@@ -90,9 +90,12 @@ const FILES: &[(&str, &str)] = &[
     ("ref_of_ref_values", include_str!("features/ref_of_ref_values.txt")),
     ("programs_more", include_str!("features/programs_more.txt")),
     ("result_own", include_str!("features/result_own.txt")),
+    ("families_where", include_str!("features/families_where.txt")),
     ("own_first", include_str!("features/own_first.txt")),
     ("hashers", include_str!("features/hashers.txt")),
     ("lent_constants", include_str!("features/lent_constants.txt")),
+    ("any", include_str!("features/any.txt")),
+    ("library2", include_str!("features/library2.txt")),
     // Not in the folder: `changed.rs` makes its programs from what is there, and with these it comes to an old fault of macros,
     // which the work on macros repairs.
     ("watched", include_str!("watched.txt")),

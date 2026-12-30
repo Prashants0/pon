@@ -60,7 +60,7 @@ pub struct PhantomData<T: ?Sized>;
 impl<T: ?Sized> Clone for PhantomData<T> { fn clone(&self) -> Self { PhantomData } }
 impl<T: ?Sized> Copy for PhantomData<T> {}
 impl<T> Debug for PhantomData<T> {
-    fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { write!(f, "PhantomData<{}>", type_text::<T>()) }
+    fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { write!(f, "PhantomData<{}>", type_name::<T>()) }
 }
 impl<T: ?Sized> Default for PhantomData<T> { fn default() -> Self { PhantomData } }
 impl<T: ?Sized> PartialEq for PhantomData<T> { fn eq(&self, other: &Self) -> bool { true } }

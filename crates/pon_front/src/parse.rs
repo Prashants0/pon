@@ -230,6 +230,14 @@ pub mod special {
     pub const ARRAY_LENGTH: u8 = 219;
     /// `Types::iterator_kind`.
     pub const KIND_OF: u8 = 220;
+    /// A number that only this type has; address and length of the name that Rust gives it. See `type_text`.
+    pub const TYPE_KEY: u8 = 197;
+    /// What rustc says of how large a type is and how it is aligned, and the size as far as it is known. See `sizes`.
+    pub const SIZE_OF: u8 = 194;
+    pub const ALIGN_OF: u8 = 195;
+    pub const ROOM_OF: u8 = 196;
+    pub const TYPE_NAME: u8 = 198;
+    pub const TYPE_NAME_LEN: u8 = 199;
     /// Consume a value without running its destructor.
     pub const FORGET: u8 = 221;
     /// Read the discriminant value of an enum reference, or 0 for non-enums.
@@ -406,6 +414,37 @@ pub struct Parser<'a> {
     around: Vec<(u32, u32, bool)>,
     /// What only text from macros needs.
     made: group::Made,
+}
+
+/// Syntax shared by copies of the same library function. The checker
+/// writes to the nodes and patterns, so every use needs fresh arrays.
+pub(crate) struct Body {
+    root: u32, nodes: Vec<Node>, extra: Vec<u32>, pats: Vec<Pat>, lines: Vec<u32>,
+    types: Vec<(Type, (u32, u32))>, risky: bool,
+}
+impl Body {
+    pub(crate) fn save(p: &Parser, root: u32) -> Option<Box<Self>> {
+        if !p.diags.is_empty() || p.fatal || !p.strs.is_empty() || !p.trees.is_empty() || !p.big.is_empty()
+            || !p.specs.is_empty() || !p.uses.is_empty() || !p.homes.is_empty() || !p.allowed.is_empty()
+            || !p.blocks.is_empty() || !p.holes.is_empty() { return None }
+        Some(Box::new(Self {
+            root, nodes: p.nodes.to_vec(), extra: p.extra.to_vec(), pats: p.pats.clone(),
+            lines: p.lx.lines.to_vec(), types: p.types.clone(), risky: p.risky,
+        }))
+    }
+    pub(crate) fn load(&self, p: &mut Parser) -> u32 {
+        p.nodes.extend_from_slice(&self.nodes);
+        p.extra.extend_from_slice(&self.extra);
+        p.pats.clone_from(&self.pats);
+        p.types.clone_from(&self.types);
+        p.risky = self.risky;
+        p.lx.lines.clear();
+        p.lx.lines.extend_from_slice(&self.lines);
+        p.lx.nl = self.lines.len() as u32;
+        p.lx.pos = p.lx.src.len();
+        p.lx.next();
+        self.root
+    }
 }
 
 /// Something from a `use` in a block, and where that begins and ends. `spaces`: whether it is known as a type and as a
@@ -686,7 +725,7 @@ impl<'a> Parser<'a> {
                 self.diags.push(diag("duplicate-name", i.at.0, i.at.1, format!("`{}` is defined more than once", i.name)));
             }
             // A function is no name of a type.
-            let spaces = if i.path.starts_with("std::") { crate::names::spaces(&i.path) } else { [true; 2] };
+            let spaces = if crate::names::in_library(&i.path) { crate::names::spaces(&i.path) } else { [true; 2] };
             if spaces[Space::Type as usize] {
                 let mut before = String::new();
                 for t in &self.types[types..] { before.push(' '); t.0.write(&mut before) }
@@ -1458,15 +1497,16 @@ impl<'a> Parser<'a> {
         let mut name = crate::written::path(&self.piece(at.0, at.1));
         let (first, rest) = name.split_at(name.find("::").unwrap_or(name.len()));
         if let Some(k) = self.scope.known.iter().rev().find(|k| *k.0 == *first) { name = format!("{}{rest}", k.1).into() }
+        let own = self.scope.has_own_result(&name);
         let name = self.scope.type_name(name);
-        let holds = match &*name { "Vec" | "Option" => 1, "Result" => 2, _ => 0 };
+        let holds = match &*name { _ if own => 0, "Vec" | "Option" => 1, "Result" => 2, _ => 0 };
         if holds != 0 && args.len() != holds {
             self.soft("wrong-count", at.0, self.lx.prev_end, format!("`{name}` takes {holds} type{}", if holds == 1 { "" } else { "s" }), None);
             return None;
         }
         let last = if holds > 0 { args.pop()? } else { Type::Open };
         Some(match &*name {
-            "Vec" => Type::Vec(Box::new(last)), "Option" => Type::Option(Box::new(last)), "Result" => Type::Result(Box::new((args.pop()?, last))),
+            "Vec" => Type::Vec(Box::new(last)), "Option" => Type::Option(Box::new(last)), "Result" if !own => Type::Result(Box::new((args.pop()?, last))),
             _ => Type::Of(Box::new(crate::Of { name, lives: vec![], args })),
         })
     }
@@ -1517,14 +1557,15 @@ impl<'a> Parser<'a> {
         self.lx.next();
     }
 
-    /// `::std::println!(..)`. No other name can begin with `std` or `core`, so the `::` says nothing.
+    /// `::std::println!(..)` or `::std::mem::swap`. No other name can begin with `std` or `core`, so the `::` says nothing.
     #[cold]
     fn absolute(&mut self, start: u32) -> u32 {
         let mut ahead = self.lx.clone();
         ahead.next();
         let inside = ahead.clone();
         if ahead.tok != T::Ident || !matches!(self.src(ahead.start, ahead.end), b"std" | b"core") { return self.unexpected("an expression") }
-        if ![T::PathSep, T::Ident, T::Not].iter().all(|t| { ahead.next(); ahead.tok == *t }) { return self.stop_unsupported("a path that begins with `::` is only supported for a macro here; leave out the `::`") }
+        ahead.next();
+        if ahead.tok != T::PathSep { return self.unexpected("an expression") }
         self.lx = inside;
         let id = self.name();
         if let Some(n) = self.nodes.get_mut(id as usize) { n.start = start }
@@ -2539,7 +2580,7 @@ impl<'a> Parser<'a> {
             },
             b'\r' if s.get(at + 1) == Some(&b'\n') => at + 1,
             c => {
-                let m = if c == 0 { "NUL characters are not supported in strings" } else { "bare carriage return in a string; write `\\r`" };
+                let m = if c == 0 { "a NUL character in a string is not supported; write `\\0`" } else { "bare carriage return in a string; write `\\r`" };
                 self.soft("syntax", off(at), off(at + 1), m.into(), None);
                 at + 1
             }

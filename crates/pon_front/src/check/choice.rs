@@ -192,7 +192,7 @@ impl<'s> Checker<'_, '_, 's> {
         let (sym, found) = self.tt.look(&of)?;
         let (sym, found) = if name == b"Self" { self.tt.behind((sym, found))? } else { (sym, found) };
         let Sig::Struct(sig) = found else { return None };
-        if sig.variants.is_some() || sig.form == Form::Named || sig.fields.iter().any(|f| !f.public && !self.tt.sees_closed(sym, f.above)) { return None }
+        if sig.variants.is_some() || sig.form == Form::Named || sig.fields.iter().any(|f| !self.tt.sees_field(sym, f.open)) { return None }
         let wanted = match exp { Exp::Has(t) => Some(self.res(t)).filter(|t| self.tt.as_struct(*t).is_some_and(|s| s.sym == sym && !s.args.is_empty())), _ => None };
         let at = (full[2], full[3]);
         let ty = if name == b"Self" { self.qualifier(at) } else { self.tt.named(&of).map_err(|t| self.trouble(at, t)).ok() }.unwrap_or(ERR);

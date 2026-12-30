@@ -645,7 +645,8 @@ impl<'s> Block<'_, 's> {
             Type::Param(i) if v.in_trait && (*i as usize) < v.types => header(self, v, if *i == 0 { &v.sig.around.this } else { v.sig.of.args.get(*i as usize - 1).unwrap_or(&v.sig.around.this) }, out),
             // What the `impl` says of a type with lifetimes of its own, whose lifetimes stand here.
             Type::Assoc(a) if v.alias.is_none() && !v.sig.types.is_empty() && let Some(of) = &a.1 && crate::families::is_family(&of.name) && a.0 == (if v.in_trait { Type::Param(0) } else { v.sig.around.this.clone() }) && let Some((_, t)) = v.sig.types.iter().find(|n| n.0 == a.2) => {
-                let from = if v.in_trait { v.sig.of.lives.len() } else { v.sig.around.gen_.lives.len() }.min(of.lives.len());
+                // Those of the trait come first.
+                let from = self.tt.sigs.look(crate::families::of(&of.name), v.std).map_or(0, |t| if let Sig::Trait(t) = t.1 { t.around.gen_.lives.len() } else { 0 }).min(of.lives.len());
                 let lives = (0..v.sig.around.gen_.lives.len()).map(|i| i as Life + FIRST as Life).chain(of.lives[from..].iter().map(|l| life(v, *l))).collect();
                 let mut inner = View { sig: v.sig, in_trait: false, lives: 0, types: 0, std: false, last: v.last, behind: vec![], exact: v.exact, alias: Some((lives, vec![])) };
                 self.lives(t, &mut inner, None, out);

@@ -670,7 +670,7 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
     fn finish(&mut self) {
         self.settle_wants();
         if self.tt.unsized_vars.get() { self.sizes() }
-        self.last = true;
+        (self.last, self.tt.last) = (true, true);
         self.link();
         for id in std::mem::take(&mut self.late) { self.gives(id, self.c.tys[id as usize]) }
         for (id, c, at) in std::mem::take(&mut self.unsettled) {
@@ -838,6 +838,8 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
 
     /// Is part of this type still not known at all?
     fn is_open(&self, t: Tv) -> bool { self.tt.any(&self.tt.vars, t, &|t| is_var(t) && self.tt.vars.state(t) == ANY) }
+    /// Is it too early to say what a value of this type can do? A bound as in `impl<T: Into<char>> Display for A<T>` may ask which number `T` is.
+    fn is_early(&self, t: Tv) -> bool { self.is_open(t) || !self.last && self.tt.has_special() && self.tt.any(&self.tt.vars, t, &is_var) }
     /// The type in `t` that is the reason why it has not some property.
     fn blame(&self, t: Tv, has: impl Fn(&Types, &Vars, Tv) -> bool) -> Tv {
         let mut t = self.res(t);
@@ -1696,7 +1698,11 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
             let r = if matches!(n.kind, K::Neg | K::Not) { l } else { ty(self, n.b) };
             // What a number without a type gives is only known once it has one, not by what the result is used for.
             let both = self.number_in(l).is_some() && (self.number_in(r).is_some() || matches!(n.kind, K::Neg | K::Not)) || matches!(n.op, 8 | 9) && self.number_in(r).is_some();
-            if !all && (self.may_follow(l) || self.may_follow(r) || both || self.is_undecided(n.op, l, r)) { self.open.push((id, out)); continue }
+            if !all && (self.may_follow(l) || self.may_follow(r) || both || self.is_undecided(n.op, l, r) || n.op < CMP && self.is_open_var(self.behind(l))
+                || n.kind == K::Bin && n.op >= CMP && self.comparison_waits(l, r, n.op >= CMP + 2)) {
+                self.open.push((id, out));
+                continue;
+            }
             let heavy = self.heavy;
             let t = match n.kind {
                 K::Neg | K::Not => {
@@ -1747,12 +1753,27 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
         while self.spine.len() > base {
             let Some(m) = self.spine.pop() else { break };
             let b = self.node(m);
-            let r = self.operand(b.b);
+            let r = self.right_operand(b.op, t, b.b);
             t = self.operator(m, b.op, "", (b.start, b.end), (b.a, t), (b.b, r));
             self.c.tys[m as usize] = t;
             // `any` does this only for the last.
             if self.heavy { self.p.nodes[m as usize].flags |= CF }
         }
+        t
+    }
+
+    /// What stands right of an operator. If only one type can be compared with the left side, a call may need that to
+    /// know what it gives, as in `x == s.parse()?`.
+    fn right_operand(&mut self, op: u8, l: Tv, id: u32) -> Tv {
+        let l = self.res(l);
+        if op < CMP || l < STRUCT || !matches!(self.node(id).kind, K::Try | K::Method | K::Call) { return self.operand(id) }
+        let r = self.new_var(ANY);
+        let r = self.compared_with(l, r, op >= CMP + 2);
+        if self.is_open(r) { return self.operand(id) }
+        self.brief = id;
+        let t = self.any(id, Exp::Has(r));
+        // `?` leaves open whether there is any value.
+        if is_var(self.res(t)) && self.is_unknown(self.res(t)) { self.unify(t, r); }
         t
     }
 
@@ -1764,6 +1785,21 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
             self.tt.ask(&Trait { of, args: vec![l, r] }, 0);
         }
         self.res(r)
+    }
+
+    /// A primitive normally determines the other operand, including the
+    /// element of an empty list. An extra comparison can leave it open.
+    fn comparison_waits(&mut self, mut l: Tv, mut r: Tv, order: bool) -> bool {
+        if !self.sigs.has_impls() { return false }
+        if !order && let Some(y) = self.tt.get(r) && matches!(y.kind, Kind::Vec | Kind::Array | Kind::Slice)
+            && let Some(x) = self.tt.get(l) && matches!(x.kind, Kind::Vec | Kind::Array | Kind::Slice) {
+            (l, r) = (self.res(x.elem), self.res(y.elem));
+        }
+        if !self.is_open_var(r) { return false }
+        if self.is_int_var(l) { l = I32 } else if is_var(l) && self.is_float(l) { l = F64 }
+        if l >= PRIMS { return false }
+        let of = instance::known_sym(if order { Known::PartialOrd } else { Known::PartialEq } as usize);
+        self.sigs.has_own_impl(of, self.tt.tests) && self.tt.other_comparison(&Trait { of, args: vec![l, r] })
     }
 
     /// Something that is only looked at.
@@ -1795,6 +1831,11 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
                 else if lt == STRING && op == 0 && self.is_open_var(rt) { self.unify(rt, REF_STR); rt = REF_STR }
                 late = self.may_follow(lt) || self.is_open_var(rt) && !(cmp && lt < PRIMS) || !cmp && lt != STRING && self.may_follow(rt) || self.is_undecided(op, lt, rt);
             }
+            if cmp && self.comparison_waits(lt, rt, op >= CMP + 2) {
+                if self.last { self.unknown_type(r.0); return BOOL }
+                late = true;
+            }
+            late |= !cmp && self.is_open_var(self.behind(lt));
         }
         if late && ![lt, rt].iter().any(|t| *t == ERR || *t == NEVER) && eq.is_empty() && self.node(id).kind == K::Bin && !self.last {
             let t = self.put_off(id);
@@ -2094,7 +2135,7 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
     fn ordered(&mut self, a: Tv, b: Tv) -> bool { self.tt.is_ref(a) == self.tt.is_ref(b) && self.unify(a, b) }
     /// Require that values of this type have an order.
     fn has_order(&mut self, at: (u32, u32), t: Tv) {
-        if self.is_open(t) { return self.waits.push((Wait::Order, at, t)) }
+        if self.is_early(t) { return self.waits.push((Wait::Order, at, t)) }
         if self.tt.finds(t, Known::PartialOrd) { return }
         let of = self.blame(t, |tt, v, t| tt.has(v, t, Known::PartialOrd));
         let m = format!("`{}` has no order, because it does not derive `PartialOrd`", self.show(of));
@@ -2102,7 +2143,7 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
     }
     /// Require that values of this type can be compared.
     fn equal(&mut self, at: (u32, u32), t: Tv) {
-        if self.is_open(t) { return self.waits.push((Wait::Equal, at, t)) }
+        if self.is_early(t) { return self.waits.push((Wait::Equal, at, t)) }
         if self.tt.finds(t, Known::PartialEq) { return }
         self.not_comparable(at, self.blame(t, |tt, v, t| tt.is_eq(v, t)));
     }
@@ -2514,7 +2555,7 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
 
     #[cold]
     fn private(&mut self, t: Tv, at: (u32, u32)) {
-        let m = format!("`{}` of `{}` is private, so only the module that it stands in can use it", self.text(at), self.show(t));
+        let m = format!("`{}` of `{}` is private here; write `pub` before it, or use it in the module that it stands in", self.text(at), self.show(t));
         self.report("private", at, m, None);
     }
     #[cold]
@@ -2718,7 +2759,7 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
         }
     }
     fn cloned(&mut self, at: (u32, u32), t: Tv) {
-        if self.is_open(t) { return self.waits.push((Wait::Clone, at, t)) }
+        if self.is_early(t) { return self.waits.push((Wait::Clone, at, t)) }
         if self.tt.finds(t, Known::Clone) { return self.kept_too(at, t, Known::Clone) }
         let m = format!("`vec![value; count]` clones the value, but `{}` does not derive `Clone`", self.show(t));
         self.report("not-clone", at, m, None);
@@ -2726,7 +2767,7 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
     /// What a closure keeps is known later.
     fn kept_too(&mut self, at: (u32, u32), t: Tv, k: Known) { if !self.tt.closures.is_empty() && self.tt.has_new_closure(t) { self.tt.copied.push((t, instance::known_sym(k as usize), at)) } }
     fn copied(&mut self, at: (u32, u32), t: Tv) {
-        if self.is_open(t) { return self.waits.push((Wait::Copy, at, t)) }
+        if self.is_early(t) { return self.waits.push((Wait::Copy, at, t)) }
         if self.tt.is_copy(&self.tt.vars, t) { return self.kept_too(at, t, Known::Copy) }
         let m = format!("`[value; count]` copies the value, but `{}` does not derive `Copy`", self.show(t));
         self.report("not-copy", at, m, None);
@@ -3137,7 +3178,7 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
         }
         let known = |m: &&builtin::Method| m.on & groups != 0;
         let mut has: Vec<&str> = builtin::METHODS.iter().filter(known).map(|m| m.name).collect();
-        for of in self.kind_names(t) { if of.std { has.extend(crate::instance::std_members(&of.name)) } }
+        for of in self.kind_names(t) { if of.std { has.extend(crate::instance::std_members(of.name)) } }
         let sign = self.is_int(t) && shown == "abs";
         // What Rust has is no misspelling of something else.
         let near = if real || sign { None } else if has.contains(&"len") && matches!(name, b"length" | b"size" | b"count") { Some("len".into()) } else { suggest(name, has.iter().map(|n| n.as_bytes())) };
@@ -3155,7 +3196,7 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
     /// Has a type this method in Rust?
     fn in_rust(&mut self, t: Tv, name: &str) -> bool {
         let mut of = self.kind_names(t);
-        crate::rust_names::of_all(name) || of.any(|n| (n.std || t < STRUCT) && crate::rust_names::method(&n.name, name))
+        crate::rust_names::of_all(name) || of.any(|n| (n.std || t < STRUCT) && crate::rust_names::method(n.name, name))
             || crate::rust_names::method("Iterator", name) && self.tt.is_iterator(t)
     }
     /// rustc wants the receiver's type settled before a method call.
@@ -3202,18 +3243,6 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
 
     /// What the compiler does for the traits that it knows, as bodies in `instance::built` say it.
     fn special(&mut self, id: u32, n: Node, name: &[u8]) -> Option<Tv> {
-        if name == b"type_text" {
-            let t = self.written(BIG_TY, self.p.extra[(n.b + n.c) as usize]).unwrap_or(ERR);
-            if self.tt.any(&self.tt.vars, t, &|a| self.tt.as_struct(a).is_some() || self.tt.kind(a) == Some(Kind::Fault)) {
-                self.report("unsupported", (n.start, n.end), "cannot print the full Rust path of this PhantomData argument".into(), None);
-                return Some(ERR);
-            }
-            let text = self.show(t).replace("Vec<", "alloc::vec::Vec<").replace("String", "alloc::string::String")
-                .replace("Option<", "core::option::Option<").replace("Result<", "core::result::Result<");
-            self.p.nodes[id as usize] = Node { kind: K::Str, a: self.p.strs.len() as u32, ..n };
-            self.p.strs.push(text.into());
-            return Some(REF_STR);
-        }
         if let Some(name) = name.strip_prefix(b"atomic_") {
             let i = special::ATOMICS.iter().position(|a| a.0 == name)?;
             let op = special::ATOMICS[i].1;
@@ -3228,7 +3257,7 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
         }
         let op = match name {
             b"order" => special::ORDER, b"total" => special::TOTAL, b"default_of" => special::DEFAULT, b"cloned" => special::CLONED,
-            b"array_length" => special::ARRAY_LENGTH, b"kind_of" => special::KIND_OF, b"step" => special::STEP, b"address" => special::ADDRESS, b"extent" => special::EXTENT, b"refer" => special::REFER, b"read" => special::READ, b"write" => special::WRITE, b"blank" => special::BLANK, b"zeroed" => special::ZEROED, b"copy" => special::COPY, b"ordering" => special::ORDERING, b"shown" => special::SHOWN, b"shown_debug" => special::SHOWN_DEBUG, b"hashed" => special::HASHED, b"dropped" => special::DROPPED, b"emptied" => special::EMPTIED, b"forget_val" => special::FORGET, b"discrim_of" => special::DISCRIM,
+            b"array_length" => special::ARRAY_LENGTH, b"kind_of" => special::KIND_OF, b"type_key" => special::TYPE_KEY, b"exact_size" => special::SIZE_OF, b"exact_align" => special::ALIGN_OF, b"room_of" => special::ROOM_OF, b"type_name_at" => special::TYPE_NAME, b"type_name_len" => special::TYPE_NAME_LEN, b"step" => special::STEP, b"address" => special::ADDRESS, b"extent" => special::EXTENT, b"refer" => special::REFER, b"read" => special::READ, b"write" => special::WRITE, b"blank" => special::BLANK, b"zeroed" => special::ZEROED, b"copy" => special::COPY, b"ordering" => special::ORDERING, b"shown" => special::SHOWN, b"shown_debug" => special::SHOWN_DEBUG, b"hashed" => special::HASHED, b"dropped" => special::DROPPED, b"emptied" => special::EMPTIED, b"forget_val" => special::FORGET, b"discrim_of" => special::DISCRIM,
             _ => return None,
         };
         let mut of = self.ret;
@@ -3241,14 +3270,14 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
             special::DISCRIM => Prim::I64 as Tv,
             special::TOTAL | special::SHOWN | special::SHOWN_DEBUG => self.ret,
             special::ORDERING => self.tt.named("Ordering").unwrap_or(ERR),
-            special::ARRAY_LENGTH | special::KIND_OF | special::STEP | special::BLANK | special::ZEROED | special::COPY | special::DROPPED => {
+            special::ARRAY_LENGTH | special::KIND_OF | special::SIZE_OF | special::ALIGN_OF | special::ROOM_OF | special::TYPE_KEY | special::TYPE_NAME | special::TYPE_NAME_LEN | special::STEP | special::BLANK | special::ZEROED | special::COPY | special::DROPPED => {
                 let at = (n.b + n.c) as usize;
-                let of = if n.op == TYPED { self.written_as(BIG_TY, self.p.extra[at], None, op == special::KIND_OF) } else { None };
+                let of = if n.op == TYPED { self.written_as(BIG_TY, self.p.extra[at], None, matches!(op, special::KIND_OF | special::SIZE_OF | special::ALIGN_OF | special::ROOM_OF | special::TYPE_KEY | special::TYPE_NAME | special::TYPE_NAME_LEN)) } else { None };
                 // Lowering finds the type there.
                 self.p.nodes[id as usize].a = self.c.tys.len() as u32;
                 self.p.nodes.push(Node { kind: K::Err, ..n });
                 self.c.tys.push(of.unwrap_or(ERR));
-                match op { special::ARRAY_LENGTH | special::KIND_OF | special::STEP => USIZE, special::COPY | special::DROPPED => UNIT, _ => of.unwrap_or(ERR) }
+                match op { special::ARRAY_LENGTH | special::KIND_OF | special::SIZE_OF | special::ALIGN_OF | special::ROOM_OF | special::TYPE_KEY | special::TYPE_NAME | special::TYPE_NAME_LEN | special::STEP => USIZE, special::COPY | special::DROPPED => UNIT, _ => of.unwrap_or(ERR) }
             }
             special::ADDRESS | special::EXTENT => USIZE,
             special::REFER | special::READ => { self.made.push(id); self.new_var(ANY) }
@@ -3320,7 +3349,7 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
             (b"std::process", b"exit") => (0, 1),
             (b"std::process", b"abort") => (0, 0),
             // The library has more of them.
-            (b"Vec" | b"String", b"clone_from" | b"default" | b"from_str" | b"from_iter" | b"into_iter" | b"extend" | b"eq" | b"ne" | b"cmp" | b"partial_cmp" | b"as_ref" | b"deref") => return None,
+            (b"Vec" | b"String", b"clone_from" | b"default" | b"from_str" | b"try_from" | b"from_iter" | b"into_iter" | b"extend" | b"eq" | b"ne" | b"cmp" | b"partial_cmp" | b"as_ref" | b"deref") => return None,
             (b"Vec" | b"String", _) if crate::instance::std_item(&format!("{}::{}", String::from_utf8_lossy(q), String::from_utf8_lossy(name))).is_some() => return None,
             (b"Vec" | b"String", _) if self.traits_with(name, false, s).iter().any(|t| !crate::is_std(t.0)) => return None,
             (b"Vec" | b"String", _) => {
@@ -3760,18 +3789,32 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
     }
 
     /// How many references does it consist of? None if that is not known yet.
-    fn depth(&self, mut t: Tv) -> Option<u32> {
+    fn depth(&self, mut t: Tv) -> Option<(u32, Tv)> {
         let mut n = 0;
         while let Some((_, to)) = self.pointee(t) { (t, n) = (to, n + 1) }
-        (!self.is_unknown(t)).then_some(n)
+        (!self.is_unknown(t)).then_some((n, t))
     }
     /// Take away the references that a `want` has not.
-    fn fewer(&mut self, id: u32, mut t: Tv, want: Tv, (target, to): (Kind, Tv)) -> Tv {
+    fn fewer(&mut self, id: u32, t: Tv, want: Tv, (target, to): (Kind, Tv)) -> Tv {
         if self.is_unknown(to) { return t }
         if !self.is_reference(to) { return self.shorter(id, t, target) }
-        if target == Kind::Ref && let (Some(want), Some(mut have)) = (self.depth(want), self.depth(t)) {
-            while have > want && let next = self.behind(t) && (next == REF_STR || self.tt.kind(next) == Some(Kind::Ref)) { self.star(id); (t, have) = (next, have - 1) }
-        }
+        let (Some((want, last)), Some((have, inner))) = (self.depth(want), self.depth(t)) else { return t };
+        // All of them, if what they lead to has to lead on.
+        let want = if self.led_to(inner).is_some() && !self.tt.fits_type(inner, last) { 1 } else { want };
+        let (mut to, mut all) = (t, self.tt.kind(t) == Some(Kind::RefMut));
+        for _ in want..have { to = self.behind(to); all &= self.tt.kind(to) == Some(Kind::RefMut) }
+        // A `&mut` that is behind a `&` cannot change anything.
+        if have <= want || target == Kind::RefMut && !all { return t }
+        for _ in want..have { self.star(id) }
+        if self.tt.kind(to) == Some(Kind::RefMut) { self.again(id, to, target) } else { to }
+    }
+    /// What is behind a `&mut` can only be borrowed again: this reference of the type `t`, as a `target`.
+    fn again(&mut self, id: u32, t: Tv, target: Kind) -> Tv {
+        let to = self.behind(t);
+        self.star(id);
+        let t = self.tt.def(target, to, 0);
+        self.wrap(id, K::Ref, t);
+        if target == Kind::RefMut { self.p.nodes[id as usize].op = PASS_MUT }
         t
     }
     /// A reference to references turns into one to what the last of them leads to.
@@ -3785,13 +3828,7 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
         }
         while let Some((_, next)) = self.pointee(t) && self.is_reference(next) { self.star(id); t = next }
         if all != self.res(self.c.tys[id as usize]) || self.tt.kind(t) != Some(Kind::RefMut) || self.node(id).kind != K::Deref { return t }
-        // What is behind a `&mut` can only be borrowed again.
-        let to = self.behind(t);
-        self.star(id);
-        let t = self.tt.def(target, to, 0);
-        self.wrap(id, K::Ref, t);
-        if target == Kind::RefMut { self.p.nodes[id as usize].op = PASS_MUT }
-        t
+        self.again(id, t, target)
     }
 
     /// Does a reference to a `t` turn into one to a `to`?
@@ -4652,7 +4689,7 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
 
     /// Require that a value of type `t`, no reference, can be written in this way.
     fn printable(&mut self, at: (u32, u32), t: Tv, f: &Spec) {
-        if self.is_open(t) { return self.waits.push((Wait::Print(*f), at, t)) }
+        if self.is_early(t) { return self.waits.push((Wait::Print(*f), at, t)) }
         if matches!(f.radix, b'e' | b'E') {
             if self.is_int(t) || self.is_float(t) || self.is_unknown(t) || self.operates(radix_trait(f.radix), "fmt", &[t]).is_some() { return }
             let m = format!("`{{:{}}}` is for numbers and what implements `std::fmt::{}`, and this is `{}`", f.radix as char, radix_trait(f.radix), self.show(t));
@@ -4671,11 +4708,6 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
                 format!("a `{}` cannot be printed; implement `std::fmt::Display` for it, or derive `Debug` and use `{{:?}}`", self.show(t))
             };
             return self.report("not-printable", at, m, None);
-        }
-        if t >= STRUCT && self.tt.any(&self.tt.vars, t, &|a| self.tt.as_struct(a).is_some_and(|s|
-            instance::is_std(s.sym) && self.sigs.name(s.sym) == "PhantomData" && s.args.iter().any(|a|
-                self.tt.any(&self.tt.vars, *a, &|u| self.tt.as_struct(u).is_some() || self.tt.kind(u) == Some(Kind::Fault))))) {
-            return self.report("unsupported", at, "cannot print the full Rust path of this PhantomData argument".into(), None);
         }
         if !self.tt.finds(t, Known::Debug) {
             let m = format!("a `{}` cannot be printed, because something in it does not derive `Debug`", self.show(t));
@@ -4723,7 +4755,7 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
         }
     }
     fn debugged(&mut self, at: (u32, u32), t: Tv) {
-        if self.is_open(t) { return self.waits.push((Wait::Debug, at, t)) }
+        if self.is_early(t) { return self.waits.push((Wait::Debug, at, t)) }
         if self.tt.finds(t, Known::Debug) { return }
         let m = format!("`{}` must derive `Debug` to be compared here, because a failure prints it", self.show(t));
         self.report("not-printable", at, m, None);

@@ -104,6 +104,8 @@ impl<'a> Parser<'a> {
 
     fn one_pattern(&mut self) -> u32 {
         let start = self.lx.start;
+        // As in `absolute`: no other name can begin so.
+        if self.lx.tok == T::PathSep && [&b"std::"[..], b"core::"].iter().any(|n| self.lx.ahead().starts_with(n)) { self.lx.next() }
         match self.lx.tok {
             T::Underscore => { self.lx.next(); self.pat_node(P::Wild, start, [0; 2], 0) }
             T::And | T::AndAnd => {

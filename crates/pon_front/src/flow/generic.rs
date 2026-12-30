@@ -29,7 +29,7 @@ pub(super) struct Signature { pub params: Vec<u32>, pub ret: Vec<u32>, types: (T
 
 /// Types of the library that only let go what they have when they go away: Rust says `#[may_dangle]` of what is in them.
 /// Every other one with an `impl Drop` may look at it.
-const LETS_GO: [&str; 4] = ["Box", "Rc", "VecDeque", "BTreeMap"];
+const LETS_GO: [&str; 5] = ["HashMap", "Box", "Rc", "VecDeque", "BTreeMap"];
 /// Those that look at it in Rust, but have no `impl Drop` here.
 const LATE: [&str; 10] = ["BTreeSetIntoIter", "Drain", "DrainText", "DequeDrain", "HashDrain", "HashSetDrain", "ArrayIter", "BTreeIntoIter", "BTreeIntoKeys", "BTreeIntoValues"];
 
@@ -145,7 +145,8 @@ impl<'s> Flow<'_, '_, 's> {
     /// The bounds that can be relied on here, and what names mean in them.
     fn relied_on(&mut self) -> Vec<(&'s [Bound], Scope)> { std::iter::once((self.tt.frame.bounds, self.scope_here())).chain(self.promises.clone()).collect() }
     fn promised_by(&mut self, ty: &Type, by: &'s TraitRef, n: &Scope) {
-        if self.tt.look_trait(&by.name, is_std(n.of)).is_none_or(is_std) { return }
+        // Of those of the library, only `Any` says something of this.
+        if self.tt.look_trait(&by.name, is_std(n.of)).is_none_or(|of| is_std(of) && self.tt.sigs.name(of) != "Any") { return }
         let found = self.tt.inside(n.of, n.env.clone(), |tt| { let this = tt.resolve_unsized(ty).ok()?; tt.trait_ref(this, by).ok() });
         let Some((is, _)) = found else { return };
         let outer = self.declared_here.replace((false, vec![]));
@@ -166,7 +167,9 @@ impl<'s> Flow<'_, '_, 's> {
         let Some(sig) = self.tt.trait_sig(is.of).filter(|_| depth < MAX_DEPTH) else { return };
         if !sig.supers.is_empty() && self.again(is, &runs, depth, seen) { return }
         let named = runs.split_off(is.args.len()).concat();
-        for (_, l) in sig.around.gen_.lasting.iter().filter(|l| l.0 == Type::Param(0)) {
+        // One that stands for a type with lifetimes of its own is there only where the `where` of that holds.
+        let family = crate::families::is_family(self.tt.sigs.name(is.of));
+        for (_, l) in sig.around.gen_.lasting.iter().filter(|l| l.0 == Type::Param(0) && !family) {
             let l = self.life(*l, &named);
             // Longer than any other is for ever.
             let l = if self.declared_here.iter().any(|d| d.1.iter().any(|k| k.1 == l)) { ALWAYS } else { l };
