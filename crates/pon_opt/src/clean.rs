@@ -1,6 +1,7 @@
 //! Dead code and control-flow cleanup.
 use crate::cfg::*;
 use crate::mem::{self, Checked, Index, Lent, Place, Slots, pointee};
+use pon_ir::BinOp;
 use pon_ssa::{Edge, Func, Op, Term, Value};
 use std::cell::Cell;
 
@@ -20,7 +21,18 @@ struct ControlScratch {
     empty: Vec<bool>,
 }
 
+#[derive(Default)]
+struct SoonScratch {
+    uses: Vec<u8>,
+    /// Where each value of the block stands.
+    at: Vec<u32>,
+    /// Behind which place each one goes, and from where.
+    moved: Vec<(u32, u32)>,
+    gone: Vec<bool>,
+}
+
 thread_local! {
+    static SOON: Cell<Option<Box<SoonScratch>>> = const { Cell::new(None) };
     static CONTROL: Cell<Option<Box<ControlScratch>>> = const { Cell::new(None) };
     static DEAD: Cell<Option<Box<DeadScratch>>> = const { Cell::new(None) };
 }
@@ -84,6 +96,58 @@ pub fn dead(f: &mut Func) {
         f.blocks[b].params = params.into_iter().filter(|v| s.live[v.0 as usize]).collect();
     }
     DEAD.set(Some(s));
+}
+
+/// Move the operations on two values that nothing else needs up to where the second one of them is made: from there on one
+/// register does for both. In `a || b || c || d` of conditions without branches, all four stand before the first `|`.
+pub fn soon(f: &mut Func) -> bool {
+    let candidate = |f: &Func, v: Value| match f.node(v).op {
+        Op::Bin { op: BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::And | BinOp::Or | BinOp::Xor, a, b, trap: false, .. } if a != b => Some((a, b)),
+        _ => None,
+    };
+    let mut s = SOON.take().unwrap_or_default();
+    s.uses.clear();
+    s.uses.resize(f.nodes.len(), 0u8);
+    s.at.clear();
+    s.at.resize(f.nodes.len(), NONE);
+    for bl in &f.blocks {
+        for &v in &bl.nodes { f.node(v).op.operands(&f.pool, |u| s.uses[u.0 as usize] = s.uses[u.0 as usize].saturating_add(1)) }
+        for_term(&bl.term, |u| s.uses[u.0 as usize] = s.uses[u.0 as usize].saturating_add(1));
+    }
+    let mut changed = false;
+    for b in 0..f.blocks.len() {
+        s.moved.clear();
+        for (i, &v) in f.blocks[b].nodes.iter().enumerate() {
+            s.at[v.0 as usize] = i as u32;
+            let Some((x, y)) = candidate(f, v) else { continue };
+            // Only what this block makes: the others are there for all of it.
+            let (p, q) = (s.at[x.0 as usize], s.at[y.0 as usize]);
+            if s.uses[x.0 as usize] != 1 || s.uses[y.0 as usize] != 1 || p == NONE || q == NONE { continue }
+            let to = p.max(q);
+            if to + 1 == i as u32 { continue }
+            s.at[v.0 as usize] = to;
+            s.moved.push((to, i as u32));
+        }
+        // Constants and what other blocks make have no place in the next one.
+        for &v in &f.blocks[b].nodes { s.at[v.0 as usize] = NONE }
+        if s.moved.is_empty() { continue }
+        changed = true;
+        // Those behind the same one stay in their order, and so behind what they use.
+        s.moved.sort_unstable();
+        let nodes = std::mem::take(&mut f.blocks[b].nodes);
+        let mut out = Vec::with_capacity(nodes.len());
+        s.gone.clear();
+        s.gone.resize(nodes.len(), false);
+        for m in &s.moved { s.gone[m.1 as usize] = true }
+        let mut next = 0;
+        for (i, &v) in nodes.iter().enumerate() {
+            if !s.gone[i] { out.push(v) }
+            while let Some(m) = s.moved.get(next) && m.0 == i as u32 { out.push(nodes[m.1 as usize]); next += 1; }
+        }
+        f.blocks[b].nodes = out;
+    }
+    SOON.set(Some(s));
+    changed
 }
 
 /// Remove writes that a later one in the same block covers, before anything can

@@ -1,5 +1,4 @@
-//! The files that a program consists of, besides the one that is given: what stands on the disk, read again only if it
-//! may have changed.
+//! Read the main file each time. For the other files of a program, read again only what may have changed.
 //!
 //! For each file and folder that was asked for, one `stat` in each round tells whether it is as it was. An unchanged time is only
 //! believed if the last change was long before we read: a second change in the same tick of the clock of a file system would not show.
@@ -126,6 +125,72 @@ impl Files for Disk {
     }
 }
 
+/// Read the main file from the caller's open handle. On Unix the background process has that handle,
+/// but only the caller reopens a name (it may have different access rights).
+pub fn source(path: &Path, file: &std::fs::File) -> io::Result<Vec<u8>> {
+    retry(path, file, read_bytes)
+}
+
+fn retry(path: &Path, file: &std::fs::File, mut read: impl FnMut(&std::fs::File, u64) -> io::Result<Vec<u8>>) -> io::Result<Vec<u8>> {
+    let (mut bytes, mut same) = read_once(path, file, &mut read)?;
+    for _ in 0..TRIES {
+        if same { break }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+        (bytes, same) = read_once(path, &std::fs::File::open(path)?, &mut read)?;
+    }
+    // Even a writer that never stops cannot hold up the command. Only the bytes go to the engine.
+    Ok(bytes)
+}
+
+/// One stat before reading (also for the capacity, as in File::read_to_end), one afterwards.
+/// The second looks up the name, checking the identity and the times together.
+fn read_once(path: &Path, file: &std::fs::File, read: impl FnOnce(&std::fs::File, u64) -> io::Result<Vec<u8>>) -> io::Result<(Vec<u8>, bool)> {
+    let before = opened(file)?;
+    let bytes = read(file, before.size)?;
+    let same = bytes.len() as u64 == before.size && named(path).is_ok_and(|after| before == after);
+    Ok((bytes, same))
+}
+
+fn read_bytes(file: &std::fs::File, size: u64) -> io::Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    bytes.try_reserve((size as usize).saturating_add(1)).map_err(io::Error::other)?;
+    // Use the ordinary Read loop without File's second lookup of the size.
+    file.take(u64::MAX).read_to_end(&mut bytes)?;
+    Ok(bytes)
+}
+
+#[cfg(unix)]
+fn opened(file: &std::fs::File) -> io::Result<Stamp> { file.metadata().map(|m| Stamp::of(&m)) }
+#[cfg(unix)]
+fn named(path: &Path) -> io::Result<Stamp> { std::fs::metadata(path).map(|m| Stamp::of(&m)) }
+
+#[cfg(windows)]
+fn opened(file: &std::fs::File) -> io::Result<Stamp> {
+    use std::os::windows::io::{AsRawHandle, RawHandle};
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetFileInformationByHandle(file: RawHandle, info: *mut u32) -> i32;
+    }
+    // BY_HANDLE_FILE_INFORMATION consists of 13 DWORDs, including three pairs for FILETIMEs.
+    let mut info = [0u32; 13];
+    // SAFETY: the handle stays open and the output has the size and alignment of that structure.
+    if unsafe { GetFileInformationByHandle(file.as_raw_handle(), info.as_mut_ptr()) } == 0 { return Err(io::Error::last_os_error()) }
+    let pair = |hi: usize, lo: usize| (info[hi] as u64) << 32 | info[lo] as u64;
+    let modified = pair(6, 5) as i128 * 100;
+    Ok(Stamp { dev: info[7] as u64, ino: pair(11, 12), size: pair(8, 9), modified, changed: modified })
+}
+#[cfg(windows)]
+fn named(path: &Path) -> io::Result<Stamp> {
+    // Keep the default sharing flags so that the check cannot block another write or rename.
+    opened(&std::fs::File::open(path)?)
+}
+
+#[cfg(unix)]
+pub fn background(path: &Path, file: &std::fs::File) -> io::Result<Option<Vec<u8>>> {
+    let (bytes, same) = read_once(path, file, read_bytes)?;
+    Ok(same.then_some(bytes))
+}
+
 /// All of a file at one time: not half of an old and half of a new one.
 fn read(path: &Path) -> io::Result<(Stamp, bool, Vec<u8>)> {
     for _ in 0..TRIES {
@@ -142,6 +207,53 @@ fn read(path: &Path) -> io::Result<(Stamp, bool, Vec<u8>)> {
         std::thread::sleep(std::time::Duration::from_millis(1));
     }
     Err(io::Error::other("the file changes all the time"))
+}
+
+/// Force a write between two reads, without depending on either thread being faster.
+#[test]
+fn source_beside_a_writer() {
+    use std::fs::{self, File};
+    use std::io::Write;
+    let path = std::env::temp_dir().join(format!("pon_source_{}.rs", std::process::id()));
+    fs::write(&path, "old text").unwrap();
+    let file = File::open(&path).unwrap();
+    let mut calls = 0;
+    let result = retry(&path, &file, |mut f, size| {
+        calls += 1;
+        if calls != 1 { return read_bytes(f, size) }
+        let mut bytes = vec![0; 4];
+        f.read_exact(&mut bytes)?;
+        std::thread::scope(|s| {
+            s.spawn(|| {
+                let mut w = File::create(&path).unwrap();
+                w.write_all(b"new ").unwrap();
+                w.write_all(b"body").unwrap();
+                // Even on a slow file system clock the same-size change must be visible.
+                w.set_modified(UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000)).unwrap();
+            });
+        });
+        f.read_to_end(&mut bytes)?;
+        assert_eq!(bytes, b"old body");
+        Ok(bytes)
+    }).unwrap();
+    assert_eq!(result, b"new body");
+    assert_eq!(calls, 2);
+    // Replacing the name after opening must also send the reader back to the new file.
+    let other = path.with_extension("new");
+    fs::write(&other, "new name").unwrap();
+    fs::rename(&other, &path).unwrap();
+    io::Seek::rewind(&mut &file).unwrap();
+    assert_eq!(source(&path, &file).unwrap(), b"new name");
+    let mut attempts = 0;
+    let last = retry(&path, &File::open(&path).unwrap(), |f, size| {
+        attempts += 1;
+        let bytes = read_bytes(f, size)?;
+        File::options().append(true).open(&path)?.write_all(b"!")?;
+        Ok(bytes)
+    }).unwrap();
+    assert_eq!(attempts, TRIES + 1);
+    assert_eq!(last, format!("new name{}", "!".repeat(TRIES)).as_bytes());
+    fs::remove_file(path).unwrap();
 }
 
 #[cfg(all(test, unix))]

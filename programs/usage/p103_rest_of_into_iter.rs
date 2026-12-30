@@ -1,0 +1,1 @@
+fn main() { let mut i = vec!["a".to_string(), "b".into(), "c".into()].into_iter(); i.next(); println!("{:?}", i.as_slice()); i.as_mut_slice()[0].push('!'); println!("{:?} {}", i.next(), i.as_slice().len()); let mut a = [3, 1, 2].into_iter(); a.next_back(); a.as_mut_slice().sort(); println!("{:?} {a:?}", a.as_slice()); println!("{}", vec![(), ()].into_iter().as_slice().len()); }

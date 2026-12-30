@@ -164,7 +164,8 @@ instantly after an edit.
   Every program that ends normally must have freed everything.
 - **Constants.** What a constant expression shows by itself (numbers, tables, other constants) is found by looking at its syntax tree
   (`consts.rs`). All else is run: the expression is checked and lowered like the body of a function, and `run.rs` interprets the IR, with the
-  same limits as rustc (128 calls deep, 2,000,000 turns), so there is one meaning of the code and not two. `fixed.rs` says what a `const fn`
+  same limits as rustc (128 calls deep, 2,000,000 turns), so there is one meaning of the code and not two. Any number of
+  constants may lead to each other, in whatever order they stand; rustc stops at 128 of them where each stands before the one it needs. `fixed.rs` says what a `const fn`
   may do, which rustc has a list of too. A constant in a trait, or in an `impl` with type parameters, is a function without parameters to
   everything that looks for implementations, defaults and bounds; its value is found for each choice of types when a copy of a generic
   function needs it, and an `assert!` that fails there is an error of compilation. A `static` is read through a `&` that points to its table,
@@ -241,6 +242,12 @@ error. Arrays are Copy when their elements are.
 A type or constant is declared like a function: it has a name and a `SymId`, and the driver compares its
 declaration with the one before. A function depends on every declaration it mentions, directly or through
 others, so editing a struct redoes exactly the functions that use it.
+
+In a program where thousands of types refer to each other, one leads to all of them. So a function completes a type that
+stands only behind a vector, box or reference when it does something with a value of it (`Types::touch`), and what holds for all
+types that one leads to is found out once per file (`Sigs::leads_to`, `Flow::facts`). If a type is asked about that was not completed,
+the function is done again with all of them completed (`as_needed`): slow, but never wrong. An edit finds the functions
+through `leading`.
 
 ## Stage 4d: generics, traits, closures and the library in Pon
 
@@ -359,6 +366,10 @@ A background process per user keeps, per file: item texts, signatures, callees a
 compiled code. After an edit it scans the file, redoes functions whose text or callee
 signatures changed, lays the program out again and runs it from memory. `--no-daemon`
 does the same work from nothing and must give identical results.
+The main file is read each time. Its name must still lead to the same file, of the same size and with the same
+times as before the read. If that changed, the command reopens the file after a short pause, up to three times.
+Only the text that was read goes into the engine. On Unix a change during the background read sends the work
+back to the caller, who has the rights to reopen the file.
 An instance made for a closure does not depend on the text around it (its key says which function the closure stands
 in, and its number there), so it is kept through edits of that function as long as that number and the types it captures stay. The closure's own
 code is made again with the function, and release code that contains it is redone if it came out different.
@@ -424,7 +435,11 @@ from a constant, while the Rust and C files start from the number of arguments);
   use at the same time. Its work is limited, so that huge functions stay fast to compile.
 - **`bytes`**: a number put together from bytes in memory, or taken apart into them (`from_le_bytes`, or by hand), is one wide load or
   store. Loops of a few turns that write into a slot are unrolled for it, as those that read are.
-- **`group`** runs last, with `--release` only: simple loops over arrays work on 16 bytes at a time
+- **`among`**: a condition made of several tests of one number (`matches!(c, 'a'..='z' | 'A'..='Z' | '_')`) gets fewer of them: one range
+  for neighbours, one test for two sets that differ in one bit, and on x86-64 a look into a word of 64 bits for many that are close together.
+  There also `r < 8 && c < 8` becomes a test of `r | c`; ARM64 has an instruction that compares and joins (`ccmp`), so each keeps its own.
+- **`soon`**: two values that only one operation needs are combined as soon as both are there, which frees a register.
+- **`group`** runs last, with `--release` only: simple loops over arrays work on 16 or 32 bytes at a time
   (`Op::Packet`), sums of `u32` into 64 bits on 128 bytes, and sums of decimals are unrolled in their order, so that every bit stays the same.
 - **Back end:** instruction selection, then a register allocator with live-range
   eviction and copy hints. Allocation quality is the largest single gain.
@@ -545,9 +560,16 @@ One case where rustc itself differs between machines:
 
 Windows 10 and newer on x86-64 (`x86_64-pc-windows-msvc`) has all of the library that the other systems have. Programs for it can be
 written on any computer, with the same bytes.
-- Pon itself works there without a background process (`background_windows.rs`): each command does its work alone.
+- The background process is found at a named pipe (`place_windows.rs`), whose name has the user, the rights of the process (one of an
+  administrator is another one), PON_SOCKET_DIR and the build of the compiler in it. Windows gives a name to one process and takes it
+  back when that ends, so there is no file that could be left behind. Only the user may open it, and both ends look who is at the other one.
+  The command sends the text of the file along. A program is started by the command itself, tests by the background process, in the folder and with the
+  variables of the command (`daemon_windows.rs`). It has a console that nobody sees, for what tests start. It leaves the job of the command, and is not
+  started if that is forbidden and the job may wait for it. It cannot run from a copy of `pon.exe` without looking like malware, so it keeps that file in use.
 - `pon run` and `pon test` write the program as a file into a new folder in the one for temporary files, start it and remove it
-  (`pon_link/src/image_windows.rs`). A job ends all of them if Pon is ended. `pon test` builds the number of a pipe into the program, to
+  (`pon_link/src/image_windows.rs`). A job ends all of them if Pon is ended. Every `pon test` has a folder of its own, where the command
+  that asks has its temporary files. Those of a killed Pon are removed by a later background process; it knows them by a number at the end of
+  the name and touches nothing else. `pon test` builds the number of a pipe into the program, to
   which a panic writes its message once more. `sys_windows.rs` waits for pipes and processes as the queue of the other systems does.
 - The library has its own files there: `windows.pon` for the rules of paths and how things look, `sys_windows.pon` for the calls. Texts of the
   system are UTF-16; an `OsString` keeps them as UTF-8 in which half of a pair may stand alone, as Rust does.

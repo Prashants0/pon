@@ -59,7 +59,6 @@ type Bad = (&'static str, (u32, u32), String);
 pub fn value(tt: &mut Types, text: &str, ty: Tv, of: (&str, SymId)) -> Result<u64, (Vec<Diag>, Trouble)> { value_in(tt, text, ty, of, false) }
 fn value_in(tt: &mut Types, text: &str, ty: Tv, (owner, of): (&str, SymId), length: bool) -> Result<u64, (Vec<Diag>, Trouble)> {
     if of != NOBODY && let Some(w) = tt.sigs.known_worth(of) {
-        if tt.is_too_deep_with(w.levels) || !tt.sigs.has_room_for(&w) { return Err((vec![], Trouble::Blocked)) }
         tt.used_too(&w.uses);
         return Ok(tt.keep_tree(ty, &w.is));
     }
@@ -68,9 +67,9 @@ fn value_in(tt: &mut Types, text: &str, ty: Tv, (owner, of): (&str, SymId), leng
     let home = std::mem::replace(&mut tt.home, home);
     let r = if of == NOBODY { value_here(tt, text, ty, (owner, of)) } else {
         // It is kept for all others that need it, with everything that it depends on.
-        let (((r, uses), levels), values) = crate::instance::values_of(|| tt.levels_of(|tt| tt.apart(|tt| value_here(tt, text, ty, (owner, of)))));
+        let ((r, uses), missed) = crate::types::missed_in(|| tt.apart(|tt| value_here(tt, text, ty, (owner, of))));
         tt.used_too(&uses);
-        r.map(|is| { tt.sigs.keep_worth(of, Worth { is: is.clone(), uses, levels, values }); is })
+        r.map(|is| { if !missed { tt.sigs.keep_worth(of, Worth { is: is.clone(), uses }) } is })
     };
     tt.home = home;
     r.map(|v| tt.keep_tree(ty, &v))
@@ -79,6 +78,7 @@ fn value_here(tt: &mut Types, text: &str, ty: Tv, (owner, of): (&str, SymId)) ->
     let mut p = Parser::new(text, Some(owner).filter(|o| !o.is_empty()));
     p.lx.marked = tt.sigs.marked;
     p.scope.mods = tt.modules();
+    p.lx.made = tt.home == NOWHERE;
     let e = p.only_expr();
     if p.fatal { return Err((p.diags, Trouble::Blocked)) }
     let outer = std::mem::replace(&mut tt.blocked, false);
@@ -103,7 +103,10 @@ fn value_here(tt: &mut Types, text: &str, ty: Tv, (owner, of): (&str, SymId)) ->
 fn found(tt: &mut Types, p: &Parser, checked: &Checked, (e, ty): (u32, Tv), text: &str, (owner, of): (&str, SymId)) -> Result<Arc<Tree>, (Vec<Diag>, Trouble)> {
     let typed = Typed { tys: &checked.tys, vars: &checked.vars, tt, wraps: None };
     let bad = |(code, at, msg): Bad| (vec![diag(code, at.0, at.1, msg)], Trouble::Blocked);
-    if of != NOBODY && typed.tt.holds_cell(typed.vars, ty) { typed.tt.sigs.keep_cell(of, shows_cell(p, typed, e)) }
+    if of != NOBODY && typed.tt.holds_cell(typed.vars, ty) {
+        let (shows, missed) = crate::types::missed_in(|| shows_cell(p, typed, e));
+        if !missed { typed.tt.sigs.keep_cell(of, shows) }
+    }
     let found = eval_or_tree(p, typed, e, ty);
     match found {
         Ok(v) => Ok(v),
@@ -163,6 +166,7 @@ pub fn builtin(t: Tv, name: &[u8]) -> Option<u64> {
         };
         return Some(v.to_bits() as u64);
     }
+    if t == CHAR { return match name { b"MAX" => Some(char::MAX as u64), b"MIN" => Some(0), b"REPLACEMENT_CHARACTER" => Some(char::REPLACEMENT_CHARACTER as u64), _ => None } }
     if !is_int_ty(t) || is_128_ty(t) { return None }
     let (max, signed) = limit(t);
     match name { b"MAX" => Some(max), b"MIN" => Some(if signed { max + 1 } else { 0 }), _ => None }
@@ -174,7 +178,7 @@ pub fn of_f64(name: &[u8]) -> Option<f64> {
     Some(match name {
         b"PI" => PI, b"TAU" => TAU, b"E" => E, b"SQRT_2" => SQRT_2, b"LN_2" => LN_2, b"LN_10" => LN_10, b"LOG2_E" => LOG2_E, b"LOG2_10" => LOG2_10, b"LOG10_E" => LOG10_E, b"LOG10_2" => LOG10_2,
         b"FRAC_PI_2" => FRAC_PI_2, b"FRAC_PI_3" => FRAC_PI_3, b"FRAC_PI_4" => FRAC_PI_4, b"FRAC_PI_6" => FRAC_PI_6, b"FRAC_PI_8" => FRAC_PI_8,
-        b"FRAC_1_PI" => FRAC_1_PI, b"FRAC_2_PI" => FRAC_2_PI, b"FRAC_1_SQRT_2" => FRAC_1_SQRT_2, b"FRAC_2_SQRT_PI" => FRAC_2_SQRT_PI,
+        b"FRAC_1_PI" => FRAC_1_PI, b"FRAC_2_PI" => FRAC_2_PI, b"FRAC_1_SQRT_2" => FRAC_1_SQRT_2, b"FRAC_2_SQRT_PI" => FRAC_2_SQRT_PI, b"GOLDEN_RATIO" => 1.618033988749894848204586834365638118, b"EULER_GAMMA" => 0.577215664901532860606512090082402431,
         _ => return None,
     })
 }
@@ -185,7 +189,7 @@ pub fn of_f32(name: &[u8]) -> Option<f32> {
     Some(match name {
         b"PI" => PI, b"TAU" => TAU, b"E" => E, b"SQRT_2" => SQRT_2, b"LN_2" => LN_2, b"LN_10" => LN_10, b"LOG2_E" => LOG2_E, b"LOG2_10" => LOG2_10, b"LOG10_E" => LOG10_E, b"LOG10_2" => LOG10_2,
         b"FRAC_PI_2" => FRAC_PI_2, b"FRAC_PI_3" => FRAC_PI_3, b"FRAC_PI_4" => FRAC_PI_4, b"FRAC_PI_6" => FRAC_PI_6, b"FRAC_PI_8" => FRAC_PI_8,
-        b"FRAC_1_PI" => FRAC_1_PI, b"FRAC_2_PI" => FRAC_2_PI, b"FRAC_1_SQRT_2" => FRAC_1_SQRT_2, b"FRAC_2_SQRT_PI" => FRAC_2_SQRT_PI,
+        b"FRAC_1_PI" => FRAC_1_PI, b"FRAC_2_PI" => FRAC_2_PI, b"FRAC_1_SQRT_2" => FRAC_1_SQRT_2, b"FRAC_2_SQRT_PI" => FRAC_2_SQRT_PI, b"GOLDEN_RATIO" => 1.618033988749894848204586834365638118, b"EULER_GAMMA" => 0.577215664901532860606512090082402431,
         _ => return None,
     })
 }
@@ -320,6 +324,8 @@ pub fn lasts(p: &Parser, c: Typed, id: u32, sure: u32) -> bool {
     let is_open = |m: &Node| (m.kind == K::Long || m.kind == K::Number && m.op == 1) && m.start >= n.start && m.end <= n.end;
     may_last(p, c, id, sure) && !shows_cell(p, c, id) && (sure > 0 || tree(p, c, id).is_ok() || p.nodes.iter().any(is_open))
 }
+/// For `sure`: is it only about what Rust does? That knows more kinds of values that last.
+pub const IN_RUST: u32 = 1;
 /// `sure` is 0 outside of a constant. Before it there may be calls, all of a `const fn`, and other statements.
 fn may_last(p: &Parser, c: Typed, id: u32, sure: u32) -> bool {
     let n = p.nodes[id as usize];
@@ -328,6 +334,7 @@ fn may_last(p: &Parser, c: Typed, id: u32, sure: u32) -> bool {
     if matches!(n.kind, K::Struct | K::Variant) && c.tt.as_struct(c.ty(id)).is_some_and(|s| s.marked()) { return false }
     let all = |a: u32, count: u32| (a..a + count).all(|i| may(p.extra[i as usize]));
     match n.kind {
+        K::Bool if n.op != 0 => false,
         K::Table | K::Long | K::Lit | K::Float | K::Bool | K::Char | K::Str | K::Const | K::Number | K::Nothing | K::Unit => true,
         K::Tuple | K::Variant => all(n.a, n.b),
         K::Array => n.op != VEC && all(n.a, n.b),
@@ -363,6 +370,9 @@ fn may_last(p: &Parser, c: Typed, id: u32, sure: u32) -> bool {
             from.retain(|v| *v == NONE || !leaves(p, c, *v));
             from.len() == 1 && from[0] != NONE && may(from[0])
         }
+        K::Closure if sure == IN_RUST => c.tt.as_struct(c.ty(id)).is_some_and(|s| s.count == 0),
+        K::Point if sure == IN_RUST => may(n.a),
+        K::Call if sure == IN_RUST && crate::is_std(SymId(n.a)) && c.tt.sigs.name(SymId(n.a)).starts_with("range") => all(n.b, n.c),
         K::Call | K::Method if n.start < sure => {
             let t = c.ty(id);
             !c.tt.owns(c.vars, t) && !c.tt.holds_cell(c.vars, t) && (n.kind == K::Call || may(n.a)) && all(n.b, n.c)
@@ -459,10 +469,6 @@ pub fn eval128(p: &Parser, c: Typed, id: u32) -> Result<u128, Bad> {
     let at = (n.start, n.end);
     let t = c.ty(id);
     let ty = scalar(t);
-    let fits = |r: i128, what: &str| {
-        let v = mask(t, r as u64);
-        if wide(ty, v) == r { Ok(v as u128) } else { c.cut(v as u128, ("constant-overflow", at, format!("{what} overflows `{}`", crate::item::prim_name(t)))) }
-    };
     Ok(match n.kind {
         K::Lit => {
             let v = p.lit_value(n);
@@ -470,22 +476,9 @@ pub fn eval128(p: &Parser, c: Typed, id: u32) -> Result<u128, Bad> {
         }
         K::Number if n.op == 0 => (n.a as u64 | (n.b as u64) << 32) as u128,
         K::Float | K::Const => p.lit_value(n),
+        K::Bool if n.op != 0 => return Err(unfit(n)),
         K::Bool | K::Char => n.a as u128,
-        K::Not => {
-            let v = !eval128(p, c, n.a)?;
-            if is_128_ty(t) { v } else { mask(t, v as u64) as u128 }
-        }
-        K::Neg => {
-            let v = eval128(p, c, n.a)?;
-            if t == F64 { return Ok((v as u64 ^ 1 << 63) as u128) }
-            if t == F32 { return Ok((v as u64 ^ 1 << 31) as u128) }
-            if t == I128 {
-                if p.nodes[n.a as usize].kind == K::Lit { return Ok(v.wrapping_neg()) }
-                return if v == 1 << 127 { c.cut(v, ("constant-overflow", at, "this negation overflows `i128`".into())) } else { Ok(v.wrapping_neg()) };
-            }
-            // For a literal, the sign belongs to the number.
-            if p.nodes[n.a as usize].kind == K::Lit { mask(t, (v as u64).wrapping_neg()) as u128 } else { fits(-wide(ty, v as u64), "this negation")? }
-        }
+        K::Not | K::Neg => unary(p, c, id, eval128(p, c, n.a)?)?,
         K::Bin => {
             // A long chain leans left, so walk that side in a loop.
             let mut spine = vec![];
@@ -538,12 +531,27 @@ fn part(p: &Parser, c: Typed, id: u32, runs: bool) -> Result<u128, Bad> {
 }
 fn never_runs(bad: Bad, runs: bool) -> Bad { if runs { bad } else { ("unsupported", bad.1, format!("{}, in a part that never runs; leave it out", bad.2)) } }
 
+/// The `!` or `-` at `id`, given its operand.
+pub fn unary(p: &Parser, c: Typed, id: u32, v: u128) -> Result<u128, Bad> {
+    let (n, t) = (p.nodes[id as usize], c.ty(id));
+    if n.kind == K::Not { return Ok(if is_128_ty(t) { !v } else { mask(t, !v as u64) as u128 }) }
+    if t == F64 { return Ok((v as u64 ^ 1 << 63) as u128) }
+    if t == F32 { return Ok((v as u64 ^ 1 << 31) as u128) }
+    let (least, back) = if is_128_ty(t) { (1 << 127, v.wrapping_neg()) } else { (mask(t, 1 << (scalar(t).bits() - 1)) as u128, mask(t, (v as u64).wrapping_neg()) as u128) };
+    // For a literal, the sign belongs to the number.
+    if v != least || p.nodes[n.a as usize].kind == K::Lit { return Ok(back) }
+    c.cut(back, ("constant-overflow", (n.start, n.end), format!("this negation overflows `{}`", crate::item::prim_name(t))))
+}
+
 /// The operation at `id`, given its left operand.
 fn binary(p: &Parser, c: Typed, id: u32, l: u128) -> Result<u128, Bad> {
     let n = p.nodes[id as usize];
+    if c.ty(n.a) >= STRUCT { return Err(unfit(n)) }
+    of_two(c, n, l, eval128(p, c, n.b)?)
+}
+/// The operation `n`, given both operands.
+pub fn of_two(c: Typed, n: Node, l: u128, r: u128) -> Result<u128, Bad> {
     let t = c.ty(n.a);
-    if t >= STRUCT { return Err(("unsupported", (n.start, n.end), NOT_IN_CONST.into())) }
-    let r = eval128(p, c, n.b)?;
     let bad = |m: String| Err(("constant-overflow", (n.start, n.end), m));
     if t == F64 {
         let (a, b) = (f64::from_bits(l as u64), f64::from_bits(r as u64));
@@ -631,7 +639,7 @@ fn holds(op: u8, o: Option<Ordering>) -> u64 {
     }) as u64
 }
 
-fn cast128(from: Tv, to: Tv, v: u128) -> u128 {
+pub fn cast128(from: Tv, to: Tv, v: u128) -> u128 {
     if is_128_ty(from) || is_128_ty(to) {
         if is_128_ty(from) && is_128_ty(to) { return v }
         if is_128_ty(from) {

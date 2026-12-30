@@ -234,7 +234,7 @@ ok | mod a{pub const N:usize=2; pub mod b{pub type N=i32;}} use a::N; use a::b::
 ok | mod a{pub fn T()->i32{1}} fn main(){let T=5; use a::*; println!("{}",T);}
 ok | mod a{pub struct S; pub fn T()->i32{1}} fn main(){let x=3; {use a::T as x; println!("{}",x())}}
 ok | mod a{pub struct S(pub i32);} struct S(i32,i32); fn main(){use a::S; struct Q(S); let q=Q(S(4)); println!("{}",q.0.0)}
-unknown-name | fn g(){trait T{fn f(&self){}} impl T for i32{}} fn main(){g();1i32.f()}
+unknown-method | fn g(){trait T{fn f(&self){}} impl T for i32{}} fn main(){g();1i32.f()}
 unknown-method | mod m{pub fn g(){trait T{fn f(&self){}} impl T for i32{}} pub fn h(){1i32.f()}} fn main(){m::g();m::h()}
 private | mod a{pub struct S;impl S{const N:usize=2;}} type A=a::S; struct T([i32;A::N]); fn main(){}
 private | mod a{pub struct S;impl S{const N:usize=2;}} struct T([i32;<a::S>::N]); fn main(){}
@@ -450,7 +450,7 @@ ok | mod a{pub trait T{fn t(&self)->i32{1}} pub enum E{A,B} pub struct S; pub st
 ok | mod a{pub trait T{fn t(&self)->i32{1}} pub enum E{A,B} pub struct S; pub struct R{pub x:i32} pub type L=E; pub type Q=S; pub const C:i32=1; pub fn f()->i32{1} pub mod m{pub fn g()->i32{5}} pub fn m()->i32{7}} use std::fmt::Write::{self as _}; fn main(){let mut s=String::new(); s.write_str("a").unwrap(); println!("{}",s)}
 unknown-path | mod a{pub trait T{fn t(&self)->i32{1}} pub enum E{A,B} pub struct S; pub struct R{pub x:i32} pub type L=E; pub type Q=S; pub const C:i32=1; pub fn f()->i32{1} pub mod m{pub fn g()->i32{5}} pub fn m()->i32{7}} use std::collections::HashMap::{self}; fn main(){println!("1")}
 ok | mod a{pub trait T{fn t(&self)->i32{1}} pub enum E{A,B} pub struct S; pub struct R{pub x:i32} pub type L=E; pub type Q=S; pub const C:i32=1; pub fn f()->i32{1} pub mod m{pub fn g()->i32{5}} pub fn m()->i32{7}} use std::fmt::{self}; fn main(){let e:fmt::Result=Ok(()); println!("{:?}",e)}
-rust unknown-path | mod a{pub trait T{fn t(&self)->i32{1}} pub enum E{A,B} pub struct S; pub struct R{pub x:i32} pub type L=E; pub type Q=S; pub const C:i32=1; pub fn f()->i32{1} pub mod m{pub fn g()->i32{5}} pub fn m()->i32{7}} use std::i32::{self}; fn main(){println!("{}",i32::MAX)}
+ok | mod a{pub trait T{fn t(&self)->i32{1}} pub enum E{A,B} pub struct S; pub struct R{pub x:i32} pub type L=E; pub type Q=S; pub const C:i32=1; pub fn f()->i32{1} pub mod m{pub fn g()->i32{5}} pub fn m()->i32{7}} use std::i32::{self}; fn main(){println!("{}",i32::MAX)}
 unknown-path | mod a{pub trait T{fn t(&self)->i32{1}} pub enum E{A,B} pub struct S; pub struct R{pub x:i32} pub type L=E; pub type Q=S; pub const C:i32=1; pub fn f()->i32{1} pub mod m{pub fn g()->i32{5}} pub fn m()->i32{7}} use std::mem::swap::{self}; fn main(){println!("1")}
 ok | mod a{pub trait T{fn t(&self)->i32{1}} pub enum E{A,B} pub struct S; pub struct R{pub x:i32} pub type L=E; pub type Q=S; pub const C:i32=1; pub fn f()->i32{1} pub mod m{pub fn g()->i32{5}} pub fn m()->i32{7}} use std::vec::{self}; fn main(){let v=vec![1]; println!("{:?}",v)}
 ok | mod a{pub trait T{fn t(&self)->i32{1}} pub enum E{A,B} pub struct S; pub struct R{pub x:i32} pub type L=E; pub type Q=S; pub const C:i32=1; pub fn f()->i32{1} pub mod m{pub fn g()->i32{5}} pub fn m()->i32{7}} fn main(){use a::m::{self}; fn m()->i32{3} println!("{} {}",m(),m::g())}
@@ -471,7 +471,7 @@ ambiguous | mod a{pub fn f()->i32{1}}fn f()->i32{2}fn main(){use a::*;{use f as 
 ambiguous | mod a{pub fn f()->i32{1}}fn f()->i32{2}fn main(){use a::*;{use f;println!("{}",f())}}
 ambiguous | mod a{pub fn f()->i32{1}}fn main(){fn f()->i32{2}{use a::*;use f as g;println!("{}",g())}}
 ok | mod a{pub fn f()->i32{1}}fn main(){fn f()->i32{2} use a::*;use f as g;println!("{}",g())}
-rust unsupported | mod a{pub fn f()->i32{1}}fn f()->i32{2} fn main(){fn f()->i32{3} use a::*;use f as g;println!("{}",g())}
+ok | mod a{pub fn f()->i32{1}}fn f()->i32{2} fn main(){fn f()->i32{3} use a::*;use f as g;println!("{}",g())}
 ambiguous | mod a{pub struct S;}struct S;fn main(){use a::*;use S as g;let _=g;}
 ambiguous | mod a{pub struct S;}struct S;fn main(){use a::*;use S;let _=S;}
 ambiguous | mod a{pub struct S;}struct S;fn main(){use a::*;use S;let _=S;println!("1")}
@@ -522,10 +522,10 @@ ok | mod o { #[derive(Clone, Copy)] pub enum H { V, W } #[derive(Clone)] pub str
 ambiguous | mod o { #[derive(Clone, Copy)] pub enum H { V, W } #[derive(Clone)] pub struct S; pub fn f() -> i32 { 1 } } use o::*; #[derive(Clone, Copy)] enum H { V, Z } use H as L; fn main(){ let _=L::V; println!("ok") }
 ambiguous | mod o { #[derive(Clone, Copy)] pub enum H { V, W } #[derive(Clone)] pub struct S; pub fn f() -> i32 { 1 } } use o::H; fn main(){ #[derive(Clone, Copy)] enum H { V, Z } use H::V; let _=V; println!("ok") }
 ambiguous | mod o { #[derive(Clone, Copy)] pub enum H { V, W } #[derive(Clone)] pub struct S; pub fn f() -> i32 { 1 } } use o::*; fn main(){ #[derive(Clone, Copy)] enum H { V, Z } use H::V; let _=V; println!("ok") }
-unsupported | enum H { A } fn main(){ #[derive(Clone, Copy)] enum H { V, Z } use H::V; let _=V; println!("ok") }
-rust unsupported | enum H { A } fn main(){ enum H { V, Z } use H::V; let _=V; println!("ok") }
-unsupported | #[derive(Clone, Copy)] enum H { A } fn main(){ #[derive(Clone, Copy)] enum H { V, Z } use H::V; let _=V; println!("ok") }
-rust unsupported | #[derive(Clone, Copy)] enum H { A } fn main(){ enum H { V, Z } use H::V; let _=V; println!("ok") }
+ambiguous | enum H { A } fn main(){ #[derive(Clone, Copy)] enum H { V, Z } use H::V; let _=V; println!("ok") }
+ok | enum H { A } fn main(){ enum H { V, Z } use H::V; let _=V; println!("ok") }
+ambiguous | #[derive(Clone, Copy)] enum H { A } fn main(){ #[derive(Clone, Copy)] enum H { V, Z } use H::V; let _=V; println!("ok") }
+ok | #[derive(Clone, Copy)] enum H { A } fn main(){ enum H { V, Z } use H::V; let _=V; println!("ok") }
 reserved-name | #[derive(Clone, Copy)] enum Option { V } use Option::V; fn main(){ let _=V; println!("ok") }
 reserved-name | #[derive(Clone, Copy)] enum Option { V } fn main(){ use Option::V; let _=V; println!("ok") }
 rust reserved-name | enum Option { V } use Option::V; fn main(){ let _=V; println!("ok") }
@@ -541,17 +541,17 @@ ambiguous | mod p { #[derive(Clone, Copy)] pub enum H { V, Z } } enum H { A } fn
 ok | mod p { #[derive(Clone, Copy)] pub enum H { V, Z } } enum H { A } fn main(){ use p::H; use H::V; let _=V; println!("ok") }
 ambiguous | mod o { #[derive(Clone, Copy)] pub enum H { V, W } #[derive(Clone)] pub struct S; pub fn f() -> i32 { 1 } } use o::*; #[derive(Clone, Copy)] enum H { V, Z } fn main(){ { use H::{self}; let _=H::V; } println!("ok") }
 ambiguous | mod o { #[derive(Clone, Copy)] pub enum H { V, W } #[derive(Clone)] pub struct S; pub fn f() -> i32 { 1 } } use o::*; #[derive(Clone, Copy)] enum H { V, Z } fn main(){ use H::{}; println!("ok") }
-unsupported | #[derive(Clone, Copy)] struct H { a: i32 } fn main(){ #[derive(Clone, Copy)] struct H { b: i32 } use H as L; let _=L{b:1}; println!("ok") }
+ambiguous | #[derive(Clone, Copy)] struct H { a: i32 } fn main(){ #[derive(Clone, Copy)] struct H { b: i32 } use H as L; let _=L{b:1}; println!("ok") }
 reserved-name | #[derive(Clone, Copy)] enum i32 { V } use i32::V; fn main(){ let _=V; println!("ok") }
 ambiguous | #[derive(Clone)] struct S; trait T {} #[derive(Clone)] enum Box { V } fn main(){ use Box::V; let _=V; println!("ok") }
 ambiguous | #[derive()] enum H { V, Z } mod o { #[derive(Clone, Copy)] pub enum H { V, W } #[derive(Clone)] pub struct S; pub fn f() -> i32 { 1 } } use o::*; use H::V; fn main(){ let _=V; println!("ok") }
 ok | #[cfg(all())] enum H { V, Z } mod o { #[derive(Clone, Copy)] pub enum H { V, W } #[derive(Clone)] pub struct S; pub fn f() -> i32 { 1 } } use o::*; use H::V; fn main(){ let _=V; println!("ok") }
 unsupported | #[cfg_attr(all(), derive(Clone))] enum H { V, Z } mod o { #[derive(Clone, Copy)] pub enum H { V, W } #[derive(Clone)] pub struct S; pub fn f() -> i32 { 1 } } use o::*; use H::V; fn main(){ let _=V; println!("ok") }
 ambiguous | fn g(){} mod H { pub fn V() {} } fn main(){ #[derive(Clone, Copy)] enum H { V } use H::V; let _=V; println!("ok") }
-unsupported | enum H { A } fn main(){ #[derive(Clone, Copy)] enum H { V, Z } { use H::V; let _=V; } println!("ok") }
-rust unsupported | enum H { A } fn main(){ #[derive(Clone, Copy)] enum H { V, Z } { enum H { V } use H::V; let _=V; } println!("ok") }
-unsupported | fn H() {} fn main(){ #[derive(Clone, Copy)] struct H; use H as L; let _=L; println!("ok") }
-rust unsupported | fn H() {} fn main(){ #[derive(Clone, Copy)] struct H { a: i32 } use H as L; let _=L{a:1}; println!("ok") }
+ambiguous | enum H { A } fn main(){ #[derive(Clone, Copy)] enum H { V, Z } { use H::V; let _=V; } println!("ok") }
+ok | enum H { A } fn main(){ #[derive(Clone, Copy)] enum H { V, Z } { enum H { V } use H::V; let _=V; } println!("ok") }
+ambiguous | fn H() {} fn main(){ #[derive(Clone, Copy)] struct H; use H as L; let _=L; println!("ok") }
+ok | fn H() {} fn main(){ #[derive(Clone, Copy)] struct H { a: i32 } use H as L; let _=L{a:1}; println!("ok") }
 reserved-name | fn main(){ #[derive(Clone, Copy)] enum std { V } use std::V; let _=V; println!("ok") }
 ambiguous | #[derive(Clone, Copy)] enum Clone { V } fn main(){ use Clone::V; let _=V; println!("ok") }
 ok | enum Clone { V } fn main(){ use Clone::V; let _=V; println!("ok") }
@@ -940,8 +940,8 @@ unknown-path | const N: usize = 2; const fn n() -> usize { 2 } type A = u8; mod 
 unknown-path | mod a { pub fn f() -> i32 { 1 } pub struct S; } mod b { pub fn f() -> i32 { 2 } pub struct S; } mod c { pub use crate::a::f; } mod v { pub use crate::a::*; pub use crate::b::*; } mod w { pub use crate::a::*; pub use crate::c::*; } mod o { pub fn z() {} } fn main() { use a::*; use self::f; use b::*; println!("ok") }
 unknown-path | mod a { pub trait T { fn f(&self) -> i32 { 1 } } impl T for i32 {} pub enum E { X } pub fn g() -> i32 { 3 } pub mod s { pub trait V { fn f(&self) -> i32 { 9 } } impl V for i32 {} } } mod b { pub use crate::a::T::{}; } fn main() { use b::T; println!("{}", 1i32.f()) }
 unknown-type | const N: usize = 2; const fn n() -> usize { 2 } type A = u8; mod o { pub const N: usize = 2; pub const fn n() -> usize { 2 } } mod a { struct V([i32; crate::a::o::N]); } fn main() { println!("ok") }
-rust unsupported | const N: usize = 2; fn main() { const N: usize = 3; let x: [i32; N] = [1, 2, 3]; println!("{}", x.len()) }
-rust unsupported | const N: usize = 2; fn main() { const N: usize = 3; let x: [i32; self::N] = [1, 2]; println!("{}", x.len()) }
+ok | const N: usize = 2; fn main() { const N: usize = 3; let x: [i32; N] = [1, 2, 3]; println!("{}", x.len()) }
+ok | const N: usize = 2; fn main() { const N: usize = 3; let x: [i32; self::N] = [1, 2]; println!("{}", x.len()) }
 private | mod m { pub struct T; impl T { const N: usize = 2; } } impl m::T { fn f() -> [i32; Self::N] { [1; 2] } } fn main() { println!("{}", m::T::f().len()) }
 private | mod m { pub struct T; impl T { const fn n() -> usize { 2 } } } impl m::T { fn f() -> [i32; Self::n()] { [1; 2] } } fn main() { println!("{}", m::T::f().len()) }
 private | mod m { pub struct T; impl T { const N: usize = 2; } } impl m::T { fn f() -> [i32; <Self>::N] { [1; 2] } } fn main() { println!("{}", m::T::f().len()) }

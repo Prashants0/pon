@@ -35,7 +35,7 @@ ok | fn main() { let mut b: Box<[Box<[i32]>]> = vec![vec![0; 2].into_boxed_slice
 ok | fn main() { let b: Option<Box<str>> = Some("a".into()); println!("{:?} {}", b.as_deref(), b.is_some()); }
 ok | fn f(x: i32) -> Result<i32, Box<str>> { if x > 1 { Err("big".into()) } else { Ok(x) } } fn main() { println!("{:?} {:?}", f(1), f(2)); }
 ok | #[derive(Default, Debug)] struct S { a: Box<str>, b: Box<[i32]> } fn main() { println!("{:?}", S::default()); }
-rust unsupported | fn main() { let mut b: Box<str> = "abc".into(); b.make_ascii_uppercase(); println!("{b}"); }
+ok | fn main() { let mut b: Box<str> = "abc".into(); b.make_ascii_uppercase(); println!("{b}"); }
 ok | fn f<T: ?Sized + std::fmt::Debug>(b: Box<T>) { println!("{b:?}"); } fn main() { f(Box::<str>::from("a")); f::<[i32]>(vec![1].into()); f(Box::new(3)); }
 ok | trait T { fn n(&self) -> usize; } impl T for [i32] { fn n(&self) -> usize { self.len() } } impl T for str { fn n(&self) -> usize { self.len() } } impl<X: T + ?Sized> T for Box<X> { fn n(&self) -> usize { (**self).n() + 10 } } fn main() { let a: Box<[i32]> = vec![1].into(); let b: Box<str> = "abc".into(); println!("{} {} {} {}", a.n(), b.n(), T::n(&a), T::n(&b)); }
 ok | fn main() { let b: Box<[f64]> = Box::from([1.0, 2.5]); let c: Box<[f64]> = Box::from(&b[1..]); println!("{b:?} {c:?} {}", b[..] == [1.0, 2.5]); }
@@ -83,5 +83,5 @@ ok | fn main() { let b: Box<[String]> = vec!["a".to_string(), "b".into()].into()
 ok | fn f(x: &mut [i32]) { x[0] = 4 } fn g(x: &[i32]) -> i32 { x[0] } fn main() { let mut b: Box<[i32]> = Box::new([1, 2]); f(&mut b); println!("{}", g(&b)); f(&mut *b); f(b.as_mut()); println!("{}", g(b.as_ref())); }
 ok | fn main() { let b: Box<[i32]> = [1, 2, 3].into_iter().filter(|x| x % 2 == 1).collect(); let c: Box<[i32]> = b.iter().map(|x| x * 2).collect(); println!("{b:?} {c:?} {}", b < c); let r: Result<Box<[i32]>, String> = vec![Ok(1), Err("e".to_string())].into_iter().collect(); println!("{r:?}"); }
 // Unsupported &mut str from Box<str>::as_mut and Option<Box<str>>::as_deref_mut (zb09).
-rust unsupported | fn main() { let mut b: Box<str> = Box::from("hello"); let r = b.as_mut(); println!("{}", r.len()); }
-rust unsupported | fn main() { let mut o: Option<Box<str>> = Some(Box::from("world")); println!("{}", o.as_deref_mut().unwrap().len()); }
+ok | fn main() { let mut b: Box<str> = Box::from("hello"); let r = b.as_mut(); println!("{}", r.len()); }
+ok | fn main() { let mut o: Option<Box<str>> = Some(Box::from("world")); println!("{}", o.as_deref_mut().unwrap().len()); }

@@ -166,7 +166,8 @@ pub enum XOp {
     BranchFpCmpMem { op: CmpOp, single: bool, at: MemAt },
     /// Addressing metadata for `K::Packet` (`Op::Packet` / `Op::Vector`).
     Packet(PacketAddr),
-    /// `K::Packet` for eight widening sums (`U32` to 64 bits) of the 128 bytes from this address on.
+    /// `K::Packet` for eight widening sums (`U32` to 64 bits) of the 128 bytes from this address on, or
+    /// for how many of the eight numbers from there on are so.
     Sums(PacketAddr),
 }
 

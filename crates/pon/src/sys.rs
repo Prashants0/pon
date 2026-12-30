@@ -31,6 +31,8 @@ struct RLimit { cur: u64, max: u64 }
 unsafe extern "C" {
     fn fcntl(fd: c_int, cmd: c_int, ...) -> c_int;
     fn kqueue() -> c_int;
+    /// 1: a pid. 4: that has ended. 0x20: and stays to be waited for.
+    fn waitid(idtype: c_int, id: c_uint, info: *mut c_void, options: c_int) -> c_int;
     fn kevent(kq: c_int, ch: *const Kevent, nch: c_int, ev: *mut Kevent, nev: c_int, t: *const Timespec) -> c_int;
     fn sendmsg(s: c_int, m: *const MsgHdr, flags: c_int) -> isize;
     fn recvmsg(s: c_int, m: *mut MsgHdr, flags: c_int) -> isize;
@@ -130,6 +132,16 @@ pub fn limit_children(micros: u64) {
 }
 static CHILD_ALARM: AtomicU64 = AtomicU64::new(0);
 extern "C" fn in_child() { alarm_micros(CHILD_ALARM.load(Relaxed)); }
+
+/// Wait until `pid` has ended, and leave it to be waited for.
+pub fn wait_for_end(pid: i32) -> bool {
+    let mut info = [0u64; 16];
+    loop {
+        // SAFETY: `info` has room for the 128 bytes or less of a siginfo_t.
+        if unsafe { waitid(1, pid as c_uint, info.as_mut_ptr().cast(), 4 | 0x20) } == 0 { return true }
+        if io::Error::last_os_error().kind() != io::ErrorKind::Interrupted { return false }
+    }
+}
 
 pub fn read_fd(fd: RawFd, buf: &mut [u8]) -> io::Result<usize> {
     // SAFETY: buf is exclusively writable for the supplied length during the call.
@@ -279,6 +291,8 @@ impl Queue {
     pub fn watch_read(&self, fd: RawFd) -> io::Result<()> { self.add(fd as usize, EVFILT_READ, EV_ADD, 0) }
     /// Reported once.
     pub fn watch_write(&self, fd: RawFd) -> io::Result<()> { self.add(fd as usize, EVFILT_WRITE, EV_ADD | EV_ONESHOT, 0) }
+    /// Before `fd` is closed. The system does this by itself.
+    pub fn forget(&self, _: RawFd) {}
     /// False when the process has already ended, so no event will come.
     pub fn watch_exit(&self, pid: i32) -> bool { self.add(pid as usize, EVFILT_PROC, EV_ADD | EV_ONESHOT, NOTE_EXIT).is_ok() }
     pub fn watch_signal(&self, sig: i32) {
