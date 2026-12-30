@@ -62,7 +62,10 @@ impl<'s> Types<'s> {
         let (v, other) = if a_first { (a, b) } else { (b, a) };
         if !is_var(v) {
             let all = |a: &[Tv], b: &[Tv]| a.len() == b.len() && (self.is_many(a) || a.iter().zip(b).all(|(p, q)| self.unify(*p, *q)));
-            if let (Some(a), Some(b)) = (self.as_struct(a), self.as_struct(b)) { return a.sym == b.sym && a.markers == b.markers && !a.args.is_empty() && all(&a.args, &b.args) }
+            if let (Some(a), Some(b)) = (self.as_struct(a), self.as_struct(b)) {
+                if a.sym != b.sym { return a.closure.is_some() && self.names_alike(a, b, true) }
+                return a.markers == b.markers && !a.args.is_empty() && all(&a.args, &b.args)
+            }
             if let Some((a, b)) = self.hide_alike(a, b) { return all(a, b) }
             let (Some(a), Some(b)) = (self.get(a), self.get(b)) else { return self.same(a, b) };
             // A `&T` can turn out to be a `&str`.
@@ -90,10 +93,23 @@ impl<'s> Types<'s> {
         if a == b { return true }
         // The last first: in a chain of iterators that is a closure, which tells at once.
         let all = |a: &[Tv], b: &[Tv]| a.len() == b.len() && (self.is_many(a) || a.iter().zip(b).rev().all(|(p, q)| self.same(*p, *q)));
-        if let (Some(a), Some(b)) = (self.as_struct(a), self.as_struct(b)) { return a.sym == b.sym && a.markers == b.markers && !a.args.is_empty() && all(&a.args, &b.args) }
+        if let (Some(a), Some(b)) = (self.as_struct(a), self.as_struct(b)) {
+            if a.sym != b.sym { return a.closure.is_some() && self.names_alike(a, b, false) }
+            return a.markers == b.markers && !a.args.is_empty() && all(&a.args, &b.args)
+        }
         if let Some((a, b)) = self.hide_alike(a, b) { return all(a, b) }
         let (Some(a), Some(b)) = (self.get(a), self.get(b)) else { return is_param(a) && is_param(b) && self.follow_alike(a, b) };
         a.kind == b.kind && a.len == b.len && if a.kind.is_compound() { all(self.parts_of(a), self.parts_of(b)) } else { self.same(a.elem, b.elem) }
+    }
+    /// Are these the same function by its name, with the same types? `make`: they are made equal if they can be.
+    #[cold]
+    #[inline(never)]
+    fn names_alike(&self, a: &Struct, b: &Struct, make: bool) -> bool {
+        let of = |s: &Struct| self.closures.get(s.closure? as usize);
+        let (Some(a), Some(b)) = (of(a), of(b)) else { return false };
+        let (Some(p), Some(q)) = (&a.names, &b.names) else { return false };
+        let one = |a: Tv, b: Tv| if make { self.unify(a, b) } else { self.same(a, b) };
+        p.0 == q.0 && p.1.len() == q.1.len() && p.1.iter().zip(&q.1).all(|(a, b)| one(*a, *b)) && one(a.params, b.params) && one(a.ret, b.ret)
     }
     /// The type parameters of two calls whose results hide the same: these may have become known only later.
     fn hide_alike(&self, a: Tv, b: Tv) -> Option<(&[Tv], &[Tv])> {
