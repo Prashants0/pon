@@ -75,12 +75,20 @@ BACKGROUND PROCESS
 static PRE_LIB: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/pre_lib.bin"));
 
 pub(crate) fn install_pre() {
-    pon_front::pre::install(PRE_LIB);
+    if !PRE_LIB.is_empty() { pon_front::pre::install(PRE_LIB); }
 }
 
 fn main() {
     let mut raw = std::env::args_os().skip(1);
-    if raw.next().as_deref() == Some(std::ffi::OsStr::new("__standby")) && raw.next().is_none() {
+    let mode = raw.next();
+    #[cfg(target_os = "macos")]
+    if mode.as_deref() == Some(std::ffi::OsStr::new("__image")) {
+        let fd = raw.next().and_then(|s| s.to_str()?.parse().ok()).unwrap_or(-1);
+        let Some(secs) = raw.next().and_then(|s| s.to_str()?.parse().ok()) else { std::process::exit(126) };
+        sys::alarm(secs);
+        pon_link::Image::run_fresh(fd);
+    }
+    if mode.as_deref() == Some(std::ffi::OsStr::new("__standby")) && raw.next().is_none() {
         pon_link::standby_main();
     }
     if std::env::var_os("PON_TEST_UNWIND").as_deref() == Some(std::ffi::OsStr::new("1")) {

@@ -1,17 +1,25 @@
-"""programs.py PON [PART/OF] [WORKERS]: every program in programs/ with Pon and with rustc, in both modes.
+"""programs.py PON [PART/OF] [WORKERS] [--target TRIPLE]: every program in programs/ with Pon and with rustc, in both modes.
 
 found/  small programs that showed a fault of Pon once; it may refuse them, but not treat them differently
 rules/  small programs about one rule each (rules.txt)
 usage/, trial/, large/, ordinary/  ordinary programs, which must work
 What is known to be wrong is in programs/known.txt with the reason. Anything else that is wrong fails.
 With PON_RUSTC_ANSWERS=FOLDER what rustc said, and what its programs printed, is kept there for the next time."""
-import glob, hashlib, json, os, signal, subprocess, sys, tempfile, time
+import argparse, glob, hashlib, json, os, signal, subprocess, sys, tempfile, time
 from concurrent.futures import ThreadPoolExecutor
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__))) + '/programs'
-PON = os.path.abspath(sys.argv[1])
-part, of = map(int, sys.argv[2].split('/')) if len(sys.argv) > 2 else (1, 1)
-workers = int(sys.argv[3]) if len(sys.argv) > 3 else max(2, (os.cpu_count() or 2) - 1)
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument('pon')
+parser.add_argument('part', nargs='?', default='1/1')
+parser.add_argument('workers', nargs='?', type=int, default=max(2, (os.cpu_count() or 2) - 1))
+parser.add_argument('--target', help='build runnable executables for this target with both compilers')
+parser.add_argument('--rosetta', action='store_true', help='use native ARM rustc as the reference for Intel Mac executables')
+options = parser.parse_args()
+PON = os.path.abspath(options.pon)
+part, of = map(int, options.part.split('/'))
+workers = options.workers
+TARGET = ['--target', options.target] if options.target else []
 MODES = [('debug', [], []), ('release', ['--release'], ['-O'])]
 if os.environ.get('PON_MODES'):
     wanted = set(os.environ['PON_MODES'].split(','))
@@ -28,10 +36,13 @@ def first(text): return next((l for l in text.split('\n') if l), '')[:150]
 
 KEPT = os.environ.get('PON_RUSTC_ANSWERS')
 VERSION = subprocess.run(['rustc', '-vV'], capture_output=True, text=True).stdout
+if options.rosetta and (options.target != 'x86_64-apple-darwin' or 'host: aarch64-apple-darwin' not in VERSION):
+    parser.error('--rosetta requires --target x86_64-apple-darwin and an ARM Mac rustc')
 if KEPT: os.makedirs(KEPT, exist_ok=True)
 
 def rust(d, src, text, flags, args, stdin):
     """What rustc says about a program, and what the program does: (code, message, result)."""
+    if not options.rosetta: flags = TARGET + flags
     key = hashlib.sha256(json.dumps([VERSION, text, flags, args, stdin.decode('latin1')]).encode()).hexdigest()
     at = KEPT and f'{KEPT}/{key}'
     if at and os.path.exists(at): return json.load(open(at))
@@ -57,9 +68,11 @@ def look(job):
             if code:
                 if 'linking with' in err or 'error' not in err: return name, 'RUSTC FAILS', first(err)
                 return name, 'WRONG ACCEPT', first(err)
-            code, out, err = run(60, PON, 'build', '--no-daemon', *ours, src, '-o', d + '/p')
+            code, out, err = run(60, PON, 'build', '--no-daemon', *TARGET, *ours, src, '-o', d + '/p')
             if code: return name, 'NO BUILD', f'{code} {first(err + out)}'
             got = run(30, d + '/p', *args, stdin=stdin)
+            if options.rosetta and name == 'ordinary/fs_inspect':
+                want[1] = want[1].replace('consts: os=macos arch=aarch64 ', 'consts: os=macos arch=x86_64 ', 1)
             if want != list(got[:2]): return name, 'DIFFERENT', f'{mode}: {got[0]} {got[1][-60:]!r}, rustc {want[0]} {want[1][-60:]!r}'
     return name, 'same', ''
 

@@ -11,7 +11,8 @@
 use pon_ir::{Arch, CFn, Code, CompiledFn, HEAP_SIZE, Import, Os, Platform, Program, Reloc, RelocKind, Runtime, SymId, Target};
 use std::sync::OnceLock;
 
-pub const PAGE: usize = 16384;
+pub const DARWIN: Platform = if cfg!(all(target_os = "macos", target_arch = "x86_64")) { Platform::MacX64 } else { Platform::MacArm64 };
+pub const PAGE: usize = DARWIN.page_size();
 const STUB_WORDS: usize = 3;
 pub const STUB_SIZE: usize = STUB_WORDS * 4;
 /// The line of a function, and the way to the name of its file.
@@ -113,9 +114,9 @@ impl std::fmt::Display for Owner {
 }
 
 impl<'a> Layout<'a> {
-    /// Place everything after `base`, a multiple of 4 (for macOS ARM64).
+    /// Place everything after `base`, a multiple of 4, for native Darwin images.
     pub fn new(p: &'a Program<'a>, base: usize) -> Result<Layout<'a>, String> {
-        Layout::new_for(p, base, Platform::MacArm64)
+        Layout::new_for(p, base, DARWIN)
     }
 
     /// Place everything after `base`, a multiple of 4, for `platform`.
@@ -157,7 +158,7 @@ impl<'a> Layout<'a> {
         for f in &p.funcs { reach(f.code, &mut todo, &mut used) }
         // In-memory launches already inherit sanitized descriptors from Rust.
         let sanitize = routines[Runtime::StartIo as usize].is_some()
-            && (used[Import::C(CFn::Stdin).index()] || base != 0 && [CFn::Open, CFn::Openat, CFn::Opendir, CFn::Spawn, CFn::PosixSpawn, CFn::Pipe, CFn::Pipe2]
+            && (used[Import::C(CFn::Stdin).index()] || base != 0 && [CFn::Open, CFn::Openat, CFn::Opendir, CFn::Spawn, CFn::PosixSpawn, CFn::Pipe, CFn::Pipe2, CFn::Socket]
                 .iter().any(|&f| used[Import::C(f).index()]));
         if sanitize { todo.push(Runtime::StartIo); }
         let system = [CFn::Realloc, CFn::Free].iter().any(|&f| used[Import::C(f).index()]);

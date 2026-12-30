@@ -294,7 +294,7 @@ impl Image {
         self.spawn_with_dir(io, None, &dir, false)
     }
 
-    pub fn spawn_reporting(&self, io: Stdio, report: RawFd, cwd_fd: Option<RawFd>) -> Result<i32, String> {
+    pub fn spawn_reporting(&self, io: Stdio, report: RawFd, cwd_fd: Option<RawFd>, _backstop: u32) -> Result<i32, String> {
         let dir = match cwd_fd {
             Some(fd) => Fd::new(unsafe { fcntl(fd, F_DUPFD_CLOEXEC, FREE_FD) })
                 .ok_or_else(|| os_error(&format!("cannot use descriptor {fd} as cwd")))?,
