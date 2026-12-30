@@ -21,6 +21,8 @@ pub enum Ev {
     Def(u32, Loc),
     /// dst, src, constant
     Move(Loc, Loc, Con),
+    /// The place on the stack has 8 bytes: no room for a vector.
+    Narrow(Loc),
     /// The register gets some other value.
     Kill(Loc),
     /// A call.
@@ -94,9 +96,12 @@ pub fn check_for(x64: bool, t: &Trace, cfg: &Cfg, is: &Isel) -> Result<(), Strin
                     s.insert(l, BTreeSet::from([sym(v)]));
                 }
                 Ev::Move(d, src, c) => {
-                    let new = if src == REMAT { BTreeSet::from([Sym::C(c)]) } else { s.get(&src).cloned().unwrap_or_default() };
+                    let mut new = if src == REMAT { BTreeSet::from([Sym::C(c)]) } else { s.get(&src).cloned().unwrap_or_default() };
+                    // A general register has no room for a vector.
+                    if d < FLOAT { new.retain(|x| !matches!(*x, Sym::V(v) if is.vregs[v as usize].wide)) }
                     s.insert(d, new);
                 }
+                Ev::Narrow(l) => if let Some(x) = s.get_mut(&l) { x.retain(|x| !matches!(*x, Sym::V(v) if is.vregs[v as usize].wide)) },
                 Ev::Kill(l) => { s.remove(&l); }
                 Ev::Clobber => s.retain(|&l, _| if x64 { survives_calls_for::<X64Regs>(l) } else { survives_calls(l) }),
                 Ev::ClobberLight => s.retain(|&l, _| if x64 { survives_light_calls_for::<X64Regs>(l) } else { survives_light_calls(l) }),
