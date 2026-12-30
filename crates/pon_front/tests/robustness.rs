@@ -254,6 +254,18 @@ fn types_that_lead_to_each_other() {
     }
 }
 
+/// The same looks through aliases, which may stand for something with themselves in it, also for more each time.
+#[test]
+fn endless_aliases_behind_types() {
+    for alias in ["type L = Vec<L>;", "type L = Option<Box<L>>;", "type L = Vec<M>; type M = Vec<L>;", "type L = Box<dyn Fn(L)>;", "type L = Vec<fn(L) -> L>;",
+        "type L = Vec<Result<L, [L; 2]>>;", "type G<T> = Vec<G<Vec<T>>>; type L = G<u8>;", "type G<T> = Vec<G<(T, T)>>; type L = G<u8>;"] {
+        let src = format!("{alias} #[derive(Clone)] struct B(L); #[derive(Clone)] struct A(Vec<B>); fn f(x: A) {{ let _ = x.clone(); }} fn main() {{}}");
+        let t = Clock::start();
+        assert_eq!(compile(&src).err().map(|d| d[0].code), Some("recursive-type"), "{alias}");
+        assert!(t.elapsed() < Duration::from_secs(5), "slow: {:?} {alias}", t.elapsed());
+    }
+}
+
 /// A function can have to do with 50,000 types. Whoever meets that limit says so, and not that a method is missing.
 #[test]
 fn too_many_types() {

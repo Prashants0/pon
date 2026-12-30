@@ -1217,18 +1217,22 @@ impl Sigs {
             let written = self.written_traits_of(sym, tests).custom as u32;
             let mut own = written;
             if if is_std(sym) { matches!(self.name(sym), "Rc" | "Weak" | "Ref" | "RefMut" | "BufWriter") } else { written & Known::Drop.bit() as u32 != 0 } { own |= LOUD }
-            if let Some(Sig::Struct(s)) = self.signature(sym) {
-                let mut to = vec![];
-                // Where the bytes are copied nothing in it is asked. See `Types::clone_copies`.
-                let copies = !is_std(sym) && s.derives & crate::CLONE_COPIES != 0;
-                let mask = if copies { !(Known::Clone.bit() as u32) } else { u32::MAX };
-                for f in s.fields.iter().chain(s.variants.iter().flatten().flat_map(|v| &v.fields)) { self.leads_in(&f.ty, is_std(sym), mask, tests, &mut to, &mut own) }
-                for (next, mask) in to {
-                    if let Some(bits) = self.all_leads().get(&(next, tests)) { own |= bits & mask; continue }
-                    let k = *place.entry(next).or_insert_with(|| { all.push((next, 0)); from.push(vec![]); all.len() - 1 });
-                    from[k].push((i, mask));
+            let (mut to, std) = (vec![], is_std(sym));
+            match self.signature(sym) {
+                Some(Sig::Struct(s)) => {
+                    // Where the bytes are copied nothing in it is asked. See `Types::clone_copies`.
+                    let copies = !std && s.derives & crate::CLONE_COPIES != 0;
+                    let mask = if copies { !(Known::Clone.bit() as u32) } else { u32::MAX };
+                    for f in s.fields.iter().chain(s.variants.iter().flatten().flat_map(|v| &v.fields)) { self.leads_in(&f.ty, std, mask, tests, &mut to, &mut own, (MOST.0, &mut { MOST.1 })) }
                 }
-            } else { own = !LOUD }
+                Some(Sig::Alias(a)) => self.leads_in(&a.ty, std, u32::MAX, tests, &mut to, &mut own, (MOST.0, &mut { MOST.1 })),
+                _ => own = !LOUD,
+            }
+            for (next, mask) in to {
+                if let Some(bits) = self.all_leads().get(&(next, tests)) { own |= bits & mask; continue }
+                let k = *place.entry(next).or_insert_with(|| { all.push((next, 0)); from.push(vec![]); all.len() - 1 });
+                from[k].push((i, mask));
+            }
             all[i].1 = own;
             i += 1;
         }
@@ -1244,9 +1248,17 @@ impl Sigs {
         found
     }
     /// The declared types in one that is written, and which of the bits of each count.
-    fn leads_in(&self, t: &Type, std: bool, mask: u32, tests: bool, to: &mut Vec<(SymId, u32)>, own: &mut u32) {
-        let t = &*expand_alias(self, std, t);
-        let mut inner = |t: &Type, mask: u32| self.leads_in(t, std, mask, tests, to, own);
+    fn leads_in(&self, t: &Type, std: bool, mask: u32, tests: bool, to: &mut Vec<(SymId, u32)>, own: &mut u32, (depth, left): (u32, &mut u32)) {
+        // Nobody knows what else it leads to.
+        if *left == 0 || depth == 0 { *own |= mask & !LOUD; return }
+        *left -= 1;
+        // An alias without arguments is looked at once, like a type of its own: it may be in a circle, or lead to the next one twice.
+        if let Type::Named(name) = t && let Some((sym, Sig::Alias(_))) = self.look(name, std) { to.push((sym, mask)); return }
+        let t = expand_alias(self, std, t);
+        // An alias may stand for something that is larger each time.
+        if let std::borrow::Cow::Owned(t) = &t { *left = left.saturating_sub(type_nodes(t) as u32) }
+        let t = &*t;
+        let mut inner = |t: &Type, mask: u32| self.leads_in(t, std, mask, tests, to, own, (depth - 1, left));
         match t {
             // A reference goes away quietly, and a copy of it is no copy of what it leads to.
             Type::Ref(_, t) | Type::RefMut(_, t) => inner(t, mask & !(LOUD | OPEN | Known::Clone.bit() as u32)),
