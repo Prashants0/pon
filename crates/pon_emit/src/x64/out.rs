@@ -225,6 +225,24 @@ impl X64Out {
                 inner[x.lp as usize] = false;
             }
         }
+        // What a loop over groups of elements leaves for the plain one takes a few turns only.
+        let mut groups = vec![false; cfg.loops.len()];
+        for &b in &cfg.order {
+            let (x, s) = (&cfg.blocks[b as usize], is.spans[b as usize]);
+            if x.lp != NONE && is.code[s.start as usize..s.end as usize].iter().any(|m| m.k == K::Packet) {
+                groups[x.lp as usize] = true;
+            }
+        }
+        for &b in &cfg.order {
+            let x = &cfg.blocks[b as usize];
+            let grouped = |q: u32| { let l = cfg.blocks[q as usize].lp; l != NONE && l != x.lp && groups[l as usize] };
+            if x.lp != NONE && !groups[x.lp as usize] && cfg.loops[x.lp as usize].header == b
+                && cfg.preds(b).iter().any(|&q| grouped(q) || cfg.blocks[q as usize].lp != x.lp && cfg.preds(q).iter().any(|&q| grouped(q)))
+                && std::env::var_os("PON_T").is_some()
+            {
+                inner[x.lp as usize] = false;
+            }
+        }
         for (n, &b) in cfg.order.iter().enumerate() {
             let x = &cfg.blocks[b as usize];
             if x.cold && !flushed {
@@ -1428,9 +1446,7 @@ impl X64Out {
                 }
                 // A division of 64 bits takes many times as long as one of 32 bits on older processors, and
                 // most numbers are small. (LLVM does the same.)
-                if x && std::env::var_os("PON_D").is_some() {
-                    if ty.is_signed() { cqo(&mut self.code); idiv(&mut self.code, true, by); } else { alu_rr(&mut self.code, Alu::Xor, false, RDX, RDX); div(&mut self.code, true, by); }
-                } else if x {
+                if x {
                     if ra_r != RDX { mov_rr(&mut self.code, true, RDX, RAX); }
                     alu_rr(&mut self.code, Alu::Or, true, RDX, by);
                     shift_imm(&mut self.code, Shift::Shr, true, RDX, 32);
