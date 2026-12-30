@@ -93,6 +93,8 @@ pub struct StructSig {
     pub derives: u16,
     /// Of which type the numbers of the variants are.
     pub numbers: Prim,
+    /// `#[repr(..)]` stands before it, so rustc may give it another size.
+    pub repr: bool,
     pub generics: Option<Arc<Generics>>,
     /// Relative `(lines_above, col)` of `Clone` inside `#[derive(Clone)]`, or `(0, 0)`.
     pub clone_at: (u32, u32),

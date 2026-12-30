@@ -1527,7 +1527,7 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
             return self.report("unknown-function", at, format!("`{owner}` has no function `{shown}` itself, only what it leads to; {to}"), None);
         }
         if self.in_rust(t, &shown) {
-            let m = if matches!(&*shown, "new" | "with_capacity" | "from") && self.tt.kind(t) == Some(Kind::Vec) {
+            let m = if shown == "from" && self.tt.kind(t) == Some(Kind::Vec) {
                 format!("`{shown}` through another name of a type with a lifetime in it is not supported; use `Vec::{shown}` and give the type on a `let` binding")
             } else if owner.starts_with("Option<") && matches!(&*shown, "None" | "Some")
                 || owner.starts_with("Result<") && matches!(&*shown, "Ok" | "Err")
@@ -3125,9 +3125,17 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
         let (q, name) = self.real([qs, qe, s, e, 0]);
         let (mut q, name) = (match written { None => &*q, Some(crate::Type::Vec(_)) => b"Vec", Some(crate::Type::String) => b"String", _ if other.is_some() => b"", _ => return None }, &*name);
         if let Some(t) = other {
-            // Lifetimes that it says must be kept.
-            if self.tt.holds(&self.tt.vars, t) { return None }
+            // Rust asks for the lifetimes that it says only where a value is given.
+            if name == b"from" && self.tt.holds(&self.tt.vars, t) { return None }
             q = if t == STRING { b"String" } else { b"Vec" };
+        }
+        // `from` is one of a trait.
+        if name == b"from" && !self.tt.frame.std && matches!(q, b"Vec" | b"String") && self.sigs.has_impls() && self.sigs.own_traits_with("from", self.tt.tests) {
+            let t = if q == b"String" { STRING } else if let Some(t) = other { t } else if qe == IN_TYPES { self.qualified([qs, qe, s, e, 0])? } else { let elem = self.new_var(ANY); self.tt.def(Kind::Vec, elem, 0) };
+            if self.program_has(t, name, (s, e)) {
+                for i in 0..n.c { self.any(self.p.extra[(n.b + i) as usize], Exp::None); }
+                return Some(ERR);
+            }
         }
         let first = if n.c > 0 { self.p.extra[n.b as usize] } else { NONE };
         if self.tt.frame.std && q == b"lib" {
@@ -3210,6 +3218,10 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
             self.c.needs_flow = true;
             let t = self.any(first, Exp::None);
             let t = self.res(t);
+            if self.is_unknown(t) {
+                self.report("unsupported", (s, e), "what `String::from` is given here is not known yet; write a closure that says it, as in `|s: &str| String::from(s)`".into(), None);
+                return Some(ERR);
+            }
             if t != ERR && t != CHAR && t != REF_STR && !self.tt.get(t).is_some_and(|d| d.kind == Kind::Ref && self.res(d.elem) == STRING) {
                 let m = format!("expected a `&str` or `char` to make a `String` from, found `{}`", self.show(t));
                 self.report("type-mismatch", self.span(first), m, (t == STR).then(|| insert(self.node(first).start, "&", "borrow it")));
