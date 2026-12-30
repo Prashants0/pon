@@ -1250,8 +1250,11 @@ unsupported | enum E { std, K } use E::*; fn main() { println!("{}", std::cmp::m
 unsupported | mod a { pub enum E { std, K } } use a::E::*; fn main() { println!("{}", std::cmp::max(1, 2)); }
 unknown-type | enum E { std, K } fn main() { use E::std; println!("{}", std::cmp::max(1, 2)); }
 unsupported | use core as std; use std as core; fn main() { println!("{}", std::cmp::max(1, 2) + core::cmp::max(3, 4)); }
-unsupported | mod a { pub use core as std; } fn main() { println!("{}", a::std::cmp::max(1, 2)); }
+rust unsupported | mod a { pub use core as std; } fn main() { println!("{}", a::std::cmp::max(1, 2)); }
 ok | use std; use core; fn main() { println!("{}", std::cmp::max(1, 2) + core::cmp::max(3, 4)); }
+ok | use core; fn main() { println!("{}", self::core::cmp::max(1, 2)); }
+ok | use core::{self}; use std::{self}; fn main() { println!("{}", core::cmp::max(1, 2)); }
+unknown-type | mod a { pub use core; } fn main() { println!("{}", a::std::cmp::max(1, 2)); }
 ok | mod a { pub use {std, core}; } fn main() { println!("{}", a::std::cmp::max(1, 2) + a::core::cmp::max(3, 4)); }
 ok | mod a { pub enum E { K } pub use E::K; } mod b {} mod c { pub use crate::b::*; pub(crate) use crate::a::K as _; } fn main() { println!("x"); }
 ok | mod a { pub fn f() -> i32 { mod m { pub struct S { pub(super) x: i32, y: i32 } impl S { pub fn n() -> S { S { x: 1, y: 2 } } pub fn y(&self) -> i32 { self.y } } } let s = m::S::n(); s.x + s.y() } } fn main() { println!("{}", a::f()); }

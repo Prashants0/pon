@@ -285,6 +285,8 @@ pub fn at_root(list: &mut [Import], diags: &mut Vec<Diag>) {
 /// Any number of traits can be brought in without a name: one that no program can write, and that does
 /// not look like the name of something in an `impl`.
 pub fn nameless(path: &str) -> String { format!("_ {}", path.replace("::", " ")) }
+/// `core` is a part of `std`, and only the name that a `use` gives tells them apart.
+fn library(path: &str) -> Box<str> { match path.strip_prefix("core") { Some(rest) if rest.is_empty() || rest.starts_with("::") => format!("std{rest}").into(), _ => path.into() } }
 fn tree(lx: &mut Lexer, diags: &mut Vec<Diag>, before: &str, out: &mut Vec<Import>, nest: u32) -> Option<()> {
     let mut path = before.to_string();
     if nest > 20 { diags.push(diag("too-deep", lx.start, lx.end, "this is nested too deeply".into())); return None }
@@ -294,7 +296,7 @@ fn tree(lx: &mut Lexer, diags: &mut Vec<Diag>, before: &str, out: &mut Vec<Impor
             T::LBrace => {
                 lx.next();
                 // The path must lead to something even then.
-                if lx.tok == T::RBrace && !matches!(&*path, "" | "crate" | "self") { out.push(Import { name: NOTHING.into(), at, path: path.as_str().into(), itself: true }) }
+                if lx.tok == T::RBrace && !matches!(&*path, "" | "crate" | "self") { out.push(Import { name: NOTHING.into(), at, path: library(&path), itself: true }) }
                 while lx.tok != T::RBrace {
                     tree(lx, diags, &path, out, nest + 1)?;
                     if lx.tok == T::Comma { lx.next() } else if lx.tok != T::RBrace { diags.push(unexpected(lx, "`,` or `}`")); return None }
@@ -302,7 +304,7 @@ fn tree(lx: &mut Lexer, diags: &mut Vec<Diag>, before: &str, out: &mut Vec<Impor
                 lx.next();
                 return Some(());
             }
-            T::Star => { lx.next(); out.push(Import { name: "".into(), at, path: path.into(), itself: false }); return Some(()) }
+            T::Star => { lx.next(); out.push(Import { name: "".into(), at, path: library(&path), itself: false }); return Some(()) }
             _ => {}
         }
         let word = String::from_utf8_lossy(&lx.src[at.0 as usize..at.1 as usize]).into_owned();
@@ -315,7 +317,7 @@ fn tree(lx: &mut Lexer, diags: &mut Vec<Diag>, before: &str, out: &mut Vec<Impor
         // In a block, it matters whether a path begins in the module around that.
         if !itself {
             if !path.is_empty() { path += "::" }
-            path += if path.is_empty() && word == "core" { "std" } else { &word };
+            path += &word;
         }
         if lx.tok == T::PathSep && !itself { lx.next(); continue }
         let (mut name, mut at) = (crate::written::last(&path).to_string(), at);
@@ -326,7 +328,7 @@ fn tree(lx: &mut Lexer, diags: &mut Vec<Diag>, before: &str, out: &mut Vec<Impor
             name = String::from_utf8_lossy(&lx.src[at.0 as usize..at.1 as usize]).into_owned();
             lx.next();
         } else if matches!(&*name, "crate" | "self" | "super") { diags.push(diag("syntax", at.0, at.1, format!("this needs a name; write `self as name`"))); return None }
-        out.push(Import { name: name.into(), at, path: path.into(), itself });
+        out.push(Import { name: name.into(), at, path: library(&path), itself });
         return Some(());
     }
 }
