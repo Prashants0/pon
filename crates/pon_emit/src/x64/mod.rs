@@ -103,17 +103,6 @@ pub enum XOp {
     IntCmpImm { op: CmpOp, ty: Ty, imm: i32 },
     /// Float Add/Sub/Mul/Div (`a`, `b`).
     FpBin { op: BinOp, single: bool },
-    /// Add/Sub/Mul/Div on every number of two vectors (`a`, `b`).
-    VecBin { op: BinOp, ty: Ty },
-    /// The negative or the square root of every number of a vector (`a`).
-    VecNeg { ty: Ty },
-    VecSqrt { ty: Ty },
-    /// `a` and `b` side by side, as `ty`.
-    Join { ty: Ty },
-    /// `a` and the f64 at `at` side by side.
-    JoinMem { at: MemAt },
-    /// One half of a vector (`a`), as `ty`.
-    Half { ty: Ty, high: bool },
     /// Float comparison (`a`, `b`) -> Bool (`0` or `1`), NaN-safe via `ucomisd`/`ucomiss`.
     FpCmp { op: CmpOp, single: bool },
     /// Bitwise NOT (`a`), or logical NOT for Bool.

@@ -467,20 +467,18 @@ from a constant, while the Rust and C files start from the number of arguments);
 - **`soon`**: two values that only one operation needs are combined as soon as both are there, which frees a register.
 - **`group`** runs last, with `--release` only: simple loops over arrays work on 16 or 32 bytes at a time
   (`Op::Packet`), sums of `u32` into 64 bits on 128 bytes, and sums of decimals are unrolled in their order, so that every bit stays the same.
-- **`pairs`**, after `group` and with `--release` only: the same operation on neighbouring decimals (the `x`, `y` and `z` of a struct, the
-  rows of a matrix, a complex number) is done on two or four at once (`Ty::F64x2`, `F32x4`, `F32x2`). It begins at stores to neighbouring
-  places and at the terms of a sum, and keeps a tree of operations only if it saves clearly more than
-  the moves between lanes cost (`Op::Join`, `Op::Half`). Numbers that were written one by one just before are not read together: the
-  processor would have to wait for the stores. Vectors stay within a block and never cross a call.
 - **Back end:** instruction selection, then a register allocator with live-range
   eviction and copy hints. Allocation quality is the largest single gain.
-- **Left out until measurements ask for them:** vectorization beyond `group` and `pairs`, general unrolling,
+- **Left out until measurements ask for them:** vectorization beyond `group`, general unrolling,
   instruction scheduling, profile guidance.
 - **Jump tables:** a `match` of many numbers is a tree of comparisons for every pass before the last one. The code generators
   replace a tree that does nothing but compare one number by one comparison and one jump through a table behind the code:
   `pon_codegen/src/table.rs` finds it in `IrFn`, for debug, and `pon_emit/src/table.rs` once registers are known. LLVM does so
   from 4 cases on. We measured from how many parts on it is faster (a Neoverse N2 was 28 % slower with 10 parts in release): 12 on
   ARM64 and 8 on x86-64 in debug, 16 and 12 in release.
+- **Tables of constants:** a `match` that only chooses between constants, with 4 cases or more, becomes a load from a table
+  (`pon_opt/src/lookup.rs`), before small branches become selects. A number outside of the table gets its last place, so nothing
+  is left to guess.
 - **Heap:** the parts of a vector stay in registers through loops where aliasing rules allow it (`Promise` in
   `pon_ir`); the first turn of a loop may be split off so that checks and loads can leave it (`peel`).
 - **Memory:** slots whose address does not escape become scalars, after inlining (`promote`),

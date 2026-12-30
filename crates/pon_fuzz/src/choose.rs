@@ -581,10 +581,8 @@ impl Gen<'_> {
         });
         Some(Expr::Match(b(e), arms))
     }
-    /// A condition with at least one `let`, whose names are then in scope, and what may have been
-    /// moved away when it fails: any part may be the last one that ran. In seed 517571 a later
-    /// part gives a moved variable a new value.
-    fn asks(&mut self, d: u32) -> Option<(Expr, Vec<Path>)> {
+    /// A condition with at least one `let`, whose names are then in scope.
+    fn asks(&mut self, d: u32) -> Option<Expr> {
         let one = |g: &mut Self| {
             let (e, t, l) = g.subject(d, false, &|_, _| true)?;
             let mut names = vec![];
@@ -593,25 +591,22 @@ impl Gen<'_> {
             Some(Expr::Let(p, b(e)))
         };
         let first = self.r.chance(15).then(|| self.expr(Ty::Bool, d));
-        let mut gone = if first.is_some() { self.moved.clone() } else { vec![] };
-        let note = |all: &mut Vec<Path>, now: &[Path]| now.iter().for_each(|m| if !all.contains(m) { all.push(m.clone()) });
         let mut c = one(self)?;
-        note(&mut gone, &self.moved);
         if let Some(x) = first {
             c = bin(Op::AndAnd, x, c);
         }
         for _ in 0..[0, 0, 0, 1, 1, 2][self.r.below(6)] {
             let next = if self.r.chance(45) { one(self) } else { None };
             c = bin(Op::AndAnd, c, next.unwrap_or_else(|| self.expr(Ty::Bool, d.min(1))));
-            note(&mut gone, &self.moved);
         }
-        Some((c, gone))
+        Some(c)
     }
     fn if_let(&mut self, ty: Ty, d: u32) -> Option<Expr> {
         let (n, m) = (self.locks.len(), self.scope.len());
         let (c, then, mut mid) = self.nested(|g| {
-            let (c, mid) = g.asks(d)?;
+            let c = g.asks(d)?;
             g.locks.truncate(n);
+            let mid = g.moved.clone();
             Some((c, g.block(ty, d, 2), mid))
         })?;
         // How far the condition got is not known here.

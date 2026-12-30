@@ -102,8 +102,8 @@ pub struct X64Out {
     tables: Tables,
     /// Where the address of a table is, and which one.
     table_at: Vec<(usize, u32)>,
-    /// Where the moves of edges from tables are.
-    table_sides: Vec<(Edge, usize)>,
+    /// Per edge, if there is a table: where its moves are, 0 if they are still to come, or NONE.
+    table_sides: Vec<u32>,
     panics: Vec<Tail>,
 
     // Frame layout (all offsets negative from rbp)
@@ -111,9 +111,6 @@ pub struct X64Out {
     callee_regs: Vec<u8>,
     saved_bytes: i32,
     spill_base: i32, // rbp - spill_base - 8 * (slot + 1)
-    /// Places of 16 bytes among them, and by how many words they are moved to be at multiples of 16.
-    wide_slots: (u32, u32),
-    wide_by: i32,
     call_at_off: i32,
     slot_offs: Vec<i32>,
     out_arg_space: i32,
@@ -174,7 +171,7 @@ impl X64Out {
         self.plan_frame(f, is, ra);
         self.forward(cfg, is, ra);
         let edges = &self.edge_at;
-        self.tables.find(cfg, is, ra, None, false, |(b, k)| { let (from, to) = edges[b as usize * 2 + k]; from != to });
+        self.tables.find(cfg, is, ra, None, false, |(b, k)| edges[b as usize * 2 + k]);
 
         if self.framed {
             self.prologue();
@@ -368,9 +365,9 @@ impl X64Out {
 
         for (at, n) in std::mem::take(&mut self.table_at) {
             let (sides, labels, fwd) = (&self.table_sides, &self.labels, &self.fwd);
-            let to = self.tables.list[n as usize].plan.to.iter().map(|e| match sides.iter().find(|s| s.0 == *e) {
-                Some(s) => s.1,
-                None => labels[fwd[cfg.blocks[e.0 as usize].succ[e.1] as usize] as usize],
+            let to = self.tables.list[n as usize].plan.to.iter().map(|e| match sides[e.0 as usize * 2 + e.1] {
+                NONE => labels[fwd[cfg.blocks[e.0 as usize].succ[e.1] as usize] as usize],
+                at => at as usize,
             });
             table_words(&mut self.code, at, to);
         }
@@ -478,8 +475,6 @@ impl X64Out {
             || cleanup();
 
         self.spill_base = self.saved_bytes;
-        self.wide_slots = ra.wide_slots;
-        self.wide_by = (self.spill_base / 8 + ra.wide_slots.0 as i32) % 2;
         let mut off = -(self.saved_bytes + (ra.slots as i32) * 8);
 
         if has_call_at {
@@ -573,14 +568,9 @@ impl X64Out {
 
     #[inline]
     fn spill_mem(&self, slot: Loc) -> Mem {
-        let mut k = (slot - SLOT) as i32;
-        // The lower address is that of the second word.
-        if self.is_wide(slot) { k += 1 + self.wide_by; }
+        let k = (slot - SLOT) as i32;
         Mem::base(RBP, -(self.spill_base + (k + 1) * 8))
     }
-
-    #[inline]
-    fn is_wide(&self, slot: Loc) -> bool { (self.wide_slots.0..self.wide_slots.1).contains(&(slot - SLOT)) }
 
     #[inline]
     fn place_off(&self, p: Place) -> i32 {
@@ -860,9 +850,9 @@ impl X64Out {
         from != to && cfg.preds(cfg.blocks[b as usize].succ[k]).len() > 1
     }
     fn table_side(&mut self, e: Edge) {
-        if self.sides.iter().any(|s| (s.b, s.k) == e) || self.table_sides.iter().any(|s| s.0 == e) {
-            return;
-        }
+        let at = &mut self.table_sides[e.0 as usize * 2 + e.1];
+        if *at != NONE { return; }
+        *at = 0;
         self.sides.push(Side { at: usize::MAX, at2: usize::MAX, b: e.0, k: e.1 });
     }
 
@@ -873,7 +863,9 @@ impl X64Out {
         let (v, bits, from, last, other) = (t.v, t.bits, t.plan.from, t.plan.to.len() as i32 - 1, t.plan.other);
         let r = self.read_gpr(is, ra, v, i, SCRATCH_G0);
         let (at, table) = table_jump(&mut self.code, bits, r, from, last, SCRATCH_G0, SCRATCH_G1);
+        if self.table_sides.is_empty() { self.table_sides.resize(cfg.blocks.len() * 2, NONE); }
         if self.on_the_side(cfg, other) {
+            self.table_sides[other.0 as usize * 2 + other.1] = 0;
             self.sides.push(Side { at, at2: usize::MAX, b: other.0, k: other.1 });
         } else {
             self.fixes.push(Fix { at, to: cfg.blocks[other.0 as usize].succ[other.1] });
@@ -894,7 +886,7 @@ impl X64Out {
     fn side_blocks(&mut self, cfg: &Cfg, ra: &Ra) {
         for Side { at, at2, b, k } in std::mem::take(&mut self.sides) {
             let here = self.here();
-            if !self.table_at.is_empty() { self.table_sides.push(((b, k), here)); }
+            if let Some(at) = self.table_sides.get_mut(b as usize * 2 + k) { *at = here as u32; }
             if at != usize::MAX { patch_rel32(&mut self.code, at, here); }
             if at2 != usize::MAX {
                 patch_rel32(&mut self.code, at2, here);
@@ -958,9 +950,7 @@ impl X64Out {
                 REMAT => self.make(dst, c),
                 s if s >= SLOT => {
                     let m = self.spill_mem(s);
-                    if self.is_wide(s) {
-                        movdqu_rm(&mut self.code, (dst - FLOAT) as u8, m);
-                    } else if is_fp(dst) {
+                    if is_fp(dst) {
                         movsd_rm(&mut self.code, (dst - FLOAT) as u8, m);
                     } else {
                         mov_rm(&mut self.code, true, dst as u8, m);
@@ -977,18 +967,6 @@ impl X64Out {
         }
         // Store to stack slot `dst`.
         let m = self.spill_mem(dst);
-        if self.is_wide(dst) {
-            let from = if src >= SLOT {
-                self.hold(FLOAT + SCRATCH_X1 as Loc, false);
-                let sm = self.spill_mem(src);
-                movdqu_rm(&mut self.code, SCRATCH_X1, sm);
-                SCRATCH_X1
-            } else {
-                (src - FLOAT) as u8
-            };
-            movdqu_mr(&mut self.code, m, from);
-            return;
-        }
         if src >= SLOT {
             self.hold(SCRATCH_G1 as Loc, false);
         }
@@ -1781,63 +1759,6 @@ impl X64Out {
                 }
                 self.finish_xmm(m.d, dl, xd);
             }
-            XOp::VecBin { op: bin, ty } => {
-                let op = match bin {
-                    BinOp::Add => FpOp::Add,
-                    BinOp::Sub => FpOp::Sub,
-                    BinOp::Mul => FpOp::Mul,
-                    BinOp::Div => FpOp::Div,
-                    _ => unreachable!(),
-                };
-                let comm = matches!(bin, BinOp::Add | BinOp::Mul);
-                let single = ty.lane() == Ty::F32;
-                self.vec_two(is, ra, m, i, comm, |code, a, b| fp_vec_rr(code, op, single, a, b));
-            }
-            XOp::Join { ty } => {
-                let of: fn(&mut Vec<u8>, u8, u8) = if ty == Ty::F32x2 { unpcklps } else { unpcklpd };
-                self.vec_two(is, ra, m, i, false, of);
-            }
-            XOp::JoinMem { at } => {
-                let mem = self.mem_at(is, ra, m, i, at);
-                let xa = self.read_xmm(is, ra, m.a, i, SCRATCH_X0);
-                let (dl, xd) = self.target_xmm(ra, m.d, i);
-                if xd != xa { movaps_rr(&mut self.code, xd, xa); }
-                movhpd_rm(&mut self.code, xd, mem);
-                self.finish_xmm(m.d, dl, xd);
-            }
-            XOp::VecSqrt { ty } => {
-                let xa = self.read_xmm(is, ra, m.a, i, SCRATCH_X0);
-                let (dl, xd) = self.target_xmm(ra, m.d, i);
-                fp_vec_rr(&mut self.code, FpOp::Sqrt, ty.lane() == Ty::F32, xd, xa);
-                self.finish_xmm(m.d, dl, xd);
-            }
-            XOp::VecNeg { ty } => {
-                let xa = self.read_xmm(is, ra, m.a, i, SCRATCH_X0);
-                let (dl, xd) = self.target_xmm(ra, m.d, i);
-                if xd != xa { movaps_rr(&mut self.code, xd, xa); }
-                if ty.lane() == Ty::F32 {
-                    mov_imm32(&mut self.code, false, SCRATCH_G1, i32::MIN);
-                    mov_xg(&mut self.code, false, SCRATCH_X1, SCRATCH_G1);
-                    shufps(&mut self.code, SCRATCH_X1, SCRATCH_X1, 0);
-                } else {
-                    mov_imm64(&mut self.code, SCRATCH_G1, 1u64 << 63);
-                    mov_xg(&mut self.code, true, SCRATCH_X1, SCRATCH_G1);
-                    unpcklpd(&mut self.code, SCRATCH_X1, SCRATCH_X1);
-                }
-                xorps_rr(&mut self.code, xd, SCRATCH_X1);
-                self.finish_xmm(m.d, dl, xd);
-            }
-            XOp::Half { ty, high } => {
-                let xa = self.read_xmm(is, ra, m.a, i, SCRATCH_X0);
-                let (dl, xd) = self.target_xmm(ra, m.d, i);
-                if xd != xa { movaps_rr(&mut self.code, xd, xa); }
-                match ty {
-                    _ if !high => {}
-                    Ty::F32 => shufps(&mut self.code, xd, xd, 0x55),
-                    _ => unpckhpd(&mut self.code, xd, xd),
-                }
-                self.finish_xmm(m.d, dl, xd);
-            }
             XOp::FpCmp { op: cmp, single } => {
                 let (dl, rd) = self.target_gpr(ra, m.d, i);
                 let ucomi_ab = |s: &mut Self, lhs_v, rhs_v| {
@@ -2129,24 +2050,6 @@ impl X64Out {
         }
     }
 
-    /// An operation of two registers of 16 bytes; it changes the first one.
-    fn vec_two(&mut self, is: &Isel, ra: &Ra, m: &Mi, i: u32, comm: bool, op: impl Fn(&mut Vec<u8>, u8, u8)) {
-        let xa = self.read_xmm(is, ra, m.a, i, SCRATCH_X0);
-        let xb = if m.b == m.a { xa } else { self.read_xmm(is, ra, m.b, i, SCRATCH_X1) };
-        let (dl, xd) = self.target_xmm(ra, m.d, i);
-        if xd != xb || xa == xb {
-            if xd != xa { movaps_rr(&mut self.code, xd, xa); }
-            op(&mut self.code, xd, if xa == xb { xd } else { xb });
-        } else if comm {
-            op(&mut self.code, xd, xa);
-        } else {
-            if xa != SCRATCH_X0 { movaps_rr(&mut self.code, SCRATCH_X0, xa); }
-            op(&mut self.code, SCRATCH_X0, xb);
-            movaps_rr(&mut self.code, xd, SCRATCH_X0);
-        }
-        self.finish_xmm(m.d, dl, xd);
-    }
-
     fn emit_store_imm(&mut self, ty: Ty, mem: Mem, imm: i32) {
         match ty.size() {
             1 => mov_mi8(&mut self.code, mem, imm as i8),
@@ -2160,9 +2063,7 @@ impl X64Out {
     fn emit_load_mem(&mut self, ra: &Ra, d: u32, i: u32, ty: Ty, mem: Mem) {
         if ty.is_float() {
             let (dl, xd) = self.target_xmm(ra, d, i);
-            if ty.size() == 16 {
-                movdqu_rm(&mut self.code, xd, mem);
-            } else if ty == Ty::F32 {
+            if ty == Ty::F32 {
                 movss_rm(&mut self.code, xd, mem);
             } else {
                 movsd_rm(&mut self.code, xd, mem);
@@ -2184,9 +2085,7 @@ impl X64Out {
     }
 
     fn emit_store_xmm(&mut self, ty: Ty, mem: Mem, x: u8) {
-        if ty.size() == 16 {
-            movdqu_mr(&mut self.code, mem, x);
-        } else if ty == Ty::F32 {
+        if ty == Ty::F32 {
             movss_mr(&mut self.code, mem, x);
         } else {
             movsd_mr(&mut self.code, mem, x);
@@ -3773,9 +3672,6 @@ fn ty_from_u32(v: u32) -> Ty {
         x if x == Ty::Usize as u32 => Ty::Usize,
         x if x == Ty::F32 as u32 => Ty::F32,
         x if x == Ty::F64 as u32 => Ty::F64,
-        x if x == Ty::F32x2 as u32 => Ty::F32x2,
-        x if x == Ty::F32x4 as u32 => Ty::F32x4,
-        x if x == Ty::F64x2 as u32 => Ty::F64x2,
         _ => unreachable!("invalid Ty discriminant {v}"),
     }
 }

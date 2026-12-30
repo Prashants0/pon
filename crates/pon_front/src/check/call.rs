@@ -97,7 +97,7 @@ impl Checked {
 }
 
 const NO_STR: &str = "this gives a `&mut str` in Rust, which is not supported; use the `String` itself";
-impl<'c, 'p, 's> Checker<'c, 'p, 's> {
+impl<'p, 's> Checker<'_, 'p, 's> {
     // -------------------------------------------- What must hold
 
     /// Ask again for what was open, as long as that gives something new.
@@ -598,8 +598,7 @@ impl<'c, 'p, 's> Checker<'c, 'p, 's> {
     pub(super) fn has_two(&mut self, t: Tv, [_, _, s, e, _]: [u32; NAME]) -> bool {
         let name = self.p.src(s, e);
         let of_trait = std::str::from_utf8(name).is_ok_and(of_a_trait);
-        debug_assert!(!of_trait || !self.tt.frame.std || crate::instance::library_calls(std::str::from_utf8(name).unwrap()));
-        if !of_trait || is_float_ty(t) && matches!(name, b"max" | b"min" | b"clamp") || !self.sigs.own_traits_with(std::str::from_utf8(name).unwrap_or(""), self.tt.tests) { return false }
+        if !of_trait || is_float_ty(t) && matches!(name, b"max" | b"min" | b"clamp") || !self.sigs.has_impls() || !self.sigs.own_traits_with(std::str::from_utf8(name).unwrap_or(""), self.tt.tests) { return false }
         self.program_has(t, name, (s, e))
     }
     pub(super) fn program_has(&mut self, t: Tv, name: &[u8], at: (u32, u32)) -> bool {
@@ -961,23 +960,13 @@ impl<'c, 'p, 's> Checker<'c, 'p, 's> {
     /// of a type with arguments? The others are found faster.
     pub(super) fn is_generic(&self, id: u32, t: Tv, name: &[u8]) -> bool {
         if self.plan.is_some() && self.planned(id).is_some() { return true }
-        debug_assert!(!self.tt.frame.std || crate::instance::library_calls(std::str::from_utf8(name).unwrap()));
         // A primitive has no user-defined inherent methods or type arguments.
-        // Library preparation must record the question even with no program
-        // traits. In ordinary code avoid converting the name in that case.
-        if t < PRIMS {
-            return (self.sigs.has_impls() || self.tt.frame.std)
-                && self.sigs.own_traits_with(std::str::from_utf8(name).unwrap_or(""), self.tt.tests)
-        }
+        if t < PRIMS { return self.sigs.has_impls() && self.sigs.own_traits_with(std::str::from_utf8(name).unwrap_or(""), self.tt.tests) }
         let mut t = t;
         while let Some((_, to)) = self.pointee(t) { t = to }
         if is_param(t) || self.tt.as_struct(t).is_some_and(|s| s.closure.is_some() || !s.args.is_empty() || is_std(s.sym)) { return true }
-        // A derived or library method taking &self can precede an inherent
-        // &mut self method even when the program declares no traits or impls.
-        // Library preparation must record the question about own traits in any case.
-        let word = std::str::from_utf8(name).unwrap_or("");
-        (self.sigs.has_impls() || self.tt.frame.std) && self.sigs.own_traits_with(word, self.tt.tests)
-            || self.member(t, name).is_some() && self.sigs.traits_with(word, self.tt.tests).next().is_some()
+        self.sigs.has_impls() && (self.sigs.own_traits_with(std::str::from_utf8(name).unwrap_or(""), self.tt.tests)
+            || self.member(t, name).is_some() && self.sigs.traits_with(std::str::from_utf8(name).unwrap_or(""), self.tt.tests).next().is_some())
     }
 
     fn builtin_receiver(&self, t: Tv, name: &[u8], borrow: Option<Kind>) -> bool {
@@ -1129,17 +1118,7 @@ impl<'c, 'p, 's> Checker<'c, 'p, 's> {
                     let count = self.tt.trait_sig(trait_)?.around.gen_.types.len();
                     let args: Vec<Tv> = std::iter::once(this).chain((1..count).map(|_| self.tt.new_var())).collect();
                     let is = Trait { of: trait_, args };
-                    match self.tt.attempt(|tt| tt.ask(&is, 0)) {
-                        Answer::No => continue,
-                        // With an unknown right hand side, PartialEq for a
-                        // reference waits. It cannot hide an inherent eq/ne
-                        // if the type behind it has no comparison at all.
-                        Answer::Wait if instance::known(trait_) == Some(Known::PartialEq)
-                            && let Some((_, to)) = self.pointee(this)
-                            && self.member(to, name).is_some()
-                            && !self.tt.reference_can_compare(&is, to) => continue,
-                        _ => {}
-                    }
+                    if let Answer::No = self.tt.attempt(|tt| tt.ask(&is, 0)) { continue }
                     let args = is.args;
                     // What a bound says of a parameter goes first.
                     let given = self.is_given(trait_, this);
@@ -1238,11 +1217,7 @@ impl<'c, 'p, 's> Checker<'c, 'p, 's> {
         self.report("unsized-value", at, m, None);
     }
     /// What the check of the generic function has found for this node.
-    pub(super) fn planned(&self, id: u32) -> Option<&'c Planned> {
-        let plan = self.plan?;
-        let key = self.key_of(id);
-        plan.calls.iter().find(|p| p.key == key)
-    }
+    pub(super) fn planned(&self, id: u32) -> Option<Planned> { let key = self.key_of(id); self.plan?.calls.iter().find(|p| p.key == key).cloned() }
 }
 #[derive(PartialEq)]
 enum Seen { All, ByTrait, No }

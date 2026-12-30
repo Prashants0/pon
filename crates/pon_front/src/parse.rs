@@ -408,37 +408,6 @@ pub struct Parser<'a> {
     made: group::Made,
 }
 
-/// Syntax shared by copies of the same library function. The checker
-/// writes to the nodes and patterns, so every use needs fresh arrays.
-pub(crate) struct Body {
-    root: u32, nodes: Vec<Node>, extra: Vec<u32>, pats: Vec<Pat>, lines: Vec<u32>,
-    types: Vec<(Type, (u32, u32))>, risky: bool,
-}
-impl Body {
-    pub(crate) fn save(p: &Parser, root: u32) -> Option<Box<Self>> {
-        if !p.diags.is_empty() || p.fatal || !p.strs.is_empty() || !p.trees.is_empty() || !p.big.is_empty()
-            || !p.specs.is_empty() || !p.uses.is_empty() || !p.homes.is_empty() || !p.allowed.is_empty()
-            || !p.blocks.is_empty() || !p.holes.is_empty() { return None }
-        Some(Box::new(Self {
-            root, nodes: p.nodes.to_vec(), extra: p.extra.to_vec(), pats: p.pats.clone(),
-            lines: p.lx.lines.to_vec(), types: p.types.clone(), risky: p.risky,
-        }))
-    }
-    pub(crate) fn load(&self, p: &mut Parser) -> u32 {
-        p.nodes.extend_from_slice(&self.nodes);
-        p.extra.extend_from_slice(&self.extra);
-        p.pats.clone_from(&self.pats);
-        p.types.clone_from(&self.types);
-        p.risky = self.risky;
-        p.lx.lines.clear();
-        p.lx.lines.extend_from_slice(&self.lines);
-        p.lx.nl = self.lines.len() as u32;
-        p.lx.pos = p.lx.src.len();
-        p.lx.next();
-        self.root
-    }
-}
-
 /// Something from a `use` in a block, and where that begins and ends. `spaces`: whether it is known as a type and as a
 /// value, which is only sure for the library.
 pub struct Used { pub from: u32, pub to: u32, pub is: Import, pub spaces: [bool; 2] }

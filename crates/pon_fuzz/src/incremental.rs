@@ -517,9 +517,9 @@ fn edit_declaration(r: &mut Rng, p: &mut Prog) -> String {
             let i = r.below(fields);
             let (id, label) = (p.structs[k].fields[i].id, format!("remove field {} of {name}", p.structs[k].fields[i].name));
             let before = p.clone();
-            let short = remove_field(p, k, i);
+            remove_field(p, k, i);
             again(r, &before, p, &about(id));
-            if returned(r, p) || short { label + UNSURE } else { label }
+            if returned(r, p) { label + UNSURE } else { label }
         }
         2 if fields > 0 => {
             let i = r.below(fields);
@@ -609,7 +609,7 @@ fn edit_declaration(r: &mut Rng, p: &mut Prog) -> String {
             let i = r.below(fields);
             let mut f = p.structs[k].fields[i].clone();
             let (before, id) = (p.clone(), f.id);
-            let short = remove_field(p, k, i);
+            remove_field(p, k, i);
             (f.id, f.ty) = (p.id(), near(r, f.ty));
             let label = format!("type of field {} of {name}", f.name);
             add_field(r, p, k, i, f);
@@ -620,7 +620,7 @@ fn edit_declaration(r: &mut Rng, p: &mut Prog) -> String {
                 let i = *r.pick(&users);
                 new_body(r, p, i);
             }
-            if returned(r, p) || lost || short { label + UNSURE } else { label }
+            if returned(r, p) || lost { label + UNSURE } else { label }
         }
         _ => {
             let ty = if r.chance(12) { Ty::F64 } else if r.chance(10) { Ty::F32 } else if r.chance(20) { Ty::Text } else { *r.pick(&INTS) };
@@ -1193,13 +1193,6 @@ const ALL: [&[&str]; 4] = [&["run"], &["run", "--release"], &["check", "--json"]
 /// dependencies, so restoring exactly the original file never recovered.
 fn repaired_templates(t: &Tools) -> Option<String> {
     let file = t.fresh("pon");
-    let (plain, writer) = include_str!("../../pon/src/writers.txt").split_once("//|\n").unwrap();
-    for text in [plain, writer, plain] {
-        write(&file, text);
-        if let Some(problem) = compare(t, &file, &ALL, &None) {
-            return Some(format!("writer edit, now {text}: {problem}"));
-        }
-    }
     for (item, call) in [
         ("fn twice(f: impl Fn(i32)->i32)->i32 { BAD f(f(1)) }", "twice(|x|x+1)"),
         ("fn show<T: std::fmt::Debug>(x:T)->i32 { BAD println!(\"{:?}\",x); 3 }", "show(1)"),

@@ -1071,7 +1071,7 @@ impl XGen {
                     Ty::U16 => { movzx_rm16(&mut self.code, RAX, m); self.store_int(i, RAX); }
                     Ty::I32 | Ty::U32 => { mov_rm(&mut self.code, false, RAX, m); self.store_int(i, RAX); }
                     Ty::I64 | Ty::U64 | Ty::Usize => { mov_rm(&mut self.code, true, RAX, m); self.store_int(i, RAX); }
-                    Ty::Unit | Ty::F32x2 | Ty::F32x4 | Ty::F64x2 => unreachable!(),
+                    Ty::Unit => unreachable!(),
                 }
             }
             Inst::Store { ty, addr, off, a } => {

@@ -120,7 +120,7 @@ impl Slots {
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Base { Slot(u32), Own(u32), Text(Value), At(Value) }
+pub enum Base { Slot(u32), Own(u32), Text, At(Value) }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Index { No, Scaled(Value, u64), Other }
@@ -218,8 +218,8 @@ pub fn place(f: &Func, s: &Slots, addr: Value, off: i64, size: u64, range: impl 
     let id = of[at.0 as usize];
     p.base = match f.node(at).op {
         Op::SlotAddr(s) => Base::Slot(s.0),
-        Op::StrAddr(_) => Base::Text(at),
-        Op::TableAddr(n) if f.tables[n as usize].writable.is_empty() => Base::Text(at),
+        Op::StrAddr(_) => Base::Text,
+        Op::TableAddr(n) if f.tables[n as usize].writable.is_empty() => Base::Text,
         _ if id == NONE => Base::At(at),
         op => {
             if !matches!(op, Op::Param | Op::CallC { .. }) { p.index = Index::Other; span = None }
@@ -259,7 +259,7 @@ fn apart(a: &Place, b: &Place) -> bool {
 /// May two accesses touch the same byte? One of them is a write.
 pub fn overlap(a: &Place, b: &Place, s: &Slots) -> bool {
     match (a.base, b.base) {
-        (Base::Text(_), _) | (_, Base::Text(_)) => return false,
+        (Base::Text, _) | (_, Base::Text) => return false,
         (x, y) if x == y => {}
         (Base::Slot(_), Base::Slot(_) | Base::Own(_)) | (Base::Own(_), Base::Slot(_)) => return false,
         // Fresh memory is no other object, and of a promised place only its own
@@ -322,8 +322,8 @@ impl Write {
             Write::At(w) if w.word.is_some() && p.word.is_some() && w.word != p.word && !s.mixes => false,
             Write::At(w) => overlap(&w, p, s),
             Write::Object(id) => s.base(id) == p.base,
-            Write::Shared => !matches!(p.base, Base::Text(_)) && !s.alone(p),
-            Write::All => !matches!(p.base, Base::Text(_)),
+            Write::Shared => p.base != Base::Text && !s.alone(p),
+            Write::All => p.base != Base::Text,
         }
     }
 }

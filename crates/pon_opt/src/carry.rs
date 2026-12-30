@@ -114,7 +114,7 @@ pub fn carry(f: &mut Func, lent: &[Lent], range: &[Range]) -> bool {
         candidates.extend(u.single.iter().filter(|a| slots.lasts(&a.place)).map(|&a| (a, true)));
         let mut chosen: Vec<(Access, bool)> = vec![];
         for (a, read) in candidates {
-            if done[a.v.0 as usize] || !outside(a.addr) || matches!(a.place.base, Base::Text(_)) || chosen.iter().any(|c| mem::same(&c.0.place, &a.place)) || chosen.len() >= MOST { continue }
+            if done[a.v.0 as usize] || !outside(a.addr) || a.place.base == Base::Text || chosen.iter().any(|c| mem::same(&c.0.place, &a.place)) || chosen.len() >= MOST { continue }
             let same = |b: &Access| b.ty == a.ty && mem::same(&b.place, &a.place);
             if u.other.iter().any(|w| w.hits(&a.place, &slots)) { continue }
             // A load does not see stores of another type, but the order of stores matters.

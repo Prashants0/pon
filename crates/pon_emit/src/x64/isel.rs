@@ -345,7 +345,6 @@ enum SelectPlan {
 pub fn run(is: &mut Isel, f: &Func, cfg: &Cfg) {
     let (n, blocks) = (f.nodes.len(), cfg.blocks.len());
     is.expressions = false;
-    is.vectors = false;
     is.code.clear();
     is.vregs.clear();
     is.pool.clear();
@@ -994,10 +993,6 @@ fn fold_loads(
                         continue;
                     }
                     let ty = node.ty;
-                    // An operand of 16 bytes in memory would have to be aligned.
-                    if ty.is_vector() {
-                        continue;
-                    }
                     let comm = match op {
                         BinOp::Add => true,
                         // Without the forms that need rax and rdx.
@@ -1033,12 +1028,7 @@ fn fold_loads(
                 | Op::FnAddr(_) | Op::Load { .. } | Op::Cmp { .. } | Op::Cast(_) | Op::Bits(_) | Op::Not(_)
                 | Op::Neg { .. } | Op::Select { .. } | Op::Bounds { .. } | Op::MulHi { .. }
                 | Op::DivUnchecked { .. } | Op::RemUnchecked { .. } | Op::Rotate { .. }
-                | Op::Bit { .. } | Op::Half { .. } => {}
-                Op::Join { b: rb, .. } => {
-                    if node.ty == Ty::F64x2 && !fused_dead[v.0 as usize] && can(rb, at, from, &pos) {
-                        folded[rb.0 as usize] = true;
-                    }
-                }
+                | Op::Bit { .. } => {}
                 _ => from = at + 1,
             }
         }
@@ -1309,9 +1299,7 @@ fn ensure_vreg(is: &mut Isel, f: &Func, v: Value) -> u32 {
             con: c.unwrap_or(Con::Num(0)),
             is_const: c.is_some(),
             float: f.ty(v).is_float(),
-            wide: f.ty(v).size() == 16,
         });
-        is.vectors |= f.ty(v).size() == 16;
         is.vreg_of[v.0 as usize] = r;
     }
     is.vreg_of[v.0 as usize]
@@ -1338,7 +1326,7 @@ struct XSel<'a> {
 impl<'a> XSel<'a> {
     fn new_temp(&mut self, float: bool) -> u32 {
         let r = self.is.vregs.len() as u32;
-        self.is.vregs.push(Vreg { con: Con::Num(0), is_const: false, float, wide: false });
+        self.is.vregs.push(Vreg { con: Con::Num(0), is_const: false, float });
         r
     }
 
@@ -1714,8 +1702,7 @@ impl<'a> XSel<'a> {
                     };
                     let ra = self.vreg(a);
                     let rb = self.vreg(b);
-                    let x = if ty.is_vector() { XOp::VecBin { op, ty } } else { XOp::FpBin { op, single } };
-                    self.push_xop(x, d, ra, rb, NONE, TIED, 0);
+                    self.push_xop(XOp::FpBin { op, single }, d, ra, rb, NONE, TIED, 0);
                     return;
                 }
                 match op {
@@ -1840,32 +1827,6 @@ impl<'a> XSel<'a> {
                 let d = self.vreg(v);
                 let ra = self.vreg(a);
                 self.push_xop(XOp::Not { ty }, d, ra, NONE, NONE, TIED, 0);
-            }
-            Op::Neg { a, .. } if ty.is_vector() => {
-                let d = self.vreg(v);
-                let ra = self.vreg(a);
-                self.push_xop(XOp::VecNeg { ty }, d, ra, NONE, NONE, TIED, 0);
-            }
-            Op::Float { a, .. } if ty.is_vector() => {
-                let d = self.vreg(v);
-                let ra = self.vreg(a);
-                self.push_xop(XOp::VecSqrt { ty }, d, ra, NONE, NONE, TIED, 0);
-            }
-            Op::Join { a, b } => {
-                let d = self.vreg(v);
-                let ra = self.vreg(a);
-                if self.folded[b.0 as usize] {
-                    let (at, mb, mc) = self.mem_at(b);
-                    self.push_xop(XOp::JoinMem { at }, d, ra, mb, mc, TIED, 0);
-                    return;
-                }
-                let rb = self.vreg(b);
-                self.push_xop(XOp::Join { ty }, d, ra, rb, NONE, TIED, 0);
-            }
-            Op::Half { a, high } => {
-                let d = self.vreg(v);
-                let ra = self.vreg(a);
-                self.push_xop(XOp::Half { ty, high }, d, ra, NONE, NONE, TIED, 0);
             }
             Op::Neg { a, trap, loc } => {
                 let d = if self.uses[v.0 as usize] > 0 { self.vreg(v) } else { NONE };

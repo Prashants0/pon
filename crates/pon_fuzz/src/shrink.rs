@@ -452,9 +452,7 @@ pub fn plain_value(p: &Prog, t: Ty, n: u64) -> Expr {
 }
 
 /// Take field `i` out of struct `s` and out of all code.
-/// True if some `&mut` may now refer to a value without a place, which may not live long enough.
-pub fn remove_field(p: &mut Prog, s: usize, i: usize) -> bool {
-    let mut short = false;
+pub fn remove_field(p: &mut Prog, s: usize, i: usize) {
     let f = p.structs[s].fields.remove(i);
     let zero = plain_value(p, f.ty, 0);
     p.patterns(&mut |x| if let Pat::Parts(_, v) = x { v.retain(|x| x.0 != f.id) });
@@ -468,10 +466,8 @@ pub fn remove_field(p: &mut Prog, s: usize, i: usize) -> bool {
         }
         // A method can work on a value without a place, an operator cannot.
         Expr::Meth(name @ "+=", v) if !v[0].is_place() => *name = "push_str",
-        Expr::Ref(true, v) => short |= !v.is_place(),
         _ => {}
     });
-    short
 }
 
 /// The same for part `k` of a variant.

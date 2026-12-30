@@ -12,7 +12,6 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering::Relaxed};
 pub trait Stages: Sync {
     type Sigs: Sync;
     fn new_sigs(&self) -> Self::Sigs;
-    fn writer_modes(&self, _sigs: &Self::Sigs) -> [bool; 2] { [false; 2] }
     fn intern(&self, sigs: &mut Self::Sigs, name: &str) -> SymId;
     fn set(&self, sigs: &mut Self::Sigs, sym: SymId, sig: Option<Sig>);
     /// `made`: the text is what macros made.
@@ -77,7 +76,6 @@ impl Real {
 }
 impl Stages for Real {
     type Sigs = pon_front::Sigs;
-    fn writer_modes(&self, sigs: &Self::Sigs) -> [bool; 2] { sigs.writer_modes() }
     fn new_sigs(&self) -> Self::Sigs {
         crate::install_pre();
         pon_front::set_target(self.platform);
@@ -95,7 +93,7 @@ impl Stages for Real {
     fn compile(&self, f: &IrFn) -> CompiledFn { pon_codegen::compile_fn_for(f, self.platform) }
     fn is_provided(&self, sym: SymId, sigs: &Self::Sigs) -> bool { pon_front::is_provided(sym, sigs) }
     fn provide(&self, sym: SymId, sigs: &Self::Sigs) -> Option<Provided> {
-        let make = || pon_front::provide_for_driver(sym, sigs).map(|low| Provided { ir: Arc::new(low.ir), callees: low.callees, uses: low.uses });
+        let make = || pon_front::provide(sym, sigs).map(|low| Provided { ir: Arc::new(low.ir), callees: low.callees, uses: low.uses });
         if self.platform != Platform::host() { return make(); }
         // The library is the same for every program, so this and its code are made once per process.
         static LIBRARY: [OnceLock<Option<Provided>>; pon_front::LIBRARY as usize] = [const { OnceLock::new() }; pon_front::LIBRARY as usize];
@@ -485,7 +483,6 @@ impl<S: Stages> Engine<S> {
         for &o in &changed_old { redo_all |= self.stages.affects(&self.sigs, &old_items[o], &mut old_words, &mut extra_syms); }
         let old_words: Vec<(String, Option<(SymId, String)>)> = old_words.into_iter().map(|(w, of)| (w.into(), of.map(|(s, n)| (s, n.into())))).collect();
 
-        let writers = (!old_items.is_empty()).then(|| self.stages.writer_modes(&self.sigs));
         // Update signatures, noting every name that was added, removed or changed.
         self.stages.made(&mut self.sigs, self.expansion.is_some());
         let mut changed_sigs: HashSet<SymId, Fast> = HashSet::default();
@@ -577,11 +574,6 @@ impl<S: Stages> Engine<S> {
         redo.sort_unstable();
         redo.dedup();
         for &i in &changed_new { redo_all |= self.stages.affects(&self.sigs, &items[i], &mut words, &mut extra_syms); }
-        // Compare after names and imports have settled on each side of the edit.
-        redo_all |= writers.is_some_and(|old| old != self.stages.writer_modes(&self.sigs));
-        let trait_edit = || changed_old.iter().any(|&i| matches!(old_items[i].sig, Sig::Trait(_)))
-            || changed_new.iter().any(|&i| matches!(items[i].sig, Sig::Trait(_)));
-        let redo_provided = redo_all || !old_extras.is_empty() && trait_edit() && pon_front::library_methods_changed(&old_items, &items);
         changed_sigs.extend(extra_syms);
         let changed: Vec<SymId> = changed_sigs.iter().copied().collect();
         changed_sigs.extend(self.stages.leading(&self.sigs, &items, &src, &changed).into_iter().map(|i| fns[i].sym));
@@ -654,7 +646,7 @@ impl<S: Stages> Engine<S> {
             for &i in &redo {
                 if !self.items[i].is_fn() { changed_sigs.insert(fns[i].sym); }
             }
-            self.add_provided(&mut fns, old_extras, (redo_provided, &changed_sigs), (&redone, map.is_some() || old_map.is_some()), compile_debug);
+            self.add_provided(&mut fns, old_extras, (redo_all, &changed_sigs), (&redone, map.is_some() || old_map.is_some()), compile_debug);
         }
         self.fns = fns;
         let redone = redo.iter().filter(|&&i| self.items[i].is_fn()).count();

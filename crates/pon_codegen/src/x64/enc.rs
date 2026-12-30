@@ -1154,18 +1154,6 @@ pub fn fp_vec_rr(out: &mut Vec<u8>, op: FpOp, single: bool, dst: u8, src: u8) {
     sse_rr(out, if single { 0 } else { 0x66 }, false, op as u8, dst, src);
 }
 
-/// The lower halves of both, one number of each after the other.
-#[inline]
-pub fn unpcklps(out: &mut Vec<u8>, dst: u8, src: u8) { sse_rr(out, 0, false, 0x14, dst, src); }
-#[inline]
-pub fn unpcklpd(out: &mut Vec<u8>, dst: u8, src: u8) { sse_rr(out, 0x66, false, 0x14, dst, src); }
-/// Loads the upper half and keeps the lower one.
-#[inline]
-pub fn movhpd_rm(out: &mut Vec<u8>, dst: u8, mem: Mem) { sse_rm(out, 0x66, false, 0x16, dst, mem); }
-/// The upper halves of both.
-#[inline]
-pub fn unpckhpd(out: &mut Vec<u8>, dst: u8, src: u8) { sse_rr(out, 0x66, false, 0x15, dst, src); }
-
 #[inline]
 pub fn ucomisd(out: &mut Vec<u8>, a: u8, b: u8) { sse_rr(out, 0x66, false, 0x2E, a, b); }
 #[inline]
@@ -1891,11 +1879,6 @@ mod tests {
         c.add("pmaxsw xmm13, xmm2".into(), |o| pmaxsw(o, XMM13, XMM2));
         c.add("pshuflw xmm10, xmm7, 0".into(), |o| pshuflw(o, XMM10, XMM7, 0));
         c.add("shufps xmm12, xmm13, 0x88".into(), |o| shufps(o, XMM12, XMM13, 0x88));
-        c.add("unpcklps xmm12, xmm3".into(), |o| unpcklps(o, XMM12, XMM3));
-        c.add("unpcklpd xmm1, xmm13".into(), |o| unpcklpd(o, XMM1, XMM13));
-        c.add("unpckhpd xmm9, xmm9".into(), |o| unpckhpd(o, XMM9, XMM9));
-        c.add("movhpd xmm9, qword ptr [rbx + 8]".into(), |o| movhpd_rm(o, XMM9, Mem::base(RBX, 8)));
-        c.add("sqrtpd xmm9, xmm2".into(), |o| fp_vec_rr(o, FpOp::Sqrt, false, XMM9, XMM2));
         c.add("addps xmm12, xmm13".into(), |o| fp_vec_rr(o, FpOp::Add, true, XMM12, XMM13));
         c.add("subps xmm1, xmm14".into(), |o| fp_vec_rr(o, FpOp::Sub, true, XMM1, XMM14));
         c.add("mulps xmm15, xmm2".into(), |o| fp_vec_rr(o, FpOp::Mul, true, XMM15, XMM2));

@@ -693,16 +693,6 @@ impl<'s> Types<'s> {
         let args = vec![t; 1 + matches!(k, Known::PartialEq | Known::PartialOrd) as usize];
         self.attempt(|tt| matches!(tt.ask(&Trait { of: instance::known_sym(k as usize), args }, 0), Answer::Yes(_)))
     }
-    /// While probing eq/ne on a reference, the other operand is still
-    /// unknown. Either the referent can compare or an impl applies directly
-    /// to the reference. An impl for an unrelated reference does not count.
-    pub(crate) fn reference_can_compare(&mut self, is: &Trait, to: Tv) -> bool {
-        let inner = Trait { of: is.of, args: vec![to, is.args[1]] };
-        if !matches!(self.attempt(|tt| tt.ask(&inner, 0)), Answer::No) { return true }
-        self.sigs.impls_for(is.of, self.tests, self.impl_owner(is.args[0]), self.heads(&is.args))
-            .any(|sym| self.may_fit(sym, is) && self.attempt(|tt| tt.fit(sym, is, 0, true).is_some()))
-    }
-
     /// Has a type this trait? If only one way fits, what that says of the open types is taken over.
     pub fn ask(&mut self, is: &Trait, depth: u32) -> Answer {
         if depth > MAX_DEPTH { self.goes_on(Over::Trait) }
