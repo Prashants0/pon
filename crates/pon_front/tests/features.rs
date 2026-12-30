@@ -233,12 +233,6 @@ fn paths() {
 }
 
 #[test]
-fn net() {
-    assert!(have_rustc());
-    assert_eq!(disagreements("net", include_str!("features/net.txt")), 0);
-}
-
-#[test]
 fn durations() {
     assert!(have_rustc());
     assert_eq!(disagreements("durations", include_str!("features/durations.txt")), 0);

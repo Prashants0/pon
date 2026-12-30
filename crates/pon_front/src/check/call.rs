@@ -383,11 +383,7 @@ impl<'p, 's> Checker<'_, 'p, 's> {
         self.p.diags.truncate(count);
         self.tt.blocked = blocked;
         self.tt.wants.retain(|w| !w.is.args.iter().any(|a| is_var(*a) && (*a - VAR) as usize >= vars));
-        f.map(|f| {
-            // The array passed to the library is an implementation detail.
-            let count = if crate::instance::is_net(f.sym) && self.sigs.name(f.sym) == "Ipv6Addr::new" { 8 } else { f.f.params.len() };
-            (count, f.f.is_constant())
-        })
+        f.map(|f| (f.f.params.len(), f.f.is_constant()))
     }
     /// The built-in method that `Type::name` means, and the type.
     pub(super) fn static_method(&mut self, name: [u32; NAME]) -> Option<(Tv, u8)> {
@@ -695,22 +691,6 @@ impl<'p, 's> Checker<'_, 'p, 's> {
     /// Check the arguments of a call and give the type of its result. `skip`: the receiver of a
     /// method, which is checked already.
     pub(super) fn pass(&mut self, id: u32, n: Node, c: &Callee<'s>, skip: usize, name: [u32; NAME], exp: Exp) -> Tv {
-        // Eight scalar arguments plus a hidden result pointer exceed the ABI.
-        // Group the segments in source order before checking their element types.
-        let mut n = n;
-        if crate::instance::is_net(c.sym) && self.sigs.name(c.sym) == "Ipv6Addr::new" {
-            if n.c != 8 || skip != 0 {
-                self.report("bad-call", (n.start, n.end), "Ipv6Addr::new takes eight segments".into(), None);
-                return ERR;
-            }
-            let array = self.p.nodes.len() as u32;
-            self.p.nodes.push(Node { kind: K::Array, op: 0, flags: n.flags & CF, a: n.b, b: n.c, c: NONE, ..n });
-            self.c.tys.push(ERR);
-            n.b = self.p.extra.len() as u32;
-            n.c = 1;
-            self.p.extra.push(array);
-            self.p.nodes[id as usize] = n;
-        }
         if c.f.body.is_none() { self.say(id, c.says.clone()); return self.arguments(n, c.f, skip, name) }
         let at = (name[2], name[3]);
         if self.sigs.is_limited(c.sym) { self.tt.used(c.sym) }
@@ -718,19 +698,7 @@ impl<'p, 's> Checker<'_, 'p, 's> {
         self.pointers = crate::instance::std_item("ptr_eq").is_some_and(|p| p.0 == c.sym);
         self.pass_types(id, n, (&params[skip.min(params.len())..], ret), at, exp);
         // rustc lints method syntax and the two free fences, but not UFCS.
-        if n.c == 1 {
-            self.check_order(c.sym, n);
-            if self.plan.is_none() && is_std(c.sym) && self.sigs.name(c.sym) == "discriminant" && let Some(&arg_t) = c.env.first() {
-                let t = self.res(arg_t);
-                if t != ERR && !is_param(t) && !self.is_open_var(t)
-                    && !matches!(self.tt.kind(t), Some(Kind::Option | Kind::Result))
-                    && !self.tt.as_struct(t).is_some_and(|s| s.variants.is_some())
-                {
-                    let m = format!("the return value of `mem::discriminant` is unspecified when called with a non-enum type `{}`", self.show(t));
-                    self.report("bad-call", (n.start, n.end), m, None);
-                }
-            }
-        }
+        if n.c == 1 { self.check_order(c.sym, n); }
         self.c.calls.push(Called { node: id, key: self.key_of(id), sym: c.sym, env: c.env.clone(), stars: 0, borrow: None });
         if crate::lower::guarded_std_int(self.sigs, c.sym).is_some() { self.heavy = true; }
         self.say(id, c.says.clone());

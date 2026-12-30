@@ -25,19 +25,20 @@ fn lacking_help(path: &str) -> Option<&'static str> {
         "std::sync::Mutex" | "std::sync::RwLock" | "std::sync::MutexGuard" | "std::sync::RwLockReadGuard" | "std::sync::RwLockWriteGuard" => {
             "Pon is single-threaded, so use `std::cell::RefCell` (or `std::cell::Cell` for `Copy` types) instead"
         }
-        "std::sync::OnceLock" | "std::sync::LazyLock" => {
-            "Pon is single-threaded, so use `std::cell::OnceCell` or `std::cell::LazyCell` instead"
+        "std::sync::OnceLock" | "std::sync::LazyLock" | "std::cell::OnceCell" | "std::cell::LazyCell" => {
+            "compute the value in a function, or store an `Option` inside `std::cell::RefCell` instead"
         }
         p if p.starts_with("std::thread::") || p.starts_with("std::sync::mpsc") || matches!(p, "std::sync::Barrier" | "std::sync::Condvar" | "std::sync::Once") => {
             "Pon is single-threaded (only `std::thread::sleep` is supported), so run the work sequentially instead"
         }
+        p if p == "std::net" || p.starts_with("std::net::") => "networking is not supported and has no replacement",
         p if p == "std::future" || p.starts_with("std::future::") || p == "std::task" || p.starts_with("std::task::") => {
             "Pon has no async runtime, so write ordinary synchronous functions instead"
         }
         "std::mem::size_of" | "std::mem::size_of_val" | "std::mem::align_of" | "std::mem::align_of_val" => {
             "type sizes and alignments are not exposed, so there is no replacement"
         }
-        "std::mem::ManuallyDrop" | "std::mem::MaybeUninit" | "std::mem::transmute" | "std::mem::transmute_copy" | "std::mem::zeroed" | "std::cell::UnsafeCell" => {
+        "std::mem::forget" | "std::mem::ManuallyDrop" | "std::mem::MaybeUninit" | "std::mem::transmute" | "std::mem::transmute_copy" | "std::mem::zeroed" | "std::cell::UnsafeCell" => {
             "low-level memory operations are not supported, so there is no replacement"
         }
         p if p.starts_with("std::ptr::") => {
@@ -58,9 +59,6 @@ fn lacking_help(path: &str) -> Option<&'static str> {
         "std::ffi::CStr" | "std::ffi::CString" => "Pon has no C FFI; use `&[u8]` or `String` instead",
         "std::panic::catch_unwind" | "std::panic::set_hook" | "std::panic::take_hook" => {
             "catching panics is not supported; return a `Result` or `Option` instead"
-        }
-        "std::env::set_var" | "std::env::remove_var" => {
-            "mutating process environment variables is unsafe in Rust 2024; pass overrides to child processes with `Command::env` instead"
         }
         _ => return None,
     })
@@ -131,7 +129,7 @@ mod tests {
     #[test]
     fn names_of_rust_are_known() {
         assert!(method("Vec", "reserve") && method("[]", "rchunks") && method("i64", "abs") && method("u8", "is_ascii") && !method("u16", "abs") && !method("Vec", "lenght"));
-        for n in ["std::sync::Arc", "std::thread::spawn", "std::sync::Mutex", "Mutex", "f16"] { assert!(lacking(n).is_some(), "{n}") }
+        for n in ["std::sync::Arc", "std::thread::spawn", "std::net::TcpStream", "Mutex", "f16"] { assert!(lacking(n).is_some(), "{n}") }
         for n in ["std::thread", "std::time::Instant::now", "std::nothing::Rc", "std::rc::Rc", "std::vec::Vec", "Own", "std::collections::Foo"] { assert!(lacking(n).is_none(), "{n}") }
     }
 }

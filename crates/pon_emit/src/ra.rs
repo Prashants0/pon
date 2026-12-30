@@ -168,19 +168,7 @@ pub const BEFORE: u32 = 1;
 struct Range { from: u32, to: u32, v: u32 }
 
 #[derive(Clone, Copy, Debug)]
-struct Access {
-    v: u32,
-    at: u32,
-    to: u32,
-    cost: f32,
-    /// Only an edge inside of one bundle, which may cost nothing (see `make_bundles`).
-    free: bool,
-    /// For the argument of such an edge: its number in `edges` and what it would cost.
-    edge: u32,
-    saved: f32,
-}
-
-fn access(v: u32, at: u32, to: u32, cost: f32) -> Access { Access { v, at, to, cost, free: false, edge: NONE, saved: 0.0 } }
+struct Access { v: u32, at: u32, to: u32, cost: f32 }
 
 const UNSET: u8 = 0xFF;
 const STACK: u8 = 0xFE;
@@ -291,10 +279,7 @@ pub struct Ra {
     piece_at: Vec<u32>,
     pieces: Vec<Piece>,
     tmp: Vec<(u32, Range)>,
-    /// (weight, number, parameter, argument, index in `found` of the argument's access)
-    edges: Vec<(f32, u32, u32, u32, u32)>,
-    /// Where each of `found` is in `acc`.
-    acc_of: Vec<u32>,
+    edges: Vec<(f32, u32, u32, u32)>,
     set_slot: Vec<u32>,
 }
 
@@ -312,7 +297,7 @@ impl Ra {
     pub fn run_for<R: RegFile>(&mut self, f: &Func, cfg: &Cfg, is: &Isel, frame: Option<u32>) {
         self.liveness(f, cfg, is);
         self.make_ranges::<R>(f, cfg, is);
-        self.make_bundles(cfg, is);
+        self.make_bundles(is);
         self.allocate::<R>(cfg, is, frame);
         self.assign_slots::<R>(is);
         self.find_pieces(is);
@@ -438,10 +423,10 @@ impl Ra {
                     if a.v == NONE { continue; }
                     let to = cfg.blocks[b as usize].succ[k];
                     let w = freq.min(cfg.blocks[to as usize].freq);
-                    self.edges.push((w, self.edges.len() as u32, p, a.v, self.found.len() as u32));
+                    self.edges.push((w, self.edges.len() as u32, p, a.v));
                     if self.stacked(a.v) { continue; }
                     self.open[a.v as usize] = end;
-                    self.found.push(access(a.v, end - 2, end, w * LOAD));
+                    self.found.push(Access { v: a.v, at: end - 2, to: end, cost: w * LOAD });
                 }
             }
             for i in (s.start..s.end).rev() {
@@ -452,7 +437,7 @@ impl Ra {
                     let at = i * 2 + 1 + is_call as u32;
                     if self.open[m.d as usize] == 0 { self.open[m.d as usize] = i * 2 + 2 + is_call as u32 * 2; }
                     self.close(m.d, at);
-                    self.found.push(access(m.d, at, at + 1, freq * STORE));
+                    self.found.push(Access { v: m.d, at, to: at + 1, cost: freq * STORE });
                     if is_call { self.hint(m.d, at, 0, freq); }
                     if R::IS_X64 && m.fl & TIED != 0 && m.a != NONE {
                         self.hint(m.d, at, 32 + m.a, freq);
@@ -485,7 +470,7 @@ impl Ra {
             self.each_param(f, is, b, |s, p| {
                 if s.open[p as usize] == 0 || s.stacked(p) { return; }
                 s.close(p, start);
-                s.found.push(access(p, start, start + 1, freq * STORE));
+                s.found.push(Access { v: p, at: start, to: start + 1, cost: freq * STORE });
             });
             if b == 0 { for &(p, r) in &is.params { if p != NONE && r < SLOT { self.hint(p, 0, r % FLOAT, freq); } } }
             if !self.simple && self.words > 0 {
@@ -509,13 +494,11 @@ impl Ra {
         for a in &self.found { self.acc_at[a.v as usize] += 1; }
         let mut sum = 0;
         for x in &mut self.acc_at { sum += *x; *x = sum; }
-        reset(&mut self.acc, self.found.len(), access(0, 0, 0, 0.0));
-        reset(&mut self.acc_of, self.found.len(), 0);
-        for (i, a) in self.found.iter().enumerate() {
+        reset(&mut self.acc, self.found.len(), Access { v: 0, at: 0, to: 0, cost: 0.0 });
+        for a in &self.found {
             let x = &mut self.acc_at[a.v as usize];
             *x -= 1;
             self.acc[*x as usize] = *a;
-            self.acc_of[i] = *x;
         }
         for v in 0..n {
             if is.vregs[v].is_const {
@@ -532,7 +515,7 @@ impl Ra {
     fn read(&mut self, v: u32, until: u32, to: u32, freq: f32) {
         if self.stacked(v) { return; }
         if self.open[v as usize] == 0 { self.open[v as usize] = until; }
-        self.found.push(access(v, until - 1, to, freq * LOAD));
+        self.found.push(Access { v, at: until - 1, to, cost: freq * LOAD });
     }
 
     fn close(&mut self, v: u32, from: u32) {
@@ -550,7 +533,7 @@ impl Ra {
 
     // ------------------------------------------------------------ Bundles
 
-    fn make_bundles(&mut self, cfg: &Cfg, is: &Isel) {
+    fn make_bundles(&mut self, is: &Isel) {
         self.ranges.clear();
         self.bundles.clear();
         for v in 0..is.vregs.len() as u32 {
@@ -568,7 +551,7 @@ impl Ra {
         if edges.len() > 1 {
             edges.sort_unstable_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
         }
-        for &(w, _, p, a, _) in &edges {
+        for &(w, _, p, a) in &edges {
             if self.stacked(p) || self.stacked(a) { continue; }
             let (x, y) = (self.find(p), self.find(a));
             if x != y && !self.merge(x, y) {
@@ -577,60 +560,7 @@ impl Ra {
                 self.hint(a, at_a, 32 + p, w);
             }
         }
-        // Where a parameter and its argument are in one bundle, the edge between them costs nothing:
-        // both are in the same register or in the same slot. Values that only pass through a loop
-        // must not look busy, or they push out those that are used in it. (Where they are used too they keep
-        // their weight: it speaks for the register of a value that lives long and is worked with rarely.)
-        for (e, &(w, _, p, a, found)) in edges.iter().enumerate() {
-            if self.stacked(p) || self.stacked(a) || self.find(p) != self.find(a) { continue; }
-            let use_ = &mut self.acc[self.acc_of[found as usize] as usize];
-            debug_assert!(use_.v == a);
-            (use_.saved, use_.edge) = (use_.cost, e as u32);
-            use_.cost = 0.0;
-            use_.free = true;
-            let def = self.acc_at[p as usize] as usize;
-            let def = &mut self.acc[def];
-            debug_assert!(def.v == p);
-            def.cost = (def.cost - w * STORE).max(0.0);
-            def.free = def.cost <= w * 1e-3;
-        }
         self.edges = edges;
-        self.count_loops(cfg);
-    }
-
-    /// Counts the edges in a loop again if their bundle is used there: such a value is worth its register.
-    fn count_loops(&mut self, cfg: &Cfg) {
-        if cfg.loops.is_empty() { return; }
-        let mut list: Vec<(u32, u32)> = vec![];
-        for e in 0..self.edges.len() {
-            let (_, _, p, a, found) = self.edges[e];
-            if !self.stacked(p) && !self.stacked(a) && self.acc[self.acc_of[found as usize] as usize].edge == e as u32 { list.push((self.find(p), e as u32)); }
-        }
-        list.sort_unstable();
-        let mut loops: Vec<u32> = vec![];
-        for group in list.chunk_by(|a, b| a.0 == b.0) {
-            loops.clear();
-            for i in self.slice(group[0].0) {
-                for k in self.accesses(self.ranges[i]) {
-                    let Access { at, free, .. } = self.acc[k];
-                    if free { continue; }
-                    let mut l = cfg.blocks[self.block_of[(at / 2) as usize] as usize].lp;
-                    while l != NONE && !loops.contains(&l) && loops.len() < 64 { loops.push(l); l = cfg.loops[l as usize].parent; }
-                }
-            }
-            for &(_, e) in group {
-                let (_, _, p, _, found) = self.edges[e as usize];
-                let at = self.acc[self.acc_at[p as usize] as usize].at;
-                if loops.contains(&cfg.blocks[self.block_of[(at / 2) as usize] as usize].lp) { self.count_edge(self.acc_of[found as usize] as usize); }
-            }
-        }
-    }
-
-    /// The edge whose argument is access `k` costs what it would if the two were apart.
-    fn count_edge(&mut self, k: usize) {
-        let (w, _, p, ..) = self.edges[self.acc[k].edge as usize];
-        (self.acc[k].cost, self.acc[k].edge) = (self.acc[k].saved, NONE);
-        self.acc[self.acc_at[p as usize] as usize].cost += w * STORE;
     }
 
     fn first_point(&self, v: u32) -> u32 { let h = self.head[v as usize]; if h == NONE { 0 } else { self.lists[h as usize].0 } }
@@ -1095,31 +1025,11 @@ impl Ra {
                 Some(NONE) => return false,
                 Some(l) => self.bundles[b as usize].ctx = l,
                 None => {
-                    self.count_edges(|b| cfg.child_loop(cfg.blocks[b as usize].lp, ctx));
                     self.make_groups::<R>(is, b, |l| if l == NONE { (ctx, 1) } else { (l, 0) });
                     return true;
                 }
             }
         }
-    }
-
-    /// The groups in `tmp` are about to become bundles. An edge from one to another is no longer free: one
-    /// may get a register and the other the slot. Nor are the edges in a group that has work to do: only
-    /// what just passes through a loop gives way to everything else.
-    fn count_edges(&mut self, tag: impl Fn(u32) -> u32) {
-        let tmp = std::mem::take(&mut self.tmp);
-        for group in tmp.chunk_by(|a, b| a.0 == b.0) {
-            let busy = group.iter().any(|&(_, r)| self.accesses(r).any(|k| !self.acc[k].free));
-            for &(_, r) in group {
-                for k in self.accesses(r) {
-                    let edge = self.acc[k].edge;
-                    if edge == NONE { continue; }
-                    let at = self.acc[self.acc_at[self.edges[edge as usize].2 as usize] as usize].at;
-                    if busy || tag(self.block_of[(at / 2) as usize]) != group[0].0 { self.count_edge(k); }
-                }
-            }
-        }
-        self.tmp = tmp;
     }
 
     fn make_groups<R: RegFile>(&mut self, is: &Isel, b: u32, how: impl Fn(u32) -> (u32, u8)) {
@@ -1156,7 +1066,6 @@ impl Ra {
             let r = self.ranges[i];
             for k in self.accesses(r) {
                 let a = self.acc[k];
-                if a.free { continue; }
                 let group = if by_calls { self.calls.partition_point(|&c| c * 2 + 1 < a.at) as u32 } else { self.block_of[(a.at / 2) as usize] };
                 match &mut now {
                     Some((g, _, to, n)) if *g == group => { *to = (*to).max(a.to); *n += 1; }

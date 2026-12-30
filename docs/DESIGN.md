@@ -142,9 +142,26 @@ instantly after an edit.
   text `find rfind split_once rsplit_once strip_prefix strip_suffix get`, `chars().next()`, `chars().last()`, `chars().nth(n)`, `parse::<T>()` for integers, `f64`,
   `bool`, `char`; integers `checked_add` and the like, `overflowing_`, `saturating_`, `pow`, `abs`, `min`, `max`, `rem_euclid`; `char::from_digit`, `to_digit`,
   `char::from_u32`. The errors `ParseIntError`, `ParseFloatError`, `ParseBoolError` print as Rust's do.
-- **Layout:** a number for the variant (U8; U32 beyond 256 variants), then the fields. A field shares memory with a field of
-  another variant only if both are made of the same scalars at the same distances, so memory is never read as another type than it was
-  written with. Nobody can observe it. Scalars that a variant does not have may be unset; they may be copied, not used.
+- **Layout** (`layout.rs`, `lower/tag.rs`): as compact as rustc's, whose algorithm it follows. `tests/layout.rs` compares sizes and
+  alignments of random types with rustc's. A *niche* is a run of numbers that a scalar in a type never is: 2 and up for a bool, 0x110000 and
+  up for a char, the unused numbers of an enum's tag, for addresses, lengths and tables 64 numbers near the highest. If all variants but
+  the largest have room beside its best niche, numbers of that niche stand for them. Otherwise there is a tag, U8 or larger.
+  What is left of a niche serves the types around it.
+  - Zero is in no niche, because a value that was moved away has a zero in its capacity, address or mark (see "Values in memory"). `Some` of
+    something moved is therefore still `Some`. An address may be 0 too (an empty vector) or small (elements without size), so `None` of a
+    reference is not null as in rustc. Nobody can observe that.
+  - `Cell`, `RefCell` and the atomics offer no niche. The library's own structs keep the order of their fields, since its code
+    relies on it. `Vec` and `String` have their niche in the length, their last word; a few types that put
+    something beside a vector in an enum are therefore 8 bytes larger than in rustc.
+  - Everything else asks `lower/tag.rs`: `is_way`, `second`, `branch_ways`, `way_at` read which variant it is, `put_way`, `set_way`,
+    `put_second`, `forget_way` write it. No other code knows where that is.
+  - Parts of different variants share scalars if they begin at the same byte and are made of the same ones. If other scalars overlap,
+    the type is `mixed`: in memory it is copied by its bytes, and in locals each scalar has its own. When such locals go to memory, all are
+    written and then those of the actual variant again, without a branch (`uncover`). If a bool or an address overlaps with something else
+    the type is `kept` in memory: a byte that is neither 0 nor 1 must not be read as a bool, and `pon_opt` keeps addresses apart from the rest. Scalars that a variant does not have may be copied, not used.
+  - A `Cast` from Usize to Usize changes nothing and tells `pon_opt` that the number is an address or a length, less than 2^63, so
+    that a comparison with a niche just after `Some(&x)` goes away (`walk::marked`). It is written where such a `Some` is made.
+    `clean::unmark` removes it before `select`.
 - A `match` becomes branches on that number, and tests nothing twice.
 
 ## Growing values
@@ -222,8 +239,8 @@ error. Arrays are Copy when their elements are.
 
 ## Values in memory
 
-- Struct layout: fields in declaration order at their natural alignment, size rounded up to the largest
-  alignment. Nobody can observe it. Bool is one byte.
+- Struct layout: fields at their natural alignment in the order that rustc chooses, large alignments first and a niche near an edge; size
+  rounded up to the largest alignment. The scalars of a struct are numbered as they are declared, not as they lie. Nobody can observe it. Bool is one byte.
 - A variable whose address nobody takes is split into one IR local per scalar, so the
   backends see only scalars. Otherwise it lives in a slot (`IrFn::slots`). Arrays indexed
   by a variable always live in slots.
@@ -415,7 +432,8 @@ from a constant, while the Rust and C files start from the number of arguments);
   constants; conversion of small branches to selects.
 - **`settle`:** a value put together in a slot and then copied is put together where it goes
   right away, the place for a function's result (`Promise::out`) included, if no byte of the two is in
-  use at the same time. Its work is limited, so that huge functions stay fast to compile.
+  use at the same time. Writes to a slot that nothing reads later go away too. It runs after the first simplification, which finds
+  out what was moved and needs no drop. Its work is limited, so that huge functions stay fast to compile.
 - **`bytes`**: a number put together from bytes in memory, or taken apart into them (`from_le_bytes`, or by hand), is one wide load or
   store. Loops of a few turns that write into a slot are unrolled for it, as those that read are.
 - **`group`** runs last, with `--release` only: simple loops over arrays work on 16 bytes at a time
@@ -427,6 +445,7 @@ from a constant, while the Rust and C files start from the number of arguments);
 - **Heap:** the parts of a vector stay in registers through loops where aliasing rules allow it (`Promise` in
   `pon_ir`); the first turn of a loop may be split off so that checks and loads can leave it (`peel`).
 - **Memory:** slots whose address does not escape become scalars, after inlining (`promote`),
+  also where variants of an enum have whole numbers of different types at the same bytes (then those are one word; decimals and addresses stay),
   and a place that a loop reads and writes is kept in a register (`carry`). Loads are
   shared and stores forwarded within what `Op::writes` allows.
 - **Decimals:** never reassociated, fused or approximated: results are bit for bit those of rustc.

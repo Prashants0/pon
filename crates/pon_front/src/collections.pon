@@ -130,11 +130,6 @@ impl<T> RangeBounds<T> for RangeInclusive<T> { fn start_bound(&self) -> Bound<&T
 impl<T> RangeBounds<T> for RangeFrom<T> { fn start_bound(&self) -> Bound<&T> { Bound::Included(&self.start) } fn end_bound(&self) -> Bound<&T> { Bound::Unbounded } }
 impl<T> RangeBounds<T> for RangeTo<T> { fn start_bound(&self) -> Bound<&T> { Bound::Unbounded } fn end_bound(&self) -> Bound<&T> { Bound::Excluded(&self.end) } }
 impl<T> RangeBounds<T> for RangeToInclusive<T> { fn start_bound(&self) -> Bound<&T> { Bound::Unbounded } fn end_bound(&self) -> Bound<&T> { Bound::Included(&self.end) } }
-impl<'a, T: 'a> RangeBounds<T> for Range<&'a T> { fn start_bound(&self) -> Bound<&T> { Bound::Included(self.start) } fn end_bound(&self) -> Bound<&T> { Bound::Excluded(self.end) } }
-impl<'a, T: 'a> RangeBounds<T> for RangeInclusive<&'a T> { fn start_bound(&self) -> Bound<&T> { Bound::Included(self.start) } fn end_bound(&self) -> Bound<&T> { if self.done { Bound::Excluded(self.start) } else { Bound::Included(self.end) } } }
-impl<'a, T: 'a> RangeBounds<T> for RangeFrom<&'a T> { fn start_bound(&self) -> Bound<&T> { Bound::Included(self.start) } fn end_bound(&self) -> Bound<&T> { Bound::Unbounded } }
-impl<'a, T: 'a> RangeBounds<T> for RangeTo<&'a T> { fn start_bound(&self) -> Bound<&T> { Bound::Unbounded } fn end_bound(&self) -> Bound<&T> { Bound::Excluded(self.end) } }
-impl<'a, T: 'a> RangeBounds<T> for RangeToInclusive<&'a T> { fn start_bound(&self) -> Bound<&T> { Bound::Unbounded } fn end_bound(&self) -> Bound<&T> { Bound::Included(self.end) } }
 impl<T: ?Sized> RangeBounds<T> for RangeFull { fn start_bound(&self) -> Bound<&T> { Bound::Unbounded } fn end_bound(&self) -> Bound<&T> { Bound::Unbounded } }
 impl<T> RangeBounds<T> for (Bound<T>, Bound<T>) { fn start_bound(&self) -> Bound<&T> { self.0.as_ref() } fn end_bound(&self) -> Bound<&T> { self.1.as_ref() } }
 impl<'a, T: ?Sized + 'a> RangeBounds<T> for (Bound<&'a T>, Bound<&'a T>) {
@@ -335,11 +330,6 @@ impl<K, V> BTreeMap<K, V> {
     }
     /// Take an entry out.
     fn take_at(&mut self, n: usize, i: usize) -> (K, V) {
-        let mut gap = (0, 0);
-        self.take_at_gap(n, i, &mut gap)
-    }
-    // Keep a leaf edge at the removed entry so extract_if never searches by key again.
-    fn take_at_gap(&mut self, n: usize, i: usize, gap: &mut (usize, usize)) -> (K, V) {
         let leaf: &mut Leaf<K, V> = refer(n);
         let (ks, vs) = (step::<K>(), step::<V>());
         let (k, v) = (address(&leaf.keys) + i * ks, address(&leaf.vals) + i * vs);
@@ -350,8 +340,7 @@ impl<K, V> BTreeMap<K, V> {
             let count = leaf.len as usize;
             close::<K>(k, address(&leaf.keys) + count * ks);
             close::<V>(v, address(&leaf.vals) + count * vs);
-            *gap = (n, i);
-            if count < 5 { self.refill(n, gap) }
+            if count < 5 { self.refill(n) }
         } else {
             // The one before it, which is the last of a leaf, takes its place.
             let m = last_leaf::<K, V>(kid::<K, V>(n, i));
@@ -360,17 +349,12 @@ impl<K, V> BTreeMap<K, V> {
             let count = other.len as usize;
             copy::<K>(k, address(&other.keys) + count * ks);
             copy::<V>(v, address(&other.vals) + count * vs);
-            *gap = (m, count);
-            if count < 5 { self.refill(m, gap) }
-            // Skip the predecessor that replaced the deleted internal key.
-            let (mut node, mut at) = *gap;
-            btree_step::<K, V>(&mut node, &mut at);
-            *gap = (node, at);
+            if count < 5 { self.refill(m) }
         }
         all
     }
     /// A node has few entries left: let it have one of the node beside it, or make one of the two.
-    fn refill(&mut self, mut n: usize, gap: &mut (usize, usize)) {
+    fn refill(&mut self, mut n: usize) {
         let (ks, vs) = (step::<K>(), step::<V>());
         loop {
             let leaf: &mut Leaf<K, V> = refer(n);
@@ -392,7 +376,6 @@ impl<K, V> BTreeMap<K, V> {
             let (pk, pv) = (address(&p.keys) + i * ks, address(&p.vals) + i * vs);
             if x + y + 1 > 11 {
                 if n == b {
-                    if gap.0 == b { gap.1 += 1; }
                     open::<K>(rk, rk + y * ks);
                     open::<V>(rv, rv + y * vs);
                     copy::<K>(rk, pk);
@@ -441,7 +424,6 @@ impl<K, V> BTreeMap<K, V> {
             close::<usize>(ends + (i + 1) * 8, ends + count * 8);
             adopt::<K, V>(up, i + 1, count);
             p.len -= 1;
-            if gap.0 == b { *gap = (a, x + 1 + gap.1); }
             free(b);
             if count > 5 { return }
             n = up;
@@ -453,9 +435,7 @@ impl<K, V> BTreeMap<K, V> {
         let leaf: &Leaf<K, V> = refer(back);
         Walk { node: first_leaf::<K, V>(self.root), at: 0, back, end: leaf.len as usize, left: self.len }
     }
-}
 
-impl<K, V> BTreeMap<K, V> {
     pub fn new() -> BTreeMap<K, V> { BTreeMap { root: 0, len: 0, of: [] } }
     pub fn len(&self) -> usize { self.len }
     pub fn is_empty(&self) -> bool { self.len == 0 }
@@ -532,19 +512,6 @@ impl<K, V> BTreeMap<K, V> {
     pub fn retain<F: FnMut(&K, &mut V) -> bool>(&mut self, mut f: F) where K: Ord {
         let all = mem_take(self);
         for (k, mut v) in all { if f(&k, &mut v) { self.push_last(k, v) } }
-    }
-    pub fn extract_if<F: FnMut(&K, &mut V) -> bool, R: RangeBounds<K>>(&mut self, range: R, pred: F) -> BTreeExtractIf<'_, K, V, R, F> where K: Ord {
-        let (node, at, done) = self.extract_start(&range);
-        BTreeExtractIf { map: self, node, at, done, range, pred }
-    }
-    fn extract_start<R: RangeBounds<K>>(&self, range: &R) -> (usize, usize, bool) where K: Ord {
-        if self.root == 0 { return (0, 0, true) }
-        let (node, at) = match range.start_bound() {
-            Bound::Included(a) => edge::<K, V, K>(self.root, a, false),
-            Bound::Excluded(a) => edge::<K, V, K>(self.root, a, true),
-            Bound::Unbounded => (first_leaf::<K, V>(self.root), 0),
-        };
-        (node, at, false)
     }
     pub fn append(&mut self, other: &mut BTreeMap<K, V>) where K: Ord {
         if other.root == 0 { return }
@@ -657,46 +624,6 @@ impl<'a, K, V> Iterator for BTreeRangeMut<'a, K, V> {
 impl<'a, K, V> DoubleEndedIterator for BTreeRangeMut<'a, K, V> {
     fn next_back(&mut self) -> Option<(&'a K, &'a mut V)> { if self.walk.over() { return None } let (n, i) = self.walk.back::<K, V>(); if n == 0 { return None } Some((refer(key_at::<K, V>(n, i)), refer(val_at::<K, V>(n, i)))) }
 }
-fn btree_step<K, V>(node: &mut usize, at: &mut usize) -> (usize, usize) {
-    let (mut n, mut i) = (*node, *at);
-    loop {
-        if n == 0 { return (0, 0) }
-        let leaf: &Leaf<K, V> = refer(n);
-        if i < leaf.len as usize {
-            (*node, *at) = if leaf.level == 0 { (n, i + 1) } else { (first_leaf::<K, V>(kid::<K, V>(n, i + 1)), 0) };
-            return (n, i);
-        }
-        if leaf.up == 0 { (*node, *at) = (0, 0); return (0, 0) }
-        (n, i) = (leaf.up, leaf.at as usize);
-    }
-}
-fn btree_past_end<K: Ord, R: RangeBounds<K>>(range: &R, k: &K) -> bool {
-    match range.end_bound() {
-        Bound::Included(b) => k > b,
-        Bound::Excluded(b) => k >= b,
-        Bound::Unbounded => false,
-    }
-}
-pub struct BTreeExtractIf<'a, K, V, R, F> { map: &'a mut BTreeMap<K, V>, node: usize, at: usize, done: bool, range: R, pred: F }
-impl<K: Ord, V, R: RangeBounds<K>, F: FnMut(&K, &mut V) -> bool> Iterator for BTreeExtractIf<'_, K, V, R, F> {
-    type Item = (K, V);
-    fn next(&mut self) -> Option<(K, V)> {
-        if self.done || self.map.root == 0 { return None }
-        loop {
-            let (n, i) = btree_step::<K, V>(&mut self.node, &mut self.at);
-            if n == 0 { self.done = true; return None }
-            let k: &K = refer(key_at::<K, V>(n, i));
-            if btree_past_end(&self.range, k) { self.done = true; return None }
-            if (self.pred)(k, refer(val_at::<K, V>(n, i))) {
-                let mut gap = (0, 0);
-                let (key, val) = self.map.take_at_gap(n, i, &mut gap);
-                (self.node, self.at) = gap;
-                return Some((key, val));
-            }
-        }
-    }
-    fn size_hint(&self) -> (usize, Option<usize>) { (0, Some(self.map.len)) }
-}
 /// What was taken out already owns nothing where it stood, so all of the map can be dropped.
 pub struct BTreeIntoIter<K, V> { map: BTreeMap<K, V>, walk: Walk }
 impl<K, V> Iterator for BTreeIntoIter<K, V> {
@@ -802,10 +729,6 @@ impl<T> BTreeSet<T> {
     pub fn iter(&self) -> BTreeSetIter<'_, T> { BTreeSetIter { of: self.map.iter() } }
     pub fn range<Q: Ord + ?Sized, R: RangeBounds<Q>>(&self, range: R) -> BTreeSetRange<'_, T> where T: Borrow<Q> + Ord { BTreeSetRange { of: BTreeRange { walk: self.map.part::<Q, R>(&range, "BTreeSet"), of: [] } } }
     pub fn retain<F: FnMut(&T) -> bool>(&mut self, mut f: F) where T: Ord { self.map.retain(|x, _| f(x)) }
-    pub fn extract_if<F: FnMut(&T) -> bool, R: RangeBounds<T>>(&mut self, range: R, pred: F) -> BTreeSetExtractIf<'_, T, R, F> where T: Ord {
-        let (node, at, done) = self.map.extract_start(&range);
-        BTreeSetExtractIf { map: &mut self.map, node, at, done, range, pred }
-    }
     pub fn append(&mut self, other: &mut BTreeSet<T>) where T: Ord { self.map.append(&mut other.map) }
     pub fn split_off<Q: Ord + ?Sized>(&mut self, x: &Q) -> BTreeSet<T> where T: Borrow<Q> + Ord { BTreeSet { map: self.map.split_off(x) } }
     pub fn union<'a>(&'a self, other: &'a BTreeSet<T>) -> BTreeUnion<'a, T> where T: Ord { BTreeUnion { of: self.beside(other) } }
@@ -851,26 +774,6 @@ impl<T: Ord + Clone> BitXor<&BTreeSet<T>> for &BTreeSet<T> { type Output = BTree
 pub struct BTreeSetRange<'a, T> { of: BTreeRange<'a, T, ()> }
 impl<'a, T> Iterator for BTreeSetRange<'a, T> { type Item = &'a T; fn next(&mut self) -> Option<&'a T> { Some(self.of.next()?.0) } }
 impl<'a, T> DoubleEndedIterator for BTreeSetRange<'a, T> { fn next_back(&mut self) -> Option<&'a T> { Some(self.of.next_back()?.0) } }
-pub struct BTreeSetExtractIf<'a, T, R, F> { map: &'a mut BTreeMap<T, ()>, node: usize, at: usize, done: bool, range: R, pred: F }
-impl<T: Ord, R: RangeBounds<T>, F: FnMut(&T) -> bool> Iterator for BTreeSetExtractIf<'_, T, R, F> {
-    type Item = T;
-    fn next(&mut self) -> Option<T> {
-        if self.done || self.map.root == 0 { return None }
-        loop {
-            let (n, i) = btree_step::<T, ()>(&mut self.node, &mut self.at);
-            if n == 0 { self.done = true; return None }
-            let k: &T = refer(key_at::<T, ()>(n, i));
-            if btree_past_end(&self.range, k) { self.done = true; return None }
-            if (self.pred)(k) {
-                let mut gap = (0, 0);
-                let (key, _) = self.map.take_at_gap(n, i, &mut gap);
-                (self.node, self.at) = gap;
-                return Some(key);
-            }
-        }
-    }
-    fn size_hint(&self) -> (usize, Option<usize>) { (0, Some(self.map.len)) }
-}
 impl<T> Clone for BTreeSetIter<'_, T> { fn clone(&self) -> Self { BTreeSetIter { of: self.of.clone() } } }
 impl<T> Clone for BTreeSetRange<'_, T> { fn clone(&self) -> Self { BTreeSetRange { of: self.of.clone() } } }
 impl<T> Default for BTreeSet<T> { fn default() -> BTreeSet<T> { BTreeSet::new() } }
@@ -1015,20 +918,6 @@ impl<K, V> HashMap<K, V> {
     }
     pub fn get<Q: Hash + Eq + ?Sized>(&self, key: &Q) -> Option<&V> where K: Borrow<Q> + Eq + Hash { Some(&self.find(key)?.1) }
     pub fn get_mut<Q: Hash + Eq + ?Sized>(&mut self, key: &Q) -> Option<&mut V> where K: Borrow<Q> + Eq + Hash { Some(&mut self.find(key)?.1) }
-    pub fn get_disjoint_mut<Q: Hash + Eq + ?Sized, const N: usize>(&mut self, ks: [&Q; N]) -> [Option<&mut V>; N] where K: Borrow<Q> + Eq + Hash {
-        let mut spots = [0usize; N];
-        for i in 0..N {
-            spots[i] = self.seek(hash_of(ks[i]), ks[i]).1;
-        }
-        for i in 0..N {
-            if spots[i] != 0 {
-                for j in 0..i { if spots[j] == spots[i] { panic!("duplicate keys found") } }
-            }
-        }
-        let stride = elem_size::<(K, V)>();
-        let list = if stride == 0 { 8 } else { address(&self.list[..]) };
-        from_fn_array(|i| if spots[i] == 0 { None } else { let e: &mut (K, V) = refer(list + (spots[i] - 1) * stride); Some(&mut e.1) })
-    }
     pub fn get_key_value<Q: Hash + Eq + ?Sized>(&self, key: &Q) -> Option<(&K, &V)> where K: Borrow<Q> + Eq + Hash { let e = self.find(key)?; Some((&e.0, &e.1)) }
     pub fn contains_key<Q: Hash + Eq + ?Sized>(&self, key: &Q) -> bool where K: Borrow<Q> + Eq + Hash { self.find(key).is_some() }
     pub fn remove<Q: Hash + Eq + ?Sized>(&mut self, key: &Q) -> Option<V> where K: Borrow<Q> + Eq + Hash { Some(self.remove_entry(key)?.1) }
@@ -1049,7 +938,6 @@ impl<K, V> HashMap<K, V> {
     pub fn into_keys(self) -> HashIntoKeys<K, V> { HashIntoKeys { of: self.into_iter() } }
     pub fn into_values(self) -> HashIntoValues<K, V> { HashIntoValues { of: self.into_iter() } }
     pub fn drain(&mut self) -> HashDrain<'_, K, V> { self.index.clear(); HashDrain { of: mem_take(&mut self.list).into_iter(), map: [] } }
-    pub fn extract_if<F: FnMut(&K, &mut V) -> bool>(&mut self, pred: F) -> HashExtractIf<'_, K, V, F> { HashExtractIf { map: self, idx: 0, pred } }
     pub fn retain<F: FnMut(&K, &mut V) -> bool>(&mut self, mut f: F) {
         let n = self.list.len();
         for (i, (k, mut v)) in mem_take(&mut self.list).into_iter().enumerate() {
@@ -1070,23 +958,6 @@ impl<K, V> HashMap<K, V> {
 pub struct HashDrain<'a, K, V> { of: IntoIter<(K, V)>, map: [&'a mut (K, V); 0] }
 impl<K, V> Iterator for HashDrain<'_, K, V> { type Item = (K, V); fn next(&mut self) -> Option<(K, V)> { self.of.next() } fn size_hint(&self) -> (usize, Option<usize>) { self.of.size_hint() } }
 impl<K, V> ExactSizeIterator for HashDrain<'_, K, V> {}
-pub struct HashExtractIf<'a, K, V, F> { map: &'a mut HashMap<K, V>, idx: usize, pred: F }
-impl<K, V, F: FnMut(&K, &mut V) -> bool> Iterator for HashExtractIf<'_, K, V, F> {
-    type Item = (K, V);
-    fn next(&mut self) -> Option<(K, V)> {
-        while self.idx < self.map.list.len() {
-            let i = self.idx;
-            let e = self.map.pair(i);
-            if (self.pred)(&e.0, &mut e.1) {
-                let p = self.map.index.slot(i);
-                return Some(self.map.take_at(p, i));
-            }
-            self.idx += 1;
-        }
-        None
-    }
-    fn size_hint(&self) -> (usize, Option<usize>) { (0, Some(self.map.list.len() - self.idx)) }
-}
 impl<K, V> Clone for HashIter<'_, K, V> { fn clone(&self) -> Self { HashIter { of: self.of.clone() } } }
 impl<K, V> Clone for HashKeys<'_, K, V> { fn clone(&self) -> Self { HashKeys { of: self.of.clone() } } }
 impl<K, V> Clone for HashValues<'_, K, V> { fn clone(&self) -> Self { HashValues { of: self.of.clone() } } }
@@ -1183,7 +1054,6 @@ impl<T> HashSet<T> {
     pub fn take<Q: Hash + Eq + ?Sized>(&mut self, x: &Q) -> Option<T> where T: Borrow<Q> + Eq + Hash { Some(self.map.remove_entry(x)?.0) }
     pub fn iter(&self) -> HashSetIter<'_, T> { HashSetIter { of: self.map.iter() } }
     pub fn drain(&mut self) -> HashSetDrain<'_, T> { HashSetDrain { of: self.map.drain() } }
-    pub fn extract_if<F: FnMut(&T) -> bool>(&mut self, pred: F) -> HashSetExtractIf<'_, T, F> { HashSetExtractIf { map: &mut self.map, idx: 0, pred } }
     pub fn retain<F: FnMut(&T) -> bool>(&mut self, mut f: F) { self.map.retain(|x, _| f(x)) }
     pub fn difference<'a>(&'a self, other: &'a HashSet<T>) -> HashDifference<'a, T> where T: Eq + Hash { HashDifference { of: self.iter(), other } }
     pub fn intersection<'a>(&'a self, other: &'a HashSet<T>) -> HashIntersection<'a, T> where T: Eq + Hash { if self.len() <= other.len() { HashIntersection { of: self.iter(), other } } else { HashIntersection { of: other.iter(), other: self } } }
@@ -1198,23 +1068,6 @@ impl<T> HashSet<T> {
 pub struct HashSetDrain<'a, T> { of: HashDrain<'a, T, ()> }
 impl<T> Iterator for HashSetDrain<'_, T> { type Item = T; fn next(&mut self) -> Option<T> { Some(self.of.next()?.0) } fn size_hint(&self) -> (usize, Option<usize>) { self.of.size_hint() } }
 impl<T> ExactSizeIterator for HashSetDrain<'_, T> {}
-pub struct HashSetExtractIf<'a, T, F> { map: &'a mut HashMap<T, ()>, idx: usize, pred: F }
-impl<T, F: FnMut(&T) -> bool> Iterator for HashSetExtractIf<'_, T, F> {
-    type Item = T;
-    fn next(&mut self) -> Option<T> {
-        while self.idx < self.map.list.len() {
-            let i = self.idx;
-            let e = self.map.pair(i);
-            if (self.pred)(&e.0) {
-                let p = self.map.index.slot(i);
-                return Some(self.map.take_at(p, i).0);
-            }
-            self.idx += 1;
-        }
-        None
-    }
-    fn size_hint(&self) -> (usize, Option<usize>) { (0, Some(self.map.list.len() - self.idx)) }
-}
 pub struct HashDifference<'a, T> { of: HashSetIter<'a, T>, other: &'a HashSet<T> }
 pub struct HashIntersection<'a, T> { of: HashSetIter<'a, T>, other: &'a HashSet<T> }
 pub struct HashUnion<'a, T> { of: HashSetIter<'a, T>, more: HashDifference<'a, T> }
@@ -1374,30 +1227,11 @@ impl<T> BinaryHeap<T> {
         }
     }
     pub fn shrink_to_fit(&mut self) {}
-    pub fn iter(&self) -> HeapIter<'_, T> { HeapIter { of: self.data.iter() } }
+    pub fn iter(&self) -> Iter<'_, T> { self.data.iter() }
     pub fn into_vec(self) -> Vec<T> { self.data }
     pub fn as_slice(&self) -> &[T] { &self.data[..] }
     pub fn drain(&mut self) -> Drain<'_, T> { self.data.drain(..) }
 }
-pub struct HeapIter<'a, T> { of: Iter<'a, T> }
-impl<T> Clone for HeapIter<'_, T> { fn clone(&self) -> Self { HeapIter { of: self.of.clone() } } }
-impl<'a, T> Iterator for HeapIter<'a, T> {
-    type Item = &'a T;
-    fn next(&mut self) -> Option<&'a T> { self.of.next() }
-    fn size_hint(&self) -> (usize, Option<usize>) { self.of.size_hint() }
-}
-impl<'a, T> DoubleEndedIterator for HeapIter<'a, T> { fn next_back(&mut self) -> Option<&'a T> { self.of.next_back() } }
-impl<T> ExactSizeIterator for HeapIter<'_, T> {}
-impl<T: Debug> Debug for HeapIter<'_, T> { fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { f.debug_tuple("Iter").field(&self.of.as_slice()).finish() } }
-#[derive(Clone)]
-pub struct HeapIntoIter<T> { of: IntoIter<T> }
-impl<T> Iterator for HeapIntoIter<T> {
-    type Item = T;
-    fn next(&mut self) -> Option<T> { self.of.next() }
-    fn size_hint(&self) -> (usize, Option<usize>) { self.of.size_hint() }
-}
-impl<T> DoubleEndedIterator for HeapIntoIter<T> { fn next_back(&mut self) -> Option<T> { self.of.next_back() } }
-impl<T> ExactSizeIterator for HeapIntoIter<T> {}
 pub struct PeekMut<'a, T: Ord> { heap: &'a mut BinaryHeap<T>, sift: bool }
 impl<T: Ord> Drop for PeekMut<'_, T> {
     fn drop(&mut self) { if self.sift { sink::<T>(address(&self.heap.data[..]), 0, self.heap.data.len()) } }
@@ -1414,8 +1248,8 @@ impl<T: Clone> Clone for BinaryHeap<T> {
     fn clone_from(&mut self, source: &BinaryHeap<T>) { self.data.clone_from(&source.data) }
 }
 impl<T: Debug> Debug for BinaryHeap<T> { fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { f.debug_list().entries(self.data.iter()).finish() } }
-impl<T> IntoIterator for BinaryHeap<T> { type Item = T; type IntoIter = HeapIntoIter<T>; fn into_iter(self) -> HeapIntoIter<T> { HeapIntoIter { of: self.data.into_iter() } } }
-impl<'a, T> IntoIterator for &'a BinaryHeap<T> { type Item = &'a T; type IntoIter = HeapIter<'a, T>; fn into_iter(self) -> HeapIter<'a, T> { self.iter() } }
+impl<T> IntoIterator for BinaryHeap<T> { type Item = T; type IntoIter = IntoIter<T>; fn into_iter(self) -> IntoIter<T> { self.data.into_iter() } }
+impl<'a, T> IntoIterator for &'a BinaryHeap<T> { type Item = &'a T; type IntoIter = Iter<'a, T>; fn into_iter(self) -> Iter<'a, T> { self.data.iter() } }
 impl<T: Ord> From<Vec<T>> for BinaryHeap<T> { fn from(data: Vec<T>) -> BinaryHeap<T> { let mut heap = BinaryHeap { data }; heap.rebuild(); heap } }
 impl<T: Ord, const N: usize> From<[T; N]> for BinaryHeap<T> { fn from(all: [T; N]) -> BinaryHeap<T> { let data: Vec<T> = all.into_iter().collect(); BinaryHeap::from(data) } }
 impl<T> From<BinaryHeap<T>> for Vec<T> { fn from(heap: BinaryHeap<T>) -> Vec<T> { heap.data } }
@@ -1548,7 +1382,6 @@ impl<T> VecDeque<T> {
         write(self.at + j * step::<T>(), x);
         self.len += 1;
     }
-    pub fn push_back_mut(&mut self, x: T) -> &mut T { self.push_back(x); self.back_mut().unwrap() }
     pub fn push_front(&mut self, x: T) {
         if elem_size::<T>() == 0 { if self.len == usize::MAX { lib::overflow() } self.len += 1; return }
         if self.len == self.cap { self.widen(self.cap + 1) }
@@ -1556,7 +1389,6 @@ impl<T> VecDeque<T> {
         self.len += 1;
         write(self.at + self.head * step::<T>(), x);
     }
-    pub fn push_front_mut(&mut self, x: T) -> &mut T { self.push_front(x); self.front_mut().unwrap() }
     pub fn pop_front(&mut self) -> Option<T> {
         if self.len == 0 { return None }
         if elem_size::<T>() == 0 { self.len -= 1; return Some(read(8)) }
@@ -1566,10 +1398,6 @@ impl<T> VecDeque<T> {
         self.len -= 1;
         Some(x)
     }
-    pub fn pop_front_if<F: FnOnce(&mut T) -> bool>(&mut self, predicate: F) -> Option<T> {
-        let first = self.front_mut()?;
-        if predicate(first) { self.pop_front() } else { None }
-    }
     pub fn pop_back(&mut self) -> Option<T> {
         if self.len == 0 { return None }
         self.len -= 1;
@@ -1577,10 +1405,6 @@ impl<T> VecDeque<T> {
         let j = self.head + self.len;
         let j = if j >= self.cap { j - self.cap } else { j };
         Some(read(self.at + j * step::<T>()))
-    }
-    pub fn pop_back_if<F: FnOnce(&mut T) -> bool>(&mut self, predicate: F) -> Option<T> {
-        let last = self.back_mut()?;
-        if predicate(last) { self.pop_back() } else { None }
     }
     pub fn get(&self, i: usize) -> Option<&T> { if i < self.len { Some(refer(self.spot(i))) } else { None } }
     pub fn get_mut(&mut self, i: usize) -> Option<&mut T> { if i < self.len { Some(refer(self.spot(i))) } else { None } }
@@ -1626,14 +1450,13 @@ impl<T> VecDeque<T> {
         assert!(i <= self.len, "index out of bounds");
         if elem_size::<T>() == 0 { if self.len == usize::MAX { lib::overflow() } self.len += 1; return }
         if self.len == self.cap { self.widen(self.cap + 1) }
-        if i <= self.len - i {
+        if i * 2 < self.len {
             self.head = if self.head == 0 { self.cap - 1 } else { self.head - 1 };
             for k in 0..i { copy::<T>(self.spot(k), self.spot(k + 1)) }
         } else { for k in (i..self.len).rev() { copy::<T>(self.spot(k + 1), self.spot(k)) } }
         self.len += 1;
         write(self.spot(i), x);
     }
-    pub fn insert_mut(&mut self, i: usize, x: T) -> &mut T { self.insert(i, x); &mut self[i] }
     pub fn remove(&mut self, i: usize) -> Option<T> {
         if i >= self.len { return None }
         if elem_size::<T>() == 0 { self.len -= 1; return Some(read(8)) }
@@ -1735,25 +1558,10 @@ impl<T> VecDeque<T> {
     }
     pub fn binary_search(&self, x: &T) -> Result<usize, usize> where T: Ord { self.binary_search_by(|y| y.cmp(x)) }
     pub fn binary_search_by<F: FnMut(&T) -> Ordering>(&self, f: F) -> Result<usize, usize> {
-        let (a, b) = self.as_slices();
+        // Which of equal elements is found depends on where the memory ends in Rust.
+        let all: Vec<&T> = self.iter().collect();
         let mut f = f;
-        if b.is_empty() { return a.binary_search_by(f); }
-        match f(&b[0]) {
-            Ordering::Equal => Ok(a.len()),
-            Ordering::Greater => a.binary_search_by(f),
-            Ordering::Less => match b.binary_search_by(f) {
-                Ok(i) => Ok(a.len() + i),
-                Err(i) => Err(a.len() + i),
-            },
-        }
-    }
-    pub fn binary_search_by_key<B: Ord, F: FnMut(&T) -> B>(&self, b: &B, mut f: F) -> Result<usize, usize> {
-        self.binary_search_by(|k| f(k).cmp(b))
-    }
-    pub fn partition_point<P: FnMut(&T) -> bool>(&self, mut pred: P) -> usize {
-        let (a, b) = self.as_slices();
-        if !b.is_empty() && pred(&b[0]) { a.len() + b.partition_point(pred) }
-        else { a.partition_point(pred) }
+        all.binary_search_by(|x| f(*x))
     }
 }
 fn least(a: usize, b: usize) -> usize { if a < b { a } else { b } }

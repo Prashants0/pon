@@ -243,27 +243,6 @@ const fn need_rex8(r: u8) -> bool { r >= 4 }
 pub fn ret(out: &mut Vec<u8>) { out.push(0xC3); }
 #[inline]
 pub fn nop(out: &mut Vec<u8>) { out.push(0x90); }
-/// Fills up to a multiple of `to` with instructions that do nothing, as few as possible.
-pub fn align(out: &mut Vec<u8>, to: usize) {
-    const NOPS: [&[u8]; 10] = [
-        &[],
-        &[0x90],
-        &[0x66, 0x90],
-        &[0x0F, 0x1F, 0x00],
-        &[0x0F, 0x1F, 0x40, 0x00],
-        &[0x0F, 0x1F, 0x44, 0x00, 0x00],
-        &[0x66, 0x0F, 0x1F, 0x44, 0x00, 0x00],
-        &[0x0F, 0x1F, 0x80, 0x00, 0x00, 0x00, 0x00],
-        &[0x0F, 0x1F, 0x84, 0x00, 0x00, 0x00, 0x00, 0x00],
-        &[0x66, 0x0F, 0x1F, 0x84, 0x00, 0x00, 0x00, 0x00, 0x00],
-    ];
-    let mut left = out.len().next_multiple_of(to) - out.len();
-    while left > 0 {
-        let n = left.min(9);
-        out.extend_from_slice(NOPS[n]);
-        left -= n;
-    }
-}
 #[inline]
 pub fn ud2(out: &mut Vec<u8>) { out.extend_from_slice(&[0x0F, 0x0B]); }
 #[inline]
@@ -639,35 +618,6 @@ pub fn alu_mi(out: &mut Vec<u8>, op: Alu, x: bool, mem: Mem, imm: i32) {
         emit_modrm_mem(out, op as u8, mem);
         out.extend_from_slice(&imm.to_le_bytes());
     }
-}
-
-/// 8-bit ALU with a byte in memory.
-#[inline]
-pub fn alu8_rm(out: &mut Vec<u8>, op: Alu, dst: u8, mem: Mem) {
-    emit_rex_mem(out, false, dst, mem, need_rex8(dst));
-    out.push((op as u8) << 3 | 0x02);
-    emit_modrm_mem(out, dst, mem);
-}
-
-#[inline]
-pub fn alu8_mi(out: &mut Vec<u8>, op: Alu, mem: Mem, imm: i8) {
-    emit_rex_mem(out, false, 0, mem, false);
-    out.push(0x80);
-    emit_modrm_mem(out, op as u8, mem);
-    out.push(imm as u8);
-}
-
-#[inline]
-pub fn alu16_rm(out: &mut Vec<u8>, op: Alu, dst: u8, mem: Mem) {
-    out.push(0x66);
-    alu_rm(out, op, false, dst, mem);
-}
-
-/// 16 bits in memory and a sign-extended byte. (An immediate of 16 bits would be slow to decode.)
-#[inline]
-pub fn alu16_mi8(out: &mut Vec<u8>, op: Alu, mem: Mem, imm: i8) {
-    out.push(0x66);
-    alu_mi(out, op, false, mem, imm as i32);
 }
 
 /// 8-bit ALU (for checked `i8`/`u8` add/sub overflow flags and byte comparisons).
@@ -1672,14 +1622,6 @@ mod tests {
             c.add(format!("{name} r10, qword ptr [r12 + 24]"), |o| alu_rm(o, op, true, R10, m));
             c.add(format!("{name} qword ptr [r12 + 24], r10"), |o| alu_mr(o, op, true, m, R10));
             c.add(format!("{name} qword ptr [r12 + 24], 127"), |o| alu_mi(o, op, true, m, 127));
-            for r in [RAX, RBX, RSP, RBP, RSI, RDI, R8, R15] {
-                for (b, m) in [("rdi + 1", Mem::base(RDI, 1)), ("r9 + rbx*2 - 200", Mem::index(R9, RBX, 1, -200))] {
-                    c.add(format!("{name} {}, byte ptr [{b}]", N8[r as usize]), |o| alu8_rm(o, op, r, m));
-                    c.add(format!("{name} {}, word ptr [{b}]", N16[r as usize]), |o| alu16_rm(o, op, r, m));
-                    c.add(format!("{name} byte ptr [{b}], -128"), |o| alu8_mi(o, op, m, -128));
-                    c.add(format!("{name} word ptr [{b}], -128"), |o| alu16_mi8(o, op, m, -128));
-                }
-            }
             c.add(format!("{name} qword ptr [r12 + 24], 128"), |o| alu_mi(o, op, true, m, 128));
         }
 

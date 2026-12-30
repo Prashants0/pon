@@ -57,11 +57,8 @@ fn linux_symbol_version(arch: Arch, sym: &str) -> &'static str {
             "clock_gettime" => "GLIBC_2.17",
             "posix_spawn" | "posix_spawnp" => "GLIBC_2.15",
             "memcpy" => "GLIBC_2.14",
-            "accept4" => "GLIBC_2.10",
             "pipe2" => "GLIBC_2.9",
-            "fdopendir" | "openat" | "unlinkat" | "linkat" => "GLIBC_2.4",
-            // The older one refuses to make the room for the result itself.
-            "realpath" => "GLIBC_2.3",
+            "fdopendir" | "openat" | "unlinkat" => "GLIBC_2.4",
             _ => "GLIBC_2.2.5",
         },
     }

@@ -141,7 +141,7 @@ fn deep_nesting() {
                     let t = Clock::start();
                     survive(&format!("fn f(x: i32) {{ {body} }}"));
                     survive_unscanned(&format!("fn f(x: i32) {{ {body}"));
-                    assert!(t.elapsed() < Duration::from_secs(20), "slow: {open}");
+                    assert!(t.elapsed() < Duration::from_secs(5), "slow: {open}");
                 }
             }
         }
@@ -180,7 +180,7 @@ fn long_flat_code() {
         let src = format!("fn f(c: bool, mut x: i32) -> i32 {{ {open}{}{close} }}", middle.repeat(n));
         let t = Clock::start();
         if let Err(d) = compile(&src) { panic!("{middle}: {:?}", d[0]) }
-        assert!(t.elapsed() < Duration::from_secs(30), "slow: {middle}: {:?}", t.elapsed());
+        assert!(t.elapsed() < Duration::from_secs(10), "slow: {middle}: {:?}", t.elapsed());
     }
     // One error each, many times over.
     for middle in ["y; ", "x = true; ", "let a: f32 = 1; ", "-\"a\"; ", "g(); "] {
@@ -204,21 +204,13 @@ fn long_chains_of_declarations_and_huge_types() {
                 format!("{}#[derive(Clone)] struct S0 {{ x: i32 }} fn f(s: S{}) {{}}", chain(n, &|i| format!("#[derive(Clone)] struct S{i} {{ s: S{0}, t: S{0} }}\n", i - 1)), n - 1),
                 format!("{}struct S0 {{ x: i32 }} fn f(s: &S{}) {{}}", chain(n, &|i| format!("struct S{i} {{ s: [S{}; 1000] }}\n", i - 1)), n - 1),
                 format!("fn f(a: &{}u8{}) {{}}", "[".repeat(n), "; 1000]".repeat(n)),
-                format!("{}struct S0 {{ x: i32 }} fn f(s: &S{}) {{}}", chain(n, &|i| format!("struct S{i} {{ s: Vec<S{}> }}\n", i - 1)), n - 1),
-                format!("{}type A0 = u8; fn f(a: A{}) {{}}", chain(n, &|i| format!("type A{i} = A{};\n", i - 1)), n - 1),
-                format!("{}type A0 = u8; fn f(a: &A{}) {{}}", chain(n, &|i| format!("type A{i} = Vec<A{}>;\n", i - 1)), n - 1),
             ] {
                 let t = Clock::start();
                 let ok = compile(&src).is_ok();
-                assert!(t.elapsed() < Duration::from_secs(20), "slow: {n} {:.60}", src);
+                assert!(t.elapsed() < Duration::from_secs(5), "slow: {n} {:.60}", src);
                 // Nested expressions count too, so only a plain chain is sure to be accepted.
                 if n <= 40 && src.contains(" + 1;") { assert!(ok, "{src}") }
             }
-        }
-        // In vectors, 256 of them can lead to each other.
-        for (n, code) in [(200, None), (258, Some("too-deep")), (600, Some("too-deep"))] {
-            let d = compile(&format!("{}struct S0 {{ x: i32 }} fn f(s: &S{}) {{}}", chain(n, &|i| format!("struct S{i} {{ s: Vec<S{}> }}\n", i - 1)), n - 1));
-            assert_eq!(d.err().map(|d| d[0].code), code, "{n}");
         }
         for t in ["[u8; 1 << 40]", "[u64; usize::MAX]", "[[u64; 1 << 40]; 1 << 40]", "[i32; 1 << 28]"] {
             survive(&format!("fn f() {{ let a: {t} = [0; 1]; }}"));

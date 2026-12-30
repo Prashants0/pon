@@ -63,7 +63,3 @@ ok | struct D(i32); impl Drop for D { fn drop(&mut self) { print!("{} ", self.0)
 // Loop back-edge cuts propagated to loop header (bx04).
 ok | struct D(i32); impl Drop for D { fn drop(&mut self) { print!("{} ", self.0); } } fn f(take: bool) { let mut a = [D(1), D(2)]; for _ in 0..1 { a = [D(3), D(4)]; if take { let [_, _x] = a; continue; } } } fn main() { f(false); print!("/ "); f(true); println!(); }
 ok | struct D(i32); impl Drop for D { fn drop(&mut self) { print!("{} ", self.0); } } fn main() { let mut a = [D(1), D(2)]; for _ in 0..1 { a = [D(3), D(4)]; let [_, _x] = a; a = [D(5), D(6)]; } println!(); }
-// A shadowed alternative does not cut A. A guard keeps the fallback reachable (bx10).
-ok | struct D(i32); impl Drop for D { fn drop(&mut self) { print!("{} ", self.0); } } enum E { A([D;3]), B([D;3]) } fn a()->[D;3]{[D(1),D(2),D(3)]} fn f(e:E,b:bool){if b {match e {E::A(_) => (), E::A([_,x,_]) | E::B([x,_,_]) => drop(x)}}} fn g(e:E,b:bool){if b {match e {E::A(_) if b => (), E::A([_,x,_]) | E::B([x,_,_]) => drop(x)}}} fn main(){ f(E::A(a()),false); f(E::B(a()),false); g(E::A(a()),false); g(E::A(a()),true); }
-// A failed range comparison still leads to the literal test in Rust's drop analysis.
-ok | struct D(i32); impl Drop for D { fn drop(&mut self) { print!("{} ",self.0); } } fn f(k:i32){let mut a=[D(1),D(2),D(3)];for _ in 0..1 {a=[D(4),D(5),D(6)];match k {0..=2=>(),1=>{let [_,x,_]=a;drop(x);}, _=>()}}} fn main(){f(0);}

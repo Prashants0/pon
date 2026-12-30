@@ -182,14 +182,7 @@ impl Loans {
         (from, from + steps.len() as u32)
     }
     fn steps(&self, (from, to): Steps) -> &[u32] { &self.steps[from as usize..to as usize] }
-    fn overlap(&self, l: &Loan, root: u32, steps: Steps) -> bool {
-        if l.root != root { return false }
-        let (held, accessed) = (self.steps(l.steps), self.steps(steps));
-        // A shallow guard loan of a reference protects the reference itself.
-        // The pattern has separate loans for the places it uses behind it.
-        if l.shallow && accessed.get(held.len()) == Some(&DEREF) { return false }
-        held.iter().zip(accessed).all(|(a, b)| meet(*a, *b))
-    }
+    fn overlap(&self, l: &Loan, root: u32, steps: Steps) -> bool { l.root == root && self.steps(l.steps).iter().zip(self.steps(steps)).all(|(a, b)| meet(*a, *b)) }
     /// Must the access not happen while the loan is active?
     fn forbids(&self, l: &Loan, a: &Access, begun: bool) -> bool {
         if !self.overlap(l, a.root, a.steps) { return false }

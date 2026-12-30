@@ -841,15 +841,14 @@ fn put_fault(out: usize, kind: u8, what: usize, debug: bool) {
         if what == 0 { say(out, "ParseIntError") } else if what == 1 { say(out, "ParseFloatError") } else { say(out, "ParseCharError") }
         say(out, " { kind: ");
         if what == 0 {
-            if kind == 0 { say(out, "Empty") } else if kind == 1 { say(out, "InvalidDigit") } else if kind == 2 { say(out, "PosOverflow") } else if kind == 3 { say(out, "NegOverflow") } else { say(out, "Zero") }
+            if kind == 0 { say(out, "Empty") } else if kind == 1 { say(out, "InvalidDigit") } else if kind == 2 { say(out, "PosOverflow") } else { say(out, "NegOverflow") }
         } else if what == 1 {
             if kind == 0 { say(out, "Empty") } else { say(out, "Invalid") }
         } else if kind == 0 { say(out, "EmptyString") } else { say(out, "TooManyChars") }
         say(out, " }");
     } else if what == 0 {
         if kind == 0 { say(out, "cannot parse integer from empty string") } else if kind == 1 { say(out, "invalid digit found in string") }
-        else if kind == 2 { say(out, "number too large to fit in target type") } else if kind == 3 { say(out, "number too small to fit in target type") }
-        else { say(out, "number would be zero for non-zero type") }
+        else if kind == 2 { say(out, "number too large to fit in target type") } else { say(out, "number too small to fit in target type") }
     } else if what == 1 {
         if kind == 0 { say(out, "cannot parse float from empty string") } else { say(out, "invalid float literal") }
     } else if what == 2 { say(out, "provided string was not `true` or `false`") }
