@@ -134,7 +134,7 @@ mod tests {
         let (mut x, mut sparse, mut made) = (3u32, 0, 0);
         let mut next = |n: u32| { x = x.wrapping_mul(1664525).wrapping_add(1013904223); (x >> 16) % n };
         for _ in 0..4000 {
-            let (few, most) = (5 + next(12) as usize, 1 + next(40));
+            let (few, most) = (5 + next(12) as usize, 1 + next(100));
             let mut n = next(1 << 16) as u64;
             let mut borders: Vec<u64> = (0..few as u32 + next(40)).map(|_| { n = n + 1 + next(most) as u64 & 0xFFFF; n }).collect();
             let all = { let mut b = borders.clone(); b.sort_unstable(); b.dedup(); b };

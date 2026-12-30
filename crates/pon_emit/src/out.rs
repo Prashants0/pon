@@ -67,6 +67,11 @@ pub struct Out {
     /// Some branch does not reach.
     bad: bool,
     out_words: u32,
+    /// From `Isel`: moves between registers have to take all 16 bytes.
+    vectors: bool,
+    /// Where values of 16 bytes are on the stack, and by how many words they are moved to be at multiples of 16.
+    wide_slots: (u32, u32),
+    wide_by: u32,
     /// The last place that is jumped to.
     label: u32,
     in_loop: bool,
@@ -151,6 +156,9 @@ impl Out {
         // block's K::Frame, or at the start of a block.
         let calls = !ra.calls.is_empty();
         self.out_words = is.prints.iter().map(|p| p.tys.len() as u32).max().unwrap_or(0);
+        self.vectors = is.vectors;
+        self.wide_slots = ra.wide_slots;
+        self.wide_by = (self.out_words + ra.wide_slots.0) % 2;
         self.plan_frame(f, is, ra, calls || cleanup());
         let home = if self.saved == 0 && self.body == 0 { None }
             else if cleanup() || is.slot_used.contains(&true) || calls && is.traps.iter().any(|t| t.loc.pos == Pos::CALLER) { Some(0) }
@@ -545,14 +553,24 @@ impl Out {
     /// Loads or stores `reg`, of either class. Overwrites x17, or x15 for a
     /// store, if the slot is out of reach.
     fn spill(&mut self, load: bool, reg: Loc, slot: Loc) {
-        let w = self.word(slot);
+        let mut w = self.word(slot);
         let float = reg >= FLOAT;
-        let op = mem_op(3, float, load as u32);
-        if w < 4096 { self.stack(load, reg, w); return; }
+        let op = if self.is_wide(slot) {
+            debug_assert!(float);
+            w += self.wide_by;
+            let op = if load { LDR_Q } else { STR_Q };
+            if let Some(enc) = mem_at(op, w as i64 * 8) { self.memory(enc | SP << 5 | reg % FLOAT); return; }
+            op
+        } else {
+            if w < 4096 { self.stack(load, reg, w); return; }
+            mem_op(3, float, load as u32)
+        };
         let at = if !load { X15 } else if float { X17 } else { reg };
         mov_imm(&mut self.code, at, w as u64 * 8);
         self.push(mem_index(op, UXTX, false) | at << 16 | SP << 5 | reg % FLOAT);
     }
+
+    fn is_wide(&self, slot: Loc) -> bool { (self.wide_slots.0..self.wide_slots.1).contains(&(slot - SLOT)) }
 
     /// Loads or stores one of the first 4096 stack words.
     fn stack(&mut self, load: bool, reg: Loc, w: u32) {
@@ -616,6 +634,7 @@ impl Out {
                 s if s >= SLOT => self.spill(true, dst, s),
                 s => self.push(match (float(dst), float(s)) {
                     (false, false) => mov(dst, s),
+                    (true, true) if self.vectors => mov_q(dst - FLOAT, s - FLOAT),
                     (true, true) => FMOV | (s - FLOAT) << 5 | dst - FLOAT,
                     (true, false) => FMOV_DX | s << 5 | dst - FLOAT,
                     (false, true) => FMOV_XD | (s - FLOAT) << 5 | dst,
@@ -624,6 +643,7 @@ impl Out {
             return;
         }
         let from = match src {
+            s if s >= SLOT && s != REMAT && self.is_wide(s) => { self.spill(true, D31, s); D31 }
             REMAT if c == Con::Num(0) => ZR,
             REMAT => { self.make(X17, c); X17 }
             s if s >= SLOT => { self.spill(true, X17, s); X17 }

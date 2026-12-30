@@ -21,13 +21,13 @@ jobs:
         with: { ref: 8da7562e2557ba28ab937f287d7fd6cbbc0660e9, path: old1 }
       - run: rustup toolchain install 1.100.1 --profile minimal && rustup default 1.100.1; lscpu | grep Model
       - run: |
-          for d in old1 .; do (cd $d; CARGO_TARGET_DIR=$RUNNER_TEMP/t$(basename $d) cargo build --release -p pon); done
-          cp $RUNNER_TEMP/told1/release/pon now; cp $RUNNER_TEMP/t./release/pon tables
-      - run: python3 speed/run.py 25 now=./now tables=./tables -- --large programs/large/convert.rs crates/pon_fuzz/bench/scanner.pon crates/pon_fuzz/bench/machine.pon programs/large/chess.rs
+          (cd old1; CARGO_TARGET_DIR=$RUNNER_TEMP/told1 cargo build --release -p pon); cp $RUNNER_TEMP/told1/release/pon now
+          CARGO_TARGET_DIR=$RUNNER_TEMP/tnew cargo build --release -p pon && cp $RUNNER_TEMP/tnew/release/pon tables && echo TABLES=tables=./tables >> $GITHUB_ENV || echo "::warning::tables do not build"
+      - run: python3 speed/run.py 25 now=./now $TABLES -- --large programs/large/convert.rs crates/pon_fuzz/bench/scanner.pon crates/pon_fuzz/bench/machine.pon programs/large/chess.rs
       - run: sudo apt-get update -q && (sudo apt-get install -yq linux-tools-$(uname -r) || sudo apt-get install -yq linux-tools-azure linux-tools-common); sudo sysctl kernel.perf_event_paranoid=-1 kernel.kptr_restrict=0
       - run: |
           mkdir out; lscpu > out/cpu; P=$(ls /usr/lib/linux-tools*/*/perf /usr/lib/linux-tools-*/perf 2>/dev/null | head -1); P=${P:-perf}
-          for n in scanner convert; do for g in now tables rustc; do
+          for n in scanner convert; do for g in now tables rustc; do [ -x $n.$g ] || continue
             a=; [ $n = convert ] && a=1500
             $P stat -e task-clock,cycles,instructions,branches,branch-misses ./$n.$g $a > /dev/null 2> out/$n.$g.stat || true
             $P record -q -e cpu-clock -F 15000 -o data ./$n.$g $a > /dev/null 2>&1 || true
@@ -36,4 +36,5 @@ jobs:
             objdump -d --no-show-raw-insn ./$n.$g > out/$n.$g.asm
           done; done; ls -l out; head -20 out/*.stat
       - uses: actions/upload-artifact@v4
+        if: always()
         with: { name: 'prof-${{ matrix.part }}', path: out }
