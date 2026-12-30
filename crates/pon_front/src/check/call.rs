@@ -256,7 +256,7 @@ impl<'p, 's> Checker<'_, 'p, 's> {
 
     /// Fresh types for the parameters of a function: `around` for those of its `impl` or trait,
     /// and `typed`, an index into the written types and how many, for its own.
-    fn fresh(&mut self, sym: SymId, f: &'s FnSig, around: Vec<Tv>, typed: [u32; 2], at: (u32, u32)) -> Callee<'s> {
+    pub(super) fn fresh(&mut self, sym: SymId, f: &'s FnSig, around: Vec<Tv>, typed: [u32; 2], at: (u32, u32)) -> Callee<'s> {
         if !self.tt.frame.std && self.is_drop(sym) { self.report("explicit-drop", at, "`drop` of a value runs by itself when that goes away; to let it go earlier, write `drop(value)`".into(), None) }
         let mut env = around;
         let Some(g) = f.generics.as_deref() else {

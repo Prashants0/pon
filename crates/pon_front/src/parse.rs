@@ -191,6 +191,7 @@ pub const FOREVER: u8 = 64;
 /// What `Node::op` means for a For, Range or Part.
 /// `Node::op` of a Raw that only the generic part of the library has.
 pub mod special {
+    pub const RESUME: u8 = 205;
     pub const ORDER: u8 = 206; pub const TOTAL: u8 = 209; pub const DEFAULT: u8 = 210; pub const CLONED: u8 = 211;
     /// The size of a type, but at least 1, so that addresses can count what has none.
     pub const STEP: u8 = 212;

@@ -2883,6 +2883,8 @@ pub const TOO_BIG: &str = "values of more than 1 GB are not supported; allocate 
 
 pub const SEND: u8 = 1;
 pub const SYNC: u8 = 2;
+pub const UNWIND: u8 = 4;
+pub const REF_UNWIND: u8 = 8;
 pub fn marker_names(bits: u8) -> &'static str {
     match bits { SEND => " + Send", SYNC => " + Sync", 3 => " + Send + Sync", _ => "" }
 }
@@ -2899,7 +2901,7 @@ impl Types<'_> {
     }
     pub fn auto_trait(&self, of: SymId) -> u8 {
         if !is_std(of) { return 0 }
-        match self.sigs.name(of) { "Send" => SEND, "Sync" => SYNC, _ => 0 }
+        match self.sigs.name(of) { "Send" => SEND, "Sync" => SYNC, "UnwindSafe" => UNWIND, "RefUnwindSafe" => REF_UNWIND, _ => 0 }
     }
 
     /// Every reachable field must qualify. A recursive edge adds no obligation
@@ -2924,6 +2926,9 @@ impl Types<'_> {
             if let Some(d) = self.get(t) {
                 match d.kind {
                     Kind::Tuple | Kind::Option | Kind::Result => pending.extend(self.parts_of(d).iter().map(|p| (*p, need))),
+                    Kind::Ref | Kind::RefMut if need == REF_UNWIND => pending.push((d.elem, REF_UNWIND)),
+                    Kind::Ref if need == UNWIND => pending.push((d.elem, REF_UNWIND)),
+                    Kind::RefMut if need == UNWIND => return No,
                     Kind::Ref => pending.push((d.elem, SYNC)),
                     Kind::Array | Kind::Vec | Kind::Slice | Kind::RefMut => pending.push((d.elem, need)),
                     Kind::Str | Kind::RefStr | Kind::String | Kind::Fault => {}
@@ -2963,6 +2968,12 @@ impl Types<'_> {
                 if self.closures[i as usize].kind.is_none() { stable = false }
             } else if is_std(s.sym) {
                 match self.sigs.name(s.sym) {
+                    "AssertUnwindSafe" | "Mutex" | "RwLock" | "SyncOnce" | "Condvar" | "Barrier" if need >= UNWIND => continue,
+                    "AssertUnwindSafe" => { pending.push((s.args[0], need)); continue }
+                    "Arc" | "Rc" | "ArcWeak" | "Weak" if need >= UNWIND => { pending.push((s.args[0], REF_UNWIND)); continue }
+                    "Cell" | "RefCell" | "UnsafeCell" | "OnceCell" | "LazyCell" if need == UNWIND => { pending.extend(s.args.iter().map(|t| (*t, need))); continue }
+                    "OnceLock" | "LazyLock" if need >= UNWIND => { pending.extend(s.args.iter().map(|t| (*t, need))); pending.push((s.args[0], REF_UNWIND)); continue }
+                    "JoinHandle" | "ScopedJoinHandle" | "Scope" | "Sender" | "Receiver" | "SyncSender" if need >= UNWIND => return No,
                     "Empty" | "AtomicPtr" | "JoinHandle" | "Scope" | "ScopedJoinHandle" | "Thread" | "LocalKey" => continue,
                     // More than one thread gets to what is in these.
                     "Arc" | "ArcWeak" => { pending.extend([(s.args[0], SEND), (s.args[0], SYNC)]); continue }

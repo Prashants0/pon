@@ -1312,7 +1312,7 @@ pub fn panic_policy(src: &str, items: &[Item], release: bool) -> pon_ir::Cleanup
     use pon_ir::Cleanup;
     let mut observable = items.iter().any(|item| matches!(&item.sig, Sig::Impl(s)
         if s.methods.iter().any(|name| &**name == "drop")));
-    let names = ["BufWriter", "LineWriter", "File", "OpenOptions", "ReadDir", "read_dir", "Child", "Command", "thread", "catch_unwind"];
+    let names = ["BufWriter", "LineWriter", "File", "OpenOptions", "ReadDir", "read_dir", "Child", "Command", "thread", "catch_unwind", "resume_unwind", "panic_any"];
     // None of them can be reached without naming `std`.
     if src.contains("std") && names.iter().any(|name| src.contains(name)) {
         let mut thread = false;
@@ -1325,7 +1325,7 @@ pub fn panic_policy(src: &str, items: &[Item], release: bool) -> pon_ir::Cleanup
             if l.tok == lex::T::Eof { break }
             if l.tok != lex::T::Ident { continue }
             match &src[l.start as usize..l.end as usize] {
-                "catch_unwind" => return Cleanup::Threads { release },
+                "catch_unwind" | "resume_unwind" | "panic_any" => return Cleanup::Threads { release },
                 "thread" => thread = true,
                 "spawn" | "scope" | "Builder" | "current" | "park" | "park_timeout" => start = true,
                 "process" => process = true,

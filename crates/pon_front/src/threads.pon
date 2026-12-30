@@ -181,7 +181,7 @@ impl<T> Display for PoisonError<T> { fn fmt(&self, f: &mut Formatter<'_>) -> Fmt
 impl<T> Error for PoisonError<T> {}
 pub enum TryLockError<T> { Poisoned(PoisonError<T>), WouldBlock }
 impl<T> From<PoisonError<T>> for TryLockError<T> { fn from(e: PoisonError<T>) -> Self { TryLockError::Poisoned(e) } }
-impl<T> Debug for TryLockError<T> { fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { match self { TryLockError::Poisoned(_) => f.write_str("Poisoned(..)"), TryLockError::WouldBlock => f.pad("WouldBlock") } } }
+impl<T> Debug for TryLockError<T> { fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { match self { TryLockError::Poisoned(_) => f.write_str("\"Poisoned(..)\""), TryLockError::WouldBlock => f.write_str("\"WouldBlock\"") } } }
 impl<T> Display for TryLockError<T> { fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { match self { TryLockError::Poisoned(_) => f.write_str("poisoned lock: another task failed inside"), TryLockError::WouldBlock => f.write_str("try_lock failed because the operation would block") } } }
 impl<T> Error for TryLockError<T> {}
 pub type LockResult<T> = Result<T, PoisonError<T>>;
@@ -241,6 +241,15 @@ fn last_panic() -> Box<dyn Any + Send> {
     let at = load_usize(block + 16);
     store_usize(block + 16, load_usize(at));
     let kind = load_usize(at + 8);
+    let pending = load_usize(block + 48);
+    if pending != 0 && load_usize(pending + 32) == load_usize(at) {
+        store_usize(block + 48, load_usize(pending));
+        if kind == 1 { free(load_usize(at + 16)) }
+        let value = read(pending + 16);
+        free(pending);
+        free(at);
+        return value
+    }
     let two = [load_usize(at + 16), load_usize(at + 24)];
     free(at);
     match kind {
@@ -524,9 +533,9 @@ pub fn park_timeout(d: Duration) {
 }
 pub fn available_parallelism() -> IoResult<NonZeroUsize> { Ok(NonZeroUsize::new(sys_processors()).unwrap()) }
 #[derive(Debug, Default)]
-pub struct Builder { name: Option<String>, stack_size: Option<usize> }
+pub struct Builder { name: Option<String>, stack_size: Option<usize>, no_hooks: bool }
 impl Builder {
-    pub fn new() -> Self { Builder { name: None, stack_size: None } }
+    pub fn new() -> Self { Builder { name: None, stack_size: None, no_hooks: false } }
     pub fn name(mut self, name: String) -> Self { self.name = Some(name); self }
     pub fn stack_size(mut self, size: usize) -> Self { self.stack_size = Some(size); self }
     pub fn spawn<F, T>(self, f: F) -> IoResult<JoinHandle<T>> where F: FnOnce() -> T, F: Send + 'static, T: Send + 'static {
@@ -935,4 +944,41 @@ impl<T> Receiver<T> {
             sys_sleep_on(address(&self.of.came), seen, wait_piece(left));
         }
     }
+}
+
+pub trait UnwindSafe {}
+pub trait RefUnwindSafe {}
+#[derive(Clone, Copy, Debug, Default)]
+pub struct AssertUnwindSafe<T>(pub T);
+impl<T> Deref for AssertUnwindSafe<T> { type Target = T; fn deref(&self) -> &T { refer(address(self)) } }
+impl<T> DerefMut for AssertUnwindSafe<T> { fn deref_mut(&mut self) -> &mut T { refer(address(self)) } }
+pub fn catch_unwind<F, R>(f: F) -> ThreadResult<R> where F: FnOnce() -> R, F: UnwindSafe { attempt(f) }
+fn catch_asserted<F, R>(f: AssertUnwindSafe<F>) -> ThreadResult<R> where F: FnOnce() -> R {
+    let AssertUnwindSafe(inner) = f;
+    attempt(inner)
+}
+fn panic_record(payload: Box<dyn Any + Send>) -> usize {
+    let at = lib::fresh(40);
+    store_usize(at, 0);
+    store_usize(at + 8, 3);
+    write(at + 16, payload);
+    store_usize(at + 32, 0);
+    at
+}
+pub fn resume_unwind(payload: Box<dyn Any + Send>) {
+    let at = panic_record(payload);
+    resume_record(at)
+}
+pub fn panic_any<M: Any + Send>(payload: M) {
+    let boxed: Box<dyn Any + Send> = Box::new(payload);
+    let at = panic_record(boxed);
+    let value: &Box<dyn Any + Send> = refer(at + 16);
+    let text = if let Some(s) = value.downcast_ref::<&str>() { *s } else if let Some(s) = value.downcast_ref::<String>() { s.as_str() } else { "Box<dyn Any>" };
+    // Save the predecessor of the panic record, so nested catches in a
+    // destructor cannot steal this payload.
+    let block = c_block();
+    store_usize(at, load_usize(block + 48));
+    store_usize(at + 32, load_usize(block + 16));
+    store_usize(block + 48, at);
+    panic!("{}", text)
 }

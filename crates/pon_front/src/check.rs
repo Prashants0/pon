@@ -3223,7 +3223,7 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
         let op = match name {
             b"order" => special::ORDER, b"total" => special::TOTAL, b"default_of" => special::DEFAULT, b"cloned" => special::CLONED,
             b"array_length" => special::ARRAY_LENGTH, b"kind_of" => special::KIND_OF, b"loud" => special::LOUD, b"unwinds" => special::UNWINDS, b"careful" => special::CAREFUL, b"in_place" => special::IN_PLACE, b"on_panic" => special::ON_PANIC, b"step" => special::STEP, b"size_in_rust" => special::SIZE, b"align_in_rust" | b"align" => special::ALIGN, b"address" => special::ADDRESS, b"extent" => special::EXTENT, b"refer" => special::REFER, b"read" => special::READ, b"peek" => special::PEEK, b"write" => special::WRITE, b"blank" => special::BLANK, b"zeroed" => special::ZEROED, b"there" => special::THERE, b"type_number" => special::NUMBER, b"copy" => special::COPY, b"ordering" => special::ORDERING, b"shown" => special::SHOWN, b"shown_debug" => special::SHOWN_DEBUG, b"hashed" => special::HASHED, b"dropped" => special::DROPPED, b"emptied" => special::EMPTIED,
-            b"forget_val" => special::FORGET, b"discrim_of" => special::DISCRIM,
+            b"resume_record" => special::RESUME, b"forget_val" => special::FORGET, b"discrim_of" => special::DISCRIM,
             _ => return None,
         };
         let mut of = self.ret;
@@ -3250,7 +3250,7 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
             }
             special::ADDRESS | special::EXTENT => USIZE,
             special::REFER | special::READ | special::PEEK => { self.made.push(id); self.new_var(ANY) }
-            special::WRITE | special::HASHED | special::EMPTIED | special::ON_PANIC | special::FORGET => UNIT,
+            special::WRITE | special::HASHED | special::EMPTIED | special::ON_PANIC | special::FORGET | special::RESUME => UNIT,
             _ => of,
         })
     }
@@ -3412,6 +3412,14 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
             }
             return ERR;
         };
+        // The tuple wrapper implements FnOnce by forwarding to its field.
+        // Resolve the constructor as usual when checking the argument.
+        let callee = if crate::is_std(callee.sym) && self.sigs.name(callee.sym) == "catch_unwind" && n.c == 1
+            && let arg = self.node(self.p.extra[n.b as usize]) && arg.kind == K::Call
+            && self.real(self.name_before(arg.b)).1.as_ref() == b"AssertUnwindSafe"
+            && let Some((sym, _)) = instance::std_item("catch_asserted")
+            && let Some(f) = self.sigs.function(sym)
+        { self.fresh(sym, f, vec![], typed, (name[2], name[3])) } else { callee };
         if callee.f.is_constant() {
             self.report("not-a-function", (n.start, name[3]), format!("`{}` is a constant, not a function", self.text((n.start, name[3]))), None);
             return ERR;
