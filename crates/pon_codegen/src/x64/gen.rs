@@ -171,7 +171,7 @@ impl XGen {
 
     fn run(&mut self, f: &IrFn) -> CompiledFn {
         self.reset();
-        self.tables.find(f, crate::table::few(FEW_X64));
+        self.tables.find(f, FEW_X64);
         self.plan_layout(f);
 
         // Prologue: push rbp; mov rbp, rsp; save callee-saved regs; allocate frame (with stack probe if > 4 KB).

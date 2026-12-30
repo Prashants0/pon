@@ -22,6 +22,7 @@ mod hoist;
 mod group;
 mod inline;
 mod lend;
+mod lookup;
 mod lower;
 mod mem;
 mod peel;
@@ -79,11 +80,13 @@ pub mod pass {
     pub const SOON: u32 = 524288;
     /// Fewer tests for a number that is to be one of several.
     pub const AMONG: u32 = 1048576;
-    pub const ALL: [(u32, &str); 21] = [
+    /// Constants that a number decides between, from a table.
+    pub const LOOKUP: u32 = 2097152;
+    pub const ALL: [(u32, &str); 22] = [
         (INLINE, "inline"), (ROTATE, "rotate"), (SIMPLIFY, "simplify"), (RANGES, "ranges"), (CLEAN, "clean"),
         (SELECT, "select"), (HOIST, "hoist"), (DIVISION, "division"), (STRENGTH, "strength"), (TAIL, "tail"),
         (PROMOTE, "promote"), (MEMORY, "memory"), (CARRY, "carry"), (PEEL, "peel"),
-        (THREAD, "thread"), (GROUP, "group"), (SETTLE, "settle"), (UNROLL, "unroll"), (BYTES, "bytes"), (SOON, "soon"), (AMONG, "among"),
+        (THREAD, "thread"), (GROUP, "group"), (SETTLE, "settle"), (UNROLL, "unroll"), (BYTES, "bytes"), (SOON, "soon"), (AMONG, "among"), (LOOKUP, "lookup"),
     ];
 }
 
@@ -210,6 +213,7 @@ fn run<'a>(
         }
         if round == 0 && on(pass::CARRY) && on(pass::PROMOTE) && carry::carry(&mut func, &lent, &ranges) { trace("carry", &func) }
     }
+    if on(pass::LOOKUP) && lookup::lookup(&mut func, &ranges) { trace("lookup", &func) }
     if on(pass::SELECT) && select::select(&mut func, &lent, &ranges) { trace("select", &func) }
     // On ARM64 one instruction adds a test to the one before it.
     let x64 = !matches!(platform, Platform::MacArm64 | Platform::LinuxArm64);

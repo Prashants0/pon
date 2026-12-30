@@ -152,6 +152,7 @@ pub fn builtin128(t: Tv, name: &[u8]) -> Option<u128> {
 
 /// A constant of a single-scalar primitive type, such as `i32::MAX`.
 pub fn builtin(t: Tv, name: &[u8]) -> Option<u64> {
+    if matches!(t, F64 | F32) && let Some(v) = float_number(t, name) { return Some(v as i32 as i64 as u64) }
     if t == F64 {
         let v = match name {
             b"MAX" => f64::MAX, b"MIN" => f64::MIN, b"INFINITY" => f64::INFINITY, b"NEG_INFINITY" => f64::NEG_INFINITY,
@@ -170,6 +171,18 @@ pub fn builtin(t: Tv, name: &[u8]) -> Option<u64> {
     if !is_int_ty(t) || is_128_ty(t) { return None }
     let (max, signed) = limit(t);
     match name { b"MAX" => Some(max), b"MIN" => Some(if signed { max + 1 } else { 0 }), _ => None }
+}
+
+/// A constant of `f64` or `f32` that is a whole number, and its type: `u32` or `i32`.
+pub fn float_number_type(name: &[u8]) -> Option<Tv> {
+    match name { b"RADIX" | b"MANTISSA_DIGITS" | b"DIGITS" => Some(U32), b"MIN_EXP" | b"MAX_EXP" | b"MIN_10_EXP" | b"MAX_10_EXP" => Some(I32), _ => None }
+}
+fn float_number(t: Tv, name: &[u8]) -> Option<i32> {
+    let of = |wide: i32, small: i32| Some(if t == F64 { wide } else { small });
+    match name {
+        b"RADIX" => Some(2), b"MANTISSA_DIGITS" => of(53, 24), b"DIGITS" => of(15, 6), b"MIN_EXP" => of(-1021, -125), b"MAX_EXP" => of(1024, 128),
+        b"MIN_10_EXP" => of(-307, -37), b"MAX_10_EXP" => of(308, 38), _ => None,
+    }
 }
 
 /// What `std::f64::consts` has.

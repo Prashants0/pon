@@ -54,11 +54,29 @@ fn fewer_tests() {
     assert_eq!(of("i32", "(x >= 0) & (x < 8)"), [1, 1]);
     assert_eq!(of("i32", "(x < -3) | (x >= 8)"), [2, 1]);
     assert_eq!(of("i32", "x >= 0 && x < 8"), [1, 1]);
+    // Up to an end of the numbers with a sign: one comparison, without a difference
+    for (test, op, c) in [("(x == 0) | (x < 1)", CmpOp::Lt, 1), ("(x != 0) & (x >= 1)", CmpOp::Ge, 1), ("(x == 5) | (x >= 6)", CmpOp::Ge, 5), ("(x == -2) | (x < -2)", CmpOp::Lt, -1i32 as u32 as u64), ("(x == 0) | (x > 0)", CmpOp::Ge, 0), ("(x == -1) | (x < -1)", CmpOp::Lt, 0)] {
+        for f in best(&format!("fn f(x: i32) -> bool {{ {test} }}"), &all) {
+            assert!(tests(&f) == 1 && count(&f, |o| matches!(o, Op::Bin { .. })) == 0, "{test}\n{}", pon_opt::print(&f));
+            assert!(count(&f, |o| matches!(o, Op::Cmp { op: o, b, .. } if *o == op && f.node(*b).op == Op::Const(c))) == 1, "{test}\n{}", pon_opt::print(&f));
+        }
+    }
     // Many of them look into a word where that is worth it.
     assert_eq!(of("u8", "(x == 33) | (x == 38) | (x == 40) | (x == 47) | (x == 61)"), [5, 2]);
     assert_eq!(of("u8", "(x != 33) & (x != 38) & (x != 40) & (x != 47) & (x != 61)"), [5, 2]);
     // Too far apart
     assert_eq!(of("u8", "(x == 1) | (x == 38) | (x == 40) | (x == 47) | (x == 161)"), [5, 5]);
+}
+
+/// What is added to one of two loads does not stand between them.
+#[test]
+fn two_loads_stay_together() {
+    let f = &front("struct P { a: u64, b: u64 }\nfn f(p: &P) -> u64 { let a = p.a; let b = p.b; (a + 16) + b * 24 }")[0];
+    for p in [Platform::LinuxArm64, Platform::LinuxX64] {
+        let f = optimize_in_program_for(f, &|_| None, &|_| Use::default(), Options { overflow_checks: false, ..Options::default() }, p).func;
+        let together = f.blocks.iter().any(|b| b.nodes.windows(2).any(|w| w.iter().all(|&v| matches!(f.node(v).op, Op::Load { .. }))));
+        assert!(together, "{}", pon_opt::print(&f));
+    }
 }
 
 /// Several numbers at once. ARM64 does as well with one test for each.

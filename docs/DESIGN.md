@@ -442,9 +442,10 @@ from a constant, while the Rust and C files start from the number of arguments);
 - **Left out until measurements ask for them:** vectorization beyond `group`, general unrolling,
   instruction scheduling, profile guidance.
 - **Jump tables:** a `match` of many numbers is a tree of comparisons for every pass before the last one. The code generators
-  replace a tree that only compares one number, and has 16 parts or more, by one comparison and one jump through a table
-  behind the code: `pon_codegen/src/table.rs` finds it in `IrFn`, for debug, and `pon_emit/src/table.rs` once registers are
-  known. LLVM does so from 4 cases on; with few parts the tree was as fast or faster in our measurements on Apple's processors.
+  replace a tree that does nothing but compare one number by one comparison and one jump through a table behind the code:
+  `pon_codegen/src/table.rs` finds it in `IrFn`, for debug, and `pon_emit/src/table.rs` once registers are known. LLVM does so
+  from 4 cases on. We measured from how many parts on it is faster (a Neoverse N2 was 28 % slower with 10 parts in release): 12 on
+  ARM64 and 8 on x86-64 in debug, 16 and 12 in release.
 - **Heap:** the parts of a vector stay in registers through loops where aliasing rules allow it (`Promise` in
   `pon_ir`); the first turn of a loop may be split off so that checks and loads can leave it (`peel`).
 - **Memory:** slots whose address does not escape become scalars, after inlining (`promote`),

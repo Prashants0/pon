@@ -313,7 +313,7 @@ impl Gen {
     fn run(&mut self, f: &IrFn) -> Option<CompiledFn> {
         // Of a function that large hardly anything is known to be near.
         self.tables = Tables::default();
-        if !self.far { self.tables.find(f, crate::table::few(FEW_ARM64)) }
+        if !self.far { self.tables.find(f, FEW_ARM64) }
         let regular = self.scan_blocks(f);
         let words = f.locals.len().div_ceil(64);
         self.unset.clear();

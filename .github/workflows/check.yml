@@ -4,14 +4,12 @@ permissions: { contents: read }
 concurrency: { group: "check-${{ github.ref }}", cancel-in-progress: true }
 env: { RUST: 1.100.1, CARGO_TERM_COLOR: never, CARGO_INCREMENTAL: 0 }
 jobs:
-  tables:
+  constants:
     runs-on: ${{ matrix.os }}
-    strategy: { fail-fast: false, matrix: { os: [ubuntu-24.04, ubuntu-24.04-arm], try: [1, 2], exclude: [{ os: ubuntu-24.04-arm, try: 2 }] } }
-    timeout-minutes: 25
+    strategy: { fail-fast: false, matrix: { os: [ubuntu-24.04, ubuntu-24.04-arm] } }
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
       - run: rustup toolchain install $RUST --profile minimal && rustup default $RUST
       - run: cargo build --release -p pon
-      - run: lscpu | grep 'Model name'; python3 tools/few.py target/release/pon o r
-      - run: python3 tools/few.py target/release/pon o d
-        if: always()
+      - run: lscpu | grep 'Model name'; python3 tools/cons.py target/release/pon o

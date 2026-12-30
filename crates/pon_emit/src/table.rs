@@ -1,4 +1,4 @@
-//! `match` as a jump through a table, see `pon_codegen::table`. Here registers are known: a tree that only
+//! `match` as a jump through a table, see `pon_ir::table`. Here registers are known: a tree that only
 //! compares and moves nothing is replaced by one jump, and its blocks other than the first have no code.
 use crate::NONE;
 use crate::cfg::{Cfg, End};
@@ -6,8 +6,12 @@ use crate::enc::*;
 use crate::isel::{Isel, K, Mi, Span};
 use crate::ra::{Ra, SLOT};
 use crate::x64::XOp;
-use pon_codegen::table::{FEW_ARM64, FEW_X64, MAX_TESTS, Plan, Test, plan};
+use pon_ir::table::{MAX_TESTS, Plan, Test, plan};
 use pon_ir::{BinOp, CmpOp};
+
+/// Fewer parts than this are found as fast by comparing, as in debug, where the comparisons are slower.
+const FEW_ARM64: usize = 16;
+const FEW_X64: usize = 12;
 
 /// An edge: `k` of block `b`.
 pub type Edge = (u32, usize);
@@ -108,7 +112,6 @@ impl Tables {
         self.list.clear();
         self.reads.clear();
         self.few = if is.x64_ops.is_empty() { FEW_ARM64 } else { FEW_X64 };
-        self.few = pon_codegen::table::few(self.few);
         if none || cfg.rpo.len() < self.few { return; }
         self.test_of.clear();
         self.test_of.resize(n, NONE);
