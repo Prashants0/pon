@@ -28,7 +28,10 @@ pub(super) struct Around<'a> {
 }
 impl Around<'_> {
     /// How many modules are around its own.
-    pub fn depth(&self) -> u16 { if self.is_first() { 0 } else { 1 + self.path.matches(SEP).count() as u16 } }
+    pub fn depth(&self) -> u16 { if self.path.is_empty() { 0 } else { self.path.matches(SEP).count() as u16 + !self.is_other() as u16 } }
+    /// Its crate, see `modules::crate_in`, and whether that is another one than that of the first file.
+    pub fn own_crate(&self) -> &str { modules::crate_in(self.path) }
+    pub fn is_other(&self) -> bool { !self.own_crate().is_empty() }
     pub fn is_first(&self) -> bool { self.path.is_empty() }
     pub fn lacks(&self, at: u32) -> Option<&Diag> { self.wrong.binary_search_by_key(&at, |w| w.0).ok().map(|i| &self.wrong[i].1) }
 }
@@ -81,6 +84,7 @@ struct Table {
     /// Which files it is made of, and the modules that are known only in themselves; see `Only`.
     order: Vec<String>,
     alone: Vec<u16>,
+    crates: crate::files::Crates,
     /// Is something else in the files now than it says?
     stale: bool,
     /// The same with all that the second reading adds.
@@ -137,7 +141,7 @@ impl Second {
 struct Numbers { base: u16, before: u16, around: Vec<u16> }
 impl Numbers {
     fn of(&self, n: u16) -> u16 {
-        match n { PUBLIC | modules::NOWHERE => n, LAST..=ROOT => self.around.get((ROOT - n) as usize).copied().unwrap_or(0), BLOCKS.. => n + self.before, _ => n + self.base }
+        match n { PUBLIC | modules::NOWHERE => n, LAST..=ROOT => self.around.get((ROOT - n) as usize).copied().unwrap_or(self.base), BLOCKS.. => n + self.before, _ => n + self.base }
     }
 }
 
@@ -162,10 +166,12 @@ fn read(src: &str, parts: &Parts, old: &mut Map<String, File>, files: &mut Vec<(
     // For each file the path of its module, and whether it is only for tests, and what is allowed in it. The first is given, and then each tells it of others.
     let mut known: Vec<Option<(String, bool, u16)>> = vec![None; parts.list.len()];
     known[0] = Some((String::new(), false, 0));
+    for (path, first) in &parts.crates.others { known[*first as usize] = Some((path.to_string(), false, 0)) }
     let in_file = |all: std::ops::Range<usize>, at: u32| all.contains(&(at as usize));
     // The number of each file among `files`, and for each of those the file that asks for it and which of its `children` it is.
-    let mut asked_by: Vec<(usize, usize)> = vec![(0, 0)];
-    let mut from: Vec<(usize, usize)> = vec![(0, 0); parts.list.len()];
+    const NOBODY: (usize, usize) = (usize::MAX, 0);
+    let mut asked_by: Vec<(usize, usize)> = vec![];
+    let mut from: Vec<(usize, usize)> = vec![NOBODY; parts.list.len()];
     let mut diags = vec![];
     for k in 0..parts.list.len() {
         let Some((path, testing, allows)) = known[k].take() else { continue };
@@ -175,6 +181,8 @@ fn read(src: &str, parts: &Parts, old: &mut Map<String, File>, files: &mut Vec<(
         let mods = &parts.mods[near(&parts.mods)];
         let wrong: Vec<(u32, Diag)> = parts.wrong.iter().filter(|w| in_file(all.clone(), w.0)).map(|w| (w.0 - base, moved(&w.1, 0u32.wrapping_sub(base)))).collect();
         let was = old.remove(&path);
+        // The first file of another crate that could not be read.
+        if text.is_empty() && let Some((0, d)) = wrong.first() { diags.push(moved(d, base)) }
         let made = parts.made.get(k).is_some_and(|m| *m);
         let file = match was {
             Some(f) if *f.text == *text && (f.testing, f.allows, f.made) == (testing, allows, made) && f.wrong == wrong => f,
@@ -185,7 +193,7 @@ fn read(src: &str, parts: &Parts, old: &mut Map<String, File>, files: &mut Vec<(
                 File { text: text.into(), path, testing, allows, made, wrong, first, second: None, stand: Map::default() }
             }
         };
-        if k > 0 { asked_by.push(from[k]) }
+        asked_by.push(from[k]);
         for (i, c) in file.first.children.iter().enumerate() {
             let Ok(m) = mods.binary_search_by_key(&(c.at + base), |m| m.0) else { continue };
             let to = mods[m].1 as usize;
@@ -201,7 +209,7 @@ fn read(src: &str, parts: &Parts, old: &mut Map<String, File>, files: &mut Vec<(
     for (k, (_, f)) in files.iter().enumerate() {
         let (up, child) = asked_by[k];
         let mut around = vec![];
-        if k > 0 {
+        if asked_by[k] != NOBODY {
             let (of, first) = (&numbers[up], &files[up].1.first);
             let mut at = first.children[child].up;
             while at != 0 { around.push(of.of(at)); at = first.draft.modules[at as usize].1 }
@@ -229,7 +237,7 @@ fn read(src: &str, parts: &Parts, old: &mut Map<String, File>, files: &mut Vec<(
             });
             match only {
                 Only::Module(m) => if others() { alone.push(numbers[k].of(m)) },
-                Only::File(c) => if others() && let Some(of) = asked_by.iter().skip(1).position(|a| *a == (k, c)) { alone.push(numbers[of + 1].base) },
+                Only::File(c) => if others() && let Some(of) = asked_by.iter().position(|a| *a == (k, c)) { alone.push(numbers[of].base) },
                 Only::Use => diags.extend(brought_for_tests(&name, (s + base, e + base), others)),
             }
         }
@@ -237,19 +245,24 @@ fn read(src: &str, parts: &Parts, old: &mut Map<String, File>, files: &mut Vec<(
     if !diags.is_empty() { return Err(explain(diags)) }
 
     // The names.
-    if table.as_ref().is_none_or(|t| t.stale || t.alone != alone || t.order.len() != files.len() || t.order.iter().zip(&*files).any(|(a, b)| *a != b.1.path)) {
+    if table.as_ref().is_none_or(|t| t.stale || t.alone != alone || t.crates != parts.crates || t.order.len() != files.len() || t.order.iter().zip(&*files).any(|(a, b)| *a != b.1.path)) {
         if let Some(t) = table { t.stale = true }
         let mut all = Draft::default();
         for (k, ((base, f), n)) in files.iter().zip(&numbers).enumerate() {
             let d = &f.first.draft;
             let (up, child) = asked_by[k];
-            all.modules.push(if k == 0 { d.modules[0].clone() } else { let c = &files[up].1.first.children[child]; (c.path.clone(), n.around.last().copied().unwrap_or(0), numbers[up].of(c.seen), c.name.clone()) });
+            all.modules.push(if asked_by[k] == NOBODY { (f.path.clone(), n.base, PUBLIC, String::new()) } else { let c = &files[up].1.first.children[child]; (c.path.clone(), n.around.last().copied().unwrap_or(0), numbers[up].of(c.seen), c.name.clone()) });
             all.modules.extend(d.modules[1..].iter().map(|m| (m.0.clone(), n.of(m.1), n.of(m.2), m.3.clone())));
             all.blocks.extend(d.blocks.iter().map(|&b| n.of(b)));
             all.items.extend(d.items.iter().map(|i| { let mut i = i.clone(); i.home = n.of(i.home); for s in i.seen.iter_mut().flatten() { *s = n.of(*s) } i }));
             all.imports.extend(d.imports.iter().map(|i| { let mut i = i.clone(); (i.home, i.seen, i.is.at) = (n.of(i.home), n.of(i.seen), (i.is.at.0 + base, i.is.at.1 + base)); i }));
         }
         for &m in &alone { all.modules[m as usize].2 = m }
+        let root = |path: &str| files.iter().zip(&numbers).find(|f| f.0.1.path == path).map(|f| f.1.base);
+        for (of, names) in std::iter::once("").chain(parts.crates.others.iter().map(|o| &*o.0)).zip(&parts.crates.names) {
+            all.crates.extend(names.iter().filter_map(|(name, to)| Some((root(of)?, (**name).into(), root(&parts.crates.others[*to as usize].0)?))));
+        }
+        all.crates.sort_unstable();
         let names = all.build(&mut files.iter().flat_map(|(base, f)| f.first.items.iter().map(|i| (i, *base))), src, &mut diags);
         if !diags.is_empty() { return Err(explain(diags)) }
         match table {
@@ -261,7 +274,7 @@ fn read(src: &str, parts: &Parts, old: &mut Map<String, File>, files: &mut Vec<(
             }
             None => for (_, f) in files.iter_mut() { f.second = None },
         }
-        *table = Some(Table { names: Arc::new(names), order: files.iter().map(|f| f.1.path.clone()).collect(), alone, stale: false, whole: None });
+        *table = Some(Table { names: Arc::new(names), order: files.iter().map(|f| f.1.path.clone()).collect(), alone, crates: parts.crates.clone(), stale: false, whole: None });
     }
     let table = table.as_mut().unwrap();
     let mods = table.names.clone();

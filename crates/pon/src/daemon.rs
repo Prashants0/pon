@@ -205,7 +205,7 @@ impl Daemon {
             pool: &mut self.pool, standby: &mut self.standby, io, cwd: cwd.as_raw_fd(),
         });
         disk.begin();
-        let step = exec::execute(engine, &req, source, &mut Stands { file: &req.file, base, files: disk, made, helps: true }, t.elapsed(), run_target);
+        let step = exec::execute(engine, &req, source, &mut Stands { file: &req.file, base, files: disk, made, crates: &req.crates, helps: true }, t.elapsed(), run_target);
         disk.end();
         sys::alarm(0);
         match step {

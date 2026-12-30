@@ -7,6 +7,7 @@
 //! each file it asks for. If all of this is as before, so is the result. For that a macro has the same number as long as its
 //! definition is the same. A file is not read at all if no name of a macro stands in it and it asks for no other file.
 use super::*;
+use crate::files::Crates;
 use std::{cell::RefCell, sync::Arc};
 
 /// The expansion around a definition that was made by a macro of another file. It is around nothing here.
@@ -20,13 +21,31 @@ pub struct Given<'a> {
     /// Its name, for `file!()`, and its folder, for `include_str!`.
     pub name: &'a str,
     pub folder: Option<std::path::PathBuf>,
+    /// See `Outside`, for its crate.
+    pub cargo: &'a [(Box<str>, Box<str>)],
     /// For each `mod name;` that has a file: the place of the name, and which one.
     pub asks: Vec<(u32, usize)>,
 }
 
 /// The macros known at some place.
 #[derive(Clone, Default)]
-struct Env { defs: Rc<Vec<Def>>, paths: Rc<HashMap<String, Known>>, modules: Rc<HashMap<String, String>> }
+struct Env { defs: Rc<Vec<Def>>, paths: Rc<HashMap<String, Known>>, modules: Rc<HashMap<String, String>>, crates: Rc<Names> }
+/// For each crate, by the module around all in it, what it calls the others, and which one that is; none if something else in it may
+/// have the name too.
+#[derive(Default, PartialEq)]
+pub(super) struct Names(Vec<(Box<str>, Vec<(Box<str>, Option<Rc<str>>)>)>);
+impl Names {
+    pub(super) fn of(&self, root: &str, name: &str) -> Option<Option<&str>> { self.0.iter().find(|c| *c.0 == *root)?.1.iter().find(|n| *n.0 == *name).map(|n| n.1.as_deref()) }
+    /// `own`: the files of each crate.
+    fn new(crates: &Crates, own: &[Vec<&str>]) -> Names {
+        let taken = |k: usize, name: &str| own[k].iter().any(|t| at(t, name).any(|i| {
+            let (before, after) = (t[..i].trim_end(), t[i + name.len()..].trim_start());
+            matches!(words(before).last(), Some("mod" | "struct" | "enum" | "union" | "trait" | "type" | "as")) && before.ends_with(word) || (before.ends_with(['{', ',', '*', '/', '$']) || before.ends_with("::") && !before.trim_end_matches(':').trim_end().ends_with("use")) && !after.starts_with("::")
+        }));
+        let roots = std::iter::once("").chain(crates.others.iter().map(|o| &*o.0));
+        Names(roots.zip(&crates.names).enumerate().map(|(k, (root, names))| (root.into(), names.iter().map(|(n, of)| (n.clone(), (!taken(k, n)).then(|| (*crates.others[*of as usize].0).into()))).collect())).collect())
+    }
+}
 impl Def {
     fn is(&self, o: &Def) -> bool {
         (self.id, self.within, self.test, self.exported, self.used, self.blocks) == (o.id, o.within, o.test, o.exported, o.used, o.blocks) && self.name == o.name && self.home == o.home
@@ -41,6 +60,7 @@ impl Def {
 impl Env {
     fn is(&self, o: &Env) -> bool {
         (Rc::ptr_eq(&self.defs, &o.defs) || self.defs.len() == o.defs.len() && self.defs.iter().zip(&*o.defs).all(|(a, b)| a.is(b)))
+            && (Rc::ptr_eq(&self.crates, &o.crates) || self.crates == o.crates)
             && (Rc::ptr_eq(&self.modules, &o.modules) || self.modules == o.modules)
             && (Rc::ptr_eq(&self.paths, &o.paths) || self.paths.len() == o.paths.len() && self.paths.iter().all(|(k, a)| o.paths.get(k).is_some_and(|b| a.def.is(&b.def) && a.seen_in == b.seen_in)))
     }
@@ -91,7 +111,7 @@ fn at<'t>(text: &'t str, name: &'t str) -> impl Iterator<Item = usize> + 't {
 }
 impl Profile {
     fn of(text: &str) -> Profile {
-        let mut p = Profile { text: text.into(), calls: may_define(text) || text.bytes().any(marks::is_mark), ..Profile::default() };
+        let mut p = Profile { text: text.into(), calls: may_define(text) || text.contains(CRATE) || text.bytes().any(marks::is_mark), ..Profile::default() };
         if !p.calls && !text.contains(" as ") && !text.contains("macro_use") { return p }
         for i in at(text, "macro_rules") {
             let rest = text[i + 11..].trim_start();
@@ -199,11 +219,11 @@ impl<'a> Files<'a> {
         if given.text.starts_with('\u{feff}') { lexer.pos = 3 }
         let rest = &given.text[lexer.pos..];
         if rest.starts_with("#!") && !rest[2..].trim_start().starts_with('[') { lexer.pos += rest.find('\n').unwrap_or(rest.len()) }
-        let ts = trees(&mut lexer, 0, "", 0, if given.text.bytes().any(marks::is_mark) { Read::All } else { Read::Calls }).map_err(fail).ok()?;
+        let ts = trees(&mut lexer, 0, "", 0, if given.text.contains(CRATE) || given.text.bytes().any(marks::is_mark) { Read::All } else { Read::Calls }).map_err(fail).ok()?;
         let mut e = Expander::new(given.text, given.name, self.outside);
-        (e.root, e.folder, e.files) = (self.list[0].name, given.folder.as_deref(), Some((self, k)));
+        (e.root, e.folder, e.files, e.cargo) = (self.list[0].name, given.folder.as_deref(), Some((self, k)), given.cargo);
         (e.module, e.testing) = (way.module.clone(), way.testing);
-        (e.defs, e.paths, e.modules) = (env.defs.to_vec(), env.paths.clone(), env.modules.clone());
+        (e.defs, e.paths, e.modules, e.crates) = (env.defs.to_vec(), env.paths.clone(), env.modules.clone(), env.crates.clone());
         e.scope(&ts, Place::Items, 0, 0, false).map_err(fail).ok()?;
         let mut out = e.known_now();
         if !way.uses { out.defs = env.defs.clone() }
@@ -259,7 +279,7 @@ impl<'a> Expander<'a> {
         defs.iter_mut().for_each(Def::elsewhere);
         let mut paths = self.paths.clone();
         if paths.values().any(|k| !matches!(k.def.within, 0 | ELSEWHERE)) { Rc::make_mut(&mut paths).values_mut().for_each(|k| k.def.elsewhere()) }
-        Env { defs: defs.into(), paths, modules: self.modules.clone() }
+        Env { defs: defs.into(), paths, modules: self.modules.clone(), crates: self.crates.clone() }
     }
     /// `mod name;`, with the `;` at `i`.
     pub(super) fn other_file(&mut self, ts: &[Tree], i: usize, uses: bool) -> Result<(), Diag> {
@@ -334,8 +354,24 @@ impl<'a> Expander<'a> {
 #[derive(Default, Clone)]
 pub struct Became { pub text: Option<Rc<str>>, pub map: Option<Arc<Map>> }
 
+/// Those of `crates.others` that the program needs, each after all that it needs itself.
+fn in_order(crates: &Crates) -> Vec<usize> {
+    fn go(k: usize, crates: &Crates, been: &mut Vec<usize>, out: &mut Vec<usize>) {
+        for (_, of) in crates.names.get(k).into_iter().flatten() { let of = *of as usize; if !been.contains(&of) { been.push(of); go(of + 1, crates, been, out); out.push(of) } }
+    }
+    let mut out = vec![];
+    go(0, crates, &mut vec![], &mut out);
+    out
+}
+/// Which crate each file is of, 0 for that of the program.
+fn crate_of_each(files: &[Given], crates: &Crates) -> Vec<usize> {
+    let mut of = vec![0; files.len()];
+    let mut next: Vec<(usize, usize)> = crates.others.iter().enumerate().map(|(k, o)| (o.1 as usize, k + 1)).collect();
+    while let Some((f, k)) = next.pop() { of[f] = k; next.extend(files[f].asks.iter().map(|a| (a.1, k))) }
+    of
+}
 /// The files of a program with all calls replaced. `files`: that of the program first. An error comes with the number of its file.
-pub fn expand_files(files: &[Given], outside: &Outside, kept: &mut Expanded) -> Result<Vec<Became>, (usize, Diag)> {
+pub fn expand_files(files: &[Given], crates: &Crates, outside: &Outside, kept: &mut Expanded) -> Result<Vec<Became>, (usize, Diag)> {
     let Some(which) = kept.which(files) else {
         kept.entries.clear();
         kept.ids.clear();
@@ -343,7 +379,28 @@ pub fn expand_files(files: &[Given], outside: &Outside, kept: &mut Expanded) -> 
     };
     if *kept.root != *files[0].name { kept.entries.clear(); kept.root = files[0].name.into() }
     let all = Files { list: files, which, outside, kept: RefCell::new(kept), done: RefCell::new(vec![None; files.len()]), known: Default::default(), order: Default::default(), wrong: Default::default() };
-    let known = all.file(0, Way { module: vec![], testing: false, uses: false }, Env::default());
+    // First the crates that others need, so what those export is known.
+    let mut env = Env::default();
+    if !crates.others.is_empty() {
+        let mut own: Vec<Vec<&str>> = vec![vec![]; crates.names.len()];
+        for (k, of) in crate_of_each(files, crates).into_iter().enumerate() { own[of].push(files[k].text) }
+        env.crates = Names::new(crates, &own).into();
+    }
+    let way = |module| Way { module, testing: false, uses: false };
+    let known = in_order(crates).into_iter().try_for_each(|k| {
+        let (path, root) = &crates.others[k];
+        let path: Rc<str> = (**path).into();
+        // The name of a crate leads to a module, too.
+        Rc::make_mut(&mut env.modules).insert(path.to_string(), String::new());
+        env = all.file(*root as usize, way(vec![path.clone()]), env.clone())?;
+        env.defs = Rc::default();
+        for k in Rc::make_mut(&mut env.paths).values_mut().filter(|k| k.def.home.split("::").next() == Some(&*path)) {
+            let of = |rules: &Rc<Vec<Rule>>| Rc::new(rules.iter().map(|r| r.of_crate(&path)).collect::<Vec<_>>());
+            k.def.rules = of(&k.def.rules);
+            if let Some(Some(rules)) = &mut k.def.abroad { *rules = of(rules) }
+        }
+        Some(())
+    }).and_then(|()| all.file(0, way(vec![]), env));
     let (mut kept, done) = (all.kept.borrow_mut(), all.done.take());
     let Some(known) = known else { return Err(all.wrong.take().unwrap_or((0, diag("internal-error", 0, 0, "internal compiler error: a macro failed without an error".into())))) };
     // Whatever nobody asked for is gone.
@@ -351,7 +408,7 @@ pub fn expand_files(files: &[Given], outside: &Outside, kept: &mut Expanded) -> 
     let live: std::collections::HashSet<&Rc<str>> = done.iter().flatten().flat_map(|e| e.told.own.iter().map(|o| &o.1)).collect();
     kept.ids.retain(|k, _| live.contains(k));
     let mut e = Expander::new("", files[0].name, outside);
-    (e.paths, e.modules) = (known.paths, known.modules);
+    (e.paths, e.modules, e.crates) = (known.paths, known.modules, known.crates);
     let each = || done.iter().enumerate().filter_map(|(k, e)| Some((k, e.as_ref()?)));
     e.check_all(each().flat_map(|(k, e)| e.unread.iter().map(move |u| (k, u.clone()))).collect(), each().flat_map(|(k, e)| e.taken.iter().map(move |t| (k, t.clone()))).collect())?;
     if each().all(|(_, e)| e.made.is_none()) { return Ok(vec![Became::default(); files.len()]) }

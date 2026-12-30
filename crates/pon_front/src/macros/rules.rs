@@ -39,6 +39,7 @@ pub(super) enum Part {
     Repeat(Vec<Part>, Option<Tree>, char),
 }
 /// A way through a pattern as steps, as rustc numbers them.
+#[derive(Clone)]
 enum Step {
     Token(Tree),
     /// The bracket that ends one.
@@ -56,6 +57,20 @@ pub(super) struct Rule {
     steps: Vec<Step>,
     names: HashMap<Rc<str>, usize>,
     body: Vec<Part>,
+}
+impl Rule {
+    /// The same for other crates, for which `$crate` is that name.
+    pub(super) fn of_crate(&self, name: &Rc<str>) -> Rule {
+        let own = |t: &Tree| if t.from == From::Dollar && &*t.text == "crate" { Tree { text: name.clone(), kind: T::Ident, ..t.clone() } } else { t.clone() };
+        fn parts(all: &[Part], own: &dyn Fn(&Tree) -> Tree) -> Vec<Part> {
+            all.iter().map(|p| match p {
+                Part::Token(t, inside) => Part::Token(own(t), parts(inside, own)),
+                Part::Var(n, k) => Part::Var(n.clone(), *k),
+                Part::Repeat(inside, between, how) => Part::Repeat(parts(inside, own), between.as_ref().map(own), *how),
+            }).collect()
+        }
+        Rule { steps: self.steps.iter().map(|s| match s { Step::Token(t) => Step::Token(own(t)), s => s.clone() }).collect(), names: self.names.clone(), body: parts(&self.body, &own) }
+    }
 }
 
 /// Is it a word, a keyword too? `_` is none.
@@ -427,7 +442,9 @@ pub(super) fn call_at(ts: &[Tree], from: usize) -> Option<(usize, Group)> {
     let path = |i: usize| ts.get(i).is_some_and(|t| matches!(t.kind, T::Ident | T::Up | T::SelfValue));
     let text = |i: usize| ts.get(i).map_or("", |t| &*t.text);
     let mut i = from;
-    if !path(i) || i > 0 && matches!(text(i - 1), "::" | ".") { return None }
+    // `::name` is a crate, unless this goes on with a path.
+    let outer = text(i) == "::" && path(i + 1) && text(i + 2) == "::" && (i == 0 || !matches!(ts[i - 1].kind, T::Ident | T::Up | T::SelfValue | T::Gt | T::Shr));
+    if outer { i += 1 } else if !path(i) || i > 0 && matches!(text(i - 1), "::" | ".") { return None }
     while text(i + 1) == "::" && path(i + 2) { i += 2 }
     if ts.get(i + 1).is_none_or(|t| t.kind != T::Not) { return None }
     i += 2;

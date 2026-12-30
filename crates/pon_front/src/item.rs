@@ -338,7 +338,7 @@ fn modules_out(lx: &mut Lexer, module: Option<&str>) -> Result<Open, &'static st
     // A block is no module, and no path leads to one that stands in it.
     let mut around: Vec<&str> = vec![];
     let mut inside = false;
-    for m in module.into_iter().flat_map(|m| m.split(SEP)).filter(|m| !m.is_empty()) {
+    for m in module.into_iter().flat_map(|m| m.split(SEP)).filter(|m| !m.is_empty() && !m.contains(crate::modules::CRATE)) {
         if m.contains(crate::modules::BLOCK) { inside = true } else { around.push(if std::mem::take(&mut inside) { "" } else { m }) }
     }
     let (mut at, mut named) = (None, false);
@@ -867,6 +867,8 @@ fn documented(lx: &mut Lexer, diags: &mut Vec<Diag>, what: &str, close: T, mark:
             let mut attrs = Attrs { deprecated: old, ..Attrs::default() };
             if !attribute(lx, diags, &mut attrs) { return None }
             old = attrs.deprecated;
+            // Only other crates see that, see `scan`.
+            if what == "variant" { attrs.unfinished = None }
             if !attrs.harmless() { diags.push(diag("unsupported", from, lx.prev_end, format!("this attribute on a {what} is not supported; put `#[allow(..)]` on the type (other attributes have no replacement)"))) }
         }
         last = Some((from, lx.prev_end));

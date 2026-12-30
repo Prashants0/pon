@@ -25,6 +25,16 @@ pub enum Problem {
     NotText(u32),
     Other(String),
 }
+impl Problem {
+    /// The code and the message of an error about the file `f`.
+    fn says(self, f: &str) -> (&'static str, String) {
+        match self {
+            Problem::Denied => ("cannot-read", format!("cannot read {f}: permission denied")),
+            Problem::NotText(n) => ("invalid-utf8", format!("the file `{f}` is not valid UTF-8 at byte {n}")),
+            Problem::Other(why) => ("cannot-read", format!("cannot read {f}: {why}")),
+        }
+    }
+}
 
 /// Who knows what a path leads to.
 pub trait Files {
@@ -36,6 +46,52 @@ pub trait Files {
 
 /// What macros made of the files of a program, and what they made of them for tests.
 pub type Made = [pon_front::macros::Expanded; 2];
+/// The crates of a program beside that of its first file. `names`: what that one calls them, see `pon_front::files::Crates`.
+#[derive(Clone, PartialEq, Debug, Default)]
+pub struct Crates { pub names: Vec<(Box<str>, u16)>, pub others: Vec<Crate>, pub is: About }
+/// What a package says about itself: its features that are wanted, and the variables that cargo has for `env!` in it.
+/// `shown`: the name of its first file for `file!` and in errors, if it is not the path that leads there.
+#[derive(Clone, PartialEq, Debug, Default)]
+pub struct About { /** Is what is only for tests taken out? */ pub bare: bool, pub shown: Box<str>, pub features: Vec<Box<str>>, pub variables: std::sync::Arc<[(Box<str>, Box<str>)]> }
+impl Crates {
+    /// Of a file without a package.
+    #[cfg(test)]
+    pub fn none() -> Crates { Crates::default() }
+    /// Must the text be read for this program alone?
+    pub fn matter(&self) -> bool { !self.others.is_empty() || !self.is.features.is_empty() || self.is.bare }
+    /// Of the crate with this number, 0 for that of the first file.
+    pub fn about(&self, k: usize) -> &About { k.checked_sub(1).map_or(&self.is, |k| &self.others[k].is) }
+    /// As bytes for the background process: each text with its length before it.
+    pub fn write(&self, out: &mut Vec<u8>) {
+        fn text(out: &mut Vec<u8>, s: &str) { number(out, s.len()); out.extend_from_slice(s.as_bytes()) }
+        fn number(out: &mut Vec<u8>, n: usize) { out.extend_from_slice(&(n as u32).to_le_bytes()) }
+        fn names(out: &mut Vec<u8>, of: &[(Box<str>, u16)]) { number(out, of.len()); for (n, k) in of { text(out, n); number(out, *k as usize) } }
+        fn about(out: &mut Vec<u8>, a: &About) { number(out, a.bare as usize); text(out, &a.shown); number(out, a.features.len()); for f in &a.features { text(out, f) } number(out, a.variables.len()); for (n, v) in &*a.variables { text(out, n); text(out, v) } }
+        names(out, &self.names);
+        about(out, &self.is);
+        number(out, self.others.len());
+        for c in &self.others { text(out, &c.path); text(out, &c.file.to_string_lossy()); names(out, &c.names); about(out, &c.is) }
+    }
+    /// The same back, and what follows it.
+    pub fn read(mut b: &[u8]) -> Option<(Crates, &[u8])> {
+        fn number(b: &mut &[u8]) -> Option<usize> { let (n, rest) = b.split_first_chunk::<4>()?; *b = rest; Some(u32::from_le_bytes(*n) as usize) }
+        fn text(b: &mut &[u8]) -> Option<String> { let n = number(b)?; let (s, rest) = b.split_at_checked(n)?; *b = rest; String::from_utf8(s.to_vec()).ok() }
+        fn names(b: &mut &[u8]) -> Option<Vec<(Box<str>, u16)>> { (0..number(b)?).map(|_| Some((text(b)?.into(), number(b)?.try_into().ok()?))).collect() }
+        fn about(b: &mut &[u8]) -> Option<About> {
+            let (bare, shown) = (number(b)? != 0, text(b)?.into());
+            let features = (0..number(b)?).map(|_| Some(text(b)?.into())).collect::<Option<_>>()?;
+            Some(About { bare, shown, features, variables: (0..number(b)?).map(|_| Some((text(b)?.into(), text(b)?.into()))).collect::<Option<Vec<_>>>()?.into() })
+        }
+        let (first, is) = (names(&mut b)?, about(&mut b)?);
+        let others = (0..number(&mut b)?).map(|_| Some(Crate { path: text(&mut b)?.into(), file: text(&mut b)?.into(), names: names(&mut b)?, is: about(&mut b)? })).collect::<Option<Vec<_>>>()?;
+        let is_there = |n: &(Box<str>, u16)| (n.1 as usize) < others.len();
+        (first.iter().all(is_there) && others.iter().all(|c| c.names.iter().all(is_there))).then_some(())?;
+        Some((Crates { names: first, others, is }, b))
+    }
+}
+/// One of them. `path`: how it is called in the names of its items. `file`: its first file, from the folder of that of the program.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Crate { pub path: Box<str>, pub file: PathBuf, pub names: Vec<(Box<str>, u16)>, pub is: About }
 /// Where a program stands, and who can read there.
 pub struct Place<'a> {
     /// Its first file as the user wrote it. The others are shown beside it, as rustc does.
@@ -45,8 +101,14 @@ pub struct Place<'a> {
     pub files: &'a mut dyn Files,
     /// From the last time.
     pub made: &'a mut Made,
+    /// The crates that this one can name, and those that they can.
+    pub crates: &'a Crates,
     /// Is this process one that others ask? What it cannot find or read is then for them to say.
     pub helps: bool,
+}
+impl Crates {
+    /// What the first file is called, which `file` leads to.
+    pub fn shown<'a>(&'a self, file: &'a str) -> &'a str { if self.is.shown.is_empty() { file } else { &self.is.shown } }
 }
 
 /// The text of a program, see `Parts`.
@@ -63,22 +125,29 @@ pub struct Gathered {
     pub shown: Shown,
     /// The folder of each file.
     pub folders: Vec<PathBuf>,
+    /// The crate of each, 0 for that of the first one.
+    pub of: Vec<usize>,
     /// Are other parts taken out for tests?
     pub apart: bool,
     /// Why this cannot be said for one of them.
     pub wrong: Option<Diag>,
 }
-/// How `#[cfg(..)]` is read, with what was said last time for each file: its text, and what `pon_front::stripped` had for it.
+/// How `#[cfg(..)]` is read, with what was said last time for each file of each crate: its text, and what `pon_front::stripped` had for it.
+/// One file can be in two crates: a library is made for its tests, and once more for a package that these need.
 #[derive(Default)]
-pub struct Strip { pub release: bool, pub testing: bool, kept: HashMap<String, (String, Result<Option<(String, bool)>, Diag>)> }
+pub struct Strip { pub release: bool, pub testing: bool, crates: Vec<(bool, Vec<Box<str>>)>, kept: Vec<HashMap<String, (String, Result<Option<(String, bool)>, Diag>)>> }
 impl Strip {
-    pub fn set(&mut self, release: bool, testing: bool) { if (self.release, self.testing) != (release, testing) { *self = Strip { release, testing, kept: HashMap::new() } } }
-    fn of(&mut self, name: &str, text: &str) -> &Result<Option<(String, bool)>, Diag> {
-        if self.kept.get(name).is_none_or(|k| k.0 != text) {
-            let is = if text.contains('#') || text.contains("cfg!") { pon_front::stripped(text, self.release, self.testing) } else { Ok(None) };
-            self.kept.insert(name.into(), (text.into(), is));
+    pub fn set(&mut self, release: bool, testing: bool, crates: &Crates) {
+        let same = self.crates.len() == crates.others.len() + 1 && self.crates.iter().enumerate().all(|(k, c)| (c.0, &c.1) == (crates.about(k).bare, &crates.about(k).features));
+        if !same || (self.release, self.testing) != (release, testing) { *self = Strip { release, testing, crates: (0..=crates.others.len()).map(|k| (crates.about(k).bare, crates.about(k).features.clone())).collect(), kept: (0..=crates.others.len()).map(|_| HashMap::new()).collect() } }
+    }
+    /// `of`: the number of its crate. Others than the first one are never made for tests.
+    fn of(&mut self, name: &str, text: &str, of: usize) -> &Result<Option<(String, bool)>, Diag> {
+        if self.kept[of].get(name).is_none_or(|k| k.0 != text) {
+            let is = if text.contains('#') || text.contains("cfg!") { pon_front::stripped(text, self.release, self.testing && of == 0, &self.crates[of].1, self.crates[of].0) } else { Ok(None) };
+            self.kept[of].insert(name.into(), (text.into(), is));
         }
-        &self.kept[name].1
+        &self.kept[of][name].1
     }
 }
 
@@ -88,34 +157,65 @@ const MOST: usize = 10_000;
 
 /// `text`, and if it is one of `several` files, those that it asks for with `mod name;`, those that they ask for, and so on.
 pub fn gather(text: String, several: bool, place: &mut Place, mut strip: Option<&mut Strip>) -> Gathered {
-    let mut g = Gathered { source: Source { text, parts: Parts::default() }, stripped: None, shown: Shown { names: vec![place.file.into()], lacks: false }, folders: vec![place.base.clone()], apart: false, wrong: None };
+    let mut g = Gathered { source: Source { text, parts: Parts::default() }, stripped: None, shown: Shown { names: vec![place.crates.shown(place.file).into()], lacks: false }, folders: vec![place.base.clone()], of: vec![0], apart: false, wrong: None };
+    let crates = place.crates;
     // The part of a new file that is there, which is put at the end of the text.
-    let read = |g: &mut Gathered, strip: &mut Option<&mut Strip>, from: usize| {
+    let read = |g: &mut Gathered, strip: &mut Option<&mut Strip>, from: usize, of: usize| {
         let Some(strip) = strip else { return };
-        match strip.of(g.shown.names.last().unwrap(), &g.source.text[from..]) {
+        match strip.of(g.shown.names.last().unwrap(), &g.source.text[from..], of) {
             Ok(None) => if let Some(s) = &mut g.stripped { s.push_str(&g.source.text[s.len()..]) },
             Ok(Some((text, apart))) => {
                 let s = g.stripped.get_or_insert_default();
                 s.push_str(&g.source.text[s.len()..from]);
                 s.push_str(text);
-                g.apart |= apart;
+                g.apart |= *apart && of == 0 && !crates.is.bare;
             }
             Err(d) => if g.wrong.is_none() { g.wrong = Some(Diag { start: d.start + from as u32, end: d.end + from as u32, fix: None, ..d.clone() }) },
         }
     };
-    read(&mut g, &mut strip, 0);
+    read(&mut g, &mut strip, 0, 0);
     let mut wanted = if several { asks(g.stripped.as_ref().unwrap_or(&g.source.text)) } else { vec![] };
-    if wanted.is_empty() || g.wrong.is_some() { return g }
-    // For each file: its path from the base, where the modules in it are looked for, and how many are around it.
-    let mut files: Vec<(PathBuf, PathBuf, usize)> = vec![(Path::new(place.file).file_name().map(PathBuf::from).unwrap_or_default(), PathBuf::new(), 0)];
+    if wanted.is_empty() && crates.others.is_empty() || g.wrong.is_some() { return g }
+    // For each file: its path from the base, where the modules in it are looked for, how many are around it, and of which crate it is.
+    let mut files: Vec<(PathBuf, PathBuf, usize, usize)> = vec![(Path::new(place.file).file_name().map(PathBuf::from).unwrap_or_default(), PathBuf::new(), 0, 0)];
     g.source.parts.list.push((0, g.source.text.len() as u32));
-    let above = Path::new(place.file).parent().unwrap_or(Path::new("")).to_path_buf();
-    let name = |p: &Path| above.join(p).to_string_lossy().into_owned();
+    let around = |p: &Path| p.parent().unwrap_or(Path::new("")).to_path_buf();
+    // A file of the crate `of`, which is beside or below its first one.
+    let name = |p: &Path, of: usize| {
+        let (first, from) = match of { 0 => (crates.shown(place.file), PathBuf::new()), k => (&*crates.others[k - 1].is.shown, around(&crates.others[k - 1].file)) };
+        around(Path::new(first)).join(p.strip_prefix(from).unwrap_or(p)).to_string_lossy().into_owned()
+    };
+    // The first files of the others come right after that, as if they had no `mod name;`.
+    for (k, c) in crates.others.iter().enumerate() {
+        let from = g.source.text.len() + 1;
+        let text = match place.files.text(&place.base.join(&c.file)) {
+            Ok(text) if from + text.len() < i32::MAX as usize => text,
+            Ok(_) => { g.source.parts.wrong.push((from as u32, Diag { code: "file-too-large", message: "a program of more than 2 GB is not supported".into(), start: from as u32, end: from as u32, fix: None })); "".into() }
+            // It stands at the beginning of the file, in which there is nothing then.
+            Err(p) => {
+                g.shown.lacks |= !matches!(p, Problem::NotText(_));
+                let (code, message) = p.says(&c.is.shown);
+                g.source.parts.wrong.push((from as u32, Diag { code, message, start: from as u32, end: from as u32, fix: None }));
+                "".into()
+            }
+        };
+        for t in ["\n", &*text] { g.source.text.push_str(t) }
+        g.source.parts.list.push((from as u32, g.source.text.len() as u32));
+        g.source.parts.crates.others.push((c.path.clone(), files.len() as u32));
+        g.shown.names.push((*c.is.shown).into());
+        g.folders.push(place.base.join(c.file.parent().unwrap_or(Path::new(""))));
+        files.push((c.file.clone(), c.file.parent().unwrap_or(Path::new("")).into(), 0, k + 1));
+        g.of.push(k + 1);
+        read(&mut g, &mut strip, from, k + 1);
+        if g.wrong.is_some() { return g }
+    }
+    if !crates.others.is_empty() { g.source.parts.crates.names = std::iter::once(&crates.names).chain(crates.others.iter().map(|c| &c.names)).cloned().collect() }
     let mut n = 0;
     loop {
         let start = g.source.parts.start(n);
         for ask in std::mem::take(&mut wanted) {
-            let (own, folder, depth) = &files[n];
+            let (own, folder, depth, of) = &files[n];
+            let of = *of;
             let (at, mut folder, depth) = ((start + ask.at.0, start + ask.at.1), folder.clone(), depth + 1);
             folder.extend(ask.inside.iter().map(|m| &**m));
             let mut may: Vec<PathBuf> = ["rs", "pon"].iter().flat_map(|e| [folder.join(format!("{}.{e}", ask.name)), folder.join(&*ask.name).join(format!("mod.{e}"))]).collect();
@@ -126,21 +226,18 @@ pub fn gather(text: String, several: bool, place: &mut Place, mut strip: Option<
             let found = match &may[..] {
                 [] => {
                     g.shown.lacks = true;
-                    let f = |p: PathBuf| name(&folder.join(p));
+                    let f = |p: PathBuf| name(&folder.join(p), of);
                     Err(wrong("missing-file", format!("there is no file for the module `{m}`; create `{}` or `{}`, or write the module here: `mod {m} {{ .. }}`", f(format!("{m}.rs").into()), f(Path::new(&**m).join("mod.rs")))))
                 }
-                [_] if circular => Err(wrong("circular-module", format!("the file `{}` would be a module of itself", name(own)))),
+                [_] if circular => Err(wrong("circular-module", format!("the file `{}` would be a module of itself", name(own, of)))),
                 [_] if depth > DEPTH || files.len() >= MOST => Err(wrong("too-deep", format!("the module `{m}` is one too many: there can be {DEPTH} files around each other, and {MOST} in all"))),
                 [path] => place.files.text(&place.base.join(path)).map_err(|p| {
-                    let f = name(path);
+                    let f = name(path, of);
                     if !matches!(p, Problem::NotText(_)) { g.shown.lacks = true }
-                    match p {
-                        Problem::Denied => wrong("cannot-read", format!("cannot read {f}: permission denied")),
-                        Problem::NotText(n) => wrong("invalid-utf8", format!("the file `{f}` is not valid UTF-8 at byte {n}")),
-                        Problem::Other(why) => wrong("cannot-read", format!("cannot read {f}: {why}")),
-                    }
+                    let (code, message) = p.says(&f);
+                    wrong(code, message)
                 }).and_then(|t| if g.source.text.len() + t.len() < i32::MAX as usize { Ok(t) } else { Err(wrong("file-too-large", "a program of more than 2 GB is not supported".into())) }),
-                [a, b, ..] => Err(wrong("ambiguous-file", format!("both `{}` and `{}` can be the module `{m}`; delete or rename one of them", name(a), name(b)))),
+                [a, b, ..] => Err(wrong("ambiguous-file", format!("both `{}` and `{}` can be the module `{m}`; delete or rename one of them", name(a, of), name(b, of)))),
             };
             match found {
                 Err(d) => g.source.parts.wrong.push((at.0, d)),
@@ -152,15 +249,20 @@ pub fn gather(text: String, several: bool, place: &mut Place, mut strip: Option<
                     all.text.push_str(&text);
                     all.parts.mods.push((at.0, files.len() as u32));
                     all.parts.list.push((from as u32, all.text.len() as u32));
-                    g.shown.names.push(name(&may[0]));
+                    g.shown.names.push(name(&may[0], of));
                     g.folders.push(place.base.join(may[0].parent().unwrap_or(Path::new(""))));
-                    files.push((may.swap_remove(0), folder.join(&*ask.name), depth));
-                    read(&mut g, &mut strip, from);
+                    files.push((may.swap_remove(0), folder.join(&*ask.name), depth, of));
+                    g.of.push(of);
+                    read(&mut g, &mut strip, from, of);
                 }
             }
         }
         n += 1;
-        if n == files.len() || g.wrong.is_some() { return g }
+        if n == files.len() || g.wrong.is_some() {
+            // Those of the first files of other crates came before those of the first one.
+            if !crates.others.is_empty() { g.source.parts.wrong.sort_by_key(|w| w.0) }
+            return g
+        }
         wanted = asks(&g.stripped.as_ref().unwrap_or(&g.source.text)[g.source.parts.range(n, "")]);
     }
 }
@@ -561,7 +663,7 @@ mod tests {
     }
     fn gathered(file: &str, root: &str, files: &[(&str, &str)]) -> (Source, Shown) {
         let mut made = There(files.iter().map(|(p, t)| (Path::new("/b").join(p), if *t == "?" { Err(Problem::Denied) } else { Ok((*t).into()) })).collect());
-        { let g = gather(root.into(), true, &mut Place { file, base: "/b".into(), files: &mut made, made: &mut Default::default(), helps: false }, None); (g.source, g.shown) }
+        { let g = gather(root.into(), true, &mut Place { file, base: "/b".into(), files: &mut made, made: &mut Default::default(), crates: &Crates::none(), helps: false }, None); (g.source, g.shown) }
     }
 
     #[test]
@@ -596,7 +698,7 @@ mod tests {
             fn has(&mut self, path: &Path) -> bool { path.ends_with("a/mod.rs") }
             fn text(&mut self, _: &Path) -> Result<Arc<str>, Problem> { Ok("mod a;".into()) }
         }
-        let Gathered { source: s, shown, .. } = gather("mod a;".into(), true, &mut Place { file: "m.rs", base: "/b".into(), files: &mut Loop, made: &mut Default::default(), helps: false }, None);
+        let Gathered { source: s, shown, .. } = gather("mod a;".into(), true, &mut Place { file: "m.rs", base: "/b".into(), files: &mut Loop, made: &mut Default::default(), crates: &Crates::none(), helps: false }, None);
         assert_eq!((shown.names.len(), s.parts.wrong.len(), s.parts.wrong[0].1.code), (DEPTH + 1, 1, "too-deep"));
     }
 

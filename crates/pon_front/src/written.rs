@@ -173,7 +173,7 @@ impl Type {
                 Type::Assoc(a) if every => all.extend(a.1.iter().flat_map(|of| &of.lives)),
                 // Those that it declares itself are nobody else's.
                 Type::Pointer(of) => all.extend(of.parts().flat_map(Type::lifetimes).filter(|l| *l < BOUND)),
-                Type::Dyn(of) => { all.extend(Some(of.1).filter(|l| *l != LINK)); all.extend(of.0.parts().flat_map(Type::lifetimes).filter(|l| !of.0.is_call() || *l < BOUND)) }
+                Type::Dyn(of) => { all.extend(Some(of.1).filter(|l| *l != LINK)); all.extend(&of.0.lives); all.extend(of.0.parts().flat_map(Type::lifetimes).filter(|l| !of.0.is_call() || *l < BOUND)) }
                 _ => {}
             }
             !matches!(t, Type::Pointer(_) | Type::Dyn(_)) && (every || !matches!(t, Type::Assoc(_)))
@@ -232,7 +232,7 @@ impl Type {
             Type::Open => *out += "_",
             Type::Closure(i) => { let _ = write!(out, "closure {i}"); }
             Type::Pointer(of) => { *out += "fn "; list(out, "", &of.args, " -> "); of.assoc.iter().for_each(|a| a.1.write_as(out, params, whole)) }
-            Type::Dyn(of) => { *out += "dyn "; *out += &life(of.1); of.0.write_as(out, params, whole); for name in &of.2 { *out += " + "; *out += name; } for (n, t) in &of.0.assoc { *out += ", "; *out += n; *out += " = "; t.write_as(out, params, whole) } }
+            Type::Dyn(of) => { *out += "dyn "; for l in of.0.lives.iter().chain([&of.1]) { *out += &life(*l) } of.0.write_as(out, params, whole); for name in &of.2 { *out += " + "; *out += name; } for (n, t) in &of.0.assoc { *out += ", "; *out += n; *out += " = "; t.write_as(out, params, whole) } }
         }
     }
     /// Can `as` make this of something? It may turn into a pointer to a function, a `dyn Trait` or a slice.
@@ -254,7 +254,7 @@ impl Type {
     /// Is it `&'static str`?
     pub fn is_literal(&self) -> bool { matches!(self, Type::Ref(STATIC, t) if **t == Type::Str) }
     /// Could it have lifetimes that are not written? Only the declaration of a named one tells.
-    pub fn may_hide(&self) -> bool { let mut any = false; self.walk(&mut |t| any |= matches!(t, Type::Named(_)) || matches!(t, Type::Of(o) if o.lives.is_empty())); any }
+    pub fn may_hide(&self) -> bool { let mut any = false; self.walk(&mut |t| any |= matches!(t, Type::Named(_)) || matches!(t, Type::Of(o) if o.lives.is_empty()) || matches!(t, Type::Dyn(o) if o.0.lives.is_empty() && !o.0.is_call())); any }
 }
 
 /// A path as it is written in types, without spaces.
@@ -297,7 +297,7 @@ pub fn unsettled<'g>(g: &'g Generics, this: &Type, of: Option<&TraitRef>, assoc:
             Type::Tuple(parts) => for p in parts { settles(p, types, lives) },
             Type::Result(b) => { settles(&b.0, types, lives); settles(&b.1, types, lives) }
             Type::Of(o) => { for l in &o.lives { life(*l) } for a in &o.args { settles(a, types, lives) } }
-            Type::Dyn(of) => { life(of.1); for a in of.0.parts() { settles(a, types, lives) } }
+            Type::Dyn(of) => { life(of.1); for l in &of.0.lives { life(*l) } for a in of.0.parts() { settles(a, types, lives) } }
             Type::Pointer(of) => for a in of.parts() { settles(a, types, lives) },
             _ => {}
         }
@@ -319,7 +319,7 @@ pub fn unsettled<'g>(g: &'g Generics, this: &Type, of: Option<&TraitRef>, assoc:
         }
     }
     let mut used = 0u64;
-    for t in assoc { t.walk(&mut |t| match t { Type::Ref(l, _) | Type::RefMut(l, _) if *l >= FIRST => used |= 1 << (l - FIRST).min(63), Type::Of(o) => for l in &o.lives { if *l >= FIRST { used |= 1 << (l - FIRST).min(63) } }, _ => {} }) }
+    for t in assoc { t.walk(&mut |t| match t { Type::Ref(l, _) | Type::RefMut(l, _) if *l >= FIRST => used |= 1 << (l - FIRST).min(63), Type::Of(o) => for l in &o.lives { if *l >= FIRST { used |= 1 << (l - FIRST).min(63) } }, Type::Dyn(o) => for l in o.0.lives.iter().chain([&o.1]) { if (FIRST..LINK).contains(l) { used |= 1 << (l - FIRST).min(63) } }, _ => {} }) }
     let missing = |all: u64, i: usize| all >> i.min(63) & 1 == 0;
     let types = g.types.iter().enumerate().filter(move |t| missing(types, t.0)).map(|t| &**t.1);
     types.chain(g.lives.iter().enumerate().filter(|l| missing(lives, l.0) && !missing(used, l.0)).map(|l| &**l.1)).collect()
@@ -538,6 +538,17 @@ impl Scope<'_> {
     }
 }
 
+/// Pass over the `::` of `::std::..`. No other name can begin with `std` or `core`, so it says nothing. All others that begin with
+/// `::` are of other packages. Alone, `::std` is nothing that has a value or a type, and no new name either.
+#[cold]
+pub fn from_root(lx: &mut Lexer) {
+    let mut next = lx.clone();
+    next.next();
+    if next.tok != T::Ident || !matches!(text(&next), b"std" | b"core") { return }
+    let path = next.clone();
+    next.next();
+    if next.tok == T::PathSep { *lx = path }
+}
 /// A type. Unsupported ones are reported, skipped, and give None.
 /// `generic`: a `<` after the name belongs to the type.
 pub fn ty(lx: &mut Lexer, diags: &mut Vec<Diag>, generic: bool, scope: &mut Scope, nest: u32) -> Option<Type> {
@@ -548,6 +559,7 @@ pub fn ty(lx: &mut Lexer, diags: &mut Vec<Diag>, generic: bool, scope: &mut Scop
         return None;
     }
     let link = std::mem::take(&mut scope.link);
+    if lx.tok == T::PathSep { from_root(lx) }
     let what = match lx.tok {
         T::Ident | T::Up | T::SelfValue => return named(lx, diags, generic, scope, nest),
         T::SelfType => {
@@ -684,9 +696,16 @@ fn object(lx: &mut Lexer, diags: &mut Vec<Diag>, scope: &mut Scope, nest: u32, l
             let (at, mark, group) = ((lx.start, lx.end), scope.bound.len(), lx.tok == T::LParen);
             if group { lx.next() }
             if lx.tok == T::For { declared_lives(lx, diags, scope)?; }
+            let own = mark..scope.bound.len();
+            if lx.tok == T::PathSep { from_root(lx) }
             if !matches!(lx.tok, T::Ident | T::Up | T::SelfValue | T::Open) { diags.push(unexpected(lx, "the name of a trait")); return None }
             let of = trait_ref(lx, diags, scope, nest + 1)?;
-            scope.bound.truncate(mark);
+            // Those of an `Fn` around it stay.
+            if scope.bound.len() == own.end { scope.bound.truncate(mark) } else { for l in &mut scope.bound[own.clone()] { *l = "".into() } }
+            if !of.is_call() && of.lives.iter().copied().chain(of.parts().flat_map(Type::lifetimes)).any(|l| l >= BOUND && own.contains(&((l - BOUND) as usize))) {
+                diags.push(diag("unsupported", at.0, at.1, "in a `dyn`, `for<'a>` is only supported for `Fn` and the like; give the trait a function with a lifetime of its own".into()));
+                return None;
+            }
             if group { if lx.tok != T::RParen { diags.push(unexpected(lx, "`)`")); return None } lx.next() }
             if last(&of.name) == "Unpin" {
                 diags.push(diag("unsupported", at.0, at.1, "`Unpin` is not supported; Pon has no `Pin`, so leave `Unpin` out".into()));
@@ -925,6 +944,7 @@ fn bound_trait(lx: &mut Lexer, diags: &mut Vec<Diag>, scope: &mut Scope, nest: u
         group_ends(lx, diags)?;
         return Some(t);
     }
+    if lx.tok == T::PathSep { from_root(lx) }
     if !matches!(lx.tok, T::Ident | T::Up | T::SelfValue) { diags.push(unexpected(lx, "the name of a trait")); return None }
     let mut name: Box<str> = shown(text(lx)).into();
     lx.next();
@@ -1019,6 +1039,8 @@ pub fn each_life(t: &mut Type, count: &dyn Fn(&str) -> usize, f: &mut dyn FnMut(
         }
         Type::Dyn(of) => {
             if of.1 != LINK { f(&mut of.1) }
+            if of.0.lives.is_empty() && !of.0.is_call() { of.0.lives = vec![ANON; count(&of.0.name)] }
+            for l in &mut of.0.lives { f(l) }
             if !of.0.is_call() { for p in of.0.args.iter_mut().chain(of.0.assoc.iter_mut().map(|a| &mut a.1)) { each_life(p, count, f) } }
         }
         _ => {}
@@ -1037,6 +1059,7 @@ fn declared_lives(lx: &mut Lexer, diags: &mut Vec<Diag>, scope: &mut Scope) -> O
 /// `Trait + Trait + 'a`. The traits go into `list`; `of` is what lifetimes are about.
 pub fn bounds(lx: &mut Lexer, diags: &mut Vec<Diag>, scope: &mut Scope, nest: u32, list: &mut Vec<TraitRef>, of: Option<&Type>) -> Option<()> {
     loop {
+        if lx.tok == T::PathSep { from_root(lx) }
         match lx.tok {
             T::Lifetime => {
                 let l = scope.life(lx, diags);
@@ -1055,7 +1078,7 @@ pub fn bounds(lx: &mut Lexer, diags: &mut Vec<Diag>, scope: &mut Scope, nest: u3
                 lx.next();
                 scope.gen_.loose.push(this);
             }
-            T::Ident | T::For | T::LParen | T::Open => {
+            T::Ident | T::Up | T::SelfValue | T::For | T::LParen | T::Open => {
                 let mark = scope.bound.len();
                 let group = lx.tok == T::LParen;
                 if group { lx.next() }

@@ -1,7 +1,7 @@
 //! Carries out one command. The background process and direct mode both come
 //! through here, which is what makes their results identical.
 use crate::engine::{Engine, Given, Real, Snapshot, Stats, TestInfo};
-use crate::files::{Disk, Place};
+use crate::files::{Crates, Disk, Place};
 use crate::report::{self, Text};
 use crate::sys::{self, Queue};
 use pon_ir::{CompiledFn, Diag, Platform, Program, Runtime};
@@ -28,6 +28,8 @@ pub struct Request {
     pub limit: Duration,
     /// The file as the user wrote it; used in messages.
     pub file: String,
+    /// The crates that it needs, if a `Cargo.toml` says so.
+    pub crates: Crates,
     /// What the program or the tests find: arguments, environment and the like, as `pon_link` wants them.
     pub process: Vec<u8>,
     /// The environment for `env!`, each variable with a NUL behind it. None until the background process asks for it.
@@ -136,7 +138,7 @@ pub fn execute(
             let bytes = e.into_bytes();
             let d = Diag { code: "invalid-utf8", message: format!("the file is not valid UTF-8 at byte {at}"), start: at, end: at, fix: None };
             let good = std::str::from_utf8(&bytes[..at as usize]).unwrap_or("");
-            return Step::Done(errors(req, &[d], &Text::one(&req.file, good), times));
+            return Step::Done(errors(req, &[d], &Text::one(&req.crates.shown(&req.file).to_string(), good), times));
         }
     };
     let compile_debug = !req.release && req.cmd != Cmd::Check && !(req.cmd == Cmd::Test && engine.for_tests.is_some());
@@ -173,16 +175,18 @@ pub fn execute(
             return Step::Done(errors(req, &diags, &Text { names: &engine.shown().names, text, parts }, times));
         }
         if req.cmd == Cmd::Check { return checked(req, total, times) }
-        engine.ensure_debug_code();
+        optimize_tests(engine, req, &mut times);
         return Step::Test(TestRun::new(engine, true, req, times));
     }
 
-    if req.release && let Some(main) = engine.main() {
+    if req.cmd == Cmd::Test {
+        optimize_tests(engine, req, &mut times);
+    } else if req.release && let Some(main) = engine.main() {
         let t = Instant::now();
         let n = engine.optimize(main);
         times.add("optimize", t.elapsed());
         let _ = write!(times.text, " ({n} functions)");
-    } else if compile_debug || req.cmd == Cmd::Test {
+    } else if compile_debug {
         engine.ensure_debug_code();
     }
     let t = Instant::now();
@@ -243,6 +247,15 @@ pub fn execute(
             }
         }
     }
+}
+
+/// Make the code for the tests that is still missing.
+fn optimize_tests(engine: &mut Engine<Real>, req: &Request, times: &mut Times) {
+    if !req.release { return engine.ensure_debug_code() }
+    let t = Instant::now();
+    let n = engine.optimize_tests();
+    times.add("optimize", t.elapsed());
+    let _ = write!(times.text, " ({n} functions)");
 }
 
 fn checked(req: &Request, total: usize, times: Times) -> Step {
@@ -434,12 +447,12 @@ pub struct TestRun {
 
 impl TestRun {
     fn new(engine: &mut Engine<Real>, another: bool, req: &Request, times: Times) -> TestRun {
-        let given = Given { time: req.limit, limits: pon_link::limits_of(&req.process).to_vec() };
+        let given = Given { time: req.limit, limits: pon_link::limits_of(&req.process).to_vec(), release: req.release };
         let mut tests = engine.tests(&given);
         let all = tests.len();
         tests.retain(|t| !t.cached || t.expects.ignored);
         TestRun {
-            snapshot: engine.snapshot(false), generation: engine.generation(), another,
+            snapshot: engine.snapshot(req.release), generation: engine.generation(), another,
             files: engine.shown().names.clone(), json: req.json, given, times,
             #[cfg(unix)]
             process: req.process.clone(),
@@ -641,7 +654,7 @@ impl Running {
 
 /// Do everything in this process, without the background process.
 pub fn direct(req: &Request, source: Vec<u8>, read_time: Duration) -> Done {
-    let mut place = Place { file: &req.file, base: Path::new(&req.file).parent().unwrap_or(Path::new("")).into(), files: &mut Disk::default(), made: &mut Default::default(), helps: false };
+    let mut place = Place { file: &req.file, base: Path::new(&req.file).parent().unwrap_or(Path::new("")).into(), files: &mut Disk::default(), made: &mut Default::default(), crates: &req.crates, helps: false };
     let stages = Real::for_platform(req.target);
     let mut engine = if req.cmd == Cmd::Check { Engine::one_shot_check(stages) } else { Engine::new(stages) };
     engine.outside.folder = Path::new(&req.file).parent().map(Path::to_path_buf);

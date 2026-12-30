@@ -9,19 +9,33 @@ As with Rust’s `panic = "abort"`, a panic skips drops, so a `BufWriter` may lo
     pon check FILE.pon            # errors only
     pon run FILE.pon              # compile in memory and run
     pon run --release FILE.pon    # optimized
-    pon test FILE.pon             # run the #[test] functions
+    pon test FILE.pon             # run the #[test] functions; with --release as `cargo test --release`
     pon build FILE.pon -o OUT     # an executable
+
+In a folder with a `Cargo.toml`, leave out FILE: `pon check`, `pon run`, `pon test`, `pon build` take the package there, see "Packages".
 
 Every command takes milliseconds, so run it after each change. Add `--json` for errors as data. Many errors carry
 an exact replacement (`= fix:`): apply it. Errors come in stages (names and types first, then borrows), so new ones may
 appear after a fix. A program is a file and those that it names with `mod name;`: give the first one to `pon`.
+
+## Packages
+
+A `Cargo.toml` means what it means to cargo: `src/lib.rs`, `src/main.rs`, `src/bin/*.rs`, `tests/*.rs`, `[lib]`, `[[bin]]`, `[[test]]`,
+workspaces with inherited keys, `[features]`, `[dev-dependencies]`, and `[dependencies]` with a `path`. `-p NAME` picks a package
+of the workspace, `--bin NAME` a program. `pon build` writes `target/pon/debug/NAME` or `target/pon/release/NAME`; nothing else is written.
+`env!` knows `CARGO_PKG_NAME`, `CARGO_PKG_VERSION`, `CARGO_MANIFEST_DIR`, `CARGO_CRATE_NAME` and the like. If a file in `tests` names `CARGO_BIN_EXE_NAME`, `pon test`
+builds the programs of the package first. A program finds the same variables as with `cargo run` and `cargo test`, except `CARGO`. Files are called in errors and `file!()` as in cargo: from the folder of the workspace on.
+As in cargo, `check` does not look at `tests/*.rs` and what is only for tests; `check --tests` and `test` do.
+Refused with a clear error: packages from crates.io or git, `build.rs`, procedural macros, `[patch]`, `[target.'..']`, an edition other than 2024,
+profile keys that change what a program does, keys that Pon does not know, a `[[bin]]` without its file, `extern crate`. Features
+are those that the manifests ask for (`default` and `features = [..]`); there is no `--features`. A `Cargo.lock` is neither read nor written.
 
 ## Use freely
 
 - `fn`, `struct`, `enum`, `trait`, `impl`, `type`, `const` (tables too), `use std::..`, all of them also inside a `fn` or block; `#[test]`;
   `#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]`.
 - Tests: `#[test]`, `#[should_panic]`, `#[should_panic(expected = "part of the message")]`, `#[ignore]`, and `#[cfg(test)]` before any item.
-  Ordinary code cannot use what is only for tests. One difference, on purpose: `run` and `build` also report errors inside such code, which rustc leaves out there.
+  Ordinary code cannot use what is only for tests. One difference, on purpose: with a FILE, `check`, `run` and `build` also report errors inside such code, which rustc leaves out there.
   For `test`, as for `rustc --test`, ordinary code sees traits and `impl` blocks with `#[cfg(test)]` too; if that would change what it means, `test` reports an error.
 - `#[repr(u8)]` and other integers for the numbers of an enum, `#[repr(C)]`, `align`, `transparent`; not `packed`. `#[allow(..)]`, `#[must_use]`, `#[doc(hidden)]`,
   `#[inline]`, `#[cold]`, `#[deprecated]` and the like are read wherever Rust allows them, also before fields, arms and statements and as `#![..]`, and
@@ -29,7 +43,7 @@ appear after a fix. A program is a file and those that it names with `mod name;`
 - `#[cfg(..)]` before anything that Rust allows it before (items, statements, blocks, fields, variants, arms, parameters, values in a list),
   `#[cfg_attr(..)]` and `cfg!(..)`, with `unix`, `windows`, `target_os = "..."`, `target_arch`, `target_family`, `target_env`, `target_vendor`, `target_endian`,
   `target_pointer_width`, `debug_assertions` (not with `--release`), `test`, `panic`, `not`, `all`, `any`. They are about the system that the program is built
-  for (`--target`). `feature = ".."` and names that nobody sets are false. What is taken out must still have a form that Pon can read.
+  for (`--target`). `feature = ".."` is about the features of the package, and false for a FILE. Names that nobody sets are false. What is taken out must still have a form that Pon can read.
 - Generics with bounds and `where`, `const N: usize`, `impl Trait` for parameters and results, associated types, operators
   (`impl Add for ..`), `impl Display`, `impl Iterator for ..`, `impl From<..>`, `dyn Trait` behind `&`, `&mut` and `Box`.
 - Constants anywhere: `const N: usize = 4;`, tables, in traits and `impl` (`T::NAME`, `Self::MAX`), `static` for a table that is used in
@@ -88,8 +102,13 @@ or that a `use` is missing.
 | in a `fn`: an item or a `mod` after a comment in the same line, or in the value of a constant; in a file with modules, a `use` in such a place too | the comment above it; the item before the constant |
 | a `move` closure that takes a part of a value with an `impl Drop` by a pattern | `let` before the closure |
 | something of your own with the name `std` or `core`, `use std;` or `use core;` in any form: these names always mean the library | another name; the whole path `std::..`, which needs no `use` |
-| `#[cfg(test)] mod tests;` without the file `tests.rs`, also for `run` and `build`, where rustc does not look for it | the file, even if empty |
-| `#[path = ".."]` before a `mod`; other crates (`Cargo.toml`) | the file where `mod name;` looks for it; their code in a module |
+| `#[cfg(test)] mod tests;` without the file `tests.rs`, also for `run` and `build` of a FILE, where rustc does not look for it | the file, even if empty |
+| `#[path = ".."]` before a `mod` | the file where `mod name;` looks for it |
+| a macro of another crate that comes with `use dep::*`, or by a path through a `use` of a crate (`pub use other;` and then `dep::other::name!`) | `use dep::name;`; in that crate `pub use other::name;` |
+| in a library, a macro with `#[macro_export]` called above its definition | the definition above |
+| `::dep` or a macro by a path with `dep`, where a module of the program has the name of the package `dep` too | another name for the module, or for the package: `other = { path = "..", package = "dep" }` |
+| `#[non_exhaustive]` in a package that others use | nothing in its place |
+| a name that several `*` bring to each other in a ring, where some of them let more see it than others: it is seen only from where all of them let it be seen | a `use` that writes out the name |
 | in one module, one name for a type and something else that both stand there (a `use` may bring one of them), or a `pub fn` with a private type in it | two names; `pub` for the type |
 | calling a method of a trait when two `*` bring different traits of that name (`use a::*; use b::*;`): the error is `ambiguous`, where rustc takes one of them and warns | a `use` that writes out which one is meant: `use a::Shape;` or `use a::Shape as _;` |
 | `use E::*` where another `E` stands further out or comes with a `*`, if this one was itself brought by a `*` or has `#[derive(..)]`: `ambiguous`, as in rustc | `use self::E::*` or `use crate::E::*` |

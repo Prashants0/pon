@@ -10,6 +10,18 @@ pub const ALWAYS: u8 = 0b1111;
 pub const DEBUG: u8 = 0b1010;
 pub const TESTS: u8 = 0b1100;
 
+thread_local! { /** The features of the package whose code is read, for `feature = ".."`. */ static FEATURES: std::cell::RefCell<Vec<Box<str>>> = const { std::cell::RefCell::new(vec![]) }; }
+thread_local! { /** Was one of them asked for? Only a text for this package says what holds then. */ static FOUND: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
+/// Was a feature found since the last time?
+pub fn found() -> bool { FOUND.replace(false) }
+/// Do this for a package with these features.
+pub fn with_features<T>(features: &[Box<str>], f: impl FnOnce() -> T) -> T {
+    let old = FEATURES.replace(features.to_vec());
+    let is = f();
+    FEATURES.set(old);
+    is
+}
+
 /// Read a condition. The error says why it is none, or none that can be answered.
 pub fn condition(lx: &mut Lexer, depth: u32) -> Result<u8, &'static str> {
     const FORM: &str = "expected a condition, such as `unix`, `target_os = \"linux\"`, `not(..)`, `all(..)` or `any(..)`";
@@ -89,7 +101,8 @@ fn given(of: &[u8], value: &[u8]) -> Result<bool, &'static str> {
         b"target_has_atomic" if value == b"128" && !is_arm => Err("this depends on the processor"),
         b"target_has_atomic" => Ok(matches!(value, b"8" | b"16" | b"32" | b"64" | b"128" | b"ptr")),
         b"target_feature" => Err("this depends on the processor"),
-        // `feature = ".."` and names that nobody sets.
+        b"feature" => { let is = FEATURES.with_borrow(|all| all.iter().any(|f| f.as_bytes() == value)); if is { FOUND.set(true) } Ok(is) }
+        // Names that nobody sets.
         _ => Ok(false),
     }
 }

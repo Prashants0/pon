@@ -1,0 +1,500 @@
+// Packages as files, and commands that cargo and pon are both given in a folder of them. After `$`: the folder, and what they are told.
+// `run`: both print the same and end alike, or both refuse. `test`: the same tests pass, fail and are ignored. `check`: both find it right or wrong.
+// `stricter`: cargo takes it, and pon calls it unsupported.
+//### a program and its library, with modules in files
+//## Cargo.toml
+[package]
+name = "my-app"
+version = "1.2.3-beta.1"
+edition = "2024"
+authors = ["A", "B"]
+description = "what it does"
+license = "MIT"
+//## src/main.rs
+use my_app::shapes::{Circle, area};
+fn main() {
+    println!("{} {}", area(&Circle { r: 2 }), my_app::NAME);
+    println!("{} {} {} {:?}", env!("CARGO_PKG_NAME"), env!("CARGO_PKG_VERSION"), env!("CARGO_PKG_AUTHORS"), option_env!("CARGO_PKG_DESCRIPTION"));
+    println!("{} {} {}", env!("CARGO_CRATE_NAME"), env!("CARGO_BIN_NAME"), env!("CARGO_PKG_VERSION_PRE"));
+    println!("{} {}", module_path!(), my_app::shapes::here());
+    for v in ["CARGO_PKG_NAME", "CARGO_MANIFEST_DIR", "CARGO_PKG_DESCRIPTION", "CARGO_BIN_NAME", "CARGO_CRATE_NAME", "CARGO_PKG_README"] { println!("{v} {:?}", std::env::var(v)); }
+    println!("{:?}", std::env::args().skip(1).collect::<Vec<_>>());
+    println!("{}", std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/main.rs").exists());
+}
+#[cfg(test)] mod tests { #[test] fn in_main() { assert_eq!(my_app::double(2), 4); } }
+//## src/lib.rs
+pub mod shapes;
+pub const NAME: &str = env!("CARGO_CRATE_NAME");
+pub fn double(x: i32) -> i32 { x * 2 }
+#[test] fn in_lib() { assert_eq!(double(2), 4); }
+#[test] fn fails() { assert_eq!(double(2), 5); }
+#[test] #[ignore] fn later() {}
+//## src/shapes.rs
+pub struct Circle { pub r: i32 }
+pub fn area(c: &Circle) -> i32 { 3 * c.r * c.r }
+pub fn here() -> &'static str { module_path!() }
+#[cfg(test)] mod tests { use super::*; #[test] fn of_area() { assert_eq!(area(&Circle { r: 1 }), 3); } }
+//## tests/whole.rs
+#[test] fn from_outside() { assert_eq!(my_app::double(4), 8); }
+#[test] fn what_is_told() { assert_eq!((std::env::var("CARGO_PKG_NAME").unwrap(), std::env::var("CARGO_PKG_HOMEPAGE").unwrap()), ("my-app".into(), "".into())); }
+#[test] fn in_the_folder_of_the_package() { assert!(std::path::Path::new("Cargo.toml").exists()); }
+//$ . run
+//$ . run -- a "b" --release
+//$ src run --release
+//$ . run --bin my-app
+//$ . run --bin other
+//$ . test
+//$ src test
+//$ . check
+//### a workspace with paths, names of their own, and what is inherited
+//## Cargo.toml
+[workspace]
+members = ["app", "libs/*"]
+exclude = ["libs/not-this"]
+resolver = "3"
+[workspace.package]
+version = "0.3.0"
+edition = "2024"
+[workspace.dependencies]
+base = { path = "libs/base" }
+//## app/Cargo.toml
+[package]
+name = "app"
+version.workspace = true
+edition.workspace = true
+[dependencies]
+base.workspace = true
+short = { path = "../libs/with-a-long-name", package = "with-a-long-name", version = "0.1" }
+//## app/src/main.rs
+fn main() { println!("{} {} {}", base::name(), short::twice(4), short::of_base()); }
+//## libs/base/Cargo.toml
+[package]
+name = "base"
+version.workspace = true
+edition = "2024"
+//## libs/base/src/lib.rs
+pub fn name() -> &'static str { concat!("base ", env!("CARGO_PKG_VERSION")) }
+#[test] fn t() { assert_eq!(name(), "base 0.3.0"); }
+//## libs/with-a-long-name/Cargo.toml
+[package]
+name = "with-a-long-name"
+version = "0.1.9"
+edition = "2024"
+[dependencies]
+b = { path = "../base", package = "base" }
+//## libs/with-a-long-name/src/lib.rs
+pub fn twice(x: i32) -> i32 { x * 2 }
+pub fn of_base() -> String { format!("<{}>", b::name()) }
+//## libs/not-this/Cargo.toml
+this is no manifest
+//$ . run
+//$ . run -p app
+//$ . run -p base
+//$ app run
+//$ app/src run
+//$ libs/base run
+//$ libs/base test
+//$ . test
+//$ . check
+//### what files are called in the program
+//## w/Cargo.toml
+[workspace]
+members = ["app", "lib"]
+resolver = "3"
+[package]
+name = "top"
+version = "0.1.0"
+edition = "2024"
+[dependencies]
+lib = { path = "lib" }
+//## w/src/main.rs
+mod part;
+fn main() { println!("{} {} {}", file!(), part::HERE, lib::here()); }
+//## w/src/part.rs
+pub const HERE: &str = file!();
+//## w/app/Cargo.toml
+[package]
+name = "app"
+version = "0.1.0"
+edition = "2024"
+[dependencies]
+lib = { path = "../lib" }
+out = { path = "../../out" }
+//## w/app/src/main.rs
+fn main() { println!("{} {} {:?}", file!(), lib::here(), out::here()); }
+//## w/lib/Cargo.toml
+[package]
+name = "lib"
+version = "0.1.0"
+edition = "2024"
+//## w/lib/src/lib.rs
+mod part;
+pub fn here() -> String { format!("{} {}", file!(), part::HERE) }
+#[test] fn t() { assert_eq!(file!().replace('\\', "/"), "lib/src/lib.rs"); }
+//## w/lib/src/part.rs
+pub const HERE: &str = file!();
+//## out/Cargo.toml
+[package]
+name = "out"
+version = "0.1.0"
+edition = "2024"
+//## out/src/lib.rs
+mod part;
+pub fn here() -> [&'static str; 2] { [file!(), part::HERE] }
+//## out/src/part.rs
+pub const HERE: &str = file!();
+//$ w run
+//$ w run -p app
+//$ w/app run
+//$ w/app/src run
+//$ w/lib test
+//### features, with what they bring and what is left out
+//## Cargo.toml
+[package]
+name = "f"
+version = "0.1.0"
+edition = "2024"
+[features]
+default = ["loud"]
+loud = ["lib/shout"]
+quiet = []
+extra = ["dep:more"]
+[dependencies]
+lib = { path = "lib", default-features = false }
+more = { path = "more", optional = true }
+//## src/main.rs
+#[cfg(feature = "loud")] const HOW: &str = "loud";
+#[cfg(not(feature = "loud"))] const HOW: &str = "quiet";
+fn main() { println!("{HOW} {} {} {}", lib::say(), cfg!(feature = "quiet"), cfg!(feature = "extra")); }
+//## lib/Cargo.toml
+[package]
+name = "lib"
+version = "0.1.0"
+edition = "2024"
+[features]
+default = ["other"]
+shout = []
+other = []
+//## lib/src/lib.rs
+pub fn say() -> String { format!("{} {} {}", cfg!(feature = "shout"), cfg!(feature = "other"), cfg!(feature = "loud")) }
+//## more/Cargo.toml
+[package]
+name = "more"
+version = "0.1.0"
+edition = "2024"
+//## more/src/lib.rs
+pub fn f() -> ! { compile_error!("nobody asked for this") }
+//$ . run
+//$ . check
+//### several programs, one of them the usual one
+//## Cargo.toml
+[package]
+name = "many"
+version = "0.1.0"
+edition = "2024"
+default-run = "two"
+[[bin]]
+name = "three"
+path = "other/3.rs"
+//## src/bin/one.rs
+fn main() { println!("one"); std::process::exit(3); }
+//## src/bin/two/main.rs
+mod part;
+fn main() { println!("two {}", part::P); }
+//## src/bin/two/part.rs
+pub const P: i32 = 2;
+//## other/3.rs
+fn main() { println!("three"); let v: Vec<i32> = vec![]; println!("{}", v[0]); }
+//$ . run
+//$ . run --bin one
+//$ . run --bin two
+//$ . run --bin three
+//$ . check
+//### several programs and none is the usual one
+//## Cargo.toml
+[package]
+name = "many"
+version = "0.1.0"
+edition = "2024"
+//## src/bin/one.rs
+fn main() { println!("one"); }
+//## src/bin/two.rs
+fn main() { println!("two"); }
+//$ . run
+//$ . run --bin two
+//### what is wrong in a library, in a program and in a test
+//## Cargo.toml
+[workspace]
+members = ["a", "b", "c", "d"]
+resolver = "3"
+//## a/Cargo.toml
+[package]
+name = "a"
+version = "0.1.0"
+edition = "2024"
+//## a/src/lib.rs
+pub fn f() -> i32 { "no" }
+//## b/Cargo.toml
+[package]
+name = "b"
+version = "0.1.0"
+edition = "2024"
+[dependencies]
+a = { path = "../a" }
+//## b/src/main.rs
+fn main() { println!("{}", a::f()); }
+//## c/Cargo.toml
+[package]
+name = "c"
+version = "0.1.0"
+edition = "2024"
+//## c/src/lib.rs
+pub fn f() -> i32 { 1 }
+#[cfg(test)] mod tests { #[test] fn t() { let x: i32 = "no"; } }
+//## d/Cargo.toml
+[package]
+name = "d"
+version = "0.1.0"
+edition = "2024"
+[dev-dependencies]
+c = { path = "../c" }
+//## d/src/main.rs
+fn main() { println!("{}", c::f()); }
+//$ a check
+//$ b run
+//$ b check
+//$ c check
+//$ c check --tests
+//$ c test
+//$ d check
+//$ d check --tests
+//$ . check
+//### only the tests need another package, which needs this one
+//## Cargo.toml
+[package]
+name = "core-lib"
+version = "0.1.0"
+edition = "2024"
+[dev-dependencies]
+help = { path = "help" }
+//## src/lib.rs
+pub struct P(pub i32);
+pub fn one() -> i32 { 1 }
+#[cfg(test)] mod tests { #[test] fn t() { assert_eq!(help::two(), crate::one() + 1); } }
+//## tests/a.rs
+use core_lib::P;
+#[test] fn same_type() { let p: P = help::make(); assert_eq!(p.0, 7); }
+//## help/Cargo.toml
+[package]
+name = "help"
+version = "0.1.0"
+edition = "2024"
+[dependencies]
+core-lib = { path = ".." }
+//## help/src/lib.rs
+pub fn two() -> i32 { core_lib::one() + 1 }
+pub fn make() -> core_lib::P { core_lib::P(7) }
+//$ . test
+//$ . test --release
+//$ . check
+//### what says `non_exhaustive`, in a file of which something is left out
+//## Cargo.toml
+[workspace]
+members = ["a", "b", "c", "d"]
+resolver = "3"
+//## a/Cargo.toml
+[package]
+name = "a"
+version = "0.1.0"
+edition = "2024"
+//## a/src/lib.rs
+#[non_exhaustive] #[derive(Debug)] pub struct S { pub a: i32 }
+#[non_exhaustive] #[derive(Debug)] pub enum E { A, B }
+pub fn s() -> S { S { a: 1 } }
+#[cfg(test)] mod tests { #[test] fn t() { assert_eq!(super::s().a, 1); } }
+//## b/Cargo.toml
+[package]
+name = "b"
+version = "0.1.0"
+edition = "2024"
+[dependencies]
+a = { path = "../a" }
+//## b/src/main.rs
+fn main() { println!("{:?}", a::S { a: 1 }); }
+//## c/Cargo.toml
+[package]
+name = "c"
+version = "0.1.0"
+edition = "2024"
+[dependencies]
+a = { path = "../a" }
+//## c/src/main.rs
+fn main() { match a::E::A { a::E::A => println!("A"), a::E::B => {} } }
+//## d/Cargo.toml
+[package]
+name = "d"
+version = "0.1.0"
+edition = "2024"
+[dependencies]
+a = { path = "../a" }
+//## d/src/main.rs
+fn main() { let a::S { a, .. } = a::s(); match a::E::B { a::E::A => {} _ => println!("{a}") } }
+//$ a test
+//$ b check
+//$ c check
+//$ d stricter
+//### what `--release` changes, in all crates
+//## Cargo.toml
+[package]
+name = "a"
+version = "0.1.0"
+edition = "2024"
+[dependencies]
+l = { path = "l" }
+//## src/main.rs
+fn main() { println!("{} {} {}", l::checks(), cfg!(debug_assertions), l::add(l::MAX)); }
+#[test] fn t() { assert_eq!(l::checks(), cfg!(debug_assertions)); }
+#[test] #[should_panic] fn over() { l::add(l::MAX); }
+//## l/Cargo.toml
+[package]
+name = "l"
+version = "0.1.0"
+edition = "2024"
+//## l/src/lib.rs
+pub const MAX: i32 = i32::MAX;
+pub fn add(x: i32) -> i32 { x + 1 }
+#[cfg(debug_assertions)] pub fn checks() -> bool { true }
+#[cfg(not(debug_assertions))] pub fn checks() -> bool { false }
+//$ . run
+//$ . run --release
+//$ . test
+//$ . test --release
+//### packages in a circle
+//## Cargo.toml
+[package]
+name = "x"
+version = "0.1.0"
+edition = "2024"
+[dependencies]
+y = { path = "y" }
+//## src/lib.rs
+pub fn f() {}
+//## y/Cargo.toml
+[package]
+name = "y"
+version = "0.1.0"
+edition = "2024"
+[dependencies]
+x = { path = ".." }
+//## y/src/lib.rs
+pub fn g() {}
+//$ . check
+//### wrong names and versions of what is needed
+//## Cargo.toml
+[workspace]
+members = []
+exclude = ["name", "version", "gone", "nolib"]
+//## d/Cargo.toml
+[package]
+name = "d"
+version = "0.2.0"
+edition = "2024"
+[workspace]
+//## d/src/lib.rs
+pub fn f() {}
+//## name/Cargo.toml
+[package]
+name = "p"
+version = "0.1.0"
+edition = "2024"
+[dependencies]
+e = { path = "../d" }
+//## name/src/main.rs
+fn main() {}
+//## version/Cargo.toml
+[package]
+name = "p"
+version = "0.1.0"
+edition = "2024"
+[dependencies]
+d = { path = "../d", version = "0.1" }
+//## version/src/main.rs
+fn main() {}
+//## gone/Cargo.toml
+[package]
+name = "p"
+version = "0.1.0"
+edition = "2024"
+[dependencies]
+d = { path = "../nowhere" }
+//## gone/src/main.rs
+fn main() {}
+//$ name check
+//$ version check
+//$ gone check
+//### what is only refused here
+//## Cargo.toml
+[workspace]
+members = ["a", "b"]
+resolver = "3"
+//## a/Cargo.toml
+[package]
+name = "a"
+version = "0.1.0"
+edition = "2024"
+//## a/build.rs
+fn main() {}
+//## a/src/main.rs
+fn main() {}
+//## b/Cargo.toml
+[package]
+name = "b"
+version = "0.1.0"
+edition = "2021"
+//## b/src/main.rs
+fn main() {}
+//$ a stricter
+//$ b stricter
+//### tests that start the programs of their package
+//## Cargo.toml
+[workspace]
+members = ["tool", "b"]
+//## b/Cargo.toml
+[package]
+name = "b"
+version = "0.1.0"
+edition = "2024"
+//## b/src/lib.rs
+#[test] fn t() { assert!(std::path::Path::new("src/lib.rs").exists()); }
+//## tool/Cargo.toml
+[package]
+name = "tool"
+version = "0.1.0"
+edition = "2024"
+//## tool/src/main.rs
+fn main() { println!("{} {:?}", env!("CARGO_BIN_NAME"), std::env::args().nth(1)); std::process::exit(3) }
+//## tool/src/bin/my-other.rs
+fn main() { println!("other") }
+//## tool/tests/t.rs
+use std::process::Command;
+#[test] fn starts() {
+    let o = Command::new(env!("CARGO_BIN_EXE_tool")).arg("x").output().unwrap();
+    assert_eq!((o.status.code(), String::from_utf8(o.stdout).unwrap()), (Some(3), "tool Some(\"x\")\n".to_string()));
+}
+#[test] fn other() { assert_eq!(Command::new(env!("CARGO_BIN_EXE_my-other")).output().unwrap().stdout, b"other\n"); }
+//## tool/tests/none.rs
+#[test] fn there() { assert!(option_env!("CARGO_BIN_EXE_tool").is_some()); }
+//$ . test
+//$ tool test
+//$ tool test --release
+//### a program that its tests start and that is wrong
+//## Cargo.toml
+[package]
+name = "tool"
+version = "0.1.0"
+edition = "2024"
+//## src/main.rs
+fn main() { x }
+//## tests/t.rs
+#[test] fn t() { assert!(env!("CARGO_BIN_EXE_tool").contains("tool")); }
+//$ . test

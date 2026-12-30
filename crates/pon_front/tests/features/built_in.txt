@@ -71,7 +71,7 @@ format-string | fn main() { print!("a"); print!(); println! { "x" } println!["y"
 ok | fn main() { std::println!("a"); let s = std::format!("{}", 1); std::assert!(s == "1"); let v = std::vec![1, 2]; std::assert_eq!(v.len(), 3); }
 ok | fn main() { core::assert!(true); core::panic!("x {}", 1); }
 rust unsupported | use std::println; fn main() { println!("a"); }
-rust unsupported | fn main() { ::std::println!("a"); println!("{}", ::std::concat!("a", 1)); }
+ok | fn main() { ::std::println!("a"); println!("{}", ::std::concat!("a", 1)); }
 rust unsupported | fn main() { let r: Result<i32, String> = Err("e".into()); let v = std::panic::catch_unwind(|| 1); println!("{}", v.is_ok()); r.unwrap(); }
 rust unsupported | fn main() { println!("{}", const { 1 + 2 }); assert!(matches!(std::mem::size_of::<u8>(), 1), "a {}", "b"); assert_eq!(1 + 1, 2, "{}", { println!("never"); 1 }); }
 ok | fn main() { let x = 1; assert!(\N  x\N    == 2\N  ); }
@@ -209,7 +209,7 @@ ok | fn main(){::std::println!("hello");}
 ok | fn main(){::core::assert!(true); ::std::print!("a\n"); let s=::std::format!("{}",1); ::std::println!("{s}");}
 ok | fn main(){let v=::std::vec![1,2]; ::std::assert_eq!(v.len(),2); println!("{:?}",v);}
 unsupported | fn main(){::core::println!("hello");}
-rust unsupported | fn main(){let x=1+::std::cmp::max(1,2); println!("{x}");}
+ok | fn main(){let x=1+::std::cmp::max(1,2); println!("{x}");}
 ok | fn main(){:: std :: println!("hello");}
 ok | fn main(){::std::println!("a");::std::println!("b")}
 ok | fn f()->i32{::std::todo!()} fn main(){println!("k");}

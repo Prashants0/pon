@@ -3,15 +3,20 @@
 use crate::item::{self, text};
 use crate::lex::{Lexer, T};
 use pon_ir::Diag;
+pub use crate::modules::CRATE;
 
 /// Where the text of each file stands, that of the program first, and which of them each `mod name;` means: the place
 /// of the name, and a file. `wrong`: why there is none for a name, or what is wrong with that file. Both go by the place of
 /// the name. With an empty `list` it is one file, and all of the text.
 #[derive(Clone, PartialEq, Debug, Default)]
-pub struct Parts { pub list: Vec<(u32, u32)>, pub mods: Vec<(u32, u32)>, pub wrong: Vec<(u32, Diag)>, /** Of each file, whether macros made something in it; empty if they made nothing. */ pub made: Vec<bool> }
+pub struct Parts { pub list: Vec<(u32, u32)>, pub mods: Vec<(u32, u32)>, pub wrong: Vec<(u32, Diag)>, /** Of each file, whether macros made something in it; empty if they made nothing. */ pub made: Vec<bool>, /** The other crates, if there are any. */ pub crates: Crates }
+/// The crates of a program. `names`: for that of its first file and then for each of `others`, what the others are called in it, and
+/// which of `others` that is. `others`: how each is called in the names of its items, see `modules::CRATE`, and its first file.
+#[derive(Clone, PartialEq, Debug, Default)]
+pub struct Crates { pub names: Vec<Vec<(Box<str>, u16)>>, pub others: Vec<(Box<str>, u32)> }
 impl Parts {
     /// All of a text is one file.
-    pub const ONE: Parts = Parts { list: vec![], mods: vec![], wrong: vec![], made: vec![] };
+    pub const ONE: Parts = Parts { list: vec![], mods: vec![], wrong: vec![], made: vec![], crates: Crates { names: vec![], others: vec![] } };
     /// The file that a position stands in.
     pub fn file(&self, at: u32) -> usize { self.list.partition_point(|p| p.0 <= at).saturating_sub(1) }
     /// Where that begins.

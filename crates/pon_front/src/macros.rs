@@ -5,7 +5,7 @@
 //! out is a list of tokens that goes into the text of the file in place of the call,
 //! see `marks`. Each token knows where it was written or, if it is of a macro, the
 //! call in the file that it is for.
-use crate::{diag, lex::{Lexer, T}, marks::{self, Group}};
+use crate::{diag, lex::{Lexer, T}, marks::{self, Group}, modules::CRATE};
 use pon_ir::Diag;
 use rules::{call_at, word, Arguments, Give, Kind, Rule};
 use std::{collections::HashMap, rc::Rc};
@@ -55,7 +55,7 @@ pub(crate) fn spaced(src: &str) -> String {
 
 /// Say which bracket is wrong, in the words the parser uses.
 #[cold]
-fn unbalanced(l: &Lexer, open: u32, until: &str) -> Diag {
+pub(crate) fn unbalanced(l: &Lexer, open: u32, until: &str) -> Diag {
     let found = std::str::from_utf8(&l.src[l.start as usize..l.end as usize]).unwrap_or("");
     match (l.tok, until) {
         (T::Eof, "}") => crate::scan::why_unclosed(l.src, open),
@@ -84,7 +84,7 @@ fn trees(l: &mut Lexer, open: u32, until: &str, depth: u32, all: Read) -> Result
         let s = std::str::from_utf8(&l.src[start as usize..l.end as usize]).unwrap_or("");
         if kind == T::Bad { return Err(diag(l.bad.code, start, l.end, l.bad.msg.into())) }
         // rustc says so even where nothing uses it.
-        if kind == T::Int && let Err(("bad-literal", m)) = crate::lex::parse_int(s.as_bytes()) { return Err(diag("bad-literal", start, l.end, m.into())) }
+        if let Some(d) = crate::parse::unreadable(l) { return Err(d) }
         if s == until { return Ok(out) }
         if matches!(kind, T::Eof | T::RParen | T::RBrace | T::RBracket) { return Err(unbalanced(l, open, until)) }
         if depth > 128 { return Err(diag("too-deep", start, l.end, "this code is nested too deeply".into())) }
@@ -160,6 +160,8 @@ struct Expander<'a> {
     root: &'a str,
     folder: Option<&'a std::path::Path>,
     outside: &'a Outside,
+    /// See `Outside`, but for the crate of this file.
+    cargo: &'a [(Box<str>, Box<str>)],
     /// All files, and the number of this one, if there are several.
     files: Option<(&'a several::Files<'a>, usize)>,
     /// What this said that is not in the files with the program.
@@ -168,6 +170,7 @@ struct Expander<'a> {
     defs: Vec<Def>,
     /// Those that have a path from the root.
     paths: Rc<HashMap<String, Known>>,
+    crates: Rc<several::Names>,
     count: u32,
     module: Vec<Rc<str>>,
     /// How many blocks are around what is read now.
@@ -202,6 +205,8 @@ struct Expander<'a> {
     attribute: bool,
     /// Can what is read now, if it is a single text, be the format string of a macro?
     first: bool,
+    /// Is this what a macro gets of which the third argument is that?
+    compares: bool,
     /// Is what a call became, which is read next, statements up to its end?
     whole: bool,
     /// In the body of a function or the like.
@@ -220,6 +225,8 @@ pub struct Outside {
     pub folder: Option<std::path::PathBuf>,
     /// For `env!`.
     pub variables: Variables,
+    /// What cargo adds to those for the package of the program, if that has one.
+    pub cargo: std::sync::Arc<[(Box<str>, Box<str>)]>,
     /// Was one asked for that is `Unknown`?
     pub asked: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
@@ -299,8 +306,8 @@ fn attributes(ts: &[Tree], mut i: usize) -> (Vec<Attribute<'_>>, usize) {
 impl<'a> Expander<'a> {
     fn new(src: &'a str, file: &'a str, outside: &'a Outside) -> Self {
         Expander {
-            src, file, root: file, folder: outside.folder.as_deref(), outside, files: None, told: Default::default(), defs: vec![], paths: Default::default(), count: 0, module: vec![], blocks: 0, rooms: vec![], inner: 0, modules: Default::default(), taken: Default::default(), unread: vec![], testing: false, calls: vec![], contexts: vec![(0, 0)], numbers: HashMap::new(),
-            expansions: vec![(0, 0)], within: 0, left: 250_000, out: vec![], edits: vec![], item: 0, attribute: false, first: true, whole: false, body: false, deep: 0, more: 0, level: 0,
+            src, file, root: file, folder: outside.folder.as_deref(), outside, cargo: &outside.cargo, files: None, told: Default::default(), defs: vec![], paths: Default::default(), crates: Default::default(), count: 0, module: vec![], blocks: 0, rooms: vec![], inner: 0, modules: Default::default(), taken: Default::default(), unread: vec![], testing: false, calls: vec![], contexts: vec![(0, 0)], numbers: HashMap::new(),
+            expansions: vec![(0, 0)], within: 0, left: 250_000, out: vec![], edits: vec![], item: 0, attribute: false, first: true, compares: false, whole: false, body: false, deep: 0, more: 0, level: 0,
         }
     }
 }
@@ -421,9 +428,12 @@ impl Expander<'_> {
                 let here = self.here();
                 Rc::make_mut(&mut self.modules).insert(here, seen_in);
             }
-            let first = t.kind != T::Open || self.is_first(ts, i, 1);
+            // Of brackets, only those that a macro gets can have a format string in them.
+            let first = if t.kind == T::Open { self.is_first(ts, i, 1) } else { i >= 2 && text(ts, i - 1) == "!" && ts[i - 2].kind == T::Ident && !matches!(text(ts, i - 2), "vec" | "matches") };
             let first = std::mem::replace(&mut self.first, first);
             let attribute = self.attribute;
+            let compares = self.compares;
+            if t.kind != T::Open { self.compares = i >= 2 && text(ts, i - 1) == "!" && matches!(text(ts, i - 2), "assert_eq" | "assert_ne" | "debug_assert_eq" | "debug_assert_ne") }
             self.attribute |= item == "use";
             let body = self.body;
             self.body |= inside == Place::Statements;
@@ -437,7 +447,7 @@ impl Expander<'_> {
             self.token(t, inside, made, nest)?;
             self.more -= more;
             if inside == Place::Statements { self.rooms.pop(); }
-            (self.first, self.attribute, self.body) = (first, attribute, body);
+            (self.first, self.attribute, self.body, self.compares) = (first, attribute, body, compares);
             self.blocks -= (inside == Place::Statements) as u32;
             if module { self.module.pop(); self.rooms = rooms }
             // What is defined in a block is not known after it.
@@ -454,7 +464,7 @@ impl Expander<'_> {
         let of = (0..i).rev().find(|&j| text(ts, j) == "mod").unwrap_or(0);
         match (of.checked_sub(1).map(|j| &ts[j]), of.checked_sub(2).map_or("", |j| text(ts, j))) {
             (Some(p), _) if p.kind == T::Pub => String::new(),
-            (Some(p), "pub") if text(&p.kids, 0) == "crate" => String::new(),
+            (Some(p), "pub") if text(&p.kids, 0) == "crate" => self.root_module().into(),
             (Some(p), "pub") if text(&p.kids, 0) == "super" => self.path(&["super"]).unwrap_or_default(),
             _ => self.here(),
         }
@@ -492,7 +502,7 @@ impl Expander<'_> {
         Ok(())
     }
     /// Can the `n` trees from `at` on be a format string? What they stand in may say no.
-    fn is_first(&self, ts: &[Tree], at: usize, n: usize) -> bool { builtins::may_be_format(&ts[..at]) && matches!(text(ts, at + n), "" | ",") && (n < ts.len() || self.first) }
+    fn is_first(&self, ts: &[Tree], at: usize, n: usize) -> bool { builtins::may_be_format(&ts[..at], self.compares) && self.first && matches!(text(ts, at + n), "" | ",") }
     fn test_attribute(&mut self, t: &Tree) {
         for (kind, s) in [(T::Hash, "#"), (T::LBracket, "["), (T::Ident, "cfg"), (T::LParen, "("), (T::Ident, "test"), (T::RParen, ")"), (T::RBracket, "]")] {
             self.push(What::Token(kind), &Tree { at: t.at, end: t.end, call: t.call, ..Tree::new(kind, s, t.at) });
@@ -518,7 +528,8 @@ impl Expander<'_> {
         let abroad = if place == Place::Items && self.within != 0 { self.abroad(rules) } else { None };
         self.count = self.new_id(ts, (from, at + 4), made);
         let def = Def { name: name.text.clone(), rules: list, id: self.count, within: self.within, test: self.testing, exported, used: 0, home: self.here().into(), blocks: self.blocks, abroad };
-        if exported && Rc::make_mut(&mut self.paths).insert(name.text.to_string(), Known { def: def.clone(), seen_in: String::new() }).is_some() { return Err(wrong(self, "another macro of this name has `#[macro_export]` or a `use` too")) }
+        let path = self.path(&["crate", &name.text]).unwrap_or_default();
+        if exported && Rc::make_mut(&mut self.paths).insert(path, Known { def: def.clone(), seen_in: String::new() }).is_some() { return Err(wrong(self, "another macro of this name has `#[macro_export]` or a `use` too")) }
         self.defs.push(def);
         let mut i = at + 4;
         if rules.kind != T::LBrace { if text(ts, i) != ";" { return Err(wrong(self, "expected `;` after it")) } i += 1 }
@@ -534,15 +545,18 @@ impl Expander<'_> {
         let mut may_go_up = true;
         for (i, n) in names.iter().enumerate() {
             match *n {
-                "crate" if i == 0 => { all.clear(); may_go_up = false }
+                "crate" if i == 0 => { all.truncate(!self.root_module().is_empty() as usize); may_go_up = false }
+                // As `$crate` of a macro of another crate.
+                n if i == 0 && names.len() > 1 && n.contains(CRATE) => { all.clear(); all.push(n); may_go_up = false }
                 "self" if i == 0 => {}
-                "super" if may_go_up => { all.pop()?; }
+                "super" if may_go_up => { all.pop().filter(|m| !m.contains(CRATE))?; }
                 "crate" | "self" | "super" => return None,
                 n => {
                     // A macro has no such name, so this is only asked for a module.
                     let inner = if i == 0 && names.len() > 1 { self.in_block(n) } else { None };
                     if let Some(name) = inner { all.push(&name); return Some([&all.join("::"), "::", &names[1..].join("::")].concat()) }
-                    all.push(n);
+                    // The name of a crate, if nothing else in this one can have it.
+                    match self.crates.of(self.root_module(), n).filter(|_| i == 0 && names.len() > 1) { Some(None) => return None, Some(Some(c)) => { all.clear(); all.push(c) } None => all.push(n) }
                     may_go_up = false
                 }
             }
@@ -556,6 +570,8 @@ impl Expander<'_> {
         let inner = format!("{name}{}{}", crate::modules::BLOCK, self.inner).into();
         if let Some(room) = self.rooms.last_mut() { room.push((name.clone(), inner)) }
     }
+    /// The module around all in the crate that is read now.
+    fn root_module(&self) -> &str { self.module.first().filter(|m| m.contains(CRATE)).map_or("", |m| m) }
     /// The module that is read now.
     fn here(&self) -> String { self.module.join("::") }
     /// What has this name in it through a `use` or `#[macro_export]`.
@@ -592,14 +608,14 @@ impl Expander<'_> {
         let refuse = |m: &str| Err(diag("unsupported", name.at, name.end, format!("macro `{}!` cannot be imported here: {m}", name.text)));
         let names: Vec<&str> = list.iter().filter(|t| t.kind != T::PathSep).map(|t| &*t.text).collect();
         let (path, alias) = match &names[..] { [path @ .., "as", alias] if !path.is_empty() => (path, *alias), path => (path, *path.last().unwrap_or(&"")) };
-        if list.iter().any(|t| !t.kids.is_empty()) || list.first().is_some_and(|t| t.kind == T::PathSep) || path.contains(&"as") { return refuse("write a `use` of its own for it") }
+        if list.iter().any(|t| !t.kids.is_empty()) || list.first().is_some_and(|t| t.kind == T::PathSep && !path.first().is_some_and(|n| matches!(self.crates.of(self.root_module(), n), Some(Some(_))))) || path.contains(&"as") { return refuse("write a `use` of its own for it") }
         if attributes(&ts[..start], from).0.iter().any(|a| !a.is_idle()) { return refuse("it has an attribute") }
         // The same `use` brings an item of that name as well.
         let words: Vec<&str> = self.src.split(|c: char| c != '_' && !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect();
         if words.windows(2).any(|w| *w[1] == *name.text && matches!(w[0], "fn" | "struct" | "enum" | "mod" | "trait" | "const" | "static" | "type" | "union" | "mut")) { return refuse("something else has this name too") }
         if self.is_declared_at(path, &name.text) { return refuse("something else has this name in the file that it comes from") }
         let def = match path {
-            [one] => match self.meant(one) { Ok(def) => def, Err(m) => return refuse(m) },
+            [one] => match self.meant(one) { Ok(def) => { self.take(name, def.as_ref()); def }, Err(m) => return refuse(m) },
             _ => self.lookup(path),
         };
         let Some(def) = def else { return refuse("it is not known before this") };
@@ -607,7 +623,7 @@ impl Expander<'_> {
         if place == Place::Statements {
             // A block with a `use` of its own means that.
             fn has_own(ts: &[Tree], name: &str) -> bool { ts.split(|t| t.kind == T::Semi || t.kind == T::LBrace).any(|s| s.iter().any(|t| &*t.text == "use") && s.last().is_some_and(|t| &*t.text == name)) }
-            fn calls(ts: &[Tree], name: &str) -> bool { (0..ts.len()).any(|i| !has_own(&ts[i].kids, name) && calls(&ts[i].kids, name) || text(ts, i) == name && text(ts, i + 1) == "!") }
+            fn calls(ts: &[Tree], name: &str) -> bool { (0..ts.len()).any(|i| !has_own(&ts[i].kids, name) && calls(&ts[i].kids, name) || text(ts, i) == name && (text(ts, i + 1) == "!" || i > 0 && text(ts, i - 1) == "use")) }
             if calls(&ts[..from], alias) { return refuse("it is called before this") }
             // Those of blocks that have ended are gone.
             if self.defs.iter().any(|d| (d.used, d.blocks) == (self.module.len() + 1, self.blocks) && *d.name == *alias) { return refuse("the name is there twice") }
@@ -616,7 +632,7 @@ impl Expander<'_> {
             let here = self.here();
             let seen_in = match (ts[start].kind == T::Pub, ts.get(start + 1)) {
                 (false, _) => here,
-                (true, Some(p)) if p.kind == T::LParen => match if p.kids.len() == 1 && p.kids[0].kids.is_empty() { text(&p.kids, 0) } else { "" } { "crate" => String::new(), "self" => here, "super" => match self.path(&["super"]) { Some(up) => up, None => return refuse("there is no module around this one") }, _ => return refuse("this kind of `pub` is not supported") },
+                (true, Some(p)) if p.kind == T::LParen => match if p.kids.len() == 1 && p.kids[0].kids.is_empty() { text(&p.kids, 0) } else { "" } { "crate" => self.root_module().into(), "self" => here, "super" => match self.path(&["super"]) { Some(up) => up, None => return refuse("there is no module around this one") }, _ => return refuse("this kind of `pub` is not supported") },
                 _ if def.exported => String::new(),
                 _ => return refuse("it is only public with `#[macro_export]`; write `pub(crate)`"),
             };
@@ -689,11 +705,16 @@ impl Expander<'_> {
         Ok(())
     }
 
+    /// The names in the path of a call. None if that begins with `::` and what is no crate for sure.
+    fn names_of<'t>(&self, path: &'t [Tree]) -> Option<Vec<&'t str>> {
+        let names: Vec<&str> = path.iter().filter(|t| t.kind != T::PathSep).map(|t| &*t.text).collect();
+        (path[0].kind != T::PathSep || matches!(names[0], "std" | "core") || matches!(self.crates.of(self.root_module(), names[0]), Some(Some(_)))).then_some(names)
+    }
     /// Does this file or `builtins` say what the call gives? The parser knows the others.
     fn is_ours(&self, ts: &[Tree], at: usize, n: usize) -> bool {
         let name = &ts[at + n - 3].text;
         if n > 3 {
-            let names: Vec<&str> = ts[at..at + n - 2].iter().filter(|t| t.kind != T::PathSep).map(|t| &*t.text).collect();
+            let Some(names) = self.names_of(&ts[at..at + n - 2]) else { return false };
             return self.lookup(&names).is_some() || matches!(names[..], ["std" | "core", name] if builtins::NAMES[1..].contains(&name) && (names[0] == "std" || name != "dbg"))
         }
         let meant = self.meant(name);
@@ -704,8 +725,7 @@ impl Expander<'_> {
     fn expand(&mut self, ts: &[Tree], at: usize, n: usize, site: &Tree) -> Res<Vec<Tree>> {
         let (name, group) = (&ts[at + n - 3].text, &ts[at + n - 1]);
         let def = if n > 3 {
-            let names: Vec<&str> = ts[at..at + n - 2].iter().filter(|t| t.kind != T::PathSep).map(|t| &*t.text).collect();
-            self.lookup(&names)
+            self.names_of(&ts[at..at + n - 2]).and_then(|names| self.lookup(&names))
         } else if self.is_ambiguous(name) {
             return Err("ambiguous, since more than one macro of this name may be meant: a macro made this definition".into());
         } else { self.meant(name)? };

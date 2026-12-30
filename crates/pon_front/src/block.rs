@@ -78,6 +78,8 @@ fn fits_once(sym: SymId, sigs: &Sigs) -> bool {
 }
 fn look<'s>(tt: &mut Types<'s>, sym: SymId, sig: &'s Sig, at: (u32, u32)) -> (Vec<(&'static str, String)>, Result<(), Trouble>) {
     tt.at = at;
+    // What is of another crate depends on whose this is.
+    tt.home = tt.sigs.modules().filter(|m| !m.crates.is_empty()).map_or(0, |m| m.root(m.home_of(tt.sigs.name(sym))));
     if let Err(t) = tt.enter(sym, 0) { return (vec![], Err(t)) }
     let mut c = Block { tt, at, wrong: vec![] };
     let r = match sig {
@@ -138,7 +140,7 @@ impl<'s> Block<'_, 's> {
     fn is_alias(&mut self, sym: SymId, a: &AliasSig) -> Result<(), Trouble> {
         // With arguments, it could grow until that is what is wrong.
         if in_itself(self.tt, sym, a) { return Err(Trouble::Cycle(sym)) }
-        if !self.tt.frame.std && let Some(t) = self.tt.leaves(&a.ty, false) { return Err(t) }
+        if !self.tt.frame.std && let Some(t) = self.tt.leaves(&a.ty, true) { return Err(t) }
         self.tt.resolve_unsized(&a.ty)?;
         // Whoever uses the name is one level further away.
         let env = self.tt.frame.env.clone();
@@ -197,6 +199,10 @@ impl<'s> Block<'_, 's> {
             return Err(Trouble::Report("unsupported", "IsTerminal cannot be implemented outside std".into(), None));
         }
         if instance::calls(is.of).is_some() { return Err(Trouble::Report("unsupported", format!("`{trait_}` cannot be implemented; use a method, or a closure"), None)) }
+        // What is indexed is looked at without the references to it.
+        if (self.tt.is_ref(is.args[0]) || is.args[0] == REF_STR) && ["Index", "IndexMut"].iter().any(|n| instance::std_item(n).is_some_and(|t| t.0 == is.of)) {
+            return Err(Trouble::Report("unsupported", format!("`{trait_}` for a reference is not supported; write it for the type itself, or use a method"), None));
+        }
         self.may_implement(&is)?;
         self.is_by_name(sym, &is, s)?;
         // What copies, compares or prints a value looks only at its type.
@@ -217,7 +223,7 @@ impl<'s> Block<'_, 's> {
             self.must(s.clone(), vec![], &format!("which `{trait_}` asks for"));
             if assoc.is_empty() || !self.wrong.is_empty() { continue }
             let names = assoc.iter().map(|a| format!("`{}`", a.0)).collect::<Vec<_>>().join(", ");
-            if let Answer::No = self.tt.satisfy(&Want { is: s, assoc, at: self.at, by: None }, 0) { self.say("type-mismatch", format!("`{trait_}` asks for another {names} than this has")) }
+            if let Answer::No = self.tt.satisfy(&Want { is: s, assoc, at: self.at, by: None, open: None }, 0) { self.say("type-mismatch", format!("`{trait_}` asks for another {names} than this has")) }
             self.tt.wants.clear();
         }
         let more: Vec<Want> = self.tt.inside(is.of, is.args.clone(), |tt| {
@@ -225,7 +231,7 @@ impl<'s> Block<'_, 's> {
             for b in &t.around.gen_.bounds[1..] {
                 let of = tt.resolve_unsized(&b.ty)?;
                 let (is, assoc) = tt.trait_ref(of, &b.of)?;
-                all.push(Want { is, assoc, at: (0, 0), by: None });
+                all.push(Want { is, assoc, at: (0, 0), by: None, open: None });
             }
             Ok(all)
         })?;
@@ -280,7 +286,7 @@ impl<'s> Block<'_, 's> {
     }
     /// Require a trait.
     fn must(&mut self, is: Trait, assoc: Vec<(Box<str>, Tv)>, why: &str) {
-        let want = Want { is, assoc, at: self.at, by: None };
+        let want = Want { is, assoc, at: self.at, by: None, open: None };
         if let Answer::No = self.tt.satisfy(&want, 0) {
             let m = format!("{}, {why}", self.tt.lacks(&want.is));
             self.say("missing-trait", m);
@@ -319,7 +325,7 @@ impl<'s> Block<'_, 's> {
         })?;
         let asks: Vec<(Trait, Vec<(Box<str>, Tv)>)> = self.tt.inside(sym, new.clone(), |tt| g.bounds.iter().map(|b| { let this = tt.resolve_unsized(&b.ty)?; tt.trait_ref(this, &b.of) }).collect::<Result<_, Trouble>>())?;
         let less = (0..new.len()).any(|i| self.tt.param(new[i]).loose && !g.is_loose(i));
-        let missing = asks.into_iter().any(|(is, assoc)| !matches!(self.tt.satisfy(&Want { is, assoc, at: self.at, by: None }, 0), Answer::Yes(_)));
+        let missing = asks.into_iter().any(|(is, assoc)| !matches!(self.tt.satisfy(&Want { is, assoc, at: self.at, by: None, open: None }, 0), Answer::Yes(_)));
         self.tt.wants.clear();
         if less || missing { self.say("bad-drop", format!("this asks for more than `{shown}` itself does; write the same bounds at both")) }
         Ok(())
@@ -351,7 +357,7 @@ impl<'s> Block<'_, 's> {
     }
     /// Either the trait or the type must be of this file, so that no two files can say it.
     fn may_implement(&mut self, is: &Trait) -> Result<(), Trouble> {
-        if !is_std(is.of) || self.tt.frame.std { return Ok(()) }
+        if !self.tt.is_foreign(is.of) || self.tt.frame.std { return Ok(()) }
         if self.tt.auto_trait(is.of) != 0 {
             return Err(Trouble::Report("unsupported", "implementing Send or Sync requires an unsafe impl".into(), None));
         }
@@ -364,16 +370,16 @@ impl<'s> Block<'_, 's> {
             }
             if self.is_own(t) { return Ok(()) }
             if is_param(t) {
-                let m = format!("`{}` is a trait of the library, so this must be for a type of this file, not for any `{}`", self.tt.sigs.name(is.of), self.tt.show(&self.tt.vars, t));
+                let m = format!("`{}` is a trait of {}, not for any `{}`", self.tt.sigs.name(is.of), if is_std(is.of) { "the library, so this must be for a type of this file" } else { "another crate, so this must be for a type of this one" }, self.tt.show(&self.tt.vars, t));
                 return Err(Trouble::Report("foreign-impl", m, None));
             }
         }
         let shown = self.tt.show(&self.tt.vars, is.args[0]);
-        let m = format!("both `{}` and `{shown}` are of the library, so this file cannot say how; put the value in a struct, as in `struct Name({shown});`", self.tt.sigs.name(is.of));
+        let m = if !is_std(is.of) || self.tt.as_struct(is.args[0]).is_some_and(|s| !is_std(s.sym)) { format!("`{}` and `{shown}` are both of other crates, so this one cannot say how; put the value in a struct, as in `struct Name({shown});`", self.tt.sigs.name(is.of)) } else { format!("both `{}` and `{shown}` are of the library, so this file cannot say how; put the value in a struct, as in `struct Name({shown});`", self.tt.sigs.name(is.of)) };
         Err(Trouble::Report("foreign-impl", m, None))
     }
-    /// Is it a struct or enum of this file?
-    fn is_own(&self, t: Tv) -> bool { self.tt.as_struct(t).is_some_and(|s| !is_std(s.sym) && s.closure.is_none()) }
+    /// Is it a struct or enum of this crate?
+    fn is_own(&self, t: Tv) -> bool { self.tt.as_struct(t).is_some_and(|s| !self.tt.is_foreign(s.sym) && s.closure.is_none()) }
 
     /// No other implementation may be for a type that this one is for.
     fn is_only_one(&mut self, sym: SymId, is: &Trait, s: &'s ImplSig) {
@@ -449,7 +455,7 @@ impl<'s> Block<'_, 's> {
         }
         let (Ok(wanted), Ok((asks, found))) = (wanted, found) else { self.tt.blocked = true; return };
         for (is, assoc) in asks {
-            let want = Want { is, assoc, at: self.at, by: None };
+            let want = Want { is, assoc, at: self.at, by: None, open: None };
             if !matches!(self.tt.satisfy(&want, 0), Answer::Yes(_)) {
                 let m = format!("`{name}` asks for `{}: {}` here, but not in the trait", self.tt.show(&self.tt.vars, want.is.args[0]), self.tt.show_trait(&want.is));
                 self.say("wrong-signature", m);
@@ -528,6 +534,7 @@ impl<'s> Block<'_, 's> {
             for p in parts { f.lives(p, v, anon, out) }
             v.exact = outer;
         };
+        let of_trait = |f: &Self, v: &mut View, of: &crate::TraitRef, out: &mut Vec<(Life, bool)>| for l in f.tt.lives_of_trait(of) { let l = life(v, l); out.push((l, true)) };
         let ty = t;
         let (name, given, args) = match t { Type::Named(n) => (&**n, &[][..], &[][..]), Type::Of(o) => (&*o.name, &o.lives[..], &o.args[..]), _ => ("", &[][..], &[][..]) };
         if !name.is_empty() && let Some((sym, Sig::Alias(a))) = self.tt.sigs.look(name, v.std) {
@@ -544,7 +551,7 @@ impl<'s> Block<'_, 's> {
                 let (l, from) = (life(v, *l), out.len());
                 out.push((l, v.exact));
                 match &**t {
-                    Type::Dyn(of) if of.1 == LINK => { out.push((l, v.exact)); all(self, v, &mut of.0.parts(), out) }
+                    Type::Dyn(of) if of.1 == LINK => { out.push((l, v.exact)); of_trait(self, v, &of.0, out); all(self, v, &mut of.0.parts(), out) }
                     t if matches!(ty, Type::RefMut(..)) => all(self, v, &mut [t].into_iter(), out),
                     t => self.lives(t, v, anon, out),
                 }
@@ -553,6 +560,7 @@ impl<'s> Block<'_, 's> {
             Type::Dyn(of) => {
                 let l = if of.1 == LINK { STATIC as Life } else { life(v, of.1) };
                 out.push((l, v.exact));
+                of_trait(self, v, &of.0, out);
                 if !of.0.is_call() { return all(self, v, &mut of.0.parts(), out) }
                 for l in of.0.parts().flat_map(Type::lifetimes).filter(|l| *l < BOUND) { let l = life(v, l); out.push((l, true)) }
             }
@@ -613,7 +621,7 @@ fn is_own_head(tt: &Types, mut t: Tv) -> bool {
         t = tt.find(t);
         if let Some(d) = tt.get(t) && tt.is_ref(t) { t = d.elem }
         else if let Some(inner) = tt.boxed(t) { t = inner }
-        else { return tt.as_struct(t).is_some_and(|s| !is_std(s.sym)) }
+        else { return tt.as_struct(t).is_some_and(|s| !tt.is_foreign(s.sym)) }
     }
 }
 
@@ -697,7 +705,7 @@ fn bounds_can_hold<'s>(tt: &mut Types<'s>, bounds: &[Trait], depth: u32) -> bool
     // Pick one of which it is known that nobody else can say that it holds.
     let pick = bounds.iter().position(|b| {
         if instance::is_sized(b.of) { return !is_var(tt.find(b.args[0])) }
-        !is_for_others(tt, b) && (!is_std(b.of) || instance::calls(b.of).is_some() || b.args.iter().any(|&a| is_own_head(tt, a)))
+        !is_for_others(tt, b) && (!tt.is_foreign(b.of) || instance::calls(b.of).is_some() || b.args.iter().any(|&a| is_own_head(tt, a)))
     });
     let Some(idx) = pick else { return true };
     let b = &bounds[idx];

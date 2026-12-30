@@ -78,14 +78,14 @@ impl Stages for &Fake {
     fn is_provided(&self, _: SymId, _: &FakeSigs) -> bool { false }
     fn provide(&self, _: SymId, _: &FakeSigs) -> Option<Provided> { None }
     /// "Inlines" the bodies of direct callees, which follow the function's own text in `strs`.
-    fn optimize<'a>(&self, f: &'a IrFn, body: &dyn Fn(SymId) -> Option<&'a IrFn>, _: &dyn Fn(SymId) -> Use) -> (CompiledFn, Vec<SymId>) {
+    fn optimize<'a>(&self, f: &'a IrFn, body: &dyn Fn(SymId) -> Option<&'a IrFn>, _: &dyn Fn(SymId) -> Use, _: &dyn pon_opt::Known) -> (CompiledFn, Asked) {
         self.optimized.fetch_add(1, Relaxed);
         let mut strs: Vec<Vec<u8>> = f.strs.iter().map(|s| s.clone().into_bytes()).collect();
         let looked_at: Vec<SymId> = f.insts.iter().filter_map(|i| match i { pon_ir::Inst::Call { callee, .. } => Some(*callee), _ => None }).collect();
         for c in &looked_at { strs.push(body(*c).map_or(b"none".to_vec(), |b| b.strs[0].clone().into_bytes())); }
         // The code still calls them.
         let relocs = looked_at.iter().map(|&s| pon_ir::Reloc { at: 0, kind: pon_ir::RelocKind::Branch26, target: pon_ir::Target::Func(s) }).collect();
-        (CompiledFn { strs, relocs, ..Default::default() }, looked_at)
+        (CompiledFn { strs, relocs, ..Default::default() }, Asked { bodies: looked_at, ..Asked::default() })
     }
 }
 
@@ -243,7 +243,7 @@ fn calling_a_test_is_an_error() {
     assert!(e.main().is_none() && e.missing_main().is_some());
 }
 
-fn given() -> Given { Given { time: std::time::Duration::from_secs(10), limits: vec![] } }
+fn given() -> Given { Given { time: std::time::Duration::from_secs(10), limits: vec![], release: false } }
 fn cached(e: &mut Engine<&Fake>) -> String {
     e.tests(&given()).iter().filter(|t| t.cached).map(|t| t.name.clone()).collect::<Vec<_>>().join(" ")
 }
@@ -298,11 +298,13 @@ fn a_pass_counts_only_for_what_was_asked() {
     let mut e = Engine::new(Real::HOST);
     e.update(&src("red"));
     assert_eq!(e.diags(), []);
-    let with = |ms, limits: &[u8]| Given { time: std::time::Duration::from_millis(ms), limits: limits.to_vec() };
+    let with = |ms, limits: &[u8]| Given { time: std::time::Duration::from_millis(ms), limits: limits.to_vec(), release: false };
     let (old, t) = (e.generation(), e.tests(&with(500, &[1])).remove(0));
     e.record_pass(&t, old, &with(500, &[1]));
     let known = |e: &mut Engine<Real>, ms, limits: &[u8]| e.tests(&with(ms, limits))[0].cached;
     assert_eq!([known(&mut e, 500, &[1]), known(&mut e, 900, &[1]), known(&mut e, 499, &[1]), known(&mut e, 500, &[2])], [true, true, false, false]);
+    // With `--release` it can do something else.
+    assert!(!e.tests(&Given { release: true, ..with(500, &[1]) })[0].cached);
     // It ends only after the text was changed.
     e.update(&src("bad"));
     e.record_pass(&t, old, &with(500, &[1]));
@@ -422,7 +424,7 @@ impl Stages for &Front {
         p.ir = Arc::new(ir);
         Some(p)
     }
-    fn optimize<'a>(&self, _: &'a IrFn, _: &dyn Fn(SymId) -> Option<&'a IrFn>, _: &dyn Fn(SymId) -> Use) -> (CompiledFn, Vec<SymId>) { unreachable!() }
+    fn optimize<'a>(&self, _: &'a IrFn, _: &dyn Fn(SymId) -> Option<&'a IrFn>, _: &dyn Fn(SymId) -> Use, _: &dyn pon_opt::Known) -> (CompiledFn, Asked) { unreachable!() }
 }
 type Seen = (Vec<Diag>, Vec<(String, Option<Vec<Vec<u8>>>)>);
 fn seen(e: &Engine<&Front>) -> Seen {
@@ -734,8 +736,8 @@ fn program_step(e: &mut Engine<Real>, src: &str, files: &mut Made) -> usize {
 /// The same with what is kept of the macros in `made`, as the background process does.
 fn kept_step(e: &mut Engine<Real>, src: &str, files: &mut Made, made: &mut crate::files::Made) -> usize {
     let mut fresh = Engine::new(Real::HOST);
-    e.update_program(src.into(), true, &mut Place { file: "main.rs", base: "".into(), files, made, helps: false });
-    fresh.update_program(src.into(), true, &mut Place { file: "main.rs", base: "".into(), files, made: &mut Default::default(), helps: false });
+    e.update_program(src.into(), true, &mut Place { file: "main.rs", base: "".into(), files, made, crates: &crate::files::Crates::none(), helps: false });
+    fresh.update_program(src.into(), true, &mut Place { file: "main.rs", base: "".into(), files, made: &mut Default::default(), crates: &crate::files::Crates::none(), helps: false });
     assert_eq!(format!("{:?}", e.diags()), format!("{:?}", fresh.diags()), "after {src}");
     for release in [false, true] { assert!(built(e, release) == built(&mut fresh, release), "release: {release}, after {src}") }
     let copy = |f: &&FnState| e.stages.is_provided(f.sym, &e.sigs) && e.stages.closure_in(f.sym, &e.sigs).is_none();
@@ -1731,6 +1733,47 @@ fn long_chains_of_constants_can_be_edited() {
     there_and_back(&format!("{}{first}", (1..100).rev().map(each).collect::<String>()), &edits);
 }
 
+/// `tests/crates.txt`: programs of several crates. `//## NAME: DEPENDENCY, OTHER = DEPENDENCY`, the program first, then each before what it
+/// depends on. Pon takes those that rustc takes; what begins with `stricter` it calls unsupported.
+#[test]
+fn crates_agree_with_rustc() {
+    let dir = std::env::temp_dir().join(format!("pon-crates-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut wrong = vec![];
+    for (n, program) in include_str!("../tests/crates.txt").split("//### ").skip(1).enumerate() {
+        let mut parts = program.split("//## ");
+        let title = parts.next().unwrap().trim();
+        let all: Vec<(&str, Vec<(&str, &str)>, &str)> = parts.map(|p| {
+            let (head, text) = p.split_once('\n').unwrap();
+            let (name, needs) = head.split_once(':').unwrap_or((head, ""));
+            (name.trim(), needs.split(',').map(str::trim).filter(|n| !n.is_empty()).map(|n| n.split_once(" = ").unwrap_or((n, n))).collect(), text)
+        }).collect();
+        // From the last on, each finds what it needs.
+        let at = dir.join(n.to_string());
+        std::fs::create_dir_all(&at).unwrap();
+        let mut says = String::new();
+        for (i, (name, needs, text)) in all.iter().enumerate().rev() {
+            std::fs::write(at.join(format!("{name}.rs")), text).unwrap();
+            let mut c = std::process::Command::new("rustc");
+            c.current_dir(&at).args(["--edition=2024", "-Awarnings", "-L", ".", "--emit=metadata,link", &format!("{name}.rs"), "--crate-type", if i == 0 { "bin" } else { "rlib" }]);
+            for (own, of) in needs { c.args(["--extern", &format!("{own}=lib{of}.rlib")]); }
+            let made = c.output().expect("rustc");
+            if !made.status.success() { says = String::from_utf8_lossy(&made.stderr).into(); break }
+        }
+        let number = |of: &str| all.iter().skip(1).position(|a| a.0 == of).unwrap() as u16;
+        let names = |k: usize| all[k].1.iter().map(|(own, of)| (Box::from(*own), number(of))).collect::<Vec<_>>();
+        let crates = crate::files::Crates { names: names(0), others: (1..all.len()).map(|k| crate::files::Crate { path: format!("{}{}", all[k].0, pon_front::files::CRATE).into(), file: format!("{}.rs", all[k].0).into(), names: names(k), is: crate::files::About { bare: true, shown: format!("{}.rs", all[k].0).into(), ..Default::default() } }).collect(), is: Default::default() };
+        let mut files = Made(all.iter().map(|a| (format!("{}.rs", a.0).into(), Arc::from(a.2))).collect());
+        let mut e = Engine::new(Real::HOST);
+        e.update_program(all[0].2.into(), true, &mut Place { file: "app.rs", base: "".into(), files: &mut files, made: &mut Default::default(), crates: &crates, helps: false });
+        let diags = e.diags();
+        let fits = match title.starts_with("stricter") { true => says.is_empty() && diags.first().is_some_and(|d| d.code == "unsupported"), false => says.is_empty() == diags.is_empty() };
+        if !fits { wrong.push(format!("{title}\n  rustc: {}\n  Pon: {diags:?}", says.lines().next().unwrap_or("fine"))) }
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
 #[test]
 fn edits_that_change_how_library_calls_are_lowered() {
     let (plain, writer) = include_str!("writers.txt").split_once("//|\n").unwrap();
@@ -1766,4 +1809,29 @@ fn unrelated_trait_edits_keep_library_copies() {
     }
     assert_eq!(e.update(src).redone, 0);
     assert_eq!(versions(&e), before);
+}
+
+/// Threads that ask about functions that call each other get the same answers as one that asks alone.
+#[test]
+fn answers_are_the_same_in_all_threads() {
+    use pon_opt::Known;
+    let n = 40;
+    let calls = |i: usize| format!("if d > 0 {{ t += f{}(d - 1) + f{}(d - 1); }}", (i + 1) % n, (i * 7 + 3) % n);
+    let src: String = (0..n).map(|i| format!("fn f{i}(d: u32) -> u32 {{ let mut t = d ^ {i}; {} {} t }}\n", "t = t * 3 + d; ".repeat(i % 5 * 4), calls(i))).collect();
+    let mut e = Engine::new(Real::HOST);
+    e.update(&format!("{src}fn main() {{ println!(\"{{}}\", f0(2)); }}"));
+    assert!(e.diags().is_empty(), "{:?}", e.diags());
+    let syms: Vec<SymId> = e.fns.iter().map(|f| f.sym).collect();
+    let alone = Answers::new(&e);
+    let want: Vec<_> = syms.iter().map(|&s| (alone.size(s), alone.lent(s))).collect();
+    for _ in 0..300 {
+        let all = Answers::new(&e);
+        std::thread::scope(|t| for k in 0..4 {
+            let (all, syms, want) = (&all, &syms, &want);
+            t.spawn(move || for i in 0..syms.len() {
+                let i = (i + k * 11) % syms.len();
+                assert_eq!((all.size(syms[i]), all.lent(syms[i])), want[i]);
+            });
+        });
+    }
 }

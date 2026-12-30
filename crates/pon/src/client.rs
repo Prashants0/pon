@@ -1,15 +1,107 @@
 //! The side the user runs: hands the command to the background process, and
 //! does the work itself whenever that is not possible.
 use crate::exec::{self, Cmd, Request};
+use crate::package::{Goal, Trouble, shown};
 use crate::{background, report, sys};
 use std::fs::File;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-pub struct Options { pub req: Request, pub out: Option<PathBuf>, pub no_daemon: bool }
+pub struct Options { pub req: Request, pub out: Option<PathBuf>, pub no_daemon: bool, /** What is meant, if no file was named. */ pub goals: Vec<Goal>, /** Say nothing of a program that was built. */ pub quiet: bool }
 
-pub fn run(o: Options, began: Instant) -> i32 {
+/// Where `build` puts a program of a package.
+pub fn usual_output(g: &Goal, release: bool, target: pon_ir::Platform) -> PathBuf {
+    let mut p = g.top.join("target/pon");
+    if target != pon_ir::Platform::host() { p.push(target.triple()) }
+    p.push(if release { "release" } else { "debug" });
+    p.push(&g.name);
+    if target.os() == pon_ir::Os::Windows { p.with_added_extension("exe") } else { p }
+}
+
+/// What is wrong with a package.
+pub fn trouble(json: bool, t: &Trouble) -> i32 {
+    let Some(at) = t.at.filter(|at| at.1 > at.0) else { return fail(json, t.code, &if json { t.message.clone() } else { format!("{}\n --> {}", t.message, t.file) }, Some(&t.file)) };
+    let diags = [pon_ir::Diag { code: t.code, message: t.message.clone(), start: at.0, end: at.1, fix: None }];
+    let text = report::Text::one(&t.file, &t.text);
+    print(if json { 1 } else { 2 }, if json { report::json(&diags, &text) } else { report::human(&diags, &text) }.as_bytes());
+    2
+}
+
+/// Let the program find what cargo tells one about its package. `CARGO` itself is not there, as no cargo is.
+fn tell(process: &mut Vec<u8>, about: &[(Box<str>, Box<str>)]) {
+    let about = about.iter().filter(|v| !matches!(&*v.0, "CARGO_CRATE_NAME" | "CARGO_BIN_NAME"));
+    #[cfg(windows)]
+    {
+        let _ = process;
+        // SAFETY: on Windows, any thread may do this at any time.
+        for (n, v) in about { unsafe { std::env::set_var(&**n, &**v) } }
+    }
+    #[cfg(unix)]
+    {
+        // See `parse` in main.rs: the arguments, the variables, what a file may be, where the variables begin, and the limits.
+        let to = process.len() - pon_link::limits_of(process).len() - 4 - size_of_val(&crate::sys::current_umask());
+        let from = u32::from_le_bytes(process[process.len() - pon_link::limits_of(process).len() - 4..][..4].try_into().expect("4 bytes")) as usize;
+        let about: Vec<_> = about.collect();
+        let mut all = vec![];
+        for v in process[from..to].split_inclusive(|b| *b == 0) {
+            if !about.iter().any(|(n, _)| v.strip_prefix(n.as_bytes()).is_some_and(|v| v.starts_with(b"="))) { all.extend_from_slice(v) }
+        }
+        for (n, v) in about { all.extend_from_slice(format!("{n}={v}\0").as_bytes()) }
+        process.splice(from..to, all);
+    }
+}
+
+/// What was asked for, for one file or for all that a package has.
+pub fn run(mut o: Options, began: Instant) -> i32 {
+    let goals = std::mem::take(&mut o.goals);
+    if goals.is_empty() && !o.req.file.is_empty() { return one(&o, None, began, &mut |t| t) }
+    let start = std::env::current_dir();
+    let (mut code, mut told, mut made) = (0, std::collections::HashSet::new(), std::collections::HashMap::new());
+    for g in &goals {
+        // The programs that these tests start.
+        let mut bins = vec![];
+        for b in &g.bins {
+            let to = usual_output(b, o.req.release, o.req.target);
+            let done = *made.entry(to.clone()).or_insert_with(|| {
+                if let Ok(s) = &start { let _ = std::env::set_current_dir(s); }
+                let req = Request { cmd: Cmd::Build, file: shown(&b.file), crates: b.crates.clone(), ..o.req.clone() };
+                one(&Options { req, out: None, no_daemon: o.no_daemon, goals: vec![], quiet: true }, Some(b), began, &mut |t| t)
+            });
+            code = code.max(done);
+            if done == 0 { bins.push((format!("CARGO_BIN_EXE_{}", b.name).into_boxed_str(), start.as_ref().map_or(to.clone(), |s| s.join(&to)).to_string_lossy().into())) }
+        }
+        if bins.len() < g.bins.len() { continue }
+        let mut g = g.clone();
+        if !bins.is_empty() { g.crates.is.variables = g.crates.is.variables.iter().cloned().chain(bins).collect() }
+        let g = &g;
+        (o.req.file, o.req.crates) = (shown(&g.file), g.crates.clone());
+        // As in cargo, tests run in the folder of their package.
+        if o.req.cmd == Cmd::Test {
+            let (file, crates) = g.moved();
+            (o.req.file, o.req.crates) = (shown(&file), crates);
+            if let Err(e) = start.as_ref().map_or_else(|e| Err(io::Error::from(e.kind())), |s| std::env::set_current_dir(s.join(&g.folder))) {
+                return fail(o.req.json, "cannot-read", &format!("cannot enter {}: {e}", g.folder.display()), None);
+            }
+        }
+        if matches!(o.req.cmd, Cmd::Run | Cmd::Test) { tell(&mut o.req.process, &g.crates.is.variables) }
+        if o.req.cmd == Cmd::Test && !o.req.json && goals.len() > 1 { print(1, format!("tests of {} ({})\n", o.req.crates.shown(&o.req.file), g.package).as_bytes()) }
+        // What is wrong in a library is wrong for all that use it, but is said once.
+        let mut once = |t: String| {
+            let mut out = String::new();
+            let mut parts: Vec<&str> = vec![];
+            let mut from = 0;
+            for (i, _) in t.match_indices(if o.req.json { "{\"type\":" } else { "error[" }) { if i > from && t.as_bytes()[i - 1] == b'\n' { parts.push(&t[from..i]); from = i } }
+            parts.push(&t[from..]);
+            for p in parts { if !(p.starts_with("error[") || p.starts_with("{\"type\":\"error\"")) || told.insert(p.to_string()) { out.push_str(p) } }
+            out
+        };
+        code = code.max(one(&o, Some(g), began, &mut once));
+    }
+    code
+}
+
+fn one(o: &Options, goal: Option<&Goal>, began: Instant, once: &mut dyn FnMut(String) -> String) -> i32 {
     let req = &o.req;
     let opened = File::open(&req.file).and_then(|f| {
         let m = f.metadata()?;
@@ -20,7 +112,7 @@ pub fn run(o: Options, began: Instant) -> i32 {
         Ok(f) => f,
         Err(e) => return fail(req.json, "cannot-read", &format!("cannot read {}: {e}", req.file), Some(&req.file)),
     };
-    let target = match (req.cmd, output_path(&o, &meta)) {
+    let target = match (req.cmd, output_path(o, goal, &meta)) {
         (Cmd::Build, Ok(p)) => Some(p),
         (Cmd::Build, Err(e)) => return fail(req.json, "bad-output", &e, Some(&req.file)),
         _ => None,
@@ -52,12 +144,17 @@ pub fn run(o: Options, began: Instant) -> i32 {
             exec::direct(req, source, t.elapsed())
         }
     };
+    if goal.is_some() && matches!(req.cmd, Cmd::Check | Cmd::Test) && done.code == 1 {
+        let of = if req.json { &mut done.out } else { &mut done.err };
+        *of = once(std::mem::take(of));
+    }
     print(1, done.out.as_bytes());
     if let (Some(binary), Some(target)) = (&done.binary, &target) {
-        if let Err(e) = write_program(target, binary) {
+        let made = if goal.is_some() && o.out.is_none() { target.parent().map_or(Ok(()), std::fs::create_dir_all) } else { Ok(()) };
+        if let Err(e) = made.and_then(|_| write_program(target, binary)) {
             return fail(req.json, "cannot-write", &format!("cannot write {}: {e}", target.display()), Some(&req.file));
         }
-        if !req.json { print(2, format!("built {}\n", target.display()).as_bytes()); }
+        if !req.json && !o.quiet { print(2, format!("built {}\n", target.display()).as_bytes()); }
     }
     if req.cmd == Cmd::Run && let Some(binary) = &done.binary {
         let run = exec::run_packed(req, binary);
@@ -89,9 +186,10 @@ fn print(fd: i32, mut b: &[u8]) {
 
 // ------------------------------------------------------------ -o
 
-fn output_path(o: &Options, source: &std::fs::Metadata) -> Result<PathBuf, String> {
+fn output_path(o: &Options, goal: Option<&Goal>, source: &std::fs::Metadata) -> Result<PathBuf, String> {
     let p = match &o.out {
         Some(p) => p.clone(),
+        None if let Some(g) = goal => return Ok(usual_output(g, o.req.release, o.req.target)),
         None => match Path::new(&o.req.file).file_stem() {
             Some(s) if o.req.target.os() == pon_ir::Os::Windows => PathBuf::from(s).with_added_extension("exe"),
             Some(s) => PathBuf::from(s),

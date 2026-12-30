@@ -40,7 +40,7 @@ pub fn compile_for_tests(src: &str) -> Result<Program, Vec<Diag>> { compile_as(s
 
 fn compile_as(src: &str, tests: bool) -> Result<Program, Vec<Diag>> {
     // As the engine does it: attributes that nobody else knows are errors first.
-    compile_text(src, tests, false).or_else(|ds| match pon_front::stripped(src, false, tests) {
+    compile_text(src, tests, false).or_else(|ds| match pon_front::stripped(src, false, tests, &[], false) {
         Ok(None) if src.contains("macro_rules") => compile_text(src, tests, true),
         Ok(None) => Err(ds),
         Ok(Some((text, _))) => compile_text(&text, tests, true),
@@ -49,7 +49,7 @@ fn compile_as(src: &str, tests: bool) -> Result<Program, Vec<Diag>> {
 }
 fn compile_text(src: &str, tests: bool, strips: bool) -> Result<Program, Vec<Diag>> {
     if let Some((mut text, map)) = pon_front::macros::expand(src)? {
-        if strips { match pon_front::stripped_made(&text, false, tests) { Ok(None) => {} Ok(Some((t, _))) => text = t, Err(d) => { let mut ds = vec![d]; map.report(&mut ds); return Err(ds) } } }
+        if strips { match pon_front::stripped_made(&text, false, tests, &[], false) { Ok(None) => {} Ok(Some((t, _))) => text = t, Err(d) => { let mut ds = vec![d]; map.report(&mut ds); return Err(ds) } } }
         return compile_expanded(&text, Some(&map), tests).map_err(|mut ds| { map.report(&mut ds); ds });
     }
     compile_expanded(src, None, tests)

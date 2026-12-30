@@ -13,6 +13,84 @@ use std::sync::Arc;
 
 pub mod kept;
 
+/// Update the scan for a change in one function, or leave it alone and return None. Both texts
+/// must be single files without expansion marks, and `items` the scan of `old`.
+pub fn changed_body(old: &str, new: &str, items: &mut [Item]) -> Option<usize> {
+    if old.len().max(new.len()) > i32::MAX as usize { return None }
+    let (a, b) = (old.as_bytes(), new.as_bytes());
+    // Compare long runs of unchanged bytes a slice at a time.
+    let mut lo = 0;
+    let mut hi = a.len().min(b.len());
+    while hi - lo > 64 {
+        let mid = lo + (hi - lo) / 2;
+        if a[lo..mid] == b[lo..mid] { lo = mid } else { hi = mid }
+    }
+    let at = (lo..hi).find(|&i| a[i] != b[i])?;
+    let index = items.iter().position(|i| i.start as usize <= at && at < i.end as usize)?;
+    let item = &items[index];
+    let end = item.end as usize;
+    let new_end = b.len().checked_sub(a.len().checked_sub(end)?)?;
+    if at >= new_end || a[end..] != b[new_end..] { return None }
+    // No stored copy of this body, no enclosing item or table. A test-only
+    // import and a static can make the scanner search the whole text.
+    if !matches!(&item.sig, Sig::Fn(f) if f.body.is_none() && f.fixed.is_none() && f.generics.is_none())
+        || item.within.is_some() || crate::table(items).is_some()
+        || items.iter().any(|i| matches!(&i.sig, Sig::Const(c) if c.place))
+        || old.contains("cfg") { return None }
+    let owner = item.name.rsplit_once("::").map(|(name, _)| name);
+    if let Some(name) = owner && !items.iter().any(|i| i.name == name && matches!(i.sig, Sig::Struct(_))) { return None }
+    // Use the ordinary header reader. The first '{' could be in an
+    // attribute, a comment or an array length.
+    let mut lx = Lexer::new(old, false);
+    lx.pos = item.start as usize;
+    lx.next();
+    let mut attrs = Attrs::default();
+    let mut diags = vec![];
+    while matches!(lx.tok, T::Hash | T::OuterDoc) {
+        if lx.tok == T::OuterDoc { lx.next() }
+        else if !item::attribute(&mut lx, &mut diags, &mut attrs) { return None }
+    }
+    if item::item_start(&mut lx, &mut diags, &mut attrs.open, &mut 0, owner.is_some(), Some(""))? != Start::Fn { return None }
+    let mut header = Header { scope: Scope::inside(owner, None), ..Header::default() };
+    item::header(&mut lx, &mut diags, &mut header);
+    if !diags.is_empty() || lx.tok != T::LBrace || lx.end as usize > at { return None }
+    for (src, end) in [(old, end), (new, new_end)] {
+        let body = src.get(lx.end as usize..end)?;
+        if body.contains("cfg") || body.contains("macro_rules") || !files::asks(body).is_empty() { return None }
+    }
+    // A quote or comment may hide the closing brace. An item or use
+    // inside the body can affect declarations outside it.
+    let mut inner = vec![];
+    let was = skip_body(a, lx.end as usize, &mut inner);
+    if was.0 != Some(end) || !inner.is_empty() { return None }
+    let now = skip_body(b, lx.end as usize, &mut inner);
+    if now.0 != Some(new_end) || !inner.is_empty() { return None }
+
+    // A later item on the same line must keep its column for its IR to stay valid.
+    let later = |i: &Item| i.start as usize >= end;
+    if let Some(next) = items.iter().filter(|i| later(i)).map(|i| i.start as usize).min()
+        && !a[end..next].contains(&b'\n')
+    {
+        let column = |s: &[u8]| crate::columns::count(s.rsplit(|&c| c == b'\n').next().unwrap());
+        if column(&a[..end]) != column(&b[..new_end]) { return None }
+    }
+    if end != new_end || was.1 != now.1 {
+        // Move only independent functions. Other declarations may carry
+        // additional source ranges. Finish all checks before writing.
+        if items.iter().enumerate().any(|(j, i)| j != index && i.end > item.start
+            && (!later(i) || i.within.is_some() || !matches!(&i.sig, Sig::Fn(f) if f.is_plain()))) { return None }
+        let bytes = new_end as i32 - end as i32;
+        let lines = now.1 as i32 - was.1 as i32;
+        for i in items.iter_mut().filter(|i| later(i)) {
+            i.start = i.start.strict_add_signed(bytes);
+            i.end = i.end.strict_add_signed(bytes);
+            i.line = i.line.strict_add_signed(lines);
+        }
+        items[index].end = new_end as u32;
+    }
+    Some(index)
+}
+
 /// Where a skipped body ended, and how many newlines it held.
 type Skipped = (Option<usize>, u32);
 /// How many modules a program can have.
@@ -646,7 +724,7 @@ impl<'a> Scanner<'a> {
             self.open = match attrs.open {
                 Open::No => self.home,
                 Open::All => PUBLIC,
-                Open::File => if self.file.as_ref().is_none_or(|f| f.is_first()) { 0 } else { kept::ROOT },
+                Open::File => if self.file.as_ref().is_none_or(|f| f.depth() == 0) { 0 } else { kept::ROOT },
                 Open::Up(n) => self.further_out(n),
             };
             self.level = attrs.open.up();
@@ -686,7 +764,7 @@ impl<'a> Scanner<'a> {
                         sig.tracked = true;
                         if owner.is_some_and(|o| o.block != Block::Own) || attrs.test {
                             self.diags.push(diag("unsupported", at.0, at.1, "`#[track_caller]` is not supported on tests and on functions of traits; leave it out, or put it on a function that this one calls".into()));
-                        } else if owner.is_none() && self.home == 0 && text == "main" {
+                        } else if owner.is_none() && self.is_root() && text == "main" {
                             self.diags.push(diag("bad-main", at.0, at.1, "`main` cannot have `#[track_caller]`; nobody calls it".into()));
                         }
                     }
@@ -698,6 +776,17 @@ impl<'a> Scanner<'a> {
                     Some((at, hash, Sig::Fn(sig)))
                 }
                 Start::Struct | Start::Enum => {
+                    if let Some((s, e)) = attrs.unfinished && self.file.as_ref().is_some_and(|f| f.is_other()) { self.diags.push(diag("unsupported", s, e, "`#[non_exhaustive]` is not supported in a crate that others use; leave it out".into())) }
+                    // The same on a variant.
+                    if kind == Start::Enum && self.file.as_ref().is_some_and(|f| f.is_other()) {
+                        let mut lx = self.lx.clone();
+                        let mut depth = 0;
+                        while !matches!(lx.tok, T::Eof | T::Bad | T::Semi) {
+                            match lx.tok { T::LBrace => depth += 1, T::RBrace if depth <= 1 => break, T::RBrace => depth -= 1, _ => {} }
+                            if lx.tok == T::Ident && lx.src[lx.start as usize..lx.end as usize] == *b"non_exhaustive" { self.diags.push(diag("unsupported", lx.start, lx.end, "`#[non_exhaustive]` is not supported in a crate that others use; leave it out".into())); break }
+                            lx.next();
+                        }
+                    }
                     let (mut name, mods) = ((0, 0), self.at());
                     item::struct_decl(&mut self.lx, &mut self.diags, kind == Start::Enum, &attrs, mods, Some(&self.draft.modules[self.home as usize].0), &mut name, &mut vec![]).map(|mut s| {
                         if let Some((nl, col)) = attrs.clone_at { s.clone_at = (line.saturating_sub(nl + 1), col) }
@@ -730,7 +819,7 @@ impl<'a> Scanner<'a> {
                     None
                 }
                 Start::Mod => { if !self.module(attrs.testing && !testing) { self.recover() } continue }
-                Start::Use => match names::import(&mut self.lx, &mut self.diags) {
+                Start::Use => match names::import(&mut self.lx, &mut self.diags, self.file.is_some()) {
                     Some(list) => {
                         if attrs.testing && !testing { for i in &list { self.only.push((i.at, Only::Use)) } }
                         // Those of the library are never known by other names there.
@@ -1053,6 +1142,7 @@ impl<'a> Scanner<'a> {
             lx.next();
             Some(of)
         } else {
+            if !self.library && lx.src[lx.start as usize..lx.end as usize] == *b"dyn" { diags.push(diag("unsupported", lx.start, lx.end, "an `impl` for a `dyn` itself is not supported; give the trait a function with a body, or write one that takes `&dyn Trait`".into())); return false }
             if !matches!(lx.tok, T::Ident | T::Up | T::SelfValue | T::Open) && !self.library { diags.push(item::unexpected(lx, "the name of a struct or enum")); return false }
             None
         };
@@ -1072,7 +1162,9 @@ impl<'a> Scanner<'a> {
             let name = if self.library { kind_name(&this) } else { format!("{before}{named_as}") };
             if !self.library {
                 let given = match &this { Type::Of(of) => [of.lives.len(), of.args.len()], _ => [0; 2] };
-                if matches!(this, Type::Of(_) | Type::Named(_)) { self.impls.push((named, given, name.clone(), self.testing)) } else {
+                if matches!(this, Type::Of(_) | Type::Named(_)) && self.mods.is_some() && self.file.as_ref().is_some_and(|f| f.own_crate() != modules::crate_in(&name)) {
+                    self.diags.push(diag("foreign-impl", named.0, named.1, format!("`{name}` is a type of another crate, and only that can give it functions of its own; write a trait and implement that for it")));
+                } else if matches!(this, Type::Of(_) | Type::Named(_)) { self.impls.push((named, given, name.clone(), self.testing)) } else {
                     diags.push(diag("unknown-type", named.0, named.1, "only a struct or enum of this file can have an `impl` block; use a function, or a trait".into()));
                 }
             }
@@ -1121,7 +1213,7 @@ impl<'a> Scanner<'a> {
         if let Some(o) = owner && !o.starts_with('<') && let Some(m) = self.mods {
             // An `impl` may stand in another module than its type.
             if m.home_of(o) != self.home + self.file.as_ref().map_or(0, |f| f.base) { self.homes.push((name[..].into(), self.home)) }
-            let everywhere = matches!(self.open, PUBLIC | kept::ROOT) || self.open == 0 && self.file.as_ref().is_none_or(|f| f.is_first());
+            let everywhere = self.open == PUBLIC || self.file.as_ref().is_none_or(|f| !f.is_other()) && (self.open == kept::ROOT || self.open == 0 && self.file.as_ref().is_none_or(|f| f.is_first()));
             if own && !everywhere { self.hidden.push((name[..].into(), self.open)) }
         }
         if owner.is_none() && self.mods.is_none() && self.is_split() {
@@ -1524,4 +1616,39 @@ fn recover_item(lx: &mut Lexer) {
 /// A fix that inserts text.
 pub fn insert(at: u32, text: &str, description: &str) -> Fix {
     Fix { description: description.into(), start: at, end: at, replacement: text.into() }
+}
+
+#[test]
+fn edit_in_one_body() {
+    let check = |old: &str, new: &str, want: Option<usize>| {
+        let mut before = scan(old, false).unwrap();
+        assert_eq!(changed_body(old, new, &mut before), want, "{old} -> {new}");
+        assert_eq!(before, scan(if want.is_some() { new } else { old }, false).unwrap());
+    };
+    let old = "/// λ\r\n#[inline(never)] fn f()->i32 { /* } */ 12 } fn main() {}";
+    check(old, &old.replace("12", "13"), Some(0));
+    check(old, &old.replace("12", "123"), None);
+    check(old, &old.replace("12", "\n3"), None);
+    check(old, &old.replace("12", "\t3"), None);
+    check(old, &old.replace("12", "13").replace("main", "more"), None);
+    check(old, &old.replace("i32", "u32"), None);
+    check(old, &old.replace("*/", "  "), None);
+    for (head, index) in [("fn f(){", 0), ("struct S;impl S{fn f(&self){", 1)] {
+        let close = if index == 0 { "}" } else { "}}" };
+        let text = format!("{head}let x=1;{close}\r\nfn g(){{}}\nfn main(){{}}");
+        let added = text.replace("1", "123;\r\n/* λ */\nlet y=4");
+        check(&text, &added, Some(index));
+        check(&added, &text, Some(index));
+        check(&text, &format!("{text} fn more(){{}}"), None);
+    }
+    for body in ["fn h(){}", "struct S;", "struct S; impl S {}", "use std::fmt;"] {
+        let text = format!("fn main() {{ {body} let x = 1; }}");
+        check(&text, &text.replace('1', "2"), None);
+    }
+    for text in ["fn main(){let x=\"1\";}", "fn main(){let x=r#\"1\"#;}"] {
+        check(text, &text.replace("\"1\"", "\"1 "), None);
+    }
+    for text in ["fn f<T>(){let x=1;}", "const fn f()->i32{1}", "mod m {fn f(){let x=1;}}", "trait T{fn f(){let x=1;}}"] {
+        check(text, &text.replace('1', "2"), None);
+    }
 }

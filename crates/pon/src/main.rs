@@ -9,6 +9,8 @@ mod daemon;
 mod engine;
 mod exec;
 mod files;
+mod manifest;
+mod package;
 #[cfg_attr(windows, path = "place_windows.rs")]
 mod place;
 mod proto;
@@ -17,9 +19,11 @@ mod report;
 #[cfg_attr(target_os = "linux", path = "sys_linux.rs")]
 #[cfg_attr(windows, path = "sys_windows.rs")]
 mod sys;
+mod toml;
 
 use client::Options;
 use exec::{Cmd, Request};
+use package::{Choice, Goal, Trouble};
 use pon_ir::Platform;
 use std::ffi::OsString;
 use std::time::{Duration, Instant};
@@ -27,17 +31,20 @@ use std::time::{Duration, Instant};
 const HELP: &str = r#"pon - a small Rust-like language that compiles in milliseconds
 
 USAGE
-  pon check FILE.pon            report errors
-  pon run   FILE.pon [-- ARGS]  compile in memory and run `main`
-  pon test  FILE.pon            run every #[test] function
-  pon build FILE.pon [-o OUT]   write an executable (default: ./FILE without its extension,
-                                with .exe for Windows)
+  pon check [FILE]            report errors
+  pon run   [FILE] [-- ARGS]  compile in memory and run `main`
+  pon test  [FILE]            run every #[test] function
+  pon build [FILE] [-o OUT]   write an executable (default: ./FILE without its extension,
+                              with .exe for Windows)
   pon stop                      end the background process
   pon help | pon --version
 
 OPTIONS
+  -p, --package NAME without FILE: this package of the workspace
+  --bin NAME         without FILE: this program of the package
+  --tests            check only, without FILE: also what is only for tests, and tests/*.rs
   --json             results on stdout, one JSON object per line
-  --release          build and run only: optimize for speed; arithmetic wraps on overflow instead of
+  --release          not for check: optimize for speed; arithmetic wraps on overflow instead of
                      panicking, as with `rustc -O`
   --target TRIPLE    build only: target triple (default: host)
   --time             print how long each phase took to stderr
@@ -72,13 +79,21 @@ TESTS
    "line":N,"ms":N,"stdout":STR,"stderr":STR}
   {"type":"summary","passed":N,"failed":N,"skipped":N,"ignored":N}
 
+PACKAGES
+  Without FILE, the package around the current folder is meant, as its Cargo.toml and the usual places of
+  files say: src/lib.rs, src/main.rs, src/bin/*.rs, tests/*.rs. `check` looks at its library and programs,
+  `test` runs the tests in them and in tests/ (each of them with a summary of its own), `run` and `build` take
+  one program. `build` writes target/pon/debug/NAME, or target/pon/release/NAME. Workspaces, features and
+  dependencies with a `path` work as in cargo; Pon does not download packages. A key that is not supported is
+  an error.
+
 LANGUAGE
   Every Pon program is a valid Rust program (edition 2024) with the same meaning.
   FILE is its first file; `mod name;` in it reads name.rs, name/mod.rs, or the same with .pon.
   Write plain Rust with the standard library: structs, enums, generics, traits, closures, modules,
   collections, iterators, text, input and output, Rc and RefCell, all integer types
   including 128-bit, f32 and f64.
-  Not supported: threads, async, unsafe, macro definitions, other crates. The error for
+  Not supported: async, unsafe, procedural macros, crates from crates.io. The error for
   what is missing has the code `unsupported` and names it.
 
 BACKGROUND PROCESS
@@ -154,7 +169,8 @@ fn pon() {
         Some(_) if args[..own].iter().any(|a| a == "--help" || a == "-h") => { print_help(); 0 }
         Some(_) => match options {
             Ok(o) => client::run(o, began),
-            Err(e) => client::fail(json, "usage", &format!("{e}; see `pon help`"), None),
+            Err(Wrong::Usage(e)) => client::fail(json, "usage", &format!("{e}; see `pon help`"), None),
+            Err(Wrong::Package(t)) => client::trouble(json, &t),
         },
     };
     #[cfg(windows)]
@@ -173,7 +189,10 @@ fn text(a: &OsString) -> Result<&str, String> {
 }
 
 /// Whether --json is there and how many words are for us, not for the program, is known even if others are wrong.
-struct Parsed { json: bool, own: usize, options: Result<Options, String> }
+struct Parsed { json: bool, own: usize, options: Result<Options, Wrong> }
+/// Why nothing can be done: the words, or the `Cargo.toml`.
+enum Wrong { Usage(String), Package(Box<Trouble>) }
+impl From<Box<Trouble>> for Wrong { fn from(t: Box<Trouble>) -> Self { Wrong::Package(t) } }
 
 fn command(name: &OsString) -> Result<Cmd, String> {
     Ok(match text(name)? {
@@ -187,28 +206,29 @@ fn command(name: &OsString) -> Result<Cmd, String> {
 }
 
 fn parse(args: &[OsString]) -> Parsed {
-    let Some(name) = args.first() else { return Parsed { json: false, own: 0, options: Err("name a command".into()) } };
+    let Some(name) = args.first() else { return Parsed { json: false, own: 0, options: Err(Wrong::Usage("name a command".into())) } };
     // The first mistake counts, but the rest is read all the same.
     let (cmd, mut wrong) = match command(name) { Ok(c) => (c, None), Err(e) => (Cmd::Check, Some(e)) };
     let (mut json, mut time, mut release, mut no_daemon, mut out, mut file) = (false, false, false, false, None, None);
     let mut target = Platform::host();
+    let (mut choice, mut tests) = (Choice::default(), false);
     let mut limit = Duration::from_secs(10);
     let mut rest = args[1..].iter();
     let mut process = vec![];
     let mut own = args.len();
     while let Some(a) = rest.next() {
-        if cmd == Cmd::Run && file.is_some() && a == "--" {
+        if cmd == Cmd::Run && a == "--" {
             own = args.len() - rest.len() - 1;
             break;
         }
         // What follows such a word belongs to it, whatever it looks like.
-        let value = if a == "-o" || a == "--target" || a == "--timeout" { rest.next() } else { None };
+        let value = if a == "-o" || a == "--target" || a == "--timeout" || a == "-p" || a == "--package" || a == "--bin" { rest.next() } else { None };
         let filled = || value.filter(|p| !p.is_empty());
         let mut word = || -> Result<(), String> { match text(a)? {
             "--json" => json = true,
             "--time" => time = true,
             "--no-daemon" => no_daemon = true,
-            "--release" if !matches!(cmd, Cmd::Build | Cmd::Run) => return Err("--release works only with `pon build` and `pon run`".into()),
+            "--release" if cmd == Cmd::Check => return Err("--release works only with `pon build`, `pon run` and `pon test`".into()),
             "--release" => release = true,
             "-o" if cmd != Cmd::Build => return Err("-o works only with `pon build`".into()),
             "-o" => out = Some(filled().ok_or("-o needs a file name")?.into()),
@@ -223,6 +243,10 @@ fn parse(args: &[OsString]) -> Parsed {
                 limit = v.parse().ok().filter(|s| *s >= 0.001 && *s <= 86400.0).map(Duration::from_secs_f64)
                     .ok_or(format!("--timeout needs a number of seconds from 0.001 to 86400, not `{v}`"))?;
             }
+            "-p" | "--package" => choice.package = Some(text(filled().ok_or("-p needs the name of a package")?)?.into()),
+            "--bin" => choice.bin = Some(text(filled().ok_or("--bin needs the name of a program")?)?.into()),
+            "--tests" if cmd != Cmd::Check => return Err("--tests works only with `pon check`".into()),
+            "--tests" => tests = true,
             a if a.starts_with('-') => return Err(format!("unknown option `{a}`")),
             a if file.is_none() => file = Some(a.to_string()),
             a => return Err(format!("unexpected `{a}`: name only the first file of a program, which finds the others with `mod name;`")),
@@ -231,9 +255,17 @@ fn parse(args: &[OsString]) -> Parsed {
         // It is a file all the same, so a `--` after it ends what is for us.
         if file.is_none() && a.to_str().is_none() { file = Some(String::new()); }
     }
-    let file = match (wrong, file) {
-        (None, Some(file)) => file,
-        (wrong, _) => return Parsed { json, own, options: Err(wrong.unwrap_or_else(|| format!("name a file: pon {} FILE.pon", name.display()))) },
+    if wrong.is_none() && file.is_some() && (tests || choice != Choice::default()) { wrong = Some("-p, --bin and --tests are about a package, so they need no FILE".into()) }
+    if let Some(e) = wrong { return Parsed { json, own, options: Err(Wrong::Usage(e)) } }
+    let mut goals: Vec<Goal> = vec![];
+    let file = match file {
+        Some(file) => file,
+        None => {
+            let found = match cmd { Cmd::Check if !tests => package::everything(&choice), Cmd::Check | Cmd::Test => package::tests(&choice), _ => package::program(&choice).map(|g| vec![g]) };
+            match found { Ok(g) => goals = g, Err(e) => return Parsed { json, own, options: Err(e.into()) } }
+            // The first argument of a program is its own path, and this is what `build` would make.
+            if cmd == Cmd::Run { client::usual_output(&goals[0], release, target).to_string_lossy().into_owned() } else { String::new() }
+        }
     };
     #[cfg(windows)]
     if cmd == Cmd::Run {
@@ -271,8 +303,8 @@ fn parse(args: &[OsString]) -> Parsed {
         pon_link::append_limits(&mut process);
     }
     no_daemon |= pon_ir::cleanup();
-    let req = Request { process, variables: None, cmd, json, time, release, target, limit, file };
-    Parsed { json, own, options: Ok(Options { req, out, no_daemon }) }
+    let req = Request { process, variables: None, cmd, json, time, release, target, limit, file, crates: Default::default() };
+    Parsed { json, own, options: Ok(Options { req, out, no_daemon, goals, quiet: false }) }
 }
 
 /// One argument in a command line, so that a program gets it as it is.
@@ -297,7 +329,7 @@ fn quote(line: &mut Vec<u16>, arg: impl Iterator<Item = u16>, quotes: bool) {
 mod tests {
     use super::*;
     fn all(s: &str) -> Parsed { parse(&s.split(' ').map(OsString::from).collect::<Vec<_>>()) }
-    fn p(s: &str) -> Result<Options, String> { all(s).options }
+    fn p(s: &str) -> Result<Options, String> { all(s).options.map_err(|e| match e { Wrong::Usage(e) => e, Wrong::Package(t) => t.message }) }
 
     #[test]
     fn quotes() {
@@ -313,18 +345,18 @@ mod tests {
         let o = p("build --json a.pon -o x --time --no-daemon").ok().unwrap();
         assert!(o.req.json && o.req.time && o.no_daemon && o.req.cmd == Cmd::Build && o.req.file == "a.pon");
         assert_eq!(o.out, Some("x".into()));
-        assert!(!o.req.release && p("run a.pon --release").ok().unwrap().req.release);
+        assert!(!o.req.release && p("run a.pon --release").ok().unwrap().req.release && p("test a.pon --release").ok().unwrap().req.release);
         assert_eq!(p("test a.pon --timeout 0.5").ok().unwrap().req.limit, Duration::from_millis(500));
         assert_eq!(p("build a.pon --target x86_64-apple-darwin").ok().unwrap().req.target, Platform::MacX64);
         for bad in ["run", "run a b", "run -x a", "build a -o", "run a -o x", "fly a", "test a --timeout", "test a --timeout 0",
-            "test a --timeout NaN", "test a --timeout inf", "run a --timeout 1", "test a --release", "check a --release", "stop now",
-            "build a --target", "build a --target bogus", "run a --target aarch64-apple-darwin"] {
+            "test a --timeout NaN", "test a --timeout inf", "run a --timeout 1", "check a --release", "stop now",
+            "run a -p b", "check a --bin b", "test -p", "build --bin", "build a --target", "build a --target bogus", "run a --target aarch64-apple-darwin"] {
             assert!(p(bad).is_err(), "{bad}");
         }
         // The first mistake is reported, in the way that is asked for anywhere.
         assert_eq!(p("build -x a -y").err().unwrap(), "unknown option `-x`");
         for (args, json, own) in [("fly a --json", true, 3), ("build -x -o -- --json", true, 5), ("build -o --json", false, 3), ("run a -- --json", false, 2),
-            ("run -- --json a", true, 4), ("run -o -- --json a", true, 5), ("check a -- --json", true, 4), ("run --json a b -- --help", true, 4)] {
+            ("run -- --json a", false, 1), ("run -o -- --json a", true, 5), ("check a -- --json", true, 4), ("run --json a b -- --help", true, 4)] {
             let r = all(args);
             assert_eq!((r.json, r.own), (json, own), "{args}");
         }

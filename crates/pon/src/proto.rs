@@ -44,6 +44,7 @@ pub fn encode(key: u64, r: &Request) -> Vec<u8> {
         Some(v) => { b.extend_from_slice(&(v.len() as u32 + 1).to_le_bytes()); b.extend_from_slice(v); }
         None => b.extend_from_slice(&[0; 4]),
     }
+    r.crates.write(&mut b);
     b.extend_from_slice(&r.process);
     let len = (b.len() - 4) as u32;
     b[..4].copy_from_slice(&len.to_le_bytes());
@@ -60,8 +61,9 @@ pub fn decode(key: u64, body: &[u8]) -> Option<Request> {
     let len = u32::from_le_bytes(*len) as usize;
     let (variables, process) = rest.split_at_checked(len.saturating_sub(1))?;
     let file = &file[..end];
+    let (crates, process) = crate::files::Crates::read(process)?;
     Some(Request {
-        process: process.to_vec(),
+        process: process.to_vec(), crates,
         variables: (len > 0).then(|| variables.to_vec()),
         cmd: [Cmd::Check, Cmd::Build, Cmd::Run, Cmd::Test].into_iter().find(|&c| c as u8 == cmd)?,
         json: json != 0, time: time != 0, release: release != 0,
@@ -147,7 +149,8 @@ mod tests {
     use super::*;
     #[test]
     fn round_trip() {
-        let r = Request { process: vec![0, 255], variables: None, cmd: Cmd::Test, json: true, time: false, release: true, target: pon_ir::Platform::host(), limit: Duration::from_millis(1500), file: "a é.pon".into() };
+        let r = Request { process: vec![0, 255], variables: None, cmd: Cmd::Test, json: true, time: false, release: true, target: pon_ir::Platform::host(), limit: Duration::from_millis(1500), file: "a é.pon".into(),
+            crates: crate::files::Crates { is: crate::files::About { bare: true, shown: "a/é.rs".into(), features: vec!["f".into()], variables: [("A".into(), "".into())].into() }, names: vec![("é".into(), 1)], others: ["a¹", "b¹2"].map(|p| crate::files::Crate { path: p.into(), file: format!("../{p}/src/lib.rs").into(), names: vec![("x".into(), 0)], is: Default::default() }).into() } };
         let b = encode(7, &r);
         assert_eq!(u32::from_le_bytes(b[..4].try_into().unwrap()) as usize, b.len() - 4);
         assert_eq!(decode(7, &b[4..]), Some(r.clone()));

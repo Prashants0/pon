@@ -1,0 +1,78 @@
+// What stands in a `Cargo.toml`, where `;;` is a new line. `ok`: cargo and Pon take it. `wrong`: both refuse. `stricter`: only Pon does, and calls it unsupported.
+// `a`: behind a `[package]` in a folder with the package `l` in it, which has the features `x` and `y`. `w`: the file of a workspace around `a` and `l`.
+// ---- the package
+ok a publish = false ;; keywords = ["a"] ;; documentation = "x" ;; autoexamples = true ;; exclude = ["x"] ;; [package.metadata] ;; z = 1
+ok a publish = ["x"] ;; rust-version = "1.85" ;; [badges] ;; x = { y = "z" }
+wrong a publish = 1
+wrong a keywords = "a"
+wrong a exclude = "a"
+wrong a documentation = 1
+wrong a autobenches = "no"
+wrong a rust-version = "1.80"
+wrong a rust-version = "1"
+wrong a [[bench]] ;; name = "b"
+wrong a [[example]] ;; name = "b"
+wrong a [[example]] ;; path = "src/main.rs"
+ok a [[example]] ;; name = "b" ;; path = "src/main.rs"
+stricter a [[bin]] ;; name = "b" ;; path = "gone.rs" ;; required-features = ["z"] ;; [features] ;; z = []
+wrong a [lints] ;; workspace = true
+wrong a [lints.rust] ;; unused = "loud"
+// ---- profiles
+ok a [profile.release] ;; opt-level = "s" ;; debug = "limited" ;; lto = "fat" ;; strip = true ;; codegen-units = 1 ;; incremental = false
+ok a [profile.x] ;; inherits = "release" ;; [profile.z] ;; inherits = "x"
+wrong a [profile.release] ;; opt-level = "x"
+stricter a [profile.release] ;; opt-level = 4
+stricter a [profile.release] ;; lto = "x"
+ok a [profile.doc]
+wrong a [profile.release] ;; lto = 1
+wrong a [profile.release] ;; opt-level = "3"
+wrong a [profile.release] ;; debug = "x"
+wrong a [profile.release] ;; codegen-units = "x"
+wrong a [profile.release] ;; inherits = "dev"
+wrong a [profile.x]
+wrong a [profile.x] ;; inherits = "gone"
+wrong a [profile.x] ;; inherits = "x"
+// ---- features
+ok a [features] ;; default = ["z"] ;; z = [] ;; 1a = [] ;; "a.b+c-d" = ["l/x"] ;; [dependencies] ;; l = { path = "l" }
+ok a [features] ;; z = ["l"] ;; w = ["l?/x", "l/y"] ;; [dependencies] ;; l = { path = "l", optional = true }
+ok a [features] ;; z = ["dep:l"] ;; l = ["z"] ;; [dependencies] ;; l = { path = "l", optional = true }
+wrong a [features] ;; z = ["y"]
+wrong a [features] ;; z = ["z"]
+wrong a [features] ;; "a b" = []
+wrong a [features] ;; "-b" = []
+wrong a [features] ;; "+b" = []
+wrong a [features] ;; "" = []
+wrong a [features] ;; "dep:b" = []
+wrong a [features] ;; "b/c" = []
+wrong a [features] ;; z = ["l/x"]
+wrong a [features] ;; z = ["l"] ;; [dependencies] ;; l = { path = "l" }
+wrong a [features] ;; z = ["l/w"] ;; [dependencies] ;; l = { path = "l" }
+wrong a [features] ;; z = ["dep:l"] ;; [dependencies] ;; l = { path = "l" }
+wrong a [features] ;; z = ["dep:l/x"] ;; [dependencies] ;; l = { path = "l", optional = true }
+wrong a [features] ;; z = ["l?/x"] ;; [dependencies] ;; l = { path = "l" }
+wrong a [features] ;; z = ["dep:l", "l"] ;; [dependencies] ;; l = { path = "l", optional = true }
+wrong a [features] ;; l = [] ;; [dependencies] ;; l = { path = "l", optional = true }
+wrong a [features] ;; default = ["l/default"] ;; [dependencies] ;; l = { path = "l" }
+// ---- dependencies
+ok a [dependencies] ;; l = { path = "l", features = ["x"] } ;; [dev-dependencies] ;; l = { path = "l", features = ["y"] }
+ok a [dependencies.m] ;; path = "l" ;; package = "l"
+wrong a [dependencies] ;; l = { path = "l", features = ["w"] }
+wrong a [dependencies] ;; l = { path = "l", features = ["w"], optional = true }
+wrong a [dependencies] ;; l = { path = "l" } ;; [dev-dependencies] ;; l = { path = "l", features = ["w"] }
+wrong a [dependencies] ;; l = { path = "l" } ;; m = { path = "l", package = "l" }
+wrong a [dependencies] ;; l = { path = "gone", optional = true }
+wrong a [dev-dependencies] ;; l = { path = "l", version = "2" }
+wrong a [build-dependencies] ;; l = 1
+// ---- workspaces
+ok w [workspace] ;; members = ["a", "l"]
+ok w [workspace] ;; members = ["a*", "?"] ;; default-members = ["l"]
+wrong w [workspace]
+wrong w [workspace] ;; members = ["a", "g*"]
+wrong w [workspace] ;; members = ["*"]
+ok w [workspace] ;; members = ["*"] ;; exclude = ["src"]
+wrong w [workspace] ;; members = ["a", "gone"]
+wrong w [workspace] ;; members = ["a"] ;; default-members = ["l"]
+wrong w [workspace] ;; members = ["a", "l"] ;; default-members = ["gone"]
+wrong w [workspace] ;; members = ["a", "l"] ;; [workspace.dependencies] ;; l = { path = "l", optional = true }
+wrong w [workspace] ;; members = ["a", "l"] ;; [workspace.dependencies] ;; l = 1
+wrong w [workspace] ;; members = ["a", "l", "same"]

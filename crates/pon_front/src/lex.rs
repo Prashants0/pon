@@ -307,8 +307,10 @@ impl<'a> Lexer<'a> {
 
     #[cold]
     fn non_ascii(&mut self, start: usize, mut p: usize) {
+        // The name of a crate as macros write it, which nobody else can.
+        let is_crate = self.marked && start < p && self.src[p..].starts_with("\u{b9}".as_bytes()) && !self.src[p + 2..].iter().take_while(|c| **c >= 0x80 || is_ident(**c)).any(|c| *c >= 0x80);
         while p < self.src.len() && (self.src[p] >= 0x80 || is_ident(self.src[p])) { p += 1 }
-        if self.made {
+        if self.made || is_crate {
             self.hash = hash(&self.src[start..p]);
             return self.put(T::Ident, start, p);
         }
@@ -579,6 +581,29 @@ pub fn parse_int(s: &[u8]) -> Result<(u128, &[u8]), (&'static str, &'static str)
     if big { return Err(("literal-out-of-range", "this number is larger than any supported type can hold")) }
     Ok((v, &s[i..]))
 }
+
+/// Why rustc cannot read this number wherever it stands. `after`: what comes next.
+pub fn bad_number(s: &[u8], after: &[u8]) -> Option<&'static str> {
+    let digits = |from: usize| s[from..].iter().take_while(|c| c.is_ascii_digit() || **c == b'_').count() + from;
+    let empty = |at: usize| {
+        let at = at + 1 + matches!(s.get(at + 1), Some(b'+' | b'-')) as usize;
+        !s[at..digits(at)].iter().any(u8::is_ascii_digit)
+    };
+    if let [b'0', b'x' | b'o' | b'b', ..] = s {
+        if let Err(("bad-literal", m)) = parse_int(s) { return Some(m) }
+        // Also after more digits than fit in any type.
+        let digit = |c: &&u8| **c == b'_' || if s[1] == b'x' { c.is_ascii_hexdigit() } else { c.is_ascii_digit() };
+        let rest = &s[2 + s[2..].iter().take_while(digit).count()..];
+        // In the others `e` is a digit, or cannot come there.
+        if matches!(rest, [b'e' | b'E', ..]) { return Some(if empty(s.len() - rest.len()) { "the exponent of this number has no digits" } else { NO_POINT }) }
+        let named = |c: u8| c == b'_' || c.is_ascii_alphabetic() || c >= 0x80;
+        return (rest.is_empty() && after.first() == Some(&b'.') && !after.get(1).is_some_and(|&c| c == b'.' || named(c))).then_some(NO_POINT);
+    }
+    let mut at = digits(0);
+    if s.get(at) == Some(&b'.') { at = digits(at + 1) }
+    (matches!(s.get(at), Some(b'e' | b'E')) && empty(at)).then_some("the exponent of this number has no digits")
+}
+const NO_POINT: &str = "a number with a point or an exponent must be written in decimal";
 
 /// Parse a decimal token such as `1_000.5f64`, `1.5f32`, `2.` or `1e-3`.
 /// Returns `(bits, suffix)` where `suffix` is `Some(Prim::F32 | Prim::F64)` or `None`.

@@ -988,21 +988,36 @@ impl<'s> Types<'s> {
         match self.sigs.name(s.sym) {
             "FlatMap" | "Flatten" if self.is_loud(vars, t) => true,
             "Rev" => self.tells(vars, s.args[0], !back),
-            // `fold` knows how many there are and does not ask the first one for an item that the second one has none for.
-            "Zip" if !back && self.makes(vars, s.args[0]) && self.iterator_kind(t) & 2 == 0 && self.is_counted(vars, t) => true,
+            // `fold` knows how many there are and does not ask the first one for an item that the second one has none for, or the second one for one more.
+            "Zip" if !back && (self.makes(vars, s.args[0]) || self.lends(vars, s.args[0]) || self.passes_over(vars, s.args[1])) && self.iterator_kind(t) & 2 == 0 && self.is_counted(vars, t) => true,
             // Forwards `take` counts what it got or how often it asked, which is not the same if one goes on after its end.
             "Take" if !back && self.resumes(vars, s.args[0]) => true,
+            // `next` lets go of what is left out together with one more, from its first to its last; `fold` takes that one alone. Only from behind that is another order.
+            "Skip" if !back && self.reverses(vars, s.args[0]) && self.is_loud(vars, s.args[0]) => true,
             // Backwards they ask for the length, and `take` lets go of the rest.
             "Take" if back && self.is_loud(vars, s.args[0]) => true,
             "Enumerate" | "Take" | "Skip" | "StepBy" | "Peekable" if back && self.asks_program(vars, s.args[0]) => true,
             _ => s.args.iter().any(|a| self.tells(vars, *a, back)),
         }
     }
+    fn reverses(&self, vars: &Vars, t: Tv) -> bool {
+        self.as_struct(vars.settle(t)).filter(|s| crate::is_std(s.sym)).is_some_and(|s| self.sigs.name(s.sym) == "Rev" || s.args.iter().any(|a| self.reverses(vars, *a)))
+    }
     /// Does code of the program run for the items of this iterator of the library?
     fn makes(&self, vars: &Vars, t: Tv) -> bool {
         let t = vars.settle(t);
         if let Some(d) = self.get(t).filter(|d| d.kind == Kind::RefMut) { return self.makes(vars, d.elem) }
         self.as_struct(t).filter(|s| crate::is_std(s.sym)).is_some_and(|s| matches!(self.sigs.name(s.sym), "Map" | "Cloned" | "RepeatWith" | "OnceWith" | "RepeatN" | "Repeat" | "FlatMap" | "Flatten") || s.args.iter().any(|a| self.makes(vars, *a)))
+    }
+    /// Does it take from an iterator behind `&mut`, of which the program still sees how far it is?
+    fn lends(&self, vars: &Vars, t: Tv) -> bool {
+        let t = vars.settle(t);
+        self.get(t).is_some_and(|d| d.kind == Kind::RefMut) || self.as_struct(t).filter(|s| crate::is_std(s.sym)).is_some_and(|s| s.args.iter().any(|a| self.lends(vars, *a)))
+    }
+    /// Can such code run for items that are left out, when it is asked for one that it does not have?
+    fn passes_over(&self, vars: &Vars, t: Tv) -> bool {
+        let t = vars.settle(t);
+        self.as_struct(t).filter(|s| crate::is_std(s.sym)).is_some_and(|s| matches!(self.sigs.name(s.sym), "Skip" | "StepBy") && self.makes(vars, t) || s.args.iter().any(|a| self.passes_over(vars, *a)))
     }
     fn in_place(&self, vars: &Vars, t: Tv, item: Tv) -> u64 {
         let (mut from, mut counted) = (vars.settle(t), true);
@@ -1068,7 +1083,8 @@ impl<'s> Types<'s> {
         };
         let of = |i: usize| self.iterator_kind(s.args[i]);
         match self.sigs.name(s.sym) {
-            "Iter" | "IterMut" | "Windows" | "Chunks" | "ChunksMut" | "RChunks" | "Bytes" | "DequeIter" | "DequeIterMut" => 3,
+            "Iter" | "IterMut" | "Windows" | "ArrayWindows" | "Chunks" | "ChunksMut" | "ChunksExact" | "ChunksExactMut" | "RChunks" | "RChunksMut" | "RChunksExact" | "RChunksExactMut"
+            | "Bytes" | "DequeIter" | "DequeIterMut" | "ToUppercase" | "ToLowercase" => 3,
             "Range" => if matches!(s.args[0], CHAR | I128 | U128) { 1 } else { 3 },
             "Map" | "Cloned" => of(0) | 4,
             "Copied" | "Enumerate" | "Fuse" => of(0),
@@ -1078,10 +1094,10 @@ impl<'s> Types<'s> {
             "Chain" => of(0) & of(1) & 1,
             "Rev" | "Take" | "Peekable" => of(0) & 1,
             "FlatMap" if self.width_of(s.args[1]) < u64::MAX - 1 => of(0) & 1,
+            "Flatten" if let Some(i) = self.as_struct(s.args[0]) && matches!(self.sigs.name(i.sym), "Iter" | "IterMut" | "IntoIter" | "ArrayIter") && self.width_of(i.args[0]) < u64::MAX - 1 => 1,
             "RangeInclusive" | "RangeFrom" | "Once" | "OptionIter" | "OptionIterMut" | "OptionIntoIter" | "ResultIter" | "ResultIterMut" | "ResultIntoIter" | "OnceWith" | "RepeatN" | "Repeat" | "RepeatWith" | "Empty" | "IntoIter" | "ArrayIter" | "Drain"
-            | "HeapIter" | "HeapIntoIter" | "HeapDrain"
-            | "DequeIntoIter" | "BTreeIter" | "BTreeIterMut" | "BTreeIntoIter" | "BTreeKeys" | "BTreeValues" | "BTreeValuesMut" | "BTreeSetIter"
-            | "BTreeSetIntoIter" => 1,
+            | "BoxedArrayIter" | "DequeIntoIter" | "BTreeIter" | "BTreeIterMut" | "BTreeIntoIter" | "BTreeKeys" | "BTreeValues" | "BTreeValuesMut" | "BTreeSetIter"
+            | "BTreeSetIntoIter" | "BTreeIntoKeys" | "BTreeIntoValues" | "LinkedIter" | "LinkedIterMut" | "LinkedIntoIter" => 1,
             _ => 0,
         }
     }
@@ -1169,7 +1185,7 @@ impl<'s> Types<'s> {
                 _ => self.owns(vars, t),
             };
         }
-        if let Some(s) = self.as_struct(t) && (s.object || is_std(s.sym) && matches!(self.sigs.name(s.sym), "ArrayIter" | "Args" | "ArgsOs")) { return true }
+        if let Some(s) = self.as_struct(t) && (s.object || is_std(s.sym) && matches!(self.sigs.name(s.sym), "ArrayIter" | "BoxedArrayIter" | "Args" | "ArgsOs")) { return true }
         self.owns(vars, t)
     }
 
@@ -1384,6 +1400,10 @@ impl<'s> Types<'s> {
 
     /// The modules, and the one that the text stands in.
     pub fn modules(&self) -> Option<(&'s crate::modules::Modules, u16)> { if self.frame.std { None } else { self.sigs.modules().map(|m| (m, self.home)) } }
+    /// Is this item of the library or of another crate than the text?
+    pub fn is_foreign(&self, sym: SymId) -> bool {
+        is_std(sym) || self.modules().is_some_and(|(m, home)| !m.crates.is_empty() && m.root(home) != m.root(m.home_of(self.sigs.name(sym))))
+    }
     /// Can this item be named here by its own name alone?
     pub fn is_near(&self, name: &str) -> bool { self.modules().is_none_or(|(m, home)| crate::modules::SPACES.into_iter().any(|s| m.real(home, name, s) == name)) }
     /// Is this a function or constant of an `impl` that only another module can see?
@@ -1630,7 +1650,7 @@ impl<'s> Types<'s> {
             // Those that it declares itself are nobody else's.
             Type::Pointer(_) => out.extend(t.lifetimes()),
             Type::Dyn(of) if of.0.is_call() => out.extend(t.lifetimes()),
-            Type::Dyn(of) => { if of.1 != LINK { out.push(of.1) } for p in of.0.parts() { self.lifetimes(p, out) } }
+            Type::Dyn(of) => { if of.1 != LINK { out.push(of.1) } out.extend(self.lives_of_trait(&of.0)); for p in of.0.parts() { self.lifetimes(p, out) } }
             Type::Result(both) => { self.lifetimes(&both.0, out); self.lifetimes(&both.1, out) }
             Type::Named(name) => out.extend((0..self.lives_of(name)).map(|_| ANON)),
             Type::Of(of) => {
@@ -1650,13 +1670,26 @@ impl<'s> Types<'s> {
     pub fn says(&self, t: &Type) -> bool { t.lifetimes().iter().any(|l| *l != ANON) || self.names_static(t, 8) || !self.params.is_empty() && self.demands_ever(t) }
     fn names_static(&self, t: &Type, depth: u32) -> bool {
         let mut any = t.has_static();
-        t.walk(&mut |t| if !any && depth > 0 && let Some(name) = match t { Type::Named(n) => Some(n), Type::Of(of) => Some(&of.name), _ => None } && let Some((_, Sig::Alias(a))) = self.look(name) { any = self.names_static(&a.ty, depth - 1) });
+        let alias = |name: &str| matches!(self.look(name), Some((_, Sig::Alias(a))) if self.names_static(&a.ty, depth - 1));
+        t.walk(&mut |t| any |= depth > 0 && !any && match t {
+            Type::Named(name) => alias(name),
+            Type::Of(of) => alias(&of.name),
+            // Only the `impl` says it.
+            Type::Assoc(_) => true,
+            _ => false,
+        });
         any
     }
     /// How many lifetimes the declaration of a type has as parameters.
     pub fn lives_of(&self, name: &str) -> usize {
         match self.look(name) { Some((_, Sig::Struct(StructSig { generics: Some(g), .. }) | Sig::Alias(AliasSig { generics: Some(g), .. }))) => g.lives.len(), _ => 0 }
     }
+    /// The same, also of a trait, whose lifetimes a `dyn` may leave out.
+    fn may_leave_out(&self, name: &str) -> usize {
+        match self.look(name) { Some((_, Sig::Trait(t))) => t.around.gen_.lives.len(), _ => self.lives_of(name) }
+    }
+    /// The lifetimes that a `dyn` gives its trait, which are `ANON` if they are not written.
+    pub fn lives_of_trait(&self, of: &crate::TraitRef) -> Vec<Lt> { if of.lives.is_empty() { vec![ANON; self.leaves_out(of).unwrap_or(0)] } else { of.lives.clone() } }
     /// What it leaves out: the lifetimes of a trait, as in `<S as Tr>::A`, and if `names` also those of a declared type. What
     /// `Fn(..)` and the like take and give has rules of its own.
     pub fn leaves(&self, t: &Type, names: bool) -> Option<Trouble> { self.leaves_in(t, names, false) }
@@ -1671,7 +1704,8 @@ impl<'s> Types<'s> {
                 Type::Named(name) if names => Some(self.lives_of(name)).filter(|n| *n > 0).map(|n| Self::miscounted(name, [0, 0, n, 0])),
                 Type::Of(of) if names && of.lives.is_empty() => Some(self.lives_of(&of.name)).filter(|n| *n > 0).map(|n| Self::miscounted(&of.name, [0, 0, n, 0])),
                 Type::Pointer(_) => return false,
-                Type::Dyn(of) => return !of.0.is_call(),
+                Type::Dyn(of) if of.0.is_call() => return false,
+                Type::Dyn(of) if names => self.unsaid(&of.0, anon),
                 _ => None,
             };
             true
@@ -1834,7 +1868,7 @@ impl<'s> Types<'s> {
         if !all.contains(&ANON) { certain(of)?; return Ok(Cow::Borrowed(of)) }
         let mut of = of.clone();
         let (mut next, mut met) = (Lt::MAX, vec![]);
-        let count = |name: &str| self.lives_of(name);
+        let count = |name: &str| self.may_leave_out(name);
         for a in &mut of.args { each_life(a, &count, &mut |l| { if *l == ANON { *l = next; next = next.saturating_sub(1) } met.push(*l) }) }
         let mut missing = false;
         for a in &mut of.assoc { each_life(&mut a.1, &count, &mut |l| if *l == ANON { if let [one] = met[..] { *l = one } else { missing = true } }) }
@@ -1889,7 +1923,7 @@ impl<'s> Types<'s> {
                     if by_ref && here > 0 { all.push(fresh()) }
                 } else if p.extra[at + 3] == crate::parse::BIG_TY as u32 {
                     let mut t = p.types[p.extra[at + 4] as usize].0.clone();
-                    each_life(&mut t, &|name| self.lives_of(name), &mut |l| *l = if *l == ANON { fresh() } else { STATIC });
+                    each_life(&mut t, &|name| self.may_leave_out(name), &mut |l| *l = if *l == ANON { fresh() } else { STATIC });
                     clear &= self.lives_in(&t, &types, &mut all) && all.len() == from + here;
                 }
                 all.resize(from + here, STATIC);
@@ -1922,13 +1956,13 @@ impl<'s> Types<'s> {
             // Nobody sees those that are left out in `Self`.
             let own = if let Type::Ref(l, t) | Type::RefMut(l, t) = &mut *p && Some(&**t) == this { name(l); Some(&mut **t) } else if Some(&*p) == this { Some(&mut *p) } else { None };
             match own {
-                Some(t) => each_life(t, &|name| self.lives_of(name), &mut |l| *l = if *l == ANON { STATIC } else { late(*l) }),
-                None => each_life(p, &|name| self.lives_of(name), &mut name),
+                Some(t) => each_life(t, &|name| self.may_leave_out(name), &mut |l| *l = if *l == ANON { STATIC } else { late(*l) }),
+                None => each_life(p, &|name| self.may_leave_out(name), &mut name),
             }
         }
         let link = match self.elided(f) { Ok((i, ANON)) => first[i], Ok((_, l)) => late(l), Err(_) => STATIC };
         let mut gives = gives;
-        each_life(&mut gives, &|name| self.lives_of(name), &mut |l| *l = if *l == ANON { link } else { late(*l) });
+        each_life(&mut gives, &|name| self.may_leave_out(name), &mut |l| *l = if *l == ANON { link } else { late(*l) });
         let of = crate::TraitRef { name: "Fn".into(), lives: vec![], args: vec![Type::Tuple(all.into())], assoc: vec![("Output".into(), gives)] };
         self.inside(sym, env, |tt| tt.new_lives(&of))
     }
@@ -1989,6 +2023,7 @@ impl<'s> Types<'s> {
             }
             Type::Dyn(of) => {
                 out.push(if of.1 == LINK { crate::written::STATIC } else { of.1 });
+                out.extend(self.lives_of_trait(&of.0));
                 let i = out.len();
                 of.0.parts().fold(true, |c, p| self.lives_in(p, types, out) && c) && !(of.0.is_call() && out.len() > i)
             }
@@ -2058,8 +2093,9 @@ impl<'s> Types<'s> {
         let Some(bulk) = self.bulk_of(&args) else { return self.too_large() };
         if let Some(kind) = calls { self.lambda(&args, kind) }
         self.customs |= known != 0;
+        let lives = 1 + self.trait_sig(sym).map_or(0, |s| s.around.gen_.lives.len()) as u32;
         self.structs.push(Struct {
-            sym, args, closure: calls.map(|_| self.closures.len() as u32 - 1), object: true, markers, proven: Cell::new(0), slots: Cell::new(0), lives: 1, state: State::Done, first: 0, count: 0, variants: None,
+            sym, args, closure: calls.map(|_| self.closures.len() as u32 - 1), object: true, markers, proven: Cell::new(0), slots: Cell::new(0), lives, state: State::Done, first: 0, count: 0, variants: None,
             shape: OnceCell::new(), known, needs: [0; Known::NAMES.len()], custom: known, special, owns: false, varies: Cell::new(None), most: u64::MAX, bulk,
         });
         self.note_custom(self.structs.len() - 1);
@@ -2186,7 +2222,7 @@ impl<'s> Types<'s> {
     fn dyn_type(&mut self, of: &(crate::TraitRef, Lt, Vec<Box<str>>), owner: &str, at: At) -> Result<Tv, Trouble> {
         // In `dyn Fn(A)`, one that is not written is a new one for each call.
         let at = if of.0.is_call() { At::Fn } else { at };
-        if at == At::Field && !self.frame.std && let Some(t) = of.0.parts().find_map(|p| self.leaves(p, true)) { return Err(t) }
+        if at == At::Field { self.gives_lives(&of.0, true)? }
         self.in_vec += 1;
         let t = match self.marker_bits(&of.2, self.frame.std) {
             Some(markers) => self.object(&of.0, owner, at, markers),
@@ -2336,12 +2372,13 @@ impl<'s> Types<'s> {
         self.in_vec -= 1;
         known.unwrap_or(t)
     }
+    /// Does it name a variable, also one that stands for something or is gone already? So nobody may look it up.
     pub fn mentions_var(&self, t: Tv) -> bool {
         if is_var(t) { return true }
         if t < STRUCT { return false }
         let all = |parts: &[Tv]| self.is_many(parts) || parts.iter().any(|p| self.mentions_var(*p));
         if let Some(s) = self.as_struct(t) { return all(&s.args) }
-        self.get(t).is_some_and(|d| t < STR && if d.kind.is_compound() { all(self.parts_of(d)) } else { self.mentions_var(d.elem) })
+        (DEF..STR).contains(&t) && self.defs.get((t - DEF) as usize).is_some_and(|d| if d.kind.is_compound() { all(self.parts_of(*d)) } else { d.kind == Kind::Array && is_open(d.len) && is_var(d.len as Tv) || self.mentions_var(d.elem) })
     }
 
     /// Look at a struct's declaration, for the first time.
@@ -2635,7 +2672,7 @@ impl<'s> Types<'s> {
             Type::Tuple(parts) => parts.iter().any(|t| self.mentions(t, p, seen)),
             Type::Result(both) => self.mentions(&both.0, p, seen) || self.mentions(&both.1, p, seen),
             Type::Pointer(of) => of.parts().any(|t| self.mentions(t, p, seen)),
-            Type::Dyn(of) => p == Parameter::Life(of.1) || of.0.parts().any(|t| self.mentions(t, p, seen)),
+            Type::Dyn(of) => of.0.lives.iter().chain([&of.1]).any(|l| p == Parameter::Life(*l)) || of.0.parts().any(|t| self.mentions(t, p, seen)),
             Type::Assoc(a) => self.mentions(&a.0, p, seen) || a.1.iter().flat_map(|t| &t.args).any(|t| self.mentions(t, p, seen)),
             Type::Of(of) => {
                 of.lives.iter().enumerate().any(|(i, l)| p == Parameter::Life(*l) && self.shows(&of.name, Parameter::Life(FIRST + i as Lt), seen))
@@ -2895,7 +2932,7 @@ impl Types<'_> {
                     "Discriminant" => continue,
                     // Library storage often uses integers in place of Rust's
                     // pointers. Only audited types may inherit from their fields.
-                    "Alignment" | "Ancestors" | "ArrayIter" | "AtomicBool" | "AtomicI16" | "AtomicI32" | "AtomicI64" | "AtomicI8" |
+                    "Alignment" | "Ancestors" | "ArrayIter" | "BoxedArrayIter" | "AtomicBool" | "AtomicI16" | "AtomicI32" | "AtomicI64" | "AtomicI8" |
                     "AtomicIsize" | "AtomicOrdering" | "AtomicU16" | "AtomicU32" | "AtomicU64" | "AtomicU8" |
                     "AtomicUsize" | "BTreeDifference" | "BTreeEntry" | "BTreeExtractIf" | "BTreeSetExtractIf" | "BuildHasherDefault" | "BTreeIntersection" | "BTreeIntoIter" |
                     "BTreeIter" | "BTreeIterMut" | "BTreeMap" | "BTreeOccupied" | "BTreeRange" | "BTreeRangeMut" |

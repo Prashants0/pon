@@ -3,23 +3,69 @@ use super::*;
 pub(super) const NAMES: &[&str] = &["macro_rules", "line", "column", "file", "stringify", "concat", "dbg", "format_args", "module_path", "include_str", "include_bytes", "compile_error", "env", "option_env"];
 
 /// Would this text in quotes, as a format string, use a variable by its name: `{x}`, `{:w$}`?
-pub(super) fn takes_names(text: &str) -> bool {
+pub(super) fn takes_names(text: &str) -> bool { takes_others(text, &[]) }
+/// The same, but for these names.
+fn takes_others(text: &str, given: &[&str]) -> bool {
     if !text.contains('{') { return false }
-    // The braces of `\u{feff}` are none of the text.
-    let read = if text.contains("\\u{") { crate::parse::unquoted(text.as_bytes(), (0, text.len() as u32)).ok() } else { None };
+    // As it is read: the braces of `\u{feff}` are none of the text.
+    let read = if text.contains('\\') { crate::parse::unquoted(text.as_bytes(), (0, text.len() as u32)).ok() } else { None };
     let text = read.as_deref().unwrap_or(text);
+    let name = |s: &str| s.find(|c: char| c != '_' && !c.is_alphanumeric()).unwrap_or(s.len());
     text.replace("{{", "").split('{').skip(1).any(|p| {
         let p = p.split('}').next().unwrap_or(p);
-        p.contains('$') || p.trim_start().starts_with(|c: char| c == '_' || c.is_alphabetic())
+        let (who, spec) = p.split_once(':').unwrap_or((p, ""));
+        let who = who.trim();
+        if who.starts_with(|c: char| c == '_' || c.is_alphabetic()) && !given.contains(&who) { return true }
+        // What it is filled up with and on which side, the sign, `#`, and `0` if that is not the number of the width.
+        let sides = ['<', '^', '>'];
+        let mut rest = spec.strip_prefix(|_: char| true).and_then(|r| r.strip_prefix(sides)).or_else(|| spec.strip_prefix(sides)).unwrap_or(spec);
+        rest = rest.strip_prefix(['+', '-']).unwrap_or(rest);
+        rest = rest.strip_prefix('#').unwrap_or(rest);
+        if !rest.starts_with("0$") { rest = rest.strip_prefix('0').unwrap_or(rest) }
+        // The width, and after a point how exact it is: `w$`, or `1$`, which is no name.
+        for _ in 0..2 {
+            let (count, after) = rest.split_at(name(rest));
+            if let Some(after) = after.strip_prefix('$') {
+                if !given.contains(&count) && !(!count.is_empty() && count.bytes().all(|c| c.is_ascii_digit())) { return true }
+                rest = after;
+            } else if after.starts_with('.') { rest = after }
+            let Some(r) = rest.strip_prefix('.') else { break };
+            rest = r;
+        }
+        rest.contains('$')
     })
 }
-/// Can the argument after these be the format string? Not after one that
-/// has places to fill, except as in `assert_eq!("{", b, HERE)`.
-pub(super) fn may_be_format(before: &[Tree]) -> bool {
+/// Can the argument after these be the format string? Not after one that has places to fill. Of `assert_eq!(a, b, HERE)`
+/// only the third can, whatever the others are.
+pub(super) fn may_be_format(before: &[Tree], compares: bool) -> bool {
     if before.last().is_some_and(|t| t.kind != T::Comma) { return false }
-    let args: Vec<_> = before.split(|t| t.kind == T::Comma).collect();
-    let at = args.iter().position(|a| matches!(a, [t] if t.kind == T::Str && t.text.contains('{')));
-    at.is_none() || (at, args.len()) == (Some(0), 3)
+    if compares { return commas(before) == 2 }
+    !before.split(|t| t.kind == T::Comma).any(|a| matches!(a, [t] if t.kind == T::Str && t.text.contains('{')))
+}
+/// How many commas are between arguments, and not in the `<..>` of a type.
+fn commas(ts: &[Tree]) -> usize {
+    let (mut count, mut deep) = (0, 0usize);
+    for (i, t) in ts.iter().enumerate() {
+        match &*t.text {
+            _ if matches!(t.kind, T::Open | T::Str | T::Char) => {}
+            "," if deep == 0 => count += 1,
+            "<" if deep > 0 || opens_types(&ts[..i]) => deep += 1,
+            "<<" if deep > 0 || opens_types(&ts[..i]) => deep += 2,
+            ">" => deep = deep.saturating_sub(1),
+            ">>" => deep = deep.saturating_sub(2),
+            _ => {}
+        }
+    }
+    count
+}
+/// Does a `<` after these begin types? So it does after `::`, where a value begins, and after the type of an `as`.
+fn opens_types(before: &[Tree]) -> bool {
+    let Some(last) = before.last() else { return true };
+    if last.kind != T::Ident { return !matches!(last.kind, T::Int | T::Float | T::Str | T::Char | T::Open | T::LParen | T::LBracket | T::LBrace | T::Question | T::SelfValue | T::True | T::False | T::Gt | T::Shr) }
+    let mut i = before.len() - 1;
+    while i >= 2 && &*before[i - 1].text == "::" && before[i - 2].kind == T::Ident { i -= 2 }
+    while i > 0 && matches!(&*before[i - 1].text, "*" | "const" | "mut" | "&" | "::") { i -= 1 }
+    i > 0 && &*before[i - 1].text == "as"
 }
 
 /// All of a format string as text, if that is known: each argument has its name and its own text, and must be used.
@@ -30,8 +76,11 @@ fn only_text(format: &str, args: &[(Option<Rc<str>>, Option<String>)]) -> Option
         let twice = rest[i..].starts_with("{{") || rest[i..].starts_with("}}");
         if twice { out.push_str(&rest[i..i + 1]); rest = &rest[i + 2..]; continue }
         let end = i + rest[i..].strip_prefix('{')?.find('}')? + 1;
-        let name = rest[i + 1..end].trim();
-        let name = name.strip_suffix(':').unwrap_or(name).trim();
+        let name = rest[i + 1..end].trim_end();
+        // rustc allows white space only after a name, and no sign before a number.
+        let bare = name.trim_start();
+        if bare.starts_with('+') || bare.len() < name.len() && bare != ":" { return None }
+        let name = bare.strip_suffix(':').unwrap_or(bare).trim_end();
         let k = if name.is_empty() { next += 1; next - 1 } else if let Ok(k) = name.parse() { k } else { args.iter().position(|a| a.0.as_deref() == Some(name))? };
         out += args.get(k)?.1.as_ref()?;
         used[k] = true;
@@ -67,8 +116,10 @@ impl Expander<'_> {
     }
     /// The name of the program, which it has from its file, and the modules.
     fn module_path(&self) -> String {
-        let name = std::path::Path::new(self.root).file_stem().map_or("main".into(), |n| n.to_string_lossy().replace('-', "_"));
-        std::iter::once(&*name).chain(self.module.iter().map(|m| m.split(crate::modules::BLOCK).next().unwrap_or(m))).collect::<Vec<_>>().join("::")
+        let told = self.outside.cargo.iter().find(|v| &*v.0 == "CARGO_CRATE_NAME").map(|v| v.1.to_string());
+        let name = told.unwrap_or_else(|| std::path::Path::new(self.root).file_stem().map_or("main".into(), |n| n.to_string_lossy().replace('-', "_")));
+        let own = self.root_module().is_empty().then_some(&*name);
+        own.into_iter().chain(self.module.iter().map(|m| m.split(CRATE).next().unwrap_or(m)).map(|m| m.split(crate::modules::BLOCK).next().unwrap_or(m))).collect::<Vec<_>>().join("::")
     }
     /// The one text that a macro gets.
     fn only_text(&mut self, args: &[Tree]) -> Res<String> {
@@ -88,6 +139,8 @@ impl Expander<'_> {
     fn variable(&mut self, name: &[Tree]) -> Res<(String, Option<String>)> {
         let name = self.only_text(name)?;
         self.told.outside = true;
+        if let Some((_, v)) = self.cargo.iter().find(|c| *c.0 == *name) { return Ok((name, Some(v.to_string()))) }
+        if !self.cargo.is_empty() && (name.starts_with("CARGO") || name == "OUT_DIR") { return Err(format!("unsupported: the variable `{name}` of cargo; these are known: {}", self.cargo.iter().map(|c| format!("`{}`", c.0)).collect::<Vec<_>>().join(", "))) }
         let value = self.outside.variable(&name).map_err(|_| format!("the environment variable `{name}` is not valid Unicode"))?;
         Ok((name, value))
     }
@@ -201,8 +254,10 @@ impl Expander<'_> {
         let format = match alone(&format) {
             Some(t) if t.kind == T::Str && !t.text.starts_with('b') => format[0].clone(),
             _ if matches!(call_at(&format, 0), Some((n, _)) if n == format.len()) => {
-                let text = self.concat(&format, true)?;
-                Tree { kids: Rc::from([]), ..Tree { kind: T::Str, text: format!("{text:?}").into(), frag: None, ..site.clone() } }
+                let text = format!("{:?}", self.concat(&format, true)?);
+                // Names that are given here are no variables.
+                if takes_others(&text, &list.iter().filter_map(|l| l.0.as_ref().map(|n| &*n.text)).collect::<Vec<_>>()) { return Err("unsupported: a name in braces in text made by a macro; write the text out".into()) }
+                Tree { kids: Rc::from([]), ..Tree { kind: T::Str, text: text.into(), frag: None, ..site.clone() } }
             }
             _ => return Err("the first argument must be a string literal".into()),
         };
@@ -274,8 +329,7 @@ fn append(ts: &[Tree], out: &mut String) -> Res<()> {
         if i > 0 && !tight(&ts[i - 1], t) { out.push(' ') }
         if t.from == From::Doc { return Err("unsupported: a doc comment shown as text".into()) }
         if t.text.contains('\n') { return Err("unsupported: more than one line shown as text".into()) }
-        if t.from == From::Dollar { out.push('$') }
-        out.push_str(&t.text);
+        out.push_str(if t.from == From::Dollar { "$crate" } else { &t.text });
         let padded = t.kind == T::LBrace && t.wide;
         if padded { out.push(' ') }
         append(&t.kids, out)?;

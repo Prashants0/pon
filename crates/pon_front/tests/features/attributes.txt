@@ -24,6 +24,7 @@ ok | #[doc(hidden)] fn f() {} fn main() { println!("m"); }
 rust unsupported | #[doc(alias = "x")] fn f() {} fn main() { println!("m"); }
 ok | #[non_exhaustive] enum E { A, B } fn main() { let e = E::A; match e { E::A => println!("a"), E::B => {} } }
 ok | #[non_exhaustive] struct S { a: i32 } fn main() { let S { a } = S { a: 1 }; println!("{a}"); }
+ok | enum E { #[non_exhaustive] A(i32), #[non_exhaustive] B { x: i32 }, #[non_exhaustive] #[doc(hidden)] C } fn main() { for e in [E::A(1), E::B { x: 2 }, E::C] { match e { E::A(x) => println!("{x}"), E::B { x } => println!("{x}"), E::C => println!("c") } } }
 bad-attribute | #[non_exhaustive] fn f() {} fn main() { println!("m"); }
 unsupported | #[non_exhaustive(x)] struct S; fn main() { println!("m"); }
 ok | #[deprecated] fn f() {} fn main() { f(); println!("m"); }

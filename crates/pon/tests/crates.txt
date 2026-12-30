@@ -1,0 +1,585 @@
+//### a function, a type with a private field and a constant of another crate
+//## app: dep
+use dep::{Point, N};
+fn main() { let p = Point::new(3, 4); println!("{} {} {}", dep::twice(2), p.sum() + p.x, N); }
+//## dep
+pub const N: usize = 7;
+pub fn twice(x: i32) -> i32 { x * 2 }
+pub struct Point { pub x: i32, y: i32 }
+impl Point { pub fn new(x: i32, y: i32) -> Point { Point { x, y } } pub fn sum(&self) -> i32 { self.x + self.y } }
+//### `crate` and `super` stay in the crate that they stand in
+//## app: dep
+fn name() -> &'static str { "app" }
+mod inner { pub fn name() -> &'static str { crate::name() } pub fn outer() -> &'static str { super::name() } }
+fn main() { println!("{} {} {}", inner::name(), inner::outer(), dep::inner::all()); }
+//## dep
+fn name() -> &'static str { "dep" }
+pub mod inner { pub fn all() -> String { format!("{} {}", crate::name(), super::name()) } }
+//### no way out of a crate with `super`
+//## app: dep
+fn main() { println!("{}", dep::f()); }
+//## dep
+pub fn f() -> i32 { super::main(); 1 }
+//### `crate` does not find what is in the program
+//## app: dep
+fn helper() -> i32 { 1 }
+fn main() { println!("{}", dep::f() + helper()); }
+//## dep
+pub fn f() -> i32 { crate::helper() }
+//### something private
+//## app: dep
+fn main() { println!("{}", dep::f()); }
+//## dep
+fn f() -> i32 { 1 }
+//### `pub(crate)` ends at the crate
+//## app: dep
+fn main() { println!("{}", dep::f()); }
+//## dep
+pub(crate) fn f() -> i32 { 1 }
+pub fn g() -> i32 { f() }
+//### `pub(crate)` on a method
+//## app: dep
+fn main() { println!("{}", dep::S.f()); }
+//## dep
+pub struct S;
+impl S { pub(crate) fn f(&self) -> i32 { 1 } pub fn g(&self) -> i32 { self.f() } }
+//### `pub(crate)` on a field
+//## app: dep
+fn main() { println!("{}", dep::new().x); }
+//## dep
+pub struct S { pub(crate) x: i32 }
+pub fn new() -> S { S { x: 1 } }
+pub fn get(s: &S) -> i32 { s.x }
+//### `pub(crate)` on the field of a tuple struct
+//## app: dep
+fn main() { let s = dep::S(1); println!("{}", dep::get(&s)); }
+//## dep
+pub struct S(pub(crate) i32);
+pub fn get(s: &S) -> i32 { s.0 }
+//### a private field in another crate, in a module there
+//## app: dep
+fn main() { let s = dep::m::new(); println!("{}", s.x); }
+//## dep
+pub mod m { pub struct S { x: i32 } pub fn new() -> S { S { x: 1 } } pub fn get(s: &S) -> i32 { s.x } }
+//### `pub(crate)` inside of the program itself
+//## app: dep
+mod a { pub struct S(pub(crate) i32); impl S { pub(crate) fn f(&self) -> i32 { self.0 } } pub struct T { pub(crate) y: i32 } }
+fn main() { let t = a::T { y: 2 }; println!("{}", a::S(1).f() + t.y + dep::one()); }
+//## dep
+pub fn one() -> i32 { 1 }
+//### a chain, and only what a crate depends on has a name there
+//## app: a
+fn main() { println!("{}", a::f()); }
+//## a: b
+pub fn f() -> i32 { b::g() + 1 }
+//## b
+pub fn g() -> i32 { 10 }
+//### a dependency of a dependency is not known
+//## app: a
+fn main() { println!("{}", a::f() + b::g()); }
+//## a: b
+pub fn f() -> i32 { b::g() + 1 }
+//## b
+pub fn g() -> i32 { 10 }
+//### a type that comes through another crate is the same one
+//## app: a, b
+fn main() { let x: b::T = a::make(); println!("{}", b::show(&x)); }
+//## a: b
+pub fn make() -> b::T { b::T { v: 5 } }
+//## b
+pub struct T { pub v: i32 }
+pub fn show(t: &T) -> i32 { t.v }
+//### passed on with `pub use`
+//## app: a
+use a::{b::g, T};
+fn main() { println!("{} {}", g(), T { v: 3 }.v); }
+//## a: b
+pub use b;
+pub use b::T;
+//## b
+pub struct T { pub v: i32 }
+pub fn g() -> i32 { 10 }
+//### passed on with a `*`
+//## app: a
+use a::*;
+fn main() { println!("{}", g()); }
+//## a: b
+pub use b::*;
+//## b
+pub fn g() -> i32 { 10 }
+fn h() -> i32 { 10 }
+//### two crates with items of one name
+//## app: a, b
+fn f() -> i32 { 1 }
+struct S(i32);
+fn main() { println!("{} {} {} {}", f(), a::f(), b::f(), S(1).0 + a::S(2).0 + b::S(3).0); }
+//## a
+pub fn f() -> i32 { 2 }
+pub struct S(pub i32);
+//## b
+pub fn f() -> i32 { 3 }
+pub struct S(pub i32);
+//### another name for a crate
+//## app: x = dep
+use x::f;
+fn main() { println!("{}", f() + x::f() + ::x::f()); }
+//## dep
+pub fn f() -> i32 { 3 }
+//### only the other name is known
+//## app: x = dep
+fn main() { println!("{}", dep::f()); }
+//## dep
+pub fn f() -> i32 { 3 }
+//### stricter: `::dep` leads there, also where a module has that name
+//## app: dep
+mod a { pub mod dep { pub fn f() -> i32 { 1 } } pub fn g() -> i32 { dep::f() * 10 + ::dep::f() } }
+fn main() { println!("{}", a::g()); }
+//## dep
+pub fn f() -> i32 { 2 }
+//### `::` is not for a module
+//## app: dep
+mod m { pub fn f() -> i32 { 1 } }
+fn main() { println!("{}", ::m::f() + dep::f()); }
+//## dep
+pub fn f() -> i32 { 2 }
+//### `::dep` in a `use`
+//## app: dep
+use ::dep::f;
+use ::dep as d;
+fn main() { println!("{}", f() + d::f()); }
+//## dep
+pub fn f() -> i32 { 2 }
+//### a crate is no value
+//## app: dep
+fn main() { let _ = dep; }
+//## dep
+pub fn f() -> i32 { 2 }
+//### nothing of this name in a crate
+//## app: dep
+use dep::nothing;
+fn main() { nothing(); }
+//## dep
+pub fn f() -> i32 { 2 }
+//### `main` in a library is a function like others
+//## app: dep
+fn main() { dep::main(); }
+//## dep
+pub fn main() { println!("in dep"); }
+//### a trait of another crate, with a method for a type of the program
+//## app: dep
+use dep::Area;
+struct Sq(i32);
+impl Area for Sq { fn area(&self) -> i32 { self.0 * self.0 } }
+fn main() { println!("{} {}", Sq(3).area(), dep::total(&[&Sq(1), &Sq(2)])); }
+//## dep
+pub trait Area { fn area(&self) -> i32; fn twice(&self) -> i32 { self.area() * 2 } }
+pub fn total(all: &[&dyn Area]) -> i32 { all.iter().map(|a| a.twice()).sum() }
+//### the trait must be brought in
+//## app: dep
+fn main() { println!("{}", 3.double()); }
+//## dep
+pub trait Double { fn double(&self) -> i32; }
+impl Double for i32 { fn double(&self) -> i32 { self * 2 } }
+//### generic functions and types of another crate
+//## app: dep
+use dep::{Stack, largest};
+#[derive(Debug, Clone, PartialEq)] struct Own(i32);
+fn main() { let mut s = Stack::new(); s.push(Own(1)); s.push(Own(2)); println!("{:?} {} {:?}", s.pop(), s.len(), largest(&[3, 9, 4])); }
+//## dep
+pub struct Stack<T> { items: Vec<T> }
+impl<T: Clone> Stack<T> { pub fn new() -> Self { Stack { items: Vec::new() } } pub fn push(&mut self, t: T) { self.items.push(t) } pub fn pop(&mut self) -> Option<T> { self.items.pop() } pub fn len(&self) -> usize { self.items.len() } }
+pub fn largest<T: PartialOrd + Copy>(of: &[T]) -> Option<T> { let mut it = of.iter(); let mut m = *it.next()?; for x in it { if *x > m { m = *x } } Some(m) }
+//### a constant as the length of an array
+//## app: dep
+const M: usize = dep::N + 1;
+fn main() { let a = [1u8; dep::N]; let b: [u8; M] = [2; M]; println!("{} {} {}", a.len(), b.len(), dep::ALL.len()); }
+//## dep
+pub const N: usize = inner::K * 2;
+mod inner { pub const K: usize = 2; }
+pub static ALL: [i32; N] = [0; N];
+//### a module of the program with the name of what a library calls its own
+//## app: dep
+mod dep2 { pub fn f() -> i32 { 1 } }
+fn main() { println!("{}", dep2::f() + dep::f()); }
+//## dep
+mod dep2 { pub fn f() -> i32 { 5 } }
+pub fn f() -> i32 { dep2::f() }
+//### an enum with all of its variants
+//## app: dep
+use dep::Color::{self, *};
+fn name(c: Color) -> &'static str { match c { Red => "red", Green => "green", Other(_) => "other" } }
+fn main() { println!("{} {} {}", name(Red), name(Color::Green), name(dep::Color::Other(3))); }
+//## dep
+pub enum Color { Red, Green, Other(u8) }
+//### no trait of another crate for a type of another crate
+//## app: dep
+use dep::{T, S};
+impl T for S { }
+fn main() { }
+//## dep
+pub trait T { }
+pub struct S;
+//### no trait of another crate for a type of the library
+//## app: dep
+impl dep::T for i32 { }
+fn main() { }
+//## dep
+pub trait T { }
+//### no trait of the library for a type of another crate
+//## app: dep
+impl Clone for dep::S { fn clone(&self) -> dep::S { dep::S } }
+fn main() { }
+//## dep
+pub struct S;
+//### no `Display` either
+//## app: dep
+use std::fmt;
+impl fmt::Display for dep::S { fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result { f.write_str("S") } }
+fn main() { println!("{}", dep::S); }
+//## dep
+pub struct S;
+//### an own trait for a type of another crate
+//## app: dep
+trait Own { fn own(&self) -> i32; }
+impl Own for dep::S { fn own(&self) -> i32 { self.0 } }
+impl Own for Vec<dep::S> { fn own(&self) -> i32 { self.iter().map(|s| s.own()).sum() } }
+fn main() { println!("{} {}", dep::S(4).own(), vec![dep::S(1), dep::S(2)].own()); }
+//## dep
+pub struct S(pub i32);
+//### a trait of another crate with an own type as its argument
+//## app: dep
+struct Own(i32);
+impl From<Own> for dep::S { fn from(o: Own) -> dep::S { dep::S(o.0) } }
+impl dep::T<Own> for i32 { fn t(&self, o: Own) -> i32 { *self + o.0 } }
+fn main() { let s: dep::S = Own(3).into(); println!("{} {}", s.0, dep::T::t(&4, Own(5))); }
+//## dep
+pub struct S(pub i32);
+pub trait T<A> { fn t(&self, a: A) -> i32; }
+//### an own type only inside of another one
+//## app: dep
+struct Own;
+impl dep::T for Vec<Own> { }
+fn main() { }
+//## dep
+pub trait T { }
+//### behind a reference and in a `Box` it is still an own type
+//## app: dep
+struct Own; struct More;
+impl dep::T for &Own { }
+impl dep::T for Box<More> { }
+fn main() { println!("{} {}", dep::n(&&Own), dep::n(&Box::new(More))); }
+//## dep
+pub trait T { fn n(&self) -> i32 { 7 } }
+pub fn n<A: T>(a: &A) -> i32 { a.n() }
+//### a trait of another crate for every type
+//## app: dep
+impl<A> dep::T for A { }
+fn main() { }
+//## dep
+pub trait T { }
+//### a type parameter before the own type
+//## app: dep
+struct Own;
+impl<A> dep::T<Own> for A { }
+fn main() { }
+//## dep
+pub trait T<X> { }
+//### a type parameter after the own type
+//## app: dep
+struct Own;
+impl<A> dep::T<A> for Own { }
+fn main() { println!("{}", dep::n::<i32, Own>(&Own)); }
+//## dep
+pub trait T<X> { fn n(&self) -> i32 { 3 } }
+pub fn n<X, A: T<X>>(a: &A) -> i32 { a.n() }
+//### an own generic type
+//## app: dep
+struct Own<A>(A);
+impl<A> dep::T for Own<A> { }
+fn main() { println!("{}", dep::T::n(&Own(1))); }
+//## dep
+pub trait T { fn n(&self) -> i32 { 3 } }
+//### no functions for a type of another crate
+//## app: dep
+impl dep::S { fn more(&self) -> i32 { 1 } }
+fn main() { println!("{}", dep::S.more()); }
+//## dep
+pub struct S;
+//### no functions for it behind an alias either
+//## app: dep
+type S = dep::S;
+impl S { fn more(&self) -> i32 { 1 } }
+fn main() { println!("{}", dep::S.more()); }
+//## dep
+pub struct S;
+//### the same trait for the same type in two crates
+//## app: dep
+struct Own;
+impl dep::T for Own { }
+fn main() { println!("{}", dep::n(&Own)); }
+//## dep
+pub trait T { fn n(&self) -> i32 { 1 } }
+impl<A> T for A { }
+pub fn n<A: T>(a: &A) -> i32 { a.n() }
+//### an own trait for all with a trait of another crate, and for a type there that does not have it
+//## app: dep
+trait Own { fn own(&self) -> i32; }
+impl<A: dep::T> Own for A { fn own(&self) -> i32 { 1 } }
+impl Own for dep::S { fn own(&self) -> i32 { 2 } }
+fn main() { println!("{}", dep::S.own()); }
+//## dep
+pub trait T { }
+pub struct S;
+//### the same with an own type
+//## app: dep
+struct Mine;
+trait Own { fn own(&self) -> i32; }
+impl<A: dep::T> Own for A { fn own(&self) -> i32 { 1 } }
+impl Own for Mine { fn own(&self) -> i32 { 2 } }
+fn main() { println!("{}", Mine.own()); }
+//## dep
+pub trait T { }
+//### `#[non_exhaustive]` on an enum of another crate
+//## app: dep
+fn main() { println!("{}", match dep::A { dep::E::A => 1, dep::E::B => 2 }); }
+//## dep
+#[non_exhaustive] pub enum E { A, B }
+pub use E::A;
+//### `#[non_exhaustive]` on a struct of another crate
+//## app: dep
+fn main() { println!("{}", dep::S { x: 1 }.x); }
+//## dep
+#[non_exhaustive] pub struct S { pub x: i32 }
+//### a method of a trait and one of the type itself with the same name
+//## app: dep
+trait Loud { fn name(&self) -> &'static str { "loud" } }
+impl Loud for dep::S { }
+fn main() { println!("{} {}", dep::S.name(), Loud::name(&dep::S)); }
+//## dep
+pub struct S;
+impl S { pub fn name(&self) -> &'static str { "own" } }
+//### a private method of another crate hides no method of a trait
+//## app: dep
+trait Loud { fn name(&self) -> &'static str { "loud" } }
+impl Loud for dep::S { }
+fn main() { println!("{}", dep::S.name()); }
+//## dep
+pub struct S;
+impl S { #[allow(dead_code)] fn name(&self) -> &'static str { "own" } }
+//### a private type in what a library gives
+//## app: dep
+fn main() { let x = dep::make(); println!("{}", dep::read(&x)); }
+//## dep
+mod hidden { pub struct T(pub i32); }
+pub fn make() -> hidden::T { hidden::T(3) }
+pub fn read(t: &hidden::T) -> i32 { t.0 }
+//### the same dependency with a circle of `use`
+//## app: dep
+pub use dep::*;
+pub mod m { pub use super::*; pub fn own() -> i32 { f() } }
+fn main() { println!("{}", m::own() + m::f()); }
+//## dep
+pub fn f() -> i32 { 4 }
+//### a name of the program hides that of a crate
+//## app: dep
+mod dep { pub fn f() -> i32 { 1 } }
+fn main() { println!("{}", dep::f()); }
+//## dep
+pub fn f() -> i32 { 2 }
+//### what a `*` brings and a crate have one name
+//## app: dep, b
+use b::*;
+use dep::f;
+fn main() { println!("{}", f()); }
+//## dep
+pub fn f() -> i32 { 2 }
+//## b
+pub mod dep { pub fn f() -> i32 { 1 } }
+//### a static with a changing inside
+//## app: dep
+use std::sync::atomic::Ordering;
+fn main() { dep::add(); dep::add(); dep::COUNT.fetch_add(5, Ordering::Relaxed); println!("{}", dep::get()); }
+//## dep
+use std::sync::atomic::{AtomicU32, Ordering};
+pub static COUNT: AtomicU32 = AtomicU32::new(0);
+pub fn add() { COUNT.fetch_add(1, Ordering::Relaxed); }
+pub fn get() -> u32 { COUNT.load(Ordering::Relaxed) }
+//### `Debug` of a type of another crate
+//## app: dep
+#[derive(Debug, Clone, PartialEq, Default)] struct P { d: dep::D, n: i32 }
+fn main() { let p = P::default(); println!("{:?} {}", p.clone(), p == P { d: dep::D(1), n: 0 }); }
+//## dep
+#[derive(Debug, Clone, PartialEq, Default)] pub struct D(pub i32);
+//### `#[non_exhaustive]` on a variant of another crate
+//## app: dep
+fn main() { println!("{}", match dep::E::A(1) { dep::E::A(x) => x }); }
+//## dep
+pub enum E { #[non_exhaustive] A(i32) }
+//### `#[non_exhaustive]` in the program itself
+//## app: dep
+mod m { #[non_exhaustive] pub enum E { A, B } }
+fn main() { println!("{}", match m::E::A { m::E::A => dep::f(), m::E::B => 2 }); }
+//## dep
+pub fn f() -> i32 { 1 }
+//### functions for an own type in another module of the library
+//## app: dep
+fn main() { println!("{}", dep::S(3).twice()); }
+//## dep
+pub struct S(pub i32);
+mod more { impl super::S { pub fn twice(&self) -> i32 { self.0 * 2 } } }
+//### a trait of a library for its own types, and of the library of Rust
+//## app: dep
+use dep::Show;
+fn main() { println!("{} {} {}", dep::S(3), dep::S(4).show(), 5.show()); }
+//## dep
+use std::fmt;
+pub struct S(pub i32);
+pub trait Show { fn show(&self) -> String; }
+impl<T: fmt::Display> Show for T { fn show(&self) -> String { format!("<{self}>") } }
+impl fmt::Display for S { fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result { write!(f, "S{}", self.0) } }
+//### a macro of another crate, with its path, with a `use` and with `::`
+//## app: dep
+use dep::twice;
+mod m { use ::dep::sum as add; pub fn f() -> i32 { add!(1, 2, 3) } }
+fn main() { println!("{} {} {} {}", twice!(4), dep::twice!(5), ::dep::twice!(6), m::f()); }
+//## dep
+#[macro_export] macro_rules! twice { ($x:expr) => { $x * 2 } }
+mod inner { #[macro_export] macro_rules! sum { ($($x:expr),*) => { 0 $(+ $x)* } } }
+//### `$crate` is the crate that the macro stands in
+//## app: dep
+fn name() -> &'static str { "app" }
+pub mod a { pub fn name() -> &'static str { "app a" } }
+macro_rules! own { () => { $crate::name() } }
+fn main() { println!("{} {} {} {}", dep::name!(), own!(), dep::deep!(), dep::P::here()); println!("{}", dep::text!()); }
+//## dep
+pub fn name() -> &'static str { "dep" }
+pub mod a { pub fn name() -> &'static str { "dep a" } }
+pub struct P;
+#[macro_export] macro_rules! name { () => { $crate::name() } }
+impl P { pub fn here() -> &'static str { name!() } }
+#[macro_export] macro_rules! deep { () => { { use $crate::a::name; let p: $crate::P = $crate::P; let _ = p; name() } } }
+#[macro_export] macro_rules! text { () => { stringify!($crate::a::name()) } }
+//### stricter: a macro with `#[macro_export]` is called above its definition
+//## app: dep
+fn main() { println!("{}", dep::f()); }
+//## dep
+pub fn f() -> i32 { one!() }
+#[macro_export] macro_rules! one { () => { 1 } }
+//### `::` before a module is not for its macros
+//## app: dep
+mod m { macro_rules! one { () => { 1 } } pub(crate) use one; }
+fn main() { println!("{}", ::m::one!() + dep::f()); }
+//## dep
+pub fn f() -> i32 { 1 }
+//### stricter: a path of a macro through a `use` of a crate
+//## app: dep
+fn main() { println!("{}", dep::far!(4)); }
+//## dep: third
+#[macro_export] macro_rules! far { ($x:expr) => { $crate::third::far!($x) } }
+pub use third;
+//## third
+#[macro_export] macro_rules! far { ($x:expr) => { $x + $crate::MORE } }
+pub const MORE: i32 = 100;
+//### a macro that calls another one of its crate, and one of a third crate
+//## app: dep
+fn main() { println!("{} {} {}", dep::outer!(3), dep::far!(4), dep::FAR); }
+//## dep: third
+#[macro_export] macro_rules! inner { ($x:expr) => { $x + $crate::ONE } }
+#[macro_export] macro_rules! outer { ($x:expr) => { $crate::inner!($x) * 10 } }
+#[macro_export] macro_rules! far { ($x:expr) => { $crate::again!($x) } }
+pub const ONE: i32 = 1;
+pub const FAR: i32 = ::third::far!(5);
+pub use third::far as again;
+//## third
+#[macro_export] macro_rules! far { ($x:expr) => { $x + $crate::MORE } }
+pub const MORE: i32 = 100;
+//### a macro passed on by another crate
+//## app: dep
+use dep::far;
+fn main() { println!("{} {}", far!(4), dep::again!(5)); }
+//## dep: third
+pub use third::far;
+pub use third::far as again;
+//## third
+#[macro_export] macro_rules! far { ($x:expr) => { $x + $crate::MORE } }
+pub const MORE: i32 = 100;
+//### a macro that is not exported stays in its crate
+//## app: dep
+fn main() { println!("{}", dep::twice!(4)); }
+//## dep
+macro_rules! twice { ($x:expr) => { $x * 2 } }
+pub fn f() -> i32 { twice!(2) }
+//### nor does one with `pub(crate) use`
+//## app: dep
+fn main() { println!("{}", dep::twice!(4)); }
+//## dep
+macro_rules! twice { ($x:expr) => { $x * 2 } }
+pub(crate) use twice;
+pub fn f() -> i32 { crate::twice!(2) }
+//### a macro of another crate is not known without a path
+//## app: dep
+fn main() { println!("{}", twice!(4) + dep::f()); }
+//## dep
+#[macro_export] macro_rules! twice { ($x:expr) => { $x * 2 } }
+pub fn f() -> i32 { twice!(2) }
+//### what a macro names with `$crate` must be public
+//## app: dep
+fn main() { println!("{}", dep::m!()); }
+//## dep
+fn secret() -> i32 { 3 }
+#[macro_export] macro_rules! m { () => { $crate::secret() } }
+pub fn f() -> i32 { m!() }
+//### both crates have a macro of this name, and items made by macros
+//## app: dep
+macro_rules! make { ($n:ident) => { pub fn $n() -> &'static str { concat!("app ", stringify!($n)) } } }
+make!(a);
+dep::make!(b);
+mod inner { dep::make!(c); make!(d); }
+fn main() { println!("{} {} {} {} {}", a(), b(), inner::c(), inner::d(), dep::e()); }
+//## dep
+#[macro_export] macro_rules! make { ($n:ident) => { pub fn $n() -> &'static str { concat!("dep ", stringify!($n)) } } }
+make!(e);
+//### `module_path!()` begins with the crate that it stands in
+//## app: dep
+fn main() { println!("{} {} {}", module_path!(), dep::a::here(), dep::path!()); }
+//## dep
+pub mod a { pub fn here() -> &'static str { module_path!() } }
+#[macro_export] macro_rules! path { () => { module_path!() } }
+//### a macro defines a type and an `impl` with `$crate`
+//## app: dep
+dep::shape!(Circle, 3);
+fn main() { let c = Circle { n: 2 }; println!("{} {:?}", dep::Area::area(&c), c); }
+//## dep
+pub trait Area { fn area(&self) -> i32; }
+#[macro_export] macro_rules! shape { ($n:ident, $k:expr) => { #[derive(Debug, Clone)] pub struct $n { n: i32 } impl $crate::Area for $n { fn area(&self) -> i32 { self.n * $k } } } }
+//### a macro makes a macro that has `$crate` in it
+//## app: dep
+dep::maker!(mine);
+fn main() { println!("{}", mine!()); }
+//## dep
+pub fn f() -> i32 { 9 }
+#[macro_export] macro_rules! maker { ($n:ident) => { macro_rules! $n { () => { $crate::f() } } } }
+//### stricter: a module has the name of the crate, so the path with it is not clear for macros
+//## app: dep
+mod a { pub mod dep { pub fn f() -> i32 { 1 } } pub fn g() -> i32 { ::dep::m!() + dep::f() } }
+fn main() { println!("{}", a::g()); }
+//## dep
+#[macro_export] macro_rules! m { () => { 5 } }
+//### stricter: `*` does not bring macros
+//## app: dep
+use dep::*;
+fn main() { println!("{}", m!()); }
+//## dep
+#[macro_export] macro_rules! m { () => { 5 } }
+//### a macro may not be exported twice
+//## app: dep
+fn main() { println!("{}", dep::m!()); }
+//## dep
+#[macro_export] macro_rules! m { () => { 5 } }
+mod a { #[macro_export] macro_rules! m { () => { 6 } } }
+//### a macro of the crate hides nothing in the other: both have one with another meaning at the same path
+//## app: dep
+pub mod a { macro_rules! m { () => { "app" } } pub(crate) use m; }
+fn main() { println!("{} {}", a::m!(), dep::a::m!()); }
+//## dep
+pub mod a { #[macro_export] macro_rules! dep_m { () => { "dep" } } pub use dep_m as m; }

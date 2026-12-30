@@ -149,7 +149,7 @@ impl Daemon {
         let Kept { engine, disk, made } = self.files.of(&path);
         engine.outside = proto::outside(&mut req, Some(base.clone()));
         disk.begin();
-        let step = exec::execute(engine, &req, source, &mut Stands { file: &req.file, base, files: disk, made, helps: true }, read, None);
+        let step = exec::execute(engine, &req, source, &mut Stands { file: &req.file, base, files: disk, made, crates: &req.crates, helps: true }, read, None);
         disk.end();
         BUSY.store(0, Relaxed);
         match step {

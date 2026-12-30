@@ -254,10 +254,10 @@ pub const NOTHING: &str = "{}";
 #[derive(Clone, PartialEq, Debug)]
 pub struct Import { pub name: Box<str>, pub at: (u32, u32), pub path: Box<str>, pub itself: bool }
 
-/// Read what follows `use`, up to the `;`. Gives None after an error.
-pub fn import(lx: &mut Lexer, diags: &mut Vec<Diag>) -> Option<Vec<Import>> {
+/// Read what follows `use`, up to the `;`. Gives None after an error. `crates`: can there be others than the library?
+pub fn import(lx: &mut Lexer, diags: &mut Vec<Diag>, crates: bool) -> Option<Vec<Import>> {
     let mut found = vec![];
-    // `::name` is only the name of a crate, and the library is the only one.
+    // `::name` is only the name of a crate.
     let of_crate = lx.tok == T::PathSep;
     if of_crate { lx.next() }
     tree(lx, diags, "", &mut found, 0)?;
@@ -277,7 +277,8 @@ pub fn import(lx: &mut Lexer, diags: &mut Vec<Diag>) -> Option<Vec<Import>> {
             i.path = join("core", rest).into();
         }
         let Some(path) = Some(&*i.path).filter(|p| in_library(p)) else {
-            if of_crate {
+            if of_crate && crates && !matches!(i.path.split("::").next(), None | Some("" | "crate" | "self" | "super")) { i.path = format!("::{}", i.path).into() }
+            else if of_crate {
                 let name = i.path.split("::").next().filter(|n| !n.is_empty()).unwrap_or("*");
                 diags.push(diag("unknown-path", i.at.0, i.at.1, format!("after `::` must stand the name of a crate, and `{name}` is none")));
                 return None;

@@ -316,7 +316,7 @@ impl<'a> Codec<'a> for Name {
     fn dec(d: &mut Dec<'a>) -> Result<Self, PreErr> { Ok(Name { name: Codec::dec(d)?, space: Codec::dec(d)?, is: Codec::dec(d)?, seen: Codec::dec(d)?, star: Codec::dec(d)?, vague: Codec::dec(d)?, late: false, by: crate::modules::NOBODY }) }
 }
 codec_struct!(Module { path, up, at, names });
-codec_struct!(Modules { list, blocks, homes, inside, hidden, order, unclear, index, whole });
+codec_struct!(Modules { list, blocks, homes, inside, hidden, order, unclear, crates, index, whole });
 // Without it, names are found more slowly.
 impl<'a> Codec<'a> for crate::modules::Index {
     fn enc(&self, _: &mut Enc) {}
