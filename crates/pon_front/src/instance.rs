@@ -12,9 +12,13 @@ use std::sync::{Arc, MutexGuard, OnceLock, atomic::{AtomicU8, AtomicUsize, Order
 /// Numbers from here on belong to the items of `std.pon`, and those from `MADE` on to functions
 /// that are made when something needs them.
 pub const STD: u32 = 1 << 30;
+/// Optional `std::net` symbols, loaded lazily only when a program names `std::net`.
+pub const NET: u32 = 1 << 27;
+const _: () = assert!(NET & (crate::pre::REF_TAG | crate::pre::REF_MUT_TAG) == 0);
 pub const MADE: u32 = 1 << 31;
 pub const NOBODY: SymId = SymId(u32::MAX);
 pub fn is_std(sym: SymId) -> bool { sym.0 & (STD | MADE) == STD }
+pub fn is_net(sym: SymId) -> bool { sym.0 & (STD | NET | MADE) == (STD | NET) }
 pub fn is_made(sym: SymId) -> bool { sym.0 >= MADE }
 
 /// What a function is made from. The types in it are closed, and those of the library have `::`
@@ -258,6 +262,15 @@ impl Sigs {
     pub(crate) fn keep_fits(&self, of: SymId, fits: bool) { self.table().fits.insert(of, fits); }
     /// The plan of a function that may not be checked yet. None if there is something wrong with it.
     pub(crate) fn plan(&self, of: SymId) -> Option<Arc<Plan>> {
+        if is_net(of) {
+            let ns = &net_std().sigs;
+            let known = ns.table().plans.get(&of).cloned();
+            if known.is_some() { return known }
+            let found = self.template(of)?;
+            let plan = Arc::new(found.ok()?);
+            ns.table().plans.insert(of, plan.clone());
+            return Some(plan);
+        }
         if is_std(of) && let Some(p) = crate::pre::get() {
             return p.plan((of.0 - STD) as usize);
         }
@@ -301,6 +314,7 @@ impl Sigs {
         self.lookup(name).or_else(|| if crate::names::is_prelude(name) { std_item(name) } else { None })
     }
     pub(crate) fn signature(&self, sym: SymId) -> Option<&Sig> {
+        if is_net(sym) { return net_std().sigs.own(SymId(sym.0 - (STD | NET))) }
         if is_std(sym) {
             if let Some(p) = crate::pre::get() { return p.sig((sym.0 - STD) as usize) }
             return std().sigs.own(SymId(sym.0 - STD));
@@ -383,8 +397,85 @@ fn std() -> &'static Std {
         }
     }
 }
-const LINUX_ARCH_ARM64: &str = "fn sys_stat_mode_off() -> usize { 16 }\nfn sys_o_dir_nofollow() -> i32 { 0x8c000 }\nfn sys_nr_newfstatat() -> i64 { 79 }\nfn sys_nr_fstat() -> i64 { 80 }\n";
-const LINUX_ARCH_X64: &str = "fn sys_stat_mode_off() -> usize { 24 }\nfn sys_o_dir_nofollow() -> i32 { 0xb0000 }\nfn sys_nr_newfstatat() -> i64 { 262 }\nfn sys_nr_fstat() -> i64 { 5 }\n";
+struct NetStd { sigs: Sigs, impls: Impls }
+// Plans refer to target-specific standard library symbols. The daemon can
+// switch targets between requests, so each target must own its plans.
+fn net_cache() -> &'static OnceLock<NetStd> {
+    static NET: [OnceLock<NetStd>; 5] = [const { OnceLock::new() }; 5];
+    &NET[target_platform() as usize]
+}
+fn build_net_live() -> NetStd {
+    let platform = match target_platform() {
+        Platform::LinuxArm64 | Platform::LinuxX64 | Platform::WinX64 => ("crates/pon_front/src/sys_linux_net.pon", include_str!("sys_linux_net.pon")),
+        Platform::MacArm64 | Platform::MacX64 => ("crates/pon_front/src/sys_darwin_net.pon", include_str!("sys_darwin_net.pon")),
+    };
+    let files = [
+        platform,
+        ("crates/pon_front/src/sys_net.pon", include_str!("sys_net.pon")),
+        ("crates/pon_front/src/net.pon", include_str!("net.pon")),
+    ];
+    let items = scan_files(&files).unwrap_or_else(|e| panic!("net library scan failed:\n{}", e.join("\n")));
+    let mut sigs = Sigs::for_library();
+    for (i, _, _) in items {
+        let s = sigs.intern(&i.name);
+        sigs.set(s, Some(i.sig));
+    }
+    let look_any = |n: &str| -> Option<(SymId, &Sig)> {
+        let n = n.strip_prefix("::").unwrap_or(n);
+        if let Some((s, sig)) = sigs.lookup(n) { return Some((SymId(s.0 | STD | NET), sig)); }
+        std_item_core(n)
+    };
+    let mut all = Impls::default();
+    for (i, s) in sigs.syms.iter().enumerate() {
+        let sym = SymId(i as u32 | STD | NET);
+        if let Some(Sig::Trait(t)) = &s.sig {
+            for m in &t.methods { all.methods.entry(m.name.clone()).or_default().push(sym); }
+        }
+        let Some(Sig::Impl(imp)) = &s.sig else { continue };
+        let Some((of, _)) = look_any(&imp.of.name) else { continue };
+        all.of.entry(of).or_default().push(sym);
+    }
+    all.std_written = vec![WrittenTraits::default(); sigs.syms.len()];
+    for k in 0..Known::NAMES.len() {
+        let trait_sym = known_sym(k);
+        let Some(list) = all.of.get(&trait_sym).cloned() else { continue };
+        for imp in list {
+            let Some(Sig::Impl(sig)) = sigs.own(SymId(imp.0 - (STD | NET))) else { continue };
+            let (name, args) = match &sig.around.this {
+                Type::Named(n) => (&**n, &[][..]),
+                Type::Of(o) => (&*o.name, &o.args[..]),
+                _ => continue,
+            };
+            let Some((target, target_sig)) = look_any(name) else { continue };
+            if !is_net(target) { continue; }
+            if sig.of.args.iter().any(|a| *a != sig.around.this) { continue; }
+            let Some(entry) = all.std_written.get_mut((target.0 - (STD | NET)) as usize) else { continue };
+            let is_known = |tn: &str| look_any(tn).filter(|f| matches!(f.1, Sig::Trait(_))).map(|f| f.0) == Some(trait_sym);
+            let asks = |b: &crate::Bound| args.contains(&b.ty) && b.of.args.is_empty() && is_known(&b.of.name);
+            let any_size = |idx: usize| matches!(target_sig, Sig::Struct(s) if s.generics.as_ref().is_some_and(|g| g.is_loose(idx)));
+            let simple = args.iter().enumerate().all(|(idx, a)| {
+                matches!(a, Type::Param(p) if sig.around.gen_.is_loose(*p as usize) || !any_size(idx)) && !args[..idx].contains(a)
+            }) && sig.around.gen_.bounds.iter().all(asks);
+            if !simple || entry.custom >> k & 1 != 0 || !sig.around.gen_.is_quiet() || is_for_some(&lifetimes_named(&sigs, true, &sig.around.this)) { entry.special |= 1 << k }
+            entry.custom |= 1 << k;
+            entry.needs[k] = 0;
+            for (a, t) in args.iter().enumerate() {
+                let asks = |b: &crate::Bound| b.ty == *t && is_known(&b.of.name);
+                if sig.around.gen_.bounds.iter().any(asks) { entry.needs[k] |= 1 << a }
+            }
+        }
+    }
+    NetStd { sigs, impls: all }
+}
+pub(crate) fn load_net() { let _ = net_cache().get_or_init(build_net_live); }
+fn net_std() -> &'static NetStd { net_cache().get_or_init(build_net_live) }
+/// What differs between the machines in `sys_linux.pon`.
+macro_rules! linux_arch {
+    (arm64) => { "fn sys_stat_mode_off() -> usize { 16 }\nfn sys_o_dir_nofollow() -> i32 { 0x8c000 }\nfn sys_nr_newfstatat() -> i64 { 79 }\nfn sys_nr_fstat() -> i64 { 80 }\nfn sys_nr_statx() -> i64 { 291 }\npub const ENV_ARCH: &str = \"aarch64\";\n" };
+    (x64) => { "fn sys_stat_mode_off() -> usize { 24 }\nfn sys_o_dir_nofollow() -> i32 { 0xb0000 }\nfn sys_nr_newfstatat() -> i64 { 262 }\nfn sys_nr_fstat() -> i64 { 5 }\nfn sys_nr_statx() -> i64 { 332 }\npub const ENV_ARCH: &str = \"x86_64\";\n" };
+}
+const LINUX_ARCH_ARM64: &str = linux_arch!(arm64);
+const LINUX_ARCH_X64: &str = linux_arch!(x64);
 const STD_FILES_DARWIN: &[(&str, &str)] = &[
     ("crates/pon_front/src/std.pon", include_str!("std.pon")),
     ("crates/pon_front/src/collections.pon", include_str!("collections.pon")),
@@ -448,7 +539,7 @@ pub(crate) const STD_TEXT: &str = concat!(
     include_str!("collections.pon"),
     include_str!("process.pon"),
     include_str!("sys_linux.pon"),
-    "fn sys_stat_mode_off() -> usize { 16 }\nfn sys_o_dir_nofollow() -> i32 { 0x8c000 }\nfn sys_nr_newfstatat() -> i64 { 79 }\nfn sys_nr_fstat() -> i64 { 80 }\n",
+    linux_arch!(arm64),
     include_str!("fs.pon"),
     include_str!("time.pon"),
     include_str!("io.pon"),
@@ -462,7 +553,7 @@ pub(crate) const STD_TEXT: &str = concat!(
     include_str!("collections.pon"),
     include_str!("process.pon"),
     include_str!("sys_linux.pon"),
-    "fn sys_stat_mode_off() -> usize { 24 }\nfn sys_o_dir_nofollow() -> i32 { 0xb0000 }\nfn sys_nr_newfstatat() -> i64 { 262 }\nfn sys_nr_fstat() -> i64 { 5 }\n",
+    linux_arch!(x64),
     include_str!("fs.pon"),
     include_str!("time.pon"),
     include_str!("io.pon"),
@@ -586,19 +677,26 @@ fn with_ints_mapped(text: &str, base_line: u32) -> (String, Vec<u32>) {
             let (signed, size) = (t.starts_with('i'), &t[1..]);
             if match kind { "small" => i >= 4, "int64" => size == "128", "int128" => size != "128", "signed" => !signed, "unsigned" => signed, _ => false } { continue }
             let with = |c: char| format!("{c}{size}");
-            let mut expanded = part.replace("AtomicINT", &format!("Atomic{}{size}", if signed { "I" } else { "U" })).replace("UINT", &with('u')).replace("INT", t).replace("OTHER", &with(if signed { 'u' } else { 'i' })).replace("BITS", if size == "size" { "64" } else { size });
+            let mut expanded = part.replace("AtomicINT", &format!("Atomic{}{size}", if signed { "I" } else { "U" })).replace("NonZeroINT", &format!("NonZero{}{size}", if signed { "I" } else { "U" })).replace("NonZeroUINT", &format!("NonZeroU{size}")).replace("UINT", &with('u')).replace("INT", t).replace("OTHER", &with(if signed { 'u' } else { 'i' })).replace("BITS", if size == "size" { "64" } else { size });
             expanded.push('\n');
             push_lines(&mut out, &mut map, &expanded, orig);
         }
     }
     (out, map)
 }
-pub fn std_item(name: &str) -> Option<(SymId, &'static Sig)> {
+fn std_item_core(name: &str) -> Option<(SymId, &'static Sig)> {
     if let Some(p) = crate::pre::get() {
         let i = p.find(name.as_bytes(), crate::lex::hash(name.as_bytes()))?;
         return Some((SymId(i as u32 | STD), p.sig(i)?));
     }
     std().sigs.lookup(name).map(|(s, sig)| (SymId(s.0 | STD), sig))
+}
+pub fn std_item(name: &str) -> Option<(SymId, &'static Sig)> {
+    if let Some(found) = std_item_core(name) { return Some(found); }
+    if let Some(net) = net_cache().get() {
+        return net.sigs.lookup(name).map(|(s, sig)| (SymId(s.0 | STD | NET), sig));
+    }
+    None
 }
 /// The field of a `Box` that is not in it, but where its address leads.
 pub const BOXED: u32 = 1;
@@ -609,7 +707,7 @@ pub fn is_box(sym: SymId) -> bool {
 }
 /// The library's types whose contents change behind a `&`.
 pub fn is_atomic(name: &str) -> bool { name.starts_with("Atomic") && name != "AtomicOrdering" }
-pub fn is_cell(sym: SymId, sigs: &Sigs) -> bool { is_std(sym) && { let name = sigs.name(sym); matches!(name, "Cell" | "RefCell") || is_atomic(name) } }
+pub fn is_cell(sym: SymId, sigs: &Sigs) -> bool { is_std(sym) && { let name = sigs.name(sym); matches!(name, "Cell" | "RefCell" | "OnceCell" | "LazyCell") || is_atomic(name) } }
 /// The type of pointers to functions.
 pub fn pointer_sym() -> SymId {
     if let Some(p) = crate::pre::get() { return p.pointer_sym }
@@ -619,14 +717,20 @@ pub fn pointer_sym() -> SymId {
 pub fn std_members(owner: &str) -> impl Iterator<Item = &'static str> {
     let owner = format!("{owner}::");
     let count = crate::pre::get().map_or_else(|| std().sigs.syms.len(), |p| p.sym_count());
-    (0..count).filter_map(move |i| {
-        let name = crate::pre::get().map_or_else(|| std().sigs.name_at(i), |p| p.name_at(i));
+    let net_count = net_cache().get().map_or(0, |n| n.sigs.syms.len());
+    (0..count + net_count).filter_map(move |i| {
+        let name = if i < count {
+            crate::pre::get().map_or_else(|| std().sigs.name_at(i), |p| p.name_at(i))
+        } else {
+            net_cache().get().unwrap().sigs.name_at(i - count)
+        };
         name.strip_prefix(&*owner)
     })
 }
 /// The names in the library that stand for another type.
 pub const ALIASES: [&str; 7] = ["ArrayEnv", "IoResult", "FmtResult", "ParseIntError", "ParseFloatError", "ParseBoolError", "ParseCharError"];
 pub fn std_name(sym: SymId) -> &'static str {
+    if is_net(sym) { return net_std().sigs.name_at((sym.0 - (STD | NET)) as usize) }
     if let Some(p) = crate::pre::get() { return p.name_at((sym.0 - STD) as usize) }
     std().sigs.name_at((sym.0 - STD) as usize)
 }
@@ -661,7 +765,7 @@ pub fn built(name: &str) -> &'static str {
 }
 /// The trait of the library that this is, if the compiler knows it.
 pub fn known(sym: SymId) -> Option<Known> {
-    if !is_std(sym) { return None }
+    if !is_std(sym) || is_net(sym) { return None }
     if let Some(p) = crate::pre::get() { return p.by_sym.get((sym.0 - STD) as usize).copied().flatten() }
     std().known.iter().position(|k| *k == sym).map(|i| Known::ALL[i])
 }
@@ -985,7 +1089,8 @@ impl Sigs {
             Some(p) => (Some(p.traits_with(name)), None),
             None => (None, Some(std_impls().methods.get(name).map_or(&[][..], |v| &v[..]).iter().copied())),
         };
-        own.into_iter().flatten().chain(pre_it.into_iter().flatten()).chain(live_it.into_iter().flatten())
+        let net_it = net_cache().get().and_then(|n| n.impls.methods.get(name)).map(|v| v.iter().copied());
+        own.into_iter().flatten().chain(pre_it.into_iter().flatten()).chain(live_it.into_iter().flatten()).chain(net_it.into_iter().flatten())
     }
     /// Has a trait of the file a function of this name?
     pub(crate) fn own_traits_with(&self, name: &str, tests: bool) -> bool { self.own_impls(tests).methods.contains_key(name) }
@@ -994,15 +1099,18 @@ impl Sigs {
     /// Those that can be for a type like that.
     pub(crate) fn impls_for(&self, of: SymId, tests: bool, owner: Option<SymId>, heads: Heads) -> impl Iterator<Item = SymId> + '_ {
         let own = if self.has_impls() { self.own_impls(tests).heads.get(&of) } else { None };
-        let (pre_it, live_it) = if is_std(of) {
+        let (pre_it, live_it) = if is_std(of) && !is_net(of) {
             match crate::pre::get() {
                 Some(p) => (Some(p.impls_of(of, owner)), None),
                 None => (None, Some(std_impls().of.get(&of).map_or(&[][..], |v| &v[..]).iter().copied())),
             }
         } else { (None, None) };
+        let net_it = if is_std(of) {
+            net_cache().get().and_then(|n| n.impls.of.get(&of)).map(|v| v.iter().copied())
+        } else { None };
         let same = |a: u64, b: u64| a == b || a == ANY_HEAD || b == ANY_HEAD;
         let own = own.into_iter().flatten().filter(move |i| same(i.1[0], heads[0]) && same(i.1[1], heads[1])).map(|i| i.0);
-        own.chain(pre_it.into_iter().flatten()).chain(live_it.into_iter().flatten())
+        own.chain(pre_it.into_iter().flatten()).chain(live_it.into_iter().flatten()).chain(net_it.into_iter().flatten())
     }
     /// Does the file implement known trait `k` directly for any reference type?
     pub(crate) fn has_ref_impl(&self, k: Known, tests: bool) -> bool {
@@ -1023,7 +1131,9 @@ impl Sigs {
     /// Indexed known-trait implementations targeting `sym`, merging file impls then std impls.
     pub(crate) fn written_traits_of(&self, sym: SymId, tests: bool) -> WrittenTraits {
         let own = if self.has_impls() { self.own_impls(tests).written.get(&sym).copied().unwrap_or_default() } else { WrittenTraits::default() };
-        let more = if is_std(sym) {
+        let more = if is_net(sym) {
+            net_std().impls.std_written.get((sym.0 - (STD | NET)) as usize).copied().unwrap_or_default()
+        } else if is_std(sym) {
             if let Some(p) = crate::pre::get() { p.written_traits((sym.0 - STD) as usize) } else { std_impls().std_written.get((sym.0 - STD) as usize).copied().unwrap_or_default() }
         } else { WrittenTraits::default() };
         own.merge(more)
@@ -1048,6 +1158,31 @@ mod tests {
             wrong += 1;
         }
         assert_eq!(wrong, 0);
+    }
+
+    #[test]
+    fn net_library_is_right() {
+        load_net();
+        let (sigs, mut wrong) = (Sigs::default(), 0);
+        for i in 0..net_std().sigs.syms.len() as u32 {
+            let of = SymId(i | STD | NET);
+            if sigs.name(of).starts_with("::") { continue }
+            let found = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| sigs.template(of)));
+            let e = match found { Ok(Some(Err(e))) => e, Ok(_) => continue, Err(_) => { println!("{} crashes the compiler", sigs.name(of)); wrong += 1; continue } };
+            let Some(Sig::Fn(FnSig { body: Some(b), .. })) = sigs.signature(of) else { continue };
+            for d in e { println!("{}: {}: {}\n    {}", sigs.name(of), d.code, d.message, &b.text[d.start as usize..d.end as usize]); }
+            wrong += 1;
+        }
+        assert_eq!(wrong, 0);
+        let mut tt = crate::types::Types::new(&sigs);
+        for i in 0..net_std().sigs.syms.len() as u32 {
+            let sym = SymId(i | STD | NET);
+            let (mut k1, mut k2) = (0u16, 0u16);
+            let (mut n1, mut n2) = ([u32::MAX; Known::NAMES.len()], [u32::MAX; Known::NAMES.len()]);
+            let r1 = tt.written_traits(sym, &mut k1, &mut n1);
+            let r2 = tt.written_traits_slow(sym, &mut k2, &mut n2);
+            assert_eq!((r1, k1, n1), (r2, k2, n2), "net sym {}", sigs.name(sym));
+        }
     }
 
     #[test]
@@ -1136,7 +1271,7 @@ mod tests {
             assert!(st.sigs.lookup("current_exe").is_some());
             assert!(st.sigs.lookup("temp_dir").is_some());
             assert!(st.sigs.lookup("sys_stat_mode_off").is_some());
-            assert!(st.sigs.lookup("sys_nr_newfstatat").is_some());
+            for name in ["sys_nr_newfstatat", "sys_nr_statx", "sys_canonicalize", "ENV_ARCH"] { assert!(st.sigs.lookup(name).is_some(), "{name}") }
         }
     }
 

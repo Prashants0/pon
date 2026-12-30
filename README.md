@@ -107,8 +107,10 @@ An error with the code `unsupported` means that Rust has it but Pon does not yet
 | structs, enums, `match`, generics, traits, `dyn`, closures, iterators | macros of your own (`macro_rules!`) |
 | ownership, borrowing and lifetimes, checked as in Rust | threads, `async`, `unsafe` |
 | `Vec`, `String`, `HashMap`, `BTreeMap`, `VecDeque`, `BinaryHeap`, `Rc`, `RefCell` | several files, packages |
-| all number types, formatting, `Result` and `?`, constants, modules in the file | networking |
+| all number types, formatting, `Result` and `?`, constants, modules in the file | |
 | files and folders, time, other programs, arguments, standard input and output, tests | Windows, Macs with Intel chips, the web |
+
+Pon also supports IP addresses and synchronous TCP and UDP sockets. The compiler loads the networking library only when a program names `std::net`.
 
 Everything on the right is planned. A few things differ from Rust on purpose, for example that a panic runs no
 `drop`. [docs/GUIDE.md](docs/GUIDE.md) lists them, and what to write instead of what is missing.
