@@ -4,7 +4,7 @@ old, new = sys.argv[1:3]
 b = open(new, 'rb').read()
 def division(b): return b.replace(bytes.fromhex('48c1ea200f85'), bytes.fromhex('48c1ea2090e9'))
 def compare(b):
-    b = re.sub(rb'\x40\x80\xff(.)', rb'\x40\x83\xff\1', b, flags=re.S)
+    b = re.sub(rb'\x40\x80\xff(.)', lambda m: b'\x40\x83\xff' + m[1], b, flags=re.S)
     return b.replace(b'\x40\x84\xff', b'\x40\x85\xff')
 runs = {'old': open(old, 'rb').read(), 'new': b, 'long division': division(b), 'cmpl': compare(b), 'both': compare(division(b))}
 best = {}
