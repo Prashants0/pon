@@ -65,15 +65,184 @@ fn fill_copies_unwritten_lanes() {
     assert_eq!(pon_ssa::interp::Interp::new(&funcs, 100).call(SymId(0), &[]), Ok(0));
 }
 
+/// A result that `select` does not choose may be unset, but making it must not trap or read memory anywhere.
 #[test]
-fn lane_expression_types_and_stack() {
-    use pon_ssa::{Expr, Lane::*};
-    let valid = |code, lane, store| Expr(code).valid(lane, store, Some(Ty::Usize), Some(Ty::Usize));
-    assert!(valid([A, Skip, Add, Next, ScalarB, Add, Xor], Ty::Usize, false));
-    assert!(!valid([A, Skip, Add, Next, ScalarB, Add, Xor], Ty::Usize, true));
-    assert!(!valid([A, Add, End, End, End, End, End], Ty::U32, false));
-    assert!(!valid([A, B, End, End, End, End, End], Ty::U32, true));
-    assert!(!valid([A, B, Add, End, End, End, End], Ty::F64, false));
-    assert!(!valid([A, B, Div, End, End, End, End], Ty::I32, true));
-    assert!(!valid([A, B, Mul, End, End, End, End], Ty::I64, true));
+fn what_is_not_chosen_still_happens() {
+    use pon_ssa::{Block, Func, Node, Op, Term, Value};
+    let (given, unset) = (Value(1), Value(3));
+    let run = |ty: Ty, op: Op, args: [u64; 2]| {
+        let node = |op, ty| Node { ty, op };
+        let f = Func {
+            sym: SymId(0), ret: ty, slots: vec![Slot { size: 8, align: 8 }],
+            promises: vec![], mixes: false, strs: vec![], tables: vec![], pool: vec![],
+            nodes: vec![
+                node(Op::Param, Ty::Bool), node(Op::Param, ty), node(Op::SlotAddr(SlotId(0)), Ty::Usize), node(Op::Load { addr: Value(2), off: 0 }, ty),
+                node(op, ty), node(Op::Const(42), ty), node(Op::Select { cond: Value(0), a: Value(5), b: Value(4) }, ty),
+            ],
+            blocks: vec![Block { params: vec![Value(0), Value(1)], nodes: (2..7).map(Value).collect(), term: Term::Return(Some(Value(6))), loop_depth: 0 }],
+        };
+        pon_ssa::verify::verify(&f).unwrap();
+        let funcs = [(f.sym, f)].into_iter().collect();
+        pon_ssa::interp::Interp::new(&funcs, 100).call(SymId(0), &args)
+    };
+    let add = Op::Bin { op: BinOp::Add, a: unset, b: given, trap: false, loc: pon_ssa::Loc { func: SymId(0), pos: Pos::default() } };
+    assert_eq!(run(Ty::U32, add, [1, 7]), Ok(42));
+    for op in [|a, b| Op::DivUnchecked { a, b }, |a, b| Op::RemUnchecked { a, b }] {
+        for (ty, by, fine) in [(Ty::U32, 2, true), (Ty::U32, 0, false), (Ty::U32, u32::MAX as u64, true), (Ty::I32, 2, true), (Ty::I32, 0, false), (Ty::I32, u32::MAX as u64, false), (Ty::I64, u64::MAX, false), (Ty::U64, u64::MAX, true)] {
+            let r = run(ty, op(unset, given), [1, by]);
+            if fine { assert_eq!(r, Ok(42), "{ty:?} by {by}") } else { assert!(matches!(r, Err(Stop::Broken(_))), "{ty:?} by {by}: {r:?}") }
+            assert!(matches!(run(ty, op(unset, given), [0, by]), Err(Stop::Broken(_))), "{ty:?} by {by}, chosen");
+            assert!(matches!(run(ty, op(given, unset), [1, by]), Err(Stop::Broken(_))), "{ty:?} by an unset number");
+        }
+    }
+}
+
+/// Every operation that divides, reads, writes or calls: an unset operand that decides whether that goes well is reported,
+/// and an unset number does not hide an address where nothing is, or where only a part is.
+#[test]
+fn unset_operands_hide_nothing() {
+    use pon_ssa::{Args, Block, Expr, Func, Lane, Node, Op, Packet, Term, Value};
+    use Lane::*;
+    // 40 bytes to read, a slot of 40 bytes to write to, an unset number, one that is set, an address where nothing is,
+    // the last 8 bytes to read and to write, and an address between two numbers.
+    const READ: Value = Value(1); const WRITE: Value = Value(2); const UNSET: Value = Value(3); const SET: Value = Value(4); const NOWHERE: Value = Value(5);
+    const READ_END: Value = Value(6); const WRITE_END: Value = Value(7); const ASKEW: Value = Value(8); const DECIMALS: Value = Value(9);
+    let run = |ty: Ty, op: Op, pool: &[Value], chosen: u64| {
+        let node = |op, ty| Node { ty, op };
+        let loc = pon_ssa::Loc { func: SymId(0), pos: Pos::default() };
+        let add = |a, n| Op::Bin { op: BinOp::Add, a, b: Value(n), trap: false, loc };
+        let mut nodes = vec![
+            node(Op::Param, Ty::Bool), node(Op::TableAddr(0), Ty::Usize), node(Op::SlotAddr(SlotId(0)), Ty::Usize), node(Op::Load { addr: Value(10), off: 0 }, Ty::Usize),
+            node(Op::Const(1), Ty::Usize), node(Op::Const(2), Ty::Usize), node(add(READ, 11), Ty::Usize), node(add(WRITE, 11), Ty::Usize), node(add(READ, 12), Ty::Usize),
+            node(Op::Join { a: Value(13), b: Value(14) }, Ty::F64x2),
+            node(Op::SlotAddr(SlotId(1)), Ty::Usize), node(Op::Const(32), Ty::Usize), node(Op::Const(4), Ty::Usize), node(Op::Const(0), Ty::F64), node(Op::Load { addr: Value(10), off: 0 }, Ty::F64),
+            node(op, ty),
+        ];
+        let mut order: Vec<Value> = [1, 2, 10, 3, 4, 5, 11, 12, 6, 7, 8, 13, 14, 9, 15].map(Value).to_vec();
+        let (mut last, mut ret) = (Value(15), ty);
+        // Without a result only the effect counts.
+        if ty == Ty::Unit { ret = Ty::Usize; nodes.push(node(Op::Const(0), ret)); last = Value(16); order.push(last) }
+        if ty.is_vector() { ret = Ty::F64; nodes.push(node(Op::Half { a: last, high: true }, ret)); last = Value(16); order.push(last) }
+        let n = nodes.len() as u32;
+        nodes.push(node(Op::Const(42), ret));
+        nodes.push(node(Op::Select { cond: Value(0), a: Value(n), b: last }, ret));
+        order.extend([Value(n), Value(n + 1)]);
+        let table = Table { bytes: [1u64, 2, 3, 4, 5].iter().flat_map(|x| x.to_le_bytes()).collect(), ..Default::default() };
+        let f = Func {
+            sym: SymId(0), ret, slots: vec![Slot { size: 40, align: 16 }, Slot { size: 8, align: 8 }], promises: vec![], mixes: false, strs: vec!["one".into()],
+            tables: vec![table.into()], pool: pool.to_vec(), nodes,
+            blocks: vec![Block { params: vec![Value(0)], nodes: order, term: Term::Return(Some(Value(n + 1))), loop_depth: 0 }],
+        };
+        pon_ssa::verify::verify(&f).unwrap_or_else(|e| panic!("{op:?}: {e:?}"));
+        let g = Func {
+            sym: SymId(1), ret: Ty::Usize, slots: vec![], promises: vec![], mixes: false, strs: vec![], tables: vec![], pool: vec![],
+            nodes: vec![node(Op::Param, Ty::Usize)], blocks: vec![Block { params: vec![Value(0)], nodes: vec![], term: Term::Return(Some(Value(0))), loop_depth: 0 }],
+        };
+        let funcs = [(f.sym, f), (g.sym, g)].into_iter().collect();
+        pon_ssa::interp::Interp::new(&funcs, 100).call(SymId(0), &[chosen])
+    };
+    let broken = |ty: Ty, op: Op, pool: &[Value]| for chosen in [1, 0] {
+        let r = run(ty, op, pool, chosen);
+        assert!(matches!(r, Err(Stop::Broken(_))), "{op:?} {pool:?}, chosen {chosen}: {r:?}");
+    };
+    let fine = |ty: Ty, op: Op, pool: &[Value]| { let r = run(ty, op, pool, 1); assert_eq!(r, Ok(42), "{op:?} {pool:?}") };
+    // Its result is fine to have as long as nobody needs it.
+    let only_unset = |ty: Ty, op: Op, pool: &[Value]| {
+        fine(ty, op, pool);
+        let r = run(ty, op, pool, 0);
+        assert!(matches!(&r, Err(Stop::Broken(m)) if m.contains("never written")), "{op:?} {pool:?}, needed: {r:?}");
+    };
+
+    // Reading and writing one number or vector.
+    let load = |addr| Op::Load { addr, off: 0 };
+    let store = |addr, a| Op::Store { addr, off: 0, a };
+    for (ty, ends) in [(Ty::Usize, true), (Ty::F64x2, false)] {
+        fine(ty, load(READ), &[]);
+        for at in [UNSET, NOWHERE, ASKEW] { broken(ty, load(at), &[]) }
+        if ends { fine(ty, load(READ_END), &[]); only_unset(ty, load(WRITE_END), &[]) } else { broken(ty, load(READ_END), &[]); broken(ty, load(WRITE_END), &[]) }
+        only_unset(ty, load(WRITE), &[]);
+    }
+    for (a, ends) in [(UNSET, true), (SET, true), (DECIMALS, false)] {
+        fine(Ty::Unit, store(WRITE, a), &[]);
+        for at in [UNSET, NOWHERE, READ] { broken(Ty::Unit, store(at, a), &[]) }
+        if ends { fine(Ty::Unit, store(WRITE_END, a), &[]) } else { broken(Ty::Unit, store(WRITE_END, a), &[]) }
+    }
+    // Packets.
+    let packet = |kind, a, b| Op::Packet { kind, lane: Ty::Usize, a, b };
+    for (kind, lane) in [(Packet::Sum, Ty::Usize), (Packet::Min, Ty::U32), (Packet::Max, Ty::U32)] {
+        let op = |a| Op::Packet { kind, lane, a, b: None };
+        fine(lane, op(READ), &[]);
+        for at in [UNSET, NOWHERE, READ_END] { broken(lane, op(at), &[]) }
+    }
+    for op in [CmpOp::Eq, CmpOp::Lt] {
+        let count = |a, b| packet(Packet::Count(op), a, Some(b));
+        fine(Ty::Usize, count(READ, SET), &[]);
+        only_unset(Ty::Usize, count(READ, UNSET), &[]);
+        for at in [UNSET, NOWHERE, ASKEW, READ_END] { for b in [SET, UNSET] { broken(Ty::Usize, count(at, b), &[]) } }
+    }
+    for b in [SET, UNSET] {
+        fine(Ty::Unit, packet(Packet::Fill, WRITE, Some(b)), &[]);
+        for at in [UNSET, NOWHERE, READ, WRITE_END] { broken(Ty::Unit, packet(Packet::Fill, at, Some(b)), &[]) }
+    }
+    fine(Ty::Unit, packet(Packet::Copy, WRITE, Some(READ)), &[]);
+    for (to, from) in [(UNSET, READ), (WRITE, UNSET), (UNSET, UNSET), (NOWHERE, READ), (WRITE, NOWHERE), (WRITE_END, READ), (WRITE, READ_END)] { broken(Ty::Unit, packet(Packet::Copy, to, Some(from)), &[]) }
+    // Sums and writes of expressions over 16 and 32 bytes; from 16 bytes before the end the second packet is missing half.
+    for bytes in [16, 32] {
+        let vector = |code: [Lane; 3], store, a, b, c| Op::Vector { bytes, e: Expr([code[0], code[1], code[2], End, End, End, End]), store, lane: Ty::Usize, a, b, c };
+        for (code, number) in [([A, ScalarB, Add], true), ([Next, ScalarB, Add], true), ([A, B, Add], false)] {
+            let sum = |a, b| vector(code, false, a, b, a);
+            fine(Ty::Usize, sum(READ, if number { SET } else { READ }), &[]);
+            if number { only_unset(Ty::Usize, sum(READ, UNSET), &[]) } else { broken(Ty::Usize, sum(READ, UNSET), &[]) }
+            for at in [UNSET, NOWHERE, ASKEW, READ_END] { for b in [SET, UNSET] { broken(Ty::Usize, sum(at, b), &[]) } }
+        }
+        let skip = |b| vector([Skip, ScalarB, Add], false, READ, b, READ);
+        if bytes == 16 { only_unset(Ty::Usize, skip(UNSET), &[]) } else { broken(Ty::Usize, skip(UNSET), &[]); broken(Ty::Usize, skip(SET), &[]) }
+        for last in [ScalarC, Index] {
+            only_unset(Ty::Usize, vector([A, last, Add], false, READ, READ, UNSET), &[]);
+            for at in [UNSET, NOWHERE, READ_END] { broken(Ty::Usize, vector([A, last, Add], false, at, at, UNSET), &[]) }
+        }
+        broken(Ty::Usize, vector([A, C, Add], false, READ, READ, UNSET), &[]);
+        let write = |to, from| vector([B, B, Add], true, to, from, to);
+        fine(Ty::Unit, write(WRITE, READ), &[]);
+        for (to, from) in [(UNSET, READ), (WRITE, UNSET), (NOWHERE, READ), (WRITE, NOWHERE), (WRITE_END, READ), (WRITE, READ_END), (READ, READ)] { broken(Ty::Unit, write(to, from), &[]) }
+        broken(Ty::Unit, vector([B, ScalarC, Add], true, WRITE, READ, UNSET), &[]);
+    }
+    // Everything else that acts needs all of its operands.
+    let all = Args { start: 0, len: 1 };
+    let two = Args { start: 0, len: 2 };
+    let copy = |to, from| Op::Copy { to, from, size: 24, align: 8 };
+    fine(Ty::Unit, copy(WRITE, READ), &[]);
+    for (to, from) in [(UNSET, READ), (WRITE, UNSET), (NOWHERE, READ), (WRITE, NOWHERE), (WRITE_END, READ), (WRITE, READ_END)] { broken(Ty::Unit, copy(to, from), &[]) }
+    let loc = pon_ssa::Loc { func: SymId(0), pos: Pos::default() };
+    let call = Op::Call { callee: SymId(1), args: all, caller: loc };
+    fine(Ty::Usize, call, &[SET]);
+    broken(Ty::Usize, call, &[UNSET]);
+    broken(Ty::Usize, Op::CallAt { args: two }, &[SET, UNSET]);
+    broken(Ty::Usize, Op::CallC { f: CFn::Malloc, args: all }, &[UNSET]);
+    for (a, b) in [(SET, UNSET), (UNSET, SET)] { broken(Ty::Unit, Op::Bounds { index: a, len: b, loc }, &[]) }
+    for (addr, len) in [(READ, UNSET), (UNSET, SET), (NOWHERE, SET)] {
+        broken(Ty::Unit, Op::PrintBytes { addr, len }, &[]);
+        broken(Ty::Unit, Op::PanicBytes { addr, len, loc }, &[]);
+    }
+    broken(Ty::Unit, Op::PrintVal(UNSET), &[]);
+    for (a, buf) in [(UNSET, WRITE), (SET, UNSET), (SET, NOWHERE)] { broken(Ty::Usize, Op::Format { a, debug: false, buf }, &[]) }
+    // One operand that decides is unset and all the others are right: that is the reason that is given, not what an unset address happens to be.
+    let vector = |code: [Lane; 3], store, a, b, c| Op::Vector { bytes: 16, e: Expr([code[0], code[1], code[2], End, End, End, End]), store, lane: Ty::Usize, a, b, c };
+    for (ty, op, pool) in [
+        (Ty::Usize, load(UNSET), vec![]), (Ty::F64x2, load(UNSET), vec![]), (Ty::Unit, store(UNSET, SET), vec![]), (Ty::Unit, store(UNSET, DECIMALS), vec![]),
+        (Ty::Usize, packet(Packet::Sum, UNSET, None), vec![]), (Ty::Usize, packet(Packet::Count(CmpOp::Eq), UNSET, Some(SET)), vec![]), (Ty::Unit, packet(Packet::Fill, UNSET, Some(SET)), vec![]),
+        (Ty::Unit, packet(Packet::Copy, UNSET, Some(READ)), vec![]), (Ty::Unit, packet(Packet::Copy, WRITE, Some(UNSET)), vec![]),
+        (Ty::Usize, vector([A, B, Add], false, UNSET, READ, READ), vec![]), (Ty::Usize, vector([A, B, Add], false, READ, UNSET, READ), vec![]), (Ty::Usize, vector([A, C, Add], false, READ, READ, UNSET), vec![]),
+        (Ty::Unit, vector([B, C, Add], true, UNSET, READ, READ), vec![]), (Ty::Unit, vector([B, C, Add], true, WRITE, UNSET, READ), vec![]), (Ty::Unit, vector([B, C, Add], true, WRITE, READ, UNSET), vec![]),
+        (Ty::Unit, copy(UNSET, READ), vec![]), (Ty::Unit, copy(WRITE, UNSET), vec![]),
+        (Ty::Usize, Op::DivUnchecked { a: SET, b: UNSET }, vec![]), (Ty::Usize, Op::RemUnchecked { a: SET, b: UNSET }, vec![]), (Ty::Usize, Op::Bin { op: BinOp::Div, a: SET, b: UNSET, trap: false, loc }, vec![]),
+        (Ty::Usize, call, vec![UNSET]), (Ty::Usize, Op::CallAt { args: two }, vec![SET, UNSET]), (Ty::Usize, Op::CallC { f: CFn::Malloc, args: all }, vec![UNSET]),
+        (Ty::Unit, Op::Bounds { index: UNSET, len: SET, loc }, vec![]), (Ty::Unit, Op::Bounds { index: SET, len: UNSET, loc }, vec![]),
+        (Ty::Unit, Op::PrintBytes { addr: UNSET, len: SET }, vec![]), (Ty::Unit, Op::PrintBytes { addr: READ, len: UNSET }, vec![]), (Ty::Usize, Op::Format { a: SET, debug: false, buf: UNSET }, vec![]),
+    ] {
+        for chosen in [1, 0] {
+            let r = run(ty, op, &pool, chosen);
+            assert!(matches!(&r, Err(Stop::Broken(m)) if m.contains("uses Value(3), which was read from memory never written")), "{op:?} {pool:?}, chosen {chosen}: {r:?}");
+        }
+    }
 }
