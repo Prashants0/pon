@@ -592,27 +592,33 @@ index 61a0c3bb5..2b5df6234 100644
      }
      fn is_full(&self) -> bool { weight::<T>() > 0 && self.len() == load_usize(address(self) + 8) }
 diff --git a/crates/pon_front/src/types.rs b/crates/pon_front/src/types.rs
-index 15af79922..321c45310 100644
+index 15af79922..82607f7be 100644
 --- a/crates/pon_front/src/types.rs
 +++ b/crates/pon_front/src/types.rs
 @@ -937,6 +937,7 @@ impl<'s> Types<'s> {
      /// away. The four bits after that: the number type that says which variant of an enum it is. 16384: the program can see
      /// when it goes away. 32768: the program says how its order is. 65536: Rust's library copies it instead of calling `clone`.
      /// 131072: the hasher that a map has if the program chooses none. 262144: it has no size of its own.
-+    /// 524288: what 1 says, for an iterator that is so plain that one may write its items without a look at the room.
++    /// 524288: besides 1, it is so plain that one may write its items without a look at the room.
      pub fn kind_of(&self, vars: &Vars, t: Tv) -> u64 {
          let t = vars.settle(t);
          // The bits from 1024 up encode the integer used by Discriminant::hash.
-@@ -953,7 +954,7 @@ impl<'s> Types<'s> {
+@@ -949,11 +950,12 @@ impl<'s> Types<'s> {
+             _ => 0,
+         };
+         let place = if let [of, item] = self.parts(t, Kind::Tuple) { self.in_place(vars, *of, *item) } else { 0 };
+-        place | self.iterator_kind(t) | if self.is_weightless(vars, t) { 8 } else { 0 } | if self.is_counted(vars, t) { 128 } else { 0 } | if self.tells(vars, t, false) { 16 } else { 0 } | if self.tells(vars, t, true) { 32 } else { 0 } | if self.holds_cell(vars, t) { 256 } else { 0 }
++        let how = self.iterator_kind(t);
++        place | how | if self.is_weightless(vars, t) { 8 } else { 0 } | if self.is_counted(vars, t) { 128 } else { 0 } | if self.tells(vars, t, false) { 16 } else { 0 } | if self.tells(vars, t, true) { 32 } else { 0 } | if self.holds_cell(vars, t) { 256 } else { 0 }
              | if self.needs_drop(vars, t) { 512 } else { 0 } | repr << 10
              | if self.is_loud(vars, t) { 16384 } else { 0 } | if self.custom(vars, t, Known::Ord) { 32768 } else { 0 }
              | if self.is_trivial(vars, t) { 65536 } else { 0 } | if self.is_unsized(t) { 262144 } else { 0 }
 -            | if self.is_usual_hasher(t) { 131072 } else { 0 }
-+            | if self.is_usual_hasher(t) { 131072 } else { 0 } | if self.is_sure(vars, t) { 524288 } else { 0 }
++            | if self.is_usual_hasher(t) { 131072 } else { 0 } | if how & 1 != 0 && self.is_sure(vars, t) { 524288 } else { 0 }
      }
      /// Is it the hasher of a map for which the program chose none?
      pub fn is_usual_hasher(&self, t: Tv) -> bool { self.as_struct(t).is_some_and(|s| is_std(s.sym) && self.sigs.name(s.sym) == "RandomState") }
-@@ -1040,6 +1041,18 @@ impl<'s> Types<'s> {
+@@ -1040,6 +1042,18 @@ impl<'s> Types<'s> {
          }
      }
      fn is_counted(&self, vars: &Vars, t: Tv) -> bool { self.as_struct(t).is_some_and(|s| crate::is_std(s.sym) && self.sigs.name(s.sym) == "Zip") && (self.iterator_kind(t) & 1 != 0 || self.by_number(vars, t)) }

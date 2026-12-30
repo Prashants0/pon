@@ -4,6 +4,19 @@ permissions: { contents: read }
 concurrency: { group: "check-${{ github.ref }}", cancel-in-progress: true }
 env: { RUST: 1.100.1, CARGO_TERM_COLOR: never, CARGO_INCREMENTAL: 0 }
 jobs:
+  first:
+    runs-on: ${{ matrix.os }}
+    strategy: { fail-fast: false, matrix: { os: [ubuntu-24.04, ubuntu-24.04-arm] } }
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install $RUST --profile minimal && rustup default $RUST
+      - run: cargo build --release -p pon
+      - run: |
+          for f in programs/found/room_for_what_comes.rs programs/found/lists_made_of_iterators.rs programs/found/closures_after_a_return.rs crates/pon/tests/collections/asks.rs; do
+            rustc --edition 2024 -Awarnings $f -o r1; ./r1 > o1
+            for m in --release ''; do target/release/pon build --no-daemon $m $f -o r2 && ./r2 > o2; echo "exit $?"; if cmp o1 o2; then echo "$f $m good"; else echo "$f $m WRONG"; diff o1 o2 | head -20; fi; done
+          done
   speed:
     runs-on: ${{ matrix.os }}
     strategy: { fail-fast: false, matrix: { os: [ubuntu-24.04, ubuntu-24.04-arm] } }
@@ -15,7 +28,7 @@ jobs:
       - run: lscpu | grep 'Model name'; BASE=base.exe python3 tools/ratio.py new.exe o 
       - run: sudo apt-get install -y -q linux-tools-$(uname -r) >/dev/null 2>&1 || true; sudo sysctl -q kernel.perf_event_paranoid=-1
         if: always()
-      - run: for n in fill_u8 fill_small fill_map fill_f64; do echo "=======> $n pon"; python3 tools/prof.py o/$n.pon 0.6 1; done
+      - run: for n in fill_u8 fill_small; do echo "=======> $n pon"; python3 tools/prof.py o/$n.pon 0.6 1; done
         if: always()
   tests:
     runs-on: ${{ matrix.os }}
