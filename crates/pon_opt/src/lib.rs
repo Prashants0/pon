@@ -31,7 +31,6 @@ mod promote;
 mod select;
 mod settle;
 mod thread;
-mod views;
 mod walk;
 pub use print::print;
 
@@ -85,13 +84,11 @@ pub mod pass {
     pub const LATE: u32 = 2097152;
     /// The same operation on several floating-point numbers at once.
     pub const PAIRS: u32 = 4194304;
-    /// Drop what is passed on but never read with that variant.
-    pub const VIEWS: u32 = 8388608;
-    pub const ALL: [(u32, &str); 24] = [
+    pub const ALL: [(u32, &str); 23] = [
         (INLINE, "inline"), (ROTATE, "rotate"), (SIMPLIFY, "simplify"), (RANGES, "ranges"), (CLEAN, "clean"),
         (SELECT, "select"), (HOIST, "hoist"), (DIVISION, "division"), (STRENGTH, "strength"), (TAIL, "tail"),
         (PROMOTE, "promote"), (MEMORY, "memory"), (CARRY, "carry"), (PEEL, "peel"),
-        (THREAD, "thread"), (GROUP, "group"), (SETTLE, "settle"), (UNROLL, "unroll"), (BYTES, "bytes"), (SOON, "soon"), (AMONG, "among"), (LATE, "late"), (PAIRS, "pairs"), (VIEWS, "views"),
+        (THREAD, "thread"), (GROUP, "group"), (SETTLE, "settle"), (UNROLL, "unroll"), (BYTES, "bytes"), (SOON, "soon"), (AMONG, "among"), (LATE, "late"), (PAIRS, "pairs"),
     ];
 }
 
@@ -220,10 +217,6 @@ fn run<'a>(
             simplify(&mut func, &mut ranges, trace);
         }
         if round == 0 && on(pass::CARRY) && on(pass::PROMOTE) && carry::carry(&mut func, &lent, &ranges) { trace("carry", &func) }
-    }
-    if on(pass::VIEWS) && views::views(&mut func) {
-        trace("views", &func);
-        simplify(&mut func, &mut ranges, trace);
     }
     clean::unmark(&mut func);
     if on(pass::LATE) && clean::late(&mut func) { trace("late", &func) }

@@ -10,7 +10,7 @@ jobs:
         os: [ubuntu-24.04, ubuntu-24.04-arm]
         part: [0, 1]
     runs-on: ${{ matrix.os }}
-    name: speed ${{ matrix.os }} ${{ matrix.part }}
+    name: all ${{ matrix.os }} ${{ matrix.part }}
     timeout-minutes: 60
     env:
       CARGO_PROFILE_RELEASE_OPT_LEVEL: 1
@@ -18,13 +18,6 @@ jobs:
       CARGO_PROFILE_RELEASE_CODEGEN_UNITS: 16
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/checkout@v7
-        with: { ref: 640cc7585872fe498bc2349573c3a8ae0d1931d9, path: old1 }
-      - uses: actions/checkout@v7
-        with: { ref: 3458f22876991aaad225a64617048afdfccd358a, path: old2 }
       - run: rustup toolchain install 1.100.1 --profile minimal && rustup default 1.100.1; lscpu | grep Model
-      - run: |
-          for d in old1 old2 .; do (cd $d; CARGO_TARGET_DIR=$RUNNER_TEMP/t$(basename $d) cargo build --release -p pon); done
-          cp $RUNNER_TEMP/told1/release/pon before; cp $RUNNER_TEMP/told2/release/pon main; cp $RUNNER_TEMP/t./release/pon now
-      - run: python3 speed/run.py 25 before=./before main=./main now=./now -- speed/vm.rs speed/cells.rs speed/decimals.rs crates/pon_fuzz/bench/{scanner,machine,formula,stack,nbody}.pon
-      - run: python3 speed/run.py 15 main=./main now=./now -- --large programs/large/{chess,deflate,convert,vm}.rs crates/pon_fuzz/bench/{nbody,scanner,sort,primes,mandel,collatz,mix}.pon
+      - run: CARGO_TARGET_DIR=$RUNNER_TEMP/t cargo build --release -p pon && cp $RUNNER_TEMP/t/release/pon now
+      - run: python3 speed/run.py 15 now=./now -- --large programs/large/*.rs crates/pon_fuzz/bench/*.pon

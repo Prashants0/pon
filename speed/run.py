@@ -1,7 +1,7 @@
 """run.py N TAG=PON.. -- FILE..: time of programs built by several compilers and rustc -O, alternating; least and middle of N runs."""
 import subprocess as sp, sys, os, time, statistics as st
 i=sys.argv.index('--'); N=int(sys.argv[1]); tags=dict(a.split('=') for a in sys.argv[2:i]); files=sys.argv[i+1:]
-WORK=dict(vm='60000',deflate='200000',chess='4',convert='1500') if '--large' in sys.argv else {}; files=[f for f in files if f!='--large']
+WORK=dict(vm='60000',deflate='200000',bank='20000',sql='150',lang='24',regex='600',sheet='1000',layout='300',editor='8000',convert='1500',resolver='1500',netsim='1500',chess='4') if '--large' in sys.argv else {}; files=[f for f in files if f!='--large']
 print('program    '+' '.join(f'{g:>16}' for g in [*tags,'rustc']))
 for f in files:
     n=os.path.basename(f).split('.')[0]; exe={}

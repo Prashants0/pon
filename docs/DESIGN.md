@@ -476,8 +476,6 @@ from a constant, while the Rust and C files start from the number of arguments);
   eviction and copy hints. Allocation quality is the largest single gain.
 - **Left out until measurements ask for them:** vectorization beyond `group` and `pairs`, general unrolling,
   instruction scheduling, profile guidance.
-- **Tried and not kept:** fewer range tests for a number whose ends are known, also for one with a sign that is never negative (`among`): chess needed 0.3 % fewer
-  instructions, nothing else changed.
 - **Jump tables:** a `match` of many numbers is a tree of comparisons for every pass before the last one. The code generators
   replace a tree that does nothing but compare one number by one comparison and one jump through a table behind the code:
   `pon_codegen/src/table.rs` finds it in `IrFn`, for debug, and `pon_emit/src/table.rs` once registers are known. LLVM does so
@@ -493,8 +491,6 @@ from a constant, while the Rust and C files start from the number of arguments);
   each turn goes straight to the next or out, if all ways back know which.
 - **Late reads:** what is needed on one side of a branch only is read there (`clean::late`), if nothing writes in between; what is the same in
   all turns of a loop stays where it is, for `hoist`.
-- **Unread arguments:** an enum with a number and a decimal at one place is two values in registers. Where the variant is known on the way into
-  a block and no way from there reads one of them, 0 is passed (`views`). Only in functions with `Op::Bits`.
 - **Decimals:** never reassociated, fused or approximated: results are bit for bit those of rustc.
 - **Effects:** a check is deleted only when a range or an identical dominating check
   proves it safe. Printing, calls and panics keep their order.

@@ -506,7 +506,7 @@ impl Walk<'_> {
                 let inc = self.incoming[self.base[b] as usize + i];
                 match inc.same {
                     Some(v) if !inc.mixed => self.rep[p.0 as usize] = v,
-                    _ => if let Some(t) = self.twin(b, &params, i) { self.rep[p.0 as usize] = t } else if let Some(r) = inc.range { self.define(p, r) }
+                    _ => if let Some(r) = inc.range { self.define(p, r) }
                 }
             }
             if let [e] = *self.preds.of(b) { self.assume_edge(e) }
@@ -514,23 +514,6 @@ impl Walk<'_> {
             self.header(b, &params);
         }
         self.f.blocks[b].params = params;
-    }
-
-    /// An earlier parameter that always gets the same as parameter `i`.
-    fn twin(&self, b: usize, params: &[Value], i: usize) -> Option<Value> {
-        const MOST: usize = 16;
-        let arg = |e: u32, i: usize| {
-            let args = match &self.f.blocks[e as usize / 2].term {
-                // The other edge of a branch that was folded is gone.
-                Term::Jump(e) if e.to.0 as usize != b => return None,
-                Term::Jump(e) => &e.args,
-                Term::Branch { .. } => &edge(self.f, e).args,
-                _ => return None,
-            };
-            let a = resolve(&self.rep, args[i]);
-            (a != params[i]).then_some(a)
-        };
-        (0..i.min(MOST)).find(|&j| self.f.ty(params[j]) == self.f.ty(params[i]) && self.preds.of(b).iter().all(|&e| arg(e, i) == arg(e, j))).map(|j| resolve(&self.rep, params[j]))
     }
 
     fn assume_edge(&mut self, e: u32) {
@@ -556,7 +539,6 @@ impl Walk<'_> {
                 self.rep[p.0 as usize] = v;
                 continue;
             }
-            if let Some(t) = self.twin(b, params, i) { self.rep[p.0 as usize] = t; continue }
             // Zipped iterators and enumerate often count in step. With one
             // back edge, equal starts and increments suffice even across wrap.
             if let [e] = below[..] && !inc.mixed && self.f.ty(p).is_int() && i < 16 {
