@@ -742,6 +742,8 @@ impl<'a> Scanner<'a> {
             // The function itself deals with them.
             if !self.all { self.passed = true; self.inner.clear(); if self.has_table() { self.lx.stop() } return }
         }
+        // Something is wrong before the body of this one, so that there is none.
+        if self.body < place.0 && !self.diags.is_empty() { self.inner.clear(); return }
         let name = self.items.last().map_or(String::new(), |i| i.name.clone());
         let (found, open) = (std::mem::take(&mut self.inner), self.body);
         let after = self.lx.clone();

@@ -224,7 +224,7 @@ impl<T> RefCell<T> {
 }
 impl<T: ?Sized> RefCell<T> {
     pub fn try_borrow(&self) -> Result<Ref<'_, T>, BorrowError> {
-        if load_usize(address(self)) > usize::MAX / 2 { Err(BorrowError { private: () }) } else { Ok(self.borrow()) }
+        if load_usize(address(self)) > isize::MAX as usize { Err(BorrowError { private: () }) } else { Ok(self.borrow()) }
     }
     pub fn try_borrow_mut(&self) -> Result<RefMut<'_, T>, BorrowMutError> {
         if load_usize(address(self)) != 0 { Err(BorrowMutError { private: () }) } else { Ok(self.borrow_mut()) }
@@ -232,7 +232,7 @@ impl<T: ?Sized> RefCell<T> {
     pub fn borrow(&self) -> Ref<'_, T> {
         let at = address(self);
         let n = load_usize(at);
-        assert!(n < usize::MAX / 2, "RefCell already mutably borrowed");
+        assert!(n <= isize::MAX as usize, "RefCell already mutably borrowed");
         store_usize(at, n + 1);
         Ref { at, data: in_cell(self) }
     }
@@ -263,6 +263,7 @@ impl<T: PartialOrd> PartialOrd for RefCell<T> { fn partial_cmp(&self, other: &Se
 impl<T: Ord> Ord for RefCell<T> { fn cmp(&self, other: &Self) -> Ordering { (*RefCell::borrow(self)).cmp(&*RefCell::borrow(other)) } }
 impl<T: Default> Default for RefCell<T> { fn default() -> Self { RefCell::new(T::default()) } }
 impl<T: ?Sized> Drop for Ref<'_, T> { fn drop(&mut self) { if self.at == 0 { return; } store_usize(self.at, load_usize(self.at) - 1); } }
+/// While it can be changed, the count is `usize::MAX`, and one less for each further `RefMut` that `map_split` makes.
 impl<T: ?Sized> Drop for RefMut<'_, T> { fn drop(&mut self) { if self.at == 0 { return; } store_usize(self.at, load_usize(self.at).wrapping_add(1)); } }
 impl<'a, T: ?Sized> Ref<'a, T> {
     pub fn map<U: ?Sized, F: FnOnce(&T) -> &U>(mut orig: Self, f: F) -> Ref<'a, U> {
@@ -328,7 +329,7 @@ impl<T: Clone> Clone for RefCell<T> {
 }
 impl<T: Debug + ?Sized> Debug for RefCell<T> {
     fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult {
-        if load_usize(address(self)) > usize::MAX / 2 { return f.write_str("RefCell { value: <borrowed> }"); }
+        if load_usize(address(self)) > isize::MAX as usize { return f.write_str("RefCell { value: <borrowed> }"); }
         f.debug_struct("RefCell").field("value", &RefCell::borrow(self)).finish()
     }
 }

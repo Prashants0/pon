@@ -476,7 +476,7 @@ pub fn struct_decl<'a>(lx: &mut Lexer, diags: &mut Vec<Diag>, choice: bool, attr
         T::LBrace => Form::Named,
         _ => { diags.push(unexpected(lx, "`{`")); return None }
     };
-    let mut sig = StructSig { fields: vec![], variants: None, form, derives: if attrs.traits == 0 && attrs.derive.is_some() { crate::NOTHING_DERIVED } else { attrs.traits | if attrs.copied { crate::CLONE_COPIES } else { 0 } }, numbers: attrs.repr.number.unwrap_or(Prim::Isize), generics: None, clone_at: (0, 0) };
+    let mut sig = StructSig { fields: vec![], variants: None, form, derives: if attrs.traits == 0 && attrs.derive.is_some() { crate::NOTHING_DERIVED } else { attrs.traits | if attrs.copied { crate::CLONE_COPIES } else { 0 } }, numbers: attrs.repr.number.unwrap_or(Prim::Isize), repr: attrs.repr.at.is_some(), generics: None, clone_at: (0, 0) };
     if let (Some((s, e)), Err(m)) = (attrs.repr.at, attrs.repr.fits(choice)) { diags.push(diag("bad-attribute", s, e, m.into())) }
     if !choice {
         if form != Form::Plain { sig.fields = fields(lx, diags, &mut scope, if form == Form::Tuple { T::RParen } else { T::RBrace }, at)? }

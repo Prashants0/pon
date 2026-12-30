@@ -215,7 +215,7 @@ impl<'s> Machine<'s> {
             let f = self.load(at, Ty::Usize)?;
             return if f >= FUNCTIONS { Ok(Tree::Func(SymId((f - FUNCTIONS) as u32)).into()) } else { odd() };
         }
-        if tt.is_object(t) || tt.owns(vars, t) { return odd() }
+        if tt.is_object(t) { return odd() }
         let Some(d) = tt.get(t) else {
             let Some(s) = tt.as_struct(t).filter(|s| s.closure.is_none()) else { return odd() };
             return self.parts(tt, vars, &*tt.shape_of(vars, s), at);
@@ -233,6 +233,8 @@ impl<'s> Machine<'s> {
                 if crate::consts::has_cell(tt, vars, elem, &value) { return cannot("cannot keep a computed reference to interior mutable data in a constant") }
                 Ok(Tree::Link(value).into())
             }
+            // While compiling there is no memory that it could own.
+            Kind::Vec | Kind::String if (0..3).all(|i| self.load(at + i * 8, Ty::Usize).is_ok_and(|v| v == 0)) => Ok(Tree::Parts(NONE, vec![]).into()),
             Kind::Array => list(vars.settle(d.elem), at, d.len).map(Arc::new),
             Kind::Tuple | Kind::Option | Kind::Result => match tt.arrange(vars, d) { Some(s) => self.parts(tt, vars, &s, at), None => odd() },
             _ => odd(),

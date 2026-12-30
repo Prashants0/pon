@@ -65,7 +65,7 @@ impl Checker<'_, '_, '_> {
     /// Does a type of the program behind these references lead to another one?
     pub(super) fn leads_on(&mut self, mut t: Tv) -> bool {
         while let Some((_, to)) = self.pointee(t) { t = to }
-        self.sigs.has_impls() && self.tt.as_struct(t).is_some_and(|s| !instance::is_std(s.sym)) && self.leads_to(t).is_some()
+        self.tt.as_struct(t).is_some_and(|s| !instance::is_std(s.sym)) && self.leads_to(t).is_some()
     }
     /// The same, and what a type of the program leads to by its own `Deref`.
     pub(super) fn leads_to(&mut self, t: Tv) -> Option<Tv> {

@@ -62,6 +62,10 @@ const FILES: &[(&str, &str)] = &[
     ("not_indexed", include_str!("features/not_indexed.txt")),
     ("functions_in_constants_more", include_str!("features/functions_in_constants_more.txt")),
     ("broken_types", include_str!("features/broken_types.txt")),
+    ("owning_constants", include_str!("features/owning_constants.txt")),
+    ("common_references", include_str!("features/common_references.txt")),
+    ("types_by_need", include_str!("features/types_by_need.txt")),
+    ("functions_as_values", include_str!("features/functions_as_values.txt")),
     ("own_first", include_str!("features/own_first.txt")),
     ("lent_constants", include_str!("features/lent_constants.txt")),
     // Not in the folder: `changed.rs` makes its programs from what is there, and with these it comes to an old fault of macros,
@@ -223,6 +227,7 @@ const FILES: &[(&str, &str)] = &[
     ("macros_in_blocks", include_str!("features/macros_in_blocks.txt")),
     ("always_fails_parts", include_str!("features/always_fails_parts.txt")),
     ("always_fails_sizes", include_str!("features/always_fails_sizes.txt")),
+    ("always_fails_layout", include_str!("features/always_fails_layout.txt")),
 ];
 
 #[test]

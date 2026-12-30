@@ -42,8 +42,8 @@ ok | #[derive(Debug, Clone, Copy, PartialEq)] enum K { X, Y } trait T { const K:
 ok | trait T { const N: usize; } struct A; impl T for A { const N: usize = 4; } fn f<X: T>() { for i in 0..X::N { print!("{i} "); } let v = vec![0; X::N]; println!("{} {}", v.len(), if X::N > 3 { "big" } else { "small" }); } fn main() { f::<A>(); }
 ok | trait T { const N: usize; } struct A; impl T for A { const N: usize = 4; } struct B; impl T for B { const N: usize = 5; } fn f<X: T, Y: T>() -> usize { X::N * 10 + Y::N } fn main() { println!("{} {}", f::<A, B>(), f::<B, A>()); }
 ok | trait T { const F: fn(i32) -> i32; } struct A; fn d(x: i32) -> i32 { x * 2 } impl T for A { const F: fn(i32) -> i32 = d; } fn main() { println!("{}", (A::F)(4)); }
-rust unsupported | trait T { const N: String = String::new(); } struct A; impl T for A {} fn main() { println!("[{}]", A::N); }
-rust unsupported | trait T { const N: Vec<i32> = Vec::new(); } struct A; impl T for A {} fn f<X: T>() -> usize { let mut v = X::N; v.push(1); v.len() } fn main() { println!("{}", f::<A>()); }
+ok | trait T { const N: String = String::new(); } struct A; impl T for A {} fn main() { println!("[{}]", A::N); }
+ok | trait T { const N: Vec<i32> = Vec::new(); } struct A; impl T for A {} fn f<X: T>() -> usize { let mut v = X::N; v.push(1); v.len() } fn main() { println!("{}", f::<A>()); }
 syntax | trait T { pub const N: i32 = 1; } fn main() {}
 not-constant | trait T { const N: i32 = g(); } fn g() -> i32 { 1 } struct A; impl T for A {} fn main() { }
 not-constant | trait T { const N: i32; } fn g() -> i32 { 1 } struct A; impl T for A { const N: i32 = g(); } fn main() { }

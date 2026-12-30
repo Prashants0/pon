@@ -132,10 +132,10 @@ ok | const E: &[&str] = &["a", "b"]; fn g<'a>(v: &'a [&'a str], b: bool) -> &'a 
 borrowed-too-short | use std::cell::Cell; const C: Cell<&str> = Cell::new("a"); fn main() { let s = String::from("b"); let c = C; c.set(&s); println!("{}", c.get()); }
 borrowed-too-short | use std::cell::Cell; const C: Cell<&'static str> = Cell::new("a"); fn main() { let s = String::from("b"); let c: Cell<&str> = C; c.set(&s); println!("{}", c.get()); }
 ok | const C: Option<&str> = None; fn main() { let s = String::from("b"); let mut c = C; if c.is_none() { c = Some(&s); } println!("{:?}", c); }
-rust unsupported | const C: Vec<&str> = Vec::new(); fn main() { let s = String::from("b"); let mut c = C; c.push(&s); println!("{:?}", c); }
+ok | const C: Vec<&str> = Vec::new(); fn main() { let s = String::from("b"); let mut c = C; c.push(&s); println!("{:?}", c); }
 ok | static K: [&str; 2] = ["a", "b"]; fn main() { let s = String::from("b"); let mut c = K; c[0] = &s; println!("{:?}", c); }
 ok | const F: fn(&str) -> &str = |x| x; fn main() { let s = String::from("b"); println!("{:?}", F(&s)); }
-rust unsupported | struct A<'a> { s: Vec<&'a str> } impl A<'_> { const N: A<'static> = A { s: Vec::new() }; } fn main() { let s = String::from("b"); let mut c = A::N; c.s.push(&s); println!("{:?}", c.s); }
+ok | struct A<'a> { s: Vec<&'a str> } impl A<'_> { const N: A<'static> = A { s: Vec::new() }; } fn main() { let s = String::from("b"); let mut c = A::N; c.s.push(&s); println!("{:?}", c.s); }
 ok | fn main() { let v = vec!["a", "bc"]; println!("{:?}", v.iter().map(|x| x.len()).collect::<Vec<_>>()); println!("{:?}", v.into_iter().map(str::len).collect::<Vec<_>>()); }
 ok | fn main() { let v = vec![Some("a"), None]; println!("{:?}", v.into_iter().map(Option::unwrap_or_default).collect::<Vec<&str>>()); }
 ok | fn main() { let v = vec![String::from("a")]; println!("{:?}", v.iter().map(String::as_str).collect::<Vec<&str>>()); println!("{:?}", v.iter().map(String::len).sum::<usize>()); }

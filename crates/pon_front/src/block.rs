@@ -69,7 +69,8 @@ fn circle<'s>(tt: &Types<'s>, sym: SymId, a: &'s AliasSig) -> Option<bool> {
     any
 }
 /// See `Sigs::fits`.
-pub fn fits(sym: SymId, sigs: &Sigs) -> bool {
+pub fn fits(sym: SymId, sigs: &Sigs) -> bool { as_needed(|| fits_once(sym, sigs)) }
+fn fits_once(sym: SymId, sigs: &Sigs) -> bool {
     let (mut tt, Some(sig)) = (Types::new(sigs), sigs.signature(sym)) else { return false };
     tt.tests = sigs.sees_tests(sym);
     let (wrong, r) = look(&mut tt, sym, sig, (0, 0));
@@ -215,6 +216,8 @@ impl<'s> Block<'_, 's> {
         let mut names: Vec<&str> = t.methods.iter().filter(|m| !m.default && !s.methods.contains(&m.name)).map(|m| &*m.name).collect();
         names.extend(t.assoc.iter().filter(|a| !s.assoc.iter().any(|b| a.name == b.0)).map(|a| &*a.name));
         if !names.is_empty() { self.say("missing-item", format!("this lacks {} of the trait `{trait_}`", names.iter().map(|n| format!("`{n}`")).collect::<Vec<_>>().join(", "))) }
+        // Without all of its types, what is asked of the `impl` leads back to it.
+        let lacks = t.assoc.iter().any(|a| !s.assoc.iter().any(|b| a.name == b.0));
         for (name, _) in &s.assoc { if !t.assoc.iter().any(|a| a.name == *name) { self.say("not-in-trait", format!("the trait `{trait_}` has no type `{name}`")) } }
         // Its bounds, and those of the trait, whose first only says that it is the trait.
         for (s, assoc) in self.tt.asked_for_by(&is) {
@@ -274,7 +277,7 @@ impl<'s> Block<'_, 's> {
             }
             let Some((own, Sig::Fn(f))) = self.tt.sigs.look(&format!("{std}{}::{m}", self.tt.sigs.name(sym)), false) else { continue };
             let Some((there, _)) = self.tt.sigs.look(&format!("{}{trait_}::{m}", if is_std(is.of) { "::" } else { "" }), false) else { continue };
-            self.agree(m, s, (own, f), (there, &of.sig), &is, t);
+            if !lacks { self.agree(m, s, (own, f), (there, &of.sig), &is, t) }
         }
         Ok(())
     }

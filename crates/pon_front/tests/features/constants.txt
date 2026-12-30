@@ -14,7 +14,7 @@ type-mismatch | const A: [&str; 2] = ["1", 2]; fn main() { println!("{:?}", A); 
 constant-overflow | const A: [i32; 2] = [1, i32::MAX + 1]; fn main() { println!("{:?}", A); }
 constant-overflow | const A: [i32; 2] = [1, 2]; const B: i32 = A[2]; fn main() { println!("{:?}", B); }
 ok | const A: [i32; 2] = [1, 2]; const B: i32 = A[1] + A.len() as i32; const C: &str = N[1]; const N: [&str; 2] = ["k", "l"]; fn main() { println!("{:?} {C}", B); }
-unsupported | const A: Vec<i32> = vec![1]; fn main() { println!("{:?}", A); }
+not-constant | const A: Vec<i32> = vec![1]; fn main() { println!("{:?}", A); }
 unsupported | const A: [String; 1] = [String::from("a")]; fn main() { println!("{:?}", A); }
 mutable-constant | const A: &mut [i32] = &mut [1, 2]; fn main() { println!("{:?}", A); }
 ok | const A: &[&[i32]] = &[&[1], &[2, 3], &[]]; const P: &[(&str, &[(&str, i32)])] = &[("a", &[("x", 1)]), ("b", &[("y", 2), ("z", 3)])]; fn main() { for r in A { println!("{:?} {}", r, r.len()); } for (n, l) in P { for (m, k) in l.iter() { println!("{n}{m}{k}"); } } let (n, l) = P[1]; println!("{n} {}", l[1].0); println!("{}", A.iter().map(|r| r.len()).sum::<usize>()); }

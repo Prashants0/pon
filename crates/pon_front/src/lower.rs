@@ -237,6 +237,8 @@ struct Lower<'l, 'a, 's> {
     held: Vec<Shown>,
     /// Where to go if a `fmt` of the program says that it could not write something.
     fail: Option<Label>,
+    /// More `flags` for each `Formatter` that is made.
+    flags: u64,
     spine: List<u32>,
     fn_line: u32,
     /// Characters before the item on its first line.
@@ -415,11 +417,13 @@ fn own_texts(f: &mut IrFn, all: &[String]) -> Vec<String> {
 
 /// A function that a struct brings along: `drop(it)`, `clone(out, it)`, `eq(a, b)` or
 /// `debug(out, it)`, or `shown(formatter, it)`, all of them addresses.
-pub fn helper(sym: SymId, of: &Type, which: Helper, sigs: &Sigs) -> Option<Lowered> {
+pub fn helper(sym: SymId, of: &Type, which: Helper, sigs: &Sigs) -> Option<Lowered> { as_needed(|| helper_once(sym, of, which, sigs)) }
+fn helper_once(sym: SymId, of: &Type, which: Helper, sigs: &Sigs) -> Option<Lowered> {
     let mut tt = Types::new(sigs);
     tt.in_copy = true;
     let t = tt.known(of);
     if t == ERR { return None }
+    tt.touch_parts(t);
     if let Helper::Call | Helper::CallOnce = which { return object::entry(sym, t, which == Helper::CallOnce, tt) }
     object::alone(&mut tt, |l| help(l, sym, t, which))
 }
@@ -567,7 +571,7 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
             labels: List::with_room(n / 6 + 4),
             slots: Vec::new(),
             dead: false, start: 0, depth: 0, block_depth: 0,
-            loops: List::with_room(4), rest: Vec::new(), drops: Vec::new(), cuts: None, floor: 0, tail: NONE, held: Vec::new(), fail: None, spine: List::with_room(8), lent: Vec::new(), texts: Vec::new(), firsts: Default::default(), tables: Vec::new(), params: 0,
+            loops: List::with_room(4), rest: Vec::new(), drops: Vec::new(), cuts: None, floor: 0, tail: NONE, held: Vec::new(), fail: None, flags: 0, spine: List::with_room(8), lent: Vec::new(), texts: Vec::new(), firsts: Default::default(), tables: Vec::new(), params: 0,
             fn_line, col, ret_to: Place::Zero, outcome: None, returned: UNIT, shapes: RefCell::default(), ret_label: None, end_label: None, early: false, ret: Ty::Unit, too_many: false,
             ret_ref: None, refs: c.keeps, lasting: NONE, borrowed: NONE, vary: vec![],
             sigs: tt.sigs, p, c, tt,
@@ -1732,9 +1736,10 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
             self.repeat(0, d.len, |l, i| { let to = l.scaled(p, i, e); let v = l.take(v); l.store(to, ty, v) });
         }
     }
-    /// The value for an array of no elements is dropped at once.
+    /// The value for an array of no elements is dropped at once. That of a constant is not even made.
     #[inline(never)]
     fn fill_none(&mut self, id: u32, t: Tv) {
+        if let K::Table | K::Long = self.p.nodes[id as usize].kind { return }
         let at = self.new_place(t, false);
         self.expr_into(id, at, t);
         self.drop_value(at, t);

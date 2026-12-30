@@ -324,6 +324,22 @@ fn not_text(v: &[u8], mut at: usize) -> Option<Utf8Error> {
 }
 pub fn from_utf8_mut(v: &mut [u8]) -> Result<&mut str, Utf8Error> { match not_text(v, 0) { None => Ok(refer(address(v), v.len())), Some(e) => Err(e) } }
 pub fn from_utf8(v: &[u8]) -> Result<&str, Utf8Error> { match not_text(v, 0) { None => Ok(refer(address(v), v.len())), Some(e) => Err(e) } }
+/// The parts of bytes that are text, each with what follows and is none.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Utf8Chunk<'a> { valid: &'a str, invalid: &'a [u8] }
+impl<'a> Utf8Chunk<'a> { pub fn valid(&self) -> &'a str { self.valid } pub fn invalid(&self) -> &'a [u8] { self.invalid } }
+#[derive(Clone)]
+pub struct Utf8Chunks<'a> { source: &'a [u8] }
+impl<'a> Iterator for Utf8Chunks<'a> {
+    type Item = Utf8Chunk<'a>;
+    fn next(&mut self) -> Option<Utf8Chunk<'a>> {
+        let v = self.source;
+        if v.is_empty() { return None }
+        let (good, all) = match not_text(v, 0) { None => (v.len(), v.len()), Some(e) => (e.valid_up_to, match e.error_len { Some(n) => e.valid_up_to + n as usize, None => v.len() }) };
+        self.source = &v[all..];
+        Some(Utf8Chunk { valid: refer(address(v), good), invalid: &v[good..all] })
+    }
+}
 impl String {
     pub fn from_utf8(bytes: Vec<u8>) -> Result<String, FromUtf8Error> {
         let made = match from_utf8(&bytes) { Ok(s) => Ok(s.to_string()), Err(e) => Err(e) };
@@ -548,6 +564,94 @@ impl FormatBuffer<'_> {
         Ok(())
     }
 }
+/// Before a `fmt` of the program: what the library wrote until then goes out. Did that fail?
+fn fmt_ready(f: &mut Formatter<'_>) -> bool { f.settled().is_err() }
+/// What `print!` writes to if a `fmt` of the program takes part, which may print, too, or panic.
+struct PrintedOut {}
+struct PrintedError {}
+impl FmtWrite for PrintedOut { fn write_str(&mut self, s: &str) -> FmtResult { print!("{}", s); Ok(()) } }
+impl FmtWrite for PrintedError { fn write_str(&mut self, s: &str) -> FmtResult { eprint!("{}", s); Ok(()) } }
+fn fmt_printed(at: usize, error: bool) {
+    // Neither of them has any bytes.
+    let (out, err): (&mut PrintedOut, &mut PrintedError) = (refer(8), refer(8));
+    let sink: &mut dyn FmtWrite = if error { err } else { out };
+    write(at, FormatBuffer { text: String::new(), sink });
+}
+/// Where a part of `{:#?}` writes to that somebody sees in pieces: each line of it stands further in.
+struct Indented { to: usize, fresh: bool }
+impl FmtWrite for Indented {
+    fn write_str(&mut self, s: &str) -> FmtResult {
+        let buf: &mut FormatBuffer<'_> = refer(self.to);
+        for part in s.split_inclusive('\n') {
+            if self.fresh { buf.sink.write_str("    ")?; }
+            self.fresh = part.ends_with('\n');
+            buf.sink.write_str(part)?;
+        }
+        Ok(())
+    }
+    fn write_char(&mut self, c: char) -> FmtResult {
+        let buf: &mut FormatBuffer<'_> = refer(self.to);
+        if self.fresh { buf.sink.write_str("    ")?; }
+        self.fresh = c == '\n';
+        buf.sink.write_char(c)
+    }
+}
+/// Such a part has a `Formatter` of its own, so that the one around it never changes. The compiler
+/// and the builders below keep 12 words for this one. Its first field is that `Formatter`.
+struct FmtPart { f: Formatter<'static>, buf: FormatBuffer<'static>, lines: Indented }
+/// The `Formatter` for a part. It is `f`, or stands in the `FmtPart` that this makes at the address `at`. If
+/// all is only collected, `at` keeps where the part begins, and its lines move when it is complete.
+fn fmt_inside(f: &Formatter<'_>, at: usize, fresh: bool) -> usize {
+    if f.flags & 260 != 260 { write(at, lib::text_len(f.out)); return address(f) }
+    let part: &'static mut FmtPart = refer(at);
+    write(address(&part.lines), Indented { to: f.out, fresh });
+    write(address(&part.buf), FormatBuffer { text: String::new(), sink: &mut part.lines });
+    write(at, Formatter { out: address(&part.buf), flags: f.flags, fill: f.fill, wide: f.wide, exact: f.exact, of: [] });
+    at
+}
+/// The end of a part with `{:#?}`. `end` follows if nothing failed. Did something?
+fn fmt_outside(by: usize, at: usize, fresh: bool, end: &str, failed: bool) -> bool {
+    let f: &'static mut Formatter<'static> = refer(by);
+    if !failed { lib::put(f.out, address(end), end.len()); }
+    if by == at {
+        let failed = fmt_ready(f) || failed;
+        let _text: String = read(f.out);
+        return failed
+    }
+    let mut start: usize = read(at);
+    if !fresh {
+        let text: &String = refer(f.out);
+        start = text.as_bytes()[start..].iter().position(|b| *b == 10).map_or(text.len(), |i| start + i + 1);
+    }
+    lib::indent(f.out, start);
+    failed
+}
+/// Like those of `library.pon`, for a value where a `fmt` of the program takes part. Gives the
+/// address of the `Formatter` for the part, or 0 if what stands before it could not be written.
+fn fmt_item(f: &mut Formatter<'_>, first: bool, kind: u32, at: usize) -> usize {
+    lib::item(address(&*f), first, kind);
+    if f.flags & 260 == 260 && fmt_ready(f) { return 0 }
+    fmt_inside(f, at, true)
+}
+fn fmt_item_done(by: usize, at: usize, failed: bool) -> bool {
+    let f: &Formatter<'_> = refer(by);
+    if f.flags & 4 == 0 { failed } else { fmt_outside(by, at, true, ",\n", failed) }
+}
+/// The same for the builders, which write each piece on its own, as Rust's do.
+fn fmt_open(f: &mut Formatter<'_>, first: bool, begin: [&str; 2], at: usize) -> usize {
+    let pretty = f.alternate();
+    let begin = if first { begin[pretty as usize] } else if pretty { "" } else { ", " };
+    if !begin.is_empty() && f.write_str(begin).is_err() { return 0 }
+    fmt_inside(f, at, true)
+}
+/// `..` after the parts of a value, and what ends it.
+fn fmt_and_more(f: &mut Formatter<'_>, any: bool, none: &str, rest: &str, end: &str) -> FmtResult {
+    if !any { return f.write_str(none) }
+    if !f.alternate() { return f.write_str(rest) }
+    f.write_str("    ")?;
+    f.write_str("..\n")?;
+    f.write_str(end)
+}
 // A sign, decimal point and exponent are separate writes. The shortest
 // float renderer also emits runs of leading or trailing zeros separately.
 // kind is 1 for an integer, 2 for a shortest float, 3 for a fixed precision,
@@ -651,8 +755,7 @@ fn fmt_render(mut out: &mut dyn FmtWrite, args: Arguments<'_>) -> FmtResult {
         } else {
             let mut buf = FormatBuffer { text: String::new(), sink: out };
             let spec: &Formatter<'_> = refer(piece.spec);
-            let stream = if spec.flags & 4 == 0 { 256 } else { 0 };
-            let mut f = Formatter { out: address(&mut buf), flags: spec.flags | stream,
+            let mut f = Formatter { out: address(&mut buf), flags: spec.flags | 256,
                 fill: spec.fill, wide: spec.wide, exact: spec.exact, of: [] };
             let method: fn(usize, &mut Formatter<'_>) -> FmtResult = read(address(&piece.method));
             let r = method(piece.value, &mut f);
@@ -666,8 +769,7 @@ fn fmt_stream_call(outer: &mut Formatter<'_>, val: usize, method: usize, spec: u
     let buf: &mut FormatBuffer<'_> = refer(outer.out);
     buf.drain()?;
     let s: &Formatter<'_> = refer(spec);
-    let stream = if s.flags & 4 == 0 { 256 } else { 0 };
-    let mut f = Formatter { out: outer.out, flags: s.flags | stream,
+    let mut f = Formatter { out: outer.out, flags: s.flags | outer.flags & 768,
         fill: s.fill, wide: s.wide, exact: s.exact, of: [] };
     let call: fn(usize, &mut Formatter<'_>) -> FmtResult = read(address(&method));
     let r = call(val, &mut f);
@@ -703,6 +805,7 @@ impl<W: FmtWrite + ?Sized> FmtWrite for &mut W {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Alignment { Left, Right, Center }
 /// `out` is the address of a String. `library.pon` knows where the fields are, and what the `flags` mean.
+/// 256: that is the first field of a `FormatBuffer`. 512: nobody can see in which pieces its `sink` gets the text.
 pub struct Formatter<'a> { out: usize, flags: usize, fill: usize, wide: usize, exact: usize, of: [&'a mut String; 0] }
 impl<'a> Formatter<'a> {
     pub fn write_str(&mut self, s: &str) -> FmtResult {
@@ -716,7 +819,7 @@ impl<'a> Formatter<'a> {
         fmt_run(args, &mut Formatter { out: self.out, flags: 0, fill: 32, wide: 0, exact: 0, of: [] })
     }
     pub fn pad(&mut self, mut s: &str) -> FmtResult {
-        if self.flags & 264 != 264 { lib::fmt_text(address(self), address(s), s.len()); return Ok(()); }
+        if self.flags & 264 != 264 { lib::fmt_text(address(self), address(s), s.len()); return self.settled(); }
         if self.flags & 16 != 0 && let Some((end, _)) = s.char_indices().nth(self.exact) { s = &s[..end]; }
         let buf: &mut FormatBuffer<'_> = refer(self.out);
         buf.drain()?;
@@ -728,14 +831,16 @@ impl<'a> Formatter<'a> {
         if self.alternate() { lib::put(self.out, address(prefix), prefix.len()); }
         lib::put(self.out, address(buf), buf.len());
         lib::fmt_done(address(self), start, true, if self.alternate() { prefix.len() } else { 0 });
-        Ok(())
+        self.settled()
     }
+    /// Nothing waits in the buffer when code of the program goes on, which may write to the same place itself.
+    fn settled(&mut self) -> FmtResult { if self.flags & 256 == 0 { return Ok(()) } let buf: &mut FormatBuffer<'_> = refer(self.out); buf.drain() }
     // A number with its sign, for the traits of `{:e}`.
     fn pad_number(&mut self, s: &str) -> FmtResult {
         let start = lib::text_len(self.out);
         lib::put(self.out, address(s), s.len());
         lib::fmt_done(address(self), start, true, 0);
-        Ok(())
+        self.settled()
     }
     pub fn width(&self) -> Option<usize> { if self.flags & 8 != 0 { Some(self.wide) } else { None } }
     pub fn precision(&self) -> Option<usize> { if self.flags & 16 != 0 { Some(self.exact) } else { None } }
@@ -749,78 +854,101 @@ impl<'a> Formatter<'a> {
     pub fn debug_tuple<'b>(&'b mut self, name: &str) -> DebugTuple<'b, 'a> { let r = self.write_str(name); DebugTuple { failed: r.is_err(), count: 0, bare: name.is_empty(), f: self } }
     pub fn debug_list<'b>(&'b mut self) -> DebugList<'b, 'a> { let r = self.write_str("["); DebugList { failed: r.is_err(), any: false, f: self } }
     pub fn debug_set<'b>(&'b mut self) -> DebugSet<'b, 'a> { let r = self.write_str("{"); DebugSet { failed: r.is_err(), any: false, f: self } }
-    pub fn debug_map<'b>(&'b mut self) -> DebugMap<'b, 'a> { let r = self.write_str("{"); DebugMap { failed: r.is_err(), any: false, start: 0, f: self } }
+    pub fn debug_map<'b>(&'b mut self) -> DebugMap<'b, 'a> { let r = self.write_str("{"); DebugMap { failed: r.is_err(), any: false, half: false, f: self } }
+}
+/// The end of a value, which may fail, too.
+fn fmt_end<F: FnOnce(&mut Formatter<'_>) -> FmtResult>(failed: &mut bool, end: F, f: &mut Formatter<'_>) -> FmtResult {
+    *failed = *failed || end(f).is_err();
+    if *failed { Err(FmtError) } else { Ok(()) }
+}
+fn one_more<T: Debug>(f: &mut Formatter<'_>, first: bool, begin: [&str; 2], value: &T) -> bool {
+    let mut room = [0usize; 12];
+    let at = address(&mut room);
+    let by = fmt_open(f, first, begin, at);
+    by == 0 || fmt_item_done(by, at, Debug::fmt(value, refer(by)).is_err())
 }
 pub struct DebugStruct<'b, 'a> { f: &'b mut Formatter<'a>, failed: bool, any: bool }
 impl<'b, 'a> DebugStruct<'b, 'a> {
     pub fn field<T: Debug>(&mut self, name: &str, value: &T) -> &mut DebugStruct<'b, 'a> {
         if !self.failed {
-            let start = lib::item(address(&*self.f), !self.any, 2);
-            lib::put(self.f.out, address(name), name.len());
-            lib::put(self.f.out, address(": "), 2);
-            self.failed = Debug::fmt(value, self.f).is_err();
-            lib::item_done(address(&*self.f), start);
+            let mut room = [0usize; 12];
+            let at = address(&mut room);
+            let by = self.begin(name, at);
+            self.failed = by == 0 || fmt_item_done(by, at, Debug::fmt(value, refer(by)).is_err());
         }
         self.any = true;
         self
     }
-    pub fn finish_non_exhaustive(&mut self) -> FmtResult {
-        if self.failed { return Err(FmtError) }
-        if !self.any { return self.f.write_str(" { .. }") }
-        if self.f.alternate() { self.f.write_str("    ..\n}") } else { self.f.write_str(", .. }") }
+    fn begin(&mut self, name: &str, at: usize) -> usize {
+        let by = fmt_open(self.f, !self.any, [" { ", " {\n"], at);
+        if by == 0 { return 0 }
+        let f: &mut Formatter<'_> = refer(by);
+        if f.write_str(name).is_err() || f.write_str(": ").is_err() { fmt_item_done(by, at, true); return 0 }
+        by
     }
-    pub fn finish(&mut self) -> FmtResult { if self.failed { return Err(FmtError) } if self.any { lib::items_done(address(&*self.f), 2, false); } Ok(()) }
+    pub fn finish_non_exhaustive(&mut self) -> FmtResult { fmt_end(&mut self.failed, |f| fmt_and_more(f, self.any, " { .. }", ", .. }", "}"), self.f) }
+    pub fn finish(&mut self) -> FmtResult { fmt_end(&mut self.failed, |f| if !self.any { Ok(()) } else { f.write_str(if f.alternate() { "}" } else { " }" }) }, self.f) }
 }
 pub struct DebugTuple<'b, 'a> { f: &'b mut Formatter<'a>, failed: bool, count: usize, bare: bool }
 impl<'b, 'a> DebugTuple<'b, 'a> {
-    pub fn field<T: Debug>(&mut self, value: &T) -> &mut DebugTuple<'b, 'a> {
-        if !self.failed {
-            let start = lib::item(address(&*self.f), self.count == 0, 1);
-            self.failed = Debug::fmt(value, self.f).is_err();
-            lib::item_done(address(&*self.f), start);
-        }
-        self.count += 1;
-        self
+    pub fn field<T: Debug>(&mut self, value: &T) -> &mut DebugTuple<'b, 'a> { self.failed = self.failed || one_more(self.f, self.count == 0, ["(", "(\n"], value); self.count += 1; self }
+    pub fn finish_non_exhaustive(&mut self) -> FmtResult { fmt_end(&mut self.failed, |f| fmt_and_more(f, self.count > 0, "(..)", ", ..)", ")"), self.f) }
+    pub fn finish(&mut self) -> FmtResult {
+        fmt_end(&mut self.failed, |f| {
+            if self.count == 0 { return Ok(()) }
+            if self.count == 1 && self.bare && !f.alternate() { f.write_str(",")?; }
+            f.write_str(")")
+        }, self.f)
     }
-    pub fn finish(&mut self) -> FmtResult { if self.failed { return Err(FmtError) } if self.count > 0 { lib::items_done(address(&*self.f), 1, self.count == 1 && self.bare); } Ok(()) }
 }
 pub struct DebugList<'b, 'a> { f: &'b mut Formatter<'a>, failed: bool, any: bool }
 impl<'b, 'a> DebugList<'b, 'a> {
-    pub fn entry<T: Debug>(&mut self, value: &T) -> &mut DebugList<'b, 'a> { self.failed = one_more(self.f, self.failed, !self.any, value); self.any = true; self }
+    pub fn entry<T: Debug>(&mut self, value: &T) -> &mut DebugList<'b, 'a> { self.failed = self.failed || one_more(self.f, !self.any, ["", "\n"], value); self.any = true; self }
     pub fn entries<T: Debug, I: IntoIterator<Item = T>>(&mut self, all: I) -> &mut DebugList<'b, 'a> { for x in all { self.entry(&x); } self }
-    pub fn finish(&mut self) -> FmtResult { if self.failed { return Err(FmtError) } self.f.write_str("]") }
+    pub fn finish_non_exhaustive(&mut self) -> FmtResult { fmt_end(&mut self.failed, |f| fmt_and_more(f, self.any, "..]", ", ..]", "]"), self.f) }
+    pub fn finish(&mut self) -> FmtResult { fmt_end(&mut self.failed, |f| f.write_str("]"), self.f) }
 }
 pub struct DebugSet<'b, 'a> { f: &'b mut Formatter<'a>, failed: bool, any: bool }
 impl<'b, 'a> DebugSet<'b, 'a> {
-    pub fn entry<T: Debug>(&mut self, value: &T) -> &mut DebugSet<'b, 'a> { self.failed = one_more(self.f, self.failed, !self.any, value); self.any = true; self }
+    pub fn entry<T: Debug>(&mut self, value: &T) -> &mut DebugSet<'b, 'a> { self.failed = self.failed || one_more(self.f, !self.any, ["", "\n"], value); self.any = true; self }
     pub fn entries<T: Debug, I: IntoIterator<Item = T>>(&mut self, all: I) -> &mut DebugSet<'b, 'a> { for x in all { self.entry(&x); } self }
-    pub fn finish(&mut self) -> FmtResult { if self.failed { return Err(FmtError) } self.f.write_str("}") }
+    pub fn finish_non_exhaustive(&mut self) -> FmtResult { fmt_end(&mut self.failed, |f| fmt_and_more(f, self.any, "..}", ", ..}", "}"), self.f) }
+    pub fn finish(&mut self) -> FmtResult { fmt_end(&mut self.failed, |f| f.write_str("}"), self.f) }
 }
-fn one_more<T: Debug>(f: &mut Formatter<'_>, failed: bool, first: bool, value: &T) -> bool {
-    if failed { return true }
-    let start = lib::item(address(&*f), first, 0);
-    let r = Debug::fmt(value, f);
-    lib::item_done(address(&*f), start);
-    r.is_err()
-}
-pub struct DebugMap<'b, 'a> { f: &'b mut Formatter<'a>, failed: bool, any: bool, start: usize }
+/// `half`: there is a key that has no value yet.
+pub struct DebugMap<'b, 'a> { f: &'b mut Formatter<'a>, failed: bool, any: bool, half: bool }
 impl<'b, 'a> DebugMap<'b, 'a> {
     pub fn key<K: Debug>(&mut self, key: &K) -> &mut DebugMap<'b, 'a> {
         if !self.failed {
-            self.start = lib::item(address(&*self.f), !self.any, 0);
-            self.failed = Debug::fmt(key, self.f).is_err();
-            lib::put(self.f.out, address(": "), 2);
+            if self.half { panic!("attempted to begin a new map entry without completing the previous one") }
+            let mut room = [0usize; 12];
+            let at = address(&mut room);
+            let by = fmt_open(self.f, !self.any, ["", "\n"], at);
+            self.failed = by == 0 || self.leave(by, at, true, Debug::fmt(key, refer(by)).is_err());
+            self.half = !self.failed;
+        }
+        self
+    }
+    pub fn value<V: Debug>(&mut self, value: &V) -> &mut DebugMap<'b, 'a> {
+        if !self.failed {
+            if !self.half { panic!("attempted to format a map value before its key") }
+            let mut room = [0usize; 12];
+            let at = address(&mut room);
+            let by = fmt_inside(self.f, at, false);
+            self.failed = self.leave(by, at, false, Debug::fmt(value, refer(by)).is_err());
+            self.half = false;
         }
         self.any = true;
         self
     }
-    pub fn value<V: Debug>(&mut self, value: &V) -> &mut DebugMap<'b, 'a> {
-        if !self.failed { self.failed = Debug::fmt(value, self.f).is_err(); lib::item_done(address(&*self.f), self.start); }
-        self
+    fn leave(&mut self, by: usize, at: usize, key: bool, failed: bool) -> bool {
+        if self.f.alternate() { fmt_outside(by, at, key, if key { ": " } else { ",\n" }, failed) } else { failed || key && self.f.write_str(": ").is_err() }
     }
     pub fn entry<K: Debug, V: Debug>(&mut self, key: &K, value: &V) -> &mut DebugMap<'b, 'a> { self.key(key); self.value(value) }
     pub fn entries<K: Debug, V: Debug, I: IntoIterator<Item = (K, V)>>(&mut self, all: I) -> &mut DebugMap<'b, 'a> { for (k, v) in all { self.entry(&k, &v); } self }
-    pub fn finish(&mut self) -> FmtResult { if self.failed { return Err(FmtError) } self.f.write_str("}") }
+    fn whole(&self) { if !self.failed && self.half { panic!("attempted to finish a map with a partial entry") } }
+    pub fn finish_non_exhaustive(&mut self) -> FmtResult { self.whole(); fmt_end(&mut self.failed, |f| fmt_and_more(f, self.any, "..}", ", ..}", "}"), self.f) }
+    pub fn finish(&mut self) -> FmtResult { self.whole(); fmt_end(&mut self.failed, |f| f.write_str("}"), self.f) }
 }
 
 pub trait FnOnce<Args> { type Output; }
@@ -1317,6 +1445,56 @@ impl<T: Debug> Debug for Wrapping<T> { fn fmt(&self, f: &mut Formatter<'_>) -> F
 @int impl Shr<usize> for Wrapping<INT> { type Output = Self; fn shr(self, rhs: usize) -> Self { Wrapping(self.0.wrapping_shr(rhs as u32)) } }
 @int impl Not for Wrapping<INT> { type Output = Self; fn not(self) -> Self { Wrapping(!self.0) } }
 @int impl Neg for Wrapping<INT> { type Output = Self; fn neg(self) -> Self { Wrapping(self.0.wrapping_neg()) } }
+impl<T: Copy> Add<&Wrapping<T>> for Wrapping<T> where Wrapping<T>: Add<Wrapping<T>, Output = Wrapping<T>> { type Output = Wrapping<T>; fn add(self, rhs: &Wrapping<T>) -> Wrapping<T> { Add::add(self, *rhs) } }
+impl<T: Copy> Add<Wrapping<T>> for &Wrapping<T> where Wrapping<T>: Add<Wrapping<T>, Output = Wrapping<T>> { type Output = Wrapping<T>; fn add(self, rhs: Wrapping<T>) -> Wrapping<T> { Add::add(*self, rhs) } }
+impl<T: Copy> Add<&Wrapping<T>> for &Wrapping<T> where Wrapping<T>: Add<Wrapping<T>, Output = Wrapping<T>> { type Output = Wrapping<T>; fn add(self, rhs: &Wrapping<T>) -> Wrapping<T> { Add::add(*self, *rhs) } }
+impl<T: Copy> AddAssign<&Wrapping<T>> for Wrapping<T> where Wrapping<T>: AddAssign { fn add_assign(&mut self, rhs: &Wrapping<T>) { AddAssign::add_assign(self, *rhs) } }
+impl<T: Copy> AddAssign<&T> for Wrapping<T> where Wrapping<T>: AddAssign { fn add_assign(&mut self, rhs: &T) { AddAssign::add_assign(self, Wrapping(*rhs)) } }
+impl<T: Copy> Sub<&Wrapping<T>> for Wrapping<T> where Wrapping<T>: Sub<Wrapping<T>, Output = Wrapping<T>> { type Output = Wrapping<T>; fn sub(self, rhs: &Wrapping<T>) -> Wrapping<T> { Sub::sub(self, *rhs) } }
+impl<T: Copy> Sub<Wrapping<T>> for &Wrapping<T> where Wrapping<T>: Sub<Wrapping<T>, Output = Wrapping<T>> { type Output = Wrapping<T>; fn sub(self, rhs: Wrapping<T>) -> Wrapping<T> { Sub::sub(*self, rhs) } }
+impl<T: Copy> Sub<&Wrapping<T>> for &Wrapping<T> where Wrapping<T>: Sub<Wrapping<T>, Output = Wrapping<T>> { type Output = Wrapping<T>; fn sub(self, rhs: &Wrapping<T>) -> Wrapping<T> { Sub::sub(*self, *rhs) } }
+impl<T: Copy> SubAssign<&Wrapping<T>> for Wrapping<T> where Wrapping<T>: SubAssign { fn sub_assign(&mut self, rhs: &Wrapping<T>) { SubAssign::sub_assign(self, *rhs) } }
+impl<T: Copy> SubAssign<&T> for Wrapping<T> where Wrapping<T>: SubAssign { fn sub_assign(&mut self, rhs: &T) { SubAssign::sub_assign(self, Wrapping(*rhs)) } }
+impl<T: Copy> Mul<&Wrapping<T>> for Wrapping<T> where Wrapping<T>: Mul<Wrapping<T>, Output = Wrapping<T>> { type Output = Wrapping<T>; fn mul(self, rhs: &Wrapping<T>) -> Wrapping<T> { Mul::mul(self, *rhs) } }
+impl<T: Copy> Mul<Wrapping<T>> for &Wrapping<T> where Wrapping<T>: Mul<Wrapping<T>, Output = Wrapping<T>> { type Output = Wrapping<T>; fn mul(self, rhs: Wrapping<T>) -> Wrapping<T> { Mul::mul(*self, rhs) } }
+impl<T: Copy> Mul<&Wrapping<T>> for &Wrapping<T> where Wrapping<T>: Mul<Wrapping<T>, Output = Wrapping<T>> { type Output = Wrapping<T>; fn mul(self, rhs: &Wrapping<T>) -> Wrapping<T> { Mul::mul(*self, *rhs) } }
+impl<T: Copy> MulAssign<&Wrapping<T>> for Wrapping<T> where Wrapping<T>: MulAssign { fn mul_assign(&mut self, rhs: &Wrapping<T>) { MulAssign::mul_assign(self, *rhs) } }
+impl<T: Copy> MulAssign<&T> for Wrapping<T> where Wrapping<T>: MulAssign { fn mul_assign(&mut self, rhs: &T) { MulAssign::mul_assign(self, Wrapping(*rhs)) } }
+impl<T: Copy> Div<&Wrapping<T>> for Wrapping<T> where Wrapping<T>: Div<Wrapping<T>, Output = Wrapping<T>> { type Output = Wrapping<T>; fn div(self, rhs: &Wrapping<T>) -> Wrapping<T> { Div::div(self, *rhs) } }
+impl<T: Copy> Div<Wrapping<T>> for &Wrapping<T> where Wrapping<T>: Div<Wrapping<T>, Output = Wrapping<T>> { type Output = Wrapping<T>; fn div(self, rhs: Wrapping<T>) -> Wrapping<T> { Div::div(*self, rhs) } }
+impl<T: Copy> Div<&Wrapping<T>> for &Wrapping<T> where Wrapping<T>: Div<Wrapping<T>, Output = Wrapping<T>> { type Output = Wrapping<T>; fn div(self, rhs: &Wrapping<T>) -> Wrapping<T> { Div::div(*self, *rhs) } }
+impl<T: Copy> DivAssign<&Wrapping<T>> for Wrapping<T> where Wrapping<T>: DivAssign { fn div_assign(&mut self, rhs: &Wrapping<T>) { DivAssign::div_assign(self, *rhs) } }
+impl<T: Copy> DivAssign<&T> for Wrapping<T> where Wrapping<T>: DivAssign { fn div_assign(&mut self, rhs: &T) { DivAssign::div_assign(self, Wrapping(*rhs)) } }
+impl<T: Copy> Rem<&Wrapping<T>> for Wrapping<T> where Wrapping<T>: Rem<Wrapping<T>, Output = Wrapping<T>> { type Output = Wrapping<T>; fn rem(self, rhs: &Wrapping<T>) -> Wrapping<T> { Rem::rem(self, *rhs) } }
+impl<T: Copy> Rem<Wrapping<T>> for &Wrapping<T> where Wrapping<T>: Rem<Wrapping<T>, Output = Wrapping<T>> { type Output = Wrapping<T>; fn rem(self, rhs: Wrapping<T>) -> Wrapping<T> { Rem::rem(*self, rhs) } }
+impl<T: Copy> Rem<&Wrapping<T>> for &Wrapping<T> where Wrapping<T>: Rem<Wrapping<T>, Output = Wrapping<T>> { type Output = Wrapping<T>; fn rem(self, rhs: &Wrapping<T>) -> Wrapping<T> { Rem::rem(*self, *rhs) } }
+impl<T: Copy> RemAssign<&Wrapping<T>> for Wrapping<T> where Wrapping<T>: RemAssign { fn rem_assign(&mut self, rhs: &Wrapping<T>) { RemAssign::rem_assign(self, *rhs) } }
+impl<T: Copy> RemAssign<&T> for Wrapping<T> where Wrapping<T>: RemAssign { fn rem_assign(&mut self, rhs: &T) { RemAssign::rem_assign(self, Wrapping(*rhs)) } }
+impl<T: Copy> BitAnd<&Wrapping<T>> for Wrapping<T> where Wrapping<T>: BitAnd<Wrapping<T>, Output = Wrapping<T>> { type Output = Wrapping<T>; fn bitand(self, rhs: &Wrapping<T>) -> Wrapping<T> { BitAnd::bitand(self, *rhs) } }
+impl<T: Copy> BitAnd<Wrapping<T>> for &Wrapping<T> where Wrapping<T>: BitAnd<Wrapping<T>, Output = Wrapping<T>> { type Output = Wrapping<T>; fn bitand(self, rhs: Wrapping<T>) -> Wrapping<T> { BitAnd::bitand(*self, rhs) } }
+impl<T: Copy> BitAnd<&Wrapping<T>> for &Wrapping<T> where Wrapping<T>: BitAnd<Wrapping<T>, Output = Wrapping<T>> { type Output = Wrapping<T>; fn bitand(self, rhs: &Wrapping<T>) -> Wrapping<T> { BitAnd::bitand(*self, *rhs) } }
+impl<T: Copy> BitAndAssign<&Wrapping<T>> for Wrapping<T> where Wrapping<T>: BitAndAssign { fn bitand_assign(&mut self, rhs: &Wrapping<T>) { BitAndAssign::bitand_assign(self, *rhs) } }
+impl<T: Copy> BitAndAssign<&T> for Wrapping<T> where Wrapping<T>: BitAndAssign { fn bitand_assign(&mut self, rhs: &T) { BitAndAssign::bitand_assign(self, Wrapping(*rhs)) } }
+impl<T: Copy> BitOr<&Wrapping<T>> for Wrapping<T> where Wrapping<T>: BitOr<Wrapping<T>, Output = Wrapping<T>> { type Output = Wrapping<T>; fn bitor(self, rhs: &Wrapping<T>) -> Wrapping<T> { BitOr::bitor(self, *rhs) } }
+impl<T: Copy> BitOr<Wrapping<T>> for &Wrapping<T> where Wrapping<T>: BitOr<Wrapping<T>, Output = Wrapping<T>> { type Output = Wrapping<T>; fn bitor(self, rhs: Wrapping<T>) -> Wrapping<T> { BitOr::bitor(*self, rhs) } }
+impl<T: Copy> BitOr<&Wrapping<T>> for &Wrapping<T> where Wrapping<T>: BitOr<Wrapping<T>, Output = Wrapping<T>> { type Output = Wrapping<T>; fn bitor(self, rhs: &Wrapping<T>) -> Wrapping<T> { BitOr::bitor(*self, *rhs) } }
+impl<T: Copy> BitOrAssign<&Wrapping<T>> for Wrapping<T> where Wrapping<T>: BitOrAssign { fn bitor_assign(&mut self, rhs: &Wrapping<T>) { BitOrAssign::bitor_assign(self, *rhs) } }
+impl<T: Copy> BitOrAssign<&T> for Wrapping<T> where Wrapping<T>: BitOrAssign { fn bitor_assign(&mut self, rhs: &T) { BitOrAssign::bitor_assign(self, Wrapping(*rhs)) } }
+impl<T: Copy> BitXor<&Wrapping<T>> for Wrapping<T> where Wrapping<T>: BitXor<Wrapping<T>, Output = Wrapping<T>> { type Output = Wrapping<T>; fn bitxor(self, rhs: &Wrapping<T>) -> Wrapping<T> { BitXor::bitxor(self, *rhs) } }
+impl<T: Copy> BitXor<Wrapping<T>> for &Wrapping<T> where Wrapping<T>: BitXor<Wrapping<T>, Output = Wrapping<T>> { type Output = Wrapping<T>; fn bitxor(self, rhs: Wrapping<T>) -> Wrapping<T> { BitXor::bitxor(*self, rhs) } }
+impl<T: Copy> BitXor<&Wrapping<T>> for &Wrapping<T> where Wrapping<T>: BitXor<Wrapping<T>, Output = Wrapping<T>> { type Output = Wrapping<T>; fn bitxor(self, rhs: &Wrapping<T>) -> Wrapping<T> { BitXor::bitxor(*self, *rhs) } }
+impl<T: Copy> BitXorAssign<&Wrapping<T>> for Wrapping<T> where Wrapping<T>: BitXorAssign { fn bitxor_assign(&mut self, rhs: &Wrapping<T>) { BitXorAssign::bitxor_assign(self, *rhs) } }
+impl<T: Copy> BitXorAssign<&T> for Wrapping<T> where Wrapping<T>: BitXorAssign { fn bitxor_assign(&mut self, rhs: &T) { BitXorAssign::bitxor_assign(self, Wrapping(*rhs)) } }
+impl<T: Copy> Neg for &Wrapping<T> where Wrapping<T>: Neg<Output = Wrapping<T>> { type Output = Wrapping<T>; fn neg(self) -> Wrapping<T> { Neg::neg(*self) } }
+impl<T: Copy> Not for &Wrapping<T> where Wrapping<T>: Not<Output = Wrapping<T>> { type Output = Wrapping<T>; fn not(self) -> Wrapping<T> { Not::not(*self) } }
+impl<T> AddAssign<T> for Wrapping<T> where Wrapping<T>: AddAssign { fn add_assign(&mut self, rhs: T) { AddAssign::add_assign(self, Wrapping(rhs)) } }
+impl<T> SubAssign<T> for Wrapping<T> where Wrapping<T>: SubAssign { fn sub_assign(&mut self, rhs: T) { SubAssign::sub_assign(self, Wrapping(rhs)) } }
+impl<T> MulAssign<T> for Wrapping<T> where Wrapping<T>: MulAssign { fn mul_assign(&mut self, rhs: T) { MulAssign::mul_assign(self, Wrapping(rhs)) } }
+impl<T> DivAssign<T> for Wrapping<T> where Wrapping<T>: DivAssign { fn div_assign(&mut self, rhs: T) { DivAssign::div_assign(self, Wrapping(rhs)) } }
+impl<T> RemAssign<T> for Wrapping<T> where Wrapping<T>: RemAssign { fn rem_assign(&mut self, rhs: T) { RemAssign::rem_assign(self, Wrapping(rhs)) } }
+impl<T> BitAndAssign<T> for Wrapping<T> where Wrapping<T>: BitAndAssign { fn bitand_assign(&mut self, rhs: T) { BitAndAssign::bitand_assign(self, Wrapping(rhs)) } }
+impl<T> BitOrAssign<T> for Wrapping<T> where Wrapping<T>: BitOrAssign { fn bitor_assign(&mut self, rhs: T) { BitOrAssign::bitor_assign(self, Wrapping(rhs)) } }
+impl<T> BitXorAssign<T> for Wrapping<T> where Wrapping<T>: BitXorAssign { fn bitxor_assign(&mut self, rhs: T) { BitXorAssign::bitxor_assign(self, Wrapping(rhs)) } }
 @int impl AddAssign for Wrapping<INT> { fn add_assign(&mut self, rhs: Self) { self.0 = self.0.wrapping_add(rhs.0); } }
 @int impl SubAssign for Wrapping<INT> { fn sub_assign(&mut self, rhs: Self) { self.0 = self.0.wrapping_sub(rhs.0); } }
 @int impl MulAssign for Wrapping<INT> { fn mul_assign(&mut self, rhs: Self) { self.0 = self.0.wrapping_mul(rhs.0); } }
@@ -1346,6 +1524,56 @@ impl<T: Debug> Debug for Saturating<T> { fn fmt(&self, f: &mut Formatter<'_>) ->
 @int impl BitXor for Saturating<INT> { type Output = Self; fn bitxor(self, rhs: Self) -> Self { Saturating(self.0 ^ rhs.0) } }
 @int impl Not for Saturating<INT> { type Output = Self; fn not(self) -> Self { Saturating(!self.0) } }
 @signed impl Neg for Saturating<INT> { type Output = Self; fn neg(self) -> Self { Saturating(self.0.saturating_neg()) } }
+impl<T: Copy> Add<&Saturating<T>> for Saturating<T> where Saturating<T>: Add<Saturating<T>, Output = Saturating<T>> { type Output = Saturating<T>; fn add(self, rhs: &Saturating<T>) -> Saturating<T> { Add::add(self, *rhs) } }
+impl<T: Copy> Add<Saturating<T>> for &Saturating<T> where Saturating<T>: Add<Saturating<T>, Output = Saturating<T>> { type Output = Saturating<T>; fn add(self, rhs: Saturating<T>) -> Saturating<T> { Add::add(*self, rhs) } }
+impl<T: Copy> Add<&Saturating<T>> for &Saturating<T> where Saturating<T>: Add<Saturating<T>, Output = Saturating<T>> { type Output = Saturating<T>; fn add(self, rhs: &Saturating<T>) -> Saturating<T> { Add::add(*self, *rhs) } }
+impl<T: Copy> AddAssign<&Saturating<T>> for Saturating<T> where Saturating<T>: AddAssign { fn add_assign(&mut self, rhs: &Saturating<T>) { AddAssign::add_assign(self, *rhs) } }
+impl<T: Copy> AddAssign<&T> for Saturating<T> where Saturating<T>: AddAssign { fn add_assign(&mut self, rhs: &T) { AddAssign::add_assign(self, Saturating(*rhs)) } }
+impl<T: Copy> Sub<&Saturating<T>> for Saturating<T> where Saturating<T>: Sub<Saturating<T>, Output = Saturating<T>> { type Output = Saturating<T>; fn sub(self, rhs: &Saturating<T>) -> Saturating<T> { Sub::sub(self, *rhs) } }
+impl<T: Copy> Sub<Saturating<T>> for &Saturating<T> where Saturating<T>: Sub<Saturating<T>, Output = Saturating<T>> { type Output = Saturating<T>; fn sub(self, rhs: Saturating<T>) -> Saturating<T> { Sub::sub(*self, rhs) } }
+impl<T: Copy> Sub<&Saturating<T>> for &Saturating<T> where Saturating<T>: Sub<Saturating<T>, Output = Saturating<T>> { type Output = Saturating<T>; fn sub(self, rhs: &Saturating<T>) -> Saturating<T> { Sub::sub(*self, *rhs) } }
+impl<T: Copy> SubAssign<&Saturating<T>> for Saturating<T> where Saturating<T>: SubAssign { fn sub_assign(&mut self, rhs: &Saturating<T>) { SubAssign::sub_assign(self, *rhs) } }
+impl<T: Copy> SubAssign<&T> for Saturating<T> where Saturating<T>: SubAssign { fn sub_assign(&mut self, rhs: &T) { SubAssign::sub_assign(self, Saturating(*rhs)) } }
+impl<T: Copy> Mul<&Saturating<T>> for Saturating<T> where Saturating<T>: Mul<Saturating<T>, Output = Saturating<T>> { type Output = Saturating<T>; fn mul(self, rhs: &Saturating<T>) -> Saturating<T> { Mul::mul(self, *rhs) } }
+impl<T: Copy> Mul<Saturating<T>> for &Saturating<T> where Saturating<T>: Mul<Saturating<T>, Output = Saturating<T>> { type Output = Saturating<T>; fn mul(self, rhs: Saturating<T>) -> Saturating<T> { Mul::mul(*self, rhs) } }
+impl<T: Copy> Mul<&Saturating<T>> for &Saturating<T> where Saturating<T>: Mul<Saturating<T>, Output = Saturating<T>> { type Output = Saturating<T>; fn mul(self, rhs: &Saturating<T>) -> Saturating<T> { Mul::mul(*self, *rhs) } }
+impl<T: Copy> MulAssign<&Saturating<T>> for Saturating<T> where Saturating<T>: MulAssign { fn mul_assign(&mut self, rhs: &Saturating<T>) { MulAssign::mul_assign(self, *rhs) } }
+impl<T: Copy> MulAssign<&T> for Saturating<T> where Saturating<T>: MulAssign { fn mul_assign(&mut self, rhs: &T) { MulAssign::mul_assign(self, Saturating(*rhs)) } }
+impl<T: Copy> Div<&Saturating<T>> for Saturating<T> where Saturating<T>: Div<Saturating<T>, Output = Saturating<T>> { type Output = Saturating<T>; fn div(self, rhs: &Saturating<T>) -> Saturating<T> { Div::div(self, *rhs) } }
+impl<T: Copy> Div<Saturating<T>> for &Saturating<T> where Saturating<T>: Div<Saturating<T>, Output = Saturating<T>> { type Output = Saturating<T>; fn div(self, rhs: Saturating<T>) -> Saturating<T> { Div::div(*self, rhs) } }
+impl<T: Copy> Div<&Saturating<T>> for &Saturating<T> where Saturating<T>: Div<Saturating<T>, Output = Saturating<T>> { type Output = Saturating<T>; fn div(self, rhs: &Saturating<T>) -> Saturating<T> { Div::div(*self, *rhs) } }
+impl<T: Copy> DivAssign<&Saturating<T>> for Saturating<T> where Saturating<T>: DivAssign { fn div_assign(&mut self, rhs: &Saturating<T>) { DivAssign::div_assign(self, *rhs) } }
+impl<T: Copy> DivAssign<&T> for Saturating<T> where Saturating<T>: DivAssign { fn div_assign(&mut self, rhs: &T) { DivAssign::div_assign(self, Saturating(*rhs)) } }
+impl<T: Copy> Rem<&Saturating<T>> for Saturating<T> where Saturating<T>: Rem<Saturating<T>, Output = Saturating<T>> { type Output = Saturating<T>; fn rem(self, rhs: &Saturating<T>) -> Saturating<T> { Rem::rem(self, *rhs) } }
+impl<T: Copy> Rem<Saturating<T>> for &Saturating<T> where Saturating<T>: Rem<Saturating<T>, Output = Saturating<T>> { type Output = Saturating<T>; fn rem(self, rhs: Saturating<T>) -> Saturating<T> { Rem::rem(*self, rhs) } }
+impl<T: Copy> Rem<&Saturating<T>> for &Saturating<T> where Saturating<T>: Rem<Saturating<T>, Output = Saturating<T>> { type Output = Saturating<T>; fn rem(self, rhs: &Saturating<T>) -> Saturating<T> { Rem::rem(*self, *rhs) } }
+impl<T: Copy> RemAssign<&Saturating<T>> for Saturating<T> where Saturating<T>: RemAssign { fn rem_assign(&mut self, rhs: &Saturating<T>) { RemAssign::rem_assign(self, *rhs) } }
+impl<T: Copy> RemAssign<&T> for Saturating<T> where Saturating<T>: RemAssign { fn rem_assign(&mut self, rhs: &T) { RemAssign::rem_assign(self, Saturating(*rhs)) } }
+impl<T: Copy> BitAnd<&Saturating<T>> for Saturating<T> where Saturating<T>: BitAnd<Saturating<T>, Output = Saturating<T>> { type Output = Saturating<T>; fn bitand(self, rhs: &Saturating<T>) -> Saturating<T> { BitAnd::bitand(self, *rhs) } }
+impl<T: Copy> BitAnd<Saturating<T>> for &Saturating<T> where Saturating<T>: BitAnd<Saturating<T>, Output = Saturating<T>> { type Output = Saturating<T>; fn bitand(self, rhs: Saturating<T>) -> Saturating<T> { BitAnd::bitand(*self, rhs) } }
+impl<T: Copy> BitAnd<&Saturating<T>> for &Saturating<T> where Saturating<T>: BitAnd<Saturating<T>, Output = Saturating<T>> { type Output = Saturating<T>; fn bitand(self, rhs: &Saturating<T>) -> Saturating<T> { BitAnd::bitand(*self, *rhs) } }
+impl<T: Copy> BitAndAssign<&Saturating<T>> for Saturating<T> where Saturating<T>: BitAndAssign { fn bitand_assign(&mut self, rhs: &Saturating<T>) { BitAndAssign::bitand_assign(self, *rhs) } }
+impl<T: Copy> BitAndAssign<&T> for Saturating<T> where Saturating<T>: BitAndAssign { fn bitand_assign(&mut self, rhs: &T) { BitAndAssign::bitand_assign(self, Saturating(*rhs)) } }
+impl<T: Copy> BitOr<&Saturating<T>> for Saturating<T> where Saturating<T>: BitOr<Saturating<T>, Output = Saturating<T>> { type Output = Saturating<T>; fn bitor(self, rhs: &Saturating<T>) -> Saturating<T> { BitOr::bitor(self, *rhs) } }
+impl<T: Copy> BitOr<Saturating<T>> for &Saturating<T> where Saturating<T>: BitOr<Saturating<T>, Output = Saturating<T>> { type Output = Saturating<T>; fn bitor(self, rhs: Saturating<T>) -> Saturating<T> { BitOr::bitor(*self, rhs) } }
+impl<T: Copy> BitOr<&Saturating<T>> for &Saturating<T> where Saturating<T>: BitOr<Saturating<T>, Output = Saturating<T>> { type Output = Saturating<T>; fn bitor(self, rhs: &Saturating<T>) -> Saturating<T> { BitOr::bitor(*self, *rhs) } }
+impl<T: Copy> BitOrAssign<&Saturating<T>> for Saturating<T> where Saturating<T>: BitOrAssign { fn bitor_assign(&mut self, rhs: &Saturating<T>) { BitOrAssign::bitor_assign(self, *rhs) } }
+impl<T: Copy> BitOrAssign<&T> for Saturating<T> where Saturating<T>: BitOrAssign { fn bitor_assign(&mut self, rhs: &T) { BitOrAssign::bitor_assign(self, Saturating(*rhs)) } }
+impl<T: Copy> BitXor<&Saturating<T>> for Saturating<T> where Saturating<T>: BitXor<Saturating<T>, Output = Saturating<T>> { type Output = Saturating<T>; fn bitxor(self, rhs: &Saturating<T>) -> Saturating<T> { BitXor::bitxor(self, *rhs) } }
+impl<T: Copy> BitXor<Saturating<T>> for &Saturating<T> where Saturating<T>: BitXor<Saturating<T>, Output = Saturating<T>> { type Output = Saturating<T>; fn bitxor(self, rhs: Saturating<T>) -> Saturating<T> { BitXor::bitxor(*self, rhs) } }
+impl<T: Copy> BitXor<&Saturating<T>> for &Saturating<T> where Saturating<T>: BitXor<Saturating<T>, Output = Saturating<T>> { type Output = Saturating<T>; fn bitxor(self, rhs: &Saturating<T>) -> Saturating<T> { BitXor::bitxor(*self, *rhs) } }
+impl<T: Copy> BitXorAssign<&Saturating<T>> for Saturating<T> where Saturating<T>: BitXorAssign { fn bitxor_assign(&mut self, rhs: &Saturating<T>) { BitXorAssign::bitxor_assign(self, *rhs) } }
+impl<T: Copy> BitXorAssign<&T> for Saturating<T> where Saturating<T>: BitXorAssign { fn bitxor_assign(&mut self, rhs: &T) { BitXorAssign::bitxor_assign(self, Saturating(*rhs)) } }
+impl<T: Copy> Neg for &Saturating<T> where Saturating<T>: Neg<Output = Saturating<T>> { type Output = Saturating<T>; fn neg(self) -> Saturating<T> { Neg::neg(*self) } }
+impl<T: Copy> Not for &Saturating<T> where Saturating<T>: Not<Output = Saturating<T>> { type Output = Saturating<T>; fn not(self) -> Saturating<T> { Not::not(*self) } }
+impl<T> AddAssign<T> for Saturating<T> where Saturating<T>: AddAssign { fn add_assign(&mut self, rhs: T) { AddAssign::add_assign(self, Saturating(rhs)) } }
+impl<T> SubAssign<T> for Saturating<T> where Saturating<T>: SubAssign { fn sub_assign(&mut self, rhs: T) { SubAssign::sub_assign(self, Saturating(rhs)) } }
+impl<T> MulAssign<T> for Saturating<T> where Saturating<T>: MulAssign { fn mul_assign(&mut self, rhs: T) { MulAssign::mul_assign(self, Saturating(rhs)) } }
+impl<T> DivAssign<T> for Saturating<T> where Saturating<T>: DivAssign { fn div_assign(&mut self, rhs: T) { DivAssign::div_assign(self, Saturating(rhs)) } }
+impl<T> RemAssign<T> for Saturating<T> where Saturating<T>: RemAssign { fn rem_assign(&mut self, rhs: T) { RemAssign::rem_assign(self, Saturating(rhs)) } }
+impl<T> BitAndAssign<T> for Saturating<T> where Saturating<T>: BitAndAssign { fn bitand_assign(&mut self, rhs: T) { BitAndAssign::bitand_assign(self, Saturating(rhs)) } }
+impl<T> BitOrAssign<T> for Saturating<T> where Saturating<T>: BitOrAssign { fn bitor_assign(&mut self, rhs: T) { BitOrAssign::bitor_assign(self, Saturating(rhs)) } }
+impl<T> BitXorAssign<T> for Saturating<T> where Saturating<T>: BitXorAssign { fn bitxor_assign(&mut self, rhs: T) { BitXorAssign::bitxor_assign(self, Saturating(rhs)) } }
 @int impl AddAssign for Saturating<INT> { fn add_assign(&mut self, rhs: Self) { self.0 = self.0.saturating_add(rhs.0); } }
 @int impl SubAssign for Saturating<INT> { fn sub_assign(&mut self, rhs: Self) { self.0 = self.0.saturating_sub(rhs.0); } }
 @int impl MulAssign for Saturating<INT> { fn mul_assign(&mut self, rhs: Self) { self.0 = self.0.saturating_mul(rhs.0); } }
@@ -1833,6 +2061,10 @@ pub trait Sum<A>: Sized { fn sum<I: Iterator<Item = A>>(of: I) -> Self; }
 pub trait Product<A>: Sized { fn product<I: Iterator<Item = A>>(of: I) -> Self; }
 @int impl Sum<INT> for INT { fn sum<I: Iterator<Item = INT>>(of: I) -> INT { of.fold(0, |a, b| a + b) } }
 @int impl<'a> Sum<&'a INT> for INT { fn sum<I: Iterator<Item = &'a INT>>(of: I) -> INT { of.fold(0, |a, b| a + *b) } }
+@int impl Sum<Wrapping<INT>> for Wrapping<INT> { fn sum<I: Iterator<Item = Wrapping<INT>>>(of: I) -> Self { of.fold(Wrapping(0), |a, b| a + b) } }
+@int impl<'a> Sum<&'a Wrapping<INT>> for Wrapping<INT> { fn sum<I: Iterator<Item = &'a Wrapping<INT>>>(of: I) -> Self { of.fold(Wrapping(0), |a, b| a + *b) } }
+@int impl Product<Wrapping<INT>> for Wrapping<INT> { fn product<I: Iterator<Item = Wrapping<INT>>>(of: I) -> Self { of.fold(Wrapping(1), |a, b| a * b) } }
+@int impl<'a> Product<&'a Wrapping<INT>> for Wrapping<INT> { fn product<I: Iterator<Item = &'a Wrapping<INT>>>(of: I) -> Self { of.fold(Wrapping(1), |a, b| a * *b) } }
 @int impl Product<INT> for INT { fn product<I: Iterator<Item = INT>>(of: I) -> INT { of.fold(1, |a, b| a * b) } }
 @int impl<'a> Product<&'a INT> for INT { fn product<I: Iterator<Item = &'a INT>>(of: I) -> INT { of.fold(1, |a, b| a * *b) } }
 impl Sum<f64> for f64 { fn sum<I: Iterator<Item = f64>>(of: I) -> f64 { of.fold(-0.0, |a, b| a + b) } }
@@ -2417,6 +2649,16 @@ impl<I: Iterator> Peekable<I> {
             None => { self.peeked = Some(None); None }
         }
     }
+    pub fn next_if_map<R, F: FnOnce(I::Item) -> Result<R, I::Item>>(&mut self, f: F) -> Option<R> {
+        let back = match self.next() { Some(x) => match f(x) { Ok(y) => return Some(y), Err(x) => Some(x) }, None => None };
+        self.peeked = Some(back);
+        None
+    }
+    pub fn next_if_map_mut<R, F: FnOnce(&mut I::Item) -> Option<R>>(&mut self, f: F) -> Option<R> {
+        let back = match self.next() { Some(mut x) => { if let Some(y) = f(&mut x) { return Some(y) } Some(x) } None => None };
+        self.peeked = Some(back);
+        None
+    }
     pub fn next_if_eq<R>(&mut self, to: &R) -> Option<I::Item> where I::Item: PartialEq<R> { self.next_if(|x| x == to) }
 }
 impl<I: Iterator> Iterator for Peekable<I> {
@@ -2808,6 +3050,7 @@ impl<A: PartialOrd> Range<A> {
 }
 impl<A> RangeInclusive<A> {
     pub fn new(start: A, end: A) -> RangeInclusive<A> { RangeInclusive { start, end, done: false } }
+    pub fn into_inner(self) -> (A, A) { (self.start, self.end) }
     pub fn start(&self) -> &A { &self.start }
     pub fn end(&self) -> &A { &self.end }
     pub fn contains(&self, x: &A) -> bool where A: PartialOrd { !self.done && *x >= self.start && *x <= self.end }
@@ -3430,7 +3673,47 @@ pub trait List<T> { fn list(&self) -> &[T]; }
 impl<T> List<T> for Vec<T> { fn list(&self) -> &[T] { &self[..] } }
 impl<T, const N: usize> List<T> for [T; N] { fn list(&self) -> &[T] { &self[..] } }
 impl<T> List<T> for &[T] { fn list(&self) -> &[T] { self } }
-impl<T> List<T> for &Vec<T> { fn list(&self) -> &[T] { &self[..] } }
+/// Ranges with one end, and whether the part is at the front.
+trait OneEnd { fn end(self) -> Option<(usize, bool)>; }
+impl OneEnd for RangeTo<usize> { fn end(self) -> Option<(usize, bool)> { Some((self.end, true)) } }
+impl OneEnd for RangeToInclusive<usize> { fn end(self) -> Option<(usize, bool)> { Some((self.end.checked_add(1)?, true)) } }
+impl OneEnd for RangeFrom<usize> { fn end(self) -> Option<(usize, bool)> { Some((self.start, false)) } }
+/// Methods of the slice itself in Rust that take a `&mut &[T]`. `is_part_off` in the compiler knows these two.
+trait PartOff<'a, T> {
+    fn split_off<R: OneEnd>(&mut self, range: R) -> Option<&'a [T]>;
+    fn split_off_first(&mut self) -> Option<&'a T>;
+    fn split_off_last(&mut self) -> Option<&'a T>;
+}
+trait PartOffMut<'a, T> {
+    fn split_off_mut<R: OneEnd>(&mut self, range: R) -> Option<&'a mut [T]>;
+    fn split_off_first_mut(&mut self) -> Option<&'a mut T>;
+    fn split_off_last_mut(&mut self) -> Option<&'a mut T>;
+}
+impl<'a, T> PartOff<'a, T> for &'a [T] {
+    fn split_off<R: OneEnd>(&mut self, range: R) -> Option<&'a [T]> {
+        let (n, front) = range.end()?;
+        let all: &'a [T] = *self;
+        if n > all.len() { return None }
+        let (a, b) = all.split_at(n);
+        if front { *self = b; Some(a) } else { *self = a; Some(b) }
+    }
+    fn split_off_first(&mut self) -> Option<&'a T> { let all: &'a [T] = *self; let (x, rest) = all.split_first()?; *self = rest; Some(x) }
+    fn split_off_last(&mut self) -> Option<&'a T> { let all: &'a [T] = *self; let (x, rest) = all.split_last()?; *self = rest; Some(x) }
+}
+impl<'a, T> PartOffMut<'a, T> for &'a mut [T] {
+    fn split_off_mut<R: OneEnd>(&mut self, range: R) -> Option<&'a mut [T]> {
+        let (n, front) = range.end()?;
+        if n > self.len() { return None }
+        let (a, b) = mem_replace(self, &mut []).split_at_mut(n);
+        if front { *self = b; Some(a) } else { *self = a; Some(b) }
+    }
+    fn split_off_first_mut(&mut self) -> Option<&'a mut T> { let (x, rest) = mem_replace(self, &mut []).split_first_mut()?; *self = rest; Some(x) }
+    fn split_off_last_mut(&mut self) -> Option<&'a mut T> { let (x, rest) = mem_replace(self, &mut []).split_last_mut()?; *self = rest; Some(x) }
+}
+/// What `join` puts between lists: one element or several.
+trait Between<T> { fn count(&self) -> usize; fn put(&self, all: &mut Vec<T>); }
+impl<T: Clone> Between<T> for &T { fn count(&self) -> usize { 1 } fn put(&self, all: &mut Vec<T>) { all.push((*self).clone()) } }
+impl<T: Clone> Between<T> for &[T] { fn count(&self) -> usize { self.len() } fn put(&self, all: &mut Vec<T>) { all.extend_from_slice(self) } }
 /// A range of places in a list of `n`: where it begins and ends.
 /// Where a range begins and ends in a list of `n` elements, which it must be in. `named` leaves that to who asks.
 /// Where a range begins and ends in a list of `n` elements.
@@ -3735,6 +4018,13 @@ impl<T> [T] {
         for x in self.iter() { all.extend_from_slice(x.list()) }
         all
     }
+    pub fn join<U: Clone, S: Between<U>>(&self, between: S) -> Vec<U> where T: List<U> {
+        if self.is_empty() { return Vec::new() }
+        let mut all = Vec::with_capacity(self.iter().map(|x| x.list().len()).sum::<usize>() + (self.len() - 1) * between.count());
+        all.extend_from_slice(self[0].list());
+        for x in self[1..].iter() { between.put(&mut all); all.extend_from_slice(x.list()) }
+        all
+    }
     pub fn copy_within<R: RangeBounds<usize>>(&mut self, from: R, to: usize) where T: Copy {
         let (from, end) = bounds_ends(from, self.len());
         assert!(to <= self.len() - (end - from), "dest is out of bounds");
@@ -3818,6 +4108,7 @@ impl [u8] {
         &self[..end]
     }
     pub fn trim_ascii(&self) -> &[u8] { self.trim_ascii_start().trim_ascii_end() }
+    pub fn utf8_chunks(&self) -> Utf8Chunks<'_> { Utf8Chunks { source: self } }
     pub fn escape_ascii(&self) -> EscapeAscii<'_> { EscapeAscii { bytes: self, idx: 0, buf: [0; 4], at: 0, end: 0 } }
 }
 fn merge_sort<T, F: FnMut(&T, &T) -> bool>(v: &mut [T], mut less: F) {
@@ -5485,3 +5776,29 @@ impl<T: Debug> Debug for OptionIntoIter<T> { fn fmt(&self, f: &mut Formatter<'_>
 impl<T: Debug> Debug for ResultIter<'_, T> { fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { f.debug_struct("Iter").field("inner", &self.of).finish() } }
 impl<T: Debug> Debug for ResultIterMut<'_, T> { fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { f.debug_struct("IterMut").field("inner", &self.of).finish() } }
 impl<T: Debug> Debug for ResultIntoIter<T> { fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { f.debug_struct("IntoIter").field("inner", &self.of).finish() } }
+
+// ------------------------------------------------------------ Tuples from arrays and back
+impl<T> From<[T; 1]> for (T,) { fn from(x: [T; 1]) -> Self { let [a] = x; (a,) } }
+impl<T> From<(T,)> for [T; 1] { fn from(x: (T,)) -> Self { let (a,) = x; [a] } }
+impl<T> From<[T; 2]> for (T, T) { fn from(x: [T; 2]) -> Self { let [a, b] = x; (a, b) } }
+impl<T> From<(T, T)> for [T; 2] { fn from(x: (T, T)) -> Self { let (a, b) = x; [a, b] } }
+impl<T> From<[T; 3]> for (T, T, T) { fn from(x: [T; 3]) -> Self { let [a, b, c] = x; (a, b, c) } }
+impl<T> From<(T, T, T)> for [T; 3] { fn from(x: (T, T, T)) -> Self { let (a, b, c) = x; [a, b, c] } }
+impl<T> From<[T; 4]> for (T, T, T, T) { fn from(x: [T; 4]) -> Self { let [a, b, c, d] = x; (a, b, c, d) } }
+impl<T> From<(T, T, T, T)> for [T; 4] { fn from(x: (T, T, T, T)) -> Self { let (a, b, c, d) = x; [a, b, c, d] } }
+impl<T> From<[T; 5]> for (T, T, T, T, T) { fn from(x: [T; 5]) -> Self { let [a, b, c, d, e] = x; (a, b, c, d, e) } }
+impl<T> From<(T, T, T, T, T)> for [T; 5] { fn from(x: (T, T, T, T, T)) -> Self { let (a, b, c, d, e) = x; [a, b, c, d, e] } }
+impl<T> From<[T; 6]> for (T, T, T, T, T, T) { fn from(x: [T; 6]) -> Self { let [a, b, c, d, e, f] = x; (a, b, c, d, e, f) } }
+impl<T> From<(T, T, T, T, T, T)> for [T; 6] { fn from(x: (T, T, T, T, T, T)) -> Self { let (a, b, c, d, e, f) = x; [a, b, c, d, e, f] } }
+impl<T> From<[T; 7]> for (T, T, T, T, T, T, T) { fn from(x: [T; 7]) -> Self { let [a, b, c, d, e, f, g] = x; (a, b, c, d, e, f, g) } }
+impl<T> From<(T, T, T, T, T, T, T)> for [T; 7] { fn from(x: (T, T, T, T, T, T, T)) -> Self { let (a, b, c, d, e, f, g) = x; [a, b, c, d, e, f, g] } }
+impl<T> From<[T; 8]> for (T, T, T, T, T, T, T, T) { fn from(x: [T; 8]) -> Self { let [a, b, c, d, e, f, g, h] = x; (a, b, c, d, e, f, g, h) } }
+impl<T> From<(T, T, T, T, T, T, T, T)> for [T; 8] { fn from(x: (T, T, T, T, T, T, T, T)) -> Self { let (a, b, c, d, e, f, g, h) = x; [a, b, c, d, e, f, g, h] } }
+impl<T> From<[T; 9]> for (T, T, T, T, T, T, T, T, T) { fn from(x: [T; 9]) -> Self { let [a, b, c, d, e, f, g, h, i] = x; (a, b, c, d, e, f, g, h, i) } }
+impl<T> From<(T, T, T, T, T, T, T, T, T)> for [T; 9] { fn from(x: (T, T, T, T, T, T, T, T, T)) -> Self { let (a, b, c, d, e, f, g, h, i) = x; [a, b, c, d, e, f, g, h, i] } }
+impl<T> From<[T; 10]> for (T, T, T, T, T, T, T, T, T, T) { fn from(x: [T; 10]) -> Self { let [a, b, c, d, e, f, g, h, i, j] = x; (a, b, c, d, e, f, g, h, i, j) } }
+impl<T> From<(T, T, T, T, T, T, T, T, T, T)> for [T; 10] { fn from(x: (T, T, T, T, T, T, T, T, T, T)) -> Self { let (a, b, c, d, e, f, g, h, i, j) = x; [a, b, c, d, e, f, g, h, i, j] } }
+impl<T> From<[T; 11]> for (T, T, T, T, T, T, T, T, T, T, T) { fn from(x: [T; 11]) -> Self { let [a, b, c, d, e, f, g, h, i, j, k] = x; (a, b, c, d, e, f, g, h, i, j, k) } }
+impl<T> From<(T, T, T, T, T, T, T, T, T, T, T)> for [T; 11] { fn from(x: (T, T, T, T, T, T, T, T, T, T, T)) -> Self { let (a, b, c, d, e, f, g, h, i, j, k) = x; [a, b, c, d, e, f, g, h, i, j, k] } }
+impl<T> From<[T; 12]> for (T, T, T, T, T, T, T, T, T, T, T, T) { fn from(x: [T; 12]) -> Self { let [a, b, c, d, e, f, g, h, i, j, k, l] = x; (a, b, c, d, e, f, g, h, i, j, k, l) } }
+impl<T> From<(T, T, T, T, T, T, T, T, T, T, T, T)> for [T; 12] { fn from(x: (T, T, T, T, T, T, T, T, T, T, T, T)) -> Self { let (a, b, c, d, e, f, g, h, i, j, k, l) = x; [a, b, c, d, e, f, g, h, i, j, k, l] } }

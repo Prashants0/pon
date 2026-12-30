@@ -381,15 +381,17 @@ impl Flow<'_, '_, '_> {
         let s = self.subject(n.a, (0..n.c).map(|i| p.extra[(n.b + 3 * i) as usize]));
         let join = self.label();
         let mut tested = vec![];
-        if (0..n.c).any(|i| self.p.extra[(n.b + 3 * i + 1) as usize] != NONE) {
+        let guards = (0..n.c).any(|i| self.p.extra[(n.b + 3 * i + 1) as usize] != NONE);
+        if guards {
             for i in 0..n.c { self.collect_tested(self.p.extra[(n.b + 3 * i) as usize], &s, &mut tested) }
         }
-        let arms: Vec<u32> = (0..n.c).map(|_| self.label()).collect();
+        // A guard that says no may lead to any of them.
+        let arms: Vec<u32> = if guards { (0..n.c).map(|_| self.label()).collect() } else { vec![] };
         for i in 0..n.c {
             let [p, guard, body] = [0, 1, 2].map(|k| self.p.extra[(n.b + 3 * i + k) as usize]);
             let base = self.scope.len();
             self.test(p, &s);
-            let (arm, next) = (arms[i as usize], self.label());
+            let (arm, next) = (if guards { arms[i as usize] } else { self.label() }, self.label());
             self.end([arm, next]);
             self.place(arm);
             let mut all = vec![];

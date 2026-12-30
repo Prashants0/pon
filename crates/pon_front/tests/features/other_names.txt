@@ -18,7 +18,7 @@ ok | struct A; type Y = Vec<A>; impl A { fn new() -> A { A } } type Z = A; fn ma
 ok | type Y = String; fn main() { let v: Vec<String> = ["a", "b"].into_iter().map(Y::from).collect(); let c = Y::from('c'); let n = Y::from(&v[0]); println!("{v:?} {c} {n}"); }
 type-mismatch | type Y = String; fn main() { let c = Y::from(1); }
 ok | trait Q { fn mk(a: i32) -> Self; } impl Q for String { fn mk(a: i32) -> Self { a.to_string() } } fn main() { println!("{}", String::mk(1)); println!("{}", <String>::mk(2)); println!("{}", <String as Q>::mk(3)); let f = String::mk; println!("{}", f(4)); }
-rust unsupported | type Y = Vec<u8>; const A: Y = Y::new(); fn main() { println!("{A:?}"); }
+ok | type Y = Vec<u8>; const A: Y = Y::new(); fn main() { println!("{A:?}"); }
 ambiguous-method | type X=String;trait A{fn from(s:&str)->Self;}impl A for X{fn from(s:&str)->Self{String::new()}}fn main(){println!("{}",X::from("a"));}
 ambiguous-method | type X=Vec<u8>;trait A{fn from(x:[u8;1])->Self;}impl A for X{fn from(x:[u8;1])->Self{vec![2]}}fn main(){println!("{:?}",X::from([1]));}
 ambiguous-method | type X=String;trait A{fn from(s:i32)->Self;}impl A for X{fn from(s:i32)->Self{String::new()}}fn main(){println!("{}",X::from("a"));}

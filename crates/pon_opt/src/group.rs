@@ -199,7 +199,8 @@ fn unroll(g: &mut Build, b: &Block, c: &Count, mut args: Vec<Value>, width: usiz
     args
 }
 
-pub fn group(f: &mut Func) -> bool {
+/// `pairs`: numbers are counted in two packets at once.
+pub fn group(f: &mut Func, pairs: bool) -> bool {
     let n = f.blocks.len();
     let mut preds = None;
     let mut budget = 256;
@@ -231,7 +232,7 @@ pub fn group(f: &mut Func) -> bool {
         if vector.is_none() && (!sum && !b.nodes.iter().any(|&v| f.ty(v).is_float() && matches!(f.node(v).op, Op::Bin { op: BinOp::Add, .. }))
             || !b.nodes.iter().any(|&v| matches!(f.node(v).op, Op::Load { .. }))
             || !b.nodes.iter().all(|&v| matches!(f.node(v).op, Op::Load { .. } | Op::Bin { trap: false, .. } | Op::Bounds { .. } | Op::Cmp { .. } | Op::Select { .. }))) { continue }
-        let width = if let Some(p) = &vector { p.width(f, b, &c) } else if b.nodes.iter().any(|&v| matches!(f.node(v).op, Op::Bounds { .. })) { 4 } else { 8 };
+        let width = if let Some(p) = &vector { p.width(f, b, &c, pairs) } else if b.nodes.iter().any(|&v| matches!(f.node(v).op, Op::Bounds { .. })) { 4 } else { 8 };
         // Forming the increasing index vector takes several instructions.
         // Use twice as many lanes after the first group if enough remain.
         // A peeled first iteration leaves a counter starting at one.
@@ -441,16 +442,19 @@ fn plan(f: &Func, b: &Block, c: &Count) -> Option<Plan> {
 impl Plan {
     // Widen several packets into the same pair of sums before moving the
     // result back to an integer register. Leave short loops scalar.
-    fn width(&self, f: &Func, b: &Block, c: &Count) -> usize {
+    fn width(&self, f: &Func, b: &Block, c: &Count, pairs: bool) -> usize {
         // Preserve the eight-turn threshold of scalar unrolling for sums.
         // Stores can process more lanes without horizontal reduction.
         let lanes = 16 / self.lane.size() as usize;
+        // Two packets in each turn, unless there is hardly more than that to do.
+        let two = if matches!(f.node(c.end).op, Op::Const(n) if n <= 4 * lanes as u64) { lanes } else { (2 * lanes).min(16) };
         if let Some(e) = self.expr {
             if !self.kind.stores() { return 8 }
-            // One operation fits a single packet. Larger maps amortize setup.
-            return if e.0[3] == pon_ssa::Lane::End { lanes } else { (4 * lanes).min(16) }
+            // Larger maps amortize setup.
+            return if e.0[3] == pon_ssa::Lane::End { two } else { (4 * lanes).min(16) }
         }
-        if self.kind == Packet::Sum && self.lane == Ty::U32 && f.ty(b.params[1 - c.slot]).bits() == 64 { 8 * lanes } else { lanes }
+        if self.kind == Packet::Sum && self.lane == Ty::U32 && f.ty(b.params[1 - c.slot]).bits() == 64 { 8 * lanes }
+        else if pairs && matches!(self.kind, Packet::Count(_)) && self.lane.bits() == 32 { two } else { lanes }
     }
 
     fn guard(&self, g: &mut Build, mut cond: Value) -> Value {

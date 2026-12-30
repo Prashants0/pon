@@ -9,8 +9,8 @@ ok | struct S { a: std::cell::RefCell<i32> } fn main() { let t = S { a: std::cel
 unknown-type | fn main() { let t = Rc::new(5); println!("{}", t); }
 ok | fn main() { let x: f32 = 1.0; let y: i128 = 5; println!("{x} {y}"); }
 ok | fn main() { let v = vec![1, 2, 3]; for c in v.rchunks(2) { println!("{c:?}"); } }
-rust unsupported | fn main() { let v = vec![1, 2, 3]; println!("{}", v.is_sorted_by_key(|x| -x)); println!("{}", v.iter().is_sorted_by(|a, b| a < b)); }
-unsupported | fn main() { let mut v = vec![1, 2, 3]; v.sort_by_cached_key(|x| -x); v.reserve(4); println!("{:?}", v.lenght()); }
+ok | fn main() { let v = vec![1, 2, 3]; println!("{}", v.is_sorted_by_key(|x| -x)); println!("{}", v.iter().is_sorted_by(|a, b| a < b)); }
+unknown-method | fn main() { let mut v = vec![1, 2, 3]; v.sort_by_cached_key(|x| -x); v.reserve(4); println!("{:?}", v.lenght()); }
 ok | fn main() { let mut v = String::from("abc"); v.replace_range(0..1, "x"); println!("{v}"); }
 ok | fn main() { let v = String::from_utf16_lossy(&[65]); println!("{v}"); }
 ok | fn main() { let v: Vec<i32> = Vec::from_iter([1, 2]); println!("{v:?} {}", i32::from_be_bytes([0, 0, 0, 1])); }

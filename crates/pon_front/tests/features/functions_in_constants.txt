@@ -78,7 +78,7 @@ rust unsupported | static mut N: i32 = 0; fn main() {}
 ok | use std::cell::Cell; static F: fn(&Cell<i32>) = |c| c.set(c.get() + 1); fn main() { let c = Cell::new(1); F(&c); println!("{}", c.get()); }
 missing-trait | use std::cell::Cell; struct P { c: Cell<i32>, f: fn(i32) -> i32 } static X: P = P { c: Cell::new(1), f: |x| x }; fn main() {}
 ok | use std::rc::Rc; static F: fn(Rc<i32>) -> i32 = |r| *r; fn main() { println!("{}", F(Rc::new(3))); }
-unsupported | use std::rc::Rc; static F: Option<Rc<i32>> = None; fn main() {}
+missing-trait | use std::rc::Rc; static F: Option<Rc<i32>> = None; fn main() {}
 type-mismatch | const F: fn(i32) -> i32 = |x: i64| x; fn main() {}
 type-mismatch | const F: fn(i32) -> i32 = |x, y| x; fn main() {}
 unknown-variable | const F: fn(i32) -> i32 = |x| y; fn main() {}

@@ -23,6 +23,7 @@ use pon_ir::{Diag, Fix, SymId};
 use regions::{Anon, EVER, Facts, NO, Names, Val, Way};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
+use std::sync::Arc;
 
 mod capture;
 mod formed;
@@ -196,7 +197,7 @@ struct Flow<'p, 'a, 's> {
     /// What was found for `projected`: the regions of the type with this name in a trait.
     projections: HashMap<(generic::Bounds, Box<str>), Vec<u32>>,
     /// What is known of the lifetimes of declared types.
-    known: Vec<(SymId, Rc<Facts>)>,
+    known: Vec<(SymId, Arc<Facts>)>,
     /// How many lifetimes that are new ones for each call have a number.
     /// While a bound is looked at: the lifetimes that it declares with `for`, which stand for all if the flag is set, and else for one.
     declared_here: Option<(bool, Vec<(Lt, u32)>)>,
@@ -265,6 +266,8 @@ fn start<'p, 'a, 's>(p: &'p Parser<'a>, c: &'p Checked, tt: &'p mut Types<'s>, (
         sure, temp: c.decls.len() as u32, late: vec![], last: vec![], made: vec![], keeps: vec![], scope: vec![], lasting: vec![], guarded: vec![], seen: vec![], noting: false, first_line,
     }
 }
+/// What is known of the lifetimes of the types of a file, for all of its functions.
+pub(crate) type AllFacts = HashMap<SymId, Arc<Facts>>;
 /// What every walk of a function looks things up in: `Flow::calls` and `Flow::says`.
 type Listed = (Rc<HashMap<u32, usize>>, Rc<Vec<(u32, u32, u32)>>);
 fn listed(c: &Checked) -> Listed {

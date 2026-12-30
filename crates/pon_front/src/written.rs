@@ -756,10 +756,9 @@ fn named(lx: &mut Lexer, diags: &mut Vec<Diag>, generic: bool, scope: &mut Scope
             b"String" => return Some(Type::String),
             b"str" => return Some(Type::Str),
             b"Option" => "`Option` needs the type of its value, as in `Option<i32>`",
-            // `use std::fmt::Result`, or an own alias; `type_named` reports it otherwise.
-            b"Result" => return Some(Type::Named(scope.real("Result".into()))),
             b"Vec" => "`Vec` needs the type of its elements, as in `Vec<i32>`",
             b"self" | b"super" | b"crate" => { diags.push(unexpected(lx, "`::`")); return None }
+            // That may also be a `Result` without types, as `use std::fmt::*;` brings it.
             _ => {
                 if let Some(p) = prim(s) { return Some(Type::Prim(p)) }
                 let name = scope.real(shown(s).into());
@@ -1169,7 +1168,9 @@ fn default(lx: &mut Lexer, diags: &mut Vec<Diag>, scope: &mut Scope, i: u8) -> b
 }
 /// Only a type or trait can have them.
 pub fn no_defaults(diags: &mut Vec<Diag>, scope: &mut Scope, at: (u32, u32)) {
-    if !std::mem::take(&mut scope.gen_.defaults).is_empty() { diags.push(diag("syntax", at.0, at.1, "defaults for parameters are only possible in a `struct`, `enum`, `type` or `trait`".into())) }
+    if scope.gen_.defaults.is_empty() { return }
+    scope.gen_.defaults.clear();
+    diags.push(diag("syntax", at.0, at.1, "defaults for parameters are only possible in a `struct`, `enum`, `type` or `trait`".into()))
 }
 /// `'b + 'c` after `'a:`
 fn outlive(lx: &mut Lexer, diags: &mut Vec<Diag>, scope: &mut Scope, l: Lt) {
