@@ -47,6 +47,8 @@ pub trait Stages: Sync {
         words.extend(own.into_iter().map(|w| (w, None)));
         false
     }
+    /// The items that are types with one of the `changed` somewhere in them, where functions do not name all of those.
+    fn leading(&self, _sigs: &Self::Sigs, _items: &[Item], _src: &str, _changed: &[SymId]) -> Vec<usize> { vec![] }
     /// The functions of a trait, if that is what a name in the table of modules means.
     fn brought<'a>(&self, _sigs: &'a Self::Sigs, _is: &str, _words: &mut Vec<&'a str>) {}
     /// What profilers and debuggers call it. Several may have the same name.
@@ -111,6 +113,9 @@ impl Stages for Real {
         sigs.affects(item, words, syms)
     }
     fn brought<'a>(&self, sigs: &'a Self::Sigs, is: &str, words: &mut Vec<&'a str>) { sigs.brought(is, words) }
+    fn leading(&self, sigs: &Self::Sigs, items: &[Item], src: &str, changed: &[SymId]) -> Vec<usize> {
+        pon_front::leading(items, |i| &src[items[i].start as usize..items[i].end as usize], sigs, changed.iter().copied())
+    }
     fn label(&self, sym: SymId, sigs: &Self::Sigs) -> String { pon_front::label(sym, sigs) }
     fn origin(&self, sym: SymId, sigs: &Self::Sigs) -> Option<SymId> { pon_front::origin(sym, sigs) }
     fn origin_line(&self, sym: SymId, sigs: &Self::Sigs) -> Option<(SymId, u32)> { pon_front::origin_line(sym, sigs) }
@@ -503,6 +508,8 @@ impl<S: Stages> Engine<S> {
         redo.dedup();
         for &i in &changed_new { redo_all |= self.stages.affects(&self.sigs, &items[i], &mut words, &mut extra_syms); }
         changed_sigs.extend(extra_syms);
+        let changed: Vec<SymId> = changed_sigs.iter().copied().collect();
+        changed_sigs.extend(self.stages.leading(&self.sigs, &items, &src, &changed).into_iter().map(|i| fns[i].sym));
         words.sort_unstable();
         words.dedup();
         if redo_all {
@@ -1051,7 +1058,7 @@ impl<S: Stages> Engine<S> {
 type Compiled = Result<(Option<CompiledFn>, Lowered), Vec<Diag>>;
 
 /// What `Sigs::set_marks` keeps of an item.
-fn marks(i: &Item) -> (bool, bool, bool) { (i.is_test, i.testing, i.within.is_some()) }
+fn marks(i: &Item) -> (bool, bool, bool, u8) { (i.is_test, i.testing, i.within.is_some(), i.allows) }
 
 /// `fns` are what was known of the items.
 fn compile_all<S: Stages>(stages: &S, sigs: &S::Sigs, src: &str, items: &[Item], fns: &[FnState], redo: &[usize], compile_debug: bool) -> Vec<Compiled> {

@@ -20,6 +20,9 @@ use std::sync::Arc;
 
 /// What stands between the modules and the name of an item.
 pub const SEP: char = '›';
+/// Two functions may each have an item of one name. Where that is so in a file, every item in a block stands behind the name of
+/// its function, this, and a number, as if the block were a module: `f²1›Name`. Only its whole name says that.
+pub const BLOCK: char = '²';
 /// Seen from everywhere.
 pub const PUBLIC: u16 = u16::MAX;
 /// Where a text stands that was read elsewhere, and in which every name begins at the root.
@@ -106,7 +109,14 @@ pub enum Wrong { Unknown, Private(String), Vague(String) }
 /// The name of an item without the modules around it.
 pub fn short(name: &str) -> &str { name.rfind(SEP).map_or(name, |i| &name[i + SEP.len_utf8()..]) }
 /// The name of an item as a program writes it, from the root on.
-pub fn path(name: &str) -> String { name.replace(SEP, "::") }
+pub fn path(name: &str) -> String {
+    let mut out = name.replace(SEP, "::");
+    while let Some(i) = out.find(BLOCK) {
+        let n = out[i + BLOCK.len_utf8()..].bytes().take_while(u8::is_ascii_digit).count();
+        out.replace_range(i..i + BLOCK.len_utf8() + n, "");
+    }
+    out
+}
 /// A message in which names are as short as they can be without two different ones looking the same.
 pub fn shown(m: &str) -> Cow<'_, str> {
     if !m.contains(SEP) { return m.into() }
@@ -138,7 +148,11 @@ impl Modules {
     pub fn home_of(&self, name: &str) -> u16 {
         let find = |n: &str| self.homes.binary_search_by(|h| (*h.0).cmp(n)).ok().map(|i| self.homes[i].1);
         if let Some(h) = find(name).or_else(|| find(crate::owner(name))) { return h }
-        self.numbered(name.rfind(SEP).map_or("", |i| &name[..i])).unwrap_or(0)
+        let mut of = name;
+        loop {
+            of = of.rfind(SEP).map_or("", |i| &of[..i]);
+            if !short(of).contains(BLOCK) { return self.numbered(of).unwrap_or(0) }
+        }
     }
     /// The module or block that the text of an item stands in.
     pub fn stands(&self, name: &str) -> u16 {
@@ -191,7 +205,7 @@ impl Modules {
             at = Some(match (first, at) {
                 ("crate", None) => 0,
                 ("self", None) => here,
-                ("super", _) => match at.unwrap_or(here) { 0 => return Err(Wrong::Unknown), m => self.list[m as usize].up },
+                ("super", _) => match at.unwrap_or(here) { 0 => return Err(Wrong::Unknown), m => self.module(self.list[m as usize].up) },
                 _ => return Ok((at, rest)),
             });
             rest = more;
@@ -227,6 +241,7 @@ impl Modules {
     }
     /// What an item can be called at `NOWHERE`.
     pub fn everywhere(&self, item: &str) -> String {
+        if item.contains(BLOCK) { return item.into() }
         let own = item.split("::").next().unwrap_or("");
         format!("{}{}", if self.inside.binary_search_by(|i| (*i.0).cmp(own)).is_ok() { "self::" } else { "crate::" }, path(item))
     }
@@ -368,7 +383,7 @@ pub fn explain(mut diags: Vec<Diag>) -> Vec<Diag> {
 /// What the first reading of a file finds. The blocks have numbers from `BLOCKS` on there.
 #[derive(Default)]
 pub struct Draft {
-    /// The path of a module, that around it, from where it is seen, and its name.
+    /// The path of a module, that around it or the block, from where it is seen, and its name.
     pub modules: Vec<(String, u16, u16, String)>,
     /// What is around each block.
     pub blocks: Vec<u16>,
@@ -404,10 +419,11 @@ impl Draft {
     /// The table of all names. `items`: what was found, to look up variants.
     pub fn build(mut self, items: &[Item], src: &str, diags: &mut Vec<Diag>) -> Modules {
         let mut all = Modules { blocks: self.modules.len() as u16, ..Modules::default() };
-        let number = |m: &mut u16| if (BLOCKS..NOWHERE).contains(m) { *m = *m - BLOCKS + self.modules.len() as u16 };
+        let blocks = all.blocks;
+        let number = |m: &mut u16| if (BLOCKS..NOWHERE).contains(m) { *m = *m - BLOCKS + blocks };
         for i in &mut self.items { number(&mut i.home); i.seen.iter_mut().flatten().for_each(number) }
         for i in &mut self.imports { number(&mut i.home); if all.is_block(i.home) { i.seen = i.home } }
-        self.blocks.iter_mut().for_each(number);
+        self.blocks.iter_mut().chain(self.modules.iter_mut().map(|m| &mut m.1)).for_each(number);
         let module = |path: &str, up: u16| Module { path: path.into(), up, at: 0, names: vec![] };
         all.list = self.modules.iter().map(|m| module(&m.0, m.1)).chain(self.blocks.iter().map(|&up| module("", up))).collect();
         all.sort();

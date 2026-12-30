@@ -86,6 +86,7 @@
 pub mod enc;
 pub mod x64;
 pub mod atomic;
+pub mod table;
 mod r#gen;
 mod heap;
 mod runtime;

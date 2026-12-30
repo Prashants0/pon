@@ -562,6 +562,12 @@ impl<'s> Checker<'_, '_, 's> {
         let rest = list.iter().filter(|q| self.p.is_rest(**q)).count();
         let given = (list.len() - rest) as u64;
         let few = |n: u64| n < MOST_ELEMENTS as u64;
+        // A pattern without `..` says how long the array is.
+        let mut t = t;
+        if rest == 0 && few(given) && let Some(d) = self.tt.get(t).filter(|d| d.kind == Kind::Array) {
+            let len = self.tt.vars.find(self.tt.len_type(d.len));
+            if is_var(len) { let n = self.tt.number(given); self.unify(len, n); t = self.tt.rebuilt(t, true).unwrap_or(t) }
+        }
         let m = match self.tt.get(t) {
             _ if t == ERR => return ERR,
             _ if rest > 1 => "`..` can only stand here once".to_string(),
@@ -780,6 +786,7 @@ impl<'s> Checker<'_, '_, 's> {
         let fixed = self.is_fixed(of);
         for d in from..self.c.decls.len() {
             let ty = self.res(self.c.decls[d].ty);
+            self.tt.touch(ty);
             let is_ref = self.tt.is_ref(ty);
             // A reference that was in the value already has an address.
             address |= is_ref;

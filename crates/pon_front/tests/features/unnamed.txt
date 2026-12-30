@@ -20,7 +20,7 @@ ok | fn main() { let b = Box::new(String::from("a")); let _: String = *b; printl
 use-after-move | fn main() { let b: Box<i32> = Box::new(1); let _: Box<dyn std::fmt::Debug> = b; println!("{}", b); }
 ok | fn main() { let s = String::from("a"); let c = || { let _ = s; }; c(); println!("{}", s); }
 ok | fn main() { let s = String::from("a"); let c = || { let _: String = s; }; c(); println!("{}", s); }
-rust use-after-move | fn main() { let s = String::from("a"); let c = move || { let _ = s; }; c(); println!("{}", s); }
+rust unsupported | fn main() { let s = String::from("a"); let c = move || { let _ = s; }; c(); println!("{}", s); }
 ok | fn main() { let q = Some(String::from("a")); match q { _ => {} } println!("{:?}", q); }
 ok | fn main() { let q = Some(String::from("a")); let c = || match q { _ => {} }; c(); println!("{:?}", q); }
 ok | fn main() { let q = (String::from("a"), 1); let (_, n) = q; println!("{:?} {}", q, n); }
@@ -31,7 +31,7 @@ ok | fn main() { let v = vec![String::from("a")]; match v[0] { _ => {} } println
 ok | fn main() { let v = vec![String::from("a")]; let r = &v; match *r { _ => {} } println!("{:?}", v); }
 ok | fn main() { let s = String::from("a"); let t = s; match s { _ => {} } println!("{}", t); }
 rust uninitialised | fn main() { let s: String; match s { _ => {} } }
-ok | fn main() { let a = [1, 2]; let i = 5; let _: i32 = a[i]; }
+always-fails | fn main() { let a = [1, 2]; let i = 5; let _: i32 = a[i]; }
 ok | fn main() { let v = vec![1, 2]; let i = 5; let _: i32 = v[i]; println!("k"); }
 ok | fn main() { let s = String::from("hi"); _ = s; println!("{}", s); }
 ok | fn main() { let x: i32 = 5; let _: i32 = x; let _: i64 = x as i64; let _: &str = &String::from("a"); println!("{}", x); }

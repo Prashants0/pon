@@ -13,11 +13,21 @@ impl Lower<'_, '_, '_> {
             || self.tt.is_ref(t) && self.sigs.has_ref_impl(k, self.tt.tests) && self.tt.written(&self.c.vars, t, k)
     }
 
+    /// The trait by which the program itself writes a `t` in this way.
+    pub(super) fn own_way(&self, t: Tv, spec: &crate::parse::Spec) -> Option<&'static str> {
+        if spec.radix != 0 { return (!is_int_ty(t) && !is_float_ty(t)).then(|| crate::check::radix_trait(spec.radix)) }
+        let k = if spec.debug { Known::Debug } else { Known::Display };
+        self.has_own(t, k).then_some(Known::NAMES[k as usize])
+    }
+
     /// Call the function of a known trait that the program gives for `t`, with these addresses. Gives
     /// where the result is, which outlasts this block. `more`: one more argument.
     pub(super) fn ask_trait(&mut self, k: Known, name: &str, t: Tv, args: &[Place], more: Option<Local>) -> (Place, Tv) {
-        let count = if matches!(k, Known::PartialEq | Known::PartialOrd) { 2 } else { 1 };
-        let Some(callee) = self.function_of(Known::NAMES[k as usize], name, &[t, t][..count]) else { return (Place::Zero, UNIT) };
+        self.ask_named(Known::NAMES[k as usize], name, t, args, more)
+    }
+    pub(super) fn ask_named(&mut self, of: &str, name: &str, t: Tv, args: &[Place], more: Option<Local>) -> (Place, Tv) {
+        let count = if matches!(of, "PartialEq" | "PartialOrd") { 2 } else { 1 };
+        let Some(callee) = self.function_of(of, name, &[t, t][..count]) else { return (Place::Zero, UNIT) };
         let Some((_, ret, _)) = self.header(callee) else { return (Place::Zero, UNIT) };
         let mut list = vec![];
         let several = self.layout(ret).scalars > 1;
@@ -31,7 +41,7 @@ impl Lower<'_, '_, '_> {
         }
         if let Some(f) = more { list.push(self.emit(Inst::Get(f))) }
         let ty = if several || ret == UNIT || self.layout(ret).scalars == 0 { Ty::Unit } else { self.one_scalar(ret) };
-        let caller = if !self.sigs.check_only && k == Known::Clone && self.tracks_call(callee) { self.clone_pos.unwrap_or_default() } else { Pos::default() };
+        let caller = if !self.sigs.check_only && of == "Clone" && self.tracks_call(callee) { self.clone_pos.unwrap_or_default() } else { Pos::default() };
         let v = if caller == Pos::default() {
             self.run(callee, list, ty)
         } else {
